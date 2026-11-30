@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"astrorder.dev/app-server/internal/auth"
@@ -222,5 +223,135 @@ func TestGitLabCRUDAutoDetectPipelinesJobsTraceAndActions(t *testing.T) {
 	saved, err := svc.registry.Find(context.Background(), created.Instance.ID)
 	if err != nil || saved.Name != newName || saved.Token != "glpat-selfhosted-123456" {
 		t.Fatalf("update failed to preserve token: %+v err=%v", saved, err)
+	}
+}
+
+func TestPickLatestPipelinePrefersNewestBranchPipelineOverStaleHead(t *testing.T) {
+	// Scenario: local HEAD is at #3198 (a37c2098, 1 hour ago), while newer commits #3201/#3200
+	// were pushed to origin/master from another session/worktree.
+	pipelines := []PipelineSummary{
+		{ID: 3201, Ref: "master", SHA: "58844405", Status: "running", MatchesBranch: true, MatchesHead: false},
+		{ID: 3200, Ref: "master", SHA: "286498bd", Status: "running", MatchesBranch: true, MatchesHead: false},
+		{ID: 3199, Ref: "master", SHA: "f24e1b43", Status: "success", MatchesBranch: true, MatchesHead: false},
+		{ID: 3198, Ref: "master", SHA: "a37c2098", Status: "success", MatchesBranch: true, MatchesHead: true},
+	}
+	got := pickLatestPipeline(pipelines)
+	if got == nil || got.ID != 3201 {
+		t.Fatalf("expected newest branch pipeline #3201 over stale HEAD #3198, got %+v", got)
+	}
+
+	// Detached HEAD or MR-only pipeline where no pipeline matches local branch name -> fall back to MatchesHead.
+	mrOnly := []PipelineSummary{
+		{ID: 405, Ref: "master", SHA: "99999999", Status: "success", MatchesBranch: false, MatchesHead: false},
+		{ID: 404, Ref: "refs/merge-requests/12/head", SHA: "deadbeef", Status: "running", MatchesBranch: false, MatchesHead: true},
+	}
+	gotMR := pickLatestPipeline(mrOnly)
+	if gotMR == nil || gotMR.ID != 404 {
+		t.Fatalf("expected MatchesHead fallback #404, got %+v", gotMR)
+	}
+
+	// Unpushed local branch with no branch or HEAD match -> fall back to newest overall.
+	unpushed := []PipelineSummary{
+		{ID: 510, Ref: "master", SHA: "11111111", Status: "running", MatchesBranch: false, MatchesHead: false},
+		{ID: 509, Ref: "master", SHA: "00000000", Status: "success", MatchesBranch: false, MatchesHead: false},
+	}
+	gotUnpushed := pickLatestPipeline(unpushed)
+	if gotUnpushed == nil || gotUnpushed.ID != 510 {
+		t.Fatalf("expected newest overall fallback #510, got %+v", gotUnpushed)
+	}
+}
+
+func TestGitLabPipelinesCommitEnrichmentAndCaching(t *testing.T) {
+	var batchCalls, singleCalls atomic.Int32
+	glServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.EscapedPath(), "/projects/ops%2Fopscore/pipelines"):
+			_, _ = w.Write([]byte(`[
+				{"id":3204,"status":"running","ref":"master","sha":"18592215aaaa1111","web_url":"http://gitlab.test/ops/opscore/-/pipelines/3204"},
+				{"id":3203,"status":"success","ref":"master","sha":"b5bacdd7bbbb2222","web_url":"http://gitlab.test/ops/opscore/-/pipelines/3203"},
+				{"id":3202,"status":"success","ref":"feat/old","sha":"91953c04cccc3333","web_url":"http://gitlab.test/ops/opscore/-/pipelines/3202"}
+			]`))
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.EscapedPath(), "/projects/ops%2Fopscore/repository/commits"):
+			batchCalls.Add(1)
+			_, _ = w.Write([]byte(`[
+				{"id":"18592215aaaa1111","title":"feat(portal): 优化网关路由展示","message":"feat(portal): 优化网关路由展示\n\n补充详细指标与健康状态。","author_name":"Lu Wei"},
+				{"id":"b5bacdd7bbbb2222","title":"fix(agent): 修复节点心跳超时","message":"fix(agent): 修复节点心跳超时","author_name":"Alice"}
+			]`))
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.EscapedPath(), "/projects/ops%2Fopscore/repository/commits/91953c04cccc3333"):
+			singleCalls.Add(1)
+			_, _ = w.Write([]byte(`{"id":"91953c04cccc3333","title":"chore: 旧分支单独提交","message":"chore: 旧分支单独提交","committer_name":"Bob"}`))
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.EscapedPath(), "/pipelines/3204"):
+			_, _ = w.Write([]byte(`{"id":3204,"status":"created","ref":"master","sha":"18592215aaaa1111"}`))
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.EscapedPath(), "/pipelines/3204/jobs"):
+			_, _ = w.Write([]byte(`[]`))
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.EscapedPath(), "/pipelines/3204/bridges"):
+			w.WriteHeader(http.StatusNotFound)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer glServer.Close()
+
+	tmp := t.TempDir()
+	st, err := store.Open(filepath.Join(tmp, "app.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	svc := NewService(Options{
+		Store:      st,
+		Authorizer: allowBrowserAuth{},
+		HTTPClient: glServer.Client(),
+	})
+	if _, err := svc.registry.Create(context.Background(), CreateInstanceRequest{
+		Name:      "Self-Hosted",
+		BaseURL:   glServer.URL,
+		Token:     "glpat-commit-test",
+		IsDefault: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// First call: batch fetches 3204 + 3203, individual fallback fetches 3202.
+	resp1, err := svc.QueryPipelines(context.Background(), QueryTarget{ProjectPath: "ops/opscore", Limit: 10})
+	if err != nil {
+		t.Fatalf("QueryPipelines #1 failed: %v", err)
+	}
+	if len(resp1.Pipelines) != 3 {
+		t.Fatalf("expected 3 pipelines, got %d", len(resp1.Pipelines))
+	}
+	if resp1.Pipelines[0].CommitTitle != "feat(portal): 优化网关路由展示" || !strings.Contains(resp1.Pipelines[0].CommitMessage, "补充详细指标") || resp1.Pipelines[0].AuthorName != "Lu Wei" {
+		t.Fatalf("unexpected pipeline #3204 commit info: %+v", resp1.Pipelines[0])
+	}
+	if resp1.Pipelines[1].CommitTitle != "fix(agent): 修复节点心跳超时" || resp1.Pipelines[1].AuthorName != "Alice" {
+		t.Fatalf("unexpected pipeline #3203 commit info: %+v", resp1.Pipelines[1])
+	}
+	if resp1.Pipelines[2].CommitTitle != "chore: 旧分支单独提交" || resp1.Pipelines[2].AuthorName != "Bob" {
+		t.Fatalf("unexpected pipeline #3202 commit info: %+v", resp1.Pipelines[2])
+	}
+	if batchCalls.Load() != 1 || singleCalls.Load() != 1 {
+		t.Fatalf("expected 1 batch call and 1 single fallback call, got batch=%d single=%d", batchCalls.Load(), singleCalls.Load())
+	}
+
+	// Second call: all 3 SHAs are in immutable cache -> 0 additional commit API calls!
+	resp2, err := svc.QueryPipelines(context.Background(), QueryTarget{ProjectPath: "ops/opscore", Limit: 10})
+	if err != nil {
+		t.Fatalf("QueryPipelines #2 failed: %v", err)
+	}
+	if batchCalls.Load() != 1 || singleCalls.Load() != 1 {
+		t.Fatalf("expected cache hit with 0 extra commit calls, got batch=%d single=%d", batchCalls.Load(), singleCalls.Load())
+	}
+	if resp2.LatestPipeline == nil || resp2.LatestPipeline.CommitTitle != "feat(portal): 优化网关路由展示" {
+		t.Fatalf("expected cached LatestPipeline commit title, got %+v", resp2.LatestPipeline)
+	}
+
+	// Pipeline detail with 0 jobs still gets cached commit title & message.
+	det, err := svc.QueryPipelineDetail(context.Background(), QueryTarget{ProjectPath: "ops/opscore"}, 3204)
+	if err != nil {
+		t.Fatalf("QueryPipelineDetail failed: %v", err)
+	}
+	if det.Pipeline.CommitTitle != "feat(portal): 优化网关路由展示" || !strings.Contains(det.Pipeline.CommitMessage, "补充详细指标") {
+		t.Fatalf("expected detail pipeline to inherit commit info, got %+v", det.Pipeline)
 	}
 }

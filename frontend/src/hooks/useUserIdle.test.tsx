@@ -192,4 +192,50 @@ describe('useUserIdle', () => {
     expect(swarmReq.mock.calls.length).toBeGreaterThan(swarmAtIdle)
     queryClient.clear()
   })
+
+  it('pauses swarm polling when session is idle and no swarm members are working', async () => {
+    vi.useFakeTimers()
+    const idleSession: Session = {
+      id: 'sess-swarm-idle',
+      agent_id: 'agy-1',
+      title: 'Finished Subagents',
+      status: 'idle',
+      workspace: '/repo',
+      updated_at: '2026-11-30T00:00:00Z',
+    }
+    const swarmReq = vi.spyOn(client.api, 'getSessionSwarm').mockResolvedValue({
+      supported: true,
+      available: true,
+      active: true,
+      kind: 'subagents',
+      title: 'Subagents',
+      coordinator_session_id: idleSession.id,
+      current_session_id: idleSession.id,
+      is_coordinator: true,
+      summary: { total: 5, working: 0, waiting: 0, stopped: 5, killed: 0 },
+      members: [],
+      board: [],
+    })
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    )
+
+    try {
+      renderHook(() => useSessionSwarm(idleSession, { kind: 'antigravity' }, false), { wrapper })
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0)
+      })
+      expect(swarmReq).toHaveBeenCalledTimes(1)
+
+      // Advance 10 active minutes while panel is closed -> ZERO background swarm polling
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10 * 60_000)
+      })
+      expect(swarmReq).toHaveBeenCalledTimes(1)
+    } finally {
+      queryClient.clear()
+      vi.useRealTimers()
+    }
+  })
 })

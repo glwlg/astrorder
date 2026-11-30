@@ -6,8 +6,6 @@ import { api, type SystemOneConfig, type SystemOneConfigPatch, type SystemOneTes
 
 const errorMessage = (error: unknown) => error instanceof Error ? error.message : '请求失败，请重试'
 
-const modelLabel = (value: string) => value.replace(/(^|[^a-z0-9])jev(?=$|[^a-z0-9])/gi, '$1决策模型')
-
 export function SystemOneSettingsCard() {
   const [config, setConfig] = useState<SystemOneConfig | null>(null)
   const [mode, setMode] = useState<SystemOneConfig['mode']>('official')
@@ -103,11 +101,11 @@ export function SystemOneSettingsCard() {
         <Text size="xs" c="dimmed">使用当前 LLM 网关的地址和密钥。</Text>
         <Text size="xs">{config?.gateway_type === 'magpie' ? 'Magpie' : 'OpenCodeX'} · {config?.gateway_url}</Text>
         <Group align="flex-end">
-          <Select style={{ flex: 1 }} label="决策模型" placeholder={loadingModels ? '正在读取模型…' : '选择模型'} searchable value={model} onChange={value => { setModel(value || ''); setTestResult(null) }} disabled={disabled || loadingModels} data={models.map(item => ({ value: item.id, label: modelLabel(item.label === item.id ? item.id : `${item.label} · ${item.id}`) }))} nothingFoundMessage="没有匹配的模型" />
+          <Select style={{ flex: 1 }} label="决策模型" placeholder={loadingModels ? '正在读取模型…' : '选择模型'} searchable value={model} onChange={value => { setModel(value || ''); setTestResult(null) }} disabled={disabled || loadingModels} data={models.map(item => ({ value: item.id, label: item.label === item.id ? item.id : `${item.label} · ${item.id}` }))} nothingFoundMessage="没有匹配的模型" />
           <Button variant="subtle" leftSection={<IconRefresh size={14} />} onClick={() => void loadModels()} loading={loadingModels} disabled={disabled}>刷新模型</Button>
         </Group>
         {modelError && <Alert color="red">{modelError}</Alert>}
-        {!modelError && !loadingModels && model && !models.some(item => item.id === model) && <Text size="xs" c="orange">当前网关未提供已选模型 {modelLabel(model)}，请重新选择。</Text>}
+        {!modelError && !loadingModels && model && !models.some(item => item.id === model) && <Text size="xs" c="orange">当前网关未提供已选模型 {model}，请重新选择。</Text>}
       </> : <>
         {config?.masked_key && <Group justify="space-between">
           <Text size="xs">已保存的独立 Key：<Code>{config.masked_key}</Code></Text>

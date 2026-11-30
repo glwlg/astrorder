@@ -29,6 +29,8 @@ type CollectRequest struct {
 	ProjectKeys        []string `json:"project_keys,omitempty"`
 	IncludeSessions    *bool    `json:"include_sessions,omitempty"`
 	IncludeGit         *bool    `json:"include_git,omitempty"`
+	IncludeUncommitted *bool    `json:"include_uncommitted,omitempty"`
+	SkipCICommits      *bool    `json:"skip_ci_commits,omitempty"`
 	IncludeTasks       *bool    `json:"include_tasks,omitempty"`
 	IncludeCheckpoints *bool    `json:"include_checkpoints,omitempty"`
 	IncludeSQLAudit    *bool    `json:"include_sql_audit,omitempty"`
@@ -40,7 +42,7 @@ type CollectRequest struct {
 // DigestItem represents a single selectable evidence item collected from Astrorder.
 type DigestItem struct {
 	ItemID      string         `json:"item_id"`
-	Kind        string         `json:"kind"` // session, git_commit, task, checkpoint, sql_audit, meeting, office_doc
+	Kind        string         `json:"kind"` // session, git_commit, git_wip, task, checkpoint, sql_audit, meeting, office_doc
 	ProjectKey  string         `json:"project_key"`
 	ProjectName string         `json:"project_name"`
 	Title       string         `json:"title"`
@@ -62,8 +64,11 @@ type DigestProjectGroup struct {
 	ProjectKey     string       `json:"project_key"`
 	ProjectName    string       `json:"project_name"`
 	Workspace      string       `json:"workspace,omitempty"`
+	ConnectionID   string       `json:"connection_id,omitempty"`
+	RemoteKind     string       `json:"remote_kind,omitempty"`
 	SessionCount   int          `json:"session_count"`
 	CommitCount    int          `json:"commit_count"`
+	WIPCount       int          `json:"wip_count,omitempty"`
 	TaskCount      int          `json:"task_count"`
 	SQLAuditCount  int          `json:"sql_audit_count"`
 	MeetingCount   int          `json:"meeting_count"`
@@ -79,6 +84,8 @@ type DigestSummaryStats struct {
 	ProjectCount    int `json:"project_count"`
 	SessionCount    int `json:"session_count"`
 	CommitCount     int `json:"commit_count"`
+	WIPCount        int `json:"wip_count,omitempty"`
+	FilteredCICount int `json:"filtered_ci_count,omitempty"`
 	TaskCount       int `json:"task_count"`
 	CheckpointCount int `json:"checkpoint_count"`
 	SQLAuditCount   int `json:"sql_audit_count"`
@@ -102,12 +109,13 @@ type DigestBundle struct {
 }
 
 type projectBucket struct {
-	key        string
-	name       string
-	workspace  string
-	remote     bool
-	group      *DigestProjectGroup
-	seenItems  map[string]bool
+	key          string
+	name         string
+	workspace    string
+	connectionID string
+	remote       bool
+	group        *DigestProjectGroup
+	seenItems    map[string]bool
 }
 
 func boolOrDefault(ptr *bool, def bool) bool {
@@ -213,11 +221,17 @@ func stableItemID(parts ...string) string {
 }
 
 // Collect gathers real multi-source work evidence across sessions, tasks,
-// checkpoints, local git logs, and DBX SQL audit logs within the requested time window.
+// checkpoints, local & remote (WSL/SSH) git logs and uncommitted WIP changes,
+// office documents, meetings, and DBX SQL audit logs within the requested time window.
 func (h *handler) Collect(ctx context.Context, req CollectRequest) (*DigestBundle, error) {
 	fromTime, toTime := parseTimeRange(req.From, req.To)
 	incSessions := boolOrDefault(req.IncludeSessions, true)
 	incGit := boolOrDefault(req.IncludeGit, true)
+	incUncommitted := incGit
+	if req.IncludeUncommitted != nil {
+		incUncommitted = *req.IncludeUncommitted
+	}
+	skipCICommits := boolOrDefault(req.SkipCICommits, true)
 	incTasks := boolOrDefault(req.IncludeTasks, false)
 	incCheckpoints := boolOrDefault(req.IncludeCheckpoints, true)
 	incSQLAudit := boolOrDefault(req.IncludeSQLAudit, true)
@@ -242,11 +256,13 @@ func (h *handler) Collect(ctx context.Context, req CollectRequest) (*DigestBundl
 	buckets := make(map[string]*projectBucket)
 	availableMap := make(map[string]ProjectOption)
 
-	ensureBucket := func(key, name, workspace string, remote bool) *projectBucket {
+	ensureBucket := func(key, name, workspace, connectionID string) *projectBucket {
 		k := strings.ToLower(strings.TrimSpace(key))
 		if k == "" {
 			k = "general"
 		}
+		connID := strings.TrimSpace(connectionID)
+		remote := isRemoteConnection(connID)
 		if b, exists := buckets[k]; exists {
 			if b.workspace == "" && workspace != "" {
 				b.workspace = workspace
@@ -256,22 +272,35 @@ func (h *handler) Collect(ctx context.Context, req CollectRequest) (*DigestBundl
 				b.name = name
 				b.group.ProjectName = name
 			}
+			if !b.remote && remote {
+				b.connectionID = connID
+				b.remote = true
+				b.group.ConnectionID = connID
+				b.group.RemoteKind = remoteKindLabel(connID)
+			} else if b.connectionID == "" && connID != "" {
+				b.connectionID = connID
+				b.group.ConnectionID = connID
+			}
 			return b
 		}
 		if name == "" {
 			name = "通用工作区"
 		}
+		remoteKind := remoteKindLabel(connID)
 		b := &projectBucket{
-			key:       k,
-			name:      name,
-			workspace: workspace,
-			remote:    remote,
-			seenItems: make(map[string]bool),
+			key:          k,
+			name:         name,
+			workspace:    workspace,
+			connectionID: connID,
+			remote:       remote,
+			seenItems:    make(map[string]bool),
 			group: &DigestProjectGroup{
-				ProjectKey:  k,
-				ProjectName: name,
-				Workspace:   workspace,
-				Items:       make([]DigestItem, 0),
+				ProjectKey:   k,
+				ProjectName:  name,
+				Workspace:    workspace,
+				ConnectionID: connID,
+				RemoteKind:   remoteKind,
+				Items:        make([]DigestItem, 0),
 			},
 		}
 		buckets[k] = b
@@ -334,14 +363,14 @@ func (h *handler) Collect(ctx context.Context, req CollectRequest) (*DigestBundl
 				pName := stringField(p["project_name"])
 				pID := stringField(p["project_id"])
 				connID := stringField(p["connection_id"])
-				isRemote := connID != "" && connID != "local"
+				isRemote := isRemoteConnection(connID)
 				if localOnly && isRemote {
 					continue
 				}
 				key, display := normalizeProjectKey(ws, pName, pID)
 				registerAvailable(key, display, ws)
 				if projectAllowed(key) {
-					ensureBucket(key, display, ws, isRemote)
+					ensureBucket(key, display, ws, connID)
 				}
 			}
 		}
@@ -360,7 +389,7 @@ func (h *handler) Collect(ctx context.Context, req CollectRequest) (*DigestBundl
 				pName := stringField(s["project_name"])
 				pID := stringField(s["project_id"])
 				connID := stringField(s["connection_id"])
-				isRemote := connID != "" && connID != "local"
+				isRemote := isRemoteConnection(connID)
 				if localOnly && isRemote {
 					continue
 				}
@@ -392,8 +421,14 @@ func (h *handler) Collect(ctx context.Context, req CollectRequest) (*DigestBundl
 					sessionsByID[sessID] = meta
 				}
 				registerAvailable(key, display, ws)
+				if existing, exists := buckets[key]; exists && !existing.remote && isRemote {
+					ensureBucket(key, display, ws, connID)
+				}
 				if inRange && projectAllowed(key) {
 					inRangeSessions = append(inRangeSessions, meta)
+					if incGit || incUncommitted {
+						ensureBucket(key, display, ws, connID)
+					}
 				}
 			}
 		}
@@ -499,7 +534,7 @@ func (h *handler) Collect(ctx context.Context, req CollectRequest) (*DigestBundl
 				}
 				meta := res.meta
 				msgs := res.msgs
-				b := ensureBucket(meta.projectKey, meta.projectName, meta.workspace, meta.connectionID != "" && meta.connectionID != "local")
+				b := ensureBucket(meta.projectKey, meta.projectName, meta.workspace, meta.connectionID)
 
 				var userGoals []string
 				var assistantNotes []string
@@ -594,7 +629,7 @@ func (h *handler) Collect(ctx context.Context, req CollectRequest) (*DigestBundl
 					if !projectAllowed(pKey) || perProjectTasks[pKey] >= 25 {
 						continue
 					}
-					b := ensureBucket(pKey, pName, meta.workspace, meta.connectionID != "" && meta.connectionID != "local")
+					b := ensureBucket(pKey, pName, meta.workspace, meta.connectionID)
 					status := strings.TrimSpace(stringField(r["status"]))
 					kind := strings.TrimSpace(stringField(r["kind"]))
 					item := DigestItem{
@@ -660,7 +695,7 @@ func (h *handler) Collect(ctx context.Context, req CollectRequest) (*DigestBundl
 					if !projectAllowed(pKey) {
 						continue
 					}
-					ensureBucket(pKey, pName, ws, meta.connectionID != "" && meta.connectionID != "local")
+					ensureBucket(pKey, pName, ws, meta.connectionID)
 
 					agg := byProject[pKey]
 					if agg == nil {
@@ -718,46 +753,121 @@ func (h *handler) Collect(ctx context.Context, req CollectRequest) (*DigestBundl
 		}
 	}
 
-	// 4. Local read-only Git log commits for discovered project workspaces
-	if incGit {
+	// 4. Local & Remote (WSL/SSH) read-only Git log commits + uncommitted WIP working-tree changes
+	filteredCITotal := 0
+	if incGit || incUncommitted {
+		resolver := h.getTargetFS()
+		type gitJob struct {
+			bucket *projectBucket
+			ws     string
+			connID string
+		}
+		jobs := make([]gitJob, 0, len(buckets))
 		seenWorkspaces := make(map[string]bool)
 		for _, b := range buckets {
-			if b.remote || strings.TrimSpace(b.workspace) == "" {
-				continue
-			}
 			ws := strings.TrimSpace(b.workspace)
-			wsNorm := strings.ToLower(ws)
-			if seenWorkspaces[wsNorm] {
+			if ws == "" {
 				continue
 			}
-			seenWorkspaces[wsNorm] = true
-			commits := collectLocalGitCommits(ctx, ws, fromTime, toTime, 50)
-			for _, c := range commits {
-				summary := fmt.Sprintf("提交 %s（作者：%s）", c.hash, c.author)
-				if c.filesChanged > 0 || c.insertions > 0 || c.deletions > 0 {
-					summary += fmt.Sprintf(" · %d 个文件 (+%d / -%d)", c.filesChanged, c.insertions, c.deletions)
-				}
-				item := DigestItem{
-					ItemID:    stableItemID("git", b.key, c.hash),
-					Kind:      "git_commit",
-					Title:     c.subject,
-					Summary:   summary,
-					Timestamp: c.dateISO,
-					Meta: map[string]any{
+			if b.remote && (localOnly || resolver == nil) {
+				continue
+			}
+			dedupKey := strings.ToLower(strings.TrimSpace(b.connectionID)) + "\x00" + strings.ToLower(ws)
+			if seenWorkspaces[dedupKey] {
+				continue
+			}
+			seenWorkspaces[dedupKey] = true
+			jobs = append(jobs, gitJob{
+				bucket: b,
+				ws:     ws,
+				connID: b.connectionID,
+			})
+		}
+
+		if len(jobs) > 0 {
+			gitResults := make([]gitWorkspaceResult, len(jobs))
+			sem := make(chan struct{}, 4)
+			var wg sync.WaitGroup
+			for idx, job := range jobs {
+				idx := idx
+				job := job
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					sem <- struct{}{}
+					defer func() { <-sem }()
+					gitResults[idx] = collectWorkspaceGit(
+						ctx,
+						resolver,
+						job.connID,
+						job.ws,
+						fromTime,
+						toTime,
+						50,
+						incGit,
+						skipCICommits,
+						incUncommitted,
+					)
+				}()
+			}
+			wg.Wait()
+
+			nowUTC := time.Now().UTC()
+			for idx, job := range jobs {
+				b := job.bucket
+				res := gitResults[idx]
+				filteredCITotal += res.filteredCICount
+				hadCheckpointStats := b.group.FilesChanged > 0 || b.group.Insertions > 0 || b.group.Deletions > 0
+
+				for _, c := range res.commits {
+					summary := fmt.Sprintf("提交 %s（作者：%s）", c.hash, c.author)
+					if c.filesChanged > 0 || c.insertions > 0 || c.deletions > 0 {
+						summary += fmt.Sprintf(" · %d 个文件 (+%d / -%d)", c.filesChanged, c.insertions, c.deletions)
+					}
+					meta := map[string]any{
 						"commit_hash":   c.hash,
 						"author":        c.author,
 						"files_changed": c.filesChanged,
 						"insertions":    c.insertions,
 						"deletions":     c.deletions,
-					},
+					}
+					if b.remote {
+						meta["is_remote"] = true
+						meta["connection_id"] = b.connectionID
+						meta["remote_kind"] = remoteKindLabel(b.connectionID)
+					}
+					item := DigestItem{
+						ItemID:    stableItemID("git", b.key, c.hash),
+						Kind:      "git_commit",
+						Title:     c.subject,
+						Summary:   summary,
+						Timestamp: c.dateISO,
+						Meta:      meta,
+					}
+					if addItem(b, item) {
+						b.group.CommitCount++
+						// Add git diff stats when checkpoints weren't recorded for this project
+						if !hadCheckpointStats {
+							b.group.FilesChanged += c.filesChanged
+							b.group.Insertions += c.insertions
+							b.group.Deletions += c.deletions
+						}
+					}
 				}
-				if addItem(b, item) {
-					b.group.CommitCount++
-					// Add git diff stats when checkpoints weren't recorded for this project
-					if b.group.FilesChanged == 0 && b.group.Insertions == 0 && b.group.Deletions == 0 {
-						b.group.FilesChanged += c.filesChanged
-						b.group.Insertions += c.insertions
-						b.group.Deletions += c.deletions
+
+				if res.wip != nil && res.wip.hasChanges() {
+					wipItem := formatWIPDigestItem(b, res.wip, nowUTC)
+					if addItem(b, wipItem) {
+						b.group.WIPCount++
+						if !hadCheckpointStats {
+							wipFiles := res.wip.filesChanged
+							if wipFiles == 0 {
+								wipFiles = len(res.wip.files)
+							}
+							b.group.FilesChanged += wipFiles
+							b.group.Insertions += res.wip.insertions
+							b.group.Deletions += res.wip.deletions
+						}
 					}
 				}
 			}
@@ -808,7 +918,7 @@ func (h *handler) Collect(ctx context.Context, req CollectRequest) (*DigestBundl
 			var targetBucket *projectBucket
 			if entry.SessionID != "" {
 				if meta, ok := sessionsByID[entry.SessionID]; ok && projectAllowed(meta.projectKey) {
-					targetBucket = ensureBucket(meta.projectKey, meta.projectName, meta.workspace, false)
+					targetBucket = ensureBucket(meta.projectKey, meta.projectName, meta.workspace, meta.connectionID)
 				}
 			}
 			if targetBucket == nil && entry.ProjectKey != "" {
@@ -824,7 +934,7 @@ func (h *handler) Collect(ctx context.Context, req CollectRequest) (*DigestBundl
 				if !projectAllowed("db-operations") {
 					continue
 				}
-				targetBucket = ensureBucket("db-operations", "数据库变更与查询", "", false)
+				targetBucket = ensureBucket("db-operations", "数据库变更与查询", "", "")
 			}
 
 			envTag := "非生产"
@@ -907,7 +1017,7 @@ func (h *handler) Collect(ctx context.Context, req CollectRequest) (*DigestBundl
 							if !projectAllowed(pKey) {
 								continue
 							}
-							targetBucket = ensureBucket(pKey, pName, ws, false)
+							targetBucket = ensureBucket(pKey, pName, ws, "")
 						} else if pk := strings.ToLower(strings.TrimSpace(m.ProjectKey)); pk != "" {
 							if existing, ok := buckets[pk]; ok {
 								if !projectAllowed(pk) {
@@ -921,7 +1031,7 @@ func (h *handler) Collect(ctx context.Context, req CollectRequest) (*DigestBundl
 							if !projectAllowed("meetings") {
 								continue
 							}
-							targetBucket = ensureBucket("meetings", "会议纪要", "", false)
+							targetBucket = ensureBucket("meetings", "会议纪要", "", "")
 						}
 						var parts []string
 						if s := strings.TrimSpace(m.Summary); s != "" {
@@ -986,7 +1096,9 @@ func (h *handler) Collect(ctx context.Context, req CollectRequest) (*DigestBundl
 
 	// Build sorted final groups (exclude empty buckets) & aggregate KPI stats
 	groups := make([]DigestProjectGroup, 0, len(buckets))
-	var stats DigestSummaryStats
+	stats := DigestSummaryStats{
+		FilteredCICount: filteredCITotal,
+	}
 	for _, b := range buckets {
 		if len(b.group.Items) == 0 {
 			continue
@@ -998,6 +1110,7 @@ func (h *handler) Collect(ctx context.Context, req CollectRequest) (*DigestBundl
 		stats.ProjectCount++
 		stats.SessionCount += b.group.SessionCount
 		stats.CommitCount += b.group.CommitCount
+		stats.WIPCount += b.group.WIPCount
 		stats.TaskCount += b.group.TaskCount
 		stats.SQLAuditCount += b.group.SQLAuditCount
 		stats.MeetingCount += b.group.MeetingCount
@@ -1047,6 +1160,7 @@ type gitCommitRecord struct {
 	hash         string
 	dateISO      string
 	author       string
+	authorEmail  string
 	subject      string
 	filesChanged int
 	insertions   int
@@ -1075,7 +1189,7 @@ func collectLocalGitCommits(ctx context.Context, workspace string, from, to time
 		"--no-merges",
 		"-n", strconv.Itoa(limit),
 		"--date=iso-strict",
-		"--pretty=format:@@@%h\x1f%aI\x1f%an\x1f%s",
+		"--pretty=format:@@@%h%x1f%aI%x1f%an%x1f%ae%x1f%s",
 		"--shortstat",
 	)
 	configureSubprocess(cmd)
@@ -1083,39 +1197,7 @@ func collectLocalGitCommits(ctx context.Context, workspace string, from, to time
 	if err != nil || len(out) == 0 {
 		return nil
 	}
-
-	var records []gitCommitRecord
-	lines := strings.Split(strings.ReplaceAll(string(out), "\r\n", "\n"), "\n")
-	for _, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" {
-			continue
-		}
-		if strings.HasPrefix(trimmed, "@@@") {
-			parts := strings.Split(strings.TrimPrefix(trimmed, "@@@"), "\x1f")
-			if len(parts) < 4 {
-				continue
-			}
-			records = append(records, gitCommitRecord{
-				hash:    strings.TrimSpace(parts[0]),
-				dateISO: strings.TrimSpace(parts[1]),
-				author:  strings.TrimSpace(parts[2]),
-				subject: strings.TrimSpace(parts[3]),
-			})
-		} else if len(records) > 0 && strings.Contains(trimmed, "changed") {
-			cur := &records[len(records)-1]
-			if m := gitFilesRe.FindStringSubmatch(trimmed); m != nil {
-				cur.filesChanged, _ = strconv.Atoi(m[1])
-			}
-			if m := gitInsRe.FindStringSubmatch(trimmed); m != nil {
-				cur.insertions, _ = strconv.Atoi(m[1])
-			}
-			if m := gitDelRe.FindStringSubmatch(trimmed); m != nil {
-				cur.deletions, _ = strconv.Atoi(m[1])
-			}
-		}
-	}
-	return records
+	return parseGitLogOutput(string(out))
 }
 
 type sqlAuditLine struct {

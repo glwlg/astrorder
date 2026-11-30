@@ -114,7 +114,7 @@ func TestGitLabBuiltinPluginManifestValid(t *testing.T) {
 	if m.ID != PluginID || m.Backend.Type != pluginhost.BackendTypeBuiltin || m.Settings.Mode != pluginhost.SettingsModeCustomUI {
 		t.Fatalf("unexpected manifest header: %+v", m)
 	}
-	if len(m.Contributes.UISlots) != 3 || len(m.Contributes.SidecarPanels) != 1 || len(m.Contributes.AgentCapabilities) != 3 || len(m.Contributes.SignalProviders) != 1 {
+	if len(m.Contributes.UISlots) != 3 || len(m.Contributes.SidecarPanels) != 1 || len(m.Contributes.AgentCapabilities) != 6 || len(m.Contributes.SignalProviders) != 1 {
 		t.Fatalf("unexpected manifest contributes: %+v", m.Contributes)
 	}
 }

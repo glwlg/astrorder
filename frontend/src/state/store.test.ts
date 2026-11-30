@@ -564,4 +564,61 @@ describe('shared runtime store', () => {
     })
     expect(useAstrorderStore.getState().liveActivityAt[key]).toBeUndefined()
   })
+
+  it('evicts oldest inactive message scopes when total cached message count or char budget is exceeded', () => {
+    const store = useAstrorderStore.getState()
+    // Seed 4 idle sessions + 1 running session (total 5 < 12 scope cap) with large text payloads
+    store.hydrateBootstrap({
+      protocol_version: 1,
+      cursor: 1,
+      agents: [],
+      sessions: [
+        { ...session, id: 'idle-oldest', status: 'idle' },
+        { ...session, id: 'running-protected', status: 'running' },
+        { ...session, id: 'idle-mid', status: 'idle' },
+        { ...session, id: 'idle-recent', status: 'idle' },
+      ],
+    })
+    const bigText = 'x'.repeat(1_200_000)
+    store.mergeMessages(session.agent_id, 'idle-oldest', [
+      { ...message('m-oldest', bigText), session_id: 'idle-oldest' },
+    ])
+    store.mergeMessages(session.agent_id, 'running-protected', [
+      { ...message('m-running', bigText), session_id: 'running-protected' },
+    ])
+    store.mergeMessages(session.agent_id, 'idle-mid', [
+      { ...message('m-mid', bigText), session_id: 'idle-mid' },
+    ])
+    // Pushing a 4th 1.2M-char scope crosses MAX_CACHED_TOTAL_CHARS (3.5M) -> evicts oldest non-protected scope
+    store.mergeMessages(session.agent_id, 'idle-recent', [
+      { ...message('m-recent', bigText), session_id: 'idle-recent' },
+    ])
+
+    const cached = useAstrorderStore.getState().messages
+    expect(cached[`${session.agent_id}::idle-oldest`]).toBeUndefined()
+    expect(cached[`${session.agent_id}::running-protected`]).toBeDefined()
+    expect(cached[`${session.agent_id}::idle-recent`]).toBeDefined()
+
+    // Once running-protected transitions back to idle via session.upsert and exceeds budget,
+    // background pruning evicts it while keeping the most recent active scope.
+    store.applyEvent({
+      id: 'bg-more-1',
+      cursor: 20,
+      type: 'message.upsert',
+      agent_id: session.agent_id,
+      session_id: 'idle-mid',
+      data: { ...message('m-mid-2', bigText), session_id: 'idle-mid' },
+    })
+    store.applyEvent({
+      id: 'running-now-idle',
+      cursor: 21,
+      type: 'session.upsert',
+      agent_id: session.agent_id,
+      session_id: 'running-protected',
+      data: { ...session, id: 'running-protected', status: 'idle' },
+    })
+    const afterIdle = useAstrorderStore.getState().messages
+    expect(afterIdle[`${session.agent_id}::running-protected`]).toBeUndefined()
+    expect(afterIdle[`${session.agent_id}::idle-recent`]).toBeDefined()
+  })
 })

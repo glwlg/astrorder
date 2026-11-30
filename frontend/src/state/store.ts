@@ -68,6 +68,7 @@ markOutboxError: (
     status?: OutboxStatus,
   ) => void
   applyEvent: (event: EventEnvelope) => void
+  applyEvents: (events: EventEnvelope[]) => void
   applyMessageDeltas: (events: EventEnvelope[]) => void
   setDraft: (agentId: string, sessionId: string, draft: DraftState) => void
   setDraftText: (agentId: string, sessionId: string, text: string) => void
@@ -84,6 +85,8 @@ markOutboxError: (
 const emptyDraft = (): DraftState => ({ text: '', attachments: [], sessionRefs: [] })
 const MAX_SEEN_EVENT_IDS = 1024
 const MAX_CACHED_MESSAGE_SESSIONS = 12
+const MAX_CACHED_TOTAL_MESSAGES = 2_400
+const MAX_CACHED_TOTAL_CHARS = 3_500_000
 const MAX_CACHED_TASKS = 800
 const LIVE_ACTIVITY_REFRESH_MS = 5000
 export const LIVE_ACTIVITY_MS = 15_000
@@ -117,6 +120,21 @@ function isProtectedSessionScope(state: AstrorderStore, key: string, activeKey: 
   return false
 }
 
+function measureMessageScopeWeight(scope: Record<string, Message> | undefined): { count: number; chars: number } {
+  if (!scope) return { count: 0, chars: 0 }
+  let count = 0
+  let chars = 0
+  for (const msg of Object.values(scope)) {
+    if (!msg) continue
+    count += 1
+    chars += msg.text ? msg.text.length : 0
+    if (msg.tool && typeof msg.tool.output === 'string') {
+      chars += msg.tool.output.length
+    }
+  }
+  return { count, chars }
+}
+
 function pruneInactiveMessageScopes(
   state: AstrorderStore,
   activeKey: string,
@@ -124,13 +142,40 @@ function pruneInactiveMessageScopes(
   messageEventRevisions: Record<string, Record<string, number>>,
   messageCatchUps: Record<string, Record<string, string>>,
   messageStreams: Record<string, Record<string, true>>,
+  touchActive = true,
 ): Pick<AstrorderStore, 'messages' | 'messageEventRevisions' | 'messageCatchUps' | 'messageStreams'> {
-  touchSessionScope(activeKey)
-  const totalScopes = Object.keys(messages).length
-  if (totalScopes <= MAX_CACHED_MESSAGE_SESSIONS) {
+  if (touchActive && activeKey) {
+    touchSessionScope(activeKey)
+  }
+  const scopeKeys = Object.keys(messages)
+  const trackedSet = new Set(sessionAccessOrder)
+  const untracked: string[] = []
+  for (const key of scopeKeys) {
+    if (!trackedSet.has(key)) untracked.push(key)
+  }
+  if (untracked.length > 0) {
+    sessionAccessOrder = [...untracked, ...sessionAccessOrder]
+  }
+
+  let totalScopes = scopeKeys.length
+  let totalMessages = 0
+  let totalChars = 0
+  const weights = new Map<string, { count: number; chars: number }>()
+  for (const key of scopeKeys) {
+    const w = measureMessageScopeWeight(messages[key])
+    weights.set(key, w)
+    totalMessages += w.count
+    totalChars += w.chars
+  }
+
+  if (
+    totalScopes <= MAX_CACHED_MESSAGE_SESSIONS &&
+    totalMessages <= MAX_CACHED_TOTAL_MESSAGES &&
+    totalChars <= MAX_CACHED_TOTAL_CHARS
+  ) {
     return { messages, messageEventRevisions, messageCatchUps, messageStreams }
   }
-  let overflow = totalScopes - MAX_CACHED_MESSAGE_SESSIONS
+
   const nextMessages = { ...messages }
   let nextRevisions = messageEventRevisions
   let nextCatchUps = messageCatchUps
@@ -139,7 +184,12 @@ function pruneInactiveMessageScopes(
 
   for (const key of sessionAccessOrder) {
     if (!(key in nextMessages)) continue
-    if (overflow > 0 && !isProtectedSessionScope(state, key, activeKey)) {
+    const overBudget =
+      totalScopes > MAX_CACHED_MESSAGE_SESSIONS ||
+      totalMessages > MAX_CACHED_TOTAL_MESSAGES ||
+      totalChars > MAX_CACHED_TOTAL_CHARS
+    if (overBudget && !isProtectedSessionScope(state, key, activeKey)) {
+      const w = weights.get(key)
       delete nextMessages[key]
       if (key in nextRevisions) {
         if (nextRevisions === messageEventRevisions) nextRevisions = { ...messageEventRevisions }
@@ -153,7 +203,11 @@ function pruneInactiveMessageScopes(
         if (nextStreams === messageStreams) nextStreams = { ...messageStreams }
         delete nextStreams[key]
       }
-      overflow -= 1
+      totalScopes -= 1
+      if (w) {
+        totalMessages -= w.count
+        totalChars -= w.chars
+      }
       continue
     }
     remainingOrder.push(key)
@@ -195,10 +249,24 @@ function scheduleActivityExpiry(activity: Record<string, number>): void {
   if (!timestamps.length) return
   const delay = Math.max(0, Math.min(...timestamps) + LIVE_ACTIVITY_MS - Date.now())
   activityExpiryTimer = setTimeout(() => {
-    const current = useAstrorderStore.getState().liveActivityAt
-    const remaining = Object.fromEntries(Object.entries(current).filter(([, at]) => Date.now() - at < LIVE_ACTIVITY_MS))
-    useAstrorderStore.setState({ liveActivityAt: remaining })
-    scheduleActivityExpiry(remaining)
+    useAstrorderStore.setState((state) => {
+      const remaining = Object.fromEntries(
+        Object.entries(state.liveActivityAt).filter(([, at]) => Date.now() - at < LIVE_ACTIVITY_MS),
+      )
+      scheduleActivityExpiry(remaining)
+      const nextState = { ...state, liveActivityAt: remaining }
+      const activeKey = sessionAccessOrder[sessionAccessOrder.length - 1] || ''
+      const pruned = pruneInactiveMessageScopes(
+        nextState,
+        activeKey,
+        nextState.messages,
+        nextState.messageEventRevisions,
+        nextState.messageCatchUps,
+        nextState.messageStreams,
+        false,
+      )
+      return { liveActivityAt: remaining, ...pruned }
+    })
   }, delay)
 }
 
@@ -424,6 +492,254 @@ function normalizeApproval(event: EventEnvelope): Approval | null {
   }
 }
 
+function reduceSingleEvent(state: AstrorderStore, event: EventEnvelope): {
+  next: AstrorderStore
+  changed: boolean
+  shouldPruneMessages: boolean
+} {
+  const eventKey = JSON.stringify([event.agent_id, event.id])
+  if (!eventIsNew(eventKey, state.seenEventIds)) {
+    return { next: state, changed: false, shouldPruneMessages: false }
+  }
+  const seenEventIds = rememberEvent(state.seenEventIds, eventKey)
+  const base: Partial<AstrorderStore> = {
+    seenEventIds,
+    cursor: Math.max(state.cursor, event.cursor),
+  }
+
+  if (event.type === 'resync_required') {
+    return { next: { ...state, ...base, resyncRequired: true }, changed: true, shouldPruneMessages: false }
+  }
+
+  if (event.type === 'bot_group.upsert') {
+    const group = event.data as unknown as BotGroup
+    if (!group.id) return { next: { ...state, ...base }, changed: true, shouldPruneMessages: false }
+    const revision = state.botGroupRevision + 1
+    return {
+      next: {
+        ...state,
+        ...base,
+        botGroups: { ...state.botGroups, [group.id]: group },
+        botGroupRevision: revision,
+        botGroupEventRevisions: { ...state.botGroupEventRevisions, [group.id]: revision },
+      },
+      changed: true,
+      shouldPruneMessages: false,
+    }
+  }
+  if (event.type === 'bot_group.delete') {
+    const id = event.data.id
+    const botGroups = { ...state.botGroups }
+    if (typeof id !== 'string') return { next: { ...state, ...base }, changed: true, shouldPruneMessages: false }
+    delete botGroups[id]
+    const revision = state.botGroupRevision + 1
+    return {
+      next: {
+        ...state,
+        ...base,
+        botGroups,
+        botGroupRevision: revision,
+        botGroupEventRevisions: { ...state.botGroupEventRevisions, [id]: revision },
+      },
+      changed: true,
+      shouldPruneMessages: false,
+    }
+  }
+
+  if (event.type === 'agent.upsert') {
+    const agent = event.data as unknown as Agent
+    if (!agent.id) return { next: { ...state, ...base }, changed: true, shouldPruneMessages: false }
+    return {
+      next: { ...state, ...base, agents: { ...state.agents, [agent.id]: agent } },
+      changed: true,
+      shouldPruneMessages: false,
+    }
+  }
+
+  if (event.type === 'agent.connection_choice') {
+    if (event.cursor <= state.cursor) return { next: { ...state, ...base }, changed: true, shouldPruneMessages: false }
+    const { key, enabled } = event.data
+    if (typeof key !== 'string' || typeof enabled !== 'boolean') {
+      return { next: { ...state, ...base }, changed: true, shouldPruneMessages: false }
+    }
+    const disabledAgentConnections = new Set(state.disabledAgentConnections)
+    if (enabled) disabledAgentConnections.delete(key)
+    else disabledAgentConnections.add(key)
+    return { next: { ...state, ...base, disabledAgentConnections }, changed: true, shouldPruneMessages: false }
+  }
+
+  if (event.type === 'project.upsert') {
+    const project = event.data as unknown as Project
+    if (!project.id || !project.source_id || !project.project_id) {
+      return { next: { ...state, ...base }, changed: true, shouldPruneMessages: false }
+    }
+    return {
+      next: { ...state, ...base, projects: { ...state.projects, [project.id]: project } },
+      changed: true,
+      shouldPruneMessages: false,
+    }
+  }
+
+  if (event.type === 'project.delete') {
+    const data = event.data as {
+      project_key?: string
+      project_id?: string
+      source_id?: string
+      workspace?: string
+      deleted_sessions?: Array<{ agent_id: string; id: string }>
+    }
+    const nextProjects = { ...state.projects }
+    for (const [pKey, p] of Object.entries(nextProjects)) {
+      if (
+        pKey === data?.project_key ||
+        p.id === data?.project_key ||
+        (data?.project_id && p.project_id === data.project_id && (!data.source_id || p.source_id === data.source_id)) ||
+        (data?.workspace && p.workspace === data.workspace)
+      ) {
+        delete nextProjects[pKey]
+      }
+    }
+    const nextSessions = { ...state.sessions }
+    for (const s of data?.deleted_sessions || []) {
+      delete nextSessions[scopeKey(s.agent_id, s.id)]
+    }
+    return {
+      next: { ...state, ...base, projects: nextProjects, sessions: nextSessions },
+      changed: true,
+      shouldPruneMessages: false,
+    }
+  }
+
+  if (event.type === 'session.upsert') {
+    const session = event.data as unknown as Session
+    if (!session.id || !session.agent_id) return { next: { ...state, ...base }, changed: true, shouldPruneMessages: false }
+    const key = scopeKey(session.agent_id, session.id)
+    const prev = state.sessions[key]
+    const mergedSession = Boolean(session.ephemeral) || Boolean(prev?.ephemeral)
+      ? { ...session, ephemeral: true }
+      : session
+    const nextLiveActivity = mergedSession.status === 'error'
+      ? clearLiveActivity(state.liveActivityAt, key)
+      : mergedSession.status === 'idle'
+        ? settleLiveActivityOnIdle(state, key, prev)
+        : state.liveActivityAt
+    const becameInactive =
+      (mergedSession.status === 'idle' || mergedSession.status === 'error') &&
+      prev?.status !== mergedSession.status
+    return {
+      next: {
+        ...state,
+        ...base,
+        sessions: { ...state.sessions, [key]: mergedSession },
+        liveActivityAt: nextLiveActivity,
+      },
+      changed: true,
+      shouldPruneMessages: becameInactive,
+    }
+  }
+
+  if (event.type === 'session.delete') {
+    const data = event.data as { id?: string; agent_id?: string }
+    const delSessionId = data?.id || event.session_id
+    const delAgentId = data?.agent_id || event.agent_id
+    if (!delSessionId || !delAgentId) return { next: { ...state, ...base }, changed: true, shouldPruneMessages: false }
+    const key = scopeKey(delAgentId, delSessionId)
+    const nextSessions = { ...state.sessions }
+    delete nextSessions[key]
+    return { next: { ...state, ...base, sessions: nextSessions }, changed: true, shouldPruneMessages: false }
+  }
+
+  if (event.type === 'message.upsert' || event.type === 'message.delta') {
+    const msgPatch = liveMessageUpdate(state, event)
+    return {
+      next: msgPatch ? { ...state, ...base, ...msgPatch } : { ...state, ...base },
+      changed: true,
+      shouldPruneMessages: Boolean(msgPatch && event.type === 'message.upsert'),
+    }
+  }
+
+  if (event.type === 'command.upsert') {
+    const command = event.data as unknown as Command
+    if (!command.id || !command.session_id || !command.agent_id) {
+      return { next: { ...state, ...base }, changed: true, shouldPruneMessages: false }
+    }
+    const next = mergeCommandIntoState({ ...state, ...base }, command)
+    const key = scopeKey(command.agent_id, command.session_id)
+    const shouldClear = command.state === 'cancelled' || command.state === 'failed'
+    return {
+      next: {
+        ...state,
+        ...base,
+        ...next,
+        ...(shouldClear ? { liveActivityAt: clearLiveActivity(state.liveActivityAt, key) } : {}),
+      },
+      changed: true,
+      shouldPruneMessages: shouldClear,
+    }
+  }
+
+  if (event.type === 'task.upsert' || event.type === 'task.live') {
+    const task = event.data as unknown as Task
+    if (!task.id || !task.session_id || !task.agent_id) {
+      return { next: { ...state, ...base }, changed: true, shouldPruneMessages: false }
+    }
+    const key = taskKey(task)
+    const sessionKey = scopeKey(task.agent_id, task.session_id)
+    const protectedScopes = new Set(sessionAccessOrder.slice(-6))
+    protectedScopes.add(sessionKey)
+    const nextTasks = pruneTaskMap(
+      { ...state.tasks, [key]: { ...state.tasks[key], ...task } },
+      protectedScopes,
+    )
+    return {
+      next: {
+        ...state,
+        ...base,
+        tasks: nextTasks,
+        liveActivityAt: task.progress?.blocking === false || !['running', 'waiting_approval'].includes(task.status)
+          ? state.liveActivityAt : touchLiveActivity(state.liveActivityAt, sessionKey),
+      },
+      changed: true,
+      shouldPruneMessages: false,
+    }
+  }
+
+  if (event.type === 'approval.upsert') {
+    const approval = normalizeApproval(event)
+    if (!approval) return { next: { ...state, ...base }, changed: true, shouldPruneMessages: false }
+    return {
+      next: { ...state, ...base, approvals: { ...state.approvals, [approval.id]: approval } },
+      changed: true,
+      shouldPruneMessages: false,
+    }
+  }
+
+  return { next: { ...state, ...base }, changed: true, shouldPruneMessages: false }
+}
+
+function finalizePrunedState(next: AstrorderStore, shouldPruneMessages: boolean): AstrorderStore {
+  if (!shouldPruneMessages) return next
+  const activeKey = sessionAccessOrder[sessionAccessOrder.length - 1] || ''
+  const pruned = pruneInactiveMessageScopes(
+    next,
+    activeKey,
+    next.messages,
+    next.messageEventRevisions,
+    next.messageCatchUps,
+    next.messageStreams,
+    false,
+  )
+  if (
+    pruned.messages === next.messages &&
+    pruned.messageEventRevisions === next.messageEventRevisions &&
+    pruned.messageCatchUps === next.messageCatchUps &&
+    pruned.messageStreams === next.messageStreams
+  ) {
+    return next
+  }
+  return { ...next, ...pruned }
+}
+
 export const useAstrorderStore = create<AstrorderStore>((set) => ({
   agents: {},
   disabledAgentConnections: new Set(),
@@ -623,154 +939,26 @@ export const useAstrorderStore = create<AstrorderStore>((set) => ({
 
   applyEvent: (event) =>
     set((state) => {
-      const eventKey = JSON.stringify([event.agent_id, event.id])
-      if (!eventIsNew(eventKey, state.seenEventIds)) return state
-      const seenEventIds = rememberEvent(state.seenEventIds, eventKey)
-      const base = {
-        seenEventIds,
-        cursor: Math.max(state.cursor, event.cursor),
-      }
+      const result = reduceSingleEvent(state, event)
+      if (!result.changed) return state
+      return finalizePrunedState(result.next, result.shouldPruneMessages)
+    }),
 
-      if (event.type === 'resync_required') {
-        return { ...base, resyncRequired: true }
+  applyEvents: (events) =>
+    set((state) => {
+      if (events.length === 0) return state
+      let next = state
+      let changed = false
+      let shouldPruneMessages = false
+      for (const event of events) {
+        const result = reduceSingleEvent(next, event)
+        if (!result.changed) continue
+        next = result.next
+        changed = true
+        if (result.shouldPruneMessages) shouldPruneMessages = true
       }
-
-      if (event.type === 'bot_group.upsert') {
-        const group = event.data as unknown as BotGroup
-        if (!group.id) return base
-        const revision = state.botGroupRevision + 1
-        return { ...base, botGroups: { ...state.botGroups, [group.id]: group }, botGroupRevision: revision, botGroupEventRevisions: { ...state.botGroupEventRevisions, [group.id]: revision } }
-      }
-      if (event.type === 'bot_group.delete') {
-        const id = event.data.id
-        const botGroups = { ...state.botGroups }
-        if (typeof id !== 'string') return base
-        delete botGroups[id]
-        const revision = state.botGroupRevision + 1
-        return { ...base, botGroups, botGroupRevision: revision, botGroupEventRevisions: { ...state.botGroupEventRevisions, [id]: revision } }
-      }
-
-      if (event.type === 'agent.upsert') {
-        const agent = event.data as unknown as Agent
-        if (!agent.id) return base
-        return { ...base, agents: { ...state.agents, [agent.id]: agent } }
-      }
-
-      if (event.type === 'agent.connection_choice') {
-        if (event.cursor <= state.cursor) return base
-        const { key, enabled } = event.data
-        if (typeof key !== 'string' || typeof enabled !== 'boolean') return base
-        const disabledAgentConnections = new Set(state.disabledAgentConnections)
-        if (enabled) disabledAgentConnections.delete(key)
-        else disabledAgentConnections.add(key)
-        return { ...base, disabledAgentConnections }
-      }
-
-      if (event.type === 'project.upsert') {
-        const project = event.data as unknown as Project
-        if (!project.id || !project.source_id || !project.project_id) return base
-        return { ...base, projects: { ...state.projects, [project.id]: project } }
-      }
-
-      if (event.type === 'project.delete') {
-        const data = event.data as {
-          project_key?: string
-          project_id?: string
-          source_id?: string
-          workspace?: string
-          deleted_sessions?: Array<{ agent_id: string; id: string }>
-        }
-        const nextProjects = { ...state.projects }
-        for (const [pKey, p] of Object.entries(nextProjects)) {
-          if (
-            pKey === data?.project_key ||
-            p.id === data?.project_key ||
-            (data?.project_id && p.project_id === data.project_id && (!data.source_id || p.source_id === data.source_id)) ||
-            (data?.workspace && p.workspace === data.workspace)
-          ) {
-            delete nextProjects[pKey]
-          }
-        }
-        const nextSessions = { ...state.sessions }
-        for (const s of data?.deleted_sessions || []) {
-          delete nextSessions[scopeKey(s.agent_id, s.id)]
-        }
-        return { ...base, projects: nextProjects, sessions: nextSessions }
-      }
-
-      if (event.type === 'session.upsert') {
-        const session = event.data as unknown as Session
-        if (!session.id || !session.agent_id) return base
-        const key = scopeKey(session.agent_id, session.id)
-        const prev = state.sessions[key]
-        const mergedSession = Boolean(session.ephemeral) || Boolean(prev?.ephemeral)
-          ? { ...session, ephemeral: true }
-          : session
-        return {
-          ...base,
-          sessions: { ...state.sessions, [key]: mergedSession },
-          liveActivityAt: mergedSession.status === 'error'
-            ? clearLiveActivity(state.liveActivityAt, key)
-            : mergedSession.status === 'idle'
-              ? settleLiveActivityOnIdle(state, key, prev)
-              : state.liveActivityAt,
-        }
-      }
-
-      if (event.type === 'session.delete') {
-        const data = event.data as { id?: string; agent_id?: string }
-        const delSessionId = data?.id || event.session_id
-        const delAgentId = data?.agent_id || event.agent_id
-        if (!delSessionId || !delAgentId) return base
-        const key = scopeKey(delAgentId, delSessionId)
-        const nextSessions = { ...state.sessions }
-        delete nextSessions[key]
-        return { ...base, sessions: nextSessions }
-      }
-
-      if (event.type === 'message.upsert' || event.type === 'message.delta') {
-        return { ...base, ...liveMessageUpdate(state, event) }
-      }
-
-      if (event.type === 'command.upsert') {
-        const command = event.data as unknown as Command
-        if (!command.id || !command.session_id || !command.agent_id) return base
-        const next = mergeCommandIntoState({ ...state, ...base }, command)
-        const key = scopeKey(command.agent_id, command.session_id)
-        const shouldClear = command.state === 'cancelled' || command.state === 'failed'
-        return {
-          ...base,
-          ...next,
-          ...(shouldClear ? { liveActivityAt: clearLiveActivity(state.liveActivityAt, key) } : {}),
-        }
-      }
-
-      if (event.type === 'task.upsert' || event.type === 'task.live') {
-        const task = event.data as unknown as Task
-        if (!task.id || !task.session_id || !task.agent_id) return base
-        const key = taskKey(task)
-        const sessionKey = scopeKey(task.agent_id, task.session_id)
-        const protectedScopes = new Set(sessionAccessOrder.slice(-6))
-        protectedScopes.add(sessionKey)
-        const nextTasks = pruneTaskMap(
-          { ...state.tasks, [key]: { ...state.tasks[key], ...task } },
-          protectedScopes,
-        )
-        return {
-          ...base,
-          tasks: nextTasks,
-          liveActivityAt: task.progress?.blocking === false || !['running', 'waiting_approval'].includes(task.status)
-            ? state.liveActivityAt : touchLiveActivity(state.liveActivityAt, sessionKey),
-        }
-      }
-
-      if (event.type === 'approval.upsert') {
-        const approval = normalizeApproval(event)
-        if (!approval) return base
-        return { ...base, approvals: { ...state.approvals, [approval.id]: approval } }
-      }
-
-      return base
+      if (!changed) return state
+      return finalizePrunedState(next, shouldPruneMessages)
     }),
 
   applyMessageDeltas: (events) =>

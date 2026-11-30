@@ -1,17 +1,23 @@
-import { useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
   Badge,
   Button,
+  Divider,
   Group,
   Menu,
   Modal,
+  Popover,
+  Stack,
   Text,
   TextInput,
   Tooltip,
   UnstyledButton,
 } from '@mantine/core'
 import { notifications } from '@mantine/notifications'
+import { IconAlertTriangle } from '@tabler/icons-react'
+import { useQueryClient } from '@tanstack/react-query'
+import { useShallow } from 'zustand/react/shallow'
 import { CaretUpIcon, CheckIcon, GitBranchIcon, PlusIcon } from '../../components/workbenchIcons'
 import type { Session } from '../../domain/types'
 import { useGitStatus } from '../../hooks/useGitStatus'
@@ -21,6 +27,14 @@ import { WORKFLOW_GIT_WORKTREE_PLUGIN_ID } from '../plugins/builtinPlugins'
 import { usePluginSettingsStore } from '../plugins/pluginSettingsStore'
 import { NewSessionDialog } from '../../components/NewSessionDialog'
 import { useAstrorderStore } from '../../state/store'
+import {
+  computeWorkspaceOccupancy,
+  getStoredWorktreeOverrides,
+  setSessionWorktreeOverride,
+  subscribeWorktreeOverrides,
+  suggestManagedWorktreeName,
+} from './useSessionActiveWorktree'
+import { createManagedWorktree, WorktreeGuardApiError } from './worktreeGuardApi'
 
 function WorktreeNewSessionLauncher({
   session,
@@ -67,6 +81,11 @@ export function GitStatusBar({ session }: GitStatusBarProps) {
   const [newBranchName, setNewBranchName] = useState('')
   const [switching, setSwitching] = useState(false)
   const [menuOpened, setMenuOpened] = useState(false)
+  const [occupancyOpened, setOccupancyOpened] = useState(false)
+  const [creatingManagedWorktree, setCreatingManagedWorktree] = useState(false)
+  const [worktreeOverrides, setWorktreeOverrides] = useState<Record<string, string>>(() => getStoredWorktreeOverrides())
+  const queryClient = useQueryClient()
+  const allSessions = useAstrorderStore(useShallow((s) => Object.values(s.sessions)))
   const git = useGitStatus(session)
   const statusUnavailable = !session.workspace || git.isError
   const statusLoading = !statusUnavailable && git.isPending
@@ -84,6 +103,59 @@ export function GitStatusBar({ session }: GitStatusBarProps) {
     && session.worktree_root_workspace.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
       !== session.workspace.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase(),
   )
+
+  useEffect(() => {
+    return subscribeWorktreeOverrides(() => {
+      setWorktreeOverrides(getStoredWorktreeOverrides())
+    })
+  }, [])
+
+  const occupancy = useMemo(
+    () =>
+      computeWorkspaceOccupancy(session, allSessions, {
+        currentDirty: changedFiles > 0,
+        activeOverrides: worktreeOverrides,
+      }),
+    [allSessions, changedFiles, session, worktreeOverrides],
+  )
+
+  const handleCreateManagedWorktree = async () => {
+    const targetWorkspace = session.worktree_root_workspace || session.workspace
+    if (!targetWorkspace || creatingManagedWorktree) return
+    setCreatingManagedWorktree(true)
+    try {
+      const created = await createManagedWorktree({
+        workspace: targetWorkspace,
+        session_id: session.id,
+        connection_id: session.connection_id,
+        name: suggestManagedWorktreeName(session),
+      })
+      const sessionKey = `${session.agent_id}::${session.id}`
+      setSessionWorktreeOverride(sessionKey, created.path, {
+        branch: created.branch,
+        head: created.head,
+      })
+      void queryClient.invalidateQueries({ queryKey: ['astrorder', 'git-worktrees'] })
+      void queryClient.invalidateQueries({ queryKey: ['astrorder', 'git-status'] })
+      setOccupancyOpened(false)
+      notifications.show({
+        color: 'teal',
+        title: created.created ? '已创建隔离 Worktree' : '已切换至已有隔离 Worktree',
+        message: `分支 ${created.branch} · ${created.path}`,
+      })
+    } catch (err: unknown) {
+      notifications.show({
+        color: 'red',
+        message: err instanceof WorktreeGuardApiError
+          ? err.detail
+          : err instanceof Error
+            ? err.message
+            : '创建隔离 Worktree 失败',
+      })
+    } finally {
+      setCreatingManagedWorktree(false)
+    }
+  }
 
   const handleSwitchBranch = async (targetBranch: string) => {
     if (targetBranch === branch || switching) return
@@ -290,7 +362,139 @@ export function GitStatusBar({ session }: GitStatusBarProps) {
             statusUnavailable={statusUnavailable}
             statusLoading={statusLoading}
             branch={branch}
+            ahead={git.data?.ahead}
           />
+
+          {!isLinkedWorktree && occupancy.hasConflict && (
+            <Popover
+              opened={occupancyOpened}
+              onChange={setOccupancyOpened}
+              width={340}
+              position="top-start"
+              shadow="md"
+              withArrow
+            >
+              <Popover.Target>
+                <UnstyledButton
+                  type="button"
+                  aria-label="查看共用工作区的并发会话"
+                  onClick={() => setOccupancyOpened((o) => !o)}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 5,
+                    padding: '2px 8px',
+                    borderRadius: 999,
+                    border: '1px solid rgba(217, 119, 6, 0.45)',
+                    background: 'rgba(245, 158, 11, 0.14)',
+                    color: '#b45309',
+                    fontSize: 11.5,
+                    fontWeight: 600,
+                    lineHeight: 1.4,
+                    cursor: 'pointer',
+                  }}
+                >
+                  <IconAlertTriangle size={13} aria-hidden="true" />
+                  <span>{occupancy.sharedMainSessions.length} 会话共用工作区</span>
+                </UnstyledButton>
+              </Popover.Target>
+              <Popover.Dropdown p="sm">
+                <Stack gap="xs">
+                  <Group justify="space-between" align="center" gap="xs">
+                    <Group gap={6} align="center">
+                      <IconAlertTriangle size={15} color="#d97706" aria-hidden="true" />
+                      <Text size="xs" fw={700}>
+                        并发工作区占用保护
+                      </Text>
+                    </Group>
+                    <Badge size="xs" variant="light" color="yellow" style={{ textTransform: 'none' }}>
+                      {occupancy.sharedMainSessions.length} 未隔离
+                    </Badge>
+                  </Group>
+                  <Text size="xs" c="dimmed">
+                    以下活跃会话共用同一主工作区，并行编辑容易产生文件覆盖或锁冲突。
+                  </Text>
+                  <Stack gap={6} style={{ maxHeight: 180, overflowY: 'auto' }}>
+                    {occupancy.occupyingSessions.map((item) => (
+                      <Group
+                        key={item.sessionKey}
+                        justify="space-between"
+                        align="center"
+                        gap={6}
+                        wrap="nowrap"
+                        style={{
+                          padding: '5px 8px',
+                          borderRadius: 6,
+                          background: item.isIsolated
+                            ? 'rgba(14, 165, 233, 0.06)'
+                            : 'rgba(245, 158, 11, 0.08)',
+                          border: item.isIsolated
+                            ? '1px solid rgba(14, 165, 233, 0.2)'
+                            : '1px solid rgba(217, 119, 6, 0.22)',
+                        }}
+                      >
+                        <div style={{ minWidth: 0, flex: 1 }}>
+                          <Group gap={4} wrap="nowrap">
+                            <Text size="xs" fw={item.isCurrent ? 600 : 500} truncate>
+                              {item.session.title || item.session.id}
+                            </Text>
+                            {item.isCurrent && (
+                              <Badge size="xs" variant="light" color="indigo" style={{ flexShrink: 0, textTransform: 'none' }}>
+                                当前
+                              </Badge>
+                            )}
+                          </Group>
+                          <Text size="10px" c="dimmed" truncate>
+                            {item.isRunning ? '运行中' : item.isRecentlyActive ? '近期活跃' : '空闲'}
+                          </Text>
+                        </div>
+                        <Badge
+                          size="xs"
+                          variant="light"
+                          color={item.isIsolated ? 'cyan' : 'yellow'}
+                          style={{ flexShrink: 0, textTransform: 'none' }}
+                        >
+                          {item.isIsolated
+                            ? item.worktreeBranch
+                              ? `WT · ${item.worktreeBranch}`
+                              : 'Worktree'
+                            : '主工作区'}
+                        </Badge>
+                      </Group>
+                    ))}
+                  </Stack>
+                  <Divider />
+                  <Group justify="space-between" gap="xs">
+                    <Button
+                      size="compact-xs"
+                      variant="subtle"
+                      color="gray"
+                      onClick={() => {
+                        setOccupancyOpened(false)
+                        openWorktrees(
+                          session.id,
+                          session.agent_id,
+                          session.worktree_root_workspace || session.workspace || undefined,
+                          session.connection_id || undefined,
+                        )
+                      }}
+                    >
+                      管理 Worktree
+                    </Button>
+                    <Button
+                      size="compact-xs"
+                      color="orange"
+                      leftSection={<GitBranchIcon size={13} aria-hidden="true" />}
+                      loading={creatingManagedWorktree}
+                      onClick={() => void handleCreateManagedWorktree()}
+                    >
+                      创建隔离 Worktree
+                    </Button>
+                  </Group>
+                </Stack>
+              </Popover.Dropdown>
+            </Popover>
+          )}
         </div>
 
         {/* 右侧：代码变更数统计（点击在侧边栏展开 git diff 文件浏览器） */}

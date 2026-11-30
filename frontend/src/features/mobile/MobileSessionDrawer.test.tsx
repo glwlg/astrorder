@@ -234,4 +234,24 @@ describe('MobileSessionDrawer', () => {
     fireEvent.click(screen.getByRole('button', { name: '项目操作 移动项目A' }))
     expect(screen.queryByRole('menuitem', { name: '关联数据库' })).not.toBeInTheDocument()
   })
+
+  it('offers copy project path in project menu when project has a workspace', () => {
+    const onCopyProjectPath = vi.fn()
+    const groupsWithWorkspace: ProjectGroup[] = [
+      { ...groups[0], workspace: '/home/luwei/workspace/vote' },
+      { ...groups[1], workspace: '' },
+    ]
+    mount({ groups: groupsWithWorkspace, onCopyProjectPath })
+
+    fireEvent.click(screen.getByRole('button', { name: '项目操作 移动项目A' }))
+    const copyItem = screen.getByRole('menuitem', { name: '复制项目路径' })
+    expect(copyItem).toBeInTheDocument()
+    fireEvent.click(copyItem)
+    expect(onCopyProjectPath).toHaveBeenCalledWith(groupsWithWorkspace[0])
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+
+    // Group without workspace does not render 复制项目路径
+    fireEvent.click(screen.getByRole('button', { name: '项目操作 移动项目B' }))
+    expect(screen.queryByRole('menuitem', { name: '复制项目路径' })).not.toBeInTheDocument()
+  })
 })

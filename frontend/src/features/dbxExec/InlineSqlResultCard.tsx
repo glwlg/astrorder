@@ -23,6 +23,7 @@ import { formatTargetLabel } from './projectDbStore'
 
 export interface InlineSqlRunRecord {
   id: string
+  queryId?: string
   sourceKind: 'snippet' | 'file'
   sourceLabel?: string
   sql: string

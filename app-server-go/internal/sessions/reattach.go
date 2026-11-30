@@ -7,6 +7,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"log/slog"
+	"strings"
 	"sync"
 )
 
@@ -139,6 +140,22 @@ func (h *Handler) bindNativeSessionWithOptions(ctx context.Context, session map[
 		}
 	}
 	receipt, err := h.client.Session.AttachSession(ctx, attachReq)
+	if err != nil && deleteOnly && cwd != "" && (kind == "codex" || kind == "grok") && isDeleteMissingWorkspaceError(ctx, err) {
+		slog.Warn("retrying delete attach without missing session workspace", "agent_id", aid, "session_id", sid, "workspace", cwd, "error", err)
+		fallbackReq := &pb.AttachSessionRequest{
+			Session:        attachReq.Session,
+			Target:         attachReq.Target,
+			Cwd:            nil,
+			RuntimeControl: attachReq.RuntimeControl,
+			NativeOptions:  attachReq.NativeOptions,
+		}
+		receipt, err = h.client.Session.AttachSession(ctx, fallbackReq)
+		if err != nil && target.GetSsh() != nil && isDeleteMissingWorkspaceError(ctx, err) {
+			rootCwd := "/"
+			fallbackReq.Cwd = &rootCwd
+			receipt, err = h.client.Session.AttachSession(ctx, fallbackReq)
+		}
+	}
 	if err != nil {
 		return err
 	}
@@ -156,4 +173,34 @@ func (h *Handler) bindNativeSessionWithOptions(ctx context.Context, session map[
 		_, _ = h.store.UpdateSession(ctx, aid, sid, map[string]any{"control_state": "owned"})
 	}
 	return err
+}
+
+func isDeleteMissingWorkspaceError(ctx context.Context, err error) bool {
+	if err == nil || ctx.Err() != nil {
+		return false
+	}
+	code := status.Code(err)
+	if code == codes.Canceled || code == codes.DeadlineExceeded || code == codes.PermissionDenied || code == codes.Unauthenticated {
+		return false
+	}
+	msg := strings.ToLower(strings.TrimSpace(err.Error()))
+	if msg == "eof" {
+		return true
+	}
+	for _, needle := range []string{
+		": eof",
+		"unexpected eof",
+		"workspace is invalid",
+		"workspace is outside the allowlist",
+		"no such file or directory",
+		"cannot find the path",
+		"directory name is invalid",
+		"not a directory",
+		"chdir ",
+	} {
+		if strings.Contains(msg, needle) {
+			return true
+		}
+	}
+	return false
 }

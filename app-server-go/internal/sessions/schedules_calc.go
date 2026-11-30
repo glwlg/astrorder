@@ -154,7 +154,12 @@ func NormalizeScheduleSpec(spec ScheduleSpec) (ScheduleSpec, error) {
 		spec.IntervalMinutes = 0
 		spec.RunAt = ""
 	case scheduleKindCron:
-		spec.CronExpr = strings.Join(strings.Fields(strings.TrimSpace(spec.CronExpr)), " ")
+		trimmed := strings.TrimSpace(spec.CronExpr)
+		if _, isMacro := cronMacroAliases[strings.ToLower(trimmed)]; isMacro {
+			spec.CronExpr = strings.ToLower(trimmed)
+		} else {
+			spec.CronExpr = strings.Join(strings.Fields(trimmed), " ")
+		}
 		if _, err := parseCronExpression(spec.CronExpr); err != nil {
 			return spec, err
 		}
@@ -294,8 +299,22 @@ var cronDowNames = map[string]int{
 	"SUN": 0, "MON": 1, "TUE": 2, "WED": 3, "THU": 4, "FRI": 5, "SAT": 6,
 }
 
+var cronMacroAliases = map[string]string{
+	"@hourly":   "0 * * * *",
+	"@daily":    "0 0 * * *",
+	"@midnight": "0 0 * * *",
+	"@weekly":   "0 0 * * 0",
+	"@monthly":  "0 0 1 * *",
+	"@yearly":   "0 0 1 1 *",
+	"@annually": "0 0 1 1 *",
+}
+
 func parseCronExpression(raw string) (cronExpression, error) {
-	fields := strings.Fields(strings.TrimSpace(raw))
+	trimmed := strings.TrimSpace(raw)
+	if expanded, ok := cronMacroAliases[strings.ToLower(trimmed)]; ok {
+		trimmed = expanded
+	}
+	fields := strings.Fields(trimmed)
 	if len(fields) != 5 {
 		return cronExpression{}, errors.New("cron expression must have exactly 5 fields (minute hour day month weekday)")
 	}

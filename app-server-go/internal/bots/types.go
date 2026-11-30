@@ -55,12 +55,15 @@ type SessionSpawner func(ctx context.Context, req SpawnRequest) (*SpawnResult, e
 
 // Options configures the Bots service and HTTP handler.
 type Options struct {
-	Store         *store.Store
-	Authorizer    BrowserAuthorizer
-	Resolver      *targetfs.Resolver
-	HistoryReader SessionHistoryReader
-	Spawner       SessionSpawner
-	HTTPClient    *http.Client
+	Store          *store.Store
+	Authorizer     BrowserAuthorizer
+	Resolver       *targetfs.Resolver
+	HistoryReader  SessionHistoryReader
+	Spawner        SessionSpawner
+	Sender         SessionSender
+	DataDir        string
+	TailcatStarter TailcatStarter
+	HTTPClient     *http.Client
 }
 
 // BotPreset is a reusable quick-dispatch prompt template configured on a Bot.
@@ -113,12 +116,15 @@ type BotSkillDoc struct {
 // BotSummary enriches BotProfile with live workspace doc and session stats.
 type BotSummary struct {
 	BotProfile
-	HasAgentsMD     bool              `json:"has_agents_md"`
-	AgentsMDExcerpt string            `json:"agents_md_excerpt,omitempty"`
-	Skills          []BotSkillSummary `json:"skills"`
-	SessionCount    int               `json:"session_count"`
-	RunningCount    int               `json:"running_count"`
-	LastActiveAt    string            `json:"last_active_at,omitempty"`
+	HasAgentsMD      bool              `json:"has_agents_md"`
+	AgentsMDExcerpt  string            `json:"agents_md_excerpt,omitempty"`
+	Skills           []BotSkillSummary `json:"skills"`
+	SessionCount     int               `json:"session_count"`
+	RunningCount     int               `json:"running_count"`
+	LastActiveAt     string            `json:"last_active_at,omitempty"`
+	ActiveShare      *BotShareBrief    `json:"active_share,omitempty"`
+	ActiveShares     []BotShareBrief   `json:"active_shares,omitempty"`
+	ActiveShareCount int               `json:"active_share_count,omitempty"`
 }
 
 // BotDocsResponse returns live workspace constitution (AGENTS.md) and skills.
@@ -303,4 +309,77 @@ type InvokeResponse struct {
 	OperationID string         `json:"operation_id,omitempty"`
 	Stage       string         `json:"stage,omitempty"`
 	Message     string         `json:"message,omitempty"`
+}
+
+// InboxUploadItem describes one material file uploaded into <bot.workspace>/inbox/<batch-id>/<filename>.
+type InboxUploadItem struct {
+	BatchID      string `json:"batch_id"`
+	RelativePath string `json:"relative_path"`
+	AbsPath      string `json:"abs_path"`
+	Name         string `json:"name"`
+	Size         int64  `json:"size"`
+	Kind         string `json:"kind"`
+}
+
+// InboxUploadResponse returns metadata for uploaded inbox material(s), preserving top-level
+// single-file fields ({ batch_id, relative_path, abs_path, name, size, kind }) and full items list.
+type InboxUploadResponse struct {
+	OK           bool              `json:"ok"`
+	BatchID      string            `json:"batch_id"`
+	RelativePath string            `json:"relative_path"`
+	AbsPath      string            `json:"abs_path"`
+	Name         string            `json:"name"`
+	Size         int64             `json:"size"`
+	Kind         string            `json:"kind"`
+	Items        []InboxUploadItem `json:"items,omitempty"`
+}
+
+// InboxFileEntry represents one staged file discovered under <bot.workspace>/inbox/.
+type InboxFileEntry struct {
+	BatchID      string `json:"batch_id"`
+	Name         string `json:"name"`
+	RelativePath string `json:"relative_path"`
+	AbsPath      string `json:"abs_path"`
+	Size         int64  `json:"size"`
+	Kind         string `json:"kind"`
+	Mime         string `json:"mime"`
+	RawURL       string `json:"raw_url"`
+	ModTime      string `json:"mod_time,omitempty"`
+}
+
+// InboxBatch groups staged files under one inbox batch directory (or root inbox when BatchID is empty).
+type InboxBatch struct {
+	BatchID      string           `json:"batch_id"`
+	RelativePath string           `json:"relative_path"`
+	AbsPath      string           `json:"abs_path"`
+	FileCount    int              `json:"file_count"`
+	TotalSize    int64            `json:"total_size"`
+	ModTime      string           `json:"mod_time,omitempty"`
+	Files        []InboxFileEntry `json:"files"`
+}
+
+// BotInboxListResponse lists recent staged batches and files inside <bot.workspace>/inbox/.
+type BotInboxListResponse struct {
+	BotID    string           `json:"bot_id"`
+	InboxDir string           `json:"inbox_dir"`
+	Batches  []InboxBatch     `json:"batches"`
+	Items    []InboxFileEntry `json:"items"`
+}
+
+// DeliverableItem describes one classified job output artifact under <bot.workspace>/output/<jobId>/.
+type DeliverableItem struct {
+	Name         string `json:"name"`
+	Path         string `json:"path"`
+	RelativePath string `json:"relative_path"`
+	Size         int64  `json:"size"`
+	Kind         string `json:"kind"` // video | image | subtitle | document | other
+	Mime         string `json:"mime"`
+	RawURL       string `json:"raw_url"`
+}
+
+// JobDeliverablesResponse reports discovered output deliverables for a Bot job.
+type JobDeliverablesResponse struct {
+	JobID     string            `json:"job_id"`
+	OutputDir string            `json:"output_dir"`
+	Items     []DeliverableItem `json:"items"`
 }

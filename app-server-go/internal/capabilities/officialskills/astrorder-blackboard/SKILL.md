@@ -19,6 +19,7 @@ Caller identity binding (`agent_id`, `connection_id`, `profile_name`, `runtime`)
 - **Grok**: Uses runtime-provided `GROK_SESSION_ID` and caller binding via `ASTRORDER_CALLER_CONFIG`.
   - Bash: `export ASTRORDER_CALLER_CONFIG="{{CALLER_CONFIG_PATH}}"`
   - PowerShell: `$env:ASTRORDER_CALLER_CONFIG="{{CALLER_CONFIG_PATH_WIN}}"`
+- **Antigravity**: Uses runtime-provided `ANTIGRAVITY_CONVERSATION_ID` and resolves caller binding automatically via sibling `astrorder-caller.json`.
 
 The runtime derives the calling session; never pass, guess or persist a session id, and never pick identity from the only active session. Missing caller configuration is an error, not a reason to improvise.
 

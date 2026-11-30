@@ -34,6 +34,10 @@ type SessionSchedule struct {
 	LastCommandID       string `json:"last_command_id"`
 	ConsecutiveFailures int    `json:"consecutive_failures"`
 	PauseReason         string `json:"pause_reason"`
+	PatrolMode          bool   `json:"patrol_mode"`
+	AlertKeywords       string `json:"alert_keywords"`
+	LastPatrolStatus    string `json:"last_patrol_status"`
+	LastPatrolSummary   string `json:"last_patrol_summary"`
 	CreatedAt           string `json:"created_at"`
 	UpdatedAt           string `json:"updated_at"`
 }
@@ -74,6 +78,10 @@ func decodeSessionScheduleRow(row map[string]any) (SessionSchedule, error) {
 		return SessionSchedule{}, err
 	}
 	failures, err := integer(row["consecutive_failures"], 0)
+	if err != nil {
+		return SessionSchedule{}, err
+	}
+	patrolMode, err := boolValue(row["patrol_mode"], false)
 	if err != nil {
 		return SessionSchedule{}, err
 	}
@@ -131,9 +139,20 @@ func decodeSessionScheduleRow(row map[string]any) (SessionSchedule, error) {
 		LastCommandID:       asStr("last_command_id"),
 		ConsecutiveFailures: int(failures),
 		PauseReason:         asStr("pause_reason"),
+		PatrolMode:          patrolMode,
+		AlertKeywords:       asStr("alert_keywords"),
+		LastPatrolStatus:    asStr("last_patrol_status"),
+		LastPatrolSummary:   asStr("last_patrol_summary"),
 		CreatedAt:           createdAt,
 		UpdatedAt:           updatedAt,
 	}, nil
+}
+
+func boolToInt(v bool) int {
+	if v {
+		return 1
+	}
+	return 0
 }
 
 // CreateSessionSchedule persists a new session schedule and returns the stored wire record.
@@ -164,14 +183,18 @@ func (s *Store) CreateSessionSchedule(ctx context.Context, item SessionSchedule)
 	interval_minutes, daily_time, weekday_mask, run_at, timezone,
 	when_busy, misfire_policy, misfire_grace_sec,
 	next_run_at, last_run_at, last_status, last_error, last_command_id,
-	consecutive_failures, pause_reason, created_at, updated_at
-) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	consecutive_failures, pause_reason,
+	patrol_mode, alert_keywords, last_patrol_status, last_patrol_summary,
+	created_at, updated_at
+) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			item.ID, item.AgentID, item.SessionID, item.Name, item.Prompt,
 			item.Enabled, item.ScheduleKind, item.CronExpr,
 			item.IntervalMinutes, item.DailyTime, item.WeekdayMask, runAtDB, item.Timezone,
 			item.WhenBusy, item.MisfirePolicy, item.MisfireGraceSec,
 			nextRunAtDB, lastRunAtDB, item.LastStatus, item.LastError, item.LastCommandID,
-			item.ConsecutiveFailures, item.PauseReason, now, now,
+			item.ConsecutiveFailures, item.PauseReason,
+			boolToInt(item.PatrolMode), item.AlertKeywords, item.LastPatrolStatus, item.LastPatrolSummary,
+			now, now,
 		)
 		return execErr
 	})
@@ -249,6 +272,48 @@ ORDER BY next_run_at ASC, id ASC`, cutoff)
 	return items, nil
 }
 
+// ListPendingPatrolSchedules returns patrol-mode schedules whose latest dispatched run has not yet been classified.
+func (s *Store) ListPendingPatrolSchedules(ctx context.Context) ([]SessionSchedule, error) {
+	rows, err := s.QueryRows(ctx, `SELECT * FROM session_schedules
+WHERE patrol_mode=1 AND last_command_id != '' AND last_patrol_status = '' AND last_status IN ('sent', 'queued')
+ORDER BY last_run_at ASC, id ASC`)
+	if err != nil {
+		return nil, err
+	}
+	items := make([]SessionSchedule, 0, len(rows))
+	for _, row := range rows {
+		decoded, err := decodeSessionScheduleRow(row)
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, decoded)
+	}
+	return items, nil
+}
+
+// UpdateSessionSchedulePatrolResult updates only the latest patrol classification status and summary.
+func (s *Store) UpdateSessionSchedulePatrolResult(ctx context.Context, id, status, summary string) (*SessionSchedule, error) {
+	now := nowDatabaseTime()
+	var affected int64
+	err := s.WithTx(ctx, func(tx *sql.Tx) error {
+		res, execErr := tx.ExecContext(ctx, `UPDATE session_schedules SET
+	last_patrol_status=?, last_patrol_summary=?, updated_at=?
+WHERE id=?`, status, summary, now, id)
+		if execErr != nil {
+			return execErr
+		}
+		affected, _ = res.RowsAffected()
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if affected == 0 {
+		return nil, nil
+	}
+	return s.GetSessionSchedule(ctx, id)
+}
+
 // UpdateSessionSchedule replaces mutable fields of an existing schedule by ID.
 func (s *Store) UpdateSessionSchedule(ctx context.Context, item SessionSchedule) (*SessionSchedule, error) {
 	runAtDB, err := nullableDBTime(item.RunAt)
@@ -271,13 +336,17 @@ func (s *Store) UpdateSessionSchedule(ctx context.Context, item SessionSchedule)
 	interval_minutes=?, daily_time=?, weekday_mask=?, run_at=?, timezone=?,
 	when_busy=?, misfire_policy=?, misfire_grace_sec=?,
 	next_run_at=?, last_run_at=?, last_status=?, last_error=?, last_command_id=?,
-	consecutive_failures=?, pause_reason=?, updated_at=?
+	consecutive_failures=?, pause_reason=?,
+	patrol_mode=?, alert_keywords=?, last_patrol_status=?, last_patrol_summary=?,
+	updated_at=?
 WHERE id=?`,
 			item.Name, item.Prompt, item.Enabled, item.ScheduleKind, item.CronExpr,
 			item.IntervalMinutes, item.DailyTime, item.WeekdayMask, runAtDB, item.Timezone,
 			item.WhenBusy, item.MisfirePolicy, item.MisfireGraceSec,
 			nextRunAtDB, lastRunAtDB, item.LastStatus, item.LastError, item.LastCommandID,
-			item.ConsecutiveFailures, item.PauseReason, now, item.ID,
+			item.ConsecutiveFailures, item.PauseReason,
+			boolToInt(item.PatrolMode), item.AlertKeywords, item.LastPatrolStatus, item.LastPatrolSummary,
+			now, item.ID,
 		)
 		if execErr != nil {
 			return execErr

@@ -12,7 +12,7 @@ const official: SystemOneConfig = {
 }
 beforeEach(() => {
   vi.spyOn(api, 'getSystemOneConfig').mockResolvedValue(official)
-  vi.spyOn(api, 'getSystemOneModels').mockResolvedValue({ items: [{ id: 'typesafe/jev-preview', label: 'typesafe/jev-preview' }], gateway_type: 'magpie', gateway_url: 'https://gateway.test/v1' })
+  vi.spyOn(api, 'getSystemOneModels').mockResolvedValue({ items: [{ id: 'typesafe/jev-preview', label: 'jev-preview · TypeSafe Jev' }], gateway_type: 'magpie', gateway_url: 'https://gateway.test/v1' })
   vi.spyOn(api, 'updateSystemOneConfig').mockImplementation(async patch => ({ ...official, ...patch, masked_key: patch.api_key === null ? '' : official.masked_key }))
   vi.spyOn(api, 'testSystemOneConnection').mockResolvedValue({ ok: true, details: { component: 'MetricGrid', confidence: 0.9 } })
 })
@@ -25,7 +25,7 @@ async function chooseGateway() {
   const select = screen.getByRole('combobox', { name: '决策模型' })
   await waitFor(() => expect(select).not.toBeDisabled())
   await userEvent.click(select)
-  fireEvent.click(await screen.findByText('typesafe/决策模型-preview'))
+  fireEvent.click(await screen.findByText('jev-preview · TypeSafe Jev · typesafe/jev-preview'))
 }
 
 it('keeps official configuration and saves a gateway mode with only the selected model', async () => {
@@ -53,7 +53,7 @@ it('tests the unsaved mode and switches back without replacing the official key'
 it('restores a saved gateway model and clears the official key only on explicit request', async () => {
   vi.mocked(api.getSystemOneConfig).mockResolvedValue({ ...official, mode: 'gateway', model: 'typesafe/jev-preview' })
   mount()
-  await waitFor(() => expect(screen.getByRole('combobox', { name: '决策模型' })).toHaveValue('typesafe/决策模型-preview'))
+  await waitFor(() => expect(screen.getByRole('combobox', { name: '决策模型' })).toHaveValue('jev-preview · TypeSafe Jev · typesafe/jev-preview'))
   expect(screen.queryByRole('button', { name: '清除独立 Key' })).not.toBeInTheDocument()
   fireEvent.click(screen.getByLabelText('独立决策模型 Key'))
   fireEvent.click(screen.getByRole('button', { name: '清除独立 Key' }))

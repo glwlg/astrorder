@@ -539,6 +539,7 @@ func NewHandlerChecked(options Options) (http.Handler, error) {
 			Authorizer:    authenticator,
 			AuditDir:      dbxAuditDir,
 			HistoryReader: historyReader,
+			TargetFS:      resolver,
 			Logger:        logger,
 		})
 	}
@@ -588,12 +589,26 @@ func NewHandlerChecked(options Options) (http.Handler, error) {
 		if historyReader != nil {
 			botHistory = bots.SessionHistoryReader(historyReader)
 		}
+		var botSender bots.SessionSender
+		if sender, ok := agentHandler.(interface {
+			Send(context.Context, string, string) error
+		}); ok {
+			botSender = func(ctx context.Context, agentID, sessionID, text string) error {
+				return sender.Send(ctx, agentID+"::"+sessionID, text)
+			}
+		}
+		botDataDir := ""
+		if strings.TrimSpace(options.Config.DatabasePath) != "" {
+			botDataDir = filepath.Dir(options.Config.DatabasePath)
+		}
 		botSvc := bots.NewService(bots.Options{
 			Store:         options.Store,
 			Authorizer:    authenticator,
 			Resolver:      resolver,
 			HistoryReader: botHistory,
 			Spawner:       spawner,
+			Sender:        botSender,
+			DataDir:       botDataDir,
 		})
 		if binder, ok := agentHandler.(interface {
 			SetBotCallbacks(func(context.Context) (any, error), func(context.Context, map[string]any) (any, error))
@@ -694,7 +709,11 @@ func NewHandlerChecked(options Options) (http.Handler, error) {
 			Store:      options.Store,
 			Authorizer: authenticator,
 			Resolver:   resolver,
+			Context:    options.Context,
 		})
+		if n, ok := agentHandler.(gitlabci.SessionNotifier); ok {
+			gitlabSvc.SetSessionNotifier(n)
+		}
 		if pluginMgr != nil {
 			if regErr := pluginMgr.RegisterBuiltin(gitlabSvc); regErr != nil {
 				logger.Warn("failed to register gitlab builtin plugin", "error", regErr)
@@ -847,9 +866,14 @@ func NewHandlerChecked(options Options) (http.Handler, error) {
 			return nil, fmt.Errorf("invalid static directory: %s", options.Config.StaticDir)
 		}
 	}
+	var botsCloser interface{ Close(context.Context) error }
+	if c, ok := botsHandler.(interface{ Close(context.Context) error }); ok {
+		botsCloser = c
+	}
 	return &closableHTTPHandler{
 		Handler:      recoverPanics(logger, accessLog(logger, cors(app.auth, gzipResponses(app)))),
 		pluginCloser: pluginCloser,
+		botsCloser:   botsCloser,
 	}, nil
 }
 
@@ -911,10 +935,17 @@ func (c *pluginHostCloser) Close(ctx context.Context) error {
 type closableHTTPHandler struct {
 	http.Handler
 	pluginCloser *pluginHostCloser
+	botsCloser   interface{ Close(context.Context) error }
 }
 
 func (h *closableHTTPHandler) Close(ctx context.Context) error {
-	if h == nil || h.pluginCloser == nil {
+	if h == nil {
+		return nil
+	}
+	if h.botsCloser != nil {
+		_ = h.botsCloser.Close(ctx)
+	}
+	if h.pluginCloser == nil {
 		return nil
 	}
 	return h.pluginCloser.Close(ctx)

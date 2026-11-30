@@ -833,4 +833,37 @@ describe('transcript follow mode', () => {
     )
     expect(screen.getByTestId('handoff-summary-card')).toBeInTheDocument()
   })
+
+  it('caps rendered DOM rows in long live sessions while following at bottom', () => {
+    const startMessages: Message[] = Array.from({ length: 10 }, (_, idx) => ({
+      ...message,
+      id: `live-${idx}`,
+      role: (idx % 2 === 0 ? 'user' : 'assistant') as 'user' | 'assistant',
+      text: `实时消息 ${idx}`,
+      created_at: new Date(Date.UTC(2026, 0, 1, 0, idx)).toISOString(),
+    }))
+    const view = render(
+      <MantineProvider>
+        <Transcript messages={startMessages} outbox={[]} session={runningSession} />
+      </MantineProvider>,
+    )
+    expect(screen.getByTestId('message-live-0')).toBeInTheDocument()
+
+    // Grow the live session past MAX_LIVE_VISIBLE_ROWS (120) while pinned to bottom
+    const grownMessages: Message[] = Array.from({ length: 130 }, (_, idx) => ({
+      ...message,
+      id: `live-${idx}`,
+      role: (idx % 2 === 0 ? 'user' : 'assistant') as 'user' | 'assistant',
+      text: `实时消息 ${idx}`,
+      created_at: new Date(Date.UTC(2026, 0, 1, Math.floor(idx / 60), idx % 60)).toISOString(),
+    }))
+    view.rerender(
+      <MantineProvider>
+        <Transcript messages={grownMessages} outbox={[]} session={runningSession} />
+      </MantineProvider>,
+    )
+    expect(screen.queryByTestId('message-live-0')).toBeNull()
+    expect(screen.getByTestId('message-live-129')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /共折叠 70 条/ })).toBeInTheDocument()
+  })
 })

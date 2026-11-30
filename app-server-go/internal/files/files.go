@@ -153,16 +153,62 @@ func (h *Handler) tree(response http.ResponseWriter, request *http.Request) erro
 		}
 		depth = value
 	}
-	workspace := query.Get("path")
+	hideHidden := queryBool(query.Get("hide_hidden"))
+	defaultHome := queryBool(query.Get("default_home"))
+	sessionID := strings.TrimSpace(query.Get("session_id"))
 	connectionID := strings.TrimSpace(query.Get("connection_id"))
+	isLocal := connectionID == "" || connectionID == targetfs.LocalConnectionID
+	rawPath := targetfs.CleanPath(query.Get("path"))
+
+	if isLocal {
+		if expanded, ok := expandLocalTilde(rawPath); ok {
+			rawPath = expanded
+		}
+		if runtime.GOOS == "windows" {
+			rawPath = normalizeWindowsDrivePath(rawPath)
+		}
+	}
+
+	workspace := rawPath
+	// On local POSIX hosts, folder pickers requesting default_home start in the
+	// current user's home directory when allowed by scope.
+	localDefaultedHome := false
+	if isLocal && sessionID == "" && workspace == "" && defaultHome && runtime.GOOS != "windows" {
+		if home, homeErr := os.UserHomeDir(); homeErr == nil && strings.TrimSpace(home) != "" {
+			workspace = filepath.Clean(home)
+			localDefaultedHome = true
+		}
+	}
 	// A project picker navigates within the connection's scope, rather than
 	// making each visited directory a new scope that hides its parent.
-	if query.Get("session_id") == "" && connectionID != "" && connectionID != targetfs.LocalConnectionID {
+	if sessionID == "" && !isLocal {
 		workspace = ""
 	}
-	resolved, err := h.resolve(request.Context(), workspace, query.Get("session_id"), connectionID)
+
+	var extraRoots []string
+	if isLocal && sessionID == "" && (hideHidden || defaultHome) && !h.options.Resolver.HasAllowedRoots() {
+		extraRoots = targetfs.LocalBrowseRoots()
+	}
+
+	resolved, err := h.options.Resolver.Resolve(request.Context(), targetfs.ResolveRequest{
+		Workspace:    workspace,
+		SessionID:    sessionID,
+		ConnectionID: connectionID,
+		ExtraRoots:   extraRoots,
+	})
+	if err != nil && localDefaultedHome {
+		// If user home is outside configured AllowedRoots, gracefully fall back to DefaultWorkspace.
+		localDefaultedHome = false
+		workspace = ""
+		resolved, err = h.options.Resolver.Resolve(request.Context(), targetfs.ResolveRequest{
+			Workspace:    "",
+			SessionID:    sessionID,
+			ConnectionID: connectionID,
+			ExtraRoots:   extraRoots,
+		})
+	}
 	if err != nil && isWorkspaceOutOfScopeError(err) {
-		if wtResolved, ok := h.resolveLinkedWorktreeScope(request.Context(), workspace, query.Get("session_id"), connectionID); ok {
+		if wtResolved, ok := h.resolveLinkedWorktreeScope(request.Context(), workspace, sessionID, connectionID); ok {
 			resolved = wtResolved
 			err = nil
 		}
@@ -170,14 +216,104 @@ func (h *Handler) tree(response http.ResponseWriter, request *http.Request) erro
 	if err != nil {
 		return err
 	}
-	result, err := resolved.FileSystem.List(request.Context(), targetfs.ListRequest{
-		Path: targetfs.CleanPath(query.Get("path")), Depth: depth, RevealPath: targetfs.CleanPath(query.Get("reveal_path")),
-	})
+
+	listPath := rawPath
+	if localDefaultedHome {
+		listPath = workspace
+	}
+	usedRemoteDefaultHome := false
+	if !isLocal && resolved.HomeDir != "" {
+		if expanded, ok := expandPOSIXTilde(listPath, resolved.HomeDir); ok {
+			listPath = expanded
+		} else if listPath == "" && defaultHome && (resolved.Workspace == "" || resolved.Workspace == "/") {
+			listPath = resolved.HomeDir
+			usedRemoteDefaultHome = true
+		}
+	}
+
+	listReq := targetfs.ListRequest{
+		Path:       listPath,
+		Depth:      depth,
+		RevealPath: targetfs.CleanPath(query.Get("reveal_path")),
+		HideHidden: hideHidden,
+	}
+	result, err := resolved.FileSystem.List(request.Context(), listReq)
+	if err != nil && usedRemoteDefaultHome {
+		// Fall back to the connection's default root if the inferred home directory does not exist.
+		listReq.Path = ""
+		result, err = resolved.FileSystem.List(request.Context(), listReq)
+	}
 	if err != nil {
 		return err
 	}
+	if hideHidden {
+		result.Items = filterHiddenEntries(result.Root, result.Items)
+	}
 	writeJSON(response, http.StatusOK, result)
 	return nil
+}
+
+func queryBool(raw string) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "1", "true", "yes":
+		return true
+	default:
+		return false
+	}
+}
+
+func expandLocalTilde(raw string) (string, bool) {
+	if raw != "~" && !strings.HasPrefix(raw, "~/") && !strings.HasPrefix(raw, `~\`) {
+		return raw, false
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || strings.TrimSpace(home) == "" {
+		return raw, false
+	}
+	if raw == "~" {
+		return filepath.Clean(home), true
+	}
+	return filepath.Join(filepath.Clean(home), raw[2:]), true
+}
+
+func expandPOSIXTilde(raw, homeDir string) (string, bool) {
+	home := strings.TrimRight(strings.TrimSpace(homeDir), "/")
+	if home == "" || (raw != "~" && !strings.HasPrefix(raw, "~/")) {
+		return raw, false
+	}
+	if raw == "~" {
+		return home, true
+	}
+	suffix := strings.TrimLeft(raw[2:], "/")
+	if suffix == "" {
+		return home, true
+	}
+	return home + "/" + suffix, true
+}
+
+func normalizeWindowsDrivePath(raw string) string {
+	if len(raw) == 2 && ((raw[0] >= 'a' && raw[0] <= 'z') || (raw[0] >= 'A' && raw[0] <= 'Z')) && raw[1] == ':' {
+		return raw + `\`
+	}
+	return raw
+}
+
+func filterHiddenEntries(parentDir string, entries []targetfs.Entry) []targetfs.Entry {
+	if len(entries) == 0 {
+		return entries
+	}
+	filtered := make([]targetfs.Entry, 0, len(entries))
+	for _, entry := range entries {
+		if targetfs.IsHiddenOrSystemEntry(parentDir, entry.Name, nil) {
+			continue
+		}
+		if entry.Children != nil {
+			children := filterHiddenEntries(entry.Path, *entry.Children)
+			entry.Children = &children
+		}
+		filtered = append(filtered, entry)
+	}
+	return filtered
 }
 
 func (h *Handler) search(response http.ResponseWriter, request *http.Request) error {

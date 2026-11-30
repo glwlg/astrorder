@@ -70,6 +70,7 @@ export interface GitLabPipelineSummary {
   finished_at?: string
   duration?: number
   commit_title?: string
+  commit_message?: string
   author_name?: string
   matches_head?: boolean
   matches_branch?: boolean
@@ -121,6 +122,76 @@ export interface GitLabJobTraceResponse {
   total_lines: number
   truncated: boolean
   trace: string
+}
+
+export type GitLabWatchState = 'watching' | 'completed' | 'canceled' | 'timed_out' | 'error'
+
+export interface GitLabPipelineWatch {
+  id: string
+  state: GitLabWatchState
+  workspace?: string
+  connection_id?: string
+  instance_id: string
+  instance_name?: string
+  project_path: string
+  pipeline_id: number
+  ref?: string
+  sha?: string
+  short_sha?: string
+  commit_title?: string
+  web_url?: string
+  pipeline_status: string
+  duration?: number
+  agent_id?: string
+  session_id?: string
+  session_key?: string
+  notify_on_success: boolean
+  auto_fetch_failed_logs: boolean
+  notified: boolean
+  notify_error?: string
+  failed_job_count?: number
+  last_error?: string
+  poll_count: number
+  created_at: string
+  updated_at: string
+  last_polled_at?: string
+  completed_at?: string
+  expires_at?: string
+}
+
+export interface StartGitLabWatchRequest {
+  workspace?: string
+  connection_id?: string | null
+  instance_id?: string
+  project?: string
+  ref?: string
+  pipeline_id?: number
+  agent_id?: string
+  session_id?: string
+  session_key?: string
+  notify_on_success?: boolean
+  auto_fetch_failed_logs?: boolean
+}
+
+export interface GitLabWatchFilterParams {
+  workspace?: string
+  connection_id?: string | null
+  session_id?: string
+  agent_id?: string
+  pipeline_id?: number
+  include_completed?: boolean
+}
+
+export interface GitLabWatchStartResponse {
+  watch: GitLabPipelineWatch
+  reused: boolean
+}
+
+export interface GitLabWatchListResponse {
+  items: GitLabPipelineWatch[]
+  recent?: GitLabPipelineWatch[]
+  active_count: number
+  max_concurrent: number
 }
 
 export interface GitLabTargetParams {
@@ -176,6 +247,12 @@ export interface GitLabApiClient {
   ): Promise<{ pipeline: GitLabPipelineSummary }>
   retryJob(jobId: number, params: GitLabTargetParams): Promise<{ job: GitLabJobSummary }>
   playJob(jobId: number, params: GitLabTargetParams): Promise<{ job: GitLabJobSummary }>
+  listWatches(
+    params: GitLabWatchFilterParams,
+    signal?: AbortSignal,
+  ): Promise<GitLabWatchListResponse>
+  startWatch(payload: StartGitLabWatchRequest): Promise<GitLabWatchStartResponse>
+  cancelWatch(watchId: string): Promise<{ ok: boolean; watch: GitLabPipelineWatch }>
 }
 
 export function createGitLabApi(hostFetch: HostFetchFn): GitLabApiClient {
@@ -292,5 +369,26 @@ export function createGitLabApi(hostFetch: HostFetchFn): GitLabApiClient {
         'POST',
       )
     },
+
+    listWatches: (params, signal) => {
+      const q = new URLSearchParams()
+      if (params.workspace) q.set('workspace', params.workspace)
+      if (params.connection_id) q.set('connection_id', params.connection_id)
+      if (params.session_id) q.set('session_id', params.session_id)
+      if (params.agent_id) q.set('agent_id', params.agent_id)
+      if (params.pipeline_id && params.pipeline_id > 0) q.set('pipeline_id', String(params.pipeline_id))
+      if (params.include_completed) q.set('include_completed', 'true')
+      const suffix = q.toString() ? `?${q.toString()}` : ''
+      return requestJson<GitLabWatchListResponse>(`/gitlab/watch${suffix}`, { signal })
+    },
+
+    startWatch: (payload) =>
+      postJson<GitLabWatchStartResponse>('/gitlab/watch', payload, 'POST'),
+
+    cancelWatch: (watchId) =>
+      requestJson<{ ok: boolean; watch: GitLabPipelineWatch }>(
+        `/gitlab/watch/${encodeURIComponent(watchId)}`,
+        { method: 'DELETE' },
+      ),
   }
 }

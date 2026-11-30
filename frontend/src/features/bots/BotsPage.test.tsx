@@ -5,6 +5,7 @@ import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api, type BotDocsResponse, type BotSummary } from '../../api/client'
 import { useAstrorderStore } from '../../state/store'
+import { botDeliverablesApi } from './botDeliverablesApi'
 import { BotsPage } from './BotsPage'
 
 const sampleBot: BotSummary = {
@@ -68,6 +69,12 @@ function renderBotsPage() {
 describe('BotsPage', () => {
   beforeEach(() => {
     vi.restoreAllMocks()
+    vi.spyOn(botDeliverablesApi, 'listInbox').mockResolvedValue({
+      bot_id: '',
+      inbox_dir: '',
+      batches: [],
+      items: [],
+    })
     vi.spyOn(api, 'getSessionModels').mockResolvedValue({
       items: [
         { provider: 'antigravity', model: 'gemini-4-neon-low', label: 'Gemini 4 Neon (Low)' },
@@ -371,15 +378,14 @@ describe('BotsPage', () => {
       ],
       referenced_skills: ['astrorder-browser'],
     })
-    const uploadSpy = vi.spyOn(api, 'uploadBotInboxFiles').mockResolvedValue({
+    const uploadSpy = vi.spyOn(botDeliverablesApi, 'uploadInboxMaterial').mockResolvedValue({
       ok: true,
-      files: [
-        {
-          name: 'cover.png',
-          path: '/home/luwei/workspace/自媒体平台/inbox/upload-abcd/cover.png',
-          size: 4096,
-        },
-      ],
+      batch_id: 'drop-abcd',
+      relative_path: 'inbox/drop-abcd/cover.png',
+      abs_path: '/home/luwei/workspace/自媒体平台/inbox/drop-abcd/cover.png',
+      name: 'cover.png',
+      size: 4096,
+      kind: 'image',
     })
     const invokeSpy = vi.spyOn(api, 'invokeBot').mockResolvedValue({
       ok: true,
@@ -387,7 +393,7 @@ describe('BotsPage', () => {
       job_id: 'job-handoff-1',
       staged_files: [
         {
-          source_path: '/home/luwei/workspace/自媒体平台/inbox/upload-abcd/cover.png',
+          source_path: '/home/luwei/workspace/自媒体平台/inbox/drop-abcd/cover.png',
           target_path: '/home/luwei/workspace/自媒体平台/inbox/job-handoff-1/cover.png',
           name: 'cover.png',
           size: 4096,
@@ -419,31 +425,293 @@ describe('BotsPage', () => {
     fireEvent.click(screen.getByRole('button', { name: '双平台发布' }))
     expect((screen.getByLabelText('任务简报（Prompt）') as HTMLTextAreaElement).value).toContain('双平台规范')
 
-    // Upload a file into inbox
+    // Upload a file into inbox via /inbox/upload
     const fileInput = screen.getByLabelText('上传素材文件') as HTMLInputElement
     const mockFile = new File(['png-bytes'], 'cover.png', { type: 'image/png' })
     fireEvent.change(fileInput, { target: { files: [mockFile] } })
     await waitFor(() => {
-      expect(uploadSpy).toHaveBeenCalledWith('bot_pub1', [mockFile])
+      expect(uploadSpy).toHaveBeenCalledWith('bot_pub1', mockFile, undefined)
     })
     expect(await screen.findByText('cover.png')).toBeInTheDocument()
+    expect(screen.getByText('inbox/drop-abcd/cover.png')).toBeInTheDocument()
 
     // Set per-dispatch temporary override
     fireEvent.click(screen.getByRole('button', { name: '本次策略' }))
     fireEvent.change(screen.getByLabelText('本次权限'), { target: { value: 'manual' } })
 
-    // Dispatch and assert handoff + upload + override fields are sent
+    // Dispatch and assert handoff + upload + inbox path injection + override fields are sent
     fireEvent.click(screen.getByRole('button', { name: /派生会话执行/ }))
     await waitFor(() => {
       expect(invokeSpy).toHaveBeenCalledWith(
         'bot_pub1',
         expect.objectContaining({
           title: '抖音+小红书发布',
-          attach_paths: ['/home/luwei/workspace/自媒体平台/inbox/upload-abcd/cover.png'],
+          prompt: expect.stringContaining('inbox/drop-abcd/cover.png'),
+          attach_paths: ['/home/luwei/workspace/自媒体平台/inbox/drop-abcd/cover.png'],
           caller_session_key: 'ssh-antigravity-ssh-c5f75ce2e7c847daabe75ea7::s-promo',
           caller_workspace: '/home/luwei/workspace/video',
           notify_caller: true,
           approval_mode: 'manual',
+        }),
+      )
+    })
+  })
+
+  it('supports multiple concurrent peer-to-peer Tailcat shares for different recipients with individual revoke', async () => {
+    vi.spyOn(api, 'listBots').mockResolvedValue({ items: [sampleBot] })
+    vi.spyOn(api, 'getBotDocs').mockResolvedValue(sampleDocs)
+    vi.spyOn(api, 'getBotShares').mockResolvedValue({
+      shares: [],
+      share: null,
+      tailcat: { installed: true, path: 'C:\\Astrorder\\bin\\tailcat.exe', version: 'v0.6.0', source: 'managed' },
+    })
+
+    const aliceShare = {
+      id: 'share-alice',
+      bot_id: sampleBot.id,
+      bot_slug: sampleBot.slug,
+      bot_name: sampleBot.name,
+      recipient: '张三',
+      status: 'active',
+      address: 'tcShareAlice1234567890ABCD',
+      mcp_port: 7777,
+      http_port: 80,
+      security_mode: 'read_only' as const,
+      allow_files: true,
+      max_calls: 20,
+      call_count: 0,
+      started_at: '2026-11-30T08:00:00Z',
+      expires_at: '2026-11-30T10:00:00Z',
+      agent_prompt: '发给张三的专属提示词：tcShareAlice1234567890ABCD (claude mcp add video-studio -- tailcat tcShareAlice1234567890ABCD 7777)',
+      mcp_claude_cmd: 'claude mcp add video-studio -- tailcat tcShareAlice1234567890ABCD 7777',
+      mcp_codex_cmd: 'codex mcp add video-studio -- tailcat tcShareAlice1234567890ABCD 7777',
+      http_forward_cmd: 'tailcat forward tcShareAlice1234567890ABCD 18080:80',
+      jobs: [],
+    }
+    const bobShare = {
+      ...aliceShare,
+      id: 'share-bob',
+      recipient: '李四',
+      address: 'tcShareBob9876543210ZYXWVU',
+      security_mode: 'approval' as const,
+      allow_files: false,
+      agent_prompt: '发给李四的专属提示词：tcShareBob9876543210ZYXWVU (claude mcp add video-studio -- tailcat tcShareBob9876543210ZYXWVU 7777)',
+      mcp_claude_cmd: 'claude mcp add video-studio -- tailcat tcShareBob9876543210ZYXWVU 7777',
+      mcp_codex_cmd: 'codex mcp add video-studio -- tailcat tcShareBob9876543210ZYXWVU 7777',
+      http_forward_cmd: 'tailcat forward tcShareBob9876543210ZYXWVU 18080:80',
+    }
+
+    const startShareSpy = vi
+      .spyOn(api, 'startBotShare')
+      .mockResolvedValueOnce({ ok: true, share: aliceShare, shares: [aliceShare] })
+      .mockResolvedValueOnce({ ok: true, share: bobShare, shares: [bobShare, aliceShare] })
+    const stopOneSpy = vi.spyOn(api, 'stopBotShareItem').mockResolvedValue({
+      ok: true,
+      stopped: true,
+      share_id: 'share-alice',
+    })
+    const writeTextSpy = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText: writeTextSpy },
+      configurable: true,
+    })
+
+    renderBotsPage()
+    await screen.findByRole('heading', { level: 2, name: '视频制作师' })
+
+    // 1. Open modal and create P2P share #1 for 张三
+    fireEvent.click(screen.getByRole('button', { name: '临时分享' }))
+    await screen.findByText('tailcat 已就绪')
+
+    fireEvent.change(screen.getByLabelText(/分享给谁/), { target: { value: '张三' } })
+    fireEvent.click(screen.getByRole('button', { name: /只读分析/ }))
+    fireEvent.click(screen.getByLabelText(/允许对方 Agent 上传素材/))
+    fireEvent.click(screen.getByRole('button', { name: /生成专属分享并复制提示词/ }))
+
+    await waitFor(() => {
+      expect(startShareSpy).toHaveBeenCalledWith(
+        sampleBot.id,
+        expect.objectContaining({
+          recipient: '张三',
+          ttl_minutes: 120,
+          max_calls: 20,
+          security_mode: 'read_only',
+          allow_files: true,
+        }),
+      )
+    })
+    expect(await screen.findByText('tcShareAlice1234567890ABCD')).toBeInTheDocument()
+    expect(writeTextSpy).toHaveBeenCalledWith(expect.stringContaining('tcShareAlice1234567890ABCD'))
+
+    // 2. Click "分享给新的人" and create P2P share #2 for 李四 without closing 张三
+    fireEvent.click(screen.getByRole('button', { name: /分享给新的人/ }))
+    fireEvent.change(screen.getByLabelText(/分享给谁/), { target: { value: '李四' } })
+    fireEvent.click(screen.getByRole('button', { name: /生成专属分享并复制提示词/ }))
+
+    await waitFor(() => {
+      expect(startShareSpy).toHaveBeenLastCalledWith(
+        sampleBot.id,
+        expect.objectContaining({
+          recipient: '李四',
+        }),
+      )
+    })
+    expect(await screen.findByText('在线 2 路')).toBeInTheDocument()
+    expect(screen.getByText('tcShareBob9876543210ZYXWVU')).toBeInTheDocument()
+    expect(writeTextSpy).toHaveBeenLastCalledWith(expect.stringContaining('tcShareBob9876543210ZYXWVU'))
+    expect((screen.getByLabelText('发给别人的分享提示词') as HTMLTextAreaElement).value).toContain('发给李四的专属提示词')
+
+    // 3. Revoke ONLY 张三's share; 李四 remains active
+    fireEvent.click(screen.getByRole('button', { name: '停止 张三 的分享' }))
+    await waitFor(() => {
+      expect(stopOneSpy).toHaveBeenCalledWith(sampleBot.id, 'share-alice')
+    })
+    expect(await screen.findByText('在线 1 路')).toBeInTheDocument()
+    expect(screen.getByText('tcShareBob9876543210ZYXWVU')).toBeInTheDocument()
+  })
+
+  it('supports drag-and-drop zip material into Inbox dropzone and injects inbox/<batch-id> path on dispatch', async () => {
+    vi.spyOn(api, 'listBots').mockResolvedValue({ items: [sampleBot] })
+    vi.spyOn(api, 'getBotDocs').mockResolvedValue(sampleDocs)
+    const uploadSpy = vi.spyOn(botDeliverablesApi, 'uploadInboxMaterial').mockResolvedValue({
+      ok: true,
+      batch_id: 'drop-20261130-a1b2',
+      relative_path: 'inbox/drop-20261130-a1b2/four-way-mobile-ai-video-v2.zip',
+      abs_path: '/home/luwei/workspace/video/inbox/drop-20261130-a1b2/four-way-mobile-ai-video-v2.zip',
+      name: 'four-way-mobile-ai-video-v2.zip',
+      size: 2_097_152,
+      kind: 'archive',
+    })
+    const invokeSpy = vi.spyOn(api, 'invokeBot').mockResolvedValue({
+      ok: true,
+      bot: sampleBot,
+      job_id: 'job-zip-1',
+      session: {
+        key: 'ssh-antigravity-ssh-c5f75ce2e7c847daabe75ea7::zip-job-1',
+        id: 'zip-job-1',
+        agent_id: 'ssh-antigravity-ssh-c5f75ce2e7c847daabe75ea7',
+        title: '素材包剪辑',
+      },
+    })
+
+    renderBotsPage()
+    expect(await screen.findByRole('heading', { level: 2, name: /视频制作师/ })).toBeInTheDocument()
+
+    // Drag and drop a .zip file directly onto the dispatch composer
+    const promptTextarea = screen.getByLabelText('任务简报（Prompt）')
+    const composer = promptTextarea.closest('.bot-composer') as HTMLElement
+    const zipFile = new File(['PK-zip-bytes'], 'four-way-mobile-ai-video-v2.zip', {
+      type: 'application/zip',
+    })
+    fireEvent.dragOver(composer, { dataTransfer: { files: [zipFile] } })
+    expect(await screen.findByText(/松开即可投递素材到/)).toBeInTheDocument()
+
+    fireEvent.drop(composer, { dataTransfer: { files: [zipFile] } })
+    await waitFor(() => {
+      expect(uploadSpy).toHaveBeenCalledWith('bot_video1', zipFile, undefined)
+    })
+
+    // Chip displays file name, exact inbox relative path, size, and remove button
+    expect(await screen.findByText('four-way-mobile-ai-video-v2.zip')).toBeInTheDocument()
+    expect(screen.getByText('inbox/drop-20261130-a1b2/four-way-mobile-ai-video-v2.zip')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '移除 four-way-mobile-ai-video-v2.zip' })).toBeInTheDocument()
+
+    fireEvent.change(promptTextarea, { target: { value: '请解压素材包并制作 2K 宣传片' } })
+    fireEvent.click(screen.getByRole('button', { name: /派生会话执行/ }))
+
+    await waitFor(() => {
+      expect(invokeSpy).toHaveBeenCalledWith(
+        'bot_video1',
+        expect.objectContaining({
+          prompt: expect.stringContaining('inbox/drop-20261130-a1b2/four-way-mobile-ai-video-v2.zip'),
+          attach_paths: ['/home/luwei/workspace/video/inbox/drop-20261130-a1b2/four-way-mobile-ai-video-v2.zip'],
+        }),
+      )
+    })
+  })
+
+  it('opens job deliverables gallery and relays deliverable files one-click to another Bot', async () => {
+    const publisherBot: BotSummary = {
+      ...sampleBot,
+      id: 'bot_pub2',
+      slug: 'dual-publisher',
+      name: '自媒体双平台发布专员',
+      workspace: '/home/luwei/workspace/social-pub',
+    }
+    vi.spyOn(api, 'listBots').mockResolvedValue({ items: [sampleBot, publisherBot] })
+    vi.spyOn(api, 'getBotDocs').mockResolvedValue(sampleDocs)
+    const deliverablesSpy = vi.spyOn(botDeliverablesApi, 'listJobDeliverables').mockResolvedValue({
+      job_id: 's-promo',
+      output_dir: '/home/luwei/workspace/video/output/job-20261130-01',
+      items: [
+        {
+          name: 'promo-2k.mp4',
+          path: '/home/luwei/workspace/video/output/job-20261130-01/promo-2k.mp4',
+          relative_path: 'output/job-20261130-01/promo-2k.mp4',
+          size: 38_000_000,
+          kind: 'video',
+          mime: 'video/mp4',
+          raw_url: '/api/v1/files/raw?connection_id=ssh-c5f75ce2e7c847daabe75ea7&path=%2Fhome%2Fluwei%2Fworkspace%2Fvideo%2Foutput%2Fjob-20261130-01%2Fpromo-2k.mp4',
+        },
+        {
+          name: 'poster.jpg',
+          path: '/home/luwei/workspace/video/output/job-20261130-01/poster.jpg',
+          relative_path: 'output/job-20261130-01/poster.jpg',
+          size: 256_000,
+          kind: 'image',
+          mime: 'image/jpeg',
+          raw_url: '/api/v1/files/raw?connection_id=ssh-c5f75ce2e7c847daabe75ea7&path=%2Fhome%2Fluwei%2Fworkspace%2Fvideo%2Foutput%2Fjob-20261130-01%2Fposter.jpg',
+        },
+      ],
+    })
+    const invokeSpy = vi.spyOn(api, 'invokeBot').mockResolvedValue({
+      ok: true,
+      bot: publisherBot,
+      job_id: 'job-relay-pub-1',
+      session: {
+        key: 'ssh-antigravity-ssh-c5f75ce2e7c847daabe75ea7::pub-relay-1',
+        id: 'pub-relay-1',
+        agent_id: 'ssh-antigravity-ssh-c5f75ce2e7c847daabe75ea7',
+        title: '接力：智能运维平台宣传片制作',
+      },
+    })
+
+    renderBotsPage()
+    expect(await screen.findByRole('heading', { level: 2, name: /视频制作师/ })).toBeInTheDocument()
+
+    // Expand deliverables drawer on completed job row
+    fireEvent.click(screen.getByRole('button', { name: '查看产物' }))
+    await waitFor(() => {
+      expect(deliverablesSpy).toHaveBeenCalledWith('bot_video1', 's-promo', {
+        sessionId: 's-promo',
+        agentId: 'ssh-antigravity-ssh-c5f75ce2e7c847daabe75ea7',
+      })
+    })
+    expect(await screen.findByLabelText('视频预览 promo-2k.mp4')).toBeInTheDocument()
+    expect(screen.getByAltText('poster.jpg')).toBeInTheDocument()
+
+    // One-click relay to "自媒体双平台发布专员"
+    fireEvent.click(screen.getByRole('button', { name: /接力给其他 Bot/ }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: /自媒体双平台发布专员/ }))
+
+    // Switches to target Bot and preserves pre-filled prompt + staged deliverable attachments
+    expect(await screen.findByRole('heading', { level: 2, name: /自媒体双平台发布专员/ })).toBeInTheDocument()
+    expect(screen.getByText('promo-2k.mp4')).toBeInTheDocument()
+    expect(screen.getByText('poster.jpg')).toBeInTheDocument()
+    expect((screen.getByLabelText('任务简报（Prompt）') as HTMLTextAreaElement).value).toContain('promo-2k.mp4')
+
+    // Dispatch relayed job and confirm deliverable paths + source Bot workspace are passed
+    fireEvent.click(screen.getByRole('button', { name: /派生会话执行/ }))
+    await waitFor(() => {
+      expect(invokeSpy).toHaveBeenCalledWith(
+        'bot_pub2',
+        expect.objectContaining({
+          attach_paths: [
+            '/home/luwei/workspace/video/output/job-20261130-01/promo-2k.mp4',
+            '/home/luwei/workspace/video/output/job-20261130-01/poster.jpg',
+          ],
+          caller_workspace: '/home/luwei/workspace/video',
+          caller_connection_id: 'ssh-c5f75ce2e7c847daabe75ea7',
         }),
       )
     })

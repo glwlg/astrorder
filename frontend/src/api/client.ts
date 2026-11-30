@@ -755,12 +755,17 @@ export const api = {
       method: 'DELETE',
     })
   },
-  listGitWorktrees: (params: { workspace?: string | null; session_id?: string | null; connection_id?: string | null; include_statuses?: boolean }, signal?: AbortSignal) => {
+  listGitWorktrees: (params: { workspace?: string | null; session_id?: string | null; connection_id?: string | null; include_statuses?: boolean; candidate_paths?: string[] }, signal?: AbortSignal) => {
     const q = new URLSearchParams()
     if (params.workspace) q.set('workspace', params.workspace)
     if (params.session_id) q.set('session_id', params.session_id)
     if (params.connection_id) q.set('connection_id', params.connection_id)
     if (params.include_statuses === false) q.set('include_statuses', '0')
+    if (params.candidate_paths?.length) {
+      for (const p of params.candidate_paths) {
+        if (p.trim()) q.append('candidate_path', p.trim())
+      }
+    }
     return request<import('../domain/types').GitWorktreesResponse>(`/git/worktrees?${q.toString()}`, { signal })
   },
   createGitWorktree: (payload: { workspace?: string | null; session_id?: string | null; connection_id?: string | null; branch: string; base_ref?: string | null; create_branch?: boolean; target_path?: string | null; layout?: 'sibling' | 'inside'; copy_files?: string[] }) =>
@@ -1086,8 +1091,13 @@ export const api = {
     if (connectionId) query.set('connection_id', connectionId)
     return request<{ root: string; items: Array<{ name: string; is_dir: boolean }> }>(`/files/tree?${query.toString()}`)
   },
-  checkWorkspaceFiles: (workspace: string, paths: string[], connectionId?: string | null) =>
-    jsonRequest<{ existing: string[] }>('/files/exists', { workspace, paths, connection_id: connectionId }),
+  checkWorkspaceFiles: (workspace: string, paths: string[], connectionId?: string | null, sessionId?: string | null) =>
+    jsonRequest<{ existing: string[]; resolved_paths?: Record<string, string> }>('/files/exists', {
+      workspace,
+      paths,
+      connection_id: connectionId,
+      ...(sessionId ? { session_id: sessionId } : {}),
+    }),
   createDirectory: (parentPath: string, name: string, connectionId?: string | null) =>
     jsonRequest<{ ok: boolean; path: string }>('/files/mkdir', { parent_path: parentPath, name, connection_id: connectionId }),
   renameFile: (payload: { path: string; name: string; session_id?: string; connection_id?: string | null }) =>
@@ -1457,6 +1467,22 @@ export const api = {
     }
     return (await response.json()) as { ok: boolean; files: UploadedBotInboxFile[] }
   },
+  getTailcatStatus: () =>
+    request<{ tailcat: TailcatStatus; shares: BotShareView[] }>('/bots/tailcat/status'),
+  installTailcat: () =>
+    jsonRequest<{ ok: boolean; tailcat: TailcatStatus }>('/bots/tailcat/install', {}, 'POST'),
+  listBotShares: () =>
+    request<{ items: BotShareView[] }>('/bots/shares'),
+  getBotShares: (id: string) =>
+    request<{ shares: BotShareView[]; share: BotShareView | null; tailcat: TailcatStatus }>(`/bots/${encodeURIComponent(id)}/shares`),
+  getBotShare: (id: string) =>
+    request<{ shares: BotShareView[]; share: BotShareView | null; tailcat: TailcatStatus }>(`/bots/${encodeURIComponent(id)}/shares`),
+  startBotShare: (id: string, payload: StartBotShareRequest) =>
+    jsonRequest<{ ok: boolean; share: BotShareView; shares?: BotShareView[] }>(`/bots/${encodeURIComponent(id)}/shares`, payload, 'POST'),
+  stopBotShareItem: (id: string, shareId: string) =>
+    request<{ ok: boolean; stopped: boolean; share_id: string }>(`/bots/${encodeURIComponent(id)}/shares/${encodeURIComponent(shareId)}`, { method: 'DELETE' }),
+  stopBotShare: (id: string) =>
+    request<{ ok: boolean; stopped: boolean; stopped_count?: number }>(`/bots/${encodeURIComponent(id)}/shares`, { method: 'DELETE' }),
 }
 
 export interface PluginSettingsResponse {
@@ -2561,6 +2587,79 @@ export interface BotProfile {
   updated_at: string
 }
 
+export type BotShareSecurityMode = 'approval' | 'read_only' | 'bot_default'
+
+export interface TailcatStatus {
+  installed: boolean
+  path?: string
+  version?: string
+  source?: string
+  install_dir?: string
+  platform?: string
+  error?: string
+}
+
+export interface BotShareBrief {
+  id: string
+  recipient?: string
+  address: string
+  security_mode: BotShareSecurityMode
+  allow_files: boolean
+  call_count: number
+  max_calls: number
+  job_count?: number
+  note?: string
+  started_at: string
+  expires_at?: string
+  agent_prompt?: string
+}
+
+export interface BotShareJobBrief {
+  job_id: string
+  session_key: string
+  agent_id: string
+  session_id: string
+  title: string
+  status: string
+  created_at: string
+  updated_at: string
+  inbox_dir?: string
+}
+
+export interface BotShareView {
+  id: string
+  bot_id: string
+  bot_slug: string
+  bot_name: string
+  recipient?: string
+  status: string
+  address: string
+  mcp_port: number
+  http_port: number
+  security_mode: BotShareSecurityMode
+  allow_files: boolean
+  max_calls: number
+  call_count: number
+  note?: string
+  started_at: string
+  expires_at?: string
+  last_activity_at?: string
+  agent_prompt: string
+  mcp_claude_cmd: string
+  mcp_codex_cmd: string
+  http_forward_cmd: string
+  jobs: BotShareJobBrief[]
+}
+
+export interface StartBotShareRequest {
+  recipient?: string
+  ttl_minutes?: number
+  max_calls?: number
+  security_mode?: BotShareSecurityMode
+  allow_files?: boolean
+  note?: string
+}
+
 export interface BotSummary extends BotProfile {
   has_agents_md: boolean
   agents_md_excerpt?: string
@@ -2568,6 +2667,9 @@ export interface BotSummary extends BotProfile {
   session_count: number
   running_count: number
   last_active_at?: string
+  active_share?: BotShareBrief
+  active_shares?: BotShareBrief[]
+  active_share_count?: number
 }
 
 export interface BotDocsResponse {

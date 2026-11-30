@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 // Service provides self-hosted & cloud GitLab CI integration over HTTP and Agent API.
@@ -17,16 +19,22 @@ type Service struct {
 	registry       *Registry
 	defaultClient  *http.Client
 	insecureClient *http.Client
+	commitCacheMu  sync.RWMutex
+	commitCache    map[string]commitMeta
+	watcher        *PipelineWatchManager
 }
 
 func NewService(options Options) *Service {
 	stdClient, insecureClient := newDefaultHTTPClients()
-	return &Service{
+	svc := &Service{
 		options:        options,
 		registry:       NewRegistry(options.Store),
 		defaultClient:  stdClient,
 		insecureClient: insecureClient,
+		commitCache:    map[string]commitMeta{},
 	}
+	svc.watcher = NewPipelineWatchManager(svc, options.Context, options.SessionNotifier)
+	return svc
 }
 
 // Matches reports whether method + path belong to /api/v1/gitlab/*.
@@ -44,6 +52,8 @@ func Matches(method, reqPath string) bool {
 			return method == http.MethodGet || method == http.MethodPost
 		case "pipelines":
 			return method == http.MethodGet
+		case "watch":
+			return method == http.MethodGet || method == http.MethodPost || method == http.MethodDelete
 		}
 	case 2:
 		switch parts[0] {
@@ -54,6 +64,8 @@ func Matches(method, reqPath string) bool {
 			return method == http.MethodPatch || method == http.MethodDelete
 		case "pipelines":
 			return method == http.MethodGet
+		case "watch":
+			return method == http.MethodGet || method == http.MethodDelete
 		}
 	case 3:
 		switch parts[0] {
@@ -101,6 +113,18 @@ func (s *Service) serveRoutes(w http.ResponseWriter, r *http.Request, clean stri
 		case "pipelines":
 			s.handleListPipelines(w, r)
 			return
+		case "watch":
+			switch r.Method {
+			case http.MethodGet:
+				s.handleListWatches(w, r)
+				return
+			case http.MethodPost:
+				s.handleStartWatch(w, r)
+				return
+			case http.MethodDelete:
+				s.handleDeleteWatchByQuery(w, r)
+				return
+			}
 		}
 	case 2:
 		switch parts[0] {
@@ -126,6 +150,16 @@ func (s *Service) serveRoutes(w http.ResponseWriter, r *http.Request, clean stri
 			}
 			s.handleGetPipeline(w, r, pid)
 			return
+		case "watch":
+			id, _ := url.PathUnescape(parts[1])
+			if r.Method == http.MethodGet {
+				s.handleGetWatch(w, r, id)
+				return
+			}
+			if r.Method == http.MethodDelete {
+				s.handleDeleteWatch(w, r, id)
+				return
+			}
 		}
 	case 3:
 		switch parts[0] {
@@ -249,28 +283,7 @@ func (s *Service) QueryPipelines(ctx context.Context, target QueryTarget) (*Pipe
 		return nil, err
 	}
 
-	// Pick latest relevant pipeline: prefer HEAD SHA match, then current branch match, then newest overall.
-	var latest *PipelineSummary
-	for i := range pipelines {
-		if pipelines[i].MatchesHead {
-			cp := pipelines[i]
-			latest = &cp
-			break
-		}
-	}
-	if latest == nil {
-		for i := range pipelines {
-			if pipelines[i].MatchesBranch {
-				cp := pipelines[i]
-				latest = &cp
-				break
-			}
-		}
-	}
-	if latest == nil && len(pipelines) > 0 {
-		cp := pipelines[0]
-		latest = &cp
-	}
+	latest := pickLatestPipeline(pipelines)
 
 	pub := inst.ToPublic()
 	return &PipelinesResponse{
@@ -281,6 +294,32 @@ func (s *Service) QueryPipelines(ctx context.Context, target QueryTarget) (*Pipe
 		LatestPipeline: latest,
 		Pipelines:      pipelines,
 	}, nil
+}
+
+// pickLatestPipeline selects the newest relevant pipeline from GitLab's newest-first list:
+//  1. Newest pipeline matching the current branch (MatchesBranch), so the pill stays fresh
+//     even when local HEAD lags behind origin/<branch> (e.g., isolated worktree or teammate push).
+//  2. Newest pipeline matching local HEAD SHA (MatchesHead), covering detached HEAD, tags,
+//     and MR-only pipelines whose ref differs from the local branch name.
+//  3. Newest pipeline overall in the repository.
+func pickLatestPipeline(pipelines []PipelineSummary) *PipelineSummary {
+	for i := range pipelines {
+		if pipelines[i].MatchesBranch {
+			cp := pipelines[i]
+			return &cp
+		}
+	}
+	for i := range pipelines {
+		if pipelines[i].MatchesHead {
+			cp := pipelines[i]
+			return &cp
+		}
+	}
+	if len(pipelines) > 0 {
+		cp := pipelines[0]
+		return &cp
+	}
+	return nil
 }
 
 // QueryPipelineDetail returns a pipeline's stage and job breakdown. When pipelineID <= 0, inspects the latest pipeline.
@@ -553,6 +592,126 @@ func (s *Service) handleJobAction(w http.ResponseWriter, r *http.Request, jobID 
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "job": summary})
+}
+
+func (s *Service) handleStartWatch(w http.ResponseWriter, r *http.Request) {
+	var req WatchPipelineRequest
+	if r.Body != nil {
+		if err := decodeJSONBody(w, r, &req); err != nil && !errors.Is(err, io.EOF) {
+			writeJSONError(w, http.StatusBadRequest, "无效的 JSON 请求体")
+			return
+		}
+	}
+	q := r.URL.Query()
+	if strings.TrimSpace(req.Workspace) == "" {
+		req.Workspace = q.Get("workspace")
+	}
+	if strings.TrimSpace(req.ConnectionID) == "" {
+		req.ConnectionID = q.Get("connection_id")
+	}
+	if strings.TrimSpace(req.InstanceID) == "" {
+		req.InstanceID = q.Get("instance_id")
+	}
+	if strings.TrimSpace(req.Project) == "" {
+		req.Project = nonEmpty(q.Get("project"), q.Get("project_path"))
+	}
+	if strings.TrimSpace(req.Ref) == "" {
+		req.Ref = nonEmpty(q.Get("ref"), q.Get("branch"))
+	}
+	if strings.TrimSpace(req.AgentID) == "" {
+		req.AgentID = q.Get("agent_id")
+	}
+	if strings.TrimSpace(req.SessionID) == "" {
+		req.SessionID = q.Get("session_id")
+	}
+	if strings.TrimSpace(req.SessionKey) == "" {
+		req.SessionKey = q.Get("session_key")
+	}
+	if req.PipelineID <= 0 {
+		if raw := strings.TrimSpace(q.Get("pipeline_id")); raw != "" {
+			if pid, err := strconv.ParseInt(raw, 10, 64); err == nil && pid > 0 {
+				req.PipelineID = pid
+			}
+		}
+	}
+
+	resp, err := s.StartWatch(r.Context(), req)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	status := http.StatusCreated
+	if resp.Reused || resp.Watch.State != WatchStateWatching {
+		status = http.StatusOK
+	}
+	writeJSON(w, status, resp)
+}
+
+func watchFilterFromRequest(r *http.Request) WatchFilter {
+	q := r.URL.Query()
+	pid, _ := strconv.ParseInt(strings.TrimSpace(q.Get("pipeline_id")), 10, 64)
+	inc := parseTruthyQuery(q.Get("include_completed"))
+	return WatchFilter{
+		Workspace:        q.Get("workspace"),
+		ConnectionID:     q.Get("connection_id"),
+		SessionID:        q.Get("session_id"),
+		AgentID:          q.Get("agent_id"),
+		PipelineID:       pid,
+		IncludeCompleted: inc,
+	}
+}
+
+func parseTruthyQuery(raw string) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *Service) handleListWatches(w http.ResponseWriter, r *http.Request) {
+	resp := s.ListWatches(watchFilterFromRequest(r))
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Service) handleGetWatch(w http.ResponseWriter, _ *http.Request, id string) {
+	watch, ok := s.watcher.Get(id)
+	if !ok {
+		writeJSONError(w, http.StatusNotFound, fmt.Sprintf("流水线监控 %q 不存在或已过期", id))
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"watch": watch})
+}
+
+func (s *Service) handleDeleteWatch(w http.ResponseWriter, _ *http.Request, id string) {
+	canceled, err := s.CancelWatch(id)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "watch": canceled})
+}
+
+func (s *Service) handleDeleteWatchByQuery(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	if id := nonEmpty(q.Get("id"), q.Get("watch_id")); id != "" {
+		s.handleDeleteWatch(w, r, id)
+		return
+	}
+	canceled, err := s.CancelWatchesByFilter(watchFilterFromRequest(r))
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	payload := map[string]any{
+		"ok":       true,
+		"canceled": canceled,
+	}
+	if len(canceled) > 0 {
+		payload["watch"] = canceled[0]
+	}
+	writeJSON(w, http.StatusOK, payload)
 }
 
 func decodeJSONBody(w http.ResponseWriter, r *http.Request, out any) error {

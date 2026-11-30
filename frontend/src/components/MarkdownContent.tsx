@@ -41,7 +41,9 @@ import { InlineSqlActionBar } from '../features/dbxExec/InlineSqlActionBar'
 import { InlineSqlResultCard } from '../features/dbxExec/InlineSqlResultCard'
 import { ProjectDatabaseModal } from '../features/dbxExec/ProjectDatabaseModal'
 import { SqlExecuteConfirmModal } from '../features/dbxExec/SqlExecuteConfirmModal'
+import { SqlRunbookCard } from '../features/dbxExec/SqlRunbookCard'
 import { formatTargetLabel } from '../features/dbxExec/projectDbStore'
+import { extractSqlRunbookSteps, hashSqlSnippet } from '../features/dbxExec/runbookExtractor'
 import { useInlineSqlExecutor } from '../features/dbxExec/useInlineSqlExecutor'
 import { videoMediaType } from '../features/sidecar/viewers/video/formats'
 import { resolveArtifactFromPath } from '../features/sidecar/resolver'
@@ -59,15 +61,9 @@ import { findGroupFile } from '../features/chat/groupFileSources'
 import { highlightCode, parseCalloutBlockquote, type CalloutKind } from './markdownHighlight'
 import { FileLinkHoverPreview, type FileHoverTarget } from './FileLinkHoverPreview'
 import { copyFilesToClipboard } from '../features/sidecar/fileTransfer'
+import { ShadowWorktreesContext } from '../features/chat/useSessionActiveWorktree'
 
-function hashSnippet(value: string): string {
-  let hash = 2166136261
-  for (let i = 0; i < value.length; i++) {
-    hash ^= value.charCodeAt(i)
-    hash = Math.imul(hash, 16777619)
-  }
-  return (hash >>> 0).toString(36)
-}
+const hashSnippet = hashSqlSnippet
 
 function MermaidDiagram({ code }: { code: string }) {
   const [svg, setSvg] = useState('')
@@ -540,6 +536,103 @@ function looksLikeBacktickedFilePath(
 
 // Protected spans that bare-filename auto-linking must NEVER rewrite inside.
 const PROTECTED_SPAN_RE = /(\[[^\]\r\n]*\]\((?:<[^>\r\n]*>|[^)\s\r\n]+)\)|`[^`\r\n]+`|(?:https?|file):\/\/[^\s)\]>\r\n]+)/gi
+const EXPLICIT_MD_LINK_RE = /\[([^\]\r\n]*)\]\((<[^>\r\n]+>|[^)\s\r\n]+)(?:\s+"[^"]*")?\)/g
+const BACKTICK_SPAN_RE = /`([^`\r\n]+)`/g
+const GENERIC_ACTION_LINK_RE = /^(?:查看|打开|查看文件|源文件|打开文件|view|open|link)$/i
+
+function isAbsoluteLocalPath(raw: string): boolean {
+  const trimmed = raw.trim()
+  if (!trimmed || /^\/api\//i.test(trimmed)) return false
+  return /^[a-zA-Z]:[/\\]/.test(trimmed) || trimmed.startsWith('/') || trimmed.startsWith('\\\\')
+}
+
+function normalizeComparablePath(raw: string): string {
+  const slash = raw.trim().replace(/\\/g, '/').replace(/\/+$/, '')
+  return /^[a-zA-Z]:\//.test(slash) ? slash.toLowerCase() : slash
+}
+
+function splitRelativeSuffix(raw: string): { path: string; suffix: string } {
+  const hashMatch = raw.match(/^(.*?)(#L\d+(?:-L?\d+)?)$/i)
+  if (hashMatch) return { path: hashMatch[1], suffix: hashMatch[2] }
+  const colonMatch = raw.match(/^(.*?)(:\d+(?::\d+)?)$/)
+  if (colonMatch) return { path: colonMatch[1], suffix: colonMatch[2] }
+  return { path: raw, suffix: '' }
+}
+
+interface ExplicitMessageLinks {
+  lineAbsPaths: Map<number, string[]>
+  allAbsPaths: string[]
+}
+
+function extractExplicitMessageLinks(text: string): ExplicitMessageLinks {
+  const lineAbsPaths = new Map<number, string[]>()
+  const allAbsPaths: string[] = []
+  const seenAll = new Set<string>()
+  const lines = text.split('\n')
+  let inCodeBlock = false
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]
+    if (/^\s*(```|~~~)/.test(line)) {
+      inCodeBlock = !inCodeBlock
+      continue
+    }
+    if (inCodeBlock) continue
+
+    for (const match of line.matchAll(EXPLICIT_MD_LINK_RE)) {
+      const rawTarget = (match[2] || '').trim()
+      if (!rawTarget) continue
+      const parsed = parseFileHref(rawTarget)
+      const cleaned = parsed.path
+      if (!cleaned || /^https?:\/\//i.test(cleaned) || !isAbsoluteLocalPath(cleaned)) continue
+      let decoded = cleaned
+      try {
+        decoded = decodeURIComponent(cleaned.replace(/%(?![\da-f]{2})/gi, '%25'))
+      } catch {
+        // keep cleaned
+      }
+      const cleanAbs = splitRelativeSuffix(decoded).path
+      if (!isAbsoluteLocalPath(cleanAbs)) continue
+      const list = lineAbsPaths.get(i)
+      if (list) list.push(cleanAbs)
+      else lineAbsPaths.set(i, [cleanAbs])
+
+      const norm = normalizeComparablePath(cleanAbs)
+      if (!seenAll.has(norm)) {
+        seenAll.add(norm)
+        allAbsPaths.push(cleanAbs)
+      }
+    }
+  }
+
+  return { lineAbsPaths, allAbsPaths }
+}
+
+function matchExplicitAbsolutePath(relativePath: string, candidates?: string[]): string | null {
+  if (!candidates?.length) return null
+  const { path: baseRel, suffix } = splitRelativeSuffix(relativePath.trim())
+  if (!baseRel || isAbsoluteLocalPath(baseRel)) return null
+  const cleanRel = baseRel.replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, '')
+  if (!cleanRel) return null
+
+  const matched: string[] = []
+  const seen = new Set<string>()
+  for (const absPath of candidates) {
+    const normAbs = normalizeComparablePath(absPath)
+    const isWin = /^[a-zA-Z]:\//.test(normAbs)
+    const suffixNeedle = `/${isWin ? cleanRel.toLowerCase() : cleanRel}`
+    if (normAbs.endsWith(suffixNeedle)) {
+      if (!seen.has(normAbs)) {
+        seen.add(normAbs)
+        matched.push(absPath)
+      }
+    }
+  }
+  if (matched.length === 1) {
+    return `${matched[0]}${suffix}`
+  }
+  return null
+}
 
 /**
  * 自动感知纯文本中属于已注册插件的工件文件名，并转译为 Markdown 链接
@@ -553,17 +646,21 @@ function autoLinkArtifacts(
   rootFiles: Set<string> | null,
   checkedPaths: Set<string> | null,
   knownArtifact?: (path: string) => boolean,
+  explicitLinks?: ExplicitMessageLinks,
 ): string {
   const extRegex = artifactViewerRegistry.getExtensionPattern()
   const lines = text.split('\n')
   let inCodeBlock = false
 
-  const processed = lines.map((line) => {
+  const processed = lines.map((line, lineIndex) => {
     if (/^\s*(```|~~~)/.test(line)) {
       inCodeBlock = !inCodeBlock
       return line
     }
     if (inCodeBlock) return line
+
+    const lineCandidates = explicitLinks?.lineAbsPaths.get(lineIndex)
+    const allCandidates = explicitLinks?.allAbsPaths
 
     // Split line into protected spans (existing markdown links, inline code, URLs) and plain prose.
     const parts = line.split(PROTECTED_SPAN_RE)
@@ -576,7 +673,10 @@ function autoLinkArtifacts(
           const inner = segment.slice(1, -1)
           if (looksLikeBacktickedFilePath(inner, rootFiles, knownArtifact)) {
             const trimmed = inner.trim()
-            return `[${trimmed}](<${trimmed}>)`
+            const matchedAbs = !isAbsoluteLocalPath(trimmed)
+              ? (matchExplicitAbsolutePath(trimmed, lineCandidates) ?? matchExplicitAbsolutePath(trimmed, allCandidates))
+              : null
+            return `[${trimmed}](<${matchedAbs || trimmed}>)`
           }
         }
         return segment
@@ -588,7 +688,10 @@ function autoLinkArtifacts(
           knownArtifact?.(candidate) || (/[\\/]/.test(candidate) ? checkedPaths?.has(candidate) : rootFiles?.has(candidate)),
         )
         if (!target) return match
-        return `${fileName.slice(0, fileName.length - target.length)}[${target}](<${target}>)`
+        const matchedAbs = !isAbsoluteLocalPath(target)
+          ? (matchExplicitAbsolutePath(target, lineCandidates) ?? matchExplicitAbsolutePath(target, allCandidates))
+          : null
+        return `${fileName.slice(0, fileName.length - target.length)}[${target}](<${matchedAbs || target}>)`
       })
     }).join('')
   })
@@ -614,6 +717,49 @@ function extractPlainProseForPathCheck(value: string): string {
   return prose.join('\n')
 }
 
+/**
+ * Extracts relative file paths inside backticks or markdown links so `/api/v1/files/exists`
+ * can return real worktree / isolated-clone fallback targets via `resolved_paths`.
+ */
+function extractReferencedRelativePaths(value: string, explicitAbsPaths: string[]): string[] {
+  const out: string[] = []
+  const seen = new Set<string>()
+  const pushRel = (raw: string) => {
+    const clean = splitRelativeSuffix(raw.trim()).path
+    if (!clean || isAbsoluteLocalPath(clean) || /^(?:https?|mailto|file):/i.test(clean)) return
+    if (!/[\\/]/.test(clean)) return
+    if (matchExplicitAbsolutePath(clean, explicitAbsPaths)) return
+    if (!seen.has(clean)) {
+      seen.add(clean)
+      out.push(clean)
+    }
+  }
+  const lines = value.split('\n')
+  let inCodeBlock = false
+  for (const line of lines) {
+    if (/^\s*(```|~~~)/.test(line)) {
+      inCodeBlock = !inCodeBlock
+      continue
+    }
+    if (inCodeBlock) continue
+    for (const match of line.matchAll(BACKTICK_SPAN_RE)) {
+      const inner = (match[1] || '').trim()
+      if (looksLikeBacktickedFilePath(inner, null)) {
+        pushRel(inner)
+      }
+    }
+    for (const match of line.matchAll(EXPLICIT_MD_LINK_RE)) {
+      const target = (match[2] || '').trim()
+      if (!target) continue
+      const parsed = parseFileHref(target).path
+      if (parsed && isFileLink(target, parsed) && !isAbsoluteLocalPath(parsed)) {
+        pushRel(parsed)
+      }
+    }
+  }
+  return out
+}
+
 function childrenPlainText(node: ReactNode): string {
   if (typeof node === 'string' || typeof node === 'number') return String(node)
   if (Array.isArray(node)) return node.map(childrenPlainText).join('')
@@ -629,21 +775,29 @@ const CALLOUT_ICONS: Record<CalloutKind, typeof IconInfoCircle> = {
   caution: IconFlame,
 }
 
+interface PathCheckResult {
+  existing: Set<string>
+  resolved: Record<string, string>
+}
+
 const rootFileCache = new Map<string, { expires: number; promise: Promise<Set<string>> }>()
-const pathCheckCache = new Map<string, { expires: number; promise: Promise<Set<string>> }>()
+const pathCheckCache = new Map<string, { expires: number; promise: Promise<PathCheckResult> }>()
 
 export const MarkdownContent = memo(function MarkdownContent({
   value,
   onImageClick,
   onGalleryClick,
   session,
+  messageId,
 }: {
   value: string
   onImageClick?: (url: string) => void
   onGalleryClick?: (url: string, allUrls: string[]) => void
   session?: Session | null
+  messageId?: string
 }) {
   const fileSourceScope = useContext(FileSourceContext)
+  const shadowWorktreePaths = useContext(ShadowWorktreesContext)
   const defaultSession = useAstrorderStore((state) => {
     if (session !== undefined) return undefined
     for (const key in state.sessions) return state.sessions[key]
@@ -651,6 +805,7 @@ export const MarkdownContent = memo(function MarkdownContent({
   })
   const currentSession = session === undefined ? defaultSession : session
   const isOfficeMode = useIsOfficeExperience(currentSession)
+  const hasDatabaseTool = useHasDatabaseTool() && !isOfficeMode
   const hasSqlCandidate = useMemo(
     () => !isOfficeMode && /(?:```|~~~)\s*(?:sql|postgres(?:ql)?|pgsql|plpgsql|mysql|mariadb|sqlite|tsql|mssql|plsql|oracle|ddl|dml|clickhouse|duckdb|snowflake|bigquery|hql|hive)\b|\.(?:sql|ddl|psql|plpgsql|plsql|tsql)\b/i.test(value),
     [isOfficeMode, value],
@@ -658,8 +813,12 @@ export const MarkdownContent = memo(function MarkdownContent({
   const sqlExec = useInlineSqlExecutor(currentSession, hasSqlCandidate)
   const openArtifact = useSidecarStore((state) => state.openArtifact)
   const rootKey = !fileSourceScope && session?.workspace ? JSON.stringify([session.id, session.workspace, session.connection_id]) : ''
+  const shadowWorktreeKey = useMemo(
+    () => (shadowWorktreePaths.length > 0 ? shadowWorktreePaths.slice().sort().join('\u0000') : ''),
+    [shadowWorktreePaths],
+  )
   const [rootFiles, setRootFiles] = useState<{ key: string; names: Set<string> } | null>(null)
-  const [checkedPaths, setCheckedPaths] = useState<{ key: string; names: Set<string> } | null>(null)
+  const [checkedPaths, setCheckedPaths] = useState<{ key: string; names: Set<string>; resolved: Record<string, string> } | null>(null)
   const [linkMenu, setLinkMenu] = useState<MarkdownLinkMenuTarget | null>(null)
   const [fallbackImageSrc, setFallbackImageSrc] = useState<string | null>(null)
   const [hoverTarget, setHoverTarget] = useState<(FileHoverTarget & { onOpen: () => void }) | null>(null)
@@ -729,15 +888,17 @@ export const MarkdownContent = memo(function MarkdownContent({
     return `/api/v1/files/raw?path=${encodeURIComponent(fullPath)}`
   }
   const viewerRegistryVersion = useViewerRegistryVersion()
+  const visualizations = useMemo(() => extractVisualizations(value), [value])
+  const explicitLinks = useMemo(() => extractExplicitMessageLinks(visualizations.text), [visualizations.text])
   const pathKey = useMemo(() => {
     void viewerRegistryVersion
     const extRegex = artifactViewerRegistry.getExtensionPattern()
-    return JSON.stringify([...new Set(
-      Array.from(extractPlainProseForPathCheck(value).matchAll(new RegExp(extRegex.source, 'gi')))
-        .flatMap((match) => artifactSuffixes(match[1]).filter((candidate) => /[\\/]/.test(candidate))),
-    )].slice(0, 100))
-  }, [value, viewerRegistryVersion])
-  const checkKey = `${rootKey}:${pathKey}`
+    const proseCandidates = Array.from(extractPlainProseForPathCheck(value).matchAll(new RegExp(extRegex.source, 'gi')))
+      .flatMap((match) => artifactSuffixes(match[1]).filter((candidate) => /[\\/]/.test(candidate)))
+    const referencedCandidates = extractReferencedRelativePaths(visualizations.text, explicitLinks.allAbsPaths)
+    return JSON.stringify([...new Set([...proseCandidates, ...referencedCandidates])].slice(0, 100))
+  }, [explicitLinks.allAbsPaths, value, viewerRegistryVersion, visualizations.text])
+  const checkKey = `${rootKey}:${shadowWorktreeKey}:${pathKey}`
 
   useEffect(() => {
     if (!rootKey || !session?.workspace) return
@@ -769,22 +930,27 @@ export const MarkdownContent = memo(function MarkdownContent({
     let active = true
     let cached = pathCheckCache.get(checkKey)
     if (!cached || cached.expires < Date.now()) {
-      const promise = api.checkWorkspaceFiles(session.workspace, JSON.parse(pathKey) as string[], session.connection_id)
-        .then(({ existing }) => new Set(existing))
+      const promise = api.checkWorkspaceFiles(session.workspace, JSON.parse(pathKey) as string[], session.connection_id, session.id)
+        .then((res) => ({
+          existing: new Set(res?.existing || []),
+          resolved: res?.resolved_paths || {},
+        }))
         .catch(() => {
           pathCheckCache.delete(checkKey)
-          return new Set<string>()
+          return { existing: new Set<string>(), resolved: {} }
         })
       cached = { expires: Date.now() + 60_000, promise }
       pathCheckCache.set(checkKey, cached)
     }
-    void cached.promise.then((names) => { if (active) setCheckedPaths({ key: checkKey, names }) })
+    void cached.promise.then(({ existing, resolved }) => {
+      if (active) setCheckedPaths({ key: checkKey, names: existing, resolved })
+    })
     return () => { active = false }
-  }, [checkKey, pathKey, rootKey, session?.workspace, session?.connection_id])
+  }, [checkKey, pathKey, rootKey, session?.id, session?.workspace, session?.connection_id])
 
-  const visualizations = useMemo(() => extractVisualizations(value), [value])
   const effectiveRootFiles = rootFiles?.key === rootKey && rootKey ? rootFiles.names : null
   const effectiveCheckedPaths = checkedPaths?.key === checkKey && rootKey ? checkedPaths.names : null
+  const effectiveResolvedPaths = checkedPaths?.key === checkKey && rootKey ? checkedPaths.resolved : null
   const normalizedValue = useMemo(() => {
     void viewerRegistryVersion
     return autoLinkArtifacts(
@@ -792,8 +958,9 @@ export const MarkdownContent = memo(function MarkdownContent({
       effectiveRootFiles,
       effectiveCheckedPaths,
       fileSourceScope ? (path) => Boolean(findGroupFile(fileSourceScope.files, path)) : undefined,
+      explicitLinks,
     )
-  }, [effectiveCheckedPaths, effectiveRootFiles, fileSourceScope, viewerRegistryVersion, visualizations.text])
+  }, [effectiveCheckedPaths, effectiveRootFiles, explicitLinks, fileSourceScope, viewerRegistryVersion, visualizations.text])
 
   const resolvePathWithWorkspace = (raw: string): string => {
     const unquoted = raw.trim().replace(/^<|>$/g, '')
@@ -806,12 +973,42 @@ export const MarkdownContent = memo(function MarkdownContent({
       }
     }
     const decoded = decodeURIComponent(unquoted.replace(/%(?![\da-f]{2})/gi, '%25'))
-    if (currentSession?.workspace && !/^[a-zA-Z]:[/\\]/.test(decoded) && !decoded.startsWith('/') && !decoded.startsWith('\\\\')) {
-      const sep = currentSession.workspace.includes('\\') ? '\\' : '/'
-      return `${currentSession.workspace}${sep}${decoded}`
+    if (!isAbsoluteLocalPath(decoded)) {
+      const explicitAbs = matchExplicitAbsolutePath(decoded, explicitLinks.allAbsPaths)
+      if (explicitAbs) return explicitAbs
+      if (effectiveResolvedPaths) {
+        const { path: baseRel, suffix } = splitRelativeSuffix(decoded)
+        const directResolved = effectiveResolvedPaths[decoded] || effectiveResolvedPaths[baseRel]
+        if (directResolved) {
+          return suffix && !directResolved.endsWith(suffix) ? `${directResolved}${suffix}` : directResolved
+        }
+      }
+      if (currentSession?.workspace) {
+        const sep = currentSession.workspace.includes('\\') ? '\\' : '/'
+        return `${currentSession.workspace}${sep}${decoded}`
+      }
     }
     return decoded
   }
+
+  // Track SQL paths that already have a filename-bearing link in this message so an adjacent
+  // generic "[查看](file:///.../foo.sql)" link does not render a redundant second "[执行]" button.
+  const sqlPathsWithFilenameLink = useMemo(() => {
+    const set = new Set<string>()
+    if (!hasSqlCandidate) return set
+    for (const match of normalizedValue.matchAll(EXPLICIT_MD_LINK_RE)) {
+      const label = (match[1] || '').trim()
+      const target = (match[2] || '').trim()
+      if (!label || !target || GENERIC_ACTION_LINK_RE.test(label)) continue
+      const parsed = parseFileHref(target).path
+      if (!parsed || /^https?:\/\//i.test(parsed)) continue
+      if (!isSqlFilePath(label) && !isSqlFilePath(parsed)) continue
+      const resolved = stripSqlLocationSuffix(resolvePathWithWorkspace(parsed))
+      if (resolved) set.add(normalizeComparablePath(resolved))
+    }
+    return set
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hasSqlCandidate, normalizedValue, effectiveResolvedPaths, explicitLinks, currentSession?.workspace])
 
   const openLinkMenu = (event: React.MouseEvent, kind: 'url' | 'file', value: string) => {
     event.preventDefault()
@@ -848,7 +1045,46 @@ export const MarkdownContent = memo(function MarkdownContent({
     window.open(`/api/v1/files/raw?path=${encodeURIComponent(fullPath)}&download=1`, '_blank')
   }
 
-  const fileRuns = Object.values(sqlExec.runs).filter((r) => r.sourceKind === 'file')
+  const runbookSteps = useMemo(() => {
+    if (!hasSqlCandidate || !sqlExec.enabled || !currentSession || isOfficeMode || fileSourceScope) return []
+    return extractSqlRunbookSteps(normalizedValue, {
+      workspace: currentSession.workspace,
+      resolvedPaths: effectiveResolvedPaths,
+      rootFiles: effectiveRootFiles,
+      resolvePath: resolvePathWithWorkspace,
+      onlyLinkedFiles: true,
+    })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    hasSqlCandidate,
+    sqlExec.enabled,
+    currentSession,
+    isOfficeMode,
+    fileSourceScope,
+    normalizedValue,
+    effectiveResolvedPaths,
+    effectiveRootFiles,
+    explicitLinks,
+  ])
+
+  const showRunbookCard = runbookSteps.length >= 2 && sqlExec.enabled && Boolean(currentSession) && !isOfficeMode
+  const runbookMessageKey = useMemo(
+    () => messageId || `msg:${hashSqlSnippet(value)}`,
+    [messageId, value],
+  )
+  const runbookRunKeySet = useMemo(() => {
+    const set = new Set<string>()
+    if (showRunbookCard) {
+      for (const step of runbookSteps) {
+        set.add(step.runKey)
+      }
+    }
+    return set
+  }, [runbookSteps, showRunbookCard])
+
+  const fileRuns = Object.values(sqlExec.runs).filter(
+    (r) => r.sourceKind === 'file' && !runbookRunKeySet.has(r.id),
+  )
 
   return (
     <MarkdownSessionContext.Provider value={currentSession ?? null}>
@@ -985,8 +1221,14 @@ export const MarkdownContent = memo(function MarkdownContent({
                 </button>
               )
 
-              if (sqlExec.enabled && currentSession && isSqlFilePath(fullPath)) {
-                const cleanSqlPath = stripSqlLocationSuffix(fullPath)
+              const cleanSqlPathForCheck = isSqlFilePath(fullPath) ? stripSqlLocationSuffix(fullPath) : ''
+              const suppressDuplicateSqlRun =
+                Boolean(cleanSqlPathForCheck) &&
+                GENERIC_ACTION_LINK_RE.test(displayName) &&
+                sqlPathsWithFilenameLink.has(normalizeComparablePath(cleanSqlPathForCheck))
+
+              if (sqlExec.enabled && currentSession && isSqlFilePath(fullPath) && !suppressDuplicateSqlRun) {
+                const cleanSqlPath = cleanSqlPathForCheck
                 const fileRunKey = `file:${cleanSqlPath}`
                 const fileRun = sqlExec.runs[fileRunKey]
                 const fileBusy = sqlExec.loadingFileKey === fileRunKey || Boolean(fileRun?.running)
@@ -1126,6 +1368,15 @@ export const MarkdownContent = memo(function MarkdownContent({
       >
         {normalizedValue}
       </ReactMarkdown>
+      {showRunbookCard && (
+        <SqlRunbookCard
+          steps={runbookSteps}
+          sqlExec={sqlExec}
+          session={currentSession}
+          messageKey={runbookMessageKey}
+          hasDatabaseTool={hasDatabaseTool}
+        />
+      )}
       {fileRuns.length > 0 && (
         <div className="markdown-sql-file-results">
           {fileRuns.map((run) => (

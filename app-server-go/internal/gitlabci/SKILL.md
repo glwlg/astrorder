@@ -1,6 +1,6 @@
 ---
 name: astrorder-gitlab-ci
-description: Use when checking GitLab CI/CD pipeline status, stage/job progress, or reading failed CI job logs for the current workspace repository via Astrorder.
+description: Use when checking GitLab CI/CD pipeline status, stage/job progress, watching running pipelines until completion with auto-wakeup & failed log fetch, or reading failed CI job logs for the current workspace repository via Astrorder.
 ---
 
 # Astrorder GitLab CI Plugin
@@ -43,8 +43,24 @@ astrorder-agent ext call gitlab-ci-viewer pipelines --param ref=main --param lim
 astrorder-agent ext call gitlab-ci-viewer job_log --param job_id=67890 --param tail=200
 ```
 
+### 4. Watch Running Pipeline Until Completion (Auto-Wake & Failed Log Fetch)
+After `git push`, call `watch_pipeline` once instead of setting manual `schedule` polling timers. Astrorder polls the pipeline in the background (15s interval, 45m cap) and automatically wakes this session when it finishes — attaching the scrubbed last 80 lines of up to 3 failed jobs on failure.
+```bash
+# Watch latest running/pending pipeline on the current branch (default: notify on success + auto-fetch failed logs):
+astrorder-agent ext call gitlab-ci-viewer watch_pipeline
+
+# Watch a specific pipeline ID, or only wake on failure:
+astrorder-agent ext call gitlab-ci-viewer watch_pipeline --param pipeline_id=12345
+astrorder-agent ext call gitlab-ci-viewer watch_pipeline --param pipeline_id=12345 --param notify_on_success=false
+
+# List active watches or cancel a watch:
+astrorder-agent ext call gitlab-ci-viewer list_watches
+astrorder-agent ext call gitlab-ci-viewer unwatch_pipeline --param watch_id=<WATCH_ID>
+astrorder-agent ext call gitlab-ci-viewer unwatch_pipeline --param pipeline_id=12345
+```
+
 ### Shortcut Alias
-The equivalent shortcut subcommands remain supported:
+The equivalent shortcut subcommands remain supported for query commands (`watch_pipeline`, `list_watches`, and `unwatch_pipeline` use `astrorder-agent ext call gitlab-ci-viewer ...` above):
 ```bash
 astrorder-agent gitlab status [--pipeline-id <ID>] [--ref <BRANCH>]
 astrorder-agent gitlab pipelines [--ref <BRANCH>] [--limit 10]

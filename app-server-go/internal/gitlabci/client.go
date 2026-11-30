@@ -11,8 +11,90 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
+
+const (
+	maxCommitCacheEntries      = 1024
+	maxIndividualCommitLookups = 6
+	commitEnrichTimeout        = 4 * time.Second
+)
+
+type commitMeta struct {
+	Title      string
+	Message    string
+	AuthorName string
+}
+
+type glCommitWire struct {
+	ID            string `json:"id"`
+	Title         string `json:"title"`
+	Message       string `json:"message"`
+	AuthorName    string `json:"author_name"`
+	CommitterName string `json:"committer_name"`
+}
+
+func normalizeCommitMeta(title, message, authorName, committerName string) commitMeta {
+	cleanMsg := strings.TrimSpace(strings.ReplaceAll(message, "\r\n", "\n"))
+	cleanTitle := strings.TrimSpace(title)
+	if cleanTitle == "" && cleanMsg != "" {
+		for _, line := range strings.Split(cleanMsg, "\n") {
+			if t := strings.TrimSpace(line); t != "" {
+				cleanTitle = t
+				break
+			}
+		}
+	}
+	return commitMeta{
+		Title:      cleanTitle,
+		Message:    cleanMsg,
+		AuthorName: nonEmpty(authorName, committerName),
+	}
+}
+
+func commitCacheKey(baseURL, projectPath, sha string) string {
+	return strings.TrimRight(strings.TrimSpace(baseURL), "/") + "\x00" + strings.ToLower(strings.TrimSpace(projectPath)) + "\x00" + strings.ToLower(strings.TrimSpace(sha))
+}
+
+func (s *Service) getCommitCache(baseURL, projectPath, sha string) (commitMeta, bool) {
+	if strings.TrimSpace(sha) == "" {
+		return commitMeta{}, false
+	}
+	s.commitCacheMu.RLock()
+	meta, ok := s.commitCache[commitCacheKey(baseURL, projectPath, sha)]
+	s.commitCacheMu.RUnlock()
+	return meta, ok
+}
+
+func (s *Service) putCommitCache(baseURL, projectPath, sha string, meta commitMeta) {
+	if strings.TrimSpace(sha) == "" || (meta.Title == "" && meta.Message == "" && meta.AuthorName == "") {
+		return
+	}
+	key := commitCacheKey(baseURL, projectPath, sha)
+	s.commitCacheMu.Lock()
+	if s.commitCache == nil {
+		s.commitCache = map[string]commitMeta{}
+	}
+	if len(s.commitCache) >= maxCommitCacheEntries {
+		// Evict existing entries cleanly when cap is reached; commits are immutable and cheap to re-warm.
+		s.commitCache = map[string]commitMeta{}
+	}
+	s.commitCache[key] = meta
+	s.commitCacheMu.Unlock()
+}
+
+func applyCommitMeta(p *PipelineSummary, meta commitMeta) {
+	if p.CommitTitle == "" && meta.Title != "" {
+		p.CommitTitle = meta.Title
+	}
+	if p.CommitMessage == "" && meta.Message != "" {
+		p.CommitMessage = meta.Message
+	}
+	if p.AuthorName == "" && meta.AuthorName != "" {
+		p.AuthorName = meta.AuthorName
+	}
+}
 
 var ansiEscapePattern = regexp.MustCompile(`\x1b\[[0-9;?]*[a-zA-Z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\r`)
 
@@ -225,7 +307,9 @@ type glJobWire struct {
 		Name        string `json:"name"`
 	} `json:"runner"`
 	Commit *struct {
+		ID         string `json:"id"`
 		Title      string `json:"title"`
+		Message    string `json:"message"`
 		AuthorName string `json:"author_name"`
 	} `json:"commit"`
 }
@@ -276,7 +360,124 @@ func (s *Service) fetchPipelines(ctx context.Context, inst Instance, projectPath
 	for _, p := range raw {
 		out = append(out, p.toSummary(headSHA, branch))
 	}
+	s.enrichPipelinesWithCommits(ctx, inst, projectPath, ref, out)
 	return out, nil
+}
+
+// enrichPipelinesWithCommits populates CommitTitle, CommitMessage, and AuthorName for pipelines
+// using an immutable in-memory SHA cache, a single batch /repository/commits fetch when multiple
+// SHAs are uncached, and bounded concurrent single-SHA lookups as fallback. Best-effort only.
+func (s *Service) enrichPipelinesWithCommits(ctx context.Context, inst Instance, projectPath, refFilter string, pipelines []PipelineSummary) {
+	if len(pipelines) == 0 {
+		return
+	}
+
+	collectMissing := func() []string {
+		seen := make(map[string]struct{}, len(pipelines))
+		missing := make([]string, 0, len(pipelines))
+		for i := range pipelines {
+			sha := strings.TrimSpace(pipelines[i].SHA)
+			if sha == "" {
+				continue
+			}
+			if meta, ok := s.getCommitCache(inst.BaseURL, projectPath, sha); ok {
+				applyCommitMeta(&pipelines[i], meta)
+				continue
+			}
+			if pipelines[i].CommitTitle != "" {
+				continue
+			}
+			lower := strings.ToLower(sha)
+			if _, dup := seen[lower]; dup {
+				continue
+			}
+			seen[lower] = struct{}{}
+			missing = append(missing, sha)
+		}
+		return missing
+	}
+
+	missing := collectMissing()
+	if len(missing) == 0 {
+		return
+	}
+
+	enrichCtx, cancel := context.WithTimeout(ctx, commitEnrichTimeout)
+	defer cancel()
+
+	escapedProject := url.PathEscape(projectPath)
+
+	// When 2+ distinct SHAs are uncached, fetch recent commits in a single batch HTTP call.
+	if len(missing) >= 2 {
+		q := url.Values{}
+		q.Set("per_page", "50")
+		if strings.TrimSpace(refFilter) != "" {
+			q.Set("ref_name", strings.TrimSpace(refFilter))
+		} else {
+			q.Set("all", "true")
+		}
+		var batch []glCommitWire
+		if _, err := s.doGitLabJSON(enrichCtx, inst, http.MethodGet, "/projects/"+escapedProject+"/repository/commits", q, &batch); err == nil {
+			for _, c := range batch {
+				if strings.TrimSpace(c.ID) == "" {
+					continue
+				}
+				meta := normalizeCommitMeta(c.Title, c.Message, c.AuthorName, c.CommitterName)
+				s.putCommitCache(inst.BaseURL, projectPath, c.ID, meta)
+			}
+		}
+		missing = collectMissing()
+		if len(missing) == 0 {
+			return
+		}
+	}
+
+	// Fetch remaining uncached SHAs individually (e.g. a single new push or commits outside recent batch),
+	// capped in count and concurrency so polling stays fast.
+	if len(missing) > maxIndividualCommitLookups {
+		missing = missing[:maxIndividualCommitLookups]
+	}
+	sem := make(chan struct{}, 4)
+	var wg sync.WaitGroup
+	for _, sha := range missing {
+		wg.Add(1)
+		go func(commitSHA string) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-enrichCtx.Done():
+				return
+			}
+			var wire glCommitWire
+			apiPath := "/projects/" + escapedProject + "/repository/commits/" + url.PathEscape(commitSHA)
+			if _, err := s.doGitLabJSON(enrichCtx, inst, http.MethodGet, apiPath, nil, &wire); err != nil {
+				return
+			}
+			meta := normalizeCommitMeta(wire.Title, wire.Message, wire.AuthorName, wire.CommitterName)
+			s.putCommitCache(inst.BaseURL, projectPath, commitSHA, meta)
+			if wire.ID != "" && !strings.EqualFold(wire.ID, commitSHA) {
+				s.putCommitCache(inst.BaseURL, projectPath, wire.ID, meta)
+			}
+		}(sha)
+	}
+	wg.Wait()
+
+	// Final pass to apply newly cached commit metadata.
+	_ = collectMissing()
+}
+
+func (s *Service) fetchPipelineSummary(ctx context.Context, inst Instance, projectPath string, pipelineID int64, headSHA, branch string) (*PipelineSummary, error) {
+	escapedProject := url.PathEscape(projectPath)
+	var wire glPipelineWire
+	if _, err := s.doGitLabJSON(ctx, inst, http.MethodGet, fmt.Sprintf("/projects/%s/pipelines/%d", escapedProject, pipelineID), nil, &wire); err != nil {
+		return nil, err
+	}
+	summary := wire.toSummary(headSHA, branch)
+	if meta, ok := s.getCommitCache(inst.BaseURL, projectPath, summary.SHA); ok {
+		applyCommitMeta(&summary, meta)
+	}
+	return &summary, nil
 }
 
 func (s *Service) fetchPipelineDetail(ctx context.Context, inst Instance, projectPath string, pipelineID int64, headSHA, branch string) (*PipelineSummary, []StageGroup, []JobSummary, error) {
@@ -301,17 +502,30 @@ func (s *Service) fetchPipelineDetail(ctx context.Context, inst Instance, projec
 	}
 
 	jobs := make([]JobSummary, 0, len(rawJobs)+len(rawBridges))
+	captureCommit := func(j glJobWire) {
+		if j.Commit == nil {
+			return
+		}
+		meta := normalizeCommitMeta(j.Commit.Title, j.Commit.Message, j.Commit.AuthorName, "")
+		applyCommitMeta(&summary, meta)
+		shaKey := nonEmpty(j.Commit.ID, summary.SHA)
+		if shaKey != "" && meta.Title != "" {
+			s.putCommitCache(inst.BaseURL, projectPath, shaKey, meta)
+		}
+	}
 	for _, j := range rawJobs {
-		if summary.CommitTitle == "" && j.Commit != nil && j.Commit.Title != "" {
-			summary.CommitTitle = j.Commit.Title
-		}
-		if summary.AuthorName == "" && j.Commit != nil && j.Commit.AuthorName != "" {
-			summary.AuthorName = j.Commit.AuthorName
-		}
+		captureCommit(j)
 		jobs = append(jobs, j.toSummary(false))
 	}
 	for _, b := range rawBridges {
+		captureCommit(b)
 		jobs = append(jobs, b.toSummary(true))
+	}
+
+	if summary.CommitTitle == "" || summary.CommitMessage == "" {
+		single := []PipelineSummary{summary}
+		s.enrichPipelinesWithCommits(ctx, inst, projectPath, "", single)
+		summary = single[0]
 	}
 
 	stages := groupJobsByStage(jobs)

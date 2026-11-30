@@ -12,6 +12,7 @@ import (
 
 	"astrorder.dev/app-server/internal/auth"
 	"astrorder.dev/app-server/internal/store"
+	"astrorder.dev/app-server/internal/targetfs"
 )
 
 const (
@@ -26,11 +27,22 @@ type BrowserAuthorizer interface {
 // SessionHistoryReader retrieves recent projected transcript messages for a session.
 type SessionHistoryReader func(ctx context.Context, agentID, sessionID string, limit int) ([]map[string]any, error)
 
+// TargetFSResolver abstracts *targetfs.Resolver so digest can inspect local,
+// WSL, and SSH Git repositories using each project's connection_id without
+// circular package dependencies. *targetfs.Resolver implements this directly.
+type TargetFSResolver interface {
+	Resolve(ctx context.Context, request targetfs.ResolveRequest) (targetfs.Resolved, error)
+	Shell(ctx context.Context, connectionID string, input []byte, script string, args ...string) (targetfs.ShellResult, error)
+}
+
+var _ TargetFSResolver = (*targetfs.Resolver)(nil)
+
 type Options struct {
 	Store         *store.Store
 	Authorizer    BrowserAuthorizer
 	AuditDir      string
 	HistoryReader SessionHistoryReader
+	TargetFS      TargetFSResolver
 	HTTPClient    *http.Client
 	Logger        *slog.Logger
 }
@@ -40,6 +52,7 @@ type handler struct {
 	authorizer    BrowserAuthorizer
 	auditDir      string
 	historyReader SessionHistoryReader
+	targetFS      TargetFSResolver
 	httpClient    *http.Client
 	logger        *slog.Logger
 	mu            sync.Mutex
@@ -59,9 +72,25 @@ func NewHandler(options Options) http.Handler {
 		authorizer:    options.Authorizer,
 		auditDir:      strings.TrimSpace(options.AuditDir),
 		historyReader: options.HistoryReader,
+		targetFS:      options.TargetFS,
 		httpClient:    client,
 		logger:        logger,
 	}
+}
+
+// SetTargetFS attaches or replaces the targetfs resolver used for local, WSL,
+// and SSH Git log and working-tree collection. When nil, local git commands
+// fall back to direct local execution and remote workspaces are skipped.
+func (h *handler) SetTargetFS(resolver TargetFSResolver) {
+	h.mu.Lock()
+	h.targetFS = resolver
+	h.mu.Unlock()
+}
+
+func (h *handler) getTargetFS() TargetFSResolver {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.targetFS
 }
 
 // Matches reports whether this package owns the request route.

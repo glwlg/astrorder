@@ -24,6 +24,7 @@ import {
 
 const WSLC_START_CMD =
   'wslc run -d --name astrorder-dbx --restart always -p 127.0.0.1:14224:4224 -e DBX_DISABLE_PASSWORD=true -e DBX_PUBLIC_BASE_PATH=/api/v1/plugins/dbx -v astrorder-dbx-data:/app/data t8y2/dbx:latest'
+const HIDDEN_IFRAME_UNMOUNT_GRACE_MS = 20_000
 
 interface DbxStatusPayload {
   configured: boolean
@@ -121,7 +122,7 @@ export interface DbxViewerProps extends ViewerContext {
   ctx: AstrorderPluginContext
 }
 
-export function DbxViewer({ ctx, artifact, session }: DbxViewerProps) {
+export function DbxViewer({ ctx, artifact, session, isActive = true }: DbxViewerProps) {
   const sessionKey = artifact.sessionId || session?.id || 'global'
   const provider = ctx.api.usePluginConfig<string>('provider', 'dbx')
   const configuredUpstream = ctx.api.usePluginConfig<string>('upstreamUrl', DBX_DEFAULT_UPSTREAM_URL)
@@ -132,15 +133,35 @@ export function DbxViewer({ ctx, artifact, session }: DbxViewerProps) {
   const isValidCustomUrl = /^https?:\/\/[^/\s]+/i.test(normalizedCustomUrl)
   const sqlItems = useDbxSidecarStore((s) => s.itemsBySession[sessionKey] || EMPTY_SQL_LIST)
   const pendingRequest = useDbxSidecarStore((s) => s.pendingRequest)
+  const hasPendingForSession = Boolean(
+    pendingRequest &&
+      (pendingRequest.sessionId === sessionKey || pendingRequest.sessionId === 'global'),
+  )
 
   const [status, setStatus] = useState<DbxStatusPayload | null>(null)
-  const [checking, setChecking] = useState(true)
+  const [checking, setChecking] = useState(false)
   const [iframeRevision, setIframeRevision] = useState(0)
   const [iframeLoaded, setIframeLoaded] = useState(false)
   const [liveStatus, setLiveStatus] = useState('')
+  // Never mount the hidden DBX iframe or poll dbx-status while the tab/sidecar is inactive;
+  // unmount after a brief grace period when hidden so DBX's internal polling stops completely.
+  const [frameMounted, setFrameMounted] = useState(() => Boolean(isActive || hasPendingForSession))
 
   const iframeRef = useRef<HTMLIFrameElement | null>(null)
   const toolbarRef = useRef<HTMLDivElement | null>(null)
+
+  useEffect(() => {
+    if (isActive || hasPendingForSession) {
+      setFrameMounted(true)
+      return
+    }
+    if (!frameMounted) return
+    const timer = window.setTimeout(() => {
+      setFrameMounted(false)
+      setIframeLoaded(false)
+    }, HIDDEN_IFRAME_UNMOUNT_GRACE_MS)
+    return () => window.clearTimeout(timer)
+  }, [frameMounted, hasPendingForSession, isActive])
 
   const checkStatus = useCallback(async () => {
     if (isCustomProvider) {
@@ -194,8 +215,9 @@ export function DbxViewer({ ctx, artifact, session }: DbxViewerProps) {
   }, [configuredUpstream, ctx.api, isCustomProvider, isValidCustomUrl, normalizedCustomUrl])
 
   useEffect(() => {
+    if (!frameMounted) return
     void checkStatus()
-  }, [checkStatus])
+  }, [checkStatus, frameMounted])
 
   // Roving tabindex fallback only when native focusgroup is unavailable.
   useEffect(() => {
@@ -541,7 +563,7 @@ export function DbxViewer({ ctx, artifact, session }: DbxViewerProps) {
       </p>
 
       <div className="sidecar-dbx-stage">
-        {canRenderFrame ? (
+        {frameMounted && canRenderFrame ? (
           <iframe
             ref={iframeRef}
             key={`${provider}-${iframeRevision}`}

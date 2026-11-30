@@ -59,7 +59,9 @@ const zhDateFormatter = new Intl.DateTimeFormat('zh-CN', { year: 'numeric', mont
 const zhTimeFormatter = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit' })
 const INITIAL_VISIBLE_ROWS = 60
 const VISIBLE_ROW_STEP = 60
+const MAX_LIVE_VISIBLE_ROWS = 120
 const LIVE_UNDEFERRED_TAIL = 16
+const EMPTY_ATTACHMENT_NAMES: string[] = []
 
 function formatMessageDate(iso: string): string {
   const ts = Date.parse(iso)
@@ -71,7 +73,7 @@ function formatMessageTime(iso: string): string {
   return ts > 0 ? zhTimeFormatter.format(ts) : ''
 }
 
-export function AttachmentList({
+export const AttachmentList = memo(function AttachmentList({
   attachments,
   onImageClick,
   session,
@@ -185,7 +187,7 @@ export function AttachmentList({
       })}
     </div>
   )
-}
+})
 
 function messageLabel(message: Message): string {
   if (message.kind === 'thinking') return '思考'
@@ -243,6 +245,25 @@ const MessageItem = memo(function MessageItem({
     message.text.startsWith('/review')
   )
   const [copied, setCopied] = useState(false)
+  const imageAttachmentNames = useMemo(() => {
+    if (message.attachments.length === 0) return EMPTY_ATTACHMENT_NAMES
+    const names = message.attachments
+      .filter((attachment) => attachment.media_type.startsWith('image/'))
+      .map((attachment) => attachment.name)
+    return names.length > 0 ? names : EMPTY_ATTACHMENT_NAMES
+  }, [message.attachments])
+  const renderMarkdown = useCallback(
+    (value: string) => (
+      <MarkdownContent
+        value={value}
+        onImageClick={onImageClick}
+        onGalleryClick={onGalleryClick}
+        session={session}
+        messageId={message.id}
+      />
+    ),
+    [message.id, onGalleryClick, onImageClick, session],
+  )
   const handleCopy = () => {
     if (!message.text) return
     void navigator.clipboard.writeText(message.text)
@@ -310,7 +331,9 @@ const MessageItem = memo(function MessageItem({
               onImageClick={onImageClick}
             />
           )}
-          <AttachmentList attachments={message.attachments} onImageClick={onImageClick} session={session} />
+          {message.attachments.length > 0 && (
+            <AttachmentList attachments={message.attachments} onImageClick={onImageClick} session={session} />
+          )}
         </LazyDetails>
       </article>
     )
@@ -458,8 +481,8 @@ const MessageItem = memo(function MessageItem({
             user={isUser}
             onImageClick={onImageClick}
             onGalleryClick={onGalleryClick}
-            attachmentNames={message.attachments.filter((attachment) => attachment.media_type.startsWith('image/')).map((attachment) => attachment.name)}
-            renderMarkdown={(value) => <MarkdownContent value={value} onImageClick={onImageClick} onGalleryClick={onGalleryClick} session={session} />}
+            attachmentNames={imageAttachmentNames}
+            renderMarkdown={renderMarkdown}
             sessionId={session?.id}
             connectionId={session?.connection_id || undefined}
           />
@@ -467,7 +490,9 @@ const MessageItem = memo(function MessageItem({
         {!isOfficeMode && message.tool && (
           <pre className="tool-payload">{JSON.stringify(message.tool, null, 2)}</pre>
         )}
-        <AttachmentList attachments={message.attachments} onImageClick={onImageClick} onGalleryClick={onGalleryClick} session={session} />
+        {message.attachments.length > 0 && (
+          <AttachmentList attachments={message.attachments} onImageClick={onImageClick} onGalleryClick={onGalleryClick} session={session} />
+        )}
         {footerDecorators.length > 0 && (
           <div className="message-plugin-decorators is-footer">
             {footerDecorators.map((dec) => {
@@ -565,7 +590,18 @@ const ActivityPackSection = memo(function ActivityPackSection({
       </LazyDetails>
     </section>
   )
-})
+}, (prev, next) => (
+  prev.id === next.id &&
+  prev.isRunning === next.isRunning &&
+  prev.definitivelyEnded === next.definitivelyEnded &&
+  prev.isDeferred === next.isDeferred &&
+  prev.onImageClick === next.onImageClick &&
+  prev.onGalleryClick === next.onGalleryClick &&
+  prev.session === next.session &&
+  prev.activeFindMessageId === next.activeFindMessageId &&
+  prev.pack.length === next.pack.length &&
+  prev.pack.every((item, idx) => item === next.pack[idx])
+))
 
 type VisualRow =
   | { kind: 'compaction'; id: string; message: Message }
@@ -651,13 +687,46 @@ export const Transcript = memo(function Transcript({
 }) {
   const _reducedMotion = useReducedMotion(undefined, { getInitialValueInEffect: false })
   void _reducedMotion
+  // Keep a referentially stable session snapshot for memoized transcript rows so
+  // volatile status/updated_at transitions (e.g. pressing Enter -> 'running' or
+  // streaming heartbeats) never invalidate React.memo across all 60+ rows.
+  const stableSessionRef = useRef<Session | null | undefined>(session)
+  const stableSession = useMemo<Session | null | undefined>(() => {
+    const prev = stableSessionRef.current
+    if (!session) {
+      stableSessionRef.current = session
+      return session
+    }
+    if (
+      prev &&
+      prev.id === session.id &&
+      prev.agent_id === session.agent_id &&
+      prev.title === session.title &&
+      prev.workspace === session.workspace &&
+      prev.connection_id === session.connection_id &&
+      prev.control_state === session.control_state &&
+      prev.project_id === session.project_id &&
+      prev.project_name === session.project_name &&
+      prev.handoff_from_agent_id === session.handoff_from_agent_id &&
+      prev.handoff_from_session_id === session.handoff_from_session_id &&
+      prev.handoff_context === session.handoff_context &&
+      prev.handoff_context_consumed === session.handoff_context_consumed &&
+      prev.worktree_root_workspace === session.worktree_root_workspace &&
+      prev.worktree_branch === session.worktree_branch
+    ) {
+      return prev
+    }
+    stableSessionRef.current = session
+    return session
+  }, [session])
   const agentKind = useAstrorderStore(state => session ? state.agents[session.agent_id]?.kind : undefined)
-  const isOfficeMode = useIsOfficeExperience(session)
+  const isOfficeMode = useIsOfficeExperience(stableSession)
   const authorLabel = isOfficeMode ? 'AI 助手' : agentKindLabel(agentKind)
-  const liveActivityAt = useAstrorderStore((state) => (
-    session ? state.liveActivityAt[scopeKey(session.agent_id, session.id)] : undefined
-  ))
-  const liveActive = typeof liveActivityAt === 'number' && Date.now() - liveActivityAt >= 0 && Date.now() - liveActivityAt < LIVE_ACTIVITY_MS
+  const liveActive = useAstrorderStore((state) => {
+    if (!session) return false
+    const ts = state.liveActivityAt[scopeKey(session.agent_id, session.id)]
+    return typeof ts === 'number' && Date.now() - ts >= 0 && Date.now() - ts < LIVE_ACTIVITY_MS
+  })
   const busy = session?.status === 'running' || session?.status === 'waiting_approval' || liveActive
 
   const visibleMessages = useMemo(
@@ -956,6 +1025,16 @@ export const Transcript = memo(function Transcript({
     capturePrependAnchor,
     pauseFollow,
   } = useStickToBottom<HTMLDivElement>({ contentVersion, forceFollowVersion: sendFollowVersion })
+  // Respect explicit "显示更早 / 展开全部" clicks, but bound DOM growth in long live
+  // sessions once the user is following at the bottom and rendered rows pass the cap.
+  const manualExpandUntilRowsRef = useRef<number>(0)
+  useEffect(() => {
+    if (hiddenStart === null || loading || !following || findOpen || activeHighlightId) return
+    if (visualRows.length < manualExpandUntilRowsRef.current) return
+    if (visualRows.length - hiddenRowCount > MAX_LIVE_VISIBLE_ROWS) {
+      setHiddenStart(Math.max(0, visualRows.length - INITIAL_VISIBLE_ROWS))
+    }
+  }, [activeHighlightId, findOpen, following, hiddenRowCount, hiddenStart, loading, visualRows.length])
   const [scrollerEl, setScrollerEl] = useState<HTMLDivElement | null>(null)
   const bindTranscriptRef = useCallback(
     (node: HTMLDivElement | null) => {
@@ -1200,12 +1279,12 @@ export const Transcript = memo(function Transcript({
         aria-relevant="additions text"
       >
         <div className="transcript-inner" ref={setContentRef}>
-          {showHandoffCard && session && (
+          {showHandoffCard && stableSession && (
             <HandoffSummaryCard
-              key={`handoff:${session.agent_id}:${session.id}`}
-              session={session}
+              key={`handoff:${stableSession.agent_id}:${stableSession.id}`}
+              session={stableSession}
               renderMarkdown={(summary) => (
-                <MarkdownContent value={summary} onImageClick={onImageClick} session={session} />
+                <MarkdownContent value={summary} onImageClick={onImageClick} session={stableSession} />
               )}
             />
           )}
@@ -1217,6 +1296,7 @@ export const Transcript = memo(function Transcript({
                 variant="subtle"
                 onClick={() => {
                   capturePrependAnchor()
+                  manualExpandUntilRowsRef.current = visualRows.length + VISIBLE_ROW_STEP
                   setHiddenStart((current) => Math.max(0, (current ?? hiddenRowCount) - VISIBLE_ROW_STEP))
                 }}
               >
@@ -1229,6 +1309,7 @@ export const Transcript = memo(function Transcript({
                   color="gray"
                   onClick={() => {
                     capturePrependAnchor()
+                    manualExpandUntilRowsRef.current = visualRows.length + VISIBLE_ROW_STEP
                     setHiddenStart(0)
                   }}
                 >
@@ -1313,7 +1394,7 @@ export const Transcript = memo(function Transcript({
                   isDeferred={row.isDeferred && !packActiveMsgId}
                   onImageClick={onImageClick}
                   onGalleryClick={onGalleryClick}
-                  session={session}
+                  session={stableSession}
                   activeFindMessageId={packActiveMsgId}
                 />
               )
@@ -1326,12 +1407,12 @@ export const Transcript = memo(function Transcript({
                 >
                   <ArtifactReviewCard
                     artifact={row.artifact}
-                    session={session}
+                    session={stableSession}
                     commands={commands}
                     continued={row.continued}
                     turnRunning={row.turnRunning}
                     turnEndAt={row.turnEndAt}
-                    readOnly={session?.control_state === 'readonly'}
+                    readOnly={stableSession?.control_state === 'readonly'}
                   />
                 </div>
               )
@@ -1349,7 +1430,7 @@ export const Transcript = memo(function Transcript({
                   message={message}
                   onImageClick={onImageClick}
                   onGalleryClick={onGalleryClick}
-                  session={session}
+                  session={stableSession}
                   isLatest={row.isLatest}
                   inlineMeta={message.role === 'assistant' && !row.isFinalReply}
                   showAuthorMark={row.showAuthorMark}
@@ -1359,7 +1440,7 @@ export const Transcript = memo(function Transcript({
                   forkActionLabel={forkActionLabel}
                   hasAssistantReplied={row.hasAssistantReplied}
                   isAgentAccepted={row.isAgentAccepted}
-                  asyncInput={isAsyncQuestion(message) ? { commands, continued: row.continuedNativeInput, readOnly: session?.control_state === 'readonly' } : undefined}
+                  asyncInput={isAsyncQuestion(message) ? { commands, continued: row.continuedNativeInput, readOnly: stableSession?.control_state === 'readonly' } : undefined}
                   checkpoint={checkpointByMsgId.get(message.id)}
                   onOpenCheckpoint={onOpenCheckpoint}
                   isOfficeMode={isOfficeMode}
@@ -1399,7 +1480,7 @@ export const Transcript = memo(function Transcript({
                     </Group>
                     {approval.detail && (
                       <div className="approval-card-detail">
-                        <MarkdownContent value={approval.detail} onImageClick={onImageClick} session={session} />
+                        <MarkdownContent value={approval.detail} onImageClick={onImageClick} session={stableSession} />
                       </div>
                     )}
                     {canApprove && onApproval ? (

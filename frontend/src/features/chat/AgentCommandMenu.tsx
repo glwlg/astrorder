@@ -1,4 +1,5 @@
 import { Group, Paper, Stack, Text, UnstyledButton } from '@mantine/core'
+import { IconShieldSearch } from '@tabler/icons-react'
 import { useQuery } from '@tanstack/react-query'
 import { useEffect, useRef } from 'react'
 import { api } from '../../api/client'
@@ -86,8 +87,47 @@ export type CommandMenuItem =
   | { kind: 'review_uncommitted'; label: string }
   | { kind: 'header'; label: string }
   | { kind: 'review_branch'; branch: string; label: string }
+  | { kind: 'multi_review'; name: string; description: string; input_hint?: string | null }
   | { kind: 'office_prompt'; name: string; description: string; template: string }
   | { kind: 'command'; command: AgentCommand }
+
+export const MULTI_REVIEW_COMMAND_NAME = 'multi-review'
+export const MULTI_REVIEW_COMMAND_KEYWORDS = [
+  'multi-review',
+  'multi',
+  '并行审查',
+  '白盒审查',
+  '安全审查',
+  'review',
+  '审查',
+] as const
+
+export const MULTI_REVIEW_MENU_ITEM: Extract<CommandMenuItem, { kind: 'multi_review' }> = {
+  kind: 'multi_review',
+  name: MULTI_REVIEW_COMMAND_NAME,
+  description: '多代理并行白盒审查 · 安全 / 架构 / 前端三视角模板',
+  input_hint: '并行审查',
+}
+
+export function matchesMultiReviewQuery(query: string): boolean {
+  const normalized = query.trim().toLocaleLowerCase()
+  if (!normalized) return true
+  return (
+    MULTI_REVIEW_COMMAND_NAME.includes(normalized)
+    || MULTI_REVIEW_MENU_ITEM.description.toLocaleLowerCase().includes(normalized)
+    || MULTI_REVIEW_COMMAND_KEYWORDS.some((kw) => kw.toLocaleLowerCase().includes(normalized))
+  )
+}
+
+export function isMultiReviewSlashTrigger(text: string): boolean {
+  const normalized = text.trim().toLocaleLowerCase()
+  return (
+    normalized === '/multi-review'
+    || normalized === '/并行审查'
+    || normalized === '/白盒审查'
+    || normalized === '/安全审查'
+  )
+}
 
 const OFFICE_PROMPT_COMMANDS: Array<{ name: string; description: string; template: string }> = [
   { name: '总结', description: '提炼核心结论、关键数据与后续待办', template: '请帮我总结以下内容的核心结论、关键数据与待办事项：\n' },
@@ -98,7 +138,7 @@ const OFFICE_PROMPT_COMMANDS: Array<{ name: string; description: string; templat
   { name: '脱敏', description: '隐去姓名、账号、地址与内部敏感数据以便对外发送', template: '请对以下文稿进行对外脱敏处理，替换内部敏感信息并保持原意完整：\n' },
 ]
 
-const DEV_ONLY_COMMAND_NAMES = new Set(['review', 'diff', 'compact', 'mcp', 'init', 'status', 'memory', 'bug'])
+const DEV_ONLY_COMMAND_NAMES = new Set(['review', 'multi-review', 'diff', 'compact', 'mcp', 'init', 'status', 'memory', 'bug'])
 
 const OFFICE_DOC_EXT_RE = /\.(?:docx?|xlsx?|pptx?|pdf|md|markdown|csv|txt|wps|et|dps)$/i
 
@@ -136,6 +176,9 @@ export function buildCommandMenuItems(
     if (!branchQuery || '审查未提交的更改'.includes(branchQuery) || 'uncommitted'.includes(branchQuery)) {
       results.push({ kind: 'review_uncommitted', label: '审查未提交的更改' })
     }
+    if (!branchQuery || matchesMultiReviewQuery(branchQuery)) {
+      results.push(MULTI_REVIEW_MENU_ITEM)
+    }
 
     const matchedBranches = branches.filter(b => !branchQuery || b.toLowerCase().includes(branchQuery))
     if (matchedBranches.length > 0) {
@@ -147,14 +190,21 @@ export function buildCommandMenuItems(
     return results
   }
 
-  // 2. 默认敲 "/" 时展示一级常规命令列表，确保包含 review 命令
-  const normalCommands = commands.filter(c => c.name !== 'review')
+  // 2. 默认敲 "/" 时展示一级常规命令列表，确保包含 review 与 multi-review 命令
+  const normalCommands = commands.filter(c => c.name !== 'review' && c.name !== MULTI_REVIEW_COMMAND_NAME)
   const allCommands = [
     { name: 'review', description: '代码审查 / 审查工作区变更', input_hint: '可选：分支或未提交更改' },
     ...normalCommands
   ]
-  const filteredNormal = filterAgentCommands(allCommands, text)
-  return filteredNormal.map(cmd => ({ kind: 'command', command: cmd }))
+  const filteredNormal: CommandMenuItem[] = filterAgentCommands(allCommands, text).map(cmd => ({ kind: 'command', command: cmd }))
+  const query = lower.startsWith('/') ? lower.slice(1) : lower
+  if (matchesMultiReviewQuery(query)) {
+    if (filteredNormal[0]?.kind === 'command' && filteredNormal[0].command.name === 'review') {
+      return [filteredNormal[0], MULTI_REVIEW_MENU_ITEM, ...filteredNormal.slice(1)]
+    }
+    return [MULTI_REVIEW_MENU_ITEM, ...filteredNormal]
+  }
+  return filteredNormal
 }
 
 export function filterAgentMentions(
@@ -349,6 +399,44 @@ export function AgentCommandMenu({
                 <Text size="xs" fw={500} style={{ fontFamily: 'ui-monospace, monospace', color: 'var(--astr-text)' }}>
                   {item.branch}
                 </Text>
+              </UnstyledButton>
+            )
+          }
+          if (item.kind === 'multi_review') {
+            return (
+              <UnstyledButton
+                key={`multi-review-${item.name}`}
+                className="astr-animated-list-item"
+                role="option"
+                aria-selected={index === activeIndex}
+                onMouseDown={event => event.preventDefault()}
+                onClick={() => onSelect(item)}
+                p="xs"
+                style={{ borderRadius: 8, background: index === activeIndex ? 'var(--mantine-color-default-hover)' : undefined }}
+              >
+                <Group gap="sm" wrap="nowrap">
+                  <div
+                    aria-hidden="true"
+                    style={{
+                      width: 24,
+                      height: 24,
+                      borderRadius: 6,
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      flexShrink: 0,
+                      background: 'color-mix(in oklab, var(--mantine-color-violet-6) 14%, transparent)',
+                      color: 'var(--mantine-color-violet-6)',
+                    }}
+                  >
+                    <IconShieldSearch size={15} />
+                  </div>
+                  <div style={{ minWidth: 0 }}>
+                    <Text size="sm" fw={600}>/{item.name}</Text>
+                    <Text size="xs" c="dimmed" lineClamp={1}>{item.description}</Text>
+                  </div>
+                  {item.input_hint && <Text size="xs" c="dimmed" ml="auto" style={{ flexShrink: 0 }}>{item.input_hint}</Text>}
+                </Group>
               </UnstyledButton>
             )
           }

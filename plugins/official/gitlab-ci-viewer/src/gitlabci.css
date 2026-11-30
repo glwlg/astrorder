@@ -24,6 +24,48 @@
   border-color: color-mix(in oklab, var(--astr-blue) 42%, var(--astr-border));
 }
 
+.composer-gitlab-pill.is-watching {
+  border-color: color-mix(in oklab, var(--astr-accent, var(--astr-blue, #4f46e5)) 52%, var(--astr-border));
+}
+
+.composer-gitlab-watch-badge {
+  display: inline-flex;
+  align-items: center;
+  color: var(--astr-accent, var(--astr-blue, #4f46e5));
+  animation: composer-gitlab-pulse 2s ease-in-out infinite;
+}
+
+.composer-gitlab-watch-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 5px;
+  border: 1px solid var(--astr-border);
+  background: var(--astr-surface-muted);
+  color: var(--astr-muted);
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.composer-gitlab-watch-btn:hover:not(:disabled) {
+  background: var(--astr-card-hover, rgba(0, 0, 0, 0.05));
+  border-color: var(--astr-input-border);
+  color: var(--astr-text);
+}
+
+.composer-gitlab-watch-btn.is-active {
+  border-color: color-mix(in oklab, var(--astr-accent, var(--astr-blue, #4f46e5)) 52%, var(--astr-border));
+  background: color-mix(in oklab, var(--astr-accent, var(--astr-blue, #4f46e5)) 12%, var(--astr-surface-muted));
+  color: var(--astr-accent, var(--astr-blue, #4f46e5));
+}
+
+.composer-gitlab-watch-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
 .composer-gitlab-dot {
   width: 7px;
   height: 7px;
@@ -56,6 +98,7 @@
 .composer-gitlab-pill-wrap {
   display: inline-flex;
   align-items: center;
+  gap: 4px;
 }
 
 .composer-gitlab-menu-anchor {
@@ -194,7 +237,7 @@
 
 .gitlab-ci-body {
   display: grid;
-  grid-template-columns: minmax(210px, 260px) minmax(0, 1fr);
+  grid-template-columns: minmax(220px, 285px) minmax(0, 1fr);
   flex: 1;
   min-height: 0;
   overflow: hidden;
@@ -275,6 +318,18 @@
   animation: composer-gitlab-pulse 1.6s ease-in-out infinite;
 }
 
+.gitlab-ci-pipeline-commit {
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.38;
+  color: var(--astr-text);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+
 .gitlab-ci-pipeline-meta {
   display: flex;
   align-items: center;
@@ -289,6 +344,20 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   font-family: var(--astr-mono-font, ui-monospace, monospace);
+  min-width: 0;
+}
+
+.gitlab-ci-pipeline-sha,
+.gitlab-ci-pipeline-duration {
+  flex-shrink: 0;
+  font-family: var(--astr-mono-font, ui-monospace, monospace);
+}
+
+.gitlab-ci-pipeline-author {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
 }
 
 .gitlab-ci-detail-pane {
@@ -318,6 +387,85 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+.gitlab-ci-row-watch-badge {
+  display: inline-flex;
+  align-items: center;
+  color: var(--astr-accent, var(--astr-blue, #4f46e5));
+}
+
+.gitlab-ci-watch-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--astr-border);
+  background: var(--astr-surface-muted);
+  flex-wrap: wrap;
+}
+
+.gitlab-ci-watch-bar.is-active {
+  border-color: color-mix(in oklab, var(--astr-accent, var(--astr-blue, #4f46e5)) 42%, var(--astr-border));
+  background: color-mix(in oklab, var(--astr-accent, var(--astr-blue, #4f46e5)) 9%, var(--astr-surface));
+}
+
+.gitlab-ci-watch-bar-info {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.gitlab-ci-watch-bell-icon {
+  display: inline-flex;
+  align-items: center;
+  color: var(--astr-accent, var(--astr-blue, #4f46e5));
+  animation: composer-gitlab-pulse 2s ease-in-out infinite;
+}
+
+.gitlab-ci-summary-commit-title {
+  margin-top: 6px;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.45;
+  color: var(--astr-text);
+  word-break: break-word;
+}
+
+.gitlab-ci-summary-commit-details {
+  margin-top: 4px;
+}
+
+.gitlab-ci-summary-commit-toggle {
+  font-size: 11.5px;
+  color: var(--astr-muted);
+  cursor: pointer;
+  user-select: none;
+  list-style: revert;
+}
+
+.gitlab-ci-summary-commit-toggle:hover {
+  color: var(--astr-text);
+}
+
+.gitlab-ci-summary-commit-body {
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--astr-border);
+  background: var(--astr-surface-muted);
+  color: var(--astr-text);
+  font-family: var(--astr-mono-font, ui-monospace, monospace);
+  font-size: 11.5px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 180px;
+  overflow-y: auto;
 }
 
 .gitlab-ci-stages-grid {

@@ -66,7 +66,7 @@ export function GroupChatMessage({
             attachmentNames={message.attachments?.map((attachment) => attachment.name)}
             sessionId={session?.id}
             connectionId={session?.connection_id || undefined}
-            renderMarkdown={(value) => <MarkdownContent value={value} session={session} />}
+            renderMarkdown={(value) => <MarkdownContent value={value} session={session} messageId={message.id} />}
           />
         </Paper>
       </div>

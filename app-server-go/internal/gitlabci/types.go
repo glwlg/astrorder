@@ -1,6 +1,7 @@
 package gitlabci
 
 import (
+	"context"
 	"errors"
 	"net/http"
 
@@ -27,12 +28,31 @@ type BrowserAuthorizer interface {
 	AuthorizeBrowser(*http.Request) *auth.Error
 }
 
+// SessionNotifier delivers a terminal-state CI report / wakeup message into a target session.
+// sessionKey uses the canonical "agent_id::session_id" format (matching agentapi.Handler.Send).
+type SessionNotifier interface {
+	Send(ctx context.Context, sessionKey, text string) error
+}
+
+// SessionNotifierFunc adapts a plain function to SessionNotifier.
+type SessionNotifierFunc func(ctx context.Context, sessionKey, text string) error
+
+// Send calls f when non-nil.
+func (f SessionNotifierFunc) Send(ctx context.Context, sessionKey, text string) error {
+	if f == nil {
+		return nil
+	}
+	return f(ctx, sessionKey, text)
+}
+
 // Options configures the GitLab CI integration service.
 type Options struct {
-	Store      *store.Store
-	Authorizer BrowserAuthorizer
-	Resolver   *targetfs.Resolver
-	HTTPClient *http.Client
+	Store           *store.Store
+	Authorizer      BrowserAuthorizer
+	Resolver        *targetfs.Resolver
+	HTTPClient      *http.Client
+	SessionNotifier SessionNotifier
+	Context         context.Context
 }
 
 // Instance is one configured GitLab server (self-hosted or gitlab.com).
@@ -127,6 +147,7 @@ type PipelineSummary struct {
 	FinishedAt    string  `json:"finished_at,omitempty"`
 	Duration      float64 `json:"duration,omitempty"`
 	CommitTitle   string  `json:"commit_title,omitempty"`
+	CommitMessage string  `json:"commit_message,omitempty"`
 	AuthorName    string  `json:"author_name,omitempty"`
 	MatchesHead   bool    `json:"matches_head,omitempty"`
 	MatchesBranch bool    `json:"matches_branch,omitempty"`

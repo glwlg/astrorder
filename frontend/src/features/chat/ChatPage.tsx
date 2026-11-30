@@ -1,8 +1,6 @@
 import {
-  IconGitBranch,
   IconGitFork,
   IconSearch,
-  IconX,
 } from '@tabler/icons-react'
 import { ClockCounterClockwiseIcon, ShieldCheckIcon, SidebarSimpleIcon, SlidersHorizontalIcon, SquaresFourIcon } from '../../components/workbenchIcons'
 import { ActionIcon, Button, Drawer, Group, Modal, Select, Stack, Switch, Text, TextInput, Tooltip } from '@mantine/core'
@@ -67,7 +65,8 @@ import { useShortcutHandlers } from '../shortcuts/shortcuts'
 import { SessionBreadcrumb } from './SessionBreadcrumb'
 import { WorkspaceChangesPanel } from './WorkspaceChangesPanel'
 import { SessionCheckpointsPanel } from './SessionCheckpointsPanel'
-import { sameWorktreePath, useSessionActiveWorktree } from './useSessionActiveWorktree'
+import { ShadowWorktreesContext, useSessionActiveWorktree } from './useSessionActiveWorktree'
+import { SessionWorktreeBanner } from './SessionWorktreeBanner'
 
 
 const NO_COMMANDS: Command[] = []
@@ -898,70 +897,20 @@ function ChatPageBody() {
           {!isOfficeMode && (
             <SessionRuntimeBar key={scopeKey(selected.agent_id, selected.id)} commands={commands} tasks={runtimeTasks} backgroundError={background.error} onTaskOpen={(task) => { setTaskSelection({ id: task.id, agent_id: task.agent_id, session_id: task.session_id }); openTaskDetails() }} />
           )}
-          {!isOfficeMode && activeWorktreeState.activeWorktree && (
-            <div className="chat-worktree-banner is-active" role="status">
-              <div className="chat-worktree-banner-info">
-                <IconGitBranch size={14} className="chat-worktree-banner-icon" aria-hidden="true" />
-                <span className="chat-worktree-banner-text" title={activeWorktreeState.activeWorktree.path}>
-                  当前工作区视图已切换至 Worktree：<code>{activeWorktreeState.activeWorktree.path}</code>
-                  {activeWorktreeState.activeWorktree.branch && (
-                    <span className="chat-worktree-banner-branch">({activeWorktreeState.activeWorktree.branch})</span>
-                  )}
-                </span>
-              </div>
-              <div className="chat-worktree-banner-actions">
-                {activeWorktreeState.detectedWorktree && !sameWorktreePath(activeWorktreeState.detectedWorktree.path, activeWorktreeState.activeWorktree.path) && (
-                  <button
-                    type="button"
-                    className="chat-worktree-banner-btn is-primary"
-                    onClick={() => activeWorktreeState.switchToWorktree(activeWorktreeState.detectedWorktree!.path)}
-                  >
-                    切至最新 Worktree
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="chat-worktree-banner-btn"
-                  onClick={activeWorktreeState.resetToMain}
-                >
-                  切回主工作区
-                </button>
-              </div>
-            </div>
-          )}
-          {!isOfficeMode && !activeWorktreeState.activeWorktree && activeWorktreeState.detectedWorktree && !activeWorktreeState.bannerDismissed && (
-            <div className="chat-worktree-banner" role="status">
-              <div className="chat-worktree-banner-info">
-                <IconGitBranch size={14} className="chat-worktree-banner-icon" aria-hidden="true" />
-                <span className="chat-worktree-banner-text" title={activeWorktreeState.detectedWorktree.path}>
-                  检测到 Agent 正在 Worktree <code>{activeWorktreeState.detectedWorktree.path}</code>
-                  {activeWorktreeState.detectedWorktree.branch && (
-                    <span className="chat-worktree-banner-branch">({activeWorktreeState.detectedWorktree.branch})</span>
-                  )}
-                  {' '}中工作
-                </span>
-              </div>
-              <div className="chat-worktree-banner-actions">
-                <button
-                  type="button"
-                  className="chat-worktree-banner-btn is-primary"
-                  onClick={() => activeWorktreeState.switchToWorktree(activeWorktreeState.detectedWorktree!.path)}
-                >
-                  切换至此 Worktree 视图
-                </button>
-                <button
-                  type="button"
-                  className="chat-worktree-banner-dismiss"
-                  aria-label="暂时忽略 Worktree 切换提示"
-                  title="暂时忽略"
-                  onClick={activeWorktreeState.dismissBanner}
-                >
-                  <IconX size={13} aria-hidden="true" />
-                </button>
-              </div>
-            </div>
+          {!isOfficeMode && (
+            <SessionWorktreeBanner
+              session={selected}
+              activeWorktree={activeWorktreeState.activeWorktree}
+              detectedWorktree={activeWorktreeState.detectedWorktree}
+              bannerDismissed={activeWorktreeState.bannerDismissed}
+              onSwitchToWorktree={activeWorktreeState.switchToWorktree}
+              onResetToMain={activeWorktreeState.resetToMain}
+              onDismissBanner={activeWorktreeState.dismissBanner}
+              onRefreshWorktrees={activeWorktreeState.refreshWorktrees}
+            />
           )}
           <PerfProfiler id="Transcript">
+          <ShadowWorktreesContext.Provider value={activeWorktreeState.linkedWorktreePaths}>
           <Transcript
             activityBreaks={resources.activityBreaks}
             key={`transcript:${scopeKey(selected.agent_id, selected.id)}`}
@@ -990,6 +939,7 @@ function ChatPageBody() {
             highlightMessageId={focusedMessageId || searchParams.get('message_id')}
             enableFind
           />
+          </ShadowWorktreesContext.Provider>
           </PerfProfiler>
           <SessionComposerGate
             key={`gate:${scopeKey(selected.agent_id, selected.id)}`}

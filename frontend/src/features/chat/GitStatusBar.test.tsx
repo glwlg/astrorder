@@ -9,6 +9,8 @@ import { bootstrapBuiltinExtensions } from '../extensions/bootstrapBuiltins'
 import { extensionRegistry } from '../extensions/extensionRegistry'
 import type { StatusBarSlotContext } from '../extensions/types'
 import { useSidecarStore } from '../sidecar/sidecarStore'
+import { useAstrorderStore } from '../../state/store'
+import { clearSessionWorktreeOverride, getStoredWorktreeOverrides } from './useSessionActiveWorktree'
 import { GitStatusBar } from './GitStatusBar'
 
 function registerTestGitLabSlot() {
@@ -108,6 +110,8 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   extensionRegistry.clear()
+  useAstrorderStore.setState({ sessions: {} })
+  clearSessionWorktreeOverride('codex::s1')
   vi.unstubAllGlobals()
 })
 
@@ -331,4 +335,127 @@ it('switches branch, WT badge, diff stats, GitLab CI pill, and diff target when 
 
   fireEvent.click(screen.getByRole('button', { name: '查看工作区 Git Diff' }))
   expect(useSidecarStore.getState().tabs.find((t) => t.viewerId === 'git-diff-viewer')?.artifact?.path).toBe(wtPath)
+})
+
+it('shows amber occupancy guard pill when >=2 sessions share the main workspace and creates a managed worktree on click', async () => {
+  const sharedWS = '/home/luwei/workspace/OpsCore'
+  const s1: Session = {
+    id: 's1',
+    agent_id: 'codex',
+    title: 'OpsCore Backend',
+    workspace: sharedWS,
+    status: 'running',
+    updated_at: new Date().toISOString(),
+  }
+  const s2: Session = {
+    id: 's2',
+    agent_id: 'codex',
+    title: 'OpsCore Migration',
+    workspace: sharedWS,
+    status: 'running',
+    updated_at: new Date().toISOString(),
+  }
+  const s3Isolated: Session = {
+    id: 's3',
+    agent_id: 'codex',
+    title: 'OpsCore Isolated',
+    workspace: `${sharedWS}/.worktrees/s3-task`,
+    worktree_root_workspace: sharedWS,
+    worktree_branch: 'wt/s3-task',
+    status: 'running',
+    updated_at: new Date().toISOString(),
+  }
+
+  useAstrorderStore.setState({
+    sessions: {
+      'codex::s1': s1,
+      'codex::s2': s2,
+      'codex::s3': s3Isolated,
+    },
+  })
+
+  const fetcher = vi.fn(async (url: unknown, init?: RequestInit) => {
+    const raw = String(url)
+    if (raw.includes('/api/v1/git/worktrees/managed') && init?.method === 'POST') {
+      return new Response(
+        JSON.stringify({
+          path: `${sharedWS}/.worktrees/opscore-backend-s1`,
+          branch: 'wt/opscore-backend-s1',
+          base_branch: 'master',
+          main_workspace: sharedWS,
+          created: true,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      )
+    }
+    return new Response(
+      JSON.stringify({ branch: 'master', branches: ['master'], changed_files: 2, insertions: 10, deletions: 1 }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    )
+  })
+  vi.stubGlobal('fetch', fetcher)
+
+  renderStatus(s1)
+
+  const pill = await screen.findByRole('button', { name: '查看共用工作区的并发会话' })
+  expect(pill).toHaveTextContent('2 会话共用工作区')
+
+  fireEvent.click(pill)
+  expect(await screen.findByText('并发工作区占用保护')).toBeInTheDocument()
+  expect(screen.getByText('OpsCore Migration')).toBeInTheDocument()
+  expect(screen.getByText('WT · wt/s3-task')).toBeInTheDocument()
+
+  const createBtn = screen.getByRole('button', { name: '创建隔离 Worktree' })
+  fireEvent.click(createBtn)
+
+  await waitFor(() =>
+    expect(fetcher).toHaveBeenCalledWith(
+      '/api/v1/git/worktrees/managed',
+      expect.objectContaining({
+        method: 'POST',
+        body: expect.stringContaining(`"workspace":"${sharedWS}"`),
+      }),
+    ),
+  )
+
+  // Override was recorded and the conflict pill disappears once current session is isolated
+  await waitFor(() => {
+    expect(getStoredWorktreeOverrides()['codex::s1']).toBe(`${sharedWS}/.worktrees/opscore-backend-s1`)
+    expect(screen.queryByRole('button', { name: '查看共用工作区的并发会话' })).not.toBeInTheDocument()
+  })
+})
+
+it('does not show occupancy guard pill when only one active session occupies the main workspace', async () => {
+  const sharedWS = '/home/luwei/workspace/OpsCore'
+  const s1: Session = {
+    id: 's1',
+    agent_id: 'codex',
+    title: 'Solo Session',
+    workspace: sharedWS,
+    status: 'running',
+    updated_at: new Date().toISOString(),
+  }
+  const s2Isolated: Session = {
+    id: 's2',
+    agent_id: 'codex',
+    title: 'Isolated Peer',
+    workspace: `${sharedWS}/.worktrees/peer`,
+    worktree_root_workspace: sharedWS,
+    worktree_branch: 'wt/peer',
+    status: 'running',
+    updated_at: new Date().toISOString(),
+  }
+  useAstrorderStore.setState({
+    sessions: {
+      'codex::s1': s1,
+      'codex::s2': s2Isolated,
+    },
+  })
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => new Response(JSON.stringify({ branch: 'master', branches: ['master'], changed_files: 0 }), { status: 200 })),
+  )
+  renderStatus(s1)
+  expect(await screen.findByText('master')).toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: '查看共用工作区的并发会话' })).not.toBeInTheDocument()
 })

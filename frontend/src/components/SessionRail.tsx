@@ -945,6 +945,23 @@ export function SessionRail({
     void navigator.clipboard.writeText(session.id)
   }
 
+  const copyProjectPath = async (project: ProjectGroup) => {
+    const target = project.workspace?.trim()
+    if (!target) return
+    try {
+      await navigator.clipboard.writeText(target)
+      notifications.show({
+        color: 'teal',
+        message: `已复制项目路径：${target}`,
+      })
+    } catch {
+      notifications.show({
+        color: 'red',
+        message: '复制项目路径失败，请检查剪贴板权限',
+      })
+    }
+  }
+
   // 手动刷新：一次批量读取各 Agent 的原生最后活动时间，结果经 session.upsert 事件回到列表。
   const [refreshingActivity, setRefreshingActivity] = useState(false)
   const refreshActivity = async () => {
@@ -1410,6 +1427,14 @@ export function SessionRail({
                       >
                         外观设置
                       </Menu.Item>
+                      {project.workspace?.trim() && (
+                        <Menu.Item
+                          leftSection={<IconCopy size={14} />}
+                          onClick={() => void copyProjectPath(project)}
+                        >
+                          复制项目路径
+                        </Menu.Item>
+                      )}
                       {!isOfficeProfile && (
                         <Menu.Item
                           leftSection={isProjectExplicitOffice ? <IconCode size={14} /> : <IconBriefcase size={14} />}

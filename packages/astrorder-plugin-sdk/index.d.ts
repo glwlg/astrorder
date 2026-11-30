@@ -234,6 +234,7 @@ export interface StatusBarSlotContext {
   statusUnavailable: boolean
   statusLoading: boolean
   branch: string | null
+  ahead?: number
 }
 
 export interface PluginPanelContext {

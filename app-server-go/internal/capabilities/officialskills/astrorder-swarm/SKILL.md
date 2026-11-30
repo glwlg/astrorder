@@ -19,6 +19,7 @@ Caller identity binding (`agent_id`, `connection_id`, `profile_name`, `runtime`)
 - **Grok**: Uses runtime-provided `GROK_SESSION_ID` and caller binding via `ASTRORDER_CALLER_CONFIG`.
   - Bash: `export ASTRORDER_CALLER_CONFIG="{{CALLER_CONFIG_PATH}}"`
   - PowerShell: `$env:ASTRORDER_CALLER_CONFIG="{{CALLER_CONFIG_PATH_WIN}}"`
+- **Antigravity**: Uses runtime-provided `ANTIGRAVITY_CONVERSATION_ID` and resolves caller binding automatically via sibling `astrorder-caller.json`.
 
 The runtime derives the calling session; never pass, guess or persist a session id. For locks and SOS, omitting `owner_key`/`key` makes the CLI bind the record to the caller's own session key. Do not supply another session's key as `owner_key` or `key`: the CLI rejects null, empty, non-string and conflicting values before sending anything. Milestones are identified by `milestone_id` and do not carry caller ownership. `target_session_key` remains an explicit notification target and is not rewritten.
 

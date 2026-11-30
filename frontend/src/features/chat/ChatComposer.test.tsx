@@ -7,6 +7,7 @@ import type { Agent, Session } from '../../domain/types'
 import { useAstrorderStore } from '../../state/store'
 import { ChatComposer, interpretGatewayError } from './ChatComposer'
 import { draftStorage, draftShelfStorage } from './draftStorage'
+import { clearStoredAppProfileForTest, setAppProfile } from '../office/appProfile'
 
 vi.mock('../mobile/serverOutbox', async importOriginal => {
   const actual = await importOriginal<typeof import('../mobile/serverOutbox')>()
@@ -635,5 +636,118 @@ it('enables steering for running Antigravity sessions and disables it only while
   )
   fireEvent.click(screen.getByRole('button', { name: '立即引导' }))
   await waitFor(() => expect(api.sendQueuedCommand).toHaveBeenCalledOnce())
+  client.clear()
+})
+
+it('opens MultiAgentReviewModal from /并行审查 slash command and dispatches directly to the session', async () => {
+  vi.spyOn(api, 'getSessionModel').mockResolvedValue({ model: 'native-model', provider: 'provider' })
+  vi.spyOn(api, 'getAgentCommands').mockResolvedValue({ items: [] })
+  const create = vi.spyOn(api, 'createCommand').mockImplementation(async input => ({
+    ...input,
+    state: 'accepted',
+    attachments: [],
+    created_at: session.updated_at,
+    error: null,
+    target_id: input.target_id ?? null,
+  }))
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  render(
+    <MantineProvider>
+      <QueryClientProvider client={client}>
+        <ChatComposer session={{ ...session, workspace: '/repo/relay' }} agent={agent} />
+      </QueryClientProvider>
+    </MantineProvider>,
+  )
+
+  const input = screen.getByLabelText('消息内容')
+  fireEvent.change(input, { target: { value: '/并行审查' } })
+  fireEvent.click(await screen.findByRole('option', { name: /\/multi-review/ }))
+
+  expect(input).toHaveValue('')
+  expect(await screen.findByText('多代理并行白盒审查')).toBeInTheDocument()
+
+  fireEvent.click(screen.getByRole('button', { name: '立即派发审查' }))
+  await waitFor(() => expect(create).toHaveBeenCalledOnce())
+  expect(create.mock.calls[0][0]).toMatchObject({
+    action: 'send',
+    agent_id: session.agent_id,
+    session_id: session.id,
+  })
+  expect(create.mock.calls[0][0].text).toContain('安全白盒三视角审查')
+  expect(create.mock.calls[0][0].text).toContain('3 个独立的只读白盒审查子代理')
+  expect(create.mock.calls[0][0].text).toContain('file:line')
+  client.clear()
+})
+
+it('provides the 并行审查 toolbar button in dev workspaces, inserts prompts into composer, and hides it in office mode', async () => {
+  vi.spyOn(api, 'getSessionModel').mockResolvedValue({ model: 'native-model', provider: 'provider' })
+  const create = vi.spyOn(api, 'createCommand')
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const { unmount } = render(
+    <MantineProvider>
+      <QueryClientProvider client={client}>
+        <ChatComposer session={session} agent={agent} />
+      </QueryClientProvider>
+    </MantineProvider>,
+  )
+
+  const reviewBtn = screen.getByRole('button', { name: '并行审查' })
+  fireEvent.click(reviewBtn)
+  expect(await screen.findByText('多代理并行白盒审查')).toBeInTheDocument()
+
+  fireEvent.click(screen.getByRole('button', { name: /架构与数据一致性三视角审查/ }))
+  fireEvent.click(screen.getByRole('button', { name: '填入输入框' }))
+  await waitFor(() => {
+    expect((screen.getByLabelText('消息内容') as HTMLTextAreaElement).value).toContain('架构与数据一致性三视角审查')
+  })
+  expect(create).not.toHaveBeenCalled()
+  unmount()
+
+  // Verify office mode hides the developer-only 并行审查 button and slash command
+  setAppProfile('office', { syncPluginStore: false })
+  try {
+    render(
+      <MantineProvider>
+        <QueryClientProvider client={client}>
+          <ChatComposer session={session} agent={agent} />
+        </QueryClientProvider>
+      </MantineProvider>,
+    )
+    expect(screen.queryByRole('button', { name: '并行审查' })).not.toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('消息内容'), { target: { value: '/multi' } })
+    expect(screen.queryByRole('option', { name: /\/multi-review/ })).not.toBeInTheDocument()
+  } finally {
+    clearStoredAppProfileForTest()
+    client.clear()
+  }
+})
+
+it('queues a dispatched multi-review prompt when the session is already running', async () => {
+  useAstrorderStore.getState().setConnection('connected')
+  vi.spyOn(api, 'getSessionModel').mockResolvedValue({ model: 'native-model', provider: 'provider' })
+  const create = vi.spyOn(api, 'createCommand').mockImplementation(async input => ({
+    ...input,
+    state: 'queued',
+    attachments: [],
+    created_at: session.updated_at,
+    error: null,
+    target_id: null,
+  }))
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  render(
+    <MantineProvider>
+      <QueryClientProvider client={client}>
+        <ChatComposer session={{ ...session, status: 'running' }} agent={agent} />
+      </QueryClientProvider>
+    </MantineProvider>,
+  )
+
+  fireEvent.click(screen.getByRole('button', { name: '并行审查' }))
+  expect(await screen.findByText('当前会话正在执行中，点击「立即派发审查」将自动加入待发队列。')).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: '立即派发审查' }))
+
+  await waitFor(() => expect(create).toHaveBeenCalledOnce())
+  expect(create.mock.calls[0][0]).toMatchObject({ action: 'enqueue' })
+  expect(create.mock.calls[0][0].text).toContain('安全白盒三视角审查')
   client.clear()
 })

@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { memo, useState, type ReactNode } from 'react'
 import { IconPlayerPause } from '@tabler/icons-react'
 import { LazyDetails } from './LazyDetails'
 import { CodeCommentsBlock, extractCodeComments } from './CodeCommentsBlock'
@@ -44,7 +44,7 @@ function LongMessageBody({ preview, ...props }: MessageBodyProps & { preview: st
 }
 
 /** Presentation only: preserve native text, parse file mentions, and never turn filesystem references into arbitrary external URLs. */
-export function MessageBody(props: MessageBodyProps) {
+export const MessageBody = memo(function MessageBody(props: MessageBodyProps) {
   // Native notices already have their own lazy disclosure.
   const notice = props.value.startsWith('[CONTEXT COMPACTION — REFERENCE ONLY]')
     || props.value.startsWith('[System: The active model for this chat has changed to ')
@@ -52,7 +52,7 @@ export function MessageBody(props: MessageBodyProps) {
   return preview === null
     ? <FullMessageBody {...props} />
     : <LongMessageBody key={props.sessionId} {...props} preview={preview} />
-}
+})
 
 function FullMessageBody({
   value,

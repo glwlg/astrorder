@@ -9,16 +9,24 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"astrorder.dev/app-server/internal/auth"
 	"astrorder.dev/app-server/internal/targetfs"
 )
 
-const maxJSONBody = 1024 * 1024
+const (
+	maxJSONBody          = 1024 * 1024
+	gitStatusCacheTTL    = 2 * time.Second
+	gitWorktreesCacheTTL = 2 * time.Second
+	gitFlightTimeout     = 30 * time.Second
+)
 
 type Registration struct {
 	Kind   string `json:"kind"`
@@ -39,6 +47,10 @@ func Registrations() []Registration {
 		{Kind: "http", Method: http.MethodPost, Path: "/api/v1/git/worktrees/prune", Auth: "browser", Owner: "go-app"},
 		{Kind: "http", Method: http.MethodPost, Path: "/api/v1/git/worktrees/merge", Auth: "browser", Owner: "go-app"},
 		{Kind: "http", Method: http.MethodPost, Path: "/api/v1/git/worktrees/bootstrap", Auth: "browser", Owner: "go-app"},
+		{Kind: "http", Method: http.MethodPost, Path: "/api/v1/git/worktrees/managed", Auth: "browser", Owner: "go-app"},
+		{Kind: "http", Method: http.MethodDelete, Path: "/api/v1/git/worktrees/managed", Auth: "browser", Owner: "go-app"},
+		{Kind: "http", Method: http.MethodPost, Path: "/api/v1/git/worktrees/sync-main", Auth: "browser", Owner: "go-app"},
+		{Kind: "http", Method: http.MethodGet, Path: "/api/v1/git/worktrees/sync-status", Auth: "browser", Owner: "go-app"},
 	}
 }
 
@@ -56,9 +68,124 @@ type Options struct {
 	Publisher  Publisher
 }
 
-type Handler struct{ options Options }
+type cachedGitValue struct {
+	connectionID string
+	payload      []byte
+	expiresAt    time.Time
+}
 
-func NewHandler(options Options) http.Handler { return &Handler{options: options} }
+type inflightGitCall struct {
+	done    chan struct{}
+	payload []byte
+	err     error
+}
+
+type Handler struct {
+	options Options
+
+	cacheMu   sync.Mutex
+	cache     map[string]cachedGitValue
+	inflight  map[string]*inflightGitCall
+	syncLocks sync.Map // key -> *sync.Mutex
+
+	// repoGitRunner is an optional test hook overriding execRepoGit.
+	repoGitRunner func(ctx context.Context, resolved targetfs.Resolved, repoDir string, args ...string) (targetfs.GitResult, error)
+}
+
+func NewHandler(options Options) http.Handler {
+	return &Handler{
+		options:  options,
+		cache:    make(map[string]cachedGitValue),
+		inflight: make(map[string]*inflightGitCall),
+	}
+}
+
+func (h *Handler) cachedSingleflight(
+	ctx context.Context,
+	connectionID string,
+	key string,
+	ttl time.Duration,
+	bypassCache bool,
+	compute func(context.Context) (any, error),
+) ([]byte, error) {
+	now := time.Now()
+	h.cacheMu.Lock()
+	if h.cache == nil {
+		h.cache = make(map[string]cachedGitValue)
+	}
+	if h.inflight == nil {
+		h.inflight = make(map[string]*inflightGitCall)
+	}
+	if !bypassCache && ttl > 0 {
+		if entry, ok := h.cache[key]; ok && now.Before(entry.expiresAt) {
+			payload := entry.payload
+			h.cacheMu.Unlock()
+			return payload, nil
+		}
+	}
+	if call, ok := h.inflight[key]; ok {
+		h.cacheMu.Unlock()
+		select {
+		case <-call.done:
+			return call.payload, call.err
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	call := &inflightGitCall{done: make(chan struct{})}
+	h.inflight[key] = call
+	h.cacheMu.Unlock()
+
+	go func() {
+		runCtx, cancel := context.WithTimeout(context.Background(), gitFlightTimeout)
+		defer cancel()
+
+		value, err := compute(runCtx)
+		var payload []byte
+		if err == nil {
+			payload, err = json.Marshal(value)
+		}
+
+		h.cacheMu.Lock()
+		delete(h.inflight, key)
+		if err == nil && ttl > 0 {
+			if len(h.cache) >= 128 {
+				cutoff := time.Now()
+				for k, v := range h.cache {
+					if !cutoff.Before(v.expiresAt) {
+						delete(h.cache, k)
+					}
+				}
+			}
+			h.cache[key] = cachedGitValue{
+				connectionID: connectionID,
+				payload:      payload,
+				expiresAt:    time.Now().Add(ttl),
+			}
+		}
+		call.payload = payload
+		call.err = err
+		close(call.done)
+		h.cacheMu.Unlock()
+	}()
+
+	select {
+	case <-call.done:
+		return call.payload, call.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (h *Handler) invalidateConnectionCache(connectionID string) {
+	h.cacheMu.Lock()
+	defer h.cacheMu.Unlock()
+	for k, v := range h.cache {
+		if v.connectionID == connectionID {
+			delete(h.cache, k)
+		}
+	}
+}
 
 func (h *Handler) ServeHTTP(response http.ResponseWriter, request *http.Request) {
 	path := request.URL.Path
@@ -107,6 +234,16 @@ func (h *Handler) ServeHTTP(response http.ResponseWriter, request *http.Request)
 		err = h.mergeWorktree(response, request)
 	case "/api/v1/git/worktrees/bootstrap":
 		err = h.bootstrapWorktree(response, request)
+	case "/api/v1/git/worktrees/managed":
+		if request.Method == http.MethodDelete {
+			err = h.deleteManagedWorktree(response, request)
+		} else {
+			err = h.createManagedWorktree(response, request)
+		}
+	case "/api/v1/git/worktrees/sync-main":
+		err = h.syncMainWorkspace(response, request)
+	case "/api/v1/git/worktrees/sync-status":
+		err = h.syncMainStatus(response, request)
 	}
 	if err != nil {
 		writeTargetError(response, err)
@@ -149,61 +286,158 @@ func (h *Handler) status(response http.ResponseWriter, request *http.Request) er
 	if err != nil {
 		return err
 	}
-	branchesResult, err := runGit(request.Context(), resolved, targetfs.GitRequest{Operation: targetfs.GitBranches, Workspace: resolved.Workspace})
+	baseBranch := query.Get("base_branch")
+	bypassCache := query.Get("refresh") == "1" || query.Get("refresh") == "true"
+	cacheKey := "status\x00" + resolved.ConnectionID + "\x00" + resolved.Workspace + "\x00" + baseBranch
+
+	payload, err := h.cachedSingleflight(
+		request.Context(),
+		resolved.ConnectionID,
+		cacheKey,
+		gitStatusCacheTTL,
+		bypassCache,
+		func(ctx context.Context) (any, error) {
+			return computeGitStatus(ctx, resolved, baseBranch)
+		},
+	)
 	if err != nil {
 		return err
+	}
+	writeRawJSON(response, http.StatusOK, payload)
+	return nil
+}
+
+func computeGitStatus(ctx context.Context, resolved targetfs.Resolved, baseBranch string) (statusResponse, error) {
+	var (
+		branchesResult    targetfs.GitResult
+		branchesErr       error
+		current           string
+		branches          []string
+		aheadBehindResult targetfs.GitResult
+		aheadBehindErr    error
+		ranAheadBehind    bool
+
+		statusResult targetfs.GitResult
+		statusErr    error
+
+		unstagedNumResult targetfs.GitResult
+		unstagedNumErr    error
+
+		stagedNumResult targetfs.GitResult
+		stagedNumErr    error
+	)
+
+	var wg sync.WaitGroup
+	wg.Add(4)
+
+	// Goroutine 1: branches followed immediately by ahead/behind once current branch is known.
+	go func() {
+		defer wg.Done()
+		branchesResult, branchesErr = runGit(ctx, resolved, targetfs.GitRequest{
+			Operation: targetfs.GitBranches,
+			Workspace: resolved.Workspace,
+		})
+		if branchesErr != nil || branchesResult.ExitCode != 0 {
+			return
+		}
+		current, branches = parseBranches(branchesResult.Stdout)
+		base := baseBranch
+		if base == "" && current != "" && current != "HEAD" {
+			base = "origin/" + current
+		}
+		if base != "" && current != "" {
+			ranAheadBehind = true
+			aheadBehindResult, aheadBehindErr = runGit(ctx, resolved, targetfs.GitRequest{
+				Operation:  targetfs.GitAheadBehind,
+				Workspace:  resolved.Workspace,
+				BaseBranch: base,
+				Branch:     current,
+			})
+		}
+	}()
+
+	// Goroutine 2: porcelain working tree status.
+	go func() {
+		defer wg.Done()
+		statusResult, statusErr = runGit(ctx, resolved, targetfs.GitRequest{
+			Operation: targetfs.GitStatus,
+			Workspace: resolved.Workspace,
+		})
+	}()
+
+	// Goroutine 3: unstaged diff numstat.
+	go func() {
+		defer wg.Done()
+		unstagedNumResult, unstagedNumErr = runGit(ctx, resolved, targetfs.GitRequest{
+			Operation: targetfs.GitNumstat,
+			Workspace: resolved.Workspace,
+			Cached:    false,
+		})
+	}()
+
+	// Goroutine 4: staged diff numstat.
+	go func() {
+		defer wg.Done()
+		stagedNumResult, stagedNumErr = runGit(ctx, resolved, targetfs.GitRequest{
+			Operation: targetfs.GitNumstat,
+			Workspace: resolved.Workspace,
+			Cached:    true,
+		})
+	}()
+
+	wg.Wait()
+
+	if branchesErr != nil {
+		return statusResponse{}, branchesErr
 	}
 	if branchesResult.ExitCode != 0 {
-		return gitStatusError(branchesResult)
+		return statusResponse{}, gitStatusError(branchesResult)
 	}
-	current, branches := parseBranches(branchesResult.Stdout)
-	statusResult, err := runGit(request.Context(), resolved, targetfs.GitRequest{Operation: targetfs.GitStatus, Workspace: resolved.Workspace})
-	if err != nil {
-		return err
+	if statusErr != nil {
+		return statusResponse{}, statusErr
 	}
 	if statusResult.ExitCode != 0 {
-		return gitStatusError(statusResult)
+		return statusResponse{}, gitStatusError(statusResult)
 	}
 	files, staged, unstaged, untracked, err := parseStatus(statusResult.Stdout)
 	if err != nil {
-		return err
+		return statusResponse{}, err
 	}
 	insertions, deletions := 0, 0
-	for _, cached := range []bool{false, true} {
-		result, runErr := runGit(request.Context(), resolved, targetfs.GitRequest{Operation: targetfs.GitNumstat, Workspace: resolved.Workspace, Cached: cached})
-		if runErr != nil {
-			return runErr
+	for _, entry := range []struct {
+		result targetfs.GitResult
+		err    error
+	}{
+		{result: unstagedNumResult, err: unstagedNumErr},
+		{result: stagedNumResult, err: stagedNumErr},
+	} {
+		if entry.err != nil {
+			return statusResponse{}, entry.err
 		}
-		if result.ExitCode != 0 {
-			return gitStatusError(result)
+		if entry.result.ExitCode != 0 {
+			return statusResponse{}, gitStatusError(entry.result)
 		}
-		added, removed, parseErr := parseNumstat(result.Stdout)
+		added, removed, parseErr := parseNumstat(entry.result.Stdout)
 		if parseErr != nil {
-			return parseErr
+			return statusResponse{}, parseErr
 		}
 		insertions += added
 		deletions += removed
 	}
 	ahead, behind := 0, 0
-	base := query.Get("base_branch")
-	if base == "" && current != "" && current != "HEAD" {
-		base = "origin/" + current
-	}
-	if base != "" && current != "" {
-		result, runErr := runGit(request.Context(), resolved, targetfs.GitRequest{Operation: targetfs.GitAheadBehind, Workspace: resolved.Workspace, BaseBranch: base, Branch: current})
-		if runErr != nil {
-			return runErr
+	if ranAheadBehind {
+		if aheadBehindErr != nil {
+			return statusResponse{}, aheadBehindErr
 		}
-		if result.ExitCode == 0 {
-			behind, ahead = parseAheadBehind(result.Stdout)
+		if aheadBehindResult.ExitCode == 0 {
+			behind, ahead = parseAheadBehind(aheadBehindResult.Stdout)
 		}
 	}
-	writeJSON(response, http.StatusOK, statusResponse{
+	return statusResponse{
 		Status: "ok", Workspace: resolved.Workspace, CurrentBranch: current, Branch: current, Branches: branches,
 		Ahead: ahead, Behind: behind, ChangedFiles: len(files), Insertions: insertions, Deletions: deletions,
 		StagedCount: staged, UnstagedCount: unstaged, UntrackedCount: untracked, Clean: len(files) == 0, Files: files,
-	})
-	return nil
+	}, nil
 }
 
 func (h *Handler) branch(response http.ResponseWriter, request *http.Request) error {
@@ -239,6 +473,7 @@ func (h *Handler) branch(response http.ResponseWriter, request *http.Request) er
 		}
 		return &targetfs.Error{Status: 400, Code: "git_checkout_failed", Detail: detail}
 	}
+	h.invalidateConnectionCache(resolved.ConnectionID)
 	if h.options.Publisher != nil {
 		if err := h.options.Publisher.Publish(request.Context(), "git.branch.changed", map[string]any{
 			"workspace": resolved.Workspace, "branch": payload.Branch, "connection_id": resolved.ConnectionID,
@@ -499,6 +734,15 @@ func writeTargetError(response http.ResponseWriter, err error) {
 		writeError(response, target.Status, target.Detail)
 		return
 	}
+	if errors.Is(err, context.Canceled) {
+		writeError(response, 499, "Request cancelled")
+		return
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		writeError(response, http.StatusGatewayTimeout, "Git request timed out")
+		return
+	}
+	slog.Warn("git handler unexpected error", "error", err)
 	writeError(response, http.StatusInternalServerError, "Internal server error")
 }
 
@@ -510,4 +754,11 @@ func writeJSON(response http.ResponseWriter, status int, value any) {
 	response.Header().Set("Content-Type", "application/json")
 	response.WriteHeader(status)
 	_ = json.NewEncoder(response).Encode(value)
+}
+
+func writeRawJSON(response http.ResponseWriter, status int, payload []byte) {
+	response.Header().Set("Content-Type", "application/json")
+	response.WriteHeader(status)
+	_, _ = response.Write(payload)
+	_, _ = response.Write([]byte("\n"))
 }

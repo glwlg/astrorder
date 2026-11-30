@@ -50,6 +50,9 @@ func TestOfficialSkillsCatalog(t *testing.T) {
 		if !strings.Contains(sk.Content, "scripts/astrorder-agent") {
 			t.Errorf("skill %s does not reference the sibling CLI", sk.Name)
 		}
+		if !strings.Contains(sk.Content, "ANTIGRAVITY_CONVERSATION_ID") || !strings.Contains(sk.Content, "sibling `astrorder-caller.json`") {
+			t.Errorf("skill %s does not document Antigravity sibling astrorder-caller.json discovery", sk.Name)
+		}
 		for _, forbidden := range []string{"mcp__astrorder", "MCP server", "browser_run"} {
 			if strings.Contains(sk.Content, forbidden) {
 				t.Errorf("skill %s still depends on MCP marker %q", sk.Name, forbidden)

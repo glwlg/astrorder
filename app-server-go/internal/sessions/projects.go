@@ -47,12 +47,9 @@ func (h *Handler) deleteNativeSession(ctx context.Context, agentID, sessionID st
 	agentKind := stringValue(agent, "kind")
 	isAntigravity := agentKind == "antigravity" || agentKind == "antigravity-ssh"
 	isGrok := agentKind == "grok" || agentKind == "grok-ssh"
-	if isAntigravity {
+	isCodex := agentKind == "codex" || agentKind == "codex-ssh"
+	if isAntigravity || isCodex || isGrok {
 		if err := h.ensureNativeBindingForDelete(ctx, existing); err != nil {
-			return fmt.Errorf("native session binding unavailable: %w", err)
-		}
-	} else if agentKind == "codex" || agentKind == "codex-ssh" || isGrok {
-		if err := h.ensureNativeBinding(ctx, existing); err != nil {
 			return fmt.Errorf("native session binding unavailable: %w", err)
 		}
 	}

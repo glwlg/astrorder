@@ -1,5 +1,5 @@
-import { IconBolt, IconBrain, IconMicrophone, IconPaperclip, IconPlus, IconPlayerStop, IconX } from '@tabler/icons-react'
-import { Badge, Button, Group, Paper, Stack, Text, Textarea } from '@mantine/core'
+import { IconBolt, IconBrain, IconMicrophone, IconPaperclip, IconPlus, IconPlayerStop, IconShieldSearch, IconX } from '@tabler/icons-react'
+import { Badge, Button, Group, Paper, Stack, Text, Textarea, Tooltip } from '@mantine/core'
 import { InlineNotice } from '../../components/InlineNotice'
 import { useQueryClient } from '@tanstack/react-query'
 import { type ChangeEvent, type ClipboardEvent, type DragEvent, type KeyboardEvent, memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
@@ -20,7 +20,8 @@ import { ApprovalModeControl } from './ApprovalModeControl'
 import { sharedServerOutbox } from '../mobile/serverOutbox'
 import type { OutboxEntry } from '../mobile/mobileOutbox'
 import { mobileOutboxStorage } from '../mobile/mobileOutboxStorage'
-import { AgentCommandMenu, AgentMentionMenu, buildCommandMenuItems, type CommandMenuItem, filterAgentMentions, formatAgentMention, useAgentCommands, useAgentMentions, useFileMentions, useGitBranches } from './AgentCommandMenu'
+import { AgentCommandMenu, AgentMentionMenu, buildCommandMenuItems, type CommandMenuItem, filterAgentMentions, formatAgentMention, isMultiReviewSlashTrigger, useAgentCommands, useAgentMentions, useFileMentions, useGitBranches } from './AgentCommandMenu'
+import { MultiAgentReviewModal } from './MultiAgentReviewModal'
 import { useBots } from '../bots/useBots'
 import { useSidecarStore } from '../sidecar/sidecarStore'
 import { expandSystemMentions } from './systemMentions'
@@ -358,8 +359,10 @@ export function ChatComposer({
   const isOfficeWorkspace = useIsOfficeExperience(session)
   const [pinnedSources, setPinnedSources] = useState<PinnedOfficeSource[]>([])
   const [templateModalOpen, setTemplateModalOpen] = useState(false)
+  const [multiReviewModalOpen, setMultiReviewModalOpen] = useState(false)
   useEffect(() => {
     setPinnedSources([])
+    setMultiReviewModalOpen(false)
   }, [session.agent_id, session.id])
   useEffect(() => {
     const onPinSource = (event: Event) => {
@@ -616,9 +619,80 @@ export function ChatComposer({
     canSendDirectRef.current = Boolean(canChat && !submitting && !recoveryDraft)
   })
 
+  const dispatchMultiReviewPrompt = async (promptText: string) => {
+    const trimmed = promptText.trim()
+    if (!trimmed) return
+    if (!canChat) {
+      setError('当前 Agent 不支持聊天发送。')
+      return
+    }
+    if (recoveryDraft) {
+      setError('请先核对并恢复上一条消息，再发送新消息。')
+      return
+    }
+    if (nativeBusy) {
+      if (submitting || submittingRef.current) return
+      let outgoing = trimmed
+      if (extensionRegistry.getActiveMessageInterceptors().length > 0) {
+        const intercepted = await extensionRegistry.runMessageInterceptors({
+          session,
+          text: outgoing,
+          attachments: [],
+          metadata: { direct: true, multiReview: true },
+        })
+        if (intercepted.cancelled) {
+          setError(intercepted.reason || '发送已被扩展插件拦截')
+          return
+        }
+        outgoing = intercepted.text
+      }
+      submittingRef.current = true
+      setSubmitting(true)
+      setError(null)
+      try {
+        if (!outboxReady) await outbox.load()
+        await outbox.enqueue({
+          id: newCommandId(),
+          agent_id: session.agent_id,
+          session_id: session.id,
+          action: 'send',
+          text: outgoing,
+          attachment_ids: [],
+          target_id: null,
+        }, [], [])
+        notifySessionSubmitted(session)
+      } catch (nextError) {
+        setError(errorMessage(nextError))
+      } finally {
+        submittingRef.current = false
+        setSubmitting(false)
+      }
+      return
+    }
+    await submitDirectMessage(trimmed, { preserveDraft: true })
+  }
+
+  const insertMultiReviewPrompt = (promptText: string) => {
+    const trimmed = promptText.trim()
+    if (!trimmed) return
+    updateDraft((current) => ({
+      ...current,
+      text: current.text.trim() ? `${current.text.replace(/\s+$/, '')}\n\n${trimmed}` : trimmed,
+    }))
+    setDismissedMenuText(null)
+    requestAnimationFrame(() => textareaRef.current?.focus())
+  }
+
   const selectAgentCommand = (item: CommandMenuItem | import('../../domain/types').AgentCommand) => {
     if ('kind' in item) {
       if (item.kind === 'header') return
+      if (item.kind === 'multi_review') {
+        setText('')
+        setDismissedMenuText(null)
+        setCommandIndex(0)
+        setMultiReviewModalOpen(true)
+        return
+      }
       if (item.kind === 'office_prompt') {
         setText(item.template)
         setDismissedMenuText(item.template)
@@ -667,6 +741,13 @@ export function ChatComposer({
     const uploadedAttachments = draft.attachments.flatMap(item => item.attachment ? [item.attachment] : [])
     let outgoing = composeOutgoingText(draft.text, sessionRefs, `${session.agent_id}::${session.id}`)
     if (action === 'send') {
+      if (!isOfficeWorkspace && draft.attachments.length === 0 && sessionRefs.length === 0 && isMultiReviewSlashTrigger(draft.text)) {
+        setText('')
+        setDismissedMenuText(null)
+        setCommandIndex(0)
+        setMultiReviewModalOpen(true)
+        return
+      }
       if (!isDraftSendable(draft.text, draft.attachments, sessionRefs)) return
       if (!canChat) {
         setError('当前 Agent 不支持聊天发送。')
@@ -1152,6 +1233,20 @@ ${draft.text}` : entry.payload.text)
             />
           </div>
           <MemoApprovalModeControl session={session} agentKind={agent?.kind} iconOnly />
+          {!isOfficeWorkspace && (
+            <Tooltip label="多代理并行白盒审查 (/multi-review)" position="top" withArrow>
+              <Button
+                className="attachment-button"
+                variant="subtle"
+                color="gray"
+                disabled={!canChat || submitting}
+                aria-label="并行审查"
+                onClick={() => setMultiReviewModalOpen(true)}
+              >
+                <IconShieldSearch size={19} />
+              </Button>
+            </Tooltip>
+          )}
           <span className="composer-toolbar-spacer" />
           {!isOfficeWorkspace && usage && (
             <>
@@ -1215,6 +1310,24 @@ ${draft.text}` : entry.payload.text)
       </Paper>
       {voice.error && <div role="alert">{voice.error}</div>}
       {voice.status === 'transcribing' && <div role="status">正在转写…</div>}
+      {!isOfficeWorkspace && (
+        <MultiAgentReviewModal
+          opened={multiReviewModalOpen}
+          workspace={session.workspace}
+          canDispatch={canChat && !submitting && !recoveryDraft}
+          dispatchDisabledReason={
+            !canChat
+              ? '当前 Agent 不支持聊天发送'
+              : recoveryDraft
+                ? '请先核对并恢复上一条待确认消息'
+                : null
+          }
+          busyHint={nativeBusy ? '当前会话正在执行中，点击「立即派发审查」将自动加入待发队列。' : null}
+          onClose={() => setMultiReviewModalOpen(false)}
+          onDispatch={dispatchMultiReviewPrompt}
+          onInsertToComposer={insertMultiReviewPrompt}
+        />
+      )}
       {isOfficeWorkspace && (
         <OfficeTemplateModal
           opened={templateModalOpen}

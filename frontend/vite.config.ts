@@ -1,7 +1,21 @@
 import react from '@vitejs/plugin-react'
 import { existsSync, readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { defineConfig } from 'vitest/config'
 import { VitePWA } from 'vite-plugin-pwa'
+
+const require = createRequire(import.meta.url)
+function resolveWorkboxWindowDir(): string | undefined {
+  try {
+    const pwaPkg = require.resolve('vite-plugin-pwa/package.json')
+    return path.dirname(createRequire(pwaPkg).resolve('workbox-window/package.json'))
+  } catch {
+    return undefined
+  }
+}
+const workboxWindowDir = resolveWorkboxWindowDir()
 
 const backendUrl = process.env.ASTRORDER_BACKEND_URL || 'http://127.0.0.1:30002'
 // Optional machine-local host allowlist; never commit private hostnames.
@@ -49,10 +63,23 @@ export default defineConfig({
     emptyOutDir: true,
     chunkSizeWarningLimit: 3000,
   },
+  resolve: process.env.VITEST === 'true'
+    ? {
+        alias: {
+          'react/jsx-runtime': fileURLToPath(new URL('./node_modules/react/jsx-runtime.js', import.meta.url)),
+          'react/jsx-dev-runtime': fileURLToPath(new URL('./node_modules/react/jsx-dev-runtime.js', import.meta.url)),
+          react: fileURLToPath(new URL('./node_modules/react', import.meta.url)),
+          '@mantine/core': fileURLToPath(new URL('./node_modules/@mantine/core', import.meta.url)),
+          '@astrorder/sdk': fileURLToPath(new URL('../packages/astrorder-plugin-sdk/index.d.ts', import.meta.url)),
+        },
+      }
+    : workboxWindowDir
+      ? { alias: { 'workbox-window': workboxWindowDir } }
+      : undefined,
   test: {
     environment: 'jsdom',
     setupFiles: ['./src/test/setup.ts'],
-    include: ['src/**/*.{test,spec}.{ts,tsx}'],
+    include: ['src/**/*.{test,spec}.{ts,tsx}', 'tests/**/*.{test,spec}.{ts,tsx}'],
     exclude: ['**/node_modules/**', '**/dist/**'],
   },
 })

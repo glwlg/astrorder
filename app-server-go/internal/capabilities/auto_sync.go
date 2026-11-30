@@ -236,7 +236,7 @@ func (s *Service) syncMachineManagedSkills(ctx context.Context, target envtarget
 			continue
 		}
 		callerHash := payloadHash(callerRaw)
-		s.syncAgentHomeManagedSkills(ctx, env, target.ID, home, agent, callerHash, binName, bundledBin, bundledBinHash, validPluginSkills, activePlugins, &report)
+		s.syncAgentHomeManagedSkills(ctx, env, target.ID, home, agent, callerRaw, callerHash, binName, bundledBin, bundledBinHash, validPluginSkills, activePlugins, &report)
 	}
 	return report
 }
@@ -250,15 +250,9 @@ func readValidCallerBinding(ctx context.Context, env envtarget.Env, home, agent,
 	if err != nil {
 		return nil, false
 	}
-	var caller map[string]any
-	if json.Unmarshal(raw, &caller) != nil || len(caller) != 4 {
+	caller, err := validateStaticCallerJSON(raw)
+	if err != nil {
 		return nil, false
-	}
-	for _, key := range []string{"agent_id", "connection_id", "profile_name", "runtime"} {
-		v, ok := caller[key].(string)
-		if !ok || v == "" || strings.ContainsAny(v, " \t\r\n") {
-			return nil, false
-		}
 	}
 	if caller["runtime"] != agent || caller["connection_id"] != conn {
 		return nil, false
@@ -269,7 +263,9 @@ func readValidCallerBinding(ctx context.Context, env envtarget.Env, home, agent,
 func (s *Service) syncAgentHomeManagedSkills(
 	ctx context.Context,
 	env envtarget.Env,
-	targetID, home, agent, callerHash string,
+	targetID, home, agent string,
+	callerRaw []byte,
+	callerHash string,
 	binName string,
 	bundledBin []byte,
 	bundledBinHash string,
@@ -280,7 +276,11 @@ func (s *Service) syncAgentHomeManagedSkills(
 	unlock := s.lock(targetID + "|skills-dispatch|" + home + "/skills")
 	defer unlock()
 
-	// 1. Auto-upgrade already-installed Astrorder official skills & bundled CLI.
+	wantCallerSize := int64(len(callerRaw))
+	wantBinSize := int64(len(bundledBin))
+
+	// 1. Auto-upgrade already-installed Astrorder official skills & bundled CLI,
+	//    auto-repair truncated/corrupted binaries, and mirror static caller config.
 	for _, skill := range officialskills.ListOfficialSkills() {
 		if ctx.Err() != nil {
 			return
@@ -295,18 +295,48 @@ func (s *Service) syncAgentHomeManagedSkills(
 		}
 		renderedMD := officialskills.RenderOfficialSkill(skill, home)
 		wantMDHash := payloadHash(renderedMD)
-		needMD := manifest.Files["SKILL.md"] != wantMDHash
+		mdProbe, mdErr := inspectInstalledFile(ctx, env, home, path.Join(folder, "SKILL.md"))
+		if mdErr != nil {
+			report.Errors = append(report.Errors, fmt.Sprintf("%s/%s/%s: %v", targetID, agent, skill.Name, mdErr))
+			continue
+		}
+		needMD := manifest.Files["SKILL.md"] != wantMDHash || !mdProbe.Exists
+
+		callerProbe, callerErr := inspectInstalledFile(ctx, env, home, path.Join(folder, agentskill.CallerFile))
+		if callerErr != nil {
+			report.Errors = append(report.Errors, fmt.Sprintf("%s/%s/%s: %v", targetID, agent, skill.Name, callerErr))
+			continue
+		}
+		needCaller := manifest.Files[agentskill.CallerFile] != callerHash ||
+			(manifest.FileSizes[agentskill.CallerFile] > 0 && manifest.FileSizes[agentskill.CallerFile] != wantCallerSize) ||
+			!callerProbe.Exists ||
+			callerProbe.Size != wantCallerSize ||
+			callerProbe.SHA256 != callerHash
+
 		needCLI := false
 		relBin := ""
 		if skill.RequiresCLI && bundledBinHash != "" {
 			relBin = "scripts/" + binName
-			needCLI = manifest.Files[relBin] != bundledBinHash
+			cliProbe, cliProbeErr := inspectInstalledFile(ctx, env, home, path.Join(folder, relBin))
+			if cliProbeErr != nil {
+				report.Errors = append(report.Errors, fmt.Sprintf("%s/%s/%s: %v", targetID, agent, skill.Name, cliProbeErr))
+				continue
+			}
+			needCLI = manifest.Files[relBin] != bundledBinHash ||
+				(manifest.FileSizes[relBin] > 0 && manifest.FileSizes[relBin] != wantBinSize) ||
+				!cliProbe.Exists ||
+				cliProbe.Size != wantBinSize ||
+				cliProbe.SHA256 != bundledBinHash ||
+				!cliProbe.Exec
 		}
-		if !needMD && !needCLI {
+		if !needMD && !needCLI && !needCaller {
 			report.SkillsUnchanged++
 			continue
 		}
-		files := map[string][]byte{"SKILL.md": renderedMD}
+		files := map[string][]byte{
+			"SKILL.md":            renderedMD,
+			agentskill.CallerFile: callerRaw,
+		}
 		var verifyFns []func() error
 		if skill.RequiresCLI {
 			if bundledBinHash != "" {
@@ -314,7 +344,7 @@ func (s *Service) syncAgentHomeManagedSkills(
 				if needCLI {
 					cliPath := path.Join(folder, relBin)
 					verifyFns = append(verifyFns, func() error {
-						return verifyCLIExecutable(ctx, env, home, cliPath, bundledBinHash)
+						return verifyCLIExecutable(ctx, env, home, cliPath, bundledBinHash, wantBinSize)
 					})
 				}
 			} else {
@@ -328,7 +358,7 @@ func (s *Service) syncAgentHomeManagedSkills(
 				}
 			}
 		}
-		if err := writeManagedOfficialFiles(ctx, env, folder, agent, skill.Name, "", files, verifyFns...); err != nil {
+		if err := syncManagedSkillFiles(ctx, env, home, folder, agent, skill.Name, "", callerRaw, files, verifyFns...); err != nil {
 			report.Errors = append(report.Errors, fmt.Sprintf("%s/%s/%s: %v", targetID, agent, skill.Name, err))
 			continue
 		}
@@ -347,13 +377,45 @@ func (s *Service) syncAgentHomeManagedSkills(
 		renderedMD := officialskills.RenderSkillContent(ps.Content, home)
 		wantMDHash := payloadHash(renderedMD)
 		manifest, exists := readManagedSkillManifest(ctx, env, home, folder)
+		needCLI := bundledBinHash != ""
 		if exists {
 			if manifest.PluginID != ps.PluginID || manifest.Skill != ps.Name || manifest.Agent != agent || manifest.CallerHash != callerHash {
 				continue
 			}
-			needMD := manifest.Files["SKILL.md"] != wantMDHash
-			needCLI := bundledBinHash != "" && manifest.Files["scripts/"+binName] != bundledBinHash
-			if !needMD && !needCLI {
+			mdProbe, mdErr := inspectInstalledFile(ctx, env, home, path.Join(folder, "SKILL.md"))
+			if mdErr != nil {
+				report.Errors = append(report.Errors, fmt.Sprintf("%s/%s/%s: %v", targetID, agent, ps.Name, mdErr))
+				continue
+			}
+			needMD := manifest.Files["SKILL.md"] != wantMDHash || !mdProbe.Exists
+
+			callerProbe, callerErr := inspectInstalledFile(ctx, env, home, path.Join(folder, agentskill.CallerFile))
+			if callerErr != nil {
+				report.Errors = append(report.Errors, fmt.Sprintf("%s/%s/%s: %v", targetID, agent, ps.Name, callerErr))
+				continue
+			}
+			needCaller := manifest.Files[agentskill.CallerFile] != callerHash ||
+				(manifest.FileSizes[agentskill.CallerFile] > 0 && manifest.FileSizes[agentskill.CallerFile] != wantCallerSize) ||
+				!callerProbe.Exists ||
+				callerProbe.Size != wantCallerSize ||
+				callerProbe.SHA256 != callerHash
+
+			needCLI = false
+			if bundledBinHash != "" {
+				relBin := "scripts/" + binName
+				cliProbe, cliProbeErr := inspectInstalledFile(ctx, env, home, path.Join(folder, relBin))
+				if cliProbeErr != nil {
+					report.Errors = append(report.Errors, fmt.Sprintf("%s/%s/%s: %v", targetID, agent, ps.Name, cliProbeErr))
+					continue
+				}
+				needCLI = manifest.Files[relBin] != bundledBinHash ||
+					(manifest.FileSizes[relBin] > 0 && manifest.FileSizes[relBin] != wantBinSize) ||
+					!cliProbe.Exists ||
+					cliProbe.Size != wantBinSize ||
+					cliProbe.SHA256 != bundledBinHash ||
+					!cliProbe.Exec
+			}
+			if !needMD && !needCLI && !needCaller {
 				report.SkillsUnchanged++
 				continue
 			}
@@ -364,17 +426,22 @@ func (s *Service) syncAgentHomeManagedSkills(
 			}
 		}
 
-		files := map[string][]byte{"SKILL.md": renderedMD}
+		files := map[string][]byte{
+			"SKILL.md":            renderedMD,
+			agentskill.CallerFile: callerRaw,
+		}
 		var verifyFns []func() error
 		if bundledBinHash != "" {
 			relBin := "scripts/" + binName
 			files[relBin] = bundledBin
-			cliPath := path.Join(folder, relBin)
-			verifyFns = append(verifyFns, func() error {
-				return verifyCLIExecutable(ctx, env, home, cliPath, bundledBinHash)
-			})
+			if needCLI {
+				cliPath := path.Join(folder, relBin)
+				verifyFns = append(verifyFns, func() error {
+					return verifyCLIExecutable(ctx, env, home, cliPath, bundledBinHash, wantBinSize)
+				})
+			}
 		}
-		if err := writeManagedOfficialFiles(ctx, env, folder, agent, ps.Name, ps.PluginID, files, verifyFns...); err != nil {
+		if err := syncManagedSkillFiles(ctx, env, home, folder, agent, ps.Name, ps.PluginID, callerRaw, files, verifyFns...); err != nil {
 			report.Errors = append(report.Errors, fmt.Sprintf("%s/%s/%s: %v", targetID, agent, ps.Name, err))
 			continue
 		}
@@ -417,33 +484,36 @@ func (s *Service) syncAgentHomeManagedSkills(
 	}
 }
 
-func readManagedSkillManifest(ctx context.Context, env envtarget.Env, home, folder string) (officialManifest, bool) {
+func readManagedSkillManifest(ctx context.Context, env envtarget.Env, home, folder string) (managedSkillManifest, bool) {
 	manifestPath := path.Join(folder, officialManifestFile)
 	if err := checkOfficialTarget(ctx, env, home, manifestPath); err != nil {
-		return officialManifest{}, false
+		return managedSkillManifest{}, false
 	}
 	raw, err := env.Read(ctx, manifestPath)
 	if err != nil {
-		return officialManifest{}, false
+		return managedSkillManifest{}, false
 	}
-	var m officialManifest
+	var m managedSkillManifest
 	if json.Unmarshal(raw, &m) != nil || m.Owner != officialManifestOwner || m.Version != officialManifestVersion || m.Skill == "" || m.Files["SKILL.md"] == "" {
-		return officialManifest{}, false
+		return managedSkillManifest{}, false
+	}
+	if m.FileSizes == nil {
+		m.FileSizes = map[string]int64{}
 	}
 	return m, true
 }
 
-func isManagedSkillUnmodified(ctx context.Context, env envtarget.Env, home, folder string, manifest officialManifest) bool {
+func isManagedSkillUnmodified(ctx context.Context, env envtarget.Env, home, folder string, manifest managedSkillManifest) bool {
 	for rel, expected := range manifest.Files {
 		if rel == "" || path.IsAbs(rel) || path.Clean(rel) != rel || rel == ".." || strings.HasPrefix(rel, "../") || expected == "" {
 			return false
 		}
 		full := path.Join(folder, rel)
-		if err := checkOfficialTarget(ctx, env, home, full); err != nil {
+		probe, err := inspectInstalledFile(ctx, env, home, full)
+		if err != nil || !probe.Exists || probe.SHA256 != expected {
 			return false
 		}
-		data, err := env.Read(ctx, full)
-		if err != nil || payloadHash(data) != expected {
+		if wantSize := manifest.FileSizes[rel]; wantSize > 0 && probe.Size != wantSize {
 			return false
 		}
 	}
@@ -468,13 +538,16 @@ func isManagedSkillUnmodified(ctx context.Context, env envtarget.Env, home, fold
 	return true
 }
 
-func verifyCLIExecutable(ctx context.Context, env envtarget.Env, home, binaryPath, expectedHash string) error {
-	if err := checkOfficialTarget(ctx, env, home, binaryPath); err != nil {
+func verifyCLIExecutable(ctx context.Context, env envtarget.Env, home, binaryPath, expectedHash string, expectedSize int64) error {
+	probe, err := inspectInstalledFile(ctx, env, home, binaryPath)
+	if err != nil {
 		return err
 	}
-	data, err := env.Read(ctx, binaryPath)
-	if err != nil || payloadHash(data) != expectedHash {
-		return envtarget.Errorf(422, "CLI 哈希校验失败")
+	if !probe.Exists || probe.Size != expectedSize || probe.SHA256 != expectedHash {
+		return envtarget.Errorf(422, "CLI 完整性校验失败（size=%d/%d）", probe.Size, expectedSize)
+	}
+	if !probe.Exec {
+		return envtarget.Errorf(422, "CLI 缺少可执行权限")
 	}
 	bounded, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()

@@ -1,24 +1,33 @@
 import { describe, expect, it } from 'vitest'
-import { buildCommandMenuItems, filterAgentCommands, filterAgentMentions, formatAgentMention } from './AgentCommandMenu'
+import {
+  buildCommandMenuItems,
+  filterAgentCommands,
+  filterAgentMentions,
+  formatAgentMention,
+  isMultiReviewSlashTrigger,
+  MULTI_REVIEW_MENU_ITEM,
+} from './AgentCommandMenu'
 
 describe('agent composer menus', () => {
-  it('shows primary command list on "/" and expands review options on "/review"', () => {
+  it('shows primary command list including multi-review on "/" and expands review options on "/review"', () => {
     const commands = [
       { name: 'compact', description: '压缩上下文', input_hint: null },
       { name: 'review', description: '代码审查', input_hint: null },
     ]
     const branches = ['master', 'origin/master', 'feat/login']
 
-    // 1. 输入 "/" 时只展示一级常规命令，不抢先展开分支列表
+    // 1. 输入 "/" 时展示一级常规命令与内置 /multi-review，不抢先展开分支列表
     const rootMenu = buildCommandMenuItems(commands, branches, '/')
-    expect(rootMenu.every(item => item.kind === 'command')).toBe(true)
-    expect(rootMenu.map(item => item.kind === 'command' && item.command.name)).toEqual(['review', 'compact'])
+    expect(rootMenu.some(item => item.kind === 'review_branch' || item.kind === 'review_uncommitted')).toBe(false)
+    expect(rootMenu.map(item => (item.kind === 'command' ? item.command.name : item.kind === 'multi_review' ? item.name : item.kind)))
+      .toEqual(['review', 'multi-review', 'compact'])
 
-    // 2. 输入 "/review" 时切入二级分支审查选择菜单
+    // 2. 输入 "/review" 时切入二级分支审查选择菜单，同时保留 /multi-review 入口
     const reviewMenu = buildCommandMenuItems(commands, branches, '/review')
     expect(reviewMenu[0]).toEqual({ kind: 'review_uncommitted', label: '审查未提交的更改' })
-    expect(reviewMenu[1]).toEqual({ kind: 'header', label: '对照基础分支审查' })
-    expect(reviewMenu.slice(2)).toEqual([
+    expect(reviewMenu[1]).toEqual(MULTI_REVIEW_MENU_ITEM)
+    expect(reviewMenu[2]).toEqual({ kind: 'header', label: '对照基础分支审查' })
+    expect(reviewMenu.slice(3)).toEqual([
       { kind: 'review_branch', branch: 'master', label: 'master' },
       { kind: 'review_branch', branch: 'origin/master', label: 'origin/master' },
       { kind: 'review_branch', branch: 'feat/login', label: 'feat/login' },
@@ -29,6 +38,24 @@ describe('agent composer menus', () => {
     expect(filterMenu.filter(item => item.kind === 'review_branch')).toEqual([
       { kind: 'review_branch', branch: 'feat/login', label: 'feat/login' },
     ])
+    expect(filterMenu.some(item => item.kind === 'multi_review')).toBe(false)
+  })
+
+  it('surfaces /multi-review for Chinese and English aliases in dev mode and hides it in office mode', () => {
+    const commands = [{ name: 'compact', description: '压缩上下文', input_hint: null }]
+    for (const query of ['/', '/multi-review', '/multi', '/并行审查', '/白盒审查', '/安全审查', '/rev']) {
+      const items = buildCommandMenuItems(commands, [], query)
+      expect(items.some(item => item.kind === 'multi_review' && item.name === 'multi-review'), `query=${query}`).toBe(true)
+    }
+
+    const officeItems = buildCommandMenuItems(commands, [], '/', { officeMode: true })
+    expect(officeItems.some(item => item.kind === 'multi_review')).toBe(false)
+
+    expect(isMultiReviewSlashTrigger('/multi-review')).toBe(true)
+    expect(isMultiReviewSlashTrigger('/并行审查')).toBe(true)
+    expect(isMultiReviewSlashTrigger('/白盒审查')).toBe(true)
+    expect(isMultiReviewSlashTrigger('/安全审查')).toBe(true)
+    expect(isMultiReviewSlashTrigger('/review')).toBe(false)
   })
 
   it('filters slash commands and skill mentions', () => {

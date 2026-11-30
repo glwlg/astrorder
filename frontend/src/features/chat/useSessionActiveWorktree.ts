@@ -1,11 +1,37 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { createContext, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { GitWorktreeEntry, Message, Session } from '../../domain/types'
 import { useGitWorktrees } from '../../hooks/useGitWorktrees'
 
 const STORAGE_KEY = 'astrorder:active-worktree-view:v1'
 const MAX_SCANNED_MESSAGES = 25
+const MAX_SHADOW_CANDIDATES = 5
 
-function normalizeFsPath(raw?: string | null): string {
+/**
+ * Exposes verified linked worktree / isolated clone paths discovered for the current
+ * session so descendant MarkdownContent blocks can re-resolve relative paths once
+ * backend shadow-checkout verification completes.
+ */
+export const ShadowWorktreesContext = createContext<string[]>([])
+
+const IGNORED_TEMP_PREFIXES = [
+  '.',
+  'systemd-private-',
+  'v8-compile-cache',
+  'xdg-',
+  'npm-',
+  'uv-',
+  'pip-',
+  'go-build',
+  'pulse-',
+  'ssh-',
+  'tmux-',
+  'hsperfdata_',
+  'snap-private-tmp',
+]
+
+const NON_DIR_FILE_EXT_RE = /\.(?:log|txt|json|ya?ml|lock|png|jpe?g|webp|gif|svg|pdf|zip|tar|gz|tgz|sql|sh|bash|py|go|tsx?|jsx?|md|csv|tsv|tmp|pid|sock|err|out|html|css|xml|ini|env|exe|dll|so|dylib)$/i
+
+export function normalizeWorktreePath(raw?: string | null): string {
   const trimmed = (raw || '').trim()
   if (!trimmed) return ''
   let normalized = trimmed.replace(/\\/g, '/')
@@ -17,6 +43,10 @@ function normalizeFsPath(raw?: string | null): string {
     normalized = normalized.toLowerCase()
   }
   return normalized
+}
+
+function normalizeFsPath(raw?: string | null): string {
+  return normalizeWorktreePath(raw)
 }
 
 export function sameWorktreePath(a?: string | null, b?: string | null): boolean {
@@ -64,10 +94,76 @@ function extractMessageSearchText(msg: Message): string {
   return parts.join('\n').replace(/\\/g, '/')
 }
 
+function shouldIgnoreTempLeaf(leaf: string, followedBySlash: boolean): boolean {
+  const lower = leaf.toLowerCase()
+  if (!leaf || leaf.length < 2) return true
+  if (IGNORED_TEMP_PREFIXES.some((prefix) => lower.startsWith(prefix))) return true
+  if (!followedBySlash && NON_DIR_FILE_EXT_RE.test(lower)) return true
+  return false
+}
+
+/**
+ * Extracts candidate external checkout root directories (e.g. `/tmp/opscore-jobscheduler`,
+ * `/repo-worktrees/feat-x`, `C:/Users/.../Temp/repo-fix`) referenced in recent messages/tools
+ * so the backend can verify whether they are linked worktrees or same-repo isolated clones.
+ */
+export function extractCandidateShadowCheckoutPaths(
+  messages: Message[],
+  currentWorkspace?: string | null,
+): string[] {
+  if (!messages.length) return []
+  const candidates: string[] = []
+  const seen = new Set<string>()
+  const pushCandidate = (rawPath: string) => {
+    const norm = normalizeFsPath(rawPath)
+    if (!norm || sameWorktreePath(norm, currentWorkspace) || seen.has(norm)) return
+    seen.add(norm)
+    candidates.push(rawPath.replace(/\/+$/, ''))
+  }
+
+  const posixTempRe = /(?:^|[^A-Za-z0-9_.-])((?:\/(?:tmp|var\/tmp|private\/tmp))\/([A-Za-z0-9][A-Za-z0-9._-]{1,80}))(?=$|[/"'`)\s,;:>\]}])/g
+  const posixWorktreeRe = /(?:^|[^A-Za-z0-9_.-])(\/(?:[A-Za-z0-9._-]+\/)+?(?:[A-Za-z0-9._-]+-worktrees|\.worktrees)\/[A-Za-z0-9._-]+)(?=$|[/"'`)\s,;:>\]}])/g
+  const winTempOrWorktreeRe = /(?:^|[^A-Za-z0-9_.-])([a-zA-Z]:\/(?:[^/\s"'`<>|]+\/)*(?:Temp|tmp|[^/\s"'`<>|]+-worktrees|\.worktrees)\/([A-Za-z0-9][A-Za-z0-9._-]{1,80}))(?=$|[/"'`)\s,;:>\]}])/gi
+
+  const start = Math.max(0, messages.length - MAX_SCANNED_MESSAGES)
+  for (let i = messages.length - 1; i >= start && candidates.length < MAX_SHADOW_CANDIDATES; i -= 1) {
+    const haystack = extractMessageSearchText(messages[i])
+    if (!haystack) continue
+
+    for (const match of haystack.matchAll(posixTempRe)) {
+      const full = match[1]
+      const leaf = match[2]
+      const endPos = (match.index ?? 0) + match[0].length
+      const followedBySlash = haystack[endPos] === '/'
+      if (shouldIgnoreTempLeaf(leaf, followedBySlash)) continue
+      pushCandidate(full)
+      if (candidates.length >= MAX_SHADOW_CANDIDATES) break
+    }
+    if (candidates.length >= MAX_SHADOW_CANDIDATES) break
+
+    for (const match of haystack.matchAll(posixWorktreeRe)) {
+      pushCandidate(match[1])
+      if (candidates.length >= MAX_SHADOW_CANDIDATES) break
+    }
+    if (candidates.length >= MAX_SHADOW_CANDIDATES) break
+
+    for (const match of haystack.matchAll(winTempOrWorktreeRe)) {
+      const full = match[1]
+      const leaf = match[2]
+      const endPos = (match.index ?? 0) + match[0].length
+      const followedBySlash = haystack[endPos] === '/'
+      if (shouldIgnoreTempLeaf(leaf, followedBySlash)) continue
+      pushCandidate(full)
+      if (candidates.length >= MAX_SHADOW_CANDIDATES) break
+    }
+  }
+  return candidates
+}
+
 /**
  * Detects whether the Agent is actively operating inside a registered linked Git worktree
- * by matching paths referenced in recent messages/tool payloads against `git worktree list`.
- * Only active (non-bare, non-prunable) linked worktrees distinct from `currentWorkspace` match.
+ * or verified same-repo isolated clone by matching paths referenced in recent messages/tool payloads.
+ * Only active (non-bare, non-prunable) checkouts distinct from `currentWorkspace` match.
  */
 export function detectActiveShadowWorktree(
   messages: Message[],
@@ -116,6 +212,29 @@ export function detectActiveShadowWorktree(
   return null
 }
 
+const DEFAULT_RECENT_OCCUPANCY_WINDOW_MS = 60 * 60 * 1000
+const MANAGED_WORKTREE_RE = /^(.+?)\/\.worktrees\/[^/]+$/i
+
+const overrideListeners = new Set<() => void>()
+const optimisticWorktreeBySession = new Map<string, GitWorktreeEntry>()
+
+function notifyOverrideListeners() {
+  for (const listener of overrideListeners) {
+    try {
+      listener()
+    } catch {
+      // ignore subscriber errors
+    }
+  }
+}
+
+export function subscribeWorktreeOverrides(listener: () => void): () => void {
+  overrideListeners.add(listener)
+  return () => {
+    overrideListeners.delete(listener)
+  }
+}
+
 function readStoredOverrides(): Record<string, string> {
   if (typeof window === 'undefined') return {}
   try {
@@ -133,6 +252,10 @@ function readStoredOverrides(): Record<string, string> {
   }
 }
 
+export function getStoredWorktreeOverrides(): Record<string, string> {
+  return readStoredOverrides()
+}
+
 function writeStoredOverrides(next: Record<string, string>) {
   if (typeof window === 'undefined') return
   try {
@@ -140,6 +263,225 @@ function writeStoredOverrides(next: Record<string, string>) {
   } catch {
     // ignore storage quota errors
   }
+}
+
+export function setSessionWorktreeOverride(
+  sessionKey: string,
+  path: string,
+  metadata?: { branch?: string; head?: string; is_clone?: boolean },
+): void {
+  if (!sessionKey || !path) return
+  const next = { ...readStoredOverrides(), [sessionKey]: path }
+  writeStoredOverrides(next)
+  if (metadata) {
+    optimisticWorktreeBySession.set(sessionKey, {
+      path,
+      head: metadata.head || '',
+      branch: metadata.branch || '',
+      detached: false,
+      bare: false,
+      is_main: false,
+      is_current: true,
+      is_clone: Boolean(metadata.is_clone),
+      locked: false,
+      prunable: false,
+      status_loaded: false,
+      dirty: false,
+      changed_files: 0,
+      ahead: 0,
+      behind: 0,
+    })
+  }
+  notifyOverrideListeners()
+}
+
+export function clearSessionWorktreeOverride(sessionKey: string): void {
+  if (!sessionKey) return
+  const prev = readStoredOverrides()
+  optimisticWorktreeBySession.delete(sessionKey)
+  if (sessionKey in prev) {
+    const next = { ...prev }
+    delete next[sessionKey]
+    writeStoredOverrides(next)
+  }
+  notifyOverrideListeners()
+}
+
+export interface SessionOccupancyItem {
+  session: Session
+  sessionKey: string
+  isCurrent: boolean
+  isRunning: boolean
+  isRecentlyActive: boolean
+  isIsolated: boolean
+  worktreePath: string | null
+  worktreeBranch: string | null
+}
+
+export interface WorkspaceOccupancyResult {
+  mainWorkspace: string
+  connectionId: string
+  occupyingSessions: SessionOccupancyItem[]
+  sharedMainSessions: SessionOccupancyItem[]
+  hasConflict: boolean
+}
+
+function inferMainWorkspaceRoot(session: Session): string {
+  if (session.worktree_root_workspace) {
+    return normalizeWorktreePath(session.worktree_root_workspace)
+  }
+  const norm = normalizeWorktreePath(session.workspace)
+  if (!norm) return ''
+  const match = norm.match(MANAGED_WORKTREE_RE)
+  if (match?.[1]) {
+    return match[1]
+  }
+  return norm
+}
+
+function resolveSessionIsolation(
+  session: Session,
+  projectRoot: string,
+  overrides: Record<string, string>,
+): { isIsolated: boolean; worktreePath: string | null; worktreeBranch: string | null } {
+  const key = `${session.agent_id}::${session.id}`
+  const overridePath = overrides[key]
+  if (overridePath && !sameWorktreePath(overridePath, projectRoot)) {
+    const optimistic = optimisticWorktreeBySession.get(key)
+    return {
+      isIsolated: true,
+      worktreePath: overridePath,
+      worktreeBranch: optimistic?.branch || session.worktree_branch || null,
+    }
+  }
+  if (session.worktree_root_workspace && session.workspace && !sameWorktreePath(session.worktree_root_workspace, session.workspace)) {
+    return {
+      isIsolated: true,
+      worktreePath: session.workspace,
+      worktreeBranch: session.worktree_branch || null,
+    }
+  }
+  if (session.workspace && !sameWorktreePath(session.workspace, projectRoot)) {
+    return {
+      isIsolated: true,
+      worktreePath: session.workspace,
+      worktreeBranch: session.worktree_branch || null,
+    }
+  }
+  return { isIsolated: false, worktreePath: null, worktreeBranch: null }
+}
+
+/**
+ * Inspects active sessions sharing the same normalized project workspace & connection
+ * to warn when >= 2 sessions occupy the shared main workspace without isolated worktrees.
+ */
+export function computeWorkspaceOccupancy(
+  currentSession: Session,
+  allSessions: Session[],
+  options?: {
+    nowMs?: number
+    currentDirty?: boolean
+    recentWindowMs?: number
+    activeOverrides?: Record<string, string>
+  },
+): WorkspaceOccupancyResult {
+  const mainWorkspace = inferMainWorkspaceRoot(currentSession)
+  const connectionId = (currentSession.connection_id || 'local').trim()
+  if (!mainWorkspace) {
+    return {
+      mainWorkspace: '',
+      connectionId,
+      occupyingSessions: [],
+      sharedMainSessions: [],
+      hasConflict: false,
+    }
+  }
+
+  const nowMs = options?.nowMs ?? Date.now()
+  const currentDirty = Boolean(options?.currentDirty)
+  const recentWindowMs = options?.recentWindowMs ?? DEFAULT_RECENT_OCCUPANCY_WINDOW_MS
+  const overrides = options?.activeOverrides ?? {}
+
+  const currentKey = `${currentSession.agent_id}::${currentSession.id}`
+  const currentIsolation = resolveSessionIsolation(currentSession, mainWorkspace, overrides)
+
+  // Deduplicate by sessionKey and always ensure currentSession is represented once.
+  const sessionMap = new Map<string, Session>()
+  sessionMap.set(currentKey, currentSession)
+  for (const s of allSessions) {
+    if (!s || s.ephemeral) continue
+    const key = `${s.agent_id}::${s.id}`
+    if (key === currentKey) continue
+    const sConn = (s.connection_id || 'local').trim()
+    if (sConn !== connectionId) continue
+    const sRoot = inferMainWorkspaceRoot(s)
+    if (!sRoot || !sameWorktreePath(sRoot, mainWorkspace)) continue
+    sessionMap.set(key, s)
+  }
+
+  const occupyingSessions: SessionOccupancyItem[] = []
+  for (const [key, s] of sessionMap.entries()) {
+    const isCurrent = key === currentKey
+    const isRunning = s.status === 'running' || s.status === 'waiting_approval' || s.live === true
+    const ts = Date.parse(s.last_user_at || s.updated_at || '')
+    const isRecentlyActive = Number.isFinite(ts) && nowMs - ts >= -60_000 && nowMs - ts <= recentWindowMs
+    const isolation = isCurrent ? currentIsolation : resolveSessionIsolation(s, mainWorkspace, overrides)
+
+    const shouldInclude =
+      isCurrent ||
+      isRunning ||
+      (currentDirty && isRecentlyActive) ||
+      (isolation.isIsolated && isRecentlyActive)
+
+    if (!shouldInclude) continue
+
+    occupyingSessions.push({
+      session: s,
+      sessionKey: key,
+      isCurrent,
+      isRunning,
+      isRecentlyActive,
+      isIsolated: isolation.isIsolated,
+      worktreePath: isolation.worktreePath,
+      worktreeBranch: isolation.worktreeBranch,
+    })
+  }
+
+  occupyingSessions.sort((a, b) => {
+    if (a.isCurrent !== b.isCurrent) return a.isCurrent ? -1 : 1
+    if (a.isIsolated !== b.isIsolated) return a.isIsolated ? 1 : -1
+    if (a.isRunning !== b.isRunning) return a.isRunning ? -1 : 1
+    return (b.session.updated_at || '').localeCompare(a.session.updated_at || '')
+  })
+
+  const sharedMainSessions = occupyingSessions.filter(
+    (item) => !item.isIsolated && (item.isCurrent || item.isRunning || (currentDirty && item.isRecentlyActive)),
+  )
+
+  return {
+    mainWorkspace,
+    connectionId,
+    occupyingSessions,
+    sharedMainSessions,
+    hasConflict: !currentIsolation.isIsolated && sharedMainSessions.length >= 2,
+  }
+}
+
+export function suggestManagedWorktreeName(session: Session): string {
+  const rawTitle = (session.title || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 28)
+  const rawId = (session.id || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(-8)
+  if (rawTitle && rawTitle.length >= 3) {
+    return rawId ? `${rawTitle}-${rawId}` : rawTitle
+  }
+  return rawId ? `session-${rawId}` : `session-${Date.now().toString(36)}`
 }
 
 export function useSessionActiveWorktree(params: {
@@ -151,23 +493,30 @@ export function useSessionActiveWorktree(params: {
   const sessionKey = session ? `${session.agent_id}::${session.id}` : ''
   const queryEnabled = enabled && Boolean(session?.workspace?.trim())
 
+  const candidatePaths = useMemo(
+    () => (queryEnabled ? extractCandidateShadowCheckoutPaths(messages, session?.workspace) : []),
+    [messages, queryEnabled, session?.workspace],
+  )
+
   const worktreesQuery = useGitWorktrees({
     workspace: session?.workspace,
     connectionId: session?.connection_id,
     sessionId: session?.id,
     includeStatuses: false,
+    candidatePaths,
     enabled: queryEnabled,
   })
 
-  // Refresh worktree list once whenever a recent message newly mentions "worktree"
+  // Refresh worktree list once whenever a recent message newly mentions a worktree / isolated checkout
   const lastWorktreeMentionIdRef = useRef<string>('')
   const latestWorktreeMentionId = useMemo(() => {
     if (!queryEnabled || !messages.length) return ''
     const start = Math.max(0, messages.length - 6)
+    const mentionRe = /worktree|工作树|隔离副本|隔离分支/i
     for (let i = messages.length - 1; i >= start; i -= 1) {
       const m = messages[i]
-      if (/worktree/i.test(m.text || '')) return m.id
-      if (m.tool && /worktree/i.test(JSON.stringify(m.tool))) return m.id
+      if (mentionRe.test(m.text || '')) return m.id
+      if (m.tool && mentionRe.test(JSON.stringify(m.tool))) return m.id
     }
     return ''
   }, [messages, queryEnabled])
@@ -188,41 +537,58 @@ export function useSessionActiveWorktree(params: {
     )
   }, [session?.workspace, worktreesQuery.data?.worktrees])
 
+  const linkedWorktreePaths = useMemo(
+    () => linkedWorktrees.map((wt) => wt.path),
+    [linkedWorktrees],
+  )
+
   const detectedWorktree = useMemo(
     () => (queryEnabled ? detectActiveShadowWorktree(messages, linkedWorktrees, session?.workspace) : null),
     [linkedWorktrees, messages, queryEnabled, session?.workspace],
   )
 
   const [overrideBySession, setOverrideBySession] = useState<Record<string, string>>(() => readStoredOverrides())
+  const [overrideRevision, setOverrideRevision] = useState(0)
   const [dismissedBySession, setDismissedBySession] = useState<Record<string, string>>({})
+
+  useEffect(() => {
+    return subscribeWorktreeOverrides(() => {
+      setOverrideBySession(readStoredOverrides())
+      setOverrideRevision((n) => n + 1)
+      if (queryEnabled) {
+        void worktreesQuery.refetch()
+      }
+    })
+  }, [queryEnabled, worktreesQuery])
 
   const overridePath = sessionKey ? overrideBySession[sessionKey] : undefined
   const activeWorktree = useMemo(() => {
     if (!overridePath) return null
-    return linkedWorktrees.find((wt) => sameWorktreePath(wt.path, overridePath)) || null
-  }, [linkedWorktrees, overridePath])
+    const found = linkedWorktrees.find((wt) => sameWorktreePath(wt.path, overridePath))
+    if (found) {
+      if (sessionKey) optimisticWorktreeBySession.delete(sessionKey)
+      return found
+    }
+    if (sessionKey) {
+      const optimistic = optimisticWorktreeBySession.get(sessionKey)
+      if (optimistic && sameWorktreePath(optimistic.path, overridePath)) {
+        return optimistic
+      }
+    }
+    return null
+  }, [linkedWorktrees, overridePath, overrideRevision, sessionKey])
 
   const switchToWorktree = useCallback(
     (path: string) => {
       if (!sessionKey || !path) return
-      setOverrideBySession((prev) => {
-        const next = { ...prev, [sessionKey]: path }
-        writeStoredOverrides(next)
-        return next
-      })
+      setSessionWorktreeOverride(sessionKey, path)
     },
     [sessionKey],
   )
 
   const resetToMain = useCallback(() => {
     if (!sessionKey) return
-    setOverrideBySession((prev) => {
-      if (!(sessionKey in prev)) return prev
-      const next = { ...prev }
-      delete next[sessionKey]
-      writeStoredOverrides(next)
-      return next
-    })
+    clearSessionWorktreeOverride(sessionKey)
   }, [sessionKey])
 
   const dismissBanner = useCallback(() => {
@@ -232,6 +598,12 @@ export function useSessionActiveWorktree(params: {
       [sessionKey]: detectedWorktree.path,
     }))
   }, [detectedWorktree, sessionKey])
+
+  const refreshWorktrees = useCallback(() => {
+    if (queryEnabled) {
+      void worktreesQuery.refetch()
+    }
+  }, [queryEnabled, worktreesQuery])
 
   const bannerDismissed = Boolean(
     sessionKey &&
@@ -252,6 +624,7 @@ export function useSessionActiveWorktree(params: {
 
   return {
     linkedWorktrees,
+    linkedWorktreePaths,
     detectedWorktree,
     activeWorktree,
     isSwitched: Boolean(activeWorktree),
@@ -259,6 +632,7 @@ export function useSessionActiveWorktree(params: {
     switchToWorktree,
     resetToMain,
     dismissBanner,
+    refreshWorktrees,
     effectiveSession,
   }
 }

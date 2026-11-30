@@ -1,12 +1,23 @@
 import type { Message } from './types'
 
+const normalizedMessageCache = new WeakMap<Message, Message>()
+
 /** Older Codex projections stored native item types in the display kind. */
 export function normalizeMessagePresentation(message: Message): Message {
   const kind = String(message.kind)
-  if (kind === 'reasoning') return { ...message, role: 'assistant', kind: 'thinking' }
-  if (kind === 'agentMessage' || kind === 'plan') return { ...message, role: 'assistant', kind: 'message' }
-  if (kind === 'userMessage') return { ...message, role: 'user', kind: 'message' }
-  return message
+  if (kind !== 'reasoning' && kind !== 'agentMessage' && kind !== 'plan' && kind !== 'userMessage') {
+    return message
+  }
+  const cached = normalizedMessageCache.get(message)
+  if (cached) return cached
+  const normalized: Message =
+    kind === 'reasoning'
+      ? { ...message, role: 'assistant', kind: 'thinking' }
+      : kind === 'userMessage'
+        ? { ...message, role: 'user', kind: 'message' }
+        : { ...message, role: 'assistant', kind: 'message' }
+  normalizedMessageCache.set(message, normalized)
+  return normalized
 }
 
 export function isMessageActivity(message: Message | null): boolean {

@@ -1,6 +1,7 @@
 import { Component, Suspense, lazy, useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Button, Center, Group, Loader, Paper, SegmentedControl, Stack, Tabs, Text } from '@mantine/core'
 import {
+  IconActivityHeartbeat,
   IconAdjustmentsHorizontal,
   IconArrowLeft,
   IconChevronRight,
@@ -48,11 +49,14 @@ const NetworkSettingsPage = lazy(() => import('../network/NetworkSettingsPage').
 const ShortcutSettingsPage = lazy(() => import('../shortcuts/ShortcutSettingsPage').then((m) => ({ default: m.ShortcutSettingsPage })))
 const IntegrationsSettingsPage = lazy(() => import('../integrations/IntegrationsSettingsPage').then((m) => ({ default: m.IntegrationsSettingsPage })))
 const PluginsPage = lazy(() => import('../plugins/PluginsPage').then((m) => ({ default: m.PluginsPage })))
+const PerfTelemetryPanel = lazy(() => import('./PerfTelemetryPanel').then((m) => ({ default: m.PerfTelemetryPanel })))
 
 const TAB_ALIASES: Record<string, string> = {
   appearance: 'general',
   desktop: 'general',
   services: 'models',
+  perf: 'diagnostics',
+  telemetry: 'diagnostics',
 }
 
 const VALID_SETTINGS_TABS = new Set([
@@ -61,6 +65,7 @@ const VALID_SETTINGS_TABS = new Set([
   'integrations',
   'shortcuts',
   'plugins',
+  'diagnostics',
   'connections',
   'skills',
   'rtk',
@@ -243,6 +248,9 @@ export function SettingsWorkbench({
             <Tabs.Tab value="plugins" leftSection={<PuzzlePieceIcon size={16} />}>
               {isOfficeProfile ? '功能开关' : '功能与插件'}
             </Tabs.Tab>
+            <Tabs.Tab value="diagnostics" leftSection={<IconActivityHeartbeat size={16} stroke={1.7} />}>
+              诊断与性能
+            </Tabs.Tab>
 
             {!isOfficeProfile && (showAdvanced ? (
               <>
@@ -291,6 +299,9 @@ export function SettingsWorkbench({
           </Tabs.Panel>
           <Tabs.Panel value="plugins" className="settings-tab-panel">
             <PluginsPage />
+          </Tabs.Panel>
+          <Tabs.Panel value="diagnostics" className="settings-tab-panel" keepMounted={false}>
+            <PerfTelemetryPanel />
           </Tabs.Panel>
           {!isOfficeProfile && (
             <>

@@ -24,6 +24,7 @@ Call the executable directly in `terminal`, for example `"<skill_dir>/scripts/as
   - Bash: `export ASTRORDER_CALLER_CONFIG="{{CALLER_CONFIG_PATH}}"`
   - PowerShell: `$env:ASTRORDER_CALLER_CONFIG="{{CALLER_CONFIG_PATH_WIN}}"`
   (Codex supplies `CODEX_THREAD_ID` automatically; never enter session IDs manually.)
+- **Antigravity**: Uses runtime-provided `ANTIGRAVITY_CONVERSATION_ID` and resolves caller binding automatically via sibling `astrorder-caller.json`.
 
 ## Core Collaboration Workflow
 

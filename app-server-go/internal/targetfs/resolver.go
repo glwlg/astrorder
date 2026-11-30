@@ -47,6 +47,7 @@ type ResolveRequest struct {
 type Resolved struct {
 	FileSystem   FileSystem
 	Workspace    string
+	HomeDir      string
 	ConnectionID string
 	Kind         string
 }
@@ -54,6 +55,42 @@ type Resolved struct {
 type Resolver struct {
 	options   ResolverOptions
 	installer *helperInstaller
+}
+
+// HasAllowedRoots reports whether this resolver enforces explicit local root restrictions.
+func (r *Resolver) HasAllowedRoots() bool {
+	return r != nil && len(r.options.AllowedRoots) > 0
+}
+
+func extractHelperHomeDir(helperPath string) string {
+	const marker = "/.local/lib/astrorder/helper/"
+	clean := strings.TrimSpace(helperPath)
+	idx := strings.Index(clean, marker)
+	if idx <= 0 {
+		return ""
+	}
+	home := strings.TrimRight(clean[:idx], "/")
+	if home == "" || !strings.HasPrefix(home, "/") {
+		return ""
+	}
+	return home
+}
+
+func inferLinuxUserHomeDir(helperPath, user string) string {
+	if fromHelper := extractHelperHomeDir(helperPath); fromHelper != "" {
+		return fromHelper
+	}
+	cleanUser := strings.TrimSpace(user)
+	if cleanUser == "" {
+		return ""
+	}
+	if cleanUser == "root" {
+		return "/root"
+	}
+	if safeSSHUser.MatchString(cleanUser) {
+		return "/home/" + cleanUser
+	}
+	return ""
 }
 
 func NewResolver(options ResolverOptions) *Resolver {
@@ -115,7 +152,11 @@ func (r *Resolver) Resolve(ctx context.Context, request ResolveRequest) (Resolve
 		if err != nil {
 			return Resolved{}, err
 		}
-		return Resolved{FileSystem: filesystem, Workspace: workspace, ConnectionID: LocalConnectionID, Kind: "local"}, nil
+		localHome := ""
+		if home, homeErr := os.UserHomeDir(); homeErr == nil && strings.TrimSpace(home) != "" {
+			localHome = filepath.Clean(home)
+		}
+		return Resolved{FileSystem: filesystem, Workspace: workspace, HomeDir: localHome, ConnectionID: LocalConnectionID, Kind: "local"}, nil
 	}
 	if strings.HasPrefix(connectionID, "wsl:") {
 		if workspace == "" {
@@ -150,7 +191,7 @@ func (r *Resolver) Resolve(ctx context.Context, request ResolveRequest) (Resolve
 		if err != nil {
 			return Resolved{}, err
 		}
-		return Resolved{FileSystem: filesystem, Workspace: workspace, ConnectionID: connectionID, Kind: "wsl"}, nil
+		return Resolved{FileSystem: filesystem, Workspace: workspace, HomeDir: inferLinuxUserHomeDir(wslConfig.HelperPath, ""), ConnectionID: connectionID, Kind: "wsl"}, nil
 	}
 	if r.options.Store == nil {
 		return Resolved{}, errorf(503, "connection_store_unavailable", "SSH connection lookup is unavailable", nil)
@@ -178,15 +219,15 @@ func (r *Resolver) Resolve(ctx context.Context, request ResolveRequest) (Resolve
 	}
 	roots := []string{connectionWorkspace}
 	sshUser := mapString(settings, "user")
-	if sshUser == "root" {
-		roots = append(roots, "/root/.gemini")
-	} else if sshUser != "" {
-		roots = append(roots, "/home/"+sshUser+"/.gemini")
-	}
 	if idx := strings.Index(workspace, "/.gemini/antigravity"); idx > 0 {
 		roots = append(roots, workspace[:idx+len("/.gemini")])
 	}
 	var optionalRoots []string
+	if sshUser == "root" {
+		optionalRoots = append(optionalRoots, "/root/.gemini")
+	} else if sshUser != "" {
+		optionalRoots = append(optionalRoots, "/home/"+sshUser+"/.gemini")
+	}
 	if sessionWorkspace != "" {
 		optionalRoots = append(optionalRoots, sessionWorkspace)
 	}
@@ -218,7 +259,7 @@ func (r *Resolver) Resolve(ctx context.Context, request ResolveRequest) (Resolve
 	if err != nil {
 		return Resolved{}, err
 	}
-	return Resolved{FileSystem: filesystem, Workspace: workspace, ConnectionID: connectionID, Kind: "ssh"}, nil
+	return Resolved{FileSystem: filesystem, Workspace: workspace, HomeDir: inferLinuxUserHomeDir(sshConfig.HelperPath, sshUser), ConnectionID: connectionID, Kind: "ssh"}, nil
 }
 
 // helperPath returns the verified installation path. Missing assets and setup

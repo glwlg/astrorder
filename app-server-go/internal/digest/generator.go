@@ -86,7 +86,7 @@ func (h *handler) Generate(ctx context.Context, req GenerateRequest) (*GenerateR
 	wantMode := strings.ToLower(strings.TrimSpace(req.Mode))
 
 	if wantMode == "prompt_only" || !llmConfigured {
-		draft := buildOfflineMarkdownDraft(title, tpl.Name, req.From, req.To, selected, req.ManualNotes)
+		draft := buildOfflineMarkdownDraft(title, tpl.ID, tpl.Name, req.From, req.To, selected, req.ManualNotes)
 		msg := "已拼装完整素材提示词，可直接复制或交给会话助手生成。"
 		if !llmConfigured && wantMode != "prompt_only" {
 			msg = "未配置通用 AI 模型（可在「设置 → AI 供应商」直接选择已接入 Agent 或填写 API Key），已生成离线素材草稿与完整提示词，也可一键发给对话润色成稿。"
@@ -205,6 +205,9 @@ func writeGroupedMaterials(b *strings.Builder, items []DigestItem, manualNotes s
 		b.WriteString(fmt.Sprintf("### 项目：%s\n", pName))
 		for _, it := range byProj[pName] {
 			kindLabel := digestKindLabel(it.Kind)
+			if rk, ok := it.Meta["remote_kind"].(string); ok && strings.TrimSpace(rk) != "" {
+				kindLabel += " · " + strings.ToUpper(strings.TrimSpace(rk))
+			}
 			dateLabel := formatDateShort(it.Timestamp)
 			if dateLabel != "" {
 				b.WriteString(fmt.Sprintf("- [%s | %s] **%s**", kindLabel, dateLabel, it.Title))
@@ -226,7 +229,7 @@ func writeGroupedMaterials(b *strings.Builder, items []DigestItem, manualNotes s
 	}
 }
 
-func buildOfflineMarkdownDraft(title, templateName, from, to string, items []DigestItem, manualNotes string) string {
+func buildOfflineMarkdownDraft(title, templateID, templateName, from, to string, items []DigestItem, manualNotes string) string {
 	var b strings.Builder
 	b.WriteString(fmt.Sprintf("# %s\n\n", title))
 	if f, t := formatDateShort(from), formatDateShort(to); f != "" && t != "" {
@@ -239,6 +242,7 @@ func buildOfflineMarkdownDraft(title, templateName, from, to string, items []Dig
 
 	byProj := make(map[string][]DigestItem)
 	projNames := make([]string, 0)
+	commitCount, wipCount := 0, 0
 	for _, it := range items {
 		pName := strings.TrimSpace(it.ProjectName)
 		if pName == "" {
@@ -248,10 +252,19 @@ func buildOfflineMarkdownDraft(title, templateName, from, to string, items []Dig
 			projNames = append(projNames, pName)
 		}
 		byProj[pName] = append(byProj[pName], it)
+		if it.Kind == "git_commit" {
+			commitCount++
+		} else if it.Kind == "git_wip" {
+			wipCount++
+		}
 	}
 	sort.Strings(projNames)
 
-	b.WriteString("## 分项目工作进展\n\n")
+	if templateID == "dev_daily_dual" {
+		b.WriteString("## 详细进展\n\n")
+	} else {
+		b.WriteString("## 分项目工作进展\n\n")
+	}
 	for _, pName := range projNames {
 		b.WriteString(fmt.Sprintf("### %s\n\n", pName))
 		for _, it := range byProj[pName] {
@@ -270,6 +283,19 @@ func buildOfflineMarkdownDraft(title, templateName, from, to string, items []Dig
 		b.WriteString(notes + "\n\n")
 	}
 
+	if templateID == "dev_daily_dual" {
+		var summaryBits []string
+		summaryBits = append(summaryBits, fmt.Sprintf("推进 %s 等 %d 个项目", strings.Join(projNames, "、"), len(projNames)))
+		if commitCount > 0 {
+			summaryBits = append(summaryBits, fmt.Sprintf("完成 %d 次代码提交", commitCount))
+		}
+		if wipCount > 0 {
+			summaryBits = append(summaryBits, fmt.Sprintf("另有 %d 个工作区改动正在开发中（未提交）", wipCount))
+		}
+		b.WriteString("【总结版】今日主要" + strings.Join(summaryBits, "，") + "。\n")
+		return b.String()
+	}
+
 	b.WriteString("## 后续计划\n\n- （待补充）\n")
 	return b.String()
 }
@@ -280,6 +306,8 @@ func digestKindLabel(kind string) string {
 		return "会话"
 	case "git_commit":
 		return "Git 提交"
+	case "git_wip":
+		return "WIP / 未提交"
 	case "task":
 		return "任务"
 	case "checkpoint":

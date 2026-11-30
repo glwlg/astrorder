@@ -12,15 +12,18 @@ import {
   IconDeviceFloppy,
   IconFile,
   IconFileText,
+  IconFolder,
   IconInfoCircle,
   IconLayersLinked,
   IconMovie,
   IconPalette,
   IconPaperclip,
+  IconPhoto,
   IconPlus,
   IconRobot,
   IconSearch,
   IconServer,
+  IconShare,
   IconSparkles,
   IconTransfer,
   IconTrash,
@@ -50,7 +53,6 @@ import {
   type BotPreset,
   type BotSummary,
   type InvokeBotRequest,
-  type UploadedBotInboxFile,
 } from '../../api/client'
 import type { Agent, Session } from '../../domain/types'
 import { scopeKey } from '../../domain/semantics'
@@ -58,7 +60,21 @@ import { selectSessions, useAstrorderStore } from '../../state/store'
 import { connectionName } from '../../components/AgentSessionFilter'
 import { displaySessionTitle, formatRelativeTime, sessionActivityStatus } from '../../components/sessionRailModel'
 import { setProjectOfficeMode } from '../office/officeWorkspaceMode'
+import { artifactViewerRegistry } from '../sidecar/registry'
+import { resolveArtifactFromPath } from '../sidecar/resolver'
+import { useSidecarStore } from '../sidecar/sidecarStore'
 import { BotCreateModal, type BotModalMode } from './BotCreateModal'
+import { BotDeliverablesCard } from './BotDeliverablesCard'
+import { BotShareModal } from './BotShareModal'
+import {
+  botDeliverablesApi,
+  deliverableKindLabel,
+  formatDeliverableSize,
+  withRawAuthToken,
+  type BotDeliverableItem,
+  type BotInboxFileEntry,
+  type InboxMaterialKind,
+} from './botDeliverablesApi'
 import {
   approvalModeDescription,
   approvalModeShortLabel,
@@ -84,6 +100,32 @@ import {
 import './bots.css'
 
 type WorkbenchTab = 'dispatch' | 'agents' | 'skills' | 'settings'
+
+interface StagedInboxMaterial {
+  name: string
+  path: string
+  relativePath?: string
+  batchId?: string
+  size: number
+  kind?: InboxMaterialKind
+  source: 'inbox' | 'relay'
+}
+
+function MaterialKindIcon({ kind, size = 12 }: { kind?: InboxMaterialKind; size?: number }) {
+  switch (kind) {
+    case 'video':
+      return <IconMovie size={size} aria-hidden="true" />
+    case 'image':
+      return <IconPhoto size={size} aria-hidden="true" />
+    case 'archive':
+      return <IconFolder size={size} aria-hidden="true" />
+    case 'subtitle':
+    case 'document':
+      return <IconFileText size={size} aria-hidden="true" />
+    default:
+      return <IconFile size={size} aria-hidden="true" />
+  }
+}
 
 const TAB_ITEMS: Array<{ id: WorkbenchTab; label: string }> = [
   { id: 'dispatch', label: '总览与派单' },
@@ -204,22 +246,25 @@ export function BotsPage() {
   const [selectedBotId, setSelectedBotId] = useState<string | null>(null)
   const [activeTab, setActiveTab] = useState<WorkbenchTab>('dispatch')
 
-  // Create / Distill / Feedback modal state
+  // Create / Distill / Feedback / Share modal state
   const [modalOpen, setModalOpen] = useState(false)
   const [modalMode, setModalMode] = useState<BotModalMode>('create')
   const [modalDistill, setModalDistill] = useState<DistillBotIntent | null>(null)
   const [feedbackBot, setFeedbackBot] = useState<BotSummary | null>(null)
+  const [shareModalOpen, setShareModalOpen] = useState(false)
 
   // Spotlight Dispatch Composer state
   const [showTitleInput, setShowTitleInput] = useState(false)
   const [showAttachInput, setShowAttachInput] = useState(false)
+  const [showInboxBrowser, setShowInboxBrowser] = useState(false)
   const [showDispatchOverrides, setShowDispatchOverrides] = useState(false)
   const [jobTitle, setJobTitle] = useState('')
   const [jobPrompt, setJobPrompt] = useState('')
   const [jobAttachPaths, setJobAttachPaths] = useState('')
-  const [uploadedFiles, setUploadedFiles] = useState<UploadedBotInboxFile[]>([])
+  const [uploadedFiles, setUploadedFiles] = useState<StagedInboxMaterial[]>([])
   const [uploadingFiles, setUploadingFiles] = useState(false)
   const [composerDragOver, setComposerDragOver] = useState(false)
+  const [expandedDeliverablesKey, setExpandedDeliverablesKey] = useState<string | null>(null)
   const [handoffContext, setHandoffContext] = useState<HandoffBotIntent | null>(null)
   const [notifyCallerOnDispatch, setNotifyCallerOnDispatch] = useState(true)
   const [overrideApprovalMode, setOverrideApprovalMode] = useState<'' | BotApprovalMode>('')
@@ -272,6 +317,7 @@ export function BotsPage() {
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const promptTextareaRef = useRef<HTMLTextAreaElement | null>(null)
   const pendingHandoffSourceRef = useRef<string | null>(null)
+  const pendingRelayStagedRef = useRef<StagedInboxMaterial[] | null>(null)
 
   const tabButtonRefs = useRef<Record<WorkbenchTab, HTMLButtonElement | null>>({
     dispatch: null,
@@ -359,6 +405,20 @@ export function BotsPage() {
     retry: false,
   })
 
+  const inboxQuery = useQuery({
+    queryKey: ['astrorder', 'bot-inbox', selectedBot?.id],
+    queryFn: () =>
+      selectedBot ? botDeliverablesApi.listInbox(selectedBot.id) : Promise.reject(new Error('no bot')),
+    enabled: Boolean(selectedBot?.id),
+    staleTime: 15_000,
+    retry: false,
+  })
+  const inboxItems = useMemo(() => inboxQuery.data?.items || [], [inboxQuery.data?.items])
+  const otherBots = useMemo(
+    () => (selectedBot ? bots.filter((b) => b.id !== selectedBot.id) : []),
+    [bots, selectedBot],
+  )
+
   const cfgEffectiveAgentId = cfgAgentId || selectedBot?.default_agent_id || ''
   const settingsModelCatalog = useBotModelCatalog(
     cfgEffectiveAgentId,
@@ -390,7 +450,14 @@ export function BotsPage() {
     setConfirmDelete(false)
     setCreatingSkill(false)
     setNotifyCallerOnDispatch(selectedBot.default_notify_caller ?? true)
-    setUploadedFiles([])
+    if (pendingRelayStagedRef.current) {
+      setUploadedFiles(pendingRelayStagedRef.current)
+      pendingRelayStagedRef.current = null
+    } else {
+      setUploadedFiles([])
+    }
+    setExpandedDeliverablesKey(null)
+    setShowInboxBrowser(false)
     setShowDispatchOverrides(false)
     setOverrideApprovalMode('')
     setOverrideModelKey('')
@@ -506,23 +573,149 @@ export function BotsPage() {
     if (files.length === 0) return
     setUploadingFiles(true)
     try {
-      const res = await api.uploadBotInboxFiles(selectedBot.id, files)
-      if (res.files?.length) {
-        setUploadedFiles((prev) => [...prev, ...res.files])
+      let sharedBatchId: string | undefined
+      const newlyStaged: StagedInboxMaterial[] = []
+      for (const file of files) {
+        const res = await botDeliverablesApi.uploadInboxMaterial(selectedBot.id, file, sharedBatchId)
+        if (!sharedBatchId && res.batch_id) {
+          sharedBatchId = res.batch_id
+        }
+        const items = res.items?.length
+          ? res.items
+          : [
+              {
+                batch_id: res.batch_id,
+                relative_path: res.relative_path,
+                abs_path: res.abs_path,
+                name: res.name,
+                size: res.size,
+                kind: res.kind,
+              },
+            ]
+        for (const item of items) {
+          newlyStaged.push({
+            name: item.name,
+            path: item.abs_path,
+            relativePath: item.relative_path,
+            batchId: item.batch_id,
+            size: item.size,
+            kind: item.kind,
+            source: 'inbox',
+          })
+        }
+      }
+      if (newlyStaged.length > 0) {
+        setUploadedFiles((prev) => {
+          const existing = new Set(prev.map((f) => f.path))
+          const deduped = newlyStaged.filter((item) => !existing.has(item.path))
+          return [...prev, ...deduped]
+        })
+        void queryClient.invalidateQueries({ queryKey: ['astrorder', 'bot-inbox', selectedBot.id] })
         notifications.show({
           color: 'teal',
-          message: `已上传 ${res.files.length} 个素材到「${selectedBot.name}」工作区 inbox`,
+          message: `已投递 ${newlyStaged.length} 个素材到「${selectedBot.name}」工作区 inbox/${sharedBatchId ? `${sharedBatchId}/` : ''}`,
         })
       }
     } catch (err) {
       notifications.show({
         color: 'red',
-        title: '上传素材失败',
-        message: err instanceof Error ? err.message : '无法上传文件到工作区 inbox',
+        title: '投递素材失败',
+        message: err instanceof Error ? err.message : '无法投递文件到工作区 inbox',
       })
     } finally {
       setUploadingFiles(false)
     }
+  }
+
+  const handleStageExistingInboxFile = (entry: BotInboxFileEntry) => {
+    setUploadedFiles((prev) => {
+      if (prev.some((f) => f.path === entry.abs_path)) return prev
+      return [
+        ...prev,
+        {
+          name: entry.name,
+          path: entry.abs_path,
+          relativePath: entry.relative_path,
+          batchId: entry.batch_id || undefined,
+          size: entry.size,
+          kind: entry.kind,
+          source: 'inbox',
+        },
+      ]
+    })
+  }
+
+  const handleOpenDeliverableInSidecar = (session: Session, item: BotDeliverableItem) => {
+    const sidecarSessionKey = `${session.agent_id}:${session.id}`
+    const sidecar = useSidecarStore.getState()
+    sidecar.switchSession(sidecarSessionKey)
+    const resolved = resolveArtifactFromPath(item.path, session, {
+      name: item.name,
+      mediaType: item.mime,
+    })
+    const artifact = {
+      ...resolved,
+      readUrl: withRawAuthToken(item.raw_url) || resolved.readUrl,
+    }
+    const viewer = artifactViewerRegistry.findViewer(artifact)
+    sidecar.openArtifact(artifact, viewer?.id || 'monaco-viewer')
+    navigate(`/chat/${encodeURIComponent(session.id)}?agent_id=${encodeURIComponent(session.agent_id)}`)
+  }
+
+  const handleRelayDeliverablesToBot = (
+    session: Session,
+    targetBot: BotSummary,
+    items: BotDeliverableItem[],
+    outputDir: string,
+  ) => {
+    if (!selectedBot) return
+    const sourceTitle = displaySessionTitle(session)
+    const intent: HandoffBotIntent = {
+      callerSessionKey: scopeKey(session.agent_id, session.id),
+      callerTitle: sourceTitle,
+      callerWorkspace: session.workspace || selectedBot.workspace,
+      callerConnectionId: session.connection_id || selectedBot.connection_id,
+      sourceBotId: selectedBot.id,
+      targetBotId: targetBot.id,
+    }
+    const staged: StagedInboxMaterial[] = items.map((item) => ({
+      name: item.name,
+      path: item.path,
+      relativePath: item.relative_path,
+      size: item.size,
+      kind: item.kind,
+      source: 'relay',
+    }))
+    const fileLines = items.map(
+      (item) =>
+        `- [${deliverableKindLabel(item.kind)}] \`${item.name}\`（${formatDeliverableSize(item.size)}）`,
+    )
+    const relayPrompt = [
+      `请基于上游 Bot「${selectedBot.name}」（任务：${sourceTitle}）产出的交付文件继续处理：`,
+      ...fileLines,
+      outputDir ? `上游产物目录：\`${outputDir}\`` : '',
+    ]
+      .filter(Boolean)
+      .join('\n')
+
+    pendingRelayStagedRef.current = staged
+    setHandoffContext(intent)
+    setJobTitle(`接力：${sourceTitle}`)
+    setShowTitleInput(true)
+    setJobPrompt(relayPrompt)
+    setExpandedDeliverablesKey(null)
+    setActiveTab('dispatch')
+    if (targetBot.id === selectedBot.id) {
+      setUploadedFiles(staged)
+      pendingRelayStagedRef.current = null
+    } else {
+      setSelectedBotId(targetBot.id)
+    }
+    notifications.show({
+      color: 'teal',
+      message: `已将 ${items.length} 个交付产物接力至「${targetBot.name}」派单框，确认任务说明后即可派单`,
+    })
+    setTimeout(() => promptTextareaRef.current?.focus(), 0)
   }
 
   const handleComposerDrop = (event: DragEvent<HTMLDivElement>) => {
@@ -643,10 +836,26 @@ export function BotsPage() {
         .split(/[\n,]/)
         .map((s) => s.trim())
         .filter(Boolean)
-      const attachPaths = [...uploadedFiles.map((f) => f.path), ...manualAttachPaths]
+      const attachPaths = Array.from(
+        new Set([...uploadedFiles.map((f) => f.path), ...manualAttachPaths]),
+      )
+      let finalPrompt = jobPrompt.trim()
+      const inboxMaterialsToInject = uploadedFiles.filter(
+        (f) =>
+          f.source === 'inbox' &&
+          f.relativePath &&
+          f.relativePath.startsWith('inbox/') &&
+          !finalPrompt.includes(f.relativePath),
+      )
+      if (inboxMaterialsToInject.length > 0) {
+        const lines = inboxMaterialsToInject.map(
+          (f) => `- \`${f.relativePath}\` (${formatDeliverableSize(f.size)})`,
+        )
+        finalPrompt = `${finalPrompt}\n\n【已投递到 Inbox 的素材路径】\n${lines.join('\n')}`
+      }
       const payload: InvokeBotRequest = {
         title: jobTitle.trim() || undefined,
-        prompt: jobPrompt.trim(),
+        prompt: finalPrompt,
         attach_paths: attachPaths.length ? attachPaths : undefined,
       }
       if (handoffContext) {
@@ -976,6 +1185,10 @@ export function BotsPage() {
                 `${bot.skills.length} ${bot.skills.length === 1 ? 'Skill' : 'Skills'}`,
                 ...(bot.has_agents_md ? ['AGENTS.md'] : []),
               ]
+              const botShareCount =
+                bot.active_share_count ??
+                bot.active_shares?.length ??
+                (bot.active_share ? 1 : 0)
               return (
                 <li key={bot.id}>
                   <button
@@ -991,6 +1204,18 @@ export function BotsPage() {
                       <div className="bot-list-copy">
                         <div className="bot-list-name-row">
                           <span className="bot-list-name">{bot.name}</span>
+                          {botShareCount > 0 && (
+                            <span
+                              className="bot-sharing-tag"
+                              title={
+                                bot.active_shares?.length
+                                  ? `点对点分享中（${botShareCount} 人）：${bot.active_shares.map((s) => s.recipient || s.id).join('、')}`
+                                  : `Tailcat 分享中${bot.active_share?.address ? `：${bot.active_share.address}` : ''}`
+                              }
+                            >
+                              {botShareCount > 1 ? `分享中 · ${botShareCount}` : '分享中'}
+                            </span>
+                          )}
                           {bot.running_count > 0 ? (
                             <span className="bot-running-tag">
                               <span className="bot-status-dot is-running" aria-hidden="true" />
@@ -1102,6 +1327,35 @@ export function BotsPage() {
                     <IconCopy size={14} aria-hidden="true" />
                     <span>复制 @调用</span>
                   </button>
+                  {(() => {
+                    const selectedShareCount =
+                      selectedBot.active_share_count ??
+                      selectedBot.active_shares?.length ??
+                      (selectedBot.active_share ? 1 : 0)
+                    if (selectedShareCount > 0) {
+                      return (
+                        <button
+                          type="button"
+                          className="bot-btn-share-active"
+                          title="查看点对点分享列表、复制专属提示词或分享给新的人"
+                          onClick={() => setShareModalOpen(true)}
+                        >
+                          <IconShare size={14} aria-hidden="true" />
+                          <span>分享中 · {selectedShareCount}</span>
+                        </button>
+                      )
+                    }
+                    return (
+                      <button
+                        type="button"
+                        className="bot-btn-secondary"
+                        onClick={() => setShareModalOpen(true)}
+                      >
+                        <IconShare size={14} aria-hidden="true" />
+                        <span>临时分享</span>
+                      </button>
+                    )
+                  })()}
                   <div className="bot-vsep" aria-hidden="true" />
                   <button type="button" className="bot-btn-primary" onClick={openCreateModal}>
                     <IconPlus size={14} aria-hidden="true" />
@@ -1232,6 +1486,15 @@ export function BotsPage() {
                         </div>
                       )}
 
+                      {composerDragOver && (
+                        <div className="bot-dropzone-overlay" role="status">
+                          <IconUpload size={15} aria-hidden="true" />
+                          <span>
+                            松开即可投递素材到「{selectedBot.name}」工作区 inbox/（支持 .zip / 图片 / 视频 / 文档，单次上限 200MB）
+                          </span>
+                        </div>
+                      )}
+
                       <div className="bot-composer-top">
                         <label htmlFor="bot-job-prompt" className="bot-sr-only">
                           任务简报（Prompt）
@@ -1250,16 +1513,26 @@ export function BotsPage() {
                               void handleDispatchJob()
                             }
                           }}
-                          placeholder={`向「${selectedBot.name}」派发新任务… 支持拖拽或粘贴截图上传素材（Ctrl+Enter 派单）`}
+                          placeholder={`向「${selectedBot.name}」派发新任务… 支持直接拖拽 .zip 素材包/图片/视频投递到 Inbox（Ctrl+Enter 派单）`}
                         />
                       </div>
 
                       {uploadedFiles.length > 0 && (
-                        <div className="bot-upload-chips" aria-label="已上传素材">
+                        <div className="bot-upload-chips" aria-label="已投递与暂存素材">
                           {uploadedFiles.map((file) => (
-                            <span key={file.path} className="bot-upload-chip" title={file.path}>
-                              <IconFile size={12} aria-hidden="true" />
+                            <span
+                              key={file.path}
+                              className={`bot-upload-chip${file.source === 'relay' ? ' is-relay' : ''}`}
+                              title={file.relativePath || file.path}
+                            >
+                              <MaterialKindIcon kind={file.kind} size={12} />
                               <span className="bot-upload-chip-name">{file.name}</span>
+                              {file.relativePath && file.source === 'inbox' && (
+                                <code className="bot-upload-chip-rel">{file.relativePath}</code>
+                              )}
+                              {file.source === 'relay' && (
+                                <span className="bot-upload-chip-badge">接力</span>
+                              )}
                               <span className="bot-upload-chip-size">{formatFileSize(file.size)}</span>
                               <button
                                 type="button"
@@ -1278,12 +1551,51 @@ export function BotsPage() {
 
                       {(showTitleInput ||
                         showAttachInput ||
+                        showInboxBrowser ||
                         showDispatchOverrides ||
                         savingPresetOpen ||
                         jobTitle ||
                         jobAttachPaths ||
                         hasActiveDispatchOverride) && (
                         <div className="bot-composer-inline-fields">
+                          {showInboxBrowser && (
+                            <div className="bot-inbox-drawer" aria-label="Inbox 已暂存素材">
+                              <div className="bot-inbox-drawer-head">
+                                <span className="bot-inbox-drawer-title">
+                                  工作区 Inbox 已暂存素材（{inboxItems.length}）
+                                </span>
+                                <span className="bot-inbox-drawer-hint">点击即可加入本次派单</span>
+                              </div>
+                              {inboxItems.length === 0 ? (
+                                <div className="bot-inbox-drawer-empty">
+                                  Inbox 暂无素材，可直接拖拽文件到此派单框或点击「投递素材到 Inbox」。
+                                </div>
+                              ) : (
+                                <div className="bot-inbox-drawer-list">
+                                  {inboxItems.slice(0, 12).map((entry) => {
+                                    const alreadyStaged = uploadedFiles.some((f) => f.path === entry.abs_path)
+                                    return (
+                                      <button
+                                        key={entry.abs_path}
+                                        type="button"
+                                        className={`bot-inbox-item-btn${alreadyStaged ? ' is-staged' : ''}`}
+                                        title={entry.relative_path}
+                                        disabled={alreadyStaged}
+                                        onClick={() => handleStageExistingInboxFile(entry)}
+                                      >
+                                        <MaterialKindIcon kind={entry.kind} size={12} />
+                                        <span className="bot-inbox-item-name">{entry.name}</span>
+                                        <code className="bot-inbox-item-rel">{entry.relative_path}</code>
+                                        <span className="bot-upload-chip-size">
+                                          {formatDeliverableSize(entry.size)}
+                                        </span>
+                                      </button>
+                                    )
+                                  })}
+                                </div>
+                              )}
+                            </div>
+                          )}
                           {(showTitleInput || jobTitle) && (
                             <div className="bot-composer-inline-row">
                               <label htmlFor="bot-job-title" className="bot-composer-inline-label">
@@ -1459,8 +1771,19 @@ export function BotsPage() {
                             onClick={() => fileInputRef.current?.click()}
                           >
                             <IconUpload size={12} aria-hidden="true" />
-                            <span>{uploadingFiles ? '上传中…' : '上传素材'}</span>
+                            <span>{uploadingFiles ? '投递中…' : '投递素材到 Inbox'}</span>
                           </button>
+                          {inboxItems.length > 0 && (
+                            <button
+                              type="button"
+                              className="bot-chip-toggle"
+                              aria-pressed={showInboxBrowser}
+                              onClick={() => setShowInboxBrowser((v) => !v)}
+                            >
+                              <IconFolder size={12} aria-hidden="true" />
+                              <span>Inbox 素材 ({inboxItems.length})</span>
+                            </button>
+                          )}
                           <button
                             type="button"
                             className="bot-chip-toggle"
@@ -1536,65 +1859,98 @@ export function BotsPage() {
                             const sessAgent = agentsMap[session.agent_id]
                             const agentLabel = formatBotAgentLabel(session.agent_id, sessAgent)
                             const envLabel = formatBotEnvLabel(session.connection_id || undefined, sessAgent)
+                            const isDeliverablesOpen = expandedDeliverablesKey === key
                             return (
-                              <li key={key} className="bot-session-row">
-                                <button
-                                  type="button"
-                                  className="bot-session-main"
-                                  onClick={() =>
-                                    navigate(
-                                      `/chat/${encodeURIComponent(session.id)}?agent_id=${encodeURIComponent(session.agent_id)}`,
-                                    )
-                                  }
-                                >
-                                  <span
-                                    className={`bot-session-dot${status === 'running' ? ' is-running' : status === 'waiting_approval' ? ' is-waiting' : ''}`}
-                                    aria-hidden="true"
-                                  />
-                                  <div className="bot-session-info">
-                                    <div className="bot-session-name">{displaySessionTitle(session)}</div>
-                                    <div className="bot-session-meta">
-                                      <span>{agentLabel}</span>
-                                      <span>·</span>
-                                      <span>{envLabel}</span>
-                                      <span>·</span>
-                                      <span>{formatRelativeTime(session.updated_at)}</span>
-                                      {status === 'running' && <span className="bot-badge is-accent">运行中</span>}
-                                      {status === 'waiting_approval' && <span className="bot-badge is-amber">待确认</span>}
-                                    </div>
-                                  </div>
-                                </button>
-                                <div className="bot-session-actions">
+                              <li
+                                key={key}
+                                className={`bot-session-row${isDeliverablesOpen ? ' is-expanded' : ''}`}
+                              >
+                                <div className="bot-session-row-top">
                                   <button
                                     type="button"
-                                    className="bot-btn-ghost bot-btn-sm"
-                                    title="携带此任务会话上下文接力派给其他 Bot"
-                                    onClick={() => handleStartHandoffFromSession(session)}
-                                  >
-                                    <IconTransfer size={13} aria-hidden="true" />
-                                    <span>接力</span>
-                                  </button>
-                                  <button
-                                    type="button"
-                                    className="bot-btn-ghost bot-btn-sm"
-                                    onClick={() => openFeedbackModal(selectedBot, key)}
-                                  >
-                                    <IconUpload size={13} aria-hidden="true" />
-                                    <span>反哺经验</span>
-                                  </button>
-                                  <button
-                                    type="button"
-                                    className="bot-btn-ghost bot-btn-sm"
+                                    className="bot-session-main"
                                     onClick={() =>
                                       navigate(
                                         `/chat/${encodeURIComponent(session.id)}?agent_id=${encodeURIComponent(session.agent_id)}`,
                                       )
                                     }
                                   >
-                                    <span>打开会话</span>
-                                    <IconArrowRight size={13} aria-hidden="true" />
+                                    <span
+                                      className={`bot-session-dot${status === 'running' ? ' is-running' : status === 'waiting_approval' ? ' is-waiting' : ''}`}
+                                      aria-hidden="true"
+                                    />
+                                    <div className="bot-session-info">
+                                      <div className="bot-session-name">{displaySessionTitle(session)}</div>
+                                      <div className="bot-session-meta">
+                                        <span>{agentLabel}</span>
+                                        <span>·</span>
+                                        <span>{envLabel}</span>
+                                        <span>·</span>
+                                        <span>{formatRelativeTime(session.updated_at)}</span>
+                                        {status === 'running' && <span className="bot-badge is-accent">运行中</span>}
+                                        {status === 'waiting_approval' && <span className="bot-badge is-amber">待确认</span>}
+                                      </div>
+                                    </div>
                                   </button>
+                                  <div className="bot-session-actions">
+                                    <button
+                                      type="button"
+                                      className={`bot-btn-ghost bot-btn-sm${isDeliverablesOpen ? ' is-active' : ''}`}
+                                      aria-expanded={isDeliverablesOpen}
+                                      title="查看本任务交付产物（视频预览、封面、文档与一键接力）"
+                                      onClick={() =>
+                                        setExpandedDeliverablesKey((prev) => (prev === key ? null : key))
+                                      }
+                                    >
+                                      <IconFolder size={13} aria-hidden="true" />
+                                      <span>{isDeliverablesOpen ? '收起产物' : '查看产物'}</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="bot-btn-ghost bot-btn-sm"
+                                      title="携带此任务会话上下文接力派给其他 Bot"
+                                      onClick={() => handleStartHandoffFromSession(session)}
+                                    >
+                                      <IconTransfer size={13} aria-hidden="true" />
+                                      <span>接力</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="bot-btn-ghost bot-btn-sm"
+                                      onClick={() => openFeedbackModal(selectedBot, key)}
+                                    >
+                                      <IconUpload size={13} aria-hidden="true" />
+                                      <span>反哺经验</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="bot-btn-ghost bot-btn-sm"
+                                      onClick={() =>
+                                        navigate(
+                                          `/chat/${encodeURIComponent(session.id)}?agent_id=${encodeURIComponent(session.agent_id)}`,
+                                        )
+                                      }
+                                    >
+                                      <span>打开会话</span>
+                                      <IconArrowRight size={13} aria-hidden="true" />
+                                    </button>
+                                  </div>
                                 </div>
+                                {isDeliverablesOpen && (
+                                  <div className="bot-session-deliverables-drawer">
+                                    <BotDeliverablesCard
+                                      bot={selectedBot}
+                                      jobId={session.id}
+                                      session={session}
+                                      otherBots={otherBots}
+                                      onOpenInSidecar={(item) => handleOpenDeliverableInSidecar(session, item)}
+                                      onRelayToBot={(targetBot, items, outputDir) =>
+                                        handleRelayDeliverablesToBot(session, targetBot, items, outputDir)
+                                      }
+                                      onClose={() => setExpandedDeliverablesKey(null)}
+                                    />
+                                  </div>
+                                )}
                               </li>
                             )
                           })}
@@ -2540,6 +2896,18 @@ export function BotsPage() {
         onSaved={(botId) => {
           setSelectedBotId(botId)
           void queryClient.invalidateQueries({ queryKey: ['astrorder', 'bot-docs', botId] })
+        }}
+      />
+
+      <BotShareModal
+        opened={shareModalOpen}
+        bot={selectedBot}
+        onClose={() => setShareModalOpen(false)}
+        onShareChanged={() => {
+          void invalidateBots()
+        }}
+        onOpenSession={(agentId, sessionId) => {
+          navigate(`/chat/${encodeURIComponent(sessionId)}?agent_id=${encodeURIComponent(agentId)}`)
         }}
       />
     </div>

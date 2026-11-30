@@ -1,6 +1,7 @@
 package agentskill
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	_ "embed"
@@ -8,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -38,17 +40,18 @@ type InstallOptions struct {
 }
 
 type InstallResult struct {
-	OK           bool   `json:"ok"`
-	Runtime      string `json:"runtime"`
-	Home         string `json:"home"`
-	SkillDir     string `json:"skill_dir"`
-	SkillFile    string `json:"skill_file"`
-	BinaryFile   string `json:"binary_file"`
-	CallerConfig string `json:"caller_config"`
-	ManifestFile string `json:"manifest_file"`
-	AgentID      string `json:"agent_id"`
-	ConnectionID string `json:"connection_id"`
-	ProfileName  string `json:"profile_name"`
+	OK                bool   `json:"ok"`
+	Runtime           string `json:"runtime"`
+	Home              string `json:"home"`
+	SkillDir          string `json:"skill_dir"`
+	SkillFile         string `json:"skill_file"`
+	BinaryFile        string `json:"binary_file"`
+	CallerConfig      string `json:"caller_config"`
+	SkillCallerConfig string `json:"skill_caller_config,omitempty"`
+	ManifestFile      string `json:"manifest_file"`
+	AgentID           string `json:"agent_id"`
+	ConnectionID      string `json:"connection_id"`
+	ProfileName       string `json:"profile_name"`
 }
 
 type Manifest struct {
@@ -61,6 +64,7 @@ type Manifest struct {
 	CLIPath       string            `json:"cli_path"`
 	InstalledAt   string            `json:"installed_at"`
 	FileHashes    map[string]string `json:"file_hashes"`
+	FileSizes     map[string]int64  `json:"file_sizes,omitempty"`
 }
 
 type callerConfigFile struct {
@@ -106,12 +110,57 @@ func hashBytes(data []byte) string {
 	return hex.EncodeToString(h[:])
 }
 
-func hashFile(path string) (string, error) {
-	data, err := os.ReadFile(path)
+func hashAndSizeFile(path string) (string, int64, error) {
+	f, err := os.Open(path)
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
-	return hashBytes(data), nil
+	defer f.Close()
+	h := sha256.New()
+	n, err := io.Copy(h, f)
+	if err != nil {
+		return "", 0, err
+	}
+	return hex.EncodeToString(h.Sum(nil)), n, nil
+}
+
+func hashFile(path string) (string, error) {
+	h, _, err := hashAndSizeFile(path)
+	return h, err
+}
+
+func hasExecutableHeader(data []byte) bool {
+	if len(data) >= 4 {
+		if bytes.Equal(data[:4], []byte{0x7f, 'E', 'L', 'F'}) {
+			return true
+		}
+		if bytes.Equal(data[:4], []byte{0xfe, 0xed, 0xfa, 0xce}) ||
+			bytes.Equal(data[:4], []byte{0xfe, 0xed, 0xfa, 0xcf}) ||
+			bytes.Equal(data[:4], []byte{0xce, 0xfa, 0xed, 0xfe}) ||
+			bytes.Equal(data[:4], []byte{0xcf, 0xfa, 0xed, 0xfe}) ||
+			bytes.Equal(data[:4], []byte{0xca, 0xfe, 0xba, 0xbe}) {
+			return true
+		}
+	}
+	if len(data) >= 2 && (bytes.Equal(data[:2], []byte{'M', 'Z'}) || bytes.Equal(data[:2], []byte{'#', '!'})) {
+		return true
+	}
+	return false
+}
+
+// isTruncatedManagedBinary distinguishes a truncated/empty managed binary copy
+// from deliberate user tampering.
+func isTruncatedManagedBinary(actual, source []byte, expectedSize int64) bool {
+	if len(actual) == 0 {
+		return true
+	}
+	if len(source) > 0 && len(actual) < len(source) && bytes.HasPrefix(source, actual) {
+		return true
+	}
+	if expectedSize > 0 && int64(len(actual)) < expectedSize && hasExecutableHeader(actual) {
+		return true
+	}
+	return false
 }
 
 func checkSymlinkEscape(home string, targetPath string) error {
@@ -213,6 +262,9 @@ func readManifest(path string) (*Manifest, error) {
 	if m.FileHashes == nil {
 		m.FileHashes = make(map[string]string)
 	}
+	if m.FileSizes == nil {
+		m.FileSizes = make(map[string]int64)
+	}
 	return &m, nil
 }
 
@@ -227,11 +279,15 @@ func renderSkillMD(template []byte, targetRuntime string, home string) []byte {
 }
 
 func atomicWriteFile(path string, data []byte, perm os.FileMode) error {
+	return atomicWriteVerifiedFile(path, data, perm, nil)
+}
+
+func atomicWriteVerifiedFile(path string, data []byte, perm os.FileMode, beforeVerify func(tmpPath string) error) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return fmt.Errorf("create dir %s: %w", dir, err)
 	}
-	tmp, err := os.CreateTemp(dir, filepath.Base(path)+".tmp.*")
+	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp.*")
 	if err != nil {
 		return fmt.Errorf("create temp file in %s: %w", dir, err)
 	}
@@ -243,13 +299,14 @@ func atomicWriteFile(path string, data []byte, perm os.FileMode) error {
 		}
 	}()
 
-	if _, err := tmp.Write(data); err != nil {
+	n, err := tmp.Write(data)
+	if err != nil {
 		_ = tmp.Close()
 		return fmt.Errorf("write temp file %s: %w", tmpName, err)
 	}
-	if err := tmp.Chmod(perm); err != nil {
+	if n != len(data) {
 		_ = tmp.Close()
-		return fmt.Errorf("chmod temp file %s: %w", tmpName, err)
+		return fmt.Errorf("short write to temp file %s: wrote %d of %d bytes", tmpName, n, len(data))
 	}
 	if err := tmp.Sync(); err != nil {
 		_ = tmp.Close()
@@ -257,6 +314,28 @@ func atomicWriteFile(path string, data []byte, perm os.FileMode) error {
 	}
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("close temp file %s: %w", tmpName, err)
+	}
+
+	if beforeVerify != nil {
+		if err := beforeVerify(tmpName); err != nil {
+			return err
+		}
+	}
+
+	// Verify written temp file size and SHA256 before chmod and atomic rename.
+	expectedSize := int64(len(data))
+	expectedHash := hashBytes(data)
+	gotHash, gotSize, err := hashAndSizeFile(tmpName)
+	if err != nil {
+		return fmt.Errorf("verify temp file %s: %w", tmpName, err)
+	}
+	if gotSize != expectedSize || gotHash != expectedHash {
+		return fmt.Errorf("temp file %s integrity mismatch: size=%d (want %d), sha256=%s (want %s)",
+			tmpName, gotSize, expectedSize, gotHash, expectedHash)
+	}
+
+	if err := os.Chmod(tmpName, perm); err != nil {
+		return fmt.Errorf("chmod temp file %s: %w", tmpName, err)
 	}
 
 	if err := os.Rename(tmpName, path); err != nil {
@@ -269,8 +348,12 @@ func atomicWriteFile(path string, data []byte, perm os.FileMode) error {
 // Install validates options, checks conflicts/ownership, and performs atomic skill distribution.
 func Install(opts InstallOptions) (*InstallResult, error) {
 	return install(opts, func(path string, data []byte, perm os.FileMode) error {
-		if existing, err := os.ReadFile(path); err == nil && hashBytes(existing) == hashBytes(data) {
-			return nil
+		if stat, err := os.Stat(path); err == nil && !stat.IsDir() && stat.Size() == int64(len(data)) {
+			if existingHash, existingSize, hErr := hashAndSizeFile(path); hErr == nil && existingSize == int64(len(data)) && existingHash == hashBytes(data) {
+				if runtime.GOOS == "windows" || perm&0111 == 0 || stat.Mode().Perm()&0111 == perm&0111 {
+					return nil
+				}
+			}
 		}
 		return atomicWriteFile(path, data, perm)
 	})
@@ -337,6 +420,16 @@ func install(opts InstallOptions, writeFile func(string, []byte, os.FileMode) er
 		return nil, fmt.Errorf("profile-name contains illegal whitespace: %q", opts.ProfileName)
 	}
 
+	// Read source CLI executable bytes early so pre-flight checks can distinguish
+	// truncated managed binaries from user tampering.
+	cliBytes, err := os.ReadFile(cleanCLI)
+	if err != nil {
+		return nil, fmt.Errorf("read source cli %s: %w", cleanCLI, err)
+	}
+	if len(cliBytes) == 0 {
+		return nil, fmt.Errorf("source cli %s is empty", cleanCLI)
+	}
+
 	// Target paths
 	binName := targetBinaryName(cleanCLI)
 	skillDir := filepath.Join(cleanHome, "skills", "astrorder")
@@ -344,10 +437,11 @@ func install(opts InstallOptions, writeFile func(string, []byte, os.FileMode) er
 	skillFile := filepath.Join(skillDir, SkillMDFile)
 	binaryFile := filepath.Join(scriptsDir, binName)
 	callerFilePath := filepath.Join(cleanHome, CallerFile)
+	skillCallerFilePath := filepath.Join(skillDir, CallerFile)
 	manifestFile := filepath.Join(skillDir, ManifestFile)
 
 	// 5. Symlink Escape Checks
-	for _, target := range []string{callerFilePath, skillFile, binaryFile, manifestFile} {
+	for _, target := range []string{callerFilePath, skillCallerFilePath, skillFile, binaryFile, manifestFile} {
 		if err := checkSymlinkEscape(cleanHome, target); err != nil {
 			return nil, err
 		}
@@ -358,6 +452,7 @@ func install(opts InstallOptions, writeFile func(string, []byte, os.FileMode) er
 	binaryExists := fileExists(binaryFile)
 	manifestExists := fileExists(manifestFile)
 	callerExists := fileExists(callerFilePath)
+	skillCallerExists := fileExists(skillCallerFilePath)
 
 	// User-owned skill/binary check: target exists but no astrorder manifest
 	if skillExists && !manifestExists {
@@ -410,7 +505,7 @@ func install(opts InstallOptions, writeFile func(string, []byte, os.FileMode) er
 				return nil, fmt.Errorf("manifest %s missing expected file hash for %q; refusing to overwrite", manifestFile, rel)
 			}
 		}
-		// Verify old file hashes (reject if user modified)
+		// Verify old file hashes (reject if user modified; auto-repair truncated managed binaries)
 		for relPath, expectedHash := range existingManifest.FileHashes {
 			var checkPath string
 			switch relPath {
@@ -422,11 +517,19 @@ func install(opts InstallOptions, writeFile func(string, []byte, os.FileMode) er
 				checkPath = filepath.Join(skillDir, filepath.FromSlash(relPath))
 			}
 			if fileExists(checkPath) {
-				actualHash, err := hashFile(checkPath)
+				actualHash, actualSize, err := hashAndSizeFile(checkPath)
 				if err != nil {
 					return nil, fmt.Errorf("hash file %s: %w", checkPath, err)
 				}
-				if actualHash != expectedHash {
+				expectedSize := existingManifest.FileSizes[relPath]
+				sizeMismatch := expectedSize > 0 && actualSize != expectedSize
+				if actualHash != expectedHash || sizeMismatch {
+					if relPath == expectedRelBin {
+						actualBytes, readErr := os.ReadFile(checkPath)
+						if readErr == nil && isTruncatedManagedBinary(actualBytes, cliBytes, expectedSize) {
+							continue
+						}
+					}
 					return nil, fmt.Errorf("file %s has been modified by user (expected hash %s, got %s); refusing to overwrite", checkPath, expectedHash, actualHash)
 				}
 			}
@@ -447,6 +550,19 @@ func install(opts InstallOptions, writeFile func(string, []byte, os.FileMode) er
 				callerFilePath, existingCaller.AgentID, existingCaller.ConnectionID, existingCaller.ProfileName, existingCaller.Runtime)
 		}
 	}
+	if skillCallerExists {
+		existingSkillCaller, err := readCallerConfig(skillCallerFilePath)
+		if err != nil {
+			return nil, fmt.Errorf("existing skill caller config %s: %w", skillCallerFilePath, err)
+		}
+		if existingSkillCaller.Runtime != targetRuntime ||
+			existingSkillCaller.AgentID != opts.AgentID ||
+			existingSkillCaller.ConnectionID != opts.ConnectionID ||
+			existingSkillCaller.ProfileName != opts.ProfileName {
+			return nil, fmt.Errorf("skill caller config %s already exists with different binding (agent_id=%s, connection_id=%s, profile_name=%s, runtime=%s)",
+				skillCallerFilePath, existingSkillCaller.AgentID, existingSkillCaller.ConnectionID, existingSkillCaller.ProfileName, existingSkillCaller.Runtime)
+		}
+	}
 
 	// 7. Prepare Artifact Contents
 	// Caller config: strictly 4 static fields, SID never persisted
@@ -465,13 +581,7 @@ func install(opts InstallOptions, writeFile func(string, []byte, os.FileMode) er
 	// Skill markdown: rendered with concrete paths
 	renderedSkill := renderSkillMD(EmbeddedSkillMD, targetRuntime, cleanHome)
 
-	// Read source CLI executable bytes
-	cliBytes, err := os.ReadFile(cleanCLI)
-	if err != nil {
-		return nil, fmt.Errorf("read source cli %s: %w", cleanCLI, err)
-	}
-
-	// Compute hashes
+	// Compute hashes and sizes
 	hashSkill := hashBytes(renderedSkill)
 	hashCLI := hashBytes(cliBytes)
 	hashCaller := hashBytes(callerBytes)
@@ -491,6 +601,11 @@ func install(opts InstallOptions, writeFile func(string, []byte, os.FileMode) er
 			relBinPath:  hashCLI,
 			CallerFile:  hashCaller,
 		},
+		FileSizes: map[string]int64{
+			SkillMDFile: int64(len(renderedSkill)),
+			relBinPath:  int64(len(cliBytes)),
+			CallerFile:  int64(len(callerBytes)),
+		},
 	}
 	manifestBytes, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {
@@ -506,7 +621,7 @@ func install(opts InstallOptions, writeFile func(string, []byte, os.FileMode) er
 		perm    os.FileMode
 	}
 
-	targetsToManage := []string{callerFilePath, binaryFile, skillFile, manifestFile}
+	targetsToManage := []string{callerFilePath, skillCallerFilePath, binaryFile, skillFile, manifestFile}
 	backups := make(map[string]targetBackup, len(targetsToManage))
 	for _, p := range targetsToManage {
 		if stat, err := os.Stat(p); err == nil && !stat.IsDir() {
@@ -559,6 +674,13 @@ func install(opts InstallOptions, writeFile func(string, []byte, os.FileMode) er
 	}
 	writtenPaths = append(writtenPaths, callerFilePath)
 
+	// Mirror the static 4-field caller config inside the skill directory so sandboxed
+	// runtimes that hide <home>/astrorder-caller.json can still resolve identity.
+	if err := writeFile(skillCallerFilePath, callerBytes, 0644); err != nil {
+		return nil, fmt.Errorf("write skill caller config mirror: %w", err)
+	}
+	writtenPaths = append(writtenPaths, skillCallerFilePath)
+
 	binPerm := os.FileMode(0755)
 	if err := writeFile(binaryFile, cliBytes, binPerm); err != nil {
 		return nil, fmt.Errorf("write cli binary: %w", err)
@@ -577,23 +699,31 @@ func install(opts InstallOptions, writeFile func(string, []byte, os.FileMode) er
 	writtenPaths = append(writtenPaths, manifestFile)
 
 	// 10. Read-back Verification (读回核验)
-	verifyCaller, err := readCallerConfig(callerFilePath)
+	for _, cfgPath := range []string{callerFilePath, skillCallerFilePath} {
+		verifyCaller, err := readCallerConfig(cfgPath)
+		if err != nil {
+			return nil, fmt.Errorf("verification failed for caller config %s: %w", cfgPath, err)
+		}
+		if verifyCaller.AgentID != opts.AgentID || verifyCaller.ConnectionID != opts.ConnectionID ||
+			verifyCaller.ProfileName != opts.ProfileName || verifyCaller.Runtime != targetRuntime {
+			return nil, fmt.Errorf("verification mismatch in caller config fields at %s", cfgPath)
+		}
+	}
+
+	readSkillHash, readSkillSize, err := hashAndSizeFile(skillFile)
 	if err != nil {
-		return nil, fmt.Errorf("verification failed for caller config: %w", err)
+		return nil, fmt.Errorf("verification failed reading skill file: %w", err)
 	}
-	if verifyCaller.AgentID != opts.AgentID || verifyCaller.ConnectionID != opts.ConnectionID ||
-		verifyCaller.ProfileName != opts.ProfileName || verifyCaller.Runtime != targetRuntime {
-		return nil, fmt.Errorf("verification mismatch in caller config fields")
-	}
-
-	readSkillHash, err := hashFile(skillFile)
-	if err != nil || readSkillHash != hashSkill {
-		return nil, fmt.Errorf("verification failed for skill file hash: %w", err)
+	if readSkillSize != int64(len(renderedSkill)) || readSkillHash != hashSkill {
+		return nil, fmt.Errorf("verification failed for skill file integrity (size=%d/%d, hash=%s/%s)", readSkillSize, len(renderedSkill), readSkillHash, hashSkill)
 	}
 
-	readCLIHash, err := hashFile(binaryFile)
-	if err != nil || readCLIHash != hashCLI {
-		return nil, fmt.Errorf("verification failed for cli binary hash: %w", err)
+	readCLIHash, readCLISize, err := hashAndSizeFile(binaryFile)
+	if err != nil {
+		return nil, fmt.Errorf("verification failed reading cli binary: %w", err)
+	}
+	if readCLISize != int64(len(cliBytes)) || readCLIHash != hashCLI {
+		return nil, fmt.Errorf("verification failed for cli binary integrity (size=%d/%d, hash=%s/%s)", readCLISize, len(cliBytes), readCLIHash, hashCLI)
 	}
 
 	if _, err := readManifest(manifestFile); err != nil {
@@ -603,16 +733,17 @@ func install(opts InstallOptions, writeFile func(string, []byte, os.FileMode) er
 	committed = true
 
 	return &InstallResult{
-		OK:           true,
-		Runtime:      targetRuntime,
-		Home:         cleanHome,
-		SkillDir:     skillDir,
-		SkillFile:    skillFile,
-		BinaryFile:   binaryFile,
-		CallerConfig: callerFilePath,
-		ManifestFile: manifestFile,
-		AgentID:      opts.AgentID,
-		ConnectionID: opts.ConnectionID,
-		ProfileName:  opts.ProfileName,
+		OK:                true,
+		Runtime:           targetRuntime,
+		Home:              cleanHome,
+		SkillDir:          skillDir,
+		SkillFile:         skillFile,
+		BinaryFile:        binaryFile,
+		CallerConfig:      callerFilePath,
+		SkillCallerConfig: skillCallerFilePath,
+		ManifestFile:      manifestFile,
+		AgentID:           opts.AgentID,
+		ConnectionID:      opts.ConnectionID,
+		ProfileName:       opts.ProfileName,
 	}, nil
 }

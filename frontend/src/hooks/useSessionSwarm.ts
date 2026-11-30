@@ -18,7 +18,7 @@ export function useSessionSwarm(
     queryKey: ['astrorder', 'session-swarm', session?.agent_id, session?.id],
     queryFn: () => api.getSessionSwarm(session!.id, session!.agent_id),
     enabled: supported,
-    staleTime: 4000,
+    staleTime: 10_000,
     retry: false,
     refetchOnWindowFocus: false,
     refetchIntervalInBackground: false,
@@ -26,9 +26,15 @@ export function useSessionSwarm(
       if (!supported) return false
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return false
       const data = query.state.data
-      if (panelOpen) return 5000
-      if (data?.active) return 10000
-      if (session?.status === 'running') return 30000
+      const hasWorkingMembers = Boolean(data?.summary && data.summary.working > 0)
+      const isSessionRunning = session?.status === 'running' || session?.status === 'waiting_approval'
+      // Only poll aggressively while the swarm panel is open or workers/session are actively running.
+      // Completed historical subagent sessions (active=true, working=0, idle) pause completely.
+      if (panelOpen) {
+        return hasWorkingMembers || isSessionRunning ? 5_000 : 30_000
+      }
+      if (hasWorkingMembers) return 10_000
+      if (isSessionRunning) return 45_000
       return false
     },
   })

@@ -392,13 +392,9 @@ func (h *Handler) handleDeleteSession(w http.ResponseWriter, r *http.Request, se
 		agentKind := stringValue(agent, "kind")
 		isAntigravity := agentKind == "antigravity" || agentKind == "antigravity-ssh"
 		isGrok := agentKind == "grok" || agentKind == "grok-ssh"
-		if isAntigravity {
+		isCodex := agentKind == "codex" || agentKind == "codex-ssh"
+		if isAntigravity || isCodex || isGrok {
 			if err := h.ensureNativeBindingForDelete(ctx, existing); err != nil {
-				writeJSONError(w, http.StatusBadGateway, "Native session binding unavailable: "+err.Error())
-				return
-			}
-		} else if agentKind == "codex" || agentKind == "codex-ssh" || isGrok {
-			if err := h.ensureNativeBinding(ctx, existing); err != nil {
 				writeJSONError(w, http.StatusBadGateway, "Native session binding unavailable: "+err.Error())
 				return
 			}

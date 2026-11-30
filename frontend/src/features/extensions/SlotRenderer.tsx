@@ -195,6 +195,7 @@ export function ComposerStatusBarSlots({
   statusUnavailable,
   statusLoading,
   branch,
+  ahead,
 }: StatusBarSlotContext) {
   const registryVersion = useExtensionRegistryVersion()
   const enabledPlugins = usePluginSettingsStore((s) => s.enabledPlugins)
@@ -235,6 +236,7 @@ export function ComposerStatusBarSlots({
             statusUnavailable={statusUnavailable}
             statusLoading={statusLoading}
             branch={branch}
+            ahead={ahead}
           />
         )
       })}

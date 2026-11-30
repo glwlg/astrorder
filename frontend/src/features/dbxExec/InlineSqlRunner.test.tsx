@@ -334,4 +334,55 @@ describe('Inline SQL execution in MarkdownContent', () => {
       )
     })
   })
+
+  it('deduplicates inline SQL run button when backticked relative path is paired with [查看](file:///...) and runs the real isolated-clone path', async () => {
+    vi.spyOn(api, 'getWorkspaceRootFiles').mockResolvedValue({
+      root: '/home/luwei/workspace/OpsCore',
+      items: [],
+    })
+    vi.spyOn(api, 'checkWorkspaceFiles').mockResolvedValue({ existing: [] })
+    const readSpy = vi.spyOn(databaseTool, 'readSqlText').mockResolvedValue('SELECT 1 AS ok;')
+    const execSpy = vi.spyOn(api, 'executeDbxSql').mockResolvedValue({
+      ok: true,
+      connection_id: 'conn-local',
+      connection_name: 'pg-local',
+      database: 'opscore_dev',
+      is_prod: false,
+      classification: {
+        risk_level: 'read_only',
+        statement_count: 1,
+        primary_verb: 'SELECT',
+        read_only_allowed: true,
+      },
+      results: [{ index: 0, columns: [{ name: 'ok' }], rows: [[1]], row_count: 1, elapsed_ms: 2 }],
+      total_elapsed_ms: 2,
+    })
+
+    const md =
+      '- `backend/migrations/job-scheduler/seed_migrated_cronjobs.sql`（[查看](file:///tmp/opscore-jobscheduler/backend/migrations/job-scheduler/seed_migrated_cronjobs.sql)）'
+    render(
+      <MantineProvider>
+        <MarkdownContent value={md} session={sampleSession} />
+      </MantineProvider>,
+    )
+
+    const runButtons = screen.getAllByRole('button', { name: /^原地执行 SQL 文件/ })
+    expect(runButtons).toHaveLength(1)
+    fireEvent.click(runButtons[0])
+
+    await waitFor(() => {
+      expect(readSpy).toHaveBeenCalledWith(
+        '/tmp/opscore-jobscheduler/backend/migrations/job-scheduler/seed_migrated_cronjobs.sql',
+        sampleSession.id,
+        sampleSession.connection_id,
+      )
+      expect(execSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          source_kind: 'file',
+          source_name: 'seed_migrated_cronjobs.sql',
+        }),
+        expect.any(AbortSignal),
+      )
+    })
+  })
 })

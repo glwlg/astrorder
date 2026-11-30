@@ -19,19 +19,22 @@ import (
 )
 
 const (
-	ClientPerfPath      = "/api/v1/telemetry/client-perf"
-	defaultMaxFileBytes = 5 * 1024 * 1024 // 5 MB active + 5 MB rotated (.1) = 10 MB cap
-	maxBodyBytes        = 128 * 1024
-	maxTrackedClients   = 64
-	maxRecentRecords    = 100
+	ClientPerfPath          = "/api/v1/telemetry/client-perf"
+	ClientPerfDashboardPath = "/api/v1/telemetry/client-perf/dashboard"
+	defaultMaxFileBytes     = 5 * 1024 * 1024 // 5 MB active + 5 MB rotated (.1) = 10 MB cap
+	maxBodyBytes            = 128 * 1024
+	maxTrackedClients       = 64
+	maxRecentRecords        = 100
 )
 
 // Options configures the local client performance telemetry collector.
 type Options struct {
 	Authorizer   *auth.Authenticator
 	TelemetryDir string
+	LogsDir      string
 	MaxFileBytes int64
 	Logger       *slog.Logger
+	Now          func() time.Time
 }
 
 type clientRecord struct {
@@ -47,8 +50,10 @@ type clientRecord struct {
 type Handler struct {
 	authorizer   *auth.Authenticator
 	telemetryDir string
+	logsDir      string
 	maxFileBytes int64
 	logger       *slog.Logger
+	now          func() time.Time
 
 	mu        sync.Mutex
 	clients   map[string]*clientRecord
@@ -58,10 +63,13 @@ type Handler struct {
 
 // Matches returns true when method and path belong to the telemetry package.
 func Matches(method, path string) bool {
-	if path != ClientPerfPath {
-		return false
+	if path == ClientPerfPath {
+		return method == http.MethodPost || method == http.MethodGet || method == http.MethodDelete
 	}
-	return method == http.MethodPost || method == http.MethodGet || method == http.MethodDelete
+	if path == ClientPerfDashboardPath {
+		return method == http.MethodGet
+	}
+	return false
 }
 
 // NewHandler constructs a local telemetry HTTP handler.
@@ -74,11 +82,17 @@ func NewHandler(opts Options) *Handler {
 	if logger == nil {
 		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
+	nowFn := opts.Now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
 	return &Handler{
 		authorizer:   opts.Authorizer,
 		telemetryDir: strings.TrimSpace(opts.TelemetryDir),
+		logsDir:      strings.TrimSpace(opts.LogsDir),
 		maxFileBytes: maxBytes,
 		logger:       logger,
+		now:          nowFn,
 		clients:      make(map[string]*clientRecord),
 	}
 }
@@ -91,6 +105,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	w.Header().Set("Cache-Control", "no-store")
+	if r.URL.Path == ClientPerfDashboardPath {
+		if r.Method != http.MethodGet {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"detail": "Method Not Allowed"})
+			return
+		}
+		h.handleDashboard(w, r)
+		return
+	}
 	switch r.Method {
 	case http.MethodPost:
 		h.handleIngest(w, r)
@@ -124,7 +146,7 @@ func (h *Handler) handleIngest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	now := time.Now().UTC().Format(time.RFC3339Nano)
+	now := h.now().UTC().Format(time.RFC3339Nano)
 	serverRuntime := captureServerRuntime()
 	payload["server_received_at"] = now
 	payload["server_runtime"] = serverRuntime

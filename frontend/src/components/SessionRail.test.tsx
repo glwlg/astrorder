@@ -665,4 +665,27 @@ describe('SessionRail local handoff', () => {
     view.unmount()
     vi.unstubAllGlobals()
   })
+
+  it('copies the project workspace path from the project action menu', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    })
+
+    const view = render(
+      <MantineProvider>
+        <SessionRail sessions={sessions} agents={agents} projects={projects} onSelect={vi.fn()} />
+      </MantineProvider>,
+    )
+
+    const project = within(view.container).getByRole('button', { name: /空项目.*0 个会话/ })
+    fireEvent.contextMenu(project)
+
+    const copyPathItem = await screen.findByRole('menuitem', { name: '复制项目路径' })
+    fireEvent.click(copyPathItem)
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith('/empty'))
+
+    view.unmount()
+  })
 })

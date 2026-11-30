@@ -113,4 +113,39 @@ describe('scheduleReminderHelper', () => {
       '请至少选择一个星期',
     )
   })
+
+  it('supports visual cron mode and patrol mode payloads & validation', () => {
+    const now = new Date('2026-11-30T01:00:00Z')
+    const base = {
+      ...createEmptyReminderDraft('agent-1::sess-stock', now),
+      name: '早盘巡检',
+      prompt: '检查早盘行情缺口',
+      mode: 'cron' as const,
+      cronExpr: '40 9 * * 1-5',
+      timezone: 'Asia/Shanghai',
+      patrolMode: true,
+      alertKeywords: '缺口,超时',
+    }
+
+    expect(reminderToCronExpr(base)).toBe('40 9 * * 1-5')
+    expect(validateReminderDraft(base, now)).toBeNull()
+    expect(validateReminderDraft({ ...base, cronExpr: '99 9 * * *' }, now)).toContain('分钟')
+    expect(formatReminderHumanSummary(base)).toBe(
+      '每个工作日 09:40 自动提醒（巡检模式：正常静默、异常强提醒）',
+    )
+
+    const payload = buildReminderSchedulePayload(base, 'agent-1', 'Asia/Shanghai')
+    expect(payload).toEqual({
+      agent_id: 'agent-1',
+      name: '早盘巡检',
+      prompt: '检查早盘行情缺口',
+      enabled: true,
+      schedule_kind: 'cron',
+      cron_expr: '40 9 * * 1-5',
+      timezone: 'Asia/Shanghai',
+      when_busy: 'skip',
+      patrol_mode: true,
+      alert_keywords: '缺口,超时',
+    })
+  })
 })

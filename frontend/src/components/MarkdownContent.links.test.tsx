@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MantineProvider } from '@mantine/core'
 import { afterEach } from 'vitest'
 import { MarkdownContent } from './MarkdownContent'
@@ -96,5 +96,98 @@ describe('MarkdownContent Links Handling', () => {
     const state = useSidecarStore.getState()
     expect(state.activeTabId).toBe(`filetree:${mockSession.id}`)
     expect(state.tabs[0].artifact?.metadata?.revealPath).toBe('C:/workspace/test/dist/setup.exe')
+  })
+
+  it('resolves backticked relative SQL path to adjacent explicit file:/// isolated-clone target on right-click copy', async () => {
+    const writeTextSpy = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText: writeTextSpy },
+      configurable: true,
+    })
+    const opsSession: Session = {
+      id: 'sess-opscore',
+      agent_id: 'ssh-antigravity',
+      title: 'Go重构架构师',
+      workspace: '/home/luwei/workspace/OpsCore',
+      connection_id: 'ssh-wsl',
+      status: 'idle',
+      updated_at: '2026-11-30T09:00:00Z',
+    }
+    vi.spyOn(api, 'getWorkspaceRootFiles').mockResolvedValue({ root: opsSession.workspace!, items: [] })
+    vi.spyOn(api, 'checkWorkspaceFiles').mockResolvedValue({ existing: [] })
+
+    const md =
+      '2. 在数据库管理工具打开并执行纯 SQL 文件：\n' +
+      '   - `backend/migrations/job-scheduler/seed_migrated_cronjobs.sql`（[查看](file:///tmp/opscore-jobscheduler/backend/migrations/job-scheduler/seed_migrated_cronjobs.sql)）'
+
+    render(
+      <MantineProvider>
+        <MarkdownContent value={md} session={opsSession} />
+      </MantineProvider>,
+    )
+
+    const sqlFileBtn = screen.getByRole('button', {
+      name: 'backend/migrations/job-scheduler/seed_migrated_cronjobs.sql',
+    })
+    fireEvent.contextMenu(sqlFileBtn)
+    const copyPathItem = await screen.findByRole('menuitem', { name: '复制路径' })
+    fireEvent.click(copyPathItem)
+
+    await waitFor(() => {
+      expect(writeTextSpy).toHaveBeenCalledWith(
+        '/tmp/opscore-jobscheduler/backend/migrations/job-scheduler/seed_migrated_cronjobs.sql',
+      )
+    })
+    vi.restoreAllMocks()
+  })
+
+  it('resolves standalone backticked relative path via backend resolved_paths worktree/clone fallback', async () => {
+    const writeTextSpy = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText: writeTextSpy },
+      configurable: true,
+    })
+    const opsSession: Session = {
+      id: 'sess-opscore-2',
+      agent_id: 'ssh-antigravity',
+      title: 'Go重构架构师',
+      workspace: '/home/luwei/workspace/OpsCore',
+      connection_id: 'ssh-wsl',
+      status: 'idle',
+      updated_at: '2026-11-30T09:00:00Z',
+    }
+    vi.spyOn(api, 'getWorkspaceRootFiles').mockResolvedValue({ root: opsSession.workspace!, items: [] })
+    vi.spyOn(api, 'checkWorkspaceFiles').mockResolvedValue({
+      existing: ['backend/migrations/job-scheduler/enable_migrated_schedules_template.sql'],
+      resolved_paths: {
+        'backend/migrations/job-scheduler/enable_migrated_schedules_template.sql':
+          '/tmp/opscore-jobscheduler/backend/migrations/job-scheduler/enable_migrated_schedules_template.sql',
+      },
+    })
+
+    const md = '请执行 `backend/migrations/job-scheduler/enable_migrated_schedules_template.sql` 完成割接。'
+    render(
+      <MantineProvider>
+        <MarkdownContent value={md} session={opsSession} />
+      </MantineProvider>,
+    )
+
+    await waitFor(() => {
+      expect(api.checkWorkspaceFiles).toHaveBeenCalled()
+    })
+
+    const sqlFileBtn = screen.getByRole('button', {
+      name: 'backend/migrations/job-scheduler/enable_migrated_schedules_template.sql',
+    })
+    fireEvent.contextMenu(sqlFileBtn)
+    const copyPathItem = await screen.findByRole('menuitem', { name: '复制路径' })
+    fireEvent.click(copyPathItem)
+
+    await waitFor(() => {
+      expect(writeTextSpy).toHaveBeenCalledWith(
+        '/tmp/opscore-jobscheduler/backend/migrations/job-scheduler/enable_migrated_schedules_template.sql',
+      )
+    })
+    vi.restoreAllMocks()
   })
 })

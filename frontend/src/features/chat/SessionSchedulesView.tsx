@@ -3,6 +3,7 @@ import { Modal, Switch, Tooltip } from '@mantine/core'
 import { notifications } from '@mantine/notifications'
 import { useQueryClient } from '@tanstack/react-query'
 import {
+  IconAlertTriangle,
   IconArrowLeft,
   IconArrowUpRight,
   IconClock,
@@ -10,14 +11,19 @@ import {
   IconListDetails,
   IconPlayerPlay,
   IconPlus,
+  IconShieldCheck,
   IconTrash,
 } from '@tabler/icons-react'
 import { api } from '../../api/client'
+import { CronBuilder } from '../../components/CronBuilder'
+import { DEFAULT_CRON_TIMEZONE, describeCronZh, parseCron } from '../../components/cronParser'
 import type {
   Agent,
   Session,
   SessionSchedule,
+  SessionScheduleInput,
   SessionScheduleKind,
+  SessionSchedulePatch,
   SessionScheduleWhenBusy,
 } from '../../domain/types'
 import {
@@ -43,6 +49,21 @@ export interface SessionSchedulesViewProps {
   compact?: boolean
 }
 
+export type PatrolStatus = '' | 'ok' | 'alert'
+
+export interface PatrolScheduleFields {
+  patrol_mode?: boolean
+  alert_keywords?: string
+  last_patrol_status?: PatrolStatus
+  last_patrol_summary?: string
+}
+
+type ExtendedSessionSchedule = SessionSchedule & PatrolScheduleFields
+type ExtendedSessionScheduleInput = SessionScheduleInput &
+  Pick<PatrolScheduleFields, 'patrol_mode' | 'alert_keywords'>
+type ExtendedSessionSchedulePatch = SessionSchedulePatch &
+  Pick<PatrolScheduleFields, 'patrol_mode' | 'alert_keywords'>
+
 type ScheduleMode = 'daily' | 'weekdays' | 'weekly' | 'interval' | 'once' | 'cron'
 
 interface FormState {
@@ -55,7 +76,10 @@ interface FormState {
   intervalMinutes: number
   onceLocal: string
   cronExpr: string
+  timezone: string
   whenBusy: SessionScheduleWhenBusy
+  patrolMode: boolean
+  alertKeywords: string
 }
 
 const WEEKDAY_ITEMS = [
@@ -100,6 +124,11 @@ function isoToLocalInput(iso?: string): string {
   return `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}T${pad(dt.getHours())}:${pad(dt.getMinutes())}`
 }
 
+function defaultScheduleTimezone(): string {
+  const tz = browserTimezone()
+  return tz && tz !== 'Local' ? tz : DEFAULT_CRON_TIMEZONE
+}
+
 function emptyForm(): FormState {
   return {
     editingId: null,
@@ -110,12 +139,16 @@ function emptyForm(): FormState {
     weekdayMask: 62,
     intervalMinutes: 60,
     onceLocal: defaultOnceLocalValue(),
-    cronExpr: '0 9 * * 1-5',
+    cronExpr: '40 9 * * 1-5',
+    timezone: defaultScheduleTimezone(),
     whenBusy: 'skip',
+    patrolMode: false,
+    alertKeywords: '',
   }
 }
 
 function formFromSchedule(item: SessionSchedule): FormState {
+  const ext = item as ExtendedSessionSchedule
   let mode: ScheduleMode = 'daily'
   if (item.schedule_kind === 'weekly') {
     mode = item.weekday_mask === 62 ? 'weekdays' : 'weekly'
@@ -135,9 +168,20 @@ function formFromSchedule(item: SessionSchedule): FormState {
     weekdayMask: item.weekday_mask || 62,
     intervalMinutes: item.interval_minutes || 60,
     onceLocal: isoToLocalInput(item.run_at),
-    cronExpr: item.cron_expr || '0 9 * * 1-5',
+    cronExpr: item.cron_expr || '40 9 * * 1-5',
+    timezone: item.timezone && item.timezone !== 'Local' ? item.timezone : defaultScheduleTimezone(),
     whenBusy: item.when_busy === 'queue' ? 'queue' : 'skip',
+    patrolMode: Boolean(ext.patrol_mode),
+    alertKeywords: ext.alert_keywords || '',
   }
+}
+
+function formatScheduleLabel(item: SessionSchedule): string {
+  if (item.schedule_kind === 'cron' && item.cron_expr) {
+    const parsed = parseCron(item.cron_expr)
+    if (parsed.ok) return describeCronZh(parsed.parsed)
+  }
+  return formatScheduleSummary(item)
 }
 
 function buildSpecPayload(form: FormState): {
@@ -149,7 +193,7 @@ function buildSpecPayload(form: FormState): {
   run_at?: string
   timezone: string
 } {
-  const timezone = browserTimezone()
+  const timezone = form.timezone || defaultScheduleTimezone()
   switch (form.mode) {
     case 'daily':
       return { schedule_kind: 'daily', daily_time: form.dailyTime, timezone }
@@ -220,11 +264,16 @@ export function SessionSchedulesView({
   }
 
   const specPayload = useMemo(() => (form ? buildSpecPayload(form) : null), [form])
+  const cronValidation = useMemo(
+    () => (form?.mode === 'cron' ? parseCron(form.cronExpr) : null),
+    [form?.cronExpr, form?.mode],
+  )
 
   useEffect(() => {
-    if (!specPayload) {
+    if (!specPayload || form?.mode === 'cron') {
       setPreviewRuns([])
       setPreviewError(null)
+      setPreviewLoading(false)
       return
     }
     let cancelled = false
@@ -250,7 +299,7 @@ export function SessionSchedulesView({
       cancelled = true
       window.clearTimeout(timer)
     }
-  }, [specPayload])
+  }, [form?.mode, specPayload])
 
   const showApprovalHint = useMemo(() => {
     if (!isAntigravityAgent(agent)) return false
@@ -271,26 +320,36 @@ export function SessionSchedulesView({
       notifications.show({ color: 'red', message: '请填写定时发送的提示词' })
       return
     }
+    if (form.mode === 'cron' && cronValidation && !cronValidation.ok) {
+      notifications.show({ color: 'red', message: cronValidation.error })
+      return
+    }
     const spec = buildSpecPayload(form)
     setSaving(true)
     try {
       if (form.editingId) {
-        await api.updateSessionSchedule(form.editingId, {
+        const patchPayload: ExtendedSessionSchedulePatch = {
           name: form.name.trim(),
           prompt,
           when_busy: form.whenBusy,
+          patrol_mode: form.patrolMode,
+          alert_keywords: form.alertKeywords.trim(),
           ...spec,
-        })
+        }
+        await api.updateSessionSchedule(form.editingId, patchPayload as SessionSchedulePatch)
         notifications.show({ color: 'teal', message: '已更新定时任务' })
       } else {
-        await api.createSessionSchedule(session.id, {
+        const createPayload: ExtendedSessionScheduleInput = {
           agent_id: session.agent_id,
           name: form.name.trim(),
           prompt,
           enabled: true,
           when_busy: form.whenBusy,
+          patrol_mode: form.patrolMode,
+          alert_keywords: form.alertKeywords.trim(),
           ...spec,
-        })
+        }
+        await api.createSessionSchedule(session.id, createPayload as SessionScheduleInput)
         notifications.show({ color: 'teal', message: '已创建定时任务' })
       }
       await invalidateAll()
@@ -354,7 +413,10 @@ export function SessionSchedulesView({
   if (isOfficeMode) return null
 
   if (form) {
-    const canSave = Boolean(form.prompt.trim()) && !previewError && !saving
+    const canSave =
+      Boolean(form.prompt.trim()) &&
+      !saving &&
+      (form.mode === 'cron' ? Boolean(cronValidation?.ok) : !previewError)
     return (
       <div className={`sched-panel${compact ? ' is-compact' : ''}`}>
         <div className="swarm-detail-nav">
@@ -510,32 +572,79 @@ export function SessionSchedulesView({
           )}
 
           {form.mode === 'cron' && (
-            <label className="sched-field">
-              <span>5 段 Cron 表达式（分 时 日 月 周）</span>
-              <input
-                type="text"
-                className="sched-input is-mono"
-                placeholder="0 9 * * 1-5"
+            <div className="sched-field">
+              <span>可视化 Cron 配置</span>
+              <CronBuilder
                 value={form.cronExpr}
-                onChange={(e) => setForm({ ...form, cronExpr: e.target.value })}
+                onChange={(cronExpr) => setForm({ ...form, cronExpr })}
+                timezone={form.timezone}
+                onTimezoneChange={(timezone) => setForm({ ...form, timezone })}
+                showTimezoneSelect
+                disabled={saving}
+                compact={compact}
               />
-            </label>
+            </div>
           )}
 
-          <div className="sched-preview-box">
-            <span className="sched-preview-label">未来触发预览（{browserTimezone()}）</span>
-            {previewLoading ? (
-              <span className="sched-preview-muted">计算中…</span>
-            ) : previewError ? (
-              <span className="sched-preview-error">{previewError}</span>
-            ) : previewRuns.length === 0 ? (
-              <span className="sched-preview-error">所选时间已过期，请选择未来时间</span>
-            ) : (
-              <ul className="sched-preview-list">
-                {previewRuns.map((iso) => (
-                  <li key={iso}>{formatRunPreview(iso)}</li>
-                ))}
-              </ul>
+          {form.mode !== 'cron' && (
+            <div className="sched-preview-box">
+              <span className="sched-preview-label">未来触发预览（{form.timezone}）</span>
+              {previewLoading ? (
+                <span className="sched-preview-muted">计算中…</span>
+              ) : previewError ? (
+                <span className="sched-preview-error">{previewError}</span>
+              ) : previewRuns.length === 0 ? (
+                <span className="sched-preview-error">所选时间已过期，请选择未来时间</span>
+              ) : (
+                <ul className="sched-preview-list">
+                  {previewRuns.map((iso) => (
+                    <li key={iso}>{formatRunPreview(iso)}</li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+
+          <div
+            className="sched-field"
+            style={{
+              padding: '8px 10px',
+              borderRadius: 9,
+              border: '1px solid rgb(112 89 137 / 16%)',
+              background: form.patrolMode ? 'rgb(20 166 122 / 6%)' : 'transparent',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                <span style={{ color: 'var(--astr-text)', fontWeight: 600 }}>
+                  巡检模式（正常静默、异常强提醒）
+                </span>
+                <span style={{ fontSize: 10.5, fontWeight: 400, color: 'var(--astr-muted)' }}>
+                  全绿巡检静默归档；命中异常关键词或执行失败时发出强提醒并置顶待办中心。
+                </span>
+              </div>
+              <Switch
+                size="xs"
+                color="teal"
+                checked={form.patrolMode}
+                disabled={saving}
+                aria-label="巡检模式（正常静默、异常强提醒）"
+                onChange={(e) => setForm({ ...form, patrolMode: e.currentTarget.checked })}
+              />
+            </div>
+            {form.patrolMode && (
+              <label className="sched-field" style={{ marginTop: 6 }}>
+                <span>自定义异常告警关键词（可选，留空使用内置规则）</span>
+                <input
+                  type="text"
+                  className="sched-input"
+                  aria-label="异常告警关键词"
+                  placeholder="默认：失败,报错,异常,超时,缺口,中断,告警,failed,error,timeout,exception,critical"
+                  value={form.alertKeywords}
+                  disabled={saving}
+                  onChange={(e) => setForm({ ...form, alertKeywords: e.target.value })}
+                />
+              </label>
             )}
           </div>
 
@@ -635,14 +744,30 @@ export function SessionSchedulesView({
       ) : (
         <div className="sched-list">
           {schedules.map((item) => {
+            const ext = item as ExtendedSessionSchedule
             const statusInfo = item.last_status ? STATUS_META[item.last_status] : undefined
             const nextLabel = item.enabled ? formatNextRunChip(item.next_run_at) : ''
             const isBusy = busyId === item.id
             const isConfirming = confirmDeleteId === item.id
+            const isPatrolAlert = Boolean(ext.patrol_mode && ext.last_patrol_status === 'alert')
+            const isPatrolOk = Boolean(ext.patrol_mode && ext.last_patrol_status === 'ok')
             return (
               <article
                 key={item.id}
                 className={`sched-card${item.enabled ? '' : ' is-paused'}`}
+                style={
+                  isPatrolAlert
+                    ? {
+                        borderColor: 'rgba(225, 29, 72, 0.45)',
+                        borderLeft: '3px solid #e11d48',
+                        background: 'rgba(225, 29, 72, 0.05)',
+                      }
+                    : isPatrolOk
+                      ? {
+                          borderLeft: '3px solid #14a67a',
+                        }
+                      : undefined
+                }
               >
                 <div className="sched-card-top">
                   <strong title={item.name}>{item.name}</strong>
@@ -657,9 +782,31 @@ export function SessionSchedulesView({
                 </div>
 
                 <div className="swarm-meta-chips">
-                  <span className="swarm-meta-chip">{formatScheduleSummary(item)}</span>
+                  <span
+                    className="swarm-meta-chip"
+                    title={item.schedule_kind === 'cron' ? item.cron_expr : undefined}
+                  >
+                    {formatScheduleLabel(item)}
+                  </span>
                   {nextLabel && (
                     <span className="swarm-meta-chip is-accent">下次 {nextLabel}</span>
+                  )}
+                  {ext.patrol_mode && (
+                    <span
+                      className={`sched-status-pill ${
+                        isPatrolAlert ? 'is-err' : isPatrolOk ? 'is-ok' : 'is-muted'
+                      }`}
+                      style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}
+                    >
+                      {isPatrolAlert ? (
+                        <IconAlertTriangle size={11} aria-hidden="true" />
+                      ) : (
+                        <IconShieldCheck size={11} aria-hidden="true" />
+                      )}
+                      <span>
+                        {isPatrolAlert ? '巡检异常' : isPatrolOk ? '巡检正常' : '巡检模式'}
+                      </span>
+                    </span>
                   )}
                   {!item.enabled && item.pause_reason === 'completed' && (
                     <span className="swarm-meta-chip">已完成</span>
@@ -668,6 +815,23 @@ export function SessionSchedulesView({
                     {item.when_busy === 'queue' ? '忙时排队' : '忙时跳过'}
                   </span>
                 </div>
+
+                {ext.patrol_mode && ext.last_patrol_summary && (
+                  <p
+                    className="sched-prompt-snippet"
+                    style={{
+                      padding: '4px 7px',
+                      borderRadius: 6,
+                      fontSize: 11,
+                      color: isPatrolAlert ? '#c92a2a' : '#0f7a5a',
+                      background: isPatrolAlert
+                        ? 'rgba(225, 29, 72, 0.09)'
+                        : 'rgba(20, 166, 122, 0.09)',
+                    }}
+                  >
+                    {ext.last_patrol_summary}
+                  </p>
+                )}
 
                 <p className="sched-prompt-snippet">{item.prompt}</p>
 
@@ -769,11 +933,21 @@ export function SessionSchedulesView({
           ) : (
             <div className="sched-all-list">
               {(allSchedulesQuery.data || []).map((item) => {
+                const ext = item as ExtendedSessionSchedule
                 const statusInfo = item.last_status ? STATUS_META[item.last_status] : undefined
+                const isPatrolAlert = Boolean(ext.patrol_mode && ext.last_patrol_status === 'alert')
+                const isPatrolOk = Boolean(ext.patrol_mode && ext.last_patrol_status === 'ok')
                 return (
                   <div
                     key={item.id}
                     className={`sched-all-row${item.enabled ? '' : ' is-paused'}`}
+                    style={
+                      isPatrolAlert
+                        ? { borderColor: 'rgba(225, 29, 72, 0.45)', borderLeft: '3px solid #e11d48' }
+                        : isPatrolOk
+                          ? { borderLeft: '3px solid #14a67a' }
+                          : undefined
+                    }
                   >
                     <div className="sched-all-main">
                       <div className="sched-all-title">
@@ -788,10 +962,19 @@ export function SessionSchedulesView({
                         )}
                       </div>
                       <div className="swarm-meta-chips">
-                        <span className="swarm-meta-chip">{formatScheduleSummary(item)}</span>
+                        <span className="swarm-meta-chip">{formatScheduleLabel(item)}</span>
                         {item.enabled && item.next_run_at && (
                           <span className="swarm-meta-chip is-accent">
                             下次 {formatNextRunChip(item.next_run_at)}
+                          </span>
+                        )}
+                        {ext.patrol_mode && (
+                          <span
+                            className={`sched-status-pill ${
+                              isPatrolAlert ? 'is-err' : isPatrolOk ? 'is-ok' : 'is-muted'
+                            }`}
+                          >
+                            {isPatrolAlert ? '异常' : isPatrolOk ? '正常' : '巡检模式'}
                           </span>
                         )}
                         {statusInfo && (
@@ -800,6 +983,14 @@ export function SessionSchedulesView({
                           </span>
                         )}
                       </div>
+                      {ext.patrol_mode && ext.last_patrol_summary && (
+                        <p
+                          className="sched-prompt-snippet"
+                          style={{ color: isPatrolAlert ? '#c92a2a' : '#0f7a5a' }}
+                        >
+                          {ext.last_patrol_summary}
+                        </p>
+                      )}
                       <p className="sched-prompt-snippet">{item.prompt}</p>
                     </div>
                     <div className="sched-all-controls">

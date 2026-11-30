@@ -283,6 +283,62 @@ func TestFilesRawSupportsVideoRangeAndHead(t *testing.T) {
 	}
 }
 
+func TestFilesTreeHideHiddenAndManualHiddenNavigation(t *testing.T) {
+	root := t.TempDir()
+	for _, dir := range []string{
+		"workspace",
+		".config",
+		".config/sub",
+		".cache",
+		"$Recycle.Bin",
+		"System Volume Information",
+		"lost+found",
+		"FOUND.000",
+	} {
+		if err := os.MkdirAll(filepath.Join(root, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	handler := testHandler(root, fakeStore{}, nil, nil)
+
+	// Default tree (code explorer) still includes dot-directories like .config.
+	defaultRes := call(t, handler, http.MethodGet, "/api/v1/files/tree?depth=1&path="+queryEscape(root), nil)
+	if defaultRes.Code != http.StatusOK || !strings.Contains(defaultRes.Body.String(), `".config"`) {
+		t.Fatalf("default tree should keep .config: %d %s", defaultRes.Code, defaultRes.Body.String())
+	}
+
+	// Picker tree (hide_hidden=1) hides dot-folders and Windows/Linux system junk folders.
+	pickerRes := call(t, handler, http.MethodGet, "/api/v1/files/tree?depth=1&hide_hidden=1&path="+queryEscape(root), nil)
+	if pickerRes.Code != http.StatusOK {
+		t.Fatalf("picker tree=%d %s", pickerRes.Code, pickerRes.Body.String())
+	}
+	var listed targetfs.ListResult
+	if err := json.Unmarshal(pickerRes.Body.Bytes(), &listed); err != nil {
+		t.Fatal(err)
+	}
+	names := make([]string, 0, len(listed.Items))
+	for _, item := range listed.Items {
+		names = append(names, item.Name)
+	}
+	if !reflect.DeepEqual(names, []string{"workspace"}) {
+		t.Fatalf("hide_hidden=1 items=%v, want [workspace]", names)
+	}
+
+	// Manual navigation directly into a hidden directory still succeeds even with hide_hidden=1.
+	hiddenTarget := filepath.Join(root, ".config")
+	manualRes := call(t, handler, http.MethodGet, "/api/v1/files/tree?depth=1&hide_hidden=1&path="+queryEscape(hiddenTarget), nil)
+	if manualRes.Code != http.StatusOK {
+		t.Fatalf("manual hidden dir=%d %s", manualRes.Code, manualRes.Body.String())
+	}
+	var hiddenListed targetfs.ListResult
+	if err := json.Unmarshal(manualRes.Body.Bytes(), &hiddenListed); err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Clean(hiddenListed.Root) != filepath.Clean(hiddenTarget) || len(hiddenListed.Items) != 1 || hiddenListed.Items[0].Name != "sub" {
+		t.Fatalf("unexpected manual hidden listing: %+v", hiddenListed)
+	}
+}
+
 func testHandler(root string, store fakeStore, publisher Publisher, opener FileOpener) http.Handler {
 	resolver := targetfs.NewResolver(targetfs.ResolverOptions{Store: store, DefaultWorkspace: root, AllowedRoots: []string{root}, LocalStageRoots: []string{root}})
 	return NewHandler(Options{Authorizer: allowBrowser{}, Resolver: resolver, Publisher: publisher, Opener: opener, StagingRoot: filepath.Join(root, "stage")})

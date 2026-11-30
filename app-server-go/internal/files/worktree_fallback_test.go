@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"astrorder.dev/app-server/internal/targetfs"
 )
 
 func runGitForTest(t *testing.T, dir string, args ...string) {
@@ -180,5 +182,81 @@ func TestWorktreeFallbackResolvesRawExistsStageAndOpen(t *testing.T) {
 	forbiddenTreeRes := call(t, handler, http.MethodGet, "/api/v1/files/tree?path="+queryEscape(unrelatedDir)+"&session_id=sess-wave4&depth=2", nil)
 	if forbiddenTreeRes.Code != http.StatusForbidden {
 		t.Fatalf("tree on unrelated directory expected 403, got %d: %s", forbiddenTreeRes.Code, forbiddenTreeRes.Body.String())
+	}
+}
+
+func TestRegisteredShadowCloneFallbackResolvesRawAndExists(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is not available")
+	}
+	base := t.TempDir()
+	mainRepo := filepath.Join(base, "OpsCore")
+	cloneDir := filepath.Join(base, "opscore-jobscheduler")
+
+	if err := os.MkdirAll(mainRepo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(mainRepo, "README.md"), []byte("# OpsCore\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGitForTest(t, mainRepo, "init", "-b", "master")
+	runGitForTest(t, mainRepo, "add", "README.md")
+	runGitForTest(t, mainRepo, "commit", "-m", "init")
+	runGitForTest(t, base, "clone", "-q", mainRepo, cloneDir)
+	runGitForTest(t, cloneDir, "checkout", "-q", "-b", "feat/jobscheduler")
+
+	relSQL := filepath.Join("backend", "migrations", "job-scheduler", "seed_migrated_cronjobs.sql")
+	cloneSQL := filepath.Join(cloneDir, relSQL)
+	if err := os.MkdirAll(filepath.Dir(cloneSQL), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sqlBody := "SELECT 'jobscheduler_seed';\n"
+	if err := os.WriteFile(cloneSQL, []byte(sqlBody), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	targetfs.RegisterShadowCheckout(targetfs.LocalConnectionID, mainRepo, targetfs.WorktreeEntryWire{
+		Path:    cloneDir,
+		Branch:  "feat/jobscheduler",
+		IsClone: true,
+	})
+	defer targetfs.UnregisterShadowCheckout(targetfs.LocalConnectionID, mainRepo, cloneDir)
+
+	store := fakeStore{
+		session: map[string]any{
+			"id":            "sess-clone",
+			"workspace":     mainRepo,
+			"connection_id": "local",
+		},
+	}
+	handler := testHandler(mainRepo, store, &eventRecorder{}, &openRecorder{})
+
+	// 1. POST /api/v1/files/exists resolves missing SQL into the verified shadow clone
+	existsBody := `{"workspace":` + quote(mainRepo) + `,"session_id":"sess-clone","paths":["backend/migrations/job-scheduler/seed_migrated_cronjobs.sql"]}`
+	existsRes := call(t, handler, http.MethodPost, "/api/v1/files/exists", strings.NewReader(existsBody))
+	if existsRes.Code != http.StatusOK {
+		t.Fatalf("exists status = %d body = %s", existsRes.Code, existsRes.Body.String())
+	}
+	var existsPayload struct {
+		Existing      []string          `json:"existing"`
+		ResolvedPaths map[string]string `json:"resolved_paths"`
+	}
+	if err := json.Unmarshal(existsRes.Body.Bytes(), &existsPayload); err != nil {
+		t.Fatal(err)
+	}
+	gotResolved := existsPayload.ResolvedPaths["backend/migrations/job-scheduler/seed_migrated_cronjobs.sql"]
+	if !sameNormalizedPath(gotResolved, cloneSQL) {
+		t.Fatalf("resolved_paths = %q, want %q", gotResolved, cloneSQL)
+	}
+
+	// 2. GET /api/v1/files/raw falls back to the shadow clone and emits headers
+	mainMissingSQL := filepath.Join(mainRepo, relSQL)
+	rawRes := call(t, handler, http.MethodGet, "/api/v1/files/raw?path="+queryEscape(mainMissingSQL)+"&session_id=sess-clone", nil)
+	if rawRes.Code != http.StatusOK || rawRes.Body.String() != sqlBody {
+		t.Fatalf("raw status=%d body=%q", rawRes.Code, rawRes.Body.String())
+	}
+	wtHeader, _ := url.QueryUnescape(rawRes.Header().Get(headerWorktreePath))
+	if !sameNormalizedPath(wtHeader, cloneDir) {
+		t.Fatalf("X-Astrorder-Worktree-Path = %q, want %q", wtHeader, cloneDir)
 	}
 }

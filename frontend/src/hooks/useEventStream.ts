@@ -247,6 +247,10 @@ export function useEventStream(
     };
     let pendingDeltas: EventEnvelope[] = [];
     let deltaTimer: ReturnType<typeof setTimeout> | undefined;
+    let pendingStreamEvents: EventEnvelope[] = [];
+    let streamBatchTimer: ReturnType<typeof setTimeout> | undefined;
+    const STREAM_BATCH_WINDOW_MS = 32;
+    const STREAM_BATCH_MAX_SIZE = 128;
     const flushDeltas = () => {
       clearTimeout(deltaTimer);
       deltaTimer = undefined;
@@ -274,6 +278,85 @@ export function useEventStream(
       const applyEnd = typeof performance !== "undefined" ? performance.now() : Date.now();
       clientPerf.recordWsDeltaFlush(events.length, Math.max(0, applyEnd - applyStart));
     };
+    const flushStreamEvents = () => {
+      clearTimeout(streamBatchTimer);
+      streamBatchTimer = undefined;
+      if (!pendingStreamEvents.length) return;
+      const events = pendingStreamEvents;
+      pendingStreamEvents = [];
+      const store = useAstrorderStore.getState();
+      const knownTurns = new Map<string, Set<unknown>>();
+      const swarmTargets = new Map<string, { agentId: string; sessionId: string }>();
+      const typeCounts = new Map<string, number>();
+
+      for (const event of events) {
+        typeCounts.set(event.type, (typeCounts.get(event.type) || 0) + 1);
+        if (event.type === "message.upsert" && event.agent_id && event.session_id && event.data.turn_id) {
+          const key = scopeKey(event.agent_id, event.session_id);
+          let turns = knownTurns.get(key);
+          if (!turns) {
+            turns = new Set(Object.values(store.messages[key] || {}).map((row) => row.turn_id));
+            knownTurns.set(key, turns);
+          }
+          if (!turns.has(event.data.turn_id)) {
+            scheduleHookRefresh(event.agent_id, event.session_id);
+            turns.add(event.data.turn_id);
+          }
+        }
+        if (event.type === "task.upsert" && event.agent_id && event.session_id) {
+          const progress = event.data.progress as Record<string, unknown> | undefined;
+          const tool = typeof progress?.tool === "string" ? progress.tool : "";
+          if (progress?.source === "antigravity" && ["swarm", "invoke_subagent", "send_message"].includes(tool)) {
+            swarmTargets.set(scopeKey(event.agent_id, event.session_id), {
+              agentId: event.agent_id,
+              sessionId: event.session_id,
+            });
+          }
+        }
+      }
+
+      const applyStart = typeof performance !== "undefined" ? performance.now() : Date.now();
+      store.applyEvents(events);
+      const applyEnd = typeof performance !== "undefined" ? performance.now() : Date.now();
+      const elapsed = Math.max(0, applyEnd - applyStart);
+      let recordedElapsed = false;
+      for (const [evType, count] of typeCounts.entries()) {
+        clientPerf.recordWsEvent(evType, count, recordedElapsed ? 0 : elapsed);
+        recordedElapsed = true;
+      }
+      for (const target of swarmTargets.values()) {
+        invalidateSessionSwarm(target.agentId, target.sessionId);
+      }
+    };
+    const canBatchStreamEvent = (event: EventEnvelope, store: ReturnType<typeof useAstrorderStore.getState>): boolean => {
+      if (event.type === "task.live" || event.type === "token.usage") {
+        return true;
+      }
+      if (event.type === "task.upsert") {
+        const status = String(event.data.status || "");
+        const isNonTerminal = status === "running" || status === "queued" || status === "pending";
+        if (!isNonTerminal) return false;
+        return !(event.cursor > store.cursor && notificationForEvent(event));
+      }
+      if (event.type === "message.upsert") {
+        if (pendingDeltas.length > 0) return false;
+        if (event.cursor > store.cursor && notificationForEvent(event)) return false;
+        const data = event.data;
+        const role = String(data.role || "");
+        const kind = String(data.kind || "");
+        if (role === "tool" || kind === "tool" || kind === "thinking" || kind === "reasoning") {
+          return true;
+        }
+        const id = typeof data.id === "string" ? data.id : "";
+        const agentId = typeof data.agent_id === "string" ? data.agent_id : (event.agent_id || "");
+        const sessionId = typeof data.session_id === "string" ? data.session_id : (event.session_id || "");
+        if (id && agentId && sessionId && Boolean(store.messages[scopeKey(agentId, sessionId)]?.[id])) {
+          return true;
+        }
+        return false;
+      }
+      return false;
+    };
     let hiddenAt = typeof document !== "undefined" && document.visibilityState === "hidden" ? Date.now() : 0;
     let lastFullResumeAt = 0;
     let lastWakeResumeAt = 0;
@@ -289,7 +372,10 @@ export function useEventStream(
     const stop = connectEventStream({
       after: useAstrorderStore.getState().cursor,
       onStatus: status => {
-        if (status !== "connected") flushDeltas();
+        if (status !== "connected") {
+          flushDeltas();
+          flushStreamEvents();
+        }
         clientPerf.recordWsStatus(status);
         storeStatus(status);
       },
@@ -327,6 +413,7 @@ export function useEventStream(
       onEvent: (event) => {
         pluginEventBus.emitHostEvent(event as unknown as import("../features/extensions/pluginEventBus").HostStreamEvent);
         if (event.type === "message.delta" && event.cursor === 0) {
+          flushStreamEvents();
           const store = useAstrorderStore.getState();
           const { id, agent_id: agentId, session_id: sessionId } = event.data;
           if (typeof id === "string" && typeof agentId === "string" && typeof sessionId === "string"
@@ -349,7 +436,18 @@ export function useEventStream(
           return;
         }
         if (isRawMessageDelta(event)) return;
+        const currentStore = useAstrorderStore.getState();
+        if (canBatchStreamEvent(event, currentStore)) {
+          if (event.type === "token.usage") {
+            invalidateSessionUsage(event.session_id, event.agent_id);
+          }
+          pendingStreamEvents.push(event);
+          if (pendingStreamEvents.length >= STREAM_BATCH_MAX_SIZE) flushStreamEvents();
+          else if (!streamBatchTimer) streamBatchTimer = setTimeout(flushStreamEvents, STREAM_BATCH_WINDOW_MS);
+          return;
+        }
         flushDeltas();
+        flushStreamEvents();
         const store = useAstrorderStore.getState();
         const notification =
           event.cursor > store.cursor ? notificationForEvent(event) : null;
@@ -741,6 +839,7 @@ export function useEventStream(
     });
     return () => {
       flushDeltas();
+      flushStreamEvents();
       disposed = true;
       if (typeof document !== "undefined") {
         document.removeEventListener("visibilitychange", onDocVisibilityChange);

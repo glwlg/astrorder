@@ -33,11 +33,13 @@ import {
 import { AgentBrandIcon } from '../../components/AgentBrandIcon'
 import { ArtifactReviewCard } from '../../components/ArtifactReviewCard'
 import { AsyncUserInputCard } from '../../components/AsyncUserInputCard'
+import { CronBuilder } from '../../components/CronBuilder'
+import { DEFAULT_CRON_TIMEZONE, describeCronZh, parseCron } from '../../components/cronParser'
 import { UserInputCard } from '../../components/UserInputCard'
 import { formatRelativeTime, sessionActivityStatus } from '../../components/sessionRailModel'
 import type { ActionInboxItem, ActionInboxKind } from '../../domain/actionInbox'
 import { newCommandId, scopeKey } from '../../domain/semantics'
-import type { Command, SessionSchedule } from '../../domain/types'
+import type { Command, SessionSchedule, SessionScheduleInput } from '../../domain/types'
 import { selectSessions, useAstrorderStore } from '../../state/store'
 import { useShallow } from 'zustand/react/shallow'
 import { useIsOfficeProfile } from '../office/appProfile'
@@ -47,8 +49,12 @@ import {
   buildReminderSchedulePayload,
   createEmptyReminderDraft,
   formatReminderHumanSummary,
+  isPatrolAlertSchedule,
+  isPatrolOkSchedule,
   REMINDER_WEEKDAY_ITEMS,
+  sortSchedulesForInbox,
   validateReminderDraft,
+  type PatrolSessionSchedule,
   type ReminderDraft,
   type ReminderTriggerMode,
 } from './scheduleReminderHelper'
@@ -82,7 +88,10 @@ function formatScheduleCadence(s: SessionSchedule): string {
     return `${formatWeekdayMask(s.weekday_mask)} ${s.daily_time}`
   }
   if (s.schedule_kind === 'once' && s.run_at) return `单次 ${s.run_at.slice(0, 16).replace('T', ' ')}`
-  if (s.cron_expr) return s.cron_expr
+  if (s.cron_expr) {
+    const parsed = parseCron(s.cron_expr)
+    return parsed.ok ? describeCronZh(parsed.parsed) : s.cron_expr
+  }
   return '定时任务'
 }
 
@@ -153,9 +162,18 @@ export function ActionInboxView({ compact = false, onOpenSession }: ActionInboxV
     return dueTodos + dueMeetings
   }, [meetingActions, openTodos])
 
+  const patrolAlertSchedules = useMemo<PatrolSessionSchedule[]>(
+    () => schedules.filter((s) => isPatrolAlertSchedule(s)).map((s) => s as PatrolSessionSchedule),
+    [schedules],
+  )
+
   const tabs = useMemo<Array<{ id: InboxFilter; label: string; count: number }>>(() => {
     const list: Array<{ id: InboxFilter; label: string; count: number }> = [
-      { id: 'all', label: '全部', count: openTodos.length + meetingActions.length + items.length },
+      {
+        id: 'all',
+        label: '全部',
+        count: openTodos.length + meetingActions.length + items.length + patrolAlertSchedules.length,
+      },
       { id: 'today', label: '今天 / 逾期', count: todayCount },
       { id: 'todo', label: '个人待办', count: openTodos.length },
       { id: 'meeting', label: '会议行动项', count: meetingActions.length },
@@ -173,6 +191,7 @@ export function ActionInboxView({ compact = false, onOpenSession }: ActionInboxV
     items.length,
     meetingActions.length,
     openTodos.length,
+    patrolAlertSchedules.length,
     schedules,
     todayCount,
   ])
@@ -226,13 +245,26 @@ export function ActionInboxView({ compact = false, onOpenSession }: ActionInboxV
     )
   }, [filter, items, normalizedQuery])
 
-  const visibleSchedules = useMemo(() => {
-    if (filter !== 'schedule') return []
-    if (!normalizedQuery) return schedules
-    return schedules.filter(
+  const visiblePinnedPatrolAlerts = useMemo<PatrolSessionSchedule[]>(() => {
+    if (filter !== 'all') return []
+    if (!normalizedQuery) return patrolAlertSchedules
+    return patrolAlertSchedules.filter(
       (s) =>
         (s.name || '').toLowerCase().includes(normalizedQuery) ||
+        (s.last_patrol_summary || '').toLowerCase().includes(normalizedQuery) ||
         (s.prompt || '').toLowerCase().includes(normalizedQuery),
+    )
+  }, [filter, normalizedQuery, patrolAlertSchedules])
+
+  const visibleSchedules = useMemo<PatrolSessionSchedule[]>(() => {
+    if (filter !== 'schedule') return []
+    const sorted = sortSchedulesForInbox(schedules)
+    if (!normalizedQuery) return sorted
+    return sorted.filter(
+      (s) =>
+        (s.name || '').toLowerCase().includes(normalizedQuery) ||
+        (s.prompt || '').toLowerCase().includes(normalizedQuery) ||
+        (s.last_patrol_summary || '').toLowerCase().includes(normalizedQuery),
     )
   }, [filter, normalizedQuery, schedules])
 
@@ -485,7 +517,7 @@ export function ActionInboxView({ compact = false, onOpenSession }: ActionInboxV
     setReminderSaving(true)
     try {
       const payload = buildReminderSchedulePayload(reminderDraft, target.agent_id)
-      await api.createSessionSchedule(target.id, payload)
+      await api.createSessionSchedule(target.id, payload as SessionScheduleInput)
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['astrorder', 'schedules-all'] }),
         queryClient.invalidateQueries({ queryKey: ['astrorder', 'session-schedules'] }),
@@ -607,6 +639,7 @@ export function ActionInboxView({ compact = false, onOpenSession }: ActionInboxV
   const dismissableCount = items.filter((i) => i.kind === 'ready' || i.kind === 'error').length
 
   const isEmptyView =
+    visiblePinnedPatrolAlerts.length === 0 &&
     visibleOpenTodos.length === 0 &&
     visibleMeetingActions.length === 0 &&
     visibleAgentItems.length === 0 &&
@@ -637,9 +670,9 @@ export function ActionInboxView({ compact = false, onOpenSession }: ActionInboxV
             <div className="action-inbox-title-row">
               <IconInbox size={20} className="action-inbox-title-icon" aria-hidden="true" />
               <h1>{isOfficeProfile ? '待办中心' : '待办与决策中心'}</h1>
-              {openTodos.length + meetingActions.length + items.length > 0 && (
+              {openTodos.length + meetingActions.length + items.length + patrolAlertSchedules.length > 0 && (
                 <span className="action-inbox-total-pill">
-                  {openTodos.length + meetingActions.length + items.length}
+                  {openTodos.length + meetingActions.length + items.length + patrolAlertSchedules.length}
                 </span>
               )}
             </div>
@@ -782,8 +815,8 @@ export function ActionInboxView({ compact = false, onOpenSession }: ActionInboxV
       {filter === 'schedule' && (
         <div className="action-inbox-schedule-bar">
           <div className="action-inbox-schedule-bar-copy">
-            <strong>定时提醒</strong>
-            <span>选择时间与重复方式，到点自动在关联对话中提醒你，无需手写 Cron。</span>
+            <strong>定时提醒与巡检</strong>
+            <span>支持快捷周期、可视化 Cron 与巡检模式（正常静默归档，异常置顶强提醒）。</span>
           </div>
           <Button
             size="xs"
@@ -825,6 +858,63 @@ export function ActionInboxView({ compact = false, onOpenSession }: ActionInboxV
         </div>
       ) : (
         <div className="action-inbox-list">
+          {/* Pinned Patrol Anomaly Alerts (shown at top of 'all' tab) */}
+          {visiblePinnedPatrolAlerts.map((sched) => (
+            <article
+              key={`patrol-alert-${sched.id}`}
+              className="action-inbox-card is-error is-patrol-alert"
+              data-patrol-status="alert"
+              style={{
+                borderColor: 'rgba(225, 29, 72, 0.42)',
+                borderLeft: '3px solid #e11d48',
+                background: 'rgba(225, 29, 72, 0.05)',
+              }}
+            >
+              <div className="action-inbox-card-head">
+                <div className="action-inbox-card-meta">
+                  <span className="action-inbox-brand" style={{ color: '#e11d48' }} aria-hidden="true">
+                    <IconAlertTriangle size={15} />
+                  </span>
+                  <strong className="action-inbox-card-title">{sched.name || '定时巡检'}</strong>
+                  <Badge size="xs" variant="filled" color="red">
+                    巡检异常
+                  </Badge>
+                  <Badge size="xs" variant="light" color="red">
+                    {formatScheduleCadence(sched)}
+                  </Badge>
+                  {sched.session_title && (
+                    <span className="action-inbox-project-tag">{sched.session_title}</span>
+                  )}
+                </div>
+                <div className="action-inbox-card-right">
+                  {sched.last_run_at && (
+                    <span className="action-inbox-time">{formatRelativeTime(sched.last_run_at)}</span>
+                  )}
+                  <button
+                    type="button"
+                    className="action-inbox-open-btn"
+                    onClick={() => onOpenSession(sched.agent_id, sched.session_id)}
+                  >
+                    <span>进入排查</span>
+                    <IconArrowRight size={13} aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
+              <p
+                className="action-inbox-summary"
+                style={{
+                  padding: '6px 9px',
+                  borderRadius: 7,
+                  background: 'rgba(225, 29, 72, 0.08)',
+                  color: 'var(--ibx-danger, #c92a2a)',
+                  fontWeight: 520,
+                }}
+              >
+                {sched.last_patrol_summary || sched.last_error || sched.prompt}
+              </p>
+            </article>
+          ))}
+
           {/* Open Personal Todos */}
           {visibleOpenTodos.map((todo) => {
             const busy = Boolean(busyIds[`todo:${todo.id}`])
@@ -1086,53 +1176,165 @@ export function ActionInboxView({ compact = false, onOpenSession }: ActionInboxV
           })}
 
           {/* Scheduled Reminders */}
-          {visibleSchedules.map((sched) => (
-            <article key={`sched-${sched.id}`} className="action-inbox-card is-schedule">
-              <div className="action-inbox-card-head">
-                <div className="action-inbox-card-meta">
-                  <span className="action-inbox-brand" aria-hidden="true">
-                    <IconClock size={14} />
-                  </span>
-                  <strong className="action-inbox-card-title">{sched.name || '定时提醒'}</strong>
-                  <Badge size="xs" variant="light" color={sched.enabled ? 'teal' : 'gray'}>
-                    {formatScheduleCadence(sched)}
-                  </Badge>
-                  {sched.next_run_at && (
-                    <span className="action-inbox-time">
-                      下次：{sched.next_run_at.slice(0, 16).replace('T', ' ')}
+          {visibleSchedules.map((sched) => {
+            const isAlert = isPatrolAlertSchedule(sched)
+            const isOk = isPatrolOkSchedule(sched)
+            if (isOk) {
+              return (
+                <article
+                  key={`sched-${sched.id}`}
+                  className="action-inbox-card is-schedule is-patrol-ok"
+                  data-patrol-status="ok"
+                  style={{
+                    padding: '8px 12px',
+                    gap: 4,
+                    borderLeft: '3px solid #14a67a',
+                    background: 'rgba(20, 166, 122, 0.04)',
+                  }}
+                >
+                  <div className="action-inbox-card-head">
+                    <div className="action-inbox-card-meta">
+                      <span className="action-inbox-brand" style={{ color: '#0f7a5a' }} aria-hidden="true">
+                        <IconShieldCheck size={14} />
+                      </span>
+                      <strong className="action-inbox-card-title">{sched.name || '定时巡检'}</strong>
+                      <Badge size="xs" variant="light" color="teal">
+                        巡检正常
+                      </Badge>
+                      <Badge size="xs" variant="light" color={sched.enabled ? 'gray' : 'gray'}>
+                        {formatScheduleCadence(sched)}
+                      </Badge>
+                      {sched.next_run_at && (
+                        <span className="action-inbox-time">
+                          下次：{sched.next_run_at.slice(0, 16).replace('T', ' ')}
+                        </span>
+                      )}
+                    </div>
+                    <div className="action-inbox-card-right">
+                      <Switch
+                        size="xs"
+                        checked={sched.enabled}
+                        aria-label={`开关定时提醒 ${sched.name}`}
+                        onChange={(e) => void handleToggleSchedule(sched, e.currentTarget.checked)}
+                      />
+                      <button
+                        type="button"
+                        className="action-inbox-open-btn"
+                        onClick={() => onOpenSession(sched.agent_id, sched.session_id)}
+                      >
+                        <span>进入对话</span>
+                        <IconArrowRight size={13} aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        className="action-inbox-icon-ghost is-danger"
+                        title="删除定时提醒"
+                        aria-label={`删除定时提醒 ${sched.name || '定时提醒'}`}
+                        disabled={Boolean(busyIds[`sched-del:${sched.id}`])}
+                        onClick={() => void handleDeleteSchedule(sched)}
+                      >
+                        <IconTrash size={14} />
+                      </button>
+                    </div>
+                  </div>
+                  <p
+                    className="action-inbox-summary"
+                    style={{ fontSize: 12, color: 'var(--ibx-muted, #52525b)' }}
+                  >
+                    {sched.last_patrol_summary || '巡检正常，已静默归档'}
+                  </p>
+                </article>
+              )
+            }
+            return (
+              <article
+                key={`sched-${sched.id}`}
+                className={`action-inbox-card is-schedule${isAlert ? ' is-error is-patrol-alert' : ''}`}
+                data-patrol-status={isAlert ? 'alert' : sched.patrol_mode ? 'pending' : undefined}
+                style={
+                  isAlert
+                    ? {
+                        borderColor: 'rgba(225, 29, 72, 0.45)',
+                        borderLeft: '3px solid #e11d48',
+                        background: 'rgba(225, 29, 72, 0.05)',
+                      }
+                    : undefined
+                }
+              >
+                <div className="action-inbox-card-head">
+                  <div className="action-inbox-card-meta">
+                    <span
+                      className="action-inbox-brand"
+                      style={isAlert ? { color: '#e11d48' } : undefined}
+                      aria-hidden="true"
+                    >
+                      {isAlert ? <IconAlertTriangle size={15} /> : <IconClock size={14} />}
                     </span>
-                  )}
+                    <strong className="action-inbox-card-title">{sched.name || '定时提醒'}</strong>
+                    {isAlert && (
+                      <Badge size="xs" variant="filled" color="red">
+                        巡检异常
+                      </Badge>
+                    )}
+                    {sched.patrol_mode && !isAlert && (
+                      <Badge size="xs" variant="light" color="gray">
+                        巡检模式
+                      </Badge>
+                    )}
+                    <Badge size="xs" variant="light" color={isAlert ? 'red' : sched.enabled ? 'teal' : 'gray'}>
+                      {formatScheduleCadence(sched)}
+                    </Badge>
+                    {sched.next_run_at && (
+                      <span className="action-inbox-time">
+                        下次：{sched.next_run_at.slice(0, 16).replace('T', ' ')}
+                      </span>
+                    )}
+                  </div>
+                  <div className="action-inbox-card-right">
+                    <Switch
+                      size="xs"
+                      checked={sched.enabled}
+                      aria-label={`开关定时提醒 ${sched.name}`}
+                      onChange={(e) => void handleToggleSchedule(sched, e.currentTarget.checked)}
+                    />
+                    <button
+                      type="button"
+                      className="action-inbox-open-btn"
+                      onClick={() => onOpenSession(sched.agent_id, sched.session_id)}
+                    >
+                      <span>{isAlert ? '进入排查' : '进入对话'}</span>
+                      <IconArrowRight size={13} aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
+                      className="action-inbox-icon-ghost is-danger"
+                      title="删除定时提醒"
+                      aria-label={`删除定时提醒 ${sched.name || '定时提醒'}`}
+                      disabled={Boolean(busyIds[`sched-del:${sched.id}`])}
+                      onClick={() => void handleDeleteSchedule(sched)}
+                    >
+                      <IconTrash size={14} />
+                    </button>
+                  </div>
                 </div>
-                <div className="action-inbox-card-right">
-                  <Switch
-                    size="xs"
-                    checked={sched.enabled}
-                    aria-label={`开关定时提醒 ${sched.name}`}
-                    onChange={(e) => void handleToggleSchedule(sched, e.currentTarget.checked)}
-                  />
-                  <button
-                    type="button"
-                    className="action-inbox-open-btn"
-                    onClick={() => onOpenSession(sched.agent_id, sched.session_id)}
+                {isAlert && (sched.last_patrol_summary || sched.last_error) && (
+                  <p
+                    className="action-inbox-summary"
+                    style={{
+                      padding: '6px 9px',
+                      borderRadius: 7,
+                      background: 'rgba(225, 29, 72, 0.08)',
+                      color: 'var(--ibx-danger, #c92a2a)',
+                      fontWeight: 520,
+                    }}
                   >
-                    <span>进入对话</span>
-                    <IconArrowRight size={13} aria-hidden="true" />
-                  </button>
-                  <button
-                    type="button"
-                    className="action-inbox-icon-ghost is-danger"
-                    title="删除定时提醒"
-                    aria-label={`删除定时提醒 ${sched.name || '定时提醒'}`}
-                    disabled={Boolean(busyIds[`sched-del:${sched.id}`])}
-                    onClick={() => void handleDeleteSchedule(sched)}
-                  >
-                    <IconTrash size={14} />
-                  </button>
-                </div>
-              </div>
-              {sched.prompt && <p className="action-inbox-summary">{sched.prompt}</p>}
-            </article>
-          ))}
+                    {sched.last_patrol_summary || sched.last_error}
+                  </p>
+                )}
+                {sched.prompt && <p className="action-inbox-summary">{sched.prompt}</p>}
+              </article>
+            )
+          })}
 
           {/* Completed Items (Personal Todos + Meeting Actions) */}
           {visibleDoneTodos.map((todo) => (
@@ -1462,6 +1664,7 @@ export function ActionInboxView({ compact = false, onOpenSession }: ActionInboxV
                     ['daily', '每天'],
                     ['weekdays', '每工作日'],
                     ['weekly', '每周几'],
+                    ['cron', '可视化 Cron'],
                   ] as const satisfies ReadonlyArray<readonly [ReminderTriggerMode, string]>
                 ).map(([modeValue, label]) => (
                   <button
@@ -1482,7 +1685,22 @@ export function ActionInboxView({ compact = false, onOpenSession }: ActionInboxV
               </div>
             </div>
 
-            {reminderDraft.mode === 'once' ? (
+            {reminderDraft.mode === 'cron' ? (
+              <CronBuilder
+                value={reminderDraft.cronExpr || '40 9 * * 1-5'}
+                onChange={(nextExpr) => {
+                  setReminderDraft((prev) => ({ ...prev, cronExpr: nextExpr }))
+                  setReminderError(null)
+                }}
+                timezone={reminderDraft.timezone || DEFAULT_CRON_TIMEZONE}
+                onTimezoneChange={(nextTimezone) => {
+                  setReminderDraft((prev) => ({ ...prev, timezone: nextTimezone }))
+                  setReminderError(null)
+                }}
+                showTimezoneSelect
+                disabled={reminderSaving}
+              />
+            ) : reminderDraft.mode === 'once' ? (
               <label className="action-inbox-reminder-field">
                 <span className="action-inbox-reminder-label">提醒日期与时间</span>
                 <input
@@ -1549,6 +1767,50 @@ export function ActionInboxView({ compact = false, onOpenSession }: ActionInboxV
                 </label>
               </>
             )}
+
+            <div
+              className="action-inbox-reminder-field"
+              style={{
+                padding: '8px 10px',
+                borderRadius: 8,
+                border: '1px solid var(--mantine-color-default-border)',
+                background: reminderDraft.patrolMode ? 'rgba(20, 166, 122, 0.06)' : 'transparent',
+              }}
+            >
+              <Group justify="space-between" wrap="nowrap" gap="xs">
+                <div>
+                  <div className="action-inbox-reminder-label">巡检模式（正常静默、异常强提醒）</div>
+                  <Text size="xs" c="dimmed">
+                    全绿巡检结果自动静默归档；命中异常关键词或报错时置顶强提醒。
+                  </Text>
+                </div>
+                <Switch
+                  size="xs"
+                  color="teal"
+                  aria-label="巡检模式（正常静默、异常强提醒）"
+                  checked={Boolean(reminderDraft.patrolMode)}
+                  disabled={reminderSaving}
+                  onChange={(e) => {
+                    const checked = e.currentTarget.checked
+                    setReminderDraft((prev) => ({ ...prev, patrolMode: checked }))
+                  }}
+                />
+              </Group>
+              {reminderDraft.patrolMode && (
+                <TextInput
+                  size="xs"
+                  mt={4}
+                  label="异常告警关键词（可选）"
+                  placeholder="默认：失败,报错,异常,超时,缺口,中断,告警,failed,error,timeout,exception,critical"
+                  value={reminderDraft.alertKeywords || ''}
+                  disabled={reminderSaving}
+                  onChange={(e) => {
+                    const value = e.currentTarget.value
+                    setReminderDraft((prev) => ({ ...prev, alertKeywords: value }))
+                  }}
+                />
+              )}
+            </div>
 
             <label className="action-inbox-reminder-field">
               <span className="action-inbox-reminder-label">关联目标对话</span>

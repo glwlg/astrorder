@@ -1288,3 +1288,263 @@ func TestSessionsSpawnWhitespaceInIDsRejected(t *testing.T) {
 		})
 	}
 }
+
+func TestCallerConfigFallbackFromSiblingSkillDir(t *testing.T) {
+	validAgyJSON := `{"agent_id":"agy-wsl","connection_id":"ssh-wsl","profile_name":"default","runtime":"antigravity"}`
+	validHermesJSON := `{"agent_id":"hermes-wsl","connection_id":"ssh-wsl","profile_name":"default","runtime":"hermes"}`
+
+	t.Run("antigravity sandbox without ASTRORDER_CALLER_CONFIG falls back to exe/../astrorder-caller.json", func(t *testing.T) {
+		var requests atomic.Int32
+		var recorded []observedRequest
+		server := newTestServer(t, &requests, &recorded)
+		defer server.Close()
+
+		exePath := filepath.Join("/home/user/.gemini/config/skills/astrorder-sessions/scripts", "astrorder-agent")
+		siblingPath := filepath.Join("/home/user/.gemini/config/skills/astrorder-sessions", "astrorder-caller.json")
+		config := Config{
+			Executable: func() (string, error) { return exePath, nil },
+			ReadFile: func(p string) ([]byte, error) {
+				if filepath.Clean(p) == filepath.Clean(siblingPath) {
+					return []byte(validAgyJSON), nil
+				}
+				return nil, os.ErrNotExist
+			},
+		}
+		env := map[string]string{
+			"ASTRORDER_AGENT_TOKEN":       "test-token",
+			"ASTRORDER_AGENT_URL":         server.URL,
+			"ANTIGRAVITY_CONVERSATION_ID": "conv-sandbox-1",
+		}
+
+		var stdout, stderr bytes.Buffer
+		code := RunWithConfig(context.Background(), []string{"sessions", "list"}, strings.NewReader(""), &stdout, &stderr, mapLookup(env), config)
+		if code != 0 {
+			t.Fatalf("exit code = %d, stderr = %q", code, stderr.String())
+		}
+		if requests.Load() != 1 {
+			t.Fatalf("HTTP requests = %d, want 1", requests.Load())
+		}
+		caller := recorded[0].input["caller"].(map[string]any)
+		if caller["agent_id"] != "agy-wsl" || caller["connection_id"] != "ssh-wsl" || caller["profile_name"] != "default" || caller["runtime"] != "antigravity" || caller["session_id"] != "conv-sandbox-1" {
+			t.Fatalf("unexpected caller: %#v", caller)
+		}
+	})
+
+	t.Run("ASTRORDER_CALLER_CONFIG missing or permission-denied in sandbox falls back to exe/../astrorder-caller.json", func(t *testing.T) {
+		for _, primaryErr := range []error{os.ErrNotExist, os.ErrPermission} {
+			homeCaller := filepath.Join("/home/user/.gemini/config", "astrorder-caller.json")
+			exePath := filepath.Join("/home/user/.gemini/config/skills/astrorder-sessions/scripts", "astrorder-agent")
+			siblingPath := filepath.Join("/home/user/.gemini/config/skills/astrorder-sessions", "astrorder-caller.json")
+			config := Config{
+				Executable: func() (string, error) { return exePath, nil },
+				ReadFile: func(p string) ([]byte, error) {
+					if filepath.Clean(p) == filepath.Clean(homeCaller) {
+						return nil, primaryErr
+					}
+					if filepath.Clean(p) == filepath.Clean(siblingPath) {
+						return []byte(validAgyJSON), nil
+					}
+					return nil, os.ErrNotExist
+				},
+			}
+			env := map[string]string{
+				"ASTRORDER_CALLER_CONFIG":     homeCaller,
+				"ANTIGRAVITY_CONVERSATION_ID": "conv-sandbox-2",
+			}
+
+			caller, err := resolveCaller(mapLookup(env), config)
+			if err != nil {
+				t.Fatalf("err=%v with primaryErr=%v", err, primaryErr)
+			}
+			if caller.AgentID != "agy-wsl" || caller.Runtime != "antigravity" || caller.SessionID != "conv-sandbox-2" {
+				t.Fatalf("unexpected caller: %+v", caller)
+			}
+		}
+	})
+
+	t.Run("falls back to exe_dir/astrorder-caller.json when exe_dir/../astrorder-caller.json is missing", func(t *testing.T) {
+		exeDir := filepath.Join("/home/user/.gemini/config/skills/astrorder-sessions/scripts")
+		exePath := filepath.Join(exeDir, "astrorder-agent")
+		sameDirCaller := filepath.Join(exeDir, "astrorder-caller.json")
+		config := Config{
+			Executable: func() (string, error) { return exePath, nil },
+			ReadFile: func(p string) ([]byte, error) {
+				if filepath.Clean(p) == filepath.Clean(sameDirCaller) {
+					return []byte(validAgyJSON), nil
+				}
+				return nil, os.ErrNotExist
+			},
+		}
+		env := map[string]string{
+			"ASTRORDER_CALLER_CONFIG":     filepath.Join("/home/user/.gemini/config", "astrorder-caller.json"),
+			"ANTIGRAVITY_CONVERSATION_ID": "conv-sandbox-3",
+		}
+
+		caller, err := resolveCaller(mapLookup(env), config)
+		if err != nil {
+			t.Fatalf("expected fallback to exe_dir/astrorder-caller.json, got err: %v", err)
+		}
+		if caller.AgentID != "agy-wsl" || caller.SessionID != "conv-sandbox-3" {
+			t.Fatalf("unexpected caller: %+v", caller)
+		}
+	})
+
+	t.Run("hermes home caller hidden/unreadable falls back to sibling skill dir", func(t *testing.T) {
+		for _, homeErr := range []error{os.ErrNotExist, os.ErrPermission} {
+			exePath := filepath.Join("/home/user/.hermes/skills/astrorder-sessions/scripts", "astrorder-agent")
+			siblingPath := filepath.Join("/home/user/.hermes/skills/astrorder-sessions", "astrorder-caller.json")
+			homePath := filepath.Join("/home/user/.hermes", "astrorder-caller.json")
+			config := Config{
+				Executable: func() (string, error) { return exePath, nil },
+				ReadFile: func(p string) ([]byte, error) {
+					if filepath.Clean(p) == filepath.Clean(homePath) {
+						return nil, homeErr
+					}
+					if filepath.Clean(p) == filepath.Clean(siblingPath) {
+						return []byte(validHermesJSON), nil
+					}
+					return nil, os.ErrNotExist
+				},
+			}
+			env := map[string]string{
+				"HERMES_HOME":       "/home/user/.hermes",
+				"HERMES_SESSION_ID": "hermes-sandbox-1",
+			}
+
+			caller, err := resolveCaller(mapLookup(env), config)
+			if err != nil {
+				t.Fatalf("hermes fallback failed for %v: %v", homeErr, err)
+			}
+			if caller.AgentID != "hermes-wsl" || caller.Runtime != "hermes" || caller.SessionID != "hermes-sandbox-1" {
+				t.Fatalf("unexpected caller: %+v", caller)
+			}
+		}
+	})
+
+	t.Run("real filesystem end-to-end fallback when home caller config is missing", func(t *testing.T) {
+		var requests atomic.Int32
+		var recorded []observedRequest
+		server := newTestServer(t, &requests, &recorded)
+		defer server.Close()
+
+		home := t.TempDir()
+		skillDir := filepath.Join(home, "skills", "astrorder-sessions")
+		scriptsDir := filepath.Join(skillDir, "scripts")
+		if err := os.MkdirAll(scriptsDir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		exePath := filepath.Join(scriptsDir, "astrorder-agent")
+		if err := os.WriteFile(filepath.Join(skillDir, "astrorder-caller.json"), []byte(validAgyJSON+"\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		// Intentionally do NOT create <home>/astrorder-caller.json.
+
+		env := map[string]string{
+			"ASTRORDER_AGENT_TOKEN":       "test-token",
+			"ASTRORDER_AGENT_URL":         server.URL,
+			"ASTRORDER_CALLER_CONFIG":     filepath.Join(home, "astrorder-caller.json"),
+			"ANTIGRAVITY_CONVERSATION_ID": "conv-real-fs-1",
+		}
+		config := Config{
+			Executable: func() (string, error) { return exePath, nil },
+		}
+
+		var stdout, stderr bytes.Buffer
+		code := RunWithConfig(context.Background(), []string{"sessions", "list"}, strings.NewReader(""), &stdout, &stderr, mapLookup(env), config)
+		if code != 0 {
+			t.Fatalf("exit code = %d, stderr = %q", code, stderr.String())
+		}
+		if requests.Load() != 1 {
+			t.Fatalf("HTTP requests = %d, want 1", requests.Load())
+		}
+		caller := recorded[0].input["caller"].(map[string]any)
+		if caller["agent_id"] != "agy-wsl" || caller["session_id"] != "conv-real-fs-1" {
+			t.Fatalf("unexpected caller: %#v", caller)
+		}
+	})
+
+	t.Run("sibling caller config containing session_id or token is strictly rejected", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			content string
+			wantErr string
+		}{
+			{
+				name:    "session_id forbidden",
+				content: `{"agent_id":"agy-wsl","connection_id":"ssh-wsl","profile_name":"default","runtime":"antigravity","session_id":"leaked"}`,
+				wantErr: "must not contain session_id",
+			},
+			{
+				name:    "token forbidden",
+				content: `{"agent_id":"agy-wsl","connection_id":"ssh-wsl","profile_name":"default","runtime":"antigravity","token":"secret"}`,
+				wantErr: "unknown field \"token\"",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				exePath := filepath.Join("/home/user/.gemini/config/skills/astrorder-sessions/scripts", "astrorder-agent")
+				siblingPath := filepath.Join("/home/user/.gemini/config/skills/astrorder-sessions", "astrorder-caller.json")
+				config := Config{
+					Executable: func() (string, error) { return exePath, nil },
+					ReadFile: func(p string) ([]byte, error) {
+						if filepath.Clean(p) == filepath.Clean(siblingPath) {
+							return []byte(tc.content), nil
+						}
+						return nil, os.ErrNotExist
+					},
+				}
+				env := map[string]string{
+					"ANTIGRAVITY_CONVERSATION_ID": "conv-sec-1",
+				}
+				_, err := resolveCaller(mapLookup(env), config)
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("expected error containing %q, got: %v", tc.wantErr, err)
+				}
+			})
+		}
+	})
+
+	t.Run("corrupt readable explicit ASTRORDER_CALLER_CONFIG does not fall back to sibling", func(t *testing.T) {
+		homeCaller := filepath.Join("/home/user/.gemini/config", "astrorder-caller.json")
+		exePath := filepath.Join("/home/user/.gemini/config/skills/astrorder-sessions/scripts", "astrorder-agent")
+		siblingPath := filepath.Join("/home/user/.gemini/config/skills/astrorder-sessions", "astrorder-caller.json")
+		config := Config{
+			Executable: func() (string, error) { return exePath, nil },
+			ReadFile: func(p string) ([]byte, error) {
+				if filepath.Clean(p) == filepath.Clean(homeCaller) {
+					return []byte("{corrupt"), nil
+				}
+				if filepath.Clean(p) == filepath.Clean(siblingPath) {
+					return []byte(validAgyJSON), nil
+				}
+				return nil, os.ErrNotExist
+			},
+		}
+		env := map[string]string{
+			"ASTRORDER_CALLER_CONFIG":     homeCaller,
+			"ANTIGRAVITY_CONVERSATION_ID": "conv-corrupt-1",
+		}
+		_, err := resolveCaller(mapLookup(env), config)
+		if err == nil || !strings.Contains(err.Error(), "parse caller config") {
+			t.Fatalf("expected parse error without fallback, got: %v", err)
+		}
+	})
+
+	t.Run("unreadable explicit ASTRORDER_CALLER_CONFIG with no sibling reports original read error", func(t *testing.T) {
+		homeCaller := filepath.Join("/home/user/.gemini/config", "astrorder-caller.json")
+		exePath := filepath.Join("/home/user/.gemini/config/skills/astrorder-sessions/scripts", "astrorder-agent")
+		config := Config{
+			Executable: func() (string, error) { return exePath, nil },
+			ReadFile: func(string) ([]byte, error) {
+				return nil, os.ErrNotExist
+			},
+		}
+		env := map[string]string{
+			"ASTRORDER_CALLER_CONFIG":     homeCaller,
+			"ANTIGRAVITY_CONVERSATION_ID": "conv-missing-1",
+		}
+		_, err := resolveCaller(mapLookup(env), config)
+		if err == nil || !strings.Contains(err.Error(), "read caller config "+homeCaller) {
+			t.Fatalf("expected original read caller config error, got: %v", err)
+		}
+	})
+}

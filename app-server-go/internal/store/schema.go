@@ -390,8 +390,17 @@ PRIMARY KEY (scope)
 	pause_reason VARCHAR(64) NOT NULL DEFAULT '',
 	created_at DATETIME NOT NULL,
 	updated_at DATETIME NOT NULL,
+	patrol_mode INTEGER NOT NULL DEFAULT 0,
+	alert_keywords TEXT NOT NULL DEFAULT '',
+	last_patrol_status TEXT NOT NULL DEFAULT '',
+	last_patrol_summary TEXT NOT NULL DEFAULT '',
 	PRIMARY KEY (id)
-)`},
+)`, Columns: []columnDefinition{
+		{Name: "patrol_mode", Definition: "INTEGER NOT NULL DEFAULT 0"},
+		{Name: "alert_keywords", Definition: "TEXT NOT NULL DEFAULT ''"},
+		{Name: "last_patrol_status", Definition: "TEXT NOT NULL DEFAULT ''"},
+		{Name: "last_patrol_summary", Definition: "TEXT NOT NULL DEFAULT ''"},
+	}},
 	{Name: "session_checkpoints", Create: `CREATE TABLE session_checkpoints (
 	id VARCHAR(64) NOT NULL,
 	agent_id VARCHAR(256) NOT NULL,

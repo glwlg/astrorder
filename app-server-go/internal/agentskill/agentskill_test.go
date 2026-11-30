@@ -635,4 +635,168 @@ func TestInstallSupportsAntigravityRuntime(t *testing.T) {
 	if res.Runtime != "antigravity" || !fileExists(res.SkillFile) || !fileExists(res.BinaryFile) {
 		t.Fatalf("unexpected antigravity install result: %+v", res)
 	}
+	if !fileExists(res.SkillCallerConfig) {
+		t.Fatalf("expected mirrored skill caller config at %s", res.SkillCallerConfig)
+	}
+}
+
+func TestInstallMirrorsStaticCallerConfigAndRecordsFileSizes(t *testing.T) {
+	home := t.TempDir()
+	cli := getTestCLI(t)
+
+	res, err := Install(InstallOptions{
+		Runtime:      "antigravity",
+		Home:         home,
+		CLI:          cli,
+		AgentID:      "agy-wsl",
+		ConnectionID: "wsl-main",
+		ProfileName:  "default",
+	})
+	if err != nil {
+		t.Fatalf("install: %v", err)
+	}
+	wantMirror := filepath.Join(res.SkillDir, CallerFile)
+	if res.SkillCallerConfig != wantMirror {
+		t.Fatalf("SkillCallerConfig = %q, want %q", res.SkillCallerConfig, wantMirror)
+	}
+	homeCaller, err := os.ReadFile(res.CallerConfig)
+	if err != nil {
+		t.Fatalf("read home caller: %v", err)
+	}
+	mirrorCaller, err := os.ReadFile(res.SkillCallerConfig)
+	if err != nil {
+		t.Fatalf("read skill caller mirror: %v", err)
+	}
+	if !bytes.Equal(homeCaller, mirrorCaller) {
+		t.Fatalf("skill caller mirror differs from home caller config")
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal(mirrorCaller, &parsed); err != nil {
+		t.Fatalf("unmarshal mirror caller: %v", err)
+	}
+	if len(parsed) != 4 {
+		t.Fatalf("mirror caller must contain strictly 4 static fields, got %d: %v", len(parsed), parsed)
+	}
+	for _, forbidden := range []string{"session_id", "sessionid", "token", "secret"} {
+		if _, ok := parsed[forbidden]; ok {
+			t.Fatalf("mirror caller must never contain %q", forbidden)
+		}
+	}
+
+	manifestBytes, err := os.ReadFile(res.ManifestFile)
+	if err != nil {
+		t.Fatalf("read manifest: %v", err)
+	}
+	var m Manifest
+	if err := json.Unmarshal(manifestBytes, &m); err != nil {
+		t.Fatalf("unmarshal manifest: %v", err)
+	}
+	cliInfo, err := os.Stat(cli)
+	if err != nil {
+		t.Fatalf("stat cli: %v", err)
+	}
+	relBin := filepath.ToSlash(filepath.Join("scripts", targetBinaryName(cli)))
+	if m.FileSizes[relBin] != cliInfo.Size() {
+		t.Fatalf("manifest binary size = %d, want %d", m.FileSizes[relBin], cliInfo.Size())
+	}
+	if m.FileSizes[CallerFile] != int64(len(homeCaller)) {
+		t.Fatalf("manifest caller size = %d, want %d", m.FileSizes[CallerFile], len(homeCaller))
+	}
+}
+
+func TestTruncatedBinaryAutoRepairedOnInstall(t *testing.T) {
+	home := t.TempDir()
+	cli := getTestCLI(t)
+	opts := InstallOptions{
+		Runtime:      "antigravity",
+		Home:         home,
+		CLI:          cli,
+		AgentID:      "agy-main",
+		ConnectionID: "local",
+		ProfileName:  "default",
+	}
+
+	res, err := Install(opts)
+	if err != nil {
+		t.Fatalf("initial install: %v", err)
+	}
+	fullBytes, err := os.ReadFile(cli)
+	if err != nil {
+		t.Fatalf("read source cli: %v", err)
+	}
+	if len(fullBytes) < 1024 {
+		t.Fatalf("unexpectedly small test binary: %d bytes", len(fullBytes))
+	}
+
+	for _, tc := range []struct {
+		name      string
+		truncated []byte
+	}{
+		{"partial prefix truncation", fullBytes[:512]},
+		{"zero byte truncation", []byte{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := os.WriteFile(res.BinaryFile, tc.truncated, 0755); err != nil {
+				t.Fatalf("write truncated binary: %v", err)
+			}
+			repaired, err := Install(opts)
+			if err != nil {
+				t.Fatalf("expected truncated binary to be auto-repaired, got: %v", err)
+			}
+			gotBytes, err := os.ReadFile(repaired.BinaryFile)
+			if err != nil {
+				t.Fatalf("read repaired binary: %v", err)
+			}
+			if !bytes.Equal(gotBytes, fullBytes) {
+				t.Fatalf("repaired binary size=%d hash=%s, want size=%d hash=%s",
+					len(gotBytes), hashBytes(gotBytes), len(fullBytes), hashBytes(fullBytes))
+			}
+			if err := exec.Command(repaired.BinaryFile, "--help").Run(); err != nil {
+				t.Fatalf("repaired binary failed --help: %v", err)
+			}
+		})
+	}
+}
+
+func TestAtomicWriteVerifiedFile_IntegrityFailureLeavesOldFileIntact(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "astrorder-agent")
+	original := []byte("original-good-binary-v1")
+	if err := os.WriteFile(target, original, 0755); err != nil {
+		t.Fatalf("seed original target: %v", err)
+	}
+
+	payload := []byte("brand-new-binary-payload-v2-full-contents")
+
+	t.Run("truncated temp file rejected before rename", func(t *testing.T) {
+		err := atomicWriteVerifiedFile(target, payload, 0755, func(tmpPath string) error {
+			return os.Truncate(tmpPath, 8)
+		})
+		if err == nil || !strings.Contains(err.Error(), "integrity mismatch") {
+			t.Fatalf("expected integrity mismatch error, got: %v", err)
+		}
+		got, readErr := os.ReadFile(target)
+		if readErr != nil || !bytes.Equal(got, original) {
+			t.Fatalf("old file was modified on failed atomic write: got=%q err=%v", string(got), readErr)
+		}
+		entries, _ := os.ReadDir(dir)
+		if len(entries) != 1 || entries[0].Name() != "astrorder-agent" {
+			t.Fatalf("expected temp file cleaned up, remaining entries: %v", entries)
+		}
+	})
+
+	t.Run("corrupted temp file with same size rejected by SHA256 before rename", func(t *testing.T) {
+		err := atomicWriteVerifiedFile(target, payload, 0755, func(tmpPath string) error {
+			corrupted := append([]byte(nil), payload...)
+			corrupted[0] ^= 0xff
+			return os.WriteFile(tmpPath, corrupted, 0600)
+		})
+		if err == nil || !strings.Contains(err.Error(), "integrity mismatch") {
+			t.Fatalf("expected sha256 mismatch error, got: %v", err)
+		}
+		got, readErr := os.ReadFile(target)
+		if readErr != nil || !bytes.Equal(got, original) {
+			t.Fatalf("old file was modified on corrupted temp write: got=%q err=%v", string(got), readErr)
+		}
+	})
 }

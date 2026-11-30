@@ -1,8 +1,10 @@
 package git
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"astrorder.dev/app-server/internal/targetfs"
@@ -23,24 +25,51 @@ func (h *Handler) publishWorktreesChanged(request *http.Request, resolved target
 
 func (h *Handler) listWorktrees(response http.ResponseWriter, request *http.Request) error {
 	query := request.URL.Query()
-	resolved, err := h.resolve(request, query.Get("workspace"), query.Get("session_id"), query.Get("connection_id"))
+	sessionID := query.Get("session_id")
+	connectionID := query.Get("connection_id")
+	resolved, err := h.resolve(request, query.Get("workspace"), sessionID, connectionID)
 	if err != nil {
 		return err
 	}
 	includeStatuses := query.Get("include_statuses") != "0" && query.Get("include_statuses") != "false"
-	res, err := runGit(request.Context(), resolved, targetfs.GitRequest{
-		Operation:       targetfs.GitWorktreeList,
-		Workspace:       resolved.Workspace,
-		IncludeStatuses: includeStatuses,
-	})
+	bypassCache := query.Get("refresh") == "1" || query.Get("refresh") == "true"
+	candidatePaths := parseCandidatePathsQuery(query["candidate_path"], query.Get("candidate_paths"))
+	cacheKey := "worktrees\x00" + resolved.ConnectionID + "\x00" + resolved.Workspace + "\x00" + strconv.FormatBool(includeStatuses)
+	payload, err := h.cachedSingleflight(
+		request.Context(),
+		resolved.ConnectionID,
+		cacheKey,
+		gitWorktreesCacheTTL,
+		bypassCache,
+		func(ctx context.Context) (any, error) {
+			res, runErr := runGit(ctx, resolved, targetfs.GitRequest{
+				Operation:       targetfs.GitWorktreeList,
+				Workspace:       resolved.Workspace,
+				IncludeStatuses: includeStatuses,
+			})
+			if runErr != nil {
+				return nil, runErr
+			}
+			var out targetfs.WorktreeListWire
+			if unmarshalErr := json.Unmarshal(res.Stdout, &out); unmarshalErr != nil {
+				return nil, &targetfs.Error{Status: 502, Code: "invalid_worktree_list", Detail: "无法解析 Git Worktree 列表", Err: unmarshalErr}
+			}
+			return out, nil
+		},
+	)
 	if err != nil {
 		return err
 	}
-	var payload targetfs.WorktreeListWire
-	if err := json.Unmarshal(res.Stdout, &payload); err != nil {
-		return &targetfs.Error{Status: 502, Code: "invalid_worktree_list", Detail: "无法解析 Git Worktree 列表", Err: err}
+	var wire targetfs.WorktreeListWire
+	if unmarshalErr := json.Unmarshal(payload, &wire); unmarshalErr == nil && wire.IsGitRepo {
+		beforeLen := len(wire.Worktrees)
+		h.enrichWithShadowClones(request.Context(), resolved, &wire, candidatePaths, sessionID, connectionID)
+		if len(wire.Worktrees) != beforeLen {
+			writeJSON(response, http.StatusOK, wire)
+			return nil
+		}
 	}
-	writeJSON(response, http.StatusOK, payload)
+	writeRawJSON(response, http.StatusOK, payload)
 	return nil
 }
 
@@ -84,6 +113,7 @@ func (h *Handler) createWorktree(response http.ResponseWriter, request *http.Req
 	if err := json.Unmarshal(res.Stdout, &out); err != nil {
 		return &targetfs.Error{Status: 502, Code: "invalid_worktree_add", Detail: "无法解析 Worktree 创建结果", Err: err}
 	}
+	h.invalidateConnectionCache(resolved.ConnectionID)
 	h.publishWorktreesChanged(request, resolved, out.MainWorkspace)
 	writeJSON(response, http.StatusOK, out)
 	return nil
@@ -119,6 +149,7 @@ func (h *Handler) removeWorktree(response http.ResponseWriter, request *http.Req
 	if err := json.Unmarshal(res.Stdout, &out); err != nil {
 		return &targetfs.Error{Status: 502, Code: "invalid_worktree_remove", Detail: "无法解析 Worktree 移除结果", Err: err}
 	}
+	h.invalidateConnectionCache(resolved.ConnectionID)
 	h.publishWorktreesChanged(request, resolved, resolved.Workspace)
 	writeJSON(response, http.StatusOK, out)
 	return nil
@@ -148,6 +179,7 @@ func (h *Handler) pruneWorktrees(response http.ResponseWriter, request *http.Req
 	if err := json.Unmarshal(res.Stdout, &out); err != nil {
 		return &targetfs.Error{Status: 502, Code: "invalid_worktree_prune", Detail: "无法解析 Worktree 清理结果", Err: err}
 	}
+	h.invalidateConnectionCache(resolved.ConnectionID)
 	h.publishWorktreesChanged(request, resolved, resolved.Workspace)
 	writeJSON(response, http.StatusOK, out)
 	return nil
@@ -186,6 +218,7 @@ func (h *Handler) mergeWorktree(response http.ResponseWriter, request *http.Requ
 		return &targetfs.Error{Status: 502, Code: "invalid_worktree_merge", Detail: "无法解析 Worktree 合并结果", Err: err}
 	}
 	if out.Merged {
+		h.invalidateConnectionCache(resolved.ConnectionID)
 		h.publishWorktreesChanged(request, resolved, resolved.Workspace)
 	}
 	writeJSON(response, http.StatusOK, out)
@@ -220,6 +253,7 @@ func (h *Handler) bootstrapWorktree(response http.ResponseWriter, request *http.
 	if err := json.Unmarshal(res.Stdout, &out); err != nil {
 		return &targetfs.Error{Status: 502, Code: "invalid_worktree_bootstrap", Detail: "无法解析配置同步结果", Err: err}
 	}
+	h.invalidateConnectionCache(resolved.ConnectionID)
 	writeJSON(response, http.StatusOK, out)
 	return nil
 }

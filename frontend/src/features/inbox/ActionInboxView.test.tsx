@@ -275,4 +275,187 @@ describe('ActionInboxView', () => {
     expect(await screen.findByText('工作日晨会提醒')).toBeInTheDocument()
     expect(screen.getByText('工作日 08:30')).toBeInTheDocument()
   })
+
+  it('pins alert patrol schedules at the top of All and Schedule tabs while showing OK patrol runs calmly in green', async () => {
+    const okPatrol = {
+      id: 'sched-ok',
+      agent_id: 'agent-1',
+      session_id: 's-stock',
+      name: '早盘 09:40 巡检',
+      prompt: '检查早盘数据',
+      enabled: true,
+      schedule_kind: 'cron' as const,
+      cron_expr: '40 9 * * 1-5',
+      interval_minutes: 0,
+      daily_time: '',
+      weekday_mask: 0,
+      timezone: 'Asia/Shanghai',
+      when_busy: 'skip' as const,
+      misfire_policy: 'grace_once' as const,
+      misfire_grace_sec: 900,
+      last_status: 'sent',
+      last_error: '',
+      last_command_id: 'cmd-1',
+      consecutive_failures: 0,
+      pause_reason: '',
+      created_at: '2026-11-30T01:00:00Z',
+      updated_at: '2026-11-30T01:40:00Z',
+      session_title: 'Stock开发',
+      patrol_mode: true,
+      alert_keywords: '',
+      last_patrol_status: 'ok' as const,
+      last_patrol_summary: '早盘巡检通过：0 失败，0 家缺口，全部正常',
+    }
+    const alertPatrol = {
+      ...okPatrol,
+      id: 'sched-alert',
+      name: '盘后 17:00 巡检',
+      cron_expr: '0 17 * * 1-5',
+      last_patrol_status: 'alert' as const,
+      last_patrol_summary: '发现异常（超时、缺口）：港股数据拉取超时，3 家缺口',
+    }
+
+    vi.spyOn(api, 'listTodos').mockResolvedValue({ items: [], open_count: 0 })
+    vi.spyOn(api, 'listMeetingActionItems').mockResolvedValue({ items: [], open_count: 0 })
+    vi.spyOn(api, 'listAllSchedules').mockResolvedValue({
+      // Deliberately return OK first to prove alert is pinned ahead of OK
+      items: [okPatrol, alertPatrol],
+    })
+
+    useAstrorderStore.getState().hydrateBootstrap({
+      protocol_version: 1,
+      cursor: 1,
+      agents: [{
+        id: 'agent-1',
+        kind: 'codex',
+        name: 'Codex',
+        status: 'ready',
+        capabilities: ['chat'],
+        limitation: null,
+      }],
+      sessions: [
+        { id: 's-stock', agent_id: 'agent-1', title: 'Stock开发', workspace: '/stock', status: 'idle', updated_at: '2026-11-30T09:00:00Z' },
+      ],
+    })
+
+    const onOpenSession = vi.fn()
+    render(
+      <MantineProvider>
+        <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+          <ActionInboxView onOpenSession={onOpenSession} />
+        </QueryClientProvider>
+      </MantineProvider>,
+    )
+
+    // In 'all' tab: alert patrol is pinned & highlighted; OK patrol is silent!
+    expect(await screen.findByText('盘后 17:00 巡检')).toBeInTheDocument()
+    expect(screen.getByText('巡检异常')).toBeInTheDocument()
+    expect(screen.getByText('发现异常（超时、缺口）：港股数据拉取超时，3 家缺口')).toBeInTheDocument()
+    expect(screen.queryByText('早盘 09:40 巡检')).not.toBeInTheDocument()
+
+    // Clicking 进入排查 jumps straight to the patrol session
+    fireEvent.click(screen.getByRole('button', { name: '进入排查' }))
+    expect(onOpenSession).toHaveBeenCalledWith('agent-1', 's-stock')
+
+    // Switch to 定时提醒 tab: alert pinned FIRST, OK shown calmly AFTER as green card
+    fireEvent.click(screen.getByRole('tab', { name: /定时提醒/ }))
+    expect(await screen.findByText('早盘 09:40 巡检')).toBeInTheDocument()
+    expect(screen.getByText('巡检正常')).toBeInTheDocument()
+    expect(screen.getByText('早盘巡检通过：0 失败，0 家缺口，全部正常')).toBeInTheDocument()
+
+    const cards = Array.from(document.querySelectorAll('article[data-patrol-status]'))
+    expect(cards.map((el) => el.getAttribute('data-patrol-status'))).toEqual(['alert', 'ok'])
+  })
+
+  it('allows creating a patrol schedule using visual Cron mode in the reminder modal', async () => {
+    vi.spyOn(api, 'listTodos').mockResolvedValue({ items: [], open_count: 0 })
+    vi.spyOn(api, 'listMeetingActionItems').mockResolvedValue({ items: [], open_count: 0 })
+    vi.spyOn(api, 'listAllSchedules').mockResolvedValue({ items: [] })
+    const createSchedule = vi.spyOn(api, 'createSessionSchedule').mockImplementation(async (sessionId, payload) => ({
+      id: 'sched-cron-1',
+      agent_id: payload.agent_id,
+      session_id: sessionId,
+      name: payload.name || '早盘巡检',
+      prompt: payload.prompt,
+      enabled: true,
+      schedule_kind: payload.schedule_kind,
+      cron_expr: payload.cron_expr || '',
+      interval_minutes: 0,
+      daily_time: '',
+      weekday_mask: 0,
+      timezone: payload.timezone || 'Asia/Shanghai',
+      when_busy: 'skip',
+      misfire_policy: 'grace_once',
+      misfire_grace_sec: 900,
+      last_status: '',
+      last_error: '',
+      last_command_id: '',
+      consecutive_failures: 0,
+      pause_reason: '',
+      created_at: '2026-11-30T01:00:00Z',
+      updated_at: '2026-11-30T01:00:00Z',
+    }))
+
+    useAstrorderStore.getState().hydrateBootstrap({
+      protocol_version: 1,
+      cursor: 1,
+      agents: [{
+        id: 'agent-1',
+        kind: 'codex',
+        name: 'Codex',
+        status: 'ready',
+        capabilities: ['chat'],
+        limitation: null,
+      }],
+      sessions: [
+        { id: 's-stock', agent_id: 'agent-1', title: 'Stock开发', workspace: '/stock', status: 'idle', updated_at: '2026-11-30T09:00:00Z' },
+      ],
+    })
+
+    render(
+      <MantineProvider>
+        <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+          <ActionInboxView onOpenSession={vi.fn()} />
+        </QueryClientProvider>
+      </MantineProvider>,
+    )
+
+    fireEvent.click(screen.getByRole('tab', { name: /定时提醒/ }))
+    fireEvent.click(await screen.findByRole('button', { name: '新建提醒' }))
+    const dialog = await screen.findByRole('dialog', { name: '新建定时提醒' })
+
+    fireEvent.change(dialog.querySelector('input[placeholder*="每日晨报"]')!, {
+      target: { value: '早盘行情巡检' },
+    })
+    fireEvent.change(dialog.querySelector('textarea')!, {
+      target: { value: '检查全市场开盘数据缺口' },
+    })
+
+    fireEvent.click(screen.getByRole('radio', { name: '可视化 Cron' }))
+    expect(screen.getByTestId('cron-builder')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '每个工作日早盘 09:40' }))
+    expect(screen.getByTestId('cron-zh-description')).toHaveTextContent('每个工作日 09:40')
+
+    fireEvent.click(screen.getByRole('switch', { name: '巡检模式（正常静默、异常强提醒）' }))
+    fireEvent.change(screen.getByLabelText('异常告警关键词（可选）'), {
+      target: { value: '缺口,超时' },
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: '创建提醒' }))
+
+    await waitFor(() => {
+      expect(createSchedule).toHaveBeenCalledWith(
+        's-stock',
+        expect.objectContaining({
+          agent_id: 'agent-1',
+          name: '早盘行情巡检',
+          prompt: '检查全市场开盘数据缺口',
+          schedule_kind: 'cron',
+          cron_expr: '40 9 * * 1-5',
+          patrol_mode: true,
+          alert_keywords: '缺口,超时',
+        }),
+      )
+    })
+  })
 })

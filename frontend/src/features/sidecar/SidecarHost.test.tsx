@@ -262,4 +262,61 @@ describe('SidecarHost tab keep-alive', () => {
     act(() => useSidecarStore.getState().setActiveTabId(healthy.id))
     expect(await screen.findByTestId(`viewer-${healthy.id}`)).toHaveAttribute('data-active', 'true')
   })
+
+  it('defers mounting hidden clean tabs and reclaims hidden clean viewer DOM after grace window while keeping dirty tabs alive', async () => {
+    vi.useFakeTimers()
+    const cleanTab = artifact('artifact:clean-reclaim')
+    const dirtyTab = artifact('artifact:dirty-keep')
+    useSidecarStore.setState({
+      isOpen: false,
+      activeTabId: cleanTab.id,
+      activeSessionKey: `${session.agent_id}:${session.id}`,
+      tabs: [
+        { id: cleanTab.id, type: 'artifact', title: 'Clean', artifact: cleanTab, viewerId: 'test', closable: true },
+        { id: dirtyTab.id, type: 'artifact', title: 'Dirty', artifact: dirtyTab, viewerId: 'test', closable: true },
+      ],
+    })
+    const renderVisible = (isVisible: boolean) => (
+      <MantineProvider>
+        <SidecarHost
+          session={session}
+          commands={[]}
+          messages={[]}
+          approvals={[]}
+          onApproval={() => undefined}
+          onCloseSidecar={() => undefined}
+          isVisible={isVisible}
+        />
+      </MantineProvider>
+    )
+    try {
+      // 1. Starts with sidecar closed -> neither clean tab mounts eagerly!
+      const view = render(renderVisible(false))
+      expect(viewerLifecycle.mounts.get(cleanTab.id) || 0).toBe(0)
+      expect(viewerLifecycle.mounts.get(dirtyTab.id) || 0).toBe(0)
+
+      // 2. Open sidecar -> active cleanTab mounts; inactive dirtyTab still deferred
+      view.rerender(renderVisible(true))
+      expect(viewerLifecycle.mounts.get(cleanTab.id)).toBe(1)
+      expect(viewerLifecycle.mounts.get(dirtyTab.id) || 0).toBe(0)
+
+      // 3. Switch to dirtyTab and mark dirty -> dirtyTab mounts; cleanTab stays warm within grace window
+      act(() => {
+        useSidecarStore.getState().setActiveTabId(dirtyTab.id)
+        useSidecarStore.getState().setTabDirty(dirtyTab.id, true)
+      })
+      expect(viewerLifecycle.mounts.get(dirtyTab.id)).toBe(1)
+      expect(viewerLifecycle.unmounts.get(cleanTab.id) || 0).toBe(0)
+
+      // 4. Close sidecar and advance past 45s grace window -> cleanTab unmounts, dirtyTab stays mounted!
+      view.rerender(renderVisible(false))
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(46_000)
+      })
+      expect(viewerLifecycle.unmounts.get(cleanTab.id)).toBe(1)
+      expect(viewerLifecycle.unmounts.get(dirtyTab.id) || 0).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

@@ -81,6 +81,7 @@ export interface GitWorktreeEntry {
   bare: boolean;
   is_main: boolean;
   is_current: boolean;
+  is_clone?: boolean;
   locked: boolean;
   lock_reason?: string;
   prunable: boolean;

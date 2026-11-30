@@ -1,6 +1,15 @@
 import { describe, expect, it } from 'vitest'
-import type { GitWorktreeEntry, Message } from '../../domain/types'
-import { detectActiveShadowWorktree } from './useSessionActiveWorktree'
+import type { GitWorktreeEntry, Message, Session } from '../../domain/types'
+import {
+  clearSessionWorktreeOverride,
+  computeWorkspaceOccupancy,
+  detectActiveShadowWorktree,
+  extractCandidateShadowCheckoutPaths,
+  getStoredWorktreeOverrides,
+  setSessionWorktreeOverride,
+  subscribeWorktreeOverrides,
+  suggestManagedWorktreeName,
+} from './useSessionActiveWorktree'
 
 function makeWorktree(path: string, branch: string, overrides: Partial<GitWorktreeEntry> = {}): GitWorktreeEntry {
   return {
@@ -102,5 +111,105 @@ describe('detectActiveShadowWorktree', () => {
     ]
     const found = detectActiveShadowWorktree(messages, [makeWorktree(winMain, 'main', { is_main: true }), winWt], winMain)
     expect(found?.path).toBe('D:\\worktrees\\OpsCore-Wave4')
+  })
+})
+
+describe('extractCandidateShadowCheckoutPaths', () => {
+  it('extracts isolated temp clone roots from file:/// markdown links and ignores temp files', () => {
+    const messages = [
+      makeMessage(
+        'm1',
+        '2. 在数据库管理工具打开并执行纯 SQL 文件：\n' +
+          '   - `backend/migrations/job-scheduler/seed_migrated_cronjobs.sql`（[查看](file:///tmp/opscore-jobscheduler/backend/migrations/job-scheduler/seed_migrated_cronjobs.sql)）\n' +
+          '日志位于 /tmp/debug.log 和 /tmp/.X11-unix',
+      ),
+    ]
+    const candidates = extractCandidateShadowCheckoutPaths(messages, '/home/luwei/workspace/OpsCore')
+    expect(candidates).toEqual(['/tmp/opscore-jobscheduler'])
+  })
+
+  it('extracts sibling -worktrees and nested .worktrees directories as well as Windows Temp clones', () => {
+    const messages = [
+      makeMessage('m1', '', { command: 'cd /home/luwei/workspace/OpsCore-worktrees/feat-sched && git status' }),
+      makeMessage('m2', '已生成 file:///C:/Users/luwei/AppData/Local/Temp/opscore-clone/backend/a.sql'),
+    ]
+    const candidates = extractCandidateShadowCheckoutPaths(messages, '/home/luwei/workspace/OpsCore')
+    expect(candidates).toContain('/home/luwei/workspace/OpsCore-worktrees/feat-sched')
+    expect(candidates).toContain('C:/Users/luwei/AppData/Local/Temp/opscore-clone')
+  })
+})
+
+function makeSession(id: string, overrides: Partial<Session> = {}): Session {
+  return {
+    id,
+    agent_id: 'codex',
+    title: `Session ${id}`,
+    workspace: '/home/luwei/workspace/OpsCore',
+    status: 'idle',
+    updated_at: '2026-11-30T10:00:00Z',
+    ...overrides,
+  }
+}
+
+describe('computeWorkspaceOccupancy', () => {
+  const nowMs = Date.parse('2026-11-30T10:20:00Z')
+
+  it('detects conflict when >= 2 active running sessions share the same normalized main workspace', () => {
+    const s1 = makeSession('s1', { status: 'running', workspace: '/home/luwei/workspace/OpsCore/' })
+    const s2 = makeSession('s2', { status: 'running', workspace: '/home/luwei/workspace/OpsCore' })
+    const s3 = makeSession('s3', {
+      status: 'running',
+      workspace: '/home/luwei/workspace/OpsCore/.worktrees/wt-3',
+      worktree_root_workspace: '/home/luwei/workspace/OpsCore',
+      worktree_branch: 'wt/s3',
+    })
+
+    const res = computeWorkspaceOccupancy(s1, [s1, s2, s3], { nowMs })
+    expect(res.hasConflict).toBe(true)
+    expect(res.sharedMainSessions.map((x) => x.session.id)).toEqual(['s1', 's2'])
+    expect(res.occupyingSessions.find((x) => x.session.id === 's3')?.isIsolated).toBe(true)
+  })
+
+  it('detects conflict when another session was recently active and the workspace has uncommitted changes', () => {
+    const s1 = makeSession('s1', { status: 'idle', updated_at: '2026-11-30T10:15:00Z' })
+    const s2 = makeSession('s2', { status: 'idle', updated_at: '2026-11-30T10:05:00Z' })
+
+    const clean = computeWorkspaceOccupancy(s1, [s1, s2], { nowMs, currentDirty: false })
+    expect(clean.hasConflict).toBe(false)
+
+    const dirty = computeWorkspaceOccupancy(s1, [s1, s2], { nowMs, currentDirty: true })
+    expect(dirty.hasConflict).toBe(true)
+    expect(dirty.sharedMainSessions).toHaveLength(2)
+  })
+
+  it('clears conflict when current session has an isolated worktree override or belongs to another connection', () => {
+    const s1 = makeSession('s1', { status: 'running' })
+    const s2 = makeSession('s2', { status: 'running' })
+    const sRemote = makeSession('s3', { status: 'running', connection_id: 'ssh-prod' })
+
+    const isolated = computeWorkspaceOccupancy(s1, [s1, s2], {
+      nowMs,
+      activeOverrides: { 'codex::s1': '/home/luwei/workspace/OpsCore/.worktrees/s1' },
+    })
+    expect(isolated.hasConflict).toBe(false)
+
+    const diffConn = computeWorkspaceOccupancy(s1, [s1, sRemote], { nowMs })
+    expect(diffConn.hasConflict).toBe(false)
+  })
+
+  it('suggests clean managed worktree names and notifies override subscribers', () => {
+    expect(suggestManagedWorktreeName(makeSession('abc-123456', { title: 'Fix Auth Lock!' }))).toContain('fix-auth-lock')
+    expect(suggestManagedWorktreeName(makeSession('abc-123456', { title: '中文会话' }))).toMatch(/^session-/)
+
+    let events = 0
+    const unsub = subscribeWorktreeOverrides(() => {
+      events += 1
+    })
+    setSessionWorktreeOverride('codex::s99', '/repo/.worktrees/s99', { branch: 'wt/s99' })
+    expect(getStoredWorktreeOverrides()['codex::s99']).toBe('/repo/.worktrees/s99')
+    clearSessionWorktreeOverride('codex::s99')
+    expect(getStoredWorktreeOverrides()['codex::s99']).toBeUndefined()
+    expect(events).toBe(2)
+    unsub()
   })
 })

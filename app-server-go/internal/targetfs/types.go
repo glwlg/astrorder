@@ -80,6 +80,7 @@ type ListRequest struct {
 	Path       string `json:"path"`
 	Depth      int    `json:"depth"`
 	RevealPath string `json:"reveal_path,omitempty"`
+	HideHidden bool   `json:"hide_hidden,omitempty"`
 }
 
 type ListResult struct {

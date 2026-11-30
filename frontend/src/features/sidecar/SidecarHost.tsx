@@ -1,4 +1,4 @@
-import { Suspense, useEffect } from 'react'
+import { memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../../api/client'
 import { notifications } from '@mantine/notifications'
 import { ActionIcon, Center, Group, Loader, Menu, Tooltip } from '@mantine/core'
@@ -56,6 +56,277 @@ const OFFICE_HIDDEN_MEDIA_TYPES = new Set<string>([
   'application/x-blackboard',
   'application/x-memory',
 ])
+
+// Stateful interactive viewers keep live connections/PTY buffers while open.
+// Other clean (non-dirty) viewers reclaim DOM after staying hidden past the grace window.
+const KEEP_ALIVE_HIDDEN_VIEWER_IDS = new Set<string>([
+  'xterm-viewer',
+  'browser-viewer',
+  'sidechat-viewer',
+])
+const HIDDEN_TAB_UNMOUNT_GRACE_MS = 45_000
+
+interface SidecarArtifactPaneProps {
+  ownerSessionKey: string
+  tab: import('./sidecarStore').SidecarTab
+  session?: Session
+  isActive: boolean
+  isDirty: boolean
+  isOfficeMode: boolean
+  surface: 'desktop' | 'mobile'
+  viewerRegistryVersion: number
+  onSelectViewer: (tabId: string, viewerId: string) => void
+  onDirtyChange: (tabId: string, dirty: boolean) => void
+  onSaveContent: (path: string | undefined, content: string, sessionId: string, connectionId?: string) => Promise<boolean>
+  onCloseTab: (tabId: string) => void
+}
+
+const SidecarArtifactPane = memo(function SidecarArtifactPane({
+  ownerSessionKey,
+  tab,
+  session,
+  isActive,
+  isDirty,
+  isOfficeMode,
+  surface,
+  viewerRegistryVersion,
+  onSelectViewer,
+  onDirtyChange,
+  onSaveContent,
+  onCloseTab,
+}: SidecarArtifactPaneProps) {
+  const artifact = tab.artifact!
+  const explicitViewer =
+    tab.viewerId && typeof artifactViewerRegistry.getEnabledViewerById === 'function'
+      ? artifactViewerRegistry.getEnabledViewerById(tab.viewerId)
+      : null
+  const viewer = explicitViewer || artifactViewerRegistry.findViewer(artifact)
+  const resolvedViewerId = viewer?.id || tab.viewerId || ''
+  const keepMountedWhenHidden = isDirty || KEEP_ALIVE_HIDDEN_VIEWER_IDS.has(resolvedViewerId)
+
+  // Never eagerly mount clean tabs that have not yet been activated; after a tab becomes
+  // hidden (tab switch or sidecar collapse), keep it warm briefly for instant switching
+  // and then reclaim its DOM nodes if it remains hidden and clean.
+  const [mounted, setMounted] = useState(() => Boolean(isActive || isDirty))
+
+  useEffect(() => {
+    if (isActive || isDirty) {
+      setMounted(true)
+      return
+    }
+    if (!mounted || keepMountedWhenHidden) return
+    const timer = window.setTimeout(() => {
+      setMounted(false)
+    }, HIDDEN_TAB_UNMOUNT_GRACE_MS)
+    return () => window.clearTimeout(timer)
+  }, [isActive, isDirty, keepMountedWhenHidden, mounted])
+
+  const handleDirty = useCallback(
+    (dirty: boolean) => onDirtyChange(tab.id, dirty),
+    [onDirtyChange, tab.id],
+  )
+  const handleSave = useCallback(
+    (content: string) => onSaveContent(artifact.path, content, artifact.sessionId, artifact.connectionId),
+    [artifact.connectionId, artifact.path, artifact.sessionId, onSaveContent],
+  )
+  const handleClose = useCallback(() => onCloseTab(tab.id), [onCloseTab, tab.id])
+
+  const quoteArtifactToComposer = useCallback(() => {
+    const selected = typeof window !== 'undefined' ? window.getSelection()?.toString().trim() || '' : ''
+    const refLabel = artifact.path || artifact.name
+    const quotedSelection = selected
+      ? isOfficeMode
+        ? selected.slice(0, 1200).split('\n').map((line) => `> ${line}`).join('\n')
+        : `\`\`\`\n${selected.slice(0, 1200)}\n\`\`\``
+      : ''
+    const text = selected
+      ? `参考 ${artifact.name || refLabel}：\n${quotedSelection}\n`
+      : `参考 \`${refLabel}\` `
+    window.dispatchEvent(
+      new CustomEvent('astrorder:quote-to-composer', {
+        detail: {
+          agentId: session?.agent_id || artifact.agentId,
+          sessionId: session?.id || artifact.sessionId,
+          text,
+        },
+      }),
+    )
+    notifications.show({
+      color: 'violet',
+      message: selected ? `已引用所选片段（${refLabel}）到输入框` : `已引用 ${refLabel} 到输入框`,
+    })
+  }, [artifact.agentId, artifact.name, artifact.path, artifact.sessionId, isOfficeMode, session?.agent_id, session?.id])
+
+  const toolbarAction = useMemo(() => {
+    if (!viewer) return null
+    const isPluginPanelArtifact =
+      tab.viewerId === EXTERNAL_PLUGIN_PANEL_VIEWER_ID ||
+      artifact.id.startsWith('ext:') ||
+      Boolean(artifact.mediaType?.startsWith('application/x-astrorder-ext.'))
+    const matchingViewers =
+      isPluginPanelArtifact || typeof artifactViewerRegistry.findAllViewers !== 'function'
+        ? []
+        : artifactViewerRegistry.findAllViewers(artifact)
+    const preferredExt =
+      matchingViewers.length > 1 &&
+      typeof artifactViewerRegistry.extractPreferredExtension === 'function'
+        ? artifactViewerRegistry.extractPreferredExtension(artifact.name || artifact.path || '')
+        : ''
+    const savedDefaultViewerId =
+      preferredExt &&
+      typeof artifactViewerRegistry.getDefaultViewerIdForExtension === 'function'
+        ? artifactViewerRegistry.getDefaultViewerIdForExtension(preferredExt)
+        : null
+    return (
+      <Group gap={4} wrap="nowrap">
+        {matchingViewers.length > 1 && (
+          <Menu position="bottom-end" withinPortal shadow="md">
+            <Menu.Target>
+              <Tooltip label="打开方式 / 切换查看器">
+                <ActionIcon
+                  variant="subtle"
+                  size="sm"
+                  color="gray"
+                  aria-label="打开方式"
+                >
+                  <IconArrowsExchange size={15} />
+                </ActionIcon>
+              </Tooltip>
+            </Menu.Target>
+            <Menu.Dropdown>
+              <Menu.Label>打开方式</Menu.Label>
+              {matchingViewers.map((candidate) => {
+                const CandidateIcon = candidate.icon
+                const selected = candidate.id === viewer.id
+                const isSavedDefault = candidate.id === savedDefaultViewerId
+                return (
+                  <Menu.Item
+                    key={candidate.id}
+                    leftSection={<CandidateIcon size={14} />}
+                    rightSection={selected ? <IconCheck size={13} /> : undefined}
+                    onClick={() => onSelectViewer(tab.id, candidate.id)}
+                  >
+                    {candidate.title}
+                    {isSavedDefault ? '（默认）' : ''}
+                  </Menu.Item>
+                )
+              })}
+              {preferredExt &&
+                typeof artifactViewerRegistry.setDefaultViewerForExtension === 'function' && (
+                  <>
+                    <Menu.Divider />
+                    {savedDefaultViewerId !== viewer.id && (
+                      <Menu.Item
+                        onClick={() => {
+                          artifactViewerRegistry.setDefaultViewerForExtension(preferredExt, viewer.id)
+                          notifications.show({
+                            color: 'teal',
+                            message: `已将「${viewer.title}」设为 ${preferredExt} 的默认打开方式`,
+                          })
+                        }}
+                      >
+                        始终用「{viewer.title}」打开 {preferredExt}
+                      </Menu.Item>
+                    )}
+                    {savedDefaultViewerId && (
+                      <Menu.Item
+                        color="gray"
+                        onClick={() => {
+                          artifactViewerRegistry.setDefaultViewerForExtension(preferredExt, null)
+                          notifications.show({
+                            color: 'blue',
+                            message: `已恢复 ${preferredExt} 的自动查看器选择`,
+                          })
+                        }}
+                      >
+                        恢复 {preferredExt} 自动选择
+                      </Menu.Item>
+                    )}
+                  </>
+                )}
+            </Menu.Dropdown>
+          </Menu>
+        )}
+        <Tooltip label="引用到输入框追问（选中片段可带代码引用）">
+          <ActionIcon
+            variant="subtle"
+            size="sm"
+            color="violet"
+            aria-label="引用到输入框"
+            onClick={quoteArtifactToComposer}
+          >
+            <IconQuote size={15} />
+          </ActionIcon>
+        </Tooltip>
+        {!isPluginPanelArtifact && artifact.path && artifact.mediaType !== 'application/x-directory' && (
+          <Tooltip label="在文件树中定位">
+            <ActionIcon
+              variant="subtle"
+              size="sm"
+              color="gray"
+              aria-label="在文件树中定位"
+              onClick={() => useSidecarStore.getState().revealFileInTree(
+                artifact.sessionId,
+                artifact.agentId,
+                artifact.path!,
+                session?.workspace || undefined,
+                session?.project_name || session?.title,
+                artifact.connectionId,
+              )}
+            >
+              <IconFolderSearch size={16} />
+            </ActionIcon>
+          </Tooltip>
+        )}
+      </Group>
+    )
+  }, [
+    artifact,
+    onSelectViewer,
+    quoteArtifactToComposer,
+    session?.project_name,
+    session?.title,
+    session?.workspace,
+    tab.id,
+    tab.viewerId,
+    viewer,
+    viewerRegistryVersion,
+  ])
+
+  if (!mounted) return null
+
+  return (
+    <div
+      aria-hidden={!isActive}
+      style={{ display: isActive ? 'block' : 'none', height: '100%', minHeight: 0 }}
+    >
+      {viewer ? (() => {
+        const ViewerComponent = viewer.component
+        const errorPluginId = viewer.pluginId || viewer.id || tab.viewerId || 'unknown-viewer'
+        return (
+          <PluginErrorBoundary
+            pluginId={errorPluginId}
+            pluginName={viewer.title}
+            resetKey={`${ownerSessionKey}:${tab.id}:${viewer.id}:${viewerRegistryVersion}`}
+          >
+            <Suspense fallback={<ViewerLoadingState />}>
+              <ViewerComponent
+                artifact={artifact}
+                session={session}
+                isActive={isActive}
+                surface={surface}
+                toolbarAction={toolbarAction}
+                onDirtyChange={handleDirty}
+                onSave={handleSave}
+                onClose={handleClose}
+              />
+            </Suspense>
+          </PluginErrorBoundary>
+        )
+      })() : <div style={{ padding: 16 }}>暂无支持的查看器</div>}
+    </div>
+  )
+})
 
 function ViewerLoadingState() {
   return (
@@ -159,6 +430,28 @@ export function SidecarHost({
   const visibleTabs = isOfficeMode ? tabs.filter((t) => !isDevOnlySidecarTab(t)) : tabs
   const activeTab = visibleTabs.find((t) => t.id === activeTabId)
   const currentSessionKey = `${session.agent_id}:${session.id}`
+  // Stabilize session identity across volatile status/updated_at updates so chat streaming
+  // does not re-render heavy sidecar viewers on every WS event.
+  const stableSessionRef = useRef<Session>(session)
+  const stableSession = useMemo<Session>(() => {
+    const prev = stableSessionRef.current
+    if (
+      prev.id === session.id &&
+      prev.agent_id === session.agent_id &&
+      prev.title === session.title &&
+      prev.workspace === session.workspace &&
+      prev.connection_id === session.connection_id &&
+      prev.control_state === session.control_state &&
+      prev.project_id === session.project_id &&
+      prev.project_name === session.project_name &&
+      prev.worktree_root_workspace === session.worktree_root_workspace &&
+      prev.worktree_branch === session.worktree_branch
+    ) {
+      return prev
+    }
+    stableSessionRef.current = session
+    return session
+  }, [session])
   useEffect(() => {
     if (activeSessionKey === currentSessionKey && session.workspace) {
       useSidecarStore.getState().syncFileTreeWorkspace(
@@ -290,7 +583,7 @@ export function SidecarHost({
       .openAgentGraph(session.id, session.agent_id, displaySessionTitle(session), session.connection_id || undefined)
   }
 
-  const handleSaveContent = async (
+  const handleSaveContent = useCallback(async (
     path: string | undefined,
     content: string,
     sessionId: string,
@@ -312,7 +605,7 @@ export function SidecarHost({
       })
       return false
     }
-  }
+  }, [])
 
   return (
     <aside
@@ -357,7 +650,7 @@ export function SidecarHost({
             onOpenMeetings={isOfficeMode && meetingsEnabled ? () => window.dispatchEvent(new CustomEvent('astrorder:navigate', { detail: { to: '/meetings' } })) : undefined}
           />
         )}
-        {activeTab?.type === 'details' && (
+        {isVisible && activeTab?.type === 'details' && (
           <div className="sidecar-session-details">
             <SessionDetails
               session={session}
@@ -370,195 +663,25 @@ export function SidecarHost({
           </div>
         )}
         {retainedTabs.filter(([, tab]) => tab.type === 'artifact' && tab.artifact).map(([ownerSessionKey, tab]) => {
-            const artifact = tab.artifact!
-            const explicitViewer =
-              tab.viewerId && typeof artifactViewerRegistry.getEnabledViewerById === 'function'
-                ? artifactViewerRegistry.getEnabledViewerById(tab.viewerId)
-                : null
-            const viewer = explicitViewer || artifactViewerRegistry.findViewer(artifact)
-            const isActive = isVisible && ownerSessionKey === currentSessionKey && tab.id === activeTabId
-            return (
-              <div
-                key={`${ownerSessionKey}:${tab.id}`}
-                aria-hidden={!isActive}
-                style={{ display: isActive ? 'block' : 'none', height: '100%', minHeight: 0 }}
-              >
-                {viewer ? (() => {
-                  const ViewerComponent = viewer.component
-                  const errorPluginId = viewer.pluginId || viewer.id || tab.viewerId || 'unknown-viewer'
-                  const quoteArtifactToComposer = () => {
-                    const selected = typeof window !== 'undefined' ? window.getSelection()?.toString().trim() || '' : ''
-                    const refLabel = artifact.path || artifact.name
-                    const quotedSelection = selected
-                      ? isOfficeMode
-                        ? selected.slice(0, 1200).split('\n').map((line) => `> ${line}`).join('\n')
-                        : `\`\`\`\n${selected.slice(0, 1200)}\n\`\`\``
-                      : ''
-                    const text = selected
-                      ? `参考 ${artifact.name || refLabel}：\n${quotedSelection}\n`
-                      : `参考 \`${refLabel}\` `
-                    window.dispatchEvent(
-                      new CustomEvent('astrorder:quote-to-composer', {
-                        detail: { agentId: session.agent_id, sessionId: session.id, text },
-                      }),
-                    )
-                    notifications.show({
-                      color: 'violet',
-                      message: selected ? `已引用所选片段（${refLabel}）到输入框` : `已引用 ${refLabel} 到输入框`,
-                    })
-                  }
-                  const isPluginPanelArtifact =
-                    tab.viewerId === EXTERNAL_PLUGIN_PANEL_VIEWER_ID ||
-                    artifact.id.startsWith('ext:') ||
-                    Boolean(artifact.mediaType?.startsWith('application/x-astrorder-ext.'))
-                  const matchingViewers =
-                    isPluginPanelArtifact || typeof artifactViewerRegistry.findAllViewers !== 'function'
-                      ? []
-                      : artifactViewerRegistry.findAllViewers(artifact)
-                  const preferredExt =
-                    matchingViewers.length > 1 &&
-                    typeof artifactViewerRegistry.extractPreferredExtension === 'function'
-                      ? artifactViewerRegistry.extractPreferredExtension(artifact.name || artifact.path || '')
-                      : ''
-                  const savedDefaultViewerId =
-                    preferredExt &&
-                    typeof artifactViewerRegistry.getDefaultViewerIdForExtension === 'function'
-                      ? artifactViewerRegistry.getDefaultViewerIdForExtension(preferredExt)
-                      : null
-                  const toolbarAction = (
-                    <Group gap={4} wrap="nowrap">
-                      {matchingViewers.length > 1 && (
-                        <Menu position="bottom-end" withinPortal shadow="md">
-                          <Menu.Target>
-                            <Tooltip label="打开方式 / 切换查看器">
-                              <ActionIcon
-                                variant="subtle"
-                                size="sm"
-                                color="gray"
-                                aria-label="打开方式"
-                              >
-                                <IconArrowsExchange size={15} />
-                              </ActionIcon>
-                            </Tooltip>
-                          </Menu.Target>
-                          <Menu.Dropdown>
-                            <Menu.Label>打开方式</Menu.Label>
-                            {matchingViewers.map((candidate) => {
-                              const CandidateIcon = candidate.icon
-                              const selected = candidate.id === viewer.id
-                              const isSavedDefault = candidate.id === savedDefaultViewerId
-                              return (
-                                <Menu.Item
-                                  key={candidate.id}
-                                  leftSection={<CandidateIcon size={14} />}
-                                  rightSection={selected ? <IconCheck size={13} /> : undefined}
-                                  onClick={() => setTabViewer(tab.id, candidate.id)}
-                                >
-                                  {candidate.title}
-                                  {isSavedDefault ? '（默认）' : ''}
-                                </Menu.Item>
-                              )
-                            })}
-                            {preferredExt &&
-                              typeof artifactViewerRegistry.setDefaultViewerForExtension === 'function' && (
-                                <>
-                                  <Menu.Divider />
-                                  {savedDefaultViewerId !== viewer.id && (
-                                    <Menu.Item
-                                      onClick={() => {
-                                        artifactViewerRegistry.setDefaultViewerForExtension(preferredExt, viewer.id)
-                                        notifications.show({
-                                          color: 'teal',
-                                          message: `已将「${viewer.title}」设为 ${preferredExt} 的默认打开方式`,
-                                        })
-                                      }}
-                                    >
-                                      始终用「{viewer.title}」打开 {preferredExt}
-                                    </Menu.Item>
-                                  )}
-                                  {savedDefaultViewerId && (
-                                    <Menu.Item
-                                      color="gray"
-                                      onClick={() => {
-                                        artifactViewerRegistry.setDefaultViewerForExtension(preferredExt, null)
-                                        notifications.show({
-                                          color: 'blue',
-                                          message: `已恢复 ${preferredExt} 的自动查看器选择`,
-                                        })
-                                      }}
-                                    >
-                                      恢复 {preferredExt} 自动选择
-                                    </Menu.Item>
-                                  )}
-                                </>
-                              )}
-                          </Menu.Dropdown>
-                        </Menu>
-                      )}
-                      <Tooltip label="引用到输入框追问（选中片段可带代码引用）">
-                        <ActionIcon
-                          variant="subtle"
-                          size="sm"
-                          color="violet"
-                          aria-label="引用到输入框"
-                          onClick={quoteArtifactToComposer}
-                        >
-                          <IconQuote size={15} />
-                        </ActionIcon>
-                      </Tooltip>
-                      {!isPluginPanelArtifact && artifact.path && artifact.mediaType !== 'application/x-directory' && (
-                        <Tooltip label="在文件树中定位">
-                          <ActionIcon
-                            variant="subtle"
-                            size="sm"
-                            color="gray"
-                            aria-label="在文件树中定位"
-                            onClick={() => useSidecarStore.getState().revealFileInTree(
-                              artifact.sessionId,
-                              artifact.agentId,
-                              artifact.path!,
-                              session.workspace || undefined,
-                              session.project_name || session.title,
-                              artifact.connectionId,
-                            )}
-                          >
-                            <IconFolderSearch size={16} />
-                          </ActionIcon>
-                        </Tooltip>
-                      )}
-                    </Group>
-                  )
-                  return (
-                    <PluginErrorBoundary
-                      pluginId={errorPluginId}
-                      pluginName={viewer.title}
-                      resetKey={`${ownerSessionKey}:${tab.id}:${viewer.id}:${viewerRegistryVersion}`}
-                    >
-                      <Suspense fallback={<ViewerLoadingState />}>
-                        <ViewerComponent
-                          artifact={artifact}
-                          session={ownerSessionKey === currentSessionKey ? session : undefined}
-                          isActive={isActive}
-                          surface={surface}
-                          toolbarAction={toolbarAction}
-                          onDirtyChange={(dirty) => setTabDirty(tab.id, dirty)}
-                          onSave={(content) =>
-                            handleSaveContent(
-                              artifact.path,
-                              content,
-                              artifact.sessionId,
-                              artifact.connectionId,
-                            )
-                          }
-                          onClose={() => closeTab(tab.id)}
-                        />
-                      </Suspense>
-                    </PluginErrorBoundary>
-                  )
-                })() : <div style={{ padding: 16 }}>暂无支持的查看器</div>}
-              </div>
-            )
-          })}
+          const isActive = isVisible && ownerSessionKey === currentSessionKey && tab.id === activeTabId
+          return (
+            <SidecarArtifactPane
+              key={`${ownerSessionKey}:${tab.id}`}
+              ownerSessionKey={ownerSessionKey}
+              tab={tab}
+              session={ownerSessionKey === currentSessionKey ? stableSession : undefined}
+              isActive={isActive}
+              isDirty={Boolean(dirtyTabs[tab.id])}
+              isOfficeMode={isOfficeMode}
+              surface={surface}
+              viewerRegistryVersion={viewerRegistryVersion}
+              onSelectViewer={setTabViewer}
+              onDirtyChange={setTabDirty}
+              onSaveContent={handleSaveContent}
+              onCloseTab={closeTab}
+            />
+          )
+        })}
       </div>
     </aside>
   )

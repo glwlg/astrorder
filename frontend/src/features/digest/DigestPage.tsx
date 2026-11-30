@@ -14,6 +14,7 @@ import {
   SegmentedControl,
   Select,
   Stack,
+  Switch,
   Text,
   Textarea,
   TextInput,
@@ -42,7 +43,6 @@ import {
   api,
   type AiProvider,
   type AiProvidersConfig,
-  type DigestBundle,
   type DigestHistoryRecord,
   type DigestItem,
   type DigestTemplate,
@@ -54,6 +54,12 @@ import { AI_PROVIDERS_SYNC_KEY } from '../meetings/meetingSessionStore'
 import { useIsOfficeProfile } from '../office/appProfile'
 import { ExportMenu } from '../office/export/ExportMenu'
 import { DigestTemplateModal } from './DigestTemplateModal'
+import {
+  collectDigestExtended,
+  DEV_DAILY_DUAL_TEMPLATE_ID,
+  resolveRemoteSourceBadge,
+  type ExtendedDigestBundle,
+} from './digestTypes'
 import './digest.css'
 
 type DatePreset = 'today' | 'this_week' | 'last_week' | 'this_month' | 'custom'
@@ -134,7 +140,7 @@ function formatItemTimestamp(iso: string): string {
   return `${mm}-${dd} ${hh}:${mi}`
 }
 
-function kindMeta(kind: string): { label: string; color: string } {
+function kindMeta(kind: string): { label: string; color: string; isWip?: boolean } {
   switch (kind) {
     case 'session':
       return { label: '对话', color: 'gray' }
@@ -144,6 +150,8 @@ function kindMeta(kind: string): { label: string; color: string } {
       return { label: '会议', color: 'cyan' }
     case 'git_commit':
       return { label: 'Git', color: 'teal' }
+    case 'git_wip':
+      return { label: 'WIP / 未提交', color: 'yellow', isWip: true }
     case 'task':
       return { label: '任务', color: 'indigo' }
     case 'checkpoint':
@@ -177,6 +185,8 @@ export function DigestPage() {
   const [includeOfficeDocs, setIncludeOfficeDocs] = useState(true)
   const [includeMeetings, setIncludeMeetings] = useState(true)
   const [includeGit, setIncludeGit] = useState(!isOfficeProfile)
+  const [includeUncommitted, setIncludeUncommitted] = useState(true)
+  const [skipCICommits, setSkipCICommits] = useState(true)
   const [includeCheckpoints, setIncludeCheckpoints] = useState(!isOfficeProfile)
   const [includeSQLAudit, setIncludeSQLAudit] = useState(!isOfficeProfile)
   const [showDevSources, setShowDevSources] = useState(false)
@@ -187,7 +197,7 @@ export function DigestPage() {
   const [modelPopoverOpen, setModelPopoverOpen] = useState(false)
   const [fetchingModels, setFetchingModels] = useState(false)
 
-  const [bundle, setBundle] = useState<DigestBundle | null>(null)
+  const [bundle, setBundle] = useState<ExtendedDigestBundle | null>(null)
   const [itemSelection, setItemSelection] = useState<Record<string, boolean>>({})
   const [collapsedProjects, setCollapsedProjects] = useState<Record<string, boolean>>({})
   const [collecting, setCollecting] = useState(false)
@@ -285,16 +295,24 @@ export function DigestPage() {
   }, [activeCustomProvider, aiConfig, bundle?.llm_configured, bundle?.llm_model, modelPref.mode, modelPref.model])
 
   const runCollect = useCallback(
-    async (overrides?: { from?: string; to?: string; projectKeys?: string[] }) => {
+    async (overrides?: {
+      from?: string
+      to?: string
+      projectKeys?: string[]
+      includeUncommitted?: boolean
+      skipCICommits?: boolean
+    }) => {
       setCollecting(true)
       try {
-        const resp = await api.collectDigest({
+        const resp = await collectDigestExtended({
           from: overrides?.from ?? fromDate,
           to: overrides?.to ?? toDate,
           project_keys: overrides?.projectKeys ?? selectedProjects,
           include_sessions: includeSessions,
           include_office_docs: includeOfficeDocs,
           include_git: includeGit,
+          include_uncommitted: includeGit ? (overrides?.includeUncommitted ?? includeUncommitted) : false,
+          skip_ci_commits: overrides?.skipCICommits ?? skipCICommits,
           include_tasks: false,
           include_checkpoints: includeCheckpoints,
           include_sql_audit: includeSQLAudit,
@@ -325,6 +343,8 @@ export function DigestPage() {
       includeSessions,
       includeOfficeDocs,
       includeGit,
+      includeUncommitted,
+      skipCICommits,
       includeCheckpoints,
       includeSQLAudit,
       includeMeetings,
@@ -335,6 +355,13 @@ export function DigestPage() {
   const handlePresetChange = (next: string) => {
     const p = next as DatePreset
     setPreset(p)
+    if (!isOfficeProfile && !userPickedTemplateRef.current) {
+      if (p === 'today' && templates.some((t) => t.id === DEV_DAILY_DUAL_TEMPLATE_ID)) {
+        setTemplateId(DEV_DAILY_DUAL_TEMPLATE_ID)
+      } else if (p !== 'today' && p !== 'custom' && templates.some((t) => t.id === 'weekly_exec')) {
+        setTemplateId('weekly_exec')
+      }
+    }
     if (p !== 'custom') {
       const range = computePresetRange(p)
       setFromDate(range.from)
@@ -383,6 +410,10 @@ export function DigestPage() {
   const selectedTemplate = useMemo(
     () => templates.find((t) => t.id === templateId) || templates[0],
     [templateId, templates],
+  )
+  const devDailyDualTemplate = useMemo(
+    () => templates.find((t) => t.id === DEV_DAILY_DUAL_TEMPLATE_ID) || null,
+    [templates],
   )
 
   const exportTargetWorkspace = useMemo(() => {
@@ -894,6 +925,25 @@ export function DigestPage() {
               </div>
             )}
 
+            {(!isOfficeProfile || showDevSources) && (
+              <div className="digest-git-switches">
+                <Switch
+                  size="xs"
+                  label="包含未提交改动 (WIP)"
+                  checked={includeUncommitted}
+                  disabled={!includeGit}
+                  onChange={(e) => setIncludeUncommitted(e.currentTarget.checked)}
+                />
+                <Switch
+                  size="xs"
+                  label="过滤 CI 自动提交"
+                  checked={skipCICommits}
+                  disabled={!includeGit}
+                  onChange={(e) => setSkipCICommits(e.currentTarget.checked)}
+                />
+              </div>
+            )}
+
             <button
               type="button"
               className="digest-secondary-btn"
@@ -916,11 +966,25 @@ export function DigestPage() {
                   </div>
                 ))}
               </div>
-              {!isOfficeProfile && ((bundle.stats.meeting_count ?? 0) > 0 || (bundle.stats.office_doc_count ?? 0) > 0) && (
-                <Text size="11px" c="dimmed" mt={5}>
-                  另含 {bundle.stats.meeting_count ?? 0} 场会议纪要 · {bundle.stats.office_doc_count ?? 0} 份办公文档
-                </Text>
-              )}
+              {!isOfficeProfile &&
+                ((bundle.stats.meeting_count ?? 0) > 0 ||
+                  (bundle.stats.office_doc_count ?? 0) > 0 ||
+                  (bundle.stats.wip_count ?? 0) > 0 ||
+                  (bundle.stats.filtered_ci_count ?? 0) > 0) && (
+                  <Text size="11px" c="dimmed" mt={5}>
+                    {[
+                      (bundle.stats.wip_count ?? 0) > 0 ? `含 ${bundle.stats.wip_count} 个未提交 WIP 工作区` : '',
+                      (bundle.stats.filtered_ci_count ?? 0) > 0
+                        ? `已过滤 ${bundle.stats.filtered_ci_count} 条 CI 自动提交`
+                        : '',
+                      (bundle.stats.meeting_count ?? 0) > 0 || (bundle.stats.office_doc_count ?? 0) > 0
+                        ? `另含 ${bundle.stats.meeting_count ?? 0} 场会议纪要 · ${bundle.stats.office_doc_count ?? 0} 份办公文档`
+                        : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </Text>
+                )}
             </div>
           )}
 
@@ -948,6 +1012,7 @@ export function DigestPage() {
                   const projCheckedCount = proj.items.filter((it) => itemSelection[it.item_id] ?? it.selected).length
                   const allChecked = proj.items.length > 0 && projCheckedCount === proj.items.length
                   const indeterminate = projCheckedCount > 0 && projCheckedCount < proj.items.length
+                  const projRemote = resolveRemoteSourceBadge(proj)
                   return (
                     <div key={proj.project_key} className="digest-project-card">
                       <div className="digest-project-header">
@@ -976,6 +1041,17 @@ export function DigestPage() {
                           <Text size="xs" fw={600} truncate title={proj.workspace || proj.project_name}>
                             {proj.project_name}
                           </Text>
+                          {projRemote && (
+                            <Badge
+                              size="xs"
+                              variant="outline"
+                              color={projRemote.kind === 'wsl' ? 'indigo' : 'cyan'}
+                              className={`digest-remote-badge is-${projRemote.kind}`}
+                              title={projRemote.title}
+                            >
+                              {projRemote.label}
+                            </Badge>
+                          )}
                         </Group>
                         <span className="digest-count-pill">
                           {projCheckedCount}/{proj.items.length}
@@ -987,6 +1063,10 @@ export function DigestPage() {
                           {proj.items.map((item) => {
                             const checked = itemSelection[item.item_id] ?? item.selected
                             const meta = kindMeta(item.kind)
+                            const itemRemote =
+                              item.kind === 'git_commit' || item.kind === 'git_wip'
+                                ? resolveRemoteSourceBadge(proj, item)
+                                : null
                             const itemAgentId = typeof item.meta?.agent_id === 'string' ? item.meta.agent_id : undefined
                             const itemSessionId = typeof item.meta?.session_id === 'string' ? item.meta.session_id : undefined
                             const itemDisplayTitle = item.kind === 'session' && itemAgentId && itemSessionId
@@ -996,7 +1076,7 @@ export function DigestPage() {
                                 })
                               : item.title
                             return (
-                              <div key={item.item_id} className="digest-item-row">
+                              <div key={item.item_id} className={`digest-item-row${meta.isWip ? ' is-wip' : ''}`}>
                                 <Checkbox
                                   size="xs"
                                   mt={2}
@@ -1010,10 +1090,24 @@ export function DigestPage() {
                                 />
                                 <div style={{ minWidth: 0, flex: 1 }}>
                                   <Group gap={6} wrap="nowrap" justify="space-between" mb={2}>
-                                    <Group gap={6} wrap="nowrap" style={{ minWidth: 0 }}>
-                                      <Badge size="xs" variant="light" color={meta.color} style={{ flexShrink: 0 }}>
+                                    <Group gap={5} wrap="nowrap" style={{ minWidth: 0 }}>
+                                      <Badge
+                                        size="xs"
+                                        variant="light"
+                                        color={meta.color}
+                                        className={meta.isWip ? 'digest-badge-wip' : undefined}
+                                        style={{ flexShrink: 0 }}
+                                      >
                                         {meta.label}
                                       </Badge>
+                                      {itemRemote && (
+                                        <span
+                                          className={`digest-item-remote-pill is-${itemRemote.kind}`}
+                                          title={itemRemote.title}
+                                        >
+                                          {itemRemote.label}
+                                        </span>
+                                      )}
                                       <Text size="xs" fw={550} truncate title={itemDisplayTitle}>
                                         {itemDisplayTitle}
                                       </Text>
@@ -1072,6 +1166,20 @@ export function DigestPage() {
                 管理模板
               </button>
             </Group>
+            {!isOfficeProfile && devDailyDualTemplate && (
+              <button
+                type="button"
+                className={`digest-template-shortcut${templateId === devDailyDualTemplate.id ? ' is-active' : ''}`}
+                aria-pressed={templateId === devDailyDualTemplate.id}
+                onClick={() => {
+                  userPickedTemplateRef.current = true
+                  setTemplateId(devDailyDualTemplate.id)
+                }}
+              >
+                <IconSparkles size={12} />
+                <span>{devDailyDualTemplate.name}</span>
+              </button>
+            )}
             {selectedTemplate?.description && (
               <Text size="xs" c="dimmed">{selectedTemplate.description}</Text>
             )}

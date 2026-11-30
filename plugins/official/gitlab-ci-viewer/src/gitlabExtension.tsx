@@ -13,15 +13,22 @@ import type {
 } from './api'
 import {
   AlertTriangleIcon,
+  BellIcon,
+  BellOffIcon,
+  BellRingingIcon,
   ExternalLinkIcon,
   GitlabIcon,
   ListDetailsIcon,
   MessageForwardIcon,
 } from './icons'
 import {
+  buildGitLabProjectKey,
   formatPipelineDuration,
   gitLabStatusMeta,
+  isActiveGitLabStatus,
+  notifyGitPushForProject,
   useGitLabPipelines,
+  useGitLabWatches,
 } from './useGitLabCI'
 
 export const GITLAB_CI_PLUGIN_ID = 'gitlab-ci-viewer'
@@ -65,11 +72,15 @@ export function formatGitLabStatusQuote(data: GitLabPipelinesResponse): string {
   if (pipeline.duration) {
     parts.push(`耗时 ${formatPipelineDuration(pipeline.duration)}`)
   }
+  if (pipeline.author_name) {
+    parts.push(`提交人 ${pipeline.author_name}`)
+  }
   if (pipeline.matches_head) {
     parts.push('当前 HEAD')
   }
+  const commitLine = pipeline.commit_title ? `\n提交：${pipeline.commit_title}` : ''
   const urlLine = pipeline.web_url ? `\n链接：${pipeline.web_url}` : ''
-  return `${parts.join(' · ')}${urlLine}\n`
+  return `${parts.join(' · ')}${commitLine}${urlLine}\n`
 }
 
 export function formatGitLabPipelineJobsQuote(
@@ -85,7 +96,8 @@ export function formatGitLabPipelineJobsQuote(
       ? failedJobs
       : (detail.jobs || []).filter((j) => !j.is_bridge).slice(0, 8)
   const tag = failedJobs.length > 0 ? '[GitLab CI 失败作业]' : '[GitLab CI 作业概况]'
-  const header = `${tag} ${repoPath} · Pipeline #${pipeline.id} · ${meta.label} (${pipeline.status}) · 分支 \`${pipeline.ref}\` @ \`${pipeline.short_sha}\``
+  const commitPart = pipeline.commit_title ? ` · ${pipeline.commit_title}` : ''
+  const header = `${tag} ${repoPath} · Pipeline #${pipeline.id} · ${meta.label} (${pipeline.status}) · 分支 \`${pipeline.ref}\` @ \`${pipeline.short_sha}\`${commitPart}`
   if (targetJobs.length === 0) {
     return `${header}\n`
   }
@@ -111,11 +123,35 @@ export function GitLabComposerStatusPill({
   statusUnavailable,
   statusLoading,
   branch,
+  ahead,
 }: GitLabComposerStatusPillProps) {
   const gitlab = useGitLabPipelines(api, session, {
     enabled: !statusUnavailable && !statusLoading && Boolean(branch),
-    limit: 6,
+    limit: 15,
+    branch,
+    isPanelActive: false,
   })
+  // Detect manual `git push` (e.g. external terminal) when ahead drops from >0 to 0 on the same project+branch.
+  const prevAheadRef = useRef<{ projectKey: string; branch: string; ahead: number } | null>(null)
+  useEffect(() => {
+    const projectKey = buildGitLabProjectKey(session.workspace, session.connection_id)
+    const normBranch = (branch || '').trim()
+    if (!projectKey || !normBranch || typeof ahead !== 'number') return
+    const prev = prevAheadRef.current
+    prevAheadRef.current = { projectKey, branch: normBranch, ahead }
+    if (
+      prev &&
+      prev.projectKey === projectKey &&
+      prev.branch === normBranch &&
+      prev.ahead > 0 &&
+      ahead === 0
+    ) {
+      notifyGitPushForProject(session.workspace, session.connection_id, {
+        sessionId: session.id,
+        delayMs: 2_000,
+      })
+    }
+  }, [ahead, branch, session.connection_id, session.id, session.workspace])
   const rawId = useId()
   const menuId = `gitlab-ci-ctx-${rawId.replace(/[^a-zA-Z0-9_-]/g, '')}`
   const anchorRef = useRef<HTMLSpanElement | null>(null)
@@ -181,12 +217,44 @@ export function GitLabComposerStatusPill({
   }, [fallbackOpen, focusFirstMenuItem])
 
   const matchedGitLab = Boolean(!statusUnavailable && gitlab.data?.matched)
+  const latestCandidate = gitlab.data?.latest_pipeline || gitlab.data?.pipelines?.[0] || null
+  const watches = useGitLabWatches(api, session, {
+    enabled: matchedGitLab,
+    refreshToken: latestCandidate ? `${latestCandidate.id}:${latestCandidate.status}` : '',
+  })
+
   if (!matchedGitLab || !gitlab.data) {
     return null
   }
   const gitlabData = gitlab.data
-  const latestPipeline = gitlabData.latest_pipeline || null
+  const latestPipeline = latestCandidate
   const latestPipelineMeta = latestPipeline ? gitLabStatusMeta(latestPipeline.status) : null
+  const activeWatch = latestPipeline ? watches.findActiveWatchForPipeline(latestPipeline.id) : null
+  const isLatestActive = Boolean(latestPipeline && isActiveGitLabStatus(latestPipeline.status))
+  const canToggleWatch = Boolean(latestPipeline && session.id && (isLatestActive || activeWatch))
+
+  const handleToggleWatch = async () => {
+    if (!latestPipeline || !session.id) return
+    try {
+      if (activeWatch) {
+        await watches.cancelWatch(activeWatch.id)
+        ctx.api.notify({ color: 'gray', message: `已取消 Pipeline #${latestPipeline.id} 的完成通知监控` })
+      } else if (isLatestActive) {
+        const res = await watches.startWatch(latestPipeline.id, {
+          notifyOnSuccess: true,
+          autoFetchFailedLogs: true,
+        })
+        ctx.api.notify({
+          color: 'indigo',
+          message: res.reused
+            ? `Pipeline #${latestPipeline.id} 已在监控中，完成后将通知本会话`
+            : `已开启 Pipeline #${latestPipeline.id} 监控：完成后通知本会话，失败自动拉日志`,
+        })
+      }
+    } catch (err) {
+      ctx.api.notify({ color: 'red', message: err instanceof Error ? err.message : '切换流水线监控失败' })
+    }
+  }
 
   const openContextMenu = (e: React.MouseEvent<HTMLButtonElement>) => {
     e.preventDefault()
@@ -309,12 +377,28 @@ export function GitLabComposerStatusPill({
       <Tooltip
         label={
           latestPipeline
-            ? `${gitlabData.repo?.project_path || 'GitLab'} · #${latestPipeline.id} (${latestPipeline.ref} @ ${latestPipeline.short_sha}) — 左键查看流水线与日志，右键引用到对话框`
+            ? `${gitlabData.repo?.project_path || 'GitLab'} · #${latestPipeline.id} (${latestPipeline.ref} @ ${latestPipeline.short_sha}${
+                latestPipeline.matches_head
+                  ? ' · 当前 HEAD'
+                  : latestPipeline.matches_branch
+                    ? ' · 分支最新'
+                    : ''
+              })${
+                latestPipeline.commit_title
+                  ? ` · ${
+                      latestPipeline.commit_title.length > 64
+                        ? `${latestPipeline.commit_title.slice(0, 64)}…`
+                        : latestPipeline.commit_title
+                    }`
+                  : ''
+              }${
+                activeWatch ? ' · 已监控（完成后通知会话 / 失败自动拉日志）' : ''
+              } — 左键查看流水线与日志，右键引用到对话框`
             : `${gitlabData.repo?.project_path || 'GitLab'} — 左键查看流水线，右键引用到对话框`
         }
       >
         <UnstyledButton
-          className={`composer-gitlab-pill${latestPipelineMeta ? ` is-${latestPipelineMeta.tone}` : ''}`}
+          className={`composer-gitlab-pill${latestPipelineMeta ? ` is-${latestPipelineMeta.tone}` : ''}${activeWatch ? ' is-watching' : ''}`}
           aria-label="查看 GitLab CI 流水线"
           aria-haspopup="menu"
           onClick={() => openGitLabCIPanel(ctx, session, latestPipeline?.id)}
@@ -329,12 +413,41 @@ export function GitLabComposerStatusPill({
               />
               <span className="composer-gitlab-id">#{latestPipeline.id}</span>
               <span>{latestPipelineMeta.label}</span>
+              {activeWatch && (
+                <span className="composer-gitlab-watch-badge" aria-label="已开启完成通知">
+                  <BellRingingIcon size={11} />
+                </span>
+              )}
             </>
           ) : (
             <span>GitLab CI</span>
           )}
         </UnstyledButton>
       </Tooltip>
+
+      {canToggleWatch && latestPipeline && (
+        <Tooltip
+          label={
+            activeWatch
+              ? `正在监控 #${latestPipeline.id}（完成后通知本会话 / 失败自动拉日志）· 点击取消监控`
+              : `开启 #${latestPipeline.id} 监控：完成后通知本会话，失败自动拉日志`
+          }
+          withArrow
+        >
+          <UnstyledButton
+            className={`composer-gitlab-watch-btn${activeWatch ? ' is-active' : ''}`}
+            aria-label={activeWatch ? '取消流水线完成通知监控' : '开启流水线完成通知监控'}
+            aria-pressed={Boolean(activeWatch)}
+            disabled={watches.mutating}
+            onClick={(e) => {
+              e.stopPropagation()
+              void handleToggleWatch()
+            }}
+          >
+            {activeWatch ? <BellRingingIcon size={12} /> : <BellIcon size={12} />}
+          </UnstyledButton>
+        </Tooltip>
+      )}
 
       <span ref={anchorRef} className="composer-gitlab-menu-anchor" aria-hidden="true" />
       <div
@@ -357,6 +470,33 @@ export function GitLabComposerStatusPill({
           className="composer-gitlab-context-list"
           onKeyDown={handleMenuKeyDown}
         >
+          {canToggleWatch && latestPipeline && (
+            <>
+              <button
+                type="button"
+                role="menuitem"
+                className="composer-gitlab-context-item"
+                disabled={watches.mutating}
+                onClick={() => {
+                  closeMenu()
+                  void handleToggleWatch()
+                }}
+              >
+                {activeWatch ? (
+                  <BellOffIcon size={14} />
+                ) : (
+                  <BellIcon size={14} color="var(--astr-accent, var(--astr-blue, #4f46e5))" />
+                )}
+                <span>
+                  {activeWatch
+                    ? `取消完成通知（#${latestPipeline.id}）`
+                    : '完成后通知会话 / 失败自动拉日志'}
+                </span>
+              </button>
+              <div role="separator" className="composer-gitlab-context-sep" />
+            </>
+          )}
+
           <button
             type="button"
             role="menuitem"

@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { Session } from '@astrorder/sdk'
-import type { GitLabApiClient, GitLabPipelinesResponse } from './api'
+import type {
+  GitLabApiClient,
+  GitLabPipelinesResponse,
+  GitLabPipelineWatch,
+} from './api'
 
 const ACTIVE_PIPELINE_STATUSES = new Set([
   'running',
@@ -14,6 +18,12 @@ const ACTIVE_PIPELINE_STATUSES = new Set([
 const USER_IDLE_TIMEOUT_MS = 15 * 60_000
 const POINTER_MOVE_THROTTLE_MS = 30_000
 const PIPELINES_STALE_TIME_MS = 8_000
+const PUSH_WATCH_WINDOW_MS = 90_000
+const PUSH_DEBOUNCE_DELAY_MS = 2_500
+const ACTIVE_POLL_PANEL_MS = 8_000
+const ACTIVE_POLL_BACKGROUND_MS = 10_000
+const IDLE_POLL_PANEL_MS = 30_000
+const PUSH_COOLDOWN_MS = 4_000
 
 export function isActiveGitLabStatus(status?: string | null): boolean {
   if (!status) return false
@@ -80,24 +90,32 @@ export function formatRelativeTime(iso?: string): string {
   return new Date(ts).toLocaleDateString()
 }
 
-// Lightweight internal invalidation bus replacing React Query invalidateQueries
-const invalidationListeners = new Set<() => void>()
-
-export function invalidateGitLabPipelines(): void {
-  for (const listener of [...invalidationListeners]) {
-    try {
-      listener()
-    } catch {
-      // Ignore individual listener failures
-    }
-  }
+export function normalizeGitLabWorkspaceKey(workspace?: string | null): string {
+  const trimmed = (workspace || '').trim().replace(/\\/g, '/')
+  if (!trimmed) return ''
+  const stripped = trimmed.length > 1 ? trimmed.replace(/\/+$/, '') : trimmed
+  return /^[a-zA-Z]:\//.test(stripped) ? stripped.toLowerCase() : stripped
 }
 
-export function subscribeGitLabPipelinesInvalidation(listener: () => void): () => void {
-  invalidationListeners.add(listener)
-  return () => {
-    invalidationListeners.delete(listener)
-  }
+function normalizeConnectionKey(connectionId?: string | null): string {
+  return (connectionId || '').trim()
+}
+
+export function buildGitLabProjectKey(
+  workspace?: string | null,
+  connectionId?: string | null,
+): string {
+  const normWs = normalizeGitLabWorkspaceKey(workspace)
+  if (!normWs) return ''
+  return `${normalizeConnectionKey(connectionId) || 'local'}::${normWs}`
+}
+
+export function hasActiveBranchPipeline(data: GitLabPipelinesResponse | null): boolean {
+  if (!data) return false
+  if (isActiveGitLabStatus(data.latest_pipeline?.status)) return true
+  if (!Array.isArray(data.pipelines)) return false
+  const hasBranch = Boolean(data.repo?.branch)
+  return data.pipelines.some((p) => (!hasBranch || p.matches_branch) && isActiveGitLabStatus(p.status))
 }
 
 // Lightweight user-idle & document-visibility monitor (15-min timeout)
@@ -125,6 +143,7 @@ function emitIdleIfChanged(): void {
   for (const listener of [...idleListeners]) {
     listener()
   }
+  onCoordinatorIdleChanged(next)
 }
 
 function clearIdleTimer(): void {
@@ -223,157 +242,860 @@ export function useUserIdle(): boolean {
   return useSyncExternalStore(subscribeUserIdle, getUserIdleSnapshot, () => false)
 }
 
-function computeNextPollIntervalMs(data: GitLabPipelinesResponse | null): number {
-  if (!data) return 60_000
-  if (!data.configured) return 120_000
-  if (!data.matched) return 120_000
-  if (isActiveGitLabStatus(data.latest_pipeline?.status)) return 10_000
-  return 45_000
+// ---------------------------------------------------------------------------
+// Project-scoped GitLab CI Coordinator
+// ---------------------------------------------------------------------------
+// Keyed by (connection_id, normalized_workspace) so all sessions, StatusBar pills,
+// and GitLabCIViewer panels in the same project share ONE cache and AT MOST ONE
+// polling timer.
+//
+// Polling policy:
+//   1. Panel OPEN (`activePanelCount > 0`): poll while open & user active (8s active / 30s idle),
+//      pause immediately when user closes/leaves the panel.
+//   2. Push-triggered (`notifyGitPushForProject`): start polling after `git push` (or manual
+//      retry/play) until the new CI pipeline completes, then automatically pause.
+//   3. Panel CLOSED & no active CI & no post-push watch: PAUSED (zero background requests).
+//      Initial entry to a project performs at most one one-shot fetch (shared across all sessions).
+
+export interface GitLabProjectSnapshot {
+  data: GitLabPipelinesResponse | undefined
+  isLoading: boolean
+  error: Error | null
+  isPolling: boolean
+}
+
+const EMPTY_SNAPSHOT: GitLabProjectSnapshot = Object.freeze({
+  data: undefined,
+  isLoading: false,
+  error: null,
+  isPolling: false,
+})
+
+interface ProjectEntry {
+  key: string
+  workspace: string
+  connectionId: string
+  sessionId: string
+  limit: number
+  api: GitLabApiClient | null
+  data: GitLabPipelinesResponse | undefined
+  isLoading: boolean
+  error: Error | null
+  lastFetchedAt: number
+  lastBranch: string
+  activePanelCount: number
+  pushWatchUntil: number
+  pushBaselinePipelineId: number | null
+  seenActiveAfterPush: boolean
+  lastPushTriggeredAt: number
+  timer: ReturnType<typeof setTimeout> | null
+  timerDueAt: number
+  abortController: AbortController | null
+  inFlight: Promise<void> | null
+  subscribers: Set<() => void>
+  snapshot: GitLabProjectSnapshot
+}
+
+const projectEntries = new Map<string, ProjectEntry>()
+let defaultApiClient: GitLabApiClient | null = null
+
+export function setGitLabDefaultApi(api: GitLabApiClient | null): void {
+  defaultApiClient = api
+}
+
+function getOrCreateProjectEntry(
+  workspace: string,
+  connectionId?: string | null,
+  sessionId?: string | null,
+): ProjectEntry | null {
+  const key = buildGitLabProjectKey(workspace, connectionId)
+  if (!key) return null
+  let entry = projectEntries.get(key)
+  if (!entry) {
+    entry = {
+      key,
+      workspace: workspace.trim(),
+      connectionId: normalizeConnectionKey(connectionId),
+      sessionId: (sessionId || '').trim(),
+      limit: 15,
+      api: defaultApiClient,
+      data: undefined,
+      isLoading: false,
+      error: null,
+      lastFetchedAt: 0,
+      lastBranch: '',
+      activePanelCount: 0,
+      pushWatchUntil: 0,
+      pushBaselinePipelineId: null,
+      seenActiveAfterPush: false,
+      lastPushTriggeredAt: 0,
+      timer: null,
+      timerDueAt: 0,
+      abortController: null,
+      inFlight: null,
+      subscribers: new Set(),
+      snapshot: EMPTY_SNAPSHOT,
+    }
+    projectEntries.set(key, entry)
+  } else {
+    if (workspace.trim()) entry.workspace = workspace.trim()
+    if (sessionId && sessionId.trim()) entry.sessionId = sessionId.trim()
+    if (!entry.api && defaultApiClient) entry.api = defaultApiClient
+  }
+  return entry
+}
+
+function computeNextProjectPollDelayMs(entry: ProjectEntry, now = Date.now()): number | null {
+  if (entry.subscribers.size === 0 && entry.activePanelCount <= 0 && now >= entry.pushWatchUntil) {
+    return null
+  }
+  if (getUserIdleSnapshot()) {
+    return null
+  }
+  if (entry.data && (!entry.data.configured || !entry.data.matched)) {
+    return null
+  }
+  const activeCI = hasActiveBranchPipeline(entry.data ?? null)
+  const inPushWatch = entry.pushWatchUntil > now
+  if (activeCI) {
+    return entry.activePanelCount > 0 ? ACTIVE_POLL_PANEL_MS : ACTIVE_POLL_BACKGROUND_MS
+  }
+  if (inPushWatch) {
+    return ACTIVE_POLL_PANEL_MS
+  }
+  if (entry.activePanelCount > 0) {
+    return IDLE_POLL_PANEL_MS
+  }
+  return null
+}
+
+function emitProjectEntry(entry: ProjectEntry): void {
+  const isPolling = computeNextProjectPollDelayMs(entry) !== null
+  const prev = entry.snapshot
+  if (
+    prev.data === entry.data &&
+    prev.isLoading === entry.isLoading &&
+    prev.error === entry.error &&
+    prev.isPolling === isPolling
+  ) {
+    return
+  }
+  entry.snapshot = {
+    data: entry.data,
+    isLoading: entry.isLoading,
+    error: entry.error,
+    isPolling,
+  }
+  for (const listener of [...entry.subscribers]) {
+    try {
+      listener()
+    } catch {
+      // Ignore individual subscriber failures
+    }
+  }
+}
+
+function clearEntryTimer(entry: ProjectEntry): void {
+  if (entry.timer !== null) {
+    clearTimeout(entry.timer)
+    entry.timer = null
+    entry.timerDueAt = 0
+  }
+}
+
+function scheduleEntryPoll(entry: ProjectEntry, overrideDelayMs?: number): void {
+  const delayMs =
+    overrideDelayMs !== undefined ? overrideDelayMs : computeNextProjectPollDelayMs(entry)
+  if (delayMs === null) {
+    clearEntryTimer(entry)
+    emitProjectEntry(entry)
+    return
+  }
+  const dueAt = Date.now() + delayMs
+  if (entry.timer !== null && entry.timerDueAt > 0 && entry.timerDueAt <= dueAt + 250) {
+    return
+  }
+  clearEntryTimer(entry)
+  entry.timerDueAt = dueAt
+  entry.timer = setTimeout(() => {
+    entry.timer = null
+    entry.timerDueAt = 0
+    if (getUserIdleSnapshot()) {
+      emitProjectEntry(entry)
+      return
+    }
+    void fetchProjectEntry(entry, { silent: true })
+  }, delayMs)
+  emitProjectEntry(entry)
+}
+
+async function fetchProjectEntry(
+  entry: ProjectEntry,
+  options?: { silent?: boolean; force?: boolean },
+): Promise<void> {
+  const api = entry.api || defaultApiClient
+  if (!api || !entry.workspace) return
+  if (entry.inFlight) {
+    if (!options?.force) return entry.inFlight
+    entry.abortController?.abort()
+  }
+
+  const controller = new AbortController()
+  entry.abortController = controller
+  if (!options?.silent || !entry.data) {
+    entry.isLoading = true
+    emitProjectEntry(entry)
+  }
+
+  const run = (async () => {
+    try {
+      const resp = await api.listPipelines(
+        {
+          workspace: entry.workspace,
+          session_id: entry.sessionId || undefined,
+          connection_id: entry.connectionId || undefined,
+          limit: entry.limit,
+        },
+        controller.signal,
+      )
+      if (controller.signal.aborted) return
+      entry.data = resp
+      entry.error = null
+      entry.lastFetchedAt = Date.now()
+
+      // Auto-pause post-push watch once the triggered pipeline finishes (or no longer matched).
+      if (entry.pushWatchUntil > 0) {
+        const activeNow = hasActiveBranchPipeline(resp)
+        const latestId = resp.latest_pipeline?.id ?? null
+        if (!resp.configured || !resp.matched) {
+          entry.pushWatchUntil = 0
+          entry.seenActiveAfterPush = false
+        } else if (activeNow) {
+          entry.seenActiveAfterPush = true
+        } else if (
+          entry.seenActiveAfterPush ||
+          (latestId !== null &&
+            entry.pushBaselinePipelineId !== null &&
+            latestId > entry.pushBaselinePipelineId) ||
+          Date.now() >= entry.pushWatchUntil
+        ) {
+          entry.pushWatchUntil = 0
+          entry.seenActiveAfterPush = false
+        }
+      }
+    } catch (err) {
+      if (controller.signal.aborted) return
+      entry.error = err instanceof Error ? err : new Error(String(err))
+      if (Date.now() >= entry.pushWatchUntil) {
+        entry.pushWatchUntil = 0
+        entry.seenActiveAfterPush = false
+      }
+    } finally {
+      if (entry.abortController === controller) {
+        entry.abortController = null
+        entry.inFlight = null
+      }
+      entry.isLoading = false
+      emitProjectEntry(entry)
+      scheduleEntryPoll(entry)
+    }
+  })()
+
+  entry.inFlight = run
+  return run
+}
+
+function onCoordinatorIdleChanged(isIdle: boolean): void {
+  const now = Date.now()
+  for (const entry of projectEntries.values()) {
+    if (isIdle) {
+      clearEntryTimer(entry)
+      emitProjectEntry(entry)
+    } else {
+      const shouldPoll =
+        entry.activePanelCount > 0 ||
+        hasActiveBranchPipeline(entry.data ?? null) ||
+        entry.pushWatchUntil > now
+      if (!shouldPoll) continue
+      if (now - entry.lastFetchedAt >= PIPELINES_STALE_TIME_MS) {
+        void fetchProjectEntry(entry, { silent: true })
+      } else {
+        scheduleEntryPoll(entry)
+      }
+    }
+  }
+  onWatchCoordinatorIdleChanged(isIdle)
+}
+
+/**
+ * Arms project-level CI polling after a `git push` (or manual CI retry/play).
+ * Polls until the newly triggered pipeline reaches a terminal status, then pauses automatically.
+ */
+export function notifyGitPushForProject(
+  workspace?: string | null,
+  connectionId?: string | null,
+  options?: { sessionId?: string | null; delayMs?: number; force?: boolean },
+): void {
+  if (!workspace?.trim()) return
+  const entry = getOrCreateProjectEntry(workspace, connectionId, options?.sessionId)
+  if (!entry) return
+  const now = Date.now()
+  if (!options?.force && now - entry.lastPushTriggeredAt < PUSH_COOLDOWN_MS) {
+    return
+  }
+  entry.lastPushTriggeredAt = now
+  entry.pushWatchUntil = now + PUSH_WATCH_WINDOW_MS
+  entry.pushBaselinePipelineId = entry.data?.latest_pipeline?.id ?? null
+  entry.seenActiveAfterPush = false
+
+  const delayMs = options?.delayMs ?? PUSH_DEBOUNCE_DELAY_MS
+  clearEntryTimer(entry)
+  if (delayMs <= 0) {
+    void fetchProjectEntry(entry, { silent: true })
+  } else {
+    scheduleEntryPoll(entry, delayMs)
+  }
+}
+
+export function publishGitLabPipelinesSnapshot(
+  workspace: string | undefined,
+  connectionId: string | undefined,
+  data: GitLabPipelinesResponse,
+): void {
+  if (!workspace?.trim()) return
+  const entry = getOrCreateProjectEntry(workspace, connectionId)
+  if (!entry) return
+  entry.data = data
+  entry.error = null
+  entry.lastFetchedAt = Date.now()
+  emitProjectEntry(entry)
+  scheduleEntryPoll(entry)
+}
+
+export function invalidateGitLabPipelines(): void {
+  for (const entry of projectEntries.values()) {
+    entry.lastFetchedAt = 0
+    if (entry.subscribers.size > 0 || entry.activePanelCount > 0) {
+      void fetchProjectEntry(entry, { silent: false, force: true })
+    }
+  }
+}
+
+export function resetGitLabCoordinatorForTest(): void {
+  for (const entry of projectEntries.values()) {
+    clearEntryTimer(entry)
+    entry.abortController?.abort()
+  }
+  projectEntries.clear()
+  for (const wEntry of watchEntries.values()) {
+    clearWatchEntryTimer(wEntry)
+    wEntry.abortController?.abort()
+  }
+  watchEntries.clear()
+  defaultApiClient = null
+}
+
+// Regex matching real `git push` commands (including `git -C dir push`, `git push origin main`, etc.)
+const GIT_PUSH_CMD_RE = /(?:^|[\s;&|`(])git(?:\s+(?:-[A-Za-z](?:\s+\S+)?|--[\w-]+(?:=\S+)?))*\s+push(?:\s|$|[;&|)`'"])/i
+
+export function textContainsGitPush(raw?: string | null): boolean {
+  if (!raw || raw.length < 8) return false
+  if (!raw.toLowerCase().includes('push')) return false
+  return GIT_PUSH_CMD_RE.test(raw)
 }
 
 export interface UseGitLabPipelinesResult {
   data: GitLabPipelinesResponse | undefined
   isLoading: boolean
   error: Error | null
-  refetch: () => Promise<void>
+  isPolling: boolean
+  refetch: (silent?: boolean) => Promise<void>
 }
 
 export function useGitLabPipelines(
   api: GitLabApiClient,
   session: Pick<Session, 'id' | 'agent_id' | 'workspace' | 'connection_id'>,
-  options?: { enabled?: boolean; limit?: number; ref?: string },
+  options?: {
+    enabled?: boolean
+    limit?: number
+    branch?: string | null
+    /** True when the user has the GitLab CI panel actively open & visible. */
+    isPanelActive?: boolean
+  },
 ): UseGitLabPipelinesResult {
   const idle = useUserIdle()
-  const enabled = Boolean(session.workspace) && (options?.enabled ?? true)
-  const limit = options?.limit ?? 8
-  const refFilter = options?.ref ?? ''
+  const enabled = Boolean(session.workspace?.trim()) && (options?.enabled ?? true)
+  const isPanelActive = Boolean(enabled && options?.isPanelActive)
+  const limit = options?.limit ?? 15
+  const observedBranch = (options?.branch || '').trim()
+  const projectKey = enabled ? buildGitLabProjectKey(session.workspace, session.connection_id) : ''
 
-  const queryKey = `${session.agent_id}::${session.id}::${session.workspace || ''}::${session.connection_id || ''}::${refFilter}::${limit}`
+  // Ensure entry exists and is bound to the latest API client / session fallback.
+  const entry = projectKey
+    ? getOrCreateProjectEntry(session.workspace || '', session.connection_id, session.id)
+    : null
+  if (entry) {
+    entry.api = api
+    if (limit > entry.limit) entry.limit = limit
+  }
 
-  const [data, setData] = useState<GitLabPipelinesResponse | undefined>(undefined)
-  const [isLoading, setIsLoading] = useState(false)
-  const [error, setError] = useState<Error | null>(null)
-  const [invalidationTick, setInvalidationTick] = useState(0)
+  const subscribe = useCallback(
+    (onStoreChange: () => void) => {
+      if (!entry) return () => {}
+      entry.subscribers.add(onStoreChange)
+      return () => {
+        entry.subscribers.delete(onStoreChange)
+        if (entry.subscribers.size === 0 && entry.activePanelCount <= 0 && Date.now() >= entry.pushWatchUntil) {
+          clearEntryTimer(entry)
+        }
+      }
+    },
+    [entry],
+  )
 
-  const latestDataRef = useRef<GitLabPipelinesResponse | null>(null)
-  const lastFetchedAtRef = useRef(0)
-  const lastQueryKeyRef = useRef(queryKey)
-  const abortRef = useRef<AbortController | null>(null)
-  const pollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const idleRef = useRef(idle)
-  idleRef.current = idle
+  const getSnapshot = useCallback(
+    () => (entry ? entry.snapshot : EMPTY_SNAPSHOT),
+    [entry],
+  )
 
+  const snapshot = useSyncExternalStore(subscribe, getSnapshot, () => EMPTY_SNAPSHOT)
+
+  // Track active open panels at project level: poll while open, pause immediately on close.
   useEffect(() => {
-    if (lastQueryKeyRef.current !== queryKey) {
-      lastQueryKeyRef.current = queryKey
-      latestDataRef.current = null
-      lastFetchedAtRef.current = 0
-      setData(undefined)
-      setError(null)
+    if (!entry || !isPanelActive) return
+    entry.activePanelCount += 1
+    const isStale = entry.lastFetchedAt === 0 || Date.now() - entry.lastFetchedAt >= PIPELINES_STALE_TIME_MS
+    if (!idle && isStale) {
+      void fetchProjectEntry(entry, { silent: Boolean(entry.data) })
+    } else {
+      scheduleEntryPoll(entry)
     }
-  }, [queryKey])
+    return () => {
+      entry.activePanelCount = Math.max(0, entry.activePanelCount - 1)
+      scheduleEntryPoll(entry)
+    }
+  }, [entry, idle, isPanelActive])
 
+  // Initial one-shot check when entering a project that has never been fetched yet.
   useEffect(() => {
-    return subscribeGitLabPipelinesInvalidation(() => {
-      lastFetchedAtRef.current = 0
-      setInvalidationTick((t) => t + 1)
-    })
-  }, [])
-
-  const clearPollTimer = useCallback(() => {
-    if (pollTimerRef.current !== null) {
-      clearTimeout(pollTimerRef.current)
-      pollTimerRef.current = null
+    if (!entry || !enabled || idle) return
+    if (entry.lastFetchedAt === 0 && !entry.inFlight) {
+      void fetchProjectEntry(entry, { silent: false })
+    } else {
+      scheduleEntryPoll(entry)
     }
-  }, [])
+  }, [enabled, entry, idle])
 
-  const fetchOnce = useCallback(async () => {
-    if (!enabled || !session.workspace) return
-    abortRef.current?.abort()
-    const controller = new AbortController()
-    abortRef.current = controller
-    setIsLoading(true)
+  // One-shot refresh when the project's Git branch changes.
+  const branchRef = useRef(observedBranch)
+  useEffect(() => {
+    if (!entry || !enabled) {
+      branchRef.current = observedBranch
+      return
+    }
+    const prev = branchRef.current || entry.lastBranch
+    branchRef.current = observedBranch
+    if (observedBranch) {
+      entry.lastBranch = observedBranch
+    }
+    if (prev && observedBranch && prev !== observedBranch && !idle) {
+      void fetchProjectEntry(entry, { silent: true })
+    }
+  }, [enabled, entry, idle, observedBranch])
+
+  const refetch = useCallback(
+    async (silent = false) => {
+      if (!entry) return
+      await fetchProjectEntry(entry, { silent, force: true })
+    },
+    [entry],
+  )
+
+  return {
+    data: snapshot.data,
+    isLoading: snapshot.isLoading,
+    error: snapshot.error,
+    isPolling: snapshot.isPolling,
+    refetch,
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Session-scoped GitLab Pipeline Watch Coordinator
+// ---------------------------------------------------------------------------
+// Shares active & recent watch state between GitLabCIViewer and GitLabComposerStatusPill
+// so toggling watch in either place updates both instantaneously without duplicate polling.
+
+const WATCH_ACTIVE_REFRESH_MS = 15_000
+const WATCH_STALE_MS = 6_000
+
+export interface GitLabWatchSnapshot {
+  active: GitLabPipelineWatch[]
+  recent: GitLabPipelineWatch[]
+  activeCount: number
+  maxConcurrent: number
+  isLoading: boolean
+  error: Error | null
+}
+
+const EMPTY_WATCH_SNAPSHOT: GitLabWatchSnapshot = Object.freeze({
+  active: [],
+  recent: [],
+  activeCount: 0,
+  maxConcurrent: 16,
+  isLoading: false,
+  error: null,
+})
+
+interface WatchStoreEntry {
+  key: string
+  workspace: string
+  connectionId: string
+  sessionId: string
+  agentId: string
+  api: GitLabApiClient | null
+  active: GitLabPipelineWatch[]
+  recent: GitLabPipelineWatch[]
+  activeCount: number
+  maxConcurrent: number
+  isLoading: boolean
+  error: Error | null
+  lastFetchedAt: number
+  timer: ReturnType<typeof setTimeout> | null
+  abortController: AbortController | null
+  inFlight: Promise<void> | null
+  subscribers: Set<() => void>
+  snapshot: GitLabWatchSnapshot
+}
+
+const watchEntries = new Map<string, WatchStoreEntry>()
+
+function buildWatchStoreKey(
+  workspace?: string | null,
+  connectionId?: string | null,
+  sessionId?: string | null,
+): string {
+  const projectKey = buildGitLabProjectKey(workspace, connectionId)
+  if (!projectKey) return ''
+  return `${projectKey}::${(sessionId || '').trim()}`
+}
+
+function getOrCreateWatchEntry(
+  workspace: string,
+  connectionId?: string | null,
+  sessionId?: string | null,
+  agentId?: string | null,
+): WatchStoreEntry | null {
+  const key = buildWatchStoreKey(workspace, connectionId, sessionId)
+  if (!key) return null
+  let entry = watchEntries.get(key)
+  if (!entry) {
+    entry = {
+      key,
+      workspace: workspace.trim(),
+      connectionId: normalizeConnectionKey(connectionId),
+      sessionId: (sessionId || '').trim(),
+      agentId: (agentId || '').trim(),
+      api: defaultApiClient,
+      active: [],
+      recent: [],
+      activeCount: 0,
+      maxConcurrent: 16,
+      isLoading: false,
+      error: null,
+      lastFetchedAt: 0,
+      timer: null,
+      abortController: null,
+      inFlight: null,
+      subscribers: new Set(),
+      snapshot: EMPTY_WATCH_SNAPSHOT,
+    }
+    watchEntries.set(key, entry)
+  } else {
+    if (workspace.trim()) entry.workspace = workspace.trim()
+    if (agentId && agentId.trim()) entry.agentId = agentId.trim()
+    if (!entry.api && defaultApiClient) entry.api = defaultApiClient
+  }
+  return entry
+}
+
+function clearWatchEntryTimer(entry: WatchStoreEntry): void {
+  if (entry.timer !== null) {
+    clearTimeout(entry.timer)
+    entry.timer = null
+  }
+}
+
+function emitWatchEntry(entry: WatchStoreEntry): void {
+  entry.snapshot = {
+    active: entry.active,
+    recent: entry.recent,
+    activeCount: entry.activeCount,
+    maxConcurrent: entry.maxConcurrent,
+    isLoading: entry.isLoading,
+    error: entry.error,
+  }
+  for (const listener of [...entry.subscribers]) {
     try {
-      const resp = await api.listPipelines(
+      listener()
+    } catch {
+      // Ignore individual subscriber failures
+    }
+  }
+}
+
+function scheduleWatchEntryPoll(entry: WatchStoreEntry): void {
+  clearWatchEntryTimer(entry)
+  if (entry.subscribers.size === 0 || entry.active.length === 0 || getUserIdleSnapshot()) {
+    return
+  }
+  entry.timer = setTimeout(() => {
+    entry.timer = null
+    if (getUserIdleSnapshot() || entry.subscribers.size === 0) return
+    void fetchWatchEntry(entry, { silent: true })
+  }, WATCH_ACTIVE_REFRESH_MS)
+}
+
+async function fetchWatchEntry(
+  entry: WatchStoreEntry,
+  options?: { silent?: boolean; force?: boolean },
+): Promise<void> {
+  const api = entry.api || defaultApiClient
+  if (!api || typeof api.listWatches !== 'function' || !entry.workspace) return
+  if (entry.inFlight) {
+    if (!options?.force) return entry.inFlight
+    entry.abortController?.abort()
+  }
+
+  const controller = new AbortController()
+  entry.abortController = controller
+  if (!options?.silent && entry.lastFetchedAt === 0) {
+    entry.isLoading = true
+    emitWatchEntry(entry)
+  }
+
+  const run = (async () => {
+    try {
+      const resp = await api.listWatches(
         {
-          workspace: session.workspace || '',
-          session_id: session.id,
-          connection_id: session.connection_id || undefined,
-          ref: refFilter || undefined,
-          limit,
+          workspace: entry.workspace,
+          connection_id: entry.connectionId || undefined,
+          session_id: entry.sessionId || undefined,
         },
         controller.signal,
       )
       if (controller.signal.aborted) return
-      latestDataRef.current = resp
-      lastFetchedAtRef.current = Date.now()
-      setData(resp)
-      setError(null)
+      entry.active = Array.isArray(resp.items) ? resp.items : []
+      entry.recent = Array.isArray(resp.recent) ? resp.recent : []
+      entry.activeCount = resp.active_count ?? entry.active.length
+      entry.maxConcurrent = resp.max_concurrent ?? 16
+      entry.error = null
+      entry.lastFetchedAt = Date.now()
     } catch (err) {
       if (controller.signal.aborted) return
-      setError(err instanceof Error ? err : new Error(String(err)))
+      entry.error = err instanceof Error ? err : new Error(String(err))
     } finally {
-      if (!controller.signal.aborted) {
-        setIsLoading(false)
+      if (entry.abortController === controller) {
+        entry.abortController = null
+        entry.inFlight = null
+      }
+      entry.isLoading = false
+      emitWatchEntry(entry)
+      scheduleWatchEntryPoll(entry)
+    }
+  })()
+
+  entry.inFlight = run
+  return run
+}
+
+function applyWatchUpsert(entry: WatchStoreEntry, watch: GitLabPipelineWatch): void {
+  const nextActive = entry.active.filter((item) => item.id !== watch.id)
+  const nextRecent = entry.recent.filter((item) => item.id !== watch.id)
+  if (watch.state === 'watching') {
+    nextActive.unshift(watch)
+  } else {
+    nextRecent.unshift(watch)
+  }
+  entry.active = nextActive
+  entry.recent = nextRecent
+  entry.error = null
+  emitWatchEntry(entry)
+  scheduleWatchEntryPoll(entry)
+}
+
+function onWatchCoordinatorIdleChanged(isIdle: boolean): void {
+  const now = Date.now()
+  for (const entry of watchEntries.values()) {
+    if (isIdle) {
+      clearWatchEntryTimer(entry)
+    } else if (entry.subscribers.size > 0 && entry.active.length > 0) {
+      if (now - entry.lastFetchedAt >= WATCH_STALE_MS) {
+        void fetchWatchEntry(entry, { silent: true })
+      } else {
+        scheduleWatchEntryPoll(entry)
       }
     }
-  }, [api, enabled, limit, refFilter, session.connection_id, session.id, session.workspace])
+  }
+}
+
+export interface UseGitLabWatchesResult {
+  activeWatches: GitLabPipelineWatch[]
+  recentWatches: GitLabPipelineWatch[]
+  activeCount: number
+  maxConcurrent: number
+  isLoading: boolean
+  mutating: boolean
+  findActiveWatchForPipeline: (pipelineId?: number | null) => GitLabPipelineWatch | null
+  findRecentWatchForPipeline: (pipelineId?: number | null) => GitLabPipelineWatch | null
+  startWatch: (
+    pipelineId?: number,
+    opts?: { notifyOnSuccess?: boolean; autoFetchFailedLogs?: boolean },
+  ) => Promise<{ watch: GitLabPipelineWatch; reused: boolean }>
+  cancelWatch: (watchId: string) => Promise<void>
+  refetch: () => Promise<void>
+}
+
+export function useGitLabWatches(
+  api: GitLabApiClient,
+  session: Pick<Session, 'id' | 'agent_id' | 'workspace' | 'connection_id'>,
+  options?: {
+    enabled?: boolean
+    /** Changing token (e.g. `${latestPipeline.id}:${latestPipeline.status}`) triggers a lightweight sync. */
+    refreshToken?: string
+  },
+): UseGitLabWatchesResult {
+  const idle = useUserIdle()
+  const enabled = Boolean(session.workspace?.trim()) && (options?.enabled ?? true)
+  const [mutating, setMutating] = useState(false)
+
+  const entry = enabled
+    ? getOrCreateWatchEntry(session.workspace || '', session.connection_id, session.id, session.agent_id)
+    : null
+  if (entry) {
+    entry.api = api
+  }
+
+  const subscribe = useCallback(
+    (onStoreChange: () => void) => {
+      if (!entry) return () => {}
+      entry.subscribers.add(onStoreChange)
+      return () => {
+        entry.subscribers.delete(onStoreChange)
+        if (entry.subscribers.size === 0) {
+          clearWatchEntryTimer(entry)
+        }
+      }
+    },
+    [entry],
+  )
+
+  const getSnapshot = useCallback(
+    () => (entry ? entry.snapshot : EMPTY_WATCH_SNAPSHOT),
+    [entry],
+  )
+
+  const snapshot = useSyncExternalStore(subscribe, getSnapshot, () => EMPTY_WATCH_SNAPSHOT)
 
   useEffect(() => {
-    clearPollTimer()
-    if (!enabled) {
-      abortRef.current?.abort()
-      return
+    if (!entry || !enabled || idle) return
+    if (entry.lastFetchedAt === 0 && !entry.inFlight) {
+      void fetchWatchEntry(entry, { silent: false })
+    } else if (entry.active.length > 0) {
+      scheduleWatchEntryPoll(entry)
     }
+  }, [enabled, entry, idle])
 
-    let cancelled = false
-
-    const scheduleNext = () => {
-      if (cancelled || idleRef.current || isDocumentHidden()) return
-      const delayMs = computeNextPollIntervalMs(latestDataRef.current)
-      pollTimerRef.current = setTimeout(() => {
-        if (cancelled || idleRef.current || isDocumentHidden()) return
-        void fetchOnce().finally(() => {
-          if (!cancelled) {
-            scheduleNext()
-          }
-        })
-      }, delayMs)
+  const tokenRef = useRef(options?.refreshToken || '')
+  useEffect(() => {
+    const nextToken = options?.refreshToken || ''
+    const prevToken = tokenRef.current
+    tokenRef.current = nextToken
+    if (!entry || !enabled || idle) return
+    if (prevToken && nextToken && prevToken !== nextToken) {
+      void fetchWatchEntry(entry, { silent: true })
     }
+  }, [enabled, entry, idle, options?.refreshToken])
 
-    if (idle) {
-      return () => {
-        cancelled = true
-        clearPollTimer()
+  const findActiveWatchForPipeline = useCallback(
+    (pipelineId?: number | null): GitLabPipelineWatch | null => {
+      if (!pipelineId || pipelineId <= 0) return null
+      return snapshot.active.find((w) => w.pipeline_id === pipelineId && w.state === 'watching') || null
+    },
+    [snapshot.active],
+  )
+
+  const findRecentWatchForPipeline = useCallback(
+    (pipelineId?: number | null): GitLabPipelineWatch | null => {
+      if (!pipelineId || pipelineId <= 0) return null
+      return snapshot.recent.find((w) => w.pipeline_id === pipelineId) || null
+    },
+    [snapshot.recent],
+  )
+
+  const startWatch = useCallback(
+    async (
+      pipelineId?: number,
+      opts?: { notifyOnSuccess?: boolean; autoFetchFailedLogs?: boolean },
+    ) => {
+      if (!session.workspace?.trim()) {
+        throw new Error('当前会话缺少工作区目录，无法开启监控')
       }
-    }
-
-    const isFresh =
-      lastFetchedAtRef.current > 0 &&
-      Date.now() - lastFetchedAtRef.current < PIPELINES_STALE_TIME_MS &&
-      latestDataRef.current !== null
-
-    if (isFresh) {
-      scheduleNext()
-    } else {
-      void fetchOnce().finally(() => {
-        if (!cancelled) {
-          scheduleNext()
+      setMutating(true)
+      try {
+        const res = await api.startWatch({
+          workspace: session.workspace,
+          connection_id: session.connection_id || undefined,
+          pipeline_id: pipelineId && pipelineId > 0 ? pipelineId : undefined,
+          agent_id: session.agent_id || undefined,
+          session_id: session.id || undefined,
+          notify_on_success: opts?.notifyOnSuccess ?? true,
+          auto_fetch_failed_logs: opts?.autoFetchFailedLogs ?? true,
+        })
+        if (entry && res.watch) {
+          applyWatchUpsert(entry, res.watch)
+          void fetchWatchEntry(entry, { silent: true })
         }
-      })
-    }
+        return res
+      } finally {
+        setMutating(false)
+      }
+    },
+    [api, entry, session.agent_id, session.connection_id, session.id, session.workspace],
+  )
 
-    return () => {
-      cancelled = true
-      clearPollTimer()
-      abortRef.current?.abort()
-    }
-  }, [clearPollTimer, enabled, fetchOnce, idle, invalidationTick, queryKey])
+  const cancelWatch = useCallback(
+    async (watchId: string) => {
+      setMutating(true)
+      try {
+        const res = await api.cancelWatch(watchId)
+        if (entry && res.watch) {
+          applyWatchUpsert(entry, res.watch)
+          void fetchWatchEntry(entry, { silent: true })
+        }
+      } finally {
+        setMutating(false)
+      }
+    },
+    [api, entry],
+  )
+
+  const refetch = useCallback(async () => {
+    if (!entry) return
+    await fetchWatchEntry(entry, { silent: true, force: true })
+  }, [entry])
 
   return {
-    data,
-    isLoading,
-    error,
-    refetch: fetchOnce,
+    activeWatches: snapshot.active,
+    recentWatches: snapshot.recent,
+    activeCount: snapshot.activeCount,
+    maxConcurrent: snapshot.maxConcurrent,
+    isLoading: snapshot.isLoading,
+    mutating,
+    findActiveWatchForPipeline,
+    findRecentWatchForPipeline,
+    startWatch,
+    cancelWatch,
+    refetch,
   }
 }

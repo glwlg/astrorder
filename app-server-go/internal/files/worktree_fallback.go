@@ -179,6 +179,27 @@ func setWorktreeHeaders(response http.ResponseWriter, match worktreeFallbackMatc
 	}
 }
 
+func mergeRegisteredShadowCheckouts(connectionID, topLevel string, entries []targetfs.WorktreeEntryWire) []targetfs.WorktreeEntryWire {
+	extras := targetfs.ShadowCheckoutsForRepo(connectionID, topLevel)
+	if len(extras) == 0 {
+		return entries
+	}
+	merged := append([]targetfs.WorktreeEntryWire(nil), entries...)
+	for _, extra := range extras {
+		dup := false
+		for _, existing := range merged {
+			if sameNormalizedPath(existing.Path, extra.Path) {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			merged = append(merged, extra)
+		}
+	}
+	return merged
+}
+
 func (h *Handler) listLinkedWorktrees(ctx context.Context, resolved targetfs.Resolved, workspace string) (string, []targetfs.WorktreeEntryWire) {
 	cleanWS := normalizeSlashPath(workspace)
 	if cleanWS == "" {
@@ -186,7 +207,7 @@ func (h *Handler) listLinkedWorktrees(ctx context.Context, resolved targetfs.Res
 	}
 	cacheKey := resolved.ConnectionID + "\x00" + cleanWS
 	if cached, ok := h.worktrees.get(cacheKey); ok {
-		return cached.topLevel, cached.entries
+		return cached.topLevel, mergeRegisteredShadowCheckouts(resolved.ConnectionID, cached.topLevel, cached.entries)
 	}
 
 	gitRes, err := resolved.FileSystem.ExecGit(ctx, targetfs.GitRequest{
@@ -208,7 +229,7 @@ func (h *Handler) listLinkedWorktrees(ctx context.Context, resolved targetfs.Res
 		topLevel = cleanWS
 	}
 	h.worktrees.set(cacheKey, topLevel, wire.Worktrees)
-	return topLevel, wire.Worktrees
+	return topLevel, mergeRegisteredShadowCheckouts(resolved.ConnectionID, topLevel, wire.Worktrees)
 }
 
 // resolveNearestExistingAncestor walks upward from start until Resolver.Resolve finds

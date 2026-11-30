@@ -503,4 +503,85 @@ describe('event stream notifications', () => {
       vi.useRealTimers()
     }
   })
+
+  it('batches bursts of task.live, running task.upsert, and streaming message.upsert into one store update', async () => {
+    vi.useFakeTimers()
+    let options: { onEvent: (event: EventEnvelope) => void } | undefined
+    mocks.connectEventStream.mockImplementation((next) => { options = next; return vi.fn() })
+    const view = render(<StreamHarness />)
+    const listener = vi.fn()
+    const unsubscribe = useAstrorderStore.subscribe(listener)
+    const baseMsg = {
+      id: 'stream-1',
+      agent_id: 'agent-1',
+      session_id: 'session-1',
+      role: 'assistant',
+      kind: 'message',
+      text: '初始',
+      created_at: '2026-11-30T07:00:00Z',
+      attachments: [],
+      tool: null,
+      command_id: null,
+    }
+    try {
+      // First appearance of assistant message applies immediately (1 store update)
+      act(() => {
+        options?.onEvent({
+          id: 'msg-init',
+          cursor: 10,
+          type: 'message.upsert',
+          agent_id: 'agent-1',
+          session_id: 'session-1',
+          data: baseMsg,
+        })
+      })
+      expect(listener).toHaveBeenCalledTimes(1)
+      listener.mockClear()
+
+      // Burst of 30 high-frequency updates (existing message.upsert + task.live + running task.upsert)
+      act(() => {
+        for (let i = 1; i <= 10; i++) {
+          options?.onEvent({
+            id: `msg-up-${i}`,
+            cursor: 10 + i * 3,
+            type: 'message.upsert',
+            agent_id: 'agent-1',
+            session_id: 'session-1',
+            data: { ...baseMsg, text: `分段-${i}` },
+          })
+          options?.onEvent({
+            id: `task-live-${i}`,
+            cursor: 11 + i * 3,
+            type: 'task.live',
+            agent_id: 'agent-1',
+            session_id: 'session-1',
+            data: { ...taskEvent(`t-${i}`, 'running').data, title: `步骤 ${i}` },
+          })
+          options?.onEvent({
+            id: `task-run-${i}`,
+            cursor: 12 + i * 3,
+            type: 'task.upsert',
+            agent_id: 'agent-1',
+            session_id: 'session-1',
+            data: { ...taskEvent(`t-${i}`, 'running').data, title: `运行中 ${i}` },
+          })
+        }
+      })
+      // Still queued inside the 32ms batch window -> 0 premature store updates
+      expect(listener).toHaveBeenCalledTimes(0)
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(40)
+      })
+      // All 30 events flushed in ONE single Zustand transaction!
+      expect(listener).toHaveBeenCalledTimes(1)
+      expect(useAstrorderStore.getState().messages['agent-1::session-1']['stream-1'].text).toBe('分段-10')
+      expect(useAstrorderStore.getState().tasks['agent-1::session-1::task-1'].title).toBe('运行中 10')
+      expect(useAstrorderStore.getState().cursor).toBe(42)
+    } finally {
+      unsubscribe()
+      view.unmount()
+      vi.useRealTimers()
+    }
+  })
 })

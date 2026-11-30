@@ -495,7 +495,7 @@ func (l *localFileSystem) List(ctx context.Context, request ListRequest) (ListRe
 			return ListResult{}, errorf(403, "reveal_out_of_scope", "Reveal path is outside the requested root", nil)
 		}
 	}
-	items, truncated, err := l.walkTree(ctx, root, clampDepth(request.Depth), reveal)
+	items, truncated, err := l.walkTree(ctx, root, clampDepth(request.Depth), reveal, request.HideHidden)
 	if err != nil {
 		return ListResult{}, err
 	}
@@ -527,7 +527,7 @@ func sortTreeRows(rows []os.DirEntry) {
 // readTreeDir lists one directory. An entry that cannot be resolved (a broken
 // symlink) or that resolves outside the allowed roots is still listed, as a
 // leaf that is never followed, so one odd entry cannot fail the whole tree.
-func (l *localFileSystem) readTreeDir(current string) ([]Entry, error) {
+func (l *localFileSystem) readTreeDir(current string, hideHidden bool) ([]Entry, error) {
 	rows, err := os.ReadDir(current)
 	if err != nil {
 		return nil, err
@@ -538,8 +538,15 @@ func (l *localFileSystem) readTreeDir(current string) ([]Entry, error) {
 		if treeIgnored[row.Name()] {
 			continue
 		}
+		if hideHidden && IsHiddenOrSystemEntry(current, row.Name(), nil) {
+			continue
+		}
 		path := filepath.Join(current, row.Name())
 		item := Entry{Name: row.Name(), Path: path}
+		info, infoErr := row.Info()
+		if hideHidden && infoErr == nil && IsHiddenOrSystemEntry(current, row.Name(), info) {
+			continue
+		}
 		if row.Type()&(fs.ModeSymlink|fs.ModeIrregular) != 0 {
 			canonical, evalErr := filepath.EvalSymlinks(path)
 			if evalErr != nil || !withinAny(canonical, l.roots) {
@@ -547,7 +554,6 @@ func (l *localFileSystem) readTreeDir(current string) ([]Entry, error) {
 				continue
 			}
 		}
-		info, infoErr := row.Info()
 		if infoErr != nil {
 			items = append(items, item)
 			continue
@@ -561,14 +567,14 @@ func (l *localFileSystem) readTreeDir(current string) ([]Entry, error) {
 	return items, nil
 }
 
-func (l *localFileSystem) walkTree(ctx context.Context, root string, depth int, reveal string) ([]Entry, bool, error) {
+func (l *localFileSystem) walkTree(ctx context.Context, root string, depth int, reveal string, hideHidden bool) ([]Entry, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, false, err
 	}
 	if depth <= 0 && (reveal == "" || (!samePath(root, reveal) && !within(reveal, root))) {
 		return []Entry{}, false, nil
 	}
-	top, err := l.readTreeDir(root)
+	top, err := l.readTreeDir(root, hideHidden)
 	if err != nil {
 		return nil, false, errorf(500, "list_failed", "Failed to read directory", err)
 	}
@@ -602,7 +608,7 @@ func (l *localFileSystem) walkTree(ctx context.Context, root string, depth int, 
 			truncated = true // Children stays unset: the client loads it on demand.
 			continue
 		}
-		children, readErr := l.readTreeDir(node.entry.Path)
+		children, readErr := l.readTreeDir(node.entry.Path, hideHidden)
 		if readErr != nil {
 			children = []Entry{} // an unreadable subdirectory shows as empty
 		}

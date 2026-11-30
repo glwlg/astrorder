@@ -42,6 +42,7 @@ type Config struct {
 	HTTPClient        *http.Client
 	ReadFile          func(string) ([]byte, error)
 	OpenEnvironment   func(string) (map[string]string, error)
+	Executable        func() (string, error)
 	RequestTimeout    time.Duration
 	MaxBodyBytes      int64
 	MaxErrorBodyBytes int64
@@ -1838,7 +1839,11 @@ func readCallerConfig(path string, readFile func(string) ([]byte, error)) (*call
 	return cfg, nil
 }
 
-func findHermesCallerConfig(envLookup EnvLookup, readFile func(string) ([]byte, error)) (*callerConfigFile, error) {
+// findHermesCallerConfig looks up <home>/astrorder-caller.json for Hermes.
+// It distinguishes unreadable/missing files (readErr) from parse or validation
+// failures on a readable file (valErr) so sandboxed callers can fall back to
+// their sibling skill directory only when the home file cannot be read.
+func findHermesCallerConfig(envLookup EnvLookup, readFile func(string) ([]byte, error)) (cfg *callerConfigFile, readErr error, valErr error) {
 	home, hasHome := envLookup("HERMES_HOME")
 	hasHome = hasHome && home != ""
 
@@ -1850,7 +1855,7 @@ func findHermesCallerConfig(envLookup EnvLookup, readFile func(string) ([]byte, 
 	} else {
 		localAppData, ok := envLookup("LOCALAPPDATA")
 		if !ok || localAppData == "" {
-			return nil, nil
+			return nil, nil, nil
 		}
 		targetPath = filepath.Join(localAppData, "hermes", "astrorder-caller.json")
 		isExplicitHome = false
@@ -1862,31 +1867,82 @@ func findHermesCallerConfig(envLookup EnvLookup, readFile func(string) ([]byte, 
 	raw, err := readFile(targetPath)
 	if err != nil {
 		if os.IsNotExist(err) || errors.Is(err, os.ErrNotExist) {
-			return nil, nil
+			return nil, nil, nil
 		}
-		return nil, fmt.Errorf("read hermes caller config %s: %w", targetPath, err)
+		return nil, fmt.Errorf("read hermes caller config %s: %w", targetPath, err), nil
 	}
 
-	cfg, err := readCallerConfig(targetPath, func(string) ([]byte, error) { return raw, nil })
+	cfg, err = readCallerConfig(targetPath, func(string) ([]byte, error) { return raw, nil })
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	if cfg.Runtime != "hermes" {
-		return nil, fmt.Errorf("hermes caller config %s must have runtime \"hermes\", got %q", targetPath, cfg.Runtime)
+		return nil, nil, fmt.Errorf("hermes caller config %s must have runtime \"hermes\", got %q", targetPath, cfg.Runtime)
 	}
 
 	if hermesProfile, ok := envLookup("HERMES_PROFILE"); ok && hermesProfile != "" {
 		if cfg.ProfileName != hermesProfile {
-			return nil, fmt.Errorf("hermes caller config %s profile_name %q does not match HERMES_PROFILE %q", targetPath, cfg.ProfileName, hermesProfile)
+			return nil, nil, fmt.Errorf("hermes caller config %s profile_name %q does not match HERMES_PROFILE %q", targetPath, cfg.ProfileName, hermesProfile)
 		}
 	} else if !isExplicitHome {
 		if cfg.ProfileName != "default" {
-			return nil, fmt.Errorf("hermes caller config in default home %s must have profile_name \"default\", got %q", targetPath, cfg.ProfileName)
+			return nil, nil, fmt.Errorf("hermes caller config in default home %s must have profile_name \"default\", got %q", targetPath, cfg.ProfileName)
 		}
 	}
 
-	return cfg, nil
+	return cfg, nil, nil
+}
+
+// findSiblingCallerConfig searches the executable's own skill directory
+// (<exe_dir>/../astrorder-caller.json then <exe_dir>/astrorder-caller.json)
+// so sandboxed runtimes where <home>/astrorder-caller.json is hidden or
+// unmounted can still resolve the static 4-field caller binding.
+func findSiblingCallerConfig(config Config, skipPath string) (*callerConfigFile, error) {
+	exeFn := config.Executable
+	if exeFn == nil {
+		exeFn = os.Executable
+	}
+	exePath, err := exeFn()
+	if err != nil || strings.TrimSpace(exePath) == "" {
+		return nil, nil
+	}
+	if config.Executable == nil {
+		if resolved, evalErr := filepath.EvalSymlinks(exePath); evalErr == nil && resolved != "" {
+			exePath = resolved
+		}
+	}
+	exeDir := filepath.Dir(filepath.Clean(exePath))
+	candidates := []string{
+		filepath.Join(filepath.Dir(exeDir), "astrorder-caller.json"),
+		filepath.Join(exeDir, "astrorder-caller.json"),
+	}
+	readFile := config.ReadFile
+	if readFile == nil {
+		readFile = os.ReadFile
+	}
+	cleanSkip := ""
+	if skipPath != "" {
+		cleanSkip = filepath.Clean(skipPath)
+	}
+	seen := make(map[string]bool, len(candidates))
+	for _, candidate := range candidates {
+		cleanCand := filepath.Clean(candidate)
+		if cleanCand == "" || cleanCand == cleanSkip || seen[cleanCand] {
+			continue
+		}
+		seen[cleanCand] = true
+		raw, readErr := readFile(cleanCand)
+		if readErr != nil {
+			continue
+		}
+		cfg, parseErr := readCallerConfig(cleanCand, func(string) ([]byte, error) { return raw, nil })
+		if parseErr != nil {
+			return nil, parseErr
+		}
+		return cfg, nil
+	}
+	return nil, nil
 }
 
 func resolveCaller(envLookup EnvLookup, config Config) (*Caller, error) {
@@ -1950,18 +2006,55 @@ func resolveCaller(envLookup EnvLookup, config Config) (*Caller, error) {
 
 	var fileCfg *callerConfigFile
 	if hasConfig && configPath != "" {
-		var err error
-		fileCfg, err = readCallerConfig(configPath, config.ReadFile)
-		if err != nil {
-			return nil, err
+		readFile := config.ReadFile
+		if readFile == nil {
+			readFile = os.ReadFile
+		}
+		raw, readErr := readFile(configPath)
+		if readErr == nil {
+			var err error
+			fileCfg, err = readCallerConfig(configPath, func(string) ([]byte, error) { return raw, nil })
+			if err != nil {
+				return nil, err
+			}
+		} else {
+			fallbackCfg, fallbackErr := findSiblingCallerConfig(config, configPath)
+			if fallbackErr != nil {
+				return nil, fallbackErr
+			}
+			if fallbackCfg == nil {
+				return nil, fmt.Errorf("read caller config %s: %w", configPath, readErr)
+			}
+			fileCfg = fallbackCfg
 		}
 	} else if runtimeCount > 1 && !hasEnvRuntime {
 		return nil, errors.New("multiple runtime session variables detected; ASTRORDER_CALLER_RUNTIME or explicit ASTRORDER_CALLER_CONFIG must be set")
-	} else if runtimeCount <= 1 && (hasHermes || (hasEnvRuntime && envRuntime == "hermes")) {
-		var err error
-		fileCfg, err = findHermesCallerConfig(envLookup, config.ReadFile)
-		if err != nil {
-			return nil, err
+	} else {
+		var hermesReadErr error
+		if runtimeCount <= 1 && (hasHermes || (hasEnvRuntime && envRuntime == "hermes")) {
+			var hermesValErr error
+			fileCfg, hermesReadErr, hermesValErr = findHermesCallerConfig(envLookup, config.ReadFile)
+			if hermesValErr != nil {
+				return nil, hermesValErr
+			}
+		}
+		if fileCfg == nil && (!hasEnvAgentID || !hasEnvConnID || !hasEnvProfName) {
+			fallbackCfg, fallbackErr := findSiblingCallerConfig(config, "")
+			if fallbackErr != nil {
+				return nil, fallbackErr
+			}
+			if fallbackCfg != nil {
+				if fallbackCfg.Runtime == "hermes" {
+					if hermesProfile, ok := envLookup("HERMES_PROFILE"); ok && hermesProfile != "" && fallbackCfg.ProfileName != hermesProfile {
+						return nil, fmt.Errorf("hermes caller config profile_name %q does not match HERMES_PROFILE %q", fallbackCfg.ProfileName, hermesProfile)
+					}
+				}
+				fileCfg = fallbackCfg
+			} else if hermesReadErr != nil {
+				return nil, hermesReadErr
+			}
+		} else if fileCfg == nil && hermesReadErr != nil {
+			return nil, hermesReadErr
 		}
 	}
 

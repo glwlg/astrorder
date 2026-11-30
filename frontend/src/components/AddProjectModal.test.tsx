@@ -125,3 +125,50 @@ it('selects the first ready agent instead of hardcoded codex when creating a pro
   expect(createSessionSpy).toHaveBeenCalledWith(expect.objectContaining({ agent_id: 'hermes-local' }))
  })
 })
+
+it('requests default_home and hide_hidden and allows manually entering a path (including ~ and hidden folders)', async () => {
+ const fetchMock = vi.fn(async (url: string) => {
+  if (url.includes('ssh-wsl') && url.includes('path=')) {
+   return new Response(JSON.stringify({
+    root: '/home/tester/.config',
+    parent: '/home/tester',
+    drives: [],
+    items: [{ name: 'astrorder', path: '/home/tester/.config/astrorder', is_dir: true }],
+   }))
+  }
+  if (url.includes('ssh-wsl')) {
+   return new Response(JSON.stringify({
+    root: '/home/tester',
+    parent: '/home',
+    drives: [],
+    items: [{ name: 'workspace', path: '/home/tester/workspace', is_dir: true }],
+   }))
+  }
+  return new Response(JSON.stringify(local))
+ })
+ vi.stubGlobal('fetch', fetchMock)
+
+ renderModal()
+ await screen.findByRole('button', { name: 'P:' })
+ await waitFor(() => expect(screen.getByLabelText('1. 选择运行服务器')).not.toBeDisabled())
+ await changeServer('ssh-wsl')
+
+ await screen.findByText('workspace')
+ const pathInput = screen.getByPlaceholderText('输入路径按回车跳转')
+ expect(pathInput).toHaveValue('/home/tester')
+ const remoteInitUrl = fetchMock.mock.calls.map(([u]) => String(u)).find((u) => u.includes('ssh-wsl') && !u.includes('path='))
+ expect(remoteInitUrl).toContain('default_home=1')
+ expect(remoteInitUrl).toContain('hide_hidden=1')
+
+ // Manually type a hidden path with ~ and click 前往.
+ fireEvent.change(pathInput, { target: { value: '~/.config' } })
+ const goBtn = await screen.findByRole('button', { name: '前往' })
+ fireEvent.click(goBtn)
+
+ await screen.findByText('astrorder')
+ expect(pathInput).toHaveValue('/home/tester/.config')
+ expect(screen.getByText('/home/tester/.config')).toBeInTheDocument()
+ const manualUrl = fetchMock.mock.calls.map(([u]) => String(u)).find((u) => u.includes('ssh-wsl') && u.includes('path='))
+ expect(manualUrl).toContain('hide_hidden=1')
+ expect(manualUrl).not.toContain('default_home=1')
+})

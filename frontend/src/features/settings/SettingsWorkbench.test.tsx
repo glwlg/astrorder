@@ -15,6 +15,7 @@ vi.mock('../network/NetworkSettingsPage', () => ({ NetworkSettingsPage: () => <d
 vi.mock('../shortcuts/ShortcutSettingsPage', () => ({ ShortcutSettingsPage: () => <div>SHORTCUTS_TAB_PANEL</div> }))
 vi.mock('../integrations/IntegrationsSettingsPage', () => ({ IntegrationsSettingsPage: () => <div>INTEGRATIONS_TAB_PANEL</div> }))
 vi.mock('../plugins/PluginsPage', () => ({ PluginsPage: () => <div>PLUGINS_TAB_PANEL</div> }))
+vi.mock('./PerfTelemetryPanel', () => ({ PerfTelemetryPanel: () => <div>PERF_TELEMETRY_TAB_PANEL</div> }))
 
 vi.mock('../plugins/pluginSettingsStore', () => {
   const state = {
@@ -57,6 +58,9 @@ describe('SettingsWorkbench & StandaloneSettingsPage (basic vs advanced mode)', 
     expect(normalizeSettingsTab(' appearance ')).toBe('general')
     expect(normalizeSettingsTab('desktop')).toBe('general')
     expect(normalizeSettingsTab('services')).toBe('models')
+    expect(normalizeSettingsTab('diagnostics')).toBe('diagnostics')
+    expect(normalizeSettingsTab('perf')).toBe('diagnostics')
+    expect(normalizeSettingsTab('telemetry')).toBe('diagnostics')
     expect(normalizeSettingsTab('unknown')).toBe('general')
     expect(normalizeSettingsTab(null)).toBe('general')
   })
@@ -157,5 +161,20 @@ describe('SettingsWorkbench & StandaloneSettingsPage (basic vs advanced mode)', 
     expect(screen.queryByRole('button', { name: /展开高级与开发配置/ })).toBeNull()
     expect(screen.queryByText('高级配置')).toBeNull()
     expect(screen.getByRole('tab', { name: '功能开关' })).toBeInTheDocument()
+  })
+
+  it('exposes the 诊断与性能 diagnostics tab and supports perf deep-link alias', async () => {
+    render(
+      <MantineProvider>
+        <MemoryRouter initialEntries={['/settings?tab=perf']}>
+          <StandaloneSettingsPage />
+        </MemoryRouter>
+      </MantineProvider>,
+    )
+
+    await waitFor(() => {
+      expect(screen.getByText('PERF_TELEMETRY_TAB_PANEL')).toBeInTheDocument()
+    })
+    expect(screen.getByRole('tab', { name: '诊断与性能' })).toBeInTheDocument()
   })
 })

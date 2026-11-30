@@ -21,6 +21,9 @@ import type {
   GitLabPipelinesResponse,
 } from './api'
 import {
+  BellIcon,
+  BellOffIcon,
+  BellRingingIcon,
   CloseIcon,
   CopyIcon,
   ExternalLinkIcon,
@@ -40,8 +43,12 @@ import {
   formatPipelineDuration,
   formatRelativeTime,
   gitLabStatusMeta,
+  hasActiveBranchPipeline,
   isActiveGitLabStatus,
-  subscribeGitLabPipelinesInvalidation,
+  notifyGitPushForProject,
+  useGitLabPipelines,
+  useGitLabWatches,
+  useUserIdle,
 } from './useGitLabCI'
 
 function parseInitialPipelineId(readUrl?: string): number | null {
@@ -55,6 +62,23 @@ function parseInitialPipelineId(readUrl?: string): number | null {
   } catch {
     return null
   }
+}
+
+function extractCommitBody(message?: string, title?: string): string {
+  if (!message) return ''
+  const normalized = message.replace(/\r\n/g, '\n').trim()
+  if (!normalized) return ''
+  const lines = normalized.split('\n')
+  if (lines.length <= 1) return ''
+  const cleanTitle = (title || '').trim()
+  let startIdx = 1
+  if (cleanTitle && lines[0].trim() !== cleanTitle) {
+    startIdx = 0
+  }
+  while (startIdx < lines.length && lines[startIdx].trim() === '') {
+    startIdx += 1
+  }
+  return lines.slice(startIdx).join('\n').trim()
 }
 
 export interface GitLabCIViewerProps extends ViewerContext {
@@ -73,10 +97,25 @@ export function GitLabCIViewer({
   const connectionId = artifact.connectionId || session?.connection_id || undefined
   const sessionId = artifact.sessionId || session?.id || undefined
   const requestedPipelineId = useMemo(() => parseInitialPipelineId(artifact.readUrl), [artifact.readUrl])
+  const userIdle = useUserIdle()
 
-  const [listData, setListData] = useState<GitLabPipelinesResponse | null>(null)
-  const [listLoading, setListLoading] = useState(false)
-  const [listError, setListError] = useState<string | null>(null)
+  const pipelinesSession = useMemo(
+    () => ({
+      id: sessionId || '',
+      agent_id: artifact.agentId || session?.agent_id || '',
+      workspace,
+      connection_id: connectionId,
+    }),
+    [artifact.agentId, connectionId, session?.agent_id, sessionId, workspace],
+  )
+  const projectPipelines = useGitLabPipelines(api, pipelinesSession, {
+    enabled: Boolean(workspace),
+    limit: 15,
+    isPanelActive: isActive,
+  })
+  const listData = projectPipelines.data ?? null
+  const listLoading = projectPipelines.isLoading
+  const listError = projectPipelines.error ? projectPipelines.error.message : null
 
   const [selectedPipelineId, setSelectedPipelineId] = useState<number | null>(requestedPipelineId)
   const [detailData, setDetailData] = useState<GitLabPipelineDetailResponse | null>(null)
@@ -115,29 +154,22 @@ export function GitLabCIViewer({
     }
   }, [requestedPipelineId])
 
+  useEffect(() => {
+    if (!listData) return
+    setSelectedPipelineId((current) => {
+      if (current && listData.pipelines.some((p) => p.id === current)) return current
+      if (listData.latest_pipeline) return listData.latest_pipeline.id
+      if (listData.pipelines.length > 0) return listData.pipelines[0].id
+      return null
+    })
+  }, [listData])
+
   const fetchList = useCallback(
     async (silent = false) => {
       if (!workspace) return
-      if (!silent) setListLoading(true)
-      setListError(null)
-      try {
-        const resp = await api.listPipelines({ ...targetParams, limit: 15 })
-        setListData(resp)
-        setSelectedPipelineId((current) => {
-          if (current && resp.pipelines.some((p) => p.id === current)) return current
-          if (resp.latest_pipeline) return resp.latest_pipeline.id
-          if (resp.pipelines.length > 0) return resp.pipelines[0].id
-          return null
-        })
-      } catch (err) {
-        if (!silent) {
-          setListError(err instanceof Error ? err.message : '拉取 GitLab CI 流水线失败')
-        }
-      } finally {
-        if (!silent) setListLoading(false)
-      }
+      await projectPipelines.refetch(silent)
     },
-    [api, targetParams, workspace],
+    [projectPipelines, workspace],
   )
 
   const fetchDetail = useCallback(
@@ -301,25 +333,17 @@ export function GitLabCIViewer({
   }, [logOpen])
 
   useEffect(() => {
-    void fetchList(false)
-  }, [fetchList])
-
-  useEffect(() => {
-    return subscribeGitLabPipelinesInvalidation(() => {
-      void fetchList(false)
-    })
-  }, [fetchList])
-
-  useEffect(() => {
-    if (!selectedPipelineId || !listData?.matched) {
-      setDetailData(null)
+    if (!isActive || !selectedPipelineId || !listData?.matched) {
+      if (!selectedPipelineId || !listData?.matched) {
+        setDetailData(null)
+      }
       return
     }
-    void fetchDetail(selectedPipelineId, false)
-  }, [selectedPipelineId, listData?.matched, fetchDetail])
+    void fetchDetail(selectedPipelineId, Boolean(detailData && detailData.pipeline.id === selectedPipelineId))
+  }, [isActive, selectedPipelineId, listData?.matched, fetchDetail])
 
   useEffect(() => {
-    if (!logOpen || !selectedJob || selectedJob.is_bridge) {
+    if (!isActive || !logOpen || !selectedJob || selectedJob.is_bridge) {
       if (!selectedJob || selectedJob.is_bridge) {
         setTraceData(null)
         setTraceError(null)
@@ -327,36 +351,39 @@ export function GitLabCIViewer({
       return
     }
     void fetchTrace(selectedJob, Number.parseInt(tailLines, 10) || 200, false)
-  }, [logOpen, selectedJob?.id, selectedJob?.is_bridge, tailLines, fetchTrace])
+  }, [isActive, logOpen, selectedJob?.id, selectedJob?.is_bridge, tailLines, fetchTrace])
 
-  // Auto-refresh while active tab is open
+  const detailPipelineActive = isActiveGitLabStatus(detailData?.pipeline?.status)
+  const listHasActivePipeline = hasActiveBranchPipeline(listData)
+
+  // Poll pipeline detail & live job trace ONLY while this panel is open/active, user is active,
+  // and the selected pipeline/job is still running/pending. List polling is handled centrally
+  // by the project-level coordinator (`useGitLabPipelines` with `isPanelActive: isActive`).
   useEffect(() => {
-    if (!isActive || !listData?.matched) return
-    const active =
-      isActiveGitLabStatus(listData.latest_pipeline?.status) ||
-      isActiveGitLabStatus(detailData?.pipeline?.status)
-    const intervalMs = active ? 8_000 : 35_000
+    if (!isActive || userIdle || !listData?.matched || !selectedPipelineId) return
+    const selectedSummary = listData.pipelines.find((p) => p.id === selectedPipelineId)
+    const selectedIsActive =
+      detailPipelineActive || isActiveGitLabStatus(selectedSummary?.status)
+    if (!selectedIsActive) return
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'hidden') return
-      void fetchList(true)
-      if (selectedPipelineId) {
-        void fetchDetail(selectedPipelineId, true)
-      }
+      void fetchDetail(selectedPipelineId, true)
       if (logOpen && selectedJob && !selectedJob.is_bridge && isActiveGitLabStatus(selectedJob.status)) {
         void fetchTrace(selectedJob, Number.parseInt(tailLines, 10) || 200, true)
       }
-    }, intervalMs)
+    }, 8_000)
     return () => window.clearInterval(timer)
   }, [
     isActive,
+    userIdle,
     listData?.matched,
-    listData?.latest_pipeline?.status,
-    detailData?.pipeline?.status,
+    listData?.pipelines,
+    detailPipelineActive,
+    listHasActivePipeline,
     selectedPipelineId,
     logOpen,
     selectedJob,
     tailLines,
-    fetchList,
     fetchDetail,
     fetchTrace,
   ])
@@ -372,6 +399,7 @@ export function GitLabCIViewer({
       if (action === 'retry') {
         await api.retryPipeline(selectedPipelineId, targetParams)
         ctx.api.notify({ color: 'blue', message: `已重新触发流水线 #${selectedPipelineId}` })
+        notifyGitPushForProject(workspace, connectionId, { sessionId, delayMs: 1_500, force: true })
       } else {
         await api.cancelPipeline(selectedPipelineId, targetParams)
         ctx.api.notify({ color: 'gray', message: `已取消流水线 #${selectedPipelineId}` })
@@ -399,6 +427,8 @@ export function GitLabCIViewer({
       if (resp.job) {
         openJobLog(resp.job)
       }
+      notifyGitPushForProject(workspace, connectionId, { sessionId, delayMs: 1_500, force: true })
+      await fetchList(true)
       if (selectedPipelineId) {
         await fetchDetail(selectedPipelineId, true)
       }
@@ -421,7 +451,71 @@ export function GitLabCIViewer({
 
   const repo = listData?.repo
   const instance = listData?.instance
-  const activePipeline = detailData?.pipeline || listData?.pipelines.find((p) => p.id === selectedPipelineId) || null
+  const listMatchPipeline = listData?.pipelines.find((p) => p.id === selectedPipelineId) || null
+  const activePipeline = useMemo(() => {
+    const base = detailData?.pipeline || listMatchPipeline
+    if (!base) return null
+    if (!listMatchPipeline || base === listMatchPipeline) return base
+    return {
+      ...base,
+      commit_title: base.commit_title || listMatchPipeline.commit_title,
+      commit_message: base.commit_message || listMatchPipeline.commit_message,
+      author_name: base.author_name || listMatchPipeline.author_name,
+    }
+  }, [detailData?.pipeline, listMatchPipeline])
+  const activeCommitBody = useMemo(
+    () => extractCommitBody(activePipeline?.commit_message, activePipeline?.commit_title),
+    [activePipeline?.commit_message, activePipeline?.commit_title],
+  )
+
+  const watches = useGitLabWatches(api, pipelinesSession, {
+    enabled: Boolean(workspace && listData?.matched),
+    refreshToken: activePipeline ? `${activePipeline.id}:${activePipeline.status}` : '',
+  })
+  const activePipelineWatch = activePipeline ? watches.findActiveWatchForPipeline(activePipeline.id) : null
+  const recentPipelineWatch = activePipeline ? watches.findRecentWatchForPipeline(activePipeline.id) : null
+
+  const handleStartPipelineWatch = async (pipelineId: number) => {
+    if (!pipelineId) return
+    setActionBusy('watch:start')
+    try {
+      const res = await watches.startWatch(pipelineId, {
+        notifyOnSuccess: true,
+        autoFetchFailedLogs: true,
+      })
+      if (res.watch.state === 'completed') {
+        ctx.api.notify({
+          color: res.watch.pipeline_status === 'failed' ? 'orange' : 'teal',
+          message: res.watch.notified
+            ? `流水线 #${pipelineId} 已结束并已通知当前会话`
+            : `流水线 #${pipelineId} 已结束（${gitLabStatusMeta(res.watch.pipeline_status).label}）`,
+        })
+      } else {
+        ctx.api.notify({
+          color: 'indigo',
+          message: res.reused
+            ? `流水线 #${pipelineId} 已在监控中，完成后将通知本会话`
+            : `已开启流水线 #${pipelineId} 监控：完成后通知本会话，失败自动拉日志`,
+        })
+      }
+    } catch (err) {
+      ctx.api.notify({ color: 'red', message: err instanceof Error ? err.message : '开启流水线监控失败' })
+    } finally {
+      setActionBusy(null)
+    }
+  }
+
+  const handleCancelPipelineWatch = async (watchId: string, pipelineId: number) => {
+    setActionBusy('watch:cancel')
+    try {
+      await watches.cancelWatch(watchId)
+      ctx.api.notify({ color: 'gray', message: `已取消流水线 #${pipelineId} 的完成通知监控` })
+    } catch (err) {
+      ctx.api.notify({ color: 'red', message: err instanceof Error ? err.message : '取消监控失败' })
+    } finally {
+      setActionBusy(null)
+    }
+  }
 
   const sendLogSnippetToComposer = useCallback(
     (snippet: string, isSelection = true) => {
@@ -531,6 +625,7 @@ export function GitLabCIViewer({
               loading={listLoading}
               onClick={() => {
                 void fetchList(false)
+                void watches.refetch()
                 if (selectedPipelineId) void fetchDetail(selectedPipelineId, false)
               }}
             >
@@ -659,6 +754,13 @@ export function GitLabCIViewer({
                         style={{ backgroundColor: meta.dotColor }}
                       />
                       #{pipeline.id}
+                      {watches.findActiveWatchForPipeline(pipeline.id) && (
+                        <Tooltip label="已开启完成通知 / 失败自动拉日志" withArrow>
+                          <span className="gitlab-ci-row-watch-badge" aria-label="监控中">
+                            <BellRingingIcon size={11} />
+                          </span>
+                        </Tooltip>
+                      )}
                     </span>
                     <Group gap={4} wrap="nowrap">
                       {pipeline.matches_head && (
@@ -671,15 +773,36 @@ export function GitLabCIViewer({
                       </Text>
                     </Group>
                   </div>
+                  {pipeline.commit_title && (
+                    <div
+                      className="gitlab-ci-pipeline-commit"
+                      title={pipeline.commit_message || pipeline.commit_title}
+                    >
+                      {pipeline.commit_title}
+                    </div>
+                  )}
                   <div className="gitlab-ci-pipeline-meta">
                     <span className="gitlab-ci-pipeline-ref" title={pipeline.ref}>
                       {pipeline.ref}
                     </span>
-                    <span>{pipeline.short_sha}</span>
+                    <span className="gitlab-ci-pipeline-sha" title={pipeline.sha}>
+                      {pipeline.short_sha}
+                    </span>
                   </div>
                   <div className="gitlab-ci-pipeline-meta">
-                    <span>{formatRelativeTime(pipeline.created_at || pipeline.updated_at)}</span>
-                    <span>{formatPipelineDuration(pipeline.duration)}</span>
+                    <span className="gitlab-ci-pipeline-author" title={pipeline.author_name || undefined}>
+                      {[
+                        pipeline.author_name,
+                        formatRelativeTime(pipeline.created_at || pipeline.updated_at),
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </span>
+                    {pipeline.duration && pipeline.duration > 0 ? (
+                      <span className="gitlab-ci-pipeline-duration">
+                        {formatPipelineDuration(pipeline.duration)}
+                      </span>
+                    ) : null}
                   </div>
                 </UnstyledButton>
               )
@@ -733,8 +856,27 @@ export function GitLabCIViewer({
                               <Badge size="xs" variant="outline" color="gray">{activePipeline.source}</Badge>
                             )}
                           </Group>
+                          {activePipeline.commit_title && (
+                            <div
+                              className="gitlab-ci-summary-commit-title"
+                              title={activePipeline.commit_message || activePipeline.commit_title}
+                            >
+                              {activePipeline.commit_title}
+                            </div>
+                          )}
+                          {activeCommitBody && (
+                            <details
+                              key={activePipeline.id}
+                              className="gitlab-ci-summary-commit-details"
+                            >
+                              <summary className="gitlab-ci-summary-commit-toggle">查看完整提交说明</summary>
+                              <pre className="gitlab-ci-summary-commit-body">{activeCommitBody}</pre>
+                            </details>
+                          )}
                           <Text size="xs" c="dimmed" mt={4} ff="monospace">
-                            {activePipeline.ref} · {activePipeline.short_sha}
+                            {activePipeline.ref} ·{' '}
+                            <span title={activePipeline.sha}>{activePipeline.short_sha}</span>
+                            {activePipeline.author_name ? ` · ${activePipeline.author_name}` : ''}
                             {activePipeline.duration ? ` · 耗时 ${formatPipelineDuration(activePipeline.duration)}` : ''}
                             {activePipeline.created_at ? ` · ${formatRelativeTime(activePipeline.created_at)}` : ''}
                           </Text>
@@ -742,16 +884,42 @@ export function GitLabCIViewer({
 
                         <Group gap="xs" wrap="nowrap">
                           {isActiveGitLabStatus(activePipeline.status) ? (
-                            <Button
-                              size="xs"
-                              variant="default"
-                              color="red"
-                              leftSection={<PlayerStopIcon size={13} />}
-                              loading={actionBusy === 'pipeline:cancel'}
-                              onClick={() => { void handlePipelineAction('cancel') }}
-                            >
-                              取消
-                            </Button>
+                            <>
+                              {!activePipelineWatch && (
+                                <Tooltip
+                                  label={
+                                    pipelinesSession.id
+                                      ? '后台轮询直至结束：通过时唤醒本会话，失败时自动拉取失败作业尾部日志送入会话排查'
+                                      : '需在关联会话中打开 CI 面板以开启会话唤醒通知'
+                                  }
+                                  withArrow
+                                  multiline
+                                  maw={280}
+                                >
+                                  <Button
+                                    size="xs"
+                                    variant="light"
+                                    color="indigo"
+                                    leftSection={<BellIcon size={13} />}
+                                    loading={actionBusy === 'watch:start'}
+                                    disabled={!pipelinesSession.id || watches.mutating}
+                                    onClick={() => { void handleStartPipelineWatch(activePipeline.id) }}
+                                  >
+                                    完成后通知会话 / 失败自动拉日志
+                                  </Button>
+                                </Tooltip>
+                              )}
+                              <Button
+                                size="xs"
+                                variant="default"
+                                color="red"
+                                leftSection={<PlayerStopIcon size={13} />}
+                                loading={actionBusy === 'pipeline:cancel'}
+                                onClick={() => { void handlePipelineAction('cancel') }}
+                              >
+                                取消
+                              </Button>
+                            </>
                           ) : (
                             <Button
                               size="xs"
@@ -765,6 +933,74 @@ export function GitLabCIViewer({
                           )}
                         </Group>
                       </Group>
+
+                      {isActiveGitLabStatus(activePipeline.status) && activePipelineWatch && (
+                        <div className="gitlab-ci-watch-bar is-active" role="status" aria-live="polite">
+                          <div className="gitlab-ci-watch-bar-info">
+                            <span className="gitlab-ci-watch-bell-icon" aria-hidden="true">
+                              <BellRingingIcon size={14} />
+                            </span>
+                            <Text size="xs" fw={600}>
+                              监控中 · 完成后通知会话
+                            </Text>
+                            {activePipelineWatch.auto_fetch_failed_logs && (
+                              <Badge size="xs" variant="light" color="indigo">
+                                失败自动拉日志
+                              </Badge>
+                            )}
+                            {activePipelineWatch.poll_count > 0 && (
+                              <Text size="xs" c="dimmed" ff="monospace">
+                                已轮询 {activePipelineWatch.poll_count} 次
+                              </Text>
+                            )}
+                          </div>
+                          <Button
+                            size="compact-xs"
+                            variant="subtle"
+                            color="gray"
+                            leftSection={<BellOffIcon size={12} />}
+                            loading={actionBusy === 'watch:cancel'}
+                            onClick={() => {
+                              void handleCancelPipelineWatch(activePipelineWatch.id, activePipeline.id)
+                            }}
+                          >
+                            取消监控
+                          </Button>
+                        </div>
+                      )}
+
+                      {!isActiveGitLabStatus(activePipeline.status) && recentPipelineWatch && (
+                        <div className="gitlab-ci-watch-bar is-recent" role="status">
+                          <div className="gitlab-ci-watch-bar-info">
+                            <BellIcon size={13} />
+                            {recentPipelineWatch.notify_error ? (
+                              <Tooltip label={recentPipelineWatch.notify_error} withArrow multiline maw={300}>
+                                <Text size="xs" c="red">
+                                  自动通知发送失败（悬停查看详情）
+                                </Text>
+                              </Tooltip>
+                            ) : recentPipelineWatch.state === 'timed_out' ? (
+                              <Text size="xs" c="dimmed">
+                                监控已超时自动停止
+                              </Text>
+                            ) : recentPipelineWatch.state === 'canceled' ? (
+                              <Text size="xs" c="dimmed">
+                                已取消该流水线的完成通知监控
+                              </Text>
+                            ) : recentPipelineWatch.notified ? (
+                              <Text size="xs" c="dimmed">
+                                {recentPipelineWatch.failed_job_count && recentPipelineWatch.failed_job_count > 0
+                                  ? `已自动拉取 ${recentPipelineWatch.failed_job_count} 个失败作业尾部日志并唤醒本会话`
+                                  : '流水线已结束并已自动通知本会话'}
+                              </Text>
+                            ) : (
+                              <Text size="xs" c="dimmed">
+                                监控已完成（未触发会话通知）
+                              </Text>
+                            )}
+                          </div>
+                        </div>
+                      )}
                     </div>
 
                     <div className="gitlab-ci-stages-grid">

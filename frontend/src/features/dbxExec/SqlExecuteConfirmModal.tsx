@@ -1,7 +1,10 @@
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import { Alert, Badge, Button, Group, Modal, Select, Stack, Text } from '@mantine/core'
 import {
   IconAlertTriangle,
+  IconChevronDown,
+  IconChevronRight,
+  IconCode,
   IconDatabase,
   IconFileCode,
   IconPlayerPlay,
@@ -19,6 +22,261 @@ export interface SqlConfirmRequest {
   sourcePath?: string
   target: ProjectDatabaseTarget
   classification?: DbxSqlClassification
+}
+
+export interface SqlBatchConfirmStep {
+  order: number
+  runKey: string
+  label: string
+  sourceKind: 'snippet' | 'file'
+  sourcePath?: string
+  sql: string
+  classification: DbxSqlClassification
+}
+
+export interface SqlBatchConfirmRequest {
+  target: ProjectDatabaseTarget
+  steps: SqlBatchConfirmStep[]
+}
+
+function BatchStepSqlPreview({ sql }: { sql: string }) {
+  const highlightedLines = useMemo(() => {
+    const displaySql = sql.replace(/\r\n/g, '\n').replace(/\n$/, '')
+    return highlightCodeLines(displaySql, 'sql', { maxChars: 32_000, maxLines: 500 })
+  }, [sql])
+
+  return (
+    <div className="sql-batch-step-preview" role="region" aria-label="步骤 SQL 预览">
+      <pre className="sql-confirm-code-pre">
+        <code className="sql-confirm-code">
+          {highlightedLines.map((lineNodes, idx) => (
+            <span className="sql-confirm-line" key={idx}>
+              <span className="sql-confirm-line-no" aria-hidden="true">
+                {idx + 1}
+              </span>
+              <span className="sql-confirm-line-code">
+                {lineNodes.length > 0 ? lineNodes : ' '}
+                {idx < highlightedLines.length - 1 ? '\n' : ''}
+              </span>
+            </span>
+          ))}
+        </code>
+      </pre>
+    </div>
+  )
+}
+
+export function SqlBatchConfirmModal({
+  request,
+  targets,
+  executing,
+  onChangeTarget,
+  onCancel,
+  onConfirm,
+}: {
+  request: SqlBatchConfirmRequest | null
+  targets: ProjectDatabaseTarget[]
+  executing?: boolean
+  onChangeTarget: (targetId: string) => void
+  onCancel: () => void
+  onConfirm: () => void
+}) {
+  const [expandedOverrides, setExpandedOverrides] = useState<Record<string, boolean>>({})
+
+  if (!request || request.steps.length === 0) return null
+
+  const isProd = request.target.is_prod
+  const writeSteps = request.steps.filter((s) => !s.classification.read_only_allowed)
+  const readOnlyCount = request.steps.length - writeSteps.length
+  const hasDestructive = request.steps.some((s) => s.classification.risk_level === 'destructive')
+  const defaultExpandWrites = writeSteps.length <= 4
+
+  const targetOptions = targets.map((t) => ({
+    value: t.id,
+    label: `${formatTargetLabel(t)}${t.is_prod ? ' [PROD]' : ''}`,
+  }))
+
+  const isStepExpanded = (step: SqlBatchConfirmStep) => {
+    if (expandedOverrides[step.runKey] !== undefined) {
+      return expandedOverrides[step.runKey]
+    }
+    return defaultExpandWrites && !step.classification.read_only_allowed
+  }
+
+  const toggleStep = (runKey: string, current: boolean) => {
+    setExpandedOverrides((prev) => ({ ...prev, [runKey]: !current }))
+  }
+
+  return (
+    <Modal
+      opened
+      onClose={() => {
+        if (!executing) onCancel()
+      }}
+      title={
+        <Group gap="xs">
+          <IconShieldLock
+            size={18}
+            style={{ color: isProd || hasDestructive ? 'var(--astr-red)' : 'var(--astr-yellow)' }}
+          />
+          <Text fw={650} size="sm">
+            确认按序执行 SQL 清单（{request.steps.length} 步）
+          </Text>
+          {isProd && (
+            <Badge size="xs" color="red" variant="filled">
+              PROD
+            </Badge>
+          )}
+        </Group>
+      }
+      centered
+      size="min(960px, 92vw)"
+      classNames={{ content: 'sql-confirm-modal-content' }}
+    >
+      <Stack gap="sm">
+        {isProd && (
+          <div className="sql-confirm-prod-banner" role="alert">
+            <IconAlertTriangle size={16} style={{ flexShrink: 0 }} />
+            <span>
+              生产环境保护：当前目标标记为 PROD，以下 {request.steps.length} 步 SQL
+              将按顺序依次在生产库执行，任一步骤失败会立即中止后续步骤。
+            </span>
+          </div>
+        )}
+
+        <Group justify="space-between" align="flex-end" wrap="wrap" gap="xs">
+          {targetOptions.length > 1 ? (
+            <Select
+              label="目标数据库"
+              size="xs"
+              data={targetOptions}
+              value={request.target.id}
+              onChange={(val) => {
+                if (val) onChangeTarget(val)
+              }}
+              style={{ flex: 1, minWidth: 240 }}
+              comboboxProps={{ withinPortal: true, zIndex: 4100 }}
+            />
+          ) : (
+            <Stack gap={2} style={{ flex: 1 }}>
+              <Text size="xs" c="dimmed">
+                目标数据库
+              </Text>
+              <Group gap={6}>
+                <IconDatabase size={14} style={{ color: isProd ? 'var(--astr-red)' : 'var(--astr-indigo)' }} />
+                <Text size="xs" fw={650}>
+                  {request.target.connection_name}
+                  {request.target.database ? ` / ${request.target.database}` : ''}
+                  {request.target.schema ? ` · ${request.target.schema}` : ''}
+                </Text>
+                {isProd && (
+                  <Badge size="xs" color="red" variant="light">
+                    PROD
+                  </Badge>
+                )}
+              </Group>
+            </Stack>
+          )}
+
+          <Group gap={6}>
+            {writeSteps.length > 0 && (
+              <Badge size="sm" variant="light" color={hasDestructive ? 'red' : 'orange'}>
+                写/DDL {writeSteps.length} 步
+              </Badge>
+            )}
+            {readOnlyCount > 0 && (
+              <Badge size="sm" variant="light" color="teal">
+                只读 {readOnlyCount} 步
+              </Badge>
+            )}
+            <Badge size="sm" variant="outline" color="gray">
+              遇错立即中止
+            </Badge>
+          </Group>
+        </Group>
+
+        {writeSteps.length > 0 && (
+          <Alert
+            color={hasDestructive || isProd ? 'red' : 'orange'}
+            variant="light"
+            py={6}
+            px="sm"
+            icon={<IconAlertTriangle size={15} />}
+          >
+            <Text size="xs">
+              本次流水线包含 {writeSteps.length} 个写入/DDL 步骤：
+              {writeSteps.map((s) => `${s.order}. ${s.label}`).join('、')}
+            </Text>
+          </Alert>
+        )}
+
+        <div className="sql-batch-step-list" role="list" aria-label="待按序执行的 SQL 步骤">
+          {request.steps.map((step) => {
+            const isDestructive = step.classification.risk_level === 'destructive'
+            const isWrite = !step.classification.read_only_allowed
+            const expanded = isStepExpanded(step)
+            const toneClass = isDestructive ? ' is-destructive' : isWrite ? ' is-write' : ' is-readonly'
+            return (
+              <div key={step.runKey} className={`sql-batch-step-item${toneClass}`} role="listitem">
+                <button
+                  type="button"
+                  className="sql-batch-step-header"
+                  onClick={() => toggleStep(step.runKey, expanded)}
+                  aria-expanded={expanded}
+                >
+                  <span className="sql-batch-step-left">
+                    {expanded ? <IconChevronDown size={13} /> : <IconChevronRight size={13} />}
+                    <span className="sql-batch-step-order">#{step.order}</span>
+                    {step.sourceKind === 'file' ? (
+                      <IconFileCode size={13} style={{ flexShrink: 0, color: 'var(--astr-muted)' }} />
+                    ) : (
+                      <IconCode size={13} style={{ flexShrink: 0, color: 'var(--astr-muted)' }} />
+                    )}
+                    <span className="sql-batch-step-label" title={step.sourcePath || step.label}>
+                      {step.label}
+                    </span>
+                  </span>
+                  <span className="sql-batch-step-badges">
+                    <Badge
+                      size="xs"
+                      variant="light"
+                      color={isDestructive ? 'red' : isWrite ? 'orange' : 'teal'}
+                    >
+                      {isDestructive ? '高危 DDL' : isWrite ? '写/DDL' : '只读'}
+                    </Badge>
+                    <Badge size="xs" variant="outline" color="gray">
+                      {step.classification.statement_count} 条
+                    </Badge>
+                  </span>
+                </button>
+                {step.classification.warnings && step.classification.warnings.length > 0 && (
+                  <div className="sql-batch-step-warning">{step.classification.warnings.join('；')}</div>
+                )}
+                {expanded && <BatchStepSqlPreview sql={step.sql} />}
+              </div>
+            )
+          })}
+        </div>
+
+        <Group justify="flex-end" gap="xs" mt={4}>
+          <Button size="xs" variant="subtle" color="gray" data-autofocus disabled={executing} onClick={onCancel}>
+            取消
+          </Button>
+          <Button
+            size="xs"
+            color={isProd || hasDestructive ? 'red' : 'indigo'}
+            leftSection={<IconPlayerPlay size={14} />}
+            loading={executing}
+            onClick={onConfirm}
+          >
+            {isProd
+              ? `确认在 PROD 按序执行 (${request.steps.length} 步)`
+              : `确认按序执行 (${request.steps.length} 步)`}
+          </Button>
+        </Group>
+      </Stack>
+    </Modal>
+  )
 }
 
 export function SqlExecuteConfirmModal({

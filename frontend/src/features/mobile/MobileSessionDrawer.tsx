@@ -19,7 +19,7 @@ import { hapticFeedback } from './mobileGestures'
 type SessionMenu = { session: Session; x: number; y: number }
 type ProjectMenu = { project: ProjectGroup; x: number; y: number }
 
-export function MobileSessionDrawer({ groups, pins, pinnedProjects, selectedKey, appearance, onSelect, onPin, onPinProject, onCreate, onDeleteProject, onDeleteSession, onManageProjectDatabase, agents, onHandoffSession, onRenameSession, onCopySessionId, onForkSession, onForkWorktreeSession, isSearching, searchHits, searchLoading, onSelectSearchHit }: {
+export function MobileSessionDrawer({ groups, pins, pinnedProjects, selectedKey, appearance, onSelect, onPin, onPinProject, onCreate, onDeleteProject, onDeleteSession, onManageProjectDatabase, onCopyProjectPath, agents, onHandoffSession, onRenameSession, onCopySessionId, onForkSession, onForkWorktreeSession, isSearching, searchHits, searchLoading, onSelectSearchHit }: {
   groups: ProjectGroup[]; pins: Record<string, boolean>; selectedKey: string; appearance: ProjectAppearanceMap
   onSelect: (session: Session) => void; onPin: (session: Session) => void
   pinnedProjects: string[]; onPinProject: (project: ProjectGroup) => void
@@ -27,6 +27,7 @@ export function MobileSessionDrawer({ groups, pins, pinnedProjects, selectedKey,
   onDeleteProject?: (project: ProjectGroup, event?: { clientX: number; clientY: number }) => void
   onDeleteSession?: (session: Session, event?: { clientX: number; clientY: number }) => void
   onManageProjectDatabase?: (project: ProjectGroup) => void
+  onCopyProjectPath?: (project: ProjectGroup) => void
   agents?: Record<string, Agent>
   onHandoffSession?: (session: Session) => void
   onRenameSession?: (session: Session) => void
@@ -344,6 +345,11 @@ export function MobileSessionDrawer({ groups, pins, pinnedProjects, selectedKey,
           {pinnedProjects.includes(projectMenu.project.key) ? '取消置顶项目' : '置顶项目'}
         </button>
         {onCreate && <button role="menuitem" onClick={() => { onCreate(projectMenu.project); setProjectMenu(null) }}><IconPlus size={17} />新建会话</button>}
+        {onCopyProjectPath && projectMenu.project.workspace?.trim() && (
+          <button role="menuitem" onClick={() => { onCopyProjectPath(projectMenu.project); setProjectMenu(null) }}>
+            <IconCopy size={17} />复制项目路径
+          </button>
+        )}
         {onManageProjectDatabase && !projectMenu.project.key.startsWith('unmarked:') && (
           <button role="menuitem" onClick={() => { onManageProjectDatabase(projectMenu.project); setProjectMenu(null) }}>
             <IconDatabase size={17} />关联数据库

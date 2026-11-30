@@ -103,6 +103,7 @@ export function AddProjectModal({
 
   // 项目属性
   const [projectName, setProjectName] = useState('')
+  const projectNameCustomizedRef = useRef(false)
   const [selectedAgentId, setSelectedAgentId] = useState('')
   const [submitting, setSubmitting] = useState(false)
 
@@ -199,10 +200,13 @@ export function AddProjectModal({
     setLoadingTree(true)
     setTreeError(null)
     try {
+      const trimmedPath = pathQuery.trim()
       const params = new URLSearchParams()
-      if (pathQuery) params.set('path', pathQuery)
+      if (trimmedPath) params.set('path', trimmedPath)
       if (connectionId && connectionId !== 'local') params.set('connection_id', connectionId)
       params.set('depth', '1')
+      params.set('hide_hidden', '1')
+      if (!trimmedPath) params.set('default_home', '1')
 
       const res = await authenticatedApiFetch(`/api/v1/files/tree?${params.toString()}`, { signal: controller.signal })
       if (!res.ok) {
@@ -217,13 +221,12 @@ export function AddProjectModal({
       setPathInput(data.root)
       setParentPath(data.parent || null)
       setDrives(data.drives || [])
-      setSelectedPath((prev) => {
-        const next = (!prev || pathQuery === data.root) ? data.root : prev
-        const norm = next.replace(/\\/g, '/').replace(/\/+$/, '')
-        const baseName = norm.split('/').filter(Boolean).pop() || ''
-        if (baseName) setProjectName((p) => p || baseName)
-        return next
-      })
+      setSelectedPath(data.root)
+      const norm = data.root.replace(/\\/g, '/').replace(/\/+$/, '')
+      const baseName = norm.split('/').filter(Boolean).pop() || ''
+      if (!projectNameCustomizedRef.current) {
+        setProjectName(baseName)
+      }
     } catch (err: unknown) {
       if (requestId !== treeRequest.current || controller.signal.aborted) return
       setTreeError(err instanceof Error ? err.message : '加载目录树失败')
@@ -232,7 +235,7 @@ export function AddProjectModal({
     }
   }, [connectionId])
 
-  // 切换服务器时重置并重新拉取根目录
+  // 切换服务器时重置并重新拉取默认目录（Linux 默认用户 Home 目录）
   useEffect(() => {
     if (!opened) return
     setCurrentPath('')
@@ -242,6 +245,7 @@ export function AddProjectModal({
     setDrives([])
     setDirItems([])
     setProjectName('')
+    projectNameCustomizedRef.current = false
     setCreatingDir(false)
     setNewDirName('')
     void fetchDirectory('')
@@ -257,13 +261,25 @@ export function AddProjectModal({
     setPathInput(folderPath)
     const norm = folderPath.replace(/\\/g, '/').replace(/\/+$/, '')
     const baseName = norm.split('/').filter(Boolean).pop() || ''
-    if (baseName) setProjectName(baseName)
+    if (baseName && !projectNameCustomizedRef.current) {
+      setProjectName(baseName)
+    }
   }
 
   // 双击或点击进入文件夹
   const handleEnterFolder = (folderPath: string) => {
     handleSelectFolder(folderPath)
     void fetchDirectory(folderPath)
+  }
+
+  // 手动输入路径跳转
+  const handleNavigatePathInput = () => {
+    const trimmed = pathInput.trim()
+    if (!trimmed) {
+      void fetchDirectory('')
+      return
+    }
+    void fetchDirectory(trimmed)
   }
 
   // 返回上一级目录
@@ -454,7 +470,9 @@ export function AddProjectModal({
             <div>
               <Text size="sm" fw={500}>{isOfficeSpace ? '1. 选择工作文件夹' : '2. 选择项目文件夹'}</Text>
               <Text size="xs" c="dimmed">
-                {isOfficeSpace ? '选择本机用于存放资料、文档与汇报产出的文件夹' : '在下方浏览并选择该服务器上的代码根目录'}
+                {isOfficeSpace
+                  ? '浏览或输入本机文件夹路径（回车进入），用于存放资料、文档与汇报产出'
+                  : '在下方浏览或直接输入路径（支持 ~ 与隐藏目录，回车进入）选择代码根目录'}
               </Text>
             </div>
             <Button
@@ -534,7 +552,7 @@ export function AddProjectModal({
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') {
                       e.preventDefault()
-                      void fetchDirectory(pathInput.trim())
+                      handleNavigatePathInput()
                     }
                   }}
                   placeholder="输入路径按回车跳转"
@@ -546,13 +564,25 @@ export function AddProjectModal({
                       variant="transparent"
                       size="xs"
                       color="gray"
-                      onClick={() => void fetchDirectory(pathInput.trim())}
+                      onClick={handleNavigatePathInput}
                       title="跳转/刷新"
                     >
                       <IconRefresh size={12} />
                     </ActionIcon>
                   }
                 />
+                {pathInput.trim() !== '' && pathInput.trim() !== currentPath && (
+                  <Button
+                    size="compact-xs"
+                    variant="light"
+                    color="indigo"
+                    onClick={handleNavigatePathInput}
+                    disabled={loadingTree}
+                    style={{ flexShrink: 0 }}
+                  >
+                    前往
+                  </Button>
+                )}
               </Group>
               {drives.length > 0 && (
                 <Group gap={4} wrap="nowrap" style={{ flexShrink: 0 }}>
@@ -586,7 +616,24 @@ export function AddProjectModal({
                   <Text size="xs" c="dimmed">正在读取目录树…</Text>
                 </Group>
               ) : treeError ? (
-                <Text size="xs" c="red" p="xs">{treeError}</Text>
+                <Stack gap={6} p="xs">
+                  <Text size="xs" c="red">{treeError}</Text>
+                  {currentPath && pathInput.trim() !== currentPath && (
+                    <Group>
+                      <Button
+                        size="compact-xs"
+                        variant="subtle"
+                        color="gray"
+                        onClick={() => {
+                          setPathInput(currentPath)
+                          setTreeError(null)
+                        }}
+                      >
+                        返回当前目录
+                      </Button>
+                    </Group>
+                  )}
+                </Stack>
               ) : dirItems.length === 0 ? (
                 <Text size="xs" c="dimmed" p="xs" ta="center">当前目录下无子文件夹，可直接选用此目录</Text>
               ) : (
@@ -648,7 +695,11 @@ export function AddProjectModal({
           label={isOfficeSpace ? '2. 工作空间名称' : '3. 项目展示名称'}
           placeholder={isOfficeSpace ? '例如：Q4 市场企划 / 客户方案' : '例如：my-project'}
           value={projectName}
-          onChange={(e) => setProjectName(e.currentTarget.value)}
+          onChange={(e) => {
+            const val = e.currentTarget.value
+            setProjectName(val)
+            projectNameCustomizedRef.current = val.trim().length > 0
+          }}
           disabled={submitting}
         />
 

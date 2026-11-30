@@ -41,7 +41,7 @@ var (
 	unsafeWorktreeLeafChars = regexp.MustCompile(`[:*?"<>|]+`)
 )
 
-// WorktreeEntryWire describes a single Git worktree in JSON output.
+// WorktreeEntryWire describes a single Git worktree (or verified same-repo isolated clone) in JSON output.
 type WorktreeEntryWire struct {
 	Path         string `json:"path"`
 	Head         string `json:"head"`
@@ -50,6 +50,7 @@ type WorktreeEntryWire struct {
 	Bare         bool   `json:"bare"`
 	IsMain       bool   `json:"is_main"`
 	IsCurrent    bool   `json:"is_current"`
+	IsClone      bool   `json:"is_clone,omitempty"`
 	Locked       bool   `json:"locked"`
 	LockReason   string `json:"lock_reason,omitempty"`
 	Prunable     bool   `json:"prunable"`

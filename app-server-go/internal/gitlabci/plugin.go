@@ -26,7 +26,23 @@ const (
 var (
 	_ pluginhost.BuiltinPlugin        = (*Service)(nil)
 	_ pluginhost.BuiltinSkillProvider = (*Service)(nil)
+	_ pluginhost.BuiltinLifecycle     = (*Service)(nil)
 )
+
+// OnEnabledChanged cancels active background pipeline watches if the plugin is disabled.
+func (s *Service) OnEnabledChanged(_ context.Context, enabled bool) {
+	if !enabled && s.watcher != nil {
+		s.watcher.CancelAll("plugin_disabled")
+	}
+}
+
+// Close stops all active background pipeline watches cleanly on server shutdown.
+func (s *Service) Close(ctx context.Context) error {
+	if s.watcher != nil {
+		return s.watcher.Shutdown(ctx)
+	}
+	return nil
+}
 
 // Skills returns the GitLab CI plugin's self-contained SKILL.md entry.
 func (s *Service) Skills() []pluginhost.PluginSkillEntry {
@@ -157,6 +173,52 @@ func (s *Service) Manifest() pluginhost.Manifest {
 					},
 					RequiresCaller: true,
 				},
+				{
+					ID:       "watch_pipeline",
+					CLIAlias: []string{"gitlab", "watch"},
+					Summary:  "Watch a running or pending GitLab CI pipeline in the background until completion and automatically notify/wake the calling session (fetching failed job tail logs on failure). Prefer this over manual schedule polling loops.",
+					InputSchema: map[string]any{
+						"pipeline_id":            "optional positive integer pipeline ID (defaults to latest running/pending pipeline on current branch)",
+						"workspace":              "optional workspace directory (defaults to caller session workspace)",
+						"connection_id":          "optional connection id (defaults to caller session connection)",
+						"instance_id":            "optional configured GitLab instance id or name",
+						"project":                "optional GitLab project path override",
+						"ref":                    "optional branch or tag filter when selecting latest pipeline",
+						"agent_id":               "optional target agent id to notify (defaults to caller session agent)",
+						"session_id":             "optional target session id to notify (defaults to caller session)",
+						"notify_on_success":      "optional boolean (default true); whether to notify the session when the pipeline succeeds",
+						"auto_fetch_failed_logs": "optional boolean (default true); whether to automatically fetch failed job log tails (up to 3 jobs, last 80 lines each) on failure",
+					},
+					RequiresCaller: true,
+				},
+				{
+					ID:       "unwatch_pipeline",
+					CLIAlias: []string{"gitlab", "unwatch"},
+					Summary:  "Cancel an active GitLab CI pipeline watch by watch_id or pipeline_id.",
+					InputSchema: map[string]any{
+						"watch_id":      "optional watch ID returned by watch_pipeline",
+						"pipeline_id":   "optional pipeline ID to cancel for the current workspace/session",
+						"workspace":     "optional workspace directory (defaults to caller session workspace)",
+						"connection_id": "optional connection id (defaults to caller session connection)",
+						"agent_id":      "optional target agent id (defaults to caller session agent)",
+						"session_id":    "optional target session id (defaults to caller session)",
+					},
+					RequiresCaller: true,
+				},
+				{
+					ID:       "list_watches",
+					CLIAlias: []string{"gitlab", "watches"},
+					Summary:  "List active and recently completed GitLab CI pipeline watches for the current workspace or session.",
+					InputSchema: map[string]any{
+						"workspace":         "optional workspace directory filter",
+						"connection_id":     "optional connection id filter",
+						"session_id":        "optional session id filter",
+						"agent_id":          "optional agent id filter",
+						"pipeline_id":       "optional pipeline id filter",
+						"include_completed": "optional boolean; include recently completed watches in items",
+					},
+					RequiresCaller: true,
+				},
 			},
 			SignalProviders: []pluginhost.SignalProviderContribution{
 				{
@@ -224,7 +286,17 @@ func (s *Service) handleStatusPill(w http.ResponseWriter, r *http.Request) {
 	}
 	p := resp.LatestPipeline
 	meta := statusPillMeta(p.Status)
-	tooltip := fmt.Sprintf("%s · #%d (%s @ %s) — 点击查看 CI 流水线与日志", projectName, p.ID, p.Ref, p.ShortSHA)
+	panelParams := map[string]any{"pipeline_id": p.ID}
+	tooltip := fmt.Sprintf("%s · #%d (%s @ %s)", projectName, p.ID, p.Ref, p.ShortSHA)
+	if strings.TrimSpace(p.CommitTitle) != "" {
+		tooltip += " · " + strings.TrimSpace(p.CommitTitle)
+	}
+	if activeWatch := s.watcher.FindActiveForPipeline(target.Workspace, target.ConnectionID, target.SessionID, p.ID); activeWatch != nil {
+		panelParams["watching"] = true
+		panelParams["watch_id"] = activeWatch.ID
+		tooltip += " · 已开启完成通知"
+	}
+	tooltip += " — 点击查看 CI 流水线与日志"
 	writeJSON(w, http.StatusOK, pluginhost.DeclarativePillPayload{
 		Visible:     true,
 		Label:       "CI " + meta.label,
@@ -234,7 +306,7 @@ func (s *Service) handleStatusPill(w http.ResponseWriter, r *http.Request) {
 		Pulsing:     meta.pulsing,
 		Tooltip:     tooltip,
 		Icon:        "gitlab",
-		PanelParams: map[string]any{"pipeline_id": p.ID},
+		PanelParams: panelParams,
 	})
 }
 
@@ -281,6 +353,27 @@ func (s *Service) InvokeCapability(ctx context.Context, capID string, payload ma
 			tail = int(payloadInt64(payload, "tail_lines"))
 		}
 		return s.QueryJobTrace(ctx, buildQueryTargetFromPayload(payload), jid, tail, true)
+	case "watch_pipeline":
+		return s.StartWatch(ctx, buildWatchRequestFromPayload(payload))
+	case "unwatch_pipeline":
+		if watchID := nonEmpty(payloadString(payload, "watch_id"), payloadString(payload, "id")); watchID != "" {
+			canceled, err := s.CancelWatch(watchID)
+			if err != nil {
+				return nil, err
+			}
+			return map[string]any{"ok": true, "watch": canceled}, nil
+		}
+		canceled, err := s.CancelWatchesByFilter(buildWatchFilterFromPayload(payload))
+		if err != nil {
+			return nil, err
+		}
+		out := map[string]any{"ok": true, "canceled": canceled}
+		if len(canceled) > 0 {
+			out["watch"] = canceled[0]
+		}
+		return out, nil
+	case "list_watches":
+		return s.ListWatches(buildWatchFilterFromPayload(payload)), nil
 	default:
 		return nil, fmt.Errorf("%w: unknown gitlab-ci-viewer capability %q", ErrNotFound, capID)
 	}
@@ -356,6 +449,71 @@ func buildQueryTargetFromPayload(payload map[string]any) QueryTarget {
 		SHA:          payloadString(payload, "sha"),
 		Limit:        int(payloadInt64(payload, "limit")),
 	}
+}
+
+func buildWatchRequestFromPayload(payload map[string]any) WatchPipelineRequest {
+	if payload == nil {
+		return WatchPipelineRequest{}
+	}
+	return WatchPipelineRequest{
+		Workspace:           payloadString(payload, "workspace"),
+		ConnectionID:        payloadString(payload, "connection_id"),
+		InstanceID:          nonEmpty(payloadString(payload, "instance_id"), payloadString(payload, "instance")),
+		Project:             nonEmpty(payloadString(payload, "project"), payloadString(payload, "project_path")),
+		Ref:                 nonEmpty(payloadString(payload, "ref"), payloadString(payload, "branch")),
+		PipelineID:          payloadInt64(payload, "pipeline_id"),
+		AgentID:             nonEmpty(payloadString(payload, "agent_id"), payloadString(payload, "caller_agent_id")),
+		SessionID:           nonEmpty(payloadString(payload, "session_id"), payloadString(payload, "caller_session_id")),
+		SessionKey:          nonEmpty(payloadString(payload, "session_key"), payloadString(payload, "caller_session_key")),
+		NotifyOnSuccess:     payloadBoolPtr(payload, "notify_on_success"),
+		AutoFetchFailedLogs: payloadBoolPtr(payload, "auto_fetch_failed_logs"),
+	}
+}
+
+func buildWatchFilterFromPayload(payload map[string]any) WatchFilter {
+	if payload == nil {
+		return WatchFilter{}
+	}
+	inc := false
+	if ptr := payloadBoolPtr(payload, "include_completed"); ptr != nil {
+		inc = *ptr
+	}
+	return WatchFilter{
+		Workspace:        payloadString(payload, "workspace"),
+		ConnectionID:     payloadString(payload, "connection_id"),
+		SessionID:        nonEmpty(payloadString(payload, "session_id"), payloadString(payload, "caller_session_id")),
+		AgentID:          nonEmpty(payloadString(payload, "agent_id"), payloadString(payload, "caller_agent_id")),
+		PipelineID:       payloadInt64(payload, "pipeline_id"),
+		IncludeCompleted: inc,
+	}
+}
+
+func payloadBoolPtr(payload map[string]any, key string) *bool {
+	raw, exists := payload[key]
+	if !exists || raw == nil {
+		return nil
+	}
+	switch v := raw.(type) {
+	case bool:
+		cp := v
+		return &cp
+	case string:
+		switch strings.ToLower(strings.TrimSpace(v)) {
+		case "true", "1", "yes", "on":
+			t := true
+			return &t
+		case "false", "0", "no", "off":
+			f := false
+			return &f
+		}
+	case int:
+		b := v != 0
+		return &b
+	case float64:
+		b := v != 0
+		return &b
+	}
+	return nil
 }
 
 func payloadString(payload map[string]any, key string) string {

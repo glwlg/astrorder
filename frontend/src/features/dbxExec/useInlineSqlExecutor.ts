@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { notifications } from '@mantine/notifications'
-import { ApiError, api, type ProjectDatabaseTarget } from '../../api/client'
+import { ApiError, api, type DbxExecuteResult, type ProjectDatabaseTarget } from '../../api/client'
 import type { Session } from '../../domain/types'
 import { scopeKey } from '../../domain/semantics'
 import { useAstrorderStore } from '../../state/store'
@@ -94,6 +94,13 @@ export interface PendingRunInput {
   target?: ProjectDatabaseTarget
 }
 
+export interface SqlExecutionOutcome {
+  status: 'ok' | 'error' | 'cancelled' | 'needs_confirm'
+  record?: InlineSqlRunRecord
+  result?: DbxExecuteResult
+  error?: string
+}
+
 export function useInlineSqlExecutor(session?: Session | null, shouldHydrate = false) {
   const ctx = useProjectDatabaseContext(session, shouldHydrate)
   const [runs, setRuns] = useState<Record<string, InlineSqlRunRecord>>({})
@@ -126,8 +133,9 @@ export function useInlineSqlExecutor(session?: Session | null, shouldHydrate = f
         sourcePath?: string
         target: ProjectDatabaseTarget
         confirmed: boolean
+        suppressConfirmModalOn428?: boolean
       },
-    ) => {
+    ): Promise<SqlExecutionOutcome> => {
       const prev = activeControllers.current.get(runKey)
       if (prev) {
         prev.controller.abort()
@@ -142,6 +150,7 @@ export function useInlineSqlExecutor(session?: Session | null, shouldHydrate = f
         ...curr,
         [runKey]: {
           id: runKey,
+          queryId,
           sourceKind: input.sourceKind,
           sourceLabel: input.sourceLabel,
           sql: input.sql,
@@ -170,22 +179,39 @@ export function useInlineSqlExecutor(session?: Session | null, shouldHydrate = f
           },
           controller.signal,
         )
-        if (controller.signal.aborted) return
+        if (controller.signal.aborted) return { status: 'cancelled' }
+        const record: InlineSqlRunRecord = {
+          id: runKey,
+          queryId,
+          sourceKind: input.sourceKind,
+          sourceLabel: input.sourceLabel,
+          sql: input.sql,
+          target: input.target,
+          running: false,
+          result,
+          startedAt,
+        }
         setRuns((curr) => ({
           ...curr,
-          [runKey]: {
-            id: runKey,
-            sourceKind: input.sourceKind,
-            sourceLabel: input.sourceLabel,
-            sql: input.sql,
-            target: input.target,
-            running: false,
-            result,
-            startedAt,
-          },
+          [runKey]: record,
         }))
+        const stmtErr = (result.results || []).find((stmt) => Boolean(stmt.error))?.error
+        const failed = !result.ok || Boolean(result.error) || Boolean(stmtErr)
+        if (failed) {
+          return {
+            status: 'error',
+            record,
+            result,
+            error: result.error || stmtErr || '执行 SQL 失败',
+          }
+        }
+        return {
+          status: 'ok',
+          record,
+          result,
+        }
       } catch (err) {
-        if (controller.signal.aborted) return
+        if (controller.signal.aborted) return { status: 'cancelled' }
         // Server enforced confirmation (HTTP 428): open confirmation modal with server's assessment.
         if (err instanceof ApiError && err.status === 428) {
           setRuns((curr) => {
@@ -193,33 +219,45 @@ export function useInlineSqlExecutor(session?: Session | null, shouldHydrate = f
             delete next[runKey]
             return next
           })
-          setConfirmState({
-            runKey,
-            request: {
-              sql: input.sql,
-              sourceKind: input.sourceKind,
-              sourceName: input.sourceLabel || 'SQL',
-              sourcePath: input.sourcePath,
-              target: { ...input.target, is_prod: true },
-              classification: classifySql(input.sql),
-            },
-          })
-          return
+          if (!input.suppressConfirmModalOn428) {
+            setConfirmState({
+              runKey,
+              request: {
+                sql: input.sql,
+                sourceKind: input.sourceKind,
+                sourceName: input.sourceLabel || 'SQL',
+                sourcePath: input.sourcePath,
+                target: { ...input.target, is_prod: true },
+                classification: classifySql(input.sql),
+              },
+            })
+          }
+          return {
+            status: 'needs_confirm',
+            error: err.message,
+          }
         }
         const message = err instanceof Error ? err.message : '执行 SQL 失败'
+        const record: InlineSqlRunRecord = {
+          id: runKey,
+          queryId,
+          sourceKind: input.sourceKind,
+          sourceLabel: input.sourceLabel,
+          sql: input.sql,
+          target: input.target,
+          running: false,
+          error: message,
+          startedAt,
+        }
         setRuns((curr) => ({
           ...curr,
-          [runKey]: {
-            id: runKey,
-            sourceKind: input.sourceKind,
-            sourceLabel: input.sourceLabel,
-            sql: input.sql,
-            target: input.target,
-            running: false,
-            error: message,
-            startedAt,
-          },
+          [runKey]: record,
         }))
+        return {
+          status: 'error',
+          record,
+          error: message,
+        }
       } finally {
         const active = activeControllers.current.get(runKey)
         if (active?.queryId === queryId) {
@@ -381,6 +419,7 @@ export function useInlineSqlExecutor(session?: Session | null, shouldHydrate = f
     setBindModalOpened,
     triggerRun,
     triggerFileRun,
+    executeConfirmed,
     cancelRun,
     closeRun,
     confirmAndRun,
