@@ -385,12 +385,12 @@ export function ChatComposer({
       : EMPTY_COMMAND_ITEMS),
     [commandMenuOpen, commandQuery.data?.items, gitBranchesQuery.data, draft.text, isOfficeWorkspace],
   )
-  const mentionMatch = draft.text.match(/(?:^|\s)@[^\s@]*$/)
+  const mentionMatch = draft.text.match(/(?:^|[^A-Za-z0-9._%+-])(@[^\s@]*)$/)
   const mentionMenuOpen = Boolean(mentionMatch) && dismissedMenuText !== draft.text
-  const mentionText = mentionMatch?.[0].trim().slice(1) || ''
+  const mentionText = mentionMatch?.[1]?.slice(1) || ''
   const mentionQuery = useAgentMentions(session, resourcesReady)
   const fileMentionQuery = useFileMentions(session, mentionText, mentionMenuOpen && resourcesReady)
-  const botsMentionQuery = useBots(mentionMenuOpen && resourcesReady && !isOfficeWorkspace)
+  const botsMentionQuery = useBots(mentionMenuOpen && !isOfficeWorkspace)
   const botMentions = useMemo<import('../../domain/types').AgentMention[]>(
     () =>
       isOfficeWorkspace

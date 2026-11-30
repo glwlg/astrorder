@@ -26,7 +26,17 @@ import { scopeKey } from '../domain/semantics'
 import { SessionAccountsHoverCard } from '../features/agentAccounts/SessionAccountsHoverCard'
 import { accountPlatformMeta } from '../features/agentAccounts/agyAccountsApi'
 import { sessionAccountTarget } from '../features/agentAccounts/AgyQuotaRefreshProvider'
-import { SIDEBAR_INTEGRATIONS_PLUGIN_ID } from '../features/plugins/builtinPlugins'
+import {
+  SIDEBAR_INTEGRATIONS_PLUGIN_ID,
+  WORKSPACE_AGENT_ACCOUNTS_PLUGIN_ID,
+  WORKSPACE_ANALYTICS_GATEWAY_PLUGIN_ID,
+  WORKSPACE_BACKUPS_PLUGIN_ID,
+  WORKSPACE_DIGEST_PLUGIN_ID,
+  WORKSPACE_GROUPS_PLUGIN_ID,
+  WORKSPACE_LEARNING_RADAR_PLUGIN_ID,
+  WORKSPACE_MEETINGS_PLUGIN_ID,
+  WORKSPACE_MONITOR_PLUGIN_ID,
+} from '../features/plugins/builtinPlugins'
 import { usePluginSettingsStore } from '../features/plugins/pluginSettingsStore'
 import { registerBuiltinWorkspacePages } from '../features/extensions/builtinWorkspacePages'
 import { extensionRegistry, useExtensionRegistryVersion } from '../features/extensions/extensionRegistry'
@@ -88,22 +98,49 @@ interface SidebarNavItem {
   hideInOfficeMode?: boolean
   hasSecondaryPanel?: boolean
   source?: 'core' | 'builtin' | 'esm'
+  useDuotoneIcon?: boolean
 }
 
 const CORE_NAV_ITEMS: SidebarNavItem[] = [
-  { id: 'chat', to: '/chat', label: '会话', icon: ChatCircleDotsIcon, hasSecondaryPanel: true, source: 'core' },
-  { id: 'bots', to: '/bots', label: 'Bot', icon: RobotIcon, hideInOfficeMode: true, hasSecondaryPanel: false, source: 'core' },
-  { id: 'inbox', to: '/inbox', label: '待办', icon: TrayIcon, hasSecondaryPanel: false, source: 'core' },
+  { id: 'chat', to: '/chat', label: '会话', icon: ChatCircleDotsIcon, hasSecondaryPanel: true, source: 'core', useDuotoneIcon: true },
+  { id: 'bots', to: '/bots', label: 'Bot', icon: RobotIcon, hideInOfficeMode: true, hasSecondaryPanel: false, source: 'core', useDuotoneIcon: true },
+  { id: 'inbox', to: '/inbox', label: '待办', icon: TrayIcon, hasSecondaryPanel: false, source: 'core', useDuotoneIcon: true },
 ]
 
+// Official workspace pages ship as hot-loaded ESM plugins in production (`source: 'esm'`),
+// while keeping canonical nav IDs so hover cards (analytics usage, account quota), badges,
+// drag-to-monitor, duotone workbench icons, and saved nav order work identically to core tabs.
+const STANDARD_WORKSPACE_PAGE_BY_PLUGIN = new Map<string, string>([
+  [WORKSPACE_MONITOR_PLUGIN_ID, 'monitor'],
+  [WORKSPACE_GROUPS_PLUGIN_ID, 'groups'],
+  [WORKSPACE_ANALYTICS_GATEWAY_PLUGIN_ID, 'analytics'],
+  [WORKSPACE_BACKUPS_PLUGIN_ID, 'backups'],
+  [WORKSPACE_AGENT_ACCOUNTS_PLUGIN_ID, 'agentAccounts'],
+  [WORKSPACE_DIGEST_PLUGIN_ID, 'digest'],
+  [WORKSPACE_MEETINGS_PLUGIN_ID, 'meetings'],
+  [WORKSPACE_LEARNING_RADAR_PLUGIN_ID, 'learning'],
+])
+
+const STANDARD_WORKSPACE_LEGACY_EXT_ID_MAP = new Map<string, string>(
+  Array.from(STANDARD_WORKSPACE_PAGE_BY_PLUGIN.entries()).map(([pluginId, pageId]) => [
+    `ext:${pluginId}:${pageId}`,
+    pageId,
+  ]),
+)
+
+function isStandardWorkspacePage(page: ExtensionPageRegistration): boolean {
+  return page.source === 'builtin' || STANDARD_WORKSPACE_PAGE_BY_PLUGIN.get(page.pluginId) === page.id
+}
+
 function extensionPageNavId(page: ExtensionPageRegistration): string {
-  return page.source === 'builtin' ? page.id : `ext:${page.pluginId}:${page.id}`
+  return isStandardWorkspacePage(page) ? page.id : `ext:${page.pluginId}:${page.id}`
 }
 
 function buildSidebarNavItems(pages: ExtensionPageRegistration[]): SidebarNavItem[] {
   const items: SidebarNavItem[] = [...CORE_NAV_ITEMS]
   for (const page of pages) {
     if (page.showInSidebar === false) continue
+    const standardWorkspace = isStandardWorkspacePage(page)
     items.push({
       id: extensionPageNavId(page),
       to: resolveExtensionPagePath(page),
@@ -113,6 +150,7 @@ function buildSidebarNavItems(pages: ExtensionPageRegistration[]): SidebarNavIte
       hideInOfficeMode: page.hideInOfficeMode,
       hasSecondaryPanel: page.hasSecondaryPanel,
       source: page.source || 'esm',
+      useDuotoneIcon: standardWorkspace,
     })
   }
   return items
@@ -146,7 +184,8 @@ export function normalizePrimaryNavOrder(savedOrder: string[] | undefined, avail
   const valid = new Set(defaultIds)
   const seen = new Set<string>()
   const result: string[] = []
-  for (const id of savedOrder) {
+  for (const rawId of savedOrder) {
+    const id = STANDARD_WORKSPACE_LEGACY_EXT_ID_MAP.get(rawId) ?? rawId
     if (valid.has(id) && !seen.has(id)) {
       seen.add(id)
       result.push(id)
@@ -504,7 +543,7 @@ export function Sidebar({
           <div className="workspace-navigation-scroll">
           <div className="sidebar-primary-nav">
             {displayedNavItems.map((navItem) => {
-              const { to, label, icon: Icon, id, source } = navItem
+              const { to, label, icon: Icon, id, useDuotoneIcon } = navItem
               const isThisMonitor = id === 'monitor'
               const isActive = isNavItemActive(navItem)
               const canHoverPeekTab =
@@ -514,9 +553,9 @@ export function Sidebar({
               const isNavDragging = draggingNavId === id
               const navDropPos = dragOverNav?.id === id ? dragOverNav.pos : undefined
               const iconEl =
-                source === 'esm'
-                  ? <Icon size={22} aria-hidden="true" />
-                  : <Icon size={25} weight={isActive ? 'duotone' : 'regular'} aria-hidden="true" />
+                useDuotoneIcon
+                  ? <Icon size={25} weight={isActive ? 'duotone' : 'regular'} aria-hidden="true" />
+                  : <Icon size={22} aria-hidden="true" />
               const link = (
                 <NavLink
                     component={RouterNavLink}

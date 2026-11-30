@@ -59,5 +59,13 @@ describe('system mentions', () => {
     expect(result).toContain('astrorder-agent bots invoke --bot video-studio')
     expect(result).toContain('--attach')
     expect(result).toContain('按需读取或回问')
+
+    const cjkAdjacent = expandSystemMentions('帮我叫@Bot:video-studio制作宣传片', 'antigravity::caller-1')
+    expect(cjkAdjacent).toContain('Bot 派单指令（目标 Bot：video-studio）')
+    const cjkPunct = expandSystemMentions('帮我叫@Bot:video-studio，制作宣传片', 'antigravity::caller-1')
+    expect(cjkPunct).toContain('Bot 派单指令（目标 Bot：video-studio）')
+    const cjkSpaceAfter = expandSystemMentions('帮我叫@Bot:video-studio 制作宣传片', 'antigravity::caller-1')
+    expect(cjkSpaceAfter).toContain('Bot 派单指令（目标 Bot：video-studio）')
+    expect(expandSystemMentions('user@Bot:video-studio 邮件地址')).toBe('user@Bot:video-studio 邮件地址')
   })
 })

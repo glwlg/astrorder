@@ -7,7 +7,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api, type OcxUsageResponse } from '../api/client'
 import type { BotGroup, Project } from '../domain/types'
 import { useAstrorderStore } from '../state/store'
-import { Sidebar } from './Sidebar'
+import { registerBuiltinWorkspacePages } from '../features/extensions/builtinWorkspacePages'
+import { extensionRegistry } from '../features/extensions/extensionRegistry'
+import {
+  WORKSPACE_AGENT_ACCOUNTS_PLUGIN_ID,
+  WORKSPACE_ANALYTICS_GATEWAY_PLUGIN_ID,
+  WORKSPACE_GROUPS_PLUGIN_ID,
+  WORKSPACE_MEETINGS_PLUGIN_ID,
+} from '../features/plugins/builtinPlugins'
+import { useMeetingSessionStore } from '../features/meetings/meetingSessionStore'
+import { normalizePrimaryNavOrder, Sidebar } from './Sidebar'
 
 const zeroSessionProject: Project = {
   id: 'project-row-empty',
@@ -224,5 +233,93 @@ describe('Sidebar project catalog wiring', () => {
     const pinBtn = screen.getByRole('button', { name: '固定侧栏' })
     expect(pinBtn).toBeInTheDocument()
     expect(pinBtn.textContent?.trim()).toBe('')
+  })
+
+  it('preserves hover cards, badges, and canonical nav order when official workspace pages load as ESM plugins', async () => {
+    const previousPages = extensionRegistry.getAllPages()
+    for (const page of previousPages) {
+      extensionRegistry.unregisterPage(page.pluginId, page.id)
+    }
+    const disposables = [
+      extensionRegistry.registerPage({
+        pluginId: WORKSPACE_GROUPS_PLUGIN_ID,
+        id: 'groups',
+        title: '群聊协作',
+        navLabel: '群聊',
+        path: '/groups',
+        order: 50,
+        hideInOfficeMode: true,
+        hasSecondaryPanel: true,
+        showInSidebar: true,
+        component: () => null,
+        source: 'esm',
+      }),
+      extensionRegistry.registerPage({
+        pluginId: WORKSPACE_ANALYTICS_GATEWAY_PLUGIN_ID,
+        id: 'analytics',
+        title: '用量统计',
+        navLabel: '统计',
+        path: '/analytics',
+        order: 60,
+        hideInOfficeMode: true,
+        showInSidebar: true,
+        component: () => null,
+        source: 'esm',
+      }),
+      extensionRegistry.registerPage({
+        pluginId: WORKSPACE_AGENT_ACCOUNTS_PLUGIN_ID,
+        id: 'agentAccounts',
+        title: 'Agent 账号管理',
+        navLabel: '账号',
+        path: '/agent-accounts',
+        order: 80,
+        hideInOfficeMode: true,
+        showInSidebar: true,
+        component: () => null,
+        source: 'esm',
+      }),
+      extensionRegistry.registerPage({
+        pluginId: WORKSPACE_MEETINGS_PLUGIN_ID,
+        id: 'meetings',
+        title: '会议纪要与录音',
+        navLabel: '会议',
+        path: '/meetings',
+        order: 100,
+        showInSidebar: true,
+        component: () => null,
+        source: 'esm',
+      }),
+    ]
+    const group: BotGroup = { id: 'group-esm-1', name: '群聊', members: [], max_hops: 10, coordination: { status: 'running' }, created_at: '', updated_at: '' }
+    useAstrorderStore.setState({ botGroups: { [group.id]: group } })
+    useMeetingSessionStore.setState({ recordState: 'recording' })
+
+    try {
+      // Canonical order normalization also migrates legacy ext:workspace-* keys back to canonical IDs
+      expect(
+        normalizePrimaryNavOrder(
+          ['chat', `ext:${WORKSPACE_ANALYTICS_GATEWAY_PLUGIN_ID}:analytics`, `ext:${WORKSPACE_AGENT_ACCOUNTS_PLUGIN_ID}:agentAccounts`],
+          ['chat', 'bots', 'inbox', 'groups', 'analytics', 'agentAccounts', 'meetings'],
+        ).slice(0, 3),
+      ).toEqual(['chat', 'analytics', 'agentAccounts'])
+
+      const { container } = renderSidebar()
+
+      // 1. Analytics hover card works for ESM workspace-analytics-gateway
+      await userEvent.hover(screen.getByRole('link', { name: '统计' }))
+      expect(await screen.findByText('今日模型用量')).toBeInTheDocument()
+
+      // 2. Agent accounts hover card works for ESM workspace-agent-accounts
+      await userEvent.hover(screen.getByRole('link', { name: '账号' }))
+      expect(await screen.findByText('选择会话后可查看对应平台的账号额度。')).toBeInTheDocument()
+
+      // 3. Groups live task indicator & meetings recording dot work for ESM workspace plugins
+      expect(screen.getByRole('link', { name: '群聊，有任务进行中' })).toBeInTheDocument()
+      expect(container.querySelector('.sidebar-meeting-rec-dot')).toBeInTheDocument()
+    } finally {
+      useMeetingSessionStore.setState({ recordState: 'idle' })
+      for (const d of disposables) d.dispose()
+      registerBuiltinWorkspacePages()
+    }
   })
 })

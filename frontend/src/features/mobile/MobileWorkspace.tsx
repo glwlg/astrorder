@@ -108,6 +108,7 @@ import { useIntegrationsStore } from '../integrations/integrationStore'
 import { IntegrationIcon } from '../integrations/integrationIcons'
 import { useAccentColor } from '../../themeAccent'
 import { AgentCommandMenu, AgentMentionMenu, filterAgentCommands, filterAgentMentions, formatAgentMention, useAgentCommands, useAgentMentions, useFileMentions } from '../chat/AgentCommandMenu'
+import { useBots } from '../bots/useBots'
 import { ClickSpark } from '../../components/animations/ClickSpark'
 import { expandSystemMentions } from '../chat/systemMentions'
 import { interpretGatewayError } from '../chat/ChatComposer'
@@ -924,17 +925,36 @@ export function MobileWorkspace() {
   const agentCommands = commandMenuOpen && selected
     ? filterAgentCommands(commandQuery.data?.items || [], text)
     : []
-  const mentionMatch = text.match(/(?:^|\s)@[^\s@]*$/)
+  const mentionMatch = text.match(/(?:^|[^A-Za-z0-9._%+-])(@[^\s@]*)$/)
   const mentionMenuOpen = Boolean(mentionMatch) && dismissedMenuText !== text
-  const mentionText = mentionMatch?.[0].trim().slice(1) || ''
+  const mentionText = mentionMatch?.[1]?.slice(1) || ''
   const mentionQuery = useAgentMentions(selected, resourcesReady && !!selected)
   const fileMentionQuery = useFileMentions(selected, mentionText, mentionMenuOpen && resourcesReady && !!selected)
-  const agentMentions = mentionMenuOpen && selected
-    ? filterAgentMentions(
-        [...(mentionQuery.data?.items || []), ...(fileMentionQuery.data || [])],
-        text,
-      )
-    : []
+  const botsMentionQuery = useBots(mentionMenuOpen && !!selected && !isOfficeMode)
+  const botMentions = useMemo<AgentMention[]>(
+    () =>
+      isOfficeMode
+        ? []
+        : (botsMentionQuery.data?.items || []).map((bot) => ({
+            name: `Bot:${bot.slug}`,
+            description: `${bot.name}${bot.description ? ` · ${bot.description}` : ''}`,
+            kind: 'bot' as const,
+            path: `bot:${bot.slug}`,
+            botSlug: bot.slug,
+          })),
+    [botsMentionQuery.data?.items, isOfficeMode],
+  )
+  const agentMentions = useMemo(
+    () =>
+      mentionMenuOpen && selected
+        ? filterAgentMentions(
+            [...botMentions, ...(mentionQuery.data?.items || []), ...(fileMentionQuery.data || [])],
+            text,
+            { officeMode: isOfficeMode },
+          )
+        : [],
+    [mentionMenuOpen, selected, botMentions, mentionQuery.data?.items, fileMentionQuery.data, text, isOfficeMode],
+  )
 
   const selectAgentCommand = (item: AgentCommand) => {
     const next = `/${item.name}${item.input_hint ? ' ' : ''}`

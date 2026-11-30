@@ -1,7 +1,7 @@
 const SWARM_MENTION = /(?:^|\s)@(群星|stars)(?=\s|$)/gi
 const BROWSER_MENTION = /(?:^|\s)@(浏览器|browser)(?=\s|$)/gi
 const BLACKBOARD_MENTION = /(?:^|\s)@(黑板|blackboard)(?=\s|$)/gi
-const BOT_MENTION = /(?:^|\s)@Bot:([a-z0-9][a-z0-9_-]*)(?=\s|$)/gi
+const BOT_MENTION = /(?:^|[^A-Za-z0-9._%+-])@Bot:([a-z0-9][a-z0-9_-]*)(?=$|[^A-Za-z0-9_-])/gi
 
 export function expandSystemMentions(text: string, sessionKey?: string): string {
   const swarm = new RegExp(SWARM_MENTION.source, SWARM_MENTION.flags).test(text)

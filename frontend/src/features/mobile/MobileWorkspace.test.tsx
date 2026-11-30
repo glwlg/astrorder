@@ -51,6 +51,7 @@ beforeEach(() => {
   vi.spyOn(api, 'importPreferences').mockImplementation(async values => ({ ...preferences, ...values, appearance: values.appearance as typeof preferences.appearance || {} }))
   vi.spyOn(api, 'updatePreferences').mockImplementation(async values => ({ ...preferences, ...values, appearance: values.appearance as typeof preferences.appearance || {} }))
   vi.spyOn(api, 'getOpenSessions').mockResolvedValue({ known_agent_ids: [], items: [] })
+  vi.spyOn(api, 'listBots').mockResolvedValue({ items: [] })
   vi.spyOn(api, 'createCommand').mockImplementation(async payload => ({ ...payload, state: payload.action === 'enqueue' ? 'queued' : 'accepted', attachments: [], created_at: session.updated_at, error: null }))
   vi.spyOn(api, 'sendQueuedCommand').mockImplementation(async (id, aid, sid) => ({ ...Object.values(useAstrorderStore.getState().commands).find(c => c.id === id && c.agent_id === aid && c.session_id === sid)!, state: 'accepted' }))
   vi.spyOn(api, 'deleteQueuedCommand').mockImplementation(async (id, aid, sid) => ({ ...Object.values(useAstrorderStore.getState().commands).find(c => c.id === id && c.agent_id === aid && c.session_id === sid)!, state: 'cancelled' }))
@@ -970,6 +971,50 @@ describe('independent mobile composer', () => {
     expect(screen.getByText('@browser')).toBeInTheDocument()
     fireEvent.click(screen.getByText('@browser'))
     expect(input).toHaveValue('@browser ')
+  })
+
+  it('lists and inserts @Bot:<slug> mentions in mobile composer (including CJK-adjacent @bot) and expands dispatch directives on send', async () => {
+    useAstrorderStore.getState().setConnection('connected')
+    vi.spyOn(api, 'getAgentMentions').mockResolvedValue({ items: [] })
+    vi.spyOn(api, 'searchFiles').mockResolvedValue({ root: '/workspace', items: [] })
+    vi.spyOn(api, 'listBots').mockResolvedValue({
+      items: [
+        {
+          id: 'bot-video',
+          slug: 'video-studio',
+          name: '视频制作 Bot',
+          description: '制作 2K 宣传短片',
+          workspace: '/home/luwei/workspace/video',
+          connection_id: '',
+          default_agent_id: 'inert',
+          has_agents_md: true,
+          skills: [],
+          session_count: 1,
+          running_count: 0,
+          created_at: '2026-11-28T00:00:00Z',
+          updated_at: '2026-11-28T00:00:00Z',
+        },
+      ],
+    })
+    const create = vi.spyOn(api, 'createCommand')
+    mount()
+    const input = screen.getByRole('textbox', { name: '消息内容' })
+    fireEvent.change(input, { target: { value: '帮我叫@bot' } })
+    const listbox = await screen.findByRole('listbox', { name: '可提及资源' })
+    expect(within(listbox).getByText('@Bot:video-studio')).toBeInTheDocument()
+    expect(within(listbox).getByText('Bot')).toBeInTheDocument()
+    fireEvent.click(within(listbox).getByText('@Bot:video-studio'))
+    expect(input).toHaveValue('帮我叫@Bot:video-studio ')
+
+    fireEvent.change(input, { target: { value: '帮我叫@Bot:video-studio 做个宣传片' } })
+    fireEvent.click(screen.getByRole('button', { name: '发送' }))
+    await waitFor(() =>
+      expect(create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          text: expect.stringContaining('【星序 · Bot 派单指令（目标 Bot：video-studio）】'),
+        }),
+      ),
+    )
   })
 
   it('offers handoff dialog from session menu when another agent is available', async () => {
