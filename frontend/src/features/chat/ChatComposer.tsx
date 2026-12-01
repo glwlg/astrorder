@@ -1,4 +1,5 @@
-import { IconBolt, IconBrain, IconMicrophone, IconPaperclip, IconPlus, IconPlayerStop, IconShieldSearch, IconX } from '@tabler/icons-react'
+import { IconPaperclip, IconPlus, IconPlayerStop, IconX } from '@tabler/icons-react'
+import { BrainIcon, LightningIcon, MicrophoneIcon, MultiReviewIcon } from '../../components/workbenchIcons'
 import { Badge, Button, Group, Paper, Stack, Text, Textarea, Tooltip } from '@mantine/core'
 import { InlineNotice } from '../../components/InlineNotice'
 import { useQueryClient } from '@tanstack/react-query'
@@ -29,7 +30,6 @@ import { draftStorage, usePersistentDraft } from './draftStorage'
 import { isUnsentError, removeUnsentMessage, restoreUnsentDraft, sendErrorMessage } from './sendFailure'
 import { DraftShelfControl } from './DraftShelfControl'
 import { queueBlockReason } from './queueBlockReason'
-import { UNCOMMITTED_REVIEW_MESSAGE } from './reviewRelay'
 import { VOICE_INPUT_PLUGIN_ID } from '../plugins/builtinPlugins'
 import { extensionRegistry } from '../extensions/extensionRegistry'
 import { usePluginSettingsStore } from '../plugins/pluginSettingsStore'
@@ -38,6 +38,8 @@ import { OfficeSourcesBar, type PinnedOfficeSource } from '../office/OfficeSourc
 import { OfficeTemplateModal } from '../office/OfficeTemplateModal'
 import { buildPersonaPromptBlock, readCachedOfficePersona } from '../office/officePersona'
 
+
+const UNCOMMITTED_REVIEW_MESSAGE = '请检查我未提交的更改'
 
 export interface InterpretedGatewayError {
   type: 'quota' | 'disconnect' | 'auth' | 'context' | 'generic'
@@ -1243,7 +1245,7 @@ ${draft.text}` : entry.payload.text)
                 aria-label="并行审查"
                 onClick={() => setMultiReviewModalOpen(true)}
               >
-                <IconShieldSearch size={19} />
+                <MultiReviewIcon size={20} />
               </Button>
             </Tooltip>
           )}
@@ -1254,7 +1256,7 @@ ${draft.text}` : entry.payload.text)
                 variant="light"
                 color="gray"
                 size="sm"
-                leftSection={<IconBrain size={13} />}
+                leftSection={<BrainIcon size={14} />}
                 title={usage.source === 'native_last_request' ? '原生记录的上次请求输入用量' : '当前上下文用量'}
               >
                 {usage.context_available === false ? '上下文未取得' : usage.context_window && usage.context_window > 0
@@ -1266,7 +1268,7 @@ ${draft.text}` : entry.payload.text)
                   variant="light"
                   color="gray"
                   size="sm"
-                  leftSection={<IconBolt size={13} />}
+                  leftSection={<LightningIcon size={14} />}
                   title="最近一轮生成速度（含思考 Token）"
                 >
                   {`${Number(usage.speed.toFixed(1))} tok/s`}
@@ -1285,7 +1287,7 @@ ${draft.text}` : entry.payload.text)
               loading={voice.status === 'transcribing'}
               onClick={voice.toggle}
             >
-              {voice.status === 'recording' || voice.status === 'requesting' ? <IconPlayerStop size={19} color="var(--mantine-color-red-6)" /> : <IconMicrophone size={19} />}
+              {voice.status === 'recording' || voice.status === 'requesting' ? <IconPlayerStop size={19} color="var(--mantine-color-red-6)" /> : <MicrophoneIcon size={20} />}
             </Button>
           )}
 

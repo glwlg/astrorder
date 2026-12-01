@@ -1,5 +1,14 @@
-import { ChatCircleDotsIcon, GearSixIcon, PuzzlePieceIcon, RobotIcon, TrayIcon } from './workbenchIcons'
-import { IconChevronDown, IconChevronUp, IconLayoutSidebarLeftCollapse, IconLayoutSidebarLeftExpand, IconPin, IconPlus } from '@tabler/icons-react'
+import {
+  ChatCircleDotsIcon,
+  CpuIcon,
+  GearSixIcon,
+  PuzzlePieceIcon,
+  RobotIcon,
+  SidebarCollapseIcon,
+  SidebarExpandIcon,
+  TrayIcon,
+} from './workbenchIcons'
+import { IconChevronDown, IconChevronUp, IconPin, IconPlus } from '@tabler/icons-react'
 import { ActionIcon, HoverCard, Modal, NavLink, Stack, Text, Tooltip } from '@mantine/core'
 import { notifications } from '@mantine/notifications'
 import { useQuery } from '@tanstack/react-query'
@@ -141,16 +150,17 @@ function buildSidebarNavItems(pages: ExtensionPageRegistration[]): SidebarNavIte
   for (const page of pages) {
     if (page.showInSidebar === false) continue
     const standardWorkspace = isStandardWorkspacePage(page)
+    const navIcon = page.pluginId === 'colab-compute' ? CpuIcon : (page.icon || PuzzlePieceIcon)
     items.push({
       id: extensionPageNavId(page),
       to: resolveExtensionPagePath(page),
       label: page.navLabel || page.title,
-      icon: page.icon || PuzzlePieceIcon,
+      icon: navIcon,
       pluginId: page.pluginId,
       hideInOfficeMode: page.hideInOfficeMode,
       hasSecondaryPanel: page.hasSecondaryPanel,
       source: page.source || 'esm',
-      useDuotoneIcon: standardWorkspace,
+      useDuotoneIcon: standardWorkspace || page.pluginId === 'colab-compute',
     })
   }
   return items
@@ -819,9 +829,9 @@ export function Sidebar({
                     onClick={onTogglePanelCollapse}
                   >
                     {panelCollapsed ? (
-                      <IconLayoutSidebarLeftExpand size={20} aria-hidden="true" />
+                      <SidebarExpandIcon size={22} aria-hidden="true" />
                     ) : (
-                      <IconLayoutSidebarLeftCollapse size={20} aria-hidden="true" />
+                      <SidebarCollapseIcon size={22} aria-hidden="true" />
                     )}
                   </ActionIcon>
                 </Tooltip>

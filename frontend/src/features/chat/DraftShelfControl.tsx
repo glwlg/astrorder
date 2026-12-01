@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Button, Group, Paper, Popover, Stack, Text } from '@mantine/core'
-import { IconArchive, IconArchiveFilled, IconArchiveOff } from '@tabler/icons-react'
+import { IconArchiveOff } from '@tabler/icons-react'
+import { DraftShelfFilledIcon, DraftShelfIcon } from '../../components/workbenchIcons'
 import type { DraftState } from '../../domain/types'
 import { newCommandId } from '../../domain/semantics'
 import { ApiError } from '../../api/client'
@@ -90,7 +91,7 @@ export function DraftShelfControl({ scope, draft, hasDraftContent, getDraft, dis
           else setOpened(value => !value)
         }}
         onContextMenu={event => { event.preventDefault(); if (!disabled && !busy && ready) setOpened(true) }}>
-        {entries.length > 0 ? <IconArchiveFilled size={19} /> : <IconArchive size={19} />}
+        {entries.length > 0 ? <DraftShelfFilledIcon size={20} weight="fill" /> : <DraftShelfIcon size={20} />}
       </Button>
     </Popover.Target>
     <Popover.Dropdown className="composer-draft-shelf" p="xs" role="region" aria-label="暂存草稿列表" style={{ maxHeight: 'min(320px, 50dvh)', overflowY: 'auto' }}>

@@ -1,9 +1,12 @@
 import { useState } from 'react'
 import { Group, Popover, Stack, Text, Tooltip, UnstyledButton } from '@mantine/core'
-import { IconAlertTriangle, IconCheck, IconClockCheck, IconHandStop } from '@tabler/icons-react'
+import { IconCheck } from '@tabler/icons-react'
 import { notifications } from '@mantine/notifications'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { api } from '../../api/client'
+import { ApprovalAutoIcon, ApprovalFullIcon, ApprovalStrictIcon } from '../../components/workbenchIcons'
+import type { SkeuoIconProps } from '../../components/SkeuoIcon'
+import type { ComponentType } from 'react'
 import type { ApprovalMode, Session } from '../../domain/types'
 import { useIsOfficeExperience } from '../office/appProfile'
 
@@ -12,7 +15,7 @@ export interface ApprovalModeItem {
   label: string
   capsuleLabel: string
   description: string
-  icon: typeof IconClockCheck
+  icon: ComponentType<SkeuoIconProps>
   color: string
 }
 
@@ -22,7 +25,7 @@ export const APPROVAL_MODES: ApprovalModeItem[] = [
     label: '请求批准',
     capsuleLabel: '请求批准',
     description: '编辑外部文件和使用互联网时始终询问',
-    icon: IconHandStop,
+    icon: ApprovalStrictIcon,
     color: 'var(--astr-blue, #228be6)',
   },
   {
@@ -30,7 +33,7 @@ export const APPROVAL_MODES: ApprovalModeItem[] = [
     label: '帮我批准',
     capsuleLabel: '帮我批准',
     description: '仅对检测到的风险操作请求批准',
-    icon: IconClockCheck,
+    icon: ApprovalAutoIcon,
     color: 'var(--astr-teal, #12b886)',
   },
   {
@@ -38,7 +41,7 @@ export const APPROVAL_MODES: ApprovalModeItem[] = [
     label: '完全访问权限',
     capsuleLabel: '完全访问',
     description: '可不受限制地访问互联网和你电脑上的任何文件',
-    icon: IconAlertTriangle,
+    icon: ApprovalFullIcon,
     color: '#e8590c',
   },
 ]
@@ -108,7 +111,7 @@ export function ApprovalModeControl({
   if (!currentMode || isError) {
     const label = isError ? '审批模式读取失败' : '正在读取审批模式'
     if (iconOnly) {
-      const FallbackIcon = isError ? IconAlertTriangle : IconClockCheck
+      const FallbackIcon = isError ? ApprovalFullIcon : ApprovalAutoIcon
       return (
         <Tooltip label={label} position="top" withArrow>
           <button
@@ -117,7 +120,7 @@ export function ApprovalModeControl({
             disabled
             aria-label={label}
           >
-            <FallbackIcon size={18} className="approval-mode-capsule-icon" aria-hidden="true" />
+            <FallbackIcon size={19} className="approval-mode-capsule-icon" aria-hidden="true" />
           </button>
         </Tooltip>
       )
