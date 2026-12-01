@@ -93,8 +93,8 @@ func (h *Handler) handleListMessages(w http.ResponseWriter, r *http.Request, sid
 		writeMessagesJSON(w, r, map[string]any{"items": items, "next_cursor": next})
 		return
 	}
-	if stringValue(agent, "kind") != "codex" {
-		if err := h.ensureNativeBinding(ctx, row); err != nil {
+	if stringValue(agent, "kind") != "codex" && before == "" {
+		if err := h.ensureNativeBindingForHistory(ctx, row); err != nil {
 			writeJSONError(w, 503, "Native session binding unavailable: "+err.Error())
 			return
 		}
@@ -104,6 +104,11 @@ func (h *Handler) handleListMessages(w http.ResponseWriter, r *http.Request, sid
 		request.Before = &pb.NullableString{State: &pb.NullableString_Value{Value: before}}
 	}
 	page, err := h.client.Runtime.GetHistoryPage(ctx, request)
+	if err != nil && stringValue(agent, "kind") != "codex" && before != "" {
+		if bindErr := h.ensureNativeBindingForHistory(ctx, row); bindErr == nil {
+			page, err = h.client.Runtime.GetHistoryPage(ctx, request)
+		}
+	}
 	if err != nil {
 		if items, next, readErr := h.readCodexHistoryUnbound(ctx, row, nativeID, before, limit); readErr == nil {
 			writeMessagesJSON(w, r, map[string]any{"items": items, "next_cursor": next})
@@ -198,7 +203,7 @@ func (h *Handler) ReadRecentMessages(ctx context.Context, aid, sid string, limit
 			return items, err
 		}
 	} else {
-		if err := h.ensureNativeBinding(ctx, row); err != nil {
+		if err := h.ensureNativeBindingForHistory(ctx, row); err != nil {
 			return nil, err
 		}
 	}

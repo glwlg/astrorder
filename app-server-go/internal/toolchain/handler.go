@@ -132,7 +132,8 @@ func (h *Handler) handleStatus(w http.ResponseWriter, r *http.Request) {
 	if envID == "" {
 		envID = "local"
 	}
-	report, err := h.service.Inspect(r.Context(), envID)
+	forceRefresh := r.URL.Query().Get("refresh") == "1" || r.URL.Query().Get("refresh") == "true"
+	report, err := h.service.InspectCached(r.Context(), envID, forceRefresh)
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -179,6 +180,7 @@ func (h *Handler) handleSaveExecutable(w http.ResponseWriter, r *http.Request) {
 		writeServiceError(w, err)
 		return
 	}
+	h.service.InvalidateInspectCache(body.EnvironmentID)
 	writeJSON(w, http.StatusOK, result)
 }
 
@@ -193,6 +195,7 @@ func (h *Handler) handleStartInstallJob(w http.ResponseWriter, r *http.Request) 
 		writeServiceError(w, err)
 		return
 	}
+	h.service.InvalidateInspectCache(body.EnvironmentID)
 	writeJSON(w, http.StatusAccepted, job)
 }
 
@@ -207,6 +210,7 @@ func (h *Handler) handleConfigureOnboarding(w http.ResponseWriter, r *http.Reque
 		writeServiceError(w, err)
 		return
 	}
+	h.service.InvalidateInspectCache("")
 	writeJSON(w, http.StatusOK, result)
 }
 

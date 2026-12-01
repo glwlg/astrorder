@@ -38,7 +38,12 @@ func (h *Handler) ensureNativeBindingForDelete(ctx context.Context, session map[
 func (h *Handler) ensureNativeBindingWithOptions(ctx context.Context, session map[string]any, extraOpts map[string]any) error {
 	err := h.bindNativeSessionWithOptions(ctx, session, extraOpts)
 	if err == nil {
-		_, err = h.store.DeletePreference(ctx, sleepPreferenceKey(stringValue(session, "agent_id"), stringValue(session, "id")))
+		sleepKey := sleepPreferenceKey(stringValue(session, "agent_id"), stringValue(session, "id"))
+		if pref, pErr := h.store.GetPreference(ctx, sleepKey); pErr != nil {
+			err = pErr
+		} else if pref.Exists {
+			_, err = h.store.DeletePreference(ctx, sleepKey)
+		}
 	}
 	if err == nil {
 		err = h.restoreCodexApproval(ctx, session)
@@ -49,6 +54,17 @@ func (h *Handler) ensureNativeBindingWithOptions(ctx context.Context, session ma
 	if err != nil {
 		// The HTTP layer reports only a status code; keep the cause findable.
 		slog.Warn("native session binding failed", "agent_id", stringValue(session, "agent_id"), "session_id", stringValue(session, "id"), "error", err)
+	}
+	return err
+}
+
+// ensureNativeBindingForHistory guarantees the native session exists in the daemon for
+// read-only history fetches without running approval-mode RPC readback/writes or
+// redundant SQLite preference deletes on every GET /messages request.
+func (h *Handler) ensureNativeBindingForHistory(ctx context.Context, session map[string]any) error {
+	err := h.bindNativeSessionWithOptions(ctx, session, nil)
+	if err != nil {
+		slog.Warn("native session history binding failed", "agent_id", stringValue(session, "agent_id"), "session_id", stringValue(session, "id"), "error", err)
 	}
 	return err
 }

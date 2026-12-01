@@ -71,6 +71,10 @@ func (s *Store) InsertSessionIfAbsent(ctx context.Context, payload map[string]an
 	sourceSessionID := payloadStringDefault(payload, "source_session_id", id)
 	historyState := payloadStringDefault(payload, "history_state", "available")
 	controlState := payloadStringDefault(payload, "control_state", "owned")
+	ephemeral, err := boolValue(payload["ephemeral"], false)
+	if err != nil {
+		return nil, false, fmt.Errorf("ephemeral: %w", err)
+	}
 	inserted := false
 	err = s.WithTx(ctx, func(tx *sql.Tx) error {
 		removed, err := NativeSessionRemovedTx(ctx, tx, agentID, id)
@@ -88,7 +92,7 @@ ON CONFLICT(agent_id,id) DO NOTHING`,
 			id, agentID, title, nullablePayload(payload, "workspace"), status, sourceID,
 			nullablePayload(payload, "connection_id"), sourceSessionID, nullablePayload(payload, "project_id"),
 			nullablePayload(payload, "project_name"), historyState, nullablePayload(payload, "native_kind"),
-			false, controlState, nullablePayload(payload, "handoff_from_agent_id"), nullablePayload(payload, "handoff_from_session_id"), updatedAt)
+			ephemeral, controlState, nullablePayload(payload, "handoff_from_agent_id"), nullablePayload(payload, "handoff_from_session_id"), updatedAt)
 		if execErr != nil {
 			return execErr
 		}

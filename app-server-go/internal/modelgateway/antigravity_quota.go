@@ -396,10 +396,12 @@ func buildAntigravityGroupAccount(agentID, baseLabel, plan, asOf string, g antig
 	return account
 }
 
-// antigravityNativeQuotaPaused disables outbound Antigravity native quota
-// queries (`AntigravityQuotaRead` / `agy -p '/usage'`) to comply with Google
-// usage policy. Local SQLite session token/context metrics remain enabled.
-var antigravityNativeQuotaPaused = true
+// antigravityNativeQuotaPaused can disable outbound Antigravity native quota
+// queries (`AntigravityQuotaRead` / `agy -p '/usage'`) in tests or emergencies.
+// By default it stays enabled because `AntigravityQuotaRead` invokes the
+// unmodified official `agy -p '/usage'` CLI against only the active logged-in
+// account without copying OAuth credentials or probing inactive accounts.
+var antigravityNativeQuotaPaused = false
 
 func (h *Handler) serveAntigravityNativeModelQuota(ctx context.Context, model, agentID string) (map[string]any, bool) {
 	if antigravityNativeQuotaPaused {

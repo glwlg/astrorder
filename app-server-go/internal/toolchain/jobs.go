@@ -187,6 +187,7 @@ func (s *Service) StartInstallJob(ctx context.Context, req InstallRequest) (map[
 	go func() {
 		defer s.jobWG.Done()
 		defer cancel()
+		defer s.InvalidateInspectCache(target.ID)
 		s.runInstallJob(jobCtx, job, env, target, targetOS, steps, req, effectiveNet, extraEnv)
 	}()
 

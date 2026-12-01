@@ -1,6 +1,7 @@
 package bots
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -326,15 +327,30 @@ func (s *Service) StageInboxDrop(ctx context.Context, bot BotProfile, rawBatchID
 		batchID = fmt.Sprintf("drop-%s-%s", time.Now().UTC().Format("20060102-150405"), randomHex(2))
 	}
 
-	// Validate and sanitize every filename BEFORE creating directories or writing files.
+	// Validate and sanitize every filename and verify each stream is non-empty
+	// BEFORE creating directories or writing files (prevents empty orphan batch dirs
+	// and silent 0-byte uploads).
 	sanitizedNames := make([]string, len(inputs))
+	streamReaders := make([]io.Reader, len(inputs))
 	usedNames := make(map[string]int, len(inputs))
 	for i, in := range inputs {
 		safe, err := SanitizeInboxFilename(in.Name)
 		if err != nil {
 			return nil, err
 		}
+		if in.Reader == nil {
+			return nil, fmt.Errorf("%w: 文件流为空", ErrInvalid)
+		}
+		var probe [1]byte
+		n, readErr := io.ReadFull(in.Reader, probe[:])
+		if n == 0 && (errors.Is(readErr, io.EOF) || errors.Is(readErr, io.ErrUnexpectedEOF)) {
+			return nil, fmt.Errorf("%w: 文件 %q 内容为空，无法投递", ErrInvalid, safe)
+		}
+		if readErr != nil && !errors.Is(readErr, io.EOF) && !errors.Is(readErr, io.ErrUnexpectedEOF) {
+			return nil, fmt.Errorf("read upload %q: %w", safe, readErr)
+		}
 		sanitizedNames[i] = dedupeFileName(safe, usedNames)
+		streamReaders[i] = io.MultiReader(bytes.NewReader(probe[:n]), in.Reader)
 	}
 
 	botResolved, err := resolveBotFS(ctx, s.options.Resolver, bot.ConnectionID, bot.Workspace)
@@ -348,10 +364,7 @@ func (s *Service) StageInboxDrop(ctx context.Context, bot BotProfile, rawBatchID
 
 	items := make([]InboxUploadItem, 0, len(inputs))
 	var cumulative int64
-	for i, in := range inputs {
-		if in.Reader == nil {
-			return nil, fmt.Errorf("%w: 文件流为空", ErrInvalid)
-		}
+	for i := range inputs {
 		safeName := sanitizedNames[i]
 		dstPath := joinTargetPath(bot.ConnectionID, batchDir, safeName)
 
@@ -366,7 +379,7 @@ func (s *Service) StageInboxDrop(ctx context.Context, bot BotProfile, rawBatchID
 		if remaining <= 0 {
 			return nil, fmt.Errorf("%w: 单次投递总大小超过 200MB 上限", ErrInvalid)
 		}
-		cr := &boundedCountingReader{r: in.Reader, limit: remaining}
+		cr := &boundedCountingReader{r: streamReaders[i], limit: remaining}
 		info, writeErr := botResolved.FileSystem.WriteAtomic(ctx, dstPath, cr, 0o644)
 		if writeErr != nil {
 			if errors.Is(writeErr, ErrInvalid) {

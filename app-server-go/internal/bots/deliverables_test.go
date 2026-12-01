@@ -225,6 +225,17 @@ func TestInboxDropUploadListAndTraversalHTTP(t *testing.T) {
 		t.Fatalf("expected 400 for traversal batch_id, got %d body=%s", evilBatchW.Code, evilBatchW.Body.String())
 	}
 
+	// Reject empty (0-byte) uploads BEFORE creating any batch directory in inbox/.
+	emptyReq := makeMultipartUploadRequest(t, BasePath+"/"+bot.ID+"/inbox/upload", "file", "empty.zip", nil, nil)
+	emptyW := httptest.NewRecorder()
+	svc.ServeHTTP(emptyW, emptyReq)
+	if emptyW.Code != http.StatusBadRequest || !strings.Contains(emptyW.Body.String(), "内容为空") {
+		t.Fatalf("expected 400 empty-file rejection, got %d body=%s", emptyW.Code, emptyW.Body.String())
+	}
+	if _, statErr := os.Stat(filepath.Join(botWS, "inbox")); statErr == nil {
+		t.Fatalf("empty upload should not create inbox/ directory")
+	}
+
 	// 3. Upload a .zip material bundle via POST /api/v1/bots/{id}/inbox/upload.
 	zipPayload := []byte("PK\x03\x04four-way-mobile-ai-video-v2-archive-bytes")
 	upReq := makeMultipartUploadRequest(t, BasePath+"/"+bot.ID+"/inbox/upload", "file", "four-way-mobile-ai-video-v2.zip", zipPayload, nil)

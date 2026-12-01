@@ -46,6 +46,7 @@ func NewRemoteAntigravityFactory(emit func(string, string, map[string]any, strin
 				env[k] = v
 			}
 			spec.Environment = env
+			spec.AugmentUserPath = true
 			return transport.Start(ctx, spec)
 		}
 

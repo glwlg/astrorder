@@ -561,12 +561,93 @@ func TestSetRTKAgentRestoresOnMismatchAndFailure(t *testing.T) {
 
 func TestRTKArgs(t *testing.T) {
 	cases := map[string]string{"codex/true": "init -g --codex", "codex/false": "init -g --codex --uninstall",
-		"hermes/true": "init -g --agent hermes", "hermes/false": "init -g --agent hermes --uninstall"}
+		"hermes/true": "init -g --agent hermes", "hermes/false": "init -g --agent hermes --uninstall",
+		"antigravity/true": "init --agent antigravity", "antigravity/false": ""}
 	for key, want := range cases {
 		kind, on, _ := strings.Cut(key, "/")
 		got, err := rtkAgentArgs(kind, on == "true")
 		if err != nil || strings.Join(got, " ") != want {
 			t.Errorf("%s: %v %v", key, got, err)
 		}
+	}
+}
+
+func TestSetRTKAgentAntigravityGlobalPluginLifecycle(t *testing.T) {
+	env := newEnv("a")
+	p := env.P
+	// Pre-disable rtk in Antigravity config.json to verify enabling flips it back on.
+	env.Files[p.Antigravity+"/config.json"] = []byte(`{"plugins":{"rtk":{"enabled":false}}}`)
+	var initDir string
+	failInit := false
+	env.Run_ = func(c envtarget.Command, e *envtargettest.Env) (envtarget.Result, error) {
+		if len(c.Args) > 0 && c.Args[0] == "--version" {
+			return envtarget.Result{Stdout: "rtk 0.50.0\n"}, nil
+		}
+		if len(c.Args) > 0 && c.Args[0] == "gain" {
+			return envtarget.Result{Stdout: `{"daily":[]}`}, nil
+		}
+		if len(c.Args) >= 3 && c.Args[0] == "init" && c.Args[1] == "--agent" && c.Args[2] == "antigravity" {
+			if failInit {
+				return envtarget.Result{Code: 2, Stderr: "error: invalid value 'antigravity' for '--agent <AGENT>'"}, nil
+			}
+			initDir = c.Dir
+			if initDir == "" {
+				t.Fatalf("expected staging Dir for rtk init --agent antigravity")
+			}
+			e.Files[initDir+"/"+antigravityRTKGeneratedRule] = []byte("# RTK\nPrefix every shell command with `rtk`.\n")
+			return envtarget.Result{Stdout: "RTK configured for Google Antigravity.\n"}, nil
+		}
+		return envtarget.Result{}, nil
+	}
+
+	svc := serviceFor(env)
+	ctx := context.Background()
+
+	// 1. CLI error rolls back and surfaces clear upgrade guidance.
+	failInit = true
+	if _, err := svc.SetRTKAgent(ctx, "a", "antigravity", true, "30"); err == nil || !strings.Contains(err.Error(), "升级 RTK") {
+		t.Fatalf("expected upgrade hint error on unsupported rtk version, got %v", err)
+	}
+	if env.Files[p.Antigravity+"/plugins/rtk/plugin.json"] != nil {
+		t.Fatalf("expected no leftover plugin files after failure")
+	}
+
+	// 2. Enable succeeds, installs global plugin with official rules, re-enables config.json, and cleans staging dir.
+	failInit = false
+	status, err := svc.SetRTKAgent(ctx, "a", "antigravity", true, "30")
+	if err != nil {
+		t.Fatalf("enable antigravity RTK: %v", err)
+	}
+	var agy RTKAgent
+	for _, a := range status.Agents {
+		if a.Kind == "antigravity" {
+			agy = a
+		}
+	}
+	if !agy.Supported || !agy.Enabled {
+		t.Fatalf("expected antigravity supported & enabled, got %+v", agy)
+	}
+	if !strings.Contains(string(env.Files[p.Antigravity+"/plugins/rtk/rules/AGENTS.md"]), "Prefix every shell command with `rtk`") {
+		t.Fatalf("expected official RTK rules installed in global plugin, got %q", string(env.Files[p.Antigravity+"/plugins/rtk/rules/AGENTS.md"]))
+	}
+	if env.Files[initDir+"/"+antigravityRTKGeneratedRule] != nil {
+		t.Fatalf("expected staging dir %s cleaned up", initDir)
+	}
+	if disabled, err := antigravityRTKDisabledInConfig(env.Files[p.Antigravity+"/config.json"]); err != nil || disabled {
+		t.Fatalf("expected config.json to re-enable rtk plugin, err=%v disabled=%v body=%s", err, disabled, string(env.Files[p.Antigravity+"/config.json"]))
+	}
+
+	// 3. Disable removes the global plugin cleanly and verifies Enabled=false.
+	status, err = svc.SetRTKAgent(ctx, "a", "antigravity", false, "30")
+	if err != nil {
+		t.Fatalf("disable antigravity RTK: %v", err)
+	}
+	for _, a := range status.Agents {
+		if a.Kind == "antigravity" && a.Enabled {
+			t.Fatalf("expected antigravity disabled after toggle off, got %+v", a)
+		}
+	}
+	if env.Files[p.Antigravity+"/plugins/rtk/plugin.json"] != nil || env.Files[p.Antigravity+"/plugins/rtk/rules/AGENTS.md"] != nil {
+		t.Fatalf("expected global rtk plugin removed on disable")
 	}
 }

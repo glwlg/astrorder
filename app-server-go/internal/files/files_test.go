@@ -93,9 +93,9 @@ func TestFilesHTTPBlackBoxLocalRoutes(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	body = `{"workspace":` + quote(root) + `,"paths":["目录/file one.txt","missing.txt"]}`
+	body = `{"workspace":` + quote(root) + `,"paths":["目录/file one.txt","missing.txt","new dir"]}`
 	response = call(t, handler, http.MethodPost, "/api/v1/files/exists", strings.NewReader(body))
-	if response.Code != 200 || !strings.Contains(response.Body.String(), "目录/file one.txt") || strings.Contains(response.Body.String(), "missing.txt") {
+	if response.Code != 200 || !strings.Contains(response.Body.String(), "目录/file one.txt") || strings.Contains(response.Body.String(), "missing.txt") || strings.Contains(response.Body.String(), "new dir") {
 		t.Fatalf("exists=%d %s", response.Code, response.Body.String())
 	}
 

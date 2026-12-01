@@ -50,3 +50,29 @@ func TestRefreshAntigravityDiscoversMetadataAndPreservesLiveState(t *testing.T) 
 		t.Fatal("deleted session resurrected")
 	}
 }
+
+func TestRefreshAntigravityPreservesEphemeralOnFirstInsert(t *testing.T) {
+	srv := &mockDaemonServer{queryCb: func(r *pb.NativeQueryRequest) (*pb.NativeQueryResponse, error) {
+		return &pb.NativeQueryResponse{Result: &pb.NativeJson{Utf8Json: []byte(`{"items":[
+			{"id":"33333333-3333-4333-8333-333333333333","title":"主会话","workspace":"/work","updated_at":"2026-12-01T06:00:00Z","status":"idle","ephemeral":false},
+			{"id":"44444444-4444-4444-8444-444444444444","title":"@image-generator","workspace":"/work","updated_at":"2026-12-01T06:01:00Z","status":"idle","ephemeral":true}
+		]}`)}}, nil
+	}}
+	h, st, _, cleanup := setupTestServer(t, srv)
+	defer cleanup()
+	ctx := context.Background()
+	if _, err := st.UpsertAgent(ctx, map[string]any{"id": "agy", "kind": "antigravity", "name": "Antigravity", "status": "ready"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.RefreshActivity(ctx, "agy"); err != nil {
+		t.Fatal(err)
+	}
+	mainRow, _ := st.GetSession(ctx, "agy", "33333333-3333-4333-8333-333333333333")
+	if mainRow == nil || mainRow["ephemeral"] != false {
+		t.Fatalf("main session should remain non-ephemeral, got %+v", mainRow)
+	}
+	subRow, _ := st.GetSession(ctx, "agy", "44444444-4444-4444-8444-444444444444")
+	if subRow == nil || subRow["ephemeral"] != true {
+		t.Fatalf("newly discovered subagent must persist ephemeral=true on first insert, got %+v", subRow)
+	}
+}

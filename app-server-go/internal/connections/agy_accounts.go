@@ -25,11 +25,17 @@ const (
 	agyQuotaReadCacheTTL = 30 * time.Second
 )
 
-// agyQuotaQueryPaused disables all outbound AGY account quota probes
-// (`agy -p '/usage'` and isolated subscription tier probes) to comply with
-// Google usage policy. Account listing, import, save, state inspection, and
-// switching remain enabled.
-var agyQuotaQueryPaused = true
+// agyQuotaQueryPaused can disable outbound AGY account quota probes in tests or
+// emergencies. By default it stays enabled while strictly restricting probes to
+// the currently active logged-in account via the unmodified official CLI
+// (`AntigravityQuotaRead` / `agy -p '/usage'`) without copying OAuth tokens or
+// probing inactive accounts.
+var agyQuotaQueryPaused = false
+
+var (
+	errInvalidAgyResponse = errors.New("invalid AGY response")
+	errAgyVaultList       = errors.New("unable to list AGY vault")
+)
 
 type agyReadCache struct {
 	mu       sync.Mutex
@@ -203,6 +209,135 @@ func validAgyName(name string) bool {
 	return name != "" && utf8.ValidString(name) && utf8.RuneCountInString(name) <= 64
 }
 
+func writeAgyReadError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, errInvalidAgyResponse):
+		writeError(w, http.StatusBadGateway, "agy_account_response", "AGY 操作响应无效")
+		return
+	case errors.Is(err, errAgyVaultList):
+		writeError(w, http.StatusInternalServerError, "vault_error", "无法读取已保存的 AGY 账号")
+		return
+	}
+	message := status.Convert(err).Message()
+	code := http.StatusConflict
+	switch status.Code(err) {
+	case codes.Unimplemented:
+		code, message = http.StatusNotImplemented, "小内核或所选 SSH 连接方式暂不支持 AGY 账号管理"
+	case codes.InvalidArgument:
+		code, message = http.StatusUnprocessableEntity, "请更新小内核后重试 AGY 账号操作，或检查目标环境设置"
+	case codes.DeadlineExceeded, codes.Canceled, codes.Unavailable:
+		code, message = http.StatusBadGateway, "AGY 操作结果未确认，请刷新账号状态"
+	}
+	writeError(w, code, "agy_account_operation", message)
+}
+
+func (h *Handler) readAgyState(ctx context.Context, envID string, target *pb.RuntimeTarget, freshRead bool) (string, error) {
+	stateReq := &pb.AgyAccountRequest{
+		Target: target,
+		Action: pb.AgyAccountAction_AGY_ACCOUNT_ACTION_READ_STATE,
+	}
+	out, err := h.agyReadCache.run(ctx, "state:"+envID, envID, agyStateReadCacheTTL, freshRead, func(callCtx context.Context) (*pb.AgyAccountResponse, error) {
+		return h.client.Runtime.ManageAgyAccount(callCtx, stateReq)
+	})
+	if err != nil {
+		return "", err
+	}
+	result := out.GetResult()
+	if result.GetSchema() != "astrorder.agy-account-vault-result.v1" || !json.Valid(result.GetUtf8Json()) {
+		return "", errInvalidAgyResponse
+	}
+	var state struct {
+		Identity string `json:"identity"`
+	}
+	if json.Unmarshal(result.Utf8Json, &state) != nil {
+		return "", errInvalidAgyResponse
+	}
+	if state.Identity == "" {
+		return "", nil
+	}
+	entries, err := h.agyVault.List()
+	if err != nil {
+		return "", errAgyVaultList
+	}
+	for _, entry := range entries {
+		if entry.Identity == state.Identity {
+			return entry.ID, nil
+		}
+	}
+	return "current", nil
+}
+
+func (h *Handler) readActiveAgyQuota(ctx context.Context, envID, currentID string, target *pb.RuntimeTarget, freshRead bool) ([]byte, error) {
+	out, err := h.agyReadCache.run(ctx, "quota:"+envID+":"+currentID, envID, agyQuotaReadCacheTTL, freshRead, func(callCtx context.Context) (*pb.AgyAccountResponse, error) {
+		resp, err := h.client.Runtime.QueryNative(callCtx, &pb.NativeQueryRequest{
+			Target: target,
+			Query: &pb.NativeQueryRequest_AntigravityQuotaRead{
+				AntigravityQuotaRead: &pb.AntigravityQuotaReadQuery{},
+			},
+		})
+		if err != nil {
+			return nil, err
+		}
+		rawBytes := resp.GetResult().GetUtf8Json()
+		if len(rawBytes) == 0 || !json.Valid(rawBytes) {
+			return nil, errInvalidAgyResponse
+		}
+		var raw struct {
+			Plan     string `json:"plan"`
+			PlanName string `json:"plan_name"`
+			TierID   string `json:"tier_id"`
+			AsOf     string `json:"as_of"`
+			Groups   []struct {
+				Name    string           `json:"name"`
+				Buckets []map[string]any `json:"buckets"`
+			} `json:"groups"`
+		}
+		if json.Unmarshal(rawBytes, &raw) != nil {
+			return nil, errInvalidAgyResponse
+		}
+		if len(raw.Groups) == 0 {
+			return nil, status.Error(codes.FailedPrecondition, "AGY 未返回可用的额度数据，请检查目标环境登录状态")
+		}
+		for i := range raw.Groups {
+			if raw.Groups[i].Buckets == nil {
+				raw.Groups[i].Buckets = []map[string]any{}
+			}
+		}
+		plan := strings.TrimSpace(raw.Plan)
+		if plan == "" {
+			plan = strings.TrimSpace(raw.PlanName)
+		}
+		asOf := strings.TrimSpace(raw.AsOf)
+		if asOf == "" {
+			asOf = time.Now().UTC().Format(time.RFC3339Nano)
+		}
+		payload := map[string]any{
+			"groups": raw.Groups,
+			"as_of":  asOf,
+		}
+		if plan != "" {
+			payload["plan"] = plan
+		}
+		if tierID := strings.TrimSpace(raw.TierID); tierID != "" {
+			payload["tier_id"] = tierID
+		}
+		normalized, err := json.Marshal(payload)
+		if err != nil {
+			return nil, errInvalidAgyResponse
+		}
+		return &pb.AgyAccountResponse{
+			Result: &pb.NativeJson{
+				Schema:   "astrorder.agy-account-vault-result.v1",
+				Utf8Json: normalized,
+			},
+		}, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out.GetResult().GetUtf8Json(), nil
+}
+
 func (h *Handler) handleAgyAccounts(w http.ResponseWriter, r *http.Request, path string) {
 	w.Header().Set("Cache-Control", "no-store")
 	ctx, cancel := context.WithTimeout(r.Context(), 95*time.Second)
@@ -328,7 +463,46 @@ func (h *Handler) handleAgyAccounts(w http.ResponseWriter, r *http.Request, path
 		}
 		sshConn = withResolvedExecutable(sshConn, "antigravity", *executable)
 	}
-	if req.AccountId != "" && req.AccountId != "current" {
+	target := runtimeTarget("antigravity", &envID, sshConn)
+	freshRead := r.URL.Query().Get("fresh") == "1" || r.URL.Query().Get("refresh") == "1"
+	switch req.Action {
+	case pb.AgyAccountAction_AGY_ACCOUNT_ACTION_READ_STATE:
+		currentID, err := h.readAgyState(ctx, envID, target, freshRead)
+		if err != nil {
+			writeAgyReadError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"current_account_id": currentID,
+			"quota_supported":    !agyQuotaQueryPaused,
+			"quota_paused":       agyQuotaQueryPaused,
+			"quota_current_only": true,
+		})
+		return
+	case pb.AgyAccountAction_AGY_ACCOUNT_ACTION_READ_QUOTA:
+		currentID, err := h.readAgyState(ctx, envID, target, freshRead)
+		if err != nil {
+			writeAgyReadError(w, err)
+			return
+		}
+		if currentID == "" {
+			writeError(w, http.StatusConflict, "not_logged_in", "目标环境尚未登录 AGY")
+			return
+		}
+		if accountID != "current" && accountID != currentID {
+			writeError(w, http.StatusForbidden, "agy_current_account_only", "仅支持查询当前在用 AGY 账号的额度，不探测非活跃账号")
+			return
+		}
+		quotaJSON, err := h.readActiveAgyQuota(ctx, envID, currentID, target, freshRead)
+		if err != nil {
+			writeAgyReadError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, json.RawMessage(quotaJSON))
+		return
+	}
+
+	if req.Action == pb.AgyAccountAction_AGY_ACCOUNT_ACTION_APPLY_CREDENTIAL && req.AccountId != "" && req.AccountId != "current" {
 		req.Credential, err = h.agyVault.Credential(req.AccountId)
 		if errors.Is(err, agyaccounts.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "account_not_found", err.Error())
@@ -339,33 +513,10 @@ func (h *Handler) handleAgyAccounts(w http.ResponseWriter, r *http.Request, path
 			return
 		}
 	}
-	req.Target = runtimeTarget("antigravity", &envID, sshConn)
-	freshRead := r.URL.Query().Get("fresh") == "1" || r.URL.Query().Get("refresh") == "1"
-	var out *pb.AgyAccountResponse
-	switch req.Action {
-	case pb.AgyAccountAction_AGY_ACCOUNT_ACTION_READ_STATE:
-		out, err = h.agyReadCache.run(ctx, "state:"+envID, envID, agyStateReadCacheTTL, freshRead, func(callCtx context.Context) (*pb.AgyAccountResponse, error) {
-			return h.client.Runtime.ManageAgyAccount(callCtx, req)
-		})
-	case pb.AgyAccountAction_AGY_ACCOUNT_ACTION_READ_QUOTA:
-		out, err = h.agyReadCache.run(ctx, "quota:"+envID+":"+req.AccountId, envID, agyQuotaReadCacheTTL, freshRead, func(callCtx context.Context) (*pb.AgyAccountResponse, error) {
-			return h.client.Runtime.ManageAgyAccount(callCtx, req)
-		})
-	default:
-		out, err = h.client.Runtime.ManageAgyAccount(ctx, req)
-	}
+	req.Target = target
+	out, err := h.client.Runtime.ManageAgyAccount(ctx, req)
 	if err != nil {
-		message := status.Convert(err).Message()
-		code := http.StatusConflict
-		switch status.Code(err) {
-		case codes.Unimplemented:
-			code, message = http.StatusNotImplemented, "小内核或所选 SSH 连接方式暂不支持 AGY 账号管理"
-		case codes.InvalidArgument:
-			code, message = http.StatusUnprocessableEntity, "请更新小内核后重试 AGY 账号操作，或检查目标环境设置"
-		case codes.DeadlineExceeded, codes.Canceled, codes.Unavailable:
-			code, message = http.StatusBadGateway, "AGY 操作结果未确认，请刷新账号状态"
-		}
-		writeError(w, code, "agy_account_operation", message)
+		writeAgyReadError(w, err)
 		return
 	}
 	if req.Action == pb.AgyAccountAction_AGY_ACCOUNT_ACTION_CAPTURE_CREDENTIAL {
@@ -377,38 +528,7 @@ func (h *Handler) handleAgyAccounts(w http.ResponseWriter, r *http.Request, path
 		writeError(w, http.StatusBadGateway, "agy_account_response", "AGY 操作响应无效")
 		return
 	}
-	switch req.Action {
-	case pb.AgyAccountAction_AGY_ACCOUNT_ACTION_READ_STATE:
-		var state struct {
-			Identity       string `json:"identity"`
-			QuotaSupported bool   `json:"quota_supported"`
-		}
-		if json.Unmarshal(result.Utf8Json, &state) != nil {
-			writeError(w, http.StatusBadGateway, "agy_account_response", "AGY 账号状态无效")
-			return
-		}
-		currentID := ""
-		if state.Identity != "" {
-			currentID = "current"
-			entries, err := h.agyVault.List()
-			if err != nil {
-				writeError(w, http.StatusInternalServerError, "vault_error", "无法读取已保存的 AGY 账号")
-				return
-			}
-			for _, entry := range entries {
-				if entry.Identity == state.Identity {
-					currentID = entry.ID
-					break
-				}
-			}
-		}
-		quotaSupported := state.QuotaSupported && !agyQuotaQueryPaused
-		writeJSON(w, http.StatusOK, map[string]any{
-			"current_account_id": currentID,
-			"quota_supported":    quotaSupported,
-			"quota_paused":       agyQuotaQueryPaused,
-		})
-	case pb.AgyAccountAction_AGY_ACCOUNT_ACTION_APPLY_CREDENTIAL:
+	if req.Action == pb.AgyAccountAction_AGY_ACCOUNT_ACTION_APPLY_CREDENTIAL {
 		var applied struct {
 			AccountID string `json:"account_id"`
 		}
@@ -419,7 +539,5 @@ func (h *Handler) handleAgyAccounts(w http.ResponseWriter, r *http.Request, path
 		h.agyReadCache.invalidate(envID)
 		attachErr := h.changeEnvironmentAgent(ctx, envID, "antigravity", "connect", false)
 		writeJSON(w, http.StatusOK, map[string]any{"account_id": applied.AccountID, "restarted": attachErr == nil})
-	case pb.AgyAccountAction_AGY_ACCOUNT_ACTION_READ_QUOTA:
-		writeJSON(w, http.StatusOK, json.RawMessage(result.Utf8Json))
 	}
 }

@@ -49,6 +49,7 @@ type Command struct {
 	Name  string
 	Args  []string
 	Env   map[string]string
+	Dir   string
 	Stdin []byte
 }
 
@@ -334,6 +335,13 @@ func (e *localEnv) Run(ctx context.Context, command Command) (Result, error) {
 		return Result{}, Errorf(404, "未找到可执行文件：%s", command.Name)
 	}
 	cmd := hiddenCommand(ctx, executable, command.Args...)
+	if strings.TrimSpace(command.Dir) != "" {
+		dir := filepath.FromSlash(command.Dir)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return Result{}, Errorf(502, "无法创建工作目录 %s：%v", command.Dir, err)
+		}
+		cmd.Dir = dir
+	}
 	cmd.Env = os.Environ()
 	for key, value := range command.Env {
 		cmd.Env = append(cmd.Env, key+"="+value)
@@ -471,6 +479,7 @@ const (
 	writeScript  = `d=$(dirname -- "$1"); mkdir -p -- "$d" || exit 1; t="$1.astrorder.$$"; cat > "$t" || { rm -f -- "$t"; exit 1; }; if [ -f "$1" ]; then chmod --reference="$1" "$t" 2>/dev/null || true; else chmod "$2" "$t" || true; fi; mv -f -- "$t" "$1"`
 	removeScript = `rm -f -- "$1"`
 	runScript    = `PATH="$HOME/.local/bin:$HOME/.antigravity/bin:$HOME/.hermes/hermes-agent/venv/bin:$HOME/.vite-plus/bin:$HOME/.cargo/bin:$HOME/bin:$HOME/.grok/bin:/usr/local/bin:$PATH"; export PATH; exec env "$@"`
+	runDirScript = `d="$1"; shift; mkdir -p -- "$d" || exit 1; cd -- "$d" || exit 1; PATH="$HOME/.local/bin:$HOME/.antigravity/bin:$HOME/.hermes/hermes-agent/venv/bin:$HOME/.vite-plus/bin:$HOME/.cargo/bin:$HOME/bin:$HOME/.grok/bin:/usr/local/bin:$PATH"; export PATH; exec env "$@"`
 )
 
 func (e *remoteEnv) Read(ctx context.Context, name string) ([]byte, error) {
@@ -519,7 +528,12 @@ func (e *remoteEnv) Which(ctx context.Context, name string) (string, bool) {
 }
 
 func (e *remoteEnv) Run(ctx context.Context, command Command) (Result, error) {
-	args := make([]string, 0, len(command.Env)+1+len(command.Args))
+	args := make([]string, 0, len(command.Env)+2+len(command.Args))
+	script := runScript
+	if strings.TrimSpace(command.Dir) != "" {
+		script = runDirScript
+		args = append(args, command.Dir)
+	}
 	keys := make([]string, 0, len(command.Env))
 	for key := range command.Env {
 		keys = append(keys, key)
@@ -530,7 +544,7 @@ func (e *remoteEnv) Run(ctx context.Context, command Command) (Result, error) {
 	}
 	args = append(args, command.Name)
 	args = append(args, command.Args...)
-	return e.Shell(ctx, runScript, command.Stdin, args...)
+	return e.Shell(ctx, script, command.Stdin, args...)
 }
 
 // Join builds a slash-separated path.

@@ -38,6 +38,23 @@ type Options struct {
 	BrowserOpener      func(string) error
 }
 
+const (
+	inspectCacheTTL       = 30 * time.Second
+	inspectFlightTimeout  = 20 * time.Second
+	probeCandidateTimeout = 3 * time.Second
+)
+
+type cachedEnvironmentReport struct {
+	expiresAt time.Time
+	report    EnvironmentReport
+}
+
+type inspectReportFlight struct {
+	done   chan struct{}
+	report EnvironmentReport
+	err    error
+}
+
 type Service struct {
 	resolver           *envtarget.Resolver
 	store              *store.Store
@@ -50,6 +67,11 @@ type Service struct {
 	onboardingInjector OnboardingCapabilitiesInjector
 	httpClient         *http.Client
 	browserOpener      func(string) error
+
+	inspectMu      sync.Mutex
+	inspectCache   map[string]cachedEnvironmentReport
+	inspectFlights map[string]*inspectReportFlight
+	inspectEpoch   uint64
 
 	jobMu         sync.Mutex
 	jobs          map[string]*InstallJob
@@ -155,6 +177,92 @@ type SaveExecutableResult struct {
 
 func (s *Service) ListTargets(ctx context.Context) ([]envtarget.Target, error) {
 	return s.resolver.List(ctx)
+}
+
+func (s *Service) InvalidateInspectCache(envID string) {
+	key := strings.TrimSpace(envID)
+	s.inspectMu.Lock()
+	defer s.inspectMu.Unlock()
+	s.inspectEpoch++
+	if s.inspectCache == nil {
+		return
+	}
+	if key == "" {
+		clear(s.inspectCache)
+		return
+	}
+	delete(s.inspectCache, key)
+}
+
+func (s *Service) InspectCached(ctx context.Context, envID string, forceRefresh bool) (EnvironmentReport, error) {
+	key := strings.TrimSpace(envID)
+	if key == "" {
+		key = "local"
+	}
+	now := time.Now()
+
+	s.inspectMu.Lock()
+	if !forceRefresh && s.inspectCache != nil {
+		if cached, ok := s.inspectCache[key]; ok && now.Before(cached.expiresAt) {
+			s.inspectMu.Unlock()
+			return cached.report, nil
+		}
+	}
+	if s.inspectFlights == nil {
+		s.inspectFlights = make(map[string]*inspectReportFlight)
+	}
+	if !forceRefresh {
+		if existing, ok := s.inspectFlights[key]; ok {
+			s.inspectMu.Unlock()
+			select {
+			case <-existing.done:
+				return existing.report, existing.err
+			case <-ctx.Done():
+				return EnvironmentReport{}, ctx.Err()
+			}
+		}
+	}
+	flight := &inspectReportFlight{done: make(chan struct{})}
+	if !forceRefresh {
+		s.inspectFlights[key] = flight
+	}
+	epoch := s.inspectEpoch
+	s.inspectMu.Unlock()
+
+	go func() {
+		baseCtx := s.jobContext
+		if baseCtx == nil {
+			baseCtx = context.Background()
+		}
+		runCtx, cancel := context.WithTimeout(baseCtx, inspectFlightTimeout)
+		defer cancel()
+		report, err := s.Inspect(runCtx, key)
+
+		s.inspectMu.Lock()
+		flight.report = report
+		flight.err = err
+		if err == nil && epoch == s.inspectEpoch {
+			if s.inspectCache == nil {
+				s.inspectCache = make(map[string]cachedEnvironmentReport)
+			}
+			s.inspectCache[key] = cachedEnvironmentReport{
+				expiresAt: time.Now().Add(inspectCacheTTL),
+				report:    report,
+			}
+		}
+		if s.inspectFlights[key] == flight {
+			delete(s.inspectFlights, key)
+		}
+		close(flight.done)
+		s.inspectMu.Unlock()
+	}()
+
+	select {
+	case <-flight.done:
+		return flight.report, flight.err
+	case <-ctx.Done():
+		return EnvironmentReport{}, ctx.Err()
+	}
 }
 
 func (s *Service) Inspect(ctx context.Context, envID string) (EnvironmentReport, error) {
@@ -697,7 +805,7 @@ func (s *Service) ValidateExecutable(ctx context.Context, envID, toolID, rawPath
 }
 
 func (s *Service) probeCandidate(ctx context.Context, env envtarget.Env, spec ToolSpec, candidate string) ValidateResult {
-	probeCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	probeCtx, cancel := context.WithTimeout(ctx, probeCandidateTimeout)
 	defer cancel()
 
 	if env.IsLocal() {
@@ -720,6 +828,7 @@ func (s *Service) probeCandidate(ctx context.Context, env envtarget.Env, spec To
 			return ValidateResult{Valid: false, Error: "所选路径是目录，请选择具体可执行文件"}
 		}
 		cmd := exec.CommandContext(probeCtx, resolved, spec.VersionArgs...)
+		cmd.WaitDelay = 500 * time.Millisecond
 		configureHiddenCmd(cmd)
 		cmd.Env = s.localChildEnv(nil)
 		var stdout, stderr bytes.Buffer

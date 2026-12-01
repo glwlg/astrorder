@@ -32,3 +32,12 @@ func TestRTKRejectsMalformedHermesConfigBeforeRunningCLI(t *testing.T) {
 		t.Fatalf("hidden parse failure: %+v", state)
 	}
 }
+
+func TestRTKInstallScriptEnsuresNonInteractiveShellPath(t *testing.T) {
+	if !strings.Contains(installScript, `$HOME/.zshenv`) || !strings.Contains(installScript, `$HOME/.profile`) {
+		t.Fatalf("expected installScript to persist ~/.local/bin into .zshenv and .profile:\n%s", installScript)
+	}
+	if !strings.Contains(installScript, `grep -Fq '.local/bin'`) {
+		t.Fatalf("expected idempotent .local/bin guard in installScript:\n%s", installScript)
+	}
+}

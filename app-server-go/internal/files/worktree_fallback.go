@@ -21,7 +21,7 @@ const (
 	headerWorktreePath   = "X-Astrorder-Worktree-Path"
 	headerWorktreeBranch = "X-Astrorder-Worktree-Branch"
 
-	worktreeCacheTTL = 8 * time.Second
+	worktreeCacheTTL = 30 * time.Second
 )
 
 type worktreeCacheEntry struct {
@@ -39,9 +39,16 @@ type worktreeFallbackMatch struct {
 	Info           targetfs.Info
 }
 
+type worktreeListFlight struct {
+	done     chan struct{}
+	topLevel string
+	entries  []targetfs.WorktreeEntryWire
+}
+
 type worktreeLookupCache struct {
 	mu      sync.Mutex
 	entries map[string]worktreeCacheEntry
+	flights map[string]*worktreeListFlight
 }
 
 func (c *worktreeLookupCache) get(key string) (worktreeCacheEntry, bool) {
@@ -206,30 +213,62 @@ func (h *Handler) listLinkedWorktrees(ctx context.Context, resolved targetfs.Res
 		return "", nil
 	}
 	cacheKey := resolved.ConnectionID + "\x00" + cleanWS
-	if cached, ok := h.worktrees.get(cacheKey); ok {
-		return cached.topLevel, mergeRegisteredShadowCheckouts(resolved.ConnectionID, cached.topLevel, cached.entries)
+	h.worktrees.mu.Lock()
+	if h.worktrees.entries != nil {
+		if cached, ok := h.worktrees.entries[cacheKey]; ok {
+			if time.Now().Before(cached.expiresAt) {
+				h.worktrees.mu.Unlock()
+				return cached.topLevel, mergeRegisteredShadowCheckouts(resolved.ConnectionID, cached.topLevel, cached.entries)
+			}
+			delete(h.worktrees.entries, cacheKey)
+		}
 	}
+	if h.worktrees.flights == nil {
+		h.worktrees.flights = make(map[string]*worktreeListFlight)
+	}
+	if flight, ok := h.worktrees.flights[cacheKey]; ok {
+		h.worktrees.mu.Unlock()
+		select {
+		case <-flight.done:
+			return flight.topLevel, mergeRegisteredShadowCheckouts(resolved.ConnectionID, flight.topLevel, flight.entries)
+		case <-ctx.Done():
+			return "", nil
+		}
+	}
+	flight := &worktreeListFlight{done: make(chan struct{})}
+	h.worktrees.flights[cacheKey] = flight
+	h.worktrees.mu.Unlock()
 
+	var topLevel string
+	var entries []targetfs.WorktreeEntryWire
 	gitRes, err := resolved.FileSystem.ExecGit(ctx, targetfs.GitRequest{
 		Operation:       targetfs.GitWorktreeList,
 		Workspace:       cleanWS,
 		IncludeStatuses: false,
 	})
-	if err != nil || gitRes.ExitCode != 0 || len(gitRes.Stdout) == 0 {
-		h.worktrees.set(cacheKey, "", nil)
-		return "", nil
+	if err == nil && gitRes.ExitCode == 0 && len(gitRes.Stdout) > 0 {
+		var wire targetfs.WorktreeListWire
+		if json.Unmarshal(gitRes.Stdout, &wire) == nil && wire.IsGitRepo {
+			topLevel = normalizeSlashPath(wire.Workspace)
+			if topLevel == "" {
+				topLevel = cleanWS
+			}
+			entries = wire.Worktrees
+		}
 	}
-	var wire targetfs.WorktreeListWire
-	if err := json.Unmarshal(gitRes.Stdout, &wire); err != nil || !wire.IsGitRepo {
-		h.worktrees.set(cacheKey, "", nil)
-		return "", nil
+
+	h.worktrees.mu.Lock()
+	flight.topLevel = topLevel
+	flight.entries = entries
+	delete(h.worktrees.flights, cacheKey)
+	close(flight.done)
+	h.worktrees.mu.Unlock()
+
+	// Do not poison cache if the caller cancelled mid-flight.
+	if ctx.Err() == nil {
+		h.worktrees.set(cacheKey, topLevel, entries)
 	}
-	topLevel := normalizeSlashPath(wire.Workspace)
-	if topLevel == "" {
-		topLevel = cleanWS
-	}
-	h.worktrees.set(cacheKey, topLevel, wire.Worktrees)
-	return topLevel, mergeRegisteredShadowCheckouts(resolved.ConnectionID, topLevel, wire.Worktrees)
+	return topLevel, mergeRegisteredShadowCheckouts(resolved.ConnectionID, topLevel, entries)
 }
 
 // resolveNearestExistingAncestor walks upward from start until Resolver.Resolve finds
@@ -307,6 +346,156 @@ func (h *Handler) resolveLinkedWorktreeScope(
 	return targetfs.Resolved{}, false
 }
 
+type resolvedWorktreeTarget struct {
+	entry    targetfs.WorktreeEntryWire
+	resolved targetfs.Resolved
+}
+
+// preparedWorktreeFallback caches resolved linked worktree targets across a batch of
+// paths (such as POST /api/v1/files/exists) so git worktree listing and per-worktree
+// root resolution execute once per request rather than once per missing path.
+type preparedWorktreeFallback struct {
+	topLevel string
+	targets  []resolvedWorktreeTarget
+}
+
+func (h *Handler) prepareWorktreeFallback(
+	ctx context.Context,
+	baseResolved targetfs.Resolved,
+	baseWorkspace string,
+	sessionID string,
+	connectionID string,
+) *preparedWorktreeFallback {
+	anchorWS := targetfs.CleanPath(baseWorkspace)
+	resolved := baseResolved
+	if strings.TrimSpace(sessionID) != "" && resolved.FileSystem == nil {
+		if r, err := h.resolve(ctx, "", sessionID, connectionID); err == nil {
+			resolved = r
+			if r.Workspace != "" {
+				anchorWS = r.Workspace
+			}
+		}
+	}
+	if anchorWS == "" && resolved.Workspace != "" {
+		anchorWS = resolved.Workspace
+	}
+	if resolved.FileSystem == nil {
+		res, existingDir, ok := h.resolveNearestExistingAncestor(ctx, anchorWS, sessionID, connectionID)
+		if !ok {
+			return &preparedWorktreeFallback{}
+		}
+		resolved = res
+		anchorWS = existingDir
+	}
+
+	topLevel, entries := h.listLinkedWorktrees(ctx, resolved, anchorWS)
+	if topLevel == "" || len(entries) <= 1 {
+		return &preparedWorktreeFallback{}
+	}
+
+	candidates := make([]targetfs.WorktreeEntryWire, 0, len(entries))
+	for _, entry := range entries {
+		if entry.Bare || entry.Prunable || entry.Path == "" {
+			continue
+		}
+		if sameNormalizedPath(entry.Path, topLevel) {
+			continue
+		}
+		candidates = append(candidates, entry)
+	}
+	if len(candidates) == 0 {
+		return &preparedWorktreeFallback{topLevel: topLevel}
+	}
+
+	results := make([]resolvedWorktreeTarget, len(candidates))
+	valid := make([]bool, len(candidates))
+	var wg sync.WaitGroup
+	for i, entry := range candidates {
+		wg.Add(1)
+		go func(idx int, ent targetfs.WorktreeEntryWire) {
+			defer wg.Done()
+			wtResolved, err := h.options.Resolver.Resolve(ctx, targetfs.ResolveRequest{
+				Workspace:    ent.Path,
+				ConnectionID: resolved.ConnectionID,
+				ExtraRoots:   []string{ent.Path},
+			})
+			if err != nil {
+				return
+			}
+			results[idx] = resolvedWorktreeTarget{entry: ent, resolved: wtResolved}
+			valid[idx] = true
+		}(i, entry)
+	}
+	wg.Wait()
+
+	targets := make([]resolvedWorktreeTarget, 0, len(candidates))
+	for i, ok := range valid {
+		if ok {
+			targets = append(targets, results[i])
+		}
+	}
+	return &preparedWorktreeFallback{topLevel: topLevel, targets: targets}
+}
+
+func (p *preparedWorktreeFallback) match(ctx context.Context, originalPath string) (worktreeFallbackMatch, bool) {
+	if p == nil || p.topLevel == "" || len(p.targets) == 0 {
+		return worktreeFallbackMatch{}, false
+	}
+	cleanPath := targetfs.CleanPath(originalPath)
+	if cleanPath == "" {
+		return worktreeFallbackMatch{}, false
+	}
+	relPath, ok := relativeUnderRoot(p.topLevel, cleanPath)
+	if !ok {
+		return worktreeFallbackMatch{}, false
+	}
+
+	found := make([]worktreeFallbackMatch, len(p.targets))
+	hit := make([]bool, len(p.targets))
+	var wg sync.WaitGroup
+	for i, target := range p.targets {
+		wg.Add(1)
+		go func(idx int, tgt resolvedWorktreeTarget) {
+			defer wg.Done()
+			candidatePath := joinTargetPath(tgt.entry.Path, relPath)
+			info, statErr := tgt.resolved.FileSystem.Stat(ctx, candidatePath)
+			if statErr != nil || info.IsDir {
+				return
+			}
+			branch := strings.TrimSpace(tgt.entry.Branch)
+			if branch == "" && len(tgt.entry.Head) >= 7 {
+				branch = tgt.entry.Head[:7]
+			}
+			found[idx] = worktreeFallbackMatch{
+				FileSystem:     tgt.resolved.FileSystem,
+				Kind:           tgt.resolved.Kind,
+				ResolvedPath:   info.Path,
+				WorktreePath:   tgt.entry.Path,
+				WorktreeBranch: branch,
+				Info:           info,
+			}
+			hit[idx] = true
+		}(i, target)
+	}
+	wg.Wait()
+
+	var matches []worktreeFallbackMatch
+	for i, ok := range hit {
+		if ok {
+			matches = append(matches, found[i])
+		}
+	}
+	if len(matches) == 0 {
+		return worktreeFallbackMatch{}, false
+	}
+	if len(matches) > 1 {
+		sort.SliceStable(matches, func(i, j int) bool {
+			return matches[i].Info.ModTime.After(matches[j].Info.ModTime)
+		})
+	}
+	return matches[0], true
+}
+
 // resolveWorktreeFallback attempts to locate a missing file in another linked Git worktree
 // registered to the same repository. Only linked worktrees returned by `git worktree list`
 // are inspected, preserving sandbox/repository boundaries.
@@ -335,68 +524,6 @@ func (h *Handler) resolveWorktreeFallback(
 	if anchorWS == "" {
 		anchorWS = fileParent(cleanPath)
 	}
-	if baseResolved.FileSystem == nil {
-		res, existingDir, ok := h.resolveNearestExistingAncestor(ctx, anchorWS, sessionID, connectionID)
-		if !ok {
-			return worktreeFallbackMatch{}, false
-		}
-		baseResolved = res
-		anchorWS = existingDir
-	}
-
-	// GitWorktreeList resolves `rev-parse --show-toplevel` and returns the true repo root in wire.Workspace.
-	topLevel, entries := h.listLinkedWorktrees(ctx, baseResolved, anchorWS)
-	if topLevel == "" || len(entries) <= 1 {
-		return worktreeFallbackMatch{}, false
-	}
-
-	relPath, ok := relativeUnderRoot(topLevel, cleanPath)
-	if !ok {
-		return worktreeFallbackMatch{}, false
-	}
-
-	var matches []worktreeFallbackMatch
-	for _, entry := range entries {
-		if entry.Bare || entry.Prunable || entry.Path == "" {
-			continue
-		}
-		if sameNormalizedPath(entry.Path, topLevel) {
-			continue
-		}
-		wtResolved, err := h.options.Resolver.Resolve(ctx, targetfs.ResolveRequest{
-			Workspace:    entry.Path,
-			ConnectionID: baseResolved.ConnectionID,
-			ExtraRoots:   []string{entry.Path},
-		})
-		if err != nil {
-			continue
-		}
-		candidatePath := joinTargetPath(entry.Path, relPath)
-		info, statErr := wtResolved.FileSystem.Stat(ctx, candidatePath)
-		if statErr != nil || info.IsDir {
-			continue
-		}
-		branch := strings.TrimSpace(entry.Branch)
-		if branch == "" && len(entry.Head) >= 7 {
-			branch = entry.Head[:7]
-		}
-		matches = append(matches, worktreeFallbackMatch{
-			FileSystem:     wtResolved.FileSystem,
-			Kind:           wtResolved.Kind,
-			ResolvedPath:   info.Path,
-			WorktreePath:   entry.Path,
-			WorktreeBranch: branch,
-			Info:           info,
-		})
-	}
-	if len(matches) == 0 {
-		return worktreeFallbackMatch{}, false
-	}
-	if len(matches) > 1 {
-		// Prefer the most recently modified copy across linked worktrees.
-		sort.SliceStable(matches, func(i, j int) bool {
-			return matches[i].Info.ModTime.After(matches[j].Info.ModTime)
-		})
-	}
-	return matches[0], true
+	prepared := h.prepareWorktreeFallback(ctx, baseResolved, anchorWS, sessionID, connectionID)
+	return prepared.match(ctx, cleanPath)
 }

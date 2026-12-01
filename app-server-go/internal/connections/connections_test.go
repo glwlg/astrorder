@@ -64,6 +64,7 @@ type fakeDaemonService struct {
 	attachRequestsMu   sync.Mutex
 	attachRequests     []*sessiondv1.AttachSessionRequest
 	agyAccount         func(*sessiondv1.AgyAccountRequest) (*sessiondv1.AgyAccountResponse, error)
+	queryNative        func(*sessiondv1.NativeQueryRequest) (*sessiondv1.NativeQueryResponse, error)
 }
 
 func (s *fakeDaemonService) checkAuth(ctx context.Context) error {

@@ -29,6 +29,16 @@ func (s *fakeDaemonService) ManageAgyAccount(ctx context.Context, req *pb.AgyAcc
 	return s.agyAccount(req)
 }
 
+func (s *fakeDaemonService) QueryNative(ctx context.Context, req *pb.NativeQueryRequest) (*pb.NativeQueryResponse, error) {
+	if err := s.checkAuth(ctx); err != nil {
+		return nil, err
+	}
+	if s.queryNative == nil {
+		return nil, status.Error(codes.Unimplemented, "unused by test")
+	}
+	return s.queryNative(req)
+}
+
 func TestAgyImportOnceAndApplyToTwoTargets(t *testing.T) {
 	const base = "/api/v1/agy-accounts"
 	credential := []byte("{\n \"token\": {\"access_token\":\"synthetic-import\"}\n}\n")
@@ -104,28 +114,86 @@ func TestAgyImportOnceAndApplyToTwoTargets(t *testing.T) {
 	}
 }
 
-func TestAgyQuotaQueryPausedByDefault(t *testing.T) {
+func TestAgyQuotaQueriesActiveAccountOnlyAndRejectsInactive(t *testing.T) {
 	const base = "/api/v1/agy-accounts"
+	activeCred := []byte(`{"token":{"access_token":"synthetic-active-account"}}`)
+	inactiveCred := []byte(`{"token":{"access_token":"synthetic-inactive-account"}}`)
+	activeIdentity, _ := agycredential.Identity(activeCred)
+
 	var stateHits atomic.Int32
-	var quotaHits atomic.Int32
-	fake := &fakeDaemonService{agyAccount: func(req *pb.AgyAccountRequest) (*pb.AgyAccountResponse, error) {
-		switch req.Action {
-		case pb.AgyAccountAction_AGY_ACCOUNT_ACTION_READ_STATE:
-			stateHits.Add(1)
-			raw, _ := json.Marshal(map[string]any{"identity": "", "quota_supported": true})
-			return &pb.AgyAccountResponse{Result: &pb.NativeJson{Schema: "astrorder.agy-account-vault-result.v1", Utf8Json: raw}}, nil
-		case pb.AgyAccountAction_AGY_ACCOUNT_ACTION_READ_QUOTA:
-			quotaHits.Add(1)
-			return nil, status.Error(codes.Internal, "should never call upstream READ_QUOTA while paused")
-		default:
-			return nil, status.Error(codes.Unimplemented, "unexpected")
-		}
-	}}
+	var nativeQuotaHits atomic.Int32
+	var vaultQuotaHits atomic.Int32
+	currentIdentity := activeIdentity
+
+	fake := &fakeDaemonService{
+		agyAccount: func(req *pb.AgyAccountRequest) (*pb.AgyAccountResponse, error) {
+			switch req.Action {
+			case pb.AgyAccountAction_AGY_ACCOUNT_ACTION_READ_STATE:
+				stateHits.Add(1)
+				// Even when daemon reports quota_supported=false (e.g. Windows without bwrap),
+				// active-account quota via official `agy -p '/usage'` works everywhere.
+				raw, _ := json.Marshal(map[string]any{"identity": currentIdentity, "quota_supported": false})
+				return &pb.AgyAccountResponse{Result: &pb.NativeJson{Schema: "astrorder.agy-account-vault-result.v1", Utf8Json: raw}}, nil
+			case pb.AgyAccountAction_AGY_ACCOUNT_ACTION_READ_QUOTA:
+				vaultQuotaHits.Add(1)
+				return nil, status.Error(codes.Internal, "must never call isolated ManageAgyAccount READ_QUOTA")
+			default:
+				return nil, status.Error(codes.Unimplemented, "unexpected")
+			}
+		},
+		queryNative: func(req *pb.NativeQueryRequest) (*pb.NativeQueryResponse, error) {
+			if _, ok := req.Query.(*pb.NativeQueryRequest_AntigravityQuotaRead); !ok {
+				return nil, status.Error(codes.Unimplemented, "unexpected native query")
+			}
+			nativeQuotaHits.Add(1)
+			raw, _ := json.Marshal(map[string]any{
+				"provider":  "antigravity",
+				"source":    "agy_cli_usage",
+				"plan_name": "Google AI Pro",
+				"tier_id":   "pro-tier",
+				"as_of":     "2026-12-01T03:00:00Z",
+				"groups": []map[string]any{
+					{
+						"name": "Gemini Models",
+						"buckets": []map[string]any{
+							{"id": "gemini-5h", "name": "Five Hour", "window": "5h", "remaining_fraction": 0.88, "reset_at": int64(1796099600000)},
+						},
+					},
+				},
+			})
+			return &pb.NativeQueryResponse{
+				Target: req.Target,
+				Result: &pb.NativeJson{Schema: "astrorder.runtime.native-query-result.v1", Utf8Json: raw},
+			}, nil
+		},
+	}
+
 	h, st := setupRestoreFixture(t, fake, &recordingResolver{results: map[string]string{"antigravity": "/usr/bin/agy"}})
 	if _, err := st.UpsertAgent(t.Context(), map[string]any{"id": "agy-local", "kind": "antigravity", "name": "AGY", "status": "ready", "connection_id": "local"}); err != nil {
 		t.Fatal(err)
 	}
 
+	importAccount := func(name string, cred []byte) string {
+		t.Helper()
+		body, _ := json.Marshal(map[string]any{"name": name, "credential": string(cred)})
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest(http.MethodPost, base+"/import", bytes.NewReader(body)))
+		if w.Code != http.StatusOK {
+			t.Fatalf("import %s failed: %d %s", name, w.Code, w.Body.String())
+		}
+		var out struct {
+			AccountID string `json:"account_id"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || out.AccountID == "" {
+			t.Fatalf("invalid import response: %s", w.Body.String())
+		}
+		return out.AccountID
+	}
+
+	activeID := importAccount("主力账号", activeCred)
+	inactiveID := importAccount("备用账号", inactiveCred)
+
+	// READ_STATE advertises quota_supported=true, quota_paused=false, quota_current_only=true.
 	wState := httptest.NewRecorder()
 	h.ServeHTTP(wState, httptest.NewRequest(http.MethodGet, base+"?environment_id=local", nil))
 	if wState.Code != http.StatusOK {
@@ -135,46 +203,94 @@ func TestAgyQuotaQueryPausedByDefault(t *testing.T) {
 	if err := json.Unmarshal(wState.Body.Bytes(), &stateBody); err != nil {
 		t.Fatal(err)
 	}
-	if stateBody["quota_supported"] != false || stateBody["quota_paused"] != true {
-		t.Fatalf("expected quota_supported=false and quota_paused=true, got %s", wState.Body.String())
+	if stateBody["current_account_id"] != activeID || stateBody["quota_supported"] != true || stateBody["quota_paused"] != false || stateBody["quota_current_only"] != true {
+		t.Fatalf("unexpected READ_STATE payload: %s", wState.Body.String())
 	}
 
-	wQuota := httptest.NewRecorder()
-	h.ServeHTTP(wQuota, httptest.NewRequest(http.MethodGet, base+"?environment_id=local&account_id=current", nil))
-	if wQuota.Code != http.StatusServiceUnavailable || !strings.Contains(wQuota.Body.String(), "agy_quota_paused") {
-		t.Fatalf("expected HTTP 503 agy_quota_paused, got %d %s", wQuota.Code, wQuota.Body.String())
+	// Inactive account MUST be hard-rejected with 403 and ZERO daemon quota calls.
+	wInactive := httptest.NewRecorder()
+	h.ServeHTTP(wInactive, httptest.NewRequest(http.MethodGet, base+"?environment_id=local&account_id="+inactiveID, nil))
+	if wInactive.Code != http.StatusForbidden || !strings.Contains(wInactive.Body.String(), "agy_current_account_only") {
+		t.Fatalf("expected HTTP 403 agy_current_account_only for inactive account, got %d %s", wInactive.Code, wInactive.Body.String())
 	}
-	if quotaHits.Load() != 0 || stateHits.Load() != 1 {
-		t.Fatalf("expected 0 upstream READ_QUOTA calls and 1 READ_STATE call, got quota=%d state=%d", quotaHits.Load(), stateHits.Load())
+	if nativeQuotaHits.Load() != 0 || vaultQuotaHits.Load() != 0 {
+		t.Fatalf("expected 0 daemon quota calls for inactive account, got native=%d vault=%d", nativeQuotaHits.Load(), vaultQuotaHits.Load())
+	}
+
+	// Active account succeeds via QueryNative(AntigravityQuotaRead), never calling ManageAgyAccount(READ_QUOTA).
+	wActive := httptest.NewRecorder()
+	h.ServeHTTP(wActive, httptest.NewRequest(http.MethodGet, base+"?environment_id=local&account_id="+activeID, nil))
+	if wActive.Code != http.StatusOK {
+		t.Fatalf("expected HTTP 200 for active account quota, got %d %s", wActive.Code, wActive.Body.String())
+	}
+	if !strings.Contains(wActive.Body.String(), `"plan":"Google AI Pro"`) || !strings.Contains(wActive.Body.String(), `"remaining_fraction":0.88`) {
+		t.Fatalf("unexpected active quota payload: %s", wActive.Body.String())
+	}
+	if nativeQuotaHits.Load() != 1 || vaultQuotaHits.Load() != 0 {
+		t.Fatalf("expected 1 QueryNative quota hit and 0 vault quota hits, got native=%d vault=%d", nativeQuotaHits.Load(), vaultQuotaHits.Load())
+	}
+
+	// Not logged in -> 409 Conflict with ZERO quota probes (using fresh=1 to bypass cached state).
+	currentIdentity = ""
+	wNotLoggedIn := httptest.NewRecorder()
+	h.ServeHTTP(wNotLoggedIn, httptest.NewRequest(http.MethodGet, base+"?environment_id=local&account_id=current&fresh=1", nil))
+	if wNotLoggedIn.Code != http.StatusConflict || !strings.Contains(wNotLoggedIn.Body.String(), "not_logged_in") {
+		t.Fatalf("expected HTTP 409 not_logged_in when logged out, got %d %s", wNotLoggedIn.Code, wNotLoggedIn.Body.String())
+	}
+	if nativeQuotaHits.Load() != 1 || vaultQuotaHits.Load() != 0 {
+		t.Fatalf("expected no quota probe when logged out, got native=%d vault=%d", nativeQuotaHits.Load(), vaultQuotaHits.Load())
+	}
+
+	// Explicit pause toggle still short-circuits cleanly if enabled.
+	restore := connections.SetAgyQuotaQueryPausedForTest(true)
+	defer restore()
+	wPaused := httptest.NewRecorder()
+	h.ServeHTTP(wPaused, httptest.NewRequest(http.MethodGet, base+"?environment_id=local&account_id=current", nil))
+	if wPaused.Code != http.StatusServiceUnavailable || !strings.Contains(wPaused.Body.String(), "agy_quota_paused") {
+		t.Fatalf("expected HTTP 503 agy_quota_paused when paused override is enabled, got %d %s", wPaused.Code, wPaused.Body.String())
 	}
 }
 
 func TestAgyReadStateCacheAndConcurrentQuotaSingleflight(t *testing.T) {
-	t.Cleanup(connections.SetAgyQuotaQueryPausedForTest(false))
 	const base = "/api/v1/agy-accounts"
 	var stateHits atomic.Int32
 	var quotaHits atomic.Int32
 	quotaStarted := make(chan struct{}, 2)
 	releaseQuota := make(chan struct{})
-	fake := &fakeDaemonService{agyAccount: func(req *pb.AgyAccountRequest) (*pb.AgyAccountResponse, error) {
-		switch req.Action {
-		case pb.AgyAccountAction_AGY_ACCOUNT_ACTION_READ_STATE:
-			stateHits.Add(1)
-			raw, _ := json.Marshal(map[string]any{"identity": "", "quota_supported": true})
-			return &pb.AgyAccountResponse{Result: &pb.NativeJson{Schema: "astrorder.agy-account-vault-result.v1", Utf8Json: raw}}, nil
-		case pb.AgyAccountAction_AGY_ACCOUNT_ACTION_READ_QUOTA:
+	fake := &fakeDaemonService{
+		agyAccount: func(req *pb.AgyAccountRequest) (*pb.AgyAccountResponse, error) {
+			switch req.Action {
+			case pb.AgyAccountAction_AGY_ACCOUNT_ACTION_READ_STATE:
+				stateHits.Add(1)
+				raw, _ := json.Marshal(map[string]any{"identity": "active-unsaved-identity", "quota_supported": true})
+				return &pb.AgyAccountResponse{Result: &pb.NativeJson{Schema: "astrorder.agy-account-vault-result.v1", Utf8Json: raw}}, nil
+			default:
+				return nil, status.Error(codes.Unimplemented, "unexpected")
+			}
+		},
+		queryNative: func(req *pb.NativeQueryRequest) (*pb.NativeQueryResponse, error) {
+			if _, ok := req.Query.(*pb.NativeQueryRequest_AntigravityQuotaRead); !ok {
+				return nil, status.Error(codes.Unimplemented, "unexpected native query")
+			}
 			quotaHits.Add(1)
 			select {
 			case quotaStarted <- struct{}{}:
 			default:
 			}
 			<-releaseQuota
-			raw, _ := json.Marshal(map[string]any{"as_of": "2026-11-23T06:00:00Z", "groups": []any{}})
-			return &pb.AgyAccountResponse{Result: &pb.NativeJson{Schema: "astrorder.agy-account-vault-result.v1", Utf8Json: raw}}, nil
-		default:
-			return nil, status.Error(codes.Unimplemented, "unexpected")
-		}
-	}}
+			raw, _ := json.Marshal(map[string]any{
+				"as_of": "2026-12-01T06:00:00Z",
+				"plan":  "Google AI Pro",
+				"groups": []map[string]any{
+					{"name": "Gemini Models", "buckets": []map[string]any{{"id": "5h", "window": "5h", "remaining_fraction": 0.9}}},
+				},
+			})
+			return &pb.NativeQueryResponse{
+				Target: req.Target,
+				Result: &pb.NativeJson{Schema: "astrorder.runtime.native-query-result.v1", Utf8Json: raw},
+			}, nil
+		},
+	}
 	h, st := setupRestoreFixture(t, fake, &recordingResolver{results: map[string]string{"antigravity": "/usr/bin/agy"}})
 	if _, err := st.UpsertAgent(t.Context(), map[string]any{"id": "agy-local", "kind": "antigravity", "name": "AGY", "status": "ready", "connection_id": "local"}); err != nil {
 		t.Fatal(err)
@@ -192,7 +308,7 @@ func TestAgyReadStateCacheAndConcurrentQuotaSingleflight(t *testing.T) {
 		t.Fatalf("expected 1 upstream READ_STATE call due to TTL cache, got %d", got)
 	}
 
-	// Concurrent READ_QUOTA calls coalesce into a single upstream ManageAgyAccount RPC.
+	// Concurrent active-account quota calls coalesce into a single upstream QueryNative RPC.
 	var wg sync.WaitGroup
 	codesOut := make([]int, 2)
 	for i := range 2 {
@@ -219,14 +335,14 @@ func TestAgyReadStateCacheAndConcurrentQuotaSingleflight(t *testing.T) {
 		}
 	}
 	if got := quotaHits.Load(); got != 1 {
-		t.Fatalf("expected 1 upstream READ_QUOTA call due to singleflight coalescing, got %d", got)
+		t.Fatalf("expected 1 upstream QueryNative quota call due to singleflight coalescing, got %d", got)
 	}
 
-	// Subsequent READ_QUOTA call within the short TTL hits cache without spawning another probe.
+	// Subsequent active quota call within the short TTL hits cache without spawning another probe.
 	wCached := httptest.NewRecorder()
 	h.ServeHTTP(wCached, httptest.NewRequest(http.MethodGet, base+"?environment_id=local&account_id=current", nil))
 	if wCached.Code != http.StatusOK || quotaHits.Load() != 1 {
-		t.Fatalf("expected cached READ_QUOTA hit: status=%d hits=%d", wCached.Code, quotaHits.Load())
+		t.Fatalf("expected cached active quota hit: status=%d hits=%d", wCached.Code, quotaHits.Load())
 	}
 
 	// Explicit fresh=1 bypasses the quota TTL cache.

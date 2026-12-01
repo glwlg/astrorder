@@ -15,12 +15,19 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"astrorder.dev/app-server/internal/auth"
 	"astrorder.dev/app-server/internal/targetfs"
 )
 
-const maxJSONBody = 1024 * 1024
+const (
+	maxJSONBody          = 1024 * 1024
+	existsPathCacheTTL   = 15 * time.Second
+	existsPathCacheMax   = 1024
+	existsMaxConcurrency = 8
+)
 
 type Registration struct {
 	Kind   string `json:"kind"`
@@ -71,9 +78,85 @@ type Options struct {
 	StagingRoot string
 }
 
+type existsCacheOutcome uint8
+
+const (
+	existsOutcomeMissing existsCacheOutcome = iota
+	existsOutcomeFound
+	existsOutcomeForbidden
+	existsOutcomeDir
+)
+
+type existsCacheEntry struct {
+	expiresAt    time.Time
+	connectionID string
+	outcome      existsCacheOutcome
+	resolvedPath string
+}
+
+type existsPathCache struct {
+	mu      sync.Mutex
+	entries map[string]existsCacheEntry
+}
+
+func (c *existsPathCache) get(key string) (existsCacheEntry, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.entries == nil {
+		return existsCacheEntry{}, false
+	}
+	entry, ok := c.entries[key]
+	if !ok {
+		return existsCacheEntry{}, false
+	}
+	if time.Now().After(entry.expiresAt) {
+		delete(c.entries, key)
+		return existsCacheEntry{}, false
+	}
+	return entry, true
+}
+
+func (c *existsPathCache) set(key string, entry existsCacheEntry) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.entries == nil {
+		c.entries = make(map[string]existsCacheEntry)
+	}
+	if len(c.entries) >= existsPathCacheMax {
+		now := time.Now()
+		for k, v := range c.entries {
+			if now.After(v.expiresAt) {
+				delete(c.entries, k)
+			}
+		}
+		if len(c.entries) >= existsPathCacheMax {
+			c.entries = make(map[string]existsCacheEntry)
+		}
+	}
+	c.entries[key] = entry
+}
+
+func (c *existsPathCache) invalidateConnection(connectionID string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.entries == nil {
+		return
+	}
+	if connectionID == "" {
+		clear(c.entries)
+		return
+	}
+	for k, v := range c.entries {
+		if v.connectionID == connectionID {
+			delete(c.entries, k)
+		}
+	}
+}
+
 type Handler struct {
-	options   Options
-	worktrees worktreeLookupCache
+	options     Options
+	worktrees   worktreeLookupCache
+	existsCache existsPathCache
 }
 
 func NewHandler(options Options) http.Handler {
@@ -510,6 +593,11 @@ func (h *Handler) exists(response http.ResponseWriter, request *http.Request) er
 	if (strings.TrimSpace(payload.Workspace) == "" && strings.TrimSpace(payload.SessionID) == "") || len(payload.Paths) > 100 {
 		return &targetfs.Error{Status: 400, Code: "invalid_file_path", Detail: "Invalid file path"}
 	}
+	for _, raw := range payload.Paths {
+		if raw == "" || len(raw) > 1024 || strings.ContainsRune(raw, 0) {
+			return &targetfs.Error{Status: 400, Code: "invalid_file_path", Detail: "Invalid file path"}
+		}
+	}
 	resolved, err := h.resolve(request.Context(), payload.Workspace, payload.SessionID, payload.ConnectionID)
 	if err != nil && isWorkspaceOutOfScopeError(err) {
 		if wtResolved, ok := h.resolveLinkedWorktreeScope(request.Context(), payload.Workspace, payload.SessionID, payload.ConnectionID); ok {
@@ -520,36 +608,135 @@ func (h *Handler) exists(response http.ResponseWriter, request *http.Request) er
 	if err != nil {
 		return err
 	}
+
+	type itemResult struct {
+		exists       bool
+		resolvedPath string
+		err          error
+	}
+	results := make([]itemResult, len(payload.Paths))
+	if len(payload.Paths) > 0 {
+		shadowCount := len(targetfs.ShadowCheckoutsForRepo(resolved.ConnectionID, resolved.Workspace))
+		cachePrefix := resolved.ConnectionID + "\x00" + resolved.Workspace + "\x00" + payload.SessionID + "\x00" + strconv.Itoa(shadowCount) + "\x00"
+
+		var (
+			fallbackOnce sync.Once
+			preparedWT   *preparedWorktreeFallback
+		)
+		getFallback := func(ctx context.Context) *preparedWorktreeFallback {
+			fallbackOnce.Do(func() {
+				baseRes := resolved
+				if strings.TrimSpace(payload.SessionID) != "" {
+					if r, rErr := h.resolve(ctx, "", payload.SessionID, payload.ConnectionID); rErr == nil {
+						baseRes = r
+					}
+				}
+				anchorWS := resolved.Workspace
+				if baseRes.Workspace != "" {
+					anchorWS = baseRes.Workspace
+				}
+				preparedWT = h.prepareWorktreeFallback(ctx, baseRes, anchorWS, payload.SessionID, payload.ConnectionID)
+			})
+			return preparedWT
+		}
+
+		ctx := request.Context()
+		workers := existsMaxConcurrency
+		if len(payload.Paths) < workers {
+			workers = len(payload.Paths)
+		}
+		sem := make(chan struct{}, workers)
+		var wg sync.WaitGroup
+		for i, raw := range payload.Paths {
+			wg.Add(1)
+			go func(idx int, rawPath string) {
+				defer wg.Done()
+				candidate := targetfs.CleanPath(rawPath)
+				if !filepath.IsAbs(candidate) && !strings.HasPrefix(candidate, "/") {
+					candidate = joinTargetPath(resolved.Workspace, candidate)
+				}
+				cacheKey := cachePrefix + candidate
+				if cached, ok := h.existsCache.get(cacheKey); ok {
+					if cached.outcome == existsOutcomeFound {
+						results[idx] = itemResult{exists: true, resolvedPath: cached.resolvedPath}
+					}
+					return
+				}
+
+				select {
+				case sem <- struct{}{}:
+					defer func() { <-sem }()
+				case <-ctx.Done():
+					results[idx] = itemResult{err: ctx.Err()}
+					return
+				}
+
+				info, statErr := resolved.FileSystem.Stat(ctx, candidate)
+				if statErr == nil && !info.IsDir {
+					h.existsCache.set(cacheKey, existsCacheEntry{
+						expiresAt:    time.Now().Add(existsPathCacheTTL),
+						connectionID: resolved.ConnectionID,
+						outcome:      existsOutcomeFound,
+					})
+					results[idx] = itemResult{exists: true}
+					return
+				}
+				if statErr != nil && targetfs.IsNotFound(statErr) {
+					if match, found := getFallback(ctx).match(ctx, candidate); found {
+						h.existsCache.set(cacheKey, existsCacheEntry{
+							expiresAt:    time.Now().Add(existsPathCacheTTL),
+							connectionID: resolved.ConnectionID,
+							outcome:      existsOutcomeFound,
+							resolvedPath: match.ResolvedPath,
+						})
+						results[idx] = itemResult{exists: true, resolvedPath: match.ResolvedPath}
+						return
+					}
+					if ctx.Err() == nil {
+						h.existsCache.set(cacheKey, existsCacheEntry{
+							expiresAt:    time.Now().Add(existsPathCacheTTL),
+							connectionID: resolved.ConnectionID,
+							outcome:      existsOutcomeMissing,
+						})
+					}
+					return
+				}
+				if statErr != nil && targetfs.IsForbidden(statErr) {
+					h.existsCache.set(cacheKey, existsCacheEntry{
+						expiresAt:    time.Now().Add(existsPathCacheTTL),
+						connectionID: resolved.ConnectionID,
+						outcome:      existsOutcomeForbidden,
+					})
+					return
+				}
+				if statErr != nil {
+					results[idx] = itemResult{err: statErr}
+					return
+				}
+				// Directory paths are not files; skip them like forbidden/missing entries instead of failing the batch.
+				h.existsCache.set(cacheKey, existsCacheEntry{
+					expiresAt:    time.Now().Add(existsPathCacheTTL),
+					connectionID: resolved.ConnectionID,
+					outcome:      existsOutcomeDir,
+				})
+			}(i, raw)
+		}
+		wg.Wait()
+	}
+
 	existing := make([]string, 0)
 	resolvedMap := make(map[string]string)
-	for _, raw := range payload.Paths {
-		if raw == "" || len(raw) > 1024 || strings.ContainsRune(raw, 0) {
-			return &targetfs.Error{Status: 400, Code: "invalid_file_path", Detail: "Invalid file path"}
+	for i, res := range results {
+		if res.err != nil {
+			return res.err
 		}
-		candidate := targetfs.CleanPath(raw)
-		if !filepath.IsAbs(candidate) && !strings.HasPrefix(candidate, "/") {
-			candidate = joinTargetPath(resolved.Workspace, candidate)
-		}
-		info, statErr := resolved.FileSystem.Stat(request.Context(), candidate)
-		if statErr == nil && !info.IsDir {
+		if res.exists {
+			raw := payload.Paths[i]
 			existing = append(existing, raw)
-			continue
-		}
-		if statErr != nil && targetfs.IsNotFound(statErr) {
-			if match, found := h.resolveWorktreeFallback(request.Context(), candidate, resolved.Workspace, payload.SessionID, payload.ConnectionID); found {
-				existing = append(existing, raw)
-				resolvedMap[raw] = match.ResolvedPath
-				continue
+			if res.resolvedPath != "" {
+				resolvedMap[raw] = res.resolvedPath
 			}
-			continue
 		}
-		if statErr != nil && targetfs.IsForbidden(statErr) {
-			continue
-		}
-		if statErr != nil {
-			return statErr
-		}
-		return &targetfs.Error{Status: 400, Code: "invalid_file_path", Detail: "Invalid file path"}
 	}
 	respBody := map[string]any{"existing": existing}
 	if len(resolvedMap) > 0 {
@@ -914,6 +1101,10 @@ func (h *Handler) write(response http.ResponseWriter, request *http.Request) err
 }
 
 func (h *Handler) publish(ctx context.Context, event string, data map[string]any) error {
+	if event == "files.changed" {
+		connID, _ := data["connection_id"].(string)
+		h.existsCache.invalidateConnection(connID)
+	}
 	if h.options.Publisher == nil {
 		return nil
 	}

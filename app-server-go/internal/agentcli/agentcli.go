@@ -29,6 +29,7 @@ const (
 	invokePath            = "/api/v1/agent/invoke"
 	defaultRequestTimeout = 60 * time.Second
 	browserRequestTimeout = 30 * time.Minute
+	colabRequestTimeout   = 15 * time.Minute
 	defaultMaxBodyBytes   = int64(16_000_000)
 	defaultMaxErrorBytes  = int64(64 << 10)
 )
@@ -1433,6 +1434,8 @@ func invoke(ctx context.Context, capability string, payload map[string]any, envL
 			timeout = browserRequestTimeout
 		} else if strings.HasPrefix(capability, "ext.desktop-control.") {
 			timeout = 120 * time.Second
+		} else if strings.HasPrefix(capability, "ext.colab-compute.") {
+			timeout = colabRequestTimeout
 		}
 	}
 	requestContext, cancel := context.WithTimeout(ctx, timeout)

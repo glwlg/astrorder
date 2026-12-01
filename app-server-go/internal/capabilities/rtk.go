@@ -50,8 +50,11 @@ type RTKStatus struct {
 var versionRE = regexp.MustCompile(`[0-9]+\.[0-9]+\.[0-9]+[A-Za-z0-9._+-]*`)
 
 const (
-	hermesRTKPlugin = "rtk-rewrite"
-	rtkInstallURL   = "https://raw.githubusercontent.com/rtk-ai/rtk/refs/heads/master/install.sh"
+	hermesRTKPlugin             = "rtk-rewrite"
+	antigravityRTKPlugin        = "rtk"
+	antigravityRTKGeneratedRule = ".agents/rules/antigravity-rtk-rules.md"
+	antigravityRTKPluginJSON    = "{\n  \"name\": \"rtk\",\n  \"description\": \"RTK command output compression rules for Google Antigravity\"\n}\n"
+	rtkInstallURL               = "https://raw.githubusercontent.com/rtk-ai/rtk/refs/heads/master/install.sh"
 )
 
 // rtkAgentArgs are the official `rtk init` arguments for an agent.
@@ -62,6 +65,14 @@ func rtkAgentArgs(kind string, enable bool) ([]string, error) {
 		args = []string{"init", "-g", "--codex"}
 	case "hermes":
 		args = []string{"init", "-g", "--agent", "hermes"}
+	case "antigravity":
+		// RTK's Antigravity mode is project-scoped (`rtk init --agent antigravity`), writing
+		// `.agents/rules/antigravity-rtk-rules.md`; Astrorder runs it in a staging dir and
+		// installs the resulting official rules as a global Antigravity plugin under ~/.gemini/config/plugins/rtk/.
+		if enable {
+			return []string{"init", "--agent", "antigravity"}, nil
+		}
+		return nil, nil
 	default:
 		return nil, envtarget.Errorf(422, "Agent [%s] 暂不支持 RTK 热切换", kind)
 	}
@@ -71,12 +82,38 @@ func rtkAgentArgs(kind string, enable bool) ([]string, error) {
 	return args, nil
 }
 
-// rtkFiles are every file `rtk init` may create, change or remove.
+// rtkFiles are every file `rtk init` (or Astrorder's global plugin staging for Antigravity)
+// may create, change or remove.
 func rtkFiles(kind string, p envtarget.Paths) []string {
-	if kind == "codex" {
+	switch kind {
+	case "codex":
 		return []string{p.Codex + "/hooks.json", p.Codex + "/RTK.md", p.Codex + "/AGENTS.md"}
+	case "hermes":
+		return []string{p.Hermes + "/config.yaml", p.Hermes + "/plugins/" + hermesRTKPlugin + "/__init__.py", p.Hermes + "/plugins/" + hermesRTKPlugin + "/plugin.yaml"}
+	case "antigravity":
+		dir := p.Antigravity + "/plugins/" + antigravityRTKPlugin
+		return []string{dir + "/plugin.json", dir + "/rules/AGENTS.md", p.Antigravity + "/config.json"}
+	default:
+		return nil
 	}
-	return []string{p.Hermes + "/config.yaml", p.Hermes + "/plugins/" + hermesRTKPlugin + "/__init__.py", p.Hermes + "/plugins/" + hermesRTKPlugin + "/plugin.yaml"}
+}
+
+func antigravityRTKDisabledInConfig(data []byte) (bool, error) {
+	if len(strings.TrimSpace(string(data))) == 0 {
+		return false, nil
+	}
+	cfg, err := parseJSONMap(data)
+	if err != nil {
+		return false, err
+	}
+	entry := asMap(asMap(cfg["plugins"])[antigravityRTKPlugin])
+	if entry == nil {
+		return false, nil
+	}
+	if enabled, ok := entry["enabled"].(bool); ok && !enabled {
+		return true, nil
+	}
+	return false, nil
 }
 
 // rtkAgentState reads the agent's own files rather than trusting CLI output.
@@ -108,14 +145,30 @@ func rtkAgentState(kind string, p envtarget.Paths, files map[string][]byte) RTKA
 		}
 		return agent
 	case "antigravity":
-		return RTKAgent{Kind: "antigravity", Name: "Google Antigravity", Detail: "RTK 暂不支持 Antigravity"}
+		dir := p.Antigravity + "/plugins/" + antigravityRTKPlugin
+		manifestOK := files[dir+"/plugin.json"] != nil
+		rulesDoc := files[dir+"/rules/AGENTS.md"]
+		rulesOK := len(rulesDoc) > 0 && strings.Contains(strings.ToLower(string(rulesDoc)), "rtk")
+		disabledInCfg, err := antigravityRTKDisabledInConfig(files[p.Antigravity+"/config.json"])
+		if err != nil {
+			return RTKAgent{Kind: kind, Name: "Google Antigravity", Supported: true, Detail: "Antigravity 配置无法解析：" + err.Error()}
+		}
+		agent := RTKAgent{Kind: kind, Name: "Google Antigravity", Supported: true, Enabled: manifestOK && rulesOK && !disabledInCfg, Detail: "未启用（全局规则模式）"}
+		if agent.Enabled {
+			agent.Detail = "全局规则插件: " + dir
+		} else if manifestOK && rulesOK && disabledInCfg {
+			agent.Detail = "未启用（config.json 中已禁用 rtk 插件）"
+		} else if manifestOK || rulesOK {
+			agent.Detail = fmt.Sprintf("未启用（半启用：plugin.json=%t rules/AGENTS.md=%t）", manifestOK, rulesOK)
+		}
+		return agent
 	}
 	return RTKAgent{Kind: "grok", Name: "xAI Grok", Detail: "RTK 暂不支持 Grok"}
 }
 
 func (s *Service) rtkAgents(ctx context.Context, env envtarget.Env, p envtarget.Paths) ([]RTKAgent, error) {
 	var names []string
-	for _, kind := range []string{"codex", "hermes"} {
+	for _, kind := range []string{"codex", "hermes", "antigravity"} {
 		names = append(names, rtkFiles(kind, p)...)
 	}
 	files, err := env.ReadMany(ctx, names)
@@ -256,6 +309,11 @@ func (s *Service) SetRTKAgent(ctx context.Context, targetID, kind string, enable
 			return nil, envtarget.Errorf(422, "Hermes 配置无法解析，未执行 RTK 指令：%s", err)
 		}
 	}
+	if kind == "antigravity" {
+		if _, err := antigravityRTKDisabledInConfig(backup[paths.Antigravity+"/config.json"]); err != nil {
+			return nil, envtarget.Errorf(422, "Antigravity 配置无法解析，未执行 RTK 指令：%s", err)
+		}
+	}
 	restore := func() {
 		for _, file := range files {
 			if data, had := backup[file]; had {
@@ -267,14 +325,21 @@ func (s *Service) SetRTKAgent(ctx context.Context, targetID, kind string, enable
 	}
 	runCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
-	result, runErr := env.Run(runCtx, envtarget.Command{Name: exe, Args: args, Env: rtkEnv(kind, paths)})
-	if runErr != nil {
-		restore()
-		return nil, runErr
-	}
-	if result.Code != 0 {
-		restore()
-		return nil, envtarget.Errorf(500, "执行 RTK 指令失败：%s", tail(cleanOutput(result.Stderr, result.Stdout), 500))
+	if kind == "antigravity" {
+		if err := applyAntigravityRTK(runCtx, env, exe, paths, args, enable, backup); err != nil {
+			restore()
+			return nil, err
+		}
+	} else {
+		result, runErr := env.Run(runCtx, envtarget.Command{Name: exe, Args: args, Env: rtkEnv(kind, paths)})
+		if runErr != nil {
+			restore()
+			return nil, runErr
+		}
+		if result.Code != 0 {
+			restore()
+			return nil, envtarget.Errorf(500, "执行 RTK 指令失败：%s", tail(cleanOutput(result.Stderr, result.Stdout), 500))
+		}
 	}
 	after, err := s.rtkAgents(ctx, env, paths)
 	if err == nil {
@@ -291,11 +356,60 @@ func (s *Service) SetRTKAgent(ctx context.Context, targetID, kind string, enable
 	return s.rtkStatus(ctx, env, days, time.Now())
 }
 
+func applyAntigravityRTK(ctx context.Context, env envtarget.Env, exe string, paths envtarget.Paths, args []string, enable bool, backup map[string][]byte) error {
+	pluginDir := paths.Antigravity + "/plugins/" + antigravityRTKPlugin
+	if !enable {
+		return env.RemoveAll(ctx, pluginDir)
+	}
+	stageDir := paths.Antigravity + "/.rtk-stage-" + strconv.FormatInt(time.Now().UnixNano(), 36)
+	defer func() { _ = env.RemoveAll(ctx, stageDir) }()
+
+	result, runErr := env.Run(ctx, envtarget.Command{
+		Name: exe,
+		Args: args,
+		Dir:  stageDir,
+		Env:  rtkEnv("antigravity", paths),
+	})
+	if runErr != nil {
+		return runErr
+	}
+	if result.Code != 0 {
+		msg := tail(cleanOutput(result.Stderr, result.Stdout), 500)
+		if strings.Contains(strings.ToLower(msg), "antigravity") && strings.Contains(strings.ToLower(msg), "invalid") {
+			return envtarget.Errorf(500, "当前 RTK 版本暂不支持 --agent antigravity，请先升级 RTK：%s", msg)
+		}
+		return envtarget.Errorf(500, "执行 RTK 指令失败：%s", msg)
+	}
+
+	rulesData, err := env.Read(ctx, stageDir+"/"+antigravityRTKGeneratedRule)
+	if err != nil || len(strings.TrimSpace(string(rulesData))) == 0 {
+		return envtarget.Errorf(500, "RTK 未生成预期的 Antigravity 规则文件（%s）", antigravityRTKGeneratedRule)
+	}
+	if err := env.Write(ctx, pluginDir+"/plugin.json", []byte(antigravityRTKPluginJSON), 0o644); err != nil {
+		return err
+	}
+	if err := env.Write(ctx, pluginDir+"/rules/AGENTS.md", rulesData, 0o644); err != nil {
+		return err
+	}
+	cfgPath := paths.Antigravity + "/config.json"
+	if disabled, err := antigravityRTKDisabledInConfig(backup[cfgPath]); err == nil && disabled {
+		updated, uErr := setAntigravityPluginEnabled(backup[cfgPath], antigravityRTKPlugin, true)
+		if uErr != nil {
+			return uErr
+		}
+		if err := env.Write(ctx, cfgPath, updated, 0o644); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func rtkEnv(kind string, p envtarget.Paths) map[string]string {
 	env := map[string]string{"NO_COLOR": "1", "CI": "1"}
-	if kind == "codex" {
+	switch kind {
+	case "codex":
 		env["CODEX_HOME"] = p.Codex
-	} else {
+	case "hermes":
 		env["HERMES_HOME"] = p.Hermes
 	}
 	return env
@@ -327,7 +441,14 @@ dir="$HOME/.local/bin"; mkdir -p "$dir"
 tmp=$(mktemp); trap 'rm -f "$tmp"' EXIT
 unset RTK_SKIP_CHECKSUM
 curl -fsSL "$1" -o "$tmp"
-RTK_INSTALL_DIR="$dir" sh "$tmp"`
+RTK_INSTALL_DIR="$dir" sh "$tmp"
+path_line='export PATH="$HOME/.local/bin:$PATH"'
+if [ -f "$HOME/.zshenv" ] || command -v zsh >/dev/null 2>&1; then
+  grep -Fq '.local/bin' "$HOME/.zshenv" 2>/dev/null || printf '\n# Added by Astrorder RTK installer\n%s\n' "$path_line" >> "$HOME/.zshenv"
+fi
+if [ -f "$HOME/.profile" ]; then
+  grep -Fq '.local/bin' "$HOME/.profile" 2>/dev/null || printf '\n# Added by Astrorder RTK installer\n%s\n' "$path_line" >> "$HOME/.profile"
+fi`
 
 func (s *Service) installRTKBinary(ctx context.Context, env envtarget.Env) error {
 	if env.IsLocal() {

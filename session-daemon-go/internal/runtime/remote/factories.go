@@ -102,6 +102,7 @@ func NewRemoteCodexFactoryWithBatch(emit func(string, string, map[string]any, st
 					}
 				}
 			}
+			spec.AugmentUserPath = true
 			return transport.Start(ctx, spec)
 		}
 
@@ -159,6 +160,7 @@ func NewRemoteGrokFactory(emit func(string, string, map[string]any, string) erro
 		}
 
 		starter := func(ctx context.Context, spec sshtrans.CommandSpec) (grokrt.SSHSession, error) {
+			spec.AugmentUserPath = true
 			return transport.Start(ctx, spec)
 		}
 

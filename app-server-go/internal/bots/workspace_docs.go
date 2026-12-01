@@ -256,6 +256,15 @@ func (s *Service) StageUploadedFilesToInbox(ctx context.Context, bot BotProfile,
 	if len(files) == 0 {
 		return nil, fmt.Errorf("%w: 请至少选择一个要上传的文件", ErrInvalid)
 	}
+	nonEmpty := make([]UploadInput, 0, len(files))
+	for _, f := range files {
+		if len(f.Data) > 0 {
+			nonEmpty = append(nonEmpty, f)
+		}
+	}
+	if len(nonEmpty) == 0 {
+		return nil, fmt.Errorf("%w: 上传的文件内容为空", ErrInvalid)
+	}
 	botResolved, err := resolveBotFS(ctx, s.options.Resolver, bot.ConnectionID, bot.Workspace)
 	if err != nil {
 		return nil, fmt.Errorf("resolve bot workspace: %w", err)
@@ -265,12 +274,9 @@ func (s *Service) StageUploadedFilesToInbox(ctx context.Context, bot BotProfile,
 	if err != nil {
 		return nil, err
 	}
-	usedNames := make(map[string]int, len(files))
-	uploaded := make([]UploadedInboxFile, 0, len(files))
-	for _, f := range files {
-		if len(f.Data) == 0 {
-			continue
-		}
+	usedNames := make(map[string]int, len(nonEmpty))
+	uploaded := make([]UploadedInboxFile, 0, len(nonEmpty))
+	for _, f := range nonEmpty {
 		baseName := dedupeFileName(sanitizeFileName(f.Name), usedNames)
 		dstPath := joinTargetPath(bot.ConnectionID, inboxDir, baseName)
 		if _, err := botResolved.FileSystem.WriteAtomic(ctx, dstPath, bytes.NewReader(f.Data), 0o644); err != nil {
@@ -281,9 +287,6 @@ func (s *Service) StageUploadedFilesToInbox(ctx context.Context, bot BotProfile,
 			Path: dstPath,
 			Size: int64(len(f.Data)),
 		})
-	}
-	if len(uploaded) == 0 {
-		return nil, fmt.Errorf("%w: 上传的文件内容为空", ErrInvalid)
 	}
 	return uploaded, nil
 }

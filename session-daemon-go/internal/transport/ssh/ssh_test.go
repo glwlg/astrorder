@@ -6,6 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -134,6 +137,57 @@ func TestBuildRemoteCommand(t *testing.T) {
 		expected := "cd -- '/tmp/work space/测试'\\''dir' && exec '/opt/bin/agent 🚀' 'arg 1' 'arg'\\''2' '$VAR'"
 		if cmd != expected {
 			t.Fatalf("got %q, want %q", cmd, expected)
+		}
+	})
+
+	t.Run("with AugmentUserPath appends existing user bin dirs cleanly", func(t *testing.T) {
+		spec := ssh.CommandSpec{
+			AugmentUserPath: true,
+			Dir:             "/tmp",
+			Executable:      "/usr/bin/env",
+		}
+		cmd, err := ssh.BuildRemoteCommand(spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(cmd, `$HOME/.local/bin`) || !strings.HasSuffix(cmd, `cd -- '/tmp' && exec '/usr/bin/env'`) {
+			t.Fatalf("unexpected augmented remote command: %q", cmd)
+		}
+		if runtime.GOOS == "windows" {
+			return
+		}
+		fakeHome := t.TempDir()
+		localBin := filepath.Join(fakeHome, ".local", "bin")
+		cargoBin := filepath.Join(fakeHome, ".cargo", "bin")
+		if err := os.MkdirAll(localBin, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(cargoBin, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		// Seed PATH with cargoBin already present so we verify deduplication.
+		c := exec.Command("/bin/sh", "-c", cmd)
+		c.Env = []string{"HOME=" + fakeHome, "PATH=/usr/bin:/bin:" + cargoBin}
+		out, err := c.CombinedOutput()
+		if err != nil {
+			t.Fatalf("sh execution failed: %v\n%s", err, string(out))
+		}
+		envText := string(out)
+		if strings.Contains(envText, "_astr_p=") {
+			t.Fatalf("temporary loop variable leaked into process env:\n%s", envText)
+		}
+		var gotPath string
+		for _, line := range strings.Split(envText, "\n") {
+			if strings.HasPrefix(line, "PATH=") {
+				gotPath = strings.TrimPrefix(line, "PATH=")
+				break
+			}
+		}
+		if !strings.Contains(":"+gotPath+":", ":"+localBin+":") {
+			t.Fatalf("expected %s in PATH, got %q", localBin, gotPath)
+		}
+		if strings.Count(":"+gotPath+":", ":"+cargoBin+":") != 1 {
+			t.Fatalf("expected deduplicated %s in PATH, got %q", cargoBin, gotPath)
 		}
 	})
 }

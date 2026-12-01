@@ -9,6 +9,12 @@ import (
 type CommandSpec struct {
 	// Environment is an allowlisted provider-only stdin bootstrap, never argv.
 	Environment map[string]string
+	// AugmentUserPath appends existing standard user-local bin directories
+	// (such as $HOME/.local/bin and $HOME/.cargo/bin) to the remote PATH when
+	// not already present, so non-interactive SSH shells (e.g. zsh without
+	// ~/.zshenv PATH setup or bash skipping ~/.bashrc) can find user-installed
+	// CLI tools such as rtk, uv, and rg.
+	AugmentUserPath bool
 	// Executable is the binary or script path to execute on the remote host.
 	Executable string
 	// Args are the positional arguments passed to the executable.
@@ -16,6 +22,8 @@ type CommandSpec struct {
 	// Dir is the optional remote directory to change to before execution.
 	Dir string
 }
+
+const remoteUserPathBootstrap = `for _astr_p in "$HOME/.local/bin" "$HOME/.cargo/bin" "$HOME/.vite-plus/bin" "$HOME/.antigravity/bin" "$HOME/.grok/bin" "$HOME/go/bin" "/usr/local/go/bin"; do [ -d "$_astr_p" ] || continue; case ":${PATH:-}:" in *":$_astr_p:"*) ;; *) PATH="${PATH:+$PATH:}$_astr_p" ;; esac; done; unset _astr_p; export PATH; `
 
 // Validate checks the CommandSpec for safety and sanity, ensuring that
 // no switch injection occurs and credentials are not passed in argv.
@@ -75,6 +83,9 @@ func BuildRemoteCommand(spec CommandSpec) (string, error) {
 	}
 	var b strings.Builder
 	b.WriteString(prefix)
+	if spec.AugmentUserPath {
+		b.WriteString(remoteUserPathBootstrap)
+	}
 	if spec.Dir != "" {
 		b.WriteString("cd -- ")
 		b.WriteString(Quote(spec.Dir))

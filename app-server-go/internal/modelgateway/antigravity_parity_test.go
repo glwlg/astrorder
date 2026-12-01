@@ -106,15 +106,32 @@ func setupModelGatewayWithRuntime(t *testing.T, rt *stubRuntimeQueryServer) (*Ha
 	return raw.(*Handler), st, cleanup
 }
 
-func TestAntigravityNativeModelQuotaPausedByDefault(t *testing.T) {
+func TestAntigravityNativeModelQuotaActiveAccountByDefault(t *testing.T) {
 	var seenQuotaQueries int
 	rt := &stubRuntimeQueryServer{
 		queryNative: func(ctx context.Context, req *sessiondv1.NativeQueryRequest) (*sessiondv1.NativeQueryResponse, error) {
 			switch req.Query.(type) {
 			case *sessiondv1.NativeQueryRequest_AntigravityQuotaRead:
 				seenQuotaQueries++
-				t.Fatalf("AntigravityQuotaRead should not be called while paused")
-				return nil, nil
+				raw, _ := json.Marshal(map[string]any{
+					"provider": "antigravity",
+					"source":   "agy_cli_usage",
+					"plan":     "Google AI Pro",
+					"as_of":    "2026-12-01T03:00:00Z",
+					"groups": []map[string]any{
+						{
+							"name":        "Gemini Models",
+							"description": "Models within this group: Gemini 4 Neon",
+							"buckets": []map[string]any{
+								{"id": "gemini-5h", "name": "Five Hour Limit Remaining", "window": "5h", "used_percent": 15.0, "reset_at": int64(1796099600000)},
+							},
+						},
+					},
+				})
+				return &sessiondv1.NativeQueryResponse{
+					Target: req.Target,
+					Result: &sessiondv1.NativeJson{Schema: "antigravity.quota.read", Utf8Json: raw},
+				}, nil
 			case *sessiondv1.NativeQueryRequest_AntigravitySessionUsage:
 				raw, _ := json.Marshal(map[string]any{
 					"context_available": true,
@@ -154,14 +171,14 @@ func TestAntigravityNativeModelQuotaPausedByDefault(t *testing.T) {
 	w := httptest.NewRecorder()
 	h.handleGetModelQuota(w, httptest.NewRequest(http.MethodGet, "/api/v1/analytics/model-quota?model=antigravity%2Fgemini-4-neon&agent_id=local-antigravity", nil))
 	if w.Code != http.StatusOK {
-		t.Fatalf("expected HTTP 200 paused payload, got %d %s", w.Code, w.Body.String())
+		t.Fatalf("expected HTTP 200 active quota payload, got %d %s", w.Code, w.Body.String())
 	}
 	var resp map[string]any
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatal(err)
 	}
-	if resp["paused"] != true || len(resp["accounts"].([]any)) != 0 || seenQuotaQueries != 0 {
-		t.Fatalf("expected paused=true with 0 accounts and 0 daemon calls, got resp=%+v calls=%d", resp, seenQuotaQueries)
+	if resp["paused"] == true || seenQuotaQueries != 1 || len(resp["accounts"].([]any)) != 1 {
+		t.Fatalf("expected active-account quota via AntigravityQuotaRead, got resp=%+v calls=%d", resp, seenQuotaQueries)
 	}
 
 	// Local SQLite session context/token usage remains enabled.

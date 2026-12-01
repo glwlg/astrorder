@@ -2,6 +2,7 @@ package sessions
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -100,60 +101,111 @@ func (h *Handler) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 			h.rollbackPreparedWorktree(ctx, prepared)
 		}
 	}()
-	req := &sessiondv1.CreateSessionRequest{
-		Meta:   newCommandMeta("", ""),
-		Target: target,
-	}
 	kind, _ := agent["kind"].(string)
-	switch kind {
-	case "codex":
-		req.Options = &sessiondv1.CreateSessionRequest_Codex{
-			Codex: &sessiondv1.CodexCreateOptions{
-				Cwd:             workspace,
-				ParentSessionId: optString(payload.ParentSessionID),
-				Model:           optString(payload.Model),
-				Provider:        optString(payload.Provider),
-				Effort:          optString(payload.Effort),
-			},
+	effectiveProvider := strings.TrimSpace(payload.Provider)
+	effectiveModel := strings.TrimSpace(payload.Model)
+	effectiveEffort := strings.TrimSpace(payload.Effort)
+	usedRememberedChoice := false
+
+	if effectiveProvider == "" && effectiveModel == "" && effectiveEffort == "" && payload.ParentSessionID == "" && !payload.Ephemeral {
+		if remembered, ok := h.getAgentLastModelChoice(ctx, payload.AgentID); ok {
+			effectiveProvider = remembered.Provider
+			effectiveModel = remembered.Model
+			effectiveEffort = remembered.Effort
+			if (kind == "antigravity" || kind == "antigravity-ssh") && effectiveProvider != "" && effectiveProvider != "antigravity" {
+				effectiveProvider = "antigravity"
+			}
+			usedRememberedChoice = true
 		}
-	case "hermes":
-		hermesFields := map[string]any{"cwd": workspace}
-		if t := strings.TrimSpace(payload.Title); t != "" {
-			hermesFields["title"] = t
+	}
+
+	buildCreateReq := func(provider, model, effort string) (*sessiondv1.CreateSessionRequest, int, string) {
+		req := &sessiondv1.CreateSessionRequest{
+			Meta:   newCommandMeta("", ""),
+			Target: target,
 		}
-		native, _ := encodeNativeJSON("hermes.create.v1", hermesFields)
-		req.Options = &sessiondv1.CreateSessionRequest_Hermes{
-			Hermes: &sessiondv1.HermesCreateOptions{
-				ParentSessionId: optString(payload.ParentSessionID),
-				Model:           optString(payload.Model),
-				Provider:        optString(payload.Provider),
-				Effort:          optString(payload.Effort),
-				NativeOptions:   native,
-			},
+		switch kind {
+		case "codex", "codex-ssh":
+			req.Options = &sessiondv1.CreateSessionRequest_Codex{
+				Codex: &sessiondv1.CodexCreateOptions{
+					Cwd:             workspace,
+					ParentSessionId: optString(payload.ParentSessionID),
+					Model:           optString(model),
+					Provider:        optString(provider),
+					Effort:          optString(effort),
+				},
+			}
+		case "hermes", "ssh":
+			hermesFields := map[string]any{"cwd": workspace}
+			if t := strings.TrimSpace(payload.Title); t != "" {
+				hermesFields["title"] = t
+			}
+			native, _ := encodeNativeJSON("hermes.create.v1", hermesFields)
+			req.Options = &sessiondv1.CreateSessionRequest_Hermes{
+				Hermes: &sessiondv1.HermesCreateOptions{
+					ParentSessionId: optString(payload.ParentSessionID),
+					Model:           optString(model),
+					Provider:        optString(provider),
+					Effort:          optString(effort),
+					NativeOptions:   native,
+				},
+			}
+		case "antigravity", "antigravity-ssh":
+			if provider != "" && provider != "antigravity" {
+				return nil, 422, "Antigravity requires its native provider"
+			}
+			agyEffort := effort
+			if model != "" {
+				agyEffort = ""
+			}
+			req.Options = &sessiondv1.CreateSessionRequest_Antigravity{
+				Antigravity: &sessiondv1.AntigravityCreateOptions{
+					Cwd:             workspace,
+					Model:           optString(model),
+					Effort:          optString(agyEffort),
+					ParentSessionId: optString(payload.ParentSessionID),
+				},
+			}
+		case "grok", "grok-ssh":
+			req.Options = &sessiondv1.CreateSessionRequest_Grok{
+				Grok: &sessiondv1.GrokCreateOptions{
+					Cwd:    workspace,
+					Model:  optString(model),
+					Effort: optString(effort),
+				},
+			}
+		default:
+			return nil, http.StatusBadRequest, "Unsupported agent kind: " + kind
 		}
-	case "antigravity", "antigravity-ssh":
-		if payload.Provider != "" && payload.Provider != "antigravity" {
-			writeJSONError(w, 422, "Antigravity requires its native provider")
-			return
-		}
-		agyEffort := payload.Effort
-		if payload.Model != "" {
-			agyEffort = ""
-		}
-		req.Options = &sessiondv1.CreateSessionRequest_Antigravity{Antigravity: &sessiondv1.AntigravityCreateOptions{Cwd: workspace, Model: optString(payload.Model), Effort: optString(agyEffort), ParentSessionId: optString(payload.ParentSessionID)}}
-	case "grok":
-		req.Options = &sessiondv1.CreateSessionRequest_Grok{
-			Grok: &sessiondv1.GrokCreateOptions{
-				Cwd:    workspace,
-				Model:  optString(payload.Model),
-				Effort: optString(payload.Effort),
-			},
-		}
-	default:
-		writeJSONError(w, http.StatusBadRequest, "Unsupported agent kind: "+kind)
+		return req, 0, ""
+	}
+
+	req, statusCode, errMsg := buildCreateReq(effectiveProvider, effectiveModel, effectiveEffort)
+	if statusCode != 0 {
+		writeJSONError(w, statusCode, errMsg)
 		return
 	}
 	receipt, err := h.client.Session.CreateSession(ctx, req)
+	if usedRememberedChoice && shouldRetryCreateWithoutRememberedChoice(ctx, receipt, err) {
+		slog.Warn("remembered agent model choice rejected on session create; falling back to native default",
+			"agent_id", payload.AgentID,
+			"provider", effectiveProvider,
+			"model", effectiveModel,
+			"effort", effectiveEffort,
+			"error", err,
+		)
+		fallbackReq, _, _ := buildCreateReq("", "", "")
+		fallbackReceipt, fallbackErr := h.client.Session.CreateSession(ctx, fallbackReq)
+		if fallbackErr == nil && confirmedReceipt(fallbackReceipt) == nil {
+			h.clearAgentLastModelChoice(ctx, payload.AgentID)
+			receipt = fallbackReceipt
+			err = nil
+			effectiveProvider = ""
+			effectiveModel = ""
+			effectiveEffort = ""
+			usedRememberedChoice = false
+		}
+	}
 	if err != nil {
 		writeJSONError(w, http.StatusBadGateway, "Daemon create session failed: "+err.Error())
 		return
@@ -173,6 +225,13 @@ func (h *Handler) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 	if sessionID == "" {
 		writeJSONError(w, http.StatusBadGateway, "Daemon returned no session ID")
 		return
+	}
+	appliedEffort := effectiveEffort
+	if usedRememberedChoice && effectiveEffort != "" {
+		connID := stringValue(agent, "connection_id")
+		if !h.applyRememberedEffortIfNeeded(ctx, payload.AgentID, sessionID, connID, kind, effectiveModel, effectiveEffort) {
+			appliedEffort = ""
+		}
 	}
 	title := payload.Title
 	status, err := nativeStatus(receipt.Status)
@@ -202,6 +261,19 @@ func (h *Handler) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 		"history_state": "available",
 		"native_kind":   "rpc",
 		"updated_at":    now,
+	}
+	if effectiveModel != "" {
+		bindProvider := effectiveProvider
+		if bindProvider == "" && (kind == "antigravity" || kind == "antigravity-ssh") {
+			bindProvider = "antigravity"
+		}
+		if bindProvider != "" {
+			sessionRow["selected_model_provider"] = bindProvider
+		}
+		sessionRow["selected_model"] = effectiveModel
+	}
+	if appliedEffort != "" {
+		sessionRow["selected_reasoning_effort"] = appliedEffort
 	}
 	if prepared != nil && prepared.isLinked() {
 		sessionRow["worktree_root_workspace"] = prepared.RootWorkspace

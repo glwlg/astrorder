@@ -68,6 +68,7 @@ func NewRemoteHermesFactory(emit func(string, string, map[string]any, string) er
 				spec.Executable = "/bin/sh"
 				spec.Args = []string{"-c", `p="$1"; if [ "$p" = hermes ]; then p=$(command -v hermes) || p=""; if [ -z "$p" ]; then for candidate in "$HOME/.local/bin/hermes" "$HOME/.hermes/bin/hermes"; do if [ -x "$candidate" ]; then p="$candidate"; break; fi; done; fi; fi; if [ -z "$p" ]; then printf 'Hermes launcher not found\n' >&2; exit 127; fi; shift; exec python3 -c "$1" "$p" "$2" "$3"`, "astrorder-hermes", launcher, hermesRelayBootstrap, profile, hermesOwnerRelay}
 			}
+			spec.AugmentUserPath = true
 			return transport.Start(ctx, spec)
 		}
 

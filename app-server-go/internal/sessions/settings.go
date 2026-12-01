@@ -420,6 +420,7 @@ func (h *Handler) handleSetSessionModel(w http.ResponseWriter, r *http.Request, 
 			confirmedEffort = strings.TrimSpace(*readback.Effort)
 		}
 		_, _ = h.store.SetSessionReasoningBinding(ctx, payload.AgentID, sessionID, confirmedEffort)
+		h.saveAgentLastModelChoice(ctx, payload.AgentID, confirmedProvider, confirmedModel, confirmedEffort)
 		if confirmedEffort != "" {
 			respBody["effort"] = confirmedEffort
 		} else {
@@ -435,6 +436,12 @@ func (h *Handler) handleSetSessionModel(w http.ResponseWriter, r *http.Request, 
 				respBody["supported_efforts"] = se
 			}
 		}
+	} else {
+		confirmedEffort := ""
+		if readback.Effort != nil {
+			confirmedEffort = strings.TrimSpace(*readback.Effort)
+		}
+		h.saveAgentLastModelChoice(ctx, payload.AgentID, confirmedProvider, confirmedModel, confirmedEffort)
 	}
 	writeJSON(w, http.StatusOK, respBody)
 }
@@ -510,11 +517,16 @@ func (h *Handler) handleSetSessionReasoning(w http.ResponseWriter, r *http.Reque
 	respBody := map[string]any{
 		"effort": readEffort,
 	}
+	prevChoice, _ := h.getAgentLastModelChoice(ctx, payload.AgentID)
+	rememberProvider := prevChoice.Provider
+	rememberModel := prevChoice.Model
+	if readback.Provider != nil && strings.TrimSpace(*readback.Provider) != "" {
+		rememberProvider = strings.TrimSpace(*readback.Provider)
+	}
 	if readback.Model != nil && strings.TrimSpace(*readback.Model) != "" {
-		readProvider := ""
-		if readback.Provider != nil {
-			readProvider = strings.TrimSpace(*readback.Provider)
-		}
+		readModel := strings.TrimSpace(*readback.Model)
+		rememberModel = readModel
+		readProvider := rememberProvider
 		isAntigravity := readProvider == "antigravity"
 		if !isAntigravity {
 			if agent, aErr := h.store.GetAgent(ctx, payload.AgentID); aErr == nil && agent != nil {
@@ -526,11 +538,13 @@ func (h *Handler) handleSetSessionReasoning(w http.ResponseWriter, r *http.Reque
 			if readProvider == "" {
 				readProvider = "antigravity"
 			}
-			_, _ = h.store.SetSessionModelBinding(ctx, payload.AgentID, sessionID, readProvider, strings.TrimSpace(*readback.Model))
+			rememberProvider = readProvider
+			_, _ = h.store.SetSessionModelBinding(ctx, payload.AgentID, sessionID, readProvider, readModel)
 			respBody["provider"] = readProvider
-			respBody["model"] = strings.TrimSpace(*readback.Model)
+			respBody["model"] = readModel
 		}
 	}
+	h.saveAgentLastModelChoice(ctx, payload.AgentID, rememberProvider, rememberModel, readEffort)
 	writeJSON(w, http.StatusOK, respBody)
 }
 
