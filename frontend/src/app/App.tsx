@@ -6,6 +6,7 @@ import { useMediaQuery } from '@mantine/hooks'
 import { useQueryClient } from '@tanstack/react-query'
 import { ApiError } from '../api/client'
 import { AuthPage } from '../components/AuthPage'
+import { DesktopTitleBar } from '../components/DesktopTitleBar'
 import { AppShellLayout } from './AppShellLayout'
 import { useAuthSession, useBootstrap } from '../hooks/useAstrorderData'
 import { useServerOutboxSync } from '../hooks/useServerOutboxSync'
@@ -398,57 +399,66 @@ export default function App() {
   const navigate = useNavigate()
   useShortcutHandlers({ refresh: () => window.location.reload() }, true)
 
-  if (auth.isLoading) return <LoadingPage label="正在检查登录状态…" />
+  const body = (() => {
+    if (auth.isLoading) return <LoadingPage label="正在检查登录状态…" />
 
-  // Handle /auth/qr and /auth/qr/scan routes after auth check, before bootstrap
-  if (location.pathname === '/auth/qr') {
-    return (
-      <Suspense fallback={<RouteSuspenseFallback />}>
-        <QrAuthorizePage
-          key={location.key}
-          authenticated={Boolean(auth.data?.authenticated)}
-          onAuthenticated={() => {
-            void queryClient.invalidateQueries({ queryKey: ['astrorder', 'auth-session'] })
-          }}
-          onDone={() => navigate('/chat')}
-        />
-      </Suspense>
-    )
-  }
-
-  if (location.pathname === '/auth/qr/scan') {
-    if (!auth.data?.authenticated) {
+    // Handle /auth/qr and /auth/qr/scan routes after auth check, before bootstrap
+    if (location.pathname === '/auth/qr') {
       return (
+        <Suspense fallback={<RouteSuspenseFallback />}>
+          <QrAuthorizePage
+            key={location.key}
+            authenticated={Boolean(auth.data?.authenticated)}
+            onAuthenticated={() => {
+              void queryClient.invalidateQueries({ queryKey: ['astrorder', 'auth-session'] })
+            }}
+            onDone={() => navigate('/chat')}
+          />
+        </Suspense>
+      )
+    }
+
+    if (location.pathname === '/auth/qr/scan') {
+      if (!auth.data?.authenticated) {
+        return (
+          <AuthPage
+            initialError={auth.error}
+            onAuthenticated={() => {
+              void queryClient.invalidateQueries({ queryKey: ['astrorder', 'auth-session'] })
+            }}
+          />
+        )
+      }
+      return (
+        <Suspense fallback={<RouteSuspenseFallback />}>
+          <QrScanPage onDone={() => navigate('/chat')} />
+        </Suspense>
+      )
+    }
+
+    if (auth.data?.authenticated) return <AuthenticatedApp />
+
+    return (
+      <>
+        {auth.error && !auth.data && (
+          <Alert className="auth-service-alert" color="yellow" variant="light" icon={<IconLoader2 size={17} />}>
+            连接服务时出现异常，你仍可尝试重新登录。
+          </Alert>
+        )}
         <AuthPage
           initialError={auth.error}
           onAuthenticated={() => {
             void queryClient.invalidateQueries({ queryKey: ['astrorder', 'auth-session'] })
           }}
         />
-      )
-    }
-    return (
-      <Suspense fallback={<RouteSuspenseFallback />}>
-        <QrScanPage onDone={() => navigate('/chat')} />
-      </Suspense>
+      </>
     )
-  }
-
-  if (auth.data?.authenticated) return <AuthenticatedApp />
+  })()
 
   return (
     <>
-      {auth.error && !auth.data && (
-        <Alert className="auth-service-alert" color="yellow" variant="light" icon={<IconLoader2 size={17} />}>
-          连接服务时出现异常，你仍可尝试重新登录。
-        </Alert>
-      )}
-      <AuthPage
-        initialError={auth.error}
-        onAuthenticated={() => {
-          void queryClient.invalidateQueries({ queryKey: ['astrorder', 'auth-session'] })
-        }}
-      />
+      <DesktopTitleBar />
+      {body}
     </>
   )
 }

@@ -32,6 +32,28 @@ func sanitizeSettingsTab(tab string) string {
 	return ""
 }
 
+func bindWindowStateEvents(win *application.WebviewWindow) {
+	if win == nil {
+		return
+	}
+	emit := func(maximized bool) {
+		val := "false"
+		if maximized {
+			val = "true"
+		}
+		win.ExecJS("window.dispatchEvent(new CustomEvent('astrorder:window-state',{detail:{maximized:" + val + "}}))")
+	}
+	win.OnWindowEvent(events.Common.WindowMaximise, func(_ *application.WindowEvent) {
+		emit(true)
+	})
+	win.OnWindowEvent(events.Common.WindowUnMaximise, func(_ *application.WindowEvent) {
+		emit(false)
+	})
+	win.OnWindowEvent(events.Common.WindowRestore, func(_ *application.WindowEvent) {
+		emit(win.IsMaximised())
+	})
+}
+
 func (s *ShellService) OpenSettings(tab string) error {
 	if s.app == nil {
 		return errors.New("desktop application not available")
@@ -46,15 +68,18 @@ func (s *ShellService) OpenSettings(tab string) error {
 	win := s.settingsWindow
 	if win == nil {
 		win = s.app.Window.NewWithOptions(application.WebviewWindowOptions{
-			Name:           "settings",
-			Title:          "星序 · 设置",
-			Width:          1280,
-			Height:         820,
-			MinWidth:       960,
-			MinHeight:      620,
-			URL:            targetURL,
-			EnableFileDrop: true,
+			Name:             "settings",
+			Title:            "星序 · 设置",
+			Width:            1280,
+			Height:           820,
+			MinWidth:         960,
+			MinHeight:        620,
+			URL:              targetURL,
+			Frameless:        true,
+			BackgroundColour: application.NewRGB(226, 224, 214),
+			EnableFileDrop:   true,
 		})
+		bindWindowStateEvents(win)
 		win.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
 			if s.quitting == nil || !s.quitting.Load() {
 				win.Hide()

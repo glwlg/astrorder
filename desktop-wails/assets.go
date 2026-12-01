@@ -60,6 +60,7 @@ window.astrorderDesktop = Object.freeze({
 });
 installExternalLinks(window, window.astrorderDesktop.openExternal);
 document.documentElement.classList.add('is-desktop-app');
+document.documentElement.classList.add('has-custom-titlebar');
 // No-op unless the shell was started with --smoke-report.
 void svc.ReportReady();
 `

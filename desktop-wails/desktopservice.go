@@ -18,21 +18,26 @@ func requireWindow(ctx context.Context, expected *application.WebviewWindow) err
 	return nil
 }
 
-func (d *DesktopService) requireAppWindow(ctx context.Context) error {
+func (d *DesktopService) callerAppWindow(ctx context.Context) (*application.WebviewWindow, error) {
 	caller, ok := ctx.Value(application.WindowKey).(application.Window)
 	if !ok {
-		return errors.New("desktop capability is not available to this window")
+		return nil, errors.New("desktop capability is not available to this window")
 	}
 	if d.shell.window != nil && caller.ID() == d.shell.window.ID() {
-		return nil
+		return d.shell.window, nil
 	}
 	d.shell.settingsMu.Lock()
 	settingsWin := d.shell.settingsWindow
 	d.shell.settingsMu.Unlock()
 	if settingsWin != nil && caller.ID() == settingsWin.ID() {
-		return nil
+		return settingsWin, nil
 	}
-	return errors.New("desktop capability is not available to this window")
+	return nil, errors.New("desktop capability is not available to this window")
+}
+
+func (d *DesktopService) requireAppWindow(ctx context.Context) error {
+	_, err := d.callerAppWindow(ctx)
+	return err
 }
 
 func (d *DesktopService) Status(ctx context.Context) (map[string]any, error) {
@@ -84,30 +89,39 @@ func (d *DesktopService) FocusMain(ctx context.Context, path string) error {
 	return d.shell.FocusMain(path)
 }
 func (d *DesktopService) Minimize(ctx context.Context) error {
-	if err := requireWindow(ctx, d.shell.window); err != nil {
+	win, err := d.callerAppWindow(ctx)
+	if err != nil {
 		return err
 	}
-	d.shell.Minimize()
+	win.Minimise()
 	return nil
 }
 func (d *DesktopService) Maximize(ctx context.Context) (bool, error) {
-	if err := requireWindow(ctx, d.shell.window); err != nil {
+	win, err := d.callerAppWindow(ctx)
+	if err != nil {
 		return false, err
 	}
-	return d.shell.Maximize(), nil
+	win.ToggleMaximise()
+	return win.IsMaximised(), nil
 }
 func (d *DesktopService) Close(ctx context.Context) error {
-	if err := requireWindow(ctx, d.shell.window); err != nil {
+	win, err := d.callerAppWindow(ctx)
+	if err != nil {
 		return err
 	}
-	d.shell.Close()
+	if win == d.shell.window {
+		d.shell.Close()
+		return nil
+	}
+	win.Hide()
 	return nil
 }
 func (d *DesktopService) IsMaximized(ctx context.Context) (bool, error) {
-	if err := requireWindow(ctx, d.shell.window); err != nil {
+	win, err := d.callerAppWindow(ctx)
+	if err != nil {
 		return false, err
 	}
-	return d.shell.IsMaximized(), nil
+	return win.IsMaximised(), nil
 }
 func (d *DesktopService) IsForeground(ctx context.Context) (bool, error) {
 	if err := d.requireAppWindow(ctx); err != nil {

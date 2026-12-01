@@ -128,15 +128,18 @@ func main() {
 	}
 
 	service.window = app.Window.NewWithOptions(application.WebviewWindowOptions{
-		Name:           "main",
-		Title:          "星序",
-		Width:          1440,
-		Height:         900,
-		MinWidth:       960,
-		MinHeight:      640,
-		URL:            startURL,
-		EnableFileDrop: true,
+		Name:             "main",
+		Title:            "星序",
+		Width:            1440,
+		Height:           900,
+		MinWidth:         960,
+		MinHeight:        640,
+		URL:              startURL,
+		Frameless:        true,
+		BackgroundColour: application.NewRGB(226, 224, 214),
+		EnableFileDrop:   true,
 	})
+	bindWindowStateEvents(service.window)
 
 	service.window.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
 		if !quitting.Load() {
