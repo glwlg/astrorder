@@ -1,19 +1,19 @@
 import { Component, Suspense, lazy, useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Button, Center, Group, Loader, Paper, SegmentedControl, Stack, Tabs, Text } from '@mantine/core'
 import {
-  IconActivityHeartbeat,
-  IconAdjustmentsHorizontal,
   IconArrowLeft,
   IconChevronRight,
-  IconPlugConnected,
 } from '@tabler/icons-react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import {
+  ActivityHeartbeatIcon,
   ChartLineUpIcon,
   CpuIcon,
+  DesktopIcon,
   GlobeHemisphereWestIcon,
   KeyboardIcon,
   LightningIcon,
+  PlugConnectedIcon,
   PuzzlePieceIcon,
   SlidersHorizontalIcon,
 } from '../../components/workbenchIcons'
@@ -198,7 +198,7 @@ export function SettingsWorkbench({
 
   return (
     <SettingsModeContext.Provider value={{ mode: effectiveMode, setMode, officeLocked: isOfficeProfile, managedByWorkbench: true }}>
-      <Suspense fallback={<Center style={{ flex: 1 }}><Loader size="sm" color="dark" /></Center>}>
+      <Suspense fallback={<Center style={{ flex: 1 }}><Loader size="sm" color="var(--st-muted)" /></Center>}>
         <Tabs
           value={effectiveTab}
           onChange={(value) => value && onTabChange(value)}
@@ -231,24 +231,24 @@ export function SettingsWorkbench({
               </div>
             )}
 
-            <Tabs.Tab value="general" leftSection={<IconAdjustmentsHorizontal size={16} stroke={1.7} />}>
+            <Tabs.Tab value="general" leftSection={<SlidersHorizontalIcon size={18} />}>
               常规与外观
             </Tabs.Tab>
-            <Tabs.Tab value="models" leftSection={<CpuIcon size={16} />}>
+            <Tabs.Tab value="models" leftSection={<CpuIcon size={18} />}>
               AI 供应商
             </Tabs.Tab>
             {integrationsPluginEnabled && (
-              <Tabs.Tab value="integrations" leftSection={<IconPlugConnected size={16} stroke={1.7} />}>
+              <Tabs.Tab value="integrations" leftSection={<PlugConnectedIcon size={18} />}>
                 {isOfficeProfile ? '常用网站' : '常用集成'}
               </Tabs.Tab>
             )}
-            <Tabs.Tab value="shortcuts" leftSection={<KeyboardIcon size={16} />}>
+            <Tabs.Tab value="shortcuts" leftSection={<KeyboardIcon size={18} />}>
               快捷键
             </Tabs.Tab>
-            <Tabs.Tab value="plugins" leftSection={<PuzzlePieceIcon size={16} />}>
+            <Tabs.Tab value="plugins" leftSection={<PuzzlePieceIcon size={18} />}>
               {isOfficeProfile ? '功能开关' : '功能与插件'}
             </Tabs.Tab>
-            <Tabs.Tab value="diagnostics" leftSection={<IconActivityHeartbeat size={16} stroke={1.7} />}>
+            <Tabs.Tab value="diagnostics" leftSection={<ActivityHeartbeatIcon size={18} />}>
               诊断与性能
             </Tabs.Tab>
 
@@ -256,18 +256,18 @@ export function SettingsWorkbench({
               <>
                 <div className="settings-nav-group-divider" aria-hidden="true" />
                 <div className="settings-nav-group-label">高级与开发配置</div>
-                <Tabs.Tab value="connections" leftSection={<SlidersHorizontalIcon size={16} />}>
+                <Tabs.Tab value="connections" leftSection={<DesktopIcon size={18} />}>
                   环境与 Agent 连接
                 </Tabs.Tab>
-                <Tabs.Tab value="skills" leftSection={<LightningIcon size={16} />}>
+                <Tabs.Tab value="skills" leftSection={<LightningIcon size={18} />}>
                   能力中心
                 </Tabs.Tab>
                 {commandCompressionEnabled && (
-                  <Tabs.Tab value="rtk" leftSection={<ChartLineUpIcon size={16} />}>
+                  <Tabs.Tab value="rtk" leftSection={<ChartLineUpIcon size={18} />}>
                     命令输出压缩
                   </Tabs.Tab>
                 )}
-                <Tabs.Tab value="network" leftSection={<GlobeHemisphereWestIcon size={16} />}>
+                <Tabs.Tab value="network" leftSection={<GlobeHemisphereWestIcon size={18} />}>
                   网络与远程访问
                 </Tabs.Tab>
               </>
@@ -347,7 +347,17 @@ class SettingsErrorBoundary extends Component<
     if (this.state.error) {
       return (
         <Center style={{ flex: 1, padding: 24 }}>
-          <Paper withBorder radius="md" p="lg" maw={480}>
+          <Paper
+            withBorder
+            radius="md"
+            p="lg"
+            maw={480}
+            style={{
+              background: 'var(--st-paper)',
+              borderColor: 'var(--st-hairline)',
+              boxShadow: 'var(--st-card-shadow, var(--astr-shadow-soft))',
+            }}
+          >
             <Stack gap="sm">
               <Text fw={700} size="sm">设置页面渲染异常</Text>
               <Text size="xs" c="dimmed" style={{ wordBreak: 'break-word' }}>

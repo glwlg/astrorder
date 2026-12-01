@@ -1,6 +1,8 @@
 .agent-usage-scroll {
   flex: 1;
   min-height: 0;
+  background: var(--astr-bg);
+  color: var(--astr-text);
 }
 
 .agent-usage-content {
@@ -12,11 +14,28 @@
 .agent-usage-range {
   margin: 18px 0;
   max-width: 100%;
+  background: var(--astr-trough-bg, var(--astr-surface-muted));
+  border: 1px solid var(--astr-key-border, var(--astr-border));
+  box-shadow: var(--astr-well-shadow, none);
+}
+
+.agent-usage-range .mantine-SegmentedControl-indicator {
+  background: var(--astr-key-face, var(--astr-surface));
+  border: 1px solid var(--astr-key-border, var(--astr-border));
+  border-bottom-color: var(--astr-key-bottom, var(--astr-border));
+  box-shadow: var(--astr-key-highlight, none), 0 1px 2px rgb(24 23 19 / 10%);
+}
+
+:root[data-mantine-color-scheme='dark'] .agent-usage-range .mantine-SegmentedControl-indicator {
+  box-shadow: var(--astr-key-highlight, none), 0 1px 3px rgb(0 0 0 / 42%);
 }
 
 .agent-usage-metric,
 .agent-usage-panel {
   min-width: 0;
+  background: var(--astr-surface);
+  border-color: var(--astr-chassis-rim, var(--astr-border));
+  box-shadow: var(--astr-shadow-soft, none);
 }
 
 .agent-usage-capability {
@@ -80,4 +99,11 @@
 .mobile-workspace .agent-usage-content .mantine-TableScrollContainer-scrollContainer {
   max-width: 100%;
   -webkit-overflow-scrolling: touch;
+}
+
+@media (forced-colors: active) {
+  .agent-usage-metric,
+  .agent-usage-panel {
+    border: 1px solid ButtonBorder;
+  }
 }

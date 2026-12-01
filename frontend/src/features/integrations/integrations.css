@@ -33,19 +33,43 @@
   color: var(--astr-muted);
   border: 1px solid transparent;
   border-radius: 11px;
+  transition: background-color 140ms ease, border-color 140ms ease, box-shadow 140ms ease, color 140ms ease, transform 120ms ease;
 }
 
-.sidebar-integrations-nav .sidebar-nav-link:hover {
-  background: color-mix(in oklab, var(--astr-selected) 58%, transparent);
+.sidebar-integrations-nav .sidebar-nav-link:not([data-active='true'], .active):hover {
+  background: color-mix(in oklab, var(--astr-surface) 72%, transparent);
+  border-color: color-mix(in oklab, var(--astr-key-border, var(--astr-border)) 75%, transparent);
   color: var(--astr-text);
+}
+
+.sidebar-integrations-nav .sidebar-nav-link:active {
+  transform: translateY(1px);
 }
 
 .sidebar-integrations-nav .sidebar-nav-link[data-active='true'],
 .sidebar-integrations-nav .sidebar-nav-link.active {
-  color: var(--astr-blue) !important;
-  background: var(--astr-surface) !important;
-  border-color: var(--astr-border);
-  box-shadow: var(--astr-shadow-soft);
+  color: var(--astr-text) !important;
+  background: var(--astr-key-face, var(--astr-surface)) !important;
+  border-color: var(--astr-key-border, var(--astr-border));
+  border-bottom: 2px solid var(--astr-key-bottom, var(--astr-border));
+  box-shadow: var(--astr-key-highlight, none), 0 2px 4px rgb(24 23 19 / 11%), 0 1px 1px rgb(24 23 19 / 6%);
+}
+
+.sidebar-integrations-nav .sidebar-nav-link:is([data-active='true'], .active)::after {
+  content: '';
+  position: absolute;
+  left: -1px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 3px;
+  height: 15px;
+  border-radius: 0 3px 3px 0;
+  background: var(--astr-braun-orange, var(--astr-accent));
+}
+
+:root[data-mantine-color-scheme='dark'] .sidebar-integrations-nav .sidebar-nav-link[data-active='true'],
+:root[data-mantine-color-scheme='dark'] .sidebar-integrations-nav .sidebar-nav-link.active {
+  box-shadow: var(--astr-key-highlight, none), 0 2px 6px rgb(0 0 0 / 50%);
 }
 
 .sidebar-integrations-nav .sidebar-nav-link .mantine-NavLink-label {
@@ -76,7 +100,7 @@
   right: 6px;
   height: 2.5px;
   border-radius: 999px;
-  background: var(--astr-indigo);
+  background: var(--astr-braun-orange, var(--astr-accent));
   pointer-events: none;
 }
 
@@ -116,16 +140,18 @@
   flex-direction: column;
   align-items: center;
   min-width: 74px;
-  background: var(--astr-surface-muted);
+  background: var(--astr-trough-bg, var(--astr-surface-muted));
+  box-shadow: var(--astr-well-shadow, none);
 }
 
 .integration-preview-btn {
   width: 48px;
   height: 48px;
   border-radius: 11px;
-  background: var(--astr-surface);
-  border: 1px solid var(--astr-border);
-  box-shadow: var(--astr-shadow-soft);
+  background: var(--astr-key-face, var(--astr-surface));
+  border: 1px solid var(--astr-key-border, var(--astr-border));
+  border-bottom: 2px solid var(--astr-key-bottom, var(--astr-border));
+  box-shadow: var(--astr-key-highlight, var(--astr-shadow-soft, none));
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -160,18 +186,21 @@
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  transition: border-color 120ms ease, background 120ms ease, color 120ms ease;
+  transition: border-color 120ms ease, background 120ms ease, color 120ms ease, box-shadow 120ms ease;
 }
 
 .integration-builtin-cell:hover {
-  border-color: var(--astr-indigo);
-  color: var(--astr-indigo);
+  border-color: var(--astr-key-border, var(--astr-accent));
+  background: var(--astr-key-face-hover, var(--astr-surface-muted));
+  color: var(--astr-accent);
 }
 
 .integration-builtin-cell.is-selected {
-  border-color: var(--astr-indigo);
-  background: color-mix(in srgb, var(--astr-indigo) 12%, transparent);
-  color: var(--astr-indigo);
+  border-color: var(--astr-accent);
+  border-bottom-color: var(--astr-key-bottom, var(--astr-accent));
+  background: var(--astr-key-face, var(--astr-selected));
+  box-shadow: var(--astr-key-highlight, none), inset 0 -2px 0 var(--astr-braun-orange, var(--astr-accent));
+  color: var(--astr-accent);
 }
 
 /* Settings management rows */
@@ -224,5 +253,22 @@
   }
   .integration-builtin-grid {
     grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sidebar-integrations-nav .sidebar-nav-link,
+  .sidebar-integration-add-btn,
+  .integration-builtin-cell,
+  .integration-settings-row {
+    transition: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .sidebar-integrations-nav .sidebar-nav-link:is([data-active='true'], .active),
+  .integration-builtin-cell.is-selected {
+    border: 1px solid ButtonBorder;
+    outline: 1px solid Highlight;
   }
 }

@@ -1,3 +1,9 @@
+/* ============================================================================
+   Braun ET66 Appearance & Theme Settings
+   Tactile micro-keycap preset tiles with Braun orange selection indicator,
+   warm archival role cards, recessed hex readouts, and full dark-mode parity.
+   ============================================================================ */
+
 .appearance-settings {
   max-width: 740px;
   margin: 0 auto;
@@ -24,8 +30,8 @@
 
 .appearance-theme-label {
   font-size: 12.5px;
-  font-weight: 550;
-  color: var(--st-muted, var(--astr-muted));
+  font-weight: 600;
+  color: var(--st-muted, var(--astr-muted, #5d6169));
 }
 
 .appearance-preset-grid {
@@ -35,30 +41,55 @@
 }
 
 .appearance-preset-btn {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 10px;
   height: 44px;
   padding: 0 14px;
   border-radius: 10px;
-  border: 1px solid var(--st-hairline, var(--astr-border));
-  background: var(--st-rail, var(--astr-surface-muted));
-  color: var(--st-ink, var(--astr-text));
+  border: 1px solid var(--st-hairline, var(--astr-border, #dcdad0));
+  background: var(--st-input, var(--astr-surface-muted, #f0efe9));
+  box-shadow: var(--st-well-shadow, var(--astr-well-shadow, inset 0 1px 3px rgb(24 23 19 / 9%)));
+  color: var(--st-ink, var(--astr-text, #1f2126));
   font-size: 13px;
   font-weight: 500;
   cursor: pointer;
-  transition: border-color 140ms ease, background-color 140ms ease;
+  transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease, transform 90ms ease;
 }
 
 .appearance-preset-btn:hover {
-  background: var(--st-rail-hover, var(--astr-surface-muted));
-  border-color: color-mix(in oklab, var(--st-ink, #111114) 24%, transparent);
+  background: var(--st-key-face-hover, var(--astr-key-face-hover, linear-gradient(180deg, #fffefb 0%, #f5f3ec 100%)));
+  border-color: var(--st-key-border, var(--astr-key-border, #cfccc1));
+  box-shadow: var(--st-key-shadow, var(--astr-shadow-soft));
+}
+
+.appearance-preset-btn:active {
+  transform: translateY(1px);
+}
+
+.appearance-preset-btn:focus-visible {
+  outline: 2px solid var(--astr-accent, var(--st-orange, #dc6028));
+  outline-offset: 2px;
 }
 
 .appearance-preset-btn.is-selected {
-  background: var(--st-paper, var(--astr-surface));
-  border: 1.5px solid var(--st-obsidian, #18181b);
-  font-weight: 600;
+  background: var(--st-key-face, var(--astr-key-face, linear-gradient(180deg, #fdfcf9 0%, #f1efe8 100%)));
+  border: 1px solid var(--st-key-border, var(--astr-key-border, #cfccc1));
+  border-bottom: 2px solid var(--st-key-bottom, var(--astr-key-bottom, #bab6aa));
+  box-shadow: var(--st-key-active-shadow, var(--astr-shadow-soft));
+  font-weight: 650;
+}
+
+.appearance-preset-btn.is-selected::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 9px;
+  bottom: 9px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--st-orange, var(--astr-braun-orange, #dc6028));
 }
 
 .appearance-preset-dots {
@@ -75,9 +106,13 @@
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  border: 1.5px solid var(--st-paper, var(--astr-surface));
-  box-shadow: 0 0 0 1px rgb(0 0 0 / 8%);
+  border: 1.5px solid var(--st-paper, var(--astr-surface, #fbfaf7));
+  box-shadow: 0 0 0 1px rgb(24 23 19 / 14%);
   forced-color-adjust: none;
+}
+
+:root[data-mantine-color-scheme='dark'] .appearance-swatch-dot {
+  box-shadow: 0 0 0 1px rgb(255 255 255 / 18%);
 }
 
 .appearance-swatch-dot.is-sub {
@@ -97,7 +132,7 @@
 
 .appearance-preset-check {
   flex: none;
-  color: var(--st-obsidian, #18181b);
+  color: var(--st-orange, var(--astr-braun-orange, #dc6028));
 }
 
 .appearance-role-grid {
@@ -107,8 +142,9 @@
 }
 
 .appearance-role-card {
-  background: var(--st-paper, var(--astr-surface));
-  border-color: var(--st-hairline, var(--astr-border));
+  background: var(--st-paper, var(--astr-surface, #fbfaf7));
+  border-color: var(--st-hairline, var(--astr-border, #dcdad0));
+  box-shadow: var(--st-card-shadow, var(--astr-shadow-soft));
   min-width: 0;
   display: flex;
   flex-direction: column;
@@ -121,12 +157,14 @@
 }
 
 .appearance-role-hex {
-  font-family: var(--astr-session-mono-font, monospace);
+  font-family: var(--astr-session-mono-font, ui-monospace, monospace);
   font-size: 11px;
   padding: 1px 6px;
   border-radius: 5px;
-  background: var(--st-rail, var(--astr-surface-muted));
-  color: var(--st-muted, var(--astr-muted));
+  border: 1px solid var(--st-hairline, var(--astr-border, #dcdad0));
+  background: var(--st-input, var(--astr-surface-muted, #f0efe9));
+  box-shadow: var(--st-well-shadow, var(--astr-well-shadow));
+  color: var(--st-muted, var(--astr-muted, #5d6169));
 }
 
 .appearance-quick-swatches {
@@ -142,8 +180,8 @@
   height: 22px;
   padding: 0;
   border-radius: 999px;
-  border: 1.5px solid var(--st-paper, var(--astr-surface));
-  box-shadow: 0 0 0 1px rgb(0 0 0 / 14%);
+  border: 1.5px solid var(--st-paper, var(--astr-surface, #fbfaf7));
+  box-shadow: 0 0 0 1px rgb(24 23 19 / 16%);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -152,12 +190,21 @@
   forced-color-adjust: none;
 }
 
+:root[data-mantine-color-scheme='dark'] .appearance-mini-swatch {
+  box-shadow: 0 0 0 1px rgb(255 255 255 / 20%);
+}
+
 .appearance-mini-swatch:hover {
   transform: scale(1.1);
 }
 
+.appearance-mini-swatch:focus-visible {
+  outline: 2px solid var(--astr-accent, var(--st-orange, #dc6028));
+  outline-offset: 2px;
+}
+
 .appearance-mini-swatch.is-selected {
-  box-shadow: 0 0 0 2px var(--st-obsidian, var(--astr-accent));
+  box-shadow: 0 0 0 2px var(--st-orange, var(--astr-braun-orange, #dc6028));
 }
 
 .appearance-native-picker-btn {
@@ -166,20 +213,33 @@
   align-items: center;
   gap: 5px;
   height: 30px;
-  padding: 0 9px;
-  border-radius: 6px;
-  border: 1px solid var(--st-hairline, var(--astr-border));
-  background: var(--st-rail, var(--astr-surface-muted));
-  color: var(--st-ink, var(--astr-text));
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 1px solid var(--st-key-border, var(--astr-key-border, #cfccc1));
+  border-bottom: 2px solid var(--st-key-bottom, var(--astr-key-bottom, #bab6aa));
+  background: var(--st-key-face, var(--astr-key-face, linear-gradient(180deg, #fdfcf9 0%, #f1efe8 100%)));
+  box-shadow: var(--st-key-shadow, var(--astr-shadow-soft));
+  color: var(--st-ink, var(--astr-text, #1f2126));
   font-size: 11.5px;
-  font-weight: 500;
+  font-weight: 550;
   cursor: pointer;
   white-space: nowrap;
   flex-shrink: 0;
+  transition: border-color 120ms ease, background-color 120ms ease, transform 90ms ease;
 }
 
 .appearance-native-picker-btn:hover {
-  border-color: var(--st-obsidian, var(--astr-accent));
+  background: var(--st-key-face-hover, var(--astr-key-face-hover));
+  border-color: var(--st-orange, var(--astr-braun-orange, #dc6028));
+}
+
+.appearance-native-picker-btn:active {
+  transform: translateY(1px);
+}
+
+.appearance-native-picker-btn:focus-within {
+  outline: 2px solid var(--astr-accent, var(--st-orange, #dc6028));
+  outline-offset: 2px;
 }
 
 .appearance-native-picker-btn input[type='color'] {
@@ -197,5 +257,24 @@
   .appearance-preset-grid,
   .appearance-role-grid {
     grid-template-columns: 1fr;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .appearance-preset-btn,
+  .appearance-mini-swatch,
+  .appearance-native-picker-btn {
+    transition: none;
+    transform: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .appearance-preset-btn.is-selected {
+    border: 2px solid Highlight;
+  }
+  .appearance-native-picker-btn,
+  .appearance-role-card {
+    border: 1px solid ButtonBorder;
   }
 }

@@ -1,40 +1,39 @@
 /* ============================================================================
-   Bot Studio — Stitch Redesign (Obsidian Slate Minimalist / Linear & Raycast)
+   Bot Studio — Braun ET66 Industrial Workbench
    - Full-viewport edge-to-edge desktop layout (100dvh, zero dead space)
-   - Flat planar hierarchy: #F8F8FA rail | #FFFFFF canvas | #FAFAFC inspector
-   - 1px #EFEFF2 hairlines, zero nested card clutter, full light/dark support
-   - Modern Web Guidance: accessible tabs, native <dialog>, :focus-visible
+   - Warm tactile hierarchy: sidebar rail | ivory paper canvas | warm workbench inspector
+   - Crisp 1px Braun rims, tactile keycap states, full light/dark & forced-colors support
    ============================================================================ */
 
 .bot-studio {
-  --bot-paper: #ffffff;
-  --bot-rail: #f8f8fa;
-  --bot-inspector: #fafafc;
-  --bot-hover: #f2f2f6;
-  --bot-hairline: #efeff2;
-  --bot-border: #e4e4ea;
-  --bot-ink: #111114;
-  --bot-body: #27272a;
-  --bot-muted: #71717a;
-  --bot-faint: #a1a1aa;
-  --bot-obsidian: #18181b;
-  --bot-obsidian-hover: #27272a;
-  --bot-obsidian-text: #ffffff;
-  --bot-accent: #4f46e5;
-  --bot-accent-soft: #eef2ff;
-  --bot-accent-border: #e0e7ff;
-  --bot-amber: #b45309;
-  --bot-amber-soft: #fffbeb;
-  --bot-amber-border: #fde68a;
-  --bot-blue: #2563eb;
-  --bot-blue-soft: #eff6ff;
-  --bot-blue-border: #dbeafe;
-  --bot-danger: #dc2626;
-  --bot-danger-soft: rgba(220, 38, 38, 0.08);
+  --bot-paper: var(--astr-surface);
+  --bot-rail: var(--astr-sidebar, var(--astr-surface-muted));
+  --bot-inspector: var(--astr-bg, var(--astr-surface-muted));
+  --bot-hover: var(--astr-selected, var(--astr-surface-muted));
+  --bot-hairline: var(--astr-border);
+  --bot-border: var(--astr-chassis-rim, var(--astr-border));
+  --bot-ink: var(--astr-text);
+  --bot-body: color-mix(in oklab, var(--astr-text) 88%, var(--astr-muted));
+  --bot-muted: var(--astr-muted);
+  --bot-faint: color-mix(in oklab, var(--astr-muted) 78%, var(--astr-surface));
+  --bot-obsidian: var(--astr-text);
+  --bot-obsidian-hover: color-mix(in oklab, var(--astr-text) 86%, var(--astr-surface));
+  --bot-obsidian-text: var(--astr-surface);
+  --bot-accent: var(--astr-accent);
+  --bot-accent-soft: color-mix(in oklab, var(--astr-accent) 11%, var(--astr-surface));
+  --bot-accent-border: color-mix(in oklab, var(--astr-accent) 28%, var(--astr-border));
+  --bot-amber: var(--astr-yellow);
+  --bot-amber-soft: color-mix(in oklab, var(--astr-yellow) 12%, var(--astr-surface));
+  --bot-amber-border: color-mix(in oklab, var(--astr-yellow) 32%, var(--astr-border));
+  --bot-blue: var(--astr-teal);
+  --bot-blue-soft: color-mix(in oklab, var(--astr-teal) 12%, var(--astr-surface));
+  --bot-blue-border: color-mix(in oklab, var(--astr-teal) 32%, var(--astr-border));
+  --bot-danger: var(--astr-red);
+  --bot-danger-soft: color-mix(in oklab, var(--astr-red) 11%, transparent);
   --bot-mono: var(--mantine-font-family-monospace, 'Astrorder JetBrains Mono', 'Cascadia Mono', Consolas, monospace);
-  --bot-shadow-xs: 0 1px 2px rgba(17, 17, 20, 0.04);
-  --bot-shadow-composer: 0 4px 16px -2px rgba(17, 17, 20, 0.045), 0 1px 2px rgba(17, 17, 20, 0.03);
-  --bot-shadow-composer-focus: 0 10px 26px -6px rgba(17, 17, 20, 0.08), 0 0 0 1.5px rgba(24, 24, 27, 0.12);
+  --bot-shadow-xs: var(--astr-shadow-soft, none);
+  --bot-shadow-composer: var(--astr-shadow-soft, none), 0 4px 14px -4px rgb(24 23 19 / 9%);
+  --bot-shadow-composer-focus: var(--astr-shadow-soft, none), 0 10px 24px -8px rgb(24 23 19 / 14%), 0 0 0 1.5px color-mix(in oklab, var(--astr-accent) 32%, transparent);
 
   display: flex;
   width: 100%;
@@ -53,37 +52,12 @@
 }
 
 :root[data-mantine-color-scheme='dark'] .bot-studio {
-  --bot-paper: #11141b;
-  --bot-rail: #161a23;
-  --bot-inspector: #141821;
-  --bot-hover: #1e2431;
-  --bot-hairline: #232938;
-  --bot-border: #2e3547;
-  --bot-ink: #f4f4f6;
-  --bot-body: #d4d4d8;
-  --bot-muted: #9ca3af;
-  --bot-faint: #6b7280;
-  --bot-obsidian: #f4f4f6;
-  --bot-obsidian-hover: #e4e4e7;
-  --bot-obsidian-text: #111114;
-  --bot-accent: #818cf8;
-  --bot-accent-soft: rgba(129, 140, 248, 0.14);
-  --bot-accent-border: rgba(129, 140, 248, 0.25);
-  --bot-amber: #fbbf24;
-  --bot-amber-soft: rgba(251, 191, 36, 0.14);
-  --bot-amber-border: rgba(251, 191, 36, 0.25);
-  --bot-blue: #60a5fa;
-  --bot-blue-soft: rgba(96, 165, 250, 0.14);
-  --bot-blue-border: rgba(96, 165, 250, 0.25);
-  --bot-danger: #f87171;
-  --bot-danger-soft: rgba(248, 113, 113, 0.14);
-  --bot-shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.28);
-  --bot-shadow-composer: 0 6px 20px -4px rgba(0, 0, 0, 0.42);
-  --bot-shadow-composer-focus: 0 12px 30px -6px rgba(0, 0, 0, 0.56), 0 0 0 1.5px rgba(244, 244, 246, 0.18);
+  --bot-shadow-composer: var(--astr-shadow-soft, none), 0 6px 20px -4px rgb(0 0 0 / 42%);
+  --bot-shadow-composer-focus: var(--astr-shadow-soft, none), 0 12px 28px -6px rgb(0 0 0 / 56%), 0 0 0 1.5px color-mix(in oklab, var(--astr-accent) 38%, transparent);
 }
 
 .bot-studio :where(button, a, input, textarea, select):focus-visible {
-  outline: 2px solid var(--bot-obsidian);
+  outline: 2px solid var(--astr-accent);
   outline-offset: 2px;
 }
 
@@ -100,7 +74,7 @@
 }
 
 /* ============================================================================
-   1. Left Master Rail (268px, #F8F8FA, 1px hairline right)
+   1. Left Master Rail (268px, warm Braun rail, 1px hairline right)
    ============================================================================ */
 .bot-rail {
   width: 268px;
@@ -212,6 +186,7 @@
   border-radius: 7px;
   border: 1px solid var(--bot-border);
   background: var(--bot-paper);
+  box-shadow: var(--astr-well-shadow, none);
   color: var(--bot-ink);
   font-size: 12.5px;
   transition: border-color 120ms ease;
@@ -223,7 +198,7 @@
 
 .bot-search-input:focus {
   outline: none;
-  border-color: var(--bot-obsidian);
+  border-color: var(--astr-accent);
 }
 
 /* Directory List */
@@ -247,6 +222,7 @@
 }
 
 .bot-list-btn {
+  position: relative;
   width: 100%;
   text-align: left;
   border: 1px solid transparent;
@@ -262,13 +238,18 @@
 }
 
 .bot-list-btn:hover {
-  background: var(--bot-hover);
+  background: color-mix(in oklab, var(--astr-surface) 62%, transparent);
 }
 
 .bot-list-btn[aria-current='true'] {
-  background: var(--bot-paper);
-  border-color: var(--bot-border);
-  box-shadow: var(--bot-shadow-xs);
+  background: var(--astr-key-face, var(--bot-paper));
+  border-color: var(--astr-key-border, var(--bot-border));
+  border-bottom-color: var(--astr-key-bottom, var(--bot-border));
+  box-shadow: var(--astr-key-highlight, none), inset 3px 0 0 var(--astr-braun-orange, var(--astr-accent)), 0 2px 4px rgb(24 23 19 / 8%);
+}
+
+:root[data-mantine-color-scheme='dark'] .bot-list-btn[aria-current='true'] {
+  box-shadow: var(--astr-key-highlight, none), inset 3px 0 0 var(--astr-braun-orange, var(--astr-accent)), 0 2px 6px rgb(0 0 0 / 42%);
 }
 
 .bot-list-top {
@@ -640,14 +621,16 @@
 }
 
 .bot-btn-secondary {
-  border: 1px solid var(--bot-border);
-  background: var(--bot-paper);
+  border: 1px solid var(--astr-key-border, var(--bot-border));
+  border-bottom-color: var(--astr-key-bottom, var(--bot-border));
+  background: var(--astr-key-face, var(--bot-paper));
   color: var(--bot-ink);
-  box-shadow: var(--bot-shadow-xs);
+  box-shadow: var(--astr-key-highlight, var(--bot-shadow-xs));
 }
 
 .bot-btn-secondary:hover:not(:disabled) {
-  background: var(--bot-rail);
+  background: var(--astr-key-face-hover, var(--bot-rail));
+  border-color: var(--astr-input-border, var(--bot-border));
 }
 
 .bot-btn-ghost {
@@ -728,7 +711,7 @@
   content: '';
   position: absolute;
   inset: auto 0 0;
-  border-block-end: 2px solid var(--bot-obsidian);
+  border-block-end: 2px solid var(--astr-braun-orange, var(--bot-obsidian));
 }
 
 /* ============================================================================
@@ -839,8 +822,10 @@
   min-block-size: 26px;
   padding: 0 9px;
   border-radius: 6px;
-  border: 1px solid var(--bot-border);
-  background: var(--bot-paper);
+  border: 1px solid var(--astr-key-border, var(--bot-border));
+  border-bottom-color: var(--astr-key-bottom, var(--bot-border));
+  background: var(--astr-key-face, var(--bot-paper));
+  box-shadow: var(--astr-key-highlight, none);
   color: var(--bot-body);
   font-size: 11.5px;
   font-weight: 500;
@@ -850,8 +835,8 @@
 }
 
 .bot-preset-chip:hover {
-  background: var(--bot-hover);
-  border-color: color-mix(in srgb, var(--bot-obsidian) 32%, var(--bot-border));
+  background: var(--astr-key-face-hover, var(--bot-hover));
+  border-color: var(--astr-input-border, var(--bot-border));
   color: var(--bot-ink);
 }
 
@@ -1415,9 +1400,10 @@
 }
 
 .bot-copy-box.is-dark {
-  background: #18181b;
-  border-color: #27272a;
-  color: #e4e4e7;
+  background: var(--astr-chassis-bg, var(--astr-surface-muted));
+  border-color: var(--astr-chassis-rim, var(--bot-border));
+  color: var(--astr-text);
+  box-shadow: var(--astr-well-shadow, none);
 }
 
 .bot-copy-box code {
@@ -2061,35 +2047,33 @@
    - Prevent background page scroll with both overscroll-behavior rules
    ============================================================================ */
 .bot-native-dialog {
+  --bot-paper: var(--astr-surface);
+  --bot-rail: var(--astr-sidebar, var(--astr-surface-muted));
+  --bot-hover: var(--astr-selected, var(--astr-surface-muted));
+  --bot-hairline: var(--astr-border);
+  --bot-border: var(--astr-overlay-border, var(--astr-chassis-rim, var(--astr-border)));
+  --bot-ink: var(--astr-text);
+  --bot-body: color-mix(in oklab, var(--astr-text) 88%, var(--astr-muted));
+  --bot-muted: var(--astr-muted);
+  --bot-obsidian: var(--astr-text);
+  --bot-obsidian-hover: color-mix(in oklab, var(--astr-text) 86%, var(--astr-surface));
+  --bot-obsidian-text: var(--astr-surface);
+  --bot-accent: var(--astr-accent);
+  --bot-accent-soft: color-mix(in oklab, var(--astr-accent) 12%, var(--astr-surface));
+  --bot-amber-soft: color-mix(in oklab, var(--astr-yellow) 14%, var(--astr-surface));
+  --bot-danger: var(--astr-red);
+  --bot-danger-soft: color-mix(in oklab, var(--astr-red) 12%, transparent);
+
   padding: 0;
-  border: 1px solid var(--bot-border, #e4e4ea);
+  border: 1px solid var(--bot-border);
   border-radius: 14px;
-  background: var(--bot-paper, #ffffff);
-  color: var(--bot-ink, #111114);
+  background: var(--bot-paper);
+  color: var(--bot-ink);
   width: min(760px, calc(100vw - 32px));
   max-height: min(88vh, 840px);
-  box-shadow: 0 24px 64px -16px rgba(0, 0, 0, 0.28);
+  box-shadow: var(--astr-overlay-shadow, var(--astr-shadow));
   margin: auto;
   overflow: hidden;
-}
-
-:root[data-mantine-color-scheme='dark'] .bot-native-dialog {
-  --bot-paper: #161a23;
-  --bot-rail: #1c212c;
-  --bot-hover: #242b38;
-  --bot-hairline: #262d3d;
-  --bot-border: #31394d;
-  --bot-ink: #f4f4f6;
-  --bot-body: #d4d4d8;
-  --bot-muted: #9ca3af;
-  --bot-obsidian: #f4f4f6;
-  --bot-obsidian-hover: #e4e4e7;
-  --bot-obsidian-text: #111114;
-  --bot-accent: #818cf8;
-  --bot-accent-soft: rgba(129, 140, 248, 0.16);
-  --bot-amber-soft: rgba(251, 191, 36, 0.16);
-  --bot-danger: #f87171;
-  --bot-danger-soft: rgba(248, 113, 113, 0.16);
 }
 
 .bot-native-dialog[open] {
@@ -2102,16 +2086,20 @@
 }
 
 .bot-native-dialog::backdrop {
-  background: rgba(15, 17, 23, 0.48);
+  background: rgb(24 23 19 / 46%);
   backdrop-filter: blur(3px);
   overflow: hidden;
   overscroll-behavior: contain;
 }
 
+:root[data-mantine-color-scheme='dark'] .bot-native-dialog::backdrop {
+  background: rgb(0 0 0 / 58%);
+}
+
 .bot-dialog-header {
   flex: none;
   padding: 16px 20px 12px;
-  border-bottom: 1px solid var(--bot-hairline, #efeff2);
+  border-bottom: 1px solid var(--bot-hairline);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -2134,19 +2122,19 @@
   border-radius: 8px;
   border: none;
   background: transparent;
-  color: var(--bot-muted, #71717a);
+  color: var(--bot-muted);
   cursor: pointer;
 }
 
 .bot-dialog-close:hover {
-  background: var(--bot-rail, #f4f4f6);
-  color: var(--bot-ink, #111114);
+  background: var(--bot-rail);
+  color: var(--bot-ink);
 }
 
 .bot-dialog-tabs {
   flex: none;
   padding: 0 20px;
-  border-bottom: 1px solid var(--bot-hairline, #efeff2);
+  border-bottom: 1px solid var(--bot-hairline);
 }
 
 .bot-dialog-body {
@@ -2162,7 +2150,7 @@
 .bot-dialog-footer {
   flex: none;
   padding: 12px 20px;
-  border-top: 1px solid var(--bot-hairline, #efeff2);
+  border-top: 1px solid var(--bot-hairline);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -2671,8 +2659,8 @@
   border-radius: 999px;
   font-size: 10.5px;
   font-weight: 600;
-  color: #0f766e;
-  background: color-mix(in srgb, #14b8a6 16%, transparent);
+  color: var(--astr-teal);
+  background: color-mix(in oklab, var(--astr-teal) 14%, transparent);
   flex-shrink: 0;
 }
 
@@ -2683,9 +2671,9 @@
   height: 30px;
   padding: 0 11px;
   border-radius: 7px;
-  border: 1px solid color-mix(in srgb, #14b8a6 42%, transparent);
-  background: color-mix(in srgb, #14b8a6 13%, var(--bot-paper));
-  color: #0f766e;
+  border: 1px solid color-mix(in oklab, var(--astr-teal) 40%, var(--astr-border));
+  background: color-mix(in oklab, var(--astr-teal) 12%, var(--bot-paper));
+  color: var(--astr-teal);
   font-size: 12.5px;
   font-weight: 600;
   cursor: pointer;
@@ -2693,7 +2681,7 @@
 }
 
 .bot-btn-share-active:hover {
-  background: color-mix(in srgb, #14b8a6 20%, var(--bot-paper));
+  background: color-mix(in oklab, var(--astr-teal) 18%, var(--bot-paper));
 }
 
 .bot-share-live-bar {
@@ -2704,8 +2692,8 @@
   flex-wrap: wrap;
   padding: 10px 12px;
   border-radius: 10px;
-  border: 1px solid color-mix(in srgb, #14b8a6 35%, var(--astr-border));
-  background: color-mix(in srgb, #14b8a6 7%, var(--astr-surface));
+  border: 1px solid color-mix(in oklab, var(--astr-teal) 36%, var(--astr-border));
+  background: color-mix(in oklab, var(--astr-teal) 8%, var(--astr-surface));
 }
 
 .bot-share-toolbar {
@@ -2741,8 +2729,8 @@
 }
 
 .bot-share-peer-card.is-selected {
-  border-color: color-mix(in srgb, var(--astr-indigo, #4f46e5) 55%, var(--astr-border));
-  background: color-mix(in srgb, var(--astr-indigo, #4f46e5) 5%, var(--astr-surface));
+  border-color: color-mix(in oklab, var(--astr-accent) 55%, var(--astr-border));
+  background: color-mix(in oklab, var(--astr-accent) 8%, var(--astr-surface));
 }
 
 .bot-share-peer-main {
@@ -2941,8 +2929,8 @@
 }
 
 .bot-share-sec-card.is-selected {
-  border-color: var(--astr-indigo, #4f46e5);
-  background: color-mix(in srgb, var(--astr-indigo, #4f46e5) 8%, var(--astr-surface));
+  border-color: var(--astr-accent);
+  background: color-mix(in oklab, var(--astr-accent) 9%, var(--astr-surface));
 }
 
 .bot-share-sec-head {
@@ -2983,8 +2971,10 @@
 .bot-share-chip {
   padding: 4px 10px;
   border-radius: 999px;
-  border: 1px solid var(--astr-border);
-  background: var(--astr-surface);
+  border: 1px solid var(--astr-key-border, var(--astr-border));
+  border-bottom-color: var(--astr-key-bottom, var(--astr-border));
+  background: var(--astr-key-face, var(--astr-surface));
+  box-shadow: var(--astr-key-highlight, none);
   color: var(--astr-text);
   font-size: 11.5px;
   font-weight: 500;
@@ -2992,9 +2982,9 @@
 }
 
 .bot-share-chip.is-selected {
-  border-color: var(--astr-indigo, #4f46e5);
-  background: color-mix(in srgb, var(--astr-indigo, #4f46e5) 12%, var(--astr-surface));
-  color: var(--astr-indigo, #4f46e5);
+  border-color: var(--astr-accent);
+  background: color-mix(in oklab, var(--astr-accent) 13%, var(--astr-surface));
+  color: var(--astr-accent);
   font-weight: 600;
 }
 
@@ -3213,9 +3203,9 @@
   max-width: 320px;
   padding: 6px;
   border-radius: 10px;
-  border: 1px solid var(--bot-border);
+  border: 1px solid var(--astr-overlay-border, var(--bot-border));
   background: var(--bot-paper);
-  box-shadow: 0 12px 32px -8px rgba(0, 0, 0, 0.2);
+  box-shadow: var(--astr-overlay-shadow, var(--astr-shadow));
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -3320,7 +3310,7 @@
 }
 
 .bot-deliverable-video-stage {
-  background: #0b0d12;
+  background: var(--astr-chassis-bg);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -3330,7 +3320,7 @@
   width: 100%;
   max-height: 300px;
   display: block;
-  background: #0b0d12;
+  background: var(--astr-chassis-bg);
 }
 
 .bot-deliverable-card-foot {
@@ -3461,8 +3451,8 @@
 }
 
 .bot-deliverable-kind-tag.is-document {
-  background: color-mix(in srgb, var(--astr-blue, #3b82f6) 14%, transparent);
-  color: var(--astr-blue, #2563eb);
+  background: var(--bot-blue-soft);
+  color: var(--bot-blue);
 }
 
 .bot-deliverable-name {
@@ -3495,4 +3485,34 @@
   align-items: center;
   gap: 4px;
   flex: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bot-studio .bot-icon-btn,
+  .bot-studio .bot-search-input,
+  .bot-studio .bot-list-btn,
+  .bot-studio .bot-tab,
+  .bot-studio .bot-preset-chip,
+  .bot-studio .bot-composer,
+  .bot-studio .bot-deliverable-thumb {
+    transition: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .bot-studio .bot-composer,
+  .bot-studio .bot-insp-card,
+  .bot-studio .bot-insp-skill-btn,
+  .bot-studio .bot-btn-secondary,
+  .bot-native-dialog,
+  .bot-relay-menu {
+    border: 1px solid ButtonBorder;
+  }
+  .bot-studio .bot-list-btn[aria-current='true'],
+  .bot-studio .bot-tab[aria-selected='true'],
+  .bot-share-peer-card.is-selected,
+  .bot-share-sec-card.is-selected,
+  .bot-share-chip.is-selected {
+    outline: 1px solid Highlight;
+  }
 }

@@ -1,38 +1,29 @@
 /* ============================================================================
-   Native AI Office Workstation Styles (Living Home + Multi-Doc Sources Strip)
-   Monochrome 2026 Editorial System (#FFFFFF / #F8F8FA / #18181B)
+   Native AI Office Workstation Styles — Braun ET66 Industrial Workbench
    ============================================================================ */
 
 .office-home-stage {
-  --oh-paper: #ffffff;
-  --oh-rail: #f8f8fa;
-  --oh-rail-hover: #f0f0f4;
-  --oh-border: rgba(24, 24, 27, 0.08);
-  --oh-ink: #111114;
-  --oh-body: #27272a;
-  --oh-muted: #71717a;
-  --oh-faint: #a1a1aa;
-  --oh-obsidian: #18181b;
-  --oh-obsidian-text: #ffffff;
+  --oh-paper: var(--astr-surface);
+  --oh-rail: var(--astr-sidebar, var(--astr-surface-muted));
+  --oh-rail-hover: var(--astr-selected, var(--astr-surface-muted));
+  --oh-border: var(--astr-chassis-rim, var(--astr-border));
+  --oh-ink: var(--astr-text);
+  --oh-body: color-mix(in oklab, var(--astr-text) 88%, var(--astr-muted));
+  --oh-muted: var(--astr-muted);
+  --oh-faint: color-mix(in oklab, var(--astr-muted) 78%, var(--astr-surface));
+  --oh-obsidian: var(--astr-text);
+  --oh-obsidian-text: var(--astr-surface);
 
   height: 100%;
   overflow-y: auto;
-  background: var(--oh-paper);
+  background: var(--astr-bg);
   color: var(--oh-ink);
   padding: 28px 32px 48px;
 }
 
-:root[data-mantine-color-scheme='dark'] .office-home-stage {
-  --oh-paper: #12151c;
-  --oh-rail: #171b24;
-  --oh-rail-hover: #202633;
-  --oh-border: rgba(255, 255, 255, 0.09);
-  --oh-ink: #f4f4f6;
-  --oh-body: #d4d4d8;
-  --oh-muted: #9ca3af;
-  --oh-faint: #6b7280;
-  --oh-obsidian: #f4f4f6;
-  --oh-obsidian-text: #111114;
+.chat-page > .office-home-stage {
+  --astr-office-optical-pad: clamp(0px, calc(100cqi - 1040px - 96px), var(--astr-optical-rail-width, 0px));
+  padding-inline-end: calc(32px + var(--astr-office-optical-pad));
 }
 
 .office-home-inner {
@@ -72,17 +63,21 @@
   height: 30px;
   padding: 0 11px;
   border-radius: 999px;
-  border: 1px solid var(--oh-border);
-  background: var(--oh-rail);
+  border: 1px solid var(--astr-key-border, var(--oh-border));
+  border-bottom-color: var(--astr-key-bottom, var(--oh-border));
+  background: var(--astr-key-face, var(--oh-paper));
+  box-shadow: var(--astr-key-highlight, none);
   color: var(--oh-body);
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
-  transition: background-color 120ms ease;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
 }
 
 .office-home-persona-pill:hover {
-  background: var(--oh-rail-hover);
+  background: var(--astr-key-face-hover, var(--oh-rail-hover));
+  border-color: var(--astr-input-border, var(--oh-border));
+  color: var(--oh-ink);
 }
 
 .office-home-agent-banner {
@@ -93,8 +88,9 @@
   flex-wrap: wrap;
   padding: 12px 16px;
   border-radius: 12px;
-  border: 1px solid var(--oh-border, var(--astr-border, #e5e7eb));
-  background: var(--oh-paper, var(--astr-surface, #ffffff));
+  border: 1px solid var(--oh-border, var(--astr-border));
+  background: var(--oh-paper, var(--astr-surface));
+  box-shadow: var(--astr-shadow-soft, none);
 }
 
 .office-home-agent-banner-copy {
@@ -105,12 +101,12 @@
 .office-home-agent-banner-title {
   font-size: 13.5px;
   font-weight: 600;
-  color: var(--oh-ink, var(--astr-text, #111827));
+  color: var(--oh-ink, var(--astr-text));
 }
 
 .office-home-agent-banner-desc {
   font-size: 12px;
-  color: var(--oh-muted, var(--astr-muted, #6b7280));
+  color: var(--oh-muted, var(--astr-muted));
   margin-top: 2px;
   line-height: 1.5;
 }
@@ -118,18 +114,19 @@
 .office-home-composer {
   border: 1px solid var(--oh-border);
   border-radius: 14px;
-  background: var(--oh-rail);
+  background: var(--oh-paper);
+  box-shadow: var(--astr-shadow-soft, none);
   padding: 12px 14px 10px;
   display: flex;
   flex-direction: column;
   gap: 8px;
-  transition: border-color 140ms ease, background-color 140ms ease;
+  transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
 }
 
 .office-home-composer:focus-within {
-  border-color: color-mix(in oklab, var(--oh-ink) 28%, transparent);
+  border-color: var(--astr-accent);
   background: var(--oh-paper);
-  box-shadow: 0 8px 24px -12px rgba(15, 23, 42, 0.12);
+  box-shadow: var(--astr-shadow-soft, none), 0 0 0 2px color-mix(in oklab, var(--astr-accent) 20%, transparent);
 }
 
 .office-home-textarea {
@@ -231,14 +228,15 @@
   border-radius: 10px;
   border: 1px solid var(--oh-border);
   background: var(--oh-paper);
+  box-shadow: var(--astr-shadow-soft, none);
   text-align: left;
   cursor: pointer;
-  transition: background-color 120ms ease, border-color 120ms ease, transform 120ms ease;
+  transition: background-color 120ms ease, border-color 120ms ease, transform 120ms ease, box-shadow 120ms ease;
 }
 
 .office-tpl-card:hover {
-  background: var(--oh-rail);
-  border-color: color-mix(in oklab, var(--oh-ink) 20%, transparent);
+  background: var(--astr-key-face-hover, var(--oh-paper));
+  border-color: var(--astr-input-border, var(--oh-border));
   transform: translateY(-1px);
 }
 
@@ -288,6 +286,7 @@
   border: 1px solid var(--oh-border);
   border-radius: 12px;
   background: var(--oh-paper);
+  box-shadow: var(--astr-shadow-soft, none);
   padding: 14px 15px;
   display: flex;
   flex-direction: column;
@@ -350,8 +349,9 @@
   gap: 6px;
   padding: 4px 8px;
   border-radius: 8px;
-  border: 1px solid var(--oh-border);
-  background: var(--oh-rail);
+  border: 1px solid var(--astr-key-border, var(--oh-border));
+  background: var(--astr-trough-bg, var(--oh-rail));
+  box-shadow: var(--astr-well-shadow, none);
 }
 
 .office-home-quick-todo input {
@@ -387,31 +387,36 @@
   height: 26px;
   padding: 0 9px;
   border-radius: 999px;
-  border: 1px solid var(--astr-border);
-  background: var(--astr-surface, #ffffff);
+  border: 1px solid var(--astr-key-border, var(--astr-border));
+  border-bottom-color: var(--astr-key-bottom, var(--astr-border));
+  background: var(--astr-key-face, var(--astr-surface));
+  box-shadow: var(--astr-key-highlight, none);
   color: var(--astr-text);
   font-size: 11.5px;
   font-weight: 500;
   cursor: pointer;
-  transition: background-color 120ms ease, border-color 120ms ease;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
 }
 
 .office-tool-chip:hover:not(:disabled) {
-  background: var(--astr-surface-muted, #f4f4f5);
+  background: var(--astr-key-face-hover, var(--astr-surface-muted));
+  border-color: var(--astr-input-border, var(--astr-key-border, var(--astr-border)));
 }
 
 .office-tool-chip.is-primary {
-  background: #18181b;
-  border-color: #18181b;
-  color: #ffffff;
+  background: var(--astr-text);
+  border-color: var(--astr-text);
+  color: var(--astr-surface);
+  box-shadow: none;
 }
 
 .office-tool-chip.is-primary:hover {
-  background: #27272a;
+  background: color-mix(in oklab, var(--astr-text) 86%, var(--astr-surface));
+  border-color: color-mix(in oklab, var(--astr-text) 86%, var(--astr-surface));
 }
 
 .office-tool-chip.is-active {
-  border-color: #18181b;
+  border-color: var(--astr-braun-orange, var(--astr-accent));
   font-weight: 600;
 }
 
@@ -423,7 +428,7 @@
   padding: 0 7px 0 8px;
   border-radius: 999px;
   border: 1px solid var(--astr-border);
-  background: var(--astr-surface-muted, #f8f8fa);
+  background: var(--astr-surface-muted);
   font-size: 11.5px;
   color: var(--astr-text);
   max-width: 190px;
@@ -447,7 +452,7 @@
 
 .office-source-pill-remove:hover {
   color: var(--astr-text);
-  background: rgba(0, 0, 0, 0.08);
+  background: color-mix(in oklab, var(--astr-text) 10%, transparent);
 }
 
 .office-sources-actions {
@@ -457,8 +462,9 @@
   flex-wrap: wrap;
   padding: 6px 10px;
   border-radius: 9px;
-  border: 1px solid var(--astr-border);
-  background: var(--astr-surface-muted, #f8f8fa);
+  border: 1px solid var(--astr-key-border, var(--astr-border));
+  background: var(--astr-trough-bg, var(--astr-surface-muted));
+  box-shadow: var(--astr-well-shadow, none);
 }
 
 .office-sources-hint {
@@ -474,17 +480,21 @@
   height: 24px;
   padding: 0 8px;
   border-radius: 6px;
-  border: 1px solid var(--astr-border);
-  background: var(--astr-surface, #ffffff);
+  border: 1px solid var(--astr-key-border, var(--astr-border));
+  border-bottom-color: var(--astr-key-bottom, var(--astr-border));
+  background: var(--astr-key-face, var(--astr-surface));
+  box-shadow: var(--astr-key-highlight, none);
   color: var(--astr-text);
   font-size: 11.5px;
   cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
 }
 
 .office-synth-btn:hover:not(:disabled) {
-  background: #18181b;
-  border-color: #18181b;
-  color: #ffffff;
+  background: var(--astr-text);
+  border-color: var(--astr-text);
+  color: var(--astr-surface);
+  box-shadow: none;
 }
 
 .office-synth-clear {
@@ -505,6 +515,7 @@
   overflow-y: auto;
   border: 1px solid var(--astr-border);
   border-radius: 9px;
+  background: var(--astr-surface);
   padding: 6px;
   display: flex;
   flex-direction: column;
@@ -522,7 +533,7 @@
 
 .office-source-picker-row:hover,
 .office-source-picker-row.is-checked {
-  background: var(--mantine-color-default-hover);
+  background: var(--astr-selected, var(--astr-surface-muted));
 }
 
 .office-source-picker-copy {
@@ -920,4 +931,29 @@
 .office-home-stage.is-mobile .office-home-link {
   min-height: 32px;
   padding: 4px 8px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .office-home-persona-pill,
+  .office-home-composer,
+  .office-tpl-card,
+  .office-bento-row,
+  .office-tool-chip,
+  .office-synth-btn {
+    transition: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .office-home-composer,
+  .office-tpl-card,
+  .office-bento-card,
+  .office-tool-chip,
+  .office-synth-btn {
+    border: 1px solid ButtonBorder;
+  }
+  .office-tool-chip.is-active,
+  .office-tool-chip.is-primary {
+    outline: 1px solid Highlight;
+  }
 }

@@ -1,14 +1,132 @@
-.rtk-settings { padding: 16px 4px; }
-.rtk-path { overflow-wrap: anywhere; }
-.rtk-chart { margin-top: 18px; }
-.rtk-chart-bars { height: 180px; display: flex; align-items: end; gap: 3px; border-bottom: 1px solid var(--mantine-color-default-border); }
-.rtk-day { flex: 1; min-width: 1px; height: 100%; display: flex; align-items: end; justify-content: center; }
-.rtk-bar { display: flex; flex-direction: column; width: 100%; max-width: 48px; min-height: 1px; overflow: hidden; border-radius: 3px 3px 0 0; }
-.rtk-saved { background: #5948ed; }
-.rtk-output { background: #c1baff; }
-.rtk-chart-dates { display: flex; justify-content: space-between; font-size: 11px; color: var(--mantine-color-dimmed); margin-top: 6px; }
-.rtk-dot { display: inline-block; width: 8px; height: 8px; margin-right: 5px; border-radius: 2px; }
-.rtk-agents { overflow: hidden; }
-.rtk-agent { padding: 14px 16px; }
-.rtk-agent + .rtk-agent { border-top: 1px solid var(--mantine-color-default-border); }
-@media (max-width: 767px) { .rtk-settings { padding: 12px; } .rtk-chart-bars { height: 140px; } }
+/* ============================================================================
+   Braun ET66 RTK Command Output Compression Telemetry
+   Warm archival instrument cards, recessed bar chart readout well,
+   sage-green saved metric bars, and warm stone retained bars.
+   ============================================================================ */
+
+.rtk-settings {
+  padding: 16px 4px;
+  color: var(--st-ink, var(--astr-text, #1f2126));
+}
+
+.rtk-settings .mantine-Paper-root {
+  background: var(--st-paper, var(--astr-surface, #fbfaf7));
+  border-color: var(--st-hairline, var(--astr-border, #dcdad0));
+  box-shadow: var(--st-card-shadow, var(--astr-shadow-soft));
+}
+
+.rtk-path {
+  overflow-wrap: anywhere;
+  font-family: var(--astr-session-mono-font, ui-monospace, monospace);
+}
+
+.rtk-chart {
+  margin-top: 16px;
+}
+
+.rtk-chart-bars {
+  height: 180px;
+  display: flex;
+  align-items: end;
+  gap: 3px;
+  padding: 12px 10px 0;
+  border-radius: 8px;
+  background: var(--st-input, var(--astr-surface-muted, #f0efe9));
+  border: 1px solid var(--st-hairline, var(--astr-border, #dcdad0));
+  box-shadow: var(--st-well-shadow, var(--astr-well-shadow, inset 0 1px 3px rgb(24 23 19 / 9%)));
+}
+
+.rtk-day {
+  flex: 1;
+  min-width: 1px;
+  height: 100%;
+  display: flex;
+  align-items: end;
+  justify-content: center;
+}
+
+.rtk-bar {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: 48px;
+  min-height: 2px;
+  overflow: hidden;
+  border-radius: 3px 3px 0 0;
+}
+
+.rtk-saved {
+  background: var(--st-ok, var(--astr-teal, #3f7d58));
+}
+
+.rtk-output {
+  background: var(--st-chassis-rim, var(--astr-chassis-rim, #cbc8bc));
+}
+
+:root[data-mantine-color-scheme='dark'] .rtk-output {
+  background: #3e424c;
+}
+
+.rtk-chart-dates {
+  display: flex;
+  justify-content: space-between;
+  font-family: var(--astr-session-mono-font, ui-monospace, monospace);
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  color: var(--st-muted, var(--astr-muted, #5d6169));
+  margin-top: 6px;
+}
+
+.rtk-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 5px;
+  border-radius: 2px;
+  vertical-align: middle;
+}
+
+.rtk-agents {
+  overflow: hidden;
+}
+
+.rtk-agent {
+  padding: 14px 16px;
+  transition: background-color 120ms ease;
+}
+
+.rtk-agent:hover {
+  background: color-mix(in oklab, var(--st-input, var(--astr-surface-muted, #f0efe9)) 55%, transparent);
+}
+
+.rtk-agent + .rtk-agent {
+  border-top: 1px solid var(--st-hairline, var(--astr-border, #dcdad0));
+}
+
+@media (max-width: 767px) {
+  .rtk-settings {
+    padding: 12px;
+  }
+  .rtk-chart-bars {
+    height: 140px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rtk-agent {
+    transition: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .rtk-chart-bars,
+  .rtk-agents {
+    border: 1px solid ButtonBorder;
+  }
+  .rtk-saved {
+    background: Highlight;
+  }
+  .rtk-output {
+    background: GrayText;
+  }
+}

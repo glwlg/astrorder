@@ -1,44 +1,76 @@
-/* Astrorder Agent Capability Hub - Clean, Scannable Control Plane */
-:root {
-  --cap-bg: #0b0f17;
-  --cap-surface: #111827;
-  --cap-surface-elevated: #161f30;
-  --cap-card-bg: #0f1422;
-  --cap-card-hover: #172033;
-  --cap-border: #1e293b;
-  --cap-border-focus: #334155;
-  --cap-accent: var(--astr-accent, #6366f1);
-  --cap-accent-glow: color-mix(in oklab, var(--astr-accent, #6366f1) 24%, transparent);
-  --cap-cyan: #38bdf8;
-  --cap-green: #10b981;
-  --cap-teal: #14b8a6;
-  --cap-purple: var(--astr-accent, #8b5cf6);
-  --cap-amber: #f59e0b;
-  --cap-red: #ef4444;
-  --cap-text-primary: #f8fafc;
-  --cap-text-secondary: #94a3b8;
-  --cap-text-muted: #64748b;
+/* ============================================================================
+   Astrorder Agent Capability Hub — Braun ET66 Control Plane
+   Warm Putty-Ivory Light & Atelier Matte-Charcoal Dark parity mapped directly
+   onto --astr-* Braun industrial workbench variables.
+   ============================================================================ */
+
+:root,
+:root[data-mantine-color-scheme="light"] {
+  --cap-bg: var(--astr-canvas-bg, #f6f5f0);
+  --cap-surface: var(--astr-surface, #fbfaf7);
+  --cap-rail: var(--astr-sidebar, #eceae1);
+  --cap-surface-elevated: var(--astr-surface-muted, #f0efe9);
+  --cap-trough: var(--astr-trough-bg, #dedcd2);
+  --cap-card-bg: var(--astr-surface, #fbfaf7);
+  --cap-card-hover: color-mix(in oklab, var(--astr-surface-muted, #f0efe9) 56%, var(--astr-surface, #fbfaf7));
+  --cap-border: var(--astr-border, #dcdad0);
+  --cap-border-focus: var(--astr-input-border, #c9c6ba);
+  --cap-rim: var(--astr-chassis-rim, #cbc8bc);
+  --cap-accent: var(--astr-accent, #7540bd);
+  --cap-accent-glow: color-mix(in oklab, var(--astr-accent, #7540bd) 16%, transparent);
+  --cap-orange: var(--astr-braun-orange, #dc6028);
+  --cap-cyan: #2f6c66;
+  --cap-green: var(--astr-teal, #3f7d58);
+  --cap-teal: var(--astr-teal, #3f7d58);
+  --cap-purple: var(--astr-accent, #7540bd);
+  --cap-amber: var(--astr-yellow, #b07419);
+  --cap-red: var(--astr-red, #c94c1d);
+  --cap-text-primary: var(--astr-text, #1f2126);
+  --cap-text-secondary: var(--astr-muted, #5d6169);
+  --cap-text-muted: color-mix(in oklab, var(--astr-muted, #5d6169) 82%, var(--astr-surface, #fbfaf7));
+  --cap-code-bg: var(--astr-surface-muted, #f0efe9);
+  --cap-code-text: var(--astr-text, #1f2126);
+  --cap-key-face: var(--astr-key-face, linear-gradient(180deg, #fdfcf9 0%, #f1efe8 100%));
+  --cap-key-face-hover: var(--astr-key-face-hover, linear-gradient(180deg, #fffefb 0%, #f5f3ec 100%));
+  --cap-key-border: var(--astr-key-border, #cfccc1);
+  --cap-key-bottom: var(--astr-key-bottom, #bab6aa);
+  --cap-key-shadow: var(--astr-key-highlight, inset 0 1px 0 rgb(255 255 255 / 88%)), 0 1px 2px rgb(24 23 19 / 9%);
+  --cap-well-shadow: var(--astr-well-shadow, inset 0 1px 3px rgb(24 23 19 / 9%));
+  --cap-card-shadow: var(--astr-shadow-soft, inset 0 1px 0 rgb(255 255 255 / 84%), 0 1px 2px rgb(24 23 19 / 8%));
 }
 
-[data-mantine-color-scheme="light"] {
-  --cap-bg: #f8fafc;
-  --cap-surface: #ffffff;
-  --cap-surface-elevated: #f1f5f9;
-  --cap-card-bg: #ffffff;
-  --cap-card-hover: #f8fafc;
-  --cap-border: #e2e8f0;
-  --cap-border-focus: #cbd5e1;
-  --cap-accent: var(--astr-accent, #4f46e5);
-  --cap-accent-glow: color-mix(in oklab, var(--astr-accent, #4f46e5) 16%, transparent);
-  --cap-cyan: #0284c7;
-  --cap-green: #059669;
-  --cap-teal: #0d9488;
-  --cap-purple: var(--astr-accent, #7c3aed);
-  --cap-amber: #d97706;
-  --cap-red: #dc2626;
-  --cap-text-primary: #0f172a;
-  --cap-text-secondary: #475569;
-  --cap-text-muted: #64748b;
+:root[data-mantine-color-scheme="dark"] {
+  --cap-bg: var(--astr-canvas-bg, #111215);
+  --cap-surface: var(--astr-surface, #1b1c20);
+  --cap-rail: var(--astr-sidebar, #16171b);
+  --cap-surface-elevated: var(--astr-surface-muted, #24262b);
+  --cap-trough: var(--astr-trough-bg, #111216);
+  --cap-card-bg: var(--astr-surface, #1b1c20);
+  --cap-card-hover: var(--astr-surface-muted, #24262b);
+  --cap-border: var(--astr-border, #32353d);
+  --cap-border-focus: var(--astr-input-border, #4c515d);
+  --cap-rim: var(--astr-chassis-rim, #2c2f37);
+  --cap-accent: var(--astr-accent, #bc92ff);
+  --cap-accent-glow: color-mix(in oklab, var(--astr-accent, #bc92ff) 22%, transparent);
+  --cap-orange: var(--astr-braun-orange, #ec753d);
+  --cap-cyan: #7dbca9;
+  --cap-green: var(--astr-teal, #74b88c);
+  --cap-teal: var(--astr-teal, #74b88c);
+  --cap-purple: var(--astr-accent, #bc92ff);
+  --cap-amber: var(--astr-yellow, #e5b25d);
+  --cap-red: var(--astr-red, #f07d4b);
+  --cap-text-primary: var(--astr-text, #ecebe6);
+  --cap-text-secondary: var(--astr-muted, #a4a6ac);
+  --cap-text-muted: color-mix(in oklab, var(--astr-muted, #a4a6ac) 78%, var(--astr-surface, #1b1c20));
+  --cap-code-bg: #121317;
+  --cap-code-text: var(--astr-text, #ecebe6);
+  --cap-key-face: var(--astr-key-face, linear-gradient(180deg, #2b2e35 0%, #22242a 100%));
+  --cap-key-face-hover: var(--astr-key-face-hover, linear-gradient(180deg, #32363e 0%, #272a31 100%));
+  --cap-key-border: var(--astr-key-border, #3a3e48);
+  --cap-key-bottom: var(--astr-key-bottom, #121317);
+  --cap-key-shadow: var(--astr-key-highlight, inset 0 1px 0 rgb(255 255 255 / 8%)), 0 1px 3px rgb(0 0 0 / 42%);
+  --cap-well-shadow: var(--astr-well-shadow, inset 0 1px 3px rgb(0 0 0 / 42%));
+  --cap-card-shadow: var(--astr-shadow-soft, inset 0 1px 0 rgb(255 255 255 / 7%), 0 1px 2px rgb(0 0 0 / 40%));
 }
 
 .capabilities-hub-container {
@@ -53,12 +85,12 @@
   font-family: inherit;
 }
 
-/* 顶部控制台 Topbar */
+/* Top Control Deck */
 .capabilities-topbar {
   display: flex;
   flex-direction: column;
-  background: var(--cap-surface);
-  border-bottom: 1px solid var(--cap-border);
+  background: var(--astr-chassis-grain), var(--cap-rail);
+  border-bottom: 1px solid var(--cap-rim);
   flex-shrink: 0;
 }
 
@@ -76,18 +108,19 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 0 18px 8px;
+  padding: 0 18px 10px;
   flex-wrap: wrap;
 }
 
 .cap-node-switcher {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
   padding: 3px;
-  border-radius: 8px;
-  background: var(--cap-surface-elevated);
-  border: 1px solid var(--cap-border);
+  border-radius: 9px;
+  background: var(--cap-trough);
+  border: 1px solid var(--cap-key-border);
+  box-shadow: var(--cap-well-shadow);
 }
 
 .cap-node-btn {
@@ -100,9 +133,9 @@
   background: transparent;
   color: var(--cap-text-secondary);
   font-size: 12px;
-  font-weight: 500;
+  font-weight: 550;
   cursor: pointer;
-  transition: all 0.14s ease;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease, box-shadow 120ms ease;
 }
 
 .cap-node-btn:hover {
@@ -110,9 +143,12 @@
 }
 
 .cap-node-btn.active {
-  background: var(--cap-accent);
-  color: var(--astr-accent-contrast, #ffffff);
-  font-weight: 600;
+  background: var(--cap-key-face);
+  border-color: var(--cap-key-border);
+  border-bottom: 2px solid var(--cap-key-bottom);
+  box-shadow: var(--cap-key-shadow);
+  color: var(--cap-text-primary);
+  font-weight: 650;
 }
 
 .cap-jobs-trigger {
@@ -121,24 +157,31 @@
   gap: 6px;
   height: 30px;
   padding: 0 11px;
-  border-radius: 7px;
-  border: 1px solid var(--cap-border);
-  background: var(--cap-card-bg);
+  border-radius: 8px;
+  border: 1px solid var(--cap-key-border);
+  border-bottom: 2px solid var(--cap-key-bottom);
+  background: var(--cap-key-face);
+  box-shadow: var(--cap-key-shadow);
   color: var(--cap-text-primary);
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
-  transition: all 0.14s ease;
+  transition: background-color 120ms ease, border-color 120ms ease, transform 90ms ease;
 }
 
 .cap-jobs-trigger:hover {
-  border-color: var(--cap-accent);
+  background: var(--cap-key-face-hover);
+  border-color: var(--cap-orange);
+}
+
+.cap-jobs-trigger:active {
+  transform: translateY(1px);
 }
 
 .cap-jobs-trigger.is-running {
-  border-color: color-mix(in oklab, var(--cap-accent) 55%, var(--cap-border));
-  background: color-mix(in oklab, var(--cap-accent) 10%, var(--cap-card-bg));
-  color: var(--cap-accent);
+  border-color: color-mix(in oklab, var(--cap-orange) 55%, var(--cap-key-border));
+  background: color-mix(in oklab, var(--cap-orange) 10%, var(--cap-surface));
+  color: var(--cap-orange);
 }
 
 .cap-jobs-dot {
@@ -150,8 +193,8 @@
 }
 
 .cap-jobs-dot.is-running {
-  background: var(--cap-accent);
-  box-shadow: 0 0 0 3px color-mix(in oklab, var(--cap-accent) 25%, transparent);
+  background: var(--cap-orange);
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--cap-orange) 24%, transparent);
   animation: cap-pulse 1.6s ease-in-out infinite;
 }
 
@@ -172,7 +215,7 @@
   50% { opacity: 0.55; transform: scale(0.84); }
 }
 
-/* 顶部分类 Tabs */
+/* Top Category Tabs */
 .capabilities-nav-tabs {
   display: flex;
   align-items: center;
@@ -184,25 +227,27 @@
   align-items: center;
   gap: 6px;
   padding: 6px 12px;
-  border-radius: 7px;
+  border-radius: 8px;
   font-size: 12.5px;
   font-weight: 600;
   cursor: pointer;
   background: transparent;
   color: var(--cap-text-secondary);
   border: 1px solid transparent;
-  transition: all 0.14s ease;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease, box-shadow 120ms ease;
 }
 
 .capabilities-nav-btn:hover {
-  background: var(--cap-surface-elevated);
+  background: color-mix(in oklab, var(--cap-surface) 64%, transparent);
   color: var(--cap-text-primary);
 }
 
 .capabilities-nav-btn.active {
-  background: var(--cap-surface-elevated);
+  background: var(--cap-key-face);
   color: var(--cap-text-primary);
-  border-color: var(--cap-border);
+  border-color: var(--cap-key-border);
+  border-bottom: 2px solid var(--cap-key-bottom);
+  box-shadow: var(--cap-key-shadow);
 }
 
 .cap-tab-count {
@@ -215,16 +260,17 @@
   border-radius: 999px;
   font-size: 10.5px;
   font-weight: 700;
+  font-variant-numeric: tabular-nums;
   background: color-mix(in oklab, var(--cap-text-muted) 16%, transparent);
   color: var(--cap-text-secondary);
 }
 
 .capabilities-nav-btn.active .cap-tab-count {
-  background: color-mix(in oklab, var(--cap-accent) 16%, transparent);
-  color: var(--cap-accent);
+  background: color-mix(in oklab, var(--cap-orange) 15%, transparent);
+  color: var(--cap-orange);
 }
 
-/* 单一 Agent 视点胶囊 */
+/* Agent View Pills */
 .cap-agent-view-pills {
   display: flex;
   align-items: center;
@@ -236,12 +282,12 @@
   padding: 4px 10px;
   border-radius: 999px;
   font-size: 11.5px;
-  font-weight: 500;
+  font-weight: 550;
   cursor: pointer;
-  background: transparent;
+  background: var(--cap-surface);
   color: var(--cap-text-secondary);
   border: 1px solid var(--cap-border);
-  transition: all 0.14s ease;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease, box-shadow 120ms ease;
 }
 
 .cap-agent-pill:hover {
@@ -250,13 +296,14 @@
 }
 
 .cap-agent-pill.active {
-  background: color-mix(in oklab, var(--cap-accent) 14%, var(--cap-surface));
-  color: var(--cap-accent);
-  border-color: color-mix(in oklab, var(--cap-accent) 55%, var(--cap-border));
+  background: var(--cap-key-face);
+  color: var(--cap-text-primary);
+  border-color: var(--cap-orange);
+  box-shadow: var(--cap-key-shadow);
   font-weight: 650;
 }
 
-/* 三栏工作台主体 */
+/* Three-column Workbench */
 .capabilities-workbench {
   display: flex;
   flex: 1 1 0;
@@ -264,12 +311,12 @@
   overflow: hidden;
 }
 
-/* 左侧过滤侧边栏 (Filter Rail) */
+/* Left Filter Rail */
 .capabilities-filter-rail {
   width: 214px;
   flex-shrink: 0;
-  background: var(--cap-surface);
-  border-right: 1px solid var(--cap-border);
+  background: var(--astr-chassis-grain), var(--cap-rail);
+  border-right: 1px solid var(--cap-rim);
   display: flex;
   flex-direction: column;
   overflow-y: auto;
@@ -277,43 +324,59 @@
 }
 
 .filter-section-title {
-  font-size: 11px;
+  font-family: var(--astr-session-mono-font, ui-monospace, monospace);
+  font-size: 10px;
   font-weight: 700;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
   color: var(--cap-text-muted);
   margin: 0 0 6px;
   padding-left: 8px;
 }
 
 .filter-item-btn {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 6px;
   width: 100%;
-  padding: 7px 9px;
-  border-radius: 7px;
+  padding: 7px 10px;
+  border-radius: 8px;
   font-size: 12.5px;
   font-weight: 500;
   color: var(--cap-text-secondary);
   background: transparent;
   border: 1px solid transparent;
   cursor: pointer;
-  margin-bottom: 2px;
-  transition: all 0.14s ease;
+  margin-bottom: 3px;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, box-shadow 120ms ease;
   text-align: left;
 }
 
 .filter-item-btn:hover {
-  background: var(--cap-surface-elevated);
+  background: color-mix(in oklab, var(--cap-surface) 66%, transparent);
   color: var(--cap-text-primary);
 }
 
 .filter-item-btn.active {
-  background: color-mix(in oklab, var(--cap-accent) 10%, var(--cap-surface-elevated));
-  border-color: color-mix(in oklab, var(--cap-accent) 28%, var(--cap-border));
+  background: var(--cap-key-face);
+  border-color: var(--cap-key-border);
+  border-bottom: 2px solid var(--cap-key-bottom);
+  box-shadow: var(--cap-key-shadow);
   color: var(--cap-text-primary);
   font-weight: 650;
+}
+
+.filter-item-btn.active::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 7px;
+  bottom: 7px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--cap-orange);
 }
 
 .cap-filter-count {
@@ -323,16 +386,19 @@
   padding: 1px 6px;
   border-radius: 999px;
   background: var(--cap-surface-elevated);
+  border: 1px solid var(--cap-border);
   color: var(--cap-text-secondary);
 }
 
 .cap-filter-count.is-installed {
-  background: color-mix(in oklab, var(--cap-green) 14%, transparent);
+  background: color-mix(in oklab, var(--cap-green) 14%, var(--cap-surface));
+  border-color: color-mix(in oklab, var(--cap-green) 32%, transparent);
   color: var(--cap-green);
 }
 
 .cap-filter-count.is-uninstalled {
-  background: color-mix(in oklab, var(--cap-amber) 14%, transparent);
+  background: color-mix(in oklab, var(--cap-amber) 14%, var(--cap-surface));
+  border-color: color-mix(in oklab, var(--cap-amber) 34%, transparent);
   color: var(--cap-amber);
 }
 
@@ -348,14 +414,14 @@
 }
 
 .cap-status-dot.is-partial {
-  background: var(--cap-cyan);
+  background: var(--cap-orange);
 }
 
 .cap-status-dot.is-uninstalled {
   background: var(--cap-amber);
 }
 
-/* 中间技能卡片列表 */
+/* Middle Skill List Pane */
 .capabilities-list-pane {
   width: 40%;
   min-width: 300px;
@@ -392,18 +458,19 @@
   gap: 8px;
   padding: 7px 10px;
   border-radius: 8px;
-  background: color-mix(in oklab, var(--cap-accent) 11%, var(--cap-card-bg));
-  border: 1px solid color-mix(in oklab, var(--cap-accent) 34%, var(--cap-border));
+  background: color-mix(in oklab, var(--cap-orange) 10%, var(--cap-card-bg));
+  border: 1px solid color-mix(in oklab, var(--cap-orange) 34%, var(--cap-border));
 }
 
 .capability-card {
   padding: 11px 13px;
   margin: 6px 10px;
-  border-radius: 9px;
+  border-radius: 10px;
   background: var(--cap-card-bg);
   border: 1px solid var(--cap-border);
+  box-shadow: var(--cap-card-shadow);
   cursor: pointer;
-  transition: border-color 0.14s ease, background 0.14s ease, box-shadow 0.14s ease;
+  transition: border-color 120ms ease, background-color 120ms ease, box-shadow 120ms ease;
   position: relative;
 }
 
@@ -413,17 +480,29 @@
 }
 
 .capability-card.selected {
-  background: var(--cap-surface-elevated);
-  border-color: var(--cap-accent);
-  box-shadow: 0 0 0 1px var(--cap-accent);
+  background: var(--cap-key-face);
+  border-color: var(--cap-key-border);
+  border-bottom: 2px solid var(--cap-key-bottom);
+  box-shadow: var(--cap-key-shadow);
+}
+
+.capability-card.selected::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 10px;
+  bottom: 10px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--cap-orange);
 }
 
 .capability-card.is-checked {
-  border-color: color-mix(in oklab, var(--cap-accent) 60%, var(--cap-border));
-  background: color-mix(in oklab, var(--cap-accent) 5%, var(--cap-card-bg));
+  border-color: color-mix(in oklab, var(--cap-orange) 55%, var(--cap-border));
+  background: color-mix(in oklab, var(--cap-orange) 6%, var(--cap-card-bg));
 }
 
-/* 清晰的安装状态徽标（不受 settings.css Badge 覆盖影响） */
+/* Braun Semantic Installation Status Pills */
 .cap-install-pill {
   display: inline-flex;
   align-items: center;
@@ -440,13 +519,13 @@
 .cap-install-pill.is-installed {
   background: color-mix(in oklab, var(--cap-green) 14%, var(--cap-surface));
   color: var(--cap-green);
-  border: 1px solid color-mix(in oklab, var(--cap-green) 32%, transparent);
+  border: 1px solid color-mix(in oklab, var(--cap-green) 34%, transparent);
 }
 
 .cap-install-pill.is-partial {
-  background: color-mix(in oklab, var(--cap-cyan) 14%, var(--cap-surface));
-  color: var(--cap-cyan);
-  border: 1px solid color-mix(in oklab, var(--cap-cyan) 32%, transparent);
+  background: color-mix(in oklab, var(--cap-orange) 13%, var(--cap-surface));
+  color: var(--cap-orange);
+  border: 1px solid color-mix(in oklab, var(--cap-orange) 34%, transparent);
 }
 
 .cap-install-pill.is-missing {
@@ -477,17 +556,17 @@
 .cap-agent-chip.is-installed {
   background: color-mix(in oklab, var(--cap-green) 13%, var(--cap-surface));
   color: var(--cap-green);
-  border: 1px solid color-mix(in oklab, var(--cap-green) 30%, transparent);
+  border: 1px solid color-mix(in oklab, var(--cap-green) 32%, transparent);
 }
 
 .cap-agent-chip.is-missing {
   background: transparent;
   color: var(--cap-text-muted);
-  border: 1px dashed color-mix(in oklab, var(--cap-border-focus) 80%, transparent);
-  opacity: 0.78;
+  border: 1px dashed color-mix(in oklab, var(--cap-border-focus) 84%, transparent);
+  opacity: 0.82;
 }
 
-/* 右侧深度检查器 Inspector */
+/* Right Deep Inspector */
 .capabilities-inspector-pane {
   flex: 1 1 0;
   min-width: 0;
@@ -513,13 +592,14 @@
   border-radius: 8px;
   background: var(--cap-surface-elevated);
   border: 1px solid var(--cap-border);
+  box-shadow: var(--cap-well-shadow);
 }
 
 .inspector-tabs-header {
   display: flex;
   gap: 16px;
   padding: 0 22px;
-  background: var(--cap-surface);
+  background: var(--cap-rail);
   border-bottom: 1px solid var(--cap-border);
 }
 
@@ -530,7 +610,7 @@
   color: var(--cap-text-secondary);
   cursor: pointer;
   border-bottom: 2px solid transparent;
-  transition: all 0.14s ease;
+  transition: color 120ms ease, border-color 120ms ease;
 }
 
 .inspector-tab-item:hover {
@@ -538,34 +618,35 @@
 }
 
 .inspector-tab-item.active {
-  color: var(--cap-accent);
-  border-bottom-color: var(--cap-accent);
+  color: var(--cap-text-primary);
+  border-bottom-color: var(--cap-orange);
 }
 
-/* Markdown 与代码块预览 */
+/* Recessed Braun Code Well */
 .code-preview-block {
-  background: #0d1117;
+  background: var(--cap-code-bg);
   border: 1px solid var(--cap-border);
+  box-shadow: var(--cap-well-shadow);
   border-radius: 8px;
   padding: 14px 16px;
-  font-family: var(--mantine-font-family-monospace, "JetBrains Mono", monospace);
+  font-family: var(--astr-session-mono-font, var(--mantine-font-family-monospace, "JetBrains Mono", monospace));
   font-size: 12px;
   line-height: 1.6;
-  color: #e2e8f0;
+  color: var(--cap-code-text);
   white-space: pre-wrap;
   word-break: break-word;
   overflow-x: auto;
 }
 
-/* 后台分发实时进度浮条 */
+/* Live Background Dispatch Bar */
 .cap-live-job-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
   padding: 8px 18px;
-  border-top: 1px solid color-mix(in oklab, var(--cap-accent) 34%, var(--cap-border));
-  background: color-mix(in oklab, var(--cap-accent) 8%, var(--cap-surface));
+  border-top: 1px solid color-mix(in oklab, var(--cap-orange) 36%, var(--cap-border));
+  background: color-mix(in oklab, var(--cap-orange) 8%, var(--cap-surface));
   flex-shrink: 0;
 }
 
@@ -583,25 +664,26 @@
   flex-shrink: 0;
 }
 
-/* 底部状态条 Footer Bar */
+/* Footer Status Strip */
 .capabilities-footer-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   padding: 6px 18px;
   font-size: 11px;
-  background: var(--cap-surface);
-  border-top: 1px solid var(--cap-border);
+  background: var(--astr-chassis-grain), var(--cap-rail);
+  border-top: 1px solid var(--cap-rim);
   color: var(--cap-text-muted);
   flex-shrink: 0;
 }
 
-/* 后台任务卡片 */
+/* Background Job Cards */
 .cap-job-card {
   padding: 12px 14px;
   border-radius: 10px;
   border: 1px solid var(--cap-border);
   background: var(--cap-card-bg);
+  box-shadow: var(--cap-card-shadow);
 }
 
 .cap-job-report-row {
@@ -609,10 +691,11 @@
   align-items: flex-start;
   justify-content: space-between;
   gap: 10px;
-  padding: 5px 8px;
+  padding: 6px 8px;
   border-radius: 6px;
   font-size: 12px;
   background: var(--cap-surface-elevated);
+  border: 1px solid var(--cap-border);
 }
 
 .cap-dispatch-item-chip {
@@ -623,9 +706,9 @@
   border-radius: 6px;
   font-size: 12px;
   font-weight: 600;
-  background: color-mix(in oklab, var(--cap-accent) 12%, var(--cap-surface));
+  background: color-mix(in oklab, var(--cap-orange) 11%, var(--cap-surface));
   color: var(--cap-text-primary);
-  border: 1px solid color-mix(in oklab, var(--cap-accent) 30%, var(--cap-border));
+  border: 1px solid color-mix(in oklab, var(--cap-orange) 34%, var(--cap-border));
 }
 
 .cap-dispatch-item-chip button {
@@ -642,7 +725,7 @@
   color: var(--cap-red);
 }
 
-/* ===================== TAB 4: 能力市场布局与折叠订阅源 ===================== */
+/* ===================== TAB 4: Capability Market & Collapsible Sources ===================== */
 .cap-market-pane {
   flex: 1 1 0;
   min-height: 0;
@@ -658,6 +741,7 @@
   border: 1px solid var(--cap-border);
   border-radius: 10px;
   background: var(--cap-surface);
+  box-shadow: var(--cap-card-shadow);
   flex-shrink: 0;
 }
 
@@ -671,7 +755,7 @@
   user-select: none;
   color: var(--cap-text-primary);
   border-radius: 10px;
-  transition: background 0.14s ease;
+  transition: background-color 120ms ease;
 }
 
 .cap-market-sources-summary::-webkit-details-marker {
@@ -809,4 +893,34 @@
 .cap-market-results {
   flex: 1 0 auto;
   min-width: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cap-jobs-dot.is-running {
+    animation: none;
+  }
+  .cap-node-btn,
+  .cap-jobs-trigger,
+  .capabilities-nav-btn,
+  .cap-agent-pill,
+  .filter-item-btn,
+  .capability-card,
+  .inspector-tab-item {
+    transition: none;
+    transform: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .capability-card.selected,
+  .filter-item-btn.active,
+  .cap-node-btn.active,
+  .capabilities-nav-btn.active {
+    border: 2px solid Highlight;
+  }
+  .capability-card,
+  .code-preview-block,
+  .cap-market-sources {
+    border: 1px solid ButtonBorder;
+  }
 }

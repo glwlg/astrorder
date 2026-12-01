@@ -4,16 +4,18 @@
   gap: 6px;
   padding: 3px 8px;
   border-radius: 5px;
-  border: 1px solid var(--astr-border);
-  background: var(--astr-surface-muted);
+  border: 1px solid var(--astr-key-border, var(--astr-border));
+  border-bottom-color: var(--astr-key-bottom, var(--astr-border));
+  background: var(--astr-key-face, var(--astr-surface-muted));
   color: var(--astr-text);
+  box-shadow: var(--astr-key-highlight, none);
   font: 450 11.5px/1.4 var(--astr-session-font);
-  transition: background-color 120ms ease, border-color 120ms ease;
+  transition: background-color 120ms ease, border-color 120ms ease, box-shadow 120ms ease;
 }
 
 .composer-ext-pill:hover {
-  background: var(--astr-card-hover, rgba(0, 0, 0, 0.05));
-  border-color: var(--astr-input-border);
+  background: var(--astr-key-face-hover, var(--astr-surface));
+  border-color: var(--astr-input-border, var(--astr-chassis-rim, var(--astr-border)));
 }
 
 .composer-ext-pill.is-failed,
@@ -108,6 +110,7 @@
   border-radius: 8px;
   background: var(--st-rail, var(--astr-surface-muted));
   border: 1px solid var(--st-hairline, var(--astr-border));
+  box-shadow: var(--astr-shadow-soft, none);
 }
 
 .ext-config-drawer-body {
@@ -117,14 +120,34 @@
 }
 
 .ext-dropzone {
-  border: 1.5px dashed var(--st-hairline, var(--astr-border));
+  border: 1.5px dashed var(--astr-input-border, var(--astr-border));
   border-radius: 10px;
   padding: 20px 16px;
   text-align: center;
-  background: var(--st-rail, var(--astr-surface-muted));
+  background: var(--astr-trough-bg, var(--astr-surface-muted));
+  box-shadow: var(--astr-well-shadow, none);
   transition: border-color 140ms ease, background-color 140ms ease;
 }
 
 .ext-dropzone:hover {
-  border-color: var(--astr-indigo, #5B5BD6);
+  border-color: var(--astr-accent);
+  background: color-mix(in oklab, var(--astr-accent) 6%, var(--astr-surface));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .composer-ext-pill,
+  .ext-dropzone {
+    transition: none;
+  }
+  .composer-ext-dot.is-pulsing {
+    animation: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .composer-ext-pill,
+  .ext-permission-item,
+  .ext-dropzone {
+    border: 1px solid ButtonBorder;
+  }
 }

@@ -23,7 +23,7 @@
 .session-account-heading > button, .session-account-row > :last-child { flex-shrink: 0; margin-inline-start: auto; }
 .session-account-list { list-style: none; padding: 0; margin: 0; }
 .session-account-list li { padding: 6px 5px; border-block-start: 1px solid var(--astr-border); }
-.session-account-list li[data-current] { background: color-mix(in srgb, var(--astr-indigo) 8%, transparent); }
+.session-account-list li[data-current] { background: color-mix(in oklab, var(--astr-selected, var(--astr-surface-muted)) 72%, transparent); }
 .session-account-row { margin-block-end: 3px; min-block-size: 24px; }
 .session-account-row > strong { font-size: .85rem; }
 .session-account-row .session-account-stamp { margin-inline-start: auto; font-size: .66rem; }
@@ -55,10 +55,10 @@
   inline-size: 5px;
   block-size: 5px;
   border-radius: 50%;
-  background: var(--mantine-color-blue-5);
+  background: var(--astr-accent);
 }
-.session-account-quota[data-color='1']::before { background: var(--mantine-color-teal-5); }
-.session-account-quota[data-color='2']::before { background: var(--mantine-color-grape-5); }
+.session-account-quota[data-color='1']::before { background: var(--astr-teal); }
+.session-account-quota[data-color='2']::before { background: var(--astr-braun-orange, var(--astr-yellow)); }
 .session-account-quota b { font-variant-numeric: tabular-nums; }
-.session-account-quota b[data-tone='low'] { color: var(--mantine-color-orange-text); }
-.session-account-quota b[data-tone='empty'] { color: var(--mantine-color-red-text); }
+.session-account-quota b[data-tone='low'] { color: var(--astr-yellow); }
+.session-account-quota b[data-tone='empty'] { color: var(--astr-red); }

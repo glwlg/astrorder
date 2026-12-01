@@ -1,6 +1,6 @@
-.agents-page { max-width:none; min-width:0; }
+.agents-page { max-width:none; min-width:0; background:var(--astr-bg); color:var(--astr-text); }
 .agents-page .agent-section, .agents-page .runtime-section, .agents-page .connections-list-section, .agents-page .connection-toolbar, .agents-page .connection-table, .agents-page .route-heading { width:100%; max-width:none; }
-.agent-status-list .agent-card { padding:16px; box-shadow:none; }
+.agent-status-list .agent-card { padding:16px; background:var(--astr-surface); border-color:var(--astr-chassis-rim, var(--astr-border)); box-shadow:var(--astr-shadow-soft, none); }
 .agent-status-list .agent-card > .mantine-Stack-root { gap:10px; }
 .composer-card { border-radius:22px; }
 .composer-card .composer-input { flex:none; width:100%; }

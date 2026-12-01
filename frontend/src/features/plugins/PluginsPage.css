@@ -36,8 +36,9 @@
   margin-top: 8px;
   padding: 6px 8px;
   border-radius: 6px;
-  background: color-mix(in oklab, var(--astr-red, #fa5252) 10%, transparent);
-  color: var(--astr-red, #e03131);
+  background: color-mix(in oklab, var(--astr-red) 11%, transparent);
+  border: 1px solid color-mix(in oklab, var(--astr-red) 28%, var(--astr-border));
+  color: var(--astr-red);
   font-size: 11.5px;
   line-height: 1.45;
   word-break: break-word;
@@ -52,8 +53,14 @@
 
 .plugins-page-search .mantine-TextInput-input {
   border-radius: 999px !important;
-  background: var(--st-rail, var(--astr-surface-muted));
-  border-color: var(--st-hairline, var(--astr-border));
+  background: var(--st-paper, var(--astr-surface));
+  border-color: var(--st-border, var(--astr-input-border, var(--astr-border)));
+  color: var(--st-ink, var(--astr-text));
+  box-shadow: var(--astr-well-shadow, none);
+}
+
+.plugins-page-search .mantine-TextInput-input:focus {
+  border-color: var(--astr-accent);
 }
 
 .plugins-tabs-shell {
@@ -111,7 +118,7 @@
   bottom: 0;
   height: 2px;
   border-radius: 2px;
-  background: var(--st-obsidian, var(--astr-text));
+  background: var(--astr-braun-orange, var(--astr-accent));
 }
 
 .plugins-tab-count {
@@ -167,18 +174,19 @@
 
 .plugins-tile {
   background: var(--st-paper, var(--astr-surface)) !important;
-  border: 1px solid var(--st-hairline, var(--astr-border)) !important;
+  border: 1px solid var(--st-hairline, var(--astr-chassis-rim, var(--astr-border))) !important;
   border-radius: 12px !important;
   padding: 16px 18px !important;
+  box-shadow: var(--astr-shadow-soft, none);
   display: flex;
   flex-direction: column;
   justify-content: space-between;
   height: 100%;
-  transition: border-color 140ms ease;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
 }
 
 .plugins-tile:hover {
-  border-color: color-mix(in oklab, var(--st-ink, #111114) 18%, transparent) !important;
+  border-color: var(--astr-input-border, var(--astr-chassis-rim, var(--astr-border))) !important;
 }
 
 .plugins-tile-head {
@@ -355,5 +363,21 @@
 @media (pointer: coarse) {
   .plugins-tab {
     min-block-size: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .plugins-tab,
+  .plugins-tile {
+    transition: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .plugins-tab[aria-selected='true'] {
+    outline: 1px solid Highlight;
+  }
+  .plugins-tile {
+    border: 1px solid ButtonBorder !important;
   }
 }

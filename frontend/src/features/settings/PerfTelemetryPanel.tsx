@@ -145,36 +145,42 @@ type CardTone = 'ok' | 'warn' | 'bad' | 'neutral'
 
 const HEALTH_STYLE: Record<
   HealthGrade,
-  { color: string; bg: string; border: string; label: string; title: string }
+  { color: string; toneClass: string; bg: string; border: string; iconColor: string; label: string; title: string }
 > = {
   healthy: {
     color: 'teal',
-    bg: 'rgba(15, 159, 110, 0.08)',
-    border: 'rgba(15, 159, 110, 0.28)',
+    toneClass: 'st-status-badge is-ok',
+    bg: 'color-mix(in oklab, var(--astr-teal, #3f7d58) 10%, var(--st-paper, #fbfaf7))',
+    border: 'color-mix(in oklab, var(--astr-teal, #3f7d58) 32%, var(--st-hairline, #dcdad0))',
+    iconColor: 'var(--astr-teal, #3f7d58)',
     label: '健康',
     title: '运行状态健康',
   },
   warning: {
     color: 'yellow',
-    bg: 'rgba(217, 119, 6, 0.10)',
-    border: 'rgba(217, 119, 6, 0.34)',
+    toneClass: 'st-status-badge is-warn',
+    bg: 'color-mix(in oklab, var(--astr-yellow, #b07419) 11%, var(--st-paper, #fbfaf7))',
+    border: 'color-mix(in oklab, var(--astr-yellow, #b07419) 36%, var(--st-hairline, #dcdad0))',
+    iconColor: 'var(--astr-yellow, #b07419)',
     label: '需关注',
     title: '检测到潜在性能告警',
   },
   degraded: {
     color: 'red',
-    bg: 'rgba(220, 38, 38, 0.09)',
-    border: 'rgba(220, 38, 38, 0.34)',
+    toneClass: 'st-status-badge is-err',
+    bg: 'color-mix(in oklab, var(--astr-red, #c94c1d) 10%, var(--st-paper, #fbfaf7))',
+    border: 'color-mix(in oklab, var(--astr-red, #c94c1d) 36%, var(--st-hairline, #dcdad0))',
+    iconColor: 'var(--astr-red, #c94c1d)',
     label: '性能退化',
     title: '检测到明显性能退化或异常',
   },
 }
 
 const TONE_DOT: Record<CardTone, string> = {
-  ok: '#12b886',
-  warn: '#f59f00',
-  bad: '#fa5252',
-  neutral: 'var(--st-faint, #9ca3af)',
+  ok: 'var(--astr-teal, #3f7d58)',
+  warn: 'var(--astr-yellow, #b07419)',
+  bad: 'var(--astr-red, #c94c1d)',
+  neutral: 'var(--st-faint, #8a8d93)',
 }
 
 function formatSourceLabel(source: string): string {
@@ -251,6 +257,7 @@ function KpiCard({
       style={{
         background: 'var(--st-paper)',
         borderColor: 'var(--st-hairline)',
+        boxShadow: 'var(--st-card-shadow, var(--astr-shadow-soft))',
         display: 'flex',
         flexDirection: 'column',
         gap: 4,
@@ -309,8 +316,8 @@ function TrendBarChart({
         return {
           aria: 'LoAF 主线程卡顿趋势图',
           unit: '次',
-          barColor: '#f59f00',
-          warnColor: '#fa5252',
+          barColor: 'var(--astr-yellow, #b07419)',
+          warnColor: 'var(--astr-red, #c94c1d)',
           threshold: null as number | null,
           getValue: (p: PerfTrendPoint) => p.loaf_count,
           getTip: (p: PerfTrendPoint, lbl: string) =>
@@ -321,8 +328,8 @@ function TrendBarChart({
         return {
           aria: 'JS Heap 内存峰值趋势图',
           unit: 'MB',
-          barColor: '#4c6ef5',
-          warnColor: '#fa5252',
+          barColor: 'var(--astr-accent, #7540bd)',
+          warnColor: 'var(--astr-red, #c94c1d)',
           threshold: 512,
           getValue: (p: PerfTrendPoint) => p.heap_max_mb,
           getTip: (p: PerfTrendPoint, lbl: string) =>
@@ -333,8 +340,8 @@ function TrendBarChart({
         return {
           aria: 'DOM 节点峰值趋势图',
           unit: '节点',
-          barColor: '#12b886',
-          warnColor: '#fa5252',
+          barColor: 'var(--astr-teal, #3f7d58)',
+          warnColor: 'var(--astr-red, #c94c1d)',
           threshold: 8000,
           getValue: (p: PerfTrendPoint) => p.dom_max,
           getTip: (p: PerfTrendPoint, lbl: string) =>
@@ -345,8 +352,8 @@ function TrendBarChart({
         return {
           aria: 'API 请求量与 5xx 错误趋势图',
           unit: '次',
-          barColor: '#228be6',
-          warnColor: '#fa5252',
+          barColor: 'var(--astr-braun-orange, #dc6028)',
+          warnColor: 'var(--astr-red, #c94c1d)',
           threshold: null as number | null,
           getValue: (p: PerfTrendPoint) => p.api_requests,
           getTip: (p: PerfTrendPoint, lbl: string) =>
@@ -406,7 +413,7 @@ function TrendBarChart({
           y1={padTop}
           x2={width - padRight}
           y2={padTop}
-          stroke="var(--st-hairline, #e5e7eb)"
+          stroke="var(--st-hairline, #dcdad0)"
           strokeDasharray="3 3"
           strokeWidth={1}
         />
@@ -415,7 +422,7 @@ function TrendBarChart({
           y1={padTop + plotH / 2}
           x2={width - padRight}
           y2={padTop + plotH / 2}
-          stroke="var(--st-hairline, #e5e7eb)"
+          stroke="var(--st-hairline, #dcdad0)"
           strokeDasharray="3 3"
           strokeWidth={1}
         />
@@ -424,7 +431,7 @@ function TrendBarChart({
           y1={padTop + plotH}
           x2={width - padRight}
           y2={padTop + plotH}
-          stroke="var(--st-hairline, #e5e7eb)"
+          stroke="var(--st-hairline, #dcdad0)"
           strokeWidth={1}
         />
 
@@ -435,8 +442,8 @@ function TrendBarChart({
             y1={thresholdY}
             x2={width - padRight}
             y2={thresholdY}
-            stroke="#fa5252"
-            strokeOpacity={0.55}
+            stroke="var(--astr-red, #c94c1d)"
+            strokeOpacity={0.58}
             strokeDasharray="4 3"
             strokeWidth={1}
           />
@@ -459,7 +466,7 @@ function TrendBarChart({
                 height={barH}
                 rx={2}
                 fill={fill}
-                fillOpacity={val > 0 ? 0.88 : 0}
+                fillOpacity={val > 0 ? 0.9 : 0}
               >
                 <title>{config.getTip(pt, lbl)}</title>
               </rect>
@@ -468,7 +475,7 @@ function TrendBarChart({
                   cx={x + barW / 2}
                   cy={Math.max(padTop + 4, y - 5)}
                   r={3}
-                  fill="#fa5252"
+                  fill="var(--astr-red, #c94c1d)"
                 >
                   <title>{`${lbl} · 5xx 错误 ${pt.api_5xx} 次`}</title>
                 </circle>
@@ -482,7 +489,7 @@ function TrendBarChart({
           x={padLeft}
           y={height - 4}
           fontSize="10"
-          fill="var(--st-muted, #71717a)"
+          fill="var(--st-muted, #5d6169)"
           textAnchor="start"
         >
           {firstLabel}
@@ -491,7 +498,7 @@ function TrendBarChart({
           x={width / 2}
           y={height - 4}
           fontSize="10"
-          fill="var(--st-muted, #71717a)"
+          fill="var(--st-muted, #5d6169)"
           textAnchor="middle"
         >
           {midLabel}
@@ -500,7 +507,7 @@ function TrendBarChart({
           x={width - padRight}
           y={height - 4}
           fontSize="10"
-          fill="var(--st-muted, #71717a)"
+          fill="var(--st-muted, #5d6169)"
           textAnchor="end"
         >
           {lastLabel}
@@ -758,6 +765,7 @@ export function PerfTelemetryPanel() {
               size="xs"
               variant="subtle"
               color="red"
+              data-destructive="true"
               leftSection={<IconTrash size={14} />}
               disabled={clearing || confirmClear}
               onClick={() => setConfirmClear(true)}
@@ -792,6 +800,7 @@ export function PerfTelemetryPanel() {
                 <Button
                   size="xs"
                   color="red"
+                  data-destructive="true"
                   loading={clearing}
                   onClick={() => void handleClear()}
                 >
@@ -848,12 +857,7 @@ export function PerfTelemetryPanel() {
                     style={{
                       marginTop: 2,
                       flexShrink: 0,
-                      color:
-                        data.health.grade === 'degraded'
-                          ? '#dc2626'
-                          : data.health.grade === 'warning'
-                            ? '#d97706'
-                            : '#0f9f6e',
+                      color: healthMeta.iconColor,
                     }}
                   />
                   <Stack gap={4} style={{ minWidth: 0 }}>
@@ -861,7 +865,7 @@ export function PerfTelemetryPanel() {
                       <Text fw={700} size="sm" style={{ color: 'var(--st-ink)' }}>
                         {healthMeta.title}
                       </Text>
-                      <Badge size="xs" color={healthMeta.color} variant="filled">
+                      <Badge size="xs" color={healthMeta.color} variant="filled" className={healthMeta.toneClass}>
                         {healthMeta.label}
                       </Badge>
                       <Text size="xs" c="dimmed">
@@ -877,6 +881,7 @@ export function PerfTelemetryPanel() {
                               size="xs"
                               variant="light"
                               color={reason.severity === 'degraded' ? 'red' : 'yellow'}
+                              className={reason.severity === 'degraded' ? 'st-status-badge is-err' : 'st-status-badge is-warn'}
                             >
                               {reason.severity === 'degraded' ? '严重' : '告警'}
                             </Badge>
@@ -1085,7 +1090,7 @@ export function PerfTelemetryPanel() {
                           </Table.Td>
                           <Table.Td ta="right" style={{ fontVariantNumeric: 'tabular-nums' }}>
                             {ep.count_5xx > 0 ? (
-                              <Badge size="xs" color="red" variant="light">
+                              <Badge size="xs" color="red" variant="light" className="st-status-badge is-err">
                                 {ep.count_5xx} / {ep.error_count}
                               </Badge>
                             ) : ep.error_count > 0 ? (
@@ -1136,8 +1141,10 @@ export function PerfTelemetryPanel() {
                     marginTop: 8,
                     marginBottom: 0,
                     padding: 10,
-                    borderRadius: 6,
-                    background: 'var(--st-input, rgba(127,127,127,0.08))',
+                    borderRadius: 8,
+                    background: 'var(--st-input, var(--astr-surface-muted, #f0efe9))',
+                    border: '1px solid var(--st-hairline, var(--astr-border, #dcdad0))',
+                    boxShadow: 'var(--st-well-shadow, var(--astr-well-shadow))',
                     fontSize: 11.5,
                     lineHeight: 1.5,
                     overflowX: 'auto',

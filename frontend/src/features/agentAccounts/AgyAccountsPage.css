@@ -29,8 +29,9 @@
 
 .agy-account-table-wrap {
   background: var(--astr-surface);
-  border: 1px solid var(--astr-border);
+  border: 1px solid var(--astr-chassis-rim, var(--astr-border));
   border-radius: 14px;
+  box-shadow: var(--astr-shadow-soft, none);
   overflow: auto;
   container: agy-table / inline-size;
 }
@@ -46,12 +47,12 @@
 
 .agy-account-table thead {
   color: var(--astr-muted);
-  background: color-mix(in srgb, var(--astr-surface-muted) 55%, var(--astr-surface));
+  background: var(--astr-sidebar, var(--astr-surface-muted));
   font-size: 0.8125rem;
 }
 
 .agy-account-table tbody tr[data-current] {
-  background: color-mix(in srgb, var(--astr-indigo) 8%, var(--astr-surface));
+  background: color-mix(in oklab, var(--astr-selected, var(--astr-surface-muted)) 70%, var(--astr-surface));
 }
 
 .agy-account-table tbody th {
@@ -60,7 +61,7 @@
 }
 
 .agy-account-table tbody tr[data-current] th {
-  border-inline-start-color: var(--astr-indigo);
+  border-inline-start-color: var(--astr-braun-orange, var(--astr-accent));
 }
 
 .agy-account-name {
@@ -102,7 +103,7 @@
   inline-size: 6px;
   block-size: 6px;
   border-radius: 50%;
-  background: var(--astr-indigo);
+  background: var(--astr-braun-orange, var(--astr-accent));
 }
 
 .agy-quota-tiles {
@@ -119,13 +120,14 @@
   gap: 5px;
   min-block-size: 54px;
   padding: 7px 9px;
+  border: 1px solid color-mix(in oklab, var(--astr-border) 82%, transparent);
   border-radius: 7px;
-  background: color-mix(in srgb, var(--astr-surface-muted) 78%, transparent);
-  --quota-ink: var(--astr-indigo);
+  background: var(--astr-surface-muted);
+  --quota-ink: var(--astr-accent);
 }
 
-.agy-quota-tile[data-tone='low'] { --quota-ink: var(--mantine-color-orange-filled); }
-.agy-quota-tile[data-tone='empty'] { --quota-ink: var(--mantine-color-red-filled); }
+.agy-quota-tile[data-tone='low'] { --quota-ink: var(--astr-yellow, var(--astr-braun-orange)); }
+.agy-quota-tile[data-tone='empty'] { --quota-ink: var(--astr-red); }
 
 .agy-quota-tile-heading {
   display: flex;
@@ -154,8 +156,10 @@
   align-items: center;
   gap: 8px;
   padding: 32px 16px;
-  border: 1px solid var(--astr-border);
+  background: var(--astr-surface);
+  border: 1px solid var(--astr-chassis-rim, var(--astr-border));
   border-radius: 14px;
+  box-shadow: var(--astr-shadow-soft, none);
   color: var(--astr-muted);
 }
 
@@ -165,14 +169,16 @@
 .agy-account-dialog {
   inline-size: min(440px, calc(100vw - 32px));
   padding: 24px;
-  border: 1px solid var(--astr-border);
+  border: 1px solid var(--astr-overlay-border, var(--astr-chassis-rim, var(--astr-border)));
   border-radius: 14px;
   background: var(--astr-surface);
   color: var(--astr-text);
+  box-shadow: var(--astr-overlay-shadow, var(--astr-shadow));
 }
 
 .agy-account-dialog:modal { overscroll-behavior: contain; }
-.agy-account-dialog::backdrop { background: rgb(14 18 28 / 46%); overflow: hidden; overscroll-behavior: contain; }
+.agy-account-dialog::backdrop { background: rgb(24 23 19 / 46%); overflow: hidden; overscroll-behavior: contain; }
+:root[data-mantine-color-scheme='dark'] .agy-account-dialog::backdrop { background: rgb(0 0 0 / 58%); }
 .agy-account-dialog h2 { font-size: 1.2rem; margin: 0; }
 .agy-account-dialog p { color: var(--astr-muted); font-size: 0.875rem; margin-block: 10px 16px; }
 
@@ -190,26 +196,73 @@
 .agent-accounts-layout.route-page {
   max-width: 1740px;
   container: account-page / inline-size;
-  background: radial-gradient(ellipse at 88% 4%, color-mix(in oklab, var(--astr-indigo) 7%, transparent), transparent 45%);
+  background: var(--astr-bg);
 }
 .agent-accounts-layout > h1 { margin: 0 0 20px; font-size: clamp(1.375rem, 2vw, 1.75rem); }
 .agent-accounts-columns { display: grid; grid-template-columns: 174px minmax(0, 1fr); gap: clamp(16px, 2vw, 30px); align-items: start; }
 .account-platform-content { min-inline-size: 0; }
 .account-platforms { display: grid; gap: 4px; position: sticky; inset-block-start: 0; }
 .account-platforms-label { font-weight: 650; color: var(--astr-muted); font-size: .8rem; padding: 4px 10px 8px; }
-.account-platforms a { display: flex; align-items: center; gap: 8px; padding: 10px; min-block-size: 44px; border-radius: 9px; color: var(--astr-text); text-decoration: none; }
-.account-platforms a:hover { background: var(--astr-surface-muted); }
-.account-platforms a[aria-current='page'] { background: color-mix(in srgb, var(--astr-indigo) 12%, var(--astr-surface)); font-weight: 700; box-shadow: inset 3px 0 var(--astr-indigo); }
-.account-platforms a:focus-visible { outline: 2px solid var(--astr-indigo); }
+.account-platforms a {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px;
+  min-block-size: 44px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  color: var(--astr-text);
+  text-decoration: none;
+  transition: background-color 120ms ease, border-color 120ms ease, box-shadow 120ms ease;
+}
+.account-platforms a:hover {
+  background: color-mix(in oklab, var(--astr-surface) 74%, transparent);
+  border-color: color-mix(in oklab, var(--astr-key-border, var(--astr-border)) 75%, transparent);
+}
+.account-platforms a[aria-current='page'] {
+  background: var(--astr-key-face, var(--astr-surface));
+  border-color: var(--astr-key-border, var(--astr-border));
+  border-bottom-color: var(--astr-key-bottom, var(--astr-border));
+  font-weight: 650;
+  box-shadow: var(--astr-key-highlight, none), inset 3px 0 0 var(--astr-braun-orange, var(--astr-accent)), 0 1px 2px rgb(24 23 19 / 10%);
+}
+:root[data-mantine-color-scheme='dark'] .account-platforms a[aria-current='page'] {
+  box-shadow: var(--astr-key-highlight, none), inset 3px 0 0 var(--astr-braun-orange, var(--astr-accent)), 0 2px 5px rgb(0 0 0 / 42%);
+}
+.account-platforms a:focus-visible { outline: 2px solid var(--astr-accent); outline-offset: 1px; }
 .account-platforms small { margin-inline-start: auto; color: var(--astr-muted); font-size: .68rem; }
-.account-platform-unavailable { display: grid; justify-items: center; align-content: center; min-block-size: 250px; background: var(--astr-surface); border: 1px solid var(--astr-border); border-radius: 14px; }
+.account-platform-unavailable {
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  min-block-size: 250px;
+  background: var(--astr-surface);
+  border: 1px solid var(--astr-chassis-rim, var(--astr-border));
+  border-radius: 14px;
+  box-shadow: var(--astr-shadow-soft, none);
+}
 .account-platform-unavailable h2, .agy-accounts-toolbar h2 { margin: 0; font-size: 1.2rem; }
 .account-platform-unavailable p { margin: 6px 0 0; color: var(--astr-muted); }
 .agy-plan-col { inline-size: 100px; }
 .agy-plan { font-size: .76rem; color: var(--astr-muted); }
-.agy-plan[data-known='true'] { display: inline-block; padding: 2px 8px; border-radius: 6px; color: var(--astr-text); background: var(--astr-surface-muted); font-weight: 600; }
+.agy-plan[data-known='true'] { display: inline-block; padding: 2px 8px; border-radius: 6px; border: 1px solid var(--astr-border); color: var(--astr-text); background: var(--astr-surface-muted); font-weight: 600; }
 @container account-page (inline-size < 860px) {
   .agent-accounts-columns { grid-template-columns: minmax(0,1fr); }
   .account-platforms { position: static; display: flex; align-items: center; overflow-x: auto; }
   .account-platforms a { white-space: nowrap; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .account-platforms a { transition: none; }
+}
+
+@media (forced-colors: active) {
+  .account-platforms a[aria-current='page'],
+  .agy-account-table-wrap,
+  .agy-account-dialog {
+    border: 1px solid ButtonBorder;
+  }
+  .account-platforms a[aria-current='page'] {
+    outline: 1px solid Highlight;
+  }
 }
