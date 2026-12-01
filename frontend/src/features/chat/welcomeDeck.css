@@ -1,7 +1,12 @@
-/* Phase 1: Command Deck + Omni-Composer Welcome View */
+/* Command Deck + Omni-Composer Welcome View — Braun ET66 Alignment */
 .welcome-workspace-stage {
   position: relative;
   isolation: isolate;
+}
+
+.chat-page > .welcome-workspace-stage {
+  --astr-welcome-optical-pad: clamp(0px, calc(100cqi - 740px - 80px), var(--astr-optical-rail-width, 0px));
+  padding-inline-end: calc(20px + var(--astr-welcome-optical-pad));
 }
 
 .welcome-ambient-backdrop {
@@ -10,17 +15,37 @@
   z-index: 0;
   pointer-events: none;
   background:
-    radial-gradient(circle 680px at 50% 18%, color-mix(in oklab, var(--astr-indigo) 12%, transparent), transparent 68%),
-    radial-gradient(circle 460px at 84% 82%, color-mix(in oklab, var(--astr-selected) 36%, transparent), transparent 66%),
-    radial-gradient(circle 360px at 14% 76%, color-mix(in oklab, var(--astr-running-gold, #c6a0ff) 9%, transparent), transparent 64%),
-    var(--astr-surface);
+    radial-gradient(
+      circle 680px at calc(50% - var(--astr-welcome-optical-pad, 0px) / 2) 18%,
+      color-mix(in oklab, var(--astr-surface, #fbfaf7) 84%, transparent),
+      transparent 68%
+    ),
+    radial-gradient(
+      circle 460px at 84% 82%,
+      color-mix(in oklab, var(--astr-sidebar, #eceae1) 52%, transparent),
+      transparent 66%
+    ),
+    radial-gradient(
+      circle 360px at 14% 76%,
+      color-mix(in oklab, var(--astr-braun-orange, #dc6028) 5%, transparent),
+      transparent 64%
+    ),
+    var(--astr-canvas-bg, #f6f5f0);
 }
 
 :root[data-mantine-color-scheme='dark'] .welcome-ambient-backdrop {
   background:
-    radial-gradient(circle 720px at 50% 18%, color-mix(in oklab, var(--astr-indigo) 16%, transparent), transparent 68%),
-    radial-gradient(circle 500px at 84% 82%, color-mix(in oklab, var(--astr-selected) 32%, transparent), transparent 66%),
-    var(--astr-canvas-bg, var(--astr-bg));
+    radial-gradient(
+      circle 720px at calc(50% - var(--astr-welcome-optical-pad, 0px) / 2) 18%,
+      color-mix(in oklab, var(--astr-surface-muted, #24262b) 40%, transparent),
+      transparent 68%
+    ),
+    radial-gradient(
+      circle 480px at 84% 82%,
+      color-mix(in oklab, var(--astr-braun-orange, #ec753d) 6%, transparent),
+      transparent 66%
+    ),
+    var(--astr-canvas-bg, #111215);
 }
 
 .welcome-inner-container {
@@ -36,21 +61,21 @@
 
 .welcome-omni-shell {
   position: relative;
-  border-radius: 18px;
-  background: var(--astr-surface);
-  border: 1px solid color-mix(in oklab, var(--astr-indigo) 22%, var(--astr-border));
+  border-radius: 16px;
+  background: var(--astr-surface, #fbfaf7);
+  border: 1px solid var(--astr-key-border, #cfccc1);
+  border-bottom: 2px solid var(--astr-key-bottom, #bab6aa);
   padding: 14px 16px 12px;
-  box-shadow:
-    0 16px 38px -18px color-mix(in oklab, var(--astr-indigo) 28%, rgb(24 18 40 / 24%)),
-    0 2px 6px rgb(24 18 40 / 5%);
+  box-shadow: var(--astr-shadow, 0 18px 34px -16px rgb(24 23 19 / 22%), 0 3px 8px rgb(24 23 19 / 8%));
   transition: border-color 160ms ease, box-shadow 180ms ease;
 }
 
 .welcome-omni-shell:focus-within {
-  border-color: color-mix(in oklab, var(--astr-indigo) 56%, var(--astr-border));
+  border-color: var(--astr-input-border, #c9c6ba);
+  border-bottom-color: var(--astr-key-bottom, #bab6aa);
   box-shadow:
-    0 18px 44px -16px color-mix(in oklab, var(--astr-indigo) 36%, rgb(24 18 40 / 28%)),
-    0 0 0 3px color-mix(in oklab, var(--astr-indigo) 12%, transparent);
+    var(--astr-shadow, 0 18px 34px -16px rgb(24 23 19 / 24%), 0 3px 8px rgb(24 23 19 / 9%)),
+    0 0 0 2px color-mix(in oklab, var(--astr-braun-orange, #dc6028) 18%, transparent);
 }
 
 .welcome-omni-label {
@@ -77,13 +102,13 @@
   outline: none;
   padding: 2px 2px 8px;
   background: transparent;
-  color: var(--astr-text);
-  font: 450 14.5px/1.6 var(--astr-session-font);
+  color: var(--astr-text, #1f2126);
+  font: 450 14.5px/1.6 var(--astr-session-font, system-ui, sans-serif);
   overflow-y: auto;
 }
 
 .welcome-omni-textarea::placeholder {
-  color: var(--astr-muted);
+  color: var(--astr-muted, #5d6169);
   opacity: 0.85;
 }
 
@@ -93,7 +118,7 @@
   justify-content: space-between;
   gap: 10px;
   padding-top: 10px;
-  border-top: 1px solid color-mix(in oklab, var(--astr-border) 62%, transparent);
+  border-top: 1px solid color-mix(in oklab, var(--astr-border, #dcdad0) 80%, transparent);
   flex-wrap: wrap;
 }
 
@@ -112,23 +137,31 @@
   min-height: 30px;
   max-width: 220px;
   padding: 0 10px;
-  border-radius: 999px;
-  border: 1px solid color-mix(in oklab, var(--astr-border) 82%, transparent);
-  background: color-mix(in oklab, var(--astr-surface-muted) 64%, transparent);
-  color: var(--astr-text);
-  font: 550 12px/1.4 var(--astr-session-font);
+  border-radius: 8px;
+  border: 1px solid var(--astr-key-border, #cfccc1);
+  border-bottom-color: var(--astr-key-bottom, #bab6aa);
+  background: var(--astr-key-face, linear-gradient(180deg, #fdfcf9 0%, #f1efe8 100%));
+  box-shadow: var(--astr-key-highlight, inset 0 1px 0 rgb(255 255 255 / 88%)), 0 1px 1px rgb(24 23 19 / 8%);
+  color: var(--astr-text, #1f2126);
+  font: 550 12px/1.4 var(--astr-session-font, system-ui, sans-serif);
   cursor: pointer;
-  transition: border-color 140ms ease, background 140ms ease, color 140ms ease;
+  transition: border-color 140ms ease, background 140ms ease, color 140ms ease, box-shadow 140ms ease;
 }
 
-.welcome-omni-select-trigger:hover:not(:disabled),
+.welcome-omni-select-trigger:hover:not(:disabled) {
+  border-color: var(--astr-input-border, #c9c6ba);
+  background: var(--astr-key-face-hover, linear-gradient(180deg, #ffffff 0%, #f5f3ec 100%));
+}
+
 .welcome-omni-select-trigger[aria-expanded='true'] {
-  border-color: color-mix(in oklab, var(--astr-indigo) 54%, var(--astr-border));
-  background: color-mix(in oklab, var(--astr-selected) 52%, var(--astr-surface));
+  border-color: var(--astr-input-border, #c9c6ba);
+  border-bottom-color: var(--astr-key-border, #cfccc1);
+  background: var(--astr-surface-muted, #f0efe9);
+  box-shadow: var(--astr-well-shadow, inset 0 1px 3px rgb(24 23 19 / 9%));
 }
 
 .welcome-omni-select-trigger:focus-visible {
-  outline: 2px solid color-mix(in oklab, var(--astr-indigo) 60%, transparent);
+  outline: 2px solid var(--astr-braun-orange, #dc6028);
   outline-offset: 1px;
 }
 
@@ -145,23 +178,21 @@
 
 .welcome-omni-chevron {
   flex: none;
-  color: var(--astr-muted);
+  color: var(--astr-muted, #5d6169);
   transition: transform 150ms ease;
 }
 
 .welcome-omni-select-trigger[aria-expanded='true'] .welcome-omni-chevron {
   transform: rotate(180deg);
-  color: var(--astr-indigo);
+  color: var(--astr-braun-orange, #dc6028);
 }
 
 .welcome-omni-menu-dropdown {
-  padding: 5px !important;
+  padding: 6px !important;
   border-radius: 13px !important;
-  background: var(--astr-surface) !important;
-  border: 1px solid color-mix(in oklab, var(--astr-indigo) 22%, var(--astr-border)) !important;
-  box-shadow:
-    0 18px 40px -12px rgb(20 14 38 / 26%),
-    0 4px 12px rgb(20 14 38 / 8%) !important;
+  background: var(--astr-surface, #fbfaf7) !important;
+  border: 1px solid var(--astr-overlay-border, #cbc8bc) !important;
+  box-shadow: var(--astr-overlay-shadow, 0 12px 32px rgb(24 23 19 / 14%)) !important;
 }
 
 .welcome-omni-menu-scroll {
@@ -172,13 +203,21 @@
 
 .welcome-omni-menu-item {
   border-radius: 8px !important;
-  padding: 6px 8px !important;
+  padding: 6px 9px !important;
   min-height: 32px;
+  border: 1px solid transparent;
+}
+
+.welcome-omni-menu-item:hover {
+  background: var(--astr-surface-muted, #f0efe9) !important;
 }
 
 .welcome-omni-menu-item.is-selected {
-  background: color-mix(in oklab, var(--astr-selected) 68%, transparent) !important;
-  color: var(--astr-indigo) !important;
+  background: var(--astr-key-face, linear-gradient(180deg, #fdfcf9 0%, #f1efe8 100%)) !important;
+  border-color: var(--astr-key-border, #cfccc1);
+  border-bottom-color: var(--astr-key-bottom, #bab6aa);
+  color: var(--astr-text, #1f2126) !important;
+  font-weight: 620;
 }
 
 .welcome-omni-menu-copy {
@@ -198,7 +237,7 @@
 
 .welcome-omni-menu-sub {
   font-size: 10.5px;
-  color: var(--astr-muted);
+  color: var(--astr-muted, #5d6169);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -210,39 +249,51 @@
   gap: 6px;
   min-height: 32px;
   padding: 0 14px;
-  border: 0;
-  border-radius: 999px;
-  background: linear-gradient(135deg, var(--astr-indigo), var(--astr-accent-strong, #6424bd));
-  color: #fff;
-  font: 600 12.5px/1 var(--astr-session-font);
+  border: 1px solid color-mix(in oklab, var(--astr-accent, #2b2e34) 72%, black);
+  border-bottom-width: 2px;
+  border-radius: 9px;
+  background: linear-gradient(
+    180deg in oklab,
+    color-mix(in oklab, var(--astr-accent, #2b2e34) 88%, white),
+    color-mix(in oklab, var(--astr-accent, #2b2e34) 92%, black)
+  );
+  color: var(--astr-accent-contrast, #fbfaf7);
+  font: 600 12.5px/1 var(--astr-session-font, system-ui, sans-serif);
   cursor: pointer;
-  box-shadow: 0 6px 16px -6px color-mix(in oklab, var(--astr-indigo) 55%, transparent);
-  transition: transform 140ms ease, filter 140ms ease, opacity 140ms ease;
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 22%), 0 2px 4px rgb(24 23 19 / 18%);
+  transition: transform 120ms ease, filter 140ms ease, opacity 140ms ease, box-shadow 140ms ease;
 }
 
 .welcome-omni-submit:hover:not(:disabled) {
   filter: brightness(1.07);
-  transform: translateY(-1px);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 28%), 0 3px 9px rgb(24 23 19 / 22%);
+}
+
+.welcome-omni-submit:active:not(:disabled) {
+  transform: translateY(1px);
 }
 
 .welcome-omni-submit:disabled {
-  opacity: 0.45;
+  background: var(--astr-surface-muted, #f0efe9);
+  border-color: var(--astr-border, #dcdad0);
+  color: var(--astr-muted, #5d6169);
+  opacity: 0.65;
   cursor: not-allowed;
   box-shadow: none;
 }
 
 .welcome-omni-hint {
   font-size: 11px;
-  color: var(--astr-muted);
+  color: var(--astr-muted, #5d6169);
 }
 
 /* Attention Strip */
 .welcome-attention-card {
-  border-color: color-mix(in oklab, var(--astr-yellow) 44%, var(--astr-border));
+  border-color: color-mix(in oklab, var(--astr-yellow, #b07419) 42%, var(--astr-border, #dcdad0));
 }
 
 .welcome-attention-card.is-error {
-  border-color: color-mix(in oklab, var(--astr-red) 44%, var(--astr-border));
+  border-color: color-mix(in oklab, var(--astr-red, #c94c1d) 42%, var(--astr-border, #dcdad0));
 }
 
 /* Telemetry Ribbon */
@@ -254,9 +305,10 @@
   gap: 12px;
   flex-wrap: wrap;
   padding: 10px 15px;
-  border-radius: 14px;
-  background: var(--astr-surface);
-  border: 1px solid color-mix(in oklab, var(--astr-indigo) 14%, var(--astr-border));
+  border-radius: 13px;
+  background: var(--astr-surface, #fbfaf7);
+  border: 1px solid var(--astr-border, #dcdad0);
+  box-shadow: var(--astr-shadow-soft, inset 0 1px 0 rgb(255 255 255 / 84%), 0 1px 2px rgb(24 23 19 / 8%));
   margin-bottom: 18px;
 }
 
@@ -272,18 +324,18 @@
   align-items: baseline;
   gap: 5px;
   font-size: 12px;
-  color: var(--astr-muted);
+  color: var(--astr-muted, #5d6169);
 }
 
 .welcome-metric strong {
   font-size: 13px;
   font-weight: 700;
-  color: var(--astr-text);
+  color: var(--astr-text, #1f2126);
   font-variant-numeric: tabular-nums;
 }
 
 .welcome-metric.is-highlight strong {
-  color: var(--astr-indigo);
+  color: var(--astr-braun-orange, #dc6028);
 }
 
 .welcome-quick-links {
@@ -298,20 +350,22 @@
   align-items: center;
   gap: 5px;
   padding: 4px 10px;
-  border-radius: 999px;
+  border-radius: 8px;
   font-size: 12px;
   font-weight: 550;
-  color: var(--astr-text);
-  border: 1px solid color-mix(in oklab, var(--astr-border) 80%, transparent);
-  background: color-mix(in oklab, var(--astr-surface-muted) 56%, transparent);
+  color: var(--astr-text, #1f2126);
+  border: 1px solid var(--astr-key-border, #cfccc1);
+  border-bottom-color: var(--astr-key-bottom, #bab6aa);
+  background: var(--astr-key-face, linear-gradient(180deg, #fdfcf9 0%, #f1efe8 100%));
+  box-shadow: var(--astr-key-highlight, inset 0 1px 0 rgb(255 255 255 / 88%));
   cursor: pointer;
   transition: border-color 140ms ease, background 140ms ease, color 140ms ease;
 }
 
 .welcome-quick-link:hover {
-  border-color: color-mix(in oklab, var(--astr-indigo) 45%, var(--astr-border));
-  background: color-mix(in oklab, var(--astr-selected) 56%, transparent);
-  color: var(--astr-indigo);
+  border-color: var(--astr-input-border, #c9c6ba);
+  background: var(--astr-key-face-hover, linear-gradient(180deg, #ffffff 0%, #f5f3ec 100%));
+  color: var(--astr-braun-orange, #dc6028);
 }
 
 /* Compact Shortcut Strip */
@@ -329,7 +383,7 @@
   align-items: center;
   gap: 6px;
   font-size: 11.5px;
-  color: var(--astr-muted);
+  color: var(--astr-muted, #5d6169);
 }
 
 .welcome-time-mono {
@@ -338,7 +392,20 @@
 
 @media (prefers-reduced-motion: reduce) {
   .welcome-omni-submit,
-  .welcome-omni-shell {
+  .welcome-omni-shell,
+  .welcome-omni-select-trigger,
+  .welcome-omni-chevron,
+  .welcome-quick-link {
     transition: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .welcome-omni-shell,
+  .welcome-omni-select-trigger,
+  .welcome-omni-menu-dropdown,
+  .welcome-telemetry-bar,
+  .welcome-quick-link {
+    border-color: ButtonBorder;
   }
 }

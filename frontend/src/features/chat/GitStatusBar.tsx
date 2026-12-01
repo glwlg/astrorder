@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
-  Badge,
   Button,
   Divider,
   Group,
@@ -15,7 +14,7 @@ import {
   UnstyledButton,
 } from '@mantine/core'
 import { notifications } from '@mantine/notifications'
-import { IconAlertTriangle } from '@tabler/icons-react'
+import { IconLayersLinked } from '@tabler/icons-react'
 import { useQueryClient } from '@tanstack/react-query'
 import { useShallow } from 'zustand/react/shallow'
 import { CaretUpIcon, CheckIcon, GitBranchIcon, PlusIcon } from '../../components/workbenchIcons'
@@ -35,6 +34,7 @@ import {
   suggestManagedWorktreeName,
 } from './useSessionActiveWorktree'
 import { createManagedWorktree, WorktreeGuardApiError } from './worktreeGuardApi'
+import './SessionModelControl.css'
 
 function WorktreeNewSessionLauncher({
   session,
@@ -274,22 +274,13 @@ export function GitStatusBar({ session }: GitStatusBarProps) {
             <Menu.Target>
               <UnstyledButton
                 className="composer-git-branch"
-                styles={{
-                  root: {
-                    '&:hover': {
-                      background: 'var(--astr-card-hover, rgba(0, 0, 0, 0.05))',
-                    },
-                  },
-                }}
                 title={isLinkedWorktree && session.workspace ? `Worktree: ${session.workspace} — 点击切换或创建分支` : '点击切换或创建分支'}
                 aria-label="切换或创建 Git 分支"
                 disabled={statusUnavailable || !branch || switching}
               >
                 <GitBranchIcon size={20} aria-hidden="true" />
                 {isLinkedWorktree && (
-                  <Badge size="xs" variant="light" color="cyan" px={4} style={{ textTransform: 'none', flexShrink: 0 }}>
-                    WT
-                  </Badge>
+                  <span className="composer-git-wt-badge">WT</span>
                 )}
                 <Text size="xs" fw={600}>
                   {branch || (statusLoading ? '读取分支…' : '分支未知')}
@@ -303,26 +294,28 @@ export function GitStatusBar({ session }: GitStatusBarProps) {
               {branches.map((b) => (
                 <Menu.Item
                   key={b}
+                  className={`composer-branch-item${b === branch ? ' is-active' : ''}`}
                   leftSection={
                     b === branch ? (
-                      <CheckIcon size={16} color="var(--astr-green)" />
+                      <CheckIcon size={15} color="var(--astr-green)" />
                     ) : (
-                      <span style={{ width: 16 }} />
+                      <span style={{ width: 15 }} />
                     )
                   }
                   onClick={() => void handleSwitchBranch(b)}
                 >
-                  <Text size="xs" fw={b === branch ? 600 : 400}>
+                  <Text size="xs" fw={b === branch ? 620 : 450}>
                     {b}
                   </Text>
                 </Menu.Item>
               ))}
               <Menu.Divider />
               <Menu.Item
-                leftSection={<PlusIcon size={16} color="var(--astr-blue)" />}
+                className="composer-branch-action-item is-primary-action"
+                leftSection={<PlusIcon size={15} color="var(--astr-braun-orange)" />}
                 onClick={() => setCreateModalOpened(true)}
               >
-                <Text size="xs" c="blue">
+                <Text size="xs" className="composer-branch-action-text">
                   基于当前创建新分支...
                 </Text>
               </Menu.Item>
@@ -332,15 +325,17 @@ export function GitStatusBar({ session }: GitStatusBarProps) {
                   <Menu.Divider />
                   <Menu.Label>Git Worktree 辅助</Menu.Label>
                   <Menu.Item
-                    leftSection={<PlusIcon size={16} color="#0ea5e9" />}
+                    className="composer-branch-action-item is-primary-action"
+                    leftSection={<PlusIcon size={15} color="var(--astr-braun-orange)" />}
                     onClick={() => setCreateWorktreeSessionOpened(true)}
                   >
-                    <Text size="xs">
+                    <Text size="xs" className="composer-branch-action-text">
                       基于当前新建 Worktree 会话...
                     </Text>
                   </Menu.Item>
                   <Menu.Item
-                    leftSection={<GitBranchIcon size={16} color="#0ea5e9" />}
+                    className="composer-branch-action-item"
+                    leftSection={<GitBranchIcon size={16} />}
                     onClick={() => openWorktrees(
                       session.id,
                       session.agent_id,
@@ -348,7 +343,7 @@ export function GitStatusBar({ session }: GitStatusBarProps) {
                       session.connection_id || undefined,
                     )}
                   >
-                    <Text size="xs">
+                    <Text size="xs" className="composer-branch-action-text">
                       管理 Git Worktree 工作区...
                     </Text>
                   </Menu.Item>
@@ -377,39 +372,27 @@ export function GitStatusBar({ session }: GitStatusBarProps) {
               <Popover.Target>
                 <UnstyledButton
                   type="button"
+                  className="composer-workspace-pill"
                   aria-label="查看共用工作区的并发会话"
+                  title={`${occupancy.sharedMainSessions.length} 个会话共用当前工作区，点击查看或创建隔离 Worktree`}
                   onClick={() => setOccupancyOpened((o) => !o)}
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 5,
-                    padding: '2px 8px',
-                    borderRadius: 999,
-                    border: '1px solid rgba(217, 119, 6, 0.45)',
-                    background: 'rgba(245, 158, 11, 0.14)',
-                    color: '#b45309',
-                    fontSize: 11.5,
-                    fontWeight: 600,
-                    lineHeight: 1.4,
-                    cursor: 'pointer',
-                  }}
                 >
-                  <IconAlertTriangle size={13} aria-hidden="true" />
-                  <span>{occupancy.sharedMainSessions.length} 会话共用工作区</span>
+                  <IconLayersLinked size={13} aria-hidden="true" />
+                  <span>{occupancy.sharedMainSessions.length} 会话</span>
                 </UnstyledButton>
               </Popover.Target>
-              <Popover.Dropdown p="sm">
+              <Popover.Dropdown className="composer-occupancy-popover" p="sm">
                 <Stack gap="xs">
                   <Group justify="space-between" align="center" gap="xs">
                     <Group gap={6} align="center">
-                      <IconAlertTriangle size={15} color="#d97706" aria-hidden="true" />
+                      <IconLayersLinked size={15} color="var(--astr-muted)" aria-hidden="true" />
                       <Text size="xs" fw={700}>
                         并发工作区占用保护
                       </Text>
                     </Group>
-                    <Badge size="xs" variant="light" color="yellow" style={{ textTransform: 'none' }}>
+                    <span className="composer-occupancy-count">
                       {occupancy.sharedMainSessions.length} 未隔离
-                    </Badge>
+                    </span>
                   </Group>
                   <Text size="xs" c="dimmed">
                     以下活跃会话共用同一主工作区，并行编辑容易产生文件覆盖或锁冲突。
@@ -422,16 +405,7 @@ export function GitStatusBar({ session }: GitStatusBarProps) {
                         align="center"
                         gap={6}
                         wrap="nowrap"
-                        style={{
-                          padding: '5px 8px',
-                          borderRadius: 6,
-                          background: item.isIsolated
-                            ? 'rgba(14, 165, 233, 0.06)'
-                            : 'rgba(245, 158, 11, 0.08)',
-                          border: item.isIsolated
-                            ? '1px solid rgba(14, 165, 233, 0.2)'
-                            : '1px solid rgba(217, 119, 6, 0.22)',
-                        }}
+                        className={`composer-occupancy-row ${item.isIsolated ? 'is-isolated' : 'is-shared'}`}
                       >
                         <div style={{ minWidth: 0, flex: 1 }}>
                           <Group gap={4} wrap="nowrap">
@@ -439,36 +413,33 @@ export function GitStatusBar({ session }: GitStatusBarProps) {
                               {item.session.title || item.session.id}
                             </Text>
                             {item.isCurrent && (
-                              <Badge size="xs" variant="light" color="indigo" style={{ flexShrink: 0, textTransform: 'none' }}>
+                              <span className="composer-occupancy-tag is-current">
                                 当前
-                              </Badge>
+                              </span>
                             )}
                           </Group>
                           <Text size="10px" c="dimmed" truncate>
                             {item.isRunning ? '运行中' : item.isRecentlyActive ? '近期活跃' : '空闲'}
                           </Text>
                         </div>
-                        <Badge
-                          size="xs"
-                          variant="light"
-                          color={item.isIsolated ? 'cyan' : 'yellow'}
-                          style={{ flexShrink: 0, textTransform: 'none' }}
+                        <span
+                          className={`composer-occupancy-tag ${item.isIsolated ? 'is-isolated' : 'is-shared'}`}
                         >
                           {item.isIsolated
                             ? item.worktreeBranch
                               ? `WT · ${item.worktreeBranch}`
                               : 'Worktree'
                             : '主工作区'}
-                        </Badge>
+                        </span>
                       </Group>
                     ))}
                   </Stack>
-                  <Divider />
+                  <Divider color="var(--astr-border)" />
                   <Group justify="space-between" gap="xs">
                     <Button
                       size="compact-xs"
                       variant="subtle"
-                      color="gray"
+                      className="braun-btn-ghost"
                       onClick={() => {
                         setOccupancyOpened(false)
                         openWorktrees(
@@ -483,7 +454,7 @@ export function GitStatusBar({ session }: GitStatusBarProps) {
                     </Button>
                     <Button
                       size="compact-xs"
-                      color="orange"
+                      className="braun-btn-signal"
                       leftSection={<GitBranchIcon size={13} aria-hidden="true" />}
                       loading={creatingManagedWorktree}
                       onClick={() => void handleCreateManagedWorktree()}
@@ -503,13 +474,6 @@ export function GitStatusBar({ session }: GitStatusBarProps) {
             onClick={handleOpenDiffTree}
             aria-label="查看工作区 Git Diff"
             className="composer-git-changes"
-            styles={{
-              root: {
-                '&:hover': {
-                  background: 'var(--astr-card-hover, rgba(0, 0, 0, 0.05))',
-                },
-              },
-            }}
           >
             {statusUnavailable ? (
               <span className="git-changed-files">工作区状态不可用</span>
@@ -547,6 +511,7 @@ export function GitStatusBar({ session }: GitStatusBarProps) {
         title="创建并切换到新分支"
         size="sm"
         centered
+        className="composer-git-create-modal"
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
           <TextInput
@@ -561,14 +526,15 @@ export function GitStatusBar({ session }: GitStatusBarProps) {
               }
             }}
             autoFocus
+            classNames={{ input: 'braun-input' }}
           />
           <Group justify="flex-end" gap="xs">
-            <Button variant="default" size="xs" onClick={() => setCreateModalOpened(false)}>
+            <Button variant="default" size="xs" className="braun-btn-secondary" onClick={() => setCreateModalOpened(false)}>
               取消
             </Button>
             <Button
               size="xs"
-              color="blue"
+              className="braun-btn-primary"
               loading={switching}
               disabled={!newBranchName.trim()}
               onClick={() => void handleCreateBranch()}

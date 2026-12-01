@@ -30,6 +30,8 @@ import {
 } from './antigravityModels'
 import './SessionModelControl.css'
 
+// Preserved for Mantine <Slider color={...}> --slider-color contract verified by unit tests;
+// all visible Braun ET66 effort colors are driven by data-effort tokens in SessionModelControl.css.
 const EFFORT_COLOR_BY_VALUE: Record<string, string> = {
   low: '#93c5fd',
   medium: '#60a5fa',
@@ -233,7 +235,8 @@ export function SessionModelControl({
     ? resolvedEffortIndex
     : fallbackEffortIndex >= 0 ? fallbackEffortIndex : 0
   const sliderIndex = Math.min(maxEffortIndex, draftEffortIndex ?? currentEffortIndex)
-  const activeEffortColor = EFFORT_COLOR_BY_VALUE[availableEfforts[sliderIndex]?.value] || '#3b82f6'
+  const activeEffortValue = availableEfforts[sliderIndex]?.value || 'medium'
+  const activeEffortColor = EFFORT_COLOR_BY_VALUE[activeEffortValue] || '#3b82f6'
   const effortMarks = useMemo(
     () => availableEfforts.map((_, idx) => ({ value: idx, label: '' })),
     [availableEfforts],
@@ -292,9 +295,13 @@ export function SessionModelControl({
       </Popover.Target>
 
       <Popover.Dropdown className="codex-model-popover-dropdown">
-        {(model.data?.read_only || model.data?.model_read_only) && <Text size="xs" c="dimmed" p="xs">{model.data.detail || '会话被其他客户端占用，当前只能读取模型信息。释放后点击刷新即可重新检查。'}</Text>}
+        {(model.data?.read_only || model.data?.model_read_only) && (
+          <Text size="xs" className="codex-model-readonly-note">
+            {model.data.detail || '会话被其他客户端占用，当前只能读取模型信息。释放后点击刷新即可重新检查。'}
+          </Text>
+        )}
         {view === 'main' && !modelOnly ? (
-          <div className="codex-model-card" style={{ '--effort-color': activeEffortColor } as React.CSSProperties}>
+          <div className="codex-model-card" data-effort={activeEffortValue}>
             <div className="codex-model-header-row">
               <span className="codex-model-icon-bolt" title="思维与推理">
                 <IconBolt size={18} />
@@ -318,7 +325,7 @@ export function SessionModelControl({
                       {effortLabel}
                     </motion.span>
                   </AnimatePresence>
-                  <IconChevronRight size={15} />
+                  <IconChevronRight size={15} className="codex-model-title-chevron" />
                 </span>
                 <span className="codex-model-name-label" title={model.label}>{cardModelName}</span>
               </button>
@@ -326,6 +333,7 @@ export function SessionModelControl({
                 variant="subtle"
                 color="gray"
                 size="sm"
+                className="codex-model-icon-btn"
                 aria-label="刷新模型"
                 onClick={() => { void model.refetch(); void options.refetch() }}
                 loading={options.isFetching || model.isFetching}
@@ -359,11 +367,6 @@ export function SessionModelControl({
                     // Mantine extends both ends; intermediate fills must stop at the thumb.
                     width: sliderIndex === maxEffortIndex ? undefined : `calc(${(sliderIndex / maxEffortIndex) * 100}% + var(--slider-size))`,
                   },
-                  thumb: {
-                    border: '2px solid #ffffff',
-                    backgroundColor: '#ffffff',
-                    boxShadow: '0 1px 4px rgba(0,0,0,0.22)',
-                  },
                   markWrapper: {
                     top: '50%',
                     insetInlineStart: 'var(--mark-offset)',
@@ -373,7 +376,6 @@ export function SessionModelControl({
                     height: 4,
                     border: 0,
                     borderRadius: '50%',
-                    backgroundColor: 'rgba(0,0,0,0.25)',
                     transform: 'translate(-50%, -50%)',
                   },
                 }}
@@ -396,20 +398,21 @@ export function SessionModelControl({
         ) : (
           <div className="codex-model-list-panel">
             <div className="codex-model-list-head">
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+              <div className="codex-model-list-head-row">
+                <div className="codex-model-list-title-wrap">
                   {!modelOnly && (
                     <ActionIcon
                       variant="subtle"
                       color="gray"
                       size="xs"
+                      className="codex-model-icon-btn"
                       aria-label="返回思考强度"
                       onClick={() => setView('main')}
                     >
                       <IconArrowLeft size={14} />
                     </ActionIcon>
                   )}
-                  <Text size="xs" c="dimmed" fw={600}>
+                  <Text size="xs" className="codex-model-list-title" fw={600}>
                     选择模型
                   </Text>
                 </div>
@@ -417,6 +420,7 @@ export function SessionModelControl({
                   variant="subtle"
                   color="gray"
                   size="sm"
+                  className="codex-model-icon-btn"
                   aria-label="刷新模型"
                   onClick={() => { void model.refetch(); void options.refetch() }}
                   loading={options.isFetching || model.isFetching}
@@ -424,14 +428,19 @@ export function SessionModelControl({
                   <IconRefresh size={16} />
                 </ActionIcon>
               </div>
-              {modelOnly && !model.data?.model && <Text size="xs" c="dimmed">原生未报告当前模型，请选择要使用的模型。</Text>}
+              {modelOnly && !model.data?.model && (
+                <Text size="xs" className="codex-model-list-hint">
+                  原生未报告当前模型，请选择要使用的模型。
+                </Text>
+              )}
               <TextInput
                 size="xs"
                 placeholder="搜索模型…"
                 value={search}
                 onChange={(e) => setSearch(e.currentTarget.value)}
                 autoFocus
-                mt={4}
+                mt={6}
+                classNames={{ input: 'codex-model-search-input' }}
               />
             </div>
             <div className="codex-model-list-scroll">

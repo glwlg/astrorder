@@ -1,6 +1,5 @@
 import {
   ActionIcon,
-  Badge,
   Button,
   Checkbox,
   Divider,
@@ -40,6 +39,7 @@ import {
   type ReviewScopeKind,
   upsertCustomMultiReviewPreset,
 } from './multiReviewTemplates'
+import './SessionModelControl.css'
 
 interface EditableLens extends ReviewLens {
   enabled: boolean
@@ -298,32 +298,15 @@ function MultiAgentReviewModalBody({
   }
 
   return (
-    <div
-      style={{
-        display: 'grid',
-        gridTemplateColumns: 'minmax(188px, 212px) minmax(0, 1fr)',
-        gap: 16,
-        alignItems: 'start',
-      }}
-    >
+    <div className="multi-review-layout">
       {/* Left preset rail */}
-      <div
-        style={{
-          borderRight: '1px solid var(--astr-border, var(--mantine-color-default-border))',
-          paddingRight: 12,
-          display: 'flex',
-          flexDirection: 'column',
-          gap: 8,
-          maxHeight: '68vh',
-          overflowY: 'auto',
-        }}
-      >
+      <div className="multi-review-rail">
         <Group justify="space-between" gap={4} wrap="nowrap">
-          <Text size="xs" fw={600} c="dimmed">内置审查模板</Text>
+          <Text size="xs" className="multi-review-rail-heading">内置审查模板</Text>
           <Button
             size="compact-xs"
             variant="subtle"
-            color="violet"
+            className="multi-review-inline-btn"
             leftSection={<IconPlus size={12} />}
             onClick={() => openCreatePresetEditor(false)}
           >
@@ -340,25 +323,12 @@ function MultiAgentReviewModalBody({
                 type="button"
                 aria-pressed={selected}
                 onClick={() => selectPreset(preset)}
-                style={{
-                  textAlign: 'left',
-                  padding: '8px 10px',
-                  borderRadius: 8,
-                  border: selected
-                    ? '1px solid var(--mantine-color-violet-6)'
-                    : '1px solid transparent',
-                  cursor: 'pointer',
-                  background: selected
-                    ? 'color-mix(in oklab, var(--mantine-color-violet-6) 12%, transparent)'
-                    : 'transparent',
-                  color: 'var(--astr-text, inherit)',
-                  transition: 'background-color 120ms ease',
-                }}
+                className={`multi-review-preset-btn${selected ? ' is-selected' : ''}`}
               >
-                <div style={{ fontSize: 12.5, fontWeight: selected ? 650 : 500, lineHeight: 1.35 }}>
+                <div className="multi-review-preset-title">
                   {preset.name}
                 </div>
-                <div style={{ fontSize: 11, opacity: 0.68, marginTop: 2 }}>
+                <div className="multi-review-preset-meta">
                   {preset.category} · {preset.lenses.length} 视角
                 </div>
               </button>
@@ -366,10 +336,10 @@ function MultiAgentReviewModalBody({
           })}
         </Stack>
 
-        <Divider my={2} />
+        <Divider my={2} className="multi-review-rail-divider" />
 
         <Group justify="space-between" gap={4} wrap="nowrap">
-          <Text size="xs" fw={600} c="dimmed">自定义模板 ({customPresets.length})</Text>
+          <Text size="xs" className="multi-review-rail-heading">自定义模板 ({customPresets.length})</Text>
         </Group>
 
         {customPresets.length === 0 ? (
@@ -383,39 +353,17 @@ function MultiAgentReviewModalBody({
               return (
                 <div
                   key={preset.id}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: 4,
-                    padding: '6px 8px',
-                    borderRadius: 8,
-                    border: selected
-                      ? '1px solid var(--mantine-color-violet-6)'
-                      : '1px solid transparent',
-                    background: selected
-                      ? 'color-mix(in oklab, var(--mantine-color-violet-6) 12%, transparent)'
-                      : 'transparent',
-                  }}
+                  className={`multi-review-custom-row${selected ? ' is-selected' : ''}`}
                 >
                   <button
                     type="button"
                     aria-pressed={selected}
                     onClick={() => selectPreset(preset)}
-                    style={{
-                      flex: 1,
-                      minWidth: 0,
-                      textAlign: 'left',
-                      border: 'none',
-                      padding: 0,
-                      background: 'transparent',
-                      cursor: 'pointer',
-                      color: 'var(--astr-text, inherit)',
-                    }}
+                    className="multi-review-custom-btn"
                   >
                     <div
+                      className="multi-review-preset-title"
                       style={{
-                        fontSize: 12.5,
-                        fontWeight: selected ? 650 : 500,
                         overflow: 'hidden',
                         textOverflow: 'ellipsis',
                         whiteSpace: 'nowrap',
@@ -423,14 +371,14 @@ function MultiAgentReviewModalBody({
                     >
                       {preset.name}
                     </div>
-                    <div style={{ fontSize: 11, opacity: 0.68 }}>
+                    <div className="multi-review-preset-meta">
                       {preset.lenses.length} 视角
                     </div>
                   </button>
                   <ActionIcon
                     size="xs"
                     variant="subtle"
-                    color="gray"
+                    className="multi-review-action-icon"
                     aria-label={`编辑自定义模板 ${preset.name}`}
                     onClick={() => openEditPresetEditor(preset)}
                   >
@@ -439,7 +387,7 @@ function MultiAgentReviewModalBody({
                   <ActionIcon
                     size="xs"
                     variant="subtle"
-                    color="red"
+                    className="multi-review-action-icon is-danger"
                     aria-label={`删除自定义模板 ${preset.name}`}
                     onClick={() => handleDeleteCustomPreset(preset.id)}
                   >
@@ -453,7 +401,7 @@ function MultiAgentReviewModalBody({
       </div>
 
       {/* Right workspace */}
-      <div style={{ maxHeight: '68vh', overflowY: 'auto', paddingRight: 4 }}>
+      <div className="multi-review-workspace">
         {presetEditor ? (
           <Stack gap="sm">
             <div>
@@ -470,6 +418,7 @@ function MultiAgentReviewModalBody({
               label="模板名称"
               placeholder="例如：Relay 网关发布前四视角审查"
               required
+              classNames={{ input: 'braun-input' }}
               value={presetEditor.name}
               onChange={(e) => {
                 const val = e.currentTarget.value
@@ -481,6 +430,7 @@ function MultiAgentReviewModalBody({
               size="xs"
               label="模板简介（可选）"
               placeholder="简述该模板适用的业务场景与重点目标"
+              classNames={{ input: 'braun-input' }}
               value={presetEditor.description}
               onChange={(e) => {
                 const val = e.currentTarget.value
@@ -493,8 +443,8 @@ function MultiAgentReviewModalBody({
                 <Text size="xs" fw={600}>模板视角配置（每个视角 1 个只读子代理）</Text>
                 <Button
                   size="compact-xs"
-                  variant="light"
-                  color="violet"
+                  variant="subtle"
+                  className="multi-review-inline-btn"
                   leftSection={<IconPlus size={12} />}
                   onClick={() =>
                     setPresetEditor((prev) =>
@@ -515,7 +465,7 @@ function MultiAgentReviewModalBody({
               </Group>
 
               {presetEditor.lenses.map((lens, idx) => (
-                <Paper key={lens.id} withBorder radius="sm" p="xs">
+                <Paper key={lens.id} withBorder radius="sm" p="xs" className="multi-review-lens-card">
                   <Stack gap={6}>
                     <Group justify="space-between" gap="xs">
                       <Text size="xs" fw={600} c="dimmed">视角 {idx + 1}</Text>
@@ -523,7 +473,7 @@ function MultiAgentReviewModalBody({
                         <ActionIcon
                           size="xs"
                           variant="subtle"
-                          color="red"
+                          className="multi-review-action-icon is-danger"
                           aria-label={`移除模板视角 ${idx + 1}`}
                           onClick={() =>
                             setPresetEditor((prev) =>
@@ -544,6 +494,7 @@ function MultiAgentReviewModalBody({
                       size="xs"
                       label={`视角 ${idx + 1} 名称`}
                       placeholder="例如：鉴权与租户隔离边界"
+                      classNames={{ input: 'braun-input' }}
                       value={lens.title}
                       onChange={(e) => {
                         const val = e.currentTarget.value
@@ -566,6 +517,7 @@ function MultiAgentReviewModalBody({
                       placeholder="描述该子代理应重点核查的漏洞/边界模式"
                       minRows={2}
                       autosize
+                      classNames={{ input: 'braun-input' }}
                       value={lens.focus}
                       onChange={(e) => {
                         const val = e.currentTarget.value
@@ -587,16 +539,16 @@ function MultiAgentReviewModalBody({
             </Stack>
 
             {presetEditor.error && (
-              <Text size="xs" c="red" role="alert">{presetEditor.error}</Text>
+              <Text size="xs" className="multi-review-alert-text" role="alert">{presetEditor.error}</Text>
             )}
 
-            <Group justify="flex-end" gap="xs">
-              <Button size="xs" variant="subtle" color="gray" onClick={() => setPresetEditor(null)}>
+            <Group justify="flex-end" gap="xs" className="multi-review-footer">
+              <Button size="xs" variant="subtle" className="braun-btn-ghost" onClick={() => setPresetEditor(null)}>
                 取消编辑
               </Button>
               <Button
                 size="xs"
-                color="violet"
+                className="braun-btn-primary"
                 leftSection={<IconDeviceFloppy size={14} />}
                 onClick={handleSavePresetEditor}
               >
@@ -611,16 +563,16 @@ function MultiAgentReviewModalBody({
               <div style={{ minWidth: 0 }}>
                 <Group gap={6} wrap="wrap">
                   <Text size="sm" fw={650}>{activePreset.name}</Text>
-                  <Badge size="xs" variant="light" color={activePreset.builtin ? 'gray' : 'violet'}>
+                  <span className={`multi-review-category-pill${activePreset.builtin ? '' : ' is-custom'}`}>
                     {activePreset.builtin ? activePreset.category : '自定义模板'}
-                  </Badge>
+                  </span>
                 </Group>
                 <Text size="xs" c="dimmed" mt={2}>{activePreset.description}</Text>
               </div>
               <Button
                 size="compact-xs"
-                variant="light"
-                color="gray"
+                variant="default"
+                className="braun-btn-secondary"
                 leftSection={<IconDeviceFloppy size={13} />}
                 style={{ flexShrink: 0 }}
                 onClick={() => openCreatePresetEditor(true)}
@@ -638,7 +590,7 @@ function MultiAgentReviewModalBody({
                 <Button
                   size="compact-xs"
                   variant="subtle"
-                  color="violet"
+                  className="multi-review-inline-btn"
                   leftSection={<IconPlus size={12} />}
                   onClick={handleAddLens}
                 >
@@ -655,12 +607,13 @@ function MultiAgentReviewModalBody({
                       withBorder
                       radius="sm"
                       p="xs"
-                      style={{ opacity: lens.enabled ? 1 : 0.6 }}
+                      className={`multi-review-lens-card${lens.enabled ? '' : ' is-disabled'}`}
                     >
                       <Group justify="space-between" align="flex-start" gap="xs" wrap="nowrap">
                         <Checkbox
                           size="xs"
                           mt={2}
+                          className="multi-review-checkbox"
                           checked={lens.enabled}
                           aria-label={`启用视角：${lens.title || '未命名视角'}`}
                           onChange={(e) => handleToggleLens(lens.id, e.currentTarget.checked)}
@@ -671,6 +624,7 @@ function MultiAgentReviewModalBody({
                               <TextInput
                                 size="xs"
                                 label="视角名称"
+                                classNames={{ input: 'braun-input' }}
                                 value={lens.title}
                                 onChange={(e) => handleUpdateLens(lens.id, { title: e.currentTarget.value })}
                               />
@@ -679,14 +633,15 @@ function MultiAgentReviewModalBody({
                                 label="审查重点"
                                 minRows={2}
                                 autosize
+                                classNames={{ input: 'braun-input' }}
                                 value={lens.focus}
                                 onChange={(e) => handleUpdateLens(lens.id, { focus: e.currentTarget.value })}
                               />
                               <Group justify="flex-end">
                                 <Button
                                   size="compact-xs"
-                                  variant="light"
-                                  color="violet"
+                                  variant="default"
+                                  className="braun-btn-secondary"
                                   onClick={() => setEditingLensId(null)}
                                 >
                                   完成编辑
@@ -707,7 +662,7 @@ function MultiAgentReviewModalBody({
                             <ActionIcon
                               size="xs"
                               variant="subtle"
-                              color="gray"
+                              className="multi-review-action-icon"
                               aria-label={`编辑视角：${lens.title || '未命名视角'}`}
                               onClick={() => setEditingLensId(lens.id)}
                             >
@@ -717,7 +672,7 @@ function MultiAgentReviewModalBody({
                               <ActionIcon
                                 size="xs"
                                 variant="subtle"
-                                color="red"
+                                className="multi-review-action-icon is-danger"
                                 aria-label={`移除视角：${lens.title || '未命名视角'}`}
                                 onClick={() => handleRemoveLens(lens.id)}
                               >
@@ -746,6 +701,7 @@ function MultiAgentReviewModalBody({
               <SegmentedControl
                 size="xs"
                 fullWidth
+                className="multi-review-segmented"
                 aria-label="目标审查范围"
                 value={scopeKind}
                 onChange={(val) => setScopeKind(val as ReviewScopeKind)}
@@ -760,6 +716,7 @@ function MultiAgentReviewModalBody({
                   size="xs"
                   label="提交范围或条数（可选，默认最近 5 次提交）"
                   placeholder="例如：HEAD~3..HEAD 或 main..HEAD"
+                  classNames={{ input: 'braun-input' }}
                   value={recentScope}
                   onChange={(e) => setRecentScope(e.currentTarget.value)}
                 />
@@ -770,6 +727,7 @@ function MultiAgentReviewModalBody({
                   label="目标模块或目录"
                   required
                   placeholder="例如：app-server-go/internal/relay 或 frontend/src/features/chat"
+                  classNames={{ input: 'braun-input' }}
                   value={customScope}
                   onChange={(e) => setCustomScope(e.currentTarget.value)}
                 />
@@ -782,6 +740,7 @@ function MultiAgentReviewModalBody({
               <SegmentedControl
                 size="xs"
                 fullWidth
+                className="multi-review-segmented"
                 aria-label="执行模式"
                 value={mode}
                 onChange={(val) => setMode(val as ReviewExecutionMode)}
@@ -797,19 +756,20 @@ function MultiAgentReviewModalBody({
               size="xs"
               label="补充关注点（可选）"
               placeholder="例如：重点关注租户鉴权中间件与 WebSocket 鉴权逻辑"
+              classNames={{ input: 'braun-input' }}
               value={extraInstructions}
               onChange={(e) => setExtraInstructions(e.currentTarget.value)}
             />
 
             {/* Prompt Preview */}
-            <Paper withBorder radius="sm" p="xs">
+            <Paper withBorder radius="sm" p="xs" className="multi-review-preview-card">
               <Group justify="space-between" align="center" mb={previewExpanded ? 6 : 0}>
                 <Text size="xs" fw={600}>提示词预览</Text>
                 <Group gap={4}>
                   <Button
                     size="compact-xs"
                     variant="subtle"
-                    color="gray"
+                    className="braun-btn-ghost"
                     disabled={!generatedPrompt}
                     leftSection={copied ? <IconCheck size={12} /> : <IconCopy size={12} />}
                     onClick={() => void handleCopyPreview()}
@@ -819,7 +779,7 @@ function MultiAgentReviewModalBody({
                   <Button
                     size="compact-xs"
                     variant="subtle"
-                    color="gray"
+                    className="braun-btn-ghost"
                     rightSection={previewExpanded ? <IconChevronUp size={13} /> : <IconChevronDown size={13} />}
                     onClick={() => setPreviewExpanded((prev) => !prev)}
                   >
@@ -830,20 +790,7 @@ function MultiAgentReviewModalBody({
               {previewExpanded && (
                 <pre
                   aria-label="生成的并行审查提示词预览"
-                  style={{
-                    margin: 0,
-                    padding: 8,
-                    borderRadius: 6,
-                    maxHeight: 168,
-                    overflowY: 'auto',
-                    whiteSpace: 'pre-wrap',
-                    wordBreak: 'break-word',
-                    fontSize: 11.5,
-                    lineHeight: 1.5,
-                    fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
-                    background: 'var(--mantine-color-default-hover)',
-                    color: 'var(--astr-text, inherit)',
-                  }}
+                  className="multi-review-preview-pre"
                 >
                   {generatedPrompt || '请先启用至少 1 个审查视角以生成编排提示词。'}
                 </pre>
@@ -851,20 +798,21 @@ function MultiAgentReviewModalBody({
             </Paper>
 
             {validationError && (
-              <Text size="xs" c="red" role="alert">{validationError}</Text>
+              <Text size="xs" className="multi-review-alert-text" role="alert">{validationError}</Text>
             )}
             {!validationError && busyHint && (
               <Text size="xs" c="dimmed">{busyHint}</Text>
             )}
 
             {/* Footer Actions */}
-            <Group justify="flex-end" gap="xs" mt={4}>
-              <Button size="xs" variant="subtle" color="gray" disabled={dispatching} onClick={onClose}>
+            <Group justify="flex-end" gap="xs" className="multi-review-footer">
+              <Button size="xs" variant="subtle" className="braun-btn-ghost" disabled={dispatching} onClick={onClose}>
                 取消
               </Button>
               <Button
                 size="xs"
                 variant="default"
+                className="braun-btn-secondary"
                 disabled={!canSubmit || dispatching}
                 leftSection={<IconEdit size={14} />}
                 onClick={handleInsert}
@@ -879,7 +827,7 @@ function MultiAgentReviewModalBody({
               >
                 <Button
                   size="xs"
-                  color="violet"
+                  className="braun-btn-primary"
                   disabled={!canSubmit || !canDispatch || dispatching}
                   loading={dispatching}
                   leftSection={<IconSend size={14} />}
@@ -908,13 +856,15 @@ export function MultiAgentReviewModal({
     <Modal
       opened={opened}
       onClose={() => !dispatching && onClose()}
+      className="multi-review-modal"
       title={
         <Group gap={8} wrap="nowrap">
-          <IconShieldSearch size={18} />
+          <IconShieldSearch size={18} className="multi-review-header-icon" />
           <Text fw={650} size="sm">多代理并行白盒审查</Text>
-          <Badge size="xs" variant="light" color="violet">
+          <span className="multi-review-count-badge">
+            <span className="multi-review-count-dot" aria-hidden="true" />
             {activeLensCount} 个并行子代理
-          </Badge>
+          </span>
         </Group>
       }
       size="xl"

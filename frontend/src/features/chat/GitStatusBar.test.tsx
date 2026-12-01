@@ -398,7 +398,7 @@ it('shows amber occupancy guard pill when >=2 sessions share the main workspace 
   renderStatus(s1)
 
   const pill = await screen.findByRole('button', { name: '查看共用工作区的并发会话' })
-  expect(pill).toHaveTextContent('2 会话共用工作区')
+  expect(pill).toHaveTextContent('2 会话')
 
   fireEvent.click(pill)
   expect(await screen.findByText('并发工作区占用保护')).toBeInTheDocument()

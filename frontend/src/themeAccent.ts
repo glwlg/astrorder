@@ -78,6 +78,11 @@ export const THEME_ROLE_DESCRIPTORS: readonly ThemeRoleDescriptor[] = [
 
 export const THEME_PALETTE_PRESETS: readonly ThemePalettePreset[] = [
   {
+    id: 'braun-et66',
+    name: '博朗工业',
+    palette: { primary: '#2b2e34', secondary: '#dc6028', highlight: '#4a74c4', surface: '#e8e5dc' },
+  },
+  {
     id: 'astrorder-violet',
     name: '星序紫韵',
     palette: { primary: '#7540bd', secondary: '#bf3376', highlight: '#8b5cf6', surface: '#dfd6f2' },

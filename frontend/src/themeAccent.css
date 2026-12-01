@@ -113,16 +113,19 @@
   --mantine-primary-color-contrast: var(--astr-accent-contrast);
 }
 
-/* Surface & border atmosphere tinted by --astr-theme-surface when custom theme is active. */
+/* Surface & border atmosphere tinted by --astr-theme-surface when custom theme is active.
+ * Grounded on Braun warm putty-ivory neutrals so custom palettes stay tactile and glare-free. */
 :root:root[data-astr-theme-custom='true'] {
-  --astr-bg: color-mix(in oklab, var(--astr-theme-surface) 38%, #f1f3f6);
-  --astr-canvas-bg: color-mix(in oklab, var(--astr-theme-surface) 20%, #f9fafc);
-  --astr-surface-muted: color-mix(in oklab, var(--astr-theme-surface) 24%, #f4f5f8);
-  --astr-sidebar: color-mix(in oklab, var(--astr-theme-surface) 32%, #f7f8fa);
-  --astr-navigation: color-mix(in oklab, var(--astr-theme-surface) 44%, #edf0f5);
-  --astr-border: color-mix(in oklab, var(--astr-theme-surface) 30%, #dde1e8);
-  --astr-input-border: color-mix(in oklab, var(--astr-theme-surface) 34%, #cfd5e0);
-  --astr-overlay-border: color-mix(in oklab, var(--astr-theme-surface) 32%, #ccd2de);
+  --astr-bg: color-mix(in oklab, var(--astr-theme-surface) 20%, #e4e2d8);
+  --astr-chassis-bg: color-mix(in oklab, var(--astr-theme-surface) 18%, #e2e0d6);
+  --astr-canvas-bg: color-mix(in oklab, var(--astr-theme-surface) 12%, #f6f5f0);
+  --astr-surface: color-mix(in oklab, var(--astr-theme-surface) 5%, #fbfaf7);
+  --astr-surface-muted: color-mix(in oklab, var(--astr-theme-surface) 16%, #efede6);
+  --astr-sidebar: color-mix(in oklab, var(--astr-theme-surface) 18%, #eceae1);
+  --astr-navigation: color-mix(in oklab, var(--astr-theme-surface) 22%, #e4e2d8);
+  --astr-border: color-mix(in oklab, var(--astr-theme-surface) 18%, #d6d3c8);
+  --astr-input-border: color-mix(in oklab, var(--astr-theme-surface) 20%, #c5c2b6);
+  --astr-overlay-border: color-mix(in oklab, var(--astr-theme-surface) 20%, #c8c5b9);
 }
 
 :root:root[data-mantine-color-scheme='dark'] {
@@ -167,83 +170,77 @@
 }
 
 :root:root[data-mantine-color-scheme='dark'][data-astr-theme-custom='true'] {
-  --astr-bg: color-mix(in oklab, var(--astr-theme-surface) 12%, #13161d);
-  --astr-canvas-bg: color-mix(in oklab, var(--astr-theme-surface) 9%, #101319);
-  --astr-surface: color-mix(in oklab, var(--astr-theme-surface) 10%, #1a1e26);
-  --astr-surface-muted: color-mix(in oklab, var(--astr-theme-surface) 14%, #232934);
-  --astr-sidebar: color-mix(in oklab, var(--astr-theme-surface) 13%, #171b23);
-  --astr-navigation: color-mix(in oklab, var(--astr-theme-surface) 16%, #12151c);
-  --astr-border: color-mix(in oklab, var(--astr-theme-surface) 22%, #394254);
-  --astr-input-border: color-mix(in oklab, var(--astr-theme-surface) 26%, #687790);
-  --astr-overlay-border: color-mix(in oklab, var(--astr-theme-surface) 24%, #576680);
+  --astr-bg: color-mix(in oklab, var(--astr-theme-surface) 6%, #111215);
+  --astr-chassis-bg: color-mix(in oklab, var(--astr-theme-surface) 6%, #0f1013);
+  --astr-canvas-bg: color-mix(in oklab, var(--astr-theme-surface) 6%, #111215);
+  --astr-surface: color-mix(in oklab, var(--astr-theme-surface) 6%, #1b1c20);
+  --astr-surface-muted: color-mix(in oklab, var(--astr-theme-surface) 9%, #24262b);
+  --astr-sidebar: color-mix(in oklab, var(--astr-theme-surface) 8%, #16171b);
+  --astr-navigation: color-mix(in oklab, var(--astr-theme-surface) 9%, #111215);
+  --astr-border: color-mix(in oklab, var(--astr-theme-surface) 14%, #32353d);
+  --astr-input-border: color-mix(in oklab, var(--astr-theme-surface) 18%, #4c515d);
+  --astr-overlay-border: color-mix(in oklab, var(--astr-theme-surface) 16%, #454a56);
 }
 
 /* Override brightWorkbench.css scoped .workspace-sidebar tokens so nav rail,
- * filter pills, active session rows, and ambient sky follow custom theme roles. */
+ * filter pills, active session rows, and tactile chassis follow active theme roles. */
 :root .workspace-sidebar {
   --astr-blue: var(--astr-accent-strong);
   --astr-indigo: var(--astr-accent-strong);
   --sidebar-sky-base: var(--astr-sidebar);
-  --sidebar-glass-active: color-mix(in oklab, var(--astr-highlight) 22%, rgb(255 255 255 / 78%));
-  --sidebar-glass-seam: color-mix(in oklab, var(--astr-accent) 16%, transparent);
-  --sidebar-nav-veil: color-mix(in oklab, var(--astr-navigation) 54%, transparent);
+  --sidebar-glass-active: color-mix(in oklab, var(--astr-highlight) 14%, var(--astr-surface));
+  --sidebar-glass-seam: rgb(24 23 19 / 10%);
+  --sidebar-nav-veil: color-mix(in oklab, var(--astr-navigation) 88%, transparent);
 }
 
 :root[data-astr-theme-custom='true'] .workspace-sidebar {
-  --astr-border: color-mix(in oklab, var(--astr-theme-surface) 24%, rgb(32 40 55 / 20%));
+  --astr-border: color-mix(in oklab, var(--astr-theme-surface) 22%, #d8d6cc);
   --sidebar-sky-image:
-    radial-gradient(ellipse 92% 60% at 14% 18%, color-mix(in oklab, var(--astr-theme-primary) 16%, transparent), transparent 72%),
-    radial-gradient(ellipse 88% 58% at 84% 82%, color-mix(in oklab, var(--astr-theme-secondary) 14%, transparent), transparent 74%),
-    linear-gradient(180deg, color-mix(in oklab, var(--astr-sidebar) 88%, white), var(--astr-sidebar));
+    linear-gradient(180deg, color-mix(in oklab, var(--astr-surface) 58%, var(--astr-sidebar)) 0%, var(--astr-sidebar) 100%);
   --sidebar-sky-overlay:
-    linear-gradient(90deg, color-mix(in oklab, var(--astr-sidebar) 36%, transparent) 0%, color-mix(in oklab, var(--astr-sidebar) 54%, transparent) 68%, var(--astr-surface) 100%),
-    linear-gradient(180deg, rgb(255 255 255 / 84%) 0%, transparent 45%, color-mix(in oklab, var(--astr-sidebar) 38%, transparent) 100%);
+    linear-gradient(90deg, transparent 0%, transparent 78%, color-mix(in oklab, var(--astr-surface) 70%, transparent) 100%);
 }
 
 :root:root[data-mantine-color-scheme='dark'] .workspace-sidebar {
   --astr-blue: var(--astr-accent);
   --astr-indigo: var(--astr-accent);
   --sidebar-sky-base: var(--astr-sidebar);
-  --sidebar-glass-active: color-mix(in oklab, var(--astr-highlight) 32%, rgb(22 25 34 / 52%));
-  --sidebar-glass-seam: color-mix(in oklab, var(--astr-accent) 22%, rgb(12 14 20 / 48%));
-  --sidebar-nav-veil: color-mix(in oklab, var(--astr-navigation) 42%, transparent);
+  --sidebar-glass-active: color-mix(in oklab, var(--astr-highlight) 24%, #23252b);
+  --sidebar-glass-seam: rgb(0 0 0 / 44%);
+  --sidebar-nav-veil: color-mix(in oklab, var(--astr-navigation) 90%, transparent);
 }
 
 :root:root[data-mantine-color-scheme='dark'][data-astr-theme-custom='true'] .workspace-sidebar {
-  --astr-border: color-mix(in oklab, var(--astr-theme-surface) 24%, rgb(218 226 241 / 22%));
+  --astr-border: color-mix(in oklab, var(--astr-theme-surface) 16%, #34373f);
   --sidebar-sky-image:
-    radial-gradient(ellipse 95% 65% at 18% 20%, color-mix(in oklab, var(--astr-theme-primary) 24%, transparent), transparent 72%),
-    radial-gradient(ellipse 90% 60% at 82% 82%, color-mix(in oklab, var(--astr-theme-secondary) 20%, transparent), transparent 74%),
-    linear-gradient(180deg, color-mix(in oklab, var(--astr-sidebar) 92%, #0e1016), var(--astr-sidebar));
-  --sidebar-sky-overlay: linear-gradient(180deg, rgb(18 20 26 / 62%), rgb(18 20 26 / 44%) 45%, rgb(15 17 23 / 62%));
-  --sidebar-glass-face: rgb(255 255 255 / 7%);
-  --sidebar-glass-hover: rgb(255 255 255 / 13%);
-  --sidebar-glass-rim: color-mix(in oklab, var(--astr-accent) 24%, rgb(255 255 255 / 26%));
+    linear-gradient(180deg, color-mix(in oklab, var(--astr-surface) 45%, var(--astr-sidebar)) 0%, var(--astr-sidebar) 100%);
+  --sidebar-sky-overlay: linear-gradient(180deg, rgb(255 255 255 / 2%) 0%, transparent 45%, rgb(0 0 0 / 12%) 100%);
+  --sidebar-glass-face: rgb(255 255 255 / 4%);
+  --sidebar-glass-hover: rgb(255 255 255 / 8%);
+  --sidebar-glass-rim: rgb(255 255 255 / 12%);
 }
 
-/* Primary-to-secondary gradient send button (overrides brightWorkbench.css hardcoded purple gradient). */
+/* Tactile single-hue hardware keycap send button (avoids muddying dark primary into warm secondary). */
 .chat-column .send-button[data-action]:not([data-action='stop']) {
   --action-face: linear-gradient(
-    135deg in oklab,
-    var(--astr-accent),
-    color-mix(in oklab, var(--astr-accent) 48%, var(--astr-secondary)) 54%,
-    var(--astr-secondary)
+    180deg in oklab,
+    color-mix(in oklab, var(--astr-accent) 88%, white),
+    color-mix(in oklab, var(--astr-accent) 92%, black)
   );
-  --action-edge: var(--astr-accent-strong);
+  --action-edge: color-mix(in oklab, var(--astr-accent) 72%, black);
   background: var(--action-face);
   border-color: var(--action-edge);
+  border-bottom-width: 2px;
   color: var(--astr-accent-contrast, #ffffff);
   box-shadow:
     inset 0 1px 0 rgb(255 255 255 / 22%),
-    0 1px 2px color-mix(in oklab, var(--astr-accent-strong) 24%, transparent),
-    0 3px 7px color-mix(in oklab, var(--astr-secondary) 18%, transparent);
+    0 2px 4px color-mix(in oklab, var(--astr-accent-strong) 26%, rgb(20 19 15 / 16%));
 }
 
 .chat-column .send-button[data-action]:not([data-action='stop']):not(:disabled):hover {
   box-shadow:
-    inset 0 1px 0 rgb(255 255 255 / 28%),
-    0 1px 2px color-mix(in oklab, var(--astr-accent-strong) 26%, transparent),
-    0 4px 10px color-mix(in oklab, var(--astr-secondary) 24%, transparent);
+    inset 0 1px 0 rgb(255 255 255 / 30%),
+    0 3px 9px color-mix(in oklab, var(--astr-accent-strong) 30%, rgb(20 19 15 / 22%));
 }
 
 /* Command palette & welcome deck hero accents blend primary into secondary. */

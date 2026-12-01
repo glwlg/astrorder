@@ -39,7 +39,7 @@
   --astr-shadow-soft: 0 1px 3px rgb(25 35 55 / 4%);
   --astr-shadow: 0 4px 20px rgb(25 35 55 / 6%);
   --astr-header-height: 48px;
-  --astr-reading-width: 920px;
+  --astr-reading-width: 1280px;
   --astr-session-font: "Astrorder JetBrains Mono", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans SC", "Noto Sans CJK SC", "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif;
   --astr-session-mono-font: "Astrorder JetBrains Mono", "Cascadia Mono", "SFMono-Regular", Consolas, "Liberation Mono", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans Mono CJK SC", "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", monospace;
 }

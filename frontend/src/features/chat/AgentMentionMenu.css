@@ -1,11 +1,12 @@
 .agent-mention-menu {
-  --mention-surface: #fdfbff;
-  --mention-border: #ddd4e6;
-  --mention-text: #24202d;
-  --mention-meta: #534d61;
-  --mention-hover: #f5f0fa;
-  --mention-active: #eee4fa;
-  --mention-marker: #6b399c;
+  --mention-surface: var(--astr-surface, #fbfaf7);
+  --mention-border: var(--astr-overlay-border, #cbc8bc);
+  --mention-text: var(--astr-text, #1f2126);
+  --mention-meta: var(--astr-muted, #5d6169);
+  --mention-hover: var(--astr-surface-muted, #f0efe9);
+  --mention-active: var(--astr-key-face, linear-gradient(180deg, #fdfcf9 0%, #f1efe8 100%));
+  --mention-active-border: var(--astr-key-border, #cfccc1);
+  --mention-marker: var(--astr-braun-orange, #dc6028);
 
   position: absolute;
   z-index: 20;
@@ -13,33 +14,32 @@
   bottom: calc(100% + 6px);
   max-height: min(280px, 45vh);
   overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in oklab, var(--astr-input-border, #c9c6ba) 78%, transparent) transparent;
   background: var(--mention-surface);
-  border-color: var(--mention-border);
-}
-
-:root[data-mantine-color-scheme='dark'] .agent-mention-menu {
-  --mention-surface: #241f2e;
-  --mention-border: #584a68;
-  --mention-text: #f5effa;
-  --mention-meta: #cbc0d7;
-  --mention-hover: #332b40;
-  --mention-active: #403052;
-  --mention-marker: #d6b5ff;
+  border: 1px solid var(--mention-border);
+  border-radius: 12px;
+  box-shadow: var(--astr-overlay-shadow, 0 12px 32px rgb(24 23 19 / 14%));
 }
 
 .agent-mention-menu .agent-mention-menu__option {
   color: var(--mention-text);
-  border-inline-start: 4px solid transparent;
+  border: 1px solid transparent;
+  border-inline-start: 3px solid transparent;
   border-radius: 8px;
+  transition: background-color 120ms ease, border-color 120ms ease;
 }
 
 .agent-mention-menu__option:hover:not([aria-selected='true']) {
   background: var(--mention-hover);
+  border-color: color-mix(in oklab, var(--astr-border, #dcdad0) 75%, transparent);
 }
 
 .agent-mention-menu__option[aria-selected='true'] {
   background: var(--mention-active);
+  border-color: var(--mention-active-border);
   border-inline-start-color: var(--mention-marker);
+  box-shadow: var(--astr-key-highlight, inset 0 1px 0 rgb(255 255 255 / 88%));
 }
 
 .agent-mention-menu__option:focus-visible {
@@ -49,6 +49,12 @@
 
 .agent-mention-menu .agent-mention-menu__meta {
   color: var(--mention-meta);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .agent-mention-menu .agent-mention-menu__option {
+    transition: none;
+  }
 }
 
 @media (forced-colors: active) {

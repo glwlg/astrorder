@@ -64,25 +64,39 @@
   );
   position: fixed;
   top: 10px;
-  left: calc(var(--astr-shell-rail-width, 352px) + (100vw - var(--astr-shell-rail-width, 352px)) / 2);
+  left: 50%;
   transform: translateX(-50%);
   z-index: 3100;
   display: flex;
   flex-direction: column;
   align-items: center;
-  max-width: min(500px, calc(100vw - var(--astr-shell-rail-width, 352px) - 80px));
+  max-width: min(500px, calc(100dvw - 24px));
   pointer-events: none;
-  transition: left 220ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .attention-island.is-standalone {
   top: calc(env(safe-area-inset-top, 0px) + 10px);
   left: 50%;
-  max-width: min(460px, calc(100vw - 24px));
+  max-width: min(460px, calc(100dvw - 24px));
 }
 
-/* Unified single-capsule Dynamic Island surface */
+html.has-custom-titlebar .attention-island:not(.is-standalone) {
+  top: calc(var(--astr-desktop-titlebar-height, 34px) + 12px);
+}
+
+/* Unified single-capsule Braun Matte-Charcoal OLED Dynamic Island */
 .attention-island-shell {
+  color-scheme: dark;
+  --astr-text: #f2f1eb;
+  --astr-muted: #a2a6b0;
+  --astr-surface: #202227;
+  --astr-surface-muted: #2c2f36;
+  --astr-border: #3a3e48;
+  --astr-bg: #16181c;
+  --astr-indigo: #ef773d;
+  --astr-teal: #74c490;
+  --astr-yellow: #ecbc5b;
+  --astr-red: #f27445;
   position: relative;
   overflow: hidden;
   pointer-events: auto;
@@ -92,13 +106,16 @@
   align-items: stretch;
   max-width: 100%;
   min-height: 36px;
-  padding: 5px 10px 5px 12px;
+  padding: 5px 10px 5px 13px;
   border-radius: 20px;
-  background: var(--astr-surface);
-  border: 1px solid color-mix(in oklab, var(--astr-indigo) 22%, var(--astr-border));
+  background: linear-gradient(180deg, #282b31 0%, #1d1f24 100%);
+  color: var(--astr-text);
+  border: 1px solid #3c404a;
   box-shadow:
-    0 12px 30px -8px color-mix(in oklab, var(--astr-indigo) 22%, rgb(16 14 28 / 24%)),
-    0 2px 6px rgb(16 14 28 / 8%);
+    inset 0 1px 0 rgb(255 255 255 / 14%),
+    0 0 0 1px rgb(20 19 15 / 14%),
+    0 14px 28px -8px rgb(20 19 15 / 38%),
+    0 2px 6px rgb(20 19 15 / 18%);
   transform-origin: center top;
   transition:
     border-color 220ms ease,
@@ -108,6 +125,15 @@
     min-height 300ms cubic-bezier(0.22, 1, 0.36, 1),
     min-width 300ms cubic-bezier(0.22, 1, 0.36, 1),
     background-color 220ms ease;
+}
+
+.attention-island-shell .mantine-ActionIcon-root {
+  color: var(--astr-muted);
+}
+
+.attention-island-shell .mantine-ActionIcon-root:hover {
+  color: var(--astr-text);
+  background: rgb(255 255 255 / 10%);
 }
 
 .attention-island-shell svg {
@@ -619,7 +645,7 @@
   .attention-island {
     top: calc(env(safe-area-inset-top, 0px) + 8px);
     left: 50%;
-    max-width: calc(100vw - 24px);
+    max-width: calc(100dvw - 24px);
   }
   .attention-island:not(.is-notice):not(.is-attention) .attention-island-detail,
   .attention-island:not(.is-notice):not(.is-attention) .attention-island-sep {

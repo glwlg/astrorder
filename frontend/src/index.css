@@ -50,17 +50,25 @@ textarea, input, select, [contenteditable="true"], .m-select-text { -webkit-touc
 button, input, textarea { font: inherit; }
 a { color: inherit; }
 
-/* Custom sleek scrollbars */
-::-webkit-scrollbar { width: 6px; height: 6px; }
-::-webkit-scrollbar-track { background: transparent; }
-::-webkit-scrollbar-thumb { background: rgba(0, 0, 0, 0.16); border-radius: 999px; }
-::-webkit-scrollbar-thumb:hover { background: rgba(0, 0, 0, 0.32); }
-:root[data-mantine-color-scheme='dark'] ::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.2); }
-:root[data-mantine-color-scheme='dark'] ::-webkit-scrollbar-thumb:hover { background: rgba(255, 255, 255, 0.36); }
-::-webkit-scrollbar-button { display: none !important; width: 0 !important; height: 0 !important; }
-::-webkit-scrollbar-corner { background: transparent; }
-* { scrollbar-width: thin; scrollbar-color: rgba(0, 0, 0, 0.16) transparent; }
-:root[data-mantine-color-scheme='dark'] * { scrollbar-color: rgba(255, 255, 255, 0.2) transparent; }
+/* Custom sleek scrollbars (standard scrollbar-color + guarded legacy WebKit fallback) */
+:root {
+  --astr-scrollbar-thumb: rgba(31, 33, 38, 0.18);
+  --astr-scrollbar-thumb-hover: rgba(31, 33, 38, 0.34);
+}
+:root[data-mantine-color-scheme='dark'] {
+  --astr-scrollbar-thumb: rgba(236, 235, 230, 0.22);
+  --astr-scrollbar-thumb-hover: rgba(236, 235, 230, 0.38);
+}
+* { scrollbar-width: thin; scrollbar-color: var(--astr-scrollbar-thumb) transparent; }
+@supports not (scrollbar-color: auto) {
+  * { scrollbar-width: auto; }
+  ::-webkit-scrollbar { width: 6px; height: 6px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: var(--astr-scrollbar-thumb); border-radius: 999px; }
+  ::-webkit-scrollbar-thumb:hover { background: var(--astr-scrollbar-thumb-hover); }
+  ::-webkit-scrollbar-button { display: none !important; width: 0 !important; height: 0 !important; }
+  ::-webkit-scrollbar-corner { background: transparent; }
+}
 
 .astrorder-shell { min-height: 100vh; background: var(--astr-bg); }
 .astrorder-shell::before {
@@ -2943,6 +2951,11 @@ a { color: inherit; }
   .mantine-NativeSelect-input::picker(select) {
     appearance: base-select;
   }
+  .mantine-NativeSelect-input {
+    display: flex;
+    align-items: center;
+    overflow: hidden;
+  }
   .mantine-NativeSelect-input::picker(select) {
     border: 1px solid color-mix(in oklab, var(--astr-indigo) 24%, var(--astr-border));
     border-radius: 12px;
@@ -2953,8 +2966,10 @@ a { color: inherit; }
     max-height: 280px;
     overflow-y: auto;
   }
+  /* Mantine NativeSelect already renders its own right-section chevron SVG; hide the
+     native ::picker-icon to prevent a duplicate stray triangle from overflowing below. */
   .mantine-NativeSelect-input::picker-icon {
-    color: var(--astr-muted);
+    display: none;
   }
   .mantine-NativeSelect-input option {
     padding: 6px 10px;

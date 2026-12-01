@@ -9,11 +9,9 @@
   max-width: min(420px, calc(100% - 24px));
   padding: 5px 7px 5px 10px;
   border-radius: 12px;
-  background: var(--astr-surface, #ffffff);
-  border: 1px solid var(--astr-border);
-  box-shadow:
-    0 12px 28px -8px rgb(15 23 42 / 20%),
-    0 2px 6px rgb(15 23 42 / 8%);
+  background: var(--astr-surface, #fbfaf7);
+  border: 1px solid var(--astr-overlay-border, #cbc8bc);
+  box-shadow: var(--astr-overlay-shadow, 0 12px 28px -8px rgb(24 23 19 / 18%), 0 2px 6px rgb(24 23 19 / 8%));
   animation: transcript-find-enter 160ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
@@ -35,7 +33,7 @@
 }
 
 .transcript-find-icon {
-  color: var(--astr-muted);
+  color: var(--astr-muted, #5d6169);
   flex: none;
 }
 
@@ -46,13 +44,13 @@
   border: none;
   outline: none;
   background: transparent;
-  color: var(--astr-text);
+  color: var(--astr-text, #1f2126);
   font-size: 13px;
   line-height: 1.4;
 }
 
 .transcript-find-input::placeholder {
-  color: var(--astr-muted);
+  color: var(--astr-muted, #5d6169);
 }
 
 /* Hide browser default search cancel cross to keep our crisp close control */
@@ -67,20 +65,20 @@
   text-align: right;
   font-size: 11.5px;
   font-variant-numeric: tabular-nums;
-  color: var(--astr-muted);
+  color: var(--astr-muted, #5d6169);
   padding-inline: 2px;
   user-select: none;
 }
 
 .transcript-find-count.is-empty {
-  color: var(--astr-red, #ef4444);
+  color: var(--astr-red, #c94c1d);
   font-weight: 550;
 }
 
 .transcript-find-sep {
   width: 1px;
   height: 16px;
-  background: var(--astr-border);
+  background: var(--astr-border, #dcdad0);
   flex: none;
   margin-inline: 1px;
 }
@@ -95,7 +93,7 @@
   border: 1px solid transparent;
   border-radius: 6px;
   background: transparent;
-  color: var(--astr-muted);
+  color: var(--astr-muted, #5d6169);
   font-size: 11.5px;
   font-weight: 650;
   cursor: pointer;
@@ -104,49 +102,65 @@
 }
 
 .transcript-find-case-btn:hover {
-  background: var(--astr-surface-muted);
-  color: var(--astr-text);
+  background: var(--astr-surface-muted, #f0efe9);
+  color: var(--astr-text, #1f2126);
 }
 
 .transcript-find-case-btn.is-active {
-  background: color-mix(in oklab, var(--astr-indigo, #5b6cff) 14%, transparent);
-  border-color: color-mix(in oklab, var(--astr-indigo, #5b6cff) 42%, transparent);
-  color: var(--astr-indigo, #5b6cff);
+  background: color-mix(in oklab, var(--astr-braun-orange, #dc6028) 12%, var(--astr-surface-muted, #f0efe9));
+  border-color: color-mix(in oklab, var(--astr-braun-orange, #dc6028) 42%, var(--astr-border, #dcdad0));
+  color: var(--astr-braun-orange, #dc6028);
+}
+
+.transcript-find-case-btn:focus-visible {
+  outline: 2px solid var(--astr-braun-orange, #dc6028);
+  outline-offset: 1px;
 }
 
 /* CSS Custom Highlight API — zero DOM mutation, WCAG AA contrast + non-color underline cue */
 ::highlight(transcript-find-matches) {
-  background-color: #fde047;
-  color: #18181b;
-  text-decoration: underline rgba(161, 98, 7, 0.55);
+  background-color: #f3d778;
+  color: #1f2126;
+  text-decoration: underline rgba(138, 86, 12, 0.55);
 }
 
 ::highlight(transcript-find-active) {
-  background-color: #f97316;
-  color: #ffffff;
-  text-decoration: underline rgba(255, 255, 255, 0.85);
+  background-color: #dc6028;
+  color: #fbfaf7;
+  text-decoration: underline rgba(251, 250, 247, 0.85);
 }
 
 [data-mantine-color-scheme='dark'] ::highlight(transcript-find-matches) {
-  background-color: #eab308;
-  color: #09090b;
-  text-decoration: underline rgba(24, 24, 27, 0.65);
+  background-color: #d9a938;
+  color: #111215;
+  text-decoration: underline rgba(17, 18, 21, 0.65);
 }
 
 [data-mantine-color-scheme='dark'] ::highlight(transcript-find-active) {
-  background-color: #fb923c;
-  color: #09090b;
-  text-decoration: underline rgba(9, 9, 11, 0.75);
+  background-color: #ec753d;
+  color: #111215;
+  text-decoration: underline rgba(17, 18, 21, 0.75);
 }
 
 /* Fallback / visual accent on the message containing the active search match */
 .transcript-message-entry.is-find-active,
 .activity-pack.is-find-active {
   border-radius: 12px;
-  box-shadow: 0 0 0 2px color-mix(in oklab, #f97316 45%, transparent);
+  box-shadow: 0 0 0 2px color-mix(in oklab, var(--astr-braun-orange, #dc6028) 45%, transparent);
 }
 
 .message-activity.is-find-active {
   border-radius: 8px;
-  background: color-mix(in oklab, #f97316 8%, transparent);
+  background: color-mix(in oklab, var(--astr-braun-orange, #dc6028) 9%, transparent);
+}
+
+@media (forced-colors: active) {
+  .transcript-find-bar {
+    border: 1px solid ButtonBorder;
+  }
+
+  .transcript-find-case-btn.is-active {
+    border-color: Highlight;
+    color: HighlightText;
+  }
 }

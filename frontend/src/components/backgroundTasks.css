@@ -1,15 +1,135 @@
-.background-tasks { position:fixed; right:20px; bottom:20px; z-index:1200; display:flex; flex-direction:column; align-items:flex-end; gap:10px; }
-.background-tasks-trigger { display:flex; align-items:center; gap:8px; min-height:40px; padding:0 12px; border-radius:999px; background:var(--astr-indigo,#5b6cff); color:#fff; box-shadow:0 8px 24px #0003; font-size:13px; font-weight:600; }
-.background-tasks-trigger:hover { filter:brightness(1.06); }
-.background-tasks-count { min-width:20px; height:20px; padding:0 6px; display:grid; place-items:center; border-radius:999px; background:#ffffff26; font-size:11px; }
-.background-tasks-panel { width:min(340px,calc(100vw - 32px)); max-height:min(420px,calc(100vh - 100px)); overflow:hidden; background:var(--astr-surface,#fff); }
-.background-tasks-list { max-height:350px; overflow:auto; border-top:1px solid var(--astr-border,#e9ecef); }
-.background-task { display:grid; grid-template-columns:28px minmax(0,1fr) auto; align-items:center; gap:8px; padding:12px 14px; border-bottom:1px solid var(--astr-border,#e9ecef); }
-.background-task:last-child { border-bottom:0; }
-.background-task-icon { display:grid; place-items:center; color:var(--astr-indigo,#5b6cff); }
-.background-task[data-status='completed'] .background-task-icon { color:var(--astr-muted); }
-.background-task[data-status='failed'] .background-task-icon { color:var(--mantine-color-red-6); }
-.background-task-copy { min-width:0; }
-.background-task-copy .mantine-Text-root { overflow-wrap:anywhere; }
-.background-task-actions { display:flex; align-items:center; gap:4px; }
-.background-tasks-panel, .background-tasks-trigger { position: relative; }
+.background-tasks {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  z-index: 1200;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 10px;
+}
+
+.background-tasks-trigger {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 0 13px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in oklab, var(--astr-accent) 72%, black);
+  border-bottom-width: 2px;
+  background: linear-gradient(
+    180deg in oklab,
+    color-mix(in oklab, var(--astr-accent) 90%, white),
+    color-mix(in oklab, var(--astr-accent) 92%, black)
+  );
+  color: var(--astr-accent-contrast, #fbfaf7);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 22%), var(--astr-overlay-shadow);
+  font-size: 13px;
+  font-weight: 600;
+  transition: transform 100ms ease, filter 120ms ease, box-shadow 120ms ease;
+}
+
+.background-tasks-trigger:hover {
+  filter: brightness(1.05);
+}
+
+.background-tasks-trigger:active {
+  transform: translateY(1px);
+}
+
+.background-tasks-trigger:focus-visible {
+  outline: 2px solid var(--astr-accent);
+  outline-offset: 2px;
+}
+
+.background-tasks-count {
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  display: grid;
+  place-items: center;
+  border-radius: 999px;
+  background: color-mix(in oklab, currentColor 18%, transparent);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.background-tasks-panel {
+  position: relative;
+  width: min(340px, calc(100vw - 32px));
+  max-height: min(420px, calc(100vh - 100px));
+  overflow: hidden;
+  background: var(--astr-surface);
+  color: var(--astr-text);
+  border: 1px solid var(--astr-overlay-border);
+  box-shadow: var(--astr-overlay-shadow);
+}
+
+.background-tasks-list {
+  max-height: 350px;
+  overflow: auto;
+  border-top: 1px solid var(--astr-border);
+  scrollbar-width: thin;
+}
+
+.background-task {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--astr-border);
+  transition: background-color 110ms ease;
+}
+
+.background-task:hover {
+  background: var(--astr-surface-muted);
+}
+
+.background-task:last-child {
+  border-bottom: 0;
+}
+
+.background-task-icon {
+  display: grid;
+  place-items: center;
+  color: var(--astr-accent);
+}
+
+.background-task[data-status='completed'] .background-task-icon {
+  color: var(--astr-teal);
+}
+
+.background-task[data-status='failed'] .background-task-icon {
+  color: var(--astr-red);
+}
+
+.background-task-copy {
+  min-width: 0;
+}
+
+.background-task-copy .mantine-Text-root {
+  overflow-wrap: anywhere;
+}
+
+.background-task-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .background-tasks-trigger,
+  .background-task {
+    transition: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .background-tasks-trigger,
+  .background-tasks-panel {
+    border: 1px solid ButtonBorder;
+  }
+}

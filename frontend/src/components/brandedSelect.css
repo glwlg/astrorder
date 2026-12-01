@@ -1,4 +1,4 @@
-/* Unified Star-Violet Select Control for Dialogs & Forms */
+/* Unified Braun ET66 Select Control for Dialogs & Forms */
 .astr-branded-select {
   display: flex;
   flex-direction: column;
@@ -28,34 +28,41 @@
   width: 100%;
   min-height: 36px;
   padding: 0 11px;
-  border-radius: 10px;
-  border: 1px solid color-mix(in oklab, var(--astr-border) 88%, transparent);
-  background: color-mix(in oklab, var(--astr-surface) 92%, var(--astr-surface-muted));
+  border-radius: 9px;
+  border: 1px solid var(--astr-input-border);
+  background: var(--astr-surface);
+  box-shadow: var(--astr-well-shadow);
   color: var(--astr-text);
   font: 500 13px/1.4 var(--astr-session-font);
   text-align: left;
   cursor: pointer;
-  transition: border-color 140ms ease, background 140ms ease, box-shadow 140ms ease;
+  transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
 }
 
 .astr-branded-select-trigger.is-placeholder {
   color: var(--astr-muted);
 }
 
-.astr-branded-select-trigger:hover:not(:disabled),
+.astr-branded-select-trigger:hover:not(:disabled) {
+  border-color: color-mix(in oklab, var(--astr-accent) 52%, var(--astr-input-border));
+  background: var(--astr-surface);
+}
+
 .astr-branded-select-trigger[aria-expanded='true'] {
-  border-color: color-mix(in oklab, var(--astr-indigo) 54%, var(--astr-border));
-  background: color-mix(in oklab, var(--astr-selected) 26%, var(--astr-surface));
+  border-color: var(--astr-accent);
+  background: var(--astr-surface);
+  box-shadow: var(--astr-well-shadow), 0 0 0 2px color-mix(in oklab, var(--astr-accent) 18%, transparent);
 }
 
 .astr-branded-select-trigger:focus-visible {
-  outline: none;
-  border-color: var(--astr-indigo);
-  box-shadow: 0 0 0 3px color-mix(in oklab, var(--astr-indigo) 16%, transparent);
+  outline: 2px solid var(--astr-accent);
+  outline-offset: 1px;
+  border-color: var(--astr-accent);
 }
 
 .astr-branded-select-trigger:disabled {
   opacity: 0.52;
+  background: var(--astr-trough-bg);
   cursor: not-allowed;
 }
 
@@ -88,17 +95,16 @@
 
 .astr-branded-select-trigger[aria-expanded='true'] .astr-branded-select-chevron {
   transform: rotate(180deg);
-  color: var(--astr-indigo);
+  color: var(--astr-accent);
 }
 
 .astr-branded-select-dropdown {
   padding: 5px !important;
   border-radius: 12px !important;
   background: var(--astr-surface) !important;
-  border: 1px solid color-mix(in oklab, var(--astr-indigo) 22%, var(--astr-border)) !important;
-  box-shadow:
-    0 18px 40px -12px rgb(20 14 38 / 28%),
-    0 4px 12px rgb(20 14 38 / 10%) !important;
+  color: var(--astr-text) !important;
+  border: 1px solid var(--astr-overlay-border) !important;
+  box-shadow: var(--astr-overlay-shadow) !important;
 }
 
 .astr-branded-select-scroll {
@@ -111,11 +117,17 @@
   border-radius: 8px !important;
   padding: 6px 9px !important;
   min-height: 34px;
+  color: var(--astr-text) !important;
+}
+
+.astr-branded-select-item:hover:not(:disabled, [data-disabled], .is-selected) {
+  background: var(--astr-surface-muted) !important;
 }
 
 .astr-branded-select-item.is-selected {
-  background: color-mix(in oklab, var(--astr-selected) 68%, transparent) !important;
-  color: var(--astr-indigo) !important;
+  background: var(--astr-selected) !important;
+  color: var(--astr-text) !important;
+  font-weight: 600;
 }
 
 .astr-branded-select-copy {
@@ -139,4 +151,21 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .astr-branded-select-trigger,
+  .astr-branded-select-chevron {
+    transition: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .astr-branded-select-trigger,
+  .astr-branded-select-dropdown {
+    border: 1px solid ButtonBorder !important;
+  }
+  .astr-branded-select-item.is-selected {
+    outline: 1px solid Highlight;
+  }
 }
