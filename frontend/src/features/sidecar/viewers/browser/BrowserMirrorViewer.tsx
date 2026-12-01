@@ -551,7 +551,7 @@ export function BrowserMirrorPanel({ agentId, sessionId, active = true }: { agen
           <div
             style={{ flex: 1, minHeight: 0, overflow: 'auto', background: 'var(--astr-bg)' }}
             onWheel={(event) => {
-              if (!event.ctrlKey) return
+              if (!event.ctrlKey && !event.metaKey) return
               event.preventDefault()
               changeZoom(zoom + (event.deltaY < 0 ? 0.25 : -0.25))
             }}

@@ -22,6 +22,10 @@ import * as $models from "./models.js";
  */
 
 /**
+ * @typedef {$models.ShellInfo} ShellInfo
+ */
+
+/**
  * @typedef {$models.StartupSettings} StartupSettings
  */
 

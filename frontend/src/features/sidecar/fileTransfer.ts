@@ -1,4 +1,5 @@
 import { notifications } from '@mantine/notifications'
+import { isMacPlatform } from '../../desktop/platform'
 import { authenticatedApiFetch } from '../../api/client'
 
 type FileDesktop = {
@@ -53,14 +54,17 @@ export async function copyFilesToClipboard(
       const desktopApi = fileDesktop()
       if (!desktopApi?.setClipboardFiles) throw new Error('当前环境无法写入文件剪贴板')
       const ok = await desktopApi.setClipboardFiles(localPaths)
-      if (!ok) throw new Error('写入 Windows 剪贴板失败')
+      if (!ok) throw new Error('写入系统剪贴板失败')
     }
 
+    const pasteHint = isMacPlatform()
+      ? '访达 (Finder) 中按 ⌘V 粘贴'
+      : 'Xftp 或资源管理器中按 Ctrl+V 传输'
     notifications.update({
       id,
       color: 'teal',
       title: '已复制到系统剪贴板',
-      message: `已复制 ${localPaths.length} 个文件/文件夹，可直接在 Xftp 或资源管理器中按 Ctrl+V 传输！`,
+      message: `已复制 ${localPaths.length} 个文件/文件夹，可直接在${pasteHint}！`,
       autoClose: 4000,
       loading: false,
     })

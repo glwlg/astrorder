@@ -84,7 +84,7 @@ func (c *MeetingCapsuleService) ensureWindowLocked() (*application.WebviewWindow
 	if c.shell == nil || c.shell.app == nil {
 		return nil, errors.New("desktop application not available")
 	}
-	win := c.shell.app.Window.NewWithOptions(application.WebviewWindowOptions{
+	opts := application.WebviewWindowOptions{
 		Name:             "meeting-capsule",
 		Title:            "实时转写",
 		Width:            meetingCapsuleWidth,
@@ -100,7 +100,9 @@ func (c *MeetingCapsuleService) ensureWindowLocked() (*application.WebviewWindow
 			HiddenOnTaskbar:                   true,
 			DisableFramelessWindowDecorations: true,
 		},
-	})
+	}
+	applyPlatformCapsuleWindowOptions(&opts)
+	win := c.shell.app.Window.NewWithOptions(opts)
 	win.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
 		if c.shell.quitting == nil || !c.shell.quitting.Load() {
 			e.Cancel()

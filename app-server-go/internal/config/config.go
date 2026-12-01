@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -221,6 +222,11 @@ func resolveDataRoot(values map[string]string) string {
 	}
 	if local := os.Getenv("LOCALAPPDATA"); local != "" {
 		return filepath.Join(local, "Astrorder", "data")
+	}
+	if runtime.GOOS == "darwin" {
+		if configDir, err := os.UserConfigDir(); err == nil && strings.TrimSpace(configDir) != "" {
+			return filepath.Join(configDir, "Astrorder", "data")
+		}
 	}
 	homeDir, err := os.UserHomeDir()
 	if err == nil && homeDir != "" {

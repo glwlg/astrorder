@@ -1473,6 +1473,12 @@ html.has-custom-titlebar {
   padding-inline: 14px 12px;
 }
 
+/* macOS native HiddenInset traffic lights sit on the top-left */
+.desktop-titlebar[data-platform='darwin'] .desktop-titlebar-drag,
+html.platform-darwin .desktop-titlebar-drag {
+  padding-inline-start: 78px;
+}
+
 .desktop-titlebar-brand {
   display: inline-flex;
   align-items: center;

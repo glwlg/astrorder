@@ -22,7 +22,7 @@ export type ShortcutBindings = Record<ShortcutAction, string | null>
 const storageKey = 'astrorder:shortcuts:v1'
 export const defaultShortcutBindings = Object.fromEntries(shortcutActions.map(action => [action.id, action.defaultKey])) as ShortcutBindings
 const modifiers = new Set(['Control', 'Meta', 'Alt', 'Shift', 'AltGraph'])
-const reserved = new Set(['Ctrl+A', 'Ctrl+C', 'Ctrl+V', 'Ctrl+X', 'Ctrl+Z', 'Ctrl+Y', 'Ctrl+S', 'Ctrl+F', 'Ctrl+W', 'Ctrl+Tab', 'Ctrl+Shift+Tab', 'Ctrl+Shift+Z', 'Alt+F4', 'Alt+Tab', 'Ctrl+Alt+Delete'])
+const reserved = new Set(['Ctrl+A', 'Ctrl+C', 'Ctrl+V', 'Ctrl+X', 'Ctrl+Z', 'Ctrl+Y', 'Ctrl+S', 'Ctrl+F', 'Ctrl+W', 'Ctrl+Q', 'Ctrl+H', 'Ctrl+M', 'Ctrl+Tab', 'Ctrl+Shift+Tab', 'Ctrl+Shift+Z', 'Alt+F4', 'Alt+Tab', 'Ctrl+Alt+Delete'])
 
 export function shortcutFromEvent(event: Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey'>): string | null {
   if (modifiers.has(event.key) || event.key === 'Dead' || event.key === 'Unidentified') return null

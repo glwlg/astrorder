@@ -9,9 +9,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"syscall"
-
-	"golang.org/x/sys/windows"
+	"runtime"
+	"strconv"
 )
 
 type CtlClient struct {
@@ -33,21 +32,28 @@ func NewCtlClient(rootDir, stateDir string) (*CtlClient, error) {
 }
 
 func resolveCtlExecutable(rootDir string) string {
+	binName := "astrorderctl"
+	if runtime.GOOS == "windows" {
+		binName = "astrorderctl.exe"
+	}
 	candidates := []string{
-		filepath.Join(rootDir, "server", "bin", "astrorderctl.exe"),
-		filepath.Join(rootDir, "bin", "astrorderctl.exe"),
+		filepath.Join(rootDir, "server", "bin", binName),
+		filepath.Join(rootDir, "bin", binName),
 		filepath.Join(rootDir, "bin", "astrorderctl"),
-		filepath.Join(rootDir, "app-server-go", "bin", "astrorderctl.exe"),
+		filepath.Join(rootDir, "bin", "astrorderctl.exe"),
+		filepath.Join(rootDir, "app-server-go", "bin", binName),
 	}
 	exe, err := os.Executable()
 	if err == nil {
 		exeDir := filepath.Dir(exe)
-		candidates = append([]string{
-			filepath.Join(exeDir, "server", "bin", "astrorderctl.exe"),
-			filepath.Join(exeDir, "astrorderctl.exe"),
-			filepath.Join(exeDir, "bin", "astrorderctl.exe"),
-			filepath.Join(filepath.Dir(exeDir), "bin", "astrorderctl.exe"),
-		}, candidates...)
+		prefix := []string{
+			filepath.Join(exeDir, "server", "bin", binName),
+			filepath.Join(exeDir, "..", "Resources", "server", "bin", binName),
+			filepath.Join(exeDir, binName),
+			filepath.Join(exeDir, "bin", binName),
+			filepath.Join(filepath.Dir(exeDir), "bin", binName),
+		}
+		candidates = append(prefix, candidates...)
 	}
 
 	for _, c := range candidates {
@@ -61,7 +67,8 @@ func resolveCtlExecutable(rootDir string) string {
 func (c *CtlClient) invoke(ctx context.Context, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, c.CtlPath, args...)
 	cmd.Dir = c.RootDir
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
+	cmd.Env = append(os.Environ(), "ASTRORDER_DESKTOP_PID="+strconv.Itoa(os.Getpid()))
+	configureCtlCommand(cmd)
 
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
@@ -87,9 +94,10 @@ func (c *CtlClient) invokeIndependent(ctx context.Context, args ...string) ([]by
 	}
 	cmd := exec.Command(c.CtlPath, args...)
 	cmd.Dir = c.RootDir
+	cmd.Env = append(os.Environ(), "ASTRORDER_DESKTOP_PID="+strconv.Itoa(os.Getpid()))
 	cmd.Stdout = output
 	cmd.Stderr = output
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NO_WINDOW | windows.CREATE_NEW_PROCESS_GROUP}
+	configureIndependentCtlCommand(cmd)
 	if err := cmd.Start(); err != nil {
 		output.Close()
 		os.Remove(output.Name())

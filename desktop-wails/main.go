@@ -11,6 +11,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -27,6 +28,9 @@ var trayIcon []byte
 
 //go:embed assets/tray-dark.ico
 var trayDarkIcon []byte
+
+//go:embed assets/trayTemplate@2x.png
+var trayTemplateIcon []byte
 
 func main() {
 	backend := flag.String("backend", "", "isolated App origin, e.g. http://127.0.0.1:30102")
@@ -53,6 +57,11 @@ func main() {
 	if *check {
 		_ = json.NewEncoder(os.Stdout).Encode(ShellInfo{
 			Framework:         desktopFramework,
+			Version:           appVersion,
+			Commit:            appCommit,
+			Platform:          runtime.GOOS,
+			Arch:              runtime.GOARCH,
+			DesktopPID:        os.Getpid(),
 			Packaged:          cfg.Packaged,
 			BackendConfigured: cfg.Backend != nil,
 			StateDir:          cfg.StateDir,
@@ -68,8 +77,13 @@ func main() {
 		log.Fatal(err)
 	}
 
-	if err := os.MkdirAll(filepath.Join(cfg.StateDir, "webview2"), 0700); err != nil {
+	if err := os.MkdirAll(cfg.StateDir, 0700); err != nil {
 		log.Fatal(err)
+	}
+	if runtime.GOOS == "windows" {
+		if err := os.MkdirAll(filepath.Join(cfg.StateDir, "webview2"), 0700); err != nil {
+			log.Fatal(err)
+		}
 	}
 
 	service := &ShellService{
@@ -98,8 +112,9 @@ func main() {
 			application.NewService(service.preview),
 			application.NewService(service.meetingCapsule),
 		},
-		Assets:      application.AssetOptions{Handler: handler, DisableLogging: true},
-		Windows:     windowsOptions,
+		Assets:  application.AssetOptions{Handler: handler, DisableLogging: true},
+		Windows: windowsOptions,
+		Mac:     desktopMacOptions(),
 		SingleInstance: &application.SingleInstanceOptions{
 			UniqueID: fmt.Sprintf("com.astrorder.desktop.%x", sha256.Sum256([]byte(strings.ToLower(cfg.StateDir)))),
 			OnSecondInstanceLaunch: func(data application.SecondInstanceData) {
@@ -116,6 +131,7 @@ func main() {
 		quitting.Store(true)
 		app.Quit()
 	}
+	installPlatformMenus(app, service)
 
 	// The smoke run loads the real React entry; the injected desktop bridge
 	// calls ReportReady once the generated bindings resolve.
@@ -127,7 +143,7 @@ func main() {
 		}
 	}
 
-	service.window = app.Window.NewWithOptions(application.WebviewWindowOptions{
+	mainWindowOpts := application.WebviewWindowOptions{
 		Name:             "main",
 		Title:            "星序",
 		Width:            1440,
@@ -138,7 +154,9 @@ func main() {
 		Frameless:        true,
 		BackgroundColour: application.NewRGB(226, 224, 214),
 		EnableFileDrop:   true,
-	})
+	}
+	applyPlatformMainWindowOptions(&mainWindowOpts)
+	service.window = app.Window.NewWithOptions(mainWindowOpts)
 	bindWindowStateEvents(service.window)
 
 	service.window.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
@@ -149,8 +167,6 @@ func main() {
 	})
 
 	systemTray := app.SystemTray.New()
-	systemTray.SetIcon(trayIcon)
-	systemTray.SetDarkModeIcon(trayDarkIcon)
 	systemTray.SetTooltip("星序 · 正在查询内核状态")
 
 	showMainWindow := func() {

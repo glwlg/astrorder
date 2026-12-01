@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react'
 import { Card, Group, Stack, Switch, Text, Title } from '@mantine/core'
 import { notifications } from '@mantine/notifications'
 import { IconDeviceDesktop } from '@tabler/icons-react'
+import { platformDisplayName } from '../../desktop/platform'
+import { AppUpdateCard } from './AppUpdateCard'
 
 type StartupSettings = { available: boolean; enabled: boolean }
 type DesktopBridge = {
@@ -16,6 +18,7 @@ function bridge(): DesktopBridge | undefined {
 export function DesktopSettingsPage() {
   const [settings, setSettings] = useState<StartupSettings>({ available: false, enabled: false })
   const [loading, setLoading] = useState(true)
+  const osName = platformDisplayName()
 
   useEffect(() => {
     const desktop = bridge()
@@ -48,16 +51,19 @@ export function DesktopSettingsPage() {
       <Group gap="sm">
         <IconDeviceDesktop size={24} />
         <div>
-          <Title order={3} size="h4">桌面客户端</Title>
-          <Text size="sm" c="dimmed">管理 Windows 登录后的客户端启动行为。</Text>
+          <Title order={3} size="h4">桌面客户端与在线更新</Title>
+          <Text size="sm" c="dimmed">管理 {osName} 客户端开机启动行为与 GitHub 在线更新。</Text>
         </div>
       </Group>
+
+      <AppUpdateCard />
+
       <Card withBorder radius="md" p="lg">
         <Group justify="space-between" align="center" wrap="nowrap">
           <div>
             <Text fw={600}>开机启动</Text>
             <Text size="sm" c="dimmed">
-              {settings.available ? '登录 Windows 后自动启动星序客户端。' : '请在已安装的星序桌面客户端中设置。'}
+              {settings.available ? `登录 ${osName} 后自动启动星序客户端。` : '请在已安装的星序桌面客户端中设置。'}
             </Text>
           </div>
           <Switch

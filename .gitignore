@@ -45,6 +45,7 @@ stitch-*.png
 /desktop-wails/*.exe
 /desktop-wails/assets/app/
 /desktop-wails/build-package/
+/desktop-wails/build-macos-*/
 /desktop-wails/rsrc_windows_*.syso
 /plugins/official-dist/
 /plugins/official/*/dist/

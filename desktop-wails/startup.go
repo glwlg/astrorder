@@ -7,12 +7,20 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"time"
 )
 
 // Set only by the installer build; a development binary has no production defaults.
 var defaultPackaged = "false"
+
+func appServerExecutableName() string {
+	if runtime.GOOS == "windows" {
+		return "astrorder-app.exe"
+	}
+	return "astrorder-app"
+}
 
 func preparePackaged(cfg *Config, ctl *CtlClient) error {
 	if !cfg.Packaged {
@@ -23,7 +31,7 @@ func preparePackaged(cfg *Config, ctl *CtlClient) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
-	_, err := ctl.invoke(ctx, "provision", "--root", cfg.RootDir, "--state-dir", cfg.StateDir, "--data-dir", filepath.Join(cfg.StateDir, "data"), "--app-executable", filepath.Join(cfg.RootDir, "bin", "astrorder-app.exe"), "--desktop-origin")
+	_, err := ctl.invoke(ctx, "provision", "--root", cfg.RootDir, "--state-dir", cfg.StateDir, "--data-dir", filepath.Join(cfg.StateDir, "data"), "--app-executable", filepath.Join(cfg.RootDir, "bin", appServerExecutableName()), "--desktop-origin")
 	if err != nil {
 		return err
 	}

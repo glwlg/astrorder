@@ -23,6 +23,11 @@ func ManagedRuntimesRoot(dataDir, stateDir string) string {
 	if s := strings.TrimSpace(stateDir); s != "" {
 		return filepath.Join(filepath.Clean(s), "runtimes")
 	}
+	if runtime.GOOS == "darwin" {
+		if cfgDir, err := os.UserConfigDir(); err == nil && strings.TrimSpace(cfgDir) != "" {
+			return filepath.Join(filepath.Clean(cfgDir), "Astrorder", "data", "runtimes")
+		}
+	}
 	if runtime.GOOS == "windows" {
 		if base := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); base != "" {
 			return filepath.Join(filepath.Clean(base), "Astrorder", "data", "runtimes")
@@ -111,6 +116,14 @@ func localWellKnownBinDirs() []string {
 			filepath.Join(home, ".antigravity", "bin"),
 			filepath.Join(home, ".grok", "bin"),
 			filepath.Join(home, ".hermes", "hermes-agent", "venv", "bin"),
+		)
+	}
+	if runtime.GOOS == "darwin" {
+		dirs = append(dirs,
+			"/opt/homebrew/bin",
+			"/opt/homebrew/sbin",
+			"/usr/local/bin",
+			"/usr/local/sbin",
 		)
 	}
 	if runtime.GOOS == "windows" {

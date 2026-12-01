@@ -233,6 +233,69 @@ export interface KernelStatusResponse {
 export type KernelTarget = 'app' | 'daemon'
 export type KernelAction = 'restart' | 'update'
 
+export interface AppUpdateConfig {
+  repo: string
+  api_base?: string
+  download_mirror?: string
+  auto_check: boolean
+  include_prerelease: boolean
+}
+
+export interface AppUpdateAsset {
+  filename: string
+  url: string
+  sha256?: string
+  size: number
+  kind: string
+  platform: string
+  arch: string
+}
+
+export interface AppUpdateRelease {
+  tag: string
+  version: string
+  name: string
+  notes: string
+  html_url: string
+  published_at?: string
+  prerelease: boolean
+  asset?: AppUpdateAsset | null
+  manual_asset?: AppUpdateAsset | null
+}
+
+export interface AppUpdateDownloadState {
+  state: 'idle' | 'downloading' | 'verifying' | 'ready' | 'applying' | 'error' | string
+  version?: string
+  filename?: string
+  file_path?: string
+  sha256?: string
+  downloaded_bytes: number
+  total_bytes: number
+  percent: number
+  error?: string
+  updated_at?: string
+}
+
+export interface AppUpdateStatusResponse {
+  current_version: string
+  commit: string
+  build_date: string
+  platform: string
+  arch: string
+  packaged: boolean
+  can_self_update: boolean
+  unsupported_reason?: string
+  config: AppUpdateConfig
+  checking: boolean
+  last_checked_at?: string
+  check_error?: string
+  update_available: boolean
+  release?: AppUpdateRelease | null
+  download: AppUpdateDownloadState
+  daemon_update_pending: boolean
+  daemon_update_message?: string
+}
+
 export interface CapabilityDispatchJobItem {
   item_id: string
   source_agent: string
@@ -552,6 +615,16 @@ export const api = {
     jsonRequest<KernelOperationCreatedResponse>('/services/kernels/operations', payload),
   getKernelOperation: (id: string) =>
     request<KernelOperationResponse>(`/services/kernels/operations/${encodeURIComponent(id)}`),
+  getAppUpdateStatus: () => request<AppUpdateStatusResponse>('/services/updates/status'),
+  checkAppUpdate: () => jsonRequest<AppUpdateStatusResponse>('/services/updates/check', {}),
+  downloadAppUpdate: () => jsonRequest<AppUpdateStatusResponse>('/services/updates/download', {}),
+  applyAppUpdate: (desktopPid?: number) =>
+    jsonRequest<AppUpdateStatusResponse>('/services/updates/apply', {
+      confirm: true,
+      ...(desktopPid && desktopPid > 0 ? { desktop_pid: desktopPid } : {}),
+    }),
+  saveAppUpdateConfig: (config: AppUpdateConfig) =>
+    jsonRequest<AppUpdateStatusResponse>('/services/updates/config', config, 'PUT'),
   getBootstrap: () => request<BootstrapPayload>('/bootstrap'),
   getPresence: () => request<{ items: Array<{ agent_id: string; id: string; last_user_at: string }>; open?: Array<{ agent_id: string; id: string }>; live?: Array<{ agent_id: string; id: string }> }>('/presence'),
   getAgents: () => request<{ items: Agent[] }>('/agents'),

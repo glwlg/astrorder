@@ -129,7 +129,7 @@ func (p *PreviewService) Copy(ctx context.Context, index int) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return copyImageWindows(img, uintptr(p.window.NativeWindow()))
+	return copyImageToClipboard(img, uintptr(p.window.NativeWindow()))
 }
 func (p *PreviewService) Save(ctx context.Context, index int) (bool, error) {
 	if err := p.authorize(ctx); err != nil {

@@ -55,16 +55,16 @@ func runDaemonContext(parent context.Context, args []string, output io.Writer) i
 		if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
 			return cliFailure(output, readErr)
 		}
-		executable := resolveDaemonExecutable(*root, public)
+		executable := resolveDaemonExecutable(*root, *state, public)
 		if executable == "" {
-			executable = filepath.Join(*root, "bin", "astrorder-sessiond.exe")
+			executable = filepath.Join(*root, "bin", lifecycle.DaemonBinaryName())
 		}
 		update, checkErr := lifecycle.CheckDaemonUpdate(executable)
 		if checkErr != nil {
 			return cliFailure(output, checkErr)
 		}
-		if update.UpdateAvailable && !withinRoot(*root, update.CandidatePath) {
-			return cliFailure(output, errors.New("daemon update executable must be inside --root"))
+		if update.UpdateAvailable && !withinRoot(*root, update.CandidatePath) && !withinRoot(*state, update.CandidatePath) {
+			return cliFailure(output, errors.New("daemon update executable must be inside --root or --state-dir"))
 		}
 		if operation == "update-check" || !update.UpdateAvailable {
 			return cliSuccess(output, map[string]any{"ok": true, "daemon": update})
@@ -79,7 +79,7 @@ func runDaemonContext(parent context.Context, args []string, output io.Writer) i
 		return cliFailure(output, fmt.Errorf("read environment and credentials: %w", err))
 	}
 
-	daemonExec := resolveDaemonExecutable(*root, values)
+	daemonExec := resolveDaemonExecutable(*root, *state, values)
 	if (operation == "start" || operation == "restart" || operation == "install") && daemonExec == "" {
 		return cliFailure(output, errors.New("daemon executable not found or not executable under root"))
 	}
@@ -139,8 +139,8 @@ func runDaemonContext(parent context.Context, args []string, output io.Writer) i
 	defer cancel()
 
 	if operation == "update" {
-		if !withinRoot(*root, daemonExec) {
-			return cliFailure(output, errors.New("daemon update executable must be inside --root"))
+		if !withinRoot(*root, daemonExec) && !withinRoot(*state, daemonExec) {
+			return cliFailure(output, errors.New("daemon update executable must be inside --root or --state-dir"))
 		}
 		update, updateErr := lifecycle.UpdateDaemonWithLifecycle(ctx, options, *confirmActive)
 		if updateErr != nil {
@@ -178,7 +178,7 @@ func runDaemonContext(parent context.Context, args []string, output io.Writer) i
 	return cliSuccess(output, map[string]any{"ok": true, "daemon": result})
 }
 
-func resolveDaemonExecutable(root string, values map[string]string) string {
+func resolveDaemonExecutable(root, stateDir string, values map[string]string) string {
 	if configured := values["ASTRORDER_SESSION_DAEMON_EXECUTABLE"]; configured != "" {
 		if filepath.IsAbs(configured) {
 			if _, err := os.Stat(configured); err == nil {
@@ -186,11 +186,16 @@ func resolveDaemonExecutable(root string, values map[string]string) string {
 			}
 		}
 	}
-	candidates := []string{
+	candidates := []string{}
+	if stateDir != "" {
+		candidates = append(candidates, lifecycle.RuntimeDaemonExecutablePath(stateDir))
+	}
+	candidates = append(candidates,
+		filepath.Join(root, "bin", lifecycle.DaemonBinaryName()),
 		filepath.Join(root, "bin", "astrorder-sessiond.exe"),
 		filepath.Join(root, "session-daemon-go", ".runtime", "astrorder-sessiond.exe"),
 		filepath.Join(root, "bin", "astrorder-sessiond"),
-	}
+	)
 	for _, c := range candidates {
 		if _, err := os.Stat(c); err == nil {
 			return c

@@ -7,13 +7,10 @@ import (
 	"fmt"
 	"net/url"
 	"os"
-	"os/exec"
-	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -40,6 +37,11 @@ func daemonStopNeedsConfirmation(daemon map[string]any) (bool, string) {
 
 type ShellInfo struct {
 	Framework         string `json:"framework"`
+	Version           string `json:"version"`
+	Commit            string `json:"commit,omitempty"`
+	Platform          string `json:"platform"`
+	Arch              string `json:"arch"`
+	DesktopPID        int    `json:"desktopPid,omitempty"`
 	Packaged          bool   `json:"packaged"`
 	BackendConfigured bool   `json:"backendConfigured"`
 	StateDir          string `json:"stateDir"`
@@ -70,6 +72,11 @@ type ShellService struct {
 func (s *ShellService) Info() ShellInfo {
 	return ShellInfo{
 		Framework:         desktopFramework,
+		Version:           appVersion,
+		Commit:            appCommit,
+		Platform:          runtime.GOOS,
+		Arch:              runtime.GOARCH,
+		DesktopPID:        os.Getpid(),
 		Packaged:          s.config.Packaged,
 		BackendConfigured: s.config.Backend != nil,
 		StateDir:          s.config.StateDir,
@@ -239,45 +246,7 @@ func (s *ShellService) Notify(title, body string, paths ...string) (bool, error)
 	if s.window != nil {
 		s.window.Flash(true)
 	}
-
-	// Agent-controlled text reaches PowerShell only through environment
-	// variables; it is never interpolated into the script source.
-	if runtime.GOOS == "windows" {
-		launch := ""
-		if len(paths) > 0 && paths[0] != "" {
-			var err error
-			launch, err = s.notificationLaunchURL(paths[0])
-			if err != nil {
-				return false, err
-			}
-		}
-		const psScript = `
-$ErrorActionPreference = 'Stop'
-[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null
-$template = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02)
-$textNodes = $template.GetElementsByTagName("text")
-$textNodes.Item(0).AppendChild($template.CreateTextNode($env:ASTRORDER_TOAST_TITLE)) > $null
-$textNodes.Item(1).AppendChild($template.CreateTextNode($env:ASTRORDER_TOAST_BODY)) > $null
-if ($env:ASTRORDER_TOAST_URL) {
-  $template.DocumentElement.SetAttribute("activationType", "protocol")
-  $template.DocumentElement.SetAttribute("launch", $env:ASTRORDER_TOAST_URL)
-}
-$toast = [Windows.UI.Notifications.ToastNotification]::new($template)
-$notifier = [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier("com.astrorder.desktop")
-if ($notifier.Setting -ne [Windows.UI.Notifications.NotificationSetting]::Enabled) { throw 'Windows 通知已被禁用，请检查系统通知设置。' }
-$notifier.Show($toast)
-`
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-		cmd := exec.CommandContext(ctx, filepath.Join(os.Getenv("SystemRoot"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), "-NoProfile", "-NonInteractive", "-STA", "-Command", psScript)
-		cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
-		cmd.Env = append(os.Environ(), "ASTRORDER_TOAST_TITLE="+title, "ASTRORDER_TOAST_BODY="+body, "ASTRORDER_TOAST_URL="+launch)
-		if err := cmd.Run(); err != nil {
-			return false, fmt.Errorf("Windows 通知发送失败，请检查系统通知设置: %w", err)
-		}
-		return true, nil
-	}
-	return false, errors.New("当前系统不支持桌面通知")
+	return s.notifyPlatform(title, body, paths...)
 }
 
 // Dialogs
@@ -326,10 +295,7 @@ func (s *ShellService) SaveImageDialog(defaultFilename string) (string, error) {
 }
 
 func (s *ShellService) SetClipboardFiles(paths []string) (bool, error) {
-	if runtime.GOOS == "windows" {
-		return setClipboardFilesWindows(paths)
-	}
-	return false, errors.New("setClipboardFiles only supported on windows")
+	return setClipboardFilesPlatform(paths)
 }
 
 // OpenExternal only hands absolute http(s) URLs to the system browser; file:,

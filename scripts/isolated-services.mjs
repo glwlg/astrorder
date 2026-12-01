@@ -1,5 +1,6 @@
 import { spawnSync, execFile } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
 
@@ -9,21 +10,28 @@ export const ISOLATED_APP_PORT = 30102
 export const ISOLATED_DAEMON_GRPC_TARGET = '127.0.0.1:30101'
 export const ISOLATED_APP_ORIGIN = `http://127.0.0.1:${ISOLATED_APP_PORT}`
 
+function defaultBaseStateDir() {
+  if (process.env.LOCALAPPDATA) return process.env.LOCALAPPDATA
+  if (process.platform === 'darwin') return path.join(os.homedir(), 'Library', 'Application Support')
+  if (process.platform !== 'win32') return path.join(os.homedir(), '.local', 'share')
+  throw new Error('LOCALAPPDATA is required to locate and isolate Windows application state')
+}
+
 export function getIsolatedPaths(customRoot) {
   const root = customRoot || path.resolve(import.meta.dirname, '..')
-  const localAppData = process.env.LOCALAPPDATA
-  if (!localAppData) throw new Error('LOCALAPPDATA is required to locate and isolate Windows application state')
-  const stateDir = process.env.ASTRORDER_ISOLATED_STATE_DIR || path.join(localAppData, 'Astrorder-Wails-Dev')
-  const production = path.join(localAppData, 'Astrorder')
+  const baseState = defaultBaseStateDir()
+  const stateDir = process.env.ASTRORDER_ISOLATED_STATE_DIR || path.join(baseState, 'Astrorder-Wails-Dev')
+  const production = path.join(baseState, 'Astrorder')
   const relative = path.relative(production, path.resolve(stateDir))
   if (!relative || (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith(`..${path.sep}`))) {
     throw new Error('Isolated services must not use production state')
   }
   const dataDir = path.join(stateDir, 'data')
   const binDir = path.join(root, 'bin')
-  const ctlExecutable = path.join(binDir, 'astrorderctl.exe')
-  const appExecutable = path.join(binDir, 'astrorder-app.exe')
-  const daemonExecutable = path.join(binDir, 'astrorder-sessiond.exe')
+  const ext = process.platform === 'win32' ? '.exe' : ''
+  const ctlExecutable = path.join(binDir, `astrorderctl${ext}`)
+  const appExecutable = path.join(binDir, `astrorder-app${ext}`)
+  const daemonExecutable = path.join(binDir, `astrorder-sessiond${ext}`)
 
   return {
     root,
@@ -84,7 +92,7 @@ export async function provisionIsolatedEnvironment(paths) {
     prod.environment.ASTRORDER_PORT = String(ISOLATED_APP_PORT)
     modified = true
   }
-  const allowed = `http://127.0.0.1:${ISOLATED_APP_PORT},http://localhost:${ISOLATED_APP_PORT},http://wails.localhost`
+  const allowed = `http://127.0.0.1:${ISOLATED_APP_PORT},http://localhost:${ISOLATED_APP_PORT},http://wails.localhost,wails://wails.localhost`
   if (prod.environment.ASTRORDER_ALLOWED_ORIGINS !== allowed) {
     prod.environment.ASTRORDER_ALLOWED_ORIGINS = allowed
     modified = true

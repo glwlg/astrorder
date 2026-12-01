@@ -13,14 +13,43 @@ const release = path.join(root, 'release')
 const versions = JSON.parse(readFileSync(path.join(desktop, 'toolchain.json'), 'utf8'))
 const windows = process.platform === 'win32'
 const nodeDir = path.join(root, '.tools', 'wails', `node-v${versions.node}-win-x64`)
-const node = windows ? path.join(nodeDir, 'node.exe') : process.execPath
-const npm = windows ? path.join(nodeDir, 'node_modules', 'npm', 'bin', 'npm-cli.js') : 'npm'
-const wails = windows ? path.join(root, '.tools', 'wails', 'bin', 'wails3.exe') : 'wails3'
-const makensis = windows ? path.join(root, '.tools', 'nsis', 'makensis.exe') : 'makensis'
+const hasLocalNode = windows && existsSync(path.join(nodeDir, 'node.exe'))
+const node = hasLocalNode ? path.join(nodeDir, 'node.exe') : process.execPath
+const npm = hasLocalNode ? path.join(nodeDir, 'node_modules', 'npm', 'bin', 'npm-cli.js') : (windows ? 'npm.cmd' : 'npm')
+const localWails = path.join(root, '.tools', 'wails', 'bin', 'wails3.exe')
+const wails = windows && existsSync(localWails) ? localWails : 'wails3'
+const localMakensis = path.join(root, '.tools', 'nsis', 'makensis.exe')
+const makensis = windows && existsSync(localMakensis) ? localMakensis : 'makensis'
 const goStage = path.join(root, '.runtime', 'go-stage')
+
+function readAppVersion() {
+  if (process.env.ASTRORDER_VERSION?.trim()) return process.env.ASTRORDER_VERSION.trim().replace(/^v/i, '')
+  const versionFile = path.join(root, 'VERSION')
+  if (existsSync(versionFile)) return readFileSync(versionFile, 'utf8').trim().replace(/^v/i, '')
+  return '0.1.0'
+}
+
+function readGitCommit() {
+  if (process.env.ASTRORDER_COMMIT?.trim()) return process.env.ASTRORDER_COMMIT.trim()
+  const res = spawnSync('git', ['-C', root, 'rev-parse', '--short', 'HEAD'], { encoding: 'utf8', windowsHide: true })
+  return res.status === 0 && res.stdout.trim() ? res.stdout.trim() : 'unknown'
+}
+
+const appVersion = readAppVersion()
+const appCommit = readGitCommit()
+const appBuildDate = process.env.ASTRORDER_BUILD_DATE?.trim() || new Date().toISOString().replace(/\.\d+Z$/, 'Z')
+const appUpdateRepo = process.env.ASTRORDER_UPDATE_REPO?.trim() || 'glwlg/astrorder'
 // Same environment as scripts/desktop-wails.mjs: pinned Go toolchain and the
 // Wails frontend build flag (disables the PWA service worker inside WebView2).
-const env = { ...process.env, GOTOOLCHAIN: `go${versions.go}`, ASTRORDER_WAILS: '1' }
+const env = {
+  ...process.env,
+  GOTOOLCHAIN: `go${versions.go}`,
+  ASTRORDER_WAILS: '1',
+  ASTRORDER_VERSION: appVersion,
+  ASTRORDER_COMMIT: appCommit,
+  ASTRORDER_BUILD_DATE: appBuildDate,
+  ASTRORDER_UPDATE_REPO: appUpdateRepo,
+}
 const windowsEnv = { ...env, GOOS: 'windows', GOARCH: 'amd64', CGO_ENABLED: '0' }
 
 function hashFile(filePath) {
@@ -30,7 +59,10 @@ function hashFile(filePath) {
 
 function run(cmd, args, cwd, processEnv = env) {
   console.log(`> [${cwd || process.cwd()}] ${cmd} ${args.join(' ')}`)
-  const result = spawnSync(cmd, args, { cwd: cwd || root, env: processEnv, stdio: 'inherit', shell: false, windowsHide: true })
+  const useCmdWrapper = windows && /\.(cmd|bat)$/i.test(cmd)
+  const finalCmd = useCmdWrapper ? (process.env.ComSpec || 'cmd.exe') : cmd
+  const finalArgs = useCmdWrapper ? ['/d', '/s', '/c', cmd, ...args] : args
+  const result = spawnSync(finalCmd, finalArgs, { cwd: cwd || root, env: processEnv, stdio: 'inherit', shell: false, windowsHide: true })
   if (result.error) throw result.error
   if (result.status !== 0) {
     throw new Error(`Command failed with exit code ${result.status}: ${cmd} ${args.join(' ')}`)
@@ -72,9 +104,6 @@ async function main() {
   console.log('=== Astrorder Wails 3 候选安装器构建流程 ===')
 
   if (!windows && process.platform !== 'linux') throw new Error('Windows and WSL/Linux build hosts are supported.')
-  if (windows && !existsSync(makensis)) {
-    throw new Error(`makensis.exe not found at ${makensis}. Run scripts/install-nsis.ps1 first.`)
-  }
   // Rebuild the canonical kernel artifacts before packaging source changes.
   console.log('\n[1/7] 构建并验证 Go 阶段构件...')
   run(node, ['scripts/stage-go-artifacts.js'], root)
@@ -91,8 +120,8 @@ async function main() {
   const embeddedApp = path.join(desktop, 'assets', 'app')
   rmSync(embeddedApp, { recursive: true, force: true })
   run(
-    windows ? node : npm,
-    windows ? [npm, 'run', 'build'] : ['run', 'build'],
+    hasLocalNode ? node : npm,
+    hasLocalNode ? [npm, 'run', 'build'] : ['run', 'build'],
     path.join(root, 'frontend'),
     { ...env, ASTRORDER_OUT_DIR: embeddedApp },
   )
@@ -108,13 +137,14 @@ async function main() {
   run(wails, ['generate', 'syso', '-arch', 'amd64', '-icon', 'assets/app.ico', '-manifest', 'assets/windows.manifest', '-out', 'rsrc_windows_amd64.syso'], desktop)
 
   const imeFix = prepareWailsImeFix(desktop, windowsEnv)
+  const desktopLdflags = `-H=windowsgui -s -w -X main.defaultPackaged=true -X main.appVersion=${appVersion} -X main.appCommit=${appCommit} -X main.appBuildDate=${appBuildDate} -X main.appUpdateRepo=${appUpdateRepo}`
   try {
     run('go', [
       'build',
       '-modfile', imeFix.modfile,
       '-trimpath',
       '-tags', 'production',
-      '-ldflags', '-H=windowsgui -s -w -X main.defaultPackaged=true',
+      '-ldflags', desktopLdflags,
       '-o', astrorderExe,
       '.'
     ], desktop, imeFix.env)
@@ -156,7 +186,7 @@ async function main() {
   const browserEnv = { ...env }
   delete browserEnv.ASTRORDER_WAILS
   delete browserEnv.ASTRORDER_OUT_DIR
-  run(windows ? node : npm, windows ? [npm, 'run', 'build'] : ['run', 'build'], path.join(root, 'frontend'), browserEnv)
+  run(hasLocalNode ? node : npm, hasLocalNode ? [npm, 'run', 'build'] : ['run', 'build'], path.join(root, 'frontend'), browserEnv)
   verifyFrontendDist(path.join(root, 'frontend', 'dist'), { mode: 'browser' })
   verifyFrontendDist(embeddedApp, { mode: 'desktop' })
 
@@ -188,9 +218,10 @@ async function main() {
   console.log('\n[6/7] 执行 NSIS 编译安装器...')
   mkdirSync(release, { recursive: true })
   const nsiScript = path.join(desktop, 'installer.nsi')
-  run(makensis, [windows ? '/INPUTCHARSET' : '-INPUTCHARSET', 'UTF8', nsiScript], desktop)
+  const flagPrefix = windows ? '/' : '-'
+  run(makensis, [`${flagPrefix}INPUTCHARSET`, 'UTF8', `${flagPrefix}DPRODUCT_VERSION=${appVersion}`, nsiScript], desktop)
 
-  const installerExe = path.join(release, 'Astrorder-Setup-0.1.0.exe')
+  const installerExe = path.join(release, `Astrorder-Setup-${appVersion}.exe`)
   if (!existsSync(installerExe)) throw new Error('Installer generation failed')
 
   // 7. 计算安装器 SHA256 和大小
@@ -202,7 +233,12 @@ async function main() {
   rmSync(pkgDir, { recursive: true, force: true })
 
   const summary = {
+    version: appVersion,
+    commit: appCommit,
+    platform: 'windows',
+    arch: 'amd64',
     installerPath: installerExe,
+    filename: path.basename(installerExe),
     fileSize: installerSize,
     fileSizeMB: (installerSize / (1024 * 1024)).toFixed(2) + ' MB',
     sha256: installerHash,

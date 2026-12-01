@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -45,7 +46,11 @@ func New(configPath, appPath string) *Service {
 		return nil
 	}
 	bin := filepath.Dir(appPath)
-	return &Service{StateDir: filepath.Dir(configPath), Root: filepath.Dir(bin), Controller: filepath.Join(bin, "astrorderctl.exe")}
+	ctlName := "astrorderctl"
+	if runtime.GOOS == "windows" {
+		ctlName = "astrorderctl.exe"
+	}
+	return &Service{StateDir: filepath.Dir(configPath), Root: filepath.Dir(bin), Controller: filepath.Join(bin, ctlName)}
 }
 func validID(id string) bool {
 	if len(id) != 32 {

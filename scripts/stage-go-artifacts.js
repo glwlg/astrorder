@@ -4,17 +4,22 @@ const path = require('node:path')
 const { createHash } = require('node:crypto')
 const { spawn } = require('node:child_process')
 
-const requiredArtifacts = Object.freeze([
-  'astrorder-sessiond.exe', 'astrorder-app.exe', 'astrorderctl.exe',
-  'astrorder-agent.exe', 'astrorder-helper.exe',
-  'astrorder-model-helper.exe', 'astrorder-memory-helper.exe',
-  'helpers/linux-amd64/astrorder-model-helper',
-  'helpers/linux-arm64/astrorder-model-helper',
-  'helpers/linux-amd64/astrorder-helper',
-  'helpers/linux-arm64/astrorder-helper',
-  'helpers/linux-amd64/astrorder-agent',
-  'helpers/linux-arm64/astrorder-agent',
-])
+function artifactsForTarget(target = 'windows-amd64') {
+  const ext = target.startsWith('windows-') ? '.exe' : ''
+  return Object.freeze([
+    `astrorder-sessiond${ext}`, `astrorder-app${ext}`, `astrorderctl${ext}`,
+    `astrorder-agent${ext}`, `astrorder-helper${ext}`,
+    `astrorder-model-helper${ext}`, `astrorder-memory-helper${ext}`,
+    'helpers/linux-amd64/astrorder-model-helper',
+    'helpers/linux-arm64/astrorder-model-helper',
+    'helpers/linux-amd64/astrorder-helper',
+    'helpers/linux-arm64/astrorder-helper',
+    'helpers/linux-amd64/astrorder-agent',
+    'helpers/linux-arm64/astrorder-agent',
+  ])
+}
+
+const requiredArtifacts = artifactsForTarget('windows-amd64')
 
 async function hashFile(file) {
   const hash = createHash('sha256')
@@ -33,7 +38,8 @@ async function regularFile(root, relative) {
   return current
 }
 
-async function verifyArtifacts(directory) {
+async function verifyArtifacts(directory, target = 'windows-amd64') {
+  const expectedArtifacts = artifactsForTarget(target)
   const root = path.resolve(directory)
   const info = await fs.lstat(root)
   if (!info.isDirectory() || info.isSymbolicLink()) throw new Error('artifact directory must be a regular directory')
@@ -42,12 +48,12 @@ async function verifyArtifacts(directory) {
   const expected = new Map()
   for (const line of manifest.trim().split(/\r?\n/)) {
     const match = /^([a-f0-9]{64}) [ *]([A-Za-z0-9_./-]+)$/.exec(line)
-    if (!match || !requiredArtifacts.includes(match[2]) || expected.has(match[2])) throw new Error('invalid artifact manifest entry')
+    if (!match || !expectedArtifacts.includes(match[2]) || expected.has(match[2])) throw new Error('invalid artifact manifest entry')
     expected.set(match[2], match[1])
   }
-  if (expected.size !== requiredArtifacts.length) throw new Error('artifact manifest is incomplete')
+  if (expected.size !== expectedArtifacts.length) throw new Error('artifact manifest is incomplete')
   const artifacts = []
-  for (const name of requiredArtifacts) {
+  for (const name of expectedArtifacts) {
     const file = await regularFile(root, name)
     const sha256 = await hashFile(file)
     if (sha256 !== expected.get(name)) throw new Error(`artifact checksum mismatch: ${name}`)
@@ -60,26 +66,27 @@ async function verifyArtifacts(directory) {
   return artifacts
 }
 
-async function stageArtifacts(source, destination) {
+async function stageArtifacts(source, destination, target = 'windows-amd64') {
+  const expectedArtifacts = artifactsForTarget(target)
   source = path.resolve(source)
   destination = path.resolve(destination)
   for (const relative of [path.relative(source, destination), path.relative(destination, source)]) {
     if (!relative || (relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative))) throw new Error('staging destination overlaps source')
   }
-  const artifacts = await verifyArtifacts(source)
+  const artifacts = await verifyArtifacts(source, target)
   const parent = path.dirname(destination)
   await fs.mkdir(parent, { recursive: true })
   const temporary = await fs.mkdtemp(path.join(parent, '.go-stage-'))
   const backup = temporary + '.previous'
   let movedPrevious = false
   try {
-    for (const name of [...requiredArtifacts, 'SHA256SUMS', 'helpers/linux-amd64/SHA256SUMS', 'helpers/linux-arm64/SHA256SUMS']) {
-      const target = path.join(temporary, name)
-      await fs.mkdir(path.dirname(target), { recursive: true })
-      await fs.copyFile(await regularFile(source, name), target)
+    for (const name of [...expectedArtifacts, 'SHA256SUMS', 'helpers/linux-amd64/SHA256SUMS', 'helpers/linux-arm64/SHA256SUMS']) {
+      const targetFile = path.join(temporary, name)
+      await fs.mkdir(path.dirname(targetFile), { recursive: true })
+      await fs.copyFile(await regularFile(source, name), targetFile)
     }
-    await verifyArtifacts(temporary)
-    await fs.writeFile(path.join(temporary, 'build-manifest.json'), JSON.stringify({ source, artifacts }, null, 2) + '\n')
+    await verifyArtifacts(temporary, target)
+    await fs.writeFile(path.join(temporary, 'build-manifest.json'), JSON.stringify({ target, source, artifacts }, null, 2) + '\n')
     try {
       await fs.rename(destination, backup)
       movedPrevious = true
@@ -111,24 +118,35 @@ async function main(args) {
   const root = path.resolve(__dirname, '..')
   let source = process.env.ASTRORDER_GO_CANDIDATE_DIR
   let destination = path.join(root, '.runtime', 'go-stage')
+  let target = process.env.ASTRORDER_GO_TARGET || 'windows-amd64'
+  let explicitDestination = false
   for (let index = 0; index < args.length; index += 2) {
-    if (!args[index + 1] || !['--candidate', '--output'].includes(args[index])) throw new Error('usage: stage-go-artifacts [--candidate DIR] [--output DIR]')
+    if (!args[index + 1] || !['--candidate', '--output', '--target'].includes(args[index])) {
+      throw new Error('usage: stage-go-artifacts [--candidate DIR] [--output DIR] [--target windows-amd64|darwin-arm64|darwin-amd64]')
+    }
     if (args[index] === '--candidate') source = args[index + 1]
-    else destination = args[index + 1]
+    else if (args[index] === '--output') { destination = args[index + 1]; explicitDestination = true }
+    else target = args[index + 1]
+  }
+  if (!explicitDestination && target !== 'windows-amd64') {
+    destination = path.join(root, '.runtime', `go-stage-${target}`)
   }
   if (!source) {
     const runtime = path.join(root, '.runtime')
     await fs.mkdir(runtime, { recursive: true })
     const buildOutput = await fs.mkdtemp(path.join(runtime, 'desktop-build-'))
     const env = { ...process.env, ASTRORDER_GO_OUTPUT_DIR: buildOutput }
-    if (process.platform === 'win32') await run('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(root, 'scripts', 'build-go.ps1')], { cwd: root, env })
-    else await run('bash', [path.join(root, 'scripts', 'build-go.sh'), '--build-only'], { cwd: root, env })
+    if (process.platform === 'win32' && target === 'windows-amd64') {
+      await run('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(root, 'scripts', 'build-go.ps1')], { cwd: root, env })
+    } else {
+      await run('bash', [path.join(root, 'scripts', 'build-go.sh'), '--build-only', '--target', target], { cwd: root, env })
+    }
     const candidates = (await fs.readdir(buildOutput, { withFileTypes: true })).filter(entry => entry.isDirectory() && entry.name.startsWith('candidate-'))
     if (candidates.length !== 1) throw new Error('canonical Go build did not produce exactly one candidate')
     source = path.join(buildOutput, candidates[0].name)
   }
-  console.log(JSON.stringify({ ok: true, ...await stageArtifacts(source, destination) }))
+  console.log(JSON.stringify({ ok: true, target, ...await stageArtifacts(source, destination, target) }))
 }
 
-module.exports = { requiredArtifacts, stageArtifacts, verifyArtifacts }
+module.exports = { artifactsForTarget, requiredArtifacts, stageArtifacts, verifyArtifacts }
 if (require.main === module) main(process.argv.slice(2)).catch(error => { console.error(error.message); process.exitCode = 1 })

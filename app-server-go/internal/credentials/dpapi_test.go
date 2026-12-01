@@ -8,8 +8,11 @@ import (
 )
 
 func TestCurrentUserDPAPIRoundTrip(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skip("real DPAPI is available only on Windows")
+	if runtime.GOOS != "windows" && runtime.GOOS != "darwin" {
+		t.Skip("credential sealing is available on Windows and macOS")
+	}
+	if runtime.GOOS == "darwin" {
+		t.Setenv("ASTRORDER_CREDENTIALS_KEY_PATH", t.TempDir()+"/.credentials.key")
 	}
 	plain := []byte("isolated-dpapi-round-trip")
 	encrypted, err := Encrypt(plain)
@@ -17,20 +20,23 @@ func TestCurrentUserDPAPIRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	if bytes.Equal(encrypted, plain) {
-		t.Fatal("DPAPI returned plaintext")
+		t.Fatal("credential encrypt returned plaintext")
 	}
 	decrypted, err := Decrypt(encrypted)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(decrypted, plain) {
-		t.Fatal("DPAPI round-trip changed the value")
+		t.Fatal("credential round-trip changed the value")
 	}
 }
 
 func TestDPAPIRejectsInvalidCiphertext(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skip("real DPAPI is available only on Windows")
+	if runtime.GOOS != "windows" && runtime.GOOS != "darwin" {
+		t.Skip("credential sealing is available on Windows and macOS")
+	}
+	if runtime.GOOS == "darwin" {
+		t.Setenv("ASTRORDER_CREDENTIALS_KEY_PATH", t.TempDir()+"/.credentials.key")
 	}
 	if _, err := Decrypt([]byte("not-dpapi")); err == nil {
 		t.Fatal("invalid ciphertext was accepted")
@@ -38,7 +44,7 @@ func TestDPAPIRejectsInvalidCiphertext(t *testing.T) {
 }
 
 func TestSupportedMatchesPlatform(t *testing.T) {
-	if Supported() != (runtime.GOOS == "windows") {
+	if Supported() != (runtime.GOOS == "windows" || runtime.GOOS == "darwin") {
 		t.Fatalf("Supported() = %v on %s", Supported(), runtime.GOOS)
 	}
 }

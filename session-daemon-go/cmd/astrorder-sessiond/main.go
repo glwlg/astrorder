@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"time"
 
+	"astrorder.dev/session-daemon/internal/buildinfo"
 	"astrorder.dev/session-daemon/internal/configuration"
 	"astrorder.dev/session-daemon/internal/grpcapi"
 	"astrorder.dev/session-daemon/internal/protocol"
@@ -17,6 +18,10 @@ import (
 )
 
 func main() {
+	if len(os.Args) > 1 && (os.Args[1] == "--version" || os.Args[1] == "-version" || os.Args[1] == "version") {
+		fmt.Println(buildinfo.Summary("astrorder-sessiond"))
+		return
+	}
 	secret := os.Getenv("ASTRORDER_SESSION_DAEMON_SECRET")
 	if secret == "" {
 		log.Fatal("ASTRORDER_SESSION_DAEMON_SECRET is required")

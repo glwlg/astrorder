@@ -416,7 +416,7 @@ func (m *Manager) servePluginStaticUI(w http.ResponseWriter, r *http.Request, pl
 	w.Header().Set(
 		"Content-Security-Policy",
 		fmt.Sprintf(
-			"default-src %s 'unsafe-inline' data: blob:; connect-src 'none'; object-src 'none'; frame-ancestors 'self' http://localhost:* http://127.0.0.1:* http://wails.localhost https://wails.localhost",
+			"default-src %s 'unsafe-inline' data: blob:; connect-src 'none'; object-src 'none'; frame-ancestors 'self' http://localhost:* http://127.0.0.1:* http://wails.localhost https://wails.localhost wails://wails.localhost",
 			hostOrigin,
 		),
 	)

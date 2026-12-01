@@ -169,8 +169,8 @@ export function GeneralSettingsPage() {
           <div className="st-setting-row-title">开机自动启动</div>
           <div className="st-setting-row-desc">
             {startup.available
-              ? '登录 Windows 后自动启动桌面客户端'
-              : '仅在已安装的 Windows 桌面客户端中支持设置'}
+              ? '登录系统后自动启动桌面客户端'
+              : '仅在已安装的桌面客户端中支持设置'}
           </div>
         </div>
         <Switch

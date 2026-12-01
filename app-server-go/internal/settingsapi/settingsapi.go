@@ -19,6 +19,7 @@ import (
 	"astrorder.dev/app-server/internal/kernelcontrol"
 	"astrorder.dev/app-server/internal/llmcompat"
 	"astrorder.dev/app-server/internal/store"
+	"astrorder.dev/app-server/internal/updater"
 )
 
 const (
@@ -47,6 +48,7 @@ type Options struct {
 	// CodexDesktop reports Codex Desktop control availability.
 	RestartDaemon       func(context.Context, bool) error
 	Kernels             *kernelcontrol.Service
+	Updater             *updater.Service
 	CodexDesktop        func(context.Context) (map[string]any, error)
 	AgentInstalledProbe func(kind string) bool
 	OnPluginsChanged    func()
@@ -83,6 +85,9 @@ func Matches(method, path string) bool {
 	if strings.HasPrefix(path, "/api/v1/services/kernels/") {
 		return matchesKernels(method, path)
 	}
+	if strings.HasPrefix(path, "/api/v1/services/updates/") {
+		return matchesUpdates(method, path)
+	}
 	if strings.HasPrefix(path, providersBasePath) {
 		return matchesProviders(method, path)
 	}
@@ -114,6 +119,10 @@ func NewHandler(options Options) http.Handler {
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if strings.HasPrefix(r.URL.Path, "/api/v1/services/kernels/") {
 		h.kernels(w, r)
+		return
+	}
+	if strings.HasPrefix(r.URL.Path, "/api/v1/services/updates/") {
+		h.updates(w, r)
 		return
 	}
 	if h.Authorizer != nil {

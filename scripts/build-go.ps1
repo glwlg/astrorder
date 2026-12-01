@@ -90,6 +90,15 @@ $contractsDir = Join-Path $repoRoot 'contracts'
 $daemonDir = Join-Path $repoRoot 'session-daemon-go'
 $appDir = Join-Path $repoRoot 'app-server-go'
 
+$appVersion = if ($env:ASTRORDER_VERSION) { $env:ASTRORDER_VERSION.Trim() } elseif (Test-Path -LiteralPath (Join-Path $repoRoot 'VERSION')) { (Get-Content -Raw -LiteralPath (Join-Path $repoRoot 'VERSION')).Trim() } else { '0.1.0-dev' }
+$appCommit = if ($env:ASTRORDER_COMMIT) { $env:ASTRORDER_COMMIT.Trim() } else { try { (& git -C $repoRoot rev-parse --short HEAD 2>$null).Trim() } catch { 'unknown' } }
+if (-not $appCommit) { $appCommit = 'unknown' }
+$appBuildDate = if ($env:ASTRORDER_BUILD_DATE) { $env:ASTRORDER_BUILD_DATE.Trim() } else { [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ') }
+$appUpdateRepo = if ($env:ASTRORDER_UPDATE_REPO) { $env:ASTRORDER_UPDATE_REPO.Trim() } else { 'glwlg/astrorder' }
+$appLdflags = "-s -w -X astrorder.dev/app-server/internal/buildinfo.Version=$appVersion -X astrorder.dev/app-server/internal/buildinfo.Commit=$appCommit -X astrorder.dev/app-server/internal/buildinfo.BuildDate=$appBuildDate -X astrorder.dev/app-server/internal/buildinfo.UpdateRepo=$appUpdateRepo"
+$daemonLdflags = "-s -w -X astrorder.dev/session-daemon/internal/buildinfo.Version=$appVersion -X astrorder.dev/session-daemon/internal/buildinfo.Commit=$appCommit -X astrorder.dev/session-daemon/internal/buildinfo.BuildDate=$appBuildDate -X astrorder.dev/session-daemon/internal/buildinfo.UpdateRepo=$appUpdateRepo"
+$skipTests = $env:ASTRORDER_GO_BUILD_ONLY -eq '1'
+
 $buf = Resolve-Tool $(if ($env:ASTRORDER_BUF) { $env:ASTRORDER_BUF } else { 'buf' })
 $go = Resolve-Tool $(if ($env:ASTRORDER_GO) { $env:ASTRORDER_GO } else { 'go' })
 $protocGenGo = Resolve-Tool $(if ($env:ASTRORDER_PROTOC_GEN_GO) { $env:ASTRORDER_PROTOC_GEN_GO } else { 'protoc-gen-go' })
@@ -127,17 +136,19 @@ try {
     $env:ASTRORDER_PROTOC_GEN_GO_GRPC = $protocGenGoGrpc
     Invoke-Native 'Buf lint' $contractsDir $buf @('lint')
     Invoke-Native 'Buf descriptor build' $contractsDir $buf @('build')
-    Invoke-Native 'Contract tests and deterministic generation' $contractsDir $go @('test', './...', '-count=1')
-    Invoke-Native 'Contract vet' $contractsDir $go @('vet', './...')
-    Invoke-Native 'Session Daemon tests' $daemonDir $go @('test', './...', '-count=1')
-    Invoke-Native 'Session Daemon vet' $daemonDir $go @('vet', './...')
-    Invoke-Native 'App Server tests' $appDir $go @('test', '-p', '1', './...', '-count=1')
-    Invoke-Native 'App Server vet' $appDir $go @('vet', './...')
+    if (-not $skipTests) {
+        Invoke-Native 'Contract tests and deterministic generation' $contractsDir $go @('test', './...', '-count=1')
+        Invoke-Native 'Contract vet' $contractsDir $go @('vet', './...')
+        Invoke-Native 'Session Daemon tests' $daemonDir $go @('test', './...', '-count=1')
+        Invoke-Native 'Session Daemon vet' $daemonDir $go @('vet', './...')
+        Invoke-Native 'App Server tests' $appDir $go @('test', '-p', '1', './...', '-count=1')
+        Invoke-Native 'App Server vet' $appDir $go @('vet', './...')
+    }
 
-    Invoke-Native 'Build astrorder-sessiond.exe' $daemonDir $go @('build', '-trimpath', '-o', (Join-Path $partialDir 'astrorder-sessiond.exe'), './cmd/astrorder-sessiond')
-    Invoke-Native 'Build astrorder-app.exe' $appDir $go @('build', '-trimpath', '-o', (Join-Path $partialDir 'astrorder-app.exe'), './cmd/astrorder-app')
-    Invoke-Native 'Build astrorderctl.exe' $appDir $go @('build', '-trimpath', '-o', (Join-Path $partialDir 'astrorderctl.exe'), './cmd/astrorderctl')
-    Invoke-Native 'Build astrorder-agent.exe' $appDir $go @('build', '-trimpath', '-o', (Join-Path $partialDir 'astrorder-agent.exe'), './cmd/astrorder-agent')
+    Invoke-Native 'Build astrorder-sessiond.exe' $daemonDir $go @('build', '-trimpath', '-ldflags', $daemonLdflags, '-o', (Join-Path $partialDir 'astrorder-sessiond.exe'), './cmd/astrorder-sessiond')
+    Invoke-Native 'Build astrorder-app.exe' $appDir $go @('build', '-trimpath', '-ldflags', $appLdflags, '-o', (Join-Path $partialDir 'astrorder-app.exe'), './cmd/astrorder-app')
+    Invoke-Native 'Build astrorderctl.exe' $appDir $go @('build', '-trimpath', '-ldflags', $appLdflags, '-o', (Join-Path $partialDir 'astrorderctl.exe'), './cmd/astrorderctl')
+    Invoke-Native 'Build astrorder-agent.exe' $appDir $go @('build', '-trimpath', '-ldflags', $appLdflags, '-o', (Join-Path $partialDir 'astrorder-agent.exe'), './cmd/astrorder-agent')
 
     Invoke-Native 'Build astrorder-helper.exe' $appDir $go @('build', '-trimpath', '-o', (Join-Path $partialDir 'astrorder-helper.exe'), './cmd/astrorder-helper')
     Invoke-Native 'Build astrorder-model-helper.exe' $daemonDir $go @('build', '-trimpath', '-o', (Join-Path $partialDir 'astrorder-model-helper.exe'), './cmd/astrorder-model-helper')

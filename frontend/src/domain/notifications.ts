@@ -129,7 +129,7 @@ export async function testSystemNotification(): Promise<void> {
       { key: `test-${Date.now()}`, kind: 'task_completed', title: '星序 · 测试通知', message: '任务完成和待回答问题将在这里提醒。', agent_id: 'system', session_id: 'system', created_at: new Date().toISOString() },
       { force: true },
     )
-    if (!accepted) throw new Error('系统未接受通知，请检查 Windows 通知设置。')
+    if (!accepted) throw new Error('系统未接受通知，请检查系统通知设置。')
     return
   }
   const registration = await navigator.serviceWorker.getRegistration()

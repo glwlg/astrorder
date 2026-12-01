@@ -1,0 +1,61 @@
+name: Cross-Platform CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+
+jobs:
+  go-cross-compile-and-test:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-14, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.3'
+          cache: true
+      - name: Test session-daemon-go
+        working-directory: session-daemon-go
+        run: |
+          go vet ./...
+          go test ./... -count=1
+      - name: Test app-server-go
+        working-directory: app-server-go
+        run: |
+          go vet ./...
+          go test ./internal/credentials/... ./internal/lifecycle/... ./internal/updater/... ./internal/kernelcontrol/... ./internal/settingsapi/... ./internal/buildinfo/... -count=1
+      - name: Prepare minimal embedded frontend stub for desktop-wails unit tests
+        if: runner.os == 'macOS' || runner.os == 'Windows'
+        shell: bash
+        run: |
+          mkdir -p desktop-wails/assets/app
+          printf '<!doctype html><html><head><script type="module" crossorigin src="/assets/index.js"></script></head><body></body></html>\n' > desktop-wails/assets/app/index.html
+      - name: Test desktop-wails (macOS & Windows native)
+        if: runner.os == 'macOS' || runner.os == 'Windows'
+        working-directory: desktop-wails
+        run: |
+          go vet ./...
+          go test ./... -count=1
+
+  frontend-and-scripts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '26.11.1'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install frontend dependencies
+        run: npm --prefix frontend ci --no-fund --no-audit
+      - name: TypeScript check and unit tests
+        working-directory: frontend
+        run: |
+          npx tsc --noEmit
+          npx vitest run src/components/DesktopTitleBar.test.tsx src/features/shortcuts/shortcuts.test.tsx src/features/services/AppUpdateCard.test.tsx
+      - name: Run script tests
+        run: node --test scripts/generate-release-manifest.test.mjs scripts/verify-frontend-dist.test.mjs

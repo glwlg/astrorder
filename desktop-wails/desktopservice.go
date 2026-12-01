@@ -40,6 +40,12 @@ func (d *DesktopService) requireAppWindow(ctx context.Context) error {
 	return err
 }
 
+func (d *DesktopService) Info(ctx context.Context) (ShellInfo, error) {
+	if err := d.requireAppWindow(ctx); err != nil {
+		return ShellInfo{}, err
+	}
+	return d.shell.Info(), nil
+}
 func (d *DesktopService) Status(ctx context.Context) (map[string]any, error) {
 	if err := d.requireAppWindow(ctx); err != nil {
 		return nil, err

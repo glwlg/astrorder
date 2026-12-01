@@ -67,7 +67,7 @@ func (s *ShellService) OpenSettings(tab string) error {
 	s.settingsMu.Lock()
 	win := s.settingsWindow
 	if win == nil {
-		win = s.app.Window.NewWithOptions(application.WebviewWindowOptions{
+		opts := application.WebviewWindowOptions{
 			Name:             "settings",
 			Title:            "星序 · 设置",
 			Width:            1280,
@@ -78,7 +78,9 @@ func (s *ShellService) OpenSettings(tab string) error {
 			Frameless:        true,
 			BackgroundColour: application.NewRGB(226, 224, 214),
 			EnableFileDrop:   true,
-		})
+		}
+		applyPlatformMainWindowOptions(&opts)
+		win = s.app.Window.NewWithOptions(opts)
 		bindWindowStateEvents(win)
 		win.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
 			if s.quitting == nil || !s.quitting.Load() {

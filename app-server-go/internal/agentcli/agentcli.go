@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -1557,6 +1558,10 @@ func resolveToken(envLookup EnvLookup, config Config, targetURL string) (string,
 		if stateDir == "" {
 			if localAppData, ok := envLookup("LOCALAPPDATA"); ok && localAppData != "" {
 				stateDir = filepath.Join(localAppData, "Astrorder")
+			} else if runtime.GOOS == "darwin" {
+				if cfgDir, err := os.UserConfigDir(); err == nil && strings.TrimSpace(cfgDir) != "" {
+					stateDir = filepath.Join(cfgDir, "Astrorder")
+				}
 			}
 		}
 		if stateDir != "" && filepath.IsAbs(stateDir) {
@@ -1857,11 +1862,15 @@ func findHermesCallerConfig(envLookup EnvLookup, readFile func(string) ([]byte, 
 		isExplicitHome = true
 	} else {
 		localAppData, ok := envLookup("LOCALAPPDATA")
-		if !ok || localAppData == "" {
+		if ok && localAppData != "" {
+			targetPath = filepath.Join(localAppData, "hermes", "astrorder-caller.json")
+			isExplicitHome = false
+		} else if userHome, homeOk := envLookup("HOME"); homeOk && userHome != "" {
+			targetPath = filepath.Join(userHome, ".hermes", "astrorder-caller.json")
+			isExplicitHome = false
+		} else {
 			return nil, nil, nil
 		}
-		targetPath = filepath.Join(localAppData, "hermes", "astrorder-caller.json")
-		isExplicitHome = false
 	}
 
 	if readFile == nil {

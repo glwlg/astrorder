@@ -760,6 +760,14 @@ func localExtraCandidates(binary, runtimesRoot string) []string {
 			filepath.Join(home, ".hermes", "hermes-agent", "venv", "bin"),
 		)
 	}
+	if runtime.GOOS == "darwin" {
+		dirs = append(dirs,
+			"/opt/homebrew/bin",
+			"/opt/homebrew/sbin",
+			"/usr/local/bin",
+			"/usr/local/sbin",
+		)
+	}
 	if runtime.GOOS == "windows" {
 		if localAppData != "" {
 			dirs = append(dirs,

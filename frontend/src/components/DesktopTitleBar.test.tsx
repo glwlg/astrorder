@@ -82,4 +82,26 @@ describe('DesktopTitleBar', () => {
     expect(screen.getByText('SETTINGS · 设置')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '关闭设置窗口' })).toBeInTheDocument()
   })
+
+  it('hides Windows window buttons and reserves traffic-light space on macOS', () => {
+    ;(window as unknown as { astrorderDesktop: unknown }).astrorderDesktop = {
+      platform: 'darwin',
+      minimize: vi.fn(),
+      maximize: vi.fn(),
+      close: vi.fn(),
+      isMaximized: vi.fn().mockResolvedValue(false),
+    }
+
+    render(
+      <MemoryRouter initialEntries={['/chat']}>
+        <DesktopTitleBar />
+      </MemoryRouter>,
+    )
+
+    const header = screen.getByLabelText('窗口标题栏')
+    expect(header).toHaveAttribute('data-platform', 'darwin')
+    expect(document.documentElement.classList.contains('platform-darwin')).toBe(true)
+    expect(screen.queryByRole('button', { name: '最小化' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '关闭窗口' })).not.toBeInTheDocument()
+  })
 })

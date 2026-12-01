@@ -2,7 +2,11 @@ package lifecycle
 
 import (
 	"context"
+	"crypto/sha256"
+	"debug/elf"
+	"debug/macho"
 	"debug/pe"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -11,6 +15,107 @@ import (
 	"runtime"
 	"time"
 )
+
+// DaemonBinaryName returns the platform-native session daemon binary filename.
+func DaemonBinaryName() string {
+	if runtime.GOOS == "windows" {
+		return "astrorder-sessiond.exe"
+	}
+	return "astrorder-sessiond"
+}
+
+// RuntimeDaemonExecutablePath returns the user-writable runtime daemon path
+// used on macOS so sealed .app bundles are never mutated during daemon updates.
+func RuntimeDaemonExecutablePath(stateDir string) string {
+	return filepath.Join(filepath.Clean(stateDir), "runtime", "bin", DaemonBinaryName())
+}
+
+// StageBundledDaemon bootstraps or stages a bundled daemon executable into a
+// user-writable runtime location without interrupting an already-running daemon.
+// Fresh installs copy directly to runtimeExe; existing installs stage .new only
+// when the bundled SHA-256 differs from runtimeExe.
+func StageBundledDaemon(bundledExe, runtimeExe string) (bool, error) {
+	bundledInfo, err := os.Stat(bundledExe)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("inspect bundled daemon executable: %w", err)
+	}
+	if !bundledInfo.Mode().IsRegular() || bundledInfo.Size() == 0 {
+		return false, errors.New("bundled daemon executable must be a nonempty regular file")
+	}
+	if err := privateDir(filepath.Dir(runtimeExe)); err != nil {
+		return false, fmt.Errorf("create runtime daemon directory: %w", err)
+	}
+	bundledHash, err := fileSHA256(bundledExe)
+	if err != nil {
+		return false, fmt.Errorf("hash bundled daemon executable: %w", err)
+	}
+	candidatePath := runtimeExe + ".new"
+	if _, statErr := os.Stat(runtimeExe); errors.Is(statErr, os.ErrNotExist) {
+		if err := copyExecutableAtomic(bundledExe, runtimeExe); err != nil {
+			return false, fmt.Errorf("install runtime daemon executable: %w", err)
+		}
+		_ = os.Remove(candidatePath)
+		return false, nil
+	} else if statErr != nil {
+		return false, fmt.Errorf("inspect runtime daemon executable: %w", statErr)
+	}
+
+	runtimeHash, err := fileSHA256(runtimeExe)
+	if err != nil {
+		return false, fmt.Errorf("hash runtime daemon executable: %w", err)
+	}
+	if runtimeHash == bundledHash {
+		if existingCandidateHash, err := fileSHA256(candidatePath); err == nil && existingCandidateHash == runtimeHash {
+			_ = os.Remove(candidatePath)
+		}
+		return false, nil
+	}
+	if existingCandidateHash, err := fileSHA256(candidatePath); err == nil && existingCandidateHash == bundledHash {
+		return true, nil
+	}
+	if err := copyExecutableAtomic(bundledExe, candidatePath); err != nil {
+		return false, fmt.Errorf("stage runtime daemon update: %w", err)
+	}
+	return true, nil
+}
+
+func fileSHA256(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func copyExecutableAtomic(sourcePath, destPath string) error {
+	src, err := os.Open(sourcePath)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	tmp, err := os.CreateTemp(filepath.Dir(destPath), ".astrorder-daemon-stage-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	_, copyErr := io.Copy(tmp, src)
+	chmodErr := tmp.Chmod(0o755)
+	syncErr := tmp.Sync()
+	closeErr := tmp.Close()
+	if err := errors.Join(copyErr, chmodErr, syncErr, closeErr); err != nil {
+		return err
+	}
+	return replaceFile(tmpName, destPath)
+}
 
 // DaemonUpdateResult is shared by the read-only check and the update command.
 type DaemonUpdateResult struct {
@@ -22,6 +127,13 @@ type DaemonUpdateResult struct {
 	Message         string `json:"message"`
 }
 
+func isAcceptedDaemonBaseName(base string) bool {
+	if runtime.GOOS == "windows" {
+		return base == "astrorder-sessiond.exe"
+	}
+	return base == "astrorder-sessiond" || base == "astrorder-sessiond.exe"
+}
+
 // CheckDaemonUpdate only inspects the candidate beside the installed executable.
 // A missing update never requires credentials or contacts the running daemon.
 func CheckDaemonUpdate(executable string) (DaemonUpdateResult, error) {
@@ -30,8 +142,8 @@ func CheckDaemonUpdate(executable string) (DaemonUpdateResult, error) {
 		CandidatePath:      executable + ".new",
 		Message:            "没有可用的小内核更新",
 	}
-	if !filepath.IsAbs(executable) || filepath.Base(executable) != "astrorder-sessiond.exe" {
-		return result, errors.New("daemon update requires the installed astrorder-sessiond.exe path")
+	if !filepath.IsAbs(executable) || !isAcceptedDaemonBaseName(filepath.Base(executable)) {
+		return result, fmt.Errorf("daemon update requires the installed %s path", DaemonBinaryName())
 	}
 	info, err := os.Lstat(result.CandidatePath)
 	if errors.Is(err, os.ErrNotExist) {
@@ -80,15 +192,24 @@ func UpdateDaemonWithLifecycle(ctx context.Context, options DaemonOptions, confi
 	if err != nil {
 		return result, err
 	}
-	staged, err := os.CreateTemp(filepath.Dir(options.ExecutablePath), ".astrorder-update-*.exe")
+	stagedPattern := ".astrorder-update-*"
+	backupPattern := DaemonBinaryName() + ".backup-*"
+	if runtime.GOOS == "windows" {
+		stagedPattern = ".astrorder-update-*.exe"
+	}
+	staged, err := os.CreateTemp(filepath.Dir(options.ExecutablePath), stagedPattern)
 	if err != nil {
 		return result, fmt.Errorf("prepare daemon update: %w", err)
 	}
 	defer os.Remove(staged.Name())
 	_, copyErr := io.Copy(staged, source)
+	var chmodErr error
+	if runtime.GOOS != "windows" {
+		chmodErr = staged.Chmod(0o755)
+	}
 	syncErr := staged.Sync()
 	closeErr := staged.Close()
-	if err := errors.Join(copyErr, syncErr, closeErr); err != nil {
+	if err := errors.Join(copyErr, chmodErr, syncErr, closeErr); err != nil {
 		return result, fmt.Errorf("stage daemon update: %w", err)
 	}
 	if err := validateDaemonUpdateBinary(staged.Name()); err != nil {
@@ -109,16 +230,20 @@ func UpdateDaemonWithLifecycle(ctx context.Context, options DaemonOptions, confi
 	if err != nil {
 		return result, err
 	}
-	backup, err := os.CreateTemp(filepath.Dir(options.ExecutablePath), "astrorder-sessiond.exe.backup-*")
+	backup, err := os.CreateTemp(filepath.Dir(options.ExecutablePath), backupPattern)
 	if err != nil {
 		original.Close()
 		return result, err
 	}
 	_, copyErr = io.Copy(backup, original)
 	original.Close()
+	chmodErr = nil
+	if runtime.GOOS != "windows" {
+		chmodErr = backup.Chmod(0o755)
+	}
 	syncErr = backup.Sync()
 	closeErr = backup.Close()
-	if err := errors.Join(copyErr, syncErr, closeErr); err != nil {
+	if err := errors.Join(copyErr, chmodErr, syncErr, closeErr); err != nil {
 		os.Remove(backup.Name())
 		return result, fmt.Errorf("back up daemon executable: %w", err)
 	}
@@ -179,14 +304,54 @@ func replaceDaemonExecutable(ctx context.Context, source, destination string) er
 }
 
 func validateDaemonUpdateBinary(path string) error {
-	binary, err := pe.Open(path)
-	if err != nil {
-		return fmt.Errorf("invalid daemon update executable: %w", err)
+	switch runtime.GOOS {
+	case "windows":
+		binary, err := pe.Open(path)
+		if err != nil {
+			return fmt.Errorf("invalid daemon update executable: %w", err)
+		}
+		defer binary.Close()
+		machine := map[string]uint16{"amd64": pe.IMAGE_FILE_MACHINE_AMD64, "arm64": pe.IMAGE_FILE_MACHINE_ARM64, "386": pe.IMAGE_FILE_MACHINE_I386}[runtime.GOARCH]
+		if binary.Machine != machine || binary.Characteristics&pe.IMAGE_FILE_EXECUTABLE_IMAGE == 0 || binary.Characteristics&pe.IMAGE_FILE_DLL != 0 || binary.OptionalHeader == nil {
+			return errors.New("daemon update is not a compatible Windows executable")
+		}
+		return nil
+	case "darwin":
+		wantCPU, ok := map[string]macho.Cpu{
+			"arm64": macho.CpuArm64,
+			"amd64": macho.CpuAmd64,
+		}[runtime.GOARCH]
+		if !ok {
+			return fmt.Errorf("unsupported macOS architecture %s", runtime.GOARCH)
+		}
+		if fat, fatErr := macho.OpenFat(path); fatErr == nil {
+			defer fat.Close()
+			for _, arch := range fat.Arches {
+				if arch.Cpu == wantCPU && arch.Type == macho.TypeExec {
+					return nil
+				}
+			}
+			return errors.New("daemon update universal binary does not contain a compatible macOS slice")
+		}
+		binary, err := macho.Open(path)
+		if err != nil {
+			return fmt.Errorf("invalid macOS daemon update executable: %w", err)
+		}
+		defer binary.Close()
+		if binary.Cpu != wantCPU || binary.Type != macho.TypeExec {
+			return errors.New("daemon update is not a compatible macOS executable")
+		}
+		return nil
+	default:
+		binary, err := elf.Open(path)
+		if err != nil {
+			return fmt.Errorf("invalid daemon update executable: %w", err)
+		}
+		defer binary.Close()
+		wantMachine := map[string]elf.Machine{"amd64": elf.EM_X86_64, "arm64": elf.EM_AARCH64}[runtime.GOARCH]
+		if binary.Machine != wantMachine || (binary.Type != elf.ET_EXEC && binary.Type != elf.ET_DYN) {
+			return errors.New("daemon update is not a compatible ELF executable")
+		}
+		return nil
 	}
-	defer binary.Close()
-	machine := map[string]uint16{"amd64": pe.IMAGE_FILE_MACHINE_AMD64, "arm64": pe.IMAGE_FILE_MACHINE_ARM64, "386": pe.IMAGE_FILE_MACHINE_I386}[runtime.GOARCH]
-	if binary.Machine != machine || binary.Characteristics&pe.IMAGE_FILE_EXECUTABLE_IMAGE == 0 || binary.Characteristics&pe.IMAGE_FILE_DLL != 0 || binary.OptionalHeader == nil {
-		return errors.New("daemon update is not a compatible Windows executable")
-	}
-	return nil
 }

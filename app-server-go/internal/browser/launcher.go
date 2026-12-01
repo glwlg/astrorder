@@ -105,11 +105,18 @@ func LaunchBrowserProcess(port int) error {
 		return err
 	}
 
-	localAppData := os.Getenv("LOCALAPPDATA")
-	if localAppData == "" {
-		localAppData = os.TempDir()
+	baseDir := os.Getenv("LOCALAPPDATA")
+	if baseDir == "" {
+		if runtime.GOOS == "darwin" {
+			if cfgDir, cfgErr := os.UserConfigDir(); cfgErr == nil && strings.TrimSpace(cfgDir) != "" {
+				baseDir = cfgDir
+			}
+		}
 	}
-	profile := filepath.Join(localAppData, "Astrorder", "browser-profile")
+	if baseDir == "" {
+		baseDir = os.TempDir()
+	}
+	profile := filepath.Join(baseDir, "Astrorder", "browser-profile")
 	_ = os.MkdirAll(profile, 0700)
 
 	extPath := ExtensionPath()

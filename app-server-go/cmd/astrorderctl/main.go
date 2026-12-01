@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"astrorder.dev/app-server/internal/acceptance"
+	"astrorder.dev/app-server/internal/buildinfo"
 	"astrorder.dev/app-server/internal/parity"
 	"astrorder.dev/app-server/internal/productregistry"
 )
@@ -60,6 +61,9 @@ func runIsolatedVerify(args []string, output io.Writer) int {
 func run(args []string, output io.Writer) int {
 	if len(args) > 0 {
 		switch args[0] {
+		case "--version", "-version", "version":
+			_, _ = fmt.Fprintln(output, buildinfo.Summary("astrorderctl"))
+			return 0
 		case "lifecycle-broker":
 			return runLifecycleBroker(args[1:], output)
 		case "kernel-operation":
@@ -82,6 +86,8 @@ func run(args []string, output io.Writer) int {
 			return runAgentSkill(args[1:], output)
 		case "plugin":
 			return runPlugin(args[1:], output)
+		case "update":
+			return runUpdate(args[1:], output)
 		}
 	}
 	fail := func(message string) int {

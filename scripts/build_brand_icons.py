@@ -36,6 +36,23 @@ def save_ico(image: Image.Image, path: Path, sizes: tuple[int, ...]) -> None:
     )
 
 
+def save_icns(image: Image.Image, path: Path) -> None:
+    # Pillow writes standard macOS .icns containers with multiple retina sizes.
+    sizes = [(16, 16), (32, 32), (64, 64), (128, 128), (256, 256), (512, 512), (1024, 1024)]
+    master = resize(image, 1024)
+    master.save(path, format="ICNS", sizes=sizes)
+
+
+def save_macos_template_png(image: Image.Image, path: Path, size: int) -> None:
+    # macOS NSStatusItem template icons must be pure black pixels with alpha
+    # encoding the silhouette so macOS adapts automatically to light/dark menu bars.
+    resized = resize(image, size)
+    alpha = resized.getchannel("A")
+    black = Image.new("L", (size, size), 0)
+    template = Image.merge("RGBA", (black, black, black, alpha))
+    template.save(path, "PNG", optimize=True)
+
+
 def main() -> None:
     image = Image.open(SOURCE)
     if image.mode != "RGBA" or image.width != image.height:
@@ -57,6 +74,9 @@ def main() -> None:
     save_ico(image, PUBLIC / "favicon.ico", ICON_SIZES)
     save_png(image, DESKTOP / "icon.png", 256)
     save_ico(image, DESKTOP / "app.ico", ICON_SIZES)
+    save_icns(image, DESKTOP / "AppIcon.icns")
+    save_macos_template_png(image, DESKTOP / "trayTemplate.png", 22)
+    save_macos_template_png(image, DESKTOP / "trayTemplate@2x.png", 44)
     for name in ("tray.ico", "tray-dark.ico"):
         save_ico(image, DESKTOP / name, TRAY_SIZES)
     print("wrote transparent brand assets to", PUBLIC, "and", DESKTOP)

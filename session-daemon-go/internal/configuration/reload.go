@@ -570,6 +570,13 @@ func (m *Manager) collectCandidatePathDirs(extraDirs []string) []string {
 			addIfDir(filepath.Join(home, "AppData", "Local", "bin"))
 		}
 	}
+	if goruntime.GOOS == "darwin" {
+		// macOS GUI/LaunchAgent processes start with a minimal PATH that omits Homebrew and /usr/local.
+		addIfDir("/opt/homebrew/bin")
+		addIfDir("/opt/homebrew/sbin")
+		addIfDir("/usr/local/bin")
+		addIfDir("/usr/local/sbin")
+	}
 	if goruntime.GOOS == "windows" {
 		if appData := strings.TrimSpace(os.Getenv("APPDATA")); appData != "" {
 			addIfDir(filepath.Join(appData, "npm"))

@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useState } from 'react'
 import { useLocation } from 'react-router-dom'
+import { getDesktopPlatform } from '../desktop/platform'
 
 interface DesktopWindowBridge {
+  platform?: string
   minimize?: () => Promise<void> | void
   maximize?: () => Promise<boolean> | boolean
   close?: () => Promise<void> | void
@@ -21,6 +23,8 @@ export function DesktopTitleBar() {
   const location = useLocation()
   const bridge = getDesktopWindowBridge()
   const [maximized, setMaximized] = useState(false)
+  const platform = bridge?.platform ? bridge.platform.toLowerCase() : getDesktopPlatform()
+  const isMac = platform === 'darwin'
 
   const isSettingsWindow = location.pathname === '/settings' || location.pathname.startsWith('/settings/')
 
@@ -36,6 +40,9 @@ export function DesktopTitleBar() {
   useEffect(() => {
     if (!bridge || typeof document === 'undefined') return
     document.documentElement.classList.add('has-custom-titlebar')
+    if (isMac) {
+      document.documentElement.classList.add('platform-darwin')
+    }
     syncMaximized()
 
     const onWindowState = (event: Event) => {
@@ -61,8 +68,11 @@ export function DesktopTitleBar() {
       window.removeEventListener('resize', onResize)
       if (resizeTimer !== null) window.clearTimeout(resizeTimer)
       document.documentElement.classList.remove('has-custom-titlebar')
+      if (isMac) {
+        document.documentElement.classList.remove('platform-darwin')
+      }
     }
-  }, [bridge, syncMaximized])
+  }, [bridge, isMac, syncMaximized])
 
   if (!bridge) return null
 
@@ -87,6 +97,7 @@ export function DesktopTitleBar() {
     <header
       className="desktop-titlebar"
       data-maximized={maximized ? 'true' : 'false'}
+      data-platform={platform}
       aria-label="窗口标题栏"
     >
       <div
@@ -111,6 +122,7 @@ export function DesktopTitleBar() {
         </div>
       </div>
 
+      {!isMac && (
       <div className="desktop-titlebar-controls" role="group" aria-label="窗口控制">
         <button
           type="button"
@@ -185,6 +197,7 @@ export function DesktopTitleBar() {
           </svg>
         </button>
       </div>
+      )}
     </header>
   )
 }

@@ -27,6 +27,7 @@ import (
 	"astrorder.dev/app-server/internal/auth"
 	"astrorder.dev/app-server/internal/botgroups"
 	"astrorder.dev/app-server/internal/browser"
+	"astrorder.dev/app-server/internal/buildinfo"
 	"astrorder.dev/app-server/internal/capabilities"
 	"astrorder.dev/app-server/internal/config"
 	"astrorder.dev/app-server/internal/connections"
@@ -42,6 +43,7 @@ import (
 	"astrorder.dev/app-server/internal/store"
 	"astrorder.dev/app-server/internal/targetfs"
 	"astrorder.dev/app-server/internal/toolchain"
+	"astrorder.dev/app-server/internal/updater"
 )
 
 const (
@@ -155,8 +157,13 @@ func run(arguments []string, stdout, stderr io.Writer) error {
 	listen := flags.String("listen", "", "listen address, for example 127.0.0.1:0")
 	staticDir := flags.String("static-dir", "", "compiled frontend directory")
 	configPath := flags.String("config", "", "optional production.json path")
+	showVersion := flags.Bool("version", false, "print build version and exit")
 	if err := flags.Parse(arguments); err != nil {
 		return err
+	}
+	if *showVersion {
+		_, _ = fmt.Fprintln(stdout, buildinfo.Summary("astrorder-app"))
+		return nil
 	}
 	if flags.NArg() != 0 {
 		return fmt.Errorf("unexpected arguments: %v", flags.Args())
@@ -403,10 +410,25 @@ func runServer(ctx context.Context, cfg config.Config, ready io.Writer, logger *
 		if daemonCfg := strings.TrimSpace(os.Getenv("ASTRORDER_SESSION_DAEMON_CONFIG")); daemonCfg != "" {
 			stateDir = filepath.Dir(daemonCfg)
 		}
+		kernelsSvc := kernelcontrol.New(cfg.SourcePath, executable)
+		var updaterRoot, updaterCtl string
+		updaterPackaged := kernelsSvc != nil
+		if kernelsSvc != nil {
+			updaterRoot = kernelsSvc.Root
+			updaterCtl = kernelsSvc.Controller
+		}
+		updaterSvc := updater.NewService(updater.Options{
+			Store:          st,
+			StateDir:       stateDir,
+			RootDir:        updaterRoot,
+			ControllerPath: updaterCtl,
+			Packaged:       updaterPackaged,
+		})
 		settingsHandler = settingsapi.NewHandler(settingsapi.Options{
 			Store: st, Authorizer: authorizer, Port: portNumber, Origins: cfg.AllowedOrigins,
 			PublicURL: os.Getenv("ASTRORDER_PUBLIC_URL"), BrowserSecret: cfg.BrowserSecret,
-			Kernels:             kernelcontrol.New(cfg.SourcePath, executable),
+			Kernels:             kernelsSvc,
+			Updater:             updaterSvc,
 			AgentInstalledProbe: toolchain.LocalInstalledProbeWithDirs(serverContext, dataDir, stateDir),
 			OnPluginsChanged: func() {
 				capabilityService.TriggerAutoSync(serverContext)

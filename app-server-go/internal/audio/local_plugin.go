@@ -30,6 +30,8 @@ const (
 	EnabledKey           = "plugin:r2t2:enabled"
 	ModelBase            = "https://huggingface.co/netease-youdao/Confucius4-R2T2-GGUF/resolve/main/"
 	RuntimeURL           = "https://github.com/ggml-org/llama.cpp/releases/download/b10950/llama-b10950-bin-win-vulkan-x64.zip"
+	DarwinArm64Runtime   = "https://github.com/ggml-org/llama.cpp/releases/download/b10950/llama-b10950-bin-macos-arm64.zip"
+	DarwinAmd64Runtime   = "https://github.com/ggml-org/llama.cpp/releases/download/b10950/llama-b10950-bin-macos-x64.zip"
 	DefaultCNHFMirror    = "https://hf-mirror.com"
 	DefaultCNGitHubProxy = "https://ghfast.top"
 	modelRepoSuffix      = "/netease-youdao/Confucius4-R2T2-GGUF/resolve/main/"
@@ -70,8 +72,21 @@ func newLocalR2T2Manager(opts Options, appCtx context.Context) (*LocalR2T2Manage
 		} else {
 			local := os.Getenv("LOCALAPPDATA")
 			if local == "" {
-				home, _ := os.UserHomeDir()
-				local = filepath.Join(home, "AppData", "Local")
+				if runtime.GOOS == "darwin" {
+					if cfgDir, err := os.UserConfigDir(); err == nil && strings.TrimSpace(cfgDir) != "" {
+						local = cfgDir
+					}
+				}
+				if local == "" {
+					home, _ := os.UserHomeDir()
+					if runtime.GOOS == "darwin" {
+						local = filepath.Join(home, "Library", "Application Support")
+					} else if runtime.GOOS == "windows" {
+						local = filepath.Join(home, "AppData", "Local")
+					} else {
+						local = filepath.Join(home, ".local", "share")
+					}
+				}
 			}
 			resourceDir = filepath.Join(local, "Astrorder", "plugins", "r2t2")
 		}
@@ -683,18 +698,29 @@ func resolveModelURLs(cfg downloadNetworkConfig, filename string) []string {
 	return dedupeURLs(candidates)
 }
 
+func platformRuntimeURL() string {
+	if runtime.GOOS == "darwin" {
+		if runtime.GOARCH == "arm64" {
+			return DarwinArm64Runtime
+		}
+		return DarwinAmd64Runtime
+	}
+	return RuntimeURL
+}
+
 func resolveRuntimeURLs(cfg downloadNetworkConfig) []string {
 	var candidates []string
+	baseURL := platformRuntimeURL()
 	if override := strings.TrimSpace(cfg.RuntimeOverride); override != "" {
 		candidates = append(candidates, override)
 	}
-	if mirrored := applyGitHubMirror(RuntimeURL, cfg.GitHubMirror); mirrored != "" {
+	if mirrored := applyGitHubMirror(baseURL, cfg.GitHubMirror); mirrored != "" {
 		candidates = append(candidates, mirrored)
 	}
 	if isChinaMirrorSetting(cfg.Mirror) {
-		candidates = append(candidates, DefaultCNGitHubProxy+"/"+RuntimeURL)
+		candidates = append(candidates, DefaultCNGitHubProxy+"/"+baseURL)
 	}
-	candidates = append(candidates, RuntimeURL)
+	candidates = append(candidates, baseURL)
 	return dedupeURLs(candidates)
 }
 

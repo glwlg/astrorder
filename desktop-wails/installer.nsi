@@ -2,7 +2,9 @@
 Unicode True
 
 !define PRODUCT_NAME "Astrorder"
-!define PRODUCT_VERSION "0.1.0"
+!ifndef PRODUCT_VERSION
+  !define PRODUCT_VERSION "0.1.0"
+!endif
 !define PRODUCT_PUBLISHER "Astrorder"
 !define PRODUCT_DIR_REGKEY "Software\Microsoft\Windows\CurrentVersion\App Paths\Astrorder.exe"
 !define PRODUCT_UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCT_NAME}"
@@ -35,6 +37,7 @@ InstallDir "$LOCALAPPDATA\Programs\Astrorder"
 InstallDirRegKey HKCU "${PRODUCT_DIR_REGKEY}" ""
 RequestExecutionLevel user
 Var IsolatedInstall
+Var LaunchAfterInstall
 Var WebView2Installed
 Var ShouldInstallWebView2
 
@@ -135,8 +138,14 @@ FunctionEnd
 
 Function .onInit
   StrCpy $IsolatedInstall "0"
+  StrCpy $LaunchAfterInstall "0"
   StrCpy $ShouldInstallWebView2 "0"
   ${GetParameters} $R0
+  ClearErrors
+  ${GetOptions} $R0 "/LAUNCH" $R2
+  IfErrors check_isolated
+  StrCpy $LaunchAfterInstall "1"
+check_isolated:
   ClearErrors
   ${GetOptions} $R0 "/ISOLATED" $R1
   IfErrors normal_install
@@ -223,6 +232,8 @@ daemon_ready:
   WriteRegStr HKCU "${PRODUCT_UNINST_KEY}" "DisplayVersion" "${PRODUCT_VERSION}"
   WriteRegStr HKCU "${PRODUCT_UNINST_KEY}" "Publisher" "${PRODUCT_PUBLISHER}"
   WriteRegStr HKCU "${PRODUCT_UNINST_KEY}" "InstallLocation" "$INSTDIR"
+  StrCmp $LaunchAfterInstall "1" 0 registration_done
+  Exec '"$INSTDIR\Astrorder.exe" --packaged'
   Goto registration_done
 isolated_registration:
   FileOpen $R0 "$INSTDIR\.isolated-install" w

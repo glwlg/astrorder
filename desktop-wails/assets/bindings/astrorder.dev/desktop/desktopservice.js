@@ -60,6 +60,13 @@ export function HideStatistics() {
 }
 
 /**
+ * @returns {$CancellablePromise<$models.ShellInfo>}
+ */
+export function Info() {
+    return $Call.ByName("main.DesktopService.Info");
+}
+
+/**
  * @returns {$CancellablePromise<boolean>}
  */
 export function IsForeground() {

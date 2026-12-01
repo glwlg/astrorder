@@ -1,0 +1,204 @@
+name: Release (Windows & macOS)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version (e.g. 0.2.0; defaults to VERSION file)'
+        required: false
+        default: ''
+      prerelease:
+        description: 'Mark GitHub Release as prerelease'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: meta
+        shell: bash
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" && -n "${{ inputs.version }}" ]]; then
+            ver="${{ inputs.version }}"
+          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            ver="${GITHUB_REF#refs/tags/v}"
+          else
+            ver="$(tr -d ' \t\r\n' < VERSION)"
+          fi
+          ver="${ver#v}"
+          tag="v${ver}"
+          prerelease="${{ inputs.prerelease }}"
+          if [[ "${{ github.event_name }}" != "workflow_dispatch" ]]; then
+            if [[ "$ver" == *-* ]]; then
+              prerelease="true"
+            else
+              prerelease="false"
+            fi
+          fi
+          echo "version=${ver}" >> "$GITHUB_OUTPUT"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "prerelease=${prerelease}" >> "$GITHUB_OUTPUT"
+
+  build-windows:
+    needs: prepare
+    runs-on: windows-latest
+    env:
+      ASTRORDER_VERSION: ${{ needs.prepare.outputs.version }}
+      ASTRORDER_UPDATE_REPO: ${{ github.repository }}
+      ASTRORDER_GO_BUILD_ONLY: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.3'
+          cache: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '26.11.1'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install Go build tools (buf, protoc-gen-go, protoc-gen-go-grpc, wails3)
+        shell: pwsh
+        run: |
+          go install github.com/bufbuild/buf/cmd/buf@v1.66.1
+          go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.12
+          go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.6.2
+          go install github.com/wailsapp/wails/v3/cmd/wails3@v3.0.0
+          $goBin = (go env GOPATH) + "\bin"
+          Add-Content -Path $env:GITHUB_PATH -Value $goBin
+      - name: Install NSIS
+        shell: pwsh
+        run: |
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {
+            choco install nsis -y --no-progress
+          }
+      - name: Install frontend dependencies
+        shell: pwsh
+        run: npm --prefix frontend ci --no-fund --no-audit
+      - name: Build Windows NSIS installer
+        shell: pwsh
+        run: node scripts/build-installer.mjs
+      - name: Upload Windows installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows-amd64
+          path: release/Astrorder-Setup-*.exe
+          if-no-files-found: error
+
+  build-macos:
+    needs: prepare
+    runs-on: macos-14
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [arm64, amd64]
+    env:
+      ASTRORDER_VERSION: ${{ needs.prepare.outputs.version }}
+      ASTRORDER_UPDATE_REPO: ${{ github.repository }}
+      APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.3'
+          cache: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '26.11.1'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install Go build tools (buf, protoc-gen-go, protoc-gen-go-grpc, wails3)
+        shell: bash
+        run: |
+          go install github.com/bufbuild/buf/cmd/buf@v1.66.1
+          go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.12
+          go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.6.2
+          go install github.com/wailsapp/wails/v3/cmd/wails3@v3.0.0
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - name: Import Apple Developer ID certificate (if configured)
+        if: ${{ secrets.APPLE_CERTIFICATE_BASE64 != '' && secrets.APPLE_CERTIFICATE_PASSWORD != '' }}
+        shell: bash
+        env:
+          CERT_B64: ${{ secrets.APPLE_CERTIFICATE_BASE64 }}
+          CERT_PASS: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+        run: |
+          KEYCHAIN_PATH="$RUNNER_TEMP/astrorder-signing.keychain-db"
+          KEYCHAIN_PASS="$(uuidgen)"
+          CERT_PATH="$RUNNER_TEMP/developer-id.p12"
+          echo "$CERT_B64" | base64 --decode > "$CERT_PATH"
+          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security import "$CERT_PATH" -P "$CERT_PASS" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security list-keychain -d user -s "$KEYCHAIN_PATH" login.keychain-db
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          rm -f "$CERT_PATH"
+      - name: Install frontend dependencies
+        shell: bash
+        run: npm --prefix frontend ci --no-fund --no-audit
+      - name: Build macOS .app, .zip, and .dmg (${{ matrix.arch }})
+        shell: bash
+        run: node scripts/build-macos.mjs --arch ${{ matrix.arch }}
+      - name: Upload macOS release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-darwin-${{ matrix.arch }}
+          path: |
+            release/Astrorder-*-darwin-${{ matrix.arch }}.zip
+            release/Astrorder-*-darwin-${{ matrix.arch }}.dmg
+          if-no-files-found: error
+
+  publish-release:
+    needs: [prepare, build-windows, build-macos]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '26.11.1'
+      - name: Download all platform release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+          merge-multiple: true
+      - name: Generate unified SHA256SUMS and release-manifest.json
+        shell: bash
+        run: |
+          node scripts/generate-release-manifest.mjs \
+            --dir release-artifacts \
+            --version "${{ needs.prepare.outputs.version }}" \
+            --repo "${{ github.repository }}"
+          ls -la release-artifacts
+      - name: Publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ needs.prepare.outputs.tag }}"
+          PRERELEASE_FLAG=""
+          if [[ "${{ needs.prepare.outputs.prerelease }}" == "true" ]]; then
+            PRERELEASE_FLAG="--prerelease"
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-artifacts/* --clobber
+          else
+            gh release create "$TAG" release-artifacts/* \
+              --title "Astrorder ${TAG}" \
+              --generate-notes \
+              $PRERELEASE_FLAG
+          fi

@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 
@@ -136,9 +137,35 @@ func provisionLocked(options Options, paths provisionPaths) (ProvisionResult, er
 		defaults["ASTRORDER_SESSION_DAEMON_GRPC_TARGET"] = net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
 	}
 
+	// On macOS, keep the active session daemon in a user-writable runtime bin
+	// under stateDir so replacing Astrorder.app never mutates a signed bundle
+	// or stops the running small kernel.
+	if runtime.GOOS == "darwin" {
+		bundledDaemon := filepath.Join(paths.rootDir, "bin", DaemonBinaryName())
+		runtimeDaemon := RuntimeDaemonExecutablePath(paths.stateDir)
+		if _, err := os.Stat(bundledDaemon); err == nil {
+			if _, stageErr := StageBundledDaemon(bundledDaemon, runtimeDaemon); stageErr != nil {
+				return ProvisionResult{}, stageErr
+			}
+			defaults["ASTRORDER_SESSION_DAEMON_EXECUTABLE"] = runtimeDaemon
+		}
+	}
+
 	configChanged := !configExists
 	for key, value := range defaults {
-		if _, exists := environment[key]; exists {
+		if existing, exists := environment[key]; exists {
+			// On macOS, moving Astrorder.app (e.g., ~/Applications -> /Applications)
+			// leaves stale bundle paths in production.json; refresh only if the old
+			// executable or static dir no longer exists on disk.
+			if runtime.GOOS == "darwin" && (key == "ASTRORDER_APP_EXECUTABLE" || key == "ASTRORDER_STATIC_DIR") {
+				if existing != value {
+					if _, statErr := os.Stat(existing); errors.Is(statErr, os.ErrNotExist) {
+						environment[key] = value
+						rawEnvironment[key] = value
+						configChanged = true
+					}
+				}
+			}
 			continue
 		}
 		environment[key] = value
@@ -148,17 +175,23 @@ func provisionLocked(options Options, paths provisionPaths) (ProvisionResult, er
 
 	if options.DesktopOrigin {
 		origins := strings.Split(environment["ASTRORDER_ALLOWED_ORIGINS"], ",")
-		found := false
-		for _, origin := range origins {
-			if strings.TrimSpace(origin) == "http://wails.localhost" {
-				found = true
+		desktopOrigins := []string{"http://wails.localhost", "wails://wails.localhost"}
+		for _, requiredOrigin := range desktopOrigins {
+			found := false
+			for _, origin := range origins {
+				if strings.TrimSpace(origin) == requiredOrigin {
+					found = true
+					break
+				}
+			}
+			if !found {
+				origins = append(origins, requiredOrigin)
+				configChanged = true
 			}
 		}
-		if !found {
-			origins = append(origins, "http://wails.localhost")
+		if configChanged {
 			environment["ASTRORDER_ALLOWED_ORIGINS"] = strings.Join(origins, ",")
 			rawEnvironment["ASTRORDER_ALLOWED_ORIGINS"] = environment["ASTRORDER_ALLOWED_ORIGINS"]
-			configChanged = true
 		}
 	}
 	if _, err := EnsureDaemonConfig(paths.stateDir, paths.rootDir); err != nil {
@@ -331,19 +364,37 @@ func validateProvisionPaths(options Options) (provisionPaths, error) {
 	return paths, nil
 }
 
+func sameConfinedPath(original, resolved string) bool {
+	if samePath(original, resolved) {
+		return true
+	}
+	// On macOS, /var -> /private/var and /tmp -> /private/tmp are OS-level
+	// firmlinks/symlinks. Accept that exact system prefix while still rejecting
+	// user-controlled symlinks elsewhere in the path.
+	if runtime.GOOS == "darwin" {
+		cleanOrig := filepath.Clean(original)
+		cleanResolved := filepath.Clean(resolved)
+		if (strings.HasPrefix(cleanOrig, "/var/") || cleanOrig == "/var" || strings.HasPrefix(cleanOrig, "/tmp/") || cleanOrig == "/tmp") &&
+			cleanResolved == "/private"+cleanOrig {
+			return true
+		}
+	}
+	return false
+}
+
 func verifyDataPathConfinement(stateDir, dataDir string) error {
 	resolvedState, _, err := resolveExistingPath(stateDir)
 	if err != nil {
 		return fmt.Errorf("resolve state directory: %w", err)
 	}
-	if !samePath(stateDir, resolvedState) {
+	if !sameConfinedPath(stateDir, resolvedState) {
 		return errors.New("state directory must not traverse a reparse point")
 	}
 	resolvedData, _, err := resolveExistingPath(dataDir)
 	if err != nil {
 		return fmt.Errorf("resolve data directory: %w", err)
 	}
-	if !samePath(dataDir, resolvedData) {
+	if !sameConfinedPath(dataDir, resolvedData) {
 		return errors.New("data directory must not traverse a reparse point")
 	}
 	if !pathWithin(resolvedState, resolvedData) || samePath(resolvedState, resolvedData) {

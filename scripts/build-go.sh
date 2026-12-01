@@ -7,19 +7,80 @@ readonly expected_protoc_gen_go_version="v1.36.12"
 readonly expected_protoc_gen_go_grpc_version="1.6.2"
 
 build_only=0
-if [[ $# -gt 0 ]]; then
-  if [[ $# -ne 1 || "$1" != "--build-only" ]]; then
-    printf 'Usage: %s [--build-only]\n' "$0" >&2
+target="windows-amd64"
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --build-only)
+      build_only=1
+      shift
+      ;;
+    --target)
+      if [[ $# -lt 2 ]]; then
+        printf 'Usage: %s [--build-only] [--target windows-amd64|darwin-arm64|darwin-amd64]\n' "$0" >&2
+        exit 2
+      fi
+      target="$2"
+      shift 2
+      ;;
+    *)
+      printf 'Usage: %s [--build-only] [--target windows-amd64|darwin-arm64|darwin-amd64]\n' "$0" >&2
+      exit 2
+      ;;
+  esac
+done
+
+case "$target" in
+  windows-amd64)
+    target_goos="windows"
+    target_goarch="amd64"
+    exe_ext=".exe"
+    ;;
+  darwin-arm64)
+    target_goos="darwin"
+    target_goarch="arm64"
+    exe_ext=""
+    ;;
+  darwin-amd64)
+    target_goos="darwin"
+    target_goarch="amd64"
+    exe_ext=""
+    ;;
+  *)
+    printf 'ERROR: unsupported --target %s (expected windows-amd64, darwin-arm64, or darwin-amd64)\n' "$target" >&2
     exit 2
-  fi
-  build_only=1
-fi
+    ;;
+esac
 
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 repo_root="$(cd -- "$script_dir/.." && pwd)"
 contracts_dir="$repo_root/contracts"
 daemon_dir="$repo_root/session-daemon-go"
 app_dir="$repo_root/app-server-go"
+
+app_version="${ASTRORDER_VERSION:-}"
+if [[ -z "$app_version" && -f "$repo_root/VERSION" ]]; then
+  app_version="$(tr -d ' \t\r\n' < "$repo_root/VERSION")"
+fi
+if [[ -z "$app_version" ]]; then
+  app_version="0.1.0-dev"
+fi
+app_commit="${ASTRORDER_COMMIT:-$(git -C "$repo_root" rev-parse --short HEAD 2>/dev/null || echo unknown)}"
+app_build_date="${ASTRORDER_BUILD_DATE:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
+app_update_repo="${ASTRORDER_UPDATE_REPO:-glwlg/astrorder}"
+
+app_ldflags="-s -w -X astrorder.dev/app-server/internal/buildinfo.Version=${app_version} -X astrorder.dev/app-server/internal/buildinfo.Commit=${app_commit} -X astrorder.dev/app-server/internal/buildinfo.BuildDate=${app_build_date} -X astrorder.dev/app-server/internal/buildinfo.UpdateRepo=${app_update_repo}"
+daemon_ldflags="-s -w -X astrorder.dev/session-daemon/internal/buildinfo.Version=${app_version} -X astrorder.dev/session-daemon/internal/buildinfo.Commit=${app_commit} -X astrorder.dev/session-daemon/internal/buildinfo.BuildDate=${app_build_date} -X astrorder.dev/session-daemon/internal/buildinfo.UpdateRepo=${app_update_repo}"
+
+sha256_file() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$@"
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$@"
+  else
+    printf 'ERROR: neither sha256sum nor shasum is installed\n' >&2
+    exit 1
+  fi
+}
 
 native_path() {
   if command -v cygpath >/dev/null 2>&1; then
@@ -131,14 +192,14 @@ else
 fi
 
 partial_native="$(native_path "$partial_dir")"
-run_clean "Build astrorder-sessiond.exe" "$daemon_dir" "GOOS=windows" "GOARCH=amd64" "CGO_ENABLED=0" "$go_bin" build -trimpath -o "$partial_native/astrorder-sessiond.exe" ./cmd/astrorder-sessiond
-run_clean "Build astrorder-app.exe" "$app_dir" "GOOS=windows" "GOARCH=amd64" "CGO_ENABLED=0" "$go_bin" build -trimpath -o "$partial_native/astrorder-app.exe" ./cmd/astrorder-app
-run_clean "Build astrorderctl.exe" "$app_dir" "GOOS=windows" "GOARCH=amd64" "CGO_ENABLED=0" "$go_bin" build -trimpath -o "$partial_native/astrorderctl.exe" ./cmd/astrorderctl
-run_clean "Build astrorder-agent.exe" "$app_dir" "GOOS=windows" "GOARCH=amd64" "CGO_ENABLED=0" "$go_bin" build -trimpath -o "$partial_native/astrorder-agent.exe" ./cmd/astrorder-agent
+run_clean "Build astrorder-sessiond${exe_ext} (${target})" "$daemon_dir" "GOOS=${target_goos}" "GOARCH=${target_goarch}" "CGO_ENABLED=0" "$go_bin" build -trimpath -ldflags "$daemon_ldflags" -o "$partial_native/astrorder-sessiond${exe_ext}" ./cmd/astrorder-sessiond
+run_clean "Build astrorder-app${exe_ext} (${target})" "$app_dir" "GOOS=${target_goos}" "GOARCH=${target_goarch}" "CGO_ENABLED=0" "$go_bin" build -trimpath -ldflags "$app_ldflags" -o "$partial_native/astrorder-app${exe_ext}" ./cmd/astrorder-app
+run_clean "Build astrorderctl${exe_ext} (${target})" "$app_dir" "GOOS=${target_goos}" "GOARCH=${target_goarch}" "CGO_ENABLED=0" "$go_bin" build -trimpath -ldflags "$app_ldflags" -o "$partial_native/astrorderctl${exe_ext}" ./cmd/astrorderctl
+run_clean "Build astrorder-agent${exe_ext} (${target})" "$app_dir" "GOOS=${target_goos}" "GOARCH=${target_goarch}" "CGO_ENABLED=0" "$go_bin" build -trimpath -ldflags "$app_ldflags" -o "$partial_native/astrorder-agent${exe_ext}" ./cmd/astrorder-agent
 
-run_clean "Build astrorder-helper.exe" "$app_dir" "GOOS=windows" "GOARCH=amd64" "CGO_ENABLED=0" "$go_bin" build -trimpath -o "$partial_native/astrorder-helper.exe" ./cmd/astrorder-helper
-run_clean "Build astrorder-model-helper.exe" "$daemon_dir" "GOOS=windows" "GOARCH=amd64" "CGO_ENABLED=0" "$go_bin" build -trimpath -o "$partial_native/astrorder-model-helper.exe" ./cmd/astrorder-model-helper
-run_clean "Build astrorder-memory-helper.exe" "$app_dir" "GOOS=windows" "GOARCH=amd64" "CGO_ENABLED=0" "$go_bin" build -trimpath -o "$partial_native/astrorder-memory-helper.exe" ./cmd/astrorder-memory-helper
+run_clean "Build astrorder-helper${exe_ext} (${target})" "$app_dir" "GOOS=${target_goos}" "GOARCH=${target_goarch}" "CGO_ENABLED=0" "$go_bin" build -trimpath -o "$partial_native/astrorder-helper${exe_ext}" ./cmd/astrorder-helper
+run_clean "Build astrorder-model-helper${exe_ext} (${target})" "$daemon_dir" "GOOS=${target_goos}" "GOARCH=${target_goarch}" "CGO_ENABLED=0" "$go_bin" build -trimpath -o "$partial_native/astrorder-model-helper${exe_ext}" ./cmd/astrorder-model-helper
+run_clean "Build astrorder-memory-helper${exe_ext} (${target})" "$app_dir" "GOOS=${target_goos}" "GOARCH=${target_goarch}" "CGO_ENABLED=0" "$go_bin" build -trimpath -o "$partial_native/astrorder-memory-helper${exe_ext}" ./cmd/astrorder-memory-helper
 
 for helper_arch in amd64 arm64; do
   helper_platform="linux-$helper_arch"
@@ -146,25 +207,25 @@ for helper_arch in amd64 arm64; do
   run_clean "Build model helper for $helper_platform" "$daemon_dir" \
     "GOOS=linux" "GOARCH=$helper_arch" "CGO_ENABLED=0" "$go_bin" build -trimpath \
     -o "$partial_native/helpers/$helper_platform/astrorder-model-helper" ./cmd/astrorder-model-helper
-  (cd -- "$partial_dir/helpers/$helper_platform" && sha256sum --text astrorder-model-helper > SHA256SUMS)
+  (cd -- "$partial_dir/helpers/$helper_platform" && sha256_file astrorder-model-helper > SHA256SUMS)
   run_clean "Build target helper for $helper_platform" "$app_dir" \
     "GOOS=linux" "GOARCH=$helper_arch" "CGO_ENABLED=0" "$go_bin" build -trimpath \
     -o "$partial_native/helpers/$helper_platform/astrorder-helper" ./cmd/astrorder-helper
   run_clean "Build session CLI for $helper_platform" "$app_dir" \
-    "GOOS=linux" "GOARCH=$helper_arch" "CGO_ENABLED=0" "$go_bin" build -trimpath \
+    "GOOS=linux" "GOARCH=$helper_arch" "CGO_ENABLED=0" "$go_bin" build -trimpath -ldflags "$app_ldflags" \
     -o "$partial_native/helpers/$helper_platform/astrorder-agent" ./cmd/astrorder-agent
 done
 
 (
   cd -- "$partial_dir"
-  sha256sum \
-    astrorder-sessiond.exe \
-    astrorder-app.exe \
-    astrorderctl.exe \
-    astrorder-agent.exe \
-    astrorder-helper.exe \
-    astrorder-model-helper.exe \
-    astrorder-memory-helper.exe \
+  sha256_file \
+    "astrorder-sessiond${exe_ext}" \
+    "astrorder-app${exe_ext}" \
+    "astrorderctl${exe_ext}" \
+    "astrorder-agent${exe_ext}" \
+    "astrorder-helper${exe_ext}" \
+    "astrorder-model-helper${exe_ext}" \
+    "astrorder-memory-helper${exe_ext}" \
     helpers/linux-amd64/astrorder-model-helper \
     helpers/linux-arm64/astrorder-model-helper \
     helpers/linux-amd64/astrorder-helper \

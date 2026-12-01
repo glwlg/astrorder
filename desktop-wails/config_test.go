@@ -41,3 +41,13 @@ func TestLoadConfigPackagedVsDevSeparation(t *testing.T) {
 		t.Fatalf("expected dev config to reject production state directory %q", wantPackagedState)
 	}
 }
+
+func TestResolvePackagedRootDirMacAppBundle(t *testing.T) {
+	bundle := filepath.Join(t.TempDir(), "Astrorder.app")
+	exe := filepath.Join(bundle, "Contents", "MacOS", "Astrorder")
+	got := resolvePackagedRootDir(exe)
+	want := filepath.Join(bundle, "Contents", "Resources", "server")
+	if got != want {
+		t.Fatalf("resolvePackagedRootDir(%q) = %q, want %q", exe, got, want)
+	}
+}

@@ -16,11 +16,6 @@ import (
 	"golang.org/x/sys/windows/registry"
 )
 
-type StartupSettings struct {
-	Available bool `json:"available"`
-	Enabled   bool `json:"enabled"`
-}
-
 const runRegistryKey = `Software\Microsoft\Windows\CurrentVersion\Run`
 const appRegistryName = "Astrorder"
 
@@ -70,7 +65,7 @@ func setStartupEnabled(isPackaged bool, enabled bool) (StartupSettings, error) {
 	return StartupSettings{Available: true, Enabled: false}, nil
 }
 
-func setClipboardFilesWindows(paths []string) (bool, error) {
+func setClipboardFilesPlatform(paths []string) (bool, error) {
 	var valid []string
 	for _, p := range paths {
 		trimmed := strings.TrimSpace(p)
@@ -118,4 +113,42 @@ if ($strCol.Count -gt 0) {
 		return false, err
 	}
 	return strings.Contains(stdout.String(), "OK"), nil
+}
+
+func (s *ShellService) notifyPlatform(title, body string, paths ...string) (bool, error) {
+	// Agent-controlled text reaches PowerShell only through environment
+	// variables; it is never interpolated into the script source.
+	launch := ""
+	if len(paths) > 0 && paths[0] != "" {
+		var err error
+		launch, err = s.notificationLaunchURL(paths[0])
+		if err != nil {
+			return false, err
+		}
+	}
+	const psScript = `
+$ErrorActionPreference = 'Stop'
+[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null
+$template = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02)
+$textNodes = $template.GetElementsByTagName("text")
+$textNodes.Item(0).AppendChild($template.CreateTextNode($env:ASTRORDER_TOAST_TITLE)) > $null
+$textNodes.Item(1).AppendChild($template.CreateTextNode($env:ASTRORDER_TOAST_BODY)) > $null
+if ($env:ASTRORDER_TOAST_URL) {
+  $template.DocumentElement.SetAttribute("activationType", "protocol")
+  $template.DocumentElement.SetAttribute("launch", $env:ASTRORDER_TOAST_URL)
+}
+$toast = [Windows.UI.Notifications.ToastNotification]::new($template)
+$notifier = [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier("com.astrorder.desktop")
+if ($notifier.Setting -ne [Windows.UI.Notifications.NotificationSetting]::Enabled) { throw 'Windows 通知已被禁用，请检查系统通知设置。' }
+$notifier.Show($toast)
+`
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, filepath.Join(os.Getenv("SystemRoot"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), "-NoProfile", "-NonInteractive", "-STA", "-Command", psScript)
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
+	cmd.Env = append(os.Environ(), "ASTRORDER_TOAST_TITLE="+title, "ASTRORDER_TOAST_BODY="+body, "ASTRORDER_TOAST_URL="+launch)
+	if err := cmd.Run(); err != nil {
+		return false, fmt.Errorf("Windows 通知发送失败，请检查系统通知设置: %w", err)
+	}
+	return true, nil
 }

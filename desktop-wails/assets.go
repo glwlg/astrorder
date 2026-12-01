@@ -8,7 +8,9 @@ import (
 	"io/fs"
 	"net/http"
 	"net/http/httputil"
+	"os"
 	"path"
+	"runtime"
 	"strings"
 	"time"
 
@@ -28,9 +30,18 @@ const bridgeTemplate = `import * as svc from '/bindings/astrorder.dev/desktop/de
 import { installFilePaths, resolvePreviewImages } from '/desktop-files.js';
 import { installExternalLinks } from '/desktop-links.js';
 window.__ASTRORDER_BACKEND_HOST__ = %s;
+const desktopPlatform = %s;
+const desktopArch = %s;
+const desktopVersion = %s;
+const desktopPid = %d;
 const getPathForFile = installFilePaths(window);
 
 window.astrorderDesktop = Object.freeze({
+  platform: desktopPlatform,
+  arch: desktopArch,
+  version: desktopVersion,
+  desktopPid,
+  info: () => svc.Info(),
   getPathForFile,
   openPreview: async (payload) => svc.OpenPreview({ images: await resolvePreviewImages(payload.images, window), index: payload.index ?? 0 }),
   status: () => svc.Status(),
@@ -61,6 +72,7 @@ window.astrorderDesktop = Object.freeze({
 installExternalLinks(window, window.astrorderDesktop.openExternal);
 document.documentElement.classList.add('is-desktop-app');
 document.documentElement.classList.add('has-custom-titlebar');
+document.documentElement.classList.add('platform-' + desktopPlatform);
 // No-op unless the shell was started with --smoke-report.
 void svc.ReportReady();
 `
@@ -70,8 +82,11 @@ func bridgeScript(cfg Config) []byte {
 	if cfg.Backend != nil {
 		host = cfg.Backend.Host
 	}
-	encoded, _ := json.Marshal(host)
-	return []byte(fmt.Sprintf(bridgeTemplate, encoded))
+	encodedHost, _ := json.Marshal(host)
+	encodedPlatform, _ := json.Marshal(runtime.GOOS)
+	encodedArch, _ := json.Marshal(runtime.GOARCH)
+	encodedVersion, _ := json.Marshal(appVersion)
+	return []byte(fmt.Sprintf(bridgeTemplate, encodedHost, encodedPlatform, encodedArch, encodedVersion, os.Getpid()))
 }
 
 func injectBridge(index []byte) ([]byte, error) {

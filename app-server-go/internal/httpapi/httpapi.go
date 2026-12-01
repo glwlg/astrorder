@@ -37,6 +37,7 @@ import (
 	"astrorder.dev/app-server/internal/browser"
 	"astrorder.dev/app-server/internal/checkpoints"
 	"astrorder.dev/app-server/internal/search"
+	"astrorder.dev/app-server/internal/buildinfo"
 	"astrorder.dev/app-server/internal/capabilities"
 	"astrorder.dev/app-server/internal/colab"
 	"astrorder.dev/app-server/internal/config"
@@ -1206,8 +1207,14 @@ func (a *api) allowPluginRequest(response http.ResponseWriter, request *http.Req
 }
 
 func serveHealth(_ *api, response http.ResponseWriter, _ *http.Request) {
+	info := buildinfo.Current()
 	writeJSON(response, http.StatusOK, map[string]any{
-		"status": "ok", "service": "astrorder", "protocol_version": protocolVersion,
+		"status":           "ok",
+		"service":          "astrorder",
+		"protocol_version": protocolVersion,
+		"version":          info.Version,
+		"platform":         info.Platform,
+		"arch":             info.Arch,
 	})
 }
 

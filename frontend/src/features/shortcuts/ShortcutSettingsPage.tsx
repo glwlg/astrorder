@@ -2,6 +2,7 @@ import { Alert, Button, Card, Group, Kbd, Stack, Text, TextInput, Title } from '
 import { IconChevronRight, IconInfoCircle, IconKeyboard } from '@tabler/icons-react'
 import { useState } from 'react'
 import { shortcutActions, shortcutFromEvent, useShortcutStore, type ShortcutAction } from './shortcuts'
+import { formatShortcutForDisplay } from '../../desktop/platform'
 import { useSettingsMode } from '../settings/settingsMode'
 
 const ADVANCED_ONLY_SHORTCUT_IDS = new Set<ShortcutAction>([
@@ -75,7 +76,7 @@ export function ShortcutSettingsPage() {
                 {editing === action.id ? (
                   <Group gap="xs" data-shortcut-recording="true">
                     <TextInput
-                      autoFocus readOnly value={candidate} placeholder="请按下组合键"
+                      autoFocus readOnly value={candidate ? formatShortcutForDisplay(candidate) : ''} placeholder="请按下组合键"
                       aria-label={`录入${action.label}快捷键`}
                       onKeyDown={event => {
                         if (event.key === 'Tab') return
@@ -95,7 +96,7 @@ export function ShortcutSettingsPage() {
                   </Group>
                 ) : (
                   <Group gap="sm">
-                    {bindings[action.id] ? <Kbd>{bindings[action.id]}</Kbd> : <Text size="xs" c="dimmed">未设置</Text>}
+                    {bindings[action.id] ? <Kbd>{formatShortcutForDisplay(bindings[action.id])}</Kbd> : <Text size="xs" c="dimmed">未设置</Text>}
                     <Button size="xs" variant="light" aria-label={`修改${action.label}快捷键`} onClick={() => { setEditing(action.id); setCandidate(''); setError(null) }}>修改</Button>
                     <Button size="xs" variant="subtle" color="gray" disabled={!bindings[action.id]} aria-label={`停用${action.label}快捷键`} onClick={() => update(action.id, null)}>停用</Button>
                   </Group>

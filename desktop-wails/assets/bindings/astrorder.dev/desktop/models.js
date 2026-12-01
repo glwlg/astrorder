@@ -19,6 +19,21 @@
  */
 
 /**
+ * @typedef {Object} ShellInfo
+ * @property {string} framework
+ * @property {string} version
+ * @property {string} [commit]
+ * @property {string} platform
+ * @property {string} arch
+ * @property {number} [desktopPid]
+ * @property {boolean} packaged
+ * @property {boolean} backendConfigured
+ * @property {string} stateDir
+ * @property {string} [rootDir]
+ * @property {boolean} kernelManagement
+ */
+
+/**
  * @typedef {Object} StartupSettings
  * @property {boolean} available
  * @property {boolean} enabled

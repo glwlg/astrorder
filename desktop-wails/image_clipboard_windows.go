@@ -14,7 +14,7 @@ var clipboardUser32 = windows.NewLazySystemDLL("user32.dll")
 var clipboardKernel32 = windows.NewLazySystemDLL("kernel32.dll")
 
 // CF_DIB stores a BITMAPINFOHEADER followed by bottom-up BGRA pixels.
-func copyImageWindows(img image.Image, owner uintptr) (bool, error) {
+func copyImageToClipboard(img image.Image, owner uintptr) (bool, error) {
 	bounds := img.Bounds()
 	width, height := bounds.Dx(), bounds.Dy()
 	size := 40 + width*height*4

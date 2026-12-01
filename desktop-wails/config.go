@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -17,36 +18,71 @@ type Config struct {
 	Packaged bool
 }
 
+func resolvePackagedRootDir(exe string) string {
+	exeDir := filepath.Dir(exe)
+	// macOS bundle layout: Astrorder.app/Contents/MacOS/Astrorder -> Contents/Resources/server
+	if runtime.GOOS == "darwin" || (strings.EqualFold(filepath.Base(exeDir), "MacOS") && strings.EqualFold(filepath.Base(filepath.Dir(exeDir)), "Contents")) {
+		bundleServer := filepath.Join(filepath.Dir(exeDir), "Resources", "server")
+		if info, err := os.Stat(bundleServer); err == nil && info.IsDir() {
+			return bundleServer
+		}
+		if strings.EqualFold(filepath.Base(exeDir), "MacOS") {
+			return bundleServer
+		}
+	}
+	return filepath.Join(exeDir, "server")
+}
+
+func defaultStateBaseDir() (string, error) {
+	if local := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); local != "" {
+		return local, nil
+	}
+	if runtime.GOOS == "windows" {
+		return "", fmt.Errorf("LOCALAPPDATA is required; pass --state-dir explicitly")
+	}
+	if cfgDir, err := os.UserConfigDir(); err == nil && strings.TrimSpace(cfgDir) != "" {
+		return cfgDir, nil
+	}
+	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+		if runtime.GOOS == "darwin" {
+			return filepath.Join(home, "Library", "Application Support"), nil
+		}
+		return filepath.Join(home, ".local", "share"), nil
+	}
+	return "", fmt.Errorf("state base directory is unavailable; pass --state-dir explicitly")
+}
+
 func loadConfig(backend, stateDir string, packaged bool) (Config, error) {
 	root, err := filepath.Abs("..")
 	if err != nil {
 		root = "."
 	}
 	if packaged {
-		// Packaged layout: <install>/Astrorder.exe with kernels under <install>/server.
+		// Packaged layout: <install>/Astrorder.exe -> <install>/server on Windows,
+		// or Astrorder.app/Contents/MacOS/Astrorder -> Contents/Resources/server on macOS.
 		exe, err := os.Executable()
 		if err == nil {
-			root = filepath.Join(filepath.Dir(exe), "server")
+			root = resolvePackagedRootDir(exe)
 		}
 	}
 
+	baseDir, baseErr := defaultStateBaseDir()
 	if stateDir == "" {
-		local := os.Getenv("LOCALAPPDATA")
-		if local == "" {
-			return Config{}, fmt.Errorf("LOCALAPPDATA is required; pass --state-dir explicitly")
+		if baseErr != nil {
+			return Config{}, baseErr
 		}
 		if packaged {
-			stateDir = filepath.Join(local, "Astrorder")
+			stateDir = filepath.Join(baseDir, "Astrorder")
 		} else {
-			stateDir = filepath.Join(local, "Astrorder-Wails-Dev")
+			stateDir = filepath.Join(baseDir, "Astrorder-Wails-Dev")
 		}
 	}
 	absolute, err := filepath.Abs(stateDir)
 	if err != nil {
 		return Config{}, err
 	}
-	if !packaged {
-		production := filepath.Join(os.Getenv("LOCALAPPDATA"), "Astrorder")
+	if !packaged && baseDir != "" {
+		production := filepath.Join(baseDir, "Astrorder")
 		rel, err := filepath.Rel(production, absolute)
 		if err != nil {
 			return Config{}, err
