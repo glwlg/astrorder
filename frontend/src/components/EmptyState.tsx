@@ -1,11 +1,11 @@
-import { IconSparkles } from '@tabler/icons-react'
 import { Center, Paper, Stack, Text, Title } from '@mantine/core'
 import { SpotlightCard } from './animations/SpotlightCard'
+import { SparkleIcon } from './workbenchIcons'
 
 export function EmptyState({
   title,
   description,
-  icon = <IconSparkles size={30} stroke={1.5} />,
+  icon = <SparkleIcon size={38} />,
 }: {
   title: string
   description: string

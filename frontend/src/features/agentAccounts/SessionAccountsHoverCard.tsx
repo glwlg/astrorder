@@ -61,12 +61,12 @@ function PlatformPreview({ platform, environment, machine, busy, error, onSwitch
   platform: AccountPlatform; environment: string; machine: string; busy: boolean; error?: string; onSwitch: (account: AgyAccount, unsaved: boolean) => void
 }) {
   const meta = accountPlatformMeta(platform)
-  const { accounts, state, rows, quotas, quotaPaused, refresh, refreshing } = useAgyAccountOverview(environment, platform)
+  const { accounts, state, rows, quotas, quotaPaused, quotaCurrentOnly, refresh, refreshing } = useAgyAccountOverview(environment, platform)
   return <>
     <header className="session-account-heading">
       <AgentBrandIcon kind={platform} size={22} />
       <strong>{quotaPaused ? `${meta.label} 账号` : `${meta.label} 额度`}</strong><small title={machine}>{machine}</small>
-      {!quotaPaused && <Button variant="subtle" size="compact-sm" loading={refreshing} disabled={busy} onClick={() => void refresh('all')}>刷新额度</Button>}
+      {!quotaPaused && <Button variant="subtle" size="compact-sm" loading={refreshing} disabled={busy} onClick={() => void refresh(quotaCurrentOnly ? 'current' : 'all')}>刷新额度</Button>}
     </header>
     <div className="session-account-scroll">
       {quotaPaused && <p className="agy-account-muted">AGY 额度查询已暂停，仍可快速切换账号。</p>}
@@ -92,7 +92,7 @@ function PlatformPreview({ platform, environment, machine, busy, error, onSwitch
           {!quotaPaused && quota.isFetching && <small role="status">正在读取最新额度…</small>}
           {!quotaPaused && quota.error && <small role="status">刷新失败：{quota.error.message}</small>}
           {quotaPaused ? null : state.data?.quota_supported === false ? <small>此目标不支持刷新额度</small> :
-            !quota.data && !quota.isFetching && !quota.error && <small>尚未刷新</small>}
+            !quota.data && !quota.isFetching && !quota.error && <small>{quotaCurrentOnly && !account.current ? '切换后可查看额度' : '尚未刷新'}</small>}
         </li>
       })}</ul>
     </div>

@@ -48,6 +48,13 @@ import {
   type SqlBatchConfirmRequest,
   type SqlBatchConfirmStep,
 } from './SqlExecuteConfirmModal'
+import {
+  buildSqlFileStatusEntryKey,
+  collectSqlWorkspaceRoots,
+  resolveCanonicalSqlFileKey,
+  resolveSqlFileScopeKey,
+  useSqlFileStatusStore,
+} from './sqlFileStatusStore'
 import { classifySql } from './sqlSafety'
 import type { useInlineSqlExecutor } from './useInlineSqlExecutor'
 import './inlineSql.css'
@@ -55,14 +62,18 @@ import './inlineSql.css'
 function findLiveRunForStep(
   step: SqlRunbookStep,
   runs: Record<string, InlineSqlRunRecord>,
+  targetId?: string,
 ): InlineSqlRunRecord | undefined {
-  if (runs[step.runKey]) return runs[step.runKey]
+  const matchesTarget = (rec: InlineSqlRunRecord) =>
+    rec.running || !targetId || targetId === '__unbound__' || rec.target.id === targetId
+  const direct = runs[step.runKey]
+  if (direct && matchesTarget(direct)) return direct
   if (step.kind === 'file' && step.sourcePath) {
     const want = `file:${normalizeComparableSqlPath(step.sourcePath)}`
     for (const [key, rec] of Object.entries(runs)) {
       if (key.startsWith('file:')) {
         const norm = `file:${normalizeComparableSqlPath(key.slice(5))}`
-        if (norm === want) return rec
+        if (norm === want && matchesTarget(rec)) return rec
       }
     }
   }
@@ -81,6 +92,7 @@ export interface SqlRunbookCardProps {
   session?: Session | null
   messageKey: string
   hasDatabaseTool?: boolean
+  resolvedPaths?: Record<string, string> | null
 }
 
 export function SqlRunbookCard({
@@ -89,11 +101,40 @@ export function SqlRunbookCard({
   session,
   messageKey,
   hasDatabaseTool = true,
+  resolvedPaths,
 }: SqlRunbookCardProps) {
   const storageKey = useMemo(
     () => buildRunbookStorageKey(session?.id, messageKey),
     [session?.id, messageKey],
   )
+
+  const sqlFileStatuses = useSqlFileStatusStore((s) => s.entries)
+  const setSqlFileStatus = useSqlFileStatusStore((s) => s.setFileStatus)
+  const clearSqlFileStatus = useSqlFileStatusStore((s) => s.clearFileStatus)
+  const clearSqlFileStatuses = useSqlFileStatusStore((s) => s.clearFileStatuses)
+
+  const fileStatusScopeKey = useMemo(
+    () => sqlExec.fileStatusScopeKey || resolveSqlFileScopeKey(sqlExec.identity, session),
+    [sqlExec.fileStatusScopeKey, sqlExec.identity, session],
+  )
+  const workspaceRoots = useMemo(
+    () => sqlExec.workspaceRoots || collectSqlWorkspaceRoots(session),
+    [sqlExec.workspaceRoots, session],
+  )
+  const stepFileKeys = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const step of steps) {
+      if (step.kind !== 'file') continue
+      const key = resolveCanonicalSqlFileKey({
+        sourcePath: step.sourcePath,
+        displayPath: step.displayPath,
+        workspaceRoots,
+        resolvedPaths,
+      })
+      if (key) map.set(step.persistKey, key)
+    }
+    return map
+  }, [resolvedPaths, steps, workspaceRoots])
 
   const [collapsed, setCollapsed] = useState(false)
   const [stepStates, setStepStates] = useState<RunbookPersistedMap>(() =>
@@ -111,6 +152,13 @@ export function SqlRunbookCard({
     prepared: PreparedPipelineStep[]
   } | null>(null)
   const [sentNotice, setSentNotice] = useState(false)
+
+  const activeTarget = sqlExec.activeTarget
+  const targetLocked = preparingPipeline || pipelineRunning
+  const displayTarget = targetLocked && lockedPipelineTarget ? lockedPipelineTarget : activeTarget
+  const effectiveTargetId = displayTarget?.id || '__unbound__'
+  const isProd = Boolean(displayTarget?.is_prod)
+  const targetLabel = displayTarget ? formatTargetLabel(displayTarget) : '关联数据库'
 
   const lastSyncedSigRef = useRef<Record<string, string>>({})
   const pipelineAbortedRef = useRef(false)
@@ -148,13 +196,15 @@ export function SqlRunbookCard({
     [storageKey],
   )
 
-  // Sync live inline or single-step runs from useInlineSqlExecutor into Runbook Card & sessionStorage
+  // Sync live inline or single-step snippet runs into message-scoped sessionStorage.
+  // File step executions are persisted directly by canonical path + target DB in sqlFileStatusStore.
   useEffect(() => {
     let changed = false
     const updates: RunbookPersistedMap = {}
 
     for (const step of steps) {
-      const liveRun = findLiveRunForStep(step, sqlExec.runs)
+      if (step.kind !== 'snippet') continue
+      const liveRun = findLiveRunForStep(step, sqlExec.runs, displayTarget?.id)
       if (!liveRun || liveRun.running) continue
       const sig = `${liveRun.queryId || liveRun.startedAt}:${liveRun.error || ''}:${liveRun.result?.ok ?? ''}:${liveRun.result?.total_elapsed_ms ?? ''}`
       if (lastSyncedSigRef.current[step.persistKey] === sig) continue
@@ -166,26 +216,49 @@ export function SqlRunbookCard({
     if (changed) {
       updateStepStates((prev) => ({ ...prev, ...updates }))
     }
-  }, [sqlExec.runs, steps, updateStepStates])
+  }, [displayTarget?.id, sqlExec.runs, steps, updateStepStates])
+
+  const getStepPersistedState = useCallback(
+    (step: SqlRunbookStep): PersistedRunbookStepState | undefined => {
+      const localState = stepStates[step.persistKey]
+      if (step.kind !== 'file') {
+        return localState
+      }
+      const canonicalKey = stepFileKeys.get(step.persistKey)
+      const fileState = canonicalKey
+        ? sqlFileStatuses[buildSqlFileStatusEntryKey(fileStatusScopeKey, effectiveTargetId, canonicalKey)]
+        : undefined
+      if (fileState?.status === 'succeeded') {
+        return fileState
+      }
+      if (fileState && localState) {
+        const localTs = localState.completedAt ?? 0
+        const fileTs = fileState.updatedAt ?? fileState.completedAt ?? 0
+        return localTs >= fileTs ? localState : fileState
+      }
+      return fileState || localState
+    },
+    [effectiveTargetId, fileStatusScopeKey, sqlFileStatuses, stepFileKeys, stepStates],
+  )
 
   const getStepStatus = useCallback(
     (step: SqlRunbookStep): RunbookStepStatus => {
-      const liveRun = findLiveRunForStep(step, sqlExec.runs)
+      const liveRun = findLiveRunForStep(step, sqlExec.runs, displayTarget?.id)
       if (liveRun?.running || sqlExec.loadingFileKey === step.runKey) {
         return 'running'
       }
-      const persisted = stepStates[step.persistKey]
+      const persisted = getStepPersistedState(step)
       if (persisted?.status) {
         return persisted.status
       }
       return 'pending'
     },
-    [sqlExec.loadingFileKey, sqlExec.runs, stepStates],
+    [displayTarget?.id, getStepPersistedState, sqlExec.loadingFileKey, sqlExec.runs],
   )
 
   const getStepRisk = useCallback(
     (step: SqlRunbookStep): { risk: SqlStepRiskHint; estimated: boolean } => {
-      const liveRun = findLiveRunForStep(step, sqlExec.runs)
+      const liveRun = findLiveRunForStep(step, sqlExec.runs, displayTarget?.id)
       if (liveRun?.result?.classification) {
         return {
           risk: liveRun.result.classification.read_only_allowed
@@ -203,13 +276,13 @@ export function SqlRunbookCard({
           estimated: false,
         }
       }
-      const persisted = stepStates[step.persistKey]
+      const persisted = getStepPersistedState(step)
       if (persisted?.riskLevel) {
         return { risk: persisted.riskLevel, estimated: false }
       }
       return { risk: step.riskHint, estimated: Boolean(step.riskEstimated) }
     },
-    [loadedSqlMap, sqlExec.runs, stepStates],
+    [displayTarget?.id, getStepPersistedState, loadedSqlMap, sqlExec.runs],
   )
 
   const summaryItems = useMemo<RunbookSummaryStepInput[]>(
@@ -217,10 +290,10 @@ export function SqlRunbookCard({
       steps.map((step) => ({
         step,
         status: getStepStatus(step),
-        persisted: stepStates[step.persistKey],
-        liveRun: findLiveRunForStep(step, sqlExec.runs),
+        persisted: getStepPersistedState(step),
+        liveRun: findLiveRunForStep(step, sqlExec.runs, displayTarget?.id),
       })),
-    [getStepStatus, sqlExec.runs, stepStates, steps],
+    [displayTarget?.id, getStepPersistedState, getStepStatus, sqlExec.runs, steps],
   )
 
   const succeededCount = summaryItems.filter((it) => it.status === 'succeeded').length
@@ -237,14 +310,39 @@ export function SqlRunbookCard({
   )
   const executedOrSkippedCount = succeededCount + failedCount + skippedCount
 
-  const activeTarget = sqlExec.activeTarget
-  const targetLocked = preparingPipeline || pipelineRunning
-  const displayTarget = targetLocked && lockedPipelineTarget ? lockedPipelineTarget : activeTarget
-  const isProd = Boolean(displayTarget?.is_prod)
-  const targetLabel = displayTarget ? formatTargetLabel(displayTarget) : '关联数据库'
-
   const toggleCheckbox = (step: SqlRunbookStep, currentStatus: RunbookStepStatus) => {
     if (currentStatus === 'running' || pipelineRunning) return
+    if (step.kind === 'file') {
+      const canonicalKey = stepFileKeys.get(step.persistKey)
+      if (currentStatus === 'succeeded') {
+        if (canonicalKey) {
+          clearSqlFileStatus(fileStatusScopeKey, effectiveTargetId, canonicalKey)
+        }
+      } else if (canonicalKey) {
+        const existing = getStepPersistedState(step)
+        setSqlFileStatus(fileStatusScopeKey, effectiveTargetId, canonicalKey, {
+          ...existing,
+          status: 'succeeded',
+          summaryText:
+            existing?.status === 'succeeded' && existing.summaryText
+              ? existing.summaryText
+              : '手动勾选已完成',
+          error: undefined,
+          targetLabel: displayTarget ? formatTargetLabel(displayTarget) : existing?.targetLabel,
+          targetIsProd: displayTarget ? displayTarget.is_prod : existing?.targetIsProd,
+          manual: !existing?.elapsedMs,
+          completedAt: Date.now(),
+          sourcePath: step.sourcePath,
+        })
+      }
+      updateStepStates((prev) => {
+        if (!(step.persistKey in prev)) return prev
+        const next = { ...prev }
+        delete next[step.persistKey]
+        return next
+      })
+      return
+    }
     updateStepStates((prev) => {
       const next = { ...prev }
       if (currentStatus === 'succeeded') {
@@ -274,6 +372,7 @@ export function SqlRunbookCard({
         next[step.persistKey] = {
           status: 'skipped',
           summaryText: '已跳过',
+          completedAt: Date.now(),
         }
       }
       return next
@@ -283,13 +382,17 @@ export function SqlRunbookCard({
   const resetProgress = () => {
     if (anyRunning) return
     updateStepStates(() => ({}))
+    const fileKeys = Array.from(stepFileKeys.values())
+    if (fileKeys.length > 0) {
+      clearSqlFileStatuses(fileStatusScopeKey, effectiveTargetId, fileKeys)
+    }
     setExpandedSteps({})
   }
 
   const handleRunSingleStep = (step: SqlRunbookStep) => {
     if (pipelineRunning) return
     if (step.kind === 'file' && step.sourcePath) {
-      void sqlExec.triggerFileRun(step.sourcePath)
+      void sqlExec.triggerFileRun(step.sourcePath, step.displayPath)
       return
     }
     if (step.kind === 'snippet' && step.sql) {
@@ -316,11 +419,13 @@ export function SqlRunbookCard({
         for (let i = 0; i < prepared.length; i += 1) {
           const item = prepared[i]
           if (pipelineAbortedRef.current) {
+            const haltedAt = Date.now()
             const haltedUpdates: RunbookPersistedMap = {}
             for (let j = i; j < prepared.length; j += 1) {
               haltedUpdates[prepared[j].step.persistKey] = {
                 status: 'halted',
                 summaryText: '未执行',
+                completedAt: haltedAt,
               }
             }
             updateStepStates((prev) => ({ ...prev, ...haltedUpdates }))
@@ -333,6 +438,7 @@ export function SqlRunbookCard({
             sourceKind: item.step.kind,
             sourceLabel: item.step.kind === 'file' ? item.step.label : undefined,
             sourcePath: item.step.sourcePath,
+            displayPath: item.step.displayPath,
             target,
             confirmed,
             suppressConfirmModalOn428: true,
@@ -353,20 +459,41 @@ export function SqlRunbookCard({
           }
 
           if (outcome.status === 'ok') {
-            const nextState: PersistedRunbookStepState = outcome.record
-              ? recordToPersistedState(outcome.record)
-              : {
+            if (item.step.kind === 'file') {
+              const canonicalKey = stepFileKeys.get(item.step.persistKey)
+              if (canonicalKey && !outcome.record) {
+                setSqlFileStatus(fileStatusScopeKey, target.id, canonicalKey, {
                   status: 'succeeded',
                   summaryText: '执行完成',
                   targetLabel: formatTargetLabel(target),
                   targetIsProd: target.is_prod,
                   completedAt: Date.now(),
                   riskLevel: item.classification.risk_level,
-                }
-            updateStepStates((prev) => ({
-              ...prev,
-              [item.step.persistKey]: nextState,
-            }))
+                  sourcePath: item.step.sourcePath,
+                })
+              }
+              updateStepStates((prev) => {
+                if (!(item.step.persistKey in prev)) return prev
+                const next = { ...prev }
+                delete next[item.step.persistKey]
+                return next
+              })
+            } else {
+              const nextState: PersistedRunbookStepState = outcome.record
+                ? recordToPersistedState(outcome.record)
+                : {
+                    status: 'succeeded',
+                    summaryText: '执行完成',
+                    targetLabel: formatTargetLabel(target),
+                    targetIsProd: target.is_prod,
+                    completedAt: Date.now(),
+                    riskLevel: item.classification.risk_level,
+                  }
+              updateStepStates((prev) => ({
+                ...prev,
+                [item.step.persistKey]: nextState,
+              }))
+            }
             continue
           }
 
@@ -375,6 +502,7 @@ export function SqlRunbookCard({
             outcome.status === 'cancelled'
               ? '已取消执行'
               : outcome.error || outcome.record?.error || '执行 SQL 失败'
+          const failedAt = Date.now()
           const failedState: PersistedRunbookStepState = outcome.record
             ? { ...recordToPersistedState(outcome.record), status: 'failed', error: errMessage }
             : {
@@ -383,19 +511,36 @@ export function SqlRunbookCard({
                 error: errMessage,
                 targetLabel: formatTargetLabel(target),
                 targetIsProd: target.is_prod,
-                completedAt: Date.now(),
+                completedAt: failedAt,
                 riskLevel: item.classification.risk_level,
               }
-          const haltUpdates: RunbookPersistedMap = {
-            [item.step.persistKey]: failedState,
+          const haltUpdates: RunbookPersistedMap = {}
+          if (item.step.kind === 'file' && outcome.status !== 'cancelled') {
+            const canonicalKey = stepFileKeys.get(item.step.persistKey)
+            if (canonicalKey && !outcome.record) {
+              setSqlFileStatus(fileStatusScopeKey, target.id, canonicalKey, {
+                ...failedState,
+                status: 'failed',
+                sourcePath: item.step.sourcePath,
+              })
+            }
+          } else {
+            haltUpdates[item.step.persistKey] = failedState
           }
           for (let j = i + 1; j < prepared.length; j += 1) {
             haltUpdates[prepared[j].step.persistKey] = {
               status: 'halted',
               summaryText: '未执行',
+              completedAt: failedAt,
             }
           }
-          updateStepStates((prev) => ({ ...prev, ...haltUpdates }))
+          updateStepStates((prev) => {
+            const next = { ...prev, ...haltUpdates }
+            if (item.step.kind === 'file' && outcome.status !== 'cancelled') {
+              delete next[item.step.persistKey]
+            }
+            return next
+          })
           setExpandedSteps((prev) => ({ ...prev, [item.step.persistKey]: true }))
           break
         }
@@ -405,7 +550,7 @@ export function SqlRunbookCard({
         setLockedPipelineTarget(null)
       }
     },
-    [sqlExec, updateStepStates],
+    [fileStatusScopeKey, setSqlFileStatus, sqlExec, stepFileKeys, updateStepStates],
   )
 
   const handleStartPipeline = async () => {
@@ -444,21 +589,32 @@ export function SqlRunbookCard({
             const errMsg = `读取 ${step.label} 失败：${
               err instanceof Error ? err.message : '请确认文件存在且有权限读取'
             }`
-            const haltUpdates: RunbookPersistedMap = {
-              [step.persistKey]: {
+            const failedAt = Date.now()
+            const canonicalKey = stepFileKeys.get(step.persistKey)
+            if (canonicalKey) {
+              setSqlFileStatus(fileStatusScopeKey, activeTarget.id, canonicalKey, {
                 status: 'failed',
                 summaryText: errMsg,
                 error: errMsg,
-                completedAt: Date.now(),
-              },
+                targetLabel: formatTargetLabel(activeTarget),
+                targetIsProd: activeTarget.is_prod,
+                completedAt: failedAt,
+                sourcePath: step.sourcePath,
+              })
             }
+            const haltUpdates: RunbookPersistedMap = {}
             for (let j = i + 1; j < runnableSteps.length; j += 1) {
               haltUpdates[runnableSteps[j].persistKey] = {
                 status: 'halted',
                 summaryText: '未执行',
+                completedAt: failedAt,
               }
             }
-            updateStepStates((prev) => ({ ...prev, ...haltUpdates }))
+            updateStepStates((prev) => {
+              const next = { ...prev, ...haltUpdates }
+              delete next[step.persistKey]
+              return next
+            })
             setExpandedSteps((prev) => ({ ...prev, [step.persistKey]: true }))
             notifications.show({ color: 'red', title: `读取 ${step.label} 失败`, message: errMsg })
             preflightFailed = true
@@ -468,21 +624,41 @@ export function SqlRunbookCard({
 
         if (!sqlText) {
           const errMsg = `${step.label} 内容为空`
-          const haltUpdates: RunbookPersistedMap = {
-            [step.persistKey]: {
+          const failedAt = Date.now()
+          const haltUpdates: RunbookPersistedMap = {}
+          if (step.kind === 'file') {
+            const canonicalKey = stepFileKeys.get(step.persistKey)
+            if (canonicalKey) {
+              setSqlFileStatus(fileStatusScopeKey, activeTarget.id, canonicalKey, {
+                status: 'failed',
+                summaryText: errMsg,
+                error: errMsg,
+                targetLabel: formatTargetLabel(activeTarget),
+                targetIsProd: activeTarget.is_prod,
+                completedAt: failedAt,
+                sourcePath: step.sourcePath,
+              })
+            }
+          } else {
+            haltUpdates[step.persistKey] = {
               status: 'failed',
               summaryText: errMsg,
               error: errMsg,
-              completedAt: Date.now(),
-            },
+              completedAt: failedAt,
+            }
           }
           for (let j = i + 1; j < runnableSteps.length; j += 1) {
             haltUpdates[runnableSteps[j].persistKey] = {
               status: 'halted',
               summaryText: '未执行',
+              completedAt: failedAt,
             }
           }
-          updateStepStates((prev) => ({ ...prev, ...haltUpdates }))
+          updateStepStates((prev) => {
+            const next = { ...prev, ...haltUpdates }
+            if (step.kind === 'file') delete next[step.persistKey]
+            return next
+          })
           preflightFailed = true
           return
         }

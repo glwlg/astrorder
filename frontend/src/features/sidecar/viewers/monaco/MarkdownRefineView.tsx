@@ -32,7 +32,8 @@ export interface MarkdownSection {
 export function splitMarkdownSections(markdown: string): MarkdownSection[] {
   const lines = markdown.replace(/\r\n/g, '\n').split('\n')
   const sections: MarkdownSection[] = []
-  let inFence = false
+  let fenceChar: '`' | '~' | null = null
+  let fenceLen = 0
   let curStart = 0
   let curHeading: string | undefined
   let curLevel: number | undefined
@@ -53,11 +54,21 @@ export function splitMarkdownSections(markdown: string): MarkdownSection[] {
 
   for (let i = 0; i < lines.length; i++) {
     const trimmed = lines[i].trim()
-    if (/^(`{3,}|~{3,})/.test(trimmed)) {
-      inFence = !inFence
+    if (!fenceChar) {
+      const openMatch = trimmed.match(/^(`{3,}|~{3,})/)
+      if (openMatch) {
+        fenceChar = openMatch[1][0] as '`' | '~'
+        fenceLen = openMatch[1].length
+        continue
+      }
+    } else {
+      const closeRe = new RegExp(`^${fenceChar}{${fenceLen},}\\s*$`)
+      if (closeRe.test(trimmed)) {
+        fenceChar = null
+        fenceLen = 0
+      }
       continue
     }
-    if (inFence) continue
     const headingMatch = trimmed.match(/^(#{1,4})\s+(.+)$/)
     if (headingMatch) {
       if (i > curStart) {
@@ -74,14 +85,25 @@ export function splitMarkdownSections(markdown: string): MarkdownSection[] {
   if (sections.length === 1 && !sections[0].heading && lines.length > 18) {
     const chunks: MarkdownSection[] = []
     let chunkStart = 0
-    let fenceOpen = false
+    let chunkFenceChar: '`' | '~' | null = null
+    let chunkFenceLen = 0
     for (let i = 0; i < lines.length; i++) {
       const trimmed = lines[i].trim()
-      if (/^(`{3,}|~{3,})/.test(trimmed)) {
-        fenceOpen = !fenceOpen
+      if (!chunkFenceChar) {
+        const openMatch = trimmed.match(/^(`{3,}|~{3,})/)
+        if (openMatch) {
+          chunkFenceChar = openMatch[1][0] as '`' | '~'
+          chunkFenceLen = openMatch[1].length
+          continue
+        }
+      } else {
+        const closeRe = new RegExp(`^${chunkFenceChar}{${chunkFenceLen},}\\s*$`)
+        if (closeRe.test(trimmed)) {
+          chunkFenceChar = null
+          chunkFenceLen = 0
+        }
         continue
       }
-      if (fenceOpen) continue
       if (trimmed === '' && i - chunkStart >= 8) {
         const slice = lines.slice(chunkStart, i).join('\n')
         if (slice.trim()) {

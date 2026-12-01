@@ -569,8 +569,27 @@ export function BotsPage() {
 
   const handleUploadInboxFiles = async (fileList: FileList | File[]) => {
     if (!selectedBot) return
-    const files = Array.from(fileList).filter((f) => f && f.size > 0)
-    if (files.length === 0) return
+    const rawFiles = Array.from(fileList).filter(Boolean)
+    if (rawFiles.length === 0) return
+    const files = rawFiles.filter((f) => f.size > 0)
+    if (files.length === 0) {
+      notifications.show({
+        color: 'orange',
+        title: '无法上传空文件或文件夹',
+        message: '所选文件内容为空（不支持直接拖拽文件夹，请打包为 .zip 后上传）。',
+      })
+      return
+    }
+    const maxSingleUploadBytes = 200 * 1024 * 1024
+    const oversized = files.find((f) => f.size > maxSingleUploadBytes)
+    if (oversized) {
+      notifications.show({
+        color: 'red',
+        title: '素材超过大小上限',
+        message: `「${oversized.name}」大小为 ${formatDeliverableSize(oversized.size)}，单次投递上限为 200 MB。`,
+      })
+      return
+    }
     setUploadingFiles(true)
     try {
       let sharedBatchId: string | undefined

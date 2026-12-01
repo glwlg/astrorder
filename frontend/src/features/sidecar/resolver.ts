@@ -47,6 +47,35 @@ export function splitPathAndLine(raw: string): { path: string; line?: number } {
   return { path: cleaned }
 }
 
+const EXTENSION_MEDIA_TYPES: Record<string, string> = {
+  '.glb': 'model/gltf-binary',
+  '.gltf': 'model/gltf+json',
+  '.obj': 'model/obj',
+  '.stl': 'model/stl',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.svg': 'image/svg+xml',
+  '.mp4': 'video/mp4',
+  '.webm': 'video/webm',
+  '.mov': 'video/quicktime',
+  '.mp3': 'audio/mpeg',
+  '.wav': 'audio/wav',
+  '.ogg': 'audio/ogg',
+  '.pdf': 'application/pdf',
+  '.html': 'text/html',
+  '.htm': 'text/html',
+}
+
+function inferMediaTypeFromFileName(fileName: string): string | undefined {
+  const lower = fileName.trim().toLowerCase()
+  const dot = lower.lastIndexOf('.')
+  if (dot <= 0) return undefined
+  return EXTENSION_MEDIA_TYPES[lower.slice(dot)]
+}
+
 export function resolveArtifactFromLocalPath(
   rawPath: string,
   session: Session,
@@ -77,6 +106,8 @@ export function resolveArtifactFromLocalPath(
     ? decodeURIComponent(options.name)
     : fullPath.split(/[\/\\]/).pop() || 'file'
 
+  const inferredMediaType = options?.mediaType || inferMediaTypeFromFileName(fileName)
+
   // 创建临时工件用于探测最佳 Viewer
   const dummyArtifact: ArtifactRef = {
     id: `local:${session.id}:${fullPath}`,
@@ -87,7 +118,7 @@ export function resolveArtifactFromLocalPath(
     kind: 'workspace_file',
     path: fullPath,
     readUrl: '',
-    mediaType: options?.mediaType || 'text/plain',
+    mediaType: inferredMediaType || 'text/plain',
     writable: false,
   }
 
@@ -120,7 +151,7 @@ export function resolveArtifactFromLocalPath(
     kind: 'workspace_file',
     path: fullPath,
     readUrl,
-    mediaType: matchedViewer?.mimeTypes?.[0] || options?.mediaType || 'text/plain',
+    mediaType: inferredMediaType || matchedViewer?.mimeTypes?.[0] || 'text/plain',
     writable: matchedViewer?.capabilities.canEdit ?? true,
     metadata: line ? { line } : undefined,
   }

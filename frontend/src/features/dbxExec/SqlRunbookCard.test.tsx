@@ -10,10 +10,10 @@ import * as databaseTool from '../sidecar/databaseTool'
 import { DBX_PLUGIN_ID, databaseToolRegistry } from '../sidecar/databaseTool'
 import { useProjectDbStore } from './projectDbStore'
 import {
-  buildRunbookStorageKey,
   extractSqlRunbookSteps,
   formatRunbookSummaryMarkdown,
 } from './runbookExtractor'
+import { SQL_FILE_STATUS_STORAGE_KEY, useSqlFileStatusStore } from './sqlFileStatusStore'
 
 const sampleSession: Session = {
   id: 'sess-opscore-runbook',
@@ -57,6 +57,8 @@ function makeOkResult(overrides: Partial<DbxExecuteResult> = {}): DbxExecuteResu
 describe('SqlRunbookCard & Multi-SQL Sequential Pipeline', () => {
   beforeEach(() => {
     window.sessionStorage.clear()
+    window.localStorage.clear()
+    useSqlFileStatusStore.getState().resetAll()
     databaseToolRegistry.register({
       id: DBX_PLUGIN_ID,
       implementationName: 'DBX',
@@ -129,6 +131,8 @@ describe('SqlRunbookCard & Multi-SQL Sequential Pipeline', () => {
   afterEach(() => {
     cleanup()
     window.sessionStorage.clear()
+    window.localStorage.clear()
+    useSqlFileStatusStore.getState().resetAll()
     databaseToolRegistry.unregister(DBX_PLUGIN_ID)
     vi.restoreAllMocks()
   })
@@ -371,9 +375,10 @@ describe('SqlRunbookCard & Multi-SQL Sequential Pipeline', () => {
     })
     expect(step1Checkbox).toBeChecked()
 
-    // Confirm persisted in sessionStorage under (sessionId, messageId)
-    const storageKey = buildRunbookStorageKey(sampleSession.id, 'msg-persist-1')
-    expect(window.sessionStorage.getItem(storageKey)).toContain('succeeded')
+    // Confirm persisted in localStorage by canonical file path + target DB
+    const stored = window.localStorage.getItem(SQL_FILE_STATUS_STORAGE_KEY)
+    expect(stored).toContain('rel:backend/migrations/001_check.sql')
+    expect(stored).toContain('succeeded')
 
     // Simulate switching sessions/tabs and returning (unmount & remount)
     unmount()
@@ -649,5 +654,271 @@ describe('SqlRunbookCard & Multi-SQL Sequential Pipeline', () => {
       expect(within(card).getByText('已完成 2/2')).toBeInTheDocument()
     })
     expect(targetBtn).not.toBeDisabled()
+  })
+
+  it('shares executed SQL file status across later messages, worktree/main path variants, and inline [已执行] buttons', async () => {
+    useProjectDbStore
+      .getState()
+      .setSessionTargetOverride('local-agy::sess-opscore-runbook', 'conn-prod::ops_metadata::')
+
+    vi.spyOn(databaseTool, 'readSqlText').mockImplementation(async (path) => {
+      if (path.endsWith('010_relay_hardening.sql')) {
+        return 'ALTER TABLE agent_maintenance_tasks ADD COLUMN IF NOT EXISTS download_url text;'
+      }
+      if (path.endsWith('record-applied.sql')) {
+        return "INSERT INTO agent_maintenance_schema_migrations(version) VALUES ('010');"
+      }
+      throw new Error(`unexpected path: ${path}`)
+    })
+    vi.spyOn(api, 'executeDbxSql').mockResolvedValue(
+      makeOkResult({
+        connection_id: 'conn-prod',
+        connection_name: 'ops@10.20.64.38',
+        database: 'ops_metadata',
+        is_prod: true,
+        classification: {
+          risk_level: 'destructive',
+          statement_count: 1,
+          primary_verb: 'ALTER',
+          read_only_allowed: false,
+        },
+        results: [{ index: 0, row_count: 0, affected_rows: 0, elapsed_ms: 226 }],
+        total_elapsed_ms: 226,
+      }),
+    )
+
+    // Message 1 (Day 1): references files in an isolated /tmp clone
+    const msg1 = [
+      '1. `backend/migrations/agent-maintenance/010_relay_hardening.sql`（[查看](file:///tmp/opscore-relay-hardening/backend/migrations/agent-maintenance/010_relay_hardening.sql)）',
+      '2. `backend/migrations/agent-maintenance/record-applied.sql`（[查看](file:///tmp/opscore-relay-hardening/backend/migrations/agent-maintenance/record-applied.sql)）',
+    ].join('\n')
+
+    const { unmount } = render(
+      <MantineProvider>
+        <MarkdownContent value={msg1} session={sampleSession} messageId="msg-day-1" />
+      </MantineProvider>,
+    )
+
+    const card1 = screen.getByRole('region', { name: '交付执行清单 · 2 步 SQL' })
+    fireEvent.click(within(card1).getByRole('button', { name: '按序串行执行' }))
+    fireEvent.click(await screen.findByRole('button', { name: '确认在 PROD 按序执行 (2 步)' }))
+
+    await waitFor(() => {
+      expect(within(card1).getByText('已完成 2/2')).toBeInTheDocument()
+    })
+    // Inline buttons in Message 1 also flip immediately to 已执行
+    const inlineBtn1 = screen.getByRole('button', {
+      name: '原地执行 SQL 文件 backend/migrations/agent-maintenance/010_relay_hardening.sql',
+    })
+    expect(inlineBtn1).toHaveClass('is-ok')
+    expect(inlineBtn1).toHaveTextContent('已执行')
+
+    // Simulate closing/reopening the next day (sessionStorage cleared, localStorage retained)
+    unmount()
+    window.sessionStorage.clear()
+
+    // Message 2 (Day 2): outputs the same SQL files resolved in main workspace
+    const msg2 = [
+      '1. `backend/migrations/agent-maintenance/010_relay_hardening.sql`',
+      '2. `backend/migrations/agent-maintenance/record-applied.sql`',
+    ].join('\n')
+
+    render(
+      <MantineProvider>
+        <MarkdownContent value={msg2} session={sampleSession} messageId="msg-day-2" />
+      </MantineProvider>,
+    )
+
+    const card2 = screen.getByRole('region', { name: '交付执行清单 · 2 步 SQL' })
+    expect(within(card2).getByText('已完成 2/2')).toBeInTheDocument()
+    expect(within(card2).getByRole('button', { name: '全部已完成' })).toBeDisabled()
+    const items2 = within(card2).getAllByRole('listitem')
+    expect(items2[0]).toHaveAttribute('data-step-status', 'succeeded')
+    expect(items2[1]).toHaveAttribute('data-step-status', 'succeeded')
+
+    const inlineBtn2 = screen.getByRole('button', {
+      name: '原地执行 SQL 文件 backend/migrations/agent-maintenance/010_relay_hardening.sql',
+    })
+    expect(inlineBtn2).toHaveClass('is-ok')
+    expect(inlineBtn2).toHaveTextContent('已执行')
+  })
+
+  it('isolates SQL file execution status per target DB and syncs live across mounted cards and reset/uncheck', async () => {
+    vi.spyOn(databaseTool, 'readSqlText').mockResolvedValue('SELECT 1 AS ok;')
+    vi.spyOn(api, 'executeDbxSql').mockResolvedValue(makeOkResult({ total_elapsed_ms: 9 }))
+
+    const md = [
+      '1. [001_check.sql](backend/migrations/001_check.sql)',
+      '2. [002_verify.sql](backend/migrations/002_verify.sql)',
+    ].join('\n')
+
+    render(
+      <MantineProvider>
+        <div data-testid="msg-a">
+          <MarkdownContent value={md} session={sampleSession} messageId="msg-live-a" />
+        </div>
+        <div data-testid="msg-b">
+          <MarkdownContent value={md} session={sampleSession} messageId="msg-live-b" />
+        </div>
+      </MantineProvider>,
+    )
+
+    const msgA = screen.getByTestId('msg-a')
+    const msgB = screen.getByTestId('msg-b')
+    const cardA = within(msgA).getByRole('region', { name: '交付执行清单 · 2 步 SQL' })
+    const cardB = within(msgB).getByRole('region', { name: '交付执行清单 · 2 步 SQL' })
+
+    // Run pipeline in Message A on DEV -> Message B updates live immediately
+    fireEvent.click(within(cardA).getByRole('button', { name: '按序串行执行' }))
+    await waitFor(() => {
+      expect(within(cardA).getByText('已完成 2/2')).toBeInTheDocument()
+      expect(within(cardB).getByText('已完成 2/2')).toBeInTheDocument()
+    })
+    expect(
+      within(msgB).getByRole('button', { name: '原地执行 SQL 文件 001_check.sql' }),
+    ).toHaveTextContent('已执行')
+
+    // Switch active target DB to PROD -> must NOT falsely mark PROD as executed!
+    useProjectDbStore
+      .getState()
+      .setSessionTargetOverride('local-agy::sess-opscore-runbook', 'conn-prod::ops_metadata::')
+
+    await waitFor(() => {
+      expect(within(cardA).getByText('已完成 0/2')).toBeInTheDocument()
+      expect(within(cardB).getByText('已完成 0/2')).toBeInTheDocument()
+    })
+    const prodInlineBtn = within(msgB).getByRole('button', { name: '原地执行 SQL 文件 001_check.sql' })
+    expect(prodInlineBtn).not.toHaveClass('is-ok')
+    expect(prodInlineBtn).toHaveTextContent('执行')
+
+    // Switch back to DEV -> executed status returns immediately
+    useProjectDbStore
+      .getState()
+      .setSessionTargetOverride('local-agy::sess-opscore-runbook', 'conn-local::opscore_dev::')
+
+    await waitFor(() => {
+      expect(within(cardA).getByText('已完成 2/2')).toBeInTheDocument()
+      expect(within(cardB).getByText('已完成 2/2')).toBeInTheDocument()
+    })
+
+    // Unchecking step 1 in Message B clears it in Message A and inline buttons too
+    fireEvent.click(
+      within(cardB).getByRole('checkbox', { name: '标记步骤 1 001_check.sql 为已完成' }),
+    )
+    await waitFor(() => {
+      expect(within(cardA).getByText('已完成 1/2')).toBeInTheDocument()
+      expect(within(cardB).getByText('已完成 1/2')).toBeInTheDocument()
+    })
+    expect(
+      within(msgA).getByRole('button', { name: '原地执行 SQL 文件 001_check.sql' }),
+    ).toHaveTextContent('执行')
+
+    // Resetting progress in Message B clears remaining file status in Message A too
+    fireEvent.click(within(cardB).getByRole('button', { name: '重置进度' }))
+    await waitFor(() => {
+      expect(within(cardA).getByText('已完成 0/2')).toBeInTheDocument()
+      expect(within(cardB).getByText('已完成 0/2')).toBeInTheDocument()
+    })
+  })
+
+  it('keeps halted state local to the aborted runbook card without polluting other messages', async () => {
+    vi.spyOn(databaseTool, 'readSqlText').mockImplementation(async (path) => {
+      if (path.endsWith('001_fail.sql')) return 'SELECT * FROM bad_table;'
+      return 'SELECT 2 AS ok;'
+    })
+    vi.spyOn(api, 'executeDbxSql').mockResolvedValue(
+      makeOkResult({
+        ok: false,
+        error: 'relation "bad_table" does not exist',
+        results: [{ index: 0, row_count: 0, elapsed_ms: 4, error: 'relation "bad_table" does not exist' }],
+        total_elapsed_ms: 4,
+      }),
+    )
+
+    const md = [
+      '1. [001_fail.sql](backend/migrations/001_fail.sql)',
+      '2. [002_after.sql](backend/migrations/002_after.sql)',
+    ].join('\n')
+
+    render(
+      <MantineProvider>
+        <div data-testid="msg-aborted">
+          <MarkdownContent value={md} session={sampleSession} messageId="msg-aborted" />
+        </div>
+        <div data-testid="msg-later">
+          <MarkdownContent value={md} session={sampleSession} messageId="msg-later" />
+        </div>
+      </MantineProvider>,
+    )
+
+    const cardAborted = within(screen.getByTestId('msg-aborted')).getByRole('region', {
+      name: '交付执行清单 · 2 步 SQL',
+    })
+    const cardLater = within(screen.getByTestId('msg-later')).getByRole('region', {
+      name: '交付执行清单 · 2 步 SQL',
+    })
+
+    fireEvent.click(within(cardAborted).getByRole('button', { name: '按序串行执行' }))
+
+    await waitFor(() => {
+      const abortedItems = within(cardAborted).getAllByRole('listitem')
+      expect(abortedItems[0]).toHaveAttribute('data-step-status', 'failed')
+      expect(abortedItems[1]).toHaveAttribute('data-step-status', 'halted')
+    })
+
+    const laterItems = within(cardLater).getAllByRole('listitem')
+    expect(laterItems[0]).toHaveAttribute('data-step-status', 'failed')
+    expect(laterItems[1]).toHaveAttribute('data-step-status', 'pending')
+  })
+
+  it('carries single-file inline execution status into a later multi-step Runbook Card and skips re-running it', async () => {
+    vi.spyOn(databaseTool, 'readSqlText').mockImplementation(async (path) => {
+      if (path.endsWith('001_only.sql')) return 'SELECT 1 AS first;'
+      if (path.endsWith('002_second.sql')) return 'SELECT 2 AS second;'
+      throw new Error(`unexpected path: ${path}`)
+    })
+    const execSpy = vi.spyOn(api, 'executeDbxSql').mockResolvedValue(makeOkResult({ total_elapsed_ms: 6 }))
+
+    const singleMd = '先执行 [001_only.sql](backend/migrations/001_only.sql)'
+    const multiMd = [
+      '1. [001_only.sql](backend/migrations/001_only.sql)',
+      '2. [002_second.sql](backend/migrations/002_second.sql)',
+    ].join('\n')
+
+    const { rerender } = render(
+      <MantineProvider>
+        <MarkdownContent value={singleMd} session={sampleSession} messageId="msg-only-one" />
+      </MantineProvider>,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: '原地执行 SQL 文件 001_only.sql' }))
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: '原地执行 SQL 文件 001_only.sql' })).toHaveTextContent(
+        '已执行',
+      )
+    })
+
+    execSpy.mockClear()
+    rerender(
+      <MantineProvider>
+        <MarkdownContent value={multiMd} session={sampleSession} messageId="msg-both-later" />
+      </MantineProvider>,
+    )
+
+    const card = screen.getByRole('region', { name: '交付执行清单 · 2 步 SQL' })
+    expect(within(card).getByText('已完成 1/2')).toBeInTheDocument()
+    const items = within(card).getAllByRole('listitem')
+    expect(items[0]).toHaveAttribute('data-step-status', 'succeeded')
+    expect(items[1]).toHaveAttribute('data-step-status', 'pending')
+
+    fireEvent.click(within(card).getByRole('button', { name: '按序串行执行' }))
+    await waitFor(() => {
+      expect(within(card).getByText('已完成 2/2')).toBeInTheDocument()
+    })
+    expect(execSpy).toHaveBeenCalledTimes(1)
+    expect(execSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ source_name: '002_second.sql' }),
+      expect.any(AbortSignal),
+    )
   })
 })

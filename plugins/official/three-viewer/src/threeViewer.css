@@ -93,3 +93,16 @@
 .astr-three-viewer__hud-sep {
   opacity: 0.45;
 }
+
+.astr-three-viewer__anim-select {
+  height: 24px;
+  max-width: 140px;
+  padding: 0 6px;
+  border-radius: 6px;
+  border: 1px solid var(--astr-border, rgba(148, 163, 184, 0.3));
+  background: var(--astr-surface-muted, rgba(148, 163, 184, 0.12));
+  color: var(--astr-text, inherit);
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+}

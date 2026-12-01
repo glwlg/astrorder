@@ -16,6 +16,7 @@ import {
   IconSitemap,
 } from '@tabler/icons-react'
 import { DiagramLightboxModal } from '../../components/DiagramLightboxModal'
+import { MarkdownCarousel } from '../../components/MarkdownCarousel'
 import { highlightCode, parseCalloutBlockquote, type CalloutKind } from '../../components/markdownHighlight'
 import { extractSvgIntrinsicSize } from '../../components/PanZoomCanvas'
 import { renderMermaid } from '../../components/renderMermaid'
@@ -343,7 +344,14 @@ function CodeBlock({ children, onSqlOpen }: { children?: ReactNode; onSqlOpen?: 
   )
 }
 
-export function MobileMarkdown({ value, onFileClick, onImageClick, onVideoClick, onSqlOpen, workspace, sessionId, connectionId }: {
+function extractCarouselSource(children: ReactNode): string | null {
+  if (!isValidElement<{ className?: string; children?: ReactNode }>(children)) return null
+  const className = children.props.className || ''
+  if (!/(?:^|\s)language-carousel(?:\s|$)/i.test(className)) return null
+  return String(children.props.children || '').replace(/\n$/, '')
+}
+
+export function MobileMarkdown({ value, onFileClick, onImageClick, onVideoClick, onSqlOpen, workspace, sessionId, connectionId, insideCarousel = false }: {
   value: string
   onFileClick?: (path: string) => void
   onImageClick?: (url: string, gallery?: string[]) => void
@@ -352,6 +360,7 @@ export function MobileMarkdown({ value, onFileClick, onImageClick, onVideoClick,
   workspace?: string | null
   sessionId?: string
   connectionId?: string | null
+  insideCarousel?: boolean
 }) {
   const galleryRef = useRef<string[]>([])
   galleryRef.current = useMemo(
@@ -371,6 +380,29 @@ export function MobileMarkdown({ value, onFileClick, onImageClick, onVideoClick,
   }
   const components = useMemo<Components>(() => ({
     pre: ({ children }) => {
+      if (!insideCarousel) {
+        const carouselRaw = extractCarouselSource(children)
+        if (carouselRaw !== null) {
+          return (
+            <MarkdownCarousel
+              raw={carouselRaw}
+              renderSlide={(slide) => (
+                <MobileMarkdown
+                  value={slide}
+                  onFileClick={(p) => callbacks.current.onFileClick?.(p)}
+                  onImageClick={(url) => openImage(url)}
+                  onVideoClick={(u, n) => callbacks.current.onVideoClick?.(u, n)}
+                  onSqlOpen={onSqlOpen ? (sql) => callbacks.current.onSqlOpen?.(sql) : undefined}
+                  workspace={workspace}
+                  sessionId={sessionId}
+                  connectionId={connectionId}
+                  insideCarousel
+                />
+              )}
+            />
+          )
+        }
+      }
       const mermaidCode = extractMermaidSource(children)
       if (mermaidCode) {
         return <MobileMermaidCard code={mermaidCode} />
@@ -463,6 +495,6 @@ export function MobileMarkdown({ value, onFileClick, onImageClick, onVideoClick,
       return <img src={url} alt={alt || ''} loading="lazy" style={{ maxWidth: '100%', borderRadius: 8, marginTop: 8, marginBottom: 8, display: 'block' }} />
     },
     table: ({ children }) => <div className="m-table-wrap"><table>{children}</table></div>,
-  }), [workspace, sessionId, connectionId, Boolean(onFileClick), Boolean(onImageClick), Boolean(onVideoClick), Boolean(onSqlOpen)])
+  }), [workspace, sessionId, connectionId, insideCarousel, Boolean(onFileClick), Boolean(onImageClick), Boolean(onVideoClick), Boolean(onSqlOpen)])
   return <div className="markdown-content"><ReactMarkdown remarkPlugins={[remarkGfm]} skipHtml urlTransform={url => url} components={components}>{value}</ReactMarkdown></div>
 }

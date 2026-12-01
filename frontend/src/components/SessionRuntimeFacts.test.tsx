@@ -138,15 +138,29 @@ it('keeps fractional readings compact and shares the header activity status', as
   expect(screen.queryByText('异常')).not.toBeInTheDocument()
 })
 
-it('skips model quota queries for direct Antigravity sessions while paused', async () => {
+it('queries active-account model quota for direct Antigravity sessions', async () => {
   vi.spyOn(api, 'getSessionModel').mockResolvedValue({ provider: 'antigravity', model: 'gemini-4-neon-high' })
   vi.spyOn(api, 'getConnections').mockResolvedValue({ local: {}, ssh: { items: [] } } as unknown as Awaited<ReturnType<typeof api.getConnections>>)
   vi.spyOn(api, 'getSessionUsage').mockRejectedValue(new Error('unavailable'))
-  const quotaSpy = vi.spyOn(api, 'getModelQuota')
+  const quotaSpy = vi.spyOn(api, 'getModelQuota').mockResolvedValue({
+    model: 'gemini-4-neon-high',
+    providers: ['antigravity'],
+    reports: [],
+    accounts: [
+      {
+        id: 'antigravity/local-antigravity/matched',
+        logLabel: 'Antigravity · 本机 · Gemini 模型组',
+        plan: 'Google AI Pro',
+        quota: { shortPercent: 14.4, weeklyPercent: 68.4, customWindows: [] },
+      },
+    ],
+  })
   vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ branch: 'master', branches: ['master'], changed_files: 0, insertions: 0, deletions: 0 }), { status: 200 })))
 
   renderFacts({ ...session, agent_id: 'local-antigravity' })
 
-  expect(await screen.findByText('AGY 额度查询已暂停')).toBeInTheDocument()
-  expect(quotaSpy).not.toHaveBeenCalled()
+  expect(await screen.findByText(/Antigravity · 本机 · Gemini 模型组/)).toBeInTheDocument()
+  expect(screen.getByText('已用 14%')).toBeInTheDocument()
+  expect(screen.getByText('已用 68%')).toBeInTheDocument()
+  expect(quotaSpy).toHaveBeenCalledWith('antigravity/gemini-4-neon-high', 'local-antigravity')
 })

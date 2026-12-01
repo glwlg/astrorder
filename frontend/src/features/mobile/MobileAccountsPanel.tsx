@@ -50,7 +50,7 @@ export function MobileAccountsPanel({
     ?? targetList[0]
   const environment = target?.id ?? ''
 
-  const { accounts, state: targetState, currentID, quotaPaused, rows, quotas, refreshing, refresh, refreshLibrary } = useAgyAccountOverview(environment, platform)
+  const { accounts, state: targetState, currentID, quotaPaused, quotaCurrentOnly, rows, quotas, refreshing, refresh, refreshLibrary } = useAgyAccountOverview(environment, platform)
   const quotaSupported = quotaPaused ? false : targetState.data?.quota_supported
   const prompt = dialog?.environment === environment && dialog?.platform === platform ? dialog.prompt : null
 
@@ -132,12 +132,16 @@ export function MobileAccountsPanel({
           <button
             type="button"
             className="m-accounts-refresh-btn"
-            aria-label={quotaPaused ? '刷新状态' : '刷新全部'}
+            aria-label={quotaPaused ? '刷新状态' : quotaCurrentOnly ? '刷新当前额度' : '刷新全部'}
             disabled={mutation.isPending || accounts.isPending || refreshing}
             onClick={() => {
               void targets.refetch()
-              if (target) void refresh('all')
-              else void accounts.refetch()
+              if (target) {
+                if (quotaCurrentOnly) void accounts.refetch()
+                void refresh(quotaCurrentOnly ? 'current' : 'all')
+              } else {
+                void accounts.refetch()
+              }
             }}
           >
             <IconRefresh size={18} className={refreshing ? 'm-spin' : undefined} />
@@ -282,15 +286,17 @@ export function MobileAccountsPanel({
                             ? '请选择目标 Agent'
                             : quotaSupported === false
                               ? '此系统暂不支持隔离查询'
-                              : quota.isFetching
-                                ? '正在读取额度…'
-                                : '尚未刷新，点击下方刷新获取最新额度'}
+                              : quotaCurrentOnly && !account.current
+                                ? '仅探测当前在用账号，切换后可查看额度'
+                                : quota.isFetching
+                                  ? '正在读取额度…'
+                                  : '尚未刷新，点击下方刷新获取最新额度'}
                       </span>
                     )}
                   </div>
 
                   <footer className="m-account-card-actions">
-                    {target && quotaSupported !== false && (
+                    {target && quotaSupported !== false && (!quotaCurrentOnly || account.current) && (
                       <Button
                         size="compact-sm"
                         variant="default"
@@ -363,6 +369,7 @@ export function MobileAccountsPanel({
           settings={settings}
           onChange={setSettings}
           onClose={() => setSettingsOpen(false)}
+          currentOnly={quotaCurrentOnly}
         />
       )}
     </div>

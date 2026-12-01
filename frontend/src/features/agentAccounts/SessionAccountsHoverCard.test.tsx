@@ -54,14 +54,23 @@ it.each(['state', 'quota'])('finishes a manual Codex refresh when the card close
   expect(quotaRead).toHaveBeenCalledTimes(1)
 })
 
-it('pauses AGY quota display/refresh on hover while still switching only the selected machine without forcing', async () => {
+it('refreshes only the active AGY account on hover while preserving cached snapshots and quick switching', async () => {
   const user = userEvent.setup()
   let active = 'a'
   vi.spyOn(agyAccountsApi, 'accounts').mockResolvedValue({ items: [{ id: 'a', name: '主账号' }, { id: 'b', name: '备用' }] })
-  vi.spyOn(agyAccountsApi, 'targetState').mockImplementation(async () => ({ current_account_id: active, quota_supported: false, quota_paused: true }))
-  const quota = vi.spyOn(agyAccountsApi, 'quota')
+  vi.spyOn(agyAccountsApi, 'targetState').mockImplementation(async () => ({
+    current_account_id: active,
+    quota_supported: true,
+    quota_paused: false,
+    quota_current_only: true,
+  }))
+  const quota = vi.spyOn(agyAccountsApi, 'quota').mockResolvedValue({
+    as_of: '2026-12-01T04:00:00Z',
+    plan: 'Google AI Pro',
+    groups: [{ name: 'Gemini Models', buckets: [{ id: '5h', name: '', window: 'five_hour', remaining_fraction: 0.76 }] }],
+  })
   const apply = vi.spyOn(agyAccountsApi, 'switch').mockImplementation(async (_, id) => { active = id; return { account_id: id, restarted: true } })
-  localStorage.setItem('astrorder:agy-quota:v1:dev:b', JSON.stringify({
+  localStorage.setItem('astrorder:agy-quota:v2:b', JSON.stringify({
     as_of: '2026-11-21T04:00:00Z',
     groups: [{ name: 'Gemini Models', buckets: [{ id: '5h', name: '', window: 'five_hour', remaining_fraction: 0.91 }] }],
   }))
@@ -70,16 +79,20 @@ it('pauses AGY quota display/refresh on hover while still switching only the sel
   await user.hover(screen.getByRole('link', { name: '账号' }))
   const list = await screen.findByRole('list', { name: '当前平台的账号' })
   expect(await within(list).findAllByRole('listitem')).toHaveLength(2)
-  expect(screen.getByText('Antigravity 账号')).toBeVisible()
-  expect(screen.getByText('AGY 额度查询已暂停，仍可快速切换账号。')).toBeVisible()
-  expect(screen.queryByRole('button', { name: '刷新额度' })).not.toBeInTheDocument()
-  expect(within(list).queryByText('91%')).not.toBeInTheDocument()
+  expect(screen.getByText('Antigravity 额度')).toBeVisible()
+  expect(within(list).getByText('91%')).toBeVisible()
   expect(quota).not.toHaveBeenCalled()
   expect(apply).not.toHaveBeenCalled()
+
+  // Manual refresh probes ONLY the currently active account 'a', never inactive 'b'.
+  await user.click(screen.getByRole('button', { name: '刷新额度' }))
+  expect(await within(list).findByText('76%')).toBeVisible()
+  expect(quota.mock.calls.map(([env, id]) => [env, id])).toEqual([['dev', 'a']])
+
+  // Switching account works cleanly without forcing.
   await user.click(within(list).getByRole('button', { name: '切换到 备用' }))
   await waitFor(() => expect(apply).toHaveBeenCalledExactlyOnceWith('dev', 'b', false))
   await waitFor(() => expect(within(list).getByText('备用').closest('li')).toHaveTextContent('当前使用'))
-  expect(quota).not.toHaveBeenCalled()
 })
 
 it('shows the session platform without loading accounts on an unsupported Hermes session', async () => {

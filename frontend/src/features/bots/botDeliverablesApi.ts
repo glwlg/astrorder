@@ -1,4 +1,4 @@
-import { ApiError, authenticatedApiFetch } from '../../api/client'
+import { ApiError, authenticatedApiFetch, markFormDataMaterialized, materializeUploadBlob } from '../../api/client'
 
 export type DeliverableKind = 'video' | 'image' | 'subtitle' | 'document' | 'other'
 export type InboxMaterialKind = DeliverableKind | 'archive'
@@ -82,7 +82,9 @@ export const botDeliverablesApi = {
     batchId?: string,
   ): Promise<BotInboxUploadResponse> => {
     const form = new FormData()
-    form.append('file', file, file.name)
+    const upload = await materializeUploadBlob(file)
+    form.append('file', upload, file.name)
+    markFormDataMaterialized(form)
     if (batchId && batchId.trim()) {
       form.append('batch_id', batchId.trim())
     }

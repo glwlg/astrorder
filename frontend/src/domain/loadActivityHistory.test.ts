@@ -57,3 +57,30 @@ it('refreshActivityHistory reuses cached older prefix on overlap in a single rea
   expect(readDisjoint).toHaveBeenCalledTimes(2)
   expect(fallback.next_cursor).toBe('c2')
 })
+
+it('stops once projected activity count reaches or overshoots 100 instead of looping extra pages', async () => {
+  const page1 = Array.from({ length: 62 }, (_, i) => tool(`p1-${i}`))
+  const page2 = Array.from({ length: 56 }, (_, i) => tool(`p2-${i}`))
+  const read = vi.fn()
+    .mockResolvedValueOnce({ items: page1, next_cursor: 'c1' })
+    .mockResolvedValueOnce({ items: page2, next_cursor: 'c2' })
+    .mockResolvedValueOnce({ items: [tool('should-not-fetch')], next_cursor: 'c3' })
+
+  const page = await loadActivityHistory(read, undefined, 50)
+  expect(read).toHaveBeenCalledTimes(2)
+  expect(read.mock.calls.map(c => c[1])).toEqual([50, 38])
+  expect(page.completeActivityGroup).toBe(true)
+  expect(page.next_cursor).toBe('c2')
+})
+
+it('does not block initial render on extra pages when first page already has conversation prose', async () => {
+  const user: Message = { ...tool('u1'), role: 'user', kind: 'message', tool: null, text: 'hello' }
+  const assistant: Message = { ...tool('a1'), role: 'assistant', kind: 'message', tool: null, text: 'world' }
+  const page1 = [...Array.from({ length: 24 }, (_, i) => tool(`lead-${i}`)), user, assistant]
+  const read = vi.fn().mockResolvedValueOnce({ items: page1, next_cursor: 'older' })
+
+  const page = await loadActivityHistory(read, undefined, 50)
+  expect(read).toHaveBeenCalledTimes(1)
+  expect(page.next_cursor).toBe('older')
+  expect(page.items.map(m => m.id)).toEqual(page1.map(m => m.id))
+})

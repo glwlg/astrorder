@@ -1,5 +1,5 @@
 import { QueryObserver, useIsMutating, useMutation, useQueries, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
-import { accountsApiFor, isPlatformQuotaPaused, type AccountPlatform } from './agyAccountsApi'
+import { accountsApiFor, isPlatformQuotaCurrentOnly, isPlatformQuotaPaused, type AccountPlatform } from './agyAccountsApi'
 import { snapshotOptions, storeQuotaSnapshot } from './agyQuotaSnapshots'
 
 export const metadataPolicy = { staleTime: Infinity, retry: false, retryOnMount: false, refetchOnMount: false, refetchOnWindowFocus: false, refetchOnReconnect: false } as const
@@ -59,6 +59,7 @@ export function useAgyAccountOverview(environment: string, platform: AccountPlat
   const reads = useQueries({ queries: rows.map(row => ({ ...quotaOptions(client, environment, row.id, platform), enabled: false })) })
   const snapshots = useQueries({ queries: rows.map(row => snapshotOptions(environment, row.id, platform)) })
   const quotaPaused = isPlatformQuotaPaused(platform) || Boolean(state.data?.quota_paused)
+  const quotaCurrentOnly = isPlatformQuotaCurrentOnly(platform) || Boolean(state.data?.quota_current_only)
   const quotas = reads.map((read, i) => ({
     data: quotaPaused ? undefined : snapshots[i].data,
     isFetching: quotaPaused ? false : read.isFetching,
@@ -70,7 +71,7 @@ export function useAgyAccountOverview(environment: string, platform: AccountPlat
     await accounts.refetch()
     if (environment) await state.refetch()
   }
-  return { accounts, state, rows, quotas, currentID, quotaPaused, refresh, refreshLibrary, refreshing }
+  return { accounts, state, rows, quotas, currentID, quotaPaused, quotaCurrentOnly, refresh, refreshLibrary, refreshing }
 }
 
 const refreshKey = (environment: string, platform: AccountPlatform = 'antigravity') =>
@@ -109,10 +110,19 @@ export function useAgyQuotaRefresh(environment: string, platform: AccountPlatfor
         library.status === 'rejected'
       ) return
       const active = latest.value.current_account_id
+      const currentOnly = isPlatformQuotaCurrentOnly(platform) || Boolean(latest.value.quota_current_only)
       const ids = new Set<string>()
-      library.value?.items.forEach(account => ids.add(account.id))
-      if (typeof mode === 'object') ids.add(mode.id)
-      else if (active) ids.add(active)
+      if (currentOnly) {
+        if (typeof mode === 'object') {
+          if (active && (mode.id === active || mode.id === 'current')) ids.add(mode.id)
+        } else if (active) {
+          ids.add(active)
+        }
+      } else {
+        library.value?.items.forEach(account => ids.add(account.id))
+        if (typeof mode === 'object') ids.add(mode.id)
+        else if (active) ids.add(active)
+      }
       // Each row observes its own result, so one unavailable account does not erase the others.
       await Promise.allSettled([...ids].map(id => fetchForRefresh(client, quotaOptions(client, target, id, platform))))
     },

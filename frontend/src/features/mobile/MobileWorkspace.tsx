@@ -3,7 +3,26 @@ import { Button, Group, Menu, Modal, TextInput, useComputedColorScheme, useManti
 import { MobileTaskNotices } from './MobileTaskNotices'
 import { notifications } from '@mantine/notifications'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { IconSun, IconMoon, IconDeviceDesktop, IconRefresh, IconPlayerPlay, IconInfoCircle, IconNotes, IconPlayerStop, IconSend, IconMessageCircle, IconCheck, IconX, IconMicrophone, IconPlus, IconDotsVertical, IconCpu, IconLoader2, IconPlugConnected, IconCloudDataConnection, IconFilter, IconTransfer, IconEdit, IconCopy, IconTrash, IconChalkboard, IconWorld, IconUsers, IconUsersGroup, IconSwitchHorizontal, IconClock, IconInbox, IconHistory, IconCompass, IconGitBranch, IconNotebook, IconLayoutGrid, IconHome, IconRobot, IconChartBar, IconArchive, IconPuzzle, IconSettings, IconSparkles, IconBriefcase, IconCode } from '@tabler/icons-react'
+import {
+  ChartLineUpIcon,
+  ChatCircleDotsIcon,
+  CompassIcon,
+  CpuIcon,
+  DesktopIcon,
+  GearSixIcon,
+  HardDrivesIcon,
+  HomeWorkspaceIcon,
+  MicrophoneIcon,
+  NotebookIcon,
+  PlugConnectedIcon,
+  PuzzlePieceIcon,
+  RobotIcon,
+  SparkleIcon,
+  SquaresFourIcon,
+  TrayIcon,
+  UsersThreeIcon,
+} from '../../components/workbenchIcons'
+import { IconSun, IconMoon, IconDeviceDesktop, IconRefresh, IconPlayerPlay, IconInfoCircle, IconNotes, IconPlayerStop, IconSend, IconMessageCircle, IconCheck, IconX, IconMicrophone, IconPlus, IconDotsVertical, IconCpu, IconLoader2, IconCloudDataConnection, IconFilter, IconTransfer, IconEdit, IconCopy, IconTrash, IconChalkboard, IconWorld, IconUsers, IconUsersGroup, IconSwitchHorizontal, IconClock, IconInbox, IconHistory, IconGitBranch, IconNotebook, IconHome, IconBriefcase, IconCode } from '@tabler/icons-react'
 import { Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { useShallow } from 'zustand/react/shallow'
 import { useReducedMotion } from '@mantine/hooks'
@@ -1720,37 +1739,37 @@ export function MobileWorkspace() {
     onSelect: () => void
   }> = [
     ...(isOfficeMode
-      ? [{ id: 'home', label: '办公首页', icon: <IconHome size={20} />, active: isOfficeHomeView, onSelect: () => openModuleRoute('/mobile/home') }]
+      ? [{ id: 'home', label: '办公首页', icon: <HomeWorkspaceIcon size={22} />, active: isOfficeHomeView, onSelect: () => openModuleRoute('/mobile/home') }]
       : []),
-    { id: 'chat', label: '对话', icon: <IconMessageCircle size={20} />, active: !isNonChatRoute && !isOfficeHomeView, onSelect: returnToChat },
-    { id: 'inbox', label: '待办', icon: <IconInbox size={20} />, active: effectiveInboxRoute, badge: inboxTotalCount, urgent: inboxUrgentCount > 0, onSelect: () => openModuleRoute('/mobile/inbox') },
+    { id: 'chat', label: '对话', icon: <ChatCircleDotsIcon size={22} />, active: !isNonChatRoute && !isOfficeHomeView, onSelect: returnToChat },
+    { id: 'inbox', label: '待办', icon: <TrayIcon size={22} />, active: effectiveInboxRoute, badge: inboxTotalCount, urgent: inboxUrgentCount > 0, onSelect: () => openModuleRoute('/mobile/inbox') },
     ...(meetingsPluginEnabled
-      ? [{ id: 'meetings', label: '会议', icon: <IconMicrophone size={20} />, active: effectiveMeetingsRoute, onSelect: () => openModuleRoute('/mobile/meetings') }]
+      ? [{ id: 'meetings', label: '会议', icon: <MicrophoneIcon size={22} />, active: effectiveMeetingsRoute, onSelect: () => openModuleRoute('/mobile/meetings') }]
       : []),
     ...(digestPluginEnabled
-      ? [{ id: 'digest', label: '复盘', icon: <IconNotebook size={20} />, active: effectiveDigestRoute, onSelect: () => openModuleRoute('/mobile/digest') }]
+      ? [{ id: 'digest', label: '复盘', icon: <NotebookIcon size={22} />, active: effectiveDigestRoute, onSelect: () => openModuleRoute('/mobile/digest') }]
       : []),
     ...(showGroupsEntry
-      ? [{ id: 'groups', label: '群聊', icon: <IconUsers size={20} />, active: effectiveGroupRoute, onSelect: () => openModuleRoute('/mobile/groups') }]
+      ? [{ id: 'groups', label: '群聊', icon: <UsersThreeIcon size={22} />, active: effectiveGroupRoute, onSelect: () => openModuleRoute('/mobile/groups') }]
       : []),
     ...(showBotsEntry
-      ? [{ id: 'bots', label: 'Bot 工作室', icon: <IconRobot size={20} />, active: effectiveBotsRoute, onSelect: () => openModuleRoute('/mobile/bots') }]
+      ? [{ id: 'bots', label: 'Bot 工作室', icon: <RobotIcon size={22} />, active: effectiveBotsRoute, onSelect: () => openModuleRoute('/mobile/bots') }]
       : []),
     ...(showLearningEntry
-      ? [{ id: 'learning', label: '成长雷达', icon: <IconCompass size={20} />, active: effectiveLearningRoute, onSelect: () => { setSheet(null); navigate(mobileUrl('/mobile/learning')) } }]
+      ? [{ id: 'learning', label: '成长雷达', icon: <CompassIcon size={22} />, active: effectiveLearningRoute, onSelect: () => { setSheet(null); navigate(mobileUrl('/mobile/learning')) } }]
       : []),
     ...(showAnalyticsEntry
-      ? [{ id: 'analytics', label: '用量统计', icon: <IconChartBar size={20} />, active: effectiveAnalyticsRoute, onSelect: () => openModuleRoute('/mobile/analytics') }]
+      ? [{ id: 'analytics', label: '用量统计', icon: <ChartLineUpIcon size={22} />, active: effectiveAnalyticsRoute, onSelect: () => openModuleRoute('/mobile/analytics') }]
       : []),
     ...(showBackupsEntry
-      ? [{ id: 'backups', label: '备份同步', icon: <IconArchive size={20} />, active: effectiveBackupsRoute, onSelect: () => openModuleRoute('/mobile/backups') }]
+      ? [{ id: 'backups', label: '备份同步', icon: <HardDrivesIcon size={22} />, active: effectiveBackupsRoute, onSelect: () => openModuleRoute('/mobile/backups') }]
       : []),
     ...dynamicMobilePages.map((page) => {
-      const PageIcon = page.mobileIcon || page.icon
+      const PageIcon = page.pluginId === 'colab-compute' ? CpuIcon : (page.mobileIcon || page.icon)
       return {
         id: `ext-page:${page.pluginId}:${page.id}`,
         label: page.mobileLabel || page.title,
-        icon: PageIcon ? <PageIcon size={20} /> : <IconPuzzle size={20} />,
+        icon: PageIcon ? <PageIcon size={22} /> : <PuzzlePieceIcon size={22} />,
         active:
           effectiveExtPageRoute &&
           effectiveExtPage?.pluginId === page.pluginId &&
@@ -1758,33 +1777,33 @@ export function MobileWorkspace() {
         onSelect: () => openModuleRoute(resolveExtensionPageMobilePath(page)),
       }
     }),
-    { id: 'plugins', label: '功能与插件', icon: <IconPuzzle size={20} />, active: effectivePluginsRoute, onSelect: () => openModuleRoute('/mobile/plugins') },
-    { id: 'settings', label: '设置', icon: <IconSettings size={20} />, active: effectiveSettingsRoute, onSelect: () => openModuleRoute('/mobile/settings') },
+    { id: 'plugins', label: '功能与插件', icon: <PuzzlePieceIcon size={22} />, active: effectivePluginsRoute, onSelect: () => openModuleRoute('/mobile/plugins') },
+    { id: 'settings', label: '设置', icon: <GearSixIcon size={22} />, active: effectiveSettingsRoute, onSelect: () => openModuleRoute('/mobile/settings') },
   ]
 
   return <AgyQuotaRefreshProvider sessionEnvironment={accountTarget?.environment ?? ''} sessionPlatform={accountTarget?.platform ?? 'antigravity'}><div ref={workspaceRef} className={`mobile-workspace${effectiveGroupRoute ? ' m-groups-workspace' : ''}`} data-mobile-shell="independent" data-mobile-mode={mobileModeAttr} data-office-mode={isOfficeMode ? 'true' : undefined} data-sheet={sheet || undefined} data-queue-drop={queueLift?.zone || undefined} onContextMenuCapture={(event) => suppressNativeHold(event.nativeEvent)} onTouchStartCapture={handleWorkspaceTouchStart} onTouchMoveCapture={handleWorkspaceTouchMove} onTouchEndCapture={handleWorkspaceTouchEnd} onTouchCancelCapture={() => { edgeTouch.current = null }}>
     {addProjectOpened && <AddProjectModal opened={addProjectOpened} onClose={() => setAddProjectOpened(false)} agents={agents} />}
     {createOpened && <NewSessionDialog agents={agents} project={createProject} initialAgentId={agentFilter !== 'all' ? agentFilter : undefined} onClose={() => setCreateOpened(false)} onCreated={session => { setSearch(''); select(session) }} />}
     {!isOfficeMode && createGroupOpened && <CreateBotGroupDialog agents={agents} opened={createGroupOpened} onClose={() => setCreateGroupOpened(false)} onCreated={created => { upsertGroupInCache(created); setCreateGroupOpened(false); setGroupSearch(''); selectGroup(created) }} />}
-    {!effectiveLearningRoute && <header className="m-header"><div className="m-brand"><button className="m-session-nav" aria-label={effectiveGroupRoute ? '打开群聊列表' : '打开会话列表'} onClick={() => openDrawer()}>{effectiveGroupRoute ? <IconUsers size={21} /> : <IconMessageCircle size={21} />}</button>{pageHeaderMeta ? <button type="button" className="m-brand-home-btn is-project" onClick={() => openDrawer(pageHeaderMeta.drawerTab)} aria-label={pageHeaderMeta.ariaLabel} title={pageHeaderMeta.title}><strong>{pageHeaderMeta.title}</strong></button> : <button type="button" className={`m-brand-home-btn${headerProjectName ? ' is-project' : ''}`} onClick={() => openDrawer('sessions')} aria-label={headerProjectName ? `当前项目 ${headerProjectName}，打开会话列表` : '星序导航'} title={headerProjectName || undefined}>{headerProjectName ? <strong>{headerProjectName}</strong> : <><BrandMark className="m-brand-mark" size={24} alt="" /><strong>星序</strong></>}</button>}<span className={`m-dot ${connection === 'connected' ? 'online' : ''}`} aria-label={connection === 'connected' ? '已连接' : '连接中'} /></div><div className="m-header-actions">
+    {!effectiveLearningRoute && <header className="m-header"><div className="m-brand"><button className="m-session-nav" aria-label={effectiveGroupRoute ? '打开群聊列表' : '打开会话列表'} onClick={() => openDrawer()}>{effectiveGroupRoute ? <UsersThreeIcon size={22} /> : <ChatCircleDotsIcon size={22} />}</button>{pageHeaderMeta ? <button type="button" className="m-brand-home-btn is-project" onClick={() => openDrawer(pageHeaderMeta.drawerTab)} aria-label={pageHeaderMeta.ariaLabel} title={pageHeaderMeta.title}><strong>{pageHeaderMeta.title}</strong></button> : <button type="button" className={`m-brand-home-btn${headerProjectName ? ' is-project' : ''}`} onClick={() => openDrawer('sessions')} aria-label={headerProjectName ? `当前项目 ${headerProjectName}，打开会话列表` : '星序导航'} title={headerProjectName || undefined}>{headerProjectName ? <strong>{headerProjectName}</strong> : <><BrandMark className="m-brand-mark" size={24} alt="" /><strong>星序</strong></>}</button>}<span className={`m-dot ${connection === 'connected' ? 'online' : ''}`} aria-label={connection === 'connected' ? '已连接' : '连接中'} /></div><div className="m-header-actions">
       {isModuleRoute && (
         <button type="button" className="m-return-chat-btn" aria-label="返回对话" onClick={returnToChat}>
-          <IconMessageCircle size={17} aria-hidden="true" />
+          <ChatCircleDotsIcon size={18} aria-hidden="true" />
           <span>对话</span>
         </button>
       )}
       <button type="button" className="m-apps-trigger" aria-label="工作台导航" onClick={() => setSheet('apps')}>
-        <IconLayoutGrid size={20} />
+        <SquaresFourIcon size={21} />
       </button>
       {!isModuleRoute && (
         <button className="m-inbox-trigger" aria-label={inboxTotalCount > 0 ? `待办收件箱，${inboxTotalCount} 项待处理` : '待办收件箱'} onClick={() => { if (isOfficeMode) { openModuleRoute('/mobile/inbox') } else { setSheet('inbox') } }}>
-          <IconInbox size={20} />
+          <TrayIcon size={21} />
           {inboxTotalCount > 0 && <span className={`m-inbox-badge${inboxUrgentCount > 0 ? ' is-urgent' : ''}`} aria-hidden="true">{inboxTotalCount > 99 ? '99+' : inboxTotalCount}</span>}
         </button>
       )}
       {!isModuleRoute && showGroupsEntry && (effectiveGroupRoute
-        ? <button aria-label="对话" onClick={() => openDrawer('sessions')}><IconMessageCircle size={20} /></button>
-        : <button aria-label="群聊" onClick={() => openDrawer('groups')}><IconUsers size={20} /></button>)}
+        ? <button aria-label="对话" onClick={() => openDrawer('sessions')}><ChatCircleDotsIcon size={21} /></button>
+        : <button aria-label="群聊" onClick={() => openDrawer('groups')}><UsersThreeIcon size={21} /></button>)}
       {effectiveGroupRoute
         ? <button aria-label="新建群聊" onClick={() => setCreateGroupOpened(true)}><IconPlus size={21} /></button>
         : <button aria-label="新建会话" onClick={() => { setCreateProject(resolveCurrentProject()); setCreateOpened(true) }}><IconPlus size={21} /></button>}
@@ -1792,16 +1811,16 @@ export function MobileWorkspace() {
         <Menu.Target><button aria-label="应用设置"><IconDotsVertical size={21} /></button></Menu.Target>
         <Menu.Dropdown>
           <Menu.Label>星序</Menu.Label>
-          <Menu.Item leftSection={<IconLayoutGrid size={17} />} onClick={() => setSheet('apps')}>工作台导航</Menu.Item>
+          <Menu.Item leftSection={<SquaresFourIcon size={18} />} onClick={() => setSheet('apps')}>工作台导航</Menu.Item>
           <Menu.Item leftSection={isOfficeProfile ? <IconCode size={17} /> : <IconBriefcase size={17} />} onClick={handleToggleAppProfile}>{isOfficeProfile ? '切换至研发模式' : '切换至办公模式'}</Menu.Item>
-          <Menu.Item leftSection={<IconSparkles size={17} />} onClick={() => openOnboardingWizard()}>AI 快速配置向导</Menu.Item>
-          <Menu.Item leftSection={<IconSettings size={17} />} onClick={() => openModuleRoute('/mobile/settings')}>应用设置</Menu.Item>
-          <Menu.Item leftSection={<IconPuzzle size={17} />} onClick={() => openModuleRoute('/mobile/plugins')}>功能与插件</Menu.Item>
+          <Menu.Item leftSection={<SparkleIcon size={18} />} onClick={() => openOnboardingWizard()}>AI 快速配置向导</Menu.Item>
+          <Menu.Item leftSection={<GearSixIcon size={18} />} onClick={() => openModuleRoute('/mobile/settings')}>应用设置</Menu.Item>
+          <Menu.Item leftSection={<PuzzlePieceIcon size={18} />} onClick={() => openModuleRoute('/mobile/plugins')}>功能与插件</Menu.Item>
           <Menu.Divider />
-          <Menu.Item leftSection={<IconDeviceDesktop size={17} />} onClick={() => navigate('/auth/qr/scan')}>扫码登录电脑</Menu.Item>
-          {!isOfficeMode && <Menu.Item leftSection={<IconCpu size={17} />} onClick={() => setSheet('kernels')}>内核管理</Menu.Item>}
+          <Menu.Item leftSection={<DesktopIcon size={18} />} onClick={() => navigate('/auth/qr/scan')}>扫码登录电脑</Menu.Item>
+          {!isOfficeMode && <Menu.Item leftSection={<CpuIcon size={18} />} onClick={() => setSheet('kernels')}>内核管理</Menu.Item>}
           {!isOfficeMode && agentAccountsPluginEnabled && <Menu.Item leftSection={<IconSwitchHorizontal size={17} />} onClick={() => setSheet('accounts')}>账号切换</Menu.Item>}
-          {!isOfficeMode && <Menu.Item leftSection={<IconPlugConnected size={17} />} onClick={() => setSheet('connections')}>连接管理</Menu.Item>}
+          {!isOfficeMode && <Menu.Item leftSection={<PlugConnectedIcon size={18} />} onClick={() => setSheet('connections')}>连接管理</Menu.Item>}
           {!isOfficeMode && analyticsGatewayPluginEnabled && <Menu.Item leftSection={<IconCloudDataConnection size={17} />} onClick={() => setSheet('gateway')}>模型网关</Menu.Item>}
           <Menu.Item leftSection={colorScheme === 'auto' ? <IconDeviceDesktop size={17} /> : colorScheme === 'light' ? <IconSun size={17} /> : <IconMoon size={17} />} onClick={() => setColorScheme(colorScheme === 'auto' ? 'light' : colorScheme === 'light' ? 'dark' : 'auto')}>切换主题</Menu.Item>
           <Menu.Item leftSection={<IconRefresh size={17} />} onClick={() => void refresh()}>刷新</Menu.Item>

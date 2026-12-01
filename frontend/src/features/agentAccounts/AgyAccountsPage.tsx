@@ -27,7 +27,7 @@ export function PlatformAccountsPage({ platform }: { platform: AccountPlatform }
   const targets = useQuery({ ...metadataPolicy, ...platformTargetsOptions(platform) })
   const target = selection ? targets.data?.items.find(item => item.id === selection) : targets.data?.items[0]
   const environment = target?.id ?? ''
-  const { accounts, state: targetState, currentID, quotaPaused, rows, quotas, refreshing, refresh, refreshLibrary } = useAgyAccountOverview(environment, platform)
+  const { accounts, state: targetState, currentID, quotaPaused, quotaCurrentOnly, rows, quotas, refreshing, refresh, refreshLibrary } = useAgyAccountOverview(environment, platform)
   const quotaSupported = quotaPaused ? false : targetState.data?.quota_supported
   const prompt = dialog?.environment === environment ? dialog.prompt : null
 
@@ -45,7 +45,7 @@ export function PlatformAccountsPage({ platform }: { platform: AccountPlatform }
 
   return <section className="agy-accounts-page">
     <header className="agy-accounts-toolbar">
-      <div><h2>{meta.label}</h2><span className="agy-account-muted">{accounts.data ? `${accounts.data.items.length} 个已保存账号` : '账号库'}</span></div>
+      <div><h2>{meta.label}</h2><span className="agy-account-muted">{accounts.data ? `${accounts.data.items.length} 个已保存账号${quotaCurrentOnly ? ' · 仅探测当前在用账号' : ''}` : '账号库'}</span></div>
       <div className="agy-accounts-tools">
         {Boolean(targets.data?.items.length) && <div className="agy-target-select">
           <label htmlFor={`${platform}-account-target`}>目标 Agent</label>
@@ -58,8 +58,16 @@ export function PlatformAccountsPage({ platform }: { platform: AccountPlatform }
             data={[...(target ? [] : [{ value: '', label: '请选择目标 Agent', disabled: true }]),
               ...(targets.data?.items ?? []).map(({ id, name }) => ({ value: id, label: name }))]} disabled={mutation.isPending} />
         </div>}
-        <Button variant="default" leftSection={<IconRefresh size={16} />} onClick={() => { void targets.refetch(); if (target) void refresh('all'); else void accounts.refetch() }}
-          loading={refreshing} disabled={mutation.isPending || accounts.isPending}>{quotaPaused ? '刷新状态' : '刷新全部'}</Button>
+        <Button variant="default" leftSection={<IconRefresh size={16} />} onClick={() => {
+          void targets.refetch()
+          if (target) {
+            if (quotaCurrentOnly) void accounts.refetch()
+            void refresh(quotaCurrentOnly ? 'current' : 'all')
+          } else {
+            void accounts.refetch()
+          }
+        }}
+          loading={refreshing} disabled={mutation.isPending || accounts.isPending}>{quotaPaused ? '刷新状态' : quotaCurrentOnly ? '刷新当前额度' : '刷新全部'}</Button>
         <Button variant="default" leftSection={<IconDeviceFloppy size={16} />} onClick={() => void openAction()}
           disabled={!target || refreshing || mutation.isPending}>保存当前账号</Button>
         <Button leftSection={<IconPlus size={16} />} onClick={() => setImportOpen(true)} disabled={mutation.isPending}>导入账号</Button>
@@ -101,13 +109,13 @@ export function PlatformAccountsPage({ platform }: { platform: AccountPlatform }
             <Table.Td aria-busy={quota.isFetching}>
               {quota.error && <div className="agy-account-error" role="status"><strong>额度查询失败</strong><span>{quota.error.message}</span></div>}
               {quota.data ? <AgyQuotaTiles quota={quota.data} /> : !quota.error &&
-                <span className="agy-account-muted">{quotaPaused ? '额度查询已暂停' : !target ? '请选择目标 Agent' : quotaSupported === false ? '此系统暂不支持隔离查询' : quota.isFetching ? '正在读取额度…' : '尚未刷新'}</span>}
+                <span className="agy-account-muted">{quotaPaused ? '额度查询已暂停' : !target ? '请选择目标 Agent' : quotaSupported === false ? '此系统暂不支持隔离查询' : quotaCurrentOnly && !account.current ? '仅探测当前在用账号' : quota.isFetching ? '正在读取额度…' : '尚未刷新'}</span>}
             </Table.Td>
             <Table.Td className="agy-account-timestamp">
               {quota.data ? <time dateTime={quota.data.as_of}>{agyStamp(quota.data.as_of)}</time> : '—'}
             </Table.Td>
             <Table.Td><div className="agy-row-actions">
-              {target && quotaSupported !== false && <Button size="compact-sm" variant="default" leftSection={<IconRefresh size={14} />} aria-label={`刷新 ${account.name} 的额度`}
+              {target && quotaSupported !== false && (!quotaCurrentOnly || account.current) && <Button size="compact-sm" variant="default" leftSection={<IconRefresh size={14} />} aria-label={`刷新 ${account.name} 的额度`}
                 loading={quota.isFetching} disabled={mutation.isPending || refreshing} onClick={() => void refresh({ id: account.id })}>刷新</Button>}
               {account.id !== 'current' && target && <Button size="compact-sm" variant="light" leftSection={<IconSwitchHorizontal size={14} />}
                 aria-label={account.current ? `重新应用 ${account.name}` : `切换到 ${account.name}`}
@@ -132,7 +140,7 @@ export function PlatformAccountsPage({ platform }: { platform: AccountPlatform }
       void refreshLibrary()
       notifications.show({ message: `${meta.shortLabel} 账号已导入`, color: 'green' })
     }} />}
-    {settingsOpen && <AccountRefreshSettings platform={meta.label} settings={settings} onChange={setSettings} onClose={() => setSettingsOpen(false)} />}
+    {settingsOpen && <AccountRefreshSettings platform={meta.label} settings={settings} onChange={setSettings} onClose={() => setSettingsOpen(false)} currentOnly={quotaCurrentOnly} />}
   </section>
 }
 

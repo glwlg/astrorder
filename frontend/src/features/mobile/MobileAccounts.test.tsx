@@ -77,10 +77,15 @@ describe('Mobile account switching', () => {
     })
     vi.spyOn(agyAccountsApi, 'targetState').mockImplementation(async env => ({
       current_account_id: activeByEnv[env] ?? '',
-      quota_supported: false,
-      quota_paused: true,
+      quota_supported: true,
+      quota_paused: false,
+      quota_current_only: true,
     }))
-    const quotaSpy = vi.spyOn(agyAccountsApi, 'quota')
+    const quotaSpy = vi.spyOn(agyAccountsApi, 'quota').mockResolvedValue({
+      as_of: '2026-12-01T04:00:00Z',
+      plan: 'Google AI Pro',
+      groups: [{ name: 'Gemini Models', buckets: [{ id: '5h', name: '5 小时', window: '5h', remaining_fraction: 0.82 }] }],
+    })
     const switchSpy = vi.spyOn(agyAccountsApi, 'switch').mockImplementation(async (env, id) => {
       activeByEnv = { ...activeByEnv, [env]: id }
       return { account_id: id, restarted: true }
@@ -116,12 +121,14 @@ describe('Mobile account switching', () => {
     expect(within(list).getByText('备用 Pro')).toBeVisible()
     expect(within(list).getByText('主工作号').closest('article')).toHaveTextContent('当前使用')
 
-    // AGY quota queries are paused; refreshing status does not query quota, while switching works cleanly
-    expect(within(sheet).getByText('AGY 额度查询已暂停')).toBeVisible()
-    expect(within(sheet).queryByRole('button', { name: '刷新设置' })).not.toBeInTheDocument()
-    expect(within(list).queryByRole('button', { name: /刷新 .* 的额度/ })).not.toBeInTheDocument()
-    fireEvent.click(within(sheet).getByRole('button', { name: '刷新状态' }))
-    expect(quotaSpy).not.toHaveBeenCalled()
+    // AGY quota refreshes ONLY the active account and never probes inactive accounts
+    expect(within(sheet).queryByText('AGY 额度查询已暂停')).not.toBeInTheDocument()
+    expect(within(sheet).getByRole('button', { name: '刷新设置' })).toBeEnabled()
+    expect(within(list).getByRole('button', { name: '刷新 主工作号 的额度' })).toBeEnabled()
+    expect(within(list).queryByRole('button', { name: '刷新 备用 Pro 的额度' })).not.toBeInTheDocument()
+    fireEvent.click(within(sheet).getByRole('button', { name: '刷新当前额度' }))
+    expect(await within(list).findByText('82%')).toBeVisible()
+    expect(quotaSpy.mock.calls.map(([env, id]) => [env, id])).toEqual([['wsl', 'acc-1']])
 
     // Switch to backup account via confirmation dialog
     fireEvent.click(within(list).getByRole('button', { name: '切换到 备用 Pro' }))

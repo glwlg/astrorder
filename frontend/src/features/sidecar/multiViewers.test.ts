@@ -72,7 +72,7 @@ describe('Multi-Artifact Viewer Suite', () => {
       title: '3D 模型/CAD 预览',
       icon: () => null,
       extensions: ['.stl', '.obj', '.gltf', '.glb'],
-      mimeTypes: ['model/gltf+json', 'model/stl'],
+      mimeTypes: ['model/stl', 'model/obj', 'model/gltf+json', 'model/gltf-binary'],
       component: () => null,
       capabilities: { canEdit: false },
     })
@@ -82,6 +82,20 @@ describe('Multi-Artifact Viewer Suite', () => {
       expect(matched).not.toBeNull()
       expect(matched?.id).toBe('three-viewer')
       expect(matched?.source).toBe('esm')
+
+      // Multi-format viewer must not overwrite .glb/.gltf/.obj mediaType with mimeTypes[0] (model/stl)
+      const glbArtifact = resolveArtifactFromPath('public/models/enemies/stealth_assassin.glb', mockSession)
+      expect(glbArtifact.mediaType).toBe('model/gltf-binary')
+      expect(artifactViewerRegistry.findViewer(glbArtifact)?.id).toBe('three-viewer')
+
+      const gltfArtifact = resolveArtifactFromPath('scene.gltf', mockSession)
+      expect(gltfArtifact.mediaType).toBe('model/gltf+json')
+
+      const objArtifact = resolveArtifactFromPath('tower.obj', mockSession)
+      expect(objArtifact.mediaType).toBe('model/obj')
+
+      const stlArtifact = resolveArtifactFromPath('part.stl', mockSession)
+      expect(stlArtifact.mediaType).toBe('model/stl')
     } finally {
       disposable.dispose()
     }

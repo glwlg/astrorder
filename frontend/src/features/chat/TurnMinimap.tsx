@@ -112,31 +112,59 @@ export function TurnMinimap({ visibleMessages, activityPacks, approvals, scrolle
   useEffect(() => {
     if (!scroller || renderedNodes.length < 3) return
     let rafId = 0
+    let throttleTimer = 0
+    let lastSyncAt = 0
+    const SYNC_MIN_INTERVAL_MS = 100
     const syncActive = () => {
       rafId = 0
+      lastSyncAt = performance.now()
+      const elements = scroller.querySelectorAll<HTMLElement>('[data-turn-id]')
+      const count = elements.length
+      if (count === 0) return
       const box = scroller.getBoundingClientRect()
       const anchorY = box.top + box.height * 0.36
-      const elements = scroller.querySelectorAll<HTMLElement>('[data-turn-id]')
-      let bestId: string | null = null
-      let bestDist = Infinity
-      elements.forEach((el) => {
-        const rect = el.getBoundingClientRect()
-        const dist = Math.abs(rect.top - anchorY)
-        if (dist < bestDist) {
-          bestDist = dist
-          bestId = el.dataset.turnId || null
+      // Elements inside the vertical transcript are ordered top-to-bottom; binary search
+      // reduces getBoundingClientRect() calls from O(N) to O(log N) per scroll frame.
+      let lo = 0
+      let hi = count - 1
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1
+        if (elements[mid].getBoundingClientRect().top < anchorY) {
+          lo = mid + 1
+        } else {
+          hi = mid
         }
-      })
-      if (bestId) setActiveId(bestId)
+      }
+      let bestId: string | null = elements[lo]?.dataset.turnId || null
+      let bestDist = Math.abs(elements[lo].getBoundingClientRect().top - anchorY)
+      if (lo > 0) {
+        const prevDist = Math.abs(elements[lo - 1].getBoundingClientRect().top - anchorY)
+        if (prevDist < bestDist) {
+          bestDist = prevDist
+          bestId = elements[lo - 1]?.dataset.turnId || null
+        }
+      }
+      if (bestId) setActiveId((prev) => (prev === bestId ? prev : bestId))
     }
-    const onScroll = () => {
-      if (!rafId) rafId = requestAnimationFrame(syncActive)
+    const scheduleSync = () => {
+      if (rafId || throttleTimer) return
+      const elapsed = performance.now() - lastSyncAt
+      if (elapsed >= SYNC_MIN_INTERVAL_MS) {
+        rafId = requestAnimationFrame(syncActive)
+      } else {
+        throttleTimer = window.setTimeout(() => {
+          throttleTimer = 0
+          rafId = requestAnimationFrame(syncActive)
+        }, SYNC_MIN_INTERVAL_MS - elapsed)
+      }
     }
-    syncActive()
-    scroller.addEventListener('scroll', onScroll, { passive: true })
+    // Defer initial geometry read into rAF so TurnMinimap mount/updates never force layout during commit.
+    rafId = requestAnimationFrame(syncActive)
+    scroller.addEventListener('scroll', scheduleSync, { passive: true })
     return () => {
-      scroller.removeEventListener('scroll', onScroll)
+      scroller.removeEventListener('scroll', scheduleSync)
       if (rafId) cancelAnimationFrame(rafId)
+      if (throttleTimer) window.clearTimeout(throttleTimer)
     }
   }, [renderedNodes.length, scroller])
 

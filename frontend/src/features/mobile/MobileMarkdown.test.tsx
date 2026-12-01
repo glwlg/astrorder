@@ -262,3 +262,39 @@ it('falls back to raw Mermaid source code when rendering fails and respects dark
   expect(screen.getByText('invalid syntax %%%')).toBeInTheDocument()
   expect(screen.queryByRole('button', { name: '全屏放大' })).not.toBeInTheDocument()
 })
+
+it('renders fenced carousel blocks with local images and fullscreen gallery callback on mobile', () => {
+  const onImageClick = vi.fn()
+  const carouselMd = [
+    '````carousel',
+    '![视图 1：Colab 主控台](/home/luwei/.gemini/antigravity-cli/brain/d560cfff-ab30-401f-a21a-739315714ccc/stitch_01_colab_dashboard.png)',
+    '<!-- slide -->',
+    '![视图 2：任务抽屉](/home/luwei/.gemini/antigravity-cli/brain/d560cfff-ab30-401f-a21a-739315714ccc/stitch_02_task_drawer_auth.png)',
+    '<!-- slide -->',
+    '![视图 3：工作台集成](/home/luwei/.gemini/antigravity-cli/brain/d560cfff-ab30-401f-a21a-739315714ccc/stitch_03_chat_sidecar.png)',
+    '````',
+  ].join('\n')
+
+  const { container } = render(
+    <MobileMarkdown
+      value={carouselMd}
+      workspace="/home/luwei/workspace/glwlg/astrorder"
+      sessionId="sess-mobile-1"
+      connectionId="wsl:Ubuntu"
+      onImageClick={onImageClick}
+    />,
+  )
+
+  expect(container.querySelector('.md-carousel')).toBeTruthy()
+  expect(container.querySelector('.m-code-block')).toBeNull()
+
+  const imgs = container.querySelectorAll('.md-carousel img')
+  expect(imgs).toHaveLength(3)
+  const urls = Array.from(imgs).map((img) => img.getAttribute('src')!)
+  expect(urls[0]).toContain('/api/v1/files/raw')
+  expect(urls[0]).toContain('stitch_01_colab_dashboard.png')
+  expect(urls[2]).toContain('stitch_03_chat_sidecar.png')
+
+  fireEvent.click(imgs[1].closest('button')!)
+  expect(onImageClick).toHaveBeenCalledWith(urls[1], urls)
+})

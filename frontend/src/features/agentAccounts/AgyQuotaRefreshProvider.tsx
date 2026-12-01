@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import type { Agent, Session } from '../../domain/types'
-import { isAccountPlatform, isPlatformQuotaPaused, type AccountPlatform } from './agyAccountsApi'
+import { isAccountPlatform, isPlatformQuotaCurrentOnly, isPlatformQuotaPaused, type AccountPlatform } from './agyAccountsApi'
 import { useRefreshSettings, useScheduledRefresh } from './accountRefresh'
 import { accountActionMutationKey } from './useAgyAccountMutation'
 import { accountQuotaQueryPrefix, useAgyQuotaRefresh } from './useAgyAccountOverview'
@@ -46,18 +46,20 @@ export function AgyQuotaRefreshProvider({
   const platform = page?.platform ?? sessionPlatform
   const environment = page?.environment ?? sessionEnvironment
   const quotaPaused = isPlatformQuotaPaused(platform)
+  const quotaCurrentOnly = isPlatformQuotaCurrentOnly(platform)
   const [settings] = useRefreshSettings(platform)
+  const effectiveSettings = quotaCurrentOnly ? { all: 0, current: settings.current } : settings
   const refresh = useAgyQuotaRefresh(environment, platform)
   const client = useQueryClient()
   useEffect(() => syncQuotaWindows(client), [client])
-  useScheduledRefresh(quotaPaused ? '' : environment, settings, scope => {
+  useScheduledRefresh(quotaPaused ? '' : environment, effectiveSettings, scope => {
     if (
       quotaPaused ||
       page?.paused ||
       client.isMutating({ mutationKey: accountActionMutationKey(environment, platform) }) ||
       client.isFetching({ queryKey: accountQuotaQueryPrefix(environment, platform) })
     ) return
-    void refresh(scope)
+    void refresh(quotaCurrentOnly ? 'current' : scope)
   })
   return <PageTargetContext.Provider value={setPage}>{children}</PageTargetContext.Provider>
 }

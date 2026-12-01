@@ -34,11 +34,6 @@ export function useStickToBottom<T extends HTMLElement>({ contentVersion, forceF
   const setContainerRef = useCallback((element: T | null) => {
     containerRef.current = element
     setContainerEl(element)
-    if (element) {
-      lastScrollTopRef.current = element.scrollTop
-      lastScrollHeightRef.current = element.scrollHeight
-      lastClientHeightRef.current = element.clientHeight
-    }
   }, [])
 
   const setContentRef = useCallback((element: HTMLElement | null) => {
@@ -63,12 +58,6 @@ export function useStickToBottom<T extends HTMLElement>({ contentVersion, forceF
       programmaticRafRef.current = null
       programmaticTimerRef.current = null
       programmaticScrollRef.current = false
-      const element = containerRef.current
-      if (element) {
-        lastScrollTopRef.current = element.scrollTop
-        lastScrollHeightRef.current = element.scrollHeight
-        lastClientHeightRef.current = element.clientHeight
-      }
     }
     if (typeof window.requestAnimationFrame === 'function') {
       programmaticRafRef.current = window.requestAnimationFrame(callback)
@@ -87,34 +76,46 @@ export function useStickToBottom<T extends HTMLElement>({ contentVersion, forceF
       followRef.current = true
       setFollowing(true)
       programmaticScrollRef.current = true
+      // Batch layout reads before writing scrollTop/scrollTo to avoid forced reflow readback.
+      const scrollHeight = element.scrollHeight
+      const clientHeight = element.clientHeight
       if (typeof element.scrollTo === 'function') {
-        element.scrollTo({ top: element.scrollHeight, behavior: 'auto' })
+        element.scrollTo({ top: scrollHeight, behavior: 'auto' })
       } else {
-        element.scrollTop = element.scrollHeight
+        element.scrollTop = scrollHeight
       }
-      lastScrollTopRef.current = element.scrollTop
-      lastScrollHeightRef.current = element.scrollHeight
-      lastClientHeightRef.current = element.clientHeight
+      lastScrollHeightRef.current = scrollHeight
+      lastClientHeightRef.current = clientHeight
+      lastScrollTopRef.current = Math.max(0, scrollHeight - clientHeight)
       finishProgrammaticScroll()
     },
     [finishProgrammaticScroll],
   )
 
+  // Only prepend scroll-anchoring requires synchronous pre-paint layout adjustment.
   useLayoutEffect(() => {
     const element = containerRef.current
-    if (!element) return
+    if (!element || prependHeightRef.current === null) return
 
-    if (prependHeightRef.current !== null) {
-      const delta = element.scrollHeight - prependHeightRef.current
-      programmaticScrollRef.current = true
-      element.scrollTop += delta
-      lastScrollTopRef.current = element.scrollTop
-      lastScrollHeightRef.current = element.scrollHeight
-      lastClientHeightRef.current = element.clientHeight
-      prependHeightRef.current = null
-      finishProgrammaticScroll()
-      return
-    }
+    const scrollHeight = element.scrollHeight
+    const clientHeight = element.clientHeight
+    const delta = scrollHeight - prependHeightRef.current
+    const nextTop = element.scrollTop + delta
+    programmaticScrollRef.current = true
+    element.scrollTop = nextTop
+    lastScrollTopRef.current = nextTop
+    lastScrollHeightRef.current = scrollHeight
+    lastClientHeightRef.current = clientHeight
+    prependHeightRef.current = null
+    finishProgrammaticScroll()
+  }, [contentVersion, finishProgrammaticScroll])
+
+  // Defer normal stick-to-bottom updates out of React's synchronous layout-effect phase
+  // (useEffect flushes after browser layout/paint) so streaming and query refreshes do not
+  // trigger synchronous forced style/layout (LoAF).
+  useEffect(() => {
+    const element = containerRef.current
+    if (!element) return
 
     const forceFollow = previousForceFollowRef.current !== forceFollowVersion
     previousForceFollowRef.current = forceFollowVersion
@@ -122,12 +123,8 @@ export function useStickToBottom<T extends HTMLElement>({ contentVersion, forceF
       scrollToBottom()
     } else if (followRef.current && nowMs() - lastUserUpwardAtRef.current >= UPWARD_GESTURE_LOCK_MS) {
       scrollToBottom()
-    } else {
-      lastScrollTopRef.current = element.scrollTop
-      lastScrollHeightRef.current = element.scrollHeight
-      lastClientHeightRef.current = element.clientHeight
     }
-  }, [contentVersion, forceFollowVersion, finishProgrammaticScroll, scrollToBottom])
+  }, [contentVersion, forceFollowVersion, scrollToBottom])
 
   useEffect(() => {
     if (!containerEl) return

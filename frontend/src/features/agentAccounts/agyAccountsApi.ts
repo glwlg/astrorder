@@ -3,12 +3,19 @@ import { request } from '../../api/client'
 export type AccountPlatform = 'antigravity' | 'codex' | 'grok'
 export const supportedAccountPlatforms: readonly AccountPlatform[] = ['antigravity', 'codex', 'grok']
 
-// Paused to comply with Google usage policy; account saving, import, and switching stay enabled.
-export const AGY_QUOTA_PAUSED = true
+// Active-account-only quota reads use the official unmodified `agy -p '/usage'` CLI.
+// Non-active AGY accounts are never probed.
+export const AGY_QUOTA_PAUSED = false
 export const AGY_QUOTA_PAUSED_MESSAGE = 'AGY 账号额度查询已暂停（遵循 Google 使用政策），账号导入、保存与切换不受影响。'
+export const AGY_QUOTA_CURRENT_ONLY = true
+export const AGY_QUOTA_CURRENT_ONLY_MESSAGE = '仅探测当前在用 AGY 账号的额度，不探测其他未激活账号。'
 
 export function isPlatformQuotaPaused(platform: AccountPlatform): boolean {
   return AGY_QUOTA_PAUSED && platform === 'antigravity'
+}
+
+export function isPlatformQuotaCurrentOnly(platform: AccountPlatform): boolean {
+  return AGY_QUOTA_CURRENT_ONLY && platform === 'antigravity'
 }
 
 export function isDirectAntigravityModelRoute(modelRoute: string, agentKind?: string): boolean {
@@ -48,7 +55,7 @@ const platformMetaMap: Record<AccountPlatform, AccountPlatformMeta> = {
     credentialLabel: 'AGY Token JSON',
     fileLabel: 'AGY Token 文件（最大 1 MB）',
     emptyHint: '暂无已保存账号，可导入 AGY Token JSON 或保存当前账号。',
-    targetEmptyHint: '接入 AGY Agent 后即可保存和切换账号。',
+    targetEmptyHint: '接入 AGY Agent 后即可应用账号和查询当前账号额度。',
     notLoggedInHint: '目标 Agent 尚未登录 AGY',
     canDelete: false,
   },
@@ -99,7 +106,12 @@ export type PlatformAccountsApi = {
   importPath: string
   targets: () => Promise<{ items: AgyTarget[] }>
   accounts: (signal?: AbortSignal) => Promise<{ items: SavedAgyAccount[] }>
-  targetState: (environment: string, signal?: AbortSignal) => Promise<{ current_account_id: string; quota_supported: boolean; quota_paused?: boolean }>
+  targetState: (environment: string, signal?: AbortSignal) => Promise<{
+    current_account_id: string
+    quota_supported: boolean
+    quota_paused?: boolean
+    quota_current_only?: boolean
+  }>
   quota: (environment: string, account: string, signal?: AbortSignal) => Promise<AgyQuota>
   importCredential: (name: string, credential: string) => Promise<{ account_id: string }>
   save: (environment: string, name: string) => Promise<{ account_id: string }>
@@ -129,7 +141,12 @@ function createPlatformAccountsApi(basePath: string, withDelete: boolean): Platf
     targets: () => request<{ items: AgyTarget[] }>(`${basePath}/targets`),
     accounts: (signal?: AbortSignal) => request<{ items: SavedAgyAccount[] }>(basePath, { signal }),
     targetState: (environment: string, signal?: AbortSignal) =>
-      request<{ current_account_id: string; quota_supported: boolean; quota_paused?: boolean }>(scopedPath(basePath, environment), { signal }),
+      request<{
+        current_account_id: string
+        quota_supported: boolean
+        quota_paused?: boolean
+        quota_current_only?: boolean
+      }>(scopedPath(basePath, environment), { signal }),
     quota: (environment: string, account: string, signal?: AbortSignal) =>
       request<AgyQuota>(scopedPath(basePath, environment, account), { signal }),
     importCredential: (name: string, credential: string) =>

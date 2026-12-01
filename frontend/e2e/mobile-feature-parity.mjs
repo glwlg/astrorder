@@ -91,7 +91,7 @@ async function fixture(viewport = { width: 390, height: 844 }, options = {}) {
     if (pathname === '/connections') return json({ local: { kind: 'hermes', state: 'connected', available: true, version: null, agent_id: agentId, profile_name: 'fixture', session_id: 'parent', detail: '' }, ssh: { items: [], state: 'unconfigured', settings: null, detail: '' } })
     if (pathname === '/analytics/model-quota') return json({ model: state.model, providers: [], reports: [], accounts: [] })
     if (pathname === '/analytics/usage') return json({ range: '7d', surface: 'all', since: 0, generatedAt: timestamp, summary: {}, days: [], models: [], providers: [], accounts: [], historyTruncated: false, truncatedPrefixBytes: 0, entriesTruncated: false, entriesDropped: 0 })
-    if (pathname === '/background-tasks' || pathname === '/bot-groups' || pathname === '/review-relay/runs') return json({ items: [] })
+    if (pathname === '/background-tasks' || pathname === '/bot-groups') return json({ items: [] })
     if (pathname === '/attachments' && method === 'POST') {
       const upload = request.postDataBuffer()
       const filename = upload.toString('latin1').match(/filename="([^"]+)"/)?.[1] || 'fixture.png'

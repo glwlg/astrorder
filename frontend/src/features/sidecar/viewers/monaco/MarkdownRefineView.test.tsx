@@ -81,4 +81,44 @@ describe('MarkdownRefineView & section splitter', () => {
     expect(nextMd).toContain('下周完成核心模块交付并上线。')
     expect(nextMd).not.toContain('可能要花不少时间')
   })
+
+  it('keeps 4-backtick carousel blocks with nested 3-backtick code fences intact and renders images', () => {
+    const md = [
+      '## 一、Stitch 高保真 UI 设计稿（3 张核心视图）',
+      '````carousel',
+      '![视图 1：Colab 主控台](/home/luwei/.gemini/antigravity-cli/brain/d560cfff-ab30-401f-a21a-739315714ccc/stitch_01_colab_dashboard.png)',
+      '<!-- slide -->',
+      '```python',
+      '# nested comment must not split section',
+      'print("ok")',
+      '```',
+      '<!-- slide -->',
+      '![视图 3：星序对话工作台集成](/home/luwei/.gemini/antigravity-cli/brain/d560cfff-ab30-401f-a21a-739315714ccc/stitch_03_chat_sidecar.png)',
+      '````',
+      '## 二、设计落地微调项',
+      '1. 左侧窄图标栏文案统一用算力台。',
+    ].join('\n')
+
+    const sections = splitMarkdownSections(md)
+    expect(sections).toHaveLength(2)
+    expect(sections[0].heading).toBe('一、Stitch 高保真 UI 设计稿（3 张核心视图）')
+    expect(sections[0].markdown).toContain('stitch_03_chat_sidecar.png')
+    expect(sections[1].heading).toBe('二、设计落地微调项')
+
+    const { container } = render(
+      <MantineProvider>
+        <MarkdownRefineView
+          markdown={md}
+          documentTitle="colab_compute_design_plan.md"
+          session={null}
+          writable={false}
+          onApplyChange={vi.fn()}
+        />
+      </MantineProvider>,
+    )
+
+    expect(container.querySelector('.md-carousel')).toBeTruthy()
+    expect(container.querySelectorAll('.md-carousel img')).toHaveLength(2)
+    expect(screen.getByText('1 / 3')).toBeTruthy()
+  })
 })

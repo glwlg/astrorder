@@ -14,6 +14,13 @@ import {
   useProjectDbStore,
   type ProjectDatabaseIdentity,
 } from './projectDbStore'
+import { recordToPersistedState } from './runbookExtractor'
+import {
+  collectSqlWorkspaceRoots,
+  resolveCanonicalSqlFileKey,
+  resolveSqlFileScopeKey,
+  useSqlFileStatusStore,
+} from './sqlFileStatusStore'
 import type { SqlConfirmRequest } from './SqlExecuteConfirmModal'
 import type { InlineSqlRunRecord } from './InlineSqlResultCard'
 
@@ -91,6 +98,7 @@ export interface PendingRunInput {
   sourceKind: 'snippet' | 'file'
   sourceLabel?: string
   sourcePath?: string
+  displayPath?: string
   target?: ProjectDatabaseTarget
 }
 
@@ -101,11 +109,43 @@ export interface SqlExecutionOutcome {
   error?: string
 }
 
-export function useInlineSqlExecutor(session?: Session | null, shouldHydrate = false) {
+export interface InlineSqlExecutorFileStatusOptions {
+  shadowWorktreePaths?: ReadonlyArray<string>
+  resolvedPaths?: Record<string, string> | null
+}
+
+export function useInlineSqlExecutor(
+  session?: Session | null,
+  shouldHydrate = false,
+  fileStatusOptions?: InlineSqlExecutorFileStatusOptions,
+) {
   const ctx = useProjectDatabaseContext(session, shouldHydrate)
+  const fileStatusScopeKey = useMemo(
+    () => resolveSqlFileScopeKey(ctx.identity, session),
+    [ctx.identity, session],
+  )
+  const shadowWorktreeKey = fileStatusOptions?.shadowWorktreePaths?.length
+    ? fileStatusOptions.shadowWorktreePaths.join('\u0000')
+    : ''
+  const workspaceRoots = useMemo(
+    () =>
+      collectSqlWorkspaceRoots(
+        session,
+        shadowWorktreeKey ? shadowWorktreeKey.split('\u0000') : undefined,
+      ),
+    [session, shadowWorktreeKey],
+  )
+  const resolvedPathsRef = useRef<Record<string, string> | null | undefined>(
+    fileStatusOptions?.resolvedPaths,
+  )
+  useEffect(() => {
+    resolvedPathsRef.current = fileStatusOptions?.resolvedPaths
+  }, [fileStatusOptions?.resolvedPaths])
+
   const [runs, setRuns] = useState<Record<string, InlineSqlRunRecord>>({})
   const [confirmState, setConfirmState] = useState<{
     runKey: string
+    displayPath?: string
     request: SqlConfirmRequest
   } | null>(null)
   const [bindModalOpened, setBindModalOpened] = useState(false)
@@ -123,6 +163,40 @@ export function useInlineSqlExecutor(session?: Session | null, shouldHydrate = f
     }
   }, [])
 
+  const persistFileExecutionRecord = useCallback(
+    (
+      runKey: string,
+      input: {
+        sourceKind: 'snippet' | 'file'
+        sourcePath?: string
+        displayPath?: string
+        target: ProjectDatabaseTarget
+      },
+      record: InlineSqlRunRecord,
+    ) => {
+      if (input.sourceKind !== 'file') return
+      const canonicalFileKey = resolveCanonicalSqlFileKey({
+        sourcePath: input.sourcePath || runKey.replace(/^file:/, ''),
+        displayPath: input.displayPath,
+        workspaceRoots,
+        resolvedPaths: resolvedPathsRef.current,
+      })
+      if (!canonicalFileKey) return
+      const persisted = recordToPersistedState(record)
+      useSqlFileStatusStore.getState().setFileStatus(
+        fileStatusScopeKey,
+        input.target.id,
+        canonicalFileKey,
+        {
+          ...persisted,
+          status: persisted.status === 'failed' ? 'failed' : 'succeeded',
+          sourcePath: input.sourcePath,
+        },
+      )
+    },
+    [fileStatusScopeKey, workspaceRoots],
+  )
+
   const executeConfirmed = useCallback(
     async (
       runKey: string,
@@ -131,6 +205,7 @@ export function useInlineSqlExecutor(session?: Session | null, shouldHydrate = f
         sourceKind: 'snippet' | 'file'
         sourceLabel?: string
         sourcePath?: string
+        displayPath?: string
         target: ProjectDatabaseTarget
         confirmed: boolean
         suppressConfirmModalOn428?: boolean
@@ -195,6 +270,7 @@ export function useInlineSqlExecutor(session?: Session | null, shouldHydrate = f
           ...curr,
           [runKey]: record,
         }))
+        persistFileExecutionRecord(runKey, input, record)
         const stmtErr = (result.results || []).find((stmt) => Boolean(stmt.error))?.error
         const failed = !result.ok || Boolean(result.error) || Boolean(stmtErr)
         if (failed) {
@@ -222,6 +298,7 @@ export function useInlineSqlExecutor(session?: Session | null, shouldHydrate = f
           if (!input.suppressConfirmModalOn428) {
             setConfirmState({
               runKey,
+              displayPath: input.displayPath,
               request: {
                 sql: input.sql,
                 sourceKind: input.sourceKind,
@@ -253,6 +330,7 @@ export function useInlineSqlExecutor(session?: Session | null, shouldHydrate = f
           ...curr,
           [runKey]: record,
         }))
+        persistFileExecutionRecord(runKey, input, record)
         return {
           status: 'error',
           record,
@@ -265,7 +343,7 @@ export function useInlineSqlExecutor(session?: Session | null, shouldHydrate = f
         }
       }
     },
-    [ctx.identity?.projectKey, ctx.identity?.workspaceKey, session?.id],
+    [ctx.identity?.projectKey, ctx.identity?.workspaceKey, persistFileExecutionRecord, session?.id],
   )
 
   const triggerRun = useCallback(
@@ -285,6 +363,7 @@ export function useInlineSqlExecutor(session?: Session | null, shouldHydrate = f
       if (requiresExecutionConfirmation(sql, target.is_prod)) {
         setConfirmState({
           runKey: input.runKey,
+          displayPath: input.displayPath,
           request: {
             sql,
             sourceKind: input.sourceKind,
@@ -301,6 +380,7 @@ export function useInlineSqlExecutor(session?: Session | null, shouldHydrate = f
         sourceKind: input.sourceKind,
         sourceLabel: input.sourceLabel,
         sourcePath: input.sourcePath,
+        displayPath: input.displayPath,
         target,
         confirmed: false,
       })
@@ -309,7 +389,7 @@ export function useInlineSqlExecutor(session?: Session | null, shouldHydrate = f
   )
 
   const triggerFileRun = useCallback(
-    async (rawPath: string) => {
+    async (rawPath: string, displayPath?: string) => {
       const cleanPath = stripSqlLocationSuffix(rawPath)
       if (!cleanPath) {
         notifications.show({ color: 'red', message: '无法识别有效的 SQL 文件路径' })
@@ -326,6 +406,7 @@ export function useInlineSqlExecutor(session?: Session | null, shouldHydrate = f
           sourceKind: 'file',
           sourceLabel: filename,
           sourcePath: cleanPath,
+          displayPath,
         })
       } catch (err) {
         notifications.show({
@@ -372,13 +453,14 @@ export function useInlineSqlExecutor(session?: Session | null, shouldHydrate = f
 
   const confirmAndRun = useCallback(() => {
     if (!confirmState) return
-    const { runKey, request } = confirmState
+    const { runKey, displayPath, request } = confirmState
     setConfirmState(null)
     void executeConfirmed(runKey, {
       sql: request.sql,
       sourceKind: request.sourceKind,
       sourceLabel: request.sourceKind === 'file' ? request.sourceName : undefined,
       sourcePath: request.sourcePath,
+      displayPath,
       target: request.target,
       confirmed: true,
     })
@@ -411,6 +493,8 @@ export function useInlineSqlExecutor(session?: Session | null, shouldHydrate = f
 
   return {
     ...ctx,
+    fileStatusScopeKey,
+    workspaceRoots,
     runs,
     loadingFileKey,
     confirmState,

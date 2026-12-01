@@ -15,49 +15,63 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-it('pauses AGY quota queries across account page and hover card while keeping state refresh and switching enabled', async () => {
+it('restores AGY quota display for the active account while never probing inactive accounts', async () => {
+  HTMLDialogElement.prototype.showModal = function showModal() { this.setAttribute('open', '') }
+  HTMLDialogElement.prototype.close = function close() { this.removeAttribute('open') }
+
   const user = userEvent.setup()
   const agent: Agent = { id: 'agy-wsl', kind: 'antigravity-ssh', name: 'WSL', connection_id: 'wsl', status: 'ready', capabilities: [], limitation: null }
   const session: Session = { id: 's', agent_id: agent.id, connection_id: 'wsl', status: 'idle', title: '', workspace: null, updated_at: '' }
-  localStorage.setItem('astrorder:agy-quota:v2:a', JSON.stringify({
-    as_of: '2026-11-21T14:00:00Z',
-    plan: 'Google AI Pro',
-    groups: [{ name: 'Gemini', buckets: [{ id: 'w', name: '', window: 'weekly', remaining_fraction: 0.85 }] }],
-  }))
   vi.spyOn(agyAccountsApi, 'targets').mockResolvedValue({ items: [{ id: 'local', name: '本机' }, { id: 'wsl', name: 'WSL' }] })
   vi.spyOn(agyAccountsApi, 'accounts').mockResolvedValue({ items: [{ id: 'a', name: '共享账号' }, { id: 'b', name: '备用账号' }] })
   vi.spyOn(agyAccountsApi, 'targetState').mockImplementation(async env => ({
     current_account_id: env === 'wsl' ? 'a' : '',
-    quota_supported: false,
-    quota_paused: true,
+    quota_supported: true,
+    quota_paused: false,
+    quota_current_only: true,
   }))
-  const quota = vi.spyOn(agyAccountsApi, 'quota')
+  const quota = vi.spyOn(agyAccountsApi, 'quota').mockResolvedValue({
+    as_of: '2026-12-01T04:00:00Z',
+    plan: 'Google AI Pro',
+    groups: [{ name: 'Gemini Models', buckets: [{ id: 'w', name: '', window: 'weekly', remaining_fraction: 0.85 }] }],
+  })
   render(<MantineProvider env="test"><MemoryRouter initialEntries={['/agent-accounts?environment=wsl']}>
     <QueryClientProvider client={new QueryClient()}>
       <AgyAccountsPage /><SessionAccountsHoverCard link={<a href="/agent-accounts">账号</a>} agent={agent} session={session} />
     </QueryClientProvider>
   </MemoryRouter></MantineProvider>)
 
-  const row = within(await screen.findByRole('row', { name: /共享账号/ }))
-  expect(screen.getByText('AGY 额度查询已暂停')).toBeVisible()
-  expect(row.getByText('额度查询已暂停')).toBeVisible()
-  expect(row.queryByText('85%')).not.toBeInTheDocument()
-  expect(row.queryByRole('button', { name: /刷新 共享账号/ })).not.toBeInTheDocument()
-  expect(screen.queryByRole('button', { name: '刷新设置' })).not.toBeInTheDocument()
-  expect(await row.findByRole('button', { name: '重新应用 共享账号' })).toBeEnabled()
+  const activeRow = within(await screen.findByRole('row', { name: /共享账号/ }))
+  const inactiveRow = within(screen.getByRole('row', { name: /备用账号/ }))
+  expect(await activeRow.findByRole('button', { name: '重新应用 共享账号' })).toBeEnabled()
+  expect(screen.queryByText('AGY 额度查询已暂停')).not.toBeInTheDocument()
+  expect(activeRow.getByRole('button', { name: '刷新 共享账号 的额度' })).toBeEnabled()
+  expect(inactiveRow.queryByRole('button', { name: /刷新 备用账号/ })).not.toBeInTheDocument()
+  expect(inactiveRow.getByText('仅探测当前在用账号')).toBeVisible()
 
-  // Clicking 刷新状态 refreshes account state/library without invoking quota API.
-  await user.click(screen.getByRole('button', { name: '刷新状态' }))
-  expect(quota).not.toHaveBeenCalled()
+  // Refresh settings only exposes current-account interval for AGY.
+  await user.click(screen.getByRole('button', { name: '刷新设置' }))
+  expect(screen.queryByLabelText('全部账号刷新间隔')).not.toBeInTheDocument()
+  expect(screen.getByLabelText('当前账号刷新间隔')).toBeVisible()
+  await user.click(screen.getByRole('button', { name: '完成' }))
 
-  // Hover card suppresses quota refresh and stale quota bars while keeping quick switching available.
+  // Clicking 刷新当前额度 probes ONLY the active account 'a', never 'b'.
+  await user.click(screen.getByRole('button', { name: '刷新当前额度' }))
+  expect(await activeRow.findByText('85%')).toBeVisible()
+  expect(activeRow.getByText('Google AI Pro')).toBeVisible()
+  expect(quota.mock.calls.map(([env, id]) => [env, id])).toEqual([['wsl', 'a']])
+
+  // Hover card shows active quota summary and inactive hint without probing 'b'.
   const link = screen.getByRole('link', { name: '账号' })
   await user.hover(link)
   const card = within(await screen.findByRole('list', { name: '当前平台的账号' }))
-  expect(screen.queryByRole('button', { name: '刷新额度' })).not.toBeInTheDocument()
-  expect(card.queryByText('85%')).not.toBeInTheDocument()
+  expect(screen.getByRole('button', { name: '刷新额度' })).toBeEnabled()
+  expect(await card.findByText('85%')).toBeVisible()
+  expect(card.getByText('切换后可查看额度')).toBeVisible()
   expect(card.getByRole('button', { name: '切换到 备用账号' })).toBeEnabled()
-  expect(quota).not.toHaveBeenCalled()
+  await user.click(screen.getByRole('button', { name: '刷新额度' }))
+  await waitFor(() => expect(quota).toHaveBeenCalledTimes(2))
+  expect(quota.mock.calls.map(([env, id]) => [env, id])).toEqual([['wsl', 'a'], ['wsl', 'a']])
 })
 
 it('renders CodexAccountsPage and GrokAccountsPage with platform quotas and delete support', async () => {

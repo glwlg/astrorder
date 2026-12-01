@@ -60,4 +60,65 @@ describe('Markdown filesystem images', () => {
     const { container } = render(<MantineProvider><MarkdownContent value={'![脚本](javascript:alert%281%29) ![外站](//example.test/design.png)'} session={session} /></MantineProvider>)
     expect(container.querySelector('img')).toBeNull()
   })
+
+  it('renders fenced carousel blocks with local images, auth token, navigation, and gallery lightbox', () => {
+    localStorage.setItem('astrorder:token', 'tok-carousel-123')
+    try {
+      const onGalleryClick = vi.fn()
+      const carouselMd = [
+        '````carousel',
+        '![视图 1：Colab 算力台独立主控台](/home/luwei/.gemini/antigravity-cli/brain/d560cfff-ab30-401f-a21a-739315714ccc/stitch_01_colab_dashboard.png)',
+        '<!-- slide -->',
+        '![视图 2：新建 Agent 算力任务抽屉](/home/luwei/.gemini/antigravity-cli/brain/d560cfff-ab30-401f-a21a-739315714ccc/stitch_02_task_drawer_auth.png)',
+        '<!-- slide -->',
+        '![视图 3：星序对话工作台集成](/home/luwei/.gemini/antigravity-cli/brain/d560cfff-ab30-401f-a21a-739315714ccc/stitch_03_chat_sidecar.png)',
+        '````',
+      ].join('\n')
+
+      const { container } = render(
+        <MantineProvider>
+          <MarkdownContent value={carouselMd} session={session} onGalleryClick={onGalleryClick} />
+        </MantineProvider>,
+      )
+
+      // Must render as a carousel region rather than a raw CAROUSEL code block
+      expect(container.querySelector('.md-carousel')).toBeTruthy()
+      expect(container.querySelector('.markdown-code-card')).toBeNull()
+
+      const imgs = container.querySelectorAll('.md-carousel img')
+      expect(imgs).toHaveLength(3)
+      const urls = Array.from(imgs).map((img) => img.getAttribute('src')!)
+      for (const [idx, rawSrc] of urls.entries()) {
+        const parsed = new URL(rawSrc, 'http://localhost')
+        expect(parsed.pathname).toBe('/api/v1/files/raw')
+        expect(parsed.searchParams.get('session_id')).toBe(session.id)
+        expect(parsed.searchParams.get('connection_id')).toBe(session.connection_id)
+        expect(parsed.searchParams.get('token')).toBe('tok-carousel-123')
+        expect(parsed.searchParams.get('path')).toContain(`stitch_0${idx + 1}_`)
+      }
+
+      // Captions and counter
+      expect(screen.getByText('1 / 3')).toBeTruthy()
+      expect(screen.getByText('视图 1：Colab 算力台独立主控台')).toBeTruthy()
+      expect(screen.getByText('视图 3：星序对话工作台集成')).toBeTruthy()
+
+      // Prev/Next navigation and markers
+      const prevBtn = screen.getByRole('button', { name: '上一张' })
+      const nextBtn = screen.getByRole('button', { name: '下一张' })
+      expect(prevBtn).toBeDisabled()
+      fireEvent.click(nextBtn)
+      expect(screen.getByText('2 / 3')).toBeTruthy()
+      expect(prevBtn).not.toBeDisabled()
+
+      fireEvent.click(screen.getByRole('button', { name: '跳转到第 3 张' }))
+      expect(screen.getByText('3 / 3')).toBeTruthy()
+      expect(nextBtn).toBeDisabled()
+
+      // Clicking a carousel image opens the full 3-image gallery
+      fireEvent.click(screen.getByRole('button', { name: '放大图片：视图 2：新建 Agent 算力任务抽屉' }))
+      expect(onGalleryClick).toHaveBeenCalledWith(urls[1], urls)
+    } finally {
+      localStorage.removeItem('astrorder:token')
+    }
+  })
 })

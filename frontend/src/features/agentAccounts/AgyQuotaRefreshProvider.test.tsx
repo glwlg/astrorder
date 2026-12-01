@@ -18,12 +18,21 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-it('suppresses scheduled Antigravity quota refresh even when auto-refresh settings exist in localStorage', async () => {
+it('schedules Antigravity quota refresh strictly for the active account and ignores legacy all-accounts interval', async () => {
   vi.useFakeTimers()
   vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
-  localStorage.setItem('astrorder:account-refresh:antigravity:v1', JSON.stringify({ all: 1, current: 1 }))
-  const stateSpy = vi.spyOn(agyAccountsApi, 'targetState').mockResolvedValue({ current_account_id: 'dev-user', quota_supported: false, quota_paused: true })
-  const quotaSpy = vi.spyOn(agyAccountsApi, 'quota').mockResolvedValue({ as_of: '2026-11-27T00:00:00Z', groups: [] })
+  // Legacy localStorage entry with all=1 and current=5: must ignore all=1 and only refresh active account every 5m.
+  localStorage.setItem('astrorder:account-refresh:antigravity:v1', JSON.stringify({ all: 1, current: 5 }))
+  const accountsSpy = vi.spyOn(agyAccountsApi, 'accounts').mockResolvedValue({
+    items: [{ id: 'dev-user', name: '主力' }, { id: 'spare-user', name: '备用' }],
+  })
+  const stateSpy = vi.spyOn(agyAccountsApi, 'targetState').mockResolvedValue({
+    current_account_id: 'dev-user',
+    quota_supported: true,
+    quota_paused: false,
+    quota_current_only: true,
+  })
+  const quotaSpy = vi.spyOn(agyAccountsApi, 'quota').mockResolvedValue({ as_of: '2026-12-01T00:00:00Z', groups: [] })
   const client = new QueryClient()
   render(<QueryClientProvider client={client}>
     <AgyQuotaRefreshProvider sessionEnvironment="dev" sessionPlatform="antigravity">
@@ -31,9 +40,15 @@ it('suppresses scheduled Antigravity quota refresh even when auto-refresh settin
     </AgyQuotaRefreshProvider>
   </QueryClientProvider>)
 
-  await act(() => vi.advanceTimersByTimeAsync(15 * 60_000))
+  // At 4 minutes, legacy all=1 did NOT trigger any refresh.
+  await act(() => vi.advanceTimersByTimeAsync(4 * 60_000))
   expect(stateSpy).not.toHaveBeenCalled()
   expect(quotaSpy).not.toHaveBeenCalled()
+
+  // At 5 minutes, current=5 refreshes ONLY the active account ('dev-user'), never 'spare-user'.
+  await act(() => vi.advanceTimersByTimeAsync(1 * 60_000))
+  expect(quotaSpy.mock.calls.map(([env, id]) => [env, id])).toEqual([['dev', 'dev-user']])
+  expect(accountsSpy).not.toHaveBeenCalled()
 })
 
 it('refreshes only the active Codex account across chat and the account page, with the hovercard closed', async () => {

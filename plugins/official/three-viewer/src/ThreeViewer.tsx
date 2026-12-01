@@ -3,19 +3,23 @@ import { ActionIcon, Badge, Button, Group, Loader, Paper, Text, Tooltip } from '
 import type { AstrorderPluginContext, ViewerContext } from '@astrorder/sdk'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js'
+import { GLTFLoader, type GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js'
 import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js'
-import { AutoRotateIcon, DownloadIcon, RefreshIcon, WireframeIcon } from './icons'
+import { AutoRotateIcon, DownloadIcon, PauseIcon, PlayIcon, RefreshIcon, WireframeIcon } from './icons'
 
 interface ThreeViewerProps extends ViewerContext {
   ctx: AstrorderPluginContext
 }
 
+type ModelFormat = 'stl' | 'obj' | 'gltf' | 'glb' | 'unknown'
+
 interface ModelStats {
   format: string
   meshes: number
   triangles: number
+  animations: number
   isFallback: boolean
 }
 
@@ -23,13 +27,39 @@ type DesktopDownloadBridge = {
   saveDownload?: (url: string, filename: string) => Promise<boolean>
 }
 
-function detectModelFormat(name: string, mediaType?: string): 'stl' | 'obj' | 'gltf' | 'glb' | 'unknown' {
-  const lower = name.toLowerCase()
-  if (lower.endsWith('.stl') || mediaType === 'model/stl' || mediaType === 'application/sla') return 'stl'
-  if (lower.endsWith('.obj') || mediaType === 'model/obj') return 'obj'
-  if (lower.endsWith('.glb') || mediaType === 'model/gltf-binary') return 'glb'
-  if (lower.endsWith('.gltf') || mediaType === 'model/gltf+json') return 'gltf'
+function detectModelFormat(name: string, mediaType?: string): ModelFormat {
+  const lower = name.trim().toLowerCase()
+  // Always prioritize explicit file extension over viewer-inferred mediaType
+  // because multi-format viewers may pass a fallback MIME such as model/stl.
+  if (lower.endsWith('.glb')) return 'glb'
+  if (lower.endsWith('.gltf')) return 'gltf'
+  if (lower.endsWith('.obj')) return 'obj'
+  if (lower.endsWith('.stl')) return 'stl'
+
+  const mime = (mediaType || '').trim().toLowerCase()
+  if (mime === 'model/gltf-binary') return 'glb'
+  if (mime === 'model/gltf+json') return 'gltf'
+  if (mime === 'model/obj') return 'obj'
+  if (mime === 'model/stl' || mime === 'application/sla') return 'stl'
   return 'unknown'
+}
+
+function sniffModelFormat(declared: ModelFormat, buffer: ArrayBuffer): ModelFormat {
+  if (buffer.byteLength >= 4) {
+    const view = new DataView(buffer)
+    // glTF 2.0 binary magic header: ASCII "glTF" (0x46546C67 little-endian)
+    if (view.getUint32(0, true) === 0x46546c67) {
+      return 'glb'
+    }
+  }
+  if (declared === 'unknown' || declared === 'stl') {
+    const headLen = Math.min(buffer.byteLength, 256)
+    const head = new TextDecoder().decode(buffer.slice(0, headLen)).trimStart()
+    if (head.startsWith('{') && head.includes('"asset"')) {
+      return 'gltf'
+    }
+  }
+  return declared
 }
 
 function buildDownloadUrl(readUrl: string): string {
@@ -84,7 +114,12 @@ function applyWireframe(root: THREE.Object3D | null, wireframe: boolean): void {
   })
 }
 
-function collectModelStats(root: THREE.Object3D, format: string, isFallback: boolean): ModelStats {
+function collectModelStats(
+  root: THREE.Object3D,
+  format: string,
+  animationCount: number,
+  isFallback: boolean,
+): ModelStats {
   let meshes = 0
   let triangles = 0
   root.traverse((node) => {
@@ -105,6 +140,7 @@ function collectModelStats(root: THREE.Object3D, format: string, isFallback: boo
     format: format.toUpperCase(),
     meshes,
     triangles,
+    animations: animationCount,
     isFallback,
   }
 }
@@ -114,6 +150,7 @@ function fitModelAndCamera(
   camera: THREE.PerspectiveCamera,
   controls: OrbitControls,
 ): { target: THREE.Vector3; position: THREE.Vector3 } {
+  object.updateMatrixWorld(true)
   const box = new THREE.Box3().setFromObject(object)
   if (box.isEmpty()) {
     const target = new THREE.Vector3(0, 0.5, 0)
@@ -132,6 +169,7 @@ function fitModelAndCamera(
   const maxDim = Math.max(size.x, size.y, size.z, 0.001)
   const scale = 3.2 / maxDim
   object.scale.multiplyScalar(scale)
+  object.updateMatrixWorld(true)
 
   // Recompute bounds after scaling so the model sits cleanly on y = 0.
   const scaledBox = new THREE.Box3().setFromObject(object)
@@ -143,6 +181,7 @@ function fitModelAndCamera(
   object.position.x -= scaledCenter.x
   object.position.z -= scaledCenter.z
   object.position.y -= scaledBox.min.y
+  object.updateMatrixWorld(true)
 
   const target = new THREE.Vector3(0, scaledSize.y * 0.45, 0)
   const radius = Math.max(scaledSize.length() * 0.5, 0.8)
@@ -163,11 +202,19 @@ function fitModelAndCamera(
   return { target, position }
 }
 
+interface ParsedModelResult {
+  object: THREE.Object3D
+  animations: THREE.AnimationClip[]
+  actualFormat: ModelFormat
+}
+
 async function parseModelBuffer(
-  format: 'stl' | 'obj' | 'gltf' | 'glb' | 'unknown',
+  declaredFormat: ModelFormat,
   buffer: ArrayBuffer,
   readUrl: string,
-): Promise<THREE.Object3D> {
+): Promise<ParsedModelResult> {
+  const format = sniffModelFormat(declaredFormat, buffer)
+
   if (format === 'stl') {
     const loader = new STLLoader()
     const geometry = loader.parse(buffer)
@@ -179,7 +226,7 @@ async function parseModelBuffer(
       roughness: 0.36,
       metalness: 0.18,
     })
-    return new THREE.Mesh(geometry, material)
+    return { object: new THREE.Mesh(geometry, material), animations: [], actualFormat: 'stl' }
   }
 
   if (format === 'obj') {
@@ -202,17 +249,21 @@ async function parseModelBuffer(
         }
       }
     })
-    return group
+    return { object: group, animations: [], actualFormat: 'obj' }
   }
 
   if (format === 'glb' || format === 'gltf') {
     const loader = new GLTFLoader()
-    const basePath = readUrl.includes('/') ? readUrl.slice(0, readUrl.lastIndexOf('/') + 1) : ''
+    const basePath = format === 'gltf' && readUrl.includes('/') ? readUrl.slice(0, readUrl.lastIndexOf('/') + 1) : ''
     const payload = format === 'gltf' ? new TextDecoder().decode(buffer) : buffer
-    const gltf = await new Promise<{ scene: THREE.Group }>((resolve, reject) => {
+    const gltf = await new Promise<GLTF>((resolve, reject) => {
       loader.parse(payload, basePath, resolve, reject)
     })
-    return gltf.scene
+    return {
+      object: gltf.scene,
+      animations: Array.isArray(gltf.animations) ? gltf.animations : [],
+      actualFormat: format,
+    }
   }
 
   throw new Error(`暂不支持的 3D 模型格式: ${format}`)
@@ -224,14 +275,21 @@ export function ThreeViewer({ artifact, toolbarAction, ctx }: ThreeViewerProps) 
   const controlsRef = useRef<OrbitControls | null>(null)
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null)
   const defaultViewRef = useRef<{ target: THREE.Vector3; position: THREE.Vector3 } | null>(null)
+  const mixerRef = useRef<THREE.AnimationMixer | null>(null)
+  const clipsRef = useRef<THREE.AnimationClip[]>([])
+  const activeActionRef = useRef<THREE.AnimationAction | null>(null)
 
   const themeMode = ctx.api.useThemeMode()
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [wireframe, setWireframe] = useState(false)
   const [autoRotate, setAutoRotate] = useState(true)
+  const [animNames, setAnimNames] = useState<string[]>([])
+  const [activeAnimIndex, setActiveAnimIndex] = useState(0)
+  const [animPlaying, setAnimPlaying] = useState(true)
   const wireframeRef = useRef(wireframe)
   const autoRotateRef = useRef(autoRotate)
+  const animPlayingRef = useRef(animPlaying)
   const [reloadNonce, setReloadNonce] = useState(0)
   const [stats, setStats] = useState<ModelStats | null>(null)
 
@@ -251,6 +309,27 @@ export function ThreeViewer({ artifact, toolbarAction, ctx }: ThreeViewerProps) 
       controlsRef.current.autoRotate = autoRotate
     }
   }, [autoRotate])
+
+  useEffect(() => {
+    animPlayingRef.current = animPlaying
+    if (activeActionRef.current) {
+      activeActionRef.current.paused = !animPlaying
+    }
+  }, [animPlaying])
+
+  useEffect(() => {
+    const mixer = mixerRef.current
+    const clips = clipsRef.current
+    if (!mixer || clips.length === 0) return
+    const clip = clips[activeAnimIndex] ?? clips[0]
+    if (!clip) return
+    mixer.stopAllAction()
+    const action = mixer.clipAction(clip)
+    action.reset()
+    action.paused = !animPlayingRef.current
+    action.play()
+    activeActionRef.current = action
+  }, [activeAnimIndex, animNames])
 
   const handleResetView = useCallback(() => {
     const camera = cameraRef.current
@@ -328,10 +407,14 @@ export function ThreeViewer({ artifact, toolbarAction, ctx }: ThreeViewerProps) 
     let renderer: THREE.WebGLRenderer | null = null
     let controls: OrbitControls | null = null
     let scene: THREE.Scene | null = null
+    let envRenderTarget: THREE.WebGLRenderTarget | null = null
 
     setLoading(true)
     setError(null)
     setStats(null)
+    setAnimNames([])
+    setActiveAnimIndex(0)
+    setAnimPlaying(true)
     container.innerHTML = ''
 
     const init = async () => {
@@ -350,9 +433,19 @@ export function ThreeViewer({ artifact, toolbarAction, ctx }: ThreeViewerProps) 
         renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' })
         renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
         renderer.setSize(width, height)
+        renderer.outputColorSpace = THREE.SRGBColorSpace
         renderer.toneMapping = THREE.ACESFilmicToneMapping
         renderer.toneMappingExposure = 1.05
         container.appendChild(renderer.domElement)
+
+        // Studio PBR environment lighting so metallic/Cycles GLB materials render brightly and accurately.
+        const pmremGenerator = new THREE.PMREMGenerator(renderer)
+        const roomEnv = new RoomEnvironment()
+        envRenderTarget = pmremGenerator.fromScene(roomEnv, 0.04)
+        scene.environment = envRenderTarget.texture
+        scene.environmentIntensity = isLight ? 0.9 : 0.78
+        roomEnv.dispose()
+        pmremGenerator.dispose()
 
         controls = new OrbitControls(camera, renderer.domElement)
         controls.enableDamping = true
@@ -381,6 +474,8 @@ export function ThreeViewer({ artifact, toolbarAction, ctx }: ThreeViewerProps) 
         scene.add(gridHelper)
 
         let model: THREE.Object3D
+        let animations: THREE.AnimationClip[] = []
+        let actualFormat: ModelFormat = format
         let isFallback = false
         if (artifact.readUrl) {
           const response = await ctx.api.fetch(artifact.readUrl, {
@@ -394,7 +489,10 @@ export function ThreeViewer({ artifact, toolbarAction, ctx }: ThreeViewerProps) 
           if (buffer.byteLength === 0) {
             throw new Error('3D 模型文件为空')
           }
-          model = await parseModelBuffer(format, buffer, artifact.readUrl)
+          const parsed = await parseModelBuffer(format, buffer, artifact.readUrl)
+          model = parsed.object
+          animations = parsed.animations
+          actualFormat = parsed.actualFormat
         } else {
           model = createPlaceholderModel()
           isFallback = true
@@ -409,7 +507,30 @@ export function ThreeViewer({ artifact, toolbarAction, ctx }: ThreeViewerProps) 
         modelRef.current = model
         applyWireframe(model, wireframeRef.current)
         defaultViewRef.current = fitModelAndCamera(model, camera, controls)
-        setStats(collectModelStats(model, format === 'unknown' ? '3D' : format, isFallback))
+
+        if (animations.length > 0) {
+          const mixer = new THREE.AnimationMixer(model)
+          mixerRef.current = mixer
+          clipsRef.current = animations
+          const firstAction = mixer.clipAction(animations[0])
+          firstAction.paused = !animPlayingRef.current
+          firstAction.play()
+          activeActionRef.current = firstAction
+          setAnimNames(animations.map((clip, idx) => clip.name?.trim() || `动画 ${idx + 1}`))
+        } else {
+          mixerRef.current = null
+          clipsRef.current = []
+          activeActionRef.current = null
+        }
+
+        setStats(
+          collectModelStats(
+            model,
+            actualFormat === 'unknown' ? '3D' : actualFormat,
+            animations.length,
+            isFallback,
+          ),
+        )
 
         resizeObserver = new ResizeObserver((entries) => {
           if (disposed || !renderer) return
@@ -423,9 +544,14 @@ export function ThreeViewer({ artifact, toolbarAction, ctx }: ThreeViewerProps) 
         })
         resizeObserver.observe(container)
 
+        const clock = new THREE.Clock()
         const renderFrame = () => {
           if (disposed || !renderer || !scene || !controls) return
           animationFrameId = window.requestAnimationFrame(renderFrame)
+          const delta = Math.min(clock.getDelta(), 0.1)
+          if (mixerRef.current && animPlayingRef.current) {
+            mixerRef.current.update(delta)
+          }
           controls.update()
           renderer.render(scene, camera)
         }
@@ -449,6 +575,12 @@ export function ThreeViewer({ artifact, toolbarAction, ctx }: ThreeViewerProps) 
         window.cancelAnimationFrame(animationFrameId)
       }
       resizeObserver?.disconnect()
+      if (mixerRef.current) {
+        mixerRef.current.stopAllAction()
+        mixerRef.current = null
+      }
+      clipsRef.current = []
+      activeActionRef.current = null
       controls?.dispose()
       controlsRef.current = null
       cameraRef.current = null
@@ -456,6 +588,10 @@ export function ThreeViewer({ artifact, toolbarAction, ctx }: ThreeViewerProps) 
       if (modelRef.current) {
         disposeObject3D(modelRef.current)
         modelRef.current = null
+      }
+      if (envRenderTarget) {
+        envRenderTarget.dispose()
+        envRenderTarget = null
       }
       if (renderer) {
         renderer.dispose()
@@ -485,6 +621,35 @@ export function ThreeViewer({ artifact, toolbarAction, ctx }: ThreeViewerProps) 
 
           <Group gap={6} wrap="nowrap">
             {toolbarAction}
+            {animNames.length > 0 && (
+              <>
+                {animNames.length > 1 && (
+                  <select
+                    className="astr-three-viewer__anim-select"
+                    aria-label="切换骨骼动画"
+                    value={activeAnimIndex}
+                    onChange={(event) => setActiveAnimIndex(Number(event.target.value))}
+                  >
+                    {animNames.map((name, idx) => (
+                      <option key={`${name}-${idx}`} value={idx}>
+                        {name}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                <Tooltip label={animPlaying ? `暂停动画（${animNames[activeAnimIndex] || '动画'}）` : `播放动画（${animNames[activeAnimIndex] || '动画'}）`} withArrow>
+                  <ActionIcon
+                    variant={animPlaying ? 'light' : 'subtle'}
+                    color={animPlaying ? 'violet' : 'gray'}
+                    size="sm"
+                    aria-label={animPlaying ? '暂停模型动画' : '播放模型动画'}
+                    onClick={() => setAnimPlaying((prev) => !prev)}
+                  >
+                    {animPlaying ? <PauseIcon size={14} /> : <PlayIcon size={14} />}
+                  </ActionIcon>
+                </Tooltip>
+              </>
+            )}
             <Tooltip label={autoRotate ? '暂停自动旋转' : '开启自动旋转'} withArrow>
               <ActionIcon
                 variant={autoRotate ? 'light' : 'subtle'}
@@ -561,7 +726,7 @@ export function ThreeViewer({ artifact, toolbarAction, ctx }: ThreeViewerProps) 
             <span>
               {stats.isFallback
                 ? '预览占位模型'
-                : `${stats.meshes} 网格 · ${stats.triangles.toLocaleString()} 三角面`}
+                : `${stats.meshes} 网格 · ${stats.triangles.toLocaleString()} 三角面${animNames.length > 0 ? ` · 动画 ${animNames[activeAnimIndex] || ''}` : ''}`}
             </span>
             <span className="astr-three-viewer__hud-sep">|</span>
             <span>左键旋转 · 滚轮缩放 · 右键平移</span>

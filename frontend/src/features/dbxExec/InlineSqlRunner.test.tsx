@@ -9,6 +9,7 @@ import { usePluginSettingsStore } from '../plugins/pluginSettingsStore'
 import * as databaseTool from '../sidecar/databaseTool'
 import { DBX_PLUGIN_ID, databaseToolRegistry } from '../sidecar/databaseTool'
 import { useProjectDbStore } from './projectDbStore'
+import { useSqlFileStatusStore } from './sqlFileStatusStore'
 
 const sampleSession: Session = {
   id: 'sess-opscore-1',
@@ -24,6 +25,8 @@ const sampleSession: Session = {
 
 describe('Inline SQL execution in MarkdownContent', () => {
   beforeEach(() => {
+    window.localStorage.clear()
+    useSqlFileStatusStore.getState().resetAll()
     databaseToolRegistry.register({
       id: DBX_PLUGIN_ID,
       implementationName: 'DBX',
@@ -90,6 +93,8 @@ describe('Inline SQL execution in MarkdownContent', () => {
 
   afterEach(() => {
     cleanup()
+    window.localStorage.clear()
+    useSqlFileStatusStore.getState().resetAll()
     databaseToolRegistry.unregister(DBX_PLUGIN_ID)
     vi.restoreAllMocks()
   })

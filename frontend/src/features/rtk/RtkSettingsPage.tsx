@@ -26,9 +26,9 @@ export function RtkSettingsPage() {
   }
   const max = Math.max(1, ...(data?.daily.map(day => day.saved_tokens + day.output_tokens) ?? []))
   return <Stack className="rtk-settings" gap="lg">
-    <Group justify="space-between" align="end">
+    <Group justify="space-between" align="end" wrap="wrap" gap="md">
       <div><Title order={3}>RTK 命令行压缩</Title><Text c="dimmed" size="sm" mt={6}>压缩 Agent 读取的命令输出，减少上下文中的冗余内容。</Text></div>
-      <NativeSelect label="运行环境" value={environment} disabled={!!busy} onChange={event => { setEnvironment(event.currentTarget.value); setActionError('') }} data={environments.data?.items.map(item => ({ value: item.id, label: `${item.name}${item.method === 'ssh' ? ' · SSH' : ''}` })) ?? [{ value: 'local', label: '本机' }]} />
+      <NativeSelect className="rtk-env-select" miw={172} label="运行环境" value={environment} disabled={!!busy} onChange={event => { setEnvironment(event.currentTarget.value); setActionError('') }} data={environments.data?.items.map(item => ({ value: item.id, label: `${item.name}${item.method === 'ssh' ? ' · SSH' : ''}` })) ?? [{ value: 'local', label: '本机' }]} />
     </Group>
     {environments.isError && <Alert color="red">环境列表读取失败，请在连接设置检查服务器。</Alert>}
     {(query.isError || actionError) && <Alert color="red" title="未能确认 RTK 状态">{actionError || (query.error instanceof Error ? query.error.message : '读取失败')}<Button mt="sm" size="xs" variant="light" onClick={() => void query.refetch()}>重新检测</Button></Alert>}

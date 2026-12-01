@@ -20,7 +20,7 @@ import {
   IconTextWrap,
 } from '@tabler/icons-react'
 import { Anchor } from '@mantine/core'
-import { createContext, isValidElement, memo, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { createContext, isValidElement, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import type { Session } from '../domain/types'
@@ -44,6 +44,12 @@ import { SqlExecuteConfirmModal } from '../features/dbxExec/SqlExecuteConfirmMod
 import { SqlRunbookCard } from '../features/dbxExec/SqlRunbookCard'
 import { formatTargetLabel } from '../features/dbxExec/projectDbStore'
 import { extractSqlRunbookSteps, hashSqlSnippet } from '../features/dbxExec/runbookExtractor'
+import {
+  buildSqlFileStatusEntryKey,
+  EMPTY_SQL_FILE_STATUSES,
+  resolveCanonicalSqlFileKey,
+  useSqlFileStatusStore,
+} from '../features/dbxExec/sqlFileStatusStore'
 import { useInlineSqlExecutor } from '../features/dbxExec/useInlineSqlExecutor'
 import { videoMediaType } from '../features/sidecar/viewers/video/formats'
 import { resolveArtifactFromPath } from '../features/sidecar/resolver'
@@ -53,6 +59,7 @@ import { useAstrorderStore } from '../state/store'
 import { renderMermaid } from './renderMermaid'
 import { DiagramLightboxModal } from './DiagramLightboxModal'
 import { ImageLightbox } from './ImageLightbox'
+import { MarkdownCarousel } from './MarkdownCarousel'
 import { CodexVisualization, extractVisualizations } from './CodexVisualization'
 import { MarkdownLinkMenu, type MarkdownLinkMenuTarget } from './MarkdownLinkMenu'
 import { FileSourceContext } from '../features/sidecar/FileSourceContext'
@@ -169,6 +176,42 @@ function MermaidDiagram({ code }: { code: string }) {
 
 const MarkdownSessionContext = createContext<Session | null>(null)
 const MarkdownSqlExecContext = createContext<ReturnType<typeof useInlineSqlExecutor> | null>(null)
+const MarkdownCarouselContext = createContext<{
+  insideCarousel: boolean
+  renderSlide: (slideMarkdown: string) => ReactNode
+} | null>(null)
+
+function appendAuthToken(query: URLSearchParams) {
+  try {
+    const token = localStorage.getItem('astrorder:token')
+    if (token) query.set('token', token)
+  } catch {
+    // ignore storage access errors
+  }
+}
+
+function advanceFenceState(
+  line: string,
+  state: { char: '`' | '~' | null; len: number },
+): boolean {
+  const trimmed = line.trim()
+  if (!state.char) {
+    const openMatch = trimmed.match(/^(`{3,}|~{3,})/)
+    if (openMatch) {
+      state.char = openMatch[1][0] as '`' | '~'
+      state.len = openMatch[1].length
+      return true
+    }
+    return false
+  }
+  const closeRe = new RegExp(`^${state.char}{${state.len},}\\s*$`)
+  if (closeRe.test(trimmed)) {
+    state.char = null
+    state.len = 0
+    return true
+  }
+  return false
+}
 
 function MarkdownCodeBlock({ children }: { children?: ReactNode }) {
   const [copied, setCopied] = useState(false)
@@ -382,7 +425,16 @@ function CustomMarkdownBlockWrapper({
 function MarkdownPre({ children }: { children?: ReactNode }) {
   const extVersion = useExtensionRegistryVersion()
   void extVersion
+  const carouselCtx = useContext(MarkdownCarouselContext)
   const fenced = extractFencedCodeBlock(children)
+  if (fenced?.language === 'carousel' && carouselCtx && !carouselCtx.insideCarousel) {
+    return (
+      <MarkdownCarousel
+        raw={fenced.code}
+        renderSlide={(slide) => carouselCtx.renderSlide(slide)}
+      />
+    )
+  }
   if (fenced?.language) {
     const customRenderer = extensionRegistry.findMarkdownBlockRenderer(fenced.language)
     if (customRenderer) {
@@ -569,15 +621,12 @@ function extractExplicitMessageLinks(text: string): ExplicitMessageLinks {
   const allAbsPaths: string[] = []
   const seenAll = new Set<string>()
   const lines = text.split('\n')
-  let inCodeBlock = false
+  const fence = { char: null as '`' | '~' | null, len: 0 }
 
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i]
-    if (/^\s*(```|~~~)/.test(line)) {
-      inCodeBlock = !inCodeBlock
-      continue
-    }
-    if (inCodeBlock) continue
+    if (advanceFenceState(line, fence)) continue
+    if (fence.char) continue
 
     for (const match of line.matchAll(EXPLICIT_MD_LINK_RE)) {
       const rawTarget = (match[2] || '').trim()
@@ -650,14 +699,13 @@ function autoLinkArtifacts(
 ): string {
   const extRegex = artifactViewerRegistry.getExtensionPattern()
   const lines = text.split('\n')
-  let inCodeBlock = false
+  const fence = { char: null as '`' | '~' | null, len: 0 }
 
   const processed = lines.map((line, lineIndex) => {
-    if (/^\s*(```|~~~)/.test(line)) {
-      inCodeBlock = !inCodeBlock
+    if (advanceFenceState(line, fence)) {
       return line
     }
-    if (inCodeBlock) return line
+    if (fence.char) return line
 
     const lineCandidates = explicitLinks?.lineAbsPaths.get(lineIndex)
     const allCandidates = explicitLinks?.allAbsPaths
@@ -701,14 +749,11 @@ function autoLinkArtifacts(
 
 function extractPlainProseForPathCheck(value: string): string {
   const lines = value.split('\n')
-  let inCodeBlock = false
+  const fence = { char: null as '`' | '~' | null, len: 0 }
   const prose: string[] = []
   for (const line of lines) {
-    if (/^\s*(```|~~~)/.test(line)) {
-      inCodeBlock = !inCodeBlock
-      continue
-    }
-    if (inCodeBlock) continue
+    if (advanceFenceState(line, fence)) continue
+    if (fence.char) continue
     const parts = line.split(PROTECTED_SPAN_RE)
     for (let i = 0; i < parts.length; i += 2) {
       if (parts[i]) prose.push(parts[i])
@@ -735,13 +780,10 @@ function extractReferencedRelativePaths(value: string, explicitAbsPaths: string[
     }
   }
   const lines = value.split('\n')
-  let inCodeBlock = false
+  const fence = { char: null as '`' | '~' | null, len: 0 }
   for (const line of lines) {
-    if (/^\s*(```|~~~)/.test(line)) {
-      inCodeBlock = !inCodeBlock
-      continue
-    }
-    if (inCodeBlock) continue
+    if (advanceFenceState(line, fence)) continue
+    if (fence.char) continue
     for (const match of line.matchAll(BACKTICK_SPAN_RE)) {
       const inner = (match[1] || '').trim()
       if (looksLikeBacktickedFilePath(inner, null)) {
@@ -810,7 +852,6 @@ export const MarkdownContent = memo(function MarkdownContent({
     () => !isOfficeMode && /(?:```|~~~)\s*(?:sql|postgres(?:ql)?|pgsql|plpgsql|mysql|mariadb|sqlite|tsql|mssql|plsql|oracle|ddl|dml|clickhouse|duckdb|snowflake|bigquery|hql|hive)\b|\.(?:sql|ddl|psql|plpgsql|plsql|tsql)\b/i.test(value),
     [isOfficeMode, value],
   )
-  const sqlExec = useInlineSqlExecutor(currentSession, hasSqlCandidate)
   const openArtifact = useSidecarStore((state) => state.openArtifact)
   const rootKey = !fileSourceScope && session?.workspace ? JSON.stringify([session.id, session.workspace, session.connection_id]) : ''
   const shadowWorktreeKey = useMemo(
@@ -819,8 +860,9 @@ export const MarkdownContent = memo(function MarkdownContent({
   )
   const [rootFiles, setRootFiles] = useState<{ key: string; names: Set<string> } | null>(null)
   const [checkedPaths, setCheckedPaths] = useState<{ key: string; names: Set<string>; resolved: Record<string, string> } | null>(null)
-  const [linkMenu, setLinkMenu] = useState<MarkdownLinkMenuTarget | null>(null)
-  const [fallbackImageSrc, setFallbackImageSrc] = useState<string | null>(null)
+  const [linkMenu, setLinkMenu] = useState<(MarkdownLinkMenuTarget & { displayPath?: string }) | null>(null)
+  const [fallbackLightbox, setFallbackLightbox] = useState<{ src: string; images?: string[] } | null>(null)
+  const parentCarouselCtx = useContext(MarkdownCarouselContext)
   const [hoverTarget, setHoverTarget] = useState<(FileHoverTarget & { onOpen: () => void }) | null>(null)
   const hoverOpenTimer = useRef<number | null>(null)
   const hoverCloseTimer = useRef<number | null>(null)
@@ -885,7 +927,9 @@ export const MarkdownContent = memo(function MarkdownContent({
     if (currentSession) {
       return resolveArtifactFromPath(fullPath.replace(/%/g, '%25'), currentSession).readUrl
     }
-    return `/api/v1/files/raw?path=${encodeURIComponent(fullPath)}`
+    const query = new URLSearchParams({ path: fullPath })
+    appendAuthToken(query)
+    return `/api/v1/files/raw?${query.toString()}`
   }
   const viewerRegistryVersion = useViewerRegistryVersion()
   const visualizations = useMemo(() => extractVisualizations(value), [value])
@@ -951,6 +995,16 @@ export const MarkdownContent = memo(function MarkdownContent({
   const effectiveRootFiles = rootFiles?.key === rootKey && rootKey ? rootFiles.names : null
   const effectiveCheckedPaths = checkedPaths?.key === checkKey && rootKey ? checkedPaths.names : null
   const effectiveResolvedPaths = checkedPaths?.key === checkKey && rootKey ? checkedPaths.resolved : null
+  const sqlExec = useInlineSqlExecutor(currentSession, hasSqlCandidate, {
+    shadowWorktreePaths,
+    resolvedPaths: effectiveResolvedPaths,
+  })
+  const sqlFileStatuses = useSqlFileStatusStore(
+    useCallback(
+      (s) => (hasSqlCandidate && sqlExec.enabled ? s.entries : EMPTY_SQL_FILE_STATUSES),
+      [hasSqlCandidate, sqlExec.enabled],
+    ),
+  )
   const normalizedValue = useMemo(() => {
     void viewerRegistryVersion
     return autoLinkArtifacts(
@@ -1010,10 +1064,15 @@ export const MarkdownContent = memo(function MarkdownContent({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hasSqlCandidate, normalizedValue, effectiveResolvedPaths, explicitLinks, currentSession?.workspace])
 
-  const openLinkMenu = (event: React.MouseEvent, kind: 'url' | 'file', value: string) => {
+  const openLinkMenu = (
+    event: React.MouseEvent,
+    kind: 'url' | 'file',
+    value: string,
+    displayPath?: string,
+  ) => {
     event.preventDefault()
     event.stopPropagation()
-    setLinkMenu({ x: event.clientX, y: event.clientY, kind, value })
+    setLinkMenu({ x: event.clientX, y: event.clientY, kind, value, displayPath })
   }
 
   const handleOpenLocalFile = async (path: string, line?: number, endLine?: number) => {
@@ -1086,9 +1145,69 @@ export const MarkdownContent = memo(function MarkdownContent({
     (r) => r.sourceKind === 'file' && !runbookRunKeySet.has(r.id),
   )
 
+  const collectMarkdownImageUrls = (): string[] => {
+    const allUrls: string[] = []
+    const seen = new Set<string>()
+    const linkRe = /(!?)\[[^\]]*\]\((<[^>]+>|[^)\s]+)(?:\s+"[^"]*")?\)/g
+    for (const m of value.matchAll(linkRe)) {
+      const isImg = m[1] === '!'
+      const rawTarget = (m[2] || '').trim()
+      if (!rawTarget) continue
+      const parsed = parseFileHref(rawTarget).path
+      const isHttp = /^https?:\/\//i.test(parsed)
+      let resolvedUrl = ''
+      if ((!isHttp && isFileLink(rawTarget, parsed) && (isImg || isImagePath(parsed))) || (isHttp && isLocalPath(parsed) && (isImg || isImagePath(parsed)))) {
+        const fp = resolvePathWithWorkspace(parsed)
+        const q = new URLSearchParams({ path: fp })
+        if (currentSession?.id) q.set('session_id', currentSession.id)
+        if (currentSession?.connection_id) q.set('connection_id', currentSession.connection_id)
+        appendAuthToken(q)
+        resolvedUrl = `/api/v1/files/raw?${q.toString()}`
+      } else if (isImg && /^(?:https?:\/\/|\/api\/v1\/)/i.test(parsed)) {
+        resolvedUrl = parsed
+      }
+      if (resolvedUrl && !seen.has(resolvedUrl)) {
+        seen.add(resolvedUrl)
+        allUrls.push(resolvedUrl)
+      }
+    }
+    return allUrls
+  }
+
+  const openImageWithGallery = (targetSrc: string) => {
+    const allUrls = collectMarkdownImageUrls()
+    const gallery = allUrls.length > 1
+      ? (allUrls.includes(targetSrc) ? allUrls : [targetSrc, ...allUrls])
+      : undefined
+    if (gallery && onGalleryClick) {
+      onGalleryClick(targetSrc, gallery)
+      return
+    }
+    if (onImageClick) {
+      onImageClick(targetSrc)
+      return
+    }
+    setFallbackLightbox({ src: targetSrc, images: gallery })
+  }
+
+  const carouselContextValue = {
+    insideCarousel: Boolean(parentCarouselCtx?.insideCarousel),
+    renderSlide: (slideMarkdown: string) => (
+      <MarkdownCarouselContext.Provider value={{ insideCarousel: true, renderSlide: () => null }}>
+        <MarkdownContent
+          value={slideMarkdown}
+          session={session}
+          onImageClick={openImageWithGallery}
+          onGalleryClick={(src) => openImageWithGallery(src)}
+        />
+      </MarkdownCarouselContext.Provider>
+    ),
+  }
+
   return (
     <MarkdownSessionContext.Provider value={currentSession ?? null}>
     <MarkdownSqlExecContext.Provider value={sqlExec}>
+    <MarkdownCarouselContext.Provider value={carouselContextValue}>
     <div className="markdown-content">
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
@@ -1114,30 +1233,12 @@ export const MarkdownContent = memo(function MarkdownContent({
                 const query = new URLSearchParams({ path: fullPath })
                 if (currentSession?.id) query.set('session_id', currentSession.id)
                 if (currentSession?.connection_id) query.set('connection_id', currentSession.connection_id)
+                appendAuthToken(query)
                 const rawUrl = `/api/v1/files/raw?${query.toString()}`
                 const openImage = () => {
                   closeHoverNow()
                   if (onGalleryClick) {
-                    const allUrls: string[] = []
-                    const seen = new Set<string>()
-                    const linkRe = /(!?)\[[^\]]*\]\((<[^>]+>|[^)\s]+)(?:\s+"[^"]*")?\)/g
-                    for (const m of value.matchAll(linkRe)) {
-                      const rawTarget = (m[2] || '').trim()
-                      if (!rawTarget) continue
-                      const parsed = parseFileHref(rawTarget).path
-                      const isHttp = /^https?:\/\//i.test(parsed)
-                      if ((!isHttp && isFileLink(rawTarget, parsed) && isImagePath(parsed)) || (isHttp && isLocalPath(parsed) && isImagePath(parsed))) {
-                        const fp = resolvePathWithWorkspace(parsed)
-                        const q = new URLSearchParams({ path: fp })
-                        if (currentSession?.id) q.set('session_id', currentSession.id)
-                        if (currentSession?.connection_id) q.set('connection_id', currentSession.connection_id)
-                        const u = `/api/v1/files/raw?${q.toString()}`
-                        if (!seen.has(u)) {
-                          seen.add(u)
-                          allUrls.push(u)
-                        }
-                      }
-                    }
+                    const allUrls = collectMarkdownImageUrls()
                     if (allUrls.length > 1) {
                       onGalleryClick(rawUrl, allUrls.includes(rawUrl) ? allUrls : [rawUrl, ...allUrls])
                       return
@@ -1191,6 +1292,15 @@ export const MarkdownContent = memo(function MarkdownContent({
                 void handleOpenLocalFile(cleaned, parsedHref.line, parsedHref.endLine)
               }
 
+              const sqlDisplayPathHint =
+                isSqlFilePath(fullPath)
+                  ? !isAbsoluteLocalPath(cleaned) && !httpUrl
+                    ? stripSqlLocationSuffix(cleaned)
+                    : !isAbsoluteLocalPath(displayName) && /[\\/]/.test(displayName) && isSqlFilePath(displayName)
+                      ? stripSqlLocationSuffix(displayName)
+                      : undefined
+                  : undefined
+
               const filePillButton = (
                 <button
                   type="button"
@@ -1210,7 +1320,7 @@ export const MarkdownContent = memo(function MarkdownContent({
                   onMouseLeave={scheduleHoverClose}
                   onContextMenu={(event) => {
                     closeHoverNow()
-                    openLinkMenu(event, menuKind, menuTarget)
+                    openLinkMenu(event, menuKind, menuTarget, sqlDisplayPathHint)
                   }}
                 >
                   <Icon size={13} aria-hidden="true" />
@@ -1231,14 +1341,34 @@ export const MarkdownContent = memo(function MarkdownContent({
                 const cleanSqlPath = cleanSqlPathForCheck
                 const fileRunKey = `file:${cleanSqlPath}`
                 const fileRun = sqlExec.runs[fileRunKey]
+                const canonicalFileKey = resolveCanonicalSqlFileKey({
+                  sourcePath: cleanSqlPath,
+                  displayPath: sqlDisplayPathHint,
+                  workspaceRoots: sqlExec.workspaceRoots,
+                  resolvedPaths: effectiveResolvedPaths,
+                })
+                const persistedFileStatus = canonicalFileKey
+                  ? sqlFileStatuses[
+                      buildSqlFileStatusEntryKey(
+                        sqlExec.fileStatusScopeKey,
+                        sqlExec.activeTarget?.id,
+                        canonicalFileKey,
+                      )
+                    ]
+                  : undefined
                 const fileBusy = sqlExec.loadingFileKey === fileRunKey || Boolean(fileRun?.running)
-                const fileOk = Boolean(fileRun && !fileRun.running && !fileRun.error && fileRun.result?.ok)
-                const fileFailed = Boolean(fileRun && !fileRun.running && (fileRun.error || (fileRun.result && !fileRun.result.ok)))
+                const fileOk = !fileBusy && persistedFileStatus?.status === 'succeeded'
+                const fileFailed = !fileBusy && persistedFileStatus?.status === 'failed'
                 const isProdTarget = Boolean(sqlExec.activeTarget?.is_prod)
                 const targetTitle = sqlExec.activeTarget
                   ? `${formatTargetLabel(sqlExec.activeTarget)}${isProdTarget ? ' [PROD]' : ''}`
                   : '先关联项目数据库'
                 const btnStateClass = fileOk ? ' is-ok' : fileFailed ? ' is-error' : isProdTarget ? ' is-prod' : ''
+                const btnTitle = fileOk
+                  ? `已执行 ${displayName}（目标：${targetTitle}${persistedFileStatus?.summaryText ? ` · ${persistedFileStatus.summaryText}` : ''}）· 点击重新执行`
+                  : fileFailed
+                    ? `上次执行失败（目标：${targetTitle}${persistedFileStatus?.error ? ` · ${persistedFileStatus.error}` : ''}）· 点击重新执行`
+                    : `原地执行 ${displayName}（目标：${targetTitle}）`
 
                 return (
                   <span className="markdown-sql-file-group">
@@ -1248,11 +1378,11 @@ export const MarkdownContent = memo(function MarkdownContent({
                       className={`markdown-sql-file-run-btn${btnStateClass}`}
                       disabled={fileBusy}
                       aria-label={`原地执行 SQL 文件 ${displayName}`}
-                      title={`原地执行 ${displayName}（目标：${targetTitle}）`}
+                      title={btnTitle}
                       onClick={(event) => {
                         event.stopPropagation()
                         closeHoverNow()
-                        void sqlExec.triggerFileRun(fullPath)
+                        void sqlExec.triggerFileRun(fullPath, sqlDisplayPathHint)
                       }}
                     >
                       {fileBusy ? (
@@ -1264,7 +1394,7 @@ export const MarkdownContent = memo(function MarkdownContent({
                       ) : (
                         <IconPlayerPlay size={10} aria-hidden="true" />
                       )}
-                      <span>执行</span>
+                      <span>{fileOk ? '已执行' : fileFailed ? '重跑' : '执行'}</span>
                     </button>
                   </span>
                 )
@@ -1344,17 +1474,17 @@ export const MarkdownContent = memo(function MarkdownContent({
               const query = new URLSearchParams({ path: fullPath })
               if (currentSession?.id) query.set('session_id', currentSession.id)
               if (currentSession?.connection_id) query.set('connection_id', currentSession.connection_id)
+              appendAuthToken(query)
               src = `/api/v1/files/raw?${query.toString()}`
             }
             if (!src) return null
             const menuKind = isFile ? 'file' : /^https?:\/\//i.test(cleaned) ? 'url' : null
             const onContextMenu = menuKind ? (event: React.MouseEvent) => openLinkMenu(event, menuKind, isFile ? filePath : cleaned) : undefined
-            const handleImagePreview = onImageClick || ((nextSrc: string) => setFallbackImageSrc(nextSrc))
             return (
               <button
                 type="button"
                 className="markdown-image-button"
-                onClick={() => handleImagePreview(src)}
+                onClick={() => openImageWithGallery(src)}
                 onContextMenu={onContextMenu}
                 aria-label={`放大图片：${props.alt || ''}`}
               >
@@ -1375,6 +1505,7 @@ export const MarkdownContent = memo(function MarkdownContent({
           session={currentSession}
           messageKey={runbookMessageKey}
           hasDatabaseTool={hasDatabaseTool}
+          resolvedPaths={effectiveResolvedPaths}
         />
       )}
       {fileRuns.length > 0 && (
@@ -1402,7 +1533,11 @@ export const MarkdownContent = memo(function MarkdownContent({
         <MarkdownLinkMenu
           target={linkMenu}
           session={currentSession}
-          onExecuteSqlFile={sqlExec.enabled && currentSession ? (path) => void sqlExec.triggerFileRun(path) : undefined}
+          onExecuteSqlFile={
+            sqlExec.enabled && currentSession
+              ? (path) => void sqlExec.triggerFileRun(path, linkMenu.displayPath)
+              : undefined
+          }
           onClose={() => setLinkMenu(null)}
         />
       )}
@@ -1459,10 +1594,15 @@ export const MarkdownContent = memo(function MarkdownContent({
           onSaved={sqlExec.handleBindModalSaved}
         />
       )}
-      {fallbackImageSrc && (
-        <ImageLightbox src={fallbackImageSrc} onClose={() => setFallbackImageSrc(null)} />
+      {fallbackLightbox && (
+        <ImageLightbox
+          src={fallbackLightbox.src}
+          images={fallbackLightbox.images}
+          onClose={() => setFallbackLightbox(null)}
+        />
       )}
     </div>
+    </MarkdownCarouselContext.Provider>
     </MarkdownSqlExecContext.Provider>
     </MarkdownSessionContext.Provider>
   )
