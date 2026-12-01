@@ -1,14 +1,34 @@
 package sessions
 
 import (
+	"context"
+	"encoding/json"
 	"net/http"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"astrorder.dev/app-server/internal/store"
 	pb "astrorder.dev/contracts/gen/go/astrorder/sessiond/v1"
 )
+
+const (
+	swarmResponseCacheTTL = 3 * time.Second
+	swarmFlightTimeout    = 20 * time.Second
+)
+
+type cachedSwarmResponse struct {
+	body      []byte
+	expiresAt time.Time
+}
+
+type swarmResponseFlight struct {
+	done   chan struct{}
+	status int
+	body   []byte
+	errMsg string
+}
 
 func (h *Handler) handleGetSessionSwarm(w http.ResponseWriter, r *http.Request, sid string) {
 	ctx := r.Context()
@@ -100,6 +120,110 @@ func (h *Handler) handleGetSessionSwarm(w http.ResponseWriter, r *http.Request, 
 		query.MemberLimit = memberLimitPtr
 	}
 
+	bypassCache := r.URL.Query().Get("refresh") == "1" || r.URL.Query().Get("refresh") == "true"
+	cacheable := memberConvID == "" && memberLimitPtr == nil
+	cacheKey := aid + "\x00" + sid + "\x00" + stringValue(row, "status") + "\x00" + stringValue(row, "updated_at") + "\x00" + stringValue(row, "title")
+
+	if cacheable && !bypassCache {
+		h.swarmCacheMu.Lock()
+		if entry, ok := h.swarmCache[cacheKey]; ok && time.Now().Before(entry.expiresAt) {
+			body := entry.body
+			h.swarmCacheMu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(body)
+			return
+		}
+		if existing, ok := h.swarmFlights[cacheKey]; ok {
+			h.swarmCacheMu.Unlock()
+			select {
+			case <-existing.done:
+				if existing.errMsg != "" {
+					writeJSONError(w, existing.status, existing.errMsg)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(existing.status)
+				_, _ = w.Write(existing.body)
+			case <-ctx.Done():
+			}
+			return
+		}
+		flight := &swarmResponseFlight{done: make(chan struct{})}
+		if h.swarmFlights == nil {
+			h.swarmFlights = make(map[string]*swarmResponseFlight)
+		}
+		h.swarmFlights[cacheKey] = flight
+		h.swarmCacheMu.Unlock()
+
+		go func() {
+			runCtx, cancel := context.WithTimeout(context.Background(), swarmFlightTimeout)
+			defer cancel()
+			statusCode, payload, errMsg := h.computeSessionSwarmPayload(runCtx, aid, sid, nativeID, row, target, query)
+			var body []byte
+			if errMsg == "" {
+				body, _ = json.Marshal(payload)
+				body = append(body, '\n')
+			}
+			h.swarmCacheMu.Lock()
+			delete(h.swarmFlights, cacheKey)
+			if errMsg == "" && statusCode == http.StatusOK && len(body) > 0 {
+				if avail, _ := payload["available"].(bool); avail {
+					if h.swarmCache == nil {
+						h.swarmCache = make(map[string]cachedSwarmResponse)
+					}
+					if len(h.swarmCache) >= 128 {
+						now := time.Now()
+						for k, v := range h.swarmCache {
+							if !now.Before(v.expiresAt) {
+								delete(h.swarmCache, k)
+							}
+						}
+					}
+					h.swarmCache[cacheKey] = cachedSwarmResponse{
+						body:      body,
+						expiresAt: time.Now().Add(swarmResponseCacheTTL),
+					}
+				}
+			}
+			flight.status = statusCode
+			flight.body = body
+			flight.errMsg = errMsg
+			close(flight.done)
+			h.swarmCacheMu.Unlock()
+		}()
+
+		select {
+		case <-flight.done:
+			if flight.errMsg != "" {
+				writeJSONError(w, flight.status, flight.errMsg)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(flight.status)
+			_, _ = w.Write(flight.body)
+		case <-ctx.Done():
+		}
+		return
+	}
+
+	statusCode, payload, errMsg := h.computeSessionSwarmPayload(ctx, aid, sid, nativeID, row, target, query)
+	if errMsg != "" {
+		writeJSONError(w, statusCode, errMsg)
+		return
+	}
+	writeJSON(w, statusCode, payload)
+}
+
+func (h *Handler) computeSessionSwarmPayload(
+	ctx context.Context,
+	aid string,
+	sid string,
+	nativeID string,
+	row map[string]any,
+	target *pb.RuntimeTarget,
+	query *pb.AntigravitySessionSwarmQuery,
+) (int, map[string]any, string) {
 	resp, err := h.client.Runtime.QueryNative(ctx, &pb.NativeQueryRequest{
 		Target: target,
 		Query:  &pb.NativeQueryRequest_AntigravitySessionSwarm{AntigravitySessionSwarm: query},
@@ -107,7 +231,7 @@ func (h *Handler) handleGetSessionSwarm(w http.ResponseWriter, r *http.Request, 
 	if err != nil {
 		// Gracefully degrade if the running small kernel hasn't been upgraded yet.
 		if isPreUpgradeAntigravitySSHError(err) || strings.Contains(err.Error(), "unsupported Antigravity read query") || strings.Contains(err.Error(), "native query request is invalid") {
-			writeJSON(w, http.StatusOK, map[string]any{
+			return http.StatusOK, map[string]any{
 				"supported":              true,
 				"available":              false,
 				"active":                 false,
@@ -127,21 +251,17 @@ func (h *Handler) handleGetSessionSwarm(w http.ResponseWriter, r *http.Request, 
 				"members":    []any{},
 				"board":      []any{},
 				"updated_at": "",
-			})
-			return
+			}, ""
 		}
 		if strings.Contains(err.Error(), "does not belong to this Swarm") {
-			writeJSONError(w, 404, err.Error())
-			return
+			return 404, nil, err.Error()
 		}
-		writeJSONError(w, 503, "Antigravity Swarm query failed: "+err.Error())
-		return
+		return 503, nil, "Antigravity Swarm query failed: " + err.Error()
 	}
 
 	var payload map[string]any
 	if err := parseNativeJSON(resp.GetResult(), &payload); err != nil || payload == nil {
-		writeJSONError(w, 502, "Invalid Antigravity Swarm response")
-		return
+		return 502, nil, "Invalid Antigravity Swarm response"
 	}
 
 	// Enrich member rows with agent_id, live owned status reconciliation, catalog presence, and priority sorting.
@@ -289,7 +409,7 @@ func (h *Handler) handleGetSessionSwarm(w http.ResponseWriter, r *http.Request, 
 		payload["active"] = available && summary["working"] > 0
 	}
 
-	writeJSON(w, http.StatusOK, payload)
+	return http.StatusOK, payload, ""
 }
 
 func isOwnedSessionRunning(sess map[string]any) bool {

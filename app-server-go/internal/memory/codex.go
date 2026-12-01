@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"sync"
 )
 
 const (
@@ -130,26 +131,52 @@ func featureAdvertised(output, key string) bool {
 }
 
 func (s *Syncer) inspectCodexState(ctx context.Context, target Target, config Config) codexInspection {
-	if _, err := s.codexVersion(ctx, target, config.APIKey); err != nil {
-		return codexInspection{Error: err}
+	configFilename := strings.TrimRight(strings.ReplaceAll(target.Home, "\\", "/"), "/") + "/.codex/config.toml"
+	var (
+		versionErr  error
+		features    NativeCommandResult
+		featuresErr error
+		configRaw   []byte
+		configErr   error
+		plugins     NativeCommandResult
+		pluginsErr  error
+	)
+	var wg sync.WaitGroup
+	wg.Add(4)
+	go func() {
+		defer wg.Done()
+		_, versionErr = s.codexVersion(ctx, target, config.APIKey)
+	}()
+	go func() {
+		defer wg.Done()
+		features, featuresErr = s.runChecked(ctx, target, "codex", []string{"features", "list"}, nil, config.APIKey)
+	}()
+	go func() {
+		defer wg.Done()
+		configRaw, configErr = s.fs.ReadFile(ctx, target, configFilename)
+	}()
+	go func() {
+		defer wg.Done()
+		plugins, pluginsErr = s.runChecked(ctx, target, "codex", []string{"plugin", "list", "--json"}, nil, config.APIKey)
+	}()
+	wg.Wait()
+
+	if versionErr != nil {
+		return codexInspection{Error: versionErr}
 	}
-	features, err := s.runChecked(ctx, target, "codex", []string{"features", "list"}, nil, config.APIKey)
-	if err != nil {
-		return codexInspection{Error: fmt.Errorf("inspect Codex feature flags: %w", err)}
+	if featuresErr != nil {
+		return codexInspection{Error: fmt.Errorf("inspect Codex feature flags: %w", featuresErr)}
 	}
 	featureKey, featureErr := codexHooksFeature(features.Stdout)
 	if featureErr != nil {
 		return codexInspection{Error: featureErr}
 	}
-	configFilename := strings.TrimRight(strings.ReplaceAll(target.Home, "\\", "/"), "/") + "/.codex/config.toml"
-	configRaw, configErr := s.fs.ReadFile(ctx, target, configFilename)
 	if configErr != nil {
 		return codexInspection{Error: fmt.Errorf("read Codex config: %w", configErr)}
 	}
 	result := codexInspection{HooksEnabled: hasTOMLBoolean(configRaw, "features", featureKey, true)}
-	plugins, err := s.runChecked(ctx, target, "codex", []string{"plugin", "list", "--json"}, nil, config.APIKey)
-	if err != nil {
-		result.Error = fmt.Errorf("inspect Codex plugins: %w", err)
+	if pluginsErr != nil {
+		result.Error = fmt.Errorf("inspect Codex plugins: %w", pluginsErr)
 		return result
 	}
 	type installedPlugin struct {

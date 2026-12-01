@@ -137,7 +137,8 @@ export function SessionWorktreeBanner({
       ),
     enabled: Boolean(mainWorkspace),
     retry: false,
-    staleTime: 30_000,
+    staleTime: 60_000,
+    refetchOnWindowFocus: false,
     refetchIntervalInBackground: false,
   })
 

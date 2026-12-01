@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"astrorder.dev/app-server/internal/auth"
@@ -16,6 +18,7 @@ import (
 const (
 	maxMemoryRequestBody       = 64 * 1024
 	defaultTargetStatusTimeout = 15 * time.Second
+	targetStatusCacheTTL       = 30 * time.Second
 )
 
 const (
@@ -43,6 +46,11 @@ type ServiceOptions struct {
 	TargetStatusTimeout time.Duration
 }
 
+type cachedTargetStatus struct {
+	status    TargetStatus
+	expiresAt time.Time
+}
+
 type Service struct {
 	config              *ConfigService
 	client              ClientFactory
@@ -51,6 +59,9 @@ type Service struct {
 	authorize           Authorizer
 	targetStatusTimeout time.Duration
 	routes              []routeDefinition
+
+	statusMu    sync.Mutex
+	statusCache map[string]cachedTargetStatus
 }
 
 type routeDefinition struct {
@@ -144,6 +155,7 @@ func (s *Service) updateConfig(response http.ResponseWriter, request *http.Reque
 		writeServiceError(response, http.StatusUnprocessableEntity, err.Error())
 		return
 	}
+	s.invalidateStatusCache()
 	writeServiceJSON(response, http.StatusOK, view)
 }
 
@@ -249,15 +261,37 @@ func (s *Service) listTargets(response http.ResponseWriter, request *http.Reques
 	writeServiceJSON(response, http.StatusOK, map[string]any{"items": targets})
 }
 
+func (s *Service) invalidateStatusCache() {
+	s.statusMu.Lock()
+	s.statusCache = nil
+	s.statusMu.Unlock()
+}
+
 func (s *Service) targetStatus(response http.ResponseWriter, request *http.Request) {
 	config, err := s.config.Active(request.Context())
 	if err != nil {
 		writeServiceError(response, http.StatusInternalServerError, "读取 OpenViking 配置失败")
 		return
 	}
+	rawTargetID := request.PathValue("target_id")
+	targetID := rawTargetID
+	if unescaped, uErr := url.PathUnescape(rawTargetID); uErr == nil && unescaped != "" {
+		targetID = unescaped
+	}
+	bypassCache := request.URL.Query().Get("refresh") == "1" || request.URL.Query().Get("refresh") == "true"
+	if !bypassCache {
+		s.statusMu.Lock()
+		entry, ok := s.statusCache[targetID]
+		s.statusMu.Unlock()
+		if ok && time.Now().Before(entry.expiresAt) {
+			writeServiceJSON(response, http.StatusOK, entry.status)
+			return
+		}
+	}
+
 	inspectCtx, cancel := context.WithTimeout(request.Context(), s.targetStatusTimeout)
 	defer cancel()
-	statuses, err := s.syncer.InspectSelected(inspectCtx, config, []string{request.PathValue("target_id")})
+	statuses, err := s.syncer.InspectSelected(inspectCtx, config, []string{targetID})
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
 			writeServiceError(response, http.StatusGatewayTimeout, "检查同步目标状态超时，请稍后重试")
@@ -269,6 +303,17 @@ func (s *Service) targetStatus(response http.ResponseWriter, request *http.Reque
 	if len(statuses) != 1 {
 		writeServiceError(response, http.StatusNotFound, "同步目标不存在")
 		return
+	}
+	if statuses[0].RawOutput == nil {
+		s.statusMu.Lock()
+		if s.statusCache == nil {
+			s.statusCache = make(map[string]cachedTargetStatus)
+		}
+		s.statusCache[targetID] = cachedTargetStatus{
+			status:    statuses[0],
+			expiresAt: time.Now().Add(targetStatusCacheTTL),
+		}
+		s.statusMu.Unlock()
 	}
 	writeServiceJSON(response, http.StatusOK, statuses[0])
 }
@@ -291,6 +336,7 @@ func (s *Service) apply(response http.ResponseWriter, request *http.Request) {
 		writeServiceError(response, http.StatusUnprocessableEntity, err.Error())
 		return
 	}
+	s.invalidateStatusCache()
 	writeServiceJSON(response, http.StatusOK, map[string]any{"items": result.Targets})
 }
 

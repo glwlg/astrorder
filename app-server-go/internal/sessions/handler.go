@@ -105,6 +105,9 @@ type Handler struct {
 	queueDecisions    sync.Map
 	scheduleBusy      sync.Map
 	scheduleWake      chan struct{}
+	swarmCacheMu      sync.Mutex
+	swarmCache        map[string]cachedSwarmResponse
+	swarmFlights      map[string]*swarmResponseFlight
 	nativeGuard
 }
 

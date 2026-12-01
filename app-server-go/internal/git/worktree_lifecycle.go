@@ -22,9 +22,12 @@ import (
 )
 
 const (
-	defaultSyncRemote   = "origin"
-	maxManagedNameLen   = 48
-	remoteGitExecScript = `dir=$1; shift; GIT_TERMINAL_PROMPT=0 exec git -C "$dir" "$@"`
+	defaultSyncRemote       = "origin"
+	maxManagedNameLen       = 48
+	remoteGitExecScript     = `dir=$1; shift; GIT_TERMINAL_PROMPT=0 exec git -C "$dir" "$@"`
+	syncStatusCacheTTL      = 10 * time.Second
+	syncStatusFetchCacheTTL = 30 * time.Second
+	nonStrictFetchTimeout   = 8 * time.Second
 )
 
 var (
@@ -748,20 +751,47 @@ func (h *Handler) inspectMainSyncState(
 		conflictFiles: []string{},
 	}
 
-	// 1. Always inspect working tree status first.
-	statusRes, err := h.execRepoGit(ctx, resolved, mainRoot, "status", "--porcelain=v1", "-z", "--untracked-files=all")
-	if err != nil {
-		return state, err
+	// 1-3. Run the four independent read-only checks in parallel to cut SSH/git latency 3-4x.
+	var (
+		statusRes    targetfs.GitResult
+		statusErr    error
+		branchRes    targetfs.GitResult
+		branchErr    error
+		headRes      targetfs.GitResult
+		headErr      error
+		remoteURLRes targetfs.GitResult
+		remoteURLErr error
+	)
+	var wg sync.WaitGroup
+	wg.Add(4)
+	go func() {
+		defer wg.Done()
+		statusRes, statusErr = h.execRepoGit(ctx, resolved, mainRoot, "status", "--porcelain=v1", "-z", "--untracked-files=all")
+	}()
+	go func() {
+		defer wg.Done()
+		branchRes, branchErr = h.execRepoGit(ctx, resolved, mainRoot, "symbolic-ref", "--quiet", "--short", "HEAD")
+	}()
+	go func() {
+		defer wg.Done()
+		headRes, headErr = h.execRepoGit(ctx, resolved, mainRoot, "rev-parse", "--verify", "HEAD")
+	}()
+	go func() {
+		defer wg.Done()
+		remoteURLRes, remoteURLErr = h.execRepoGit(ctx, resolved, mainRoot, "remote", "get-url", remote)
+	}()
+	wg.Wait()
+
+	if statusErr != nil {
+		return state, statusErr
 	}
 	if statusRes.ExitCode != 0 {
 		return state, gitCommandError(statusRes)
 	}
 	state.dirtyFiles = parsePorcelainDirtyPaths(statusRes.Stdout)
 
-	// 2. Determine checked-out branch and current HEAD SHA.
-	branchRes, err := h.execRepoGit(ctx, resolved, mainRoot, "symbolic-ref", "--quiet", "--short", "HEAD")
-	if err != nil {
-		return state, err
+	if branchErr != nil {
+		return state, branchErr
 	}
 	if branchRes.ExitCode != 0 {
 		state.detachedHead = true
@@ -769,9 +799,8 @@ func (h *Handler) inspectMainSyncState(
 		state.currentBranch = strings.TrimSpace(string(branchRes.Stdout))
 	}
 
-	headRes, err := h.execRepoGit(ctx, resolved, mainRoot, "rev-parse", "--verify", "HEAD")
-	if err != nil {
-		return state, err
+	if headErr != nil {
+		return state, headErr
 	}
 	if headRes.ExitCode == 0 {
 		state.currentSHA = strings.TrimSpace(string(headRes.Stdout))
@@ -789,10 +818,8 @@ func (h *Handler) inspectMainSyncState(
 		state.remoteRef = remote + "/" + targetBranch
 	}
 
-	// 3. Check whether remote exists.
-	remoteURLRes, err := h.execRepoGit(ctx, resolved, mainRoot, "remote", "get-url", remote)
-	if err != nil {
-		return state, err
+	if remoteURLErr != nil {
+		return state, remoteURLErr
 	}
 	state.hasRemote = remoteURLRes.ExitCode == 0 && strings.TrimSpace(string(remoteURLRes.Stdout)) != ""
 	if !state.hasRemote {
@@ -802,14 +829,27 @@ func (h *Handler) inspectMainSyncState(
 		return state, nil
 	}
 
-	// 4. Fetch remote if requested.
+	// 4. Fetch remote if requested. Non-strict status probes use a short fetch timeout
+	// so slow SSH/remote networks degrade into fetch_warning instead of HTTP 504.
 	if doFetch {
-		fetchRes, fetchErr := h.execRepoGit(ctx, resolved, mainRoot, "fetch", remote)
+		fetchCtx := ctx
+		var cancelFetch context.CancelFunc
+		if !strictFetch {
+			fetchCtx, cancelFetch = context.WithTimeout(ctx, nonStrictFetchTimeout)
+		}
+		fetchRes, fetchErr := h.execRepoGit(fetchCtx, resolved, mainRoot, "fetch", remote)
+		if cancelFetch != nil {
+			cancelFetch()
+		}
 		if fetchErr != nil {
 			if strictFetch {
 				return state, fetchErr
 			}
-			state.fetchWarning = fetchErr.Error()
+			if errors.Is(fetchErr, context.DeadlineExceeded) {
+				state.fetchWarning = fmt.Sprintf("拉取远程仓库 %s 超时，已展示本地跟踪分支状态", remote)
+			} else {
+				state.fetchWarning = fetchErr.Error()
+			}
 		} else if fetchRes.ExitCode != 0 {
 			detail := strings.TrimSpace(string(fetchRes.Stderr))
 			if detail == "" {
@@ -888,41 +928,59 @@ func (h *Handler) syncMainStatus(response http.ResponseWriter, request *http.Req
 		return err
 	}
 	doFetch := query.Get("fetch") == "1" || query.Get("fetch") == "true"
+	bypassCache := query.Get("refresh") == "1" || query.Get("refresh") == "true"
+	ttl := syncStatusCacheTTL
+	if doFetch {
+		ttl = syncStatusFetchCacheTTL
+	}
+	cacheKey := "sync-status\x00" + resolved.ConnectionID + "\x00" + resolved.Workspace + "\x00" + remote + "\x00" + requestedBranch + "\x00" + strconv.FormatBool(doFetch)
 
-	listed, err := h.fetchWorktreeListWire(request.Context(), resolved)
+	payload, err := h.cachedSingleflight(
+		request.Context(),
+		resolved.ConnectionID,
+		cacheKey,
+		ttl,
+		bypassCache,
+		func(ctx context.Context) (any, error) {
+			listed, listErr := h.fetchWorktreeListWire(ctx, resolved)
+			if listErr != nil {
+				return nil, listErr
+			}
+			mainRoot := strings.TrimSpace(listed.MainWorkspace)
+			if mainRoot == "" {
+				mainRoot = strings.TrimSpace(listed.Workspace)
+			}
+			state, stateErr := h.inspectMainSyncState(ctx, resolved, mainRoot, requestedBranch, remote, doFetch, false)
+			if stateErr != nil {
+				return nil, stateErr
+			}
+			return syncStatusResponse{
+				MainWorkspace:  state.mainWorkspace,
+				Branch:         state.targetBranch,
+				Remote:         state.remote,
+				RemoteRef:      state.remoteRef,
+				HasRemote:      state.hasRemote,
+				BehindCount:    state.behindCount,
+				AheadCount:     state.aheadCount,
+				DirtyCount:     len(state.dirtyFiles),
+				DirtyFiles:     state.dirtyFiles,
+				CurrentSHA:     state.currentSHA,
+				RemoteSHA:      state.remoteSHA,
+				CanFastForward: state.canFastForward,
+				RequiresStash:  state.requiresStash,
+				UpToDate:       state.upToDate,
+				Diverged:       state.diverged,
+				DetachedHead:   state.detachedHead,
+				IncomingFiles:  state.incomingFiles,
+				ConflictFiles:  state.conflictFiles,
+				FetchWarning:   state.fetchWarning,
+			}, nil
+		},
+	)
 	if err != nil {
 		return err
 	}
-	mainRoot := strings.TrimSpace(listed.MainWorkspace)
-	if mainRoot == "" {
-		mainRoot = strings.TrimSpace(listed.Workspace)
-	}
-
-	state, err := h.inspectMainSyncState(request.Context(), resolved, mainRoot, requestedBranch, remote, doFetch, false)
-	if err != nil {
-		return err
-	}
-	writeJSON(response, http.StatusOK, syncStatusResponse{
-		MainWorkspace:  state.mainWorkspace,
-		Branch:         state.targetBranch,
-		Remote:         state.remote,
-		RemoteRef:      state.remoteRef,
-		HasRemote:      state.hasRemote,
-		BehindCount:    state.behindCount,
-		AheadCount:     state.aheadCount,
-		DirtyCount:     len(state.dirtyFiles),
-		DirtyFiles:     state.dirtyFiles,
-		CurrentSHA:     state.currentSHA,
-		RemoteSHA:      state.remoteSHA,
-		CanFastForward: state.canFastForward,
-		RequiresStash:  state.requiresStash,
-		UpToDate:       state.upToDate,
-		Diverged:       state.diverged,
-		DetachedHead:   state.detachedHead,
-		IncomingFiles:  state.incomingFiles,
-		ConflictFiles:  state.conflictFiles,
-		FetchWarning:   state.fetchWarning,
-	})
+	writeRawJSON(response, http.StatusOK, payload)
 	return nil
 }
 
@@ -1159,6 +1217,7 @@ func (h *Handler) syncMainWorkspace(response http.ResponseWriter, request *http.
 			afterSHA = trimmed
 		}
 	}
+	h.invalidateConnectionCache(resolved.ConnectionID)
 
 	h.invalidateConnectionCache(resolved.ConnectionID)
 	h.publishWorktreesChanged(request, resolved, mainRoot)

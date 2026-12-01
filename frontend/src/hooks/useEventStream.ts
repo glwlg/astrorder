@@ -250,7 +250,17 @@ export function useEventStream(
     let pendingStreamEvents: EventEnvelope[] = [];
     let streamBatchTimer: ReturnType<typeof setTimeout> | undefined;
     const STREAM_BATCH_WINDOW_MS = 32;
+    const STREAM_LONG_TEXT_BATCH_MS = 80;
+    const STREAM_XLONG_TEXT_BATCH_MS = 120;
     const STREAM_BATCH_MAX_SIZE = 128;
+    const streamBatchDelayForEvent = (event: EventEnvelope): number => {
+      if (event.type === "message.upsert") {
+        const text = typeof event.data.text === "string" ? event.data.text : "";
+        if (text.length >= 6000) return STREAM_XLONG_TEXT_BATCH_MS;
+        if (text.length >= 1500) return STREAM_LONG_TEXT_BATCH_MS;
+      }
+      return STREAM_BATCH_WINDOW_MS;
+    };
     const flushDeltas = () => {
       clearTimeout(deltaTimer);
       deltaTimer = undefined;
@@ -443,7 +453,9 @@ export function useEventStream(
           }
           pendingStreamEvents.push(event);
           if (pendingStreamEvents.length >= STREAM_BATCH_MAX_SIZE) flushStreamEvents();
-          else if (!streamBatchTimer) streamBatchTimer = setTimeout(flushStreamEvents, STREAM_BATCH_WINDOW_MS);
+          else if (!streamBatchTimer) {
+            streamBatchTimer = setTimeout(flushStreamEvents, streamBatchDelayForEvent(event));
+          }
           return;
         }
         flushDeltas();

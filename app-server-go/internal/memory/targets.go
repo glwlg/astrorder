@@ -7,7 +7,10 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"time"
 )
+
+const perAgentProbeTimeout = 8 * time.Second
 
 const (
 	TargetLocal = "local"
@@ -158,8 +161,40 @@ func (s *Syncer) inspectTarget(ctx context.Context, target Target, config Config
 		}
 		return status
 	}
-	if hasAgent(target, TargetAppCodex) {
-		codexStatus := s.inspectCodexState(ctx, target, config)
+
+	checkCodex := hasAgent(target, TargetAppCodex)
+	checkHermes := hasAgent(target, TargetAppHermes)
+	var (
+		codexStatus  codexInspection
+		hermesStatus hermesInspection
+	)
+	if checkCodex && checkHermes {
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			cCtx, cancel := context.WithTimeout(ctx, perAgentProbeTimeout)
+			defer cancel()
+			codexStatus = s.inspectCodexState(cCtx, target, config)
+		}()
+		go func() {
+			defer wg.Done()
+			hCtx, cancel := context.WithTimeout(ctx, perAgentProbeTimeout)
+			defer cancel()
+			hermesStatus = s.inspectHermesState(hCtx, target, config)
+		}()
+		wg.Wait()
+	} else if checkCodex {
+		cCtx, cancel := context.WithTimeout(ctx, perAgentProbeTimeout)
+		defer cancel()
+		codexStatus = s.inspectCodexState(cCtx, target, config)
+	} else if checkHermes {
+		hCtx, cancel := context.WithTimeout(ctx, perAgentProbeTimeout)
+		defer cancel()
+		hermesStatus = s.inspectHermesState(hCtx, target, config)
+	}
+
+	if checkCodex {
 		status.HooksEnabled = codexStatus.HooksEnabled
 		status.PluginInstalled = codexStatus.PluginInstalled
 		if codexStatus.Error != nil {
@@ -167,15 +202,7 @@ func (s *Syncer) inspectTarget(ctx context.Context, target Target, config Config
 			status.RawOutput = &message
 		}
 	}
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		if status.RawOutput == nil {
-			message := sanitizeSecret(ctxErr.Error(), config.APIKey)
-			status.RawOutput = &message
-		}
-		return status
-	}
-	if hasAgent(target, TargetAppHermes) {
-		hermesStatus := s.inspectHermesState(ctx, target, config)
+	if checkHermes {
 		status.HermesStatus = hermesStatus.Status
 		status.HermesEndpoint = hermesStatus.Endpoint
 		if hermesStatus.Error != nil && status.RawOutput == nil {

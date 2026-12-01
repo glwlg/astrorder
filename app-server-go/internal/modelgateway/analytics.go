@@ -382,6 +382,59 @@ func (h *Handler) fetchMagpieUsage(w http.ResponseWriter, r *http.Request, cfg G
 	h.serveMagpieUsage(w, r, cfg, rangeVal, surface, sinceStr, untilStr)
 }
 
+const (
+	modelQuotaFreshTTL   = 90 * time.Second
+	modelQuotaStaleTTL   = 10 * time.Minute
+	modelQuotaCallTimeout = 12 * time.Second
+)
+
+func (h *Handler) refreshModelQuotaCacheBackground(rawURL, cacheKey string, epoch uint64, flight *analyticsUsageFlight, model, agentID string) {
+	baseCtx := h.bgCtx
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(baseCtx, modelQuotaCallTimeout)
+	defer cancel()
+
+	bgReq, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	buf := &bufferedResponseWriter{}
+	if err == nil {
+		h.serveModelQuotaUncoalesced(buf, bgReq, model, agentID)
+	}
+	status := buf.status
+	if status == 0 {
+		status = http.StatusOK
+	}
+	ct := buf.Header().Get("Content-Type")
+	if ct == "" {
+		ct = "application/json; charset=utf-8"
+	}
+	body := append([]byte(nil), buf.body.Bytes()...)
+	completedAt := time.Now()
+
+	h.analyticsFlightMu.Lock()
+	if status == http.StatusOK && len(body) > 0 && epoch == h.analyticsEpoch {
+		if h.analyticsCache == nil {
+			h.analyticsCache = make(map[string]cachedAnalyticsUsage)
+		}
+		h.analyticsCache[cacheKey] = cachedAnalyticsUsage{
+			status:      status,
+			contentType: ct,
+			body:        body,
+			freshUntil:  completedAt.Add(modelQuotaFreshTTL),
+			staleUntil:  completedAt.Add(modelQuotaStaleTTL),
+		}
+	}
+	if flight != nil {
+		flight.status = status
+		flight.contentType = ct
+		flight.body = body
+		delete(h.analyticsFlights, cacheKey)
+		close(flight.done)
+	}
+	h.analyticsFlightMu.Unlock()
+}
+
 func (h *Handler) handleGetModelQuota(w http.ResponseWriter, r *http.Request) {
 	model := strings.TrimSpace(r.URL.Query().Get("model"))
 	if model == "" {
@@ -389,6 +442,67 @@ func (h *Handler) handleGetModelQuota(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	agentID := strings.TrimSpace(r.URL.Query().Get("agent_id"))
+	forceRefresh := r.URL.Query().Get("refresh") == "1" || r.URL.Query().Get("refresh") == "true"
+	cacheKey := "model-quota\x00" + model + "\x00" + agentID
+	now := time.Now()
+
+	h.analyticsFlightMu.Lock()
+	cached, hasCached := h.analyticsCache[cacheKey]
+	if !forceRefresh && hasCached && now.Before(cached.staleUntil) {
+		isFresh := now.Before(cached.freshUntil)
+		epoch := h.analyticsEpoch
+		var startBg *analyticsUsageFlight
+		if !isFresh {
+			if h.analyticsFlights == nil {
+				h.analyticsFlights = make(map[string]*analyticsUsageFlight)
+			}
+			if _, inFlight := h.analyticsFlights[cacheKey]; !inFlight {
+				startBg = &analyticsUsageFlight{done: make(chan struct{})}
+				h.analyticsFlights[cacheKey] = startBg
+			}
+		}
+		h.analyticsFlightMu.Unlock()
+
+		if startBg != nil {
+			go h.refreshModelQuotaCacheBackground(r.URL.RequestURI(), cacheKey, epoch, startBg, model, agentID)
+		}
+		w.Header().Set("Content-Type", cached.contentType)
+		w.WriteHeader(cached.status)
+		_, _ = w.Write(cached.body)
+		return
+	}
+
+	if h.analyticsFlights == nil {
+		h.analyticsFlights = make(map[string]*analyticsUsageFlight)
+	}
+	if existing, ok := h.analyticsFlights[cacheKey]; ok {
+		h.analyticsFlightMu.Unlock()
+		select {
+		case <-existing.done:
+			w.Header().Set("Content-Type", existing.contentType)
+			w.WriteHeader(existing.status)
+			_, _ = w.Write(existing.body)
+		case <-r.Context().Done():
+		}
+		return
+	}
+	flight := &analyticsUsageFlight{done: make(chan struct{})}
+	h.analyticsFlights[cacheKey] = flight
+	epoch := h.analyticsEpoch
+	h.analyticsFlightMu.Unlock()
+
+	go h.refreshModelQuotaCacheBackground(r.URL.RequestURI(), cacheKey, epoch, flight, model, agentID)
+
+	select {
+	case <-flight.done:
+		w.Header().Set("Content-Type", flight.contentType)
+		w.WriteHeader(flight.status)
+		_, _ = w.Write(flight.body)
+	case <-r.Context().Done():
+	}
+}
+
+func (h *Handler) serveModelQuotaUncoalesced(w http.ResponseWriter, r *http.Request, model, agentID string) {
 
 	// Direct-account Antigravity models do not carry a nested gateway provider prefix
 	// (unlike gateway-proxied `antigravity/<provider>/<slug>`). Prefer live native
@@ -440,10 +554,12 @@ func (h *Handler) handleGetModelQuota(w http.ResponseWriter, r *http.Request) {
 				req.Header.Set("Authorization", "Bearer "+cfg.APIKey)
 			}
 			resp, err := h.httpClient.Do(req)
-			if err == nil && resp.StatusCode == http.StatusOK {
-				body, _ := io.ReadAll(io.LimitReader(resp.Body, 10_000_000))
+			if err == nil && resp != nil {
+				if resp.StatusCode == http.StatusOK {
+					body, _ := io.ReadAll(io.LimitReader(resp.Body, 10_000_000))
+					_ = json.Unmarshal(body, &models)
+				}
 				resp.Body.Close()
-				_ = json.Unmarshal(body, &models)
 			}
 		}
 
@@ -453,19 +569,21 @@ func (h *Handler) handleGetModelQuota(w http.ResponseWriter, r *http.Request) {
 				combosReq.Header.Set("Authorization", "Bearer "+cfg.APIKey)
 			}
 			resp, err := h.httpClient.Do(combosReq)
-			if err == nil && resp.StatusCode == http.StatusOK {
-				body, _ := io.ReadAll(io.LimitReader(resp.Body, 10_000_000))
-				resp.Body.Close()
-				var cPayload map[string]any
-				if err := json.Unmarshal(body, &cPayload); err == nil {
-					if cList, ok := cPayload["combos"].([]any); ok {
-						for _, it := range cList {
-							if cm, ok := it.(map[string]any); ok {
-								combos = append(combos, cm)
+			if err == nil && resp != nil {
+				if resp.StatusCode == http.StatusOK {
+					body, _ := io.ReadAll(io.LimitReader(resp.Body, 10_000_000))
+					var cPayload map[string]any
+					if err := json.Unmarshal(body, &cPayload); err == nil {
+						if cList, ok := cPayload["combos"].([]any); ok {
+							for _, it := range cList {
+								if cm, ok := it.(map[string]any); ok {
+									combos = append(combos, cm)
+								}
 							}
 						}
 					}
 				}
+				resp.Body.Close()
 			}
 		}
 
@@ -475,19 +593,21 @@ func (h *Handler) handleGetModelQuota(w http.ResponseWriter, r *http.Request) {
 				quotasReq.Header.Set("Authorization", "Bearer "+cfg.APIKey)
 			}
 			resp, err := h.httpClient.Do(quotasReq)
-			if err == nil && resp.StatusCode == http.StatusOK {
-				body, _ := io.ReadAll(io.LimitReader(resp.Body, 10_000_000))
-				resp.Body.Close()
-				var qPayload map[string]any
-				if err := json.Unmarshal(body, &qPayload); err == nil {
-					if rList, ok := qPayload["reports"].([]any); ok {
-						for _, it := range rList {
-							if rm, ok := it.(map[string]any); ok {
-								reports = append(reports, rm)
+			if err == nil && resp != nil {
+				if resp.StatusCode == http.StatusOK {
+					body, _ := io.ReadAll(io.LimitReader(resp.Body, 10_000_000))
+					var qPayload map[string]any
+					if err := json.Unmarshal(body, &qPayload); err == nil {
+						if rList, ok := qPayload["reports"].([]any); ok {
+							for _, it := range rList {
+								if rm, ok := it.(map[string]any); ok {
+									reports = append(reports, rm)
+								}
 							}
 						}
 					}
 				}
+				resp.Body.Close()
 			}
 		}
 	}

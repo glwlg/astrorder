@@ -110,15 +110,24 @@ export function parseArtifactMetadata(raw: unknown): Record<string, unknown> | n
   return null
 }
 
+type CachedArtifactCore = Omit<ArtifactReviewItem, 'sourceIndex'>
+const artifactExtractCache = new WeakMap<Message, CachedArtifactCore | null>()
+
 export function extractArtifactFromMessage(
   message: Message,
   index: number,
 ): ArtifactReviewItem | null {
+  if (artifactExtractCache.has(message)) {
+    const cached = artifactExtractCache.get(message)
+    return cached ? { ...cached, sourceIndex: index } : null
+  }
   if (!message.tool && message.kind !== 'tool' && message.role !== 'tool') {
+    artifactExtractCache.set(message, null)
     return null
   }
   const status = String(message.tool?.status || '').toLowerCase()
   if (status === 'failed' || status === 'error') {
+    artifactExtractCache.set(message, null)
     return null
   }
   const args = extractToolArgsObject(message.tool)
@@ -127,23 +136,32 @@ export function extractArtifactFromMessage(
     args.artifactMetadata ??
     args.artifact_metadata
   const meta = parseArtifactMetadata(rawMeta)
-  if (!meta) return null
+  if (!meta) {
+    artifactExtractCache.set(message, null)
+    return null
+  }
 
   const userFacing = parseBoolFlag(meta.UserFacing ?? meta.userFacing ?? meta.user_facing)
   const requestFeedback = parseBoolFlag(
     meta.RequestFeedback ?? meta.requestFeedback ?? meta.request_feedback,
   )
-  if (!userFacing && !requestFeedback) return null
+  if (!userFacing && !requestFeedback) {
+    artifactExtractCache.set(message, null)
+    return null
+  }
 
   const summary = firstStringField(meta, 'Summary', 'summary')
   const path = firstStringField(args, 'path', 'Path', 'TargetFile', 'AbsolutePath', 'File')
-  if (!path && !summary) return null
+  if (!path && !summary) {
+    artifactExtractCache.set(message, null)
+    return null
+  }
 
   const fileName = path
     ? path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || path
     : '文档产物'
 
-  return {
+  const core: CachedArtifactCore = {
     messageId: message.id,
     agentId: message.agent_id,
     sessionId: message.session_id,
@@ -155,8 +173,9 @@ export function extractArtifactFromMessage(
     toolName: String(message.tool?.name || ''),
     isToolRunning: status === 'running' || status === 'in_progress',
     createdAt: message.completed_at || message.created_at || '',
-    sourceIndex: index,
   }
+  artifactExtractCache.set(message, core)
+  return { ...core, sourceIndex: index }
 }
 
 function isRealUserMessage(message: Message): boolean {
