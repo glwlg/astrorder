@@ -13,8 +13,11 @@ import (
 	"runtime"
 	"strings"
 	"syscall"
+	"time"
+	"unsafe"
 
 	"astrorder.dev/app-server/internal/lifecycle"
+	"golang.org/x/sys/windows"
 )
 
 // ApplyPackage verifies the downloaded NSIS installer and runs it silently in
@@ -50,6 +53,13 @@ func ApplyPackage(ctx context.Context, opts ApplyOptions) (ApplyResult, error) {
 	}
 	result.InstalledPath = installDir
 
+	// Close any running 64-bit Astrorder.exe in installDir BEFORE launching the
+	// 32-bit NSIS installer (32-bit PowerShell under WOW64 cannot read 64-bit
+	// Get-Process.Path). Never touch or stop astrorder-sessiond.exe.
+	if installDir != "" {
+		closeInstalledDesktopProcesses(installDir, opts.DesktopPID, 10*time.Second)
+	}
+
 	cmdParts := []string{syscall.EscapeArg(opts.PackagePath), "/S"}
 	if opts.Relaunch {
 		cmdParts = append(cmdParts, "/LAUNCH")
@@ -61,15 +71,13 @@ func ApplyPackage(ctx context.Context, opts ApplyOptions) (ApplyResult, error) {
 		cmdParts = append(cmdParts, "/D="+filepath.Clean(installDir))
 	}
 
-	cmd := exec.CommandContext(ctx, opts.PackagePath)
-	if err := lifecycle.ConfigureIndependentProcess(cmd); err != nil {
-		return result, err
-	}
-	if cmd.SysProcAttr == nil {
-		cmd.SysProcAttr = &syscall.SysProcAttr{}
-	}
-	cmd.SysProcAttr.CmdLine = strings.Join(cmdParts, " ")
-	if err := cmd.Start(); err != nil {
+	cmdLine := strings.Join(cmdParts, " ")
+	cmd, err := startIndependentProcess(func() *exec.Cmd {
+		c := exec.CommandContext(ctx, opts.PackagePath)
+		c.SysProcAttr = &syscall.SysProcAttr{CmdLine: cmdLine}
+		return c
+	})
+	if err != nil {
 		return result, fmt.Errorf("launch NSIS silent upgrade: %w", err)
 	}
 	if err := cmd.Wait(); err != nil {
@@ -102,4 +110,80 @@ func validateWindowsInstallerPE(path string) error {
 		return errors.New("downloaded installer is not a valid Windows executable")
 	}
 	return nil
+}
+
+func closeInstalledDesktopProcesses(installDir string, desktopPID int, wait time.Duration) {
+	targetExe := strings.ToLower(filepath.Clean(filepath.Join(installDir, "Astrorder.exe")))
+	pids := findProcessPIDsByExecutable(targetExe)
+	if desktopPID > 0 && desktopPID != os.Getpid() {
+		if id, err := lifecycle.InspectProcess(desktopPID); err == nil {
+			if strings.EqualFold(filepath.Clean(id.ExecutablePath), targetExe) {
+				found := false
+				for _, existing := range pids {
+					if existing == desktopPID {
+						found = true
+						break
+					}
+				}
+				if !found {
+					pids = append(pids, desktopPID)
+				}
+			}
+		}
+	}
+	if len(pids) == 0 {
+		return
+	}
+	for _, pid := range pids {
+		if pid <= 0 || pid == os.Getpid() {
+			continue
+		}
+		h, err := windows.OpenProcess(windows.PROCESS_TERMINATE|windows.SYNCHRONIZE, false, uint32(pid))
+		if err != nil {
+			continue
+		}
+		_ = windows.TerminateProcess(h, 0)
+		_, _ = windows.WaitForSingleObject(h, uint32(wait/time.Millisecond))
+		_ = windows.CloseHandle(h)
+	}
+	deadline := time.Now().Add(wait)
+	for time.Now().Before(deadline) {
+		remaining := findProcessPIDsByExecutable(targetExe)
+		if len(remaining) == 0 {
+			return
+		}
+		time.Sleep(150 * time.Millisecond)
+	}
+}
+
+func findProcessPIDsByExecutable(targetExeLower string) []int {
+	snapshot, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
+	if err != nil {
+		return nil
+	}
+	defer windows.CloseHandle(snapshot)
+
+	var entry windows.ProcessEntry32
+	entry.Size = uint32(unsafe.Sizeof(entry))
+	if err := windows.Process32First(snapshot, &entry); err != nil {
+		return nil
+	}
+	var matches []int
+	for {
+		name := strings.ToLower(windows.UTF16ToString(entry.ExeFile[:]))
+		if name == "astrorder.exe" {
+			pid := int(entry.ProcessID)
+			if pid > 0 && pid != os.Getpid() {
+				if id, err := lifecycle.InspectProcess(pid); err == nil {
+					if strings.ToLower(filepath.Clean(id.ExecutablePath)) == targetExeLower {
+						matches = append(matches, pid)
+					}
+				}
+			}
+		}
+		if err := windows.Process32Next(snapshot, &entry); err != nil {
+			break
+		}
+	}
+	return matches
 }

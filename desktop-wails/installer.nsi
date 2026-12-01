@@ -120,10 +120,11 @@ FunctionEnd
 ; Strictly obeys AGENTS.md: NEVER stop, kill, or touch astrorder-sessiond.exe!
 Function GracefulCloseExistingDesktopAndApp
   ; 1. Gracefully close only Astrorder.exe launched from $INSTDIR (prevents tray from restarting app).
+  ; Use Win32_Process via CIM/WMI so 32-bit NSIS PowerShell can read 64-bit ExecutablePath reliably.
   IfFileExists "$INSTDIR\Astrorder.exe" 0 stop_big_kernel
   DetailPrint "正在关闭旧版星序桌面窗口…"
   System::Call 'kernel32::SetEnvironmentVariable(t "ASTRORDER_TARGET_EXE", t "$INSTDIR\Astrorder.exe")'
-  nsExec::ExecToLog "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command $\"$$target = [System.IO.Path]::GetFullPath($$env:ASTRORDER_TARGET_EXE); $$procs = Get-Process -Name Astrorder -ErrorAction SilentlyContinue | Where-Object { try { $$_.Path -and ([System.IO.Path]::GetFullPath($$_.Path) -ieq $$target) } catch { $$false } }; foreach ($$p in $$procs) { try { $$null = $$p.CloseMainWindow() } catch {} }; Start-Sleep -Milliseconds 1200; foreach ($$p in $$procs) { if (-not $$p.HasExited) { try { Stop-Process -Id $$p.Id -ErrorAction SilentlyContinue } catch {} } }; Start-Sleep -Milliseconds 600$\""
+  nsExec::ExecToLog "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command $\"$$target = [System.IO.Path]::GetFullPath($$env:ASTRORDER_TARGET_EXE); $$wmi = @(Get-CimInstance Win32_Process -Filter 'Name=''Astrorder.exe''' -ErrorAction SilentlyContinue | Where-Object { $$_.ExecutablePath -and ([System.IO.Path]::GetFullPath($$_.ExecutablePath) -ieq $$target) }); $$procs = @(foreach ($$w in $$wmi) { Get-Process -Id $$w.ProcessId -ErrorAction SilentlyContinue }); foreach ($$p in $$procs) { try { $$null = $$p.CloseMainWindow() } catch {} }; Start-Sleep -Milliseconds 1200; foreach ($$p in $$procs) { try { $$p.Refresh(); if (-not $$p.HasExited) { Stop-Process -Id $$p.Id -Force -ErrorAction SilentlyContinue } } catch {} }; Start-Sleep -Milliseconds 800$\""
   Pop $0
 
 stop_big_kernel:

@@ -730,15 +730,14 @@ func (s *Service) spawnDetachedApply(opts ApplyOptions) error {
 		return err
 	}
 
-	cmd := exec.Command(runnerPath, args...)
-	cmd.Dir = opts.StateDir
-	cmd.Stdout = logFile
-	cmd.Stderr = logFile
-	if err := lifecycle.ConfigureIndependentProcess(cmd); err != nil {
-		logFile.Close()
-		return err
-	}
-	if err := cmd.Start(); err != nil {
+	cmd, err := startIndependentProcess(func() *exec.Cmd {
+		c := exec.Command(runnerPath, args...)
+		c.Dir = opts.StateDir
+		c.Stdout = logFile
+		c.Stderr = logFile
+		return c
+	})
+	if err != nil {
 		logFile.Close()
 		return err
 	}
