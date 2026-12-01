@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { api, authenticatedApiFetch } from './client'
+import { botDeliverablesApi } from '../features/bots/botDeliverablesApi'
 
 afterEach(() => {
   vi.restoreAllMocks()
@@ -70,6 +71,46 @@ describe('contract HTTP client', () => {
       expect(uploaded.name).toBe('image.png')
       expect(uploaded.type).toBe('image/png')
       expect(uploaded.size).toBe(3)
+    } finally {
+      Object.defineProperty(window, 'location', { value: originalLocation, writable: true })
+    }
+  })
+
+  it('materializes Wails disk .zip files for bot inbox and workspace uploads', async () => {
+    const originalLocation = window.location
+    Object.defineProperty(window, 'location', { value: new URL('http://wails.localhost/'), writable: true })
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify({ ok: true }), { status: 200 }))
+    const zipBytes = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00]).buffer
+    const makeZip = (name: string) => {
+      const f = new File(['placeholder'], name, { type: 'application/zip' })
+      const ab = vi.fn().mockResolvedValue(zipBytes)
+      Object.defineProperty(f, 'arrayBuffer', { value: ab })
+      return { f, ab }
+    }
+    try {
+      const inboxZip = makeZip('bundle.zip')
+      await botDeliverablesApi.uploadInboxMaterial('video-bot', inboxZip.f)
+      expect(inboxZip.ab).toHaveBeenCalledOnce()
+      const inboxForm = fetchMock.mock.calls[0][1]?.body as FormData
+      const uploadedInbox = inboxForm.get('file') as File
+      expect(uploadedInbox.name).toBe('bundle.zip')
+      expect(uploadedInbox.size).toBe(6)
+
+      const workspaceZip = makeZip('assets.zip')
+      await api.uploadFile({ file: workspaceZip.f, parent: '/tmp' })
+      expect(workspaceZip.ab).toHaveBeenCalledOnce()
+      const wsForm = fetchMock.mock.calls[1][1]?.body as FormData
+      const uploadedWs = wsForm.get('file') as File
+      expect(uploadedWs.name).toBe('assets.zip')
+      expect(uploadedWs.size).toBe(6)
+
+      const legacyZip = makeZip('legacy.zip')
+      await api.uploadBotInboxFiles('video-bot', [legacyZip.f])
+      expect(legacyZip.ab).toHaveBeenCalledOnce()
+      const legacyForm = fetchMock.mock.calls[2][1]?.body as FormData
+      const uploadedLegacy = legacyForm.get('files') as File
+      expect(uploadedLegacy.name).toBe('legacy.zip')
+      expect(uploadedLegacy.size).toBe(6)
     } finally {
       Object.defineProperty(window, 'location', { value: originalLocation, writable: true })
     }

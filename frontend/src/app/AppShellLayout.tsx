@@ -17,6 +17,8 @@ import { useShortcutHandlers } from '../features/shortcuts/shortcuts'
 import { sessionAccountTarget, AgyQuotaRefreshProvider } from '../features/agentAccounts/AgyQuotaRefreshProvider'
 import { WORKSPACE_AGENT_ACCOUNTS_PLUGIN_ID } from '../features/plugins/builtinPlugins'
 import { usePluginSettingsStore } from '../features/plugins/pluginSettingsStore'
+import { extensionRegistry, useExtensionRegistryVersion } from '../features/extensions/extensionRegistry'
+import { resolveExtensionPagePath } from '../features/extensions/types'
 import { useIntegrationsStore } from '../features/integrations/integrationStore'
 import { useProjectDbStore } from '../features/dbxExec/projectDbStore'
 import { MeetingFloatingCapsule } from '../features/meetings/MeetingFloatingCapsule'
@@ -68,6 +70,8 @@ export function AppShellLayout({ chatReturnPath }: { chatReturnPath: string }) {
   const botGroups = useAstrorderStore((state) => state.botGroups)
   const [paletteOpened, setPaletteOpened] = useState(false)
   const agentAccountsEnabled = usePluginSettingsStore((s) => s.isPluginEnabled(WORKSPACE_AGENT_ACCOUNTS_PLUGIN_ID))
+  const extensionRegistryVersion = useExtensionRegistryVersion()
+  void extensionRegistryVersion
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -104,6 +108,11 @@ export function AppShellLayout({ chatReturnPath }: { chatReturnPath: string }) {
     : location.pathname === '/chat' && !forceWelcome && sessions.length === 1 ? sessions : []
   const activeSessionKey = routeCandidates.length === 1 ? scopeKey(routeCandidates[0].agent_id, routeCandidates[0].id) : undefined
   const session = routeCandidates.length === 1 ? routeCandidates[0] : undefined
+  const activeExtensionPage = extensionRegistry.getAllPages().find((page) => {
+    if (page.id === 'groups' && location.pathname.startsWith('/chat/group-')) return true
+    const pagePath = resolveExtensionPagePath(page)
+    return location.pathname === pagePath || location.pathname.startsWith(`${pagePath}/`)
+  })
   const compactNavigation =
     location.pathname.startsWith('/bots') ||
     location.pathname.startsWith('/inbox') ||
@@ -113,7 +122,11 @@ export function AppShellLayout({ chatReturnPath }: { chatReturnPath: string }) {
     location.pathname.startsWith('/agent-accounts') ||
     location.pathname.startsWith('/backups') ||
     location.pathname.startsWith('/analytics') ||
-    location.pathname.startsWith('/integrations')
+    location.pathname.startsWith('/integrations') ||
+    location.pathname.startsWith('/plugins') ||
+    location.pathname.startsWith('/ext-page/') ||
+    location.pathname.startsWith('/colab-compute') ||
+    Boolean(activeExtensionPage && !activeExtensionPage.hasSecondaryPanel)
 
   useEffect(() => {
     let lastHydratedAt = Date.now()

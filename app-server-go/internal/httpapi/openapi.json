@@ -86,13 +86,28 @@
             "name": "range",
             "in": "query",
             "required": false,
-            "schema": { "type": "string", "enum": ["24h", "7d", "30d", "all"], "default": "7d" }
+            "schema": {
+              "type": "string",
+              "enum": [
+                "24h",
+                "7d",
+                "30d",
+                "all"
+              ],
+              "default": "7d"
+            }
           }
         ],
         "responses": {
-          "200": { "description": "Invocation totals, breakdowns, and recent activity" },
-          "400": { "description": "Invalid range" },
-          "401": { "description": "Browser authentication required" }
+          "200": {
+            "description": "Invocation totals, breakdowns, and recent activity"
+          },
+          "400": {
+            "description": "Invalid range"
+          },
+          "401": {
+            "description": "Browser authentication required"
+          }
         }
       }
     },
@@ -469,8 +484,12 @@
       "get": {
         "operationId": "get_analytics_quotas_get",
         "responses": {
-          "200": { "description": "Current gateway quota accounts, windows and balances" },
-          "502": { "description": "Upstream quota request failed" }
+          "200": {
+            "description": "Current gateway quota accounts, windows and balances"
+          },
+          "502": {
+            "description": "Upstream quota request failed"
+          }
         }
       }
     },
@@ -725,11 +744,55 @@
       "post": {
         "operationId": "create_qr_login",
         "summary": "Create a three-minute PC-bound QR login request",
-        "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "additionalProperties": false}}}},
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false
+              }
+            }
+          }
+        },
         "responses": {
-          "200": {"description": "Challenge and HttpOnly PC binding cookie", "content": {"application/json": {"schema": {"type": "object", "required": ["id", "scan_secret", "expires_at", "confirmation_code"], "properties": {"id": {"type": "string"}, "scan_secret": {"type": "string"}, "expires_at": {"type": "string", "format": "date-time"}, "confirmation_code": {"type": "string"}}}}}},
-          "403": {"description": "Explicit allowed Origin required"},
-          "429": {"description": "Too many outstanding challenges"}
+          "200": {
+            "description": "Challenge and HttpOnly PC binding cookie",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "id",
+                    "scan_secret",
+                    "expires_at",
+                    "confirmation_code"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "scan_secret": {
+                      "type": "string"
+                    },
+                    "expires_at": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "confirmation_code": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Explicit allowed Origin required"
+          },
+          "429": {
+            "description": "Too many outstanding challenges"
+          }
         }
       }
     },
@@ -737,11 +800,35 @@
       "post": {
         "operationId": "poll_qr_login",
         "summary": "Poll and atomically redeem an approved login in the initiating PC browser",
-        "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "additionalProperties": false, "required": ["id"], "properties": {"id": {"type": "string"}}}}}},
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "id"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
         "responses": {
-          "200": {"description": "pending, approved, rejected or expired; approved sets the browser session cookie once"},
-          "403": {"description": "Missing or incorrect PC binding cookie"},
-          "410": {"description": "Challenge expired, replaced or already redeemed"}
+          "200": {
+            "description": "pending, approved, rejected or expired; approved sets the browser session cookie once"
+          },
+          "403": {
+            "description": "Missing or incorrect PC binding cookie"
+          },
+          "410": {
+            "description": "Challenge expired, replaced or already redeemed"
+          }
         }
       }
     },
@@ -749,12 +836,42 @@
       "post": {
         "operationId": "inspect_qr_login",
         "summary": "Inspect QR login on an already authenticated phone without approving it",
-        "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "additionalProperties": false, "required": ["id", "scan_secret"], "properties": {"id": {"type": "string"}, "scan_secret": {"type": "string"}}}}}},
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "id",
+                  "scan_secret"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "scan_secret": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
         "responses": {
-          "200": {"description": "status, expires_at, confirmation_code and device"},
-          "401": {"description": "Phone must be logged in"},
-          "403": {"description": "Invalid origin or scan secret"},
-          "410": {"description": "Challenge no longer exists"}
+          "200": {
+            "description": "status, expires_at, confirmation_code and device"
+          },
+          "401": {
+            "description": "Phone must be logged in"
+          },
+          "403": {
+            "description": "Invalid origin or scan secret"
+          },
+          "410": {
+            "description": "Challenge no longer exists"
+          }
         }
       }
     },
@@ -762,13 +879,53 @@
       "post": {
         "operationId": "approve_qr_login",
         "summary": "Explicitly approve or reject PC login using the phone session",
-        "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "additionalProperties": false, "required": ["id", "scan_secret", "decision"], "properties": {"id": {"type": "string"}, "scan_secret": {"type": "string"}, "decision": {"type": "string", "enum": ["approve", "reject"]}}}}}},
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "id",
+                  "scan_secret",
+                  "decision"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "scan_secret": {
+                    "type": "string"
+                  },
+                  "decision": {
+                    "type": "string",
+                    "enum": [
+                      "approve",
+                      "reject"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
         "responses": {
-          "200": {"description": "approved, rejected or expired"},
-          "401": {"description": "Phone must be logged in"},
-          "403": {"description": "Invalid origin or scan secret"},
-          "409": {"description": "Challenge has already been approved or rejected"},
-          "410": {"description": "Challenge no longer exists"}
+          "200": {
+            "description": "approved, rejected or expired"
+          },
+          "401": {
+            "description": "Phone must be logged in"
+          },
+          "403": {
+            "description": "Invalid origin or scan secret"
+          },
+          "409": {
+            "description": "Challenge has already been approved or rejected"
+          },
+          "410": {
+            "description": "Challenge no longer exists"
+          }
         }
       }
     },
@@ -1133,7 +1290,9 @@
             "name": "group_id",
             "in": "path",
             "required": true,
-            "schema": { "type": "string" }
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -1143,12 +1302,30 @@
               "application/json": {
                 "schema": {
                   "type": "object",
-                  "required": ["items", "references", "checking"],
+                  "required": [
+                    "items",
+                    "references",
+                    "checking"
+                  ],
                   "properties": {
-                    "items": { "type": "array", "items": { "type": "object" } },
-                    "references": { "type": "array", "items": { "type": "object" } },
-                    "checking": { "type": "boolean" },
-                    "error": { "type": "string" }
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "object"
+                      }
+                    },
+                    "references": {
+                      "type": "array",
+                      "items": {
+                        "type": "object"
+                      }
+                    },
+                    "checking": {
+                      "type": "boolean"
+                    },
+                    "error": {
+                      "type": "string"
+                    }
                   }
                 }
               }
@@ -1159,7 +1336,14 @@
       "post": {
         "operationId": "recheck_group_artifacts_post",
         "parameters": [
-          { "name": "group_id", "in": "path", "required": true, "schema": { "type": "string" } }
+          {
+            "name": "group_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
         ],
         "responses": {
           "200": {
@@ -1168,12 +1352,30 @@
               "application/json": {
                 "schema": {
                   "type": "object",
-                  "required": ["items", "references", "checking"],
+                  "required": [
+                    "items",
+                    "references",
+                    "checking"
+                  ],
                   "properties": {
-                    "items": { "type": "array", "items": { "type": "object" } },
-                    "references": { "type": "array", "items": { "type": "object" } },
-                    "checking": { "type": "boolean" },
-                    "error": { "type": "string" }
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "object"
+                      }
+                    },
+                    "references": {
+                      "type": "array",
+                      "items": {
+                        "type": "object"
+                      }
+                    },
+                    "checking": {
+                      "type": "boolean"
+                    },
+                    "error": {
+                      "type": "string"
+                    }
                   }
                 }
               }
@@ -1278,7 +1480,9 @@
             "name": "group_id",
             "in": "path",
             "required": true,
-            "schema": { "type": "string" }
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -1286,11 +1490,16 @@
             "description": "Recovered replies and resumed group coordination",
             "content": {
               "application/json": {
-                "schema": { "type": "object", "additionalProperties": true }
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
               }
             }
           },
-          "409": { "description": "The original replies could not be uniquely verified" }
+          "409": {
+            "description": "The original replies could not be uniquely verified"
+          }
         }
       }
     },
@@ -1302,7 +1511,9 @@
             "name": "group_id",
             "in": "path",
             "required": true,
-            "schema": { "type": "string" }
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -1310,11 +1521,16 @@
             "description": "Group coordination resumed",
             "content": {
               "application/json": {
-                "schema": { "type": "object", "additionalProperties": true }
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
               }
             }
           },
-          "409": { "description": "The group has no decision to retry" }
+          "409": {
+            "description": "The group has no decision to retry"
+          }
         }
       }
     },
@@ -4511,351 +4727,6 @@
         }
       }
     },
-    "/api/v1/review-relay/bindings/{source_agent_id}/{source_session_id}": {
-      "delete": {
-        "operationId": "delete_binding_delete",
-        "parameters": [
-          {
-            "name": "source_agent_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Source Agent Id"
-            }
-          },
-          {
-            "name": "source_session_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Source Session Id"
-            }
-          }
-        ],
-        "responses": {
-          "204": {
-            "description": "Successful Response"
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      },
-      "get": {
-        "operationId": "get_binding_get",
-        "parameters": [
-          {
-            "name": "source_agent_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Source Agent Id"
-            }
-          },
-          {
-            "name": "source_session_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Source Session Id"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      },
-      "put": {
-        "operationId": "put_binding_put",
-        "parameters": [
-          {
-            "name": "source_agent_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Source Agent Id"
-            }
-          },
-          {
-            "name": "source_session_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Source Session Id"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        },
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ReviewRelayBinding"
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/review-relay/runs": {
-      "get": {
-        "operationId": "list_runs_get",
-        "parameters": [
-          {
-            "name": "source_agent_id",
-            "in": "query",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 256,
-              "title": "Source Agent Id"
-            }
-          },
-          {
-            "name": "source_session_id",
-            "in": "query",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 256,
-              "title": "Source Session Id"
-            }
-          },
-          {
-            "name": "active_only",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "boolean",
-              "default": false,
-              "title": "Active Only"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      },
-      "post": {
-        "operationId": "create_run_post",
-        "parameters": [],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        },
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ReviewRelayRunCreate"
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/review-relay/runs/{run_id}": {
-      "get": {
-        "operationId": "get_run_get",
-        "parameters": [
-          {
-            "name": "run_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Run Id"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      },
-      "patch": {
-        "operationId": "patch_run_patch",
-        "parameters": [
-          {
-            "name": "run_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Run Id"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        },
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ReviewRelayRunPatch"
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/review-relay/validate": {
-      "post": {
-        "operationId": "validate_workspaces_post",
-        "parameters": [],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        },
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ReviewRelayValidation"
-              }
-            }
-          },
-          "required": true
-        }
-      }
-    },
     "/api/v1/rtk/{connection_id}": {
       "get": {
         "operationId": "get_rtk_status_get",
@@ -5160,7 +5031,9 @@
             "description": "Selected browser engine",
             "content": {
               "application/json": {
-                "schema": { "$ref": "#/components/schemas/BrowserEngineConfig" }
+                "schema": {
+                  "$ref": "#/components/schemas/BrowserEngineConfig"
+                }
               }
             }
           }
@@ -5172,7 +5045,9 @@
           "required": true,
           "content": {
             "application/json": {
-              "schema": { "$ref": "#/components/schemas/BrowserEngineConfig" }
+              "schema": {
+                "$ref": "#/components/schemas/BrowserEngineConfig"
+              }
             }
           }
         },
@@ -5181,11 +5056,15 @@
             "description": "Selected browser engine",
             "content": {
               "application/json": {
-                "schema": { "$ref": "#/components/schemas/BrowserEngineConfig" }
+                "schema": {
+                  "$ref": "#/components/schemas/BrowserEngineConfig"
+                }
               }
             }
           },
-          "422": { "description": "Invalid browser engine" }
+          "422": {
+            "description": "Invalid browser engine"
+          }
         }
       }
     },
@@ -5197,7 +5076,10 @@
             "description": "System One models available through the configured LLM gateway",
             "content": {
               "application/json": {
-                "schema": { "type": "object", "additionalProperties": true }
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
               }
             }
           }
@@ -7901,11 +7783,16 @@
       },
       "BrowserEngineConfig": {
         "type": "object",
-        "required": ["engine"],
+        "required": [
+          "engine"
+        ],
         "properties": {
           "engine": {
             "type": "string",
-            "enum": ["browser_use", "jev_ultrafast"]
+            "enum": [
+              "browser_use",
+              "jev_ultrafast"
+            ]
           }
         }
       },
@@ -7913,7 +7800,10 @@
         "properties": {
           "mode": {
             "type": "string",
-            "enum": ["gateway", "official"]
+            "enum": [
+              "gateway",
+              "official"
+            ]
           },
           "model": {
             "type": "string"
@@ -8345,209 +8235,6 @@
         ],
         "title": "QueuedCommandRef"
       },
-      "ReviewRelayBinding": {
-        "properties": {
-          "review_agent_id": {
-            "type": "string",
-            "maxLength": 256,
-            "minLength": 1,
-            "title": "Review Agent Id"
-          },
-          "review_session_id": {
-            "type": "string",
-            "maxLength": 256,
-            "minLength": 1,
-            "title": "Review Session Id"
-          },
-          "workspace": {
-            "type": "string",
-            "maxLength": 4096,
-            "minLength": 1,
-            "title": "Workspace"
-          },
-          "enabled": {
-            "type": "boolean",
-            "title": "Enabled",
-            "default": true
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "review_agent_id",
-          "review_session_id",
-          "workspace"
-        ],
-        "title": "ReviewRelayBinding"
-      },
-      "ReviewRelayRunCreate": {
-        "properties": {
-          "source_agent_id": {
-            "type": "string",
-            "maxLength": 256,
-            "minLength": 1,
-            "title": "Source Agent Id"
-          },
-          "source_session_id": {
-            "type": "string",
-            "maxLength": 256,
-            "minLength": 1,
-            "title": "Source Session Id"
-          },
-          "review_agent_id": {
-            "type": "string",
-            "maxLength": 256,
-            "minLength": 1,
-            "title": "Review Agent Id"
-          },
-          "review_session_id": {
-            "type": "string",
-            "maxLength": 256,
-            "minLength": 1,
-            "title": "Review Session Id"
-          },
-          "command_id": {
-            "type": "string",
-            "maxLength": 256,
-            "minLength": 1,
-            "title": "Command Id"
-          },
-          "baseline_ids": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array",
-            "maxItems": 1000,
-            "title": "Baseline Ids"
-          },
-          "status": {
-            "type": "string",
-            "pattern": "^(validating|reviewing|forwarding|draft_ready|empty|failed)$",
-            "title": "Status"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "source_agent_id",
-          "source_session_id",
-          "review_agent_id",
-          "review_session_id",
-          "command_id",
-          "status"
-        ],
-        "title": "ReviewRelayRunCreate"
-      },
-      "ReviewRelayRunPatch": {
-        "properties": {
-          "status": {
-            "anyOf": [
-              {
-                "type": "string",
-                "pattern": "^(validating|reviewing|forwarding|draft_ready|empty|failed)$"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Status"
-          },
-          "comment_text": {
-            "anyOf": [
-              {
-                "type": "string",
-                "maxLength": 200000
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Comment Text"
-          },
-          "error": {
-            "anyOf": [
-              {
-                "type": "string",
-                "maxLength": 2000
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Error"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "title": "ReviewRelayRunPatch"
-      },
-      "ReviewRelayValidation": {
-        "properties": {
-          "source_workspace": {
-            "type": "string",
-            "maxLength": 4096,
-            "minLength": 1,
-            "title": "Source Workspace"
-          },
-          "review_workspace": {
-            "type": "string",
-            "maxLength": 4096,
-            "minLength": 1,
-            "title": "Review Workspace"
-          },
-          "source_agent_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Source Agent Id"
-          },
-          "source_session_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Source Session Id"
-          },
-          "review_agent_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Review Agent Id"
-          },
-          "review_session_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Review Session Id"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "source_workspace",
-          "review_workspace"
-        ],
-        "title": "ReviewRelayValidation"
-      },
       "RuntimeLaunch": {
         "properties": {
           "kind": {
@@ -8625,12 +8312,24 @@
         "type": "object",
         "anyOf": [
           {
-            "required": ["text"],
-            "properties": { "text": { "minLength": 1 } }
+            "required": [
+              "text"
+            ],
+            "properties": {
+              "text": {
+                "minLength": 1
+              }
+            }
           },
           {
-            "required": ["attachment_ids"],
-            "properties": { "attachment_ids": { "minItems": 1 } }
+            "required": [
+              "attachment_ids"
+            ],
+            "properties": {
+              "attachment_ids": {
+                "minItems": 1
+              }
+            }
           }
         ],
         "title": "SendGroupMessagePayload"
@@ -9000,7 +8699,9 @@
         "properties": {
           "member_mutes": {
             "type": "object",
-            "additionalProperties": { "type": "boolean" },
+            "additionalProperties": {
+              "type": "boolean"
+            },
             "minProperties": 1,
             "description": "Update mute states by group member ID. Submit separately from other group settings."
           },

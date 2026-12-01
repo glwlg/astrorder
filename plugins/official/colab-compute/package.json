@@ -1,0 +1,21 @@
+{
+  "name": "@astrorder-plugin/colab-compute",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Official hybrid ESM plugin for Google Colab Compute Units, anti-abuse GPU queueing, MiniMax H3 / small-model Agent execution, and auto-stop cost guard",
+  "type": "module",
+  "scripts": {
+    "build": "node ../../../scripts/build-official-plugins.mjs --plugin colab-compute"
+  },
+  "peerDependencies": {
+    "@mantine/core": "^9.0.0",
+    "@mantine/notifications": "^9.0.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@astrorder/plugin-sdk": "file:../../../packages/astrorder-plugin-sdk",
+    "typescript": "^7.0.2",
+    "vite": "^8.3.4"
+  }
+}

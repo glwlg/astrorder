@@ -1,0 +1,63 @@
+{
+  "schema_version": 1,
+  "id": "colab-compute",
+  "name": "Colab 算力台",
+  "version": "1.0.0",
+  "category": "runtime",
+  "description": "直连 Google Colab 官方算力池，提供免配 GCP 授权、防风控退避抢卡（G4 96GB / H100 / A100 / L4 / T4）、Google Drive 模型持久化缓存、Agent 托管执行与自动释放守护",
+  "author": "Astrorder",
+  "icon": "gpu",
+  "default_enabled": true,
+  "permissions": [],
+  "backend": {
+    "type": "builtin"
+  },
+  "settings": {
+    "mode": "custom_ui"
+  },
+  "frontend": {
+    "mode": "esm",
+    "entry": "ui/entry.js",
+    "styles": [
+      "ui/entry.css"
+    ],
+    "sdk_version": "^1.0"
+  },
+  "contributes": {
+    "pages": [
+      {
+        "id": "colabCompute",
+        "title": "Colab 算力台",
+        "path": "/colab-compute",
+        "icon": "gpu",
+        "category": "runtime",
+        "order": 92,
+        "hide_in_office_mode": true
+      }
+    ],
+    "viewers": [
+      {
+        "id": "colab-compute",
+        "title": "Colab 算力监控",
+        "icon": "gpu",
+        "badge_label": "[Colab 算力]",
+        "tab_color": "#4f46e5",
+        "category": "runtime",
+        "mime_types": [
+          "application/x-colab-compute"
+        ],
+        "hide_in_office_mode": true
+      }
+    ],
+    "sidecar_panels": [
+      {
+        "id": "colab-panel",
+        "title": "Colab 算力",
+        "badge_label": "[Colab 算力]",
+        "tab_color": "#4f46e5",
+        "media_type": "application/x-colab-compute",
+        "icon": "gpu"
+      }
+    ]
+  }
+}

@@ -1,0 +1,1052 @@
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { Loader, SegmentedControl, Stack, Text } from '@mantine/core'
+import type { AstrorderPluginContext } from '@astrorder/sdk'
+import type { ColabApiClient } from './api'
+import { ColabAuthSettings } from './ColabAuthSettings'
+import {
+  CloudDriveIcon,
+  ExternalLinkIcon,
+  GpuChipIcon,
+  PlayIcon,
+  PlusIcon,
+  PowerStopIcon,
+  RefreshIcon,
+  ShieldIcon,
+  TerminalIcon,
+} from './icons'
+import { NewJobDrawer } from './NewJobDrawer'
+import type { ComputeJob, OverviewResponse, RuntimeInstance } from './types'
+
+interface ColabDashboardPageProps {
+  ctx: AstrorderPluginContext
+  api: ColabApiClient
+}
+
+function formatDurationSince(iso?: string): string {
+  if (!iso) return '--:--:--'
+  const ts = Date.parse(iso)
+  if (Number.isNaN(ts)) return '--:--:--'
+  const sec = Math.max(0, Math.floor((Date.now() - ts) / 1000))
+  const h = String(Math.floor(sec / 3600)).padStart(2, '0')
+  const m = String(Math.floor((sec % 3600) / 60)).padStart(2, '0')
+  const s = String(sec % 60).padStart(2, '0')
+  return `${h}:${m}:${s}`
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
+
+function formatRetryCountdown(iso?: string): string {
+  if (!iso) return ''
+  const ts = Date.parse(iso)
+  if (Number.isNaN(ts)) return ''
+  const sec = Math.max(0, Math.ceil((ts - Date.now()) / 1000))
+  const m = String(Math.floor(sec / 60)).padStart(2, '0')
+  const s = String(sec % 60).padStart(2, '0')
+  return `${m}:${s}`
+}
+
+export function ColabDashboardPage({ ctx, api }: ColabDashboardPageProps) {
+  const [overview, setOverview] = useState<OverviewResponse | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [refreshing, setRefreshing] = useState(false)
+  const [showSettingsView, setShowSettingsView] = useState(false)
+  const [drawerOpen, setDrawerOpen] = useState(false)
+  const [jobTab, setJobTab] = useState<'active' | 'completed' | 'stopped'>('active')
+  const [selectedJobId, setSelectedJobId] = useState<string>('')
+  const [busyEndpoint, setBusyEndpoint] = useState<string>('')
+  const [, setTick] = useState(0)
+
+  const loadOverview = useCallback(
+    async (liveRefresh = false) => {
+      if (liveRefresh) setRefreshing(true)
+      try {
+        const data = liveRefresh ? await api.refresh() : await api.getOverview(false)
+        setOverview(data)
+        if (!selectedJobId && data.jobs.length > 0) {
+          setSelectedJobId(data.jobs[0].id)
+        }
+      } catch (err) {
+        if (liveRefresh) {
+          ctx.api.notify({
+            title: '刷新 Colab 状态失败',
+            message: err instanceof Error ? err.message : String(err),
+            color: 'red',
+          })
+        }
+      } finally {
+        setLoading(false)
+        setRefreshing(false)
+      }
+    },
+    [api, ctx, selectedJobId],
+  )
+
+  useEffect(() => {
+    void loadOverview(false)
+    void loadOverview(true)
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Gentle UI polling while page is mounted (8s) + 1s local countdown tick
+  useEffect(() => {
+    const poll = window.setInterval(() => {
+      void loadOverview(false)
+    }, 8000)
+    const clock = window.setInterval(() => {
+      setTick((t) => (t + 1) % 1000000)
+    }, 1000)
+    return () => {
+      window.clearInterval(poll)
+      window.clearInterval(clock)
+    }
+  }, [loadOverview])
+
+  const filteredJobs = useMemo(() => {
+    const all = overview?.jobs || []
+    return all.filter((j) => {
+      if (jobTab === 'active') {
+        return j.state === 'queued' || j.state === 'acquiring' || j.state === 'running' || j.state === 'syncing'
+      }
+      if (jobTab === 'completed') {
+        return j.state === 'completed'
+      }
+      return j.state === 'failed' || j.state === 'canceled' || j.state === 'circuit_broken'
+    })
+  }, [overview?.jobs, jobTab])
+
+  const selectedJob: ComputeJob | null = useMemo(() => {
+    const all = overview?.jobs || []
+    return all.find((j) => j.id === selectedJobId) || all[0] || null
+  }, [overview?.jobs, selectedJobId])
+
+  const activeJobsCount = useMemo(
+    () =>
+      (overview?.jobs || []).filter(
+        (j) => j.state === 'queued' || j.state === 'acquiring' || j.state === 'running' || j.state === 'syncing',
+      ).length,
+    [overview?.jobs],
+  )
+  const completedJobsCount = useMemo(
+    () => (overview?.jobs || []).filter((j) => j.state === 'completed').length,
+    [overview?.jobs],
+  )
+  const stoppedJobsCount = useMemo(
+    () =>
+      (overview?.jobs || []).filter(
+        (j) => j.state === 'failed' || j.state === 'canceled' || j.state === 'circuit_broken',
+      ).length,
+    [overview?.jobs],
+  )
+
+  const handleUnassign = async (endpoint: string) => {
+    setBusyEndpoint(endpoint)
+    try {
+      await api.unassignRuntime(endpoint)
+      ctx.api.notify({
+        title: '已释放 GPU 实例',
+        message: `实例 ${endpoint} 已停止计费。`,
+        color: 'teal',
+      })
+      await loadOverview(true)
+    } catch (err) {
+      ctx.api.notify({
+        title: '释放实例失败',
+        message: err instanceof Error ? err.message : String(err),
+        color: 'red',
+      })
+    } finally {
+      setBusyEndpoint('')
+    }
+  }
+
+  const handleUnassignAll = async () => {
+    setBusyEndpoint('__all__')
+    try {
+      const res = await api.unassignAll()
+      ctx.api.notify({
+        title: `已释放 ${res.released} 台 GPU 实例`,
+        message: res.errors?.length ? res.errors.join('；') : '所有活跃实例均已安全停机止损。',
+        color: res.ok ? 'teal' : 'yellow',
+      })
+      await loadOverview(true)
+    } catch (err) {
+      ctx.api.notify({
+        title: '批量释放失败',
+        message: err instanceof Error ? err.message : String(err),
+        color: 'red',
+      })
+    } finally {
+      setBusyEndpoint('')
+    }
+  }
+
+  const handleProbeGPU = async (endpoint: string) => {
+    setBusyEndpoint(endpoint)
+    try {
+      await api.probeRuntime(endpoint)
+      await loadOverview(false)
+      ctx.api.notify({ title: 'GPU 显存遥测已更新', message: `已通过 nvidia-smi 采集 ${endpoint} 实时状态。`, color: 'teal' })
+    } catch (err) {
+      ctx.api.notify({
+        title: '采集 GPU 遥测失败',
+        message: err instanceof Error ? err.message : String(err),
+        color: 'red',
+      })
+    } finally {
+      setBusyEndpoint('')
+    }
+  }
+
+  const handleToggleRuntimeGuard = async (rt: RuntimeInstance) => {
+    setBusyEndpoint(rt.endpoint)
+    const nextMin = rt.auto_guard_enabled ? 0 : 60
+    try {
+      await api.setRuntimeGuard(rt.endpoint, nextMin)
+      await loadOverview(false)
+      ctx.api.notify({
+        title: nextMin === 0 ? '已关闭空载自动释放' : `已开启空载 ${nextMin}m 自动释放`,
+        message:
+          nextMin === 0
+            ? `${rt.endpoint} 将保持后台保活，不会因空载被自动释放。`
+            : `${rt.endpoint} 连续空载超过 ${nextMin} 分钟后将自动释放止损。`,
+        color: nextMin === 0 ? 'teal' : 'indigo',
+      })
+    } catch (err) {
+      ctx.api.notify({
+        title: '更新自动释放策略失败',
+        message: err instanceof Error ? err.message : String(err),
+        color: 'red',
+      })
+    } finally {
+      setBusyEndpoint('')
+    }
+  }
+
+  const handleMountDrive = async (endpoint: string) => {
+    setBusyEndpoint(endpoint)
+    try {
+      const res = await api.mountDrive(endpoint, overview?.settings?.drive_cache_dir)
+      await loadOverview(false)
+      ctx.api.notify({
+        title: 'Google Drive 模型缓存已挂载',
+        message: `${res.cache_path}（已缓存 ${res.total_size_gb.toFixed(2)} GB），HF/Torch/ModelScope 与 /content/models 已自动接管。`,
+        color: 'teal',
+      })
+    } catch (err) {
+      ctx.api.notify({
+        title: '挂载 Google Drive 失败',
+        message: err instanceof Error ? err.message : String(err),
+        color: 'red',
+      })
+    } finally {
+      setBusyEndpoint('')
+    }
+  }
+
+  const handleContinueDriveAuth = async (endpoint: string) => {
+    try {
+      await api.confirmDriveAuth(endpoint)
+      ctx.api.notify({
+        title: '已继续完成 Drive 挂载',
+        message: '正在向 Colab 实例下发持久化凭据并接管模型缓存目录…',
+        color: 'indigo',
+      })
+      window.setTimeout(() => void loadOverview(false), 1500)
+    } catch (err) {
+      ctx.api.notify({
+        title: '继续挂载失败',
+        message: err instanceof Error ? err.message : String(err),
+        color: 'red',
+      })
+    }
+  }
+
+  const handleFallbackJob = async (jobId: string) => {
+    try {
+      await api.fallbackJob(jobId)
+      await loadOverview(false)
+      ctx.api.notify({ title: '已触发优先降级', message: '队列任务已切至下一优先卡型并立即尝试。', color: 'indigo' })
+    } catch (err) {
+      ctx.api.notify({
+        title: '降级操作失败',
+        message: err instanceof Error ? err.message : String(err),
+        color: 'red',
+      })
+    }
+  }
+
+  const handleCancelJob = async (jobId: string) => {
+    try {
+      await api.cancelJob(jobId, true)
+      await loadOverview(false)
+      ctx.api.notify({ title: '任务已取消', message: '如已分配实例，已同步释放止损。', color: 'gray' })
+    } catch (err) {
+      ctx.api.notify({
+        title: '取消任务失败',
+        message: err instanceof Error ? err.message : String(err),
+        color: 'red',
+      })
+    }
+  }
+
+  const handleRequeueJob = async (job: ComputeJob) => {
+    if (job.mode === 'agent_managed' && !job.target_bot_id && !job.session_id) {
+      setDrawerOpen(true)
+      ctx.api.notify({
+        title: '请先选择接收任务的专业 Bot 或会话',
+        message: '该历史任务未绑定接管目标，请在右侧抽屉选择 Bot 后重新提交。',
+        color: 'indigo',
+      })
+      return
+    }
+    try {
+      const created = await api.createJob({
+        title: job.title,
+        mode: job.mode,
+        template: job.template,
+        gpu_priority: job.gpu_priority,
+        high_mem: job.high_mem,
+        mount_drive: job.mount_drive,
+        drive_cache_dir: job.drive_cache_dir,
+        prompt: job.prompt,
+        script: job.script,
+        artifact_paths: job.artifact_paths,
+        output_dir: job.output_dir,
+        workspace: job.workspace,
+        connection_id: job.connection_id,
+        target_bot_id: job.target_bot_id,
+        agent_id: job.target_bot_id ? undefined : job.agent_id,
+        session_id: job.target_bot_id ? undefined : job.session_id,
+        max_wait_minutes: 0,
+        off_peak_only: job.off_peak_only,
+        auto_stop_on_complete: job.auto_stop_on_complete,
+        idle_release_minutes: settings?.idle_release_minutes ?? 0,
+        notify_session: job.notify_session,
+      })
+      setSelectedJobId(created.id)
+      setJobTab('active')
+      await loadOverview(false)
+      ctx.api.notify({
+        title: '已重新加入跨天持续抢卡队列',
+        message: `优先链：${created.gpu_priority.join(' → ')}`,
+        color: 'teal',
+      })
+    } catch (err) {
+      ctx.api.notify({
+        title: '重新入队失败',
+        message: err instanceof Error ? err.message : String(err),
+        color: 'red',
+      })
+    }
+  }
+
+  const handleCopyLogs = async () => {
+    if (!selectedJob?.logs?.length) return
+    const text = selectedJob.logs.map((l) => `[${l.timestamp}] ${l.text}`).join('\n')
+    try {
+      await navigator.clipboard.writeText(text)
+      ctx.api.notify({ title: '已复制执行日志', message: `共 ${selectedJob.logs.length} 行。`, color: 'teal' })
+    } catch {
+      ctx.api.notify({ title: '复制失败', message: '浏览器剪贴板不可用。', color: 'yellow' })
+    }
+  }
+
+  if (loading && !overview) {
+    return (
+      <div className="colab-workbench colab-workbench--loading">
+        <Loader size="sm" color="violet" />
+        <Text size="xs" c="dimmed">正在加载 Colab 算力台…</Text>
+      </div>
+    )
+  }
+
+  const account = overview?.account
+  const quota = overview?.quota
+  const runtimes = overview?.runtimes || []
+  const settings = overview?.settings
+  const nextRetryJob = (overview?.jobs || []).find((j) => j.state === 'queued' && j.next_retry_at)
+  const retryCountdown = formatRetryCountdown(nextRetryJob?.next_retry_at)
+
+  return (
+    <div className="colab-workbench">
+      {/* Page Header Bar */}
+      <header className="colab-header">
+        <div className="colab-header-inner">
+          <div className="colab-header-left">
+            <h1 className="colab-title">Colab 算力台</h1>
+            {quota?.subscription_tier && (
+              <span className="colab-chip">
+                {quota.subscription_tier}
+              </span>
+            )}
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12.5, color: 'var(--cb-ink-secondary)' }}>
+              <span
+                className={`colab-status-dot ${
+                  account?.connected ? 'colab-status-dot--green' : 'colab-status-dot--muted'
+                }`}
+              />
+              {account?.connected
+                ? `已连接 · ${account.email || account.masked_email || 'Google 账号'}`
+                : '未绑定 Google 账号'}
+            </span>
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            {account?.connected && (
+              <button
+                type="button"
+                className="colab-btn"
+                onClick={() => setShowSettingsView((v) => !v)}
+              >
+                <ShieldIcon size={14} />
+                <span>{showSettingsView ? '返回算力大盘' : '账号与缓存设置'}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              className="colab-btn"
+              onClick={() => void loadOverview(true)}
+              disabled={refreshing}
+              title="从 Google Colab 同步实时余额与活跃实例"
+            >
+              <RefreshIcon size={14} />
+              <span>{refreshing ? '同步中' : '刷新'}</span>
+            </button>
+            <button
+              type="button"
+              className="colab-btn colab-btn--primary"
+              onClick={() => {
+                if (!account?.connected) {
+                  setShowSettingsView(true)
+                  ctx.api.notify({
+                    title: '请先绑定 Google 账号',
+                    message: '点击「一键登录 Google 账号」完成绑定后即可自动抢卡运行 MiniMax H3 与小模型。',
+                    color: 'indigo',
+                  })
+                  return
+                }
+                setDrawerOpen(true)
+              }}
+            >
+              <PlusIcon size={14} />
+              <span>新建 Agent 算力任务</span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <div className="colab-scroll">
+        <div className="colab-container">
+          {showSettingsView || !account?.connected ? (
+            <ColabAuthSettings
+              ctx={ctx}
+              api={api}
+              overview={overview}
+              onUpdated={(next) => {
+                setOverview(next)
+                if (next.account.connected) {
+                  setShowSettingsView(false)
+                }
+              }}
+            />
+          ) : (
+            <>
+              {/* Top 4-column KPI strip */}
+              <section className="colab-kpi-grid" aria-label="核心算力指标">
+                <div className="colab-card colab-kpi-card">
+                  <div className="colab-kpi-top">
+                    <span>剩余 Compute Units</span>
+                    <GpuChipIcon size={15} color="#868e96" />
+                  </div>
+                  <div className="colab-kpi-value">
+                    {quota ? `${quota.current_balance.toLocaleString('en-US', { maximumFractionDigits: 1 })} CU` : '-- CU'}
+                  </div>
+                  <div className="colab-kpi-sub">
+                    实时同步 Google Colab 账号算力余额
+                  </div>
+                </div>
+
+                <div className="colab-card colab-kpi-card">
+                  <div className="colab-kpi-top">
+                    <span>当前消耗速率</span>
+                    <RefreshIcon size={14} color="#4f46e5" />
+                  </div>
+                  <div className="colab-kpi-value">
+                    {quota ? `${quota.consumption_rate_hourly.toFixed(2)} CU/h` : '0.00 CU/h'}
+                  </div>
+                  <div className="colab-kpi-sub">
+                    活跃 GPU: {runtimes.length} 台
+                    {quota && quota.estimated_hours_left && quota.estimated_hours_left > 0
+                      ? ` · 按当前速率约可用 ${Math.round(quota.estimated_hours_left)} 小时`
+                      : ' · 待机状态不扣费'}
+                  </div>
+                </div>
+
+                <div className="colab-card colab-kpi-card">
+                  <div className="colab-kpi-top">
+                    <span>智能抢卡队列</span>
+                    <span
+                      className={`colab-status-dot ${
+                        (overview?.active_queued || 0) > 0
+                          ? 'colab-status-dot--amber colab-pill-pulse'
+                          : 'colab-status-dot--indigo'
+                      }`}
+                    />
+                  </div>
+                  <div className="colab-kpi-value">
+                    {overview?.active_queued || 0} 排队中
+                  </div>
+                  <div className="colab-kpi-sub">
+                    {retryCountdown
+                      ? `温和退避模式 · 下次探测 ${retryCountdown} · 防风控守护正常`
+                      : `指数退避 + 抖动 (${settings?.base_backoff_sec || 30}s → ${settings?.max_backoff_sec || 300}s)`}
+                  </div>
+                </div>
+
+                <div className="colab-card colab-kpi-card">
+                  <div className="colab-kpi-top">
+                    <span>Google Drive 模型缓存</span>
+                    <CloudDriveIcon size={15} color="#4f46e5" />
+                  </div>
+                  {(() => {
+                    const mountedRt = runtimes.find((r) => r.drive_mounted)
+                    const pendingAuthRt = runtimes.find((r) => r.drive_auth_url)
+                    if (pendingAuthRt) {
+                      return (
+                        <>
+                          <div className="colab-kpi-value" style={{ color: 'var(--cb-amber)' }}>待首次批准</div>
+                          <div className="colab-kpi-sub">
+                            点击下方「打开 Drive 授权页」点一次允许，以后永久自动挂载
+                          </div>
+                        </>
+                      )
+                    }
+                    if (mountedRt) {
+                      const modelsSummary = mountedRt.drive_cached_models?.length
+                        ? mountedRt.drive_cached_models.map((m) => `${m.name} (${m.size_gb}GB)`).join(' · ')
+                        : `${mountedRt.drive_cache_path || settings?.drive_cache_dir}`
+                      return (
+                        <>
+                          <div className="colab-kpi-value">
+                            已挂载{mountedRt.drive_cache_size_gb ? ` · ${mountedRt.drive_cache_size_gb.toFixed(1)} GB` : ''}
+                          </div>
+                          <div className="colab-kpi-sub colab-mono" title={modelsSummary}>
+                            {modelsSummary}
+                          </div>
+                        </>
+                      )
+                    }
+                    return (
+                      <>
+                        <div className="colab-kpi-value">自动挂载就绪</div>
+                        <div className="colab-kpi-sub colab-mono" title={settings?.drive_cache_dir}>
+                          {settings?.drive_cache_dir || '/MyDrive/astrorder-models'} · HF/Torch/H3 免重下
+                        </div>
+                      </>
+                    )
+                  })()}
+                </div>
+              </section>
+
+              {/* Main Split Workbench 62% / 38% */}
+              <div className="colab-split">
+                {/* LEFT COLUMN */}
+                <div className="colab-col">
+                  {/* Active GPU Instances Card */}
+                  <section className="colab-card">
+                    <div className="colab-card-head">
+                      <div className="colab-card-title">
+                        <span>活跃 GPU 实例 ({runtimes.length})</span>
+                        <span className="colab-chip">Auto-Guard</span>
+                      </div>
+                      {runtimes.length > 0 && (
+                        <button
+                          type="button"
+                          className="colab-btn colab-btn--danger colab-btn--sm"
+                          onClick={() => void handleUnassignAll()}
+                          disabled={busyEndpoint === '__all__'}
+                        >
+                          <PowerStopIcon size={13} />
+                          <span>全部释放止损</span>
+                        </button>
+                      )}
+                    </div>
+                    <div className="colab-card-body">
+                      {runtimes.length === 0 ? (
+                        <div className="colab-inset-strip" style={{ justifyContent: 'center', padding: '22px 16px' }}>
+                          <Stack gap={4} align="center">
+                            <Text size="xs" fw={500}>当前无运行中的 GPU 实例（0 消耗）</Text>
+                            <Text size="xs" c="dimmed">
+                              点击右上角「新建 Agent 算力任务」，或在对话中直接让 Agent 帮您抢卡跑 MiniMax H3 / 小模型。
+                            </Text>
+                          </Stack>
+                        </div>
+                      ) : (
+                        runtimes.map((rt: RuntimeInstance) => {
+                          const vramUsedGb = rt.telemetry?.vram_used_mb
+                            ? (rt.telemetry.vram_used_mb / 1024).toFixed(1)
+                            : null
+                          const vramTotalGb = rt.telemetry?.vram_total_mb
+                            ? (rt.telemetry.vram_total_mb / 1024).toFixed(1)
+                            : null
+                          const vramPct = Math.min(100, Math.round(rt.telemetry?.vram_percent || 0))
+                          const utilPct = Math.min(100, Math.round(rt.telemetry?.gpu_util_pct || 0))
+                          return (
+                            <div key={rt.endpoint} className="colab-instance">
+                              <div className="colab-instance-top">
+                                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                                  <span className="colab-status-dot colab-status-dot--green" />
+                                  <span style={{ fontWeight: 650, fontSize: 13.5 }}>
+                                    {rt.telemetry?.gpu_name || `${rt.accelerator} (${rt.variant})`}
+                                  </span>
+                                  <span className="colab-chip colab-chip--accent">
+                                    {rt.accelerator} · {rt.machine_shape}
+                                  </span>
+                                </div>
+                                <span className="colab-mono" style={{ fontSize: 12, color: 'var(--cb-ink-secondary)' }}>
+                                  ~{(rt.approx_cu_per_hour || 0).toFixed(1)} CU/h
+                                </span>
+                              </div>
+
+                              <div style={{ display: 'flex', gap: 14, flexWrap: 'wrap', fontSize: 12, color: 'var(--cb-ink-muted)' }} className="colab-mono">
+                                <span>{rt.endpoint}</span>
+                                <span>已运行 {formatDurationSince(rt.created_at)}</span>
+                                {rt.auto_guard_enabled ? (
+                                  <span style={{ color: 'var(--cb-amber, #b45309)' }}>
+                                    空载 {rt.idle_release_minutes}m 自动释放
+                                  </span>
+                                ) : (
+                                  <span style={{ color: 'var(--cb-green, #0f766e)' }}>
+                                    后台保活中（不自动释放）
+                                  </span>
+                                )}
+                              </div>
+
+                              <div className="colab-bar-grid">
+                                <div>
+                                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11.5 }}>
+                                    <span style={{ color: 'var(--cb-ink-secondary)' }}>显存占用</span>
+                                    <span className="colab-mono">
+                                      {vramUsedGb && vramTotalGb
+                                        ? `${vramUsedGb} / ${vramTotalGb} GB (${vramPct}%)`
+                                        : '待采集'}
+                                    </span>
+                                  </div>
+                                  <div className="colab-bar-track">
+                                    <div className="colab-bar-fill" style={{ width: `${vramPct}%` }} />
+                                  </div>
+                                </div>
+                                <div>
+                                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11.5 }}>
+                                    <span style={{ color: 'var(--cb-ink-secondary)' }}>GPU 利用率</span>
+                                    <span className="colab-mono">{rt.telemetry ? `${utilPct}%` : '待采集'}</span>
+                                  </div>
+                                  <div className="colab-bar-track">
+                                    <div className="colab-bar-fill" style={{ width: `${utilPct}%` }} />
+                                  </div>
+                                </div>
+                              </div>
+
+                              {rt.drive_auth_url && (
+                                <div className="colab-inset-strip" style={{ borderColor: 'rgba(180, 83, 9, 0.35)' }}>
+                                  <span style={{ color: 'var(--cb-amber)', fontWeight: 500 }}>
+                                    首次挂载 Google Drive 需在浏览器批准一次权限（以后永久自动静默挂载）
+                                  </span>
+                                  <div style={{ display: 'flex', gap: 6 }}>
+                                    <button
+                                      type="button"
+                                      className="colab-btn colab-btn--sm"
+                                      onClick={() => ctx.api.openExternal(rt.drive_auth_url!)}
+                                    >
+                                      <span>打开 Drive 授权页</span>
+                                      <ExternalLinkIcon size={12} />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="colab-btn colab-btn--primary colab-btn--sm"
+                                      onClick={() => void handleContinueDriveAuth(rt.endpoint)}
+                                    >
+                                      我已点允许，继续挂载
+                                    </button>
+                                  </div>
+                                </div>
+                              )}
+
+                              {rt.drive_mounted && (
+                                <div className="colab-inset-strip">
+                                  <span className="colab-mono" style={{ fontSize: 11.5 }}>
+                                    ✓ Drive 持久化缓存已挂载：{rt.drive_cache_path || settings?.drive_cache_dir}
+                                    {rt.drive_cached_models && rt.drive_cached_models.length > 0
+                                      ? ` · 已缓存 ${rt.drive_cached_models.map((m) => `${m.name}(${m.size_gb}G)`).join(', ')}`
+                                      : ' · HF/Torch/ModelScope/MiniMax-H3 自动落盘'}
+                                  </span>
+                                  <span className="colab-chip colab-chip--accent">免重下</span>
+                                </div>
+                              )}
+
+                              {(rt.bound_bot_name || rt.bound_job_title) && (
+                                <div className="colab-inset-strip">
+                                  <span>
+                                    {rt.bound_bot_name
+                                      ? `Bot「${rt.bound_bot_name}」托管中${rt.bound_job_title ? ` · ${rt.bound_job_title}` : ''}`
+                                      : `Agent 托管中 · ${rt.bound_job_title}`}
+                                  </span>
+                                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                                    <span className="colab-chip colab-chip--accent">
+                                      {rt.auto_guard_enabled ? `空载 ${rt.idle_release_minutes}m 自动释放` : '后台持续保活'}
+                                    </span>
+                                    {rt.bound_session_id && rt.bound_agent_id && (
+                                      <button
+                                        type="button"
+                                        className="colab-btn colab-btn--sm"
+                                        onClick={() =>
+                                          ctx.api.navigate(
+                                            `/chat/${encodeURIComponent(rt.bound_session_id!)}?agent_id=${encodeURIComponent(rt.bound_agent_id!)}`,
+                                          )
+                                        }
+                                      >
+                                        <span>查看执行会话</span>
+                                        <ExternalLinkIcon size={12} />
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
+                              )}
+
+                              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+                                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                                  <button
+                                    type="button"
+                                    className="colab-btn colab-btn--sm"
+                                    onClick={() => void handleMountDrive(rt.endpoint)}
+                                    disabled={busyEndpoint === rt.endpoint}
+                                  >
+                                    <CloudDriveIcon size={13} />
+                                    <span>{rt.drive_mounted ? '刷新 Drive 缓存' : '挂载 Drive 缓存'}</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="colab-btn colab-btn--sm"
+                                    onClick={() => void handleProbeGPU(rt.endpoint)}
+                                    disabled={busyEndpoint === rt.endpoint}
+                                  >
+                                    <TerminalIcon size={13} />
+                                    <span>采集 nvidia-smi</span>
+                                  </button>
+                                  {rt.colab_web_url && (
+                                    <button
+                                      type="button"
+                                      className="colab-btn colab-btn--sm"
+                                      onClick={() => ctx.api.openExternal(rt.colab_web_url!)}
+                                    >
+                                      <ExternalLinkIcon size={13} />
+                                      <span>打开 Colab</span>
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    className="colab-btn colab-btn--sm"
+                                    onClick={() => void handleToggleRuntimeGuard(rt)}
+                                    disabled={busyEndpoint === rt.endpoint}
+                                  >
+                                    <span>{rt.auto_guard_enabled ? '关闭自动释放' : '开启 60m 防忘关'}</span>
+                                  </button>
+                                </div>
+                                <button
+                                  type="button"
+                                  className="colab-btn colab-btn--danger colab-btn--sm"
+                                  onClick={() => void handleUnassign(rt.endpoint)}
+                                  disabled={busyEndpoint === rt.endpoint}
+                                >
+                                  <PowerStopIcon size={13} />
+                                  <span>立即释放</span>
+                                </button>
+                              </div>
+                            </div>
+                          )
+                        })
+                      )}
+                    </div>
+                  </section>
+
+                  {/* Queue & History Jobs Card */}
+                  <section className="colab-card">
+                    <div className="colab-card-head">
+                      <div className="colab-card-title">抢卡队列与历史任务</div>
+                      <SegmentedControl
+                        size="xs"
+                        value={jobTab}
+                        onChange={(v) => setJobTab(v as 'active' | 'completed' | 'stopped')}
+                        data={[
+                          { value: 'active', label: `进行中 (${activeJobsCount})` },
+                          { value: 'completed', label: `已完成 (${completedJobsCount})` },
+                          { value: 'stopped', label: `已拦截/释放 (${stoppedJobsCount})` },
+                        ]}
+                      />
+                    </div>
+                    <div className="colab-card-body">
+                      {filteredJobs.length === 0 ? (
+                        <Text size="xs" c="dimmed" ta="center" py="md">
+                          当前分类暂无任务记录
+                        </Text>
+                      ) : (
+                        filteredJobs.map((job) => {
+                          const isSelected = selectedJob?.id === job.id
+                          const isQueued = job.state === 'queued' || job.state === 'acquiring'
+                          const cd = formatRetryCountdown(job.next_retry_at)
+                          return (
+                            <div
+                              key={job.id}
+                              className={`colab-job-row ${isSelected ? 'colab-job-row--selected' : ''}`}
+                              onClick={() => setSelectedJobId(job.id)}
+                            >
+                              <div style={{ minWidth: 0, flex: 1 }}>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                                  <span style={{ fontWeight: 600, fontSize: 13 }}>{job.title}</span>
+                                  <span className="colab-chip">
+                                    {job.assigned_gpu || job.gpu_priority.join(' → ')}
+                                  </span>
+                                  {job.target_bot_name && (
+                                    <span className="colab-chip colab-chip--accent">
+                                      Bot · {job.target_bot_name}
+                                    </span>
+                                  )}
+                                  {job.estimated_cu ? (
+                                    <span className="colab-mono" style={{ fontSize: 11.5, color: 'var(--cb-ink-muted)' }}>
+                                      ~{job.estimated_cu.toFixed(2)} CU
+                                    </span>
+                                  ) : null}
+                                </div>
+
+                                <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 6, flexWrap: 'wrap' }}>
+                                  <span
+                                    className={`colab-status-dot ${
+                                      job.state === 'completed'
+                                        ? 'colab-status-dot--green'
+                                        : job.state === 'circuit_broken' || job.state === 'failed'
+                                          ? 'colab-status-dot--crimson'
+                                          : isQueued
+                                            ? 'colab-status-dot--amber'
+                                            : 'colab-status-dot--indigo'
+                                    }`}
+                                  />
+                                  <span style={{ fontSize: 12, color: 'var(--cb-ink-secondary)' }}>
+                                    {job.stage_label || job.state}
+                                    {cd ? ` · 下次探测 ${cd}` : ''}
+                                  </span>
+                                </div>
+
+                                {job.synced_artifacts && job.synced_artifacts.length > 0 && (
+                                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 6 }}>
+                                    {job.synced_artifacts.map((art) => (
+                                      <span key={art.workspace_path} className="colab-chip colab-chip--accent">
+                                        {art.workspace_path.split(/[\\/]/).pop()} · {formatBytes(art.size_bytes)}
+                                      </span>
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
+
+                              <div
+                                style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                {job.dispatched_session_id && job.dispatched_agent_id && (
+                                  <button
+                                    type="button"
+                                    className="colab-btn colab-btn--sm"
+                                    onClick={() =>
+                                      ctx.api.navigate(
+                                        `/chat/${encodeURIComponent(job.dispatched_session_id!)}?agent_id=${encodeURIComponent(job.dispatched_agent_id!)}`,
+                                      )
+                                    }
+                                  >
+                                    <span>查看 Bot 会话</span>
+                                    <ExternalLinkIcon size={12} />
+                                  </button>
+                                )}
+                                {isQueued && job.active_priority_index + 1 < job.gpu_priority.length && (
+                                  <button
+                                    type="button"
+                                    className="colab-btn colab-btn--sm"
+                                    onClick={() => void handleFallbackJob(job.id)}
+                                  >
+                                    优先降级
+                                  </button>
+                                )}
+                                {(isQueued || job.state === 'running' || job.state === 'syncing') && (
+                                  <button
+                                    type="button"
+                                    className="colab-btn colab-btn--sm"
+                                    onClick={() => void handleCancelJob(job.id)}
+                                  >
+                                    取消
+                                  </button>
+                                )}
+                                {(job.state === 'failed' || job.state === 'canceled' || job.state === 'circuit_broken') && (
+                                  <button
+                                    type="button"
+                                    className="colab-btn colab-btn--sm"
+                                    onClick={() => void handleRequeueJob(job)}
+                                  >
+                                    重新抢卡
+                                  </button>
+                                )}
+                                {job.state === 'completed' && job.synced_artifacts && job.synced_artifacts.length > 0 && (
+                                  <button
+                                    type="button"
+                                    className="colab-btn colab-btn--primary colab-btn--sm"
+                                    onClick={() => {
+                                      const art = job.synced_artifacts![0]
+                                      ctx.api.notify({
+                                        title: '产物已同步至工作区',
+                                        message: art.workspace_path,
+                                        color: 'teal',
+                                      })
+                                    }}
+                                  >
+                                    <PlayIcon size={11} color="currentColor" />
+                                    <span>查看产物</span>
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          )
+                        })
+                      )}
+                    </div>
+                  </section>
+                </div>
+
+                {/* RIGHT COLUMN */}
+                <div className="colab-col">
+                  {/* GPU Pool Availability & Cost Reference */}
+                  <section className="colab-card">
+                    <div className="colab-card-head">
+                      <div className="colab-card-title">GPU 卡池可用性与成本参考</div>
+                      <span className="colab-mono" style={{ fontSize: 11, color: 'var(--cb-ink-muted)' }}>
+                        算力成本参考
+                      </span>
+                    </div>
+                    <div className="colab-card-body" style={{ padding: '8px 14px 12px' }}>
+                      <table className="colab-catalog-table">
+                        <thead>
+                          <tr>
+                            <th>卡型</th>
+                            <th>显存</th>
+                            <th>估算成本</th>
+                            <th>推荐场景</th>
+                            <th style={{ textAlign: 'right' }}>拥挤度</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {(overview?.catalog || []).slice(0, 5).map((item) => {
+                            const dotClass =
+                              item.scarcity === 'extreme'
+                                ? 'colab-status-dot--crimson'
+                                : item.scarcity === 'high' || item.scarcity === 'medium'
+                                  ? 'colab-status-dot--amber'
+                                  : 'colab-status-dot--green'
+                            return (
+                              <tr key={item.id}>
+                                <td style={{ fontWeight: 600 }}>
+                                  <span className="colab-mono">{item.id}</span>
+                                </td>
+                                <td className="colab-mono" style={{ color: 'var(--cb-ink-secondary)', whiteSpace: 'nowrap' }}>
+                                  {item.vram_label}
+                                </td>
+                                <td className="colab-mono" style={{ whiteSpace: 'nowrap' }}>
+                                  ~{item.approx_cu_per_hour.toFixed(1)} CU/h
+                                </td>
+                                <td style={{ color: 'var(--cb-ink-secondary)' }}>
+                                  {item.recommended_for}
+                                </td>
+                                <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                                    <span className={`colab-status-dot ${dotClass}`} />
+                                    <span style={{ fontSize: 11.5 }}>{item.scarcity_label}</span>
+                                  </span>
+                                </td>
+                              </tr>
+                            )
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </section>
+
+                  {/* Live Execution Log & Artifact Stream */}
+                  <section className="colab-card">
+                    <div className="colab-card-head">
+                      <div className="colab-card-title">
+                        <TerminalIcon size={15} />
+                        <span>实时执行日志 & 产物回传</span>
+                      </div>
+                      <button
+                        type="button"
+                        className="colab-btn colab-btn--sm"
+                        onClick={() => void handleCopyLogs()}
+                        disabled={!selectedJob?.logs?.length}
+                      >
+                        复制日志
+                      </button>
+                    </div>
+                    <div className="colab-card-body">
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12 }}>
+                        <span className="colab-mono" style={{ color: 'var(--cb-ink-secondary)' }}>
+                          {selectedJob
+                            ? `${selectedJob.assigned_gpu || selectedJob.gpu_priority[0] || 'GPU'} · ${selectedJob.title}`
+                            : '尚无选中的任务流'}
+                        </span>
+                        {selectedJob && !['completed', 'failed', 'canceled', 'circuit_broken'].includes(selectedJob.state) && (
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 11, color: 'var(--cb-accent)' }} className="colab-mono">
+                            <span className="colab-status-dot colab-status-dot--indigo colab-pill-pulse" />
+                            LIVE
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="colab-terminal">
+                        {selectedJob?.logs && selectedJob.logs.length > 0 ? (
+                          selectedJob.logs.map((line, i) => (
+                            <div key={i}>
+                              <span className="colab-log-ts">[{line.timestamp}]</span>
+                              <span className={`colab-log-${line.level}`}>{line.text}</span>
+                            </div>
+                          ))
+                        ) : (
+                          <div style={{ color: '#94a3b8' }}>
+                            [就绪] 发起抢卡或 Agent 任务后，此处将实时流式输出抢卡退避进度、GPU 显存与 MiniMax H3 / 模型渲染日志。
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </section>
+                </div>
+              </div>
+            </>
+          )}
+        </div>
+      </div>
+
+      {settings && (
+        <NewJobDrawer
+          opened={drawerOpen}
+          onClose={() => setDrawerOpen(false)}
+          ctx={ctx}
+          api={api}
+          settings={settings}
+          balanceCU={quota?.current_balance}
+          onCreated={(job) => {
+            setSelectedJobId(job.id)
+            setJobTab('active')
+            void loadOverview(false)
+          }}
+        />
+      )}
+    </div>
+  )
+}

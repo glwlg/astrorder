@@ -1,4 +1,4 @@
-import { ApiError, authenticatedApiFetch, request } from './client'
+import { ApiError, authenticatedApiFetch, markFormDataMaterialized, materializeUploadBlob, request } from './client'
 
 export type PluginRuntimeState = 'builtin' | 'ready' | 'stopped' | 'starting' | 'error'
 export type PluginSource = 'builtin' | 'official' | 'external'
@@ -284,11 +284,9 @@ export const extensionsApi = {
 
   installExtensionArchive: async (file: File): Promise<{ item: PluginView }> => {
     const form = new FormData()
-    const upload =
-      typeof window !== 'undefined' && window.location.hostname === 'wails.localhost'
-        ? new Blob([await file.arrayBuffer()], { type: file.type })
-        : file
+    const upload = await materializeUploadBlob(file)
     form.append('file', upload, file.name)
+    markFormDataMaterialized(form)
     return request<{ item: PluginView }>('/extensions/install', {
       method: 'POST',
       body: form,

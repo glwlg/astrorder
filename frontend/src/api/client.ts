@@ -39,22 +39,6 @@ export interface UpgradeJob {
 }
 import type { PreferencePatch, WorkspacePreferences } from '../hooks/useWorkspacePreferences'
 
-export interface ReviewRelayBinding { review_agent_id: string; review_session_id: string; workspace: string; enabled: boolean }
-export interface ReviewRelaySnapshot { workspace: string; repo_root: string; branch: string; head: string; change_fingerprint: string }
-export interface ReviewRelayRun {
-  id: string
-  source_agent_id: string
-  source_session_id: string
-  review_agent_id: string
-  review_session_id: string
-  command_id: string
-  baseline_ids: string[]
-  status: 'validating' | 'reviewing' | 'forwarding' | 'draft_ready' | 'empty' | 'failed'
-  comment_text: string | null
-  error: string | null
-  created_at: string
-  updated_at: string
-}
 export interface SessionModelBinding { model: string; provider: string | null; deferred?: boolean; branch?: string; effort?: string | null; supported_efforts?: string[]; read_only?: boolean; model_read_only?: boolean; reasoning_read_only?: boolean; detail?: string }
 export interface CodexConnectionStatus { kind: 'codex'; state: 'disconnected' | 'connecting' | 'connected' | 'error' | 'authentication_required'; available: boolean; agent_id: string; session_count: number; auth_required: boolean; detail: string; daemon_mode: boolean }
 export interface GatewayProfile {
@@ -336,6 +320,56 @@ async function parseResponseWithSize(response: Response): Promise<{ payload: unk
   }
 }
 
+const materializedWailsForms = new WeakSet<FormData>()
+
+function isWailsDesktopHost(): boolean {
+  return typeof window !== 'undefined' && window.location?.hostname === 'wails.localhost'
+}
+
+/**
+ * WebView2's intercepted custom-scheme (wails.localhost) multipart handler omits
+ * disk-backed File stream bytes when passed directly inside FormData. Reading the
+ * bytes into an in-memory Blob before sending guarantees non-empty uploads across
+ * all endpoints (.zip archives, videos, images, audio, workspace files).
+ */
+export async function materializeUploadBlob(blob: Blob, fallbackType?: string): Promise<Blob> {
+  if (!isWailsDesktopHost()) {
+    return fallbackType && blob.type !== fallbackType ? new Blob([blob], { type: fallbackType }) : blob
+  }
+  let bytes: ArrayBuffer
+  try {
+    bytes = await blob.arrayBuffer()
+  } catch {
+    throw new Error('无法读取本地文件内容（不支持直接拖拽文件夹，请打包为 .zip 后上传）')
+  }
+  return new Blob([bytes], { type: fallbackType || blob.type })
+}
+
+export function markFormDataMaterialized(form: FormData): void {
+  materializedWailsForms.add(form)
+}
+
+async function materializeWailsFormData(form: FormData): Promise<FormData> {
+  if (!isWailsDesktopHost() || materializedWailsForms.has(form)) {
+    return form
+  }
+  const rebuilt = new FormData()
+  for (const [key, value] of form.entries()) {
+    if (value instanceof Blob) {
+      const materialized = await materializeUploadBlob(value)
+      if (value instanceof File) {
+        rebuilt.append(key, materialized, value.name)
+      } else {
+        rebuilt.append(key, materialized)
+      }
+    } else {
+      rebuilt.append(key, value)
+    }
+  }
+  materializedWailsForms.add(rebuilt)
+  return rebuilt
+}
+
 export async function authenticatedApiFetch(path: string, init: RequestInit = {}): Promise<Response> {
   const headers = new Headers(init.headers)
   headers.set('Accept', 'application/json')
@@ -349,8 +383,10 @@ export async function authenticatedApiFetch(path: string, init: RequestInit = {}
   if (localToken && !headers.has('Authorization')) {
     headers.set('Authorization', `Bearer ${localToken}`)
   }
+  const body = init.body instanceof FormData ? await materializeWailsFormData(init.body) : init.body
   return fetch(path, {
     ...init,
+    body,
     credentials: sameOrigin ? 'include' : 'omit',
     headers,
   })
@@ -492,28 +528,6 @@ export const api = {
     target_id?: string
     logs: BrowserLog[]
   }>(`/browser/diagnostics?agent_id=${encodeURIComponent(agentId)}&session_id=${encodeURIComponent(sessionId)}${targetId ? '&target_id=' + encodeURIComponent(targetId) : ''}`),
-  getReviewRelayBinding: (sourceAgentId: string, sourceSessionId: string) =>
-    request<ReviewRelayBinding | null>(`/review-relay/bindings/${encodeURIComponent(sourceAgentId)}/${encodeURIComponent(sourceSessionId)}`),
-  saveReviewRelayBinding: (sourceAgentId: string, sourceSessionId: string, binding: ReviewRelayBinding) =>
-    jsonRequest<ReviewRelayBinding>(`/review-relay/bindings/${encodeURIComponent(sourceAgentId)}/${encodeURIComponent(sourceSessionId)}`, binding, 'PUT'),
-  deleteReviewRelayBinding: (sourceAgentId: string, sourceSessionId: string) =>
-    request<void>(`/review-relay/bindings/${encodeURIComponent(sourceAgentId)}/${encodeURIComponent(sourceSessionId)}`, { method: 'DELETE' }),
-  validateReviewRelayWorkspaces: (source: Session, review: Session) =>
-    jsonRequest<{ valid: true; source: ReviewRelaySnapshot; review: ReviewRelaySnapshot }>('/review-relay/validate', {
-      source_workspace: source.workspace,
-      review_workspace: review.workspace,
-      source_agent_id: source.agent_id,
-      source_session_id: source.id,
-      review_agent_id: review.agent_id,
-      review_session_id: review.id,
-    }),
-  createReviewRelayRun: (payload: Omit<ReviewRelayRun, 'id' | 'comment_text' | 'error' | 'created_at' | 'updated_at'>) =>
-    jsonRequest<ReviewRelayRun>('/review-relay/runs', payload),
-  getReviewRelayRuns: (sourceAgentId: string, sourceSessionId: string, activeOnly = false) =>
-    request<{ items: ReviewRelayRun[] }>(`/review-relay/runs?source_agent_id=${encodeURIComponent(sourceAgentId)}&source_session_id=${encodeURIComponent(sourceSessionId)}&active_only=${activeOnly}`),
-  getReviewRelayRun: (runId: string) => request<ReviewRelayRun>(`/review-relay/runs/${encodeURIComponent(runId)}`),
-  updateReviewRelayRun: (runId: string, payload: Pick<ReviewRelayRun, 'status'> & Partial<Pick<ReviewRelayRun, 'comment_text' | 'error'>>) =>
-    jsonRequest<ReviewRelayRun>(`/review-relay/runs/${encodeURIComponent(runId)}`, payload, 'PATCH'),
   getPreferences: () => request<WorkspacePreferences>('/preferences'),
   importPreferences: (values: PreferencePatch) => jsonRequest<WorkspacePreferences>('/preferences/import', values),
   updatePreferences: (values: PreferencePatch) => jsonRequest<WorkspacePreferences>('/preferences', values, 'PATCH'),
@@ -629,15 +643,15 @@ export const api = {
       body: JSON.stringify(payload),
     }),
   uploadAttachment: async (file: File) => {
+    const desktop = (window as unknown as { astrorderDesktop?: { getPathForFile?: (file: File) => string | Promise<string> } }).astrorderDesktop
+    const sourcePathPromise = desktop?.getPathForFile?.(file)
     const form = new FormData()
     // WebView2's intercepted multipart stream can omit disk-backed File bytes.
     // Materialize them before fetch while resolving the path from the original.
-    const upload = window.location.hostname === 'wails.localhost'
-      ? new Blob([await file.arrayBuffer()], { type: file.type })
-      : file
+    const upload = await materializeUploadBlob(file)
     form.append('file', upload, file.name)
-    const desktop = (window as unknown as { astrorderDesktop?: { getPathForFile?: (file: File) => string | Promise<string> } }).astrorderDesktop
-    const sourcePath = await desktop?.getPathForFile?.(file)
+    markFormDataMaterialized(form)
+    const sourcePath = await sourcePathPromise
     if (sourcePath) form.append('source_path', sourcePath)
     return request<Attachment>('/attachments', { method: 'POST', body: form })
   },
@@ -1112,7 +1126,9 @@ export const api = {
     overwrite?: boolean
   }): Promise<{ ok: boolean; path: string; name: string; size: number }> => {
     const form = new FormData()
-    form.append('file', payload.file, payload.file.name)
+    const upload = await materializeUploadBlob(payload.file)
+    form.append('file', upload, payload.file.name)
+    markFormDataMaterialized(form)
     if (payload.parent) form.append('parent', payload.parent)
     if (payload.session_id) form.append('session_id', payload.session_id)
     if (payload.connection_id) form.append('connection_id', payload.connection_id)
@@ -1367,9 +1383,10 @@ export const api = {
     }
     const rawType = (file.type || '').split(';')[0].trim().toLowerCase()
     const normalizedType = extMimeMap[ext] || (rawType === 'audio/mp3' ? 'audio/mpeg' : rawType) || 'audio/webm'
-    const normalizedBlob = file.type === normalizedType ? file : new Blob([file], { type: normalizedType })
+    const normalizedBlob = await materializeUploadBlob(file, normalizedType)
     const form = new FormData()
     form.append('file', normalizedBlob, resolvedName)
+    markFormDataMaterialized(form)
     const response = await authenticatedApiFetch('/api/v1/audio/transcriptions', {
       method: 'POST',
       body: form,
@@ -1451,8 +1468,10 @@ export const api = {
   uploadBotInboxFiles: async (id: string, files: File[]) => {
     const form = new FormData()
     for (const file of files) {
-      form.append('files', file, file.name)
+      const upload = await materializeUploadBlob(file)
+      form.append('files', upload, file.name)
     }
+    markFormDataMaterialized(form)
     const response = await authenticatedApiFetch(`/api/v1/bots/${encodeURIComponent(id)}/upload`, {
       method: 'POST',
       body: form,

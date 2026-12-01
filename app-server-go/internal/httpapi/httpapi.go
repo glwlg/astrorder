@@ -38,6 +38,7 @@ import (
 	"astrorder.dev/app-server/internal/checkpoints"
 	"astrorder.dev/app-server/internal/search"
 	"astrorder.dev/app-server/internal/capabilities"
+	"astrorder.dev/app-server/internal/colab"
 	"astrorder.dev/app-server/internal/config"
 	"astrorder.dev/app-server/internal/connections"
 	"astrorder.dev/app-server/internal/connector"
@@ -59,7 +60,6 @@ import (
 	"astrorder.dev/app-server/internal/office"
 	"astrorder.dev/app-server/internal/pluginhost"
 	"astrorder.dev/app-server/internal/preferences"
-	"astrorder.dev/app-server/internal/reviewrelay"
 	"astrorder.dev/app-server/internal/sessions"
 	"astrorder.dev/app-server/internal/settingsapi"
 	"astrorder.dev/app-server/internal/store"
@@ -200,7 +200,6 @@ type api struct {
 	notifications   http.Handler
 	sessions        http.Handler
 	agentAPI        http.Handler
-	reviewRelay     http.Handler
 	checkpoints     http.Handler
 	search          http.Handler
 	backups         http.Handler
@@ -429,16 +428,10 @@ func NewHandlerChecked(options Options) (http.Handler, error) {
 		}
 	}
 
-	var reviewRelayHandler http.Handler
 	var checkpointsHandler http.Handler
 	var searchHandler http.Handler
 	if options.Store != nil {
 		_, _ = options.Store.HealSleptErrorSessions(context.Background())
-		reviewRelayHandler = reviewrelay.NewHandler(reviewrelay.Options{
-			Store:      options.Store,
-			Authorizer: authenticator,
-			Resolver:   resolver,
-		})
 		checkpointsHandler = checkpoints.NewService(checkpoints.Options{
 			Store:      options.Store,
 			Authorizer: authenticator,
@@ -742,6 +735,22 @@ func NewHandlerChecked(options Options) (http.Handler, error) {
 		if regErr := pluginMgr.RegisterBuiltin(desktopSvc); regErr != nil {
 			logger.Warn("failed to register desktop-control builtin plugin", "error", regErr)
 		}
+
+		colabSvc := colab.NewService(colab.Options{
+			Store:      options.Store,
+			Authorizer: authenticator,
+			Resolver:   resolver,
+			Context:    options.Context,
+		})
+		if n, ok := agentHandler.(colab.SessionNotifier); ok {
+			colabSvc.SetSessionNotifier(n)
+		}
+		if botSvc, ok := botsHandler.(*bots.Service); ok {
+			colabSvc.SetBotDispatcher(&colabBotDispatcherAdapter{bots: botSvc})
+		}
+		if regErr := pluginMgr.RegisterBuiltin(colabSvc); regErr != nil {
+			logger.Warn("failed to register colab-compute builtin plugin", "error", regErr)
+		}
 	}
 
 	var pluginHostHandler http.Handler
@@ -823,7 +832,6 @@ func NewHandlerChecked(options Options) (http.Handler, error) {
 		notifications:   options.Notifications,
 		sessions:        sessionHandler,
 		agentAPI:        agentHandler,
-		reviewRelay:     reviewRelayHandler,
 		checkpoints:     checkpointsHandler,
 		search:          searchHandler,
 		backups:         backupsHandler,
@@ -986,10 +994,6 @@ func (a *api) ServeHTTP(response http.ResponseWriter, request *http.Request) {
 	// Product domain handlers mounted BEFORE migration proxy:
 	if a.notifications != nil && notifications.Matches(request.Method, request.URL.Path) {
 		a.notifications.ServeHTTP(response, request)
-		return
-	}
-	if a.reviewRelay != nil && reviewrelay.Matches(request.Method, request.URL.Path) {
-		a.reviewRelay.ServeHTTP(response, request)
 		return
 	}
 	if a.checkpoints != nil && checkpoints.Matches(request.Method, request.URL.Path) {

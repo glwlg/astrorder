@@ -60,10 +60,14 @@ func TestHTTPAPIPluginHostWiringAndGitLabBuiltin(t *testing.T) {
 		t.Fatalf("decode extensions: %v", err)
 	}
 	foundGitLab := false
+	foundColab := false
 	foundDesktop := false
 	for _, item := range listResp.Items {
 		if item.ID == "gitlab-ci-viewer" && item.Source == "builtin" && item.Enabled {
 			foundGitLab = true
+		}
+		if item.ID == "colab-compute" && item.Source == "builtin" && item.Enabled {
+			foundColab = true
 		}
 		if item.ID == "desktop-control" && item.Source == "builtin" && !item.Enabled && !item.DefaultEnabled {
 			foundDesktop = true
@@ -71,6 +75,9 @@ func TestHTTPAPIPluginHostWiringAndGitLabBuiltin(t *testing.T) {
 	}
 	if !foundGitLab {
 		t.Fatalf("expected enabled builtin gitlab-ci-viewer in /api/v1/extensions, got %+v", listResp.Items)
+	}
+	if !foundColab {
+		t.Fatalf("expected enabled builtin colab-compute in /api/v1/extensions, got %+v", listResp.Items)
 	}
 	if !foundDesktop {
 		t.Fatalf("expected default-disabled builtin desktop-control in /api/v1/extensions, got %+v", listResp.Items)
@@ -101,7 +108,9 @@ func TestHTTPAPIPluginHostWiringAndGitLabBuiltin(t *testing.T) {
 	if catRec.Code != http.StatusOK {
 		t.Fatalf("GET /api/v1/agent/catalog status=%d body=%s", catRec.Code, catRec.Body.String())
 	}
-	if !strings.Contains(catRec.Body.String(), `"ext.list"`) || !strings.Contains(catRec.Body.String(), `"ext.gitlab-ci-viewer.pipelines"`) {
+	if !strings.Contains(catRec.Body.String(), `"ext.list"`) ||
+		!strings.Contains(catRec.Body.String(), `"ext.gitlab-ci-viewer.pipelines"`) ||
+		!strings.Contains(catRec.Body.String(), `"ext.colab-compute.queue_job"`) {
 		t.Fatalf("expected dynamic extension capabilities in catalog, got %s", catRec.Body.String())
 	}
 
