@@ -64,6 +64,7 @@ jobs:
         with:
           go-version: '1.27.3'
           cache: true
+          cache-dependency-path: '**/go.sum'
       - uses: actions/setup-node@v4
         with:
           node-version: '26.11.1'
@@ -84,9 +85,11 @@ jobs:
           if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {
             choco install nsis -y --no-progress
           }
-      - name: Install frontend dependencies
+      - name: Install frontend and plugin dependencies
         shell: pwsh
-        run: npm --prefix frontend ci --no-fund --no-audit
+        run: |
+          npm --prefix frontend ci --no-fund --no-audit
+          npm --prefix plugins/official/three-viewer install --omit=dev --no-fund --no-audit
       - name: Build Windows NSIS installer
         shell: pwsh
         run: node scripts/build-installer.mjs
@@ -117,6 +120,7 @@ jobs:
         with:
           go-version: '1.27.3'
           cache: true
+          cache-dependency-path: '**/go.sum'
       - uses: actions/setup-node@v4
         with:
           node-version: '26.11.1'
@@ -151,9 +155,11 @@ jobs:
           security list-keychain -d user -s "$KEYCHAIN_PATH" login.keychain-db
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
           rm -f "$CERT_PATH"
-      - name: Install frontend dependencies
+      - name: Install frontend and plugin dependencies
         shell: bash
-        run: npm --prefix frontend ci --no-fund --no-audit
+        run: |
+          npm --prefix frontend ci --no-fund --no-audit
+          npm --prefix plugins/official/three-viewer install --omit=dev --no-fund --no-audit
       - name: Build macOS .app, .zip, and .dmg (${{ matrix.arch }})
         shell: bash
         run: node scripts/build-macos.mjs --arch ${{ matrix.arch }}
