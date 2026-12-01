@@ -2,7 +2,15 @@ import { useEffect, useMemo, useState } from 'react'
 import { Drawer, NumberInput, SegmentedControl, Select, Stack, Switch, Text, TextInput, Textarea } from '@mantine/core'
 import type { AstrorderPluginContext } from '@astrorder/sdk'
 import type { ColabApiClient } from './api'
-import type { BotOption, ColabSettings, ComputeJob, CreateJobPayload } from './types'
+import type {
+  AcceleratorSpec,
+  BotOption,
+  ColabSettings,
+  ComputeJob,
+  CreateJobPayload,
+  HandoffRuntimeResponse,
+  RuntimeInstance,
+} from './types'
 
 function pickPreferredBotForTemplate(bots: BotOption[], tpl: 'minimax_h3' | 'small_model' | 'custom'): string {
   if (bots.length === 0) return ''
@@ -22,16 +30,19 @@ interface NewJobDrawerProps {
   ctx: AstrorderPluginContext
   api: ColabApiClient
   settings: ColabSettings
+  runtimes?: RuntimeInstance[]
+  catalog?: AcceleratorSpec[]
   balanceCU?: number
   onCreated: (job: ComputeJob) => void
+  onHandedOff?: (result: HandoffRuntimeResponse) => void
 }
 
-const ALL_GPUS = [
-  { id: 'G4', label: 'G4 (96GB · ~9.6 CU/h)' },
-  { id: 'H100', label: 'H100 (80GB · ~18 CU/h)' },
-  { id: 'A100', label: 'A100 (40/80GB · ~10.5 CU/h)' },
-  { id: 'L4', label: 'L4 (24GB · ~2.0 CU/h)' },
-  { id: 'T4', label: 'T4 (16GB · ~1.2 CU/h)' },
+const FALLBACK_GPUS = [
+  { id: 'G4', vram: '96 GB', rate: 11.20 },
+  { id: 'H100', vram: '80 GB', rate: 18.05 },
+  { id: 'A100', vram: '40/80 GB', rate: 10.99 },
+  { id: 'L4', vram: '24 GB', rate: 4.82 },
+  { id: 'T4', vram: '16 GB', rate: 1.96 },
 ]
 
 const TEMPLATES: Array<{
@@ -50,7 +61,7 @@ const TEMPLATES: Array<{
     desc: '自动挂载 Drive 权重缓存，大显存跑视频推理并回传 1080p MP4',
     gpus: ['G4', 'H100', 'A100'],
     defaultTitle: 'MiniMax H3 视频生成任务',
-    defaultPrompt: '使用 MiniMax H3 生成 10 秒 1080p 宣传片片段，输出保存到 ./output/h3_demo.mp4 并在完成后自动释放 GPU',
+    defaultPrompt: '使用 MiniMax H3 生成 10 秒 1080p 宣传片片段，输出保存到 ./output/h3_demo.mp4',
   },
   {
     id: 'small_model',
@@ -59,7 +70,7 @@ const TEMPLATES: Array<{
     desc: '适合 Qwen / Llama 8B-14B 微调、量化推理或评测，省额度且卡池充裕',
     gpus: ['L4', 'A100', 'G4', 'T4'],
     defaultTitle: '小模型推理 / 微调任务',
-    defaultPrompt: '在 Colab GPU 上运行小模型推理/微调脚本，完成后将权重和评测报告拉回工作区并自动关机',
+    defaultPrompt: '在 Colab GPU 上运行小模型推理/微调脚本，完成后将权重和评测报告拉回工作区',
   },
   {
     id: 'custom',
@@ -78,13 +89,20 @@ export function NewJobDrawer({
   ctx,
   api,
   settings,
+  runtimes = [],
+  catalog = [],
   balanceCU,
   onCreated,
+  onHandedOff,
 }: NewJobDrawerProps) {
   const sessions = ctx.api.getSessions()
   const activeSession = ctx.api.getActiveSession()
 
   const [mode, setMode] = useState<'agent_managed' | 'script' | 'interactive'>('agent_managed')
+  const [gpuSource, setGpuSource] = useState<'reuse' | 'acquire'>(runtimes.length > 0 ? 'reuse' : 'acquire')
+  const [reuseEndpoint, setReuseEndpoint] = useState<string>(runtimes[0]?.endpoint || '')
+  const [resetKernelOnReuse, setResetKernelOnReuse] = useState(true)
+  const [relayProtected, setRelayProtected] = useState(true)
   const [template, setTemplate] = useState<'minimax_h3' | 'small_model' | 'custom'>('minimax_h3')
   const [title, setTitle] = useState('MiniMax H3 视频生成任务')
   const [prompt, setPrompt] = useState(TEMPLATES[0].defaultPrompt)
@@ -96,7 +114,7 @@ export function NewJobDrawer({
   const [mountDrive, setMountDrive] = useState(true)
   const [offPeakOnly, setOffPeakOnly] = useState(settings.off_peak_only)
   const [maxWaitMinutes, setMaxWaitMinutes] = useState(settings.max_wait_minutes)
-  const [autoStop, setAutoStop] = useState(settings.auto_stop_on_complete)
+  const [autoStop, setAutoStop] = useState(false)
   const [idleMinutes, setIdleMinutes] = useState(settings.idle_release_minutes)
   const [notifySession, setNotifySession] = useState(settings.notify_session_on_event)
   const [selectedSessionKey, setSelectedSessionKey] = useState<string>(
@@ -113,6 +131,15 @@ export function NewJobDrawer({
     if (!opened) return
     setMaxWaitMinutes(settings.max_wait_minutes)
     setIdleMinutes(settings.idle_release_minutes)
+    if (runtimes.length > 0) {
+      setGpuSource('reuse')
+      setReuseEndpoint((prev) =>
+        prev && runtimes.some((r) => r.endpoint === prev) ? prev : runtimes[0].endpoint,
+      )
+    } else {
+      setGpuSource('acquire')
+      setReuseEndpoint('')
+    }
     const cur = ctx.api.getActiveSession()
     if (cur && !selectedSessionKey) {
       setSelectedSessionKey(`${cur.agent_id}::${cur.id}`)
@@ -184,6 +211,13 @@ export function NewJobDrawer({
     [bots, selectedBotId],
   )
 
+  const canReuseLiveGpu = mode === 'agent_managed' && runtimes.length > 0
+  const isReusingLiveGpu = canReuseLiveGpu && gpuSource === 'reuse' && Boolean(reuseEndpoint)
+  const selectedReuseRuntime = useMemo(
+    () => runtimes.find((r) => r.endpoint === reuseEndpoint) || runtimes[0] || null,
+    [runtimes, reuseEndpoint],
+  )
+
   const handleSubmit = async () => {
     const useBotHandoff = mode === 'agent_managed' && handoffTarget === 'bot'
     if (mode === 'agent_managed') {
@@ -206,7 +240,7 @@ export function NewJobDrawer({
       if (!prompt.trim()) {
         ctx.api.notify({
           title: '请填写任务需求说明',
-          message: '请说明抢到卡后希望 Bot / Agent 执行的具体任务。',
+          message: '请说明希望 Bot / Agent 执行的具体任务。',
           color: 'yellow',
         })
         return
@@ -218,6 +252,40 @@ export function NewJobDrawer({
       const matchedSession = sessions.find(
         (s) => `${s.agent_id}::${s.id}` === selectedSessionKey,
       )
+
+      if (isReusingLiveGpu && selectedReuseRuntime) {
+        const res = await api.handoffRuntime(selectedReuseRuntime.endpoint, {
+          target_bot_id: useBotHandoff ? selectedBotId : undefined,
+          workspace: useBotHandoff
+            ? selectedBot?.workspace || undefined
+            : matchedSession?.workspace || undefined,
+          connection_id: useBotHandoff
+            ? selectedBot?.connection_id || undefined
+            : matchedSession?.connection_id || undefined,
+          agent_id: useBotHandoff ? undefined : matchedSession?.agent_id,
+          session_id: useBotHandoff ? undefined : matchedSession?.id,
+          title: title.trim() || undefined,
+          prompt: prompt.trim(),
+          output_dir: outputDir.trim() || 'output',
+          reset_kernel: resetKernelOnReuse,
+          keep_gpu_alive: relayProtected,
+        })
+        if (onHandedOff) {
+          onHandedOff(res)
+        } else {
+          onCreated(res.job)
+        }
+        onClose()
+        ctx.api.notify({
+          title: `已直接复用在线 ${selectedReuseRuntime.accelerator}`,
+          message: res.job.target_bot_name
+            ? `已交接给 Bot「${res.job.target_bot_name}」（第 ${res.runtime.relay_count || 2} 棒），无需重新抢卡。`
+            : `已唤醒目标会话接力执行（第 ${res.runtime.relay_count || 2} 棒），无需重新抢卡。`,
+          color: 'teal',
+        })
+        return
+      }
+
       const payload: CreateJobPayload = {
         title: title.trim() || undefined,
         mode,
@@ -247,7 +315,8 @@ export function NewJobDrawer({
         session_id: useBotHandoff ? undefined : matchedSession?.id,
         max_wait_minutes: maxWaitMinutes,
         off_peak_only: offPeakOnly,
-        auto_stop_on_complete: autoStop,
+        auto_stop_on_complete: relayProtected ? false : autoStop,
+        relay_protected: relayProtected,
         idle_release_minutes: idleMinutes,
         notify_session: notifySession,
       }
@@ -264,7 +333,7 @@ export function NewJobDrawer({
       })
     } catch (err) {
       ctx.api.notify({
-        title: '创建算力任务失败',
+        title: isReusingLiveGpu ? '接力复用 GPU 失败' : '创建算力任务失败',
         message: err instanceof Error ? err.message : String(err),
         color: 'red',
       })
@@ -283,17 +352,26 @@ export function NewJobDrawer({
     label: `${s.title || s.id} (${s.workspace || s.agent_id})`,
   }))
 
+  const gpuChoices = useMemo(() => {
+    const byId = new Map(catalog.map((c) => [c.id, c]))
+    return FALLBACK_GPUS.map((f) => {
+      const live = byId.get(f.id)
+      const rate = live?.approx_cu_per_hour ?? f.rate
+      const vram = live?.vram_label || f.vram
+      const prefix = live?.rate_measured ? '' : '~'
+      return {
+        id: f.id,
+        rate,
+        measured: Boolean(live?.rate_measured),
+        label: `${f.id} (${vram} · ${prefix}${rate.toFixed(2)} CU/h)`,
+      }
+    })
+  }, [catalog])
+
   const primaryGpu = gpuPriority[0] || 'G4'
-  const approxRate =
-    primaryGpu === 'H100'
-      ? 18
-      : primaryGpu === 'A100'
-        ? 10.5
-        : primaryGpu === 'G4'
-          ? 9.6
-          : primaryGpu === 'L4'
-            ? 2.0
-            : 1.2
+  const primaryChoice = gpuChoices.find((g) => g.id === primaryGpu)
+  const approxRate = primaryChoice?.rate ?? 11.20
+  const primaryMeasured = Boolean(primaryChoice?.measured)
 
   return (
     <Drawer
@@ -329,6 +407,49 @@ export function NewJobDrawer({
             { value: 'interactive', label: '仅抢卡交互使用' },
           ]}
         />
+
+        {canReuseLiveGpu && (
+          <div
+            style={{
+              padding: 12,
+              borderRadius: 10,
+              border: '1px solid rgba(21, 128, 61, 0.3)',
+              background: 'rgba(21, 128, 61, 0.06)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 8,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+              <Text size="xs" fw={650} style={{ color: '#15803d' }}>
+                当前已有 {runtimes.length} 台在线 GPU，可直接多 Bot 接力复用（0 秒免排队）
+              </Text>
+              <span className="colab-chip colab-chip--accent">省额度防限流</span>
+            </div>
+            <SegmentedControl
+              size="xs"
+              fullWidth
+              value={gpuSource}
+              onChange={(v) => setGpuSource(v as 'reuse' | 'acquire')}
+              data={[
+                { value: 'reuse', label: `复用当前在线 GPU (${selectedReuseRuntime?.accelerator || 'GPU'})` },
+                { value: 'acquire', label: '另起新卡排队抢卡' },
+              ]}
+            />
+            {gpuSource === 'reuse' && runtimes.length > 1 && (
+              <Select
+                size="xs"
+                label="选择要接力复用的在线实例"
+                data={runtimes.map((r) => ({
+                  value: r.endpoint,
+                  label: `${r.accelerator} (${r.machine_shape}) · ${r.endpoint}${r.bound_bot_name ? ` · 当前：Bot「${r.bound_bot_name}」` : ''}`,
+                }))}
+                value={reuseEndpoint || null}
+                onChange={(v) => setReuseEndpoint(v || runtimes[0].endpoint)}
+              />
+            )}
+          </div>
+        )}
 
         {/* Template selector */}
         <div>
@@ -516,117 +637,160 @@ export function NewJobDrawer({
           </>
         )}
 
-        {/* Priority Fallback Chain */}
-        <div>
-          <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 6 }}>
-            <Text size="xs" fw={600}>智能抢卡降级链（按先后顺序自动降级）</Text>
-            <Text size="xs" c="dimmed">点击调整或增删</Text>
+        {isReusingLiveGpu ? (
+          <div
+            style={{
+              padding: 12,
+              borderRadius: 10,
+              border: '1px solid var(--cb-border, #e4e6eb)',
+              background: 'var(--cb-canvas, #f8f9fb)',
+            }}
+          >
+            <Text size="xs" fw={600} mb={8}>多 Bot 接力复用选项</Text>
+            <Stack gap={8}>
+              <Switch
+                size="xs"
+                label="交接前自动重启远端 Jupyter Kernel 释放显存（推荐）"
+                description="释放上一个 Bot 占用的显存，Google Drive 缓存与 /content 文件完整保留"
+                checked={resetKernelOnReuse}
+                onChange={(e) => setResetKernelOnReuse(e.currentTarget.checked)}
+              />
+              <Switch
+                size="xs"
+                label="开启「多 Bot 接力防误关保护」（推荐）"
+                description="阻止新 Bot 调用 stop 自动关机，方便用完后再交接给下一个 Bot"
+                checked={relayProtected}
+                onChange={(e) => setRelayProtected(e.currentTarget.checked)}
+              />
+            </Stack>
           </div>
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', marginBottom: 8 }}>
-            {gpuPriority.map((gpuId, idx) => (
-              <div key={gpuId} style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                <span className={`colab-chip ${idx === 0 ? 'colab-chip--accent' : ''}`}>
-                  {idx + 1}. {gpuId}
-                  {idx > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => moveGpu(idx, -1)}
-                      style={{ border: 'none', background: 'none', cursor: 'pointer', padding: '0 2px', color: 'inherit' }}
-                      title="提前优先级"
-                    >
-                      ↑
-                    </button>
-                  )}
-                  {gpuPriority.length > 1 && (
-                    <button
-                      type="button"
-                      onClick={() => toggleGpu(gpuId)}
-                      style={{ border: 'none', background: 'none', cursor: 'pointer', padding: '0 2px', color: 'inherit' }}
-                      title="移除"
-                    >
-                      ×
-                    </button>
-                  )}
-                </span>
-                {idx < gpuPriority.length - 1 && <span style={{ color: '#868e96', fontSize: 11 }}>→</span>}
+        ) : (
+          <>
+            {/* Priority Fallback Chain */}
+            <div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 6 }}>
+                <Text size="xs" fw={600}>智能抢卡降级链（按先后顺序自动降级）</Text>
+                <Text size="xs" c="dimmed">点击调整或增删</Text>
               </div>
-            ))}
-          </div>
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-            {ALL_GPUS.filter((g) => !gpuPriority.includes(g.id)).map((g) => (
-              <button
-                key={g.id}
-                type="button"
-                className="colab-btn colab-btn--sm"
-                onClick={() => toggleGpu(g.id)}
-              >
-                + {g.label}
-              </button>
-            ))}
-          </div>
-        </div>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', marginBottom: 8 }}>
+                {gpuPriority.map((gpuId, idx) => (
+                  <div key={gpuId} style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                    <span className={`colab-chip ${idx === 0 ? 'colab-chip--accent' : ''}`}>
+                      {idx + 1}. {gpuId}
+                      {idx > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => moveGpu(idx, -1)}
+                          style={{ border: 'none', background: 'none', cursor: 'pointer', padding: '0 2px', color: 'inherit' }}
+                          title="提前优先级"
+                        >
+                          ↑
+                        </button>
+                      )}
+                      {gpuPriority.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => toggleGpu(gpuId)}
+                          style={{ border: 'none', background: 'none', cursor: 'pointer', padding: '0 2px', color: 'inherit' }}
+                          title="移除"
+                        >
+                          ×
+                        </button>
+                      )}
+                    </span>
+                    {idx < gpuPriority.length - 1 && <span style={{ color: '#868e96', fontSize: 11 }}>→</span>}
+                  </div>
+                ))}
+              </div>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                {gpuChoices.filter((g) => !gpuPriority.includes(g.id)).map((g) => (
+                  <button
+                    key={g.id}
+                    type="button"
+                    className="colab-btn colab-btn--sm"
+                    onClick={() => toggleGpu(g.id)}
+                  >
+                    + {g.label}
+                  </button>
+                ))}
+              </div>
+            </div>
 
-        {/* Guardrails Box */}
-        <div
-          style={{
-            padding: 12,
-            borderRadius: 10,
-            border: '1px solid var(--cb-border, #e4e6eb)',
-            background: 'var(--cb-canvas, #f8f9fb)',
-          }}
-        >
-          <Text size="xs" fw={600} mb={8}>防风控排队 & 止损护栏</Text>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, marginBottom: 10 }}>
-            <NumberInput
-              size="xs"
-              label="最长排队等待（分钟，0 = 持续抢卡）"
-              min={0}
-              max={43200}
-              value={maxWaitMinutes}
-              onChange={(v) => setMaxWaitMinutes(v === '' ? 0 : Math.max(0, Number(v) || 0))}
-            />
-            <NumberInput
-              size="xs"
-              label="空载自动释放（分钟，默认 0 = 不自动释放）"
-              min={0}
-              max={360}
-              value={idleMinutes}
-              onChange={(v) => setIdleMinutes(v === '' ? 0 : Math.max(0, Number(v) || 0))}
-            />
-          </div>
-          <Stack gap={8}>
-            <Switch
-              size="xs"
-              label="High-RAM 高内存实例（推荐视频/大模型）"
-              checked={highMem}
-              onChange={(e) => setHighMem(e.currentTarget.checked)}
-            />
-            <Switch
-              size="xs"
-              label={`自动挂载 Google Drive 缓存 (${settings.drive_cache_dir})`}
-              checked={mountDrive}
-              onChange={(e) => setMountDrive(e.currentTarget.checked)}
-            />
-            <Switch
-              size="xs"
-              label={`仅低峰时段错峰抢卡 (${settings.off_peak_start_hour}:00-${settings.off_peak_end_hour}:00)`}
-              checked={offPeakOnly}
-              onChange={(e) => setOffPeakOnly(e.currentTarget.checked)}
-            />
-            <Switch
-              size="xs"
-              label="任务结束后自动拉回产物并立即释放 GPU 止损"
-              checked={autoStop}
-              onChange={(e) => setAutoStop(e.currentTarget.checked)}
-            />
-            <Switch
-              size="xs"
-              label="抢到卡 / 任务完成后自动唤醒关联 Agent 会话"
-              checked={notifySession}
-              onChange={(e) => setNotifySession(e.currentTarget.checked)}
-            />
-          </Stack>
-        </div>
+            {/* Guardrails Box */}
+            <div
+              style={{
+                padding: 12,
+                borderRadius: 10,
+                border: '1px solid var(--cb-border, #e4e6eb)',
+                background: 'var(--cb-canvas, #f8f9fb)',
+              }}
+            >
+              <Text size="xs" fw={600} mb={8}>防风控排队 & 止损护栏</Text>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, marginBottom: 10 }}>
+                <NumberInput
+                  size="xs"
+                  label="最长排队等待（分钟，0 = 持续抢卡）"
+                  min={0}
+                  max={43200}
+                  value={maxWaitMinutes}
+                  onChange={(v) => setMaxWaitMinutes(v === '' ? 0 : Math.max(0, Number(v) || 0))}
+                />
+                <NumberInput
+                  size="xs"
+                  label="空载自动释放（分钟，默认 0 = 不自动释放）"
+                  min={0}
+                  max={360}
+                  value={idleMinutes}
+                  onChange={(v) => setIdleMinutes(v === '' ? 0 : Math.max(0, Number(v) || 0))}
+                />
+              </div>
+              <Stack gap={8}>
+                <Switch
+                  size="xs"
+                  label="High-RAM 高内存实例（推荐视频/大模型）"
+                  checked={highMem}
+                  onChange={(e) => setHighMem(e.currentTarget.checked)}
+                />
+                <Switch
+                  size="xs"
+                  label={`自动挂载 Google Drive 缓存 (${settings.drive_cache_dir})`}
+                  checked={mountDrive}
+                  onChange={(e) => setMountDrive(e.currentTarget.checked)}
+                />
+                <Switch
+                  size="xs"
+                  label={`仅低峰时段错峰抢卡 (${settings.off_peak_start_hour}:00-${settings.off_peak_end_hour}:00)`}
+                  checked={offPeakOnly}
+                  onChange={(e) => setOffPeakOnly(e.currentTarget.checked)}
+                />
+                <Switch
+                  size="xs"
+                  label="开启「多 Bot 接力防误关保护」（推荐：抢到好卡留给多个 Bot 轮流复用）"
+                  checked={relayProtected}
+                  onChange={(e) => {
+                    const checked = e.currentTarget.checked
+                    setRelayProtected(checked)
+                    if (checked) setAutoStop(false)
+                  }}
+                />
+                {!relayProtected && (
+                  <Switch
+                    size="xs"
+                    label="任务结束后自动拉回产物并允许立即释放 GPU 止损"
+                    checked={autoStop}
+                    onChange={(e) => setAutoStop(e.currentTarget.checked)}
+                  />
+                )}
+                <Switch
+                  size="xs"
+                  label="抢到卡 / 任务完成后自动唤醒关联 Agent 会话"
+                  checked={notifySession}
+                  onChange={(e) => setNotifySession(e.currentTarget.checked)}
+                />
+              </Stack>
+            </div>
+          </>
+        )}
 
         {/* Sticky-style footer */}
         <div
@@ -640,7 +804,9 @@ export function NewJobDrawer({
           }}
         >
           <div className="colab-mono" style={{ fontSize: 11.5, color: 'var(--cb-ink-secondary, #525866)' }}>
-            首选 {primaryGpu} ~{approxRate.toFixed(1)} CU/h
+            {isReusingLiveGpu && selectedReuseRuntime
+              ? `直接复用 ${selectedReuseRuntime.accelerator} (${selectedReuseRuntime.endpoint})`
+              : `首选 ${primaryGpu} ${primaryMeasured ? '' : '~'}${approxRate.toFixed(2)} CU/h`}
             {mode === 'agent_managed' && handoffTarget === 'bot' && selectedBot
               ? ` · 交给 Bot「${selectedBot.name}」`
               : typeof balanceCU === 'number'
@@ -657,7 +823,11 @@ export function NewJobDrawer({
               onClick={() => void handleSubmit()}
               disabled={submitting}
             >
-              {submitting ? '提交中…' : '加入抢卡队列并启动'}
+              {submitting
+                ? '提交中…'
+                : isReusingLiveGpu
+                  ? '立即接力复用并启动'
+                  : '加入抢卡队列并启动'}
             </button>
           </div>
         </div>

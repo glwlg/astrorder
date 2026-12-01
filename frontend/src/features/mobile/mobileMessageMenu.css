@@ -3,29 +3,38 @@
   z-index: 1100;
   display: flex;
   align-items: stretch;
-  width: 236px;
+  gap: 2px;
+  width: max-content;
   max-width: calc(100vw - 24px);
-  padding: 5px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding: 6px;
   margin: 0;
-  background: var(--astr-surface, #ffffff);
-  border: 1px solid color-mix(in oklab, var(--astr-accent, #7540bd) 16%, transparent);
+  background: color-mix(in oklab, var(--astr-surface, #ffffff) 96%, transparent);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid color-mix(in oklab, var(--astr-border, #e4e6eb) 85%, transparent);
   box-shadow:
-    0 12px 32px rgba(34, 20, 62, 0.14),
-    0 2px 6px rgba(34, 20, 62, 0.05),
+    0 14px 36px rgba(17, 20, 32, 0.16),
+    0 2px 8px rgba(17, 20, 32, 0.06),
     inset 0 1px 0 rgba(255, 255, 255, 0.92);
   border-radius: 16px;
-  color: #221d2d;
+  color: var(--astr-text, #1f2329);
   animation: m-liquid-pop 0.18s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
+.m-message-popover::-webkit-scrollbar {
+  display: none;
+}
+
 :root[data-mantine-color-scheme='dark'] .m-message-popover {
-  background: var(--astr-surface, #1a1e2a);
-  border: 1px solid color-mix(in oklab, var(--astr-accent, #bc92ff) 20%, transparent);
-  color: #e8ebf5;
+  background: color-mix(in oklab, var(--astr-surface, #1d202b) 95%, transparent);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #edf0f7;
   box-shadow:
-    0 16px 40px rgba(0, 0, 0, 0.42),
-    0 2px 8px rgba(0, 0, 0, 0.24),
-    inset 0 1px 0 rgba(255, 255, 255, 0.14);
+    0 18px 44px rgba(0, 0, 0, 0.48),
+    0 2px 10px rgba(0, 0, 0, 0.28),
+    inset 0 1px 0 rgba(255, 255, 255, 0.1);
 }
 
 @keyframes m-liquid-pop {
@@ -47,28 +56,49 @@
   border: 0;
   background: transparent;
   color: inherit;
-  flex: 1;
+  flex: 0 0 auto;
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: 5px;
-  min-height: 42px;
-  padding: 6px 10px;
+  min-width: 58px;
+  min-height: 52px;
+  padding: 8px 12px;
   border-radius: 11px;
   font: inherit;
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 550;
+  line-height: 1.2;
+  white-space: nowrap;
+  word-break: keep-all;
   cursor: pointer;
-  transition: background 0.15s ease, transform 0.12s ease;
+  transition: background 0.14s ease, transform 0.12s ease;
+}
+
+.m-message-popover button svg {
+  flex-shrink: 0;
+}
+
+.m-message-popover button.is-share-accent {
+  color: #0b9b57;
+}
+
+:root[data-mantine-color-scheme='dark'] .m-message-popover button.is-share-accent {
+  color: #34d399;
 }
 
 .m-message-popover button:active {
   background: color-mix(in oklab, var(--astr-accent, #7540bd) 12%, transparent);
-  transform: scale(0.96);
+  transform: scale(0.95);
+}
+
+.m-message-popover button.is-share-accent:active {
+  background: rgba(7, 193, 96, 0.14);
 }
 
 :root[data-mantine-color-scheme='dark'] .m-message-popover button:active {
-  background: color-mix(in oklab, var(--astr-accent, #bc92ff) 18%, transparent);
+  background: rgba(255, 255, 255, 0.1);
 }
 
 .m-bubble {
@@ -86,7 +116,9 @@
 
 .m-drawer-menu {
   box-sizing: border-box;
+  width: 236px;
   flex-direction: column;
+  gap: 0;
   left: clamp(12px, var(--menu-x), calc(100vw - 248px));
   max-height: calc(100dvh - 24px);
   overflow: auto;
@@ -94,7 +126,11 @@
 
 .m-drawer-menu button {
   flex: none;
+  flex-direction: row;
   justify-content: flex-start;
+  min-width: 0;
+  min-height: 42px;
   padding: 10px 12px;
   gap: 9px;
+  font-size: 13px;
 }

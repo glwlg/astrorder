@@ -1,30 +1,46 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import { createPortal } from 'react-dom'
-import { IconCopy, IconQuote, IconTextSize } from '@tabler/icons-react'
+import { IconArrowLeft, IconCopy, IconQuote, IconSend, IconSettings, IconTextSize } from '@tabler/icons-react'
+import {
+  navigateToImBridgeSettings,
+  shareToChannel,
+  useImShareTargets,
+} from '../imShare/channelShare'
 import type { MessageActionAnchor } from './MobileTranscript'
 import './mobileMessageMenu.css'
 
 export function MobileMessageMenu({ anchor, onClose, onCopy, onQuote }: { anchor: MessageActionAnchor; onClose: () => void; onCopy: () => void; onQuote: () => void }) {
   const menu = useRef<HTMLDivElement>(null)
   const [position, setPosition] = useState<{ left: number; top: number; arrow: number; below: boolean } | null>(null)
+  const [pickingChannel, setPickingChannel] = useState(false)
+  const { enabled: imShareEnabled, readyTargets } = useImShareTargets(Boolean(anchor.share))
+
+  useEffect(() => {
+    setPickingChannel(false)
+  }, [anchor])
+
+  const showShare = imShareEnabled && Boolean(anchor.share)
+  const isMediaShare = Boolean(anchor.share && anchor.share.kind !== 'text')
+
   useLayoutEffect(() => {
     const update = () => {
       const viewport = window.visualViewport
       const leftEdge = (viewport?.offsetLeft || 0) + 12
       const topEdge = (viewport?.offsetTop || 0) + 12
       const width = viewport?.width || window.innerWidth
-      const height = menu.current?.offsetHeight || 58
-      const menuWidth = menu.current?.offsetWidth || 228
-      const left = Math.max(leftEdge, Math.min(anchor.x - menuWidth / 2, leftEdge + width - menuWidth - 24))
+      const height = menu.current?.offsetHeight || 64
+      const menuWidth = menu.current?.offsetWidth || 260
+      const left = Math.max(leftEdge, Math.min(anchor.x - menuWidth / 2, leftEdge + width - menuWidth - 12))
       const below = anchor.y - height - 14 < topEdge
       const top = below ? anchor.y + 14 : anchor.y - height - 14
-      setPosition({ left, top: Math.max(topEdge, Math.min(top, topEdge + (viewport?.height || window.innerHeight) - height - 24)), arrow: Math.max(14, Math.min(menuWidth - 14, anchor.x - left)), below })
+      setPosition({ left, top: Math.max(topEdge, Math.min(top, topEdge + (viewport?.height || window.innerHeight) - height - 12)), arrow: Math.max(14, Math.min(menuWidth - 14, anchor.x - left)), below })
     }
     update()
     window.addEventListener('resize', update)
     window.visualViewport?.addEventListener('resize', update)
     return () => { window.removeEventListener('resize', update); window.visualViewport?.removeEventListener('resize', update) }
-  }, [anchor])
+  }, [anchor, pickingChannel, readyTargets.length, showShare])
+
   useEffect(() => {
     const outside = (event: PointerEvent) => { if (!menu.current?.contains(event.target as Node)) onClose() }
     const scroll = () => onClose()
@@ -45,12 +61,40 @@ export function MobileMessageMenu({ anchor, onClose, onCopy, onQuote }: { anchor
       document.removeEventListener('keydown', escape, true)
     }
   }, [anchor.element, onClose])
+
   const select = () => {
     if (anchor.selectText) { anchor.selectText(); onClose(); return }
     const bubble = anchor.element.querySelector('.m-bubble')
     if (bubble) { const range = document.createRange(); range.selectNodeContents(bubble); const selection = window.getSelection(); selection?.removeAllRanges(); selection?.addRange(range) }
     onClose()
   }
+
+  const sendDirect = (channel: string) => {
+    const payload = anchor.share
+    onClose()
+    if (!payload) return
+    void shareToChannel(channel, payload).catch(() => {})
+  }
+
+  const renderShareTrigger = () => {
+    if (!showShare) return null
+    if (readyTargets.length === 1) {
+      const only = readyTargets[0]
+      return (
+        <button role="menuitem" className="is-share-accent" onClick={() => sendDirect(only.channel)}>
+          <IconSend size={18} />
+          <span>{only.label}</span>
+        </button>
+      )
+    }
+    return (
+      <button role="menuitem" className="is-share-accent" onClick={() => setPickingChannel(true)}>
+        <IconSend size={18} />
+        <span>{anchor.shareLabel || '转发'}</span>
+      </button>
+    )
+  }
+
   return createPortal(
     <div
       ref={menu}
@@ -74,9 +118,32 @@ export function MobileMessageMenu({ anchor, onClose, onCopy, onQuote }: { anchor
         }
       }}
     >
-        <button role="menuitem" onClick={() => { onCopy(); onClose() }}><IconCopy size={17} />复制</button>
-        <button role="menuitem" onClick={select}><IconTextSize size={17} />选择</button>
-        <button role="menuitem" onClick={() => { onQuote(); onClose() }}><IconQuote size={17} />引用</button>
+      {pickingChannel ? (
+        <>
+          <button role="menuitem" onClick={() => setPickingChannel(false)}>
+            <IconArrowLeft size={18} /><span>返回</span>
+          </button>
+          {readyTargets.length === 0 ? (
+            <button role="menuitem" onClick={() => { onClose(); navigateToImBridgeSettings() }}>
+              <IconSettings size={18} /><span>配置通道</span>
+            </button>
+          ) : (
+            readyTargets.map((target) => (
+              <button key={target.channel} role="menuitem" className="is-share-accent" onClick={() => sendDirect(target.channel)}>
+                <IconSend size={18} /><span>{target.label}</span>
+              </button>
+            ))
+          )}
+        </>
+      ) : (
+        <>
+          {isMediaShare && renderShareTrigger()}
+          <button role="menuitem" onClick={() => { onCopy(); onClose() }}><IconCopy size={18} /><span>复制</span></button>
+          <button role="menuitem" onClick={select}><IconTextSize size={18} /><span>选择</span></button>
+          <button role="menuitem" onClick={() => { onQuote(); onClose() }}><IconQuote size={18} /><span>引用</span></button>
+          {!isMediaShare && renderShareTrigger()}
+        </>
+      )}
     </div>,
     document.body
   )

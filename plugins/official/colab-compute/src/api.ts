@@ -6,6 +6,8 @@ import type {
   ComputeJob,
   CreateJobPayload,
   ExecResponse,
+  HandoffRuntimePayload,
+  HandoffRuntimeResponse,
   OverviewResponse,
   ProbeReport,
   RuntimeInstance,
@@ -33,6 +35,8 @@ export interface ColabApiClient {
   fallbackJob(jobId: string): Promise<ComputeJob>
   unassignRuntime(endpoint: string): Promise<{ ok: boolean; endpoint: string }>
   setRuntimeGuard(endpoint: string, idleReleaseMinutes: number): Promise<RuntimeInstance>
+  setRuntimeRelayProtect(endpoint: string, protectedFlag: boolean): Promise<RuntimeInstance>
+  handoffRuntime(endpoint: string, payload: HandoffRuntimePayload): Promise<HandoffRuntimeResponse>
   unassignAll(): Promise<{ ok: boolean; released: number; errors?: string[] }>
   probeRuntime(endpoint: string): Promise<{ ok: boolean }>
   mountDrive(endpoint: string, driveCacheDir?: string): Promise<{ mounted: boolean; cache_path: string; total_size_gb: number }>
@@ -133,6 +137,26 @@ export function createColabApi(ctx: AstrorderPluginContext): ColabApiClient {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ idle_release_minutes: idleReleaseMinutes }),
+        },
+      )
+    },
+    setRuntimeRelayProtect(endpoint: string, protectedFlag: boolean) {
+      return req<RuntimeInstance>(
+        `/runtimes/${encodeURIComponent(endpoint)}/relay-protect`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ protected: protectedFlag }),
+        },
+      )
+    },
+    handoffRuntime(endpoint: string, payload: HandoffRuntimePayload) {
+      return req<HandoffRuntimeResponse>(
+        `/runtimes/${encodeURIComponent(endpoint)}/handoff`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
         },
       )
     },

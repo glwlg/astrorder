@@ -25,7 +25,7 @@ func TestMatchesOwnsTheDocumentedRoutes(t *testing.T) {
 		{"POST", "/api/v1/capabilities/plugins/update"}, {"POST", "/api/v1/capabilities/marketplaces/update"},
 		{"POST", "/api/v1/capabilities/dispatch"}, {"GET", "/api/v1/skills/targets"}, {"GET", "/api/v1/skills/search"},
 		{"GET", "/api/v1/skills/target/local"}, {"POST", "/api/v1/skills/install"}, {"POST", "/api/v1/skills/remove"},
-		{"GET", "/api/v1/rtk/local"}, {"POST", "/api/v1/rtk/ssh-1/install"}, {"PUT", "/api/v1/rtk/local/agents/codex"},
+		{"GET", "/api/v1/rtk/local"}, {"POST", "/api/v1/rtk/ssh-1/install"}, {"POST", "/api/v1/rtk/ssh-1/upgrade"}, {"PUT", "/api/v1/rtk/local/agents/codex"},
 	}
 	for _, route := range owned {
 		if !Matches(route[0], route[1]) {

@@ -41,6 +41,7 @@ import {
 } from '@mantine/core'
 import { notifications } from '@mantine/notifications'
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import { motion } from 'motion/react'
 import { useSidecarStore } from '../features/sidecar/sidecarStore'
 import { useSessionOrder } from '../hooks/useSessionOrder'
@@ -104,6 +105,23 @@ function sessionRunningStyle(appearance?: ProjectAppearanceEntry): CSSProperties
   } as CSSProperties
 }
 
+function selectRailLiveStatuses(
+  state: ReturnType<typeof useAstrorderStore.getState>,
+): Record<string, SessionStatus> {
+  const result: Record<string, SessionStatus> = {}
+  for (const task of Object.values(state.tasks) as Task[]) {
+    if (task.kind !== 'subagent' || task.progress?.blocking === false) continue
+    const key = scopeKey(task.agent_id, task.session_id)
+    if (task.status === 'waiting_approval') result[key] = 'waiting_approval'
+    else if (!result[key] && (task.status === 'running' || task.status === 'pending')) result[key] = 'running'
+  }
+  const now = Date.now()
+  for (const [key, at] of Object.entries(state.liveActivityAt)) {
+    if (!result[key] && now - at >= 0 && now - at < 15_000) result[key] = 'running'
+  }
+  return result
+}
+
 export function SessionRail({
   sessions: incomingSessions,
   agents,
@@ -120,8 +138,7 @@ export function SessionRail({
   const [filter, setFilter] = useState('')
   const searchRef = useRef<HTMLInputElement>(null)
   const sessions = useSessionOrder(incomingSessions)
-  const tasks = useAstrorderStore((state) => state.tasks)
-  const liveActivityAt = useAstrorderStore((state) => state.liveActivityAt)
+  const liveStatuses = useAstrorderStore(useShallow(selectRailLiveStatuses))
   const [statusFilter, setStatusFilter] = useState<RailFilter>('all')
   const [agentFilter, setAgentFilter] = useState(() => {
     try {
@@ -356,27 +373,12 @@ export function SessionRail({
   // 新建会话加载中
   const creatingForProject = createOpened ? createProject?.key : null
 
-  const liveStatuses = useMemo(() => {
-    const result = new Map<string, SessionStatus>()
-    for (const task of Object.values(tasks) as Task[]) {
-      if (task.kind !== 'subagent' || task.progress?.blocking === false) continue
-      const key = scopeKey(task.agent_id, task.session_id)
-      if (task.status === 'waiting_approval') result.set(key, 'waiting_approval')
-      else if (!result.has(key) && (task.status === 'running' || task.status === 'pending')) result.set(key, 'running')
-    }
-    const now = Date.now()
-    for (const [key, at] of Object.entries(liveActivityAt)) {
-      if (!result.has(key) && now - at >= 0 && now - at < 15_000) result.set(key, 'running')
-    }
-    return result
-  }, [tasks, liveActivityAt])
-
   const activityStatusFor = useCallback((session: Session): SessionStatus => (
     session.status === 'error'
       ? 'idle'
       : session.status === 'running' || session.status === 'waiting_approval'
       ? session.status
-      : liveStatuses.get(scopeKey(session.agent_id, session.id)) || session.status
+      : liveStatuses[scopeKey(session.agent_id, session.id)] || session.status
   ), [liveStatuses])
 
   const { isUnread, markRead: markSessionRead } = useSessionUnread(activeSessionKey)
@@ -399,14 +401,17 @@ export function SessionRail({
       : { project_order: moveProject(reconcileProjectOrder(value.project_order, allGroups.map(project => project.key)), source, target) })
   }
   const groups = useMemo(() => {
-    const visible = buildProjectGroups(decoratedSessions.filter(s => matchesAgent(s, agents, agentFilter)), agents, projects, filter.trim().toLocaleLowerCase(), statusFilter).filter(p => agentFilter === 'all' || p.sessions.length > 0)
+    const trimmedFilter = filter.trim().toLocaleLowerCase()
+    const visible = !trimmedFilter && statusFilter === 'all' && agentFilter === 'all'
+      ? allGroups
+      : buildProjectGroups(decoratedSessions.filter(s => matchesAgent(s, agents, agentFilter)), agents, projects, trimmedFilter, statusFilter).filter(p => agentFilter === 'all' || p.sessions.length > 0)
     const byKey = new Map(visible.map(project => [project.key, project]))
     const ordered = stableOrder.flatMap(key => byKey.has(key) ? [byKey.get(key)!] : [])
     const pinnedSet = new Set(pinnedProjects)
     const pinned = pinnedProjects.flatMap(key => byKey.has(key) ? [byKey.get(key)!] : [])
     const unpinned = ordered.filter(p => !pinnedSet.has(p.key))
     return [...pinned, ...unpinned]
-  }, [agents, decoratedSessions, filter, projects, statusFilter, stableOrder, agentFilter, pinnedProjects])
+  }, [agents, allGroups, decoratedSessions, filter, projects, statusFilter, stableOrder, agentFilter, pinnedProjects])
 
   const toggle = (key: string) => updateCollapsed((current) => ({ ...current, [key]: !current[key] }))
 

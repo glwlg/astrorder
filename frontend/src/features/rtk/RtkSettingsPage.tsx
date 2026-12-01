@@ -15,12 +15,19 @@ export function RtkSettingsPage() {
   const [days, setDays] = useState('30')
   const [busy, setBusy] = useState<string | null>(null)
   const [actionError, setActionError] = useState('')
+  const [actionNotice, setActionNotice] = useState('')
   const environments = useQuery({ queryKey: ['astrorder', 'environments'], queryFn: api.getEnvironments })
   const query = useQuery({ queryKey: ['astrorder', 'rtk', environment, days], queryFn: () => api.getRtk(environment, days), retry: false })
   const data = query.data
-  const run = async (key: string, action: () => Promise<unknown>) => {
-    setBusy(key); setActionError('')
-    try { await action(); await client.invalidateQueries({ queryKey: ['astrorder', 'rtk', environment] }) }
+  const run = async <T,>(key: string, action: () => Promise<T>, noticeFromResult?: (result: T) => string) => {
+    setBusy(key); setActionError(''); setActionNotice('')
+    try {
+      const result = await action()
+      if (noticeFromResult) {
+        setActionNotice(noticeFromResult(result))
+      }
+      await client.invalidateQueries({ queryKey: ['astrorder', 'rtk', environment] })
+    }
     catch (error) { setActionError(error instanceof Error ? error.message : '操作未确认，请重新检测') }
     finally { setBusy(null) }
   }
@@ -28,14 +35,15 @@ export function RtkSettingsPage() {
   return <Stack className="rtk-settings" gap="lg">
     <Group justify="space-between" align="end" wrap="wrap" gap="md">
       <div><Title order={3}>RTK 命令行压缩</Title><Text c="dimmed" size="sm" mt={6}>压缩 Agent 读取的命令输出，减少上下文中的冗余内容。</Text></div>
-      <NativeSelect className="rtk-env-select" miw={172} label="运行环境" value={environment} disabled={!!busy} onChange={event => { setEnvironment(event.currentTarget.value); setActionError('') }} data={environments.data?.items.map(item => ({ value: item.id, label: `${item.name}${item.method === 'ssh' ? ' · SSH' : ''}` })) ?? [{ value: 'local', label: '本机' }]} />
+      <NativeSelect className="rtk-env-select" miw={172} label="运行环境" value={environment} disabled={!!busy} onChange={event => { setEnvironment(event.currentTarget.value); setActionError(''); setActionNotice('') }} data={environments.data?.items.map(item => ({ value: item.id, label: `${item.name}${item.method === 'ssh' ? ' · SSH' : ''}` })) ?? [{ value: 'local', label: '本机' }]} />
     </Group>
     {environments.isError && <Alert color="red">环境列表读取失败，请在连接设置检查服务器。</Alert>}
     {(query.isError || actionError) && <Alert color="red" title="未能确认 RTK 状态">{actionError || (query.error instanceof Error ? query.error.message : '读取失败')}<Button mt="sm" size="xs" variant="light" onClick={() => void query.refetch()}>重新检测</Button></Alert>}
+    {actionNotice && !actionError && <Alert color="teal">{actionNotice}</Alert>}
     {query.isPending && <Text role="status">正在读取 RTK 状态…</Text>}
     {data && !query.isError && <>
       <Paper withBorder radius="lg" p="lg">
-        <Group justify="space-between"><Group><Text fw={700}>RTK</Text><Badge color={data.installed ? 'teal' : 'gray'}>{data.installed ? `已安装 ${data.version || ''}` : '未安装'}</Badge></Group><Group gap="xs"><Button variant="default" size="xs" disabled={!!busy} loading={query.isFetching} onClick={() => void query.refetch()}>刷新</Button>{!data.installed && <Button size="xs" loading={busy === 'install'} disabled={!!busy} onClick={() => void run('install', () => api.installRtk(environment))}>安装 RTK</Button>}</Group></Group>
+        <Group justify="space-between"><Group><Text fw={700}>RTK</Text><Badge color={data.installed ? 'teal' : 'gray'}>{data.installed ? `已安装 ${data.version || ''}` : '未安装'}</Badge></Group><Group gap="xs"><Button variant="default" size="xs" disabled={!!busy} loading={query.isFetching} onClick={() => void query.refetch()}>刷新</Button>{data.installed ? <Button size="xs" variant="light" loading={busy === 'upgrade'} disabled={!!busy} onClick={() => void run('upgrade', () => api.upgradeRtk(environment), (res) => res.detail || 'RTK 升级完成')}>升级 RTK</Button> : <Button size="xs" loading={busy === 'install'} disabled={!!busy} onClick={() => void run('install', () => api.installRtk(environment))}>安装 RTK</Button>}</Group></Group>
         {data.executable && <Text size="xs" c="dimmed" mt="xs" className="rtk-path">{data.executable}</Text>}
         {data.detail && <Alert mt="sm" color="blue">{data.detail}</Alert>}
         {data.installed && <>

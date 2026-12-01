@@ -29,6 +29,8 @@ import { expandSystemMentions } from './systemMentions'
 import { draftStorage, usePersistentDraft } from './draftStorage'
 import { isUnsentError, removeUnsentMessage, restoreUnsentDraft, sendErrorMessage } from './sendFailure'
 import { DraftShelfControl } from './DraftShelfControl'
+import { resolveProjectDraftShelf } from './draftShelfScope'
+import { displaySessionTitle } from '../../components/sessionRailModel'
 import { queueBlockReason } from './queueBlockReason'
 import { VOICE_INPUT_PLUGIN_ID } from '../plugins/builtinPlugins'
 import { extensionRegistry } from '../extensions/extensionRegistry'
@@ -239,6 +241,8 @@ export function ChatComposer({
 }) {
   const queryClient = useQueryClient()
   const draftKey = scopeKey(session.agent_id, session.id)
+  const draftShelfTarget = useMemo(() => resolveProjectDraftShelf(session, agent), [agent, session])
+  const sessionTitleForShelf = useMemo(() => displaySessionTitle(session), [session])
   const { draft, setDraft: updateDraft } = usePersistentDraft(session.agent_id, session.id)
   const commands = useAstrorderStore(useShallow((state) => selectCommands(state, session.agent_id, session.id)))
   const [submitting, setSubmitting] = useState(false)
@@ -307,6 +311,16 @@ export function ChatComposer({
     window.addEventListener('astrorder:send-to-composer', onSendDirect)
     return () => window.removeEventListener('astrorder:send-to-composer', onSendDirect)
   }, [session.agent_id, session.id, updateDraft])
+  useEffect(() => {
+    const onFocusComposer = (event: Event) => {
+      const targetKey = (event as CustomEvent<string>).detail
+      if (!targetKey || targetKey === draftKey) {
+        requestAnimationFrame(() => textareaRef.current?.focus())
+      }
+    }
+    window.addEventListener('astrorder:focus-composer', onFocusComposer)
+    return () => window.removeEventListener('astrorder:focus-composer', onFocusComposer)
+  }, [draftKey])
   const [sessionDragOver, setSessionDragOver] = useState(false)
   const [fileDragOver, setFileDragOver] = useState(false)
   const [outbox] = useState(() => sharedServerOutbox(mobileOutboxStorage))
@@ -366,6 +380,16 @@ export function ChatComposer({
     setPinnedSources([])
     setMultiReviewModalOpen(false)
   }, [session.agent_id, session.id])
+  useEffect(() => {
+    const onOpenMultiReview = (event: Event) => {
+      const targetKey = (event as CustomEvent<string>).detail
+      if (!targetKey || targetKey === draftKey) {
+        setMultiReviewModalOpen(true)
+      }
+    }
+    window.addEventListener('astrorder:open-multi-review', onOpenMultiReview)
+    return () => window.removeEventListener('astrorder:open-multi-review', onOpenMultiReview)
+  }, [draftKey])
   useEffect(() => {
     const onPinSource = (event: Event) => {
       const detail = (event as CustomEvent<{ path?: string; name?: string; ext?: string }>).detail
@@ -1225,8 +1249,12 @@ ${draft.text}` : entry.payload.text)
           </Button>
           <div style={{ position: 'relative', flexShrink: 0 }}>
             <MemoDraftShelfControl
-              key={draftKey}
-              scope={draftKey}
+              key={draftShelfTarget.scope}
+              scope={draftShelfTarget.scope}
+              draftStorageKey={draftKey}
+              legacyScope={draftShelfTarget.isProjectScoped ? draftKey : undefined}
+              projectLabel={draftShelfTarget.isProjectScoped ? draftShelfTarget.label : undefined}
+              sourceSessionTitle={draftShelfTarget.isProjectScoped ? sessionTitleForShelf : undefined}
               hasDraftContent={hasDraftContent}
               getDraft={getCurrentDraft}
               disabled={submitting || voice.status !== 'idle'}

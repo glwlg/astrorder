@@ -359,8 +359,8 @@ func (r *remoteFileSystem) start(ctx context.Context, request Request) (Response
 // ("kex_exchange_identification"), which would surface as a 502 in the file
 // panel even though the target is fine.
 const (
-	remoteStartSlots   = 4
-	remoteStartRetries = 3
+	remoteStartSlots   = 3
+	remoteStartRetries = 4
 )
 
 var remoteSlots sync.Map // key: joined command -> chan struct{}
@@ -378,7 +378,8 @@ func retryableTransport(err error) bool {
 	}
 	text := failure.Detail
 	return strings.Contains(text, "kex_exchange_identification") || strings.Contains(text, "Connection reset") ||
-		strings.Contains(text, "Connection closed by") || strings.Contains(text, "Connection timed out during banner")
+		strings.Contains(text, "Connection closed by") || strings.Contains(text, "Connection timed out during banner") ||
+		strings.Contains(text, "banner exchange") || strings.Contains(text, "unexpected EOF")
 }
 
 func (r *remoteFileSystem) startWithPayload(ctx context.Context, request Request, payload io.Reader) (Response, io.ReadCloser, error) {

@@ -58,8 +58,24 @@ type Handler struct {
 	analyticsCache    map[string]cachedAnalyticsUsage
 	analyticsEpoch    uint64
 
+	agyQuotaMu      sync.Mutex
+	agyQuotaCache   map[string]cachedAgyQuotaSnapshot
+	agyQuotaFlights map[string]*agyQuotaSnapshotFlight
+
 	bgCtx    context.Context
 	bgCancel context.CancelFunc
+}
+
+type cachedAgyQuotaSnapshot struct {
+	raw        antigravityRawQuota
+	freshUntil time.Time
+	staleUntil time.Time
+}
+
+type agyQuotaSnapshotFlight struct {
+	done chan struct{}
+	raw  antigravityRawQuota
+	ok   bool
 }
 
 const (

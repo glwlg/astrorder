@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import { ActionIcon, Tooltip } from '@mantine/core'
 import { PlusIcon, SidebarSimpleIcon } from '../../components/workbenchIcons'
 import { SidecarTabs } from './SidecarTabs'
@@ -13,11 +14,13 @@ interface SidecarHeaderProps {
   onNewPanel?: () => void
   onClose?: () => void
   closeLabel?: string
+  extraAction?: ReactNode
 }
 
 export function SidecarHeader({
   tabs, activeId, dirtyTabs, onSelect, onCloseTab, onNewPanel, onClose,
   closeLabel = '收起工作台',
+  extraAction,
 }: SidecarHeaderProps) {
   return (
     <div className="sidecar-header-bar">
@@ -32,6 +35,7 @@ export function SidecarHeader({
           </Tooltip>
         )}
       </div>
+      {extraAction}
       {onClose && (
         <Tooltip label={closeLabel}>
           <ActionIcon className="sidecar-header-action" variant="subtle"

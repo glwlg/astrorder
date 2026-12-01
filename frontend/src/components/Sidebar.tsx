@@ -1,4 +1,5 @@
 import {
+  ChannelBridgeIcon,
   ChatCircleDotsIcon,
   CpuIcon,
   GearSixIcon,
@@ -150,7 +151,12 @@ function buildSidebarNavItems(pages: ExtensionPageRegistration[]): SidebarNavIte
   for (const page of pages) {
     if (page.showInSidebar === false) continue
     const standardWorkspace = isStandardWorkspacePage(page)
-    const navIcon = page.pluginId === 'colab-compute' ? CpuIcon : (page.icon || PuzzlePieceIcon)
+    const navIcon =
+      page.pluginId === 'colab-compute'
+        ? CpuIcon
+        : page.pluginId === 'im-bridge'
+          ? ChannelBridgeIcon
+          : (page.icon || PuzzlePieceIcon)
     items.push({
       id: extensionPageNavId(page),
       to: resolveExtensionPagePath(page),
@@ -160,7 +166,7 @@ function buildSidebarNavItems(pages: ExtensionPageRegistration[]): SidebarNavIte
       hideInOfficeMode: page.hideInOfficeMode,
       hasSecondaryPanel: page.hasSecondaryPanel,
       source: page.source || 'esm',
-      useDuotoneIcon: standardWorkspace || page.pluginId === 'colab-compute',
+      useDuotoneIcon: standardWorkspace || page.pluginId === 'colab-compute' || page.pluginId === 'im-bridge',
     })
   }
   return items

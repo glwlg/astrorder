@@ -555,10 +555,97 @@
 
 /* Unified Column Widths & Hairline Row Primitives */
 .general-settings-page,
+.about-settings-page,
 .model-gateway-settings {
   max-width: 740px;
   margin: 0 auto;
   padding-bottom: 24px;
+}
+
+.st-about-hero {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  flex-wrap: wrap;
+  padding: 20px 22px;
+  margin-bottom: 20px;
+  border-radius: 12px;
+  background: var(--st-input);
+  border: 1px solid var(--st-hairline);
+  box-shadow: var(--st-card-shadow);
+}
+
+.st-about-hero-main {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-width: 0;
+  flex: 1 1 320px;
+}
+
+.st-about-brand-mark {
+  width: 52px;
+  height: 52px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 13px;
+  background: var(--st-key-face);
+  border: 1px solid var(--st-key-border);
+  border-bottom: 2px solid var(--st-key-bottom);
+  box-shadow: var(--st-key-shadow);
+}
+
+.st-about-hero-copy {
+  min-width: 0;
+}
+
+.st-about-title-line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.st-about-brand-name {
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--st-ink);
+}
+
+.st-about-tagline {
+  font-size: 12.5px;
+  color: var(--st-muted);
+  margin-top: 3px;
+  line-height: 1.45;
+}
+
+.st-about-pill-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+}
+
+.st-about-hero-actions {
+  flex: none;
+}
+
+.st-about-updater-wrap {
+  margin-bottom: 8px;
+}
+
+.st-about-meta-mono {
+  font-family: var(--astr-session-mono-font, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  font-size: 12.5px;
+  font-weight: 550;
+  color: var(--st-ink);
+  white-space: nowrap;
+  flex: none;
 }
 
 .st-setting-row {

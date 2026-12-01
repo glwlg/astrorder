@@ -350,6 +350,9 @@ func (h *handler) rtk(ctx context.Context, w http.ResponseWriter, r *http.Reques
 	case len(parts) == 2 && parts[1] == "install" && r.Method == http.MethodPost:
 		status, err := h.svc.InstallRTK(ctx, id, days)
 		reply(w, status, err)
+	case len(parts) == 2 && parts[1] == "upgrade" && r.Method == http.MethodPost:
+		status, err := h.svc.UpgradeRTK(ctx, id, days)
+		reply(w, status, err)
 	case len(parts) == 3 && parts[1] == "agents" && r.Method == http.MethodPut:
 		var body struct {
 			Enabled *bool `json:"enabled"`

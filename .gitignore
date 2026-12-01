@@ -1,4 +1,5 @@
 node_modules/
+.pnpm-store/
 .codex-tmp/
 frontend/node_modules/
 frontend/dist/

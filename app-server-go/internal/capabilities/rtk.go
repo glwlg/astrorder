@@ -53,6 +53,7 @@ const (
 	hermesRTKPlugin             = "rtk-rewrite"
 	antigravityRTKPlugin        = "rtk"
 	antigravityRTKGeneratedRule = ".agents/rules/antigravity-rtk-rules.md"
+	antigravityRTKStagedPlugin  = ".agents/plugins/rtk"
 	antigravityRTKPluginJSON    = "{\n  \"name\": \"rtk\",\n  \"description\": \"RTK command output compression rules for Google Antigravity\"\n}\n"
 	rtkInstallURL               = "https://raw.githubusercontent.com/rtk-ai/rtk/refs/heads/master/install.sh"
 )
@@ -92,7 +93,7 @@ func rtkFiles(kind string, p envtarget.Paths) []string {
 		return []string{p.Hermes + "/config.yaml", p.Hermes + "/plugins/" + hermesRTKPlugin + "/__init__.py", p.Hermes + "/plugins/" + hermesRTKPlugin + "/plugin.yaml"}
 	case "antigravity":
 		dir := p.Antigravity + "/plugins/" + antigravityRTKPlugin
-		return []string{dir + "/plugin.json", dir + "/rules/AGENTS.md", p.Antigravity + "/config.json"}
+		return []string{dir + "/plugin.json", dir + "/hooks.json", dir + "/rules/AGENTS.md", p.Antigravity + "/config.json"}
 	default:
 		return nil
 	}
@@ -147,19 +148,25 @@ func rtkAgentState(kind string, p envtarget.Paths, files map[string][]byte) RTKA
 	case "antigravity":
 		dir := p.Antigravity + "/plugins/" + antigravityRTKPlugin
 		manifestOK := files[dir+"/plugin.json"] != nil
+		hooksDoc := files[dir+"/hooks.json"]
+		hooksOK := len(hooksDoc) > 0 && strings.Contains(strings.ToLower(string(hooksDoc)), "rtk")
 		rulesDoc := files[dir+"/rules/AGENTS.md"]
 		rulesOK := len(rulesDoc) > 0 && strings.Contains(strings.ToLower(string(rulesDoc)), "rtk")
 		disabledInCfg, err := antigravityRTKDisabledInConfig(files[p.Antigravity+"/config.json"])
 		if err != nil {
 			return RTKAgent{Kind: kind, Name: "Google Antigravity", Supported: true, Detail: "Antigravity 配置无法解析：" + err.Error()}
 		}
-		agent := RTKAgent{Kind: kind, Name: "Google Antigravity", Supported: true, Enabled: manifestOK && rulesOK && !disabledInCfg, Detail: "未启用（全局规则模式）"}
+		agent := RTKAgent{Kind: kind, Name: "Google Antigravity", Supported: true, Enabled: manifestOK && (hooksOK || rulesOK) && !disabledInCfg, Detail: "未启用（全局规则/Hook 插件）"}
 		if agent.Enabled {
-			agent.Detail = "全局规则插件: " + dir
-		} else if manifestOK && rulesOK && disabledInCfg {
+			if hooksOK {
+				agent.Detail = "原生 Hook + 规则插件: " + dir
+			} else {
+				agent.Detail = "全局规则插件: " + dir
+			}
+		} else if manifestOK && (hooksOK || rulesOK) && disabledInCfg {
 			agent.Detail = "未启用（config.json 中已禁用 rtk 插件）"
-		} else if manifestOK || rulesOK {
-			agent.Detail = fmt.Sprintf("未启用（半启用：plugin.json=%t rules/AGENTS.md=%t）", manifestOK, rulesOK)
+		} else if manifestOK || hooksOK || rulesOK {
+			agent.Detail = fmt.Sprintf("未启用（半启用：plugin.json=%t hooks.json=%t rules/AGENTS.md=%t）", manifestOK, hooksOK, rulesOK)
 		}
 		return agent
 	}
@@ -381,15 +388,61 @@ func applyAntigravityRTK(ctx context.Context, env envtarget.Env, exe string, pat
 		return envtarget.Errorf(500, "执行 RTK 指令失败：%s", msg)
 	}
 
-	rulesData, err := env.Read(ctx, stageDir+"/"+antigravityRTKGeneratedRule)
-	if err != nil || len(strings.TrimSpace(string(rulesData))) == 0 {
-		return envtarget.Errorf(500, "RTK 未生成预期的 Antigravity 规则文件（%s）", antigravityRTKGeneratedRule)
-	}
-	if err := env.Write(ctx, pluginDir+"/plugin.json", []byte(antigravityRTKPluginJSON), 0o644); err != nil {
+	stagedPluginManifest := stageDir + "/" + antigravityRTKStagedPlugin + "/plugin.json"
+	stagedPluginHooks := stageDir + "/" + antigravityRTKStagedPlugin + "/hooks.json"
+	stagedPluginRules := stageDir + "/" + antigravityRTKStagedPlugin + "/rules/AGENTS.md"
+	stagedLegacyRule := stageDir + "/" + antigravityRTKGeneratedRule
+
+	stagedFiles, err := env.ReadMany(ctx, []string{
+		stagedPluginManifest,
+		stagedPluginHooks,
+		stagedPluginRules,
+		stagedLegacyRule,
+	})
+	if err != nil {
 		return err
 	}
-	if err := env.Write(ctx, pluginDir+"/rules/AGENTS.md", rulesData, 0o644); err != nil {
-		return err
+
+	manifestData := stagedFiles[stagedPluginManifest]
+	hooksData := stagedFiles[stagedPluginHooks]
+	pluginRulesData := stagedFiles[stagedPluginRules]
+	legacyRulesData := stagedFiles[stagedLegacyRule]
+
+	hasNativeBundle := len(strings.TrimSpace(string(manifestData))) > 0 &&
+		(len(strings.TrimSpace(string(hooksData))) > 0 || len(strings.TrimSpace(string(pluginRulesData))) > 0)
+	hasLegacyRule := len(strings.TrimSpace(string(legacyRulesData))) > 0
+
+	switch {
+	case hasNativeBundle:
+		if err := env.Write(ctx, pluginDir+"/plugin.json", manifestData, 0o644); err != nil {
+			return err
+		}
+		if len(strings.TrimSpace(string(hooksData))) > 0 {
+			if err := env.Write(ctx, pluginDir+"/hooks.json", qualifyAntigravityHookCommand(hooksData, exe), 0o644); err != nil {
+				return err
+			}
+		} else {
+			_ = env.Remove(ctx, pluginDir+"/hooks.json")
+		}
+		if len(strings.TrimSpace(string(pluginRulesData))) > 0 {
+			if err := env.Write(ctx, pluginDir+"/rules/AGENTS.md", pluginRulesData, 0o644); err != nil {
+				return err
+			}
+		}
+	case hasLegacyRule:
+		if err := env.Write(ctx, pluginDir+"/plugin.json", []byte(antigravityRTKPluginJSON), 0o644); err != nil {
+			return err
+		}
+		_ = env.Remove(ctx, pluginDir+"/hooks.json")
+		if err := env.Write(ctx, pluginDir+"/rules/AGENTS.md", legacyRulesData, 0o644); err != nil {
+			return err
+		}
+	default:
+		detail := tail(cleanOutput(result.Stdout, result.Stderr), 300)
+		if detail != "" {
+			return envtarget.Errorf(500, "RTK 未生成预期的 Antigravity 插件/规则文件（%s/plugin.json 或 %s）：%s", antigravityRTKStagedPlugin, antigravityRTKGeneratedRule, detail)
+		}
+		return envtarget.Errorf(500, "RTK 未生成预期的 Antigravity 插件/规则文件（%s/plugin.json 或 %s）", antigravityRTKStagedPlugin, antigravityRTKGeneratedRule)
 	}
 	cfgPath := paths.Antigravity + "/config.json"
 	if disabled, err := antigravityRTKDisabledInConfig(backup[cfgPath]); err == nil && disabled {
@@ -402,6 +455,19 @@ func applyAntigravityRTK(ctx context.Context, env envtarget.Env, exe string, pat
 		}
 	}
 	return nil
+}
+
+var antigravityHookCmdRE = regexp.MustCompile(`("command"\s*:\s*")rtk(\s+hook\s+antigravity")`)
+
+// qualifyAntigravityHookCommand resolves bare `"command": "rtk hook antigravity"` to the
+// discovered absolute POSIX binary path (e.g. `/home/user/.local/bin/rtk hook antigravity`)
+// so Antigravity PreToolUse hooks keep working even in minimal non-interactive SSH PATHs.
+func qualifyAntigravityHookCommand(hooksJSON []byte, exe string) []byte {
+	trimmed := strings.TrimSpace(exe)
+	if !strings.HasPrefix(trimmed, "/") || strings.ContainsAny(trimmed, " \t\r\n\"'\\") {
+		return hooksJSON
+	}
+	return antigravityHookCmdRE.ReplaceAll(hooksJSON, []byte("${1}"+trimmed+"${2}"))
 }
 
 func rtkEnv(kind string, p envtarget.Paths) map[string]string {
@@ -434,6 +500,91 @@ func (s *Service) InstallRTK(ctx context.Context, targetID, days string) (*RTKSt
 		return nil, envtarget.Errorf(500, "%s 上的 RTK 安装未能确认：找不到可运行的 rtk", env.Target().Name)
 	}
 	return s.rtkStatus(ctx, env, days, time.Now())
+}
+
+// UpgradeRTK updates an existing (or missing) rtk binary to the latest release
+// and upgrades an active legacy Antigravity rules-only plugin to native hooks when available.
+func (s *Service) UpgradeRTK(ctx context.Context, targetID, days string) (*RTKStatus, error) {
+	env, err := s.open(ctx, targetID)
+	if err != nil {
+		return nil, err
+	}
+	defer s.lock(env.Target().ID + "|rtk")()
+
+	prevExe, hadPrev := env.Which(ctx, "rtk")
+	prevVer := ""
+	if hadPrev {
+		prevVer = s.rtkVersion(ctx, env, prevExe)
+	}
+
+	paths, pathErr := env.Paths(ctx)
+	var prevAgyFiles map[string][]byte
+	shouldRefreshAntigravity := false
+	if pathErr == nil {
+		agyFiles := rtkFiles("antigravity", paths)
+		if files, readErr := env.ReadMany(ctx, agyFiles); readErr == nil {
+			prevAgyFiles = files
+			state := rtkAgentState("antigravity", paths, files)
+			hooksPath := paths.Antigravity + "/plugins/" + antigravityRTKPlugin + "/hooks.json"
+			if state.Enabled && len(strings.TrimSpace(string(files[hooksPath]))) == 0 {
+				shouldRefreshAntigravity = true
+			}
+		}
+	}
+
+	ctx2, cancel := context.WithTimeout(ctx, 4*time.Minute)
+	defer cancel()
+	if err := s.upgradeRTKBinary(ctx2, env, hadPrev); err != nil {
+		return nil, err
+	}
+
+	exe, found := env.Which(ctx, "rtk")
+	newVer := ""
+	if found {
+		newVer = s.rtkVersion(ctx, env, exe)
+	}
+	if !found || newVer == "" {
+		return nil, envtarget.Errorf(500, "%s 上的 RTK 升级未能确认：找不到可运行的 rtk", env.Target().Name)
+	}
+
+	refreshedAntigravityHooks := false
+	if shouldRefreshAntigravity {
+		syncCtx, syncCancel := context.WithTimeout(ctx, 60*time.Second)
+		syncErr := applyAntigravityRTK(syncCtx, env, exe, paths, []string{"init", "--agent", "antigravity"}, true, prevAgyFiles)
+		syncCancel()
+		if syncErr != nil {
+			for _, file := range rtkFiles("antigravity", paths) {
+				if data, had := prevAgyFiles[file]; had {
+					_ = env.Write(ctx, file, data, 0o644)
+				} else {
+					_ = env.Remove(ctx, file)
+				}
+			}
+		} else {
+			hooksPath := paths.Antigravity + "/plugins/" + antigravityRTKPlugin + "/hooks.json"
+			if hooksData, readErr := env.Read(ctx, hooksPath); readErr == nil && len(strings.TrimSpace(string(hooksData))) > 0 {
+				refreshedAntigravityHooks = true
+			}
+		}
+	}
+
+	status, err := s.rtkStatus(ctx, env, days, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	name := env.Target().Name
+	switch {
+	case prevVer != "" && newVer != prevVer:
+		status.Detail = fmt.Sprintf("%s RTK 已从 %s 升级至 %s", name, prevVer, newVer)
+	case prevVer != "" && newVer == prevVer:
+		status.Detail = fmt.Sprintf("%s RTK 已是最新版本 %s", name, newVer)
+	default:
+		status.Detail = fmt.Sprintf("%s RTK 已更新至 %s", name, newVer)
+	}
+	if refreshedAntigravityHooks {
+		status.Detail += "（已自动同步 Antigravity 原生 Hook 插件）"
+	}
+	return status, nil
 }
 
 const installScript = `set -e
@@ -482,4 +633,45 @@ func (s *Service) installRTKBinary(ctx context.Context, env envtarget.Env) error
 		return envtarget.Errorf(500, "远端安装 RTK 失败：%s", tail(cleanOutput(result.Stderr, result.Stdout), 500))
 	}
 	return nil
+}
+
+func (s *Service) upgradeRTKBinary(ctx context.Context, env envtarget.Env, hadPrev bool) error {
+	if env.IsLocal() && runtime.GOOS == "windows" {
+		if !hadPrev {
+			return s.installRTKBinary(ctx, env)
+		}
+		if _, ok := env.Which(ctx, "winget"); !ok {
+			return envtarget.Errorf(501, "本机没有 winget，无法自动升级 RTK；请手动升级后刷新")
+		}
+		result, err := env.Run(ctx, envtarget.Command{Name: "winget", Args: []string{"upgrade", "--id", "rtk-ai.rtk", "-e", "--accept-source-agreements", "--accept-package-agreements"}})
+		if err != nil {
+			return err
+		}
+		if result.Code != 0 && !wingetAlreadyUpToDate(result) {
+			return envtarget.Errorf(500, "winget 升级 RTK 失败：%s", tail(cleanOutput(result.Stdout, result.Stderr), 500))
+		}
+		return nil
+	}
+	return s.installRTKBinary(ctx, env)
+}
+
+func wingetAlreadyUpToDate(result envtarget.Result) bool {
+	// APPINSTALLER_CLI_ERROR_UPDATE_NOT_APPLICABLE (0x8A15002B)
+	if result.Code == -1978335189 || uint32(result.Code) == 0x8A15002B {
+		return true
+	}
+	combined := strings.ToLower(result.Stdout + "\n" + result.Stderr)
+	for _, needle := range []string{
+		"no available upgrade",
+		"no newer package",
+		"already installed",
+		"找不到可用的升级",
+		"未找到可用的升级",
+		"没有可用的较新程序包",
+	} {
+		if strings.Contains(combined, needle) {
+			return true
+		}
+	}
+	return false
 }

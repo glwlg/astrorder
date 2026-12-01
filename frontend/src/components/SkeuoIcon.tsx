@@ -12,6 +12,7 @@ export type SkeuoIconName =
   | 'digest'
   | 'meetings'
   | 'compute'
+  | 'channels'
   | 'learning'
   | 'sidebar-collapse'
   | 'sidebar-expand'

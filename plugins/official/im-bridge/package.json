@@ -1,0 +1,21 @@
+{
+  "name": "@astrorder-plugin/im-bridge",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Official hybrid ESM plugin for WeChat iLink Bot, DingTalk Stream Bot, and Telegram Bot with direct QR code & image push",
+  "type": "module",
+  "scripts": {
+    "build": "node ../../../scripts/build-official-plugins.mjs --plugin im-bridge"
+  },
+  "peerDependencies": {
+    "@mantine/core": "^9.0.0",
+    "@mantine/notifications": "^9.0.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@astrorder/plugin-sdk": "file:../../../packages/astrorder-plugin-sdk",
+    "typescript": "^7.0.2",
+    "vite": "^8.3.4"
+  }
+}

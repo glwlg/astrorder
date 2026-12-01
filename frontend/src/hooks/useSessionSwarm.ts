@@ -22,6 +22,7 @@ export function useSessionSwarm(
     retry: false,
     refetchOnWindowFocus: false,
     refetchIntervalInBackground: false,
+    structuralSharing: false,
     refetchInterval: idle ? false : (query) => {
       if (!supported) return false
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return false
@@ -60,6 +61,7 @@ export function useSessionSwarmMemberPreview(
     retry: false,
     refetchOnWindowFocus: false,
     refetchIntervalInBackground: false,
+    structuralSharing: false,
     refetchInterval: active && !idle ? () => (typeof document !== 'undefined' && document.visibilityState === 'hidden' ? false : 4000) : false,
   })
 }

@@ -73,6 +73,7 @@ const BUILTIN_VIEWER_CATEGORIES: Record<string, PluginCategory> = {
   'git-worktrees-viewer': 'development',
   'gitlab-ci-viewer': 'development',
   'colab-compute': 'runtime',
+  'im-bridge': 'workspace',
   'diff-viewer': 'development',
   'pdf-viewer': 'office',
   'docx-viewer': 'office',

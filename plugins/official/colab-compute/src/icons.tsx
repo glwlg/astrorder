@@ -98,3 +98,14 @@ export function PlusIcon({ size = 15, className, color = 'currentColor', style }
     </svg>
   )
 }
+
+export function RelaySwapIcon({ size = 14, className, color = 'currentColor', style }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth={1.85} strokeLinecap="round" strokeLinejoin="round" className={className} style={style}>
+      <path d="M16 3l4 4-4 4" />
+      <path d="M20 7H8a4 4 0 0 0-4 4" />
+      <path d="M8 21l-4-4 4-4" />
+      <path d="M4 17h12a4 4 0 0 0 4-4" />
+    </svg>
+  )
+}

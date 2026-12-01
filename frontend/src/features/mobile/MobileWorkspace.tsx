@@ -4,6 +4,7 @@ import { MobileTaskNotices } from './MobileTaskNotices'
 import { notifications } from '@mantine/notifications'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
+  ChannelBridgeIcon,
   ChartLineUpIcon,
   ChatCircleDotsIcon,
   CompassIcon,
@@ -71,6 +72,7 @@ import { usePersistentDraft } from '../chat/draftStorage'
 import { ShadowWorktreesContext, useSessionActiveWorktree } from '../chat/useSessionActiveWorktree'
 import { removeUnsentMessage, restoreUnsentDraft, sendErrorMessage } from '../chat/sendFailure'
 import { DraftShelfControl } from '../chat/DraftShelfControl'
+import { resolveProjectDraftShelf } from '../chat/draftShelfScope'
 import { queueBlockReason } from '../chat/queueBlockReason'
 import { reconcileProjectOrder } from '../../components/projectOrder'
 import { useWorkspacePreferences } from '../../hooks/useWorkspacePreferences'
@@ -872,6 +874,16 @@ export function MobileWorkspace() {
     input.style.height = '38px'
     input.style.height = `${Math.min(140, Math.max(38, input.scrollHeight))}px`
   }, [text, key])
+  useEffect(() => {
+    const onFocusComposer = (event: Event) => {
+      const targetKey = (event as CustomEvent<string>).detail
+      if (!targetKey || targetKey === key) {
+        requestAnimationFrame(() => textarea.current?.focus({ preventScroll: true }))
+      }
+    }
+    window.addEventListener('astrorder:focus-composer', onFocusComposer)
+    return () => window.removeEventListener('astrorder:focus-composer', onFocusComposer)
+  }, [key])
   const [sessionError, setSessionError] = useState<string | null>(null)
   const [submittedCommandId, setSubmittedCommandId] = useState<string | null>(null)
   const submittedCommand = submittedCommandId ? commands.find(c => c.id === submittedCommandId) : undefined
@@ -1765,7 +1777,12 @@ export function MobileWorkspace() {
       ? [{ id: 'backups', label: '备份同步', icon: <HardDrivesIcon size={22} />, active: effectiveBackupsRoute, onSelect: () => openModuleRoute('/mobile/backups') }]
       : []),
     ...dynamicMobilePages.map((page) => {
-      const PageIcon = page.pluginId === 'colab-compute' ? CpuIcon : (page.mobileIcon || page.icon)
+      const PageIcon =
+        page.pluginId === 'colab-compute'
+          ? CpuIcon
+          : page.pluginId === 'im-bridge'
+            ? ChannelBridgeIcon
+            : (page.mobileIcon || page.icon)
       return {
         id: `ext-page:${page.pluginId}:${page.id}`,
         label: page.mobileLabel || page.title,
@@ -2162,13 +2179,30 @@ export function MobileWorkspace() {
         <input hidden ref={fileInput} type="file" multiple onChange={e => { updateFiles([...files, ...Array.from(e.target.files || [])]); e.target.value = '' }} />
           <button aria-label="添加附件" disabled={Boolean(agents[selected?.agent_id || ''] && !agents[selected?.agent_id || '']?.capabilities?.includes('attachments'))} onClick={() => fileInput.current?.click()}><IconPlus size={20} /></button>
           <div className="m-composer-draft">
-            <DraftShelfControl key={`shelf:${key}`} scope={key} draft={draft} disabled={submitting || voice.status !== 'idle'} onError={setSessionError} onReplace={(expected, replacement) => {
-              const current = useAstrorderStore.getState().drafts[key]
-              if (current ? current !== expected : Boolean(expected.text || expected.attachments.length || expected.sessionRefs?.length)) return false
-              setDraft(replacement)
-              textarea.current?.focus({ preventScroll: true })
-              return true
-            }} />
+            {(() => {
+              const shelfTarget = resolveProjectDraftShelf(selected, selectedAgent)
+              const shelfScope = shelfTarget.scope || key
+              return (
+                <DraftShelfControl
+                  key={`shelf:${shelfScope}`}
+                  scope={shelfScope}
+                  draftStorageKey={key}
+                  legacyScope={shelfTarget.isProjectScoped ? key : undefined}
+                  projectLabel={shelfTarget.isProjectScoped ? shelfTarget.label : undefined}
+                  sourceSessionTitle={shelfTarget.isProjectScoped && selected ? displaySessionTitle(selected) : undefined}
+                  draft={draft}
+                  disabled={submitting || voice.status !== 'idle'}
+                  onError={setSessionError}
+                  onReplace={(expected, replacement) => {
+                    const current = useAstrorderStore.getState().drafts[key]
+                    if (current ? current !== expected : Boolean(expected.text || expected.attachments.length || expected.sessionRefs?.length)) return false
+                    setDraft(replacement)
+                    textarea.current?.focus({ preventScroll: true })
+                    return true
+                  }}
+                />
+              )
+            })()}
           </div>
           <MobileVoiceHold scope={key} voice={voice} disabled={!voicePluginEnabled || text.length > 0}><textarea ref={textarea} aria-label="消息内容" enterKeyHint="enter" placeholder={voicePluginEnabled ? '发消息，按住说话…' : '发消息…'} rows={1} value={text} onPaste={event => { const pasted = clipboardFiles(event); if (agents[selected?.agent_id || '']?.kind === 'grok' && pasted.some(f => f.type.startsWith('image/'))) { event.preventDefault(); notify('当前智能体不支持图片附件', 'red'); return } if (pasted.length) { event.preventDefault(); updateFiles([...files, ...pasted]) } }} onKeyDown={handleKeyDown} onChange={e => { setCommandIndex(0); setDismissedMenuText(null); setText(e.target.value) }} /></MobileVoiceHold>
           {voicePluginEnabled && <button aria-label={voice.status === 'recording' || voice.status === 'requesting' ? '停止录音' : voice.status === 'transcribing' ? '正在转写' : '语音消息'} disabled={voice.status === 'transcribing'} onClick={voice.toggle}>{voice.status === 'recording' || voice.status === 'requesting' ? <IconPlayerStop size={19} color="#ef4444" /> : <IconMicrophone size={19} />}</button>}

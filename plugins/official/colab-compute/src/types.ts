@@ -65,8 +65,11 @@ export interface RuntimeInstance {
   bound_session_id?: string
   bound_agent_id?: string
   approx_cu_per_hour?: number
+  rate_measured?: boolean
   idle_release_minutes: number
   auto_guard_enabled: boolean
+  relay_protected?: boolean
+  relay_count?: number
   drive_mounted?: boolean
   drive_mount_path?: string
   drive_cache_path?: string
@@ -133,6 +136,7 @@ export interface ComputeJob {
   session_id?: string
   session_key?: string
   endpoint?: string
+  reused_endpoint?: string
   assigned_gpu?: string
   attempt_count: number
   backoff_sec?: number
@@ -140,6 +144,7 @@ export interface ComputeJob {
   max_wait_minutes: number
   off_peak_only: boolean
   auto_stop_on_complete: boolean
+  relay_protected?: boolean
   idle_release_minutes: number
   notify_session: boolean
   progress_pct: number
@@ -160,6 +165,7 @@ export interface AcceleratorSpec {
   variant: string
   vram_label: string
   approx_cu_per_hour: number
+  rate_measured?: boolean
   recommended_for: string
   high_mem_only: boolean
   scarcity: 'extreme' | 'high' | 'medium' | 'low'
@@ -242,8 +248,32 @@ export interface CreateJobPayload {
   max_wait_minutes?: number
   off_peak_only?: boolean
   auto_stop_on_complete?: boolean
+  relay_protected?: boolean
   idle_release_minutes?: number
   notify_session?: boolean
+}
+
+export interface HandoffRuntimePayload {
+  target_bot_id?: string
+  agent_id?: string
+  session_id?: string
+  session_key?: string
+  title?: string
+  prompt?: string
+  output_dir?: string
+  workspace?: string
+  connection_id?: string
+  reset_kernel?: boolean
+  keep_gpu_alive?: boolean
+}
+
+export interface HandoffRuntimeResponse {
+  ok: boolean
+  runtime: RuntimeInstance
+  job: ComputeJob
+  previous_job_id?: string
+  kernel_reset: boolean
+  kernel_reset_error?: string
 }
 
 export interface ExecResponse {

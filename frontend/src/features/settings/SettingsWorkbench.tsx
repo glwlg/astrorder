@@ -11,6 +11,7 @@ import {
   CpuIcon,
   DesktopIcon,
   GlobeHemisphereWestIcon,
+  InfoIcon,
   KeyboardIcon,
   LightningIcon,
   PlugConnectedIcon,
@@ -50,6 +51,7 @@ const ShortcutSettingsPage = lazy(() => import('../shortcuts/ShortcutSettingsPag
 const IntegrationsSettingsPage = lazy(() => import('../integrations/IntegrationsSettingsPage').then((m) => ({ default: m.IntegrationsSettingsPage })))
 const PluginsPage = lazy(() => import('../plugins/PluginsPage').then((m) => ({ default: m.PluginsPage })))
 const PerfTelemetryPanel = lazy(() => import('./PerfTelemetryPanel').then((m) => ({ default: m.PerfTelemetryPanel })))
+const AboutSettingsPage = lazy(() => import('./AboutSettingsPage').then((m) => ({ default: m.AboutSettingsPage })))
 
 const TAB_ALIASES: Record<string, string> = {
   appearance: 'general',
@@ -57,6 +59,9 @@ const TAB_ALIASES: Record<string, string> = {
   services: 'models',
   perf: 'diagnostics',
   telemetry: 'diagnostics',
+  update: 'about',
+  updates: 'about',
+  version: 'about',
 }
 
 const VALID_SETTINGS_TABS = new Set([
@@ -66,6 +71,7 @@ const VALID_SETTINGS_TABS = new Set([
   'shortcuts',
   'plugins',
   'diagnostics',
+  'about',
   'connections',
   'skills',
   'rtk',
@@ -251,6 +257,9 @@ export function SettingsWorkbench({
             <Tabs.Tab value="diagnostics" leftSection={<ActivityHeartbeatIcon size={18} />}>
               诊断与性能
             </Tabs.Tab>
+            <Tabs.Tab value="about" leftSection={<InfoIcon size={18} />}>
+              关于与更新
+            </Tabs.Tab>
 
             {!isOfficeProfile && (showAdvanced ? (
               <>
@@ -302,6 +311,9 @@ export function SettingsWorkbench({
           </Tabs.Panel>
           <Tabs.Panel value="diagnostics" className="settings-tab-panel" keepMounted={false}>
             <PerfTelemetryPanel />
+          </Tabs.Panel>
+          <Tabs.Panel value="about" className="settings-tab-panel" keepMounted={false}>
+            <AboutSettingsPage />
           </Tabs.Panel>
           {!isOfficeProfile && (
             <>

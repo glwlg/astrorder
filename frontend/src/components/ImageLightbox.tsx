@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { IconChevronLeft, IconChevronRight, IconDownload, IconMinus, IconPlus, IconRefresh, IconX } from '@tabler/icons-react'
+import { IconChevronLeft, IconChevronRight, IconDownload, IconMinus, IconPlus, IconRefresh, IconSend, IconX } from '@tabler/icons-react'
 import { authenticatedApiFetch } from '../api/client'
 import { downloadFile } from '../features/sidecar/fileTransfer'
 import { imageMediaType } from '../features/sidecar/viewers/image/formats'
+import { useImShareTargets } from '../features/imShare/channelShare'
+import { ChannelShareDialogSheet } from './ChannelShareMenu'
 import './imageLightbox.css'
 
 const MIN_SCALE = 1
@@ -106,6 +108,16 @@ export function ImageLightbox({
   const [transform, setTransform] = useState<TransformState>({ scale: 1, tx: 0, ty: 0 })
   const [swipeOffsetX, setSwipeOffsetX] = useState(0)
   const [animating, setAnimating] = useState(false)
+  const [shareSheetOpened, setShareSheetOpened] = useState(false)
+  const { enabled: imShareEnabled } = useImShareTargets(Boolean(activeSrc))
+  const holdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const longPressTriggeredRef = useRef(false)
+  const cancelHoldTimer = useCallback(() => {
+    if (holdTimerRef.current !== null) {
+      clearTimeout(holdTimerRef.current)
+      holdTimerRef.current = null
+    }
+  }, [])
 
   const transformRef = useRef<TransformState>(transform)
   const pointersRef = useRef<Map<number, Point>>(new Map())
@@ -247,6 +259,9 @@ export function ImageLightbox({
 
   // Reset transform & swipe state whenever active image changes.
   useEffect(() => {
+    cancelHoldTimer()
+    longPressTriggeredRef.current = false
+    setShareSheetOpened(false)
     pointersRef.current.clear()
     pinchRef.current = null
     panRef.current = null
@@ -254,7 +269,8 @@ export function ImageLightbox({
     lastTapRef.current = null
     setSwipeOffsetX(0)
     applyTransform({ scale: 1, tx: 0, ty: 0 }, false)
-  }, [activeSrc, applyTransform])
+    return () => cancelHoldTimer()
+  }, [activeSrc, applyTransform, cancelHoldTimer])
 
   // Load image bytes with authentication for /api/v1/* endpoints; pass data:/blob:/http(s) directly.
   useEffect(() => {
@@ -351,7 +367,10 @@ export function ImageLightbox({
 
     if (pointersRef.current.size === 1) {
       hadMultiTouchRef.current = false
+      longPressTriggeredRef.current = false
+      cancelHoldTimer()
       const current = transformRef.current
+      const fromBackdrop = event.target === stage
       panRef.current = {
         startX: event.clientX,
         startY: event.clientY,
@@ -359,13 +378,22 @@ export function ImageLightbox({
         startTy: current.ty,
         moved: false,
         swiping: false,
-        fromBackdrop: event.target === stage,
+        fromBackdrop,
       }
       pinchRef.current = null
+      if (!fromBackdrop && imShareEnabled && event.button === 0) {
+        holdTimerRef.current = setTimeout(() => {
+          holdTimerRef.current = null
+          longPressTriggeredRef.current = true
+          setShareSheetOpened(true)
+          navigator.vibrate?.(20)
+        }, 480)
+      }
       return
     }
 
     if (pointersRef.current.size === 2) {
+      cancelHoldTimer()
       hadMultiTouchRef.current = true
       panRef.current = null
       const [p1, p2] = Array.from(pointersRef.current.values())
@@ -416,6 +444,7 @@ export function ImageLightbox({
       const dy = event.clientY - pan.startY
       if (!pan.moved && Math.hypot(dx, dy) > 6) {
         pan.moved = true
+        cancelHoldTimer()
       }
       if (transformRef.current.scale > MIN_SCALE + 0.001) {
         applyTransform(clampTransform(transformRef.current.scale, pan.startTx + dx, pan.startTy + dy), false)
@@ -428,8 +457,18 @@ export function ImageLightbox({
   }
 
   const handlePointerEnd = (event: React.PointerEvent<HTMLDivElement>) => {
+    cancelHoldTimer()
     if (!pointersRef.current.has(event.pointerId)) return
     pointersRef.current.delete(event.pointerId)
+
+    if (longPressTriggeredRef.current) {
+      if (pointersRef.current.size === 0) {
+        longPressTriggeredRef.current = false
+        panRef.current = null
+        pinchRef.current = null
+      }
+      return
+    }
 
     // Smoothly transition from 2-finger pinch to 1-finger pan without jumping.
     if (pointersRef.current.size === 1) {
@@ -600,6 +639,13 @@ export function ImageLightbox({
               setLoading(false)
               setError('图片解码失败，文件可能已损坏或格式不受支持')
             }}
+            onContextMenu={(event) => {
+              if (!imShareEnabled) return
+              event.preventDefault()
+              event.stopPropagation()
+              cancelHoldTimer()
+              setShareSheetOpened(true)
+            }}
           />
         ) : null}
       </div>
@@ -650,6 +696,17 @@ export function ImageLightbox({
         >
           <IconDownload size={18} aria-hidden="true" />
         </button>
+        {imShareEnabled && (
+          <button
+            type="button"
+            className="m-lightbox-ctrl-btn"
+            aria-label="发送到微信 / 钉钉 / Telegram"
+            title="发送到微信 / 钉钉 / Telegram"
+            onClick={() => setShareSheetOpened(true)}
+          >
+            <IconSend size={18} aria-hidden="true" />
+          </button>
+        )}
         {hasMultiple && (
           <button
             type="button"
@@ -662,6 +719,21 @@ export function ImageLightbox({
           </button>
         )}
       </footer>
+      <ChannelShareDialogSheet
+        opened={shareSheetOpened}
+        title={label}
+        getPayload={() =>
+          activeSrc
+            ? {
+                kind: 'image',
+                sourceUrl: activeSrc,
+                fileName: label === '图片预览' ? 'image.png' : label,
+              }
+            : null
+        }
+        onDownload={handleDownload}
+        onClose={() => setShareSheetOpened(false)}
+      />
     </dialog>
   )
 }

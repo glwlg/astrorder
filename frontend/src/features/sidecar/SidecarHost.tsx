@@ -4,6 +4,8 @@ import { notifications } from '@mantine/notifications'
 import { ActionIcon, Center, Group, Loader, Menu, Tooltip } from '@mantine/core'
 import { IconArrowsExchange, IconCheck, IconFolderSearch, IconQuote } from '@tabler/icons-react'
 import { SidecarHeader } from './SidecarHeader'
+import { ChannelShareButton } from '../../components/ChannelShareMenu'
+import { isShareableArtifact, payloadFromArtifact } from '../imShare/channelShare'
 import { displaySessionTitle } from '../../components/sessionRailModel'
 import { SidecarWelcomeMenu } from './SidecarWelcomeMenu'
 import { SessionDetails } from '../chat/SessionDetails'
@@ -627,6 +629,19 @@ export function SidecarHost({
           onCloseTab={closeTab}
           onNewPanel={() => setActiveTabId('')}
           onClose={surface === 'desktop' ? onCloseSidecar : undefined}
+          extraAction={
+            surface === 'desktop' && activeTab?.type === 'artifact' && activeTab.artifact && isShareableArtifact(activeTab.artifact) ? (
+              <ChannelShareButton
+                className="sidecar-header-action"
+                iconSize={15}
+                tooltip="发送当前文件到微信 / 钉钉 / Telegram"
+                ariaLabel="发送当前文件到微信 / 钉钉 / Telegram"
+                getPayload={() =>
+                  activeTab.artifact ? payloadFromArtifact(activeTab.artifact, stableSession) : null
+                }
+              />
+            ) : undefined
+          }
         />
       )}
 

@@ -96,6 +96,7 @@ export interface StashedDraft {
   id: string
   savedAt: string
   draft: DraftState
+  sourceSessionTitle?: string
 }
 
 // Kept separately from the active draft, so sending or clearing the composer
@@ -136,8 +137,14 @@ const MAX_CACHED_SHELVES = 8
 const revisions = new Map<string, number>()
 const shelfCache = new Map<string, { revision: number; entries: StashedDraft[] }>()
 const legacyMigratedScopes = new Set<string>()
+const remoteLegacyMigratedScopes = new Set<string>()
 const shelfPath = (key: string) => `/draft-shelf?scope=${encodeURIComponent(key)}`
 const shelfMetaPath = (key: string) => `/draft-shelf?scope=${encodeURIComponent(key)}&meta=1`
+
+function notifyShelfChanged(key: string, entries: StashedDraft[]): void {
+  if (typeof window === 'undefined') return
+  window.dispatchEvent(new CustomEvent('astrorder:draft-shelf-changed', { detail: { scope: key, entries } }))
+}
 
 function putShelfCache(key: string, revision: number, entries: StashedDraft[]): void {
   shelfCache.delete(key)
@@ -170,11 +177,52 @@ function decodeEntries(entries: StoredEntry[]): StashedDraft[] {
 }
 
 export const draftShelfStorage = {
-  async load(key: string): Promise<StashedDraft[]> {
+  async load(key: string, legacyKeys?: readonly string[]): Promise<StashedDraft[]> {
     await writes.get(`remote-shelf:${key}`)?.catch(() => undefined)
+    const pendingRemoteLegacyKeys = (legacyKeys || []).filter(
+      (legacyKey) => Boolean(legacyKey) && legacyKey !== key && !remoteLegacyMigratedScopes.has(legacyKey),
+    )
     const legacy = legacyMigratedScopes.has(key) ? [] : await legacyDraftShelfStorage.load(key)
+
+    // Collect any legacy session-level stashed entries (remote SQLite + local IndexedDB)
+    // and seamlessly migrate them into the project-level shelf once.
+    const remoteLegacySources: Array<{ scope: string; revision: number; entries: StoredEntry[]; hadLocal: boolean }> = []
+    for (const legacyKey of pendingRemoteLegacyKeys) {
+      try {
+        const localLegacy = legacyMigratedScopes.has(legacyKey) ? [] : await legacyDraftShelfStorage.load(legacyKey)
+        const legacyMeta = await request<ShelfMetaResponse>(shelfMetaPath(legacyKey))
+        let remoteEntries: StoredEntry[] = []
+        let remoteRevision = legacyMeta.revision
+        if (Array.isArray(legacyMeta.entries)) {
+          remoteEntries = legacyMeta.entries
+        } else if (legacyMeta.count && legacyMeta.count > 0) {
+          const full = await request<ShelfResponse>(shelfPath(legacyKey))
+          remoteEntries = full.entries
+          remoteRevision = full.revision
+        }
+        const localEncoded = localLegacy.length > 0 ? await encodeEntries(localLegacy) : []
+        const combined = [...remoteEntries]
+        for (const item of localEncoded) {
+          if (!combined.some((saved) => saved.id === item.id)) combined.push(item)
+        }
+        if (combined.length > 0) {
+          remoteLegacySources.push({
+            scope: legacyKey,
+            revision: remoteRevision,
+            entries: combined,
+            hadLocal: localLegacy.length > 0,
+          })
+        } else {
+          remoteLegacyMigratedScopes.add(legacyKey)
+          legacyMigratedScopes.add(legacyKey)
+        }
+      } catch {
+        // Non-fatal: leave unmigrated so a later load can retry without losing entries.
+      }
+    }
+
     let result: ShelfResponse | null = null
-    if (legacy.length === 0) {
+    if (legacy.length === 0 && remoteLegacySources.length === 0) {
       legacyMigratedScopes.add(key)
       const meta = await request<ShelfMetaResponse>(shelfMetaPath(key))
       if (Array.isArray(meta.entries)) {
@@ -195,21 +243,48 @@ export const draftShelfStorage = {
     if (!result) {
       result = await request<ShelfResponse>(shelfPath(key))
     }
-    const imported = legacy.filter(row => !result!.entries.some(saved => saved.id === row.id))
-    if (imported.length) {
+
+    const legacyFromLocal = legacy.filter(row => !result!.entries.some(saved => saved.id === row.id))
+    const legacyFromRemote = remoteLegacySources
+      .flatMap(source => source.entries)
+      .filter(row => !result!.entries.some(saved => saved.id === row.id))
+    const mergedImports: StoredEntry[] = [
+      ...(legacyFromLocal.length ? await encodeEntries(legacyFromLocal) : []),
+      ...legacyFromRemote,
+    ].filter((row, idx, arr) => arr.findIndex((item) => item.id === row.id) === idx)
+
+    if (mergedImports.length) {
       try {
-        result = await request<ShelfResponse>(shelfPath(key), { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ revision: result.revision, entries: [...await encodeEntries(imported), ...result.entries] }) })
+        result = await request<ShelfResponse>(shelfPath(key), { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ revision: result.revision, entries: [...mergedImports, ...result.entries] }) })
       } catch (error) {
         // A second tab may have imported first; retain local bytes and let a
         // later load retry if any entries are still missing.
         if (!(error instanceof ApiError) || error.status !== 409) throw error
         result = await request<ShelfResponse>(shelfPath(key))
-        if (imported.some(row => !result!.entries.some(saved => saved.id === row.id))) throw error
+        if (mergedImports.some(row => !result!.entries.some(saved => saved.id === row.id))) throw error
       }
     }
     if (legacy.length) {
       await legacyDraftShelfStorage.save(key, [])
       legacyMigratedScopes.add(key)
+    }
+    for (const source of remoteLegacySources) {
+      try {
+        if (source.entries.length > 0) {
+          await request<ShelfResponse>(shelfPath(source.scope), {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ revision: source.revision, entries: [] }),
+          })
+        }
+        if (source.hadLocal) {
+          await legacyDraftShelfStorage.save(source.scope, [])
+        }
+        remoteLegacyMigratedScopes.add(source.scope)
+        legacyMigratedScopes.add(source.scope)
+      } catch {
+        // Already safely copied into project shelf; duplicate IDs are deduplicated if retried.
+      }
     }
     revisions.set(key, result.revision)
     const decoded = decodeEntries(result.entries)
@@ -223,6 +298,7 @@ export const draftShelfStorage = {
       const result = await request<ShelfResponse>(shelfPath(key), { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ revision, entries: await encodeEntries(entries) }) })
       revisions.set(key, result.revision)
       putShelfCache(key, result.revision, entries)
+      notifyShelfChanged(key, entries)
     })
   },
 }

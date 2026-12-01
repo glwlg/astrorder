@@ -69,6 +69,9 @@ import { WorkspaceChangesPanel } from './WorkspaceChangesPanel'
 import { SessionCheckpointsPanel } from './SessionCheckpointsPanel'
 import { ShadowWorktreesContext, useSessionActiveWorktree } from './useSessionActiveWorktree'
 import { SessionWorktreeBanner } from './SessionWorktreeBanner'
+import { AgentCollabStage } from './AgentCollabStage'
+
+const COLLAB_STAGE_COLLAPSED_KEY = 'astrorder:collab_stage_collapsed'
 
 
 const NO_COMMANDS: Command[] = []
@@ -142,24 +145,31 @@ function ChatPageBody() {
   const queryClient = useQueryClient()
   const navigate = useNavigate()
   const sessions = useAstrorderStore(useShallow(selectSessions))
-  const rawSessionsMap = useAstrorderStore((state) => state.sessions)
+  const allSessionsMap = useAstrorderStore((state) => state.sessions)
+  const allSessions = useMemo(() => Object.values(allSessionsMap), [allSessionsMap])
   const agents = useAstrorderStore((state) => state.agents)
   const forceWelcome = Boolean((location.state as { welcome?: boolean } | null)?.welcome)
+  const decodedSessionId = sessionId ? decodeURIComponent(sessionId) : undefined
+  const requestedAgent = searchParams.get('agent_id')
+  const directHiddenSession = useAstrorderStore((state) =>
+    !forceWelcome && decodedSessionId && requestedAgent
+      ? (state.sessions[scopeKey(requestedAgent, decodedSessionId)] ?? null)
+      : null,
+  )
   const selected = useMemo(() => {
-    const decoded = sessionId ? decodeURIComponent(sessionId) : undefined
-    const requestedAgent = searchParams.get('agent_id')
-    const visible = resolveSession(sessions, decoded, requestedAgent, forceWelcome)
+    const visible = resolveSession(sessions, decodedSessionId, requestedAgent, forceWelcome)
     if (visible) return visible
     // Allow direct navigation into hidden Swarm / subagent child sessions (`ephemeral: true`).
-    if (!forceWelcome && decoded && requestedAgent) {
-      return rawSessionsMap[scopeKey(requestedAgent, decoded)] ?? null
-    }
-    return null
-  }, [forceWelcome, rawSessionsMap, searchParams, sessionId, sessions])
-  const selectedLiveActivityAt = useAstrorderStore((state) => (
-    selected ? state.liveActivityAt[scopeKey(selected.agent_id, selected.id)] : undefined
-  ))
-  void selectedLiveActivityAt
+    return directHiddenSession
+  }, [decodedSessionId, directHiddenSession, forceWelcome, requestedAgent, sessions])
+  const selectedHasLiveActivity = useAstrorderStore((state) => {
+    if (!selected) return false
+    const at = state.liveActivityAt[scopeKey(selected.agent_id, selected.id)]
+    if (typeof at !== 'number') return false
+    const age = Date.now() - at
+    return age >= 0 && age < 15_000
+  })
+  void selectedHasLiveActivity
   const isOfficeMode = useIsOfficeExperience(selected)
 
   const sessionUsage = useQuery({ queryKey: ['astrorder', 'session_usage', selected?.id, selected?.agent_id], queryFn: () => selected ? api.getSessionUsage(selected.id, selected.agent_id) : Promise.reject(), enabled: Boolean(selected), retry: false, staleTime: 0, refetchOnWindowFocus: false })
@@ -193,9 +203,30 @@ function ChatPageBody() {
   const switchSession = useSidecarStore((state) => state.switchSession)
   const sidecarWidth = useSidecarStore((state) => state.sidecarWidth)
   const setSidecarWidth = useSidecarStore((state) => state.setSidecarWidth)
-  const [changesOpened, { toggle: toggleChanges, close: closeChanges }] = useDisclosure(false)
+  const [changesOpened, { open: openChanges, toggle: toggleChanges, close: closeChanges }] = useDisclosure(false)
   const [isResizing, setIsResizing] = useState(false)
+  const [collabStageCollapsed, setCollabStageCollapsed] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem(COLLAB_STAGE_COLLAPSED_KEY) === '1'
+    } catch {
+      return false
+    }
+  })
+  const toggleCollabStage = useCallback(() => {
+    setCollabStageCollapsed((prev) => {
+      const next = !prev
+      try {
+        window.localStorage.setItem(COLLAB_STAGE_COLLAPSED_KEY, next ? '1' : '0')
+      } catch {
+        // Ignore storage errors in privacy-restricted contexts.
+      }
+      return next
+    })
+  }, [])
+  const wideViewportForCollab = useMediaQuery('(min-width: 1260px)', false, { getInitialValueInEffect: false })
   const showRightPanel = detailsPinned || sidecarOpen
+  const renderCollabStage = !isOfficeMode && !showRightPanel && wideViewportForCollab
+  const showCollabStage = renderCollabStage && !collabStageCollapsed
   const toggleRightPanel = () => {
     if (showRightPanel) {
       setDetailsPinned(false)
@@ -343,7 +374,7 @@ function ChatPageBody() {
   }, [agents, selected])
 
   const background = useBackgroundProcesses(selected, !isOfficeMode && Boolean(agent && ['hermes', 'codex'].includes(agent.kind)))
-  const sessionSwarm = useSessionSwarm(selected, agent, !isOfficeMode && changesOpened)
+  const sessionSwarm = useSessionSwarm(selected, agent, !isOfficeMode && (changesOpened || showCollabStage))
   const sessionSchedules = useSessionSchedules(isOfficeMode ? null : selected)
   const sessionCheckpoints = useSessionCheckpoints(selected, Boolean(selected?.workspace) && !isOfficeMode)
   const enabledScheduleCount = useMemo(
@@ -662,7 +693,7 @@ function ChatPageBody() {
           </div>
       <div
         ref={layoutRef}
-        className={`chat-layout${showRightPanel ? ' has-details' : ''}`}
+        className={`chat-layout${showRightPanel ? ' has-details' : showCollabStage ? ' has-collab-stage' : ''}`}
         style={{
           gridTemplateColumns: showRightPanel ? `minmax(0, 1fr) ${sidecarWidth}%` : undefined,
         }}
@@ -735,6 +766,48 @@ function ChatPageBody() {
           </PerfProfiler>
           </SessionComposerGate>
         </section>
+        {renderCollabStage && (
+          <AgentCollabStage
+            session={activeWorktreeState.effectiveSession ?? selected}
+            agent={agent}
+            agents={agents}
+            allSessions={allSessions}
+            tasks={tasks}
+            messages={messages}
+            swarm={sessionSwarm.data}
+            swarmSupported={showSwarmPanel}
+            swarmFetching={sessionSwarm.isFetching}
+            collapsed={collabStageCollapsed}
+            onToggleCollapsed={toggleCollabStage}
+            onRefreshSwarm={() => void sessionSwarm.refetch()}
+            onOpenSession={(aid, sid) => navigate(`/chat/${encodeURIComponent(sid)}?agent_id=${encodeURIComponent(aid)}`)}
+            onOpenTask={(taskId) => {
+              const target = tasks.find((t) => t.id === taskId)
+              if (!target) return
+              setTaskSelection({ id: target.id, agent_id: target.agent_id, session_id: target.session_id })
+              openTaskDetails()
+            }}
+            onOpenAgentGraph={
+              isViewerEnabled(AGENT_GRAPH_VIEWER_PLUGIN_ID)
+                ? () => useSidecarStore.getState().openAgentGraph(selected.id, selected.agent_id, selected.title || undefined, selected.connection_id || undefined)
+                : undefined
+            }
+            onOpenBlackboard={
+              isViewerEnabled(BLACKBOARD_VIEWER_PLUGIN_ID)
+                ? () => useSidecarStore.getState().openBlackboard(selected.id, selected.agent_id, selected.connection_id || undefined)
+                : undefined
+            }
+            onOpenSwarmPanel={showSwarmPanel ? openChanges : undefined}
+            onOpenMultiReview={() => {
+              const effective = activeWorktreeState.effectiveSession ?? selected
+              window.dispatchEvent(
+                new CustomEvent('astrorder:open-multi-review', {
+                  detail: scopeKey(effective.agent_id, effective.id),
+                }),
+              )
+            }}
+          />
+        )}
         <aside
           id="session-sidecar"
           className="desktop-details"

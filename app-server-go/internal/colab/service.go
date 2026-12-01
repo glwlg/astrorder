@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"math/rand/v2"
 	"mime"
 	"net/http"
@@ -24,10 +25,20 @@ import (
 	"astrorder.dev/app-server/internal/targetfs"
 )
 
+type persistedRuntimeMeta struct {
+	CreatedAt      string `json:"created_at,omitempty"`
+	RelayProtected bool   `json:"relay_protected,omitempty"`
+	RelayCount     int    `json:"relay_count,omitempty"`
+	DriveMounted   bool   `json:"drive_mounted,omitempty"`
+	DriveCachePath string `json:"drive_cache_path,omitempty"`
+}
+
 type persistedState struct {
-	Version  int          `json:"version"`
-	Settings Settings     `json:"settings"`
-	Jobs     []ComputeJob `json:"jobs,omitempty"`
+	Version       int                             `json:"version"`
+	Settings      Settings                        `json:"settings"`
+	Jobs          []ComputeJob                    `json:"jobs,omitempty"`
+	RuntimeMeta   map[string]persistedRuntimeMeta `json:"runtime_meta,omitempty"`
+	ObservedRates map[string]float64              `json:"observed_rates,omitempty"`
 }
 
 // Service manages Google Colab OAuth credentials, quota telemetry, active runtimes,
@@ -45,10 +56,13 @@ type Service struct {
 	mu                 sync.Mutex
 	notifier           SessionNotifier
 	botDispatcher      BotDispatcher
+	eventPublisher     EventPublisher
 	settings           Settings
 	account            AccountStatus
 	quota              *QuotaInfo
 	runtimes           map[string]*RuntimeInstance
+	runtimeMeta        map[string]persistedRuntimeMeta
+	observedRates      map[string]float64
 	runtimeCancels     map[string]context.CancelFunc
 	jobs               map[string]*ComputeJob
 	jobOrder           []string
@@ -78,8 +92,11 @@ func NewService(opts Options) *Service {
 		parentCancel:       cancel,
 		notifier:           opts.SessionNotifier,
 		botDispatcher:      opts.BotDispatcher,
+		eventPublisher:     opts.EventPublisher,
 		settings:           DefaultSettings(),
 		runtimes:           map[string]*RuntimeInstance{},
+		runtimeMeta:        map[string]persistedRuntimeMeta{},
+		observedRates:      map[string]float64{},
 		runtimeCancels:     map[string]context.CancelFunc{},
 		jobs:               map[string]*ComputeJob{},
 		jobCancels:         map[string]context.CancelFunc{},
@@ -119,6 +136,16 @@ func (s *Service) SetBotDispatcher(d BotDispatcher) {
 	}
 	s.mu.Lock()
 	s.botDispatcher = d
+	s.mu.Unlock()
+}
+
+// SetEventPublisher binds Astrorder's global EventHub for native notifications (Dynamic Island / Desktop / Push).
+func (s *Service) SetEventPublisher(p EventPublisher) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.eventPublisher = p
 	s.mu.Unlock()
 }
 
@@ -228,6 +255,20 @@ func (s *Service) loadPersistedState(ctx context.Context) {
 		changed = true
 	}
 	s.settings = ps.Settings
+	if len(ps.RuntimeMeta) > 0 {
+		for ep, meta := range ps.RuntimeMeta {
+			if clean := strings.TrimSpace(ep); clean != "" {
+				s.runtimeMeta[clean] = meta
+			}
+		}
+	}
+	if len(ps.ObservedRates) > 0 {
+		for acc, rate := range ps.ObservedRates {
+			if clean := strings.ToUpper(strings.TrimSpace(acc)); clean != "" && rate > 0 {
+				s.observedRates[clean] = rate
+			}
+		}
+	}
 	now := time.Now().UTC()
 	for _, j := range ps.Jobs {
 		cp := j
@@ -392,10 +433,24 @@ func (s *Service) persistStateLocked() {
 			jobs = append(jobs, cp)
 		}
 	}
+	metaCopy := make(map[string]persistedRuntimeMeta, len(s.runtimeMeta))
+	for ep, m := range s.runtimeMeta {
+		if strings.TrimSpace(ep) != "" {
+			metaCopy[ep] = m
+		}
+	}
+	ratesCopy := make(map[string]float64, len(s.observedRates))
+	for acc, r := range s.observedRates {
+		if strings.TrimSpace(acc) != "" && r > 0 {
+			ratesCopy[acc] = r
+		}
+	}
 	ps := persistedState{
-		Version:  2,
-		Settings: s.settings,
-		Jobs:     jobs,
+		Version:       2,
+		Settings:      s.settings,
+		Jobs:          jobs,
+		RuntimeMeta:   metaCopy,
+		ObservedRates: ratesCopy,
 	}
 	raw, err := json.Marshal(ps)
 	if err != nil {
@@ -545,6 +600,426 @@ func (s *Service) SetRuntimeIdleGuard(endpoint string, idleMinutes int) (*Runtim
 	return &cp, nil
 }
 
+func (s *Service) recordRuntimeMetaLocked(rt *RuntimeInstance) {
+	if rt == nil || strings.TrimSpace(rt.Endpoint) == "" {
+		return
+	}
+	prev := s.runtimeMeta[rt.Endpoint]
+	if rt.CreatedAt != "" {
+		prev.CreatedAt = rt.CreatedAt
+	}
+	prev.RelayProtected = rt.RelayProtected
+	if rt.RelayCount > prev.RelayCount {
+		prev.RelayCount = rt.RelayCount
+	}
+	if rt.DriveMounted {
+		prev.DriveMounted = true
+		if rt.DriveCachePath != "" {
+			prev.DriveCachePath = rt.DriveCachePath
+		}
+	}
+	s.runtimeMeta[rt.Endpoint] = prev
+}
+
+// SetRuntimeRelayProtected toggles multi-Bot relay stop protection on a live GPU runtime.
+// When enabled, Agent/Bot `colab-compute stop` capability calls will NOT release this GPU
+// (unless force=true), ensuring a scarce GPU stays alive for the next Bot in the relay.
+func (s *Service) SetRuntimeRelayProtected(endpoint string, protected bool) (*RuntimeInstance, error) {
+	ep := strings.TrimSpace(endpoint)
+	if ep == "" {
+		return nil, fmt.Errorf("%w: endpoint is required", ErrInvalid)
+	}
+	nowStr := time.Now().UTC().Format(time.RFC3339)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	rt, ok := s.runtimes[ep]
+	if !ok {
+		return nil, fmt.Errorf("%w: runtime %q not found", ErrNotFound, ep)
+	}
+	rt.RelayProtected = protected
+	rt.LastActiveAt = nowStr
+	if rt.BoundJobID != "" {
+		if j, exists := s.jobs[rt.BoundJobID]; exists && !j.State.IsTerminal() {
+			j.RelayProtected = protected
+			if protected {
+				j.AutoStopOnComplete = false
+				appendJobLogLocked(j, "info", fmt.Sprintf("已为 %s 开启「多 Bot 接力防误关保护」：Bot 调用 stop 将被跳过，仅允许用户在算力台手动释放", ep))
+			} else {
+				appendJobLogLocked(j, "info", fmt.Sprintf("已关闭 %s 的「多 Bot 接力防误关保护」：允许 Bot 完成后自行释放 GPU", ep))
+			}
+			j.UpdatedAt = nowStr
+		}
+	}
+	s.recordRuntimeMetaLocked(rt)
+	s.persistStateLocked()
+	cp := *rt
+	cp.proxyToken = ""
+	if rt.Telemetry != nil {
+		t := *rt.Telemetry
+		cp.Telemetry = &t
+	}
+	if len(rt.DriveCachedModels) > 0 {
+		cp.DriveCachedModels = append([]DriveModelEntry(nil), rt.DriveCachedModels...)
+	}
+	return &cp, nil
+}
+
+// HandoffRuntime hands an already-running Colab GPU runtime to another specialist Bot or
+// existing Agent session without releasing or re-acquiring the GPU, optionally restarting
+// the remote Jupyter kernel to clear previous VRAM while preserving Google Drive & disk files.
+func (s *Service) HandoffRuntime(ctx context.Context, endpoint string, req HandoffRuntimeRequest) (*HandoffRuntimeResult, error) {
+	rt, err := s.resolveRuntimeWithProxy(ctx, endpoint)
+	if err != nil {
+		return nil, err
+	}
+
+	targetBotID := strings.TrimSpace(req.TargetBotID)
+	targetBotName := ""
+	agentID, sessionID := normalizeSessionTarget(req.AgentID, req.SessionID, req.SessionKey)
+	workspace := strings.TrimSpace(req.Workspace)
+	connID := strings.TrimSpace(req.ConnectionID)
+
+	if targetBotID != "" {
+		s.mu.Lock()
+		dispatcher := s.botDispatcher
+		s.mu.Unlock()
+		if dispatcher == nil {
+			return nil, fmt.Errorf("%w: 当前服务未启用专业 Bot 派单能力，请改选现有会话", ErrInvalid)
+		}
+		if botsList, bErr := dispatcher.ListBots(ctx); bErr == nil {
+			matched := false
+			for _, b := range botsList {
+				if strings.EqualFold(b.ID, targetBotID) || strings.EqualFold(b.Slug, targetBotID) || strings.EqualFold(b.Name, targetBotID) {
+					targetBotID = b.ID
+					targetBotName = b.Name
+					if workspace == "" && strings.TrimSpace(b.Workspace) != "" {
+						workspace = strings.TrimSpace(b.Workspace)
+					}
+					if connID == "" && strings.TrimSpace(b.ConnectionID) != "" {
+						connID = strings.TrimSpace(b.ConnectionID)
+					}
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				return nil, fmt.Errorf("%w: 未找到目标 Bot %q", ErrNotFound, targetBotID)
+			}
+		}
+	}
+
+	if (workspace == "" || agentID == "") && sessionID != "" && s.options.Store != nil {
+		var sess map[string]any
+		if agentID != "" {
+			sess, _ = s.options.Store.GetSession(ctx, agentID, sessionID)
+		} else {
+			sess, _ = s.options.Store.FindSessionByID(ctx, sessionID)
+		}
+		if sess != nil {
+			if workspace == "" {
+				workspace, _ = sess["workspace"].(string)
+			}
+			if connID == "" {
+				connID, _ = sess["connection_id"].(string)
+			}
+			if agentID == "" {
+				agentID, _ = sess["agent_id"].(string)
+			}
+		}
+	}
+	sessionKey := ""
+	if agentID != "" && sessionID != "" {
+		sessionKey = agentID + "::" + sessionID
+	}
+	if targetBotID == "" && sessionKey == "" {
+		return nil, fmt.Errorf("%w: 交接 GPU 必须选择一个目标 Bot 或现有会话", ErrInvalid)
+	}
+
+	resetKernel := true
+	if req.ResetKernel != nil {
+		resetKernel = *req.ResetKernel
+	}
+	keepAlive := true
+	if req.KeepGPUAlive != nil {
+		keepAlive = *req.KeepGPUAlive
+	}
+
+	// Step 1: Optionally restart the remote Jupyter kernel to free VRAM held by the previous Bot,
+	// while preserving mounted Google Drive cache and /content disk files.
+	kernelReset := false
+	kernelResetErr := ""
+	if resetKernel {
+		resetCtx, cancel := context.WithTimeout(ctx, 35*time.Second)
+		if _, rErr := s.ResetKernel(resetCtx, rt.Endpoint, "restart"); rErr != nil {
+			kernelResetErr = rErr.Error()
+		} else {
+			kernelReset = true
+		}
+		cancel()
+	}
+
+	// Step 2: Best-effort telemetry probe so the incoming Bot sees clean VRAM state.
+	var tele *GPUTelemetry
+	probeCtx, probeCancel := context.WithTimeout(ctx, 12*time.Second)
+	if freshRT, rErr := s.resolveRuntimeWithProxy(probeCtx, rt.Endpoint); rErr == nil {
+		if probed, kid, pErr := s.jupyter.ProbeGPU(probeCtx, freshRT.ProxyURL, freshRT.proxyToken, freshRT.KernelID); pErr == nil && probed != nil {
+			tele = probed
+			s.updateRuntimeTelemetry(rt.Endpoint, kid, probed)
+		}
+	}
+	probeCancel()
+
+	nowStr := time.Now().UTC().Format(time.RFC3339)
+	title := strings.TrimSpace(req.Title)
+	if title == "" {
+		if targetBotName != "" {
+			title = fmt.Sprintf("接力复用 %s · Bot「%s」", rt.Accelerator, targetBotName)
+		} else {
+			title = fmt.Sprintf("接力复用 %s 算力任务", rt.Accelerator)
+		}
+	}
+	prompt := strings.TrimSpace(req.Prompt)
+	outputDir := strings.TrimSpace(req.OutputDir)
+	if outputDir == "" {
+		outputDir = "output"
+	}
+
+	nextTargetLabel := firstNonEmpty(targetBotName, targetBotID, sessionID)
+
+	s.mu.Lock()
+	curRT, exists := s.runtimes[rt.Endpoint]
+	if !exists {
+		s.mu.Unlock()
+		return nil, fmt.Errorf("%w: active colab runtime %q not found", ErrNotFound, rt.Endpoint)
+	}
+	prevJobID := curRT.BoundJobID
+	prevRelayCount := curRT.RelayCount
+	if prevRelayCount <= 0 {
+		if prevJobID != "" {
+			prevRelayCount = 1
+		}
+	}
+	nextRelayCount := prevRelayCount + 1
+
+	// Complete the previous non-terminal job on this GPU without releasing the runtime.
+	if prevJobID != "" {
+		if prevJob, hasPrev := s.jobs[prevJobID]; hasPrev && !prevJob.State.IsTerminal() {
+			prevJob.State = JobStateCompleted
+			prevJob.ProgressPct = 100
+			prevJob.StageLabel = fmt.Sprintf("已交接给下一棒（%s）· 保留 GPU", nextTargetLabel)
+			prevJob.CompletedAt = nowStr
+			prevJob.UpdatedAt = nowStr
+			appendJobLogLocked(prevJob, "ok", fmt.Sprintf("已将 %s (%s) 交接给下一棒「%s」（保留实例继续复用，未释放）", curRT.Accelerator, curRT.Endpoint, nextTargetLabel))
+		}
+	}
+
+	driveDir := s.settings.DriveCacheDir
+	if strings.HasPrefix(curRT.DriveCachePath, "/content/drive/") {
+		driveDir = "/" + strings.TrimPrefix(curRT.DriveCachePath, "/content/drive/")
+	}
+
+	newJob := &ComputeJob{
+		ID:                 "colab-" + randomHex(6),
+		Title:              title,
+		Mode:               "agent_managed",
+		Template:           "custom",
+		State:              JobStateRunning,
+		GPUPriority:        []string{curRT.Accelerator},
+		HighMem:            strings.Contains(strings.ToLower(curRT.MachineShape), "high"),
+		MountDrive:         curRT.DriveMounted,
+		DriveCacheDir:      driveDir,
+		DriveMounted:       curRT.DriveMounted,
+		Prompt:             prompt,
+		OutputDir:          outputDir,
+		Workspace:          workspace,
+		ConnectionID:       connID,
+		TargetBotID:        targetBotID,
+		TargetBotName:      targetBotName,
+		AgentID:            agentID,
+		SessionID:          sessionID,
+		SessionKey:         sessionKey,
+		Endpoint:           curRT.Endpoint,
+		ReusedEndpoint:     curRT.Endpoint,
+		AssignedGPU:        curRT.Accelerator,
+		AutoStopOnComplete: !keepAlive,
+		RelayProtected:     keepAlive,
+		IdleReleaseMinutes: curRT.IdleReleaseMinutes,
+		NotifySession:      true,
+		ProgressPct:        100,
+		StageLabel:         fmt.Sprintf("已接力复用 %s（第 %d 棒）", curRT.Accelerator, nextRelayCount),
+		CreatedAt:          nowStr,
+		StartedAt:          nowStr,
+		UpdatedAt:          nowStr,
+	}
+	appendJobLogLocked(newJob, "ok", fmt.Sprintf("直接复用在线 %s (%s) · 第 %d 棒交接 · 防 Bot 误关: %v", curRT.Accelerator, curRT.Endpoint, nextRelayCount, keepAlive))
+	if resetKernel {
+		if kernelReset {
+			appendJobLogLocked(newJob, "ok", "交接前已重启远端 Jupyter Kernel 释放上一棒显存（Drive 挂载与磁盘文件完整保留）")
+		} else if kernelResetErr != "" {
+			appendJobLogLocked(newJob, "warn", fmt.Sprintf("交接前重启 Kernel 未完成（将继续交接，可在需要时手动 restart_kernel）：%s", kernelResetErr))
+		}
+	}
+
+	s.jobs[newJob.ID] = newJob
+	s.jobOrder = append(s.jobOrder, newJob.ID)
+
+	curRT.BoundJobID = newJob.ID
+	curRT.BoundJobTitle = newJob.Title
+	curRT.BoundBotName = targetBotName
+	curRT.BoundSessionID = sessionID
+	curRT.BoundAgentID = agentID
+	curRT.RelayProtected = keepAlive
+	curRT.RelayCount = nextRelayCount
+	curRT.LastActiveAt = nowStr
+	s.recordRuntimeMetaLocked(curRT)
+	s.persistStateLocked()
+
+	dispatcher := s.botDispatcher
+	rtSnapshot := *curRT
+	rtSnapshot.proxyToken = ""
+	if curRT.Telemetry != nil {
+		t := *curRT.Telemetry
+		rtSnapshot.Telemetry = &t
+		if tele == nil {
+			tele = &t
+		}
+	}
+	if len(curRT.DriveCachedModels) > 0 {
+		rtSnapshot.DriveCachedModels = append([]DriveModelEntry(nil), curRT.DriveCachedModels...)
+	}
+	jobCopy := *newJob
+	s.mu.Unlock()
+
+	teleLine := ""
+	if tele != nil {
+		teleLine = fmt.Sprintf("%s (VRAM %.1f / %.1f GB · Util %.0f%%)", tele.GPUName, float64(tele.VRAMUsedMB)/1024.0, float64(tele.VRAMTotalMB)/1024.0, tele.GPUUtilPct)
+	}
+	driveLine := "未挂载（如需要可调 mount_drive 挂载）"
+	if rtSnapshot.DriveMounted {
+		driveLine = fmt.Sprintf("已挂载且就绪：%s（HF_HOME / TORCH_HOME / MODELSCOPE_CACHE 已指向此目录）", firstNonEmpty(rtSnapshot.DriveCachePath, "/content/drive/MyDrive/astrorder-models"))
+		if len(rtSnapshot.DriveCachedModels) > 0 {
+			parts := make([]string, 0, len(rtSnapshot.DriveCachedModels))
+			for _, m := range rtSnapshot.DriveCachedModels {
+				parts = append(parts, fmt.Sprintf("%s (%.1f GB)", m.Name, m.SizeGB))
+			}
+			driveLine += " · 已有缓存：" + strings.Join(parts, ", ")
+		}
+	}
+
+	brief := buildGPUHandoffBrief(&jobCopy, &rtSnapshot, teleLine, driveLine)
+	if kernelReset {
+		brief = strings.Replace(brief, "### 算力环境信息\n", "### 算力环境信息\n- 交接模式：多 Bot 接力复用（已重启远端 Kernel 清空上一棒显存，Google Drive 缓存与磁盘文件已保留）\n", 1)
+	}
+
+	// Step 3: Dispatch to target Bot OR wake target session.
+	targetPath := PagePath
+	if targetBotID != "" {
+		if dispatcher == nil {
+			return nil, fmt.Errorf("%w: 当前服务未启用专业 Bot 派单能力", ErrInvalid)
+		}
+		dispatchCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		res, dErr := dispatcher.DispatchBot(dispatchCtx, BotDispatchRequest{
+			Bot:                targetBotID,
+			Title:              fmt.Sprintf("[Colab %s 接力] %s", rtSnapshot.Accelerator, newJob.Title),
+			Prompt:             brief,
+			OperationID:        "colab-handoff-" + newJob.ID,
+			CallerWorkspace:    workspace,
+			CallerConnectionID: connID,
+		})
+		cancel()
+		if dErr != nil {
+			s.mu.Lock()
+			if j, ok := s.jobs[newJob.ID]; ok {
+				j.LastError = fmt.Sprintf("Bot 接力派单失败：%v", dErr)
+				j.StageLabel = fmt.Sprintf("接力复用 %s · Bot 派单失败（可重试）", rtSnapshot.Accelerator)
+				j.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+				appendJobLogLocked(j, "error", j.LastError)
+				s.persistStateLocked()
+			}
+			s.mu.Unlock()
+			return nil, fmt.Errorf("派单给 Bot「%s」失败：%w", firstNonEmpty(targetBotName, targetBotID), dErr)
+		}
+
+		botDisplay := firstNonEmpty(res.BotName, targetBotName, targetBotID)
+		s.mu.Lock()
+		if j, ok := s.jobs[newJob.ID]; ok {
+			j.TargetBotName = botDisplay
+			j.DispatchedBotJobID = res.BotJobID
+			j.DispatchedSessionID = res.SessionID
+			j.DispatchedAgentID = res.AgentID
+			if res.SessionID != "" {
+				j.SessionID = res.SessionID
+			}
+			if res.AgentID != "" {
+				j.AgentID = res.AgentID
+			}
+			if res.SessionKey != "" {
+				j.SessionKey = res.SessionKey
+			}
+			if res.Workspace != "" {
+				j.Workspace = res.Workspace
+			}
+			if res.ConnectionID != "" {
+				j.ConnectionID = res.ConnectionID
+			}
+			j.StageLabel = fmt.Sprintf("已交接给 Bot「%s」· %s 第 %d 棒执行中", botDisplay, rtSnapshot.Accelerator, nextRelayCount)
+			j.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+			appendJobLogLocked(j, "ok", fmt.Sprintf("已将 %s (%s) 交接给 Bot「%s」（Job %s · 会话 %s）", rtSnapshot.Accelerator, rtSnapshot.Endpoint, botDisplay, res.BotJobID, res.SessionID))
+			s.persistStateLocked()
+			jobCopy = *j
+		}
+		if r2, ok := s.runtimes[rtSnapshot.Endpoint]; ok {
+			r2.BoundBotName = botDisplay
+			if res.SessionID != "" {
+				r2.BoundSessionID = res.SessionID
+			}
+			if res.AgentID != "" {
+				r2.BoundAgentID = res.AgentID
+			}
+			rtSnapshot = *r2
+			rtSnapshot.proxyToken = ""
+		}
+		s.mu.Unlock()
+		if res.SessionID != "" && res.AgentID != "" {
+			targetPath = fmt.Sprintf("/chat/%s?agent_id=%s", url.PathEscape(res.SessionID), url.QueryEscape(res.AgentID))
+		}
+	} else {
+		s.notifySession(ctx, newJob.ID, brief)
+		s.mu.Lock()
+		if j, ok := s.jobs[newJob.ID]; ok {
+			j.StageLabel = fmt.Sprintf("已交接并唤醒会话 · %s 第 %d 棒", rtSnapshot.Accelerator, nextRelayCount)
+			j.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+			appendJobLogLocked(j, "ok", fmt.Sprintf("已向目标会话 %s 发送 GPU 接力通知并唤醒执行", sessionKey))
+			s.persistStateLocked()
+			jobCopy = *j
+		}
+		s.mu.Unlock()
+		if sessionID != "" && agentID != "" {
+			targetPath = fmt.Sprintf("/chat/%s?agent_id=%s", url.PathEscape(sessionID), url.QueryEscape(agentID))
+		}
+	}
+
+	s.publishNotice(
+		context.Background(),
+		"task_completed",
+		fmt.Sprintf("colab-handoff:%s:%s", rtSnapshot.Endpoint, newJob.ID),
+		fmt.Sprintf("Colab %s 已交接给下一棒（第 %d 棒）", rtSnapshot.Accelerator, nextRelayCount),
+		fmt.Sprintf("实例 %s 已交接给 %s（防 Bot 误关：%v）", rtSnapshot.Endpoint, firstNonEmpty(jobCopy.TargetBotName, jobCopy.SessionID, "目标会话"), keepAlive),
+		newJob.ID,
+		targetPath,
+	)
+
+	return &HandoffRuntimeResult{
+		OK:               true,
+		Runtime:          rtSnapshot,
+		Job:              jobCopy,
+		PreviousJobID:    prevJobID,
+		KernelReset:      kernelReset,
+		KernelResetError: kernelResetErr,
+	}, nil
+}
+
 // StartAuthFlow launches either a one-click localhost loopback PKCE OAuth flow or a PKCE remote copy-paste flow.
 func (s *Service) StartAuthFlow(mode string) (*AuthFlowSession, error) {
 	return s.auth.StartAuthFlow(mode, func(ctx context.Context, code, redirectURI, verifier string) (*ProbeReport, error) {
@@ -653,6 +1128,12 @@ func (s *Service) ProbeConnectivity(ctx context.Context) *ProbeReport {
 			qCopy := *quota
 			s.quota = &qCopy
 		}
+		if s.calibrateObservedRatesLocked(quota) {
+			s.persistStateLocked()
+		}
+		if rErr == nil {
+			report.ActiveRuntimes = s.snapshotRuntimesLocked()
+		}
 		s.mu.Unlock()
 	} else {
 		report.OK = false
@@ -663,6 +1144,60 @@ func (s *Service) ProbeConnectivity(ctx context.Context) *ProbeReport {
 		}
 	}
 	return report
+}
+
+// calibrateObservedRatesLocked learns exact per-accelerator CU/h burn rates from Google Colab's
+// live /tun/m/ccu-info consumptionRateHourly and applies them to active runtimes.
+// Returns true when s.observedRates was updated and should be persisted.
+func (s *Service) calibrateObservedRatesLocked(quota *QuotaInfo) bool {
+	changed := false
+	if quota != nil && quota.ConsumptionRateHourly > 0 && len(s.runtimes) > 0 {
+		totalRate := math.Round(quota.ConsumptionRateHourly*100) / 100
+		if len(s.runtimes) == 1 && (quota.AssignmentsCount == 0 || quota.AssignmentsCount == 1) {
+			for _, rt := range s.runtimes {
+				acc := strings.ToUpper(strings.TrimSpace(rt.Accelerator))
+				if acc != "" && totalRate > 0 {
+					if prev, ok := s.observedRates[acc]; !ok || math.Abs(prev-totalRate) >= 0.01 {
+						s.observedRates[acc] = totalRate
+						changed = true
+					}
+				}
+			}
+		} else if len(s.runtimes) > 1 && (quota.AssignmentsCount == 0 || quota.AssignmentsCount == len(s.runtimes)) {
+			// If N-1 active runtimes already have calibrated rates and only 1 accelerator is unknown,
+			// infer the remaining accelerator's live burn rate from the aggregate delta.
+			var unknownAcc string
+			unknownCount := 0
+			knownSum := 0.0
+			for _, rt := range s.runtimes {
+				acc := strings.ToUpper(strings.TrimSpace(rt.Accelerator))
+				if r, ok := s.observedRates[acc]; ok && r > 0 {
+					knownSum += r
+				} else {
+					unknownAcc = acc
+					unknownCount++
+				}
+			}
+			if unknownCount == 1 && unknownAcc != "" {
+				delta := math.Round((totalRate-knownSum)*100) / 100
+				if delta >= 0.02 {
+					if prev, ok := s.observedRates[unknownAcc]; !ok || math.Abs(prev-delta) >= 0.01 {
+						s.observedRates[unknownAcc] = delta
+						changed = true
+					}
+				}
+			}
+		}
+	}
+
+	for _, rt := range s.runtimes {
+		acc := strings.ToUpper(strings.TrimSpace(rt.Accelerator))
+		if r, ok := s.observedRates[acc]; ok && r > 0 {
+			rt.ApproxCUPerHour = r
+			rt.RateMeasured = true
+		}
+	}
+	return changed
 }
 
 // Refresh syncs latest quota and live runtime assignments from Google Colab (no-op if disconnected).
@@ -694,6 +1229,7 @@ func (s *Service) mergeServerRuntimes(serverList []RuntimeInstance) []RuntimeIns
 			}
 		}
 
+		meta, hasMeta := s.runtimeMeta[rt.Endpoint]
 		existing, ok := s.runtimes[rt.Endpoint]
 		if ok {
 			existing.Accelerator = rt.Accelerator
@@ -704,6 +1240,30 @@ func (s *Service) mergeServerRuntimes(serverList []RuntimeInstance) []RuntimeIns
 			if rt.proxyToken != "" {
 				existing.proxyToken = rt.proxyToken
 			}
+			if existing.CreatedAt == "" {
+				if hasMeta && meta.CreatedAt != "" {
+					existing.CreatedAt = meta.CreatedAt
+				} else if boundJob != nil {
+					existing.CreatedAt = firstNonEmpty(boundJob.StartedAt, boundJob.CreatedAt, nowStr)
+				} else {
+					existing.CreatedAt = nowStr
+				}
+			}
+			if hasMeta {
+				if meta.RelayProtected && !existing.RelayProtected {
+					existing.RelayProtected = true
+				}
+				if meta.RelayCount > existing.RelayCount {
+					existing.RelayCount = meta.RelayCount
+				}
+				if meta.DriveMounted && !existing.DriveMounted {
+					existing.DriveMounted = true
+					existing.DriveMountPath = "/content/drive"
+					if meta.DriveCachePath != "" {
+						existing.DriveCachePath = meta.DriveCachePath
+					}
+				}
+			}
 			if existing.BoundJobID == "" && boundJob != nil {
 				existing.BoundJobID = boundJob.ID
 				existing.BoundJobTitle = boundJob.Title
@@ -712,11 +1272,22 @@ func (s *Service) mergeServerRuntimes(serverList []RuntimeInstance) []RuntimeIns
 				existing.BoundAgentID = firstNonEmpty(boundJob.DispatchedAgentID, boundJob.AgentID)
 				existing.IdleReleaseMinutes = boundJob.IdleReleaseMinutes
 				existing.AutoGuardEnabled = boundJob.IdleReleaseMinutes > 0
+				if boundJob.RelayProtected {
+					existing.RelayProtected = true
+				}
+				if boundJob.DriveMounted && !existing.DriveMounted {
+					existing.DriveMounted = true
+					existing.DriveMountPath = "/content/drive"
+					if boundJob.DriveCacheDir != "" {
+						existing.DriveCachePath = "/content/drive/" + strings.TrimLeft(boundJob.DriveCacheDir, "/")
+					}
+				}
 			}
 		} else {
 			cp := rt
 			cp.LastActiveAt = nowStr
 			if boundJob != nil {
+				cp.CreatedAt = firstNonEmpty(meta.CreatedAt, rt.CreatedAt, boundJob.StartedAt, boundJob.CreatedAt, nowStr)
 				cp.BoundJobID = boundJob.ID
 				cp.BoundJobTitle = boundJob.Title
 				cp.BoundBotName = boundJob.TargetBotName
@@ -724,9 +1295,32 @@ func (s *Service) mergeServerRuntimes(serverList []RuntimeInstance) []RuntimeIns
 				cp.BoundAgentID = firstNonEmpty(boundJob.DispatchedAgentID, boundJob.AgentID)
 				cp.IdleReleaseMinutes = boundJob.IdleReleaseMinutes
 				cp.AutoGuardEnabled = boundJob.IdleReleaseMinutes > 0
+				cp.RelayProtected = boundJob.RelayProtected || (hasMeta && meta.RelayProtected)
+				if hasMeta && meta.RelayCount > 0 {
+					cp.RelayCount = meta.RelayCount
+				}
+				if boundJob.DriveMounted || (hasMeta && meta.DriveMounted) {
+					cp.DriveMounted = true
+					cp.DriveMountPath = "/content/drive"
+					if hasMeta && meta.DriveCachePath != "" {
+						cp.DriveCachePath = meta.DriveCachePath
+					} else if boundJob.DriveCacheDir != "" {
+						cp.DriveCachePath = "/content/drive/" + strings.TrimLeft(boundJob.DriveCacheDir, "/")
+					}
+				}
 			} else {
+				cp.CreatedAt = firstNonEmpty(meta.CreatedAt, rt.CreatedAt, nowStr)
 				cp.IdleReleaseMinutes = s.settings.IdleReleaseMinutes
 				cp.AutoGuardEnabled = s.settings.IdleReleaseMinutes > 0
+				if hasMeta {
+					cp.RelayProtected = meta.RelayProtected
+					cp.RelayCount = meta.RelayCount
+					if meta.DriveMounted {
+						cp.DriveMounted = true
+						cp.DriveMountPath = "/content/drive"
+						cp.DriveCachePath = meta.DriveCachePath
+					}
+				}
 			}
 			s.runtimes[rt.Endpoint] = &cp
 		}
@@ -739,6 +1333,7 @@ func (s *Service) mergeServerRuntimes(serverList []RuntimeInstance) []RuntimeIns
 			}
 		}
 	}
+	metaPruned := false
 	for ep := range s.runtimes {
 		if _, ok := seen[ep]; !ok {
 			if cancel, has := s.runtimeCancels[ep]; has {
@@ -747,6 +1342,39 @@ func (s *Service) mergeServerRuntimes(serverList []RuntimeInstance) []RuntimeIns
 			}
 			delete(s.runtimes, ep)
 		}
+	}
+	for ep := range s.runtimeMeta {
+		if _, ok := seen[ep]; !ok {
+			delete(s.runtimeMeta, ep)
+			metaPruned = true
+		}
+	}
+	// Reconcile persisted running jobs whose remote Colab VM has already been reclaimed or unassigned.
+	nowTime := time.Now().UTC()
+	jobsChanged := false
+	for _, id := range s.jobOrder {
+		j, exists := s.jobs[id]
+		if !exists || j.State != JobStateRunning || strings.TrimSpace(j.Endpoint) == "" {
+			continue
+		}
+		if _, alive := seen[j.Endpoint]; alive {
+			continue
+		}
+		// Give newly assigned jobs a 30s grace window before marking as released.
+		if j.StartedAt != "" {
+			if st, err := time.Parse(time.RFC3339, j.StartedAt); err == nil && nowTime.Sub(st) < 30*time.Second {
+				continue
+			}
+		}
+		j.State = JobStateCompleted
+		j.StageLabel = "远端实例已释放或回收"
+		j.CompletedAt = nowStr
+		j.UpdatedAt = nowStr
+		appendJobLogLocked(j, "info", fmt.Sprintf("检测到远端实例 %s 已不在 Colab 活跃列表中，已同步更新任务状态", j.Endpoint))
+		jobsChanged = true
+	}
+	if jobsChanged || metaPruned {
+		s.persistStateLocked()
 	}
 	snapshot := s.snapshotRuntimesLocked()
 	s.mu.Unlock()
@@ -823,9 +1451,27 @@ func (s *Service) Overview(ctx context.Context) OverviewResponse {
 	jobs := s.snapshotJobsLocked()
 	settings := s.settings
 	settings.DefaultGPUPriority = append([]string(nil), s.settings.DefaultGPUPriority...)
+	observedCopy := make(map[string]float64, len(s.observedRates))
+	for acc, r := range s.observedRates {
+		observedCopy[acc] = r
+	}
 	s.mu.Unlock()
 
+	for i := range runtimes {
+		acc := strings.ToUpper(strings.TrimSpace(runtimes[i].Accelerator))
+		if r, ok := observedCopy[acc]; ok && r > 0 {
+			runtimes[i].ApproxCUPerHour = r
+			runtimes[i].RateMeasured = true
+		}
+	}
+
 	catalog := CatalogAccelerators()
+	for i := range catalog {
+		if r, ok := observedCopy[catalog[i].ID]; ok && r > 0 {
+			catalog[i].ApproxCUPerHour = r
+			catalog[i].RateMeasured = true
+		}
+	}
 	if quotaCopy != nil && (len(quotaCopy.EligibleGPUs) > 0 || len(quotaCopy.IneligibleGPUs) > 0) {
 		eligSet := map[string]bool{}
 		for _, g := range quotaCopy.EligibleGPUs {
@@ -945,6 +1591,13 @@ func (s *Service) CreateJob(ctx context.Context, req CreateJobRequest) (*Compute
 	if mode == "interactive" && req.AutoStopOnComplete == nil {
 		autoStop = false
 	}
+	relayProtected := false
+	if req.RelayProtected != nil {
+		relayProtected = *req.RelayProtected
+		if relayProtected {
+			autoStop = false
+		}
+	}
 	idleMin := cfg.IdleReleaseMinutes
 	if req.IdleReleaseMinutes != nil {
 		idleMin = max(0, *req.IdleReleaseMinutes)
@@ -1058,6 +1711,7 @@ func (s *Service) CreateJob(ctx context.Context, req CreateJobRequest) (*Compute
 		MaxWaitMinutes:     maxWait,
 		OffPeakOnly:        offPeak,
 		AutoStopOnComplete: autoStop,
+		RelayProtected:     relayProtected,
 		IdleReleaseMinutes: idleMin,
 		NotifySession:      notifySession,
 		StageLabel:         "排队等待分配 GPU",
@@ -1667,12 +2321,14 @@ func (s *Service) registerManagedRuntime(rt *RuntimeInstance, jobID string) {
 	s.mu.Lock()
 	jobTitle, botName, sessID, agentID := "", "", "", ""
 	idleMin := s.settings.IdleReleaseMinutes
+	relayProtected := false
 	if j, ok := s.jobs[jobID]; ok {
 		jobTitle = j.Title
 		botName = j.TargetBotName
 		sessID = j.SessionID
 		agentID = j.AgentID
 		idleMin = j.IdleReleaseMinutes
+		relayProtected = j.RelayProtected
 	}
 	cp := *rt
 	cp.BoundJobID = jobID
@@ -1682,8 +2338,18 @@ func (s *Service) registerManagedRuntime(rt *RuntimeInstance, jobID string) {
 	cp.BoundAgentID = agentID
 	cp.IdleReleaseMinutes = idleMin
 	cp.AutoGuardEnabled = idleMin > 0
+	cp.RelayProtected = relayProtected
+	if cp.RelayCount <= 0 {
+		cp.RelayCount = 1
+	}
 	cp.LastActiveAt = time.Now().UTC().Format(time.RFC3339)
+	if r, ok := s.observedRates[strings.ToUpper(strings.TrimSpace(cp.Accelerator))]; ok && r > 0 {
+		cp.ApproxCUPerHour = r
+		cp.RateMeasured = true
+	}
 	s.runtimes[cp.Endpoint] = &cp
+	s.recordRuntimeMetaLocked(&cp)
+	s.persistStateLocked()
 
 	if oldCancel, ok := s.runtimeCancels[cp.Endpoint]; ok {
 		oldCancel()
@@ -1797,6 +2463,7 @@ func (s *Service) MountDriveOnRuntime(ctx context.Context, endpoint, cacheSubdir
 	defer cancel()
 
 	var hookErr error
+	waitedForConsent := false
 	onColabReq := func(reqCtx context.Context, authType, colabMsgID string, _ jupyterWireMsg) error {
 		if authType != "dfs_ephemeral" {
 			return nil
@@ -1807,9 +2474,11 @@ func (s *Service) MountDriveOnRuntime(ctx context.Context, endpoint, cacheSubdir
 			return pErr
 		}
 
-		// First-time Drive consent required on this Google account: surface consent URL to UI & session
-		// and wait for user click on "我已点允许，继续挂载" (subsequent sessions mount silently!).
+		// Drive consent required for this runtime: surface consent URL to UI, broadcast native
+		// Astrorder desktop/Dynamic-Island/Push notification, AND auto-poll every 3s so the user
+		// only needs to click "Allow" in the browser (no second confirmation click required!).
 		if !prop.Authorized && prop.UnauthorizedRedirectURI != "" {
+			waitedForConsent = true
 			waitCh := make(chan struct{}, 1)
 			s.mu.Lock()
 			if oldCh, exists := s.driveAuthWaiters[rt.Endpoint]; exists {
@@ -1823,18 +2492,31 @@ func (s *Service) MountDriveOnRuntime(ctx context.Context, endpoint, cacheSubdir
 			if jobID != "" {
 				if j, ok := s.jobs[jobID]; ok {
 					j.DriveAuthURL = prop.UnauthorizedRedirectURI
-					j.StageLabel = "首次挂载 Google Drive，请在浏览器点一次允许"
-					appendJobLogLocked(j, "warn", "首次挂载 Google Drive 需在浏览器批准一次权限（以后永久自动静默挂载）："+prop.UnauthorizedRedirectURI)
+					j.StageLabel = "Google Drive 挂载待授权，请在浏览器点一次允许"
+					appendJobLogLocked(j, "warn", "挂载 Google Drive 需在浏览器点一次「允许」（点完后星序将自动检测续挂）："+prop.UnauthorizedRedirectURI)
 					s.persistStateLocked()
 				}
 			}
 			s.mu.Unlock()
 
+			// 1. Broadcast native Astrorder system notification (Dynamic Island + Desktop OS + Web Push)
+			// even when the job has no user chat session yet (e.g. specialist Bot dispatch).
+			s.publishNotice(
+				reqCtx,
+				"approval_pending",
+				fmt.Sprintf("colab-drive-auth:%s:%d", rt.Endpoint, time.Now().Unix()),
+				"Colab 算力台 · Google Drive 挂载待授权",
+				fmt.Sprintf("实例 %s (%s) 需要您在浏览器点一次「允许」以挂载模型缓存（点完自动继续挂载）", rt.Accelerator, rt.Endpoint),
+				jobID,
+				PagePath,
+			)
+
+			// 2. Also notify bound session if available.
 			s.notifySession(reqCtx, jobID, fmt.Sprintf(
-				"[Colab 算力台 · 首次挂载 Google Drive]\n"+
-					"为了把 MiniMax H3 和小模型权重持久化保存到您的 Google Drive（以后换卡无需重复下载），请先在浏览器打开下方链接点一次「允许」：\n%s\n\n"+
-					"批准完成后，请在星序「算力台」点击 **「我已点允许，继续挂载」**（以后新开 GPU 将全自动静默挂载，不再弹窗）。",
-				prop.UnauthorizedRedirectURI,
+				"[Colab 算力台 · Google Drive 挂载待授权]\n"+
+					"实例 `%s` (%s) 需要您在浏览器批准一次 Drive 挂载权限，以便持久化复用模型权重：\n%s\n\n"+
+					"在浏览器点击「允许」后，星序将在 **3 秒内自动检测并继续挂载**（也可以在「算力」页点击立即继续）。",
+				rt.Endpoint, rt.Accelerator, prop.UnauthorizedRedirectURI,
 			))
 
 			defer func() {
@@ -1853,11 +2535,31 @@ func (s *Service) MountDriveOnRuntime(ctx context.Context, endpoint, cacheSubdir
 				s.mu.Unlock()
 			}()
 
-			select {
-			case <-reqCtx.Done():
-				hookErr = fmt.Errorf("等待浏览器完成 Google Drive 首次授权超时或已取消")
-				return hookErr
-			case <-waitCh:
+			pollInterval := s.options.DriveAuthPollInterval
+			if pollInterval <= 0 {
+				pollInterval = 3 * time.Second
+			}
+			pollTicker := time.NewTicker(pollInterval)
+			defer pollTicker.Stop()
+
+		waitConsent:
+			for {
+				select {
+				case <-reqCtx.Done():
+					hookErr = fmt.Errorf("等待浏览器完成 Google Drive 授权超时或已取消")
+					return hookErr
+				case <-waitCh:
+					break waitConsent
+				case <-pollTicker.C:
+					// Auto-detect browser approval without requiring the user to click a second button!
+					checkCtx, cancelCheck := context.WithTimeout(reqCtx, 10*time.Second)
+					nextProp, checkErr := s.client.StartDriveCredentialPropagation(checkCtx, rt.Endpoint)
+					cancelCheck()
+					if checkErr == nil && nextProp != nil && nextProp.Authorized {
+						prop = nextProp
+						break waitConsent
+					}
+				}
 			}
 		}
 
@@ -1909,15 +2611,28 @@ func (s *Service) MountDriveOnRuntime(ctx context.Context, endpoint, cacheSubdir
 		curRT.DriveAuthURL = ""
 		curRT.DriveError = ""
 		curRT.LastActiveAt = time.Now().UTC().Format(time.RFC3339)
+		s.recordRuntimeMetaLocked(curRT)
 	}
 	if jobID != "" {
 		if j, ok := s.jobs[jobID]; ok {
 			j.DriveMounted = summary.Mounted
 			j.DriveAuthURL = ""
-			s.persistStateLocked()
 		}
 	}
+	s.persistStateLocked()
 	s.mu.Unlock()
+
+	if waitedForConsent && summary != nil && summary.Mounted {
+		s.publishNotice(
+			context.Background(),
+			"task_completed",
+			fmt.Sprintf("colab-drive-ready:%s:%d", rt.Endpoint, time.Now().Unix()),
+			"Colab 算力台 · Google Drive 已自动挂载就绪",
+			fmt.Sprintf("实例 %s 已挂载模型缓存目录 %s（%.2f GB）", rt.Accelerator, summary.CachePath, summary.TotalSizeGB),
+			jobID,
+			PagePath,
+		)
+	}
 
 	return summary, nil
 }
@@ -2122,6 +2837,39 @@ func (s *Service) notifySession(ctx context.Context, jobID, message string) {
 	_ = notifier.Send(sendCtx, sessionKey, message)
 }
 
+func (s *Service) publishNotice(ctx context.Context, kind, key, title, message, jobID, targetPath string) {
+	s.mu.Lock()
+	pub := s.eventPublisher
+	agentID := "colab-compute"
+	sessionID := "colab-compute"
+	if strings.TrimSpace(jobID) != "" {
+		if j, ok := s.jobs[jobID]; ok {
+			agentID = firstNonEmpty(j.DispatchedAgentID, j.AgentID, agentID)
+			sessionID = firstNonEmpty(j.DispatchedSessionID, j.SessionID, sessionID)
+		}
+	}
+	s.mu.Unlock()
+	if pub == nil || strings.TrimSpace(key) == "" || strings.TrimSpace(title) == "" {
+		return
+	}
+	if strings.TrimSpace(targetPath) == "" {
+		targetPath = PagePath
+	}
+	pubCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = pub.Publish(pubCtx, "notification.created", map[string]any{
+		"key":         key,
+		"kind":        kind,
+		"title":       title,
+		"message":     message,
+		"agent_id":    agentID,
+		"session_id":  sessionID,
+		"target_path": targetPath,
+		"created_at":  time.Now().UTC().Format(time.RFC3339Nano),
+		"source":      "colab-compute",
+	})
+}
+
 // UnassignRuntime immediately terminates a Colab GPU runtime and cancels its keep-alive guard.
 func (s *Service) UnassignRuntime(ctx context.Context, endpoint string) error {
 	clean := strings.TrimSpace(endpoint)
@@ -2135,8 +2883,94 @@ func (s *Service) UnassignRuntime(ctx context.Context, endpoint string) error {
 		delete(s.runtimeCancels, clean)
 	}
 	delete(s.runtimes, clean)
+	if _, hasMeta := s.runtimeMeta[clean]; hasMeta {
+		delete(s.runtimeMeta, clean)
+		s.persistStateLocked()
+	}
 	s.mu.Unlock()
 	return err
+}
+
+// StopRuntimeFromAgent handles the Agent/Bot `stop` capability with multi-Bot relay protection:
+// any runtime marked RelayProtected is preserved (unless force=true) so one Bot finishing its
+// turn cannot accidentally kill a scarce GPU reserved for the next Bot in the relay.
+func (s *Service) StopRuntimeFromAgent(ctx context.Context, endpoint string, all, force bool) (map[string]any, error) {
+	clean := strings.TrimSpace(endpoint)
+	if clean == "" || all {
+		if serverList, err := s.client.ListAssignments(ctx); err == nil {
+			s.mergeServerRuntimes(serverList)
+		}
+		s.mu.Lock()
+		type candidate struct {
+			ep        string
+			protected bool
+			jobID     string
+		}
+		items := make([]candidate, 0, len(s.runtimes))
+		for ep, rt := range s.runtimes {
+			items = append(items, candidate{ep: ep, protected: rt.RelayProtected, jobID: rt.BoundJobID})
+		}
+		s.mu.Unlock()
+
+		released := 0
+		var skipped []string
+		var errs []string
+		for _, item := range items {
+			if item.protected && !force {
+				skipped = append(skipped, item.ep)
+				if item.jobID != "" {
+					s.addJobLog(item.jobID, "warn", fmt.Sprintf("已拦截 Agent 自动释放请求（%s）：当前开启了「多 Bot 接力防误关保护」，实例继续保活等待交接或手动释放", item.ep))
+				}
+				continue
+			}
+			if err := s.UnassignRuntime(ctx, item.ep); err != nil {
+				errs = append(errs, fmt.Sprintf("%s: %v", item.ep, err))
+			} else {
+				released++
+			}
+		}
+		res := map[string]any{
+			"ok":       len(errs) == 0,
+			"released": released,
+			"errors":   errs,
+		}
+		if len(skipped) > 0 {
+			res["kept_alive"] = true
+			res["relay_protected"] = true
+			res["skipped_protected"] = skipped
+			res["message"] = fmt.Sprintf("已保护 %d 台处于「多 Bot 接力防误关保护」中的 GPU（%s），未释放；请由用户在算力台手动释放或交接给下一棒。", len(skipped), strings.Join(skipped, ", "))
+		}
+		return res, nil
+	}
+
+	if !force {
+		s.mu.Lock()
+		rt, ok := s.runtimes[clean]
+		protected := ok && rt.RelayProtected
+		boundJobID := ""
+		if ok {
+			boundJobID = rt.BoundJobID
+		}
+		s.mu.Unlock()
+		if protected {
+			if boundJobID != "" {
+				s.addJobLog(boundJobID, "warn", fmt.Sprintf("已拦截 Agent 自动释放请求（%s）：当前开启了「多 Bot 接力防误关保护」，实例继续保活等待交接或手动释放", clean))
+			}
+			return map[string]any{
+				"ok":              true,
+				"endpoint":        clean,
+				"released":        false,
+				"kept_alive":      true,
+				"relay_protected": true,
+				"message":         fmt.Sprintf("实例 %s 当前处于「多 Bot 接力防误关保护」中，已跳过释放并继续保活；请直接交付任务产物，由用户交接给下一个 Bot 或在算力台手动释放。", clean),
+			}, nil
+		}
+	}
+
+	if err := s.UnassignRuntime(ctx, clean); err != nil {
+		return nil, err
+	}
+	return map[string]any{"ok": true, "endpoint": clean, "released": true}, nil
 }
 
 // UnassignAllRuntimes terminates every active Colab runtime to stop CU billing immediately.
@@ -2648,7 +3482,11 @@ func firstNonEmpty(values ...string) string {
 // or an existing Agent session once a Colab GPU runtime is allocated and Drive-mounted.
 func buildGPUHandoffBrief(job *ComputeJob, rt *RuntimeInstance, telemetryLine, driveLine string) string {
 	var b strings.Builder
-	b.WriteString(fmt.Sprintf("[Colab 算力台] 已抢到并就绪 **%s (%s)** GPU 实例（endpoint: `%s`）。\n\n", rt.Accelerator, rt.MachineShape, rt.Endpoint))
+	if job.ReusedEndpoint != "" {
+		b.WriteString(fmt.Sprintf("[Colab 算力台 · GPU 接力复用] 已将在线 **%s (%s)** GPU 实例交接给你（endpoint: `%s`，第 %d 棒）。\n\n", rt.Accelerator, rt.MachineShape, rt.Endpoint, max(1, rt.RelayCount)))
+	} else {
+		b.WriteString(fmt.Sprintf("[Colab 算力台] 已抢到并就绪 **%s (%s)** GPU 实例（endpoint: `%s`）。\n\n", rt.Accelerator, rt.MachineShape, rt.Endpoint))
+	}
 	b.WriteString("### 算力环境信息\n")
 	b.WriteString(fmt.Sprintf("- 任务标题：%s\n", job.Title))
 	if telemetryLine != "" {
@@ -2658,7 +3496,11 @@ func buildGPUHandoffBrief(job *ComputeJob, rt *RuntimeInstance, telemetryLine, d
 	if job.IdleReleaseMinutes > 0 {
 		b.WriteString(fmt.Sprintf("- 防忘关保护：空载 %d 分钟自动释放止损\n", job.IdleReleaseMinutes))
 	} else {
-		b.WriteString("- 实例保活策略：后台自动保活中（已关闭空载自动释放，请务必在任务彻底完成后手动释放 GPU 止损）\n")
+		b.WriteString("- 实例保活策略：后台自动保活中（已关闭空载自动释放）\n")
+	}
+	keepAlive := rt.RelayProtected || job.RelayProtected || !job.AutoStopOnComplete
+	if keepAlive {
+		b.WriteString("- **多 Bot 接力复用保护**：已开启防误关保护（任务完成后保留本 GPU 供用户交接给下一个 Bot）\n")
 	}
 	if prompt := strings.TrimSpace(job.Prompt); prompt != "" {
 		b.WriteString("\n### 任务需求说明\n")
@@ -2667,8 +3509,12 @@ func buildGPUHandoffBrief(job *ComputeJob, rt *RuntimeInstance, telemetryLine, d
 	}
 	b.WriteString("\n### 远端执行与止损指引\n")
 	b.WriteString(fmt.Sprintf("1. 远端执行 Python / `!shell`：`astrorder-agent ext call colab-compute exec --param endpoint=%s --param code=\"...\"`（下载大模型或长耗时推理请用 `nohup ... > /tmp/run.log 2>&1 &` 后台执行并轮询日志，避免单次同步阻塞）\n", rt.Endpoint))
-	b.WriteString(fmt.Sprintf("2. 如远端 Kernel 卡死可一键重置：`astrorder-agent ext call colab-compute restart_kernel --param endpoint=%s --param mode=fresh`\n", rt.Endpoint))
+	b.WriteString(fmt.Sprintf("2. 如远端 Kernel 卡死或显存未释放可一键重置：`astrorder-agent ext call colab-compute restart_kernel --param endpoint=%s --param mode=restart`\n", rt.Endpoint))
 	b.WriteString(fmt.Sprintf("3. 将生成产物拉回当前工作区：`astrorder-agent ext call colab-compute download --param endpoint=%s --param remote_path=/content/... --param output_dir=%s`\n", rt.Endpoint, firstNonEmpty(job.OutputDir, "output")))
-	b.WriteString(fmt.Sprintf("4. **任务完成后按用户要求决定是否释放 GPU 停止计费**：`astrorder-agent ext call colab-compute stop --param endpoint=%s`\n", rt.Endpoint))
+	if keepAlive {
+		b.WriteString(fmt.Sprintf("4. **【请勿释放 GPU】本卡处于多 Bot 接力复用模式**：完成任务并回传产物后，**不要调用 `astrorder-agent ext call colab-compute stop --param endpoint=%s`**（系统已开启防误关保护），直接汇报完成结果即可，由用户在算力台交接给下一个 Bot 或统一手动释放。\n", rt.Endpoint))
+	} else {
+		b.WriteString(fmt.Sprintf("4. **任务完成并确认产物已回传后，请立即释放 GPU 停止计费**：`astrorder-agent ext call colab-compute stop --param endpoint=%s`\n", rt.Endpoint))
+	}
 	return b.String()
 }

@@ -107,6 +107,8 @@ func startAppLocked(ctx context.Context, validated validatedAppOptions) (AppStat
 	if err := privateDir(filepath.Dir(validated.LogPath)); err != nil {
 		return AppStatusResult{}, fmt.Errorf("create App log directory: %w", err)
 	}
+	maxLogBytes, keepTailBytes := ResolveAppLogLimits()
+	_, _ = TrimLogFile(validated.LogPath, maxLogBytes, keepTailBytes)
 	logFile, err := os.OpenFile(validated.LogPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		return AppStatusResult{}, fmt.Errorf("open App log: %w", err)
@@ -114,6 +116,7 @@ func startAppLocked(ctx context.Context, validated validatedAppOptions) (AppStat
 	command := exec.Command(validated.ExecutablePath, validated.Arguments...)
 	command.Dir = validated.WorkingDir
 	command.Env = append([]string(nil), validated.Environment...)
+	command.Env = append(command.Env, "ASTRORDER_APP_LOG_PATH="+validated.LogPath)
 	command.Stdout = logFile
 	command.Stderr = logFile
 	if err := configureIndependentProcess(command); err != nil {
@@ -387,6 +390,9 @@ func appHealthy(ctx context.Context, options validatedAppOptions) bool {
 		Status          string `json:"status"`
 		Service         string `json:"service"`
 		ProtocolVersion int    `json:"protocol_version"`
+		Version         string `json:"version,omitempty"`
+		Platform        string `json:"platform,omitempty"`
+		Arch            string `json:"arch,omitempty"`
 	}
 	decoder := json.NewDecoder(response.Body)
 	decoder.DisallowUnknownFields()

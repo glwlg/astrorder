@@ -215,12 +215,39 @@ func (s *Service) Manifest() pluginhost.Manifest {
 					},
 				},
 				{
+					ID:       "handoff",
+					CLIAlias: []string{"colab", "handoff"},
+					Summary:  "Hand off an already-running Colab GPU runtime to another specialist Bot or existing session (optionally restarting the remote Jupyter kernel to free VRAM while keeping Drive models intact).",
+					InputSchema: map[string]any{
+						"endpoint":       "optional active runtime endpoint (defaults to the only active runtime)",
+						"target_bot_id":  "specialist Bot ID/slug/name to dispatch with the live GPU",
+						"session_key":    "existing session key (agent_id::session_id) if handing off to an existing session",
+						"session_id":     "existing session id (alternative to session_key)",
+						"agent_id":       "existing agent id (with session_id)",
+						"title":          "optional handoff task title",
+						"prompt":         "task prompt / instructions for the next Bot or session",
+						"output_dir":     "optional relative output dir (default output)",
+						"reset_kernel":   "optional boolean (default true); restart remote Jupyter kernel to clear previous VRAM before handoff",
+						"keep_gpu_alive": "optional boolean (default true); enable multi-Bot relay stop protection so the Bot will not release this GPU",
+					},
+				},
+				{
+					ID:       "relay_protect",
+					CLIAlias: []string{"colab", "relay-protect"},
+					Summary:  "Enable or disable multi-Bot relay stop protection on an active GPU runtime so Bots cannot accidentally release a shared GPU.",
+					InputSchema: map[string]any{
+						"endpoint":  "optional active runtime endpoint (defaults to the only active runtime)",
+						"protected": "boolean (default true); when true, agent stop calls preserve this GPU",
+					},
+				},
+				{
 					ID:       "stop",
 					CLIAlias: []string{"colab", "stop"},
-					Summary:  "Immediately release (unassign) one or all active Google Colab GPU runtimes to stop Compute Unit consumption.",
+					Summary:  "Release (unassign) one or all active Google Colab GPU runtimes to stop Compute Unit consumption. Respects multi-Bot relay protection unless force=true.",
 					InputSchema: map[string]any{
 						"endpoint": "optional runtime endpoint to release; omit or set all=true to release every active runtime",
 						"all":      "optional boolean; when true releases all active runtimes",
+						"force":    "optional boolean (default false); override multi-Bot relay protection only when explicitly instructed by the user",
 					},
 				},
 			},
@@ -428,6 +455,34 @@ func (s *Service) ServeExtension(w http.ResponseWriter, r *http.Request, subpath
 				}
 				writeJSON(w, http.StatusOK, rt)
 				return
+			case action == "relay-protect" && r.Method == http.MethodPost:
+				var req struct {
+					Protected bool `json:"protected"`
+				}
+				if err := decodeJSONBody(r, &req); err != nil {
+					writeJSONError(w, http.StatusBadRequest, err.Error())
+					return
+				}
+				rt, err := s.SetRuntimeRelayProtected(ep, req.Protected)
+				if err != nil {
+					writeServiceError(w, err)
+					return
+				}
+				writeJSON(w, http.StatusOK, rt)
+				return
+			case action == "handoff" && r.Method == http.MethodPost:
+				var req HandoffRuntimeRequest
+				if err := decodeJSONBody(r, &req); err != nil {
+					writeJSONError(w, http.StatusBadRequest, err.Error())
+					return
+				}
+				res, err := s.HandoffRuntime(r.Context(), ep, req)
+				if err != nil {
+					writeServiceError(w, err)
+					return
+				}
+				writeJSON(w, http.StatusOK, res)
+				return
 			case action == "exec" && r.Method == http.MethodPost:
 				var req ExecRequest
 				if err := decodeJSONBody(r, &req); err != nil {
@@ -525,7 +580,7 @@ func (s *Service) handleStatusPill(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(ov.Runtimes) > 0 {
 		rt := ov.Runtimes[0]
-		sub := fmt.Sprintf("%.1f CU/h", rt.ApproxCUPerHour)
+		sub := fmt.Sprintf("%.2f CU/h", rt.ApproxCUPerHour)
 		if balanceSuffix != "" {
 			sub += " · " + balanceSuffix
 		}
@@ -599,6 +654,7 @@ func (s *Service) InvokeCapability(ctx context.Context, capID string, payload ma
 			MaxWaitMinutes:     parseOptionalInt(payload["max_wait_minutes"]),
 			OffPeakOnly:        parseOptionalBool(payload["off_peak_only"]),
 			AutoStopOnComplete: parseOptionalBool(payload["auto_stop_on_complete"]),
+			RelayProtected:     parseOptionalBool(payload["relay_protected"]),
 			IdleReleaseMinutes: parseOptionalInt(payload["idle_release_minutes"]),
 			NotifySession:      parseOptionalBool(payload["notify_session"]),
 		}
@@ -663,20 +719,41 @@ func (s *Service) InvokeCapability(ctx context.Context, capID string, payload ma
 		ep := parseString(payload, "endpoint")
 		return map[string]any{"ok": s.ConfirmDriveAuth(ep), "endpoint": ep}, nil
 
+	case "handoff":
+		return s.HandoffRuntime(ctx, parseString(payload, "endpoint"), HandoffRuntimeRequest{
+			TargetBotID:  parseString(payload, "target_bot_id"),
+			AgentID:      parseString(payload, "agent_id"),
+			SessionID:    parseString(payload, "session_id"),
+			SessionKey:   parseString(payload, "session_key"),
+			Title:        parseString(payload, "title"),
+			Prompt:       parseString(payload, "prompt"),
+			OutputDir:    parseString(payload, "output_dir"),
+			Workspace:    parseString(payload, "workspace"),
+			ConnectionID: parseString(payload, "connection_id"),
+			ResetKernel:  parseOptionalBool(payload["reset_kernel"]),
+			KeepGPUAlive: parseOptionalBool(payload["keep_gpu_alive"]),
+		})
+
+	case "relay_protect":
+		ep := parseString(payload, "endpoint")
+		if ep == "" {
+			rt, err := s.resolveRuntimeWithProxy(ctx, "")
+			if err != nil {
+				return nil, err
+			}
+			ep = rt.Endpoint
+		}
+		protected := parseBool(payload["protected"], true)
+		return s.SetRuntimeRelayProtected(ep, protected)
+
 	case "stop":
 		endpoint := parseString(payload, "endpoint")
-		if endpoint == "" || parseBool(payload["all"], false) {
-			released, errs := s.UnassignAllRuntimes(ctx)
-			return map[string]any{
-				"ok":       len(errs) == 0,
-				"released": released,
-				"errors":   errs,
-			}, nil
-		}
-		if err := s.UnassignRuntime(ctx, endpoint); err != nil {
-			return nil, err
-		}
-		return map[string]any{"ok": true, "endpoint": endpoint}, nil
+		return s.StopRuntimeFromAgent(
+			ctx,
+			endpoint,
+			parseBool(payload["all"], false),
+			parseBool(payload["force"], false),
+		)
 
 	default:
 		return nil, fmt.Errorf("%w: unknown colab-compute capability %q", ErrNotFound, capID)

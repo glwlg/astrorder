@@ -126,6 +126,7 @@ export function AppShellLayout({ chatReturnPath }: { chatReturnPath: string }) {
     location.pathname.startsWith('/plugins') ||
     location.pathname.startsWith('/ext-page/') ||
     location.pathname.startsWith('/colab-compute') ||
+    location.pathname.startsWith('/im-bridge') ||
     Boolean(activeExtensionPage && !activeExtensionPage.hasSecondaryPanel)
 
   useEffect(() => {

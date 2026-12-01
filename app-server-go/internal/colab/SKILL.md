@@ -18,7 +18,10 @@ Use this installed skill's verified sibling executable: `<skill_dir>/scripts/ast
    - **MiniMax H3 / large video generation / >40GB VRAM models**: prioritize `G4,H100,A100` (`G4` is RTX PRO 6000 Blackwell 96GB at ~9.6 CU/h — best VRAM/CU value).
    - **Small models (<=14B inference, LoRA fine-tuning, Whisper, ComfyUI small workflows)**: prioritize `L4,A100,T4` (`L4` 24GB is ~2.0 CU/h and widely available).
 3. **Never write manual busy-wait retry loops**: Use `queue_job` once. Astrorder's built-in scheduler handles exponential backoff + jitter, priority fallback, off-peak scheduling, and **automatically wakes this session** once a GPU is acquired or the script finishes.
-4. **Always stop GPUs when done**: Pass `auto_stop_on_complete=true` for script jobs, or call `colab stop` immediately after pulling output artifacts (`.mp4`, `.safetensors`, logs) back to the workspace so the user never wastes their 2,000 CU balance.
+4. **Respect Multi-Bot GPU Relay Protection (`relay_protected`)**:
+   - Check `relay_protected` on the active runtime in `colab status` (and any instructions in your handoff brief).
+   - If `relay_protected` is `true` (or the user plans to hand this scarce GPU to another Bot next), **do NOT call `colab stop`** when your task finishes — simply pull your output artifacts back to the workspace and report completion! (Even if called accidentally, Astrorder will block `stop` on relay-protected GPUs unless `force=true`.)
+   - Only call `colab stop` when the GPU is NOT relay-protected and the user asked for single-shot auto-stop.
 5. **Persist ALL models in Google Drive (never re-download!)**:
    - Every `queue_job` has `mount_drive=true` by default. Once a GPU is allocated, Astrorder **automatically mounts Google Drive** at `/content/drive` via Colab's official `dfs_ephemeral` credentials propagation and symlinks/exports:
      - `ASTRORDER_MODEL_CACHE` & `/content/models` → `/content/drive/MyDrive/astrorder-models`
@@ -73,10 +76,33 @@ astrorder-agent ext call colab-compute queue_job \
   --param gpu_priority="G4,H100,A100"
 ```
 
-### 3. Execute Python / Shell Commands on an Active GPU
+### 3. Execute Python / Shell Commands on an Active GPU (and Kernel Recovery)
 ```bash
 # Prefix shell commands with ! (standard IPython syntax)
 astrorder-agent ext call colab-compute exec --param endpoint="<ENDPOINT>" --param code="!nvidia-smi"
+
+# For long-running weight downloads (HuggingFace/GitHub -> Google Drive, 100% cloud-direct, zero local traffic)
+# or multi-minute video generation, launch in background and poll logs/GPU instead of blocking one exec call:
+astrorder-agent ext call colab-compute exec --param endpoint="<ENDPOINT>" --param code="!nohup bash -lc 'source /tmp/astrorder_drive_env.sh && python3 /content/run.py' > /tmp/run.log 2>&1 & echo PID=\$!"
+astrorder-agent ext call colab-compute exec --param endpoint="<ENDPOINT>" --param code="!ps -ef | grep run.py; tail -n 30 /tmp/run.log"
+
+# If a remote Jupyter kernel ever gets stuck/busy or holds old VRAM, reset it without releasing the GPU VM:
+astrorder-agent ext call colab-compute restart_kernel --param endpoint="<ENDPOINT>" --param mode=restart
+```
+
+### 3b. Multi-Bot GPU Relay (Hand Off Live GPU to Another Bot / Toggle Stop Protection)
+```bash
+# Hand off an already-running GPU to another specialist Bot (restarts remote kernel to clear VRAM, keeps Drive cache, enables stop protection):
+astrorder-agent ext call colab-compute handoff \
+  --param endpoint="<ENDPOINT>" \
+  --param target_bot_id="video" \
+  --param title="第二棒：视频生成" \
+  --param prompt="复用当前在线 G4 与 Drive 模型库完成渲染并输出到 ./output" \
+  --param reset_kernel=true \
+  --param keep_gpu_alive=true
+
+# Toggle multi-Bot relay stop protection on a live GPU:
+astrorder-agent ext call colab-compute relay_protect --param endpoint="<ENDPOINT>" --param protected=true
 ```
 
 ### 4. Upload Input Files & Pull Generated Videos / Weights Back to Workspace

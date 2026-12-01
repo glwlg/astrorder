@@ -383,12 +383,12 @@ func (h *Handler) fetchMagpieUsage(w http.ResponseWriter, r *http.Request, cfg G
 }
 
 const (
-	modelQuotaFreshTTL   = 90 * time.Second
-	modelQuotaStaleTTL   = 10 * time.Minute
-	modelQuotaCallTimeout = 12 * time.Second
+	modelQuotaFreshTTL    = 90 * time.Second
+	modelQuotaStaleTTL    = 10 * time.Minute
+	modelQuotaCallTimeout = 22 * time.Second
 )
 
-func (h *Handler) refreshModelQuotaCacheBackground(rawURL, cacheKey string, epoch uint64, flight *analyticsUsageFlight, model, agentID string) {
+func (h *Handler) refreshModelQuotaCacheBackground(rawURL, cacheKey string, epoch uint64, flight *analyticsUsageFlight, model, agentID string, forceRefresh bool) {
 	baseCtx := h.bgCtx
 	if baseCtx == nil {
 		baseCtx = context.Background()
@@ -399,7 +399,7 @@ func (h *Handler) refreshModelQuotaCacheBackground(rawURL, cacheKey string, epoc
 	bgReq, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	buf := &bufferedResponseWriter{}
 	if err == nil {
-		h.serveModelQuotaUncoalesced(buf, bgReq, model, agentID)
+		h.serveModelQuotaUncoalesced(buf, bgReq, model, agentID, forceRefresh)
 	}
 	status := buf.status
 	if status == 0 {
@@ -413,7 +413,7 @@ func (h *Handler) refreshModelQuotaCacheBackground(rawURL, cacheKey string, epoc
 	completedAt := time.Now()
 
 	h.analyticsFlightMu.Lock()
-	if status == http.StatusOK && len(body) > 0 && epoch == h.analyticsEpoch {
+	if status == http.StatusOK && len(body) > 0 && ctx.Err() == nil && epoch == h.analyticsEpoch {
 		if h.analyticsCache == nil {
 			h.analyticsCache = make(map[string]cachedAnalyticsUsage)
 		}
@@ -429,7 +429,9 @@ func (h *Handler) refreshModelQuotaCacheBackground(rawURL, cacheKey string, epoc
 		flight.status = status
 		flight.contentType = ct
 		flight.body = body
-		delete(h.analyticsFlights, cacheKey)
+		if h.analyticsFlights[cacheKey] == flight {
+			delete(h.analyticsFlights, cacheKey)
+		}
 		close(flight.done)
 	}
 	h.analyticsFlightMu.Unlock()
@@ -464,7 +466,7 @@ func (h *Handler) handleGetModelQuota(w http.ResponseWriter, r *http.Request) {
 		h.analyticsFlightMu.Unlock()
 
 		if startBg != nil {
-			go h.refreshModelQuotaCacheBackground(r.URL.RequestURI(), cacheKey, epoch, startBg, model, agentID)
+			go h.refreshModelQuotaCacheBackground(r.URL.RequestURI(), cacheKey, epoch, startBg, model, agentID, false)
 		}
 		w.Header().Set("Content-Type", cached.contentType)
 		w.WriteHeader(cached.status)
@@ -475,23 +477,27 @@ func (h *Handler) handleGetModelQuota(w http.ResponseWriter, r *http.Request) {
 	if h.analyticsFlights == nil {
 		h.analyticsFlights = make(map[string]*analyticsUsageFlight)
 	}
-	if existing, ok := h.analyticsFlights[cacheKey]; ok {
-		h.analyticsFlightMu.Unlock()
-		select {
-		case <-existing.done:
-			w.Header().Set("Content-Type", existing.contentType)
-			w.WriteHeader(existing.status)
-			_, _ = w.Write(existing.body)
-		case <-r.Context().Done():
+	if !forceRefresh {
+		if existing, ok := h.analyticsFlights[cacheKey]; ok {
+			h.analyticsFlightMu.Unlock()
+			select {
+			case <-existing.done:
+				w.Header().Set("Content-Type", existing.contentType)
+				w.WriteHeader(existing.status)
+				_, _ = w.Write(existing.body)
+			case <-r.Context().Done():
+			}
+			return
 		}
-		return
 	}
 	flight := &analyticsUsageFlight{done: make(chan struct{})}
-	h.analyticsFlights[cacheKey] = flight
+	if !forceRefresh {
+		h.analyticsFlights[cacheKey] = flight
+	}
 	epoch := h.analyticsEpoch
 	h.analyticsFlightMu.Unlock()
 
-	go h.refreshModelQuotaCacheBackground(r.URL.RequestURI(), cacheKey, epoch, flight, model, agentID)
+	go h.refreshModelQuotaCacheBackground(r.URL.RequestURI(), cacheKey, epoch, flight, model, agentID, forceRefresh)
 
 	select {
 	case <-flight.done:
@@ -502,7 +508,7 @@ func (h *Handler) handleGetModelQuota(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (h *Handler) serveModelQuotaUncoalesced(w http.ResponseWriter, r *http.Request, model, agentID string) {
+func (h *Handler) serveModelQuotaUncoalesced(w http.ResponseWriter, r *http.Request, model, agentID string, forceRefresh bool) {
 
 	// Direct-account Antigravity models do not carry a nested gateway provider prefix
 	// (unlike gateway-proxied `antigravity/<provider>/<slug>`). Prefer live native
@@ -519,8 +525,20 @@ func (h *Handler) serveModelQuotaUncoalesced(w http.ResponseWriter, r *http.Requ
 			})
 			return
 		}
-		if native, ok := h.serveAntigravityNativeModelQuota(r.Context(), model, agentID); ok {
+		if native, ok := h.serveAntigravityNativeModelQuotaWithRefresh(r.Context(), model, agentID, forceRefresh); ok {
 			writeJSON(w, http.StatusOK, native)
+			return
+		}
+		if r.Context().Err() != nil {
+			// Native CLI quota read timed out; degrade gracefully instead of falling
+			// through to GetGatewayConfig with an expired context (HTTP 500).
+			writeJSON(w, http.StatusOK, map[string]any{
+				"model":     trimmedAgy,
+				"providers": []string{"antigravity"},
+				"reports":   []any{},
+				"accounts":  []any{},
+				"timed_out": true,
+			})
 			return
 		}
 	}

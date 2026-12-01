@@ -35,6 +35,7 @@ import (
 	"astrorder.dev/app-server/internal/envtarget"
 	"astrorder.dev/app-server/internal/httpapi"
 	"astrorder.dev/app-server/internal/kernelcontrol"
+	"astrorder.dev/app-server/internal/lifecycle"
 	"astrorder.dev/app-server/internal/memory"
 	"astrorder.dev/app-server/internal/modelgateway"
 	"astrorder.dev/app-server/internal/notifications"
@@ -187,7 +188,14 @@ func run(arguments []string, stdout, stderr io.Writer) error {
 		return errors.New("ASTRORDER_SESSION_DAEMON_GRPC_TARGET is required")
 	}
 
-	logger := slog.New(slog.NewJSONHandler(stderr, nil))
+	logPath := strings.TrimSpace(os.Getenv("ASTRORDER_APP_LOG_PATH"))
+	if logPath == "" && strings.TrimSpace(cfg.DatabasePath) != "" {
+		// Standard layout: <StateDir>/data/astrorder.sqlite3 -> <StateDir>/logs/app.log
+		logPath = filepath.Join(filepath.Dir(filepath.Dir(cfg.DatabasePath)), "logs", "app.log")
+	}
+	maxLogBytes, keepLogTailBytes := lifecycle.ResolveAppLogLimits()
+	logOutput := lifecycle.NewBoundedLogWriter(stderr, logPath, maxLogBytes, keepLogTailBytes)
+	logger := slog.New(slog.NewJSONHandler(logOutput, nil))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	return runServer(ctx, cfg, stdout, logger)
@@ -412,14 +420,18 @@ func runServer(ctx context.Context, cfg config.Config, ready io.Writer, logger *
 		}
 		kernelsSvc := kernelcontrol.New(cfg.SourcePath, executable)
 		var updaterRoot, updaterCtl string
+		updaterStateDir := stateDir
 		updaterPackaged := kernelsSvc != nil
 		if kernelsSvc != nil {
 			updaterRoot = kernelsSvc.Root
 			updaterCtl = kernelsSvc.Controller
+			if kernelsSvc.StateDir != "" {
+				updaterStateDir = kernelsSvc.StateDir
+			}
 		}
 		updaterSvc := updater.NewService(updater.Options{
 			Store:          st,
-			StateDir:       stateDir,
+			StateDir:       updaterStateDir,
 			RootDir:        updaterRoot,
 			ControllerPath: updaterCtl,
 			Packaged:       updaterPackaged,

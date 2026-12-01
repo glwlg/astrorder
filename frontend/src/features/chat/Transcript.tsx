@@ -1,6 +1,7 @@
 import { UserInputCard, isUserInput } from '../../components/UserInputCard'
 import { AsyncUserInputCard, isAsyncQuestion, hasLaterNativeInput } from '../../components/AsyncUserInputCard'
 import { ArtifactReviewCard } from '../../components/ArtifactReviewCard'
+import { QuickConfirmBar } from '../../components/QuickConfirmBar'
 import { collectTurnArtifactReviews, type ArtifactReviewItem } from '../../domain/artifactReview'
 import { IconArrowDown, IconPaperclip, IconRefresh, IconTool, IconVectorTriangle } from '@tabler/icons-react'
 import { ActionIcon, Anchor, Button, Group, Paper, Stack, Text, Tooltip } from '@mantine/core'
@@ -39,6 +40,7 @@ import { motion } from 'motion/react'
 import { WorkbenchMark } from '../../components/WorkbenchMark'
 import { agentKindLabel } from '../../components/AgentBrandIcon'
 import { ExportMenu } from '../office/export/ExportMenu'
+import { ChannelShareButton } from '../../components/ChannelShareMenu'
 import { useIsOfficeExperience } from '../office/appProfile'
 import {
   applyTranscriptCustomHighlights,
@@ -174,10 +176,28 @@ export const AttachmentList = memo(function AttachmentList({
         }
 
         return href ? (
-          <Anchor className="attachment-file" href={href} target="_blank" rel="noreferrer" key={attachment.id}>
-            <IconPaperclip size={15} aria-hidden="true" />
-            <span>{attachment.name}</span>
-          </Anchor>
+          <span key={attachment.id} style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
+            <Anchor className="attachment-file" href={href} target="_blank" rel="noreferrer">
+              <IconPaperclip size={15} aria-hidden="true" />
+              <span>{attachment.name}</span>
+            </Anchor>
+            <ChannelShareButton
+              className="message-action-btn"
+              iconSize={13}
+              tooltip={`发送 ${attachment.name} 到微信 / 钉钉 / Telegram`}
+              ariaLabel={`发送 ${attachment.name} 到微信 / 钉钉 / Telegram`}
+              getPayload={() => ({
+                kind: 'auto',
+                attachmentId: attachment.id,
+                sourceUrl: href,
+                fileName: attachment.name,
+                sessionId: currentSession?.id,
+                agentId: currentSession?.agent_id,
+                connectionId: currentSession?.connection_id || undefined,
+                workspace: currentSession?.workspace || undefined,
+              })}
+            />
+          </span>
         ) : (
           <span className="attachment-file attachment-unavailable" key={attachment.id}>
             <IconPaperclip size={15} aria-hidden="true" />
@@ -403,6 +423,18 @@ const MessageItem = memo(function MessageItem({
             workspace={session?.workspace || undefined}
             sessionId={session?.id}
             connectionId={session?.connection_id}
+          />
+        )}
+        {message.text && (
+          <ChannelShareButton
+            className="message-action-btn"
+            iconSize={13}
+            tooltip="转发消息到微信 / 钉钉 / Telegram"
+            ariaLabel="转发消息到微信 / 钉钉 / Telegram"
+            getPayload={() => ({
+              kind: 'text',
+              text: message.text,
+            })}
           />
         )}
         {!isUser && onFork && <Tooltip label={forkActionLabel} position="top" withArrow>
@@ -1001,6 +1033,10 @@ export const Transcript = memo(function Transcript({
     return out
   }, [hiddenRowCount, renderedRows, visibleMessages])
 
+  const hasPendingArtifactFeedback = useMemo(
+    () => visualRows.some((row) => row.kind === 'artifact' && row.artifact.requestFeedback && !row.continued),
+    [visualRows],
+  )
   const lastMessage = visibleMessages[visibleMessages.length - 1]
   const isWaiting = Boolean(session?.status === 'running' && (!lastMessage || lastMessage.role === 'user'))
   const seenOutboxIdsRef = useRef<Set<string>>(new Set())
@@ -1445,6 +1481,32 @@ export const Transcript = memo(function Transcript({
                   onOpenCheckpoint={onOpenCheckpoint}
                   isOfficeMode={isOfficeMode}
                 />
+                {row.isLatest &&
+                  row.isFinalReply &&
+                  message.role === 'assistant' &&
+                  !isAsyncQuestion(message) &&
+                  !hasPendingArtifactFeedback &&
+                  approvals.length === 0 &&
+                  outbox.length === 0 &&
+                  !isWaiting &&
+                  (!busy ||
+                    commands.some(
+                      (c) =>
+                        c.agent_id === stableSession?.agent_id &&
+                        c.session_id === stableSession?.id &&
+                        (c.id === `quick-confirm:${message.id}` || c.target_id === message.id) &&
+                        c.state !== 'failed' &&
+                        c.state !== 'cancelled',
+                    )) && (
+                    <QuickConfirmBar
+                      messageId={message.id}
+                      messageText={message.text}
+                      session={stableSession}
+                      commands={commands}
+                      turnRunning={busy}
+                      readOnly={stableSession?.control_state === 'readonly'}
+                    />
+                  )}
               </div>
             )
           })}

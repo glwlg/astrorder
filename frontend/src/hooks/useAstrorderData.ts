@@ -213,6 +213,7 @@ export function useSessionResources(
     gcTime: 1000 * 60 * 60 * 24,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
+    structuralSharing: false,
   })
 
   const [olderPages, setOlderPages] = useState<LoadedHistoryPage[]>(() =>

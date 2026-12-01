@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { api } from '../../api/client'
 import { RtkSettingsPage } from './RtkSettingsPage'
 
-vi.mock('../../api/client', () => ({ api: { getEnvironments: vi.fn(), getRtk: vi.fn(), installRtk: vi.fn(), setRtkAgent: vi.fn() } }))
+vi.mock('../../api/client', () => ({ api: { getEnvironments: vi.fn(), getRtk: vi.fn(), installRtk: vi.fn(), upgradeRtk: vi.fn(), setRtkAgent: vi.fn() } }))
 const status = { installed: true, version: '0.50.0', executable: '/bin/rtk', agents: [{ kind: 'codex', name: 'Codex', enabled: true, supported: true }], daily: [{ date: '2026-09-30', commands: 2, input_tokens: 100, output_tokens: 20, saved_tokens: 80 }], summary: { total_commands: 2, total_input: 100, total_output: 20, total_saved: 80, avg_savings_pct: 80 } }
 afterEach(cleanup)
 beforeEach(() => {
@@ -46,5 +46,15 @@ it('installs on the selected SSH environment and refreshes native state', async 
   fireEvent.change(screen.getByLabelText('运行环境'), { target: { value: 'ssh-test' } })
   fireEvent.click(await screen.findByRole('button', { name: '安装 RTK' }))
   await waitFor(() => expect(api.installRtk).toHaveBeenCalledWith('ssh-test'))
+  await waitFor(() => expect(api.getRtk).toHaveBeenCalledWith('ssh-test', '30'))
+})
+it('upgrades an installed RTK environment, displays status detail, and refreshes state', async () => {
+  vi.mocked(api.upgradeRtk).mockResolvedValue({ ...status, version: '0.51.0', detail: '测试服务器 RTK 已从 0.50.0 升级至 0.51.0' })
+  mount()
+  expect(await screen.findByRole('button', { name: '升级 RTK' })).toBeInTheDocument()
+  fireEvent.change(screen.getByLabelText('运行环境'), { target: { value: 'ssh-test' } })
+  fireEvent.click(await screen.findByRole('button', { name: '升级 RTK' }))
+  await waitFor(() => expect(api.upgradeRtk).toHaveBeenCalledWith('ssh-test'))
+  expect(await screen.findByText('测试服务器 RTK 已从 0.50.0 升级至 0.51.0')).toBeInTheDocument()
   await waitFor(() => expect(api.getRtk).toHaveBeenCalledWith('ssh-test', '30'))
 })

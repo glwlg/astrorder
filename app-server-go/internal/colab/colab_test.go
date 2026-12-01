@@ -725,14 +725,27 @@ func (f *fakeBotDispatcher) DispatchBot(ctx context.Context, req BotDispatchRequ
 	f.mu.Lock()
 	f.requests = append(f.requests, req)
 	f.mu.Unlock()
+	botID := "bot-video-1"
+	botName := "视频制作"
+	ws := "/home/luwei/workspace/video"
+	for _, b := range f.bots {
+		if strings.EqualFold(b.ID, req.Bot) || strings.EqualFold(b.Slug, req.Bot) || strings.EqualFold(b.Name, req.Bot) {
+			botID = b.ID
+			botName = b.Name
+			if b.Workspace != "" {
+				ws = b.Workspace
+			}
+			break
+		}
+	}
 	return &BotDispatchResult{
-		BotID:        "bot-video-1",
-		BotName:      "视频制作",
+		BotID:        botID,
+		BotName:      botName,
 		BotJobID:     "job-video-999",
 		SessionID:    "sess-bot-88",
 		AgentID:      "antigravity",
 		SessionKey:   "antigravity::sess-bot-88",
-		Workspace:    "/home/luwei/workspace/video",
+		Workspace:    ws,
 		ConnectionID: "local",
 	}, nil
 }
@@ -1312,5 +1325,393 @@ func TestJupyterWebSocketSessionIDBusyKernelBypassAndPosixPaths(t *testing.T) {
 	}
 	if isPosixTarget("local", `C:\Users\luwei\repo`) {
 		t.Fatalf("expected Windows drive path not to be classified as POSIX")
+	}
+}
+
+type fakeEventPublisher struct {
+	mu     sync.Mutex
+	events []map[string]any
+}
+
+func (f *fakeEventPublisher) Publish(_ context.Context, eventType string, data map[string]any) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	cp := map[string]any{"_type": eventType}
+	for k, v := range data {
+		cp[k] = v
+	}
+	f.events = append(f.events, cp)
+	return nil
+}
+
+func TestDriveAuthPublishesSystemNoticeAndAutoContinuesOnApproval(t *testing.T) {
+	mock := newMockColabServer(t)
+	mock.driveRequireConsent = true
+	pub := &fakeEventPublisher{}
+
+	svc, _ := newTestService(t, mock, nil)
+	svc.SetEventPublisher(pub)
+	svc.options.DriveAuthPollInterval = 40 * time.Millisecond
+
+	if _, err := svc.ExchangeAuthCode(context.Background(), "drive-auto-poll-code"); err != nil {
+		t.Fatalf("ExchangeAuthCode: %v", err)
+	}
+	rt, err := svc.client.Assign(context.Background(), AssignRequest{Accelerator: "G4", HighMem: true})
+	if err != nil {
+		t.Fatalf("Assign: %v", err)
+	}
+	svc.registerManagedRuntime(rt, "")
+
+	// Simulate user clicking "Allow" in browser 120ms after consent URL appears (NO manual ConfirmDriveAuth click!).
+	go func() {
+		time.Sleep(120 * time.Millisecond)
+		mock.mu.Lock()
+		mock.driveRequireConsent = false
+		mock.mu.Unlock()
+	}()
+
+	summary, err := svc.MountDriveOnRuntime(context.Background(), rt.Endpoint, "/MyDrive/astrorder-models", "")
+	if err != nil {
+		t.Fatalf("MountDriveOnRuntime auto-poll failed: %v", err)
+	}
+	if summary == nil || !summary.Mounted {
+		t.Fatalf("expected Drive mounted via auto-poll, got %+v", summary)
+	}
+
+	pub.mu.Lock()
+	defer pub.mu.Unlock()
+	sawApprovalNotice := false
+	sawReadyNotice := false
+	for _, ev := range pub.events {
+		if ev["_type"] != "notification.created" {
+			continue
+		}
+		if ev["kind"] == "approval_pending" && ev["target_path"] == PagePath {
+			sawApprovalNotice = true
+		}
+		if ev["kind"] == "task_completed" && ev["target_path"] == PagePath {
+			sawReadyNotice = true
+		}
+	}
+	if !sawApprovalNotice || !sawReadyNotice {
+		t.Fatalf("expected both approval_pending and task_completed system notifications, got %+v", pub.events)
+	}
+}
+
+func TestHandoffRuntimeToBotCompletesOldJobPreservesGPUAndBlocksAgentStop(t *testing.T) {
+	mock := newMockColabServer(t)
+	pub := &fakeEventPublisher{}
+	dispatcher := &fakeBotDispatcher{
+		bots: []BotOption{
+			{ID: "bot-video-1", Slug: "video", Name: "视频制作", Workspace: "/workspace/video", DefaultAgentID: "antigravity"},
+			{ID: "bot-poster-2", Slug: "poster", Name: "海报设计", Workspace: "/workspace/poster", DefaultAgentID: "antigravity"},
+		},
+	}
+
+	svc, _ := newTestService(t, mock, nil)
+	svc.SetEventPublisher(pub)
+	svc.SetBotDispatcher(dispatcher)
+	if _, err := svc.ExchangeAuthCode(context.Background(), "relay-handoff-code"); err != nil {
+		t.Fatalf("ExchangeAuthCode: %v", err)
+	}
+
+	// 1. Acquire a G4 runtime for Bot A ("视频制作").
+	mountDrive := false
+	jobA, err := svc.CreateJob(context.Background(), CreateJobRequest{
+		Title:       "第一棒：视频生成",
+		Mode:        "agent_managed",
+		Template:    "minimax_h3",
+		TargetBotID: "video",
+		GPUPriority: []string{"G4"},
+		MountDrive:  &mountDrive,
+		Prompt:      "生成宣传片片段",
+	})
+	if err != nil {
+		t.Fatalf("CreateJob: %v", err)
+	}
+
+	var endpoint string
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		cur, gErr := svc.GetJob(jobA.ID)
+		if gErr == nil && cur.DispatchedSessionID != "" && cur.Endpoint != "" {
+			endpoint = cur.Endpoint
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if endpoint == "" {
+		t.Fatalf("timed out waiting for Job A dispatch")
+	}
+	mock.mu.Lock()
+	mock.assignments = []map[string]any{
+		{
+			"endpoint":    endpoint,
+			"accelerator": "G4",
+			"variant":     1,
+			"runtimeProxyInfo": map[string]any{
+				"token":                 "proxy-tok-123",
+				"tokenExpiresInSeconds": 3600,
+				"url":                   mock.server.URL,
+			},
+		},
+	}
+	mock.mu.Unlock()
+
+	// 2. Hand off the SAME live G4 runtime to Bot B ("海报设计") without releasing the GPU.
+	res, err := svc.HandoffRuntime(context.Background(), endpoint, HandoffRuntimeRequest{
+		TargetBotID: "poster",
+		Title:       "第二棒：海报生图",
+		Prompt:      "复用 G4 与 Z-Image-Turbo 生成 4 张宣传海报",
+		OutputDir:   "posters",
+	})
+	if err != nil {
+		t.Fatalf("HandoffRuntime: %v", err)
+	}
+	if !res.OK || res.PreviousJobID != jobA.ID {
+		t.Fatalf("unexpected handoff result: %+v", res)
+	}
+	if res.Runtime.Endpoint != endpoint || res.Runtime.BoundBotName != "海报设计" || !res.Runtime.RelayProtected || res.Runtime.RelayCount != 2 {
+		t.Fatalf("unexpected handed-off runtime state: %+v", res.Runtime)
+	}
+	if res.Job.ReusedEndpoint != endpoint || res.Job.AutoStopOnComplete || !res.Job.RelayProtected {
+		t.Fatalf("unexpected handed-off job state: %+v", res.Job)
+	}
+
+	isUnassigned := func(ep string) bool {
+		mock.mu.Lock()
+		defer mock.mu.Unlock()
+		for _, u := range mock.unassigned {
+			if u == ep {
+				return true
+			}
+		}
+		return false
+	}
+
+	// Verify Job A was cleanly completed without terminating the GPU.
+	updatedA, err := svc.GetJob(jobA.ID)
+	if err != nil {
+		t.Fatalf("GetJob A: %v", err)
+	}
+	if updatedA.State != JobStateCompleted {
+		t.Fatalf("expected Job A completed after handoff, got %s", updatedA.State)
+	}
+	if isUnassigned(endpoint) {
+		t.Fatalf("GPU %s must NOT be unassigned during handoff", endpoint)
+	}
+
+	// Verify Bot B received the relay brief explicitly prohibiting auto-stop.
+	dispatcher.mu.Lock()
+	reqs := append([]BotDispatchRequest(nil), dispatcher.requests...)
+	dispatcher.mu.Unlock()
+	if len(reqs) != 2 {
+		t.Fatalf("expected 2 total bot dispatches, got %d", len(reqs))
+	}
+	if !strings.Contains(reqs[1].Prompt, "请勿释放 GPU") || !strings.Contains(reqs[1].Prompt, "第 2 棒") {
+		t.Fatalf("expected relay protection instructions in Bot B brief, got:\n%s", reqs[1].Prompt)
+	}
+
+	// 3. Verify Agent/Bot `stop` capability is safely blocked while RelayProtected is true!
+	stopResAny, err := svc.InvokeCapability(context.Background(), "stop", map[string]any{
+		"endpoint": endpoint,
+	})
+	if err != nil {
+		t.Fatalf("InvokeCapability(stop) should gracefully preserve protected GPU, got err: %v", err)
+	}
+	stopRes, _ := stopResAny.(map[string]any)
+	if stopRes["released"] != false || stopRes["kept_alive"] != true || stopRes["relay_protected"] != true {
+		t.Fatalf("expected protected stop response, got %+v", stopRes)
+	}
+	if isUnassigned(endpoint) {
+		t.Fatalf("Agent stop should NOT have released relay-protected GPU %s", endpoint)
+	}
+
+	// Also verify `stop all=true` skips protected GPU.
+	stopAllAny, err := svc.InvokeCapability(context.Background(), "stop", map[string]any{"all": true})
+	if err != nil {
+		t.Fatalf("InvokeCapability(stop all): %v", err)
+	}
+	stopAll, _ := stopAllAny.(map[string]any)
+	if stopAll["released"] != 0 || stopAll["kept_alive"] != true {
+		t.Fatalf("expected stop all to skip protected GPU, got %+v", stopAll)
+	}
+	if isUnassigned(endpoint) {
+		t.Fatalf("Agent stop all should NOT have released relay-protected GPU %s", endpoint)
+	}
+
+	// 4. Verify human UI UnassignRuntime STILL releases the GPU cleanly!
+	if err := svc.UnassignRuntime(context.Background(), endpoint); err != nil {
+		t.Fatalf("UnassignRuntime (human UI stop): %v", err)
+	}
+	if !isUnassigned(endpoint) {
+		t.Fatalf("expected UnassignRuntime to release GPU %s", endpoint)
+	}
+}
+
+func TestRelayProtectionPersistsAcrossServiceRestart(t *testing.T) {
+	mock := newMockColabServer(t)
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "app.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	svc1 := NewService(Options{
+		Store:             st,
+		HTTPClient:        mock.server.Client(),
+		OAuthTokenURI:     mock.server.URL + "/oauth/token",
+		UserInfoURI:       mock.server.URL + "/oauth/userinfo",
+		ColabDomain:       mock.server.URL,
+		ColabPAAPI:        mock.server.URL,
+		ColabPublicAPI:    mock.server.URL,
+		MinBackoff:        5 * time.Millisecond,
+		KeepAliveInterval: 50 * time.Millisecond,
+	})
+	defer svc1.Close(context.Background())
+
+	if _, err := svc1.ExchangeAuthCode(context.Background(), "relay-persist-code"); err != nil {
+		t.Fatalf("ExchangeAuthCode: %v", err)
+	}
+	rt, err := svc1.client.Assign(context.Background(), AssignRequest{Accelerator: "G4", HighMem: true})
+	if err != nil {
+		t.Fatalf("Assign: %v", err)
+	}
+	mock.mu.Lock()
+	mock.assignments = []map[string]any{
+		{
+			"endpoint":    rt.Endpoint,
+			"accelerator": "G4",
+			"variant":     1,
+			"runtimeProxyInfo": map[string]any{
+				"token":                 "proxy-tok-123",
+				"tokenExpiresInSeconds": 3600,
+				"url":                   mock.server.URL,
+			},
+		},
+	}
+	mock.mu.Unlock()
+	svc1.registerManagedRuntime(rt, "")
+	if _, err := svc1.SetRuntimeRelayProtected(rt.Endpoint, true); err != nil {
+		t.Fatalf("SetRuntimeRelayProtected: %v", err)
+	}
+	if err := svc1.Close(context.Background()); err != nil {
+		t.Fatalf("svc1.Close: %v", err)
+	}
+
+	// Restart a fresh Service against the same Store and refresh from Colab server.
+	svc2 := NewService(Options{
+		Store:             st,
+		HTTPClient:        mock.server.Client(),
+		OAuthTokenURI:     mock.server.URL + "/oauth/token",
+		UserInfoURI:       mock.server.URL + "/oauth/userinfo",
+		ColabDomain:       mock.server.URL,
+		ColabPAAPI:        mock.server.URL,
+		ColabPublicAPI:    mock.server.URL,
+		MinBackoff:        5 * time.Millisecond,
+		KeepAliveInterval: 50 * time.Millisecond,
+	})
+	defer svc2.Close(context.Background())
+
+	ov := svc2.Refresh(context.Background())
+	if len(ov.Runtimes) != 1 {
+		t.Fatalf("expected 1 live runtime after restart, got %+v", ov.Runtimes)
+	}
+	if !ov.Runtimes[0].RelayProtected {
+		t.Fatalf("expected RelayProtected=true to survive service restart, got %+v", ov.Runtimes[0])
+	}
+	if ov.Runtimes[0].CreatedAt == "" {
+		t.Fatalf("expected CreatedAt to survive service restart, got %+v", ov.Runtimes[0])
+	}
+}
+
+func TestObservedBurnRateAutoCalibratesCatalogAndRuntime(t *testing.T) {
+	mock := newMockColabServer(t)
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "app.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	// Mock server /tun/m/ccu-info returns consumptionRateHourly=9.6 with 1 active G4; verify
+	// live single-runtime calibration overrides baseline 11.20 with exact observed 9.60 and persists.
+	svc1 := NewService(Options{
+		Store:             st,
+		HTTPClient:        mock.server.Client(),
+		OAuthTokenURI:     mock.server.URL + "/oauth/token",
+		UserInfoURI:       mock.server.URL + "/oauth/userinfo",
+		ColabDomain:       mock.server.URL,
+		ColabPAAPI:        mock.server.URL,
+		ColabPublicAPI:    mock.server.URL,
+		MinBackoff:        5 * time.Millisecond,
+		KeepAliveInterval: 50 * time.Millisecond,
+	})
+	defer svc1.Close(context.Background())
+
+	if _, err := svc1.ExchangeAuthCode(context.Background(), "rate-cal-code"); err != nil {
+		t.Fatalf("ExchangeAuthCode: %v", err)
+	}
+	mock.mu.Lock()
+	mock.assignments = []map[string]any{
+		{
+			"endpoint":    "gpu-g4-cal-1",
+			"accelerator": "G4",
+			"variant":     1,
+			"runtimeProxyInfo": map[string]any{
+				"token":                 "proxy-tok-cal",
+				"tokenExpiresInSeconds": 3600,
+				"url":                   mock.server.URL,
+			},
+		},
+	}
+	mock.mu.Unlock()
+
+	ov1 := svc1.Refresh(context.Background())
+	if len(ov1.Runtimes) != 1 || ov1.Runtimes[0].ApproxCUPerHour != 9.6 || !ov1.Runtimes[0].RateMeasured {
+		t.Fatalf("expected live runtime rate calibrated to 9.60 (measured=true), got %+v", ov1.Runtimes)
+	}
+	var g4Spec *AcceleratorSpec
+	for i := range ov1.Catalog {
+		if ov1.Catalog[i].ID == "G4" {
+			g4Spec = &ov1.Catalog[i]
+			break
+		}
+	}
+	if g4Spec == nil || g4Spec.ApproxCUPerHour != 9.6 || !g4Spec.RateMeasured {
+		t.Fatalf("expected G4 catalog rate calibrated to 9.60 (measured=true), got %+v", g4Spec)
+	}
+	if err := svc1.Close(context.Background()); err != nil {
+		t.Fatalf("svc1.Close: %v", err)
+	}
+
+	// Verify observed rate persists across restart even when 0 runtimes are currently active.
+	mock.mu.Lock()
+	mock.assignments = nil
+	mock.mu.Unlock()
+	svc2 := NewService(Options{
+		Store:             st,
+		HTTPClient:        mock.server.Client(),
+		OAuthTokenURI:     mock.server.URL + "/oauth/token",
+		UserInfoURI:       mock.server.URL + "/oauth/userinfo",
+		ColabDomain:       mock.server.URL,
+		ColabPAAPI:        mock.server.URL,
+		ColabPublicAPI:    mock.server.URL,
+		MinBackoff:        5 * time.Millisecond,
+		KeepAliveInterval: 50 * time.Millisecond,
+	})
+	defer svc2.Close(context.Background())
+
+	ov2 := svc2.Overview(context.Background())
+	g4Spec = nil
+	for i := range ov2.Catalog {
+		if ov2.Catalog[i].ID == "G4" {
+			g4Spec = &ov2.Catalog[i]
+			break
+		}
+	}
+	if g4Spec == nil || g4Spec.ApproxCUPerHour != 9.6 || !g4Spec.RateMeasured {
+		t.Fatalf("expected persisted G4 calibrated rate 9.60 after restart, got %+v", g4Spec)
 	}
 }

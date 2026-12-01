@@ -368,6 +368,26 @@ func TestLifecycleHTTPRejectsTrailingJSON(t *testing.T) {
 	}
 }
 
+func TestAppHealthyAcceptsBuildInfoFields(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		if request.URL.Path == "/health" {
+			_, _ = w.Write([]byte(`{"status":"ok","service":"astrorder","protocol_version":1,"version":"0.2.0","platform":"windows","arch":"amd64"}`))
+		}
+	}))
+	defer server.Close()
+	options, err := validateAppOptions(AppOptions{
+		ExecutablePath: os.Args[0],
+		StateDir:       t.TempDir(),
+		Address:        server.Listener.Addr().String(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !appHealthy(context.Background(), options) {
+		t.Fatal("appHealthy rejected /health response with buildinfo fields")
+	}
+}
+
 func TestLifecycleHelperProcess(t *testing.T) {
 	if os.Getenv("ASTRORDER_LIFECYCLE_HELPER") != "1" {
 		return

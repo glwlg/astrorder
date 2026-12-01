@@ -34,6 +34,7 @@ import {
 import { api, authenticatedApiFetch } from '../../../../api/client'
 import { useIsOfficeExperience } from '../../../office/appProfile'
 import { copyFilesToClipboard, downloadFile } from '../../fileTransfer'
+import { ChannelShareMenuItems } from '../../../../components/ChannelShareMenu'
 import { resolveArtifactFromPath } from '../../resolver'
 import { useSidecarStore } from '../../sidecarStore'
 import type { ViewerContext } from '../../types'
@@ -1252,6 +1253,20 @@ export function FileTreeViewer({ artifact, session, isActive = true }: ViewerCon
             >
               下载 / 另存为
             </Menu.Item>
+            {!contextMenu.node.is_dir && (
+              <ChannelShareMenuItems
+                payload={{
+                  kind: 'auto',
+                  sourceUrl: `/api/v1/files/raw?path=${encodeURIComponent(contextMenu.node.path)}&session_id=${encodeURIComponent(artifact.sessionId)}&connection_id=${encodeURIComponent(artifact.connectionId || '')}`,
+                  filePath: contextMenu.node.path,
+                  fileName: contextMenu.node.name,
+                  connectionId: artifact.connectionId || session?.connection_id || undefined,
+                  sessionId: artifact.sessionId || session?.id || undefined,
+                  workspace: session?.workspace || undefined,
+                }}
+                onDone={() => setContextMenu(null)}
+              />
+            )}
             {(!artifact.connectionId || artifact.connectionId === 'local') && (
               <Menu.Item
                 leftSection={<IconFolderOpen size={14} />}

@@ -110,7 +110,7 @@ func (s *ShellService) installTray(tray *application.SystemTray, show func()) {
 	menu := s.app.NewMenu()
 	menu.Add("打开星序").OnClick(func(*application.Context) { show() })
 	menu.Add("设置").OnClick(func(*application.Context) { _ = s.OpenSettings("") })
-	menu.Add("检查更新…").OnClick(func(*application.Context) { _ = s.OpenSettings("desktop") })
+	menu.Add("检查更新…").OnClick(func(*application.Context) { _ = s.OpenSettings("about") })
 	menu.Add("复制网页登录口令").OnClick(func(*application.Context) {
 		go func() {
 			if _, err := s.CopyAccessToken(); err != nil {

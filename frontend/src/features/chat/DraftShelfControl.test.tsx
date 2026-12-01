@@ -131,3 +131,40 @@ it.each(['shelf', 'active', 'changed', 'remove'])('retains the source when resto
   if (failure === 'shelf') expect(replace).not.toHaveBeenCalled()
   if (failure === 'changed' || failure === 'active') expect(save).toHaveBeenCalledTimes(1)
 })
+
+it('uses project scope for shelf storage, passes legacyScope for migration, and persists restored drafts to draftStorageKey', async () => {
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({ x: 10, y: 300, width: 32, height: 32, top: 300, left: 10, right: 42, bottom: 332, toJSON: () => ({}) })
+  const row = {
+    id: 'proj-1',
+    savedAt: new Date().toISOString(),
+    draft: { text: '跨会话项目草稿', attachments: [] },
+    sourceSessionTitle: '告警中心',
+  }
+  const load = vi.spyOn(draftShelfStorage, 'load').mockResolvedValue([row])
+  const saveShelf = vi.spyOn(draftShelfStorage, 'save').mockResolvedValue(undefined)
+  const saveDraft = vi.spyOn(draftStorage, 'save').mockResolvedValue(undefined)
+  render(
+    <MantineProvider>
+      <DraftShelfControl
+        scope="project-shelf:connection:local::ws:/workspace/opscore"
+        draftStorageKey="antigravity-local::sess-2"
+        legacyScope="antigravity-local::sess-2"
+        projectLabel="OpsCore"
+        sourceSessionTitle="性能优化"
+        draft={{ text: '', attachments: [] }}
+        disabled={false}
+        onReplace={() => true}
+        onError={vi.fn()}
+      />
+    </MantineProvider>,
+  )
+  const button = screen.getByRole('button', { name: '草稿箱' })
+  await waitFor(() => expect(button).toBeEnabled())
+  expect(load).toHaveBeenCalledWith('project-shelf:connection:local::ws:/workspace/opscore', ['antigravity-local::sess-2'])
+  fireEvent.click(button)
+  expect(await screen.findByText('项目草稿箱 · OpsCore')).toBeInTheDocument()
+  expect(screen.getByText(/来自 告警中心/)).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: '恢复草稿', hidden: true }))
+  await waitFor(() => expect(saveDraft).toHaveBeenCalledWith('antigravity-local::sess-2', row.draft))
+  await waitFor(() => expect(saveShelf).toHaveBeenLastCalledWith('project-shelf:connection:local::ws:/workspace/opscore', []))
+})

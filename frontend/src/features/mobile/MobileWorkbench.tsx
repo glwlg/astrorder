@@ -7,6 +7,8 @@ import { QuickOpen } from '../chat/QuickOpen'
 import { useIsOfficeExperience } from '../office/appProfile'
 import { SidecarHost } from '../sidecar/SidecarHost'
 import { useSidecarStore } from '../sidecar/sidecarStore'
+import { ChannelShareButton } from '../../components/ChannelShareMenu'
+import { isShareableArtifact, payloadFromArtifact } from '../imShare/channelShare'
 
 export function MobileWorkbench({ session, agent, commands, messages, approvals, onApproval, opened, onClose }: {
   session: Session
@@ -100,6 +102,18 @@ export function MobileWorkbench({ session, agent, commands, messages, approvals,
                     <GitStatusBar key={`${session.agent_id}:${session.id}`} session={session} />
                   </Popover.Dropdown>
                 </Popover>
+              )}
+              {activeTab?.type === 'artifact' && activeTab.artifact && isShareableArtifact(activeTab.artifact) && (
+                <ChannelShareButton
+                  variant="native"
+                  className="m-workbench-icon-btn"
+                  iconSize={17}
+                  ariaLabel="发送文件到微信 / 钉钉 / Telegram"
+                  tooltip="发送到微信 / 钉钉 / Telegram"
+                  getPayload={() =>
+                    activeTab.artifact ? payloadFromArtifact(activeTab.artifact, session) : null
+                  }
+                />
               )}
               {hasActiveContent && (
                 <button

@@ -1,0 +1,61 @@
+{
+  "schema_version": 1,
+  "id": "im-bridge",
+  "name": "消息通道",
+  "version": "1.0.0",
+  "category": "workspace",
+  "description": "直连微信（官方 iLink Bot）、钉钉（Stream 长连接机器人）与 Telegram Bot：支持在 PWA / 桌面端长按或菜单一键将任意图片、文件、消息转发至微信/钉钉/Telegram，并支持双向会话对话与主动提醒",
+  "author": "Astrorder",
+  "icon": "message",
+  "default_enabled": true,
+  "permissions": [],
+  "backend": {
+    "type": "builtin"
+  },
+  "settings": {
+    "mode": "custom_ui"
+  },
+  "frontend": {
+    "mode": "esm",
+    "entry": "ui/entry.js",
+    "styles": [
+      "ui/entry.css"
+    ],
+    "sdk_version": "^1.0"
+  },
+  "contributes": {
+    "pages": [
+      {
+        "id": "imBridge",
+        "title": "消息通道",
+        "path": "/im-bridge",
+        "icon": "message",
+        "category": "workspace",
+        "order": 93
+      }
+    ],
+    "viewers": [
+      {
+        "id": "im-bridge",
+        "title": "消息通道",
+        "icon": "message",
+        "badge_label": "[消息通道]",
+        "tab_color": "#0ca678",
+        "category": "workspace",
+        "mime_types": [
+          "application/x-im-bridge"
+        ]
+      }
+    ],
+    "sidecar_panels": [
+      {
+        "id": "im-bridge-panel",
+        "title": "消息通道",
+        "badge_label": "[消息通道]",
+        "tab_color": "#0ca678",
+        "media_type": "application/x-im-bridge",
+        "icon": "message"
+      }
+    ]
+  }
+}

@@ -1,0 +1,133 @@
+.im-share-sheet-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+  background: rgba(0, 0, 0, 0.54);
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding: 12px 12px max(env(safe-area-inset-bottom, 0px), 12px);
+}
+
+.im-share-sheet {
+  width: min(100%, 400px);
+  border-radius: 16px;
+  background: rgba(24, 26, 34, 0.96);
+  color: #f8f9fa;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: 0 20px 48px rgba(0, 0, 0, 0.48);
+  overflow: hidden;
+  backdrop-filter: blur(18px);
+}
+
+.im-share-sheet-head {
+  padding: 13px 16px 10px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.im-share-sheet-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.92);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.im-share-sheet-list {
+  display: flex;
+  flex-direction: column;
+  padding: 6px;
+  gap: 4px;
+}
+
+.im-share-sheet-btn {
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 14px;
+  border: none;
+  border-radius: 10px;
+  background: transparent;
+  color: #f8f9fa;
+  font-size: 14px;
+  font-weight: 500;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  cursor: pointer;
+  text-align: left;
+  transition: background 120ms ease;
+}
+
+.im-share-sheet-btn:hover,
+.im-share-sheet-btn:active {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.im-share-sheet-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.im-share-sheet-btn-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.im-share-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.im-share-dot--wechat {
+  background: #07c160;
+}
+
+.im-share-dot--dingtalk {
+  background: #228be6;
+}
+
+.im-share-dot--telegram {
+  background: #38bdf8;
+}
+
+.im-share-dot--all {
+  background: #12b886;
+}
+
+.im-share-sheet-hint {
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.58);
+  flex-shrink: 0;
+}
+
+.im-share-sheet-divider {
+  height: 1px;
+  background: rgba(255, 255, 255, 0.08);
+  margin: 4px 8px;
+}
+
+.im-share-sheet-cancel {
+  width: 100%;
+  min-height: 44px;
+  border: none;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.04);
+  color: rgba(255, 255, 255, 0.78);
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.im-share-sheet-cancel:hover {
+  background: rgba(255, 255, 255, 0.1);
+}

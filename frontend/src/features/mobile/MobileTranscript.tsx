@@ -1,6 +1,7 @@
 import { UserInputCard, isUserInput } from '../../components/UserInputCard'
 import { AsyncUserInputCard, isAsyncQuestion, hasLaterNativeInput } from '../../components/AsyncUserInputCard'
 import { ArtifactReviewCard } from '../../components/ArtifactReviewCard'
+import { QuickConfirmBar } from '../../components/QuickConfirmBar'
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { IconCheck, IconChecks, IconChevronDown, IconHistory, IconMovie } from '@tabler/icons-react'
 import { isMobileVideoFilePath } from './mobileFilePath'
@@ -21,13 +22,22 @@ import { describeTool, extractToolArgs, FileChangeDiffBlock, fileChangeDiffs, fo
 import { ToolOutputBlock } from '../chat/ToolOutputBlock'
 import { isCompactionMessage, CompactionDivider } from '../chat/CompactionDivider'
 import { HandoffSummaryCard, shouldShowHandoffSummaryCard } from '../chat/HandoffSummaryCard'
+import type { ImSharePayload } from '../imShare/channelShare'
 
-export interface MessageActionAnchor { text: string; x: number; y: number; element: HTMLElement; selectText?: () => void }
+export interface MessageActionAnchor {
+  text: string
+  x: number
+  y: number
+  element: HTMLElement
+  selectText?: () => void
+  share?: ImSharePayload
+  shareLabel?: string
+}
 
 const SWIPE_BLOCKING_INTERACTIVE_SELECTOR =
   '.m-select-text, .m-mermaid-card, .m-table-wrap, .m-code-block, .astr-panzoom-viewport, .astr-diagram-modal'
 const HOLD_BLOCKING_INTERACTIVE_SELECTOR =
-  '.m-select-text, .m-mermaid-card, .astr-panzoom-viewport, .astr-diagram-modal'
+  '.m-select-text, .m-mermaid-card, .astr-panzoom-viewport, .astr-diagram-modal, .quick-confirm-bar'
 
 function getTouchTargetElement(target: EventTarget | null): Element | null {
   if (target instanceof Element) return target
@@ -76,7 +86,77 @@ export function MobileTranscript({ session, messages, activityBreaks, commands =
     }
   }, [selectedText])
   const cancelHold = () => { if (hold.current) clearTimeout(hold.current); hold.current = null }
-  const action = (message: Message, element: HTMLElement, x: number, y: number) => onMessageAction({ text: message.text, x, y, element, selectText: () => setSelectedText(element) })
+  const resolveShareForTarget = (message: Message, targetEl: Element | null): { share?: ImSharePayload; shareLabel?: string } => {
+    const img = targetEl?.closest('img')
+    if (img) {
+      const src = img.getAttribute('src') || ''
+      if (src) {
+        const alt = (img.getAttribute('alt') || '').trim()
+        return {
+          share: {
+            kind: 'image',
+            sourceUrl: src,
+            fileName: alt || undefined,
+            workspace,
+            connectionId,
+            sessionId: message.session_id,
+            agentId: message.agent_id,
+          },
+          shareLabel: '发图',
+        }
+      }
+    }
+    const fileLink = targetEl?.closest<HTMLAnchorElement>('a.m-file-pill, a.m-file-link')
+    if (fileLink) {
+      const href = fileLink.getAttribute('href') || ''
+      if (href) {
+        const name = (fileLink.textContent || '').trim()
+        return {
+          share: {
+            kind: 'auto',
+            sourceUrl: href,
+            fileName: name || undefined,
+            workspace,
+            connectionId,
+            sessionId: message.session_id,
+            agentId: message.agent_id,
+          },
+          shareLabel: '发文件',
+        }
+      }
+    }
+    const videoBtn = targetEl?.closest<HTMLButtonElement>('button.m-file-pill.is-video')
+    if (videoBtn) {
+      const name = (videoBtn.textContent || '').trim()
+      const matched = message.attachments.find((a) => a.name === name)
+      const href = matched ? attachmentHref(matched) : null
+      if (href) {
+        return {
+          share: {
+            kind: 'file',
+            sourceUrl: href,
+            fileName: matched?.name || name || undefined,
+            workspace,
+            connectionId,
+            sessionId: message.session_id,
+            agentId: message.agent_id,
+          },
+          shareLabel: '发视频',
+        }
+      }
+    }
+    if (message.text.trim()) {
+      return {
+        share: { kind: 'text', text: message.text },
+        shareLabel: '转发',
+      }
+    }
+    return {}
+  }
+  const action = (message: Message, element: HTMLElement, x: number, y: number, targetEl: Element | null = null) => {
+    const { share, shareLabel } = resolveShareForTarget(message, targetEl)
+    onMessageAction({ text: message.text, x, y, element, selectText: () => setSelectedText(element), share, shareLabel })
+  }
   const rows = messages.map(normalizeMessagePresentation).filter(m => isCompactionMessage(m) || hasMessageContent(m))
   const activity = (m: Message) => !isCompactionMessage(m) && isMessageActivity(m)
   const packs = activityPacks(rows, activityBreaks)
@@ -255,8 +335,8 @@ export function MobileTranscript({ session, messages, activityBreaks, commands =
         const msgArtifacts = turnArtifacts.byMessageIndex.get(i)
         return <Fragment key={m.id}><article className={`m-msg m-hold ${m.role === 'user' ? 'm-user' : 'm-assistant'}${activeHighlightId === m.id ? ' is-search-highlight' : ''}`} data-message-id={m.id}
           tabIndex={0}
-          onContextMenu={e => { if (getTouchTargetElement(e.target)?.closest(HOLD_BLOCKING_INTERACTIVE_SELECTOR)) return; e.preventDefault(); e.stopPropagation(); cancelHold(); const rect = e.currentTarget.getBoundingClientRect(); action(m, e.currentTarget, e.clientX || rect.left + rect.width / 2, e.clientY || rect.top + 20) }}
-          onTouchStart={e => { cancelHold(); if (e.touches.length !== 1 || getTouchTargetElement(e.target)?.closest(HOLD_BLOCKING_INTERACTIVE_SELECTOR)) return; const element = e.currentTarget; const point = e.touches[0]; hold.current = setTimeout(() => { action(m, element, point.clientX, point.clientY); navigator.vibrate?.(20) }, 500) }}>
+          onContextMenu={e => { const targetEl = getTouchTargetElement(e.target); if (targetEl?.closest(HOLD_BLOCKING_INTERACTIVE_SELECTOR)) return; e.preventDefault(); e.stopPropagation(); cancelHold(); const rect = e.currentTarget.getBoundingClientRect(); action(m, e.currentTarget, e.clientX || rect.left + rect.width / 2, e.clientY || rect.top + 20, targetEl) }}
+          onTouchStart={e => { cancelHold(); const targetEl = getTouchTargetElement(e.target); if (e.touches.length !== 1 || targetEl?.closest(HOLD_BLOCKING_INTERACTIVE_SELECTOR)) return; const element = e.currentTarget; const point = e.touches[0]; hold.current = setTimeout(() => { action(m, element, point.clientX, point.clientY, targetEl); navigator.vibrate?.(20) }, 500) }}>
           {isAsyncQuestion(m) && <AsyncUserInputCard message={m} commands={commands} readOnly={readOnly} continued={hasLaterNativeInput(rows, i)} />}
           {!isAsyncQuestion(m) && m.text.trim() && <div className="m-bubble"><MessageBody value={m.text} user={m.role === 'user'} onImageClick={onImage} attachmentNames={m.attachments.filter((attachment) => attachment.media_type.startsWith('image/')).map((attachment) => attachment.name)} renderMarkdown={value => <MarkdownContent value={value} onFileClick={onFile} onImageClick={onImage} onVideoClick={onVideo} onSqlOpen={onSqlOpen} workspace={workspace} sessionId={m.session_id} connectionId={connectionId} />} sessionId={m.session_id} connectionId={connectionId || undefined} /></div>}
           {!!m.attachments.length && (() => {
@@ -332,6 +412,32 @@ export function MobileTranscript({ session, messages, activityBreaks, commands =
             />
           </div>
         ))}
+        {i === rows.length - 1 &&
+          m.role === 'assistant' &&
+          !isAsyncQuestion(m) &&
+          approvals.length === 0 &&
+          !(msgArtifacts?.some((entry) => entry.artifact.requestFeedback && !entry.continued)) &&
+          (!busy ||
+            commands.some(
+              (c) =>
+                c.agent_id === session?.agent_id &&
+                c.session_id === session?.id &&
+                (c.id === `quick-confirm:${m.id}` || c.target_id === m.id) &&
+                c.state !== 'failed' &&
+                c.state !== 'cancelled',
+            )) && (
+            <div className="m-quick-confirm-entry">
+              <QuickConfirmBar
+                messageId={m.id}
+                messageText={m.text}
+                session={session}
+                commands={commands}
+                turnRunning={busy}
+                readOnly={readOnly}
+                compact
+              />
+            </div>
+          )}
         </Fragment>
       })}
       {busy && (!rows.length || rows[rows.length - 1].role === 'user') && <div className="m-thinking-placeholder">··· 正在思考与响应中…</div>}

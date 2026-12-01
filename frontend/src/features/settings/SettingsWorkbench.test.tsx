@@ -16,6 +16,7 @@ vi.mock('../shortcuts/ShortcutSettingsPage', () => ({ ShortcutSettingsPage: () =
 vi.mock('../integrations/IntegrationsSettingsPage', () => ({ IntegrationsSettingsPage: () => <div>INTEGRATIONS_TAB_PANEL</div> }))
 vi.mock('../plugins/PluginsPage', () => ({ PluginsPage: () => <div>PLUGINS_TAB_PANEL</div> }))
 vi.mock('./PerfTelemetryPanel', () => ({ PerfTelemetryPanel: () => <div>PERF_TELEMETRY_TAB_PANEL</div> }))
+vi.mock('./AboutSettingsPage', () => ({ AboutSettingsPage: () => <div>ABOUT_TAB_PANEL</div> }))
 
 vi.mock('../plugins/pluginSettingsStore', () => {
   const state = {
@@ -61,6 +62,10 @@ describe('SettingsWorkbench & StandaloneSettingsPage (basic vs advanced mode)', 
     expect(normalizeSettingsTab('diagnostics')).toBe('diagnostics')
     expect(normalizeSettingsTab('perf')).toBe('diagnostics')
     expect(normalizeSettingsTab('telemetry')).toBe('diagnostics')
+    expect(normalizeSettingsTab('about')).toBe('about')
+    expect(normalizeSettingsTab('update')).toBe('about')
+    expect(normalizeSettingsTab('updates')).toBe('about')
+    expect(normalizeSettingsTab('version')).toBe('about')
     expect(normalizeSettingsTab('unknown')).toBe('general')
     expect(normalizeSettingsTab(null)).toBe('general')
   })
@@ -176,5 +181,22 @@ describe('SettingsWorkbench & StandaloneSettingsPage (basic vs advanced mode)', 
       expect(screen.getByText('PERF_TELEMETRY_TAB_PANEL')).toBeInTheDocument()
     })
     expect(screen.getByRole('tab', { name: '诊断与性能' })).toBeInTheDocument()
+  })
+
+  it('exposes the 关于与更新 tab in both basic and office modes and supports update deep-link alias', async () => {
+    setAppProfile('office', { syncPluginStore: false })
+
+    render(
+      <MantineProvider>
+        <MemoryRouter initialEntries={['/settings?tab=update']}>
+          <StandaloneSettingsPage />
+        </MemoryRouter>
+      </MantineProvider>,
+    )
+
+    await waitFor(() => {
+      expect(screen.getByText('ABOUT_TAB_PANEL')).toBeInTheDocument()
+    })
+    expect(screen.getByRole('tab', { name: '关于与更新' })).toBeInTheDocument()
   })
 })

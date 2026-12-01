@@ -651,3 +651,134 @@ func TestSetRTKAgentAntigravityGlobalPluginLifecycle(t *testing.T) {
 		t.Fatalf("expected global rtk plugin removed on disable")
 	}
 }
+
+func TestSetRTKAgentAntigravityV051NativePluginBundle(t *testing.T) {
+	env := newEnv("debian")
+	env.Bins["rtk"] = "/home/luwei/.local/bin/rtk"
+	p := env.P
+	var initDir string
+	env.Run_ = func(c envtarget.Command, e *envtargettest.Env) (envtarget.Result, error) {
+		if len(c.Args) > 0 && c.Args[0] == "--version" {
+			return envtarget.Result{Stdout: "rtk 0.51.0\n"}, nil
+		}
+		if len(c.Args) > 0 && c.Args[0] == "gain" {
+			return envtarget.Result{Stdout: `{"daily":[]}`}, nil
+		}
+		if len(c.Args) >= 3 && c.Args[0] == "init" && c.Args[1] == "--agent" && c.Args[2] == "antigravity" {
+			initDir = c.Dir
+			base := initDir + "/" + antigravityRTKStagedPlugin
+			e.Files[base+"/plugin.json"] = []byte("{\"name\":\"rtk\",\"version\":\"1.0.0\"}\n")
+			e.Files[base+"/hooks.json"] = []byte("{\"rtk-rewrite\":{\"enabled\":true,\"PreToolUse\":[{\"matcher\":\"run_command\",\"hooks\":[{\"type\":\"command\",\"command\": \"rtk hook antigravity\",\"timeout\":10}]}]}}\n")
+			e.Files[base+"/rules/AGENTS.md"] = []byte("# RTK\nCommand outputs are transparently rewritten by rtk.\n")
+			return envtarget.Result{Stdout: "RTK plugin configured for Google Antigravity.\n"}, nil
+		}
+		return envtarget.Result{}, nil
+	}
+
+	svc := serviceFor(env)
+	ctx := context.Background()
+
+	status, err := svc.SetRTKAgent(ctx, "debian", "antigravity", true, "30")
+	if err != nil {
+		t.Fatalf("enable antigravity RTK 0.51 native bundle: %v", err)
+	}
+	var agy RTKAgent
+	for _, a := range status.Agents {
+		if a.Kind == "antigravity" {
+			agy = a
+		}
+	}
+	if !agy.Supported || !agy.Enabled || !strings.Contains(agy.Detail, "原生 Hook") {
+		t.Fatalf("expected antigravity enabled with native hook detail, got %+v", agy)
+	}
+	hooksText := string(env.Files[p.Antigravity+"/plugins/rtk/hooks.json"])
+	if !strings.Contains(hooksText, `"/home/luwei/.local/bin/rtk hook antigravity"`) {
+		t.Fatalf("expected hooks.json command qualified with absolute rtk path, got %q", hooksText)
+	}
+	if !strings.Contains(string(env.Files[p.Antigravity+"/plugins/rtk/plugin.json"]), `"version":"1.0.0"`) {
+		t.Fatalf("expected official v0.51 plugin.json copied")
+	}
+	if !strings.Contains(string(env.Files[p.Antigravity+"/plugins/rtk/rules/AGENTS.md"]), "transparently rewritten") {
+		t.Fatalf("expected official v0.51 rules/AGENTS.md copied")
+	}
+	if env.Files[initDir+"/"+antigravityRTKStagedPlugin+"/plugin.json"] != nil {
+		t.Fatalf("expected staging dir %s cleaned up", initDir)
+	}
+
+	// Disable cleanly removes plugin.json, hooks.json, and rules/AGENTS.md.
+	status, err = svc.SetRTKAgent(ctx, "debian", "antigravity", false, "30")
+	if err != nil {
+		t.Fatalf("disable antigravity RTK 0.51: %v", err)
+	}
+	for _, a := range status.Agents {
+		if a.Kind == "antigravity" && a.Enabled {
+			t.Fatalf("expected antigravity disabled after toggle off, got %+v", a)
+		}
+	}
+	if env.Files[p.Antigravity+"/plugins/rtk/hooks.json"] != nil {
+		t.Fatalf("expected hooks.json removed on disable")
+	}
+}
+
+func TestUpgradeRTKUpgradesBinaryAndRefreshesAntigravityHooks(t *testing.T) {
+	env := newEnv("wsl")
+	env.Info.Kind = "wsl"
+	env.Info.Name = "WSL"
+	env.Bins["rtk"] = "/home/luwei/.local/bin/rtk"
+	p := env.P
+	// Pre-existing legacy v0.50 rules-only Antigravity plugin (no hooks.json).
+	env.Files[p.Antigravity+"/plugins/rtk/plugin.json"] = []byte(antigravityRTKPluginJSON)
+	env.Files[p.Antigravity+"/plugins/rtk/rules/AGENTS.md"] = []byte("# RTK\nPrefix every shell command with `rtk`.\n")
+
+	upgraded := false
+	env.Shell_ = func(script string, _ []byte, args []string, _ *envtargettest.Env) (envtarget.Result, error) {
+		if strings.Contains(script, "RTK_INSTALL_DIR") && len(args) == 1 && args[0] == rtkInstallURL {
+			upgraded = true
+			return envtarget.Result{Stdout: "installed rtk 0.51.0\n"}, nil
+		}
+		return envtarget.Result{}, nil
+	}
+	env.Run_ = func(c envtarget.Command, e *envtargettest.Env) (envtarget.Result, error) {
+		if len(c.Args) > 0 && c.Args[0] == "--version" {
+			if upgraded {
+				return envtarget.Result{Stdout: "rtk 0.51.0\n"}, nil
+			}
+			return envtarget.Result{Stdout: "rtk 0.50.0\n"}, nil
+		}
+		if len(c.Args) > 0 && c.Args[0] == "gain" {
+			return envtarget.Result{Stdout: `{"daily":[]}`}, nil
+		}
+		if len(c.Args) >= 3 && c.Args[0] == "init" && c.Args[1] == "--agent" && c.Args[2] == "antigravity" {
+			base := c.Dir + "/" + antigravityRTKStagedPlugin
+			e.Files[base+"/plugin.json"] = []byte("{\"name\":\"rtk\",\"version\":\"1.0.0\"}\n")
+			e.Files[base+"/hooks.json"] = []byte("{\"rtk-rewrite\":{\"enabled\":true,\"PreToolUse\":[{\"matcher\":\"run_command\",\"hooks\":[{\"type\":\"command\",\"command\": \"rtk hook antigravity\",\"timeout\":10}]}]}}\n")
+			e.Files[base+"/rules/AGENTS.md"] = []byte("# RTK\nTransparent hook rewrite.\n")
+			return envtarget.Result{Stdout: "RTK plugin configured for Google Antigravity.\n"}, nil
+		}
+		return envtarget.Result{}, nil
+	}
+
+	status, err := serviceFor(env).UpgradeRTK(context.Background(), "wsl", "30")
+	if err != nil {
+		t.Fatalf("UpgradeRTK: %v", err)
+	}
+	if !upgraded {
+		t.Fatalf("expected remote install script to run for upgrade")
+	}
+	if status.Version == nil || *status.Version != "0.51.0" {
+		t.Fatalf("expected version 0.51.0, got %+v", status.Version)
+	}
+	if !strings.Contains(status.Detail, "0.50.0 升级至 0.51.0") || !strings.Contains(status.Detail, "Antigravity 原生 Hook") {
+		t.Fatalf("unexpected upgrade detail: %q", status.Detail)
+	}
+	hooksText := string(env.Files[p.Antigravity+"/plugins/rtk/hooks.json"])
+	if !strings.Contains(hooksText, `"/home/luwei/.local/bin/rtk hook antigravity"`) {
+		t.Fatalf("expected upgraded Antigravity hooks.json with qualified rtk path, got %q", hooksText)
+	}
+	if !wingetAlreadyUpToDate(envtarget.Result{Code: -1978335189}) {
+		t.Fatalf("expected winget APPINSTALLER_CLI_ERROR_UPDATE_NOT_APPLICABLE treated as up-to-date")
+	}
+	if !wingetAlreadyUpToDate(envtarget.Result{Code: 1, Stdout: "No available upgrade found."}) {
+		t.Fatalf("expected winget no-upgrade message treated as up-to-date")
+	}
+}

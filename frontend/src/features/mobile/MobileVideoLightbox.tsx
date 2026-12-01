@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { IconDownload, IconRefresh, IconX } from '@tabler/icons-react'
 import { downloadFile } from '../sidecar/fileTransfer'
+import { ChannelShareButton } from '../../components/ChannelShareMenu'
 import { buildAuthenticatedVideoUrl, formatVideoDuration, videoMediaType } from '../sidecar/viewers/video/formats'
 import '../sidecar/viewers/video/videoViewer.css'
 
@@ -98,6 +99,18 @@ export function MobileVideoLightbox({
           >
             <IconDownload size={18} aria-hidden="true" />
           </button>
+          <ChannelShareButton
+            variant="native"
+            className="m-video-lightbox-btn"
+            iconSize={18}
+            ariaLabel="发送视频到微信 / 钉钉 / Telegram"
+            tooltip="发送视频到微信 / 钉钉 / Telegram"
+            getPayload={() => ({
+              kind: 'file',
+              sourceUrl: video.url,
+              fileName: video.name,
+            })}
+          />
           <button
             type="button"
             className="m-video-lightbox-btn"

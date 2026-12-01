@@ -167,6 +167,12 @@ type BotDispatcher interface {
 	DispatchBot(ctx context.Context, req BotDispatchRequest) (*BotDispatchResult, error)
 }
 
+// EventPublisher broadcasts canonical Astrorder notifications (notification.created)
+// to the Dynamic Island, native desktop alerts, Web Push, and in-app toasts.
+type EventPublisher interface {
+	Publish(ctx context.Context, eventType string, data map[string]any) error
+}
+
 // Options configures the builtin Google Colab compute service.
 type Options struct {
 	Store           *store.Store
@@ -175,6 +181,7 @@ type Options struct {
 	HTTPClient      *http.Client
 	SessionNotifier SessionNotifier
 	BotDispatcher   BotDispatcher
+	EventPublisher  EventPublisher
 	Context         context.Context
 
 	// Optional endpoint overrides (primarily for unit tests).
@@ -185,9 +192,10 @@ type Options struct {
 	UserInfoURI    string
 
 	// Optional fast timing overrides for deterministic unit tests.
-	KeepAliveInterval time.Duration
-	IdleCheckInterval time.Duration
-	MinBackoff        time.Duration
+	KeepAliveInterval     time.Duration
+	IdleCheckInterval     time.Duration
+	MinBackoff            time.Duration
+	DriveAuthPollInterval time.Duration
 }
 
 // AcceleratorSpec describes one official Colab hardware option and its community reference cost.
@@ -197,6 +205,7 @@ type AcceleratorSpec struct {
 	Variant         string  `json:"variant"` // GPU | TPU | DEFAULT
 	VRAMLabel       string  `json:"vram_label"`
 	ApproxCUPerHour float64 `json:"approx_cu_per_hour"`
+	RateMeasured    bool    `json:"rate_measured,omitempty"`
 	RecommendedFor  string  `json:"recommended_for"`
 	HighMemOnly     bool    `json:"high_mem_only"`
 	Scarcity        string  `json:"scarcity"` // extreme | high | medium | low
@@ -205,6 +214,8 @@ type AcceleratorSpec struct {
 }
 
 // CatalogAccelerators returns the official Colab hardware catalog in recommended priority order.
+// Baseline rates reflect 2025/2026 Colab measurements and are automatically calibrated per-account
+// from Google Colab's live /tun/m/ccu-info consumptionRateHourly whenever each GPU is used.
 func CatalogAccelerators() []AcceleratorSpec {
 	return []AcceleratorSpec{
 		{
@@ -212,7 +223,7 @@ func CatalogAccelerators() []AcceleratorSpec {
 			Label:           "G4 (RTX PRO 6000 Blackwell)",
 			Variant:         "GPU",
 			VRAMLabel:       "96 GB",
-			ApproxCUPerHour: 9.6,
+			ApproxCUPerHour: 11.20,
 			RecommendedFor:  "视频生成 / 大模型推荐",
 			HighMemOnly:     true,
 			Scarcity:        "high",
@@ -223,7 +234,7 @@ func CatalogAccelerators() []AcceleratorSpec {
 			Label:           "H100 (Hopper)",
 			Variant:         "GPU",
 			VRAMLabel:       "80 GB",
-			ApproxCUPerHour: 18.0,
+			ApproxCUPerHour: 18.05,
 			RecommendedFor:  "重度训练 / 极速推理",
 			HighMemOnly:     true,
 			Scarcity:        "extreme",
@@ -234,7 +245,7 @@ func CatalogAccelerators() []AcceleratorSpec {
 			Label:           "A100 (Ampere)",
 			Variant:         "GPU",
 			VRAMLabel:       "40/80 GB",
-			ApproxCUPerHour: 10.5,
+			ApproxCUPerHour: 10.99,
 			RecommendedFor:  "通用大模型",
 			HighMemOnly:     false,
 			Scarcity:        "medium",
@@ -245,7 +256,7 @@ func CatalogAccelerators() []AcceleratorSpec {
 			Label:           "L4 (Ada Lovelace)",
 			Variant:         "GPU",
 			VRAMLabel:       "24 GB",
-			ApproxCUPerHour: 2.0,
+			ApproxCUPerHour: 4.82,
 			RecommendedFor:  "小模型 / LoRA 推荐",
 			HighMemOnly:     true,
 			Scarcity:        "low",
@@ -256,7 +267,7 @@ func CatalogAccelerators() []AcceleratorSpec {
 			Label:           "T4 (Turing)",
 			Variant:         "GPU",
 			VRAMLabel:       "16 GB",
-			ApproxCUPerHour: 1.2,
+			ApproxCUPerHour: 1.96,
 			RecommendedFor:  "轻量推理 / 调试",
 			HighMemOnly:     false,
 			Scarcity:        "low",
@@ -267,7 +278,7 @@ func CatalogAccelerators() []AcceleratorSpec {
 			Label:           "TPU v5e-1",
 			Variant:         "TPU",
 			VRAMLabel:       "16 GB HBM",
-			ApproxCUPerHour: 3.5,
+			ApproxCUPerHour: 3.50,
 			RecommendedFor:  "JAX / TPU 推理",
 			HighMemOnly:     true,
 			Scarcity:        "medium",
@@ -278,7 +289,7 @@ func CatalogAccelerators() []AcceleratorSpec {
 			Label:           "TPU v6e-1",
 			Variant:         "TPU",
 			VRAMLabel:       "32 GB HBM",
-			ApproxCUPerHour: 6.0,
+			ApproxCUPerHour: 6.00,
 			RecommendedFor:  "JAX / TPU 训练",
 			HighMemOnly:     true,
 			Scarcity:        "high",
@@ -296,7 +307,7 @@ func LookupAccelerator(raw string) (AcceleratorSpec, bool) {
 			Label:           "CPU Runtime",
 			Variant:         "DEFAULT",
 			VRAMLabel:       "CPU",
-			ApproxCUPerHour: 0.1,
+			ApproxCUPerHour: 0.08,
 			RecommendedFor:  "数据预处理 / 调试",
 			Scarcity:        "low",
 			ScarcityLabel:   "充裕",
@@ -467,8 +478,11 @@ type RuntimeInstance struct {
 	BoundSessionID     string            `json:"bound_session_id,omitempty"`
 	BoundAgentID       string            `json:"bound_agent_id,omitempty"`
 	ApproxCUPerHour    float64           `json:"approx_cu_per_hour,omitempty"`
+	RateMeasured       bool              `json:"rate_measured,omitempty"`
 	IdleReleaseMinutes int               `json:"idle_release_minutes"`
 	AutoGuardEnabled   bool              `json:"auto_guard_enabled"`
+	RelayProtected     bool              `json:"relay_protected"`
+	RelayCount         int               `json:"relay_count,omitempty"`
 	DriveMounted       bool              `json:"drive_mounted"`
 	DriveMountPath     string            `json:"drive_mount_path,omitempty"`
 	DriveCachePath     string            `json:"drive_cache_path,omitempty"`
@@ -554,6 +568,7 @@ type ComputeJob struct {
 	SessionID           string           `json:"session_id,omitempty"`
 	SessionKey          string           `json:"session_key,omitempty"`
 	Endpoint            string           `json:"endpoint,omitempty"`
+	ReusedEndpoint      string           `json:"reused_endpoint,omitempty"`
 	AssignedGPU         string           `json:"assigned_gpu,omitempty"`
 	AttemptCount        int              `json:"attempt_count"`
 	BackoffSec          int              `json:"backoff_sec,omitempty"`
@@ -561,6 +576,7 @@ type ComputeJob struct {
 	MaxWaitMinutes      int              `json:"max_wait_minutes"`
 	OffPeakOnly         bool             `json:"off_peak_only"`
 	AutoStopOnComplete  bool             `json:"auto_stop_on_complete"`
+	RelayProtected      bool             `json:"relay_protected,omitempty"`
 	IdleReleaseMinutes  int              `json:"idle_release_minutes"`
 	NotifySession       bool             `json:"notify_session"`
 	ProgressPct         int              `json:"progress_pct"`
@@ -597,8 +613,35 @@ type CreateJobRequest struct {
 	MaxWaitMinutes     *int     `json:"max_wait_minutes,omitempty"`
 	OffPeakOnly        *bool    `json:"off_peak_only,omitempty"`
 	AutoStopOnComplete *bool    `json:"auto_stop_on_complete,omitempty"`
+	RelayProtected     *bool    `json:"relay_protected,omitempty"`
 	IdleReleaseMinutes *int     `json:"idle_release_minutes,omitempty"`
 	NotifySession      *bool    `json:"notify_session,omitempty"`
+}
+
+// HandoffRuntimeRequest hands an already-running Colab GPU runtime to another specialist Bot
+// or existing Agent session without releasing or re-acquiring the GPU.
+type HandoffRuntimeRequest struct {
+	TargetBotID  string `json:"target_bot_id,omitempty"`
+	AgentID      string `json:"agent_id,omitempty"`
+	SessionID    string `json:"session_id,omitempty"`
+	SessionKey   string `json:"session_key,omitempty"`
+	Title        string `json:"title,omitempty"`
+	Prompt       string `json:"prompt,omitempty"`
+	OutputDir    string `json:"output_dir,omitempty"`
+	Workspace    string `json:"workspace,omitempty"`
+	ConnectionID string `json:"connection_id,omitempty"`
+	ResetKernel  *bool  `json:"reset_kernel,omitempty"`
+	KeepGPUAlive *bool  `json:"keep_gpu_alive,omitempty"`
+}
+
+// HandoffRuntimeResult summarizes the outcome of handing a live GPU to the next Bot/session.
+type HandoffRuntimeResult struct {
+	OK               bool            `json:"ok"`
+	Runtime          RuntimeInstance `json:"runtime"`
+	Job              ComputeJob      `json:"job"`
+	PreviousJobID    string          `json:"previous_job_id,omitempty"`
+	KernelReset      bool            `json:"kernel_reset"`
+	KernelResetError string          `json:"kernel_reset_error,omitempty"`
 }
 
 // ExecRequest executes Python/shell code inside an active Colab runtime.

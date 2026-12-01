@@ -509,7 +509,7 @@ func (c *Client) drivePropagationURL(endpoint string, dryRun bool) string {
 		params.Set("dryrun", "false")
 	}
 	params.Set("propagate", "true")
-	params.Set("record", "false")
+	params.Set("record", "true")
 	return c.domain + "/tun/m/credentials-propagation/" + url.PathEscape(endpoint) + "?" + params.Encode()
 }
 

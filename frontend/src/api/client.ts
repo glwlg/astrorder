@@ -554,6 +554,7 @@ export const api = {
   setLocalVoicePlugin: (enabled: boolean) => jsonRequest<LocalVoicePluginStatus>('/audio/local-plugin', { enabled }, 'PUT'),
   getRtk: (id: string, days: string) => request<RtkStatus>(`/rtk/${encodeURIComponent(id)}?days=${encodeURIComponent(days)}`),
   installRtk: (id: string) => request<RtkStatus>(`/rtk/${encodeURIComponent(id)}/install`, { method: 'POST' }),
+  upgradeRtk: (id: string) => request<RtkStatus>(`/rtk/${encodeURIComponent(id)}/upgrade`, { method: 'POST' }),
   setRtkAgent: (id: string, kind: string, enabled: boolean) => request<RtkStatus>(`/rtk/${encodeURIComponent(id)}/agents/${encodeURIComponent(kind)}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled }) }),
   getBrowserScreenshot: (agentId: string, sessionId: string, refresh = false, targetId?: string) => request<BrowserSnapshot>(
     `/browser/screenshot?agent_id=${encodeURIComponent(agentId)}&session_id=${encodeURIComponent(sessionId)}&refresh=${refresh}${targetId ? '&target_id=' + encodeURIComponent(targetId) : ''}`

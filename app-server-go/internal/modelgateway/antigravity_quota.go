@@ -403,7 +403,144 @@ func buildAntigravityGroupAccount(agentID, baseLabel, plan, asOf string, g antig
 // account without copying OAuth credentials or probing inactive accounts.
 var antigravityNativeQuotaPaused = false
 
+type antigravityRawQuota struct {
+	Provider string                  `json:"provider"`
+	Plan     string                  `json:"plan"`
+	PlanName string                  `json:"plan_name"`
+	AsOf     string                  `json:"as_of"`
+	Groups   []antigravityUsageGroup `json:"groups"`
+	Models   []map[string]any        `json:"models"`
+}
+
+const (
+	agyQuotaSnapshotFreshTTL = 90 * time.Second
+	agyQuotaSnapshotStaleTTL = 10 * time.Minute
+	agyQuotaSnapshotTimeout  = 20 * time.Second
+)
+
+func (h *Handler) fetchAntigravityQuotaSnapshot(
+	ctx context.Context,
+	agentKey string,
+	target *sessiondv1.RuntimeTarget,
+	forceRefresh bool,
+) (antigravityRawQuota, bool) {
+	now := time.Now()
+
+	h.agyQuotaMu.Lock()
+	cached, hasCached := h.agyQuotaCache[agentKey]
+	if !forceRefresh && hasCached && now.Before(cached.staleUntil) {
+		isFresh := now.Before(cached.freshUntil)
+		var bgFlight *agyQuotaSnapshotFlight
+		if !isFresh {
+			if h.agyQuotaFlights == nil {
+				h.agyQuotaFlights = make(map[string]*agyQuotaSnapshotFlight)
+			}
+			if _, inFlight := h.agyQuotaFlights[agentKey]; !inFlight {
+				bgFlight = &agyQuotaSnapshotFlight{done: make(chan struct{})}
+				h.agyQuotaFlights[agentKey] = bgFlight
+			}
+		}
+		h.agyQuotaMu.Unlock()
+		if bgFlight != nil {
+			go h.runAntigravityQuotaSnapshotFlight(agentKey, target, bgFlight)
+		}
+		return cached.raw, true
+	}
+
+	if h.agyQuotaFlights == nil {
+		h.agyQuotaFlights = make(map[string]*agyQuotaSnapshotFlight)
+	}
+	if !forceRefresh {
+		if existing, ok := h.agyQuotaFlights[agentKey]; ok {
+			h.agyQuotaMu.Unlock()
+			select {
+			case <-existing.done:
+				return existing.raw, existing.ok
+			case <-ctx.Done():
+				if hasCached {
+					return cached.raw, true
+				}
+				return antigravityRawQuota{}, false
+			}
+		}
+	}
+	flight := &agyQuotaSnapshotFlight{done: make(chan struct{})}
+	if !forceRefresh {
+		h.agyQuotaFlights[agentKey] = flight
+	}
+	h.agyQuotaMu.Unlock()
+
+	go h.runAntigravityQuotaSnapshotFlight(agentKey, target, flight)
+
+	select {
+	case <-flight.done:
+		if flight.ok {
+			return flight.raw, true
+		}
+		if hasCached {
+			return cached.raw, true
+		}
+		return antigravityRawQuota{}, false
+	case <-ctx.Done():
+		if hasCached {
+			return cached.raw, true
+		}
+		return antigravityRawQuota{}, false
+	}
+}
+
+func (h *Handler) runAntigravityQuotaSnapshotFlight(
+	agentKey string,
+	target *sessiondv1.RuntimeTarget,
+	flight *agyQuotaSnapshotFlight,
+) {
+	baseCtx := h.bgCtx
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	qCtx, cancel := context.WithTimeout(baseCtx, agyQuotaSnapshotTimeout)
+	defer cancel()
+
+	var raw antigravityRawQuota
+	ok := false
+	resp, err := h.client.Runtime.QueryNative(qCtx, &sessiondv1.NativeQueryRequest{
+		Target: target,
+		Query: &sessiondv1.NativeQueryRequest_AntigravityQuotaRead{
+			AntigravityQuotaRead: &sessiondv1.AntigravityQuotaReadQuery{},
+		},
+	})
+	if err == nil && resp != nil {
+		if parseNativeGatewayJSON(resp.Result, &raw) == nil {
+			ok = true
+		}
+	}
+
+	completedAt := time.Now()
+	h.agyQuotaMu.Lock()
+	if ok {
+		if h.agyQuotaCache == nil {
+			h.agyQuotaCache = make(map[string]cachedAgyQuotaSnapshot)
+		}
+		h.agyQuotaCache[agentKey] = cachedAgyQuotaSnapshot{
+			raw:        raw,
+			freshUntil: completedAt.Add(agyQuotaSnapshotFreshTTL),
+			staleUntil: completedAt.Add(agyQuotaSnapshotStaleTTL),
+		}
+	}
+	flight.raw = raw
+	flight.ok = ok
+	if h.agyQuotaFlights[agentKey] == flight {
+		delete(h.agyQuotaFlights, agentKey)
+	}
+	close(flight.done)
+	h.agyQuotaMu.Unlock()
+}
+
 func (h *Handler) serveAntigravityNativeModelQuota(ctx context.Context, model, agentID string) (map[string]any, bool) {
+	return h.serveAntigravityNativeModelQuotaWithRefresh(ctx, model, agentID, false)
+}
+
+func (h *Handler) serveAntigravityNativeModelQuotaWithRefresh(ctx context.Context, model, agentID string, forceRefresh bool) (map[string]any, bool) {
 	if antigravityNativeQuotaPaused {
 		return nil, false
 	}
@@ -415,28 +552,12 @@ func (h *Handler) serveAntigravityNativeModelQuota(ctx context.Context, model, a
 		return nil, false
 	}
 
-	qCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
-	defer cancel()
-
-	resp, err := h.client.Runtime.QueryNative(qCtx, &sessiondv1.NativeQueryRequest{
-		Target: target,
-		Query: &sessiondv1.NativeQueryRequest_AntigravityQuotaRead{
-			AntigravityQuotaRead: &sessiondv1.AntigravityQuotaReadQuery{},
-		},
-	})
-	if err != nil || resp == nil {
-		return nil, false
+	agentKey := strField(agent, "id")
+	if agentKey == "" {
+		agentKey = agentID
 	}
-
-	var raw struct {
-		Provider string                  `json:"provider"`
-		Plan     string                  `json:"plan"`
-		PlanName string                  `json:"plan_name"`
-		AsOf     string                  `json:"as_of"`
-		Groups   []antigravityUsageGroup `json:"groups"`
-		Models   []map[string]any        `json:"models"`
-	}
-	if err := parseNativeGatewayJSON(resp.Result, &raw); err != nil {
+	raw, ok := h.fetchAntigravityQuotaSnapshot(ctx, agentKey, target, forceRefresh)
+	if !ok {
 		return nil, false
 	}
 

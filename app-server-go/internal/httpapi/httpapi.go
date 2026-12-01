@@ -50,6 +50,7 @@ import (
 	"astrorder.dev/app-server/internal/files"
 	"astrorder.dev/app-server/internal/git"
 	"astrorder.dev/app-server/internal/gitlabci"
+	"astrorder.dev/app-server/internal/imbridge"
 	"astrorder.dev/app-server/internal/integrations"
 	"astrorder.dev/app-server/internal/learning"
 	"astrorder.dev/app-server/internal/lifecycle"
@@ -738,10 +739,11 @@ func NewHandlerChecked(options Options) (http.Handler, error) {
 		}
 
 		colabSvc := colab.NewService(colab.Options{
-			Store:      options.Store,
-			Authorizer: authenticator,
-			Resolver:   resolver,
-			Context:    options.Context,
+			Store:          options.Store,
+			Authorizer:     authenticator,
+			Resolver:       resolver,
+			EventPublisher: eventHub,
+			Context:        options.Context,
 		})
 		if n, ok := agentHandler.(colab.SessionNotifier); ok {
 			colabSvc.SetSessionNotifier(n)
@@ -751,6 +753,36 @@ func NewHandlerChecked(options Options) (http.Handler, error) {
 		}
 		if regErr := pluginMgr.RegisterBuiltin(colabSvc); regErr != nil {
 			logger.Warn("failed to register colab-compute builtin plugin", "error", regErr)
+		}
+
+		var imSubmit imbridge.SessionSubmitter
+		if submitter, ok := sessionHandler.(interface {
+			Submit(context.Context, map[string]any) (map[string]any, error)
+		}); ok {
+			imSubmit = submitter.Submit
+		}
+		var imHistory imbridge.SessionHistoryReader
+		if historyReader != nil {
+			imHistory = imbridge.SessionHistoryReader(historyReader)
+		}
+		var imBotDisp imbridge.BotDispatcher
+		if botSvc, ok := botsHandler.(*bots.Service); ok {
+			imBotDisp = &imBridgeBotDispatcherAdapter{bots: botSvc}
+		}
+		imSvc := imbridge.NewService(imbridge.Options{
+			Store:          options.Store,
+			Resolver:       resolver,
+			AttachmentsDir: options.Config.AttachmentsDir,
+			SessionSubmit:  imSubmit,
+			HistoryReader:  imHistory,
+			BotDispatcher:  imBotDisp,
+			EventSub:       eventHub,
+			EventPub:       eventHub,
+			Logger:         logger,
+			Context:        options.Context,
+		})
+		if regErr := pluginMgr.RegisterBuiltin(imSvc); regErr != nil {
+			logger.Warn("failed to register im-bridge builtin plugin", "error", regErr)
 		}
 	}
 

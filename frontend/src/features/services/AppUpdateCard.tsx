@@ -53,7 +53,11 @@ function openExternalUrl(url: string) {
   window.open(url, '_blank', 'noopener,noreferrer')
 }
 
-export function AppUpdateCard() {
+export interface AppUpdateCardProps {
+  onStatusChange?: (status: AppUpdateStatusResponse | null) => void
+}
+
+export function AppUpdateCard({ onStatusChange }: AppUpdateCardProps = {}) {
   const [status, setStatus] = useState<AppUpdateStatusResponse | null>(null)
   const [loading, setLoading] = useState(true)
   const [checking, setChecking] = useState(false)
@@ -94,6 +98,10 @@ export function AppUpdateCard() {
   useEffect(() => {
     void fetchStatus(true)
   }, [fetchStatus])
+
+  useEffect(() => {
+    onStatusChange?.(status)
+  }, [onStatusChange, status])
 
   const dlState = status?.download.state
   useEffect(() => {

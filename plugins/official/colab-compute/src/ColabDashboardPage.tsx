@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Loader, SegmentedControl, Stack, Text } from '@mantine/core'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Loader, Modal, SegmentedControl, Stack, Text } from '@mantine/core'
 import type { AstrorderPluginContext } from '@astrorder/sdk'
 import type { ColabApiClient } from './api'
 import { ColabAuthSettings } from './ColabAuthSettings'
+import { HandoffRuntimeModal } from './HandoffRuntimeModal'
 import {
   CloudDriveIcon,
   ExternalLinkIcon,
@@ -11,11 +12,17 @@ import {
   PlusIcon,
   PowerStopIcon,
   RefreshIcon,
+  RelaySwapIcon,
   ShieldIcon,
   TerminalIcon,
 } from './icons'
 import { NewJobDrawer } from './NewJobDrawer'
 import type { ComputeJob, OverviewResponse, RuntimeInstance } from './types'
+
+type ConfirmAction =
+  | { kind: 'unassign_one'; runtime: RuntimeInstance }
+  | { kind: 'unassign_all'; runtimes: RuntimeInstance[] }
+  | { kind: 'cancel_job'; job: ComputeJob }
 
 interface ColabDashboardPageProps {
   ctx: AstrorderPluginContext
@@ -58,6 +65,10 @@ export function ColabDashboardPage({ ctx, api }: ColabDashboardPageProps) {
   const [jobTab, setJobTab] = useState<'active' | 'completed' | 'stopped'>('active')
   const [selectedJobId, setSelectedJobId] = useState<string>('')
   const [busyEndpoint, setBusyEndpoint] = useState<string>('')
+  const [confirmAction, setConfirmAction] = useState<ConfirmAction | null>(null)
+  const [confirmBusy, setConfirmBusy] = useState(false)
+  const [handoffRuntime, setHandoffRuntime] = useState<RuntimeInstance | null>(null)
+  const notifiedDriveAuthRef = useRef<Set<string>>(new Set())
   const [, setTick] = useState(0)
 
   const loadOverview = useCallback(
@@ -141,6 +152,38 @@ export function ColabDashboardPage({ ctx, api }: ColabDashboardPageProps) {
     [overview?.jobs],
   )
 
+  useEffect(() => {
+    const rts = overview?.runtimes || []
+    for (const rt of rts) {
+      if (!rt.drive_auth_url) continue
+      const key = `${rt.endpoint}::${rt.drive_auth_url}`
+      if (notifiedDriveAuthRef.current.has(key)) continue
+      notifiedDriveAuthRef.current.add(key)
+      ctx.api.notify({
+        title: `Google Drive 挂载待授权（${rt.accelerator}）`,
+        message: `实例 ${rt.endpoint} 需在浏览器点一次「允许」，点完后星序将在 3 秒内自动继续挂载。`,
+        color: 'orange',
+      })
+    }
+  }, [overview?.runtimes, ctx.api])
+
+  const handleConfirmSubmit = async () => {
+    if (!confirmAction) return
+    setConfirmBusy(true)
+    try {
+      if (confirmAction.kind === 'unassign_one') {
+        await handleUnassign(confirmAction.runtime.endpoint)
+      } else if (confirmAction.kind === 'unassign_all') {
+        await handleUnassignAll()
+      } else if (confirmAction.kind === 'cancel_job') {
+        await handleCancelJob(confirmAction.job.id)
+      }
+      setConfirmAction(null)
+    } finally {
+      setConfirmBusy(false)
+    }
+  }
+
   const handleUnassign = async (endpoint: string) => {
     setBusyEndpoint(endpoint)
     try {
@@ -175,23 +218,6 @@ export function ColabDashboardPage({ ctx, api }: ColabDashboardPageProps) {
     } catch (err) {
       ctx.api.notify({
         title: '批量释放失败',
-        message: err instanceof Error ? err.message : String(err),
-        color: 'red',
-      })
-    } finally {
-      setBusyEndpoint('')
-    }
-  }
-
-  const handleProbeGPU = async (endpoint: string) => {
-    setBusyEndpoint(endpoint)
-    try {
-      await api.probeRuntime(endpoint)
-      await loadOverview(false)
-      ctx.api.notify({ title: 'GPU 显存遥测已更新', message: `已通过 nvidia-smi 采集 ${endpoint} 实时状态。`, color: 'teal' })
-    } catch (err) {
-      ctx.api.notify({
-        title: '采集 GPU 遥测失败',
         message: err instanceof Error ? err.message : String(err),
         color: 'red',
       })
@@ -261,6 +287,30 @@ export function ColabDashboardPage({ ctx, api }: ColabDashboardPageProps) {
         message: err instanceof Error ? err.message : String(err),
         color: 'red',
       })
+    }
+  }
+
+  const handleToggleRelayProtect = async (rt: RuntimeInstance) => {
+    const nextProtected = !rt.relay_protected
+    setBusyEndpoint(rt.endpoint)
+    try {
+      await api.setRuntimeRelayProtect(rt.endpoint, nextProtected)
+      await loadOverview(false)
+      ctx.api.notify({
+        title: nextProtected ? '已开启多 Bot 接力防误关保护' : '已关闭防 Bot 误关保护',
+        message: nextProtected
+          ? `${rt.accelerator} (${rt.endpoint}) 将拦截 Bot 自行调用 stop 关机，仅允许你在算力台手动释放。`
+          : `已允许当前任务 Bot 在完成后自行调用 stop 释放 ${rt.accelerator}。`,
+        color: nextProtected ? 'teal' : 'gray',
+      })
+    } catch (err) {
+      ctx.api.notify({
+        title: '更新防误关保护失败',
+        message: err instanceof Error ? err.message : String(err),
+        color: 'red',
+      })
+    } finally {
+      setBusyEndpoint('')
     }
   }
 
@@ -566,7 +616,7 @@ export function ColabDashboardPage({ ctx, api }: ColabDashboardPageProps) {
                         <button
                           type="button"
                           className="colab-btn colab-btn--danger colab-btn--sm"
-                          onClick={() => void handleUnassignAll()}
+                          onClick={() => setConfirmAction({ kind: 'unassign_all', runtimes })}
                           disabled={busyEndpoint === '__all__'}
                         >
                           <PowerStopIcon size={13} />
@@ -605,9 +655,27 @@ export function ColabDashboardPage({ ctx, api }: ColabDashboardPageProps) {
                                   <span className="colab-chip colab-chip--accent">
                                     {rt.accelerator} · {rt.machine_shape}
                                   </span>
+                                  {rt.relay_count && rt.relay_count > 1 && (
+                                    <span className="colab-chip colab-chip--accent">
+                                      接力第 {rt.relay_count} 棒
+                                    </span>
+                                  )}
+                                  {rt.relay_protected && (
+                                    <span className="colab-chip" style={{ color: '#0f766e', borderColor: 'rgba(15, 118, 110, 0.35)', background: 'rgba(15, 118, 110, 0.08)' }}>
+                                      防 Bot 误关
+                                    </span>
+                                  )}
                                 </div>
-                                <span className="colab-mono" style={{ fontSize: 12, color: 'var(--cb-ink-secondary)' }}>
-                                  ~{(rt.approx_cu_per_hour || 0).toFixed(1)} CU/h
+                                <span className="colab-mono" style={{ fontSize: 12, color: 'var(--cb-ink-secondary)', display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                                  <span>
+                                    {rt.rate_measured ? '' : '~'}
+                                    {(rt.approx_cu_per_hour || 0).toFixed(2)} CU/h
+                                  </span>
+                                  {rt.rate_measured && (
+                                    <span className="colab-chip" style={{ fontSize: 10, padding: '0 5px', color: '#0f766e', borderColor: 'rgba(15, 118, 110, 0.3)', background: 'rgba(15, 118, 110, 0.08)' }}>
+                                      实测
+                                    </span>
+                                  )}
                                 </span>
                               </div>
 
@@ -625,40 +693,40 @@ export function ColabDashboardPage({ ctx, api }: ColabDashboardPageProps) {
                                 )}
                               </div>
 
-                              <div className="colab-bar-grid">
-                                <div>
-                                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11.5 }}>
-                                    <span style={{ color: 'var(--cb-ink-secondary)' }}>显存占用</span>
-                                    <span className="colab-mono">
-                                      {vramUsedGb && vramTotalGb
-                                        ? `${vramUsedGb} / ${vramTotalGb} GB (${vramPct}%)`
-                                        : '待采集'}
-                                    </span>
+                              {vramUsedGb && vramTotalGb && (
+                                <div className="colab-bar-grid">
+                                  <div>
+                                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11.5 }}>
+                                      <span style={{ color: 'var(--cb-ink-secondary)' }}>显存占用</span>
+                                      <span className="colab-mono">
+                                        {vramUsedGb} / {vramTotalGb} GB ({vramPct}%)
+                                      </span>
+                                    </div>
+                                    <div className="colab-bar-track">
+                                      <div className="colab-bar-fill" style={{ width: `${vramPct}%` }} />
+                                    </div>
                                   </div>
-                                  <div className="colab-bar-track">
-                                    <div className="colab-bar-fill" style={{ width: `${vramPct}%` }} />
+                                  <div>
+                                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11.5 }}>
+                                      <span style={{ color: 'var(--cb-ink-secondary)' }}>GPU 利用率</span>
+                                      <span className="colab-mono">{utilPct}%</span>
+                                    </div>
+                                    <div className="colab-bar-track">
+                                      <div className="colab-bar-fill" style={{ width: `${utilPct}%` }} />
+                                    </div>
                                   </div>
                                 </div>
-                                <div>
-                                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11.5 }}>
-                                    <span style={{ color: 'var(--cb-ink-secondary)' }}>GPU 利用率</span>
-                                    <span className="colab-mono">{rt.telemetry ? `${utilPct}%` : '待采集'}</span>
-                                  </div>
-                                  <div className="colab-bar-track">
-                                    <div className="colab-bar-fill" style={{ width: `${utilPct}%` }} />
-                                  </div>
-                                </div>
-                              </div>
+                              )}
 
                               {rt.drive_auth_url && (
-                                <div className="colab-inset-strip" style={{ borderColor: 'rgba(180, 83, 9, 0.35)' }}>
-                                  <span style={{ color: 'var(--cb-amber)', fontWeight: 500 }}>
-                                    首次挂载 Google Drive 需在浏览器批准一次权限（以后永久自动静默挂载）
+                                <div className="colab-inset-strip" style={{ borderColor: 'rgba(180, 83, 9, 0.45)', background: 'rgba(245, 158, 11, 0.08)' }}>
+                                  <span style={{ color: 'var(--cb-amber)', fontWeight: 550 }}>
+                                    Google Drive 挂载待授权：打开授权页点一次「允许」后，星序将在 3 秒内自动检测并继续挂载
                                   </span>
                                   <div style={{ display: 'flex', gap: 6 }}>
                                     <button
                                       type="button"
-                                      className="colab-btn colab-btn--sm"
+                                      className="colab-btn colab-btn--primary colab-btn--sm"
                                       onClick={() => ctx.api.openExternal(rt.drive_auth_url!)}
                                     >
                                       <span>打开 Drive 授权页</span>
@@ -666,10 +734,10 @@ export function ColabDashboardPage({ ctx, api }: ColabDashboardPageProps) {
                                     </button>
                                     <button
                                       type="button"
-                                      className="colab-btn colab-btn--primary colab-btn--sm"
+                                      className="colab-btn colab-btn--sm"
                                       onClick={() => void handleContinueDriveAuth(rt.endpoint)}
                                     >
-                                      我已点允许，继续挂载
+                                      立即继续挂载
                                     </button>
                                   </div>
                                 </div>
@@ -720,21 +788,31 @@ export function ColabDashboardPage({ ctx, api }: ColabDashboardPageProps) {
                                 <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                                   <button
                                     type="button"
+                                    className="colab-btn colab-btn--primary colab-btn--sm"
+                                    onClick={() => setHandoffRuntime(rt)}
+                                    disabled={busyEndpoint === rt.endpoint}
+                                  >
+                                    <RelaySwapIcon size={13} />
+                                    <span>交接给其他 Bot</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="colab-btn colab-btn--sm"
+                                    onClick={() => void handleToggleRelayProtect(rt)}
+                                    disabled={busyEndpoint === rt.endpoint}
+                                    title="开启后将拦截 Bot 自行调用 stop 释放 GPU，方便轮流交接给多个 Bot"
+                                  >
+                                    <ShieldIcon size={13} />
+                                    <span>{rt.relay_protected ? '防 Bot 误关：开' : '开启防 Bot 误关'}</span>
+                                  </button>
+                                  <button
+                                    type="button"
                                     className="colab-btn colab-btn--sm"
                                     onClick={() => void handleMountDrive(rt.endpoint)}
                                     disabled={busyEndpoint === rt.endpoint}
                                   >
                                     <CloudDriveIcon size={13} />
                                     <span>{rt.drive_mounted ? '刷新 Drive 缓存' : '挂载 Drive 缓存'}</span>
-                                  </button>
-                                  <button
-                                    type="button"
-                                    className="colab-btn colab-btn--sm"
-                                    onClick={() => void handleProbeGPU(rt.endpoint)}
-                                    disabled={busyEndpoint === rt.endpoint}
-                                  >
-                                    <TerminalIcon size={13} />
-                                    <span>采集 nvidia-smi</span>
                                   </button>
                                   {rt.colab_web_url && (
                                     <button
@@ -758,7 +836,7 @@ export function ColabDashboardPage({ ctx, api }: ColabDashboardPageProps) {
                                 <button
                                   type="button"
                                   className="colab-btn colab-btn--danger colab-btn--sm"
-                                  onClick={() => void handleUnassign(rt.endpoint)}
+                                  onClick={() => setConfirmAction({ kind: 'unassign_one', runtime: rt })}
                                   disabled={busyEndpoint === rt.endpoint}
                                 >
                                   <PowerStopIcon size={13} />
@@ -881,7 +959,7 @@ export function ColabDashboardPage({ ctx, api }: ColabDashboardPageProps) {
                                   <button
                                     type="button"
                                     className="colab-btn colab-btn--sm"
-                                    onClick={() => void handleCancelJob(job.id)}
+                                    onClick={() => setConfirmAction({ kind: 'cancel_job', job })}
                                   >
                                     取消
                                   </button>
@@ -928,7 +1006,7 @@ export function ColabDashboardPage({ ctx, api }: ColabDashboardPageProps) {
                     <div className="colab-card-head">
                       <div className="colab-card-title">GPU 卡池可用性与成本参考</div>
                       <span className="colab-mono" style={{ fontSize: 11, color: 'var(--cb-ink-muted)' }}>
-                        算力成本参考
+                        动态定价 · 运行后按实测自动校准
                       </span>
                     </div>
                     <div className="colab-card-body" style={{ padding: '8px 14px 12px' }}>
@@ -937,7 +1015,7 @@ export function ColabDashboardPage({ ctx, api }: ColabDashboardPageProps) {
                           <tr>
                             <th>卡型</th>
                             <th>显存</th>
-                            <th>估算成本</th>
+                            <th>实测/参考成本</th>
                             <th>推荐场景</th>
                             <th style={{ textAlign: 'right' }}>拥挤度</th>
                           </tr>
@@ -959,7 +1037,17 @@ export function ColabDashboardPage({ ctx, api }: ColabDashboardPageProps) {
                                   {item.vram_label}
                                 </td>
                                 <td className="colab-mono" style={{ whiteSpace: 'nowrap' }}>
-                                  ~{item.approx_cu_per_hour.toFixed(1)} CU/h
+                                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                                    <span>
+                                      {item.rate_measured ? '' : '~'}
+                                      {item.approx_cu_per_hour.toFixed(2)} CU/h
+                                    </span>
+                                    {item.rate_measured && (
+                                      <span className="colab-chip" style={{ fontSize: 9.5, padding: '0 4px', color: '#0f766e', borderColor: 'rgba(15, 118, 110, 0.3)', background: 'rgba(15, 118, 110, 0.08)' }}>
+                                        实测
+                                      </span>
+                                    )}
+                                  </span>
                                 </td>
                                 <td style={{ color: 'var(--cb-ink-secondary)' }}>
                                   {item.recommended_for}
@@ -1032,6 +1120,128 @@ export function ColabDashboardPage({ ctx, api }: ColabDashboardPageProps) {
         </div>
       </div>
 
+      <Modal
+        opened={confirmAction !== null}
+        onClose={() => {
+          if (!confirmBusy) setConfirmAction(null)
+        }}
+        centered
+        size="sm"
+        title={
+          <span style={{ fontWeight: 650, fontSize: 14.5 }}>
+            {confirmAction?.kind === 'unassign_all'
+              ? `确认释放全部 ${confirmAction.runtimes.length} 台活跃实例？`
+              : confirmAction?.kind === 'unassign_one'
+                ? `确认立即释放 ${confirmAction.runtime.accelerator} 实例？`
+                : confirmAction?.kind === 'cancel_job' && confirmAction.job.endpoint
+                  ? '确认取消任务并释放已分配 GPU？'
+                  : '确认取消当前排队任务？'}
+          </span>
+        }
+      >
+        <Stack gap={12}>
+          {confirmAction?.kind === 'unassign_one' && (
+            <>
+              <div className="colab-inset-strip" style={{ flexDirection: 'column', alignItems: 'flex-start', gap: 4 }}>
+                <Text size="xs" fw={600}>
+                  {confirmAction.runtime.telemetry?.gpu_name || `${confirmAction.runtime.accelerator} (${confirmAction.runtime.variant})`}
+                </Text>
+                <Text size="xs" c="dimmed" className="colab-mono">
+                  {confirmAction.runtime.endpoint}
+                </Text>
+                {(confirmAction.runtime.bound_bot_name || confirmAction.runtime.bound_job_title) && (
+                  <Text size="xs" c="dimmed">
+                    当前绑定：{confirmAction.runtime.bound_bot_name ? `Bot「${confirmAction.runtime.bound_bot_name}」· ` : ''}
+                    {confirmAction.runtime.bound_job_title || ''}
+                  </Text>
+                )}
+              </div>
+              <Text size="xs" c="dimmed">
+                释放后该云端实例将立即销毁且不可恢复；正在进行的模型下载或视频渲染会被中断，如需再次使用需要重新抢卡。
+              </Text>
+            </>
+          )}
+
+          {confirmAction?.kind === 'unassign_all' && (
+            <>
+              <Stack gap={6}>
+                {confirmAction.runtimes.map((item) => (
+                  <div key={item.endpoint} className="colab-inset-strip" style={{ justifyContent: 'space-between', padding: '6px 10px' }}>
+                    <span style={{ fontWeight: 600, fontSize: 12 }}>
+                      {item.accelerator} · {item.bound_job_title || item.variant}
+                    </span>
+                    <span className="colab-mono" style={{ fontSize: 11, color: 'var(--cb-ink-muted)' }}>
+                      {item.endpoint}
+                    </span>
+                  </div>
+                ))}
+              </Stack>
+              <Text size="xs" c="dimmed">
+                此操作会立即销毁以上全部 {confirmAction.runtimes.length} 台云端实例并停止计费，不可撤销，请确认没有正在渲染的任务。
+              </Text>
+            </>
+          )}
+
+          {confirmAction?.kind === 'cancel_job' && (
+            <>
+              <div className="colab-inset-strip" style={{ flexDirection: 'column', alignItems: 'flex-start', gap: 4 }}>
+                <Text size="xs" fw={600}>{confirmAction.job.title}</Text>
+                {confirmAction.job.endpoint && (
+                  <Text size="xs" c="dimmed" className="colab-mono">
+                    已绑定实例：{confirmAction.job.assigned_gpu || 'GPU'} · {confirmAction.job.endpoint}
+                  </Text>
+                )}
+              </div>
+              <Text size="xs" c="dimmed">
+                {confirmAction.job.endpoint
+                  ? '取消运行中任务会同步释放该云端 GPU 实例并停止计费，未拉回工作区的远端临时文件将会丢失。'
+                  : '确认停止该任务的自动排队抢卡？后续可随时点击「重新抢卡」恢复。'}
+              </Text>
+            </>
+          )}
+
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 4 }}>
+            <button
+              type="button"
+              className="colab-btn colab-btn--sm"
+              onClick={() => setConfirmAction(null)}
+              disabled={confirmBusy}
+            >
+              我再想想
+            </button>
+            <button
+              type="button"
+              className="colab-btn colab-btn--danger colab-btn--sm"
+              onClick={() => void handleConfirmSubmit()}
+              disabled={confirmBusy}
+            >
+              <PowerStopIcon size={13} />
+              <span>
+                {confirmBusy
+                  ? '正在执行…'
+                  : confirmAction?.kind === 'unassign_all'
+                    ? `确认释放全部 (${confirmAction.runtimes.length})`
+                    : confirmAction?.kind === 'cancel_job' && !confirmAction.job.endpoint
+                      ? '确认取消排队'
+                      : '确认立即释放'}
+              </span>
+            </button>
+          </div>
+        </Stack>
+      </Modal>
+
+      <HandoffRuntimeModal
+        runtime={handoffRuntime}
+        onClose={() => setHandoffRuntime(null)}
+        ctx={ctx}
+        api={api}
+        onHandedOff={(res) => {
+          setSelectedJobId(res.job.id)
+          setJobTab('active')
+          void loadOverview(false)
+        }}
+      />
+
       {settings && (
         <NewJobDrawer
           opened={drawerOpen}
@@ -1039,9 +1249,16 @@ export function ColabDashboardPage({ ctx, api }: ColabDashboardPageProps) {
           ctx={ctx}
           api={api}
           settings={settings}
+          runtimes={overview?.runtimes || []}
+          catalog={overview?.catalog || []}
           balanceCU={quota?.current_balance}
           onCreated={(job) => {
             setSelectedJobId(job.id)
+            setJobTab('active')
+            void loadOverview(false)
+          }}
+          onHandedOff={(res) => {
+            setSelectedJobId(res.job.id)
             setJobTab('active')
             void loadOverview(false)
           }}

@@ -1011,7 +1011,7 @@ func evaluateHealth(
 		}
 	}
 	for _, ep := range api.TopByP95 {
-		if ep.Count < 3 {
+		if ep.Count < 3 || isLongRunningToolRPC(ep.Route) {
 			continue
 		}
 		if ep.P95Ms >= 3000 {
@@ -1049,6 +1049,13 @@ func evaluateHealth(
 		Grade:   grade,
 		Reasons: reasons,
 	}
+}
+
+// isLongRunningToolRPC identifies agent-to-agent capability RPC endpoints that
+// legitimately block for tens of seconds (e.g. browser automation, CI wait,
+// subagent orchestration) and should not trip interactive UI latency alerts.
+func isLongRunningToolRPC(route string) bool {
+	return route == "POST /agent/invoke"
 }
 
 func formatMarkdownSnapshot(d *DashboardResponse, topScripts []heavyScriptAcc) string {

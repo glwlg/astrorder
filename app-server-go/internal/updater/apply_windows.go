@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 
 	"astrorder.dev/app-server/internal/lifecycle"
 )
@@ -49,19 +50,25 @@ func ApplyPackage(ctx context.Context, opts ApplyOptions) (ApplyResult, error) {
 	}
 	result.InstalledPath = installDir
 
-	args := []string{"/S"}
+	cmdParts := []string{syscall.EscapeArg(opts.PackagePath), "/S"}
 	if opts.Relaunch {
-		args = append(args, "/LAUNCH")
+		cmdParts = append(cmdParts, "/LAUNCH")
 	}
-	// NSIS requires /D=<dir> to be the final argument without surrounding quotes.
+	// NSIS requires /D=<dir> to be the final argument without surrounding quotes,
+	// even when the target path contains spaces; use SysProcAttr.CmdLine so Go
+	// does not wrap /D=... in quotes.
 	if installDir != "" {
-		args = append(args, "/D="+filepath.Clean(installDir))
+		cmdParts = append(cmdParts, "/D="+filepath.Clean(installDir))
 	}
 
-	cmd := exec.CommandContext(ctx, opts.PackagePath, args...)
+	cmd := exec.CommandContext(ctx, opts.PackagePath)
 	if err := lifecycle.ConfigureIndependentProcess(cmd); err != nil {
 		return result, err
 	}
+	if cmd.SysProcAttr == nil {
+		cmd.SysProcAttr = &syscall.SysProcAttr{}
+	}
+	cmd.SysProcAttr.CmdLine = strings.Join(cmdParts, " ")
 	if err := cmd.Start(); err != nil {
 		return result, fmt.Errorf("launch NSIS silent upgrade: %w", err)
 	}

@@ -22,10 +22,10 @@ func installPlatformMenus(app *application.App, service *ShellService) {
 	menu := app.NewMenu()
 	appSub := menu.AddSubmenu("星序")
 	appSub.Add("关于星序").OnClick(func(*application.Context) {
-		_ = service.OpenSettings("desktop")
+		_ = service.OpenSettings("about")
 	})
 	appSub.Add("检查更新…").OnClick(func(*application.Context) {
-		_ = service.OpenSettings("desktop")
+		_ = service.OpenSettings("about")
 	})
 	appSub.AddSeparator()
 	appSub.Add("设置…").SetAccelerator("CmdOrCtrl+,").OnClick(func(*application.Context) {

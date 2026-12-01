@@ -9,6 +9,7 @@ import (
 	"astrorder.dev/app-server/internal/bots"
 	"astrorder.dev/app-server/internal/capabilities"
 	"astrorder.dev/app-server/internal/colab"
+	"astrorder.dev/app-server/internal/imbridge"
 	"astrorder.dev/app-server/internal/learning"
 	"astrorder.dev/app-server/internal/pluginhost"
 )
@@ -214,5 +215,60 @@ func (a *colabBotDispatcherAdapter) DispatchBot(ctx context.Context, req colab.B
 		SessionKey:   sessionKey,
 		Workspace:    workspace,
 		ConnectionID: connID,
+	}, nil
+}
+
+type imBridgeBotDispatcherAdapter struct {
+	bots *bots.Service
+}
+
+func (a *imBridgeBotDispatcherAdapter) ListBots(ctx context.Context) ([]imbridge.BotInfo, error) {
+	if a == nil || a.bots == nil {
+		return []imbridge.BotInfo{}, nil
+	}
+	summaries, err := a.bots.ListSummaries(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]imbridge.BotInfo, 0, len(summaries))
+	for _, b := range summaries {
+		out = append(out, imbridge.BotInfo{
+			ID:          b.ID,
+			Slug:        b.Slug,
+			Name:        b.Name,
+			Description: b.Description,
+			Workspace:   b.Workspace,
+		})
+	}
+	return out, nil
+}
+
+func (a *imBridgeBotDispatcherAdapter) DispatchBot(ctx context.Context, bot, prompt, title string) (*imbridge.BotDispatchResult, error) {
+	if a == nil || a.bots == nil {
+		return nil, imbridge.ErrInvalid
+	}
+	resp, err := a.bots.Invoke(ctx, bots.InvokeRequest{
+		Bot:    bot,
+		Title:  title,
+		Prompt: prompt,
+	})
+	if err != nil {
+		return nil, err
+	}
+	var sid, aid string
+	if resp.Session != nil {
+		sid, _ = resp.Session["id"].(string)
+		aid, _ = resp.Session["agent_id"].(string)
+	}
+	sKey := ""
+	if aid != "" && sid != "" {
+		sKey = aid + "::" + sid
+	}
+	return &imbridge.BotDispatchResult{
+		BotID:      resp.Bot.ID,
+		BotName:    resp.Bot.Name,
+		SessionKey: sKey,
+		SessionID:  sid,
+		AgentID:    aid,
 	}, nil
 }
