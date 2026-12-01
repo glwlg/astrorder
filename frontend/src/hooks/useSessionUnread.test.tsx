@@ -1,6 +1,8 @@
-import { act, cleanup, renderHook } from '@testing-library/react'
+import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { EventNotification } from '../domain/types'
+import { useExtensionStore } from '../features/extensions/extensionStore'
+import { IM_BINDINGS_CHANGED_EVENT, IM_BRIDGE_PLUGIN_ID, resetImShareCache } from '../features/imShare/channelShare'
 import { useAstrorderStore } from '../state/store'
 import { useSessionUnread } from './useSessionUnread'
 
@@ -11,6 +13,8 @@ const notice = (key: string, cursor: number): EventNotification => ({
 })
 beforeEach(() => {
   localStorage.clear()
+  resetImShareCache()
+  useExtensionStore.setState({ items: [] })
   useAstrorderStore.getState().resetRuntime()
   vi.spyOn(document, 'hasFocus').mockReturnValue(true)
   vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
@@ -71,4 +75,47 @@ it('shares acknowledgement with another mounted view without crossing session id
   act(() => first.result.current.markRead('a::s'))
   expect(second.result.current.isUnread('a::s')).toBe(false)
   expect(second.result.current.isUnread('b::s')).toBe(true)
+})
+
+it('automatically marks IM-channel-bound sessions as read and keeps prior notices read after unbinding', async () => {
+  let boundKeys = ['a::s']
+  const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+    const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input)
+    if (url.includes('/api/v1/ext/im-bridge/share-targets')) {
+      return new Response(
+        JSON.stringify({ targets: [], bound_session_keys: boundKeys }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      )
+    }
+    return new Response('{}', { status: 404 })
+  })
+
+  useExtensionStore.setState({
+    items: [{ id: IM_BRIDGE_PLUGIN_ID, name: '消息通道', version: '1.0.0', source: 'builtin', enabled: true } as never],
+  })
+  useAstrorderStore.getState().addNotification(notice('n1', 1))
+  useAstrorderStore.getState().addNotification({ ...notice('other-1', 2), agent_id: 'b' })
+
+  const { result } = renderHook(() => useSessionUnread())
+
+  await waitFor(() => {
+    expect(result.current.isUnread('a::s')).toBe(false)
+  })
+  expect(result.current.isUnread('b::s')).toBe(true)
+  expect(fetchSpy).toHaveBeenCalled()
+
+  // Unbind a::s -> historical notice n1 stays read, while a subsequent notice n2 becomes unread.
+  boundKeys = []
+  act(() => {
+    window.dispatchEvent(new Event(IM_BINDINGS_CHANGED_EVENT))
+  })
+  await waitFor(() => {
+    expect(localStorage.getItem('astrorder:im-bound-sessions')).toBeNull()
+  })
+  expect(result.current.isUnread('a::s')).toBe(false)
+
+  act(() => {
+    useAstrorderStore.getState().addNotification(notice('n2', 3))
+  })
+  expect(result.current.isUnread('a::s')).toBe(true)
 })

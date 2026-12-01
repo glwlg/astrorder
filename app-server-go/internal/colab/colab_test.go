@@ -1715,3 +1715,218 @@ func TestObservedBurnRateAutoCalibratesCatalogAndRuntime(t *testing.T) {
 		t.Fatalf("expected persisted G4 calibrated rate 9.60 after restart, got %+v", g4Spec)
 	}
 }
+
+func TestThreeLayerKeepAliveRunsTunnelAndIdleKernelHeartbeatWithoutResettingLastActiveAt(t *testing.T) {
+	mock := newMockColabServer(t)
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "app.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	svc := NewService(Options{
+		Store:                   st,
+		HTTPClient:              mock.server.Client(),
+		OAuthTokenURI:           mock.server.URL + "/oauth/token",
+		UserInfoURI:             mock.server.URL + "/oauth/userinfo",
+		ColabDomain:             mock.server.URL,
+		ColabPAAPI:              mock.server.URL,
+		ColabPublicAPI:          mock.server.URL,
+		MinBackoff:              5 * time.Millisecond,
+		KeepAliveInterval:       40 * time.Millisecond,
+		KernelHeartbeatInterval: 60 * time.Millisecond,
+	})
+	defer svc.Close(context.Background())
+
+	if _, err := svc.ExchangeAuthCode(context.Background(), "three-layer-ka-code"); err != nil {
+		t.Fatalf("ExchangeAuthCode: %v", err)
+	}
+	rt, err := svc.client.Assign(context.Background(), AssignRequest{Accelerator: "G4", HighMem: true})
+	if err != nil {
+		t.Fatalf("Assign: %v", err)
+	}
+	mock.mu.Lock()
+	mock.assignments = []map[string]any{
+		{
+			"endpoint":    rt.Endpoint,
+			"accelerator": "G4",
+			"variant":     1,
+			"runtimeProxyInfo": map[string]any{
+				"token":                 "proxy-tok-ka",
+				"tokenExpiresInSeconds": 3600,
+				"url":                   mock.server.URL,
+			},
+		},
+	}
+	mock.mu.Unlock()
+
+	svc.registerManagedRuntime(rt, "")
+	origLastActive := svc.Overview(context.Background()).Runtimes[0].LastActiveAt
+
+	deadline := time.Now().Add(3 * time.Second)
+	var got RuntimeInstance
+	for time.Now().Before(deadline) {
+		ov := svc.Overview(context.Background())
+		if len(ov.Runtimes) == 1 && ov.Runtimes[0].LastKeepAliveAt != "" && ov.Runtimes[0].LastKernelHeartbeatAt != "" && ov.Runtimes[0].KeepAliveCount >= 2 {
+			got = ov.Runtimes[0]
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if got.LastKeepAliveAt == "" || got.LastKernelHeartbeatAt == "" {
+		t.Fatalf("expected both Tunnel KeepAlive and idle Kernel Heartbeat to succeed, got %+v", svc.Overview(context.Background()).Runtimes)
+	}
+	if got.LastActiveAt != origLastActive {
+		t.Fatalf("background keep-alive must NOT reset real LastActiveAt: orig=%s got=%s", origLastActive, got.LastActiveAt)
+	}
+	mock.mu.Lock()
+	kaCount := mock.keepAlives
+	sawKernelHB := false
+	for _, code := range mock.executedCodes {
+		if strings.Contains(code, "_astrorder_ka") {
+			sawKernelHB = true
+			break
+		}
+	}
+	mock.mu.Unlock()
+	if kaCount < 2 || !sawKernelHB {
+		t.Fatalf("expected >=2 tunnel keep-alives (got %d) and >=1 idle kernel heartbeat (saw=%v)", kaCount, sawKernelHB)
+	}
+}
+
+func TestUpdateQueuedJobLiveChangesDeadlineAndPriority(t *testing.T) {
+	mock := newMockColabServer(t)
+	mock.assignResponder = func(acc string, attempt int) (int, map[string]any) {
+		if strings.EqualFold(acc, "G4") {
+			return http.StatusServiceUnavailable, map[string]any{"error": map[string]any{"message": "G4 pool full"}}
+		}
+		return http.StatusOK, map[string]any{
+			"endpoint":    "m-s-a100-hotedit",
+			"accelerator": acc,
+			"variant":     "GPU",
+			"runtimeProxyInfo": map[string]any{
+				"token":                 "proxy-tok-hotedit",
+				"tokenExpiresInSeconds": 3600,
+				"url":                   mock.server.URL,
+			},
+		}
+	}
+
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "app.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	// Use a 5s backoff so the queued job stays sleeping until UpdateQueuedJob wakes it immediately.
+	svc := NewService(Options{
+		Store:             st,
+		HTTPClient:        mock.server.Client(),
+		OAuthTokenURI:     mock.server.URL + "/oauth/token",
+		UserInfoURI:       mock.server.URL + "/oauth/userinfo",
+		ColabDomain:       mock.server.URL,
+		ColabPAAPI:        mock.server.URL,
+		ColabPublicAPI:    mock.server.URL,
+		MinBackoff:        5 * time.Second,
+		KeepAliveInterval: 5 * time.Second,
+	})
+	defer svc.Close(context.Background())
+
+	if _, err := svc.ExchangeAuthCode(context.Background(), "hot-edit-code"); err != nil {
+		t.Fatalf("ExchangeAuthCode: %v", err)
+	}
+
+	mountDrive := false
+	initialWait := 240
+	job, err := svc.CreateJob(context.Background(), CreateJobRequest{
+		Title:          "原始 G4 排队任务",
+		Mode:           "interactive",
+		GPUPriority:    []string{"G4"},
+		MaxWaitMinutes: &initialWait,
+		MountDrive:     &mountDrive,
+		Prompt:         "old prompt",
+	})
+	if err != nil {
+		t.Fatalf("CreateJob: %v", err)
+	}
+
+	// Wait until first G4 attempt completes and job is parked in queued state.
+	waitQueued := time.Now().Add(3 * time.Second)
+	for time.Now().Before(waitQueued) {
+		cur, gErr := svc.GetJob(job.ID)
+		if gErr == nil && cur.State == JobStateQueued && cur.AttemptCount >= 1 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	// PATCH /jobs/{id}: switch max_wait_minutes=0 (infinite), append A100 fallback, update prompt & probe immediately.
+	patchBody := `{"title":"热调整后任务","max_wait_minutes":0,"gpu_priority":["G4","A100"],"prompt":"updated prompt","relay_protected":true,"probe_now":true}`
+	req := httptest.NewRequest(http.MethodPatch, "/api/v1/ext/colab-compute/jobs/"+job.ID, strings.NewReader(patchBody))
+	rec := httptest.NewRecorder()
+	svc.ServeExtension(rec, req, "/jobs/"+job.ID)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PATCH /jobs/%s status=%d body=%s", job.ID, rec.Code, rec.Body.String())
+	}
+
+	var patched ComputeJob
+	if err := json.Unmarshal(rec.Body.Bytes(), &patched); err != nil {
+		t.Fatalf("decode patched job: %v", err)
+	}
+	if patched.Title != "热调整后任务" || patched.MaxWaitMinutes != 0 || len(patched.GPUPriority) != 2 || patched.GPUPriority[1] != "A100" || patched.Prompt != "updated prompt" || !patched.RelayProtected {
+		t.Fatalf("unexpected patched job fields: %+v", patched)
+	}
+
+	// Because GPU priority changed & probe_now=true, the backoff sleep must wake immediately (well under 5s)
+	// and acquire A100 without canceling or recreating the job.
+	waitAssigned := time.Now().Add(2500 * time.Millisecond)
+	var assignedJob *ComputeJob
+	for time.Now().Before(waitAssigned) {
+		cur, gErr := svc.GetJob(job.ID)
+		if gErr == nil && cur.State == JobStateRunning && cur.AssignedGPU == "A100" {
+			assignedJob = cur
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if assignedJob == nil {
+		cur, _ := svc.GetJob(job.ID)
+		t.Fatalf("expected immediate wake and A100 acquisition after PATCH, got %+v", cur)
+	}
+	if assignedJob.Prompt != "updated prompt" || assignedJob.MaxWaitMinutes != 0 {
+		t.Fatalf("expected updated metadata preserved on running job, got %+v", assignedJob)
+	}
+
+	// Once running, UpdateQueuedJob must reject edits with ErrConflict.
+	newWait := 60
+	if _, err := svc.UpdateQueuedJob(job.ID, UpdateJobRequest{MaxWaitMinutes: &newWait}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("expected ErrConflict editing running job, got %v", err)
+	}
+
+	// Verify Agent capability `update_job` works on a queued job as well.
+	wait30 := 30
+	job2, err := svc.CreateJob(context.Background(), CreateJobRequest{
+		Title:          "Agent 调整测试",
+		Mode:           "interactive",
+		GPUPriority:    []string{"G4"},
+		MaxWaitMinutes: &wait30,
+		MountDrive:     &mountDrive,
+	})
+	if err != nil {
+		t.Fatalf("CreateJob 2: %v", err)
+	}
+	res, err := svc.InvokeCapability(context.Background(), "update_job", map[string]any{
+		"job_id":           job2.ID,
+		"max_wait_minutes": 0,
+		"title":            "Agent 已改为无限排队",
+	})
+	if err != nil {
+		t.Fatalf("InvokeCapability(update_job): %v", err)
+	}
+	updated2, ok := res.(*ComputeJob)
+	if !ok || updated2.MaxWaitMinutes != 0 || updated2.Title != "Agent 已改为无限排队" {
+		t.Fatalf("unexpected update_job capability result: %#v", res)
+	}
+}

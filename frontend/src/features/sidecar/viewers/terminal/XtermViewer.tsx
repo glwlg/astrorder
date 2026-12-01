@@ -7,6 +7,7 @@ import '@xterm/xterm/css/xterm.css'
 import type { ViewerContext } from '../../types'
 import { useSidecarStore } from '../../sidecarStore'
 import { getBackendWsHost, getWsProtocol } from '../../../../desktop/adapter'
+import { resolveWsAuthToken } from '../../../../api/client'
 
 export function XtermViewer({ artifact, isActive = true }: ViewerContext) {
   const terminalRef = useRef<HTMLDivElement>(null)
@@ -74,53 +75,49 @@ export function XtermViewer({ artifact, isActive = true }: ViewerContext) {
 
     // 连接真实后端 WebSocket 终端路由
     const protocol = getWsProtocol()
-    let localToken: string | null = null
-    try {
-      if (typeof localStorage !== 'undefined' && typeof localStorage.getItem === 'function') {
-        localToken = localStorage.getItem('astrorder:token')
-      }
-    } catch {}
-    const tokenParam = localToken ? `&token=${encodeURIComponent(localToken)}` : ''
-    const wsUrl = `${protocol}//${getBackendWsHost()}/ws/v1/terminal?session_id=${encodeURIComponent(artifact.sessionId)}&agent_id=${encodeURIComponent(artifact.agentId)}${tokenParam}`
-    
-    let ws: WebSocket
-    try {
-      ws = new WebSocket(wsUrl)
-      ws.binaryType = 'arraybuffer'
-      wsRef.current = ws
+    void resolveWsAuthToken().then((resolvedToken) => {
+      if (termInstance.current !== term) return
+      const tokenParam = resolvedToken ? `&token=${encodeURIComponent(resolvedToken)}` : ''
+      const wsUrl = `${protocol}//${getBackendWsHost()}/ws/v1/terminal?session_id=${encodeURIComponent(artifact.sessionId)}&agent_id=${encodeURIComponent(artifact.agentId)}${tokenParam}`
+      let ws: WebSocket
+      try {
+        ws = new WebSocket(wsUrl)
+        ws.binaryType = 'arraybuffer'
+        wsRef.current = ws
 
-      ws.onopen = () => {
-        if (wsRef.current !== ws) return
-        setConnected(true)
-        resizeTerminal()
-        focusTerminal()
-      }
-
-      ws.onmessage = (event) => {
-        if (wsRef.current !== ws) return
-        term.write(typeof event.data === 'string' ? event.data : new Uint8Array(event.data))
-      }
-
-      ws.onerror = () => {
-        if (wsRef.current !== ws) return
-        setConnected(false)
-        term.writeln('\r\n\x1b[33m[提示: 终端服务待连接]\x1b[0m\r\n$ ')
-      }
-
-      ws.onclose = () => {
-        if (wsRef.current !== ws) return
-        setConnected(false)
-      }
-
-      // 监听用户输入并发送到真实 PTY / 子进程
-      term.onData((data) => {
-        if (ws.readyState === WebSocket.OPEN) {
-          ws.send(data)
+        ws.onopen = () => {
+          if (wsRef.current !== ws) return
+          setConnected(true)
+          resizeTerminal()
+          focusTerminal()
         }
-      })
-    } catch {
-      term.writeln('\x1b[31m[无法连接终端服务]\x1b[0m\r\n')
-    }
+
+        ws.onmessage = (event) => {
+          if (wsRef.current !== ws) return
+          term.write(typeof event.data === 'string' ? event.data : new Uint8Array(event.data))
+        }
+
+        ws.onerror = () => {
+          if (wsRef.current !== ws) return
+          setConnected(false)
+          term.writeln('\r\n\x1b[33m[提示: 终端服务待连接]\x1b[0m\r\n$ ')
+        }
+
+        ws.onclose = () => {
+          if (wsRef.current !== ws) return
+          setConnected(false)
+        }
+
+        // 监听用户输入并发送到真实 PTY / 子进程
+        term.onData((data) => {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(data)
+          }
+        })
+      } catch {
+        term.writeln('\x1b[31m[无法连接终端服务]\x1b[0m\r\n')
+      }
+    })
   }
 
   useEffect(() => {

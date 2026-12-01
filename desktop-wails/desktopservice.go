@@ -172,6 +172,111 @@ func (d *DesktopService) ShowStatistics(ctx context.Context, address string, bou
 func (d *DesktopService) HideStatistics(ctx context.Context) error {
 	return d.HideEmbeddedPage(ctx)
 }
+func (d *DesktopService) ShowWebAI(ctx context.Context, slot, address string, bounds StatisticsBounds, refresh bool) error {
+	if err := requireWindow(ctx, d.shell.window); err != nil {
+		return err
+	}
+	if d.shell.webAI == nil {
+		return errors.New("Web AI 视图服务尚未初始化")
+	}
+	return d.shell.webAI.show(slot, address, bounds, refresh)
+}
+func (d *DesktopService) HideWebAI(ctx context.Context, slot string) error {
+	if err := requireWindow(ctx, d.shell.window); err != nil {
+		return err
+	}
+	if d.shell.webAI != nil {
+		d.shell.webAI.hide(slot)
+	}
+	return nil
+}
+func (d *DesktopService) NavigateWebAI(ctx context.Context, slot, address string) error {
+	if err := requireWindow(ctx, d.shell.window); err != nil {
+		return err
+	}
+	if d.shell.webAI == nil {
+		return errors.New("Web AI 视图服务尚未初始化")
+	}
+	return d.shell.webAI.navigate(slot, address)
+}
+func (d *DesktopService) FocusWebAI(ctx context.Context, slot string) error {
+	if err := requireWindow(ctx, d.shell.window); err != nil {
+		return err
+	}
+	if d.shell.webAI != nil {
+		d.shell.webAI.focus(slot)
+	}
+	return nil
+}
+func (d *DesktopService) ExtractWebAI(ctx context.Context, slot string) (ClipboardPayload, error) {
+	if err := requireWindow(ctx, d.shell.window); err != nil {
+		return ClipboardPayload{}, err
+	}
+	if d.shell.webAI == nil {
+		return ClipboardPayload{}, errors.New("Web AI 视图服务尚未初始化")
+	}
+	return d.shell.webAI.extractActive(slot)
+}
+func (d *DesktopService) SetWebAIZoom(ctx context.Context, slot string, factor float64) error {
+	if err := requireWindow(ctx, d.shell.window); err != nil {
+		return err
+	}
+	if d.shell.webAI == nil {
+		return errors.New("Web AI 视图服务尚未初始化")
+	}
+	return d.shell.webAI.setZoom(slot, factor)
+}
+func (d *DesktopService) WebAIGoBack(ctx context.Context, slot string) error {
+	if err := requireWindow(ctx, d.shell.window); err != nil {
+		return err
+	}
+	if d.shell.webAI == nil {
+		return errors.New("Web AI 视图服务尚未初始化")
+	}
+	return d.shell.webAI.goBack(slot)
+}
+func (d *DesktopService) WebAIGoForward(ctx context.Context, slot string) error {
+	if err := requireWindow(ctx, d.shell.window); err != nil {
+		return err
+	}
+	if d.shell.webAI == nil {
+		return errors.New("Web AI 视图服务尚未初始化")
+	}
+	return d.shell.webAI.goForward(slot)
+}
+func (d *DesktopService) SetWebAITheme(ctx context.Context, theme string) error {
+	if err := requireWindow(ctx, d.shell.window); err != nil {
+		return err
+	}
+	if d.shell.webAI != nil {
+		d.shell.webAI.setTheme(theme)
+	}
+	return nil
+}
+func (d *DesktopService) SyncWebAITargets(ctx context.Context, targets []WebAITargetSession) error {
+	if err := requireWindow(ctx, d.shell.window); err != nil {
+		return err
+	}
+	if d.shell.webAI != nil {
+		d.shell.webAI.syncTargets(targets)
+	}
+	return nil
+}
+func (d *DesktopService) AskWebAI(ctx context.Context, slot, prompt string, autoSubmit bool) error {
+	if err := requireWindow(ctx, d.shell.window); err != nil {
+		return err
+	}
+	if d.shell.webAI == nil {
+		return errors.New("Web AI 视图服务尚未初始化")
+	}
+	return d.shell.webAI.ask(slot, prompt, autoSubmit)
+}
+func (d *DesktopService) ReadClipboard(ctx context.Context) (ClipboardPayload, error) {
+	if err := requireWindow(ctx, d.shell.window); err != nil {
+		return ClipboardPayload{}, err
+	}
+	return readOSClipboard(uintptr(d.shell.window.NativeWindow()))
+}
 func (d *DesktopService) OpenPreview(ctx context.Context, payload PreviewPayload) error {
 	if err := requireWindow(ctx, d.shell.window); err != nil {
 		return err

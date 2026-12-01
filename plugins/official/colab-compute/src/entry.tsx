@@ -42,7 +42,7 @@ export function activate(ctx: AstrorderPluginContext): void {
     hideInOfficeMode: true,
     hasSecondaryPanel: false,
     showInSidebar: true,
-    showInMobileApps: false,
+    showInMobileApps: true,
     component: BoundDashboardPage,
     command: {
       id: 'route:colab-compute',

@@ -269,7 +269,9 @@ func (s *Service) localChildEnv(extraEnv map[string]string) []string {
 		managedNodeDir := filepath.Join(root, "node")
 		if info, err := os.Stat(managedNodeDir); err == nil && info.IsDir() {
 			if _, hasPrefix := overrides["NPM_CONFIG_PREFIX"]; !hasPrefix && strings.TrimSpace(os.Getenv("NPM_CONFIG_PREFIX")) == "" {
-				overrides["NPM_CONFIG_PREFIX"] = filepath.Join(root, "npm-global")
+				prefixDir := filepath.Join(root, "npm-global")
+				_ = os.MkdirAll(prefixDir, 0o755)
+				overrides["NPM_CONFIG_PREFIX"] = prefixDir
 			}
 		}
 	}

@@ -253,7 +253,26 @@ func (s *Service) runInstallJob(
 			fmt.Fprintf(job, "[ENV] 已应用自定义网络/镜像环境变量\n")
 		}
 
-		code, runErr := s.executeRecipe(ctx, env, targetOS, recipe, extraEnv, job)
+		var code int
+		var runErr error
+		if isNpmInstallRecipe(recipe) {
+			attempts := npmInstallAttemptEnvs(effectiveNet.Mirror, extraEnv)
+			for idx, attempt := range attempts {
+				if ctx.Err() != nil {
+					break
+				}
+				fmt.Fprintf(job, "[MIRROR] 使用 %s（实时下载日志已开启，单次请求超时 30s）\n", attempt.Label)
+				code, runErr = s.executeRecipe(ctx, env, targetOS, recipe, attempt.Env, job)
+				if ctx.Err() != nil || (runErr == nil && code == 0) {
+					break
+				}
+				if idx+1 < len(attempts) {
+					fmt.Fprintf(job, "[WARN] %s 安装未成功（退出码 %d），正在自动切换至 %s 重试…\n", attempt.Label, code, attempts[idx+1].Label)
+				}
+			}
+		} else {
+			code, runErr = s.executeRecipe(ctx, env, targetOS, recipe, extraEnv, job)
+		}
 		if ctx.Err() != nil {
 			break
 		}
@@ -375,6 +394,71 @@ func buildInstallEnv(proxyURL, mirror string) (map[string]string, error) {
 		}
 	}
 	return out, nil
+}
+
+const (
+	npmMirrorRegistry   = "https://registry.npmmirror.com"
+	npmOfficialRegistry = "https://registry.npmjs.org"
+)
+
+type npmInstallAttempt struct {
+	Label    string
+	Registry string
+	Env      map[string]string
+}
+
+func isNpmInstallRecipe(recipe InstallRecipe) bool {
+	cmd := strings.ToLower(recipe.Command)
+	return strings.Contains(cmd, "npm install") || strings.Contains(cmd, "vp install")
+}
+
+// npmInstallAttemptEnvs builds ordered npm installation attempts with live HTTP
+// logging, bounded fetch timeouts, and automatic China-mirror -> official
+// registry fallback (matching PortableDownloadURLs for portable Node.js / uv).
+func npmInstallAttemptEnvs(effectiveMirror string, baseExtraEnv map[string]string) []npmInstallAttempt {
+	makeEnv := func(registry string) map[string]string {
+		env := make(map[string]string, len(baseExtraEnv)+9)
+		for k, v := range baseExtraEnv {
+			env[k] = v
+		}
+		env["NPM_CONFIG_REGISTRY"] = registry
+		env["NPM_CONFIG_LOGLEVEL"] = "http"
+		env["NPM_CONFIG_AUDIT"] = "false"
+		env["NPM_CONFIG_FUND"] = "false"
+		env["NPM_CONFIG_UPDATE_NOTIFIER"] = "false"
+		env["NPM_CONFIG_PROGRESS"] = "false"
+		env["NPM_CONFIG_FETCH_RETRIES"] = "2"
+		env["NPM_CONFIG_FETCH_RETRY_MINTIMEOUT"] = "2000"
+		env["NPM_CONFIG_FETCH_RETRY_MAXTIMEOUT"] = "8000"
+		env["NPM_CONFIG_FETCH_TIMEOUT"] = "30000"
+		return env
+	}
+
+	m := strings.ToLower(strings.TrimSpace(effectiveMirror))
+	switch m {
+	case "official", "global", "direct":
+		return []npmInstallAttempt{
+			{Label: "官方源 (" + npmOfficialRegistry + ")", Registry: npmOfficialRegistry, Env: makeEnv(npmOfficialRegistry)},
+		}
+	case "", "cn", "china":
+		return []npmInstallAttempt{
+			{Label: "国内加速源 (" + npmMirrorRegistry + ")", Registry: npmMirrorRegistry, Env: makeEnv(npmMirrorRegistry)},
+			{Label: "官方源 (" + npmOfficialRegistry + ")", Registry: npmOfficialRegistry, Env: makeEnv(npmOfficialRegistry)},
+		}
+	default:
+		custom := strings.TrimSpace(effectiveMirror)
+		attempts := []npmInstallAttempt{
+			{Label: "自定义镜像源 (" + custom + ")", Registry: custom, Env: makeEnv(custom)},
+		}
+		if !strings.EqualFold(strings.TrimRight(custom, "/"), npmOfficialRegistry) {
+			attempts = append(attempts, npmInstallAttempt{
+				Label:    "官方源 (" + npmOfficialRegistry + ")",
+				Registry: npmOfficialRegistry,
+				Env:      makeEnv(npmOfficialRegistry),
+			})
+		}
+		return attempts
+	}
 }
 
 func (s *Service) executeRecipe(ctx context.Context, env envtarget.Env, targetOS string, recipe InstallRecipe, extraEnv map[string]string, output io.Writer) (int, error) {

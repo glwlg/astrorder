@@ -1,0 +1,777 @@
+//go:build windows
+
+package edge
+
+import (
+	"encoding/json"
+	"strings"
+	"sync"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
+)
+
+// Exact COM interface definitions verified against Microsoft.Web.WebView2 1.0.2903.40 WebView2.h.
+type coreWebView2ContextMenuItemKind uint32
+
+const (
+	coreWebView2ContextMenuItemKindCommand   coreWebView2ContextMenuItemKind = 0
+	coreWebView2ContextMenuItemKindSeparator coreWebView2ContextMenuItemKind = 3
+	coreWebView2ContextMenuItemKindSubmenu   coreWebView2ContextMenuItemKind = 4
+)
+
+type coreWebView2ContextMenuTargetKind uint32
+
+const (
+	coreWebView2ContextMenuTargetKindPage         coreWebView2ContextMenuTargetKind = 0
+	coreWebView2ContextMenuTargetKindImage        coreWebView2ContextMenuTargetKind = 1
+	coreWebView2ContextMenuTargetKindSelectedText coreWebView2ContextMenuTargetKind = 2
+)
+
+var (
+	iidIUnknown                                    = NewGUID("{00000000-0000-0000-C000-000000000046}")
+	iidICoreWebView2_11                            = NewGUID("{0be78e56-c193-4051-b943-23b460c08bdb}")
+	iidICoreWebView2Environment9                   = NewGUID("{f06f41bf-4b5a-49d8-b9f6-fa16cd29f274}")
+	iidICoreWebView2ContextMenuRequestedHandler    = NewGUID("{04d3fe1d-ab87-42fb-a898-da241d35b63c}")
+	iidICoreWebView2CustomItemSelectedEventHandler = NewGUID("{49e1d0bc-fe9e-4481-b7c2-32324aa21998}")
+)
+
+const comENoInterface uintptr = 0x80004002
+
+type ExternalContextTarget struct {
+	AgentID   string `json:"agentId"`
+	SessionID string `json:"sessionId"`
+	Title     string `json:"title"`
+}
+
+var externalContextTargets = struct {
+	sync.RWMutex
+	items []ExternalContextTarget
+}{}
+
+// SetExternalContextTargetsJSON updates the active working sessions offered in
+// WebView2's native right-click "✦ 转发到其他会话" submenu.
+func SetExternalContextTargetsJSON(raw string) {
+	var parsed []ExternalContextTarget
+	if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
+		return
+	}
+	clean := make([]ExternalContextTarget, 0, len(parsed))
+	for _, t := range parsed {
+		if len(clean) >= 8 {
+			break
+		}
+		a := strings.TrimSpace(t.AgentID)
+		s := strings.TrimSpace(t.SessionID)
+		title := strings.TrimSpace(t.Title)
+		if a == "" || s == "" || title == "" {
+			continue
+		}
+		clean = append(clean, ExternalContextTarget{AgentID: a, SessionID: s, Title: title})
+	}
+	externalContextTargets.Lock()
+	externalContextTargets.items = clean
+	externalContextTargets.Unlock()
+}
+
+func snapshotExternalContextTargets() []ExternalContextTarget {
+	externalContextTargets.RLock()
+	defer externalContextTargets.RUnlock()
+	if len(externalContextTargets.items) == 0 {
+		return nil
+	}
+	out := make([]ExternalContextTarget, len(externalContextTargets.items))
+	copy(out, externalContextTargets.items)
+	return out
+}
+
+type iCoreWebView2_11Vtbl struct {
+	iCoreWebView2_3Vtbl
+	// ICoreWebView2_4 [73..76]
+	AddFrameCreated        ComProc
+	RemoveFrameCreated     ComProc
+	AddDownloadStarting    ComProc
+	RemoveDownloadStarting ComProc
+	// ICoreWebView2_5 [77..78]
+	AddClientCertificateRequested    ComProc
+	RemoveClientCertificateRequested ComProc
+	// ICoreWebView2_6 [79]
+	OpenTaskManagerWindow ComProc
+	// ICoreWebView2_7 [80]
+	PrintToPdf ComProc
+	// ICoreWebView2_8 [81..87]
+	AddIsMutedChanged                   ComProc
+	RemoveIsMutedChanged                ComProc
+	GetIsMuted                          ComProc
+	PutIsMuted                          ComProc
+	AddIsDocumentPlayingAudioChanged    ComProc
+	RemoveIsDocumentPlayingAudioChanged ComProc
+	GetIsDocumentPlayingAudio           ComProc
+	// ICoreWebView2_9 [88..96]
+	AddIsDefaultDownloadDialogOpenChanged    ComProc
+	RemoveIsDefaultDownloadDialogOpenChanged ComProc
+	GetIsDefaultDownloadDialogOpen           ComProc
+	OpenDefaultDownloadDialog                ComProc
+	CloseDefaultDownloadDialog               ComProc
+	GetDefaultDownloadDialogCornerAlignment  ComProc
+	PutDefaultDownloadDialogCornerAlignment  ComProc
+	GetDefaultDownloadDialogMargin           ComProc
+	PutDefaultDownloadDialogMargin           ComProc
+	// ICoreWebView2_10 [97..98]
+	AddBasicAuthenticationRequested    ComProc
+	RemoveBasicAuthenticationRequested ComProc
+	// ICoreWebView2_11 [99..101]
+	CallDevToolsProtocolMethodForSession ComProc
+	AddContextMenuRequested              ComProc
+	RemoveContextMenuRequested           ComProc
+}
+
+type iCoreWebView2_11 struct {
+	vtbl *iCoreWebView2_11Vtbl
+}
+
+func (i *iCoreWebView2_11) Release() uintptr {
+	ret, _, _ := i.vtbl.Release.Call(uintptr(unsafe.Pointer(i)))
+	return ret
+}
+
+func (i *iCoreWebView2_11) AddContextMenuRequested(handler *iCoreWebView2ContextMenuRequestedEventHandler, token *_EventRegistrationToken) error {
+	hr, _, _ := i.vtbl.AddContextMenuRequested.Call(
+		uintptr(unsafe.Pointer(i)),
+		uintptr(unsafe.Pointer(handler)),
+		uintptr(unsafe.Pointer(token)),
+	)
+	if windows.Handle(hr) != windows.S_OK {
+		return windows.Errno(hr)
+	}
+	return nil
+}
+
+func (i *ICoreWebView2) getICoreWebView2_11() *iCoreWebView2_11 {
+	var result *iCoreWebView2_11
+	hr, _, _ := i.vtbl.QueryInterface.Call(
+		uintptr(unsafe.Pointer(i)),
+		uintptr(unsafe.Pointer(iidICoreWebView2_11)),
+		uintptr(unsafe.Pointer(&result)),
+	)
+	if windows.Handle(hr) != windows.S_OK {
+		return nil
+	}
+	return result
+}
+
+type iCoreWebView2Environment9Vtbl struct {
+	iCoreWebView2Environment3Vtbl
+	// Environment4 [11]
+	GetAutomationProviderForWindow ComProc
+	// Environment5 [12..13]
+	AddBrowserProcessExited    ComProc
+	RemoveBrowserProcessExited ComProc
+	// Environment6 [14]
+	CreatePrintSettings ComProc
+	// Environment7 [15]
+	GetUserDataFolder ComProc
+	// Environment8 [16..18]
+	AddProcessInfosChanged    ComProc
+	RemoveProcessInfosChanged ComProc
+	GetProcessInfos           ComProc
+	// Environment9 [19]
+	CreateContextMenuItem ComProc
+}
+
+type iCoreWebView2Environment9 struct {
+	vtbl *iCoreWebView2Environment9Vtbl
+}
+
+func (e *iCoreWebView2Environment9) Release() uintptr {
+	ret, _, _ := e.vtbl.Release.Call(uintptr(unsafe.Pointer(e)))
+	return ret
+}
+
+func (e *iCoreWebView2Environment9) CreateContextMenuItem(label string, kind coreWebView2ContextMenuItemKind) (*iCoreWebView2ContextMenuItem, error) {
+	labelPtr, err := windows.UTF16PtrFromString(label)
+	if err != nil {
+		return nil, err
+	}
+	var item *iCoreWebView2ContextMenuItem
+	hr, _, _ := e.vtbl.CreateContextMenuItem.Call(
+		uintptr(unsafe.Pointer(e)),
+		uintptr(unsafe.Pointer(labelPtr)),
+		0,
+		uintptr(kind),
+		uintptr(unsafe.Pointer(&item)),
+	)
+	if windows.Handle(hr) != windows.S_OK {
+		return nil, windows.Errno(hr)
+	}
+	return item, nil
+}
+
+func (e *ICoreWebView2Environment) getICoreWebView2Environment9() *iCoreWebView2Environment9 {
+	var result *iCoreWebView2Environment9
+	hr, _, _ := e.vtbl.QueryInterface.Call(
+		uintptr(unsafe.Pointer(e)),
+		uintptr(unsafe.Pointer(iidICoreWebView2Environment9)),
+		uintptr(unsafe.Pointer(&result)),
+	)
+	if windows.Handle(hr) != windows.S_OK {
+		return nil
+	}
+	return result
+}
+
+type iCoreWebView2ContextMenuRequestedEventArgsVtbl struct {
+	_IUnknownVtbl
+	GetMenuItems         ComProc
+	GetContextMenuTarget ComProc
+	GetLocation          ComProc
+	PutSelectedCommandId ComProc
+	GetSelectedCommandId ComProc
+	PutHandled           ComProc
+	GetHandled           ComProc
+	GetDeferral          ComProc
+}
+
+type iCoreWebView2ContextMenuRequestedEventArgs struct {
+	vtbl *iCoreWebView2ContextMenuRequestedEventArgsVtbl
+}
+
+func (a *iCoreWebView2ContextMenuRequestedEventArgs) GetMenuItems() (*iCoreWebView2ContextMenuItemCollection, error) {
+	var items *iCoreWebView2ContextMenuItemCollection
+	hr, _, _ := a.vtbl.GetMenuItems.Call(
+		uintptr(unsafe.Pointer(a)),
+		uintptr(unsafe.Pointer(&items)),
+	)
+	if windows.Handle(hr) != windows.S_OK {
+		return nil, windows.Errno(hr)
+	}
+	return items, nil
+}
+
+func (a *iCoreWebView2ContextMenuRequestedEventArgs) GetContextMenuTarget() (*iCoreWebView2ContextMenuTarget, error) {
+	var target *iCoreWebView2ContextMenuTarget
+	hr, _, _ := a.vtbl.GetContextMenuTarget.Call(
+		uintptr(unsafe.Pointer(a)),
+		uintptr(unsafe.Pointer(&target)),
+	)
+	if windows.Handle(hr) != windows.S_OK {
+		return nil, windows.Errno(hr)
+	}
+	return target, nil
+}
+
+type iCoreWebView2ContextMenuItemCollectionVtbl struct {
+	_IUnknownVtbl
+	GetCount           ComProc
+	GetValueAtIndex    ComProc
+	RemoveValueAtIndex ComProc
+	InsertValueAtIndex ComProc
+}
+
+type iCoreWebView2ContextMenuItemCollection struct {
+	vtbl *iCoreWebView2ContextMenuItemCollectionVtbl
+}
+
+func (c *iCoreWebView2ContextMenuItemCollection) Release() uintptr {
+	ret, _, _ := c.vtbl.Release.Call(uintptr(unsafe.Pointer(c)))
+	return ret
+}
+
+func (c *iCoreWebView2ContextMenuItemCollection) InsertValueAtIndex(index uint32, item *iCoreWebView2ContextMenuItem) error {
+	hr, _, _ := c.vtbl.InsertValueAtIndex.Call(
+		uintptr(unsafe.Pointer(c)),
+		uintptr(index),
+		uintptr(unsafe.Pointer(item)),
+	)
+	if windows.Handle(hr) != windows.S_OK {
+		return windows.Errno(hr)
+	}
+	return nil
+}
+
+type iCoreWebView2ContextMenuItemVtbl struct {
+	_IUnknownVtbl
+	GetName                   ComProc
+	GetLabel                  ComProc
+	GetCommandId              ComProc
+	GetShortcutKeyDescription ComProc
+	GetIcon                   ComProc
+	GetKind                   ComProc
+	PutIsEnabled              ComProc
+	GetIsEnabled              ComProc
+	PutIsChecked              ComProc
+	GetIsChecked              ComProc
+	GetChildren               ComProc
+	AddCustomItemSelected     ComProc
+	RemoveCustomItemSelected  ComProc
+}
+
+type iCoreWebView2ContextMenuItem struct {
+	vtbl *iCoreWebView2ContextMenuItemVtbl
+}
+
+func (m *iCoreWebView2ContextMenuItem) Release() uintptr {
+	ret, _, _ := m.vtbl.Release.Call(uintptr(unsafe.Pointer(m)))
+	return ret
+}
+
+func (m *iCoreWebView2ContextMenuItem) GetChildren() (*iCoreWebView2ContextMenuItemCollection, error) {
+	var children *iCoreWebView2ContextMenuItemCollection
+	hr, _, _ := m.vtbl.GetChildren.Call(
+		uintptr(unsafe.Pointer(m)),
+		uintptr(unsafe.Pointer(&children)),
+	)
+	if windows.Handle(hr) != windows.S_OK {
+		return nil, windows.Errno(hr)
+	}
+	return children, nil
+}
+
+func (m *iCoreWebView2ContextMenuItem) AddCustomItemSelected(handler *iCoreWebView2CustomItemSelectedEventHandler, token *_EventRegistrationToken) error {
+	hr, _, _ := m.vtbl.AddCustomItemSelected.Call(
+		uintptr(unsafe.Pointer(m)),
+		uintptr(unsafe.Pointer(handler)),
+		uintptr(unsafe.Pointer(token)),
+	)
+	if windows.Handle(hr) != windows.S_OK {
+		return windows.Errno(hr)
+	}
+	return nil
+}
+
+type iCoreWebView2ContextMenuTargetVtbl struct {
+	_IUnknownVtbl
+	GetKind                    ComProc
+	GetIsEditable              ComProc
+	GetIsRequestedForMainFrame ComProc
+	GetPageUri                 ComProc
+	GetFrameUri                ComProc
+	GetHasLinkUri              ComProc
+	GetLinkUri                 ComProc
+	GetHasLinkText             ComProc
+	GetLinkText                ComProc
+	GetHasSourceUri            ComProc
+	GetSourceUri               ComProc
+	GetHasSelection            ComProc
+	GetSelectionText           ComProc
+}
+
+type iCoreWebView2ContextMenuTarget struct {
+	vtbl *iCoreWebView2ContextMenuTargetVtbl
+}
+
+func (t *iCoreWebView2ContextMenuTarget) Release() uintptr {
+	ret, _, _ := t.vtbl.Release.Call(uintptr(unsafe.Pointer(t)))
+	return ret
+}
+
+func (t *iCoreWebView2ContextMenuTarget) GetKind() coreWebView2ContextMenuTargetKind {
+	var kind uint32
+	hr, _, _ := t.vtbl.GetKind.Call(uintptr(unsafe.Pointer(t)), uintptr(unsafe.Pointer(&kind)))
+	if windows.Handle(hr) != windows.S_OK {
+		return coreWebView2ContextMenuTargetKindPage
+	}
+	return coreWebView2ContextMenuTargetKind(kind)
+}
+
+func (t *iCoreWebView2ContextMenuTarget) GetHasSelection() bool {
+	var has int32
+	hr, _, _ := t.vtbl.GetHasSelection.Call(uintptr(unsafe.Pointer(t)), uintptr(unsafe.Pointer(&has)))
+	return windows.Handle(hr) == windows.S_OK && has != 0
+}
+
+func (t *iCoreWebView2ContextMenuTarget) GetSelectionText() string {
+	var raw *uint16
+	hr, _, _ := t.vtbl.GetSelectionText.Call(uintptr(unsafe.Pointer(t)), uintptr(unsafe.Pointer(&raw)))
+	if windows.Handle(hr) != windows.S_OK || raw == nil {
+		return ""
+	}
+	out := windows.UTF16PtrToString(raw)
+	windows.CoTaskMemFree(unsafe.Pointer(raw))
+	return out
+}
+
+func (t *iCoreWebView2ContextMenuTarget) GetHasSourceUri() bool {
+	var has int32
+	hr, _, _ := t.vtbl.GetHasSourceUri.Call(uintptr(unsafe.Pointer(t)), uintptr(unsafe.Pointer(&has)))
+	return windows.Handle(hr) == windows.S_OK && has != 0
+}
+
+func (t *iCoreWebView2ContextMenuTarget) GetSourceUri() string {
+	var raw *uint16
+	hr, _, _ := t.vtbl.GetSourceUri.Call(uintptr(unsafe.Pointer(t)), uintptr(unsafe.Pointer(&raw)))
+	if windows.Handle(hr) != windows.S_OK || raw == nil {
+		return ""
+	}
+	out := windows.UTF16PtrToString(raw)
+	windows.CoTaskMemFree(unsafe.Pointer(raw))
+	return out
+}
+
+// ICoreWebView2CustomItemSelectedEventHandler
+type iCoreWebView2CustomItemSelectedEventHandlerVtbl struct {
+	_IUnknownVtbl
+	Invoke ComProc
+}
+
+type iCoreWebView2CustomItemSelectedEventHandler struct {
+	vtbl    *iCoreWebView2CustomItemSelectedEventHandlerVtbl
+	onClick func()
+}
+
+func customItemSelectedQI(this *iCoreWebView2CustomItemSelectedEventHandler, refiid *GUID, object *uintptr) uintptr {
+	if object == nil {
+		return comENoInterface
+	}
+	if refiid != nil && (*refiid == *iidIUnknown || *refiid == *iidICoreWebView2CustomItemSelectedEventHandler) {
+		*object = uintptr(unsafe.Pointer(this))
+		handlerAddRef(unsafe.Pointer(this))
+		return 0
+	}
+	*object = 0
+	return comENoInterface
+}
+
+func customItemSelectedAddRef(this *iCoreWebView2CustomItemSelectedEventHandler) uintptr {
+	return handlerAddRef(unsafe.Pointer(this))
+}
+
+func customItemSelectedRelease(this *iCoreWebView2CustomItemSelectedEventHandler) uintptr {
+	return handlerRelease(unsafe.Pointer(this))
+}
+
+func customItemSelectedInvoke(this *iCoreWebView2CustomItemSelectedEventHandler, _ *iCoreWebView2ContextMenuItem, _ uintptr) uintptr {
+	if this != nil && this.onClick != nil {
+		this.onClick()
+	}
+	return 0
+}
+
+var customItemSelectedHandlerVtbl = iCoreWebView2CustomItemSelectedEventHandlerVtbl{
+	_IUnknownVtbl: _IUnknownVtbl{
+		QueryInterface: NewComProc(customItemSelectedQI),
+		AddRef:         NewComProc(customItemSelectedAddRef),
+		Release:        NewComProc(customItemSelectedRelease),
+	},
+	Invoke: NewComProc(customItemSelectedInvoke),
+}
+
+// ICoreWebView2TrySuspendCompletedHandler (no-op completion sink for TrySuspend)
+type iCoreWebView2TrySuspendCompletedHandlerVtbl struct {
+	_IUnknownVtbl
+	Invoke ComProc
+}
+
+type iCoreWebView2TrySuspendCompletedHandler struct {
+	vtbl *iCoreWebView2TrySuspendCompletedHandlerVtbl
+}
+
+func trySuspendCompletedQI(this *iCoreWebView2TrySuspendCompletedHandler, refiid *GUID, object *uintptr) uintptr {
+	if object == nil {
+		return comENoInterface
+	}
+	if refiid != nil && *refiid == *iidIUnknown {
+		*object = uintptr(unsafe.Pointer(this))
+		handlerAddRef(unsafe.Pointer(this))
+		return 0
+	}
+	*object = 0
+	return comENoInterface
+}
+
+func trySuspendCompletedAddRef(this *iCoreWebView2TrySuspendCompletedHandler) uintptr {
+	return handlerAddRef(unsafe.Pointer(this))
+}
+
+func trySuspendCompletedRelease(this *iCoreWebView2TrySuspendCompletedHandler) uintptr {
+	return handlerRelease(unsafe.Pointer(this))
+}
+
+func trySuspendCompletedInvoke(_ *iCoreWebView2TrySuspendCompletedHandler, _ uintptr, _ int32) uintptr {
+	return 0
+}
+
+var trySuspendCompletedHandlerVtbl = iCoreWebView2TrySuspendCompletedHandlerVtbl{
+	_IUnknownVtbl: _IUnknownVtbl{
+		QueryInterface: NewComProc(trySuspendCompletedQI),
+		AddRef:         NewComProc(trySuspendCompletedAddRef),
+		Release:        NewComProc(trySuspendCompletedRelease),
+	},
+	Invoke: NewComProc(trySuspendCompletedInvoke),
+}
+
+// ICoreWebView2ContextMenuRequestedEventHandler
+type iCoreWebView2ContextMenuRequestedEventHandlerVtbl struct {
+	_IUnknownVtbl
+	Invoke ComProc
+}
+
+type iCoreWebView2ContextMenuRequestedEventHandler struct {
+	vtbl      *iCoreWebView2ContextMenuRequestedEventHandlerVtbl
+	chromium  *Chromium
+	onMessage func(payloadJSON string)
+}
+
+func contextMenuRequestedQI(this *iCoreWebView2ContextMenuRequestedEventHandler, refiid *GUID, object *uintptr) uintptr {
+	if object == nil {
+		return comENoInterface
+	}
+	if refiid != nil && (*refiid == *iidIUnknown || *refiid == *iidICoreWebView2ContextMenuRequestedHandler) {
+		*object = uintptr(unsafe.Pointer(this))
+		handlerAddRef(unsafe.Pointer(this))
+		return 0
+	}
+	*object = 0
+	return comENoInterface
+}
+
+func contextMenuRequestedAddRef(this *iCoreWebView2ContextMenuRequestedEventHandler) uintptr {
+	return handlerAddRef(unsafe.Pointer(this))
+}
+
+func contextMenuRequestedRelease(this *iCoreWebView2ContextMenuRequestedEventHandler) uintptr {
+	return handlerRelease(unsafe.Pointer(this))
+}
+
+type externalContextActionPayload struct {
+	Type            string `json:"type"`
+	Action          string `json:"action"`
+	Text            string `json:"text,omitempty"`
+	SourceURL       string `json:"sourceUrl,omitempty"`
+	TargetAgentID   string `json:"targetAgentId,omitempty"`
+	TargetSessionID string `json:"targetSessionId,omitempty"`
+	TargetTitle     string `json:"targetTitle,omitempty"`
+}
+
+func contextMenuRequestedInvoke(this *iCoreWebView2ContextMenuRequestedEventHandler, _ *ICoreWebView2, args *iCoreWebView2ContextMenuRequestedEventArgs) uintptr {
+	if this == nil || this.chromium == nil || this.chromium.shuttingDown || this.onMessage == nil || args == nil {
+		return 0
+	}
+	env := this.chromium.environment
+	if env == nil {
+		return 0
+	}
+	env9 := env.getICoreWebView2Environment9()
+	if env9 == nil {
+		return 0
+	}
+	defer env9.Release()
+
+	menuItems, err := args.GetMenuItems()
+	if err != nil || menuItems == nil {
+		return 0
+	}
+	defer menuItems.Release()
+
+	target, err := args.GetContextMenuTarget()
+	if err != nil || target == nil {
+		return 0
+	}
+	defer target.Release()
+
+	emit := func(action, text, sourceURL, targetAgentID, targetSessionID, targetTitle string) {
+		raw, err := json.Marshal(externalContextActionPayload{
+			Type:            "astrorder:webai-context",
+			Action:          action,
+			Text:            text,
+			SourceURL:       sourceURL,
+			TargetAgentID:   targetAgentID,
+			TargetSessionID: targetSessionID,
+			TargetTitle:     targetTitle,
+		})
+		if err == nil {
+			this.onMessage(string(raw))
+		}
+	}
+
+	insertCommand := func(col *iCoreWebView2ContextMenuItemCollection, idx *uint32, label string, fn func()) {
+		item, err := env9.CreateContextMenuItem(label, coreWebView2ContextMenuItemKindCommand)
+		if err != nil || item == nil {
+			return
+		}
+		defer item.Release()
+		h := &iCoreWebView2CustomItemSelectedEventHandler{
+			vtbl:    &customItemSelectedHandlerVtbl,
+			onClick: fn,
+		}
+		var tok _EventRegistrationToken
+		if err := item.AddCustomItemSelected(h, &tok); err != nil {
+			return
+		}
+		if err := col.InsertValueAtIndex(*idx, item); err == nil {
+			*idx = *idx + 1
+		}
+	}
+
+	insertForwardSubmenu := func(col *iCoreWebView2ContextMenuItemCollection, idx *uint32, label string, targets []ExternalContextTarget, makeFn func(ExternalContextTarget) func()) {
+		if len(targets) == 0 {
+			return
+		}
+		sub, err := env9.CreateContextMenuItem(label, coreWebView2ContextMenuItemKindSubmenu)
+		if err != nil || sub == nil {
+			return
+		}
+		defer sub.Release()
+		children, err := sub.GetChildren()
+		if err != nil || children == nil {
+			return
+		}
+		defer children.Release()
+		childIdx := uint32(0)
+		for _, t := range targets {
+			targetCopy := t
+			insertCommand(children, &childIdx, targetCopy.Title, makeFn(targetCopy))
+		}
+		if childIdx > 0 {
+			if err := col.InsertValueAtIndex(*idx, sub); err == nil {
+				*idx = *idx + 1
+			}
+		}
+	}
+
+	insertIndex := uint32(0)
+	targets := snapshotExternalContextTargets()
+
+	hasSelection := target.GetHasSelection()
+	selectionText := ""
+	if hasSelection {
+		selectionText = strings.TrimSpace(target.GetSelectionText())
+	}
+	isImage := target.GetKind() == coreWebView2ContextMenuTargetKindImage && target.GetHasSourceUri()
+	sourceURI := ""
+	if isImage {
+		sourceURI = strings.TrimSpace(target.GetSourceUri())
+	}
+
+	if selectionText != "" {
+		captured := selectionText
+		insertCommand(menuItems, &insertIndex, "✦ 填入当前星序会话", func() { emit("quote", captured, "", "", "", "") })
+		insertCommand(menuItems, &insertIndex, "✦ 直接发送给当前 Agent", func() { emit("send", captured, "", "", "", "") })
+		insertCommand(menuItems, &insertIndex, "✦ 存入当前会话黑板", func() { emit("blackboard", captured, "", "", "", "") })
+		insertForwardSubmenu(menuItems, &insertIndex, "✦ 转发到其他会话", targets, func(t ExternalContextTarget) func() {
+			return func() { emit("forward", captured, "", t.AgentID, t.SessionID, t.Title) }
+		})
+	}
+	if sourceURI != "" {
+		capturedURL := sourceURI
+		insertCommand(menuItems, &insertIndex, "✦ 发送图片到当前星序会话", func() { emit("image", "", capturedURL, "", "", "") })
+		insertForwardSubmenu(menuItems, &insertIndex, "✦ 发送图片到其他会话", targets, func(t ExternalContextTarget) func() {
+			return func() { emit("forward_image", "", capturedURL, t.AgentID, t.SessionID, t.Title) }
+		})
+	}
+	if insertIndex == 0 {
+		insertCommand(menuItems, &insertIndex, "✦ 摘取最新回答 → 当前会话", func() { emit("extract_latest", "", "", "", "", "") })
+		insertCommand(menuItems, &insertIndex, "✦ 贴板图文 → 当前会话", func() { emit("clipboard", "", "", "", "", "") })
+	}
+	if insertIndex > 0 {
+		if sep, err := env9.CreateContextMenuItem("", coreWebView2ContextMenuItemKindSeparator); err == nil && sep != nil {
+			_ = menuItems.InsertValueAtIndex(insertIndex, sep)
+			sep.Release()
+		}
+	}
+	return 0
+}
+
+var contextMenuRequestedHandlerVtbl = iCoreWebView2ContextMenuRequestedEventHandlerVtbl{
+	_IUnknownVtbl: _IUnknownVtbl{
+		QueryInterface: NewComProc(contextMenuRequestedQI),
+		AddRef:         NewComProc(contextMenuRequestedAddRef),
+		Release:        NewComProc(contextMenuRequestedRelease),
+	},
+	Invoke: NewComProc(contextMenuRequestedInvoke),
+}
+
+// InstallExternalContextMenu attaches Astrorder's custom commands to the top of
+// WebView2's native Edge right-click menu while preserving all built-in items.
+func (e *Chromium) InstallExternalContextMenu(onMessage func(payloadJSON string)) {
+	if e == nil || e.webview == nil || e.environment == nil || onMessage == nil {
+		return
+	}
+	wv11 := e.webview.getICoreWebView2_11()
+	if wv11 == nil {
+		return
+	}
+	defer wv11.Release()
+
+	handler := &iCoreWebView2ContextMenuRequestedEventHandler{
+		vtbl:      &contextMenuRequestedHandlerVtbl,
+		chromium:  e,
+		onMessage: onMessage,
+	}
+	var token _EventRegistrationToken
+	_ = wv11.AddContextMenuRequested(handler, &token)
+}
+
+// GoBack navigates the WebView2 instance backward in history.
+func (e *Chromium) GoBack() error {
+	if e == nil || e.webview == nil || e.shuttingDown {
+		return nil
+	}
+	hr, _, _ := e.webview.vtbl.GoBack.Call(uintptr(unsafe.Pointer(e.webview)))
+	if windows.Handle(hr) != windows.S_OK {
+		return windows.Errno(hr)
+	}
+	return nil
+}
+
+// GoForward navigates the WebView2 instance forward in history.
+func (e *Chromium) GoForward() error {
+	if e == nil || e.webview == nil || e.shuttingDown {
+		return nil
+	}
+	hr, _, _ := e.webview.vtbl.GoForward.Call(uintptr(unsafe.Pointer(e.webview)))
+	if windows.Handle(hr) != windows.S_OK {
+		return windows.Errno(hr)
+	}
+	return nil
+}
+
+// NavState reports whether WebView2 can navigate back or forward.
+func (e *Chromium) NavState() (canGoBack bool, canGoForward bool) {
+	if e == nil || e.webview == nil || e.shuttingDown {
+		return false, false
+	}
+	var back, fwd int32
+	if hr, _, _ := e.webview.vtbl.GetCanGoBack.Call(uintptr(unsafe.Pointer(e.webview)), uintptr(unsafe.Pointer(&back))); windows.Handle(hr) == windows.S_OK {
+		canGoBack = back != 0
+	}
+	if hr, _, _ := e.webview.vtbl.GetCanGoForward.Call(uintptr(unsafe.Pointer(e.webview)), uintptr(unsafe.Pointer(&fwd))); windows.Handle(hr) == windows.S_OK {
+		canGoForward = fwd != 0
+	}
+	return canGoBack, canGoForward
+}
+
+// TrySuspend puts a hidden background WebView2 renderer to sleep to reclaim CPU and RAM.
+func (e *Chromium) TrySuspend() error {
+	if e == nil || e.webview == nil || e.shuttingDown {
+		return nil
+	}
+	wv3 := e.webview.GetICoreWebView2_3()
+	if wv3 == nil {
+		return nil
+	}
+	defer wv3.Release()
+	h := &iCoreWebView2TrySuspendCompletedHandler{vtbl: &trySuspendCompletedHandlerVtbl}
+	hr, _, _ := wv3.vtbl.TrySuspend.Call(uintptr(unsafe.Pointer(wv3)), uintptr(unsafe.Pointer(h)))
+	if windows.Handle(hr) != windows.S_OK {
+		return windows.Errno(hr)
+	}
+	return nil
+}
+
+// Resume wakes a previously suspended WebView2 renderer immediately.
+func (e *Chromium) Resume() error {
+	if e == nil || e.webview == nil || e.shuttingDown {
+		return nil
+	}
+	wv3 := e.webview.GetICoreWebView2_3()
+	if wv3 == nil {
+		return nil
+	}
+	defer wv3.Release()
+	hr, _, _ := wv3.vtbl.Resume.Call(uintptr(unsafe.Pointer(wv3)))
+	if windows.Handle(hr) != windows.S_OK {
+		return windows.Errno(hr)
+	}
+	return nil
+}

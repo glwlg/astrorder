@@ -4,8 +4,8 @@ import { ArtifactReviewCard } from '../../components/ArtifactReviewCard'
 import { QuickConfirmBar } from '../../components/QuickConfirmBar'
 import { collectTurnArtifactReviews, type ArtifactReviewItem } from '../../domain/artifactReview'
 import { IconArrowDown, IconPaperclip, IconRefresh, IconTool, IconVectorTriangle } from '@tabler/icons-react'
-import { ActionIcon, Anchor, Button, Group, Paper, Stack, Text, Tooltip } from '@mantine/core'
-import { IconCheck, IconChecks, IconCopy, IconEdit, IconGitFork, IconHistory, IconPencil, IconShieldCheck, IconX } from '@tabler/icons-react'
+import { ActionIcon, Anchor, Button, Group, Menu, Paper, Stack, Text, Tooltip } from '@mantine/core'
+import { IconCheck, IconChecks, IconCopy, IconEdit, IconGitFork, IconHistory, IconPencil, IconShieldCheck, IconSparkles, IconX } from '@tabler/icons-react'
 import type { SessionCheckpoint } from '../../api/client'
 import { mapCheckpointsToMessages } from '../../domain/turnCheckpoints'
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
@@ -33,6 +33,7 @@ import { extensionRegistry, useExtensionRegistryVersion } from '../extensions/ex
 import { PluginErrorBoundary } from '../extensions/PluginErrorBoundary'
 import { resolveArtifactFromPath } from '../sidecar/resolver'
 import { useSidecarStore } from '../sidecar/sidecarStore'
+import { queuePendingWebAIAsk } from '../sidecar/viewers/webai/webAiPresets'
 import { LIVE_ACTIVITY_MS, useAstrorderStore } from '../../state/store'
 import { scopeKey } from '../../domain/semantics'
 import { useReducedMotion } from '@mantine/hooks'
@@ -436,6 +437,67 @@ const MessageItem = memo(function MessageItem({
               text: message.text,
             })}
           />
+        )}
+        {message.text && session && (
+          <Menu position="top-end" withinPortal shadow="md" width={216}>
+            <Menu.Target>
+              <Tooltip label="发送到右侧网页 AI 提问 / 评审" position="top" withArrow>
+                <ActionIcon
+                  variant="subtle"
+                  size="xs"
+                  color="gray"
+                  aria-label="问右侧网页 AI"
+                  className="message-action-btn"
+                >
+                  <IconSparkles size={13} />
+                </ActionIcon>
+              </Tooltip>
+            </Menu.Target>
+            <Menu.Dropdown>
+              <Menu.Label>投递到右侧网页 AI 输入框</Menu.Label>
+              <Menu.Item
+                onClick={() => {
+                  const text = message.text.trim().slice(0, 12000)
+                  queuePendingWebAIAsk({ text })
+                  useSidecarStore.getState().openWebAI(session.id, session.agent_id, undefined, session.connection_id || undefined)
+                  window.dispatchEvent(new CustomEvent('astrorder:ask-webai', { detail: { text } }))
+                }}
+              >
+                填入当前网页 AI
+              </Menu.Item>
+              <Menu.Divider />
+              {([
+                { id: 'chatgpt', label: '问 ChatGPT' },
+                { id: 'gemini', label: '问 Gemini' },
+                { id: 'grok', label: '问 Grok' },
+                { id: 'notebooklm', label: '发到 NotebookLM' },
+              ] as const).map((item) => (
+                <Menu.Item
+                  key={item.id}
+                  onClick={() => {
+                    const text = message.text.trim().slice(0, 12000)
+                    queuePendingWebAIAsk({ text, providerIds: [item.id] })
+                    useSidecarStore.getState().openWebAI(session.id, session.agent_id, item.id, session.connection_id || undefined)
+                    window.dispatchEvent(new CustomEvent('astrorder:ask-webai', { detail: { text, providerIds: [item.id] } }))
+                  }}
+                >
+                  {item.label}
+                </Menu.Item>
+              ))}
+              <Menu.Divider />
+              <Menu.Item
+                onClick={() => {
+                  const text = message.text.trim().slice(0, 12000)
+                  const trio = ['chatgpt', 'gemini', 'grok']
+                  queuePendingWebAIAsk({ text, providerIds: trio })
+                  useSidecarStore.getState().openWebAI(session.id, session.agent_id, 'chatgpt', session.connection_id || undefined)
+                  window.dispatchEvent(new CustomEvent('astrorder:ask-webai', { detail: { text, providerIds: trio } }))
+                }}
+              >
+                一问多答（ChatGPT + Gemini + Grok）
+              </Menu.Item>
+            </Menu.Dropdown>
+          </Menu>
         )}
         {!isUser && onFork && <Tooltip label={forkActionLabel} position="top" withArrow>
           <ActionIcon variant="subtle" size="xs" color="indigo" onClick={onFork} aria-label="分叉会话" className="message-action-btn message-fork-btn"><IconGitFork size={13} /></ActionIcon>

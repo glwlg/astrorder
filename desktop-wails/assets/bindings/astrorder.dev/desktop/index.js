@@ -14,6 +14,13 @@ export {
 import * as $models from "./models.js";
 
 /**
+ * ClipboardPayload represents text or an image read from the native OS clipboard
+ * so users can forward research notes or generated images from Web AI pages
+ * directly into an active Astrorder working Agent session.
+ * @typedef {$models.ClipboardPayload} ClipboardPayload
+ */
+
+/**
  * @typedef {$models.MeetingCapsuleState} MeetingCapsuleState
  */
 
@@ -40,4 +47,10 @@ import * as $models from "./models.js";
  * sidebar popovers, tooltips, Dynamic Island notices, and toast notifications
  * remain visible and interactive without hiding the embedded page.
  * @typedef {$models.StatisticsCutout} StatisticsCutout
+ */
+
+/**
+ * WebAITargetSession identifies another working Agent session shown in WebView2's
+ * native right-click "✦ 转发到其他会话" submenu.
+ * @typedef {$models.WebAITargetSession} WebAITargetSession
  */

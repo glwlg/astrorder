@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
 import { notifications } from '@mantine/notifications'
 import { authenticatedApiFetch } from '../../api/client'
 import { useExtensionStore } from '../extensions/extensionStore'
 
 export const IM_BRIDGE_PLUGIN_ID = 'im-bridge'
+export const IM_BINDINGS_CHANGED_EVENT = 'astrorder:im-bindings-changed'
+const BOUND_SESSIONS_STORAGE_KEY = 'astrorder:im-bound-sessions'
 
 export interface ImShareTarget {
   channel: 'wechat' | 'dingtalk' | 'telegram'
@@ -48,14 +50,78 @@ export interface ImShareResult {
 }
 
 const CACHE_TTL_MS = 12_000
+const EMPTY_BOUND_KEYS: ReadonlySet<string> = new Set()
 let cachedTargets: ImShareTarget[] | null = null
 let cachedAt = 0
 let inFlightPromise: Promise<ImShareTarget[]> | null = null
+let lastRefreshSignal = 0
+let cachedBoundKeys: ReadonlySet<string> = readStoredBoundKeys()
+const boundKeyListeners = new Set<() => void>()
+
+function readStoredBoundKeys(): ReadonlySet<string> {
+  if (typeof localStorage === 'undefined') return EMPTY_BOUND_KEYS
+  try {
+    const raw = localStorage.getItem(BOUND_SESSIONS_STORAGE_KEY)
+    if (!raw) return EMPTY_BOUND_KEYS
+    const parsed = JSON.parse(raw)
+    if (!Array.isArray(parsed) || parsed.length === 0) return EMPTY_BOUND_KEYS
+    const cleaned = parsed
+      .filter((entry): entry is string => typeof entry === 'string')
+      .map((entry) => entry.trim())
+      .filter(Boolean)
+    return cleaned.length > 0 ? new Set(cleaned) : EMPTY_BOUND_KEYS
+  } catch {
+    return EMPTY_BOUND_KEYS
+  }
+}
+
+function setsEqual(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
+  if (a.size !== b.size) return false
+  for (const v of a) {
+    if (!b.has(v)) return false
+  }
+  return true
+}
+
+function updateCachedBoundKeys(keys: readonly string[], persist = true): void {
+  const cleaned = keys.map((k) => k.trim()).filter(Boolean)
+  const next: ReadonlySet<string> = cleaned.length > 0 ? new Set(cleaned) : EMPTY_BOUND_KEYS
+  if (setsEqual(cachedBoundKeys, next)) return
+  cachedBoundKeys = next
+  if (persist && typeof localStorage !== 'undefined') {
+    try {
+      if (next.size === 0) {
+        localStorage.removeItem(BOUND_SESSIONS_STORAGE_KEY)
+      } else {
+        localStorage.setItem(BOUND_SESSIONS_STORAGE_KEY, JSON.stringify([...next]))
+      }
+    } catch {}
+  }
+  for (const listener of boundKeyListeners) {
+    listener()
+  }
+}
+
+function subscribeBoundKeys(listener: () => void): () => void {
+  boundKeyListeners.add(listener)
+  return () => {
+    boundKeyListeners.delete(listener)
+  }
+}
+
+function getBoundKeysSnapshot(): ReadonlySet<string> {
+  return cachedBoundKeys
+}
 
 export function resetImShareCache(): void {
   cachedTargets = null
   cachedAt = 0
   inFlightPromise = null
+  lastRefreshSignal = 0
+  cachedBoundKeys = readStoredBoundKeys()
+  for (const listener of boundKeyListeners) {
+    listener()
+  }
 }
 
 export async function fetchImShareTargets(force = false): Promise<ImShareTarget[]> {
@@ -63,7 +129,7 @@ export async function fetchImShareTargets(force = false): Promise<ImShareTarget[
   if (!force && cachedTargets && now - cachedAt < CACHE_TTL_MS) {
     return cachedTargets
   }
-  if (!force && inFlightPromise) {
+  if (inFlightPromise) {
     return inFlightPromise
   }
   inFlightPromise = (async () => {
@@ -72,10 +138,22 @@ export async function fetchImShareTargets(force = false): Promise<ImShareTarget[
         method: 'GET',
       })
       if (!resp.ok) {
+        if (resp.status === 403 || resp.status === 404) {
+          updateCachedBoundKeys([])
+        }
         return cachedTargets || []
       }
-      const data = (await resp.json()) as { targets?: ImShareTarget[] }
+      const data = (await resp.json()) as {
+        targets?: ImShareTarget[]
+        bound_session_keys?: unknown
+      }
       const list = Array.isArray(data?.targets) ? data.targets : []
+      if (Array.isArray(data?.bound_session_keys)) {
+        const bound = data.bound_session_keys.filter(
+          (entry): entry is string => typeof entry === 'string',
+        )
+        updateCachedBoundKeys(bound)
+      }
       cachedTargets = list
       cachedAt = Date.now()
       return list
@@ -249,4 +327,58 @@ export function useImShareTargets(active = true) {
     hasAnyReady: readyTargets.length > 0,
     refresh,
   }
+}
+
+export function useImBoundSessionKeys(refreshSignal?: number): ReadonlySet<string> {
+  const pluginState = useExtensionStore((state) => {
+    if (state.items.length === 0) return 'unknown' as const
+    const item = state.items.find((entry) => entry.id === IM_BRIDGE_PLUGIN_ID)
+    return item?.enabled ? ('enabled' as const) : ('disabled' as const)
+  })
+  const boundKeys = useSyncExternalStore(subscribeBoundKeys, getBoundKeysSnapshot, () => EMPTY_BOUND_KEYS)
+
+  useEffect(() => {
+    if (pluginState === 'disabled') {
+      updateCachedBoundKeys([])
+      return
+    }
+    if (pluginState !== 'enabled') return
+    void fetchImShareTargets(false)
+  }, [pluginState])
+
+  useEffect(() => {
+    if (pluginState !== 'enabled' || !refreshSignal || refreshSignal <= lastRefreshSignal) return
+    lastRefreshSignal = refreshSignal
+    void fetchImShareTargets(true)
+  }, [pluginState, refreshSignal])
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== BOUND_SESSIONS_STORAGE_KEY) return
+      updateCachedBoundKeys([...readStoredBoundKeys()], false)
+    }
+    const onBindingsChanged = () => {
+      if (pluginState === 'enabled') {
+        void fetchImShareTargets(true)
+      }
+    }
+    const onVisibleRefresh = () => {
+      if (pluginState === 'enabled' && document.visibilityState === 'visible') {
+        void fetchImShareTargets(false)
+      }
+    }
+    window.addEventListener('storage', onStorage)
+    window.addEventListener(IM_BINDINGS_CHANGED_EVENT, onBindingsChanged)
+    window.addEventListener('focus', onVisibleRefresh)
+    document.addEventListener('visibilitychange', onVisibleRefresh)
+    return () => {
+      window.removeEventListener('storage', onStorage)
+      window.removeEventListener(IM_BINDINGS_CHANGED_EVENT, onBindingsChanged)
+      window.removeEventListener('focus', onVisibleRefresh)
+      document.removeEventListener('visibilitychange', onVisibleRefresh)
+    }
+  }, [pluginState])
+
+  return pluginState === 'disabled' ? EMPTY_BOUND_KEYS : boundKeys
 }

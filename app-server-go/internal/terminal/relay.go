@@ -38,7 +38,7 @@ func (r *Relay) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if failure := r.Authorizer.AuthorizeBrowser(request); failure != nil {
+	if failure := r.Authorizer.AuthorizeBrowserWebSocket(request); failure != nil {
 		http.Error(w, failure.Detail, failure.Status)
 		return
 	}

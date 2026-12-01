@@ -870,3 +870,76 @@ func TestFrozenSessionsSnapshotAndRichSlashCommands(t *testing.T) {
 		t.Fatalf("unexpected submitted actions: %+v", submittedCmds)
 	}
 }
+
+func TestBoundSessionKeysAndShareTargetsEndpoint(t *testing.T) {
+	st := openTestStore(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	svc := NewService(Options{
+		Store:   st,
+		Context: ctx,
+	})
+	defer svc.Close(context.Background())
+
+	// No channels enabled -> BoundSessionKeys must be empty even if bindings exist.
+	_, err := svc.UpsertBinding(ctx, ChannelWeChat, "wx-user-1", "ikaros::sess-wechat")
+	if err != nil {
+		t.Fatalf("UpsertBinding wechat: %v", err)
+	}
+	_, err = svc.UpsertBinding(ctx, ChannelTelegram, "tg-chat-1", "codex::sess-tg")
+	if err != nil {
+		t.Fatalf("UpsertBinding telegram: %v", err)
+	}
+	if keys := svc.BoundSessionKeys(); len(keys) != 0 {
+		t.Fatalf("expected 0 bound keys when no channels enabled, got %v", keys)
+	}
+
+	// Enable WeChat + set DefaultSessionKey -> returns WeChat bound session + default session (not disabled Telegram).
+	enabled := true
+	_ = svc.UpdateWeChatConfig(ctx, struct {
+		Enabled         *bool    `json:"enabled"`
+		BaseURL         *string  `json:"base_url"`
+		CDNBaseURL      *string  `json:"cdn_base_url"`
+		BotToken        *string  `json:"bot_token"`
+		BotID           *string  `json:"bot_id"`
+		DefaultUserID   *string  `json:"default_user_id"`
+		AllowedUsers    []string `json:"allowed_users"`
+		AutoFlushQueued *bool    `json:"auto_flush_queued"`
+	}{Enabled: &enabled})
+	svc.UpdateSettings(Settings{DefaultSessionKey: "antigravity::sess-default"})
+
+	keys := svc.BoundSessionKeys()
+	want := []string{"antigravity::sess-default", "ikaros::sess-wechat"}
+	if len(keys) != len(want) || keys[0] != want[0] || keys[1] != want[1] {
+		t.Fatalf("BoundSessionKeys() = %v, want %v", keys, want)
+	}
+
+	// Verify /share-targets HTTP response exposes bound_session_keys.
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/ext/im-bridge/share-targets", nil)
+	svc.ServeExtension(rec, req, "/share-targets")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /share-targets status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var payload struct {
+		Targets          []ShareTarget `json:"targets"`
+		BoundSessionKeys []string      `json:"bound_session_keys"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("unmarshal /share-targets: %v", err)
+	}
+	if len(payload.BoundSessionKeys) != 2 || payload.BoundSessionKeys[1] != "ikaros::sess-wechat" {
+		t.Fatalf("unexpected HTTP bound_session_keys: %v", payload.BoundSessionKeys)
+	}
+
+	// Unbinding removes it immediately; disabling plugin clears all.
+	svc.DeleteBinding("wechat:wx-user-1")
+	if after := svc.BoundSessionKeys(); len(after) != 1 || after[0] != "antigravity::sess-default" {
+		t.Fatalf("expected only default session after unbind, got %v", after)
+	}
+	svc.OnEnabledChanged(ctx, false)
+	if afterDisable := svc.BoundSessionKeys(); len(afterDisable) != 0 {
+		t.Fatalf("expected 0 bound keys after plugin disable, got %v", afterDisable)
+	}
+}

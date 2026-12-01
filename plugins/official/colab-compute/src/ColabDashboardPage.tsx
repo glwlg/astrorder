@@ -3,6 +3,7 @@ import { Loader, Modal, SegmentedControl, Stack, Text } from '@mantine/core'
 import type { AstrorderPluginContext } from '@astrorder/sdk'
 import type { ColabApiClient } from './api'
 import { ColabAuthSettings } from './ColabAuthSettings'
+import { EditQueuedJobModal } from './EditQueuedJobModal'
 import { HandoffRuntimeModal } from './HandoffRuntimeModal'
 import {
   CloudDriveIcon,
@@ -46,6 +47,17 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
 }
 
+function formatRelativeAge(iso?: string): string {
+  if (!iso) return ''
+  const ts = Date.parse(iso)
+  if (Number.isNaN(ts)) return ''
+  const sec = Math.max(0, Math.floor((Date.now() - ts) / 1000))
+  if (sec < 60) return `${sec}s 前`
+  const min = Math.floor(sec / 60)
+  if (min < 60) return `${min}m 前`
+  return `${Math.floor(min / 60)}h 前`
+}
+
 function formatRetryCountdown(iso?: string): string {
   if (!iso) return ''
   const ts = Date.parse(iso)
@@ -54,6 +66,51 @@ function formatRetryCountdown(iso?: string): string {
   const m = String(Math.floor(sec / 60)).padStart(2, '0')
   const s = String(sec % 60).padStart(2, '0')
   return `${m}:${s}`
+}
+
+function formatQueueWaitBadge(job: ComputeJob): { label: string; title: string; urgent: boolean; infinite: boolean } {
+  const maxMin = job.max_wait_minutes ?? 0
+  if (maxMin <= 0) {
+    return {
+      label: '持续抢卡',
+      title: '已设为持续抢卡（不自动超时），点击「调整」可修改策略',
+      urgent: false,
+      infinite: true,
+    }
+  }
+  const createdMs = job.created_at ? Date.parse(job.created_at) : Number.NaN
+  if (Number.isNaN(createdMs)) {
+    return {
+      label: `限 ${maxMin}m`,
+      title: `最长排队 ${maxMin} 分钟，点击「调整」可延长或改为持续抢卡`,
+      urgent: false,
+      infinite: false,
+    }
+  }
+  const deadlineMs = createdMs + maxMin * 60000
+  const remainMin = Math.ceil((deadlineMs - Date.now()) / 60000)
+  const d = new Date(deadlineMs)
+  const hh = String(d.getHours()).padStart(2, '0')
+  const mm = String(d.getMinutes()).padStart(2, '0')
+  const dayPrefix = d.getDate() !== new Date().getDate() ? '明天 ' : ''
+  const clockText = `${dayPrefix}${hh}:${mm}`
+  if (remainMin <= 0) {
+    return {
+      label: '即将超时',
+      title: `已达到 ${maxMin} 分钟上限（原定 ${clockText} 截止），点击「调整」可立即延长或改为持续抢卡`,
+      urgent: true,
+      infinite: false,
+    }
+  }
+  const h = Math.floor(remainMin / 60)
+  const m = remainMin % 60
+  const remainText = h > 0 ? (m > 0 ? `剩 ${h}h${m}m` : `剩 ${h}h`) : `剩 ${m}m`
+  return {
+    label: remainText,
+    title: `最长排队 ${maxMin} 分钟 · 预计 ${clockText} 截止（点击「调整」可延长或改为持续抢卡）`,
+    urgent: remainMin <= 45,
+    infinite: false,
+  }
 }
 
 export function ColabDashboardPage({ ctx, api }: ColabDashboardPageProps) {
@@ -68,6 +125,7 @@ export function ColabDashboardPage({ ctx, api }: ColabDashboardPageProps) {
   const [confirmAction, setConfirmAction] = useState<ConfirmAction | null>(null)
   const [confirmBusy, setConfirmBusy] = useState(false)
   const [handoffRuntime, setHandoffRuntime] = useState<RuntimeInstance | null>(null)
+  const [editingJob, setEditingJob] = useState<ComputeJob | null>(null)
   const notifiedDriveAuthRef = useRef<Set<string>>(new Set())
   const [, setTick] = useState(0)
 
@@ -372,7 +430,8 @@ export function ColabDashboardPage({ ctx, api }: ColabDashboardPageProps) {
         session_id: job.target_bot_id ? undefined : job.session_id,
         max_wait_minutes: 0,
         off_peak_only: job.off_peak_only,
-        auto_stop_on_complete: job.auto_stop_on_complete,
+        auto_stop_on_complete: false,
+        relay_protected: true,
         idle_release_minutes: settings?.idle_release_minutes ?? 0,
         notify_session: job.notify_session,
       })
@@ -688,9 +747,19 @@ export function ColabDashboardPage({ ctx, api }: ColabDashboardPageProps) {
                                   </span>
                                 ) : (
                                   <span style={{ color: 'var(--cb-green, #0f766e)' }}>
-                                    后台保活中（不自动释放）
+                                    后台三层保活中（不自动释放）
                                   </span>
                                 )}
+                                {rt.last_keepalive_error ? (
+                                  <span style={{ color: 'var(--cb-amber, #b45309)' }} title={rt.last_keepalive_error}>
+                                    保活重试中：{rt.last_keepalive_error.slice(0, 48)}
+                                  </span>
+                                ) : rt.last_keepalive_at ? (
+                                  <span style={{ color: 'var(--cb-green, #0f766e)' }}>
+                                    心跳 {formatRelativeAge(rt.last_keepalive_at)}
+                                    {rt.last_kernel_heartbeat_at ? ` · Kernel ${formatRelativeAge(rt.last_kernel_heartbeat_at)}` : ''}
+                                  </span>
+                                ) : null}
                               </div>
 
                               {vramUsedGb && vramTotalGb && (
@@ -875,6 +944,7 @@ export function ColabDashboardPage({ ctx, api }: ColabDashboardPageProps) {
                           const isSelected = selectedJob?.id === job.id
                           const isQueued = job.state === 'queued' || job.state === 'acquiring'
                           const cd = formatRetryCountdown(job.next_retry_at)
+                          const waitBadge = isQueued ? formatQueueWaitBadge(job) : null
                           return (
                             <div
                               key={job.id}
@@ -887,6 +957,39 @@ export function ColabDashboardPage({ ctx, api }: ColabDashboardPageProps) {
                                   <span className="colab-chip">
                                     {job.assigned_gpu || job.gpu_priority.join(' → ')}
                                   </span>
+                                  {waitBadge && (
+                                    <span
+                                      className="colab-chip"
+                                      title={waitBadge.title}
+                                      style={
+                                        waitBadge.urgent
+                                          ? {
+                                              color: '#b45309',
+                                              borderColor: 'rgba(180, 83, 9, 0.35)',
+                                              background: 'rgba(245, 158, 11, 0.12)',
+                                            }
+                                          : waitBadge.infinite
+                                            ? {
+                                                color: '#0f766e',
+                                                borderColor: 'rgba(15, 118, 110, 0.3)',
+                                                background: 'rgba(15, 118, 110, 0.08)',
+                                              }
+                                            : undefined
+                                      }
+                                    >
+                                      {waitBadge.label}
+                                    </span>
+                                  )}
+                                  {isQueued && job.off_peak_only && (
+                                    <span className="colab-chip" title="仅在低峰时段探测抢卡">
+                                      仅低峰
+                                    </span>
+                                  )}
+                                  {isQueued && job.relay_protected && (
+                                    <span className="colab-chip" title="抢到后开启多 Bot 接力防误关保护（不自动释放）">
+                                      防误关
+                                    </span>
+                                  )}
                                   {job.target_bot_name && (
                                     <span className="colab-chip colab-chip--accent">
                                       Bot · {job.target_bot_name}
@@ -944,6 +1047,16 @@ export function ColabDashboardPage({ ctx, api }: ColabDashboardPageProps) {
                                   >
                                     <span>查看 Bot 会话</span>
                                     <ExternalLinkIcon size={12} />
+                                  </button>
+                                )}
+                                {isQueued && (
+                                  <button
+                                    type="button"
+                                    className="colab-btn colab-btn--sm"
+                                    onClick={() => setEditingJob(job)}
+                                    title="在线调整排队时长、卡型降级链、任务说明与防误关设置（不断队）"
+                                  >
+                                    调整
                                   </button>
                                 )}
                                 {isQueued && job.active_priority_index + 1 < job.gpu_priority.length && (
@@ -1009,7 +1122,7 @@ export function ColabDashboardPage({ ctx, api }: ColabDashboardPageProps) {
                         动态定价 · 运行后按实测自动校准
                       </span>
                     </div>
-                    <div className="colab-card-body" style={{ padding: '8px 14px 12px' }}>
+                    <div className="colab-card-body" style={{ padding: '8px 14px 12px', overflowX: 'auto' }}>
                       <table className="colab-catalog-table">
                         <thead>
                           <tr>
@@ -1238,6 +1351,19 @@ export function ColabDashboardPage({ ctx, api }: ColabDashboardPageProps) {
         onHandedOff={(res) => {
           setSelectedJobId(res.job.id)
           setJobTab('active')
+          void loadOverview(false)
+        }}
+      />
+
+      <EditQueuedJobModal
+        job={editingJob}
+        onClose={() => setEditingJob(null)}
+        ctx={ctx}
+        api={api}
+        settings={settings}
+        catalog={overview?.catalog || []}
+        onUpdated={(updated) => {
+          setSelectedJobId(updated.id)
           void loadOverview(false)
         }}
       />

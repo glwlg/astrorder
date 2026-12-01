@@ -113,7 +113,7 @@ var registeredAgentEngines = []AgentEngineSpec{
 						Label:   "npm / vp 全局安装 @openai/codex",
 						Mode:    InstallModeBackground,
 						Shell:   "powershell",
-						Command: `if (Get-Command vp -ErrorAction SilentlyContinue) { vp install -g @openai/codex@latest } else { npm install -g @openai/codex@latest }`,
+						Command: `if (Get-Command vp -ErrorAction SilentlyContinue) { vp install -g @openai/codex@latest } else { npm install -g --no-audit --no-fund @openai/codex@latest }`,
 						Note:    "安装完成后可在交互终端执行 codex login 完成账号登录",
 					},
 				}
@@ -124,7 +124,7 @@ var registeredAgentEngines = []AgentEngineSpec{
 					Label:   "npm / vp 全局安装 @openai/codex",
 					Mode:    InstallModeBackground,
 					Shell:   "sh",
-					Command: `export PATH="$HOME/.vite-plus/bin:$HOME/.local/share/fnm:$HOME/.local/bin:$PATH"; if command -v fnm >/dev/null 2>&1; then eval "$(fnm env)"; fi; if command -v vp >/dev/null 2>&1; then vp install -g @openai/codex@latest; else npm install -g @openai/codex@latest; fi`,
+					Command: `export PATH="$HOME/.vite-plus/bin:$HOME/.local/share/fnm:$HOME/.local/bin:$PATH"; if command -v fnm >/dev/null 2>&1; then eval "$(fnm env)"; fi; if command -v vp >/dev/null 2>&1; then vp install -g @openai/codex@latest; else npm install -g --no-audit --no-fund @openai/codex@latest; fi`,
 					Note:    "安装完成后可在交互终端执行 codex login 完成账号登录",
 				},
 			}

@@ -437,6 +437,7 @@ func TestRegistrationsAreTheConstructedDispatchTable(t *testing.T) {
 		"POST /api/v1/auth/session":   {Kind: KindHTTP, Method: http.MethodPost, Path: "/api/v1/auth/session", Auth: AuthPublic, Ownership: OwnershipGo},
 		"GET /api/v1/auth/session":    {Kind: KindHTTP, Method: http.MethodGet, Path: "/api/v1/auth/session", Auth: AuthPublic, Ownership: OwnershipGo},
 		"DELETE /api/v1/auth/session": {Kind: KindHTTP, Method: http.MethodDelete, Path: "/api/v1/auth/session", Auth: AuthPublic, Ownership: OwnershipGo},
+		"POST /api/v1/auth/ws-ticket": {Kind: KindHTTP, Method: http.MethodPost, Path: "/api/v1/auth/ws-ticket", Auth: AuthBrowser, Ownership: OwnershipGo},
 		"POST /_desktop/shutdown":     {Kind: KindHTTP, Method: http.MethodPost, Path: "/_desktop/shutdown", Auth: AuthDesktopBearer, Ownership: OwnershipGo},
 	}
 	for _, action := range []string{"create", "poll", "inspect", "approve"} {
@@ -752,5 +753,73 @@ func TestProductDomainIntegration(t *testing.T) {
 	memUnauthResp := request(t, handlerWithMem, http.MethodGet, "/api/v1/memory/health", nil, nil)
 	if memUnauthResp.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401 unauthorized for unauthenticated memory request, got %d", memUnauthResp.Code)
+	}
+}
+
+func TestWSTicketSingleUseAndScopedToWebSockets(t *testing.T) {
+	tempDir := t.TempDir()
+	st, err := store.Open(filepath.Join(tempDir, "ws-ticket.sqlite3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	hub := application.NewEventHub(st)
+	handler := NewHandler(Options{
+		Config:   testConfig(),
+		Store:    st,
+		EventHub: hub,
+	})
+
+	// Unauthenticated callers cannot mint a WS ticket.
+	unauth := request(t, handler, http.MethodPost, "/api/v1/auth/ws-ticket", nil, map[string]string{"Origin": "http://testserver"})
+	if unauth.Code != http.StatusUnauthorized {
+		t.Fatalf("unauth ws-ticket status = %d, want 401", unauth.Code)
+	}
+
+	// Authenticated browser session can mint a short-lived ticket.
+	mintResp := request(t, handler, http.MethodPost, "/api/v1/auth/ws-ticket", nil, map[string]string{
+		"Authorization": "Bearer browser-secret",
+		"Origin":        "http://testserver",
+	})
+	if mintResp.Code != http.StatusOK {
+		t.Fatalf("mint ws-ticket status = %d: %s", mintResp.Code, mintResp.Body.String())
+	}
+	var payload struct {
+		Ticket    string `json:"ticket"`
+		ExpiresIn int    `json:"expires_in"`
+	}
+	if err := json.Unmarshal(mintResp.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("decode ws-ticket: %v", err)
+	}
+	if len(payload.Ticket) != 64 || payload.ExpiresIn <= 0 {
+		t.Fatalf("unexpected ws-ticket payload: %+v", payload)
+	}
+
+	// A WS ticket must NEVER authorize regular REST endpoints.
+	restResp := request(t, handler, http.MethodGet, "/api/v1/draft-shelf?token="+payload.Ticket, nil, map[string]string{"Origin": "http://testserver"})
+	if restResp.Code != http.StatusUnauthorized {
+		t.Fatalf("ws ticket unexpectedly authorized REST endpoint: %d", restResp.Code)
+	}
+
+	// The ticket authenticates /ws/v1/events once, then is consumed (single-use).
+	server := httptest.NewServer(handler)
+	defer server.Close()
+	wsURL := "ws" + strings.TrimPrefix(server.URL, "http") + "/ws/v1/events?after=0&token=" + payload.Ticket
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	conn, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+		HTTPHeader: http.Header{"Origin": []string{"http://testserver"}},
+	})
+	if err != nil {
+		t.Fatalf("first websocket dial with ticket failed: %v", err)
+	}
+	_ = conn.CloseNow()
+
+	if replay, _, replayErr := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+		HTTPHeader: http.Header{"Origin": []string{"http://testserver"}},
+	}); replayErr == nil {
+		_ = replay.CloseNow()
+		t.Fatal("reused single-use ws ticket unexpectedly succeeded")
 	}
 }

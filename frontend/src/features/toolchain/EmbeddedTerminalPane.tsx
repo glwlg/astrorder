@@ -5,6 +5,7 @@ import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import '@xterm/xterm/css/xterm.css'
 import { getBackendWsHost, getWsProtocol } from '../../desktop/adapter'
+import { resolveWsAuthToken } from '../../api/client'
 
 interface EmbeddedTerminalPaneProps {
   environmentId: string
@@ -100,56 +101,53 @@ export function EmbeddedTerminalPane({
     }
     term.writeln('')
 
-    let token: string | null = null
-    try {
-      if (typeof localStorage !== 'undefined' && typeof localStorage.getItem === 'function') {
-        token = localStorage.getItem('astrorder:token')
-      }
-    } catch {}
-    const params = new URLSearchParams({ environment_id: environmentId || 'local' })
-    if (token) params.set('token', token)
-    const wsUrl = `${getWsProtocol()}//${getBackendWsHost()}/ws/v1/terminal?${params.toString()}`
+    void resolveWsAuthToken().then((token) => {
+      if (termRef.current !== term) return
+      const params = new URLSearchParams({ environment_id: environmentId || 'local' })
+      if (token) params.set('token', token)
+      const wsUrl = `${getWsProtocol()}//${getBackendWsHost()}/ws/v1/terminal?${params.toString()}`
 
-    try {
-      const ws = new WebSocket(wsUrl)
-      ws.binaryType = 'arraybuffer'
-      wsRef.current = ws
+      try {
+        const ws = new WebSocket(wsUrl)
+        ws.binaryType = 'arraybuffer'
+        wsRef.current = ws
 
-      ws.onopen = () => {
-        if (wsRef.current !== ws) return
-        setConnected(true)
-        sendResize()
-        term.focus()
-        if (autoSend && command?.trim()) {
-          setTimeout(() => {
-            if (wsRef.current === ws && ws.readyState === WebSocket.OPEN) {
-              ws.send(command.trim() + '\r')
-              setSentInitial(true)
-            }
-          }, 350)
+        ws.onopen = () => {
+          if (wsRef.current !== ws) return
+          setConnected(true)
+          sendResize()
+          term.focus()
+          if (autoSend && command?.trim()) {
+            setTimeout(() => {
+              if (wsRef.current === ws && ws.readyState === WebSocket.OPEN) {
+                ws.send(command.trim() + '\r')
+                setSentInitial(true)
+              }
+            }, 350)
+          }
         }
-      }
-      ws.onmessage = (event) => {
-        if (wsRef.current !== ws) return
-        term.write(typeof event.data === 'string' ? event.data : new Uint8Array(event.data))
-      }
-      ws.onerror = () => {
-        if (wsRef.current !== ws) return
-        setConnected(false)
-        term.writeln('\r\n\x1b[33m[终端连接异常，请点击重连或复制命令手动执行]\x1b[0m\r\n')
-      }
-      ws.onclose = () => {
-        if (wsRef.current !== ws) return
-        setConnected(false)
-      }
-      term.onData((data) => {
-        if (ws.readyState === WebSocket.OPEN) {
-          ws.send(data)
+        ws.onmessage = (event) => {
+          if (wsRef.current !== ws) return
+          term.write(typeof event.data === 'string' ? event.data : new Uint8Array(event.data))
         }
-      })
-    } catch {
-      term.writeln('\x1b[31m[无法建立终端连接]\x1b[0m\r\n')
-    }
+        ws.onerror = () => {
+          if (wsRef.current !== ws) return
+          setConnected(false)
+          term.writeln('\r\n\x1b[33m[终端连接异常，请点击重连或复制命令手动执行]\x1b[0m\r\n')
+        }
+        ws.onclose = () => {
+          if (wsRef.current !== ws) return
+          setConnected(false)
+        }
+        term.onData((data) => {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(data)
+          }
+        })
+      } catch {
+        term.writeln('\x1b[31m[无法建立终端连接]\x1b[0m\r\n')
+      }
+    })
   }
 
   useEffect(() => {

@@ -86,6 +86,7 @@ export interface SidecarState {
   syncFileTreeWorkspace: (sessionId: string, workspacePath: string, workspaceName?: string) => void
   revealFileInTree: (sessionId: string, agentId: string, filePath: string, workspacePath?: string, workspaceName?: string, connectionId?: string) => void
   openSideChat: (sessionId: string, agentId: string, workspaceName?: string, connectionId?: string) => void
+  openWebAI: (sessionId: string, agentId: string, providerId?: string, connectionId?: string) => void
   openAgentGraph: (sessionId: string, agentId: string, workspaceName?: string, connectionId?: string) => void
   openGitDiff: (sessionId: string, agentId: string, workspacePath?: string, connectionId?: string, baseBranch?: string) => void
   openWorktrees: (sessionId: string, agentId: string, workspacePath?: string, connectionId?: string) => void
@@ -844,6 +845,67 @@ export const useSidecarStore = create<SidecarState>()(persist((set, get) => ({
         title: '侧边聊天',
         artifact: chatArtifact,
         viewerId: 'sidecar-chat-viewer',
+        closable: true,
+      }
+      set({
+        isOpen: true,
+        activeTabId: tabId,
+        tabs: [...tabs, newTab],
+      })
+    }
+    if (activeSessionKey) {
+      const curr = get()
+      set({
+        sessionMemories: {
+          ...sessionMemories,
+          [activeSessionKey]: { tabs: curr.tabs, activeTabId: curr.activeTabId, isOpen: true },
+        },
+      })
+    }
+  },
+
+  openWebAI: (sessionId: string, agentId: string, providerId?: string, connectionId?: string) => {
+    const tabId = `webai:${sessionId}`
+    const { tabs, activeSessionKey, sessionMemories } = get()
+    const existingIndex = tabs.findIndex((t) => t.id === tabId)
+    if (existingIndex >= 0) {
+      const nextTabs = providerId
+        ? tabs.map((tab, index) =>
+            index === existingIndex && tab.artifact
+              ? {
+                  ...tab,
+                  artifact: {
+                    ...tab.artifact,
+                    metadata: { ...tab.artifact.metadata, providerId },
+                  },
+                }
+              : tab,
+          )
+        : tabs
+      set({
+        isOpen: true,
+        activeTabId: tabId,
+        tabs: nextTabs,
+      })
+    } else {
+      const webAiArtifact: ArtifactRef = {
+        id: tabId,
+        name: 'AI 网页台',
+        kind: 'workspace_file',
+        mediaType: 'application/x-astrorder-web-ai',
+        readUrl: '',
+        writable: false,
+        sessionId,
+        agentId,
+        connectionId,
+        metadata: providerId ? { providerId } : undefined,
+      }
+      const newTab: SidecarTab = {
+        id: tabId,
+        type: 'artifact',
+        title: 'AI 网页台',
+        artifact: webAiArtifact,
+        viewerId: 'web-ai-viewer',
         closable: true,
       }
       set({

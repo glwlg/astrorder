@@ -79,6 +79,9 @@ export interface RuntimeInstance {
   drive_error?: string
   created_at?: string
   last_keepalive_at?: string
+  last_kernel_heartbeat_at?: string
+  last_keepalive_error?: string
+  keepalive_count?: number
   last_active_at?: string
   telemetry?: GPUTelemetry
 }
@@ -251,6 +254,20 @@ export interface CreateJobPayload {
   relay_protected?: boolean
   idle_release_minutes?: number
   notify_session?: boolean
+}
+
+export interface UpdateJobPayload {
+  title?: string
+  gpu_priority?: string[]
+  high_mem?: boolean
+  mount_drive?: boolean
+  max_wait_minutes?: number
+  off_peak_only?: boolean
+  auto_stop_on_complete?: boolean
+  relay_protected?: boolean
+  idle_release_minutes?: number
+  prompt?: string
+  probe_now?: boolean
 }
 
 export interface HandoffRuntimePayload {

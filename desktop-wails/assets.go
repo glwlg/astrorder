@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"embed"
 	"encoding/json"
 	"fmt"
@@ -12,6 +13,8 @@ import (
 	"path"
 	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -65,6 +68,18 @@ window.astrorderDesktop = Object.freeze({
   hideEmbeddedPage: () => svc.HideEmbeddedPage(),
   showStatistics: (url, bounds, refresh) => svc.ShowStatistics(String(url), { ...bounds, scale: window.devicePixelRatio }, Boolean(refresh)),
   hideStatistics: () => svc.HideStatistics(),
+  showWebAI: (slot, url, bounds, refresh) => svc.ShowWebAI(String(slot), String(url), { ...bounds, scale: window.devicePixelRatio }, Boolean(refresh)),
+  hideWebAI: (slot) => svc.HideWebAI(String(slot ?? '')),
+  navigateWebAI: (slot, url) => svc.NavigateWebAI(String(slot), String(url)),
+  focusWebAI: (slot) => svc.FocusWebAI(String(slot ?? '')),
+  extractWebAI: (slot) => svc.ExtractWebAI(String(slot ?? '')),
+  setWebAIZoom: (slot, factor) => svc.SetWebAIZoom(String(slot), Number(factor)),
+  webAIGoBack: (slot) => svc.WebAIGoBack(String(slot)),
+  webAIGoForward: (slot) => svc.WebAIGoForward(String(slot)),
+  setWebAITheme: (theme) => svc.SetWebAITheme(String(theme ?? 'light')),
+  syncWebAITargets: (targets) => svc.SyncWebAITargets(Array.isArray(targets) ? targets : []),
+  askWebAI: (slot, prompt, autoSubmit) => svc.AskWebAI(String(slot ?? ''), String(prompt ?? ''), Boolean(autoSubmit)),
+  readClipboard: () => svc.ReadClipboard(),
   showMeetingCapsule: (state) => svc.ShowMeetingCapsule(state || {}),
   updateMeetingCapsule: (state) => svc.UpdateMeetingCapsule(state || {}),
   hideMeetingCapsule: () => svc.HideMeetingCapsule(),
@@ -101,7 +116,48 @@ func injectBridge(index []byte) ([]byte, error) {
 	return append(out, index[at:]...), nil
 }
 
+type desktopTokenProvider func(context.Context) (string, error)
+
+// newCachedDesktopTokenProvider resolves the local DPAPI/Keychain browser
+// secret strictly inside Go process memory for the packaged desktop shell.
+// The secret is never returned to page JavaScript or written to WebView storage.
+func newCachedDesktopTokenProvider(ctl *CtlClient) desktopTokenProvider {
+	if ctl == nil {
+		return nil
+	}
+	var mu sync.Mutex
+	var cached string
+	return func(ctx context.Context) (string, error) {
+		mu.Lock()
+		if cached != "" {
+			tok := cached
+			mu.Unlock()
+			return tok, nil
+		}
+		mu.Unlock()
+
+		loginCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		tok, err := ctl.Login(loginCtx)
+		if err != nil {
+			return "", err
+		}
+		tok = strings.TrimSpace(tok)
+		if tok == "" {
+			return "", fmt.Errorf("empty desktop access token")
+		}
+		mu.Lock()
+		cached = tok
+		mu.Unlock()
+		return tok, nil
+	}
+}
+
 func assetHandler(cfg Config) (http.Handler, error) {
+	return assetHandlerWithAuth(cfg, nil)
+}
+
+func assetHandlerWithAuth(cfg Config, tokenProvider desktopTokenProvider) (http.Handler, error) {
 	files, err := fs.Sub(embedded, "assets")
 	if err != nil {
 		return nil, err
@@ -120,6 +176,7 @@ func assetHandler(cfg Config) (http.Handler, error) {
 	}
 	bridge := bridgeScript(cfg)
 	built := time.Now()
+	var explicitLogout atomic.Bool
 	var proxy *httputil.ReverseProxy
 	if cfg.Backend != nil {
 		proxy = httputil.NewSingleHostReverseProxy(cfg.Backend)
@@ -149,6 +206,30 @@ func assetHandler(cfg Config) (http.Handler, error) {
 			if proxy == nil {
 				http.Error(w, "no isolated backend configured; use --backend", http.StatusServiceUnavailable)
 				return
+			}
+			// Respect explicit user logout in the packaged desktop shell until
+			// they sign back in or relaunch the desktop client.
+			if r.URL.Path == "/api/v1/auth/session" {
+				if r.Method == http.MethodDelete {
+					explicitLogout.Store(true)
+				} else if r.Method == http.MethodPost {
+					explicitLogout.Store(false)
+				}
+			}
+			// Packaged local desktop automatically authenticates its own WebView
+			// requests in Go so first-time installs never prompt for QR login.
+			// GET /api/v1/auth/session receives Bearer auth so the backend mints
+			// an HttpOnly cookie on the WebView without exposing the secret to JS.
+			if cfg.Packaged && tokenProvider != nil && !explicitLogout.Load() && r.Header.Get("Authorization") == "" {
+				isAuthMutation := r.URL.Path == "/api/v1/auth/session" && r.Method != http.MethodGet
+				isAuthSessionGet := r.URL.Path == "/api/v1/auth/session" && r.Method == http.MethodGet
+				_, cookieErr := r.Cookie("astrorder_session")
+				if !isAuthMutation && (isAuthSessionGet || cookieErr != nil) {
+					if tok, err := tokenProvider(r.Context()); err == nil && tok != "" {
+						r = r.Clone(r.Context())
+						r.Header.Set("Authorization", "Bearer "+tok)
+					}
+				}
 			}
 			// An opaque WebView2 stream can have a body without a length header.
 			// ReverseProxy treats length zero as no body, so preserve it as an

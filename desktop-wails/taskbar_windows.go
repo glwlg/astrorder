@@ -20,6 +20,18 @@ func desktopWindowsOptions(userDataPath string) (application.WindowsOptions, err
 	}
 	return application.WindowsOptions{
 		WebviewUserDataPath: userDataPath,
+		// Speed up embedded WebView2 loading behind HTTP/SOCKS proxies and avoid
+		// Windows 11 Efficiency Mode throttling on warm Web AI tabs:
+		// - --disable-quic avoids 3-6s UDP/443 QUIC fallback stalls on proxied sites.
+		// - background throttling flags keep switched Web AI tabs immediately responsive.
+		// - --enable-gpu-rasterization keeps rendering hardware-accelerated.
+		AdditionalBrowserArgs: []string{
+			"--disable-quic",
+			"--disable-background-timer-throttling",
+			"--disable-renderer-backgrounding",
+			"--disable-backgrounding-occluded-windows",
+			"--enable-gpu-rasterization",
+		},
 		WndProcInterceptor: func(hwnd uintptr, msg uint32, wParam, lParam uintptr) (uintptr, bool) {
 			if msg == w32.WM_SETICON && wParam == w32.ICON_BIG && lParam != 0 {
 				w32.SendMessage(hwnd, w32.WM_SETICON, w32.ICON_SMALL, small)

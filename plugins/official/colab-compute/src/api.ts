@@ -12,6 +12,7 @@ import type {
   ProbeReport,
   RuntimeInstance,
   SyncedArtifact,
+  UpdateJobPayload,
 } from './types'
 
 export const COLAB_PLUGIN_ID = 'colab-compute'
@@ -31,6 +32,7 @@ export interface ColabApiClient {
   updateSettings(settings: ColabSettings): Promise<ColabSettings>
   createJob(payload: CreateJobPayload): Promise<ComputeJob>
   getJob(jobId: string): Promise<ComputeJob>
+  updateJob(jobId: string, payload: UpdateJobPayload): Promise<ComputeJob>
   cancelJob(jobId: string, releaseRuntime?: boolean): Promise<ComputeJob>
   fallbackJob(jobId: string): Promise<ComputeJob>
   unassignRuntime(endpoint: string): Promise<{ ok: boolean; endpoint: string }>
@@ -111,6 +113,13 @@ export function createColabApi(ctx: AstrorderPluginContext): ColabApiClient {
     },
     getJob(jobId: string) {
       return req<ComputeJob>(`/jobs/${encodeURIComponent(jobId)}`)
+    },
+    updateJob(jobId: string, payload: UpdateJobPayload) {
+      return req<ComputeJob>(`/jobs/${encodeURIComponent(jobId)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      })
     },
     cancelJob(jobId: string, releaseRuntime = true) {
       return req<ComputeJob>(`/jobs/${encodeURIComponent(jobId)}/cancel`, {

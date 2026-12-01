@@ -16,6 +16,7 @@ import {
   IconPhoto,
   IconPresentation,
   IconPuzzle,
+  IconSparkles,
   IconTerminal2,
   IconWorld,
 } from '@tabler/icons-react'
@@ -631,6 +632,29 @@ const gitWorktreesViewer: ArtifactViewer = {
   capabilities: { canEdit: false },
 }
 
+const webAIViewer: ArtifactViewer = {
+  id: 'web-ai-viewer',
+  title: 'AI 网页台',
+  description: '在右侧直接使用 ChatGPT、Gemini、Grok、NotebookLM 等网页 AI 调研与生图，并一键分享图文给干活 Agent',
+  version: '1.0.0',
+  source: 'builtin',
+  badgeLabel: '[AI 网页台]',
+  tabColor: 'var(--astr-braun-orange, #dc6028)',
+  icon: IconSparkles,
+  mimeTypes: ['application/x-astrorder-web-ai'],
+  capabilities: { canEdit: false },
+  supports: (artifact: ArtifactRef): number => {
+    if (
+      artifact.mediaType === 'application/x-astrorder-web-ai' ||
+      artifact.id.startsWith('webai:')
+    ) {
+      return 100
+    }
+    return 0
+  },
+  component: lazyViewer(() => import('./viewers/webai/WebAIViewer'), 'WebAIViewer'),
+}
+
 const sideChatViewer: ArtifactViewer = {
   id: 'sidecar-chat-viewer',
   title: '侧边聊天',
@@ -746,6 +770,7 @@ class ArtifactViewerRegistry {
     this.register(gitDiffViewer)
     this.register(gitWorktreesViewer)
     this.register(externalPluginPanelViewer)
+    this.register(webAIViewer)
     this.register(sideChatViewer)
     this.register(agentGraphViewer)
 

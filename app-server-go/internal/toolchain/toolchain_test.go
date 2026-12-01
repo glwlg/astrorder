@@ -235,3 +235,34 @@ func TestHandlerStatusAndInstallJob(t *testing.T) {
 	}
 	t.Fatalf("install job timed out")
 }
+
+func TestNpmInstallAttemptEnvsFallbackOrder(t *testing.T) {
+	// Default (empty mirror) prioritizes China npmmirror and falls back to official npmjs with live HTTP logs & bounded timeouts.
+	attempts := npmInstallAttemptEnvs("", nil)
+	if len(attempts) != 2 {
+		t.Fatalf("expected 2 attempts for default mirror, got %d", len(attempts))
+	}
+	if attempts[0].Registry != npmMirrorRegistry || attempts[1].Registry != npmOfficialRegistry {
+		t.Fatalf("unexpected fallback order: %+v", attempts)
+	}
+	for _, a := range attempts {
+		if a.Env["NPM_CONFIG_LOGLEVEL"] != "http" || a.Env["NPM_CONFIG_AUDIT"] != "false" || a.Env["NPM_CONFIG_FETCH_TIMEOUT"] != "30000" {
+			t.Fatalf("missing required npm progress/timeout env in %+v", a.Env)
+		}
+	}
+
+	// Explicit official skips China mirror.
+	official := npmInstallAttemptEnvs("official", nil)
+	if len(official) != 1 || official[0].Registry != npmOfficialRegistry {
+		t.Fatalf("expected single official attempt, got %+v", official)
+	}
+
+	// Custom mirror tries custom first, then official fallback.
+	custom := npmInstallAttemptEnvs("https://npm.internal.example", map[string]string{"HTTP_PROXY": "http://127.0.0.1:7890"})
+	if len(custom) != 2 || custom[0].Registry != "https://npm.internal.example" || custom[1].Registry != npmOfficialRegistry {
+		t.Fatalf("unexpected custom attempts: %+v", custom)
+	}
+	if custom[0].Env["HTTP_PROXY"] != "http://127.0.0.1:7890" {
+		t.Fatalf("expected proxy env preserved: %+v", custom[0].Env)
+	}
+}

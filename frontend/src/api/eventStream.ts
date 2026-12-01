@@ -1,5 +1,6 @@
 import type { EventEnvelope } from '../domain/types'
-import { getBackendWsHost, getWsProtocol } from '../desktop/adapter'
+import { getBackendWsHost, getWsProtocol, isDesktopEnvironment } from '../desktop/adapter'
+import { resolveWsAuthToken } from './client'
 
 export type EventStreamStatus = 'connecting' | 'connected' | 'disconnected' | 'error'
 export type EventStreamResumeReason = 'reconnect' | 'wake'
@@ -12,14 +13,16 @@ export interface EventStreamOptions {
   reconnectMs?: number
 }
 
-export function buildEventStreamUrl(after: number): string {
+export function buildEventStreamUrl(after: number, tokenOverride?: string | null): string {
   const protocol = getWsProtocol()
-  let localToken: string | null = null
-  try {
-    if (typeof localStorage !== 'undefined' && typeof localStorage.getItem === 'function') {
-      localToken = localStorage.getItem('astrorder:token')
-    }
-  } catch {}
+  let localToken: string | null = tokenOverride ?? null
+  if (tokenOverride === undefined) {
+    try {
+      if (typeof localStorage !== 'undefined' && typeof localStorage.getItem === 'function') {
+        localToken = localStorage.getItem('astrorder:token')
+      }
+    } catch {}
+  }
   const tokenParam = localToken ? `&token=${encodeURIComponent(localToken)}` : ''
   return `${protocol}//${getBackendWsHost()}/ws/v1/events?after=${encodeURIComponent(String(after))}${tokenParam}`
 }
@@ -55,15 +58,12 @@ export function connectEventStream({
     previous.close()
   }
 
-  const connect = () => {
-    if (stopped || socket?.readyState === WebSocket.CONNECTING || socket?.readyState === WebSocket.OPEN) return
-    if (reconnectTimer !== undefined) window.clearTimeout(reconnectTimer)
-    reconnectTimer = undefined
-    closeSocket()
-    onStatus('connecting')
+  let connectGeneration = 0
+
+  const openSocket = (wsUrl: string) => {
     let current: WebSocket
     try {
-      current = new WebSocket(buildEventStreamUrl(cursor))
+      current = new WebSocket(wsUrl)
       socket = current
     } catch {
       onStatus('error')
@@ -97,6 +97,29 @@ export function connectEventStream({
       if (reconnectTimer !== undefined) window.clearTimeout(reconnectTimer)
       reconnectTimer = window.setTimeout(connect, reconnectMs)
     }
+  }
+
+  const connect = () => {
+    if (stopped || socket?.readyState === WebSocket.CONNECTING || socket?.readyState === WebSocket.OPEN) return
+    if (reconnectTimer !== undefined) window.clearTimeout(reconnectTimer)
+    reconnectTimer = undefined
+    closeSocket()
+    onStatus('connecting')
+    const gen = ++connectGeneration
+    let localToken: string | null = null
+    try {
+      if (typeof localStorage !== 'undefined' && typeof localStorage.getItem === 'function') {
+        localToken = localStorage.getItem('astrorder:token')
+      }
+    } catch {}
+    if (!localToken && isDesktopEnvironment()) {
+      void resolveWsAuthToken().then((ticket) => {
+        if (stopped || gen !== connectGeneration) return
+        openSocket(buildEventStreamUrl(cursor, ticket))
+      })
+      return
+    }
+    openSocket(buildEventStreamUrl(cursor, localToken))
   }
 
   connect()

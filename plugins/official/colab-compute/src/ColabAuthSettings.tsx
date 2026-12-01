@@ -484,7 +484,7 @@ export function ColabAuthSettings({
                 />
                 <Switch
                   size="xs"
-                  label="脚本跑完自动释放 GPU 止损"
+                  label="任务完成后自动释放 GPU（默认关闭：保持保活供多 Bot 复用，由你手动释放）"
                   checked={settings.auto_stop_on_complete}
                   onChange={(e) => setSettings({ ...settings, auto_stop_on_complete: e.currentTarget.checked })}
                 />

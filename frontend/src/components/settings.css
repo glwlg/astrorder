@@ -648,6 +648,165 @@
   flex: none;
 }
 
+/* GitHub Releases Changelog Box (desktop + mobile PWA friendly, zero horizontal overflow) */
+.st-release-notes {
+  border-radius: 10px;
+  background: var(--st-input);
+  border: 1px solid var(--st-hairline);
+  overflow: hidden;
+}
+
+.st-release-notes-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--st-hairline);
+  background: color-mix(in oklab, var(--st-paper) 55%, var(--st-input));
+}
+
+.st-release-notes-title {
+  font-size: 11.5px;
+  font-weight: 650;
+  color: var(--st-ink);
+  letter-spacing: 0.01em;
+}
+
+.st-release-notes-date {
+  font-family: var(--astr-session-mono-font, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  font-size: 11px;
+  color: var(--st-muted);
+}
+
+.st-release-notes-md {
+  max-height: 220px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 10px 12px;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--st-body);
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  scrollbar-width: thin;
+}
+
+.st-release-notes-md > :first-child {
+  margin-top: 0;
+}
+
+.st-release-notes-md > :last-child {
+  margin-bottom: 0;
+}
+
+.st-release-notes-md h1,
+.st-release-notes-md h2,
+.st-release-notes-md h3,
+.st-release-notes-md h4 {
+  margin: 10px 0 4px;
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--st-ink);
+  line-height: 1.4;
+}
+
+.st-release-notes-md p {
+  margin: 4px 0 8px;
+}
+
+.st-release-notes-md ul,
+.st-release-notes-md ol {
+  margin: 4px 0 8px;
+  padding-left: 18px;
+}
+
+.st-release-notes-md li {
+  margin: 3px 0;
+}
+
+.st-release-notes-md strong {
+  color: var(--st-ink);
+  font-weight: 650;
+}
+
+.st-release-notes-md code {
+  font-family: var(--astr-session-mono-font, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  font-size: 11.5px;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--st-paper);
+  border: 1px solid var(--st-hairline);
+  color: var(--st-ink);
+  overflow-wrap: anywhere;
+}
+
+.st-release-notes-md pre {
+  margin: 6px 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--st-paper);
+  border: 1px solid var(--st-hairline);
+  overflow-x: auto;
+  max-width: 100%;
+}
+
+.st-release-notes-md pre code {
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.st-release-notes-md a {
+  color: var(--astr-accent, var(--st-orange));
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  overflow-wrap: anywhere;
+}
+
+.st-release-notes-empty {
+  padding: 10px 12px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--st-muted);
+}
+
+.st-release-notes-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  padding: 8px 12px;
+  border-top: 1px solid var(--st-hairline);
+  background: color-mix(in oklab, var(--st-paper) 45%, var(--st-input));
+}
+
+.st-release-notes-compare {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--st-key-border);
+  border-bottom-color: var(--st-key-bottom);
+  background: var(--st-key-face);
+  box-shadow: var(--st-key-shadow);
+  color: var(--st-ink);
+  font-size: 11.5px;
+  font-weight: 550;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, transform 90ms ease;
+}
+
+.st-release-notes-compare:hover {
+  background: var(--st-key-face-hover);
+  color: var(--st-orange);
+}
+
+.st-release-notes-compare:active {
+  transform: translateY(1px);
+}
+
 .st-setting-row {
   display: flex;
   align-items: center;

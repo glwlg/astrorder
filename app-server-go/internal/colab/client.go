@@ -479,15 +479,29 @@ func (c *Client) Unassign(ctx context.Context, endpoint string) error {
 }
 
 // KeepAlive pings the Colab Tunnel Frontend keep-alive endpoint for an active runtime.
+// Matches official colab-vscode (/tun/m/<ep>/keep-alive/ with X-Colab-Tunnel: Google),
+// falling back to ?authuser=0 if needed.
 func (c *Client) KeepAlive(ctx context.Context, endpoint string) error {
 	clean := strings.TrimSpace(endpoint)
 	if clean == "" {
 		return fmt.Errorf("%w: endpoint is required", ErrInvalid)
 	}
-	u := c.domain + "/tun/m/" + url.PathEscape(clean) + "/keep-alive/?authuser=0"
-	return c.doJSON(ctx, http.MethodGet, u, map[string]string{
+	headers := map[string]string{
 		headerColabTunnel: colabTunnelValue,
-	}, false, nil)
+	}
+	primary := c.domain + "/tun/m/" + url.PathEscape(clean) + "/keep-alive/"
+	err := c.doJSON(ctx, http.MethodGet, primary, headers, false, nil)
+	if err == nil {
+		return nil
+	}
+	var apiErr *APIError
+	if errors.As(err, &apiErr) && (apiErr.StatusCode == http.StatusBadRequest || apiErr.StatusCode == http.StatusNotFound) {
+		fallback := primary + "?authuser=0"
+		if fbErr := c.doJSON(ctx, http.MethodGet, fallback, headers, false, nil); fbErr == nil {
+			return nil
+		}
+	}
+	return err
 }
 
 // DrivePropagationResult holds the outcome of a Google Drive credentials-propagation dry-run.

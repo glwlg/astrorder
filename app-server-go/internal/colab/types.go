@@ -192,10 +192,11 @@ type Options struct {
 	UserInfoURI    string
 
 	// Optional fast timing overrides for deterministic unit tests.
-	KeepAliveInterval     time.Duration
-	IdleCheckInterval     time.Duration
-	MinBackoff            time.Duration
-	DriveAuthPollInterval time.Duration
+	KeepAliveInterval       time.Duration
+	KernelHeartbeatInterval time.Duration
+	IdleCheckInterval       time.Duration
+	MinBackoff              time.Duration
+	DriveAuthPollInterval   time.Duration
 }
 
 // AcceleratorSpec describes one official Colab hardware option and its community reference cost.
@@ -350,7 +351,7 @@ func DefaultSettings() Settings {
 		OffPeakOnly:          false,
 		OffPeakStartHour:     8,
 		OffPeakEndHour:       20,
-		AutoStopOnComplete:   true,
+		AutoStopOnComplete:   false,
 		NotifySessionOnEvent: true,
 	}
 }
@@ -490,9 +491,12 @@ type RuntimeInstance struct {
 	DriveCachedModels  []DriveModelEntry `json:"drive_cached_models,omitempty"`
 	DriveAuthURL       string            `json:"drive_auth_url,omitempty"`
 	DriveError         string            `json:"drive_error,omitempty"`
-	CreatedAt          string            `json:"created_at,omitempty"`
-	LastKeepAliveAt    string            `json:"last_keepalive_at,omitempty"`
-	LastActiveAt       string            `json:"last_active_at,omitempty"`
+	CreatedAt             string            `json:"created_at,omitempty"`
+	LastKeepAliveAt       string            `json:"last_keepalive_at,omitempty"`
+	LastKernelHeartbeatAt string            `json:"last_kernel_heartbeat_at,omitempty"`
+	LastKeepAliveError    string            `json:"last_keepalive_error,omitempty"`
+	KeepAliveCount        int               `json:"keepalive_count,omitempty"`
+	LastActiveAt          string            `json:"last_active_at,omitempty"`
 	Telemetry          *GPUTelemetry     `json:"telemetry,omitempty"`
 
 	// Internal-only fields (never serialized to browser JSON).
@@ -616,6 +620,21 @@ type CreateJobRequest struct {
 	RelayProtected     *bool    `json:"relay_protected,omitempty"`
 	IdleReleaseMinutes *int     `json:"idle_release_minutes,omitempty"`
 	NotifySession      *bool    `json:"notify_session,omitempty"`
+}
+
+// UpdateJobRequest modifies an active queued/acquiring Colab job in place without canceling it.
+type UpdateJobRequest struct {
+	Title              *string  `json:"title,omitempty"`
+	GPUPriority        []string `json:"gpu_priority,omitempty"`
+	HighMem            *bool    `json:"high_mem,omitempty"`
+	MountDrive         *bool    `json:"mount_drive,omitempty"`
+	MaxWaitMinutes     *int     `json:"max_wait_minutes,omitempty"`
+	OffPeakOnly        *bool    `json:"off_peak_only,omitempty"`
+	AutoStopOnComplete *bool    `json:"auto_stop_on_complete,omitempty"`
+	RelayProtected     *bool    `json:"relay_protected,omitempty"`
+	IdleReleaseMinutes *int     `json:"idle_release_minutes,omitempty"`
+	Prompt             *string  `json:"prompt,omitempty"`
+	ProbeNow           *bool    `json:"probe_now,omitempty"`
 }
 
 // HandoffRuntimeRequest hands an already-running Colab GPU runtime to another specialist Bot

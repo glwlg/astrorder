@@ -30,7 +30,7 @@ func (s *Service) Skills() []pluginhost.PluginSkillEntry {
 			PluginID:    PluginID,
 			Name:        "astrorder-colab-compute",
 			DisplayName: "Google Colab GPU 算力调度与视频/模型托管",
-			Description: "通过星序管理 Google Colab Compute Units、智能退避抢卡（G4/H100/A100/L4/T4）、自动挂载 Google Drive 模型缓存、带着 GPU 派单给专业 Bot 或执行远端推理、拉回产物并自动释放止损。",
+			Description: "通过星序管理 Google Colab Compute Units、智能退避抢卡（G4/H100/A100/L4/T4）、自动挂载 Google Drive 模型缓存、带着 GPU 派单给专业 Bot 或执行远端推理、拉回产物、后台三层保活与多 Bot 接力复用（默认不自动释放，由用户手动止损）。",
 			Content:     colabSkillMD,
 		},
 	}
@@ -122,7 +122,8 @@ func (s *Service) Manifest() pluginhost.Manifest {
 						"script":                "optional Python/IPython script to run immediately once GPU is acquired",
 						"artifact_paths":        "optional array or comma-separated remote file paths to pull back into workspace (e.g. '/content/output.mp4')",
 						"output_dir":            "optional workspace-relative output folder for synced artifacts (e.g. 'output')",
-						"auto_stop_on_complete": "optional boolean (default true); immediately unassign GPU after script finishes to avoid burning CU",
+						"auto_stop_on_complete": "optional boolean (default false); keep GPU alive by default for multi-Bot reuse unless explicitly set true",
+						"relay_protected":       "optional boolean (default true for agent_managed/interactive); blocks accidental Bot stop calls so only the user releases the GPU",
 						"idle_release_minutes":  "optional integer (default 0 = disabled, keep-alive only); set > 0 to auto-unassign GPU after idle minutes",
 						"off_peak_only":         "optional boolean (default false); only attempt allocation during off-peak window",
 						"max_wait_minutes":      "optional integer (default 0 = unlimited patient queueing); maximum queue timeout",
@@ -140,6 +141,24 @@ func (s *Service) Manifest() pluginhost.Manifest {
 					Summary:  "Inspect a specific Colab job's state, retry countdown, recent execution logs, and synced workspace artifact paths.",
 					InputSchema: map[string]any{
 						"job_id": "required job ID returned by queue_job",
+					},
+				},
+				{
+					ID:       "update_job",
+					CLIAlias: []string{"colab", "update-job"},
+					Summary:  "Update a queued/acquiring Colab job's parameters in place (max_wait_minutes, gpu_priority, prompt, off_peak_only, relay_protected, probe_now) without canceling it.",
+					InputSchema: map[string]any{
+						"job_id":               "required queued job id",
+						"gpu_priority":         "optional comma-separated GPU priority chain (e.g. G4,A100)",
+						"max_wait_minutes":     "optional int (0 = wait indefinitely across days)",
+						"high_mem":             "optional boolean",
+						"mount_drive":          "optional boolean",
+						"off_peak_only":        "optional boolean",
+						"relay_protected":      "optional boolean",
+						"auto_stop_on_complete": "optional boolean",
+						"idle_release_minutes": "optional int",
+						"prompt":               "optional updated prompt",
+						"probe_now":            "optional boolean; trigger an immediate probe round",
 					},
 				},
 				{
@@ -391,6 +410,20 @@ func (s *Service) ServeExtension(w http.ResponseWriter, r *http.Request, subpath
 		}
 		if len(parts) == 1 && r.Method == http.MethodGet {
 			job, err := s.GetJob(jobID)
+			if err != nil {
+				writeServiceError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, job)
+			return
+		}
+		if len(parts) == 1 && (r.Method == http.MethodPatch || r.Method == http.MethodPut) {
+			var req UpdateJobRequest
+			if err := decodeJSONBody(r, &req); err != nil {
+				writeJSONError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			job, err := s.UpdateQueuedJob(jobID, req)
 			if err != nil {
 				writeServiceError(w, err)
 				return
@@ -666,6 +699,30 @@ func (s *Service) InvokeCapability(ctx context.Context, capID string, payload ma
 			return nil, fmt.Errorf("%w: job_id is required", ErrInvalid)
 		}
 		return s.GetJob(jobID)
+
+	case "update_job":
+		req := UpdateJobRequest{
+			GPUPriority:        parseStringSlice(payload["gpu_priority"]),
+			HighMem:            parseOptionalBool(payload["high_mem"]),
+			MountDrive:         parseOptionalBool(payload["mount_drive"]),
+			MaxWaitMinutes:     parseOptionalInt(payload["max_wait_minutes"]),
+			OffPeakOnly:        parseOptionalBool(payload["off_peak_only"]),
+			AutoStopOnComplete: parseOptionalBool(payload["auto_stop_on_complete"]),
+			RelayProtected:     parseOptionalBool(payload["relay_protected"]),
+			IdleReleaseMinutes: parseOptionalInt(payload["idle_release_minutes"]),
+			ProbeNow:           parseOptionalBool(payload["probe_now"]),
+		}
+		if rawTitle, ok := payload["title"]; ok {
+			if sVal, ok := rawTitle.(string); ok {
+				req.Title = &sVal
+			}
+		}
+		if rawPrompt, ok := payload["prompt"]; ok {
+			if sVal, ok := rawPrompt.(string); ok {
+				req.Prompt = &sVal
+			}
+		}
+		return s.UpdateQueuedJob(parseString(payload, "job_id"), req)
 
 	case "cancel_job":
 		jobID := parseString(payload, "job_id")

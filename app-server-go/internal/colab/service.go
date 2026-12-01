@@ -64,6 +64,7 @@ type Service struct {
 	runtimeMeta        map[string]persistedRuntimeMeta
 	observedRates      map[string]float64
 	runtimeCancels     map[string]context.CancelFunc
+	activeExecs        map[string]int
 	jobs               map[string]*ComputeJob
 	jobOrder           []string
 	jobCancels         map[string]context.CancelFunc
@@ -98,6 +99,7 @@ func NewService(opts Options) *Service {
 		runtimeMeta:        map[string]persistedRuntimeMeta{},
 		observedRates:      map[string]float64{},
 		runtimeCancels:     map[string]context.CancelFunc{},
+		activeExecs:        map[string]int{},
 		jobs:               map[string]*ComputeJob{},
 		jobCancels:         map[string]context.CancelFunc{},
 		jobFallbackSignals: map[string]chan struct{}{},
@@ -249,9 +251,14 @@ func (s *Service) loadPersistedState(ctx context.Context) {
 	defer s.mu.Unlock()
 	changed := false
 	// Upgrade legacy v1 default (15m idle auto-release) to 0 (keep-alive only, no auto-release)
-	// so scarce GPUs acquired for Bot/Agent workflows are never prematurely reclaimed.
+	// and v2 default (auto_stop_on_complete=true) to false so scarce GPUs stay alive for multi-Bot
+	// relay unless the user explicitly opts into auto-release.
 	if ps.Version < 2 && ps.Settings.IdleReleaseMinutes == 15 {
 		ps.Settings.IdleReleaseMinutes = 0
+		changed = true
+	}
+	if ps.Version < 3 && ps.Settings.AutoStopOnComplete {
+		ps.Settings.AutoStopOnComplete = false
 		changed = true
 	}
 	s.settings = ps.Settings
@@ -292,6 +299,14 @@ func (s *Service) loadPersistedState(ctx context.Context) {
 					cp.CompletedAt = now.Format(time.RFC3339)
 					cp.UpdatedAt = cp.CompletedAt
 				} else {
+					if ps.Version < 3 {
+						cp.AutoStopOnComplete = false
+						cp.IdleReleaseMinutes = 0
+						cp.RelayProtected = true
+						for _, phrase := range []string{"，完成后自动释放 GPU。", "，完成后自动释放 GPU", "并在完成后自动释放 GPU", "并自动释放 GPU", "并自动关机"} {
+							cp.Prompt = strings.ReplaceAll(cp.Prompt, phrase, "")
+						}
+					}
 					cp.State = JobStateQueued
 					cp.NextRetryAt = ""
 					cp.StageLabel = fmt.Sprintf("服务重启后已自动续排（继续第 %d 轮）", cp.AttemptCount+1)
@@ -304,6 +319,10 @@ func (s *Service) loadPersistedState(ctx context.Context) {
 				// across Astrorder restarts. Preserve the running job and re-attach background keep-alive.
 				if ps.Version < 2 && cp.IdleReleaseMinutes == 15 {
 					cp.IdleReleaseMinutes = 0
+				}
+				if ps.Version < 3 {
+					cp.AutoStopOnComplete = false
+					cp.RelayProtected = true
 				}
 				cp.UpdatedAt = now.Format(time.RFC3339)
 				appendJobLogLocked(&cp, "info", fmt.Sprintf("星序重启后已保持 %s 运行并恢复后台保活（不自动释放）", cp.Endpoint))
@@ -446,7 +465,7 @@ func (s *Service) persistStateLocked() {
 		}
 	}
 	ps := persistedState{
-		Version:       2,
+		Version:       3,
 		Settings:      s.settings,
 		Jobs:          jobs,
 		RuntimeMeta:   metaCopy,
@@ -1352,6 +1371,13 @@ func (s *Service) mergeServerRuntimes(serverList []RuntimeInstance) []RuntimeIns
 	// Reconcile persisted running jobs whose remote Colab VM has already been reclaimed or unassigned.
 	nowTime := time.Now().UTC()
 	jobsChanged := false
+	type vanishedAlert struct {
+		jobID    string
+		gpu      string
+		endpoint string
+		title    string
+	}
+	var vanished []vanishedAlert
 	for _, id := range s.jobOrder {
 		j, exists := s.jobs[id]
 		if !exists || j.State != JobStateRunning || strings.TrimSpace(j.Endpoint) == "" {
@@ -1370,7 +1396,13 @@ func (s *Service) mergeServerRuntimes(serverList []RuntimeInstance) []RuntimeIns
 		j.StageLabel = "远端实例已释放或回收"
 		j.CompletedAt = nowStr
 		j.UpdatedAt = nowStr
-		appendJobLogLocked(j, "info", fmt.Sprintf("检测到远端实例 %s 已不在 Colab 活跃列表中，已同步更新任务状态", j.Endpoint))
+		appendJobLogLocked(j, "warn", fmt.Sprintf("检测到远端实例 %s 已不在 Colab 活跃列表中（可能被 Google 回收或已释放），已同步更新任务状态", j.Endpoint))
+		vanished = append(vanished, vanishedAlert{
+			jobID:    j.ID,
+			gpu:      firstNonEmpty(j.AssignedGPU, "GPU"),
+			endpoint: j.Endpoint,
+			title:    j.Title,
+		})
 		jobsChanged = true
 	}
 	if jobsChanged || metaPruned {
@@ -1378,6 +1410,18 @@ func (s *Service) mergeServerRuntimes(serverList []RuntimeInstance) []RuntimeIns
 	}
 	snapshot := s.snapshotRuntimesLocked()
 	s.mu.Unlock()
+
+	for _, v := range vanished {
+		s.publishNotice(
+			context.Background(),
+			"approval_pending",
+			fmt.Sprintf("colab-vanished:%s", v.endpoint),
+			fmt.Sprintf("Colab %s 实例已离线/被回收", v.gpu),
+			fmt.Sprintf("实例 %s（%s）已不在 Google Colab 活跃列表中，如需继续请重新排队抢卡。", v.endpoint, v.title),
+			v.jobID,
+			PagePath,
+		)
+	}
 
 	for _, g := range toStart {
 		g := g
@@ -1591,7 +1635,7 @@ func (s *Service) CreateJob(ctx context.Context, req CreateJobRequest) (*Compute
 	if mode == "interactive" && req.AutoStopOnComplete == nil {
 		autoStop = false
 	}
-	relayProtected := false
+	relayProtected := mode != "script" && !autoStop
 	if req.RelayProtected != nil {
 		relayProtected = *req.RelayProtected
 		if relayProtected {
@@ -1838,6 +1882,152 @@ func (s *Service) TriggerJobFallback(jobID string) (*ComputeJob, error) {
 	return &cp, nil
 }
 
+// UpdateQueuedJob updates a queued or acquiring Colab job's parameters in place (max wait duration,
+// GPU priority chain, prompt, off-peak toggle, relay protection, etc.) without losing its queue state.
+func (s *Service) UpdateQueuedJob(jobID string, req UpdateJobRequest) (*ComputeJob, error) {
+	id := strings.TrimSpace(jobID)
+	var cleanPriority []string
+	if len(req.GPUPriority) > 0 {
+		seen := map[string]struct{}{}
+		for _, raw := range req.GPUPriority {
+			spec, ok := LookupAccelerator(raw)
+			if !ok {
+				return nil, fmt.Errorf("%w: unsupported gpu %q", ErrInvalid, raw)
+			}
+			if _, dup := seen[spec.ID]; !dup {
+				seen[spec.ID] = struct{}{}
+				cleanPriority = append(cleanPriority, spec.ID)
+			}
+		}
+		if len(cleanPriority) == 0 {
+			return nil, fmt.Errorf("%w: gpu_priority cannot be empty", ErrInvalid)
+		}
+	}
+
+	nowStr := time.Now().UTC().Format(time.RFC3339)
+	s.mu.Lock()
+	j, ok := s.jobs[id]
+	if !ok {
+		s.mu.Unlock()
+		return nil, fmt.Errorf("%w: job %q", ErrNotFound, id)
+	}
+	if j.State != JobStateQueued && j.State != JobStateAcquiring {
+		s.mu.Unlock()
+		return nil, fmt.Errorf("%w: 仅排队中的任务支持在线调整参数", ErrConflict)
+	}
+
+	var changes []string
+	wakeNow := req.ProbeNow != nil && *req.ProbeNow
+
+	if req.Title != nil {
+		if t := strings.TrimSpace(*req.Title); t != "" && t != j.Title {
+			j.Title = t
+			changes = append(changes, "标题")
+		}
+	}
+	if len(cleanPriority) > 0 {
+		if strings.Join(cleanPriority, ",") != strings.Join(j.GPUPriority, ",") {
+			j.GPUPriority = cleanPriority
+			j.ActivePriorityIndex = 0
+			changes = append(changes, "卡型="+strings.Join(cleanPriority, "→"))
+			wakeNow = true
+		}
+	}
+	if req.HighMem != nil && *req.HighMem != j.HighMem {
+		j.HighMem = *req.HighMem
+		changes = append(changes, fmt.Sprintf("High-RAM=%v", j.HighMem))
+	}
+	if req.MountDrive != nil && *req.MountDrive != j.MountDrive {
+		j.MountDrive = *req.MountDrive
+		changes = append(changes, fmt.Sprintf("挂载Drive=%v", j.MountDrive))
+	}
+	if req.MaxWaitMinutes != nil {
+		mw := max(0, *req.MaxWaitMinutes)
+		if mw > 43200 {
+			mw = 43200
+		}
+		if mw != j.MaxWaitMinutes {
+			j.MaxWaitMinutes = mw
+			if mw == 0 {
+				changes = append(changes, "最长排队=持续不超时")
+			} else {
+				changes = append(changes, fmt.Sprintf("最长排队=%dm", mw))
+			}
+		}
+	}
+	if req.OffPeakOnly != nil && *req.OffPeakOnly != j.OffPeakOnly {
+		j.OffPeakOnly = *req.OffPeakOnly
+		changes = append(changes, fmt.Sprintf("低峰错峰=%v", j.OffPeakOnly))
+		if !j.OffPeakOnly {
+			wakeNow = true
+		}
+	}
+	if req.IdleReleaseMinutes != nil {
+		im := max(0, *req.IdleReleaseMinutes)
+		if im > 360 {
+			im = 360
+		}
+		if im != j.IdleReleaseMinutes {
+			j.IdleReleaseMinutes = im
+			changes = append(changes, fmt.Sprintf("空载释放=%dm", im))
+		}
+	}
+	if req.RelayProtected != nil {
+		rp := *req.RelayProtected
+		if rp != j.RelayProtected {
+			j.RelayProtected = rp
+			changes = append(changes, fmt.Sprintf("防Bot误关=%v", rp))
+		}
+		if rp {
+			j.AutoStopOnComplete = false
+		}
+	}
+	if req.AutoStopOnComplete != nil {
+		as := *req.AutoStopOnComplete
+		if j.RelayProtected && as && req.RelayProtected == nil {
+			j.RelayProtected = false
+		}
+		if as != j.AutoStopOnComplete {
+			j.AutoStopOnComplete = as
+			changes = append(changes, fmt.Sprintf("跑完自动释放=%v", as))
+		}
+	}
+	if req.Prompt != nil {
+		p := strings.TrimSpace(*req.Prompt)
+		if p != j.Prompt {
+			j.Prompt = p
+			changes = append(changes, "任务需求已更新")
+		}
+	}
+
+	if len(changes) > 0 || wakeNow {
+		summary := "已在线调整排队参数"
+		if len(changes) > 0 {
+			summary += "：" + strings.Join(changes, " · ")
+		}
+		if wakeNow {
+			summary += "（已触发立即重新探测）"
+		}
+		j.UpdatedAt = nowStr
+		appendJobLogLocked(j, "info", summary)
+		s.persistStateLocked()
+	}
+
+	sig := s.jobFallbackSignals[id]
+	cp := *j
+	cp.GPUPriority = append([]string(nil), j.GPUPriority...)
+	cp.Logs = append([]LogLine(nil), j.Logs...)
+	s.mu.Unlock()
+
+	if wakeNow && sig != nil {
+		select {
+		case sig <- struct{}{}:
+		default:
+		}
+	}
+	return &cp, nil
+}
+
 func (s *Service) runJobLifecycle(ctx context.Context, jobID string, fallbackCh <-chan struct{}) {
 	defer func() {
 		s.mu.Lock()
@@ -1850,20 +2040,8 @@ func (s *Service) runJobLifecycle(ctx context.Context, jobID string, fallbackCh 
 	if err != nil {
 		return
 	}
-	var deadline time.Time
-	if job.MaxWaitMinutes > 0 {
-		baseTime := time.Now()
-		if job.CreatedAt != "" {
-			if parsed, parseErr := time.Parse(time.RFC3339, job.CreatedAt); parseErr == nil {
-				baseTime = parsed
-			}
-		}
-		deadline = baseTime.Add(time.Duration(job.MaxWaitMinutes) * time.Minute)
-	}
-	cfg := s.Settings()
-
-	// Phase 1: Gentle anti-abuse GPU acquisition loop.
-	rt, assigned := s.acquireWithBackoff(ctx, jobID, deadline, cfg, fallbackCh, job.AttemptCount)
+	// Phase 1: Gentle anti-abuse GPU acquisition loop (re-evaluates live job deadline & GPU chain each round).
+	rt, assigned := s.acquireWithBackoff(ctx, jobID, fallbackCh, job.AttemptCount)
 	if !assigned || rt == nil {
 		return
 	}
@@ -2092,22 +2270,12 @@ func (s *Service) runJobLifecycle(ctx context.Context, jobID string, fallbackCh 
 func (s *Service) acquireWithBackoff(
 	ctx context.Context,
 	jobID string,
-	deadline time.Time,
-	cfg Settings,
 	fallbackCh <-chan struct{},
 	initialAttempt int,
 ) (*RuntimeInstance, bool) {
-	baseSec := cfg.BaseBackoffSec
-	if baseSec <= 0 {
-		baseSec = defaultBaseBackoff
-	}
-	maxSec := cfg.MaxBackoffSec
-	if maxSec < baseSec {
-		maxSec = defaultMaxBackoff
-	}
-
 	attempt := max(initialAttempt, 0)
 	floorIdx := 0
+	lastPriorityKey := ""
 	quotaCooldownUntil := map[string]int{} // gpu -> round number until which to pause re-probing after HTTP 400
 	everSawRetryable := map[string]bool{}  // gpu -> true if it ever returned capacity/transient (proves usable)
 
@@ -2115,15 +2283,43 @@ func (s *Service) acquireWithBackoff(
 		if ctx.Err() != nil {
 			return nil, false
 		}
-		if !deadline.IsZero() && time.Now().After(deadline) {
-			s.finalizeJob(ctx, jobID, JobStateFailed, "达到最长排队等待时间，已自动停止重试", "", false)
-			return nil, false
-		}
 
 		job, err := s.GetJob(jobID)
 		if err != nil || job.State.IsTerminal() {
 			return nil, false
 		}
+
+		// Recompute deadline live from job.MaxWaitMinutes so in-place queue edits take effect immediately.
+		if job.MaxWaitMinutes > 0 {
+			baseTime := time.Now()
+			if job.CreatedAt != "" {
+				if parsed, parseErr := time.Parse(time.RFC3339, job.CreatedAt); parseErr == nil {
+					baseTime = parsed
+				}
+			}
+			if time.Now().After(baseTime.Add(time.Duration(job.MaxWaitMinutes) * time.Minute)) {
+				s.finalizeJob(ctx, jobID, JobStateFailed, "达到最长排队等待时间，已自动停止重试", "", false)
+				return nil, false
+			}
+		}
+
+		cfg := s.Settings()
+		baseSec := cfg.BaseBackoffSec
+		if baseSec <= 0 {
+			baseSec = defaultBaseBackoff
+		}
+		maxSec := cfg.MaxBackoffSec
+		if maxSec < baseSec {
+			maxSec = defaultMaxBackoff
+		}
+
+		prioKey := strings.Join(job.GPUPriority, ",")
+		if lastPriorityKey != "" && prioKey != lastPriorityKey {
+			floorIdx = 0
+			clear(quotaCooldownUntil)
+		}
+		lastPriorityKey = prioKey
+
 		if job.ActivePriorityIndex > floorIdx && job.ActivePriorityIndex < len(job.GPUPriority) {
 			floorIdx = job.ActivePriorityIndex
 		}
@@ -2365,63 +2561,237 @@ func (s *Service) registerManagedRuntime(rt *RuntimeInstance, jobID string) {
 	}()
 }
 
-// runRuntimeGuard maintains gentle keep-alive pings and enforces the idle auto-release guard
-// so users never accidentally burn through their 2,000 CU balance overnight.
+func (s *Service) beginExec(endpoint string) {
+	if clean := strings.TrimSpace(endpoint); clean != "" {
+		s.mu.Lock()
+		s.activeExecs[clean]++
+		s.mu.Unlock()
+	}
+}
+
+func (s *Service) endExec(endpoint string) {
+	if clean := strings.TrimSpace(endpoint); clean != "" {
+		s.mu.Lock()
+		if n := s.activeExecs[clean]; n <= 1 {
+			delete(s.activeExecs, clean)
+		} else {
+			s.activeExecs[clean] = n - 1
+		}
+		s.mu.Unlock()
+	}
+}
+
+// runRuntimeGuard maintains a 3-layer keep-alive loop (Tunnel Frontend ping every 60s +
+// proxy token auto-refresh + lightweight idle Jupyter kernel heartbeat every 4m) so Google Colab's
+// ~30m idle VM reaper never prematurely reclaims scarce GPUs, while strictly respecting any
+// user-configured idle_release_minutes threshold.
 func (s *Service) runRuntimeGuard(ctx context.Context, endpoint string) {
 	keepAliveInterval := s.options.KeepAliveInterval
 	if keepAliveInterval <= 0 {
-		keepAliveInterval = 2 * time.Minute
+		keepAliveInterval = 60 * time.Second
 	}
+	kernelHBInterval := s.options.KernelHeartbeatInterval
+	if kernelHBInterval <= 0 {
+		if s.options.KeepAliveInterval > 0 {
+			// Fast unit-test mode: keep kernel heartbeats proportional to fast test ticks.
+			kernelHBInterval = max(4*keepAliveInterval, 150*time.Millisecond)
+		} else {
+			kernelHBInterval = 4 * time.Minute
+		}
+	}
+
+	// Fire the very first keep-alive check quickly (5s in prod, immediate in tests) so heartbeat
+	// health is verified right after acquisition or service restart instead of waiting a full interval.
+	initialDelay := min(5*time.Second, keepAliveInterval)
+	initialTimer := time.NewTimer(initialDelay)
+	defer initialTimer.Stop()
+
 	ticker := time.NewTicker(keepAliveInterval)
 	defer ticker.Stop()
+
+	var (
+		lastKernelHBAt time.Time
+		lastErrLogAt   time.Time
+		loggedReady    bool
+	)
+
+	runTick := func(forceKernelCheck bool) bool {
+		s.mu.Lock()
+		rt, ok := s.runtimes[endpoint]
+		if !ok {
+			s.mu.Unlock()
+			return false
+		}
+		idleMin := rt.IdleReleaseMinutes
+		lastActiveStr := rt.LastActiveAt
+		boundJobID := rt.BoundJobID
+		execInFlight := s.activeExecs[endpoint] > 0
+		boundJobBusy := false
+		if boundJobID != "" {
+			if j, exists := s.jobs[boundJobID]; exists && (j.State == JobStateRunning || j.State == JobStateSyncing) && strings.TrimSpace(j.Script) != "" {
+				boundJobBusy = true
+			}
+		}
+		s.mu.Unlock()
+
+		// 0. Enforce user-configured idle auto-release threshold (when enabled) based strictly on
+		// real user/Bot LastActiveAt — background keep-alive heartbeats never reset LastActiveAt.
+		if idleMin > 0 && !boundJobBusy && !execInFlight && lastActiveStr != "" {
+			if lastActive, err := time.Parse(time.RFC3339, lastActiveStr); err == nil {
+				if time.Since(lastActive) >= time.Duration(idleMin)*time.Minute {
+					s.addJobLog(boundJobID, "warn", fmt.Sprintf("触发防忘关守护：实例 %s 连续空载超过 %d 分钟，正在自动释放止损…", endpoint, idleMin))
+					_ = s.UnassignRuntime(context.Background(), endpoint)
+					s.notifySession(context.Background(), boundJobID, fmt.Sprintf(
+						"[Colab 算力台 · 防忘关止损] 实例 `%s` 已连续空载超过 %d 分钟，已自动释放（unassign）停止消耗 Compute Units。",
+						endpoint, idleMin,
+					))
+					return false
+				}
+			}
+		}
+
+		// Layer 1: Tunnel Frontend keep-alive ping (/tun/m/<ep>/keep-alive/).
+		pingCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		kaErr := s.client.KeepAlive(pingCtx, endpoint)
+		cancel()
+
+		now := time.Now().UTC()
+		nowStr := now.Format(time.RFC3339)
+		if kaErr == nil {
+			s.mu.Lock()
+			if cur, exists := s.runtimes[endpoint]; exists {
+				cur.LastKeepAliveAt = nowStr
+				cur.LastKeepAliveError = ""
+				cur.KeepAliveCount++
+			}
+			s.mu.Unlock()
+			if !loggedReady && boundJobID != "" {
+				loggedReady = true
+				s.addJobLog(boundJobID, "info", fmt.Sprintf("后台三层保活已就绪（Tunnel 每 %s 心跳 + Proxy Token 自动续期 + 空闲 Kernel 每 %s 轻量活跃保活）", keepAliveInterval.Round(time.Second), kernelHBInterval.Round(time.Second)))
+			}
+		} else {
+			errMsg := truncateText(kaErr.Error(), 180)
+			s.mu.Lock()
+			if cur, exists := s.runtimes[endpoint]; exists {
+				cur.LastKeepAliveError = errMsg
+			}
+			s.mu.Unlock()
+			if boundJobID != "" && (lastErrLogAt.IsZero() || time.Since(lastErrLogAt) >= 5*time.Minute) {
+				lastErrLogAt = now
+				s.addJobLog(boundJobID, "warn", fmt.Sprintf("Tunnel 保活心跳异常（将自动重试）：%s", errMsg))
+			}
+			// If Colab explicitly reports 404/410, trigger a live assignment sync so a reclaimed VM
+			// is detected and alerted immediately instead of silently lingering.
+			var apiErr *APIError
+			if errors.As(kaErr, &apiErr) && (apiErr.StatusCode == http.StatusNotFound || apiErr.StatusCode == http.StatusGone) {
+				go func() {
+					rCtx, rCancel := context.WithTimeout(s.parentCtx, 20*time.Second)
+					defer rCancel()
+					_ = s.Refresh(rCtx)
+				}()
+				return true
+			}
+		}
+
+		// Layer 2 & 3: Proxy Token Auto-Refresh + Idle Jupyter Kernel Activity Heartbeat.
+		// Google Colab's scarce-GPU (G4/A100/H100) VM reaper reclaims runtimes after ~30m of
+		// zero Jupyter kernel execution even when TFE keep-alive pings succeed. Executing a
+		// zero-VRAM pure-Python no-op every ~4m while idle keeps kernel.last_activity & active
+		// WS connections fresh without ever touching busy kernels or allocating CUDA memory.
+		if !forceKernelCheck && !lastKernelHBAt.IsZero() && time.Since(lastKernelHBAt) < kernelHBInterval {
+			return true
+		}
+
+		s.mu.Lock()
+		stillBusy := s.activeExecs[endpoint] > 0
+		s.mu.Unlock()
+		if stillBusy {
+			lastKernelHBAt = now
+			s.mu.Lock()
+			if cur, exists := s.runtimes[endpoint]; exists {
+				cur.LastKernelHeartbeatAt = nowStr
+			}
+			s.mu.Unlock()
+			return true
+		}
+
+		hbCtx, hbCancel := context.WithTimeout(ctx, 25*time.Second)
+		defer hbCancel()
+
+		liveRT, rErr := s.resolveRuntimeWithProxy(hbCtx, endpoint)
+		if rErr != nil || liveRT == nil || strings.TrimSpace(liveRT.ProxyURL) == "" || strings.TrimSpace(liveRT.proxyToken) == "" {
+			return true
+		}
+
+		// Inspect kernel state first: hits <proxy_url>/api/kernels (resets proxy HTTP idle timer)
+		// and ensures we NEVER interfere when any user/Bot workload is actively executing.
+		kernels, kErr := s.jupyter.ListKernels(hbCtx, liveRT.ProxyURL, liveRT.proxyToken)
+		if kErr == nil {
+			for _, k := range kernels {
+				if k.isBusy() {
+					lastKernelHBAt = now
+					s.mu.Lock()
+					if cur, exists := s.runtimes[endpoint]; exists {
+						cur.LastKernelHeartbeatAt = nowStr
+					}
+					s.mu.Unlock()
+					return true
+				}
+			}
+		}
+
+		// Double-check no user exec started while we probed kernels.
+		s.mu.Lock()
+		if s.activeExecs[endpoint] > 0 {
+			s.mu.Unlock()
+			lastKernelHBAt = now
+			return true
+		}
+		s.mu.Unlock()
+
+		// Execute a tiny pure-stdlib Python no-op (0 MB GPU VRAM, ~150ms, no stdout) to refresh
+		// Jupyter kernel last_activity + WebSocket channel traffic on Colab's backend VM reaper.
+		res, hbErr := s.jupyter.ExecuteCodeWithOptions(
+			hbCtx,
+			liveRT.ProxyURL,
+			liveRT.proxyToken,
+			liveRT.KernelID,
+			"_astrorder_ka = __import__('time').time()",
+			ExecuteOptions{
+				AllowStdin:        false,
+				FreshKernel:       false,
+				InterruptOnCancel: false,
+			},
+		)
+		if hbErr == nil && res != nil && res.OK {
+			lastKernelHBAt = now
+			s.mu.Lock()
+			if cur, exists := s.runtimes[endpoint]; exists {
+				if res.KernelID != "" {
+					cur.KernelID = res.KernelID
+				}
+				cur.LastKernelHeartbeatAt = nowStr
+				// If TFE keep-alive succeeded or kernel heartbeat succeeded, keep LastKeepAliveAt fresh.
+				if cur.LastKeepAliveAt == "" {
+					cur.LastKeepAliveAt = nowStr
+				}
+			}
+			s.mu.Unlock()
+		}
+		return true
+	}
 
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
-			s.mu.Lock()
-			rt, ok := s.runtimes[endpoint]
-			if !ok {
-				s.mu.Unlock()
+		case <-initialTimer.C:
+			if !runTick(false) {
 				return
 			}
-			idleMin := rt.IdleReleaseMinutes
-			lastActiveStr := rt.LastActiveAt
-			boundJobID := rt.BoundJobID
-			boundJobBusy := false
-			if boundJobID != "" {
-				if j, exists := s.jobs[boundJobID]; exists && (j.State == JobStateRunning || j.State == JobStateSyncing) && strings.TrimSpace(j.Script) != "" {
-					boundJobBusy = true
-				}
-			}
-			s.mu.Unlock()
-
-			// Check idle auto-release threshold when no managed script is actively running.
-			if idleMin > 0 && !boundJobBusy && lastActiveStr != "" {
-				if lastActive, err := time.Parse(time.RFC3339, lastActiveStr); err == nil {
-					if time.Since(lastActive) >= time.Duration(idleMin)*time.Minute {
-						s.addJobLog(boundJobID, "warn", fmt.Sprintf("触发防忘关守护：实例 %s 连续空载超过 %d 分钟，正在自动释放止损…", endpoint, idleMin))
-						_ = s.UnassignRuntime(context.Background(), endpoint)
-						s.notifySession(context.Background(), boundJobID, fmt.Sprintf(
-							"[Colab 算力台 · 防忘关止损] 实例 `%s` 已连续空载超过 %d 分钟，已自动释放（unassign）停止消耗 Compute Units。",
-							endpoint, idleMin,
-						))
-						return
-					}
-				}
-			}
-
-			// Send lightweight Tunnel Frontend keep-alive ping.
-			pingCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-			err := s.client.KeepAlive(pingCtx, endpoint)
-			cancel()
-			if err == nil {
-				s.mu.Lock()
-				if cur, exists := s.runtimes[endpoint]; exists {
-					cur.LastKeepAliveAt = time.Now().UTC().Format(time.RFC3339)
-				}
-				s.mu.Unlock()
+		case <-ticker.C:
+			if !runTick(false) {
+				return
 			}
 		}
 	}
@@ -2461,6 +2831,9 @@ func (s *Service) MountDriveOnRuntime(ctx context.Context, endpoint, cacheSubdir
 
 	mountCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
+
+	s.beginExec(rt.Endpoint)
+	defer s.endExec(rt.Endpoint)
 
 	var hookErr error
 	waitedForConsent := false
@@ -3009,7 +3382,7 @@ func proxyTokenFresh(rt *RuntimeInstance) bool {
 	if err != nil {
 		return true
 	}
-	return time.Until(exp) > 2*time.Minute
+	return time.Until(exp) > 5*time.Minute
 }
 
 func (s *Service) resolveRuntimeWithProxy(ctx context.Context, endpoint string) (*RuntimeInstance, error) {
@@ -3158,6 +3531,9 @@ func (s *Service) ExecOnRuntimeWithOptions(
 		execCtx, cancel = context.WithTimeout(ctx, time.Duration(timeoutSec)*time.Second)
 		defer cancel()
 	}
+
+	s.beginExec(rt.Endpoint)
+	defer s.endExec(rt.Endpoint)
 
 	res, err := s.jupyter.ExecuteCodeWithOptions(execCtx, rt.ProxyURL, rt.proxyToken, rt.KernelID, code, ExecuteOptions{
 		AllowStdin:        false,

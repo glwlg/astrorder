@@ -2,6 +2,7 @@ import { IconKey, IconLock, IconRefresh } from '@tabler/icons-react'
 import { Alert, Button, Group, PasswordInput, Paper, SegmentedControl, Stack, Text, Title } from '@mantine/core'
 import { type FormEvent, useState } from 'react'
 import { ApiError, api } from '../api/client'
+import { isDesktopEnvironment } from '../desktop/adapter'
 import { BrandMark } from './BrandMark'
 import { QrCodeLogin } from '../features/auth/QrCodeLogin'
 
@@ -18,7 +19,8 @@ export function AuthPage({
   initialError?: unknown
   onAuthenticated: () => void
 }) {
-  const [authMethod, setAuthMethod] = useState<'qr' | 'token'>('qr')
+  const isDesktop = isDesktopEnvironment()
+  const [authMethod, setAuthMethod] = useState<'qr' | 'token'>(() => (isDesktop ? 'token' : 'qr'))
   const [token, setToken] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<unknown>(initialError)
@@ -104,7 +106,9 @@ export function AuthPage({
           )}
 
           <Text size="xs" c="dimmed">
-            如需使用手机或平板访问，可点击上方「扫码登录」快速授权连接。
+            {isDesktop
+              ? '当前为本机桌面客户端，可在系统托盘右键选择「复制网页登录口令」后粘贴登录，或切换到扫码登录。'
+              : '如需使用手机或平板访问，可点击上方「扫码登录」快速授权连接。'}
           </Text>
         </Stack>
       </Paper>

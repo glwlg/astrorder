@@ -1,3 +1,5 @@
+import { existsSync } from 'node:fs'
+import path from 'node:path'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MantineProvider } from '@mantine/core'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
@@ -58,6 +60,7 @@ function makeSession(overrides: Partial<Session>): Session {
 
 describe('AgentCollabStage', () => {
   afterEach(() => {
+    localStorage.clear()
     vi.restoreAllMocks()
   })
 
@@ -214,5 +217,112 @@ describe('AgentCollabStage', () => {
     const reopenBtn = screen.getByRole('button', { name: '展开工位小剧场' })
     expect(reopenBtn).toHaveTextContent('工位')
     expect(reopenBtn).toHaveTextContent('2')
+  })
+
+  it('assigns distinct role-aware figurines to same-agent subagents and allows cycling look via 换造型', () => {
+    const boss = makeSession({
+      id: 'agy-main',
+      agent_id: 'local-agy',
+      title: '功能迭代',
+      status: 'running',
+    })
+    const subTasks: Task[] = [
+      {
+        id: 't-img',
+        kind: 'subagent',
+        title: 'image-generator',
+        status: 'waiting' as never,
+        agent_id: 'local-agy',
+        session_id: 'agy-main',
+        progress: { role: 'image-generator' },
+        command: null,
+        target_id: null,
+        logs: [],
+        created_at: '2026-12-01T17:10:00Z',
+        updated_at: '2026-12-01T17:10:00Z',
+      },
+      {
+        id: 't-mon',
+        kind: 'subagent',
+        title: 'monitor-2',
+        status: 'waiting' as never,
+        agent_id: 'local-agy',
+        session_id: 'agy-main',
+        progress: { role: 'monitor' },
+        command: null,
+        target_id: null,
+        logs: [],
+        created_at: '2026-12-01T17:11:00Z',
+        updated_at: '2026-12-01T17:11:00Z',
+      },
+      {
+        id: 't-res',
+        kind: 'subagent',
+        title: '调研小帮手',
+        status: 'waiting' as never,
+        agent_id: 'local-agy',
+        session_id: 'agy-main',
+        progress: { role: 'research' },
+        command: null,
+        target_id: null,
+        logs: [],
+        created_at: '2026-12-01T17:12:00Z',
+        updated_at: '2026-12-01T17:12:00Z',
+      },
+      {
+        id: 't-self',
+        kind: 'subagent',
+        title: 'self',
+        status: 'waiting' as never,
+        agent_id: 'local-agy',
+        session_id: 'agy-main',
+        progress: { role: 'self' },
+        command: null,
+        target_id: null,
+        logs: [],
+        created_at: '2026-12-01T17:13:00Z',
+        updated_at: '2026-12-01T17:13:00Z',
+      },
+    ]
+
+    const { container } = renderWithProviders(
+      <AgentCollabStage
+        session={boss}
+        agent={agents['local-agy']}
+        agents={agents}
+        allSessions={[boss]}
+        tasks={subTasks}
+        messages={[]}
+        collapsed={false}
+        onToggleCollapsed={vi.fn()}
+        onOpenSession={vi.fn()}
+      />,
+    )
+
+    const actorEls = Array.from(container.querySelectorAll<HTMLButtonElement>('button.acs-actor'))
+    expect(actorEls).toHaveLength(5)
+    const kinds = actorEls.map((el) => el.getAttribute('data-model-kind'))
+    expect(new Set(kinds).size).toBe(5)
+    expect(kinds[0]).toBe('antigravity')
+    expect(kinds).toContain('studio')
+    expect(kinds).toContain('radar')
+    expect(kinds).toContain('scout')
+
+    // Click boss -> click 换造型 -> model kind advances and persists
+    fireEvent.click(actorEls[0])
+    const cycleBtn = screen.getByRole('button', { name: '换造型' })
+    fireEvent.click(cycleBtn)
+    expect(actorEls[0].getAttribute('data-model-kind')).toBe('codex')
+  })
+
+  it('ships all 10 studio robot character WebP sets across all 4 animation states', () => {
+    const robotsRoot = path.resolve(__dirname, '../../../public/studio-robots')
+    const models = ['antigravity', 'codex', 'hermes', 'default', 'scout', 'studio', 'engineer', 'radar', 'scholar', 'catbot']
+    const states = ['working', 'idle', 'approval', 'happy']
+    for (const model of models) {
+      for (const state of states) {
+        expect(existsSync(path.join(robotsRoot, model, `${state}.webp`)), `${model}/${state}.webp missing`).toBe(true)
+      }
+    }
   })
 })

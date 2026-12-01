@@ -24,6 +24,7 @@ import type {
   Task,
 } from '../domain/types'
 import { clientPerf } from '../perf/clientPerf'
+import { isDesktopEnvironment } from '../desktop/adapter'
 
 const API_PREFIX = '/api/v1'
 export interface UpgradeJob {
@@ -455,6 +456,30 @@ export async function authenticatedApiFetch(path: string, init: RequestInit = {}
   })
 }
 
+/**
+ * Resolves a WebSocket authentication token.
+ * - Uses localStorage token if the user logged in manually.
+ * - In packaged desktop mode where HTTP auth is handled via Go-side proxy +
+ *   HttpOnly cookie (no secret in JS), mints a short-lived single-use WS ticket
+ *   so direct ws://127.0.0.1:<port> connections authenticate seamlessly.
+ * - In regular browser/PWA mode, returns null so same-origin cookies apply.
+ */
+export async function resolveWsAuthToken(): Promise<string | null> {
+  try {
+    if (typeof localStorage !== 'undefined' && typeof localStorage.getItem === 'function') {
+      const localToken = localStorage.getItem('astrorder:token')
+      if (localToken) return localToken
+    }
+  } catch {}
+  if (!isDesktopEnvironment()) return null
+  try {
+    const res = await api.issueWsTicket()
+    return res?.ticket || null
+  } catch {
+    return null
+  }
+}
+
 export async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const startedAt = typeof performance !== 'undefined' ? performance.now() : Date.now()
   const method = (init.method || 'GET').toUpperCase()
@@ -602,6 +627,7 @@ export const api = {
   getAuthSession: () => request<AuthSession>('/auth/session'),
   login: (token: string) => jsonRequest<AuthSession>('/auth/session', { token }),
   logout: () => request<void>('/auth/session', { method: 'DELETE' }),
+  issueWsTicket: () => request<{ ticket: string; expires_in: number }>('/auth/ws-ticket', { method: 'POST' }),
   getPushSettings: () => request<{ public_key: string }>('/notifications/push'),
   savePushSubscription: (subscription: { endpoint: string; keys: Record<string, string>; origin: string; mobile: boolean }) =>
     jsonRequest<{ enabled: boolean }>('/notifications/push', subscription, 'PUT'),

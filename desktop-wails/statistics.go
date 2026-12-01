@@ -64,13 +64,47 @@ func validateStatisticsAddress(address string) error {
 	return nil
 }
 
+func cloneStatisticsBounds(b StatisticsBounds) StatisticsBounds {
+	out := b
+	if len(b.Cutouts) > 0 {
+		out.Cutouts = append([]StatisticsCutout(nil), b.Cutouts...)
+	} else {
+		out.Cutouts = nil
+	}
+	return out
+}
+
+func statisticsBoundsEqual(a, b StatisticsBounds) bool {
+	if math.Round(a.X) != math.Round(b.X) ||
+		math.Round(a.Y) != math.Round(b.Y) ||
+		math.Round(a.Width) != math.Round(b.Width) ||
+		math.Round(a.Height) != math.Round(b.Height) ||
+		a.Scale != b.Scale ||
+		len(a.Cutouts) != len(b.Cutouts) {
+		return false
+	}
+	for i := range a.Cutouts {
+		ca, cb := a.Cutouts[i], b.Cutouts[i]
+		if math.Round(ca.X) != math.Round(cb.X) ||
+			math.Round(ca.Y) != math.Round(cb.Y) ||
+			math.Round(ca.Width) != math.Round(cb.Width) ||
+			math.Round(ca.Height) != math.Round(cb.Height) ||
+			math.Round(ca.Radius) != math.Round(cb.Radius) {
+			return false
+		}
+	}
+	return true
+}
+
 type StatisticsView struct {
-	shell      *ShellService
-	mu         sync.Mutex
-	window     *application.WebviewWindow
-	address    string
-	visible    bool
-	hasCutouts bool
+	shell         *ShellService
+	mu            sync.Mutex
+	window        *application.WebviewWindow
+	address       string
+	visible       bool
+	hasCutouts    bool
+	lastBounds    StatisticsBounds
+	hasLastBounds bool
 }
 
 func (s *StatisticsView) show(address string, bounds StatisticsBounds, refresh bool) error {
@@ -82,13 +116,19 @@ func (s *StatisticsView) show(address string, bounds StatisticsBounds, refresh b
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.window != nil && s.visible && !refresh && address == s.address && s.hasLastBounds && statisticsBoundsEqual(s.lastBounds, bounds) {
+		return nil
+	}
 	if s.window == nil {
 		// This is a top-level web document, not an HTML iframe. The native child
 		// HWND provides the visual embedding without changing SameSite semantics.
+		initW := max(int(math.Round(bounds.Width)), 320)
+		initH := max(int(math.Round(bounds.Height)), 320)
 		s.window = s.shell.app.Window.NewWithOptions(application.WebviewWindowOptions{
 			Name: "embedded-integration", Title: "集成页面", URL: address,
-			Width: 800, Height: 600, Hidden: true, Frameless: true, DisableResize: true,
-			Windows: application.WindowsWindow{HiddenOnTaskbar: true, DisableFramelessWindowDecorations: true},
+			Width: initW, Height: initH, Hidden: true, Frameless: true, DisableResize: true,
+			BackgroundColour: application.NewRGB(248, 247, 243),
+			Windows:          application.WindowsWindow{HiddenOnTaskbar: true, DisableFramelessWindowDecorations: true},
 		})
 		s.window.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) { e.Cancel(); go s.hide() })
 	} else if refresh || address != s.address {
@@ -98,6 +138,7 @@ func (s *StatisticsView) show(address string, bounds StatisticsBounds, refresh b
 	if bounds.Width < 1 || bounds.Height < 1 {
 		s.window.Hide()
 		s.visible = false
+		s.hasLastBounds = false
 		return nil
 	}
 	var err error
@@ -106,9 +147,12 @@ func (s *StatisticsView) show(address string, bounds StatisticsBounds, refresh b
 	if err != nil {
 		s.window.Hide()
 		s.visible = false
+		s.hasLastBounds = false
 		return err
 	}
 	s.hasCutouts = hasCutouts
+	s.lastBounds = cloneStatisticsBounds(bounds)
+	s.hasLastBounds = true
 	if !s.visible {
 		s.window.Show()
 		s.visible = true
@@ -121,5 +165,6 @@ func (s *StatisticsView) hide() {
 	if s.window != nil {
 		s.window.Hide()
 		s.visible = false
+		s.hasLastBounds = false
 	}
 }

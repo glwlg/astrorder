@@ -17,10 +17,28 @@ import { Call as $Call, CancellablePromise as $CancellablePromise } from "/wails
 import * as $models from "./models.js";
 
 /**
+ * @param {string} slot
+ * @param {string} prompt
+ * @param {boolean} autoSubmit
+ * @returns {$CancellablePromise<void>}
+ */
+export function AskWebAI(slot, prompt, autoSubmit) {
+    return $Call.ByName("main.DesktopService.AskWebAI", slot, prompt, autoSubmit);
+}
+
+/**
  * @returns {$CancellablePromise<void>}
  */
 export function Close() {
     return $Call.ByName("main.DesktopService.Close");
+}
+
+/**
+ * @param {string} slot
+ * @returns {$CancellablePromise<$models.ClipboardPayload>}
+ */
+export function ExtractWebAI(slot) {
+    return $Call.ByName("main.DesktopService.ExtractWebAI", slot);
 }
 
 /**
@@ -29,6 +47,14 @@ export function Close() {
  */
 export function FocusMain(path) {
     return $Call.ByName("main.DesktopService.FocusMain", path);
+}
+
+/**
+ * @param {string} slot
+ * @returns {$CancellablePromise<void>}
+ */
+export function FocusWebAI(slot) {
+    return $Call.ByName("main.DesktopService.FocusWebAI", slot);
 }
 
 /**
@@ -57,6 +83,14 @@ export function HideMeetingCapsule() {
  */
 export function HideStatistics() {
     return $Call.ByName("main.DesktopService.HideStatistics");
+}
+
+/**
+ * @param {string} slot
+ * @returns {$CancellablePromise<void>}
+ */
+export function HideWebAI(slot) {
+    return $Call.ByName("main.DesktopService.HideWebAI", slot);
 }
 
 /**
@@ -92,6 +126,15 @@ export function Maximize() {
  */
 export function Minimize() {
     return $Call.ByName("main.DesktopService.Minimize");
+}
+
+/**
+ * @param {string} slot
+ * @param {string} address
+ * @returns {$CancellablePromise<void>}
+ */
+export function NavigateWebAI(slot, address) {
+    return $Call.ByName("main.DesktopService.NavigateWebAI", slot, address);
 }
 
 /**
@@ -145,6 +188,13 @@ export function OpenSettings(tab) {
 }
 
 /**
+ * @returns {$CancellablePromise<$models.ClipboardPayload>}
+ */
+export function ReadClipboard() {
+    return $Call.ByName("main.DesktopService.ReadClipboard");
+}
+
+/**
  * @returns {$CancellablePromise<void>}
  */
 export function ReportReady() {
@@ -186,6 +236,23 @@ export function SetStartupEnabled(enabled) {
 }
 
 /**
+ * @param {string} theme
+ * @returns {$CancellablePromise<void>}
+ */
+export function SetWebAITheme(theme) {
+    return $Call.ByName("main.DesktopService.SetWebAITheme", theme);
+}
+
+/**
+ * @param {string} slot
+ * @param {number} factor
+ * @returns {$CancellablePromise<void>}
+ */
+export function SetWebAIZoom(slot, factor) {
+    return $Call.ByName("main.DesktopService.SetWebAIZoom", slot, factor);
+}
+
+/**
  * @param {string} address
  * @param {$models.StatisticsBounds} bounds
  * @param {boolean} refresh
@@ -214,10 +281,29 @@ export function ShowStatistics(address, bounds, refresh) {
 }
 
 /**
+ * @param {string} slot
+ * @param {string} address
+ * @param {$models.StatisticsBounds} bounds
+ * @param {boolean} refresh
+ * @returns {$CancellablePromise<void>}
+ */
+export function ShowWebAI(slot, address, bounds, refresh) {
+    return $Call.ByName("main.DesktopService.ShowWebAI", slot, address, bounds, refresh);
+}
+
+/**
  * @returns {$CancellablePromise<{ [_ in string]?: any } | null>}
  */
 export function Status() {
     return $Call.ByName("main.DesktopService.Status");
+}
+
+/**
+ * @param {$models.WebAITargetSession[] | null} targets
+ * @returns {$CancellablePromise<void>}
+ */
+export function SyncWebAITargets(targets) {
+    return $Call.ByName("main.DesktopService.SyncWebAITargets", targets);
 }
 
 /**
@@ -226,4 +312,20 @@ export function Status() {
  */
 export function UpdateMeetingCapsule(state) {
     return $Call.ByName("main.DesktopService.UpdateMeetingCapsule", state);
+}
+
+/**
+ * @param {string} slot
+ * @returns {$CancellablePromise<void>}
+ */
+export function WebAIGoBack(slot) {
+    return $Call.ByName("main.DesktopService.WebAIGoBack", slot);
+}
+
+/**
+ * @param {string} slot
+ * @returns {$CancellablePromise<void>}
+ */
+export function WebAIGoForward(slot) {
+    return $Call.ByName("main.DesktopService.WebAIGoForward", slot);
 }

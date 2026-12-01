@@ -188,7 +188,10 @@ func (s *Service) ServeExtension(w http.ResponseWriter, r *http.Request, subpath
 		writeJSON(w, http.StatusOK, s.StatusPill(r.Context()))
 		return
 	case clean == "/share-targets" && r.Method == http.MethodGet:
-		writeJSON(w, http.StatusOK, map[string]any{"targets": s.ShareTargets(r.Context())})
+		writeJSON(w, http.StatusOK, map[string]any{
+			"targets":            s.ShareTargets(r.Context()),
+			"bound_session_keys": s.BoundSessionKeys(),
+		})
 		return
 	case clean == "/overview" && r.Method == http.MethodGet:
 		writeJSON(w, http.StatusOK, s.Overview(r.Context()))

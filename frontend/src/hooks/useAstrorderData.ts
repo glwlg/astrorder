@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { useInfiniteQuery, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
-import { api } from '../api/client'
+import { ApiError, api } from '../api/client'
+import { isDesktopEnvironment } from '../desktop/adapter'
 import { migrateSessionPins } from '../domain/migrateSessionPins'
 import { scopeKey } from '../domain/semantics'
 import {
@@ -73,11 +74,20 @@ export function mergeHistoryPages(
   }
 }
 
+function isTransientDesktopStartupError(error: unknown): boolean {
+  if (error instanceof ApiError) {
+    return error.status === 502 || error.status === 503 || error.status === 504 || error.status === 0
+  }
+  return error instanceof TypeError
+}
+
 export function useAuthSession() {
   return useQuery({
     queryKey: ['astrorder', 'auth-session'],
     queryFn: api.getAuthSession,
-    retry: false,
+    retry: (failureCount, error) =>
+      isDesktopEnvironment() && isTransientDesktopStartupError(error) && failureCount < 15,
+    retryDelay: 800,
     staleTime: 60_000,
   })
 }

@@ -52,6 +52,63 @@ const FLOATING_DIALOG_CLASSES = [
   'background-tasks-panel',
 ]
 
+const IN_APP_OVERLAY_CONTAINERS = [
+  '.attention-island',
+  '.attention-island-root',
+  '.background-tasks',
+  '.sidecar-resizer',
+  '.mantine-Notifications-root',
+].join(', ')
+
+// Watch only document.body direct portal children and small fixed overlay roots
+// instead of the entire application subtree so streaming chat tokens and left-pane
+// animations never trigger forced layout reflows or native WebView IPC storms.
+export function observeNativeOverlayMutations(
+  hostEl: HTMLElement | null,
+  onOverlayChange: () => void,
+): () => void {
+  if (typeof MutationObserver === 'undefined' || typeof document === 'undefined' || !document.body) {
+    return () => undefined
+  }
+  const appRoot = hostEl
+    ? Array.from(document.body.children).find((child) => child.contains(hostEl)) ?? null
+    : document.getElementById('root')
+  const observedSubtrees = new WeakSet<Element>()
+  const subtreeObserver = new MutationObserver(() => onOverlayChange())
+
+  const watchSubtree = (el: Element) => {
+    if (observedSubtrees.has(el)) return
+    observedSubtrees.add(el)
+    subtreeObserver.observe(el, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['role', 'style', 'class', 'aria-hidden', 'data-entered', 'data-state', 'data-resizing'],
+    })
+  }
+
+  const syncWatchers = () => {
+    for (const child of Array.from(document.body.children)) {
+      if (child !== appRoot) watchSubtree(child)
+    }
+    for (const container of document.querySelectorAll(IN_APP_OVERLAY_CONTAINERS)) {
+      watchSubtree(container)
+    }
+  }
+  syncWatchers()
+
+  const bodyObserver = new MutationObserver(() => {
+    syncWatchers()
+    onOverlayChange()
+  })
+  bodyObserver.observe(document.body, { childList: true, subtree: false })
+
+  return () => {
+    bodyObserver.disconnect()
+    subtreeObserver.disconnect()
+  }
+}
+
 function isElementVisible(el: HTMLElement): boolean {
   if (el.getAttribute('aria-hidden') === 'true') return false
   const style = getComputedStyle(el)
@@ -70,7 +127,7 @@ function isFloatingDialogElement(el: Element): boolean {
   return FLOATING_DIALOG_CLASSES.some((cls) => el.classList.contains(cls))
 }
 
-function hasBlockingModalOverlay(): boolean {
+export function hasBlockingModalOverlay(): boolean {
   for (const el of document.querySelectorAll('.mantine-Modal-overlay, .mantine-Drawer-overlay')) {
     if (el instanceof HTMLElement && isElementVisible(el)) return true
   }
@@ -83,7 +140,7 @@ function hasBlockingModalOverlay(): boolean {
   return false
 }
 
-function collectOverlappingCutouts(hostRect: DOMRect): EmbeddedCutout[] {
+export function collectOverlappingCutouts(hostRect: DOMRect): EmbeddedCutout[] {
   if (hostRect.width <= 0 || hostRect.height <= 0) return []
   const cutouts: EmbeddedCutout[] = []
   const seen = new Set<HTMLElement>()
@@ -217,17 +274,11 @@ export function NativeEmbeddedView({
     }
     observeDynamicOverlayContainers()
 
-    const mutations = new MutationObserver(() => {
+    const disconnectOverlayMutations = observeNativeOverlayMutations(ref.current, () => {
       observeDynamicOverlayContainers()
       // Immediate sync handles synchronous modal toggles (and JSDOM tests) while rAF + settle tracks transitions.
       syncNow()
       scheduleSync(true)
-    })
-    mutations.observe(document.body, {
-      childList: true,
-      subtree: true,
-      attributes: true,
-      attributeFilter: ['role', 'style', 'class', 'aria-hidden', 'data-entered'],
     })
 
     const onWindowResize = () => scheduleSync(false)
@@ -243,7 +294,7 @@ export function NativeEmbeddedView({
       if (rafId !== null) window.cancelAnimationFrame(rafId)
       clearSettleTimers()
       resizeObserver.disconnect()
-      mutations.disconnect()
+      disconnectOverlayMutations()
       window.removeEventListener('resize', onWindowResize)
       document.removeEventListener('transitionend', onAnimEnd, true)
       document.removeEventListener('animationend', onAnimEnd, true)

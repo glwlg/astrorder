@@ -20,6 +20,7 @@ interface SidecarWelcomeMenuProps {
   onOpenFileTree?: () => void
   onOpenTerminal?: () => void
   onOpenBrowser?: () => void
+  onOpenWebAI?: () => void
   onOpenDatabase?: () => void
   onOpenSideChat?: () => void
   onOpenAgentGraph?: () => void
@@ -37,6 +38,7 @@ export function SidecarWelcomeMenu({
   onOpenFileTree,
   onOpenTerminal,
   onOpenBrowser,
+  onOpenWebAI,
   onOpenDatabase,
   onOpenSideChat,
   onOpenAgentGraph,
@@ -49,6 +51,17 @@ export function SidecarWelcomeMenu({
 }: SidecarWelcomeMenuProps) {
   const bindings = useShortcutStore(state => state.bindings)
   const menuItems: Array<{ id: string; icon: ReactNode; label: string; shortcut?: string; onClick: () => void }> = [
+    ...(onOpenWebAI
+      ? [
+          {
+            id: 'webai',
+            icon: <SparkleIcon size={20} weight="duotone" color="var(--astr-braun-orange)" />,
+            label: 'AI 网页台',
+            shortcut: 'Web AI',
+            onClick: onOpenWebAI,
+          },
+        ]
+      : []),
     ...(onOpenMeetings
       ? [
           {
@@ -196,11 +209,11 @@ export function SidecarWelcomeMenu({
                 onClick={item.onClick}
                 className="sidecar-welcome-item"
               >
-                <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-                  <span style={{ display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '12px', minWidth: 0, overflow: 'hidden' }}>
+                  <span style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
                     {item.icon}
                   </span>
-                  <Text size="sm" fw={500}>
+                  <Text size="sm" fw={500} truncate>
                     {item.label}
                   </Text>
                 </div>
@@ -208,6 +221,7 @@ export function SidecarWelcomeMenu({
                   size="xs"
                   c="dimmed"
                   className="sidecar-welcome-shortcut"
+                  style={{ flexShrink: 0, whiteSpace: 'nowrap' }}
                 >
                   {item.shortcut}
                 </Text>

@@ -4,6 +4,7 @@ import {
   IconCoffee,
   IconLayoutSidebarRightCollapse,
   IconListDetails,
+  IconPalette,
   IconRefresh,
   IconSparkles,
   IconX,
@@ -42,8 +43,164 @@ export interface AgentCollabStageProps {
   onOpenMultiReview?: () => void
 }
 
-type RobotModelKind = 'antigravity' | 'codex' | 'hermes' | 'default'
+type RobotModelKind =
+  | 'antigravity'
+  | 'codex'
+  | 'hermes'
+  | 'default'
+  | 'scout'
+  | 'studio'
+  | 'engineer'
+  | 'radar'
+  | 'scholar'
+  | 'catbot'
 type RobotSpriteState = 'working' | 'idle' | 'approval' | 'happy'
+
+const ALL_ROBOT_MODELS: readonly RobotModelKind[] = [
+  'antigravity',
+  'codex',
+  'hermes',
+  'default',
+  'scout',
+  'studio',
+  'engineer',
+  'radar',
+  'scholar',
+  'catbot',
+]
+
+const VARIANT_POOL: readonly RobotModelKind[] = [
+  'catbot',
+  'scout',
+  'studio',
+  'engineer',
+  'radar',
+  'scholar',
+  'default',
+  'codex',
+  'hermes',
+  'antigravity',
+]
+
+const ROBOT_MODEL_LABELS: Record<RobotModelKind, string> = {
+  antigravity: '暖白星序',
+  codex: '炭黑极客',
+  hermes: '陶金飞翼',
+  default: '银灰复古',
+  scout: '雾绿侦察',
+  studio: '珊瑚画师',
+  engineer: '赭黄工匠',
+  radar: '钢蓝监听',
+  scholar: '燕麦学者',
+  catbot: '瓷白猫耳',
+}
+
+const SKIN_OVERRIDE_STORAGE_KEY = 'astrorder:collab-stage-skins'
+
+function isRobotModelKind(val: unknown): val is RobotModelKind {
+  return typeof val === 'string' && (ALL_ROBOT_MODELS as readonly string[]).includes(val)
+}
+
+function readStoredSkins(): Record<string, RobotModelKind> {
+  if (typeof localStorage === 'undefined') return {}
+  try {
+    const raw = localStorage.getItem(SKIN_OVERRIDE_STORAGE_KEY)
+    if (!raw) return {}
+    const parsed = JSON.parse(raw)
+    if (!parsed || typeof parsed !== 'object') return {}
+    const out: Record<string, RobotModelKind> = {}
+    for (const [k, v] of Object.entries(parsed)) {
+      if (isRobotModelKind(v)) out[k] = v
+    }
+    return out
+  } catch {
+    return {}
+  }
+}
+
+function writeStoredSkins(skins: Record<string, RobotModelKind>): void {
+  if (typeof localStorage === 'undefined') return
+  try {
+    localStorage.setItem(SKIN_OVERRIDE_STORAGE_KEY, JSON.stringify(skins))
+  } catch {}
+}
+
+function preferredRoleRobotKind(unit: CollabUnit): RobotModelKind | null {
+  const hint = `${unit.role} ${unit.name}`
+  if (/image|design|ui|art|css|stitch|video|blender|3d|生图|设计|美工|视频|剧场|画/i.test(hint)) {
+    return 'studio'
+  }
+  if (/monitor|watch|guard|ci|ops|deploy|alert|巡检|监控|部署|值守/i.test(hint)) {
+    return 'radar'
+  }
+  if (/research|explore|search|scout|investigat|调研|检索|分析|侦察/i.test(hint)) {
+    return 'scout'
+  }
+  if (/review|audit|doc|plan|write|digest|meeting|审查|文档|复盘|写作|会议/i.test(hint)) {
+    return 'scholar'
+  }
+  if (/build|test|code|fix|debug|dev|backend|frontend|runner|编译|测试|开发|工程|单测/i.test(hint)) {
+    return 'engineer'
+  }
+  return null
+}
+
+function assignRoomRobotModels(
+  units: readonly CollabUnit[],
+  overrides: Record<string, RobotModelKind>,
+): Record<string, RobotModelKind> {
+  const assigned: Record<string, RobotModelKind> = {}
+  const used = new Set<RobotModelKind>()
+
+  // 1. Honor explicit user skin picks first so they stay pinned.
+  for (const unit of units) {
+    const picked = overrides[unit.id]
+    if (picked && isRobotModelKind(picked)) {
+      assigned[unit.id] = picked
+      used.add(picked)
+    }
+  }
+
+  // 2. Assign coordinator its primary brand figurine if not overridden.
+  const boss = units[0]
+  if (boss && !assigned[boss.id]) {
+    const base = resolveRobotModelKind(boss.agentKind)
+    assigned[boss.id] = base
+    used.add(base)
+  }
+
+  // 3. Assign remaining workers & peers without repeating figurines in the same room.
+  for (const unit of units) {
+    if (assigned[unit.id]) continue
+    const base = resolveRobotModelKind(unit.agentKind)
+    // Cross-Agent participants keep their signature brand look when unused in the room.
+    if (base !== 'default' && !used.has(base)) {
+      assigned[unit.id] = base
+      used.add(base)
+      continue
+    }
+    // Same-Agent subagents / workers get thematic role figurines first, then deterministic unique skins.
+    const rolePick = preferredRoleRobotKind(unit)
+    if (rolePick && !used.has(rolePick)) {
+      assigned[unit.id] = rolePick
+      used.add(rolePick)
+      continue
+    }
+    const start = hashIndex(unit.id, VARIANT_POOL.length)
+    let chosen: RobotModelKind = VARIANT_POOL[start]
+    for (let offset = 0; offset < VARIANT_POOL.length; offset += 1) {
+      const candidate = VARIANT_POOL[(start + offset) % VARIANT_POOL.length]
+      if (!used.has(candidate)) {
+        chosen = candidate
+        break
+      }
+    }
+    assigned[unit.id] = chosen
+    used.add(chosen)
+  }
+
+  return assigned
+}
 
 const WORKING_QUIPS = ['狂敲键盘中…', '思路通了⚡', '认真干活ing', '马上搞定!', '查源码中…']
 const RESEARCH_QUIPS = ['翻资料ing…', '找到线索了!', '火速调研中', '拆解细节中…']
@@ -189,6 +346,7 @@ export function AgentCollabStage({
   const [pokeCounts, setPokeCounts] = useState<Record<string, number>>({})
   const [coffeeWave, setCoffeeWave] = useState(0)
   const [openingId, setOpeningId] = useState<string | null>(null)
+  const [skinOverrides, setSkinOverrides] = useState<Record<string, RobotModelKind>>(readStoredSkins)
   const pokeTimerRef = useRef<number | null>(null)
   const coffeeTimerRef = useRef<number | null>(null)
 
@@ -221,12 +379,19 @@ export function AgentCollabStage({
     [model.coordinator, visiblePeers, visibleWorkers],
   )
 
+  const roomModels = useMemo(
+    () => assignRoomRobotModels(allUnits, skinOverrides),
+    [allUnits, skinOverrides],
+  )
+
   // Warm browser image cache for happy reactions of visible characters so poke/coffee flips instantly.
   const visibleKindsKey = useMemo(() => {
     const kinds = new Set<RobotModelKind>()
-    for (const unit of allUnits) kinds.add(resolveRobotModelKind(unit.agentKind))
+    for (const unit of allUnits) {
+      kinds.add(roomModels[unit.id] || resolveRobotModelKind(unit.agentKind))
+    }
     return [...kinds].sort().join(',')
-  }, [allUnits])
+  }, [allUnits, roomModels])
 
   useEffect(() => {
     if (collapsed || typeof Image === 'undefined') return
@@ -249,6 +414,22 @@ export function AgentCollabStage({
     pokeTimerRef.current = window.setTimeout(() => {
       setPokedId((curr) => (curr === unit.id ? null : curr))
     }, 1800)
+  }
+
+  function handleCycleSkin(unit: CollabUnit) {
+    const current = roomModels[unit.id] || resolveRobotModelKind(unit.agentKind)
+    const idx = ALL_ROBOT_MODELS.indexOf(current)
+    const next = ALL_ROBOT_MODELS[(idx + 1) % ALL_ROBOT_MODELS.length]
+    setSkinOverrides((prev) => {
+      const updated = { ...prev, [unit.id]: next }
+      writeStoredSkins(updated)
+      return updated
+    })
+    setPokedId(unit.id)
+    if (pokeTimerRef.current) window.clearTimeout(pokeTimerRef.current)
+    pokeTimerRef.current = window.setTimeout(() => {
+      setPokedId((curr) => (curr === unit.id ? null : curr))
+    }, 1200)
   }
 
   function handleFeedCoffee() {
@@ -312,7 +493,7 @@ export function AgentCollabStage({
     const isPoked = pokedId === unit.id
     const isSelected = selectedId === unit.id
     const bubble = pickBubble(unit, pokeCounts[unit.id] || 0, coffeeWave, isPoked)
-    const modelKind = resolveRobotModelKind(unit.agentKind)
+    const modelKind = roomModels[unit.id] || resolveRobotModelKind(unit.agentKind)
     const spriteState = resolveRobotSpriteState(unit.state, isPoked, coffeeWave > 0)
     const spriteSrc = robotSpriteUrl(modelKind, spriteState)
 
@@ -492,6 +673,15 @@ export function AgentCollabStage({
                     <span>看日志</span>
                   </button>
                 )}
+                <button
+                  type="button"
+                  className="acs-pill-btn"
+                  onClick={() => handleCycleSkin(selectedUnit)}
+                  title={`当前形象：${ROBOT_MODEL_LABELS[roomModels[selectedUnit.id] || resolveRobotModelKind(selectedUnit.agentKind)]}（点击切换下一款）`}
+                >
+                  <IconPalette size={13} aria-hidden="true" />
+                  <span>换造型</span>
+                </button>
               </div>
             </div>
           )}

@@ -1,27 +1,14 @@
-import {
-  Alert,
-  Badge,
-  Button,
-  Code,
-  Divider,
-  Group,
-  Loader,
-  PasswordInput,
-  SegmentedControl,
-  Select,
-  Stack,
-  Switch,
-  Text,
-  Textarea,
-  TextInput,
-} from '@mantine/core'
+import { Loader, Select } from '@mantine/core'
 import { notifications } from '@mantine/notifications'
 import type { AstrorderPluginContext } from '@astrorder/sdk'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { ImBridgeApi } from './api'
 import {
-  ChannelHubIcon,
+  ChevronRightIcon,
   DingTalkIcon,
+  EyeIcon,
+  EyeOffIcon,
+  InfoCircleIcon,
   QrCodeIcon,
   RefreshIcon,
   SendIcon,
@@ -44,20 +31,27 @@ interface ImBridgePageProps {
   embedded?: boolean
 }
 
-function stateBadgeProps(state: ChannelRuntimeStatus['state']): { color: string; label: string } {
+type WorkbenchTab = 'channels' | 'routing' | 'activity'
+
+interface PillMeta {
+  tone: 'online' | 'warn' | 'error' | 'muted'
+  label: string
+}
+
+function statusPillMeta(state?: ChannelRuntimeStatus['state']): PillMeta {
   switch (state) {
     case 'connected':
-      return { color: 'teal', label: '在线' }
+      return { tone: 'online', label: '在线' }
     case 'connecting':
-      return { color: 'yellow', label: '连接中' }
+      return { tone: 'warn', label: '连接中' }
     case 'auth_expired':
-      return { color: 'red', label: '登录过期' }
+      return { tone: 'error', label: '登录过期' }
     case 'error':
-      return { color: 'red', label: '异常' }
+      return { tone: 'error', label: '异常' }
     case 'unconfigured':
-      return { color: 'gray', label: '待配置' }
+      return { tone: 'muted', label: '待配置' }
     default:
-      return { color: 'gray', label: '未启用' }
+      return { tone: 'muted', label: '未启用' }
   }
 }
 
@@ -66,6 +60,13 @@ function channelName(ch: string): string {
   if (ch === 'dingtalk') return '钉钉'
   if (ch === 'telegram') return 'Telegram'
   return ch
+}
+
+function channelTagClass(ch: string): string {
+  if (ch === 'wechat') return 'imb-channel-tag imb-channel-tag--wechat'
+  if (ch === 'dingtalk') return 'imb-channel-tag imb-channel-tag--dingtalk'
+  if (ch === 'telegram') return 'imb-channel-tag imb-channel-tag--telegram'
+  return 'imb-channel-tag'
 }
 
 function formatTime(iso?: string): string {
@@ -77,21 +78,130 @@ function formatTime(iso?: string): string {
   }
 }
 
+function shortenId(raw?: string, max = 26): string {
+  if (!raw) return ''
+  if (raw.length <= max) return raw
+  const head = Math.max(8, Math.floor((max - 3) * 0.52))
+  const tail = Math.max(6, max - 3 - head)
+  return `${raw.slice(0, head)}...${raw.slice(-tail)}`
+}
+
 function fileToBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader()
     reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '')
-    reader.onerror = () => reject(new Error('读取图片失败'))
+    reader.onerror = () => reject(new Error('读取文件失败'))
     reader.readAsDataURL(file)
   })
 }
 
+function StatusPill({ state, compact = false }: { state?: ChannelRuntimeStatus['state']; compact?: boolean }) {
+  const meta = statusPillMeta(state)
+  const pillClass =
+    meta.tone === 'online'
+      ? 'imb-pill imb-pill--online'
+      : meta.tone === 'warn'
+        ? 'imb-pill imb-pill--warn'
+        : meta.tone === 'error'
+          ? 'imb-pill imb-pill--error'
+          : 'imb-pill'
+  const showDot = meta.tone !== 'muted' || !compact
+  const dotClass =
+    meta.tone === 'online'
+      ? 'imb-dot imb-dot--online'
+      : meta.tone === 'warn'
+        ? 'imb-dot imb-dot--warn'
+        : meta.tone === 'error'
+          ? 'imb-dot imb-dot--error'
+          : 'imb-dot'
+  return (
+    <span className={pillClass}>
+      {showDot && <span className={dotClass} aria-hidden="true" />}
+      <span>{meta.label}</span>
+    </span>
+  )
+}
+
+function BraunSwitch({
+  id,
+  checked,
+  label,
+  onChange,
+}: {
+  id: string
+  checked: boolean
+  label: string
+  onChange: (next: boolean) => void
+}) {
+  return (
+    <button
+      id={id}
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
+      className={`imb-switch${checked ? ' is-on' : ''}`}
+      onClick={() => onChange(!checked)}
+    >
+      <span className="imb-switch-knob" />
+    </button>
+  )
+}
+
+function SecretInput({
+  id,
+  value,
+  placeholder,
+  onChange,
+}: {
+  id: string
+  value: string
+  placeholder: string
+  onChange: (next: string) => void
+}) {
+  const [visible, setVisible] = useState(false)
+  return (
+    <div className="imb-input-wrap">
+      <input
+        id={id}
+        type={visible ? 'text' : 'password'}
+        className="imb-input imb-input--mono imb-input--with-action"
+        placeholder={placeholder}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        autoComplete="off"
+      />
+      <button
+        type="button"
+        className="imb-input-eye"
+        aria-label={visible ? '隐藏密钥' : '显示密钥'}
+        onClick={() => setVisible((v) => !v)}
+      >
+        {visible ? <EyeOffIcon size={14} /> : <EyeIcon size={14} />}
+      </button>
+    </div>
+  )
+}
+
+const QUICK_COMMANDS = [
+  { cmd: '/sessions', desc: '列出会话并锁定编号' },
+  { cmd: '/use 1', desc: '切换当前绑定会话' },
+  { cmd: '/status', desc: '查看运行状态与队列' },
+  { cmd: '/get ', desc: '取回图片或工作区文件' },
+]
+
 export function ImBridgePage({ api, embedded = false }: ImBridgePageProps) {
+  const uid = useId()
   const [overview, setOverview] = useState<OverviewResponse | null>(null)
   const [sessions, setSessions] = useState<SessionOption[]>([])
   const [loading, setLoading] = useState(true)
   const [busyKey, setBusyKey] = useState<string | null>(null)
   const [errorText, setErrorText] = useState<string | null>(null)
+
+  // View navigation state
+  const [activeTab, setActiveTab] = useState<WorkbenchTab>('channels')
+  const [selectedChannel, setSelectedChannel] = useState<ChannelId>('wechat')
+  const userSelectedChannelRef = useRef(false)
 
   // WeChat form
   const [wxEnabled, setWxEnabled] = useState(false)
@@ -121,7 +231,7 @@ export function ImBridgePage({ api, embedded = false }: ImBridgePageProps) {
   const [tgAllowed, setTgAllowed] = useState('')
   const [tgShowAdvanced, setTgShowAdvanced] = useState(false)
 
-  // Settings form
+  // Routing & Alert settings
   const [defaultPushChannel, setDefaultPushChannel] = useState('')
   const [defaultSessionKey, setDefaultSessionKey] = useState('')
   const [autoForwardImages, setAutoForwardImages] = useState(true)
@@ -176,21 +286,31 @@ export function ImBridgePage({ api, embedded = false }: ImBridgePageProps) {
     setForwardApprovals(Boolean(ov.config.settings.notifications?.forward_approvals))
     setForwardCompletions(Boolean(ov.config.settings.notifications?.forward_completions))
     setForwardFailures(Boolean(ov.config.settings.notifications?.forward_failures))
+
+    if (!userSelectedChannelRef.current) {
+      const online = ov.channels.find((c) => c.state === 'connected')
+      if (online) {
+        setSelectedChannel(online.channel)
+      }
+    }
   }, [])
 
-  const reload = useCallback(async (silent = false) => {
-    if (!silent) setLoading(true)
-    setErrorText(null)
-    try {
-      const [ov, sess] = await Promise.all([api.getOverview(), api.listSessions().catch(() => [])])
-      hydrateForms(ov)
-      setSessions(sess)
-    } catch (err) {
-      setErrorText(err instanceof Error ? err.message : String(err))
-    } finally {
-      if (!silent) setLoading(false)
-    }
-  }, [api, hydrateForms])
+  const reload = useCallback(
+    async (silent = false) => {
+      if (!silent) setLoading(true)
+      setErrorText(null)
+      try {
+        const [ov, sess] = await Promise.all([api.getOverview(), api.listSessions().catch(() => [])])
+        hydrateForms(ov)
+        setSessions(sess)
+      } catch (err) {
+        setErrorText(err instanceof Error ? err.message : String(err))
+      } finally {
+        if (!silent) setLoading(false)
+      }
+    },
+    [api, hydrateForms],
+  )
 
   useEffect(() => {
     void reload(false)
@@ -258,11 +378,22 @@ export function ImBridgePage({ api, embedded = false }: ImBridgePageProps) {
     }
   }
 
+  const handleSelectChannel = (ch: ChannelId) => {
+    userSelectedChannelRef.current = true
+    setSelectedChannel(ch)
+  }
+
   const handleStartWeChatQR = () =>
     runAction('wx-qr', async () => {
       const sess = await api.startWeChatQR(wxBaseURL)
       setQrSession(sess)
     })
+
+  const notifyBindingsChanged = () => {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new Event('astrorder:im-bindings-changed'))
+    }
+  }
 
   const handleSaveWeChat = () =>
     runAction('wx-save', async () => {
@@ -275,6 +406,7 @@ export function ImBridgePage({ api, embedded = false }: ImBridgePageProps) {
         auto_flush_queued: wxAutoFlush,
       })
       hydrateForms(ov)
+      notifyBindingsChanged()
       notifications.show({ color: 'teal', title: '微信配置已保存', message: '通道状态已更新' })
     })
 
@@ -283,6 +415,7 @@ export function ImBridgePage({ api, embedded = false }: ImBridgePageProps) {
       const ov = await api.disconnectWeChat()
       setQrSession(null)
       hydrateForms(ov)
+      notifyBindingsChanged()
       notifications.show({ color: 'gray', title: '已断开微信 iLink Bot', message: '凭据已清除' })
     })
 
@@ -298,6 +431,7 @@ export function ImBridgePage({ api, embedded = false }: ImBridgePageProps) {
       })
       setDtClientSecret('')
       hydrateForms(ov)
+      notifyBindingsChanged()
       notifications.show({ color: 'teal', title: '钉钉配置已保存', message: 'Stream 长连接已重新调度' })
     })
 
@@ -319,6 +453,7 @@ export function ImBridgePage({ api, embedded = false }: ImBridgePageProps) {
       })
       setTgBotToken('')
       hydrateForms(ov)
+      notifyBindingsChanged()
       notifications.show({ color: 'teal', title: 'Telegram 配置已保存', message: 'Long Polling 已重新调度' })
     })
 
@@ -343,6 +478,7 @@ export function ImBridgePage({ api, embedded = false }: ImBridgePageProps) {
       }
       await api.updateSettings(next)
       await reload(true)
+      notifyBindingsChanged()
       notifications.show({ color: 'teal', title: '路由与通知策略已保存', message: '配置已立即生效' })
     })
 
@@ -354,6 +490,7 @@ export function ImBridgePage({ api, embedded = false }: ImBridgePageProps) {
       await api.upsertBinding(bindChannel, bindTarget.trim(), bindSessionKey)
       setBindTarget('')
       await reload(true)
+      notifyBindingsChanged()
       notifications.show({ color: 'teal', title: '会话绑定已保存', message: '后续消息将直接路由至该会话' })
     })
 
@@ -361,6 +498,7 @@ export function ImBridgePage({ api, embedded = false }: ImBridgePageProps) {
     runAction(`bind-del-${key}`, async () => {
       await api.deleteBinding(key)
       await reload(true)
+      notifyBindingsChanged()
     })
 
   const handlePickImage = async (file: File | null) => {
@@ -388,7 +526,9 @@ export function ImBridgePage({ api, embedded = false }: ImBridgePageProps) {
         text: pushMode === 'text' ? pushText : undefined,
         content: pushMode === 'qr' && !pushImageDataURL ? pushQRContent : undefined,
         data_base64: pushImageDataURL || undefined,
-        file_name: pushImageName || (pushMode === 'qr' ? 'qrcode.png' : pushMode === 'file' ? 'attachment.bin' : 'image.png'),
+        file_name:
+          pushImageName ||
+          (pushMode === 'qr' ? 'qrcode.png' : pushMode === 'file' ? 'attachment.bin' : 'image.png'),
         caption: pushMode !== 'text' ? pushCaption : undefined,
         queue_on_miss: true,
       })
@@ -408,783 +548,1595 @@ export function ImBridgePage({ api, embedded = false }: ImBridgePageProps) {
       void reload(true)
     })
 
+  const handleCopyCommand = (cmd: string) => {
+    const text = cmd.trim()
+    if (navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(text).then(() => {
+        notifications.show({ color: 'teal', title: '已复制指令', message: text })
+      })
+    }
+  }
+
   const wxStatus = channelMap.wechat
   const dtStatus = channelMap.dingtalk
   const tgStatus = channelMap.telegram
 
+  const bindings = overview?.bindings || []
+  const targets = overview?.targets || []
+  const logs = overview?.recent_logs || []
+
+  const wxAdvancedCount = useMemo(() => {
+    let n = 0
+    if (wxAllowed.trim()) n += 1
+    if (wxBaseURL.trim() && wxBaseURL.trim() !== 'https://ilinkai.weixin.qq.com') n += 1
+    if (wxCDNBaseURL.trim() && wxCDNBaseURL.trim() !== 'https://novac2c.cdn.weixin.qq.com/c2c') n += 1
+    return n
+  }, [wxAllowed, wxBaseURL, wxCDNBaseURL])
+
+  const dtAdvancedCount = useMemo(() => {
+    let n = 0
+    if (dtRobotCode.trim()) n += 1
+    if (dtAllowed.trim()) n += 1
+    return n
+  }, [dtRobotCode, dtAllowed])
+
+  const tgAdvancedCount = useMemo(() => {
+    let n = 0
+    if (tgAPIBase.trim() && tgAPIBase.trim() !== 'https://api.telegram.org') n += 1
+    if (tgAllowed.trim()) n += 1
+    return n
+  }, [tgAPIBase, tgAllowed])
+
   if (loading && !overview) {
     return (
-      <div className="imb-workbench" style={{ alignItems: 'center', justifyContent: 'center', gap: 10 }}>
+      <div className={`imb-workbench imb-workbench--loading${embedded ? ' imb-workbench--embedded' : ''}`}>
         <Loader size="sm" />
-        <Text size="sm" c="dimmed">正在加载消息通道...</Text>
+        <span style={{ fontSize: 13, color: 'var(--imb-graphite)' }}>正在加载消息通道...</span>
       </div>
     )
   }
 
+  const selectorCards: Array<{
+    id: ChannelId
+    name: string
+    sub: string
+    foot: string
+    status?: ChannelRuntimeStatus
+    icon: ReactNode
+  }> = [
+    {
+      id: 'wechat',
+      name: '微信 · 官方 iLink Bot',
+      sub: wxStatus?.account_label
+        ? wxStatus.account_label.replace(/@im\.bot$/i, '')
+        : wxStatus?.configured
+          ? '已登录'
+          : '扫码即连',
+      foot:
+        wxStatus?.state === 'connected'
+          ? wxStatus.context_primed
+            ? '长轮询在线 · 主动推送已激活'
+            : '长轮询在线 · 等待微信首条消息激活'
+          : wxStatus?.status_detail || '官方加密发图与双向控制',
+      status: wxStatus,
+      icon: <WeChatIcon size={16} />,
+    },
+    {
+      id: 'dingtalk',
+      name: '钉钉 · Stream 机器人',
+      sub: dtClientID.trim() ? shortenId(dtClientID.trim(), 18) : 'Client-ID 待填',
+      foot:
+        dtStatus?.state === 'connected'
+          ? dtStatus.status_detail || 'Stream 长连接在线'
+          : '免公网 IP · 支持私聊与群聊发图',
+      status: dtStatus,
+      icon: <DingTalkIcon size={16} />,
+    },
+    {
+      id: 'telegram',
+      name: 'Telegram Bot',
+      sub: tgStatus?.account_label
+        ? tgStatus.account_label
+        : tgStatus?.secret_set
+          ? 'Token 已保存'
+          : 'Token 待填',
+      foot:
+        tgStatus?.state === 'connected'
+          ? tgStatus.status_detail || 'Long Polling 在线'
+          : 'Long Polling · 支持代理与原图文件',
+      status: tgStatus,
+      icon: <TelegramIcon size={16} />,
+    },
+  ]
+
   return (
     <div className={`imb-workbench${embedded ? ' imb-workbench--embedded' : ''}`}>
-      {!embedded && (
-        <header className="imb-header">
-          <div className="imb-header-inner">
-            <Group gap="sm">
-              <div className="imb-brand-badge imb-brand-badge--wechat">
-                <ChannelHubIcon size={20} />
-              </div>
-              <div>
-                <Group gap={8}>
-                  <Text fw={700} size="lg">消息通道</Text>
-                  <Badge variant="light" color={connectedCount > 0 ? 'teal' : 'gray'} size="sm">
-                    {connectedCount} / 3 在线
-                  </Badge>
-                </Group>
-                <Text size="xs" c="dimmed">
-                  直连微信（官方 iLink Bot）、钉钉（Stream 机器人）与 Telegram · 在 PWA / 桌面端长按图片、打开文件或菜单即可一键发到微信/钉钉/Telegram
-                </Text>
-              </div>
-            </Group>
-            <Group gap="xs">
-              <Button
-                size="xs"
-                variant="default"
-                leftSection={<RefreshIcon size={14} />}
-                loading={loading}
-                onClick={() => void reload(false)}
-              >
-                刷新状态
-              </Button>
-            </Group>
-          </div>
-        </header>
-      )}
-
       <div className="imb-scroll">
         <div className="imb-container">
+          {/* ==================== 1. EDITORIAL MASTHEAD (starts cleanly below Dynamic Island) ==================== */}
+          <header className={`imb-masthead${embedded ? ' imb-masthead--embedded' : ''}`}>
+            <div className="imb-title-group">
+              <div className="imb-title-row">
+                {!embedded && <h1 className="imb-title">消息通道</h1>}
+                <span className={`imb-pill imb-pill--mono${connectedCount > 0 ? ' imb-pill--online' : ''}`}>
+                  <span className={`imb-dot${connectedCount > 0 ? ' imb-dot--online' : ''}`} aria-hidden="true" />
+                  <span>{connectedCount} / 3 在线</span>
+                </span>
+              </div>
+              {!embedded && (
+                <p className="imb-subtitle">
+                  微信官方 iLink Bot · 钉钉 Stream · Telegram 统一消息桥接，支持图片文件一键转发与远程会话控制
+                </p>
+              )}
+            </div>
+
+            <div className="imb-masthead-actions">
+              <nav className="imb-tabs" role="tablist" aria-label="消息通道视图切换">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === 'channels'}
+                  className={`imb-tab${activeTab === 'channels' ? ' is-active' : ''}`}
+                  onClick={() => setActiveTab('channels')}
+                >
+                  <span>通道管理</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === 'routing'}
+                  className={`imb-tab${activeTab === 'routing' ? ' is-active' : ''}`}
+                  onClick={() => setActiveTab('routing')}
+                >
+                  <span>路由与绑定</span>
+                  {bindings.length > 0 && <span className="imb-tab-count">{bindings.length}</span>}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === 'activity'}
+                  className={`imb-tab${activeTab === 'activity' ? ' is-active' : ''}`}
+                  onClick={() => setActiveTab('activity')}
+                >
+                  <span>发送与日志</span>
+                  {logs.length > 0 && <span className="imb-tab-count">{logs.length}</span>}
+                </button>
+              </nav>
+
+              <button
+                type="button"
+                className="imb-btn imb-btn--keycap"
+                disabled={loading}
+                onClick={() => void reload(false)}
+              >
+                <RefreshIcon size={13} className={loading ? 'imb-spin' : undefined} />
+                <span>刷新</span>
+              </button>
+            </div>
+          </header>
+
           {errorText && (
-            <Alert color="red" variant="light" title="操作提示" withCloseButton onClose={() => setErrorText(null)}>
-              {errorText}
-            </Alert>
+            <div className="imb-error-banner" role="alert">
+              <span>{errorText}</span>
+              <button type="button" className="imb-link-btn" onClick={() => setErrorText(null)}>
+                关闭
+              </button>
+            </div>
           )}
 
-          {/* 1. Three Channel Cards */}
-          <div className="imb-channel-grid">
-            {/* WeChat iLink Bot */}
-            <section className="imb-card">
-              <div className="imb-card-head">
-                <Group gap="sm">
-                  <div className="imb-brand-badge imb-brand-badge--wechat">
-                    <WeChatIcon size={19} />
-                  </div>
-                  <div>
-                    <Text fw={600} size="sm">微信 · 官方 iLink Bot</Text>
-                    <Text size="xs" c="dimmed">扫码即连 · 原生加密发图扫码</Text>
-                  </div>
-                </Group>
-                <Badge size="sm" variant="light" color={stateBadgeProps(wxStatus?.state || 'disabled').color}>
-                  {stateBadgeProps(wxStatus?.state || 'disabled').label}
-                </Badge>
+          {/* ==================== TAB 1: CHANNELS MASTER-DETAIL ==================== */}
+          {activeTab === 'channels' && (
+            <>
+              {/* 3-Column Compact Channel Selector Strip */}
+              <div className="imb-selector-strip" role="listbox" aria-label="选择消息通道">
+                {selectorCards.map((card) => {
+                  const isSelected = selectedChannel === card.id
+                  const isOnline = card.status?.state === 'connected'
+                  return (
+                    <button
+                      key={card.id}
+                      type="button"
+                      role="option"
+                      aria-selected={isSelected}
+                      className={`imb-selector-card${isSelected ? ' is-selected' : ''}`}
+                      onClick={() => handleSelectChannel(card.id)}
+                    >
+                      <div className="imb-selector-top">
+                        <div className="imb-selector-brand">
+                          <span className={`imb-emblem imb-emblem--${card.id}${isOnline ? ' is-lit' : ''}`}>
+                            {card.icon}
+                          </span>
+                          <div className="imb-selector-meta">
+                            <div className="imb-selector-name">{card.name}</div>
+                            <div className="imb-selector-sub">{card.sub}</div>
+                          </div>
+                        </div>
+                        <StatusPill state={card.status?.state} compact />
+                      </div>
+                      <div className="imb-selector-foot">
+                        <span className="imb-selector-foot-text">{card.foot}</span>
+                        <span className="imb-selector-cta">{isSelected ? '当前查看' : '配置 →'}</span>
+                      </div>
+                    </button>
+                  )
+                })}
               </div>
 
-              {wxStatus?.status_detail && (
-                <Text size="xs" c={wxStatus.state === 'error' || wxStatus.state === 'auth_expired' ? 'red' : 'dimmed'}>
-                  {wxStatus.status_detail}
-                  {wxStatus.last_error ? ` · ${wxStatus.last_error}` : ''}
-                </Text>
-              )}
+              {/* Main Asymmetric 2-Column Workspace */}
+              <div className="imb-main-grid">
+                {/* LEFT: Focused Channel Inspector */}
+                {selectedChannel === 'wechat' && (
+                  <section className="imb-card" aria-label="微信官方 iLink Bot 详情配置">
+                    <div className="imb-card-header">
+                      <div className="imb-card-header-left">
+                        <span className="imb-emblem imb-emblem--lg imb-emblem--wechat is-lit">
+                          <WeChatIcon size={18} />
+                        </span>
+                        <div>
+                          <h2 className="imb-card-title">微信 · 官方 iLink Bot</h2>
+                          <p className="imb-card-desc">腾讯官方 iLink 协议常驻长轮询 · 原生 AES-128-ECB 加密发图与扫码</p>
+                        </div>
+                      </div>
+                      <StatusPill state={wxStatus?.state} />
+                    </div>
 
-              {wxStatus?.configured && (
-                <Group gap={6} wrap="wrap">
-                  <Badge size="xs" variant="dot" color={wxStatus.context_primed ? 'teal' : 'yellow'}>
-                    {wxStatus.context_primed ? '主动推送上下文已激活' : '待激活：请在微信给机器人发一条任意消息'}
-                  </Badge>
-                  {(wxStatus.pending_pushes || 0) > 0 && (
-                    <Badge size="xs" variant="light" color="orange">
-                      待补发 {wxStatus.pending_pushes} 条
-                    </Badge>
-                  )}
-                </Group>
-              )}
+                    {/* Recessed Telemetry Well */}
+                    <div className="imb-well">
+                      <div className="imb-well-info">
+                        <div className="imb-well-headline">
+                          <span
+                            className={`imb-dot${
+                              wxStatus?.state === 'connected'
+                                ? ' imb-dot--online'
+                                : wxStatus?.state === 'error' || wxStatus?.state === 'auth_expired'
+                                  ? ' imb-dot--error'
+                                  : wxStatus?.state === 'connecting'
+                                    ? ' imb-dot--warn'
+                                    : ''
+                            }`}
+                          />
+                          <span>{wxStatus?.status_detail || (wxStatus?.configured ? '已配置微信 iLink Bot' : '尚未扫码连接')}</span>
+                          {wxStatus?.last_error && (
+                            <span style={{ color: 'var(--imb-danger)', fontWeight: 500 }}>· {wxStatus.last_error}</span>
+                          )}
+                        </div>
+                        <div className="imb-well-sub">
+                          {wxStatus?.account_label && (
+                            <>
+                              <span style={{ fontFamily: 'var(--imb-mono)', fontSize: 11.5 }}>Bot ID:</span>
+                              <span className="imb-mono-chip">{wxStatus.account_label}</span>
+                            </>
+                          )}
+                          {wxStatus?.configured && (
+                            <span className={`imb-pill${wxStatus.context_primed ? ' imb-pill--online' : ' imb-pill--warn'}`}>
+                              {wxStatus.context_primed ? '主动推送上下文已激活' : '待激活：请在微信发任意消息'}
+                            </span>
+                          )}
+                          {(wxStatus?.pending_pushes || 0) > 0 && (
+                            <span className="imb-pill imb-pill--warn">待补发 {wxStatus?.pending_pushes} 条</span>
+                          )}
+                        </div>
+                      </div>
 
-              {qrSession && qrSession.qr_image_url && qrSession.status !== 'confirmed' && (
-                <div className="imb-qr-box">
-                  <img src={qrSession.qr_image_url} alt="微信 iLink 登录二维码" className="imb-qr-img" />
-                  <Text size="xs" ta="center" fw={500}>
-                    {qrSession.message || '请使用微信扫描二维码'}
-                  </Text>
-                  {qrSession.error && (
-                    <Text size="xs" c="red" ta="center">{qrSession.error}</Text>
-                  )}
+                      <div className="imb-well-actions">
+                        <button
+                          type="button"
+                          className="imb-btn imb-btn--primary"
+                          disabled={busyKey === 'wx-qr'}
+                          onClick={() => void handleStartWeChatQR()}
+                        >
+                          <QrCodeIcon size={14} />
+                          <span>{busyKey === 'wx-qr' ? '获取二维码...' : wxStatus?.configured ? '重新扫码登录' : '微信扫码登录'}</span>
+                        </button>
+                        {wxStatus?.configured && (
+                          <>
+                            <button
+                              type="button"
+                              className="imb-btn imb-btn--keycap"
+                              disabled={busyKey === 'wx-reconn'}
+                              onClick={() =>
+                                void runAction('wx-reconn', async () => {
+                                  const ov = await api.reconnectChannel('wechat')
+                                  hydrateForms(ov)
+                                })
+                              }
+                            >
+                              {busyKey === 'wx-reconn' ? '重连中...' : '重连'}
+                            </button>
+                            <button
+                              type="button"
+                              className="imb-btn imb-btn--danger-ghost"
+                              disabled={busyKey === 'wx-disconnect'}
+                              onClick={() => void handleDisconnectWeChat()}
+                            >
+                              断开
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Active QR Login Studio */}
+                    {qrSession && qrSession.qr_image_url && qrSession.status !== 'confirmed' && (
+                      <div className="imb-qr-panel">
+                        <img src={qrSession.qr_image_url} alt="微信 iLink 登录二维码" className="imb-qr-img" />
+                        <div style={{ fontSize: 13, fontWeight: 550, color: 'var(--imb-ink)', textAlign: 'center' }}>
+                          {qrSession.message || '请使用微信扫描二维码确认登录'}
+                        </div>
+                        {qrSession.error && (
+                          <div style={{ fontSize: 12, color: 'var(--imb-danger)', textAlign: 'center' }}>
+                            {qrSession.error}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Structured Settings List */}
+                    <div className="imb-settings-list">
+                      <div className="imb-setting-row">
+                        <div className="imb-setting-copy">
+                          <label htmlFor={`${uid}-wx-en`} className="imb-setting-label">
+                            启用微信通道
+                          </label>
+                          <span className="imb-setting-hint">保持官方 iLink Bot 长轮询常驻连接，接收微信消息与指令</span>
+                        </div>
+                        <BraunSwitch id={`${uid}-wx-en`} checked={wxEnabled} label="启用微信通道" onChange={setWxEnabled} />
+                      </div>
+
+                      <div className="imb-setting-row">
+                        <div className="imb-setting-copy">
+                          <label htmlFor={`${uid}-wx-flush`} className="imb-setting-label">
+                            上下文未激活时暂存推送
+                          </label>
+                          <span className="imb-setting-hint">暂存待发图片与二维码，收到微信任意消息后自动补发</span>
+                        </div>
+                        <BraunSwitch
+                          id={`${uid}-wx-flush`}
+                          checked={wxAutoFlush}
+                          label="上下文未激活时暂存推送"
+                          onChange={setWxAutoFlush}
+                        />
+                      </div>
+
+                      <div className="imb-setting-row imb-setting-row--field">
+                        <div className="imb-setting-copy">
+                          <label htmlFor={`${uid}-wx-user`} className="imb-setting-label">
+                            默认接收微信用户 ID
+                          </label>
+                          <span className="imb-setting-hint">扫码或发消息后自动记录，用于默认图片转发与通知投递</span>
+                        </div>
+                        <div className="imb-setting-control">
+                          <input
+                            id={`${uid}-wx-user`}
+                            type="text"
+                            className="imb-input imb-input--mono"
+                            placeholder="如 xxx@im.wechat（发消息后自动识别）"
+                            value={wxDefaultUser}
+                            onChange={(e) => setWxDefaultUser(e.target.value)}
+                          />
+                        </div>
+                      </div>
+
+                      <div>
+                        <button
+                          type="button"
+                          className="imb-disclosure-btn"
+                          aria-expanded={wxShowAdvanced}
+                          onClick={() => setWxShowAdvanced((v) => !v)}
+                        >
+                          <span className="imb-disclosure-left">
+                            <ChevronRightIcon size={14} className={`imb-chevron${wxShowAdvanced ? ' is-open' : ''}`} />
+                            <span>高级配置（允许用户白名单 / 自定义 iLink 与 CDN 地址）</span>
+                          </span>
+                          {wxAdvancedCount > 0 && <span className="imb-pill imb-pill--mono">已设 {wxAdvancedCount} 项</span>}
+                        </button>
+                        {wxShowAdvanced && (
+                          <div className="imb-disclosure-body">
+                            <div className="imb-field-block">
+                              <label htmlFor={`${uid}-wx-allow`} className="imb-field-label">
+                                允许用户白名单（逗号分隔，留空不限制）
+                              </label>
+                              <input
+                                id={`${uid}-wx-allow`}
+                                type="text"
+                                className="imb-input imb-input--mono"
+                                placeholder="留空表示允许全部联系用户"
+                                value={wxAllowed}
+                                onChange={(e) => setWxAllowed(e.target.value)}
+                              />
+                            </div>
+                            <div className="imb-field-block">
+                              <label htmlFor={`${uid}-wx-base`} className="imb-field-label">
+                                iLink API Base URL
+                              </label>
+                              <input
+                                id={`${uid}-wx-base`}
+                                type="text"
+                                className="imb-input imb-input--mono"
+                                value={wxBaseURL}
+                                onChange={(e) => setWxBaseURL(e.target.value)}
+                              />
+                            </div>
+                            <div className="imb-field-block">
+                              <label htmlFor={`${uid}-wx-cdn`} className="imb-field-label">
+                                WeChat CDN Base URL
+                              </label>
+                              <input
+                                id={`${uid}-wx-cdn`}
+                                type="text"
+                                className="imb-input imb-input--mono"
+                                value={wxCDNBaseURL}
+                                onChange={(e) => setWxCDNBaseURL(e.target.value)}
+                              />
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="imb-card-footer">
+                      <span className="imb-footer-hint">
+                        <InfoCircleIcon size={14} />
+                        <span>修改后将自动重新调度长轮询连接</span>
+                      </span>
+                      <div className="imb-footer-actions">
+                        <button
+                          type="button"
+                          className="imb-btn imb-btn--primary"
+                          disabled={busyKey === 'wx-save'}
+                          onClick={() => void handleSaveWeChat()}
+                        >
+                          {busyKey === 'wx-save' ? '保存中...' : '保存微信设置'}
+                        </button>
+                      </div>
+                    </div>
+                  </section>
+                )}
+
+                {selectedChannel === 'dingtalk' && (
+                  <section className="imb-card" aria-label="钉钉 Stream 机器人详情配置">
+                    <div className="imb-card-header">
+                      <div className="imb-card-header-left">
+                        <span className="imb-emblem imb-emblem--lg imb-emblem--dingtalk is-lit">
+                          <DingTalkIcon size={18} />
+                        </span>
+                        <div>
+                          <h2 className="imb-card-title">钉钉 · Stream 长连接机器人</h2>
+                          <p className="imb-card-desc">企业内部应用 Stream WebSocket 长连接 · 免公网 IP 支持私聊/群聊发图</p>
+                        </div>
+                      </div>
+                      <StatusPill state={dtStatus?.state} />
+                    </div>
+
+                    <div className="imb-well">
+                      <div className="imb-well-info">
+                        <div className="imb-well-headline">
+                          <span
+                            className={`imb-dot${
+                              dtStatus?.state === 'connected'
+                                ? ' imb-dot--online'
+                                : dtStatus?.state === 'error'
+                                  ? ' imb-dot--error'
+                                  : dtStatus?.state === 'connecting'
+                                    ? ' imb-dot--warn'
+                                    : ''
+                            }`}
+                          />
+                          <span>{dtStatus?.status_detail || '未配置钉钉应用凭证'}</span>
+                          {dtStatus?.last_error && (
+                            <span style={{ color: 'var(--imb-danger)', fontWeight: 500 }}>· {dtStatus.last_error}</span>
+                          )}
+                        </div>
+                        <div className="imb-well-sub">
+                          {dtStatus?.secret_set ? (
+                            <span className="imb-pill imb-pill--mono">AppSecret 已保存 {dtStatus.masked_secret || ''}</span>
+                          ) : (
+                            <span>请在钉钉开放平台创建企业内部应用并开启「机器人 → Stream 模式」</span>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="imb-well-actions">
+                        <button
+                          type="button"
+                          className="imb-btn imb-btn--keycap"
+                          disabled={busyKey === 'dt-test'}
+                          onClick={() => void handleTestDingTalk()}
+                        >
+                          {busyKey === 'dt-test' ? '校验中...' : '测试凭证'}
+                        </button>
+                        {dtStatus?.configured && (
+                          <button
+                            type="button"
+                            className="imb-btn imb-btn--keycap"
+                            disabled={busyKey === 'dt-reconn'}
+                            onClick={() =>
+                              void runAction('dt-reconn', async () => {
+                                const ov = await api.reconnectChannel('dingtalk')
+                                hydrateForms(ov)
+                              })
+                            }
+                          >
+                            {busyKey === 'dt-reconn' ? '重连中...' : '重连'}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="imb-settings-list">
+                      <div className="imb-setting-row">
+                        <div className="imb-setting-copy">
+                          <label htmlFor={`${uid}-dt-en`} className="imb-setting-label">
+                            启用钉钉通道
+                          </label>
+                          <span className="imb-setting-hint">开启后自动维持钉钉 Stream WebSocket 长连接</span>
+                        </div>
+                        <BraunSwitch id={`${uid}-dt-en`} checked={dtEnabled} label="启用钉钉通道" onChange={setDtEnabled} />
+                      </div>
+
+                      <div className="imb-setting-row imb-setting-row--field">
+                        <div className="imb-setting-copy">
+                          <label htmlFor={`${uid}-dt-id`} className="imb-setting-label">
+                            Client ID (AppKey)
+                          </label>
+                          <span className="imb-setting-hint">钉钉企业内部应用凭证中的 Client ID</span>
+                        </div>
+                        <div className="imb-setting-control">
+                          <input
+                            id={`${uid}-dt-id`}
+                            type="text"
+                            className="imb-input imb-input--mono"
+                            placeholder="dingxxxxxxxx"
+                            value={dtClientID}
+                            onChange={(e) => setDtClientID(e.target.value)}
+                          />
+                        </div>
+                      </div>
+
+                      <div className="imb-setting-row imb-setting-row--field">
+                        <div className="imb-setting-copy">
+                          <label htmlFor={`${uid}-dt-sec`} className="imb-setting-label">
+                            Client Secret (AppSecret)
+                          </label>
+                          <span className="imb-setting-hint">
+                            {dtStatus?.secret_set
+                              ? `已安全保存（${dtStatus.masked_secret || '****'}），留空保持不变`
+                              : '填写企业内部应用 AppSecret'}
+                          </span>
+                        </div>
+                        <div className="imb-setting-control">
+                          <SecretInput
+                            id={`${uid}-dt-sec`}
+                            value={dtClientSecret}
+                            placeholder={dtStatus?.secret_set ? '留空保持已保存密钥不变' : '填写 AppSecret'}
+                            onChange={setDtClientSecret}
+                          />
+                        </div>
+                      </div>
+
+                      <div className="imb-setting-row imb-setting-row--field">
+                        <div className="imb-setting-copy">
+                          <label htmlFor={`${uid}-dt-target`} className="imb-setting-label">
+                            默认推送目标
+                          </label>
+                          <span className="imb-setting-hint">给机器人发消息后自动识别，或手填 user: / group: 前缀</span>
+                        </div>
+                        <div className="imb-setting-control">
+                          <input
+                            id={`${uid}-dt-target`}
+                            type="text"
+                            className="imb-input imb-input--mono"
+                            placeholder="user:<staffId> 或 group:<openConversationId>"
+                            value={dtDefaultTarget}
+                            onChange={(e) => setDtDefaultTarget(e.target.value)}
+                          />
+                        </div>
+                      </div>
+
+                      <div>
+                        <button
+                          type="button"
+                          className="imb-disclosure-btn"
+                          aria-expanded={dtShowAdvanced}
+                          onClick={() => setDtShowAdvanced((v) => !v)}
+                        >
+                          <span className="imb-disclosure-left">
+                            <ChevronRightIcon size={14} className={`imb-chevron${dtShowAdvanced ? ' is-open' : ''}`} />
+                            <span>高级配置（RobotCode / 允许发送者白名单）</span>
+                          </span>
+                          {dtAdvancedCount > 0 && <span className="imb-pill imb-pill--mono">已设 {dtAdvancedCount} 项</span>}
+                        </button>
+                        {dtShowAdvanced && (
+                          <div className="imb-disclosure-body">
+                            <div className="imb-field-block">
+                              <label htmlFor={`${uid}-dt-rc`} className="imb-field-label">
+                                Robot Code（默认与 Client ID 相同）
+                              </label>
+                              <input
+                                id={`${uid}-dt-rc`}
+                                type="text"
+                                className="imb-input imb-input--mono"
+                                value={dtRobotCode}
+                                onChange={(e) => setDtRobotCode(e.target.value)}
+                              />
+                            </div>
+                            <div className="imb-field-block">
+                              <label htmlFor={`${uid}-dt-allow`} className="imb-field-label">
+                                允许发送者白名单（逗号分隔，留空不限制）
+                              </label>
+                              <input
+                                id={`${uid}-dt-allow`}
+                                type="text"
+                                className="imb-input imb-input--mono"
+                                value={dtAllowed}
+                                onChange={(e) => setDtAllowed(e.target.value)}
+                              />
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="imb-card-footer">
+                      <span className="imb-footer-hint">
+                        <InfoCircleIcon size={14} />
+                        <span>保存后将自动重新调度钉钉 Stream 长连接</span>
+                      </span>
+                      <div className="imb-footer-actions">
+                        <button
+                          type="button"
+                          className="imb-btn imb-btn--keycap"
+                          disabled={busyKey === 'dt-test'}
+                          onClick={() => void handleTestDingTalk()}
+                        >
+                          测试凭证
+                        </button>
+                        <button
+                          type="button"
+                          className="imb-btn imb-btn--primary"
+                          disabled={busyKey === 'dt-save'}
+                          onClick={() => void handleSaveDingTalk()}
+                        >
+                          {busyKey === 'dt-save' ? '保存中...' : '保存并连接'}
+                        </button>
+                      </div>
+                    </div>
+                  </section>
+                )}
+
+                {selectedChannel === 'telegram' && (
+                  <section className="imb-card" aria-label="Telegram Bot 详情配置">
+                    <div className="imb-card-header">
+                      <div className="imb-card-header-left">
+                        <span className="imb-emblem imb-emblem--lg imb-emblem--telegram is-lit">
+                          <TelegramIcon size={18} />
+                        </span>
+                        <div>
+                          <h2 className="imb-card-title">Telegram Bot</h2>
+                          <p className="imb-card-desc">Bot API Long Polling 常驻轮询 · 支持 HTTP/SOCKS5 代理、原图与文档</p>
+                        </div>
+                      </div>
+                      <StatusPill state={tgStatus?.state} />
+                    </div>
+
+                    <div className="imb-well">
+                      <div className="imb-well-info">
+                        <div className="imb-well-headline">
+                          <span
+                            className={`imb-dot${
+                              tgStatus?.state === 'connected'
+                                ? ' imb-dot--online'
+                                : tgStatus?.state === 'error'
+                                  ? ' imb-dot--error'
+                                  : tgStatus?.state === 'connecting'
+                                    ? ' imb-dot--warn'
+                                    : ''
+                            }`}
+                          />
+                          <span>{tgStatus?.status_detail || '未配置 Telegram Bot Token'}</span>
+                          {tgStatus?.last_error && (
+                            <span style={{ color: 'var(--imb-danger)', fontWeight: 500 }}>· {tgStatus.last_error}</span>
+                          )}
+                        </div>
+                        <div className="imb-well-sub">
+                          {tgStatus?.account_label && <span className="imb-mono-chip">{tgStatus.account_label}</span>}
+                          {tgStatus?.secret_set ? (
+                            <span className="imb-pill imb-pill--mono">Token 已保存 {tgStatus.masked_secret || ''}</span>
+                          ) : (
+                            <span>通过 @BotFather 获取 Token 后填入下方即可连接</span>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="imb-well-actions">
+                        <button
+                          type="button"
+                          className="imb-btn imb-btn--keycap"
+                          disabled={busyKey === 'tg-test'}
+                          onClick={() => void handleTestTelegram()}
+                        >
+                          {busyKey === 'tg-test' ? '验证中...' : '验证 Bot'}
+                        </button>
+                        {tgStatus?.configured && (
+                          <button
+                            type="button"
+                            className="imb-btn imb-btn--keycap"
+                            disabled={busyKey === 'tg-reconn'}
+                            onClick={() =>
+                              void runAction('tg-reconn', async () => {
+                                const ov = await api.reconnectChannel('telegram')
+                                hydrateForms(ov)
+                              })
+                            }
+                          >
+                            {busyKey === 'tg-reconn' ? '重连中...' : '重连'}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="imb-settings-list">
+                      <div className="imb-setting-row">
+                        <div className="imb-setting-copy">
+                          <label htmlFor={`${uid}-tg-en`} className="imb-setting-label">
+                            启用 Telegram 通道
+                          </label>
+                          <span className="imb-setting-hint">开启后通过 Long Polling 持续接收并回复 Bot 消息</span>
+                        </div>
+                        <BraunSwitch id={`${uid}-tg-en`} checked={tgEnabled} label="启用 Telegram 通道" onChange={setTgEnabled} />
+                      </div>
+
+                      <div className="imb-setting-row imb-setting-row--field">
+                        <div className="imb-setting-copy">
+                          <label htmlFor={`${uid}-tg-tok`} className="imb-setting-label">
+                            Bot Token
+                          </label>
+                          <span className="imb-setting-hint">
+                            {tgStatus?.secret_set
+                              ? `已安全保存（${tgStatus.masked_secret || '****'}），留空保持不变`
+                              : '从 @BotFather 获取的 123456:ABC...'}
+                          </span>
+                        </div>
+                        <div className="imb-setting-control">
+                          <SecretInput
+                            id={`${uid}-tg-tok`}
+                            value={tgBotToken}
+                            placeholder={tgStatus?.secret_set ? '留空保持已保存 Token 不变' : '123456789:AAH...'}
+                            onChange={setTgBotToken}
+                          />
+                        </div>
+                      </div>
+
+                      <div className="imb-setting-row imb-setting-row--field">
+                        <div className="imb-setting-copy">
+                          <label htmlFor={`${uid}-tg-chat`} className="imb-setting-label">
+                            默认 Chat ID
+                          </label>
+                          <span className="imb-setting-hint">给机器人发送 /start 后自动记录，也可手动填写</span>
+                        </div>
+                        <div className="imb-setting-control">
+                          <input
+                            id={`${uid}-tg-chat`}
+                            type="text"
+                            className="imb-input imb-input--mono"
+                            placeholder="例如 123456789"
+                            value={tgDefaultChatID}
+                            onChange={(e) => setTgDefaultChatID(e.target.value)}
+                          />
+                        </div>
+                      </div>
+
+                      <div className="imb-setting-row imb-setting-row--field">
+                        <div className="imb-setting-copy">
+                          <label htmlFor={`${uid}-tg-proxy`} className="imb-setting-label">
+                            代理地址（可选）
+                          </label>
+                          <span className="imb-setting-hint">支持 HTTP / SOCKS5 代理，如本机 Clash / Surge 端口</span>
+                        </div>
+                        <div className="imb-setting-control">
+                          <input
+                            id={`${uid}-tg-proxy`}
+                            type="text"
+                            className="imb-input imb-input--mono"
+                            placeholder="http://127.0.0.1:7890"
+                            value={tgProxyURL}
+                            onChange={(e) => setTgProxyURL(e.target.value)}
+                          />
+                        </div>
+                      </div>
+
+                      <div>
+                        <button
+                          type="button"
+                          className="imb-disclosure-btn"
+                          aria-expanded={tgShowAdvanced}
+                          onClick={() => setTgShowAdvanced((v) => !v)}
+                        >
+                          <span className="imb-disclosure-left">
+                            <ChevronRightIcon size={14} className={`imb-chevron${tgShowAdvanced ? ' is-open' : ''}`} />
+                            <span>高级配置（自定义反代 API Base URL / Chat ID 白名单）</span>
+                          </span>
+                          {tgAdvancedCount > 0 && <span className="imb-pill imb-pill--mono">已设 {tgAdvancedCount} 项</span>}
+                        </button>
+                        {tgShowAdvanced && (
+                          <div className="imb-disclosure-body">
+                            <div className="imb-field-block">
+                              <label htmlFor={`${uid}-tg-base`} className="imb-field-label">
+                                API Base URL（可填反代地址）
+                              </label>
+                              <input
+                                id={`${uid}-tg-base`}
+                                type="text"
+                                className="imb-input imb-input--mono"
+                                value={tgAPIBase}
+                                onChange={(e) => setTgAPIBase(e.target.value)}
+                              />
+                            </div>
+                            <div className="imb-field-block">
+                              <label htmlFor={`${uid}-tg-allow`} className="imb-field-label">
+                                允许 Chat ID 白名单（逗号分隔，留空不限制）
+                              </label>
+                              <input
+                                id={`${uid}-tg-allow`}
+                                type="text"
+                                className="imb-input imb-input--mono"
+                                value={tgAllowed}
+                                onChange={(e) => setTgAllowed(e.target.value)}
+                              />
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="imb-card-footer">
+                      <span className="imb-footer-hint">
+                        <InfoCircleIcon size={14} />
+                        <span>保存后将自动重启 Long Polling 轮询</span>
+                      </span>
+                      <div className="imb-footer-actions">
+                        <button
+                          type="button"
+                          className="imb-btn imb-btn--keycap"
+                          disabled={busyKey === 'tg-test'}
+                          onClick={() => void handleTestTelegram()}
+                        >
+                          验证 Bot
+                        </button>
+                        <button
+                          type="button"
+                          className="imb-btn imb-btn--primary"
+                          disabled={busyKey === 'tg-save'}
+                          onClick={() => void handleSaveTelegram()}
+                        >
+                          {busyKey === 'tg-save' ? '保存中...' : '保存并连接'}
+                        </button>
+                      </div>
+                    </div>
+                  </section>
+                )}
+
+                {/* RIGHT: Live Context & Quick Reference Stack */}
+                <aside className="imb-rail-stack">
+                  {/* Card A: Active Session Bindings & Quick Commands */}
+                  <section className="imb-card imb-card--compact">
+                    <div className="imb-card-header">
+                      <div className="imb-card-header-left">
+                        <span className="imb-accent-bar" aria-hidden="true" />
+                        <h3 className="imb-card-title imb-card-title--sm">当前会话绑定</h3>
+                      </div>
+                      <button type="button" className="imb-link-btn" onClick={() => setActiveTab('routing')}>
+                        管理全部 →
+                      </button>
+                    </div>
+
+                    {bindings.length === 0 ? (
+                      <div className="imb-empty-note">
+                        暂无固定绑定。在微信 / 钉钉 / Telegram 中发送 <span className="imb-cli-code">/sessions</span> 和{' '}
+                        <span className="imb-cli-code">/use 1</span> 即可直接锁定会话。
+                      </div>
+                    ) : (
+                      bindings.slice(0, 3).map((b) => (
+                        <div key={b.key} className="imb-binding-tile">
+                          <div className="imb-binding-top">
+                            <div className="imb-binding-target">
+                              <span className={channelTagClass(b.channel)}>{channelName(b.channel)}</span>
+                              <span className="imb-binding-id" title={b.target_id}>
+                                {shortenId(b.target_id, 24)}
+                              </span>
+                            </div>
+                          </div>
+                          <div className="imb-binding-session">
+                            <span className="imb-binding-arrow">→</span>
+                            <span className="imb-binding-session-name" title={b.session_title || b.session_key}>
+                              {b.session_title || b.session_key}
+                            </span>
+                          </div>
+                        </div>
+                      ))
+                    )}
+
+                    <div className="imb-cmd-section">
+                      <div className="imb-cmd-header">
+                        <span className="imb-cmd-title">IM 快捷指令</span>
+                        <span className="imb-cmd-hint">点击复制 · 微信/钉钉/TG</span>
+                      </div>
+                      <div className="imb-cmd-grid">
+                        {QUICK_COMMANDS.map((item) => (
+                          <button
+                            key={item.cmd}
+                            type="button"
+                            className="imb-cmd-chip"
+                            onClick={() => handleCopyCommand(item.cmd)}
+                          >
+                            <div className="imb-cmd-code">{item.cmd.trim()}</div>
+                            <div className="imb-cmd-desc">{item.desc}</div>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </section>
+
+                  {/* Card B: Recent Activity Stream */}
+                  <section className="imb-card imb-card--compact">
+                    <div className="imb-card-header">
+                      <div className="imb-card-header-left">
+                        <span className="imb-accent-bar imb-accent-bar--sage" aria-hidden="true" />
+                        <h3 className="imb-card-title imb-card-title--sm">最近收发动态</h3>
+                      </div>
+                      <button type="button" className="imb-link-btn" onClick={() => setActiveTab('activity')}>
+                        全部记录 →
+                      </button>
+                    </div>
+
+                    {logs.length === 0 ? (
+                      <div className="imb-empty-note">暂无收发记录。发送消息、图片或测试推送后会实时展示于此。</div>
+                    ) : (
+                      <div className="imb-timeline">
+                        {logs.slice(0, 4).map((log) => (
+                          <div key={log.id} className="imb-activity-row">
+                            <span
+                              className={`imb-dir-badge ${
+                                log.direction === 'outbound' ? 'imb-dir-badge--out' : 'imb-dir-badge--in'
+                              }`}
+                            >
+                              {log.direction === 'outbound' ? '发' : '收'}
+                            </span>
+                            <div className="imb-activity-body">
+                              <div className="imb-activity-meta">
+                                <span className="imb-activity-channel">
+                                  <span
+                                    className={`imb-dot ${
+                                      log.status === 'ok'
+                                        ? 'imb-dot--online'
+                                        : log.status === 'queued'
+                                          ? 'imb-dot--warn'
+                                          : 'imb-dot--error'
+                                    }`}
+                                  />
+                                  <span>
+                                    {channelName(log.channel)} · {log.kind}
+                                  </span>
+                                </span>
+                                <span className="imb-activity-time">{formatTime(log.timestamp)}</span>
+                              </div>
+                              <p className="imb-activity-summary imb-activity-summary--single" title={log.summary}>
+                                {log.summary}
+                              </p>
+                              {log.error && <p className="imb-activity-error">{log.error}</p>}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </section>
+                </aside>
+              </div>
+            </>
+          )}
+
+          {/* ==================== TAB 2: ROUTING & BINDINGS ==================== */}
+          {activeTab === 'routing' && (
+            <div className="imb-two-col">
+              {/* Left: Routing & Proactive Alerts */}
+              <section className="imb-card">
+                <div className="imb-card-header">
+                  <div className="imb-card-header-left">
+                    <span className="imb-accent-bar" aria-hidden="true" />
+                    <div>
+                      <h2 className="imb-card-title">默认路由与主动提醒策略</h2>
+                      <p className="imb-card-desc">在 IM 中直接发消息即可与星序会话双向对话（支持 /sessions 与 /use 切换）</p>
+                    </div>
+                  </div>
                 </div>
-              )}
 
-              <Group gap="xs" wrap="wrap">
-                <Button
-                  size="xs"
-                  color="teal"
-                  leftSection={<QrCodeIcon size={14} />}
-                  loading={busyKey === 'wx-qr'}
-                  onClick={() => void handleStartWeChatQR()}
-                >
-                  {wxStatus?.configured ? '重新扫码登录' : '微信扫码登录'}
-                </Button>
-                {wxStatus?.configured && (
+                <div className="imb-settings-list">
+                  <div className="imb-setting-row imb-setting-row--field">
+                    <div className="imb-setting-copy">
+                      <span className="imb-setting-label">默认推送通道</span>
+                      <span className="imb-setting-hint">未指定通道时，主动通知与转发优先走此通道</span>
+                    </div>
+                    <div className="imb-setting-control">
+                      <Select
+                        size="xs"
+                        value={defaultPushChannel}
+                        onChange={(v) => setDefaultPushChannel(v || '')}
+                        data={[
+                          { value: '', label: '自动选择首个在线通道' },
+                          { value: 'wechat', label: '微信（官方 iLink Bot）' },
+                          { value: 'dingtalk', label: '钉钉（Stream 机器人）' },
+                          { value: 'telegram', label: 'Telegram Bot' },
+                          { value: 'all', label: '广播到全部已连接通道' },
+                        ]}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="imb-setting-row imb-setting-row--field">
+                    <div className="imb-setting-copy">
+                      <span className="imb-setting-label">默认接收会话</span>
+                      <span className="imb-setting-hint">未单独绑定聊天窗口时的兜底路由目标，可留空</span>
+                    </div>
+                    <div className="imb-setting-control">
+                      <Select
+                        size="xs"
+                        placeholder="留空则由用户在聊天内 /sessions 选择"
+                        clearable
+                        searchable
+                        value={defaultSessionKey || null}
+                        onChange={(v) => setDefaultSessionKey(v || '')}
+                        data={sessionSelectData}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="imb-setting-row">
+                    <div className="imb-setting-copy">
+                      <label htmlFor={`${uid}-set-img`} className="imb-setting-label">
+                        Agent 回复原图自动转推
+                      </label>
+                      <span className="imb-setting-hint">Agent 回复中包含本地图片时自动发送原图到 IM</span>
+                    </div>
+                    <BraunSwitch
+                      id={`${uid}-set-img`}
+                      checked={autoForwardImages}
+                      label="Agent 回复原图自动转推"
+                      onChange={setAutoForwardImages}
+                    />
+                  </div>
+
+                  <div className="imb-setting-row">
+                    <div className="imb-setting-copy">
+                      <label htmlFor={`${uid}-set-appr`} className="imb-setting-label">
+                        全局推送：等待审批提醒
+                      </label>
+                      <span className="imb-setting-hint">任意会话中 Agent 操作等待确认时主动通知（支持 /ok /no 审批）</span>
+                    </div>
+                    <BraunSwitch
+                      id={`${uid}-set-appr`}
+                      checked={forwardApprovals}
+                      label="等待审批提醒"
+                      onChange={setForwardApprovals}
+                    />
+                  </div>
+
+                  <div className="imb-setting-row">
+                    <div className="imb-setting-copy">
+                      <label htmlFor={`${uid}-set-done`} className="imb-setting-label">
+                        全局推送：任务完成提醒
+                      </label>
+                      <span className="imb-setting-hint">任意星序会话任务执行完成时主动推送摘要</span>
+                    </div>
+                    <BraunSwitch
+                      id={`${uid}-set-done`}
+                      checked={forwardCompletions}
+                      label="任务完成提醒"
+                      onChange={setForwardCompletions}
+                    />
+                  </div>
+
+                  <div className="imb-setting-row">
+                    <div className="imb-setting-copy">
+                      <label htmlFor={`${uid}-set-fail`} className="imb-setting-label">
+                        全局推送：任务异常 / 失败提醒
+                      </label>
+                      <span className="imb-setting-hint">任意会话任务执行异常或报错时及时推送提醒</span>
+                    </div>
+                    <BraunSwitch
+                      id={`${uid}-set-fail`}
+                      checked={forwardFailures}
+                      label="任务异常或失败提醒"
+                      onChange={setForwardFailures}
+                    />
+                  </div>
+                </div>
+
+                <div className="imb-card-footer">
+                  <span className="imb-footer-hint">
+                    <InfoCircleIcon size={14} />
+                    <span>保存后策略立即生效</span>
+                  </span>
+                  <button
+                    type="button"
+                    className="imb-btn imb-btn--primary"
+                    disabled={busyKey === 'settings-save'}
+                    onClick={() => void handleSaveSettings()}
+                  >
+                    {busyKey === 'settings-save' ? '保存中...' : '保存路由与提醒策略'}
+                  </button>
+                </div>
+              </section>
+
+              {/* Right: Chat <-> Session Bindings */}
+              <section className="imb-card">
+                <div className="imb-card-header">
+                  <div className="imb-card-header-left">
+                    <span className="imb-accent-bar imb-accent-bar--sage" aria-hidden="true" />
+                    <div>
+                      <h2 className="imb-card-title">IM 聊天 ↔ 星序会话绑定</h2>
+                      <p className="imb-card-desc">为不同聊天窗口固定绑定特定项目会话</p>
+                    </div>
+                  </div>
+                  <span className="imb-pill imb-pill--mono">{bindings.length} 条</span>
+                </div>
+
+                <div className="imb-bind-form">
+                  <div className="imb-bind-form-row">
+                    <div className="imb-field-block">
+                      <span className="imb-field-label">通道</span>
+                      <Select
+                        size="xs"
+                        value={bindChannel}
+                        onChange={(v) => setBindChannel(v || 'wechat')}
+                        data={[
+                          { value: 'wechat', label: '微信' },
+                          { value: 'dingtalk', label: '钉钉' },
+                          { value: 'telegram', label: 'Telegram' },
+                        ]}
+                      />
+                    </div>
+                    <div className="imb-field-block">
+                      <label htmlFor={`${uid}-bind-target`} className="imb-field-label">
+                        聊天 / 用户 ID
+                      </label>
+                      <input
+                        id={`${uid}-bind-target`}
+                        type="text"
+                        className="imb-input imb-input--mono"
+                        placeholder="可从下方已识别目标一键填入"
+                        value={bindTarget}
+                        onChange={(e) => setBindTarget(e.target.value)}
+                      />
+                    </div>
+                  </div>
+                  <div className="imb-bind-form-foot">
+                    <div className="imb-field-block">
+                      <span className="imb-field-label">绑定目标会话</span>
+                      <Select
+                        size="xs"
+                        placeholder="搜索并选择星序会话"
+                        searchable
+                        value={bindSessionKey || null}
+                        onChange={(v) => setBindSessionKey(v || '')}
+                        data={sessionSelectData}
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      className="imb-btn imb-btn--primary"
+                      style={{ height: 34 }}
+                      disabled={busyKey === 'bind-add'}
+                      onClick={() => void handleAddBinding()}
+                    >
+                      {busyKey === 'bind-add' ? '绑定中...' : '绑定'}
+                    </button>
+                  </div>
+                </div>
+
+                {bindings.length === 0 ? (
+                  <div className="imb-empty-note">
+                    暂无独立绑定。也可直接在微信 / 钉钉 / Telegram 发送 <span className="imb-cli-code">/sessions</span> 和{' '}
+                    <span className="imb-cli-code">/use 1</span> 快速绑定。
+                  </div>
+                ) : (
+                  <div style={{ marginTop: 14 }}>
+                    {bindings.map((b) => (
+                      <div key={b.key} className="imb-binding-tile">
+                        <div className="imb-binding-top">
+                          <div className="imb-binding-target">
+                            <span className={channelTagClass(b.channel)}>{channelName(b.channel)}</span>
+                            <span className="imb-binding-id" title={b.target_id}>
+                              {b.target_id}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            className="imb-btn imb-btn--danger-ghost imb-btn--sm"
+                            disabled={busyKey === `bind-del-${b.key}`}
+                            onClick={() => void handleDeleteBinding(b.key)}
+                          >
+                            解绑
+                          </button>
+                        </div>
+                        <div className="imb-binding-session">
+                          <span className="imb-binding-arrow">→</span>
+                          <span className="imb-binding-session-name">{b.session_title || b.session_key}</span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {targets.length > 0 && (
+                  <div className="imb-cmd-section">
+                    <div className="imb-cmd-header">
+                      <span className="imb-cmd-title">已识别的联系目标</span>
+                      <span className="imb-cmd-hint">点击自动填入绑定与发送目标</span>
+                    </div>
+                    <div className="imb-target-chips">
+                      {targets.slice(0, 8).map((t) => (
+                        <button
+                          key={`${t.channel}:${t.target_id}`}
+                          type="button"
+                          className="imb-target-chip"
+                          onClick={() => {
+                            setPushChannel(t.channel as ChannelId)
+                            setPushTarget(t.target_id)
+                            setBindChannel(t.channel)
+                            setBindTarget(t.target_id)
+                            notifications.show({
+                              color: 'teal',
+                              title: '已填入目标 ID',
+                              message: `${channelName(t.channel)}: ${t.display_name || t.target_id}`,
+                            })
+                          }}
+                        >
+                          <span className={channelTagClass(t.channel)}>{channelName(t.channel)}</span>
+                          <span>{t.display_name || shortenId(t.target_id, 28)}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </section>
+            </div>
+          )}
+
+          {/* ==================== TAB 3: PUSH TEST LAB & FULL ACTIVITY LOG ==================== */}
+          {activeTab === 'activity' && (
+            <div className="imb-two-col">
+              {/* Left: Quick Send Test Lab */}
+              <section className="imb-card">
+                <div className="imb-card-header">
+                  <div className="imb-card-header-left">
+                    <span className="imb-accent-bar" aria-hidden="true" />
+                    <div>
+                      <h2 className="imb-card-title">快捷发送测试</h2>
+                      <p className="imb-card-desc">
+                        日常可在 PWA / 桌面端长按图片、打开文件或文件树菜单直发；这里随时测试通道连通性
+                      </p>
+                    </div>
+                  </div>
+                  <span className="imb-pill imb-pill--online">通用转发</span>
+                </div>
+
+                <div className="imb-mode-track" role="tablist" aria-label="发送类型">
+                  {(
+                    [
+                      { value: 'image', label: '发图片' },
+                      { value: 'file', label: '发文件' },
+                      { value: 'text', label: '发文字' },
+                      { value: 'qr', label: '链接转码' },
+                    ] as const
+                  ).map((m) => (
+                    <button
+                      key={m.value}
+                      type="button"
+                      role="tab"
+                      aria-selected={pushMode === m.value}
+                      className={`imb-mode-btn${pushMode === m.value ? ' is-active' : ''}`}
+                      onClick={() => setPushMode(m.value)}
+                    >
+                      {m.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="imb-form-grid-2">
+                  <div className="imb-field-block">
+                    <span className="imb-field-label">目标通道</span>
+                    <Select
+                      size="xs"
+                      value={pushChannel}
+                      onChange={(v) => setPushChannel(v || '')}
+                      data={[
+                        { value: '', label: '默认通道' },
+                        { value: 'wechat', label: '微信（iLink Bot）' },
+                        { value: 'dingtalk', label: '钉钉（Stream）' },
+                        { value: 'telegram', label: 'Telegram' },
+                        { value: 'all', label: '全部已连通道' },
+                      ]}
+                    />
+                  </div>
+                  <div className="imb-field-block">
+                    <label htmlFor={`${uid}-push-target`} className="imb-field-label">
+                      接收人 / Chat ID（留空用默认）
+                    </label>
+                    <input
+                      id={`${uid}-push-target`}
+                      type="text"
+                      className="imb-input imb-input--mono"
+                      placeholder="留空自动发送给默认目标"
+                      value={pushTarget}
+                      onChange={(e) => setPushTarget(e.target.value)}
+                    />
+                  </div>
+                </div>
+
+                {pushMode === 'qr' && (
                   <>
-                    <Button
-                      size="xs"
-                      variant="default"
-                      loading={busyKey === 'wx-reconn'}
-                      onClick={() =>
-                        void runAction('wx-reconn', async () => {
-                          const ov = await api.reconnectChannel('wechat')
-                          hydrateForms(ov)
-                        })
-                      }
-                    >
-                      重连
-                    </Button>
-                    <Button
-                      size="xs"
-                      variant="subtle"
-                      color="red"
-                      loading={busyKey === 'wx-disconnect'}
-                      onClick={() => void handleDisconnectWeChat()}
-                    >
-                      断开
-                    </Button>
+                    <div className="imb-field-block" style={{ marginTop: 14 }}>
+                      <label htmlFor={`${uid}-push-qr`} className="imb-field-label">
+                        二维码内容 / 链接（自动生成 512px 高清 PNG）
+                      </label>
+                      <input
+                        id={`${uid}-push-qr`}
+                        type="text"
+                        className="imb-input imb-input--mono"
+                        placeholder="https://open.weixin.qq.com/... 或任意预览链接"
+                        value={pushQRContent}
+                        onChange={(e) => {
+                          setPushQRContent(e.target.value)
+                          if (e.target.value) {
+                            setPushImageDataURL('')
+                            setPushImageName('')
+                          }
+                        }}
+                      />
+                    </div>
+                    <div className="imb-dropzone">
+                      <div className="imb-dropzone-left">
+                        {pushImageDataURL && <img src={pushImageDataURL} alt="预览" className="imb-preview-thumb" />}
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ fontSize: 12.5, fontWeight: 550, color: 'var(--imb-ink)' }}>
+                            {pushImageName ? `已选二维码图片：${pushImageName}` : '或直接上传现成的二维码图片（PNG / JPG）'}
+                          </div>
+                          <div style={{ fontSize: 11.5, color: 'var(--imb-graphite)', marginTop: 2 }}>
+                            若上传图片则直接推送原图，无需填写上方链接
+                          </div>
+                        </div>
+                      </div>
+                      <div style={{ display: 'flex', gap: 6 }}>
+                        <button
+                          type="button"
+                          className="imb-btn imb-btn--keycap imb-btn--sm"
+                          onClick={() => fileInputRef.current?.click()}
+                        >
+                          选择图片
+                        </button>
+                        {pushImageDataURL && (
+                          <button
+                            type="button"
+                            className="imb-btn imb-btn--danger-ghost imb-btn--sm"
+                            onClick={() => {
+                              setPushImageDataURL('')
+                              setPushImageName('')
+                            }}
+                          >
+                            清除
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    <div className="imb-field-block" style={{ marginTop: 12 }}>
+                      <label htmlFor={`${uid}-push-cap-qr`} className="imb-field-label">
+                        附带说明文字（可选）
+                      </label>
+                      <input
+                        id={`${uid}-push-cap-qr`}
+                        type="text"
+                        className="imb-input"
+                        placeholder="例如：微信小游戏发布预览二维码"
+                        value={pushCaption}
+                        onChange={(e) => setPushCaption(e.target.value)}
+                      />
+                    </div>
                   </>
                 )}
-              </Group>
 
-              <Switch
-                size="xs"
-                label="启用微信通道"
-                checked={wxEnabled}
-                onChange={(e) => setWxEnabled(e.currentTarget.checked)}
-              />
-              <Switch
-                size="xs"
-                label="未激活上下文时暂存二维码，用户发消息后自动补发"
-                checked={wxAutoFlush}
-                onChange={(e) => setWxAutoFlush(e.currentTarget.checked)}
-              />
-
-              <TextInput
-                size="xs"
-                label="默认接收微信用户 ID"
-                placeholder="扫码或发消息后自动记录（如 xxx@im.wechat）"
-                value={wxDefaultUser}
-                onChange={(e) => setWxDefaultUser(e.currentTarget.value)}
-              />
-
-              <Button
-                size="compact-xs"
-                variant="subtle"
-                onClick={() => setWxShowAdvanced((v) => !v)}
-                style={{ alignSelf: 'flex-start' }}
-              >
-                {wxShowAdvanced ? '收起高级项' : '展开高级项（白名单 / 自定义地址）'}
-              </Button>
-              {wxShowAdvanced && (
-                <Stack gap="xs">
-                  <TextInput
-                    size="xs"
-                    label="允许用户白名单（逗号分隔，留空不限制）"
-                    value={wxAllowed}
-                    onChange={(e) => setWxAllowed(e.currentTarget.value)}
-                  />
-                  <TextInput
-                    size="xs"
-                    label="iLink API Base URL"
-                    value={wxBaseURL}
-                    onChange={(e) => setWxBaseURL(e.currentTarget.value)}
-                  />
-                  <TextInput
-                    size="xs"
-                    label="WeChat CDN Base URL"
-                    value={wxCDNBaseURL}
-                    onChange={(e) => setWxCDNBaseURL(e.currentTarget.value)}
-                  />
-                </Stack>
-              )}
-
-              <Group justify="flex-end" mt="auto">
-                <Button size="xs" variant="light" loading={busyKey === 'wx-save'} onClick={() => void handleSaveWeChat()}>
-                  保存微信设置
-                </Button>
-              </Group>
-            </section>
-
-            {/* DingTalk Stream Bot */}
-            <section className="imb-card">
-              <div className="imb-card-head">
-                <Group gap="sm">
-                  <div className="imb-brand-badge imb-brand-badge--dingtalk">
-                    <DingTalkIcon size={19} />
-                  </div>
-                  <div>
-                    <Text fw={600} size="sm">钉钉 · Stream 长连接机器人</Text>
-                    <Text size="xs" c="dimmed">免公网 IP · 支持私聊/群聊发图</Text>
-                  </div>
-                </Group>
-                <Badge size="sm" variant="light" color={stateBadgeProps(dtStatus?.state || 'disabled').color}>
-                  {stateBadgeProps(dtStatus?.state || 'disabled').label}
-                </Badge>
-              </div>
-
-              {dtStatus?.status_detail && (
-                <Text size="xs" c={dtStatus.state === 'error' ? 'red' : 'dimmed'}>
-                  {dtStatus.status_detail}
-                  {dtStatus.last_error ? ` · ${dtStatus.last_error}` : ''}
-                </Text>
-              )}
-
-              <Switch
-                size="xs"
-                label="启用钉钉通道"
-                checked={dtEnabled}
-                onChange={(e) => setDtEnabled(e.currentTarget.checked)}
-              />
-
-              <TextInput
-                size="xs"
-                label="Client ID (AppKey)"
-                placeholder="dingxxxxxxxx"
-                value={dtClientID}
-                onChange={(e) => setDtClientID(e.currentTarget.value)}
-              />
-              <PasswordInput
-                size="xs"
-                label={`Client Secret (AppSecret)${dtStatus?.secret_set ? ` · 已保存 ${dtStatus.masked_secret || ''}` : ''}`}
-                placeholder={dtStatus?.secret_set ? '留空保持已保存密钥不变' : '填写企业内部应用 AppSecret'}
-                value={dtClientSecret}
-                onChange={(e) => setDtClientSecret(e.currentTarget.value)}
-              />
-              <TextInput
-                size="xs"
-                label="默认推送目标"
-                placeholder="user:<staffId> 或 group:<openConversationId>（发消息后自动识别）"
-                value={dtDefaultTarget}
-                onChange={(e) => setDtDefaultTarget(e.currentTarget.value)}
-              />
-
-              <Button
-                size="compact-xs"
-                variant="subtle"
-                onClick={() => setDtShowAdvanced((v) => !v)}
-                style={{ alignSelf: 'flex-start' }}
-              >
-                {dtShowAdvanced ? '收起高级项' : '展开高级项（RobotCode / 白名单）'}
-              </Button>
-              {dtShowAdvanced && (
-                <Stack gap="xs">
-                  <TextInput
-                    size="xs"
-                    label="Robot Code（默认与 Client ID 相同）"
-                    value={dtRobotCode}
-                    onChange={(e) => setDtRobotCode(e.currentTarget.value)}
-                  />
-                  <TextInput
-                    size="xs"
-                    label="允许发送者白名单（逗号分隔）"
-                    value={dtAllowed}
-                    onChange={(e) => setDtAllowed(e.currentTarget.value)}
-                  />
-                </Stack>
-              )}
-
-              <Group justify="space-between" mt="auto">
-                <Button size="xs" variant="default" loading={busyKey === 'dt-test'} onClick={() => void handleTestDingTalk()}>
-                  测试凭证
-                </Button>
-                <Button size="xs" variant="light" loading={busyKey === 'dt-save'} onClick={() => void handleSaveDingTalk()}>
-                  保存并连接
-                </Button>
-              </Group>
-            </section>
-
-            {/* Telegram Bot */}
-            <section className="imb-card">
-              <div className="imb-card-head">
-                <Group gap="sm">
-                  <div className="imb-brand-badge imb-brand-badge--telegram">
-                    <TelegramIcon size={19} />
-                  </div>
-                  <div>
-                    <Text fw={600} size="sm">Telegram Bot</Text>
-                    <Text size="xs" c="dimmed">
-                      {tgStatus?.account_label ? tgStatus.account_label : 'Long Polling · 支持代理与图片文件'}
-                    </Text>
-                  </div>
-                </Group>
-                <Badge size="sm" variant="light" color={stateBadgeProps(tgStatus?.state || 'disabled').color}>
-                  {stateBadgeProps(tgStatus?.state || 'disabled').label}
-                </Badge>
-              </div>
-
-              {tgStatus?.status_detail && (
-                <Text size="xs" c={tgStatus.state === 'error' ? 'red' : 'dimmed'}>
-                  {tgStatus.status_detail}
-                  {tgStatus.last_error ? ` · ${tgStatus.last_error}` : ''}
-                </Text>
-              )}
-
-              <Switch
-                size="xs"
-                label="启用 Telegram 通道"
-                checked={tgEnabled}
-                onChange={(e) => setTgEnabled(e.currentTarget.checked)}
-              />
-
-              <PasswordInput
-                size="xs"
-                label={`Bot Token${tgStatus?.secret_set ? ` · 已保存 ${tgStatus.masked_secret || ''}` : ''}`}
-                placeholder={tgStatus?.secret_set ? '留空保持已保存 Token 不变' : '从 @BotFather 获取的 123456:ABC...'}
-                value={tgBotToken}
-                onChange={(e) => setTgBotToken(e.currentTarget.value)}
-              />
-              <TextInput
-                size="xs"
-                label="默认 Chat ID"
-                placeholder="给机器人发 /start 后自动记录，也可手填"
-                value={tgDefaultChatID}
-                onChange={(e) => setTgDefaultChatID(e.currentTarget.value)}
-              />
-              <TextInput
-                size="xs"
-                label="代理地址（可选，支持 HTTP / SOCKS5）"
-                placeholder="http://127.0.0.1:7890"
-                value={tgProxyURL}
-                onChange={(e) => setTgProxyURL(e.currentTarget.value)}
-              />
-
-              <Button
-                size="compact-xs"
-                variant="subtle"
-                onClick={() => setTgShowAdvanced((v) => !v)}
-                style={{ alignSelf: 'flex-start' }}
-              >
-                {tgShowAdvanced ? '收起高级项' : '展开高级项（反代地址 / 白名单）'}
-              </Button>
-              {tgShowAdvanced && (
-                <Stack gap="xs">
-                  <TextInput
-                    size="xs"
-                    label="API Base URL（可填反代地址）"
-                    value={tgAPIBase}
-                    onChange={(e) => setTgAPIBase(e.currentTarget.value)}
-                  />
-                  <TextInput
-                    size="xs"
-                    label="允许 Chat ID 白名单（逗号分隔）"
-                    value={tgAllowed}
-                    onChange={(e) => setTgAllowed(e.currentTarget.value)}
-                  />
-                </Stack>
-              )}
-
-              <Group justify="space-between" mt="auto">
-                <Button size="xs" variant="default" loading={busyKey === 'tg-test'} onClick={() => void handleTestTelegram()}>
-                  验证 Bot
-                </Button>
-                <Button size="xs" variant="light" loading={busyKey === 'tg-save'} onClick={() => void handleSaveTelegram()}>
-                  保存并连接
-                </Button>
-              </Group>
-            </section>
-          </div>
-
-          {/* 2. Quick QR / Image Push Studio + Routing & Notification Settings */}
-          <div className="imb-split-grid">
-            <section className="imb-card">
-              <div className="imb-card-head">
-                <div>
-                  <Text fw={600} size="sm">快捷发送测试（图片 / 文件 / 文字 / 链接转二维码）</Text>
-                  <Text size="xs" c="dimmed">
-                    平时直接在 PWA / 桌面端长按图片、打开文件或文件树菜单点「发到微信/钉钉/Telegram」即可；这里可随时做连通性发送测试
-                  </Text>
-                </div>
-                <Badge size="xs" variant="light" color="teal">通用转发</Badge>
-              </div>
-
-              <SegmentedControl
-                size="xs"
-                value={pushMode}
-                onChange={(v) => setPushMode(v as 'image' | 'file' | 'text' | 'qr')}
-                data={[
-                  { value: 'image', label: '发图片' },
-                  { value: 'file', label: '发文件' },
-                  { value: 'text', label: '发文字' },
-                  { value: 'qr', label: '链接转码' },
-                ]}
-              />
-
-              <Group grow>
-                <Select
-                  size="xs"
-                  label="目标通道"
-                  value={pushChannel}
-                  onChange={(v) => setPushChannel(v || '')}
-                  data={[
-                    { value: '', label: '默认通道' },
-                    { value: 'wechat', label: '微信（iLink Bot）' },
-                    { value: 'dingtalk', label: '钉钉（Stream）' },
-                    { value: 'telegram', label: 'Telegram' },
-                    { value: 'all', label: '全部已连通道' },
-                  ]}
-                />
-                <TextInput
-                  size="xs"
-                  label="接收人 / Chat ID（留空用默认）"
-                  placeholder="留空自动发送给默认目标"
-                  value={pushTarget}
-                  onChange={(e) => setPushTarget(e.currentTarget.value)}
-                />
-              </Group>
-
-              {pushMode === 'qr' && (
-                <>
-                  <TextInput
-                    size="xs"
-                    label="二维码内容 / 链接（将自动生成 512px 高清 PNG）"
-                    placeholder="https://open.weixin.qq.com/... 或任意登录/预览链接"
-                    value={pushQRContent}
-                    onChange={(e) => {
-                      setPushQRContent(e.currentTarget.value)
-                      if (e.currentTarget.value) {
-                        setPushImageDataURL('')
-                        setPushImageName('')
-                      }
-                    }}
-                  />
-                  <div className="imb-dropzone">
-                    <Group gap="sm">
-                      {pushImageDataURL && <img src={pushImageDataURL} alt="预览" className="imb-preview-thumb" />}
-                      <div>
-                        <Text size="xs" fw={500}>
-                          {pushImageName ? `已选二维码图片：${pushImageName}` : '或直接上传现成的二维码图片（PNG/JPG）'}
-                        </Text>
-                        <Text size="xs" c="dimmed">若上传图片则直接推送原图，无需再填上方链接</Text>
+                {(pushMode === 'image' || pushMode === 'file') && (
+                  <>
+                    <div className="imb-dropzone">
+                      <div className="imb-dropzone-left">
+                        {pushMode === 'image' && pushImageDataURL && (
+                          <img src={pushImageDataURL} alt="预览" className="imb-preview-thumb" />
+                        )}
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ fontSize: 12.5, fontWeight: 550, color: 'var(--imb-ink)' }}>
+                            {pushImageName
+                              ? `已选${pushMode === 'image' ? '图片' : '文件'}：${pushImageName}`
+                              : `选择要发送到微信 / 钉钉 / Telegram 的本地${pushMode === 'image' ? '图片' : '文件'}`}
+                          </div>
+                          <div style={{ fontSize: 11.5, color: 'var(--imb-graphite)', marginTop: 2 }}>
+                            微信通道自动执行 AES-128-ECB 加密上传至腾讯 CDN
+                          </div>
+                        </div>
                       </div>
-                    </Group>
-                    <Group gap="xs">
-                      <Button size="xs" variant="default" onClick={() => fileInputRef.current?.click()}>
-                        选择图片
-                      </Button>
-                      {pushImageDataURL && (
-                        <Button size="xs" variant="subtle" color="gray" onClick={() => { setPushImageDataURL(''); setPushImageName('') }}>
-                          清除
-                        </Button>
-                      )}
-                    </Group>
-                  </div>
-                  <TextInput
-                    size="xs"
-                    label="附带说明文字（可选）"
-                    value={pushCaption}
-                    onChange={(e) => setPushCaption(e.currentTarget.value)}
-                  />
-                </>
-              )}
-
-              {(pushMode === 'image' || pushMode === 'file') && (
-                <>
-                  <div className="imb-dropzone">
-                    <Group gap="sm">
-                      {pushMode === 'image' && pushImageDataURL && <img src={pushImageDataURL} alt="预览" className="imb-preview-thumb" />}
-                      <div>
-                        <Text size="xs" fw={500}>
-                          {pushImageName
-                            ? `已选${pushMode === 'image' ? '图片' : '文件'}：${pushImageName}`
-                            : `选择要发送到微信 / 钉钉 / Telegram 的本地${pushMode === 'image' ? '图片' : '文件'}`}
-                        </Text>
-                        <Text size="xs" c="dimmed">微信通道将自动执行 AES-128-ECB 加密上传至腾讯 CDN</Text>
+                      <div style={{ display: 'flex', gap: 6 }}>
+                        <button
+                          type="button"
+                          className="imb-btn imb-btn--keycap imb-btn--sm"
+                          onClick={() => fileInputRef.current?.click()}
+                        >
+                          {pushMode === 'image' ? '选择本地图片' : '选择本地文件'}
+                        </button>
+                        {pushImageName && (
+                          <button
+                            type="button"
+                            className="imb-btn imb-btn--danger-ghost imb-btn--sm"
+                            onClick={() => {
+                              setPushImageDataURL('')
+                              setPushImageName('')
+                            }}
+                          >
+                            清除
+                          </button>
+                        )}
                       </div>
-                    </Group>
-                    <Button size="xs" variant="default" onClick={() => fileInputRef.current?.click()}>
-                      {pushMode === 'image' ? '选择本地图片' : '选择本地文件'}
-                    </Button>
-                  </div>
-                  <TextInput
-                    size="xs"
-                    label="附带说明文字（可选）"
-                    placeholder="例如：这是刚导出的文件 / 截图"
-                    value={pushCaption}
-                    onChange={(e) => setPushCaption(e.currentTarget.value)}
-                  />
-                </>
-              )}
-
-              {pushMode === 'text' && (
-                <Textarea
-                  size="xs"
-                  label="消息内容"
-                  minRows={3}
-                  placeholder="输入要推送给手机的消息文本..."
-                  value={pushText}
-                  onChange={(e) => setPushText(e.currentTarget.value)}
-                />
-              )}
-
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept={pushMode === 'file' ? undefined : 'image/*'}
-                style={{ display: 'none' }}
-                onChange={(e) => {
-                  void handlePickImage(e.currentTarget.files?.[0] || null)
-                  e.currentTarget.value = ''
-                }}
-              />
-
-              <Group justify="space-between" align="center">
-                <Text size="xs" c="dimmed">
-                  Agent 命令行：<Code>astrorder-agent ext call im-bridge send_image / send_file</Code>
-                </Text>
-                <Button
-                  size="xs"
-                  color="teal"
-                  leftSection={<SendIcon size={14} />}
-                  loading={busyKey === 'quick-push'}
-                  onClick={() => void handleQuickPush()}
-                >
-                  立即发送
-                </Button>
-              </Group>
-
-              {lastPushResult && (
-                <Alert
-                  color={lastPushResult.ok ? 'teal' : lastPushResult.queued ? 'yellow' : 'red'}
-                  variant="light"
-                  title={lastPushResult.ok ? '已成功送达' : lastPushResult.queued ? '已加入待发队列' : '推送失败'}
-                >
-                  <Stack gap={4}>
-                    {lastPushResult.deliveries.map((d, idx) => (
-                      <Text key={idx} size="xs">
-                        [{channelName(d.channel)} → {d.target || '未配置'}] {d.ok ? (d.message || '成功') : (d.error || d.message)}
-                      </Text>
-                    ))}
-                    {lastPushResult.hint && <Text size="xs" fw={500}>{lastPushResult.hint}</Text>}
-                  </Stack>
-                </Alert>
-              )}
-            </section>
-
-            {/* Routing & Notification Policy */}
-            <section className="imb-card">
-              <div className="imb-card-head">
-                <div>
-                  <Text fw={600} size="sm">会话路由与主动提醒策略</Text>
-                  <Text size="xs" c="dimmed">在 IM 里直接发消息即可与星序会话双向对话（支持 /sessions 与 /use 切换）</Text>
-                </div>
-              </div>
-
-              <Select
-                size="xs"
-                label="默认推送通道"
-                value={defaultPushChannel}
-                onChange={(v) => setDefaultPushChannel(v || '')}
-                data={[
-                  { value: '', label: '自动选择首个在线通道' },
-                  { value: 'wechat', label: '微信（官方 iLink Bot）' },
-                  { value: 'dingtalk', label: '钉钉（Stream 机器人）' },
-                  { value: 'telegram', label: 'Telegram Bot' },
-                  { value: 'all', label: '广播到全部已连接通道' },
-                ]}
-              />
-
-              <Select
-                size="xs"
-                label="默认接收会话（未单独绑定聊天时路由到此会话）"
-                placeholder="可留空，用户可在聊天内发送 /sessions 选择"
-                clearable
-                searchable
-                value={defaultSessionKey || null}
-                onChange={(v) => setDefaultSessionKey(v || '')}
-                data={sessionSelectData}
-              />
-
-              <Divider />
-
-              <Switch
-                size="xs"
-                label="Agent 回复中包含本地图片时自动转推为 IM 原图"
-                checked={autoForwardImages}
-                onChange={(e) => setAutoForwardImages(e.currentTarget.checked)}
-              />
-              <Switch
-                size="xs"
-                label="全局推送：Agent 操作等待审批时提醒我"
-                checked={forwardApprovals}
-                onChange={(e) => setForwardApprovals(e.currentTarget.checked)}
-              />
-              <Switch
-                size="xs"
-                label="全局推送：任意会话任务完成时提醒我"
-                checked={forwardCompletions}
-                onChange={(e) => setForwardCompletions(e.currentTarget.checked)}
-              />
-              <Switch
-                size="xs"
-                label="全局推送：任意会话任务异常/失败时提醒我"
-                checked={forwardFailures}
-                onChange={(e) => setForwardFailures(e.currentTarget.checked)}
-              />
-
-              <Group justify="flex-end" mt="auto">
-                <Button size="xs" variant="light" loading={busyKey === 'settings-save'} onClick={() => void handleSaveSettings()}>
-                  保存路由与提醒策略
-                </Button>
-              </Group>
-            </section>
-          </div>
-
-          {/* 3. Bindings + Recent Logs */}
-          <div className="imb-split-grid">
-            <section className="imb-card">
-              <div className="imb-card-head">
-                <div>
-                  <Text fw={600} size="sm">IM 聊天 ↔ 星序会话绑定</Text>
-                  <Text size="xs" c="dimmed">为不同聊天窗口固定绑定特定项目会话</Text>
-                </div>
-                <Badge size="xs" variant="light" color="gray">{overview?.bindings?.length || 0} 条</Badge>
-              </div>
-
-              <Group align="flex-end" gap="xs" wrap="wrap">
-                <Select
-                  size="xs"
-                  label="通道"
-                  style={{ width: 110 }}
-                  value={bindChannel}
-                  onChange={(v) => setBindChannel(v || 'wechat')}
-                  data={[
-                    { value: 'wechat', label: '微信' },
-                    { value: 'dingtalk', label: '钉钉' },
-                    { value: 'telegram', label: 'Telegram' },
-                  ]}
-                />
-                <TextInput
-                  size="xs"
-                  label="聊天 / 用户 ID"
-                  style={{ flex: 1, minWidth: 150 }}
-                  placeholder="可从下方已识别目标复制"
-                  value={bindTarget}
-                  onChange={(e) => setBindTarget(e.currentTarget.value)}
-                />
-                <Select
-                  size="xs"
-                  label="绑定会话"
-                  style={{ flex: 1.2, minWidth: 180 }}
-                  searchable
-                  value={bindSessionKey || null}
-                  onChange={(v) => setBindSessionKey(v || '')}
-                  data={sessionSelectData}
-                />
-                <Button size="xs" variant="light" loading={busyKey === 'bind-add'} onClick={() => void handleAddBinding()}>
-                  绑定
-                </Button>
-              </Group>
-
-              {(overview?.bindings?.length || 0) === 0 ? (
-                <Text size="xs" c="dimmed">暂无独立绑定。也可直接在微信/钉钉/Telegram 发送 <Code>/sessions</Code> 和 <Code>/use 1</Code> 绑定。</Text>
-              ) : (
-                <Stack gap={6}>
-                  {overview?.bindings.map((b) => (
-                    <div key={b.key} className="imb-log-row">
-                      <div>
-                        <Group gap={6}>
-                          <Badge size="xs" variant="light">{channelName(b.channel)}</Badge>
-                          <Text size="xs" fw={600} className="imb-mono">{b.target_id}</Text>
-                        </Group>
-                        <Text size="xs" c="dimmed" mt={2}>
-                          → {b.session_title || b.session_key}
-                        </Text>
-                      </div>
-                      <Button
-                        size="compact-xs"
-                        variant="subtle"
-                        color="red"
-                        onClick={() => void handleDeleteBinding(b.key)}
-                      >
-                        解绑
-                      </Button>
                     </div>
-                  ))}
-                </Stack>
-              )}
-
-              {(overview?.targets?.length || 0) > 0 && (
-                <>
-                  <Divider label="已识别的联系目标（点击自动填入）" labelPosition="left" />
-                  <Group gap={6} wrap="wrap">
-                    {overview?.targets.slice(0, 8).map((t) => (
-                      <Badge
-                        key={`${t.channel}:${t.target_id}`}
-                        size="sm"
-                        variant="outline"
-                        style={{ cursor: 'pointer' }}
-                        onClick={() => {
-                          setPushChannel(t.channel as ChannelId)
-                          setPushTarget(t.target_id)
-                          setBindChannel(t.channel)
-                          setBindTarget(t.target_id)
-                        }}
-                      >
-                        {channelName(t.channel)}: {t.display_name || t.target_id}
-                      </Badge>
-                    ))}
-                  </Group>
-                </>
-              )}
-            </section>
-
-            <section className="imb-card">
-              <div className="imb-card-head">
-                <div>
-                  <Text fw={600} size="sm">最近收发与推送记录</Text>
-                  <Text size="xs" c="dimmed">展示二维码推送、图片直推与双向会话投递状态</Text>
-                </div>
-                {(overview?.recent_logs?.length || 0) > 0 && (
-                  <Button
-                    size="compact-xs"
-                    variant="subtle"
-                    color="gray"
-                    onClick={() =>
-                      void runAction('clear-logs', async () => {
-                        await api.clearLogs()
-                        await reload(true)
-                      })
-                    }
-                  >
-                    清空
-                  </Button>
+                    <div className="imb-field-block" style={{ marginTop: 12 }}>
+                      <label htmlFor={`${uid}-push-cap`} className="imb-field-label">
+                        附带说明文字（可选）
+                      </label>
+                      <input
+                        id={`${uid}-push-cap`}
+                        type="text"
+                        className="imb-input"
+                        placeholder="例如：这是刚导出的文件 / 截图"
+                        value={pushCaption}
+                        onChange={(e) => setPushCaption(e.target.value)}
+                      />
+                    </div>
+                  </>
                 )}
-              </div>
 
-              {(overview?.recent_logs?.length || 0) === 0 ? (
-                <Text size="xs" c="dimmed">暂无收发记录。</Text>
-              ) : (
-                <Stack gap={6} style={{ maxHeight: 300, overflowY: 'auto' }}>
-                  {overview?.recent_logs.slice(0, 25).map((log) => (
-                    <div key={log.id} className="imb-log-row">
-                      <div style={{ minWidth: 0, flex: 1 }}>
-                        <Group gap={6} wrap="wrap">
-                          <Badge size="xs" variant="light" color={log.direction === 'outbound' ? 'teal' : 'blue'}>
-                            {log.direction === 'outbound' ? '发' : '收'}
-                          </Badge>
-                          <Badge size="xs" variant="outline">{channelName(log.channel)}</Badge>
-                          <Badge size="xs" variant="dot" color={log.status === 'ok' ? 'teal' : log.status === 'queued' ? 'yellow' : 'red'}>
-                            {log.kind}
-                          </Badge>
-                          <Text size="xs" c="dimmed" className="imb-mono">{formatTime(log.timestamp)}</Text>
-                        </Group>
-                        <Text size="xs" mt={4} lineClamp={2}>{log.summary}</Text>
-                        {log.error && <Text size="xs" c="red" mt={2}>{log.error}</Text>}
-                      </div>
+                {pushMode === 'text' && (
+                  <div className="imb-field-block" style={{ marginTop: 14 }}>
+                    <label htmlFor={`${uid}-push-text`} className="imb-field-label">
+                      消息内容
+                    </label>
+                    <textarea
+                      id={`${uid}-push-text`}
+                      rows={4}
+                      className="imb-textarea"
+                      placeholder="输入要推送给手机的消息文本..."
+                      value={pushText}
+                      onChange={(e) => setPushText(e.target.value)}
+                    />
+                  </div>
+                )}
+
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept={pushMode === 'file' ? undefined : 'image/*'}
+                  style={{ display: 'none' }}
+                  onChange={(e) => {
+                    void handlePickImage(e.currentTarget.files?.[0] || null)
+                    e.currentTarget.value = ''
+                  }}
+                />
+
+                <div className="imb-card-footer">
+                  <span className="imb-footer-hint">
+                    <span>Agent 命令：</span>
+                    <code className="imb-cli-code">astrorder-agent ext call im-bridge send_image / send_file</code>
+                  </span>
+                  <button
+                    type="button"
+                    className="imb-btn imb-btn--primary"
+                    disabled={busyKey === 'quick-push'}
+                    onClick={() => void handleQuickPush()}
+                  >
+                    <SendIcon size={13} />
+                    <span>{busyKey === 'quick-push' ? '发送中...' : '立即发送'}</span>
+                  </button>
+                </div>
+
+                {lastPushResult && (
+                  <div
+                    className={`imb-result-box ${
+                      lastPushResult.ok
+                        ? 'imb-result-box--ok'
+                        : lastPushResult.queued
+                          ? 'imb-result-box--warn'
+                          : 'imb-result-box--error'
+                    }`}
+                  >
+                    <div style={{ fontWeight: 600 }}>
+                      {lastPushResult.ok ? '已成功送达' : lastPushResult.queued ? '已加入待发队列' : '推送失败'}
                     </div>
-                  ))}
-                </Stack>
-              )}
-            </section>
-          </div>
+                    {lastPushResult.deliveries.map((d, idx) => (
+                      <div key={idx}>
+                        [{channelName(d.channel)} → {d.target || '未配置'}]{' '}
+                        {d.ok ? d.message || '成功' : d.error || d.message}
+                      </div>
+                    ))}
+                    {lastPushResult.hint && <div style={{ fontWeight: 500 }}>{lastPushResult.hint}</div>}
+                  </div>
+                )}
+              </section>
+
+              {/* Right: Full Recent Logs */}
+              <section className="imb-card">
+                <div className="imb-card-header">
+                  <div className="imb-card-header-left">
+                    <span className="imb-accent-bar imb-accent-bar--sage" aria-hidden="true" />
+                    <div>
+                      <h2 className="imb-card-title">最近收发与推送记录</h2>
+                      <p className="imb-card-desc">展示二维码推送、图片文件直推与双向会话投递状态</p>
+                    </div>
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <span className="imb-pill imb-pill--mono">{logs.length} 条</span>
+                    {logs.length > 0 && (
+                      <button
+                        type="button"
+                        className="imb-btn imb-btn--keycap imb-btn--sm"
+                        disabled={busyKey === 'clear-logs'}
+                        onClick={() =>
+                          void runAction('clear-logs', async () => {
+                            await api.clearLogs()
+                            await reload(true)
+                          })
+                        }
+                      >
+                        清空
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {logs.length === 0 ? (
+                  <div className="imb-empty-note">暂无收发记录。</div>
+                ) : (
+                  <div className="imb-timeline imb-timeline--scroll">
+                    {logs.slice(0, 25).map((log) => (
+                      <div key={log.id} className="imb-activity-row">
+                        <span
+                          className={`imb-dir-badge ${
+                            log.direction === 'outbound' ? 'imb-dir-badge--out' : 'imb-dir-badge--in'
+                          }`}
+                        >
+                          {log.direction === 'outbound' ? '发' : '收'}
+                        </span>
+                        <div className="imb-activity-body">
+                          <div className="imb-activity-meta">
+                            <span className="imb-activity-channel">
+                              <span
+                                className={`imb-dot ${
+                                  log.status === 'ok'
+                                    ? 'imb-dot--online'
+                                    : log.status === 'queued'
+                                      ? 'imb-dot--warn'
+                                      : 'imb-dot--error'
+                                }`}
+                              />
+                              <span className={channelTagClass(log.channel)}>{channelName(log.channel)}</span>
+                              <span style={{ fontFamily: 'var(--imb-mono)' }}>{log.kind}</span>
+                            </span>
+                            <span className="imb-activity-time">{formatTime(log.timestamp)}</span>
+                          </div>
+                          <p className="imb-activity-summary">{log.summary}</p>
+                          {log.error && <p className="imb-activity-error">{log.error}</p>}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+            </div>
+          )}
         </div>
       </div>
     </div>

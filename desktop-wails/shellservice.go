@@ -64,6 +64,7 @@ type ShellService struct {
 	preview        *PreviewService
 	meetingCapsule *MeetingCapsuleService
 	statistics     *StatisticsView
+	webAI          *WebAIViewPool
 	opMu           sync.Mutex
 	isPackaged     bool
 	refreshTray    func()
@@ -103,6 +104,9 @@ func (s *ShellService) Maximize() bool {
 func (s *ShellService) Close() {
 	if s.preview != nil {
 		s.preview.close()
+	}
+	if s.webAI != nil {
+		s.webAI.hide("")
 	}
 	if s.window != nil {
 		s.window.Hide()

@@ -21,6 +21,23 @@ func TestTaskbarReceivesSmallIconWhenFrameworkSetsLargeIcon(t *testing.T) {
 	if options.WndProcInterceptor == nil {
 		t.Fatal("taskbar small icon binding is missing")
 	}
+	wantArgs := map[string]bool{
+		"--disable-quic":                          false,
+		"--disable-background-timer-throttling":   false,
+		"--disable-renderer-backgrounding":        false,
+		"--disable-backgrounding-occluded-windows": false,
+		"--enable-gpu-rasterization":              false,
+	}
+	for _, arg := range options.AdditionalBrowserArgs {
+		if _, ok := wantArgs[arg]; ok {
+			wantArgs[arg] = true
+		}
+	}
+	for arg, found := range wantArgs {
+		if !found {
+			t.Fatalf("missing WebView2 performance flag %q in AdditionalBrowserArgs", arg)
+		}
+	}
 	instance := w32.GetModuleHandle("")
 	class := w32.MustStringToUTF16Ptr("AstrorderTaskbarIconRegression")
 	wc := w32.WNDCLASSEX{}

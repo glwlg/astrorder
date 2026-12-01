@@ -1,4 +1,5 @@
 import { getBackendWsHost, getWsProtocol } from '../../desktop/adapter'
+import { resolveWsAuthToken } from '../../api/client'
 
 export interface LocalVoiceStreamController {
   stop: () => void
@@ -11,10 +12,12 @@ export interface LocalVoiceStreamCallbacks {
   onError: (message: string) => void
 }
 
-export function buildLocalVoiceStreamUrl(): string {
+export function buildLocalVoiceStreamUrl(tokenOverride?: string | null): string {
   const protocol = getWsProtocol()
-  let token: string | null = null
-  try { token = localStorage.getItem('astrorder:token') } catch {}
+  let token: string | null = tokenOverride ?? null
+  if (tokenOverride === undefined) {
+    try { token = localStorage.getItem('astrorder:token') } catch {}
+  }
   const query = token ? `?token=${encodeURIComponent(token)}` : ''
   return `${protocol}//${getBackendWsHost()}/api/v1/audio/local-stream${query}`
 }
@@ -49,7 +52,8 @@ export async function startLocalVoiceStream(
   const AudioContextClass = window.AudioContext || (window as typeof window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
   if (!AudioContextClass || typeof WebSocket === 'undefined') throw new Error('当前浏览器不支持本地流式听写。')
 
-  const socket = new WebSocket(buildLocalVoiceStreamUrl())
+  const wsToken = await resolveWsAuthToken()
+  const socket = new WebSocket(buildLocalVoiceStreamUrl(wsToken))
   socket.binaryType = 'arraybuffer'
   const context = new AudioContextClass()
   const source = context.createMediaStreamSource(media)

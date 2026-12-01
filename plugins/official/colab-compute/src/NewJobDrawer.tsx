@@ -131,6 +131,8 @@ export function NewJobDrawer({
     if (!opened) return
     setMaxWaitMinutes(settings.max_wait_minutes)
     setIdleMinutes(settings.idle_release_minutes)
+    setAutoStop(Boolean(settings.auto_stop_on_complete))
+    setRelayProtected(!settings.auto_stop_on_complete)
     if (runtimes.length > 0) {
       setGpuSource('reuse')
       setReuseEndpoint((prev) =>
@@ -386,7 +388,7 @@ export function NewJobDrawer({
             <span style={{ fontWeight: 650, fontSize: 15 }}>新建 Agent 算力任务</span>
           </div>
           <Text size="xs" c="dimmed" mt={2}>
-            只需选好目标模型与需求，星序自动抢卡、执行、回传产物并关机止损
+            只需选好目标模型与需求，星序自动抢卡、挂载 Drive 缓存、执行并回传产物（默认不自动释放，支持多 Bot 接力复用）
           </Text>
         </div>
       }

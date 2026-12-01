@@ -258,8 +258,10 @@ export function OnboardingWizard({
   const [showMoreEngines, setShowMoreEngines] = useState(false)
   const [installJob, setInstallJob] = useState<ToolchainInstallJob | null>(null)
   const [installing, setInstalling] = useState(false)
+  const [cancellingInstall, setCancellingInstall] = useState(false)
   const [activatingDaemon, setActivatingDaemon] = useState(false)
   const installPollRef = useRef<number | null>(null)
+  const installLogRef = useRef<HTMLDivElement | null>(null)
 
   // Step 3: OAuth login, API Key & Model selection
   const [useCustomKey, setUseCustomKey] = useState(false)
@@ -554,6 +556,38 @@ export function OnboardingWizard({
       })
     }
   }
+
+  const handleCancelInstall = async () => {
+    if (!installJob?.id || cancellingInstall) return
+    setCancellingInstall(true)
+    try {
+      const updated = await api.cancelToolchainInstallJob(installJob.id)
+      setInstallJob(updated)
+      if (installPollRef.current !== null) {
+        window.clearInterval(installPollRef.current)
+        installPollRef.current = null
+      }
+      setInstalling(false)
+      notifications.show({
+        color: 'yellow',
+        message: '已取消当前安装任务，可随时重新点击安装',
+      })
+    } catch (error) {
+      notifications.show({
+        color: 'red',
+        message: error instanceof Error ? error.message : '取消安装失败',
+      })
+    } finally {
+      setCancellingInstall(false)
+    }
+  }
+
+  useEffect(() => {
+    const el = installLogRef.current
+    if (el) {
+      el.scrollTop = el.scrollHeight
+    }
+  }, [installJob?.log])
 
   const handleActivateDaemon = async () => {
     if (activatingDaemon) return
@@ -1260,19 +1294,31 @@ export function OnboardingWizard({
             {/* Install action & live progress when chosen engine is not installed yet */}
             {!loadingToolchain && selectedEngine && !selectedEngine.installed && (
               <Stack gap="xs">
-                <Group justify="space-between" align="center">
+                <Group justify="space-between" align="center" wrap="wrap" gap="xs">
                   <Text size="xs" c="dimmed">
                     将自动安装 {selectedEngine.name} 及其所需运行环境
                   </Text>
-                  <Button
-                    size="xs"
-                    color="dark"
-                    leftSection={installing ? <IconLoader2 size={14} className="astrorder-spin" /> : <IconDownload size={14} />}
-                    loading={installing}
-                    onClick={() => void handleInstallSelectedEngine()}
-                  >
-                    {installing ? '正在安装…' : `一键安装 ${selectedEngine.name}`}
-                  </Button>
+                  <Group gap="xs" wrap="nowrap">
+                    {installing && installJob?.id && (
+                      <Button
+                        size="xs"
+                        variant="default"
+                        loading={cancellingInstall}
+                        onClick={() => void handleCancelInstall()}
+                      >
+                        取消安装
+                      </Button>
+                    )}
+                    <Button
+                      size="xs"
+                      color="dark"
+                      leftSection={installing ? <IconLoader2 size={14} className="astrorder-spin" /> : <IconDownload size={14} />}
+                      loading={installing}
+                      onClick={() => void handleInstallSelectedEngine()}
+                    >
+                      {installing ? '正在安装…' : `一键安装 ${selectedEngine.name}`}
+                    </Button>
+                  </Group>
                 </Group>
                 {installJob && (
                   <Stack gap={6}>
@@ -1280,7 +1326,9 @@ export function OnboardingWizard({
                       {installJob.detail || (installJob.status === 'running' ? '正在执行安装步骤…' : installJob.status)}
                     </Text>
                     {installJob.log && (
-                      <div className="obw-install-log">{installJob.log.slice(-1800)}</div>
+                      <div className="obw-install-log" ref={installLogRef}>
+                        {installJob.log.slice(-3000)}
+                      </div>
                     )}
                   </Stack>
                 )}

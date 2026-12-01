@@ -5,6 +5,7 @@ import { Navigate, Route, Routes, useLocation, useNavigate, useParams } from 're
 import { useMediaQuery } from '@mantine/hooks'
 import { useQueryClient } from '@tanstack/react-query'
 import { ApiError } from '../api/client'
+import { isDesktopEnvironment } from '../desktop/adapter'
 import { AuthPage } from '../components/AuthPage'
 import { DesktopTitleBar } from '../components/DesktopTitleBar'
 import { AppShellLayout } from './AppShellLayout'
@@ -400,7 +401,9 @@ export default function App() {
   useShortcutHandlers({ refresh: () => window.location.reload() }, true)
 
   const body = (() => {
-    if (auth.isLoading) return <LoadingPage label="正在检查登录状态…" />
+    if (auth.isLoading) {
+      return <LoadingPage label={isDesktopEnvironment() ? '正在启动本机星序服务…' : '正在检查登录状态…'} />
+    }
 
     // Handle /auth/qr and /auth/qr/scan routes after auth check, before bootstrap
     if (location.pathname === '/auth/qr') {

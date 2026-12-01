@@ -117,6 +117,7 @@ var registeredRoutes = []registeredRoute{
 	{Registration: Registration{Kind: KindHTTP, Method: http.MethodPost, Path: "/api/v1/auth/session", Auth: AuthPublic, Ownership: OwnershipGo}, serve: serveAuthSession},
 	{Registration: Registration{Kind: KindHTTP, Method: http.MethodGet, Path: "/api/v1/auth/session", Auth: AuthPublic, Ownership: OwnershipGo}, serve: serveAuthSession},
 	{Registration: Registration{Kind: KindHTTP, Method: http.MethodDelete, Path: "/api/v1/auth/session", Auth: AuthPublic, Ownership: OwnershipGo}, serve: serveAuthSession},
+	{Registration: Registration{Kind: KindHTTP, Method: http.MethodPost, Path: "/api/v1/auth/ws-ticket", Auth: AuthBrowser, Ownership: OwnershipGo}, serve: serveAuthWSTicket},
 	{Registration: Registration{Kind: KindHTTP, Method: http.MethodPost, Path: "/api/v1/auth/qr/create", Auth: AuthPublic, Ownership: OwnershipGo}, serve: serveQRLogin},
 	{Registration: Registration{Kind: KindHTTP, Method: http.MethodPost, Path: "/api/v1/auth/qr/poll", Auth: AuthPublic, Ownership: OwnershipGo}, serve: serveQRLogin},
 	{Registration: Registration{Kind: KindHTTP, Method: http.MethodPost, Path: "/api/v1/auth/qr/inspect", Auth: AuthBrowser, Ownership: OwnershipGo}, serve: serveQRLogin},
@@ -1252,6 +1253,27 @@ func serveHealth(_ *api, response http.ResponseWriter, _ *http.Request) {
 
 func serveAuthSession(app *api, response http.ResponseWriter, request *http.Request) {
 	app.serveAuthSession(response, request)
+}
+
+func serveAuthWSTicket(app *api, response http.ResponseWriter, request *http.Request) {
+	app.serveAuthWSTicket(response, request)
+}
+
+func (a *api) serveAuthWSTicket(response http.ResponseWriter, request *http.Request) {
+	if failure := a.auth.AuthorizeBrowser(request); failure != nil {
+		writeAuthError(response, failure)
+		return
+	}
+	ticket, expiresIn, err := a.auth.IssueWSTicket()
+	if err != nil {
+		writeJSONError(response, http.StatusServiceUnavailable, err.Error())
+		return
+	}
+	response.Header().Set("Cache-Control", "no-store")
+	writeJSON(response, http.StatusOK, map[string]any{
+		"ticket":     ticket,
+		"expires_in": expiresIn,
+	})
 }
 
 func serveDesktopShutdown(app *api, response http.ResponseWriter, request *http.Request) {

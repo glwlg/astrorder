@@ -3,12 +3,17 @@ package auth
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/subtle"
+	"encoding/hex"
+	"errors"
 	"net"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"astrorder.dev/app-server/internal/config"
 )
@@ -51,15 +56,86 @@ type Error struct {
 
 func (e *Error) Error() string { return e.Detail }
 
-// Authenticator is immutable and safe for concurrent use when its injected
-// lookup is safe for concurrent use.
+// Authenticator is safe for concurrent use when its injected lookup is safe for
+// concurrent use.
 type Authenticator struct {
-	config config.Config
-	lookup DynamicOriginLookup
+	config    config.Config
+	lookup    DynamicOriginLookup
+	wsMu      sync.Mutex
+	wsTickets map[string]time.Time
 }
 
+const (
+	wsTicketTTLSeconds = 60
+	wsTicketMaxEntries = 256
+)
+
 func New(cfg config.Config, lookup DynamicOriginLookup) *Authenticator {
-	return &Authenticator{config: cfg, lookup: lookup}
+	return &Authenticator{
+		config:    cfg,
+		lookup:    lookup,
+		wsTickets: make(map[string]time.Time),
+	}
+}
+
+// IssueWSTicket creates a short-lived, single-use ticket scoped strictly to
+// browser WebSocket upgrades (never accepted by REST AuthorizeBrowser).
+func (a *Authenticator) IssueWSTicket() (string, int, error) {
+	if a.config.BrowserSecret == "" {
+		return "", 0, errors.New("Authentication is not configured")
+	}
+	var raw [32]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", 0, err
+	}
+	ticket := hex.EncodeToString(raw[:])
+	now := time.Now()
+	expiresAt := now.Add(wsTicketTTLSeconds * time.Second)
+
+	a.wsMu.Lock()
+	defer a.wsMu.Unlock()
+	if a.wsTickets == nil {
+		a.wsTickets = make(map[string]time.Time)
+	}
+	for existing, exp := range a.wsTickets {
+		if !now.Before(exp) {
+			delete(a.wsTickets, existing)
+		}
+	}
+	for len(a.wsTickets) >= wsTicketMaxEntries {
+		var oldestKey string
+		var oldestExp time.Time
+		for existing, exp := range a.wsTickets {
+			if oldestKey == "" || exp.Before(oldestExp) {
+				oldestKey = existing
+				oldestExp = exp
+			}
+		}
+		if oldestKey == "" {
+			break
+		}
+		delete(a.wsTickets, oldestKey)
+	}
+	a.wsTickets[ticket] = expiresAt
+	return ticket, wsTicketTTLSeconds, nil
+}
+
+func (a *Authenticator) consumeWSTicket(ticket string) bool {
+	if len(ticket) != 64 {
+		return false
+	}
+	now := time.Now()
+	a.wsMu.Lock()
+	defer a.wsMu.Unlock()
+	if a.wsTickets == nil {
+		return false
+	}
+	exp, ok := a.wsTickets[ticket]
+	if !ok {
+		return false
+	}
+	delete(a.wsTickets, ticket)
+	return now.Before(exp)
 }
 
 func (a *Authenticator) AuthorizeBrowser(request *http.Request) *Error {
@@ -73,6 +149,26 @@ func (a *Authenticator) AuthorizeBrowser(request *http.Request) *Error {
 		return &Error{Status: http.StatusUnauthorized, Detail: "Authentication required"}
 	}
 	return nil
+}
+
+// AuthorizeBrowserWebSocket validates browser WebSocket upgrades via standard
+// cookie/Bearer/query credentials or a short-lived single-use WS ticket issued
+// by POST /api/v1/auth/ws-ticket.
+func (a *Authenticator) AuthorizeBrowserWebSocket(request *http.Request) *Error {
+	if a.config.BrowserSecret == "" {
+		return &Error{Status: http.StatusServiceUnavailable, Detail: "Authentication is not configured"}
+	}
+	if !a.IsAllowedOrigin(request.Context(), request.Header.Get("Origin"), request.Host) {
+		return &Error{Status: http.StatusForbidden, Detail: "Origin is not allowed"}
+	}
+	if matches(requestToken(request), a.config.BrowserSecret) {
+		return nil
+	}
+	q := request.URL.Query()
+	if a.consumeWSTicket(q.Get("token")) || a.consumeWSTicket(q.Get("ticket")) {
+		return nil
+	}
+	return &Error{Status: http.StatusUnauthorized, Detail: "Authentication required"}
 }
 
 // AuthorizeConnector accepts only a connector Bearer credential and validates

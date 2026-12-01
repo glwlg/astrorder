@@ -72,7 +72,11 @@ func main() {
 	}
 
 	startupErr := preparePackaged(&cfg, ctl)
-	handler, err := assetHandler(cfg)
+	var tokenProvider desktopTokenProvider
+	if cfg.Packaged && ctl != nil {
+		tokenProvider = newCachedDesktopTokenProvider(ctl)
+	}
+	handler, err := assetHandlerWithAuth(cfg, tokenProvider)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -96,6 +100,7 @@ func main() {
 	service.preview = &PreviewService{shell: service}
 	service.meetingCapsule = &MeetingCapsuleService{shell: service}
 	service.statistics = &StatisticsView{shell: service}
+	service.webAI = &WebAIViewPool{shell: service}
 	var quitting atomic.Bool
 	service.quitting = &quitting
 	windowsOptions, err := desktopWindowsOptions(filepath.Join(cfg.StateDir, "webview2"))
@@ -115,6 +120,11 @@ func main() {
 		Assets:  application.AssetOptions{Handler: handler, DisableLogging: true},
 		Windows: windowsOptions,
 		Mac:     desktopMacOptions(),
+		RawMessageHandler: func(win application.Window, message string, _ *application.OriginInfo) {
+			if service.webAI != nil {
+				service.webAI.handleRawMessage(win, message)
+			}
+		},
 		SingleInstance: &application.SingleInstanceOptions{
 			UniqueID: fmt.Sprintf("com.astrorder.desktop.%x", sha256.Sum256([]byte(strings.ToLower(cfg.StateDir)))),
 			OnSecondInstanceLaunch: func(data application.SecondInstanceData) {

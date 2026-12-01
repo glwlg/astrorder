@@ -5,6 +5,7 @@ import {
   SearchGlassIcon,
   SidebarSimpleIcon,
   SlidersHorizontalIcon,
+  SparkleIcon,
   SquaresFourIcon,
 } from '../../components/workbenchIcons'
 import { ActionIcon, Button, Drawer, Group, Modal, Stack, Switch, Text, TextInput, Tooltip } from '@mantine/core'
@@ -673,6 +674,24 @@ function ChatPageBody() {
                     onClick={toggleChanges}
                   >
                     <SquaresFourIcon size={22} weight={changesOpened ? 'duotone' : 'regular'} aria-hidden="true" />
+                  </ActionIcon>
+                </Tooltip>
+                <Tooltip label="AI 网页台（ChatGPT · Gemini · Grok · NotebookLM）" position="bottom">
+                  <ActionIcon
+                    className="chat-webai-toggle"
+                    variant="subtle"
+                    aria-label="打开 AI 网页台"
+                    onClick={() => {
+                      const sidecar = useSidecarStore.getState()
+                      const webAiTabId = `webai:${selected.id}`
+                      if (sidecar.isOpen && sidecar.activeTabId === webAiTabId) {
+                        setSidecarOpen(false)
+                      } else {
+                        sidecar.openWebAI(selected.id, selected.agent_id, undefined, selected.connection_id || undefined)
+                      }
+                    }}
+                  >
+                    <SparkleIcon size={21} aria-hidden="true" />
                   </ActionIcon>
                 </Tooltip>
                 <Tooltip label={showRightPanel ? '收起工作台侧边栏' : '展开工作台侧边栏'} position="bottom">

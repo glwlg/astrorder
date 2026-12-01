@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -173,5 +174,73 @@ func TestOpenExternalRejectsNonWebURLs(t *testing.T) {
 		if err := s.OpenExternal(target); err == nil || !strings.Contains(err.Error(), "refusing") {
 			t.Errorf("accepted %q: %v", target, err)
 		}
+	}
+}
+
+func TestPackagedAssetsAutoAuthenticateLocalWebviewAndRespectLogout(t *testing.T) {
+	var seenAuth []string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenAuth = append(seenAuth, r.Method+" "+r.URL.Path+"="+r.Header.Get("Authorization"))
+		if r.URL.Path == "/api/v1/auth/session" && r.Method == http.MethodGet && r.Header.Get("Authorization") == "Bearer local-secret" {
+			http.SetCookie(w, &http.Cookie{Name: "astrorder_session", Value: "local-secret", Path: "/", HttpOnly: true})
+			_, _ = w.Write([]byte(`{"authenticated":true}`))
+			return
+		}
+		if r.URL.Path == "/api/v1/auth/session" && r.Method == http.MethodDelete {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer upstream.Close()
+	target, err := url.Parse(upstream.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	calls := 0
+	provider := func(context.Context) (string, error) {
+		calls++
+		return "local-secret", nil
+	}
+	handler, err := assetHandlerWithAuth(Config{Backend: target, Packaged: true}, provider)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Fresh install GET /api/v1/auth/session auto-injects Bearer auth and gets cookie.
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/auth/session", nil))
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"authenticated":true`) {
+		t.Fatalf("fresh auto-auth failed: %d %s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Header().Get("Set-Cookie"), "astrorder_session=local-secret") {
+		t.Fatalf("missing minted HttpOnly session cookie: %q", w.Header().Get("Set-Cookie"))
+	}
+
+	// 2. Explicit logout disables auto-injection on subsequent GET /api/v1/auth/session.
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodDelete, "/api/v1/auth/session", nil))
+	if w.Code != http.StatusNoContent {
+		t.Fatalf("logout status = %d", w.Code)
+	}
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/auth/session", nil))
+	if got := seenAuth[len(seenAuth)-1]; got != "GET /api/v1/auth/session=" {
+		t.Fatalf("expected no auto-auth after explicit logout, got %q", got)
+	}
+
+	// 3. Dev mode (Packaged: false) must never inject credentials.
+	devHandler, err := assetHandlerWithAuth(Config{Backend: target, Packaged: false}, provider)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w = httptest.NewRecorder()
+	devHandler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/auth/session", nil))
+	if got := seenAuth[len(seenAuth)-1]; got != "GET /api/v1/auth/session=" {
+		t.Fatalf("dev mode unexpectedly injected auth: %q", got)
+	}
+	if calls == 0 {
+		t.Fatal("expected packaged token provider to be called")
 	}
 }

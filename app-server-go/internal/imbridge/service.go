@@ -468,6 +468,54 @@ func (s *Service) ShareTargets(ctx context.Context) []ShareTarget {
 	return targets
 }
 
+// BoundSessionKeys returns the sorted, deduplicated agent_id::session_id keys
+// currently bound to an enabled IM channel (explicit chat bindings, active reply
+// routes, and the fallback default session when at least one channel is enabled).
+func (s *Service) BoundSessionKeys() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.pluginEnabled {
+		return []string{}
+	}
+	channelEnabled := map[string]bool{
+		ChannelWeChat:   s.config.WeChat.Enabled,
+		ChannelDingTalk: s.config.DingTalk.Enabled,
+		ChannelTelegram: s.config.Telegram.Enabled,
+	}
+	anyEnabled := channelEnabled[ChannelWeChat] || channelEnabled[ChannelDingTalk] || channelEnabled[ChannelTelegram]
+	if !anyEnabled {
+		return []string{}
+	}
+	seen := make(map[string]struct{}, len(s.bindings)+len(s.pendingReplies)+1)
+	for _, b := range s.bindings {
+		ch := strings.ToLower(strings.TrimSpace(b.Channel))
+		if !channelEnabled[ch] {
+			continue
+		}
+		if key := strings.TrimSpace(b.SessionKey); key != "" {
+			seen[key] = struct{}{}
+		}
+	}
+	for sKey, route := range s.pendingReplies {
+		ch := strings.ToLower(strings.TrimSpace(route.Channel))
+		if !channelEnabled[ch] || time.Since(route.CreatedAt) > pendingReplyTTL {
+			continue
+		}
+		if key := strings.TrimSpace(sKey); key != "" {
+			seen[key] = struct{}{}
+		}
+	}
+	if def := strings.TrimSpace(s.config.Settings.DefaultSessionKey); def != "" {
+		seen[def] = struct{}{}
+	}
+	out := make([]string, 0, len(seen))
+	for key := range seen {
+		out = append(out, key)
+	}
+	sort.Strings(out)
+	return out
+}
+
 // StatusPill returns a compact declarative pill payload for Astrorder's status bar.
 func (s *Service) StatusPill(ctx context.Context) pluginhost.DeclarativePillPayload {
 	ov := s.Overview(ctx)

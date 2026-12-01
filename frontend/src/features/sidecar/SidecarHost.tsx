@@ -65,6 +65,7 @@ const KEEP_ALIVE_HIDDEN_VIEWER_IDS = new Set<string>([
   'xterm-viewer',
   'browser-viewer',
   'sidechat-viewer',
+  'web-ai-viewer',
 ])
 const HIDDEN_TAB_UNMOUNT_GRACE_MS = 45_000
 
@@ -516,6 +517,12 @@ export function SidecarHost({
       .openSideChat(session.id, session.agent_id, displaySessionTitle(session), session.connection_id || undefined)
   }
 
+  const handleOpenWebAI = () => {
+    useSidecarStore
+      .getState()
+      .openWebAI(session.id, session.agent_id, undefined, session.connection_id || undefined)
+  }
+
   const handleOpenBlackboard = () => {
     useSidecarStore.getState().openBlackboard(session.id, session.agent_id, session.connection_id || undefined)
   }
@@ -654,6 +661,7 @@ export function SidecarHost({
             onOpenFileTree={fileTreeEnabled ? handleOpenFileTree : undefined}
             onOpenTerminal={!isOfficeMode && terminalEnabled ? handleOpenTerminal : undefined}
             onOpenBrowser={browserEnabled ? handleOpenBrowser : undefined}
+            onOpenWebAI={handleOpenWebAI}
             onOpenDatabase={!isOfficeMode && hasDatabaseTool ? handleOpenDatabase : undefined}
             onOpenSideChat={sideChatEnabled ? handleOpenSideChat : undefined}
             onOpenAgentGraph={!isOfficeMode && agentGraphEnabled ? handleOpenAgentGraph : undefined}

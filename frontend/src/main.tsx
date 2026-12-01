@@ -29,6 +29,7 @@ import { applyThemePalette, readStoredThemePalette } from './themeAccent'
 import { theme } from './theme'
 import { startClientPerf } from './perf/clientPerf'
 import { registerSW } from 'virtual:pwa-register'
+import { isAutoReloadOnPwaUpdatePending, registerPwaUpdateTrigger } from './desktop/pwaUpdate'
 
 installPluginRuntimeBridge()
 applyThemePalette(readStoredThemePalette(), { persistLocal: false })
@@ -124,12 +125,20 @@ if (import.meta.env.PROD) {
   }
   if (hadController && navigator.serviceWorker) {
     navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (isAutoReloadOnPwaUpdatePending()) {
+        window.location.reload()
+        return
+      }
       showUpdateNotification(() => window.location.reload())
     })
   }
   const updateSW = registerSW({
     immediate: true,
     onNeedRefresh() {
+      if (isAutoReloadOnPwaUpdatePending()) {
+        void updateSW(true)
+        return
+      }
       showUpdateNotification(() => {
         void updateSW(true)
       })
@@ -145,6 +154,7 @@ if (import.meta.env.PROD) {
       window.addEventListener('online', checkUpdate)
     },
   })
+  registerPwaUpdateTrigger(updateSW)
 }
 
 

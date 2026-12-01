@@ -18,10 +18,10 @@ Use this installed skill's verified sibling executable: `<skill_dir>/scripts/ast
    - **MiniMax H3 / large video generation / >40GB VRAM models**: prioritize `G4,H100,A100` (`G4` is RTX PRO 6000 Blackwell 96GB at ~9.6 CU/h — best VRAM/CU value).
    - **Small models (<=14B inference, LoRA fine-tuning, Whisper, ComfyUI small workflows)**: prioritize `L4,A100,T4` (`L4` 24GB is ~2.0 CU/h and widely available).
 3. **Never write manual busy-wait retry loops**: Use `queue_job` once. Astrorder's built-in scheduler handles exponential backoff + jitter, priority fallback, off-peak scheduling, and **automatically wakes this session** once a GPU is acquired or the script finishes.
-4. **Respect Multi-Bot GPU Relay Protection (`relay_protected`)**:
-   - Check `relay_protected` on the active runtime in `colab status` (and any instructions in your handoff brief).
-   - If `relay_protected` is `true` (or the user plans to hand this scarce GPU to another Bot next), **do NOT call `colab stop`** when your task finishes — simply pull your output artifacts back to the workspace and report completion! (Even if called accidentally, Astrorder will block `stop` on relay-protected GPUs unless `force=true`.)
-   - Only call `colab stop` when the GPU is NOT relay-protected and the user asked for single-shot auto-stop.
+4. **Never auto-release GPUs by default (`relay_protected=true`, `auto_stop_on_complete=false`)**:
+   - Scarce GPUs (G4 / H100 / A100) are shared across multiple Bots via relay handoff and kept alive by Astrorder's 3-layer keep-alive.
+   - **By default, DO NOT call `colab stop` when finishing a task**, and do NOT write "完成后自动释放 GPU" into `queue_job` prompts — simply pull your output artifacts back to the workspace and report completion (including the live GPU `endpoint`) so the user can hand it to the next Bot or release manually.
+   - Only pass `auto_stop_on_complete=true` or call `colab stop` when the user **explicitly** instructs you in this conversation to release the GPU immediately upon completion.
 5. **Persist ALL models in Google Drive (never re-download!)**:
    - Every `queue_job` has `mount_drive=true` by default. Once a GPU is allocated, Astrorder **automatically mounts Google Drive** at `/content/drive` via Colab's official `dfs_ephemeral` credentials propagation and symlinks/exports:
      - `ASTRORDER_MODEL_CACHE` & `/content/models` → `/content/drive/MyDrive/astrorder-models`
@@ -49,23 +49,26 @@ astrorder-agent ext call colab-compute confirm_drive_auth --param endpoint="<END
 
 ### 2. Queue GPU Acquisition (Agent-Managed or One-Shot Auto-Stop Script)
 ```bash
-# Option A: Script mode (recommended for unattended MiniMax H3 / model runs: acquire -> run -> pull .mp4 -> auto-stop -> wake session)
+# Option A: Script mode (acquire -> run -> pull .mp4 -> keep GPU alive by default -> wake session)
 astrorder-agent ext call colab-compute queue_job \
   --param title="MiniMax H3 10s 产品开场视频" \
   --param template=minimax_h3 \
   --param gpu_priority="G4,H100,A100" \
   --param high_mem=true \
-  --param auto_stop_on_complete=true \
+  --param auto_stop_on_complete=false \
+  --param relay_protected=true \
   --param output_dir="output" \
   --param artifact_paths="/content/h3_output.mp4" \
   --param script="<python_script>"
 
-# Option B: Agent-managed mode (acquire GPU in background and wake this session once ready)
+# Option B: Agent-managed mode (acquire GPU in background, keep alive with 0 idle timeout, wake this session once ready)
 astrorder-agent ext call colab-compute queue_job \
   --param title="抢占 G4 交互式模型调试" \
   --param mode=agent_managed \
   --param gpu_priority="G4,A100,L4" \
-  --param idle_release_minutes=15
+  --param idle_release_minutes=0 \
+  --param auto_stop_on_complete=false \
+  --param relay_protected=true
 
 # Option C: Specialist Bot handoff (acquire GPU + mount Drive, then automatically dispatch to a specialist Bot with full prompt)
 astrorder-agent ext call colab-compute queue_job \
@@ -74,6 +77,13 @@ astrorder-agent ext call colab-compute queue_job \
   --param target_bot_id="video" \
   --param prompt="使用 MiniMax H3 生成 10s 1080p 宣传片片段并输出到工作区 output 目录" \
   --param gpu_priority="G4,H100,A100"
+
+# Option D: Adjust an already queued job in place (extend wait / set 0 for infinite wait / update GPU fallback chain / probe immediately)
+astrorder-agent ext call colab-compute update_job \
+  --param job_id="<JOB_ID>" \
+  --param max_wait_minutes=0 \
+  --param gpu_priority="G4,A100" \
+  --param probe_now=true
 ```
 
 ### 3. Execute Python / Shell Commands on an Active GPU (and Kernel Recovery)

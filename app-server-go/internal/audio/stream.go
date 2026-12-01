@@ -23,7 +23,7 @@ func (s *Service) handleLocalStream(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusServiceUnavailable, "Authentication is not configured")
 		return
 	}
-	if failure := s.authorizer.AuthorizeBrowser(r); failure != nil {
+	if failure := s.authorizer.AuthorizeBrowserWebSocket(r); failure != nil {
 		writeJSONError(w, failure.Status, failure.Detail)
 		return
 	}

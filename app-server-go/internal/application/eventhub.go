@@ -215,7 +215,7 @@ func (h *EventHub) subscribe() (chan *store.Event, func()) {
 // ServeWebSocket serves the /ws/v1/events subscription endpoint matching Python contract.
 func (h *EventHub) ServeWebSocket(response http.ResponseWriter, request *http.Request, authorizer *auth.Authenticator) {
 	if authorizer != nil {
-		if failure := authorizer.AuthorizeBrowser(request); failure != nil {
+		if failure := authorizer.AuthorizeBrowserWebSocket(request); failure != nil {
 			http.Error(response, failure.Detail, failure.Status)
 			return
 		}
