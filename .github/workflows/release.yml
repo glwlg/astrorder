@@ -82,9 +82,30 @@ jobs:
       - name: Install NSIS
         shell: pwsh
         run: |
-          if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {
-            choco install nsis -y --no-progress
+          function Find-Makensis {
+            $cmd = Get-Command makensis -ErrorAction SilentlyContinue
+            if ($cmd) { return $cmd.Source }
+            foreach ($p in @(
+              'C:\Program Files (x86)\NSIS\makensis.exe',
+              'C:\Program Files\NSIS\makensis.exe',
+              'C:\ProgramData\chocolatey\bin\makensis.exe'
+            )) {
+              if (Test-Path $p) { return $p }
+            }
+            return $null
           }
+          $nsisExe = Find-Makensis
+          if (-not $nsisExe) {
+            choco install nsis -y --no-progress
+            $nsisExe = Find-Makensis
+          }
+          if (-not $nsisExe) {
+            throw "makensis.exe not found after installing NSIS"
+          }
+          $nsisDir = Split-Path -Parent $nsisExe
+          Add-Content -Path $env:GITHUB_PATH -Value $nsisDir
+          Write-Host "Using NSIS at $nsisExe"
+          & $nsisExe /VERSION
       - name: Install frontend and plugin dependencies
         shell: pwsh
         run: |

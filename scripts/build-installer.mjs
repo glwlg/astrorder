@@ -18,8 +18,19 @@ const node = hasLocalNode ? path.join(nodeDir, 'node.exe') : process.execPath
 const npm = hasLocalNode ? path.join(nodeDir, 'node_modules', 'npm', 'bin', 'npm-cli.js') : (windows ? 'npm.cmd' : 'npm')
 const localWails = path.join(root, '.tools', 'wails', 'bin', 'wails3.exe')
 const wails = windows && existsSync(localWails) ? localWails : 'wails3'
-const localMakensis = path.join(root, '.tools', 'nsis', 'makensis.exe')
-const makensis = windows && existsSync(localMakensis) ? localMakensis : 'makensis'
+function resolveMakensis() {
+  if (!windows) return 'makensis'
+  const candidates = [
+    path.join(root, '.tools', 'nsis', 'makensis.exe'),
+    path.join(process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)', 'NSIS', 'makensis.exe'),
+    path.join(process.env.ProgramFiles || 'C:\\Program Files', 'NSIS', 'makensis.exe'),
+  ]
+  for (const candidate of candidates) {
+    if (existsSync(candidate)) return candidate
+  }
+  return 'makensis'
+}
+const makensis = resolveMakensis()
 const goStage = path.join(root, '.runtime', 'go-stage')
 
 function readAppVersion() {
