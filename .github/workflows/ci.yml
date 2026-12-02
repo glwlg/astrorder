@@ -18,6 +18,10 @@ jobs:
         with:
           go-version: '1.27.3'
           cache: true
+          cache-dependency-path: |
+            session-daemon-go/go.sum
+            app-server-go/go.sum
+            desktop-wails/go.sum
       - name: Test session-daemon-go
         working-directory: session-daemon-go
         run: |

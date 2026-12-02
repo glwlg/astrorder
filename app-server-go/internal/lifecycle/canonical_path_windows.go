@@ -8,6 +8,8 @@ import (
 	"strings"
 	"syscall"
 	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
 
 const (
@@ -61,5 +63,41 @@ func canonicalExistingPath(path string) (string, error) {
 			return filepath.Clean(resolved), nil
 		}
 		buffer = make([]uint16, int(length)+1)
+	}
+}
+
+// expandLongPathNoSymlinks expands Windows 8.3 short path components (such as
+// RUNNER~1 -> runneradmin) without resolving symlinks, junctions, or mount points.
+func expandLongPathNoSymlinks(path string) string {
+	clean := filepath.Clean(path)
+	if clean == "" {
+		return clean
+	}
+	var suffix []string
+	current := clean
+	for {
+		utf16Path, err := syscall.UTF16PtrFromString(current)
+		if err != nil {
+			return clean
+		}
+		buf := make([]uint16, 512)
+		n, err := windows.GetLongPathName(utf16Path, &buf[0], uint32(len(buf)))
+		if err == nil && n > 0 && int(n) >= len(buf) {
+			buf = make([]uint16, int(n)+1)
+			n, err = windows.GetLongPathName(utf16Path, &buf[0], uint32(len(buf)))
+		}
+		if err == nil && n > 0 && int(n) < len(buf) {
+			expanded := filepath.Clean(syscall.UTF16ToString(buf[:n]))
+			for i := len(suffix) - 1; i >= 0; i-- {
+				expanded = filepath.Join(expanded, suffix[i])
+			}
+			return filepath.Clean(expanded)
+		}
+		parent := filepath.Dir(current)
+		if parent == current {
+			return clean
+		}
+		suffix = append(suffix, filepath.Base(current))
+		current = parent
 	}
 }

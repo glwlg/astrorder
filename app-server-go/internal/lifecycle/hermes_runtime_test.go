@@ -26,18 +26,22 @@ func TestHermesRuntimeResolvesItsOwnInterpreter(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	wantPython := python
+	if resolved, evalErr := filepath.EvalSymlinks(python); evalErr == nil {
+		wantPython = resolved
+	}
 	var calls []string
 	executable, args, err := resolveHermesRuntime(launcher, func(command string, arguments []string) ([]byte, error) {
 		calls = append(calls, command+" "+strings.Join(arguments, " "))
 		if command == launcher {
 			return nil, errors.New("unsupported launcher flag")
 		}
-		if command != python || len(arguments) < 2 || arguments[0] != "-I" {
-			t.Fatalf("probe escaped Hermes interpreter: %s %v", command, arguments)
+		if command != wantPython || len(arguments) < 2 || arguments[0] != "-I" {
+			t.Fatalf("probe escaped Hermes interpreter: %s %v (want %s)", command, arguments, wantPython)
 		}
-		return json.Marshal([]string{python, "-u", "-m", "tui_gateway.entry"})
+		return json.Marshal([]string{wantPython, "-u", "-m", "tui_gateway.entry"})
 	})
-	if err != nil || executable != python || !reflect.DeepEqual(args, []string{"-u", "-m", "tui_gateway.entry"}) {
+	if err != nil || executable != wantPython || !reflect.DeepEqual(args, []string{"-u", "-m", "tui_gateway.entry"}) {
 		t.Fatalf("wrong Hermes stdio runtime: %q %v %v", executable, args, err)
 	}
 	if len(calls) != 2 {

@@ -109,19 +109,38 @@ func InspectProcess(pid int) (ProcessIdentity, error) {
 	if wait == waitObject0 {
 		return ProcessIdentity{}, os.ErrNotExist
 	}
+	var creation, exit, kernel, user syscall.Filetime
+	timesErr := syscall.GetProcessTimes(handle, &creation, &exit, &kernel, &user)
+	creationTime := uint64(0)
+	if timesErr == nil {
+		creationTime = uint64(creation.HighDateTime)<<32 | uint64(creation.LowDateTime)
+	}
 	buffer := make([]uint16, 32768)
 	size := uint32(len(buffer))
 	result, _, callErr := queryFullProcessImageName.Call(
 		uintptr(handle), 0, uintptr(unsafe.Pointer(&buffer[0])), uintptr(unsafe.Pointer(&size)),
 	)
 	if result == 0 {
+		// Elevated processes (e.g., CI runners) can open kernel/protected PIDs
+		// such as PID 4 (System) even though QueryFullProcessImageNameW fails.
+		// Preserve processAccessError with the snapshot/process creation time so
+		// PID-reuse checks remain accurate.
+		if creationTime == 0 {
+			if snapTime, exists, snapErr := processSnapshotCreationTime(pid); snapErr == nil {
+				if !exists {
+					return ProcessIdentity{}, os.ErrNotExist
+				}
+				creationTime = snapTime
+			}
+		}
+		if creationTime > 0 {
+			return ProcessIdentity{}, &processAccessError{creationTime: creationTime, err: callErr}
+		}
 		return ProcessIdentity{}, callErr
 	}
-	var creation, exit, kernel, user syscall.Filetime
-	if err := syscall.GetProcessTimes(handle, &creation, &exit, &kernel, &user); err != nil {
-		return ProcessIdentity{}, err
+	if timesErr != nil {
+		return ProcessIdentity{}, timesErr
 	}
-	creationTime := uint64(creation.HighDateTime)<<32 | uint64(creation.LowDateTime)
 	return ProcessIdentity{
 		PID: pid, ExecutablePath: filepath.Clean(syscall.UTF16ToString(buffer[:size])), CreationTime: creationTime,
 	}, nil

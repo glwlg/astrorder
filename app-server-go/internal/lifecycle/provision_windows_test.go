@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -283,11 +284,25 @@ type aclFixture struct {
 	SIDs      map[string]bool
 }
 
+// cleanWindowsPowerShellEnv removes PSModulePath inherited from PowerShell 7
+// (pwsh.exe) so Windows PowerShell 5.1 (powershell.exe) can autoload built-in
+// modules such as Microsoft.PowerShell.Security (Get-Acl).
+func cleanWindowsPowerShellEnv(extra ...string) []string {
+	env := make([]string, 0, len(os.Environ())+len(extra))
+	for _, kv := range os.Environ() {
+		if len(kv) >= 13 && strings.EqualFold(kv[:13], "PSModulePath=") {
+			continue
+		}
+		env = append(env, kv)
+	}
+	return append(env, extra...)
+}
+
 func createDirectoryJunction(t *testing.T, link, target string) {
 	t.Helper()
 	const script = `$ErrorActionPreference='Stop'; New-Item -ItemType Junction -Path $env:ASTRORDER_TEST_LINK -Target $env:ASTRORDER_TEST_TARGET | Out-Null`
 	command := exec.Command("powershell.exe", "-NoProfile", "-Command", script)
-	command.Env = append(os.Environ(), "ASTRORDER_TEST_LINK="+link, "ASTRORDER_TEST_TARGET="+target)
+	command.Env = cleanWindowsPowerShellEnv("ASTRORDER_TEST_LINK="+link, "ASTRORDER_TEST_TARGET="+target)
 	command.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: createNoWindow}
 	if body, err := command.CombinedOutput(); err != nil {
 		t.Fatalf("create isolated junction: %v: %s", err, body)
@@ -298,7 +313,7 @@ func pathSDDL(t *testing.T, path string) string {
 	t.Helper()
 	const script = `(Get-Acl -LiteralPath $env:ASTRORDER_ACL_TEST_PATH).Sddl`
 	command := exec.Command("powershell.exe", "-NoProfile", "-Command", script)
-	command.Env = append(os.Environ(), "ASTRORDER_ACL_TEST_PATH="+path)
+	command.Env = cleanWindowsPowerShellEnv("ASTRORDER_ACL_TEST_PATH=" + path)
 	command.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: createNoWindow}
 	body, err := command.CombinedOutput()
 	if err != nil {
@@ -322,7 +337,7 @@ func readACLFixture(t *testing.T, path string) aclFixture {
 	t.Helper()
 	const script = `$acl=Get-Acl -LiteralPath $env:ASTRORDER_ACL_TEST_PATH; $rules=@($acl.Access | ForEach-Object { $_.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value }); [pscustomobject]@{ protected=$acl.AreAccessRulesProtected; sids=$rules } | ConvertTo-Json -Compress -Depth 3`
 	command := exec.Command("powershell.exe", "-NoProfile", "-Command", script)
-	command.Env = append(os.Environ(), "ASTRORDER_ACL_TEST_PATH="+path)
+	command.Env = cleanWindowsPowerShellEnv("ASTRORDER_ACL_TEST_PATH=" + path)
 	command.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: createNoWindow}
 	body, err := command.CombinedOutput()
 	if err != nil {

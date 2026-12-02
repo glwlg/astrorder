@@ -480,16 +480,8 @@ func samePath(left, right string) bool {
 	if leftErr != nil || rightErr != nil {
 		return false
 	}
-	leftClean, rightClean := filepath.Clean(leftAbsolute), filepath.Clean(rightAbsolute)
-	if strings.EqualFold(leftClean, rightClean) {
-		return true
-	}
-	if leftCanon, err := canonicalExistingPath(leftClean); err == nil && leftCanon != "" {
-		leftClean = leftCanon
-	}
-	if rightCanon, err := canonicalExistingPath(rightClean); err == nil && rightCanon != "" {
-		rightClean = rightCanon
-	}
+	leftClean := expandLongPathNoSymlinks(leftAbsolute)
+	rightClean := expandLongPathNoSymlinks(rightAbsolute)
 	return strings.EqualFold(leftClean, rightClean)
 }
 

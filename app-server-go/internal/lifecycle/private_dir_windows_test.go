@@ -4,7 +4,6 @@ package lifecycle
 
 import (
 	"encoding/json"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"syscall"
@@ -18,7 +17,7 @@ func TestPrivateDirAppliesProtectedCurrentUserAndSystemACL(t *testing.T) {
 	}
 	const script = `$acl=Get-Acl -LiteralPath $env:ASTRORDER_ACL_TEST_PATH; $rules=@($acl.Access | ForEach-Object { [pscustomobject]@{ sid=$_.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value; rights=$_.FileSystemRights.ToString(); inheritance=$_.InheritanceFlags.ToString(); inherited=$_.IsInherited; type=$_.AccessControlType.ToString() } }); [pscustomobject]@{ protected=$acl.AreAccessRulesProtected; rules=$rules } | ConvertTo-Json -Compress -Depth 4`
 	command := exec.Command("powershell.exe", "-NoProfile", "-Command", script)
-	command.Env = append(os.Environ(), "ASTRORDER_ACL_TEST_PATH="+path)
+	command.Env = cleanWindowsPowerShellEnv("ASTRORDER_ACL_TEST_PATH=" + path)
 	command.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: createNoWindow}
 	body, err := command.CombinedOutput()
 	if err != nil {
