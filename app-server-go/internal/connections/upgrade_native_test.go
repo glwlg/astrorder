@@ -78,3 +78,65 @@ func TestLocalUpdaterResolvesNativeLauncher(t *testing.T) {
 		t.Fatalf("launcher resolution: %q %v", got, err)
 	}
 }
+
+func TestRemoteAgentProbeAndSetupZshSafeAndFindsEnvNode(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell fixture")
+	}
+	shells := []string{"/bin/sh"}
+	for _, name := range []string{"bash", "zsh"} {
+		if p, err := exec.LookPath(name); err == nil {
+			shells = append(shells, p)
+		}
+	}
+	for _, shell := range shells {
+		shellName := filepath.Base(shell)
+		t.Run(shellName+"_empty_home_no_glob_error", func(t *testing.T) {
+			emptyHome := t.TempDir()
+			cmd := exec.Command(shell, "-c", remoteExecutableProbeScripts["codex"])
+			cmd.Env = []string{"HOME=" + emptyHome, "PATH=/usr/bin:/bin"}
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("%s probe crashed on empty HOME: %v\n%s", shellName, err, string(out))
+			}
+			if got := strings.TrimSpace(string(out)); got != "" {
+				t.Fatalf("%s probe returned unexpected output on empty HOME: %q", shellName, got)
+			}
+		})
+
+		t.Run(shellName+"_nvm_env_node_codex", func(t *testing.T) {
+			home := t.TempDir()
+			nvmBin := filepath.Join(home, ".nvm", "versions", "node", "v22.14.0", "bin")
+			if err := os.MkdirAll(nvmBin, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(nvmBin, "node"), []byte("#!/bin/sh\nprintf 'codex-cli 0.118.0\\n'\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			codexPath := filepath.Join(nvmBin, "codex")
+			if err := os.WriteFile(codexPath, []byte("#!/usr/bin/env node\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+
+			probeCmd := exec.Command(shell, "-c", remoteExecutableProbeScripts["codex"])
+			probeCmd.Env = []string{"HOME=" + home, "PATH=/usr/bin:/bin"}
+			probeOut, err := probeCmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("%s probe failed: %v\n%s", shellName, err, string(probeOut))
+			}
+			if got := strings.TrimSpace(string(probeOut)); got != codexPath {
+				t.Fatalf("%s probe = %q, want %q", shellName, got, codexPath)
+			}
+
+			verCmd := exec.Command(shell, "-c", remoteAgentSetup("codex")+`exec "$p" --version`)
+			verCmd.Env = []string{"HOME=" + home, "PATH=/usr/bin:/bin"}
+			verOut, err := verCmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("%s remoteAgentSetup failed: %v\n%s", shellName, err, string(verOut))
+			}
+			if got := strings.TrimSpace(string(verOut)); got != "codex-cli 0.118.0" {
+				t.Fatalf("%s version = %q, want codex-cli 0.118.0", shellName, got)
+			}
+		})
+	}
+}

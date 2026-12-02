@@ -6,10 +6,13 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"os/exec"
 	"strconv"
 	"strings"
 	"time"
+
+	"astrorder.dev/app-server/internal/envtarget"
 )
 
 type VersionCheck struct {
@@ -44,6 +47,7 @@ func (e *NativeVersionExecutor) CheckUpgrade(ctx context.Context, kind, connID s
 				return VersionCheck{Error: err.Error()}
 			}
 			cmd = exec.CommandContext(ctx, binary, "update", "--check", "--json")
+			cmd.Env = envtarget.LocalChildEnv(os.Environ(), binary)
 		}
 		configureChildProcess(cmd)
 		out, err := cmd.Output()

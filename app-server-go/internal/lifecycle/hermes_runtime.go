@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"astrorder.dev/app-server/internal/envtarget"
 )
 
 type runtimeProbe func(string, []string) ([]byte, error)
@@ -111,7 +113,7 @@ func probeNativeRuntime(executable string, arguments []string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	command := exec.CommandContext(ctx, executable, arguments...)
-	command.Env = ProcessEnvironment(nil)
+	command.Env = envtarget.LocalChildEnv(ProcessEnvironment(nil), executable)
 	command.Stdin = strings.NewReader("")
 	command.Stderr = nil
 	if runtime.GOOS == "windows" {

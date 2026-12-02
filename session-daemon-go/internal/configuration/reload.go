@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	goruntime "runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -570,12 +571,36 @@ func (m *Manager) collectCandidatePathDirs(extraDirs []string) []string {
 		scanRuntimesRoot(filepath.Join(m.stateDir, "runtimes"))
 	}
 
-	// Standard user-level CLI installation directories.
+	// Standard user-level CLI and Node.js version-manager installation directories.
 	if home, err := m.userHomeDir(); err == nil && strings.TrimSpace(home) != "" {
 		addIfDir(filepath.Join(home, ".local", "bin"))
+		addIfDir(filepath.Join(home, "bin"))
 		addIfDir(filepath.Join(home, ".antigravity", "bin"))
+		addIfDir(filepath.Join(home, ".hermes", "hermes-agent", "venv", "bin"))
+		addIfDir(filepath.Join(home, ".grok", "bin"))
+		addIfDir(filepath.Join(home, ".vite-plus", "bin"))
 		addIfDir(filepath.Join(home, ".cargo", "bin"))
+		addIfDir(filepath.Join(home, "go", "bin"))
+		addIfDir(filepath.Join(home, ".volta", "bin"))
+		addIfDir(filepath.Join(home, ".local", "share", "mise", "shims"))
+		addIfDir(filepath.Join(home, ".mise", "shims"))
+		addIfDir(filepath.Join(home, ".asdf", "shims"))
+		addIfDir(filepath.Join(home, ".nodenv", "shims"))
 		addIfDir(filepath.Join(home, ".npm-global", "bin"))
+		addIfDir(filepath.Join(home, ".npm", "bin"))
+		addIfDir(filepath.Join(home, ".bun", "bin"))
+		addIfDir(filepath.Join(home, ".local", "share", "pnpm"))
+		addIfDir(filepath.Join(home, ".n", "bin"))
+		addIfDir(filepath.Join(home, ".fnm", "current", "bin"))
+		addIfDir(filepath.Join(home, ".local", "share", "fnm", "aliases", "default", "bin"))
+		addIfDir(filepath.Join(home, ".nvm", "current", "bin"))
+		if goruntime.GOOS == "darwin" {
+			addIfDir(filepath.Join(home, "Library", "pnpm"))
+			addIfDir(filepath.Join(home, "Library", "Application Support", "fnm", "aliases", "default", "bin"))
+		}
+		for _, dir := range discoverVersionManagerBinDirs(home) {
+			addIfDir(dir)
+		}
 		if goruntime.GOOS == "windows" {
 			addIfDir(filepath.Join(home, "AppData", "Roaming", "npm"))
 			addIfDir(filepath.Join(home, "AppData", "Local", "agy", "bin"))
@@ -586,6 +611,20 @@ func (m *Manager) collectCandidatePathDirs(extraDirs []string) []string {
 		// macOS GUI/LaunchAgent processes start with a minimal PATH that omits Homebrew and /usr/local.
 		addIfDir("/opt/homebrew/bin")
 		addIfDir("/opt/homebrew/sbin")
+		addIfDir("/opt/homebrew/opt/node/bin")
+		addIfDir("/opt/homebrew/opt/node@24/bin")
+		addIfDir("/opt/homebrew/opt/node@22/bin")
+		addIfDir("/opt/homebrew/opt/node@20/bin")
+		addIfDir("/opt/homebrew/opt/node@18/bin")
+		addIfDir("/usr/local/bin")
+		addIfDir("/usr/local/sbin")
+		addIfDir("/usr/local/opt/node/bin")
+		addIfDir("/usr/local/opt/node@24/bin")
+		addIfDir("/usr/local/opt/node@22/bin")
+		addIfDir("/usr/local/opt/node@20/bin")
+		addIfDir("/usr/local/opt/node@18/bin")
+		addIfDir("/opt/local/bin")
+	} else if goruntime.GOOS != "windows" {
 		addIfDir("/usr/local/bin")
 		addIfDir("/usr/local/sbin")
 	}
@@ -600,6 +639,86 @@ func (m *Manager) collectCandidatePathDirs(extraDirs []string) []string {
 	}
 
 	return dirs
+}
+
+func discoverVersionManagerBinDirs(home string) []string {
+	var out []string
+	nvmVersionsDir := filepath.Join(home, ".nvm", "versions", "node")
+	nvmDirs := sortedVersionSubdirs(nvmVersionsDir, "bin")
+	if rawAlias, err := os.ReadFile(filepath.Join(home, ".nvm", "alias", "default")); err == nil {
+		alias := strings.TrimPrefix(strings.TrimSpace(string(rawAlias)), "v")
+		if alias != "" && alias[0] >= '0' && alias[0] <= '9' {
+			for _, dir := range nvmDirs {
+				ver := strings.TrimPrefix(filepath.Base(filepath.Dir(dir)), "v")
+				if ver == alias || strings.HasPrefix(ver, alias+".") {
+					out = append(out, dir)
+					break
+				}
+			}
+		}
+	}
+	out = append(out, nvmDirs...)
+	if goruntime.GOOS == "darwin" {
+		out = append(out, sortedVersionSubdirs(filepath.Join(home, "Library", "Application Support", "fnm", "node-versions"), filepath.Join("installation", "bin"))...)
+	}
+	out = append(out, sortedVersionSubdirs(filepath.Join(home, ".local", "share", "fnm", "node-versions"), filepath.Join("installation", "bin"))...)
+	out = append(out, sortedVersionSubdirs(filepath.Join(home, ".local", "share", "mise", "installs", "node"), "bin")...)
+	return out
+}
+
+func sortedVersionSubdirs(parent, relBin string) []string {
+	entries, err := os.ReadDir(parent)
+	if err != nil {
+		return nil
+	}
+	type verDir struct {
+		name string
+		path string
+		nums [3]int
+	}
+	var list []verDir
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		candidate := filepath.Join(parent, entry.Name(), relBin)
+		if info, err := os.Stat(candidate); err != nil || !info.IsDir() {
+			continue
+		}
+		list = append(list, verDir{
+			name: entry.Name(),
+			path: candidate,
+			nums: parseSemverTriplet(entry.Name()),
+		})
+	}
+	sort.Slice(list, func(i, j int) bool {
+		for k := 0; k < 3; k++ {
+			if list[i].nums[k] != list[j].nums[k] {
+				return list[i].nums[k] > list[j].nums[k]
+			}
+		}
+		return list[i].name > list[j].name
+	})
+	out := make([]string, len(list))
+	for i, item := range list {
+		out[i] = item.path
+	}
+	return out
+}
+
+func parseSemverTriplet(raw string) [3]int {
+	s := strings.TrimPrefix(strings.TrimSpace(raw), "v")
+	if idx := strings.IndexAny(s, "-+"); idx >= 0 {
+		s = s[:idx]
+	}
+	parts := strings.Split(s, ".")
+	var out [3]int
+	for i := 0; i < len(parts) && i < 3; i++ {
+		if n, err := strconv.Atoi(parts[i]); err == nil && n >= 0 {
+			out[i] = n
+		}
+	}
+	return out
 }
 
 func (m *Manager) probeMissingRuntimes(cfg Config) ([]Runtime, []string) {

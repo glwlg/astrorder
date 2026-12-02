@@ -8,6 +8,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
+
+	"astrorder.dev/app-server/internal/envtarget"
 )
 
 type daemonConfigJSON struct {
@@ -30,32 +33,122 @@ type daemonModelConfigJSON struct {
 	HelperAssetsDir string `json:"helper_assets_dir,omitempty"`
 }
 
-func discoverAntigravity() string {
-	if p, err := exec.LookPath("agy"); err == nil {
-		absolute, _ := filepath.Abs(p)
-		return absolute
-	}
-	if base := os.Getenv("LOCALAPPDATA"); base != "" {
-		p := filepath.Join(base, "agy", "bin", "agy.exe")
-		if info, err := os.Stat(p); err == nil && !info.IsDir() {
-			return p
+func discoverLocalCLI(name, stateDir string) string {
+	if p, err := exec.LookPath(name); err == nil && p != "" {
+		if abs, absErr := filepath.Abs(p); absErr == nil {
+			return abs
 		}
+		return p
 	}
-	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		binName := "agy"
+	var dirs []string
+	seen := map[string]bool{}
+	addDir := func(dir string) {
+		dir = strings.TrimSpace(dir)
+		if dir == "" {
+			return
+		}
+		clean := filepath.Clean(dir)
+		key := clean
 		if runtime.GOOS == "windows" {
-			binName = "agy.exe"
+			key = strings.ToLower(clean)
 		}
-		for _, candidate := range []string{
-			filepath.Join(home, ".local", "bin", binName),
-			filepath.Join(home, ".antigravity", "bin", binName),
-		} {
-			if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
-				return candidate
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		dirs = append(dirs, clean)
+	}
+	scanRuntimesRoot := func(root string) {
+		root = strings.TrimSpace(root)
+		if root == "" {
+			return
+		}
+		entries, err := os.ReadDir(root)
+		if err != nil {
+			return
+		}
+		for _, entry := range entries {
+			if !entry.IsDir() {
+				continue
 			}
+			sub := filepath.Join(root, entry.Name())
+			addDir(sub)
+			addDir(filepath.Join(sub, "bin"))
+			addDir(filepath.Join(sub, "Scripts"))
+			addDir(filepath.Join(sub, "cmd"))
+		}
+	}
+	if override := strings.TrimSpace(os.Getenv("ASTRORDER_RUNTIMES_DIR")); override != "" {
+		scanRuntimesRoot(override)
+	}
+	if stateDir != "" {
+		addDir(filepath.Join(stateDir, "data", "bin"))
+		addDir(filepath.Join(stateDir, "bin"))
+		scanRuntimesRoot(filepath.Join(stateDir, "data", "runtimes"))
+		scanRuntimesRoot(filepath.Join(stateDir, "runtimes"))
+	}
+	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+		addDir(filepath.Join(home, ".local", "bin"))
+		addDir(filepath.Join(home, "bin"))
+		addDir(filepath.Join(home, ".antigravity", "bin"))
+		addDir(filepath.Join(home, ".hermes", "hermes-agent", "venv", "bin"))
+		addDir(filepath.Join(home, ".grok", "bin"))
+		addDir(filepath.Join(home, ".vite-plus", "bin"))
+		addDir(filepath.Join(home, ".cargo", "bin"))
+		addDir(filepath.Join(home, "go", "bin"))
+		for _, dir := range envtarget.NodeVersionManagerBinDirs(home) {
+			addDir(dir)
+		}
+	}
+	for _, dir := range envtarget.DarwinSystemAndShellPaths() {
+		addDir(dir)
+	}
+	if runtime.GOOS != "windows" {
+		addDir("/opt/homebrew/bin")
+		addDir("/opt/homebrew/sbin")
+		addDir("/usr/local/bin")
+		addDir("/usr/local/sbin")
+		addDir("/opt/local/bin")
+	} else {
+		if base := os.Getenv("LOCALAPPDATA"); base != "" {
+			addDir(filepath.Join(base, "agy", "bin"))
+			addDir(filepath.Join(base, "hermes", "bin"))
+			addDir(filepath.Join(base, "hermes", "hermes-agent", "venv", "Scripts"))
+			addDir(filepath.Join(base, "Programs", "nodejs"))
+		}
+		if base := os.Getenv("APPDATA"); base != "" {
+			addDir(filepath.Join(base, "npm"))
+		}
+		if base := os.Getenv("ProgramFiles"); base != "" {
+			addDir(filepath.Join(base, "nodejs"))
+		}
+	}
+
+	candidates := []string{name}
+	if runtime.GOOS == "windows" {
+		candidates = []string{name + ".exe", name + ".cmd", name + ".bat", name}
+	}
+	for _, dir := range dirs {
+		for _, file := range candidates {
+			candidate := filepath.Join(dir, file)
+			info, err := os.Stat(candidate)
+			if err != nil || info.IsDir() {
+				continue
+			}
+			if runtime.GOOS != "windows" && info.Mode()&0o111 == 0 {
+				continue
+			}
+			if abs, absErr := filepath.Abs(candidate); absErr == nil {
+				return abs
+			}
+			return candidate
 		}
 	}
 	return ""
+}
+
+func discoverAntigravity(stateDir string) string {
+	return discoverLocalCLI("agy", stateDir)
 }
 
 // EnsureDaemonConfig writes session-daemon.json with discovered native runtimes if not present.
@@ -78,52 +171,46 @@ func EnsureDaemonConfig(stateDir, rootDir string) (string, error) {
 	runtimes := make([]daemonRuntimeJSON, 0, 4)
 
 	// Discover codex
-	if codexPath, err := exec.LookPath("codex"); err == nil && codexPath != "" {
-		if abs, err := filepath.Abs(codexPath); err == nil {
-			runtimes = append(runtimes, daemonRuntimeJSON{
-				Type:       "codex",
-				Executable: abs,
-				Arguments:  []string{},
-				Workspace:  rootDir,
-				Allowed:    allowed,
-				AgentID:    "local-codex",
-			})
-		}
+	if codexPath := discoverLocalCLI("codex", stateDir); codexPath != "" {
+		runtimes = append(runtimes, daemonRuntimeJSON{
+			Type:       "codex",
+			Executable: codexPath,
+			Arguments:  []string{},
+			Workspace:  rootDir,
+			Allowed:    allowed,
+			AgentID:    "local-codex",
+		})
 	}
 
 	// Discover hermes (fault-tolerant: damaged/incomplete Hermes must never block provision or other engines)
-	if hermesPath, err := exec.LookPath("hermes"); err == nil && hermesPath != "" {
-		if abs, err := filepath.Abs(hermesPath); err == nil {
-			hermesStatus := ProbeHermesRuntime(abs, probeNativeRuntime, slog.Default())
-			if hermesStatus.Available {
-				runtimes = append(runtimes, daemonRuntimeJSON{
-					Type:       "hermes",
-					Executable: hermesStatus.Executable,
-					Arguments:  hermesStatus.Arguments,
-					Workspace:  rootDir,
-					Allowed:    allowed,
-					AgentID:    "local-hermes-default",
-				})
-			}
+	if hermesPath := discoverLocalCLI("hermes", stateDir); hermesPath != "" {
+		hermesStatus := ProbeHermesRuntime(hermesPath, probeNativeRuntime, slog.Default())
+		if hermesStatus.Available {
+			runtimes = append(runtimes, daemonRuntimeJSON{
+				Type:       "hermes",
+				Executable: hermesStatus.Executable,
+				Arguments:  hermesStatus.Arguments,
+				Workspace:  rootDir,
+				Allowed:    allowed,
+				AgentID:    "local-hermes-default",
+			})
 		}
 	}
 
 	// Discover grok
-	if grokPath, err := exec.LookPath("grok"); err == nil && grokPath != "" {
-		if abs, err := filepath.Abs(grokPath); err == nil {
-			runtimes = append(runtimes, daemonRuntimeJSON{
-				Type:       "grok",
-				Executable: abs,
-				Arguments:  []string{},
-				Workspace:  rootDir,
-				Allowed:    allowed,
-				AgentID:    "local-grok",
-			})
-		}
+	if grokPath := discoverLocalCLI("grok", stateDir); grokPath != "" {
+		runtimes = append(runtimes, daemonRuntimeJSON{
+			Type:       "grok",
+			Executable: grokPath,
+			Arguments:  []string{},
+			Workspace:  rootDir,
+			Allowed:    allowed,
+			AgentID:    "local-grok",
+		})
 	}
 
 	// Discover the native Antigravity CLI without changing its settings.
-	if agyPath := discoverAntigravity(); agyPath != "" {
+	if agyPath := discoverAntigravity(stateDir); agyPath != "" {
 		runtimes = append(runtimes, daemonRuntimeJSON{Type: "antigravity", Executable: agyPath, Workspace: rootDir, Allowed: allowed, AgentID: "local-antigravity"})
 	}
 

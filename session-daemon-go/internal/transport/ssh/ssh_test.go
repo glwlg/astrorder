@@ -190,6 +190,53 @@ func TestBuildRemoteCommand(t *testing.T) {
 			t.Fatalf("expected deduplicated %s in PATH, got %q", cargoBin, gotPath)
 		}
 	})
+
+	t.Run("with AugmentUserPath prepends executable dir and finds nvm node cleanly in sh and zsh", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			return
+		}
+		fakeHome := t.TempDir()
+		customDir := filepath.Join(fakeHome, "custom-agent", "bin")
+		nvmBin := filepath.Join(fakeHome, ".nvm", "versions", "node", "v22.14.0", "bin")
+		if err := os.MkdirAll(customDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(nvmBin, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(nvmBin, "node"), []byte("#!/bin/sh\nprintf 'ok-from-nvm-node\\n'\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		codexBin := filepath.Join(customDir, "codex")
+		if err := os.WriteFile(codexBin, []byte("#!/usr/bin/env node\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		spec := ssh.CommandSpec{
+			AugmentUserPath: true,
+			Dir:             fakeHome,
+			Executable:      codexBin,
+			Args:            []string{"--version"},
+		}
+		cmd, err := ssh.BuildRemoteCommand(spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		shells := []string{"/bin/sh"}
+		if zsh, err := exec.LookPath("zsh"); err == nil {
+			shells = append(shells, zsh)
+		}
+		for _, sh := range shells {
+			c := exec.Command(sh, "-c", cmd)
+			c.Env = []string{"HOME=" + fakeHome, "PATH=/usr/bin:/bin"}
+			out, err := c.CombinedOutput()
+			if err != nil {
+				t.Fatalf("%s execution failed: %v\n%s", sh, err, string(out))
+			}
+			if got := strings.TrimSpace(string(out)); got != "ok-from-nvm-node" {
+				t.Fatalf("%s output = %q, want ok-from-nvm-node", sh, got)
+			}
+		}
+	})
 }
 
 func TestCommandSpecRejectsCredentialsInArgv(t *testing.T) {

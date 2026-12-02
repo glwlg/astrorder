@@ -342,7 +342,7 @@ func (e *localEnv) Run(ctx context.Context, command Command) (Result, error) {
 		}
 		cmd.Dir = dir
 	}
-	cmd.Env = envWithManagedRuntimePath(os.Environ(), paths.Home, command.Env)
+	cmd.Env = envWithManagedRuntimePath(os.Environ(), paths.Home, executable, command.Env)
 	cmd.Stdin = bytes.NewReader(command.Stdin)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
@@ -397,34 +397,87 @@ func managedRuntimeBinDirs(home string) []string {
 	return dirs
 }
 
-func envWithManagedRuntimePath(base []string, home string, extra map[string]string) []string {
-	var managed []string
-	for _, dir := range managedRuntimeBinDirs(home) {
-		native := filepath.FromSlash(dir)
+func envWithManagedRuntimePath(base []string, home, executable string, extra map[string]string) []string {
+	var extraDirs []string
+	seen := map[string]bool{}
+	addDir := func(raw string) {
+		native := filepath.Clean(filepath.FromSlash(strings.TrimSpace(raw)))
+		if native == "" || native == "." {
+			return
+		}
+		key := native
+		if runtime.GOOS == "windows" {
+			key = strings.ToLower(native)
+		}
+		if seen[key] {
+			return
+		}
 		if info, err := os.Stat(native); err == nil && info.IsDir() {
-			managed = append(managed, native)
+			seen[key] = true
+			extraDirs = append(extraDirs, native)
 		}
 	}
+	if strings.TrimSpace(executable) != "" && strings.ContainsAny(executable, `/\`) {
+		addDir(filepath.Dir(executable))
+	}
+	for _, dir := range managedRuntimeBinDirs(home) {
+		addDir(dir)
+	}
+	var currentPath string
 	out := make([]string, 0, len(base)+len(extra)+1)
 	pathIdx := -1
 	for _, entry := range base {
-		k, _, ok := strings.Cut(entry, "=")
+		k, v, ok := strings.Cut(entry, "=")
 		if ok && strings.EqualFold(k, "PATH") {
 			pathIdx = len(out)
+			currentPath = v
 		}
 		out = append(out, entry)
 	}
-	if len(managed) > 0 {
-		prefix := strings.Join(managed, string(os.PathListSeparator))
+	// Preserve existing process PATH entries before fallback discovery dirs so
+	// explicit PATH overrides take precedence while GUI-launched macOS processes
+	// still inherit Homebrew, nvm/fnm/volta/mise, and login-shell PATH entries.
+	var merged []string
+	merged = append(merged, extraDirs...)
+	for _, entry := range filepath.SplitList(currentPath) {
+		clean := filepath.Clean(strings.TrimSpace(entry))
+		if clean == "" || clean == "." {
+			continue
+		}
+		key := clean
+		if runtime.GOOS == "windows" {
+			key = strings.ToLower(clean)
+		}
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		merged = append(merged, clean)
+	}
+	for _, dir := range extraBinDirs(home) {
+		native := filepath.Clean(filepath.FromSlash(strings.TrimSpace(dir)))
+		if native == "" || native == "." {
+			continue
+		}
+		key := native
+		if runtime.GOOS == "windows" {
+			key = strings.ToLower(native)
+		}
+		if seen[key] {
+			continue
+		}
+		if info, err := os.Stat(native); err == nil && info.IsDir() {
+			seen[key] = true
+			merged = append(merged, native)
+		}
+	}
+	if len(merged) > 0 {
+		joined := strings.Join(merged, string(os.PathListSeparator))
 		if pathIdx >= 0 {
-			k, v, _ := strings.Cut(out[pathIdx], "=")
-			if v != "" {
-				out[pathIdx] = k + "=" + prefix + string(os.PathListSeparator) + v
-			} else {
-				out[pathIdx] = k + "=" + prefix
-			}
+			k, _, _ := strings.Cut(out[pathIdx], "=")
+			out[pathIdx] = k + "=" + joined
 		} else {
-			out = append(out, "PATH="+prefix)
+			out = append(out, "PATH="+joined)
 		}
 	}
 	for key, value := range extra {
@@ -433,13 +486,30 @@ func envWithManagedRuntimePath(base []string, home string, extra map[string]stri
 	return out
 }
 
+// LocalChildEnv builds a child process environment with the executable's own
+// directory, Astrorder managed runtimes, existing process PATH, and discovered
+// platform/version-manager bin directories merged into PATH.
+func LocalChildEnv(base []string, executable string) []string {
+	home, _ := os.UserHomeDir()
+	return envWithManagedRuntimePath(base, filepath.ToSlash(home), executable, nil)
+}
+
 func extraBinDirs(home string) []string {
 	dirs := managedRuntimeBinDirs(home)
 	if base := os.Getenv("LOCALAPPDATA"); base != "" {
 		dirs = append(dirs, filepath.ToSlash(base)+"/hermes/hermes-agent/venv/Scripts")
 	}
-	dirs = append(dirs, home+"/.hermes/hermes-agent/venv/bin")
-	dirs = append(dirs, []string{home + "/.local/bin", home + "/.antigravity/bin", home + "/bin", home + "/.cargo/bin", home + "/.vite-plus/bin", home + "/.grok/bin", "/usr/local/bin", "/opt/homebrew/bin"}...)
+	if home != "" {
+		dirs = append(dirs, home+"/.hermes/hermes-agent/venv/bin")
+		dirs = append(dirs, home+"/.local/bin", home+"/.antigravity/bin", home+"/bin", home+"/.cargo/bin", home+"/.vite-plus/bin", home+"/.grok/bin")
+		for _, dir := range NodeVersionManagerBinDirs(filepath.FromSlash(home)) {
+			dirs = append(dirs, filepath.ToSlash(dir))
+		}
+	}
+	for _, dir := range DarwinSystemAndShellPaths() {
+		dirs = append(dirs, filepath.ToSlash(dir))
+	}
+	dirs = append(dirs, "/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin", "/usr/local/sbin")
 	if base := os.Getenv("LOCALAPPDATA"); base != "" {
 		base = filepath.ToSlash(base)
 		dirs = append(dirs, base+"/agy/bin", base+"/Microsoft/WinGet/Links", base+"/Programs/rtk")
@@ -546,8 +616,8 @@ const (
 	readScript   = `if [ -f "$1" ]; then cat -- "$1"; else exit 3; fi`
 	writeScript  = `d=$(dirname -- "$1"); mkdir -p -- "$d" || exit 1; t="$1.astrorder.$$"; cat > "$t" || { rm -f -- "$t"; exit 1; }; if [ -f "$1" ]; then chmod --reference="$1" "$t" 2>/dev/null || true; else chmod "$2" "$t" || true; fi; mv -f -- "$t" "$1"`
 	removeScript = `rm -f -- "$1"`
-	runScript    = `PATH="$HOME/.local/bin:$HOME/.antigravity/bin:$HOME/.hermes/hermes-agent/venv/bin:$HOME/.vite-plus/bin:$HOME/.cargo/bin:$HOME/bin:$HOME/.grok/bin:/usr/local/bin:$PATH"; export PATH; exec env "$@"`
-	runDirScript = `d="$1"; shift; mkdir -p -- "$d" || exit 1; cd -- "$d" || exit 1; PATH="$HOME/.local/bin:$HOME/.antigravity/bin:$HOME/.hermes/hermes-agent/venv/bin:$HOME/.vite-plus/bin:$HOME/.cargo/bin:$HOME/bin:$HOME/.grok/bin:/usr/local/bin:$PATH"; export PATH; exec env "$@"`
+	runScript    = RemotePOSIXPathBootstrap + `exec env "$@"`
+	runDirScript = `d="$1"; shift; mkdir -p -- "$d" || exit 1; cd -- "$d" || exit 1; ` + RemotePOSIXPathBootstrap + `exec env "$@"`
 )
 
 func (e *remoteEnv) Read(ctx context.Context, name string) ([]byte, error) {
@@ -587,7 +657,7 @@ func (e *remoteEnv) Remove(ctx context.Context, name string) error {
 }
 
 func (e *remoteEnv) Which(ctx context.Context, name string) (string, bool) {
-	result, err := e.Shell(ctx, `PATH="$HOME/.local/bin:$HOME/.antigravity/bin:$HOME/.hermes/hermes-agent/venv/bin:$HOME/.vite-plus/bin:$HOME/.cargo/bin:$HOME/bin:$HOME/.grok/bin:/usr/local/bin:$PATH"; command -v -- "$1"`, nil, name)
+	result, err := e.Shell(ctx, RemotePOSIXPathBootstrap+`command -v -- "$1"`, nil, name)
 	if err != nil || result.Code != 0 {
 		return "", false
 	}

@@ -40,9 +40,10 @@ type Options struct {
 }
 
 const (
-	inspectCacheTTL       = 30 * time.Second
-	inspectFlightTimeout  = 20 * time.Second
-	probeCandidateTimeout = 3 * time.Second
+	inspectCacheTTL             = 30 * time.Second
+	inspectFlightTimeout        = 20 * time.Second
+	probeCandidateTimeout       = 4 * time.Second
+	remoteProbeCandidateTimeout = 8 * time.Second
 )
 
 type cachedEnvironmentReport struct {
@@ -747,16 +748,14 @@ func (s *Service) locateBinary(ctx context.Context, env envtarget.Env, spec Tool
 			return strings.TrimSpace(found), true
 		}
 	}
-	// Remote Linux/WSL: search common user-space bin directories too.
-	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	// Remote macOS/Linux/WSL: bootstrap full Homebrew + user + Node version manager PATH.
+	probeCtx, cancel := context.WithTimeout(ctx, remoteProbeCandidateTimeout)
 	defer cancel()
-	script := `for name in "$@"; do
-  for dir in "$HOME/.local/bin" "$HOME/.cargo/bin" "$HOME/.vite-plus/bin" "$HOME/.antigravity/bin" "$HOME/.hermes/hermes-agent/venv/bin" "$HOME/.grok/bin" "$HOME/.local/share/fnm/aliases/default/bin" "$HOME/.nvm/current/bin" /usr/local/bin /opt/homebrew/bin; do
-    if [ -x "$dir/$name" ]; then
-      printf '%s\n' "$dir/$name"
-      exit 0
-    fi
-  done
+	script := envtarget.RemotePOSIXPathBootstrap + `for name in "$@"; do
+  if resolved="$(command -v -- "$name" 2>/dev/null)" && [ -n "$resolved" ] && [ -x "$resolved" ]; then
+    printf '%s\n' "$resolved"
+    exit 0
+  fi
 done
 exit 1`
 	res, err := env.Shell(probeCtx, script, nil, spec.Binaries...)
@@ -787,20 +786,25 @@ func localExtraCandidates(binary, runtimesRoot string) []string {
 	if home != "" {
 		dirs = append(dirs,
 			filepath.Join(home, ".local", "bin"),
+			filepath.Join(home, "bin"),
 			filepath.Join(home, ".cargo", "bin"),
 			filepath.Join(home, ".vite-plus", "bin"),
 			filepath.Join(home, ".antigravity", "bin"),
 			filepath.Join(home, ".grok", "bin"),
 			filepath.Join(home, ".hermes", "hermes-agent", "venv", "bin"),
 		)
+		dirs = append(dirs, envtarget.NodeVersionManagerBinDirs(home)...)
 	}
 	if runtime.GOOS == "darwin" {
+		dirs = append(dirs, envtarget.DarwinSystemAndShellPaths()...)
 		dirs = append(dirs,
 			"/opt/homebrew/bin",
 			"/opt/homebrew/sbin",
 			"/usr/local/bin",
 			"/usr/local/sbin",
 		)
+	} else if runtime.GOOS != "windows" {
+		dirs = append(dirs, "/usr/local/bin", "/usr/local/sbin")
 	}
 	if runtime.GOOS == "windows" {
 		if localAppData != "" {
@@ -847,7 +851,11 @@ func (s *Service) ValidateExecutable(ctx context.Context, envID, toolID, rawPath
 }
 
 func (s *Service) probeCandidate(ctx context.Context, env envtarget.Env, spec ToolSpec, candidate string) ValidateResult {
-	probeCtx, cancel := context.WithTimeout(ctx, probeCandidateTimeout)
+	timeout := probeCandidateTimeout
+	if !env.IsLocal() {
+		timeout = remoteProbeCandidateTimeout
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	if env.IsLocal() {
@@ -872,7 +880,7 @@ func (s *Service) probeCandidate(ctx context.Context, env envtarget.Env, spec To
 		cmd := exec.CommandContext(probeCtx, resolved, spec.VersionArgs...)
 		cmd.WaitDelay = 500 * time.Millisecond
 		configureHiddenCmd(cmd)
-		cmd.Env = s.localChildEnv(nil)
+		cmd.Env = s.localChildEnvWithBinDir(nil, filepath.Dir(resolved))
 		var stdout, stderr bytes.Buffer
 		cmd.Stdout = &stdout
 		cmd.Stderr = &stderr
@@ -909,10 +917,13 @@ func (s *Service) probeCandidate(ctx context.Context, env envtarget.Env, spec To
 		}
 	}
 
-	// Remote WSL / SSH validation
-	script := `target="$1"; shift
+	// Remote WSL / SSH validation — enrich PATH with Homebrew, user dirs,
+	// Node version managers (nvm/fnm/volta/mise/asdf), and the target binary's
+	// own directory so #!/usr/bin/env node scripts never fail with exit 127 on
+	// non-interactive SSH shells (especially macOS).
+	script := envtarget.RemotePOSIXPathBootstrap + `target="$1"; shift
 if [ ! -e "$target" ]; then
-  if resolved="$(command -v "$target" 2>/dev/null)"; then
+  if resolved="$(command -v -- "$target" 2>/dev/null)"; then
     target="$resolved"
   else
     printf '%s\n' "文件不存在：$target" >&2
@@ -927,6 +938,12 @@ if [ ! -x "$target" ]; then
   printf '%s\n' "文件缺少可执行权限" >&2
   exit 126
 fi
+_astr_tdir="$(dirname -- "$target")"
+if [ -d "$_astr_tdir" ]; then
+  case ":${PATH:-}:" in *":$_astr_tdir:"*) ;; *) PATH="$_astr_tdir${PATH:+:$PATH}" ;; esac
+fi
+unset _astr_tdir
+export PATH
 printf 'RESOLVED:%s\n' "$target"
 "$target" "$@" 2>&1`
 	args := append([]string{candidate}, spec.VersionArgs...)

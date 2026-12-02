@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -872,7 +873,13 @@ func triggerManagedRuntimesReloadAsync(ctx context.Context, client *daemonclient
 		}
 	}
 	if len(existing) == 0 {
-		return
+		// On macOS, an older session-daemon.json generated under a bare GUI PATH
+		// may have zero non-PTY runtimes configured. Trigger a one-shot PATH
+		// probe reload so Homebrew/nvm/fnm/login-shell CLIs are discovered right
+		// away without requiring manual re-discovery.
+		if runtime.GOOS != "darwin" || !daemonConfigLacksLocalAgents(stateDir) {
+			return
+		}
 	}
 	go func() {
 		reloadCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -895,6 +902,31 @@ func triggerManagedRuntimesReloadAsync(ctx context.Context, client *daemonclient
 			"added_runtimes", res.AddedRuntimes,
 		)
 	}()
+}
+
+func daemonConfigLacksLocalAgents(stateDir string) bool {
+	if strings.TrimSpace(stateDir) == "" {
+		return false
+	}
+	raw, err := os.ReadFile(filepath.Join(stateDir, "session-daemon.json"))
+	if err != nil {
+		return false
+	}
+	var parsed struct {
+		Runtimes []struct {
+			Type string `json:"type"`
+		} `json:"runtimes"`
+	}
+	if json.Unmarshal(raw, &parsed) != nil {
+		return false
+	}
+	for _, rt := range parsed.Runtimes {
+		switch rt.Type {
+		case "codex", "hermes", "grok", "antigravity":
+			return false
+		}
+	}
+	return true
 }
 
 type hijackedConnections struct {

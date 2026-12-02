@@ -64,7 +64,7 @@ func remoteAgentSetup(kind string) string {
 	}
 	return `k=` + binName + `; { ` + remoteExecutableProbeBody + `; } >/dev/null; ` +
 		`if [ -z "$p" ]; then printf '%s\n' "$k executable not found" >&2; exit 127; fi; ` +
-		`PATH="$(dirname "$p"):$HOME/.local/bin:$HOME/.antigravity/bin:$HOME/.hermes/hermes-agent/venv/bin:$HOME/.vite-plus/bin:$HOME/.grok/bin:$PATH"; export PATH; `
+		`_astr_bin_dir=$(dirname -- "$p"); case ":${PATH:-}:" in *":$_astr_bin_dir:"*) ;; *) PATH="$_astr_bin_dir${PATH:+:$PATH}" ;; esac; unset _astr_bin_dir; export PATH; `
 }
 
 func (e *NativeUpgradeExecutor) Upgrade(ctx context.Context, kind, connID string, conn map[string]any, init func(string), output io.Writer) (int, error) {
@@ -138,6 +138,7 @@ func (e *NativeUpgradeExecutor) Upgrade(ctx context.Context, kind, connID string
 		}
 		init(subprocessLabel(binary, args))
 		cmd = exec.CommandContext(ctx, binary, args...)
+		cmd.Env = envtarget.LocalChildEnv(os.Environ(), binary)
 	}
 	return runUpgradeProcess(ctx, cmd, output)
 }

@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"astrorder.dev/app-server/internal/envtarget"
 )
 
 // readRegistryPathsFunc is overridden in tests to verify Windows Registry PATH
@@ -111,12 +113,14 @@ func localWellKnownBinDirs() []string {
 	if home != "" {
 		dirs = append(dirs,
 			filepath.Join(home, ".local", "bin"),
+			filepath.Join(home, "bin"),
 			filepath.Join(home, ".cargo", "bin"),
 			filepath.Join(home, ".vite-plus", "bin"),
 			filepath.Join(home, ".antigravity", "bin"),
 			filepath.Join(home, ".grok", "bin"),
 			filepath.Join(home, ".hermes", "hermes-agent", "venv", "bin"),
 		)
+		dirs = append(dirs, envtarget.NodeVersionManagerBinDirs(home)...)
 	}
 	if runtime.GOOS == "darwin" {
 		dirs = append(dirs,
@@ -125,6 +129,8 @@ func localWellKnownBinDirs() []string {
 			"/usr/local/bin",
 			"/usr/local/sbin",
 		)
+	} else if runtime.GOOS != "windows" {
+		dirs = append(dirs, "/usr/local/bin", "/usr/local/sbin")
 	}
 	if runtime.GOOS == "windows" {
 		if appData := strings.TrimSpace(os.Getenv("APPDATA")); appData != "" {
@@ -258,11 +264,20 @@ func (s *Service) refreshedLocalPath() string {
 }
 
 func (s *Service) localChildEnv(extraEnv map[string]string) []string {
+	return s.localChildEnvWithBinDir(extraEnv, "")
+}
+
+func (s *Service) localChildEnvWithBinDir(extraEnv map[string]string, binDir string) []string {
 	overrides := make(map[string]string, len(extraEnv)+2)
 	for k, v := range extraEnv {
 		overrides[k] = v
 	}
-	overrides["PATH"] = s.refreshedLocalPath()
+	refreshed := s.refreshedLocalPath()
+	if dir := strings.TrimSpace(binDir); dir != "" {
+		overrides["PATH"] = MergePathLists([]string{dir}, filepath.SplitList(refreshed))
+	} else {
+		overrides["PATH"] = refreshed
+	}
 	// Ensure portable npm global installs go into a managed or writable directory
 	// that is already on the refreshed PATH when using managed portable node.
 	if root := s.runtimesRoot(); root != "" {

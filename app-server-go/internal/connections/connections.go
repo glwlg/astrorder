@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -651,6 +652,23 @@ func (h *Handler) handleDiscoverEnvironment(w http.ResponseWriter, r *http.Reque
 	if connID == "local" {
 		result := h.probeLocal(r.Context())
 		h.discovery.set(discoveryKey("local", nil), result)
+		if h.client != nil && h.client.SupportsReloadConfig() {
+			var extraDirs []string
+			seenDirs := map[string]bool{}
+			for _, exe := range result.Executables {
+				if dir := filepath.Dir(exe); dir != "" && dir != "." && !seenDirs[dir] {
+					seenDirs[dir] = true
+					extraDirs = append(extraDirs, dir)
+				}
+			}
+			reloadCtx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+			probe := true
+			_, _ = h.client.ReloadConfigWithOptions(reloadCtx, daemonclient.ReloadConfigOptions{
+				ProbePath:     &probe,
+				ExtraPathDirs: extraDirs,
+			})
+			cancel()
+		}
 		items, err := h.environmentSnapshot(r.Context())
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "store_error", err.Error())

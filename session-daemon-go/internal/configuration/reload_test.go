@@ -437,3 +437,63 @@ func TestReloadDiscoversDataRuntimesPath(t *testing.T) {
 		t.Fatalf("expected data/runtimes node & npm-global in candidate PATH dirs, got %v", refreshedDirs)
 	}
 }
+
+func TestReloadIncludesNodeVersionManagerBinDirs(t *testing.T) {
+	homeDir := t.TempDir()
+	nvm20 := filepath.Join(homeDir, ".nvm", "versions", "node", "v20.11.0", "bin")
+	nvm22 := filepath.Join(homeDir, ".nvm", "versions", "node", "v22.14.0", "bin")
+	fnm22 := filepath.Join(homeDir, ".local", "share", "fnm", "node-versions", "v22.5.0", "installation", "bin")
+	voltaBin := filepath.Join(homeDir, ".volta", "bin")
+	for _, dir := range []string{nvm20, nvm22, fnm22, voltaBin, filepath.Join(homeDir, ".nvm", "alias")} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(homeDir, ".nvm", "alias", "default"), []byte("20\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	stateDir := t.TempDir()
+	workspace := filepath.Join(stateDir, "ws")
+	if err := os.MkdirAll(workspace, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(stateDir, "session-daemon.json")
+	writeTestConfigFile(t, cfgPath, Config{
+		Runtimes: []Runtime{{Type: "pty", Allowed: []string{workspace}}},
+	})
+
+	d := protocol.New("secret")
+	defer d.Close()
+
+	var refreshedDirs []string
+	mgr := NewManager(d, ManagerOptions{
+		ConfigPath: cfgPath,
+		StateDir:   stateDir,
+		RefreshPath: func(dirs ...string) string {
+			refreshedDirs = append([]string(nil), dirs...)
+			return ""
+		},
+		LookPath:    func(string) (string, error) { return "", execErrNotFound },
+		UserHomeDir: func() (string, error) { return homeDir, nil },
+	})
+	if _, err := mgr.ReloadInitial(); err != nil {
+		t.Fatal(err)
+	}
+	indexOf := func(target string) int {
+		for i, dir := range refreshedDirs {
+			if dir == target {
+				return i
+			}
+		}
+		return -1
+	}
+	for _, want := range []string{voltaBin, nvm20, nvm22, fnm22} {
+		if indexOf(want) < 0 {
+			t.Fatalf("missing version manager dir %q in %v", want, refreshedDirs)
+		}
+	}
+	if indexOf(nvm20) > indexOf(nvm22) {
+		t.Fatalf("expected nvm default alias v20 before v22: %v", refreshedDirs)
+	}
+}

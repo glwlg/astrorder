@@ -326,7 +326,11 @@ func (runtime *Runtime) start(ctx context.Context, workspace string, environment
 	} else {
 		command := exec.Command(runtime.config.Executable, arguments...)
 		command.Dir = workspace
-		command.Env = nativeprocess.NativeEnvironment(runtime.config.Environment, environment)
+		var execDirEnv []string
+		if dir := filepath.Dir(runtime.config.Executable); filepath.IsAbs(runtime.config.Executable) && dir != "" && dir != "." {
+			execDirEnv = []string{"PATH=" + dir}
+		}
+		command.Env = nativeprocess.NativeEnvironment(execDirEnv, runtime.config.Environment, environment)
 		stdin, err := command.StdinPipe()
 		if err != nil {
 			return err

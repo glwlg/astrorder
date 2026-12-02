@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"astrorder.dev/app-server/internal/envtarget"
 )
 
 // RemoteExecutableResolver resolves the absolute POSIX path of a remote agent
@@ -85,13 +87,15 @@ const (
 
 // remoteExecutableProbeBody enumerates the installed CLI using only fixed
 // constants. The kind is a whitelisted literal; host/user/workspace values are
-// never interpolated into the shell source.
-const remoteExecutableProbeBody = `p=$(command -v "$k" 2>/dev/null); ` +
-	`if [ -z "$p" ]; then for c in "$HOME/.local/bin/$k" "$HOME/bin/$k" "$HOME/.vite-plus/bin/$k"; do if [ -x "$c" ]; then p="$c"; break; fi; done; fi; ` +
-	`if [ -z "$p" ] && [ "$k" = codex ]; then for c in "$HOME"/.nvm/versions/node/*/bin/codex; do if [ -x "$c" ]; then p="$c"; fi; done; fi; ` +
+// never interpolated into the shell source. It uses RemotePOSIXPathBootstrap
+// (zsh-safe with zero bare filename globs) so macOS Homebrew, nvm, fnm, volta,
+// mise, asdf, nodenv, pnpm, bun, and Astrorder managed runtimes are all found.
+const remoteExecutableProbeBody = envtarget.RemotePOSIXPathBootstrap +
+	`p=$(command -v "$k" 2>/dev/null); ` +
+	`if [ -z "$p" ]; then for c in "$HOME/.local/bin/$k" "$HOME/bin/$k" "$HOME/.vite-plus/bin/$k" "/opt/homebrew/bin/$k" "/usr/local/bin/$k"; do if [ -x "$c" ]; then p="$c"; break; fi; done; fi; ` +
 	`if [ -z "$p" ] && [ "$k" = hermes ] && [ -x "$HOME/.hermes/hermes-agent/venv/bin/hermes" ]; then p="$HOME/.hermes/hermes-agent/venv/bin/hermes"; fi; ` +
 	`if [ -z "$p" ] && [ "$k" = grok ] && [ -x "$HOME/.grok/bin/grok" ]; then p="$HOME/.grok/bin/grok"; fi; ` +
-	`if [ -z "$p" ] && [ "$k" = agy ]; then for c in "$HOME/.antigravity/bin/agy" "/usr/local/bin/agy"; do if [ -x "$c" ]; then p="$c"; break; fi; done; fi; ` +
+	`if [ -z "$p" ] && [ "$k" = agy ]; then for c in "$HOME/.antigravity/bin/agy" "/opt/homebrew/bin/agy" "/usr/local/bin/agy"; do if [ -x "$c" ]; then p="$c"; break; fi; done; fi; ` +
 	`if [ -n "$p" ] && [ -x "$p" ]; then case "$p" in /*) printf '%s\n' "$p";; esac; fi`
 
 var remoteExecutableProbeScripts = map[string]string{
