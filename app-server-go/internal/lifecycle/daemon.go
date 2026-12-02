@@ -189,11 +189,6 @@ func startDaemonLocked(ctx context.Context, validated validatedDaemonOptions) (D
 		return DaemonStatusResult{}, fmt.Errorf("open daemon log: %w", err)
 	}
 
-	cmd := exec.Command(validated.ExecutablePath)
-	cmd.Dir = validated.WorkingDir
-	cmd.Stdout = logFile
-	cmd.Stderr = logFile
-
 	cleanEnv := ProcessEnvironment(map[string]string{
 		"ASTRORDER_SESSION_DAEMON_SECRET":          validated.Secret,
 		"ASTRORDER_SESSION_DAEMON_PORT":            strconv.Itoa(validated.Port),
@@ -203,14 +198,20 @@ func startDaemonLocked(ctx context.Context, validated validatedDaemonOptions) (D
 		"ASTRORDER_SESSION_DAEMON_GRPC_CREDENTIAL": validated.GRPCCredential,
 		"ASTRORDER_SESSION_DAEMON_WS_DISABLED":     "1",
 	})
-	cmd.Env = cleanEnv
 
-	if err := configureIndependentProcess(cmd); err != nil {
+	cmd, err := startIndependentCommand(func() *exec.Cmd {
+		c := exec.Command(validated.ExecutablePath)
+		c.Dir = validated.WorkingDir
+		c.Stdout = logFile
+		c.Stderr = logFile
+		c.Env = cleanEnv
+		return c
+	})
+	if err != nil {
 		_ = logFile.Close()
-		return DaemonStatusResult{}, err
-	}
-	if err := cmd.Start(); err != nil {
-		_ = logFile.Close()
+		if errors.Is(err, ErrLifecycleUnsupported) {
+			return DaemonStatusResult{}, err
+		}
 		return DaemonStatusResult{}, fmt.Errorf("start daemon process: %w", err)
 	}
 	_ = logFile.Close()

@@ -25,9 +25,13 @@ func TestConfigurationBindsModelHelperAssets(t *testing.T) {
 	if err := cfg.Register(d); err != nil {
 		t.Fatal(err)
 	}
+	wantHome := filepath.Clean(home)
+	if resolved, evalErr := filepath.EvalSymlinks(home); evalErr == nil {
+		wantHome = filepath.Clean(resolved)
+	}
 	result, err := d.ExecuteModelConfig(context.Background(), map[string]any{"action": "model_config.plan", "target": map[string]any{"kind": "local"}})
-	if err != nil || result["_home"] != filepath.Clean(home) {
-		t.Fatalf("model home not bound: %v", err)
+	if err != nil || result["_home"] != wantHome {
+		t.Fatalf("model home not bound: err=%v got=%v want=%s", err, result["_home"], wantHome)
 	}
 	invalid := Config{ModelConfig: &ModelConfig{Home: home, HelperAssetsDir: filepath.Join(assets, "missing")}}
 	other := protocol.New("private-invalid-config-fixture")

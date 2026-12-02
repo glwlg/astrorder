@@ -1,4 +1,6 @@
-//go:build !windows
+//go:build linux
+
+// Runs the Linux SSH helper install script locally via sh -c (requires Linux uname -s, sha256sum, mv -T).
 
 package modelconfig
 

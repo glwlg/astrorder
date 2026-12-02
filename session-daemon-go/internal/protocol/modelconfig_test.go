@@ -149,9 +149,13 @@ func TestModelConfigRoutesLocalApplyAndReadback(t *testing.T) {
 	if planned["action"] != "model_config.plan.result" {
 		t.Fatal(planned)
 	}
+	wantHome := filepath.Clean(home)
+	if resolved, evalErr := filepath.EvalSymlinks(home); evalErr == nil {
+		wantHome = filepath.Clean(resolved)
+	}
 	result := planned["result"].(map[string]any)
 	file := result["codex_config"].(map[string]any)
-	if file["content"] != text || file["exists"] != true || result["_home"] != filepath.Clean(home) {
+	if file["content"] != text || file["exists"] != true || result["_home"] != wantHome {
 		t.Fatal(planned)
 	}
 	if len(d.journal.Statuses()) != 0 {

@@ -70,3 +70,18 @@ func TestOwnedCommandTerminatesDescendantTree(t *testing.T) {
 		t.Fatal("descendant survived owned cleanup", err)
 	}
 }
+
+func TestOwnedCommandWaitAndCloseAfterChildExits(t *testing.T) {
+	if os.Getenv("ASTRORDER_TREE_TEST_MODE") == "exit-fast" {
+		os.Exit(0)
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestOwnedCommandWaitAndCloseAfterChildExits$")
+	cmd.Env = append(os.Environ(), "ASTRORDER_TREE_TEST_MODE=exit-fast")
+	owner, err := StartOwnedCommand(cmd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := owner.WaitAndClose(cmd); err != nil {
+		t.Fatalf("WaitAndClose failed after child exited cleanly: %v", err)
+	}
+}

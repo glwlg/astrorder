@@ -58,6 +58,27 @@ func configureIndependentProcess(command *exec.Cmd) error {
 	return nil
 }
 
+func startIndependentCommand(build func() *exec.Cmd) (*exec.Cmd, error) {
+	cmd := build()
+	if err := configureIndependentProcess(cmd); err != nil {
+		return nil, err
+	}
+	if err := cmd.Start(); err == nil {
+		return cmd, nil
+	} else if !errors.Is(err, syscall.ERROR_ACCESS_DENIED) {
+		return nil, err
+	}
+	fallback := build()
+	fallback.SysProcAttr = &syscall.SysProcAttr{
+		HideWindow:    true,
+		CreationFlags: createNoWindow | createNewProcessGroup,
+	}
+	if err := fallback.Start(); err != nil {
+		return nil, err
+	}
+	return fallback, nil
+}
+
 // InspectProcess reads the native executable path and creation timestamp.
 func InspectProcess(pid int) (ProcessIdentity, error) {
 	if pid <= 0 {

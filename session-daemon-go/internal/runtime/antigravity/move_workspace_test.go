@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	core "astrorder.dev/session-daemon/internal/runtime"
@@ -67,13 +68,18 @@ func TestMoveWorkspaceRequiresIdleAndUpdatesCatalog(t *testing.T) {
 		t.Fatal("expected missing target directory to be rejected")
 	}
 
+	wantWSB := filepath.Clean(wsB)
+	if resolved, evalErr := filepath.EvalSymlinks(wsB); evalErr == nil {
+		wantWSB = filepath.Clean(resolved)
+	}
+
 	// Idle move succeeds, detaches old handle, and updates conversation_summaries.db.
 	result, err := a.Command(context.Background(), req)
 	if err != nil {
 		t.Fatalf("move workspace failed: %v", err)
 	}
-	if result.Payload["moved"] != true || result.Payload["workspace"] != wsB {
-		t.Fatalf("unexpected move payload: %+v", result.Payload)
+	if result.Payload["moved"] != true || result.Payload["workspace"] != wantWSB {
+		t.Fatalf("unexpected move payload: %+v (want workspace %q)", result.Payload, wantWSB)
 	}
 	if a.sessions[id] != nil {
 		t.Fatal("expected live session handle to be released after workspace move")
@@ -84,8 +90,8 @@ func TestMoveWorkspaceRequiresIdleAndUpdatesCatalog(t *testing.T) {
 	if err != nil {
 		t.Fatalf("listSessionsForHome: %v", err)
 	}
-	if len(items) != 1 || items[0]["workspace"] != wsB {
-		t.Fatalf("expected workspace %q after move, got %+v", wsB, items)
+	if len(items) != 1 || items[0]["workspace"] != wantWSB {
+		t.Fatalf("expected workspace %q after move, got %+v", wantWSB, items)
 	}
 }
 
@@ -125,38 +131,42 @@ func TestMoveWorkspaceRejectsExternallyActiveUnboundConversation(t *testing.T) {
 }
 
 func TestExecuteHelperMoveWorkspaceAndWindowsURIFormat(t *testing.T) {
-	home := t.TempDir()
-	wsTarget := filepath.Join(home, "target-proj")
-	_ = os.MkdirAll(wsTarget, 0o755)
-	cliDir := filepath.Join(home, ".gemini", "antigravity-cli")
-	_ = os.MkdirAll(cliDir, 0o700)
+	// ExecuteHelper enforces remote POSIX target paths, so run the helper move
+	// round-trip on Unix hosts where t.TempDir() yields an absolute POSIX path.
+	if runtime.GOOS != "windows" {
+		home := t.TempDir()
+		wsTarget := filepath.Join(home, "target-proj")
+		_ = os.MkdirAll(wsTarget, 0o755)
+		cliDir := filepath.Join(home, ".gemini", "antigravity-cli")
+		_ = os.MkdirAll(cliDir, 0o700)
 
-	id := "33333333-3333-4333-8333-333333333333"
-	db, err := sql.Open("sqlite", filepath.Join(cliDir, "conversation_summaries.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	if _, err = db.Exec(`CREATE TABLE conversation_summaries(
-		conversation_id TEXT PRIMARY KEY,
-		workspace_uris TEXT DEFAULT '[]',
-		not_fully_idle INTEGER DEFAULT 0,
-		killed INTEGER DEFAULT 0
-	); INSERT INTO conversation_summaries VALUES(?, '["file:///old"]', 0, 0)`, id); err != nil {
-		t.Fatal(err)
-	}
+		id := "33333333-3333-4333-8333-333333333333"
+		db, err := sql.Open("sqlite", filepath.Join(cliDir, "conversation_summaries.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		if _, err = db.Exec(`CREATE TABLE conversation_summaries(
+			conversation_id TEXT PRIMARY KEY,
+			workspace_uris TEXT DEFAULT '[]',
+			not_fully_idle INTEGER DEFAULT 0,
+			killed INTEGER DEFAULT 0
+		); INSERT INTO conversation_summaries VALUES(?, '["file:///old"]', 0, 0)`, id); err != nil {
+			t.Fatal(err)
+		}
 
-	res, err := ExecuteHelper(context.Background(), map[string]any{
-		"action":          "move_workspace",
-		"home":            home,
-		"conversation_id": id,
-		"workspace":       wsTarget,
-	})
-	if err != nil {
-		t.Fatalf("ExecuteHelper move_workspace: %v", err)
-	}
-	if res["confirmed"] != true || res["workspace"] != wsTarget {
-		t.Fatalf("unexpected helper response: %+v", res)
+		res, err := ExecuteHelper(context.Background(), map[string]any{
+			"action":          "move_workspace",
+			"home":            home,
+			"conversation_id": id,
+			"workspace":       wsTarget,
+		})
+		if err != nil {
+			t.Fatalf("ExecuteHelper move_workspace: %v", err)
+		}
+		if res["confirmed"] != true || res["workspace"] != wsTarget {
+			t.Fatalf("unexpected helper response: %+v", res)
+		}
 	}
 
 	// Verify Windows drive path formatting.

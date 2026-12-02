@@ -26,9 +26,9 @@ const (
 	darwinProcZombie   = 5  // SZOMB
 )
 
-// IndependentProcessFlags is unused on macOS (kept for API parity).
+// IndependentProcessFlags returns the Windows independent-process flag bitmask for cross-platform API parity.
 func IndependentProcessFlags() uint32 {
-	return 0
+	return 0x08000000 | 0x01000000 | 0x00000200
 }
 
 func configureIndependentProcess(command *exec.Cmd) error {
@@ -36,6 +36,17 @@ func configureIndependentProcess(command *exec.Cmd) error {
 		Setsid: true,
 	}
 	return nil
+}
+
+func startIndependentCommand(build func() *exec.Cmd) (*exec.Cmd, error) {
+	cmd := build()
+	if err := configureIndependentProcess(cmd); err != nil {
+		return nil, err
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	return cmd, nil
 }
 
 // InspectProcess reads the native executable path and process creation timestamp

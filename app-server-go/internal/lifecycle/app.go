@@ -113,18 +113,20 @@ func startAppLocked(ctx context.Context, validated validatedAppOptions) (AppStat
 	if err != nil {
 		return AppStatusResult{}, fmt.Errorf("open App log: %w", err)
 	}
-	command := exec.Command(validated.ExecutablePath, validated.Arguments...)
-	command.Dir = validated.WorkingDir
-	command.Env = append([]string(nil), validated.Environment...)
-	command.Env = append(command.Env, "ASTRORDER_APP_LOG_PATH="+validated.LogPath)
-	command.Stdout = logFile
-	command.Stderr = logFile
-	if err := configureIndependentProcess(command); err != nil {
+	command, err := startIndependentCommand(func() *exec.Cmd {
+		cmd := exec.Command(validated.ExecutablePath, validated.Arguments...)
+		cmd.Dir = validated.WorkingDir
+		cmd.Env = append([]string(nil), validated.Environment...)
+		cmd.Env = append(cmd.Env, "ASTRORDER_APP_LOG_PATH="+validated.LogPath)
+		cmd.Stdout = logFile
+		cmd.Stderr = logFile
+		return cmd
+	})
+	if err != nil {
 		logFile.Close()
-		return AppStatusResult{}, err
-	}
-	if err := command.Start(); err != nil {
-		logFile.Close()
+		if errors.Is(err, ErrLifecycleUnsupported) {
+			return AppStatusResult{}, err
+		}
 		return AppStatusResult{}, fmt.Errorf("start App process: %w", err)
 	}
 	_ = logFile.Close()
@@ -475,7 +477,20 @@ func removeProcessMetadata(stateDir string, identity ProcessIdentity) {
 func samePath(left, right string) bool {
 	leftAbsolute, leftErr := filepath.Abs(left)
 	rightAbsolute, rightErr := filepath.Abs(right)
-	return leftErr == nil && rightErr == nil && strings.EqualFold(filepath.Clean(leftAbsolute), filepath.Clean(rightAbsolute))
+	if leftErr != nil || rightErr != nil {
+		return false
+	}
+	leftClean, rightClean := filepath.Clean(leftAbsolute), filepath.Clean(rightAbsolute)
+	if strings.EqualFold(leftClean, rightClean) {
+		return true
+	}
+	if leftCanon, err := canonicalExistingPath(leftClean); err == nil && leftCanon != "" {
+		leftClean = leftCanon
+	}
+	if rightCanon, err := canonicalExistingPath(rightClean); err == nil && rightCanon != "" {
+		rightClean = rightCanon
+	}
+	return strings.EqualFold(leftClean, rightClean)
 }
 
 func terminateSpawned(command *exec.Cmd) {

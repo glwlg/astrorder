@@ -59,12 +59,16 @@ func terminalOpen(t *testing.T, f *grpcFixture, id, cwd string, after int64) (gr
 func TestTerminalStreamJournalReconnectBytesAndExplicitClose(t *testing.T) {
 	f := startFixture(t)
 	root := t.TempDir()
+	wantRoot := filepath.Clean(root)
+	if resolved, evalErr := filepath.EvalSymlinks(root); evalErr == nil {
+		wantRoot = filepath.Clean(resolved)
+	}
 	term := newStreamTerminal()
 	spawns := 0
 	runtime, err := pty.New(pty.Config{Allowed: []string{root}, Emit: f.daemon.Emit, TerminalFactory: func(shell, cwd string, env []string, cols, rows int) (pty.Terminal, error) {
 		spawns++
-		if cols != 100 || rows != 40 || cwd != root {
-			t.Errorf("spawn options lost: %s %d %d", cwd, cols, rows)
+		if cols != 100 || rows != 40 || cwd != wantRoot {
+			t.Errorf("spawn options lost: %s %d %d (want cwd %s)", cwd, cols, rows, wantRoot)
 		}
 		return term, nil
 	}})

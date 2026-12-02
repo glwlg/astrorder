@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -93,6 +94,9 @@ func TestRemoteFactoriesValidateExecutable(t *testing.T) {
 }
 
 func TestRemoteAntigravityFactorySpawnsThroughRealSSHTransport(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX remote shell fixture requires Unix host paths")
+	}
 	sh, err := exec.LookPath("sh")
 	if err != nil {
 		t.Skip("POSIX sh unavailable")

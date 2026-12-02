@@ -5,6 +5,7 @@ package process
 import (
 	"errors"
 	"os/exec"
+	"runtime"
 	"sync"
 	"syscall"
 )
@@ -43,6 +44,12 @@ func (o *CommandOwner) Close() error {
 	}
 	o.closed = true
 	err := syscall.Kill(-o.pid, syscall.SIGKILL)
+	if errors.Is(err, syscall.EPERM) && runtime.GOOS == "darwin" {
+		// On macOS (XNU), kill(-pgid, SIGKILL) returns EPERM when the child
+		// session leader has already exited and is a zombie awaiting cmd.Wait().
+		// Target o.pid directly so genuine permission errors are not masked.
+		err = syscall.Kill(o.pid, syscall.SIGKILL)
+	}
 	if !errors.Is(err, syscall.ESRCH) {
 		o.err = err
 	}

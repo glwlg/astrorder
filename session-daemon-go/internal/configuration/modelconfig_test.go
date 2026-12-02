@@ -54,8 +54,12 @@ func TestConfiguredModelHomeRoutesOverAuthenticatedWebSocket(t *testing.T) {
 	if result := call(map[string]any{"action": "daemon.handshake", "secret": "isolated-key"}); result["action"] != "daemon.handshake.result" {
 		t.Fatal(result)
 	}
+	wantHome := filepath.Clean(home)
+	if resolved, evalErr := filepath.EvalSymlinks(home); evalErr == nil {
+		wantHome = filepath.Clean(resolved)
+	}
 	result := call(map[string]any{"action": "model_config.plan", "request_id": "plan", "target": map[string]any{"kind": "local"}})
-	if result["action"] != "model_config.plan.result" || result["result"].(map[string]any)["_home"] != filepath.Clean(home) {
+	if result["action"] != "model_config.plan.result" || result["result"].(map[string]any)["_home"] != wantHome {
 		t.Fatal("configured home not routed", result)
 	}
 }
