@@ -436,8 +436,8 @@ func TestProvisionDesktopOriginIsOptInAndIdempotent(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if env["ASTRORDER_ALLOWED_ORIGINS"] != original+",http://wails.localhost" {
-			t.Fatal("origin list was replaced or duplicated")
+		if env["ASTRORDER_ALLOWED_ORIGINS"] != original+",http://wails.localhost,wails://wails.localhost" {
+			t.Fatalf("origin list was replaced or duplicated: got=%q want=%q", env["ASTRORDER_ALLOWED_ORIGINS"], original+",http://wails.localhost,wails://wails.localhost")
 		}
 	}
 }

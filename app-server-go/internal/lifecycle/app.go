@@ -320,10 +320,10 @@ func validateAppOptions(options AppOptions) (validatedAppOptions, error) {
 	}
 	options.ExecutablePath = filepath.Clean(options.ExecutablePath)
 	options.StateDir = filepath.Clean(options.StateDir)
-	if resolvedExecutable, err := canonicalExistingPath(options.ExecutablePath); err != nil || !samePath(resolvedExecutable, options.ExecutablePath) {
+	if resolvedExecutable, err := canonicalExistingPath(options.ExecutablePath); err != nil || !sameConfinedPath(options.ExecutablePath, resolvedExecutable) {
 		return validatedAppOptions{}, errors.New("App executable path must be canonical and must not traverse a reparse point")
 	}
-	if resolvedState, _, err := resolveExistingPath(options.StateDir); err != nil || !samePath(resolvedState, options.StateDir) {
+	if resolvedState, _, err := resolveExistingPath(options.StateDir); err != nil || !sameConfinedPath(options.StateDir, resolvedState) {
 		return validatedAppOptions{}, errors.New("App state directory must be canonical and must not traverse a reparse point")
 	}
 	if options.StateDir == filepath.Clean(filepath.VolumeName(options.StateDir)+string(filepath.Separator)) {
