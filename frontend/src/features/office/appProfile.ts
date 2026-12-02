@@ -134,15 +134,12 @@ export function useIsProjectOfficeExperience(
 }
 
 /**
- * Navigation item IDs hidden in global Office Profile so office users see only
- * 对话、待办、会议、复盘 + 常用网站 + 设置.
+ * Navigation item IDs hidden in global Office Profile so office users focus on
+ * 对话、Bot、待办、群聊、备份、复盘、会议、通道、成长 + 常用网站 + 设置,
+ * while keeping engineering-only ops panels (监控矩阵、LLM 网关统计、多账号池) in Dev Mode.
  */
 export const DEV_ONLY_PRIMARY_NAV_IDS = new Set<string>([
-  'bots',
   'monitor',
-  'groups',
   'analytics',
-  'backups',
   'agentAccounts',
-  'learning',
 ])

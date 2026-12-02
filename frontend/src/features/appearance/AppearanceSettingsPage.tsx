@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ActionIcon,
+  Badge,
   Collapse,
   ColorPicker,
   Group,
@@ -10,6 +11,7 @@ import {
   TextInput,
   Title,
   Tooltip,
+  useComputedColorScheme,
   useMantineColorScheme,
 } from '@mantine/core'
 import { notifications } from '@mantine/notifications'
@@ -18,8 +20,10 @@ import {
   IconChevronDown,
   IconChevronRight,
   IconColorPicker,
+  IconPuzzle,
   IconRotateClockwise,
 } from '@tabler/icons-react'
+import { IconPackPreviewIcon, type SkeuoIconName } from '../../components/SkeuoIcon'
 import {
   DEFAULT_THEME_PALETTE,
   THEME_APPEARANCE_PLUGIN_ID,
@@ -36,6 +40,14 @@ import {
   type ThemePalette,
   type ThemeRoleDescriptor,
 } from '../../themeAccent'
+import {
+  appearanceRegistry,
+  DEFAULT_ICON_PACK_ID,
+  DEFAULT_PREVIEW_ICONS,
+  DEFAULT_SKIN_ID,
+  useAppearanceRegistry,
+} from './appearanceRegistry'
+import { registerBuiltinAppearancePlugins } from './builtinAppearancePlugins'
 import { usePluginSettingsStore } from '../plugins/pluginSettingsStore'
 import { useSettingsMode } from '../settings/settingsMode'
 import './appearanceSettings.css'
@@ -175,9 +187,18 @@ const RoleColorPickerCard = memo(function RoleColorPickerCard({
   )
 })
 
+function appearanceSourceLabel(source?: string): string {
+  if (source === 'builtin') return '内置'
+  if (source === 'official') return '官方插件'
+  return '外部插件'
+}
+
 export function AppearanceSettingsPage({ embedded = false }: { embedded?: boolean } = {}) {
+  registerBuiltinAppearancePlugins()
   const { colorScheme, setColorScheme } = useMantineColorScheme()
+  const computedColorScheme = useComputedColorScheme('light')
   const palette = useThemePalette()
+  const appearance = useAppearanceRegistry()
   const setPluginConfigPatch = usePluginSettingsStore((s) => s.setPluginConfigPatch)
   const { mode, managedByWorkbench } = useSettingsMode()
 
@@ -260,6 +281,34 @@ export function AppearanceSettingsPage({ embedded = false }: { embedded?: boolea
     notifications.show({ color: 'teal', message: '已恢复默认主题配色（星序紫韵）' })
   }
 
+  const handleSelectSkin = useCallback(
+    (skinId: string, skinName?: string) => {
+      const applied = appearanceRegistry.setActiveSkin(skinId, { persistLocal: true })
+      setPluginConfigPatch(THEME_APPEARANCE_PLUGIN_ID, { skinId: applied })
+      if (skinName) {
+        notifications.show({ color: 'teal', message: `已切换界面皮肤：${skinName}` })
+      }
+    },
+    [setPluginConfigPatch],
+  )
+
+  const handleSelectIconPack = useCallback(
+    (iconPackId: string, packName?: string) => {
+      const applied = appearanceRegistry.setActiveIconPack(iconPackId, { persistLocal: true })
+      setPluginConfigPatch(THEME_APPEARANCE_PLUGIN_ID, { iconPackId: applied })
+      if (packName) {
+        notifications.show({ color: 'teal', message: `已切换图标主题：${packName}` })
+      }
+    },
+    [setPluginConfigPatch],
+  )
+
+  const handleOpenAppearancePlugins = useCallback(() => {
+    window.dispatchEvent(
+      new CustomEvent('astrorder:open-settings', { detail: { tab: 'plugins' } }),
+    )
+  }, [])
+
   const matchedPreset = useMemo(
     () =>
       THEME_PALETTE_PRESETS.find(
@@ -301,6 +350,176 @@ export function AppearanceSettingsPage({ embedded = false }: { embedded?: boolea
             { value: 'auto', label: '跟随系统' },
           ]}
         />
+      </div>
+
+      {/* Section: Pluggable Skin Picker (independent from Icon Pack) */}
+      <div className="appearance-theme-section appearance-pack-section">
+        <div className="appearance-theme-head">
+          <div className="appearance-section-title-wrap">
+            <span className="appearance-theme-label">界面皮肤</span>
+            <Badge size="xs" variant="light" color="gray" radius="sm">
+              皮肤插件 · 独立替换
+            </Badge>
+          </div>
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 14 }}>
+            <button
+              type="button"
+              className="st-text-link is-muted"
+              disabled={appearance.activeSkinId === DEFAULT_SKIN_ID}
+              onClick={() => handleSelectSkin(DEFAULT_SKIN_ID, '博朗工业 · Braun ET66')}
+            >
+              恢复默认皮肤
+            </button>
+            <button
+              type="button"
+              className="st-text-link is-muted"
+              onClick={handleOpenAppearancePlugins}
+              style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
+            >
+              <IconPuzzle size={13} aria-hidden="true" />
+              <span>管理插件</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="appearance-skin-grid" role="group" aria-label="界面皮肤插件">
+          {appearance.skins.map((skin) => {
+            const selected = appearance.activeSkinId === skin.id
+            const swatch =
+              computedColorScheme === 'dark'
+                ? skin.preview?.dark || skin.preview?.light
+                : skin.preview?.light
+            return (
+              <button
+                key={skin.id}
+                type="button"
+                className={`appearance-pack-card appearance-skin-card${selected ? ' is-selected' : ''}`}
+                aria-pressed={selected}
+                aria-label={`应用界面皮肤 ${skin.name}`}
+                onClick={() => handleSelectSkin(skin.id, skin.name)}
+              >
+                <div
+                  className="appearance-skin-preview"
+                  style={{
+                    backgroundColor: swatch?.bg || 'var(--astr-bg)',
+                    borderColor: swatch?.border || 'var(--astr-border)',
+                  }}
+                  aria-hidden="true"
+                >
+                  <div
+                    className="appearance-skin-preview-rail"
+                    style={{ backgroundColor: swatch?.sidebar || 'var(--astr-sidebar)' }}
+                  >
+                    <span
+                      className="appearance-skin-preview-dot"
+                      style={{ backgroundColor: swatch?.accent || 'var(--astr-braun-orange)' }}
+                    />
+                    <span
+                      className="appearance-skin-preview-bar"
+                      style={{ backgroundColor: swatch?.text || 'var(--astr-text)' }}
+                    />
+                    <span
+                      className="appearance-skin-preview-bar is-short"
+                      style={{ backgroundColor: swatch?.text || 'var(--astr-text)' }}
+                    />
+                  </div>
+                  <div
+                    className="appearance-skin-preview-canvas"
+                    style={{ backgroundColor: swatch?.surface || 'var(--astr-surface)' }}
+                  >
+                    <span
+                      className="appearance-skin-preview-line"
+                      style={{ backgroundColor: swatch?.text || 'var(--astr-text)' }}
+                    />
+                    <span
+                      className="appearance-skin-preview-line is-mid"
+                      style={{ backgroundColor: swatch?.text || 'var(--astr-text)' }}
+                    />
+                    <span
+                      className="appearance-skin-preview-pill"
+                      style={{ backgroundColor: swatch?.accent || 'var(--astr-braun-orange)' }}
+                    />
+                  </div>
+                </div>
+                <div className="appearance-pack-meta">
+                  <div className="appearance-pack-head">
+                    <span className="appearance-pack-name">{skin.name}</span>
+                    <span className="appearance-pack-source">{appearanceSourceLabel(skin.source)}</span>
+                    {selected && (
+                      <IconCheck size={14} stroke={2.4} className="appearance-preset-check" aria-hidden="true" />
+                    )}
+                  </div>
+                  {skin.description && (
+                    <span className="appearance-pack-desc">{skin.description}</span>
+                  )}
+                </div>
+              </button>
+            )
+          })}
+        </div>
+      </div>
+
+      {/* Section: Pluggable Icon Pack Picker (independent from Skin) */}
+      <div className="appearance-theme-section appearance-pack-section">
+        <div className="appearance-theme-head">
+          <div className="appearance-section-title-wrap">
+            <span className="appearance-theme-label">图标主题</span>
+            <Badge size="xs" variant="light" color="gray" radius="sm">
+              图标包插件 · 独立替换
+            </Badge>
+          </div>
+          <button
+            type="button"
+            className="st-text-link is-muted"
+            disabled={appearance.activeIconPackId === DEFAULT_ICON_PACK_ID}
+            onClick={() => handleSelectIconPack(DEFAULT_ICON_PACK_ID, '博朗 ET66 拟物彩绘')}
+          >
+            恢复默认图标
+          </button>
+        </div>
+
+        <div className="appearance-icon-pack-grid" role="group" aria-label="图标包插件">
+          {appearance.iconPacks.map((pack) => {
+            const selected = appearance.activeIconPackId === pack.id
+            const previewList: SkeuoIconName[] =
+              pack.previewIcons && pack.previewIcons.length > 0
+                ? pack.previewIcons.slice(0, 6)
+                : [...DEFAULT_PREVIEW_ICONS]
+            return (
+              <button
+                key={pack.id}
+                type="button"
+                className={`appearance-pack-card appearance-icon-pack-card${selected ? ' is-selected' : ''}`}
+                aria-pressed={selected}
+                aria-label={`应用图标包 ${pack.name}`}
+                onClick={() => handleSelectIconPack(pack.id, pack.name)}
+              >
+                <div
+                  className={`appearance-icon-preview-strip${pack.renderStyle === 'vector' ? ' is-vector' : ''}`}
+                  aria-hidden="true"
+                >
+                  {previewList.map((iconName) => (
+                    <span key={iconName} className="appearance-icon-preview-cell">
+                      <IconPackPreviewIcon pack={pack} name={iconName} size={22} />
+                    </span>
+                  ))}
+                </div>
+                <div className="appearance-pack-meta">
+                  <div className="appearance-pack-head">
+                    <span className="appearance-pack-name">{pack.name}</span>
+                    <span className="appearance-pack-source">{appearanceSourceLabel(pack.source)}</span>
+                    {selected && (
+                      <IconCheck size={14} stroke={2.4} className="appearance-preset-check" aria-hidden="true" />
+                    )}
+                  </div>
+                  {pack.description && (
+                    <span className="appearance-pack-desc">{pack.description}</span>
+                  )}
+                </div>
+              </button>
+            )
+          })}
+        </div>
       </div>
 
       {/* Section: Minimalist Theme Preset Swatches */}

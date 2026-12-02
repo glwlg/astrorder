@@ -1255,9 +1255,8 @@ describe('independent mobile composer', () => {
       expect(within(officeNav).getByRole('button', { name: '会议' })).toBeInTheDocument()
       expect(within(officeNav).getByRole('button', { name: '复盘' })).toBeInTheDocument()
 
-      // Header hides 成长雷达 & 群聊; card hides tok/s usage chip, task notices & Worktree banner
-      expect(screen.queryByRole('button', { name: '成长雷达知识流' })).not.toBeInTheDocument()
-      expect(screen.queryByRole('button', { name: '群聊' })).not.toBeInTheDocument()
+      // Header keeps 群聊 open while hiding dev-only tok/s usage chip, task notices & Worktree banner
+      expect(screen.getByRole('button', { name: '群聊' })).toBeInTheDocument()
       expect(screen.queryByRole('button', { name: '上下文用量' })).not.toBeInTheDocument()
       expect(screen.queryByRole('button', { name: '后台研发任务横幅' })).not.toBeInTheDocument()
       expect(screen.queryByText(/tok\/s/i)).not.toBeInTheDocument()
@@ -1268,20 +1267,21 @@ describe('independent mobile composer', () => {
       expect(await screen.findByRole('menuitem', { name: '刷新' })).toBeInTheDocument()
       expect(screen.queryByRole('menuitem', { name: '内核管理' })).not.toBeInTheDocument()
       expect(screen.queryByRole('menuitem', { name: '模型网关' })).not.toBeInTheDocument()
-      fireEvent.keyDown(document, { key: 'Escape' })
+      fireEvent.click(screen.getByRole('button', { name: '应用设置' }))
 
-      // Session actions menu hides Swarm 团队, 代码检查点, 黑板
+      // Session actions menu hides Swarm 团队, 代码检查点, 黑板 while keeping 定时任务 and 浏览器镜像
       fireEvent.click(screen.getByRole('button', { name: '会话操作' }))
       expect(await screen.findByRole('menuitem', { name: '重命名' })).toBeInTheDocument()
+      expect(screen.getByRole('menuitem', { name: /定时任务/ })).toBeInTheDocument()
       expect(screen.queryByRole('menuitem', { name: 'Swarm 团队' })).not.toBeInTheDocument()
       expect(screen.queryByRole('menuitem', { name: /代码检查点/ })).not.toBeInTheDocument()
       expect(screen.queryByRole('menuitem', { name: '黑板' })).not.toBeInTheDocument()
-      fireEvent.keyDown(document, { key: 'Escape' })
+      fireEvent.click(screen.getByRole('button', { name: '会话操作' }))
 
-      // Left drawer hides 群聊 tab and hides 复制 ID in session menu in global office mode
+      // Left drawer keeps 群聊 tab open and hides 复制 ID / Worktree in session menu in global office mode
       fireEvent.click(screen.getByRole('button', { name: '打开会话列表' }))
       const drawer = await screen.findByRole('dialog', { name: '会话列表' })
-      expect(within(drawer).queryByRole('tab', { name: /群聊/ })).not.toBeInTheDocument()
+      expect(within(drawer).getByRole('tab', { name: /群聊/ })).toBeInTheDocument()
       fireEvent.click(within(drawer).getByRole('button', { name: '会话操作 季度汇报准备' }))
       const drawerMenu = await screen.findByRole('menu', { name: '会话操作' })
       expect(within(drawerMenu).queryByRole('menuitem', { name: '复制 ID' })).not.toBeInTheDocument()
@@ -1537,7 +1537,7 @@ describe('independent mobile composer', () => {
     expect(screen.getByRole('tab', { name: 'AI 供应商' })).toHaveAttribute('aria-selected', 'true')
   })
 
-  it.each(['/mobile/bots', '/bots', '/mobile/analytics', '/mobile/backups', '/mobile/groups', '/mobile/learning'])(
+  it.each(['/mobile/analytics'])(
     'strictly guards developer-only route %s in office mode and redirects to office home',
     async (blockedPath) => {
       useAstrorderStore.getState().hydrateBootstrap({
@@ -1566,14 +1566,13 @@ describe('independent mobile composer', () => {
         expect(await screen.findByLabelText('今日办公工作台')).toBeInTheDocument()
         expect(document.querySelector('.mobile-workspace')).toHaveAttribute('data-mobile-mode', 'home')
 
-        // Apps sheet in office mode excludes developer-only modules
+        // Apps sheet in office mode excludes developer-only analytics while exposing office-ready modules
         fireEvent.click(screen.getByRole('button', { name: '工作台导航' }))
         const appsDialog = await screen.findByRole('dialog', { name: '工作台导航' })
-        for (const forbidden of ['Bot 工作室', '用量统计', '备份同步', '群聊', '成长雷达']) {
-          expect(within(appsDialog).queryByRole('button', { name: forbidden })).not.toBeInTheDocument()
+        expect(within(appsDialog).queryByRole('button', { name: '用量统计' })).not.toBeInTheDocument()
+        for (const allowed of ['Bot 工作室', '备份同步', '群聊', '成长雷达', '功能与插件', '设置']) {
+          expect(within(appsDialog).getByRole('button', { name: allowed })).toBeInTheDocument()
         }
-        expect(within(appsDialog).getByRole('button', { name: '功能与插件' })).toBeInTheDocument()
-        expect(within(appsDialog).getByRole('button', { name: '设置' })).toBeInTheDocument()
       } finally {
         clearStoredAppProfileForTest()
         usePluginSettingsStore.setState({ pluginConfigs: {} })

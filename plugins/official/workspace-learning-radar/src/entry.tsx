@@ -30,7 +30,7 @@ export function activate(ctx: AstrorderPluginContext): void {
     path: '/learning',
     mobilePath: '/mobile/learning',
     order: 110,
-    hideInOfficeMode: true,
+    hideInOfficeMode: false,
     hasSecondaryPanel: false,
     showInSidebar: true,
     showInMobileApps: true,

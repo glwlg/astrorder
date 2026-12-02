@@ -188,7 +188,7 @@ describe('Sidebar primary nav core ordering & drag reorder', () => {
     expect(localStorage.getItem(NOTIFICATION_PROMPTED_STORAGE_KEY)).toBe('1')
   })
 
-  it('hides Bot and Learning Radar (along with other dev-only modules) in global office profile', () => {
+  it('shows office-ready collaboration modules while hiding dev-only ops modules in global office profile', () => {
     Object.defineProperty(window, 'innerHeight', { configurable: true, writable: true, value: 1080 })
     setAppProfile('office', { syncPluginStore: false })
     const queryClient = new QueryClient({
@@ -208,11 +208,10 @@ describe('Sidebar primary nav core ordering & drag reorder', () => {
     const primaryLabels = Array.from(document.querySelectorAll('.sidebar-primary-nav .sidebar-nav-link')).map(
       (el) => el.getAttribute('aria-label'),
     )
-    expect(primaryLabels).toEqual(['会话', '待办', '复盘', '会议'])
-    expect(primaryLabels).not.toContain('Bot')
-    expect(primaryLabels).not.toContain('成长')
+    expect(primaryLabels).toEqual(['会话', 'Bot', '待办', '群聊', '备份', '复盘', '会议', '成长'])
     expect(primaryLabels).not.toContain('矩阵')
-    expect(primaryLabels).not.toContain('群聊')
+    expect(primaryLabels).not.toContain('统计')
+    expect(primaryLabels).not.toContain('账号')
   })
 
   it('renders dynamically registered ESM extension pages in primary nav and removes them on dispose', () => {

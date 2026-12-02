@@ -24,6 +24,7 @@ import {
   IconAdjustments,
   IconArrowUpRight,
   IconBuildingStore,
+  IconCheck,
   IconChevronDown,
   IconChevronRight,
   IconChevronUp,
@@ -31,6 +32,7 @@ import {
   IconInfoCircle,
   IconMicrophone,
   IconPackageImport,
+  IconPalette,
   IconPuzzle,
   IconRefresh,
   IconRotateClockwise,
@@ -42,6 +44,16 @@ import {
 } from '@tabler/icons-react'
 import { api, type BrowserEngine, type LocalVoicePluginStatus, type ToolchainItemStatus } from '../../api/client'
 import type { PluginView } from '../../api/extensions'
+import { IconPackPreviewIcon, type SkeuoIconName } from '../../components/SkeuoIcon'
+import { THEME_APPEARANCE_PLUGIN_ID } from '../../themeAccent'
+import {
+  appearanceRegistry,
+  DEFAULT_PREVIEW_ICONS,
+  useAppearanceRegistry,
+  type IconPackContribution,
+  type SkinContribution,
+} from '../appearance/appearanceRegistry'
+import { registerBuiltinAppearancePlugins } from '../appearance/builtinAppearancePlugins'
 import { extensionRegistry, useExtensionRegistryVersion } from '../extensions/extensionRegistry'
 import { esmPluginLoader, isEsmPluginHiddenInOfficeMode } from '../extensions/esmPluginLoader'
 import { useExtensionStore, type EsmPluginRuntimeState } from '../extensions/extensionStore'
@@ -70,18 +82,20 @@ import { useIsOfficeProfile } from '../office/appProfile'
 import { useSettingsMode } from '../settings/settingsMode'
 import './PluginsPage.css'
 
-const BASIC_PLUGIN_CATEGORIES = new Set<PluginCategory>(['office', 'workspace', 'diagram', 'media'])
+const BASIC_PLUGIN_CATEGORIES = new Set<PluginCategory>([
+  'office',
+  'workspace',
+  'appearance',
+  'diagram',
+  'media',
+])
 const BASIC_EXTRA_PLUGIN_IDS = new Set<string>([VOICE_INPUT_PLUGIN_ID])
 const ADVANCED_ONLY_WORKSPACE_IDS = new Set<string>([
   'workspace-agent-accounts',
   'workspace-analytics-gateway',
   'workspace-monitor',
-  'workspace-groups',
-  'workspace-backups',
-  'workspace-learning-radar',
   'agent-graph-viewer',
   'blackboard-viewer',
-  'memory-viewer',
   'git-worktrees-viewer',
 ])
 
@@ -854,6 +868,7 @@ const VALID_PLUGIN_CATEGORIES = new Set<PluginCategory>([
   'development',
   'office',
   'workspace',
+  'appearance',
   'diagram',
   'media',
   'runtime',
@@ -1268,12 +1283,187 @@ function ExtensionPluginCard({
   )
 }
 
+function AppearanceSkinPluginCard({
+  skin,
+  active,
+  onSelect,
+}: {
+  skin: SkinContribution
+  active: boolean
+  onSelect: () => void
+}) {
+  const swatch = skin.preview?.light
+  const sourceLabel =
+    skin.source === 'builtin' ? '内置皮肤' : skin.source === 'official' ? '官方皮肤' : '外部皮肤'
+
+  return (
+    <Card
+      withBorder
+      radius="md"
+      p="md"
+      className={`plugins-tile${active ? ' is-enabled' : ''}`}
+      data-appearance-plugin-id={skin.pluginId}
+    >
+      <div className="plugins-tile-head">
+        <div
+          className="plugins-tile-icon"
+          style={{
+            background: swatch?.bg || 'var(--astr-bg)',
+            borderColor: swatch?.border || 'var(--astr-border)',
+            color: swatch?.accent || 'var(--astr-braun-orange)',
+          }}
+          aria-hidden="true"
+        >
+          <IconPalette size={18} />
+        </div>
+        <div className="plugins-tile-title-row">
+          <Group gap={6} wrap="wrap">
+            <Text fw={650} size="sm" lineClamp={1}>
+              {skin.name}
+            </Text>
+            <Badge size="xs" variant="light" color="orange" radius="sm">
+              皮肤插件
+            </Badge>
+            <Badge size="xs" variant="outline" color="gray" radius="sm">
+              {sourceLabel}
+            </Badge>
+          </Group>
+          <Text size="xs" c="dimmed" mt={4} lineClamp={2}>
+            {skin.description || '可独立替换界面底色、材质与组件视觉风格'}
+          </Text>
+        </div>
+      </div>
+
+      {swatch && (
+        <Group gap={6} mt={10} mb={6}>
+          {[swatch.bg, swatch.sidebar, swatch.surface, swatch.accent, swatch.text].map((hex, i) => (
+            <span
+              key={`${skin.id}-sw-${i}`}
+              style={{
+                width: 16,
+                height: 16,
+                borderRadius: 999,
+                backgroundColor: hex,
+                border: '1px solid var(--astr-border)',
+                display: 'inline-block',
+              }}
+              aria-hidden="true"
+            />
+          ))}
+        </Group>
+      )}
+
+      <div className="plugins-tile-footer">
+        <Text size="xs" c="dimmed">
+          独立于图标包生效
+        </Text>
+        <Button
+          size="xs"
+          variant={active ? 'light' : 'default'}
+          color={active ? 'teal' : 'gray'}
+          leftSection={active ? <IconCheck size={13} /> : undefined}
+          onClick={onSelect}
+          disabled={active}
+        >
+          {active ? '当前使用' : '切换皮肤'}
+        </Button>
+      </div>
+    </Card>
+  )
+}
+
+function AppearanceIconPackPluginCard({
+  pack,
+  active,
+  onSelect,
+}: {
+  pack: IconPackContribution
+  active: boolean
+  onSelect: () => void
+}) {
+  const sourceLabel =
+    pack.source === 'builtin' ? '内置图标' : pack.source === 'official' ? '官方图标' : '外部图标'
+  const previewIcons: SkeuoIconName[] =
+    pack.previewIcons && pack.previewIcons.length > 0
+      ? pack.previewIcons.slice(0, 6)
+      : [...DEFAULT_PREVIEW_ICONS]
+
+  return (
+    <Card
+      withBorder
+      radius="md"
+      p="md"
+      className={`plugins-tile${active ? ' is-enabled' : ''}`}
+      data-appearance-plugin-id={pack.pluginId}
+    >
+      <div className="plugins-tile-head">
+        <div className="plugins-tile-icon" aria-hidden="true">
+          <IconPackPreviewIcon pack={pack} name={previewIcons[0] || 'chat'} size={20} />
+        </div>
+        <div className="plugins-tile-title-row">
+          <Group gap={6} wrap="wrap">
+            <Text fw={650} size="sm" lineClamp={1}>
+              {pack.name}
+            </Text>
+            <Badge size="xs" variant="light" color="indigo" radius="sm">
+              图标包插件
+            </Badge>
+            <Badge size="xs" variant="outline" color="gray" radius="sm">
+              {sourceLabel}
+            </Badge>
+          </Group>
+          <Text size="xs" c="dimmed" mt={4} lineClamp={2}>
+            {pack.description || '可独立替换全站导航、侧边栏与移动端功能图标'}
+          </Text>
+        </div>
+      </div>
+
+      <Group gap={8} mt={10} mb={6} aria-hidden="true">
+        {previewIcons.map((iconName) => (
+          <span
+            key={iconName}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              width: 26,
+              height: 26,
+              borderRadius: 7,
+              background: 'var(--astr-surface-muted)',
+              color: 'var(--astr-text)',
+            }}
+          >
+            <IconPackPreviewIcon pack={pack} name={iconName} size={18} />
+          </span>
+        ))}
+      </Group>
+
+      <div className="plugins-tile-footer">
+        <Text size="xs" c="dimmed">
+          独立于皮肤生效
+        </Text>
+        <Button
+          size="xs"
+          variant={active ? 'light' : 'default'}
+          color={active ? 'teal' : 'gray'}
+          leftSection={active ? <IconCheck size={13} /> : undefined}
+          onClick={onSelect}
+          disabled={active}
+        >
+          {active ? '当前使用' : '切换图标'}
+        </Button>
+      </div>
+    </Card>
+  )
+}
+
 interface CatalogEntry {
   id: string
   category: PluginCategory
   searchText: string
   isToggleable: boolean
   isExternal?: boolean
+  isSignedExternal?: boolean
   hideInOfficeMode?: boolean
   isEnabled?: boolean
   fullWidth?: boolean
@@ -1316,9 +1506,12 @@ function CategorySection({
 }
 
 export function PluginsPage() {
+  registerBuiltinAppearancePlugins()
   const viewerRegistryVersion = useViewerRegistryVersion()
+  const appearance = useAppearanceRegistry()
   const hydrate = usePluginSettingsStore((s) => s.hydrate)
   const enabledPlugins = usePluginSettingsStore((s) => s.enabledPlugins)
+  const setPluginConfigPatch = usePluginSettingsStore((s) => s.setPluginConfigPatch)
   const extensionItems = useExtensionStore((s) => s.items)
   const esmStates = useExtensionStore((s) => s.esmStates)
   const extensionsLoading = useExtensionStore((s) => s.loading)
@@ -1618,8 +1811,51 @@ export function PluginsPage() {
         isToggleable: true,
         render: () => <PluginCard viewer={viewer} onOpenConfig={(id) => setConfigPluginId(id)} />,
       })),
+      ...appearance.skins.map((skin) => {
+        const active = appearance.activeSkinId === skin.id
+        return {
+          id: `skin:${skin.id}`,
+          category: 'appearance' as PluginCategory,
+          searchText: `${skin.id} ${skin.pluginId} ${skin.name} ${skin.description || ''} 皮肤 主题 skin theme`.toLowerCase(),
+          isToggleable: true,
+          isEnabled: active,
+          render: () => (
+            <AppearanceSkinPluginCard
+              skin={skin}
+              active={active}
+              onSelect={() => {
+                const applied = appearanceRegistry.setActiveSkin(skin.id, { persistLocal: true })
+                setPluginConfigPatch(THEME_APPEARANCE_PLUGIN_ID, { skinId: applied })
+                notifications.show({ color: 'teal', message: `已切换界面皮肤：${skin.name}` })
+              }}
+            />
+          ),
+        }
+      }),
+      ...appearance.iconPacks.map((pack) => {
+        const active = appearance.activeIconPackId === pack.id
+        return {
+          id: `icon-pack:${pack.id}`,
+          category: 'appearance' as PluginCategory,
+          searchText: `${pack.id} ${pack.pluginId} ${pack.name} ${pack.description || ''} 图标 图标包 icon pack`.toLowerCase(),
+          isToggleable: true,
+          isEnabled: active,
+          render: () => (
+            <AppearanceIconPackPluginCard
+              pack={pack}
+              active={active}
+              onSelect={() => {
+                const applied = appearanceRegistry.setActiveIconPack(pack.id, { persistLocal: true })
+                setPluginConfigPatch(THEME_APPEARANCE_PLUGIN_ID, { iconPackId: applied })
+                notifications.show({ color: 'teal', message: `已切换图标主题：${pack.name}` })
+              }}
+            />
+          ),
+        }
+      }),
       ...managedExtensions.map((plugin) => {
         const isExternal = plugin.source === 'external'
+        const isSignedExternal = isExternal && plugin.signature_verified === true
         const loadedViewer =
           artifactViewerRegistry.getViewerById(plugin.id) ||
           artifactViewerRegistry.getAllViewers().find((v) => v.pluginId === plugin.id)
@@ -1643,6 +1879,10 @@ export function PluginsPage() {
             ]
           : []
         const pageKeywords = (plugin.contributes?.pages || []).flatMap((p) => [p.id, p.title])
+        const appearanceKeywords = [
+          ...(plugin.contributes?.skins || []).flatMap((s) => [s.id, s.name, '皮肤', 'skin']),
+          ...(plugin.contributes?.icon_packs || []).flatMap((p) => [p.id, p.name, '图标', 'icon']),
+        ]
         return {
           id: plugin.id,
           category: resolveExtensionCategory(plugin.category),
@@ -1655,6 +1895,7 @@ export function PluginsPage() {
             ...viewerKeywords,
             ...loadedViewerKeywords,
             ...pageKeywords,
+            ...appearanceKeywords,
             isExternal
               ? '第三方 外部扩展 external'
               : plugin.frontend?.mode === 'esm'
@@ -1663,6 +1904,7 @@ export function PluginsPage() {
           ].join(' ').toLowerCase(),
           isToggleable: true,
           isExternal,
+          isSignedExternal,
           hideInOfficeMode: !isExternal && isOfficialExtensionHiddenInOfficeMode(plugin),
           isEnabled: plugin.enabled,
           render: () => (
@@ -1682,6 +1924,11 @@ export function PluginsPage() {
     ]
     return entries
   }, [
+    appearance.activeIconPackId,
+    appearance.activeSkinId,
+    appearance.iconPacks,
+    appearance.skins,
+    setPluginConfigPatch,
     viewers,
     viewerRegistryVersion,
     localToolchain,
@@ -1698,7 +1945,7 @@ export function PluginsPage() {
   const visibleCatalogEntries = useMemo(() => {
     if (isOfficeLocked) {
       return catalogEntries.filter((entry) => {
-        if (entry.isExternal) return false
+        if (entry.isExternal && !entry.isSignedExternal) return false
         if (entry.hideInOfficeMode) return false
         if (ADVANCED_ONLY_WORKSPACE_IDS.has(entry.id)) return false
         return BASIC_PLUGIN_CATEGORIES.has(entry.category) || BASIC_EXTRA_PLUGIN_IDS.has(entry.id)
@@ -1725,6 +1972,7 @@ export function PluginsPage() {
       development: [],
       office: [],
       workspace: [],
+      appearance: [],
       diagram: [],
       media: [],
       runtime: [],
@@ -1751,11 +1999,9 @@ export function PluginsPage() {
         label: cat.label,
         count: entriesByCategory[cat.id].length,
       })),
-      ...(!isOfficeLocked
-        ? [{ id: 'marketplace' as PluginTabId, label: '插件商店', count: null as number | null }]
-        : []),
+      { id: 'marketplace' as PluginTabId, label: '插件商店', count: null as number | null },
     ],
-    [filteredEntries.length, entriesByCategory, visibleCategories, isBasicMode, isOfficeLocked, normalizedQuery],
+    [filteredEntries.length, entriesByCategory, visibleCategories, isBasicMode, normalizedQuery],
   )
 
   useEffect(() => {
@@ -1928,7 +2174,7 @@ export function PluginsPage() {
               <IconInfoCircle size={14} aria-hidden="true" />
               <span>
                 {isOfficeLocked
-                  ? '办公模式下已自动屏蔽外部本地进程插件与开发工具，保障安全与界面简洁'
+                  ? '办公模式下开放官方办公协作、皮肤图标与已签名商店扩展，已自动屏蔽未签名外部进程插件与开发工具'
                   : `已隐藏 ${hiddenAdvancedCount} 项开发引擎、数据库与命令行底层插件`}
               </span>
             </span>

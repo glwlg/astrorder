@@ -697,13 +697,15 @@ describe('PluginsPage Component', () => {
 
     expect(screen.getByText('内置功能开关')).toBeInTheDocument()
     expect(screen.getByText('会议纪要与行动项')).toBeInTheDocument()
+    expect(screen.getByText('博朗工业 · Braun ET66')).toBeInTheDocument()
+    expect(screen.getByText('博朗 ET66 拟物彩绘')).toBeInTheDocument()
+    expect(screen.getByText('成长雷达（Bot 驱动主动学习）')).toBeInTheDocument()
     expect(await screen.findByText('矢量流程图')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /安装外部插件/ })).toBeNull()
     expect(screen.queryByText('Acme 本地进程扩展')).toBeNull()
     expect(screen.queryByText('数据库管理工具')).toBeNull()
     expect(screen.queryByText('GitLab CI/CD 流水线')).toBeNull()
     expect(screen.queryByText('Git Worktree 分叉工作区')).toBeNull()
-    expect(screen.queryByText('成长雷达（Bot 驱动主动学习）')).toBeNull()
 
     // Even searching must NOT expose external or dev plugins in office mode
     fireEvent.change(screen.getByRole('textbox', { name: '搜索插件' }), { target: { value: 'acme' } })

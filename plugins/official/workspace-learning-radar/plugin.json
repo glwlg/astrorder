@@ -33,7 +33,7 @@
         "icon": "compass",
         "category": "workspace",
         "order": 110,
-        "hide_in_office_mode": true
+        "hide_in_office_mode": false
       }
     ]
   }

@@ -30,7 +30,7 @@
         "icon": "users",
         "category": "workspace",
         "order": 50,
-        "hide_in_office_mode": true
+        "hide_in_office_mode": false
       }
     ]
   }

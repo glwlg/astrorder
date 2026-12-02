@@ -114,18 +114,19 @@
 }
 
 /* Surface & border atmosphere tinted by --astr-theme-surface when custom theme is active.
- * Grounded on Braun warm putty-ivory neutrals so custom palettes stay tactile and glare-free. */
+ * Grounded on the active skin's base neutral anchors (--astr-skin-*) so custom palettes
+ * compose cleanly with Braun ET66 and any third-party skin plugin. */
 :root:root[data-astr-theme-custom='true'] {
-  --astr-bg: color-mix(in oklab, var(--astr-theme-surface) 20%, #e4e2d8);
-  --astr-chassis-bg: color-mix(in oklab, var(--astr-theme-surface) 18%, #e2e0d6);
-  --astr-canvas-bg: color-mix(in oklab, var(--astr-theme-surface) 12%, #f6f5f0);
-  --astr-surface: color-mix(in oklab, var(--astr-theme-surface) 5%, #fbfaf7);
-  --astr-surface-muted: color-mix(in oklab, var(--astr-theme-surface) 16%, #efede6);
-  --astr-sidebar: color-mix(in oklab, var(--astr-theme-surface) 18%, #eceae1);
-  --astr-navigation: color-mix(in oklab, var(--astr-theme-surface) 22%, #e4e2d8);
-  --astr-border: color-mix(in oklab, var(--astr-theme-surface) 18%, #d6d3c8);
-  --astr-input-border: color-mix(in oklab, var(--astr-theme-surface) 20%, #c5c2b6);
-  --astr-overlay-border: color-mix(in oklab, var(--astr-theme-surface) 20%, #c8c5b9);
+  --astr-bg: color-mix(in oklab, var(--astr-theme-surface) 20%, var(--astr-skin-bg, #e4e2d8));
+  --astr-chassis-bg: color-mix(in oklab, var(--astr-theme-surface) 18%, var(--astr-skin-chassis, #e2e0d6));
+  --astr-canvas-bg: color-mix(in oklab, var(--astr-theme-surface) 12%, var(--astr-skin-canvas, #f6f5f0));
+  --astr-surface: color-mix(in oklab, var(--astr-theme-surface) 5%, var(--astr-skin-surface, #fbfaf7));
+  --astr-surface-muted: color-mix(in oklab, var(--astr-theme-surface) 16%, var(--astr-skin-surface-muted, #efede6));
+  --astr-sidebar: color-mix(in oklab, var(--astr-theme-surface) 18%, var(--astr-skin-sidebar, #eceae1));
+  --astr-navigation: color-mix(in oklab, var(--astr-theme-surface) 22%, var(--astr-skin-nav, #e4e2d8));
+  --astr-border: color-mix(in oklab, var(--astr-theme-surface) 18%, var(--astr-skin-border, #d6d3c8));
+  --astr-input-border: color-mix(in oklab, var(--astr-theme-surface) 20%, var(--astr-skin-input-border, #c5c2b6));
+  --astr-overlay-border: color-mix(in oklab, var(--astr-theme-surface) 20%, var(--astr-skin-overlay-border, #c8c5b9));
 }
 
 :root:root[data-mantine-color-scheme='dark'] {
@@ -170,16 +171,16 @@
 }
 
 :root:root[data-mantine-color-scheme='dark'][data-astr-theme-custom='true'] {
-  --astr-bg: color-mix(in oklab, var(--astr-theme-surface) 6%, #111215);
-  --astr-chassis-bg: color-mix(in oklab, var(--astr-theme-surface) 6%, #0f1013);
-  --astr-canvas-bg: color-mix(in oklab, var(--astr-theme-surface) 6%, #111215);
-  --astr-surface: color-mix(in oklab, var(--astr-theme-surface) 6%, #1b1c20);
-  --astr-surface-muted: color-mix(in oklab, var(--astr-theme-surface) 9%, #24262b);
-  --astr-sidebar: color-mix(in oklab, var(--astr-theme-surface) 8%, #16171b);
-  --astr-navigation: color-mix(in oklab, var(--astr-theme-surface) 9%, #111215);
-  --astr-border: color-mix(in oklab, var(--astr-theme-surface) 14%, #32353d);
-  --astr-input-border: color-mix(in oklab, var(--astr-theme-surface) 18%, #4c515d);
-  --astr-overlay-border: color-mix(in oklab, var(--astr-theme-surface) 16%, #454a56);
+  --astr-bg: color-mix(in oklab, var(--astr-theme-surface) 6%, var(--astr-skin-bg, #111215));
+  --astr-chassis-bg: color-mix(in oklab, var(--astr-theme-surface) 6%, var(--astr-skin-chassis, #0f1013));
+  --astr-canvas-bg: color-mix(in oklab, var(--astr-theme-surface) 6%, var(--astr-skin-canvas, #111215));
+  --astr-surface: color-mix(in oklab, var(--astr-theme-surface) 6%, var(--astr-skin-surface, #1b1c20));
+  --astr-surface-muted: color-mix(in oklab, var(--astr-theme-surface) 9%, var(--astr-skin-surface-muted, #24262b));
+  --astr-sidebar: color-mix(in oklab, var(--astr-theme-surface) 8%, var(--astr-skin-sidebar, #16171b));
+  --astr-navigation: color-mix(in oklab, var(--astr-theme-surface) 9%, var(--astr-skin-nav, #111215));
+  --astr-border: color-mix(in oklab, var(--astr-theme-surface) 14%, var(--astr-skin-border, #32353d));
+  --astr-input-border: color-mix(in oklab, var(--astr-theme-surface) 18%, var(--astr-skin-input-border, #4c515d));
+  --astr-overlay-border: color-mix(in oklab, var(--astr-theme-surface) 16%, var(--astr-skin-overlay-border, #454a56));
 }
 
 /* Override brightWorkbench.css scoped .workspace-sidebar tokens so nav rail,

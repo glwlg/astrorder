@@ -30,7 +30,7 @@ export function activate(ctx: AstrorderPluginContext): void {
     path: '/backups',
     mobilePath: '/mobile/backups',
     order: 70,
-    hideInOfficeMode: true,
+    hideInOfficeMode: false,
     hasSecondaryPanel: false,
     showInSidebar: true,
     showInMobileApps: true,

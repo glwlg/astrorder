@@ -397,10 +397,10 @@ export function MobileWorkspace() {
   const activeExtensionPages = useMemo(() => {
     void extensionRegistryVersion
     return extensionRegistry.getActivePages({
-      isOfficeMode,
+      isOfficeMode: isOfficeProfile,
       enabledPlugins,
     })
-  }, [enabledPlugins, extensionRegistryVersion, isOfficeMode])
+  }, [enabledPlugins, extensionRegistryVersion, isOfficeProfile])
   const groupsPage = activeExtensionPages.find((page) => page.id === 'groups')
   const learningPage = activeExtensionPages.find((page) => page.id === 'learning')
   const analyticsPage = activeExtensionPages.find((page) => page.id === 'analytics')
@@ -502,7 +502,7 @@ export function MobileWorkspace() {
   const digestPluginEnabled = Boolean(digestPage)
   const showLearningEntry = Boolean(learningPage)
   const showGroupsEntry = Boolean(groupsPage)
-  const showBotsEntry = !isOfficeMode
+  const showBotsEntry = true
   const showAnalyticsEntry = Boolean(analyticsPage)
   const showBackupsEntry = Boolean(backupsPage)
   const showIntegrationsEntry = integrationsPluginEnabled
@@ -518,8 +518,8 @@ export function MobileWorkspace() {
   const effectiveSettingsRoute = isSettingsRoute
   const effectiveIntegrationRoute = isIntegrationRoute && showIntegrationsEntry
   const effectiveExtPageRoute = isExtPageRoute && Boolean(effectiveExtPage)
-  const effectiveHomeRoute = isHomeRoute && isOfficeMode
-  const isOfficeHomeView = isOfficeMode && (effectiveHomeRoute || (!isNonChatRoute && !selected))
+  const effectiveHomeRoute = isHomeRoute && isOfficeProfile
+  const isOfficeHomeView = isOfficeProfile && (effectiveHomeRoute || (!isNonChatRoute && !selected))
   const isModuleRoute =
     effectiveInboxRoute ||
     effectiveMeetingsRoute ||
@@ -738,7 +738,7 @@ export function MobileWorkspace() {
   const selectedAgent = selected ? agents[selected.agent_id] : undefined
   const isAntigravity = selectedAgent?.kind === 'antigravity' || selectedAgent?.kind === 'antigravity-ssh'
   const sessionSwarm = useSessionSwarm(selected, selectedAgent, !isOfficeMode && sheet === 'swarm')
-  const sessionSchedules = useSessionSchedules(isOfficeMode ? null : selected)
+  const sessionSchedules = useSessionSchedules(selected)
   const sessionCheckpoints = useSessionCheckpoints(selected, Boolean(selected?.workspace) && !isOfficeMode)
   const enabledSchedules = useMemo(
     () => (sessionSchedules.data || []).filter((item) => item.enabled),
@@ -1771,7 +1771,7 @@ export function MobileWorkspace() {
     urgent?: boolean
     onSelect: () => void
   }> = [
-    ...(isOfficeMode
+    ...(isOfficeProfile
       ? [{ id: 'home', label: '办公首页', icon: <HomeWorkspaceIcon size={22} />, active: isOfficeHomeView, onSelect: () => openModuleRoute('/mobile/home') }]
       : []),
     { id: 'chat', label: '对话', icon: <ChatCircleDotsIcon size={22} />, active: !isNonChatRoute && !isOfficeHomeView, onSelect: returnToChat },
@@ -1822,7 +1822,7 @@ export function MobileWorkspace() {
   return <AgyQuotaRefreshProvider sessionEnvironment={accountTarget?.environment ?? ''} sessionPlatform={accountTarget?.platform ?? 'antigravity'}><div ref={workspaceRef} className={`mobile-workspace${effectiveGroupRoute ? ' m-groups-workspace' : ''}`} data-mobile-shell="independent" data-mobile-mode={mobileModeAttr} data-office-mode={isOfficeMode ? 'true' : undefined} data-sheet={sheet || undefined} data-queue-drop={queueLift?.zone || undefined} onContextMenuCapture={(event) => suppressNativeHold(event.nativeEvent)} onTouchStartCapture={handleWorkspaceTouchStart} onTouchMoveCapture={handleWorkspaceTouchMove} onTouchEndCapture={handleWorkspaceTouchEnd} onTouchCancelCapture={() => { edgeTouch.current = null }}>
     {addProjectOpened && <AddProjectModal opened={addProjectOpened} onClose={() => setAddProjectOpened(false)} agents={agents} />}
     {createOpened && <NewSessionDialog agents={agents} project={createProject} initialAgentId={agentFilter !== 'all' ? agentFilter : undefined} onClose={() => setCreateOpened(false)} onCreated={session => { setSearch(''); select(session) }} />}
-    {!isOfficeMode && createGroupOpened && <CreateBotGroupDialog agents={agents} opened={createGroupOpened} onClose={() => setCreateGroupOpened(false)} onCreated={created => { upsertGroupInCache(created); setCreateGroupOpened(false); setGroupSearch(''); selectGroup(created) }} />}
+    {showGroupsEntry && createGroupOpened && <CreateBotGroupDialog agents={agents} opened={createGroupOpened} onClose={() => setCreateGroupOpened(false)} onCreated={created => { upsertGroupInCache(created); setCreateGroupOpened(false); setGroupSearch(''); selectGroup(created) }} />}
     {!effectiveLearningRoute && <header className="m-header"><div className="m-brand"><button className="m-session-nav" aria-label={effectiveGroupRoute ? '打开群聊列表' : '打开会话列表'} onClick={() => openDrawer()}>{effectiveGroupRoute ? <UsersThreeIcon size={22} /> : <ChatCircleDotsIcon size={22} />}</button>{pageHeaderMeta ? <button type="button" className="m-brand-home-btn is-project" onClick={() => openDrawer(pageHeaderMeta.drawerTab)} aria-label={pageHeaderMeta.ariaLabel} title={pageHeaderMeta.title}><strong>{pageHeaderMeta.title}</strong></button> : <button type="button" className={`m-brand-home-btn${headerProjectName ? ' is-project' : ''}`} onClick={() => openDrawer('sessions')} aria-label={headerProjectName ? `当前项目 ${headerProjectName}，打开会话列表` : '星序导航'} title={headerProjectName || undefined}>{headerProjectName ? <strong>{headerProjectName}</strong> : <><BrandMark className="m-brand-mark" size={24} alt="" /><strong>星序</strong></>}</button>}<span className={`m-dot ${connection === 'connected' ? 'online' : ''}`} aria-label={connection === 'connected' ? '已连接' : '连接中'} /></div><div className="m-header-actions">
       {isModuleRoute && (
         <button type="button" className="m-return-chat-btn" aria-label="返回对话" onClick={returnToChat}>
@@ -1856,10 +1856,10 @@ export function MobileWorkspace() {
           <Menu.Item leftSection={<PuzzlePieceIcon size={18} />} onClick={() => openModuleRoute('/mobile/plugins')}>功能与插件</Menu.Item>
           <Menu.Divider />
           <Menu.Item leftSection={<DesktopIcon size={18} />} onClick={() => navigate('/auth/qr/scan')}>扫码登录电脑</Menu.Item>
-          {!isOfficeMode && <Menu.Item leftSection={<CpuIcon size={18} />} onClick={() => setSheet('kernels')}>内核管理</Menu.Item>}
-          {!isOfficeMode && agentAccountsPluginEnabled && <Menu.Item leftSection={<IdentificationCardIcon size={18} />} onClick={() => setSheet('accounts')}>账号切换</Menu.Item>}
-          {!isOfficeMode && <Menu.Item leftSection={<PlugConnectedIcon size={18} />} onClick={() => setSheet('connections')}>连接管理</Menu.Item>}
-          {!isOfficeMode && analyticsGatewayPluginEnabled && <Menu.Item leftSection={<SlidersHorizontalIcon size={18} />} onClick={() => setSheet('gateway')}>模型网关</Menu.Item>}
+          {!isOfficeProfile && <Menu.Item leftSection={<CpuIcon size={18} />} onClick={() => setSheet('kernels')}>内核管理</Menu.Item>}
+          {!isOfficeProfile && agentAccountsPluginEnabled && <Menu.Item leftSection={<IdentificationCardIcon size={18} />} onClick={() => setSheet('accounts')}>账号切换</Menu.Item>}
+          {!isOfficeProfile && <Menu.Item leftSection={<PlugConnectedIcon size={18} />} onClick={() => setSheet('connections')}>连接管理</Menu.Item>}
+          {!isOfficeProfile && analyticsGatewayPluginEnabled && <Menu.Item leftSection={<SlidersHorizontalIcon size={18} />} onClick={() => setSheet('gateway')}>模型网关</Menu.Item>}
           <Menu.Item leftSection={colorScheme === 'auto' ? <DesktopIcon size={18} /> : colorScheme === 'light' ? <SunIcon size={18} /> : <MoonIcon size={18} />} onClick={() => setColorScheme(colorScheme === 'auto' ? 'light' : colorScheme === 'light' ? 'dark' : 'auto')}>切换主题</Menu.Item>
           <Menu.Item leftSection={<RefreshSyncIcon size={18} />} onClick={() => void refresh()}>刷新</Menu.Item>
           <Menu.Divider />
@@ -1868,7 +1868,7 @@ export function MobileWorkspace() {
         </Menu.Dropdown>
       </Menu>
     </div></header>}
-    {isOfficeMode && !effectiveLearningRoute && (
+    {isOfficeProfile && !effectiveLearningRoute && (
       <nav className="m-office-nav" aria-label="办公导航">
         <button
           type="button"
@@ -2042,7 +2042,7 @@ export function MobileWorkspace() {
             {!isOfficeMode && (
               <button className="m-usage-chip" aria-label="上下文用量" title={`${sessionUsage.data?.source === 'native_last_request' ? '原生记录的上次请求输入用量' : '当前上下文用量'}${sessionUsage.data?.speed && sessionUsage.data.speed > 0 ? ` · ${Number(sessionUsage.data.speed.toFixed(1))} tok/s` : ''}`} onClick={() => setSheet('status')}>{sessionUsage.data ? sessionUsage.data.context_available === false ? '上下文未取得' : sessionUsage.data.context_window > 0 ? `${(sessionUsage.data.last_input_tokens / 1000).toFixed(1)}k / ${(sessionUsage.data.context_window / 1000).toFixed(0)}k` : `${(sessionUsage.data.last_input_tokens / 1000).toFixed(1)}k` : sessionUsage.isError ? '用量暂不可读' : '读取用量…'}</button>
             )}
-            {!isOfficeMode && enabledSchedules.length > 0 && (
+            {enabledSchedules.length > 0 && (
               <button
                 className="m-sched-chip"
                 aria-label="定时任务"
@@ -2055,20 +2055,20 @@ export function MobileWorkspace() {
             )}
           </div>
         </div>
-        <Menu position="bottom-end" width={230} withinPortal>
+        <Menu position="bottom-end" width={230} withinPortal hideDetached={false}>
           <Menu.Target><button aria-label="会话操作"><IconDotsVertical size={20} /></button></Menu.Target>
           <Menu.Dropdown>
             <Menu.Item disabled={readOnly} leftSection={<PlayActionIcon size={18} />} onClick={() => void send('继续')}>继续</Menu.Item>
             {!isOfficeMode && <Menu.Item leftSection={<InfoIcon size={18} />} onClick={() => setSheet('status')}>运行状态</Menu.Item>}
             {!isOfficeMode && isAntigravity && <Menu.Item leftSection={<UsersThreeIcon size={18} />} onClick={() => setSheet('swarm')}>Swarm 团队</Menu.Item>}
-            {!isOfficeMode && <Menu.Item leftSection={<ClockScheduleIcon size={18} />} onClick={() => setSheet('schedules')}>定时任务{enabledSchedules.length > 0 ? ` (${enabledSchedules.length})` : ''}</Menu.Item>}
+            <Menu.Item leftSection={<ClockScheduleIcon size={18} />} onClick={() => setSheet('schedules')}>定时任务{enabledSchedules.length > 0 ? ` (${enabledSchedules.length})` : ''}</Menu.Item>
             {!isOfficeMode && <Menu.Item leftSection={<TasksListIcon size={18} />} onClick={() => setSheet('tasks')}>任务与子代理</Menu.Item>}
             {!isOfficeMode && goal && <Menu.Item leftSection={<TargetGoalIcon size={18} />} onClick={() => setSheet('goal')}>目标管理</Menu.Item>}
             <Menu.Item leftSection={<DesktopIcon size={18} />} onClick={openWorkbench}>工作区</Menu.Item>
             {!isOfficeMode && selected.workspace && <Menu.Item leftSection={<ClockCounterClockwiseIcon size={18} />} onClick={() => { setFocusedCheckpointId(null); setSheet('checkpoints') }}>代码检查点{sessionCheckpoints.items.length > 0 ? ` (${sessionCheckpoints.items.length})` : ''}</Menu.Item>}
             {!isOfficeMode && agentAccountsPluginEnabled && accountTarget && <Menu.Item leftSection={<IdentificationCardIcon size={18} />} onClick={() => setSheet('accounts')}>账号切换</Menu.Item>}
             {!isOfficeMode && blackboardPluginEnabled && <Menu.Item leftSection={<ChalkboardSimpleIcon size={18} />} onClick={() => setSheet('blackboard')}>黑板</Menu.Item>}
-            {!isOfficeMode && browserPluginEnabled && <Menu.Item leftSection={<GlobeHemisphereWestIcon size={18} />} onClick={() => setSheet('browser')}>浏览器镜像</Menu.Item>}
+            {browserPluginEnabled && <Menu.Item leftSection={<GlobeHemisphereWestIcon size={18} />} onClick={() => setSheet('browser')}>浏览器镜像</Menu.Item>}
             <Menu.Item leftSection={<EditPencilIcon size={18} />} onClick={() => openRename(selected)}>重命名</Menu.Item>
             {!isOfficeMode && <Menu.Item leftSection={<CopyDocsIcon size={18} />} onClick={() => copySessionId(selected)}>复制 ID</Menu.Item>}
             <Menu.Item disabled={readOnly} leftSection={<NotebookIcon size={18} />} onClick={() => void send('帮我总结当前会话的最新进展与遗留事项')}>总结进展</Menu.Item>
@@ -2297,9 +2297,9 @@ export function MobileWorkspace() {
         </div>
       )}
       {!isOfficeMode && sheet === 'connections' && <div className="m-sheet-body m-connections-body"><EnvironmentConnections embedded /></div>}
-      {!isOfficeMode && sheet === 'accounts' && <div className="m-sheet-body m-accounts-body"><MobileAccountsPanel preferredPlatform={accountTarget?.platform ?? 'antigravity'} preferredEnvironment={accountTarget?.environment ?? ''} /></div>}
-      {!isOfficeMode && sheet === 'kernels' && <div className="m-sheet-body"><KernelManagementPanel /></div>}
-      {!isOfficeMode && sheet === 'gateway' && <div className="m-sheet-body m-gateway-body"><UsageGatewaySettingsCard /></div>}
+      {!isOfficeProfile && sheet === 'accounts' && <div className="m-sheet-body m-accounts-body"><MobileAccountsPanel preferredPlatform={accountTarget?.platform ?? 'antigravity'} preferredEnvironment={accountTarget?.environment ?? ''} /></div>}
+      {!isOfficeProfile && sheet === 'kernels' && <div className="m-sheet-body"><KernelManagementPanel /></div>}
+      {!isOfficeProfile && sheet === 'gateway' && <div className="m-sheet-body m-gateway-body"><UsageGatewaySettingsCard /></div>}
       {sheet === 'sessions' && showGroupsEntry && <div className="m-drawer-nav" role="tablist" aria-label="移动端模式切换" data-active-tab={drawerTab}>
         <span className="m-drawer-nav-thumb" aria-hidden="true" />
         <button type="button" role="tab" aria-selected={drawerTab === 'sessions'} aria-current={drawerTab === 'sessions' ? 'page' : undefined} onClick={() => { setDrawerTab('sessions'); void openState.refetch() }}><ChatCircleDotsIcon size={18} /><span>对话</span></button>
@@ -2320,7 +2320,7 @@ export function MobileWorkspace() {
       {sheet === 'status' && selected && <div className="m-sheet-body"><MobileApprovals session={selected} approvals={approvals} />{!isOfficeMode && <SessionRuntimeFacts session={selected} agent={agents[selected.agent_id]} />}{!isOfficeMode && agents[selected.agent_id]?.kind==='codex' && <NativeObservationPanel agentId={selected.agent_id} sessionId={selected.id} />}</div>}
       {!isOfficeMode && sheet === 'goal' && selected && <div className="m-sheet-body m-goal-panel"><GoalManager key={key} session={selected} agent={agents[selected.agent_id]} tasks={tasks} disabled={readOnly} /></div>}
       {!isOfficeMode && sheet === 'blackboard' && selected && <div className="m-sheet-body m-blackboard-sheet"><MobileBlackboardPanel namespace={`session:${selected.agent_id}::${selected.id}`} /></div>}
-      {!isOfficeMode && sheet === 'browser' && selected && (
+      {sheet === 'browser' && selected && (
         <div className="m-sheet-body m-blackboard-sheet">
           <Suspense fallback={<div className="m-office-page-loading">正在加载浏览器镜像…</div>}>
             <LazyBrowserMirrorPanel agentId={selected.agent_id} sessionId={selected.id} />
@@ -2343,7 +2343,7 @@ export function MobileWorkspace() {
           />
         </div>
       )}
-      {!isOfficeMode && sheet === 'schedules' && selected && (
+      {sheet === 'schedules' && selected && (
         <div className="m-sheet-body m-swarm-sheet">
           <SessionSchedulesView
             compact

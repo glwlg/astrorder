@@ -2,7 +2,7 @@
 
 > 适用 SDK 版本：`@astrorder/sdk` v1（`schema_version: 1`）
 
-星序提供**全栈可扩展插件体系**：一个插件可以同时注册前端页面、自定义文件扩展名查看/编辑器、对话消息拦截与渲染增强、侧边栏面板、独立后端进程/HTTP 服务、Agent 可调用工具能力（CLI + `SKILL.md`）以及异常诊断信号。启用即生效，停用即卸载，且全程支持热重载与错误隔离。
+星序提供**全栈可扩展插件体系**：一个插件可以同时注册前端页面、自定义文件扩展名查看/编辑器、**界面皮肤与图标包**、对话消息拦截与渲染增强、侧边栏面板、独立后端进程/HTTP 服务、Agent 可调用工具能力（CLI + `SKILL.md`）以及异常诊断信号。启用即生效，停用即卸载，且全程支持热重载与错误隔离。
 
 ---
 
@@ -20,7 +20,8 @@
 10. [Agent 能力、技能文档与诊断信号](#10-agent-能力技能文档与诊断信号)
 11. [插件商店（Marketplace）与私有源协议](#11-插件商店marketplace与私有源协议)
 12. [构建、打包、Ed25519 签名与热调试](#12-构建打包ed25519-签名与热调试)
-13. [完整实战模板（3 套即拷即用）](#13-完整实战模板3-套即拷即用)
+13. [皮肤与图标包插件开发（独立替换）](#13-皮肤与图标包插件开发独立替换)
+14. [完整实战模板（4 套即拷即用）](#14-完整实战模板4-套即拷即用)
 
 ---
 
@@ -155,6 +156,8 @@ my-plugin/
     ],
     "ui_slots": [],
     "sidecar_panels": [],
+    "skins": [],
+    "icon_packs": [],
     "agent_capabilities": [],
     "agent_skills": [],
     "signal_providers": []
@@ -165,7 +168,8 @@ my-plugin/
 ### 字段校验约束
 
 - `id`：匹配 `^[a-z0-9][a-z0-9._-]{1,63}$`，禁止包含 `..`，且不可为保留名 `_sdk`。
-- `category`：`agent` | `development` | `office` | `workspace` | `diagram` | `media` | `runtime`。
+- `category`：`appearance` | `agent` | `development` | `office` | `workspace` | `diagram` | `media` | `runtime`。
+- `contributes.skins` / `contributes.icon_packs`：每个条目必须声明全局唯一且合法的 `id` 与非空 `name`（详见第 13 节）。
 - `depends_on`：可选字符串数组，声明前置依赖插件 ID（不可依赖自身；前端按拓扑波次优先加载依赖插件，自动检测缺失依赖与循环依赖）。
 - `default_enabled`：仅对 `official` / `builtin` 插件生效；**第三方 `external` 插件永远默认停用**，必须由用户在界面显式授权启用。
 - 所有相对路径（`frontend.entry`、`frontend.styles[]`、`contributes.viewers[].ui_entry`、`sidecar_panels[].ui_entry`、`settings.ui_entry`）严禁出现 `..`、盘符前缀、反斜杠或隐藏目录段（`.` 开头）。
@@ -191,9 +195,10 @@ my-plugin/
 
 ### 办公模式 vs 开发者模式信任策略
 
-- **官方插件 (`official`) 与内置插件 (`builtin`)**：直接受信任，办公模式与开发者模式均可按需启用。
+- **官方插件 (`official`) 与内置插件 (`builtin`)**：直接受信任，办公模式与开发者模式均可按需启用。官方工作区插件通过 `contributes.pages[].hide_in_office_mode` 控制办公模式可见性（其中群聊协作、定时文档备份、成长雷达、IM 通道等通用协作插件在办公模式默认开放；监控矩阵、Colab 算力、GitLab CI、DBX 数据库等纯研发插件在办公模式自动隐藏）。
+- **皮肤与图标包插件 (`category: "appearance"`)**：办公模式与开发者模式均在「设置 → 常规与外观」与「插件管理 → 皮肤与图标」可见；皮肤与图标包互相独立切换。
 - **第三方 ESM 插件 (`external`, `frontend.mode: "esm"`)**：
-  - **办公模式 (`office`)**：仅允许带有有效 **Ed25519 信任签名** 的外部 ESM 插件；未签名插件会被后端 `/_esm` 端点拒绝（`403`）。
+  - **办公模式 (`office`)**：插件商店（Marketplace）与已安装的外部插件仅放行带有有效 **Ed25519 信任签名** 的前端/外观插件；未签名插件与本地未签名目录/压缩包安装入口自动屏蔽，后端 `/_esm` 端点亦会拒绝未签名插件（`403`）。
   - **开发者模式 (`developer`)**：用户显式授予 `ui:slots` 后允许加载未签名本地开发 ESM 插件（可通过策略 `plugin-security.allow_unsigned_esm_plugins = false` 关闭）。
   - **前端 API 对称鉴权**：外部 ESM 插件调用 `ctx.api.readWorkspaceFile` / `listWorkspaceFiles` 时校验 `workspace:files.read`；调用 `ctx.api.writeWorkspaceFile` 时校验 `workspace:files.write`；`ctx.api.fetch` 禁止直接访问宿主受保护管理接口（`/api/v1/auth`、`/api/v1/extensions`、`/api/v1/credentials`、`/api/v1/settings`、`/api/v1/plugin-host`），请使用 `ctx.api.fetchExt` 或 SDK 授权方法。
 - **公共契约边界**：第三方插件请统一依赖稳定版本化的 `@astrorder/sdk`（v1）；`@astrorder/workspace-bridge` 属于官方一等工作区插件使用的内部桥接层，不对外提供 SemVer 兼容承诺。
@@ -392,10 +397,12 @@ export default defineAstrorderPlugin({
 | `ctx.registerMarkdownBlockRenderer(spec)` | 注册自定义 Markdown 围栏代码块渲染器 |
 | `ctx.registerMessageDecorator(spec)` | 注册消息气泡头部/底部自定义组件装饰器 |
 | `ctx.registerService(serviceId, impl)` | 向跨插件服务注册表发布强类型服务实例 |
+| `ctx.registerSkin(spec)` | 注册可独立切换的界面皮肤插件（支持浅/深 token、按需挂载样式表与 `<html>` 属性） |
+| `ctx.registerIconPack(spec)` | 注册可独立切换的 UI 图标包插件（支持静态资源映射、动态解析函数或自定义 React 渲染器） |
 
 ### `ctx.api` 宿主能力汇总
 
-- **网络与扩展后端**：`fetch(path, init)`、`fetchExt<T>(subpath, init)`（自动拼装 `/api/v1/ext/<pluginId>/...` 并携带用户鉴权）。
+- **网络、静态资源与扩展后端**：`fetch(path, init)`、`fetchExt<T>(subpath, init)`（自动拼装 `/api/v1/ext/<pluginId>/...` 并携带用户鉴权）、`resolveAssetUrl(relativePath)`（将插件包内相对路径安全解析为 `/api/v1/ext/<pluginId>/_esm/<relativePath>`，禁止 `..` 路径穿越，适用于皮肤样式表与图标资源）。
 - **工作区文件（前端便捷封装）**：
   - `readWorkspaceFile(filePath, { sessionId?, workspace?, connectionId?, encoding?: 'utf8' | 'base64' })`
   - `writeWorkspaceFile(filePath, content, { sessionId?, workspace?, connectionId? })`
@@ -685,7 +692,148 @@ astrorderctl plugin pack ./my-toml-plugin/dist --out ./my-toml-plugin-1.0.0.zip
 
 ---
 
-## 13. 完整实战模板（3 套即拷即用）
+## 13. 皮肤与图标包插件开发（独立替换）
+
+星序将**界面皮肤（Skin）**与**全站 UI 图标（Icon Pack）**解耦为两个独立的外观插件槽位：
+
+- 现有默认外观 **「博朗工业 · Braun ET66」** 皮肤与 **「博朗 ET66 拟物彩绘」** 59 枚 3D 图标本身即作为内置插件注册在宿主 `appearanceRegistry` 中。
+- 宿主同时内置 **「瑞士清雅 · Swiss Clean」**、**「星曜毛玻璃 · Frost Glass」** 皮肤与 **「极简线性矢量 · Minimal Line」** 图标包作为零配置参考实现。
+- 任意外部 ESM 插件可以**只贡献皮肤**、**只贡献图标包**，或在一个插件中**同时贡献两者**；用户可在「设置 → 常规与外观」或「插件管理 → 皮肤与图标」分别挑选任意皮肤与任意图标包组合，互不干扰。
+
+### 13.1 `plugin.json` 声明
+
+将 `category` 设为 `"appearance"`，并在 `contributes.skins` / `contributes.icon_packs` 中声明元数据（用于插件卡片展示与启动前清单校验）：
+
+```json
+{
+  "schema_version": 1,
+  "id": "acme-nord-appearance",
+  "name": "Nord 极光外观套件",
+  "version": "1.0.0",
+  "category": "appearance",
+  "description": "Nord 极光主题皮肤 + 可独立替换的极简双色图标包",
+  "backend": { "type": "none" },
+  "permissions": ["ui:slots"],
+  "frontend": {
+    "mode": "esm",
+    "entry": "ui/entry.js",
+    "sdk_version": "^1.0"
+  },
+  "contributes": {
+    "skins": [
+      {
+        "id": "nord-aurora",
+        "name": "Nord 极光",
+        "description": "低饱和度北欧冷灰蓝纸面与柔和冰川边框",
+        "color_schemes": ["light", "dark"],
+        "preview": {
+          "bg": "#eceff4",
+          "sidebar": "#e5e9f0",
+          "surface": "#f8fafc",
+          "accent": "#5e81ac",
+          "text": "#2e3440"
+        }
+      }
+    ],
+    "icon_packs": [
+      {
+        "id": "nord-duotone-icons",
+        "name": "Nord 极光图标",
+        "description": "覆盖核心导航与侧栏工具栏的双色图标包",
+        "preview_icons": ["chat", "bots", "groups", "digest", "meetings", "settings"]
+      }
+    ]
+  }
+}
+```
+
+### 13.2 注册皮肤插件（`ctx.registerSkin`）
+
+**重要生命周期规则**：请**不要**把皮肤覆盖规则写进 `plugin.json` 的全局 `frontend.styles`（全局样式在插件启用但未选中皮肤时也会生效）。正确做法是通过 `ctx.registerSkin({ tokens, stylesheets, rootDataset })` 声明，宿主**仅在用户选中该皮肤时**挂载对应的 `<style>` 与 `<link>`，切换至其他皮肤或卸载插件时自动移除并回退默认皮肤。
+
+```tsx
+ctx.registerSkin({
+  id: 'nord-aurora',
+  name: 'Nord 极光',
+  description: '低饱和度北欧冷灰蓝纸面与柔和冰川边框',
+  colorSchemes: ['light', 'dark'],
+  preview: {
+    light: { bg: '#eceff4', sidebar: '#e5e9f0', surface: '#f8fafc', accent: '#5e81ac', text: '#2e3440', border: '#d8dee9' },
+    dark: { bg: '#2e3440', sidebar: '#272c36', surface: '#3b4252', accent: '#88c0d0', text: '#eceff4', border: '#4c566a' },
+  },
+  // 推荐同时覆盖 --astr-skin-* 基础锚点与 --astr-* 表面变量，以完美兼容用户的 4 层级自定义主色
+  tokens: {
+    light: {
+      '--astr-skin-bg': '#eceff4',
+      '--astr-skin-chassis': '#e5e9f0',
+      '--astr-skin-canvas': '#f8fafc',
+      '--astr-skin-surface': '#ffffff',
+      '--astr-skin-surface-muted': '#edf1f7',
+      '--astr-skin-sidebar': '#e5e9f0',
+      '--astr-skin-nav': '#dce2ec',
+      '--astr-skin-border': '#d8dee9',
+      '--astr-bg': '#eceff4',
+      '--astr-surface': '#ffffff',
+      '--astr-sidebar': '#e5e9f0',
+      '--astr-border': '#d8dee9',
+    },
+    dark: {
+      '--astr-skin-bg': '#2e3440',
+      '--astr-skin-chassis': '#272c36',
+      '--astr-skin-canvas': '#2e3440',
+      '--astr-skin-surface': '#3b4252',
+      '--astr-skin-surface-muted': '#434c5e',
+      '--astr-skin-sidebar': '#272c36',
+      '--astr-skin-nav': '#242933',
+      '--astr-skin-border': '#4c566a',
+      '--astr-bg': '#2e3440',
+      '--astr-surface': '#3b4252',
+      '--astr-sidebar': '#272c36',
+      '--astr-border': '#4c566a',
+    },
+  },
+  // 可选：附加精细选择器样式表（打包在插件 ui/skins/nord.css 中，仅激活时挂载）
+  stylesheets: [ctx.api.resolveAssetUrl('ui/skins/nord.css')],
+})
+```
+
+- 皮肤激活时，宿主会自动在 `<html>` 设置 `data-astr-skin="<skinId>"`，可在自定义 CSS 中使用 `:root[data-astr-skin='nord-aurora']` 编写局部表面、圆角或阴影样式。
+- `themeAccent.css` 中的四层级自定义主色混合公式以 `--astr-skin-bg / --astr-skin-surface / --astr-skin-sidebar / --astr-skin-border` 为基准锚点，设置这组基础锚点即可让你的皮肤与任意自定义主题色自然融合。
+
+### 13.3 注册图标包插件（`ctx.registerIconPack`）
+
+全站桌面与移动端 PWA 的 59 枚标准图标均由 `SkeuoIcon` 统一渲染，常用语义键名包括：
+
+- **主导航**：`chat`、`bots`、`inbox`、`monitor`、`groups`、`analytics`、`accounts`、`backups`、`digest`、`meetings`、`colab`、`im-bridge`、`learning`、`settings`、`theme-dark`、`theme-light`、`sidebar-collapse`、`sidebar-expand`
+- **工作区与 Sidecar**：`file-tree`、`terminal`、`git-branch`、`git-changes`、`database`、`browser`、`blackboard`、`memory`、`office-canvas`、`search`、`draft-shelf`、`draft-shelf-open`、`approval-auto`、`approval-confirm`、`approval-manual`
+- **设置与通用操作**：`settings-general`、`settings-ai`、`settings-integrations`、`settings-shortcuts`、`settings-plugins`、`settings-diagnostics`、`settings-about`、`settings-connections`、`settings-capabilities`、`settings-rtk`、`settings-network`、`bell`、`bell-ring`、`home-office`、`play`、`clock`、`tasks`、`edit`、`copy`、`handoff`、`trash`、`refresh`、`pin`、`target`、`briefcase`、`sparkles`
+
+图标包支持 **3 种提供方式**（按优先级 `renderIcon` > `resolveIconUrl` > `icons` 映射表）与**增量覆盖**：
+
+```tsx
+ctx.registerIconPack({
+  id: 'nord-duotone-icons',
+  name: 'Nord 极光图标',
+  description: '静态图片资源映射 + 增量回退至内置图标',
+  // 'skeuo' 保留拟物立体投影；'vector' 去除位图投影并以 currentColor 锐利渲染 SVG；'custom' 完全自定义
+  renderStyle: 'skeuo',
+  // 默认为 true：未提供的图标键名自动回退到内置 Braun ET66 图标，支持只替换部分核心图标
+  fallbackToBuiltin: true,
+  previewIcons: ['chat', 'bots', 'groups', 'digest', 'meetings', 'settings'],
+  icons: {
+    chat: ctx.api.resolveAssetUrl('ui/icons/chat.webp'),
+    bots: ctx.api.resolveAssetUrl('ui/icons/bots.webp'),
+    groups: ctx.api.resolveAssetUrl('ui/icons/groups.webp'),
+    settings: ctx.api.resolveAssetUrl('ui/icons/settings.webp'),
+  },
+  // 或者通过 resolveIconUrl(name, { colorScheme }) 按浅/深色分别返回 URL
+  // 或者通过 renderIcon(name, props) 直接返回自定义 React / SVG 节点
+})
+```
+
+---
+
+## 14. 完整实战模板（4 套即拷即用）
 
 ### 模板 1：ESM 自定义文件格式查看/编辑器（`.toml` 可视化面板）
 
@@ -917,6 +1065,72 @@ export default defineAstrorderPlugin({
     // 4. 暴露跨插件共享服务
     ctx.registerService('kpi.formatter', {
       formatPct: (value: number) => `${(value * 100).toFixed(1)}%`,
+    })
+  },
+})
+```
+
+---
+
+### 模板 4：可独立替换的皮肤与图标包插件
+
+```tsx
+import { defineAstrorderPlugin, type AstrorderPluginContext } from '@astrorder/sdk'
+
+export default defineAstrorderPlugin({
+  activate(ctx: AstrorderPluginContext) {
+    // 注册独立皮肤（仅用户选中时生效，停用或卸载自动移除）
+    ctx.registerSkin({
+      id: 'paper-ink',
+      name: '宣纸水墨',
+      description: '温润宣纸米白与墨青强调色，高对比度长文阅读体验',
+      colorSchemes: ['light', 'dark'],
+      preview: {
+        light: { bg: '#f3efe6', sidebar: '#ebe6da', surface: '#faf8f3', accent: '#1f5f6b', text: '#24221e', border: '#dcd5c5' },
+        dark: { bg: '#161819', sidebar: '#1d2022', surface: '#23272a', accent: '#58b4c4', text: '#ece8df', border: '#33393e' },
+      },
+      tokens: {
+        light: {
+          '--astr-skin-bg': '#f3efe6',
+          '--astr-skin-chassis': '#ebe6da',
+          '--astr-skin-canvas': '#faf8f3',
+          '--astr-skin-surface': '#faf8f3',
+          '--astr-skin-sidebar': '#ebe6da',
+          '--astr-skin-border': '#dcd5c5',
+          '--astr-bg': '#f3efe6',
+          '--astr-surface': '#faf8f3',
+          '--astr-sidebar': '#ebe6da',
+          '--astr-border': '#dcd5c5',
+        },
+        dark: {
+          '--astr-skin-bg': '#161819',
+          '--astr-skin-chassis': '#1d2022',
+          '--astr-skin-canvas': '#1c1f21',
+          '--astr-skin-surface': '#23272a',
+          '--astr-skin-sidebar': '#1d2022',
+          '--astr-skin-border': '#33393e',
+          '--astr-bg': '#161819',
+          '--astr-surface': '#23272a',
+          '--astr-sidebar': '#1d2022',
+          '--astr-border': '#33393e',
+        },
+      },
+    })
+
+    // 注册独立图标包（支持增量覆盖部分图标，其余键名自动回退内置图标）
+    ctx.registerIconPack({
+      id: 'paper-ink-icons',
+      name: '水墨印章图标',
+      description: '替换核心侧栏导航图标，未覆盖项自动沿用内置图标',
+      renderStyle: 'skeuo',
+      fallbackToBuiltin: true,
+      previewIcons: ['chat', 'bots', 'groups', 'digest', 'meetings', 'settings'],
+      icons: {
+        chat: ctx.api.resolveAssetUrl('ui/icons/chat.webp'),
+        bots: ctx.api.resolveAssetUrl('ui/icons/bots.webp'),
+        digest: ctx.api.resolveAssetUrl('ui/icons/digest.webp'),
+        meetings: ctx.api.resolveAssetUrl('ui/icons/meetings.webp'),
+      },
     })
   },
 })

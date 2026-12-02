@@ -33,7 +33,7 @@
         "icon": "archive",
         "category": "workspace",
         "order": 70,
-        "hide_in_office_mode": true
+        "hide_in_office_mode": false
       }
     ]
   }

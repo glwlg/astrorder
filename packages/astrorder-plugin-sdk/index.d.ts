@@ -14,6 +14,7 @@ export type PluginCategory =
   | 'development'
   | 'office'
   | 'workspace'
+  | 'appearance'
   | 'diagram'
   | 'media'
   | 'runtime'
@@ -434,9 +435,69 @@ export interface AstrorderHostRuntime {
   readonly workspaceBridge: Record<string, unknown>
 }
 
+export interface SkinPreviewPalette {
+  bg: string
+  sidebar: string
+  surface: string
+  accent: string
+  text: string
+  border?: string
+}
+
+export interface PluginSkinContribution {
+  id: string
+  name: string
+  description?: string
+  colorSchemes?: ThemeMode[]
+  preview?: {
+    light: SkinPreviewPalette
+    dark?: SkinPreviewPalette
+  }
+  /** CSS variables applied ONLY while this skin is selected */
+  tokens?: {
+    light?: Record<string, string>
+    dark?: Record<string, string>
+  }
+  /** Optional stylesheet URLs dynamically mounted ONLY while this skin is selected */
+  stylesheets?: string[]
+  /** Optional extra data-* attributes on <html> while active */
+  rootDataset?: Record<string, string>
+  apply?: () => void
+  dispose?: () => void
+}
+
+export interface IconPackRenderProps {
+  size: number | string
+  numericSize: number
+  active: boolean
+  weight?: string
+  color?: string
+  stroke?: number
+  mirrored?: boolean
+  className?: string
+  style?: Record<string, unknown>
+  'aria-hidden'?: boolean | 'true' | 'false'
+  'aria-label'?: string
+  title?: string
+}
+
+export interface PluginIconPackContribution {
+  id: string
+  name: string
+  description?: string
+  previewIcons?: string[]
+  icons?: Record<string, string>
+  resolveIconUrl?: (name: string, ctx: { colorScheme: ThemeMode }) => string | null | undefined
+  renderIcon?: (name: string, props: IconPackRenderProps) => ReactNode | null
+  stylesheets?: string[]
+  fallbackToBuiltin?: boolean
+  renderStyle?: 'skeuo' | 'vector' | 'custom'
+}
+
 export interface AstrorderPluginApi {
   fetch(path: string, init?: RequestInit): Promise<Response>
   fetchExt<T = unknown>(subpath: string, init?: RequestInit): Promise<T>
+  resolveAssetUrl(relativePath: string): string
   notify(opts: PluginNotifyOptions): void
   navigate(path: string): void
   openArtifact(artifact: ArtifactRef, viewerId?: string): void
@@ -485,6 +546,8 @@ export interface AstrorderPluginContext {
   registerMarkdownBlockRenderer(spec: PluginMarkdownBlockRendererContribution): Disposable
   registerMessageDecorator(spec: PluginMessageDecoratorContribution): Disposable
   registerService<T>(serviceId: string, impl: T): Disposable
+  registerIconPack(spec: PluginIconPackContribution): Disposable
+  registerSkin(spec: PluginSkinContribution): Disposable
   readonly api: AstrorderPluginApi
 }
 

@@ -1,4 +1,9 @@
-import type { CSSProperties, FC } from 'react'
+import type { CSSProperties, FC, ReactNode } from 'react'
+import {
+  useActiveIconPack,
+  type IconPackContribution,
+  type IconPackRenderProps,
+} from '../features/appearance/appearanceRegistry'
 
 export type SkeuoIconName =
   | 'chat'
@@ -78,29 +83,73 @@ export function skeuoIconSrc(name: SkeuoIconName): string {
   return `/ui-icons/${name}.webp`
 }
 
-export function SkeuoIcon({
-  name,
-  size = 20,
-  weight,
-  mirrored,
-  className,
-  style,
-  'aria-hidden': ariaHidden,
-  'aria-label': ariaLabel,
-  title,
-}: SkeuoIconProps & { name: SkeuoIconName }) {
+function currentDocumentColorScheme(): 'light' | 'dark' {
+  if (typeof document === 'undefined') return 'light'
+  return document.documentElement.getAttribute('data-mantine-color-scheme') === 'dark'
+    ? 'dark'
+    : 'light'
+}
+
+export function renderIconWithPack(
+  pack: IconPackContribution | null,
+  name: SkeuoIconName,
+  props: SkeuoIconProps,
+): ReactNode {
+  const {
+    size = 20,
+    weight,
+    color,
+    stroke,
+    mirrored,
+    className,
+    style,
+    'aria-hidden': ariaHidden,
+    'aria-label': ariaLabel,
+    title,
+  } = props
   const numericSize = typeof size === 'number' ? size : Number.parseInt(size, 10) || 20
   const sizeValue = typeof size === 'number' ? `${size}px` : size
   const active = weight === 'duotone' || weight === 'fill'
+
+  if (pack?.renderIcon) {
+    const renderProps: IconPackRenderProps = {
+      size,
+      numericSize,
+      active,
+      weight,
+      color,
+      stroke,
+      mirrored,
+      className,
+      style,
+      'aria-hidden': ariaHidden,
+      'aria-label': ariaLabel,
+      title,
+    }
+    const custom = pack.renderIcon(name, renderProps)
+    if (custom !== null && custom !== undefined) {
+      return custom
+    }
+  }
+
+  let src: string | null | undefined = pack?.icons?.[name]
+  if (!src && pack?.resolveIconUrl) {
+    src = pack.resolveIconUrl(name, { colorScheme: currentDocumentColorScheme() })
+  }
+  if (!src && pack?.fallbackToBuiltin !== false) {
+    src = skeuoIconSrc(name)
+  }
+
   const mergedStyle: CSSProperties = {
     width: sizeValue,
     height: sizeValue,
     ...(mirrored ? { transform: 'scaleX(-1)' } : undefined),
     ...style,
   }
+
   return (
     <img
-      src={skeuoIconSrc(name)}
+      src={src || skeuoIconSrc(name)}
       alt={ariaLabel ?? ''}
       width={numericSize}
       height={numericSize}
@@ -115,6 +164,28 @@ export function SkeuoIcon({
       style={mergedStyle}
     />
   )
+}
+
+export function IconPackPreviewIcon({
+  pack,
+  name,
+  size = 20,
+  className,
+}: {
+  pack: IconPackContribution
+  name: SkeuoIconName
+  size?: number
+  className?: string
+}) {
+  return <>{renderIconWithPack(pack, name, { size, className })}</>
+}
+
+export function SkeuoIcon({
+  name,
+  ...rest
+}: SkeuoIconProps & { name: SkeuoIconName }) {
+  const activePack = useActiveIconPack()
+  return <>{renderIconWithPack(activePack, name, rest)}</>
 }
 
 export function createSkeuoIcon(name: SkeuoIconName, defaultSize = 20): FC<SkeuoIconProps> {

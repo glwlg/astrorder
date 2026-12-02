@@ -346,13 +346,13 @@ it('hides GoalManager, SessionRuntimeBar, and SessionSchedulesView (Cron) in off
   expect(screen.queryByLabelText('运行摘要')).toBeNull()
   expect(screen.queryByText(/自动化发布/)).toBeNull()
   expect(screen.queryByText('子代理')).toBeNull()
-  expect(listSchedulesSpy).not.toHaveBeenCalled()
+  expect(listSchedulesSpy).toHaveBeenCalled()
 
-  // Floating outputs panel has NO 定时 (SessionSchedulesView / Cron) tab in office mode
-  fireEvent.click(screen.getByRole('button', { name: '打开产物悬浮面板' }))
-  expect(screen.getByRole('complementary', { name: '产物' })).toBeInTheDocument()
-  expect(screen.queryByRole('radio', { name: /定时/ })).toBeNull()
-  expect(screen.queryByText('新建定时')).toBeNull()
+  // Floating panel exposes 定时 (SessionSchedulesView) + 产物 in office mode while keeping Swarm hidden
+  fireEvent.click(screen.getByRole('button', { name: '打开定时与产物悬浮面板' }))
+  expect(screen.getByRole('complementary', { name: '定时与产物' })).toBeInTheDocument()
+  expect(screen.getByRole('radio', { name: /定时/ })).toBeInTheDocument()
+  expect(screen.queryByRole('radio', { name: /Swarm/ })).toBeNull()
 
   localStorage.clear()
   usePluginSettingsStore.getState().reset()

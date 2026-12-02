@@ -1092,6 +1092,8 @@ func mergeHybridContributes(backend, frontend ContributesSpec) ContributesSpec {
 		Pages:             append([]PageContribution(nil), backend.Pages...),
 		Viewers:           append([]ViewerContribution(nil), backend.Viewers...),
 		SidecarPanels:     append([]SidecarPanelContribution(nil), backend.SidecarPanels...),
+		IconPacks:         append([]IconPackContribution(nil), backend.IconPacks...),
+		Skins:             append([]SkinContribution(nil), backend.Skins...),
 		AgentCapabilities: append([]AgentCapabilityContribution(nil), backend.AgentCapabilities...),
 		AgentSkills:       append([]string(nil), backend.AgentSkills...),
 		SignalProviders:   append([]SignalProviderContribution(nil), backend.SignalProviders...),
@@ -1157,6 +1159,50 @@ func mergeHybridContributes(backend, frontend ContributesSpec) ContributesSpec {
 			if _, exists := seen[fp.ID]; !exists {
 				seen[fp.ID] = struct{}{}
 				merged.SidecarPanels = append(merged.SidecarPanels, fp)
+			}
+		}
+	}
+
+	if len(frontend.IconPacks) > 0 {
+		indexByID := make(map[string]int, len(merged.IconPacks))
+		for i, p := range merged.IconPacks {
+			indexByID[p.ID] = i
+		}
+		for _, fp := range frontend.IconPacks {
+			cp := fp
+			if len(fp.PreviewIcons) > 0 {
+				cp.PreviewIcons = append([]string(nil), fp.PreviewIcons...)
+			}
+			if idx, exists := indexByID[cp.ID]; exists {
+				merged.IconPacks[idx] = cp
+			} else {
+				indexByID[cp.ID] = len(merged.IconPacks)
+				merged.IconPacks = append(merged.IconPacks, cp)
+			}
+		}
+	}
+
+	if len(frontend.Skins) > 0 {
+		indexByID := make(map[string]int, len(merged.Skins))
+		for i, s := range merged.Skins {
+			indexByID[s.ID] = i
+		}
+		for _, fs := range frontend.Skins {
+			cp := fs
+			if len(fs.ColorSchemes) > 0 {
+				cp.ColorSchemes = append([]string(nil), fs.ColorSchemes...)
+			}
+			if len(fs.Preview) > 0 {
+				cp.Preview = make(map[string]string, len(fs.Preview))
+				for k, v := range fs.Preview {
+					cp.Preview[k] = v
+				}
+			}
+			if idx, exists := indexByID[cp.ID]; exists {
+				merged.Skins[idx] = cp
+			} else {
+				indexByID[cp.ID] = len(merged.Skins)
+				merged.Skins = append(merged.Skins, cp)
 			}
 		}
 	}

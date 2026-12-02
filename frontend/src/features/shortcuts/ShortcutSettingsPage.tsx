@@ -7,16 +7,14 @@ import { useSettingsMode } from '../settings/settingsMode'
 
 const ADVANCED_ONLY_SHORTCUT_IDS = new Set<ShortcutAction>([
   'monitor',
-  'fileTree',
   'terminal',
   'blackboard',
-  'memory',
   'agentGraph',
 ])
 
 export function ShortcutSettingsPage() {
   const bindings = useShortcutStore(state => state.bindings)
-  const { mode, setMode, managedByWorkbench } = useSettingsMode()
+  const { mode, setMode, officeLocked, managedByWorkbench } = useSettingsMode()
   const isBasicMode = managedByWorkbench && mode === 'basic'
   const [editing, setEditing] = useState<ShortcutAction | null>(null)
   const [candidate, setCandidate] = useState('')
@@ -53,10 +51,12 @@ export function ShortcutSettingsPage() {
             <IconInfoCircle size={14} aria-hidden="true" />
             <span>已隐藏 {hiddenCount} 项面向开发工具的快捷键</span>
           </span>
-          <button type="button" className="st-text-link" onClick={() => setMode('advanced')}>
-            <span>在高级配置中查看全部</span>
-            <IconChevronRight size={14} aria-hidden="true" />
-          </button>
+          {!officeLocked && (
+            <button type="button" className="st-text-link" onClick={() => setMode('advanced')}>
+              <span>在高级配置中查看全部</span>
+              <IconChevronRight size={14} aria-hidden="true" />
+            </button>
+          )}
         </div>
       )}
       {error && <Alert color="red" role="alert">{error}</Alert>}

@@ -17,7 +17,7 @@ export function ModelGatewaySettingsPage() {
   const analyticsGatewayEnabled = usePluginSettingsStore((s) => s.isPluginEnabled(WORKSPACE_ANALYTICS_GATEWAY_PLUGIN_ID))
   const memoryEnabled = usePluginSettingsStore((s) => s.isPluginEnabled(MEMORY_VIEWER_PLUGIN_ID))
   const browserEnabled = usePluginSettingsStore((s) => s.isPluginEnabled(BROWSER_VIEWER_PLUGIN_ID))
-  const { mode, setMode, managedByWorkbench } = useSettingsMode()
+  const { mode, setMode, officeLocked, managedByWorkbench } = useSettingsMode()
 
   const showAdvancedCards = !managedByWorkbench || mode === 'advanced'
 
@@ -53,16 +53,22 @@ export function ModelGatewaySettingsPage() {
         <div className="st-advanced-footer-bar">
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12.5, color: 'var(--st-muted)' }}>
             <IconInfoCircle size={14} aria-hidden="true" />
-            <span>Agent 模型下发同步、知识记忆、决策模型与浏览器引擎属于高级配置</span>
+            <span>
+              {officeLocked
+                ? '办公模式下已精简底层 Agent 网关与运维引擎配置，切回研发模式可查看全部选项'
+                : 'Agent 模型下发同步、知识记忆、决策模型与浏览器引擎属于高级配置'}
+            </span>
           </span>
-          <button
-            type="button"
-            className="st-text-link"
-            onClick={() => setMode('advanced')}
-          >
-            <span>切换到高级配置</span>
-            <IconChevronRight size={14} aria-hidden="true" />
-          </button>
+          {!officeLocked && (
+            <button
+              type="button"
+              className="st-text-link"
+              onClick={() => setMode('advanced')}
+            >
+              <span>切换到高级配置</span>
+              <IconChevronRight size={14} aria-hidden="true" />
+            </button>
+          )}
         </div>
       )}
     </div>

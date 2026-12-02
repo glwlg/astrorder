@@ -4,6 +4,7 @@ import {
   IconCode,
   IconCpu,
   IconLayoutGrid,
+  IconPalette,
   IconPhotoVideo,
   IconRobot,
   IconSitemap,
@@ -43,6 +44,12 @@ export const PLUGIN_CATEGORIES: PluginCategoryMeta[] = [
     label: '工作台与协作',
     description: '导航扩展模块、侧边外链、黑板总线、知识记忆、并行对话与浏览器自动化',
     icon: IconLayoutGrid,
+  },
+  {
+    id: 'appearance',
+    label: '皮肤与图标',
+    description: '可独立替换的界面皮肤与图标包插件，支持内置博朗工业套件与第三方外观扩展',
+    icon: IconPalette,
   },
   {
     id: 'diagram',

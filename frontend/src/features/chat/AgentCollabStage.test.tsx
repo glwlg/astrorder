@@ -58,13 +58,13 @@ function makeSession(overrides: Partial<Session>): Session {
   }
 }
 
-describe('AgentCollabStage', () => {
+describe('AgentCollabStage (Frameless Roaming Companions)', () => {
   afterEach(() => {
     localStorage.clear()
     vi.restoreAllMocks()
   })
 
-  it('renders Blender Animated WebP sprites for Codex, Hermes, and Antigravity and flips to happy on poke/coffee', async () => {
+  it('shows only actively working/approval subagents and peers while hiding idle/completed ones', async () => {
     const onOpenSession = vi.fn()
     const onOpenTask = vi.fn()
     const onOpenMultiReview = vi.fn()
@@ -83,13 +83,19 @@ describe('AgentCollabStage', () => {
       delegation_parent_agent_id: 'local-codex',
       delegation_parent_session_id: 'codex-main',
     })
-    const peerAgy = makeSession({
-      id: 'agy-peer',
+    const idlePeerAgy = makeSession({
+      id: 'agy-peer-idle',
       agent_id: 'local-agy',
-      title: 'AGY 隔壁小哥',
+      title: 'AGY 摸鱼邻居',
       status: 'idle',
     })
-    const subagentTask: Task = {
+    const workingPeerAgy = makeSession({
+      id: 'agy-peer-busy',
+      agent_id: 'local-agy',
+      title: 'AGY 隔壁干活',
+      status: 'running',
+    })
+    const runningTask: Task = {
       id: 'task-sub-1',
       kind: 'subagent',
       title: '单测小帮手',
@@ -103,14 +109,28 @@ describe('AgentCollabStage', () => {
       created_at: '2026-12-01T17:09:00Z',
       updated_at: '2026-12-01T17:11:00Z',
     }
+    const completedTask: Task = {
+      id: 'task-sub-done',
+      kind: 'subagent',
+      title: '已下班子代理',
+      status: 'completed',
+      agent_id: 'local-codex',
+      session_id: 'codex-main',
+      progress: { role: 'Finished Worker' },
+      command: null,
+      target_id: null,
+      logs: [],
+      created_at: '2026-12-01T17:05:00Z',
+      updated_at: '2026-12-01T17:08:00Z',
+    }
 
     const { container } = renderWithProviders(
       <AgentCollabStage
         session={current}
         agent={agents['local-codex']}
         agents={agents}
-        allSessions={[current, hermesDeleg, peerAgy]}
-        tasks={[subagentTask]}
+        allSessions={[current, hermesDeleg, idlePeerAgy, workingPeerAgy]}
+        tasks={[runningTask, completedTask]}
         messages={[]}
         collapsed={false}
         onToggleCollapsed={vi.fn()}
@@ -120,17 +140,24 @@ describe('AgentCollabStage', () => {
       />,
     )
 
-    expect(screen.getByText('工位小剧场')).toBeInTheDocument()
-    expect(screen.getByText('隔壁工位 · 茶水间')).toBeInTheDocument()
+    // Frameless overlay — no boxed studio or idle tea-room lounge
+    expect(container.querySelector('.agent-collab-stage.is-frameless')).not.toBeNull()
+    expect(screen.queryByText('隔壁工位 · 茶水间')).not.toBeInTheDocument()
 
+    // Inactive subagent & idle peer MUST NOT be rendered
+    expect(screen.queryByRole('button', { name: /已下班子代理/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /AGY 摸鱼邻居/ })).not.toBeInTheDocument()
+
+    // Active boss + running Hermes + running subagent task + running peer = 4 roaming bots
+    expect(container.querySelectorAll('button.acs-actor')).toHaveLength(4)
     const spriteSrcs = Array.from(container.querySelectorAll<HTMLImageElement>('img.acs-bot-sprite')).map(
       (img) => img.getAttribute('src'),
     )
     expect(spriteSrcs).toContain('/studio-robots/codex/working.webp')
     expect(spriteSrcs).toContain('/studio-robots/hermes/working.webp')
-    expect(spriteSrcs).toContain('/studio-robots/antigravity/idle.webp')
+    expect(spriteSrcs).toContain('/studio-robots/antigravity/working.webp')
 
-    // Poke the Hermes figurine -> switches its WebP loop to happy.webp and opens minimalist card
+    // Poke Hermes -> happy.webp + anchored floating mini-card
     const hermesBtn = screen.getByRole('button', { name: /Hermes 侦察员/ })
     fireEvent.click(hermesBtn)
     expect(hermesBtn.querySelector('img.acs-bot-sprite')?.getAttribute('src')).toBe('/studio-robots/hermes/happy.webp')
@@ -141,13 +168,20 @@ describe('AgentCollabStage', () => {
       expect(onOpenSession).toHaveBeenCalledWith('local-hermes', 'hermes-deleg')
     })
 
-    // Poke the Codex subagent task figurine -> opens task log button
+    // Poke Codex subagent task -> opens task log button; Escape dismisses mini-card
     fireEvent.click(screen.getByRole('button', { name: /单测小帮手/ }))
     fireEvent.click(screen.getByRole('button', { name: '看日志' }))
     expect(onOpenTask).toHaveBeenCalledWith('task-sub-1')
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(screen.queryByRole('region', { name: '小伙伴小名片' })).not.toBeInTheDocument()
 
-    // Feed coffee flips EVERY visible figurine to its happy.webp celebration loop
+    // Double-click triggers spin celebration
+    fireEvent.doubleClick(hermesBtn)
+    expect(hermesBtn.getAttribute('data-spinning')).toBe('true')
+
+    // Drop treat spawns floating snack and switches EVERY visible bot to happy.webp
     fireEvent.click(screen.getByRole('button', { name: '投喂咖啡' }))
+    expect(container.querySelector('.acs-dropped-treat')).not.toBeNull()
     const happySrcs = Array.from(container.querySelectorAll<HTMLImageElement>('img.acs-bot-sprite')).map(
       (img) => img.getAttribute('src'),
     )
@@ -157,29 +191,10 @@ describe('AgentCollabStage', () => {
     expect(onOpenMultiReview).toHaveBeenCalledTimes(1)
   })
 
-  it('shows empty plinth pads when solo and toggles collapsed reopen tab', () => {
+  it('hides idle/stopped/killed swarm workers, renders solo boss without empty cages, and supports pause + collapse', () => {
     const onToggleCollapsed = vi.fn()
     const solo = makeSession({ id: 'solo-1', agent_id: 'local-hermes', title: '摸鱼小哥' })
-
-    const { rerender } = renderWithProviders(
-      <AgentCollabStage
-        session={solo}
-        agent={agents['local-hermes']}
-        agents={agents}
-        allSessions={[solo]}
-        tasks={[]}
-        messages={[]}
-        collapsed={false}
-        onToggleCollapsed={onToggleCollapsed}
-        onOpenSession={vi.fn()}
-      />,
-    )
-
-    expect(screen.getByText(/小伙伴会来这里入座/)).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: '收起工位小剧场' }))
-    expect(onToggleCollapsed).toHaveBeenCalledTimes(1)
-
-    const swarm: SessionSwarm = {
+    const swarmWithInactive: SessionSwarm = {
       supported: true,
       available: true,
       active: true,
@@ -188,13 +203,73 @@ describe('AgentCollabStage', () => {
       coordinator_session_id: 'solo-1',
       current_session_id: 'solo-1',
       is_coordinator: true,
-      summary: { total: 2, working: 2, waiting: 0, stopped: 0, killed: 0 },
+      summary: { total: 4, working: 1, waiting: 1, stopped: 1, killed: 1 },
       members: [
-        { name: 'coordinator', role: 'Coordinator', is_coordinator: true, state: 'working', conversation_id: 'solo-1' },
-        { name: 'ui-worker', role: 'UI Worker', is_coordinator: false, state: 'working', conversation_id: 'w-1' },
+        { name: 'coordinator', role: 'Coordinator', is_coordinator: true, state: 'waiting', conversation_id: 'solo-1' },
+        { name: 'active-worker', role: 'UI Worker', is_coordinator: false, state: 'working', conversation_id: 'w-1' },
+        { name: 'waiting-worker', role: 'Idle Helper', is_coordinator: false, state: 'waiting', conversation_id: 'w-2' },
+        { name: 'stopped-worker', role: 'Stopped Helper', is_coordinator: false, state: 'stopped', conversation_id: 'w-3' },
+        { name: 'killed-worker', role: 'Killed Helper', is_coordinator: false, state: 'killed', conversation_id: 'w-4' },
       ],
       board: [],
     }
+
+    const { container, rerender } = renderWithProviders(
+      <AgentCollabStage
+        session={solo}
+        agent={agents['local-hermes']}
+        agents={agents}
+        allSessions={[solo]}
+        tasks={[]}
+        messages={[]}
+        swarm={swarmWithInactive}
+        collapsed={false}
+        onToggleCollapsed={onToggleCollapsed}
+        onOpenSession={vi.fn()}
+      />,
+    )
+
+    // Only coordinator + active-worker shown; waiting/stopped/killed workers hidden
+    expect(container.querySelectorAll('button.acs-actor')).toHaveLength(2)
+    expect(screen.getByRole('button', { name: /active-worker/ })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /waiting-worker/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /stopped-worker/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /killed-worker/ })).not.toBeInTheDocument()
+
+    // Pause roaming toggle changes accessible label without setting aria-pressed (WCAG 2.2.2)
+    const pauseBtn = screen.getByRole('button', { name: '暂停散步' })
+    expect(pauseBtn).not.toHaveAttribute('aria-pressed')
+    fireEvent.click(pauseBtn)
+    expect(container.querySelector('.agent-collab-stage')?.getAttribute('data-paused')).toBe('true')
+    const resumeBtn = screen.getByRole('button', { name: '继续散步' })
+    expect(resumeBtn).not.toHaveAttribute('aria-pressed')
+    fireEvent.click(resumeBtn)
+    expect(container.querySelector('.agent-collab-stage')?.getAttribute('data-paused')).toBe('false')
+
+    // Solo mode without swarm renders only main buddy and zero empty plinth boxes
+    rerender(
+      <QueryClientProvider client={new QueryClient()}>
+        <MantineProvider>
+          <AgentCollabStage
+            session={solo}
+            agent={agents['local-hermes']}
+            agents={agents}
+            allSessions={[solo]}
+            tasks={[]}
+            messages={[]}
+            collapsed={false}
+            onToggleCollapsed={onToggleCollapsed}
+            onOpenSession={vi.fn()}
+          />
+        </MantineProvider>
+      </QueryClientProvider>,
+    )
+    expect(container.querySelectorAll('button.acs-actor')).toHaveLength(1)
+    expect(container.querySelector('.acs-empty-seats')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: '收起工位小剧场' }))
+    expect(onToggleCollapsed).toHaveBeenCalledTimes(1)
+
     rerender(
       <QueryClientProvider client={new QueryClient()}>
         <MantineProvider>
@@ -205,7 +280,7 @@ describe('AgentCollabStage', () => {
             allSessions={[solo]}
             tasks={[]}
             messages={[]}
-            swarm={swarm}
+            swarm={swarmWithInactive}
             collapsed={true}
             onToggleCollapsed={onToggleCollapsed}
             onOpenSession={vi.fn()}
@@ -219,7 +294,7 @@ describe('AgentCollabStage', () => {
     expect(reopenBtn).toHaveTextContent('2')
   })
 
-  it('assigns distinct role-aware figurines to same-agent subagents and allows cycling look via 换造型', () => {
+  it('assigns distinct role-aware figurines to active same-agent subagents and allows cycling look via 换造型', () => {
     const boss = makeSession({
       id: 'agy-main',
       agent_id: 'local-agy',
@@ -231,7 +306,7 @@ describe('AgentCollabStage', () => {
         id: 't-img',
         kind: 'subagent',
         title: 'image-generator',
-        status: 'waiting' as never,
+        status: 'running',
         agent_id: 'local-agy',
         session_id: 'agy-main',
         progress: { role: 'image-generator' },
@@ -245,7 +320,7 @@ describe('AgentCollabStage', () => {
         id: 't-mon',
         kind: 'subagent',
         title: 'monitor-2',
-        status: 'waiting' as never,
+        status: 'running',
         agent_id: 'local-agy',
         session_id: 'agy-main',
         progress: { role: 'monitor' },
@@ -259,7 +334,7 @@ describe('AgentCollabStage', () => {
         id: 't-res',
         kind: 'subagent',
         title: '调研小帮手',
-        status: 'waiting' as never,
+        status: 'waiting_approval',
         agent_id: 'local-agy',
         session_id: 'agy-main',
         progress: { role: 'research' },
@@ -273,7 +348,7 @@ describe('AgentCollabStage', () => {
         id: 't-self',
         kind: 'subagent',
         title: 'self',
-        status: 'waiting' as never,
+        status: 'running',
         agent_id: 'local-agy',
         session_id: 'agy-main',
         progress: { role: 'self' },
@@ -313,6 +388,118 @@ describe('AgentCollabStage', () => {
     const cycleBtn = screen.getByRole('button', { name: '换造型' })
     fireEvent.click(cycleBtn)
     expect(actorEls[0].getAttribute('data-model-kind')).toBe('codex')
+  })
+
+  it('spawns bots and dropped treats strictly inside measured open whitespace rather than over chat text', () => {
+    const makeRect = (left: number, top: number, width: number, height: number): DOMRect =>
+      ({
+        left,
+        top,
+        width,
+        height,
+        right: left + width,
+        bottom: top + height,
+        x: left,
+        y: top,
+        toJSON: () => ({}),
+      }) as DOMRect
+
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.classList.contains('agent-collab-stage')) return makeRect(0, 0, 1920, 1080)
+      if (this.classList.contains('transcript-inner')) return makeRect(320, 0, 1280, 900)
+      if (this.classList.contains('composer-card')) return makeRect(320, 920, 1280, 136)
+      if (this.classList.contains('turn-minimap-rail')) return makeRect(1894, 240, 16, 420)
+      return makeRect(0, 0, 0, 0)
+    })
+
+    const parseTranslateX = (el: HTMLElement): number => {
+      const m = el.style.transform.match(/translate3d\((-?\d+(?:\.\d+)?)px,\s*(-?\d+(?:\.\d+)?)px/)
+      expect(m, `expected translate3d transform on ${el.className}, got "${el.style.transform}"`).not.toBeNull()
+      return Number(m![1])
+    }
+
+    const boss = makeSession({ id: 'ws-boss', agent_id: 'local-agy', title: '代码审查', status: 'running' })
+    const workers: Task[] = [
+      {
+        id: 'ws-w1',
+        kind: 'subagent',
+        title: '日志追踪',
+        status: 'running',
+        agent_id: 'local-agy',
+        session_id: 'ws-boss',
+        progress: { role: 'research' },
+        command: null,
+        target_id: null,
+        logs: [],
+        created_at: '2026-12-02T01:00:00Z',
+        updated_at: '2026-12-02T01:01:00Z',
+      },
+      {
+        id: 'ws-w2',
+        kind: 'subagent',
+        title: '单测验证',
+        status: 'running',
+        agent_id: 'local-agy',
+        session_id: 'ws-boss',
+        progress: { role: 'engineer' },
+        command: null,
+        target_id: null,
+        logs: [],
+        created_at: '2026-12-02T01:00:00Z',
+        updated_at: '2026-12-02T01:01:00Z',
+      },
+    ]
+
+    const { container } = renderWithProviders(
+      <div className="chat-layout has-collab-stage">
+        <section className="chat-column">
+          <div className="transcript-wrap">
+            <div className="transcript">
+              <div className="transcript-inner" />
+            </div>
+            <nav className="turn-minimap">
+              <div className="turn-minimap-rail" />
+            </nav>
+          </div>
+          <div className="composer-card" />
+        </section>
+        <AgentCollabStage
+          session={boss}
+          agent={agents['local-agy']}
+          agents={agents}
+          allSessions={[boss]}
+          tasks={workers}
+          messages={[]}
+          collapsed={false}
+          onToggleCollapsed={vi.fn()}
+          onOpenSession={vi.fn()}
+        />
+      </div>,
+    )
+
+    const anchors = Array.from(container.querySelectorAll<HTMLElement>('.acs-roam-anchor'))
+    expect(anchors).toHaveLength(3)
+
+    // Boss (idx 0) and Worker 1 (idx 1) sit strictly in open right whitespace [1610, 1886 - boxW]
+    const bossX = parseTranslateX(anchors[0])
+    const worker1X = parseTranslateX(anchors[1])
+    expect(bossX).toBeGreaterThanOrEqual(1610)
+    expect(bossX + 118).toBeLessThanOrEqual(1886)
+    expect(worker1X).toBeGreaterThanOrEqual(1610)
+    expect(worker1X + 104).toBeLessThanOrEqual(1886)
+
+    // Worker 2 (idx 2) gracefully balances into open left whitespace [14, 310 - 104]
+    const worker2X = parseTranslateX(anchors[2])
+    expect(worker2X).toBeGreaterThanOrEqual(14)
+    expect(worker2X + 104).toBeLessThanOrEqual(310)
+
+    // Dropping a treat also lands strictly inside open right whitespace (never over chat text!)
+    fireEvent.click(screen.getByRole('button', { name: '投喂咖啡' }))
+    const treatEl = container.querySelector<HTMLElement>('.acs-dropped-treat')
+    expect(treatEl).not.toBeNull()
+    const treatLeft = parseTranslateX(treatEl!)
+    expect(treatLeft).toBeGreaterThanOrEqual(1610)
+    expect(treatLeft + 44).toBeLessThanOrEqual(1886)
   })
 
   it('ships all 10 studio robot character WebP sets across all 4 animation states', () => {

@@ -103,15 +103,34 @@ type SettingField struct {
 	Step         *float64        `json:"step,omitempty"`
 }
 
-// ContributesSpec declares UI slots, pages, viewers, sidecar panels, agent capabilities, skills, and signal providers.
+// ContributesSpec declares UI slots, pages, viewers, sidecar panels, appearance packs, agent capabilities, skills, and signal providers.
 type ContributesSpec struct {
 	UISlots           []UISlotContribution          `json:"ui_slots,omitempty"`
 	Pages             []PageContribution            `json:"pages,omitempty"`
 	Viewers           []ViewerContribution          `json:"viewers,omitempty"`
 	SidecarPanels     []SidecarPanelContribution    `json:"sidecar_panels,omitempty"`
+	IconPacks         []IconPackContribution        `json:"icon_packs,omitempty"`
+	Skins             []SkinContribution            `json:"skins,omitempty"`
 	AgentCapabilities []AgentCapabilityContribution `json:"agent_capabilities,omitempty"`
 	AgentSkills       []string                      `json:"agent_skills,omitempty"`
 	SignalProviders   []SignalProviderContribution  `json:"signal_providers,omitempty"`
+}
+
+// IconPackContribution declares an independently selectable UI icon pack contributed by a plugin.
+type IconPackContribution struct {
+	ID           string   `json:"id"`
+	Name         string   `json:"name"`
+	Description  string   `json:"description,omitempty"`
+	PreviewIcons []string `json:"preview_icons,omitempty"`
+}
+
+// SkinContribution declares an independently selectable UI skin/theme contributed by a plugin.
+type SkinContribution struct {
+	ID           string            `json:"id"`
+	Name         string            `json:"name"`
+	Description  string            `json:"description,omitempty"`
+	ColorSchemes []string          `json:"color_schemes,omitempty"`
+	Preview      map[string]string `json:"preview,omitempty"`
 }
 
 // PageContribution declares a workspace page contributed by a plugin.
@@ -465,6 +484,38 @@ func (m Manifest) Validate() error {
 		if strings.TrimSpace(slot.Slot) == "" || strings.TrimSpace(slot.ID) == "" {
 			return fmt.Errorf("%w: ui_slot requires non-empty slot and id", ErrInvalid)
 		}
+	}
+
+	// Icon pack contributions validation.
+	seenIconPacks := map[string]struct{}{}
+	for _, pack := range m.Contributes.IconPacks {
+		pid := strings.TrimSpace(pack.ID)
+		if err := ValidatePluginID(pid); err != nil {
+			return fmt.Errorf("%w: invalid icon_pack id %q: %v", ErrInvalid, pack.ID, err)
+		}
+		if strings.TrimSpace(pack.Name) == "" {
+			return fmt.Errorf("%w: icon_pack %q requires non-empty name", ErrInvalid, pid)
+		}
+		if _, dup := seenIconPacks[pid]; dup {
+			return fmt.Errorf("%w: duplicate icon_pack id %q", ErrInvalid, pid)
+		}
+		seenIconPacks[pid] = struct{}{}
+	}
+
+	// Skin contributions validation.
+	seenSkins := map[string]struct{}{}
+	for _, skin := range m.Contributes.Skins {
+		sid := strings.TrimSpace(skin.ID)
+		if err := ValidatePluginID(sid); err != nil {
+			return fmt.Errorf("%w: invalid skin id %q: %v", ErrInvalid, skin.ID, err)
+		}
+		if strings.TrimSpace(skin.Name) == "" {
+			return fmt.Errorf("%w: skin %q requires non-empty name", ErrInvalid, sid)
+		}
+		if _, dup := seenSkins[sid]; dup {
+			return fmt.Errorf("%w: duplicate skin id %q", ErrInvalid, sid)
+		}
+		seenSkins[sid] = struct{}{}
 	}
 
 	// Agent skills path traversal validation.

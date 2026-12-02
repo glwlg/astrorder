@@ -558,7 +558,6 @@ export function SessionRail({
   }
 
   const distillToBotMenuItem = (session: Session) => {
-    if (isOfficeProfile) return null
     return (
       <Menu.Item
         leftSection={<IconRobot size={14} />}
@@ -579,7 +578,7 @@ export function SessionRail({
   }
 
   const handoffToBotMenuItem = (session: Session) => {
-    if (isOfficeProfile || registeredBots.length === 0) return null
+    if (registeredBots.length === 0) return null
     return (
       <Menu.Item
         leftSection={<IconTransfer size={14} />}
@@ -1230,7 +1229,7 @@ export function SessionRail({
               <div className="session-project-section-heading">
                 <span>{isOfficeProfile ? '工作空间' : '项目'}</span>
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                  {!isOfficeProfile && botProjectCount > 0 && (
+                  {botProjectCount > 0 && (
                     <button
                       type="button"
                       onClick={toggleHideBotProjects}
@@ -1256,7 +1255,7 @@ export function SessionRail({
           const isProjectPinned = pinnedProjects.includes(project.key)
           const isProjectExplicitOffice = isProjectInOfficeMode(officeModeRegistry, project.key, project.workspace)
           const isOfficeProject = isOfficeProfile || isProjectExplicitOffice
-          const matchedBot = isOfficeProfile ? undefined : botForGroup(project)
+          const matchedBot = botForGroup(project)
           const projectCustom = projectAppearance[project.key]
           const visibleCount = expandedCountMap[project.key] ?? 4
           const regularSessions = project.sessions.filter(s => !pinnedSessions[scopeKey(s.agent_id, s.id)])

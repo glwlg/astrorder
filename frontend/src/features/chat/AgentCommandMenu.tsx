@@ -138,7 +138,7 @@ const OFFICE_PROMPT_COMMANDS: Array<{ name: string; description: string; templat
   { name: '脱敏', description: '隐去姓名、账号、地址与内部敏感数据以便对外发送', template: '请对以下文稿进行对外脱敏处理，替换内部敏感信息并保持原意完整：\n' },
 ]
 
-const DEV_ONLY_COMMAND_NAMES = new Set(['review', 'multi-review', 'diff', 'compact', 'mcp', 'init', 'status', 'memory', 'bug'])
+const DEV_ONLY_COMMAND_NAMES = new Set(['review', 'multi-review', 'diff', 'mcp', 'init', 'status', 'memory', 'bug'])
 
 const OFFICE_DOC_EXT_RE = /\.(?:docx?|xlsx?|pptx?|pdf|md|markdown|csv|txt|wps|et|dps)$/i
 
@@ -261,7 +261,7 @@ export function filterAgentMentions(
       })
     : nonBotItems
   const allItems = options?.officeMode
-    ? [browserItem, ...sortedItems]
+    ? [...botItems, browserItem, ...sortedItems]
     : [
         ...botItems,
         swarmItem,

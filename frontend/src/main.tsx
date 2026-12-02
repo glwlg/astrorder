@@ -24,7 +24,13 @@ import { useSidecarStore } from './features/sidecar/sidecarStore'
 import './index.css'
 import './workspaceVisuals.css'
 import './brightWorkbench.css'
+import './features/appearance/builtinSkins.css'
 import './themeAccent.css'
+import {
+  appearanceRegistry,
+  ICON_PACK_STORAGE_KEY,
+  SKIN_PACK_STORAGE_KEY,
+} from './features/appearance/appearanceRegistry'
 import { applyThemePalette, readStoredThemePalette } from './themeAccent'
 import { theme } from './theme'
 import { startClientPerf } from './perf/clientPerf'
@@ -44,6 +50,9 @@ if (typeof window !== 'undefined') {
       event.key === 'astrorder:theme-seed'
     ) {
       applyThemePalette(readStoredThemePalette(), { persistLocal: false })
+    }
+    if (event.key === SKIN_PACK_STORAGE_KEY || event.key === ICON_PACK_STORAGE_KEY) {
+      appearanceRegistry.syncFromStorage()
     }
   })
 

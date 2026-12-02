@@ -180,7 +180,7 @@ export function CommandPalette({ opened, onClose, onToggleSidebar, onOpenSetting
       badge?: string
       icon?: ComponentType<{ size?: number; color?: string; className?: string }>
     }> = [
-      ...(!isOfficeProfile ? [{ id: 'route:bots', title: 'Bot 工作台', subtitle: '/bots', to: '/bots', keywords: 'bot bots 机器人 agents skill 孵化 派单' }] : []),
+      { id: 'route:bots', title: 'Bot 工作台', subtitle: '/bots', to: '/bots', keywords: 'bot bots 机器人 agents skill 孵化 派单 专才' },
       { id: 'route:inbox', title: isOfficeProfile ? '待办清单' : '待我决策（行动收件箱）', subtitle: '/inbox', to: '/inbox', keywords: 'inbox action todo 待办 清单 决策 审批 收件箱', badge: inboxCount > 0 ? `${inboxCount} 项` : undefined },
       { id: 'route:welcome', title: isOfficeProfile ? '首页工作台' : '星序指挥台（欢迎页）', subtitle: '/chat', to: '/chat', keywords: 'welcome home 工作台 指挥台 欢迎页 首页' },
     ]

@@ -104,7 +104,7 @@ describe('CommandPalette', () => {
     expect(input).toHaveAttribute('aria-activedescendant', 'command-palette-opt-3')
   })
 
-  it('hides Bot and Learning Radar routes and uses human-friendly copy in global office profile', async () => {
+  it('exposes office-ready Bot and Learning Radar routes while hiding dev-only routes and using human-friendly copy in global office profile', async () => {
     setAppProfile('office', { syncPluginStore: false })
 
     render(
@@ -120,11 +120,15 @@ describe('CommandPalette', () => {
 
     const input = screen.getByRole('combobox')
     await userEvent.type(input, 'Bot')
-    expect(screen.queryByText('Bot 工作台')).toBeNull()
+    expect(screen.getByText('Bot 工作台')).toBeInTheDocument()
 
     await userEvent.clear(input)
     await userEvent.type(input, '成长')
-    expect(screen.queryByText(/成长雷达/)).toBeNull()
+    expect(screen.getAllByText(/成长雷达/).length).toBeGreaterThan(0)
+
+    await userEvent.clear(input)
+    await userEvent.type(input, '矩阵')
+    expect(screen.queryByText(/矩阵（多会话网格）/)).toBeNull()
 
     await userEvent.clear(input)
     await userEvent.type(input, '会议')

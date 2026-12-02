@@ -113,7 +113,7 @@ interface SidebarNavItem {
 
 const CORE_NAV_ITEMS: SidebarNavItem[] = [
   { id: 'chat', to: '/chat', label: '会话', icon: ChatCircleDotsIcon, hasSecondaryPanel: true, source: 'core', useDuotoneIcon: true },
-  { id: 'bots', to: '/bots', label: 'Bot', icon: RobotIcon, hideInOfficeMode: true, hasSecondaryPanel: false, source: 'core', useDuotoneIcon: true },
+  { id: 'bots', to: '/bots', label: 'Bot', icon: RobotIcon, hasSecondaryPanel: false, source: 'core', useDuotoneIcon: true },
   { id: 'inbox', to: '/inbox', label: '待办', icon: TrayIcon, hasSecondaryPanel: false, source: 'core', useDuotoneIcon: true },
 ]
 

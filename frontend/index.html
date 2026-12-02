@@ -148,6 +148,12 @@
         var p = rawPalette ? JSON.parse(rawPalette) : null;
         var primary = (p && hexRe.test(p.primary) ? p.primary : null) || localStorage.getItem('astrorder:theme-accent');
         var r = document.documentElement;
+        var packIdRe = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+        var savedSkin = localStorage.getItem('astrorder:skin-pack');
+        var savedIcons = localStorage.getItem('astrorder:icon-pack');
+        r.setAttribute('data-astr-skin', savedSkin && packIdRe.test(savedSkin) ? savedSkin : 'braun-et66');
+        r.setAttribute('data-astr-icon-pack', savedIcons && packIdRe.test(savedIcons) ? savedIcons : 'braun-et66');
+        if (savedIcons === 'minimal-line') r.setAttribute('data-astr-icon-style', 'vector');
         if (primary && hexRe.test(primary)) {
           r.style.setProperty('--astr-theme-seed', primary);
           r.style.setProperty('--astr-theme-primary', primary);

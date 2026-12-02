@@ -2,6 +2,7 @@ import { create } from 'zustand'
 import { notifications } from '@mantine/notifications'
 import { api, type PluginSettingsResponse } from '../../api/client'
 import { syncAccentFromPluginConfigs } from '../../themeAccent'
+import { appearanceRegistry } from '../appearance/appearanceRegistry'
 import { agentPluginIdForKind } from './agentEngineRegistry'
 
 export const SIDEBAR_INTEGRATIONS_PLUGIN_ID = 'sidebar-integrations'
@@ -73,6 +74,7 @@ let hydrateInFlight: Promise<void> | null = null
 function applyResponse(data: PluginSettingsResponse): Pick<PluginSettingsState, 'enabledPlugins' | 'pluginConfigs'> {
   const configs = data?.configs && typeof data.configs === 'object' ? { ...data.configs } : {}
   syncAccentFromPluginConfigs(configs)
+  appearanceRegistry.syncFromPluginConfigs(configs)
   return {
     enabledPlugins: data?.enabled && typeof data.enabled === 'object' ? { ...data.enabled } : {},
     pluginConfigs: configs,

@@ -1,0 +1,253 @@
+/* ============================================================================
+ * Pluggable Skin & Icon-Pack Layering
+ * ----------------------------------------------------------------------------
+ * Default skin (`data-astr-skin="braun-et66"`) inherits the warm Dieter Rams /
+ * Braun ET66 industrial aesthetic defined in brightWorkbench.css.
+ * Additional built-in skins (`swiss-clean`, `frost-glass`) and external ESM
+ * skin plugins override the visual tokens and surface chrome cleanly without
+ * disturbing structural layout or optical centering.
+ * ============================================================================ */
+
+/* Default skin base anchors used by themeAccent.css custom palette tinting */
+:root {
+  --astr-skin-bg: #e4e2d8;
+  --astr-skin-chassis: #e2e0d6;
+  --astr-skin-canvas: #f6f5f0;
+  --astr-skin-surface: #fbfaf7;
+  --astr-skin-surface-muted: #efede6;
+  --astr-skin-sidebar: #eceae1;
+  --astr-skin-nav: #e4e2d8;
+  --astr-skin-border: #d6d3c8;
+  --astr-skin-input-border: #c5c2b6;
+  --astr-skin-overlay-border: #c8c5b9;
+}
+
+:root[data-mantine-color-scheme='dark'] {
+  --astr-skin-bg: #111215;
+  --astr-skin-chassis: #0f1013;
+  --astr-skin-canvas: #111215;
+  --astr-skin-surface: #1b1c20;
+  --astr-skin-surface-muted: #24262b;
+  --astr-skin-sidebar: #16171b;
+  --astr-skin-nav: #111215;
+  --astr-skin-border: #32353d;
+  --astr-skin-input-border: #4c515d;
+  --astr-skin-overlay-border: #454a56;
+}
+
+/* Vector / flat icon packs render razor-sharp without 3D skeuomorphic drop-shadows */
+:root[data-astr-icon-style='vector'] .astr-skeuo-icon {
+  filter: none !important;
+  color: currentColor;
+}
+
+:root[data-astr-icon-style='vector'] .astr-skeuo-icon[data-active-weight='true'] {
+  color: var(--astr-accent, var(--astr-braun-orange, #dc6028));
+}
+
+/* ============================================================================
+ * Built-in Skin #2: Swiss Clean (`data-astr-skin="swiss-clean"`)
+ * Crisp pure alabaster / obsidian flat typography-first workspace with hairline
+ * borders, zero chassis noise grain, and understated soft elevation.
+ * ============================================================================ */
+:root:root[data-astr-skin='swiss-clean'] {
+  --astr-skin-bg: #f4f5f7;
+  --astr-skin-chassis: #f1f3f6;
+  --astr-skin-canvas: #ffffff;
+  --astr-skin-surface: #ffffff;
+  --astr-skin-surface-muted: #f3f4f6;
+  --astr-skin-sidebar: #f7f8fa;
+  --astr-skin-nav: #f1f3f6;
+  --astr-skin-border: #e5e7eb;
+  --astr-skin-input-border: #d1d5db;
+  --astr-skin-overlay-border: #d8dce3;
+
+  --astr-bg: #f4f5f7;
+  --astr-chassis-bg: #f1f3f6;
+  --astr-chassis-rim: #e5e7eb;
+  --astr-canvas-bg: #ffffff;
+  --astr-surface: #ffffff;
+  --astr-surface-muted: #f3f4f6;
+  --astr-sidebar: #f7f8fa;
+  --astr-navigation: #f1f3f6;
+  --astr-border: #e5e7eb;
+  --astr-input-border: #d1d5db;
+  --astr-overlay-border: #d8dce3;
+  --astr-text: #111827;
+  --astr-muted: #6b7280;
+  --astr-chassis-grain: none;
+  --astr-key-face: #ffffff;
+  --astr-key-face-hover: #f9fafb;
+  --astr-key-border: #e5e7eb;
+  --astr-key-bottom: #d1d5db;
+  --astr-trough-bg: #f3f4f6;
+  --astr-key-highlight: inset 0 1px 0 rgb(255 255 255 / 95%);
+  --astr-well-shadow: inset 0 1px 2px rgb(15 23 42 / 4%);
+  --astr-shadow-soft: 0 1px 2px rgb(15 23 42 / 5%);
+  --astr-shadow: 0 6px 20px rgb(15 23 42 / 6%), 0 1px 3px rgb(15 23 42 / 4%);
+  --astr-overlay-shadow: 0 14px 36px rgb(15 23 42 / 11%), 0 2px 6px rgb(15 23 42 / 5%);
+
+  --mantine-color-body: #ffffff;
+  --mantine-color-text: #111827;
+  --mantine-color-dimmed: #6b7280;
+  --mantine-color-default: #ffffff;
+  --mantine-color-default-hover: #f3f4f6;
+  --mantine-color-default-border: #e5e7eb;
+}
+
+:root:root[data-mantine-color-scheme='dark'][data-astr-skin='swiss-clean'] {
+  --astr-skin-bg: #0c0e12;
+  --astr-skin-chassis: #0b0d11;
+  --astr-skin-canvas: #101318;
+  --astr-skin-surface: #151921;
+  --astr-skin-surface-muted: #1c222d;
+  --astr-skin-sidebar: #11141b;
+  --astr-skin-nav: #0c0e12;
+  --astr-skin-border: #252c38;
+  --astr-skin-input-border: #333c4c;
+  --astr-skin-overlay-border: #2e3645;
+
+  --astr-bg: #0c0e12;
+  --astr-chassis-bg: #0b0d11;
+  --astr-chassis-rim: #1f2530;
+  --astr-canvas-bg: #101318;
+  --astr-surface: #151921;
+  --astr-surface-muted: #1c222d;
+  --astr-sidebar: #11141b;
+  --astr-navigation: #0c0e12;
+  --astr-border: #252c38;
+  --astr-input-border: #333c4c;
+  --astr-overlay-border: #2e3645;
+  --astr-text: #f3f4f6;
+  --astr-muted: #9ca3af;
+  --astr-chassis-grain: none;
+  --astr-key-face: #191e28;
+  --astr-key-face-hover: #202736;
+  --astr-key-border: #2a3241;
+  --astr-key-bottom: #1e2430;
+  --astr-trough-bg: #0f1218;
+  --astr-key-highlight: inset 0 1px 0 rgb(255 255 255 / 4%);
+  --astr-well-shadow: inset 0 1px 3px rgb(0 0 0 / 35%);
+  --astr-shadow-soft: 0 1px 3px rgb(0 0 0 / 28%);
+  --astr-shadow: 0 10px 28px rgb(0 0 0 / 42%);
+  --astr-overlay-shadow: 0 18px 44px rgb(0 0 0 / 56%);
+
+  --mantine-color-body: #101318;
+  --mantine-color-text: #f3f4f6;
+  --mantine-color-dimmed: #9ca3af;
+  --mantine-color-default: #191e28;
+  --mantine-color-default-hover: #202736;
+  --mantine-color-default-border: #2a3241;
+}
+
+:root[data-astr-skin='swiss-clean'] .chat-column > .composer-card {
+  background: var(--astr-surface);
+  border-bottom-width: 1px;
+  border-radius: 18px;
+}
+
+:root[data-astr-skin='swiss-clean'] .workspace-sidebar {
+  --sidebar-sky-image: none;
+  --sidebar-sky-overlay: none;
+}
+
+/* ============================================================================
+ * Built-in Skin #3: Frost Glass (`data-astr-skin="frost-glass"`)
+ * Cool glacial paper & deep indigo-slate translucency with soft frosted glass
+ * cards, luminous hairline rims, and smooth modern radius.
+ * ============================================================================ */
+:root:root[data-astr-skin='frost-glass'] {
+  --astr-skin-bg: #eaf0f8;
+  --astr-skin-chassis: #e3ebf6;
+  --astr-skin-canvas: #f5f8fd;
+  --astr-skin-surface: #fbfdff;
+  --astr-skin-surface-muted: #edf2fa;
+  --astr-skin-sidebar: #eef3fb;
+  --astr-skin-nav: #e5ecf7;
+  --astr-skin-border: #d4dfee;
+  --astr-skin-input-border: #bccce2;
+  --astr-skin-overlay-border: #c5d4e8;
+
+  --astr-bg: #eaf0f8;
+  --astr-chassis-bg: #e3ebf6;
+  --astr-chassis-rim: #d0dced;
+  --astr-canvas-bg: #f5f8fd;
+  --astr-surface: #fbfdff;
+  --astr-surface-muted: #edf2fa;
+  --astr-sidebar: #eef3fb;
+  --astr-navigation: #e5ecf7;
+  --astr-border: #d4dfee;
+  --astr-input-border: #bccce2;
+  --astr-overlay-border: #c5d4e8;
+  --astr-text: #0f172a;
+  --astr-muted: #55657d;
+  --astr-chassis-grain: none;
+  --astr-key-face: linear-gradient(180deg, rgb(255 255 255 / 92%) 0%, rgb(241 246 254 / 88%) 100%);
+  --astr-key-face-hover: linear-gradient(180deg, #ffffff 0%, #f1f6fe 100%);
+  --astr-key-border: #cdd9ea;
+  --astr-key-bottom: #b9c9e0;
+  --astr-trough-bg: #e6eef9;
+  --astr-key-highlight: inset 0 1px 0 rgb(255 255 255 / 95%);
+  --astr-well-shadow: inset 0 1px 3px rgb(30 58 138 / 6%);
+  --astr-shadow-soft: 0 2px 8px rgb(30 58 138 / 6%);
+  --astr-shadow: 0 10px 30px rgb(30 58 138 / 9%), 0 1px 3px rgb(15 23 42 / 4%);
+  --astr-overlay-shadow: 0 20px 48px rgb(30 58 138 / 14%), 0 2px 8px rgb(15 23 42 / 5%);
+
+  --mantine-color-body: #f5f8fd;
+  --mantine-color-text: #0f172a;
+  --mantine-color-dimmed: #55657d;
+  --mantine-color-default: #fbfdff;
+  --mantine-color-default-hover: #edf2fa;
+  --mantine-color-default-border: #d4dfee;
+}
+
+:root:root[data-mantine-color-scheme='dark'][data-astr-skin='frost-glass'] {
+  --astr-skin-bg: #0b101b;
+  --astr-skin-chassis: #090e18;
+  --astr-skin-canvas: #0f1626;
+  --astr-skin-surface: #141d31;
+  --astr-skin-surface-muted: #1b2640;
+  --astr-skin-sidebar: #101829;
+  --astr-skin-nav: #0b111e;
+  --astr-skin-border: #253452;
+  --astr-skin-input-border: #33466c;
+  --astr-skin-overlay-border: #2d3f63;
+
+  --astr-bg: #0b101b;
+  --astr-chassis-bg: #090e18;
+  --astr-chassis-rim: #1f2d47;
+  --astr-canvas-bg: #0f1626;
+  --astr-surface: #141d31;
+  --astr-surface-muted: #1b2640;
+  --astr-sidebar: #101829;
+  --astr-navigation: #0b111e;
+  --astr-border: #253452;
+  --astr-input-border: #33466c;
+  --astr-overlay-border: #2d3f63;
+  --astr-text: #e8effc;
+  --astr-muted: #8ea3c6;
+  --astr-chassis-grain: none;
+  --astr-key-face: linear-gradient(180deg, rgb(28 40 66 / 92%) 0%, rgb(20 29 49 / 94%) 100%);
+  --astr-key-face-hover: linear-gradient(180deg, rgb(36 51 84 / 96%) 0%, rgb(24 35 59 / 96%) 100%);
+  --astr-key-border: #2a3b5d;
+  --astr-key-bottom: #1d2a45;
+  --astr-trough-bg: #0c1220;
+  --astr-key-highlight: inset 0 1px 0 rgb(186 214 255 / 10%);
+  --astr-well-shadow: inset 0 1px 4px rgb(0 0 0 / 42%);
+  --astr-shadow-soft: 0 4px 12px rgb(0 0 0 / 32%);
+  --astr-shadow: 0 14px 36px rgb(0 0 0 / 48%);
+  --astr-overlay-shadow: 0 22px 52px rgb(0 0 0 / 62%);
+
+  --mantine-color-body: #0f1626;
+  --mantine-color-text: #e8effc;
+  --mantine-color-dimmed: #8ea3c6;
+  --mantine-color-default: #141d31;
+  --mantine-color-default-hover: #1b2640;
+  --mantine-color-default-border: #253452;
+}
+
+:root[data-astr-skin='frost-glass'] .chat-column > .composer-card {
+  background: color-mix(in oklab, var(--astr-surface) 84%, transparent);
+  backdrop-filter: blur(18px) saturate(135%);
+  border-radius: 20px;
+}

@@ -35,6 +35,7 @@ export type PluginCategory =
   | 'development'
   | 'office'
   | 'workspace'
+  | 'appearance'
   | 'diagram'
   | 'media'
   | 'runtime'

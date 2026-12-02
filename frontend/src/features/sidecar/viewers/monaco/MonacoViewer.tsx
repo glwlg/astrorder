@@ -504,7 +504,7 @@ export function MonacoViewer({ artifact, session: sourceSession, onSave, onDirty
                 </Button>
               </Tooltip>
             )}
-            {!isOfficeMode && !isLegacyOfficeBinary && (
+            {!isLegacyOfficeBinary && (
               <Button
                 size="compact-xs"
                 variant="light"
@@ -512,9 +512,9 @@ export function MonacoViewer({ artifact, session: sourceSession, onSave, onDirty
                 leftSection={isVisualMode ? <IconCode size={13} /> : <IconSparkles size={13} />}
                 loading={visualizing}
                 onClick={handleVisualize}
-                title={isVisualMode ? '切换回代码编辑器' : '自动转换为可视化卡片'}
+                title={isVisualMode ? (isOfficeMode ? '切换回文档编辑' : '切换回代码编辑器') : '自动转换为可视化卡片'}
               >
-                {isVisualMode ? '代码视图' : '视觉化'}
+                {isVisualMode ? (isOfficeMode ? '文档视图' : '代码视图') : '视觉化'}
               </Button>
             )}
             <ActionIcon

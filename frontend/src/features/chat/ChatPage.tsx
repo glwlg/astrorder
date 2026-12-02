@@ -226,7 +226,7 @@ function ChatPageBody() {
   }, [])
   const wideViewportForCollab = useMediaQuery('(min-width: 1260px)', false, { getInitialValueInEffect: false })
   const showRightPanel = detailsPinned || sidecarOpen
-  const renderCollabStage = !isOfficeMode && !showRightPanel && wideViewportForCollab
+  const renderCollabStage = !showRightPanel && wideViewportForCollab
   const showCollabStage = renderCollabStage && !collabStageCollapsed
   const toggleRightPanel = () => {
     if (showRightPanel) {
@@ -280,7 +280,7 @@ function ChatPageBody() {
   useShortcutHandlers(selected ? {
     sideChat: () => { if (isViewerEnabled(SIDECHAT_VIEWER_PLUGIN_ID)) useSidecarStore.getState().openSideChat(selected.id, selected.agent_id, selected.title || undefined, selected.connection_id || undefined) },
     agentGraph: () => { if (!isOfficeMode && isViewerEnabled(AGENT_GRAPH_VIEWER_PLUGIN_ID)) useSidecarStore.getState().openAgentGraph(selected.id, selected.agent_id, selected.title || undefined, selected.connection_id || undefined) },
-    memory: () => { if (!isOfficeMode && isViewerEnabled(MEMORY_VIEWER_PLUGIN_ID)) useSidecarStore.getState().openMemory(selected.id) },
+    memory: () => { if (isViewerEnabled(MEMORY_VIEWER_PLUGIN_ID)) useSidecarStore.getState().openMemory(selected.id) },
     blackboard: () => { if (!isOfficeMode && isViewerEnabled(BLACKBOARD_VIEWER_PLUGIN_ID)) useSidecarStore.getState().openBlackboard(selected.id, selected.agent_id, selected.connection_id || undefined) },
     quickOpen: () => setQuickOpenOpened(true),
     fileTree: () => { if (isViewerEnabled(FILETREE_VIEWER_PLUGIN_ID)) useSidecarStore.getState().openFileTree(selected.id, selected.agent_id, selected.workspace || undefined, selected.project_name || selected.title, selected.connection_id || undefined) },
@@ -376,11 +376,11 @@ function ChatPageBody() {
 
   const background = useBackgroundProcesses(selected, !isOfficeMode && Boolean(agent && ['hermes', 'codex'].includes(agent.kind)))
   const sessionSwarm = useSessionSwarm(selected, agent, !isOfficeMode && (changesOpened || showCollabStage))
-  const sessionSchedules = useSessionSchedules(isOfficeMode ? null : selected)
+  const sessionSchedules = useSessionSchedules(selected)
   const sessionCheckpoints = useSessionCheckpoints(selected, Boolean(selected?.workspace) && !isOfficeMode)
   const enabledScheduleCount = useMemo(
-    () => (isOfficeMode ? 0 : (sessionSchedules.data || []).filter((item) => item.enabled).length),
-    [isOfficeMode, sessionSchedules.data],
+    () => (sessionSchedules.data || []).filter((item) => item.enabled).length,
+    [sessionSchedules.data],
   )
   const showSwarmPanel = !isOfficeMode && isAntigravityAgent(agent)
   const sessionExportMarkdown = useMemo(() => {
@@ -640,7 +640,9 @@ function ChatPageBody() {
                 <Tooltip
                   label={
                     isOfficeMode
-                      ? '文档与产物'
+                      ? enabledScheduleCount > 0
+                        ? `${enabledScheduleCount} 个定时任务运行中 · 产物`
+                        : '定时任务 · 文档与产物'
                       : showSwarmPanel
                         ? sessionSwarm.data?.active
                           ? 'Swarm 运行中 · 定时 · 产物'
@@ -654,20 +656,16 @@ function ChatPageBody() {
                   position="bottom"
                 >
                   <ActionIcon
-                    className={`chat-changes-toggle${!isOfficeMode && sessionSwarm.data?.active ? ' has-swarm-active' : !isOfficeMode && enabledScheduleCount > 0 ? ' has-schedules-active' : ''}`}
+                    className={`chat-changes-toggle${!isOfficeMode && sessionSwarm.data?.active ? ' has-swarm-active' : enabledScheduleCount > 0 ? ' has-schedules-active' : ''}`}
                     variant="subtle"
                     aria-label={
-                      isOfficeMode
-                        ? changesOpened
-                          ? '收起产物悬浮面板'
-                          : '打开产物悬浮面板'
-                        : changesOpened
-                          ? showSwarmPanel
-                            ? '收起 Swarm、定时与产物悬浮面板'
-                            : '收起定时与产物悬浮面板'
-                          : showSwarmPanel
-                            ? '打开 Swarm、定时与产物悬浮面板'
-                            : '打开定时与产物悬浮面板'
+                      changesOpened
+                        ? showSwarmPanel
+                          ? '收起 Swarm、定时与产物悬浮面板'
+                          : '收起定时与产物悬浮面板'
+                        : showSwarmPanel
+                          ? '打开 Swarm、定时与产物悬浮面板'
+                          : '打开定时与产物悬浮面板'
                     }
                     aria-expanded={changesOpened}
                     aria-controls="workspace-changes-panel"
@@ -706,7 +704,7 @@ function ChatPageBody() {
                     <SidebarSimpleIcon size={22} mirrored weight={showRightPanel ? 'duotone' : 'regular'} aria-hidden="true" />
                   </ActionIcon>
                 </Tooltip>
-                {!isOfficeMode && <SessionToolsMenu session={selected} />}
+                <SessionToolsMenu session={selected} />
               </Group>
             </Group>
           </div>

@@ -31,7 +31,7 @@ export function activate(ctx: AstrorderPluginContext): void {
     routePaths: ['/groups', '/groups/:groupId'],
     mobilePath: '/mobile/groups',
     order: 50,
-    hideInOfficeMode: true,
+    hideInOfficeMode: false,
     hasSecondaryPanel: true,
     showInSidebar: true,
     showInMobileApps: true,

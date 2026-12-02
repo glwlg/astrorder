@@ -45,7 +45,6 @@ const OFFICE_HIDDEN_VIEWER_IDS = new Set<string>([
   'git-worktrees-viewer',
   'diff-viewer',
   'blackboard-viewer',
-  'memory-viewer',
 ])
 
 const OFFICE_HIDDEN_MEDIA_TYPES = new Set<string>([
@@ -56,7 +55,6 @@ const OFFICE_HIDDEN_MEDIA_TYPES = new Set<string>([
   'application/x-git-worktrees',
   'application/x-diff',
   'application/x-blackboard',
-  'application/x-memory',
 ])
 
 // Stateful interactive viewers keep live connections/PTY buffers while open.
@@ -666,7 +664,7 @@ export function SidecarHost({
             onOpenSideChat={sideChatEnabled ? handleOpenSideChat : undefined}
             onOpenAgentGraph={!isOfficeMode && agentGraphEnabled ? handleOpenAgentGraph : undefined}
             onOpenBlackboard={!isOfficeMode && blackboardEnabled ? handleOpenBlackboard : undefined}
-            onOpenMemory={!isOfficeMode && memoryEnabled ? handleOpenMemory : undefined}
+            onOpenMemory={memoryEnabled ? handleOpenMemory : undefined}
             onOpenWorktrees={!isOfficeMode && worktreeEnabled && session.workspace ? handleOpenWorktrees : undefined}
             extraItems={welcomeExtensionItems}
             onOpenDigest={isOfficeMode && digestEnabled ? () => window.dispatchEvent(new CustomEvent('astrorder:navigate', { detail: { to: '/digest' } })) : undefined}

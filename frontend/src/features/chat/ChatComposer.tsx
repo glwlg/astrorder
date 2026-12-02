@@ -419,19 +419,17 @@ export function ChatComposer({
   const mentionText = mentionMatch?.[1]?.slice(1) || ''
   const mentionQuery = useAgentMentions(session, resourcesReady)
   const fileMentionQuery = useFileMentions(session, mentionText, mentionMenuOpen && resourcesReady)
-  const botsMentionQuery = useBots(mentionMenuOpen && !isOfficeWorkspace)
+  const botsMentionQuery = useBots(mentionMenuOpen)
   const botMentions = useMemo<import('../../domain/types').AgentMention[]>(
     () =>
-      isOfficeWorkspace
-        ? []
-        : (botsMentionQuery.data?.items || []).map((bot) => ({
-            name: `Bot:${bot.slug}`,
-            description: `${bot.name}${bot.description ? ` · ${bot.description}` : ''}`,
-            kind: 'bot' as const,
-            path: `bot:${bot.slug}`,
-            botSlug: bot.slug,
-          })),
-    [botsMentionQuery.data?.items, isOfficeWorkspace],
+      (botsMentionQuery.data?.items || []).map((bot) => ({
+        name: `Bot:${bot.slug}`,
+        description: `${bot.name}${bot.description ? ` · ${bot.description}` : ''}`,
+        kind: 'bot' as const,
+        path: `bot:${bot.slug}`,
+        botSlug: bot.slug,
+      })),
+    [botsMentionQuery.data?.items],
   )
   const agentMentions = useMemo(
     () => (mentionMenuOpen
@@ -767,7 +765,7 @@ export function ChatComposer({
     const uploadedAttachments = draft.attachments.flatMap(item => item.attachment ? [item.attachment] : [])
     let outgoing = composeOutgoingText(draft.text, sessionRefs, `${session.agent_id}::${session.id}`)
     if (action === 'send') {
-      if (!isOfficeWorkspace && draft.attachments.length === 0 && sessionRefs.length === 0 && isMultiReviewSlashTrigger(draft.text)) {
+      if (draft.attachments.length === 0 && sessionRefs.length === 0 && isMultiReviewSlashTrigger(draft.text)) {
         setText('')
         setDismissedMenuText(null)
         setCommandIndex(0)
@@ -1263,20 +1261,22 @@ ${draft.text}` : entry.payload.text)
             />
           </div>
           <MemoApprovalModeControl session={session} agentKind={agent?.kind} iconOnly />
-          {!isOfficeWorkspace && (
-            <Tooltip label="多代理并行白盒审查 (/multi-review)" position="top" withArrow>
-              <Button
-                className="attachment-button"
-                variant="subtle"
-                color="gray"
-                disabled={!canChat || submitting}
-                aria-label="并行审查"
-                onClick={() => setMultiReviewModalOpen(true)}
-              >
-                <MultiReviewIcon size={20} />
-              </Button>
-            </Tooltip>
-          )}
+          <Tooltip
+            label={isOfficeWorkspace ? '多模型并行会审 (/multi-review)' : '多代理并行白盒审查 (/multi-review)'}
+            position="top"
+            withArrow
+          >
+            <Button
+              className="attachment-button"
+              variant="subtle"
+              color="gray"
+              disabled={!canChat || submitting}
+              aria-label={isOfficeWorkspace ? '多模型会审' : '并行审查'}
+              onClick={() => setMultiReviewModalOpen(true)}
+            >
+              <MultiReviewIcon size={20} />
+            </Button>
+          </Tooltip>
           <span className="composer-toolbar-spacer" />
           {!isOfficeWorkspace && usage && (
             <>
@@ -1340,24 +1340,22 @@ ${draft.text}` : entry.payload.text)
       </Paper>
       {voice.error && <div role="alert">{voice.error}</div>}
       {voice.status === 'transcribing' && <div role="status">正在转写…</div>}
-      {!isOfficeWorkspace && (
-        <MultiAgentReviewModal
-          opened={multiReviewModalOpen}
-          workspace={session.workspace}
-          canDispatch={canChat && !submitting && !recoveryDraft}
-          dispatchDisabledReason={
-            !canChat
-              ? '当前 Agent 不支持聊天发送'
-              : recoveryDraft
-                ? '请先核对并恢复上一条待确认消息'
-                : null
-          }
-          busyHint={nativeBusy ? '当前会话正在执行中，点击「立即派发审查」将自动加入待发队列。' : null}
-          onClose={() => setMultiReviewModalOpen(false)}
-          onDispatch={dispatchMultiReviewPrompt}
-          onInsertToComposer={insertMultiReviewPrompt}
-        />
-      )}
+      <MultiAgentReviewModal
+        opened={multiReviewModalOpen}
+        workspace={session.workspace}
+        canDispatch={canChat && !submitting && !recoveryDraft}
+        dispatchDisabledReason={
+          !canChat
+            ? '当前 Agent 不支持聊天发送'
+            : recoveryDraft
+              ? '请先核对并恢复上一条待确认消息'
+              : null
+        }
+        busyHint={nativeBusy ? '当前会话正在执行中，点击「立即派发审查」将自动加入待发队列。' : null}
+        onClose={() => setMultiReviewModalOpen(false)}
+        onDispatch={dispatchMultiReviewPrompt}
+        onInsertToComposer={insertMultiReviewPrompt}
+      />
       {isOfficeWorkspace && (
         <OfficeTemplateModal
           opened={templateModalOpen}

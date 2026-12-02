@@ -119,11 +119,28 @@ export interface SignalProviderContribution {
   endpoint?: string
 }
 
+export interface IconPackManifestContribution {
+  id: string
+  name: string
+  description?: string
+  preview_icons?: string[]
+}
+
+export interface SkinManifestContribution {
+  id: string
+  name: string
+  description?: string
+  color_schemes?: Array<'light' | 'dark'>
+  preview?: Record<string, string>
+}
+
 export interface ContributesSpec {
   ui_slots?: UISlotContribution[]
   sidecar_panels?: SidecarPanelContribution[]
   pages?: PageContribution[]
   viewers?: ViewerContribution[]
+  icon_packs?: IconPackManifestContribution[]
+  skins?: SkinManifestContribution[]
   agent_capabilities?: AgentCapabilityContribution[]
   agent_skills?: string[]
   signal_providers?: SignalProviderContribution[]

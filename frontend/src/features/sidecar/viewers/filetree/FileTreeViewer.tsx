@@ -23,6 +23,7 @@ import {
   IconMovie,
   IconMusic,
   IconPhoto,
+  IconPin,
   IconPresentation,
   IconRefresh,
   IconSearch,
@@ -1169,6 +1170,30 @@ export function FileTreeViewer({ artifact, session, isActive = true }: ViewerCon
                   }}
                 >
                   上传文件到此目录
+                </Menu.Item>
+                <Menu.Divider />
+              </>
+            )}
+            {isOffice && !contextMenu.node.is_dir && (
+              <>
+                <Menu.Item
+                  leftSection={<IconPin size={14} />}
+                  style={{ whiteSpace: 'nowrap' }}
+                  onClick={() => {
+                    const node = contextMenu.node
+                    setContextMenu(null)
+                    window.dispatchEvent(
+                      new CustomEvent('astrorder:pin-office-source', {
+                        detail: { path: node.path, name: node.name },
+                      }),
+                    )
+                    notifications.show({
+                      color: 'teal',
+                      message: `已将「${node.name}」加入对话参考资料`,
+                    })
+                  }}
+                >
+                  加入对话参考资料
                 </Menu.Item>
                 <Menu.Divider />
               </>

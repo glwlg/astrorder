@@ -67,7 +67,7 @@ export function WorkspaceChangesContent({
 }) {
   const isOfficeMode = useIsOfficeExperience(session)
   const showSwarm = !isOfficeMode && isAntigravityAgent(agent)
-  const showSchedules = !isOfficeMode
+  const showSchedules = true
   const [userPickedSection, setUserPickedSection] = useState(false)
   const [section, setSection] = useState<PanelSection>(() => {
     if (showSwarm && swarm?.available) return 'swarm'
@@ -140,18 +140,16 @@ export function WorkspaceChangesContent({
         ? scheduleCount
         : outputs.length
 
-  const tabOptions = isOfficeMode
-    ? [{ value: 'outputs', label: `产物 ${outputs.length}` }]
-    : showSwarm
-      ? [
-          { value: 'swarm', label: `Swarm ${swarmCount}` },
-          { value: 'schedules', label: `定时 ${scheduleCount}` },
-          { value: 'outputs', label: `产物 ${outputs.length}` },
-        ]
-      : [
-          { value: 'schedules', label: `定时 ${scheduleCount}` },
-          { value: 'outputs', label: `产物 ${outputs.length}` },
-        ]
+  const tabOptions = showSwarm
+    ? [
+        { value: 'swarm', label: `Swarm ${swarmCount}` },
+        { value: 'schedules', label: `定时 ${scheduleCount}` },
+        { value: 'outputs', label: `产物 ${outputs.length}` },
+      ]
+    : [
+        { value: 'schedules', label: `定时 ${scheduleCount}` },
+        { value: 'outputs', label: `产物 ${outputs.length}` },
+      ]
 
   return (
     <section className="workbench-overview">

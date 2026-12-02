@@ -22,6 +22,13 @@ import type {
   PluginCategory,
   ViewerConfigOption,
 } from '../sidecar/types'
+import {
+  appearanceRegistry,
+  type IconPackContribution,
+  type IconPackRenderProps,
+  type SkinContribution,
+  type SkinPreviewPalette,
+} from '../appearance/appearanceRegistry'
 import { extensionRegistry } from './extensionRegistry'
 import { useExtensionStore } from './extensionStore'
 import {
@@ -229,9 +236,20 @@ export interface PluginSlotContribution {
   panels?: Record<string, BuiltInPanelRegistration>
 }
 
+export type PluginIconPackContribution = Omit<IconPackContribution, 'pluginId' | 'source'>
+export type PluginSkinContribution = Omit<SkinContribution, 'pluginId' | 'source'>
+
+export type {
+  IconPackContribution,
+  IconPackRenderProps,
+  SkinContribution,
+  SkinPreviewPalette,
+}
+
 export interface AstrorderPluginApi {
   fetch(path: string, init?: RequestInit): Promise<Response>
   fetchExt<T = unknown>(subpath: string, init?: RequestInit): Promise<T>
+  resolveAssetUrl(relativePath: string): string
   notify(opts: PluginNotifyOptions): void
   navigate(path: string): void
   openArtifact(artifact: ArtifactRef, viewerId?: string): void
@@ -280,6 +298,8 @@ export interface AstrorderPluginContext {
   registerMarkdownBlockRenderer(spec: PluginMarkdownBlockRendererContribution): Disposable
   registerMessageDecorator(spec: PluginMessageDecoratorContribution): Disposable
   registerService<T>(serviceId: string, impl: T): Disposable
+  registerIconPack(spec: PluginIconPackContribution): Disposable
+  registerSkin(spec: PluginSkinContribution): Disposable
   readonly api: AstrorderPluginApi
 }
 
@@ -292,6 +312,9 @@ export interface ScopedPluginMetadata {
   id: string
   version?: string
   category?: string
+  esm_base_url?: string
+  content_digest?: string
+  source?: 'builtin' | 'official' | 'external'
 }
 
 const VALID_PLUGIN_CATEGORIES = new Set<PluginCategory>([
@@ -299,6 +322,7 @@ const VALID_PLUGIN_CATEGORIES = new Set<PluginCategory>([
   'development',
   'office',
   'workspace',
+  'appearance',
   'diagram',
   'media',
   'runtime',
@@ -837,6 +861,15 @@ export function createScopedPluginContextWithHandle(
   const pluginId = plugin.id
   const version = plugin.version || '0.0.0'
   const defaultCategory = resolvePluginCategory(plugin.category)
+  const pluginSource = 'source' in plugin && plugin.source ? plugin.source : 'esm'
+  const esmBaseUrl =
+    'esm_base_url' in plugin && typeof plugin.esm_base_url === 'string' && plugin.esm_base_url.trim()
+      ? plugin.esm_base_url.replace(/\/+$/, '')
+      : `/api/v1/ext/${encodeURIComponent(pluginId)}/_esm`
+  const contentDigest =
+    'content_digest' in plugin && typeof plugin.content_digest === 'string'
+      ? plugin.content_digest.trim()
+      : ''
   const subscriptions: Disposable[] = []
   const registeredViewerIds = new Set<string>()
   const registeredPageIds = new Set<string>()
@@ -863,6 +896,15 @@ export function createScopedPluginContextWithHandle(
     fetchExt: <T = unknown>(subpath: string, init?: RequestInit) => {
       const safeSubpath = validateExtSubpath(subpath)
       return extensionsApi.fetchExtensionEndpoint<T>(pluginId, safeSubpath, undefined, init)
+    },
+
+    resolveAssetUrl: (relativePath: string): string => {
+      const cleaned = String(relativePath || '').trim().replace(/^\/+/, '')
+      if (!cleaned || cleaned.includes('..') || cleaned.includes('\\') || cleaned.includes('\0')) {
+        throw new Error(`Invalid plugin asset path "${relativePath}"`)
+      }
+      const url = `${esmBaseUrl}/${cleaned}`
+      return contentDigest ? `${url}?v=${encodeURIComponent(contentDigest)}` : url
     },
 
     notify,
@@ -1090,6 +1132,24 @@ export function createScopedPluginContextWithHandle(
 
     registerService: <T>(serviceId: string, impl: T): Disposable => {
       const base = pluginEventBus.registerService(pluginId, serviceId, impl)
+      return track(base)
+    },
+
+    registerIconPack: (spec: PluginIconPackContribution): Disposable => {
+      const base = appearanceRegistry.registerIconPack({
+        ...spec,
+        pluginId,
+        source: pluginSource,
+      })
+      return track(base)
+    },
+
+    registerSkin: (spec: PluginSkinContribution): Disposable => {
+      const base = appearanceRegistry.registerSkin({
+        ...spec,
+        pluginId,
+        source: pluginSource,
+      })
       return track(base)
     },
 
