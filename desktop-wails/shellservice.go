@@ -202,20 +202,35 @@ func (s *ShellService) confirm(action, detail string) bool {
 	} else if action == "update" {
 		verb = "更新并重启"
 	}
-	approved := false
+	result := make(chan bool, 1)
+	var once sync.Once
+	resolve := func(value bool) {
+		once.Do(func() {
+			result <- value
+		})
+	}
 	dialog := s.app.Dialog.Question().
 		SetTitle("确认操作小内核").
 		SetMessage(fmt.Sprintf("确认%s小内核？\n%s此操作可能中断任务。", verb, detail))
 	// Windows maps MessageBox results to these exact labels.
-	dialog.AddButton("Yes").OnClick(func() { approved = true })
-	no := dialog.AddButton("No")
+	dialog.AddButton("Yes").OnClick(func() { resolve(true) })
+	no := dialog.AddButton("No").OnClick(func() { resolve(false) })
 	dialog.SetDefaultButton(no)
 	dialog.SetCancelButton(no)
-	if s.window != nil {
+	// On macOS, Wails runs macosDialog.show() via InvokeAsync (non-blocking),
+	// and AttachToWindow uses beginSheetModalForWindow which is invisible when
+	// triggered from the menu bar tray while the main window is hidden. Leaving
+	// parent nil presents a standalone NSAlert modal dialog and resolves the
+	// channel once the user responds.
+	if runtime.GOOS != "darwin" && s.window != nil {
 		dialog.AttachToWindow(s.window)
 	}
 	dialog.Show()
-	return approved
+	if runtime.GOOS != "darwin" {
+		// Windows dialog.Show() is synchronous; default to false if closed without clicking Yes/No.
+		resolve(false)
+	}
+	return <-result
 }
 
 // CopyAccessToken writes the browser credential to the clipboard. The token is

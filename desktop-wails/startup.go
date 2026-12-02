@@ -4,11 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -78,11 +81,69 @@ func startKernels(ctx context.Context, run func(context.Context, string, string,
 	}
 	return nil
 }
+
+func normalizeReleaseVersion(raw string) string {
+	v := strings.TrimSpace(raw)
+	v = strings.TrimPrefix(strings.TrimPrefix(v, "v"), "V")
+	return v
+}
+
+// ensureAppVersionCurrent restarts a stale already-running big kernel (astrorder-app)
+// when its reported /health version differs from the newly launched packaged desktop
+// shell (e.g., after macOS DMG drag-and-drop replacement). Never touches the small kernel.
+func ensureAppVersionCurrent(ctx context.Context, backend *url.URL, expectedVersion string, run func(context.Context, string, string, bool) (map[string]any, error)) error {
+	want := normalizeReleaseVersion(expectedVersion)
+	if backend == nil || want == "" || want == "dev" || strings.HasSuffix(want, "-dev") {
+		return nil
+	}
+	healthCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(healthCtx, http.MethodGet, strings.TrimRight(backend.String(), "/")+"/health", nil)
+	if err != nil {
+		return nil
+	}
+	client := &http.Client{
+		Timeout:   3 * time.Second,
+		Transport: &http.Transport{Proxy: nil},
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil
+	}
+	var payload struct {
+		Version string `json:"version"`
+	}
+	if json.NewDecoder(resp.Body).Decode(&payload) != nil {
+		return nil
+	}
+	running := normalizeReleaseVersion(payload.Version)
+	if running == "" || running == want {
+		return nil
+	}
+	log.Printf("desktop version %s differs from running app-server %s; restarting app-server", want, running)
+	result, err := run(ctx, "app", "restart", false)
+	if err != nil {
+		return fmt.Errorf("app restart after upgrade (%s -> %s): %w", running, want, err)
+	}
+	if result["ok"] != true || result["state"] != "running" {
+		return fmt.Errorf("app restart after upgrade (%s -> %s) did not reach running state", running, want)
+	}
+	return nil
+}
+
 func (s *ShellService) showError(title string, err error) {
 	if err == nil {
 		return
 	}
-	s.app.Dialog.Error().SetTitle(title).SetMessage(err.Error()).AttachToWindow(s.window).Show()
+	dlg := s.app.Dialog.Error().SetTitle(title).SetMessage(err.Error())
+	if runtime.GOOS != "darwin" && s.window != nil {
+		dlg.AttachToWindow(s.window)
+	}
+	dlg.Show()
 }
 func (s *ShellService) exitClient() {
 	if !s.opMu.TryLock() {
@@ -91,16 +152,13 @@ func (s *ShellService) exitClient() {
 	}
 	defer s.opMu.Unlock()
 	if s.ctl != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 65*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		result, err := s.ctl.Run(ctx, "app", "stop", false)
 		cancel()
 		if err != nil {
-			s.showError("无法停止大内核", err)
-			return
-		}
-		if result["ok"] != true {
-			s.showError("无法停止大内核", fmt.Errorf("大内核停止未成功"))
-			return
+			log.Printf("warning: failed to stop app-server on client exit: %v", err)
+		} else if result["ok"] != true {
+			log.Printf("warning: app-server stop returned non-ok on client exit: %v", result)
 		}
 	}
 	if s.preview != nil {

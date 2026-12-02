@@ -154,12 +154,13 @@ func provisionLocked(options Options, paths provisionPaths) (ProvisionResult, er
 	configChanged := !configExists
 	for key, value := range defaults {
 		if existing, exists := environment[key]; exists {
-			// On macOS, moving Astrorder.app (e.g., ~/Applications -> /Applications)
-			// leaves stale bundle paths in production.json; refresh only if the old
-			// executable or static dir no longer exists on disk.
+			// On macOS, moving or reinstalling Astrorder.app (e.g., DMG / ~/Downloads
+			// -> /Applications) can leave stale bundle paths in production.json even
+			// while the old copy still exists on disk. Keep production.json pointed at
+			// the active bundle's executable and static assets whenever valid.
 			if runtime.GOOS == "darwin" && (key == "ASTRORDER_APP_EXECUTABLE" || key == "ASTRORDER_STATIC_DIR") {
 				if existing != value {
-					if _, statErr := os.Stat(existing); errors.Is(statErr, os.ErrNotExist) {
+					if _, statErr := os.Stat(value); statErr == nil {
 						environment[key] = value
 						rawEnvironment[key] = value
 						configChanged = true

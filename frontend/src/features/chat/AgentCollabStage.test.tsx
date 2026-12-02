@@ -150,6 +150,8 @@ describe('AgentCollabStage (Frameless Roaming Companions)', () => {
 
     // Active boss + running Hermes + running subagent task + running peer = 4 roaming bots
     expect(container.querySelectorAll('button.acs-actor')).toHaveLength(4)
+    expect(screen.getByText('串门')).toBeInTheDocument()
+    expect(screen.queryByText('隔壁')).not.toBeInTheDocument()
     const spriteSrcs = Array.from(container.querySelectorAll<HTMLImageElement>('img.acs-bot-sprite')).map(
       (img) => img.getAttribute('src'),
     )
@@ -484,14 +486,14 @@ describe('AgentCollabStage (Frameless Roaming Companions)', () => {
     const bossX = parseTranslateX(anchors[0])
     const worker1X = parseTranslateX(anchors[1])
     expect(bossX).toBeGreaterThanOrEqual(1610)
-    expect(bossX + 118).toBeLessThanOrEqual(1886)
+    expect(bossX + 156).toBeLessThanOrEqual(1886)
     expect(worker1X).toBeGreaterThanOrEqual(1610)
-    expect(worker1X + 104).toBeLessThanOrEqual(1886)
+    expect(worker1X + 144).toBeLessThanOrEqual(1886)
 
-    // Worker 2 (idx 2) gracefully balances into open left whitespace [14, 310 - 104]
+    // Worker 2 (idx 2) gracefully balances into open left whitespace [14, 310 - 144]
     const worker2X = parseTranslateX(anchors[2])
     expect(worker2X).toBeGreaterThanOrEqual(14)
-    expect(worker2X + 104).toBeLessThanOrEqual(310)
+    expect(worker2X + 144).toBeLessThanOrEqual(310)
 
     // Dropping a treat also lands strictly inside open right whitespace (never over chat text!)
     fireEvent.click(screen.getByRole('button', { name: '投喂咖啡' }))

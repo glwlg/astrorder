@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"runtime"
 	"sync/atomic"
 	"time"
 
@@ -143,7 +144,11 @@ func (s *ShellService) installTray(tray *application.SystemTray, show func()) {
 				s.showError(names[target]+"操作未完成", fmt.Errorf("操作尚未生效，请稍后刷新状态或重试"))
 			} else if action == "update" && result["ok"] == true {
 				message, _ := result["message"].(string)
-				s.app.Dialog.Info().SetTitle("小内核更新").SetMessage(message).AttachToWindow(s.window).Show()
+				info := s.app.Dialog.Info().SetTitle("小内核更新").SetMessage(message)
+				if runtime.GOOS != "darwin" && s.window != nil {
+					info.AttachToWindow(s.window)
+				}
+				info.Show()
 			}
 			requestRefresh()
 		}()

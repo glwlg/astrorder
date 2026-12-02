@@ -225,6 +225,10 @@ func TestConnectorIngressBigIntAndBindReplay(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("send event: %v", err)
 	}
+	evAck, err := stream.Recv()
+	if err != nil || evAck.State != sessiondv1.ConnectorAckState_CONNECTOR_ACK_STATE_ACCEPTED {
+		t.Fatalf("event ack failed: ack=%v err=%v", evAck, err)
+	}
 
 	// Event before bind has no session_id -> buffered for control plane, not immediately committed
 	// Now bind control session

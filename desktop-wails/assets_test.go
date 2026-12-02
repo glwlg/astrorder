@@ -244,3 +244,116 @@ func TestPackagedAssetsAutoAuthenticateLocalWebviewAndRespectLogout(t *testing.T
 		t.Fatal("expected packaged token provider to be called")
 	}
 }
+
+func TestProxyInjectsOriginForWebviewRequestsWithoutOrigin(t *testing.T) {
+	var seenOrigins []string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		origin := r.Header.Get("Origin")
+		seenOrigins = append(seenOrigins, origin)
+		if origin != "" {
+			w.Header().Set("Access-Control-Allow-Origin", origin)
+			w.Header().Set("Access-Control-Allow-Credentials", "true")
+		}
+		if origin == "" {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer upstream.Close()
+	target, err := url.Parse(upstream.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler, err := assetHandler(Config{Backend: target, Packaged: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Missing Origin (macOS WKWebView wails:// POST) gets backend origin and strips synthetic CORS headers.
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/services/updates/check", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("missing origin status = %d, want 200", w.Code)
+	}
+	if got := seenOrigins[len(seenOrigins)-1]; got != upstream.URL {
+		t.Fatalf("upstream Origin = %q, want %q", got, upstream.URL)
+	}
+	if acao := w.Header().Get("Access-Control-Allow-Origin"); acao != "" {
+		t.Fatalf("synthetic Origin leaked Access-Control-Allow-Origin=%q", acao)
+	}
+
+	// 2. Opaque "null" Origin (WKWebView custom scheme) is also normalized to backend origin.
+	reqNull := httptest.NewRequest(http.MethodPost, "/api/v1/services/kernels/operations", nil)
+	reqNull.Header.Set("Origin", "null")
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, reqNull)
+	if w.Code != http.StatusOK {
+		t.Fatalf("null origin status = %d, want 200", w.Code)
+	}
+	if got := seenOrigins[len(seenOrigins)-1]; got != upstream.URL {
+		t.Fatalf("null origin upstream Origin = %q, want %q", got, upstream.URL)
+	}
+
+	// 3. Explicit Origin header must be forwarded verbatim so backend CSRF checks still enforce it.
+	reqExplicit := httptest.NewRequest(http.MethodPost, "/api/v1/services/updates/check", nil)
+	reqExplicit.Header.Set("Origin", "http://foreign.example")
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, reqExplicit)
+	if got := seenOrigins[len(seenOrigins)-1]; got != "http://foreign.example" {
+		t.Fatalf("explicit origin was altered: got %q", got)
+	}
+	if acao := w.Header().Get("Access-Control-Allow-Origin"); acao != "http://foreign.example" {
+		t.Fatalf("explicit origin response ACAO = %q, want http://foreign.example", acao)
+	}
+}
+
+func TestEnsureAppVersionCurrentRestartsStaleAppOnlyOnMismatch(t *testing.T) {
+	healthVersion := "0.1.5"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/health" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":"ok","service":"astrorder","protocol_version":1,"version":"` + healthVersion + `"}`))
+	}))
+	defer srv.Close()
+	backend, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var actions []string
+	runner := func(_ context.Context, target, action string, confirm bool) (map[string]any, error) {
+		actions = append(actions, target+":"+action)
+		return map[string]any{"ok": true, "state": "running"}, nil
+	}
+
+	// Mismatched version triggers app restart only (never daemon).
+	if err := ensureAppVersionCurrent(context.Background(), backend, "0.1.7", runner); err != nil {
+		t.Fatalf("unexpected error on mismatch: %v", err)
+	}
+	if len(actions) != 1 || actions[0] != "app:restart" {
+		t.Fatalf("expected [app:restart], got %v", actions)
+	}
+
+	// Matching version does nothing.
+	actions = nil
+	healthVersion = "0.1.7"
+	if err := ensureAppVersionCurrent(context.Background(), backend, "v0.1.7", runner); err != nil {
+		t.Fatalf("unexpected error on match: %v", err)
+	}
+	if len(actions) != 0 {
+		t.Fatalf("matching version should not restart, got %v", actions)
+	}
+
+	// Development shell never triggers version mismatch restart.
+	healthVersion = "0.1.5"
+	if err := ensureAppVersionCurrent(context.Background(), backend, "0.1.0-dev", runner); err != nil {
+		t.Fatalf("unexpected error on dev: %v", err)
+	}
+	if len(actions) != 0 {
+		t.Fatalf("dev shell should not restart, got %v", actions)
+	}
+}

@@ -100,6 +100,15 @@ func startAppLocked(ctx context.Context, validated validatedAppOptions) (AppStat
 	if status.State == StateRunning {
 		return status, nil
 	}
+	if status.State == StateConflict && ownedMovedApp(validated, status) {
+		if _, err := stopAppLocked(ctx, validated); err != nil {
+			return AppStatusResult{}, fmt.Errorf("stop previous owned App before start: %w", err)
+		}
+		status, err = appStatus(ctx, validated)
+		if err != nil {
+			return AppStatusResult{}, err
+		}
+	}
 	if status.State != StateStopped {
 		return AppStatusResult{}, fmt.Errorf("refusing App start while lifecycle state is %s", status.State)
 	}
@@ -198,7 +207,7 @@ func stopAppLocked(ctx context.Context, validated validatedAppOptions) (AppStatu
 	if status.State == StateStopped {
 		return status, nil
 	}
-	if !status.IdentityVerified || !status.PortOwned {
+	if (!status.IdentityVerified || !status.PortOwned) && !ownedMovedApp(validated, status) {
 		return AppStatusResult{}, errors.New("refusing to stop an App without exact process and listener ownership")
 	}
 	owned := status.Process
@@ -302,6 +311,29 @@ func appStatus(ctx context.Context, options validatedAppOptions) (AppStatusResul
 		result.State = StateUnhealthy
 	}
 	return result, nil
+}
+
+// ownedMovedApp identifies an App process whose exact recorded PID, creation
+// timestamp, executable path, and sole listener ownership match app-process.json
+// even though the bundle was moved to a new location on disk (for example,
+// dragging Astrorder.app from a DMG or Downloads into /Applications). Foreign
+// listeners without matching saved metadata always return false.
+func ownedMovedApp(options validatedAppOptions, status AppStatusResult) bool {
+	if status.State != StateConflict || !status.Healthy || status.Process.PID <= 0 || status.Process.ExecutablePath == "" {
+		return false
+	}
+	if !strings.EqualFold(filepath.Base(status.Process.ExecutablePath), filepath.Base(options.ExecutablePath)) {
+		return false
+	}
+	current, err := InspectProcess(status.Process.PID)
+	if err != nil || current != status.Process {
+		return false
+	}
+	pids, err := ListeningPIDs(options.port)
+	if err != nil || len(pids) != 1 || pids[0] != status.Process.PID {
+		return false
+	}
+	return true
 }
 
 type validatedAppOptions struct {

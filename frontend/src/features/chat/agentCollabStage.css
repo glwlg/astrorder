@@ -171,7 +171,7 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  width: 98px;
+  width: 144px;
   padding: 2px 2px 4px;
   border: 0;
   border-radius: 18px;
@@ -189,11 +189,11 @@
 }
 
 .acs-actor.is-boss {
-  width: 112px;
+  width: 156px;
 }
 
 .acs-actor.is-peer {
-  width: 88px;
+  width: 144px;
 }
 
 .acs-actor:hover {
@@ -249,9 +249,9 @@
 }
 
 .acs-actor.is-peer .acs-bubble {
-  max-width: 102px;
-  padding: 2px 7px;
-  font-size: 10px;
+  max-width: 136px;
+  padding: 2px 8px;
+  font-size: 10.5px;
 }
 
 .acs-bubble::after {
@@ -487,34 +487,43 @@
   max-width: 100%;
   margin-top: -5px;
   z-index: 2;
-  padding: 2px 8px;
+  padding: 3px 9px;
   border-radius: 999px;
-  background: color-mix(in oklab, var(--astr-surface) 86%, transparent);
+  background: color-mix(in oklab, var(--astr-surface) 88%, transparent);
   backdrop-filter: blur(8px);
   border: 1px solid color-mix(in oklab, var(--astr-border) 76%, transparent);
-  font-size: 10.5px;
-  font-weight: 650;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.25;
   color: var(--astr-text);
   box-shadow: 0 2px 8px rgb(24 23 19 / 6%);
   transition: border-color 140ms ease, box-shadow 140ms ease;
 }
 
 .acs-nameplate-text {
+  min-width: 0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
 .acs-boss-pip {
-  font-size: 9px;
-  font-weight: 750;
-  letter-spacing: 0.03em;
+  flex-shrink: 0;
+  white-space: nowrap;
+  font-size: 10px;
+  font-weight: 650;
+  line-height: 1.1;
+  letter-spacing: 0.02em;
   color: var(--astr-braun-orange);
 }
 
 .acs-peer-pip {
-  font-size: 9px;
-  font-weight: 700;
+  flex-shrink: 0;
+  white-space: nowrap;
+  font-size: 10px;
+  font-weight: 650;
+  line-height: 1.1;
+  letter-spacing: 0.02em;
   color: var(--astr-blue);
 }
 

@@ -3,6 +3,9 @@
 package main
 
 import (
+	"context"
+	"time"
+
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
 )
@@ -47,6 +50,21 @@ func installPlatformMenus(app *application.App, service *ShellService) {
 	// Reopen main window when user clicks the Dock icon while hidden.
 	app.Event.OnApplicationEvent(events.Mac.ApplicationShouldHandleReopen, func(_ *application.ApplicationEvent) {
 		revealWindow(service.window)
+	})
+
+	// When the user quits via Dock right-click -> Quit (bypassing exitClient),
+	// still stop the big kernel gracefully so Astrorder.app can be upgraded or
+	// moved to Trash cleanly without leaving an orphan astrorder-app process.
+	app.Event.OnApplicationEvent(events.Mac.ApplicationWillTerminate, func(_ *application.ApplicationEvent) {
+		if service == nil || service.ctl == nil {
+			return
+		}
+		if service.quitting != nil && service.quitting.Swap(true) {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_, _ = service.ctl.Run(ctx, "app", "stop", false)
 	})
 }
 

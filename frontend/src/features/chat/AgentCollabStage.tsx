@@ -359,9 +359,9 @@ function robotSpriteUrl(kind: RobotModelKind, spriteState: RobotSpriteState): st
 }
 
 function actorBoxSize(variant: ActorVariant): { w: number; h: number } {
-  if (variant === 'boss') return { w: 118, h: 148 }
-  if (variant === 'peer') return { w: 94, h: 116 }
-  return { w: 104, h: 132 }
+  if (variant === 'boss') return { w: 156, h: 148 }
+  if (variant === 'peer') return { w: 144, h: 118 }
+  return { w: 144, h: 132 }
 }
 
 const FALLBACK_STAGE_GEOMETRY: StageGeometry = {
@@ -1454,9 +1454,9 @@ export function AgentCollabStage({
               </div>
               <span className="acs-nameplate">
                 <span className="acs-led" data-state={unit.state} aria-hidden="true" />
-                <span className="acs-nameplate-text">{shortBotName(unit.name, variant === 'boss' ? 11 : 8)}</span>
+                <span className="acs-nameplate-text">{shortBotName(unit.name, variant === 'boss' ? 12 : 10)}</span>
                 {variant === 'boss' && <span className="acs-boss-pip">主控</span>}
-                {variant === 'peer' && <span className="acs-peer-pip">隔壁</span>}
+                {variant === 'peer' && <span className="acs-peer-pip">串门</span>}
               </span>
             </button>
           </div>

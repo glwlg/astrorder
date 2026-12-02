@@ -196,6 +196,9 @@ func main() {
 				defer cancel()
 				service.opMu.Lock()
 				err := startKernels(ctx, ctl.Run)
+				if err == nil {
+					err = ensureAppVersionCurrent(ctx, cfg.Backend, appVersion, ctl.Run)
+				}
 				service.opMu.Unlock()
 				service.refreshTray()
 				if err != nil {

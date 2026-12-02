@@ -118,6 +118,8 @@ func injectBridge(index []byte) ([]byte, error) {
 
 type desktopTokenProvider func(context.Context) (string, error)
 
+type synthesizedOriginContextKey struct{}
+
 // newCachedDesktopTokenProvider resolves the local DPAPI/Keychain browser
 // secret strictly inside Go process memory for the packaged desktop shell.
 // The secret is never returned to page JavaScript or written to WebView storage.
@@ -181,6 +183,15 @@ func assetHandlerWithAuth(cfg Config, tokenProvider desktopTokenProvider) (http.
 	if cfg.Backend != nil {
 		proxy = httputil.NewSingleHostReverseProxy(cfg.Backend)
 		proxy.FlushInterval = -1
+		proxy.ModifyResponse = func(resp *http.Response) error {
+			if resp != nil && resp.Request != nil {
+				if synthesized, _ := resp.Request.Context().Value(synthesizedOriginContextKey{}).(bool); synthesized {
+					resp.Header.Del("Access-Control-Allow-Origin")
+					resp.Header.Del("Access-Control-Allow-Credentials")
+				}
+			}
+			return nil
+		}
 		proxy.ErrorHandler = func(w http.ResponseWriter, _ *http.Request, _ error) {
 			http.Error(w, "isolated App Server is unavailable", http.StatusBadGateway)
 		}
@@ -216,6 +227,24 @@ func assetHandlerWithAuth(cfg Config, tokenProvider desktopTokenProvider) (http.
 					explicitLogout.Store(false)
 				}
 			}
+			cloned := false
+			ensureClone := func() {
+				if !cloned {
+					r = r.Clone(r.Context())
+					cloned = true
+				}
+			}
+			// macOS WKWebView omits Origin (or sends "null") on same-origin
+			// POST/PUT requests over Wails' custom wails:// scheme, causing
+			// backend CSRF Origin checks on updates, kernel control, and QR
+			// login endpoints to return 403 ("必须提供请求来源"). Supply the
+			// local backend origin for in-process WebView requests while
+			// preserving any explicit Origin header verbatim for validation.
+			if origin := strings.TrimSpace(r.Header.Get("Origin")); (origin == "" || origin == "null") && cfg.Backend.Scheme != "" && cfg.Backend.Host != "" {
+				r = r.Clone(context.WithValue(r.Context(), synthesizedOriginContextKey{}, true))
+				cloned = true
+				r.Header.Set("Origin", cfg.Backend.Scheme+"://"+cfg.Backend.Host)
+			}
 			// Packaged local desktop automatically authenticates its own WebView
 			// requests in Go so first-time installs never prompt for QR login.
 			// GET /api/v1/auth/session receives Bearer auth so the backend mints
@@ -226,7 +255,7 @@ func assetHandlerWithAuth(cfg Config, tokenProvider desktopTokenProvider) (http.
 				_, cookieErr := r.Cookie("astrorder_session")
 				if !isAuthMutation && (isAuthSessionGet || cookieErr != nil) {
 					if tok, err := tokenProvider(r.Context()); err == nil && tok != "" {
-						r = r.Clone(r.Context())
+						ensureClone()
 						r.Header.Set("Authorization", "Bearer "+tok)
 					}
 				}
