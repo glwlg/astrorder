@@ -43,6 +43,7 @@ import {
   TrashBinIcon,
   TrayIcon,
   UsersThreeIcon,
+  WebSentinelIcon,
 } from '../../components/workbenchIcons'
 import { IconCheck, IconDotsVertical, IconLoader2, IconPlayerStop, IconPlus, IconSend, IconX } from '@tabler/icons-react'
 import { Route, Routes, useLocation, useNavigate } from 'react-router-dom'
@@ -1803,7 +1804,9 @@ export function MobileWorkspace() {
           ? CpuIcon
           : page.pluginId === 'im-bridge'
             ? ChannelBridgeIcon
-            : (page.mobileIcon || page.icon)
+            : page.pluginId === 'web-sentinel'
+              ? WebSentinelIcon
+              : (page.mobileIcon || page.icon)
       return {
         id: `ext-page:${page.pluginId}:${page.id}`,
         label: page.mobileLabel || page.title,

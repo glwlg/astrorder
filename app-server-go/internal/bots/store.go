@@ -87,7 +87,7 @@ func (r *Registry) saveLocked(ctx context.Context, items []BotProfile) error {
 	return nil
 }
 
-// List returns all registered Bots.
+// List returns all active registered Bots (excluding plugin-injected Bots whose owning plugin is disabled).
 func (r *Registry) List(ctx context.Context) ([]BotProfile, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -95,12 +95,17 @@ func (r *Registry) List(ctx context.Context) ([]BotProfile, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := make([]BotProfile, len(items))
-	copy(out, items)
+	out := make([]BotProfile, 0, len(items))
+	for _, it := range items {
+		if it.PluginDisabled {
+			continue
+		}
+		out = append(out, it)
+	}
 	return out, nil
 }
 
-// Find resolves a Bot by ID, slug (case-insensitive), or display name (case-insensitive).
+// Find resolves an active Bot by ID, slug (case-insensitive), or display name (case-insensitive).
 func (r *Registry) Find(ctx context.Context, ref string) (*BotProfile, error) {
 	target := strings.TrimSpace(ref)
 	if target == "" {
@@ -113,19 +118,19 @@ func (r *Registry) Find(ctx context.Context, ref string) (*BotProfile, error) {
 		return nil, err
 	}
 	for i := range items {
-		if items[i].ID == target {
+		if !items[i].PluginDisabled && items[i].ID == target {
 			found := items[i]
 			return &found, nil
 		}
 	}
 	for i := range items {
-		if strings.EqualFold(items[i].Slug, target) {
+		if !items[i].PluginDisabled && strings.EqualFold(items[i].Slug, target) {
 			found := items[i]
 			return &found, nil
 		}
 	}
 	for i := range items {
-		if strings.EqualFold(items[i].Name, target) {
+		if !items[i].PluginDisabled && strings.EqualFold(items[i].Name, target) {
 			found := items[i]
 			return &found, nil
 		}
@@ -188,6 +193,7 @@ func (r *Registry) Create(ctx context.Context, req CreateBotRequest) (*BotProfil
 		DefaultApprovalMode: approvalMode,
 		DefaultNotifyCaller: req.DefaultNotifyCaller,
 		Presets:             cleanPresets(req.Presets),
+		SecretBindings:      cleanSecretBindings(req.SecretBindings),
 		OfficeMode:          req.OfficeMode,
 		Tags:                cleanTags(req.Tags),
 		SourceSessionKey:    strings.TrimSpace(req.SourceSessionKey),
@@ -283,6 +289,9 @@ func (r *Registry) Update(ctx context.Context, idOrRef string, req UpdateBotRequ
 	}
 	if req.Presets != nil {
 		bot.Presets = cleanPresets(*req.Presets)
+	}
+	if req.SecretBindings != nil {
+		bot.SecretBindings = cleanSecretBindings(*req.SecretBindings)
 	}
 	if req.OfficeMode != nil {
 		bot.OfficeMode = *req.OfficeMode
@@ -471,6 +480,83 @@ func cleanPresets(presets []BotPreset) []BotPreset {
 		if len(out) >= 12 {
 			break
 		}
+	}
+	return out
+}
+
+func cleanSecretBindings(bindings []BotSecretBinding) []BotSecretBinding {
+	if len(bindings) == 0 {
+		return nil
+	}
+	out := make([]BotSecretBinding, 0, len(bindings))
+	seenAlias := make(map[string]struct{}, len(bindings))
+	seenSecret := make(map[string]struct{}, len(bindings))
+	for _, b := range bindings {
+		secretID := strings.TrimSpace(b.SecretID)
+		if secretID == "" {
+			continue
+		}
+		if _, dup := seenSecret[secretID]; dup {
+			continue
+		}
+		alias := normalizeSecretAlias(b.Alias)
+		if alias == "" {
+			alias = normalizeSecretAlias(secretID)
+		}
+		if alias == "" {
+			continue
+		}
+		aliasKey := strings.ToLower(alias)
+		if _, dup := seenAlias[aliasKey]; dup {
+			continue
+		}
+		seenSecret[secretID] = struct{}{}
+		seenAlias[aliasKey] = struct{}{}
+
+		var cleanEnv map[string]string
+		if len(b.EnvMap) > 0 {
+			cleanEnv = make(map[string]string, len(b.EnvMap))
+			for k, v := range b.EnvMap {
+				ck := strings.ToLower(strings.TrimSpace(k))
+				cv := strings.ToUpper(strings.TrimSpace(v))
+				if ck != "" && cv != "" {
+					cleanEnv[ck] = cv
+				}
+			}
+			if len(cleanEnv) == 0 {
+				cleanEnv = nil
+			}
+		}
+
+		out = append(out, BotSecretBinding{
+			SecretID:     secretID,
+			Alias:        alias,
+			AllowEnvExec: b.AllowEnvExec,
+			EnvMap:       cleanEnv,
+		})
+		if len(out) >= 32 {
+			break
+		}
+	}
+	return out
+}
+
+func normalizeSecretAlias(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if s == "" {
+		return ""
+	}
+	var b strings.Builder
+	for _, r := range s {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_' || r == '-' {
+			b.WriteRune(r)
+		} else if unicode.IsSpace(r) || r == '.' {
+			b.WriteByte('_')
+		}
+	}
+	out := strings.Trim(b.String(), "_-")
+	if len(out) > 48 {
+		out = strings.Trim(out[:48], "_-")
 	}
 	return out
 }

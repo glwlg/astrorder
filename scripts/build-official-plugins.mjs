@@ -298,6 +298,13 @@ export async function buildOfficialPlugins(options = {}) {
       if (!existsSync(distManifestPath)) {
         cpSync(path.join(pluginDir, 'plugin.json'), distManifestPath)
       }
+      // Copy plugin-contributed skills directory when present so agent_skills resolve from official-dist.
+      const srcSkillsDir = path.join(pluginDir, 'skills')
+      if (existsSync(srcSkillsDir) && statSync(srcSkillsDir).isDirectory()) {
+        const dstSkillsDir = path.join(pluginDistDir, 'skills')
+        rmSync(dstSkillsDir, { recursive: true, force: true })
+        cpSync(srcSkillsDir, dstSkillsDir, { recursive: true })
+      }
 
       verifyBuiltPluginDist(pluginDistDir)
 

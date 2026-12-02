@@ -59,6 +59,7 @@ type Options struct {
 	LearningIngest   func(context.Context, map[string]any) (any, error)
 	LearningUpdate   func(context.Context, map[string]any) (any, error)
 	LearningScan     func(context.Context, map[string]any) (any, error)
+	SecretBroker     SecretBroker
 	Extensions       ExtensionDispatcher
 	DefaultWorkspace string
 	FileResolver     blackboard.FileResolver

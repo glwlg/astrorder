@@ -75,6 +75,9 @@ describe('BotsPage', () => {
       batches: [],
       items: [],
     })
+    vi.spyOn(api, 'listSecrets').mockResolvedValue({
+      items: [],
+    })
     vi.spyOn(api, 'getSessionModels').mockResolvedValue({
       items: [
         { provider: 'antigravity', model: 'gemini-4-neon-low', label: 'Gemini 4 Neon (Low)' },

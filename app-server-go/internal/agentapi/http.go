@@ -273,6 +273,16 @@ func (h *Handler) invoke(ctx context.Context, capability string, payload map[str
 		return h.invokeLearningUpdate(ctx, payload)
 	case "learning.scan":
 		return h.invokeLearningScan(ctx, payload)
+	case "secrets.list":
+		return h.invokeSecretsList(ctx, payload)
+	case "secrets.token":
+		return h.invokeSecretsToken(ctx, payload)
+	case "secrets.http":
+		return h.invokeSecretsHTTP(ctx, payload)
+	case "secrets.gateway":
+		return h.invokeSecretsGateway(ctx, payload)
+	case "secrets.exec_lease":
+		return h.invokeSecretsExecLease(ctx, payload)
 	case "ext.list":
 		return h.invokeExtList(ctx)
 	default:

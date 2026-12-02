@@ -413,8 +413,8 @@ export function MobileTranscript({ session, messages, activityBreaks, commands =
             />
           </div>
         ))}
-        {i === rows.length - 1 &&
-          m.role === 'assistant' &&
+        {m.role === 'assistant' &&
+          !rows.slice(i + 1).some((later) => later.role === 'user' || later.role === 'assistant') &&
           !isAsyncQuestion(m) &&
           approvals.length === 0 &&
           !(msgArtifacts?.some((entry) => entry.artifact.requestFeedback && !entry.continued)) &&

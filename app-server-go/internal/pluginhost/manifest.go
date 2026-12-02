@@ -111,9 +111,34 @@ type ContributesSpec struct {
 	SidecarPanels     []SidecarPanelContribution    `json:"sidecar_panels,omitempty"`
 	IconPacks         []IconPackContribution        `json:"icon_packs,omitempty"`
 	Skins             []SkinContribution            `json:"skins,omitempty"`
+	SecretProviders   []SecretProviderContribution  `json:"secret_providers,omitempty"`
 	AgentCapabilities []AgentCapabilityContribution `json:"agent_capabilities,omitempty"`
 	AgentSkills       []string                      `json:"agent_skills,omitempty"`
+	Bots              []BotContribution             `json:"bots,omitempty"`
 	SignalProviders   []SignalProviderContribution  `json:"signal_providers,omitempty"`
+}
+
+// BotSkillContribution declares a workspace SKILL.md seeded into a plugin Bot in plugin.json.
+type BotSkillContribution struct {
+	Slug    string `json:"slug"`
+	File    string `json:"file,omitempty"`
+	Content string `json:"content,omitempty"`
+}
+
+// BotContribution declares a plugin-managed specialist Bot inside plugin.json.
+type BotContribution struct {
+	ID            string                 `json:"id"`
+	Slug          string                 `json:"slug"`
+	Name          string                 `json:"name"`
+	Description   string                 `json:"description,omitempty"`
+	Icon          string                 `json:"icon,omitempty"`
+	DefaultSubdir string                 `json:"default_subdir,omitempty"`
+	Tags          []string               `json:"tags,omitempty"`
+	Presets       []PluginBotPreset      `json:"presets,omitempty"`
+	AgentsMDFile  string                 `json:"agents_md_file,omitempty"`
+	AgentsMD      string                 `json:"agents_md,omitempty"`
+	Skills        []BotSkillContribution `json:"skills,omitempty"`
+	OfficeMode    bool                   `json:"office_mode,omitempty"`
 }
 
 // IconPackContribution declares an independently selectable UI icon pack contributed by a plugin.
@@ -131,6 +156,51 @@ type SkinContribution struct {
 	Description  string            `json:"description,omitempty"`
 	ColorSchemes []string          `json:"color_schemes,omitempty"`
 	Preview      map[string]string `json:"preview,omitempty"`
+}
+
+// SecretProviderField describes one form field contributed by a secret-provider plugin.
+type SecretProviderField struct {
+	Key         string `json:"key"`
+	Label       string `json:"label"`
+	Sensitive   bool   `json:"sensitive"`
+	EnvName     string `json:"env_name,omitempty"`
+	Required    bool   `json:"required,omitempty"`
+	Placeholder string `json:"placeholder,omitempty"`
+}
+
+// SecretProviderTokenExchange describes a declarative short-lived token exchange rule contributed by a plugin.
+type SecretProviderTokenExchange struct {
+	URL           string            `json:"url"`
+	Method        string            `json:"method,omitempty"`
+	ContentType   string            `json:"content_type,omitempty"`
+	Headers       map[string]string `json:"headers,omitempty"`
+	BodyTemplate  string            `json:"body_template,omitempty"`
+	TokenPath     string            `json:"token_path,omitempty"`
+	ExpiresInPath string            `json:"expires_in_path,omitempty"`
+	InjectIn      string            `json:"inject_in,omitempty"`
+	InjectName    string            `json:"inject_name,omitempty"`
+}
+
+// SecretProviderErrorHint maps an upstream error pattern (regex or substring) to an actionable user hint.
+type SecretProviderErrorHint struct {
+	Match string `json:"match"`
+	Hint  string `json:"hint"`
+}
+
+// SecretProviderContribution declares a platform-specific secret preset, diagnostic rules,
+// and optional custom backend verification endpoint contributed by a plugin.
+type SecretProviderContribution struct {
+	ID                  string                       `json:"id"`
+	Name                string                       `json:"name"`
+	Description         string                       `json:"description,omitempty"`
+	Icon                string                       `json:"icon,omitempty"`
+	DefaultSlug         string                       `json:"default_slug,omitempty"`
+	DefaultAllowedHosts []string                     `json:"default_allowed_hosts,omitempty"`
+	Fields              []SecretProviderField        `json:"fields"`
+	TokenExchange       *SecretProviderTokenExchange `json:"token_exchange,omitempty"`
+	TestEndpoint        string                       `json:"test_endpoint,omitempty"`
+	ErrorHints          []SecretProviderErrorHint    `json:"error_hints,omitempty"`
+	UsageExamples       string                       `json:"usage_examples,omitempty"`
 }
 
 // PageContribution declares a workspace page contributed by a plugin.
@@ -516,6 +586,41 @@ func (m Manifest) Validate() error {
 			return fmt.Errorf("%w: duplicate skin id %q", ErrInvalid, sid)
 		}
 		seenSkins[sid] = struct{}{}
+	}
+
+	// Secret provider contributions validation.
+	seenSecretProviders := map[string]struct{}{}
+	for _, sp := range m.Contributes.SecretProviders {
+		spid := strings.TrimSpace(sp.ID)
+		if err := ValidatePluginID(spid); err != nil {
+			return fmt.Errorf("%w: invalid secret_provider id %q: %v", ErrInvalid, sp.ID, err)
+		}
+		if strings.TrimSpace(sp.Name) == "" {
+			return fmt.Errorf("%w: secret_provider %q requires non-empty name", ErrInvalid, spid)
+		}
+		if _, dup := seenSecretProviders[spid]; dup {
+			return fmt.Errorf("%w: duplicate secret_provider id %q", ErrInvalid, spid)
+		}
+		if len(sp.Fields) == 0 {
+			return fmt.Errorf("%w: secret_provider %q requires at least one field", ErrInvalid, spid)
+		}
+		seenFieldKeys := map[string]struct{}{}
+		for _, f := range sp.Fields {
+			fk := strings.TrimSpace(f.Key)
+			if fk == "" {
+				return fmt.Errorf("%w: secret_provider %q field key is required", ErrInvalid, spid)
+			}
+			if _, dup := seenFieldKeys[fk]; dup {
+				return fmt.Errorf("%w: secret_provider %q duplicate field key %q", ErrInvalid, spid, fk)
+			}
+			seenFieldKeys[fk] = struct{}{}
+		}
+		if ep := strings.TrimSpace(sp.TestEndpoint); ep != "" {
+			if !strings.HasPrefix(ep, "/") || strings.Contains(ep, "..") {
+				return fmt.Errorf("%w: secret_provider %q test_endpoint must start with '/' and not contain '..'", ErrInvalid, spid)
+			}
+		}
+		seenSecretProviders[spid] = struct{}{}
 	}
 
 	// Agent skills path traversal validation.

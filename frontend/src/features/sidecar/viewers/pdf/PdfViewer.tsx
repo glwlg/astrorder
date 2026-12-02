@@ -4,6 +4,7 @@ import { notifications } from '@mantine/notifications'
 import { IconDownload, IconExternalLink, IconMessageForward, IconRefresh } from '@tabler/icons-react'
 import { api, authenticatedApiFetch } from '../../../../api/client'
 import { downloadFile } from '../../fileTransfer'
+import { dispatchQuoteToComposer } from '../../../chat/composerEvents'
 import type { ViewerContext } from '../../types'
 
 export function PdfViewer({ artifact, session, toolbarAction }: ViewerContext) {
@@ -54,19 +55,14 @@ export function PdfViewer({ artifact, session, toolbarAction }: ViewerContext) {
     const pagePart = quotePage.trim() ? `（第 ${quotePage.trim()} 页）` : ''
     const notePart = quoteNote.trim() ? `\n说明：${quoteNote.trim()}` : ''
     const text = `请结合 PDF 文档 \`${targetPath}\`${pagePart} 进行分析：${notePart}`
-    window.dispatchEvent(
-      new CustomEvent('astrorder:quote-to-composer', {
-        detail: {
-          agentId: session?.agent_id || artifact.agentId,
-          sessionId: session?.id || artifact.sessionId,
-          text,
-        },
-      }),
-    )
+    dispatchQuoteToComposer({
+      agentId: session?.agent_id || artifact.agentId,
+      sessionId: session?.id || artifact.sessionId,
+      text,
+    })
     setQuoteOpen(false)
     setQuotePage('')
     setQuoteNote('')
-    notifications.show({ color: 'teal', message: '已将 PDF 引用填入对话输入框' })
   }
 
   const handleOpenExternal = async () => {

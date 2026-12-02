@@ -11,8 +11,13 @@ import (
 
 // Config specifies the connection parameters for an OpenSSH transport.
 type Config struct {
-	// Host is the remote hostname or IP address (required).
+	// Host is the remote hostname or IP address (required unless Alias is set).
 	Host string
+
+	// Alias is the optional ~/.ssh/config Host alias. When set, OpenSSH targets
+	// Alias instead of Host so user SSH config directives (HostName, ProxyJump,
+	// IdentityFile, etc.) match cleanly.
+	Alias string
 
 	// User is the optional remote user name.
 	User string
@@ -50,18 +55,40 @@ var allowedOptionKeys = map[string]bool{
 	"LogLevel":             true,
 }
 
-// Validate verifies that the config contains safe parameters and forbids switch injection.
-func (c Config) Validate() error {
-	host := strings.TrimSpace(c.Host)
-	if host == "" {
+func validateTarget(raw string) error {
+	target := strings.TrimSpace(raw)
+	if target == "" || target != raw {
 		return ErrInvalidHost
 	}
-	if strings.HasPrefix(host, "-") {
+	if strings.HasPrefix(target, "-") {
 		return ErrInvalidHost
+	}
+	for _, r := range target {
+		if r < 32 || r == 127 {
+			return ErrInvalidHost
+		}
 	}
 	// Reject characters that could be misinterpreted by shells or option parsers
-	if strings.ContainsAny(host, " \t\r\n;`$&|<>()\"'\\@") {
+	if strings.ContainsAny(target, " \t\r\n;`$&|<>()\"'\\@") {
 		return ErrInvalidHost
+	}
+	return nil
+}
+
+// Validate verifies that the config contains safe parameters and forbids switch injection.
+func (c Config) Validate() error {
+	if c.Host == "" && c.Alias == "" {
+		return ErrInvalidHost
+	}
+	if c.Host != "" {
+		if err := validateTarget(c.Host); err != nil {
+			return err
+		}
+	}
+	if c.Alias != "" {
+		if err := validateTarget(c.Alias); err != nil {
+			return err
+		}
 	}
 
 	if c.User != "" {
@@ -86,8 +113,10 @@ func (c Config) Validate() error {
 		}
 	}
 
-	if c.Binary != "" && strings.HasPrefix(c.Binary, "-") {
-		return fmt.Errorf("ssh: binary path must not start with a dash")
+	if c.Binary != "" {
+		if strings.TrimSpace(c.Binary) == "" || strings.HasPrefix(c.Binary, "-") || strings.ContainsRune(c.Binary, 0) || strings.ContainsAny(c.Binary, "\r\n") {
+			return fmt.Errorf("ssh: invalid binary path")
+		}
 	}
 
 	// Check strictly allowlisted options
@@ -143,7 +172,8 @@ func (c Config) BuildArgv(remoteCommand string) ([]string, error) {
 		argv = append(argv, "-i", filepath.Clean(c.IdentityFile))
 	}
 
-	if c.ConnectTimeout > 0 {
+	_, hasOptionTimeout := c.Options["ConnectTimeout"]
+	if c.ConnectTimeout > 0 && !hasOptionTimeout {
 		seconds := int(c.ConnectTimeout.Seconds())
 		if seconds <= 0 {
 			seconds = 1
@@ -165,9 +195,13 @@ func (c Config) BuildArgv(remoteCommand string) ([]string, error) {
 	// End of options marker prevents any leading dashes in destination from being parsed as options
 	argv = append(argv, "--")
 
-	destination := c.Host
+	target := c.Alias
+	if target == "" {
+		target = c.Host
+	}
+	destination := target
 	if c.User != "" {
-		destination = c.User + "@" + c.Host
+		destination = c.User + "@" + target
 	}
 	argv = append(argv, destination, remoteCommand)
 

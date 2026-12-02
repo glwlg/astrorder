@@ -69,6 +69,9 @@ type Handler struct {
 // NewHandler constructs a browser handler.
 func NewHandler(options Options) (http.Handler, error) {
 	mgr := NewSessionManager(options.CDPURL, options.NoAutoExec)
+	if options.Store != nil {
+		mgr.SetStore(options.Store)
+	}
 	return &Handler{
 		options: options,
 		manager: mgr,

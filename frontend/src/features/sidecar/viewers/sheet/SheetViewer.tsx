@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { ActionIcon, Badge, Button, Checkbox, Group, LoadingOverlay, Menu, Paper, Text, TextInput, Tooltip } from '@mantine/core'
 import { notifications } from '@mantine/notifications'
+import { dispatchQuoteToComposer } from '../../../chat/composerEvents'
 import {
   IconArrowDown,
   IconArrowUp,
@@ -215,17 +216,12 @@ export function SheetViewer({ artifact, session, toolbarAction }: ViewerContext)
   }
 
   const dispatchSheetPrompt = useCallback(
-    (prompt: string, toastMessage: string) => {
-      window.dispatchEvent(
-        new CustomEvent('astrorder:quote-to-composer', {
-          detail: {
-            agentId: session?.agent_id || artifact.agentId,
-            sessionId: session?.id || artifact.sessionId,
-            text: prompt,
-          },
-        }),
-      )
-      notifications.show({ color: 'teal', message: toastMessage })
+    (prompt: string) => {
+      dispatchQuoteToComposer({
+        agentId: session?.agent_id || artifact.agentId,
+        sessionId: session?.id || artifact.sessionId,
+        text: prompt,
+      })
     },
     [artifact.agentId, artifact.sessionId, session?.agent_id, session?.id],
   )
@@ -246,7 +242,7 @@ export function SheetViewer({ artifact, session, toolbarAction }: ViewerContext)
       selectedRows,
     )
     const prompt = `请分析以下表格数据（来源：\`${filePath}\`）：\n\n${md}\n`
-    dispatchSheetPrompt(prompt, `已将 ${selectedRows.length} 行表格数据填入对话输入框`)
+    dispatchSheetPrompt(prompt)
   }
 
   const handleAiSheetAnalysis = (scenario: 'summary' | 'anomalies' | 'compare' | 'executive') => {
@@ -271,7 +267,7 @@ export function SheetViewer({ artifact, session, toolbarAction }: ViewerContext)
       executive: '请将以下表格数据改写为面向管理层的 1 分钟汇报口径（结论先行 + 3 个关键支撑指标 + 下一步动作）：',
     }
     const prompt = `${instructions[scenario]}\n\n来源：\`${filePath}\`（共 ${processedRows.length} 行，附 ${sampleRows.length} 行样本）\n\n${md}\n`
-    dispatchSheetPrompt(prompt, '已将表格与分析指令填入对话输入框')
+    dispatchSheetPrompt(prompt)
   }
 
   const handleExportFiltered = async (fmt: 'xlsx' | 'csv') => {
@@ -449,7 +445,7 @@ export function SheetViewer({ artifact, session, toolbarAction }: ViewerContext)
             sheetName={currentSheet.name}
             columns={currentSheet.columns}
             rows={processedRows.map((r) => r.cells)}
-            onSendToChat={(prompt) => dispatchSheetPrompt(prompt, '已将图表汇总结论填入对话输入框')}
+            onSendToChat={(prompt) => dispatchSheetPrompt(prompt)}
           />
         ) : currentSheet && currentSheet.columns.length > 0 ? (
           <table className="sheet-table" aria-label={`表格数据：${currentSheet.name}`}>

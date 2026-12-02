@@ -69,7 +69,7 @@ import { findGroupFile } from '../features/chat/groupFileSources'
 import { highlightCode, parseCalloutBlockquote, type CalloutKind } from './markdownHighlight'
 import { FileLinkHoverPreview, type FileHoverTarget } from './FileLinkHoverPreview'
 import { copyFilesToClipboard, downloadFile } from '../features/sidecar/fileTransfer'
-import { ShadowWorktreesContext } from '../features/chat/useSessionActiveWorktree'
+import { ShadowWorktreesContext, reportSessionResolvedPaths } from '../features/chat/useSessionActiveWorktree'
 
 const hashSnippet = hashSqlSnippet
 
@@ -1093,10 +1093,15 @@ export const MarkdownContent = memo(function MarkdownContent({
       pathCheckCache.set(checkKey, cached)
     }
     void cached.promise.then(({ existing, resolved }) => {
-      if (active) setCheckedPaths({ key: checkKey, names: existing, resolved })
+      if (!active) return
+      setCheckedPaths({ key: checkKey, names: existing, resolved })
+      const resolvedTargets = Object.values(resolved)
+      if (resolvedTargets.length > 0 && session?.agent_id && session?.id) {
+        reportSessionResolvedPaths(session.agent_id, session.id, resolvedTargets)
+      }
     })
     return () => { active = false }
-  }, [checkKey, pathKey, rootKey, session?.id, session?.workspace, session?.connection_id])
+  }, [checkKey, pathKey, rootKey, session?.agent_id, session?.id, session?.workspace, session?.connection_id])
 
   const effectiveRootFiles = rootFiles?.key === rootKey && rootKey ? rootFiles.names : null
   const effectiveCheckedPaths = checkedPaths?.key === checkKey && rootKey ? checkedPaths.names : null

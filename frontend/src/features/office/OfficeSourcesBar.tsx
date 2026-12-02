@@ -205,10 +205,6 @@ export function OfficeSourcesBar({
       })
       if (resp.mode === 'prompt_only') {
         onSendPromptToChat(resp.assembled_prompt)
-        notifications.show({
-          color: 'teal',
-          message: '已抽取多文档资料并填入对话，按发送即可开始综合分析',
-        })
         return
       }
 

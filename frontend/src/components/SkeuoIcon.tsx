@@ -18,6 +18,7 @@ export type SkeuoIconName =
   | 'meetings'
   | 'compute'
   | 'channels'
+  | 'web-sentinel'
   | 'learning'
   | 'sidebar-collapse'
   | 'sidebar-expand'

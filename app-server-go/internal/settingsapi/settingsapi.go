@@ -57,7 +57,8 @@ type Options struct {
 
 type handler struct {
 	Options
-	operations restartOperations
+	operations        restartOperations
+	quickConfirmCache quickConfirmCache
 }
 
 // SetAgentModelsLister registers the callback used by /api/v1/services/providers/models
@@ -70,9 +71,10 @@ var paths = map[string][]string{
 	"/api/v1/network/config":          {http.MethodGet, http.MethodPost},
 	"/api/v1/services/llm/config":     {http.MethodGet, http.MethodPost},
 	"/api/v1/services/llm/test":       {http.MethodPost},
-	"/api/v1/services/jev/test":       {http.MethodPost},
-	"/api/v1/services/jev/models":     {http.MethodGet},
-	"/api/v1/services/jev/config":     {http.MethodGet, http.MethodPost},
+	"/api/v1/services/jev/test":          {http.MethodPost},
+	"/api/v1/services/jev/quick-confirm": {http.MethodPost},
+	"/api/v1/services/jev/models":        {http.MethodGet},
+	"/api/v1/services/jev/config":        {http.MethodGet, http.MethodPost},
 	"/api/v1/services/browser/config": {http.MethodGet, http.MethodPost},
 	"/api/v1/plugins/settings":        {http.MethodGet, http.MethodPut},
 	"/api/v1/runtime/launch":          {http.MethodPost},
@@ -168,6 +170,8 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	case "/api/v1/services/jev/test":
 		h.testJev(w, r)
+	case "/api/v1/services/jev/quick-confirm":
+		h.jevQuickConfirm(w, r)
 	case "/api/v1/services/browser/config":
 		h.browserEngine(w, r)
 	case "/api/v1/plugins/settings":

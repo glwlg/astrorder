@@ -22,6 +22,7 @@
 12. [构建、打包、Ed25519 签名与热调试](#12-构建打包ed25519-签名与热调试)
 13. [皮肤与图标包插件开发（独立替换）](#13-皮肤与图标包插件开发独立替换)
 14. [完整实战模板（4 套即拷即用）](#14-完整实战模板4-套即拷即用)
+15. [密钥平台适配插件（`contributes.secret_providers`）](#15-密钥平台适配插件contributessecret_providers)
 
 ---
 
@@ -600,6 +601,8 @@ function JumpButton() {
    - 将 `skills/<skill-name>/SKILL.md` 随插件打包并在清单中声明路径；启用插件后，星序自动将该技能同步至 Agent 技能目录，停用时自动撤回。
 3. **异常诊断信号 (`contributes.signal_providers`)**：
    - 声明 `kind` 与 `endpoint`，供「工作复盘」与「成长雷达」拉取该插件检测到的失败任务或告警线索。
+4. **密钥平台适配 (`contributes.secret_providers`)**：
+   - 星序密钥库本体保持 100% 平台无关；第三方平台字段 preset、短期令牌换取规则、错误码诊断提示、使用示例以及可选的后端 SDK 连通性校验均通过插件声明（详见 [第 15 节](#15-密钥平台适配插件contributessecret_providers)）。
 
 ---
 
@@ -1135,3 +1138,61 @@ export default defineAstrorderPlugin({
   },
 })
 ```
+
+---
+
+## 15. 密钥平台适配插件（`contributes.secret_providers`）
+
+星序本体的密钥保险库与 L1 零明文代理始终保持 **100% 平台无关**（仅提供加密键值存储、域名白名单、占位符代填与声明式 `token_exchange`）。凡涉及特定第三方平台（如微信公众号、飞书、钉钉、Stripe、云厂商 SDK）的字段模板、错误码诊断、专才 Bot 用法示例或定制 SDK 校验逻辑，均通过 `contributes.secret_providers` 以可插拔插件的形式扩展：
+
+- **启用即生效，停用即隐藏**：只有已启用且权限已授予的插件才会向「设置 → 密钥管理」注入对应平台 preset；停用或卸载插件后，密钥管理界面自动回归纯净通用视图，不影响已保存密钥的底层加密数据。
+- **两种校验模式**：
+  1. **纯声明式（`backend.type: "none"`）**：在 `plugin.json` 中声明 `fields`、`default_allowed_hosts`、`token_exchange`、`error_hints`（支持正则与 `$1` 捕获组替换）及 `usage_examples`，可同时附带 `contributes.agent_skills` 技能文档，零额外进程开销。官方参考实现见 `plugins/official/wechat-mp-secret/`。
+  2. **自定义后端 SDK 校验（`backend.type: "process" | "http"`）**：在 provider 中额外声明以 `/` 开头的 `test_endpoint`（如 `"/secret-test"`）。当用户在密钥管理页点击 **「插件校验」** 时，星序本体会向该插件后端发起 `POST <test_endpoint>`，传入 `{ secret_id, provider_id, allowed_hosts, fields }`，并对插件返回的 `{ ok, message, hint, expires_in }` 进行全量敏感值脱敏后再返回前端。
+
+### `plugin.json` 示例
+
+```json
+{
+  "schema_version": 1,
+  "id": "acme-platform-secret",
+  "name": "Acme 开放平台密钥适配",
+  "version": "1.0.0",
+  "category": "integration",
+  "default_enabled": false,
+  "backend": { "type": "none" },
+  "permissions": [],
+  "frontend": { "mode": "esm", "entry": "ui/entry.js", "sdk_version": "^1.0" },
+  "contributes": {
+    "secret_providers": [
+      {
+        "id": "acme-openapi",
+        "name": "Acme 开放平台（官方 API / SDK）",
+        "description": "托管 ClientID 与 ClientSecret，由星序代换短期令牌",
+        "default_slug": "acme_api",
+        "default_allowed_hosts": ["api.acme.example"],
+        "fields": [
+          { "key": "client_id", "label": "Client ID", "sensitive": false, "env_name": "ACME_CLIENT_ID", "required": true },
+          { "key": "client_secret", "label": "Client Secret", "sensitive": true, "env_name": "ACME_CLIENT_SECRET", "required": true }
+        ],
+        "token_exchange": {
+          "url": "https://api.acme.example/oauth/token",
+          "method": "POST",
+          "content_type": "json",
+          "body_template": "{\"client_id\":\"{{secret:client_id}}\",\"client_secret\":\"{{secret:client_secret}}\"}",
+          "token_path": "access_token",
+          "expires_in_path": "expires_in",
+          "inject_in": "header_bearer"
+        },
+        "error_hints": [
+          { "match": "ip\\s+([0-9a-fA-F.:]+)\\s+not\\s+allowed", "hint": "请将出口 IP $1 加入 Acme 后台白名单后重试。" }
+        ],
+        "usage_examples": "astrorder-agent secrets token --alias {{alias}}\nastrorder-agent secrets http --alias {{alias}} --auth token --method GET --url https://api.acme.example/v1/profile"
+      }
+    ],
+    "agent_skills": ["skills/acme-openapi/SKILL.md"]
+  }
+}
+```
+
+> **提示**：前端入口 `src/entry.tsx` 可在 `activate` 与 `deactivate` 中派发 `window.dispatchEvent(new CustomEvent('astrorder:secret-providers-changed'))`，通知已打开的「密钥管理」页无需刷新即可即时更新可用平台列表。

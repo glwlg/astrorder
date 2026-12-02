@@ -349,10 +349,6 @@ export function ActionInboxView({ compact = false, onOpenSession }: ActionInboxV
     try {
       await api.patchTodo(todo.id, { status: nextStatus })
       await queryClient.invalidateQueries({ queryKey: ['astrorder', 'office-todos'] })
-      notifications.show({
-        color: 'teal',
-        message: nextStatus === 'done' ? '已完成待办' : '已恢复为未完成',
-      })
     } catch (cause) {
       notifications.show({ color: 'red', message: cause instanceof Error ? cause.message : '更新待办失败' })
     } finally {
@@ -412,10 +408,6 @@ export function ActionInboxView({ compact = false, onOpenSession }: ActionInboxV
           status: nextStatus,
         })
         await queryClient.invalidateQueries({ queryKey: ['astrorder', 'meeting-action-items'] })
-        notifications.show({
-          color: 'teal',
-          message: nextStatus === 'done' ? '已完成该会议行动项' : '已恢复该会议行动项',
-        })
       } catch (cause) {
         notifications.show({
           color: 'red',
@@ -462,7 +454,6 @@ export function ActionInboxView({ compact = false, onOpenSession }: ActionInboxV
         queryClient.invalidateQueries({ queryKey: ['astrorder', 'schedules-all'] }),
         queryClient.invalidateQueries({ queryKey: ['astrorder', 'session-schedules'] }),
       ])
-      notifications.show({ color: 'teal', message: enabled ? '已开启定时提醒' : '已暂停定时提醒' })
     } catch (cause) {
       notifications.show({ color: 'red', message: cause instanceof Error ? cause.message : '更新定时任务失败' })
     }

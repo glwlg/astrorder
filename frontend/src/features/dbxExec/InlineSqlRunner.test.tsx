@@ -1,4 +1,5 @@
 import { MantineProvider } from '@mantine/core'
+import { notifications } from '@mantine/notifications'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from '../../api/client'
@@ -127,10 +128,17 @@ describe('Inline SQL execution in MarkdownContent', () => {
       total_elapsed_ms: 9,
     })
 
+    const notifySpy = vi.spyOn(notifications, 'show')
     const sentEvents: Array<CustomEvent<{ text: string }>> = []
     const quotedEvents: Array<CustomEvent<{ text: string }>> = []
-    const onSend = (e: Event) => sentEvents.push(e as CustomEvent<{ text: string }>)
-    const onQuote = (e: Event) => quotedEvents.push(e as CustomEvent<{ text: string }>)
+    const onSend = (e: Event) => {
+      e.preventDefault()
+      sentEvents.push(e as CustomEvent<{ text: string }>)
+    }
+    const onQuote = (e: Event) => {
+      e.preventDefault()
+      quotedEvents.push(e as CustomEvent<{ text: string }>)
+    }
     window.addEventListener('astrorder:send-to-composer', onSend)
     window.addEventListener('astrorder:quote-to-composer', onQuote)
 
@@ -161,10 +169,12 @@ describe('Inline SQL execution in MarkdownContent', () => {
       fireEvent.click(screen.getByRole('button', { name: '填入输入框' }))
       expect(quotedEvents).toHaveLength(1)
       expect(quotedEvents[0].detail.text).toContain('| 007 | sha256:40432e |')
+      expect(notifySpy).not.toHaveBeenCalled()
 
       fireEvent.click(screen.getByRole('button', { name: '发送给当前会话' }))
       expect(sentEvents).toHaveLength(1)
       expect(sentEvents[0].detail.text).toContain('SQL 执行成功')
+      expect(notifySpy).not.toHaveBeenCalled()
     } finally {
       window.removeEventListener('astrorder:send-to-composer', onSend)
       window.removeEventListener('astrorder:quote-to-composer', onQuote)

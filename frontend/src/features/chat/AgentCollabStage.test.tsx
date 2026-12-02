@@ -5,7 +5,7 @@ import { MantineProvider } from '@mantine/core'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Agent, Session, SessionSwarm, Task } from '../../domain/types'
-import { AgentCollabStage } from './AgentCollabStage'
+import { AgentCollabStage, resolveActorOverlaps, type ActorRectSlot } from './AgentCollabStage'
 
 function renderWithProviders(ui: React.ReactElement) {
   const queryClient = new QueryClient({
@@ -502,6 +502,143 @@ describe('AgentCollabStage (Frameless Roaming Companions)', () => {
     const treatLeft = parseTranslateX(treatEl!)
     expect(treatLeft).toBeGreaterThanOrEqual(1610)
     expect(treatLeft + 44).toBeLessThanOrEqual(1886)
+  })
+
+  it('never stacks bots on top of each other even from identical coordinates or narrow corridors', () => {
+    // 1. Identical coordinates in a narrow right corridor (cannot fit side-by-side -> separates cleanly along Y)
+    const narrowBounds = { minX: 1610, maxX: 1650, minY: 28, maxY: 820 }
+    const narrowSlots: ActorRectSlot[] = [
+      { id: 'boss', x: 1620, y: 28, w: 156, h: 148, bounds: narrowBounds },
+      { id: 'peer-1', x: 1620, y: 28, w: 144, h: 122, bounds: narrowBounds },
+      { id: 'worker-1', x: 1620, y: 28, w: 144, h: 132, bounds: narrowBounds },
+      { id: 'peer-2', x: 1620, y: 28, w: 144, h: 122, bounds: narrowBounds },
+    ]
+    resolveActorOverlaps(narrowSlots, { passes: 16, pad: 12 })
+
+    for (const s of narrowSlots) {
+      expect(s.x).toBeGreaterThanOrEqual(narrowBounds.minX)
+      expect(s.x).toBeLessThanOrEqual(narrowBounds.maxX)
+      expect(s.y).toBeGreaterThanOrEqual(narrowBounds.minY)
+      expect(s.y).toBeLessThanOrEqual(narrowBounds.maxY)
+    }
+    for (let i = 0; i < narrowSlots.length; i += 1) {
+      for (let j = i + 1; j < narrowSlots.length; j += 1) {
+        const a = narrowSlots[i]
+        const b = narrowSlots[j]
+        const dx = Math.abs(a.x + a.w * 0.5 - (b.x + b.w * 0.5))
+        const dy = Math.abs(a.y + a.h * 0.5 - (b.y + b.h * 0.5))
+        const separated = dx >= (a.w + b.w) * 0.5 + 11 || dy >= (a.h + b.h) * 0.5 + 11
+        expect(separated, `expected ${a.id} and ${b.id} not to overlap (dx=${dx}, dy=${dy})`).toBe(true)
+      }
+    }
+
+    // 2. Locked (selected) bot stays stationary while overlapping neighbor yields cleanly
+    const wideBounds = { minX: 1500, maxX: 1850, minY: 28, maxY: 820 }
+    const lockedSlots: ActorRectSlot[] = [
+      { id: 'selected', x: 1620, y: 300, w: 156, h: 148, bounds: wideBounds, locked: true },
+      { id: 'neighbor', x: 1628, y: 312, w: 144, h: 122, bounds: wideBounds },
+    ]
+    resolveActorOverlaps(lockedSlots, { passes: 10, pad: 12 })
+    expect(lockedSlots[0].x).toBe(1620)
+    expect(lockedSlots[0].y).toBe(300)
+    const dx2 = Math.abs(lockedSlots[0].x + 78 - (lockedSlots[1].x + 72))
+    const dy2 = Math.abs(lockedSlots[0].y + 74 - (lockedSlots[1].y + 61))
+    expect(dx2 >= 150 + 11 || dy2 >= 135 + 11).toBe(true)
+  })
+
+  it('opens a non-modal stealth corner arcade that auto-tucks on mouse leave and reveals on mouse enter', async () => {
+    const boss = makeSession({
+      id: 'arcade-boss',
+      agent_id: 'local-codex',
+      title: '摸鱼对手',
+      status: 'running',
+    })
+
+    const { container } = renderWithProviders(
+      <AgentCollabStage
+        session={boss}
+        agent={agents['local-codex']}
+        agents={agents}
+        allSessions={[boss]}
+        tasks={[]}
+        messages={[]}
+        collapsed={false}
+        onToggleCollapsed={vi.fn()}
+        onOpenSession={vi.fn()}
+      />,
+    )
+
+    // Click the roaming bot to open its floating mini-card, then click 来一盘
+    fireEvent.click(screen.getByRole('button', { name: /摸鱼对手/ }))
+    fireEvent.click(screen.getByRole('button', { name: /来一盘/ }))
+
+    // Non-modal stealth corner dock opens expanded with 简单/困难 difficulty (not 摸鱼)
+    const dock = container.querySelector<HTMLElement>('.bot-arcade-dock')
+    expect(dock).not.toBeNull()
+    expect(dock?.getAttribute('data-tucked')).toBe('false')
+    expect(screen.getByRole('heading', { level: 2, name: '摸鱼对手' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '简单' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '困难' })).toBeInTheDocument()
+
+    // Mouse leaves dock -> auto-tucks cleanly into right edge; mouse enters -> expands immediately
+    fireEvent.mouseLeave(dock!)
+    await waitFor(
+      () => {
+        expect(dock?.getAttribute('data-tucked')).toBe('true')
+      },
+      { timeout: 600 },
+    )
+    fireEvent.mouseEnter(dock!)
+    expect(dock?.getAttribute('data-tucked')).toBe('false')
+
+    // Play Gomoku center intersection & verify clicking a cell (which disables/blurs it) does NOT tuck the dock
+    const centerCell = screen.getByRole('button', { name: /五子棋第 7 行第 7 列/ })
+    fireEvent.pointerDown(centerCell)
+    fireEvent.click(centerCell)
+    fireEvent.blur(centerCell, { relatedTarget: null })
+    expect(centerCell).toHaveAttribute('aria-label', '五子棋第 7 行第 7 列 黑子')
+    await waitFor(
+      () => {
+        expect(screen.getAllByRole('button', { name: /白子/ }).length).toBe(1)
+      },
+      { timeout: 1500 },
+    )
+    expect(dock?.getAttribute('data-tucked')).toBe('false')
+
+    // Pin toggle keeps the panel open without closing it or tucking on mouseLeave
+    fireEvent.click(screen.getByRole('button', { name: '固定不自动藏边' }))
+    expect(container.querySelector('.bot-arcade-dock')).not.toBeNull()
+    fireEvent.mouseLeave(dock!)
+    await new Promise((r) => setTimeout(r, 220))
+    expect(dock?.getAttribute('data-tucked')).toBe('false')
+    fireEvent.click(screen.getByRole('button', { name: '恢复移开自动藏边' }))
+    fireEvent.mouseEnter(dock!)
+
+    // Switch to Tic-Tac-Toe and play center cell
+    fireEvent.click(screen.getByRole('tab', { name: '井字棋' }))
+    const tttCenter = screen.getByRole('button', { name: /井字棋第 2 行第 2 列/ })
+    fireEvent.click(tttCenter)
+    expect(tttCenter).toHaveTextContent('✕')
+    await waitFor(
+      () => {
+        expect(screen.getAllByRole('button', { name: /BotO/ }).length).toBe(1)
+      },
+      { timeout: 1500 },
+    )
+
+    // Switch to Connect Four and drop in column 4
+    fireEvent.click(screen.getByRole('tab', { name: '四子棋' }))
+    fireEvent.click(screen.getByRole('button', { name: /四子棋第 4 列第 1 行/ }))
+    expect(screen.getByRole('button', { name: /四子棋第 4 列第 6 行 玩家橙子/ })).toBeInTheDocument()
+
+    // Switch to Rock-Paper-Scissors and throw 石头
+    fireEvent.click(screen.getByRole('tab', { name: '猜拳' }))
+    fireEvent.click(screen.getByRole('button', { name: /石头/ }))
+    expect(screen.getByLabelText('猜拳对决台')).toBeInTheDocument()
+
+    // Close arcade cleanly
+    fireEvent.click(screen.getByRole('button', { name: '关闭对弈面板' }))
+    expect(container.querySelector('.bot-arcade-dock')).toBeNull()
   })
 
   it('ships all 10 studio robot character WebP sets across all 4 animation states', () => {

@@ -3,8 +3,10 @@ import type { GitWorktreeEntry, Message, Session } from '../../domain/types'
 import { useGitWorktrees } from '../../hooks/useGitWorktrees'
 
 const STORAGE_KEY = 'astrorder:active-worktree-view:v1'
-const MAX_SCANNED_MESSAGES = 25
-const MAX_SHADOW_CANDIDATES = 5
+const MAX_SCANNED_MESSAGES = 200
+const MAX_SHADOW_CANDIDATES = 12
+const MAX_RESOLVED_PATH_HINTS_PER_SESSION = 16
+const MAX_RESOLVED_PATH_SESSIONS = 32
 
 /**
  * Exposes verified linked worktree / isolated clone paths discovered for the current
@@ -55,9 +57,19 @@ export function sameWorktreePath(a?: string | null, b?: string | null): boolean 
   return Boolean(na && nb && na === nb)
 }
 
-function isLeftPathBoundary(ch: string | undefined): boolean {
-  if (!ch) return true
-  return !/[A-Za-z0-9_.\-/\\]/.test(ch)
+function isLeftPathBoundaryAt(haystack: string, idx: number, needle: string): boolean {
+  if (idx <= 0) return true
+  const ch = haystack[idx - 1]
+  if (!/[A-Za-z0-9_.\-/\\]/.test(ch)) return true
+  const prefix = haystack.slice(Math.max(0, idx - 18), idx).toLowerCase()
+  // Allow Markdown file:// URL links such as `file:///tmp/repo-wt/a.sql` or `file:///C:/Temp/repo-wt/a.sql`
+  if (needle.startsWith('/') && (prefix.endsWith('file://') || prefix.endsWith('file://localhost'))) {
+    return true
+  }
+  if (/^[a-z]:\//i.test(needle) && (prefix.endsWith('file:///') || prefix.endsWith('file://localhost/'))) {
+    return true
+  }
+  return false
 }
 
 function isRightPathBoundary(ch: string | undefined): boolean {
@@ -71,14 +83,23 @@ function findLastPathMentionIndex(haystack: string, needle: string): number {
   while (searchFrom >= needle.length) {
     const idx = haystack.lastIndexOf(needle, searchFrom - needle.length)
     if (idx === -1) return -1
-    const left = idx > 0 ? haystack[idx - 1] : undefined
     const right = idx + needle.length < haystack.length ? haystack[idx + needle.length] : undefined
-    if (isLeftPathBoundary(left) && isRightPathBoundary(right)) {
+    if (isLeftPathBoundaryAt(haystack, idx, needle) && isRightPathBoundary(right)) {
       return idx
     }
     searchFrom = idx + needle.length - 1
   }
   return -1
+}
+
+function worktreeSearchNeedles(normPath: string): string[] {
+  const needles = [normPath]
+  if (normPath.startsWith('/private/tmp/')) {
+    needles.push(`/tmp/${normPath.slice('/private/tmp/'.length)}`)
+  } else if (normPath.startsWith('/tmp/')) {
+    needles.push(`/private/tmp/${normPath.slice('/tmp/'.length)}`)
+  }
+  return needles
 }
 
 function extractMessageSearchText(msg: Message): string {
@@ -91,7 +112,8 @@ function extractMessageSearchText(msg: Message): string {
       // ignore unserializable tool payload
     }
   }
-  return parts.join('\n').replace(/\\/g, '/')
+  // Collapse JSON-escaped backslashes (`\\` -> `/`) so Windows paths inside tool JSON still match
+  return parts.join('\n').replace(/\\+/g, '/')
 }
 
 function shouldIgnoreTempLeaf(leaf: string, followedBySlash: boolean): boolean {
@@ -102,18 +124,13 @@ function shouldIgnoreTempLeaf(leaf: string, followedBySlash: boolean): boolean {
   return false
 }
 
-/**
- * Extracts candidate external checkout root directories (e.g. `/tmp/opscore-jobscheduler`,
- * `/repo-worktrees/feat-x`, `C:/Users/.../Temp/repo-fix`) referenced in recent messages/tools
- * so the backend can verify whether they are linked worktrees or same-repo isolated clones.
- */
-export function extractCandidateShadowCheckoutPaths(
-  messages: Message[],
-  currentWorkspace?: string | null,
-): string[] {
-  if (!messages.length) return []
-  const candidates: string[] = []
-  const seen = new Set<string>()
+function extractCandidateShadowCheckoutPathsFromText(
+  haystack: string,
+  currentWorkspace: string | null | undefined,
+  candidates: string[],
+  seen: Set<string>,
+): void {
+  if (!haystack || candidates.length >= MAX_SHADOW_CANDIDATES) return
   const pushCandidate = (rawPath: string) => {
     const norm = normalizeFsPath(rawPath)
     if (!norm || sameWorktreePath(norm, currentWorkspace) || seen.has(norm)) return
@@ -122,42 +139,113 @@ export function extractCandidateShadowCheckoutPaths(
   }
 
   const posixTempRe = /(?:^|[^A-Za-z0-9_.-])((?:\/(?:tmp|var\/tmp|private\/tmp))\/([A-Za-z0-9][A-Za-z0-9._-]{1,80}))(?=$|[/"'`)\s,;:>\]}])/g
-  const posixWorktreeRe = /(?:^|[^A-Za-z0-9_.-])(\/(?:[A-Za-z0-9._-]+\/)+?(?:[A-Za-z0-9._-]+-worktrees|\.worktrees)\/[A-Za-z0-9._-]+)(?=$|[/"'`)\s,;:>\]}])/g
-  const winTempOrWorktreeRe = /(?:^|[^A-Za-z0-9_.-])([a-zA-Z]:\/(?:[^/\s"'`<>|]+\/)*(?:Temp|tmp|[^/\s"'`<>|]+-worktrees|\.worktrees)\/([A-Za-z0-9][A-Za-z0-9._-]{1,80}))(?=$|[/"'`)\s,;:>\]}])/gi
+  const posixWorktreeRe = /(?:^|[^A-Za-z0-9_.-])(\/(?:[A-Za-z0-9._-]+\/)+?(?:[A-Za-z0-9._-]+-worktrees|\.?worktrees)\/[A-Za-z0-9._-]+)(?=$|[/"'`)\s,;:>\]}])/g
+  const winTempOrWorktreeRe = /(?:^|[^A-Za-z0-9_.-])([a-zA-Z]:\/(?:[^/\s"'`<>|]+\/)*(?:Temp|tmp|[^/\s"'`<>|]+-worktrees|\.?worktrees)\/([A-Za-z0-9][A-Za-z0-9._-]{1,80}))(?=$|[/"'`)\s,;:>\]}])/gi
+
+  for (const match of haystack.matchAll(posixTempRe)) {
+    const full = match[1]
+    const leaf = match[2]
+    const endPos = (match.index ?? 0) + match[0].length
+    const followedBySlash = haystack[endPos] === '/'
+    if (shouldIgnoreTempLeaf(leaf, followedBySlash)) continue
+    pushCandidate(full)
+    if (candidates.length >= MAX_SHADOW_CANDIDATES) return
+  }
+
+  for (const match of haystack.matchAll(posixWorktreeRe)) {
+    pushCandidate(match[1])
+    if (candidates.length >= MAX_SHADOW_CANDIDATES) return
+  }
+
+  for (const match of haystack.matchAll(winTempOrWorktreeRe)) {
+    const full = match[1]
+    const leaf = match[2]
+    const endPos = (match.index ?? 0) + match[0].length
+    const followedBySlash = haystack[endPos] === '/'
+    if (shouldIgnoreTempLeaf(leaf, followedBySlash)) continue
+    pushCandidate(full)
+    if (candidates.length >= MAX_SHADOW_CANDIDATES) return
+  }
+}
+
+/**
+ * Extracts candidate external checkout root directories (e.g. `/tmp/opscore-jobscheduler`,
+ * `/repo-worktrees/feat-x`, `C:/Users/.../Temp/repo-fix`) referenced in recent messages/tools
+ * so the backend can verify whether they are linked worktrees or same-repo isolated clones.
+ */
+export function extractCandidateShadowCheckoutPaths(
+  messages: Message[],
+  currentWorkspace?: string | null,
+  extraResolvedPaths?: readonly string[],
+): string[] {
+  const candidates: string[] = []
+  const seen = new Set<string>()
 
   const start = Math.max(0, messages.length - MAX_SCANNED_MESSAGES)
   for (let i = messages.length - 1; i >= start && candidates.length < MAX_SHADOW_CANDIDATES; i -= 1) {
     const haystack = extractMessageSearchText(messages[i])
     if (!haystack) continue
+    extractCandidateShadowCheckoutPathsFromText(haystack, currentWorkspace, candidates, seen)
+  }
 
-    for (const match of haystack.matchAll(posixTempRe)) {
-      const full = match[1]
-      const leaf = match[2]
-      const endPos = (match.index ?? 0) + match[0].length
-      const followedBySlash = haystack[endPos] === '/'
-      if (shouldIgnoreTempLeaf(leaf, followedBySlash)) continue
-      pushCandidate(full)
-      if (candidates.length >= MAX_SHADOW_CANDIDATES) break
-    }
-    if (candidates.length >= MAX_SHADOW_CANDIDATES) break
-
-    for (const match of haystack.matchAll(posixWorktreeRe)) {
-      pushCandidate(match[1])
-      if (candidates.length >= MAX_SHADOW_CANDIDATES) break
-    }
-    if (candidates.length >= MAX_SHADOW_CANDIDATES) break
-
-    for (const match of haystack.matchAll(winTempOrWorktreeRe)) {
-      const full = match[1]
-      const leaf = match[2]
-      const endPos = (match.index ?? 0) + match[0].length
-      const followedBySlash = haystack[endPos] === '/'
-      if (shouldIgnoreTempLeaf(leaf, followedBySlash)) continue
-      pushCandidate(full)
-      if (candidates.length >= MAX_SHADOW_CANDIDATES) break
+  if (extraResolvedPaths?.length && candidates.length < MAX_SHADOW_CANDIDATES) {
+    for (let i = extraResolvedPaths.length - 1; i >= 0 && candidates.length < MAX_SHADOW_CANDIDATES; i -= 1) {
+      const normalized = (extraResolvedPaths[i] || '').replace(/\\+/g, '/')
+      if (!normalized) continue
+      extractCandidateShadowCheckoutPathsFromText(normalized, currentWorkspace, candidates, seen)
     }
   }
   return candidates
+}
+
+/**
+ * Matches backend-verified resolved file paths (returned by `/api/v1/files/exists` via
+ * `resolved_paths`) against active linked worktrees / isolated clones as a secondary signal
+ * when recent messages only cite relative paths (e.g. `backend/migrations/.../011.sql`).
+ */
+export function detectWorktreeFromResolvedPaths(
+  resolvedPaths: readonly string[],
+  worktrees: GitWorktreeEntry[],
+  currentWorkspace?: string | null,
+): GitWorktreeEntry | null {
+  if (!resolvedPaths.length || !worktrees.length) return null
+  const linked = worktrees
+    .filter((wt) => !wt.bare && !wt.prunable && Boolean(wt.path) && !sameWorktreePath(wt.path, currentWorkspace))
+    .map((wt) => {
+      const norm = normalizeFsPath(wt.path)
+      return {
+        entry: wt,
+        needles: worktreeSearchNeedles(norm),
+        caseInsensitive: /^[a-zA-Z]:[\\/]/.test(wt.path),
+      }
+    })
+    .filter((item) => item.needles[0].length >= 2)
+    .sort((a, b) => b.needles[0].length - a.needles[0].length)
+
+  if (!linked.length) return null
+
+  for (let i = resolvedPaths.length - 1; i >= 0; i -= 1) {
+    const normResolved = normalizeFsPath(resolvedPaths[i])
+    if (!normResolved) continue
+    const lowerResolved = normResolved.toLowerCase()
+
+    let bestEntry: GitWorktreeEntry | null = null
+    let bestLen = -1
+    for (const item of linked) {
+      const target = item.caseInsensitive ? lowerResolved : normResolved
+      for (const rawNeedle of item.needles) {
+        const needle = item.caseInsensitive ? rawNeedle.toLowerCase() : rawNeedle
+        if (target === needle || target.startsWith(`${needle}/`)) {
+          if (needle.length > bestLen) {
+            bestEntry = item.entry
+            bestLen = needle.length
+          }
+        }
+      }
+    }
+    if (bestEntry) return bestEntry
+  }
+  return null
 }
 
 /**
@@ -169,18 +257,23 @@ export function detectActiveShadowWorktree(
   messages: Message[],
   worktrees: GitWorktreeEntry[],
   currentWorkspace?: string | null,
+  extraResolvedPaths?: readonly string[],
 ): GitWorktreeEntry | null {
   const linked = worktrees
     .filter((wt) => !wt.bare && !wt.prunable && Boolean(wt.path) && !sameWorktreePath(wt.path, currentWorkspace))
-    .map((wt) => ({
-      entry: wt,
-      norm: normalizeFsPath(wt.path),
-      caseInsensitive: /^[a-zA-Z]:[\\/]/.test(wt.path),
-    }))
+    .map((wt) => {
+      const norm = normalizeFsPath(wt.path)
+      return {
+        entry: wt,
+        norm,
+        needles: worktreeSearchNeedles(norm),
+        caseInsensitive: /^[a-zA-Z]:[\\/]/.test(wt.path),
+      }
+    })
     .filter((item) => item.norm.length >= 2)
     .sort((a, b) => b.norm.length - a.norm.length)
 
-  if (!linked.length || !messages.length) return null
+  if (!linked.length) return null
 
   const start = Math.max(0, messages.length - MAX_SCANNED_MESSAGES)
   for (let i = messages.length - 1; i >= start; i -= 1) {
@@ -198,16 +291,23 @@ export function detectActiveShadowWorktree(
         if (lowerHaystack === null) lowerHaystack = rawHaystack.toLowerCase()
         haystack = lowerHaystack
       }
-      const idx = findLastPathMentionIndex(haystack, item.norm)
-      if (idx === -1) continue
-      if (idx > bestIndex || (idx === bestIndex && item.norm.length > bestLen)) {
-        bestEntry = item.entry
-        bestIndex = idx
-        bestLen = item.norm.length
+      for (const rawNeedle of item.needles) {
+        const needle = item.caseInsensitive ? rawNeedle.toLowerCase() : rawNeedle
+        const idx = findLastPathMentionIndex(haystack, needle)
+        if (idx === -1) continue
+        if (idx > bestIndex || (idx === bestIndex && needle.length > bestLen)) {
+          bestEntry = item.entry
+          bestIndex = idx
+          bestLen = needle.length
+        }
       }
     }
 
     if (bestEntry) return bestEntry
+  }
+
+  if (extraResolvedPaths?.length) {
+    return detectWorktreeFromResolvedPaths(extraResolvedPaths, worktrees, currentWorkspace)
   }
   return null
 }
@@ -217,6 +317,73 @@ const MANAGED_WORKTREE_RE = /^(.+?)\/\.worktrees\/[^/]+$/i
 
 const overrideListeners = new Set<() => void>()
 const optimisticWorktreeBySession = new Map<string, GitWorktreeEntry>()
+const resolvedPathHintListeners = new Set<() => void>()
+const resolvedPathHintsBySession = new Map<string, string[]>()
+
+function notifyResolvedPathHintListeners() {
+  for (const listener of resolvedPathHintListeners) {
+    try {
+      listener()
+    } catch {
+      // ignore subscriber errors
+    }
+  }
+}
+
+export function reportSessionResolvedPaths(
+  agentId: string | null | undefined,
+  sessionId: string | null | undefined,
+  paths: readonly string[],
+): void {
+  const a = (agentId || '').trim()
+  const s = (sessionId || '').trim()
+  if (!a || !s || !paths.length) return
+  const key = `${a}::${s}`
+  const existing = resolvedPathHintsBySession.get(key) || []
+  const existingNorm = new Set(existing.map((p) => normalizeFsPath(p)))
+  const added: string[] = []
+  for (const raw of paths) {
+    const trimmed = (raw || '').trim()
+    const norm = normalizeFsPath(trimmed)
+    if (!norm || existingNorm.has(norm)) continue
+    existingNorm.add(norm)
+    added.push(trimmed)
+  }
+  if (!added.length) return
+  const merged = [...existing, ...added].slice(-MAX_RESOLVED_PATH_HINTS_PER_SESSION)
+  if (!resolvedPathHintsBySession.has(key) && resolvedPathHintsBySession.size >= MAX_RESOLVED_PATH_SESSIONS) {
+    const oldestKey = resolvedPathHintsBySession.keys().next().value
+    if (oldestKey) resolvedPathHintsBySession.delete(oldestKey)
+  }
+  resolvedPathHintsBySession.set(key, merged)
+  notifyResolvedPathHintListeners()
+}
+
+export function clearSessionResolvedPaths(agentId?: string, sessionId?: string): void {
+  if (!agentId || !sessionId) {
+    if (resolvedPathHintsBySession.size > 0) {
+      resolvedPathHintsBySession.clear()
+      notifyResolvedPathHintListeners()
+    }
+    return
+  }
+  const key = `${agentId.trim()}::${sessionId.trim()}`
+  if (resolvedPathHintsBySession.delete(key)) {
+    notifyResolvedPathHintListeners()
+  }
+}
+
+function getSessionResolvedPaths(sessionKey: string): string[] {
+  if (!sessionKey) return []
+  return resolvedPathHintsBySession.get(sessionKey) || []
+}
+
+function subscribeResolvedPathHints(listener: () => void): () => void {
+  resolvedPathHintListeners.add(listener)
+  return () => {
+    resolvedPathHintListeners.delete(listener)
+  }
+}
 
 function notifyOverrideListeners() {
   for (const listener of overrideListeners) {
@@ -487,15 +654,28 @@ export function suggestManagedWorktreeName(session: Session): string {
 export function useSessionActiveWorktree(params: {
   session: Session | null
   messages: Message[]
+  messagesLoading?: boolean
   enabled?: boolean
 }) {
-  const { session, messages, enabled = true } = params
+  const { session, messages, messagesLoading = false, enabled = true } = params
   const sessionKey = session ? `${session.agent_id}::${session.id}` : ''
   const queryEnabled = enabled && Boolean(session?.workspace?.trim())
 
+  const [resolvedHintsRevision, setResolvedHintsRevision] = useState(0)
+  useEffect(() => {
+    return subscribeResolvedPathHints(() => {
+      setResolvedHintsRevision((n) => n + 1)
+    })
+  }, [])
+
+  const resolvedPathHints = useMemo(() => {
+    void resolvedHintsRevision
+    return queryEnabled ? getSessionResolvedPaths(sessionKey) : []
+  }, [queryEnabled, resolvedHintsRevision, sessionKey])
+
   const candidatePaths = useMemo(
-    () => (queryEnabled ? extractCandidateShadowCheckoutPaths(messages, session?.workspace) : []),
-    [messages, queryEnabled, session?.workspace],
+    () => (queryEnabled ? extractCandidateShadowCheckoutPaths(messages, session?.workspace, resolvedPathHints) : []),
+    [messages, queryEnabled, resolvedPathHints, session?.workspace],
   )
 
   const worktreesQuery = useGitWorktrees({
@@ -512,7 +692,7 @@ export function useSessionActiveWorktree(params: {
   const latestWorktreeMentionId = useMemo(() => {
     if (!queryEnabled || !messages.length) return ''
     const start = Math.max(0, messages.length - 6)
-    const mentionRe = /worktree|工作树|隔离副本|隔离分支/i
+    const mentionRe = /worktree|工作树|隔离副本|隔离分支|git\s+clone/i
     for (let i = messages.length - 1; i >= start; i -= 1) {
       const m = messages[i]
       if (mentionRe.test(m.text || '')) return m.id
@@ -537,14 +717,49 @@ export function useSessionActiveWorktree(params: {
     )
   }, [session?.workspace, worktreesQuery.data?.worktrees])
 
+  const currentWorktree = useMemo<GitWorktreeEntry | null>(() => {
+    const data = worktreesQuery.data
+    if (!data?.is_git_repo || !data.is_worktree || !session?.workspace) return null
+    if (data.main_workspace && sameWorktreePath(data.main_workspace, session.workspace)) return null
+    const matched = (data.worktrees || []).find(
+      (wt) => !wt.bare && !wt.prunable && sameWorktreePath(wt.path, session.workspace),
+    )
+    if (matched) return matched
+    return {
+      path: session.workspace,
+      head: '',
+      branch: data.current_branch || session.worktree_branch || '',
+      detached: false,
+      bare: false,
+      is_main: false,
+      is_current: true,
+      is_clone: false,
+      locked: false,
+      prunable: false,
+      status_loaded: false,
+      dirty: false,
+      changed_files: 0,
+      ahead: 0,
+      behind: 0,
+    }
+  }, [session?.workspace, session?.worktree_branch, worktreesQuery.data])
+
+  const resolvedMainWorkspace = useMemo(
+    () => (worktreesQuery.data?.main_workspace || '').trim() || null,
+    [worktreesQuery.data?.main_workspace],
+  )
+
   const linkedWorktreePaths = useMemo(
     () => linkedWorktrees.map((wt) => wt.path),
     [linkedWorktrees],
   )
 
   const detectedWorktree = useMemo(
-    () => (queryEnabled ? detectActiveShadowWorktree(messages, linkedWorktrees, session?.workspace) : null),
-    [linkedWorktrees, messages, queryEnabled, session?.workspace],
+    () =>
+      queryEnabled
+        ? detectActiveShadowWorktree(messages, linkedWorktrees, session?.workspace, resolvedPathHints)
+        : null,
+    [linkedWorktrees, messages, queryEnabled, resolvedPathHints, session?.workspace],
   )
 
   const [overrideBySession, setOverrideBySession] = useState<Record<string, string>>(() => readStoredOverrides())
@@ -575,8 +790,36 @@ export function useSessionActiveWorktree(params: {
         return optimistic
       }
     }
+    // Preserve stored worktree override while the worktree list is still loading after a reload.
+    if (worktreesQuery.isLoading) {
+      return {
+        path: overridePath,
+        head: '',
+        branch: session?.worktree_branch || '',
+        detached: false,
+        bare: false,
+        is_main: false,
+        is_current: true,
+        is_clone: false,
+        locked: false,
+        prunable: false,
+        status_loaded: false,
+        dirty: false,
+        changed_files: 0,
+        ahead: 0,
+        behind: 0,
+      }
+    }
     return null
-  }, [linkedWorktrees, overridePath, overrideRevision, sessionKey])
+  }, [linkedWorktrees, overridePath, overrideRevision, session?.worktree_branch, sessionKey, worktreesQuery.isLoading])
+
+  const worktreeDetecting = Boolean(
+    queryEnabled &&
+      !activeWorktree &&
+      !currentWorktree &&
+      !detectedWorktree &&
+      (messagesLoading || worktreesQuery.isLoading),
+  )
 
   const switchToWorktree = useCallback(
     (path: string) => {
@@ -617,16 +860,19 @@ export function useSessionActiveWorktree(params: {
     return {
       ...session,
       workspace: activeWorktree.path,
-      worktree_root_workspace: session.worktree_root_workspace || session.workspace || undefined,
+      worktree_root_workspace: session.worktree_root_workspace || resolvedMainWorkspace || session.workspace || undefined,
       worktree_branch: activeWorktree.branch || session.worktree_branch || undefined,
     }
-  }, [activeWorktree, session])
+  }, [activeWorktree, resolvedMainWorkspace, session])
 
   return {
     linkedWorktrees,
     linkedWorktreePaths,
+    currentWorktree,
+    resolvedMainWorkspace,
     detectedWorktree,
     activeWorktree,
+    worktreeDetecting,
     isSwitched: Boolean(activeWorktree),
     bannerDismissed,
     switchToWorktree,

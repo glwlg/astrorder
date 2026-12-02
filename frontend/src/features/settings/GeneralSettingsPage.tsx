@@ -52,10 +52,6 @@ export function GeneralSettingsPage() {
     setLoadingStartup(true)
     try {
       setStartup(await desktop.setStartupEnabled(enabled))
-      notifications.show({
-        color: 'teal',
-        message: enabled ? '已设置开机自动启动' : '已关闭开机自动启动',
-      })
     } catch (error) {
       notifications.show({
         color: 'red',
@@ -89,12 +85,7 @@ export function GeneralSettingsPage() {
           aria-label="全局工作模式"
           value={appProfile}
           onChange={(val) => {
-            const next = val as AppProfile
-            setAppProfile(next)
-            notifications.show({
-              color: 'teal',
-              message: next === 'office' ? '已切换至办公模式' : '已切换至研发模式',
-            })
+            setAppProfile(val as AppProfile)
           }}
           data={[
             { value: 'office', label: '办公模式' },

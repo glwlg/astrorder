@@ -1,0 +1,88 @@
+{
+  "schema_version": 1,
+  "id": "wechat-mp-secret",
+  "name": "微信公众号密钥与发布适配",
+  "version": "1.0.0",
+  "category": "office",
+  "description": "热插拔官方密钥适配插件：为密钥管理注入微信公众号 AppID/AppSecret 模板、stable_token 短期令牌代换规则、IP 白名单错误诊断与专才 Bot 零明文发布技能。",
+  "author": "Astrorder",
+  "icon": "key",
+  "default_enabled": false,
+  "permissions": [],
+  "backend": {
+    "type": "none"
+  },
+  "settings": {
+    "mode": "none"
+  },
+  "frontend": {
+    "mode": "esm",
+    "entry": "ui/entry.js",
+    "styles": [],
+    "sdk_version": "^1.0"
+  },
+  "contributes": {
+    "secret_providers": [
+      {
+        "id": "wechat-mp",
+        "name": "微信公众号（官方 API / SDK）",
+        "description": "安全托管 AppID 与 AppSecret；支持零明文代理上传素材/创建草稿，以及由星序代换 2 小时短期 stable_token 给官方 SDK 使用，AppSecret 永不暴露给 Agent。",
+        "icon": "key",
+        "default_slug": "wechat_mp",
+        "default_allowed_hosts": [
+          "api.weixin.qq.com"
+        ],
+        "fields": [
+          {
+            "key": "app_id",
+            "label": "AppID（开发者ID）",
+            "sensitive": false,
+            "env_name": "WECHAT_APP_ID",
+            "required": true,
+            "placeholder": "wx1234567890abcdef"
+          },
+          {
+            "key": "app_secret",
+            "label": "AppSecret（开发者密码）",
+            "sensitive": true,
+            "env_name": "WECHAT_APP_SECRET",
+            "required": true,
+            "placeholder": "32 位开发者密钥（本机加密存储）"
+          }
+        ],
+        "token_exchange": {
+          "url": "https://api.weixin.qq.com/cgi-bin/stable_token",
+          "method": "POST",
+          "content_type": "json",
+          "body_template": "{\"grant_type\":\"client_credential\",\"appid\":\"{{secret:app_id}}\",\"secret\":\"{{secret:app_secret}}\",\"force_refresh\":false}",
+          "token_path": "access_token",
+          "expires_in_path": "expires_in",
+          "inject_in": "query",
+          "inject_name": "access_token"
+        },
+        "error_hints": [
+          {
+            "match": "invalid ip\\s+([0-9a-fA-F:.]+)",
+            "hint": "请登录微信公众平台 → 设置与开发 → 基本配置 → IP 白名单，添加当前出口 IP：$1"
+          },
+          {
+            "match": "\"errcode\"\\s*:\\s*40013",
+            "hint": "AppID 格式或归属不正确，请核对微信公众平台基本配置中的 AppID。"
+          },
+          {
+            "match": "\"errcode\"\\s*:\\s*40125",
+            "hint": "AppSecret 无效或已被重置，请在微信公众平台重新生成并更新此密钥。"
+          },
+          {
+            "match": "\"errcode\"\\s*:\\s*40164",
+            "hint": "当前服务器出口 IP 未加入微信公众号 IP 白名单，请先在公众平台基本配置中添加白名单 IP。"
+          }
+        ],
+        "usage_examples": "# 方式 1（最安全 · 零明文代理，连 access_token 也不暴露）：\nastrorder-agent secrets http --alias {{alias}} --method POST \\\n  --url https://api.weixin.qq.com/cgi-bin/draft/add --auth token --body-file draft.json\n\n# 上传封面图 / 正文配图（multipart 零明文代理）：\nastrorder-agent secrets http --alias {{alias}} --method POST \\\n  --url https://api.weixin.qq.com/cgi-bin/material/add_material --query \"type=image\" \\\n  --auth token --multipart-file \"media=@cover.jpg\"\n\n# 方式 2（配合官方 SDK 如 wechatpy / silenceper/wechat，仅获取 2h 短期 token）：\nastrorder-agent secrets token --alias {{alias}}\n\n# 方式 3（本地反向代理基址，适配可配 API_BASE_URL 的 SDK）：\nastrorder-agent secrets gateway-url --alias {{alias}} --auth token"
+      }
+    ],
+    "agent_skills": [
+      "skills/wechat-mp-publish/SKILL.md"
+    ]
+  }
+}

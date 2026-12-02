@@ -13,6 +13,7 @@ import { isSqlFilePath, openSqlFileInDatabaseTool, useHasDatabaseTool } from '..
 import { ExportMenu } from '../../../office/export/ExportMenu'
 import { useIsOfficeExperience } from '../../../office/appProfile'
 import { useSidecarStore } from '../../sidecarStore'
+import { dispatchQuoteToComposer } from '../../../chat/composerEvents'
 import { MarkdownRefineView } from './MarkdownRefineView'
 import { RichDocumentEditor } from './RichDocumentEditor'
 
@@ -263,14 +264,10 @@ export function MonacoViewer({ artifact, session: sourceSession, onSave, onDirty
     const text = selected
       ? `参考 ${artifact.name || refLabel}：\n${quotedSelection}\n`
       : `参考 \`${refLabel}\` `
-    window.dispatchEvent(
-      new CustomEvent('astrorder:quote-to-composer', {
-        detail: { agentId: session?.agent_id || artifact.agentId, sessionId: session?.id || artifact.sessionId, text },
-      }),
-    )
-    notifications.show({
-      color: 'violet',
-      message: selected ? `已引用所选片段（${refLabel}）到输入框` : `已引用 ${refLabel} 到输入框`,
+    dispatchQuoteToComposer({
+      agentId: session?.agent_id || artifact.agentId,
+      sessionId: session?.id || artifact.sessionId,
+      text,
     })
   }
 

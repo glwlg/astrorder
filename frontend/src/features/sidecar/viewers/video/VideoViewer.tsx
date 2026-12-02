@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
 import { ActionIcon, Badge, Button, Checkbox, Group, Paper, Text, TextInput, Tooltip } from '@mantine/core'
 import { notifications } from '@mantine/notifications'
+import { dispatchQuoteToComposer } from '../../../chat/composerEvents'
 import {
   IconBookmarkPlus,
   IconCamera,
@@ -357,21 +358,11 @@ export function VideoViewer({ artifact, session, isActive = true, toolbarAction 
           files = [captured.file]
         }
       }
-      window.dispatchEvent(
-        new CustomEvent('astrorder:quote-to-composer', {
-          detail: {
-            agentId: artifact.agentId,
-            sessionId: artifact.sessionId,
-            text: quoteText,
-            files,
-          },
-        }),
-      )
-      notifications.show({
-        color: 'teal',
-        message: files
-          ? `已截取 ${tc} 画面并附带时间码填入对话框`
-          : `已引用时间码 ${tc} 到对话框`,
+      dispatchQuoteToComposer({
+        agentId: artifact.agentId,
+        sessionId: artifact.sessionId,
+        text: quoteText,
+        files,
       })
     } finally {
       setCapturing(false)
@@ -488,35 +479,22 @@ export function VideoViewer({ artifact, session, isActive = true, toolbarAction 
         if (reconstructed) files.push(reconstructed)
       }
     }
-    window.dispatchEvent(
-      new CustomEvent('astrorder:quote-to-composer', {
-        detail: {
-          agentId: artifact.agentId,
-          sessionId: artifact.sessionId,
-          text: summary,
-          files: files.length > 0 ? files : undefined,
-        },
-      }),
-    )
-    notifications.show({
-      color: 'teal',
-      message: `已汇总 ${notes.length} 条审片批注${files.length > 0 ? `及 ${files.length} 张截帧` : ''}到对话框`,
+    dispatchQuoteToComposer({
+      agentId: artifact.agentId,
+      sessionId: artifact.sessionId,
+      text: summary,
+      files: files.length > 0 ? files : undefined,
     })
   }
 
   const handleQuoteSubtitleCue = (cue: SubtitleCue) => {
     const label = subtitleFile?.name || artifact.name
     const text = `[${label} @ ${formatTimecode(cue.start)}–${formatTimecode(cue.end)}] “${cue.text}”\n修改建议：`
-    window.dispatchEvent(
-      new CustomEvent('astrorder:quote-to-composer', {
-        detail: {
-          agentId: artifact.agentId,
-          sessionId: artifact.sessionId,
-          text,
-        },
-      }),
-    )
-    notifications.show({ color: 'teal', message: `已引用第 ${cue.index} 句台词到对话框` })
+    dispatchQuoteToComposer({
+      agentId: artifact.agentId,
+      sessionId: artifact.sessionId,
+      text,
+    })
   }
 
   const handleOpenSiblingImage = (img: SiblingAsset) => {

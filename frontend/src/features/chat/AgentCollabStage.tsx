@@ -10,6 +10,7 @@ import {
 import {
   IconArrowUpRight,
   IconCoffee,
+  IconDeviceGamepad2,
   IconEyeOff,
   IconListDetails,
   IconPalette,
@@ -30,6 +31,7 @@ import {
 import { scopeKey } from '../../domain/semantics'
 import type { Agent, AgentKind, Message, Session, SessionSwarm, Task } from '../../domain/types'
 import { useAstrorderStore } from '../../state/store'
+import { BotArcadeModal } from './BotArcadeModal'
 import './agentCollabStage.css'
 
 export interface AgentCollabStageProps {
@@ -53,7 +55,7 @@ export interface AgentCollabStageProps {
   onOpenMultiReview?: () => void
 }
 
-type RobotModelKind =
+export type RobotModelKind =
   | 'antigravity'
   | 'codex'
   | 'hermes'
@@ -360,7 +362,7 @@ function robotSpriteUrl(kind: RobotModelKind, spriteState: RobotSpriteState): st
 
 function actorBoxSize(variant: ActorVariant): { w: number; h: number } {
   if (variant === 'boss') return { w: 156, h: 148 }
-  if (variant === 'peer') return { w: 144, h: 118 }
+  if (variant === 'peer') return { w: 144, h: 122 }
   return { w: 144, h: 132 }
 }
 
@@ -519,24 +521,189 @@ function isInsideZone(x: number, y: number, zone: RoamZone, pad = 10): boolean {
   )
 }
 
-function pickRandomWaypoint(
+export interface ActorRectSlot {
+  id: string
+  x: number
+  y: number
+  w: number
+  h: number
+  bounds: { minX: number; maxX: number; minY: number; maxY: number }
+  locked?: boolean
+}
+
+interface OccupiedBox {
+  x: number
+  y: number
+  w: number
+  h: number
+}
+
+const ACTOR_SEP_PAD = 12
+
+function boxesOverlap(
+  ax: number,
+  ay: number,
+  aw: number,
+  ah: number,
+  bx: number,
+  by: number,
+  bw: number,
+  bh: number,
+  pad = ACTOR_SEP_PAD,
+): boolean {
+  const dx = Math.abs(ax + aw * 0.5 - (bx + bw * 0.5))
+  const dy = Math.abs(ay + ah * 0.5 - (by + bh * 0.5))
+  return dx < (aw + bw) * 0.5 + pad && dy < (ah + bh) * 0.5 + pad
+}
+
+/**
+ * Multi-pass AABB separation that keeps every robot's full visual bounding box
+ * (speech bubble + 3D figurine + nameplate) clear of neighbors while remaining
+ * strictly inside each robot's allowed whitespace bounds.
+ */
+export function resolveActorOverlaps(
+  slots: ActorRectSlot[],
+  opts: { passes?: number; pad?: number; maxStep?: number } = {},
+): void {
+  const passes = opts.passes ?? 10
+  const pad = opts.pad ?? ACTOR_SEP_PAD
+  const maxStep = opts.maxStep ?? Number.POSITIVE_INFINITY
+
+  for (let pass = 0; pass < passes; pass += 1) {
+    let movedAny = false
+    for (let i = 0; i < slots.length; i += 1) {
+      for (let j = i + 1; j < slots.length; j += 1) {
+        const a = slots[i]
+        const b = slots[j]
+        if (a.locked && b.locked) continue
+
+        const dx = a.x + a.w * 0.5 - (b.x + b.w * 0.5)
+        const dy = a.y + a.h * 0.5 - (b.y + b.h * 0.5)
+        const reqX = (a.w + b.w) * 0.5 + pad
+        const reqY = (a.h + b.h) * 0.5 + pad
+        const penX = reqX - Math.abs(dx)
+        const penY = reqY - Math.abs(dy)
+        if (penX <= 0 || penY <= 0) continue
+
+        movedAny = true
+        // In narrow vertical whitespace corridors where two bots cannot stand side-by-side,
+        // always separate along Y so neither bot gets pinned against a corridor edge.
+        const combinedSpanX =
+          Math.max(a.bounds.maxX, b.bounds.maxX) - Math.min(a.bounds.minX, b.bounds.minX)
+        const canFitSideBySide = combinedSpanX >= reqX * 0.92
+        const pushVertically = !canFitSideBySide || penY <= penX
+
+        const weightA = a.locked ? 0 : b.locked ? 1 : 0.5
+        const weightB = b.locked ? 0 : a.locked ? 1 : 0.5
+
+        if (pushVertically) {
+          const dir = dy === 0 ? (i < j ? -1 : 1) : Math.sign(dy)
+          const totalPush = Math.min(penY + 1, maxStep)
+          const nextAY = a.y + dir * totalPush * weightA
+          const nextBY = b.y - dir * totalPush * weightB
+          const clampedAY = Math.min(Math.max(a.bounds.minY, nextAY), a.bounds.maxY)
+          const clampedBY = Math.min(Math.max(b.bounds.minY, nextBY), b.bounds.maxY)
+          const remA = nextAY - clampedAY
+          const remB = nextBY - clampedBY
+          a.y = Math.min(Math.max(a.bounds.minY, clampedAY - (a.locked ? 0 : remB)), a.bounds.maxY)
+          b.y = Math.min(Math.max(b.bounds.minY, clampedBY - (b.locked ? 0 : remA)), b.bounds.maxY)
+        } else {
+          const dir = dx === 0 ? (i < j ? -1 : 1) : Math.sign(dx)
+          const totalPush = Math.min(penX + 1, maxStep)
+          const nextAX = a.x + dir * totalPush * weightA
+          const nextBX = b.x - dir * totalPush * weightB
+          const clampedAX = Math.min(Math.max(a.bounds.minX, nextAX), a.bounds.maxX)
+          const clampedBX = Math.min(Math.max(b.bounds.minX, nextBX), b.bounds.maxX)
+          const remA = nextAX - clampedAX
+          const remB = nextBX - clampedBX
+          a.x = Math.min(Math.max(a.bounds.minX, clampedAX - (a.locked ? 0 : remB)), a.bounds.maxX)
+          b.x = Math.min(Math.max(b.bounds.minX, clampedBX - (b.locked ? 0 : remA)), b.bounds.maxX)
+        }
+      }
+    }
+    if (!movedAny) break
+  }
+}
+
+function pickClearWaypoint(
   bounds: { minX: number; maxX: number; minY: number; maxY: number },
+  boxW: number,
+  boxH: number,
   currentX: number,
   currentY: number,
+  obstacles: OccupiedBox[],
 ): { x: number; y: number } {
-  const spanX = Math.max(1, bounds.maxX - bounds.minX)
-  const spanY = Math.max(1, bounds.maxY - bounds.minY)
-  for (let attempt = 0; attempt < 5; attempt += 1) {
-    const x = bounds.minX + Math.random() * spanX
-    const y = bounds.minY + Math.random() * spanY
-    if (Math.hypot(x - currentX, y - currentY) >= 48) {
-      return { x, y }
+  const spanX = Math.max(0, bounds.maxX - bounds.minX)
+  const spanY = Math.max(0, bounds.maxY - bounds.minY)
+  const pad = ACTOR_SEP_PAD + 8
+
+  let bestPoint: { x: number; y: number } | null = null
+  let bestScore = -Number.POSITIVE_INFINITY
+
+  const evaluate = (x: number, y: number) => {
+    let minClearance = Number.POSITIVE_INFINITY
+    let overlapsAny = false
+    for (const obs of obstacles) {
+      const dx = Math.abs(x + boxW * 0.5 - (obs.x + obs.w * 0.5))
+      const dy = Math.abs(y + boxH * 0.5 - (obs.y + obs.h * 0.5))
+      const gapX = dx - ((boxW + obs.w) * 0.5 + pad)
+      const gapY = dy - ((boxH + obs.h) * 0.5 + pad)
+      const sep = Math.max(gapX, gapY)
+      if (gapX < 0 && gapY < 0) {
+        overlapsAny = true
+      }
+      if (sep < minClearance) {
+        minClearance = sep
+      }
+    }
+    const moveDist = Math.hypot(x - currentX, y - currentY)
+    const distBonus = moveDist >= 56 ? 24 : moveDist * 0.35
+    const score =
+      (overlapsAny ? -10_000 : 0) +
+      Math.min(Number.isFinite(minClearance) ? minClearance : 160, 160) +
+      distBonus
+    if (score > bestScore) {
+      bestScore = score
+      bestPoint = { x, y }
     }
   }
-  return {
-    x: bounds.minX + Math.random() * spanX,
-    y: bounds.minY + Math.random() * spanY,
+
+  // Random samples preserve playful organic strolling
+  for (let attempt = 0; attempt < 24; attempt += 1) {
+    evaluate(bounds.minX + Math.random() * spanX, bounds.minY + Math.random() * spanY)
   }
+  // Structured grid guarantees finding clear slots in narrow corridors
+  const rows = 6
+  const cols = spanX > 60 ? 3 : 1
+  for (let r = 0; r < rows; r += 1) {
+    const fy = r / (rows - 1)
+    for (let c = 0; c < cols; c += 1) {
+      const fx = cols === 1 ? 0.5 : c / (cols - 1)
+      evaluate(bounds.minX + spanX * fx, bounds.minY + spanY * fy)
+    }
+  }
+
+  return bestPoint ?? { x: bounds.minX + spanX * 0.5, y: bounds.minY + spanY * 0.5 }
+}
+
+function collectOtherObstacles(
+  entries: Array<{ unit: CollabUnit; variant: ActorVariant }>,
+  bodies: Map<string, RoamBody>,
+  selfId: string,
+  includeTargets = true,
+): OccupiedBox[] {
+  const obstacles: OccupiedBox[] = []
+  for (const entry of entries) {
+    if (entry.unit.id === selfId) continue
+    const other = bodies.get(entry.unit.id)
+    if (!other) continue
+    const { w, h } = actorBoxSize(entry.variant)
+    obstacles.push({ x: other.x, y: other.y, w, h })
+    if (includeTargets && Math.hypot(other.targetX - other.x, other.targetY - other.y) > 12) {
+      obstacles.push({ x: other.targetX, y: other.targetY, w, h })
+    }
+  }
+  return obstacles
 }
 
 export function AgentCollabStage({
@@ -568,6 +735,12 @@ export function AgentCollabStage({
   const [coffeeWave, setCoffeeWave] = useState(0)
   const [banter, setBanter] = useState<ActiveBanter | null>(null)
   const [openingId, setOpeningId] = useState<string | null>(null)
+  const [arcadeTarget, setArcadeTarget] = useState<{
+    id: string
+    name: string
+    agentLabel: string
+    modelKind: RobotModelKind
+  } | null>(null)
   const [roamPaused, setRoamPaused] = useState<boolean>(readStoredPaused)
   const [skinOverrides, setSkinOverrides] = useState<Record<string, RobotModelKind>>(readStoredSkins)
   const [stageGeom, setStageGeom] = useState<StageGeometry>(FALLBACK_STAGE_GEOMETRY)
@@ -748,19 +921,27 @@ export function AgentCollabStage({
       if (!activeIds.has(key)) bodies.delete(key)
     }
 
+    const layoutSlots: ActorRectSlot[] = []
+
     stageRoster.forEach(({ unit, variant }, idx) => {
       const { w: boxW, h: boxH } = actorBoxSize(variant)
       const existing = bodies.get(unit.id)
       const zone = chooseZoneForActor(stageGeom, boxW, boxH, idx, existing?.pinnedSide)
 
       if (!existing) {
-        // Spawn strictly inside open whitespace margins, nicely staggered vertically
+        // Spawn strictly inside open whitespace margins, avoiding already-placed bots
+        const obstacles = collectOtherObstacles(stageRoster, bodies, unit.id, false)
         const total = Math.max(1, stageRoster.length)
-        const fracY = total === 1 ? 0.34 : 0.14 + (idx / Math.max(1, total - 1)) * 0.68
-        const staggerX = total === 1 ? 0.5 : idx % 2 === 0 ? 0.62 : 0.28
-        const initX = zone.minX + (zone.maxX - zone.minX) * staggerX
-        const initY = zone.minY + (zone.maxY - zone.minY) * fracY
-        const nextWp = pickRandomWaypoint(zone, initX, initY)
+        const fracY = total === 1 ? 0.34 : 0.12 + (idx / Math.max(1, total - 1)) * 0.72
+        const staggerX = total === 1 ? 0.5 : idx % 2 === 0 ? 0.68 : 0.22
+        let initX = zone.minX + (zone.maxX - zone.minX) * staggerX
+        let initY = zone.minY + (zone.maxY - zone.minY) * fracY
+        if (obstacles.some((o) => boxesOverlap(initX, initY, boxW, boxH, o.x, o.y, o.w, o.h))) {
+          const clearSpot = pickClearWaypoint(zone, boxW, boxH, initX, initY, obstacles)
+          initX = clearSpot.x
+          initY = clearSpot.y
+        }
+        const nextWp = pickClearWaypoint(zone, boxW, boxH, initX, initY, obstacles)
         bodies.set(unit.id, {
           x: initX,
           y: initY,
@@ -781,10 +962,11 @@ export function AgentCollabStage({
           // If first real layout measurement or resize left a non-dragged bot over chat text, relocate into open whitespace!
           if (stageGeom.measured && existing.homeReturnSec === 0 && !isInsideZone(existing.x, existing.y, zone, 12)) {
             const relY = Math.min(1, Math.max(0, (existing.y - zone.minY) / Math.max(1, zone.maxY - zone.minY)))
-            const staggerX = stageRoster.length === 1 ? 0.5 : idx % 2 === 0 ? 0.62 : 0.28
+            const staggerX = stageRoster.length === 1 ? 0.5 : idx % 2 === 0 ? 0.68 : 0.22
             existing.x = zone.minX + (zone.maxX - zone.minX) * staggerX
             existing.y = zone.minY + (zone.maxY - zone.minY) * relY
-            const nextWp = pickRandomWaypoint(zone, existing.x, existing.y)
+            const obstacles = collectOtherObstacles(stageRoster, bodies, unit.id, false)
+            const nextWp = pickClearWaypoint(zone, boxW, boxH, existing.x, existing.y, obstacles)
             existing.targetX = nextWp.x
             existing.targetY = nextWp.y
             existing.facing = zone.side === 'right' ? -1 : 1
@@ -795,13 +977,43 @@ export function AgentCollabStage({
         }
       }
 
-      const el = actorElMapRef.current.get(unit.id)
       const body = bodies.get(unit.id)
+      if (body) {
+        const stayInsideWhitespace = body.homeReturnSec === 0 && isInsideZone(body.x, body.y, zone, 22)
+        layoutSlots.push({
+          id: unit.id,
+          x: body.x,
+          y: body.y,
+          w: boxW,
+          h: boxH,
+          bounds: stayInsideWhitespace
+            ? zone
+            : {
+                minX: 8,
+                maxX: Math.max(8, stageGeom.w - boxW - 8),
+                minY: 16,
+                maxY: Math.max(16, stageGeom.h - boxH - 64),
+              },
+          locked: body.dragging,
+        })
+      }
+    })
+
+    // Hard multi-pass AABB separation guarantees zero stacked bots right from frame 0
+    resolveActorOverlaps(layoutSlots, { passes: 12, pad: ACTOR_SEP_PAD })
+
+    for (const slot of layoutSlots) {
+      const body = bodies.get(slot.id)
+      const el = actorElMapRef.current.get(slot.id)
+      if (body) {
+        body.x = slot.x
+        body.y = slot.y
+      }
       if (el && body) {
         el.dataset.facing = body.facing === -1 ? 'left' : 'right'
         el.style.transform = `translate3d(${Math.round(body.x)}px, ${Math.round(body.y)}px, 0)`
       }
-    })
+    }
   }, [stageGeom, stageRoster])
 
   // Periodic playful mood rotation & occasional 2-bot comedic office banter
@@ -865,6 +1077,7 @@ export function AgentCollabStage({
       if (typeof document === 'undefined' || !document.hidden) {
         const bodies = bodiesRef.current
         const entries = stageRoster
+        const liveSlots: ActorRectSlot[] = []
 
         for (let i = 0; i < entries.length; i += 1) {
           const { unit, variant } = entries[i]
@@ -872,29 +1085,55 @@ export function AgentCollabStage({
           const el = actorElMapRef.current.get(unit.id)
           if (!body || !el) continue
 
+          const { w: boxW, h: boxH } = actorBoxSize(variant)
+          const zone = chooseZoneForActor(stageGeom, boxW, boxH, i, body.pinnedSide)
+          body.zoneSide = zone.side
+          const stayInsideWhitespace =
+            body.homeReturnSec === 0 && isInsideZone(body.x, body.y, zone, 22)
+          const bounds = stayInsideWhitespace
+            ? zone
+            : {
+                minX: 8,
+                maxX: Math.max(8, stageGeom.w - boxW - 8),
+                minY: 16,
+                maxY: Math.max(16, stageGeom.h - boxH - 64),
+              }
+
           if (body.dragging) {
-            el.dataset.moving = 'false'
-            el.style.transform = `translate3d(${Math.round(body.x)}px, ${Math.round(body.y)}px, 0)`
+            body.moving = false
+            liveSlots.push({
+              id: unit.id,
+              x: body.x,
+              y: body.y,
+              w: boxW,
+              h: boxH,
+              bounds,
+              locked: true,
+            })
             continue
           }
 
           // Freeze selected bot politely so the mini-card stays rock-steady
           if (selectedId === unit.id) {
             body.moving = false
-            el.dataset.moving = 'false'
+            liveSlots.push({
+              id: unit.id,
+              x: body.x,
+              y: body.y,
+              w: boxW,
+              h: boxH,
+              bounds,
+              locked: true,
+            })
             continue
           }
 
-          const { w: boxW, h: boxH } = actorBoxSize(variant)
-          const zone = chooseZoneForActor(stageGeom, boxW, boxH, i, body.pinnedSide)
-          body.zoneSide = zone.side
-
-          // If a delicious treat is dropped, rush right over to grab it!
+          // If a delicious treat is dropped, rush over and form a neat ring around it
           if (treat) {
             const offsetAngle = (i / Math.max(1, entries.length)) * Math.PI * 2
-            const ringR = entries.length > 1 ? 30 : 4
+            const ringR = entries.length > 1 ? Math.max(86, boxW * 0.64) : 4
             const rawGoalX = treat.x - boxW * 0.5 + Math.cos(offsetAngle) * ringR
-            const rawGoalY = treat.y - boxH * 0.56 + Math.sin(offsetAngle) * ringR * 0.55
+            const rawGoalY = treat.y - boxH * 0.54 + Math.sin(offsetAngle) * ringR * 0.85
             const goalX =
               zone.clear && isInsideZone(treat.x - boxW * 0.5, treat.y - boxH * 0.5, zone, 48)
                 ? Math.min(Math.max(zone.minX, rawGoalX), zone.maxX)
@@ -903,7 +1142,7 @@ export function AgentCollabStage({
             const dx = goalX - body.x
             const dy = goalY - body.y
             const dist = Math.hypot(dx, dy)
-            if (dist > 8) {
+            if (dist > 14) {
               const chaseSpeed = 108
               const stepDist = Math.min(dist, chaseSpeed * dt)
               body.x += (dx / dist) * stepDist
@@ -919,7 +1158,8 @@ export function AgentCollabStage({
             if (body.homeReturnSec > 0) {
               body.homeReturnSec = Math.max(0, body.homeReturnSec - dt)
               if (body.homeReturnSec === 0) {
-                const wp = pickRandomWaypoint(zone, body.x, body.y)
+                const obstacles = collectOtherObstacles(entries, bodies, unit.id)
+                const wp = pickClearWaypoint(zone, boxW, boxH, body.x, body.y, obstacles)
                 body.targetX = wp.x
                 body.targetY = wp.y
                 body.waitSec = 0
@@ -930,26 +1170,50 @@ export function AgentCollabStage({
               body.waitSec = Math.max(0, body.waitSec - dt)
               body.moving = false
               if (body.waitSec === 0) {
-                const wp = pickRandomWaypoint(zone, body.x, body.y)
+                const obstacles = collectOtherObstacles(entries, bodies, unit.id)
+                const wp = pickClearWaypoint(zone, boxW, boxH, body.x, body.y, obstacles)
                 body.targetX = wp.x
                 body.targetY = wp.y
               }
             } else {
-              // Soft personal-space repulsion so bots never stack awkwardly
+              // If another bot now occupies our planned destination, immediately pick a clear one
+              const currentObstacles = collectOtherObstacles(entries, bodies, unit.id, false)
+              if (
+                currentObstacles.some((obs) =>
+                  boxesOverlap(body.targetX, body.targetY, boxW, boxH, obs.x, obs.y, obs.w, obs.h, ACTOR_SEP_PAD),
+                )
+              ) {
+                const wp = pickClearWaypoint(
+                  zone,
+                  boxW,
+                  boxH,
+                  body.x,
+                  body.y,
+                  collectOtherObstacles(entries, bodies, unit.id, true),
+                )
+                body.targetX = wp.x
+                body.targetY = wp.y
+              }
+
+              // Box-aware personal-space steering so strolling bots gracefully detour around buddies
               let repX = 0
               let repY = 0
-              for (let j = 0; j < entries.length; j += 1) {
-                if (i === j) continue
-                const other = bodies.get(entries[j].unit.id)
-                if (!other) continue
-                const ox = body.x - other.x
-                const oy = body.y - other.y
-                const od = Math.hypot(ox, oy)
-                const minSep = 84
-                if (od > 0.5 && od < minSep) {
-                  const push = ((minSep - od) / minSep) * 26
-                  repX += (ox / od) * push
-                  repY += (oy / od) * push
+              const steerPad = ACTOR_SEP_PAD + 20
+              for (const obs of currentObstacles) {
+                const cx = body.x + boxW * 0.5 - (obs.x + obs.w * 0.5)
+                const cy = body.y + boxH * 0.5 - (obs.y + obs.h * 0.5)
+                const reqX = (boxW + obs.w) * 0.5 + steerPad
+                const reqY = (boxH + obs.h) * 0.5 + steerPad
+                const penX = reqX - Math.abs(cx)
+                const penY = reqY - Math.abs(cy)
+                if (penX > 0 && penY > 0) {
+                  const strength = Math.min(1, Math.min(penX / reqX, penY / reqY) * 2.4)
+                  const push = 46 * strength
+                  if (penY <= penX) {
+                    repY += (cy === 0 ? (i % 2 === 0 ? -1 : 1) : Math.sign(cy)) * push
+                  } else {
+                    repX += (cx === 0 ? (i % 2 === 0 ? -1 : 1) : Math.sign(cx)) * push
+                  }
                 }
               }
 
@@ -966,19 +1230,9 @@ export function AgentCollabStage({
               } else {
                 const vx = (dx / dist) * body.speed + repX
                 const vy = (dy / dist) * body.speed + repY
-                const stayInsideWhitespace =
-                  body.homeReturnSec === 0 && isInsideZone(body.x, body.y, zone, 22)
-                const clampMinX = stayInsideWhitespace ? zone.minX : 8
-                const clampMaxX = stayInsideWhitespace
-                  ? zone.maxX
-                  : Math.max(8, stageGeom.w - boxW - 8)
-                const clampMinY = stayInsideWhitespace ? zone.minY : 16
-                const clampMaxY = stayInsideWhitespace
-                  ? zone.maxY
-                  : Math.max(16, stageGeom.h - boxH - 64)
 
-                body.x = Math.min(Math.max(clampMinX, body.x + vx * dt), clampMaxX)
-                body.y = Math.min(Math.max(clampMinY, body.y + vy * dt), clampMaxY)
+                body.x = Math.min(Math.max(bounds.minX, body.x + vx * dt), bounds.maxX)
+                body.y = Math.min(Math.max(bounds.minY, body.y + vy * dt), bounds.maxY)
                 body.moving = true
                 if (Math.abs(vx) > 3) {
                   body.facing = vx < 0 ? -1 : 1
@@ -987,6 +1241,34 @@ export function AgentCollabStage({
             }
           }
 
+          liveSlots.push({
+            id: unit.id,
+            x: body.x,
+            y: body.y,
+            w: boxW,
+            h: boxH,
+            bounds,
+            locked: false,
+          })
+        }
+
+        // Smooth velocity-limited AABB relaxation runs EVERY frame (even for resting bots & treat gathers)
+        resolveActorOverlaps(liveSlots, {
+          passes: 4,
+          pad: ACTOR_SEP_PAD,
+          maxStep: Math.max(10, 220 * dt),
+        })
+
+        for (const slot of liveSlots) {
+          const body = bodies.get(slot.id)
+          const el = actorElMapRef.current.get(slot.id)
+          if (!body || !el) continue
+          const shifted = Math.hypot(slot.x - body.x, slot.y - body.y)
+          body.x = slot.x
+          body.y = slot.y
+          if (!body.dragging && selectedId !== slot.id && shifted > 0.4) {
+            body.moving = true
+          }
           el.dataset.moving = body.moving ? 'true' : 'false'
           el.dataset.facing = body.facing === -1 ? 'left' : 'right'
           el.style.transform = `translate3d(${Math.round(body.x)}px, ${Math.round(body.y)}px, 0)`
@@ -1514,6 +1796,23 @@ export function AgentCollabStage({
             )}
             <button
               type="button"
+              className="acs-pill-btn is-primary"
+              onClick={() => {
+                setArcadeTarget({
+                  id: selectedUnit.id,
+                  name: selectedUnit.name,
+                  agentLabel: selectedUnit.agentLabel,
+                  modelKind: roomModels[selectedUnit.id] || resolveRobotModelKind(selectedUnit.agentKind),
+                })
+                setSelectedId(null)
+              }}
+              title="和这个小机器人来一盘五子棋 / 井字棋 / 四子棋 / 猜拳摸摸鱼"
+            >
+              <IconDeviceGamepad2 size={13} aria-hidden="true" />
+              <span>来一盘</span>
+            </button>
+            <button
+              type="button"
               className="acs-pill-btn"
               onClick={() => handleCycleSkin(selectedUnit)}
               title={`当前形象：${ROBOT_MODEL_LABELS[roomModels[selectedUnit.id] || resolveRobotModelKind(selectedUnit.agentKind)]}（点击切换下一款）`}
@@ -1602,6 +1901,25 @@ export function AgentCollabStage({
           <IconEyeOff size={13} aria-hidden="true" />
         </button>
       </div>
+
+      {/* Tabletop Braun ET66 mini-game modal against the clicked robot */}
+      {arcadeTarget && (
+        <BotArcadeModal
+          botName={arcadeTarget.name}
+          botAgentLabel={arcadeTarget.agentLabel}
+          botState={allUnits.find((u) => u.id === arcadeTarget.id)?.state ?? 'done'}
+          modelKind={roomModels[arcadeTarget.id] || arcadeTarget.modelKind}
+          onClose={() => {
+            const finishedId = arcadeTarget.id
+            setArcadeTarget(null)
+            setPokedId(finishedId)
+            if (pokeTimerRef.current) window.clearTimeout(pokeTimerRef.current)
+            pokeTimerRef.current = window.setTimeout(() => {
+              setPokedId((curr) => (curr === finishedId ? null : curr))
+            }, 1400)
+          }}
+        />
+      )}
     </div>
   )
 }

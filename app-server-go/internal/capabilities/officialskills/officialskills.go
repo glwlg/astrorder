@@ -26,6 +26,9 @@ var workspaceSkillMD []byte
 //go:embed astrorder-monitor/SKILL.md
 var monitorSkillMD []byte
 
+//go:embed astrorder-secrets/SKILL.md
+var secretsSkillMD []byte
+
 type OfficialSkill struct {
 	Name                  string   `json:"name"`
 	DisplayName           string   `json:"display_name"`
@@ -122,6 +125,20 @@ var officialCatalog = []OfficialSkill{
 		Agent:                 "astrorder",
 		Agents:                []string{},
 		Content:               string(monitorSkillMD),
+		RequiresCallerBinding: true,
+		RequiresCLI:           true,
+		SupportedAgents:       []string{"codex", "hermes", "grok", "antigravity"},
+	},
+	{
+		Name:                  "astrorder-secrets",
+		DisplayName:           "密钥安全代理",
+		Description:           "专才 Bot 零明文密钥代理、通用短期令牌代换与受控执行 (secrets.*)",
+		Category:              "astrorder",
+		Source:                "astrorder",
+		Scope:                 "builtin",
+		Agent:                 "astrorder",
+		Agents:                []string{},
+		Content:               string(secretsSkillMD),
 		RequiresCallerBinding: true,
 		RequiresCLI:           true,
 		SupportedAgents:       []string{"codex", "hermes", "grok", "antigravity"},

@@ -1788,6 +1788,9 @@ func (s *Service) handleNotificationEvent(ctx context.Context, ev *store.Event) 
 	}
 
 	// 2. Global proactive notification forwarding (when opted in).
+	if skip, _ := data["skip_im_forward"].(bool); skip {
+		return
+	}
 	shouldPush := (kind == "approval_pending" && policy.ForwardApprovals) ||
 		(kind == "task_completed" && policy.ForwardCompletions) ||
 		(kind == "task_failed" && policy.ForwardFailures)
@@ -2153,6 +2156,7 @@ func (s *Service) deliverToChannel(
 				out.Queued = true
 				out.Message = "已暂存至微信待发队列（有效期 10 分钟），在微信向机器人发送任意消息后将自动补发"
 				out.Error = sendErr.Error()
+				s.logger.Warn("imbridge outbound queued (wechat context missing/expired)", "channel", ch, "target", target, "kind", kind, "error", sendErr)
 				s.appendLog(MessageLogEntry{
 					Direction: "outbound",
 					Channel:   ch,
@@ -2209,6 +2213,7 @@ func (s *Service) deliverToChannel(
 	}
 
 	if sendErr != nil {
+		s.logger.Warn("imbridge outbound delivery failed", "channel", ch, "target", target, "kind", kind, "error", sendErr)
 		out.Error = sendErr.Error()
 		s.appendLog(MessageLogEntry{
 			Direction: "outbound",
@@ -2222,6 +2227,7 @@ func (s *Service) deliverToChannel(
 		return out, sendErr
 	}
 
+	s.logger.Info("imbridge outbound delivery ok", "channel", ch, "target", target, "kind", kind)
 	out.OK = true
 	out.Message = "发送成功"
 	s.touchChannelActivity(ch)

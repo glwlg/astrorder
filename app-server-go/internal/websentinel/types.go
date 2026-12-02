@@ -1,0 +1,317 @@
+package websentinel
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+
+	"astrorder.dev/app-server/internal/imbridge"
+	"astrorder.dev/app-server/internal/settingsapi"
+	"astrorder.dev/app-server/internal/store"
+)
+
+const (
+	PluginID     = "web-sentinel"
+	PagePath     = "/web-sentinel"
+	BridgePrefix = "/api/v1/web-sentinel/bridge"
+
+	kvEventsKey         = "events_v1"
+	kvTokenMetaKey      = "token_meta_v1"
+	secretPairingToken  = "pairing_token_v1"
+	secretPairingHash   = "pairing_token_hash_v1"
+	maxPersistedEvents  = 200
+	maxScreenshotBytes  = 8 << 20 // 8 MiB
+	maxEventBodyBytes   = 12 << 20
+)
+
+var (
+	ErrDisabled     = errors.New("web-sentinel plugin is disabled")
+	ErrUnauthorized = errors.New("invalid web-sentinel pairing token")
+	ErrInvalid      = errors.New("invalid web-sentinel request")
+)
+
+// SessionSubmitter submits a message with optional attachments to an existing Astrorder session.
+type SessionSubmitter func(ctx context.Context, payload map[string]any) (map[string]any, error)
+
+// SessionSpawner creates a new Astrorder Agent session with an initial prompt.
+type SessionSpawner func(ctx context.Context, req SpawnSessionRequest) (*SpawnSessionResult, error)
+
+// AttachmentSaver saves binary data (such as a screenshot PNG) into Astrorder's attachment store.
+type AttachmentSaver func(ctx context.Context, fileName, mediaType string, data []byte) (map[string]any, error)
+
+// EventPublisher publishes real-time events into Astrorder's EventHub.
+type EventPublisher interface {
+	Publish(ctx context.Context, eventType string, data map[string]any) error
+}
+
+// IMSender pushes text or image messages to connected WeChat/DingTalk/Telegram channels.
+type IMSender interface {
+	Send(ctx context.Context, req imbridge.SendRequest) (*imbridge.SendResult, error)
+	ShareTargets(ctx context.Context) []imbridge.ShareTarget
+}
+
+// BotDispatcher lists and invokes Astrorder specialist Bots.
+type BotDispatcher interface {
+	ListBots(ctx context.Context) ([]BotTarget, error)
+	DispatchBot(ctx context.Context, bot, prompt, title string) (*BotDispatchResult, error)
+}
+
+// PluginBotInfo describes the builtin specialist Bot injected by this plugin.
+type PluginBotInfo struct {
+	ID               string `json:"id"`
+	Slug             string `json:"slug"`
+	Name             string `json:"name"`
+	Description      string `json:"description,omitempty"`
+	Workspace        string `json:"workspace"`
+	DefaultWorkspace string `json:"default_workspace,omitempty"`
+	DefaultAgentID   string `json:"default_agent_id,omitempty"`
+}
+
+// PluginBotController reads and updates the workspace of a plugin-injected Bot.
+type PluginBotController interface {
+	GetPluginBot(ctx context.Context, pluginID string) (*PluginBotInfo, error)
+	UpdatePluginBotWorkspace(ctx context.Context, pluginID, newWorkspace, fallbackAgentsMD string) (*PluginBotInfo, error)
+}
+
+// TodoCreator creates a personal/office todo item inside Astrorder's Action Inbox.
+type TodoCreator func(ctx context.Context, input settingsapi.OfficeTodoItem) (settingsapi.OfficeTodoItem, error)
+
+// SpawnSessionRequest describes a programmatic new-session spawn triggered by a browser event.
+type SpawnSessionRequest struct {
+	OperationID string
+	AgentID     string
+	Title       string
+	Workspace   string
+	Prompt      string
+}
+
+// SpawnSessionResult holds the created session metadata.
+type SpawnSessionResult struct {
+	SessionID  string
+	AgentID    string
+	SessionKey string
+	Workspace  string
+}
+
+// BotDispatchResult holds the session created by invoking a Bot.
+type BotDispatchResult struct {
+	BotID      string
+	BotName    string
+	SessionKey string
+	SessionID  string
+	AgentID    string
+}
+
+// Options configures the builtin Web Sentinel plugin service.
+type Options struct {
+	Store            *store.Store
+	SessionSubmit    SessionSubmitter
+	SessionSpawner   SessionSpawner
+	AttachmentSaver  AttachmentSaver
+	EventPub         EventPublisher
+	IM               IMSender
+	BotDispatcher    BotDispatcher
+	BotController    PluginBotController
+	TodoCreator      TodoCreator
+	DefaultWorkspace string
+	ServerURL        string
+	ExtensionDistDir string
+	Logger           *slog.Logger
+}
+
+// EventDiff summarizes what changed on a monitored webpage or API response.
+type EventDiff struct {
+	Before        string   `json:"before,omitempty"`
+	After         string   `json:"after,omitempty"`
+	AddedItems    []string `json:"added_items,omitempty"`
+	RemovedItems  []string `json:"removed_items,omitempty"`
+	NumericBefore *float64 `json:"numeric_before,omitempty"`
+	NumericAfter  *float64 `json:"numeric_after,omitempty"`
+	NumericDelta  *float64 `json:"numeric_delta,omitempty"`
+	Summary       string   `json:"summary,omitempty"`
+}
+
+// AgentActionSpec configures submitting to an existing session, spawning a new session, or invoking a Bot.
+type AgentActionSpec struct {
+	Enabled          bool   `json:"enabled"`
+	Mode             string `json:"mode,omitempty"` // existing | new_session | bot
+	SessionKey       string `json:"session_key,omitempty"`
+	AgentID          string `json:"agent_id,omitempty"`
+	Workspace        string `json:"workspace,omitempty"`
+	Bot              string `json:"bot,omitempty"`
+	SessionTitle     string `json:"session_title,omitempty"`
+	PromptTemplate   string `json:"prompt_template,omitempty"`
+	AttachScreenshot bool   `json:"attach_screenshot,omitempty"`
+}
+
+// TodoActionSpec configures creating a personal todo inside Action Inbox ("待我决策").
+type TodoActionSpec struct {
+	Enabled       bool   `json:"enabled"`
+	TitleTemplate string `json:"title_template,omitempty"`
+	Priority      string `json:"priority,omitempty"` // high | medium | low
+	DueToday      bool   `json:"due_today,omitempty"`
+	Owner         string `json:"owner,omitempty"`
+	ProjectKey    string `json:"project_key,omitempty"`
+}
+
+// DynamicIslandActionSpec configures pushing a real-time Dynamic Island / OS notification.
+type DynamicIslandActionSpec struct {
+	Enabled         bool   `json:"enabled"`
+	Kind            string `json:"kind,omitempty"` // approval_pending | task_completed | task_failed
+	TitleTemplate   string `json:"title_template,omitempty"`
+	MessageTemplate string `json:"message_template,omitempty"`
+}
+
+// IMActionSpec configures forwarding an alert & optional screenshot to WeChat/DingTalk/Telegram.
+type IMActionSpec struct {
+	Enabled         bool   `json:"enabled"`
+	Channel         string `json:"channel,omitempty"` // "" | wechat | dingtalk | telegram | all
+	Target          string `json:"target,omitempty"`
+	MessageTemplate string `json:"message_template,omitempty"`
+	SendScreenshot  bool   `json:"send_screenshot,omitempty"`
+}
+
+// ActionSpec groups all Astrorder-side actions requested for a captured event.
+type ActionSpec struct {
+	Agent         *AgentActionSpec         `json:"agent,omitempty"`
+	Todo          *TodoActionSpec          `json:"todo,omitempty"`
+	DynamicIsland *DynamicIslandActionSpec `json:"dynamic_island,omitempty"`
+	IM            *IMActionSpec            `json:"im,omitempty"`
+}
+
+// IngestEventRequest is submitted by the Chrome/Edge extension to POST /api/v1/web-sentinel/bridge/events.
+type IngestEventRequest struct {
+	RuleID           string            `json:"rule_id,omitempty"`
+	RuleName         string            `json:"rule_name,omitempty"`
+	Source           string            `json:"source,omitempty"` // dom | xhr | scheduled | clip | auth_expired | test
+	PageURL          string            `json:"page_url,omitempty"`
+	PageTitle        string            `json:"page_title,omitempty"`
+	Selector         string            `json:"selector,omitempty"`
+	MatchedCount     int               `json:"matched_count,omitempty"`
+	Diff             EventDiff         `json:"diff,omitempty"`
+	Fields           map[string]string `json:"fields,omitempty"`
+	RawText          string            `json:"raw_text,omitempty"`
+	ScreenshotBase64 string            `json:"screenshot_base64,omitempty"`
+	DataFileName     string            `json:"data_file_name,omitempty"`
+	DataFileType     string            `json:"data_file_type,omitempty"`
+	DataFileContent  string            `json:"data_file_content,omitempty"`
+	ScrapeRows       int               `json:"scrape_rows,omitempty"`
+	ScrapePages      int               `json:"scrape_pages,omitempty"`
+	AuthExpired      bool              `json:"auth_expired,omitempty"`
+	Fingerprint      string            `json:"fingerprint,omitempty"`
+	Timestamp        string            `json:"timestamp,omitempty"`
+	Actions          ActionSpec        `json:"actions,omitempty"`
+}
+
+// ActionOutcome records the execution result of one requested downstream action.
+type ActionOutcome struct {
+	Kind         string `json:"kind"` // agent | todo | dynamic_island | im
+	Status       string `json:"status"` // ok | skipped | error
+	Detail       string `json:"detail,omitempty"`
+	SessionKey   string `json:"session_key,omitempty"`
+	TodoID       string `json:"todo_id,omitempty"`
+	AttachmentID string `json:"attachment_id,omitempty"`
+	Error        string `json:"error,omitempty"`
+}
+
+// EventRecord is a persisted capture/trigger record shown in Astrorder's Web Sentinel timeline.
+type EventRecord struct {
+	ID            string            `json:"id"`
+	RuleID        string            `json:"rule_id,omitempty"`
+	RuleName      string            `json:"rule_name"`
+	Source        string            `json:"source"`
+	PageURL       string            `json:"page_url,omitempty"`
+	PageTitle     string            `json:"page_title,omitempty"`
+	Summary       string            `json:"summary"`
+	Diff          EventDiff         `json:"diff,omitempty"`
+	Fields        map[string]string `json:"fields,omitempty"`
+	AuthExpired   bool              `json:"auth_expired,omitempty"`
+	AttachmentID  string            `json:"attachment_id,omitempty"`
+	ScreenshotURL string            `json:"screenshot_url,omitempty"`
+	DataFileID    string            `json:"data_file_id,omitempty"`
+	DataFileName  string            `json:"data_file_name,omitempty"`
+	DataFileURL   string            `json:"data_file_url,omitempty"`
+	ScrapeRows    int               `json:"scrape_rows,omitempty"`
+	ScrapePages   int               `json:"scrape_pages,omitempty"`
+	Actions       []ActionOutcome   `json:"actions,omitempty"`
+	Timestamp     string            `json:"timestamp"`
+}
+
+// Stats aggregates recent Web Sentinel activity metrics.
+type Stats struct {
+	TotalEvents  int `json:"total_events"`
+	TodayEvents  int `json:"today_events"`
+	AuthAlerts   int `json:"auth_alerts"`
+	AgentRuns    int `json:"agent_runs"`
+	TodosCreated int `json:"todos_created"`
+	IMPushes     int `json:"im_pushes"`
+}
+
+// Overview is returned by GET /api/v1/ext/web-sentinel/overview.
+type Overview struct {
+	PluginEnabled         bool          `json:"plugin_enabled"`
+	TokenConfigured       bool          `json:"token_configured"`
+	TokenPreview          string        `json:"token_preview,omitempty"`
+	TokenCreatedAt        string        `json:"token_created_at,omitempty"`
+	ServerURL             string              `json:"server_url,omitempty"`
+	BridgeBasePath        string              `json:"bridge_base_path"`
+	ExtensionUnpackedPath string              `json:"extension_unpacked_path,omitempty"`
+	ExtensionZipReady     bool                `json:"extension_zip_ready"`
+	ExtensionOnline       bool                `json:"extension_online"`
+	ExtensionLastSeen     string              `json:"extension_last_seen,omitempty"`
+	ExtensionTabs         []BrowserTabSummary `json:"extension_tabs,omitempty"`
+	TrackedSeriesCount    int                 `json:"tracked_series_count"`
+	Bot                   *PluginBotInfo      `json:"bot,omitempty"`
+	Stats                 Stats               `json:"stats"`
+	RecentEvents          []EventRecord       `json:"recent_events"`
+}
+
+// AgentTarget describes an Astrorder Agent selectable from the browser extension.
+type AgentTarget struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Kind      string `json:"kind,omitempty"`
+	Workspace string `json:"workspace,omitempty"`
+}
+
+// SessionTarget describes an existing Astrorder session selectable from the browser extension.
+type SessionTarget struct {
+	Key       string `json:"key"`
+	AgentID   string `json:"agent_id"`
+	SessionID string `json:"session_id"`
+	Title     string `json:"title"`
+	Workspace string `json:"workspace,omitempty"`
+	UpdatedAt string `json:"updated_at,omitempty"`
+}
+
+// BotTarget describes a specialist Bot selectable from the browser extension.
+type BotTarget struct {
+	ID          string `json:"id"`
+	Slug        string `json:"slug,omitempty"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	Workspace   string `json:"workspace,omitempty"`
+}
+
+// IMChannelTarget describes a connected IM channel selectable from the browser extension.
+type IMChannelTarget struct {
+	Channel       string `json:"channel"`
+	Label         string `json:"label"`
+	Ready         bool   `json:"ready"`
+	State         string `json:"state"`
+	DefaultTarget string `json:"default_target,omitempty"`
+}
+
+// TargetsResponse is returned by GET /api/v1/web-sentinel/bridge/targets.
+type TargetsResponse struct {
+	DefaultWorkspace string            `json:"default_workspace,omitempty"`
+	Agents           []AgentTarget     `json:"agents"`
+	Sessions         []SessionTarget   `json:"sessions"`
+	Bots             []BotTarget       `json:"bots"`
+	IMChannels       []IMChannelTarget `json:"im_channels"`
+}
+
+type tokenMeta struct {
+	Preview   string `json:"preview"`
+	CreatedAt string `json:"created_at"`
+}

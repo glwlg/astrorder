@@ -1,6 +1,5 @@
 import { useCallback, useState, type MouseEvent } from 'react'
 import { ActionIcon, Alert, Badge, Button, Group, Loader, Modal, NumberInput, Stack, Text, Textarea, Tooltip } from '@mantine/core'
-import { notifications } from '@mantine/notifications'
 import { IconArrowBackUp, IconArrowUpLeft, IconCheck, IconMessagePlus, IconPointer, IconRefresh, IconRestore } from '@tabler/icons-react'
 import { api, type BrowserSnapshot } from '../../../../api/client'
 import { addDesignToDraft, cssColorToHex, designProperties, type DesignProperty } from './browserDesign'
@@ -53,7 +52,6 @@ export function BrowserDesignPanel({ agentId, sessionId, targetId, snapshot: ini
       if (!response || (response.state.changes.length === 0 && !(response.state.selected && note.trim()))) return
       await addDesignToDraft(agentId, sessionId, response, note)
       setAdded(true)
-      notifications.show({ message: '标注截图和说明已加入当前对话', color: 'teal' })
       onClose()
     } catch (value) {
       setLocalError(value instanceof Error ? value.message : '加入对话失败')

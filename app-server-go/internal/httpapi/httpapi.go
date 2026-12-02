@@ -62,7 +62,9 @@ import (
 	"astrorder.dev/app-server/internal/office"
 	"astrorder.dev/app-server/internal/pluginhost"
 	"astrorder.dev/app-server/internal/preferences"
+	"astrorder.dev/app-server/internal/secrets"
 	"astrorder.dev/app-server/internal/sessions"
+	"astrorder.dev/app-server/internal/websentinel"
 	"astrorder.dev/app-server/internal/settingsapi"
 	"astrorder.dev/app-server/internal/store"
 	"astrorder.dev/app-server/internal/targetfs"
@@ -158,6 +160,7 @@ type Options struct {
 	DbxPlugin        http.Handler
 	Office           http.Handler
 	Bots               http.Handler
+	Secrets            http.Handler
 	PluginHost         *pluginhost.Manager
 	OfficialPluginsDir string
 	HostBaseURL        string
@@ -210,9 +213,11 @@ type api struct {
 	dbxPlugin       http.Handler
 	office          http.Handler
 	bots            http.Handler
+	secrets         http.Handler
 	pluginHost      http.Handler
 	pluginCloser    *pluginHostCloser
 	pluginGate      *PluginGate
+	webSentinel     *websentinel.Service
 	gitlab          http.Handler
 	learning        http.Handler
 	digest          http.Handler
@@ -660,6 +665,55 @@ func NewHandlerChecked(options Options) (http.Handler, error) {
 		botsHandler = botSvc
 	}
 
+	secretsHandler := options.Secrets
+	if secretsHandler == nil && options.Store != nil {
+		secretsDataDir := ""
+		if strings.TrimSpace(options.Config.DatabasePath) != "" {
+			secretsDataDir = filepath.Dir(options.Config.DatabasePath)
+		}
+		var botLookup secrets.BotLookup
+		if botSvc, ok := botsHandler.(*bots.Service); ok && botSvc != nil {
+			botLookup = func(ctx context.Context) ([]secrets.BotRef, error) {
+				profiles, err := botSvc.ListProfiles(ctx)
+				if err != nil {
+					return nil, err
+				}
+				refs := make([]secrets.BotRef, 0, len(profiles))
+				for _, p := range profiles {
+					bindings := make([]secrets.BotBinding, 0, len(p.SecretBindings))
+					for _, b := range p.SecretBindings {
+						bindings = append(bindings, secrets.BotBinding{
+							SecretID:     b.SecretID,
+							Alias:        b.Alias,
+							AllowEnvExec: b.AllowEnvExec,
+							EnvMap:       b.EnvMap,
+						})
+					}
+					refs = append(refs, secrets.BotRef{
+						ID:             p.ID,
+						Slug:           p.Slug,
+						Name:           p.Name,
+						Workspace:      p.Workspace,
+						ConnectionID:   p.ConnectionID,
+						SecretBindings: bindings,
+					})
+				}
+				return refs, nil
+			}
+		}
+		localHostBase := normalizeLoopbackHostBaseURL(options.HostBaseURL, options.Config.Listen)
+		secretSvc := secrets.NewService(secrets.Options{
+			DataDir:      secretsDataDir,
+			Authorizer:   authenticator,
+			BotLookup:    botLookup,
+			LocalBaseURL: func() string { return localHostBase },
+		})
+		if binder, ok := agentHandler.(interface{ SetSecretBroker(agentapi.SecretBroker) }); ok {
+			binder.SetSecretBroker(secretSvc)
+		}
+		secretsHandler = secretSvc
+	}
+
 	pluginMgr := options.PluginHost
 	ownsPluginHost := false
 	if pluginMgr == nil && options.Store != nil {
@@ -684,6 +738,67 @@ func NewHandlerChecked(options Options) (http.Handler, error) {
 	pluginGate := NewPluginGate(options.Store, defaultPluginGateCacheTTL)
 	var pluginCloser *pluginHostCloser
 	if pluginMgr != nil {
+		if secretSvc, ok := secretsHandler.(*secrets.Service); ok && secretSvc != nil {
+			secretSvc.SetPluginProviderBridge(
+				func(ctx context.Context) []secrets.ProviderSpec {
+					raw := pluginMgr.ListEnabledSecretProviders(ctx)
+					out := make([]secrets.ProviderSpec, 0, len(raw))
+					for _, item := range raw {
+						fields := make([]secrets.ProviderFieldSpec, 0, len(item.Fields))
+						for _, f := range item.Fields {
+							fields = append(fields, secrets.ProviderFieldSpec{
+								Key:         f.Key,
+								Label:       f.Label,
+								Sensitive:   f.Sensitive,
+								EnvName:     f.EnvName,
+								Required:    f.Required,
+								Placeholder: f.Placeholder,
+							})
+						}
+						hints := make([]secrets.ProviderErrorHint, 0, len(item.ErrorHints))
+						for _, eh := range item.ErrorHints {
+							hints = append(hints, secrets.ProviderErrorHint{
+								Match: eh.Match,
+								Hint:  eh.Hint,
+							})
+						}
+						var tok *secrets.TokenExchangeConfig
+						if item.TokenExchange != nil {
+							tok = &secrets.TokenExchangeConfig{
+								URL:           item.TokenExchange.URL,
+								Method:        item.TokenExchange.Method,
+								ContentType:   item.TokenExchange.ContentType,
+								Headers:       item.TokenExchange.Headers,
+								BodyTemplate:  item.TokenExchange.BodyTemplate,
+								TokenPath:     item.TokenExchange.TokenPath,
+								ExpiresInPath: item.TokenExchange.ExpiresInPath,
+								InjectIn:      item.TokenExchange.InjectIn,
+								InjectName:    item.TokenExchange.InjectName,
+							}
+						}
+						out = append(out, secrets.ProviderSpec{
+							ID:                  item.ID,
+							PluginID:            item.PluginID,
+							PluginName:          item.PluginName,
+							Name:                item.Name,
+							Description:         item.Description,
+							Icon:                item.Icon,
+							DefaultSlug:         item.DefaultSlug,
+							DefaultAllowedHosts: append([]string(nil), item.DefaultAllowedHosts...),
+							Fields:              fields,
+							TokenExchange:       tok,
+							TestEndpoint:        item.TestEndpoint,
+							ErrorHints:          hints,
+							UsageExamples:       item.UsageExamples,
+						})
+					}
+					return out
+				},
+				func(ctx context.Context, pluginID, endpoint string, payload map[string]any) (map[string]any, error) {
+					return pluginMgr.InvokeSecretTest(ctx, pluginID, endpoint, payload)
+				},
+			)
+		}
 		pluginMgr.SetOnChange(func(ev pluginhost.ExtensionChangeEvent) {
 			pluginGate.Invalidate()
 			publishExtensionChange(eventHub, ev)
@@ -724,6 +839,7 @@ func NewHandlerChecked(options Options) (http.Handler, error) {
 		}
 	}
 
+	var webSentinelSvc *websentinel.Service
 	if pluginMgr != nil {
 		desktopSvc := desktopcontrol.NewService(desktopcontrol.Options{
 			ReadConfig: func(ctx context.Context) (map[string]any, error) {
@@ -785,11 +901,79 @@ func NewHandlerChecked(options Options) (http.Handler, error) {
 		if regErr := pluginMgr.RegisterBuiltin(imSvc); regErr != nil {
 			logger.Warn("failed to register im-bridge builtin plugin", "error", regErr)
 		}
+
+		var wsSpawner websentinel.SessionSpawner
+		if sp, ok := agentHandler.(interface {
+			SpawnForBot(context.Context, map[string]any) (map[string]any, error)
+		}); ok {
+			wsSpawner = func(ctx context.Context, req websentinel.SpawnSessionRequest) (*websentinel.SpawnSessionResult, error) {
+				res, err := sp.SpawnForBot(ctx, map[string]any{
+					"operation_id": req.OperationID,
+					"agent_id":     req.AgentID,
+					"title":        req.Title,
+					"workspace":    req.Workspace,
+					"prompt":       req.Prompt,
+				})
+				if err != nil {
+					return nil, err
+				}
+				var sid, aid, ws string
+				if sess, ok := res["session"].(map[string]any); ok {
+					sid, _ = sess["id"].(string)
+					aid, _ = sess["agent_id"].(string)
+					ws, _ = sess["workspace"].(string)
+				}
+				sKey := ""
+				if aid != "" && sid != "" {
+					sKey = aid + "::" + sid
+				}
+				return &websentinel.SpawnSessionResult{
+					SessionID:  sid,
+					AgentID:    aid,
+					SessionKey: sKey,
+					Workspace:  ws,
+				}, nil
+			}
+		}
+		var wsAttachSaver websentinel.AttachmentSaver
+		if ah, ok := attachHandler.(interface {
+			SaveBytes(context.Context, string, string, []byte) (map[string]any, error)
+		}); ok {
+			wsAttachSaver = ah.SaveBytes
+		}
+		var wsBotDisp websentinel.BotDispatcher
+		var wsBotCtrl websentinel.PluginBotController
+		if botSvc, ok := botsHandler.(*bots.Service); ok {
+			wsBotDisp = &webSentinelBotDispatcherAdapter{bots: botSvc}
+			wsBotCtrl = &webSentinelBotControllerAdapter{bots: botSvc, mgr: pluginMgr}
+		}
+		webSentinelSvc = websentinel.NewService(websentinel.Options{
+			Store:           options.Store,
+			SessionSubmit:   websentinel.SessionSubmitter(imSubmit),
+			SessionSpawner:  wsSpawner,
+			AttachmentSaver: wsAttachSaver,
+			EventPub:        eventHub,
+			IM:              imSvc,
+			BotDispatcher:   wsBotDisp,
+			BotController:   wsBotCtrl,
+			TodoCreator: func(ctx context.Context, item settingsapi.OfficeTodoItem) (settingsapi.OfficeTodoItem, error) {
+				return settingsapi.CreateTodo(ctx, options.Store, item)
+			},
+			DefaultWorkspace: options.Config.DefaultWorkspace,
+			ServerURL:        normalizeLoopbackHostBaseURL(options.HostBaseURL, options.Config.Listen),
+			Logger:           logger,
+		})
+		if regErr := pluginMgr.RegisterBuiltin(webSentinelSvc); regErr != nil {
+			logger.Warn("failed to register web-sentinel builtin plugin", "error", regErr)
+		}
 	}
 
 	var pluginHostHandler http.Handler
 	if pluginMgr != nil {
 		bindPluginHost(options.Context, pluginMgr, agentHandler, options.Capabilities)
+		if botSvc, ok := botsHandler.(*bots.Service); ok {
+			bindPluginBots(options.Context, pluginMgr, botSvc)
+		}
 		pluginHostHandler = pluginMgr
 	}
 
@@ -873,9 +1057,11 @@ func NewHandlerChecked(options Options) (http.Handler, error) {
 		dbxPlugin:       dbxHandler,
 		office:          officeHandler,
 		bots:            botsHandler,
+		secrets:         secretsHandler,
 		pluginHost:      pluginHostHandler,
 		pluginCloser:    pluginCloser,
 		pluginGate:      pluginGate,
+		webSentinel:     webSentinelSvc,
 		gitlab:          gitlabHandler,
 		learning:        learningHandler,
 		digest:          digestHandler,
@@ -1064,6 +1250,10 @@ func (a *api) ServeHTTP(response http.ResponseWriter, request *http.Request) {
 		a.bots.ServeHTTP(response, request)
 		return
 	}
+	if a.webSentinel != nil && websentinel.MatchesBridge(request.URL.Path) {
+		a.webSentinel.ServeBridge(response, request)
+		return
+	}
 	if a.pluginHost != nil && pluginhost.Matches(request.URL.Path) {
 		a.pluginHost.ServeHTTP(response, request)
 		return
@@ -1103,6 +1293,10 @@ func (a *api) ServeHTTP(response http.ResponseWriter, request *http.Request) {
 	}
 	if a.agentAPI != nil && agentapi.Matches(request.Method, request.URL.Path) {
 		a.agentAPI.ServeHTTP(response, request)
+		return
+	}
+	if a.secrets != nil && secrets.Matches(request.Method, request.URL.Path) {
+		a.secrets.ServeHTTP(response, request)
 		return
 	}
 	if a.botGroups != nil && botgroups.Matches(request.Method, request.URL.Path) {
@@ -1582,6 +1776,10 @@ func cors(authenticator *auth.Authenticator, next http.Handler) http.Handler {
 		"content-language": {}, "content-type": {},
 	}
 	return http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		if websentinel.MatchesBridge(request.URL.Path) {
+			next.ServeHTTP(response, request)
+			return
+		}
 		origin := request.Header.Get("Origin")
 		allowed := origin != "" && authenticator.IsCORSOrigin(request.Context(), origin, request.Host)
 		if allowed {

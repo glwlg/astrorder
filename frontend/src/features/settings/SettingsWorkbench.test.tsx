@@ -14,6 +14,7 @@ vi.mock('../rtk/RtkSettingsPage', () => ({ RtkSettingsPage: () => <div>RTK_TAB_P
 vi.mock('../network/NetworkSettingsPage', () => ({ NetworkSettingsPage: () => <div>NETWORK_TAB_PANEL</div> }))
 vi.mock('../shortcuts/ShortcutSettingsPage', () => ({ ShortcutSettingsPage: () => <div>SHORTCUTS_TAB_PANEL</div> }))
 vi.mock('../integrations/IntegrationsSettingsPage', () => ({ IntegrationsSettingsPage: () => <div>INTEGRATIONS_TAB_PANEL</div> }))
+vi.mock('../secrets/SecretsSettingsPage', () => ({ SecretsSettingsPage: () => <div>SECRETS_TAB_PANEL</div> }))
 vi.mock('../plugins/PluginsPage', () => ({ PluginsPage: () => <div>PLUGINS_TAB_PANEL</div> }))
 vi.mock('./PerfTelemetryPanel', () => ({ PerfTelemetryPanel: () => <div>PERF_TELEMETRY_TAB_PANEL</div> }))
 vi.mock('./AboutSettingsPage', () => ({ AboutSettingsPage: () => <div>ABOUT_TAB_PANEL</div> }))

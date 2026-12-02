@@ -3487,6 +3487,131 @@
   flex: none;
 }
 
+/* Secret bindings inside Bot Settings tab */
+.bot-secret-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.bot-secret-item {
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--bot-hairline);
+  background: var(--bot-canvas);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.bot-secret-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.bot-secret-item-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.bot-secret-name {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--bot-ink);
+}
+
+.bot-secret-alias {
+  font-family: var(--bot-mono);
+  font-size: 11.5px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--bot-hover);
+  color: var(--bot-ink);
+}
+
+.bot-secret-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 500;
+  padding: 2px 7px;
+  border-radius: 999px;
+}
+
+.bot-secret-badge.is-l1 {
+  background: rgba(18, 184, 134, 0.12);
+  color: #0b7256;
+}
+
+.bot-secret-badge.is-l2 {
+  background: rgba(247, 103, 7, 0.12);
+  color: #b44b05;
+}
+
+.bot-secret-badge.is-warn {
+  background: rgba(224, 49, 49, 0.12);
+  color: #c92a2a;
+}
+
+.bot-secret-meta-line {
+  font-size: 12px;
+  color: var(--bot-muted);
+  line-height: 1.45;
+  word-break: break-all;
+}
+
+.bot-secret-env-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--bot-rail);
+  border: 1px solid var(--bot-hairline);
+}
+
+.bot-secret-env-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.bot-secret-usage-details {
+  font-size: 12px;
+  color: var(--bot-muted);
+}
+
+.bot-secret-usage-details summary {
+  cursor: pointer;
+  user-select: none;
+  color: var(--bot-accent);
+  font-weight: 500;
+}
+
+.bot-secret-usage-pre {
+  margin: 8px 0 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--bot-rail);
+  border: 1px solid var(--bot-hairline);
+  font-family: var(--bot-mono);
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--bot-ink);
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .bot-studio .bot-icon-btn,
   .bot-studio .bot-search-input,

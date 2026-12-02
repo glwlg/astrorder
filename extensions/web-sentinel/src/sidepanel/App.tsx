@@ -1,0 +1,1174 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { fetchAstrorderTargets, pingAstrorder, requestAIPlan } from '../shared/client'
+import { createEmptyRule, RULE_PRESETS } from '../shared/presets'
+import {
+  clearLogs,
+  DEFAULT_SETTINGS,
+  deleteRule,
+  getCachedTargets,
+  getLogs,
+  getRules,
+  getRuleStates,
+  getSettings,
+  saveCachedTargets,
+  saveRules,
+  saveSettings,
+  upsertRule,
+} from '../shared/storage'
+import type {
+  AstrorderTargets,
+  EventLogEntry,
+  ExtensionSettings,
+  PageSniffResult,
+  PickedElementResult,
+  PickPurpose,
+  RuleState,
+  WatchRule,
+} from '../shared/types'
+import { RuleEditor } from './RuleEditor'
+import { ScrapePanel } from './ScrapePanel'
+
+type TabId = 'rules' | 'scrape' | 'logs' | 'clip' | 'settings'
+
+const CONDITION_LABELS: Record<string, string> = {
+  list_added: '仅列表新增',
+  number_increased: '仅数字增大',
+  any_change: '任意变化',
+  number_gt: '数值大于',
+  number_lt: '数值小于',
+  contains: '包含关键词',
+  not_contains: '不含关键词',
+  regex: '正则匹配',
+}
+
+function fmtTime(ts?: number | string): string {
+  if (!ts) return '尚未检测'
+  const d = new Date(ts)
+  if (Number.isNaN(d.getTime())) return String(ts)
+  const p = (n: number) => String(n).padStart(2, '0')
+  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
+}
+
+export function App() {
+  const [tab, setTab] = useState<TabId>('rules')
+  const [settings, setSettings] = useState<ExtensionSettings>(DEFAULT_SETTINGS)
+  const [rules, setRules] = useState<WatchRule[]>([])
+  const [states, setStates] = useState<Record<string, RuleState>>({})
+  const [logs, setLogs] = useState<EventLogEntry[]>([])
+  const [targets, setTargets] = useState<AstrorderTargets | null>(null)
+  const [connected, setConnected] = useState(false)
+  const [banner, setBanner] = useState<{ kind: 'info' | 'ok' | 'err'; text: string } | null>(null)
+
+  const [editingRule, setEditingRule] = useState<WatchRule | null>(null)
+  const [pickedElement, setPickedElement] = useState<PickedElementResult | null>(null)
+  const [pickerTabId, setPickerTabId] = useState<number | null>(null)
+  const [pickerPurpose, setPickerPurpose] = useState<PickPurpose>('rule')
+  const [runningRuleId, setRunningRuleId] = useState<string | null>(null)
+  const [monitorAiGoal, setMonitorAiGoal] = useState('')
+  const [monitorAiBusy, setMonitorAiBusy] = useState(false)
+
+  // Quick Clip state
+  const [clipText, setClipText] = useState('')
+  const [clipNote, setClipNote] = useState('')
+  const [clipDest, setClipDest] = useState<'agent' | 'todo' | 'im'>('agent')
+  const [clipAgentMode, setClipAgentMode] = useState<'existing' | 'new_session' | 'bot'>('existing')
+  const [clipSessionKey, setClipSessionKey] = useState('')
+  const [clipAgentId, setClipAgentId] = useState('')
+  const [clipBot, setClipBot] = useState('')
+  const [clipIMChannel, setClipIMChannel] = useState('')
+  const [clipScreenshot, setClipScreenshot] = useState(true)
+  const [clipping, setClipping] = useState(false)
+
+  // Settings form helpers
+  const [globalRedactText, setGlobalRedactText] = useState('')
+  const [testingConn, setTestingConn] = useState(false)
+  const importInputRef = useRef<HTMLInputElement>(null)
+
+  const flash = useCallback((kind: 'info' | 'ok' | 'err', text: string) => {
+    setBanner({ kind, text })
+  }, [])
+
+  const hydrateAll = useCallback(async () => {
+    const [s, r, st, l, cachedT] = await Promise.all([
+      getSettings(),
+      getRules(),
+      getRuleStates(),
+      getLogs(),
+      getCachedTargets(),
+    ])
+    setSettings(s)
+    setGlobalRedactText((s.globalRedactPatterns || []).join('\n'))
+    setClipSessionKey((prev) => prev || s.defaultClipSessionKey || '')
+    setClipAgentId((prev) => prev || s.defaultClipAgentId || '')
+    setClipBot((prev) => prev || s.defaultClipBot || '')
+    setClipIMChannel((prev) => prev || s.defaultClipIMChannel || '')
+    setRules(r)
+    setStates(st)
+    setLogs(l)
+    if (cachedT) setTargets(cachedT)
+
+    if (s.pairingToken.trim()) {
+      try {
+        await pingAstrorder(s)
+        setConnected(true)
+        const freshTargets = await fetchAstrorderTargets(s)
+        setTargets(freshTargets)
+        await saveCachedTargets(freshTargets)
+        const sentinelBot = (freshTargets.bots || []).find((b) => b.slug === 'web-sentinel' || b.id === 'plugin-bot-web-sentinel')
+        if (sentinelBot) {
+          setClipBot((prev) => prev || s.defaultClipBot || sentinelBot.slug || sentinelBot.id)
+        }
+        void chrome.runtime.sendMessage({ type: 'SENTINEL_PING_REMOTE_BRIDGE' }).catch(() => {})
+      } catch {
+        setConnected(false)
+      }
+    }
+  }, [])
+
+  useEffect(() => {
+    void hydrateAll()
+    void chrome.runtime.sendMessage({ type: 'SENTINEL_CLEAR_BADGE' }).catch(() => {})
+
+    const onStorageChange = (changes: Record<string, chrome.storage.StorageChange>, area: string) => {
+      if (area !== 'local') return
+      if (changes.ws_rules_v1) setRules((changes.ws_rules_v1.newValue as WatchRule[]) || [])
+      if (changes.ws_rule_states_v1) setStates((changes.ws_rule_states_v1.newValue as Record<string, RuleState>) || {})
+      if (changes.ws_event_logs_v1) setLogs((changes.ws_event_logs_v1.newValue as EventLogEntry[]) || [])
+      if (changes.ws_last_pick_v1?.newValue) {
+        const picked = changes.ws_last_pick_v1.newValue as PickedElementResult
+        setPickerTabId(null)
+        setPickedElement(picked)
+        if (
+          picked.purpose === 'scrape_row' ||
+          picked.purpose === 'scrape_field' ||
+          picked.purpose === 'scrape_next' ||
+          picked.purpose === 'scrape_detail_field' ||
+          picked.purpose === 'scrape_detail_click'
+        ) {
+          setTab('scrape')
+          const msg =
+            picked.purpose === 'scrape_row'
+              ? `已锁定列表行（匹配 ${picked.matchedCount} 行）`
+              : picked.purpose === 'scrape_field'
+                ? `已添加字段「${picked.suggestedName || '字段'}」（匹配 ${picked.matchedCount} 项）`
+                : picked.purpose === 'scrape_detail_field'
+                  ? `已添加详情页下钻字段「${picked.suggestedName || '详情字段'}」`
+                  : picked.purpose === 'scrape_detail_click'
+                    ? '已锁定行内点击触发位置'
+                    : '已锁定「下一页」翻页按钮'
+          flash('ok', msg)
+        } else {
+          setTab('rules')
+          setEditingRule((cur) => cur || createEmptyRule({
+            name: `${picked.pageTitle.slice(0, 20)} 监控`,
+            urlPattern: picked.pageUrl.split('#')[0],
+            targetUrl: picked.pageUrl,
+            captureMode: picked.isListMode ? 'list' : 'dom',
+            selector: picked.selector,
+            itemSelector: picked.itemSelector,
+            conditionType: picked.isLikelyNumericCounter
+              ? 'number_increased'
+              : picked.isListMode
+                ? 'list_added'
+                : 'any_change',
+          }))
+          flash('ok', `已圈选目标（匹配 ${picked.matchedCount} 项），请完善条件后保存`)
+        }
+      }
+    }
+    chrome.storage.onChanged.addListener(onStorageChange)
+    const onRuntimeMsg = (msg: { type?: string } | undefined) => {
+      if (msg?.type === 'SENTINEL_PICKER_CLOSED') {
+        setPickerTabId(null)
+      }
+    }
+    chrome.runtime.onMessage.addListener(onRuntimeMsg)
+    return () => {
+      chrome.storage.onChanged.removeListener(onStorageChange)
+      chrome.runtime.onMessage.removeListener(onRuntimeMsg)
+    }
+  }, [hydrateAll, flash])
+
+  // Forward keyboard shortcuts from Side Panel straight to the webpage picker even before user clicks the page!
+  useEffect(() => {
+    if (pickerTabId === null) return
+    const sendKey = (key: string) => {
+      void chrome.tabs.sendMessage(pickerTabId, { type: 'SENTINEL_PICKER_KEY', key }).catch(() => {})
+      if (key === 'Escape') setPickerTabId(null)
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName?.toLowerCase()
+      if (tag === 'input' || tag === 'textarea' || tag === 'select') return
+      if (
+        e.key === 'ArrowUp' ||
+        e.key === 'ArrowDown' ||
+        e.key === 'Enter' ||
+        e.key === 'Escape' ||
+        e.key === ' ' ||
+        e.key === 'Backspace' ||
+        e.key.toLowerCase() === 'l' ||
+        e.key.toLowerCase() === 'r'
+      ) {
+        e.preventDefault()
+        sendKey(e.key)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => window.removeEventListener('keydown', onKeyDown, true)
+  }, [pickerTabId])
+
+  const getActiveTab = async (): Promise<chrome.tabs.Tab | undefined> => {
+    const [activeTab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true })
+    return activeTab
+  }
+
+  const handleStartPicker = async (
+    optsOrListMode: boolean | { listMode?: boolean; purpose?: PickPurpose; rowSelector?: string },
+  ) => {
+    const opts =
+      typeof optsOrListMode === 'boolean'
+        ? { listMode: optsOrListMode, purpose: 'rule' as PickPurpose, rowSelector: '' }
+        : {
+            listMode: Boolean(optsOrListMode.listMode),
+            purpose: optsOrListMode.purpose || ('rule' as PickPurpose),
+            rowSelector: optsOrListMode.rowSelector || '',
+          }
+    const activeTab = await getActiveTab()
+    if (!activeTab?.id || !activeTab.url || !/^https?:\/\//i.test(activeTab.url)) {
+      flash('err', '请先切到要操作的普通网页（http/https），再点击圈选')
+      return
+    }
+    const msgPayload = {
+      type: 'SENTINEL_START_PICKER',
+      listMode: opts.listMode,
+      purpose: opts.purpose,
+      rowSelector: opts.rowSelector,
+    }
+    const hintText =
+      opts.purpose === 'scrape_next'
+        ? '请在左侧网页单击锁定「下一页」按钮，再点贴边绿条确认（双击直接确认）'
+        : opts.purpose === 'scrape_field'
+          ? '请在左侧网页单击锁定要捕获的字段，可点贴边绿条扩缩层级（双击直接确认）'
+          : opts.purpose === 'scrape_detail_field'
+            ? '请在已打开的详情页中单击锁定要下钻抓取的字段（双击直接确认）'
+            : opts.purpose === 'scrape_detail_click'
+              ? '请在列表页的任意一行里单击要模拟点击进入详情的位置（如标题文字）'
+              : opts.purpose === 'scrape_row'
+                ? '请在左侧网页单击锁定任意一行，可点贴边绿条扩缩层级（双击直接确认）'
+                : '在左侧网页单击锁定目标元素（移动鼠标不再跑偏），双击直接确认；键盘 ↑/↓/L/空格 已直通生效'
+    try {
+      await chrome.tabs.sendMessage(activeTab.id, msgPayload)
+      setPickerTabId(activeTab.id)
+      setPickerPurpose(opts.purpose)
+      flash('info', hintText)
+    } catch {
+      try {
+        await chrome.scripting.executeScript({
+          target: { tabId: activeTab.id, allFrames: true },
+          files: ['content/content.js'],
+        })
+        await chrome.tabs.sendMessage(activeTab.id, msgPayload)
+        setPickerTabId(activeTab.id)
+        setPickerPurpose(opts.purpose)
+        flash('info', hintText)
+      } catch (err) {
+        flash('err', `无法在该页面启动圈选器：${err instanceof Error ? err.message : String(err)}`)
+      }
+    }
+  }
+
+  const handleNewFromPreset = async (presetId: string) => {
+    const preset = RULE_PRESETS.find((p) => p.id === presetId)
+    if (!preset) return
+    const activeTab = await getActiveTab()
+    const activeUrl = activeTab?.url && /^https?:\/\//i.test(activeTab.url) ? activeTab.url : ''
+    const draft = preset.build(activeUrl)
+    if (settings.defaultClipSessionKey) {
+      draft.actions.astrorderAgent.sessionKey = settings.defaultClipSessionKey
+    }
+    setEditingRule(draft)
+  }
+
+  const handleSaveRule = async (rule: WatchRule) => {
+    const next = await upsertRule(rule)
+    setRules(next)
+    setEditingRule(null)
+    flash('ok', `已保存规则「${rule.name}」`)
+  }
+
+  const handleToggleRule = async (rule: WatchRule) => {
+    const next = await upsertRule({ ...rule, enabled: !rule.enabled })
+    setRules(next)
+  }
+
+  const handleDeleteRule = async (ruleId: string) => {
+    const next = await deleteRule(ruleId)
+    setRules(next)
+    flash('info', '已删除监控规则')
+  }
+
+  const handleRunRuleNow = async (ruleId: string) => {
+    setRunningRuleId(ruleId)
+    try {
+      const resp = (await chrome.runtime.sendMessage({
+        type: 'SENTINEL_RUN_RULE_NOW',
+        ruleId,
+      })) as { ok: boolean; status?: string; summary?: string; error?: string }
+      if (resp?.ok) {
+        flash('ok', `检测结果：${resp.summary || resp.status}`)
+      } else {
+        flash('err', resp?.error || '检测失败')
+      }
+    } finally {
+      setRunningRuleId(null)
+    }
+  }
+
+  const handleExportRules = () => {
+    const blob = new Blob([JSON.stringify(rules, null, 2)], { type: 'application/json' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `astrorder-web-sentinel-rules-${new Date().toISOString().slice(0, 10)}.json`
+    a.click()
+    URL.revokeObjectURL(url)
+    flash('ok', `已导出 ${rules.length} 条监控规则`)
+  }
+
+  const handleImportRules = async (file?: File) => {
+    if (!file) return
+    try {
+      const text = await file.text()
+      const parsed = JSON.parse(text) as unknown
+      if (!Array.isArray(parsed)) throw new Error('JSON 必须是规则数组')
+      const merged = [...rules]
+      for (const item of parsed as WatchRule[]) {
+        if (!item || typeof item !== 'object' || !item.name) continue
+        const clean = createEmptyRule({ ...item, id: item.id || undefined })
+        const idx = merged.findIndex((r) => r.id === clean.id)
+        if (idx >= 0) merged[idx] = clean
+        else merged.unshift(clean)
+      }
+      await saveRules(merged)
+      setRules(merged)
+      flash('ok', `已导入规则，当前共 ${merged.length} 条`)
+    } catch (err) {
+      flash('err', `导入失败：${err instanceof Error ? err.message : String(err)}`)
+    }
+  }
+
+  // Quick Clip helpers
+  const loadActivePageClip = async () => {
+    const activeTab = await getActiveTab()
+    if (!activeTab?.id) {
+      flash('err', '未找到当前活动标签页')
+      return
+    }
+    try {
+      const resp = (await chrome.tabs.sendMessage(activeTab.id, { type: 'SENTINEL_GET_PAGE_CLIP' })) as {
+        ok?: boolean
+        selection?: string
+        bodyText?: string
+      }
+      const picked = resp?.selection || resp?.bodyText?.slice(0, 1800) || activeTab.title || ''
+      setClipText(picked)
+      flash('ok', resp?.selection ? '已读取网页选中文本' : '已提取当前网页正文摘录')
+    } catch {
+      setClipText(activeTab.title || activeTab.url || '')
+      flash('info', '该页面不支持正文提取，已填入页面标题与链接')
+    }
+  }
+
+  const handleSendQuickClip = async () => {
+    setClipping(true)
+    try {
+      const resp = (await chrome.runtime.sendMessage({
+        type: 'SENTINEL_QUICK_CLIP',
+        payload: {
+          destination: clipDest,
+          mode: clipAgentMode,
+          sessionKey: clipSessionKey,
+          agentId: clipAgentId,
+          bot: clipBot,
+          imChannel: clipIMChannel,
+          text: clipText,
+          note: clipNote,
+          includeScreenshot: clipScreenshot,
+        },
+      })) as { ok: boolean; detail: string }
+      if (resp?.ok) {
+        flash('ok', `快捷投喂成功：${resp.detail}`)
+        setClipNote('')
+      } else {
+        flash('err', `投喂失败：${resp?.detail || '未知错误'}`)
+      }
+    } finally {
+      setClipping(false)
+    }
+  }
+
+  // Settings save & test
+  const handleSaveAndTest = async () => {
+    setTestingConn(true)
+    const nextSettings: ExtensionSettings = {
+      ...settings,
+      globalRedactPatterns: globalRedactText
+        .split('\n')
+        .map((s) => s.trim())
+        .filter(Boolean),
+    }
+    await saveSettings(nextSettings)
+    setSettings(nextSettings)
+
+    if (!nextSettings.pairingToken.trim()) {
+      setConnected(false)
+      setTestingConn(false)
+      flash('info', '设置已保存（未填配对 Token，可使用浏览器通知与 Webhook）')
+      return
+    }
+
+    try {
+      await pingAstrorder(nextSettings)
+      const freshTargets = await fetchAstrorderTargets(nextSettings)
+      setTargets(freshTargets)
+      await saveCachedTargets(freshTargets)
+      setConnected(true)
+      flash(
+        'ok',
+        `已连通星序！同步到 ${freshTargets.agents.length} 个 Agent、${freshTargets.sessions.length} 个会话、${freshTargets.bots.length} 个 Bot`,
+      )
+    } catch (err) {
+      setConnected(false)
+      flash('err', `连接星序失败：${err instanceof Error ? err.message : String(err)}`)
+    } finally {
+      setTestingConn(false)
+    }
+  }
+
+  const handleAIPlanMonitor = async () => {
+    const goal = monitorAiGoal.trim() || '监控当前页面的待审批列表或主要列表，有新增条目时立即提醒我'
+    setMonitorAiBusy(true)
+    try {
+      const [activeTab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true })
+      if (!activeTab?.id || !activeTab.url || !/^https?:\/\//i.test(activeTab.url)) {
+        flash('err', '请先切到要监控的普通网页（http/https）')
+        return
+      }
+      try {
+        await chrome.tabs.sendMessage(activeTab.id, { type: 'SENTINEL_STOP_PICKER' })
+      } catch {
+        await chrome.scripting.executeScript({
+          target: { tabId: activeTab.id, allFrames: true },
+          files: ['content/content.js'],
+        })
+      }
+      const sniffResp = (await chrome.tabs.sendMessage(activeTab.id, { type: 'SENTINEL_SNIFF_PAGE' })) as {
+        ok?: boolean
+        sniff?: PageSniffResult
+        error?: string
+      } | undefined
+      if (!sniffResp?.ok || !sniffResp.sniff) {
+        flash('err', sniffResp?.error || '嗅探当前网页失败')
+        return
+      }
+      const plan = await requestAIPlan(settings, { goal, mode: 'monitor', sniff: sniffResp.sniff })
+      const sentinelBot = targets?.bots?.find(
+        (b) => b.slug === 'web-sentinel' || b.id === 'plugin-bot-web-sentinel',
+      )
+      const rule = createEmptyRule({
+        name: plan.task_name || `${sniffResp.sniff.pageTitle.slice(0, 18)} 监控`,
+        urlPattern: sniffResp.sniff.pageUrl.split('#')[0],
+        targetUrl: sniffResp.sniff.pageUrl,
+        captureMode: 'list',
+        selector: plan.item_selector,
+        itemSelector: plan.item_selector,
+        conditionType: plan.condition_type || 'list_added',
+        scheduleEnabled: true,
+        scheduleIntervalMin: 5,
+      })
+      if (sentinelBot) {
+        rule.actions.astrorderAgent.mode = 'bot'
+        rule.actions.astrorderAgent.bot = sentinelBot.slug || sentinelBot.id
+      }
+      setEditingRule(rule)
+      if (plan.item_selector) {
+        void chrome.tabs
+          .sendMessage(activeTab.id, {
+            type: 'SENTINEL_PREVIEW_HIGHLIGHT',
+            itemSelector: plan.item_selector,
+            message: `✨ AI 已锁定监控区域并高亮预览，确认后点击保存规则！`,
+          })
+          .catch(() => {})
+      }
+      flash('ok', `${plan.used_llm ? '✨ AI 副驾驶' : '⚡ 智能嗅探'}已配好监控：${plan.explanation}`)
+    } catch (err) {
+      flash('err', `AI 配置监控失败：${err instanceof Error ? err.message : String(err)}`)
+    } finally {
+      setMonitorAiBusy(false)
+    }
+  }
+
+  return (
+    <div className="sp-shell">
+      <header className="sp-topbar">
+        <div className="sp-brand-row">
+          <div className="sp-brand">
+            <img src="../icons/icon-48.png" alt="" />
+            <span className="sp-brand-title">星序网页哨兵</span>
+          </div>
+          <span className={`sp-conn-pill${connected ? ' ok' : ''}`}>
+            <span className="sp-dot" />
+            {connected ? '已连星序' : '未配对'}
+          </span>
+        </div>
+
+        <nav className="sp-nav" role="tablist">
+          <button
+            type="button"
+            className={`sp-nav-btn${tab === 'rules' ? ' active' : ''}`}
+            onClick={() => setTab('rules')}
+          >
+            监控
+            {rules.length > 0 && <span className="sp-badge">{rules.length}</span>}
+          </button>
+          <button
+            type="button"
+            className={`sp-nav-btn${tab === 'scrape' ? ' active' : ''}`}
+            onClick={() => setTab('scrape')}
+          >
+            采集
+          </button>
+          <button
+            type="button"
+            className={`sp-nav-btn${tab === 'logs' ? ' active' : ''}`}
+            onClick={() => {
+              setTab('logs')
+              void chrome.runtime.sendMessage({ type: 'SENTINEL_CLEAR_BADGE' }).catch(() => {})
+            }}
+          >
+            记录
+            {logs.length > 0 && <span className="sp-badge">{logs.length}</span>}
+          </button>
+          <button
+            type="button"
+            className={`sp-nav-btn${tab === 'clip' ? ' active' : ''}`}
+            onClick={() => setTab('clip')}
+          >
+            投喂
+          </button>
+          <button
+            type="button"
+            className={`sp-nav-btn${tab === 'settings' ? ' active' : ''}`}
+            onClick={() => setTab('settings')}
+          >
+            设置
+          </button>
+        </nav>
+      </header>
+
+      <main className="sp-body">
+        {pickerTabId !== null && (
+          <div className="sp-card sp-checkpoint-banner">
+            <div className="sp-row-between">
+              <strong style={{ fontSize: 12 }}>🎯 正在圈选网页元素（键盘直通生效）</strong>
+              <button
+                type="button"
+                className="sp-btn ghost sm"
+                onClick={() => {
+                  void chrome.tabs.sendMessage(pickerTabId, { type: 'SENTINEL_PICKER_KEY', key: 'Escape' }).catch(() => {})
+                  setPickerTabId(null)
+                }}
+              >
+                退出圈选
+              </button>
+            </div>
+            <p className="sp-muted">
+              在网页中<strong>单击锁定</strong>（锁定后鼠标可自由操作贴边绿条，不再漂移），<strong>双击</strong>直接确认；也可直接点下方遥控微调：
+            </p>
+            <div className="sp-row">
+              <button
+                type="button"
+                className="sp-btn sm"
+                onClick={() => void chrome.tabs.sendMessage(pickerTabId, { type: 'SENTINEL_PICKER_KEY', key: 'ArrowUp' }).catch(() => {})}
+              >
+                ↑ 扩大一级
+              </button>
+              <button
+                type="button"
+                className="sp-btn sm"
+                onClick={() => void chrome.tabs.sendMessage(pickerTabId, { type: 'SENTINEL_PICKER_KEY', key: 'ArrowDown' }).catch(() => {})}
+              >
+                ↓ 缩小一级
+              </button>
+              {pickerPurpose === 'rule' && (
+                <button
+                  type="button"
+                  className="sp-btn sm"
+                  onClick={() => void chrome.tabs.sendMessage(pickerTabId, { type: 'SENTINEL_PICKER_KEY', key: 'l' }).catch(() => {})}
+                >
+                  切单/列表 (L)
+                </button>
+              )}
+              <button
+                type="button"
+                className="sp-btn sm"
+                onClick={() => void chrome.tabs.sendMessage(pickerTabId, { type: 'SENTINEL_PICKER_KEY', key: ' ' }).catch(() => {})}
+              >
+                锁定/解锁 (空格)
+              </button>
+              <button
+                type="button"
+                className="sp-btn accent sm"
+                onClick={() => void chrome.tabs.sendMessage(pickerTabId, { type: 'SENTINEL_PICKER_KEY', key: 'Enter' }).catch(() => {})}
+              >
+                ✓ 确认选中
+              </button>
+            </div>
+          </div>
+        )}
+
+        {banner && (
+          <div className={`sp-banner ${banner.kind === 'ok' ? 'ok' : banner.kind === 'err' ? 'err' : ''}`}>
+            {banner.text}
+          </div>
+        )}
+
+        {/* TAB 1: RULES */}
+        {tab === 'rules' && (
+          editingRule ? (
+            <RuleEditor
+              initialRule={editingRule}
+              targets={targets}
+              pickedElement={pickedElement}
+              onClearPicked={() => setPickedElement(null)}
+              onStartPicker={(listMode) => void handleStartPicker(listMode)}
+              onSave={handleSaveRule}
+              onCancel={() => setEditingRule(null)}
+            />
+          ) : (
+            <>
+              {/* AI 1-Sentence Monitor Copilot */}
+              <div className="sp-card sp-ai-card">
+                <div className="sp-row-between">
+                  <strong style={{ fontSize: 12.5 }}>✨ AI 一句话配监控</strong>
+                  <span className="sp-pill blue">小白零门槛</span>
+                </div>
+                <div className="sp-row">
+                  <input
+                    className="sp-input"
+                    style={{ flex: 1 }}
+                    value={monitorAiGoal}
+                    onChange={(e) => setMonitorAiGoal(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !monitorAiBusy) void handleAIPlanMonitor()
+                    }}
+                    placeholder="如：盯紧这个 OA 待审批列表，有新增就发灵动岛通知"
+                  />
+                  <button
+                    type="button"
+                    className="sp-btn accent sm"
+                    disabled={monitorAiBusy}
+                    onClick={() => void handleAIPlanMonitor()}
+                  >
+                    {monitorAiBusy ? '规划中…' : '✨ 配好'}
+                  </button>
+                </div>
+              </div>
+
+              {/* Quick Actions */}
+              <div className="sp-card">
+                <div className="sp-row-between">
+                  <strong style={{ fontSize: 12.5 }}>一键创建监控</strong>
+                  <div className="sp-row">
+                    <button
+                      type="button"
+                      className="sp-btn accent sm"
+                      onClick={() => void handleStartPicker(true)}
+                    >
+                      🎯 圈选当前网页
+                    </button>
+                    <button
+                      type="button"
+                      className="sp-btn sm"
+                      onClick={() => setEditingRule(createEmptyRule())}
+                    >
+                      + 空白规则
+                    </button>
+                  </div>
+                </div>
+                <div className="sp-preset-grid">
+                  {RULE_PRESETS.map((preset) => (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      className="sp-preset-card"
+                      onClick={() => void handleNewFromPreset(preset.id)}
+                    >
+                      <span className="sp-preset-tag">{preset.badge}</span>
+                      <span className="sp-preset-title">{preset.title}</span>
+                      <span className="sp-preset-desc">{preset.description}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Rule List */}
+              <div className="sp-row-between">
+                <strong style={{ fontSize: 12.5 }}>已配置的哨兵规则（{rules.length}）</strong>
+                <div className="sp-row">
+                  <button type="button" className="sp-btn ghost sm" onClick={handleExportRules} disabled={rules.length === 0}>
+                    导出 JSON
+                  </button>
+                  <button type="button" className="sp-btn ghost sm" onClick={() => importInputRef.current?.click()}>
+                    导入 JSON
+                  </button>
+                  <input
+                    ref={importInputRef}
+                    type="file"
+                    accept="application/json"
+                    style={{ display: 'none' }}
+                    onChange={(e) => {
+                      void handleImportRules(e.target.files?.[0])
+                      e.target.value = ''
+                    }}
+                  />
+                </div>
+              </div>
+
+              {rules.length === 0 ? (
+                <div className="sp-card">
+                  <p className="sp-muted" style={{ textAlign: 'center', padding: '12px 0' }}>
+                    还没有监控规则。打开你的公司 OA 待审批页，点击上方「🎯 圈选当前网页」或选一个模板即可 10 秒建好！
+                  </p>
+                </div>
+              ) : (
+                rules.map((rule) => {
+                  const st = states[rule.id]
+                  const isAuth = st?.lastStatus === 'auth_expired'
+                  return (
+                    <div key={rule.id} className={`sp-rule-card${isAuth ? ' auth-alert' : ''}`}>
+                      <div className="sp-rule-head">
+                        <span className="sp-rule-name">{rule.name}</span>
+                        <label className="sp-switch">
+                          <input
+                            type="checkbox"
+                            checked={rule.enabled}
+                            onChange={() => void handleToggleRule(rule)}
+                          />
+                          <span>{rule.enabled ? '开启' : '暂停'}</span>
+                        </label>
+                      </div>
+
+                      <div className="sp-pills">
+                        <span className="sp-pill blue">
+                          {rule.captureMode === 'list' ? '列表 Diff' : rule.captureMode === 'xhr' ? '接口 JSON' : 'DOM 元素'}
+                        </span>
+                        <span className="sp-pill">
+                          {CONDITION_LABELS[rule.conditionType] || rule.conditionType}
+                        </span>
+                        {rule.scheduleEnabled && (
+                          <span className="sp-pill">每 {rule.scheduleIntervalMin} 分巡检</span>
+                        )}
+                        {rule.autoRefreshEnabled && (
+                          <span className="sp-pill">每 {rule.autoRefreshIntervalMin || 10} 分刷新</span>
+                        )}
+                        {rule.captureMode === 'xhr' && st?.lastXhrRequest && (
+                          <span
+                            className="sp-pill green"
+                            title={`已自动录制真实接口参数：${st.lastXhrRequest.method} ${st.lastXhrRequest.url}`}
+                          >
+                            已录 {st.lastXhrRequest.method}
+                          </span>
+                        )}
+                        {isAuth ? (
+                          <span className="sp-pill orange">登录态已过期</span>
+                        ) : st?.lastStatus === 'error' ? (
+                          <span className="sp-pill danger">异常</span>
+                        ) : (
+                          <span className="sp-pill green">触发 {st?.triggerCount || 0} 次</span>
+                        )}
+                      </div>
+
+                      <div className="sp-rule-meta" title={st?.lastText || rule.urlPattern}>
+                        {st?.lastItems && st.lastItems.length > 1
+                          ? `当前 ${st.lastItems.length} 项`
+                          : st?.lastText
+                            ? `当前值：${st.lastText.slice(0, 28)}`
+                            : rule.urlPattern || '任意页面'}
+                        {' · '}上次检测：{fmtTime(st?.lastCheckedAt)}
+                        {rule.autoRefreshEnabled && st?.lastRefreshedAt
+                          ? ` · 上次刷新：${fmtTime(st.lastRefreshedAt)}`
+                          : ''}
+                      </div>
+
+                      {st?.lastError && (
+                        <div className="sp-muted" style={{ color: 'var(--accent)' }}>
+                          {st.lastError}
+                        </div>
+                      )}
+
+                      <div className="sp-row">
+                        <button
+                          type="button"
+                          className="sp-btn sm"
+                          disabled={runningRuleId === rule.id}
+                          onClick={() => void handleRunRuleNow(rule.id)}
+                        >
+                          {runningRuleId === rule.id ? '检测中…' : '立即检测'}
+                        </button>
+                        <button
+                          type="button"
+                          className="sp-btn sm"
+                          onClick={() => setEditingRule(rule)}
+                        >
+                          编辑
+                        </button>
+                        <button
+                          type="button"
+                          className="sp-btn danger sm"
+                          onClick={() => void handleDeleteRule(rule.id)}
+                        >
+                          删除
+                        </button>
+                      </div>
+                    </div>
+                  )
+                })
+              )}
+            </>
+          )
+        )}
+
+        {/* TAB 2: SCRAPE (STRUCTURED MULTI-PAGE DATA HARVEST) */}
+        {tab === 'scrape' && (
+          <ScrapePanel
+            settings={settings}
+            targets={targets}
+            defaultSessionKey={settings.defaultClipSessionKey}
+            defaultBot={
+              settings.defaultClipBot ||
+              targets?.bots?.find((b) => b.slug === 'web-sentinel' || b.id === 'plugin-bot-web-sentinel')?.slug ||
+              ''
+            }
+            pickedElement={pickedElement}
+            onClearPicked={() => setPickedElement(null)}
+            onStartPicker={(opts) => void handleStartPicker(opts)}
+            onFlash={flash}
+          />
+        )}
+
+        {/* TAB 3: LOGS */}
+        {tab === 'logs' && (
+          <>
+            <div className="sp-row-between">
+              <strong style={{ fontSize: 12.5 }}>变更与触发日志（{logs.length}）</strong>
+              {logs.length > 0 && (
+                <button
+                  type="button"
+                  className="sp-btn danger sm"
+                  onClick={async () => {
+                    await clearLogs()
+                    setLogs([])
+                    flash('info', '已清空本地记录')
+                  }}
+                >
+                  清空记录
+                </button>
+              )}
+            </div>
+
+            {logs.length === 0 ? (
+              <div className="sp-card">
+                <p className="sp-muted" style={{ textAlign: 'center', padding: '16px 0' }}>
+                  暂无捕获记录。当监控网页元素发生变化或执行快捷投喂时，会实时记录在这里。
+                </p>
+              </div>
+            ) : (
+              logs.map((entry) => (
+                <div key={entry.id} className={`sp-rule-card${entry.authExpired ? ' auth-alert' : ''}`}>
+                  <div className="sp-row-between">
+                    <strong style={{ fontSize: 12.5 }}>{entry.ruleName}</strong>
+                    <span className="sp-muted">{fmtTime(entry.timestamp)}</span>
+                  </div>
+                  <div style={{ fontSize: 12 }}>{entry.summary}</div>
+
+                  {(entry.diff?.added_items?.length || entry.diff?.removed_items?.length) ? (
+                    <div className="sp-diff-box">
+                      {entry.diff.added_items?.map((it, idx) => (
+                        <div key={`a-${idx}`} className="sp-diff-add">+ {it}</div>
+                      ))}
+                      {entry.diff.removed_items?.map((it, idx) => (
+                        <div key={`r-${idx}`} className="sp-diff-rem">- {it}</div>
+                      ))}
+                    </div>
+                  ) : null}
+
+                  <div className="sp-pills">
+                    {entry.results.map((r, i) => (
+                      <span key={i} className={`sp-pill ${r.ok ? 'green' : 'danger'}`} title={r.detail}>
+                        {r.channel}: {r.ok ? '成功' : r.detail}
+                      </span>
+                    ))}
+                  </div>
+
+                  {entry.pageUrl && (
+                    <div className="sp-row">
+                      <button
+                        type="button"
+                        className="sp-btn sm ghost"
+                        onClick={() => void chrome.tabs.create({ url: entry.pageUrl })}
+                      >
+                        打开原网页 →
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ))
+            )}
+          </>
+        )}
+
+        {/* TAB 3: QUICK CLIP */}
+        {tab === 'clip' && (
+          <div className="sp-card">
+            <div className="sp-row-between">
+              <strong style={{ fontSize: 13 }}>当前网页快捷投喂</strong>
+              <button type="button" className="sp-btn sm" onClick={() => void loadActivePageClip()}>
+                抓取当前页/选区
+              </button>
+            </div>
+            <p className="sp-muted">
+              将正在浏览的审批单、报错页或网页选区，连同画面截图一键送到星序 Agent、待我决策或微信/钉钉/Telegram。
+            </p>
+
+            <div className="sp-field">
+              <label className="sp-label">附言 / 指令（可选）</label>
+              <input
+                className="sp-input"
+                value={clipNote}
+                onChange={(e) => setClipNote(e.target.value)}
+                placeholder="例如：帮我核对这张报销单有没有异常金额"
+              />
+            </div>
+
+            <div className="sp-field">
+              <label className="sp-label">投喂内容</label>
+              <textarea
+                className="sp-textarea"
+                style={{ minHeight: 86 }}
+                value={clipText}
+                onChange={(e) => setClipText(e.target.value)}
+                placeholder="点右上角「抓取当前页/选区」，或直接粘贴文本"
+              />
+            </div>
+
+            <div className="sp-field">
+              <label className="sp-label">目标动作</label>
+              <select
+                className="sp-select"
+                value={clipDest}
+                onChange={(e) => setClipDest(e.target.value as 'agent' | 'todo' | 'im')}
+              >
+                <option value="agent">发给星序 Agent / 专才 Bot</option>
+                <option value="todo">写入「待我决策」个人待办</option>
+                <option value="im">转发到微信 / 钉钉 / Telegram</option>
+              </select>
+            </div>
+
+            {clipDest === 'agent' && (
+              <>
+                <select
+                  className="sp-select"
+                  value={clipAgentMode}
+                  onChange={(e) => setClipAgentMode(e.target.value as 'existing' | 'new_session' | 'bot')}
+                >
+                  <option value="existing">发到已有会话</option>
+                  <option value="new_session">新建 Agent 会话</option>
+                  <option value="bot">派单给专才 Bot</option>
+                </select>
+                {clipAgentMode === 'existing' && (
+                  <select className="sp-select" value={clipSessionKey} onChange={(e) => setClipSessionKey(e.target.value)}>
+                    <option value="">选择星序会话</option>
+                    {(targets?.sessions || []).map((s) => (
+                      <option key={s.key} value={s.key}>{s.title} ({s.agent_id})</option>
+                    ))}
+                  </select>
+                )}
+                {clipAgentMode === 'new_session' && (
+                  <select className="sp-select" value={clipAgentId} onChange={(e) => setClipAgentId(e.target.value)}>
+                    <option value="">选择 Agent</option>
+                    {(targets?.agents || []).map((a) => (
+                      <option key={a.id} value={a.id}>{a.name}</option>
+                    ))}
+                  </select>
+                )}
+                {clipAgentMode === 'bot' && (
+                  <select className="sp-select" value={clipBot} onChange={(e) => setClipBot(e.target.value)}>
+                    <option value="">选择 Bot</option>
+                    {(targets?.bots || []).map((b) => (
+                      <option key={b.id} value={b.slug || b.id}>{b.name}</option>
+                    ))}
+                  </select>
+                )}
+              </>
+            )}
+
+            {clipDest === 'im' && (
+              <select className="sp-select" value={clipIMChannel} onChange={(e) => setClipIMChannel(e.target.value)}>
+                <option value="">默认在线通道</option>
+                <option value="wechat">微信</option>
+                <option value="dingtalk">钉钉</option>
+                <option value="telegram">Telegram</option>
+                <option value="all">全部在线通道</option>
+              </select>
+            )}
+
+            <label className="sp-check">
+              <input
+                type="checkbox"
+                checked={clipScreenshot}
+                onChange={(e) => setClipScreenshot(e.target.checked)}
+              />
+              <span>附带当前可见网页截图</span>
+            </label>
+
+            <button
+              type="button"
+              className="sp-btn accent full"
+              disabled={clipping}
+              onClick={() => void handleSendQuickClip()}
+            >
+              {clipping ? '正在发送…' : '立即投喂到星序'}
+            </button>
+          </div>
+        )}
+
+        {/* TAB 4: SETTINGS */}
+        {tab === 'settings' && (
+          <>
+            <div className="sp-card">
+              <h3 className="sp-section-title">星序服务连接</h3>
+              <p className="sp-muted">
+                请打开星序「网页哨兵」页面复制服务地址与配对 Token。
+              </p>
+
+              <div className="sp-field">
+                <label className="sp-label">星序服务地址</label>
+                <input
+                  className="sp-input"
+                  value={settings.serverUrl}
+                  onChange={(e) => setSettings((s) => ({ ...s, serverUrl: e.target.value }))}
+                  placeholder="http://127.0.0.1:30001"
+                />
+              </div>
+
+              <div className="sp-field">
+                <label className="sp-label">配对 Token（wsnt_...）</label>
+                <input
+                  type="password"
+                  className="sp-input"
+                  value={settings.pairingToken}
+                  onChange={(e) => setSettings((s) => ({ ...s, pairingToken: e.target.value }))}
+                  placeholder="粘贴星序「网页哨兵」生成的 Token"
+                />
+              </div>
+
+              <button
+                type="button"
+                className="sp-btn primary full"
+                disabled={testingConn}
+                onClick={() => void handleSaveAndTest()}
+              >
+                {testingConn ? '连接并同步中…' : '保存设置并测试连接'}
+              </button>
+
+              {targets && (
+                <div className="sp-pills">
+                  <span className="sp-pill green">Agent: {targets.agents.length}</span>
+                  <span className="sp-pill blue">会话: {targets.sessions.length}</span>
+                  <span className="sp-pill">Bot: {targets.bots.length}</span>
+                  <span className="sp-pill">IM: {targets.im_channels.filter((c) => c.ready).length} 在线</span>
+                </div>
+              )}
+            </div>
+
+            <div className="sp-card">
+              <h3 className="sp-section-title">免打扰时段 & 全局脱敏</h3>
+              <label className="sp-check">
+                <input
+                  type="checkbox"
+                  checked={settings.quietHoursEnabled}
+                  onChange={(e) => setSettings((s) => ({ ...s, quietHoursEnabled: e.target.checked }))}
+                />
+                <span>启用夜间免打扰（期间不推送通知）</span>
+              </label>
+              {settings.quietHoursEnabled && (
+                <div className="sp-field-grid">
+                  <div className="sp-field">
+                    <label className="sp-label">免打扰开始</label>
+                    <input
+                      type="time"
+                      className="sp-input"
+                      value={settings.quietStart}
+                      onChange={(e) => setSettings((s) => ({ ...s, quietStart: e.target.value }))}
+                    />
+                  </div>
+                  <div className="sp-field">
+                    <label className="sp-label">免打扰结束</label>
+                    <input
+                      type="time"
+                      className="sp-input"
+                      value={settings.quietEnd}
+                      onChange={(e) => setSettings((s) => ({ ...s, quietEnd: e.target.value }))}
+                    />
+                  </div>
+                </div>
+              )}
+              <label className="sp-check">
+                <input
+                  type="checkbox"
+                  checked={settings.workdaysOnly}
+                  onChange={(e) => setSettings((s) => ({ ...s, workdaysOnly: e.target.checked }))}
+                />
+                <span>仅工作日（周一至周五）巡检提醒</span>
+              </label>
+
+              <div className="sp-divider" />
+
+              <div className="sp-field">
+                <label className="sp-label">右键菜单默认投喂会话</label>
+                <select
+                  className="sp-select"
+                  value={settings.defaultClipSessionKey}
+                  onChange={(e) => setSettings((s) => ({ ...s, defaultClipSessionKey: e.target.value }))}
+                >
+                  <option value="">未指定（需先同步会话）</option>
+                  {(targets?.sessions || []).map((s) => (
+                    <option key={s.key} value={s.key}>{s.title} ({s.agent_id})</option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="sp-field">
+                <label className="sp-label">全局脱敏正则（每行一条）</label>
+                <textarea
+                  className="sp-textarea"
+                  value={globalRedactText}
+                  onChange={(e) => setGlobalRedactText(e.target.value)}
+                />
+              </div>
+
+              <button
+                type="button"
+                className="sp-btn full"
+                onClick={() => void handleSaveAndTest()}
+              >
+                保存偏好设置
+              </button>
+            </div>
+          </>
+        )}
+      </main>
+    </div>
+  )
+}

@@ -52,8 +52,10 @@ func (m *SessionManager) recoverSessionTargets(ctx context.Context, sessionKey, 
 	}
 
 	m.targetMu.Lock()
+	prevTargets := m.sessionTargets[sessionKey]
+	prevActive := m.sessionActive[sessionKey]
 	var kept []string
-	for _, id := range m.sessionTargets[sessionKey] {
+	for _, id := range prevTargets {
 		// A target added after discovery started was not part of the snapshot.
 		if pageIDs[id] || !observed[id] {
 			kept = append(kept, id)
@@ -68,6 +70,7 @@ func (m *SessionManager) recoverSessionTargets(ctx context.Context, sessionKey, 
 			m.sessionActive[sessionKey] = kept[len(kept)-1]
 		}
 	}
+	prunedOrChanged := len(kept) != len(prevTargets) || m.sessionActive[sessionKey] != prevActive
 	available := false
 	for _, id := range kept {
 		if pageIDs[id] && (targetID == "" || targetID == id) {
@@ -82,6 +85,9 @@ func (m *SessionManager) recoverSessionTargets(ctx context.Context, sessionKey, 
 		}
 	}
 	m.targetMu.Unlock()
+	if prunedOrChanged {
+		m.persistTargets()
+	}
 
 	if available {
 		return nil
@@ -145,6 +151,7 @@ func (m *SessionManager) recoverSessionTargets(ctx context.Context, sessionKey, 
 	}
 
 	m.targetMu.Lock()
+	recoveredChanged := false
 	for _, page := range pages {
 		id := page.ID
 		if !matches[id] {
@@ -162,15 +169,20 @@ func (m *SessionManager) recoverSessionTargets(ctx context.Context, sessionKey, 
 		}
 		if !ownsTarget(m.sessionTargets[sessionKey], id) {
 			m.sessionTargets[sessionKey] = append(m.sessionTargets[sessionKey], id)
+			recoveredChanged = true
 		}
 		if m.sessionActive[sessionKey] == "" {
 			m.sessionActive[sessionKey] = id
+			recoveredChanged = true
 		}
 		if targetID == "" || targetID == id {
 			available = true
 		}
 	}
 	m.targetMu.Unlock()
+	if recoveredChanged {
+		m.persistTargets()
+	}
 
 	if !available && probeErr != nil {
 		return fmt.Errorf("读取浏览器标签页会话失败: %w", probeErr)

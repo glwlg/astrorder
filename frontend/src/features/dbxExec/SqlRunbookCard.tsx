@@ -26,6 +26,7 @@ import {
   openSqlSnippetInDatabaseTool,
   readSqlText,
 } from '../sidecar/databaseTool'
+import { dispatchQuoteToComposer, dispatchSendToComposer } from '../chat/composerEvents'
 import { InlineSqlResultCard, type InlineSqlRunRecord } from './InlineSqlResultCard'
 import { formatTargetLabel } from './projectDbStore'
 import {
@@ -718,15 +719,12 @@ export function SqlRunbookCard({
 
   const handleSendSummary = () => {
     if (!session || executedOrSkippedCount === 0) return
-    window.dispatchEvent(
-      new CustomEvent('astrorder:send-to-composer', {
-        detail: {
-          agentId: session.agent_id,
-          sessionId: session.id,
-          text: buildSummaryText(),
-        },
-      }),
-    )
+    const handled = dispatchSendToComposer({
+      agentId: session.agent_id,
+      sessionId: session.id,
+      text: buildSummaryText(),
+    })
+    if (!handled) return
     setSentNotice(true)
     if (sentNoticeTimerRef.current !== null) {
       window.clearTimeout(sentNoticeTimerRef.current)
@@ -739,16 +737,11 @@ export function SqlRunbookCard({
 
   const handleQuoteSummary = () => {
     if (!session || executedOrSkippedCount === 0) return
-    window.dispatchEvent(
-      new CustomEvent('astrorder:quote-to-composer', {
-        detail: {
-          agentId: session.agent_id,
-          sessionId: session.id,
-          text: buildSummaryText(),
-        },
-      }),
-    )
-    notifications.show({ color: 'teal', message: '已将 SQL 执行汇总填入输入框' })
+    dispatchQuoteToComposer({
+      agentId: session.agent_id,
+      sessionId: session.id,
+      text: buildSummaryText(),
+    })
   }
 
   const batchConfirmRequest: SqlBatchConfirmRequest | null = useMemo(() => {

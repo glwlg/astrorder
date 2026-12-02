@@ -13,6 +13,7 @@ import {
 } from '@tabler/icons-react'
 import { api, type PptxPreviewResponse, type PptxSlidePreview } from '../../../../api/client'
 import { ExportMenu } from '../../../office/export/ExportMenu'
+import { dispatchQuoteToComposer } from '../../../chat/composerEvents'
 import { downloadFile } from '../../fileTransfer'
 import type { ViewerContext } from '../../types'
 import './pptxViewer.css'
@@ -105,18 +106,10 @@ export function PptxViewer({ artifact, session, toolbarAction, isActive = true, 
       scope === 'slide'
         ? `请参考 PPT《${deck.name}》第 ${currentSlide.index} 页内容：\n\n${slideToMarkdown(currentSlide)}`
         : `请参考 PPT《${deck.name}》（共 ${deck.slide_count} 页）大纲与要点：\n\n${slides.map(slideToMarkdown).join('\n\n')}`
-    window.dispatchEvent(
-      new CustomEvent('astrorder:quote-to-composer', {
-        detail: {
-          agentId: session?.agent_id || artifact.agentId,
-          sessionId: session?.id || artifact.sessionId,
-          text: text.slice(0, 6000),
-        },
-      }),
-    )
-    notifications.show({
-      color: 'teal',
-      message: scope === 'slide' ? `已引用第 ${currentSlide.index} 页到对话` : '已引用整份 PPT 大纲到对话',
+    dispatchQuoteToComposer({
+      agentId: session?.agent_id || artifact.agentId,
+      sessionId: session?.id || artifact.sessionId,
+      text: text.slice(0, 6000),
     })
   }
 

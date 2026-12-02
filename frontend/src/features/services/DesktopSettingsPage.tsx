@@ -38,7 +38,6 @@ export function DesktopSettingsPage() {
     setLoading(true)
     try {
       setSettings(await desktop.setStartupEnabled(enabled))
-      notifications.show({ color: 'teal', message: enabled ? '已设置开机启动' : '已关闭开机启动' })
     } catch (error) {
       notifications.show({ color: 'red', message: error instanceof Error ? error.message : '更新开机启动设置失败' })
     } finally {

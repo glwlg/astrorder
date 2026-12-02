@@ -576,3 +576,44 @@ func TestBotPresetsNotifySettingAndDocsMetadata(t *testing.T) {
 		t.Fatalf("unexpected referenced external skills: %+v", docs.ReferencedSkills)
 	}
 }
+
+func TestBotSecretBindingsPersistenceAndBriefInjection(t *testing.T) {
+	var captured []SpawnRequest
+	spawner := func(_ context.Context, req SpawnRequest) (*SpawnResult, error) {
+		captured = append(captured, req)
+		return &SpawnResult{
+			OperationID: req.OperationID,
+			Stage:       "completed",
+			Session:     map[string]any{"id": "job-sec-1", "agent_id": req.AgentID},
+		}, nil
+	}
+	svc, _, tmp := setupTestService(t, spawner, nil)
+	ctx := context.Background()
+
+	bot, err := svc.registry.Create(ctx, CreateBotRequest{
+		Name:           "自媒体发布",
+		Slug:           "media-pub",
+		Workspace:      filepath.Join(tmp, "media"),
+		DefaultAgentID: "antigravity",
+		SecretBindings: []BotSecretBinding{
+			{SecretID: "sec_wx01", Alias: "wechat_mp", AllowEnvExec: false},
+			{SecretID: "sec_wx01", Alias: "dup_ignored"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("create bot with secret bindings: %v", err)
+	}
+	if len(bot.SecretBindings) != 1 || bot.SecretBindings[0].Alias != "wechat_mp" || bot.SecretBindings[0].AllowEnvExec {
+		t.Fatalf("unexpected persisted secret bindings: %+v", bot.SecretBindings)
+	}
+
+	if _, err := svc.Invoke(ctx, InvokeRequest{
+		Bot:    bot.ID,
+		Prompt: "请发布这篇公众号图文草稿",
+	}); err != nil {
+		t.Fatalf("invoke bot: %v", err)
+	}
+	if len(captured) != 1 || !strings.Contains(captured[0].Prompt, "【已授权密钥（零明文安全调用）】") || !strings.Contains(captured[0].Prompt, "wechat_mp") {
+		t.Fatalf("expected secret usage guidance in brief, got:\n%s", captured[0].Prompt)
+	}
+}

@@ -59,6 +59,7 @@ type Manager struct {
 	logger             *slog.Logger
 	rpcClient          *http.Client
 	onSkillsChanged    func()
+	onBotsChanged      func()
 	onChange           func(ExtensionChangeEvent)
 }
 
@@ -142,6 +143,14 @@ func (m *Manager) SetOnSkillsChanged(fn func()) {
 	m.mu.Unlock()
 }
 
+// SetOnBotsChanged registers a non-blocking callback invoked whenever plugin
+// enabled state or plugin-injected Bots change.
+func (m *Manager) SetOnBotsChanged(fn func()) {
+	m.mu.Lock()
+	m.onBotsChanged = fn
+	m.mu.Unlock()
+}
+
 // SetOnChange registers a callback invoked whenever plugins are installed,
 // updated, uninstalled, enabled, disabled, or reloaded.
 func (m *Manager) SetOnChange(fn func(ExtensionChangeEvent)) {
@@ -152,10 +161,14 @@ func (m *Manager) SetOnChange(fn func(ExtensionChangeEvent)) {
 
 func (m *Manager) notifySkillsChanged() {
 	m.mu.RLock()
-	fn := m.onSkillsChanged
+	skillFn := m.onSkillsChanged
+	botFn := m.onBotsChanged
 	m.mu.RUnlock()
-	if fn != nil {
-		go fn()
+	if skillFn != nil {
+		go skillFn()
+	}
+	if botFn != nil {
+		go botFn()
 	}
 }
 
@@ -916,6 +929,138 @@ func parseSignalItems(raw []byte) []SignalItem {
 	return nil
 }
 
+// ListEnabledBots reads specialist Bot entries contributed by all enabled builtin
+// and disk (official/external) plugins.
+func (m *Manager) ListEnabledBots(ctx context.Context) []PluginBotEntry {
+	enabledMap, _ := m.storage.GetEnabledMap(ctx)
+	permMap, _ := m.storage.GetAllGrantedPermissions(ctx)
+
+	m.mu.RLock()
+	builtins := make([]BuiltinPlugin, 0, len(m.builtins))
+	for _, b := range m.builtins {
+		builtins = append(builtins, b)
+	}
+	m.mu.RUnlock()
+	externals := m.snapshotDiskPlugins()
+
+	sort.Slice(builtins, func(i, j int) bool {
+		return builtins[i].Manifest().ID < builtins[j].Manifest().ID
+	})
+	sort.Slice(externals, func(i, j int) bool {
+		return externals[i].manifest.ID < externals[j].manifest.ID
+	})
+
+	entries := []PluginBotEntry{}
+	seenIDs := map[string]bool{}
+
+	for _, b := range builtins {
+		manifest := b.Manifest()
+		manifest.Normalize()
+		if !isPluginEnabledInMap(enabledMap, manifest.ID, EffectiveDefaultEnabled(SourceBuiltin, manifest)) {
+			continue
+		}
+		provider, ok := b.(BuiltinBotProvider)
+		if !ok {
+			continue
+		}
+		for _, item := range provider.Bots() {
+			if strings.TrimSpace(item.Name) == "" {
+				continue
+			}
+			if strings.TrimSpace(item.PluginID) == "" {
+				item.PluginID = manifest.ID
+			}
+			if strings.TrimSpace(item.Slug) == "" {
+				item.Slug = item.PluginID
+			}
+			if strings.TrimSpace(item.ID) == "" {
+				item.ID = "plugin-bot-" + item.PluginID + "-" + item.Slug
+			}
+			if strings.TrimSpace(item.DefaultSubdir) == "" {
+				item.DefaultSubdir = item.Slug
+			}
+			if seenIDs[item.ID] {
+				continue
+			}
+			seenIDs[item.ID] = true
+			entries = append(entries, item)
+		}
+	}
+
+	for _, ext := range externals {
+		if !isPluginEnabledInMap(enabledMap, ext.manifest.ID, EffectiveDefaultEnabled(ext.source, ext.manifest)) {
+			continue
+		}
+		_, pending := computePermissionState(ext.manifest.Permissions, permMap[ext.manifest.ID])
+		if len(pending) > 0 {
+			continue
+		}
+		for _, bc := range ext.manifest.Contributes.Bots {
+			if strings.TrimSpace(bc.Name) == "" {
+				continue
+			}
+			slug := strings.TrimSpace(bc.Slug)
+			if slug == "" {
+				slug = ext.manifest.ID
+			}
+			id := strings.TrimSpace(bc.ID)
+			if id == "" {
+				id = "plugin-bot-" + ext.manifest.ID + "-" + slug
+			}
+			if seenIDs[id] {
+				continue
+			}
+			agentsMD := strings.TrimSpace(bc.AgentsMD)
+			if agentsMD == "" && strings.TrimSpace(bc.AgentsMDFile) != "" && ext.dir != "" {
+				candidate := filepath.Join(ext.dir, filepath.FromSlash(strings.TrimSpace(bc.AgentsMDFile)))
+				if data, err := os.ReadFile(candidate); err == nil && len(data) <= maxSkillFileBytes {
+					agentsMD = string(data)
+				}
+			}
+			botSkills := make([]PluginBotSkill, 0, len(bc.Skills))
+			for _, sk := range bc.Skills {
+				skSlug := strings.TrimSpace(sk.Slug)
+				if skSlug == "" {
+					continue
+				}
+				skContent := strings.TrimSpace(sk.Content)
+				if skContent == "" && strings.TrimSpace(sk.File) != "" && ext.dir != "" {
+					candidate := filepath.Join(ext.dir, filepath.FromSlash(strings.TrimSpace(sk.File)))
+					if data, err := os.ReadFile(candidate); err == nil && len(data) <= maxSkillFileBytes {
+						skContent = string(data)
+					}
+				}
+				if skContent != "" {
+					botSkills = append(botSkills, PluginBotSkill{
+						Slug:    skSlug,
+						Content: skContent,
+					})
+				}
+			}
+			subdir := strings.TrimSpace(bc.DefaultSubdir)
+			if subdir == "" {
+				subdir = slug
+			}
+			seenIDs[id] = true
+			entries = append(entries, PluginBotEntry{
+				PluginID:      ext.manifest.ID,
+				ID:            id,
+				Slug:          slug,
+				Name:          strings.TrimSpace(bc.Name),
+				Description:   strings.TrimSpace(bc.Description),
+				Icon:          strings.TrimSpace(bc.Icon),
+				DefaultSubdir: subdir,
+				Tags:          append([]string(nil), bc.Tags...),
+				Presets:       append([]PluginBotPreset(nil), bc.Presets...),
+				AgentsMD:      agentsMD,
+				Skills:        botSkills,
+				OfficeMode:    bc.OfficeMode,
+			})
+		}
+	}
+	return entries
+}
+
 // ListEnabledSkills reads SKILL.md entries contributed by all enabled builtin
 // and external plugins.
 func (m *Manager) ListEnabledSkills(ctx context.Context) []PluginSkillEntry {
@@ -1094,6 +1239,7 @@ func mergeHybridContributes(backend, frontend ContributesSpec) ContributesSpec {
 		SidecarPanels:     append([]SidecarPanelContribution(nil), backend.SidecarPanels...),
 		IconPacks:         append([]IconPackContribution(nil), backend.IconPacks...),
 		Skins:             append([]SkinContribution(nil), backend.Skins...),
+		SecretProviders:   append([]SecretProviderContribution(nil), backend.SecretProviders...),
 		AgentCapabilities: append([]AgentCapabilityContribution(nil), backend.AgentCapabilities...),
 		AgentSkills:       append([]string(nil), backend.AgentSkills...),
 		SignalProviders:   append([]SignalProviderContribution(nil), backend.SignalProviders...),
@@ -1207,7 +1353,184 @@ func mergeHybridContributes(backend, frontend ContributesSpec) ContributesSpec {
 		}
 	}
 
+	if len(frontend.SecretProviders) > 0 {
+		indexByID := make(map[string]int, len(merged.SecretProviders))
+		for i, sp := range merged.SecretProviders {
+			indexByID[sp.ID] = i
+		}
+		for _, fsp := range frontend.SecretProviders {
+			cp := cloneSecretProviderContribution(fsp)
+			if idx, exists := indexByID[cp.ID]; exists {
+				merged.SecretProviders[idx] = cp
+			} else {
+				indexByID[cp.ID] = len(merged.SecretProviders)
+				merged.SecretProviders = append(merged.SecretProviders, cp)
+			}
+		}
+	}
+
 	return merged
+}
+
+func cloneSecretProviderContribution(sp SecretProviderContribution) SecretProviderContribution {
+	cp := sp
+	if len(sp.DefaultAllowedHosts) > 0 {
+		cp.DefaultAllowedHosts = append([]string(nil), sp.DefaultAllowedHosts...)
+	}
+	if len(sp.Fields) > 0 {
+		cp.Fields = append([]SecretProviderField(nil), sp.Fields...)
+	}
+	if len(sp.ErrorHints) > 0 {
+		cp.ErrorHints = append([]SecretProviderErrorHint(nil), sp.ErrorHints...)
+	}
+	if sp.TokenExchange != nil {
+		tc := *sp.TokenExchange
+		if len(sp.TokenExchange.Headers) > 0 {
+			tc.Headers = make(map[string]string, len(sp.TokenExchange.Headers))
+			for k, v := range sp.TokenExchange.Headers {
+				tc.Headers[k] = v
+			}
+		}
+		cp.TokenExchange = &tc
+	}
+	return cp
+}
+
+// ListEnabledSecretProviders collects secret_providers contributed by all currently enabled
+// builtin, official, and external plugins (strictly gated on enabled state & granted permissions).
+func (m *Manager) ListEnabledSecretProviders(ctx context.Context) []PluginSecretProviderEntry {
+	enabledMap, _ := m.storage.GetEnabledMap(ctx)
+	permMap, _ := m.storage.GetAllGrantedPermissions(ctx)
+
+	m.mu.RLock()
+	builtins := make([]BuiltinPlugin, 0, len(m.builtins))
+	for _, b := range m.builtins {
+		builtins = append(builtins, b)
+	}
+	m.mu.RUnlock()
+	externals := m.snapshotDiskPlugins()
+
+	sort.Slice(builtins, func(i, j int) bool {
+		return builtins[i].Manifest().ID < builtins[j].Manifest().ID
+	})
+	sort.Slice(externals, func(i, j int) bool {
+		return externals[i].manifest.ID < externals[j].manifest.ID
+	})
+
+	entries := []PluginSecretProviderEntry{}
+	seenIDs := map[string]bool{}
+
+	appendFrom := func(pluginID, pluginName string, providers []SecretProviderContribution) {
+		for _, sp := range providers {
+			cp := cloneSecretProviderContribution(sp)
+			if cp.ID == "" || seenIDs[cp.ID] {
+				continue
+			}
+			seenIDs[cp.ID] = true
+			entries = append(entries, PluginSecretProviderEntry{
+				PluginID:                   pluginID,
+				PluginName:                 pluginName,
+				SecretProviderContribution: cp,
+			})
+		}
+	}
+
+	for _, b := range builtins {
+		manifest := b.Manifest()
+		manifest.Normalize()
+		if !isPluginEnabledInMap(enabledMap, manifest.ID, EffectiveDefaultEnabled(SourceBuiltin, manifest)) {
+			continue
+		}
+		appendFrom(manifest.ID, manifest.Name, manifest.Contributes.SecretProviders)
+	}
+
+	for _, ext := range externals {
+		if !isPluginEnabledInMap(enabledMap, ext.manifest.ID, EffectiveDefaultEnabled(ext.source, ext.manifest)) {
+			continue
+		}
+		reqPerms := effectiveRequiredPermissions(ext.source, ext.manifest, ext.signatureVerified)
+		_, pending := computePermissionState(reqPerms, permMap[ext.manifest.ID])
+		if len(pending) > 0 {
+			continue
+		}
+		appendFrom(ext.manifest.ID, ext.manifest.Name, ext.manifest.Contributes.SecretProviders)
+	}
+
+	return entries
+}
+
+// InvokeSecretTest delegates live SDK/connectivity validation for a secret to an enabled plugin's
+// declared test_endpoint (process or http backend) when the plugin provides custom verification logic.
+func (m *Manager) InvokeSecretTest(ctx context.Context, pluginID, endpoint string, payload map[string]any) (map[string]any, error) {
+	if strings.TrimSpace(pluginID) == "" || strings.TrimSpace(endpoint) == "" {
+		return nil, fmt.Errorf("%w: plugin_id and endpoint are required", ErrInvalid)
+	}
+	if !strings.HasPrefix(endpoint, "/") || strings.Contains(endpoint, "..") {
+		return nil, fmt.Errorf("%w: invalid secret test endpoint %q", ErrInvalid, endpoint)
+	}
+
+	externals := m.snapshotDiskPlugins()
+	var extCopy *externalPlugin
+	for _, ext := range externals {
+		if ext.manifest.ID == pluginID {
+			cp := *ext
+			extCopy = &cp
+			break
+		}
+	}
+	if extCopy == nil {
+		return nil, fmt.Errorf("%w: plugin %q not found", ErrNotFound, pluginID)
+	}
+	enabled, err := m.storage.IsEnabled(ctx, pluginID, EffectiveDefaultEnabled(extCopy.source, extCopy.manifest))
+	if err != nil {
+		return nil, err
+	}
+	if !enabled {
+		return nil, fmt.Errorf("%w: plugin %q", ErrPluginDisabled, pluginID)
+	}
+	granted, err := m.storage.GetGrantedPermissions(ctx, pluginID)
+	if err != nil {
+		return nil, err
+	}
+	reqPerms := effectiveRequiredPermissions(extCopy.source, extCopy.manifest, extCopy.signatureVerified)
+	_, pending := computePermissionState(reqPerms, granted)
+	if len(pending) > 0 {
+		return nil, fmt.Errorf("%w: plugin %q has ungranted permissions", ErrPermissionDenied, pluginID)
+	}
+
+	baseURL, err := m.resolveExternalBackendURL(ctx, extCopy)
+	if err != nil {
+		return nil, err
+	}
+	targetURL := strings.TrimRight(baseURL, "/") + "/" + strings.TrimLeft(endpoint, "/")
+	bodyBytes, err := json.Marshal(payload)
+	if err != nil {
+		return nil, fmt.Errorf("%w: marshal secret test payload: %v", ErrInvalid, err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Astrorder-Plugin-ID", pluginID)
+
+	resp, err := m.rpcClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("invoke plugin %q secret test: %w", pluginID, err)
+	}
+	defer resp.Body.Close()
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxBackendResponseSize))
+	if err != nil {
+		return nil, err
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(respBody, &decoded); err != nil {
+		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+			return map[string]any{"ok": true, "message": strings.TrimSpace(string(respBody))}, nil
+		}
+		return map[string]any{"ok": false, "message": fmt.Sprintf("插件返回 HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(respBody)))}, nil
+	}
+	return decoded, nil
 }
 
 func (m *Manager) buildBuiltinView(b BuiltinPlugin, frontend *externalPlugin, enabledMap map[string]bool) PluginView {

@@ -718,6 +718,7 @@ type VisualRow =
       hasAssistantReplied: boolean
       isAgentAccepted: boolean
       isFinalReply: boolean
+      isLatestTurnFinalReply: boolean
       showAuthorMark: boolean
       isLatest: boolean
       isDeferred: boolean
@@ -966,6 +967,7 @@ export const Transcript = memo(function Transcript({
       const isFinalReply = message.role === 'assistant'
         && !hasLaterAssistantInTurn[idx]
         && !(busy && !hasLaterUser[idx])
+      const isLatestTurnFinalReply = isFinalReply && !hasLaterUser[idx]
       const showAuthorMark = message.role === 'assistant' && (isFinalReply || !prevMessage || prevMessage.role === 'user')
       const continuedNativeInput = isAsyncQuestion(message) ? hasLaterNativeInput(visibleMessages, idx) : false
 
@@ -978,6 +980,7 @@ export const Transcript = memo(function Transcript({
         hasAssistantReplied,
         isAgentAccepted,
         isFinalReply,
+        isLatestTurnFinalReply,
         showAuthorMark,
         isLatest: idx === n - 1,
         isDeferred: idx < effectiveDeferredCutoff,
@@ -1543,8 +1546,7 @@ export const Transcript = memo(function Transcript({
                   onOpenCheckpoint={onOpenCheckpoint}
                   isOfficeMode={isOfficeMode}
                 />
-                {row.isLatest &&
-                  row.isFinalReply &&
+                {row.isLatestTurnFinalReply &&
                   message.role === 'assistant' &&
                   !isAsyncQuestion(message) &&
                   !hasPendingArtifactFeedback &&

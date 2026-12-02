@@ -164,6 +164,51 @@ type PluginSkillEntry struct {
 	Content     string `json:"content"`
 }
 
+// PluginSecretProviderEntry enriches SecretProviderContribution with its owning plugin metadata.
+type PluginSecretProviderEntry struct {
+	PluginID   string `json:"plugin_id"`
+	PluginName string `json:"plugin_name"`
+	SecretProviderContribution
+}
+
+// PluginBotPreset defines a quick-dispatch prompt preset contributed by a plugin Bot.
+type PluginBotPreset struct {
+	ID     string `json:"id"`
+	Label  string `json:"label"`
+	Title  string `json:"title,omitempty"`
+	Prompt string `json:"prompt"`
+}
+
+// PluginBotSkill defines one workspace-local SKILL.md seeded into a plugin-injected Bot's
+// <workspace>/.agents/skills/<slug>/SKILL.md directory so Bot Studio shows and agents load it.
+type PluginBotSkill struct {
+	Slug    string `json:"slug"`
+	Content string `json:"content"`
+}
+
+// PluginBotEntry represents a specialist Bot automatically injected when its owning plugin is enabled
+// and automatically hidden when the plugin is disabled (while preserving any user-customized workspace).
+type PluginBotEntry struct {
+	PluginID      string            `json:"plugin_id"`
+	ID            string            `json:"id"`
+	Slug          string            `json:"slug"`
+	Name          string            `json:"name"`
+	Description   string            `json:"description,omitempty"`
+	Icon          string            `json:"icon,omitempty"`
+	DefaultSubdir string            `json:"default_subdir,omitempty"`
+	Tags          []string          `json:"tags,omitempty"`
+	Presets       []PluginBotPreset `json:"presets,omitempty"`
+	AgentsMD      string            `json:"agents_md,omitempty"`
+	Skills        []PluginBotSkill  `json:"skills,omitempty"`
+	OfficeMode    bool              `json:"office_mode,omitempty"`
+}
+
+// BuiltinBotProvider is an optional interface that a BuiltinPlugin can implement
+// to inject one or more specialist Bots whenever the plugin is enabled.
+type BuiltinBotProvider interface {
+	Bots() []PluginBotEntry
+}
+
 // AgentCapabilityInfo describes an agent-callable capability exposed by an enabled plugin.
 type AgentCapabilityInfo struct {
 	PluginID       string         `json:"plugin_id"`

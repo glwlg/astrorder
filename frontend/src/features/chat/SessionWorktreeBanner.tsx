@@ -18,11 +18,18 @@ import {
   IconCheck,
   IconCopy,
   IconGitBranch,
+  IconPencil,
   IconRefresh,
+  IconShieldCheck,
+  IconSparkles,
   IconX,
 } from '@tabler/icons-react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { api } from '../../api/client'
+import { scopeKey } from '../../domain/semantics'
+import { dispatchQuoteToComposer } from './composerEvents'
 import type { GitWorktreeEntry, Session } from '../../domain/types'
+import { useAstrorderStore } from '../../state/store'
 import { normalizeWorktreePath, sameWorktreePath } from './useSessionActiveWorktree'
 import {
   fetchMainSyncStatus,
@@ -35,7 +42,10 @@ import {
 export interface SessionWorktreeBannerProps {
   session: Session
   activeWorktree: GitWorktreeEntry | null
+  currentWorktree?: GitWorktreeEntry | null
+  resolvedMainWorkspace?: string | null
   detectedWorktree: GitWorktreeEntry | null
+  worktreeDetecting?: boolean
   bannerDismissed: boolean
   onSwitchToWorktree: (path: string) => void
   onResetToMain: () => void
@@ -46,6 +56,50 @@ export interface SessionWorktreeBannerProps {
 function shortSha(sha?: string | null): string {
   const s = (sha || '').trim()
   return s.length > 7 ? s.slice(0, 7) : s
+}
+
+export function buildAiSyncPrompt(
+  preview: MainSyncResponse,
+  fallbackWorkspace: string,
+  otherRunningTitles: readonly string[] = [],
+): string {
+  const ws = preview.main_workspace || fallbackWorkspace
+  const branch = preview.branch || '当前分支'
+  const remoteRef = preview.remote_ref || 'origin/master'
+  const shaRange =
+    preview.before_sha && preview.remote_sha && preview.before_sha !== preview.remote_sha
+      ? `（${shortSha(preview.before_sha)} → ${shortSha(preview.remote_sha)}）`
+      : ''
+  const lines: string[] = [
+    `请帮我把主工作区（${ws}，分支 ${branch}）同步到最新 ${remoteRef}${shaRange}，并妥善解决可能存在的代码冲突：`,
+  ]
+  const stats: string[] = []
+  if (preview.behind_count > 0) stats.push(`落后 ${preview.behind_count} 个提交`)
+  if (preview.ahead_count > 0) stats.push(`本地领先 ${preview.ahead_count} 个提交`)
+  if (preview.dirty_count > 0) stats.push(`含 ${preview.dirty_count} 项未提交改动`)
+  if (preview.conflict_files.length > 0) stats.push(`${preview.conflict_files.length} 个文件与远端重叠`)
+  if (stats.length > 0) {
+    lines.push(`- 当前状态：${stats.join('，')}`)
+  }
+  if (preview.conflict_files.length > 0) {
+    const sample = preview.conflict_files.slice(0, 15).join('、')
+    const more =
+      preview.conflict_files.length > 15 ? ` 等共 ${preview.conflict_files.length} 个文件` : ''
+    lines.push(`- 重点重叠文件：${sample}${more}`)
+  }
+  if (otherRunningTitles.length > 0) {
+    lines.push(
+      `- 并发提示：当前另有会话在主工作区运行（${otherRunningTitles.slice(0, 3).join('、')}），请格外注意保留其他会话未提交改动，切勿误删或覆盖。`,
+    )
+  }
+  lines.push(
+    '- 操作要求：',
+    '  1. 先检查 git status 与远端新增提交（git log --oneline HEAD..' + remoteRef + '），理解远端变更与本地改动意图；',
+    '  2. 严禁直接 git reset --hard、git checkout -- 或丢弃任何本地未提交改动；',
+    '  3. 安全拉取并合并远端更新，逐一解决重叠文件冲突，同时保留本地有效改动与远端最新逻辑；',
+    '  4. 完成后确认工作区无残留冲突标记并做必要验证，简要汇报合并与冲突处理结果。',
+  )
+  return lines.join('\n')
 }
 
 function formatError(err: unknown, fallback: string): string {
@@ -85,7 +139,10 @@ async function copyTextToClipboard(text: string): Promise<boolean> {
 export function SessionWorktreeBanner({
   session,
   activeWorktree,
+  currentWorktree = null,
+  resolvedMainWorkspace = null,
   detectedWorktree,
+  worktreeDetecting = false,
   bannerDismissed,
   onSwitchToWorktree,
   onResetToMain,
@@ -94,10 +151,19 @@ export function SessionWorktreeBanner({
 }: SessionWorktreeBannerProps) {
   const queryClient = useQueryClient()
   const mainWorkspace = useMemo(
-    () => (session.worktree_root_workspace || session.workspace || '').trim(),
-    [session.worktree_root_workspace, session.workspace],
+    () => (session.worktree_root_workspace || resolvedMainWorkspace || session.workspace || '').trim(),
+    [resolvedMainWorkspace, session.worktree_root_workspace, session.workspace],
   )
   const normalizedMain = useMemo(() => normalizeWorktreePath(mainWorkspace), [mainWorkspace])
+  const allSessions = useAstrorderStore((s) => s.sessions)
+  const otherRunningOnMain = useMemo(() => {
+    if (!normalizedMain) return []
+    return Object.values(allSessions).filter((other) => {
+      if (other.id === session.id && other.agent_id === session.agent_id) return false
+      if (other.status !== 'running' && other.status !== 'waiting_approval') return false
+      return normalizeWorktreePath(other.workspace || '') === normalizedMain
+    })
+  }, [allSessions, normalizedMain, session.agent_id, session.id])
 
   const nativeLinkedWorktree = useMemo<GitWorktreeEntry | null>(() => {
     if (activeWorktree) return null
@@ -122,7 +188,7 @@ export function SessionWorktreeBanner({
     }
   }, [activeWorktree, session.workspace, session.worktree_branch, session.worktree_root_workspace])
 
-  const displayedActive = activeWorktree || nativeLinkedWorktree
+  const displayedActive = activeWorktree || nativeLinkedWorktree || currentWorktree
 
   const syncStatusQuery = useQuery<MainSyncStatusResponse>({
     queryKey: ['astrorder', 'git-sync-status', normalizedMain, (session.connection_id || '').trim()],
@@ -179,9 +245,12 @@ export function SessionWorktreeBanner({
   const [syncModalOpen, setSyncModalOpen] = useState(false)
   const [previewLoading, setPreviewLoading] = useState(false)
   const [syncSubmitting, setSyncSubmitting] = useState(false)
+  const [aiSubmitting, setAiSubmitting] = useState(false)
   const [preview, setPreview] = useState<MainSyncResponse | null>(null)
   const [previewError, setPreviewError] = useState<string | null>(null)
   const [preserveDirty, setPreserveDirty] = useState(true)
+  const isReadOnly = session.control_state === 'readonly'
+  const isCurrentSessionBusy = session.status === 'running' || session.status === 'waiting_approval'
 
   const loadSyncPreview = useCallback(async () => {
     if (!mainWorkspace) return
@@ -264,6 +333,7 @@ export function SessionWorktreeBanner({
     preview &&
       !previewLoading &&
       !syncSubmitting &&
+      !aiSubmitting &&
       preview.status !== 'up_to_date' &&
       preview.status !== 'conflicted' &&
       preview.can_fast_forward &&
@@ -271,6 +341,94 @@ export function SessionWorktreeBanner({
       preview.ahead_count === 0 &&
       (!preview.requires_stash || preserveDirty),
   )
+
+  const canDelegateToAi = Boolean(
+    preview &&
+      !previewLoading &&
+      !syncSubmitting &&
+      !aiSubmitting &&
+      !isReadOnly &&
+      preview.status !== 'up_to_date',
+  )
+
+  const needsAiMerge = Boolean(
+    preview &&
+      preview.status !== 'up_to_date' &&
+      (preview.status === 'conflicted' ||
+        preview.status === 'blocked' ||
+        preview.conflict_files.length > 0 ||
+        preview.ahead_count > 0 ||
+        !preview.can_fast_forward),
+  )
+
+  const handleFillAiSync = useCallback(() => {
+    if (!preview) return
+    const prompt = buildAiSyncPrompt(
+      preview,
+      mainWorkspace,
+      otherRunningOnMain.map((s) => s.title || s.id),
+    )
+    dispatchQuoteToComposer({
+      agentId: session.agent_id,
+      sessionId: session.id,
+      text: prompt,
+    })
+    setSyncModalOpen(false)
+  }, [mainWorkspace, otherRunningOnMain, preview, session.agent_id, session.id])
+
+  const handleSendAiSync = useCallback(async () => {
+    if (!preview || aiSubmitting || isReadOnly) return
+    setAiSubmitting(true)
+    setPreviewError(null)
+    try {
+      const prompt = buildAiSyncPrompt(
+        preview,
+        mainWorkspace,
+        otherRunningOnMain.map((s) => s.title || s.id),
+      )
+      const command = await api.createCommand({
+        id: crypto.randomUUID(),
+        agent_id: session.agent_id,
+        session_id: session.id,
+        action: 'send',
+        text: prompt,
+        attachment_ids: [],
+        target_id: null,
+      })
+      useAstrorderStore.getState().mergeCommands([command])
+      if (['failed', 'cancelled'].includes(command.state)) {
+        throw new Error(command.error || '发送同步指令给 AI 失败，请重试。')
+      }
+      window.dispatchEvent(
+        new CustomEvent('astrorder:session-submitted', {
+          detail: scopeKey(session.agent_id, session.id),
+        }),
+      )
+      setSyncModalOpen(false)
+      notifications.show({
+        color: 'teal',
+        title: isCurrentSessionBusy ? '已排队交给 AI' : '已交给 AI 更新并解冲突',
+        message: isCurrentSessionBusy
+          ? '指令已加入当前会话队列，将在本轮结束后执行主工作区同步与冲突解决。'
+          : 'AI 正在检查远端变更、保留本地改动并解决冲突。',
+      })
+    } catch (err) {
+      const msg = formatError(err, '交给 AI 同步失败')
+      setPreviewError(msg)
+      notifications.show({ color: 'red', message: msg })
+    } finally {
+      setAiSubmitting(false)
+    }
+  }, [
+    aiSubmitting,
+    isCurrentSessionBusy,
+    isReadOnly,
+    mainWorkspace,
+    otherRunningOnMain,
+    preview,
+    session.agent_id,
+    session.id,
+  ])
 
   const renderCopyButton = (path: string) => {
     const isCopied = copiedPath === path
@@ -288,11 +446,13 @@ export function SessionWorktreeBanner({
     )
   }
 
+  // Prioritize workspace / worktree identification before falling back to main-branch lag alerts.
   const showActiveBanner = Boolean(displayedActive)
   const showDetectedBanner = Boolean(!displayedActive && detectedWorktree && !bannerDismissed)
   const showBehindOnlyBanner = Boolean(
     !showActiveBanner &&
-      !showDetectedBanner &&
+      !detectedWorktree &&
+      !worktreeDetecting &&
       syncStatus &&
       syncStatus.has_remote &&
       mainBehindCount > 0 &&
@@ -432,44 +592,72 @@ export function SessionWorktreeBanner({
         </div>
       )}
 
-      {showBehindOnlyBanner && syncStatus && (
-        <div className="chat-worktree-banner" role="status">
-          <div className="chat-worktree-banner-info">
-            <IconRefresh size={14} className="chat-worktree-banner-icon" aria-hidden="true" />
-            <Badge size="xs" variant="light" color="yellow" style={{ flexShrink: 0, textTransform: 'none' }}>
-              主工作区落后
-            </Badge>
-            <span className="chat-worktree-banner-text" title={syncStatus.main_workspace || mainWorkspace}>
-              主工作区（{syncStatus.branch || '当前分支'}）落后 <code>{syncStatus.remote_ref}</code>{' '}
-              <strong>{mainBehindCount}</strong> 个提交
-              {syncStatus.dirty_count > 0 ? ` · 含 ${syncStatus.dirty_count} 项未提交改动` : ''}
-            </span>
+      {showBehindOnlyBanner && syncStatus && (() => {
+        const conflictCount = syncStatus.conflict_files?.length || 0
+        const hasConflicts = conflictCount > 0
+        const isDiverged = syncStatus.ahead_count > 0
+        const safeWithDirty = !hasConflicts && !isDiverged && syncStatus.dirty_count > 0 && syncStatus.can_fast_forward
+        const actionLabel = hasConflicts || isDiverged
+          ? '让 AI 更新解冲突'
+          : '预检并同步'
+        const actionTooltip = hasConflicts || isDiverged
+          ? '可一键交给 AI 安全拉取远端更新并逐一解决重叠文件冲突，不会直接覆盖本地改动'
+          : '点击先执行只读预检，不会直接改动代码；无冲突可一键快进，也可交给 AI 处理'
+        return (
+          <div className="chat-worktree-banner" role="status">
+            <div className="chat-worktree-banner-info">
+              <IconRefresh size={14} className="chat-worktree-banner-icon" aria-hidden="true" />
+              <Badge size="xs" variant="light" color="yellow" style={{ flexShrink: 0, textTransform: 'none' }}>
+                主工作区落后
+              </Badge>
+              {hasConflicts && (
+                <Badge size="xs" variant="light" color="red" style={{ flexShrink: 0, textTransform: 'none' }}>
+                  存在 {conflictCount} 个冲突文件
+                </Badge>
+              )}
+              <span className="chat-worktree-banner-text" title={syncStatus.main_workspace || mainWorkspace}>
+                主工作区（{syncStatus.branch || '当前分支'}）落后 <code>{syncStatus.remote_ref}</code>{' '}
+                <strong>{mainBehindCount}</strong> 个提交
+                {isDiverged
+                  ? ` · 本地领先 ${syncStatus.ahead_count} 提交（已分叉）`
+                  : syncStatus.dirty_count > 0
+                    ? hasConflicts
+                      ? ` · 含 ${syncStatus.dirty_count} 项未提交改动（${conflictCount} 个与远端重叠）`
+                      : safeWithDirty
+                        ? ` · 含 ${syncStatus.dirty_count} 项未提交改动（与远端无文件冲突）`
+                        : ` · 含 ${syncStatus.dirty_count} 项未提交改动`
+                    : ''}
+              </span>
+            </div>
+            <div className="chat-worktree-banner-actions">
+              <Tooltip label={actionTooltip} multiline maw={280}>
+                <button
+                  type="button"
+                  className="chat-worktree-banner-btn is-primary"
+                  onClick={openSyncModal}
+                >
+                  {(hasConflicts || isDiverged) && <IconSparkles size={12} aria-hidden="true" />}
+                  {actionLabel}
+                </button>
+              </Tooltip>
+              <button
+                type="button"
+                className="chat-worktree-banner-dismiss"
+                aria-label="暂时忽略主工作区落后提示"
+                title="暂时忽略"
+                onClick={() => setDismissedBehindSha(syncStatus.remote_sha || 'dismissed')}
+              >
+                <IconX size={13} aria-hidden="true" />
+              </button>
+            </div>
           </div>
-          <div className="chat-worktree-banner-actions">
-            <button
-              type="button"
-              className="chat-worktree-banner-btn is-primary"
-              onClick={openSyncModal}
-            >
-              同步主工作区
-            </button>
-            <button
-              type="button"
-              className="chat-worktree-banner-dismiss"
-              aria-label="暂时忽略主工作区落后提示"
-              title="暂时忽略"
-              onClick={() => setDismissedBehindSha(syncStatus.remote_sha || 'dismissed')}
-            >
-              <IconX size={13} aria-hidden="true" />
-            </button>
-          </div>
-        </div>
-      )}
+        )
+      })()}
 
       <Modal
         opened={syncModalOpen}
         onClose={() => {
-          if (!syncSubmitting) setSyncModalOpen(false)
+          if (!syncSubmitting && !aiSubmitting) setSyncModalOpen(false)
         }}
         title="同步主工作区"
         size="md"
@@ -485,7 +673,7 @@ export function SessionWorktreeBanner({
               variant="subtle"
               leftSection={<IconRefresh size={13} />}
               loading={previewLoading}
-              disabled={syncSubmitting}
+              disabled={syncSubmitting || aiSubmitting}
               onClick={() => void loadSyncPreview()}
             >
               重新检查
@@ -539,33 +727,115 @@ export function SessionWorktreeBanner({
               )}
 
               {preview.status === 'conflicted' && (
-                <Alert color="red" icon={<IconAlertTriangle size={16} />} title="检测到未提交文件冲突">
+                <Alert
+                  color="indigo"
+                  icon={<IconSparkles size={16} />}
+                  title={`检测到 ${preview.conflict_files.length} 个未提交文件与远端重叠`}
+                  styles={{ body: { minWidth: 0 }, message: { minWidth: 0 } }}
+                >
                   <Stack gap={6}>
-                    <Text size="xs">{preview.message}</Text>
-                    {preview.conflict_files.length > 0 && (
-                      <Stack gap={2}>
-                        <Text size="xs" fw={600}>
-                          冲突文件（{preview.conflict_files.length}）：
-                        </Text>
-                        {preview.conflict_files.slice(0, 10).map((f) => (
-                          <Code key={f} style={{ fontSize: 11 }}>
-                            {f}
-                          </Code>
-                        ))}
-                        {preview.conflict_files.length > 10 && (
-                          <Text size="xs" c="dimmed">
-                            以及其他 {preview.conflict_files.length - 10} 个文件
-                          </Text>
-                        )}
-                      </Stack>
+                    <Text size="xs">
+                      已自动跳过直接快进以保护本地改动。点击下方按钮直接交给 AI 拉取远端提交、保留本地修改并逐一解决冲突。
+                    </Text>
+                    {(preview.conflict_files.length > 0 || preview.incoming_files.length > 0) && (
+                      <details style={{ fontSize: 12 }}>
+                        <summary
+                          style={{
+                            cursor: 'pointer',
+                            color: 'var(--mantine-color-dimmed)',
+                            userSelect: 'none',
+                          }}
+                        >
+                          按需展开涉及文件（重叠 {preview.conflict_files.length}
+                          {preview.incoming_files.length > 0 ? ` · 远端变更 ${preview.incoming_files.length}` : ''}）
+                        </summary>
+                        <div
+                          style={{
+                            marginTop: 6,
+                            maxHeight: 140,
+                            overflowY: 'auto',
+                            padding: '6px 8px',
+                            borderRadius: 6,
+                            border: '1px solid var(--astr-border, rgba(0,0,0,0.1))',
+                            background: 'var(--astr-surface, rgba(255,255,255,0.65))',
+                          }}
+                        >
+                          <Stack gap={2}>
+                            {preview.conflict_files.slice(0, 20).map((f) => (
+                              <Text
+                                key={f}
+                                size="xs"
+                                ff="monospace"
+                                style={{ overflowWrap: 'anywhere', wordBreak: 'break-all' }}
+                              >
+                                {f}
+                              </Text>
+                            ))}
+                            {preview.conflict_files.length > 20 && (
+                              <Text size="xs" c="dimmed">
+                                … 另有 {preview.conflict_files.length - 20} 个重叠文件
+                              </Text>
+                            )}
+                          </Stack>
+                        </div>
+                      </details>
                     )}
                   </Stack>
                 </Alert>
               )}
 
               {preview.status === 'blocked' && (
-                <Alert color="orange" icon={<IconAlertTriangle size={16} />} title="无法直接快进">
-                  <Text size="xs">{preview.message}</Text>
+                <Alert
+                  color="orange"
+                  icon={<IconAlertTriangle size={16} />}
+                  title="无法直接快进（可交给 AI 合并）"
+                  styles={{ body: { minWidth: 0 }, message: { minWidth: 0 } }}
+                >
+                  <Stack gap={6}>
+                    <Text size="xs">{preview.message}</Text>
+                    {preview.incoming_files.length > 0 && (
+                      <details style={{ fontSize: 12 }}>
+                        <summary
+                          style={{
+                            cursor: 'pointer',
+                            color: 'var(--mantine-color-dimmed)',
+                            userSelect: 'none',
+                          }}
+                        >
+                          按需展开远端变更文件（{preview.incoming_files.length}）
+                        </summary>
+                        <div
+                          style={{
+                            marginTop: 6,
+                            maxHeight: 140,
+                            overflowY: 'auto',
+                            padding: '6px 8px',
+                            borderRadius: 6,
+                            border: '1px solid var(--astr-border, rgba(0,0,0,0.1))',
+                            background: 'var(--astr-surface, rgba(255,255,255,0.65))',
+                          }}
+                        >
+                          <Stack gap={2}>
+                            {preview.incoming_files.slice(0, 20).map((file) => (
+                              <Text
+                                key={file}
+                                size="xs"
+                                ff="monospace"
+                                style={{ overflowWrap: 'anywhere', wordBreak: 'break-all' }}
+                              >
+                                {file}
+                              </Text>
+                            ))}
+                            {preview.incoming_files.length > 20 && (
+                              <Text size="xs" c="dimmed">
+                                … 另有 {preview.incoming_files.length - 20} 个文件
+                              </Text>
+                            )}
+                          </Stack>
+                        </div>
+                      </details>
+                    )}
+                  </Stack>
                 </Alert>
               )}
 
@@ -585,7 +855,7 @@ export function SessionWorktreeBanner({
                           label="保留未提交改动（临时 Stash → 快进 → 自动恢复，失败自动回滚）"
                         />
                         {preview.dirty_files.length > 0 && (
-                          <Text size="xs" c="dimmed">
+                          <Text size="xs" c="dimmed" style={{ overflowWrap: 'anywhere' }}>
                             未提交文件：{preview.dirty_files.slice(0, 6).join(', ')}
                             {preview.dirty_files.length > 6 ? ` 等 ${preview.dirty_files.length} 个` : ''}
                           </Text>
@@ -596,14 +866,28 @@ export function SessionWorktreeBanner({
                 </Alert>
               )}
 
-              {preview.incoming_files.length > 0 && preview.status !== 'up_to_date' && (
+              {(preview.requires_stash || needsAiMerge) && otherRunningOnMain.length > 0 && (
+                <Alert
+                  color="orange"
+                  icon={<IconAlertTriangle size={16} />}
+                  title={`另有 ${otherRunningOnMain.length} 个会话正在此主工作区运行`}
+                >
+                  <Text size="xs">
+                    正在运行：{otherRunningOnMain.slice(0, 3).map((s) => s.title || s.id).join('、')}
+                    {otherRunningOnMain.length > 3 ? ` 等 ${otherRunningOnMain.length} 个会话` : ''}
+                    。建议等并发会话空闲后再同步，或在交给 AI 同步时注意保留其他会话未提交改动。
+                  </Text>
+                </Alert>
+              )}
+
+              {!needsAiMerge && preview.incoming_files.length > 0 && preview.status !== 'up_to_date' && (
                 <Stack gap={4}>
                   <Text size="xs" fw={600} c="dimmed">
-                    即将拉入的变更文件（{preview.incoming_files.length}）：
+                    远端变更文件（{preview.incoming_files.length}）：
                   </Text>
                   <div
                     style={{
-                      maxHeight: 120,
+                      maxHeight: 112,
                       overflowY: 'auto',
                       padding: '6px 8px',
                       borderRadius: 6,
@@ -612,7 +896,12 @@ export function SessionWorktreeBanner({
                     }}
                   >
                     {preview.incoming_files.slice(0, 12).map((file) => (
-                      <Text key={file} size="xs" ff="monospace">
+                      <Text
+                        key={file}
+                        size="xs"
+                        ff="monospace"
+                        style={{ overflowWrap: 'anywhere', wordBreak: 'break-all' }}
+                      >
                         {file}
                       </Text>
                     ))}
@@ -624,27 +913,75 @@ export function SessionWorktreeBanner({
                   </div>
                 </Stack>
               )}
+
+              <Group gap={6} wrap="nowrap" align="flex-start">
+                <IconShieldCheck size={14} style={{ flexShrink: 0, marginTop: 2, opacity: 0.7 }} aria-hidden="true" />
+                <Text size="xs" c="dimmed">
+                  {isReadOnly && needsAiMerge
+                    ? '当前会话为只读模式，无法发送指令给 AI；请切换到可写会话后再交给 AI 合并解决。'
+                    : '预检仅只读，绝不直接覆盖本地代码；无冲突时支持 `--ff-only` 安全快进（失败自动回滚），有冲突或分叉时可直接交给 AI 合并解决。'}
+                </Text>
+              </Group>
             </>
           )}
 
-          <Group justify="flex-end" gap="xs" mt="xs">
+          <Group justify="flex-end" gap="xs" mt="xs" wrap="wrap">
             <Button
               variant="default"
               size="xs"
-              disabled={syncSubmitting}
+              disabled={syncSubmitting || aiSubmitting}
               onClick={() => setSyncModalOpen(false)}
             >
-              取消
+              {preview?.status === 'up_to_date' ? '关闭' : '取消'}
             </Button>
-            <Button
-              size="xs"
-              color="indigo"
-              loading={syncSubmitting}
-              disabled={!canConfirmSync}
-              onClick={() => void handleConfirmSync()}
-            >
-              确认同步
-            </Button>
+            {needsAiMerge ? (
+              <>
+                <Button
+                  size="xs"
+                  variant="default"
+                  leftSection={<IconPencil size={13} />}
+                  disabled={!canDelegateToAi}
+                  onClick={handleFillAiSync}
+                >
+                  填入输入框
+                </Button>
+                <Button
+                  size="xs"
+                  color="indigo"
+                  leftSection={<IconSparkles size={14} />}
+                  loading={aiSubmitting}
+                  disabled={!canDelegateToAi}
+                  onClick={() => void handleSendAiSync()}
+                >
+                  {isCurrentSessionBusy ? '排队让 AI 解冲突' : '让 AI 更新并解冲突'}
+                </Button>
+              </>
+            ) : (
+              <>
+                {canDelegateToAi && (
+                  <Button
+                    size="xs"
+                    variant="light"
+                    color="indigo"
+                    leftSection={<IconSparkles size={13} />}
+                    loading={aiSubmitting}
+                    disabled={syncSubmitting}
+                    onClick={() => void handleSendAiSync()}
+                  >
+                    交给 AI 同步
+                  </Button>
+                )}
+                <Button
+                  size="xs"
+                  color="indigo"
+                  loading={syncSubmitting}
+                  disabled={!canConfirmSync}
+                  onClick={() => void handleConfirmSync()}
+                >
+                  确认同步
+                </Button>
+              </>
+            )}
           </Group>
         </Stack>
       </Modal>

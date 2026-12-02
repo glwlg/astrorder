@@ -1,0 +1,826 @@
+/* ============================================================================
+ * Stealth Bottom-Right Edge-Dock Bot Arcade (Non-Modal <dialog>)
+ * Floats discreetly in the bottom-right whitespace corridor without blocking
+ * work. Automatically tucks into a sleek right-edge handle when the pointer
+ * leaves, and glides back out the instant the pointer hovers over the edge.
+ * ============================================================================ */
+
+.bot-arcade-dock {
+  position: absolute;
+  right: 0;
+  bottom: 58px;
+  z-index: 22;
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  padding-right: 12px;
+  transform: translate3d(0, 0, 0);
+  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease;
+  will-change: transform;
+}
+
+.bot-arcade-dock[data-tucked='true'] {
+  /* Leave only the discreet 18px vertical edge handle visible flush to right edge */
+  transform: translate3d(calc(100% - 18px), 0, 0);
+}
+
+/* Discreet Right-Edge Pull Tab (visible when tucked away) */
+.bot-arcade-edge-handle {
+  flex-shrink: 0;
+  width: 18px;
+  height: 84px;
+  padding: 0;
+  border: 1px solid color-mix(in oklab, var(--astr-border) 90%, transparent);
+  border-right: 0;
+  border-radius: 10px 0 0 10px;
+  background: color-mix(in oklab, var(--astr-surface) 90%, transparent);
+  backdrop-filter: blur(10px);
+  color: var(--astr-muted);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  cursor: pointer;
+  box-shadow: -4px 4px 14px rgb(24 23 19 / 8%);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 160ms ease, background-color 140ms ease, color 140ms ease;
+}
+
+.bot-arcade-dock[data-tucked='true'] .bot-arcade-edge-handle {
+  opacity: 0.88;
+  pointer-events: auto;
+}
+
+.bot-arcade-dock[data-tucked='true'] .bot-arcade-edge-handle:hover {
+  opacity: 1;
+  color: var(--astr-text);
+  background: var(--astr-surface);
+}
+
+.bot-arcade-edge-grip {
+  width: 3px;
+  height: 22px;
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--astr-muted) 45%, transparent);
+}
+
+.bot-arcade-edge-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--astr-muted) 40%, transparent);
+}
+
+.bot-arcade-edge-dot[data-ready='true'] {
+  background: color-mix(in oklab, var(--astr-teal) 78%, var(--astr-muted));
+}
+
+/* Non-modal native <dialog> panel (no ::backdrop, page stays 100% interactive) */
+.bot-arcade-dialog {
+  position: static;
+  margin: 0;
+  padding: 0;
+  width: 288px;
+  max-height: calc(100dvh - 120px);
+  border: 1px solid color-mix(in oklab, var(--astr-border) 92%, transparent);
+  border-radius: 16px;
+  background: color-mix(in oklab, var(--astr-surface) 96%, transparent);
+  backdrop-filter: blur(14px);
+  color: var(--astr-text);
+  box-shadow:
+    0 12px 32px rgb(24 23 19 / 14%),
+    0 2px 8px rgb(24 23 19 / 6%),
+    inset 0 1px 0 rgb(255 255 255 / 55%);
+  overflow: hidden;
+  transition: opacity 150ms ease;
+}
+
+.bot-arcade-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.bot-arcade-dock[data-tucked='true'] .bot-arcade-dialog {
+  opacity: 0.25;
+  pointer-events: none;
+}
+
+:root[data-mantine-color-scheme='dark'] .bot-arcade-dialog {
+  box-shadow:
+    0 16px 40px rgb(0 0 0 / 54%),
+    0 2px 8px rgb(0 0 0 / 28%),
+    inset 0 1px 0 rgb(255 255 255 / 6%);
+}
+
+/* Compact Header */
+.bot-arcade-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 8px 10px 7px;
+  background: color-mix(in oklab, var(--astr-surface-muted) 68%, var(--astr-surface));
+  border-bottom: 1px solid var(--astr-border);
+}
+
+.bot-arcade-opponent {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.bot-arcade-avatar {
+  width: 30px;
+  height: 30px;
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  border-radius: 9px;
+  background: var(--astr-surface);
+  border: 1px solid var(--astr-border);
+}
+
+.bot-arcade-avatar img {
+  width: 28px;
+  height: 28px;
+  object-fit: contain;
+}
+
+.bot-arcade-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.bot-arcade-title-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.bot-arcade-title {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.2;
+  color: var(--astr-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bot-arcade-work-dot {
+  flex-shrink: 0;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--astr-braun-orange);
+}
+
+.bot-arcade-work-dot[data-idle='true'] {
+  background: var(--astr-teal);
+}
+
+.bot-arcade-banter {
+  margin: 0;
+  font-size: 10.5px;
+  line-height: 1.25;
+  color: var(--astr-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bot-arcade-head-controls {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.bot-arcade-diff-switch {
+  display: inline-flex;
+  padding: 1px;
+  border-radius: 999px;
+  background: var(--astr-surface-muted);
+  border: 1px solid var(--astr-border);
+}
+
+.bot-arcade-diff-btn {
+  border: 0;
+  background: transparent;
+  color: var(--astr-muted);
+  font-size: 10px;
+  font-weight: 650;
+  padding: 2px 6px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.bot-arcade-diff-btn[aria-pressed='true'] {
+  background: var(--astr-surface);
+  color: var(--astr-text);
+  box-shadow: 0 1px 2px rgb(24 23 19 / 12%);
+}
+
+.bot-arcade-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  border: 1px solid var(--astr-key-border);
+  background: var(--astr-key-face);
+  color: var(--astr-muted);
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.bot-arcade-icon-btn:hover {
+  background: var(--astr-key-face-hover);
+  color: var(--astr-text);
+}
+
+.bot-arcade-icon-btn[aria-pressed='true'] {
+  color: var(--astr-braun-orange);
+  border-color: color-mix(in oklab, var(--astr-braun-orange) 46%, var(--astr-key-border));
+}
+
+.bot-arcade-icon-btn:focus-visible,
+.bot-arcade-tab:focus-visible,
+.bot-arcade-diff-btn:focus-visible,
+.bot-arcade-action-btn:focus-visible,
+.bot-arcade-edge-handle:focus-visible {
+  outline: 2px solid var(--astr-accent);
+  outline-offset: 2px;
+}
+
+/* Compact 4-Game Tabs */
+.bot-arcade-tabs {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 4px;
+  padding: 7px 10px 4px;
+}
+
+.bot-arcade-tab {
+  padding: 4px 4px;
+  border-radius: 8px;
+  border: 1px solid var(--astr-key-border);
+  border-bottom: 2px solid var(--astr-key-bottom);
+  background: var(--astr-key-face);
+  color: var(--astr-muted);
+  font-size: 11px;
+  font-weight: 650;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.bot-arcade-tab:hover {
+  color: var(--astr-text);
+  background: var(--astr-key-face-hover);
+}
+
+.bot-arcade-tab[aria-selected='true'] {
+  color: var(--astr-text);
+  border-color: color-mix(in oklab, var(--astr-braun-orange) 48%, var(--astr-key-border));
+  background: color-mix(in oklab, var(--astr-braun-orange) 8%, var(--astr-surface));
+}
+
+/* Main Compact Stage Area */
+.bot-arcade-body {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  padding: 4px 10px 8px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
+}
+
+.bot-arcade-status-bar {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11px;
+}
+
+.bot-arcade-turn-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--astr-surface-muted);
+  border: 1px solid var(--astr-border);
+  font-weight: 650;
+  color: var(--astr-text);
+}
+
+.bot-arcade-turn-pill[data-outcome='player'] {
+  background: color-mix(in oklab, var(--astr-teal) 12%, var(--astr-surface));
+  border-color: color-mix(in oklab, var(--astr-teal) 42%, var(--astr-border));
+  color: var(--astr-teal);
+}
+
+.bot-arcade-turn-pill[data-outcome='bot'] {
+  background: color-mix(in oklab, var(--astr-braun-orange) 12%, var(--astr-surface));
+  border-color: color-mix(in oklab, var(--astr-braun-orange) 40%, var(--astr-border));
+  color: var(--astr-braun-orange);
+}
+
+.bot-arcade-turn-pill[data-outcome='draw'] {
+  background: color-mix(in oklab, var(--astr-blue) 10%, var(--astr-surface));
+  border-color: color-mix(in oklab, var(--astr-blue) 36%, var(--astr-border));
+  color: var(--astr-blue);
+}
+
+.bot-arcade-hint {
+  font-size: 10px;
+  color: var(--astr-muted);
+}
+
+/* ============================================================================
+ * 1. Gomoku Board (13×13 low-key muted stone/wood intersection grid)
+ * ============================================================================ */
+
+.gomoku-board-frame {
+  padding: 7px;
+  border-radius: 11px;
+  background: color-mix(in oklab, var(--astr-surface-muted) 68%, #d7c7a9);
+  border: 1px solid color-mix(in oklab, var(--astr-border) 82%, #b6a27d);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 35%);
+}
+
+:root[data-mantine-color-scheme='dark'] .gomoku-board-frame {
+  background: color-mix(in oklab, var(--astr-surface-muted) 74%, #4f4432);
+  border-color: color-mix(in oklab, var(--astr-border) 75%, #6a5b44);
+}
+
+.gomoku-grid {
+  display: grid;
+  grid-template-columns: repeat(13, 1fr);
+  width: 247px;
+  height: 247px;
+}
+
+.gomoku-cell {
+  position: relative;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.gomoku-cell:disabled {
+  cursor: default;
+}
+
+.gomoku-cell::before,
+.gomoku-cell::after {
+  content: '';
+  position: absolute;
+  background: rgb(62 50 32 / 44%);
+  pointer-events: none;
+}
+
+:root[data-mantine-color-scheme='dark'] .gomoku-cell::before,
+:root[data-mantine-color-scheme='dark'] .gomoku-cell::after {
+  background: rgb(228 214 188 / 32%);
+}
+
+.gomoku-cell::before {
+  height: 1px;
+  left: 0;
+  right: 0;
+  top: 50%;
+}
+
+.gomoku-cell::after {
+  width: 1px;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+}
+
+.gomoku-cell[data-edge-left='true']::before { left: 50%; }
+.gomoku-cell[data-edge-right='true']::before { right: 50%; }
+.gomoku-cell[data-edge-top='true']::after { top: 50%; }
+.gomoku-cell[data-edge-bottom='true']::after { bottom: 50%; }
+
+.gomoku-star {
+  position: absolute;
+  width: 4px;
+  height: 4px;
+  border-radius: 999px;
+  background: rgb(62 50 32 / 60%);
+  pointer-events: none;
+}
+
+:root[data-mantine-color-scheme='dark'] .gomoku-star {
+  background: rgb(228 214 188 / 55%);
+}
+
+.gomoku-hover-ring {
+  position: absolute;
+  width: 74%;
+  height: 74%;
+  border-radius: 999px;
+  border: 1px dashed rgb(26 24 20 / 45%);
+  opacity: 0;
+  transition: opacity 100ms ease;
+  pointer-events: none;
+}
+
+.gomoku-cell:not(:disabled):hover .gomoku-hover-ring,
+.gomoku-cell:not(:disabled):focus-visible .gomoku-hover-ring {
+  opacity: 1;
+}
+
+.gomoku-stone {
+  position: relative;
+  z-index: 2;
+  width: 82%;
+  height: 82%;
+  border-radius: 999px;
+  transition: transform 140ms ease;
+}
+
+.gomoku-stone.is-player {
+  background: radial-gradient(circle at 32% 28%, #545454 0%, #202124 52%, #0e0f11 100%);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 38%);
+}
+
+.gomoku-stone.is-bot {
+  background: radial-gradient(circle at 34% 28%, #ffffff 0%, #efede7 64%, #cfcabd 100%);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 26%);
+}
+
+.gomoku-stone.is-last::after {
+  content: '';
+  position: absolute;
+  inset: 50% auto auto 50%;
+  width: 4.5px;
+  height: 4.5px;
+  border-radius: 999px;
+  transform: translate(-50%, -50%);
+  background: var(--astr-braun-orange);
+}
+
+.gomoku-stone.is-win {
+  box-shadow: 0 0 0 2px var(--astr-braun-orange);
+  transform: scale(1.06);
+}
+
+/* ============================================================================
+ * 2. Tic-Tac-Toe Board (3×3 Compact Keycaps)
+ * ============================================================================ */
+
+.ttt-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 66px);
+  gap: 8px;
+  padding: 10px;
+  border-radius: 13px;
+  background: var(--astr-surface-muted);
+  border: 1px solid var(--astr-border);
+}
+
+.ttt-cell {
+  width: 66px;
+  height: 66px;
+  display: grid;
+  place-items: center;
+  border-radius: 11px;
+  border: 1px solid var(--astr-key-border);
+  border-bottom: 2.5px solid var(--astr-key-bottom);
+  background: var(--astr-key-face);
+  font-size: 26px;
+  font-weight: 800;
+  cursor: pointer;
+  transition: transform 110ms ease, background-color 130ms ease, border-color 130ms ease;
+}
+
+.ttt-cell:not(:disabled):hover {
+  background: var(--astr-key-face-hover);
+  border-color: color-mix(in oklab, var(--astr-braun-orange) 44%, var(--astr-key-border));
+}
+
+.ttt-cell:not(:disabled):active {
+  transform: translateY(1.5px);
+  border-bottom-width: 1px;
+}
+
+.ttt-cell:disabled {
+  cursor: default;
+}
+
+.ttt-cell.is-player {
+  color: var(--astr-braun-orange);
+}
+
+.ttt-cell.is-bot {
+  color: var(--astr-blue);
+}
+
+.ttt-cell.is-win {
+  border-color: var(--astr-braun-orange);
+  background: color-mix(in oklab, var(--astr-braun-orange) 10%, var(--astr-surface));
+}
+
+/* ============================================================================
+ * 3. Connect Four Board (7×6 Compact Slotted Rack)
+ * ============================================================================ */
+
+.c4-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+}
+
+.c4-col-indicators {
+  display: grid;
+  grid-template-columns: repeat(7, 30px);
+  gap: 4px;
+  padding: 0 7px;
+  height: 12px;
+}
+
+.c4-col-dot {
+  width: 9px;
+  height: 9px;
+  margin: auto;
+  border-radius: 999px;
+  background: var(--astr-braun-orange);
+  opacity: 0;
+  transform: translateY(-2px);
+  transition: opacity 110ms ease, transform 110ms ease;
+}
+
+.c4-col-dot.is-active {
+  opacity: 0.85;
+  transform: translateY(0);
+}
+
+.c4-board {
+  display: grid;
+  grid-template-columns: repeat(7, 30px);
+  gap: 4px;
+  padding: 7px;
+  border-radius: 12px;
+  background: linear-gradient(180deg, #425166 0%, #323f52 100%);
+  border: 1px solid #293545;
+  box-shadow: inset 0 1px 2px rgb(255 255 255 / 12%);
+}
+
+.c4-slot-btn {
+  width: 30px;
+  height: 30px;
+  padding: 3px;
+  border: 0;
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--astr-surface) 92%, #d8d5cc);
+  box-shadow: inset 0 2px 4px rgb(15 23 42 / 34%);
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+}
+
+:root[data-mantine-color-scheme='dark'] .c4-slot-btn {
+  background: #171a21;
+  box-shadow: inset 0 2px 5px rgb(0 0 0 / 56%);
+}
+
+.c4-slot-btn:disabled {
+  cursor: default;
+}
+
+.c4-disc {
+  width: 100%;
+  height: 100%;
+  border-radius: 999px;
+}
+
+@keyframes c4-drop {
+  0% { transform: translateY(-20px); opacity: 0.7; }
+  80% { transform: translateY(1px); opacity: 1; }
+  100% { transform: translateY(0); opacity: 1; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .c4-disc.is-last {
+    animation: c4-drop 200ms cubic-bezier(0.2, 0.85, 0.35, 1);
+  }
+}
+
+.c4-disc.is-player {
+  background: radial-gradient(circle at 32% 28%, #eb8453 0%, #c85c2d 62%, #9f4119 100%);
+}
+
+.c4-disc.is-bot {
+  background: radial-gradient(circle at 32% 28%, #f8f1d4 0%, #d8bc62 64%, #b39234 100%);
+}
+
+.c4-disc.is-win {
+  box-shadow: 0 0 0 2px #ffffff;
+}
+
+/* ============================================================================
+ * 4. Rock-Paper-Scissors Arena (Compact BO3)
+ * ============================================================================ */
+
+.rps-arena {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 10px;
+  border-radius: 12px;
+  background: var(--astr-surface-muted);
+  border: 1px solid var(--astr-border);
+}
+
+.rps-match-score {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  width: 100%;
+}
+
+.rps-side {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  min-width: 72px;
+}
+
+.rps-side-label {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--astr-muted);
+  max-width: 82px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rps-hand-stage {
+  width: 54px;
+  height: 54px;
+  border-radius: 13px;
+  background: var(--astr-surface);
+  border: 1px solid var(--astr-border);
+  display: grid;
+  place-items: center;
+  font-size: 26px;
+}
+
+.rps-pips {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.rps-pip {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  border: 1.5px solid var(--astr-border);
+  background: transparent;
+}
+
+.rps-pip.is-lit-player {
+  background: var(--astr-teal);
+  border-color: var(--astr-teal);
+}
+
+.rps-pip.is-lit-bot {
+  background: var(--astr-braun-orange);
+  border-color: var(--astr-braun-orange);
+}
+
+.rps-vs {
+  font-size: 11px;
+  font-weight: 800;
+  color: var(--astr-muted);
+}
+
+.rps-controls {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+  width: 100%;
+}
+
+.rps-choice-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 7px 4px;
+  border-radius: 10px;
+  border: 1px solid var(--astr-key-border);
+  border-bottom: 2.5px solid var(--astr-key-bottom);
+  background: var(--astr-key-face);
+  color: var(--astr-text);
+  font-size: 11px;
+  font-weight: 650;
+  cursor: pointer;
+  transition: transform 110ms ease, background-color 130ms ease, border-color 130ms ease;
+}
+
+.rps-choice-btn span:first-child {
+  font-size: 18px;
+  line-height: 1.1;
+}
+
+.rps-choice-btn:not(:disabled):hover {
+  background: var(--astr-key-face-hover);
+  border-color: color-mix(in oklab, var(--astr-braun-orange) 46%, var(--astr-key-border));
+}
+
+.rps-choice-btn:not(:disabled):active {
+  transform: translateY(1.5px);
+  border-bottom-width: 1px;
+}
+
+.rps-choice-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* Compact Footer */
+.bot-arcade-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 7px 10px 8px;
+  border-top: 1px solid var(--astr-border);
+  background: color-mix(in oklab, var(--astr-surface-muted) 56%, var(--astr-surface));
+}
+
+.bot-arcade-scores {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 10.5px;
+  font-weight: 650;
+  color: var(--astr-muted);
+}
+
+.bot-arcade-scores strong {
+  color: var(--astr-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.bot-arcade-foot-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.bot-arcade-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--astr-key-border);
+  border-bottom: 2px solid var(--astr-key-bottom);
+  background: var(--astr-key-face);
+  color: var(--astr-text);
+  font-size: 10.5px;
+  font-weight: 650;
+  cursor: pointer;
+  transition: background-color 130ms ease, border-color 130ms ease;
+}
+
+.bot-arcade-action-btn:hover:not(:disabled) {
+  background: var(--astr-key-face-hover);
+  border-color: color-mix(in oklab, var(--astr-braun-orange) 44%, var(--astr-key-border));
+}
+
+.bot-arcade-action-btn:disabled {
+  opacity: 0.42;
+  cursor: default;
+}
+
+.bot-arcade-action-btn.is-accent {
+  color: var(--astr-braun-orange);
+  border-color: color-mix(in oklab, var(--astr-braun-orange) 42%, var(--astr-key-border));
+}

@@ -17,6 +17,7 @@ import {
   Tooltip,
 } from '@mantine/core'
 import { notifications } from '@mantine/notifications'
+import { dispatchQuoteToComposer } from '../../../chat/composerEvents'
 import {
   IconAlertTriangle,
   IconCheck,
@@ -283,10 +284,11 @@ export function GitWorktreesViewer({ artifact, session }: ViewerContext) {
       ? conflict.conflict_files.map((f) => `- \`${f}\``).join('\n')
       : '（请运行 git status 查看具体冲突文件）'
     const text = `请帮我将分支 \`${conflict.source_branch}\` 合并到 \`${conflict.target_branch}\` 并解决以下冲突（此前自动合并已安全回滚）：\n${filesText}\n`
-    window.dispatchEvent(new CustomEvent('astrorder:quote-to-composer', {
-      detail: { agentId: session.agent_id, sessionId: session.id, text },
-    }))
-    notifications.show({ color: 'violet', message: '已将冲突解决提示填入当前会话输入框' })
+    dispatchQuoteToComposer({
+      agentId: session.agent_id,
+      sessionId: session.id,
+      text,
+    })
     setMergeTarget(null)
   }
 

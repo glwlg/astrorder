@@ -18,6 +18,7 @@ import {
 import type { DbxExecuteResult, ProjectDatabaseTarget } from '../../api/client'
 import type { Session } from '../../domain/types'
 import { buildSheetsFromSqlResults, exportSheetsToXlsx } from '../office/export/exportService'
+import { dispatchQuoteToComposer, dispatchSendToComposer } from '../chat/composerEvents'
 import { formatCellDisplay, formatSqlResultAsJson, formatSqlResultAsMarkdown } from './sqlSafety'
 import { formatTargetLabel } from './projectDbStore'
 
@@ -88,29 +89,21 @@ export function InlineSqlResultCard({
 
   const handleQuoteToComposer = () => {
     if (!session) return
-    window.dispatchEvent(
-      new CustomEvent('astrorder:quote-to-composer', {
-        detail: {
-          agentId: session.agent_id,
-          sessionId: session.id,
-          text: buildMarkdown(),
-        },
-      }),
-    )
-    notifications.show({ color: 'teal', message: '已将 SQL 执行结果填入输入框' })
+    dispatchQuoteToComposer({
+      agentId: session.agent_id,
+      sessionId: session.id,
+      text: buildMarkdown(),
+    })
   }
 
   const handleSendToSession = () => {
     if (!session) return
-    window.dispatchEvent(
-      new CustomEvent('astrorder:send-to-composer', {
-        detail: {
-          agentId: session.agent_id,
-          sessionId: session.id,
-          text: buildMarkdown(),
-        },
-      }),
-    )
+    const handled = dispatchSendToComposer({
+      agentId: session.agent_id,
+      sessionId: session.id,
+      text: buildMarkdown(),
+    })
+    if (!handled) return
     setSentNotice(true)
     window.setTimeout(() => setSentNotice(false), 2000)
   }

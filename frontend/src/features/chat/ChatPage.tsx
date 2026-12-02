@@ -355,6 +355,7 @@ function ChatPageBody() {
   const activeWorktreeState = useSessionActiveWorktree({
     session: selected,
     messages,
+    messagesLoading: resources.messages.isLoading,
     enabled: !isOfficeMode,
   })
   const commands = useAstrorderStore(useShallow((state) => selected ? selectCommands(state, selected.agent_id, selected.id) : NO_COMMANDS))
@@ -723,7 +724,10 @@ function ChatPageBody() {
             <SessionWorktreeBanner
               session={selected}
               activeWorktree={activeWorktreeState.activeWorktree}
+              currentWorktree={activeWorktreeState.currentWorktree}
+              resolvedMainWorkspace={activeWorktreeState.resolvedMainWorkspace}
               detectedWorktree={activeWorktreeState.detectedWorktree}
+              worktreeDetecting={activeWorktreeState.worktreeDetecting}
               bannerDismissed={activeWorktreeState.bannerDismissed}
               onSwitchToWorktree={activeWorktreeState.switchToWorktree}
               onResetToMain={activeWorktreeState.resetToMain}

@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"astrorder.dev/app-server/internal/store"
 )
 
 const (
@@ -97,11 +99,11 @@ func (h *handler) serveTodos(w http.ResponseWriter, r *http.Request) {
 	fail(w, http.StatusNotFound, "Not Found")
 }
 
-func (h *handler) loadTodos(ctx context.Context) ([]OfficeTodoItem, error) {
-	if h.Store == nil {
+func loadTodosFromStore(ctx context.Context, st *store.Store) ([]OfficeTodoItem, error) {
+	if st == nil {
 		return []OfficeTodoItem{}, nil
 	}
-	pref, err := h.Store.GetPreference(ctx, prefTodosKey)
+	pref, err := st.GetPreference(ctx, prefTodosKey)
 	if err != nil {
 		return nil, err
 	}
@@ -122,6 +124,55 @@ func (h *handler) loadTodos(ctx context.Context) ([]OfficeTodoItem, error) {
 	}
 	sortTodos(list)
 	return list, nil
+}
+
+func saveTodosToStore(ctx context.Context, st *store.Store, list []OfficeTodoItem) error {
+	if st == nil {
+		return errors.New("store unavailable")
+	}
+	sortTodos(list)
+	if len(list) > maxTodosCount {
+		list = list[:maxTodosCount]
+	}
+	return st.SetPreference(ctx, prefTodosKey, list, true)
+}
+
+// CreateTodo safely appends a new personal/office todo item into the shared
+// Action Inbox preference store under the package mutex.
+func CreateTodo(ctx context.Context, st *store.Store, input OfficeTodoItem) (OfficeTodoItem, error) {
+	text := strings.TrimSpace(input.Text)
+	if text == "" {
+		return OfficeTodoItem{}, errors.New("待办内容不能为空")
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	item := OfficeTodoItem{
+		ID:         randomTodoID(),
+		Text:       text,
+		Status:     "open",
+		Priority:   normalizeTodoPriority(input.Priority),
+		DueDate:    strings.TrimSpace(input.DueDate),
+		Owner:      strings.TrimSpace(input.Owner),
+		ProjectKey: strings.TrimSpace(input.ProjectKey),
+		Note:       strings.TrimSpace(input.Note),
+		CreatedAt:  now,
+		UpdatedAt:  now,
+	}
+
+	todosMu.Lock()
+	defer todosMu.Unlock()
+	list, err := loadTodosFromStore(ctx, st)
+	if err != nil {
+		return OfficeTodoItem{}, err
+	}
+	list = append([]OfficeTodoItem{item}, list...)
+	if err := saveTodosToStore(ctx, st, list); err != nil {
+		return OfficeTodoItem{}, err
+	}
+	return item, nil
+}
+
+func (h *handler) loadTodos(ctx context.Context) ([]OfficeTodoItem, error) {
+	return loadTodosFromStore(ctx, h.Store)
 }
 
 func sortTodos(list []OfficeTodoItem) {
@@ -147,14 +198,7 @@ func sortTodos(list []OfficeTodoItem) {
 }
 
 func (h *handler) saveTodos(ctx context.Context, list []OfficeTodoItem) error {
-	if h.Store == nil {
-		return errors.New("store unavailable")
-	}
-	sortTodos(list)
-	if len(list) > maxTodosCount {
-		list = list[:maxTodosCount]
-	}
-	return h.Store.SetPreference(ctx, prefTodosKey, list, true)
+	return saveTodosToStore(ctx, h.Store, list)
 }
 
 func (h *handler) handleListTodos(w http.ResponseWriter, r *http.Request) {

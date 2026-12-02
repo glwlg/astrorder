@@ -89,6 +89,11 @@ func Matches(method, reqPath string) bool {
 	return false
 }
 
+// ListProfiles returns raw persisted Bot profiles for internal services (e.g. Secret Broker authorization).
+func (s *Service) ListProfiles(ctx context.Context) ([]BotProfile, error) {
+	return s.registry.List(ctx)
+}
+
 // ListSummaries returns all Bots enriched with AGENTS.md, skills, and live session metrics.
 func (s *Service) ListSummaries(ctx context.Context) ([]BotSummary, error) {
 	profiles, err := s.registry.List(ctx)

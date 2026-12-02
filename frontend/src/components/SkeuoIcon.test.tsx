@@ -12,11 +12,12 @@ import {
   DraftShelfIcon,
   MultiReviewIcon,
   SidebarSimpleIcon,
+  WebSentinelIcon,
 } from './workbenchIcons'
 
 const ALL_ICONS: SkeuoIconName[] = [
   'chat', 'bot', 'inbox', 'groups', 'monitor', 'analytics', 'accounts', 'backups',
-  'digest', 'meetings', 'compute', 'channels', 'learning', 'sidebar-collapse', 'sidebar-expand',
+  'digest', 'meetings', 'compute', 'channels', 'web-sentinel', 'learning', 'sidebar-collapse', 'sidebar-expand',
   'theme-sun', 'theme-moon', 'settings', 'draft-shelf', 'draft-shelf-filled', 'multi-review', 'approval-auto',
   'approval-strict', 'approval-full', 'search', 'history', 'folder', 'terminal',
   'browser', 'database', 'brain', 'blackboard', 'git-branch', 'graph', 'sliders',
@@ -49,10 +50,11 @@ describe('SkeuoIcon', () => {
         <ApprovalAutoIcon size={19} />
         <ApprovalFullIcon size={19} />
         <ChannelBridgeIcon size={22} />
+        <WebSentinelIcon size={22} />
       </>,
     )
     const imgs = Array.from(container.querySelectorAll('img.astr-skeuo-icon'))
-    expect(imgs).toHaveLength(8)
+    expect(imgs).toHaveLength(9)
     expect(imgs[0]).toHaveAttribute('src', '/ui-icons/chat.webp')
     expect(imgs[0]).toHaveAttribute('data-active-weight', 'true')
     expect(imgs[0]).toHaveAttribute('decoding', 'async')
@@ -64,6 +66,7 @@ describe('SkeuoIcon', () => {
     expect(imgs[5]).toHaveAttribute('src', '/ui-icons/approval-auto.webp')
     expect(imgs[6]).toHaveAttribute('src', '/ui-icons/approval-full.webp')
     expect(imgs[7]).toHaveAttribute('src', '/ui-icons/channels.webp')
+    expect(imgs[8]).toHaveAttribute('src', '/ui-icons/web-sentinel.webp')
   })
 
   it('supports direct SkeuoIcon rendering with accessible label when provided', () => {

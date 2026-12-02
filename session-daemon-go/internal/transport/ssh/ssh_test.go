@@ -384,6 +384,66 @@ func TestConfigValidationAndSafeArgv(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("targets ssh config alias when provided", func(t *testing.T) {
+		cfg := ssh.Config{
+			Host:           "192.0.2.100",
+			Alias:          "mac-1",
+			User:           "dev",
+			Port:           22,
+			Binary:         "/usr/local/bin/ssh",
+			ConnectTimeout: 12 * time.Second,
+			Options: map[string]string{
+				"BatchMode":      "yes",
+				"ConnectTimeout": "25",
+				"LogLevel":       "ERROR",
+			},
+		}
+		argv, err := cfg.BuildArgv("exec 'true'")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if argv[0] != "/usr/local/bin/ssh" {
+			t.Fatalf("binary = %q, want /usr/local/bin/ssh", argv[0])
+		}
+		timeoutCount := 0
+		for _, arg := range argv {
+			if strings.HasPrefix(arg, "ConnectTimeout=") {
+				timeoutCount++
+				if arg != "ConnectTimeout=25" {
+					t.Fatalf("unexpected ConnectTimeout option %q in %v", arg, argv)
+				}
+			}
+		}
+		if timeoutCount != 1 {
+			t.Fatalf("expected exactly one ConnectTimeout option, got %d in %v", timeoutCount, argv)
+		}
+		if argv[len(argv)-2] != "dev@mac-1" {
+			t.Fatalf("destination = %q, want dev@mac-1 (argv=%v)", argv[len(argv)-2], argv)
+		}
+	})
+
+	t.Run("accepts alias without host and rejects invalid alias or binary", func(t *testing.T) {
+		cfg := ssh.Config{Alias: "mac-only"}
+		argv, err := cfg.BuildArgv("exec 'true'")
+		if err != nil {
+			t.Fatalf("alias-only config rejected: %v", err)
+		}
+		if argv[len(argv)-2] != "mac-only" {
+			t.Fatalf("destination = %q, want mac-only", argv[len(argv)-2])
+		}
+		for _, bad := range []ssh.Config{
+			{Alias: "-oProxyCommand=evil"},
+			{Host: "192.0.2.100", Alias: "bad alias"},
+			{Host: "-evil", Alias: "good-alias"},
+			{Host: "192.0.2.100", Binary: "   "},
+			{Host: "192.0.2.100", Binary: "/usr/bin/ssh\x00bad"},
+		} {
+			if err := bad.Validate(); err == nil {
+				t.Fatalf("expected validation error for %+v", bad)
+			}
+		}
+	})
 }
 
 func TestSessionFullDuplexStreaming(t *testing.T) {

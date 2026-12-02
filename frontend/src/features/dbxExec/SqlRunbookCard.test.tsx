@@ -1,4 +1,5 @@
 import { MantineProvider } from '@mantine/core'
+import { notifications } from '@mantine/notifications'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api, type DbxExecuteResult } from '../../api/client'
@@ -408,12 +409,17 @@ describe('SqlRunbookCard & Multi-SQL Sequential Pipeline', () => {
     )
 
     // Verify summary reply event dispatch (both send-to-composer and quote-to-composer)
+    const notifySpy = vi.spyOn(notifications, 'show')
     const sentEvents: Array<CustomEvent<{ agentId: string; sessionId: string; text: string }>> = []
     const quotedEvents: Array<CustomEvent<{ agentId: string; sessionId: string; text: string }>> = []
-    const onSend = (e: Event) =>
+    const onSend = (e: Event) => {
+      e.preventDefault()
       sentEvents.push(e as CustomEvent<{ agentId: string; sessionId: string; text: string }>)
-    const onQuote = (e: Event) =>
+    }
+    const onQuote = (e: Event) => {
+      e.preventDefault()
       quotedEvents.push(e as CustomEvent<{ agentId: string; sessionId: string; text: string }>)
+    }
     window.addEventListener('astrorder:send-to-composer', onSend)
     window.addEventListener('astrorder:quote-to-composer', onQuote)
 
@@ -425,6 +431,7 @@ describe('SqlRunbookCard & Multi-SQL Sequential Pipeline', () => {
       expect(quotedEvents[0].detail.text).toContain('已完成以下 2 项 SQL 执行（目标库：`pg-local · opscore_dev`）：')
       expect(quotedEvents[0].detail.text).toContain('1. ✓ `001_check.sql`')
       expect(quotedEvents[0].detail.text).toContain('2. ✓ `002_verify.sql`')
+      expect(notifySpy).not.toHaveBeenCalled()
 
       fireEvent.click(within(remountedCard).getByRole('button', { name: '汇总已执行结果回告会话' }))
       expect(sentEvents).toHaveLength(1)
@@ -433,10 +440,15 @@ describe('SqlRunbookCard & Multi-SQL Sequential Pipeline', () => {
       expect(sentEvents[0].detail.text).toContain('已完成以下 2 项 SQL 执行')
       expect(sentEvents[0].detail.text).toContain('1. ✓ `001_check.sql`')
       expect(sentEvents[0].detail.text).toContain('2. ✓ `002_verify.sql`')
+      expect(notifySpy).not.toHaveBeenCalled()
     } finally {
       window.removeEventListener('astrorder:send-to-composer', onSend)
       window.removeEventListener('astrorder:quote-to-composer', onQuote)
     }
+
+    // When no composer is mounted/available to accept the fill, surface a failure toast.
+    fireEvent.click(within(remountedCard).getByRole('button', { name: '填入输入框' }))
+    expect(notifySpy).toHaveBeenCalledWith(expect.objectContaining({ color: 'red' }))
   })
 
   it('formats partial failure summary markdown clearly including failed and halted steps', () => {

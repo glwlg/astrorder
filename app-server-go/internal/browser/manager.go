@@ -25,6 +25,8 @@ type SessionManager struct {
 
 	sessionMu      sync.RWMutex
 	targetMu       sync.Mutex               // protects ownership maps across different sessions
+	persistMu      sync.Mutex               // serializes durable ownership writes (lock order: persistMu -> targetMu)
+	store          TargetStore              // optional persistent store for surviving app restarts
 	launchLock     chan struct{}            // serialize browser startup
 	extensionLock  chan struct{}            // serialize shared extension setup
 	sessionLocks   map[string]chan struct{} // serialize session operations
@@ -292,8 +294,12 @@ func (m *SessionManager) SessionPage(ctx context.Context, sessionKey string, res
 	}
 
 	if existing != nil && !reset {
+		activeChanged := m.sessionActive[sessionKey] != existing.ID
 		m.sessionActive[sessionKey] = existing.ID
 		m.targetMu.Unlock()
+		if activeChanged {
+			m.persistTargets()
+		}
 		return existing, false, nil
 	}
 	m.targetMu.Unlock()
@@ -309,11 +315,16 @@ func (m *SessionManager) SessionPage(ctx context.Context, sessionKey string, res
 				kept = append(kept, tid)
 			}
 		}
-		m.sessionTargets[sessionKey] = kept
+		if len(kept) == 0 {
+			delete(m.sessionTargets, sessionKey)
+		} else {
+			m.sessionTargets[sessionKey] = kept
+		}
 		if m.sessionActive[sessionKey] == existing.ID {
 			delete(m.sessionActive, sessionKey)
 		}
 		m.targetMu.Unlock()
+		m.persistTargets()
 		m.screenMu.Lock()
 		delete(m.screenshots, sessionKey)
 		delete(m.screenshots, sessionKey+"::"+existing.ID)
@@ -351,6 +362,7 @@ func (m *SessionManager) SessionPage(ctx context.Context, sessionKey string, res
 	}
 	m.sessionActive[sessionKey] = page.ID
 	m.targetMu.Unlock()
+	m.persistTargets()
 	return page, true, nil
 }
 
@@ -627,6 +639,7 @@ func (m *SessionManager) CloseSession(ctx context.Context, sessionKey string) er
 	delete(m.sessionTargets, sessionKey)
 	delete(m.sessionActive, sessionKey)
 	m.targetMu.Unlock()
+	m.persistTargets()
 	m.screenMu.Lock()
 	delete(m.screenshots, sessionKey)
 	for _, tid := range targets {
@@ -677,6 +690,7 @@ func (m *SessionManager) SelectTab(ctx context.Context, sessionKey string, targe
 		m.targetMu.Lock()
 		m.sessionActive[sessionKey] = targetID
 		m.targetMu.Unlock()
+		m.persistTargets()
 		return nil
 	}(); err != nil {
 		return nil, err
@@ -716,9 +730,9 @@ func (m *SessionManager) NewTab(ctx context.Context, sessionKey string, urlStr s
 			return nil, bindErr
 		}
 		m.targetMu.Lock()
-		defer m.targetMu.Unlock()
 		for owner, targets := range m.sessionTargets {
 			if owner != sessionKey && ownsTarget(targets, page.ID) {
+				m.targetMu.Unlock()
 				return nil, errors.New("浏览器标签页已属于其他会话")
 			}
 		}
@@ -726,6 +740,8 @@ func (m *SessionManager) NewTab(ctx context.Context, sessionKey string, urlStr s
 			m.sessionTargets[sessionKey] = append(m.sessionTargets[sessionKey], page.ID)
 		}
 		m.sessionActive[sessionKey] = page.ID
+		m.targetMu.Unlock()
+		m.persistTargets()
 		return page, nil
 	}()
 	if err != nil {
@@ -763,14 +779,17 @@ func (m *SessionManager) CloseTab(ctx context.Context, sessionKey string, target
 			return "", fmt.Errorf("关闭浏览器标签页失败: %w", err)
 		}
 		m.targetMu.Lock()
-		defer m.targetMu.Unlock()
 		var remaining []string
 		for _, tid := range m.sessionTargets[sessionKey] {
 			if tid != targetID {
 				remaining = append(remaining, tid)
 			}
 		}
-		m.sessionTargets[sessionKey] = remaining
+		if len(remaining) == 0 {
+			delete(m.sessionTargets, sessionKey)
+		} else {
+			m.sessionTargets[sessionKey] = remaining
+		}
 		if m.sessionActive[sessionKey] == targetID {
 			if len(remaining) > 0 {
 				m.sessionActive[sessionKey] = remaining[len(remaining)-1]
@@ -778,7 +797,10 @@ func (m *SessionManager) CloseTab(ctx context.Context, sessionKey string, target
 				delete(m.sessionActive, sessionKey)
 			}
 		}
-		return m.sessionActive[sessionKey], nil
+		next := m.sessionActive[sessionKey]
+		m.targetMu.Unlock()
+		m.persistTargets()
+		return next, nil
 	}()
 	if err != nil {
 		return nil, err

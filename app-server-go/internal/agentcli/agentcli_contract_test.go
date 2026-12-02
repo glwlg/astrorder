@@ -62,6 +62,10 @@ func TestCompatibleCommandGrammar(t *testing.T) {
 		{"sessions read options", []string{"sessions", "read", "--key", "codex::s1", "--agent-id", "codex", "--session-id", "s1", "--limit", "17"}, "sessions.read", map[string]any{"key": "codex::s1", "agent_id": "codex", "session_id": "s1", "limit": json.Number("17"), "caller": expectedCaller}},
 		{"bots list", []string{"bots", "list"}, "bots.list", map[string]any{}},
 		{"bots invoke", []string{"bots", "invoke", "--bot", "video-studio", "--operation-id", "op-bot-1", "--title", "宣传片", "--prompt", "做个90秒宣传片", "--attach", "brief.md,logo.png"}, "bots.invoke", map[string]any{"bot": "video-studio", "operation_id": "op-bot-1", "title": "宣传片", "prompt": "做个90秒宣传片", "attach_paths": []any{"brief.md", "logo.png"}, "caller": expectedCaller}},
+		{"secrets list", []string{"secrets", "list"}, "secrets.list", map[string]any{"caller": expectedCaller}},
+		{"secrets token", []string{"secrets", "token", "--alias", "pub_api", "--force-refresh", "true"}, "secrets.token", map[string]any{"alias": "pub_api", "force_refresh": true, "caller": expectedCaller}},
+		{"secrets gateway-url", []string{"secrets", "gateway-url", "--alias", "pub_api", "--auth", "token", "--ttl", "600"}, "secrets.gateway", map[string]any{"alias": "pub_api", "auth_mode": "token", "ttl_seconds": json.Number("600"), "caller": expectedCaller}},
+		{"secrets http", []string{"secrets", "http", "--alias", "pub_api", "--method", "POST", "--url", "https://api.example.com/v1/posts", "--auth", "token", "-H", "Content-Type: application/json", "-d", `{"title":"ok"}`}, "secrets.http", map[string]any{"alias": "pub_api", "method": "POST", "url": "https://api.example.com/v1/posts", "auth_mode": "token", "headers": map[string]any{"Content-Type": "application/json"}, "body": `{"title":"ok"}`, "caller": expectedCaller}},
 		{"schedules list", []string{"schedules", "list"}, "schedules.list", map[string]any{"session_key": "hermes::session-1", "caller": expectedCaller}},
 		{"schedules create once", []string{"schedules", "create", "--name", "检查部署", "--in", "10m", "--when-busy", "queue", "--prompt", "检查状态"}, "schedules.create", map[string]any{"name": "检查部署", "prompt": "检查状态", "schedule_kind": "once", "delay_seconds": json.Number("600"), "when_busy": "queue", "session_key": "hermes::session-1", "caller": expectedCaller}},
 		{"schedules create cron", []string{"schedules", "create", "--cron", "0 9 * * 1-5", "--timezone", "Asia/Shanghai", "--prompt", "工作日早报"}, "schedules.create", map[string]any{"prompt": "工作日早报", "schedule_kind": "cron", "cron_expr": "0 9 * * 1-5", "timezone": "Asia/Shanghai", "session_key": "hermes::session-1", "caller": expectedCaller}},
@@ -306,6 +310,7 @@ func TestHelpUsageAndRegistrationsShareGrammar(t *testing.T) {
 		"sessions send", "sessions stop", "sessions delete", "sessions tree",
 		"schedules", "schedules list", "schedules create", "schedules update", "schedules delete",
 		"bots", "bots list", "bots invoke",
+		"secrets", "secrets list", "secrets http", "secrets token", "secrets gateway-url", "secrets exec",
 		"gitlab", "gitlab pipelines", "gitlab status", "gitlab log",
 		"learning", "learning status", "learning ingest", "learning update", "learning scan",
 		"ext", "ext list", "ext call",
@@ -344,7 +349,7 @@ func TestHelpUsageAndRegistrationsShareGrammar(t *testing.T) {
 		t.Fatalf("root help exit = %d, stderr = %q", code, stderr.String())
 	}
 	normalizedHelp := strings.Join(strings.Fields(stdout.String()), " ")
-	for _, text := range []string{"usage: astrorder-agent [-h] {catalog,invoke,sessions,schedules,bots,gitlab,learning,ext,browser,agents,machines,projects,bind} ...", "Call Astrorder agent APIs", "catalog", "List capabilities", "invoke", "Call a capability by id"} {
+	for _, text := range []string{"usage: astrorder-agent [-h] {catalog,invoke,sessions,schedules,bots,secrets,gitlab,learning,ext,browser,agents,machines,projects,bind} ...", "Call Astrorder agent APIs", "catalog", "List capabilities", "invoke", "Call a capability by id"} {
 		if !strings.Contains(normalizedHelp, text) {
 			t.Fatalf("root help missing %q:\n%s", text, stdout.String())
 		}

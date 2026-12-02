@@ -275,6 +275,7 @@ export function ChatComposer({
       if (!hasText && incomingFiles.length === 0) return
       if (detail?.agentId && detail.agentId !== session.agent_id) return
       if (detail?.sessionId && detail.sessionId !== session.id) return
+      event.preventDefault()
       if (hasText && detail.text) {
         updateDraft((current) => {
           const prefix = current.text.trim() ? `${current.text.replace(/\s+$/, '')}\n` : ''
@@ -297,6 +298,7 @@ export function ChatComposer({
       if (!detail?.text) return
       if (detail.agentId && detail.agentId !== session.agent_id) return
       if (detail.sessionId && detail.sessionId !== session.id) return
+      event.preventDefault()
       if (canSendDirectRef.current && submitDirectRef.current) {
         void submitDirectRef.current(detail.text, { preserveDraft: true })
         return

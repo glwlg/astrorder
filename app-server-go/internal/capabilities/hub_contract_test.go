@@ -43,7 +43,7 @@ func TestHubOfficialSourceAndRegisteredAgents(t *testing.T) {
 					}
 				}
 			}
-			if len(official) != 6 || !official["astrorder-sessions"] || !official["astrorder-browser"] || !official["astrorder-blackboard"] || !official["astrorder-swarm"] || !official["astrorder-workspace"] || !official["astrorder-monitor"] {
+			if len(official) != 7 || !official["astrorder-sessions"] || !official["astrorder-browser"] || !official["astrorder-blackboard"] || !official["astrorder-swarm"] || !official["astrorder-workspace"] || !official["astrorder-monitor"] || !official["astrorder-secrets"] {
 				t.Fatalf("official sources=%v", official)
 			}
 			registered := map[string]bool{}

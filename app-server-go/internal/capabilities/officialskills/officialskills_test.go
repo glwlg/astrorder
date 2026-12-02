@@ -13,6 +13,7 @@ var expectedNames = []string{
 	"astrorder-swarm",
 	"astrorder-workspace",
 	"astrorder-monitor",
+	"astrorder-secrets",
 }
 
 func TestOfficialSkillsCatalog(t *testing.T) {

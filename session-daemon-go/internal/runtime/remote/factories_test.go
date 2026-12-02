@@ -26,10 +26,45 @@ func TestParseSSHConfig(t *testing.T) {
 		t.Fatalf("unexpected parsed config: %+v", cfg)
 	}
 
-	// Host required
+	// Host or ssh_config_alias required
 	_, err = ParseSSHConfig(map[string]any{"port": 22})
 	if err == nil {
-		t.Fatalf("expected error for missing host")
+		t.Fatalf("expected error for missing host and alias")
+	}
+
+	// Alias-only + custom ssh_executable + options
+	aliasCfg, err := ParseSSHConfig(map[string]any{
+		"ssh_config_alias": "mac-1",
+		"user":             "dev",
+		"port":             uint32(22),
+		"ssh_executable":   "/usr/local/bin/ssh",
+		"options": map[string]any{
+			"BatchMode":           "no",
+			"ConnectTimeout":      "20",
+			"ServerAliveInterval": "15",
+			"LogLevel":            "ERROR",
+		},
+	})
+	if err != nil {
+		t.Fatalf("alias config failed: %v", err)
+	}
+	if aliasCfg.Alias != "mac-1" || aliasCfg.Binary != "/usr/local/bin/ssh" || aliasCfg.Options["BatchMode"] != "no" || aliasCfg.Options["ConnectTimeout"] != "20" {
+		t.Fatalf("unexpected alias config: %+v", aliasCfg)
+	}
+	argv, err := aliasCfg.BuildArgv("exec 'true'")
+	if err != nil {
+		t.Fatalf("BuildArgv failed: %v", err)
+	}
+	if argv[0] != "/usr/local/bin/ssh" || argv[len(argv)-2] != "dev@mac-1" {
+		t.Fatalf("unexpected alias argv: %v", argv)
+	}
+
+	// Reject disallowed options or bad types
+	if _, err := ParseSSHConfig(map[string]any{
+		"ssh_config_alias": "mac-1",
+		"options":          map[string]string{"ProxyCommand": "evil"},
+	}); err == nil {
+		t.Fatalf("expected disallowed option to be rejected")
 	}
 }
 

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ActionIcon, Button, Group, Paper, Text, Tooltip } from '@mantine/core'
 import { notifications } from '@mantine/notifications'
+import { dispatchQuoteToComposer } from '../../../chat/composerEvents'
 import {
   IconChevronLeft,
   IconChevronRight,
@@ -197,16 +198,11 @@ export function AudioViewer({ artifact, session, toolbarAction }: ViewerContext)
         ? `（区间 ${formatTimecode(loopA)}–${formatTimecode(loopB)}）`
         : ''
     const text = `[${artifact.name} @ ${formatTimecode(t)}]${rangeSuffix} `
-    window.dispatchEvent(
-      new CustomEvent('astrorder:quote-to-composer', {
-        detail: {
-          agentId: artifact.agentId,
-          sessionId: artifact.sessionId,
-          text,
-        },
-      }),
-    )
-    notifications.show({ color: 'teal', message: `已引用音频时间点 ${formatTimecode(t)} 到对话` })
+    dispatchQuoteToComposer({
+      agentId: artifact.agentId,
+      sessionId: artifact.sessionId,
+      text,
+    })
   }
 
   return (

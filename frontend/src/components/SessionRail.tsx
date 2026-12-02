@@ -241,7 +241,6 @@ export function SessionRail({
       useAstrorderStore.setState((state) => ({
         sessions: { ...state.sessions, [scopeKey(created.agent_id, created.id)]: created },
       }))
-      notifications.show({ color: 'teal', message: '已创建聊天分支' })
       onSelect(created)
     } catch (err) {
       notifications.show({
@@ -263,7 +262,6 @@ export function SessionRail({
       useAstrorderStore.setState((state) => ({
         sessions: { ...state.sessions, [scopeKey(created.agent_id, created.id)]: created },
       }))
-      notifications.show({ color: 'teal', message: '已基于当前会话摘要创建交接会话' })
       onSelect(created)
     } catch (err) {
       notifications.show({

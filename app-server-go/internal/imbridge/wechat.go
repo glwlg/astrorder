@@ -402,19 +402,38 @@ func (c *WeChatClient) sendItems(ctx context.Context, toUserID, contextToken str
 		},
 	}
 	var resp struct {
-		Ret     int    `json:"ret"`
-		ErrCode int    `json:"errcode"`
-		ErrMsg  string `json:"errmsg"`
+		Ret      int    `json:"ret"`
+		ErrCode  int    `json:"errcode"`
+		ErrMsg   string `json:"errmsg"`
+		BaseResp *struct {
+			Ret     int    `json:"ret"`
+			ErrCode int    `json:"errcode"`
+			ErrMsg  string `json:"errmsg"`
+		} `json:"base_resp"`
 	}
 	if err := c.postJSON(ctx, "/ilink/bot/sendmessage", payload, &resp); err != nil {
 		return err
 	}
-	if resp.Ret != 0 || resp.ErrCode != 0 {
-		msg := strings.TrimSpace(resp.ErrMsg)
-		if msg == "" {
-			msg = fmt.Sprintf("ret=%d errcode=%d", resp.Ret, resp.ErrCode)
+	retCode := resp.Ret
+	errCode := resp.ErrCode
+	errMsg := strings.TrimSpace(resp.ErrMsg)
+	if resp.BaseResp != nil {
+		if retCode == 0 && resp.BaseResp.Ret != 0 {
+			retCode = resp.BaseResp.Ret
 		}
-		if resp.Ret == wechatErrSessionExpired || resp.ErrCode == wechatErrSessionExpired ||
+		if errCode == 0 && resp.BaseResp.ErrCode != 0 {
+			errCode = resp.BaseResp.ErrCode
+		}
+		if errMsg == "" && strings.TrimSpace(resp.BaseResp.ErrMsg) != "" {
+			errMsg = strings.TrimSpace(resp.BaseResp.ErrMsg)
+		}
+	}
+	if retCode != 0 || errCode != 0 {
+		msg := errMsg
+		if msg == "" {
+			msg = fmt.Sprintf("ret=%d errcode=%d", retCode, errCode)
+		}
+		if retCode == wechatErrSessionExpired || errCode == wechatErrSessionExpired ||
 			strings.Contains(strings.ToLower(msg), "context") || strings.Contains(strings.ToLower(msg), "session") {
 			return fmt.Errorf("%w: %s", ErrNeedsContext, msg)
 		}

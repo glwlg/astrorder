@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "id": "web-sentinel",
+  "name": "网页哨兵",
+  "version": "1.0.0",
+  "category": "workspace",
+  "description": "配套 Chrome / Edge 浏览器插件：可视化圈选任意网页元素、捕获 OA 待审批与 SPA 接口变更，自动触发星序 Agent、个人待办、灵动岛与微信/钉钉/Telegram 推送",
+  "author": "Astrorder",
+  "icon": "radar",
+  "default_enabled": true,
+  "permissions": [],
+  "backend": {
+    "type": "builtin"
+  },
+  "settings": {
+    "mode": "custom_ui"
+  },
+  "frontend": {
+    "mode": "esm",
+    "entry": "ui/entry.js",
+    "styles": [
+      "ui/entry.css"
+    ],
+    "sdk_version": "^1.0"
+  },
+  "contributes": {
+    "pages": [
+      {
+        "id": "webSentinel",
+        "title": "网页哨兵",
+        "path": "/web-sentinel",
+        "icon": "radar",
+        "category": "workspace",
+        "order": 94
+      }
+    ]
+  }
+}

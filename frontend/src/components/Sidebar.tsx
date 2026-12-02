@@ -8,6 +8,7 @@ import {
   SidebarCollapseIcon,
   SidebarExpandIcon,
   TrayIcon,
+  WebSentinelIcon,
 } from './workbenchIcons'
 import { IconChevronDown, IconChevronUp, IconPin, IconPlus } from '@tabler/icons-react'
 import { ActionIcon, HoverCard, Modal, NavLink, Stack, Text, Tooltip } from '@mantine/core'
@@ -156,7 +157,9 @@ function buildSidebarNavItems(pages: ExtensionPageRegistration[]): SidebarNavIte
         ? CpuIcon
         : page.pluginId === 'im-bridge'
           ? ChannelBridgeIcon
-          : (page.icon || PuzzlePieceIcon)
+          : page.pluginId === 'web-sentinel'
+            ? WebSentinelIcon
+            : (page.icon || PuzzlePieceIcon)
     items.push({
       id: extensionPageNavId(page),
       to: resolveExtensionPagePath(page),
@@ -166,7 +169,7 @@ function buildSidebarNavItems(pages: ExtensionPageRegistration[]): SidebarNavIte
       hideInOfficeMode: page.hideInOfficeMode,
       hasSecondaryPanel: page.hasSecondaryPanel,
       source: page.source || 'esm',
-      useDuotoneIcon: standardWorkspace || page.pluginId === 'colab-compute' || page.pluginId === 'im-bridge',
+      useDuotoneIcon: standardWorkspace || page.pluginId === 'colab-compute' || page.pluginId === 'im-bridge' || page.pluginId === 'web-sentinel',
     })
   }
   return items
@@ -922,10 +925,6 @@ export function Sidebar({
                   onClick={() => {
                     const next = isOfficeProfile ? 'developer' : 'office'
                     setAppProfile(next)
-                    notifications.show({
-                      color: 'teal',
-                      message: next === 'office' ? '已切换至办公模式' : '已切换至研发模式',
-                    })
                   }}
                   style={{
                     display: 'inline-flex',

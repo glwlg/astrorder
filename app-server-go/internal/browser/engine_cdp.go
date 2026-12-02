@@ -296,10 +296,15 @@ func (m *SessionManager) rememberEngineTarget(ctx context.Context, sessionKey, t
 			return
 		}
 	}
+	added := false
 	if !ownsTarget(m.sessionTargets[sessionKey], target) {
 		m.sessionTargets[sessionKey] = append(m.sessionTargets[sessionKey], target)
+		added = true
 	}
 	m.targetMu.Unlock()
+	if added {
+		m.persistTargets()
+	}
 	pages, err := m.endpoints.ListPages(ctx)
 	if err != nil {
 		return

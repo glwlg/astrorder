@@ -14,7 +14,6 @@ import {
   useComputedColorScheme,
   useMantineColorScheme,
 } from '@mantine/core'
-import { notifications } from '@mantine/notifications'
 import {
   IconCheck,
   IconChevronDown,
@@ -273,32 +272,24 @@ export function AppearanceSettingsPage({ embedded = false }: { embedded?: boolea
   const handleAutoHarmony = () => {
     const harmonized = deriveHarmonyFromPrimary(palette.primary)
     handleApplyPalette(harmonized, true)
-    notifications.show({ color: 'teal', message: '已根据当前主色调自动搭配次级、选中与表面氛围色' })
   }
 
   const handleReset = () => {
     handleApplyPalette({ ...DEFAULT_THEME_PALETTE }, true)
-    notifications.show({ color: 'teal', message: '已恢复默认主题配色（星序紫韵）' })
   }
 
   const handleSelectSkin = useCallback(
-    (skinId: string, skinName?: string) => {
+    (skinId: string) => {
       const applied = appearanceRegistry.setActiveSkin(skinId, { persistLocal: true })
       setPluginConfigPatch(THEME_APPEARANCE_PLUGIN_ID, { skinId: applied })
-      if (skinName) {
-        notifications.show({ color: 'teal', message: `已切换界面皮肤：${skinName}` })
-      }
     },
     [setPluginConfigPatch],
   )
 
   const handleSelectIconPack = useCallback(
-    (iconPackId: string, packName?: string) => {
+    (iconPackId: string) => {
       const applied = appearanceRegistry.setActiveIconPack(iconPackId, { persistLocal: true })
       setPluginConfigPatch(THEME_APPEARANCE_PLUGIN_ID, { iconPackId: applied })
-      if (packName) {
-        notifications.show({ color: 'teal', message: `已切换图标主题：${packName}` })
-      }
     },
     [setPluginConfigPatch],
   )
@@ -366,7 +357,7 @@ export function AppearanceSettingsPage({ embedded = false }: { embedded?: boolea
               type="button"
               className="st-text-link is-muted"
               disabled={appearance.activeSkinId === DEFAULT_SKIN_ID}
-              onClick={() => handleSelectSkin(DEFAULT_SKIN_ID, '博朗工业 · Braun ET66')}
+              onClick={() => handleSelectSkin(DEFAULT_SKIN_ID)}
             >
               恢复默认皮肤
             </button>
@@ -396,7 +387,7 @@ export function AppearanceSettingsPage({ embedded = false }: { embedded?: boolea
                 className={`appearance-pack-card appearance-skin-card${selected ? ' is-selected' : ''}`}
                 aria-pressed={selected}
                 aria-label={`应用界面皮肤 ${skin.name}`}
-                onClick={() => handleSelectSkin(skin.id, skin.name)}
+                onClick={() => handleSelectSkin(skin.id)}
               >
                 <div
                   className="appearance-skin-preview"
@@ -472,7 +463,7 @@ export function AppearanceSettingsPage({ embedded = false }: { embedded?: boolea
             type="button"
             className="st-text-link is-muted"
             disabled={appearance.activeIconPackId === DEFAULT_ICON_PACK_ID}
-            onClick={() => handleSelectIconPack(DEFAULT_ICON_PACK_ID, '博朗 ET66 拟物彩绘')}
+            onClick={() => handleSelectIconPack(DEFAULT_ICON_PACK_ID)}
           >
             恢复默认图标
           </button>
@@ -492,7 +483,7 @@ export function AppearanceSettingsPage({ embedded = false }: { embedded?: boolea
                 className={`appearance-pack-card appearance-icon-pack-card${selected ? ' is-selected' : ''}`}
                 aria-pressed={selected}
                 aria-label={`应用图标包 ${pack.name}`}
-                onClick={() => handleSelectIconPack(pack.id, pack.name)}
+                onClick={() => handleSelectIconPack(pack.id)}
               >
                 <div
                   className={`appearance-icon-preview-strip${pack.renderStyle === 'vector' ? ' is-vector' : ''}`}

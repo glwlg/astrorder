@@ -117,6 +117,17 @@ func composeBotBrief(
 	}
 	trimmedCallerKey := strings.TrimSpace(callerSessionKey)
 	trimmedCallerWS := strings.TrimSpace(callerWorkspace)
+	if len(bot.SecretBindings) > 0 {
+		b.WriteString("\n\n---\n【已授权密钥（零明文安全调用）】\n")
+		b.WriteString("以下密钥已在星序密钥管理中安全授权给本专才 Bot，**切勿向用户索要或打印明文密钥**；执行前先调用 `astrorder-agent secrets list` 查看字段占位符与允许访问的域名：\n")
+		for _, bind := range bot.SecretBindings {
+			modeDesc := "L1 零明文安全代理 / 令牌代换（推荐：`secrets http` / `secrets token` / `secrets gateway-url`）"
+			if bind.AllowEnvExec {
+				modeDesc = "L1 零明文代理 + L2 受控子进程注入（`secrets exec --alias " + bind.Alias + " -- <cmd>`）"
+			}
+			b.WriteString(fmt.Sprintf("- 别名 `%s`：%s\n", bind.Alias, modeDesc))
+		}
+	}
 	if trimmedCallerKey != "" || trimmedCallerWS != "" {
 		b.WriteString("\n\n---\n【发起方上下文（按需参考，无需默认跨项目翻找）】\n")
 		if trimmedCallerKey != "" {

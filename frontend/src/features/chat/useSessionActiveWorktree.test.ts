@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest'
 import type { GitWorktreeEntry, Message, Session } from '../../domain/types'
 import {
+  clearSessionResolvedPaths,
   clearSessionWorktreeOverride,
   computeWorkspaceOccupancy,
   detectActiveShadowWorktree,
+  detectWorktreeFromResolvedPaths,
   extractCandidateShadowCheckoutPaths,
   getStoredWorktreeOverrides,
+  reportSessionResolvedPaths,
   setSessionWorktreeOverride,
   subscribeWorktreeOverrides,
   suggestManagedWorktreeName,
@@ -103,7 +106,7 @@ describe('detectActiveShadowWorktree', () => {
     expect(found).toBeNull()
   })
 
-  it('handles Windows backslash paths case-insensitively', () => {
+  it('handles Windows backslash paths case-insensitively including JSON-escaped tool payloads', () => {
     const winMain = 'D:\\repo\\OpsCore'
     const winWt = makeWorktree('D:\\worktrees\\OpsCore-Wave4', 'feat/win-wave4')
     const messages = [
@@ -111,6 +114,85 @@ describe('detectActiveShadowWorktree', () => {
     ]
     const found = detectActiveShadowWorktree(messages, [makeWorktree(winMain, 'main', { is_main: true }), winWt], winMain)
     expect(found?.path).toBe('D:\\worktrees\\OpsCore-Wave4')
+
+    const toolMessages = [
+      makeMessage('m2', '', { path: 'D:\\worktrees\\OpsCore-Wave4\\backend\\003.sql' }),
+    ]
+    const foundFromTool = detectActiveShadowWorktree(
+      toolMessages,
+      [makeWorktree(winMain, 'main', { is_main: true }), winWt],
+      winMain,
+    )
+    expect(foundFromTool?.path).toBe('D:\\worktrees\\OpsCore-Wave4')
+  })
+
+  it('detects worktree/clone referenced only via file:/// markdown links (POSIX and Windows) without false positives', () => {
+    const wtNodeDisplay = makeWorktree('/tmp/opscore-node-display-name', 'feat/node-display-name', { is_clone: true })
+    const posixLinkMessages = [
+      makeMessage(
+        'm1',
+        '线上库 SQL：[backend/migrations/agent-maintenance/011_node_display_name.sql](file:///tmp/opscore-node-display-name/backend/migrations/agent-maintenance/011_node_display_name.sql)',
+      ),
+    ]
+    expect(detectActiveShadowWorktree(posixLinkMessages, [wtMain, wtNodeDisplay], mainWS)?.path).toBe(
+      '/tmp/opscore-node-display-name',
+    )
+
+    // macOS /private/tmp <-> /tmp equivalence
+    const macWt = makeWorktree('/private/tmp/opscore-node-display-name', 'feat/node-display-name', { is_clone: true })
+    expect(detectActiveShadowWorktree(posixLinkMessages, [wtMain, macWt], mainWS)?.path).toBe(
+      '/private/tmp/opscore-node-display-name',
+    )
+
+    // Windows file:///C:/... markdown link
+    const winMain = 'C:\\repos\\OpsCore'
+    const winClone = makeWorktree('C:\\Users\\luwei\\AppData\\Local\\Temp\\opscore-clone', 'feat/win-clone', { is_clone: true })
+    const winLinkMessages = [
+      makeMessage(
+        'm2',
+        '[011.sql](file:///C:/Users/luwei/AppData/Local/Temp/opscore-clone/backend/011.sql)',
+      ),
+    ]
+    expect(
+      detectActiveShadowWorktree(winLinkMessages, [makeWorktree(winMain, 'main', { is_main: true }), winClone], winMain)?.path,
+    ).toBe('C:\\Users\\luwei\\AppData\\Local\\Temp\\opscore-clone')
+
+    // Rejects nested prefix path and http URL
+    const falsePositiveMessages = [
+      makeMessage('m3', '见 /var/archive/tmp/opscore-node-display-name/a.sql 和 https://example.com/tmp/opscore-node-display-name/a.sql'),
+    ]
+    expect(detectActiveShadowWorktree(falsePositiveMessages, [wtMain, wtNodeDisplay], mainWS)).toBeNull()
+  })
+
+  it('scans beyond 25 messages and falls back to backend-verified resolved_paths when messages only cite relative paths', () => {
+    const wtNodeDisplay = makeWorktree('/tmp/opscore-node-display-name', 'feat/node-display-name', { is_clone: true })
+    const deepMessages: Message[] = [
+      makeMessage('m0', '已在 /tmp/opscore-node-display-name 创建隔离目录'),
+      ...Array.from({ length: 40 }, (_, i) => makeMessage(`m${i + 1}`, `执行测试步骤 ${i + 1}`)),
+    ]
+    expect(detectActiveShadowWorktree(deepMessages, [wtMain, wtNodeDisplay], mainWS)?.path).toBe(
+      '/tmp/opscore-node-display-name',
+    )
+
+    // Relative-only messages + backend resolved_paths hint
+    const relativeOnlyMessages = [
+      makeMessage('r1', '执行 `backend/migrations/agent-maintenance/011_node_display_name.sql`'),
+    ]
+    const resolvedHints = ['/tmp/opscore-node-display-name/backend/migrations/agent-maintenance/011_node_display_name.sql']
+    expect(detectWorktreeFromResolvedPaths(resolvedHints, [wtMain, wtNodeDisplay], mainWS)?.path).toBe(
+      '/tmp/opscore-node-display-name',
+    )
+    expect(detectActiveShadowWorktree(relativeOnlyMessages, [wtMain, wtNodeDisplay], mainWS, resolvedHints)?.path).toBe(
+      '/tmp/opscore-node-display-name',
+    )
+
+    // Resolved-path hint store reports idempotently and clears cleanly
+    clearSessionResolvedPaths()
+    reportSessionResolvedPaths('antigravity', 'sess-1', resolvedHints)
+    expect(extractCandidateShadowCheckoutPaths(relativeOnlyMessages, mainWS, resolvedHints)).toEqual([
+      '/tmp/opscore-node-display-name',
+    ])
+    clearSessionResolvedPaths('antigravity', 'sess-1')
   })
 })
 

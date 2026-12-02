@@ -74,28 +74,39 @@ type BotPreset struct {
 	Prompt string `json:"prompt"`
 }
 
+// BotSecretBinding links a Secret Vault entry to a Specialist Bot with explicit security scope.
+type BotSecretBinding struct {
+	SecretID     string            `json:"secret_id"`
+	Alias        string            `json:"alias"`
+	AllowEnvExec bool              `json:"allow_env_exec,omitempty"`
+	EnvMap       map[string]string `json:"env_map,omitempty"`
+}
+
 // BotProfile is the persisted registry record for one Bot (1 Bot = 1 workspace/project).
 type BotProfile struct {
-	ID                  string      `json:"id"`
-	Slug                string      `json:"slug"`
-	Name                string      `json:"name"`
-	Description         string      `json:"description"`
-	Icon                string      `json:"icon,omitempty"`
-	Workspace           string      `json:"workspace"`
-	ConnectionID        string      `json:"connection_id,omitempty"`
-	DefaultAgentID      string      `json:"default_agent_id"`
-	DefaultProvider     string      `json:"default_provider,omitempty"`
-	DefaultModel        string      `json:"default_model,omitempty"`
-	DefaultEffort       string      `json:"default_effort,omitempty"`
-	DefaultApprovalMode string      `json:"default_approval_mode,omitempty"`
-	DefaultNotifyCaller *bool       `json:"default_notify_caller,omitempty"`
-	Presets             []BotPreset `json:"presets,omitempty"`
-	OfficeMode          bool        `json:"office_mode,omitempty"`
-	Tags                []string    `json:"tags,omitempty"`
-	SourceSessionKey    string      `json:"source_session_key,omitempty"`
-	SourceSessionTitle  string      `json:"source_session_title,omitempty"`
-	CreatedAt           string      `json:"created_at"`
-	UpdatedAt           string      `json:"updated_at"`
+	ID                  string             `json:"id"`
+	Slug                string             `json:"slug"`
+	Name                string             `json:"name"`
+	Description         string             `json:"description"`
+	Icon                string             `json:"icon,omitempty"`
+	Workspace           string             `json:"workspace"`
+	ConnectionID        string             `json:"connection_id,omitempty"`
+	DefaultAgentID      string             `json:"default_agent_id"`
+	DefaultProvider     string             `json:"default_provider,omitempty"`
+	DefaultModel        string             `json:"default_model,omitempty"`
+	DefaultEffort       string             `json:"default_effort,omitempty"`
+	DefaultApprovalMode string             `json:"default_approval_mode,omitempty"`
+	DefaultNotifyCaller *bool              `json:"default_notify_caller,omitempty"`
+	Presets             []BotPreset        `json:"presets,omitempty"`
+	SecretBindings      []BotSecretBinding `json:"secret_bindings,omitempty"`
+	OfficeMode          bool               `json:"office_mode,omitempty"`
+	Tags                []string           `json:"tags,omitempty"`
+	SourceSessionKey    string             `json:"source_session_key,omitempty"`
+	SourceSessionTitle  string             `json:"source_session_title,omitempty"`
+	SourcePluginID      string             `json:"source_plugin_id,omitempty"`
+	PluginDisabled      bool               `json:"plugin_disabled,omitempty"`
+	CreatedAt           string             `json:"created_at"`
+	UpdatedAt           string             `json:"updated_at"`
 }
 
 // BotSkillSummary is lightweight metadata about one skill under <workspace>/.agents/skills/<slug>/SKILL.md.
@@ -150,9 +161,10 @@ type CreateBotRequest struct {
 	DefaultModel        string      `json:"default_model,omitempty"`
 	DefaultEffort       string      `json:"default_effort,omitempty"`
 	DefaultApprovalMode string      `json:"default_approval_mode,omitempty"`
-	DefaultNotifyCaller *bool       `json:"default_notify_caller,omitempty"`
-	Presets             []BotPreset `json:"presets,omitempty"`
-	OfficeMode          bool        `json:"office_mode,omitempty"`
+	DefaultNotifyCaller *bool              `json:"default_notify_caller,omitempty"`
+	Presets             []BotPreset        `json:"presets,omitempty"`
+	SecretBindings      []BotSecretBinding `json:"secret_bindings,omitempty"`
+	OfficeMode          bool               `json:"office_mode,omitempty"`
 	Tags                []string    `json:"tags,omitempty"`
 	SourceSessionKey    string      `json:"source_session_key,omitempty"`
 	SourceSessionTitle  string      `json:"source_session_title,omitempty"`
@@ -176,9 +188,10 @@ type UpdateBotRequest struct {
 	DefaultModel        *string      `json:"default_model,omitempty"`
 	DefaultEffort       *string      `json:"default_effort,omitempty"`
 	DefaultApprovalMode *string      `json:"default_approval_mode,omitempty"`
-	DefaultNotifyCaller *bool        `json:"default_notify_caller,omitempty"`
-	Presets             *[]BotPreset `json:"presets,omitempty"`
-	OfficeMode          *bool        `json:"office_mode,omitempty"`
+	DefaultNotifyCaller *bool               `json:"default_notify_caller,omitempty"`
+	Presets             *[]BotPreset        `json:"presets,omitempty"`
+	SecretBindings      *[]BotSecretBinding `json:"secret_bindings,omitempty"`
+	OfficeMode          *bool               `json:"office_mode,omitempty"`
 	Tags                []string     `json:"tags,omitempty"`
 }
 

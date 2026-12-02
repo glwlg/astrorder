@@ -3,6 +3,7 @@ import { notifications } from '@mantine/notifications'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { api } from '../../api/client'
 import type { GitWorktreeEntry, Session } from '../../domain/types'
 import { SessionWorktreeBanner, type SessionWorktreeBannerProps } from './SessionWorktreeBanner'
 
@@ -273,14 +274,127 @@ describe('SessionWorktreeBanner', () => {
       }),
     )
 
+    const createCmdSpy = vi.spyOn(api, 'createCommand').mockResolvedValue({
+      id: 'cmd-ai-sync',
+      agent_id: 'local-codex',
+      session_id: 'sess-1',
+      action: 'send',
+      state: 'accepted',
+      text: '',
+      attachments: [],
+      created_at: '2026-12-02T07:00:00Z',
+      error: null,
+      target_id: null,
+    })
+
     renderBanner()
     expect(await screen.findByText('主工作区落后')).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: '同步主工作区' }))
+    expect(screen.getByText('存在 1 个冲突文件')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /让 AI 更新解冲突/ }))
 
     const dialog = await screen.findByRole('dialog', { name: '同步主工作区' })
-    expect(await within(dialog).findByText('检测到未提交文件冲突')).toBeInTheDocument()
+    expect(await within(dialog).findByText('检测到 1 个未提交文件与远端重叠')).toBeInTheDocument()
     expect(within(dialog).getAllByText('app.go').length).toBeGreaterThan(0)
-    expect(within(dialog).getByRole('button', { name: '确认同步' })).toBeDisabled()
+    expect(within(dialog).queryByRole('button', { name: '确认同步' })).not.toBeInTheDocument()
+
+    // One-click delegate to AI sends structured conflict-resolution prompt
+    const aiBtn = within(dialog).getByRole('button', { name: '让 AI 更新并解冲突' })
+    expect(aiBtn).toBeEnabled()
+    fireEvent.click(aiBtn)
+    await waitFor(() =>
+      expect(createCmdSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          action: 'send',
+          text: expect.stringContaining('app.go'),
+        }),
+      ),
+    )
+    expect(createCmdSpy.mock.calls[0][0].text).toContain('严禁直接 git reset --hard')
+  })
+
+  it('shows queue label when session is busy and fills composer via quote-to-composer event', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: unknown) => {
+        const raw = String(url)
+        if (raw.includes('/api/v1/git/worktrees/sync-status')) {
+          return new Response(
+            JSON.stringify({
+              main_workspace: '/home/luwei/workspace/OpsCore',
+              branch: 'master',
+              remote: 'origin',
+              remote_ref: 'origin/master',
+              has_remote: true,
+              behind_count: 2,
+              ahead_count: 0,
+              dirty_count: 2,
+              dirty_files: ['a.go', 'b.go'],
+              current_sha: 'aaaaaaa1111111',
+              remote_sha: 'bbbbbbb2222222',
+              can_fast_forward: false,
+              requires_stash: false,
+              up_to_date: false,
+              diverged: false,
+              detached_head: false,
+              incoming_files: ['a.go'],
+              conflict_files: ['a.go'],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          )
+        }
+        return new Response(
+          JSON.stringify({
+            status: 'conflicted',
+            synced: false,
+            dry_run: true,
+            main_workspace: '/home/luwei/workspace/OpsCore',
+            branch: 'master',
+            remote: 'origin',
+            remote_ref: 'origin/master',
+            before_sha: 'aaaaaaa1111111',
+            after_sha: 'aaaaaaa1111111',
+            remote_sha: 'bbbbbbb2222222',
+            commit_count: 0,
+            behind_count: 2,
+            ahead_count: 0,
+            dirty_count: 2,
+            dirty_files: ['a.go', 'b.go'],
+            incoming_files: ['a.go'],
+            conflict_files: ['a.go'],
+            can_fast_forward: false,
+            requires_stash: false,
+            stashed: false,
+            stash_restored: false,
+            message: 'conflict',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        )
+      }),
+    )
+
+    const quoted: Array<{ agentId?: string; sessionId?: string; text?: string }> = []
+    const onQuote = (e: Event) => {
+      quoted.push((e as CustomEvent<{ agentId?: string; sessionId?: string; text?: string }>).detail)
+    }
+    window.addEventListener('astrorder:quote-to-composer', onQuote)
+    try {
+      renderBanner({ session: { ...baseSession, status: 'running' } })
+      fireEvent.click(await screen.findByRole('button', { name: /让 AI 更新解冲突/ }))
+      const dialog = await screen.findByRole('dialog', { name: '同步主工作区' })
+      expect(await within(dialog).findByRole('button', { name: '排队让 AI 解冲突' })).toBeEnabled()
+
+      fireEvent.click(within(dialog).getByRole('button', { name: '填入输入框' }))
+      await waitFor(() => expect(quoted).toHaveLength(1))
+      expect(quoted[0]).toEqual(
+        expect.objectContaining({
+          agentId: baseSession.agent_id,
+          sessionId: baseSession.id,
+          text: expect.stringContaining('a.go'),
+        }),
+      )
+    } finally {
+      window.removeEventListener('astrorder:quote-to-composer', onQuote)
+    }
   })
 
   it('supports preserve_dirty toggle for non-overlapping dirty files during sync', async () => {
@@ -442,5 +556,77 @@ describe('SessionWorktreeBanner', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '暂时忽略 Worktree 切换提示' }))
     expect(props.onDismissBanner).toHaveBeenCalled()
+  })
+
+  it('prioritizes workspace/worktree identification over main-behind banner while detecting, when detected, when dismissed, and for native is_worktree sessions', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        new Response(
+          JSON.stringify({
+            main_workspace: '/home/luwei/workspace/OpsCore',
+            branch: 'master',
+            remote: 'origin',
+            remote_ref: 'origin/master',
+            has_remote: true,
+            behind_count: 6,
+            ahead_count: 0,
+            dirty_count: 399,
+            dirty_files: ['a.go'],
+            current_sha: '1111111',
+            remote_sha: '2222222',
+            can_fast_forward: false,
+            requires_stash: false,
+            up_to_date: false,
+            diverged: false,
+            detached_head: false,
+            incoming_files: ['a.go'],
+            conflict_files: ['a.go'],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      ),
+    )
+
+    // 1. While worktree detection is still settling, do not prematurely render 主工作区落后
+    const first = renderBanner({ worktreeDetecting: true })
+    await new Promise((resolve) => setTimeout(resolve, 25))
+    expect(screen.queryByText('主工作区落后')).not.toBeInTheDocument()
+    first.unmount()
+
+    // 2. When a shadow clone/worktree is detected, show the worktree banner even if main is behind with conflicts
+    const detectedClone = makeWorktree({
+      path: '/tmp/opscore-node-display-name',
+      branch: 'feat/node-display-name',
+      is_clone: true,
+    })
+    const second = renderBanner({ detectedWorktree: detectedClone })
+    expect(screen.getByText('隔离副本')).toBeInTheDocument()
+    expect(screen.getByText('/tmp/opscore-node-display-name')).toBeInTheDocument()
+    expect(await screen.findByText('主工作区落后 6 提交')).toBeInTheDocument()
+    expect(screen.queryByText('存在 1 个冲突文件')).not.toBeInTheDocument()
+    second.unmount()
+
+    // 3. Even if the detected worktree prompt was dismissed, do not regress into the main-behind banner
+    const third = renderBanner({ detectedWorktree: detectedClone, bannerDismissed: true })
+    await new Promise((resolve) => setTimeout(resolve, 25))
+    expect(screen.queryByText('主工作区落后')).not.toBeInTheDocument()
+    third.unmount()
+
+    // 4. When session.workspace itself is a linked worktree discovered via git worktree metadata (currentWorktree)
+    const currentWt = makeWorktree({
+      path: '/tmp/opscore-node-display-name',
+      branch: 'feat/node-display-name',
+      is_clone: false,
+    })
+    renderBanner({
+      session: { ...baseSession, workspace: '/tmp/opscore-node-display-name' },
+      currentWorktree: currentWt,
+      resolvedMainWorkspace: '/home/luwei/workspace/OpsCore',
+    })
+    expect(screen.getByText('Worktree')).toBeInTheDocument()
+    expect(screen.getByText('/tmp/opscore-node-display-name')).toBeInTheDocument()
+    expect(await screen.findByText('主工作区落后 6 提交')).toBeInTheDocument()
+    expect(screen.queryByText('主工作区落后')).not.toBeInTheDocument()
   })
 })

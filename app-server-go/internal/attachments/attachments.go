@@ -279,6 +279,91 @@ func (h *Handler) upload(response http.ResponseWriter, request *http.Request) er
 	return nil
 }
 
+// SaveBytes persists an in-memory binary payload (such as a browser extension screenshot)
+// into the attachment blob store and metadata table, returning its public descriptor.
+func (h *Handler) SaveBytes(ctx context.Context, rawName, rawMediaType string, data []byte) (map[string]any, error) {
+	if h == nil || h.store == nil {
+		return nil, &Error{Status: 503, Detail: "Attachment store is not configured"}
+	}
+	if len(data) == 0 {
+		return nil, &Error{Status: 400, Detail: "Attachment payload is empty"}
+	}
+	if int64(len(data)) > h.maxSize {
+		return nil, &Error{Status: 413, Detail: "Attachment exceeds maximum size"}
+	}
+	fileName, err := safeName(rawName)
+	if err != nil {
+		return nil, err
+	}
+	mediaType := normalizeMediaType(rawMediaType)
+	if mediaType == "" {
+		mediaType = "application/octet-stream"
+	}
+	if !h.allowed[mediaType] {
+		return nil, &Error{Status: 415, Detail: "Attachment content type is not allowed"}
+	}
+	id, err := randomHex(16)
+	if err != nil {
+		return nil, err
+	}
+	storageID, err := randomHex(16)
+	if err != nil {
+		return nil, err
+	}
+	storageName := storageID + ".blob"
+	target := filepath.Join(h.root, storageName)
+	temporary, err := os.CreateTemp(h.root, ".attachment-*.tmp")
+	if err != nil {
+		return nil, &Error{Status: 500, Detail: "Failed to store attachment", Err: err}
+	}
+	temporaryName := temporary.Name()
+	published := false
+	defer func() {
+		if temporary != nil {
+			_ = temporary.Close()
+		}
+		if temporaryName != "" {
+			_ = os.Remove(temporaryName)
+		}
+		if !published {
+			_ = os.Remove(target)
+		}
+	}()
+	if _, err := temporary.Write(data); err != nil {
+		return nil, &Error{Status: 500, Detail: "Failed to store attachment", Err: err}
+	}
+	if err := temporary.Sync(); err != nil {
+		return nil, &Error{Status: 500, Detail: "Failed to store attachment", Err: err}
+	}
+	if err := temporary.Close(); err != nil {
+		return nil, &Error{Status: 500, Detail: "Failed to store attachment", Err: err}
+	}
+	temporary = nil
+	if err := os.Rename(temporaryName, target); err != nil {
+		return nil, &Error{Status: 500, Detail: "Failed to publish attachment", Err: err}
+	}
+	temporaryName = ""
+	size := int64(len(data))
+	_, err = h.store.AddAttachment(ctx, map[string]any{
+		"id": id, "name": fileName, "media_type": mediaType, "size": size,
+		"storage_name": storageName, "source_path": nil,
+	})
+	if err != nil {
+		return nil, &Error{Status: 500, Detail: "Failed to persist attachment", Err: err}
+	}
+	published = true
+	if h.publisher != nil {
+		_ = h.publisher.Publish(ctx, "attachment.created", map[string]any{"id": id, "name": fileName, "size": size})
+	}
+	return map[string]any{
+		"id":         id,
+		"name":       fileName,
+		"media_type": mediaType,
+		"size":       size,
+		"url":        "/api/v1/attachments/" + id,
+	}, nil
+}
+
 func (h *Handler) download(response http.ResponseWriter, request *http.Request, id string) error {
 	record, err := h.store.GetAttachment(request.Context(), id)
 	if err != nil {

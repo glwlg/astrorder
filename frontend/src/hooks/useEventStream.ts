@@ -695,6 +695,12 @@ export function useEventStream(
         if (event.type === "browser.mirror.updated") {
           window.dispatchEvent(new CustomEvent("astrorder:browser-mirror-updated", { detail: event.data }));
         }
+        if (event.type === "todos.changed") {
+          void queryClient.invalidateQueries({ queryKey: ["astrorder", "office-todos"] });
+        }
+        if (event.type === "web_sentinel.event") {
+          window.dispatchEvent(new CustomEvent("astrorder:web-sentinel-event", { detail: event.data }));
+        }
         if (event.type === "sidecar.plugin.control" && event.data) {
           const sidecar = useSidecarStore.getState();
           const payload = event.data as Record<string, unknown>;

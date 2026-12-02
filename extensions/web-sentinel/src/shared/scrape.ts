@@ -1,0 +1,398 @@
+import { applyRedaction, renderClientTemplate } from './engine'
+import type { ScrapeDeliverFormat, ScrapeField, ScrapeResult, ScrapeTask } from './types'
+
+export function createEmptyScrapeField(partial?: Partial<ScrapeField>): ScrapeField {
+  return {
+    id: `fld_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+    name: '字段',
+    selector: '',
+    extractType: 'text',
+    attrName: '',
+    ...partial,
+  }
+}
+
+export function createEmptyScrapeTask(partial?: Partial<ScrapeTask>): ScrapeTask {
+  const now = new Date().toISOString()
+  return {
+    id: `scrape_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+    name: '网页结构化采集任务',
+    urlPattern: '',
+    mode: 'list',
+    itemSelector: '',
+    fields: [],
+    paginationMode: 'click_next',
+    nextPageSelector: '',
+    scrollContainerSelector: '',
+    maxPages: 10,
+    maxItems: 500,
+    waitMs: 1500,
+    preScrollPage: false,
+    humanDelayJitter: true,
+    dedupeByRow: true,
+    deliverFormat: 'markdown',
+    agentMode: 'existing',
+    sessionKey: '',
+    agentId: '',
+    workspace: '',
+    bot: '',
+    sessionTitle: '[采集] {{task.name}}（{{scrape.count}} 条）',
+    promptTemplate:
+      '【网页哨兵 · 自动翻页采集数据】\n任务：{{task.name}}\n来源：{{page.title}}\n链接：{{page.url}}\n共采集 {{scrape.pages}} 页，合计 {{scrape.count}} 条结构化记录：\n\n{{scrape.data}}\n\n请帮我汇总分析这些数据，提炼核心结论、异常项与待跟进建议。',
+    redactPatterns: [],
+    createdAt: now,
+    updatedAt: now,
+    ...partial,
+  }
+}
+
+export function extractCleanPrice(raw: string): string {
+  const text = String(raw ?? '')
+    .replace(/\s*\.\s*/g, '.')
+    .replace(/,/g, '')
+    .trim()
+  if (!text) return ''
+  const match = text.match(/(?:[¥￥$€£]|RMB|CNY|USD)?\s*(\d+(?:\.\d{1,2})?)/i)
+  if (!match) return text
+  return match[1]
+}
+
+const PLACEHOLDER_IMG_RE =
+  /(?:^data:image\/(?:gif|svg)|blank\.(?:gif|png)|spacer\.(?:gif|png)|placeholder|loading\.(?:gif|png|svg)|1x1\.(?:gif|png)|grey\.gif|pixel\.gif)/i
+
+export function normalizeWebUrl(raw: string, baseUrl: string): string {
+  const trimmed = (raw || '').trim()
+  if (!trimmed || /^javascript:/i.test(trimmed) || trimmed === '#') return ''
+  try {
+    const fixed = trimmed.startsWith('//') ? `https:${trimmed}` : trimmed
+    return new URL(fixed, baseUrl || 'https://localhost').href
+  } catch {
+    return trimmed
+  }
+}
+
+export function pickBestImageUrl(
+  candidates: Array<string | null | undefined>,
+  srcset: string | null | undefined,
+  baseUrl: string,
+): string {
+  const pool: string[] = []
+  for (const c of candidates) {
+    const val = (c || '').trim()
+    if (val) pool.push(val)
+  }
+  if (srcset && srcset.trim()) {
+    const entries = srcset
+      .split(',')
+      .map((part) => part.trim().split(/\s+/)[0])
+      .filter(Boolean)
+    // Prefer largest/last srcset candidate first
+    for (let i = entries.length - 1; i >= 0; i--) {
+      pool.push(entries[i])
+    }
+  }
+  for (const item of pool) {
+    if (PLACEHOLDER_IMG_RE.test(item)) continue
+    const normalized = normalizeWebUrl(item, baseUrl)
+    if (normalized) return normalized
+  }
+  return ''
+}
+
+export function detectAntiBotChallenge(url: string, title: string, bodySnippet: string): string | null {
+  const u = (url || '').toLowerCase()
+  const t = (title || '').toLowerCase()
+  const b = (bodySnippet || '').toLowerCase()
+  if (
+    u.includes('punish') ||
+    u.includes('captcha') ||
+    u.includes('/verify') ||
+    u.includes('sec.taobao') ||
+    u.includes('risk_handler') ||
+    u.includes('validatecaptcha')
+  ) {
+    return '页面跳转至安全验证地址，已自动暂停采集'
+  }
+  if (
+    t.includes('验证码') ||
+    t.includes('安全验证') ||
+    t.includes('人机验证') ||
+    t.includes('robot check') ||
+    t.includes('access denied') ||
+    t.includes('captcha')
+  ) {
+    return `检测到页面安全验证（${title}），已自动暂停采集`
+  }
+  if (
+    b.includes('滑动验证') ||
+    b.includes('请完成安全验证') ||
+    b.includes('拖动滑块') ||
+    b.includes('enter the characters you see below')
+  ) {
+    return '页面出现人机/滑块验证，已自动暂停并保留已采集数据'
+  }
+  return null
+}
+
+export interface ScrapePreset {
+  id: string
+  badge: string
+  title: string
+  description: string
+  build: (activeUrl?: string, activeTitle?: string, defaultSessionKey?: string) => ScrapeTask
+}
+
+export const SCRAPE_PRESETS: ScrapePreset[] = [
+  {
+    id: 'ecommerce-list',
+    badge: '电商推荐',
+    title: '电商商品列表自动翻页',
+    description: '自动吸附多列商品卡片并识别标题/价格/销量/店铺/主图/链接，支持懒加载滚屏与防风控延迟',
+    build: (activeUrl, activeTitle, defaultSessionKey) =>
+      createEmptyScrapeTask({
+        name: activeTitle ? `${activeTitle.slice(0, 16)} 商品采集` : '电商商品列表采集',
+        urlPattern: activeUrl ? activeUrl.split('#')[0] : '',
+        mode: 'list',
+        paginationMode: 'click_next',
+        maxPages: 5,
+        maxItems: 200,
+        waitMs: 2200,
+        preScrollPage: true,
+        humanDelayJitter: true,
+        deliverFormat: 'csv',
+        sessionKey: defaultSessionKey || '',
+        promptTemplate:
+          '【电商商品采集与比价分析】\n任务：{{task.name}}\n来源：{{page.title}}\n链接：{{page.url}}\n共采集 {{scrape.pages}} 页，合计 {{scrape.count}} 款商品：\n\n{{scrape.data}}\n\n请帮我做结构化商品分析：\n1. 价格分布（最低/最高/中位价）与主流价格带\n2. 综合价格、销量与店铺可信度，推荐性价比 Top 5 并附上链接\n3. 标出疑似引流低价款、异常标价或需要重点避坑的SKU。',
+      }),
+  },
+  {
+    id: 'table-pagination',
+    badge: 'OA / 后台',
+    title: '后台表格自动翻页采集',
+    description: '点选一行自动吸附整行并读取表头列，支持 AntD / ElementUI / 传统分页表格',
+    build: (activeUrl, activeTitle, defaultSessionKey) =>
+      createEmptyScrapeTask({
+        name: activeTitle ? `${activeTitle.slice(0, 18)} 采集` : '表格翻页采集',
+        urlPattern: activeUrl ? activeUrl.split('#')[0] : '',
+        mode: 'list',
+        paginationMode: 'click_next',
+        maxPages: 10,
+        maxItems: 500,
+        waitMs: 1500,
+        preScrollPage: false,
+        humanDelayJitter: true,
+        deliverFormat: 'markdown',
+        sessionKey: defaultSessionKey || '',
+      }),
+  },
+  {
+    id: 'multi-tab-compare',
+    badge: '多页对比',
+    title: '已打开同类商品页批量对比',
+    description: '在浏览器先打开多个候选商品详情页，点选要抓的字段后一键汇总所有同类标签页交给 Agent 横向对比',
+    build: (activeUrl, activeTitle, defaultSessionKey) => {
+      let hostPattern = ''
+      try {
+        if (activeUrl) {
+          const u = new URL(activeUrl)
+          hostPattern = `${u.origin}/*`
+        }
+      } catch {
+        hostPattern = activeUrl || ''
+      }
+      return createEmptyScrapeTask({
+        name: activeTitle ? `${activeTitle.slice(0, 16)} 多页对比` : '多商品详情页对比采集',
+        urlPattern: hostPattern,
+        mode: 'single',
+        paginationMode: 'all_matching_tabs',
+        maxPages: 20,
+        maxItems: 50,
+        waitMs: 1000,
+        preScrollPage: false,
+        humanDelayJitter: false,
+        deliverFormat: 'markdown',
+        sessionKey: defaultSessionKey || '',
+        promptTemplate:
+          '【多商品详情横向对比】\n共从已打开的 {{scrape.pages}} 个商品详情页提取 {{scrape.count}} 条数据：\n\n{{scrape.data}}\n\n请帮我制作清晰的横向对比表，分析核心参数差异、优缺点，并给出采购/选购建议。',
+      })
+    },
+  },
+]
+
+export function rowSignature(row: Record<string, string>): string {
+  const keys = Object.keys(row).sort()
+  return keys.map((k) => `${k}=${(row[k] || '').trim()}`).join('\x1f')
+}
+
+export function mergeScrapeRows(
+  existing: Array<Record<string, string>>,
+  incoming: Array<Record<string, string>>,
+  dedupe: boolean,
+  maxItems: number,
+): { merged: Array<Record<string, string>>; addedCount: number } {
+  const limit = Math.max(1, maxItems || 500)
+  const merged = [...existing]
+  const seen = dedupe ? new Set(existing.map(rowSignature)) : null
+  let addedCount = 0
+
+  for (const row of incoming) {
+    if (merged.length >= limit) break
+    const hasValue = Object.values(row).some((v) => String(v || '').trim() !== '')
+    if (!hasValue) continue
+    if (seen) {
+      const sig = rowSignature(row)
+      if (seen.has(sig)) continue
+      seen.add(sig)
+    }
+    merged.push(row)
+    addedCount++
+  }
+
+  return { merged, addedCount }
+}
+
+export function collectColumns(rows: Array<Record<string, string>>, fields?: ScrapeField[]): string[] {
+  const cols: string[] = []
+  const seen = new Set<string>()
+  for (const f of fields || []) {
+    const n = f.name.trim()
+    if (n && !seen.has(n)) {
+      seen.add(n)
+      cols.push(n)
+    }
+  }
+  for (const r of rows) {
+    for (const k of Object.keys(r)) {
+      if (!seen.has(k)) {
+        seen.add(k)
+        cols.push(k)
+      }
+    }
+  }
+  return cols
+}
+
+export function redactScrapeRows(
+  rows: Array<Record<string, string>>,
+  patterns: string[],
+): Array<Record<string, string>> {
+  if (!patterns || patterns.length === 0) return rows
+  return rows.map((row) => {
+    const next: Record<string, string> = {}
+    for (const [k, v] of Object.entries(row)) {
+      next[k] = applyRedaction(String(v ?? ''), patterns)
+    }
+    return next
+  })
+}
+
+function escapeMdCell(val: string): string {
+  return String(val ?? '')
+    .replace(/\|/g, '\\|')
+    .replace(/\r?\n/g, ' ')
+    .trim()
+}
+
+export function formatRowsAsMarkdown(
+  rows: Array<Record<string, string>>,
+  columns: string[],
+  maxRows = 50,
+): string {
+  if (rows.length === 0 || columns.length === 0) return '（无数据）'
+  const slice = rows.slice(0, maxRows)
+  const header = `| # | ${columns.map(escapeMdCell).join(' | ')} |`
+  const sep = `| --- | ${columns.map(() => '---').join(' | ')} |`
+  const body = slice.map(
+    (r, idx) => `| ${idx + 1} | ${columns.map((c) => escapeMdCell(r[c] || '')).join(' | ')} |`,
+  )
+  const lines = [header, sep, ...body]
+  if (rows.length > slice.length) {
+    lines.push(`\n> 仅内联展示前 ${slice.length} 条，完整 ${rows.length} 条记录已作为数据附件一并附上。`)
+  }
+  return lines.join('\n')
+}
+
+function escapeCsvCell(val: string): string {
+  const s = String(val ?? '')
+  if (/[",\r\n]/.test(s)) {
+    return `"${s.replace(/"/g, '""')}"`
+  }
+  return s
+}
+
+export function formatRowsAsCSV(
+  rows: Array<Record<string, string>>,
+  columns: string[],
+): string {
+  if (columns.length === 0) return ''
+  // Include UTF-8 BOM so Excel opens Chinese CSV cleanly without garbled text
+  const header = columns.map(escapeCsvCell).join(',')
+  const body = rows.map((r) => columns.map((c) => escapeCsvCell(r[c] || '')).join(','))
+  return '\uFEFF' + [header, ...body].join('\r\n')
+}
+
+export function formatRowsAsJSON(rows: Array<Record<string, string>>): string {
+  return JSON.stringify(rows, null, 2)
+}
+
+export function buildScrapeDeliveryPayload(
+  task: ScrapeTask,
+  result: ScrapeResult,
+): {
+  prompt: string
+  dataFileName: string
+  dataFileType: string
+  dataFileContent: string
+} {
+  const format: ScrapeDeliverFormat = task.deliverFormat || 'markdown'
+  const inlineLimit = format === 'json' ? 25 : 40
+  let inlineData = ''
+  let dataFileName = ''
+  let dataFileType = 'application/json'
+  let dataFileContent = ''
+
+  const safeSlug =
+    (task.name || 'scrape')
+      .replace(/[^a-zA-Z0-9\u4e00-\u9fa5_-]+/g, '_')
+      .replace(/^_+|_+$/g, '')
+      .slice(0, 32) || 'scrape'
+
+  if (format === 'csv') {
+    dataFileName = `${safeSlug}_${result.rows.length}rows.csv`
+    dataFileType = 'text/csv'
+    dataFileContent = formatRowsAsCSV(result.rows, result.columns)
+    inlineData = formatRowsAsMarkdown(result.rows, result.columns, inlineLimit)
+  } else if (format === 'json') {
+    dataFileName = `${safeSlug}_${result.rows.length}rows.json`
+    dataFileType = 'application/json'
+    dataFileContent = formatRowsAsJSON(result.rows)
+    const fence = '```'
+    inlineData =
+      result.rows.length <= inlineLimit
+        ? `${fence}json\n${dataFileContent}\n${fence}`
+        : `${fence}json\n${formatRowsAsJSON(result.rows.slice(0, inlineLimit))}\n${fence}\n> 仅内联展示前 ${inlineLimit} 条，完整 ${result.rows.length} 条记录已作为 JSON 附件附上。`
+  } else {
+    dataFileName = `${safeSlug}_${result.rows.length}rows.json`
+    dataFileType = 'application/json'
+    dataFileContent = formatRowsAsJSON(result.rows)
+    inlineData = formatRowsAsMarkdown(result.rows, result.columns, inlineLimit)
+  }
+
+  const prompt = renderClientTemplate(task.promptTemplate, {
+    'task.name': task.name,
+    'page.title': result.pageTitle || result.pageUrl,
+    'page.url': result.pageUrl,
+    'scrape.count': String(result.rows.length),
+    'scrape.pages': String(result.pagesScraped),
+    'scrape.columns': result.columns.join(', '),
+    'scrape.data': inlineData,
+    timestamp: result.createdAt,
+  })
+
+  return {
+    prompt,
+    dataFileName,
+    dataFileType,
+    dataFileContent,
+  }
+}

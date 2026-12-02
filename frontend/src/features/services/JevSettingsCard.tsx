@@ -3,6 +3,7 @@ import { Alert, Badge, Button, Card, Code, Group, PasswordInput, SegmentedContro
 import { IconCpu, IconRefresh, IconSparkles, IconTrash } from '@tabler/icons-react'
 import { notifications } from '@mantine/notifications'
 import { api, type SystemOneConfig, type SystemOneConfigPatch, type SystemOneTestDetails } from '../../api/client'
+import { resetQuickConfirmDecisionCache } from '../../components/QuickConfirmBar'
 
 const errorMessage = (error: unknown) => error instanceof Error ? error.message : '请求失败，请重试'
 
@@ -54,6 +55,7 @@ export function SystemOneSettingsCard() {
     setBusy('save')
     try {
       setConfig(await api.updateSystemOneConfig(payload()))
+      resetQuickConfirmDecisionCache()
       setInputKey('')
       setTestResult(null)
       notifications.show({ color: 'teal', message: '决策模型配置已保存' })
@@ -64,6 +66,7 @@ export function SystemOneSettingsCard() {
     setBusy('clear')
     try {
       setConfig(await api.updateSystemOneConfig({ mode: 'official', api_key: null }))
+      resetQuickConfirmDecisionCache()
       setInputKey('')
       setTestResult(null)
       notifications.show({ color: 'gray', message: '已清除保存的决策模型独立 Key' })

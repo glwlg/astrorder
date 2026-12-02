@@ -25,35 +25,82 @@ func ParseSSHConfig(settings map[string]any) (sshtrans.Config, error) {
 			"BatchMode": "yes",
 		},
 	}
-	host, _ := settings["host"].(string)
-	if host == "" {
-		return cfg, fmt.Errorf("ssh host is required")
+	var host, alias string
+	if rawHost, exists := settings["host"]; exists && rawHost != nil {
+		text, ok := rawHost.(string)
+		if !ok {
+			return cfg, fmt.Errorf("ssh host must be a string")
+		}
+		host = text
+	}
+	if rawAlias, exists := settings["ssh_config_alias"]; exists && rawAlias != nil {
+		text, ok := rawAlias.(string)
+		if !ok {
+			return cfg, fmt.Errorf("ssh config alias must be a string")
+		}
+		alias = text
+	}
+	if strings.TrimSpace(host) == "" && strings.TrimSpace(alias) == "" {
+		return cfg, fmt.Errorf("ssh host or config alias is required")
 	}
 	cfg.Host = host
+	cfg.Alias = alias
 
 	if user, ok := settings["user"].(string); ok && user != "" {
 		cfg.User = user
 	}
-	switch port := settings["port"].(type) {
-	case float64:
-		if port > 0 {
+	if rawPort, exists := settings["port"]; exists && rawPort != nil {
+		switch port := rawPort.(type) {
+		case float64:
+			if port != float64(int(port)) {
+				return cfg, sshtrans.ErrInvalidPort
+			}
 			cfg.Port = int(port)
-		}
-	case int:
-		if port > 0 {
+		case int:
 			cfg.Port = port
-		}
-	case int64:
-		if port > 0 {
+		case int64:
 			cfg.Port = int(port)
-		}
-	case json.Number:
-		if n, err := strconv.Atoi(port.String()); err == nil && n > 0 {
+		case uint32:
+			cfg.Port = int(port)
+		case json.Number:
+			n, err := strconv.Atoi(port.String())
+			if err != nil {
+				return cfg, sshtrans.ErrInvalidPort
+			}
 			cfg.Port = n
+		default:
+			return cfg, sshtrans.ErrInvalidPort
 		}
 	}
 	if key, ok := settings["identity_file"].(string); ok && key != "" {
 		cfg.IdentityFile = key
+	}
+	if rawBinary, exists := settings["ssh_executable"]; exists && rawBinary != nil {
+		binary, ok := rawBinary.(string)
+		if !ok {
+			return cfg, fmt.Errorf("ssh executable must be a string")
+		}
+		if binary != "" {
+			cfg.Binary = binary
+		}
+	}
+	if rawOpts, exists := settings["options"]; exists && rawOpts != nil {
+		switch opts := rawOpts.(type) {
+		case map[string]string:
+			for k, v := range opts {
+				cfg.Options[k] = v
+			}
+		case map[string]any:
+			for k, rawVal := range opts {
+				v, ok := rawVal.(string)
+				if !ok {
+					return cfg, fmt.Errorf("ssh option %q must be a string", k)
+				}
+				cfg.Options[k] = v
+			}
+		default:
+			return cfg, fmt.Errorf("ssh options must be a map")
+		}
 	}
 	if err := cfg.Validate(); err != nil {
 		return cfg, err

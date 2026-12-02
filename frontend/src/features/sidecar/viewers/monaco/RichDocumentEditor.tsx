@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ActionIcon, Badge, Button, Group, Text, TextInput, Tooltip } from '@mantine/core'
 import { notifications } from '@mantine/notifications'
+import { dispatchQuoteToComposer } from '../../../chat/composerEvents'
 import {
   IconArrowBackUp,
   IconArrowForwardUp,
@@ -206,12 +207,12 @@ export function RichDocumentEditor({
 
     if (onSaveNow) {
       const saved = await onSaveNow(nextMd)
-      notifications.show({
-        color: 'teal',
-        message: saved ? '已应用 AI 修改并自动保存' : '已应用 AI 修改',
-      })
-    } else {
-      notifications.show({ color: 'teal', message: '已应用 AI 修改' })
+      if (!saved) {
+        notifications.show({
+          color: 'orange',
+          message: '已应用 AI 修改，自动保存未完成，请手动保存',
+        })
+      }
     }
   }
 
@@ -224,8 +225,15 @@ export function RichDocumentEditor({
     }
     lastEmittedMdRef.current = restore
     onChange(restore)
-    if (onSaveNow) await onSaveNow(restore)
-    notifications.show({ color: 'teal', message: '已撤销上次 AI 修改' })
+    if (onSaveNow) {
+      const saved = await onSaveNow(restore)
+      if (!saved) {
+        notifications.show({
+          color: 'orange',
+          message: '已撤销 AI 修改，自动保存未完成，请手动保存',
+        })
+      }
+    }
   }
 
   const diffPreview = useMemo(() => {
@@ -407,12 +415,11 @@ export function RichDocumentEditor({
                 leftSection={<IconMessageForward size={12} />}
                 onClick={() => {
                   const text = `请帮我改写文档《${documentTitle}》中的以下选段（要求：${customInstruction.trim() || '专业润色'}）：\n\n> ${selectedText.replace(/\n/g, '\n> ')}`
-                  window.dispatchEvent(
-                    new CustomEvent('astrorder:quote-to-composer', {
-                      detail: { agentId: session?.agent_id, sessionId: session?.id, text },
-                    }),
-                  )
-                  notifications.show({ color: 'teal', message: '已发送到对话输入框' })
+                  dispatchQuoteToComposer({
+                    agentId: session?.agent_id,
+                    sessionId: session?.id,
+                    text,
+                  })
                 }}
               >
                 发给对话
@@ -430,16 +437,11 @@ export function RichDocumentEditor({
                       size="compact-xs"
                       color="dark"
                       onClick={() => {
-                        window.dispatchEvent(
-                          new CustomEvent('astrorder:quote-to-composer', {
-                            detail: {
-                              agentId: session?.agent_id,
-                              sessionId: session?.id,
-                              text: candidate.assembledPrompt,
-                            },
-                          }),
-                        )
-                        notifications.show({ color: 'teal', message: '已发送完整提示词到对话' })
+                        dispatchQuoteToComposer({
+                          agentId: session?.agent_id,
+                          sessionId: session?.id,
+                          text: candidate.assembledPrompt,
+                        })
                       }}
                     >
                       发给对话执行

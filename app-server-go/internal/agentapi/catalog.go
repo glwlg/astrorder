@@ -531,9 +531,63 @@ var ExtendedCapabilities = []Capability{
 			"bot_id":        "optional Mentor Bot ID or slug override",
 		},
 	},
+	{
+		ID:      "secrets.list",
+		Summary: "List secret aliases, field names, placeholders, and allowed hosts authorized for the calling Specialist Bot (never returns sensitive plaintext).",
+		Input: map[string]any{
+			"caller": "required caller identity {agent_id, connection_id, profile_name, runtime, session_id}",
+		},
+	},
+	{
+		ID:      "secrets.http",
+		Summary: "Execute a zero-exposure proxied HTTP request to an allowlisted host with {{secret:field}} placeholder substitution, optional automatic auth (wechat_token/bearer), multipart file upload, and response redaction.",
+		Input: map[string]any{
+			"alias":            "required authorized secret alias",
+			"method":           "optional HTTP method (GET, POST, PUT, PATCH, DELETE; default GET)",
+			"url":              "required target HTTPS URL (must match secret allowed_hosts)",
+			"headers":          "optional map of HTTP headers (supports {{secret:field}} placeholders)",
+			"query":            "optional map of query params (supports {{secret:field}} placeholders)",
+			"body":             "optional UTF-8 request body (supports {{secret:field}} placeholders)",
+			"body_base64":      "optional base64-encoded binary request body",
+			"multipart_fields": "optional map of multipart form text fields",
+			"multipart_files":  "optional array of {field, filename, content_type, content_base64}",
+			"auth_mode":        "optional automatic auth injection: none | bearer | token",
+			"timeout_seconds":  "optional request timeout in seconds (default 45, max 180)",
+			"caller":           "required caller identity {agent_id, connection_id, profile_name, runtime, session_id}",
+		},
+	},
+	{
+		ID:      "secrets.token",
+		Summary: "Exchange a bound secret for a short-lived upstream access_token via its declarative token_exchange rule without ever exposing permanent secrets.",
+		Input: map[string]any{
+			"alias":         "required authorized secret alias",
+			"force_refresh": "optional boolean to bypass cached token and force upstream refresh",
+			"caller":        "required caller identity {agent_id, connection_id, profile_name, runtime, session_id}",
+		},
+	},
+	{
+		ID:      "secrets.gateway",
+		Summary: "Mint an ephemeral local reverse proxy base URL bound to an allowlisted upstream host for SDKs supporting custom API base URLs (zero plaintext secret exposure).",
+		Input: map[string]any{
+			"alias":             "required authorized secret alias",
+			"upstream_base_url": "optional upstream HTTPS base URL (defaults to first allowed_hosts entry)",
+			"auth_mode":         "optional automatic auth mode: none | bearer | token",
+			"ttl_seconds":       "optional grant lifetime in seconds (default 900, max 3600)",
+			"caller":            "required caller identity {agent_id, connection_id, profile_name, runtime, session_id}",
+		},
+	},
+	{
+		ID:      "secrets.exec_lease",
+		Summary: "Request a scoped child-process env lease for astrorder-agent secrets exec (only permitted when the Specialist Bot binding explicitly enables L2 allow_env_exec).",
+		Input: map[string]any{
+			"alias":   "required authorized secret alias",
+			"command": "optional basename of the child command for audit logging",
+			"caller":  "required caller identity {agent_id, connection_id, profile_name, runtime, session_id}",
+		},
+	},
 }
 
-// AllCapabilities contains all 55 agent capabilities (MCP, standard HTTP, and extended HTTP capabilities).
+// AllCapabilities contains all 60 agent capabilities (MCP, standard HTTP, and extended HTTP capabilities).
 var AllCapabilities = append(append([]Capability{}, Capabilities...), ExtendedCapabilities...)
 
 // KnownPlugins lists the 13 built-in plugins for plugins.list and plugins.configure.

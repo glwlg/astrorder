@@ -235,6 +235,13 @@ export function runDeploy(argv) {
   // 2. Official ESM plugins sync BEFORE restarting astrorder-app.exe so the restarted app discovers updates immediately
   if (opts.plugins) {
     syncOfficialPluginsVerified(opts.officialPluginsDist, env.installDirHost)
+    const extDistSrc = path.join(root, 'extensions', 'web-sentinel', 'dist')
+    if (existsSync(path.join(extDistSrc, 'manifest.json'))) {
+      const extDistDst = path.join(env.installDirHost, 'server', 'extensions', 'web-sentinel', 'dist')
+      rmSync(extDistDst, { recursive: true, force: true })
+      mkdirSync(path.dirname(extDistDst), { recursive: true })
+      cpSync(extDistSrc, extDistDst, { recursive: true })
+    }
   }
 
   // 3. App server update via astrorderctl ONLY (never raw kill/start)

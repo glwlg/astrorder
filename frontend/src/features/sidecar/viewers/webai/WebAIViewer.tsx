@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Button, Popover, Stack, Text, TextInput, Tooltip } from '@mantine/core'
 import { notifications } from '@mantine/notifications'
+import { dispatchQuoteToComposer, dispatchSendToComposer } from '../../../chat/composerEvents'
 import {
   IconArrowLeft,
   IconArrowRight,
@@ -413,34 +414,20 @@ export function WebAIViewer({ artifact, isActive }: ViewerContext) {
           notifications.show({ color: 'red', message: '图片解码失败' })
           return false
         }
-        window.dispatchEvent(
-          new CustomEvent('astrorder:quote-to-composer', {
-            detail: {
-              agentId,
-              sessionId,
-              text: `【来自 ${sourceProvider.name} 生成图参考】`,
-              files: [file],
-            },
-          }),
-        )
-        notifications.show({
-          color: 'teal',
-          message: `已将 ${sourceProvider.name} 图片塞入当前 Agent 输入框`,
+        return dispatchQuoteToComposer({
+          agentId,
+          sessionId,
+          text: `【来自 ${sourceProvider.name} 生成图参考】`,
+          files: [file],
         })
-        return true
       }
       if (payload.kind === 'text' && payload.text?.trim()) {
         const formatted = formatWebAIShareText(sourceProvider.name, payload.text)
-        window.dispatchEvent(
-          new CustomEvent('astrorder:quote-to-composer', {
-            detail: { agentId, sessionId, text: formatted },
-          }),
-        )
-        notifications.show({
-          color: 'teal',
-          message: `已将 ${sourceProvider.name} 内容填入当前 Agent 输入框`,
+        return dispatchQuoteToComposer({
+          agentId,
+          sessionId,
+          text: formatted,
         })
-        return true
       }
       return false
     },
@@ -506,13 +493,6 @@ export function WebAIViewer({ artifact, isActive }: ViewerContext) {
       }
 
       if (detail.action === 'ask_done') {
-        notifications.show({
-          color: 'teal',
-          message:
-            detail.text === 'sent'
-              ? `已直接提问 ${sourceProvider.name}`
-              : `已将内容填入 ${sourceProvider.name} 输入框`,
-        })
         return
       }
 
@@ -598,15 +578,7 @@ export function WebAIViewer({ artifact, isActive }: ViewerContext) {
 
       if (detail.action === 'send') {
         const formatted = formatWebAIShareText(sourceProvider.name, cleanText)
-        window.dispatchEvent(
-          new CustomEvent('astrorder:send-to-composer', {
-            detail: { agentId, sessionId, text: formatted },
-          }),
-        )
-        notifications.show({
-          color: 'teal',
-          message: `已将 ${sourceProvider.name} 选中内容直接发送给当前 Agent`,
-        })
+        dispatchSendToComposer({ agentId, sessionId, text: formatted })
         return
       }
 
@@ -773,17 +745,12 @@ export function WebAIViewer({ artifact, isActive }: ViewerContext) {
     const files = Array.from(event.clipboardData?.files || []).filter((f) => f.type.startsWith('image/'))
     if (files.length > 0 && agentId && sessionId) {
       event.preventDefault()
-      window.dispatchEvent(
-        new CustomEvent('astrorder:quote-to-composer', {
-          detail: {
-            agentId,
-            sessionId,
-            text: `【来自 ${activeProvider.name} 生成图参考】`,
-            files,
-          },
-        }),
-      )
-      notifications.show({ color: 'teal', message: `已将粘贴的图片塞入当前 Agent 输入框` })
+      dispatchQuoteToComposer({
+        agentId,
+        sessionId,
+        text: `【来自 ${activeProvider.name} 生成图参考】`,
+        files,
+      })
     }
   }
 

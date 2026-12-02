@@ -1,0 +1,3231 @@
+import { extractArrayCandidates, inspectJsonForMonitor } from '../shared/api_replay'
+import {
+  extractJsonPath,
+  matchesUrlPattern,
+  normalizeXhrValue,
+} from '../shared/engine'
+import {
+  detectAntiBotChallenge,
+  extractCleanPrice,
+  normalizeWebUrl,
+  pickBestImageUrl,
+} from '../shared/scrape'
+import { getRules } from '../shared/storage'
+import type {
+  CaptureRect,
+  CapturedSnapshot,
+  CapturedXhrEntry,
+  PageSniffCandidate,
+  PageSniffResult,
+  PickedElementResult,
+  PickPurpose,
+  RecordedApiCall,
+  RecordedXhrRequest,
+  ScrapeExtractType,
+  ScrapeField,
+  ScrapeTask,
+  WatchRule,
+} from '../shared/types'
+
+const PICKER_HOST_ID = 'astrorder-web-sentinel-picker-host'
+const TOAST_HOST_ID = 'astrorder-web-sentinel-toast-host'
+
+// ============================================================================
+// Selector Generator & Extraction Helpers (Shadow DOM + same-origin iframe safe)
+// ============================================================================
+
+function isUnstableId(id: string): boolean {
+  if (!id || id.length > 64) return true
+  if (/^[:_]/.test(id)) return true
+  if (/^(el|ant|rc|mui|radix|headlessui|vue|ng|react|ember)[-_]\d+/i.test(id)) return true
+  if (/[0-9a-f]{8,}/i.test(id)) return true
+  if (/\d{5,}/.test(id)) return true
+  return false
+}
+
+function stableClasses(el: Element): string[] {
+  return Array.from(el.classList || [])
+    .filter((cls) => {
+      if (!cls || cls.length > 48) return false
+      if (/^(is-|has-|active|hover|focus|selected|open|show|ng-|v-)/i.test(cls)) return false
+      if (/^[a-z]{1,3}-[0-9a-f]{5,}$/i.test(cls)) return false
+      if (/^[0-9a-f]{6,}$/i.test(cls)) return false
+      if (/[0-9a-f]{8,}/i.test(cls)) return false
+      if (/^css-[a-z0-9]+$/i.test(cls)) return false
+      if (/^sc-[a-zA-Z0-9]+$/.test(cls)) return false
+      if (/^ant-table-row-level-\d+$/i.test(cls)) return false
+      if (/^__/.test(cls)) return false
+      return /^[a-zA-Z_-][a-zA-Z0-9_-]*$/.test(cls)
+    })
+    .slice(0, 2)
+}
+
+function escapeCss(value: string): string {
+  if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') {
+    return CSS.escape(value)
+  }
+  return value.replace(/[^a-zA-Z0-9_-]/g, '\\$&')
+}
+
+function buildSelector(el: Element, listMode: boolean): string {
+  if (!listMode) {
+    const testId = el.getAttribute('data-testid') || el.getAttribute('data-qa') || el.getAttribute('data-cy')
+    if (testId) {
+      const sel = `[data-testid="${testId.replace(/"/g, '\\"')}"]`
+      if (document.querySelectorAll(sel).length === 1) return sel
+    }
+    if (el.id && !isUnstableId(el.id)) {
+      const sel = `#${escapeCss(el.id)}`
+      if (document.querySelectorAll(sel).length === 1) return sel
+    }
+  }
+
+  const segments: string[] = []
+  let current: Element | null = el
+  let depth = 0
+
+  while (current && current !== document.body && current !== document.documentElement && depth < 6) {
+    const tag = current.tagName.toLowerCase()
+    if (current.id && !isUnstableId(current.id) && !(listMode && current === el)) {
+      segments.unshift(`#${escapeCss(current.id)}`)
+      break
+    }
+
+    const classes = stableClasses(current)
+    let seg = tag
+    if (classes.length > 0) {
+      seg += classes.map((c) => `.${escapeCss(c)}`).join('')
+    }
+
+    // In list mode, keep the leaf item selector general so all sibling rows match!
+    const generalizeLeaf = listMode && current === el
+    if (!generalizeLeaf && current.parentElement) {
+      const sameTagSiblings = Array.from(current.parentElement.children).filter(
+        (child) => child.tagName === current!.tagName,
+      )
+      if (sameTagSiblings.length > 1) {
+        const idx = sameTagSiblings.indexOf(current) + 1
+        seg += `:nth-of-type(${idx})`
+      }
+    }
+
+    segments.unshift(seg)
+    const candidate = segments.join(' > ')
+    if (!listMode && document.querySelectorAll(candidate).length === 1) {
+      return candidate
+    }
+    if (listMode && current !== el && document.querySelectorAll(candidate).length >= 2) {
+      return candidate
+    }
+    current = current.parentElement
+    depth++
+  }
+
+  return segments.join(' > ') || el.tagName.toLowerCase()
+}
+
+function queryDeep(selector: string, root: Document | ShadowRoot | Element = document): Element[] {
+  const trimmed = (selector || '').trim()
+  if (!trimmed) return []
+  try {
+    const direct = Array.from(root.querySelectorAll(trimmed))
+    if (direct.length > 0) return direct
+  } catch {
+    return []
+  }
+  // Fallback: pierce open Shadow DOM roots
+  const results: Element[] = []
+  const walk = (node: Document | ShadowRoot | Element) => {
+    const all = node.querySelectorAll('*')
+    for (const el of all) {
+      if (el.shadowRoot) {
+        try {
+          results.push(...Array.from(el.shadowRoot.querySelectorAll(trimmed)))
+        } catch {
+          // Ignore invalid selector in shadow root
+        }
+        walk(el.shadowRoot)
+      }
+    }
+  }
+  walk(root)
+  return results
+}
+
+function cleanElementText(el: Element | null | undefined): string {
+  if (!el) return ''
+  const raw = (el as HTMLElement).innerText ?? el.textContent ?? ''
+  return raw.replace(/\s+/g, ' ').trim()
+}
+
+function extractElementLines(el: Element | null | undefined): string[] {
+  if (!el) return []
+  const raw = (el as HTMLElement).innerText ?? el.textContent ?? ''
+  const lines = raw
+    .split(/\r?\n/)
+    .map((line) => line.replace(/\s+/g, ' ').trim())
+    .filter(Boolean)
+  if (lines.length > 1) return lines.slice(0, 120)
+  const single = raw.replace(/\s+/g, ' ').trim()
+  return single ? [single] : []
+}
+
+function findRepeatingRowTarget(el: Element): Element | null {
+  const children = Array.from(el.children).filter((child) => {
+    const rect = child.getBoundingClientRect()
+    return rect.width > 0 && rect.height > 0 && cleanElementText(child).length > 0
+  })
+  if (children.length >= 2) {
+    const byTag = new Map<string, Element[]>()
+    for (const child of children) {
+      const key = `${child.tagName}:${stableClasses(child).join('.')}`
+      const list = byTag.get(key) || []
+      list.push(child)
+      byTag.set(key, list)
+    }
+    for (const group of byTag.values()) {
+      if (group.length >= 2) return group[0]
+    }
+  }
+  return null
+}
+
+/**
+ * Given any hovered element inside a table cell or list item, automatically
+ * snaps UP to the true repeating ROW element (e.g. `tr.ant-table-row`, `tbody > tr`,
+ * `[role="row"]`, `li`, or the first vertically-stacked repeating row container),
+ * deliberately skipping horizontal cells/columns so users never get stuck on a single cell.
+ */
+function snapToRepeatingRow(el: Element): Element {
+  // 1. Native / UI-library table rows (Ant Design, ElementUI, Arco, standard HTML tables)
+  const tr = el.closest('tr')
+  if (tr && !tr.closest('thead') && !tr.classList.contains('ant-table-measure-row')) {
+    const hasDataCell = Boolean(tr.querySelector('td'))
+    if (hasDataCell) return tr
+  }
+  const ariaRow = el.closest('[role="row"]')
+  if (ariaRow && !ariaRow.closest('[role="rowgroup"]:first-child thead') && !ariaRow.querySelector('[role="columnheader"]')) {
+    return ariaRow
+  }
+
+  // 2. Walk up to find the nearest vertically-stacked repeating sibling row (skips horizontal flex/grid cells!)
+  const vpH = window.innerHeight || 900
+  let cur: Element | null = el
+  let bestFallback: Element | null = null
+
+  for (let depth = 0; cur && cur !== document.body && cur !== document.documentElement && depth < 8; depth++) {
+    const parent = cur.parentElement
+    if (!parent || parent === document.documentElement) break
+
+    const curRect = cur.getBoundingClientRect()
+    if (curRect.width > 0 && curRect.height > 0 && curRect.height < vpH * 0.65) {
+      const curCls = stableClasses(cur).join('.')
+      const siblings = Array.from(parent.children).filter((sib) => {
+        if (sib.tagName !== cur!.tagName) return false
+        if (sib.classList.contains('ant-table-measure-row')) return false
+        const r = sib.getBoundingClientRect()
+        if (r.width <= 0 || r.height <= 0) return false
+        if (curCls) {
+          const sibCls = stableClasses(sib).join('.')
+          if (sibCls && sibCls !== curCls) return false
+        }
+        return true
+      })
+
+      if (siblings.length >= 2) {
+        // Check whether siblings are stacked VERTICALLY (rows) vs HORIZONTALLY (columns/cells on same line)
+        const distinctTops = new Set(siblings.slice(0, 12).map((s) => Math.round(s.getBoundingClientRect().top / 8)))
+        const sameLineSiblings = siblings.filter(
+          (s) => Math.abs(s.getBoundingClientRect().top - curRect.top) < Math.max(12, curRect.height * 0.5),
+        )
+        const looksLikeProductCard =
+          curRect.width >= 130 &&
+          curRect.height >= 120 &&
+          Boolean(cur.querySelector('img')) &&
+          cleanElementText(cur).length >= 6
+        const isHorizontalCell = sameLineSiblings.length >= 2 && distinctTops.size <= 1 && !looksLikeProductCard
+
+        if (!isHorizontalCell && (distinctTops.size >= 2 || looksLikeProductCard)) {
+          // Prefer a product card or full row spanning multiple children
+          if (looksLikeProductCard || cur.tagName.toLowerCase() === 'li' || curRect.width >= 200 || cur.children.length >= 2) {
+            return cur
+          }
+          if (!bestFallback) bestFallback = cur
+        }
+      }
+    }
+    cur = parent
+  }
+
+  return bestFallback || el
+}
+
+function findTableHeadersForRow(rowEl: Element): Element[] {
+  const ownTable = rowEl.closest('table')
+  if (ownTable) {
+    const direct = Array.from(ownTable.querySelectorAll('thead tr:last-child th, thead th, tr:first-child th'))
+    if (direct.length > 0) return direct
+  }
+  // Support Ant Design / ElementUI / Arco split-table sticky headers (.ant-table-header + .ant-table-body)
+  const wrapper = rowEl.closest('.ant-table, .ant-table-container, .el-table, .arco-table, .n-data-table')
+  if (wrapper) {
+    const split = Array.from(
+      wrapper.querySelectorAll('.ant-table-thead tr:last-child th, .el-table__header thead tr:last-child th, thead tr:last-child th'),
+    )
+    if (split.length > 0) return split
+  }
+  return []
+}
+
+/**
+ * When a user picks a <tr> row inside a <table>, automatically discover all visible
+ * columns and their <th> header names so Step 2 fields populate in one click!
+ */
+function detectTableRowFields(rowEl: Element): Array<{ name: string; selector: string; extractType: ScrapeExtractType }> {
+  if (rowEl.tagName.toLowerCase() !== 'tr') return []
+  const tds = Array.from(rowEl.querySelectorAll(':scope > td'))
+  if (tds.length < 2) return []
+
+  const ths = findTableHeadersForRow(rowEl)
+
+  const fields: Array<{ name: string; selector: string; extractType: ScrapeExtractType }> = []
+  const usedNames = new Set<string>()
+
+  tds.forEach((td, idx) => {
+    const rect = td.getBoundingClientRect()
+    if (rect.width <= 0 || rect.height <= 0) return
+    // Skip pure checkbox / selection columns
+    if (td.querySelector('input[type="checkbox"], input[type="radio"]') && !cleanElementText(td)) return
+    const sample = cleanElementText(td)
+    const rawHeader = cleanElementText(ths[idx])
+    if (!sample && !rawHeader) return
+
+    let name = rawHeader && rawHeader.length <= 24 ? rawHeader : `列${idx + 1}`
+    if (usedNames.has(name)) name = `${name}_${idx + 1}`
+    usedNames.add(name)
+
+    fields.push({
+      name,
+      selector: `td:nth-of-type(${idx + 1})`,
+      extractType: 'text',
+    })
+  })
+
+  return fields
+}
+
+/**
+ * When a user picks a repeating e-commerce product card (Taobao, JD, 1688, Amazon, Shopify, etc.),
+ * automatically discover standard product fields (title, price, sales, shop, link, main image).
+ */
+function detectProductCardFields(
+  cardEl: Element,
+): Array<{ name: string; selector: string; extractType: ScrapeExtractType }> {
+  const cardText = cleanElementText(cardEl)
+  const imgs = Array.from(cardEl.querySelectorAll('img')).filter((img) => {
+    const r = img.getBoundingClientRect()
+    return r.width >= 60 && r.height >= 60
+  })
+  const hasPriceSignal = /[¥￥$€]\s*\d/.test(cardText)
+  if (imgs.length === 0 && !hasPriceSignal) return []
+
+  const fields: Array<{ name: string; selector: string; extractType: ScrapeExtractType }> = []
+  const descendants = Array.from(cardEl.querySelectorAll('*'))
+
+  // 1. Product Title (longest meaningful text block without being the entire card or pure price)
+  let bestTitleEl: Element | null = null
+  let bestTitleScore = 0
+  for (const el of descendants) {
+    const tag = el.tagName.toLowerCase()
+    if (['script', 'style', 'svg', 'path', 'img', 'button', 'input'].includes(tag)) continue
+    const txt = cleanElementText(el)
+    if (txt.length < 8 || txt.length > 160) continue
+    if (txt === cardText && descendants.length > 5) continue
+    if (/^[¥￥$€\d.,\s起+-]+$/.test(txt)) continue
+    if (/^\d[\d.,万+]*\s*(人付款|人收货|条评价|已售|reviews|sold)/i.test(txt)) continue
+    // Prefer leaf-ish title containers or <a>/<h2>/<h3>/[class*=title]
+    const cls = String(el.className || '').toLowerCase()
+    let score = Math.min(txt.length, 60)
+    if (/title|name|desc|subject|heading/i.test(cls)) score += 45
+    if (tag === 'h2' || tag === 'h3' || tag === 'h4') score += 30
+    if (tag === 'a') score += 15
+    if (el.children.length <= 2) score += 15
+    if (score > bestTitleScore) {
+      bestTitleScore = score
+      bestTitleEl = el
+    }
+  }
+  if (bestTitleEl) {
+    fields.push({
+      name: '商品标题',
+      selector: buildRelativeSelector(cardEl, bestTitleEl),
+      extractType: 'text',
+    })
+  }
+
+  // 2. Price (prefers compact node containing ¥/$ + digits or class*=price)
+  let bestPriceEl: Element | null = null
+  let bestPriceScore = 0
+  for (const el of descendants) {
+    const tag = el.tagName.toLowerCase()
+    if (['script', 'style', 'svg', 'img'].includes(tag)) continue
+    const txt = cleanElementText(el)
+    if (!txt || txt.length > 32) continue
+    const cls = String(el.className || '').toLowerCase()
+    const hasCurrency = /[¥￥$€]\s*\d/.test(txt)
+    const hasPriceClass = /price|money|amount|yuan|rmb/i.test(cls) && /\d/.test(txt)
+    if (!hasCurrency && !hasPriceClass) continue
+    // Skip strikethrough original prices when a main price exists
+    if (/del|old|origin|line-through|market/i.test(cls) || tag === 'del' || tag === 's') continue
+    let score = 20
+    if (hasCurrency) score += 35
+    if (hasPriceClass) score += 30
+    if (txt.length <= 16) score += 20
+    if (el.children.length <= 3) score += 10
+    if (score > bestPriceScore) {
+      bestPriceScore = score
+      bestPriceEl = el
+    }
+  }
+  if (bestPriceEl) {
+    fields.push({
+      name: '价格',
+      selector: buildRelativeSelector(cardEl, bestPriceEl),
+      extractType: 'price',
+    })
+  }
+
+  // 3. Sales / Reviews
+  const salesEl = descendants.find((el) => {
+    const txt = cleanElementText(el)
+    if (!txt || txt.length > 36 || el.children.length > 2) return false
+    return /(人付款|人收货|已售|月销|条评价|条评论|万\+评价|sold|reviews|ratings)/i.test(txt)
+  })
+  if (salesEl) {
+    fields.push({
+      name: '销量/评价',
+      selector: buildRelativeSelector(cardEl, salesEl),
+      extractType: 'text',
+    })
+  }
+
+  // 4. Shop / Seller Name
+  const shopEl = descendants.find((el) => {
+    if (el === bestTitleEl || el === bestPriceEl || el === salesEl) return false
+    const txt = cleanElementText(el)
+    if (!txt || txt.length < 2 || txt.length > 36 || el.children.length > 2) return false
+    const cls = String(el.className || '').toLowerCase()
+    return (
+      /shop|store|seller|merchant|brand|vendor/i.test(cls) ||
+      /(旗舰店|专营店|专卖店|自营|官方店|商行|超市)$/.test(txt)
+    )
+  })
+  if (shopEl) {
+    fields.push({
+      name: '店铺',
+      selector: buildRelativeSelector(cardEl, shopEl),
+      extractType: 'text',
+    })
+  }
+
+  // 5. Product Link (href)
+  const mainLink =
+    (bestTitleEl?.tagName.toLowerCase() === 'a' ? bestTitleEl : bestTitleEl?.closest('a')) ||
+    Array.from(cardEl.querySelectorAll('a[href]')).find((a) => {
+      const href = a.getAttribute('href') || ''
+      return href && !href.startsWith('#') && !/^javascript:/i.test(href)
+    }) ||
+    null
+  if (mainLink) {
+    fields.push({
+      name: '商品链接',
+      selector: buildRelativeSelector(cardEl, mainLink),
+      extractType: 'href',
+    })
+  }
+
+  // 6. Main Product Image (largest visible img inside card)
+  if (imgs.length > 0) {
+    imgs.sort((a, b) => {
+      const ra = a.getBoundingClientRect()
+      const rb = b.getBoundingClientRect()
+      return rb.width * rb.height - ra.width * ra.height
+    })
+    fields.push({
+      name: '主图',
+      selector: buildRelativeSelector(cardEl, imgs[0]),
+      extractType: 'src',
+    })
+  }
+
+  return fields
+}
+
+function looksLikeNumericCounter(text: string): boolean {
+  const trimmed = (text || '').trim()
+  if (!trimmed || trimmed.length > 24) return false
+  if (trimmed.includes('\n')) return false
+  return /\d/.test(trimmed)
+}
+
+/**
+ * Computes the union viewport bounding box of matched element(s) in top-level
+ * CSS viewport coordinates (crossing same-origin iframe boundaries if needed)
+ * with comfortable visual padding so screenshots capture ONLY the monitored region.
+ */
+function computeCaptureRect(nodes: Element[]): CaptureRect | undefined {
+  if (!nodes || nodes.length === 0) return undefined
+
+  // Walk up same-origin iframes to translate local viewport coordinates -> top viewport coordinates
+  let offsetX = 0
+  let offsetY = 0
+  let topWin: Window = window
+  try {
+    let cur: Window = window
+    while (cur !== cur.top) {
+      const frameEl = cur.frameElement
+      if (!frameEl) break
+      const fr = frameEl.getBoundingClientRect()
+      offsetX += fr.left
+      offsetY += fr.top
+      cur = cur.parent
+    }
+    topWin = cur
+  } catch {
+    // Cross-origin frame boundary: keep local coordinates
+  }
+
+  const vpW = topWin.innerWidth || window.innerWidth || 0
+  const vpH = topWin.innerHeight || window.innerHeight || 0
+  if (vpW <= 0 || vpH <= 0) return undefined
+
+  let minX = Number.POSITIVE_INFINITY
+  let minY = Number.POSITIVE_INFINITY
+  let maxX = Number.NEGATIVE_INFINITY
+  let maxY = Number.NEGATIVE_INFINITY
+
+  for (const el of nodes.slice(0, 60)) {
+    const r = el.getBoundingClientRect()
+    if (r.width <= 0 || r.height <= 0) continue
+    const left = r.left + offsetX
+    const top = r.top + offsetY
+    const right = r.right + offsetX
+    const bottom = r.bottom + offsetY
+    // Skip elements completely outside the visible viewport
+    if (right <= 0 || bottom <= 0 || left >= vpW || top >= vpH) continue
+    if (left < minX) minX = left
+    if (top < minY) minY = top
+    if (right > maxX) maxX = right
+    if (bottom > maxY) maxY = bottom
+  }
+
+  if (!Number.isFinite(minX) || !Number.isFinite(minY)) return undefined
+
+  // Add subtle padding around the captured widget/rows (slightly more if it's a tiny badge)
+  const rawW = maxX - minX
+  const rawH = maxY - minY
+  const padX = rawW < 120 ? 28 : 14
+  const padY = rawH < 48 ? 20 : 12
+
+  const x = Math.max(0, Math.floor(minX - padX))
+  const y = Math.max(0, Math.floor(minY - padY))
+  const rightClamped = Math.min(vpW, Math.ceil(maxX + padX))
+  const bottomClamped = Math.min(vpH, Math.ceil(maxY + padY))
+  const width = rightClamped - x
+  const height = bottomClamped - y
+
+  if (width < 16 || height < 16) return undefined
+
+  return {
+    x,
+    y,
+    width,
+    height,
+    dpr: topWin.devicePixelRatio || window.devicePixelRatio || 1,
+    viewportWidth: vpW,
+    viewportHeight: vpH,
+  }
+}
+
+function extractForRule(rule: WatchRule, source: 'dom' | 'scheduled'): CapturedSnapshot | null {
+  if (rule.iframeUrlFilter && !matchesUrlPattern(window.location.href, rule.iframeUrlFilter)) {
+    return null
+  }
+  const primarySel =
+    rule.captureMode === 'list'
+      ? (rule.itemSelector || rule.selector || '').trim()
+      : (rule.selector || '').trim()
+  if (!primarySel) return null
+
+  const nodes = queryDeep(primarySel)
+  if (nodes.length === 0) {
+    return {
+      ruleId: rule.id,
+      source,
+      pageUrl: window.location.href,
+      pageTitle: document.title || window.location.href,
+      text: '',
+      items: [],
+      fields: {},
+      matchedCount: 0,
+    }
+  }
+
+  const fields: Record<string, string> = {}
+  if (rule.captureMode === 'list') {
+    const items: string[] = []
+    for (const node of nodes.slice(0, 100)) {
+      if (rule.fields && rule.fields.length > 0) {
+        const parts: string[] = []
+        for (const f of rule.fields) {
+          const target = f.selector.trim() ? node.querySelector(f.selector.trim()) : node
+          const val = f.attr
+            ? (target?.getAttribute(f.attr) || '').trim()
+            : cleanElementText(target)
+          if (val) {
+            parts.push(`${f.name}: ${val}`)
+            if (!fields[f.name]) fields[f.name] = val
+          }
+        }
+        const rowStr = parts.join(' | ') || cleanElementText(node)
+        if (rowStr) items.push(rowStr.slice(0, 260))
+      } else {
+        const rowStr = cleanElementText(node)
+        if (rowStr) items.push(rowStr.slice(0, 260))
+      }
+    }
+    return {
+      ruleId: rule.id,
+      source,
+      pageUrl: window.location.href,
+      pageTitle: document.title || window.location.href,
+      text: items.join('\n'),
+      items,
+      fields,
+      matchedCount: nodes.length,
+      captureRect: computeCaptureRect(nodes),
+    }
+  }
+
+  // Single DOM element mode (preserves row line boundaries if a multi-row container was selected)
+  const first = nodes[0]
+  if (rule.fields && rule.fields.length > 0) {
+    for (const f of rule.fields) {
+      const target = f.selector.trim() ? first.querySelector(f.selector.trim()) : first
+      const val = f.attr ? (target?.getAttribute(f.attr) || '').trim() : cleanElementText(target)
+      if (val) fields[f.name] = val
+    }
+  }
+  const lines = extractElementLines(first)
+  const text = lines.length > 1 ? lines.join('\n') : cleanElementText(first)
+  return {
+    ruleId: rule.id,
+    source,
+    pageUrl: window.location.href,
+    pageTitle: document.title || window.location.href,
+    text,
+    items: lines.length > 0 ? lines : text ? [text] : [],
+    fields,
+    matchedCount: nodes.length,
+    captureRect: computeCaptureRect([first]),
+  }
+}
+
+// ============================================================================
+// Shadow DOM Visual Element Picker (Braun ET66 HUD)
+// ============================================================================
+
+let pickerCleanup: (() => void) | null = null
+
+function buildRelativeSelector(ancestor: Element, target: Element): string {
+  if (ancestor === target) return ''
+  const segs: string[] = []
+  let cur: Element | null = target
+  let depth = 0
+  while (cur && cur !== ancestor && depth < 6) {
+    const tag = cur.tagName.toLowerCase()
+    const classes = stableClasses(cur)
+    let seg = tag
+    if (classes.length > 0) {
+      seg += classes.map((c) => `.${escapeCss(c)}`).join('')
+    }
+    if (cur.parentElement) {
+      const sameTagSibs = Array.from(cur.parentElement.children).filter(
+        (c) => c.tagName === cur!.tagName,
+      )
+      if (sameTagSibs.length > 1) {
+        const idx = sameTagSibs.indexOf(cur) + 1
+        seg += `:nth-of-type(${idx})`
+      }
+    }
+    segs.unshift(seg)
+    const candidate = segs.join(' > ')
+    try {
+      if (ancestor.querySelectorAll(candidate).length === 1) {
+        return candidate
+      }
+    } catch {
+      // keep walking
+    }
+    cur = cur.parentElement
+    depth++
+  }
+  return segs.join(' > ')
+}
+
+function findRowAncestor(el: Element, rowSel: string): Element | null {
+  if (!rowSel) return null
+  const rows = new Set(queryDeep(rowSel))
+  let cur: Element | null = el
+  while (cur) {
+    if (rows.has(cur)) return cur
+    cur = cur.parentElement
+  }
+  return null
+}
+
+function findClickableElement(el: Element): Element {
+  const clickable = el.closest('button, a, [role="button"], li, input[type="button"], input[type="submit"]')
+  return clickable || el
+}
+
+function guessFieldMeta(el: Element, fallbackIdx = 1): { name: string; extractType: ScrapeExtractType } {
+  let extractType: ScrapeExtractType = 'text'
+  if (el.tagName.toLowerCase() === 'img') extractType = 'src'
+
+  // 1. If inside a <td>, check matching <th> header text (supports AntD / ElementUI split sticky headers!)
+  const td = el.closest('td')
+  if (td && td.parentElement) {
+    const colIdx = Array.from(td.parentElement.children).indexOf(td)
+    if (colIdx >= 0) {
+      const ths = findTableHeadersForRow(td.parentElement)
+      const headerText = cleanElementText(ths[colIdx])
+      if (headerText && headerText.length <= 24) {
+        return { name: headerText, extractType }
+      }
+    }
+  }
+
+  // 2. Semantic aria-label / title / data-label
+  const label = (
+    el.getAttribute('aria-label') ||
+    el.getAttribute('data-label') ||
+    el.getAttribute('data-field') ||
+    el.getAttribute('title') ||
+    ''
+  ).trim()
+  if (label && label.length <= 20) {
+    return { name: label, extractType }
+  }
+
+  // 3. Heuristic from sample value
+  const sample = cleanElementText(el)
+  if (/[¥￥$€]\s*\d/.test(sample) || /price|money/i.test(String(el.className || ''))) {
+    return { name: '价格', extractType: 'price' }
+  }
+  if (/(人付款|已售|月销|条评价|sold|reviews)/i.test(sample)) return { name: '销量/评价', extractType: 'text' }
+  if (/(旗舰店|专营店|专卖店|自营)$/.test(sample) || /shop|store|seller/i.test(String(el.className || ''))) {
+    return { name: '店铺', extractType: 'text' }
+  }
+  if (/^\d{4}[-/]\d{1,2}[-/]\d{1,2}/.test(sample)) return { name: '时间', extractType }
+  if (/^[¥￥$€]?\s*\d[\d,.]*$/.test(sample)) return { name: '金额/数量', extractType: 'price' }
+  if (el.tagName.toLowerCase() === 'a' || el.closest('a')) return { name: '标题', extractType: 'text' }
+  return { name: `字段${fallbackIdx}`, extractType }
+}
+
+function isElementDisabled(el: Element | null): boolean {
+  if (!el) return true
+  const htmlEl = el as HTMLElement
+  if ('disabled' in htmlEl && (htmlEl as HTMLButtonElement).disabled) return true
+  if (el.getAttribute('aria-disabled') === 'true') return true
+  const disabledClassRe = /(^|\s)(disabled|is-disabled|ant-pagination-disabled|el-pager-disabled|btn-disabled)(\s|$)/i
+  if (disabledClassRe.test(el.className || '')) return true
+  const parent = el.parentElement
+  if (parent) {
+    if (parent.getAttribute('aria-disabled') === 'true') return true
+    if (disabledClassRe.test(parent.className || '')) return true
+  }
+  try {
+    const cs = window.getComputedStyle(el)
+    if (cs.display === 'none' || cs.visibility === 'hidden' || cs.pointerEvents === 'none') {
+      return true
+    }
+  } catch {
+    // ignore style lookup issues
+  }
+  return false
+}
+
+function extractFieldValue(node: Element, field: ScrapeField): string {
+  const sel = (field.selector || '').trim()
+  const target = sel ? node.querySelector(sel) : node
+  if (!target) return ''
+  switch (field.extractType) {
+    case 'price':
+      return extractCleanPrice(cleanElementText(target))
+    case 'href': {
+      const a = target.tagName.toLowerCase() === 'a' ? target : target.querySelector('a') || target.closest('a')
+      const raw = a?.getAttribute('href') || target.getAttribute('data-href') || ''
+      return normalizeWebUrl(raw, window.location.href)
+    }
+    case 'src': {
+      const img = (target.tagName.toLowerCase() === 'img' ? target : target.querySelector('img')) as HTMLImageElement | null
+      const el = img || target
+      return pickBestImageUrl(
+        [
+          el.getAttribute('data-lazy-img'),
+          el.getAttribute('data-src'),
+          el.getAttribute('data-original'),
+          el.getAttribute('data-ks-lazyload'),
+          el.getAttribute('data-img'),
+          el.getAttribute('data-echo'),
+          img?.currentSrc,
+          el.getAttribute('src'),
+        ],
+        el.getAttribute('srcset') || el.getAttribute('data-srcset'),
+        window.location.href,
+      )
+    }
+    case 'attr': {
+      const attr = (field.attrName || '').trim()
+      return attr ? (target.getAttribute(attr) || '').trim() : cleanElementText(target)
+    }
+    case 'html':
+      return (target.innerHTML || '').trim().slice(0, 1000)
+    default:
+      return cleanElementText(target)
+  }
+}
+
+async function preScrollForLazyLoad(): Promise<void> {
+  const scroller = document.scrollingElement || document.documentElement || document.body
+  if (!scroller) return
+  const totalHeight = scroller.scrollHeight
+  const vpH = window.innerHeight || 800
+  if (totalHeight <= vpH * 1.15) return
+  const steps = Math.min(6, Math.max(3, Math.ceil(totalHeight / (vpH * 0.9))))
+  for (let i = 1; i <= steps; i++) {
+    const y = Math.min(totalHeight, Math.round((totalHeight * i) / steps))
+    scroller.scrollTo({ top: y, behavior: 'smooth' })
+    await new Promise((r) => setTimeout(r, 380))
+  }
+  await new Promise((r) => setTimeout(r, 420))
+}
+
+function extractScrapePage(task: ScrapeTask): {
+  pageUrl: string
+  pageTitle: string
+  rows: Array<Record<string, string>>
+  pageFingerprint: string
+  nextPageFound: boolean
+  nextPageDisabled: boolean
+  challengeDetected?: string
+} {
+  const challenge = detectAntiBotChallenge(
+    window.location.href,
+    document.title || '',
+    (document.body?.innerText || '').slice(0, 2000),
+  )
+  if (challenge) {
+    return {
+      pageUrl: window.location.href,
+      pageTitle: document.title || window.location.href,
+      rows: [],
+      pageFingerprint: '',
+      nextPageFound: false,
+      nextPageDisabled: true,
+      challengeDetected: challenge,
+    }
+  }
+
+  const rows: Array<Record<string, string>> = []
+
+  if (task.mode === 'single') {
+    const record: Record<string, string> = {}
+    for (const f of task.fields || []) {
+      const name = f.name.trim()
+      if (!name) continue
+      const targets = f.selector.trim() ? queryDeep(f.selector.trim()) : []
+      if (targets.length > 0) {
+        record[name] = extractFieldValue(targets[0], { ...f, selector: '' })
+      }
+    }
+    if (Object.values(record).some((v) => v.trim() !== '')) {
+      rows.push(record)
+    }
+  } else {
+    const itemSel = (task.itemSelector || '').trim()
+    const rowNodes = itemSel ? queryDeep(itemSel) : []
+
+    // If user didn't pick specific sub-fields yet, auto-extract table columns or row text!
+    let autoTableHeaders: string[] = []
+    if ((!task.fields || task.fields.length === 0) && rowNodes.length > 0) {
+      autoTableHeaders = findTableHeadersForRow(rowNodes[0]).map(
+        (th, idx) => cleanElementText(th) || `列${idx + 1}`,
+      )
+    }
+
+    for (const node of rowNodes.slice(0, 300)) {
+      const record: Record<string, string> = {}
+      if (task.fields && task.fields.length > 0) {
+        for (const f of task.fields) {
+          const name = f.name.trim()
+          if (!name) continue
+          record[name] = extractFieldValue(node, f)
+        }
+      } else {
+        const cells = Array.from(node.querySelectorAll(':scope > td'))
+        if (cells.length >= 2) {
+          cells.forEach((cell, idx) => {
+            const colName = autoTableHeaders[idx] || `列${idx + 1}`
+            record[colName] = cleanElementText(cell)
+          })
+        } else {
+          const text = cleanElementText(node)
+          if (text) record['内容'] = text.slice(0, 400)
+        }
+      }
+      if (Object.values(record).some((v) => v.trim() !== '')) {
+        rows.push(record)
+      }
+    }
+  }
+
+  const nextSel = (task.nextPageSelector || '').trim()
+  const nextEl = nextSel ? queryDeep(nextSel)[0] || null : null
+  const pageFingerprint = rows
+    .slice(0, 20)
+    .map((r) => JSON.stringify(r))
+    .join('|')
+
+  return {
+    pageUrl: window.location.href,
+    pageTitle: document.title || window.location.href,
+    rows,
+    pageFingerprint,
+    nextPageFound: Boolean(nextEl),
+    nextPageDisabled: nextEl ? isElementDisabled(nextEl) : true,
+  }
+}
+
+function findScrollContainer(task: ScrapeTask): Element {
+  if (task.scrollContainerSelector?.trim()) {
+    const explicit = queryDeep(task.scrollContainerSelector.trim())[0]
+    if (explicit) return explicit
+  }
+  if (task.itemSelector?.trim()) {
+    const firstRow = queryDeep(task.itemSelector.trim())[0]
+    let cur = firstRow?.parentElement || null
+    while (cur && cur !== document.body && cur !== document.documentElement) {
+      try {
+        const cs = window.getComputedStyle(cur)
+        const scrollable =
+          (cs.overflowY === 'auto' || cs.overflowY === 'scroll') &&
+          cur.scrollHeight > cur.clientHeight + 20
+        if (scrollable) return cur
+      } catch {
+        // ignore
+      }
+      cur = cur.parentElement
+    }
+  }
+  return document.scrollingElement || document.documentElement || document.body
+}
+
+async function advanceScrapePage(
+  task: ScrapeTask,
+  prevFingerprint: string,
+): Promise<{ advanced: boolean; reason: string }> {
+  const waitMs = Math.max(600, Math.min(15000, task.waitMs || 1500))
+
+  if (task.paginationMode === 'scroll_load') {
+    const scroller = findScrollContainer(task)
+    const beforeHeight = scroller.scrollHeight
+    const beforeTop = scroller.scrollTop
+    scroller.scrollTo({ top: scroller.scrollHeight, behavior: 'smooth' })
+    await new Promise((r) => setTimeout(r, waitMs))
+    const changed =
+      scroller.scrollHeight > beforeHeight + 10 ||
+      scroller.scrollTop > beforeTop + 10 ||
+      extractScrapePage(task).pageFingerprint !== prevFingerprint
+    return { advanced: changed, reason: changed ? '滚动加载成功' : '已滚动到底部，无更多内容' }
+  }
+
+  if (task.paginationMode === 'click_next') {
+    const nextSel = (task.nextPageSelector || '').trim()
+    if (!nextSel) return { advanced: false, reason: '未配置下一页按钮选择器' }
+    const nextEl = queryDeep(nextSel)[0] || null
+    if (!nextEl) return { advanced: false, reason: '未找到下一页按钮' }
+    if (isElementDisabled(nextEl)) return { advanced: false, reason: '下一页按钮已禁用（已到末页）' }
+
+    try {
+      nextEl.scrollIntoView({ behavior: 'instant', block: 'center' })
+    } catch {
+      // ignore
+    }
+    ;(nextEl as HTMLElement).click()
+
+    // Wait for SPA DOM fingerprint to change OR timeout (if full reload occurs, channel closes and SW resumes)
+    const deadline = Date.now() + waitMs + 3000
+    let changed = false
+    await new Promise<void>((resolve) => {
+      let settled = false
+      const finish = () => {
+        if (settled) return
+        settled = true
+        obs?.disconnect()
+        clearInterval(poll)
+        clearTimeout(timer)
+        resolve()
+      }
+      const checkChanged = () => {
+        const curFp = extractScrapePage(task).pageFingerprint
+        if (curFp && curFp !== prevFingerprint) {
+          changed = true
+          // Brief extra settle so remaining table rows finish rendering
+          setTimeout(finish, 450)
+        }
+      }
+      const obs = document.body
+        ? new MutationObserver(() => checkChanged())
+        : null
+      obs?.observe(document.body, { childList: true, subtree: true, characterData: true })
+      const poll = window.setInterval(checkChanged, 250)
+      const timer = window.setTimeout(() => {
+        checkChanged()
+        finish()
+      }, Math.max(800, deadline - Date.now()))
+    })
+
+    return {
+      advanced: changed,
+      reason: changed ? '翻页成功' : '点击下一页后内容未发生变化',
+    }
+  }
+
+  return { advanced: false, reason: '当前任务未启用翻页' }
+}
+
+function deepElementFromPoint(x: number, y: number): Element | null {
+  let el = document.elementFromPoint(x, y)
+  while (el && el.shadowRoot) {
+    if (el.id === PICKER_HOST_ID || el.id === TOAST_HOST_ID) return null
+    const inner = el.shadowRoot.elementFromPoint(x, y)
+    if (!inner || inner === el) break
+    el = inner
+  }
+  if (el && (el.id === PICKER_HOST_ID || el.id === TOAST_HOST_ID)) return null
+  return el
+}
+
+let pickerKeyHandler: ((key: string) => void) | null = null
+
+function startVisualPicker(options: {
+  listMode?: boolean
+  purpose?: PickPurpose
+  rowSelector?: string
+} = {}) {
+  stopVisualPicker()
+  clearInspectHighlight()
+
+  const purpose: PickPurpose = options.purpose || 'rule'
+  const rowSelector = (options.rowSelector || '').trim()
+  let listMode =
+    purpose === 'scrape_row'
+      ? true
+      : purpose === 'scrape_next' || purpose === 'scrape_detail_field' || purpose === 'scrape_detail_click'
+        ? false
+        : Boolean(options.listMode)
+  let currentEl: Element | null = null
+  let locked = false
+  let lastClickEl: Element | null = null
+  let lastClickAt = 0
+  let rafId = 0
+
+  const host = document.createElement('div')
+  host.id = PICKER_HOST_ID
+  host.style.cssText = 'position:fixed;inset:0;z-index:2147483647;pointer-events:none;'
+  const shadow = host.attachShadow({ mode: 'open' })
+
+  const style = document.createElement('style')
+  style.textContent = `
+    .box {
+      position: fixed;
+      border: 2px solid #E86228;
+      background: rgba(232, 98, 40, 0.14);
+      border-radius: 6px;
+      pointer-events: none;
+      transition: all 60ms ease-out;
+      box-sizing: border-box;
+      box-shadow: 0 0 0 2px rgba(255,255,255,0.65);
+    }
+    .box.locked {
+      border: 2.5px solid #2F8F6B;
+      background: rgba(47, 143, 107, 0.16);
+      box-shadow: 0 0 0 3px rgba(47, 143, 107, 0.28);
+    }
+    .sibling-box {
+      position: fixed;
+      border: 1.5px dashed #3B6FD8;
+      background: rgba(59, 111, 216, 0.08);
+      border-radius: 5px;
+      pointer-events: none;
+      box-sizing: border-box;
+    }
+    .hud {
+      position: fixed;
+      top: 12px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: #1B1E24;
+      color: #F4F2EC;
+      border: 1px solid rgba(255,255,255,0.16);
+      border-radius: 12px;
+      padding: 9px 14px;
+      font: 12.5px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      box-shadow: 0 12px 32px rgba(0,0,0,0.34);
+      max-width: min(680px, 92vw);
+      pointer-events: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .hud-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .dock {
+      position: fixed;
+      background: #1B1E24;
+      color: #F4F2EC;
+      border: 1.5px solid #2F8F6B;
+      border-radius: 10px;
+      padding: 6px 8px;
+      font: 12px/1.3 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      box-shadow: 0 10px 28px rgba(0,0,0,0.38);
+      pointer-events: auto;
+      display: none;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+      max-width: min(520px, 92vw);
+    }
+    .tag {
+      background: #E86228;
+      color: #fff;
+      font-weight: 700;
+      font-size: 11px;
+      padding: 2px 7px;
+      border-radius: 999px;
+    }
+    .tag.list {
+      background: #3B6FD8;
+    }
+    .tag.locked {
+      background: #2F8F6B;
+    }
+    .sel {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 11.5px;
+      color: #9EE6C7;
+      word-break: break-all;
+    }
+    .preview {
+      font-size: 12px;
+      color: #D2D6DC;
+      max-width: 600px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .keys {
+      font-size: 11px;
+      color: #98A0AB;
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .btn {
+      appearance: none;
+      border: 1px solid rgba(255,255,255,0.22);
+      background: rgba(255,255,255,0.10);
+      color: #fff;
+      font-size: 11.5px;
+      font-weight: 600;
+      padding: 4px 9px;
+      border-radius: 6px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .btn:hover { background: rgba(255,255,255,0.22); }
+    .btn.confirm {
+      background: #2F8F6B;
+      border-color: #2F8F6B;
+    }
+    .btn.confirm:hover {
+      background: #267859;
+    }
+    .btn.ghost {
+      background: transparent;
+      color: #C7CCD4;
+    }
+  `
+  shadow.appendChild(style)
+
+  const siblingsWrap = document.createElement('div')
+  const box = document.createElement('div')
+  box.className = 'box'
+  box.style.display = 'none'
+
+  // Compact Top Status HUD
+  const hud = document.createElement('div')
+  hud.className = 'hud'
+  const hudTop = document.createElement('div')
+  hudTop.className = 'hud-row'
+  const modeTag = document.createElement('span')
+  modeTag.className = 'tag'
+  const lockBadge = document.createElement('span')
+  lockBadge.className = 'tag locked'
+  lockBadge.textContent = '🔒 已锁定'
+  lockBadge.style.display = 'none'
+  const matchCountEl = document.createElement('span')
+  const hudCancelBtn = document.createElement('button')
+  hudCancelBtn.type = 'button'
+  hudCancelBtn.className = 'btn ghost'
+  hudCancelBtn.style.marginLeft = 'auto'
+  hudCancelBtn.textContent = 'Esc 取消'
+
+  const selEl = document.createElement('div')
+  selEl.className = 'sel'
+  selEl.textContent =
+    purpose === 'scrape_row'
+      ? '移动鼠标到任意表格/列表行，单击锁定微调，双击直接确认'
+      : '移动鼠标到目标元素，单击锁定后可点紧贴元素的按钮微调，双击直接确认'
+
+  const previewEl = document.createElement('div')
+  previewEl.className = 'preview'
+
+  const keysEl = document.createElement('div')
+  keysEl.className = 'keys'
+  keysEl.textContent = '单击锁定目标（鼠标移动不再跑偏）· 双击直接确认 · 空格锁定 · ↑/↓ 扩缩层级 · L 切换模式 · Esc 取消'
+
+  hudTop.append(modeTag, lockBadge, matchCountEl, hudCancelBtn)
+  hud.append(hudTop, selEl, previewEl, keysEl)
+
+  // Floating Inline Action Dock anchored right beside the locked element!
+  const dock = document.createElement('div')
+  dock.className = 'dock'
+
+  const dockConfirmBtn = document.createElement('button')
+  dockConfirmBtn.type = 'button'
+  dockConfirmBtn.className = 'btn confirm'
+  dockConfirmBtn.textContent = '✓ 确认选中 (Enter)'
+
+  const dockParentBtn = document.createElement('button')
+  dockParentBtn.type = 'button'
+  dockParentBtn.className = 'btn'
+  dockParentBtn.textContent = '↑ 扩大一级'
+
+  const dockChildBtn = document.createElement('button')
+  dockChildBtn.type = 'button'
+  dockChildBtn.className = 'btn'
+  dockChildBtn.textContent = '↓ 缩小一级'
+
+  const dockToggleListBtn = document.createElement('button')
+  dockToggleListBtn.type = 'button'
+  dockToggleListBtn.className = 'btn'
+
+  const dockRepickBtn = document.createElement('button')
+  dockRepickBtn.type = 'button'
+  dockRepickBtn.className = 'btn ghost'
+  dockRepickBtn.textContent = '↻ 重选'
+
+  const dockCancelBtn = document.createElement('button')
+  dockCancelBtn.type = 'button'
+  dockCancelBtn.className = 'btn ghost'
+  dockCancelBtn.textContent = '取消'
+
+  dock.append(
+    dockConfirmBtn,
+    dockParentBtn,
+    dockChildBtn,
+    dockToggleListBtn,
+    dockRepickBtn,
+    dockCancelBtn,
+  )
+
+  shadow.append(siblingsWrap, box, dock, hud)
+  document.documentElement.appendChild(host)
+
+  function positionDock(rect: DOMRect) {
+    if (!locked || !currentEl) {
+      dock.style.display = 'none'
+      return
+    }
+    dock.style.display = 'flex'
+    const dockRect = dock.getBoundingClientRect()
+    const dockW = dockRect.width || 420
+    const dockH = dockRect.height || 38
+    const vpW = window.innerWidth
+    const vpH = window.innerHeight
+
+    // Prefer right above the locked element; fallback below if near top HUD; fallback inside top edge
+    let top = rect.top - dockH - 8
+    const hudBottom = hud.getBoundingClientRect().bottom + 6
+    if (top < hudBottom) {
+      const below = rect.bottom + 8
+      if (below + dockH <= vpH - 8) {
+        top = below
+      } else {
+        top = Math.max(hudBottom, Math.min(vpH - dockH - 8, rect.top + 8))
+      }
+    }
+    const left = Math.max(10, Math.min(vpW - dockW - 10, rect.left))
+    dock.style.top = `${Math.round(top)}px`
+    dock.style.left = `${Math.round(left)}px`
+  }
+
+  function renderHighlight() {
+    if (purpose === 'scrape_row') {
+      modeTag.textContent = '星序采集 · 列表行'
+      modeTag.className = 'tag list'
+      dockToggleListBtn.style.display = 'none'
+    } else if (purpose === 'scrape_field') {
+      modeTag.textContent = rowSelector ? '星序采集 · 行内字段' : '星序采集 · 页面元素'
+      modeTag.className = 'tag list'
+      dockToggleListBtn.style.display = 'none'
+    } else if (purpose === 'scrape_next') {
+      modeTag.textContent = '星序采集 · 翻页按钮'
+      modeTag.className = 'tag'
+      dockToggleListBtn.style.display = 'none'
+    } else if (purpose === 'scrape_detail_field') {
+      modeTag.textContent = '星序下钻 · 详情页字段'
+      modeTag.className = 'tag list'
+      dockToggleListBtn.style.display = 'none'
+    } else if (purpose === 'scrape_detail_click') {
+      modeTag.textContent = '星序下钻 · 行内点击位置'
+      modeTag.className = 'tag'
+      dockToggleListBtn.style.display = 'none'
+    } else {
+      modeTag.textContent = listMode ? '星序哨兵 · 列表多行模式' : '星序哨兵 · 单元素模式'
+      modeTag.className = listMode ? 'tag list' : 'tag'
+      dockToggleListBtn.style.display = ''
+      dockToggleListBtn.textContent = listMode ? '切单元素 (L)' : '切列表模式 (L)'
+    }
+    lockBadge.style.display = locked ? '' : 'none'
+    box.className = locked ? 'box locked' : 'box'
+    keysEl.textContent = locked
+      ? '已锁定目标！可放心点下方浮条微调层级/模式，按 Enter 或点「✓ 确认选中」完成，点击其他区域可改选'
+      : '移动鼠标预览 · 单击锁定并弹出贴边微调条 · 双击直接确认 · 空格锁定 · ↑/↓ 扩缩 · L 切模式 · Esc 取消'
+
+    siblingsWrap.textContent = ''
+
+    if (!currentEl) {
+      box.style.display = 'none'
+      dock.style.display = 'none'
+      matchCountEl.textContent = ''
+      return
+    }
+
+    const displayEl = purpose === 'scrape_next' ? findClickableElement(currentEl) : currentEl
+    const rect = displayEl.getBoundingClientRect()
+    box.style.display = 'block'
+    box.style.left = `${rect.left}px`
+    box.style.top = `${rect.top}px`
+    box.style.width = `${rect.width}px`
+    box.style.height = `${rect.height}px`
+    positionDock(rect)
+
+    // Field column picker inside an existing row selector: highlight the whole column!
+    if (purpose === 'scrape_field' && rowSelector) {
+      const rowAncestor = findRowAncestor(displayEl, rowSelector)
+      if (rowAncestor) {
+        const relSel = buildRelativeSelector(rowAncestor, displayEl)
+        const rows = queryDeep(rowSelector)
+        const colNodes = rows
+          .map((r) => (relSel ? r.querySelector(relSel) : r))
+          .filter((n): n is Element => Boolean(n))
+        selEl.textContent = relSel || '(整行元素)'
+        matchCountEl.textContent = `同名列匹配 ${colNodes.length} / ${rows.length} 行`
+        previewEl.textContent =
+          colNodes
+            .slice(0, 3)
+            .map((n) => cleanElementText(n).slice(0, 36))
+            .filter(Boolean)
+            .join(' | ') || '(无文本内容)'
+
+        for (const node of colNodes.slice(0, 20)) {
+          if (node === displayEl) continue
+          const r = node.getBoundingClientRect()
+          if (r.width <= 0 || r.height <= 0) continue
+          const sb = document.createElement('div')
+          sb.className = 'sibling-box'
+          sb.style.left = `${r.left}px`
+          sb.style.top = `${r.top}px`
+          sb.style.width = `${r.width}px`
+          sb.style.height = `${r.height}px`
+          siblingsWrap.appendChild(sb)
+        }
+        return
+      }
+    }
+
+    const effectiveListTarget =
+      listMode && queryDeep(buildSelector(displayEl, true)).length <= 1
+        ? findRepeatingRowTarget(displayEl) || displayEl
+        : displayEl
+    const sel = listMode ? buildSelector(effectiveListTarget, true) : buildSelector(displayEl, false)
+    const matched = queryDeep(sel)
+    selEl.textContent = sel
+    matchCountEl.textContent =
+      purpose === 'scrape_next'
+        ? isElementDisabled(displayEl)
+          ? '注意：该按钮当前处于禁用状态'
+          : '已锁定翻页按钮'
+        : listMode && effectiveListTarget !== displayEl
+          ? `自动识别到 ${matched.length} 条列表行`
+          : `当前匹配 ${matched.length} 项`
+    previewEl.textContent = cleanElementText(displayEl).slice(0, 120) || '(无文本内容)'
+
+    if (listMode && matched.length > 1) {
+      for (const node of matched.slice(0, 20)) {
+        if (node === displayEl && effectiveListTarget === displayEl) continue
+        const r = node.getBoundingClientRect()
+        if (r.width <= 0 || r.height <= 0) continue
+        const sb = document.createElement('div')
+        sb.className = 'sibling-box'
+        sb.style.left = `${r.left}px`
+        sb.style.top = `${r.top}px`
+        sb.style.width = `${r.width}px`
+        sb.style.height = `${r.height}px`
+        siblingsWrap.appendChild(sb)
+      }
+    }
+  }
+
+  const expandParent = () => {
+    if (currentEl?.parentElement && currentEl.parentElement !== document.documentElement) {
+      currentEl = currentEl.parentElement
+      locked = true
+      renderHighlight()
+    }
+  }
+
+  const shrinkChild = () => {
+    if (currentEl?.firstElementChild) {
+      currentEl = currentEl.firstElementChild
+      locked = true
+      renderHighlight()
+    }
+  }
+
+  const toggleMode = () => {
+    if (purpose !== 'rule') return
+    listMode = !listMode
+    renderHighlight()
+  }
+
+  const confirmCurrentSelection = () => {
+    if (!currentEl) return
+
+    const pickedEl = purpose === 'scrape_next' ? findClickableElement(currentEl) : currentEl
+    const selector = buildSelector(pickedEl, false)
+    let itemSelector = buildSelector(pickedEl, true)
+    if (listMode && queryDeep(itemSelector).length <= 1) {
+      const childRow = findRepeatingRowTarget(pickedEl)
+      if (childRow) {
+        itemSelector = buildSelector(childRow, true)
+      }
+    }
+
+    let relativeSelector: string | undefined
+    let matched: Element[] = []
+    if ((purpose === 'scrape_field' || purpose === 'scrape_detail_click') && rowSelector) {
+      const rowAncestor = findRowAncestor(pickedEl, rowSelector)
+      if (rowAncestor) {
+        relativeSelector = buildRelativeSelector(rowAncestor, pickedEl)
+        const rows = queryDeep(rowSelector)
+        matched = rows
+          .map((r) => (relativeSelector ? r.querySelector(relativeSelector) : r))
+          .filter((n): n is Element => Boolean(n))
+      } else {
+        relativeSelector = selector
+        matched = queryDeep(selector)
+      }
+    } else {
+      const activeSel = listMode ? itemSelector : selector
+      matched = queryDeep(activeSel)
+    }
+
+    const sampleText = cleanElementText(pickedEl).slice(0, 240)
+    const sampleItems = matched
+      .slice(0, 5)
+      .map((n) => cleanElementText(n).slice(0, 140))
+      .filter(Boolean)
+    const guessed = guessFieldMeta(pickedEl)
+    let detectedFields: Array<{ name: string; selector: string; extractType: ScrapeExtractType }> | undefined
+    if (purpose === 'scrape_row') {
+      const tableCols = detectTableRowFields(pickedEl)
+      detectedFields = tableCols.length > 0 ? tableCols : detectProductCardFields(pickedEl)
+    }
+
+    const result: PickedElementResult = {
+      purpose,
+      selector,
+      itemSelector,
+      relativeSelector,
+      suggestedName: guessed.name,
+      suggestedExtractType: guessed.extractType,
+      detectedFields: detectedFields && detectedFields.length > 0 ? detectedFields : undefined,
+      isListMode: listMode && matched.length >= 2,
+      matchedCount: matched.length,
+      sampleText,
+      sampleItems,
+      isLikelyNumericCounter: !listMode && looksLikeNumericCounter(sampleText),
+      pageUrl: window.location.href,
+      pageTitle: document.title || window.location.href,
+      frameUrl: window.location.href,
+      isIframe: window.self !== window.top,
+    }
+    stopVisualPicker()
+    const toastMsg =
+      purpose === 'scrape_row'
+        ? detectedFields && detectedFields.length > 0
+          ? `已锁定整行（${matched.length} 行），自动识别 ${detectedFields.length} 列字段`
+          : `已锁定列表行（匹配 ${matched.length} 行）`
+        : purpose === 'scrape_field'
+          ? `已添加采集字段「${guessed.name}」（匹配 ${matched.length} 项）`
+          : purpose === 'scrape_detail_field'
+            ? `已添加详情页下钻字段「${guessed.name}」`
+            : purpose === 'scrape_detail_click'
+              ? '已锁定行内详情点击位置'
+              : purpose === 'scrape_next'
+                ? '已锁定「下一页」翻页按钮'
+                : `已圈选元素（匹配 ${matched.length} 项），请在侧边栏保存规则`
+    showToast(toastMsg)
+    void chrome.runtime.sendMessage({ type: 'SENTINEL_PICK_RESULT', payload: result }).catch(() => {})
+  }
+
+  const handlePickerActionKey = (key: string) => {
+    if (key === 'Escape') {
+      stopVisualPicker()
+    } else if (key === 'Enter' && currentEl) {
+      confirmCurrentSelection()
+    } else if (key === 'ArrowUp') {
+      expandParent()
+    } else if (key === 'ArrowDown') {
+      shrinkChild()
+    } else if (key.toLowerCase() === 'l' && purpose === 'rule') {
+      toggleMode()
+    } else if (key === ' ' && currentEl) {
+      locked = !locked
+      renderHighlight()
+    } else if ((key === 'Backspace' || key.toLowerCase() === 'r') && locked) {
+      locked = false
+      renderHighlight()
+    }
+  }
+
+  pickerKeyHandler = handlePickerActionKey
+
+  dockToggleListBtn.addEventListener('click', (e) => {
+    e.preventDefault()
+    e.stopPropagation()
+    toggleMode()
+  })
+
+  dockParentBtn.addEventListener('click', (e) => {
+    e.preventDefault()
+    e.stopPropagation()
+    expandParent()
+  })
+
+  dockChildBtn.addEventListener('click', (e) => {
+    e.preventDefault()
+    e.stopPropagation()
+    shrinkChild()
+  })
+
+  dockConfirmBtn.addEventListener('click', (e) => {
+    e.preventDefault()
+    e.stopPropagation()
+    confirmCurrentSelection()
+  })
+
+  dockRepickBtn.addEventListener('click', (e) => {
+    e.preventDefault()
+    e.stopPropagation()
+    locked = false
+    renderHighlight()
+  })
+
+  const onCancelClick = (e: MouseEvent) => {
+    e.preventDefault()
+    e.stopPropagation()
+    stopVisualPicker()
+  }
+  dockCancelBtn.addEventListener('click', onCancelClick)
+  hudCancelBtn.addEventListener('click', onCancelClick)
+
+  const onMouseMove = (e: MouseEvent) => {
+    if (locked) return
+    const path = e.composedPath()
+    if (path.includes(hud) || path.includes(dock)) return
+
+    const rawTarget = deepElementFromPoint(e.clientX, e.clientY)
+    if (!rawTarget) return
+    const target =
+      purpose === 'scrape_row' || (purpose === 'rule' && listMode)
+        ? snapToRepeatingRow(rawTarget)
+        : rawTarget
+    if (target === currentEl) return
+    currentEl = target
+    if (!rafId) {
+      rafId = requestAnimationFrame(() => {
+        rafId = 0
+        renderHighlight()
+      })
+    }
+  }
+
+  const onClick = (e: MouseEvent) => {
+    const path = e.composedPath()
+    if (path.includes(hud) || path.includes(dock)) return
+    e.preventDefault()
+    e.stopPropagation()
+    e.stopImmediatePropagation()
+
+    const rawTarget = deepElementFromPoint(e.clientX, e.clientY)
+    const clickedTarget = rawTarget
+      ? purpose === 'scrape_row' || (purpose === 'rule' && listMode)
+        ? snapToRepeatingRow(rawTarget)
+        : rawTarget
+      : currentEl
+
+    const now = Date.now()
+    // Double-click OR clicking the already-locked target confirms immediately!
+    if (locked && clickedTarget && (clickedTarget === currentEl || currentEl?.contains(clickedTarget))) {
+      confirmCurrentSelection()
+      return
+    }
+    if (clickedTarget && clickedTarget === lastClickEl && now - lastClickAt < 420) {
+      currentEl = clickedTarget
+      confirmCurrentSelection()
+      return
+    }
+
+    lastClickEl = clickedTarget
+    lastClickAt = now
+    if (clickedTarget) {
+      currentEl = clickedTarget
+      locked = true
+      renderHighlight()
+    }
+  }
+
+  const onKeyDown = (e: KeyboardEvent) => {
+    if (
+      e.key === 'Escape' ||
+      e.key === 'Enter' ||
+      e.key === 'ArrowUp' ||
+      e.key === 'ArrowDown' ||
+      e.key === ' ' ||
+      (e.key.toLowerCase() === 'l' && purpose === 'rule')
+    ) {
+      e.preventDefault()
+      e.stopPropagation()
+      handlePickerActionKey(e.key)
+    }
+  }
+
+  const onViewportChange = () => {
+    if (!currentEl) return
+    if (!rafId) {
+      rafId = requestAnimationFrame(() => {
+        rafId = 0
+        renderHighlight()
+      })
+    }
+  }
+
+  renderHighlight()
+  document.addEventListener('mousemove', onMouseMove, true)
+  document.addEventListener('click', onClick, true)
+  document.addEventListener('keydown', onKeyDown, true)
+  window.addEventListener('scroll', onViewportChange, true)
+  window.addEventListener('resize', onViewportChange)
+
+  pickerCleanup = () => {
+    if (rafId) cancelAnimationFrame(rafId)
+    pickerKeyHandler = null
+    document.removeEventListener('mousemove', onMouseMove, true)
+    document.removeEventListener('click', onClick, true)
+    document.removeEventListener('keydown', onKeyDown, true)
+    window.removeEventListener('scroll', onViewportChange, true)
+    window.removeEventListener('resize', onViewportChange)
+    host.remove()
+    pickerCleanup = null
+    void chrome.runtime.sendMessage({ type: 'SENTINEL_PICKER_CLOSED' }).catch(() => {})
+  }
+}
+
+function stopVisualPicker() {
+  if (pickerCleanup) pickerCleanup()
+}
+
+// ============================================================================
+// Shadow DOM Non-Intrusive Toast Notification (for Context Menu / Picker Feedback)
+// ============================================================================
+
+let toastTimer: number | null = null
+
+function showToast(message: string, isError = false) {
+  const existing = document.getElementById(TOAST_HOST_ID)
+  if (existing) existing.remove()
+  if (toastTimer) window.clearTimeout(toastTimer)
+
+  const host = document.createElement('div')
+  host.id = TOAST_HOST_ID
+  host.style.cssText = 'position:fixed;right:18px;bottom:18px;z-index:2147483647;pointer-events:none;'
+  const shadow = host.attachShadow({ mode: 'open' })
+  const pill = document.createElement('div')
+  pill.textContent = message
+  pill.style.cssText = `
+    background:${isError ? '#C93B2B' : '#1B1E24'};
+    color:#F4F2EC;
+    border:1px solid ${isError ? 'rgba(255,255,255,0.22)' : 'rgba(232,98,40,0.55)'};
+    border-radius:10px;
+    padding:10px 14px;
+    font:13px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+    box-shadow:0 10px 28px rgba(0,0,0,0.3);
+    max-width:340px;
+  `
+  shadow.appendChild(pill)
+  document.documentElement.appendChild(host)
+
+  toastTimer = window.setTimeout(() => {
+    host.remove()
+    toastTimer = null
+  }, 3600)
+}
+
+// ============================================================================
+// Live DOM MutationObserver & XHR Side-Channel Bridge
+// ============================================================================
+
+let activeRules: WatchRule[] = []
+let observer: MutationObserver | null = null
+let mutationRaf = 0
+const debounceTimers = new Map<string, number>()
+
+async function reloadMatchingRules() {
+  try {
+    const all = await getRules()
+    const href = window.location.href
+    activeRules = all.filter((r) => r.enabled && matchesUrlPattern(href, r.urlPattern))
+    reconcileObserver()
+    // Initial check on load for DOM/List rules
+    for (const rule of activeRules) {
+      if (rule.captureMode === 'dom' || rule.captureMode === 'list') {
+        scheduleRuleCheck(rule, 800)
+      }
+    }
+  } catch {
+    activeRules = []
+  }
+}
+
+function scheduleRuleCheck(rule: WatchRule, delayOverrideMs?: number) {
+  const existing = debounceTimers.get(rule.id)
+  if (existing) window.clearTimeout(existing)
+  const delay = delayOverrideMs ?? Math.max(300, rule.debounceMs || 1500)
+  const id = window.setTimeout(() => {
+    debounceTimers.delete(rule.id)
+    const snap = extractForRule(rule, 'dom')
+    if (!snap || snap.matchedCount === 0) return
+    void chrome.runtime
+      .sendMessage({ type: 'SENTINEL_SNAPSHOT', payload: snap })
+      .catch(() => {})
+  }, delay)
+  debounceTimers.set(rule.id, id)
+}
+
+function reconcileObserver() {
+  const needsDom = activeRules.some((r) => r.captureMode === 'dom' || r.captureMode === 'list')
+  if (!needsDom) {
+    if (observer) {
+      observer.disconnect()
+      observer = null
+    }
+    return
+  }
+  if (observer || !document.body) return
+  observer = new MutationObserver(() => {
+    if (mutationRaf) return
+    mutationRaf = requestAnimationFrame(() => {
+      mutationRaf = 0
+      for (const rule of activeRules) {
+        if (rule.captureMode === 'dom' || rule.captureMode === 'list') {
+          scheduleRuleCheck(rule)
+        }
+      }
+    })
+  })
+  observer.observe(document.body, {
+    childList: true,
+    subtree: true,
+    characterData: true,
+  })
+}
+
+// ============================================================================
+// Web Sentinel 2.0: Page Sniffer, Live Preview Highlighter, API Recorder & Replayer
+// ============================================================================
+
+const PREVIEW_HOST_ID = 'astrorder-web-sentinel-preview-host'
+const recordedApiCalls: RecordedApiCall[] = []
+const MAX_RECORDED_APIS = 25
+const pendingReplayResolvers = new Map<
+  string,
+  { resolve: (res: { ok: boolean; status: number; text: string; error?: string }) => void; timer: number }
+>()
+
+const MAX_RECENT_XHR = 100
+const MAX_STORED_BODY_CHARS = 384 * 1024
+const recentRuleXhrRequests = new Map<string, RecordedXhrRequest>()
+const recentAllXhrRequests: RecordedXhrRequest[] = []
+const capturedXhrEntries: CapturedXhrEntry[] = []
+const capturedXhrBodies = new Map<string, string>()
+
+function upsertCapturedXhrEntry(entry: CapturedXhrEntry, fullBodyText?: string) {
+  capturedXhrEntries.unshift(entry)
+  if (fullBodyText) {
+    capturedXhrBodies.set(entry.id, fullBodyText.slice(0, MAX_STORED_BODY_CHARS))
+  }
+  while (capturedXhrEntries.length > MAX_RECENT_XHR) {
+    const evicted = capturedXhrEntries.pop()
+    if (evicted) capturedXhrBodies.delete(evicted.id)
+  }
+}
+
+function recordCapturedXhrEntry(msg: {
+  url: string
+  method?: string
+  requestHeaders?: Record<string, string>
+  requestBody?: string
+  status?: number
+  bodyText?: string
+}) {
+  if (!msg.bodyText || (msg.status && (msg.status < 200 || msg.status >= 400))) return
+  try {
+    const parsed: unknown = JSON.parse(msg.bodyText)
+    if (parsed === null || typeof parsed !== 'object') return
+    const { arrayCandidates, scalarCandidates } = inspectJsonForMonitor(parsed, 8)
+    const method = (msg.method || 'GET').toUpperCase()
+    const fieldKeys = arrayCandidates.flatMap((c) => [c.path, ...c.fields.map((f) => f.key)])
+    const scalarKeys = scalarCandidates.map((s) => `${s.path} ${s.value}`)
+    const searchText = [
+      method,
+      msg.url,
+      msg.requestBody ? msg.requestBody.slice(0, 800) : '',
+      ...fieldKeys,
+      ...scalarKeys,
+      msg.bodyText.slice(0, 8000),
+    ]
+      .join(' ')
+      .toLowerCase()
+
+    const rawSnippet = msg.bodyText.slice(0, 600)
+
+    const entry: CapturedXhrEntry = {
+      id: `xhr_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+      url: msg.url,
+      method,
+      status: msg.status || 200,
+      responseSize: msg.bodyText.length,
+      requestHeaders: msg.requestHeaders || {},
+      requestBody: msg.requestBody || '',
+      arrayCandidates,
+      scalarCandidates,
+      searchText,
+      rawSnippet,
+      capturedAt: Date.now(),
+      fromIframe: window.self !== window.top,
+    }
+    upsertCapturedXhrEntry(entry, msg.bodyText)
+    if (window.self !== window.top && window.top) {
+      try {
+        window.top.postMessage(
+          {
+            __astrorderSentinelIframeXhr: 1,
+            entry,
+            bodyText: msg.bodyText.slice(0, 256 * 1024),
+          },
+          '*',
+        )
+      } catch {
+        // ignore cross-frame postMessage errors
+      }
+    }
+  } catch {
+    // ignore non-JSON
+  }
+}
+
+function recordRawXhrRequest(msg: {
+  url: string
+  method?: string
+  requestHeaders?: Record<string, string>
+  requestBody?: string
+}) {
+  const method = (msg.method || 'GET').toUpperCase()
+  const entry: RecordedXhrRequest = {
+    url: msg.url,
+    method,
+    headers: msg.requestHeaders || {},
+    body: msg.requestBody || '',
+    capturedAt: Date.now(),
+  }
+  const idx = recentAllXhrRequests.findIndex((r) => r.method === method && r.url === msg.url)
+  if (idx >= 0) recentAllXhrRequests.splice(idx, 1)
+  recentAllXhrRequests.unshift(entry)
+  if (recentAllXhrRequests.length > MAX_RECENT_XHR) {
+    recentAllXhrRequests.length = MAX_RECENT_XHR
+  }
+  return entry
+}
+
+function findMatchingRecordedXhr(ruleId: string, xhrUrlPattern: string, xhrMethod?: string): RecordedXhrRequest | null {
+  const byRule = ruleId ? recentRuleXhrRequests.get(ruleId) : undefined
+  if (byRule && matchesUrlPattern(byRule.url, xhrUrlPattern)) {
+    if (!xhrMethod || xhrMethod === 'ANY' || byRule.method === xhrMethod.toUpperCase()) {
+      return byRule
+    }
+  }
+  for (const item of recentAllXhrRequests) {
+    if (!matchesUrlPattern(item.url, xhrUrlPattern)) continue
+    if (xhrMethod && xhrMethod !== 'ANY' && item.method !== xhrMethod.toUpperCase()) continue
+    return item
+  }
+  return null
+}
+
+function recordApiTraffic(msg: {
+  url: string
+  method?: string
+  requestHeaders?: Record<string, string>
+  requestBody?: string
+  status?: number
+  bodyText?: string
+}) {
+  if (!msg.bodyText || msg.status === 401 || msg.status === 403) return
+  if (msg.bodyText.length < 20) return
+  try {
+    const parsed: unknown = JSON.parse(msg.bodyText)
+    const candidates = extractArrayCandidates(parsed)
+    if (candidates.length === 0) return
+    const keyPart = /graphql/i.test(msg.url) ? msg.url.slice(0, 220) : msg.url.split('?')[0]
+    const key = `${(msg.method || 'GET').toUpperCase()} ${keyPart}`
+    const existingIdx = recordedApiCalls.findIndex(
+      (c) => `${c.method} ${/graphql/i.test(c.url) ? c.url.slice(0, 220) : c.url.split('?')[0]}` === key,
+    )
+    const entry: RecordedApiCall = {
+      id: `api_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      url: msg.url,
+      method: (msg.method || 'GET').toUpperCase(),
+      requestHeaders: msg.requestHeaders || {},
+      requestBody: msg.requestBody || '',
+      status: msg.status || 200,
+      arrayPaths: candidates.map((c) => ({
+        path: c.path,
+        count: c.count,
+        sampleKeys: c.sampleKeys,
+      })),
+      sampleRecord: candidates[0]?.sampleRecord,
+      recordedAt: Date.now(),
+    }
+    if (existingIdx >= 0) {
+      recordedApiCalls.splice(existingIdx, 1)
+    }
+    recordedApiCalls.unshift(entry)
+    if (recordedApiCalls.length > MAX_RECORDED_APIS) {
+      recordedApiCalls.length = MAX_RECORDED_APIS
+    }
+  } catch {
+    // ignore non-JSON
+  }
+}
+
+function replayApiFetchViaMainWorld(req: {
+  url: string
+  method: string
+  headers?: Record<string, string>
+  body?: string
+}): Promise<{ ok: boolean; status: number; text: string; error?: string }> {
+  return new Promise((resolve) => {
+    const reqId = `rep_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`
+    const timer = window.setTimeout(() => {
+      pendingReplayResolvers.delete(reqId)
+      resolve({ ok: false, status: 0, text: '', error: '页面主世界 API 回放超时 (15s)' })
+    }, 15000)
+    pendingReplayResolvers.set(reqId, { resolve, timer })
+    window.postMessage(
+      {
+        __astrorderSentinelReplayReq: 1,
+        reqId,
+        url: req.url,
+        method: req.method,
+        headers: req.headers || {},
+        body: req.body,
+      },
+      '*',
+    )
+  })
+}
+
+function buildCompactDomOutline(): string {
+  const lines: string[] = []
+  const seen = new Set<string>()
+  const push = (line: string) => {
+    if (lines.length >= 90 || seen.has(line)) return
+    seen.add(line)
+    lines.push(line)
+  }
+  const interesting = document.querySelectorAll(
+    'table, [role="table"], [role="grid"], ul, ol, section, main, article, [class*="list"], [class*="grid"], [class*="card"], [class*="item"], [class*="goods"], [class*="product"], [class*="pagination"], [class*="pager"], nav',
+  )
+  for (const el of Array.from(interesting).slice(0, 140)) {
+    const r = el.getBoundingClientRect()
+    if (r.width < 30 || r.height < 16) continue
+    const tag = el.tagName.toLowerCase()
+    const id = el.id && !isUnstableId(el.id) ? `#${el.id}` : ''
+    const cls = stableClasses(el)
+      .slice(0, 2)
+      .map((c) => `.${c}`)
+      .join('')
+    const text = cleanElementText(el).slice(0, 80)
+    if (!text && !id && !cls) continue
+    push(`${tag}${id}${cls} (children:${el.children.length}) "${text}"`)
+  }
+  return lines.join('\n').slice(0, 3600)
+}
+
+function sniffNextPageCandidates(): Array<{ label: string; selector: string }> {
+  const results: Array<{ label: string; selector: string }> = []
+  const seen = new Set<string>()
+  const add = (el: Element, labelHint?: string) => {
+    if (results.length >= 6) return
+    const clickable = findClickableElement(el)
+    const r = clickable.getBoundingClientRect()
+    if (r.width <= 0 || r.height <= 0) return
+    const sel = buildSelector(clickable, false)
+    if (!sel || seen.has(sel)) return
+    seen.add(sel)
+    const lbl = (labelHint || cleanElementText(clickable) || clickable.getAttribute('title') || clickable.getAttribute('aria-label') || '下一页').slice(0, 30)
+    results.push({ label: lbl, selector: sel })
+  }
+
+  // Known pagination class selectors
+  const knownSelectors = [
+    '.ant-pagination-next',
+    '.el-pagination .btn-next',
+    'a.pn-next',
+    'button.next',
+    'a[rel="next"]',
+    '[aria-label*="Next" i]',
+    '[aria-label*="下一页"]',
+    '[title*="下一页"]',
+  ]
+  for (const sel of knownSelectors) {
+    try {
+      const found = document.querySelectorAll(sel)
+      for (const el of Array.from(found).slice(0, 2)) add(el)
+    } catch {
+      // ignore
+    }
+  }
+
+  // Text match fallback
+  const clickables = document.querySelectorAll('a, button, li, span[role="button"], div[role="button"]')
+  for (const el of Array.from(clickables)) {
+    if (results.length >= 6) break
+    const txt = cleanElementText(el)
+    if (!txt || txt.length > 16) continue
+    if (/^(下一页|下页|next|next\s*page|›|»|>\s*)$/i.test(txt)) {
+      add(el, txt)
+    }
+  }
+  return results
+}
+
+function detectGenericListRowFields(
+  rowEl: Element,
+): Array<{ name: string; selector: string; extractType: ScrapeExtractType }> {
+  const fields: Array<{ name: string; selector: string; extractType: ScrapeExtractType }> = []
+  const seenSel = new Set<string>()
+  const seenText = new Set<string>()
+
+  const add = (name: string, el: Element, extractType: ScrapeExtractType) => {
+    const rel = buildRelativeSelector(rowEl, el)
+    const key = `${extractType}:${rel}`
+    if (!rel || seenSel.has(key)) return
+    seenSel.add(key)
+    fields.push({ name, selector: rel, extractType })
+  }
+
+  // Collect visible leaf-like text blocks inside the row (e.g. OA title, author, date, source)
+  const candidates = Array.from(rowEl.querySelectorAll('a, span, div, p, td, li, strong, em')).filter((el) => {
+    const r = el.getBoundingClientRect()
+    if (r.width < 12 || r.height < 10) return false
+    const txt = cleanElementText(el)
+    if (!txt || txt.length > 160) return false
+    // Prefer leaf elements or elements whose text isn't just duplicating a single child
+    const childTexts = Array.from(el.children)
+      .map((c) => cleanElementText(c))
+      .filter(Boolean)
+    if (childTexts.length === 1 && childTexts[0] === txt) return false
+    if (childTexts.length >= 2) return false
+    return true
+  })
+
+  let textIdx = 0
+  for (const el of candidates) {
+    if (fields.length >= 6) break
+    const txt = cleanElementText(el)
+    if (!txt || seenText.has(txt)) continue
+    seenText.add(txt)
+    let name = ''
+    if (/\d{4}[-/年]\d{1,2}[-/月]\d{1,2}/.test(txt)) {
+      name = '时间'
+    } else if (textIdx === 0 && txt.length >= 5) {
+      name = '标题'
+    } else if (/^[\u4e00-\u9fa5]{2,4}$/.test(txt)) {
+      name = fields.some((f) => f.name === '发起人') ? `字段${textIdx + 1}` : '发起人'
+    } else if (/系统|平台|OA|中心|部门/.test(txt)) {
+      name = fields.some((f) => f.name === '来源系统') ? `字段${textIdx + 1}` : '来源系统'
+    } else {
+      name = `字段${textIdx + 1}`
+    }
+    if (fields.some((f) => f.name === name)) {
+      name = `${name}${textIdx + 1}`
+    }
+    textIdx++
+    add(name, el, 'text')
+  }
+
+  // Only include a link column if there is a REAL http/https <a href> inside the row!
+  const realLink = Array.from(rowEl.querySelectorAll('a[href]')).find((a) => {
+    const href = normalizeWebUrl(a.getAttribute('href') || '', window.location.href)
+    return /^https?:\/\//i.test(href)
+  })
+  if (realLink) {
+    add('详情链接', realLink, 'href')
+  }
+  return fields
+}
+
+function rowHasRealHttpLink(row: Element): boolean {
+  const anchors = Array.from(row.querySelectorAll('a[href]'))
+  if (row.tagName.toLowerCase() === 'a' && row.getAttribute('href')) {
+    anchors.unshift(row)
+  }
+  return anchors.some((a) => {
+    const raw = (a.getAttribute('href') || '').trim()
+    if (!raw || raw.startsWith('#') || /^javascript:/i.test(raw)) return false
+    const resolved = normalizeWebUrl(raw, window.location.href)
+    return /^https?:\/\//i.test(resolved)
+  })
+}
+
+function sniffCurrentPage(): PageSniffResult {
+  const candidates: PageSniffCandidate[] = []
+  const seenSelectors = new Set<string>()
+
+  const addCandidate = (
+    kind: PageSniffCandidate['kind'],
+    label: string,
+    rowEl: Element,
+    fields: Array<{ name: string; selector: string; extractType: ScrapeExtractType }>,
+  ) => {
+    const itemSelector = buildSelector(rowEl, true)
+    if (!itemSelector || seenSelectors.has(itemSelector)) return
+    const matched = queryDeep(itemSelector)
+    if (matched.length < 2) return
+    seenSelectors.add(itemSelector)
+    const hasRealLinks = matched.slice(0, 5).some(rowHasRealHttpLink)
+    const enrichedFields = fields
+      .map((f) => ({
+        ...f,
+        sample: extractFieldValue(matched[0], {
+          id: 'tmp',
+          name: f.name,
+          selector: f.selector,
+          extractType: f.extractType,
+        }).slice(0, 60),
+      }))
+      .filter((f) => !(f.extractType === 'href' && !f.sample))
+    candidates.push({
+      kind,
+      label,
+      itemSelector,
+      matchedCount: matched.length,
+      hasRealLinks,
+      sampleText: cleanElementText(matched[0]).slice(0, 120),
+      fields: enrichedFields,
+    })
+  }
+
+  // 1. Scan tables (standard HTML tables, Ant Design, Element UI, ARIA grid)
+  const tableRowProbes = [
+    'tbody tr',
+    '.ant-table-tbody > tr.ant-table-row',
+    '.el-table__body tbody > tr',
+    '[role="rowgroup"] [role="row"]',
+  ]
+  for (const probe of tableRowProbes) {
+    const rows = Array.from(document.querySelectorAll(probe)).filter((el) => {
+      const r = el.getBoundingClientRect()
+      return r.width > 120 && r.height > 14 && cleanElementText(el).length > 3
+    })
+    if (rows.length >= 2) {
+      const sampleRow = rows[0]
+      const fields = detectTableRowFields(sampleRow)
+      addCandidate(
+        'table',
+        `表格数据（${rows.length} 行 · ${fields.length || 1} 列）`,
+        sampleRow,
+        fields.length > 0 ? fields : [{ name: '内容', selector: '', extractType: 'text' }],
+      )
+    }
+  }
+
+  // 2. Scan repeating product cards & list items across page containers
+  const containers = document.querySelectorAll('ul, ol, div, section, main')
+  let scanned = 0
+  for (const parent of Array.from(containers)) {
+    if (scanned > 280 || candidates.length >= 8) break
+    const children = Array.from(parent.children)
+    if (children.length < 3 || children.length > 300) continue
+    scanned++
+    // Group children by tagName + first stable class
+    const groups = new Map<string, Element[]>()
+    for (const ch of children) {
+      const r = ch.getBoundingClientRect()
+      if (r.width < 80 || r.height < 28) continue
+      const cls = stableClasses(ch)[0] || ''
+      const sig = `${ch.tagName}:${cls}`
+      const arr = groups.get(sig) || []
+      arr.push(ch)
+      groups.set(sig, arr)
+    }
+    for (const [, grp] of groups.entries()) {
+      if (grp.length < 3) continue
+      const sample = grp[0]
+      const txt = cleanElementText(sample)
+      if (txt.length < 10) continue
+      const cardFields = detectProductCardFields(sample)
+      const hasPrice = /¥|￥|\$|价格|元|折/.test(txt) || cardFields.some((f) => f.extractType === 'price')
+      const kind: PageSniffCandidate['kind'] = hasPrice ? 'ecommerce_grid' : 'list'
+      const genericFields = cardFields.length <= 1 ? detectGenericListRowFields(sample) : []
+      const fields =
+        cardFields.length > 1
+          ? cardFields
+          : genericFields.length > 0
+            ? genericFields
+            : cardFields.length > 0
+              ? cardFields
+              : [{ name: '标题', selector: '', extractType: 'text' as ScrapeExtractType }]
+      addCandidate(
+        kind,
+        hasPrice
+          ? `商品卡片流（${grp.length} 项 · ${fields.length} 字段）`
+          : `重复列表项（${grp.length} 项 · ${fields.length} 字段）`,
+        sample,
+        fields,
+      )
+    }
+  }
+
+  // Sort candidates: richest multi-field tables & ecommerce grids first
+  candidates.sort((a, b) => {
+    const score = (c: PageSniffCandidate) =>
+      c.fields.length * 18 + Math.min(c.matchedCount, 40) * 2 + (c.kind === 'ecommerce_grid' ? 25 : c.kind === 'table' ? 20 : 0)
+    return score(b) - score(a)
+  })
+
+  return {
+    pageUrl: window.location.href,
+    pageTitle: document.title || window.location.href,
+    candidates: candidates.slice(0, 6),
+    nextPageCandidates: sniffNextPageCandidates(),
+    recordedApis: recordedApiCalls.slice(0, 10),
+    domOutline: buildCompactDomOutline(),
+  }
+}
+
+const INSPECT_HOST_ID = 'astrorder-web-sentinel-inspect-host'
+let inspectCleanup: (() => void) | null = null
+let inspectAutoClearTimer: number | null = null
+
+function clearInspectHighlight() {
+  if (inspectAutoClearTimer) {
+    window.clearTimeout(inspectAutoClearTimer)
+    inspectAutoClearTimer = null
+  }
+  if (inspectCleanup) {
+    inspectCleanup()
+    inspectCleanup = null
+  }
+  const existing = document.getElementById(INSPECT_HOST_ID)
+  if (existing) existing.remove()
+}
+
+function isElementVisiblyLaidOut(el: Element): boolean {
+  const r = el.getBoundingClientRect()
+  if (r.width <= 0.5 || r.height <= 0.5) return false
+  try {
+    const cs = window.getComputedStyle(el)
+    if (cs.display === 'none' || cs.visibility === 'hidden' || cs.opacity === '0') return false
+  } catch {
+    // ignore
+  }
+  return true
+}
+
+function inspectSelectorOnPage(opts: {
+  clear?: boolean
+  mode?: 'rows' | 'column' | 'single'
+  rowSelector?: string
+  selector?: string
+  label?: string
+  extractType?: ScrapeExtractType
+  scrollIntoView?: boolean
+}): { ok: boolean; matchedCount: number; rowCount: number; samples: string[]; error?: string } {
+  clearInspectHighlight()
+  if (opts.clear) {
+    return { ok: true, matchedCount: 0, rowCount: 0, samples: [] }
+  }
+
+  // Clear any lingering initial AI green preview so it never obscures live orange inspection
+  const oldPreview = document.getElementById(PREVIEW_HOST_ID)
+  if (oldPreview) oldPreview.remove()
+  if (previewTimer) {
+    window.clearTimeout(previewTimer)
+    previewTimer = null
+  }
+
+  const mode = opts.mode || 'single'
+  const rowSel = (opts.rowSelector || '').trim()
+  const sel = (opts.selector || '').trim()
+  const label = (opts.label || '').trim()
+
+  let rawParentRows: Element[] = []
+  let rawTargets: Element[] = []
+
+  try {
+    if (mode === 'rows') {
+      if (sel) {
+        rawTargets = queryDeep(sel)
+        rawParentRows = rawTargets
+      }
+    } else if (mode === 'column' && rowSel) {
+      rawParentRows = queryDeep(rowSel)
+      const visRows = rawParentRows.filter(isElementVisiblyLaidOut)
+      const activeRows = visRows.length > 0 ? visRows : rawParentRows
+      rawParentRows = activeRows
+      for (const r of activeRows) {
+        const hit = sel ? r.querySelector(sel) : r
+        if (hit) rawTargets.push(hit)
+      }
+    } else if (sel) {
+      rawTargets = queryDeep(sel)
+    }
+  } catch (err) {
+    return {
+      ok: false,
+      matchedCount: 0,
+      rowCount: rawParentRows.length,
+      samples: [],
+      error: err instanceof Error ? err.message : 'CSS 选择器语法无效',
+    }
+  }
+
+  const visParentRows = rawParentRows.filter(isElementVisiblyLaidOut)
+  const parentRows = visParentRows.length > 0 ? visParentRows : rawParentRows
+  const visTargets = rawTargets.filter(isElementVisiblyLaidOut)
+  const targets = visTargets.length > 0 ? visTargets : rawTargets
+
+  const samples = targets
+    .slice(0, 3)
+    .map((el) =>
+      extractFieldValue(el, {
+        id: 'insp',
+        name: label || '预览',
+        selector: '',
+        extractType: opts.extractType || 'text',
+      }).slice(0, 56),
+    )
+    .filter(Boolean)
+
+  if (targets.length === 0 && parentRows.length === 0) {
+    return { ok: true, matchedCount: 0, rowCount: 0, samples: [] }
+  }
+
+  // Smoothly reveal the first matched element when focused/clicked and outside viewport
+  const firstVis = targets[0] || parentRows[0]
+  if (firstVis && opts.scrollIntoView !== false) {
+    const r = firstVis.getBoundingClientRect()
+    if (r.bottom < 0 || r.top > window.innerHeight) {
+      try {
+        firstVis.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  const host = document.createElement('div')
+  host.id = INSPECT_HOST_ID
+  host.style.cssText = 'position:fixed;inset:0;z-index:2147483647;pointer-events:none;'
+  const shadow = host.attachShadow({ mode: 'open' })
+  document.documentElement.appendChild(host)
+
+  const renderBoxes = () => {
+    shadow.textContent = ''
+    // In column mode, softly outline parent rows so user sees row context
+    if (mode === 'column' && parentRows.length > 0) {
+      for (const rEl of parentRows.slice(0, 30)) {
+        const r = rEl.getBoundingClientRect()
+        if (r.width <= 0.5 || r.height <= 0.5) continue
+        const rb = document.createElement('div')
+        rb.style.cssText = `
+          position:fixed;left:${r.left}px;top:${r.top}px;width:${r.width}px;height:${r.height}px;
+          border:1px dashed rgba(59,111,216,0.45);background:rgba(59,111,216,0.04);border-radius:5px;box-sizing:border-box;
+        `
+        shadow.appendChild(rb)
+      }
+    }
+
+    const color = mode === 'rows' ? '#2F8F6B' : '#E86228'
+    const bg = mode === 'rows' ? 'rgba(47,143,107,0.16)' : 'rgba(232,98,40,0.22)'
+    const halo = mode === 'rows' ? 'rgba(47,143,107,0.32)' : 'rgba(232,98,40,0.38)'
+
+    let renderedCount = 0
+    for (const el of targets.slice(0, 30)) {
+      const r = el.getBoundingClientRect()
+      if (r.width <= 0.5 || r.height <= 0.5) continue
+      const box = document.createElement('div')
+      box.style.cssText = `
+        position:fixed;left:${r.left}px;top:${r.top}px;width:${r.width}px;height:${r.height}px;
+        border:2px solid ${color};background:${bg};border-radius:6px;box-sizing:border-box;
+        box-shadow:0 0 0 2px ${halo};
+      `
+      if (renderedCount === 0) {
+        const tag = document.createElement('div')
+        tag.textContent = `${label || (mode === 'rows' ? '列表行' : '匹配元素')} · 命中 ${targets.length}${mode === 'column' ? `/${parentRows.length}` : ''} 项`
+        const placeBelow = r.top < 26
+        tag.style.cssText = `
+          position:absolute;${placeBelow ? 'top:calc(100% + 4px);' : 'top:-22px;'}left:0;background:${color};color:#fff;
+          font:600 11px/18px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+          padding:1px 8px;border-radius:6px;white-space:nowrap;
+          box-shadow:0 2px 8px rgba(0,0,0,0.25);
+        `
+        box.appendChild(tag)
+      }
+      shadow.appendChild(box)
+      renderedCount++
+    }
+  }
+
+  let raf = 0
+  const onMove = () => {
+    if (raf) return
+    raf = requestAnimationFrame(() => {
+      raf = 0
+      renderBoxes()
+    })
+  }
+  renderBoxes()
+  window.addEventListener('scroll', onMove, true)
+  window.addEventListener('resize', onMove)
+  inspectCleanup = () => {
+    if (raf) cancelAnimationFrame(raf)
+    window.removeEventListener('scroll', onMove, true)
+    window.removeEventListener('resize', onMove)
+    host.remove()
+  }
+  inspectAutoClearTimer = window.setTimeout(() => clearInspectHighlight(), 25000)
+
+  return {
+    ok: true,
+    matchedCount: targets.length,
+    rowCount: parentRows.length,
+    samples,
+  }
+}
+
+let previewTimer: number | null = null
+function previewHighlightSelectors(itemSelector: string, nextSelector?: string, message?: string) {
+  const old = document.getElementById(PREVIEW_HOST_ID)
+  if (old) old.remove()
+  if (previewTimer) window.clearTimeout(previewTimer)
+
+  const host = document.createElement('div')
+  host.id = PREVIEW_HOST_ID
+  host.style.cssText = 'position:fixed;inset:0;z-index:2147483646;pointer-events:none;'
+  const shadow = host.attachShadow({ mode: 'open' })
+
+  const items = itemSelector.trim() ? queryDeep(itemSelector.trim()).slice(0, 18) : []
+  for (const el of items) {
+    const r = el.getBoundingClientRect()
+    if (r.width <= 0 || r.height <= 0) continue
+    const box = document.createElement('div')
+    box.style.cssText = `
+      position:fixed;left:${r.left}px;top:${r.top}px;width:${r.width}px;height:${r.height}px;
+      border:2px solid #2F8F6B;background:rgba(47,143,107,0.12);border-radius:6px;box-sizing:border-box;
+    `
+    shadow.appendChild(box)
+  }
+
+  if (nextSelector?.trim()) {
+    const nextEl = queryDeep(nextSelector.trim())[0]
+    if (nextEl) {
+      const r = nextEl.getBoundingClientRect()
+      if (r.width > 0 && r.height > 0) {
+        const box = document.createElement('div')
+        box.style.cssText = `
+          position:fixed;left:${r.left}px;top:${r.top}px;width:${r.width}px;height:${r.height}px;
+          border:2.5px solid #E86228;background:rgba(232,98,40,0.18);border-radius:6px;box-sizing:border-box;
+        `
+        shadow.appendChild(box)
+      }
+    }
+  }
+
+  document.documentElement.appendChild(host)
+  if (message) {
+    showToast(message)
+  } else if (items.length > 0) {
+    showToast(`AI 已自动高亮预览 ${items.length} 条目标项${nextSelector ? '与翻页按钮' : ''}`)
+  }
+
+  previewTimer = window.setTimeout(() => {
+    host.remove()
+    previewTimer = null
+  }, 4500)
+}
+
+// Listen for MAIN-world XHR / Fetch JSON tap, iframe XHR mirror AND API Replay responses
+window.addEventListener('message', (event: MessageEvent) => {
+  const data = event.data as Record<string, unknown> | null
+  if (!data || typeof data !== 'object') return
+
+  if (window.self === window.top && data.__astrorderSentinelIframeXhr === 1 && data.entry && typeof data.entry === 'object') {
+    const iframeEntry = data.entry as CapturedXhrEntry
+    const iframeBody = typeof data.bodyText === 'string' ? data.bodyText : ''
+    if (iframeEntry.url && iframeEntry.method) {
+      upsertCapturedXhrEntry(iframeEntry, iframeBody)
+      recordRawXhrRequest({
+        url: iframeEntry.url,
+        method: iframeEntry.method,
+        requestHeaders: iframeEntry.requestHeaders,
+        requestBody: iframeEntry.requestBody,
+      })
+    }
+    return
+  }
+
+  if (event.source !== window) return
+
+  if (data.__astrorderSentinelReplayRes === 1 && typeof data.reqId === 'string') {
+    const pending = pendingReplayResolvers.get(data.reqId)
+    if (pending) {
+      window.clearTimeout(pending.timer)
+      pendingReplayResolvers.delete(data.reqId)
+      pending.resolve({
+        ok: Boolean(data.ok),
+        status: Number(data.status || 0),
+        text: String(data.text || ''),
+        error: typeof data.error === 'string' ? data.error : undefined,
+      })
+    }
+    return
+  }
+
+  const msg = data as {
+    __astrorderSentinelNet?: number
+    url?: string
+    method?: string
+    requestHeaders?: Record<string, string>
+    requestBody?: string
+    status?: number
+    bodyText?: string
+  }
+  if (msg.__astrorderSentinelNet !== 1 || !msg.url) return
+
+  // Always record structured JSON API calls, interactive XHR picker entries & raw XHR replay blueprints
+  const recordedXhr = recordRawXhrRequest({
+    url: msg.url,
+    method: msg.method,
+    requestHeaders: msg.requestHeaders,
+    requestBody: msg.requestBody,
+  })
+  recordCapturedXhrEntry({
+    url: msg.url,
+    method: msg.method,
+    requestHeaders: msg.requestHeaders,
+    requestBody: msg.requestBody,
+    status: msg.status,
+    bodyText: msg.bodyText,
+  })
+  recordApiTraffic({
+    url: msg.url,
+    method: msg.method,
+    requestHeaders: msg.requestHeaders,
+    requestBody: msg.requestBody,
+    status: msg.status,
+    bodyText: msg.bodyText,
+  })
+
+  const xhrRules = activeRules.filter((r) => r.captureMode === 'xhr')
+  if (xhrRules.length === 0) return
+
+  for (const rule of xhrRules) {
+    if (!matchesUrlPattern(msg.url, rule.xhrUrlPattern)) continue
+    if (rule.xhrMethod && rule.xhrMethod !== 'ANY' && rule.xhrMethod !== msg.method) continue
+
+    recentRuleXhrRequests.set(rule.id, recordedXhr)
+
+    if (msg.status === 401 || msg.status === 403) {
+      const authSnap: CapturedSnapshot = {
+        ruleId: rule.id,
+        source: 'xhr',
+        pageUrl: window.location.href,
+        pageTitle: document.title || window.location.href,
+        text: `接口返回 HTTP ${msg.status}`,
+        items: [],
+        fields: { api_url: msg.url, status: String(msg.status) },
+        matchedCount: 0,
+        xhrRequest: recordedXhr,
+        authExpired: true,
+        authReason: `监听接口 ${msg.url} 返回 HTTP ${msg.status}，登录态可能已失效`,
+      }
+      void chrome.runtime.sendMessage({ type: 'SENTINEL_SNAPSHOT', payload: authSnap }).catch(() => {})
+      continue
+    }
+
+    if (!msg.bodyText) continue
+    try {
+      const parsed: unknown = JSON.parse(msg.bodyText)
+      const extracted = extractJsonPath(parsed, rule.xhrJsonPath)
+      const normalized = normalizeXhrValue(extracted, rule.xhrItemField)
+      const snap: CapturedSnapshot = {
+        ruleId: rule.id,
+        source: 'xhr',
+        pageUrl: window.location.href,
+        pageTitle: document.title || window.location.href,
+        text: normalized.text,
+        items: normalized.items,
+        fields: { api_url: msg.url },
+        matchedCount: normalized.items.length || (normalized.text ? 1 : 0),
+        xhrRequest: recordedXhr,
+      }
+      void chrome.runtime.sendMessage({ type: 'SENTINEL_SNAPSHOT', payload: snap }).catch(() => {})
+    } catch {
+      // Ignore non-JSON payloads
+    }
+  }
+})
+
+// ============================================================================
+// Two-Stage Detail Drill-Down: Smart Body Extractor + OA Modal/Row Click Engine
+// ============================================================================
+
+const DIALOG_SELECTORS = [
+  '.ant-drawer-open .ant-drawer-content',
+  '.ant-modal-wrap:not([style*="display: none"]) .ant-modal-content',
+  '.el-drawer__wrapper:not([style*="display: none"]) .el-drawer',
+  '.el-overlay:not([style*="display: none"]) .el-drawer',
+  '.el-overlay:not([style*="display: none"]) .el-dialog',
+  '.el-dialog__wrapper:not([style*="display: none"]) .el-dialog',
+  '[role="dialog"]',
+  '[aria-modal="true"]',
+  '.modal.show .modal-content',
+]
+
+function isElementVisibleOnScreen(el: Element | null): boolean {
+  if (!el) return false
+  const r = el.getBoundingClientRect()
+  if (r.width < 120 || r.height < 80) return false
+  try {
+    const cs = window.getComputedStyle(el)
+    if (cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) === 0) return false
+  } catch {
+    // ignore
+  }
+  return true
+}
+
+function findVisibleDialogs(): Element[] {
+  const found: Element[] = []
+  const seen = new Set<Element>()
+  for (const sel of DIALOG_SELECTORS) {
+    for (const el of Array.from(document.querySelectorAll(sel))) {
+      if (el.id === PICKER_HOST_ID || el.id === TOAST_HOST_ID || el.id === PREVIEW_HOST_ID) continue
+      if (seen.has(el) || !isElementVisibleOnScreen(el)) continue
+      seen.add(el)
+      found.push(el)
+    }
+  }
+  return found
+}
+
+function extractSmartDetailFromScope(scopeEl?: Element | null): string {
+  const root =
+    scopeEl ||
+    document.querySelector(
+      'main, article, [role="main"], .ant-drawer-body, .ant-modal-body, .el-drawer__body, .el-dialog__body, .detail, .p-parameter, .product-intro, #detail',
+    ) ||
+    document.body
+  if (!root) return ''
+
+  const lines: string[] = []
+  const seen = new Set<string>()
+  const push = (text: string) => {
+    const clean = text.replace(/\s+/g, ' ').trim()
+    if (!clean || clean.length < 2 || seen.has(clean)) return
+    seen.add(clean)
+    lines.push(clean)
+  }
+
+  for (const item of Array.from(
+    root.querySelectorAll('.ant-descriptions-item, .el-descriptions__cell, .form-item, .ant-form-item, .el-form-item'),
+  ).slice(0, 60)) {
+    const lbl = item.querySelector(
+      '.ant-descriptions-item-label, .el-descriptions__label, .ant-form-item-label, .el-form-item__label, label',
+    )
+    const val = item.querySelector(
+      '.ant-descriptions-item-content, .el-descriptions__content, .ant-form-item-control, .el-form-item__content',
+    )
+    const k = cleanElementText(lbl)
+    const v = cleanElementText(val)
+    if (k && v && k !== v) push(`${k.replace(/[:：]+$/, '')}：${v}`)
+  }
+
+  for (const tr of Array.from(root.querySelectorAll('tr')).slice(0, 80)) {
+    const cells = Array.from(tr.querySelectorAll('th, td'))
+      .map((c) => cleanElementText(c))
+      .filter(Boolean)
+    if (cells.length >= 2 && cells.length <= 6) {
+      push(cells.join('：'))
+    }
+  }
+
+  for (const dl of Array.from(root.querySelectorAll('dl')).slice(0, 30)) {
+    const dts = Array.from(dl.querySelectorAll('dt'))
+    const dds = Array.from(dl.querySelectorAll('dd'))
+    for (let i = 0; i < Math.min(dts.length, dds.length); i++) {
+      const k = cleanElementText(dts[i])
+      const v = cleanElementText(dds[i])
+      if (k && v) push(`${k.replace(/[:：]+$/, '')}：${v}`)
+    }
+  }
+
+  const clone = root.cloneNode(true) as HTMLElement
+  for (const noise of Array.from(
+    clone.querySelectorAll(
+      'script, style, noscript, svg, nav, header, footer, [aria-hidden="true"], #astrorder-web-sentinel-picker-host, #astrorder-web-sentinel-toast-host',
+    ),
+  )) {
+    noise.remove()
+  }
+  const rawLines = (clone.innerText || clone.textContent || '')
+    .split(/\r?\n/)
+    .map((s) => s.replace(/\s+/g, ' ').trim())
+    .filter((s) => s.length >= 3)
+  for (const line of rawLines) {
+    if (lines.join('\n').length >= 2300) break
+    push(line)
+  }
+
+  return lines.join('\n').slice(0, 2400)
+}
+
+function extractDetailFieldsNow(
+  fields: ScrapeField[],
+  autoExtractBody: boolean,
+  scopeEl?: Element | null,
+): Record<string, string> {
+  const values: Record<string, string> = {}
+  const searchRoot = scopeEl || document
+  for (const f of fields || []) {
+    const name = (f.name || '').trim() || f.selector || '详情字段'
+    let target: Element | null = null
+    if (f.selector?.trim()) {
+      target =
+        (scopeEl ? scopeEl.querySelector(f.selector.trim()) : null) ||
+        queryDeep(f.selector.trim())[0] ||
+        null
+    } else {
+      target = scopeEl || document.body
+    }
+    if (target) {
+      values[name] = extractFieldValue(target, { ...f, selector: '' })
+    }
+  }
+  if (autoExtractBody || !fields || fields.length === 0) {
+    const body = extractSmartDetailFromScope(scopeEl || (searchRoot instanceof Element ? searchRoot : null))
+    if (body) values['详情正文'] = body
+  }
+  return values
+}
+
+async function closeDetailOverlay(dialog: Element | null, closeSelector?: string): Promise<void> {
+  const tryClick = (el: Element | null) => {
+    if (!el) return false
+    try {
+      ;(el as HTMLElement).click()
+      return true
+    } catch {
+      return false
+    }
+  }
+  if (closeSelector?.trim()) {
+    const custom = queryDeep(closeSelector.trim())[0]
+    if (tryClick(custom)) {
+      await new Promise((r) => setTimeout(r, 320))
+      return
+    }
+  }
+  const closeProbes = [
+    '.ant-drawer-close',
+    '.ant-modal-close',
+    '.el-drawer__close-btn',
+    '.el-dialog__headerbtn',
+    'button[aria-label="Close"]',
+    'button[aria-label="关闭"]',
+    '.close-btn',
+    '.modal-close',
+  ]
+  for (const sel of closeProbes) {
+    const btn = (dialog ? dialog.querySelector(sel) : null) || document.querySelector(sel)
+    if (tryClick(btn)) {
+      await new Promise((r) => setTimeout(r, 350))
+      return
+    }
+  }
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }))
+  await new Promise((r) => setTimeout(r, 350))
+}
+
+async function clickRowForDetail(params: {
+  itemSelector: string
+  rowIndex: number
+  clickTargetSelector?: string
+  closeModalSelector?: string
+  fields: ScrapeField[]
+  autoExtractBody: boolean
+  waitMs: number
+}): Promise<{
+  ok: boolean
+  outcome: 'modal' | 'navigated' | 'none'
+  newUrl?: string
+  values?: Record<string, string>
+  error?: string
+}> {
+  const rows = params.itemSelector.trim() ? queryDeep(params.itemSelector.trim()) : []
+  const row = rows[params.rowIndex]
+  if (!row) {
+    return { ok: false, outcome: 'none', error: `未找到第 ${params.rowIndex + 1} 行` }
+  }
+
+  const beforeUrl = window.location.href
+  const beforeDialogs = new Set(findVisibleDialogs())
+
+  let clickEl: Element = row
+  if (params.clickTargetSelector?.trim()) {
+    clickEl = row.querySelector(params.clickTargetSelector.trim()) || row
+  } else {
+    clickEl =
+      row.querySelector('a, button, [role="button"], [class*="title"], [class*="name"], td:first-child') ||
+      row
+  }
+
+  try {
+    clickEl.scrollIntoView({ behavior: 'instant', block: 'center' })
+  } catch {
+    // ignore
+  }
+  ;(clickEl as HTMLElement).click()
+
+  const deadline = Date.now() + Math.max(900, Math.min(8000, params.waitMs || 2000))
+  while (Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 220))
+    if (window.location.href !== beforeUrl) {
+      return { ok: true, outcome: 'navigated', newUrl: window.location.href }
+    }
+    const nowDialogs = findVisibleDialogs()
+    const newDialog = nowDialogs.find((d) => !beforeDialogs.has(d))
+    if (newDialog) {
+      await new Promise((r) => setTimeout(r, 650))
+      const values = extractDetailFieldsNow(params.fields, params.autoExtractBody, newDialog)
+      await closeDetailOverlay(newDialog, params.closeModalSelector)
+      return { ok: true, outcome: 'modal', values }
+    }
+  }
+
+  if (window.location.href !== beforeUrl) {
+    return { ok: true, outcome: 'navigated', newUrl: window.location.href }
+  }
+  return { ok: true, outcome: 'none' }
+}
+
+// Cleanly tear down any older injected instance before binding listeners (prevents duplicate listeners on re-inject)
+const SENTINEL_CONTENT_VERSION = 6
+const sentinelWin = window as unknown as { __ASTRORDER_SENTINEL_TEARDOWN__?: () => void }
+if (typeof sentinelWin.__ASTRORDER_SENTINEL_TEARDOWN__ === 'function') {
+  try {
+    sentinelWin.__ASTRORDER_SENTINEL_TEARDOWN__()
+  } catch {
+    // ignore
+  }
+}
+
+// Listen for commands from Service Worker & Side Panel
+const handleRuntimeMessage: Parameters<typeof chrome.runtime.onMessage.addListener>[0] = (
+  message,
+  _sender,
+  sendResponse,
+) => {
+  if (!message || typeof message !== 'object') return false
+
+  if (message.type === 'SENTINEL_PING') {
+    if (window.self !== window.top) return false
+    sendResponse({ ok: true, version: SENTINEL_CONTENT_VERSION, isTop: true })
+    return false
+  }
+
+  if (message.type === 'SENTINEL_START_PICKER') {
+    startVisualPicker({
+      listMode: Boolean(message.listMode),
+      purpose: (message.purpose as PickPurpose) || 'rule',
+      rowSelector: typeof message.rowSelector === 'string' ? message.rowSelector : '',
+    })
+    sendResponse({ ok: true })
+    return false
+  }
+
+  if (message.type === 'SENTINEL_SCRAPE_PRESCROLL') {
+    void (async () => {
+      try {
+        await preScrollForLazyLoad()
+        sendResponse({ ok: true })
+      } catch {
+        sendResponse({ ok: false })
+      }
+    })()
+    return true
+  }
+
+  if (message.type === 'SENTINEL_SCRAPE_EXTRACT_PAGE') {
+    const task = message.task as ScrapeTask | undefined
+    if (!task) {
+      sendResponse({ ok: false, error: 'missing task' })
+      return false
+    }
+    const extracted = extractScrapePage(task)
+    if (extracted.rows.length > 0 || window.self === window.top) {
+      sendResponse({ ok: true, ...extracted })
+    } else {
+      sendResponse({ ok: false })
+    }
+    return false
+  }
+
+  if (message.type === 'SENTINEL_SCRAPE_ADVANCE') {
+    const task = message.task as ScrapeTask | undefined
+    if (!task) {
+      sendResponse({ ok: false, advanced: false, reason: 'missing task' })
+      return false
+    }
+    void (async () => {
+      try {
+        const res = await advanceScrapePage(task, String(message.prevFingerprint || ''))
+        sendResponse({ ok: true, ...res })
+      } catch (err) {
+        sendResponse({
+          ok: false,
+          advanced: false,
+          reason: err instanceof Error ? err.message : String(err),
+        })
+      }
+    })()
+    return true
+  }
+
+  if (message.type === 'SENTINEL_STOP_PICKER') {
+    stopVisualPicker()
+    sendResponse({ ok: true })
+    return false
+  }
+
+  if (message.type === 'SENTINEL_PICKER_KEY') {
+    if (pickerKeyHandler && typeof message.key === 'string') {
+      pickerKeyHandler(message.key)
+    }
+    sendResponse({ ok: true })
+    return false
+  }
+
+  if (message.type === 'SENTINEL_TOAST') {
+    if (window.self === window.top) {
+      showToast(String(message.message || ''), Boolean(message.isError))
+    }
+    sendResponse({ ok: true })
+    return false
+  }
+
+  if (message.type === 'SENTINEL_EXTRACT_RULE') {
+    const rule = message.rule as WatchRule | undefined
+    if (!rule) {
+      sendResponse({ ok: false })
+      return false
+    }
+    const snap = extractForRule(rule, 'scheduled')
+    if (snap && snap.matchedCount > 0) {
+      sendResponse({ ok: true, snapshot: snap })
+    } else if (window.self === window.top) {
+      sendResponse({ ok: true, snapshot: snap })
+    } else {
+      sendResponse({ ok: false })
+    }
+    return false
+  }
+
+  if (message.type === 'SENTINEL_SNIFF_PAGE') {
+    try {
+      const sniff = sniffCurrentPage()
+      if (window.self !== window.top) {
+        if (sniff.candidates.length > 0) {
+          sendResponse({ ok: true, sniff })
+        }
+        return false
+      }
+      if (sniff.candidates.length > 0) {
+        sendResponse({ ok: true, sniff })
+        return false
+      }
+      // Top frame found 0 candidates: allow any same-origin iframe table 65ms to answer first
+      window.setTimeout(() => {
+        try {
+          sendResponse({ ok: true, sniff })
+        } catch {
+          // ignore if an iframe already answered
+        }
+      }, 65)
+      return true
+    } catch (err) {
+      if (window.self === window.top) {
+        sendResponse({ ok: false, error: err instanceof Error ? err.message : String(err) })
+      }
+      return false
+    }
+  }
+
+  if (message.type === 'SENTINEL_GET_RECORDED_APIS') {
+    if (window.self !== window.top) return false
+    sendResponse({ ok: true, apis: recordedApiCalls.slice(0, 15) })
+    return false
+  }
+
+  if (message.type === 'SENTINEL_GET_CAPTURED_XHRS') {
+    if (window.self !== window.top) return false
+    sendResponse({
+      ok: true,
+      entries: capturedXhrEntries.slice(0, 100),
+      pageUrl: window.location.href,
+      pageTitle: document.title || window.location.href,
+    })
+    return false
+  }
+
+  if (message.type === 'SENTINEL_GET_XHR_DETAIL') {
+    if (window.self !== window.top) return false
+    const id = String(message.id || '')
+    const entry = capturedXhrEntries.find((e) => e.id === id) || null
+    const bodyText = id ? capturedXhrBodies.get(id) || '' : ''
+    sendResponse({ ok: Boolean(entry), entry, bodyText })
+    return false
+  }
+
+  if (message.type === 'SENTINEL_CLEAR_CAPTURED_XHRS') {
+    if (window.self !== window.top) return false
+    capturedXhrEntries.length = 0
+    capturedXhrBodies.clear()
+    sendResponse({ ok: true })
+    return false
+  }
+
+  if (message.type === 'SENTINEL_GET_MATCHING_XHR') {
+    const found = findMatchingRecordedXhr(
+      String(message.ruleId || ''),
+      String(message.xhrUrlPattern || ''),
+      typeof message.xhrMethod === 'string' ? message.xhrMethod : 'ANY',
+    )
+    if (window.self !== window.top) {
+      if (found) sendResponse({ ok: true, request: found })
+      return false
+    }
+    if (found) {
+      sendResponse({ ok: true, request: found })
+      return false
+    }
+    window.setTimeout(() => {
+      try {
+        sendResponse({ ok: true, request: null })
+      } catch {
+        // ignore if an iframe answered
+      }
+    }, 65)
+    return true
+  }
+
+  if (message.type === 'SENTINEL_INSPECT_SELECTOR') {
+    if (message.clear) {
+      clearInspectHighlight()
+      if (window.self === window.top) {
+        sendResponse({ ok: true, matchedCount: 0, rowCount: 0, samples: [] })
+      }
+      return false
+    }
+    const res = inspectSelectorOnPage({
+      clear: false,
+      mode: message.mode as 'rows' | 'column' | 'single' | undefined,
+      rowSelector: typeof message.rowSelector === 'string' ? message.rowSelector : '',
+      selector: typeof message.selector === 'string' ? message.selector : '',
+      label: typeof message.label === 'string' ? message.label : '',
+      extractType: message.extractType as ScrapeExtractType | undefined,
+      scrollIntoView: message.scrollIntoView !== false,
+    })
+    if (window.self !== window.top) {
+      if (res.matchedCount > 0) {
+        sendResponse(res)
+      }
+      return false
+    }
+    if (res.matchedCount > 0 || !res.ok) {
+      sendResponse(res)
+      return false
+    }
+    // Top frame had 0 hits: wait 65ms so a matching same-origin iframe can respond with its hits
+    window.setTimeout(() => {
+      try {
+        sendResponse(res)
+      } catch {
+        // ignore if an iframe already responded
+      }
+    }, 65)
+    return true
+  }
+
+  if (message.type === 'SENTINEL_PREVIEW_HIGHLIGHT') {
+    if (window.self !== window.top) return false
+    previewHighlightSelectors(
+      String(message.itemSelector || ''),
+      typeof message.nextSelector === 'string' ? message.nextSelector : '',
+      typeof message.message === 'string' ? message.message : undefined,
+    )
+    sendResponse({ ok: true })
+    return false
+  }
+
+  if (message.type === 'SENTINEL_API_REPLAY_FETCH') {
+    if (window.self !== window.top) return false
+    void (async () => {
+      const upperMethod = String(message.method || 'GET').toUpperCase()
+      const res = await replayApiFetchViaMainWorld({
+        url: String(message.url || ''),
+        method: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(upperMethod) ? upperMethod : 'GET',
+        headers: (message.headers as Record<string, string>) || {},
+        body: typeof message.body === 'string' ? message.body : undefined,
+      })
+      sendResponse(res)
+    })()
+    return true
+  }
+
+  if (message.type === 'SENTINEL_EXTRACT_DETAIL_FIELDS') {
+    if (window.self !== window.top) return false
+    const fields = Array.isArray(message.fields) ? (message.fields as ScrapeField[]) : []
+    const autoExtractBody = Boolean(message.autoExtractBody)
+    const visibleDialogs = findVisibleDialogs()
+    const scopeEl = visibleDialogs.length > 0 ? visibleDialogs[visibleDialogs.length - 1] : null
+    const values = extractDetailFieldsNow(fields, autoExtractBody, scopeEl)
+    sendResponse({ ok: true, values, title: document.title || '', url: window.location.href })
+    return false
+  }
+
+  if (message.type === 'SENTINEL_CLICK_ROW_FOR_DETAIL') {
+    if (window.self !== window.top) return false
+    void (async () => {
+      try {
+        const res = await clickRowForDetail({
+          itemSelector: String(message.itemSelector || ''),
+          rowIndex: Number(message.rowIndex || 0),
+          clickTargetSelector: typeof message.clickTargetSelector === 'string' ? message.clickTargetSelector : '',
+          closeModalSelector: typeof message.closeModalSelector === 'string' ? message.closeModalSelector : '',
+          fields: Array.isArray(message.fields) ? (message.fields as ScrapeField[]) : [],
+          autoExtractBody: Boolean(message.autoExtractBody),
+          waitMs: Number(message.waitMs || 2000),
+        })
+        sendResponse(res)
+      } catch (err) {
+        sendResponse({
+          ok: false,
+          outcome: 'none',
+          error: err instanceof Error ? err.message : String(err),
+        })
+      }
+    })()
+    return true
+  }
+
+  if (message.type === 'SENTINEL_GET_PAGE_CLIP') {
+    if (window.self !== window.top) return false
+    const selection = (window.getSelection()?.toString() || '').trim()
+    const bodyText = (document.body?.innerText || '').replace(/\n{3,}/g, '\n\n').trim().slice(0, 6000)
+    sendResponse({
+      ok: true,
+      url: window.location.href,
+      title: document.title || window.location.href,
+      selection,
+      bodyText,
+    })
+    return false
+  }
+
+  return false
+}
+
+const handleStorageChanged: Parameters<typeof chrome.storage.onChanged.addListener>[0] = (changes, areaName) => {
+  if (areaName === 'local' && changes.ws_rules_v1) {
+    void reloadMatchingRules()
+  }
+}
+
+chrome.runtime.onMessage.addListener(handleRuntimeMessage)
+chrome.storage.onChanged.addListener(handleStorageChanged)
+sentinelWin.__ASTRORDER_SENTINEL_TEARDOWN__ = () => {
+  try {
+    chrome.runtime.onMessage.removeListener(handleRuntimeMessage)
+    chrome.storage.onChanged.removeListener(handleStorageChanged)
+  } catch {
+    // ignore
+  }
+  clearInspectHighlight()
+  stopVisualPicker()
+}
+
+void reloadMatchingRules()

@@ -7,6 +7,7 @@ import {
 import { useLocation, useNavigate } from 'react-router-dom'
 import {
   ActivityHeartbeatIcon,
+  ApprovalStrictIcon,
   ChartLineUpIcon,
   CpuIcon,
   DesktopIcon,
@@ -49,6 +50,7 @@ const RtkSettingsPage = lazy(() => import('../rtk/RtkSettingsPage').then((m) => 
 const NetworkSettingsPage = lazy(() => import('../network/NetworkSettingsPage').then((m) => ({ default: m.NetworkSettingsPage })))
 const ShortcutSettingsPage = lazy(() => import('../shortcuts/ShortcutSettingsPage').then((m) => ({ default: m.ShortcutSettingsPage })))
 const IntegrationsSettingsPage = lazy(() => import('../integrations/IntegrationsSettingsPage').then((m) => ({ default: m.IntegrationsSettingsPage })))
+const SecretsSettingsPage = lazy(() => import('../secrets/SecretsSettingsPage').then((m) => ({ default: m.SecretsSettingsPage })))
 const PluginsPage = lazy(() => import('../plugins/PluginsPage').then((m) => ({ default: m.PluginsPage })))
 const PerfTelemetryPanel = lazy(() => import('./PerfTelemetryPanel').then((m) => ({ default: m.PerfTelemetryPanel })))
 const AboutSettingsPage = lazy(() => import('./AboutSettingsPage').then((m) => ({ default: m.AboutSettingsPage })))
@@ -57,6 +59,8 @@ const TAB_ALIASES: Record<string, string> = {
   appearance: 'general',
   desktop: 'general',
   services: 'models',
+  vault: 'secrets',
+  credentials: 'secrets',
   perf: 'diagnostics',
   telemetry: 'diagnostics',
   update: 'about',
@@ -67,6 +71,7 @@ const TAB_ALIASES: Record<string, string> = {
 const VALID_SETTINGS_TABS = new Set([
   'general',
   'models',
+  'secrets',
   'integrations',
   'shortcuts',
   'plugins',
@@ -243,6 +248,9 @@ export function SettingsWorkbench({
             <Tabs.Tab value="models" leftSection={<CpuIcon size={18} />}>
               AI 供应商
             </Tabs.Tab>
+            <Tabs.Tab value="secrets" leftSection={<ApprovalStrictIcon size={18} />}>
+              密钥管理
+            </Tabs.Tab>
             {integrationsPluginEnabled && (
               <Tabs.Tab value="integrations" leftSection={<PlugConnectedIcon size={18} />}>
                 {isOfficeProfile ? '常用网站' : '常用集成'}
@@ -297,6 +305,9 @@ export function SettingsWorkbench({
           </Tabs.Panel>
           <Tabs.Panel value="models" className="settings-tab-panel">
             <ModelGatewaySettingsPage />
+          </Tabs.Panel>
+          <Tabs.Panel value="secrets" className="settings-tab-panel" keepMounted={false}>
+            <SecretsSettingsPage />
           </Tabs.Panel>
           {integrationsPluginEnabled && (
             <Tabs.Panel value="integrations" className="settings-tab-panel" keepMounted={false}>

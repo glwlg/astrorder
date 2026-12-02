@@ -9,6 +9,7 @@ import { isShareableArtifact, payloadFromArtifact } from '../imShare/channelShar
 import { displaySessionTitle } from '../../components/sessionRailModel'
 import { SidecarWelcomeMenu } from './SidecarWelcomeMenu'
 import { SessionDetails } from '../chat/SessionDetails'
+import { dispatchQuoteToComposer } from '../chat/composerEvents'
 import { artifactViewerRegistry, useViewerRegistryVersion } from './registry'
 import { useSidecarStore } from './sidecarStore'
 import { openDatabaseWorkbench, useHasDatabaseTool } from './databaseTool'
@@ -143,18 +144,10 @@ const SidecarArtifactPane = memo(function SidecarArtifactPane({
     const text = selected
       ? `参考 ${artifact.name || refLabel}：\n${quotedSelection}\n`
       : `参考 \`${refLabel}\` `
-    window.dispatchEvent(
-      new CustomEvent('astrorder:quote-to-composer', {
-        detail: {
-          agentId: session?.agent_id || artifact.agentId,
-          sessionId: session?.id || artifact.sessionId,
-          text,
-        },
-      }),
-    )
-    notifications.show({
-      color: 'violet',
-      message: selected ? `已引用所选片段（${refLabel}）到输入框` : `已引用 ${refLabel} 到输入框`,
+    dispatchQuoteToComposer({
+      agentId: session?.agent_id || artifact.agentId,
+      sessionId: session?.id || artifact.sessionId,
+      text,
     })
   }, [artifact.agentId, artifact.name, artifact.path, artifact.sessionId, isOfficeMode, session?.agent_id, session?.id])
 
@@ -570,11 +563,7 @@ export function SidecarHost({
       if (!isVisible) return
       const detail = (event as CustomEvent<{ text?: string }>).detail
       if (!detail?.text) return
-      window.dispatchEvent(
-        new CustomEvent('astrorder:quote-to-composer', {
-          detail: { agentId: session.agent_id, sessionId: session.id, text: detail.text },
-        }),
-      )
+      dispatchQuoteToComposer({ agentId: session.agent_id, sessionId: session.id, text: detail.text })
     }
     window.addEventListener('astrorder:open-plugin-panel', onOpenPluginPanel)
     window.addEventListener('astrorder:insert-composer', onInsertComposer)

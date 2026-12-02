@@ -33,6 +33,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -679,64 +680,224 @@ func TestRemoteExecutableControlPreservesOtherConnectionBinding(t *testing.T) {
 	}
 }
 
-// TestRemoteExecutableControlTransportOptionsRemainUnimplemented pins the
-// explicit Unimplemented boundary: the daemon consumer path must keep
-// refusing ssh_config_alias / options / ssh_executable with codes.Unimplemented
-// instead of silently producing a partial mapping.
-func TestRemoteExecutableControlTransportOptionsRemainUnimplemented(t *testing.T) {
+// TestRemoteExecutableControlSupportsSSHTransportOptions proves that
+// ssh_config_alias (with or without host), ssh_executable, and typed SshOptions
+// flow cleanly through nativeQueryConnection into the real remote factories and
+// build the expected OpenSSH argv without dropping options.
+func TestRemoteExecutableControlSupportsSSHTransportOptions(t *testing.T) {
+	alias := "mac-1"
+	user := "dev"
+	sshExecutable := "/usr/local/bin/ssh"
+	timeoutSecs := uint32(25)
+	aliveInterval := uint32(15)
+	aliveCount := uint32(3)
+	logLevel := pb.SshLogLevel_SSH_LOG_LEVEL_ERROR
+
+	cases := []struct {
+		name         string
+		connID       string
+		config       *pb.SshConnectConfig
+		wantBinary   string
+		wantDest     string
+		wantContains []string
+	}{
+		{
+			name:   "ssh_config_alias_with_host",
+			connID: "mac-alias-host",
+			config: &pb.SshConnectConfig{
+				Host:            "192.0.2.10",
+				Port:            22,
+				User:            &user,
+				Workspace:       ptr("/workspace"),
+				CodexExecutable: ptr("/Users/dev/.local/bin/codex"),
+				SshConfigAlias:  &alias,
+			},
+			wantBinary: "ssh",
+			wantDest:   "dev@mac-1",
+		},
+		{
+			name:   "ssh_config_alias_only",
+			connID: "mac-alias-only",
+			config: &pb.SshConnectConfig{
+				Port:            22,
+				Workspace:       ptr("/workspace"),
+				CodexExecutable: ptr("/Users/dev/.local/bin/codex"),
+				SshConfigAlias:  &alias,
+			},
+			wantBinary: "ssh",
+			wantDest:   "mac-1",
+		},
+		{
+			name:   "ssh_executable_and_options",
+			connID: "mac-opts",
+			config: &pb.SshConnectConfig{
+				Host:            "loopback.invalid",
+				Workspace:       ptr("/workspace"),
+				CodexExecutable: ptr("/opt/native/codex"),
+				SshExecutable:   &sshExecutable,
+				Options: &pb.SshOptions{
+					BatchMode:               ptr(false),
+					ConnectTimeoutSecs:      &timeoutSecs,
+					ServerAliveIntervalSecs: &aliveInterval,
+					ServerAliveCountMax:     &aliveCount,
+					TcpKeepAlive:            ptr(true),
+					Compression:             ptr(true),
+					LogLevel:                &logLevel,
+				},
+			},
+			wantBinary: "/usr/local/bin/ssh",
+			wantDest:   "loopback.invalid",
+			wantContains: []string{
+				"BatchMode=no",
+				"ConnectTimeout=25",
+				"ServerAliveInterval=15",
+				"ServerAliveCountMax=3",
+				"TCPKeepAlive=yes",
+				"Compression=yes",
+				"LogLevel=ERROR",
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			recorder := &remoteExecRecorder{kind: "codex"}
+			factory := &remoteExecFactoryRecorder{recorder: recorder}
+			registry := core.NewMultiplexRegistry(factory.codexControlChildFactory(t))
+			f := startFixture(t)
+			f.daemon.RegisterRuntime("codex-ssh", registry)
+
+			sessionID := "probe-codex-" + tc.connID
+			receipt, err := pb.NewSessionControlClient(f.conn).AttachSession(f.ctx,
+				remoteControlAttachRequest(sessionID, tc.connID, pb.RuntimeKind_RUNTIME_KIND_CODEX_SSH, tc.config))
+			if err != nil {
+				t.Fatalf("AttachSession(%s): %v", tc.name, err)
+			}
+			assertRemoteControlAttached(t, receipt, sessionID, pb.SessionStatus_SESSION_STATUS_IDLE)
+			if factory.settingsCount() != 1 {
+				t.Fatalf("factory calls = %d, want 1", factory.settingsCount())
+			}
+			parsed, err := remote.ParseSSHConfig(factory.firstSettings())
+			if err != nil {
+				t.Fatalf("ParseSSHConfig(%v): %v", factory.firstSettings(), err)
+			}
+			argv, err := parsed.BuildArgv("exec 'true'")
+			if err != nil {
+				t.Fatalf("BuildArgv: %v", err)
+			}
+			if argv[0] != tc.wantBinary {
+				t.Fatalf("argv[0] = %q, want %q (argv=%v)", argv[0], tc.wantBinary, argv)
+			}
+			if argv[len(argv)-2] != tc.wantDest {
+				t.Fatalf("destination = %q, want %q (argv=%v)", argv[len(argv)-2], tc.wantDest, argv)
+			}
+			joined := strings.Join(argv, " ")
+			for _, want := range tc.wantContains {
+				if !strings.Contains(joined, want) {
+					t.Fatalf("argv %v missing %q", argv, want)
+				}
+			}
+		})
+	}
+}
+
+// TestRemoteExecutableControlRejectsInvalidSSHTransportOptions verifies that
+// malformed ssh_config_alias, ssh_executable, or SshOptions values are rejected
+// with InvalidArgument before reaching any remote factory.
+func TestRemoteExecutableControlRejectsInvalidSSHTransportOptions(t *testing.T) {
 	recorder := &remoteExecRecorder{kind: "codex"}
 	factory := &remoteExecFactoryRecorder{recorder: recorder}
 	registry := core.NewMultiplexRegistry(factory.codexControlChildFactory(t))
 	f := startFixture(t)
 	f.daemon.RegisterRuntime("codex-ssh", registry)
 
-	alias := "build-prod"
-	sshExecutable := "/usr/local/bin/ssh"
-	options := &pb.SshOptions{BatchMode: ptr(true)}
+	empty := ""
+	spaces := "   "
+	flagAlias := "-oProxyCommand=evil"
+	flagBinary := "-F/etc/ssh_config"
+	badLogLevel := pb.SshLogLevel_SSH_LOG_LEVEL_UNSPECIFIED
+	unknownLogLevel := pb.SshLogLevel(99)
+
 	cases := []struct {
 		name   string
 		config *pb.SshConnectConfig
 	}{
 		{
-			name: "ssh_config_alias",
+			name: "missing_host_and_alias",
 			config: &pb.SshConnectConfig{
-				Host:            "loopback.invalid",
 				Workspace:       ptr("/workspace"),
 				CodexExecutable: ptr("/opt/native/codex"),
-				SshConfigAlias:  &alias,
 			},
 		},
 		{
-			name: "ssh_executable",
+			name: "empty_alias",
 			config: &pb.SshConnectConfig{
 				Host:            "loopback.invalid",
-				Workspace:       ptr("/workspace"),
+				SshConfigAlias:  &empty,
 				CodexExecutable: ptr("/opt/native/codex"),
-				SshExecutable:   &sshExecutable,
 			},
 		},
 		{
-			name: "options",
+			name: "whitespace_alias",
 			config: &pb.SshConnectConfig{
 				Host:            "loopback.invalid",
-				Workspace:       ptr("/workspace"),
+				SshConfigAlias:  &spaces,
 				CodexExecutable: ptr("/opt/native/codex"),
-				Options:         options,
+			},
+		},
+		{
+			name: "flag_alias",
+			config: &pb.SshConnectConfig{
+				Host:            "loopback.invalid",
+				SshConfigAlias:  &flagAlias,
+				CodexExecutable: ptr("/opt/native/codex"),
+			},
+		},
+		{
+			name: "empty_ssh_executable",
+			config: &pb.SshConnectConfig{
+				Host:            "loopback.invalid",
+				SshExecutable:   &empty,
+				CodexExecutable: ptr("/opt/native/codex"),
+			},
+		},
+		{
+			name: "flag_ssh_executable",
+			config: &pb.SshConnectConfig{
+				Host:            "loopback.invalid",
+				SshExecutable:   &flagBinary,
+				CodexExecutable: ptr("/opt/native/codex"),
+			},
+		},
+		{
+			name: "unspecified_log_level",
+			config: &pb.SshConnectConfig{
+				Host:            "loopback.invalid",
+				Options:         &pb.SshOptions{LogLevel: &badLogLevel},
+				CodexExecutable: ptr("/opt/native/codex"),
+			},
+		},
+		{
+			name: "unknown_log_level",
+			config: &pb.SshConnectConfig{
+				Host:            "loopback.invalid",
+				Options:         &pb.SshOptions{LogLevel: &unknownLogLevel},
+				CodexExecutable: ptr("/opt/native/codex"),
 			},
 		},
 	}
+
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			connID := "unsupported"
 			_, err := pb.NewSessionControlClient(f.conn).AttachSession(f.ctx,
-				remoteControlAttachRequest("probe-codex-unsupported", connID, pb.RuntimeKind_RUNTIME_KIND_CODEX_SSH, tc.config))
-			if status.Code(err) != codes.Unimplemented {
-				t.Fatalf("unsupported transport option %s = %v, want Unimplemented: %v", tc.name, status.Code(err), err)
+				remoteControlAttachRequest("probe-codex-invalid", "invalid-conn", pb.RuntimeKind_RUNTIME_KIND_CODEX_SSH, tc.config))
+			if status.Code(err) != codes.InvalidArgument {
+				t.Fatalf("invalid transport option %s = %v, want InvalidArgument: %v", tc.name, status.Code(err), err)
 			}
 		})
 	}
 	if factory.settingsCount() != 0 || recorder.specCount() != 0 {
-		t.Fatalf("unsupported transport options reached the factory: settings=%d specs=%d", factory.settingsCount(), recorder.specCount())
+		t.Fatalf("invalid transport options reached the factory: settings=%d specs=%d", factory.settingsCount(), recorder.specCount())
 	}
 }
 

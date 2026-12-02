@@ -1011,6 +1011,14 @@ export const api = {
     jsonRequest<{ ok: boolean; summary: string; phase: string; blocker: string }>('/sessions/handoff-curate', { session_id: sessionId, agent_id: agentId }),
   testSystemOneConnection: (payload: SystemOneConfigPatch) =>
     jsonRequest<{ ok: boolean; details: SystemOneTestDetails }>('/services/jev/test', payload),
+  detectQuickConfirm: (text: string) =>
+    jsonRequest<{
+      configured: boolean
+      source: 'decision_model' | 'unconfigured' | 'fallback'
+      needs_confirm: boolean
+      kind?: string
+      confidence?: number
+    }>('/services/jev/quick-confirm', { text }),
   getConnections: () => request<ConnectionsPayload>('/connections'),
   getEnvironments: () => request<{ items: Array<{ id: string; name: string; method: 'local' | 'ssh'; discovered: boolean; os?: string; agents: Array<{ kind: AgentKind; available: boolean; state: string; detail: string; executable?: string; daemon_mode?: boolean; registered_in_daemon?: boolean; plugin_enabled?: boolean }> }> }>('/environments'),
   discoverEnvironment: (id: string) => request(`/environments/${encodeURIComponent(id)}/discover`, { method: 'POST' }),
@@ -1600,6 +1608,27 @@ export const api = {
     jsonRequest<{ ok: boolean; share: BotShareView; shares?: BotShareView[] }>(`/bots/${encodeURIComponent(id)}/shares`, payload, 'POST'),
   stopBotShareItem: (id: string, shareId: string) =>
     request<{ ok: boolean; stopped: boolean; share_id: string }>(`/bots/${encodeURIComponent(id)}/shares/${encodeURIComponent(shareId)}`, { method: 'DELETE' }),
+
+  // 密钥管理（加密保险库 + 零明文代理网关 + 插件扩展 Provider）
+  listSecrets: () =>
+    request<{ items: SecretView[]; providers?: SecretProviderSpec[] }>('/secrets'),
+  getSecret: (id: string) =>
+    request<SecretView>(`/secrets/${encodeURIComponent(id)}`),
+  createSecret: (payload: CreateSecretRequest) =>
+    jsonRequest<SecretView>('/secrets', payload, 'POST'),
+  updateSecret: (id: string, payload: UpdateSecretRequest) =>
+    jsonRequest<SecretView>(`/secrets/${encodeURIComponent(id)}`, payload, 'PATCH'),
+  deleteSecret: (id: string) =>
+    request<{ ok: boolean; deleted: SecretView }>(`/secrets/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  testSecret: (id: string) =>
+    jsonRequest<SecretTestResult>(`/secrets/${encodeURIComponent(id)}/test`, {}, 'POST'),
+  listSecretAudit: (params?: { limit?: number; secret_id?: string }) => {
+    const q = new URLSearchParams()
+    if (params?.limit) q.set('limit', String(params.limit))
+    if (params?.secret_id) q.set('secret_id', params.secret_id)
+    const suffix = q.toString() ? `?${q.toString()}` : ''
+    return request<{ items: SecretAuditRecord[] }>(`/secrets/audit${suffix}`)
+  },
   stopBotShare: (id: string) =>
     request<{ ok: boolean; stopped: boolean; stopped_count?: number }>(`/bots/${encodeURIComponent(id)}/shares`, { method: 'DELETE' }),
 }
@@ -2683,6 +2712,145 @@ export interface UploadedBotInboxFile {
 
 export type BotApprovalMode = 'full_access' | 'auto' | 'manual'
 
+export interface BotSecretBinding {
+  secret_id: string
+  alias: string
+  allow_env_exec?: boolean
+  env_map?: Record<string, string>
+}
+
+export interface SecretTokenExchangeConfig {
+  url: string
+  method?: 'POST' | 'GET'
+  content_type?: 'json' | 'form'
+  headers?: Record<string, string>
+  body_template?: string
+  token_path?: string
+  expires_in_path?: string
+  inject_in?: 'header_bearer' | 'header' | 'query'
+  inject_name?: string
+}
+
+export interface SecretProviderFieldSpec {
+  key: string
+  label: string
+  sensitive: boolean
+  env_name?: string
+  required?: boolean
+  placeholder?: string
+}
+
+export interface SecretProviderErrorHint {
+  match: string
+  hint: string
+}
+
+export interface SecretProviderSpec {
+  id: string
+  plugin_id: string
+  plugin_name: string
+  name: string
+  description?: string
+  icon?: string
+  default_slug?: string
+  default_allowed_hosts?: string[]
+  fields: SecretProviderFieldSpec[]
+  token_exchange?: SecretTokenExchangeConfig
+  test_endpoint?: string
+  error_hints?: SecretProviderErrorHint[]
+  usage_examples?: string
+}
+
+export interface SecretFieldMeta {
+  key: string
+  label?: string
+  sensitive: boolean
+  env_name?: string
+  public_value?: string
+  masked_preview?: string
+  has_value: boolean
+}
+
+export interface BoundBotRef {
+  bot_id: string
+  bot_name: string
+  bot_slug: string
+  alias: string
+  allow_env_exec?: boolean
+}
+
+export interface SecretView {
+  id: string
+  slug: string
+  name: string
+  provider_id?: string
+  description?: string
+  enabled: boolean
+  allowed_hosts: string[]
+  fields: SecretFieldMeta[]
+  token_exchange?: SecretTokenExchangeConfig
+  created_at: string
+  updated_at: string
+  last_used_at?: string
+  bound_bots: BoundBotRef[]
+}
+
+export interface SecretFieldInput {
+  key: string
+  label?: string
+  sensitive: boolean
+  env_name?: string
+  value?: string
+  clear?: boolean
+}
+
+export interface CreateSecretRequest {
+  name: string
+  slug?: string
+  provider_id?: string
+  description?: string
+  enabled?: boolean
+  allowed_hosts?: string[]
+  fields: SecretFieldInput[]
+  token_exchange?: SecretTokenExchangeConfig
+}
+
+export interface UpdateSecretRequest {
+  name?: string
+  slug?: string
+  provider_id?: string
+  description?: string
+  enabled?: boolean
+  allowed_hosts?: string[]
+  fields?: SecretFieldInput[]
+  token_exchange?: SecretTokenExchangeConfig
+  clear_token_exchange?: boolean
+}
+
+export interface SecretAuditRecord {
+  id: string
+  timestamp: string
+  secret_id?: string
+  secret_name?: string
+  alias?: string
+  action: string
+  bot_id?: string
+  bot_name?: string
+  session_key?: string
+  target?: string
+  allowed: boolean
+  status: string
+  detail?: string
+}
+
+export interface SecretTestResult {
+  ok: boolean
+  message: string
+  hint?: string
+  expires_in?: number
+  meta?: Record<string, string>
+}
+
 export interface BotProfile {
   id: string
   slug: string
@@ -2698,6 +2866,7 @@ export interface BotProfile {
   default_approval_mode?: BotApprovalMode
   default_notify_caller?: boolean
   presets?: BotPreset[]
+  secret_bindings?: BotSecretBinding[]
   office_mode?: boolean
   tags?: string[]
   source_session_key?: string
@@ -2814,6 +2983,7 @@ export interface CreateBotRequest {
   default_approval_mode?: BotApprovalMode
   default_notify_caller?: boolean
   presets?: BotPreset[]
+  secret_bindings?: BotSecretBinding[]
   office_mode?: boolean
   tags?: string[]
   source_session_key?: string
@@ -2839,6 +3009,7 @@ export interface UpdateBotRequest {
   default_approval_mode?: BotApprovalMode
   default_notify_caller?: boolean
   presets?: BotPreset[]
+  secret_bindings?: BotSecretBinding[]
   office_mode?: boolean
   tags?: string[]
 }

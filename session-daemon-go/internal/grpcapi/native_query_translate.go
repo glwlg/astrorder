@@ -3,7 +3,10 @@ package grpcapi
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
+	"strconv"
+	"strings"
 	"unicode/utf8"
 
 	sessiondv1 "astrorder.dev/contracts/gen/go/astrorder/sessiond/v1"
@@ -252,6 +255,62 @@ func rejectNativeQueryUnknown(message protoreflect.Message) error {
 	return err
 }
 
+func translateSSHOptions(opts *sessiondv1.SshOptions) (map[string]string, error) {
+	if opts == nil {
+		return nil, nil
+	}
+	mapped := map[string]string{}
+	yesNo := func(v bool) string {
+		if v {
+			return "yes"
+		}
+		return "no"
+	}
+	if opts.BatchMode != nil {
+		mapped["BatchMode"] = yesNo(*opts.BatchMode)
+	}
+	if opts.ConnectTimeoutSecs != nil {
+		mapped["ConnectTimeout"] = strconv.FormatUint(uint64(*opts.ConnectTimeoutSecs), 10)
+	}
+	if opts.ServerAliveIntervalSecs != nil {
+		mapped["ServerAliveInterval"] = strconv.FormatUint(uint64(*opts.ServerAliveIntervalSecs), 10)
+	}
+	if opts.ServerAliveCountMax != nil {
+		mapped["ServerAliveCountMax"] = strconv.FormatUint(uint64(*opts.ServerAliveCountMax), 10)
+	}
+	if opts.TcpKeepAlive != nil {
+		mapped["TCPKeepAlive"] = yesNo(*opts.TcpKeepAlive)
+	}
+	if opts.Compression != nil {
+		mapped["Compression"] = yesNo(*opts.Compression)
+	}
+	if opts.LogLevel != nil {
+		switch *opts.LogLevel {
+		case sessiondv1.SshLogLevel_SSH_LOG_LEVEL_QUIET:
+			mapped["LogLevel"] = "QUIET"
+		case sessiondv1.SshLogLevel_SSH_LOG_LEVEL_FATAL:
+			mapped["LogLevel"] = "FATAL"
+		case sessiondv1.SshLogLevel_SSH_LOG_LEVEL_ERROR:
+			mapped["LogLevel"] = "ERROR"
+		case sessiondv1.SshLogLevel_SSH_LOG_LEVEL_INFO:
+			mapped["LogLevel"] = "INFO"
+		case sessiondv1.SshLogLevel_SSH_LOG_LEVEL_VERBOSE:
+			mapped["LogLevel"] = "VERBOSE"
+		case sessiondv1.SshLogLevel_SSH_LOG_LEVEL_DEBUG:
+			mapped["LogLevel"] = "DEBUG"
+		case sessiondv1.SshLogLevel_SSH_LOG_LEVEL_DEBUG_1:
+			mapped["LogLevel"] = "DEBUG1"
+		case sessiondv1.SshLogLevel_SSH_LOG_LEVEL_DEBUG_2:
+			mapped["LogLevel"] = "DEBUG2"
+		case sessiondv1.SshLogLevel_SSH_LOG_LEVEL_DEBUG_3:
+			mapped["LogLevel"] = "DEBUG3"
+		default:
+			return nil, fmt.Errorf("invalid SSH log level")
+		}
+	}
+	return mapped, nil
+}
+
 func nativeQueryConnection(target *sessiondv1.RuntimeTarget, remote bool) (map[string]any, error) {
 	invalid := func() (map[string]any, error) {
 		return nil, status.Error(codes.InvalidArgument, "native query connection is invalid")
@@ -270,16 +329,32 @@ func nativeQueryConnection(target *sessiondv1.RuntimeTarget, remote bool) (map[s
 	if settings.Port > 65535 {
 		return invalid()
 	}
-	cfg := sshtrans.Config{Host: settings.Host, Port: int(settings.Port), User: settings.GetUser(), IdentityFile: settings.GetIdentityFile(), Binary: settings.GetSshExecutable()}
+	if settings.SshConfigAlias != nil && strings.TrimSpace(*settings.SshConfigAlias) == "" {
+		return invalid()
+	}
+	if settings.SshExecutable != nil && strings.TrimSpace(*settings.SshExecutable) == "" {
+		return invalid()
+	}
+	options, err := translateSSHOptions(settings.Options)
+	if err != nil {
+		return invalid()
+	}
+	cfg := sshtrans.Config{
+		Host:         settings.Host,
+		Alias:        settings.GetSshConfigAlias(),
+		Port:         int(settings.Port),
+		User:         settings.GetUser(),
+		IdentityFile: settings.GetIdentityFile(),
+		Binary:       settings.GetSshExecutable(),
+		Options:      options,
+	}
 	if err := cfg.Validate(); err != nil {
 		return invalid()
 	}
-	// Existing remote factories do not consume these transport options yet.
-	// Refuse them explicitly rather than returning a successful partial mapping.
-	if settings.Options != nil || settings.SshConfigAlias != nil || settings.SshExecutable != nil {
-		return nil, status.Error(codes.Unimplemented, "native query SSH transport options are not implemented")
+	values := map[string]any{}
+	if settings.Host != "" {
+		values["host"] = settings.Host
 	}
-	values := map[string]any{"host": settings.Host}
 	if settings.Port != 0 {
 		values["port"] = int(settings.Port)
 	}
@@ -289,6 +364,9 @@ func nativeQueryConnection(target *sessiondv1.RuntimeTarget, remote bool) (map[s
 		}
 		return true
 	})
+	if len(options) > 0 {
+		values["options"] = options
+	}
 	params["connection_id"] = *target.ConnectionId
 	params["ssh_settings"] = values
 	return params, nil

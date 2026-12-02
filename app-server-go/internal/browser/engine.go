@@ -255,9 +255,13 @@ func (m *SessionManager) RunExternalBrowserTask(ctx context.Context, req Browser
 			release()
 			return nil, errors.New("浏览器引擎返回的标签页不可用")
 		}
+		activeChanged := m.sessionActive[req.SessionKey] != target
 		m.sessionActive[req.SessionKey] = target
 		m.targetMu.Unlock()
 		release()
+		if activeChanged {
+			m.persistTargets()
+		}
 	}
 	m.targetMu.Lock()
 	targets := append([]string(nil), m.sessionTargets[req.SessionKey]...)

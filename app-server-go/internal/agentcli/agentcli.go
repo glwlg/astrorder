@@ -991,6 +991,7 @@ func buildCommands() *commandDefinition {
 			sessions,
 			schedulesCmd,
 			botsCmd,
+			buildSecretsCommand(),
 			gitlabCmd,
 			learningCmd,
 			extCmd,
@@ -1073,13 +1074,16 @@ func Run(ctx context.Context, args []string, in io.Reader, out, errWriter io.Wri
 
 // RunWithConfig is Run with injectable bounded transport dependencies.
 func RunWithConfig(ctx context.Context, args []string, in io.Reader, out, errWriter io.Writer, envLookup EnvLookup, config Config) int {
-	_ = in
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if envLookup == nil {
 		envLookup = os.LookupEnv
 	}
+	if handled, code := tryRunSecretsExec(ctx, args, in, out, errWriter, envLookup, config); handled {
+		return code
+	}
+	_ = in
 	parsed, err := parse(args)
 	if err != nil {
 		failure := err.(*parseFailure)
@@ -2208,7 +2212,7 @@ func resolveCaller(envLookup EnvLookup, config Config) (*Caller, error) {
 }
 
 func requiresCaller(capability string) bool {
-	if strings.HasPrefix(capability, "sessions.") || strings.HasPrefix(capability, "schedules.") || strings.HasPrefix(capability, "gitlab.") || capability == "machines.dispatch" || capability == "bots.invoke" {
+	if strings.HasPrefix(capability, "sessions.") || strings.HasPrefix(capability, "schedules.") || strings.HasPrefix(capability, "gitlab.") || strings.HasPrefix(capability, "secrets.") || capability == "machines.dispatch" || capability == "bots.invoke" {
 		return true
 	}
 	if strings.HasPrefix(capability, "ext.") && capability != "ext.list" {

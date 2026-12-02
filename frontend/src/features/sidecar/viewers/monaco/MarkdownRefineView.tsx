@@ -13,6 +13,7 @@ import { api, type AiProvider } from '../../../../api/client'
 import { MarkdownContent } from '../../../../components/MarkdownContent'
 import type { Session } from '../../../../domain/types'
 import { diffDocxParagraphs } from '../docx/docxDiff'
+import { dispatchQuoteToComposer } from '../../../chat/composerEvents'
 import './markdownRefine.css'
 
 export interface MarkdownSection {
@@ -276,16 +277,11 @@ export function MarkdownRefineView({
   const sendSectionToChat = (section: MarkdownSection, customInstr?: string) => {
     const reqInstruction = (customInstr ?? instruction).trim() || '请帮我润色并优化这段文字'
     const text = `请帮我局部改写文档《${documentTitle}》中的以下段落（改写要求：${reqInstruction}）：\n\n${section.markdown}`
-    window.dispatchEvent(
-      new CustomEvent('astrorder:quote-to-composer', {
-        detail: {
-          agentId: session?.agent_id,
-          sessionId: session?.id,
-          text,
-        },
-      }),
-    )
-    notifications.show({ color: 'teal', message: '已发送到当前对话输入框' })
+    dispatchQuoteToComposer({
+      agentId: session?.agent_id,
+      sessionId: session?.id,
+      text,
+    })
   }
 
   const applyCandidate = async (section: MarkdownSection) => {
@@ -301,15 +297,15 @@ export function MarkdownRefineView({
       setSavingApply(true)
       try {
         const saved = await onSaveNow(nextMarkdown)
-        notifications.show({
-          color: 'teal',
-          message: saved ? '已应用段落修改并自动保存' : '已应用段落修改，请手动保存',
-        })
+        if (!saved) {
+          notifications.show({
+            color: 'orange',
+            message: '已应用段落修改，自动保存未完成，请手动保存',
+          })
+        }
       } finally {
         setSavingApply(false)
       }
-    } else {
-      notifications.show({ color: 'teal', message: '已应用段落修改' })
     }
   }
 
@@ -319,9 +315,14 @@ export function MarkdownRefineView({
     setLastUndoMarkdown(null)
     onApplyChange(restore)
     if (onSaveNow) {
-      await onSaveNow(restore)
+      const saved = await onSaveNow(restore)
+      if (!saved) {
+        notifications.show({
+          color: 'orange',
+          message: '已撤销段落替换，自动保存未完成，请手动保存',
+        })
+      }
     }
-    notifications.show({ color: 'teal', message: '已撤销上次段落替换' })
   }
 
   const diffResult = useMemo(() => {
@@ -544,16 +545,11 @@ export function MarkdownRefineView({
                               color="indigo"
                               leftSection={<IconMessageForward size={12} />}
                               onClick={() => {
-                                window.dispatchEvent(
-                                  new CustomEvent('astrorder:quote-to-composer', {
-                                    detail: {
-                                      agentId: session?.agent_id,
-                                      sessionId: session?.id,
-                                      text: sectionCandidate.assembledPrompt,
-                                    },
-                                  }),
-                                )
-                                notifications.show({ color: 'teal', message: '已发送改写指令到当前对话' })
+                                dispatchQuoteToComposer({
+                                  agentId: session?.agent_id,
+                                  sessionId: session?.id,
+                                  text: sectionCandidate.assembledPrompt,
+                                })
                               }}
                             >
                               发送完整提示词

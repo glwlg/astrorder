@@ -65,6 +65,7 @@ import { resolveArtifactFromPath } from '../sidecar/resolver'
 import { useSidecarStore } from '../sidecar/sidecarStore'
 import { BotCreateModal, type BotModalMode } from './BotCreateModal'
 import { BotDeliverablesCard } from './BotDeliverablesCard'
+import { BotSecretBindingsSection } from './BotSecretBindingsSection'
 import { BotShareModal } from './BotShareModal'
 import {
   botDeliverablesApi,
@@ -2734,6 +2735,12 @@ export function BotsPage() {
                         </button>
                       </div>
                     </section>
+
+                    <BotSecretBindingsSection
+                      bot={selectedBot}
+                      active={activeTab === 'settings'}
+                      onUpdated={invalidateBots}
+                    />
 
                     <section className="bot-settings-section" aria-label="常用派单模板">
                       <div>

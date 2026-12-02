@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { ActionIcon, Badge, Button, Group, LoadingOverlay, Modal, Paper, Stack, Text, TextInput, Tooltip } from '@mantine/core'
 import { notifications } from '@mantine/notifications'
+import { dispatchQuoteToComposer } from '../../../chat/composerEvents'
 import {
   IconChevronDown,
   IconChevronUp,
@@ -143,17 +144,12 @@ export function DocxViewer({ artifact, session, toolbarAction, surface = 'deskto
   const quoteToChat = (snippet: string) => {
     const quoted = snippet.length > 1200 ? `${snippet.slice(0, 1200)}…` : snippet
     const text = `请审阅并分析 Word 文档 \`${filePath}\` 中的以下片段：\n\n> ${quoted.replace(/\n/g, '\n> ')}\n`
-    window.dispatchEvent(
-      new CustomEvent('astrorder:quote-to-composer', {
-        detail: {
-          agentId: session?.agent_id || artifact.agentId,
-          sessionId: session?.id || artifact.sessionId,
-          text,
-        },
-      }),
-    )
+    dispatchQuoteToComposer({
+      agentId: session?.agent_id || artifact.agentId,
+      sessionId: session?.id || artifact.sessionId,
+      text,
+    })
     setSelectedText('')
-    notifications.show({ color: 'teal', message: '已将选中段落引用到对话输入框' })
   }
 
   const openComparePicker = async () => {

@@ -1,7 +1,15 @@
-import { useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { IconCheck, IconCornerDownLeft, IconLoader2, IconPencil } from '@tabler/icons-react'
 import { api } from '../api/client'
-import { detectQuickConfirm } from '../domain/quickConfirm'
+import {
+  buildQuickConfirmSuggestion,
+  detectQuickConfirm,
+  extractQuickConfirmExcerpt,
+  extractQuickConfirmTail,
+  isQuickConfirmKind,
+  type QuickConfirmKind,
+  type QuickConfirmSuggestion,
+} from '../domain/quickConfirm'
 import { scopeKey } from '../domain/semantics'
 import type { Command, CommandPayload, Session } from '../domain/types'
 import { useAstrorderStore } from '../state/store'
@@ -17,6 +25,70 @@ export interface QuickConfirmBarProps {
   onFillComposer?: (text: string) => void
 }
 
+type CachedDecision =
+  | { source: 'decision_model'; needsConfirm: boolean; kind: QuickConfirmKind }
+  | { source: 'fallback' }
+
+const DECISION_CACHE_LIMIT = 256
+const UNCONFIGURED_TTL_MS = 30_000
+
+const decisionCache = new Map<string, CachedDecision>()
+const inFlightDecisions = new Map<string, Promise<CachedDecision>>()
+let unconfiguredUntil = 0
+
+export function resetQuickConfirmDecisionCache(): void {
+  decisionCache.clear()
+  inFlightDecisions.clear()
+  unconfiguredUntil = 0
+}
+
+function setCachedDecision(key: string, value: CachedDecision): void {
+  if (decisionCache.size >= DECISION_CACHE_LIMIT && !decisionCache.has(key)) {
+    const oldest = decisionCache.keys().next().value
+    if (oldest !== undefined) decisionCache.delete(oldest)
+  }
+  decisionCache.set(key, value)
+}
+
+function resolveDecisionModel(tail200: string): Promise<CachedDecision> {
+  const existing = decisionCache.get(tail200)
+  if (existing) return Promise.resolve(existing)
+
+  if (Date.now() < unconfiguredUntil) {
+    return Promise.resolve({ source: 'fallback' })
+  }
+
+  const pending = inFlightDecisions.get(tail200)
+  if (pending) return pending
+
+  const promise = api
+    .detectQuickConfirm(tail200)
+    .then<CachedDecision>((res) => {
+      if (res.source === 'decision_model' && res.configured) {
+        unconfiguredUntil = 0
+        const kind: QuickConfirmKind = isQuickConfirmKind(res.kind) ? res.kind : 'confirm'
+        const entry: CachedDecision = {
+          source: 'decision_model',
+          needsConfirm: Boolean(res.needs_confirm),
+          kind,
+        }
+        setCachedDecision(tail200, entry)
+        return entry
+      }
+      if (!res.configured || res.source === 'unconfigured') {
+        unconfiguredUntil = Date.now() + UNCONFIGURED_TTL_MS
+      }
+      return { source: 'fallback' }
+    })
+    .catch<CachedDecision>(() => ({ source: 'fallback' }))
+    .finally(() => {
+      inFlightDecisions.delete(tail200)
+    })
+
+  inFlightDecisions.set(tail200, promise)
+  return promise
+}
+
 export function QuickConfirmBar({
   messageId,
   messageText,
@@ -27,7 +99,60 @@ export function QuickConfirmBar({
   compact = false,
   onFillComposer,
 }: QuickConfirmBarProps) {
-  const suggestion = detectQuickConfirm(messageText)
+  const tail200 = useMemo(() => extractQuickConfirmTail(messageText, 200), [messageText])
+  const keywordSuggestion = useMemo(() => detectQuickConfirm(messageText), [messageText])
+  const [decisionState, setDecisionState] = useState<{
+    tail: string
+    result: CachedDecision | null
+  }>(() => ({
+    tail: tail200,
+    result: tail200
+      ? decisionCache.get(tail200) ?? (Date.now() < unconfiguredUntil ? { source: 'fallback' } : null)
+      : { source: 'fallback' },
+  }))
+
+  useEffect(() => {
+    if (!session || readOnly || tail200.length < 3) {
+      setDecisionState({ tail: tail200, result: { source: 'fallback' } })
+      return
+    }
+    const cached = decisionCache.get(tail200)
+    if (cached) {
+      setDecisionState({ tail: tail200, result: cached })
+      return
+    }
+    if (Date.now() < unconfiguredUntil) {
+      setDecisionState({ tail: tail200, result: { source: 'fallback' } })
+      return
+    }
+
+    let cancelled = false
+    setDecisionState({ tail: tail200, result: null })
+    void resolveDecisionModel(tail200).then((res) => {
+      if (!cancelled) {
+        setDecisionState({ tail: tail200, result: res })
+      }
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [readOnly, session, tail200])
+
+  const suggestion = useMemo<QuickConfirmSuggestion | null>(() => {
+    if (!session || readOnly || tail200.length < 3) return null
+    if (decisionState.tail !== tail200 || decisionState.result === null) {
+      // Wait briefly for the decision model verdict before rendering so we don't flash false positives.
+      return null
+    }
+    if (decisionState.result.source === 'decision_model') {
+      if (!decisionState.result.needsConfirm) return null
+      const excerpt = keywordSuggestion?.excerpt || extractQuickConfirmExcerpt(messageText) || tail200
+      return buildQuickConfirmSuggestion(decisionState.result.kind, excerpt)
+    }
+    // Decision model unconfigured or temporarily unavailable -> fall back to keyword matching.
+    return keywordSuggestion
+  }, [decisionState, keywordSuggestion, messageText, readOnly, session, tail200])
+
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [receipt, setReceipt] = useState<Command | null>(null)

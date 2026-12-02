@@ -129,7 +129,7 @@ func (c *NativeController) target(ctx context.Context, member Member) (*pb.Runti
 		}
 		stringField := func(key string) string { value, _ := settings[key].(string); return value }
 		ptr := func(key string) *string {
-			if value, ok := settings[key].(string); ok {
+			if value, ok := settings[key].(string); ok && value != "" {
 				return &value
 			}
 			return nil

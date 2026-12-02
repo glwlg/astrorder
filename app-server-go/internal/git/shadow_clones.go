@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	maxShadowCandidates  = 6
+	maxShadowCandidates  = 12
 	maxGitConfigReadSize = 256 * 1024
 )
 
