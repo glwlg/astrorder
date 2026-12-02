@@ -9,6 +9,7 @@ import { SettingsDrawer } from '../../components/SettingsDrawer'
 import { api } from '../../api/client'
 import type { SshConnection } from '../../domain/types'
 import { useBackgroundTasks } from '../../state/backgroundTasks'
+import { useAstrorderStore } from '../../state/store'
 import { trackUpgradeJob } from '../../state/upgradeTasks'
 import { useUserIdle } from '../../hooks/useUserIdle'
 import { ForceAgentRestartDialog } from './ForceAgentRestartDialog'
@@ -153,7 +154,18 @@ export function EnvironmentConnections({ embedded = false, renderAgentConfigurat
   }
   const run = async (key: string, action: () => Promise<unknown>) => {
     setBusy(key)
-    try { await action(); await client.invalidateQueries({ queryKey: ['astrorder'] }) }
+    try {
+      await action()
+      await client.invalidateQueries({ queryKey: ['astrorder'] })
+      if (typeof api.getBootstrap === 'function') {
+        try {
+          const boot = await api.getBootstrap()
+          if (boot) useAstrorderStore.getState().hydrateBootstrap(boot)
+        } catch {
+          // Non-fatal: WebSocket event projection will also hydrate store.agents
+        }
+      }
+    }
     catch (error) { notifications.show({ color: 'red', message: error instanceof Error ? error.message : '操作未确认' }) }
     finally { setBusy(null) }
   }

@@ -181,3 +181,32 @@ func (s *Store) BootstrapAgentPluginDefaults(ctx context.Context, probeInstalled
 	}
 	return enabled, nil
 }
+
+// SetAgentPluginEnabled explicitly enables or disables the built-in agent plugin
+// for kind (e.g. "codex" -> "agent-codex") while preserving all other saved flags.
+func (s *Store) SetAgentPluginEnabled(ctx context.Context, kind string, flag bool) error {
+	if s == nil {
+		return nil
+	}
+	pluginID := AgentPluginID(kind)
+	if pluginID == "" {
+		return nil
+	}
+	enabled := map[string]any{}
+	if pref, err := s.GetPreference(ctx, PrefPluginsEnabled); err != nil {
+		return err
+	} else if pref.Exists {
+		if saved, ok := pref.Value.(map[string]any); ok {
+			for k, v := range saved {
+				enabled[k] = v
+			}
+		}
+	}
+	if cur, exists := enabled[pluginID]; exists {
+		if curBool, ok := cur.(bool); ok && curBool == flag {
+			return nil
+		}
+	}
+	enabled[pluginID] = flag
+	return s.SetPreference(ctx, PrefPluginsEnabled, enabled, true)
+}

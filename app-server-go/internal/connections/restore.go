@@ -144,6 +144,9 @@ func (h *Handler) Restore(ctx context.Context) error {
 				}
 			}
 			if owned {
+				if kind == "codex" {
+					h.ensureCodexAgentProjected(ctx, node.id, node.row)
+				}
 				h.scheduleSessionRecovery(node.id, kind, false)
 				continue
 			}

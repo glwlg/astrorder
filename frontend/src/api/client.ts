@@ -1638,7 +1638,7 @@ export interface ToolchainItemStatus {
   installed: boolean
   in_path?: boolean
   path_hint?: string
-  readiness?: 'missing' | 'needs_setup' | 'ready'
+  readiness?: 'missing' | 'broken' | 'needs_setup' | 'ready'
   readiness_detail?: string
   auth_configured?: boolean
   version?: string

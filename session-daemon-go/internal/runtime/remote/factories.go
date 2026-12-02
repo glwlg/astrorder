@@ -117,10 +117,12 @@ func NewRemoteCodexFactoryWithBatch(emit func(string, string, map[string]any, st
 		}
 
 		codexConfig := codexrt.Config{
-			Executable: executable,
-			Workspace:  workspace,
-			Allowed:    []string{"/"},
-			AgentID:    fmt.Sprintf("ssh-codex-%s", connID),
+			Executable:   executable,
+			Workspace:    workspace,
+			Allowed:      []string{"/"},
+			AgentID:      fmt.Sprintf("ssh-codex-%s", connID),
+			AgentName:    dispName + " · Codex",
+			ConnectionID: connID,
 		}
 
 		adapter := codexrt.NewSSHAdapter(codexConfig, emit, starter)

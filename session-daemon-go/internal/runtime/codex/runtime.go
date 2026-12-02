@@ -40,6 +40,8 @@ type Config struct {
 	Workspace       string
 	Allowed         []string
 	AgentID         string
+	AgentName       string
+	ConnectionID    string
 	OnNotification  func(Notification)
 	OnNotifications func([]Notification)
 }

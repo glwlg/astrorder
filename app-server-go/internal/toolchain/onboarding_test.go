@@ -147,3 +147,113 @@ func TestConfigureOnboardingWithAPIKeyWritesCodexConfig(t *testing.T) {
 		t.Fatalf("unexpected resolved LLM: %+v", resolved)
 	}
 }
+
+func TestInspectRejectsBrokenPartialCodexBinary(t *testing.T) {
+	tmp := t.TempDir()
+	runtimesRoot := filepath.Join(tmp, "runtimes")
+	npmGlobal := filepath.Join(runtimesRoot, "npm-global")
+	if err := os.MkdirAll(npmGlobal, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate a half-installed codex shim that exits 1 with an error on stderr.
+	brokenBin := filepath.Join(npmGlobal, "codex")
+	if err := os.WriteFile(brokenBin, []byte("#!/bin/sh\necho \"Error: Cannot find module '@openai/codex-linux'\" >&2\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ASTRORDER_RUNTIMES_DIR", runtimesRoot)
+	t.Setenv("PATH", npmGlobal)
+
+	svc := NewService(Options{DataDir: tmp, StateDir: tmp})
+	defer svc.Close(context.Background())
+
+	val, err := svc.ValidateExecutable(context.Background(), "local", "codex", brokenBin)
+	if err != nil {
+		t.Fatalf("ValidateExecutable error: %v", err)
+	}
+	if val.Valid {
+		t.Fatalf("broken non-zero binary must NOT validate as Valid: %+v", val)
+	}
+	if !strings.Contains(val.Error, "Cannot find module") {
+		t.Fatalf("expected stderr reason in validation error, got %+v", val)
+	}
+
+	report, err := svc.Inspect(context.Background(), "local")
+	if err != nil {
+		t.Fatalf("Inspect error: %v", err)
+	}
+	var codexStatus *ToolStatus
+	for i := range report.Items {
+		if report.Items[i].ID == "codex" {
+			codexStatus = &report.Items[i]
+			break
+		}
+	}
+	if codexStatus == nil {
+		t.Fatalf("codex missing from report")
+	}
+	if codexStatus.Installed || codexStatus.Readiness != "broken" {
+		t.Fatalf("expected broken codex to report Installed=false Readiness=broken, got %+v", codexStatus)
+	}
+	if LocalInstalledProbeWithDirs(context.Background(), tmp, tmp)("codex") {
+		t.Fatalf("LocalInstalledProbeWithDirs must return false for broken codex binary")
+	}
+}
+
+func TestConfigureOnboardingEnablesPluginAutoConnectsAndWiresAgent(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
+
+	st, err := store.Open(filepath.Join(tmp, "app.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	// Simulate fresh PC first boot before Codex was installed: agent-codex persisted as false.
+	if err := st.SetAgentPluginEnabled(context.Background(), "codex", false); err != nil {
+		t.Fatalf("disable agent-codex: %v", err)
+	}
+
+	injector := &fakeOnboardingInjector{}
+	connectedKind := ""
+	svc := NewService(Options{
+		Store:              st,
+		StateDir:           filepath.Join(tmp, "state"),
+		DefaultWorkspace:   filepath.Join(tmp, "AstrorderWorkspace"),
+		OnboardingInjector: injector,
+		DaemonReloader:     &stubDaemonReloader{reloaded: true, detail: "ok"},
+		LocalAgentConnector: func(ctx context.Context, kind string) error {
+			connectedKind = kind
+			_, upErr := st.UpsertAgent(ctx, map[string]any{
+				"id":            "local-codex",
+				"kind":          "codex",
+				"name":          "Codex",
+				"status":        "ready",
+				"connection_id": "local",
+			})
+			return upErr
+		},
+	})
+	defer svc.Close(context.Background())
+
+	res, err := svc.ConfigureOnboarding(context.Background(), OnboardingConfigureRequest{
+		EnvironmentID:      "local",
+		AgentKind:          "codex",
+		Model:              "gpt-5.4",
+		SkipKey:            true,
+		InjectCapabilities: true,
+	})
+	if err != nil {
+		t.Fatalf("ConfigureOnboarding failed: %v", err)
+	}
+	if connectedKind != "codex" {
+		t.Fatalf("expected LocalAgentConnector to be called for codex, got %q", connectedKind)
+	}
+	if res.AgentID != "local-codex" || res.UniversalLLMMode != "agent" || !res.CLIReady || !injector.called {
+		t.Fatalf("expected auto-connected agent_id + universal LLM + CLI injection, got %+v", res)
+	}
+	if enabled := st.ReadEnabledAgentKinds(context.Background()); !enabled["codex"] {
+		t.Fatalf("expected agent-codex plugin to be re-enabled, got %+v", enabled)
+	}
+}

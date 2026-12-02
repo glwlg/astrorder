@@ -179,9 +179,13 @@ interface EngineOption {
   recommended?: boolean
   supportsApiKey: boolean
   installed: boolean
+  broken?: boolean
+  brokenDetail?: string
+  executable?: string
   authConfigured: boolean
   version?: string
   liveAgent?: Agent
+  registeredInDaemon?: boolean
   requiresDaemonRestart?: boolean
   authHint?: string
   defaultModels: string[]
@@ -402,6 +406,7 @@ export function OnboardingWizard({
     return ENGINE_META_LIST.map((meta) => {
       const tc = itemByKind.get(meta.kind)
       const liveAgent = localLiveAgentsByKind.get(meta.kind)
+      const broken = Boolean(tc && !tc.installed && (tc.readiness === 'broken' || tc.executable))
       const installed = Boolean(tc?.installed || liveAgent)
       const authConfigured = Boolean(
         tc?.auth_configured || (liveAgent && liveAgent.status === 'ready' && tc?.auth_configured !== false),
@@ -413,10 +418,14 @@ export function OnboardingWizard({
         recommended: meta.recommended,
         supportsApiKey: meta.supportsApiKey,
         installed,
+        broken,
+        brokenDetail: tc?.detail || tc?.readiness_detail,
+        executable: tc?.executable,
         authConfigured,
         version: tc?.version,
         liveAgent,
-        requiresDaemonRestart: Boolean(tc?.requires_daemon_restart || (installed && !liveAgent)),
+        registeredInDaemon: tc?.registered_in_daemon,
+        requiresDaemonRestart: Boolean(tc?.requires_daemon_restart),
         authHint: tc?.auth_hint,
         defaultModels: meta.defaultModels,
       }
@@ -458,38 +467,92 @@ export function OnboardingWizard({
     [engineOptions, selectedKind],
   )
 
-  // Sync Step 3 defaults when entering Step 3
-  const fetchAgentNativeModels = useCallback(async (agentId: string, fallbackDefaults: string[]) => {
-    setLoadingModels(true)
-    try {
-      const res = await api.fetchAiProviderModels({ protocol: 'agent', agent_id: agentId })
-      const list = Array.isArray(res.models) ? res.models.filter(Boolean) : []
-      if (list.length > 0) {
-        setModels(list)
-        setSelectedModel((prev) => (prev && list.includes(prev) ? prev : list[0]))
-        return
+  // Ensure a locally installed Agent engine is attached to the Session Daemon and
+  // projected into store.agents so Step 3 model fetching & Step 4 launch succeed
+  // directly in Office Mode without switching to Developer Mode.
+  const ensureLocalEngineConnected = useCallback(
+    async (kind: AgentKind): Promise<string | null> => {
+      const findLocal = (list: Agent[]) =>
+        list.find((a) => a.kind === kind && (!a.connection_id || a.connection_id === 'local'))
+
+      const existing = findLocal(Object.values(useAstrorderStore.getState().agents))
+      if (existing?.id) return existing.id
+
+      if (typeof api.changeEnvironmentAgent === 'function') {
+        try {
+          await api.changeEnvironmentAgent('local', kind, true)
+        } catch {
+          // Non-fatal: continue to check bootstrap in case daemon already projected it
+        }
       }
-    } catch {
-      // Try probe endpoint fallback
+      if (typeof api.getBootstrap === 'function') {
+        try {
+          const boot = await api.getBootstrap()
+          hydrateBootstrap(boot)
+          const matched = findLocal(boot.agents || [])
+          if (matched?.id) return matched.id
+        } catch {
+          // ignore
+        }
+      }
+      return null
+    },
+    [hydrateBootstrap],
+  )
+
+  // Sync Step 3 defaults when entering Step 3
+  const fetchAgentNativeModels = useCallback(
+    async (agentId: string, fallbackDefaults: string[], notifyUser = false) => {
+      setLoadingModels(true)
+      let lastError = ''
       try {
-        const probed = await api.getSessionModels('__probe__', agentId)
-        const list = Array.from(new Set((probed.items || []).map((i) => i.model).filter(Boolean)))
+        const res = await api.fetchAiProviderModels({ protocol: 'agent', agent_id: agentId })
+        const list = Array.isArray(res.models) ? res.models.filter(Boolean) : []
         if (list.length > 0) {
           setModels(list)
           setSelectedModel((prev) => (prev && list.includes(prev) ? prev : list[0]))
+          if (notifyUser) {
+            notifications.show({ color: 'teal', message: `成功拉取 ${list.length} 个可用模型` })
+          }
           return
         }
-      } catch {
-        // Ignore probe failures
+      } catch (err) {
+        lastError = err instanceof Error ? err.message : String(err || '')
+        // Try probe endpoint fallback
+        try {
+          const probed = await api.getSessionModels('__probe__', agentId)
+          const list = Array.from(new Set((probed.items || []).map((i) => i.model).filter(Boolean)))
+          if (list.length > 0) {
+            setModels(list)
+            setSelectedModel((prev) => (prev && list.includes(prev) ? prev : list[0]))
+            if (notifyUser) {
+              notifications.show({ color: 'teal', message: `成功拉取 ${list.length} 个可用模型` })
+            }
+            return
+          }
+        } catch (probeErr) {
+          if (!lastError) {
+            lastError = probeErr instanceof Error ? probeErr.message : String(probeErr || '')
+          }
+        }
+      } finally {
+        setLoadingModels(false)
       }
-    } finally {
-      setLoadingModels(false)
-    }
-    setModels(fallbackDefaults)
-    if (fallbackDefaults.length > 0) {
-      setSelectedModel((prev) => prev || fallbackDefaults[0])
-    }
-  }, [])
+      if (notifyUser) {
+        notifications.show({
+          color: 'yellow',
+          message: lastError
+            ? `暂未能从引擎拉取模型（${lastError}），已填入推荐默认模型或可手动输入`
+            : '引擎未返回模型列表，已填入推荐默认模型或可手动输入',
+        })
+      }
+      setModels(fallbackDefaults)
+      if (fallbackDefaults.length > 0) {
+        setSelectedModel((prev) => prev || fallbackDefaults[0])
+      }
+    },
+    [],
+  )
 
   useEffect(() => {
     if (!opened || step !== 3 || !selectedEngine) return
@@ -498,6 +561,22 @@ export function OnboardingWizard({
     setSkipKeyExplicit(alreadyLoggedIn || !selectedEngine.supportsApiKey)
     if (selectedEngine.liveAgent?.id) {
       void fetchAgentNativeModels(selectedEngine.liveAgent.id, selectedEngine.defaultModels)
+    } else if (alreadyLoggedIn) {
+      let cancelled = false
+      setLoadingModels(true)
+      void ensureLocalEngineConnected(selectedEngine.kind).then((connectedId) => {
+        if (cancelled) return
+        if (connectedId) {
+          void fetchAgentNativeModels(connectedId, selectedEngine.defaultModels)
+        } else {
+          setLoadingModels(false)
+          setModels(selectedEngine.defaultModels)
+          setSelectedModel((prev) => prev || selectedEngine.defaultModels[0] || '')
+        }
+      })
+      return () => {
+        cancelled = true
+      }
     } else {
       setModels(selectedEngine.defaultModels)
       setSelectedModel((prev) => prev || selectedEngine.defaultModels[0] || '')
@@ -536,12 +615,8 @@ export function OnboardingWizard({
                 icon: <IconCheck size={16} />,
               })
               await loadToolchain()
-              try {
-                const boot = await api.getBootstrap()
-                hydrateBootstrap(boot)
-              } catch {
-                // ignore
-              }
+              void usePluginSettingsStore.getState().hydrate(true)
+              await ensureLocalEngineConnected(selectedEngine.kind)
             }
           }
         } catch {
@@ -645,14 +720,9 @@ export function OnboardingWizard({
         icon: <IconCheck size={16} />,
       })
       await loadToolchain()
-      try {
-        const boot = await api.getBootstrap()
-        hydrateBootstrap(boot)
-      } catch {
-        // ignore bootstrap refresh errors
-      }
+      await ensureLocalEngineConnected(engineKind)
     },
-    [hydrateBootstrap, loadToolchain, stopOAuthSession],
+    [ensureLocalEngineConnected, loadToolchain, stopOAuthSession],
   )
 
   const handleStartOAuth = async (mode: 'browser' | 'device' = 'browser') => {
@@ -820,13 +890,14 @@ export function OnboardingWizard({
     }
 
     // 3. Resolve target live Agent and start the guided "星序初始化配置助手" session
+    void usePluginSettingsStore.getState().hydrate(true)
     let targetAgentId = cfgRes.agent_id || selectedEngine.liveAgent?.id || ''
     if (!targetAgentId) {
+      targetAgentId = (await ensureLocalEngineConnected(selectedEngine.kind)) || ''
+    } else if (typeof api.getBootstrap === 'function') {
       try {
         const boot = await api.getBootstrap()
         hydrateBootstrap(boot)
-        const matched = (boot.agents || []).find((a) => a.kind === selectedEngine.kind)
-        if (matched) targetAgentId = matched.id
       } catch {
         // ignore
       }
@@ -904,6 +975,7 @@ export function OnboardingWizard({
     apiKey,
     baseUrl,
     configuring,
+    ensureLocalEngineConnected,
     hydrateBootstrap,
     navigate,
     onSelected,
@@ -1291,12 +1363,26 @@ export function OnboardingWizard({
               </Stack>
             )}
 
-            {/* Install action & live progress when chosen engine is not installed yet */}
+            {/* Install action & live progress when chosen engine is not installed yet or broken */}
             {!loadingToolchain && selectedEngine && !selectedEngine.installed && (
               <Stack gap="xs">
+                {selectedEngine.broken && (
+                  <Alert color="yellow" variant="light" title={`检测到不完整或损坏的 ${selectedEngine.name} 安装`}>
+                    <Text size="xs">
+                      {selectedEngine.brokenDetail || '已找到可执行文件但运行自检失败，请点击下方按钮重新一键安装修复。'}
+                    </Text>
+                    {selectedEngine.executable && (
+                      <Text size="xs" c="dimmed" ff="monospace" mt={4}>
+                        路径：{selectedEngine.executable}
+                      </Text>
+                    )}
+                  </Alert>
+                )}
                 <Group justify="space-between" align="center" wrap="wrap" gap="xs">
                   <Text size="xs" c="dimmed">
-                    将自动安装 {selectedEngine.name} 及其所需运行环境
+                    {selectedEngine.broken
+                      ? `将清理残留并重新安装 ${selectedEngine.name} 及其所需运行环境`
+                      : `将自动安装 ${selectedEngine.name} 及其所需运行环境`}
                   </Text>
                   <Group gap="xs" wrap="nowrap">
                     {installing && installJob?.id && (
@@ -1316,7 +1402,11 @@ export function OnboardingWizard({
                       loading={installing}
                       onClick={() => void handleInstallSelectedEngine()}
                     >
-                      {installing ? '正在安装…' : `一键安装 ${selectedEngine.name}`}
+                      {installing
+                        ? '正在安装…'
+                        : selectedEngine.broken
+                          ? `重新安装 ${selectedEngine.name}`
+                          : `一键安装 ${selectedEngine.name}`}
                     </Button>
                   </Group>
                 </Group>
@@ -1635,9 +1725,24 @@ export function OnboardingWizard({
                   onClick={() => {
                     if (useCustomKey && !skipKeyExplicit && baseUrl.trim()) {
                       void handleFetchModelsByKey()
-                    } else if (selectedEngine.liveAgent?.id) {
-                      void fetchAgentNativeModels(selectedEngine.liveAgent.id, selectedEngine.defaultModels)
+                      return
                     }
+                    void (async () => {
+                      let agentId = selectedEngine.liveAgent?.id || null
+                      if (!agentId) {
+                        setLoadingModels(true)
+                        agentId = await ensureLocalEngineConnected(selectedEngine.kind)
+                      }
+                      if (agentId) {
+                        await fetchAgentNativeModels(agentId, selectedEngine.defaultModels, true)
+                      } else {
+                        setLoadingModels(false)
+                        notifications.show({
+                          color: 'yellow',
+                          message: `尚未检测到在线的 ${selectedEngine.name} 实例，请先完成登录或填写 API Key，或直接使用推荐默认模型`,
+                        })
+                      }
+                    })()
                   }}
                 >
                   拉取模型

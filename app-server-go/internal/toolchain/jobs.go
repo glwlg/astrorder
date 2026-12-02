@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"io"
 	"net/url"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -256,6 +258,9 @@ func (s *Service) runInstallJob(
 		var code int
 		var runErr error
 		if isNpmInstallRecipe(recipe) {
+			if target.Kind == "local" && spec.ID == "codex" {
+				cleanupStaleCodexNpmTempDirs(s.runtimesRoot(), job)
+			}
 			attempts := npmInstallAttemptEnvs(effectiveNet.Mirror, extraEnv)
 			for idx, attempt := range attempts {
 				if ctx.Err() != nil {
@@ -286,15 +291,42 @@ func (s *Service) runInstallJob(
 			fmt.Fprintf(job, "[FAIL] %s 安装退出码：%d\n", spec.Name, code)
 			continue
 		}
-		success++
-		fmt.Fprintf(job, "[DONE] %s 安装命令执行完成\n", spec.Name)
 
-		// If a local agent was just installed and discovered, ensure session-daemon.json includes it.
-		if target.Kind == "local" && spec.Kind == ItemKindAgent && s.stateDir != "" {
-			if found, ok := s.locateBinary(ctx, env, spec); ok {
-				if changed, upsertErr := lifecycle.UpsertLocalRuntime(s.stateDir, s.defaultWorkspace, spec.ID, found); upsertErr == nil {
+		// Verify the freshly installed binary actually executes cleanly instead of
+		// accepting a partial/broken shim left behind by an interrupted install.
+		verifiedPath := ""
+		if target.Kind == "local" && spec.Kind == ItemKindAgent {
+			found, ok := s.locateBinary(ctx, env, spec)
+			if !ok {
+				failed++
+				fmt.Fprintf(job, "[FAIL] %s 安装命令退出码为 0，但未检测到可执行文件\n", spec.Name)
+				continue
+			}
+			val := s.probeCandidate(ctx, env, spec, found)
+			if !val.Valid {
+				failed++
+				fmt.Fprintf(job, "[FAIL] %s 安装后自检未通过（%s）：%s\n", spec.Name, found, val.Error)
+				continue
+			}
+			verifiedPath = val.ResolvedPath
+			if verifiedPath == "" {
+				verifiedPath = found
+			}
+			fmt.Fprintf(job, "[VERIFY] %s 自检通过：%s (%s)\n", spec.Name, verifiedPath, val.Version)
+		}
+
+		success++
+		fmt.Fprintf(job, "[DONE] %s 安装完成\n", spec.Name)
+
+		// If a local agent was just installed and verified, enable its plugin and sync session-daemon.json.
+		if target.Kind == "local" && spec.Kind == ItemKindAgent {
+			if s.store != nil {
+				_ = s.store.SetAgentPluginEnabled(ctx, spec.ID, true)
+			}
+			if s.stateDir != "" && verifiedPath != "" {
+				if changed, upsertErr := lifecycle.UpsertLocalRuntime(s.stateDir, s.defaultWorkspace, spec.ID, verifiedPath); upsertErr == nil {
 					if changed {
-						fmt.Fprintf(job, "[INFO] 已将 %s (%s) 同步写入小内核配置 session-daemon.json\n", spec.Name, found)
+						fmt.Fprintf(job, "[INFO] 已将 %s (%s) 同步写入小内核配置 session-daemon.json\n", spec.Name, verifiedPath)
 					}
 					shouldReloadDaemon = true
 				}
@@ -410,6 +442,33 @@ type npmInstallAttempt struct {
 func isNpmInstallRecipe(recipe InstallRecipe) bool {
 	cmd := strings.ToLower(recipe.Command)
 	return strings.Contains(cmd, "npm install") || strings.Contains(cmd, "vp install")
+}
+
+// cleanupStaleCodexNpmTempDirs removes leftover npm staging folders (e.g.
+// .codex-xxxxxxxx) inside Astrorder's managed npm-global prefix from a
+// previously interrupted install so retries do not fail with ENOTEMPTY.
+func cleanupStaleCodexNpmTempDirs(runtimesRoot string, out io.Writer) {
+	if strings.TrimSpace(runtimesRoot) == "" {
+		return
+	}
+	scopeDirs := []string{
+		filepath.Join(runtimesRoot, "npm-global", "node_modules", "@openai"),
+		filepath.Join(runtimesRoot, "npm-global", "lib", "node_modules", "@openai"),
+	}
+	for _, dir := range scopeDirs {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		for _, entry := range entries {
+			if entry.IsDir() && strings.HasPrefix(entry.Name(), ".codex-") {
+				target := filepath.Join(dir, entry.Name())
+				if removeErr := os.RemoveAll(target); removeErr == nil && out != nil {
+					fmt.Fprintf(out, "[CLEAN] 已清理上次中断残留目录：%s\n", target)
+				}
+			}
+		}
+	}
 }
 
 // npmInstallAttemptEnvs builds ordered npm installation attempts with live HTTP

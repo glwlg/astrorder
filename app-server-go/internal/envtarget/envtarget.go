@@ -342,10 +342,7 @@ func (e *localEnv) Run(ctx context.Context, command Command) (Result, error) {
 		}
 		cmd.Dir = dir
 	}
-	cmd.Env = os.Environ()
-	for key, value := range command.Env {
-		cmd.Env = append(cmd.Env, key+"="+value)
-	}
+	cmd.Env = envWithManagedRuntimePath(os.Environ(), paths.Home, command.Env)
 	cmd.Stdin = bytes.NewReader(command.Stdin)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
@@ -365,8 +362,79 @@ func (e *localEnv) Run(ctx context.Context, command Command) (Result, error) {
 	return result, nil
 }
 
+func managedRuntimeBinDirs(home string) []string {
+	var roots []string
+	if override := strings.TrimSpace(os.Getenv("ASTRORDER_RUNTIMES_DIR")); override != "" {
+		roots = append(roots, filepath.ToSlash(filepath.Clean(override)))
+	}
+	if runtime.GOOS == "windows" {
+		if base := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); base != "" {
+			b := filepath.ToSlash(filepath.Clean(base))
+			roots = append(roots, b+"/Astrorder/data/runtimes", b+"/Astrorder/runtimes")
+		}
+	} else if runtime.GOOS == "darwin" {
+		if home != "" {
+			roots = append(roots,
+				home+"/Library/Application Support/Astrorder/data/runtimes",
+				home+"/Library/Application Support/Astrorder/runtimes",
+			)
+		}
+	} else if home != "" {
+		roots = append(roots, home+"/.astrorder/data/runtimes", home+"/.astrorder/runtimes")
+	}
+	var dirs []string
+	for _, root := range roots {
+		dirs = append(dirs,
+			root+"/npm-global",
+			root+"/npm-global/bin",
+			root+"/node",
+			root+"/node/bin",
+			root+"/uv",
+			root+"/uv/bin",
+			root+"/bin",
+		)
+	}
+	return dirs
+}
+
+func envWithManagedRuntimePath(base []string, home string, extra map[string]string) []string {
+	var managed []string
+	for _, dir := range managedRuntimeBinDirs(home) {
+		native := filepath.FromSlash(dir)
+		if info, err := os.Stat(native); err == nil && info.IsDir() {
+			managed = append(managed, native)
+		}
+	}
+	out := make([]string, 0, len(base)+len(extra)+1)
+	pathIdx := -1
+	for _, entry := range base {
+		k, _, ok := strings.Cut(entry, "=")
+		if ok && strings.EqualFold(k, "PATH") {
+			pathIdx = len(out)
+		}
+		out = append(out, entry)
+	}
+	if len(managed) > 0 {
+		prefix := strings.Join(managed, string(os.PathListSeparator))
+		if pathIdx >= 0 {
+			k, v, _ := strings.Cut(out[pathIdx], "=")
+			if v != "" {
+				out[pathIdx] = k + "=" + prefix + string(os.PathListSeparator) + v
+			} else {
+				out[pathIdx] = k + "=" + prefix
+			}
+		} else {
+			out = append(out, "PATH="+prefix)
+		}
+	}
+	for key, value := range extra {
+		out = append(out, key+"="+value)
+	}
+	return out
+}
+
 func extraBinDirs(home string) []string {
-	dirs := []string{}
+	dirs := managedRuntimeBinDirs(home)
 	if base := os.Getenv("LOCALAPPDATA"); base != "" {
 		dirs = append(dirs, filepath.ToSlash(base)+"/hermes/hermes-agent/venv/Scripts")
 	}

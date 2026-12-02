@@ -26,16 +26,17 @@ import (
 var semverRE = regexp.MustCompile(`v?[0-9]+\.[0-9]+(?:\.[0-9]+)?(?:[A-Za-z0-9._+-]*)`)
 
 type Options struct {
-	Resolver           *envtarget.Resolver
-	Store              *store.Store
-	DaemonClient       *daemonclient.Client
-	DaemonReloader     DaemonReloader
-	StateDir           string
-	DataDir            string
-	DefaultWorkspace   string
-	OnboardingInjector OnboardingCapabilitiesInjector
-	HTTPClient         *http.Client
-	BrowserOpener      func(string) error
+	Resolver            *envtarget.Resolver
+	Store               *store.Store
+	DaemonClient        *daemonclient.Client
+	DaemonReloader      DaemonReloader
+	LocalAgentConnector func(ctx context.Context, kind string) error
+	StateDir            string
+	DataDir             string
+	DefaultWorkspace    string
+	OnboardingInjector  OnboardingCapabilitiesInjector
+	HTTPClient          *http.Client
+	BrowserOpener       func(string) error
 }
 
 const (
@@ -56,17 +57,18 @@ type inspectReportFlight struct {
 }
 
 type Service struct {
-	resolver           *envtarget.Resolver
-	store              *store.Store
-	daemonMu           sync.RWMutex
-	daemon             *daemonclient.Client
-	daemonReloader     DaemonReloader
-	stateDir           string
-	dataDir            string
-	defaultWorkspace   string
-	onboardingInjector OnboardingCapabilitiesInjector
-	httpClient         *http.Client
-	browserOpener      func(string) error
+	resolver            *envtarget.Resolver
+	store               *store.Store
+	daemonMu            sync.RWMutex
+	daemon              *daemonclient.Client
+	daemonReloader      DaemonReloader
+	localAgentConnector func(ctx context.Context, kind string) error
+	stateDir            string
+	dataDir             string
+	defaultWorkspace    string
+	onboardingInjector  OnboardingCapabilitiesInjector
+	httpClient          *http.Client
+	browserOpener       func(string) error
 
 	inspectMu      sync.Mutex
 	inspectCache   map[string]cachedEnvironmentReport
@@ -89,21 +91,37 @@ func NewService(opts Options) *Service {
 		resolver = &envtarget.Resolver{Store: opts.Store}
 	}
 	return &Service{
-		resolver:           resolver,
-		store:              opts.Store,
-		daemon:             opts.DaemonClient,
-		daemonReloader:     opts.DaemonReloader,
-		stateDir:           opts.StateDir,
-		dataDir:            opts.DataDir,
-		defaultWorkspace:   opts.DefaultWorkspace,
-		onboardingInjector: opts.OnboardingInjector,
-		httpClient:         opts.HTTPClient,
-		browserOpener:      opts.BrowserOpener,
-		jobs:               map[string]*InstallJob{},
-		oauthSessions:      map[string]*oauthSession{},
-		jobContext:         ctx,
-		jobCancel:          cancel,
+		resolver:            resolver,
+		store:               opts.Store,
+		daemon:              opts.DaemonClient,
+		daemonReloader:      opts.DaemonReloader,
+		localAgentConnector: opts.LocalAgentConnector,
+		stateDir:            opts.StateDir,
+		dataDir:             opts.DataDir,
+		defaultWorkspace:    opts.DefaultWorkspace,
+		onboardingInjector:  opts.OnboardingInjector,
+		httpClient:          opts.HTTPClient,
+		browserOpener:       opts.BrowserOpener,
+		jobs:                map[string]*InstallJob{},
+		oauthSessions:       map[string]*oauthSession{},
+		jobContext:          ctx,
+		jobCancel:           cancel,
 	}
+}
+
+// SetLocalAgentConnector wires the authoritative local agent attach callback
+// (used during onboarding to connect freshly installed/configured engines).
+func (s *Service) SetLocalAgentConnector(fn func(ctx context.Context, kind string) error) {
+	s.daemonMu.Lock()
+	s.localAgentConnector = fn
+	s.daemonMu.Unlock()
+}
+
+func (s *Service) getLocalAgentConnector() func(ctx context.Context, kind string) error {
+	s.daemonMu.RLock()
+	fn := s.localAgentConnector
+	s.daemonMu.RUnlock()
+	return fn
 }
 
 func (s *Service) Close(ctx context.Context) error {
@@ -426,6 +444,8 @@ func (s *Service) inspectOne(
 
 	var resolved string
 	var version string
+	var brokenPath string
+	var brokenErr string
 	inPath := false
 
 	// Check whether any declared binary is already reachable on the live refreshed PATH.
@@ -445,12 +465,15 @@ func (s *Service) inspectOne(
 				if res.Valid {
 					resolved = res.ResolvedPath
 					version = res.Version
-				} else {
-					resolved = strings.TrimSpace(found)
-					status.Detail = res.Error
+					break
 				}
+				if brokenPath == "" {
+					brokenPath = strings.TrimSpace(found)
+					brokenErr = res.Error
+				}
+			} else {
+				break
 			}
-			break
 		}
 	}
 
@@ -460,18 +483,19 @@ func (s *Service) inspectOne(
 			resolved = res.ResolvedPath
 			version = res.Version
 		} else {
-			status.Detail = "自定义路径不可用：" + res.Error
+			brokenPath = customPath
+			brokenErr = "自定义路径不可用：" + res.Error
 		}
 	}
 	if resolved == "" {
-		if found, ok := s.locateBinary(ctx, env, spec); ok {
+		if found, ok := s.locateBinary(ctx, env, spec); ok && !samePath(found, brokenPath) {
 			res := s.probeCandidate(ctx, env, spec, found)
 			if res.Valid {
 				resolved = res.ResolvedPath
 				version = res.Version
-			} else {
-				resolved = found
-				status.Detail = res.Error
+			} else if brokenPath == "" {
+				brokenPath = found
+				brokenErr = res.Error
 			}
 		}
 	}
@@ -512,6 +536,16 @@ func (s *Service) inspectOne(
 			status.Readiness = "ready"
 			status.ReadinessDetail = "已在 PATH 中就绪"
 		}
+	} else if brokenPath != "" {
+		status.Installed = false
+		status.Executable = brokenPath
+		status.Readiness = "broken"
+		if brokenErr != "" {
+			status.Detail = "检测到不完整或损坏的安装（" + brokenErr + "），建议重新一键安装"
+		} else {
+			status.Detail = "检测到可执行文件但无法正常运行，建议重新一键安装"
+		}
+		status.ReadinessDetail = status.Detail
 	} else if status.Detail == "" {
 		status.Detail = "未在当前环境中检测到"
 		status.ReadinessDetail = status.Detail
@@ -853,11 +887,19 @@ func (s *Service) probeCandidate(ctx context.Context, env envtarget.Env, spec To
 			exitCode = exitErr.ExitCode()
 			runErr = nil
 		}
-		if runErr != nil && output == "" {
-			return ValidateResult{Valid: false, ResolvedPath: resolved, Error: "无法执行该文件：" + runErr.Error()}
+		if runErr != nil {
+			detail := "无法执行该文件：" + runErr.Error()
+			if output != "" {
+				detail = firstLine(output)
+			}
+			return ValidateResult{Valid: false, ResolvedPath: resolved, Output: firstLine(output), Error: detail}
 		}
-		if exitCode != 0 && output == "" {
-			return ValidateResult{Valid: false, ResolvedPath: resolved, Error: fmt.Sprintf("执行校验退出码 %d", exitCode)}
+		if exitCode != 0 {
+			detail := fmt.Sprintf("执行校验退出码 %d", exitCode)
+			if output != "" {
+				detail = fmt.Sprintf("执行校验失败（退出码 %d）：%s", exitCode, firstLine(output))
+			}
+			return ValidateResult{Valid: false, ResolvedPath: resolved, Output: firstLine(output), Error: detail}
 		}
 		return ValidateResult{
 			Valid:        true,
@@ -906,11 +948,12 @@ printf 'RESOLVED:%s\n' "$target"
 	if output == "" {
 		output = strings.TrimSpace(res.Stderr)
 	}
-	if res.Code != 0 && output == "" {
-		return ValidateResult{Valid: false, Error: fmt.Sprintf("远端校验退出码 %d", res.Code)}
-	}
-	if res.Code == 126 || res.Code == 127 {
-		return ValidateResult{Valid: false, Error: firstLine(output)}
+	if res.Code != 0 {
+		detail := fmt.Sprintf("远端校验退出码 %d", res.Code)
+		if output != "" {
+			detail = fmt.Sprintf("远端校验失败（退出码 %d）：%s", res.Code, firstLine(output))
+		}
+		return ValidateResult{Valid: false, ResolvedPath: resolved, Output: firstLine(output), Error: detail}
 	}
 	return ValidateResult{
 		Valid:        true,
@@ -1042,8 +1085,11 @@ func LocalInstalledProbeWithDirs(ctx context.Context, dataDir, stateDir string) 
 		if !ok {
 			return false
 		}
-		_, found := svc.locateBinary(ctx, env, spec)
-		return found
+		found, ok := svc.locateBinary(ctx, env, spec)
+		if !ok {
+			return false
+		}
+		return svc.probeCandidate(ctx, env, spec, found).Valid
 	}
 }
 

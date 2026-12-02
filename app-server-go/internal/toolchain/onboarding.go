@@ -9,6 +9,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"astrorder.dev/app-server/internal/aiprovider"
 	"astrorder.dev/app-server/internal/envtarget"
@@ -68,27 +69,47 @@ func (s *Service) ConfigureOnboarding(ctx context.Context, req OnboardingConfigu
 		return OnboardingConfigureResult{}, err
 	}
 
-	agentID := strings.TrimSpace(req.AgentID)
-	agentName := spec.Name
-	if agentID == "" && s.store != nil {
-		if agents, listErr := s.store.ListAgents(ctx); listErr == nil {
-			for _, row := range agents {
-				rowKind, _ := row["kind"].(string)
-				rowConn, _ := row["connection_id"].(string)
-				if envID == "local" && rowConn != "" && rowConn != "local" {
-					continue
-				}
-				if matchedSpec, ok := LookupAgentEngine(rowKind); ok && matchedSpec.Kind == spec.Kind {
-					if id, _ := row["id"].(string); id != "" {
-						agentID = id
-						if n, _ := row["name"].(string); strings.TrimSpace(n) != "" {
-							agentName = strings.TrimSpace(n)
-						}
-						break
+	findLocalAgent := func() (string, string) {
+		if s.store == nil {
+			return "", ""
+		}
+		agents, listErr := s.store.ListAgents(ctx)
+		if listErr != nil {
+			return "", ""
+		}
+		for _, row := range agents {
+			rowKind, _ := row["kind"].(string)
+			rowConn, _ := row["connection_id"].(string)
+			if envID == "local" && rowConn != "" && rowConn != "local" {
+				continue
+			}
+			if matchedSpec, ok := LookupAgentEngine(rowKind); ok && matchedSpec.Kind == spec.Kind {
+				if id, _ := row["id"].(string); id != "" {
+					name := spec.Name
+					if n, _ := row["name"].(string); strings.TrimSpace(n) != "" {
+						name = strings.TrimSpace(n)
 					}
+					return id, name
 				}
 			}
 		}
+		return "", ""
+	}
+
+	agentID := strings.TrimSpace(req.AgentID)
+	agentName := spec.Name
+	if agentID == "" {
+		if id, name := findLocalAgent(); id != "" {
+			agentID = id
+			agentName = name
+		}
+	}
+
+	// Ensure the chosen Agent plugin is enabled in SQLite (on a fresh PC where
+	// no agents were installed at first boot, BootstrapAgentPluginDefaults may
+	// have persisted agent-<kind>: false before the user installed it).
+	if s.store != nil {
+		_ = s.store.SetAgentPluginEnabled(ctx, spec.Kind, true)
 	}
 
 	// Ensure a clean personal workspace exists so novice users never have to hand-type paths.
@@ -131,7 +152,68 @@ func (s *Service) ConfigureOnboarding(ctx context.Context, req OnboardingConfigu
 		}
 	}
 
-	// 2. Sync Astrorder's default universal LLM (AI Provider):
+	// 2. Sync local runtime config, hot-reload Session Daemon, and auto-connect
+	// the local Agent BEFORE wiring universal LLM / CLI skills so that a brand-new
+	// machine without any pre-existing agents row resolves a live agent_id!
+	if env.Target().Kind == "local" {
+		if s.stateDir != "" {
+			if toolSpec, ok := LookupSpec(spec.Kind); ok {
+				if found, located := s.locateBinary(ctx, env, toolSpec); located {
+					if val := s.probeCandidate(ctx, env, toolSpec, found); val.Valid {
+						targetExec := val.ResolvedPath
+						if targetExec == "" {
+							targetExec = found
+						}
+						_, _ = lifecycle.UpsertLocalRuntime(s.stateDir, s.defaultWorkspace, spec.Kind, targetExec)
+					}
+				}
+			}
+		}
+		daemonRegistered := s.readDaemonRegistered(ctx, true)
+		needsReload := !daemonRegistered[spec.Kind] || result.CredentialsWritten
+		if needsReload && (s.getDaemonClient() != nil || s.daemonReloader != nil) {
+			reloadRes := s.tryReloadDaemonConfig(ctx)
+			if reloadRes.Reloaded {
+				result.DaemonReloaded = true
+				daemonRegistered = s.readDaemonRegistered(ctx, true)
+			} else if reloadRes.Detail != "" && (!daemonRegistered[spec.Kind] || reloadRes.Unsupported) {
+				result.Warnings = append(result.Warnings, reloadRes.Detail)
+			}
+		}
+		if connector := s.getLocalAgentConnector(); connector != nil && (agentID == "" || result.CredentialsWritten) {
+			if daemonRegistered[spec.Kind] || result.DaemonReloaded {
+				connectCtx, cancelConnect := context.WithTimeout(ctx, 20*time.Second)
+				connectErr := connector(connectCtx, spec.Kind)
+				cancelConnect()
+				if connectErr != nil {
+					result.Warnings = append(result.Warnings, fmt.Sprintf("自动接入本机 %s 提示：%v", spec.Name, connectErr))
+				}
+			}
+		}
+		if agentID == "" {
+			for attempt := 0; attempt < 20; attempt++ {
+				if id, name := findLocalAgent(); id != "" {
+					agentID = id
+					agentName = name
+					result.AgentID = id
+					break
+				}
+				if s.getLocalAgentConnector() == nil {
+					break
+				}
+				select {
+				case <-ctx.Done():
+					attempt = 20
+				case <-time.After(150 * time.Millisecond):
+				}
+			}
+		}
+		if agentID == "" && !daemonRegistered[spec.Kind] && !result.DaemonReloaded {
+			result.RequiresDaemonRestart = true
+		}
+	}
+
+	// 3. Sync Astrorder's default universal LLM (AI Provider):
 	//    - If API key was provided -> save as standard HTTP provider & set default.
 	//    - Otherwise (no key / existing login) -> wire default universal LLM directly to the chosen Agent + model!
 	syncUniversal := req.SyncUniversalLLM == nil || *req.SyncUniversalLLM
@@ -188,7 +270,7 @@ func (s *Service) ConfigureOnboarding(ctx context.Context, req OnboardingConfigu
 		}
 	}
 
-	// 3. Inject Astrorder CLI and core official skills into the selected Agent.
+	// 4. Inject Astrorder CLI and core official skills into the selected Agent.
 	if req.InjectCapabilities && s.onboardingInjector != nil && agentID != "" {
 		cliReady, skills, warns := s.onboardingInjector.InjectForOnboarding(ctx, envID, agentID, spec.Kind)
 		result.CLIReady = cliReady
@@ -196,51 +278,6 @@ func (s *Service) ConfigureOnboarding(ctx context.Context, req OnboardingConfigu
 			result.InjectedSkills = skills
 		}
 		result.Warnings = append(result.Warnings, warns...)
-	}
-
-	// 4. Sync local runtime config & trigger non-fatal Session Daemon hot reload.
-	// Against older daemons (Unimplemented) or temporarily disconnected daemons,
-	// degrade gracefully with an actionable warning instead of blocking onboarding.
-	if env.Target().Kind == "local" {
-		if s.stateDir != "" {
-			if toolSpec, ok := LookupSpec(spec.Kind); ok {
-				if found, located := s.locateBinary(ctx, env, toolSpec); located {
-					_, _ = lifecycle.UpsertLocalRuntime(s.stateDir, s.defaultWorkspace, spec.Kind, found)
-				}
-			}
-		}
-		daemonRegistered := s.readDaemonRegistered(ctx, true)
-		needsReload := !daemonRegistered[spec.Kind] || result.CredentialsWritten
-		if needsReload && (s.getDaemonClient() != nil || s.daemonReloader != nil) {
-			reloadRes := s.tryReloadDaemonConfig(ctx)
-			if reloadRes.Reloaded {
-				result.DaemonReloaded = true
-				daemonRegistered = s.readDaemonRegistered(ctx, true)
-				if agentID == "" && s.store != nil {
-					if agents, listErr := s.store.ListAgents(ctx); listErr == nil {
-						for _, row := range agents {
-							rowKind, _ := row["kind"].(string)
-							rowConn, _ := row["connection_id"].(string)
-							if rowConn != "" && rowConn != "local" {
-								continue
-							}
-							if matchedSpec, ok := LookupAgentEngine(rowKind); ok && matchedSpec.Kind == spec.Kind {
-								if id, _ := row["id"].(string); id != "" {
-									result.AgentID = id
-									agentID = id
-									break
-								}
-							}
-						}
-					}
-				}
-			} else if reloadRes.Detail != "" && (!daemonRegistered[spec.Kind] || reloadRes.Unsupported) {
-				result.Warnings = append(result.Warnings, reloadRes.Detail)
-			}
-		}
-		if agentID == "" && !daemonRegistered[spec.Kind] && !result.DaemonReloaded {
-			result.RequiresDaemonRestart = true
-		}
 	}
 
 	return result, nil

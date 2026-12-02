@@ -602,6 +602,9 @@ func runServer(ctx context.Context, cfg config.Config, ready io.Writer, logger *
 
 		if toolchainService != nil {
 			toolchainService.SetDaemonClient(client)
+			toolchainService.SetLocalAgentConnector(func(ctx context.Context, kind string) error {
+				return connHandler.ConnectEnvironmentAgent(ctx, "local", kind)
+			})
 		}
 		connHandler.AutoConnect(daemonCtx)
 		triggerManagedRuntimesReloadAsync(daemonCtx, client, dataDir, stateDir, logger)

@@ -540,10 +540,13 @@ func (m *Manager) collectCandidatePathDirs(extraDirs []string) []string {
 		addIfDir(dir)
 	}
 
-	// Discover managed portable runtimes under <StateDir>/runtimes/* and <StateDir>/bin.
-	if m.stateDir != "" {
-		addIfDir(filepath.Join(m.stateDir, "bin"))
-		runtimesRoot := filepath.Join(m.stateDir, "runtimes")
+	// Discover managed portable runtimes under ASTRORDER_RUNTIMES_DIR,
+	// <StateDir>/data/runtimes/* (packaged default), <StateDir>/runtimes/*, and bin dirs.
+	scanRuntimesRoot := func(runtimesRoot string) {
+		runtimesRoot = strings.TrimSpace(runtimesRoot)
+		if runtimesRoot == "" {
+			return
+		}
 		if entries, err := os.ReadDir(runtimesRoot); err == nil {
 			for _, entry := range entries {
 				if !entry.IsDir() {
@@ -556,6 +559,15 @@ func (m *Manager) collectCandidatePathDirs(extraDirs []string) []string {
 				addIfDir(filepath.Join(sub, "cmd"))
 			}
 		}
+	}
+	if override := strings.TrimSpace(os.Getenv("ASTRORDER_RUNTIMES_DIR")); override != "" {
+		scanRuntimesRoot(override)
+	}
+	if m.stateDir != "" {
+		addIfDir(filepath.Join(m.stateDir, "data", "bin"))
+		addIfDir(filepath.Join(m.stateDir, "bin"))
+		scanRuntimesRoot(filepath.Join(m.stateDir, "data", "runtimes"))
+		scanRuntimesRoot(filepath.Join(m.stateDir, "runtimes"))
 	}
 
 	// Standard user-level CLI installation directories.

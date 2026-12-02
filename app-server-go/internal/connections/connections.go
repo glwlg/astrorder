@@ -85,6 +85,16 @@ func (e *NativeVersionExecutor) GetVersion(ctx context.Context, kind, connID str
 	if err != nil {
 		return "", false, err
 	}
+	if localEnv, envErr := (&envtarget.Resolver{}).Open(cmdCtx, "local"); envErr == nil {
+		res, runErr := localEnv.Run(cmdCtx, envtarget.Command{Name: binary, Args: []string{"--version"}})
+		if runErr != nil {
+			return "", false, runErr
+		}
+		if res.Code != 0 {
+			return "", false, fmt.Errorf("%s --version exited with code %d: %s", binName, res.Code, res.Output())
+		}
+		return parseAgentVersionOutput(binName, res.Output())
+	}
 	cmd := exec.CommandContext(cmdCtx, binary, "--version")
 	configureChildProcess(cmd)
 	out, err := cmd.CombinedOutput()
@@ -732,6 +742,18 @@ func (h *Handler) RestartEnvironmentAgent(ctx context.Context, connID, kind stri
 	return nil
 }
 
+// ConnectEnvironmentAgent attaches the runtime control channel for an
+// environment agent using the exact same authoritative path as the environments
+// page connect button (used by onboarding and auto-setup flows).
+func (h *Handler) ConnectEnvironmentAgent(ctx context.Context, connID, kind string) error {
+	h.restoreMu.Lock()
+	defer h.restoreMu.Unlock()
+	if err := h.changeEnvironmentAgent(ctx, connID, kind, "connect", false); err != nil {
+		return err
+	}
+	return nil
+}
+
 func (h *Handler) changeEnvironmentAgent(ctx context.Context, connID, kind, action string, confirmActive bool) *environmentActionError {
 	if kind != "hermes" && kind != "codex" && kind != "grok" && kind != "antigravity" {
 		return &environmentActionError{http.StatusUnprocessableEntity, "invalid_kind", "Unsupported agent kind"}
@@ -874,10 +896,114 @@ func (h *Handler) changeEnvironmentAgent(ctx context.Context, connID, kind, acti
 	if action == "disconnect" {
 		h.forgetSessionRecovery(connID, kind)
 	} else {
+		if kind == "codex" {
+			h.ensureCodexAgentProjected(ctx, connID, sshConn)
+		}
 		h.scheduleSessionRecovery(connID, kind, true)
 	}
 
 	return nil
+}
+
+// ensureCodexAgentProjected guarantees that a live daemon-owned Codex control
+// attachment is reflected in the SQLite agents projection. Newer daemons emit
+// connector.hello on runtime_control spawn; we first give the projection loop a
+// short window to consume it, and only fall back to upserting when GetStatus
+// explicitly confirms live Codex ownership (handling older running daemons that
+// have not yet been restarted).
+func (h *Handler) ensureCodexAgentProjected(ctx context.Context, connID string, sshConn map[string]any) {
+	if h.store == nil || h.client == nil {
+		return
+	}
+	hasProjected := func() bool {
+		agents, err := h.store.ListAgents(ctx)
+		if err != nil {
+			return false
+		}
+		for _, a := range agents {
+			if a["kind"] != "codex" {
+				continue
+			}
+			cid, _ := a["connection_id"].(string)
+			if connID == "" || connID == "local" {
+				if cid == "" || cid == "local" {
+					return true
+				}
+			} else if cid == connID {
+				return true
+			}
+		}
+		return false
+	}
+	if hasProjected() {
+		return
+	}
+	for i := 0; i < 6; i++ {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(50 * time.Millisecond):
+		}
+		if hasProjected() {
+			return
+		}
+	}
+	status, err := h.client.Daemon.GetStatus(ctx, &sessiondv1.GetStatusRequest{})
+	if err != nil || status == nil || status.GetDaemonId() != h.client.DaemonID() {
+		return
+	}
+	isLocal := connID == "" || connID == "local"
+	confirmedOwned := false
+	if isLocal {
+		for _, rt := range status.Runtimes {
+			if rt.GetRuntime() == sessiondv1.RuntimeKind_RUNTIME_KIND_CODEX && rt.GetRegistered() && rt.GetOwnedSessions() > 0 {
+				confirmedOwned = true
+				break
+			}
+		}
+	} else {
+		controlID := "probe-codex-" + connID
+		for _, sess := range status.Sessions {
+			if sess.GetSession().GetSessionId() == controlID &&
+				sess.GetSession().GetConnectionId() == connID &&
+				sess.GetRuntime() == sessiondv1.RuntimeKind_RUNTIME_KIND_CODEX_SSH &&
+				sess.RuntimeOwned != nil && sess.GetRuntimeOwned() {
+				confirmedOwned = true
+				break
+			}
+		}
+	}
+	if !confirmedOwned {
+		return
+	}
+	agentID := "local-codex"
+	agentName := "Codex"
+	var storedConn any
+	if !isLocal {
+		agentID = "ssh-codex-" + connID
+		dispName := connID
+		if sshConn != nil {
+			if n, _ := sshConn["display_name"].(string); strings.TrimSpace(n) != "" {
+				dispName = strings.TrimSpace(n)
+			}
+		}
+		agentName = dispName + " · Codex"
+		storedConn = connID
+	}
+	row, err := h.store.UpsertAgent(ctx, map[string]any{
+		"id":            agentID,
+		"kind":          "codex",
+		"name":          agentName,
+		"status":        "ready",
+		"control_state": "owned",
+		"source_id":     agentID,
+		"runtime_id":    agentID,
+		"connection_id": storedConn,
+		"capabilities":  []string{"chat", "events", "history", "launch", "stop", "delete", "queue", "approvals", "task_events", "attachments"},
+	})
+	if err == nil && row != nil && h.publisher != nil {
+		_ = h.publisher.Publish(ctx, "agent.upsert", row)
+	}
 }
 
 func (h *Handler) recordAgentConnectionChoice(ctx context.Context, key string, enabled bool) error {
@@ -947,6 +1073,7 @@ func (h *Handler) handleConnectCodex(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "store_error", err.Error())
 		return
 	}
+	h.ensureCodexAgentProjected(r.Context(), "local", nil)
 	h.scheduleSessionRecovery("local", "codex", true)
 	h.handleCodexConnection(w, r)
 }

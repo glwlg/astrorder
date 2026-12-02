@@ -388,3 +388,52 @@ func TestManagerConcurrentReloadsAreThreadSafe(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestReloadDiscoversDataRuntimesPath(t *testing.T) {
+	stateDir := t.TempDir()
+	nodeDir := filepath.Join(stateDir, "data", "runtimes", "node")
+	npmGlobalDir := filepath.Join(stateDir, "data", "runtimes", "npm-global")
+	for _, dir := range []string{nodeDir, npmGlobalDir} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfgPath := filepath.Join(stateDir, "session-daemon.json")
+	workspace := filepath.Join(stateDir, "ws")
+	if err := os.MkdirAll(workspace, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeTestConfigFile(t, cfgPath, Config{
+		Runtimes: []Runtime{{Type: "pty", Allowed: []string{workspace}}},
+	})
+
+	d := protocol.New("secret")
+	defer d.Close()
+
+	var refreshedDirs []string
+	mgr := NewManager(d, ManagerOptions{
+		ConfigPath: cfgPath,
+		StateDir:   stateDir,
+		RefreshPath: func(dirs ...string) string {
+			refreshedDirs = append([]string(nil), dirs...)
+			return ""
+		},
+		LookPath:    func(string) (string, error) { return "", execErrNotFound },
+		UserHomeDir: func() (string, error) { return workspace, nil },
+	})
+	if _, err := mgr.ReloadInitial(); err != nil {
+		t.Fatal(err)
+	}
+	foundNode, foundNpm := false, false
+	for _, dir := range refreshedDirs {
+		if dir == nodeDir {
+			foundNode = true
+		}
+		if dir == npmGlobalDir {
+			foundNpm = true
+		}
+	}
+	if !foundNode || !foundNpm {
+		t.Fatalf("expected data/runtimes node & npm-global in candidate PATH dirs, got %v", refreshedDirs)
+	}
+}

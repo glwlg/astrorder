@@ -64,7 +64,7 @@ func (a *Adapter) controlSpawn(ctx context.Context, r core.Request) (core.Result
 			// Live control transport: reuse it without a new native process.
 			agentID := a.config.AgentID
 			a.mu.Unlock()
-			return controlResult(r.SessionID, agentID, status), nil
+			return a.controlResult(r.SessionID, agentID, status), nil
 		}
 		// The previous control transport failed; retire and replace it.
 		dead = existing
@@ -110,24 +110,36 @@ func (a *Adapter) controlSpawn(ctx context.Context, r core.Request) (core.Result
 	}
 	a.sessions[r.SessionID] = &adapterSession{runtime: rt, control: true}
 	a.mu.Unlock()
-	return controlResult(r.SessionID, a.config.AgentID, status), nil
+	return a.controlResult(r.SessionID, a.config.AgentID, status), nil
 }
 
 // controlPayload is the exact metadata a bound control session reports. The
 // registry binds agent control metadata from this payload, and repeated
 // spawns over the live transport return the same identity.
-func controlPayload(sessionID, agentID, status string) map[string]any {
-	return map[string]any{
+func (a *Adapter) controlPayload(sessionID, agentID, status string) map[string]any {
+	if agentID == "" {
+		agentID = "local-codex"
+	}
+	payload := map[string]any{
 		"session_id":      sessionID,
 		"status":          status,
 		"agent_id":        agentID,
+		"runtime_id":      agentID,
+		"source_id":       agentID,
 		"runtime_control": true,
 		"control_state":   "owned",
 	}
+	if a.config.AgentName != "" {
+		payload["name"] = a.config.AgentName
+	}
+	if a.config.ConnectionID != "" {
+		payload["connection_id"] = a.config.ConnectionID
+	}
+	return payload
 }
 
-func controlResult(sessionID, agentID, status string) core.Result {
-	return core.Result{SessionID: sessionID, Status: status, Payload: controlPayload(sessionID, agentID, status)}
+func (a *Adapter) controlResult(sessionID, agentID, status string) core.Result {
+	return core.Result{SessionID: sessionID, Status: status, Payload: a.controlPayload(sessionID, agentID, status)}
 }
 
 // controlCommand serves a control-only binding. The official read-only model
@@ -150,7 +162,7 @@ func (a *Adapter) controlCommand(ctx context.Context, s *adapterSession, r core.
 		return core.Result{}, err
 	}
 	status := rt.Status()
-	payload := controlPayload(r.SessionID, a.config.AgentID, status)
+	payload := a.controlPayload(r.SessionID, a.config.AgentID, status)
 	payload["items"] = response["data"]
 	return core.Result{SessionID: r.SessionID, Status: status, Payload: payload}, nil
 }

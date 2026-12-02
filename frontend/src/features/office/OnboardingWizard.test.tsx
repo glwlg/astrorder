@@ -405,4 +405,102 @@ describe('AiProvidersSettingsSection keyless Agent mode', () => {
     fireEvent.click(reopenBtn)
     expect(await screen.findByText('欢迎使用星序 · 1 分钟完成初始化')).toBeInTheDocument()
   })
+
+  it('flags broken partial Codex install and offers one-click reinstall instead of skipping Step 2', async () => {
+    const brokenReport: ToolchainReport = {
+      environment_id: 'local',
+      target_kind: 'local',
+      target_name: '本机',
+      os: 'windows',
+      checked_at: '2026-12-02T00:00:00Z',
+      items: [
+        {
+          id: 'codex',
+          kind: 'agent',
+          name: 'OpenAI Codex',
+          description: 'Codex CLI',
+          installed: false,
+          readiness: 'broken',
+          executable: 'C:\\Users\\aoka\\AppData\\Local\\Astrorder\\data\\runtimes\\npm-global\\codex.cmd',
+          detail: '检测到不完整或损坏的安装（执行校验失败），建议重新一键安装',
+          recipes: [],
+        },
+      ],
+    }
+    vi.spyOn(api, 'getToolchainStatus').mockResolvedValue(brokenReport)
+
+    render(
+      <MantineProvider>
+        <MemoryRouter>
+          <OnboardingWizard ready hasExistingData={false} forceOpen />
+        </MemoryRouter>
+      </MantineProvider>,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: /下一步：选择 AI 引擎/ }))
+    expect(await screen.findByText(/检测到不完整或损坏的 OpenAI Codex 安装/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /重新安装 OpenAI Codex/ })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /下一步：凭据与模型/ })).toBeDisabled()
+  })
+
+  it('auto-connects local Codex and fetches models when clicking 拉取模型 without a pre-existing liveAgent', async () => {
+    const installedAuthedReport: ToolchainReport = {
+      environment_id: 'local',
+      target_kind: 'local',
+      target_name: '本机',
+      os: 'windows',
+      checked_at: '2026-12-02T00:00:00Z',
+      items: [
+        {
+          id: 'codex',
+          kind: 'agent',
+          name: 'OpenAI Codex',
+          description: 'Codex CLI',
+          installed: true,
+          auth_configured: true,
+          version: '0.172.0',
+          registered_in_daemon: true,
+          recipes: [],
+        },
+      ],
+    }
+    vi.spyOn(api, 'getToolchainStatus').mockResolvedValue(installedAuthedReport)
+    const connectSpy = vi.spyOn(api, 'changeEnvironmentAgent').mockResolvedValue({ items: [] })
+    vi.spyOn(api, 'getBootstrap').mockResolvedValue({
+      protocol_version: 1,
+      cursor: 1,
+      agents: [
+        {
+          id: 'local-codex',
+          kind: 'codex',
+          name: 'Codex',
+          status: 'ready',
+          connection_id: 'local',
+          capabilities: ['chat', 'events'],
+          limitation: null,
+        },
+      ],
+      sessions: [],
+    })
+    const fetchModelsSpy = vi.spyOn(api, 'fetchAiProviderModels').mockResolvedValue({
+      ok: true,
+      models: ['gpt-5.4', 'o4-mini'],
+      count: 2,
+    })
+
+    render(
+      <MantineProvider>
+        <MemoryRouter>
+          <OnboardingWizard ready hasExistingData={false} forceOpen />
+        </MemoryRouter>
+      </MantineProvider>,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: /下一步：选择 AI 引擎/ }))
+    expect(await screen.findByText(/已登录 · 可免填 Key/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /下一步：凭据与模型/ }))
+
+    await waitFor(() => expect(connectSpy).toHaveBeenCalledWith('local', 'codex', true))
+    await waitFor(() => expect(fetchModelsSpy).toHaveBeenCalledWith({ protocol: 'agent', agent_id: 'local-codex' }))
+  })
 })
