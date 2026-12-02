@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "星序网页哨兵 · Astrorder Web Sentinel",
   "short_name": "星序哨兵",
-  "version": "2.0.4",
+  "version": "2.1.1",
   "description": "AI 一句话配采集与监控 · API 协议百倍直采 · 断点续采与详情钻取 · 价格趋势史低预警 · 内置网页哨兵专才 Bot",
   "icons": {
     "16": "icons/icon-16.png",

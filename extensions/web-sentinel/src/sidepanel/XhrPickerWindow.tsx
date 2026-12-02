@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { buildSmartXhrUrlPattern, inspectJsonForMonitor } from '../shared/api_replay'
 import { extractJsonPath } from '../shared/engine'
 import type {
@@ -7,6 +7,7 @@ import type {
   PickedXhrSelection,
   RecordedXhrRequest,
 } from '../shared/types'
+import { BroadcastIcon, CheckIcon, RadarIcon, RefreshIcon, SearchIcon, TrashIcon, TreeIcon } from './icons'
 
 export const PICKED_XHR_STORAGE_KEY = 'ws_picked_xhr_v1'
 
@@ -22,6 +23,14 @@ function formatDevToolsName(rawUrl: string): { name: string; dir: string } {
     return { name: `${last}${u.search}`, dir }
   } catch {
     return { name: rawUrl, dir: '' }
+  }
+}
+
+function formatHost(rawUrl: string): string {
+  try {
+    return new URL(rawUrl).host
+  } catch {
+    return ''
   }
 }
 
@@ -116,9 +125,7 @@ interface JsonTreeNodeProps {
   label?: string
   value: unknown
   nodeKeyPath: string
-  /** If inside an array of objects, points to the array's JSON path (e.g. data.data0.data.content.affairList) */
   enclosingArrayPath: string | null
-  /** Relative field path inside the array item (e.g. "title" or "creator.name") */
   relFieldPath: string | null
   depth: number
   expanded: Set<string>
@@ -200,7 +207,7 @@ function JsonTreeNode({
           ))}
           {arr.length > maxRender && (
             <div className="jt-row" style={{ paddingLeft: (depth + 1) * 16 + 18 }}>
-              <span className="jt-summary">… 其余 {arr.length - maxRender} 条已折叠（采集/监控时会处理全部 {arr.length} 条）</span>
+              <span className="jt-summary">… 其余 {arr.length - maxRender} 条已折叠（监控时会全量处理 {arr.length} 条）</span>
             </div>
           )}
         </>
@@ -210,8 +217,7 @@ function JsonTreeNode({
     const entries = Object.entries(value as Record<string, unknown>)
     return entries.map(([k, v]) => {
       const nextKeyPath = nodeKeyPath === '$root' ? k : `${nodeKeyPath}.${k}`
-      const nextRel =
-        enclosingArrayPath !== null ? (relFieldPath ? `${relFieldPath}.${k}` : k) : null
+      const nextRel = enclosingArrayPath !== null ? (relFieldPath ? `${relFieldPath}.${k}` : k) : null
       return (
         <JsonTreeNode
           key={k}
@@ -292,9 +298,10 @@ function JsonTreeNode({
           ) : (
             renderPrimitive(value)
           )}
+          {isSelectedArray && <span className="jt-loop-tag">循环数据源</span>}
         </div>
 
-        {/* Inline 1-Click Picker Action Buttons */}
+        {/* Tactile Inline Picker Action Buttons */}
         <div className="jt-actions">
           {arrSelectable && (
             <button
@@ -302,7 +309,7 @@ function JsonTreeNode({
               className={`jt-act-btn ${isSelectedArray ? 'is-active' : ''}`}
               onClick={() => onPickArray(cleanJsonPath)}
             >
-              {isSelectedArray ? '✓ 已选监控数组' : '🎯 选此数组'}
+              {isSelectedArray ? '✓ 已选监控数组' : '选此数组'}
             </button>
           )}
           {canPickAsArrayField && (
@@ -318,9 +325,11 @@ function JsonTreeNode({
             <button
               type="button"
               className={`jt-act-btn ${isSelectedScalar ? 'is-active' : ''}`}
-              onClick={() => onPickScalar(cleanJsonPath, typeof value === 'number' || /^-?\d+(\.\d+)?$/.test(String(value)))}
+              onClick={() =>
+                onPickScalar(cleanJsonPath, typeof value === 'number' || /^-?\d+(\.\d+)?$/.test(String(value)))
+              }
             >
-              {isSelectedScalar ? '✓ 已选监控值' : '🎯 监控此值'}
+              {isSelectedScalar ? '✓ 已选监控值' : '监控此值'}
             </button>
           )}
         </div>
@@ -355,14 +364,24 @@ export function XhrPickerWindow() {
   const [detailLoading, setDetailLoading] = useState(false)
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set(['$root']))
 
-  // Active monitor selection state
   const [pickedPathKind, setPickedPathKind] = useState<'array' | 'scalar' | 'custom'>('array')
   const [pickedJsonPath, setPickedJsonPath] = useState('')
   const [pickedFields, setPickedFields] = useState<string[]>([])
   const [pickedNumericScalar, setPickedNumericScalar] = useState(false)
 
+  const searchInputRef = useRef<HTMLInputElement>(null)
+
   useEffect(() => {
     document.title = '星序网页哨兵 · 接口抓包与字段选择器'
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'f') {
+        e.preventDefault()
+        searchInputRef.current?.focus()
+        searchInputRef.current?.select()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
   }, [])
 
   const resolveTabId = useCallback(async (): Promise<number | null> => {
@@ -398,7 +417,6 @@ export function XhrPickerWindow() {
     async (entry: CapturedXhrEntry) => {
       setSelectedId(entry.id)
       setDetailLoading(true)
-      // Pre-populate suggested selection from entry metadata
       if (entry.arrayCandidates.length > 0) {
         const top = entry.arrayCandidates[0]
         setPickedPathKind('array')
@@ -455,7 +473,7 @@ export function XhrPickerWindow() {
       try {
         const tid = await resolveTabId()
         if (!tid) {
-          setError('未找到可抓包的网页标签页（请先打开目标 OA/电商网页）')
+          setError('未找到可抓包的网页标签页（请先打开目标 OA / 业务网页）')
           setEntries([])
           return
         }
@@ -479,7 +497,7 @@ export function XhrPickerWindow() {
           setDetailBodyText('')
         }
       } catch {
-        setError('无法读取页面抓包记录（请点击「⟳ 重载目标页抓包」重新加载目标网页）')
+        setError('无法读取页面抓包记录，请点击右上角「重载网页抓包」重新加载目标网页')
       } finally {
         setLoading(false)
       }
@@ -504,7 +522,7 @@ export function XhrPickerWindow() {
       await new Promise((r) => setTimeout(r, 3000))
       await loadEntries(false)
     } catch {
-      setError('重载目标页失败，请手动刷新目标网页后再点「↻ 刷新列表」')
+      setError('重载目标页失败，请手动刷新目标网页后再点「刷新」')
     } finally {
       setReloading(false)
     }
@@ -537,8 +555,10 @@ export function XhrPickerWindow() {
     })
   }, [entries, filterKind, search])
 
-  const arrayCountTotal = useMemo(
-    () => entries.filter((e) => e.arrayCandidates.length > 0).length,
+  const arrayCountTotal = useMemo(() => entries.filter((e) => e.arrayCandidates.length > 0).length, [entries])
+
+  const totalCapturedBytes = useMemo(
+    () => entries.reduce((sum, e) => sum + (e.responseSize || 0), 0),
     [entries],
   )
 
@@ -561,6 +581,22 @@ export function XhrPickerWindow() {
     }
     return null
   }, [pickedPathKind, pickedJsonPath, inspectedLive, selectedEntry, detailJson])
+
+  const firstItemPreview = useMemo(() => {
+    if (pickedPathKind === 'array' && activeArrayCandidate && activeArrayCandidate.sampleItems.length > 0) {
+      const row = activeArrayCandidate.sampleItems[0]
+      const keys =
+        pickedFields.length > 0
+          ? pickedFields
+          : activeArrayCandidate.fields.slice(0, 2).map((f) => f.key)
+      return keys.map((k) => row[k]).filter(Boolean).join(' · ')
+    }
+    if (pickedPathKind === 'scalar' && pickedJsonPath && detailJson) {
+      const val = extractJsonPath(detailJson, pickedJsonPath)
+      if (val !== undefined && val !== null) return String(val)
+    }
+    return ''
+  }, [pickedPathKind, activeArrayCandidate, pickedFields, pickedJsonPath, detailJson])
 
   const handleToggleExpand = useCallback((keyPath: string) => {
     setExpanded((prev) => {
@@ -674,97 +710,123 @@ export function XhrPickerWindow() {
     }
   }, [detailJson, detailBodyText])
 
+  const pageHost = useMemo(() => formatHost(pageInfo.url), [pageInfo.url])
+
   return (
     <div className="xp-shell">
-      {/* Top DevTools-style Toolbar */}
+      {/* 1. Single-Row 48px Command Toolbar */}
       <header className="xp-topbar">
         <div className="xp-brand">
-          <strong>📡 接口抓包与字段选择器</strong>
-          {pageInfo.title && (
-            <span className="xp-page-pill" title={pageInfo.url}>
-              {pageInfo.title}
-            </span>
+          <span className="xp-brand-icon">
+            <RadarIcon size={13} />
+          </span>
+          <strong className="xp-brand-title">接口抓包与字段选择器</strong>
+          {(pageInfo.title || pageHost) && (
+            <>
+              <span className="sp-vsep" />
+              <span className="xp-page-pill" title={pageInfo.url}>
+                <span className="sp-diode green" />
+                <span>
+                  {pageInfo.title ? pageInfo.title.slice(0, 14) : ''}
+                  {pageInfo.title && pageHost ? ' · ' : ''}
+                  {pageHost}
+                </span>
+              </span>
+            </>
           )}
         </div>
-        <div className="xp-toolbar-controls">
-          <input
-            className="sp-input xp-search"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="过滤接口名、路径或返回内容文字（如输入审批标题/人名）…"
-          />
-          <div className="xp-filters">
+
+        <div className="xp-toolbar-center">
+          <div className="xp-search-wrap">
+            <span className="xp-search-icon">
+              <SearchIcon size={12} />
+            </span>
+            <input
+              ref={searchInputRef}
+              className="sp-input xp-search"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="按接口名、字段或网页内容文字搜索…"
+            />
+            <kbd className="xp-kbd">⌘F</kbd>
+          </div>
+
+          <div className="xp-filters" role="group" aria-label="请求筛选">
             {(
               [
-                ['all', `全部 (${entries.length})`],
-                ['array', `含数组 (${arrayCountTotal})`],
-                ['POST', 'POST'],
-                ['GET', 'GET'],
-              ] as Array<[FilterKind, string]>
-            ).map(([k, lbl]) => (
+                ['all', `全部 ${entries.length}`, ''],
+                ['array', `含数组 ${arrayCountTotal}`, ''],
+                ['POST', 'POST', 'is-post-lbl'],
+                ['GET', 'GET', 'is-get-lbl'],
+              ] as Array<[FilterKind, string, string]>
+            ).map(([k, lbl, cls]) => (
               <button
                 key={k}
                 type="button"
-                className={`xp-filter-btn ${filterKind === k ? 'is-active' : ''}`}
+                className={`xp-filter-btn ${cls}${filterKind === k ? ' is-active' : ''}`}
                 onClick={() => setFilterKind(k)}
               >
                 {lbl}
               </button>
             ))}
           </div>
+        </div>
+
+        <div className="xp-toolbar-actions">
           <button
             type="button"
             className="sp-btn sm"
             disabled={loading || reloading}
             onClick={() => void loadEntries(true)}
           >
-            {loading ? '读取中…' : '↻ 刷新'}
+            <RefreshIcon size={12} /> {loading ? '读取中…' : '刷新'}
           </button>
           <button
             type="button"
-            className="sp-btn primary sm"
+            className="sp-btn orange-soft sm"
             disabled={loading || reloading}
             onClick={() => void handleReloadTargetPage()}
           >
-            {reloading ? '重载抓包中…' : '⟳ 重载网页抓包'}
+            <BroadcastIcon size={12} /> {reloading ? '重载抓包中…' : '重载网页抓包'}
           </button>
           <button
             type="button"
-            className="sp-btn ghost sm"
+            className="sp-btn sm"
             title="清空当前抓包列表"
+            aria-label="清空当前抓包列表"
             onClick={() => void handleClearEntries()}
           >
-            🗑 清空
+            <TrashIcon size={12} />
           </button>
         </div>
       </header>
 
       {error && (
-        <div className="sp-banner err" style={{ margin: '8px 12px 0' }}>
+        <div className="sp-banner err" style={{ margin: '8px 14px 0' }}>
           {error}
         </div>
       )}
 
-      {/* Split Pane: Left Network List | Right DevTools JSON Tree & Field Picker */}
+      {/* 2. Dual Split Pane */}
       <div className="xp-split">
-        {/* Left List */}
+        {/* Left Network Request List (340px) */}
         <aside className="xp-list-pane">
           <div className="xp-list-head">
-            <span>名称（共 {filteredEntries.length} 条）</span>
-            <span>数据 / 时间</span>
+            <span>接口名称 ({filteredEntries.length})</span>
+            <span>结构 / 时间</span>
           </div>
           <div className="xp-list-scroll">
             {filteredEntries.length === 0 ? (
               <div className="xp-empty">
                 {entries.length === 0 ? (
                   <>
-                    <p>暂未抓到 JSON 接口。</p>
+                    <p style={{ margin: '0 0 6px', fontWeight: 600 }}>暂未抓到 JSON 接口</p>
                     <p className="sp-muted">
-                      点击右上角「⟳ 重载网页抓包」，或在原网页里点击翻页/切换标签触发接口后再点「↻ 刷新」。
+                      点击右上角「重载网页抓包」，或在原网页里点击翻页 / 切换标签触发接口后再点「刷新」。
                     </p>
                   </>
                 ) : (
-                  <p className="sp-muted">没有符合当前搜索/筛选条件的接口。</p>
+                  <p className="sp-muted">没有符合当前搜索或筛选条件的接口。</p>
                 )}
               </div>
             ) : (
@@ -791,10 +853,12 @@ export function XhrPickerWindow() {
                       <span className="xp-dir">{dir}</span>
                       <span className="xp-meta-right">
                         {topArr ? (
-                          <span className="xp-arr-badge">📋 {topArr.count}条</span>
+                          <span className="xp-arr-badge">{topArr.count} 条数组</span>
                         ) : entry.scalarCandidates.length > 0 ? (
-                          <span className="xp-scalar-badge">🔢 数值</span>
-                        ) : null}
+                          <span className="xp-scalar-badge">数值</span>
+                        ) : (
+                          <span>JSON 对象</span>
+                        )}
                         <span>{formatBytes(entry.responseSize)}</span>
                       </span>
                     </div>
@@ -803,36 +867,79 @@ export function XhrPickerWindow() {
               })
             )}
           </div>
+          <div className="xp-list-foot">
+            <span>抓取流量: {formatBytes(totalCapturedBytes)}</span>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+              <span className="sp-diode green" /> 自动拦截 XHR/Fetch
+            </span>
+          </div>
         </aside>
 
         {/* Right Detail Inspector */}
         <section className="xp-detail-pane">
           {!selectedEntry ? (
             <div className="xp-empty">
-              <p>请在左侧点击任意一条接口，右侧将像浏览器控制台一样展开完整 JSON 预览树。</p>
-              <p className="sp-muted">在 JSON 树上直接点「🎯 选此数组」或「+ 选此字段」即可自动回填规则。</p>
+              <p style={{ margin: '0 0 6px', fontWeight: 600 }}>请在左侧点击任意一条接口</p>
+              <p className="sp-muted">右侧将像 Chrome 控制台一样展开完整 JSON 预览树，直接点选数组与字段自动回填。</p>
             </div>
           ) : (
             <>
-              <div className="xp-detail-tabs">
-                {(
-                  [
-                    ['preview', '🌳 预览（JSON 树点选）'],
-                    ['fields', `☑ 快捷勾选字段${activeArrayCandidate ? ` (${activeArrayCandidate.fields.length})` : ''}`],
-                    ['payload', '📤 负载 (Payload)'],
-                    ['headers', '📋 标头 (Headers)'],
-                    ['raw', '📄 原始响应'],
-                  ] as Array<[DetailTab, string]>
-                ).map(([t, lbl]) => (
+              <div className="xp-detail-bar">
+                <div className="xp-detail-tabs" role="tablist" aria-label="响应检查面板">
                   <button
-                    key={t}
                     type="button"
-                    className={`xp-tab-btn ${detailTab === t ? 'is-active' : ''}`}
-                    onClick={() => setDetailTab(t)}
+                    role="tab"
+                    aria-selected={detailTab === 'preview'}
+                    className="xp-tab-btn"
+                    onClick={() => setDetailTab('preview')}
                   >
-                    {lbl}
+                    <TreeIcon size={12} /> 预览 (JSON 树点选)
                   </button>
-                ))}
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={detailTab === 'fields'}
+                    className="xp-tab-btn"
+                    onClick={() => setDetailTab('fields')}
+                  >
+                    <span>快捷勾选字段</span>
+                    {activeArrayCandidate && <span className="sp-count-box">{activeArrayCandidate.fields.length}</span>}
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={detailTab === 'payload'}
+                    className="xp-tab-btn"
+                    onClick={() => setDetailTab('payload')}
+                  >
+                    请求负载
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={detailTab === 'headers'}
+                    className="xp-tab-btn"
+                    onClick={() => setDetailTab('headers')}
+                  >
+                    请求标头
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={detailTab === 'raw'}
+                    className="xp-tab-btn"
+                    onClick={() => setDetailTab('raw')}
+                  >
+                    原始响应
+                  </button>
+                </div>
+
+                <div className="xp-status-pill">
+                  <span>状态码:</span>
+                  <span className={`xp-status-code${selectedEntry.status >= 400 ? ' is-err' : ''}`}>
+                    {selectedEntry.status || 200} {selectedEntry.status >= 200 && selectedEntry.status < 300 ? 'OK' : ''}
+                  </span>
+                </div>
               </div>
 
               <div className="xp-detail-body">
@@ -840,42 +947,59 @@ export function XhrPickerWindow() {
                   <>
                     <div className="xp-tree-bar">
                       <div className="xp-tree-jumps">
-                        <span className="sp-muted">候选数据区：</span>
-                        {(inspectedLive?.arrayCandidates || selectedEntry.arrayCandidates).map((c) => (
-                          <button
-                            key={c.path}
-                            type="button"
-                            className={`xp-jump-chip ${pickedPathKind === 'array' && pickedJsonPath === c.path ? 'is-active' : ''}`}
-                            onClick={() => handlePickArrayFromTree(c.path)}
-                          >
-                            📋 {c.path} ({c.count})
-                          </button>
-                        ))}
-                        {(inspectedLive?.scalarCandidates || selectedEntry.scalarCandidates).slice(0, 3).map((s) => (
-                          <button
-                            key={s.path}
-                            type="button"
-                            className={`xp-jump-chip ${pickedPathKind === 'scalar' && pickedJsonPath === s.path ? 'is-active' : ''}`}
-                            onClick={() => handlePickScalarFromTree(s.path, s.isNumeric)}
-                          >
-                            🔢 {s.path}={s.value.slice(0, 16)}
-                          </button>
-                        ))}
+                        <span className="sp-muted">候选数据区:</span>
+                        {(inspectedLive?.arrayCandidates || selectedEntry.arrayCandidates).map((c) => {
+                          const isAct = pickedPathKind === 'array' && pickedJsonPath === c.path
+                          const shortLabel = c.path.split('.').pop() || c.path
+                          return (
+                            <button
+                              key={c.path}
+                              type="button"
+                              className={`xp-jump-chip ${isAct ? 'is-active' : ''}`}
+                              title={c.path}
+                              onClick={() => handlePickArrayFromTree(c.path)}
+                            >
+                              {isAct && <span className="sp-diode orange" />}
+                              <span>
+                                {shortLabel} ({c.count}条)
+                              </span>
+                            </button>
+                          )
+                        })}
+                        {(inspectedLive?.scalarCandidates || selectedEntry.scalarCandidates).slice(0, 3).map((s) => {
+                          const isAct = pickedPathKind === 'scalar' && pickedJsonPath === s.path
+                          const shortLabel = s.path.split('.').pop() || s.path
+                          return (
+                            <button
+                              key={s.path}
+                              type="button"
+                              className={`xp-jump-chip ${isAct ? 'is-active' : ''}`}
+                              title={s.path}
+                              onClick={() => handlePickScalarFromTree(s.path, s.isNumeric)}
+                            >
+                              {isAct && <span className="sp-diode orange" />}
+                              <span>
+                                {shortLabel} = {s.value.slice(0, 14)}
+                              </span>
+                            </button>
+                          )
+                        })}
                       </div>
-                      <div className="sp-row" style={{ gap: 4, flexShrink: 0 }}>
+                      <div className="sp-row" style={{ gap: 8, flexShrink: 0 }}>
                         <button
                           type="button"
-                          className="sp-btn ghost sm"
+                          className="sp-flat-act"
                           onClick={() => setExpanded(computeDepthExpandPaths(detailJson, 4))}
                         >
                           展开 4 层
                         </button>
+                        <span className="sp-vsep" />
                         <button
                           type="button"
-                          className="sp-btn ghost sm"
+                          className="sp-flat-act"
                           onClick={() => setExpanded(new Set(['$root']))}
                         >
-                          全部折叠
+                          折叠全部
                         </button>
                       </div>
                     </div>
@@ -912,17 +1036,17 @@ export function XhrPickerWindow() {
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                     {!activeArrayCandidate ? (
                       <div className="xp-empty">
-                        <p>当前未选中数组路径（此接口可能是单个对象或数值）。</p>
-                        <p className="sp-muted">可切回「🌳 预览（JSON 树点选）」展开查看任意节点并点击「🎯 选此数组」或「🎯 监控此值」。</p>
+                        <p style={{ margin: '0 0 6px', fontWeight: 600 }}>当前未选中数组路径</p>
+                        <p className="sp-muted">切回「预览 (JSON 树点选)」展开节点并点击「选此数组」或「监控此值」。</p>
                       </div>
                     ) : (
                       <>
                         <div className="sp-row-between">
-                          <strong style={{ fontSize: 12.5 }}>
-                            数组路径：{activeArrayCandidate.path}（共 {activeArrayCandidate.count} 条）— 勾选需要监控/推送的字段
+                          <strong style={{ fontSize: 13.5 }}>
+                            数组路径 <code className="sp-mono">{activeArrayCandidate.path}</code>（共 {activeArrayCandidate.count} 条）— 勾选需要监控推送的字段
                           </strong>
                           {pickedFields.length > 0 && (
-                            <button type="button" className="sp-btn ghost sm" onClick={() => setPickedFields([])}>
+                            <button type="button" className="sp-flat-act is-danger" onClick={() => setPickedFields([])}>
                               清空已选
                             </button>
                           )}
@@ -931,10 +1055,7 @@ export function XhrPickerWindow() {
                           {activeArrayCandidate.fields.map((f) => {
                             const checked = pickedFields.includes(f.key)
                             return (
-                              <label
-                                key={f.key}
-                                className={`sp-xhr-field-chip ${checked ? 'is-checked' : ''}`}
-                              >
+                              <label key={f.key} className={`sp-xhr-field-chip ${checked ? 'is-checked' : ''}`}>
                                 <input
                                   type="checkbox"
                                   checked={checked}
@@ -946,7 +1067,7 @@ export function XhrPickerWindow() {
                                 />
                                 <div style={{ minWidth: 0, flex: 1 }}>
                                   <div className="sp-row" style={{ gap: 5 }}>
-                                    <strong>{f.key}</strong>
+                                    <strong className="sp-mono">{f.key}</strong>
                                     {f.isPrimary && <span className="sp-pill orange">推荐</span>}
                                   </div>
                                   <div
@@ -962,7 +1083,7 @@ export function XhrPickerWindow() {
                           })}
                         </div>
                         <div className="sp-xhr-preview">
-                          <strong>实时摘要预览（发生新增时会按以下内容对比并通知）：</strong>
+                          <strong>实时摘要预览（新增条目对比与推送格式）：</strong>
                           {activeArrayCandidate.sampleItems.slice(0, 6).map((row, i) => {
                             const keys =
                               pickedFields.length > 0
@@ -984,11 +1105,11 @@ export function XhrPickerWindow() {
                 {detailTab === 'payload' && (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                     <div className="sp-action-box">
-                      <strong style={{ fontSize: 12 }}>请求地址（含 Query 参数）</strong>
+                      <strong style={{ fontSize: 13 }}>请求地址（含 Query 参数）</strong>
                       <div className="sp-xhr-url">{selectedEntry.url}</div>
                     </div>
                     <div className="sp-action-box">
-                      <strong style={{ fontSize: 12 }}>请求体（Request Body / GraphQL 负载）</strong>
+                      <strong style={{ fontSize: 13 }}>请求体（Request Body / GraphQL 负载）</strong>
                       <pre className="sp-xhr-raw" style={{ maxHeight: 420 }}>
                         {prettyPayload || '(无请求体 — GET 请求或空 Body)'}
                       </pre>
@@ -998,19 +1119,31 @@ export function XhrPickerWindow() {
 
                 {detailTab === 'headers' && (
                   <div className="sp-action-box" style={{ gap: 6 }}>
-                    <strong style={{ fontSize: 12 }}>常规信息</strong>
-                    <div className="xp-kv"><span>请求 URL：</span><code>{selectedEntry.url}</code></div>
-                    <div className="xp-kv"><span>请求方法：</span><code>{selectedEntry.method}</code></div>
-                    <div className="xp-kv"><span>状态代码：</span><code>{selectedEntry.status}</code></div>
-                    <div className="xp-kv"><span>智能匹配规则：</span><code>{buildSmartXhrUrlPattern(selectedEntry.url)}</code></div>
+                    <strong style={{ fontSize: 13 }}>常规信息</strong>
+                    <div className="xp-kv">
+                      <span>请求 URL</span>
+                      <code>{selectedEntry.url}</code>
+                    </div>
+                    <div className="xp-kv">
+                      <span>请求方法</span>
+                      <code>{selectedEntry.method}</code>
+                    </div>
+                    <div className="xp-kv">
+                      <span>状态代码</span>
+                      <code>{selectedEntry.status}</code>
+                    </div>
+                    <div className="xp-kv">
+                      <span>智能匹配规则</span>
+                      <code>{buildSmartXhrUrlPattern(selectedEntry.url)}</code>
+                    </div>
                     <div className="sp-divider" />
-                    <strong style={{ fontSize: 12 }}>已录制的请求头（回放时自动携带）</strong>
+                    <strong style={{ fontSize: 13 }}>已录制的请求头（回放时自动携带）</strong>
                     {Object.entries(selectedEntry.requestHeaders || {}).length === 0 ? (
                       <span className="sp-muted">（使用浏览器默认 Cookie 与 Origin）</span>
                     ) : (
                       Object.entries(selectedEntry.requestHeaders || {}).map(([k, v]) => (
                         <div key={k} className="xp-kv">
-                          <span>{k}:</span>
+                          <span>{k}</span>
                           <code>{v}</code>
                         </div>
                       ))
@@ -1029,41 +1162,43 @@ export function XhrPickerWindow() {
         </section>
       </div>
 
-      {/* Sticky Bottom Selection Summary & Confirm Bar */}
+      {/* 3. Sticky 54px Confirmation Dock */}
       <footer className="xp-footer">
         <div className="xp-footer-summary">
           <div className="xp-footer-field">
             <span className="sp-muted">JSON 路径</span>
             <input
-              className="sp-input"
-              style={{ width: 260, padding: '4px 8px' }}
+              className="sp-input xp-path-input"
               value={pickedJsonPath}
               onChange={(e) => setPickedJsonPath(e.target.value)}
               placeholder="点击上方 JSON 树节点自动填入"
             />
           </div>
           {pickedPathKind === 'array' && (
-            <div className="xp-footer-field" style={{ flex: 1, minWidth: 0 }}>
-              <span className="sp-muted">已选字段</span>
-              <div className="xp-chip-row">
-                {pickedFields.length === 0 ? (
-                  <span className="sp-muted">（在 JSON 树中点「+ 选此字段」勾选）</span>
-                ) : (
-                  pickedFields.map((f) => (
-                    <span key={f} className="sp-pill green" style={{ gap: 4 }}>
-                      {f}
-                      <button
-                        type="button"
-                        className="xp-chip-x"
-                        onClick={() => setPickedFields((prev) => prev.filter((x) => x !== f))}
-                      >
-                        ×
-                      </button>
-                    </span>
-                  ))
-                )}
-              </div>
+            <div className="xp-chip-row">
+              {pickedFields.map((f) => (
+                <span key={f} className="sp-pill green">
+                  <span>{f}</span>
+                  <button
+                    type="button"
+                    className="xp-chip-x"
+                    aria-label={`移除字段 ${f}`}
+                    onClick={() => setPickedFields((prev) => prev.filter((x) => x !== f))}
+                  >
+                    ×
+                  </button>
+                </span>
+              ))}
             </div>
+          )}
+          {firstItemPreview && (
+            <>
+              <span className="sp-vsep" />
+              <div className="xp-live-preview" title={firstItemPreview}>
+                <span>首条预览:</span>
+                <strong>{firstItemPreview}</strong>
+              </div>
+            </>
           )}
         </div>
         <div className="sp-row" style={{ flexShrink: 0 }}>
@@ -1076,7 +1211,7 @@ export function XhrPickerWindow() {
             disabled={!selectedEntry}
             onClick={() => void handleConfirm()}
           >
-            ✓ 确认并回填到监控规则
+            <CheckIcon size={12} /> 确认并回填到监控规则
           </button>
         </div>
       </footer>

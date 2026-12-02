@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { fetchAstrorderTargets, pingAstrorder, requestAIPlan } from '../shared/client'
 import { createEmptyRule, RULE_PRESETS } from '../shared/presets'
 import {
@@ -25,6 +25,17 @@ import type {
   RuleState,
   WatchRule,
 } from '../shared/types'
+import {
+  BroadcastIcon,
+  CrosshairIcon,
+  ExternalLinkIcon,
+  GearIcon,
+  PlayIcon,
+  PlusIcon,
+  RadarIcon,
+  SendIcon,
+  SparklesIcon,
+} from './icons'
 import { RuleEditor } from './RuleEditor'
 import { ScrapePanel } from './ScrapePanel'
 
@@ -49,6 +60,15 @@ function fmtTime(ts?: number | string): string {
   return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
 }
 
+function formatEndpointHost(url: string): string {
+  try {
+    const u = new URL(url)
+    return u.host || url
+  } catch {
+    return url || '127.0.0.1:30001'
+  }
+}
+
 export function App() {
   const [tab, setTab] = useState<TabId>('rules')
   const [settings, setSettings] = useState<ExtensionSettings>(DEFAULT_SETTINGS)
@@ -60,6 +80,7 @@ export function App() {
   const [banner, setBanner] = useState<{ kind: 'info' | 'ok' | 'err'; text: string } | null>(null)
 
   const [editingRule, setEditingRule] = useState<WatchRule | null>(null)
+  const [autoOpenXhrOnEdit, setAutoOpenXhrOnEdit] = useState(false)
   const [pickedElement, setPickedElement] = useState<PickedElementResult | null>(null)
   const [pickerTabId, setPickerTabId] = useState<number | null>(null)
   const [pickerPurpose, setPickerPurpose] = useState<PickPurpose>('rule')
@@ -114,7 +135,9 @@ export function App() {
         const freshTargets = await fetchAstrorderTargets(s)
         setTargets(freshTargets)
         await saveCachedTargets(freshTargets)
-        const sentinelBot = (freshTargets.bots || []).find((b) => b.slug === 'web-sentinel' || b.id === 'plugin-bot-web-sentinel')
+        const sentinelBot = (freshTargets.bots || []).find(
+          (b) => b.slug === 'web-sentinel' || b.id === 'plugin-bot-web-sentinel',
+        )
         if (sentinelBot) {
           setClipBot((prev) => prev || s.defaultClipBot || sentinelBot.slug || sentinelBot.id)
         }
@@ -159,19 +182,23 @@ export function App() {
           flash('ok', msg)
         } else {
           setTab('rules')
-          setEditingRule((cur) => cur || createEmptyRule({
-            name: `${picked.pageTitle.slice(0, 20)} 监控`,
-            urlPattern: picked.pageUrl.split('#')[0],
-            targetUrl: picked.pageUrl,
-            captureMode: picked.isListMode ? 'list' : 'dom',
-            selector: picked.selector,
-            itemSelector: picked.itemSelector,
-            conditionType: picked.isLikelyNumericCounter
-              ? 'number_increased'
-              : picked.isListMode
-                ? 'list_added'
-                : 'any_change',
-          }))
+          setAutoOpenXhrOnEdit(false)
+          setEditingRule((cur) =>
+            cur ||
+            createEmptyRule({
+              name: `${picked.pageTitle.slice(0, 20)} 监控`,
+              urlPattern: picked.pageUrl.split('#')[0],
+              targetUrl: picked.pageUrl,
+              captureMode: picked.isListMode ? 'list' : 'dom',
+              selector: picked.selector,
+              itemSelector: picked.itemSelector,
+              conditionType: picked.isLikelyNumericCounter
+                ? 'number_increased'
+                : picked.isListMode
+                  ? 'list_added'
+                  : 'any_change',
+            }),
+          )
           flash('ok', `已圈选目标（匹配 ${picked.matchedCount} 项），请完善条件后保存`)
         }
       }
@@ -189,7 +216,7 @@ export function App() {
     }
   }, [hydrateAll, flash])
 
-  // Forward keyboard shortcuts from Side Panel straight to the webpage picker even before user clicks the page!
+  // Forward keyboard shortcuts from Side Panel straight to the webpage picker
   useEffect(() => {
     if (pickerTabId === null) return
     const sendKey = (key: string) => {
@@ -218,6 +245,8 @@ export function App() {
   }, [pickerTabId])
 
   const getActiveTab = async (): Promise<chrome.tabs.Tab | undefined> => {
+    const cur = await chrome.tabs.query({ active: true, currentWindow: true })
+    if (cur[0]) return cur[0]
     const [activeTab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true })
     return activeTab
   }
@@ -277,6 +306,26 @@ export function App() {
     }
   }
 
+  const handleQuickWideXhrCapture = async () => {
+    const activeTab = await getActiveTab()
+    const activeUrl = activeTab?.url && /^https?:\/\//i.test(activeTab.url) ? activeTab.url : ''
+    const title = activeTab?.title ? `${activeTab.title.slice(0, 16)} 接口监听` : 'SPA 接口 JSON 监听'
+    const draft = createEmptyRule({
+      name: title,
+      urlPattern: activeUrl ? activeUrl.split('#')[0] : '',
+      targetUrl: activeUrl,
+      captureMode: 'xhr',
+      conditionType: 'list_added',
+      scheduleEnabled: true,
+      scheduleIntervalMin: 5,
+    })
+    if (settings.defaultClipSessionKey) {
+      draft.actions.astrorderAgent.sessionKey = settings.defaultClipSessionKey
+    }
+    setAutoOpenXhrOnEdit(true)
+    setEditingRule(draft)
+  }
+
   const handleNewFromPreset = async (presetId: string) => {
     const preset = RULE_PRESETS.find((p) => p.id === presetId)
     if (!preset) return
@@ -286,6 +335,7 @@ export function App() {
     if (settings.defaultClipSessionKey) {
       draft.actions.astrorderAgent.sessionKey = settings.defaultClipSessionKey
     }
+    setAutoOpenXhrOnEdit(false)
     setEditingRule(draft)
   }
 
@@ -293,6 +343,7 @@ export function App() {
     const next = await upsertRule(rule)
     setRules(next)
     setEditingRule(null)
+    setAutoOpenXhrOnEdit(false)
     flash('ok', `已保存规则「${rule.name}」`)
   }
 
@@ -449,7 +500,7 @@ export function App() {
     const goal = monitorAiGoal.trim() || '监控当前页面的待审批列表或主要列表，有新增条目时立即提醒我'
     setMonitorAiBusy(true)
     try {
-      const [activeTab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true })
+      const activeTab = await getActiveTab()
       if (!activeTab?.id || !activeTab.url || !/^https?:\/\//i.test(activeTab.url)) {
         flash('err', '请先切到要监控的普通网页（http/https）')
         return
@@ -490,17 +541,18 @@ export function App() {
         rule.actions.astrorderAgent.mode = 'bot'
         rule.actions.astrorderAgent.bot = sentinelBot.slug || sentinelBot.id
       }
+      setAutoOpenXhrOnEdit(false)
       setEditingRule(rule)
       if (plan.item_selector) {
         void chrome.tabs
           .sendMessage(activeTab.id, {
             type: 'SENTINEL_PREVIEW_HIGHLIGHT',
             itemSelector: plan.item_selector,
-            message: `✨ AI 已锁定监控区域并高亮预览，确认后点击保存规则！`,
+            message: 'AI 已锁定监控区域并高亮预览，确认后点击保存规则',
           })
           .catch(() => {})
       }
-      flash('ok', `${plan.used_llm ? '✨ AI 副驾驶' : '⚡ 智能嗅探'}已配好监控：${plan.explanation}`)
+      flash('ok', `${plan.used_llm ? 'AI 副驾驶' : '智能嗅探'}已配好监控：${plan.explanation}`)
     } catch (err) {
       flash('err', `AI 配置监控失败：${err instanceof Error ? err.message : String(err)}`)
     } finally {
@@ -508,69 +560,100 @@ export function App() {
     }
   }
 
+  const endpointHost = useMemo(() => formatEndpointHost(settings.serverUrl), [settings.serverUrl])
+
   return (
     <div className="sp-shell">
+      {/* 1. Compact Machined Header (44px) + Segmented Tab Bar */}
       <header className="sp-topbar">
-        <div className="sp-brand-row">
-          <div className="sp-brand">
-            <img src="../icons/icon-48.png" alt="" />
-            <span className="sp-brand-title">星序网页哨兵</span>
+        <div className="sp-brand-bar">
+          <div className="sp-brand-left">
+            <span className="sp-brand-mark">
+              <RadarIcon size={13} />
+            </span>
+            <span className="sp-brand-title">星序哨兵</span>
+            <span className="sp-ver-tag">v2.1.1</span>
+            <span className="sp-vsep" />
+            <span className={`sp-conn-inline${connected ? ' ok' : ''}`}>
+              <span className={`sp-diode ${connected ? 'green' : 'amber'}`} />
+              {connected ? '已就绪' : '待配对'}
+            </span>
           </div>
-          <span className={`sp-conn-pill${connected ? ' ok' : ''}`}>
-            <span className="sp-dot" />
-            {connected ? '已连星序' : '未配对'}
-          </span>
-        </div>
 
-        <nav className="sp-nav" role="tablist">
           <button
             type="button"
-            className={`sp-nav-btn${tab === 'rules' ? ' active' : ''}`}
-            onClick={() => setTab('rules')}
-          >
-            监控
-            {rules.length > 0 && <span className="sp-badge">{rules.length}</span>}
-          </button>
-          <button
-            type="button"
-            className={`sp-nav-btn${tab === 'scrape' ? ' active' : ''}`}
-            onClick={() => setTab('scrape')}
-          >
-            采集
-          </button>
-          <button
-            type="button"
-            className={`sp-nav-btn${tab === 'logs' ? ' active' : ''}`}
-            onClick={() => {
-              setTab('logs')
-              void chrome.runtime.sendMessage({ type: 'SENTINEL_CLEAR_BADGE' }).catch(() => {})
-            }}
-          >
-            记录
-            {logs.length > 0 && <span className="sp-badge">{logs.length}</span>}
-          </button>
-          <button
-            type="button"
-            className={`sp-nav-btn${tab === 'clip' ? ' active' : ''}`}
-            onClick={() => setTab('clip')}
-          >
-            投喂
-          </button>
-          <button
-            type="button"
-            className={`sp-nav-btn${tab === 'settings' ? ' active' : ''}`}
+            className={`sp-icon-btn${tab === 'settings' ? ' is-active' : ''}`}
+            title="连接与偏好设置"
+            aria-label="连接与偏好设置"
             onClick={() => setTab('settings')}
           >
-            设置
+            <GearIcon size={14} />
           </button>
-        </nav>
+        </div>
+
+        <div className="sp-nav-wrap">
+          <nav className="sp-nav" role="tablist" aria-label="扩展功能导航">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === 'rules'}
+              className="sp-nav-btn"
+              onClick={() => setTab('rules')}
+            >
+              <span>监控</span>
+              {rules.length > 0 && <span className="sp-badge">{rules.length}</span>}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === 'scrape'}
+              className="sp-nav-btn"
+              onClick={() => setTab('scrape')}
+            >
+              <span>采集</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === 'logs'}
+              className="sp-nav-btn"
+              onClick={() => {
+                setTab('logs')
+                void chrome.runtime.sendMessage({ type: 'SENTINEL_CLEAR_BADGE' }).catch(() => {})
+              }}
+            >
+              <span>记录</span>
+              {logs.length > 0 && <span className="sp-badge">{logs.length}</span>}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === 'clip'}
+              className="sp-nav-btn"
+              onClick={() => setTab('clip')}
+            >
+              <span>投喂</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === 'settings'}
+              className="sp-nav-btn"
+              onClick={() => setTab('settings')}
+            >
+              <span>设置</span>
+            </button>
+          </nav>
+        </div>
       </header>
 
       <main className="sp-body">
         {pickerTabId !== null && (
           <div className="sp-card sp-checkpoint-banner">
             <div className="sp-row-between">
-              <strong style={{ fontSize: 12 }}>🎯 正在圈选网页元素（键盘直通生效）</strong>
+              <strong className="sp-section-title">
+                <CrosshairIcon size={13} /> 正在圈选网页元素（键盘直通生效）
+              </strong>
               <button
                 type="button"
                 className="sp-btn ghost sm"
@@ -583,7 +666,7 @@ export function App() {
               </button>
             </div>
             <p className="sp-muted">
-              在网页中<strong>单击锁定</strong>（锁定后鼠标可自由操作贴边绿条，不再漂移），<strong>双击</strong>直接确认；也可直接点下方遥控微调：
+              在网页中<strong>单击锁定</strong>，<strong>双击</strong>直接确认；也可用下方微调键：
             </p>
             <div className="sp-row">
               <button
@@ -606,7 +689,7 @@ export function App() {
                   className="sp-btn sm"
                   onClick={() => void chrome.tabs.sendMessage(pickerTabId, { type: 'SENTINEL_PICKER_KEY', key: 'l' }).catch(() => {})}
                 >
-                  切单/列表 (L)
+                  单/列表 (L)
                 </button>
               )}
               <button
@@ -614,14 +697,14 @@ export function App() {
                 className="sp-btn sm"
                 onClick={() => void chrome.tabs.sendMessage(pickerTabId, { type: 'SENTINEL_PICKER_KEY', key: ' ' }).catch(() => {})}
               >
-                锁定/解锁 (空格)
+                锁定 (空格)
               </button>
               <button
                 type="button"
                 className="sp-btn accent sm"
                 onClick={() => void chrome.tabs.sendMessage(pickerTabId, { type: 'SENTINEL_PICKER_KEY', key: 'Enter' }).catch(() => {})}
               >
-                ✓ 确认选中
+                确认选中
               </button>
             </div>
           </div>
@@ -633,94 +716,99 @@ export function App() {
           </div>
         )}
 
-        {/* TAB 1: RULES */}
+        {/* TAB 1: WATCH RULES */}
         {tab === 'rules' && (
           editingRule ? (
             <RuleEditor
               initialRule={editingRule}
+              autoOpenXhrPicker={autoOpenXhrOnEdit}
               targets={targets}
               pickedElement={pickedElement}
               onClearPicked={() => setPickedElement(null)}
               onStartPicker={(listMode) => void handleStartPicker(listMode)}
               onSave={handleSaveRule}
-              onCancel={() => setEditingRule(null)}
+              onCancel={() => {
+                setEditingRule(null)
+                setAutoOpenXhrOnEdit(false)
+              }}
             />
           ) : (
             <>
-              {/* AI 1-Sentence Monitor Copilot */}
-              <div className="sp-card sp-ai-card">
-                <div className="sp-row-between">
-                  <strong style={{ fontSize: 12.5 }}>✨ AI 一句话配监控</strong>
-                  <span className="sp-pill blue">小白零门槛</span>
-                </div>
-                <div className="sp-row">
+              {/* Primary Quick-Action Dock (Astrorder Violet 2px Top Hairline) */}
+              <section className="sp-card sp-ai-card">
+                <div className="sp-input-wrap">
                   <input
                     className="sp-input"
-                    style={{ flex: 1 }}
+                    style={{ paddingRight: 44 }}
                     value={monitorAiGoal}
                     onChange={(e) => setMonitorAiGoal(e.target.value)}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' && !monitorAiBusy) void handleAIPlanMonitor()
                     }}
-                    placeholder="如：盯紧这个 OA 待审批列表，有新增就发灵动岛通知"
+                    placeholder="说一句话，AI 帮配监控或审批提醒…"
                   />
+                  <span className="sp-input-kbd">↵ 回车</span>
+                </div>
+
+                <div className="sp-dock-grid">
                   <button
                     type="button"
                     className="sp-btn accent sm"
+                    onClick={() => void handleStartPicker(true)}
+                  >
+                    <CrosshairIcon size={12} /> 圈选网页
+                  </button>
+                  <button
+                    type="button"
+                    className="sp-btn sm"
+                    onClick={() => void handleQuickWideXhrCapture()}
+                    title="弹出 1160×740 宽屏 DevTools 接口抓包器，查看完整 JSON 树并勾选字段"
+                  >
+                    <BroadcastIcon size={12} /> 宽屏抓包
+                  </button>
+                  <button
+                    type="button"
+                    className="sp-btn violet sm"
                     disabled={monitorAiBusy}
                     onClick={() => void handleAIPlanMonitor()}
                   >
-                    {monitorAiBusy ? '规划中…' : '✨ 配好'}
+                    <SparklesIcon size={12} /> {monitorAiBusy ? '规划中…' : 'AI 一键配'}
                   </button>
                 </div>
-              </div>
+              </section>
 
-              {/* Quick Actions */}
-              <div className="sp-card">
-                <div className="sp-row-between">
-                  <strong style={{ fontSize: 12.5 }}>一键创建监控</strong>
-                  <div className="sp-row">
-                    <button
-                      type="button"
-                      className="sp-btn accent sm"
-                      onClick={() => void handleStartPicker(true)}
-                    >
-                      🎯 圈选当前网页
-                    </button>
-                    <button
-                      type="button"
-                      className="sp-btn sm"
-                      onClick={() => setEditingRule(createEmptyRule())}
-                    >
-                      + 空白规则
-                    </button>
-                  </div>
+              {/* Watch Rule List Header */}
+              <div className="sp-section-head">
+                <div className="sp-section-label">
+                  <span>监控规则</span>
+                  <span className="sp-count-box">{rules.length}</span>
                 </div>
-                <div className="sp-preset-grid">
-                  {RULE_PRESETS.map((preset) => (
-                    <button
-                      key={preset.id}
-                      type="button"
-                      className="sp-preset-card"
-                      onClick={() => void handleNewFromPreset(preset.id)}
-                    >
-                      <span className="sp-preset-tag">{preset.badge}</span>
-                      <span className="sp-preset-title">{preset.title}</span>
-                      <span className="sp-preset-desc">{preset.description}</span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {/* Rule List */}
-              <div className="sp-row-between">
-                <strong style={{ fontSize: 12.5 }}>已配置的哨兵规则（{rules.length}）</strong>
-                <div className="sp-row">
-                  <button type="button" className="sp-btn ghost sm" onClick={handleExportRules} disabled={rules.length === 0}>
-                    导出 JSON
+                <div className="sp-row" style={{ gap: 6 }}>
+                  <button
+                    type="button"
+                    className="sp-flat-act is-primary"
+                    onClick={() => {
+                      setAutoOpenXhrOnEdit(false)
+                      setEditingRule(createEmptyRule())
+                    }}
+                  >
+                    <PlusIcon size={11} /> 新建
                   </button>
-                  <button type="button" className="sp-btn ghost sm" onClick={() => importInputRef.current?.click()}>
-                    导入 JSON
+                  <span className="sp-vsep" />
+                  <button
+                    type="button"
+                    className="sp-flat-act"
+                    onClick={handleExportRules}
+                    disabled={rules.length === 0}
+                  >
+                    导出
+                  </button>
+                  <button
+                    type="button"
+                    className="sp-flat-act"
+                    onClick={() => importInputRef.current?.click()}
+                  >
+                    导入
                   </button>
                   <input
                     ref={importInputRef}
@@ -737,109 +825,161 @@ export function App() {
 
               {rules.length === 0 ? (
                 <div className="sp-card">
-                  <p className="sp-muted" style={{ textAlign: 'center', padding: '12px 0' }}>
-                    还没有监控规则。打开你的公司 OA 待审批页，点击上方「🎯 圈选当前网页」或选一个模板即可 10 秒建好！
+                  <p className="sp-muted" style={{ textAlign: 'center', padding: '10px 4px' }}>
+                    还没有监控规则。打开目标 OA 或业务页面，点上方「圈选网页」「宽屏抓包」或选用下方场景模板即可 10 秒建好。
                   </p>
                 </div>
               ) : (
                 rules.map((rule) => {
                   const st = states[rule.id]
                   const isAuth = st?.lastStatus === 'auth_expired'
+                  const isErr = st?.lastStatus === 'error'
+                  const modeTag =
+                    rule.captureMode === 'xhr'
+                      ? st?.lastXhrRequest
+                        ? `${st.lastXhrRequest.method} · 录制接口`
+                        : `${rule.xhrMethod === 'ANY' ? 'XHR' : rule.xhrMethod} · 接口 JSON`
+                      : rule.captureMode === 'list'
+                        ? 'DOM Diff'
+                        : 'DOM 元素'
+                  const condLabel = CONDITION_LABELS[rule.conditionType] || rule.conditionType
+                  const schedulePart = rule.scheduleEnabled ? ` · 每${rule.scheduleIntervalMin}分巡检` : ''
+                  const rightMeta = rule.autoRefreshEnabled
+                    ? `${rule.autoRefreshIntervalMin || 10}分刷新`
+                    : rule.captureMode === 'xhr'
+                      ? '接口监听'
+                      : '实时监听'
+                  const diodeTone = !rule.enabled
+                    ? ''
+                    : isAuth || isErr
+                      ? 'amber'
+                      : 'green'
+
                   return (
-                    <div key={rule.id} className={`sp-rule-card${isAuth ? ' auth-alert' : ''}`}>
+                    <article
+                      key={rule.id}
+                      className={`sp-rule-card${isAuth ? ' auth-alert' : isErr ? ' is-warn' : ''}`}
+                    >
                       <div className="sp-rule-head">
-                        <span className="sp-rule-name">{rule.name}</span>
-                        <label className="sp-switch">
+                        <div className="sp-rule-title-wrap">
+                          <span className={`sp-diode ${diodeTone}`} />
+                          <span className="sp-rule-name" title={rule.name}>
+                            {rule.name}
+                          </span>
+                        </div>
+                        <label className="sp-toggle" title={rule.enabled ? '规则已开启（点击暂停）' : '规则已暂停（点击开启）'}>
                           <input
                             type="checkbox"
                             checked={rule.enabled}
                             onChange={() => void handleToggleRule(rule)}
                           />
-                          <span>{rule.enabled ? '开启' : '暂停'}</span>
+                          <span className="sp-toggle-track" />
                         </label>
                       </div>
 
-                      <div className="sp-pills">
-                        <span className="sp-pill blue">
-                          {rule.captureMode === 'list' ? '列表 Diff' : rule.captureMode === 'xhr' ? '接口 JSON' : 'DOM 元素'}
+                      {/* Single Recessed Monospace Telemetry Strip */}
+                      <div className="sp-rule-strip">
+                        <span className="sp-rule-strip-left">
+                          <strong>{modeTag}</strong> · {condLabel}
+                          {schedulePart}
                         </span>
-                        <span className="sp-pill">
-                          {CONDITION_LABELS[rule.conditionType] || rule.conditionType}
+                        <span className={`sp-rule-strip-right${rule.autoRefreshEnabled ? ' is-amber' : ''}`}>
+                          {rightMeta}
                         </span>
-                        {rule.scheduleEnabled && (
-                          <span className="sp-pill">每 {rule.scheduleIntervalMin} 分巡检</span>
-                        )}
-                        {rule.autoRefreshEnabled && (
-                          <span className="sp-pill">每 {rule.autoRefreshIntervalMin || 10} 分刷新</span>
-                        )}
-                        {rule.captureMode === 'xhr' && st?.lastXhrRequest && (
-                          <span
-                            className="sp-pill green"
-                            title={`已自动录制真实接口参数：${st.lastXhrRequest.method} ${st.lastXhrRequest.url}`}
-                          >
-                            已录 {st.lastXhrRequest.method}
-                          </span>
-                        )}
-                        {isAuth ? (
-                          <span className="sp-pill orange">登录态已过期</span>
-                        ) : st?.lastStatus === 'error' ? (
-                          <span className="sp-pill danger">异常</span>
-                        ) : (
-                          <span className="sp-pill green">触发 {st?.triggerCount || 0} 次</span>
-                        )}
                       </div>
 
-                      <div className="sp-rule-meta" title={st?.lastText || rule.urlPattern}>
-                        {st?.lastItems && st.lastItems.length > 1
-                          ? `当前 ${st.lastItems.length} 项`
-                          : st?.lastText
-                            ? `当前值：${st.lastText.slice(0, 28)}`
-                            : rule.urlPattern || '任意页面'}
-                        {' · '}上次检测：{fmtTime(st?.lastCheckedAt)}
-                        {rule.autoRefreshEnabled && st?.lastRefreshedAt
-                          ? ` · 上次刷新：${fmtTime(st.lastRefreshedAt)}`
-                          : ''}
+                      {/* Compact Reading Row */}
+                      <div className="sp-rule-reading" title={st?.lastText || rule.urlPattern}>
+                        <span className="sp-rule-reading-left">
+                          {st?.lastItems && st.lastItems.length > 0 ? (
+                            <>
+                              当前 <strong>{st.lastItems.length}</strong> 项
+                            </>
+                          ) : st?.lastText ? (
+                            <>值 {st.lastText.slice(0, 18)}</>
+                          ) : (
+                            rule.urlPattern || '任意页面'
+                          )}
+                          {' · '}
+                          {fmtTime(st?.lastCheckedAt)}
+                        </span>
+                        {isAuth ? (
+                          <span className="sp-rule-reading-right err">登录态过期</span>
+                        ) : isErr ? (
+                          <span className="sp-rule-reading-right warn">检测异常</span>
+                        ) : (
+                          <span className="sp-rule-reading-right ok">触发 {st?.triggerCount || 0} 次</span>
+                        )}
                       </div>
 
                       {st?.lastError && (
-                        <div className="sp-muted" style={{ color: 'var(--accent)' }}>
+                        <div className="sp-rule-error">
                           {st.lastError}
                         </div>
                       )}
 
-                      <div className="sp-row">
+                      {/* Flat Hairline Footer */}
+                      <div className="sp-rule-foot">
                         <button
                           type="button"
-                          className="sp-btn sm"
+                          className="sp-flat-act is-primary"
                           disabled={runningRuleId === rule.id}
                           onClick={() => void handleRunRuleNow(rule.id)}
                         >
+                          <PlayIcon size={10} />
                           {runningRuleId === rule.id ? '检测中…' : '立即检测'}
                         </button>
-                        <button
-                          type="button"
-                          className="sp-btn sm"
-                          onClick={() => setEditingRule(rule)}
-                        >
-                          编辑
-                        </button>
-                        <button
-                          type="button"
-                          className="sp-btn danger sm"
-                          onClick={() => void handleDeleteRule(rule.id)}
-                        >
-                          删除
-                        </button>
+                        <div className="sp-row" style={{ gap: 8 }}>
+                          <button
+                            type="button"
+                            className="sp-flat-act"
+                            onClick={() => {
+                              setAutoOpenXhrOnEdit(false)
+                              setEditingRule(rule)
+                            }}
+                          >
+                            编辑
+                          </button>
+                          <button
+                            type="button"
+                            className="sp-flat-act is-danger"
+                            onClick={() => void handleDeleteRule(rule.id)}
+                          >
+                            删除
+                          </button>
+                        </div>
                       </div>
-                    </div>
+                    </article>
                   )
                 })
               )}
+
+              {/* Compact Quick Preset Templates */}
+              <details className="sp-preset-disclosure" open={rules.length === 0}>
+                <summary>
+                  <span>场景快速模板（{RULE_PRESETS.length}）</span>
+                  <span style={{ fontSize: 12, color: 'var(--muted)' }}>OA · 价格 · 接口</span>
+                </summary>
+                <div className="sp-preset-grid">
+                  {RULE_PRESETS.map((preset) => (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      className="sp-preset-card"
+                      onClick={() => void handleNewFromPreset(preset.id)}
+                    >
+                      <span className="sp-preset-tag">{preset.badge}</span>
+                      <span className="sp-preset-title">{preset.title}</span>
+                      <span className="sp-preset-desc">{preset.description}</span>
+                    </button>
+                  ))}
+                </div>
+              </details>
             </>
           )
         )}
 
-        {/* TAB 2: SCRAPE (STRUCTURED MULTI-PAGE DATA HARVEST) */}
+        {/* TAB 2: SCRAPE */}
         {tab === 'scrape' && (
           <ScrapePanel
             settings={settings}
@@ -860,12 +1000,15 @@ export function App() {
         {/* TAB 3: LOGS */}
         {tab === 'logs' && (
           <>
-            <div className="sp-row-between">
-              <strong style={{ fontSize: 12.5 }}>变更与触发日志（{logs.length}）</strong>
+            <div className="sp-section-head">
+              <div className="sp-section-label">
+                <span>变更与触发日志</span>
+                <span className="sp-count-box">{logs.length}</span>
+              </div>
               {logs.length > 0 && (
                 <button
                   type="button"
-                  className="sp-btn danger sm"
+                  className="sp-flat-act is-danger"
                   onClick={async () => {
                     await clearLogs()
                     setLogs([])
@@ -879,66 +1022,69 @@ export function App() {
 
             {logs.length === 0 ? (
               <div className="sp-card">
-                <p className="sp-muted" style={{ textAlign: 'center', padding: '16px 0' }}>
-                  暂无捕获记录。当监控网页元素发生变化或执行快捷投喂时，会实时记录在这里。
+                <p className="sp-muted" style={{ textAlign: 'center', padding: '14px 4px' }}>
+                  暂无捕获记录。当监控网页发生变化或执行快捷投喂时，会实时沉淀在这里。
                 </p>
               </div>
             ) : (
               logs.map((entry) => (
-                <div key={entry.id} className={`sp-rule-card${entry.authExpired ? ' auth-alert' : ''}`}>
+                <article key={entry.id} className={`sp-rule-card${entry.authExpired ? ' auth-alert' : ''}`}>
                   <div className="sp-row-between">
-                    <strong style={{ fontSize: 12.5 }}>{entry.ruleName}</strong>
-                    <span className="sp-muted">{fmtTime(entry.timestamp)}</span>
+                    <strong style={{ fontSize: 13.5 }}>{entry.ruleName}</strong>
+                    <span className="sp-muted sp-mono">{fmtTime(entry.timestamp)}</span>
                   </div>
-                  <div style={{ fontSize: 12 }}>{entry.summary}</div>
+                  <div style={{ fontSize: 13.5 }}>{entry.summary}</div>
 
                   {(entry.diff?.added_items?.length || entry.diff?.removed_items?.length) ? (
                     <div className="sp-diff-box">
                       {entry.diff.added_items?.map((it, idx) => (
-                        <div key={`a-${idx}`} className="sp-diff-add">+ {it}</div>
+                        <div key={`a-${idx}`} className="sp-diff-add">
+                          + {it}
+                        </div>
                       ))}
                       {entry.diff.removed_items?.map((it, idx) => (
-                        <div key={`r-${idx}`} className="sp-diff-rem">- {it}</div>
+                        <div key={`r-${idx}`} className="sp-diff-rem">
+                          - {it}
+                        </div>
                       ))}
                     </div>
                   ) : null}
 
-                  <div className="sp-pills">
-                    {entry.results.map((r, i) => (
-                      <span key={i} className={`sp-pill ${r.ok ? 'green' : 'danger'}`} title={r.detail}>
-                        {r.channel}: {r.ok ? '成功' : r.detail}
-                      </span>
-                    ))}
-                  </div>
-
-                  {entry.pageUrl && (
-                    <div className="sp-row">
+                  <div className="sp-rule-foot">
+                    <div className="sp-pills">
+                      {entry.results.map((r, i) => (
+                        <span key={i} className={`sp-pill ${r.ok ? 'green' : 'danger'}`} title={r.detail}>
+                          {r.channel}: {r.ok ? '成功' : r.detail}
+                        </span>
+                      ))}
+                    </div>
+                    {entry.pageUrl && (
                       <button
                         type="button"
-                        className="sp-btn sm ghost"
+                        className="sp-flat-act is-primary"
                         onClick={() => void chrome.tabs.create({ url: entry.pageUrl })}
                       >
-                        打开原网页 →
+                        原网页 <ExternalLinkIcon size={11} />
                       </button>
-                    </div>
-                  )}
-                </div>
+                    )}
+                  </div>
+                </article>
               ))
             )}
           </>
         )}
 
-        {/* TAB 3: QUICK CLIP */}
+        {/* TAB 4: QUICK CLIP */}
         {tab === 'clip' && (
           <div className="sp-card">
             <div className="sp-row-between">
-              <strong style={{ fontSize: 13 }}>当前网页快捷投喂</strong>
+              <strong className="sp-section-title">当前网页快捷投喂</strong>
               <button type="button" className="sp-btn sm" onClick={() => void loadActivePageClip()}>
-                抓取当前页/选区
+                读取当前页/选区
               </button>
             </div>
             <p className="sp-muted">
-              将正在浏览的审批单、报错页或网页选区，连同画面截图一键送到星序 Agent、待我决策或微信/钉钉/Telegram。
+              将当前浏览的审批单、报错页或网页选区，连同可见画面截图一键送到星序 Agent、待我决策或微信/钉钉/Telegram。
             </p>
 
             <div className="sp-field">
@@ -958,7 +1104,7 @@ export function App() {
                 style={{ minHeight: 86 }}
                 value={clipText}
                 onChange={(e) => setClipText(e.target.value)}
-                placeholder="点右上角「抓取当前页/选区」，或直接粘贴文本"
+                placeholder="点右上角「读取当前页/选区」，或直接粘贴文本"
               />
             </div>
 
@@ -990,7 +1136,9 @@ export function App() {
                   <select className="sp-select" value={clipSessionKey} onChange={(e) => setClipSessionKey(e.target.value)}>
                     <option value="">选择星序会话</option>
                     {(targets?.sessions || []).map((s) => (
-                      <option key={s.key} value={s.key}>{s.title} ({s.agent_id})</option>
+                      <option key={s.key} value={s.key}>
+                        {s.title} ({s.agent_id})
+                      </option>
                     ))}
                   </select>
                 )}
@@ -998,7 +1146,9 @@ export function App() {
                   <select className="sp-select" value={clipAgentId} onChange={(e) => setClipAgentId(e.target.value)}>
                     <option value="">选择 Agent</option>
                     {(targets?.agents || []).map((a) => (
-                      <option key={a.id} value={a.id}>{a.name}</option>
+                      <option key={a.id} value={a.id}>
+                        {a.name}
+                      </option>
                     ))}
                   </select>
                 )}
@@ -1006,7 +1156,9 @@ export function App() {
                   <select className="sp-select" value={clipBot} onChange={(e) => setClipBot(e.target.value)}>
                     <option value="">选择 Bot</option>
                     {(targets?.bots || []).map((b) => (
-                      <option key={b.id} value={b.slug || b.id}>{b.name}</option>
+                      <option key={b.id} value={b.slug || b.id}>
+                        {b.name}
+                      </option>
                     ))}
                   </select>
                 )}
@@ -1038,24 +1190,22 @@ export function App() {
               disabled={clipping}
               onClick={() => void handleSendQuickClip()}
             >
-              {clipping ? '正在发送…' : '立即投喂到星序'}
+              <SendIcon size={12} /> {clipping ? '正在发送…' : '立即投喂到星序'}
             </button>
           </div>
         )}
 
-        {/* TAB 4: SETTINGS */}
+        {/* TAB 5: SETTINGS */}
         {tab === 'settings' && (
           <>
             <div className="sp-card">
               <h3 className="sp-section-title">星序服务连接</h3>
-              <p className="sp-muted">
-                请打开星序「网页哨兵」页面复制服务地址与配对 Token。
-              </p>
+              <p className="sp-muted">请打开星序「网页哨兵」页面复制服务地址与配对 Token。</p>
 
               <div className="sp-field">
                 <label className="sp-label">星序服务地址</label>
                 <input
-                  className="sp-input"
+                  className="sp-input sp-mono"
                   value={settings.serverUrl}
                   onChange={(e) => setSettings((s) => ({ ...s, serverUrl: e.target.value }))}
                   placeholder="http://127.0.0.1:30001"
@@ -1066,7 +1216,7 @@ export function App() {
                 <label className="sp-label">配对 Token（wsnt_...）</label>
                 <input
                   type="password"
-                  className="sp-input"
+                  className="sp-input sp-mono"
                   value={settings.pairingToken}
                   onChange={(e) => setSettings((s) => ({ ...s, pairingToken: e.target.value }))}
                   placeholder="粘贴星序「网页哨兵」生成的 Token"
@@ -1075,7 +1225,7 @@ export function App() {
 
               <button
                 type="button"
-                className="sp-btn primary full"
+                className="sp-btn accent full"
                 disabled={testingConn}
                 onClick={() => void handleSaveAndTest()}
               >
@@ -1086,14 +1236,14 @@ export function App() {
                 <div className="sp-pills">
                   <span className="sp-pill green">Agent: {targets.agents.length}</span>
                   <span className="sp-pill blue">会话: {targets.sessions.length}</span>
-                  <span className="sp-pill">Bot: {targets.bots.length}</span>
+                  <span className="sp-pill violet">Bot: {targets.bots.length}</span>
                   <span className="sp-pill">IM: {targets.im_channels.filter((c) => c.ready).length} 在线</span>
                 </div>
               )}
             </div>
 
             <div className="sp-card">
-              <h3 className="sp-section-title">免打扰时段 & 全局脱敏</h3>
+              <h3 className="sp-section-title">免打扰时段 &amp; 全局脱敏</h3>
               <label className="sp-check">
                 <input
                   type="checkbox"
@@ -1108,7 +1258,7 @@ export function App() {
                     <label className="sp-label">免打扰开始</label>
                     <input
                       type="time"
-                      className="sp-input"
+                      className="sp-input sp-mono"
                       value={settings.quietStart}
                       onChange={(e) => setSettings((s) => ({ ...s, quietStart: e.target.value }))}
                     />
@@ -1117,7 +1267,7 @@ export function App() {
                     <label className="sp-label">免打扰结束</label>
                     <input
                       type="time"
-                      className="sp-input"
+                      className="sp-input sp-mono"
                       value={settings.quietEnd}
                       onChange={(e) => setSettings((s) => ({ ...s, quietEnd: e.target.value }))}
                     />
@@ -1144,7 +1294,9 @@ export function App() {
                 >
                   <option value="">未指定（需先同步会话）</option>
                   {(targets?.sessions || []).map((s) => (
-                    <option key={s.key} value={s.key}>{s.title} ({s.agent_id})</option>
+                    <option key={s.key} value={s.key}>
+                      {s.title} ({s.agent_id})
+                    </option>
                   ))}
                 </select>
               </div>
@@ -1158,17 +1310,22 @@ export function App() {
                 />
               </div>
 
-              <button
-                type="button"
-                className="sp-btn full"
-                onClick={() => void handleSaveAndTest()}
-              >
+              <button type="button" className="sp-btn full" onClick={() => void handleSaveAndTest()}>
                 保存偏好设置
               </button>
             </div>
           </>
         )}
       </main>
+
+      {/* 26px Precision Telemetry Footer */}
+      <footer className="sp-footer-bar">
+        <span className="sp-footer-left">
+          <span className={`sp-diode ${connected ? 'green' : 'amber'}`} />
+          <span>{endpointHost}</span>
+        </span>
+        <span>ASTRORDER ET66</span>
+      </footer>
     </div>
   )
 }

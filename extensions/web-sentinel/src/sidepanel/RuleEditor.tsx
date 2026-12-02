@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { PICKED_XHR_STORAGE_KEY } from './XhrPickerWindow'
 import type {
   AstrorderTargets,
   CaptureMode,
@@ -10,9 +9,12 @@ import type {
   RecordedXhrRequest,
   WatchRule,
 } from '../shared/types'
+import { ArrowLeftIcon, BroadcastIcon, CrosshairIcon, ListIcon, PlusIcon, SearchIcon } from './icons'
+import { PICKED_XHR_STORAGE_KEY } from './XhrPickerWindow'
 
 interface RuleEditorProps {
   initialRule: WatchRule
+  autoOpenXhrPicker?: boolean
   targets: AstrorderTargets | null
   pickedElement: PickedElementResult | null
   onClearPicked: () => void
@@ -23,6 +25,7 @@ interface RuleEditorProps {
 
 export function RuleEditor({
   initialRule,
+  autoOpenXhrPicker,
   targets,
   pickedElement,
   onClearPicked,
@@ -40,6 +43,7 @@ export function RuleEditor({
   const pendingSeedXhrRef = useRef<RecordedXhrRequest | null>(null)
   const xhrPickerWinIdRef = useRef<number | null>(null)
   const lastConsumedXhrPickAtRef = useRef<number>(0)
+  const autoOpenedRef = useRef(false)
 
   const inspectSeqRef = useRef(0)
   const focusedRuleInspectRef = useRef<{
@@ -85,7 +89,7 @@ export function RuleEditor({
     }
     if (!activeTab?.id) {
       if (seq === inspectSeqRef.current) {
-        setInspectHint({ key: params.key, ok: false, text: '⚠ 请先切到左侧普通网页（http/https）' })
+        setInspectHint({ key: params.key, ok: false, text: '请先切到左侧普通网页（http/https）' })
       }
       return
     }
@@ -126,20 +130,20 @@ export function RuleEditor({
       }
       if (seq !== inspectSeqRef.current) return
       if (!res) {
-        setInspectHint({ key: params.key, ok: false, text: '⚠ 未收到页面响应，请刷新左侧网页后重试' })
+        setInspectHint({ key: params.key, ok: false, text: '未收到页面响应，请刷新左侧网页后重试' })
         return
       }
       if (!res.ok || res.error) {
-        setInspectHint({ key: params.key, ok: false, text: `⚠ 选择器无效：${res.error || '请检查语法'}` })
+        setInspectHint({ key: params.key, ok: false, text: `选择器无效：${res.error || '请检查语法'}` })
       } else if (!res.matchedCount) {
-        setInspectHint({ key: params.key, ok: false, text: '⚠ 当前页命中 0 项（页面已同步检查）' })
+        setInspectHint({ key: params.key, ok: false, text: '当前页命中 0 项（页面已同步检查）' })
       } else {
         const sample = res.samples?.[0] ? ` · 示例：${res.samples[0]}` : ''
-        setInspectHint({ key: params.key, ok: true, text: `✓ 页面已高亮命中 ${res.matchedCount} 项${sample}` })
+        setInspectHint({ key: params.key, ok: true, text: `已高亮命中 ${res.matchedCount} 项${sample}` })
       }
     } catch {
       if (seq === inspectSeqRef.current) {
-        setInspectHint({ key: params.key, ok: false, text: '⚠ 无法高亮当前页（请刷新左侧网页后重试）' })
+        setInspectHint({ key: params.key, ok: false, text: '无法高亮当前页（请刷新左侧网页后重试）' })
       }
     }
   }
@@ -190,7 +194,7 @@ export function RuleEditor({
       }
     })
     const hint = pickedElement.isLikelyNumericCounter
-      ? `识别为数字角标「${pickedElement.sampleText}」，已自动切换为「数字增大」条件（数量减少不会提醒）`
+      ? `识别为数字角标「${pickedElement.sampleText}」，已自动切换为「数字增大」条件`
       : pickedElement.isListMode
         ? `识别为列表（${pickedElement.matchedCount} 条）：${pickedElement.sampleItems.slice(0, 2).join(' / ')}`
         : `单元素预览：「${pickedElement.sampleText.slice(0, 80)}」`
@@ -201,7 +205,7 @@ export function RuleEditor({
   const handlePreviewSelector = async () => {
     setTestingSelector(true)
     try {
-      const [activeTab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true })
+      const activeTab = await queryRuleActiveTab()
       if (!activeTab?.id) {
         setPreviewInfo('未找到当前活动网页标签')
         return
@@ -283,43 +287,46 @@ export function RuleEditor({
     }
   }
 
-  const applyPickedXhrSelection = useCallback((sel: PickedXhrSelection) => {
-    if (!sel || !sel.pickedAt || sel.pickedAt <= lastConsumedXhrPickAtRef.current) return
-    if (sel.ruleId && sel.ruleId !== rule.id) return
-    lastConsumedXhrPickAtRef.current = sel.pickedAt
+  const applyPickedXhrSelection = useCallback(
+    (sel: PickedXhrSelection) => {
+      if (!sel || !sel.pickedAt || sel.pickedAt <= lastConsumedXhrPickAtRef.current) return
+      if (sel.ruleId && sel.ruleId !== rule.id) return
+      lastConsumedXhrPickAtRef.current = sel.pickedAt
 
-    setRule((prev) => {
-      let nextCond = prev.conditionType
-      if (sel.pathKind === 'array') {
-        if (prev.conditionType === 'any_change' || prev.conditionType === 'number_increased') {
-          nextCond = 'list_added'
+      setRule((prev) => {
+        let nextCond = prev.conditionType
+        if (sel.pathKind === 'array') {
+          if (prev.conditionType === 'any_change' || prev.conditionType === 'number_increased') {
+            nextCond = 'list_added'
+          }
+        } else if (sel.pathKind === 'scalar' && sel.isNumericScalar) {
+          if (prev.conditionType === 'any_change' || prev.conditionType === 'list_added') {
+            nextCond = 'number_increased'
+          }
         }
-      } else if (sel.pathKind === 'scalar' && sel.isNumericScalar) {
-        if (prev.conditionType === 'any_change' || prev.conditionType === 'list_added') {
-          nextCond = 'number_increased'
+        return {
+          ...prev,
+          captureMode: 'xhr',
+          urlPattern: prev.urlPattern.trim() || (sel.pageUrl ? sel.pageUrl.split('#')[0] : ''),
+          targetUrl: prev.targetUrl.trim() || sel.pageUrl || '',
+          xhrUrlPattern: sel.urlPattern,
+          xhrMethod: sel.method,
+          xhrJsonPath: sel.jsonPath,
+          xhrItemField: sel.itemField,
+          conditionType: nextCond,
         }
-      }
-      return {
-        ...prev,
-        captureMode: 'xhr',
-        urlPattern: prev.urlPattern.trim() || (sel.pageUrl ? sel.pageUrl.split('#')[0] : ''),
-        targetUrl: prev.targetUrl.trim() || sel.pageUrl || '',
-        xhrUrlPattern: sel.urlPattern,
-        xhrMethod: sel.method,
-        xhrJsonPath: sel.jsonPath,
-        xhrItemField: sel.itemField,
-        conditionType: nextCond,
-      }
-    })
+      })
 
-    if (sel.request?.url) {
-      pendingSeedXhrRef.current = sel.request
-    }
-    setSeededXhrNotice(
-      `✓ 已填入 ${sel.method} ${sel.urlPattern.slice(0, 48)}${sel.itemField ? ` · 字段：${sel.itemField}` : ''}（已记住真实请求参数）`,
-    )
-    void chrome.storage.local.remove(PICKED_XHR_STORAGE_KEY).catch(() => {})
-  }, [rule.id])
+      if (sel.request?.url) {
+        pendingSeedXhrRef.current = sel.request
+      }
+      setSeededXhrNotice(
+        `已回填 ${sel.method} ${sel.urlPattern.slice(0, 44)}${sel.itemField ? ` · 字段：${sel.itemField}` : ''}（已录制真实请求参数）`,
+      )
+      void chrome.storage.local.remove(PICKED_XHR_STORAGE_KEY).catch(() => {})
+    },
+    [rule.id],
+  )
 
   useEffect(() => {
     const onMsg: Parameters<typeof chrome.runtime.onMessage.addListener>[0] = (msg) => {
@@ -340,7 +347,7 @@ export function RuleEditor({
     }
   }, [applyPickedXhrSelection])
 
-  const handleOpenXhrPicker = async () => {
+  const handleOpenXhrPicker = useCallback(async () => {
     const activeTab = await queryRuleActiveTab()
     const tabId = activeTab?.id || 0
     const pickerUrl = chrome.runtime.getURL(
@@ -362,23 +369,32 @@ export function RuleEditor({
       focused: true,
     })
     xhrPickerWinIdRef.current = created?.id ?? null
-  }
+  }, [rule.id])
+
+  useEffect(() => {
+    if (autoOpenXhrPicker && !autoOpenedRef.current) {
+      autoOpenedRef.current = true
+      void handleOpenXhrPicker()
+    }
+  }, [autoOpenXhrPicker, handleOpenXhrPicker])
 
   return (
-    <form className="sp-body" style={{ padding: 0 }} onSubmit={(e) => void handleSubmit(e)}>
+    <form style={{ display: 'flex', flexDirection: 'column', gap: 10 }} onSubmit={(e) => void handleSubmit(e)}>
       <div className="sp-card">
         <div className="sp-row-between">
-          <h2 className="sp-section-title">{initialRule.name ? `编辑：${initialRule.name}` : '新建监控规则'}</h2>
+          <h2 className="sp-section-title">{initialRule.name ? `编辑规则` : '新建监控规则'}</h2>
           <button type="button" className="sp-btn ghost sm" onClick={onCancel}>
-            返回列表
+            <ArrowLeftIcon size={12} /> 返回列表
           </button>
         </div>
 
         {/* Visual Element & API Picker Callout */}
         <div className="sp-action-box">
           <div className="sp-row-between">
-            <strong style={{ fontSize: 12 }}>可视化圈选 / 接口抓包选取</strong>
-            <span className="sp-muted">DOM · 列表 · XHR 接口</span>
+            <strong style={{ fontSize: 13 }}>可视化圈选 / 接口抓包选取</strong>
+            <span className="sp-mono" style={{ fontSize: 11.5, color: 'var(--faint)' }}>
+              DOM · LIST · XHR
+            </span>
           </div>
           <div className="sp-row">
             <button
@@ -387,23 +403,19 @@ export function RuleEditor({
               style={{ flex: 1 }}
               onClick={() => onStartPicker(false)}
             >
-              🎯 圈选单元素
+              <CrosshairIcon size={12} /> 圈选单元素
             </button>
             <button
               type="button"
-              className="sp-btn primary sm"
+              className="sp-btn sm"
               style={{ flex: 1 }}
               onClick={() => onStartPicker(true)}
             >
-              📋 圈选审批列表
+              <ListIcon size={12} /> 圈选审批列表
             </button>
           </div>
-          <button
-            type="button"
-            className="sp-btn sm full"
-            onClick={() => void handleOpenXhrPicker()}
-          >
-            📡 弹出宽屏接口抓包器（像控制台一样看 JSON 树并点选字段）
+          <button type="button" className="sp-btn orange-soft sm full" onClick={() => void handleOpenXhrPicker()}>
+            <BroadcastIcon size={12} /> 弹出宽屏接口抓包器（查看 JSON 树并点选字段）
           </button>
         </div>
 
@@ -421,7 +433,7 @@ export function RuleEditor({
         <div className="sp-field">
           <label className="sp-label">生效页面 URL 匹配（支持 * 通配符、子串或 /正则/）</label>
           <input
-            className="sp-input"
+            className="sp-input sp-mono"
             value={rule.urlPattern}
             onChange={(e) => update('urlPattern', e.target.value)}
             placeholder="例如：https://oa.company.com/todo*"
@@ -437,7 +449,7 @@ export function RuleEditor({
               onChange={(e) => update('captureMode', e.target.value as CaptureMode)}
             >
               <option value="dom">DOM 单元素监控</option>
-              <option value="list">结构化列表（多行 Set Diff）</option>
+              <option value="list">结构化列表（多行 Diff）</option>
               <option value="xhr">XHR / Fetch 接口 JSON</option>
             </select>
           </div>
@@ -464,7 +476,7 @@ export function RuleEditor({
           <div className="sp-field">
             <label className="sp-label">条件阈值 / 关键词 / 正则</label>
             <input
-              className="sp-input"
+              className="sp-input sp-mono"
               value={rule.conditionValue}
               onChange={(e) => update('conditionValue', e.target.value)}
               placeholder="例如：0 或 报销|审批|紧急"
@@ -476,13 +488,11 @@ export function RuleEditor({
           <>
             <div className="sp-action-box" style={{ gap: 6 }}>
               <div className="sp-row-between">
-                <strong style={{ fontSize: 12 }}>📡 可视化接口与字段选择器</strong>
-                <button
-                  type="button"
-                  className="sp-btn accent sm"
-                  onClick={() => void handleOpenXhrPicker()}
-                >
-                  弹出宽屏抓包窗口
+                <strong style={{ fontSize: 13, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                  <BroadcastIcon size={12} /> 可视化接口与字段选择器
+                </strong>
+                <button type="button" className="sp-btn accent sm" onClick={() => void handleOpenXhrPicker()}>
+                  打开宽屏抓包窗口
                 </button>
               </div>
               {seededXhrNotice ? (
@@ -491,7 +501,7 @@ export function RuleEditor({
                 </div>
               ) : (
                 <span className="sp-muted">
-                  点击右侧弹出独立宽屏窗口：左侧为接口列表，右侧像 Chrome 控制台一样展开完整 JSON 预览树、负载和标头，直接在树上点选数组与字段自动回填。
+                  点击右侧弹出独立宽屏窗口：左侧为接口流，右侧像 Chrome 控制台一样展开完整 JSON 预览树、负载和标头，直接点选数组与字段自动回填。
                 </span>
               )}
             </div>
@@ -499,7 +509,7 @@ export function RuleEditor({
               <div className="sp-field">
                 <label className="sp-label">接口 URL 匹配</label>
                 <input
-                  className="sp-input"
+                  className="sp-input sp-mono"
                   value={rule.xhrUrlPattern}
                   onChange={(e) => update('xhrUrlPattern', e.target.value)}
                   placeholder="/api/workflow/todo*"
@@ -522,7 +532,7 @@ export function RuleEditor({
               <div className="sp-field">
                 <label className="sp-label">JSON 提取路径</label>
                 <input
-                  className="sp-input"
+                  className="sp-input sp-mono"
                   value={rule.xhrJsonPath}
                   onChange={(e) => update('xhrJsonPath', e.target.value)}
                   placeholder="例如：data.list 或 data.total"
@@ -531,7 +541,7 @@ export function RuleEditor({
               <div className="sp-field">
                 <label className="sp-label">数组条目摘要字段（逗号分隔）</label>
                 <input
-                  className="sp-input"
+                  className="sp-input sp-mono"
                   value={rule.xhrItemField}
                   onChange={(e) => update('xhrItemField', e.target.value)}
                   placeholder="例如：title,applicant,amount"
@@ -539,7 +549,7 @@ export function RuleEditor({
               </div>
             </div>
             <p className="sp-muted" style={{ marginTop: 2 }}>
-              💡 自动录制该接口真实请求头与 POST/GET 请求体；点击「立即检测」或后台巡检时会直接回放真实接口（若未录制则自动重载网页捕获），无需把下方目标 URL 改成接口地址。
+              自动录制该接口真实请求头与 POST/GET 请求体；立即检测与后台巡检会直接回放真实接口，无需修改目标页 URL。
             </p>
           </>
         ) : (
@@ -547,19 +557,19 @@ export function RuleEditor({
             <div className="sp-field">
               <div className="sp-row-between">
                 <label className="sp-label">
-                  {rule.captureMode === 'list' ? '列表行 CSS 选择器（匹配每一条审批行）' : '目标元素 CSS 选择器'}
+                  {rule.captureMode === 'list' ? '列表行 CSS 选择器' : '目标元素 CSS 选择器'}
                 </label>
                 <button
                   type="button"
-                  className="sp-btn sm ghost"
+                  className="sp-flat-act is-primary"
                   disabled={testingSelector}
                   onClick={() => void handlePreviewSelector()}
                 >
-                  {testingSelector ? '抓取中…' : '🧪 测试预览'}
+                  <SearchIcon size={11} /> {testingSelector ? '抓取中…' : '测试预览'}
                 </button>
               </div>
               <input
-                className="sp-input"
+                className="sp-input sp-mono"
                 value={rule.captureMode === 'list' ? rule.itemSelector : rule.selector}
                 onMouseEnter={() => {
                   const sel = rule.captureMode === 'list' ? rule.itemSelector : rule.selector
@@ -616,12 +626,10 @@ export function RuleEditor({
                   )
                 }}
                 onBlur={() => handleRuleInspectBlur('main')}
-                placeholder="可点击上方「圈选」自动填入，悬停或点击此框在页面高亮验证"
+                placeholder="悬停或点击此框在页面实时高亮验证"
               />
               {inspectHint?.key === 'main' && (
-                <div className={`sp-inspect-hint ${inspectHint.ok ? 'is-ok' : 'is-err'}`}>
-                  {inspectHint.text}
-                </div>
+                <div className={`sp-inspect-hint ${inspectHint.ok ? 'is-ok' : 'is-err'}`}>{inspectHint.text}</div>
               )}
               {previewInfo && <div className="sp-banner ok">{previewInfo}</div>}
             </div>
@@ -630,7 +638,7 @@ export function RuleEditor({
               <div className="sp-field">
                 <label className="sp-label">iframe 子框架 URL 过滤（可选）</label>
                 <input
-                  className="sp-input"
+                  className="sp-input sp-mono"
                   value={rule.iframeUrlFilter}
                   onChange={(e) => update('iframeUrlFilter', e.target.value)}
                 />
@@ -639,9 +647,9 @@ export function RuleEditor({
 
             <div className="sp-field">
               <div className="sp-row-between">
-                <label className="sp-label">结构化子字段提取（可选，供 {'{{fields.xxx}}'} 模板使用）</label>
-                <button type="button" className="sp-btn sm ghost" onClick={addFieldRow}>
-                  + 添加字段
+                <label className="sp-label">结构化子字段提取（可选，供 {'{{fields.xxx}}'} 模板）</label>
+                <button type="button" className="sp-flat-act is-primary" onClick={addFieldRow}>
+                  <PlusIcon size={11} /> 添加字段
                 </button>
               </div>
               {rule.fields.map((f, idx) => (
@@ -650,14 +658,14 @@ export function RuleEditor({
                     <input
                       className="sp-input"
                       style={{ width: '32%' }}
-                      placeholder="字段名(如 applicant)"
+                      placeholder="字段名"
                       value={f.name}
                       onChange={(e) => updateFieldRow(idx, { name: e.target.value })}
                     />
                     <input
-                      className="sp-input"
+                      className="sp-input sp-mono"
                       style={{ flex: 1 }}
-                      placeholder="子选择器(如 .user-name)"
+                      placeholder="子选择器"
                       value={f.selector}
                       onMouseEnter={() => {
                         if (f.selector.trim()) {
@@ -714,11 +722,7 @@ export function RuleEditor({
                       }}
                       onBlur={() => handleRuleInspectBlur(`rf_${idx}`)}
                     />
-                    <button
-                      type="button"
-                      className="sp-btn danger sm"
-                      onClick={() => removeFieldRow(idx)}
-                    >
+                    <button type="button" className="sp-btn danger sm" onClick={() => removeFieldRow(idx)}>
                       删
                     </button>
                   </div>
@@ -736,14 +740,14 @@ export function RuleEditor({
 
       {/* Scheduled Background Patrol, Anti-Freeze Auto-Refresh & Anti-Noise */}
       <div className="sp-card">
-        <h3 className="sp-section-title">后台定时巡检 · 定时刷新防假死 & 防抖</h3>
+        <h3 className="sp-section-title">后台巡检 · 定时刷新防假死 &amp; 防抖</h3>
         <label className="sp-check">
           <input
             type="checkbox"
             checked={rule.scheduleEnabled}
             onChange={(e) => update('scheduleEnabled', e.target.checked)}
           />
-          <span>开启后台定时巡检（关掉 OA 网页也能自动检查！）</span>
+          <span>开启后台定时巡检（关闭 OA 网页也能自动检查）</span>
         </label>
 
         {rule.scheduleEnabled && (
@@ -751,7 +755,7 @@ export function RuleEditor({
             <div className="sp-field">
               <label className="sp-label">巡检完整目标 URL</label>
               <input
-                className="sp-input"
+                className="sp-input sp-mono"
                 value={rule.targetUrl}
                 onChange={(e) => update('targetUrl', e.target.value)}
                 placeholder="https://oa.company.com/workflow/todo"
@@ -764,7 +768,7 @@ export function RuleEditor({
                   type="number"
                   min={1}
                   max={1440}
-                  className="sp-input"
+                  className="sp-input sp-mono"
                   value={rule.scheduleIntervalMin}
                   onChange={(e) => update('scheduleIntervalMin', Math.max(1, Number(e.target.value) || 5))}
                 />
@@ -776,7 +780,7 @@ export function RuleEditor({
                   value={rule.patrolMode}
                   onChange={(e) => update('patrolMode', e.target.value as PatrolMode)}
                 >
-                  <option value="auto">自动（活页/录制接口回放优先 → 后台页）</option>
+                  <option value="auto">自动（录制接口/活页优先 → 后台页）</option>
                   <option value="background_tab">后台静默标签页（SPA 推荐）</option>
                   <option value="fetch">免标签页 Fetch（纯接口/静态页）</option>
                 </select>
@@ -793,7 +797,7 @@ export function RuleEditor({
             checked={Boolean(rule.autoRefreshEnabled)}
             onChange={(e) => update('autoRefreshEnabled', e.target.checked)}
           />
-          <span>开启定时刷新页面（防止 OA / SPA 页面假死收不到数据变更）</span>
+          <span>开启定时刷新页面（防止 OA / SPA 页面假死收不到变更）</span>
         </label>
 
         {rule.autoRefreshEnabled && (
@@ -805,7 +809,7 @@ export function RuleEditor({
                   type="number"
                   min={1}
                   max={1440}
-                  className="sp-input"
+                  className="sp-input sp-mono"
                   value={rule.autoRefreshIntervalMin ?? 10}
                   onChange={(e) =>
                     update('autoRefreshIntervalMin', Math.max(1, Number(e.target.value) || 10))
@@ -819,12 +823,12 @@ export function RuleEditor({
                     checked={Boolean(rule.autoRefreshSkipActiveTab)}
                     onChange={(e) => update('autoRefreshSkipActiveTab', e.target.checked)}
                   />
-                  <span>当前正停留此页时跳过刷新</span>
+                  <span>停留此页时跳过刷新</span>
                 </label>
               </div>
             </div>
             <span className="sp-muted">
-              到期后自动重载匹配该规则的已打开标签页（遵循免打扰时段；即使未开后台巡检也会定时刷新保活）。
+              到期自动重载匹配该规则的已打开标签页（遵循免打扰时段；未开巡检也可独立保活）。
             </span>
           </div>
         )}
@@ -835,7 +839,7 @@ export function RuleEditor({
             <input
               type="number"
               min={300}
-              className="sp-input"
+              className="sp-input sp-mono"
               value={rule.debounceMs}
               onChange={(e) => update('debounceMs', Math.max(300, Number(e.target.value) || 1500))}
             />
@@ -845,7 +849,7 @@ export function RuleEditor({
             <input
               type="number"
               min={0}
-              className="sp-input"
+              className="sp-input sp-mono"
               value={rule.cooldownSec}
               onChange={(e) => update('cooldownSec', Math.max(0, Number(e.target.value) || 0))}
             />
@@ -859,7 +863,7 @@ export function RuleEditor({
               checked={rule.ignoreFirstSnapshot}
               onChange={(e) => update('ignoreFirstSnapshot', e.target.checked)}
             />
-            <span>首次仅建基线（不误报）</span>
+            <span>首次建基线不误报</span>
           </label>
           <label className="sp-check">
             <input
@@ -867,7 +871,7 @@ export function RuleEditor({
               checked={rule.detectAuthExpiry}
               onChange={(e) => update('detectAuthExpiry', e.target.checked)}
             />
-            <span>检测 SSO/登录态过期</span>
+            <span>检测 SSO 过期</span>
           </label>
           <label className="sp-check">
             <input
@@ -875,12 +879,12 @@ export function RuleEditor({
               checked={rule.respectQuietHours}
               onChange={(e) => update('respectQuietHours', e.target.checked)}
             />
-            <span>遵守夜间/周末免打扰</span>
+            <span>遵守免打扰</span>
           </label>
         </div>
 
         <div className="sp-field">
-          <label className="sp-label">敏感信息脱敏正则（每行一条，上报前自动替换为 [已脱敏]）</label>
+          <label className="sp-label">敏感信息脱敏正则（每行一条，上报前替换为 [已脱敏]）</label>
           <textarea
             className="sp-textarea"
             style={{ minHeight: 46 }}
@@ -893,9 +897,8 @@ export function RuleEditor({
 
       {/* Trigger Actions */}
       <div className="sp-card">
-        <h3 className="sp-section-title">触发动作（支持多通道并行联动）</h3>
+        <h3 className="sp-section-title">触发动作（多通道并行联动）</h3>
 
-        {/* 1. Astrorder Todo */}
         <div className="sp-action-box">
           <label className="sp-check">
             <input
@@ -935,7 +938,7 @@ export function RuleEditor({
                     }))
                   }
                 >
-                  <option value="high">高优先级（紧急徽章）</option>
+                  <option value="high">高优先级（紧急）</option>
                   <option value="medium">中优先级</option>
                   <option value="low">低优先级</option>
                 </select>
@@ -950,14 +953,13 @@ export function RuleEditor({
                       }))
                     }
                   />
-                  <span>标记为今日到期</span>
+                  <span>今日到期</span>
                 </label>
               </div>
             </>
           )}
         </div>
 
-        {/* 2. Astrorder Dynamic Island */}
         <div className="sp-action-box">
           <label className="sp-check">
             <input
@@ -974,7 +976,6 @@ export function RuleEditor({
           </label>
         </div>
 
-        {/* 3. Astrorder IM (WeChat / DingTalk / Telegram) */}
         <div className="sp-action-box">
           <label className="sp-check">
             <input
@@ -994,12 +995,15 @@ export function RuleEditor({
               <div className="sp-row-between">
                 <select
                   className="sp-select"
-                  style={{ width: '56%' }}
+                  style={{ width: '58%' }}
                   value={rule.actions.astrorderIM.channel}
                   onChange={(e) =>
                     updateActions((a) => ({
                       ...a,
-                      astrorderIM: { ...a.astrorderIM, channel: e.target.value as '' | 'wechat' | 'dingtalk' | 'telegram' | 'all' },
+                      astrorderIM: {
+                        ...a.astrorderIM,
+                        channel: e.target.value as '' | 'wechat' | 'dingtalk' | 'telegram' | 'all',
+                      },
                     }))
                   }
                 >
@@ -1038,7 +1042,6 @@ export function RuleEditor({
           )}
         </div>
 
-        {/* 4. Trigger Astrorder Agent / Bot */}
         <div className="sp-action-box">
           <label className="sp-check">
             <input
@@ -1086,7 +1089,7 @@ export function RuleEditor({
                       }))
                     }
                   >
-                    <option value="">请选择星序会话（需先在「连接」同步）</option>
+                    <option value="">请选择星序会话（需先在「设置」同步）</option>
                     {(targets?.sessions || []).map((s) => (
                       <option key={s.key} value={s.key}>
                         {s.title} ({s.agent_id})
@@ -1143,7 +1146,9 @@ export function RuleEditor({
               )}
 
               <div className="sp-field">
-                <label className="sp-label">Prompt 模板（支持 {'{{rule.name}} {{page.url}} {{diff.summary}} {{diff.added}} {{fields.xxx}}'}）</label>
+                <label className="sp-label">
+                  Prompt 模板（支持 {'{{rule.name}} {{page.url}} {{diff.summary}} {{diff.added}} {{fields.xxx}}'}）
+                </label>
                 <textarea
                   className="sp-textarea"
                   value={rule.actions.astrorderAgent.promptTemplate}
@@ -1173,7 +1178,6 @@ export function RuleEditor({
           )}
         </div>
 
-        {/* 5. Browser Native Notification */}
         <div className="sp-action-box">
           <label className="sp-check">
             <input
@@ -1186,11 +1190,10 @@ export function RuleEditor({
                 }))
               }
             />
-            <strong>浏览器原生系统通知（点击直达目标 OA 标签页）</strong>
+            <strong>浏览器原生系统通知（点击直达目标标签页）</strong>
           </label>
         </div>
 
-        {/* 6. Generic Custom HTTP Webhook */}
         <div className="sp-action-box">
           <label className="sp-check">
             <input
@@ -1203,12 +1206,12 @@ export function RuleEditor({
                 }))
               }
             />
-            <strong>通用自定义 HTTP Webhook（可独立对接飞书/企微/自建服务）</strong>
+            <strong>自定义 HTTP Webhook（对接飞书/企微/自建服务）</strong>
           </label>
           {rule.actions.webhook.enabled && (
             <>
               <input
-                className="sp-input"
+                className="sp-input sp-mono"
                 value={rule.actions.webhook.url}
                 onChange={(e) =>
                   updateActions((a) => ({
@@ -1235,7 +1238,7 @@ export function RuleEditor({
       </div>
 
       <div className="sp-row">
-        <button type="submit" className="sp-btn primary" style={{ flex: 1 }} disabled={saving}>
+        <button type="submit" className="sp-btn accent" style={{ flex: 1 }} disabled={saving}>
           {saving ? '保存中…' : '保存监控规则'}
         </button>
         <button type="button" className="sp-btn" onClick={onCancel}>

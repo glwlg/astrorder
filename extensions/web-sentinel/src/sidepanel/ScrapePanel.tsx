@@ -38,6 +38,25 @@ import type {
   ScrapeResult,
   ScrapeTask,
 } from '../shared/types'
+import {
+  AlertIcon,
+  ArrowLeftIcon,
+  BoltIcon,
+  BotIcon,
+  CheckIcon,
+  CopyIcon,
+  CrosshairIcon,
+  DownloadIcon,
+  ListIcon,
+  PauseIcon,
+  PlayIcon,
+  PlusIcon,
+  RefreshIcon,
+  SearchIcon,
+  SendIcon,
+  SparklesIcon,
+  TrendIcon,
+} from './icons'
 
 interface ScrapePanelProps {
   settings: ExtensionSettings
@@ -924,12 +943,24 @@ export function ScrapePanel({
       {progress && (isRunning || progress.status === 'error' || progress.status === 'done' || progress.status === 'stopped') && (
         <div className={`sp-card ${isRunning ? 'sp-scrape-running' : ''}`}>
           <div className="sp-row-between">
-            <strong style={{ fontSize: 12.5 }}>
-              {isRunning ? '⏳ 正在自动采集…' : progress.status === 'error' ? '⚠ 采集中断' : '✅ 采集状态'}
+            <strong className="sp-section-title">
+              {isRunning ? (
+                <>
+                  <PlayIcon size={12} /> 正在自动采集…
+                </>
+              ) : progress.status === 'error' ? (
+                <>
+                  <AlertIcon size={12} /> 采集中断
+                </>
+              ) : (
+                <>
+                  <CheckIcon size={12} /> 采集状态
+                </>
+              )}
             </strong>
             {isRunning ? (
               <button type="button" className="sp-btn danger sm" onClick={() => void handleStopScrape()}>
-                ⏸ 暂停并存断点
+                <PauseIcon size={11} /> 暂停并存断点
               </button>
             ) : (
               <button
@@ -944,7 +975,7 @@ export function ScrapePanel({
               </button>
             )}
           </div>
-          <div style={{ fontSize: 12 }}>{progress.message}</div>
+          <div style={{ fontSize: 13 }}>{progress.message}</div>
           {isRunning && progress.maxPages > 0 && (
             <div className="sp-progress-bar">
               <div
@@ -960,11 +991,11 @@ export function ScrapePanel({
       {checkpoint && !isRunning && (
         <div className="sp-card sp-checkpoint-banner">
           <div className="sp-row-between">
-            <strong style={{ fontSize: 12 }}>
-              ⏸ 检测到未完成断点：「{checkpoint.taskName}」
+            <strong className="sp-section-title">
+              <PauseIcon size={12} /> 未完成断点：{checkpoint.taskName}
             </strong>
             <span className="sp-pill orange">
-              第 {checkpoint.currentPage} 页 · 已存 {checkpoint.rows.length} 条
+              第 {checkpoint.currentPage} 页 · {checkpoint.rows.length} 条
             </span>
           </div>
           <div className="sp-row">
@@ -973,7 +1004,7 @@ export function ScrapePanel({
               className="sp-btn accent sm"
               onClick={() => void handleResumeCheckpoint(true)}
             >
-              ▶ 从第 {checkpoint.currentPage + 1} 页断点继续并投递
+              <PlayIcon size={10} /> 第 {checkpoint.currentPage + 1} 页续采并投递
             </button>
             <button
               type="button"
@@ -990,30 +1021,36 @@ export function ScrapePanel({
                 setCheckpoint(null)
               }}
             >
-              丢弃断点
+              丢弃
             </button>
           </div>
         </div>
       )}
 
-      {/* AI Copilot 1-Sentence Auto-Config Box (Beginner Zero-Friction Entry) */}
+      {/* AI Copilot 1-Sentence Auto-Config Box */}
       {!editing && (
         <div className="sp-card sp-ai-card">
           <div className="sp-row-between">
-            <strong style={{ fontSize: 13 }}>✨ AI 副驾驶 · 一句话自动配采集</strong>
-            <span className="sp-pill blue">小白零门槛</span>
+            <strong className="sp-section-title">
+              <SparklesIcon size={13} /> AI 副驾驶 · 一句话采集
+            </strong>
+            <span className="sp-pill violet">AUTONOMOUS</span>
           </div>
           <p className="sp-muted">
-            「一句话配好」直连轻量模型秒级填表（不占会话）；点「派给哨兵 Bot」或下方「采集并投递」会在 Bot 工作室生成任务会话记录。
+            「AI 极速填表」直连轻量模型秒级生成采集配置；「派给哨兵 Bot」会在星序 Bot 工作室创建可追溯的任务会话。
           </p>
-          <input
-            className="sp-input"
+          <textarea
+            className="sp-textarea"
+            style={{ minHeight: 58, fontFamily: 'inherit', fontSize: 13 }}
             value={aiGoal}
             onChange={(e) => setAiGoal(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Enter' && !aiBusy && !botDispatching) void handleAIPlanScrape()
+              if (e.key === 'Enter' && !e.shiftKey && !aiBusy && !botDispatching) {
+                e.preventDefault()
+                void handleAIPlanScrape()
+              }
             }}
-            placeholder="例如：帮我把前5页工单列表和每条详情都抓下来整理"
+            placeholder="例如：抓取前 5 页工单列表与每条详情，提取单号、发起人与审批状态…"
           />
           <div className="sp-row">
             <button
@@ -1024,16 +1061,17 @@ export function ScrapePanel({
               title="直连星序轻量辅助模型秒级填好下方采集表单（不创建 Bot 会话）"
               onClick={() => void handleAIPlanScrape()}
             >
-              {aiBusy ? '正在嗅探与规划…' : '✨ AI 一句话配好'}
+              <CheckIcon size={11} /> {aiBusy ? '规划中…' : 'AI 极速填表'}
             </button>
             <button
               type="button"
-              className="sp-btn primary sm"
+              className="sp-btn violet sm"
+              style={{ flex: 1 }}
               disabled={aiBusy || botDispatching}
               title="派生「网页哨兵专才」Bot 会话亲自远程采集整理，并在 Bot 工作室保留任务会话记录"
               onClick={() => void handleDispatchGoalToBot()}
             >
-              {botDispatching ? '派单中…' : '🤖 派给哨兵 Bot'}
+              <BotIcon size={12} /> {botDispatching ? '派单中…' : '派给哨兵 Bot'}
             </button>
             <button
               type="button"
@@ -1042,7 +1080,7 @@ export function ScrapePanel({
               title="仅嗅探当前页面的表格、商品卡与 JSON 接口"
               onClick={() => void handleOneClickSniff()}
             >
-              🔍 嗅探
+              <SearchIcon size={12} /> 嗅探
             </button>
           </div>
 
@@ -1057,7 +1095,7 @@ export function ScrapePanel({
                 >
                   <div className="sp-row-between">
                     <strong>{cand.label}</strong>
-                    <span className="sp-pill green">点此选用 →</span>
+                    <span className="sp-pill green">选用 →</span>
                   </div>
                   <div className="sp-rule-meta">
                     字段：{cand.fields.map((f) => f.name).join(' · ')}
@@ -1072,8 +1110,10 @@ export function ScrapePanel({
                   onClick={() => applyRecordedApi(api)}
                 >
                   <div className="sp-row-between">
-                    <strong>⚡ 已录到 JSON 接口（{api.arrayPaths[0]?.count || 0} 条/页）</strong>
-                    <span className="sp-pill blue">100× 直采 →</span>
+                    <strong style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                      <BoltIcon size={11} /> 已录到 JSON 接口（{api.arrayPaths[0]?.count || 0} 条/页）
+                    </strong>
+                    <span className="sp-pill violet">100× 直采 →</span>
                   </div>
                   <div className="sp-rule-meta">{api.method} {api.url}</div>
                 </button>
@@ -1087,9 +1127,9 @@ export function ScrapePanel({
         <>
           <div className="sp-card">
             <div className="sp-row-between">
-              <strong style={{ fontSize: 13 }}>配置采集方案</strong>
+              <strong className="sp-section-title">配置采集方案</strong>
               <button type="button" className="sp-btn ghost sm" onClick={() => setEditing(null)}>
-                返回列表
+                <ArrowLeftIcon size={12} /> 返回列表
               </button>
             </div>
 
@@ -1141,13 +1181,13 @@ export function ScrapePanel({
                 onMouseLeave={() => handleInspectLeave('row')}
               >
                 <div className="sp-row-between">
-                  <strong style={{ fontSize: 12 }}>第 1 步：圈选一行 / 商品卡片</strong>
+                  <strong style={{ fontSize: 13 }}>第 1 步：圈选一行 / 商品卡片</strong>
                   <button
                     type="button"
-                    className="sp-btn primary sm"
+                    className="sp-btn sm"
                     onClick={() => onStartPicker({ listMode: true, purpose: 'scrape_row' })}
                   >
-                    📋 圈选行或商品卡
+                    <ListIcon size={12} /> 圈选行或卡片
                   </button>
                 </div>
                 <input
@@ -1199,7 +1239,7 @@ export function ScrapePanel({
             {editing.paginationMode !== 'api_replay' && (
               <div className="sp-action-box">
                 <div className="sp-row-between">
-                  <strong style={{ fontSize: 12 }}>
+                  <strong style={{ fontSize: 13 }}>
                     第 {editing.mode === 'list' ? '2' : '1'} 步：选取捕获字段（{editing.fields.length}）
                   </strong>
                   <div className="sp-row">
@@ -1214,7 +1254,7 @@ export function ScrapePanel({
                         })
                       }
                     >
-                      🎯 点选页面字段
+                      <CrosshairIcon size={12} /> 点选页面字段
                     </button>
                     <button
                       type="button"
@@ -1226,7 +1266,7 @@ export function ScrapePanel({
                         })
                       }
                     >
-                      + 手填
+                      <PlusIcon size={11} /> 手填
                     </button>
                   </div>
                 </div>
@@ -1309,7 +1349,7 @@ export function ScrapePanel({
 
             {/* Step 3: Auto-Pagination, API Direct Replay & E-Commerce Lazy Load */}
             <div className="sp-action-box">
-              <strong style={{ fontSize: 12 }}>
+              <strong style={{ fontSize: 13 }}>
                 翻页引擎 & 性能模式
               </strong>
               <select
@@ -1339,8 +1379,8 @@ export function ScrapePanel({
                 <div className="sp-api-replay-box">
                   <div className="sp-row-between">
                     <span className="sp-muted">在页面点一次翻页，即可录制并直接回放后台 JSON 接口</span>
-                    <button type="button" className="sp-btn primary sm" onClick={() => void refreshRecordedApis()}>
-                      🔄 刷新接口列表
+                    <button type="button" className="sp-btn sm" onClick={() => void refreshRecordedApis()}>
+                      <RefreshIcon size={12} /> 刷新接口列表
                     </button>
                   </div>
                   {recordedApis.length > 0 && (
@@ -1488,7 +1528,7 @@ export function ScrapePanel({
                       className="sp-btn accent sm"
                       onClick={() => onStartPicker({ listMode: false, purpose: 'scrape_next' })}
                     >
-                      🎯 选下一页
+                      <CrosshairIcon size={12} /> 选下一页
                     </button>
                   </div>
                   {renderInspectBadge('next')}
@@ -1571,8 +1611,8 @@ export function ScrapePanel({
 
             {/* Step 3.5: Two-Stage Detail Page Drill-Down */}
             <details className="sp-action-box" open={Boolean(editing.detailEnrich?.enabled)}>
-              <summary style={{ fontSize: 12, fontWeight: 700, cursor: 'pointer' }}>
-                🔎 二级详情页自动钻取（列表 → 进详情页抓字段 / 正文，支持 OA 抽屉与电商）
+              <summary style={{ fontSize: 13, fontWeight: 700, cursor: 'pointer' }}>
+                二级详情页自动钻取（列表 → 进详情页抓字段 / 正文，支持 OA 抽屉与电商）
               </summary>
               <label className="sp-check" style={{ marginTop: 6 }}>
                 <input
@@ -1673,7 +1713,7 @@ export function ScrapePanel({
                               })
                             }
                           >
-                            🎯 点选点击位
+                            <CrosshairIcon size={12} /> 点选点击位
                           </button>
                         </div>
                         {renderInspectBadge('detail_click')}
@@ -1735,7 +1775,7 @@ export function ScrapePanel({
                   </div>
 
                   <div className="sp-row-between">
-                    <strong style={{ fontSize: 11.5 }}>
+                    <strong style={{ fontSize: 12.5 }}>
                       自定义详情页字段（{editing.detailEnrich.fields.length}，可选）
                     </strong>
                     <div className="sp-row">
@@ -1749,7 +1789,7 @@ export function ScrapePanel({
                           })
                         }
                       >
-                        🎯 去详情页点选字段
+                        <CrosshairIcon size={12} /> 去详情页点选字段
                       </button>
                       <button
                         type="button"
@@ -1859,7 +1899,7 @@ export function ScrapePanel({
 
             {/* Step 4: Agent / Specialist Bot Delivery Target */}
             <div className="sp-action-box">
-              <strong style={{ fontSize: 12 }}>投递给星序 Agent / 内置「网页哨兵专才」Bot</strong>
+              <strong style={{ fontSize: 13 }}>投递给星序 Agent / 内置「网页哨兵专才」Bot</strong>
               <div className="sp-field-grid">
                 <select
                   className="sp-select"
@@ -1936,17 +1976,17 @@ export function ScrapePanel({
                 disabled={isRunning}
                 onClick={() => void handleRunScrape(editing, true)}
               >
-                🚀 开始自动采集并投递给 Agent
+                <SendIcon size={12} /> 开始自动采集并投递给 Agent
               </button>
               <div className="sp-row">
                 <button
                   type="button"
-                  className="sp-btn primary"
+                  className="sp-btn"
                   style={{ flex: 1 }}
                   disabled={isRunning}
                   onClick={() => void handleRunScrape(editing, false)}
                 >
-                  ▶ 仅采集并预览
+                  <PlayIcon size={11} /> 仅采集并预览
                 </button>
                 <button
                   type="button"
@@ -1964,7 +2004,7 @@ export function ScrapePanel({
           {/* Quick Start Scrape */}
           <div className="sp-card">
             <div className="sp-row-between">
-              <strong style={{ fontSize: 13 }}>场景模板与自定义采集</strong>
+              <strong style={{ fontSize: 14 }}>场景模板与自定义采集</strong>
               <span className="sp-pill blue">电商 · 表格 · API直采</span>
             </div>
             <div className="sp-preset-grid" style={{ gridTemplateColumns: '1fr' }}>
@@ -2003,56 +2043,65 @@ export function ScrapePanel({
           {/* Saved Scrape Tasks */}
           {tasks.length > 0 && (
             <>
-              <strong style={{ fontSize: 12.5 }}>已保存的采集方案（{tasks.length}）</strong>
+              <div className="sp-section-head">
+                <div className="sp-section-label">
+                  <span>已保存采集方案</span>
+                  <span className="sp-count-box">{tasks.length}</span>
+                </div>
+              </div>
               {tasks.map((t) => (
-                <div key={t.id} className="sp-rule-card">
-                  <div className="sp-row-between">
+                <article key={t.id} className="sp-rule-card">
+                  <div className="sp-rule-head">
                     <span className="sp-rule-name">{t.name}</span>
-                    <span className="sp-pill blue">
+                    <span className="sp-pill violet">
                       {t.paginationMode === 'api_replay'
-                        ? `⚡ API直采 ≤${t.maxPages}页`
+                        ? `API直采 ≤${t.maxPages}页`
                         : t.paginationMode === 'click_next'
-                          ? `点击翻页 ≤${t.maxPages}页`
+                          ? `翻页 ≤${t.maxPages}页`
                           : t.paginationMode === 'scroll_load'
-                            ? `滚动加载 ≤${t.maxPages}批`
+                            ? `滚动 ≤${t.maxPages}批`
                             : '单页采集'}
                     </span>
                   </div>
-                  <div className="sp-rule-meta">
-                    字段：{t.fields.length > 0 ? t.fields.map((f) => f.name).join('、') : t.apiReplay?.arrayPath || '自动识别列'}
+                  <div className="sp-rule-strip">
+                    <span className="sp-rule-strip-left">
+                      字段：{t.fields.length > 0 ? t.fields.map((f) => f.name).join(' · ') : t.apiReplay?.arrayPath || '自动识别列'}
+                    </span>
                   </div>
-                  <div className="sp-row">
+                  <div className="sp-rule-foot">
                     <button
                       type="button"
-                      className="sp-btn accent sm"
+                      className="sp-flat-act is-primary"
                       disabled={isRunning}
                       onClick={() => void handleRunScrape(t, true)}
                     >
-                      🚀 采集并投递
+                      <PlayIcon size={10} /> 采集并投递
                     </button>
-                    <button
-                      type="button"
-                      className="sp-btn sm"
-                      disabled={isRunning}
-                      onClick={() => void handleRunScrape(t, false)}
-                    >
-                      仅采集
-                    </button>
-                    <button type="button" className="sp-btn sm" onClick={() => setEditing(t)}>
-                      编辑
-                    </button>
-                    <button
-                      type="button"
-                      className="sp-btn danger sm"
-                      onClick={async () => {
-                        setTasks(await deleteScrapeTask(t.id))
-                        onFlash('info', '已删除采集方案')
-                      }}
-                    >
-                      删
-                    </button>
+                    <div className="sp-row" style={{ gap: 8 }}>
+                      <button
+                        type="button"
+                        className="sp-flat-act"
+                        disabled={isRunning}
+                        onClick={() => void handleRunScrape(t, false)}
+                      >
+                        仅采集
+                      </button>
+                      <button type="button" className="sp-flat-act" onClick={() => setEditing(t)}>
+                        编辑
+                      </button>
+                      <button
+                        type="button"
+                        className="sp-flat-act is-danger"
+                        onClick={async () => {
+                          setTasks(await deleteScrapeTask(t.id))
+                          onFlash('info', '已删除采集方案')
+                        }}
+                      >
+                        删
+                      </button>
+                    </div>
                   </div>
-                </div>
+                </article>
               ))}
             </>
           )}
@@ -2063,7 +2112,7 @@ export function ScrapePanel({
       {lastResult && lastResult.rows.length > 0 && (
         <div className="sp-card">
           <div className="sp-row-between">
-            <strong style={{ fontSize: 12.5 }}>
+            <strong style={{ fontSize: 13.5 }}>
               最近采集数据（{lastResult.pagesScraped} 页 · {lastResult.rows.length} 条）
             </strong>
             <div className="sp-row">
@@ -2073,7 +2122,7 @@ export function ScrapePanel({
                 disabled={delivering}
                 onClick={() => void handleDeliverLastResult()}
               >
-                {delivering ? '投递中…' : '🚀 投递给 Agent'}
+                <SendIcon size={11} /> {delivering ? '投递中…' : '投递给 Agent'}
               </button>
               <button
                 type="button"
@@ -2090,11 +2139,11 @@ export function ScrapePanel({
           <div className="sp-row">
             <button
               type="button"
-              className="sp-btn primary sm"
+              className="sp-btn violet sm"
               disabled={cleaning}
               onClick={() => void handleAICleanDataset()}
             >
-              {cleaning ? '清洗拆列中…' : '✨ AI 清洗拆列（品牌/规格）'}
+              <SparklesIcon size={11} /> {cleaning ? '清洗拆列中…' : 'AI 清洗拆列'}
             </button>
             <button
               type="button"
@@ -2102,7 +2151,7 @@ export function ScrapePanel({
               disabled={trackingSeries}
               onClick={() => void handleTrackPriceSeries()}
             >
-              {trackingSeries ? '录入中…' : '📈 纳入价格趋势追踪'}
+              <TrendIcon size={11} /> {trackingSeries ? '录入中…' : '纳入价格趋势追踪'}
             </button>
           </div>
 
@@ -2170,7 +2219,7 @@ export function ScrapePanel({
                 onFlash('ok', `已导出 CSV（${lastResult.rows.length} 条）`)
               }}
             >
-              ⬇ 导出 CSV
+              <DownloadIcon size={11} /> 导出 CSV
             </button>
             <button
               type="button"
@@ -2181,7 +2230,7 @@ export function ScrapePanel({
                 onFlash('ok', `已导出 JSON（${lastResult.rows.length} 条）`)
               }}
             >
-              ⬇ 导出 JSON
+              <DownloadIcon size={11} /> 导出 JSON
             </button>
             <button
               type="button"
@@ -2192,7 +2241,7 @@ export function ScrapePanel({
                 onFlash('ok', '已复制 Markdown 表格')
               }}
             >
-              📋 复制表格
+              <CopyIcon size={11} /> 复制表格
             </button>
           </div>
         </div>
