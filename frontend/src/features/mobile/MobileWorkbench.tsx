@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Popover } from '@mantine/core'
-import { IconGitBranch, IconMaximize, IconMinimize, IconSearch, IconX } from '@tabler/icons-react'
+import { IconMaximize, IconMinimize, IconX } from '@tabler/icons-react'
+import { GitBranchIcon, SearchGlassIcon } from '../../components/workbenchIcons'
 import type { Agent, Approval, Command, Message, Session } from '../../domain/types'
 import { GitStatusBar } from '../chat/GitStatusBar'
 import { QuickOpen } from '../chat/QuickOpen'
@@ -76,7 +77,7 @@ export function MobileWorkbench({ session, agent, commands, messages, approvals,
                 title="快速打开文件"
                 onClick={() => setSearching(true)}
               >
-                <IconSearch size={18} aria-hidden="true" />
+                <SearchGlassIcon size={19} aria-hidden="true" />
               </button>
               {!isOfficeMode && session.workspace && (
                 <Popover
@@ -95,7 +96,7 @@ export function MobileWorkbench({ session, agent, commands, messages, approvals,
                       title="Git 状态与分支"
                       onClick={() => setGitOpen((v) => !v)}
                     >
-                      <IconGitBranch size={18} aria-hidden="true" />
+                      <GitBranchIcon size={19} aria-hidden="true" />
                     </button>
                   </Popover.Target>
                   <Popover.Dropdown p="xs" style={{ maxWidth: 'min(92vw, 340px)' }}>

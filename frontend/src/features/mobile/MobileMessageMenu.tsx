@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import { createPortal } from 'react-dom'
-import { IconArrowLeft, IconCopy, IconQuote, IconSend, IconSettings, IconTextSize } from '@tabler/icons-react'
+import { IconArrowLeft, IconQuote, IconTextSize } from '@tabler/icons-react'
+import { ChannelBridgeIcon, CopyDocsIcon, GearSixIcon } from '../../components/workbenchIcons'
 import {
   navigateToImBridgeSettings,
   shareToChannel,
@@ -82,14 +83,14 @@ export function MobileMessageMenu({ anchor, onClose, onCopy, onQuote }: { anchor
       const only = readyTargets[0]
       return (
         <button role="menuitem" className="is-share-accent" onClick={() => sendDirect(only.channel)}>
-          <IconSend size={18} />
+          <ChannelBridgeIcon size={19} />
           <span>{only.label}</span>
         </button>
       )
     }
     return (
       <button role="menuitem" className="is-share-accent" onClick={() => setPickingChannel(true)}>
-        <IconSend size={18} />
+        <ChannelBridgeIcon size={19} />
         <span>{anchor.shareLabel || '转发'}</span>
       </button>
     )
@@ -125,12 +126,12 @@ export function MobileMessageMenu({ anchor, onClose, onCopy, onQuote }: { anchor
           </button>
           {readyTargets.length === 0 ? (
             <button role="menuitem" onClick={() => { onClose(); navigateToImBridgeSettings() }}>
-              <IconSettings size={18} /><span>配置通道</span>
+              <GearSixIcon size={19} /><span>配置通道</span>
             </button>
           ) : (
             readyTargets.map((target) => (
               <button key={target.channel} role="menuitem" className="is-share-accent" onClick={() => sendDirect(target.channel)}>
-                <IconSend size={18} /><span>{target.label}</span>
+                <ChannelBridgeIcon size={19} /><span>{target.label}</span>
               </button>
             ))
           )}
@@ -138,7 +139,7 @@ export function MobileMessageMenu({ anchor, onClose, onCopy, onQuote }: { anchor
       ) : (
         <>
           {isMediaShare && renderShareTrigger()}
-          <button role="menuitem" onClick={() => { onCopy(); onClose() }}><IconCopy size={18} /><span>复制</span></button>
+          <button role="menuitem" onClick={() => { onCopy(); onClose() }}><CopyDocsIcon size={19} /><span>复制</span></button>
           <button role="menuitem" onClick={select}><IconTextSize size={18} /><span>选择</span></button>
           <button role="menuitem" onClick={() => { onQuote(); onClose() }}><IconQuote size={18} /><span>引用</span></button>
           {!isMediaShare && renderShareTrigger()}

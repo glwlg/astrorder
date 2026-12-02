@@ -48,6 +48,18 @@ export type SkeuoIconName =
   | 'info'
   | 'home'
   | 'sparkle'
+  | 'play'
+  | 'stop'
+  | 'clock'
+  | 'tasks'
+  | 'edit'
+  | 'copy'
+  | 'handoff'
+  | 'trash'
+  | 'refresh'
+  | 'pin'
+  | 'target'
+  | 'briefcase'
 
 export interface SkeuoIconProps {
   size?: number | string

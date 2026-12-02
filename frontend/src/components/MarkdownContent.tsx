@@ -6,6 +6,7 @@ import {
   IconCheck,
   IconCopy,
   IconDatabase,
+  IconDownload,
   IconExternalLink,
   IconFile,
   IconFileCode,
@@ -63,11 +64,11 @@ import { MarkdownCarousel } from './MarkdownCarousel'
 import { CodexVisualization, extractVisualizations } from './CodexVisualization'
 import { MarkdownLinkMenu, type MarkdownLinkMenuTarget } from './MarkdownLinkMenu'
 import { FileSourceContext } from '../features/sidecar/FileSourceContext'
-import { GroupFileLink } from './GroupFileLink'
+import { GroupFileLink, groupFileSession } from './GroupFileLink'
 import { findGroupFile } from '../features/chat/groupFileSources'
 import { highlightCode, parseCalloutBlockquote, type CalloutKind } from './markdownHighlight'
 import { FileLinkHoverPreview, type FileHoverTarget } from './FileLinkHoverPreview'
-import { copyFilesToClipboard } from '../features/sidecar/fileTransfer'
+import { copyFilesToClipboard, downloadFile } from '../features/sidecar/fileTransfer'
 import { ShadowWorktreesContext } from '../features/chat/useSessionActiveWorktree'
 
 const hashSnippet = hashSqlSnippet
@@ -503,7 +504,7 @@ function cleanHref(raw: string | undefined): string {
   return parseFileHref(raw).path
 }
 
-const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.svg', '.gif', '.bmp', '.ico'])
+const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.svg', '.gif', '.bmp', '.ico', '.avif', '.apng'])
 const DOC_EXTENSIONS = new Set(['.md', '.markdown', '.txt', '.log', '.pdf', '.docx', '.xlsx', '.pptx', '.csv', '.tsv'])
 const CONFIG_EXTENSIONS = new Set(['.json', '.yaml', '.yml', '.toml', '.ini', '.env', '.conf', '.cfg', '.properties', '.xml'])
 
@@ -516,7 +517,111 @@ function fileExtension(path: string): string {
 }
 
 function isImagePath(path: string): boolean {
+  const clean = path.toLowerCase().split(/[?#]/)[0]
+  if (clean.endsWith('.drawio.svg') || clean.endsWith('.excalidraw.svg')) return false
   return IMAGE_EXTENSIONS.has(fileExtension(path))
+}
+
+function isApiImageUrl(url: string): boolean {
+  if (!/^\/api\/v1\//i.test(url)) return false
+  try {
+    const parsed = new URL(url, 'http://localhost')
+    if (/^\/api\/v1\/files\/raw$/i.test(parsed.pathname)) {
+      const pathParam = parsed.searchParams.get('path') || ''
+      return Boolean(pathParam && isImagePath(pathParam))
+    }
+    return isImagePath(parsed.pathname)
+  } catch {
+    return false
+  }
+}
+
+function formatLinkedImageLabel(rawLabel: string, fallbackPath: string): { label: string; filename: string } {
+  let filename = fallbackPath.split(/[?#]/)[0].split(/[\\/]/).filter(Boolean).pop() || 'image.png'
+  if (/^\/api\/v1\/files\/raw\?/i.test(fallbackPath)) {
+    try {
+      const parsed = new URL(fallbackPath, 'http://localhost')
+      const pathParam = parsed.searchParams.get('path') || ''
+      const fromParam = pathParam.split(/[\\/]/).filter(Boolean).pop()
+      if (fromParam) filename = fromParam
+    } catch {
+      // keep default filename
+    }
+  }
+  const stripped = rawLabel.replace(/^[`*_~\s]+|[`*_~\s]+$/g, '').trim()
+  if (!stripped) return { label: filename, filename }
+  if (isAbsoluteLocalPath(stripped)) {
+    return { label: filename, filename }
+  }
+  if (/[\\/]/.test(stripped)) {
+    const normStripped = normalizeComparablePath(stripped)
+    const normFallback = normalizeComparablePath(fallbackPath)
+    if (normFallback === normStripped || normFallback.endsWith(`/${normStripped}`)) {
+      return { label: filename, filename }
+    }
+  }
+  return { label: stripped, filename }
+}
+
+interface ScannedMarkdownLink {
+  isImg: boolean
+  label: string
+  rawTarget: string
+}
+
+const BALANCED_MD_LINK_RE = /(!?)\[([^\]\r\n]*)\]\((<[^>\r\n]+>|(?:[^()\s\r\n]|\([^()\s\r\n]*\))+)(?:\s+"[^"]*")?\)/g
+const INLINE_CODE_SPLIT_RE = /(`+[^`\r\n]*`+)/g
+
+function scanMarkdownLinks(
+  text: string,
+  options: { includeCarouselFence?: boolean } = {},
+): ScannedMarkdownLink[] {
+  const results: ScannedMarkdownLink[] = []
+  const lines = text.split('\n')
+  const fence: { char: '`' | '~' | null; len: number; isCarousel: boolean } = {
+    char: null,
+    len: 0,
+    isCarousel: false,
+  }
+
+  for (const line of lines) {
+    const trimmed = line.trim()
+    if (!fence.char) {
+      const openMatch = trimmed.match(/^(`{3,}|~{3,})(.*)$/)
+      if (openMatch) {
+        fence.char = openMatch[1][0] as '`' | '~'
+        fence.len = openMatch[1].length
+        fence.isCarousel = /^\s*carousel(?:\s|$)/i.test(openMatch[2] || '')
+        continue
+      }
+    } else {
+      const closeRe = new RegExp(`^${fence.char}{${fence.len},}\\s*$`)
+      if (closeRe.test(trimmed)) {
+        fence.char = null
+        fence.len = 0
+        fence.isCarousel = false
+        continue
+      }
+      if (!options.includeCarouselFence || !fence.isCarousel) continue
+    }
+
+    const segments = line.split(INLINE_CODE_SPLIT_RE)
+    for (let i = 0; i < segments.length; i += 2) {
+      const segment = segments[i]
+      if (!segment || !segment.includes('](')) continue
+      for (const match of segment.matchAll(BALANCED_MD_LINK_RE)) {
+        const rawTarget = (match[3] || '').trim()
+        if (!rawTarget) continue
+        results.push({
+          isImg: match[1] === '!',
+          label: match[2] || '',
+          rawTarget,
+        })
+      }
+    }
+  }
+
+  return results
 }
 
 function pickFilePillStyle(path: string, matchedViewer: ReturnType<typeof artifactViewerRegistry.findViewer>) {
@@ -860,8 +965,9 @@ export const MarkdownContent = memo(function MarkdownContent({
   )
   const [rootFiles, setRootFiles] = useState<{ key: string; names: Set<string> } | null>(null)
   const [checkedPaths, setCheckedPaths] = useState<{ key: string; names: Set<string>; resolved: Record<string, string> } | null>(null)
-  const [linkMenu, setLinkMenu] = useState<(MarkdownLinkMenuTarget & { displayPath?: string }) | null>(null)
+  const [linkMenu, setLinkMenu] = useState<(MarkdownLinkMenuTarget & { displayPath?: string; session?: Session | null }) | null>(null)
   const [fallbackLightbox, setFallbackLightbox] = useState<{ src: string; images?: string[] } | null>(null)
+  const [failedLinkedImages, setFailedLinkedImages] = useState<Set<string>>(() => new Set())
   const parentCarouselCtx = useContext(MarkdownCarouselContext)
   const [hoverTarget, setHoverTarget] = useState<(FileHoverTarget & { onOpen: () => void }) | null>(null)
   const hoverOpenTimer = useRef<number | null>(null)
@@ -1069,10 +1175,11 @@ export const MarkdownContent = memo(function MarkdownContent({
     kind: 'url' | 'file',
     value: string,
     displayPath?: string,
+    menuSession?: Session | null,
   ) => {
     event.preventDefault()
     event.stopPropagation()
-    setLinkMenu({ x: event.clientX, y: event.clientY, kind, value, displayPath })
+    setLinkMenu({ x: event.clientX, y: event.clientY, kind, value, displayPath, session: menuSession })
   }
 
   const handleOpenLocalFile = async (path: string, line?: number, endLine?: number) => {
@@ -1145,30 +1252,159 @@ export const MarkdownContent = memo(function MarkdownContent({
     (r) => r.sourceKind === 'file' && !runbookRunKeySet.has(r.id),
   )
 
+  useEffect(() => {
+    setFailedLinkedImages((prev) => (prev.size > 0 ? new Set() : prev))
+  }, [normalizedValue, currentSession?.id, currentSession?.connection_id])
+
+  const markLinkedImageFailed = useCallback((src: string) => {
+    setFailedLinkedImages((prev) => {
+      if (prev.has(src)) return prev
+      const next = new Set(prev)
+      next.add(src)
+      return next
+    })
+  }, [])
+
+  interface ResolvedMarkdownImage {
+    src: string
+    downloadUrl?: string
+    fullPath: string
+    dedupKey: string
+    menuKind?: 'url' | 'file'
+    menuTarget?: string
+    menuSession?: Session | null
+  }
+
+  const resolveMarkdownImageTarget = (rawTarget: string, isImg: boolean): ResolvedMarkdownImage | null => {
+    const parsed = parseFileHref(rawTarget).path
+    if (!parsed) return null
+    const isHttp = /^https?:\/\//i.test(parsed)
+    if (fileSourceScope && !isHttp && isFileLink(rawTarget, parsed)) {
+      const registered = findGroupFile(fileSourceScope.files, parsed)
+      if (!registered) return null
+      if (!isImg && !isImagePath(registered.path)) return null
+      const groupSession = groupFileSession(registered)
+      const ref = resolveArtifactFromPath(registered.path.replace(/%/g, '%25'), groupSession, {
+        name: registered.name.replace(/%/g, '%25'),
+      })
+      const dlQuery = new URLSearchParams({ path: registered.path, download: '1' })
+      if (groupSession.id) dlQuery.set('session_id', groupSession.id)
+      if (groupSession.connection_id) dlQuery.set('connection_id', groupSession.connection_id)
+      appendAuthToken(dlQuery)
+      return {
+        src: ref.readUrl,
+        downloadUrl: `/api/v1/files/raw?${dlQuery.toString()}`,
+        fullPath: registered.path,
+        dedupKey: normalizeComparablePath(registered.path),
+        menuKind: 'file',
+        menuTarget: registered.path,
+        menuSession: groupSession,
+      }
+    }
+    if ((!isHttp && isFileLink(rawTarget, parsed) && (isImg || isImagePath(parsed))) || (isHttp && isLocalPath(parsed) && (isImg || isImagePath(parsed)))) {
+      const fp = resolvePathWithWorkspace(parsed)
+      const q = new URLSearchParams({ path: fp })
+      if (currentSession?.id) q.set('session_id', currentSession.id)
+      if (currentSession?.connection_id) q.set('connection_id', currentSession.connection_id)
+      appendAuthToken(q)
+      const src = `/api/v1/files/raw?${q.toString()}`
+      const dlQuery = new URLSearchParams({ path: fp, download: '1' })
+      if (currentSession?.id) dlQuery.set('session_id', currentSession.id)
+      if (currentSession?.connection_id) dlQuery.set('connection_id', currentSession.connection_id)
+      appendAuthToken(dlQuery)
+      return {
+        src,
+        downloadUrl: `/api/v1/files/raw?${dlQuery.toString()}`,
+        fullPath: fp,
+        dedupKey: isAbsoluteLocalPath(fp) ? normalizeComparablePath(fp) : src,
+        menuKind: isHttp ? 'url' : 'file',
+        menuTarget: isHttp ? parsed : fp,
+      }
+    }
+    if (isImg && /^(?:https?:\/\/|\/api\/v1\/)/i.test(parsed)) {
+      return {
+        src: parsed,
+        fullPath: parsed,
+        dedupKey: parsed,
+        menuKind: /^https?:\/\//i.test(parsed) ? 'url' : undefined,
+        menuTarget: /^https?:\/\//i.test(parsed) ? parsed : undefined,
+      }
+    }
+    if (!isImg && isApiImageUrl(parsed)) {
+      return {
+        src: parsed,
+        fullPath: parsed,
+        dedupKey: parsed,
+      }
+    }
+    return null
+  }
+
+  interface LinkedImagePreview extends ResolvedMarkdownImage {
+    label: string
+    filename: string
+  }
+
+  const linkedImagePreviews = useMemo<LinkedImagePreview[]>(() => {
+    const scanned = scanMarkdownLinks(normalizedValue)
+    if (scanned.length === 0) return []
+    const embeddedKeys = new Set<string>()
+    for (const item of scanned) {
+      if (!item.isImg) continue
+      const resolved = resolveMarkdownImageTarget(item.rawTarget, true)
+      if (!resolved) continue
+      embeddedKeys.add(resolved.src)
+      embeddedKeys.add(resolved.dedupKey)
+    }
+
+    const previews: LinkedImagePreview[] = []
+    const seenKeys = new Set<string>()
+    for (const item of scanned) {
+      if (item.isImg) continue
+      if (previews.length >= 24) break
+      const resolved = resolveMarkdownImageTarget(item.rawTarget, false)
+      if (!resolved) continue
+      if (
+        embeddedKeys.has(resolved.src)
+        || embeddedKeys.has(resolved.dedupKey)
+        || seenKeys.has(resolved.src)
+        || seenKeys.has(resolved.dedupKey)
+      ) {
+        continue
+      }
+      seenKeys.add(resolved.src)
+      seenKeys.add(resolved.dedupKey)
+      const { label, filename } = formatLinkedImageLabel(item.label, resolved.fullPath)
+      previews.push({ ...resolved, label, filename })
+    }
+    return previews
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    normalizedValue,
+    fileSourceScope,
+    currentSession?.id,
+    currentSession?.connection_id,
+    currentSession?.workspace,
+    effectiveResolvedPaths,
+    explicitLinks,
+  ])
+
+  const visibleLinkedImages = useMemo(
+    () => linkedImagePreviews.filter((item) => !failedLinkedImages.has(item.src)),
+    [linkedImagePreviews, failedLinkedImages],
+  )
+
   const collectMarkdownImageUrls = (): string[] => {
     const allUrls: string[] = []
     const seen = new Set<string>()
-    const linkRe = /(!?)\[[^\]]*\]\((<[^>]+>|[^)\s]+)(?:\s+"[^"]*")?\)/g
-    for (const m of value.matchAll(linkRe)) {
-      const isImg = m[1] === '!'
-      const rawTarget = (m[2] || '').trim()
-      if (!rawTarget) continue
-      const parsed = parseFileHref(rawTarget).path
-      const isHttp = /^https?:\/\//i.test(parsed)
-      let resolvedUrl = ''
-      if ((!isHttp && isFileLink(rawTarget, parsed) && (isImg || isImagePath(parsed))) || (isHttp && isLocalPath(parsed) && (isImg || isImagePath(parsed)))) {
-        const fp = resolvePathWithWorkspace(parsed)
-        const q = new URLSearchParams({ path: fp })
-        if (currentSession?.id) q.set('session_id', currentSession.id)
-        if (currentSession?.connection_id) q.set('connection_id', currentSession.connection_id)
-        appendAuthToken(q)
-        resolvedUrl = `/api/v1/files/raw?${q.toString()}`
-      } else if (isImg && /^(?:https?:\/\/|\/api\/v1\/)/i.test(parsed)) {
-        resolvedUrl = parsed
-      }
-      if (resolvedUrl && !seen.has(resolvedUrl)) {
-        seen.add(resolvedUrl)
-        allUrls.push(resolvedUrl)
+    for (const item of scanMarkdownLinks(normalizedValue, { includeCarouselFence: true })) {
+      const resolved = resolveMarkdownImageTarget(item.rawTarget, item.isImg)
+      if (!resolved) continue
+      if (failedLinkedImages.has(resolved.src)) continue
+      if (!seen.has(resolved.src) && !seen.has(resolved.dedupKey)) {
+        seen.add(resolved.src)
+        seen.add(resolved.dedupKey)
+        allUrls.push(resolved.src)
       }
     }
     return allUrls
@@ -1237,15 +1473,7 @@ export const MarkdownContent = memo(function MarkdownContent({
                 const rawUrl = `/api/v1/files/raw?${query.toString()}`
                 const openImage = () => {
                   closeHoverNow()
-                  if (onGalleryClick) {
-                    const allUrls = collectMarkdownImageUrls()
-                    if (allUrls.length > 1) {
-                      onGalleryClick(rawUrl, allUrls.includes(rawUrl) ? allUrls : [rawUrl, ...allUrls])
-                      return
-                    }
-                  }
-                  if (onImageClick) onImageClick(rawUrl)
-                  else window.open(rawUrl, '_blank')
+                  openImageWithGallery(rawUrl)
                 }
                 const displayName = childrenPlainText(children).trim() || cleaned.split(/[\\/]/).pop() || cleaned
                 return (
@@ -1458,8 +1686,8 @@ export const MarkdownContent = memo(function MarkdownContent({
           },
           img: (props) => {
             const cleaned = cleanHref(props.src)
-            const isFile = /^[a-zA-Z]:[/\\]/.test(cleaned) || (
-              !/^(?:[a-z][a-z\d+.-]*:|\/\/|\/api\/|#)/i.test(cleaned) && isLocalPath(cleaned)
+            const isFile = /^file:\/\//i.test(props.src || '') || /^[a-zA-Z]:[/\\]/.test(cleaned) || (
+              !/^(?:[a-z][a-z\d+.-]*:|\/\/|\/api\/|#)/i.test(cleaned) && (isLocalPath(cleaned) || isImagePath(cleaned))
             )
             if (fileSourceScope && isFile) {
               return findGroupFile(fileSourceScope.files, cleaned)
@@ -1498,6 +1726,56 @@ export const MarkdownContent = memo(function MarkdownContent({
       >
         {normalizedValue}
       </ReactMarkdown>
+      {visibleLinkedImages.length > 0 && (
+        <div
+          className={`markdown-linked-images${visibleLinkedImages.length === 1 ? ' is-single' : ' is-grid'}`}
+          role="group"
+          aria-label="回复图片预览"
+        >
+          {visibleLinkedImages.map((item) => (
+            <figure key={item.src} className="markdown-linked-image-card">
+              <button
+                type="button"
+                className="markdown-linked-image-trigger"
+                onClick={() => openImageWithGallery(item.src)}
+                onContextMenu={
+                  item.menuKind && item.menuTarget
+                    ? (event) => openLinkMenu(event, item.menuKind!, item.menuTarget!, undefined, item.menuSession)
+                    : undefined
+                }
+                aria-label="放大查看图片"
+                title={`点击放大查看：${item.label}`}
+              >
+                <img
+                  src={item.src}
+                  alt={item.label}
+                  loading="lazy"
+                  onError={() => markLinkedImageFailed(item.src)}
+                />
+              </button>
+              <figcaption className="markdown-linked-image-footer">
+                <span className="markdown-linked-image-caption" title={item.fullPath || item.label}>
+                  {item.label}
+                </span>
+                {item.downloadUrl && (
+                  <button
+                    type="button"
+                    className="markdown-linked-image-download"
+                    aria-label="下载原图"
+                    title={`下载 ${item.filename}`}
+                    onClick={(event) => {
+                      event.stopPropagation()
+                      void downloadFile(item.downloadUrl!, item.filename)
+                    }}
+                  >
+                    <IconDownload size={13} aria-hidden="true" />
+                  </button>
+                )}
+              </figcaption>
+            </figure>
+          ))}
+        </div>
+      )}
       {showRunbookCard && (
         <SqlRunbookCard
           steps={runbookSteps}
@@ -1532,7 +1810,7 @@ export const MarkdownContent = memo(function MarkdownContent({
       {linkMenu && (
         <MarkdownLinkMenu
           target={linkMenu}
-          session={currentSession}
+          session={linkMenu.session ?? currentSession}
           onExecuteSqlFile={
             sqlExec.enabled && currentSession
               ? (path) => void sqlExec.triggerFileRun(path, linkMenu.displayPath)

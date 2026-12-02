@@ -231,7 +231,8 @@ jobs:
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" release-artifacts/* --clobber
           else
-            git fetch --tags --unshallow >/dev/null 2>&1 || git fetch --tags --depth=50 >/dev/null 2>&1 || true
+            git fetch origin --tags --force >/dev/null 2>&1 || true
+            git fetch --tags --unshallow >/dev/null 2>&1 || true
             PREV_TAG="$(git tag --sort=-v:refname 'v*' | grep -vxF "$TAG" | head -n 1 || true)"
             {
               echo "## 更新内容"

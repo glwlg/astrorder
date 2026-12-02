@@ -3,7 +3,8 @@ import { AsyncUserInputCard, isAsyncQuestion, hasLaterNativeInput } from '../../
 import { ArtifactReviewCard } from '../../components/ArtifactReviewCard'
 import { QuickConfirmBar } from '../../components/QuickConfirmBar'
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
-import { IconCheck, IconChecks, IconChevronDown, IconHistory, IconMovie } from '@tabler/icons-react'
+import { IconCheck, IconChecks, IconChevronDown, IconMovie } from '@tabler/icons-react'
+import { ClockCounterClockwiseIcon } from '../../components/workbenchIcons'
 import { isMobileVideoFilePath } from './mobileFilePath'
 import type { SessionCheckpoint } from '../../api/client'
 import { collectTurnArtifactReviews } from '../../domain/artifactReview'
@@ -386,7 +387,7 @@ export function MobileTranscript({ session, messages, activityBreaks, commands =
                 className="cp-inline-pill cp-inline-pill-mobile"
                 onClick={() => onOpenCheckpoint(cp)}
               >
-                <IconHistory size={13} aria-hidden="true" />
+                <ClockCounterClockwiseIcon size={15} aria-hidden="true" />
                 <span>
                   #{cp.turn_number}
                   {cp.files_changed > 0 ? ` · ${cp.files_changed} 文件` : ''}

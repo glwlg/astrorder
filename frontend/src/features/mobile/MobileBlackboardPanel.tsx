@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { IconRefresh } from '@tabler/icons-react'
+import { RefreshSyncIcon } from '../../components/workbenchIcons'
 import { api } from '../../api/client'
 import { BlackboardItemRenderer } from '../monitor/BlackboardJsonRender'
 
@@ -81,7 +81,7 @@ export function MobileBlackboardPanel({ namespace }: { namespace: string }) {
       <div className="m-blackboard-toolbar">
         <span>{entries.length} 项</span>
         <button aria-label="刷新黑板" disabled={loading} onClick={() => void refresh(true)}>
-          <IconRefresh className={loading ? 'm-spin' : undefined} size={17} />
+          <RefreshSyncIcon className={loading ? 'm-spin' : undefined} size={18} />
         </button>
       </div>
       {error ? (

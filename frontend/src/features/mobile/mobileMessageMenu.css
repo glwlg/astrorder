@@ -76,7 +76,8 @@
   transition: background 0.14s ease, transform 0.12s ease;
 }
 
-.m-message-popover button svg {
+.m-message-popover button svg,
+.m-message-popover button .astr-skeuo-icon {
   flex-shrink: 0;
 }
 

@@ -22,6 +22,8 @@ const ALL_ICONS: SkeuoIconName[] = [
   'browser', 'database', 'brain', 'blackboard', 'git-branch', 'graph', 'sliders',
   'plugins', 'keyboard', 'lightning', 'globe', 'plug', 'heartbeat', 'desktop',
   'bell', 'bell-slash', 'info', 'home', 'sparkle',
+  'play', 'stop', 'clock', 'tasks', 'edit', 'copy', 'handoff', 'trash',
+  'refresh', 'pin', 'target', 'briefcase',
 ]
 
 afterEach(() => {

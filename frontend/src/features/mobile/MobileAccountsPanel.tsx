@@ -2,7 +2,14 @@ import { useEffect, useState } from 'react'
 import { ActionIcon, Alert, Button, Loader } from '@mantine/core'
 import { notifications } from '@mantine/notifications'
 import { useQuery } from '@tanstack/react-query'
-import { IconDeviceFloppy, IconPlus, IconRefresh, IconSettings, IconSwitchHorizontal, IconTrash } from '@tabler/icons-react'
+import { IconPlus } from '@tabler/icons-react'
+import {
+  GearSixIcon,
+  HandoffTransferIcon,
+  HardDrivesIcon,
+  RefreshSyncIcon,
+  TrashBinIcon,
+} from '../../components/workbenchIcons'
 import { AgentBrandIcon } from '../../components/AgentBrandIcon'
 import { usePluginSettingsStore } from '../plugins/pluginSettingsStore'
 import { AGY_QUOTA_PAUSED_MESSAGE, accountPlatformMeta, supportedAccountPlatforms, type AccountPlatform } from '../agentAccounts/agyAccountsApi'
@@ -144,7 +151,7 @@ export function MobileAccountsPanel({
               }
             }}
           >
-            <IconRefresh size={18} className={refreshing ? 'm-spin' : undefined} />
+            <RefreshSyncIcon size={19} className={refreshing ? 'm-spin' : undefined} />
           </button>
         </div>
 
@@ -155,7 +162,7 @@ export function MobileAccountsPanel({
             disabled={!target || refreshing || mutation.isPending}
             onClick={() => void openAction()}
           >
-            <IconDeviceFloppy size={14} />
+            <HardDrivesIcon size={16} />
             <span>保存当前账号</span>
           </button>
           <button
@@ -173,7 +180,7 @@ export function MobileAccountsPanel({
               className="m-accounts-chip"
               onClick={() => setSettingsOpen(true)}
             >
-              <IconSettings size={14} />
+              <GearSixIcon size={16} />
               <span>刷新设置</span>
             </button>
           )}
@@ -300,7 +307,7 @@ export function MobileAccountsPanel({
                       <Button
                         size="compact-sm"
                         variant="default"
-                        leftSection={<IconRefresh size={14} />}
+                        leftSection={<RefreshSyncIcon size={15} />}
                         aria-label={`刷新 ${account.name} 的额度`}
                         loading={quota.isFetching}
                         disabled={mutation.isPending || refreshing}
@@ -314,7 +321,7 @@ export function MobileAccountsPanel({
                         size="compact-sm"
                         variant={account.current ? 'light' : 'filled'}
                         color="violet"
-                        leftSection={<IconSwitchHorizontal size={14} />}
+                        leftSection={<HandoffTransferIcon size={15} />}
                         aria-label={account.current ? `重新应用 ${account.name}` : `切换到 ${account.name}`}
                         disabled={mutation.isPending || refreshing}
                         onClick={() => void openAction(account)}
@@ -331,7 +338,7 @@ export function MobileAccountsPanel({
                         disabled={mutation.isPending || refreshing}
                         onClick={() => setDialog({ platform, environment, prompt: { kind: 'delete', account } })}
                       >
-                        <IconTrash size={14} />
+                        <TrashBinIcon size={15} />
                       </ActionIcon>
                     )}
                   </footer>

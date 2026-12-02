@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode, type PointerEvent } from 'react'
 import { createPortal } from 'react-dom'
-import { IconMicrophone, IconPencil, IconX } from '@tabler/icons-react'
+import { IconX } from '@tabler/icons-react'
+import { EditPencilIcon, MicrophoneIcon } from '../../components/workbenchIcons'
 import type { useVoiceInput } from '../chat/useVoiceInput'
 import './mobileVoice.css'
 
@@ -78,12 +79,12 @@ export function MobileVoiceHold({ scope, voice, disabled = false, children }: { 
     {visible && createPortal(<div className={`mobile-voice-overlay is-${zone}`} aria-live="polite">
       <div className="mobile-voice-center">
         <div className={`mobile-voice-bubble${voice.transcript ? ' has-transcript' : ''}`}>
-          {voice.transcript ? <div className="mobile-voice-transcript">{voice.transcript}</div> : <><IconMicrophone size={34} /><div className="mobile-voice-bars" aria-hidden="true">{Array.from({ length: 9 }, (_, i) => <i key={i} style={{ animationDelay: `${i * 85}ms` }} />)}</div></>}
+          {voice.transcript ? <div className="mobile-voice-transcript">{voice.transcript}</div> : <><MicrophoneIcon size={36} /><div className="mobile-voice-bars" aria-hidden="true">{Array.from({ length: 9 }, (_, i) => <i key={i} style={{ animationDelay: `${i * 85}ms` }} />)}</div></>}
         </div>
         <strong>{voice.status === 'requesting' ? '正在等待麦克风权限…' : zone === 'cancel' ? '松手取消' : zone === 'edit' ? '松手编辑文字' : '松手发送'}</strong>
         <small>左上滑取消 · 右上滑编辑</small>
       </div>
-      <div className="mobile-voice-zones"><div className={zone === 'cancel' ? 'selected' : ''}><IconX size={28} />取消</div><div className={zone === 'edit' ? 'selected' : ''}><IconPencil size={26} />编辑</div></div>
+      <div className="mobile-voice-zones"><div className={zone === 'cancel' ? 'selected' : ''}><IconX size={28} />取消</div><div className={zone === 'edit' ? 'selected' : ''}><EditPencilIcon size={26} />编辑</div></div>
       <div className="mobile-voice-arc" />
     </div>, document.body)}
   </div>

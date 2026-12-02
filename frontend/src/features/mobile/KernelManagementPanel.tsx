@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Alert, Badge, Button, Group, Paper, Stack, Text } from '@mantine/core'
-import { IconAlertCircle, IconCheck, IconCpu, IconRefresh, IconServer } from '@tabler/icons-react'
+import { IconAlertCircle, IconCheck } from '@tabler/icons-react'
+import { CpuIcon, HardDrivesIcon, RefreshSyncIcon } from '../../components/workbenchIcons'
 import {
   api,
   type KernelAction,
@@ -323,7 +324,7 @@ export function KernelManagementPanel({
         <Button
           variant="subtle"
           size="compact-xs"
-          leftSection={<IconRefresh size={14} />}
+          leftSection={<RefreshSyncIcon size={15} />}
           onClick={() => void fetchStatus()}
           loading={loadingStatus}
         >
@@ -368,7 +369,7 @@ export function KernelManagementPanel({
       <Paper withBorder p="sm" radius="md">
         <Group justify="space-between" mb={6}>
           <Group gap={6}>
-            <IconServer size={16} />
+            <HardDrivesIcon size={18} />
             <Text fw={500} size="sm">
               大内核
             </Text>
@@ -386,7 +387,7 @@ export function KernelManagementPanel({
       <Paper withBorder p="sm" radius="md">
         <Group justify="space-between" mb={6}>
           <Group gap={6}>
-            <IconCpu size={16} />
+            <CpuIcon size={18} />
             <Text fw={500} size="sm">
               小内核
             </Text>

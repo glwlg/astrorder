@@ -1,6 +1,16 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type TouchEvent as ReactTouchEvent } from 'react'
 import { createPortal } from 'react-dom'
-import { IconChevronDown, IconChevronRight, IconCopy, IconDatabase, IconDotsVertical, IconEdit, IconPin, IconPinned, IconPlus, IconTrash, IconTransfer, IconDeviceDesktop, IconGitBranch } from '@tabler/icons-react'
+import { IconChevronDown, IconChevronRight, IconDotsVertical, IconPlus } from '@tabler/icons-react'
+import {
+  CopyDocsIcon,
+  DatabaseIcon,
+  DesktopIcon,
+  EditPencilIcon,
+  GitBranchIcon,
+  HandoffTransferIcon,
+  PinThumbtackIcon,
+  TrashBinIcon,
+} from '../../components/workbenchIcons'
 import type { Agent, Session } from '../../domain/types'
 import type { MessageSearchHit } from '../../api/client'
 import { sessionHandoffTargets } from '../../domain/handoff'
@@ -191,7 +201,7 @@ export function MobileSessionDrawer({ groups, pins, pinnedProjects, selectedKey,
   return <div className="m-project-list">
     {!!pinned.length && (
       <section className="m-pinned-sessions" aria-label="置顶会话">
-        <h3><IconPinned size={15} />置顶会话</h3>
+        <h3><PinThumbtackIcon size={16} />置顶会话</h3>
         {visiblePinned.map(row)}
         {pinned.length > 4 && !isSearching && (
           <button
@@ -228,7 +238,7 @@ export function MobileSessionDrawer({ groups, pins, pinnedProjects, selectedKey,
             {collapsedNow ? <IconChevronRight size={15} /> : <IconChevronDown size={15} />}
             <ProjectGlyph iconName={appearance[project.key]?.icon} colorName={appearance[project.key]?.color} size={16} />
             <b>{project.label}</b><small>{project.remoteLabel}</small><span>{project.sessionCount}</span>
-            {pinnedProjects.includes(project.key) && <IconPinned size={14} aria-label="已置顶" />}
+            {pinnedProjects.includes(project.key) && <PinThumbtackIcon size={15} aria-label="已置顶" />}
           </button>
           <button
             className="m-project-more"
@@ -297,27 +307,27 @@ export function MobileSessionDrawer({ groups, pins, pinnedProjects, selectedKey,
     {sessionMenu && createPortal(
       <div ref={menuRef} role="menu" aria-label="会话操作" className="m-message-popover m-drawer-menu" style={{ '--menu-x': `${sessionMenu.x - 114}px` } as CSSProperties}>
         <button role="menuitem" onClick={() => { onPin(sessionMenu.session); setSessionMenu(null) }}>
-          {pins[scopeKey(sessionMenu.session.agent_id, sessionMenu.session.id)] ? <IconPinned size={17} /> : <IconPin size={17} />}
+          <PinThumbtackIcon size={18} />
           {pins[scopeKey(sessionMenu.session.agent_id, sessionMenu.session.id)] ? '取消置顶' : '置顶'}
         </button>
         {onRenameSession && (
           <button role="menuitem" onClick={() => { onRenameSession(sessionMenu.session); setSessionMenu(null) }}>
-            <IconEdit size={17} />重命名
+            <EditPencilIcon size={18} />重命名
           </button>
         )}
         {onCopySessionId && (
           <button role="menuitem" onClick={() => { onCopySessionId(sessionMenu.session); setSessionMenu(null) }}>
-            <IconCopy size={17} />复制 ID
+            <CopyDocsIcon size={18} />复制 ID
           </button>
         )}
         {onForkSession && agents?.[sessionMenu.session.agent_id]?.kind !== 'antigravity' && agents?.[sessionMenu.session.agent_id]?.kind !== 'antigravity-ssh' && (
           <button role="menuitem" onClick={() => { onForkSession(sessionMenu.session); setSessionMenu(null) }}>
-            <IconDeviceDesktop size={17} />创建聊天分支
+            <DesktopIcon size={18} />创建聊天分支
           </button>
         )}
         {onForkWorktreeSession && agents?.[sessionMenu.session.agent_id]?.kind !== 'antigravity' && agents?.[sessionMenu.session.agent_id]?.kind !== 'antigravity-ssh' && (
           <button role="menuitem" onClick={() => { onForkWorktreeSession(sessionMenu.session); setSessionMenu(null) }}>
-            <IconGitBranch size={17} />在新工作树中创建分支
+            <GitBranchIcon size={18} />在新工作树中创建分支
           </button>
         )}
         {onHandoffSession && handoffTargets(sessionMenu.session).length > 0 && (
@@ -329,11 +339,11 @@ export function MobileSessionDrawer({ groups, pins, pinnedProjects, selectedKey,
               setSessionMenu(null)
             }}
           >
-            <IconTransfer size={17} />转交
+            <HandoffTransferIcon size={18} />转交
           </button>
         )}
         {onDeleteSession && <button role="menuitem" onClick={() => { onDeleteSession(sessionMenu.session, { clientX: sessionMenu.x, clientY: sessionMenu.y }); setSessionMenu(null) }}>
-          <IconTrash size={17} />删除
+          <TrashBinIcon size={18} />删除
         </button>}
       </div>,
       document.body,
@@ -341,23 +351,23 @@ export function MobileSessionDrawer({ groups, pins, pinnedProjects, selectedKey,
     {projectMenu && createPortal(
       <div ref={menuRef} role="menu" aria-label={`项目操作 ${projectMenu.project.label}`} className="m-message-popover m-drawer-menu" style={{ '--menu-x': `${projectMenu.x - 114}px` } as CSSProperties}>
         <button role="menuitem" onClick={() => { onPinProject(projectMenu.project); setProjectMenu(null) }}>
-          {pinnedProjects.includes(projectMenu.project.key) ? <IconPinned size={17} /> : <IconPin size={17} />}
+          <PinThumbtackIcon size={18} />
           {pinnedProjects.includes(projectMenu.project.key) ? '取消置顶项目' : '置顶项目'}
         </button>
         {onCreate && <button role="menuitem" onClick={() => { onCreate(projectMenu.project); setProjectMenu(null) }}><IconPlus size={17} />新建会话</button>}
         {onCopyProjectPath && projectMenu.project.workspace?.trim() && (
           <button role="menuitem" onClick={() => { onCopyProjectPath(projectMenu.project); setProjectMenu(null) }}>
-            <IconCopy size={17} />复制项目路径
+            <CopyDocsIcon size={18} />复制项目路径
           </button>
         )}
         {onManageProjectDatabase && !projectMenu.project.key.startsWith('unmarked:') && (
           <button role="menuitem" onClick={() => { onManageProjectDatabase(projectMenu.project); setProjectMenu(null) }}>
-            <IconDatabase size={17} />关联数据库
+            <DatabaseIcon size={18} />关联数据库
           </button>
         )}
         {onDeleteProject && !projectMenu.project.key.startsWith('unmarked:') && (
           <button role="menuitem" onClick={(event) => { onDeleteProject(projectMenu.project, event); setProjectMenu(null) }}>
-            <IconTrash size={17} />删除项目
+            <TrashBinIcon size={18} />删除项目
           </button>
         )}
       </div>,

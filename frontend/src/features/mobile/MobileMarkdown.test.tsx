@@ -298,3 +298,48 @@ it('renders fenced carousel blocks with local images and fullscreen gallery call
   fireEvent.click(imgs[1].closest('button')!)
   expect(onImageClick).toHaveBeenCalledWith(urls[1], urls)
 })
+
+it('renders inline image previews for local image links on mobile, deduplicates embeds, and hides failed images', () => {
+  const onImageClick = vi.fn()
+  const md = [
+    '前面两张也已调整为 1500×1500：',
+    '- [光线调节图](C:\\Users\\aoka\\out\\light.png)',
+    '- [材质对比图](C:\\Users\\aoka\\out\\material.png)',
+    '',
+    '![已嵌入](C:/Users/aoka/out/embedded.png)',
+    '[重复下载](C:\\Users\\aoka\\out\\embedded.png)',
+  ].join('\n')
+
+  const { container } = render(
+    <MobileMarkdown
+      value={md}
+      workspace="C:\\Users\\aoka\\out"
+      sessionId="sess-mobile-img"
+      connectionId="local"
+      onImageClick={onImageClick}
+    />,
+  )
+
+  expect(container.querySelector('.m-linked-images.is-grid')).toBeTruthy()
+  const lightImg = screen.getByRole('img', { name: '光线调节图' })
+  const materialImg = screen.getByRole('img', { name: '材质对比图' })
+  expect(screen.queryByRole('img', { name: '重复下载' })).toBeNull()
+
+  const triggers = screen.getAllByRole('button', { name: '放大查看图片' })
+  expect(triggers).toHaveLength(2)
+  fireEvent.click(triggers[0])
+  expect(onImageClick).toHaveBeenCalledWith(
+    lightImg.getAttribute('src'),
+    [
+      lightImg.getAttribute('src'),
+      materialImg.getAttribute('src'),
+      screen.getByRole('img', { name: '已嵌入' }).getAttribute('src'),
+    ],
+  )
+
+  // Broken image gracefully disappears while the remaining linked image stays visible
+  fireEvent.error(materialImg)
+  expect(screen.queryByRole('img', { name: '材质对比图' })).toBeNull()
+  expect(screen.getByRole('img', { name: '光线调节图' })).toBeInTheDocument()
+  expect(container.querySelector('.m-linked-images.is-single')).toBeTruthy()
+})

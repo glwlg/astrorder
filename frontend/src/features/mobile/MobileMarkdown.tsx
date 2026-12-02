@@ -22,7 +22,7 @@ import { extractSvgIntrinsicSize } from '../../components/PanZoomCanvas'
 import { renderMermaid } from '../../components/renderMermaid'
 import '../../components/panZoomCanvas.css'
 import { isSqlLanguage, useHasDatabaseTool } from '../sidecar/databaseTool'
-import { extractMobileMarkdownImageUrls, isMobileImageFilePath, isMobileLocalFilePath, isMobileVideoFilePath, mobileFileUrl, resolveMobileFilePath } from './mobileFilePath'
+import { extractMobileLinkedImagePreviews, extractMobileMarkdownImageUrls, isMobileImageFilePath, isMobileLocalFilePath, isMobileVideoFilePath, mobileFileUrl, resolveMobileFilePath } from './mobileFilePath'
 
 const CALLOUT_ICONS: Record<CalloutKind, typeof IconInfoCircle> = {
   note: IconInfoCircle,
@@ -362,10 +362,24 @@ export function MobileMarkdown({ value, onFileClick, onImageClick, onVideoClick,
   connectionId?: string | null
   insideCarousel?: boolean
 }) {
+  const [failedLinkedImages, setFailedLinkedImages] = useState<Set<string>>(() => new Set())
+  useEffect(() => {
+    setFailedLinkedImages((prev) => (prev.size > 0 ? new Set() : prev))
+  }, [value, workspace, sessionId, connectionId])
+
+  const linkedImagePreviews = useMemo(
+    () => extractMobileLinkedImagePreviews(value, workspace, sessionId, connectionId),
+    [value, workspace, sessionId, connectionId],
+  )
+  const visibleLinkedImages = useMemo(
+    () => linkedImagePreviews.filter((item) => !failedLinkedImages.has(item.src)),
+    [linkedImagePreviews, failedLinkedImages],
+  )
+
   const galleryRef = useRef<string[]>([])
   galleryRef.current = useMemo(
-    () => extractMobileMarkdownImageUrls(value, workspace, sessionId, connectionId),
-    [value, workspace, sessionId, connectionId],
+    () => extractMobileMarkdownImageUrls(value, workspace, sessionId, connectionId).filter((url) => !failedLinkedImages.has(url)),
+    [value, workspace, sessionId, connectionId, failedLinkedImages],
   )
   const callbacks = useRef({ onFileClick, onImageClick, onVideoClick, onSqlOpen })
   callbacks.current = { onFileClick, onImageClick, onVideoClick, onSqlOpen }
@@ -496,5 +510,60 @@ export function MobileMarkdown({ value, onFileClick, onImageClick, onVideoClick,
     },
     table: ({ children }) => <div className="m-table-wrap"><table>{children}</table></div>,
   }), [workspace, sessionId, connectionId, insideCarousel, Boolean(onFileClick), Boolean(onImageClick), Boolean(onVideoClick), Boolean(onSqlOpen)])
-  return <div className="markdown-content"><ReactMarkdown remarkPlugins={[remarkGfm]} skipHtml urlTransform={url => url} components={components}>{value}</ReactMarkdown></div>
+  return (
+    <div className="markdown-content">
+      <ReactMarkdown remarkPlugins={[remarkGfm]} skipHtml urlTransform={url => url} components={components}>{value}</ReactMarkdown>
+      {visibleLinkedImages.length > 0 && (
+        <div
+          className={`m-linked-images${visibleLinkedImages.length === 1 ? ' is-single' : ' is-grid'}`}
+          role="group"
+          aria-label="回复图片预览"
+        >
+          {visibleLinkedImages.map((item) => (
+            <figure key={item.src} className="m-linked-image-card">
+              {onImageClick ? (
+                <button
+                  type="button"
+                  className="m-linked-image-trigger"
+                  aria-label="放大查看图片"
+                  onClick={() => openImage(item.src)}
+                >
+                  <img
+                    src={item.src}
+                    alt={item.label}
+                    loading="lazy"
+                    onError={() => {
+                      setFailedLinkedImages((prev) => {
+                        if (prev.has(item.src)) return prev
+                        const next = new Set(prev)
+                        next.add(item.src)
+                        return next
+                      })
+                    }}
+                  />
+                </button>
+              ) : (
+                <div className="m-linked-image-trigger is-static">
+                  <img
+                    src={item.src}
+                    alt={item.label}
+                    loading="lazy"
+                    onError={() => {
+                      setFailedLinkedImages((prev) => {
+                        if (prev.has(item.src)) return prev
+                        const next = new Set(prev)
+                        next.add(item.src)
+                        return next
+                      })
+                    }}
+                  />
+                </div>
+              )}
+              <figcaption className="m-linked-image-caption">{item.label}</figcaption>
+            </figure>
+          ))}
+        </div>
+      )}
+    </div>
+  )
 }

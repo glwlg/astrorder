@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type TouchEvent as ReactTouchEvent } from 'react'
 import { createPortal } from 'react-dom'
-import { IconCheck, IconDotsVertical, IconPlus, IconTrash, IconUsers } from '@tabler/icons-react'
+import { IconCheck, IconDotsVertical, IconPlus } from '@tabler/icons-react'
+import { TrashBinIcon, UsersThreeIcon } from '../../components/workbenchIcons'
 import type { Agent, BotGroup } from '../../domain/types'
 import { AgentBrandIcon } from '../../components/AgentBrandIcon'
 import { StatusDot } from '../../components/Status'
@@ -107,7 +108,7 @@ export function MobileGroupDrawer({
         <div className="m-drawer-empty">正在加载群聊…</div>
       ) : filtered.length === 0 ? (
         <div className="m-drawer-empty">
-          <IconUsers size={26} stroke={1.5} aria-hidden="true" />
+          <UsersThreeIcon size={28} aria-hidden="true" />
           <span>{search.trim() ? '未找到匹配的群聊' : '暂无群聊会话'}</span>
           {!search.trim() && (
             <button type="button" className="m-drawer-empty-cta" onClick={onCreate}>
@@ -157,7 +158,7 @@ export function MobileGroupDrawer({
                 onTouchCancel={cancelHold}
               >
                 <span className="m-group-drawer-icon" aria-hidden="true">
-                  <IconUsers size={16} />
+                  <UsersThreeIcon size={18} />
                 </span>
                 <span className="m-group-drawer-copy">
                   <span className="m-group-drawer-title-row">
@@ -231,7 +232,7 @@ export function MobileGroupDrawer({
               setGroupMenu(null)
             }}
           >
-            <IconTrash size={17} />解散群聊
+            <TrashBinIcon size={18} />解散群聊
           </button>
         </div>,
         document.body,
