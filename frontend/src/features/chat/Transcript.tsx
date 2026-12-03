@@ -1102,6 +1102,12 @@ export const Transcript = memo(function Transcript({
     () => visualRows.some((row) => row.kind === 'artifact' && row.artifact.requestFeedback && !row.continued),
     [visualRows],
   )
+  // `state.outbox` retains hydrated historical command receipts (`completed` / `failed` / `accepted` / `unknown` ...)
+  // returned by `GET /commands`, so only an actively submitting composer send should suppress QuickConfirmBar.
+  const hasSubmittingSendOutbox = useMemo(
+    () => outbox.some((item) => item.command.action === 'send' && item.status === 'submitting'),
+    [outbox],
+  )
   const lastMessage = visibleMessages[visibleMessages.length - 1]
   const isWaiting = Boolean(session?.status === 'running' && (!lastMessage || lastMessage.role === 'user'))
   const seenOutboxIdsRef = useRef<Set<string>>(new Set())
@@ -1551,7 +1557,7 @@ export const Transcript = memo(function Transcript({
                   !isAsyncQuestion(message) &&
                   !hasPendingArtifactFeedback &&
                   approvals.length === 0 &&
-                  outbox.length === 0 &&
+                  !hasSubmittingSendOutbox &&
                   !isWaiting &&
                   (!busy ||
                     commands.some(

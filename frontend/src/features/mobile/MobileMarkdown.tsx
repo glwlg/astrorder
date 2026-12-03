@@ -512,7 +512,7 @@ export function MobileMarkdown({ value, onFileClick, onImageClick, onVideoClick,
   }), [workspace, sessionId, connectionId, insideCarousel, Boolean(onFileClick), Boolean(onImageClick), Boolean(onVideoClick), Boolean(onSqlOpen)])
   return (
     <div className="markdown-content">
-      <ReactMarkdown remarkPlugins={[remarkGfm]} skipHtml urlTransform={url => url} components={components}>{value}</ReactMarkdown>
+      <ReactMarkdown remarkPlugins={[[remarkGfm, { singleTilde: false }]]} skipHtml urlTransform={url => url} components={components}>{value}</ReactMarkdown>
       {visibleLinkedImages.length > 0 && (
         <div
           className={`m-linked-images${visibleLinkedImages.length === 1 ? ' is-single' : ' is-grid'}`}

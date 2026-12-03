@@ -1,0 +1,434 @@
+.bastion-panel {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  background: var(--astr-surface, #fff);
+  color: var(--astr-text, #1f2937);
+}
+
+.bastion-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--astr-border, #e5e7eb);
+  flex-shrink: 0;
+}
+
+.bastion-topbar-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.bastion-topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+/* Single-row horizontally scrollable tablist (modern-web-guidance: tabs) */
+.bastion-tablist {
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 0 8px;
+  border-bottom: 1px solid var(--astr-border, #e5e7eb);
+  background: var(--astr-surface-muted, rgba(0, 0, 0, 0.02));
+  scroll-snap-type: inline proximity;
+  flex-shrink: 0;
+  scrollbar-width: thin;
+}
+
+.bastion-tab-wrap {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  scroll-snap-align: start;
+}
+
+.bastion-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 10px;
+  border: 0;
+  background: transparent;
+  color: var(--astr-muted, #64748b);
+  font-size: 12px;
+  line-height: 1.3;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.bastion-tab:hover {
+  color: var(--astr-text, #0f172a);
+}
+
+.bastion-tab[aria-selected='true'] {
+  color: var(--astr-text, #0f172a);
+}
+
+/* Shape + border indicator driven by aria-selected for WCAG 1.4.1 & forced-colors mode */
+.bastion-tab[aria-selected='true']::after {
+  content: '';
+  position: absolute;
+  inset: auto 4px 0;
+  border-block-end: 2px solid #0f766e;
+}
+
+.bastion-tab-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: #94a3b8;
+  flex-shrink: 0;
+}
+
+.bastion-tab-dot.is-online {
+  background: #10b981;
+}
+
+.bastion-tab-close {
+  border: 0;
+  background: transparent;
+  color: var(--astr-muted, #64748b);
+  cursor: pointer;
+  padding: 2px 5px;
+  border-radius: 4px;
+  font-size: 13px;
+  line-height: 1;
+}
+
+.bastion-tab-close:hover {
+  background: rgba(239, 68, 68, 0.12);
+  color: #dc2626;
+}
+
+.bastion-setup-drawer {
+  padding: 12px;
+  border-bottom: 1px solid var(--astr-border, #e5e7eb);
+  background: var(--astr-surface-muted, rgba(15, 118, 110, 0.04));
+  overflow-y: auto;
+  max-height: 55%;
+  flex-shrink: 0;
+}
+
+.bastion-setup-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.bastion-path-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.bastion-path-input {
+  flex: 1;
+  min-width: 0;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 12px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--astr-border, #cbd5e1);
+  background: var(--astr-surface, #fff);
+  color: var(--astr-text, #0f172a);
+}
+
+.bastion-steps {
+  margin: 0;
+  padding-inline-start: 18px;
+  font-size: 12px;
+  line-height: 1.65;
+  color: var(--astr-muted, #475569);
+}
+
+.bastion-policy-fieldset {
+  border: 1px solid var(--astr-border, #e2e8f0);
+  border-radius: 8px;
+  padding: 8px 10px;
+  margin: 0;
+}
+
+.bastion-policy-fieldset legend {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 0 4px;
+  color: var(--astr-muted, #475569);
+}
+
+.bastion-policy-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.bastion-policy-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.bastion-alt-details {
+  border: 1px solid var(--astr-border, #e2e8f0);
+  border-radius: 8px;
+  padding: 6px 10px;
+  background: var(--astr-surface, #fff);
+  font-size: 12px;
+}
+
+.bastion-alt-details > summary {
+  cursor: pointer;
+  font-weight: 500;
+  color: var(--astr-muted, #475569);
+  user-select: none;
+}
+
+.bastion-alt-body {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.bastion-approvals-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.08);
+  flex-shrink: 0;
+}
+
+.bastion-approval-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(245, 158, 11, 0.4);
+  background: var(--astr-surface, #fff);
+}
+
+.bastion-approval-cmd {
+  margin: 0;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: #0f172a;
+  color: #e2e8f0;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 12px;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.bastion-term-stage {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: #101418;
+}
+
+.bastion-term-subbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 10px;
+  background: #171d24;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  color: #cbd5e1;
+  font-size: 11px;
+  flex-shrink: 0;
+}
+
+.bastion-term-canvas {
+  flex: 1;
+  min-height: 0;
+  padding: 6px 8px;
+  overflow: hidden;
+}
+
+.bastion-empty-stage {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 24px;
+  text-align: center;
+  color: var(--astr-muted, #64748b);
+}
+
+.bastion-diag-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.bastion-diag-item {
+  font-size: 11px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--astr-border, #e2e8f0);
+  background: var(--astr-surface, #fff);
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  word-break: break-all;
+}
+
+/* Inline code-block action bar & result card */
+.bastion-cb-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.bastion-cb-select {
+  height: 22px;
+  max-width: 150px;
+  padding: 0 6px;
+  border-radius: 5px;
+  border: 1px solid var(--astr-border, rgba(148, 163, 184, 0.35));
+  background: var(--astr-surface, transparent);
+  color: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.bastion-cb-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 5px;
+  border: 1px solid rgba(15, 118, 110, 0.45);
+  background: rgba(15, 118, 110, 0.12);
+  color: #0f766e;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+[data-mantine-color-scheme='dark'] .bastion-cb-btn {
+  color: #5eead4;
+  border-color: rgba(94, 234, 212, 0.35);
+  background: rgba(20, 184, 166, 0.15);
+}
+
+.bastion-cb-btn:hover {
+  background: rgba(15, 118, 110, 0.22);
+}
+
+.bastion-cb-btn.is-danger {
+  border-color: rgba(220, 38, 38, 0.45);
+  background: rgba(220, 38, 38, 0.12);
+  color: #dc2626;
+}
+
+[data-mantine-color-scheme='dark'] .bastion-cb-btn.is-danger {
+  color: #fca5a5;
+}
+
+.bastion-cb-btn.is-secondary {
+  border-color: var(--astr-border, rgba(148, 163, 184, 0.35));
+  background: transparent;
+  color: var(--astr-muted, #64748b);
+}
+
+.bastion-cb-result {
+  border-top: 1px solid var(--astr-border, #e2e8f0);
+  background: var(--astr-surface-muted, rgba(15, 23, 42, 0.03));
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.bastion-cb-result-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.bastion-cb-result-pre {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: #0f172a;
+  color: #e2e8f0;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  max-height: 260px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* Native confirmation <dialog> (modern-web-guidance: dialog) */
+dialog.bastion-confirm-dialog {
+  padding: 0;
+  border: 1px solid var(--astr-border, #cbd5e1);
+  border-radius: 12px;
+  background: var(--astr-surface, #fff);
+  color: var(--astr-text, #0f172a);
+  max-width: min(520px, 92vw);
+  width: 100%;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.25);
+}
+
+dialog.bastion-confirm-dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog.bastion-confirm-dialog::backdrop {
+  background: rgba(15, 23, 42, 0.55);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+dialog.bastion-confirm-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.bastion-confirm-body {
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.bastion-confirm-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.bastion-confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 6px;
+}

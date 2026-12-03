@@ -270,6 +270,10 @@ func normalizeConfig(cfg *Config) {
 	if strings.TrimSpace(cfg.Telegram.APIBaseURL) == "" {
 		cfg.Telegram.APIBaseURL = DefaultTelegramAPIBase
 	}
+	if cfg.Settings.Notifications.Enabled == nil {
+		enabled := true
+		cfg.Settings.Notifications.Enabled = &enabled
+	}
 }
 
 func (s *Service) getRawSecrets(ctx context.Context) map[string]string {
@@ -389,10 +393,11 @@ func (s *Service) buildChannelStatusLocked(ch, label string, enabled, hasSecret 
 		live = &channelLiveState{State: "disabled"}
 	}
 	out := ChannelRuntimeStatus{
-		Channel:        ch,
-		Label:          label,
-		Enabled:        enabled,
-		State:          live.State,
+		Channel:           ch,
+		Label:             label,
+		Enabled:           enabled,
+		MuteNotifications: s.isChannelNotificationMutedLocked(ch),
+		State:             live.State,
 		StatusDetail:   live.StatusDetail,
 		AccountLabel:   live.AccountLabel,
 		LastActivityAt: live.LastActivityAt,
@@ -753,16 +758,7 @@ func (s *Service) DisconnectWeChat(ctx context.Context) error {
 }
 
 // UpdateWeChatConfig updates non-secret WeChat settings and optionally a manually pasted bot token.
-func (s *Service) UpdateWeChatConfig(ctx context.Context, req struct {
-	Enabled         *bool    `json:"enabled"`
-	BaseURL         *string  `json:"base_url"`
-	CDNBaseURL      *string  `json:"cdn_base_url"`
-	BotToken        *string  `json:"bot_token"`
-	BotID           *string  `json:"bot_id"`
-	DefaultUserID   *string  `json:"default_user_id"`
-	AllowedUsers    []string `json:"allowed_users"`
-	AutoFlushQueued *bool    `json:"auto_flush_queued"`
-}) error {
+func (s *Service) UpdateWeChatConfig(ctx context.Context, req WeChatConfigUpdate) error {
 	if req.BotToken != nil && strings.TrimSpace(*req.BotToken) != "" {
 		if err := s.storage.SetSecrets(ctx, PluginID, map[string]string{
 			secretKeyWeChatToken: strings.TrimSpace(*req.BotToken),
@@ -792,6 +788,9 @@ func (s *Service) UpdateWeChatConfig(ctx context.Context, req struct {
 	if req.AutoFlushQueued != nil {
 		s.config.WeChat.AutoFlushQueued = *req.AutoFlushQueued
 	}
+	if req.MuteNotifications != nil {
+		s.config.WeChat.MuteNotifications = *req.MuteNotifications
+	}
 	normalizeConfig(&s.config)
 	s.persistStateLocked()
 	s.mu.Unlock()
@@ -800,16 +799,7 @@ func (s *Service) UpdateWeChatConfig(ctx context.Context, req struct {
 }
 
 // UpdateDingTalkConfig updates DingTalk Stream bot config and secret.
-func (s *Service) UpdateDingTalkConfig(ctx context.Context, req struct {
-	Enabled        *bool    `json:"enabled"`
-	APIBaseURL     *string  `json:"api_base_url"`
-	OAPIBaseURL    *string  `json:"oapi_base_url"`
-	ClientID       *string  `json:"client_id"`
-	ClientSecret   *string  `json:"client_secret"`
-	RobotCode      *string  `json:"robot_code"`
-	DefaultTarget  *string  `json:"default_target"`
-	AllowedSenders []string `json:"allowed_senders"`
-}) error {
+func (s *Service) UpdateDingTalkConfig(ctx context.Context, req DingTalkConfigUpdate) error {
 	if req.ClientSecret != nil {
 		trimmed := strings.TrimSpace(*req.ClientSecret)
 		if trimmed != "" {
@@ -842,6 +832,9 @@ func (s *Service) UpdateDingTalkConfig(ctx context.Context, req struct {
 	if req.AllowedSenders != nil {
 		s.config.DingTalk.AllowedSenders = cleanStringList(req.AllowedSenders)
 	}
+	if req.MuteNotifications != nil {
+		s.config.DingTalk.MuteNotifications = *req.MuteNotifications
+	}
 	normalizeConfig(&s.config)
 	if s.config.DingTalk.Enabled && strings.TrimSpace(s.config.Settings.DefaultPushChannel) == "" {
 		s.config.Settings.DefaultPushChannel = ChannelDingTalk
@@ -873,14 +866,7 @@ func (s *Service) TestDingTalk(ctx context.Context) (map[string]any, error) {
 }
 
 // UpdateTelegramConfig updates Telegram Bot config and token.
-func (s *Service) UpdateTelegramConfig(ctx context.Context, req struct {
-	Enabled        *bool    `json:"enabled"`
-	APIBaseURL     *string  `json:"api_base_url"`
-	ProxyURL       *string  `json:"proxy_url"`
-	BotToken       *string  `json:"bot_token"`
-	DefaultChatID  *string  `json:"default_chat_id"`
-	AllowedChatIDs []string `json:"allowed_chat_ids"`
-}) error {
+func (s *Service) UpdateTelegramConfig(ctx context.Context, req TelegramConfigUpdate) error {
 	if req.BotToken != nil {
 		trimmed := strings.TrimSpace(*req.BotToken)
 		if trimmed != "" {
@@ -906,6 +892,9 @@ func (s *Service) UpdateTelegramConfig(ctx context.Context, req struct {
 	}
 	if req.AllowedChatIDs != nil {
 		s.config.Telegram.AllowedChatIDs = cleanStringList(req.AllowedChatIDs)
+	}
+	if req.MuteNotifications != nil {
+		s.config.Telegram.MuteNotifications = *req.MuteNotifications
 	}
 	normalizeConfig(&s.config)
 	if s.config.Telegram.Enabled && strings.TrimSpace(s.config.Settings.DefaultPushChannel) == "" {
@@ -946,6 +935,13 @@ func (s *Service) UpdateSettings(next Settings) Settings {
 	s.mu.Lock()
 	next.DefaultPushChannel = strings.ToLower(strings.TrimSpace(next.DefaultPushChannel))
 	next.DefaultSessionKey = strings.TrimSpace(next.DefaultSessionKey)
+	if next.Notifications.Enabled == nil {
+		enabled := s.config.Settings.Notifications.IsEnabled()
+		next.Notifications.Enabled = &enabled
+	} else {
+		enabled := *next.Notifications.Enabled
+		next.Notifications.Enabled = &enabled
+	}
 	s.config.Settings = next
 	s.persistStateLocked()
 	out := s.config.Settings
@@ -1791,19 +1787,29 @@ func (s *Service) handleNotificationEvent(ctx context.Context, ev *store.Event) 
 	if skip, _ := data["skip_im_forward"].(bool); skip {
 		return
 	}
+	if !policy.IsEnabled() {
+		return
+	}
 	shouldPush := (kind == "approval_pending" && policy.ForwardApprovals) ||
 		(kind == "task_completed" && policy.ForwardCompletions) ||
 		(kind == "task_failed" && policy.ForwardFailures)
 	if !shouldPush {
 		return
 	}
+	channels := s.resolveNotificationChannels(ctx)
+	if len(channels) == 0 {
+		return
+	}
 	sessionTitle := firstNonEmpty(s.lookupSessionTitle(ctx, sKey), sessionID)
 	body := fmt.Sprintf("【星序提醒】%s\n会话：%s\n%s", firstNonEmpty(title, kind), sessionTitle, strings.TrimSpace(message))
-	_, _ = s.Send(ctx, SendRequest{
-		Kind:        SendKindText,
-		Text:        strings.TrimSpace(body),
-		QueueOnMiss: false,
-	})
+	for _, ch := range channels {
+		_, _ = s.Send(ctx, SendRequest{
+			Channel:     ch,
+			Kind:        SendKindText,
+			Text:        strings.TrimSpace(body),
+			QueueOnMiss: false,
+		})
+	}
 }
 
 var markdownLocalImageRE = regexp.MustCompile(`!\[[^\]]*\]\(([^)\s]+)\)`)
@@ -2051,6 +2057,65 @@ func (s *Service) resolveTargetChannels(ctx context.Context, rawChannel string) 
 		}
 	}
 	return nil, fmt.Errorf("%w: 当前没有已连接的消息通道，请先在星序「消息通道」中绑定微信、钉钉或 Telegram", ErrNotConnected)
+}
+
+func (s *Service) isChannelNotificationMutedLocked(ch string) bool {
+	switch ch {
+	case ChannelWeChat:
+		return s.config.WeChat.MuteNotifications
+	case ChannelDingTalk:
+		return s.config.DingTalk.MuteNotifications
+	case ChannelTelegram:
+		return s.config.Telegram.MuteNotifications
+	default:
+		return false
+	}
+}
+
+// resolveNotificationChannels resolves ready channels allowed to receive global proactive
+// notifications, skipping any channel whose MuteNotifications opt-out is active.
+func (s *Service) resolveNotificationChannels(ctx context.Context) []string {
+	secrets := s.getRawSecrets(ctx)
+
+	s.mu.Lock()
+	cfg := s.config
+	s.mu.Unlock()
+
+	isEligible := func(c string) bool {
+		switch c {
+		case ChannelWeChat:
+			return cfg.WeChat.Enabled && !cfg.WeChat.MuteNotifications && strings.TrimSpace(secrets[secretKeyWeChatToken]) != ""
+		case ChannelDingTalk:
+			return cfg.DingTalk.Enabled && !cfg.DingTalk.MuteNotifications && strings.TrimSpace(cfg.DingTalk.ClientID) != "" && strings.TrimSpace(secrets[secretKeyDingTalkSec]) != ""
+		case ChannelTelegram:
+			return cfg.Telegram.Enabled && !cfg.Telegram.MuteNotifications && strings.TrimSpace(secrets[secretKeyTelegramToken]) != ""
+		default:
+			return false
+		}
+	}
+
+	ch := strings.ToLower(strings.TrimSpace(cfg.Settings.DefaultPushChannel))
+	if ch == "all" {
+		var list []string
+		for _, c := range []string{ChannelWeChat, ChannelDingTalk, ChannelTelegram} {
+			if isEligible(c) {
+				list = append(list, c)
+			}
+		}
+		return list
+	}
+	if ch != "" {
+		if isEligible(ch) {
+			return []string{ch}
+		}
+		return nil
+	}
+	for _, c := range []string{ChannelWeChat, ChannelDingTalk, ChannelTelegram} {
+		if isEligible(c) {
+			return []string{c}
+		}
+	}
+	return nil
 }
 
 func (s *Service) defaultTargetForChannel(ch string) string {

@@ -222,6 +222,7 @@ function MarkdownCodeBlock({ children }: { children?: ReactNode }) {
   const sqlExec = useContext(MarkdownSqlExecContext)
   const isOfficeMode = useIsOfficeExperience(session)
   const hasDatabaseTool = useHasDatabaseTool() && !isOfficeMode
+  const extVersion = useExtensionRegistryVersion()
 
   let language = ''
   let rawText = ''
@@ -269,12 +270,25 @@ function MarkdownCodeBlock({ children }: { children?: ReactNode }) {
     () => (rawText && language ? highlightCode(rawText, language) : null),
     [rawText, language],
   )
+  const codeBlockActions = useMemo(() => {
+    void extVersion
+    return extensionRegistry.getActiveCodeBlockActions(language || '')
+  }, [extVersion, language])
 
   return (
     <div className={`markdown-code-wrapper${wrap ? ' is-wrapped' : ''}`}>
       <div className="markdown-code-header">
         <span className="markdown-code-lang">{(language || 'code').toUpperCase()}</span>
         <div className="markdown-code-actions">
+          {codeBlockActions.map((action) => {
+            const HeaderComp = action.headerComponent
+            if (!HeaderComp) return null
+            return (
+              <PluginErrorBoundary key={`${action.pluginId}:${action.id}:hdr`} pluginId={action.pluginId}>
+                <HeaderComp code={rawText} language={language} session={session} />
+              </PluginErrorBoundary>
+            )
+          })}
           {isSqlBlock && hasDatabaseTool && sqlExec?.enabled && session && (
             <InlineSqlActionBar
               targets={sqlExec.targets}
@@ -333,6 +347,15 @@ function MarkdownCodeBlock({ children }: { children?: ReactNode }) {
           <code ref={codeRef}>{children}</code>
         )}
       </pre>
+      {codeBlockActions.map((action) => {
+        const FooterComp = action.footerComponent
+        if (!FooterComp) return null
+        return (
+          <PluginErrorBoundary key={`${action.pluginId}:${action.id}:ftr`} pluginId={action.pluginId}>
+            <FooterComp code={rawText} language={language} session={session} />
+          </PluginErrorBoundary>
+        )
+      })}
       {snippetRun && sqlExec && (
         <InlineSqlResultCard
           record={snippetRun}
@@ -1451,7 +1474,7 @@ export const MarkdownContent = memo(function MarkdownContent({
     <MarkdownCarouselContext.Provider value={carouselContextValue}>
     <div className="markdown-content">
       <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
+        remarkPlugins={[[remarkGfm, { singleTilde: false }]]}
         skipHtml
         urlTransform={(url) => url}
         components={{

@@ -2210,7 +2210,7 @@ export function BotsPage() {
                     ) : (
                       <div className="bot-md-preview">
                         {agentsDraft.trim() ? (
-                          <ReactMarkdown remarkPlugins={[remarkGfm]}>{agentsDraft}</ReactMarkdown>
+                          <ReactMarkdown remarkPlugins={[[remarkGfm, { singleTilde: false }]]}>{agentsDraft}</ReactMarkdown>
                         ) : (
                           <p style={{ color: 'var(--bot-muted)' }}>当前尚未编写 AGENTS.md 内容。</p>
                         )}
@@ -2432,7 +2432,7 @@ export function BotsPage() {
                           </>
                         ) : (
                           <div className="bot-md-preview">
-                            <ReactMarkdown remarkPlugins={[remarkGfm]}>{skillDraft}</ReactMarkdown>
+                            <ReactMarkdown remarkPlugins={[[remarkGfm, { singleTilde: false }]]}>{skillDraft}</ReactMarkdown>
                           </div>
                         )}
                       </>

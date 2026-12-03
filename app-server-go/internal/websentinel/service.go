@@ -892,7 +892,9 @@ func (s *Service) executeDynamicIslandAction(ctx context.Context, req IngestEven
 		noticeSession = sessionID
 		targetPath = fmt.Sprintf("/chat/%s?agent_id=%s", sessionID, agentID)
 	}
-	skipIMForward := req.Actions.IM != nil && req.Actions.IM.Enabled
+	// Web Sentinel has its own explicit IM action toggle (Actions.IM.Enabled).
+	// Dynamic Island notifications must NEVER leak into IM Bridge's global
+	// proactive notification forwarder when the user disabled IM notifications.
 	err := s.options.EventPub.Publish(ctx, "notification.created", map[string]any{
 		"key":             "web-sentinel:" + rec.ID,
 		"kind":            kind,
@@ -901,7 +903,7 @@ func (s *Service) executeDynamicIslandAction(ctx context.Context, req IngestEven
 		"agent_id":        noticeAgent,
 		"session_id":      noticeSession,
 		"target_path":     targetPath,
-		"skip_im_forward": skipIMForward,
+		"skip_im_forward": true,
 		"created_at":      time.Now().UTC().Format(time.RFC3339),
 	})
 	if err != nil {

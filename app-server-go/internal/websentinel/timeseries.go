@@ -331,14 +331,15 @@ func (s *Service) IngestSeries(ctx context.Context, req SeriesIngestRequest) Ser
 
 		if s.options.EventPub != nil {
 			_ = s.options.EventPub.Publish(ctx, "notification.created", map[string]any{
-				"key":         "web-sentinel-drop:" + strconv.FormatInt(time.Now().Unix(), 10),
-				"kind":        "approval_pending",
-				"title":       fmt.Sprintf("网页哨兵 · %d 款追踪商品降价", len(alerts)),
-				"message":     truncateRunes(summaryMsg, 200),
-				"agent_id":    PluginID,
-				"session_id":  "series",
-				"target_path": PagePath + "?tab=trends",
-				"created_at":  now,
+				"key":             "web-sentinel-drop:" + strconv.FormatInt(time.Now().Unix(), 10),
+				"kind":            "approval_pending",
+				"title":           fmt.Sprintf("网页哨兵 · %d 款追踪商品降价", len(alerts)),
+				"message":         truncateRunes(summaryMsg, 200),
+				"agent_id":        PluginID,
+				"session_id":      "series",
+				"target_path":     PagePath + "?tab=trends",
+				"skip_im_forward": true,
+				"created_at":      now,
 			})
 		}
 		if req.NotifyIM && s.options.IM != nil {

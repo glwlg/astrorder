@@ -205,16 +205,7 @@ func (s *Service) ServeExtension(w http.ResponseWriter, r *http.Request, subpath
 		writeJSON(w, http.StatusOK, map[string]any{"items": items})
 		return
 	case clean == "/channels/wechat" && (r.Method == http.MethodPut || r.Method == http.MethodPost):
-		var req struct {
-			Enabled         *bool    `json:"enabled"`
-			BaseURL         *string  `json:"base_url"`
-			CDNBaseURL      *string  `json:"cdn_base_url"`
-			BotToken        *string  `json:"bot_token"`
-			BotID           *string  `json:"bot_id"`
-			DefaultUserID   *string  `json:"default_user_id"`
-			AllowedUsers    []string `json:"allowed_users"`
-			AutoFlushQueued *bool    `json:"auto_flush_queued"`
-		}
+		var req WeChatConfigUpdate
 		if err := decodeJSONBody(r, &req); err != nil {
 			writeJSONError(w, http.StatusBadRequest, err.Error())
 			return
@@ -252,16 +243,7 @@ func (s *Service) ServeExtension(w http.ResponseWriter, r *http.Request, subpath
 		writeJSON(w, http.StatusOK, s.Overview(r.Context()))
 		return
 	case clean == "/channels/dingtalk" && (r.Method == http.MethodPut || r.Method == http.MethodPost):
-		var req struct {
-			Enabled        *bool    `json:"enabled"`
-			APIBaseURL     *string  `json:"api_base_url"`
-			OAPIBaseURL    *string  `json:"oapi_base_url"`
-			ClientID       *string  `json:"client_id"`
-			ClientSecret   *string  `json:"client_secret"`
-			RobotCode      *string  `json:"robot_code"`
-			DefaultTarget  *string  `json:"default_target"`
-			AllowedSenders []string `json:"allowed_senders"`
-		}
+		var req DingTalkConfigUpdate
 		if err := decodeJSONBody(r, &req); err != nil {
 			writeJSONError(w, http.StatusBadRequest, err.Error())
 			return
@@ -285,14 +267,7 @@ func (s *Service) ServeExtension(w http.ResponseWriter, r *http.Request, subpath
 		writeJSON(w, http.StatusOK, s.Overview(r.Context()))
 		return
 	case clean == "/channels/telegram" && (r.Method == http.MethodPut || r.Method == http.MethodPost):
-		var req struct {
-			Enabled        *bool    `json:"enabled"`
-			APIBaseURL     *string  `json:"api_base_url"`
-			ProxyURL       *string  `json:"proxy_url"`
-			BotToken       *string  `json:"bot_token"`
-			DefaultChatID  *string  `json:"default_chat_id"`
-			AllowedChatIDs []string `json:"allowed_chat_ids"`
-		}
+		var req TelegramConfigUpdate
 		if err := decodeJSONBody(r, &req); err != nil {
 			writeJSONError(w, http.StatusBadRequest, err.Error())
 			return

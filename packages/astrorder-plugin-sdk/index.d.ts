@@ -494,10 +494,25 @@ export interface PluginIconPackContribution {
   renderStyle?: 'skeuo' | 'vector' | 'custom'
 }
 
+export interface CodeBlockActionProps {
+  code: string
+  language: string
+  session?: Session | null
+}
+
+export interface PluginCodeBlockActionContribution {
+  id: string
+  languages?: string[]
+  order?: number
+  headerComponent?: ComponentType<CodeBlockActionProps>
+  footerComponent?: ComponentType<CodeBlockActionProps>
+}
+
 export interface AstrorderPluginApi {
   fetch(path: string, init?: RequestInit): Promise<Response>
   fetchExt<T = unknown>(subpath: string, init?: RequestInit): Promise<T>
   resolveAssetUrl(relativePath: string): string
+  resolveWsUrl(path: string): Promise<string>
   notify(opts: PluginNotifyOptions): void
   navigate(path: string): void
   openArtifact(artifact: ArtifactRef, viewerId?: string): void
@@ -544,6 +559,7 @@ export interface AstrorderPluginContext {
   registerDatabaseTool(provider: DatabaseToolProvider): Disposable
   registerMessageInterceptor(spec: PluginMessageInterceptorContribution): Disposable
   registerMarkdownBlockRenderer(spec: PluginMarkdownBlockRendererContribution): Disposable
+  registerCodeBlockAction(spec: PluginCodeBlockActionContribution): Disposable
   registerMessageDecorator(spec: PluginMessageDecoratorContribution): Disposable
   registerService<T>(serviceId: string, impl: T): Disposable
   registerIconPack(spec: PluginIconPackContribution): Disposable

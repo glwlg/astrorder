@@ -217,14 +217,16 @@ export function SidecarWelcomeMenu({
                     {item.label}
                   </Text>
                 </div>
-                <Text
-                  size="xs"
-                  c="dimmed"
-                  className="sidecar-welcome-shortcut"
-                  style={{ flexShrink: 0, whiteSpace: 'nowrap' }}
-                >
-                  {item.shortcut}
-                </Text>
+                {item.shortcut ? (
+                  <Text
+                    size="xs"
+                    c="dimmed"
+                    className="sidecar-welcome-shortcut"
+                    style={{ flexShrink: 0, whiteSpace: 'nowrap' }}
+                  >
+                    {item.shortcut}
+                  </Text>
+                ) : null}
               </UnstyledButton>
             ))
           ) : (

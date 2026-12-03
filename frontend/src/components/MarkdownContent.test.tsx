@@ -1,6 +1,7 @@
 import { MantineProvider } from '@mantine/core'
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { extensionRegistry } from '../features/extensions/extensionRegistry'
 import { MarkdownContent } from './MarkdownContent'
 
 describe('safe markdown rendering', () => {
@@ -169,5 +170,58 @@ describe('safe markdown rendering', () => {
     expect(dialog).toHaveClass('is-above')
     expect(dialog.style.bottom).toBe('268px')
     expect(dialog.style.top).toBe('')
+  })
+
+  it('does not treat single tildes in shell prompts or ranges as strikethrough while preserving double-tilde <del>', () => {
+    const pastedTerminal = [
+      '[root@master126 ~]# df -h',
+      '文件系统                     大小  已用  可用 已用% 挂载点',
+      '/dev/mapper/openeuler-root   208G  184G   15G   93% /',
+      '[root@master126 ~]# 预计耗时 3~5 分钟，内存 ~2G，保留 ~~已废弃命令~~ 语法',
+    ].join('\n')
+
+    const { container } = render(
+      <MantineProvider>
+        <MarkdownContent value={pastedTerminal} />
+      </MantineProvider>,
+    )
+
+    const delNodes = container.querySelectorAll('del')
+    expect(delNodes).toHaveLength(1)
+    expect(delNodes[0].textContent).toBe('已废弃命令')
+    expect(container.textContent).toContain('[root@master126 ~]# df -h')
+    expect(container.textContent).toContain('/dev/mapper/openeuler-root')
+    expect(container.textContent).toContain('3~5 分钟')
+    expect(container.textContent).toContain('~2G')
+  })
+
+  it('mounts plugin-registered code block header and footer actions only for matching languages', () => {
+    const disposable = extensionRegistry.registerCodeBlockAction({
+      pluginId: 'test-shell-plugin',
+      id: 'shell-run',
+      languages: ['bash', 'sh'],
+      headerComponent: ({ code }) => <button type="button">插件执行:{code.trim()}</button>,
+      footerComponent: ({ language }) => <div data-testid="plugin-cb-footer">lang={language}</div>,
+    })
+
+    try {
+      const { rerender } = render(
+        <MantineProvider>
+          <MarkdownContent value={'```bash\ndf -h\n```'} />
+        </MantineProvider>,
+      )
+      expect(screen.getByRole('button', { name: '插件执行:df -h' })).toBeInTheDocument()
+      expect(screen.getByTestId('plugin-cb-footer')).toHaveTextContent('lang=bash')
+
+      rerender(
+        <MantineProvider>
+          <MarkdownContent value={'```python\nprint(1)\n```'} />
+        </MantineProvider>,
+      )
+      expect(screen.queryByRole('button', { name: /插件执行/ })).toBeNull()
+      expect(screen.queryByTestId('plugin-cb-footer')).toBeNull()
+    } finally {
+      disposable.dispose()
+    }
   })
 })

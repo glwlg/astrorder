@@ -96,6 +96,7 @@ const MINIMAL_LINE_ICON_MAP: Record<SkeuoIconName, VectorIconComponent> = {
   compute: IconCpu,
   channels: IconBroadcast,
   'web-sentinel': IconRadar,
+  'xshell-bridge': IconTerminal2,
   learning: IconCompass,
   'sidebar-collapse': IconLayoutSidebarLeftCollapse,
   'sidebar-expand': IconLayoutSidebarLeftExpand,

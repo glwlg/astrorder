@@ -539,3 +539,69 @@ func TestIMActionReportsQueuedOrRejectedDeliveryAccurately(t *testing.T) {
 		t.Fatalf("expected rejected WeChat push to surface exact error, got %+v", rec2.Actions)
 	}
 }
+
+func TestDynamicIslandAndSeriesNotificationsAlwaysSkipGlobalIMForward(t *testing.T) {
+	st := openTestStore(t)
+	pub := &fakePublisher{}
+	im := &fakeIM{}
+	svc := NewService(Options{Store: st, EventPub: pub, IM: im})
+
+	// 1. Dynamic Island enabled while IM action is explicitly disabled: must NOT leak to global IM Bridge forwarder.
+	_, err := svc.IngestEvent(context.Background(), IngestEventRequest{
+		RuleName: "待审批接口监听",
+		Source:   "xhr",
+		Diff:     EventDiff{Summary: "新增 1 项"},
+		Actions: ActionSpec{
+			DynamicIsland: &DynamicIslandActionSpec{Enabled: true, Kind: "approval_pending"},
+			IM:            &IMActionSpec{Enabled: false, Channel: "wechat"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("IngestEvent failed: %v", err)
+	}
+	if len(im.sent) != 0 {
+		t.Fatalf("expected zero direct IM sends when IM action disabled, got %+v", im.sent)
+	}
+	var foundEventNotice bool
+	for _, ev := range pub.events {
+		if ev.typ != "notification.created" {
+			continue
+		}
+		foundEventNotice = true
+		if skip, _ := ev.data["skip_im_forward"].(bool); !skip {
+			t.Fatalf("expected skip_im_forward=true on Dynamic Island notification, got %+v", ev.data)
+		}
+	}
+	if !foundEventNotice {
+		t.Fatal("expected notification.created event to be published")
+	}
+
+	// 2. Price-drop series notification with NotifyIM=false: must also set skip_im_forward=true.
+	pub.events = nil
+	_ = svc.IngestSeries(context.Background(), SeriesIngestRequest{
+		AlertOnDrop: true,
+		NotifyIM:    false,
+		Rows:        []SeriesIngestRow{{Title: "耳机", URL: "https://shop.example.com/item/200", Price: "299.00"}},
+	})
+	_ = svc.IngestSeries(context.Background(), SeriesIngestRequest{
+		AlertOnDrop: true,
+		NotifyIM:    false,
+		Rows:        []SeriesIngestRow{{Title: "耳机", URL: "https://shop.example.com/item/200", Price: "199.00"}},
+	})
+	if len(im.sent) != 0 {
+		t.Fatalf("expected zero IM sends when NotifyIM=false, got %+v", im.sent)
+	}
+	var foundSeriesNotice bool
+	for _, ev := range pub.events {
+		if ev.typ != "notification.created" {
+			continue
+		}
+		foundSeriesNotice = true
+		if skip, _ := ev.data["skip_im_forward"].(bool); !skip {
+			t.Fatalf("expected skip_im_forward=true on price-drop notification, got %+v", ev.data)
+		}
+	}
+	if !foundSeriesNotice {
+		t.Fatal("expected series notification.created event to be published")
+	}
+}

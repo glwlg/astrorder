@@ -570,7 +570,7 @@ export function FileLinkHoverPreview({
           <div className="file-hover-empty is-error">{state.error}</div>
         ) : computedSlice?.mode === 'markdown' ? (
           <div className="file-hover-md markdown-content">
-            <ReactMarkdown remarkPlugins={[remarkGfm]} skipHtml>
+            <ReactMarkdown remarkPlugins={[[remarkGfm, { singleTilde: false }]]} skipHtml>
               {computedSlice.markdown}
             </ReactMarkdown>
           </div>

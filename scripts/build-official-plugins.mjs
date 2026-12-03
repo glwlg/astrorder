@@ -305,6 +305,20 @@ export async function buildOfficialPlugins(options = {}) {
         rmSync(dstSkillsDir, { recursive: true, force: true })
         cpSync(srcSkillsDir, dstSkillsDir, { recursive: true })
       }
+      // Copy plugin-contributed helper binaries (e.g. bastion-ssh/bin/putty.exe) when present.
+      const srcBinDir = path.join(pluginDir, 'bin')
+      if (existsSync(srcBinDir) && statSync(srcBinDir).isDirectory()) {
+        const dstBinDir = path.join(pluginDistDir, 'bin')
+        rmSync(dstBinDir, { recursive: true, force: true })
+        cpSync(srcBinDir, dstBinDir, { recursive: true })
+      }
+      // Copy plugin-contributed official client bridge scripts (e.g. Xshell / SecureCRT scripts) when present.
+      const srcScriptsDir = path.join(pluginDir, 'scripts')
+      if (existsSync(srcScriptsDir) && statSync(srcScriptsDir).isDirectory()) {
+        const dstScriptsDir = path.join(pluginDistDir, 'scripts')
+        rmSync(dstScriptsDir, { recursive: true, force: true })
+        cpSync(srcScriptsDir, dstScriptsDir, { recursive: true })
+      }
 
       verifyBuiltPluginDist(pluginDistDir)
 

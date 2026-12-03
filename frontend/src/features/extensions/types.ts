@@ -209,6 +209,22 @@ export interface MarkdownBlockRendererRegistration {
   component: ComponentType<MarkdownBlockRendererProps>
 }
 
+export interface CodeBlockActionProps {
+  code: string
+  language: string
+  session?: Session | null
+}
+
+export interface CodeBlockActionRegistration {
+  pluginId: string
+  id: string
+  /** Optional lowercase language filter; omit or empty to match all code blocks. */
+  languages?: string[]
+  order?: number
+  headerComponent?: ComponentType<CodeBlockActionProps>
+  footerComponent?: ComponentType<CodeBlockActionProps>
+}
+
 export interface MessageDecoratorProps {
   message: Message
   session?: Session | null

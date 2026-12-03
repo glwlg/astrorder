@@ -66,6 +66,7 @@ export type SkeuoIconName =
   | 'pin'
   | 'target'
   | 'briefcase'
+  | 'xshell-bridge'
 
 export interface SkeuoIconProps {
   size?: number | string

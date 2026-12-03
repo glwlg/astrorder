@@ -32,6 +32,7 @@ import (
 	"astrorder.dev/app-server/internal/audio"
 	"astrorder.dev/app-server/internal/auth"
 	"astrorder.dev/app-server/internal/backups"
+	"astrorder.dev/app-server/internal/bastionssh"
 	"astrorder.dev/app-server/internal/botgroups"
 	"astrorder.dev/app-server/internal/bots"
 	"astrorder.dev/app-server/internal/browser"
@@ -218,6 +219,7 @@ type api struct {
 	pluginCloser    *pluginHostCloser
 	pluginGate      *PluginGate
 	webSentinel     *websentinel.Service
+	bastionSSH      *bastionssh.Service
 	gitlab          http.Handler
 	learning        http.Handler
 	digest          http.Handler
@@ -840,6 +842,7 @@ func NewHandlerChecked(options Options) (http.Handler, error) {
 	}
 
 	var webSentinelSvc *websentinel.Service
+	var bastionSSHSvc *bastionssh.Service
 	if pluginMgr != nil {
 		desktopSvc := desktopcontrol.NewService(desktopcontrol.Options{
 			ReadConfig: func(ctx context.Context) (map[string]any, error) {
@@ -966,6 +969,44 @@ func NewHandlerChecked(options Options) (http.Handler, error) {
 		if regErr := pluginMgr.RegisterBuiltin(webSentinelSvc); regErr != nil {
 			logger.Warn("failed to register web-sentinel builtin plugin", "error", regErr)
 		}
+
+		bastionPluginRoot := ""
+		if officialDir := strings.TrimSpace(options.OfficialPluginsDir); officialDir != "" {
+			bastionPluginRoot = filepath.Join(officialDir, bastionssh.PluginID)
+		} else if exePath, exeErr := os.Executable(); exeErr == nil {
+			bastionPluginRoot = filepath.Join(filepath.Dir(exePath), "..", "plugins", "official", bastionssh.PluginID)
+		}
+		bastionBridgeExe := ""
+		bastionXshellScript := ""
+		bastionSecureCRTScript := ""
+		if bastionPluginRoot != "" {
+			bastionBridgeExe = filepath.Join(bastionPluginRoot, "bin", "putty.exe")
+			bastionXshellScript = filepath.Join(bastionPluginRoot, "scripts", "astrorder-xshell-bridge.js")
+			bastionSecureCRTScript = filepath.Join(bastionPluginRoot, "scripts", "astrorder-securecrt-bridge.py")
+		}
+		bastionSSHSvc = bastionssh.NewService(bastionssh.Options{
+			Store:               options.Store,
+			DataDir:             dbxAuditDir,
+			ServerURL:           normalizeLoopbackHostBaseURL(options.HostBaseURL, options.Config.Listen),
+			BridgeExePath:       bastionBridgeExe,
+			XshellScriptPath:    bastionXshellScript,
+			SecureCRTScriptPath: bastionSecureCRTScript,
+			EventPub:            eventHub,
+			WSAuthorizer:        authenticator,
+			IsEnabled: func(ctx context.Context) bool {
+				return pluginGate.IsEnabled(ctx, bastionssh.PluginID)
+			},
+			Logger: logger,
+		})
+		if regErr := pluginMgr.RegisterBuiltin(bastionSSHSvc); regErr != nil {
+			logger.Warn("failed to register bastion-ssh builtin plugin", "error", regErr)
+		}
+		if options.Context != nil {
+			go func() {
+				<-options.Context.Done()
+				bastionSSHSvc.Close()
+			}()
+		}
 	}
 
 	var pluginHostHandler http.Handler
@@ -1062,6 +1103,7 @@ func NewHandlerChecked(options Options) (http.Handler, error) {
 		pluginCloser:    pluginCloser,
 		pluginGate:      pluginGate,
 		webSentinel:     webSentinelSvc,
+		bastionSSH:      bastionSSHSvc,
 		gitlab:          gitlabHandler,
 		learning:        learningHandler,
 		digest:          digestHandler,
@@ -1254,6 +1296,10 @@ func (a *api) ServeHTTP(response http.ResponseWriter, request *http.Request) {
 		a.webSentinel.ServeBridge(response, request)
 		return
 	}
+	if a.bastionSSH != nil && bastionssh.MatchesBridge(request.URL.Path) {
+		a.bastionSSH.ServeBridge(response, request)
+		return
+	}
 	if a.pluginHost != nil && pluginhost.Matches(request.URL.Path) {
 		a.pluginHost.ServeHTTP(response, request)
 		return
@@ -1390,6 +1436,10 @@ func (a *api) ServeHTTP(response http.ResponseWriter, request *http.Request) {
 	}
 	if a.terminal != nil && request.URL.Path == "/ws/v1/terminal" {
 		a.terminal.ServeHTTP(response, request)
+		return
+	}
+	if a.bastionSSH != nil && strings.HasPrefix(request.URL.Path, bastionssh.WSPathPrefix) {
+		a.bastionSSH.ServeWS(response, request)
 		return
 	}
 	if a.eventHub != nil && request.URL.Path == "/ws/v1/events" {

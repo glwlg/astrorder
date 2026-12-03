@@ -8,6 +8,7 @@ export interface WeChatConfig {
   default_user_id?: string
   allowed_users?: string[]
   auto_flush_queued: boolean
+  mute_notifications?: boolean
 }
 
 export interface DingTalkConfig {
@@ -18,6 +19,7 @@ export interface DingTalkConfig {
   robot_code?: string
   default_target?: string
   allowed_senders?: string[]
+  mute_notifications?: boolean
 }
 
 export interface TelegramConfig {
@@ -27,9 +29,11 @@ export interface TelegramConfig {
   bot_username?: string
   default_chat_id?: string
   allowed_chat_ids?: string[]
+  mute_notifications?: boolean
 }
 
 export interface NotificationPolicy {
+  enabled?: boolean
   forward_approvals: boolean
   forward_completions: boolean
   forward_failures: boolean
@@ -54,6 +58,7 @@ export interface ChannelRuntimeStatus {
   label: string
   enabled: boolean
   configured: boolean
+  mute_notifications?: boolean
   state: 'disabled' | 'unconfigured' | 'connecting' | 'connected' | 'error' | 'auth_expired'
   status_detail?: string
   account_label?: string

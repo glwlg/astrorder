@@ -13,6 +13,7 @@ import {
   MultiReviewIcon,
   SidebarSimpleIcon,
   WebSentinelIcon,
+  XshellBridgeIcon,
 } from './workbenchIcons'
 
 const ALL_ICONS: SkeuoIconName[] = [
@@ -24,7 +25,7 @@ const ALL_ICONS: SkeuoIconName[] = [
   'plugins', 'keyboard', 'lightning', 'globe', 'plug', 'heartbeat', 'desktop',
   'bell', 'bell-slash', 'info', 'home', 'sparkle',
   'play', 'stop', 'clock', 'tasks', 'edit', 'copy', 'handoff', 'trash',
-  'refresh', 'pin', 'target', 'briefcase',
+  'refresh', 'pin', 'target', 'briefcase', 'xshell-bridge',
 ]
 
 afterEach(() => {
@@ -51,10 +52,11 @@ describe('SkeuoIcon', () => {
         <ApprovalFullIcon size={19} />
         <ChannelBridgeIcon size={22} />
         <WebSentinelIcon size={22} />
+        <XshellBridgeIcon size={20} />
       </>,
     )
     const imgs = Array.from(container.querySelectorAll('img.astr-skeuo-icon'))
-    expect(imgs).toHaveLength(9)
+    expect(imgs).toHaveLength(10)
     expect(imgs[0]).toHaveAttribute('src', '/ui-icons/chat.webp')
     expect(imgs[0]).toHaveAttribute('data-active-weight', 'true')
     expect(imgs[0]).toHaveAttribute('decoding', 'async')
@@ -67,6 +69,7 @@ describe('SkeuoIcon', () => {
     expect(imgs[6]).toHaveAttribute('src', '/ui-icons/approval-full.webp')
     expect(imgs[7]).toHaveAttribute('src', '/ui-icons/channels.webp')
     expect(imgs[8]).toHaveAttribute('src', '/ui-icons/web-sentinel.webp')
+    expect(imgs[9]).toHaveAttribute('src', '/ui-icons/xshell-bridge.webp')
   })
 
   it('supports direct SkeuoIcon rendering with accessible label when provided', () => {

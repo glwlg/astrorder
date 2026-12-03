@@ -104,41 +104,88 @@ type Options struct {
 
 // WeChatConfig stores non-secret configuration for the official WeChat iLink Bot channel.
 type WeChatConfig struct {
-	Enabled         bool     `json:"enabled"`
-	BaseURL         string   `json:"base_url,omitempty"`
-	CDNBaseURL      string   `json:"cdn_base_url,omitempty"`
-	BotID           string   `json:"bot_id,omitempty"`
-	DefaultUserID   string   `json:"default_user_id,omitempty"`
-	AllowedUsers    []string `json:"allowed_users,omitempty"`
-	AutoFlushQueued bool     `json:"auto_flush_queued"`
+	Enabled           bool     `json:"enabled"`
+	BaseURL           string   `json:"base_url,omitempty"`
+	CDNBaseURL        string   `json:"cdn_base_url,omitempty"`
+	BotID             string   `json:"bot_id,omitempty"`
+	DefaultUserID     string   `json:"default_user_id,omitempty"`
+	AllowedUsers      []string `json:"allowed_users,omitempty"`
+	AutoFlushQueued   bool     `json:"auto_flush_queued"`
+	MuteNotifications bool     `json:"mute_notifications"`
+}
+
+// WeChatConfigUpdate carries partial updates for WeChat channel settings.
+type WeChatConfigUpdate struct {
+	Enabled           *bool    `json:"enabled"`
+	BaseURL           *string  `json:"base_url"`
+	CDNBaseURL        *string  `json:"cdn_base_url"`
+	BotToken          *string  `json:"bot_token"`
+	BotID             *string  `json:"bot_id"`
+	DefaultUserID     *string  `json:"default_user_id"`
+	AllowedUsers      []string `json:"allowed_users"`
+	AutoFlushQueued   *bool    `json:"auto_flush_queued"`
+	MuteNotifications *bool    `json:"mute_notifications"`
 }
 
 // DingTalkConfig stores non-secret configuration for DingTalk Stream Mode Bot.
 type DingTalkConfig struct {
-	Enabled        bool     `json:"enabled"`
-	APIBaseURL     string   `json:"api_base_url,omitempty"`
-	OAPIBaseURL    string   `json:"oapi_base_url,omitempty"`
-	ClientID       string   `json:"client_id,omitempty"`
-	RobotCode      string   `json:"robot_code,omitempty"`
-	DefaultTarget  string   `json:"default_target,omitempty"` // "user:<staffId>" or "group:<openConversationId>"
-	AllowedSenders []string `json:"allowed_senders,omitempty"`
+	Enabled           bool     `json:"enabled"`
+	APIBaseURL        string   `json:"api_base_url,omitempty"`
+	OAPIBaseURL       string   `json:"oapi_base_url,omitempty"`
+	ClientID          string   `json:"client_id,omitempty"`
+	RobotCode         string   `json:"robot_code,omitempty"`
+	DefaultTarget     string   `json:"default_target,omitempty"` // "user:<staffId>" or "group:<openConversationId>"
+	AllowedSenders    []string `json:"allowed_senders,omitempty"`
+	MuteNotifications bool     `json:"mute_notifications"`
+}
+
+// DingTalkConfigUpdate carries partial updates for DingTalk channel settings.
+type DingTalkConfigUpdate struct {
+	Enabled           *bool    `json:"enabled"`
+	APIBaseURL        *string  `json:"api_base_url"`
+	OAPIBaseURL       *string  `json:"oapi_base_url"`
+	ClientID          *string  `json:"client_id"`
+	ClientSecret      *string  `json:"client_secret"`
+	RobotCode         *string  `json:"robot_code"`
+	DefaultTarget     *string  `json:"default_target"`
+	AllowedSenders    []string `json:"allowed_senders"`
+	MuteNotifications *bool    `json:"mute_notifications"`
 }
 
 // TelegramConfig stores non-secret configuration for Telegram Bot API.
 type TelegramConfig struct {
-	Enabled        bool     `json:"enabled"`
-	APIBaseURL     string   `json:"api_base_url,omitempty"`
-	ProxyURL       string   `json:"proxy_url,omitempty"`
-	BotUsername    string   `json:"bot_username,omitempty"`
-	DefaultChatID  string   `json:"default_chat_id,omitempty"`
-	AllowedChatIDs []string `json:"allowed_chat_ids,omitempty"`
+	Enabled           bool     `json:"enabled"`
+	APIBaseURL        string   `json:"api_base_url,omitempty"`
+	ProxyURL          string   `json:"proxy_url,omitempty"`
+	BotUsername       string   `json:"bot_username,omitempty"`
+	DefaultChatID     string   `json:"default_chat_id,omitempty"`
+	AllowedChatIDs    []string `json:"allowed_chat_ids,omitempty"`
+	MuteNotifications bool     `json:"mute_notifications"`
+}
+
+// TelegramConfigUpdate carries partial updates for Telegram channel settings.
+type TelegramConfigUpdate struct {
+	Enabled           *bool    `json:"enabled"`
+	APIBaseURL        *string  `json:"api_base_url"`
+	ProxyURL          *string  `json:"proxy_url"`
+	BotToken          *string  `json:"bot_token"`
+	DefaultChatID     *string  `json:"default_chat_id"`
+	AllowedChatIDs    []string `json:"allowed_chat_ids"`
+	MuteNotifications *bool    `json:"mute_notifications"`
 }
 
 // NotificationPolicy configures proactive Astrorder -> IM notification forwarding.
 type NotificationPolicy struct {
-	ForwardApprovals   bool `json:"forward_approvals"`
-	ForwardCompletions bool `json:"forward_completions"`
-	ForwardFailures    bool `json:"forward_failures"`
+	Enabled            *bool `json:"enabled,omitempty"`
+	ForwardApprovals   bool  `json:"forward_approvals"`
+	ForwardCompletions bool  `json:"forward_completions"`
+	ForwardFailures    bool  `json:"forward_failures"`
+}
+
+// IsEnabled reports whether global proactive IM notification forwarding is enabled.
+// A nil Enabled pointer defaults to true for backward compatibility with persisted configs.
+func (p NotificationPolicy) IsEnabled() bool {
+	return p.Enabled == nil || *p.Enabled
 }
 
 // Settings holds bridge-wide routing and notification preferences.
@@ -159,11 +206,13 @@ type Config struct {
 
 // DefaultConfig returns safe defaults (all channels disabled until configured).
 func DefaultConfig() Config {
+	notificationsEnabled := true
 	return Config{
 		WeChat: WeChatConfig{
-			BaseURL:         DefaultWeChatBaseURL,
-			CDNBaseURL:      DefaultWeChatCDNBaseURL,
-			AutoFlushQueued: true,
+			BaseURL:           DefaultWeChatBaseURL,
+			CDNBaseURL:        DefaultWeChatCDNBaseURL,
+			AutoFlushQueued:   true,
+			MuteNotifications: true,
 		},
 		DingTalk: DingTalkConfig{
 			APIBaseURL:  DefaultDingTalkAPIBase,
@@ -175,6 +224,7 @@ func DefaultConfig() Config {
 		Settings: Settings{
 			AutoForwardImages: true,
 			Notifications: NotificationPolicy{
+				Enabled:            &notificationsEnabled,
 				ForwardApprovals:   true,
 				ForwardCompletions: false,
 				ForwardFailures:    true,
@@ -243,11 +293,12 @@ type QRLoginSession struct {
 
 // ChannelRuntimeStatus summarizes live connection state for one IM channel.
 type ChannelRuntimeStatus struct {
-	Channel        string `json:"channel"`
-	Label          string `json:"label"`
-	Enabled        bool   `json:"enabled"`
-	Configured     bool   `json:"configured"`
-	State          string `json:"state"` // disabled | unconfigured | connecting | connected | error | auth_expired
+	Channel           string `json:"channel"`
+	Label             string `json:"label"`
+	Enabled           bool   `json:"enabled"`
+	Configured        bool   `json:"configured"`
+	MuteNotifications bool   `json:"mute_notifications,omitempty"`
+	State             string `json:"state"` // disabled | unconfigured | connecting | connected | error | auth_expired
 	StatusDetail   string `json:"status_detail,omitempty"`
 	AccountLabel   string `json:"account_label,omitempty"`
 	DefaultTarget  string `json:"default_target,omitempty"`

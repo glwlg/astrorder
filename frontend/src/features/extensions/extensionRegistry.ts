@@ -7,6 +7,7 @@ import {
   extensionPageKey,
   type BuiltInExtensionRegistration,
   type BuiltInPanelRegistration,
+  type CodeBlockActionRegistration,
   type Disposable,
   type ExtensionCommandRegistration,
   type ExtensionPageRegistration,
@@ -38,6 +39,7 @@ class ExtensionRegistry {
   private commands = new Map<string, ExtensionCommandRegistration>()
   private messageInterceptors = new Map<string, MessageInterceptorRegistration>()
   private markdownBlockRenderers = new Map<string, MarkdownBlockRendererRegistration>()
+  private codeBlockActions = new Map<string, CodeBlockActionRegistration>()
   private messageDecorators = new Map<string, MessageDecoratorRegistration>()
   private registeredViewerDisposables = new Map<string, Disposable>()
   private listeners = new Set<() => void>()
@@ -362,6 +364,62 @@ class ExtensionRegistry {
     return best
   }
 
+  registerCodeBlockAction(spec: CodeBlockActionRegistration): Disposable {
+    const key = `${spec.pluginId}:${spec.id}`
+    const normalized: CodeBlockActionRegistration = {
+      ...spec,
+      languages: spec.languages?.length
+        ? Array.from(new Set(spec.languages.map((lang) => lang.trim().toLowerCase()).filter(Boolean)))
+        : undefined,
+    }
+    this.codeBlockActions.set(key, normalized)
+    this.emit()
+    return {
+      dispose: () => {
+        if (this.codeBlockActions.get(key) === normalized) {
+          this.codeBlockActions.delete(key)
+          this.emit()
+        }
+      },
+    }
+  }
+
+  unregisterCodeBlockAction(pluginId: string, id?: string): boolean {
+    if (id !== undefined) {
+      const removed = this.codeBlockActions.delete(`${pluginId}:${id}`)
+      if (removed) this.emit()
+      return removed
+    }
+    let removedAny = false
+    for (const [key, item] of Array.from(this.codeBlockActions.entries())) {
+      if (item.pluginId === pluginId) {
+        this.codeBlockActions.delete(key)
+        removedAny = true
+      }
+    }
+    if (removedAny) this.emit()
+    return removedAny
+  }
+
+  getActiveCodeBlockActions(
+    language: string,
+    options?: ExtensionQueryOptions,
+  ): CodeBlockActionRegistration[] {
+    const cleanLang = language.trim().toLowerCase()
+    const enabledMap = resolveEnabledMap(options)
+    return Array.from(this.codeBlockActions.values())
+      .filter((item) => {
+        if (!options?.includeDisabled && !isPluginActive(item.pluginId, enabledMap)) {
+          return false
+        }
+        if (item.languages && item.languages.length > 0) {
+          return Boolean(cleanLang) && item.languages.includes(cleanLang)
+        }
+        return true
+      })
+      .sort((a, b) => (a.order ?? 200) - (b.order ?? 200))
+  }
+
   registerMessageDecorator(spec: MessageDecoratorRegistration): Disposable {
     const key = `${spec.pluginId}:${spec.id}`
     this.messageDecorators.set(key, spec)
@@ -414,6 +472,7 @@ class ExtensionRegistry {
       this.commands.size > 0 ||
       this.messageInterceptors.size > 0 ||
       this.markdownBlockRenderers.size > 0 ||
+      this.codeBlockActions.size > 0 ||
       this.messageDecorators.size > 0 ||
       this.registeredViewerDisposables.size > 0
     this.builtins.clear()
@@ -421,6 +480,7 @@ class ExtensionRegistry {
     this.commands.clear()
     this.messageInterceptors.clear()
     this.markdownBlockRenderers.clear()
+    this.codeBlockActions.clear()
     this.messageDecorators.clear()
     for (const id of Array.from(this.registeredViewerDisposables.keys())) {
       artifactViewerRegistry.unregister(id)

@@ -1,6 +1,7 @@
 import { createElement, useSyncExternalStore, type ComponentType } from 'react'
 import { notifications } from '@mantine/notifications'
-import { api as hostApi, authenticatedApiFetch } from '../../api/client'
+import { api as hostApi, authenticatedApiFetch, resolveWsAuthToken } from '../../api/client'
+import { getBackendWsHost, getWsProtocol } from '../../desktop/adapter'
 import { extensionsApi, type PluginView } from '../../api/extensions'
 import type { ArtifactRef } from '../../domain/artifact'
 import type { Session } from '../../domain/types'
@@ -43,6 +44,8 @@ import type {
   BuiltInGitMenuItem,
   BuiltInPanelRegistration,
   BuiltInWelcomeMenuItem,
+  CodeBlockActionProps,
+  CodeBlockActionRegistration,
   Disposable,
   ExtensionCommandRegistration,
   ExtensionPageComponent,
@@ -61,6 +64,8 @@ import type {
 export const SDK_VERSION = 1 as const
 
 export type {
+  CodeBlockActionProps,
+  CodeBlockActionRegistration,
   DatabaseToolProvider,
   Disposable,
   HostEventHandler,
@@ -169,6 +174,14 @@ export interface PluginMarkdownBlockRendererContribution {
   component: MarkdownBlockRendererRegistration['component']
 }
 
+export interface PluginCodeBlockActionContribution {
+  id: string
+  languages?: string[]
+  order?: number
+  headerComponent?: CodeBlockActionRegistration['headerComponent']
+  footerComponent?: CodeBlockActionRegistration['footerComponent']
+}
+
 export interface PluginMessageDecoratorContribution {
   id: string
   position: 'header' | 'footer'
@@ -250,6 +263,7 @@ export interface AstrorderPluginApi {
   fetch(path: string, init?: RequestInit): Promise<Response>
   fetchExt<T = unknown>(subpath: string, init?: RequestInit): Promise<T>
   resolveAssetUrl(relativePath: string): string
+  resolveWsUrl(path: string): Promise<string>
   notify(opts: PluginNotifyOptions): void
   navigate(path: string): void
   openArtifact(artifact: ArtifactRef, viewerId?: string): void
@@ -296,6 +310,7 @@ export interface AstrorderPluginContext {
   registerDatabaseTool(provider: DatabaseToolProvider): Disposable
   registerMessageInterceptor(spec: PluginMessageInterceptorContribution): Disposable
   registerMarkdownBlockRenderer(spec: PluginMarkdownBlockRendererContribution): Disposable
+  registerCodeBlockAction(spec: PluginCodeBlockActionContribution): Disposable
   registerMessageDecorator(spec: PluginMessageDecoratorContribution): Disposable
   registerService<T>(serviceId: string, impl: T): Disposable
   registerIconPack(spec: PluginIconPackContribution): Disposable
@@ -907,6 +922,17 @@ export function createScopedPluginContextWithHandle(
       return contentDigest ? `${url}?v=${encodeURIComponent(contentDigest)}` : url
     },
 
+    resolveWsUrl: async (rawPath: string): Promise<string> => {
+      const cleaned = String(rawPath || '').trim()
+      if (!cleaned.startsWith('/') || cleaned.startsWith('//') || cleaned.includes('..')) {
+        throw new Error(`Invalid WebSocket path "${rawPath}"`)
+      }
+      const token = await resolveWsAuthToken()
+      const sep = cleaned.includes('?') ? '&' : '?'
+      const authPart = token ? `${sep}token=${encodeURIComponent(token)}` : ''
+      return `${getWsProtocol()}//${getBackendWsHost()}${cleaned}${authPart}`
+    },
+
     notify,
     navigate,
     openArtifact,
@@ -1116,6 +1142,14 @@ export function createScopedPluginContextWithHandle(
       spec: PluginMarkdownBlockRendererContribution,
     ): Disposable => {
       const base = extensionRegistry.registerMarkdownBlockRenderer({
+        ...spec,
+        pluginId,
+      })
+      return track(base)
+    },
+
+    registerCodeBlockAction: (spec: PluginCodeBlockActionContribution): Disposable => {
+      const base = extensionRegistry.registerCodeBlockAction({
         ...spec,
         pluginId,
       })

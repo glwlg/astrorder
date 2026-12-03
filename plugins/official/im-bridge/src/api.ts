@@ -27,6 +27,7 @@ export interface ImBridgeApi {
     default_user_id?: string
     allowed_users?: string[]
     auto_flush_queued?: boolean
+    mute_notifications?: boolean
   }): Promise<OverviewResponse>
   disconnectWeChat(): Promise<OverviewResponse>
   reconnectChannel(channel: 'wechat' | 'dingtalk' | 'telegram'): Promise<OverviewResponse>
@@ -39,6 +40,7 @@ export interface ImBridgeApi {
     robot_code?: string
     default_target?: string
     allowed_senders?: string[]
+    mute_notifications?: boolean
   }): Promise<OverviewResponse>
   testDingTalk(): Promise<{ ok: boolean; endpoint?: string; message?: string }>
   updateTelegram(payload: {
@@ -48,6 +50,7 @@ export interface ImBridgeApi {
     bot_token?: string
     default_chat_id?: string
     allowed_chat_ids?: string[]
+    mute_notifications?: boolean
   }): Promise<OverviewResponse>
   testTelegram(): Promise<{ ok: boolean; username?: string; name?: string; message?: string }>
   updateSettings(settings: BridgeSettings): Promise<BridgeSettings>

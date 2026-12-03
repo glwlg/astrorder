@@ -125,26 +125,31 @@ function StatusPill({ state, compact = false }: { state?: ChannelRuntimeStatus['
 function BraunSwitch({
   id,
   checked,
-  label,
+  disabled = false,
+  describedBy,
+  ariaLabel,
   onChange,
 }: {
   id: string
   checked: boolean
-  label: string
+  disabled?: boolean
+  describedBy?: string
+  ariaLabel?: string
   onChange: (next: boolean) => void
 }) {
   return (
-    <button
+    <input
       id={id}
-      type="button"
+      type="checkbox"
       role="switch"
-      aria-checked={checked}
-      aria-label={label}
-      className={`imb-switch${checked ? ' is-on' : ''}`}
-      onClick={() => onChange(!checked)}
-    >
-      <span className="imb-switch-knob" />
-    </button>
+      {...({ switch: '' } as Record<string, string>)}
+      checked={checked}
+      disabled={disabled}
+      aria-describedby={describedBy}
+      aria-label={ariaLabel}
+      className="imb-switch"
+      onChange={(e) => onChange(e.target.checked)}
+    />
   )
 }
 
@@ -205,6 +210,7 @@ export function ImBridgePage({ api, embedded = false }: ImBridgePageProps) {
 
   // WeChat form
   const [wxEnabled, setWxEnabled] = useState(false)
+  const [wxMuteNotifications, setWxMuteNotifications] = useState(false)
   const [wxBaseURL, setWxBaseURL] = useState('https://ilinkai.weixin.qq.com')
   const [wxCDNBaseURL, setWxCDNBaseURL] = useState('https://novac2c.cdn.weixin.qq.com/c2c')
   const [wxDefaultUser, setWxDefaultUser] = useState('')
@@ -215,6 +221,7 @@ export function ImBridgePage({ api, embedded = false }: ImBridgePageProps) {
 
   // DingTalk form
   const [dtEnabled, setDtEnabled] = useState(false)
+  const [dtMuteNotifications, setDtMuteNotifications] = useState(false)
   const [dtClientID, setDtClientID] = useState('')
   const [dtClientSecret, setDtClientSecret] = useState('')
   const [dtRobotCode, setDtRobotCode] = useState('')
@@ -224,6 +231,7 @@ export function ImBridgePage({ api, embedded = false }: ImBridgePageProps) {
 
   // Telegram form
   const [tgEnabled, setTgEnabled] = useState(false)
+  const [tgMuteNotifications, setTgMuteNotifications] = useState(false)
   const [tgBotToken, setTgBotToken] = useState('')
   const [tgProxyURL, setTgProxyURL] = useState('')
   const [tgAPIBase, setTgAPIBase] = useState('https://api.telegram.org')
@@ -235,9 +243,11 @@ export function ImBridgePage({ api, embedded = false }: ImBridgePageProps) {
   const [defaultPushChannel, setDefaultPushChannel] = useState('')
   const [defaultSessionKey, setDefaultSessionKey] = useState('')
   const [autoForwardImages, setAutoForwardImages] = useState(true)
+  const [notificationsEnabled, setNotificationsEnabled] = useState(true)
   const [forwardApprovals, setForwardApprovals] = useState(true)
   const [forwardCompletions, setForwardCompletions] = useState(false)
   const [forwardFailures, setForwardFailures] = useState(true)
+  const [quickNotifyStatus, setQuickNotifyStatus] = useState('')
 
   // Quick Push Lab
   const [pushMode, setPushMode] = useState<'image' | 'file' | 'text' | 'qr'>('image')
@@ -259,6 +269,7 @@ export function ImBridgePage({ api, embedded = false }: ImBridgePageProps) {
   const hydrateForms = useCallback((ov: OverviewResponse) => {
     setOverview(ov)
     setWxEnabled(ov.config.wechat.enabled)
+    setWxMuteNotifications(Boolean(ov.config.wechat.mute_notifications))
     setWxBaseURL(ov.config.wechat.base_url || 'https://ilinkai.weixin.qq.com')
     setWxCDNBaseURL(ov.config.wechat.cdn_base_url || 'https://novac2c.cdn.weixin.qq.com/c2c')
     setWxDefaultUser(ov.config.wechat.default_user_id || '')
@@ -269,12 +280,14 @@ export function ImBridgePage({ api, embedded = false }: ImBridgePageProps) {
     }
 
     setDtEnabled(ov.config.dingtalk.enabled)
+    setDtMuteNotifications(Boolean(ov.config.dingtalk.mute_notifications))
     setDtClientID(ov.config.dingtalk.client_id || '')
     setDtRobotCode(ov.config.dingtalk.robot_code || '')
     setDtDefaultTarget(ov.config.dingtalk.default_target || '')
     setDtAllowed((ov.config.dingtalk.allowed_senders || []).join(', '))
 
     setTgEnabled(ov.config.telegram.enabled)
+    setTgMuteNotifications(Boolean(ov.config.telegram.mute_notifications))
     setTgProxyURL(ov.config.telegram.proxy_url || '')
     setTgAPIBase(ov.config.telegram.api_base_url || 'https://api.telegram.org')
     setTgDefaultChatID(ov.config.telegram.default_chat_id || '')
@@ -283,6 +296,7 @@ export function ImBridgePage({ api, embedded = false }: ImBridgePageProps) {
     setDefaultPushChannel(ov.config.settings.default_push_channel || '')
     setDefaultSessionKey(ov.config.settings.default_session_key || '')
     setAutoForwardImages(ov.config.settings.auto_forward_images !== false)
+    setNotificationsEnabled(ov.config.settings.notifications?.enabled !== false)
     setForwardApprovals(Boolean(ov.config.settings.notifications?.forward_approvals))
     setForwardCompletions(Boolean(ov.config.settings.notifications?.forward_completions))
     setForwardFailures(Boolean(ov.config.settings.notifications?.forward_failures))
@@ -404,10 +418,11 @@ export function ImBridgePage({ api, embedded = false }: ImBridgePageProps) {
         default_user_id: wxDefaultUser,
         allowed_users: wxAllowed.split(',').map((s) => s.trim()).filter(Boolean),
         auto_flush_queued: wxAutoFlush,
+        mute_notifications: wxMuteNotifications,
       })
       hydrateForms(ov)
       notifyBindingsChanged()
-      notifications.show({ color: 'teal', title: '微信配置已保存', message: '通道状态已更新' })
+      notifications.show({ color: 'teal', title: '微信配置已保存', message: '通道状态与通知设置已更新' })
     })
 
   const handleDisconnectWeChat = () =>
@@ -428,11 +443,12 @@ export function ImBridgePage({ api, embedded = false }: ImBridgePageProps) {
         robot_code: dtRobotCode,
         default_target: dtDefaultTarget,
         allowed_senders: dtAllowed.split(',').map((s) => s.trim()).filter(Boolean),
+        mute_notifications: dtMuteNotifications,
       })
       setDtClientSecret('')
       hydrateForms(ov)
       notifyBindingsChanged()
-      notifications.show({ color: 'teal', title: '钉钉配置已保存', message: 'Stream 长连接已重新调度' })
+      notifications.show({ color: 'teal', title: '钉钉配置已保存', message: 'Stream 长连接与通知设置已更新' })
     })
 
   const handleTestDingTalk = () =>
@@ -450,11 +466,12 @@ export function ImBridgePage({ api, embedded = false }: ImBridgePageProps) {
         api_base_url: tgAPIBase,
         default_chat_id: tgDefaultChatID,
         allowed_chat_ids: tgAllowed.split(',').map((s) => s.trim()).filter(Boolean),
+        mute_notifications: tgMuteNotifications,
       })
       setTgBotToken('')
       hydrateForms(ov)
       notifyBindingsChanged()
-      notifications.show({ color: 'teal', title: 'Telegram 配置已保存', message: 'Long Polling 已重新调度' })
+      notifications.show({ color: 'teal', title: 'Telegram 配置已保存', message: 'Long Polling 与通知设置已更新' })
     })
 
   const handleTestTelegram = () =>
@@ -471,6 +488,7 @@ export function ImBridgePage({ api, embedded = false }: ImBridgePageProps) {
         default_session_key: defaultSessionKey,
         auto_forward_images: autoForwardImages,
         notifications: {
+          enabled: notificationsEnabled,
           forward_approvals: forwardApprovals,
           forward_completions: forwardCompletions,
           forward_failures: forwardFailures,
@@ -480,6 +498,32 @@ export function ImBridgePage({ api, embedded = false }: ImBridgePageProps) {
       await reload(true)
       notifyBindingsChanged()
       notifications.show({ color: 'teal', title: '路由与通知策略已保存', message: '配置已立即生效' })
+    })
+
+  const handleToggleGlobalNotifications = (nextEnabled: boolean) =>
+    runAction('settings-quick', async () => {
+      const base = overview?.config.settings
+      const next: BridgeSettings = {
+        default_push_channel: base?.default_push_channel ?? defaultPushChannel,
+        default_session_key: base?.default_session_key ?? defaultSessionKey,
+        auto_forward_images: base?.auto_forward_images ?? autoForwardImages,
+        notifications: {
+          enabled: nextEnabled,
+          forward_approvals: base?.notifications?.forward_approvals ?? forwardApprovals,
+          forward_completions: base?.notifications?.forward_completions ?? forwardCompletions,
+          forward_failures: base?.notifications?.forward_failures ?? forwardFailures,
+        },
+      }
+      setNotificationsEnabled(nextEnabled)
+      await api.updateSettings(next)
+      await reload(true)
+      const msg = nextEnabled ? '已开启全局主动通知' : '已关闭全局主动通知，双向对话与手动发图不受影响'
+      setQuickNotifyStatus(msg)
+      notifications.show({
+        color: nextEnabled ? 'teal' : 'gray',
+        title: nextEnabled ? '全局主动通知已开启' : '全局主动通知已关闭',
+        message: nextEnabled ? '将按策略转发至未静音的在线通道' : '不再自动转发待审批/完成/异常提醒',
+      })
     })
 
   const handleAddBinding = () =>
@@ -596,6 +640,15 @@ export function ImBridgePage({ api, embedded = false }: ImBridgePageProps) {
     )
   }
 
+  const wxMutePersisted = Boolean(overview?.config.wechat.mute_notifications)
+  const dtMutePersisted = Boolean(overview?.config.dingtalk.mute_notifications)
+  const tgMutePersisted = Boolean(overview?.config.telegram.mute_notifications)
+  const globalNotifyPersisted = overview?.config.settings.notifications?.enabled !== false
+
+  const wxNotifyDirty = wxMuteNotifications !== wxMutePersisted
+  const dtNotifyDirty = dtMuteNotifications !== dtMutePersisted
+  const tgNotifyDirty = tgMuteNotifications !== tgMutePersisted
+
   const selectorCards: Array<{
     id: ChannelId
     name: string
@@ -614,9 +667,11 @@ export function ImBridgePage({ api, embedded = false }: ImBridgePageProps) {
           : '扫码即连',
       foot:
         wxStatus?.state === 'connected'
-          ? wxStatus.context_primed
-            ? '长轮询在线 · 主动推送已激活'
-            : '长轮询在线 · 等待微信首条消息激活'
+          ? wxMutePersisted
+            ? '长轮询在线 · 主动通知已关'
+            : wxStatus.context_primed
+              ? '长轮询在线 · 主动推送已激活'
+              : '长轮询在线 · 等待微信首条消息激活'
           : wxStatus?.status_detail || '官方加密发图与双向控制',
       status: wxStatus,
       icon: <WeChatIcon size={16} />,
@@ -627,7 +682,9 @@ export function ImBridgePage({ api, embedded = false }: ImBridgePageProps) {
       sub: dtClientID.trim() ? shortenId(dtClientID.trim(), 18) : 'Client-ID 待填',
       foot:
         dtStatus?.state === 'connected'
-          ? dtStatus.status_detail || 'Stream 长连接在线'
+          ? dtMutePersisted
+            ? 'Stream 在线 · 主动通知已关'
+            : dtStatus.status_detail || 'Stream 长连接在线'
           : '免公网 IP · 支持私聊与群聊发图',
       status: dtStatus,
       icon: <DingTalkIcon size={16} />,
@@ -642,7 +699,9 @@ export function ImBridgePage({ api, embedded = false }: ImBridgePageProps) {
           : 'Token 待填',
       foot:
         tgStatus?.state === 'connected'
-          ? tgStatus.status_detail || 'Long Polling 在线'
+          ? tgMutePersisted
+            ? 'Long Polling 在线 · 主动通知已关'
+            : tgStatus.status_detail || 'Long Polling 在线'
           : 'Long Polling · 支持代理与原图文件',
       status: tgStatus,
       icon: <TelegramIcon size={16} />,
@@ -688,7 +747,7 @@ export function ImBridgePage({ api, embedded = false }: ImBridgePageProps) {
                   className={`imb-tab${activeTab === 'routing' ? ' is-active' : ''}`}
                   onClick={() => setActiveTab('routing')}
                 >
-                  <span>路由与绑定</span>
+                  <span>路由与通知</span>
                   {bindings.length > 0 && <span className="imb-tab-count">{bindings.length}</span>}
                 </button>
                 <button
@@ -812,6 +871,9 @@ export function ImBridgePage({ api, embedded = false }: ImBridgePageProps) {
                               {wxStatus.context_primed ? '主动推送上下文已激活' : '待激活：请在微信发任意消息'}
                             </span>
                           )}
+                          {wxStatus?.configured && wxMutePersisted && (
+                            <span className="imb-pill">主动通知已静音</span>
+                          )}
                           {(wxStatus?.pending_pushes || 0) > 0 && (
                             <span className="imb-pill imb-pill--warn">待补发 {wxStatus?.pending_pushes} 条</span>
                           )}
@@ -878,9 +940,33 @@ export function ImBridgePage({ api, embedded = false }: ImBridgePageProps) {
                           <label htmlFor={`${uid}-wx-en`} className="imb-setting-label">
                             启用微信通道
                           </label>
-                          <span className="imb-setting-hint">保持官方 iLink Bot 长轮询常驻连接，接收微信消息与指令</span>
+                          <span id={`${uid}-wx-en-hint`} className="imb-setting-hint">
+                            保持官方 iLink Bot 长轮询常驻连接，接收微信消息与指令
+                          </span>
                         </div>
-                        <BraunSwitch id={`${uid}-wx-en`} checked={wxEnabled} label="启用微信通道" onChange={setWxEnabled} />
+                        <BraunSwitch
+                          id={`${uid}-wx-en`}
+                          checked={wxEnabled}
+                          describedBy={`${uid}-wx-en-hint`}
+                          onChange={setWxEnabled}
+                        />
+                      </div>
+
+                      <div className="imb-setting-row">
+                        <div className="imb-setting-copy">
+                          <label htmlFor={`${uid}-wx-notify`} className="imb-setting-label">
+                            接收全局主动通知
+                          </label>
+                          <span id={`${uid}-wx-notify-hint`} className="imb-setting-hint">
+                            关闭后仅用于双向对话与手动发图/发文件，不接收星序全局提醒（推荐关闭，避免消耗微信 iLink 推送额度）
+                          </span>
+                        </div>
+                        <BraunSwitch
+                          id={`${uid}-wx-notify`}
+                          checked={!wxMuteNotifications}
+                          describedBy={`${uid}-wx-notify-hint`}
+                          onChange={(allow) => setWxMuteNotifications(!allow)}
+                        />
                       </div>
 
                       <div className="imb-setting-row">
@@ -888,12 +974,14 @@ export function ImBridgePage({ api, embedded = false }: ImBridgePageProps) {
                           <label htmlFor={`${uid}-wx-flush`} className="imb-setting-label">
                             上下文未激活时暂存推送
                           </label>
-                          <span className="imb-setting-hint">暂存待发图片与二维码，收到微信任意消息后自动补发</span>
+                          <span id={`${uid}-wx-flush-hint`} className="imb-setting-hint">
+                            暂存待发图片与二维码，收到微信任意消息后自动补发
+                          </span>
                         </div>
                         <BraunSwitch
                           id={`${uid}-wx-flush`}
                           checked={wxAutoFlush}
-                          label="上下文未激活时暂存推送"
+                          describedBy={`${uid}-wx-flush-hint`}
                           onChange={setWxAutoFlush}
                         />
                       </div>
@@ -977,7 +1065,11 @@ export function ImBridgePage({ api, embedded = false }: ImBridgePageProps) {
                     <div className="imb-card-footer">
                       <span className="imb-footer-hint">
                         <InfoCircleIcon size={14} />
-                        <span>修改后将自动重新调度长轮询连接</span>
+                        {wxNotifyDirty ? (
+                          <span className="imb-dirty-hint">通知设置已修改，请点击「保存微信设置」生效</span>
+                        ) : (
+                          <span>修改后将自动重新调度长轮询连接</span>
+                        )}
                       </span>
                       <div className="imb-footer-actions">
                         <button
@@ -1033,6 +1125,9 @@ export function ImBridgePage({ api, embedded = false }: ImBridgePageProps) {
                           ) : (
                             <span>请在钉钉开放平台创建企业内部应用并开启「机器人 → Stream 模式」</span>
                           )}
+                          {dtStatus?.configured && dtMutePersisted && (
+                            <span className="imb-pill">主动通知已静音</span>
+                          )}
                         </div>
                       </div>
 
@@ -1069,9 +1164,33 @@ export function ImBridgePage({ api, embedded = false }: ImBridgePageProps) {
                           <label htmlFor={`${uid}-dt-en`} className="imb-setting-label">
                             启用钉钉通道
                           </label>
-                          <span className="imb-setting-hint">开启后自动维持钉钉 Stream WebSocket 长连接</span>
+                          <span id={`${uid}-dt-en-hint`} className="imb-setting-hint">
+                            开启后自动维持钉钉 Stream WebSocket 长连接
+                          </span>
                         </div>
-                        <BraunSwitch id={`${uid}-dt-en`} checked={dtEnabled} label="启用钉钉通道" onChange={setDtEnabled} />
+                        <BraunSwitch
+                          id={`${uid}-dt-en`}
+                          checked={dtEnabled}
+                          describedBy={`${uid}-dt-en-hint`}
+                          onChange={setDtEnabled}
+                        />
+                      </div>
+
+                      <div className="imb-setting-row">
+                        <div className="imb-setting-copy">
+                          <label htmlFor={`${uid}-dt-notify`} className="imb-setting-label">
+                            接收全局主动通知
+                          </label>
+                          <span id={`${uid}-dt-notify-hint`} className="imb-setting-hint">
+                            关闭后仅用于双向对话与手动发图/发文件，不再推送星序全局的审批/完成/异常提醒
+                          </span>
+                        </div>
+                        <BraunSwitch
+                          id={`${uid}-dt-notify`}
+                          checked={!dtMuteNotifications}
+                          describedBy={`${uid}-dt-notify-hint`}
+                          onChange={(allow) => setDtMuteNotifications(!allow)}
+                        />
                       </div>
 
                       <div className="imb-setting-row imb-setting-row--field">
@@ -1180,7 +1299,11 @@ export function ImBridgePage({ api, embedded = false }: ImBridgePageProps) {
                     <div className="imb-card-footer">
                       <span className="imb-footer-hint">
                         <InfoCircleIcon size={14} />
-                        <span>保存后将自动重新调度钉钉 Stream 长连接</span>
+                        {dtNotifyDirty ? (
+                          <span className="imb-dirty-hint">通知设置已修改，请点击「保存并连接」生效</span>
+                        ) : (
+                          <span>保存后将自动重新调度钉钉 Stream 长连接</span>
+                        )}
                       </span>
                       <div className="imb-footer-actions">
                         <button
@@ -1245,6 +1368,9 @@ export function ImBridgePage({ api, embedded = false }: ImBridgePageProps) {
                           ) : (
                             <span>通过 @BotFather 获取 Token 后填入下方即可连接</span>
                           )}
+                          {tgStatus?.configured && tgMutePersisted && (
+                            <span className="imb-pill">主动通知已静音</span>
+                          )}
                         </div>
                       </div>
 
@@ -1281,9 +1407,33 @@ export function ImBridgePage({ api, embedded = false }: ImBridgePageProps) {
                           <label htmlFor={`${uid}-tg-en`} className="imb-setting-label">
                             启用 Telegram 通道
                           </label>
-                          <span className="imb-setting-hint">开启后通过 Long Polling 持续接收并回复 Bot 消息</span>
+                          <span id={`${uid}-tg-en-hint`} className="imb-setting-hint">
+                            开启后通过 Long Polling 持续接收并回复 Bot 消息
+                          </span>
                         </div>
-                        <BraunSwitch id={`${uid}-tg-en`} checked={tgEnabled} label="启用 Telegram 通道" onChange={setTgEnabled} />
+                        <BraunSwitch
+                          id={`${uid}-tg-en`}
+                          checked={tgEnabled}
+                          describedBy={`${uid}-tg-en-hint`}
+                          onChange={setTgEnabled}
+                        />
+                      </div>
+
+                      <div className="imb-setting-row">
+                        <div className="imb-setting-copy">
+                          <label htmlFor={`${uid}-tg-notify`} className="imb-setting-label">
+                            接收全局主动通知
+                          </label>
+                          <span id={`${uid}-tg-notify-hint`} className="imb-setting-hint">
+                            关闭后仅用于双向对话与手动发图/发文件，不再推送星序全局的审批/完成/异常提醒
+                          </span>
+                        </div>
+                        <BraunSwitch
+                          id={`${uid}-tg-notify`}
+                          checked={!tgMuteNotifications}
+                          describedBy={`${uid}-tg-notify-hint`}
+                          onChange={(allow) => setTgMuteNotifications(!allow)}
+                        />
                       </div>
 
                       <div className="imb-setting-row imb-setting-row--field">
@@ -1392,7 +1542,11 @@ export function ImBridgePage({ api, embedded = false }: ImBridgePageProps) {
                     <div className="imb-card-footer">
                       <span className="imb-footer-hint">
                         <InfoCircleIcon size={14} />
-                        <span>保存后将自动重启 Long Polling 轮询</span>
+                        {tgNotifyDirty ? (
+                          <span className="imb-dirty-hint">通知设置已修改，请点击「保存并连接」生效</span>
+                        ) : (
+                          <span>保存后将自动重启 Long Polling 轮询</span>
+                        )}
                       </span>
                       <div className="imb-footer-actions">
                         <button
@@ -1418,6 +1572,71 @@ export function ImBridgePage({ api, embedded = false }: ImBridgePageProps) {
 
                 {/* RIGHT: Live Context & Quick Reference Stack */}
                 <aside className="imb-rail-stack">
+                  {/* Card 0: Quick Global Notification Control */}
+                  <section className="imb-card imb-card--compact" aria-label="全局主动通知快捷开关">
+                    <div className="imb-card-header">
+                      <div className="imb-card-header-left">
+                        <span
+                          className={`imb-accent-bar${globalNotifyPersisted ? ' imb-accent-bar--sage' : ' imb-accent-bar--amber'}`}
+                          aria-hidden="true"
+                        />
+                        <h3 className="imb-card-title imb-card-title--sm">全局主动通知</h3>
+                        <span className={`imb-pill${globalNotifyPersisted ? ' imb-pill--online' : ''}`}>
+                          {globalNotifyPersisted ? '已开启' : '已关闭'}
+                        </span>
+                      </div>
+                      <button type="button" className="imb-link-btn" onClick={() => setActiveTab('routing')}>
+                        详细策略 →
+                      </button>
+                    </div>
+
+                    <div className="imb-quick-notify-row">
+                      <div className="imb-setting-copy">
+                        <label htmlFor={`${uid}-quick-global-notify`} className="imb-setting-label">
+                          全局推送总开关
+                        </label>
+                        <span id={`${uid}-quick-global-notify-hint`} className="imb-setting-hint">
+                          关闭后不再向任何 IM 通道推送审批 / 完成 / 异常提醒；双向对话与手动发图不受影响
+                        </span>
+                      </div>
+                      <BraunSwitch
+                        id={`${uid}-quick-global-notify`}
+                        checked={notificationsEnabled}
+                        disabled={busyKey === 'settings-quick'}
+                        describedBy={`${uid}-quick-global-notify-hint`}
+                        onChange={(next) => void handleToggleGlobalNotifications(next)}
+                      />
+                    </div>
+
+                    <div className="imb-notify-summary">
+                      {notificationsEnabled ? (
+                        <>
+                          <div className="imb-notify-pills">
+                            {forwardApprovals && <span className="imb-pill imb-pill--online">等待审批</span>}
+                            {forwardCompletions && <span className="imb-pill imb-pill--online">任务完成</span>}
+                            {forwardFailures && <span className="imb-pill imb-pill--warn">任务异常</span>}
+                            {!forwardApprovals && !forwardCompletions && !forwardFailures && (
+                              <span className="imb-pill">未勾选提醒类型</span>
+                            )}
+                            {wxStatus?.enabled && wxMutePersisted && <span className="imb-pill">微信已静音</span>}
+                            {dtStatus?.enabled && dtMutePersisted && <span className="imb-pill">钉钉已静音</span>}
+                            {tgStatus?.enabled && tgMutePersisted && <span className="imb-pill">Telegram 已静音</span>}
+                          </div>
+                          {wxStatus?.state === 'connected' && !wxMutePersisted && (
+                            <span>
+                              提示：微信 iLink 频繁主动推送易触发额度限制，可一键关闭上方总开关，或在左侧关闭微信「接收全局主动通知」。
+                            </span>
+                          )}
+                        </>
+                      ) : (
+                        <span>已关闭全部全局主动推送，不会消耗微信 iLink 主动推送额度。</span>
+                      )}
+                    </div>
+                    <div className="imb-sr-only" role="status" aria-live="polite">
+                      {quickNotifyStatus}
+                    </div>
+                  </section>
+
                   {/* Card A: Active Session Bindings & Quick Commands */}
                   <section className="imb-card imb-card--compact">
                     <div className="imb-card-header">
@@ -1595,60 +1814,91 @@ export function ImBridgePage({ api, embedded = false }: ImBridgePageProps) {
                       <label htmlFor={`${uid}-set-img`} className="imb-setting-label">
                         Agent 回复原图自动转推
                       </label>
-                      <span className="imb-setting-hint">Agent 回复中包含本地图片时自动发送原图到 IM</span>
+                      <span id={`${uid}-set-img-hint`} className="imb-setting-hint">
+                        Agent 回复中包含本地图片时自动发送原图到 IM
+                      </span>
                     </div>
                     <BraunSwitch
                       id={`${uid}-set-img`}
                       checked={autoForwardImages}
-                      label="Agent 回复原图自动转推"
+                      describedBy={`${uid}-set-img-hint`}
                       onChange={setAutoForwardImages}
                     />
                   </div>
 
                   <div className="imb-setting-row">
                     <div className="imb-setting-copy">
-                      <label htmlFor={`${uid}-set-appr`} className="imb-setting-label">
-                        全局推送：等待审批提醒
+                      <label htmlFor={`${uid}-set-global-notify`} className="imb-setting-label">
+                        开启全局主动通知
                       </label>
-                      <span className="imb-setting-hint">任意会话中 Agent 操作等待确认时主动通知（支持 /ok /no 审批）</span>
+                      <span id={`${uid}-set-global-notify-hint`} className="imb-setting-hint">
+                        关闭后停止所有通道的全局主动推送（保留下方分项配置，且不影响双向对话与手动发图）
+                      </span>
                     </div>
                     <BraunSwitch
-                      id={`${uid}-set-appr`}
-                      checked={forwardApprovals}
-                      label="等待审批提醒"
-                      onChange={setForwardApprovals}
+                      id={`${uid}-set-global-notify`}
+                      checked={notificationsEnabled}
+                      describedBy={`${uid}-set-global-notify-hint`}
+                      onChange={setNotificationsEnabled}
                     />
                   </div>
 
-                  <div className="imb-setting-row">
-                    <div className="imb-setting-copy">
-                      <label htmlFor={`${uid}-set-done`} className="imb-setting-label">
-                        全局推送：任务完成提醒
-                      </label>
-                      <span className="imb-setting-hint">任意星序会话任务执行完成时主动推送摘要</span>
+                  <fieldset className={`imb-sub-fieldset${!notificationsEnabled ? ' is-muted' : ''}`}>
+                    <legend className="imb-sr-only">全局主动通知事件分项</legend>
+                    <div className="imb-setting-row">
+                      <div className="imb-setting-copy">
+                        <label htmlFor={`${uid}-set-appr`} className="imb-setting-label">
+                          全局推送：等待审批提醒
+                        </label>
+                        <span id={`${uid}-set-appr-hint`} className="imb-setting-hint">
+                          任意会话中 Agent 操作等待确认时主动通知（支持 /ok /no 审批）
+                        </span>
+                      </div>
+                      <BraunSwitch
+                        id={`${uid}-set-appr`}
+                        checked={forwardApprovals}
+                        disabled={!notificationsEnabled}
+                        describedBy={`${uid}-set-appr-hint`}
+                        onChange={setForwardApprovals}
+                      />
                     </div>
-                    <BraunSwitch
-                      id={`${uid}-set-done`}
-                      checked={forwardCompletions}
-                      label="任务完成提醒"
-                      onChange={setForwardCompletions}
-                    />
-                  </div>
 
-                  <div className="imb-setting-row">
-                    <div className="imb-setting-copy">
-                      <label htmlFor={`${uid}-set-fail`} className="imb-setting-label">
-                        全局推送：任务异常 / 失败提醒
-                      </label>
-                      <span className="imb-setting-hint">任意会话任务执行异常或报错时及时推送提醒</span>
+                    <div className="imb-setting-row">
+                      <div className="imb-setting-copy">
+                        <label htmlFor={`${uid}-set-done`} className="imb-setting-label">
+                          全局推送：任务完成提醒
+                        </label>
+                        <span id={`${uid}-set-done-hint`} className="imb-setting-hint">
+                          任意星序会话任务执行完成时主动推送摘要
+                        </span>
+                      </div>
+                      <BraunSwitch
+                        id={`${uid}-set-done`}
+                        checked={forwardCompletions}
+                        disabled={!notificationsEnabled}
+                        describedBy={`${uid}-set-done-hint`}
+                        onChange={setForwardCompletions}
+                      />
                     </div>
-                    <BraunSwitch
-                      id={`${uid}-set-fail`}
-                      checked={forwardFailures}
-                      label="任务异常或失败提醒"
-                      onChange={setForwardFailures}
-                    />
-                  </div>
+
+                    <div className="imb-setting-row">
+                      <div className="imb-setting-copy">
+                        <label htmlFor={`${uid}-set-fail`} className="imb-setting-label">
+                          全局推送：任务异常 / 失败提醒
+                        </label>
+                        <span id={`${uid}-set-fail-hint`} className="imb-setting-hint">
+                          任意会话任务执行异常或报错时及时推送提醒
+                        </span>
+                      </div>
+                      <BraunSwitch
+                        id={`${uid}-set-fail`}
+                        checked={forwardFailures}
+                        disabled={!notificationsEnabled}
+                        describedBy={`${uid}-set-fail-hint`}
+                        onChange={setForwardFailures}
+                      />
+                    </div>
+                  </fieldset>
                 </div>
 
                 <div className="imb-card-footer">

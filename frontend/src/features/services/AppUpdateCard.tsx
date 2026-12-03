@@ -133,7 +133,7 @@ function ReleaseNotesBox({ notes, publishedAt }: { notes?: string; publishedAt?:
       {parsed.markdown ? (
         <div className="st-release-notes-md">
           <ReactMarkdown
-            remarkPlugins={[remarkGfm]}
+            remarkPlugins={[[remarkGfm, { singleTilde: false }]]}
             components={{
               a: ({ href, children }) =>
                 isSafeHttpUrl(href) ? (

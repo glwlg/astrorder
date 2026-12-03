@@ -3,6 +3,8 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, describe, expect, it, vi } from 'vitest'
 afterEach(cleanup)
 import type { Approval, Message, OutboxEntry, Session } from '../../domain/types'
+import { api } from '../../api/client'
+import { resetQuickConfirmDecisionCache } from '../../components/QuickConfirmBar'
 import { Transcript } from './Transcript'
 
 const message: Message = {
@@ -865,5 +867,122 @@ describe('transcript follow mode', () => {
     expect(screen.queryByTestId('message-live-0')).toBeNull()
     expect(screen.getByTestId('message-live-129')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /共折叠 70 条/ })).toBeInTheDocument()
+  })
+
+  it('renders QuickConfirmBar on desktop even when hydrated historical commands exist in outbox, and hides it only during an actively submitting send', async () => {
+    resetQuickConfirmDecisionCache()
+    const detectSpy = vi.spyOn(api, 'detectQuickConfirm').mockResolvedValue({
+      configured: true,
+      source: 'decision_model',
+      needs_confirm: true,
+      kind: 'commit_push',
+      confidence: 0.96,
+    })
+
+    const idleSession: Session = {
+      ...runningSession,
+      status: 'idle',
+      control_state: 'owned',
+    }
+    const finalReply: Message = {
+      ...message,
+      id: 'reply-confirm-1',
+      role: 'assistant',
+      text: '回复“确认”我将仅暂存这 4 个文件提交并推送到 master。',
+    }
+    const historicalOutbox: OutboxEntry[] = [
+      {
+        command: {
+          id: 'cmd-old-completed',
+          session_id: idleSession.id,
+          agent_id: idleSession.agent_id,
+          action: 'send',
+          state: 'completed',
+          text: '上一轮指令',
+          attachments: [],
+          created_at: '2026-01-01T00:00:00Z',
+          error: null,
+        },
+        status: 'completed',
+        error: null,
+      },
+      {
+        command: {
+          id: 'cmd-old-accepted',
+          session_id: idleSession.id,
+          agent_id: idleSession.agent_id,
+          action: 'send',
+          state: 'accepted',
+          text: '历史已接收指令',
+          attachments: [],
+          created_at: '2026-01-01T00:01:00Z',
+          error: null,
+        },
+        status: 'accepted',
+        error: null,
+      },
+      {
+        command: {
+          id: 'cmd-old-failed',
+          session_id: idleSession.id,
+          agent_id: idleSession.agent_id,
+          action: 'send',
+          state: 'failed',
+          text: '历史失败指令',
+          attachments: [],
+          created_at: '2026-01-01T00:02:00Z',
+          error: 'cancelled',
+        },
+        status: 'failed',
+        error: 'cancelled',
+      },
+    ]
+
+    try {
+      const view = render(
+        <MantineProvider>
+          <Transcript
+            session={idleSession}
+            messages={[finalReply]}
+            commands={historicalOutbox.map((entry) => entry.command)}
+            outbox={historicalOutbox}
+          />
+        </MantineProvider>,
+      )
+
+      expect(await screen.findByRole('button', { name: '确认提交并推送' })).toBeInTheDocument()
+      expect(detectSpy).toHaveBeenCalledTimes(1)
+
+      const submittingEntry: OutboxEntry = {
+        command: {
+          id: 'cmd-submitting-now',
+          session_id: idleSession.id,
+          agent_id: idleSession.agent_id,
+          action: 'send',
+          state: 'received',
+          text: '正在发送的新消息',
+          attachments: [],
+          created_at: '2026-01-01T00:05:00Z',
+          error: null,
+        },
+        status: 'submitting',
+        error: null,
+      }
+      view.rerender(
+        <MantineProvider>
+          <Transcript
+            session={idleSession}
+            messages={[finalReply]}
+            commands={historicalOutbox.map((entry) => entry.command)}
+            outbox={[...historicalOutbox, submittingEntry]}
+          />
+        </MantineProvider>,
+      )
+
+      expect(screen.queryByRole('button', { name: '确认提交并推送' })).not.toBeInTheDocument()
+    } finally {
+      vi.restoreAllMocks()
+      resetQuickConfirmDecisionCache()
+    }
   })
 })

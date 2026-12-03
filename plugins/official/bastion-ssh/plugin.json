@@ -1,0 +1,51 @@
+{
+  "schema_version": 1,
+  "id": "bastion-ssh",
+  "name": "SSH 桥接",
+  "version": "1.0.0",
+  "category": "development",
+  "description": "将官方 Xshell / SecureCRT（及可选 PuTTY）中已登录的远程 SSH 终端实时桥接至星序侧边工作台：兼容直连、跳板机与各类单点登录环境，支持代码块纯净命令一键执行、结果回传 Agent、只读自动放行与高危命令强审批。",
+  "author": "Astrorder",
+  "icon": "xshell-bridge",
+  "default_enabled": true,
+  "permissions": [],
+  "backend": {
+    "type": "builtin"
+  },
+  "settings": {
+    "mode": "custom_ui"
+  },
+  "frontend": {
+    "mode": "esm",
+    "entry": "ui/entry.js",
+    "styles": [
+      "ui/entry.css"
+    ],
+    "sdk_version": "^1.0"
+  },
+  "contributes": {
+    "viewers": [
+      {
+        "id": "bastion-ssh",
+        "title": "SSH 桥接",
+        "icon": "xshell-bridge",
+        "badge_label": "[SSH 桥接]",
+        "tab_color": "#0f766e",
+        "category": "development",
+        "mime_types": [
+          "application/x-bastion-ssh"
+        ]
+      }
+    ],
+    "sidecar_panels": [
+      {
+        "id": "bastion-terminal-panel",
+        "title": "SSH 桥接",
+        "badge_label": "[SSH 桥接]",
+        "tab_color": "#0f766e",
+        "media_type": "application/x-bastion-ssh",
+        "icon": "xshell-bridge"
+      }
+    ]
+  }
+}

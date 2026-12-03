@@ -352,16 +352,7 @@ func TestDingTalkSendImageAndStreamCallback(t *testing.T) {
 	cid := "ding-app-1"
 	csec := "ding-secret-1"
 	target := "user:staff007"
-	if err := svc.UpdateDingTalkConfig(ctx, struct {
-		Enabled        *bool    `json:"enabled"`
-		APIBaseURL     *string  `json:"api_base_url"`
-		OAPIBaseURL    *string  `json:"oapi_base_url"`
-		ClientID       *string  `json:"client_id"`
-		ClientSecret   *string  `json:"client_secret"`
-		RobotCode      *string  `json:"robot_code"`
-		DefaultTarget  *string  `json:"default_target"`
-		AllowedSenders []string `json:"allowed_senders"`
-	}{
+	if err := svc.UpdateDingTalkConfig(ctx, DingTalkConfigUpdate{
 		Enabled:       &enabled,
 		APIBaseURL:    &apiBase,
 		OAPIBaseURL:   &oapiBase,
@@ -481,14 +472,7 @@ func TestTelegramSendPhotoAndReplyForwardingOnCompletion(t *testing.T) {
 	apiBase := srv.URL
 	tok := "12345:tg-token"
 	chatID := "998877"
-	if err := svc.UpdateTelegramConfig(ctx, struct {
-		Enabled        *bool    `json:"enabled"`
-		APIBaseURL     *string  `json:"api_base_url"`
-		ProxyURL       *string  `json:"proxy_url"`
-		BotToken       *string  `json:"bot_token"`
-		DefaultChatID  *string  `json:"default_chat_id"`
-		AllowedChatIDs []string `json:"allowed_chat_ids"`
-	}{
+	if err := svc.UpdateTelegramConfig(ctx, TelegramConfigUpdate{
 		Enabled:       &enabled,
 		APIBaseURL:    &apiBase,
 		BotToken:      &tok,
@@ -623,14 +607,7 @@ func TestAutoForwardSourceURLAttachmentAndShareTargets(t *testing.T) {
 	apiBase := srv.URL
 	tok := "tg-secret"
 	chatID := "555"
-	_ = svc.UpdateTelegramConfig(ctx, struct {
-		Enabled        *bool    `json:"enabled"`
-		APIBaseURL     *string  `json:"api_base_url"`
-		ProxyURL       *string  `json:"proxy_url"`
-		BotToken       *string  `json:"bot_token"`
-		DefaultChatID  *string  `json:"default_chat_id"`
-		AllowedChatIDs []string `json:"allowed_chat_ids"`
-	}{Enabled: &enabled, APIBaseURL: &apiBase, BotToken: &tok, DefaultChatID: &chatID})
+	_ = svc.UpdateTelegramConfig(ctx, TelegramConfigUpdate{Enabled: &enabled, APIBaseURL: &apiBase, BotToken: &tok, DefaultChatID: &chatID})
 
 	// 1. /share-targets reports Telegram ready.
 	rec := httptest.NewRecorder()
@@ -771,14 +748,7 @@ func TestFrozenSessionsSnapshotAndRichSlashCommands(t *testing.T) {
 	apiBase := srv.URL
 	tok := "tg-cmd"
 	chatID := "777"
-	_ = svc.UpdateTelegramConfig(ctx, struct {
-		Enabled        *bool    `json:"enabled"`
-		APIBaseURL     *string  `json:"api_base_url"`
-		ProxyURL       *string  `json:"proxy_url"`
-		BotToken       *string  `json:"bot_token"`
-		DefaultChatID  *string  `json:"default_chat_id"`
-		AllowedChatIDs []string `json:"allowed_chat_ids"`
-	}{Enabled: &enabled, APIBaseURL: &apiBase, BotToken: &tok, DefaultChatID: &chatID})
+	_ = svc.UpdateTelegramConfig(ctx, TelegramConfigUpdate{Enabled: &enabled, APIBaseURL: &apiBase, BotToken: &tok, DefaultChatID: &chatID})
 
 	sendCmd := func(id, txt string) string {
 		svc.handleInboundMessage(ctx, InboundMessage{
@@ -897,16 +867,7 @@ func TestBoundSessionKeysAndShareTargetsEndpoint(t *testing.T) {
 
 	// Enable WeChat + set DefaultSessionKey -> returns WeChat bound session + default session (not disabled Telegram).
 	enabled := true
-	_ = svc.UpdateWeChatConfig(ctx, struct {
-		Enabled         *bool    `json:"enabled"`
-		BaseURL         *string  `json:"base_url"`
-		CDNBaseURL      *string  `json:"cdn_base_url"`
-		BotToken        *string  `json:"bot_token"`
-		BotID           *string  `json:"bot_id"`
-		DefaultUserID   *string  `json:"default_user_id"`
-		AllowedUsers    []string `json:"allowed_users"`
-		AutoFlushQueued *bool    `json:"auto_flush_queued"`
-	}{Enabled: &enabled})
+	_ = svc.UpdateWeChatConfig(ctx, WeChatConfigUpdate{Enabled: &enabled})
 	svc.UpdateSettings(Settings{DefaultSessionKey: "antigravity::sess-default"})
 
 	keys := svc.BoundSessionKeys()
@@ -941,5 +902,250 @@ func TestBoundSessionKeysAndShareTargetsEndpoint(t *testing.T) {
 	svc.OnEnabledChanged(ctx, false)
 	if afterDisable := svc.BoundSessionKeys(); len(afterDisable) != 0 {
 		t.Fatalf("expected 0 bound keys after plugin disable, got %v", afterDisable)
+	}
+}
+
+func TestGlobalAndPerChannelNotificationOptOut(t *testing.T) {
+	var (
+		mu      sync.Mutex
+		wxTexts []string
+		tgTexts []string
+	)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/ilink/bot/sendmessage":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if msg, ok := body["msg"].(map[string]any); ok {
+				if items, ok := msg["item_list"].([]any); ok {
+					for _, raw := range items {
+						if item, ok := raw.(map[string]any); ok {
+							if ti, ok := item["text_item"].(map[string]any); ok {
+								if txt, ok := ti["text"].(string); ok {
+									mu.Lock()
+									wxTexts = append(wxTexts, txt)
+									mu.Unlock()
+								}
+							}
+						}
+					}
+				}
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"ret": 0, "errcode": 0})
+		case r.URL.Path == "/ilink/bot/getupdates":
+			time.Sleep(100 * time.Millisecond)
+			writeJSON(w, http.StatusOK, map[string]any{"ret": 0, "get_updates_buf": "b1", "msgs": []any{}})
+		case strings.HasSuffix(r.URL.Path, "/getMe"):
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "result": map[string]any{"id": 1, "is_bot": true, "username": "notify_bot"}})
+		case strings.HasSuffix(r.URL.Path, "/sendMessage"):
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if txt, ok := body["text"].(string); ok {
+				mu.Lock()
+				tgTexts = append(tgTexts, txt)
+				mu.Unlock()
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "result": map[string]any{"message_id": 1}})
+		case strings.HasSuffix(r.URL.Path, "/getUpdates"):
+			time.Sleep(100 * time.Millisecond)
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "result": []any{}})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	st := openTestStore(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	svc := NewService(Options{
+		Store:      st,
+		HTTPClient: srv.Client(),
+		Context:    ctx,
+		SessionSubmit: func(_ context.Context, payload map[string]any) (map[string]any, error) {
+			return map[string]any{"state": "accepted"}, nil
+		},
+		HistoryReader: func(_ context.Context, agentID, sessionID string, limit int) ([]map[string]any, error) {
+			return []map[string]any{
+				{"role": "assistant", "text": "直接对话回复仍可送达"},
+			}, nil
+		},
+	})
+	defer svc.Close(context.Background())
+
+	enabled := true
+	wxMuted := true
+	tgUnmuted := false
+	baseURL := srv.URL
+	wxTok := "wx-token"
+	wxUser := "alice@im.wechat"
+	tgTok := "tg-token"
+	tgChat := "123456"
+
+	if err := svc.UpdateWeChatConfig(ctx, WeChatConfigUpdate{
+		Enabled:           &enabled,
+		BaseURL:           &baseURL,
+		BotToken:          &wxTok,
+		DefaultUserID:     &wxUser,
+		MuteNotifications: &wxMuted,
+	}); err != nil {
+		t.Fatalf("UpdateWeChatConfig: %v", err)
+	}
+	// Prime WeChat context_token so outbound WeChat delivery succeeds when invoked.
+	svc.mu.Lock()
+	svc.wechatContexts[wxUser] = WeChatContextRecord{
+		UserID:       wxUser,
+		ContextToken: "ctx-tok-active",
+		UpdatedAt:    nowISO(),
+	}
+	svc.mu.Unlock()
+
+	if err := svc.UpdateTelegramConfig(ctx, TelegramConfigUpdate{
+		Enabled:           &enabled,
+		APIBaseURL:        &baseURL,
+		BotToken:          &tgTok,
+		DefaultChatID:     &tgChat,
+		MuteNotifications: &tgUnmuted,
+	}); err != nil {
+		t.Fatalf("UpdateTelegramConfig: %v", err)
+	}
+
+	// 1. DefaultPushChannel = "wechat", but WeChat has MuteNotifications=true -> proactive alert skipped.
+	masterOn := true
+	svc.UpdateSettings(Settings{
+		DefaultPushChannel: ChannelWeChat,
+		Notifications: NotificationPolicy{
+			Enabled:          &masterOn,
+			ForwardApprovals: true,
+			ForwardFailures:  true,
+		},
+	})
+	svc.handleNotificationEvent(ctx, &store.Event{
+		Type: "notification.created",
+		Data: map[string]any{
+			"kind":       "approval_pending",
+			"title":      "等待审批",
+			"message":    "确认部署",
+			"agent_id":   "codex",
+			"session_id": "s-muted-wx",
+		},
+	})
+	mu.Lock()
+	if len(wxTexts) != 0 || len(tgTexts) != 0 {
+		t.Fatalf("expected 0 notifications when WeChat is muted and selected as default, got wx=%v tg=%v", wxTexts, tgTexts)
+	}
+	mu.Unlock()
+
+	// 2. Explicit manual Send to WeChat MUST still deliver even while WeChat notifications are muted.
+	res, err := svc.Send(ctx, SendRequest{
+		Channel: ChannelWeChat,
+		Kind:    SendKindText,
+		Text:    "手动发消息到微信",
+	})
+	if err != nil || !res.OK {
+		t.Fatalf("expected explicit Send to muted WeChat to succeed, got res=%+v err=%v", res, err)
+	}
+	mu.Lock()
+	if len(wxTexts) != 1 || wxTexts[0] != "手动发消息到微信" {
+		t.Fatalf("expected explicit WeChat text delivered, got %v", wxTexts)
+	}
+	wxTexts = nil
+	mu.Unlock()
+
+	// 3. DefaultPushChannel = "" (auto) or "all": skips muted WeChat and delivers to unmuted Telegram.
+	svc.UpdateSettings(Settings{
+		DefaultPushChannel: "",
+		Notifications: NotificationPolicy{
+			Enabled:          &masterOn,
+			ForwardApprovals: true,
+		},
+	})
+	svc.handleNotificationEvent(ctx, &store.Event{
+		Type: "notification.created",
+		Data: map[string]any{
+			"kind":       "approval_pending",
+			"title":      "等待审批",
+			"message":    "自动路由至未静音通道",
+			"agent_id":   "codex",
+			"session_id": "s-auto",
+		},
+	})
+	mu.Lock()
+	if len(wxTexts) != 0 || len(tgTexts) != 1 || !strings.Contains(tgTexts[0], "自动路由至未静音通道") {
+		t.Fatalf("expected auto mode to skip muted WeChat and deliver to Telegram, got wx=%v tg=%v", wxTexts, tgTexts)
+	}
+	tgTexts = nil
+	mu.Unlock()
+
+	// 4. Global master switch Enabled = false blocks ALL proactive notifications even on unmuted Telegram.
+	masterOff := false
+	svc.UpdateSettings(Settings{
+		DefaultPushChannel: "all",
+		Notifications: NotificationPolicy{
+			Enabled:            &masterOff,
+			ForwardApprovals:   true,
+			ForwardCompletions: true,
+			ForwardFailures:    true,
+		},
+	})
+	svc.handleNotificationEvent(ctx, &store.Event{
+		Type: "notification.created",
+		Data: map[string]any{
+			"kind":       "task_failed",
+			"title":      "任务失败",
+			"message":    "全局总开关已关闭",
+			"agent_id":   "codex",
+			"session_id": "s-global-off",
+		},
+	})
+	mu.Lock()
+	if len(wxTexts) != 0 || len(tgTexts) != 0 {
+		t.Fatalf("expected 0 notifications when global master toggle is off, got wx=%v tg=%v", wxTexts, tgTexts)
+	}
+	mu.Unlock()
+
+	// 5. Active inbound chat reply route MUST still work even when global master switch is off and WeChat is muted!
+	if _, err := svc.UpsertBinding(ctx, ChannelWeChat, wxUser, "antigravity::sess-chat"); err != nil {
+		t.Fatalf("UpsertBinding: %v", err)
+	}
+	svc.handleInboundMessage(ctx, InboundMessage{
+		Channel:      ChannelWeChat,
+		TargetID:     wxUser,
+		SenderID:     wxUser,
+		MessageID:    "wx-in-1",
+		ContextToken: "ctx-tok-active",
+		Text:         "帮我看下日志",
+	})
+	svc.handleNotificationEvent(ctx, &store.Event{
+		Type: "notification.created",
+		Data: map[string]any{
+			"kind":       "task_completed",
+			"title":      "已完成",
+			"agent_id":   "antigravity",
+			"session_id": "sess-chat",
+		},
+	})
+	mu.Lock()
+	if len(wxTexts) != 1 || !strings.Contains(wxTexts[0], "直接对话回复仍可送达") {
+		t.Fatalf("expected active IM conversation reply to bypass mute/master-off, got %v", wxTexts)
+	}
+	mu.Unlock()
+
+	// 6. Verify persisted state survives service reload (Enabled=false & WeChat.MuteNotifications=true).
+	_ = svc.Close(context.Background())
+	reloaded := NewService(Options{
+		Store:      st,
+		HTTPClient: srv.Client(),
+		Context:    ctx,
+	})
+	defer reloaded.Close(context.Background())
+	ov := reloaded.Overview(ctx)
+	if ov.Config.Settings.Notifications.IsEnabled() {
+		t.Fatal("expected reloaded Notifications.Enabled to remain false")
+	}
+	if !ov.Config.WeChat.MuteNotifications {
+		t.Fatal("expected reloaded WeChat.MuteNotifications to remain true")
 	}
 }
