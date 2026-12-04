@@ -2,7 +2,10 @@ package antigravity
 
 import (
 	"context"
+	"database/sql"
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -88,5 +91,67 @@ func TestApplyModelEffortStateForCatalogVariants(t *testing.T) {
 	applyModelEffortStateLocked(s, "gemini-pro-orchestrator")
 	if s.effort != "" || len(s.thoughtLevels) != 0 {
 		t.Fatalf("expected empty effort/levels for Orchestrator, got effort=%q levels=%v", s.effort, s.thoughtLevels)
+	}
+}
+
+func TestResumeSessionFallsBackWhenSavedModelUnavailable(t *testing.T) {
+	exe, _ := os.Executable()
+	home := t.TempDir()
+	cliDir := filepath.Join(home, ".gemini", "antigravity-cli")
+	if err := os.MkdirAll(cliDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", filepath.Join(cliDir, "conversation_summaries.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err = db.Exec(`CREATE TABLE conversation_summaries(conversation_id TEXT,not_fully_idle INTEGER,killed INTEGER); INSERT INTO conversation_summaries VALUES('11111111-1111-4111-8111-111111111111',0,0)`); err != nil {
+		t.Fatal(err)
+	}
+	a := New(Config{
+		Executable:  exe,
+		Arguments:   []string{"-test.run=TestStreamHelper", "--"},
+		Environment: []string{"ASTRORDER_AGY_HELPER=1"},
+		Workspace:   home,
+		Allowed:     []string{home},
+		Home:        home,
+	})
+	defer a.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	// Creating a brand-new session with an explicit unknown model still rejects strictly.
+	if _, err := a.Create(ctx, core.Request{Fields: map[string]any{"model": "stale-ultra-only-model"}}); err == nil || !strings.Contains(strings.ToLower(err.Error()), "unknown antigravity model") {
+		t.Fatalf("expected strict rejection on new session with unknown model, got %v", err)
+	}
+
+	// Create a valid session, shut down transport, then resume with a stale persisted model
+	// (simulating an account switch where the old model is no longer in the active catalog).
+	initial, err := a.Create(ctx, core.Request{Fields: map[string]any{}})
+	if err != nil {
+		t.Fatalf("Create failed: %v", err)
+	}
+	if _, err := a.ForceShutdown(ctx); err != nil {
+		t.Fatalf("ForceShutdown failed: %v", err)
+	}
+
+	resumed, err := a.Spawn(ctx, core.Request{
+		SessionID: initial.SessionID,
+		Fields: map[string]any{
+			"params": map[string]any{
+				"model":  "stale-ultra-only-model",
+				"effort": "xhigh",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("expected resume with unavailable saved model to fall back cleanly, got error: %v", err)
+	}
+	if resumed.SessionID != initial.SessionID {
+		t.Fatalf("unexpected resumed session ID: %q vs %q", resumed.SessionID, initial.SessionID)
+	}
+	if model, _ := resumed.Payload["model"].(string); model == "" || model == "stale-ultra-only-model" {
+		t.Fatalf("expected active fallback model in payload, got %q", model)
 	}
 }

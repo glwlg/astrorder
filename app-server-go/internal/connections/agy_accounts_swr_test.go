@@ -165,3 +165,27 @@ func TestAgyReadCacheFallsBackToExpiredStaleOnUpstreamError(t *testing.T) {
 		t.Fatal("expected bypassCache=true to propagate upstream error")
 	}
 }
+
+func TestAgyReadCacheInvalidateCancelsInFlightContext(t *testing.T) {
+	var cache agyReadCache
+	started := make(chan struct{})
+	canceled := make(chan struct{})
+
+	go func() {
+		_, _ = cache.run(t.Context(), "quota|debian|acc-1", "debian", time.Minute, 5*time.Minute, false, func(ctx context.Context) (*pb.AgyAccountResponse, error) {
+			close(started)
+			<-ctx.Done()
+			close(canceled)
+			return nil, ctx.Err()
+		})
+	}()
+
+	<-started
+	cache.invalidate("debian")
+
+	select {
+	case <-canceled:
+	case <-time.After(time.Second):
+		t.Fatal("expected invalidate(envID) to cancel in-flight read probe context")
+	}
+}

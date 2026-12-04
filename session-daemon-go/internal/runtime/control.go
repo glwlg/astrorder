@@ -46,10 +46,16 @@ func (r *Registry) Spawn(ctx context.Context, request Request) (Result, error) {
 	if request.SessionID == "" || len(request.SessionID) > 256 {
 		return Result{}, fmt.Errorf("invalid session identity")
 	}
+	connID := requestConnectionID(request)
 	r.mu.Lock()
+	if connID == "" {
+		if id := r.identities[request.SessionID].ConnectionID; id != nil {
+			connID = *id
+		}
+	}
 	replacing := false
 	var previousSlot *adapterSlot
-	if r.reloading[request.AgentType] {
+	if r.isReloadingLocked(request.AgentType, connID) {
 		r.mu.Unlock()
 		return Result{}, ErrRuntimeBusy
 	}
@@ -100,7 +106,7 @@ func (r *Registry) Spawn(ctx context.Context, request Request) (Result, error) {
 		r.mu.Unlock()
 		return Result{}, fmt.Errorf("session attach is already in progress")
 	}
-	if err := r.reserveLocked(request.AgentType); err != nil {
+	if err := r.reserveConnLocked(request.AgentType, connID); err != nil {
 		r.mu.Unlock()
 		return Result{}, err
 	}
@@ -111,7 +117,7 @@ func (r *Registry) Spawn(ctx context.Context, request Request) (Result, error) {
 		r.mu.Lock()
 		delete(r.opening, request.SessionID)
 		r.mu.Unlock()
-		r.releaseSlot(request.AgentType, slot)
+		r.releaseSlotConn(request.AgentType, connID, slot)
 	}()
 	result, err := spawner.Spawn(ctx, request)
 	if err != nil {
@@ -174,14 +180,20 @@ func (r *Registry) Command(ctx context.Context, request Request) (Result, error)
 		r.mu.Unlock()
 		return Result{}, fmt.Errorf("runtime does not support commands")
 	}
+	connID := requestConnectionID(request)
+	if connID == "" {
+		if id := r.identities[request.SessionID].ConnectionID; id != nil {
+			connID = *id
+		}
+	}
 	// Closing a native transport must not race any admitted operation,
 	// including read-only queries which can still use that transport.
 	closing := request.Action == "session.close"
-	if closing && (r.operations[kind] != 0 || r.reloading[kind]) {
+	if closing && (r.hasBusyOperationsLocked(kind, connID) || r.isReloadingLocked(kind, connID)) {
 		r.mu.Unlock()
 		return Result{}, ErrRuntimeBusy
 	}
-	if err := r.reserveLocked(kind); err != nil {
+	if err := r.reserveConnLocked(kind, connID); err != nil {
 		r.mu.Unlock()
 		return Result{}, err
 	}
@@ -189,16 +201,23 @@ func (r *Registry) Command(ctx context.Context, request Request) (Result, error)
 		slot.inflight++
 	}
 	if closing {
-		r.reloading[kind] = true
+		if connID != "" {
+			r.connReloading[connScopeKey(kind, connID)] = true
+		} else {
+			r.reloading[kind] = true
+		}
 	}
 	r.mu.Unlock()
 	defer func() {
 		r.mu.Lock()
 		if closing {
-			delete(r.reloading, kind)
+			if connID != "" {
+				delete(r.connReloading, connScopeKey(kind, connID))
+			} else {
+				delete(r.reloading, kind)
+			}
 		}
-		r.inflight--
-		r.operations[kind]--
+		r.releaseConnLocked(kind, connID)
 		var toClose *adapterSlot
 		if slot != nil {
 			slot.inflight--
@@ -235,12 +254,12 @@ func (r *Registry) Statuses() map[string]map[string]any {
 	defer r.mu.RUnlock()
 	out := map[string]map[string]any{}
 	for kind := range r.slots {
-		out[kind] = map[string]any{"registered": true, "sessions": 0, "busy": r.operations[kind] > 0 || r.reloading[kind]}
+		out[kind] = map[string]any{"registered": true, "sessions": 0, "busy": r.operations[kind] > 0 || r.reloading[kind] || r.hasAnyConnReloadingLocked(kind)}
 	}
 	for _, kind := range r.owners {
 		entry, exists := out[kind]
 		if !exists {
-			entry = map[string]any{"registered": false, "sessions": 0, "busy": r.operations[kind] > 0 || r.reloading[kind]}
+			entry = map[string]any{"registered": false, "sessions": 0, "busy": r.operations[kind] > 0 || r.reloading[kind] || r.hasAnyConnReloadingLocked(kind)}
 			out[kind] = entry
 		}
 		entry["sessions"] = entry["sessions"].(int) + 1

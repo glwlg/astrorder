@@ -234,43 +234,51 @@ func (a *imBridgeBotDispatcherAdapter) ListBots(ctx context.Context) ([]imbridge
 	out := make([]imbridge.BotInfo, 0, len(summaries))
 	for _, b := range summaries {
 		out = append(out, imbridge.BotInfo{
-			ID:          b.ID,
-			Slug:        b.Slug,
-			Name:        b.Name,
-			Description: b.Description,
-			Workspace:   b.Workspace,
+			ID:             b.ID,
+			Slug:           b.Slug,
+			Name:           b.Name,
+			Description:    b.Description,
+			Workspace:      b.Workspace,
+			ConnectionID:   b.ConnectionID,
+			DefaultAgentID: b.DefaultAgentID,
 		})
 	}
 	return out, nil
 }
 
-func (a *imBridgeBotDispatcherAdapter) DispatchBot(ctx context.Context, bot, prompt, title string) (*imbridge.BotDispatchResult, error) {
+func (a *imBridgeBotDispatcherAdapter) DispatchBot(ctx context.Context, req imbridge.BotDispatchRequest) (*imbridge.BotDispatchResult, error) {
 	if a == nil || a.bots == nil {
 		return nil, imbridge.ErrInvalid
 	}
 	resp, err := a.bots.Invoke(ctx, bots.InvokeRequest{
-		Bot:    bot,
-		Title:  title,
-		Prompt: prompt,
+		Bot:           req.Bot,
+		Title:         req.Title,
+		Prompt:        req.Prompt,
+		AgentID:       req.AgentID,
+		AttachmentIDs: req.AttachmentIDs,
 	})
 	if err != nil {
 		return nil, err
 	}
-	var sid, aid string
+	var sid, aid, sessTitle string
 	if resp.Session != nil {
 		sid, _ = resp.Session["id"].(string)
 		aid, _ = resp.Session["agent_id"].(string)
+		sessTitle, _ = resp.Session["title"].(string)
 	}
 	sKey := ""
 	if aid != "" && sid != "" {
 		sKey = aid + "::" + sid
 	}
 	return &imbridge.BotDispatchResult{
-		BotID:      resp.Bot.ID,
-		BotName:    resp.Bot.Name,
-		SessionKey: sKey,
-		SessionID:  sid,
-		AgentID:    aid,
+		BotID:        resp.Bot.ID,
+		BotSlug:      resp.Bot.Slug,
+		BotName:      resp.Bot.Name,
+		BotWorkspace: resp.Bot.Workspace,
+		SessionKey:   sKey,
+		SessionID:    sid,
+		AgentID:      aid,
+		SessionTitle: sessTitle,
 	}, nil
 }
 

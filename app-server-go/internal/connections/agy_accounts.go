@@ -35,6 +35,19 @@ const (
 var agyQuotaQueryPaused = false
 
 var (
+	agySwitchBusyRetryInterval = 350 * time.Millisecond
+	agySwitchBusyRetryTimeout  = 12 * time.Second
+)
+
+func isRuntimeBusyError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(status.Convert(err).Message())
+	return strings.Contains(msg, "runtime activity is not confirmed idle")
+}
+
+var (
 	errInvalidAgyResponse = errors.New("invalid AGY response")
 	errAgyVaultList       = errors.New("unable to list AGY vault")
 )
@@ -55,22 +68,32 @@ type cachedAgyRead struct {
 }
 
 type agyReadFlight struct {
-	envID string
-	done  chan struct{}
-	out   *pb.AgyAccountResponse
-	err   error
+	envID  string
+	done   chan struct{}
+	cancel context.CancelFunc
+	out    *pb.AgyAccountResponse
+	err    error
 }
 
 func (c *agyReadCache) invalidate(envID string) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if c.envGen == nil {
 		c.envGen = make(map[string]uint64)
 	}
+	var cancels []context.CancelFunc
 	if envID == "" {
 		c.globalGen++
 		c.entries = nil
+		for _, flight := range c.inFlight {
+			if flight != nil && flight.cancel != nil {
+				cancels = append(cancels, flight.cancel)
+			}
+		}
 		c.inFlight = nil
+		c.mu.Unlock()
+		for _, cancel := range cancels {
+			cancel()
+		}
 		return
 	}
 	c.envGen[envID]++
@@ -81,8 +104,15 @@ func (c *agyReadCache) invalidate(envID string) {
 	}
 	for k, flight := range c.inFlight {
 		if flight.envID == envID {
+			if flight.cancel != nil {
+				cancels = append(cancels, flight.cancel)
+			}
 			delete(c.inFlight, k)
 		}
+	}
+	c.mu.Unlock()
+	for _, cancel := range cancels {
+		cancel()
 	}
 }
 
@@ -98,12 +128,13 @@ func (c *agyReadCache) startFlightLocked(
 	}
 	gen := c.envGen[cacheEnv]
 	globalGen := c.globalGen
-	flight := &agyReadFlight{envID: cacheEnv, done: make(chan struct{})}
+	// Detach cancellation of one waiting HTTP caller from the shared upstream probe,
+	// while keeping the bounded 95s deadline and allowing account-switch invalidation
+	// to cancel obsolete probes promptly so they do not hold daemon runtime activity.
+	callCtx, cancel := context.WithTimeout(context.Background(), 95*time.Second)
+	flight := &agyReadFlight{envID: cacheEnv, done: make(chan struct{}), cancel: cancel}
 	c.inFlight[key] = flight
 	go func() {
-		// Detach cancellation of one waiting HTTP caller from the shared upstream probe,
-		// while keeping the bounded 95s handler deadline.
-		callCtx, cancel := context.WithTimeout(context.Background(), 95*time.Second)
 		defer cancel()
 		out, err := fn(callCtx)
 
@@ -288,6 +319,10 @@ func writeAgyReadError(w http.ResponseWriter, err error) {
 		code, message = http.StatusUnprocessableEntity, "请更新小内核后重试 AGY 账号操作，或检查目标环境设置"
 	case codes.DeadlineExceeded, codes.Canceled, codes.Unavailable:
 		code, message = http.StatusBadGateway, "AGY 操作结果未确认，请刷新账号状态"
+	default:
+		if isRuntimeBusyError(err) {
+			message = "AGY 运行时当前仍有后台请求未结束（runtime activity is not confirmed idle），请稍后重试；若反复出现，请在系统托盘更新或重启小内核后再切换"
+		}
 	}
 	writeError(w, code, "agy_account_operation", message)
 }
@@ -575,7 +610,39 @@ func (h *Handler) handleAgyAccounts(w http.ResponseWriter, r *http.Request, path
 		}
 	}
 	req.Target = target
-	out, err := h.client.Runtime.ManageAgyAccount(ctx, req)
+	var out *pb.AgyAccountResponse
+	if req.Action == pb.AgyAccountAction_AGY_ACCOUNT_ACTION_APPLY_CREDENTIAL {
+		// Cancel any stale-while-revalidate state/quota probes on this target before
+		// asking session-daemon to stop and switch accounts, so opening the switcher
+		// does not collide with its own background probe.
+		h.agyReadCache.invalidate(envID)
+		deadline := time.Now().Add(agySwitchBusyRetryTimeout)
+		for {
+			out, err = h.client.Runtime.ManageAgyAccount(ctx, req)
+			if err == nil || !isRuntimeBusyError(err) || time.Now().After(deadline) {
+				break
+			}
+			wait := agySwitchBusyRetryInterval
+			if rem := time.Until(deadline); rem < wait {
+				wait = rem
+			}
+			if wait <= 0 {
+				break
+			}
+			timer := time.NewTimer(wait)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				err = ctx.Err()
+			case <-timer.C:
+			}
+			if ctx.Err() != nil {
+				break
+			}
+		}
+	} else {
+		out, err = h.client.Runtime.ManageAgyAccount(ctx, req)
+	}
 	if err != nil {
 		writeAgyReadError(w, err)
 		return

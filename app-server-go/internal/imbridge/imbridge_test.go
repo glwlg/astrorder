@@ -6,6 +6,8 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -451,6 +453,7 @@ func TestTelegramSendPhotoAndReplyForwardingOnCompletion(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
+	var submitted bool
 	svc := NewService(Options{
 		Store:      st,
 		HTTPClient: srv.Client(),
@@ -458,11 +461,20 @@ func TestTelegramSendPhotoAndReplyForwardingOnCompletion(t *testing.T) {
 		EventPub:   hub,
 		Context:    ctx,
 		SessionSubmit: func(_ context.Context, payload map[string]any) (map[string]any, error) {
+			mu.Lock()
+			submitted = true
+			mu.Unlock()
 			return map[string]any{"state": "accepted"}, nil
 		},
 		HistoryReader: func(_ context.Context, agentID, sessionID string, limit int) ([]map[string]any, error) {
+			mu.Lock()
+			ok := submitted
+			mu.Unlock()
+			if !ok {
+				return nil, nil
+			}
 			return []map[string]any{
-				{"role": "assistant", "text": "小游戏打包已完成，版本号 1.0.8"},
+				{"id": "msg-new-1", "role": "assistant", "kind": "message", "text": "小游戏打包已完成，版本号 1.0.8"},
 			}, nil
 		},
 	})
@@ -644,22 +656,46 @@ func TestAutoForwardSourceURLAttachmentAndShareTargets(t *testing.T) {
 }
 
 type stubBotDispatcher struct {
-	bots       []BotInfo
-	dispatched []string
+	mu          sync.Mutex
+	bots        []BotInfo
+	dispatched  []string
+	requests    []BotDispatchRequest
+	nextSession int
 }
 
 func (d *stubBotDispatcher) ListBots(_ context.Context) ([]BotInfo, error) {
 	return d.bots, nil
 }
 
-func (d *stubBotDispatcher) DispatchBot(_ context.Context, bot, prompt, _ string) (*BotDispatchResult, error) {
-	d.dispatched = append(d.dispatched, bot+":"+prompt)
+func (d *stubBotDispatcher) DispatchBot(_ context.Context, req BotDispatchRequest) (*BotDispatchResult, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.nextSession++
+	d.dispatched = append(d.dispatched, req.Bot+":"+req.Prompt)
+	d.requests = append(d.requests, req)
+	botID := "bot-1"
+	botSlug := "video"
+	botName := "视频制作 Bot"
+	botWS := ""
+	for _, b := range d.bots {
+		if b.ID == req.Bot || strings.EqualFold(b.Slug, req.Bot) || strings.EqualFold(b.Name, req.Bot) {
+			botID = b.ID
+			botSlug = b.Slug
+			botName = b.Name
+			botWS = b.Workspace
+			break
+		}
+	}
+	sid := fmt.Sprintf("sess-bot-%d", d.nextSession)
 	return &BotDispatchResult{
-		BotID:      "bot-1",
-		BotName:    "视频制作 Bot",
-		SessionKey: "antigravity::sess-bot-1",
-		SessionID:  "sess-bot-1",
-		AgentID:    "antigravity",
+		BotID:        botID,
+		BotSlug:      botSlug,
+		BotName:      botName,
+		BotWorkspace: botWS,
+		SessionKey:   "antigravity::" + sid,
+		SessionID:    sid,
+		AgentID:      "antigravity",
+		SessionTitle: firstNonEmpty(req.Title, req.Prompt),
 	}, nil
 }
 
@@ -960,16 +996,26 @@ func TestGlobalAndPerChannelNotificationOptOut(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
+	var submitted bool
 	svc := NewService(Options{
 		Store:      st,
 		HTTPClient: srv.Client(),
 		Context:    ctx,
 		SessionSubmit: func(_ context.Context, payload map[string]any) (map[string]any, error) {
+			mu.Lock()
+			submitted = true
+			mu.Unlock()
 			return map[string]any{"state": "accepted"}, nil
 		},
 		HistoryReader: func(_ context.Context, agentID, sessionID string, limit int) ([]map[string]any, error) {
+			mu.Lock()
+			ok := submitted
+			mu.Unlock()
+			if !ok {
+				return nil, nil
+			}
 			return []map[string]any{
-				{"role": "assistant", "text": "直接对话回复仍可送达"},
+				{"id": "msg-wx-active-1", "role": "assistant", "kind": "message", "text": "直接对话回复仍可送达"},
 			}, nil
 		},
 	})
@@ -1147,5 +1193,801 @@ func TestGlobalAndPerChannelNotificationOptOut(t *testing.T) {
 	}
 	if !ov.Config.WeChat.MuteNotifications {
 		t.Fatal("expected reloaded WeChat.MuteNotifications to remain true")
+	}
+}
+
+func TestPendingReplyFreshnessLiveFallbackAndFailureHandling(t *testing.T) {
+	var mu sync.Mutex
+	var wxTexts []string
+	var historyMsgs []map[string]any
+	var postSubmitReadCount int
+	var onHistoryRead func(readIdx int) []map[string]any
+	var lastCmdID string
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/ilink/bot/getupdates":
+			time.Sleep(100 * time.Millisecond)
+			writeJSON(w, http.StatusOK, map[string]any{"ret": 0, "msgs": []any{}, "get_updates_buf": "buf"})
+		case "/ilink/bot/sendmessage":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if msgObj, ok := body["msg"].(map[string]any); ok {
+				if items, ok := msgObj["item_list"].([]any); ok {
+					for _, raw := range items {
+						if it, ok := raw.(map[string]any); ok {
+							if ti, ok := it["text_item"].(map[string]any); ok {
+								if txt, ok := ti["text"].(string); ok {
+									mu.Lock()
+									wxTexts = append(wxTexts, txt)
+									mu.Unlock()
+								}
+							}
+						}
+					}
+				}
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"ret": 0})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	st := openTestStore(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	svc := NewService(Options{
+		Store:      st,
+		HTTPClient: srv.Client(),
+		Context:    ctx,
+		SessionSubmit: func(_ context.Context, payload map[string]any) (map[string]any, error) {
+			mu.Lock()
+			lastCmdID, _ = payload["id"].(string)
+			postSubmitReadCount = 0
+			mu.Unlock()
+			return map[string]any{"state": "accepted"}, nil
+		},
+		HistoryReader: func(_ context.Context, agentID, sessionID string, limit int) ([]map[string]any, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			if onHistoryRead != nil {
+				postSubmitReadCount++
+				return onHistoryRead(postSubmitReadCount), nil
+			}
+			out := make([]map[string]any, len(historyMsgs))
+			copy(out, historyMsgs)
+			return out, nil
+		},
+	})
+	svc.historyRetryDelays = []time.Duration{5 * time.Millisecond, 5 * time.Millisecond}
+	defer svc.Close(context.Background())
+
+	enabled := true
+	baseURL := srv.URL
+	wxTok := "wx-token"
+	wxUser := "luwei@im.wechat"
+	if err := svc.UpdateWeChatConfig(ctx, WeChatConfigUpdate{
+		Enabled:       &enabled,
+		BaseURL:       &baseURL,
+		BotToken:      &wxTok,
+		DefaultUserID: &wxUser,
+	}); err != nil {
+		t.Fatalf("UpdateWeChatConfig: %v", err)
+	}
+	svc.mu.Lock()
+	svc.wechatContexts[wxUser] = WeChatContextRecord{
+		UserID:       wxUser,
+		ContextToken: "ctx-tok",
+		UpdatedAt:    nowISO(),
+	}
+	svc.mu.Unlock()
+	if _, err := svc.UpsertBinding(ctx, ChannelWeChat, wxUser, "ssh-antigravity::sess-wx"); err != nil {
+		t.Fatalf("UpsertBinding: %v", err)
+	}
+
+	staleHistory := []map[string]any{
+		{"id": "u-old", "role": "user", "kind": "message", "text": "在吗"},
+		{"id": "a-1308", "role": "assistant", "kind": "message", "text": "在的（13:08），消息收到了！有什么需要我处理的？"},
+	}
+
+	popReplies := func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		out := append([]string(nil), wxTexts...)
+		wxTexts = nil
+		return out
+	}
+
+	// A. Live transient error (e.g. agy unknown model key) NOT persisted in history:
+	// MUST forward live error text and NEVER echo yesterday's 13:08 reply!
+	mu.Lock()
+	historyMsgs = staleHistory
+	onHistoryRead = nil
+	mu.Unlock()
+	svc.handleInboundMessage(ctx, InboundMessage{
+		Channel:      ChannelWeChat,
+		TargetID:     wxUser,
+		SenderID:     wxUser,
+		MessageID:    "wx-err-1",
+		ContextToken: "ctx-tok",
+		Text:         "https://x.com/yetone/status/123 下载这个视频发给我",
+	})
+	svc.handleLiveMessageEvent(&store.Event{
+		Type:      "message.upsert",
+		AgentID:   "ssh-antigravity",
+		SessionID: "sess-wx",
+		Data: map[string]any{
+			"id":   "antigravity:sess-wx:live:4",
+			"role": "assistant",
+			"kind": "message",
+			"text": "\n⚠ failed to construct executor: unknown model key MODEL_PLACEHOLDER_M535: model not found\n",
+		},
+	})
+	svc.handleNotificationEvent(ctx, &store.Event{
+		Type: "notification.created",
+		Data: map[string]any{
+			"kind":       "task_completed",
+			"title":      "会话已完成",
+			"message":    "微信渠道 · 会话已完成",
+			"source":     "command.upsert",
+			"turn_id":    lastCmdID,
+			"agent_id":   "ssh-antigravity",
+			"session_id": "sess-wx",
+		},
+	})
+	got := popReplies()
+	if len(got) != 1 || !strings.Contains(got[0], "MODEL_PLACEHOLDER_M535") || strings.Contains(got[0], "13:08") {
+		t.Fatalf("scenario A: expected live executor error instead of stale 13:08 reply, got %v", got)
+	}
+
+	// B. Stale persisted history with NO live message -> honest fallback, NEVER stale 13:08 reply.
+	svc.handleInboundMessage(ctx, InboundMessage{
+		Channel:      ChannelWeChat,
+		TargetID:     wxUser,
+		SenderID:     wxUser,
+		MessageID:    "wx-stale-2",
+		ContextToken: "ctx-tok",
+		Text:         "再试一次",
+	})
+	svc.handleNotificationEvent(ctx, &store.Event{
+		Type: "notification.created",
+		Data: map[string]any{
+			"kind":       "task_completed",
+			"title":      "会话已完成",
+			"message":    "微信渠道 · 会话已完成",
+			"agent_id":   "ssh-antigravity",
+			"session_id": "sess-wx",
+		},
+	})
+	got = popReplies()
+	if len(got) != 1 || strings.Contains(got[0], "13:08") || !strings.Contains(got[0], "未获取到本轮新回复") {
+		t.Fatalf("scenario B: expected honest fallback instead of stale 13:08 reply, got %v", got)
+	}
+
+	// C. Delayed history persistence flush -> retry picks up fresh assistant message.
+	mu.Lock()
+	onHistoryRead = func(readIdx int) []map[string]any {
+		// readIdx 1 is the pre-submit baseline snapshot, readIdx 2 is the first post-completion
+		// read (still stale), readIdx 3 simulates flushed persisted history.
+		if readIdx <= 2 {
+			return staleHistory
+		}
+		return append(append([]map[string]any{}, staleHistory...),
+			map[string]any{"id": "u-new-3", "role": "user", "kind": "message", "text": "下载视频"},
+			map[string]any{"id": "a-new-3", "role": "assistant", "kind": "message", "text": "视频已下载完成！"},
+		)
+	}
+	mu.Unlock()
+	svc.handleInboundMessage(ctx, InboundMessage{
+		Channel:      ChannelWeChat,
+		TargetID:     wxUser,
+		SenderID:     wxUser,
+		MessageID:    "wx-lag-3",
+		ContextToken: "ctx-tok",
+		Text:         "下载视频",
+	})
+	svc.handleNotificationEvent(ctx, &store.Event{
+		Type: "notification.created",
+		Data: map[string]any{
+			"kind":       "task_completed",
+			"title":      "会话已完成",
+			"agent_id":   "ssh-antigravity",
+			"session_id": "sess-wx",
+		},
+	})
+	got = popReplies()
+	if len(got) != 1 || got[0] != "视频已下载完成！" {
+		t.Fatalf("scenario C: expected retried fresh assistant reply, got %v", got)
+	}
+
+	// D. task_failed MUST report failure (+ live delta if any) and NEVER echo stale persisted history.
+	mu.Lock()
+	historyMsgs = staleHistory
+	onHistoryRead = nil
+	mu.Unlock()
+	svc.handleInboundMessage(ctx, InboundMessage{
+		Channel:      ChannelWeChat,
+		TargetID:     wxUser,
+		SenderID:     wxUser,
+		MessageID:    "wx-fail-4",
+		ContextToken: "ctx-tok",
+		Text:         "跑一下测试",
+	})
+	svc.handleLiveMessageEvent(&store.Event{
+		Type:      "message.delta",
+		AgentID:   "ssh-antigravity",
+		SessionID: "sess-wx",
+		Data:      map[string]any{"id": "live-delta-1", "role": "assistant", "kind": "message", "text": "正在检查"},
+	})
+	svc.handleLiveMessageEvent(&store.Event{
+		Type:      "message.delta",
+		AgentID:   "ssh-antigravity",
+		SessionID: "sess-wx",
+		Data:      map[string]any{"id": "live-delta-1", "role": "assistant", "kind": "message", "text": "... 连接断开"},
+	})
+	svc.handleNotificationEvent(ctx, &store.Event{
+		Type: "notification.created",
+		Data: map[string]any{
+			"kind":       "task_failed",
+			"title":      "会话未完成",
+			"message":    "微信渠道 · 会话未完成",
+			"error":      "upstream quota exceeded",
+			"agent_id":   "ssh-antigravity",
+			"session_id": "sess-wx",
+		},
+	})
+	got = popReplies()
+	if len(got) != 1 || strings.Contains(got[0], "13:08") || !strings.Contains(got[0], "会话未完成") || !strings.Contains(got[0], "upstream quota exceeded") || !strings.Contains(got[0], "正在检查... 连接断开") {
+		t.Fatalf("scenario D: expected failure notice with error & live delta, got %v", got)
+	}
+
+	// E. Same reply text on a NEW message ID + trailing thinking item skipped.
+	mu.Lock()
+	historyMsgs = []map[string]any{
+		{"id": "a-same-old", "role": "assistant", "kind": "message", "text": "在的！"},
+	}
+	onHistoryRead = nil
+	mu.Unlock()
+	svc.handleInboundMessage(ctx, InboundMessage{
+		Channel:      ChannelWeChat,
+		TargetID:     wxUser,
+		SenderID:     wxUser,
+		MessageID:    "wx-same-5",
+		ContextToken: "ctx-tok",
+		Text:         "在吗",
+	})
+	mu.Lock()
+	historyMsgs = []map[string]any{
+		{"id": "a-same-old", "role": "assistant", "kind": "message", "text": "在的！"},
+		{"id": "u-same-new", "role": "user", "kind": "message", "text": "在吗"},
+		{"id": "a-same-new", "role": "assistant", "kind": "message", "text": "在的！"},
+		{"id": "a-think-new", "role": "assistant", "kind": "thinking", "text": "internal thought should never be sent"},
+	}
+	mu.Unlock()
+	svc.handleNotificationEvent(ctx, &store.Event{
+		Type: "notification.created",
+		Data: map[string]any{
+			"kind":       "task_completed",
+			"title":      "会话已完成",
+			"agent_id":   "ssh-antigravity",
+			"session_id": "sess-wx",
+		},
+	})
+	got = popReplies()
+	if len(got) != 1 || got[0] != "在的！" {
+		t.Fatalf("scenario E: expected fresh reply with new ID and skipped thinking item, got %v", got)
+	}
+
+	// F. Background task.upsert & mismatched command.upsert turn_id MUST NOT consume pending route.
+	mu.Lock()
+	historyMsgs = staleHistory
+	mu.Unlock()
+	svc.handleInboundMessage(ctx, InboundMessage{
+		Channel:      ChannelWeChat,
+		TargetID:     wxUser,
+		SenderID:     wxUser,
+		MessageID:    "wx-cmd-6",
+		ContextToken: "ctx-tok",
+		Text:         "执行真正的任务",
+	})
+	mu.Lock()
+	activeCmdID := lastCmdID
+	mu.Unlock()
+	// 1) Background task completion must not consume route.
+	svc.handleNotificationEvent(ctx, &store.Event{
+		Type: "notification.created",
+		Data: map[string]any{
+			"kind":       "task_completed",
+			"title":      "任务已完成",
+			"source":     "task.upsert",
+			"agent_id":   "ssh-antigravity",
+			"session_id": "sess-wx",
+		},
+	})
+	// 2) Previous command receipt must not consume route.
+	svc.handleNotificationEvent(ctx, &store.Event{
+		Type: "notification.created",
+		Data: map[string]any{
+			"kind":       "task_completed",
+			"title":      "会话已完成",
+			"source":     "command.upsert",
+			"turn_id":    "im-earlier-cmd",
+			"agent_id":   "ssh-antigravity",
+			"session_id": "sess-wx",
+		},
+	})
+	if early := popReplies(); len(early) != 0 {
+		t.Fatalf("scenario F: expected 0 replies for unrelated task/command receipts, got %v", early)
+	}
+	// 3) Matching command completion consumes route and forwards fresh reply!
+	mu.Lock()
+	historyMsgs = append(append([]map[string]any{}, staleHistory...),
+		map[string]any{"id": "u-cmd-6", "role": "user", "kind": "message", "text": "执行真正的任务"},
+		map[string]any{"id": "a-cmd-6", "role": "assistant", "kind": "message", "text": "真正的任务已完成！"},
+	)
+	mu.Unlock()
+	svc.handleNotificationEvent(ctx, &store.Event{
+		Type: "notification.created",
+		Data: map[string]any{
+			"kind":       "task_completed",
+			"title":      "会话已完成",
+			"source":     "command.upsert",
+			"turn_id":    activeCmdID,
+			"agent_id":   "ssh-antigravity",
+			"session_id": "sess-wx",
+		},
+	})
+	got = popReplies()
+	if len(got) != 1 || got[0] != "真正的任务已完成！" {
+		t.Fatalf("scenario F: expected reply after matching command completion, got %v", got)
+	}
+}
+
+func TestWeChatVideoThresholdFallbackAndLargeFileSupport(t *testing.T) {
+	// Verify default production thresholds before overriding for fast in-memory tests.
+	if maxImageBytes != 20<<20 || maxVideoInlineBytes != 20<<20 || maxFileBytes != 100<<20 {
+		t.Fatalf("unexpected default limits: img=%d videoInline=%d file=%d", maxImageBytes, maxVideoInlineBytes, maxFileBytes)
+	}
+	prevVideoLimit, prevFileLimit := maxVideoInlineBytes, maxFileBytes
+	maxVideoInlineBytes = 64 * 1024 // 64 KiB for fast unit test
+	maxFileBytes = 256 * 1024       // 256 KiB for fast unit test
+	defer func() {
+		maxVideoInlineBytes = prevVideoLimit
+		maxFileBytes = prevFileLimit
+	}()
+
+	var mu sync.Mutex
+	var uploadMediaTypes []int
+	var sentItems []WeChatMessageItem
+	var failNextVideoSend bool
+
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/ilink/bot/getuploadurl":
+			var body struct {
+				MediaType int `json:"media_type"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			uploadMediaTypes = append(uploadMediaTypes, body.MediaType)
+			mu.Unlock()
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ret":             0,
+				"upload_full_url": srv.URL + "/cdn/upload",
+			})
+		case "/cdn/upload":
+			_, _ = io.ReadAll(r.Body)
+			w.Header().Set("x-encrypted-param", "enc-param-video-test")
+			w.WriteHeader(http.StatusOK)
+		case "/ilink/bot/sendmessage":
+			var body struct {
+				Msg struct {
+					ItemList []WeChatMessageItem `json:"item_list"`
+				} `json:"msg"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			if failNextVideoSend && len(body.Msg.ItemList) == 1 && body.Msg.ItemList[0].Type == wechatItemTypeVideo {
+				failNextVideoSend = false
+				mu.Unlock()
+				writeJSON(w, http.StatusOK, map[string]any{"ret": -1, "errmsg": "video_item unsupported"})
+				return
+			}
+			sentItems = append(sentItems, body.Msg.ItemList...)
+			mu.Unlock()
+			writeJSON(w, http.StatusOK, map[string]any{"ret": 0})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	svc := NewService(Options{
+		Store:      openTestStore(t),
+		HTTPClient: srv.Client(),
+		Context:    ctx,
+	})
+	defer svc.Close(context.Background())
+
+	enabled := true
+	baseURL := srv.URL
+	tok := "wx-token"
+	userID := "wx-user-video"
+	_ = svc.UpdateWeChatConfig(ctx, WeChatConfigUpdate{
+		Enabled:       &enabled,
+		BaseURL:       &baseURL,
+		CDNBaseURL:    &baseURL,
+		BotToken:      &tok,
+		DefaultUserID: &userID,
+	})
+	svc.mu.Lock()
+	svc.wechatContexts[userID] = WeChatContextRecord{UserID: userID, ContextToken: "ctx-tok-video", UpdatedAt: nowISO()}
+	svc.mu.Unlock()
+
+	tmp := t.TempDir()
+	smallMP4 := filepath.Join(tmp, "small.mp4")
+	largeMP4 := filepath.Join(tmp, "large.mp4")
+	oversizedMP4 := filepath.Join(tmp, "too-big.mp4")
+	if err := os.WriteFile(smallMP4, bytes.Repeat([]byte("a"), 16*1024), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(largeMP4, bytes.Repeat([]byte("b"), 128*1024), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(oversizedMP4, bytes.Repeat([]byte("c"), 300*1024), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Compact MP4 (<= threshold) via send_video -> native WeChat video_item (media_type=2, item_type=5).
+	resSmallAny, err := svc.InvokeCapability(ctx, "send_video", map[string]any{
+		"file_path": smallMP4,
+		"channel":   ChannelWeChat,
+	})
+	if err != nil {
+		t.Fatalf("small send_video failed: %v", err)
+	}
+	resSmall := resSmallAny.(*SendResult)
+	if !resSmall.OK || resSmall.Kind != SendKindVideo {
+		t.Fatalf("expected small video kind=%q, got %+v", SendKindVideo, resSmall)
+	}
+
+	// 2. Large MP4 (> 20 MiB threshold, <= 100 MiB file limit) via send_video -> automatically falls back to file!
+	resLargeAny, err := svc.InvokeCapability(ctx, "send_video", map[string]any{
+		"file_path": largeMP4,
+		"channel":   ChannelWeChat,
+	})
+	if err != nil {
+		t.Fatalf("large send_video auto-fallback failed: %v", err)
+	}
+	resLarge := resLargeAny.(*SendResult)
+	if !resLarge.OK || resLarge.Kind != SendKindFile || !strings.Contains(resLarge.Hint, "文件") {
+		t.Fatalf("expected large video to auto-fallback to file with hint, got %+v", resLarge)
+	}
+
+	// 3. Large MP4 via send_file directly -> succeeds as file without 20 MiB rejection!
+	resFileAny, err := svc.InvokeCapability(ctx, "send_file", map[string]any{
+		"file_path": largeMP4,
+		"channel":   ChannelWeChat,
+	})
+	if err != nil {
+		t.Fatalf("large send_file failed: %v", err)
+	}
+	resFile := resFileAny.(*SendResult)
+	if !resFile.OK || resFile.Kind != SendKindFile {
+		t.Fatalf("expected large send_file ok, got %+v", resFile)
+	}
+
+	// 4. Compact MP4 via SendKindAuto when WeChat rejects video_item -> falls back to file_item without duplicating caption!
+	mu.Lock()
+	failNextVideoSend = true
+	mu.Unlock()
+	resFallback, err := svc.Send(ctx, SendRequest{
+		Channel:  ChannelWeChat,
+		Kind:     SendKindAuto,
+		FilePath: smallMP4,
+		Caption:  "测试降级文案",
+	})
+	if err != nil || !resFallback.OK {
+		t.Fatalf("expected video_item failure to fall back cleanly to file_item, got res=%+v err=%v", resFallback, err)
+	}
+
+	// 5. File exceeding maxFileBytes still returns ErrInvalid.
+	if _, err := svc.InvokeCapability(ctx, "send_file", map[string]any{
+		"file_path": oversizedMP4,
+		"channel":   ChannelWeChat,
+	}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("expected ErrInvalid for file > maxFileBytes, got %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	// Verify upload media types:
+	// [0] smallMP4 -> video(2)
+	// [1] largeMP4 via send_video -> file(3)
+	// [2] largeMP4 via send_file -> file(3)
+	// [3] fallback attempt 1 -> video(2), [4] fallback retry -> file(3)
+	wantMedia := []int{wechatMediaTypeVideo, wechatMediaTypeFile, wechatMediaTypeFile, wechatMediaTypeVideo, wechatMediaTypeFile}
+	if len(uploadMediaTypes) != len(wantMedia) {
+		t.Fatalf("upload media types = %v, want %v", uploadMediaTypes, wantMedia)
+	}
+	for i, w := range wantMedia {
+		if uploadMediaTypes[i] != w {
+			t.Fatalf("uploadMediaTypes[%d] = %d, want %d (all=%v)", i, uploadMediaTypes[i], w, uploadMediaTypes)
+		}
+	}
+	// Verify caption was sent only ONCE during fallback (item list: video, file, file, text("测试降级文案"), file).
+	textCount := 0
+	videoCount := 0
+	fileCount := 0
+	for _, it := range sentItems {
+		switch it.Type {
+		case wechatItemTypeText:
+			textCount++
+		case wechatItemTypeVideo:
+			videoCount++
+			if it.VideoItem == nil || it.VideoItem.VideoSize <= 0 {
+				t.Fatalf("expected valid video_item with video_size, got %+v", it)
+			}
+		case wechatItemTypeFile:
+			fileCount++
+		}
+	}
+	if textCount != 1 || videoCount != 1 || fileCount != 3 {
+		t.Fatalf("unexpected sent item counts: text=%d video=%d file=%d", textCount, videoCount, fileCount)
+	}
+}
+
+func TestTelegramVideoThresholdAutoFallback(t *testing.T) {
+	prevVideoLimit, prevFileLimit := maxVideoInlineBytes, maxFileBytes
+	maxVideoInlineBytes = 32 * 1024
+	maxFileBytes = 128 * 1024
+	defer func() {
+		maxVideoInlineBytes = prevVideoLimit
+		maxFileBytes = prevFileLimit
+	}()
+
+	var mu sync.Mutex
+	var methods []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.ReadAll(r.Body)
+		method := filepath.Base(r.URL.Path)
+		if strings.HasPrefix(method, "send") {
+			mu.Lock()
+			methods = append(methods, method)
+			mu.Unlock()
+		}
+		if method == "getUpdates" {
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "result": []any{}})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "result": map[string]any{"message_id": 1}})
+	}))
+	defer srv.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	svc := NewService(Options{Store: openTestStore(t), HTTPClient: srv.Client(), Context: ctx})
+	defer svc.Close(context.Background())
+
+	enabled := true
+	apiBase := srv.URL
+	tok := "tg-secret"
+	chatID := "555"
+	_ = svc.UpdateTelegramConfig(ctx, TelegramConfigUpdate{Enabled: &enabled, APIBaseURL: &apiBase, BotToken: &tok, DefaultChatID: &chatID})
+
+	tmp := t.TempDir()
+	smallMP4 := filepath.Join(tmp, "clip.mp4")
+	largeMP4 := filepath.Join(tmp, "big.mp4")
+	_ = os.WriteFile(smallMP4, bytes.Repeat([]byte("a"), 8*1024), 0o644)
+	_ = os.WriteFile(largeMP4, bytes.Repeat([]byte("b"), 64*1024), 0o644)
+
+	res1, err := svc.Send(ctx, SendRequest{Channel: ChannelTelegram, Kind: SendKindAuto, FilePath: smallMP4})
+	if err != nil || !res1.OK || res1.Kind != SendKindVideo {
+		t.Fatalf("small telegram video: res=%+v err=%v", res1, err)
+	}
+	res2, err := svc.Send(ctx, SendRequest{Channel: ChannelTelegram, Kind: SendKindAuto, FilePath: largeMP4})
+	if err != nil || !res2.OK || res2.Kind != SendKindFile {
+		t.Fatalf("large telegram video fallback: res=%+v err=%v", res2, err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(methods) != 2 || methods[0] != "sendVideo" || methods[1] != "sendDocument" {
+		t.Fatalf("unexpected telegram methods: %v", methods)
+	}
+}
+
+func TestBotBindingAndSlashNewSessionFlow(t *testing.T) {
+	var (
+		mu            sync.Mutex
+		replies       []string
+		submittedCmds []map[string]any
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/getMe"):
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "result": map[string]any{"id": 1, "is_bot": true, "username": "bot_bind_test"}})
+		case strings.HasSuffix(r.URL.Path, "/sendMessage"):
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			if txt, ok := body["text"].(string); ok {
+				replies = append(replies, txt)
+			}
+			mu.Unlock()
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "result": map[string]any{"message_id": 1}})
+		case strings.HasSuffix(r.URL.Path, "/getUpdates"):
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "result": []any{}})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	st := openTestStore(t)
+	attDir := t.TempDir()
+	wsOps := filepath.Join(t.TempDir(), "opscore")
+	wsVideo := filepath.Join(t.TempDir(), "video")
+	botDisp := &stubBotDispatcher{
+		bots: []BotInfo{
+			{ID: "bot-ops", Slug: "opscore", Name: "OpsCore 研发", Description: "运维平台开发", Workspace: wsOps},
+			{ID: "bot-video", Slug: "video", Name: "视频制作师", Description: "2K 宣传片制作", Workspace: wsVideo},
+		},
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	svc := NewService(Options{
+		Store:          st,
+		AttachmentsDir: attDir,
+		HTTPClient:     srv.Client(),
+		BotDispatcher:  botDisp,
+		Context:        ctx,
+		SessionSubmit: func(_ context.Context, payload map[string]any) (map[string]any, error) {
+			mu.Lock()
+			submittedCmds = append(submittedCmds, payload)
+			mu.Unlock()
+			return map[string]any{"state": "accepted"}, nil
+		},
+	})
+	defer svc.Close(context.Background())
+
+	enabled := true
+	apiBase := srv.URL
+	tok := "tg-bot-bind"
+	chatID := "888"
+	_ = svc.UpdateTelegramConfig(ctx, TelegramConfigUpdate{Enabled: &enabled, APIBaseURL: &apiBase, BotToken: &tok, DefaultChatID: &chatID})
+
+	sendMsg := func(id, txt string, atts ...InboundAttachment) string {
+		mu.Lock()
+		prevLen := len(replies)
+		mu.Unlock()
+		svc.handleInboundMessage(ctx, InboundMessage{
+			Channel: ChannelTelegram, TargetID: chatID, SenderID: chatID, MessageID: id, Text: txt, Attachments: atts,
+		})
+		mu.Lock()
+		defer mu.Unlock()
+		if len(replies) == prevLen {
+			return ""
+		}
+		return replies[len(replies)-1]
+	}
+
+	// 1. Verify GET /bots and HTTP PUT /bindings with bot_id (no session_key yet).
+	botsRec := httptest.NewRecorder()
+	svc.ServeExtension(botsRec, httptest.NewRequest(http.MethodGet, "/api/v1/ext/im-bridge/bots", nil), "/bots")
+	if botsRec.Code != http.StatusOK || !strings.Contains(botsRec.Body.String(), "bot-ops") {
+		t.Fatalf("GET /bots status=%d body=%s", botsRec.Code, botsRec.Body.String())
+	}
+
+	bindRec := httptest.NewRecorder()
+	bindReq := httptest.NewRequest(http.MethodPut, "/api/v1/ext/im-bridge/bindings", strings.NewReader(`{"channel":"telegram","target_id":"888","bot_id":"bot-ops"}`))
+	svc.ServeExtension(bindRec, bindReq, "/bindings")
+	if bindRec.Code != http.StatusOK {
+		t.Fatalf("PUT /bindings bot_id status=%d body=%s", bindRec.Code, bindRec.Body.String())
+	}
+	var createdBinding ChatBinding
+	if err := json.Unmarshal(bindRec.Body.Bytes(), &createdBinding); err != nil {
+		t.Fatal(err)
+	}
+	if createdBinding.BotID != "bot-ops" || createdBinding.BotName != "OpsCore 研发" || createdBinding.SessionKey != "" {
+		t.Fatalf("unexpected bot binding: %+v", createdBinding)
+	}
+
+	// 2. /status shows bound Bot + awaiting fresh session.
+	stOut := sendMsg("m1", "/status")
+	if !strings.Contains(stOut, "OpsCore 研发") || !strings.Contains(stOut, "待新建") {
+		t.Fatalf("unexpected /status for fresh bot binding: %s", stOut)
+	}
+
+	// 3. First normal message auto-spawns sess-bot-1 under bot-ops and binds it!
+	firstOut := sendMsg("m2", "排查今天报警规则报错")
+	if !strings.Contains(firstOut, "开启新会话") {
+		t.Fatalf("expected new-session ack on first turn, got: %s", firstOut)
+	}
+	if got := svc.resolveBoundSessionKey(ChannelTelegram, chatID); got != "antigravity::sess-bot-1" {
+		t.Fatalf("after first message active session = %q, want antigravity::sess-bot-1", got)
+	}
+
+	// 4. Follow-up message continues in the SAME session (sess-bot-1) via SessionSubmit (does NOT spawn a new session!).
+	_ = sendMsg("m3", "顺便看一下数据库迁移脚本")
+	mu.Lock()
+	cmdCount := len(submittedCmds)
+	lastCmdSess := ""
+	if cmdCount > 0 {
+		lastCmdSess, _ = submittedCmds[cmdCount-1]["session_id"].(string)
+	}
+	mu.Unlock()
+	if cmdCount != 1 || lastCmdSess != "sess-bot-1" {
+		t.Fatalf("expected follow-up to route into sess-bot-1, got cmds=%+v", submittedCmds)
+	}
+
+	// 5. Bare /new clears active session while preserving bot-ops binding.
+	newOut := sendMsg("m4", "/new")
+	if !strings.Contains(newOut, "OpsCore 研发") || !strings.Contains(newOut, "准备好新会话") {
+		t.Fatalf("unexpected bare /new reply: %s", newOut)
+	}
+	if got := svc.resolveBoundSessionKey(ChannelTelegram, chatID); got != "" {
+		t.Fatalf("expected empty active session right after /new, got %q", got)
+	}
+
+	// 6. Next message with an attachment spawns sess-bot-2 and forwards attachment_ids!
+	pngBytes, _ := EncodeQRPNG("https://example.com/bug", 128)
+	_ = sendMsg("m5", "分析这张报错截图", InboundAttachment{
+		FileName: "err.png", MediaType: "image/png", Data: pngBytes,
+	})
+	if got := svc.resolveBoundSessionKey(ChannelTelegram, chatID); got != "antigravity::sess-bot-2" {
+		t.Fatalf("after /new + message active session = %q, want antigravity::sess-bot-2", got)
+	}
+	botDisp.mu.Lock()
+	if len(botDisp.requests) != 2 || len(botDisp.requests[1].AttachmentIDs) != 1 {
+		t.Fatalf("expected 2 bot dispatches with 1 attachment on second, got %+v", botDisp.requests)
+	}
+	botDisp.mu.Unlock()
+
+	// 7. Inline `/new <prompt>` immediately spawns sess-bot-3 in one step!
+	inlineNewOut := sendMsg("m6", "/new 重写 CI 构建脚本")
+	if !strings.Contains(inlineNewOut, "新建会话") {
+		t.Fatalf("unexpected inline /new reply: %s", inlineNewOut)
+	}
+	if got := svc.resolveBoundSessionKey(ChannelTelegram, chatID); got != "antigravity::sess-bot-3" {
+		t.Fatalf("after inline /new active session = %q, want antigravity::sess-bot-3", got)
+	}
+
+	// 8. HTTP POST /bindings/reset resets active session back to empty while keeping bot-ops.
+	resetRec := httptest.NewRecorder()
+	resetReq := httptest.NewRequest(http.MethodPost, "/api/v1/ext/im-bridge/bindings/reset", strings.NewReader(`{"key":"telegram:888"}`))
+	svc.ServeExtension(resetRec, resetReq, "/bindings/reset")
+	if resetRec.Code != http.StatusOK {
+		t.Fatalf("POST /bindings/reset status=%d body=%s", resetRec.Code, resetRec.Body.String())
+	}
+	if got := svc.resolveBoundSessionKey(ChannelTelegram, chatID); got != "" {
+		t.Fatalf("expected empty active session after HTTP reset, got %q", got)
+	}
+
+	// 9. /bots + /bind 2 switches chat to bot-video, and DefaultBotID handles unbound chats!
+	botsListOut := sendMsg("m7", "/bots")
+	if !strings.Contains(botsListOut, "1. OpsCore 研发") || !strings.Contains(botsListOut, "★") {
+		t.Fatalf("expected current bot starred in /bots, got: %s", botsListOut)
+	}
+	bindTwoOut := sendMsg("m8", "/bind 2")
+	if !strings.Contains(bindTwoOut, "视频制作师") {
+		t.Fatalf("expected /bind 2 to bind 视频制作师, got: %s", bindTwoOut)
+	}
+	if b, ok := svc.getChatBinding(ChannelTelegram, chatID); !ok || b.BotID != "bot-video" || b.SessionKey != "" {
+		t.Fatalf("unexpected binding after /bind 2: %+v", b)
+	}
+
+	// 10. Unbound second chat uses Settings.DefaultBotID automatically on first message!
+	svc.UpdateSettings(Settings{DefaultBotID: "bot-ops"})
+	svc.handleInboundMessage(ctx, InboundMessage{
+		Channel: ChannelTelegram, TargetID: "999", SenderID: "999", MessageID: "m9", Text: "新窗口首条消息",
+	})
+	if b, ok := svc.getChatBinding(ChannelTelegram, "999"); !ok || b.BotID != "bot-ops" || b.SessionKey != "antigravity::sess-bot-4" {
+		t.Fatalf("expected DefaultBotID auto-bind & spawn for chat 999, got ok=%v binding=%+v", ok, b)
 	}
 }

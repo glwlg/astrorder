@@ -11,6 +11,7 @@ import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 
 import { useShallow } from 'zustand/react/shallow'
 import {
   api,
+  type BotAgentConfig,
   type BotApprovalMode,
   type BotSummary,
   type DistillBotResponse,
@@ -21,12 +22,15 @@ import { selectProjects, selectSessions, useAstrorderStore } from '../../state/s
 import { connectionName } from '../../components/AgentSessionFilter'
 import { displaySessionTitle } from '../../components/sessionRailModel'
 import { setProjectOfficeMode } from '../office/officeWorkspaceMode'
+import { BotAgentConfigsEditor } from './BotAgentConfigsEditor'
+import {
+  extractDefaultBotAgentConfig,
+  normalizeBotAgentConfigs,
+  syncAgentConfigsDefault,
+} from './botAgentConfigs'
 import {
   BOT_APPROVAL_MODE_OPTIONS,
-  effortOptionsForBotSelection,
   normalizeBotApprovalMode,
-  resolveBotModelSelection,
-  useBotModelCatalog,
 } from './useBotModelCatalog'
 import {
   buildBotEnvironmentOptions,
@@ -115,9 +119,7 @@ export function BotCreateModal({
   const [icon, setIcon] = useState('robot')
   const [workspace, setWorkspace] = useState('')
   const [connectionId, setConnectionId] = useState('')
-  const [defaultAgentId, setDefaultAgentId] = useState('')
-  const [defaultModelKey, setDefaultModelKey] = useState('')
-  const [defaultEffort, setDefaultEffort] = useState('')
+  const [agentConfigs, setAgentConfigs] = useState<BotAgentConfig[]>([])
   const [defaultApprovalMode, setDefaultApprovalMode] = useState<BotApprovalMode>('full_access')
   const [officeMode, setOfficeMode] = useState(false)
   const [tagsText, setTagsText] = useState('')
@@ -147,13 +149,28 @@ export function BotCreateModal({
     () => buildBotEnvironmentOptions(agents, connectionId),
     [agents, connectionId],
   )
-
-  const modalModelCatalog = useBotModelCatalog(
-    defaultAgentId,
-    agentsMap[defaultAgentId],
-    sessions,
-    opened && !isFeedback,
+  const defaultAgentId = useMemo(
+    () => extractDefaultBotAgentConfig(agentConfigs)?.agent_id || '',
+    [agentConfigs],
   )
+
+  const setPrimaryAgentId = (nextAgentId: string) => {
+    const clean = nextAgentId.trim()
+    if (!clean) return
+    setAgentConfigs((prev) => {
+      const existing = syncAgentConfigsDefault(prev)
+      if (existing.some((item) => item.agent_id === clean)) {
+        return existing.map((item) => ({ ...item, is_default: item.agent_id === clean }))
+      }
+      if (existing.length <= 1) {
+        return [{ agent_id: clean, is_default: true }]
+      }
+      return [
+        { agent_id: clean, is_default: true },
+        ...existing.map((item) => ({ ...item, is_default: false })),
+      ]
+    })
+  }
 
   // Sync native <dialog> showModal() / close() lifecycle (modern-web-guidance: dialog)
   useEffect(() => {
@@ -194,7 +211,7 @@ export function BotCreateModal({
       setIcon(feedbackBot.icon || 'robot')
       setWorkspace(feedbackBot.workspace)
       setConnectionId(feedbackBot.connection_id || '')
-      setDefaultAgentId(feedbackBot.default_agent_id)
+      setAgentConfigs(normalizeBotAgentConfigs(feedbackBot))
       setOfficeMode(Boolean(feedbackBot.office_mode))
       setTagsText((feedbackBot.tags || []).join(', '))
       setAgentsMd('')
@@ -215,9 +232,7 @@ export function BotCreateModal({
     setIcon('robot')
     setWorkspace(initialDistill?.workspace || '')
     setConnectionId(initialDistill?.connectionId || '')
-    setDefaultAgentId(initialDistill?.agentId || defaultReadyAgent)
-    setDefaultModelKey('')
-    setDefaultEffort('')
+    setAgentConfigs([{ agent_id: initialDistill?.agentId || defaultReadyAgent, is_default: true }])
     setDefaultApprovalMode('full_access')
     setOfficeMode(false)
     setTagsText('')
@@ -240,7 +255,7 @@ export function BotCreateModal({
     if (project.workspace) setWorkspace(project.workspace)
     setConnectionId(project.connection_id || '')
     if (project.agent_id) {
-      setDefaultAgentId(project.agent_id)
+      setPrimaryAgentId(project.agent_id)
     }
     if (!name.trim()) {
       setName(project.project_name || project.workspace?.split(/[\\/]/).filter(Boolean).pop() || '')
@@ -253,7 +268,7 @@ export function BotCreateModal({
     if (found && !isFeedback) {
       if (found.workspace) setWorkspace(found.workspace)
       setConnectionId(found.connection_id || '')
-      setDefaultAgentId(found.agent_id)
+      setPrimaryAgentId(found.agent_id)
       if (!name.trim()) {
         setName(displaySessionTitle(found))
       }
@@ -319,7 +334,7 @@ export function BotCreateModal({
         setDescription(res.suggested_description)
         setWorkspace(res.workspace || workspace)
         setConnectionId(res.connection_id || '')
-        setDefaultAgentId(res.default_agent_id || defaultReadyAgent)
+        setPrimaryAgentId(res.default_agent_id || defaultReadyAgent)
         setTagsText((res.suggested_tags || []).join(', '))
         if (
           res.suggested_tags?.some((t) => t.includes('视频')) ||
@@ -388,7 +403,8 @@ export function BotCreateModal({
       setErrorMessage('请选择或填写 Bot 绑定的工作区目录。')
       return
     }
-    if (!defaultAgentId.trim()) {
+    const defaultCfg = extractDefaultBotAgentConfig(agentConfigs)
+    if (!defaultCfg?.agent_id?.trim()) {
       setErrorMessage('请选择默认执行 Agent。')
       return
     }
@@ -399,12 +415,7 @@ export function BotCreateModal({
         .split(/[,，、]/)
         .map((s) => s.trim())
         .filter(Boolean)
-      const resolvedModel = resolveBotModelSelection(
-        modalModelCatalog.groups,
-        modalModelCatalog.isAntigravity,
-        defaultModelKey,
-        defaultEffort,
-      )
+      const cleanedAgents = syncAgentConfigsDefault(agentConfigs)
       const res = await api.createBot({
         name: name.trim(),
         slug: slug.trim() || undefined,
@@ -412,10 +423,11 @@ export function BotCreateModal({
         icon,
         workspace: workspace.trim(),
         connection_id: connectionId.trim() || undefined,
-        default_agent_id: defaultAgentId.trim(),
-        default_provider: resolvedModel.default_provider || undefined,
-        default_model: resolvedModel.default_model || undefined,
-        default_effort: resolvedModel.default_effort || undefined,
+        default_agent_id: defaultCfg.agent_id.trim(),
+        default_provider: (defaultCfg.provider || '').trim() || undefined,
+        default_model: (defaultCfg.model || '').trim() || undefined,
+        default_effort: (defaultCfg.effort || '').trim() || undefined,
+        agent_configs: cleanedAgents,
         default_approval_mode: defaultApprovalMode,
         office_mode: officeMode,
         tags,
@@ -703,123 +715,33 @@ export function BotCreateModal({
                 </select>
               </div>
               <div className="bot-field">
-                <label htmlFor="bot-agent" className="bot-label">
-                  默认执行 Agent
+                <label htmlFor="bot-approval-mode" className="bot-label">
+                  默认执行权限
                 </label>
                 <select
-                  id="bot-agent"
+                  id="bot-approval-mode"
                   className="bot-select"
-                  value={defaultAgentId}
-                  onChange={(e) => {
-                    setDefaultAgentId(e.target.value)
-                    setDefaultModelKey('')
-                    setDefaultEffort('')
-                  }}
+                  value={defaultApprovalMode}
+                  onChange={(e) => setDefaultApprovalMode(normalizeBotApprovalMode(e.target.value))}
                 >
-                  {agents.map((a) => {
-                    const agentLabel = formatAgentLabel(a.id, a)
-                    const envLabel = formatEnvLabel(a.connection_id || undefined, a)
-                    const display = a.name || `${agentLabel} · ${envLabel}`
-                    const suffix = `${agentLabel} · ${envLabel}`
-                    const redundant =
-                      display.toLowerCase().includes(agentLabel.toLowerCase()) &&
-                      display.toLowerCase().includes(envLabel.toLowerCase())
-                    return (
-                      <option key={a.id} value={a.id}>
-                        {redundant ? display : `${display} (${suffix})`}
-                      </option>
-                    )
-                  })}
-                  {!agents.some((a) => a.id === defaultAgentId) && defaultAgentId && (
-                    <option value={defaultAgentId}>{formatAgentLabel(defaultAgentId, undefined)}</option>
-                  )}
+                  {BOT_APPROVAL_MODE_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
                 </select>
               </div>
             </div>
 
-            {(() => {
-              const effortMeta = effortOptionsForBotSelection(
-                modalModelCatalog.groups,
-                modalModelCatalog.isAntigravity,
-                defaultModelKey,
-              )
-              return (
-                <div className="bot-field-row-3">
-                  <div className="bot-field">
-                    <label htmlFor="bot-approval-mode" className="bot-label">
-                      默认执行权限
-                    </label>
-                    <select
-                      id="bot-approval-mode"
-                      className="bot-select"
-                      value={defaultApprovalMode}
-                      onChange={(e) => setDefaultApprovalMode(normalizeBotApprovalMode(e.target.value))}
-                    >
-                      {BOT_APPROVAL_MODE_OPTIONS.map((opt) => (
-                        <option key={opt.value} value={opt.value}>
-                          {opt.label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div className="bot-field">
-                    <label htmlFor="bot-default-model" className="bot-label">
-                      默认模型
-                    </label>
-                    <select
-                      id="bot-default-model"
-                      className="bot-select"
-                      value={defaultModelKey}
-                      onChange={(e) => {
-                        const nextKey = e.target.value
-                        setDefaultModelKey(nextKey)
-                        const nextMeta = effortOptionsForBotSelection(
-                          modalModelCatalog.groups,
-                          modalModelCatalog.isAntigravity,
-                          nextKey,
-                        )
-                        if (nextMeta.disabled) {
-                          setDefaultEffort(nextMeta.options[0]?.value || '')
-                        } else if (
-                          defaultEffort &&
-                          !nextMeta.options.some((opt) => opt.value === defaultEffort)
-                        ) {
-                          setDefaultEffort('')
-                        }
-                      }}
-                    >
-                      <option value="">
-                        {modalModelCatalog.isLoading ? '正在加载模型…' : '沿用 Agent 默认模型'}
-                      </option>
-                      {modalModelCatalog.groups.map((g) => (
-                        <option key={g.key} value={g.key}>
-                          {g.label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div className="bot-field">
-                    <label htmlFor="bot-default-effort" className="bot-label">
-                      默认思考强度
-                    </label>
-                    <select
-                      id="bot-default-effort"
-                      className="bot-select"
-                      value={effortMeta.disabled ? (effortMeta.options[0]?.value || '') : defaultEffort}
-                      disabled={effortMeta.disabled}
-                      onChange={(e) => setDefaultEffort(e.target.value)}
-                    >
-                      <option value="">{effortMeta.placeholder}</option>
-                      {effortMeta.options.map((opt) => (
-                        <option key={opt.value} value={opt.value}>
-                          {opt.label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-              )
-            })()}
+            <BotAgentConfigsEditor
+              value={agentConfigs}
+              onChange={setAgentConfigs}
+              agents={agents}
+              agentsMap={agentsMap}
+              sessions={sessions}
+              preferredConnectionId={connectionId}
+              enabled={opened && !isFeedback}
+            />
 
             <div className="bot-field-row">
               <div className="bot-field">

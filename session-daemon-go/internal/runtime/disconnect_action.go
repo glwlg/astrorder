@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"fmt"
+	"time"
 )
 
 // DisconnectRuntime handles "runtime.disconnect" for a registered agent type and optional connectionID.
@@ -56,11 +57,15 @@ func (r *Registry) disconnectRuntime(ctx context.Context, agentType, connectionI
 		r.mu.Unlock()
 		return nil, RejectBeforeDispatch(fmt.Sprintf("runtime %q does not accept connection_id", agentType))
 	}
-	if r.draining || r.operations[agentType] > 0 || r.reloading[agentType] {
+	if r.draining || r.isReloadingLocked(agentType, connectionID) {
 		r.mu.Unlock()
 		return nil, RejectBeforeDispatch(ErrRuntimeBusy.Error())
 	}
-	r.reloading[agentType] = true
+	if connectionID != "" {
+		r.connReloading[connScopeKey(agentType, connectionID)] = true
+	} else {
+		r.reloading[agentType] = true
+	}
 	r.inflight++
 	targets := make([]*adapterSlot, 0, 1+len(retiredSlots))
 	if activeSlot != nil {
@@ -71,10 +76,48 @@ func (r *Registry) disconnectRuntime(ctx context.Context, agentType, connectionI
 		s.inflight++
 		targets = append(targets, s)
 	}
+	// Admission for this target scope is now closed. Wait briefly for any
+	// already-admitted read-only probes or in-flight operations on the same
+	// scope to drain instead of rejecting immediately.
+	var drainErr error
+	if r.hasBusyOperationsLocked(agentType, connectionID) {
+		timer := time.NewTimer(r.drainTimeout())
+		defer timer.Stop()
+		for r.hasBusyOperationsLocked(agentType, connectionID) {
+			if r.draining {
+				drainErr = RejectBeforeDispatch(ErrRuntimeBusy.Error())
+				break
+			}
+			if r.opDoneCh == nil {
+				r.opDoneCh = make(chan struct{})
+			}
+			waitCh := r.opDoneCh
+			r.mu.Unlock()
+			select {
+			case <-waitCh:
+				r.mu.Lock()
+			case <-ctx.Done():
+				r.mu.Lock()
+				drainErr = ctx.Err()
+				goto drainDone
+			case <-timer.C:
+				r.mu.Lock()
+				if r.hasBusyOperationsLocked(agentType, connectionID) {
+					drainErr = RejectBeforeDispatch(ErrRuntimeBusy.Error())
+				}
+				goto drainDone
+			}
+		}
+	}
+drainDone:
 	r.mu.Unlock()
 	defer func() {
 		r.mu.Lock()
-		delete(r.reloading, agentType)
+		if connectionID != "" {
+			delete(r.connReloading, connScopeKey(agentType, connectionID))
+		} else {
+			delete(r.reloading, agentType)
+		}
 		r.inflight--
 		var toClose []*adapterSlot
 		for _, s := range targets {
@@ -88,6 +131,9 @@ func (r *Registry) disconnectRuntime(ctx context.Context, agentType, connectionI
 			_ = closeSlot(s)
 		}
 	}()
+	if drainErr != nil {
+		return nil, drainErr
+	}
 
 	// Enumerate only after maintenance admission is closed. Otherwise a new
 	// session can bind after this snapshot and escape the active-state check.

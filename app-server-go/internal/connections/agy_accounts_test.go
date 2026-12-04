@@ -352,3 +352,61 @@ func TestAgyReadStateCacheAndConcurrentQuotaSingleflight(t *testing.T) {
 		t.Fatalf("expected fresh=1 to bypass quota cache: status=%d hits=%d", wFresh.Code, quotaHits.Load())
 	}
 }
+
+func TestAgySwitchRetriesTransientBusyAndReturnsGuidanceOnTimeout(t *testing.T) {
+	restoreRetry := connections.SetAgySwitchBusyRetryForTest(10*time.Millisecond, 120*time.Millisecond)
+	defer restoreRetry()
+
+	const base = "/api/v1/agy-accounts"
+	var attempts atomic.Int32
+	var alwaysBusy atomic.Bool
+	fake := &fakeDaemonService{
+		agyAccount: func(req *pb.AgyAccountRequest) (*pb.AgyAccountResponse, error) {
+			if req.Action != pb.AgyAccountAction_AGY_ACCOUNT_ACTION_APPLY_CREDENTIAL {
+				return nil, status.Error(codes.Unimplemented, "unexpected")
+			}
+			n := attempts.Add(1)
+			if alwaysBusy.Load() || n <= 2 {
+				return nil, status.Error(codes.FailedPrecondition, "runtime activity is not confirmed idle")
+			}
+			raw, _ := json.Marshal(map[string]any{"account_id": req.AccountId})
+			return &pb.AgyAccountResponse{
+				Result: &pb.NativeJson{Schema: "astrorder.agy-account-vault-result.v1", Utf8Json: raw},
+			}, nil
+		},
+	}
+	h, st := setupRestoreFixture(t, fake, &recordingResolver{results: map[string]string{"antigravity": "/usr/bin/agy"}})
+	if _, err := st.UpsertAgent(t.Context(), map[string]any{"id": "agy-local", "kind": "antigravity", "name": "AGY", "status": "ready", "connection_id": "local"}); err != nil {
+		t.Fatal(err)
+	}
+	// Import one account into the vault.
+	wImp := httptest.NewRecorder()
+	h.ServeHTTP(wImp, httptest.NewRequest(http.MethodPost, base+"/import", strings.NewReader(`{"name":"备用号","credential":"{\"token\":{\"access_token\":\"tok-retry-1\",\"refresh_token\":\"ref-retry-1\"}}"}`)))
+	if wImp.Code != http.StatusOK {
+		t.Fatalf("import failed: %d %s", wImp.Code, wImp.Body.String())
+	}
+	var imported struct {
+		ID string `json:"account_id"`
+	}
+	if err := json.Unmarshal(wImp.Body.Bytes(), &imported); err != nil || imported.ID == "" {
+		t.Fatalf("parse import id: %v %s", err, wImp.Body.String())
+	}
+
+	// 1. Transient runtime-busy clears on the 3rd attempt -> HTTP 200 OK.
+	wOK := httptest.NewRecorder()
+	h.ServeHTTP(wOK, httptest.NewRequest(http.MethodPost, base+"?environment_id=local", strings.NewReader(`{"action":"switch","account_id":"`+imported.ID+`"}`)))
+	if wOK.Code != http.StatusOK {
+		t.Fatalf("expected retry to recover from transient busy, got %d %s", wOK.Code, wOK.Body.String())
+	}
+	if attempts.Load() != 3 {
+		t.Fatalf("expected 3 attempts, got %d", attempts.Load())
+	}
+
+	// 2. Persistent runtime-busy past retry deadline -> HTTP 409 with clear Chinese guidance.
+	alwaysBusy.Store(true)
+	wBusy := httptest.NewRecorder()
+	h.ServeHTTP(wBusy, httptest.NewRequest(http.MethodPost, base+"?environment_id=local", strings.NewReader(`{"action":"switch","account_id":"`+imported.ID+`"}`)))
+	if wBusy.Code != http.StatusConflict || !strings.Contains(wBusy.Body.String(), "AGY 运行时当前仍有后台请求未结束") {
+		t.Fatalf("expected HTTP 409 with Chinese guidance on persistent busy, got %d %s", wBusy.Code, wBusy.Body.String())
+	}
+}

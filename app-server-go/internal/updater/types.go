@@ -7,6 +7,7 @@ import (
 
 const (
 	DefaultAPIBase = "https://api.github.com"
+	DefaultWebBase = "https://github.com"
 	PrefConfigKey  = "services:updates:config"
 )
 

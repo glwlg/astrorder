@@ -26,6 +26,7 @@ const (
 	wechatBotType            = "3"
 	wechatErrSessionExpired  = -14
 	wechatMediaTypeImage     = 1
+	wechatMediaTypeVideo     = 2
 	wechatMediaTypeFile      = 3
 	wechatMessageTypeUser    = 1
 	wechatMessageTypeBot     = 2
@@ -34,6 +35,7 @@ const (
 	wechatItemTypeImage      = 2
 	wechatItemTypeVoice      = 3
 	wechatItemTypeFile       = 4
+	wechatItemTypeVideo      = 5
 )
 
 // WeChatClient speaks the official Tencent WeChat iLink Bot HTTP/JSON + CDN protocol.
@@ -94,6 +96,7 @@ type WeChatMessageItem struct {
 	ImageItem *WeChatImageItem `json:"image_item,omitempty"`
 	VoiceItem *WeChatVoiceItem `json:"voice_item,omitempty"`
 	FileItem  *WeChatFileItem  `json:"file_item,omitempty"`
+	VideoItem *WeChatVideoItem `json:"video_item,omitempty"`
 }
 
 type WeChatTextItem struct {
@@ -124,6 +127,11 @@ type WeChatFileItem struct {
 	Len      string          `json:"len,omitempty"`
 }
 
+type WeChatVideoItem struct {
+	Media     *WeChatCDNMedia `json:"media,omitempty"`
+	VideoSize int             `json:"video_size,omitempty"`
+}
+
 type wechatGetUploadURLResponse struct {
 	Ret           int    `json:"ret"`
 	ErrCode       int    `json:"errcode"`
@@ -151,7 +159,7 @@ func newWeChatClient(baseURL, cdnBaseURL, token string, httpClient *http.Client)
 	}
 	cl := httpClient
 	if cl == nil {
-		cl = &http.Client{Timeout: 55 * time.Second}
+		cl = &http.Client{Timeout: 3 * time.Minute}
 	}
 	return &WeChatClient{
 		BaseURL:    b,
@@ -342,15 +350,57 @@ func (c *WeChatClient) SendImage(ctx context.Context, toUserID, contextToken str
 	})
 }
 
-// SendFile encrypts and uploads a generic file to WeChat CDN and dispatches a native file_item message.
-func (c *WeChatClient) SendFile(ctx context.Context, toUserID, contextToken, fileName string, fileBytes []byte, caption string) error {
-	if len(fileBytes) == 0 {
-		return fmt.Errorf("%w: file data is empty", ErrInvalid)
+// SendVideo uploads and sends a native WeChat video_item when the video is a compact MP4
+// within maxVideoInlineBytes (20 MiB); larger videos or non-MP4 formats automatically fall
+// back to SendFile (file_item, up to 100 MiB) without requiring transcoding.
+func (c *WeChatClient) SendVideo(ctx context.Context, toUserID, contextToken, fileName string, videoBytes []byte, caption string) error {
+	if len(videoBytes) == 0 {
+		return fmt.Errorf("%w: video data is empty", ErrInvalid)
+	}
+	if len(videoBytes) > maxVideoInlineBytes || !isWeChatInlineVideoFile(fileName) {
+		return c.SendFile(ctx, toUserID, contextToken, fileName, videoBytes, caption)
+	}
+	uploaded, err := c.uploadMedia(ctx, toUserID, wechatMediaTypeVideo, videoBytes)
+	if err != nil {
+		if ctx.Err() != nil {
+			return err
+		}
+		return c.SendFile(ctx, toUserID, contextToken, fileName, videoBytes, caption)
 	}
 	if strings.TrimSpace(caption) != "" {
 		if err := c.SendText(ctx, toUserID, contextToken, caption); err != nil {
 			return err
 		}
+	}
+	aesKeyB64 := base64.StdEncoding.EncodeToString([]byte(uploaded.AESKeyHex))
+	err = c.sendItems(ctx, toUserID, contextToken, []WeChatMessageItem{
+		{
+			Type: wechatItemTypeVideo,
+			VideoItem: &WeChatVideoItem{
+				Media: &WeChatCDNMedia{
+					EncryptQueryParam: uploaded.DownloadQueryParam,
+					AESKey:            aesKeyB64,
+					EncryptType:       1,
+				},
+				VideoSize: uploaded.CipherSize,
+			},
+		},
+	})
+	if err != nil && !errors.Is(err, ErrNeedsContext) && ctx.Err() == nil {
+		// Caption was already delivered above; fall back to file_item without duplicating caption.
+		return c.SendFile(ctx, toUserID, contextToken, fileName, videoBytes, "")
+	}
+	return err
+}
+
+func isWeChatInlineVideoFile(fileName string) bool {
+	return strings.EqualFold(filepath.Ext(strings.TrimSpace(fileName)), ".mp4")
+}
+
+// SendFile encrypts and uploads a generic file to WeChat CDN and dispatches a native file_item message.
+func (c *WeChatClient) SendFile(ctx context.Context, toUserID, contextToken, fileName string, fileBytes []byte, caption string) error {
+	if len(fileBytes) == 0 {
+		return fmt.Errorf("%w: file data is empty", ErrInvalid)
 	}
 	cleanName := filepath.Base(strings.TrimSpace(fileName))
 	if cleanName == "" || cleanName == "." || cleanName == "/" {
@@ -359,6 +409,11 @@ func (c *WeChatClient) SendFile(ctx context.Context, toUserID, contextToken, fil
 	uploaded, err := c.uploadMedia(ctx, toUserID, wechatMediaTypeFile, fileBytes)
 	if err != nil {
 		return err
+	}
+	if strings.TrimSpace(caption) != "" {
+		if err := c.SendText(ctx, toUserID, contextToken, caption); err != nil {
+			return err
+		}
 	}
 	aesKeyB64 := base64.StdEncoding.EncodeToString([]byte(uploaded.AESKeyHex))
 	return c.sendItems(ctx, toUserID, contextToken, []WeChatMessageItem{
@@ -442,12 +497,24 @@ func (c *WeChatClient) sendItems(ctx context.Context, toUserID, contextToken str
 	return nil
 }
 
+func wechatMediaLimit(mediaType int) int {
+	switch mediaType {
+	case wechatMediaTypeImage:
+		return maxImageBytes
+	case wechatMediaTypeVideo:
+		return maxVideoInlineBytes
+	default:
+		return maxFileBytes
+	}
+}
+
 func (c *WeChatClient) uploadMedia(ctx context.Context, toUserID string, mediaType int, plain []byte) (*wechatUploadedMedia, error) {
 	if len(plain) == 0 {
 		return nil, fmt.Errorf("%w: media bytes are empty", ErrInvalid)
 	}
-	if len(plain) > maxMediaBytes {
-		return nil, fmt.Errorf("%w: media exceeds %d MiB limit", ErrInvalid, maxMediaBytes>>20)
+	limit := wechatMediaLimit(mediaType)
+	if len(plain) > limit {
+		return nil, fmt.Errorf("%w: media exceeds %d MiB limit", ErrInvalid, limit>>20)
 	}
 	keyBytes := make([]byte, 16)
 	if _, err := rand.Read(keyBytes); err != nil {
@@ -550,7 +617,7 @@ func (c *WeChatClient) DownloadMedia(ctx context.Context, encryptQueryParam, med
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("wechat cdn download HTTP %d", resp.StatusCode)
 	}
-	cipherBytes, err := io.ReadAll(io.LimitReader(resp.Body, maxMediaBytes+aes.BlockSize))
+	cipherBytes, err := io.ReadAll(io.LimitReader(resp.Body, int64(maxFileBytes)+aes.BlockSize))
 	if err != nil {
 		return nil, err
 	}

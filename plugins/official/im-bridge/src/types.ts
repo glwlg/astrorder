@@ -41,6 +41,7 @@ export interface NotificationPolicy {
 
 export interface BridgeSettings {
   default_push_channel?: string
+  default_bot_id?: string
   default_session_key?: string
   auto_forward_images: boolean
   notifications: NotificationPolicy
@@ -95,12 +96,26 @@ export interface KnownTarget {
   last_message_at?: string
 }
 
+export interface BotOption {
+  id: string
+  slug: string
+  name: string
+  description?: string
+  workspace?: string
+  connection_id?: string
+  default_agent_id?: string
+}
+
 export interface ChatBinding {
   key: string
   channel: ChannelId
   target_id: string
   display_name?: string
-  session_key: string
+  bot_id?: string
+  bot_slug?: string
+  bot_name?: string
+  bot_workspace?: string
+  session_key?: string
   session_title?: string
   updated_at: string
 }

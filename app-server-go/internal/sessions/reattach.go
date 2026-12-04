@@ -127,8 +127,10 @@ func (h *Handler) bindNativeSessionWithOptions(ctx context.Context, session map[
 	cwd := stringValue(session, "workspace")
 	attachReq := &pb.AttachSessionRequest{Session: ref, Target: target, Cwd: optString(cwd)}
 	deleteOnly := extraOpts != nil && extraOpts["delete_only"] == true
+	var nativeOpts map[string]any
+	attachedWithSavedModel := false
 	if kind == "antigravity" {
-		nativeOpts := map[string]any{}
+		nativeOpts = map[string]any{}
 		current := session
 		if fresh, gErr := h.store.GetSession(ctx, aid, sid); gErr == nil && fresh != nil {
 			current = fresh
@@ -146,6 +148,7 @@ func (h *Handler) bindNativeSessionWithOptions(ctx context.Context, session map[
 			savedModel := stringValue(current, "selected_model")
 			if savedModel != "" && !isAntigravityInternalWorkerModel(savedModel) {
 				nativeOpts["model"] = savedModel
+				attachedWithSavedModel = true
 			}
 		}
 		for k, v := range extraOpts {
@@ -156,6 +159,30 @@ func (h *Handler) bindNativeSessionWithOptions(ctx context.Context, session map[
 		}
 	}
 	receipt, err := h.client.Session.AttachSession(ctx, attachReq)
+	fallbackModelAttached := false
+	if err != nil && kind == "antigravity" && attachedWithSavedModel && !deleteOnly && isStaleModelAttachError(ctx, err) {
+		slog.Warn("retrying Antigravity attach without unavailable saved model", "agent_id", aid, "session_id", sid, "saved_model", nativeOpts["model"], "error", err)
+		fallbackOpts := map[string]any{}
+		for k, v := range nativeOpts {
+			if k == "model" {
+				continue
+			}
+			fallbackOpts[k] = v
+		}
+		fallbackReq := &pb.AttachSessionRequest{
+			Session:        attachReq.Session,
+			Target:         attachReq.Target,
+			Cwd:            attachReq.Cwd,
+			RuntimeControl: attachReq.RuntimeControl,
+		}
+		if len(fallbackOpts) > 0 {
+			fallbackReq.NativeOptions, _ = encodeNativeJSON("antigravity.attach.v1", fallbackOpts)
+		}
+		receipt, err = h.client.Session.AttachSession(ctx, fallbackReq)
+		if err == nil {
+			fallbackModelAttached = true
+		}
+	}
 	if err != nil && deleteOnly && cwd != "" && (kind == "codex" || kind == "grok") && isDeleteMissingWorkspaceError(ctx, err) {
 		slog.Warn("retrying delete attach without missing session workspace", "agent_id", aid, "session_id", sid, "workspace", cwd, "error", err)
 		fallbackReq := &pb.AttachSessionRequest{
@@ -184,11 +211,49 @@ func (h *Handler) bindNativeSessionWithOptions(ctx context.Context, session map[
 	if deleteOnly {
 		return nil
 	}
-	_, err = h.client.Runtime.ReadModel(ctx, &pb.ReadModelRequest{Session: ref})
-	if err == nil && stringValue(session, "control_state") == "unbound" {
-		_, _ = h.store.UpdateSession(ctx, aid, sid, map[string]any{"control_state": "owned"})
+	modelState, err := h.client.Runtime.ReadModel(ctx, &pb.ReadModelRequest{Session: ref})
+	if err == nil {
+		if stringValue(session, "control_state") == "unbound" {
+			_, _ = h.store.UpdateSession(ctx, aid, sid, map[string]any{"control_state": "owned"})
+		}
+		if kind == "antigravity" && modelState != nil {
+			nextModel := strings.TrimSpace(modelState.GetModel())
+			savedModel, _ := nativeOpts["model"].(string)
+			if nextModel != "" && (fallbackModelAttached || (attachedWithSavedModel && nextModel != savedModel)) {
+				nextProvider := strings.TrimSpace(modelState.GetProvider())
+				if nextProvider == "" {
+					nextProvider = "antigravity"
+				}
+				_, _ = h.store.SetSessionModelBinding(ctx, aid, sid, nextProvider, nextModel)
+				if nextEffort := strings.TrimSpace(modelState.GetEffort()); nextEffort != "" {
+					_, _ = h.store.SetSessionReasoningBinding(ctx, aid, sid, nextEffort)
+				}
+			}
+		}
 	}
 	return err
+}
+
+func isStaleModelAttachError(ctx context.Context, err error) bool {
+	if err == nil || ctx.Err() != nil {
+		return false
+	}
+	code := status.Code(err)
+	if code == codes.Canceled || code == codes.DeadlineExceeded || code == codes.PermissionDenied || code == codes.Unauthenticated {
+		return false
+	}
+	msg := strings.ToLower(strings.TrimSpace(err.Error()))
+	for _, needle := range []string{
+		"unknown antigravity model",
+		"unknown model key",
+		"model not found",
+		"invalid antigravity model",
+	} {
+		if strings.Contains(msg, needle) {
+			return true
+		}
+	}
+	return false
 }
 
 func isDeleteMissingWorkspaceError(ctx context.Context, err error) bool {

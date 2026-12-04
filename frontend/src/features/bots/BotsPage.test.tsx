@@ -719,4 +719,159 @@ describe('BotsPage', () => {
       )
     })
   })
+
+  it('configures multiple Agents with independent defaults and switches Agent + native model catalog on manual dispatch', async () => {
+    const codexAgentId = 'ssh-codex-ssh-c5f75ce2e7c847daabe75ea7'
+    useAstrorderStore.setState((prev) => ({
+      agents: {
+        ...prev.agents,
+        [codexAgentId]: {
+          id: codexAgentId,
+          kind: 'codex-ssh',
+          name: 'WSL · Codex',
+          connection_id: 'ssh-c5f75ce2e7c847daabe75ea7',
+          status: 'ready',
+          capabilities: ['chat', 'stop'],
+        } as any,
+      },
+      sessions: {
+        ...prev.sessions,
+        [`${codexAgentId}::s-codex`]: {
+          id: 's-codex',
+          agent_id: codexAgentId,
+          title: 'Codex 会话',
+          workspace: '/home/luwei/workspace/video',
+          connection_id: 'ssh-c5f75ce2e7c847daabe75ea7',
+          status: 'idle',
+          updated_at: '2026-11-26T04:01:00Z',
+        } as any,
+      },
+    }))
+
+    vi.spyOn(api, 'getSessionModels').mockImplementation(async (_sessionId, agentId) => {
+      if (agentId === codexAgentId) {
+        return {
+          items: [
+            { provider: 'openai', model: 'gpt-6.1-sol', label: 'GPT-6.1 Sol' },
+            { provider: 'openai', model: 'gpt-6.1-mini', label: 'GPT-6.1 Mini' },
+          ],
+        }
+      }
+      return {
+        items: [
+          { provider: 'antigravity', model: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)' },
+          { provider: 'antigravity', model: 'gemini-4-neon-xhigh', label: 'Gemini 4 Neon (XHigh)' },
+        ],
+      }
+    })
+
+    const multiAgentBot: BotSummary = {
+      ...sampleBot,
+      default_agent_id: 'ssh-antigravity-ssh-c5f75ce2e7c847daabe75ea7',
+      default_provider: 'antigravity',
+      default_model: 'gemini-4-neon-xhigh',
+      default_effort: 'xhigh',
+      agent_configs: [
+        {
+          agent_id: 'ssh-antigravity-ssh-c5f75ce2e7c847daabe75ea7',
+          provider: 'antigravity',
+          model: 'gemini-4-neon-xhigh',
+          effort: 'xhigh',
+          is_default: true,
+        },
+        {
+          agent_id: codexAgentId,
+          provider: 'openai',
+          model: 'gpt-6.1-sol',
+          effort: 'high',
+          is_default: false,
+        },
+      ],
+    }
+
+    vi.spyOn(api, 'listBots').mockResolvedValue({ items: [multiAgentBot] })
+    vi.spyOn(api, 'getBotDocs').mockResolvedValue(sampleDocs)
+    const updateSpy = vi.spyOn(api, 'updateBot').mockResolvedValue({ bot: multiAgentBot })
+    const invokeSpy = vi.spyOn(api, 'invokeBot').mockResolvedValue({
+      ok: true,
+      bot: multiAgentBot,
+      job_id: 'job-codex-1',
+      session: {
+        key: `${codexAgentId}::codex-job-1`,
+        id: 'codex-job-1',
+        agent_id: codexAgentId,
+        title: '用 Codex 写脚本',
+      },
+    })
+
+    renderBotsPage()
+    expect(await screen.findByRole('heading', { level: 2, name: /视频制作师/ })).toBeInTheDocument()
+
+    // 1. Dispatch composer shows visible Agent switcher for multi-Agent Bot; default is Antigravity
+    const agyRadio = screen.getByRole('radio', { name: /Antigravity/ }) as HTMLInputElement
+    const codexRadio = screen.getByRole('radio', { name: /Codex/ }) as HTMLInputElement
+    expect(agyRadio.checked).toBe(true)
+    expect(codexRadio.checked).toBe(false)
+
+    // Switch to Codex -> model dropdown loads Codex's own models (GPT-6.1 Sol / GPT-6.1 Mini)
+    fireEvent.click(codexRadio)
+    expect(codexRadio.checked).toBe(true)
+
+    const dispatchModelSelect = screen.getByLabelText('本次模型') as HTMLSelectElement
+    await waitFor(() => {
+      expect(within(dispatchModelSelect).getByRole('option', { name: 'GPT-6.1 Mini' })).toBeInTheDocument()
+    })
+    expect(within(dispatchModelSelect).queryByRole('option', { name: 'Gemini 4 Neon' })).not.toBeInTheDocument()
+
+    fireEvent.change(dispatchModelSelect, { target: { value: JSON.stringify(['openai', 'gpt-6.1-mini']) } })
+    fireEvent.change(screen.getByLabelText('本次思考'), { target: { value: 'low' } })
+    fireEvent.change(screen.getByLabelText('任务简报（Prompt）'), { target: { value: '使用 Codex 编写视频渲染脚本' } })
+    fireEvent.click(screen.getByRole('button', { name: /派生会话执行/ }))
+
+    await waitFor(() => {
+      expect(invokeSpy).toHaveBeenCalledWith(
+        'bot_video1',
+        expect.objectContaining({
+          agent_id: codexAgentId,
+          provider: 'openai',
+          model: 'gpt-6.1-mini',
+          effort: 'low',
+          prompt: '使用 Codex 编写视频渲染脚本',
+        }),
+      )
+    })
+
+    // 2. Open Settings tab, switch default Agent to Codex, and save -> syncs default_* and agent_configs
+    fireEvent.click(screen.getByRole('tab', { name: /配置与协作/ }))
+    const settingsPanel = await screen.findByRole('tabpanel', { name: /配置与协作/ })
+    const settingsScope = within(settingsPanel)
+
+    fireEvent.click(settingsScope.getByRole('button', { name: /设为默认.*Codex/ }))
+    fireEvent.click(settingsScope.getByRole('button', { name: /保存配置/ }))
+
+    await waitFor(() => {
+      expect(updateSpy).toHaveBeenCalledWith(
+        'bot_video1',
+        expect.objectContaining({
+          default_agent_id: codexAgentId,
+          default_provider: 'openai',
+          default_model: 'gpt-6.1-sol',
+          default_effort: 'high',
+          agent_configs: [
+            expect.objectContaining({
+              agent_id: 'ssh-antigravity-ssh-c5f75ce2e7c847daabe75ea7',
+              is_default: false,
+            }),
+            expect.objectContaining({
+              agent_id: codexAgentId,
+              provider: 'openai',
+              model: 'gpt-6.1-sol',
+              effort: 'high',
+              is_default: true,
+            }),
+          ],
+        }),
+      )
+    })
+  })
 })

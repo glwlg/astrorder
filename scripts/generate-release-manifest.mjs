@@ -90,7 +90,7 @@ export function generateReleaseManifest({
     version: cleanVersion,
     tag,
     published_at: publishedAt,
-    notes,
+    notes: String(notes || '').trim(),
     assets,
   }
 
@@ -113,6 +113,13 @@ function main(argv) {
     else if (flag === '--version') version = value
     else if (flag === '--repo') repo = value
     else if (flag === '--notes') notes = value
+    else if (flag === '--notes-file') {
+      const notesPath = path.resolve(value)
+      if (!existsSync(notesPath)) {
+        throw new Error(`Notes file not found: ${notesPath}`)
+      }
+      notes = readFileSync(notesPath, 'utf8').trim()
+    }
     else throw new Error(`Unknown flag: ${flag}`)
   }
 

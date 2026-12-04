@@ -308,20 +308,23 @@ func (h *Handler) invokeSessionsDelegate(ctx context.Context, payload map[string
 
 	// Strictly independent child session: NO ParentSessionId or fork!
 	targetKind, _ := targetAgent["kind"].(string)
-	switch strings.ToLower(targetKind) {
-	case "codex":
+	switch strings.ToLower(strings.TrimSpace(targetKind)) {
+	case "codex", "codex-ssh":
 		codexOpt := &sessiondv1.CodexCreateOptions{
 			Cwd: workspace,
 		}
 		if input.Model != "" {
 			codexOpt.Model = &input.Model
 		}
+		if input.Provider != "" {
+			codexOpt.Provider = &input.Provider
+		}
 		if input.Effort != "" {
 			codexOpt.Effort = &input.Effort
 		}
 		createReq.Options = &sessiondv1.CreateSessionRequest_Codex{Codex: codexOpt}
 
-	case "hermes":
+	case "hermes", "ssh":
 		hermesOpt := &sessiondv1.HermesCreateOptions{}
 		if input.Model != "" {
 			hermesOpt.Model = &input.Model
@@ -351,7 +354,7 @@ func (h *Handler) invokeSessionsDelegate(ctx context.Context, payload map[string
 			Antigravity: antigravityOpt,
 		}
 
-	case "grok":
+	case "grok", "grok-ssh":
 		grokOpt := &sessiondv1.GrokCreateOptions{Cwd: workspace}
 		if input.Model != "" {
 			grokOpt.Model = &input.Model

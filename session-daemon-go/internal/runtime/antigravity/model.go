@@ -29,6 +29,26 @@ func (a *Adapter) validateModelChoice(ctx context.Context, s *session, model str
 	return core.RejectBeforeDispatch("unknown Antigravity model")
 }
 
+func isUnavailableAntigravityModelError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	for _, token := range []string{
+		"unknown antigravity model",
+		"unknown model key",
+		"model not found",
+		"invalid antigravity model",
+		"not available for this account",
+		"unsupported model",
+	} {
+		if strings.Contains(msg, token) {
+			return true
+		}
+	}
+	return false
+}
+
 var standardAntigravityEfforts = []string{"low", "medium", "high", "xhigh", "max"}
 
 func inferEffortFromModelID(model string, levels []string) string {

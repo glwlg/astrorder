@@ -29,6 +29,7 @@ type Service struct {
 	schedulerTick time.Duration
 	wakeCh        chan struct{}
 	dispatching   atomic.Bool
+	lastFailedAt  atomic.Int64
 	wg            sync.WaitGroup
 }
 

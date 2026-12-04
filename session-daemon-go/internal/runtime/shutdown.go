@@ -9,6 +9,7 @@ func (r *Registry) BeginShutdown(confirmActive bool) error {
 		return ErrRuntimeBusy
 	}
 	r.draining = true
+	r.notifyOpDoneLocked()
 	r.mu.Unlock()
 	if !confirmActive && r.Busy() {
 		r.CancelShutdown()

@@ -149,8 +149,9 @@ func (h *Handler) SpawnForBot(ctx context.Context, input map[string]any) (map[st
 		Target: target,
 	}
 	kind, _ := agent["kind"].(string)
-	switch strings.ToLower(kind) {
-	case "codex":
+	kindLower := strings.ToLower(strings.TrimSpace(kind))
+	switch kindLower {
+	case "codex", "codex-ssh":
 		opt := &sessiondv1.CodexCreateOptions{Cwd: workspace}
 		if model != "" {
 			opt.Model = &model
@@ -162,7 +163,7 @@ func (h *Handler) SpawnForBot(ctx context.Context, input map[string]any) (map[st
 			opt.Effort = &effort
 		}
 		createReq.Options = &sessiondv1.CreateSessionRequest_Codex{Codex: opt}
-	case "hermes":
+	case "hermes", "ssh":
 		opt := &sessiondv1.HermesCreateOptions{}
 		if model != "" {
 			opt.Model = &model
@@ -188,7 +189,7 @@ func (h *Handler) SpawnForBot(ctx context.Context, input map[string]any) (map[st
 			opt.Effort = &effort
 		}
 		createReq.Options = &sessiondv1.CreateSessionRequest_Antigravity{Antigravity: opt}
-	case "grok":
+	case "grok", "grok-ssh":
 		opt := &sessiondv1.GrokCreateOptions{Cwd: workspace}
 		if model != "" {
 			opt.Model = &model
@@ -202,6 +203,20 @@ func (h *Handler) SpawnForBot(ctx context.Context, input map[string]any) (map[st
 	}
 
 	receipt, err := h.options.Client.Session.CreateSession(ctx, createReq)
+	if err != nil && (kindLower == "antigravity" || kindLower == "antigravity-ssh") && model != "" && isStaleBotModelError(err) {
+		fallbackReq := &sessiondv1.CreateSessionRequest{
+			Target: target,
+			Options: &sessiondv1.CreateSessionRequest_Antigravity{
+				Antigravity: &sessiondv1.AntigravityCreateOptions{Cwd: workspace},
+			},
+		}
+		if fallbackReceipt, fallbackErr := h.options.Client.Session.CreateSession(ctx, fallbackReq); fallbackErr == nil {
+			receipt = fallbackReceipt
+			err = nil
+			model = ""
+			effort = ""
+		}
+	}
 	if err != nil {
 		return nil, NewAgentApiError("command_rejected", fmt.Sprintf("创建 Bot 会话失败: %v", err))
 	}
@@ -261,13 +276,28 @@ func (h *Handler) SpawnForBot(ctx context.Context, input map[string]any) (map[st
 		b := make([]byte, 8)
 		_, _ = rand.Read(b)
 		cmdID := "bot-cmd-" + hex.EncodeToString(b)
+		attIDs := []any{}
+		switch rawAtts := input["attachment_ids"].(type) {
+		case []string:
+			for _, id := range rawAtts {
+				if trimmed := strings.TrimSpace(id); trimmed != "" {
+					attIDs = append(attIDs, trimmed)
+				}
+			}
+		case []any:
+			for _, item := range rawAtts {
+				if id, ok := item.(string); ok && strings.TrimSpace(id) != "" {
+					attIDs = append(attIDs, strings.TrimSpace(id))
+				}
+			}
+		}
 		cmdRes, sendErr := h.options.CommandSubmit(ctx, map[string]any{
 			"id":             cmdID,
 			"agent_id":       agentID,
 			"session_id":     sid,
 			"action":         "send",
 			"text":           prompt,
-			"attachment_ids": []any{},
+			"attachment_ids": attIDs,
 			"target_id":      nil,
 		})
 		if sendErr != nil {
@@ -448,4 +478,22 @@ func (h *Handler) applySpawnedSessionPolicy(
 		}
 	}
 	return nil
+}
+
+func isStaleBotModelError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	for _, token := range []string{
+		"unknown antigravity model",
+		"unknown model key",
+		"model not found",
+		"invalid antigravity model",
+	} {
+		if strings.Contains(msg, token) {
+			return true
+		}
+	}
+	return false
 }

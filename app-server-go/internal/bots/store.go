@@ -55,18 +55,14 @@ func (r *Registry) loadLocked(ctx context.Context) ([]BotProfile, error) {
 	var payload registryPayload
 	if err := json.Unmarshal(raw, &payload); err == nil && payload.Items != nil {
 		for i := range payload.Items {
-			if strings.TrimSpace(payload.Items[i].DefaultApprovalMode) == "" {
-				payload.Items[i].DefaultApprovalMode = ApprovalModeFullAccess
-			}
+			normalizeLoadedBotProfile(&payload.Items[i])
 		}
 		return payload.Items, nil
 	}
 	var direct []BotProfile
 	if err := json.Unmarshal(raw, &direct); err == nil && direct != nil {
 		for i := range direct {
-			if strings.TrimSpace(direct[i].DefaultApprovalMode) == "" {
-				direct[i].DefaultApprovalMode = ApprovalModeFullAccess
-			}
+			normalizeLoadedBotProfile(&direct[i])
 		}
 		return direct, nil
 	}
@@ -77,9 +73,14 @@ func (r *Registry) saveLocked(ctx context.Context, items []BotProfile) error {
 	if r == nil || r.store == nil {
 		return errors.New("store is not configured")
 	}
+	normalized := make([]BotProfile, len(items))
+	for i := range items {
+		normalized[i] = items[i]
+		normalizeLoadedBotProfile(&normalized[i])
+	}
 	payload := registryPayload{
 		Version: 1,
-		Items:   items,
+		Items:   normalized,
 	}
 	if err := r.store.SetPreference(ctx, PreferenceKey, payload, true); err != nil {
 		return fmt.Errorf("save bot registry: %w", err)
@@ -149,7 +150,8 @@ func (r *Registry) Create(ctx context.Context, req CreateBotRequest) (*BotProfil
 	if workspace == "" {
 		return nil, fmt.Errorf("%w: 工作区目录不能为空", ErrInvalid)
 	}
-	if agentID == "" {
+	cleanedAgents := cleanAgentConfigs(req.AgentConfigs, agentID)
+	if len(cleanedAgents) == 0 && agentID == "" {
 		return nil, fmt.Errorf("%w: 默认执行 Agent 不能为空", ErrInvalid)
 	}
 
@@ -190,6 +192,7 @@ func (r *Registry) Create(ctx context.Context, req CreateBotRequest) (*BotProfil
 		DefaultProvider:     strings.TrimSpace(req.DefaultProvider),
 		DefaultModel:        strings.TrimSpace(req.DefaultModel),
 		DefaultEffort:       strings.TrimSpace(req.DefaultEffort),
+		AgentConfigs:        cleanedAgents,
 		DefaultApprovalMode: approvalMode,
 		DefaultNotifyCaller: req.DefaultNotifyCaller,
 		Presets:             cleanPresets(req.Presets),
@@ -201,6 +204,7 @@ func (r *Registry) Create(ctx context.Context, req CreateBotRequest) (*BotProfil
 		CreatedAt:           now,
 		UpdatedAt:           now,
 	}
+	normalizeLoadedBotProfile(&bot)
 
 	items = append(items, bot)
 	if err := r.saveLocked(ctx, items); err != nil {
@@ -257,21 +261,38 @@ func (r *Registry) Update(ctx context.Context, idOrRef string, req UpdateBotRequ
 	if req.ConnectionID != nil {
 		bot.ConnectionID = normalizeConnectionID(*req.ConnectionID)
 	}
-	if req.DefaultAgentID != nil {
-		aid := strings.TrimSpace(*req.DefaultAgentID)
-		if aid == "" {
-			return nil, fmt.Errorf("%w: 默认执行 Agent 不能为空", ErrInvalid)
+	if req.AgentConfigs != nil {
+		preferredDefault := ""
+		if req.DefaultAgentID != nil {
+			preferredDefault = strings.TrimSpace(*req.DefaultAgentID)
 		}
-		bot.DefaultAgentID = aid
-	}
-	if req.DefaultProvider != nil {
-		bot.DefaultProvider = strings.TrimSpace(*req.DefaultProvider)
-	}
-	if req.DefaultModel != nil {
-		bot.DefaultModel = strings.TrimSpace(*req.DefaultModel)
-	}
-	if req.DefaultEffort != nil {
-		bot.DefaultEffort = strings.TrimSpace(*req.DefaultEffort)
+		cleanedAgents := cleanAgentConfigs(*req.AgentConfigs, preferredDefault)
+		if len(cleanedAgents) == 0 {
+			return nil, fmt.Errorf("%w: 至少需要配置一个执行 Agent", ErrInvalid)
+		}
+		bot.AgentConfigs = cleanedAgents
+		syncDefaultFieldsFromAgentConfigs(&bot)
+	} else {
+		prevDefaultAgentID := strings.TrimSpace(bot.DefaultAgentID)
+		defaultAgentChanged := false
+		if req.DefaultAgentID != nil {
+			aid := strings.TrimSpace(*req.DefaultAgentID)
+			if aid == "" {
+				return nil, fmt.Errorf("%w: 默认执行 Agent 不能为空", ErrInvalid)
+			}
+			defaultAgentChanged = aid != prevDefaultAgentID
+			bot.DefaultAgentID = aid
+		}
+		if req.DefaultProvider != nil {
+			bot.DefaultProvider = strings.TrimSpace(*req.DefaultProvider)
+		}
+		if req.DefaultModel != nil {
+			bot.DefaultModel = strings.TrimSpace(*req.DefaultModel)
+		}
+		if req.DefaultEffort != nil {
+			bot.DefaultEffort = strings.TrimSpace(*req.DefaultEffort)
+		}
+		reconcileLegacyDefaultUpdate(&bot, defaultAgentChanged, req.DefaultProvider != nil, req.DefaultModel != nil, req.DefaultEffort != nil)
 	}
 	if req.DefaultApprovalMode != nil {
 		mode, modeErr := NormalizeApprovalMode(*req.DefaultApprovalMode)
@@ -299,6 +320,7 @@ func (r *Registry) Update(ctx context.Context, idOrRef string, req UpdateBotRequ
 	if req.Tags != nil {
 		bot.Tags = cleanTags(req.Tags)
 	}
+	normalizeLoadedBotProfile(&bot)
 	bot.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
 	items[idx] = bot
 	if err := r.saveLocked(ctx, items); err != nil {
@@ -425,6 +447,183 @@ func NormalizeApprovalMode(raw string) (string, error) {
 	default:
 		return "", fmt.Errorf("%w: 不支持的权限模式 %q（可选 full_access / auto / manual）", ErrInvalid, raw)
 	}
+}
+
+func cleanAgentConfigs(configs []BotAgentConfig, preferredDefaultID string) []BotAgentConfig {
+	if len(configs) == 0 {
+		return nil
+	}
+	out := make([]BotAgentConfig, 0, len(configs))
+	indexByID := make(map[string]int, len(configs))
+	for _, cfg := range configs {
+		aid := strings.TrimSpace(cfg.AgentID)
+		if aid == "" {
+			continue
+		}
+		if existingIdx, dup := indexByID[aid]; dup {
+			if cfg.IsDefault {
+				out[existingIdx].IsDefault = true
+			}
+			continue
+		}
+		indexByID[aid] = len(out)
+		out = append(out, BotAgentConfig{
+			AgentID:   aid,
+			Provider:  strings.TrimSpace(cfg.Provider),
+			Model:     strings.TrimSpace(cfg.Model),
+			Effort:    strings.TrimSpace(cfg.Effort),
+			IsDefault: cfg.IsDefault,
+		})
+		if len(out) >= 16 {
+			break
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	defaultIdx := -1
+	for i := range out {
+		if out[i].IsDefault {
+			defaultIdx = i
+			break
+		}
+	}
+	if defaultIdx < 0 {
+		pref := strings.TrimSpace(preferredDefaultID)
+		if pref != "" {
+			for i := range out {
+				if out[i].AgentID == pref {
+					defaultIdx = i
+					break
+				}
+			}
+		}
+	}
+	if defaultIdx < 0 {
+		defaultIdx = 0
+	}
+	for i := range out {
+		out[i].IsDefault = i == defaultIdx
+	}
+	return out
+}
+
+func syncDefaultFieldsFromAgentConfigs(bot *BotProfile) {
+	if bot == nil || len(bot.AgentConfigs) == 0 {
+		return
+	}
+	def := bot.AgentConfigs[0]
+	for _, cfg := range bot.AgentConfigs {
+		if cfg.IsDefault {
+			def = cfg
+			break
+		}
+	}
+	bot.DefaultAgentID = def.AgentID
+	bot.DefaultProvider = def.Provider
+	bot.DefaultModel = def.Model
+	bot.DefaultEffort = def.Effort
+}
+
+func normalizeLoadedBotProfile(bot *BotProfile) {
+	if bot == nil {
+		return
+	}
+	if strings.TrimSpace(bot.DefaultApprovalMode) == "" {
+		bot.DefaultApprovalMode = ApprovalModeFullAccess
+	}
+	if len(bot.AgentConfigs) > 0 {
+		bot.AgentConfigs = cleanAgentConfigs(bot.AgentConfigs, bot.DefaultAgentID)
+		syncDefaultFieldsFromAgentConfigs(bot)
+		return
+	}
+	aid := strings.TrimSpace(bot.DefaultAgentID)
+	if aid != "" {
+		bot.DefaultAgentID = aid
+		bot.DefaultProvider = strings.TrimSpace(bot.DefaultProvider)
+		bot.DefaultModel = strings.TrimSpace(bot.DefaultModel)
+		bot.DefaultEffort = strings.TrimSpace(bot.DefaultEffort)
+		bot.AgentConfigs = []BotAgentConfig{
+			{
+				AgentID:   bot.DefaultAgentID,
+				Provider:  bot.DefaultProvider,
+				Model:     bot.DefaultModel,
+				Effort:    bot.DefaultEffort,
+				IsDefault: true,
+			},
+		}
+	}
+}
+
+func reconcileLegacyDefaultUpdate(bot *BotProfile, agentChanged, hasProvider, hasModel, hasEffort bool) {
+	if bot == nil {
+		return
+	}
+	aid := strings.TrimSpace(bot.DefaultAgentID)
+	if aid == "" {
+		return
+	}
+	existing := cleanAgentConfigs(bot.AgentConfigs, aid)
+	if len(existing) == 0 {
+		bot.AgentConfigs = []BotAgentConfig{
+			{
+				AgentID:   aid,
+				Provider:  strings.TrimSpace(bot.DefaultProvider),
+				Model:     strings.TrimSpace(bot.DefaultModel),
+				Effort:    strings.TrimSpace(bot.DefaultEffort),
+				IsDefault: true,
+			},
+		}
+		return
+	}
+
+	foundIdx := -1
+	for i := range existing {
+		if existing[i].AgentID == aid {
+			foundIdx = i
+			break
+		}
+	}
+	if foundIdx >= 0 {
+		for i := range existing {
+			existing[i].IsDefault = i == foundIdx
+		}
+		if hasProvider {
+			existing[foundIdx].Provider = strings.TrimSpace(bot.DefaultProvider)
+		}
+		if hasModel {
+			existing[foundIdx].Model = strings.TrimSpace(bot.DefaultModel)
+		}
+		if hasEffort {
+			existing[foundIdx].Effort = strings.TrimSpace(bot.DefaultEffort)
+		}
+		bot.AgentConfigs = existing
+		syncDefaultFieldsFromAgentConfigs(bot)
+		return
+	}
+
+	// Legacy caller set default_agent_id to an Agent not yet in AgentConfigs.
+	newEntry := BotAgentConfig{
+		AgentID:   aid,
+		Provider:  strings.TrimSpace(bot.DefaultProvider),
+		Model:     strings.TrimSpace(bot.DefaultModel),
+		Effort:    strings.TrimSpace(bot.DefaultEffort),
+		IsDefault: true,
+	}
+	if agentChanged && !hasProvider && !hasModel && !hasEffort {
+		newEntry.Provider = ""
+		newEntry.Model = ""
+		newEntry.Effort = ""
+	}
+	if len(existing) <= 1 {
+		bot.AgentConfigs = []BotAgentConfig{newEntry}
+	} else {
+		for i := range existing {
+			existing[i].IsDefault = false
+		}
+		bot.AgentConfigs = append(existing, newEntry)
+	}
+	syncDefaultFieldsFromAgentConfigs(bot)
 }
 
 func cleanTags(tags []string) []string {

@@ -730,7 +730,7 @@ export function AppUpdateCard({
               <TextInput
                 size="xs"
                 label="下载加速镜像（可选）"
-                description="中国大陆网络可填加速前缀如 https://ghfast.top，留空直连 GitHub；若镜像失败将自动回退直连。"
+                description="中国大陆网络可填加速前缀如 https://ghfast.top（同时加速更新检查与安装包下载），留空直连 GitHub；若镜像失败将自动回退直连。"
                 value={mirrorInput}
                 onChange={(event) => setMirrorInput(event.currentTarget.value)}
                 placeholder="https://ghfast.top"

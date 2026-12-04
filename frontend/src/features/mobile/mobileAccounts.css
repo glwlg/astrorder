@@ -185,6 +185,10 @@
   gap: 10px;
 }
 
+.mobile-workspace .m-accounts-list > * {
+  flex-shrink: 0;
+}
+
 .mobile-workspace .m-accounts-cards {
   display: flex;
   flex-direction: column;

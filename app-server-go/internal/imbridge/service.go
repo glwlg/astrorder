@@ -57,11 +57,31 @@ type channelLiveState struct {
 	LastError      string
 }
 
+type assistantReplySnapshot struct {
+	ID             string
+	Text           string
+	CreatedAt      string
+	AssistantCount int
+	Empty          bool
+}
+
 type pendingReplyRoute struct {
 	Channel      string
 	TargetID     string
 	ContextToken string
 	CreatedAt    time.Time
+	CommandID    string
+	Baseline     assistantReplySnapshot
+	HasBaseline  bool
+	LiveMsgID    string
+	LiveByID     map[string]string
+}
+
+func (r pendingReplyRoute) latestLiveReply() string {
+	if r.LiveMsgID == "" || len(r.LiveByID) == 0 {
+		return ""
+	}
+	return strings.TrimSpace(r.LiveByID[r.LiveMsgID])
 }
 
 // Service manages WeChat iLink Bot, DingTalk Stream Bot, and Telegram Bot channels,
@@ -90,10 +110,12 @@ type Service struct {
 	sessionSnapshots  map[string][]SessionOption
 	approvalSnapshots map[string][]approvalSnapshotItem
 	botSnapshots      map[string][]BotInfo
+	lastListKind      map[string]string
 	qrLogin           *QRLoginSession
 	qrCancel       context.CancelFunc
-	seenMsgIDs     map[string]time.Time
-	eventUnsub     func()
+	seenMsgIDs         map[string]time.Time
+	historyRetryDelays []time.Duration
+	eventUnsub         func()
 	closed         bool
 	wg             sync.WaitGroup
 }
@@ -133,6 +155,7 @@ func NewService(opts Options) *Service {
 		sessionSnapshots:  map[string][]SessionOption{},
 		approvalSnapshots: map[string][]approvalSnapshotItem{},
 		botSnapshots:      map[string][]BotInfo{},
+		lastListKind:      map[string]string{},
 		seenMsgIDs:        map[string]time.Time{},
 	}
 
@@ -934,6 +957,7 @@ func (s *Service) TestTelegram(ctx context.Context) (map[string]any, error) {
 func (s *Service) UpdateSettings(next Settings) Settings {
 	s.mu.Lock()
 	next.DefaultPushChannel = strings.ToLower(strings.TrimSpace(next.DefaultPushChannel))
+	next.DefaultBotID = strings.TrimSpace(next.DefaultBotID)
 	next.DefaultSessionKey = strings.TrimSpace(next.DefaultSessionKey)
 	if next.Notifications.Enabled == nil {
 		enabled := s.config.Settings.Notifications.IsEnabled()
@@ -949,7 +973,160 @@ func (s *Service) UpdateSettings(next Settings) Settings {
 	return out
 }
 
-// UpsertBinding binds an IM conversation (channel + target_id) to an Astrorder session.
+// ListBots returns registered Specialist Bots available for IM channel binding and commands.
+func (s *Service) ListBots(ctx context.Context) ([]BotInfo, error) {
+	if s.options.BotDispatcher == nil {
+		return []BotInfo{}, nil
+	}
+	items, err := s.options.BotDispatcher.ListBots(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if items == nil {
+		return []BotInfo{}, nil
+	}
+	return items, nil
+}
+
+func (s *Service) findBot(ctx context.Context, ref string) (*BotInfo, error) {
+	target := strings.TrimSpace(ref)
+	if target == "" {
+		return nil, fmt.Errorf("%w: bot_id is required", ErrInvalid)
+	}
+	items, err := s.ListBots(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for i := range items {
+		if items[i].ID == target {
+			cp := items[i]
+			return &cp, nil
+		}
+	}
+	for i := range items {
+		if strings.EqualFold(items[i].Slug, target) {
+			cp := items[i]
+			return &cp, nil
+		}
+	}
+	for i := range items {
+		if strings.EqualFold(items[i].Name, target) {
+			cp := items[i]
+			return &cp, nil
+		}
+	}
+	return nil, fmt.Errorf("%w: 未找到 Bot %q", ErrNotFound, target)
+}
+
+func normalizeIMWorkspace(ws string) string {
+	normalized := strings.ReplaceAll(strings.TrimSpace(ws), "\\", "/")
+	normalized = strings.TrimRight(normalized, "/")
+	if len(normalized) >= 2 && normalized[1] == ':' {
+		return strings.ToLower(normalized)
+	}
+	return normalized
+}
+
+func normalizeIMConnID(conn string) string {
+	trimmed := strings.TrimSpace(conn)
+	if trimmed == "" || strings.EqualFold(trimmed, "local") {
+		return ""
+	}
+	return trimmed
+}
+
+func (s *Service) matchBotForSession(ctx context.Context, sessionKey string) *BotInfo {
+	if s.options.BotDispatcher == nil || !strings.Contains(sessionKey, "::") {
+		return nil
+	}
+	parts := strings.SplitN(sessionKey, "::", 2)
+	ws, connID := s.lookupSessionWorkspace(ctx, parts[0], parts[1])
+	wsKey := normalizeIMWorkspace(ws)
+	if wsKey == "" {
+		return nil
+	}
+	connKey := normalizeIMConnID(connID)
+	bots, err := s.ListBots(ctx)
+	if err != nil || len(bots) == 0 {
+		return nil
+	}
+	for i := range bots {
+		if normalizeIMWorkspace(bots[i].Workspace) == wsKey && normalizeIMConnID(bots[i].ConnectionID) == connKey {
+			cp := bots[i]
+			return &cp
+		}
+	}
+	return nil
+}
+
+// UpsertBotBinding binds an IM conversation (channel + target_id) to a Specialist Bot (project).
+// When sessionKey is empty, the chat enters fresh-session mode and the next message spawns a new session under the Bot.
+func (s *Service) UpsertBotBinding(ctx context.Context, channel, targetID, botRef, sessionKey string) (ChatBinding, error) {
+	ch := strings.ToLower(strings.TrimSpace(channel))
+	tid := strings.TrimSpace(targetID)
+	bref := strings.TrimSpace(botRef)
+	skey := strings.TrimSpace(sessionKey)
+	if ch == "" || tid == "" || bref == "" {
+		return ChatBinding{}, fmt.Errorf("%w: channel, target_id, and bot_id are required", ErrInvalid)
+	}
+	bot, err := s.findBot(ctx, bref)
+	if err != nil {
+		return ChatBinding{}, err
+	}
+	title := ""
+	if skey != "" {
+		title = s.lookupSessionTitle(ctx, skey)
+	}
+	key := targetKey(ch, tid)
+	s.mu.Lock()
+	displayName := ""
+	if t, ok := s.targets[key]; ok {
+		displayName = t.DisplayName
+	}
+	b := ChatBinding{
+		Key:          key,
+		Channel:      ch,
+		TargetID:     tid,
+		DisplayName:  displayName,
+		BotID:        bot.ID,
+		BotSlug:      bot.Slug,
+		BotName:      bot.Name,
+		BotWorkspace: bot.Workspace,
+		SessionKey:   skey,
+		SessionTitle: title,
+		UpdatedAt:    nowISO(),
+	}
+	s.bindings[key] = b
+	s.persistStateLocked()
+	s.mu.Unlock()
+	return b, nil
+}
+
+// ResetBindingSession clears the active session on a Bot-bound chat so the next message spawns a fresh session.
+func (s *Service) ResetBindingSession(_ context.Context, key string) (ChatBinding, error) {
+	k := strings.TrimSpace(key)
+	if k == "" {
+		return ChatBinding{}, fmt.Errorf("%w: binding key is required", ErrInvalid)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	b, ok := s.bindings[k]
+	if !ok {
+		return ChatBinding{}, fmt.Errorf("%w: binding %q not found", ErrNotFound, k)
+	}
+	if strings.TrimSpace(b.BotID) == "" {
+		return ChatBinding{}, fmt.Errorf("%w: 该绑定未关联 Bot，无法开启新会话", ErrInvalid)
+	}
+	b.SessionKey = ""
+	b.SessionTitle = ""
+	b.UpdatedAt = nowISO()
+	s.bindings[k] = b
+	s.persistStateLocked()
+	return b, nil
+}
+
+// UpsertBinding binds an IM conversation (channel + target_id) to an Astrorder session,
+// automatically preserving or associating the matching Specialist Bot if the session belongs to one.
 func (s *Service) UpsertBinding(ctx context.Context, channel, targetID, sessionKey string) (ChatBinding, error) {
 	ch := strings.ToLower(strings.TrimSpace(channel))
 	tid := strings.TrimSpace(targetID)
@@ -958,6 +1135,7 @@ func (s *Service) UpsertBinding(ctx context.Context, channel, targetID, sessionK
 		return ChatBinding{}, fmt.Errorf("%w: channel, target_id, and session_key are required", ErrInvalid)
 	}
 	title := s.lookupSessionTitle(ctx, skey)
+	matchedBot := s.matchBotForSession(ctx, skey)
 	key := targetKey(ch, tid)
 	s.mu.Lock()
 	displayName := ""
@@ -972,6 +1150,12 @@ func (s *Service) UpsertBinding(ctx context.Context, channel, targetID, sessionK
 		SessionKey:   skey,
 		SessionTitle: title,
 		UpdatedAt:    nowISO(),
+	}
+	if matchedBot != nil {
+		b.BotID = matchedBot.ID
+		b.BotSlug = matchedBot.Slug
+		b.BotName = matchedBot.Name
+		b.BotWorkspace = matchedBot.Workspace
 	}
 	s.bindings[key] = b
 	s.persistStateLocked()
@@ -1491,9 +1675,9 @@ func (s *Service) handleInboundMessage(ctx context.Context, msg InboundMessage) 
 		}
 	}
 
-	// Resolve bound session or default session.
-	sessionKey := s.resolveBoundSessionKey(msg.Channel, msg.TargetID)
-	if sessionKey == "" {
+	// Resolve routing: explicit binding (Bot or active session) -> default Bot -> legacy default session.
+	sessionKey, pendingBotRef := s.resolveInboundTarget(msg.Channel, msg.TargetID)
+	if sessionKey == "" && pendingBotRef == "" {
 		reply := s.buildUnboundHelpText(ctx, msg)
 		_ = s.replyToInbound(ctx, msg, reply)
 		s.appendLog(MessageLogEntry{
@@ -1501,22 +1685,19 @@ func (s *Service) handleInboundMessage(ctx context.Context, msg InboundMessage) 
 			Channel:   msg.Channel,
 			TargetID:  msg.TargetID,
 			Kind:      "command",
-			Summary:   truncateRunes(text, 80) + "（未绑定会话，已下发会话列表）",
+			Summary:   truncateRunes(text, 80) + "（未绑定 Bot 或会话，已下发列表）",
 			Status:    "ok",
 		})
 		return
 	}
 
-	if s.options.SessionSubmit == nil {
-		_ = s.replyToInbound(ctx, msg, "星序会话投递服务未就绪，请稍后重试。")
-		return
-	}
-
 	// Save any inbound images/files as real Astrorder attachments.
+	attachmentStrIDs := make([]string, 0, len(msg.Attachments))
 	attachmentIDs := make([]any, 0, len(msg.Attachments))
 	for _, att := range msg.Attachments {
 		id, err := s.saveInboundAttachment(ctx, att)
 		if err == nil && id != "" {
+			attachmentStrIDs = append(attachmentStrIDs, id)
 			attachmentIDs = append(attachmentIDs, id)
 		}
 	}
@@ -1526,23 +1707,56 @@ func (s *Service) handleInboundMessage(ctx context.Context, msg InboundMessage) 
 		submitText = fmt.Sprintf("（来自 %s 的图片/文件附件）", channelDisplayName(msg.Channel))
 	}
 
-	parts := strings.SplitN(sessionKey, "::", 2)
-	if len(parts) != 2 {
-		_ = s.replyToInbound(ctx, msg, "绑定的会话格式无效，请发送 /sessions 重新选择会话。")
+	// Bot-bound chat with no active session yet (freshly bound or right after /new) -> spawn clean session!
+	if sessionKey == "" && pendingBotRef != "" {
+		res, err := s.spawnAndBindBotSession(ctx, msg, pendingBotRef, submitText, truncateRunes(submitText, 32), attachmentStrIDs)
+		if err != nil {
+			_ = s.replyToInbound(ctx, msg, "新建 Bot 会话失败："+err.Error())
+			s.appendLog(MessageLogEntry{
+				Direction: "inbound",
+				Channel:   msg.Channel,
+				TargetID:  msg.TargetID,
+				Kind:      "text",
+				Summary:   truncateRunes(submitText, 80),
+				Status:    "error",
+				Error:     err.Error(),
+			})
+			return
+		}
+		botLabel := firstNonEmpty(res.BotName, pendingBotRef)
+		_ = s.replyToInbound(ctx, msg, fmt.Sprintf("🆕 已为「%s」开启新会话并开始执行，完成后将自动回复。", botLabel))
+		kind := "text"
+		if len(attachmentStrIDs) > 0 {
+			kind = "image"
+		}
+		s.appendLog(MessageLogEntry{
+			Direction:  "inbound",
+			Channel:    msg.Channel,
+			TargetID:   msg.TargetID,
+			Kind:       kind,
+			Summary:    fmt.Sprintf("[新建 %s] %s", botLabel, truncateRunes(submitText, 64)),
+			SessionKey: res.SessionKey,
+			Status:     "ok",
+		})
 		return
 	}
 
-	// Record reply route before submitting so fast completions still route back.
-	s.mu.Lock()
-	s.pendingReplies[sessionKey] = pendingReplyRoute{
-		Channel:      msg.Channel,
-		TargetID:     msg.TargetID,
-		ContextToken: msg.ContextToken,
-		CreatedAt:    time.Now(),
+	if s.options.SessionSubmit == nil {
+		_ = s.replyToInbound(ctx, msg, "星序会话投递服务未就绪，请稍后重试。")
+		return
 	}
-	s.mu.Unlock()
+
+	parts := strings.SplitN(sessionKey, "::", 2)
+	if len(parts) != 2 {
+		_ = s.replyToInbound(ctx, msg, "绑定的会话格式无效，请发送 /new 开启新会话，或发 /sessions 重新选择。")
+		return
+	}
 
 	cmdID := "im-" + randomHexBytes(8)
+	// Record reply route + pre-submit history baseline before submitting so fast
+	// completions still route back and stale historical replies are never echoed.
+	s.registerPendingReply(ctx, sessionKey, msg, cmdID, true)
+
 	_, err := s.options.SessionSubmit(ctx, map[string]any{
 		"id":             cmdID,
 		"agent_id":       parts[0],
@@ -1553,9 +1767,7 @@ func (s *Service) handleInboundMessage(ctx context.Context, msg InboundMessage) 
 		"target_id":      nil,
 	})
 	if err != nil {
-		s.mu.Lock()
-		delete(s.pendingReplies, sessionKey)
-		s.mu.Unlock()
+		s.clearPendingReplyIfMatch(sessionKey, cmdID)
 		_ = s.replyToInbound(ctx, msg, "投递到星序会话失败："+err.Error())
 		s.appendLog(MessageLogEntry{
 			Direction:  "inbound",
@@ -1610,10 +1822,141 @@ func (s *Service) isSenderAllowedLocked(msg InboundMessage) bool {
 func (s *Service) resolveBoundSessionKey(channel, targetID string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if b, ok := s.bindings[targetKey(channel, targetID)]; ok && strings.TrimSpace(b.SessionKey) != "" {
-		return strings.TrimSpace(b.SessionKey)
+	if b, ok := s.bindings[targetKey(channel, targetID)]; ok {
+		if sk := strings.TrimSpace(b.SessionKey); sk != "" {
+			return sk
+		}
+		// Explicitly bound to a Bot awaiting a fresh session (/new): do NOT fall back to legacy DefaultSessionKey!
+		if strings.TrimSpace(b.BotID) != "" {
+			return ""
+		}
+	}
+	if strings.TrimSpace(s.config.Settings.DefaultBotID) != "" {
+		return ""
 	}
 	return strings.TrimSpace(s.config.Settings.DefaultSessionKey)
+}
+
+func (s *Service) resolveInboundTarget(channel, targetID string) (sessionKey, botRef string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if b, ok := s.bindings[targetKey(channel, targetID)]; ok {
+		if sk := strings.TrimSpace(b.SessionKey); sk != "" {
+			return sk, strings.TrimSpace(b.BotID)
+		}
+		if bid := strings.TrimSpace(b.BotID); bid != "" {
+			return "", bid
+		}
+	}
+	if defBot := strings.TrimSpace(s.config.Settings.DefaultBotID); defBot != "" {
+		return "", defBot
+	}
+	return strings.TrimSpace(s.config.Settings.DefaultSessionKey), ""
+}
+
+func (s *Service) getChatBinding(channel, targetID string) (ChatBinding, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	b, ok := s.bindings[targetKey(channel, targetID)]
+	return b, ok
+}
+
+func (s *Service) resolveChatBot(ctx context.Context, channel, targetID string) *BotInfo {
+	if b, ok := s.getChatBinding(channel, targetID); ok {
+		if strings.TrimSpace(b.BotID) != "" {
+			if bot, err := s.findBot(ctx, b.BotID); err == nil && bot != nil {
+				return bot
+			}
+			return &BotInfo{
+				ID:        b.BotID,
+				Slug:      b.BotSlug,
+				Name:      firstNonEmpty(b.BotName, b.BotSlug, b.BotID),
+				Workspace: b.BotWorkspace,
+			}
+		}
+		if strings.TrimSpace(b.SessionKey) != "" {
+			if matched := s.matchBotForSession(ctx, b.SessionKey); matched != nil {
+				return matched
+			}
+		}
+	}
+	s.mu.Lock()
+	defBotID := strings.TrimSpace(s.config.Settings.DefaultBotID)
+	defSessKey := strings.TrimSpace(s.config.Settings.DefaultSessionKey)
+	s.mu.Unlock()
+	if defBotID != "" {
+		if bot, err := s.findBot(ctx, defBotID); err == nil && bot != nil {
+			return bot
+		}
+		return &BotInfo{ID: defBotID, Name: defBotID}
+	}
+	if defSessKey != "" {
+		return s.matchBotForSession(ctx, defSessKey)
+	}
+	return nil
+}
+
+func (s *Service) spawnAndBindBotSession(
+	ctx context.Context,
+	msg InboundMessage,
+	botRef string,
+	prompt string,
+	title string,
+	attachmentIDs []string,
+) (*BotDispatchResult, error) {
+	if s.options.BotDispatcher == nil {
+		return nil, fmt.Errorf("当前未启用 Bot 派单能力")
+	}
+	res, err := s.options.BotDispatcher.DispatchBot(ctx, BotDispatchRequest{
+		Bot:           botRef,
+		Prompt:        prompt,
+		Title:         title,
+		AttachmentIDs: attachmentIDs,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if res == nil {
+		return nil, fmt.Errorf("Bot 派单未返回会话信息")
+	}
+	if strings.TrimSpace(res.SessionKey) != "" {
+		s.registerPendingReply(ctx, res.SessionKey, msg, "", false)
+		key := targetKey(msg.Channel, msg.TargetID)
+		sessTitle := firstNonEmpty(strings.TrimSpace(res.SessionTitle), s.lookupSessionTitle(ctx, res.SessionKey), strings.TrimSpace(title))
+		botID := strings.TrimSpace(res.BotID)
+		botSlug := strings.TrimSpace(res.BotSlug)
+		botName := strings.TrimSpace(res.BotName)
+		botWorkspace := strings.TrimSpace(res.BotWorkspace)
+		if botID == "" || botSlug == "" || botWorkspace == "" {
+			if found, fErr := s.findBot(ctx, firstNonEmpty(botID, botRef)); fErr == nil && found != nil {
+				botID = firstNonEmpty(botID, found.ID)
+				botSlug = firstNonEmpty(botSlug, found.Slug)
+				botName = firstNonEmpty(botName, found.Name)
+				botWorkspace = firstNonEmpty(botWorkspace, found.Workspace)
+			}
+		}
+		s.mu.Lock()
+		displayName := ""
+		if t, ok := s.targets[key]; ok {
+			displayName = t.DisplayName
+		}
+		s.bindings[key] = ChatBinding{
+			Key:          key,
+			Channel:      strings.ToLower(strings.TrimSpace(msg.Channel)),
+			TargetID:     strings.TrimSpace(msg.TargetID),
+			DisplayName:  displayName,
+			BotID:        firstNonEmpty(botID, botRef),
+			BotSlug:      botSlug,
+			BotName:      firstNonEmpty(botName, botSlug, botRef),
+			BotWorkspace: botWorkspace,
+			SessionKey:   strings.TrimSpace(res.SessionKey),
+			SessionTitle: sessTitle,
+			UpdatedAt:    nowISO(),
+		}
+		s.persistStateLocked()
+		s.mu.Unlock()
+	}
+	return res, nil
 }
 
 func (s *Service) replyToInbound(ctx context.Context, msg InboundMessage, text string) error {
@@ -1673,6 +2016,8 @@ func (s *Service) flushPendingWeChatPushes(ctx context.Context, userID, contextT
 		switch item.Kind {
 		case SendKindImage, SendKindQR:
 			sendErr = client.SendImage(ctx, userID, contextToken, item.Data, item.Caption)
+		case SendKindVideo:
+			sendErr = client.SendVideo(ctx, userID, contextToken, item.FileName, item.Data, item.Caption)
 		case SendKindFile:
 			sendErr = client.SendFile(ctx, userID, contextToken, item.FileName, item.Data, item.Caption)
 		default:
@@ -1709,12 +2054,108 @@ func (s *Service) runEventLoop(ctx context.Context, ch <-chan *store.Event) {
 			if !ok {
 				return
 			}
-			if ev == nil || ev.Type != "notification.created" {
+			if ev == nil {
 				continue
 			}
-			s.handleNotificationEvent(ctx, ev)
+			switch ev.Type {
+			case "message.upsert", "message.delta":
+				s.handleLiveMessageEvent(ev)
+			case "notification.created":
+				s.handleNotificationEvent(ctx, ev)
+			}
 		}
 	}
+}
+
+func (s *Service) registerPendingReply(ctx context.Context, sessionKey string, msg InboundMessage, cmdID string, captureBaseline bool) {
+	var baseline assistantReplySnapshot
+	var hasBaseline bool
+	if captureBaseline {
+		if parts := strings.SplitN(sessionKey, "::", 2); len(parts) == 2 {
+			baseline, hasBaseline = s.snapshotReplyBaseline(ctx, parts[0], parts[1])
+		}
+	}
+	s.mu.Lock()
+	s.pendingReplies[sessionKey] = pendingReplyRoute{
+		Channel:      msg.Channel,
+		TargetID:     msg.TargetID,
+		ContextToken: msg.ContextToken,
+		CreatedAt:    time.Now(),
+		CommandID:    cmdID,
+		Baseline:     baseline,
+		HasBaseline:  hasBaseline,
+	}
+	s.mu.Unlock()
+}
+
+func (s *Service) clearPendingReplyIfMatch(sessionKey, cmdID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if cur, ok := s.pendingReplies[sessionKey]; ok && (cmdID == "" || cur.CommandID == cmdID) {
+		delete(s.pendingReplies, sessionKey)
+	}
+}
+
+func (s *Service) handleLiveMessageEvent(ev *store.Event) {
+	data := ev.Data
+	if data == nil {
+		return
+	}
+	role, _ := data["role"].(string)
+	if role != "assistant" {
+		return
+	}
+	kind, _ := data["kind"].(string)
+	if !isForwardableAssistantKind(kind) {
+		return
+	}
+	rawText, _ := data["text"].(string)
+	if ev.Type == "message.upsert" && strings.TrimSpace(rawText) == "" {
+		return
+	}
+	if ev.Type == "message.delta" && rawText == "" {
+		return
+	}
+	agentID, _ := data["agent_id"].(string)
+	sessionID, _ := data["session_id"].(string)
+	if agentID == "" {
+		agentID = ev.AgentID
+	}
+	if sessionID == "" {
+		sessionID = ev.SessionID
+	}
+	if agentID == "" || sessionID == "" {
+		return
+	}
+	sKey := agentID + "::" + sessionID
+	msgID, _ := data["id"].(string)
+	msgID = strings.TrimSpace(msgID)
+	if msgID == "" {
+		msgID = "_live"
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	route, ok := s.pendingReplies[sKey]
+	if !ok {
+		return
+	}
+	if time.Since(route.CreatedAt) > pendingReplyTTL {
+		delete(s.pendingReplies, sKey)
+		return
+	}
+	if route.LiveByID == nil {
+		route.LiveByID = map[string]string{}
+	}
+	if ev.Type == "message.delta" {
+		route.LiveByID[msgID] += rawText
+	} else {
+		route.LiveByID[msgID] = rawText
+	}
+	if strings.TrimSpace(route.LiveByID[msgID]) != "" {
+		route.LiveMsgID = msgID
+	}
+	s.pendingReplies[sKey] = route
 }
 
 func (s *Service) handleNotificationEvent(ctx context.Context, ev *store.Event) {
@@ -1725,6 +2166,9 @@ func (s *Service) handleNotificationEvent(ctx context.Context, ev *store.Event) 
 	kind, _ := data["kind"].(string)
 	title, _ := data["title"].(string)
 	message, _ := data["message"].(string)
+	errDetail, _ := data["error"].(string)
+	source, _ := data["source"].(string)
+	turnID, _ := data["turn_id"].(string)
 	agentID, _ := data["agent_id"].(string)
 	sessionID, _ := data["session_id"].(string)
 	if agentID == "" {
@@ -1738,8 +2182,11 @@ func (s *Service) handleNotificationEvent(ctx context.Context, ev *store.Event) 
 		sKey = agentID + "::" + sessionID
 	}
 
+	isTurnTerminal := (kind == "task_completed" || kind == "task_failed") && source != "task.upsert"
+
 	// 1. Check if this session has a pending IM reply route!
 	var route pendingReplyRoute
+	var liveReply string
 	var hasRoute bool
 	var policy NotificationPolicy
 	var autoImages bool
@@ -1748,12 +2195,17 @@ func (s *Service) handleNotificationEvent(ctx context.Context, ev *store.Event) 
 	autoImages = s.config.Settings.AutoForwardImages
 	if sKey != "" {
 		if r, ok := s.pendingReplies[sKey]; ok {
-			if time.Since(r.CreatedAt) <= pendingReplyTTL {
-				route = r
-				hasRoute = true
-			}
-			if kind == "task_completed" || kind == "task_failed" {
+			if time.Since(r.CreatedAt) > pendingReplyTTL {
 				delete(s.pendingReplies, sKey)
+			} else if isTurnTerminal && source == "command.upsert" && r.CommandID != "" && turnID != "" && turnID != r.CommandID {
+				// Ignore terminal receipts belonging to an earlier command (e.g. while a /queue command is still pending).
+			} else if kind == "approval_pending" || isTurnTerminal {
+				route = r
+				liveReply = r.latestLiveReply()
+				hasRoute = true
+				if isTurnTerminal {
+					delete(s.pendingReplies, sKey)
+				}
 			}
 		}
 	}
@@ -1765,16 +2217,13 @@ func (s *Service) handleNotificationEvent(ctx context.Context, ev *store.Event) 
 				fmt.Sprintf("【等待确认】%s\n%s\n请在星序客户端确认操作。", firstNonEmpty(title, "操作等待审批"), message))
 			return
 		}
-		if kind == "task_completed" || kind == "task_failed" {
-			replyText, imagePaths := s.extractLatestAssistantReply(ctx, agentID, sessionID)
-			if replyText == "" {
-				replyText = fmt.Sprintf("【%s】%s", firstNonEmpty(title, "会话已结束"), message)
-			}
+		if isTurnTerminal {
+			replyText, imagePaths := s.resolvePendingTurnReply(ctx, agentID, sessionID, kind, title, message, errDetail, route, liveReply)
 			_, _ = s.deliverToChannel(ctx, route.Channel, route.TargetID, route.ContextToken, SendKindText, replyText, "", "", nil, true)
 			if autoImages && len(imagePaths) > 0 {
 				ws, connID := s.lookupSessionWorkspace(ctx, agentID, sessionID)
 				for _, p := range imagePaths {
-					if data, name, err := s.readWorkspaceFile(ctx, ws, connID, sessionID, p); err == nil && len(data) > 0 {
+					if data, name, err := s.readWorkspaceFile(ctx, ws, connID, sessionID, p, maxImageBytes); err == nil && len(data) > 0 {
 						_, _ = s.deliverToChannel(ctx, route.Channel, route.TargetID, route.ContextToken, SendKindImage, "", "", name, data, true)
 					}
 				}
@@ -1814,18 +2263,34 @@ func (s *Service) handleNotificationEvent(ctx context.Context, ev *store.Event) 
 
 var markdownLocalImageRE = regexp.MustCompile(`!\[[^\]]*\]\(([^)\s]+)\)`)
 
-func (s *Service) extractLatestAssistantReply(ctx context.Context, agentID, sessionID string) (string, []string) {
-	if s.options.HistoryReader == nil || agentID == "" || sessionID == "" {
-		return "", nil
+type assistantCandidate struct {
+	ID             string
+	Text           string
+	CreatedAt      string
+	AssistantCount int
+	HasUserAfter   bool
+}
+
+func isForwardableAssistantKind(kind string) bool {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "", "message", "text", "answer", "response":
+		return true
+	default:
+		return false
 	}
-	msgs, err := s.options.HistoryReader(ctx, agentID, sessionID, 12)
-	if err != nil {
-		return "", nil
-	}
-	for i := len(msgs) - 1; i >= 0; i-- {
-		m := msgs[i]
+}
+
+func findLatestAssistantMessage(msgs []map[string]any) (assistantCandidate, bool) {
+	var cand assistantCandidate
+	lastIdx := -1
+	count := 0
+	for i, m := range msgs {
 		role, _ := m["role"].(string)
 		if role != "assistant" {
+			continue
+		}
+		kind, _ := m["kind"].(string)
+		if !isForwardableAssistantKind(kind) {
 			continue
 		}
 		text, _ := m["text"].(string)
@@ -1833,22 +2298,174 @@ func (s *Service) extractLatestAssistantReply(ctx context.Context, agentID, sess
 		if text == "" {
 			continue
 		}
-		var imgs []string
-		for _, match := range markdownLocalImageRE.FindAllStringSubmatch(text, 4) {
-			if len(match) < 2 {
-				continue
+		count++
+		lastIdx = i
+		id, _ := m["id"].(string)
+		createdAt, _ := m["created_at"].(string)
+		cand = assistantCandidate{
+			ID:        strings.TrimSpace(id),
+			Text:      text,
+			CreatedAt: strings.TrimSpace(createdAt),
+		}
+	}
+	if lastIdx < 0 {
+		return assistantCandidate{}, false
+	}
+	cand.AssistantCount = count
+	for j := lastIdx + 1; j < len(msgs); j++ {
+		role, _ := msgs[j]["role"].(string)
+		if role == "user" {
+			cand.HasUserAfter = true
+			break
+		}
+	}
+	return cand, true
+}
+
+func isFreshAssistantCandidate(cand assistantCandidate, baseline assistantReplySnapshot, hasBaseline bool) bool {
+	if cand.HasUserAfter {
+		return false
+	}
+	if !hasBaseline || baseline.Empty {
+		return true
+	}
+	if baseline.ID != "" && cand.ID != "" {
+		return cand.ID != baseline.ID || cand.Text != baseline.Text
+	}
+	if baseline.CreatedAt != "" && cand.CreatedAt != "" && cand.CreatedAt != baseline.CreatedAt {
+		return true
+	}
+	if cand.Text != baseline.Text {
+		return true
+	}
+	if cand.AssistantCount > baseline.AssistantCount {
+		return true
+	}
+	return false
+}
+
+func extractMarkdownLocalImages(text string) []string {
+	var imgs []string
+	for _, match := range markdownLocalImageRE.FindAllStringSubmatch(text, 4) {
+		if len(match) < 2 {
+			continue
+		}
+		ref := strings.TrimSpace(match[1])
+		if strings.HasPrefix(ref, "file://") {
+			ref = strings.TrimPrefix(ref, "file://")
+		}
+		if !strings.HasPrefix(ref, "http://") && !strings.HasPrefix(ref, "https://") && !strings.HasPrefix(ref, "data:") {
+			imgs = append(imgs, ref)
+		}
+	}
+	return imgs
+}
+
+func (s *Service) snapshotReplyBaseline(ctx context.Context, agentID, sessionID string) (assistantReplySnapshot, bool) {
+	if s.options.HistoryReader == nil || agentID == "" || sessionID == "" {
+		return assistantReplySnapshot{}, false
+	}
+	readCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	msgs, err := s.options.HistoryReader(readCtx, agentID, sessionID, 12)
+	if err != nil {
+		return assistantReplySnapshot{}, false
+	}
+	cand, ok := findLatestAssistantMessage(msgs)
+	if !ok {
+		return assistantReplySnapshot{Empty: true}, true
+	}
+	return assistantReplySnapshot{
+		ID:             cand.ID,
+		Text:           cand.Text,
+		CreatedAt:      cand.CreatedAt,
+		AssistantCount: cand.AssistantCount,
+	}, true
+}
+
+func (s *Service) retryDelays() []time.Duration {
+	if s.historyRetryDelays != nil {
+		return s.historyRetryDelays
+	}
+	return []time.Duration{150 * time.Millisecond, 250 * time.Millisecond, 400 * time.Millisecond}
+}
+
+func (s *Service) resolvePendingTurnReply(
+	ctx context.Context,
+	agentID, sessionID, kind, title, message, errDetail string,
+	route pendingReplyRoute,
+	liveReply string,
+) (string, []string) {
+	if kind == "task_failed" {
+		header := fmt.Sprintf("【%s】%s", firstNonEmpty(strings.TrimSpace(title), "会话未完成"), strings.TrimSpace(message))
+		header = strings.TrimSpace(header)
+		if errText := strings.TrimSpace(errDetail); errText != "" && !strings.Contains(header, errText) {
+			header += "\n错误：" + errText
+		}
+		if liveReply != "" && !strings.Contains(header, liveReply) {
+			header += "\n" + liveReply
+		}
+		return header, nil
+	}
+
+	if replyText, imgs := s.extractFreshAssistantReply(ctx, agentID, sessionID, route.Baseline, route.HasBaseline); replyText != "" {
+		return replyText, imgs
+	}
+	if liveReply != "" {
+		return liveReply, extractMarkdownLocalImages(liveReply)
+	}
+
+	if route.HasBaseline && s.options.HistoryReader != nil {
+		for _, delay := range s.retryDelays() {
+			if delay > 0 {
+				timer := time.NewTimer(delay)
+				select {
+				case <-ctx.Done():
+					timer.Stop()
+					return s.emptyTurnReplyFallback(title, message), nil
+				case <-timer.C:
+				}
 			}
-			ref := strings.TrimSpace(match[1])
-			if strings.HasPrefix(ref, "file://") {
-				ref = strings.TrimPrefix(ref, "file://")
-			}
-			if !strings.HasPrefix(ref, "http://") && !strings.HasPrefix(ref, "https://") && !strings.HasPrefix(ref, "data:") {
-				imgs = append(imgs, ref)
+			if replyText, imgs := s.extractFreshAssistantReply(ctx, agentID, sessionID, route.Baseline, route.HasBaseline); replyText != "" {
+				return replyText, imgs
 			}
 		}
-		return text, imgs
 	}
-	return "", nil
+
+	return s.emptyTurnReplyFallback(title, message), nil
+}
+
+func (s *Service) emptyTurnReplyFallback(title, message string) string {
+	hdr := firstNonEmpty(strings.TrimSpace(title), "会话已结束")
+	msgText := strings.TrimSpace(message)
+	if msgText != "" {
+		return fmt.Sprintf("【%s】%s（未获取到本轮新回复，请在星序客户端查看会话详情）", hdr, msgText)
+	}
+	return fmt.Sprintf("【%s】未获取到本轮新回复，请在星序客户端查看会话详情。", hdr)
+}
+
+func (s *Service) extractFreshAssistantReply(
+	ctx context.Context,
+	agentID, sessionID string,
+	baseline assistantReplySnapshot,
+	hasBaseline bool,
+) (string, []string) {
+	if s.options.HistoryReader == nil || agentID == "" || sessionID == "" {
+		return "", nil
+	}
+	msgs, err := s.options.HistoryReader(ctx, agentID, sessionID, 12)
+	if err != nil {
+		return "", nil
+	}
+	cand, ok := findLatestAssistantMessage(msgs)
+	if !ok || !isFreshAssistantCandidate(cand, baseline, hasBaseline) {
+		return "", nil
+	}
+	return cand.Text, extractMarkdownLocalImages(cand.Text)
+}
+
+func (s *Service) extractLatestAssistantReply(ctx context.Context, agentID, sessionID string) (string, []string) {
+	return s.extractFreshAssistantReply(ctx, agentID, sessionID, assistantReplySnapshot{}, false)
 }
 
 func (s *Service) lookupSessionWorkspace(ctx context.Context, agentID, sessionID string) (string, string) {
@@ -1899,6 +2516,7 @@ func (s *Service) Send(ctx context.Context, req SendRequest) (*SendResult, error
 	caption := strings.TrimSpace(req.Caption)
 	text := strings.TrimSpace(req.Text)
 	generatedQRBytes := 0
+	videoFallbackToFile := false
 
 	switch kind {
 	case SendKindText:
@@ -1918,22 +2536,30 @@ func (s *Service) Send(ctx context.Context, req SendRequest) (*SendResult, error
 			}
 			kind = SendKindText
 		} else {
-			payloadBytes, fileName, err = s.loadOutboundBytes(ctx, req, "attachment.bin")
+			payloadBytes, fileName, err = s.loadOutboundBytes(ctx, req, "attachment.bin", maxFileBytes)
 			if err != nil {
 				return nil, err
 			}
-			if isRasterImageFileOrBytes(fileName, payloadBytes) {
+			switch {
+			case isRasterImageFileOrBytes(fileName, payloadBytes) && len(payloadBytes) <= maxImageBytes:
 				kind = SendKindImage
 				if fileName == "attachment.bin" {
 					fileName = "image" + extForMediaType(http.DetectContentType(payloadBytes), ".png")
 				}
-			} else {
+			case isVideoFileOrBytes(fileName, payloadBytes):
+				if len(payloadBytes) <= maxVideoInlineBytes && isInlineVideoFile(fileName) {
+					kind = SendKindVideo
+				} else {
+					kind = SendKindFile
+					videoFallbackToFile = len(payloadBytes) > maxVideoInlineBytes
+				}
+			default:
 				kind = SendKindFile
 			}
 		}
 	case SendKindQR:
 		if hasMediaSource {
-			payloadBytes, fileName, err = s.loadOutboundBytes(ctx, req, "qrcode.png")
+			payloadBytes, fileName, err = s.loadOutboundBytes(ctx, req, "qrcode.png", maxImageBytes)
 			if err != nil {
 				return nil, err
 			}
@@ -1952,12 +2578,21 @@ func (s *Service) Send(ctx context.Context, req SendRequest) (*SendResult, error
 			}
 		}
 	case SendKindImage:
-		payloadBytes, fileName, err = s.loadOutboundBytes(ctx, req, "image.png")
+		payloadBytes, fileName, err = s.loadOutboundBytes(ctx, req, "image.png", maxImageBytes)
 		if err != nil {
 			return nil, err
 		}
+	case SendKindVideo:
+		payloadBytes, fileName, err = s.loadOutboundBytes(ctx, req, "video.mp4", maxFileBytes)
+		if err != nil {
+			return nil, err
+		}
+		if len(payloadBytes) > maxVideoInlineBytes || !isInlineVideoFile(fileName) {
+			kind = SendKindFile
+			videoFallbackToFile = len(payloadBytes) > maxVideoInlineBytes
+		}
 	case SendKindFile:
-		payloadBytes, fileName, err = s.loadOutboundBytes(ctx, req, "attachment.bin")
+		payloadBytes, fileName, err = s.loadOutboundBytes(ctx, req, "attachment.bin", maxFileBytes)
 		if err != nil {
 			return nil, err
 		}
@@ -2004,6 +2639,8 @@ func (s *Service) Send(ctx context.Context, req SendRequest) (*SendResult, error
 				break
 			}
 		}
+	} else if videoFallbackToFile {
+		res.Hint = fmt.Sprintf("视频体积超过 %d MiB，已自动以文件附件形式发送（无需压缩）。", maxVideoInlineBytes>>20)
 	}
 	return res, nil
 }
@@ -2197,6 +2834,8 @@ func (s *Service) deliverToChannel(
 			switch kind {
 			case SendKindImage, SendKindQR:
 				sendErr = client.SendImage(ctx, target, contextToken, data, caption)
+			case SendKindVideo:
+				sendErr = client.SendVideo(ctx, target, contextToken, fileName, data, caption)
 			case SendKindFile:
 				sendErr = client.SendFile(ctx, target, contextToken, fileName, data, caption)
 			default:
@@ -2248,6 +2887,8 @@ func (s *Service) deliverToChannel(
 		switch kind {
 		case SendKindImage, SendKindQR:
 			sendErr = client.SendImage(ctx, target, fileName, data, caption)
+		case SendKindVideo:
+			sendErr = client.SendVideo(ctx, target, fileName, data, caption)
 		case SendKindFile:
 			sendErr = client.SendFile(ctx, target, fileName, data, caption)
 		default:
@@ -2267,6 +2908,8 @@ func (s *Service) deliverToChannel(
 		switch kind {
 		case SendKindImage, SendKindQR:
 			sendErr = client.SendImage(ctx, target, fileName, data, caption)
+		case SendKindVideo:
+			sendErr = client.SendVideo(ctx, target, fileName, data, caption)
 		case SendKindFile:
 			sendErr = client.SendFile(ctx, target, fileName, data, caption)
 		default:
@@ -2359,12 +3002,15 @@ func (s *Service) buildTelegramClient(ctx context.Context) (*TelegramClient, err
 	return newTelegramClient(cfg.APIBaseURL, token, cfg.ProxyURL, s.options.HTTPClient)
 }
 
-func (s *Service) loadOutboundBytes(ctx context.Context, req SendRequest, fallbackName string) ([]byte, string, error) {
+func (s *Service) loadOutboundBytes(ctx context.Context, req SendRequest, fallbackName string, maxBytes int) ([]byte, string, error) {
+	if maxBytes <= 0 {
+		maxBytes = maxFileBytes
+	}
 	name := strings.TrimSpace(req.FileName)
 
 	// 1. Direct Astrorder attachment ID
 	if attID := strings.TrimSpace(req.AttachmentID); attID != "" {
-		data, attName, err := s.readAttachmentBytes(ctx, attID)
+		data, attName, err := s.readAttachmentBytes(ctx, attID, maxBytes)
 		if err != nil {
 			return nil, "", err
 		}
@@ -2385,7 +3031,7 @@ func (s *Service) loadOutboundBytes(ctx context.Context, req SendRequest, fallba
 				attID := strings.TrimSpace(strings.TrimPrefix(p, "/api/v1/attachments/"))
 				attID, _ = url.PathUnescape(attID)
 				if attID != "" {
-					data, attName, err := s.readAttachmentBytes(ctx, attID)
+					data, attName, err := s.readAttachmentBytes(ctx, attID, maxBytes)
 					if err != nil {
 						return nil, "", err
 					}
@@ -2413,7 +3059,7 @@ func (s *Service) loadOutboundBytes(ctx context.Context, req SendRequest, fallba
 						}
 					}
 				}
-				data, resolvedPath, err := s.readWorkspaceFile(ctx, ws, connID, sessID, rawPath)
+				data, resolvedPath, err := s.readWorkspaceFile(ctx, ws, connID, sessID, rawPath, maxBytes)
 				if err != nil {
 					return nil, "", err
 				}
@@ -2439,8 +3085,8 @@ func (s *Service) loadOutboundBytes(ctx context.Context, req SendRequest, fallba
 		if err != nil {
 			return nil, "", fmt.Errorf("%w: invalid data_base64: %v", ErrInvalid, err)
 		}
-		if len(decoded) > maxMediaBytes {
-			return nil, "", fmt.Errorf("%w: attachment exceeds %d MiB limit", ErrInvalid, maxMediaBytes>>20)
+		if len(decoded) > maxBytes {
+			return nil, "", fmt.Errorf("%w: attachment exceeds %d MiB limit", ErrInvalid, maxBytes>>20)
 		}
 		if name == "" {
 			name = fallbackName
@@ -2453,7 +3099,7 @@ func (s *Service) loadOutboundBytes(ctx context.Context, req SendRequest, fallba
 		}
 		cl := s.options.HTTPClient
 		if cl == nil {
-			cl = &http.Client{Timeout: 30 * time.Second}
+			cl = &http.Client{Timeout: 2 * time.Minute}
 		}
 		hreq, err := http.NewRequestWithContext(ctx, http.MethodGet, imgURL, nil)
 		if err != nil {
@@ -2467,12 +3113,12 @@ func (s *Service) loadOutboundBytes(ctx context.Context, req SendRequest, fallba
 		if hresp.StatusCode < 200 || hresp.StatusCode >= 300 {
 			return nil, "", fmt.Errorf("fetch image_url HTTP %d", hresp.StatusCode)
 		}
-		data, err := io.ReadAll(io.LimitReader(hresp.Body, maxMediaBytes+1))
+		data, err := io.ReadAll(io.LimitReader(hresp.Body, int64(maxBytes)+1))
 		if err != nil {
 			return nil, "", err
 		}
-		if len(data) > maxMediaBytes {
-			return nil, "", fmt.Errorf("%w: remote image exceeds %d MiB limit", ErrInvalid, maxMediaBytes>>20)
+		if len(data) > maxBytes {
+			return nil, "", fmt.Errorf("%w: remote media exceeds %d MiB limit", ErrInvalid, maxBytes>>20)
 		}
 		if name == "" {
 			if parsed, perr := url.Parse(imgURL); perr == nil {
@@ -2499,7 +3145,7 @@ func (s *Service) loadOutboundBytes(ctx context.Context, req SendRequest, fallba
 				connID = sessConn
 			}
 		}
-		data, resolvedPath, err := s.readWorkspaceFile(ctx, ws, connID, req.SessionID, fp)
+		data, resolvedPath, err := s.readWorkspaceFile(ctx, ws, connID, req.SessionID, fp, maxBytes)
 		if err != nil {
 			return nil, "", err
 		}
@@ -2515,7 +3161,10 @@ func (s *Service) loadOutboundBytes(ctx context.Context, req SendRequest, fallba
 	return nil, "", fmt.Errorf("%w: file_path, attachment_id, source_url, data_base64, or image_url is required", ErrInvalid)
 }
 
-func (s *Service) readAttachmentBytes(ctx context.Context, attachmentID string) ([]byte, string, error) {
+func (s *Service) readAttachmentBytes(ctx context.Context, attachmentID string, maxBytes int) ([]byte, string, error) {
+	if maxBytes <= 0 {
+		maxBytes = maxFileBytes
+	}
 	if s.options.Store == nil || strings.TrimSpace(s.options.AttachmentsDir) == "" {
 		return nil, "", fmt.Errorf("%w: attachment storage is not configured", ErrNotFound)
 	}
@@ -2543,8 +3192,8 @@ func (s *Service) readAttachmentBytes(ctx context.Context, attachmentID string) 
 	if err != nil {
 		return nil, "", err
 	}
-	if len(data) > maxMediaBytes {
-		return nil, "", fmt.Errorf("%w: attachment exceeds %d MiB limit", ErrInvalid, maxMediaBytes>>20)
+	if len(data) > maxBytes {
+		return nil, "", fmt.Errorf("%w: attachment exceeds %d MiB limit", ErrInvalid, maxBytes>>20)
 	}
 	name, _ := rec["name"].(string)
 	return data, strings.TrimSpace(name), nil
@@ -2555,7 +3204,7 @@ func isRasterImageFileOrBytes(fileName string, data []byte) bool {
 	switch ext {
 	case ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp":
 		return true
-	case ".svg", ".pdf", ".zip", ".tar", ".gz", ".mp4", ".mov", ".webm", ".mp3", ".wav", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".txt", ".md", ".json", ".log":
+	case ".svg", ".pdf", ".zip", ".tar", ".gz", ".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi", ".mp3", ".wav", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".txt", ".md", ".json", ".log":
 		return false
 	}
 	if len(data) == 0 {
@@ -2565,7 +3214,33 @@ func isRasterImageFileOrBytes(fileName string, data []byte) bool {
 	return strings.HasPrefix(ct, "image/") && !strings.Contains(ct, "svg")
 }
 
-func (s *Service) readWorkspaceFile(ctx context.Context, workspace, connectionID, sessionID, rawPath string) ([]byte, string, error) {
+func isVideoFileOrBytes(fileName string, data []byte) bool {
+	ext := strings.ToLower(filepath.Ext(strings.TrimSpace(fileName)))
+	switch ext {
+	case ".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi", ".flv", ".ts":
+		return true
+	}
+	if len(data) == 0 {
+		return false
+	}
+	ct := strings.ToLower(http.DetectContentType(data))
+	return strings.HasPrefix(ct, "video/")
+}
+
+func isInlineVideoFile(fileName string) bool {
+	ext := strings.ToLower(filepath.Ext(strings.TrimSpace(fileName)))
+	switch ext {
+	case ".mp4", ".mov", ".m4v":
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *Service) readWorkspaceFile(ctx context.Context, workspace, connectionID, sessionID, rawPath string, maxBytes int) ([]byte, string, error) {
+	if maxBytes <= 0 {
+		maxBytes = maxFileBytes
+	}
 	cleanPath := strings.TrimSpace(rawPath)
 	if cleanPath == "" {
 		return nil, "", fmt.Errorf("%w: file_path is required", ErrInvalid)
@@ -2582,12 +3257,12 @@ func (s *Service) readWorkspaceFile(ctx context.Context, workspace, connectionID
 			res, readErr := resolved.FileSystem.Read(ctx, full)
 			if readErr == nil {
 				defer res.Reader.Close()
-				data, ioErr := io.ReadAll(io.LimitReader(res.Reader, maxMediaBytes+1))
+				data, ioErr := io.ReadAll(io.LimitReader(res.Reader, int64(maxBytes)+1))
 				if ioErr != nil {
 					return nil, "", ioErr
 				}
-				if len(data) > maxMediaBytes {
-					return nil, "", fmt.Errorf("%w: file exceeds %d MiB limit", ErrInvalid, maxMediaBytes>>20)
+				if len(data) > maxBytes {
+					return nil, "", fmt.Errorf("%w: file exceeds %d MiB limit", ErrInvalid, maxBytes>>20)
 				}
 				return data, full, nil
 			}
@@ -2607,8 +3282,8 @@ func (s *Service) readWorkspaceFile(ctx context.Context, workspace, connectionID
 	if err != nil {
 		return nil, "", fmt.Errorf("read file %q: %w", full, err)
 	}
-	if len(data) > maxMediaBytes {
-		return nil, "", fmt.Errorf("%w: file exceeds %d MiB limit", ErrInvalid, maxMediaBytes>>20)
+	if len(data) > maxBytes {
+		return nil, "", fmt.Errorf("%w: file exceeds %d MiB limit", ErrInvalid, maxBytes>>20)
 	}
 	return data, full, nil
 }

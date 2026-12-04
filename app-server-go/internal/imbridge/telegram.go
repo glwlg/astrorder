@@ -87,7 +87,7 @@ func newTelegramClient(apiBase, token, proxyURL string, baseHTTP *http.Client) (
 		}
 		cl = &http.Client{
 			Transport: transport,
-			Timeout:   50 * time.Second,
+			Timeout:   3 * time.Minute,
 		}
 	}
 	return &TelegramClient{
@@ -199,7 +199,7 @@ func (c *TelegramClient) DownloadFile(ctx context.Context, fileID string) ([]byt
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, "", fmt.Errorf("telegram file download HTTP %d", resp.StatusCode)
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxMediaBytes))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, int64(maxFileBytes)))
 	if err != nil {
 		return nil, "", err
 	}
@@ -234,6 +234,19 @@ func (c *TelegramClient) SendText(ctx context.Context, chatID, text string) erro
 // SendImage sends a native Telegram photo via multipart sendPhoto.
 func (c *TelegramClient) SendImage(ctx context.Context, chatID, fileName string, imgBytes []byte, caption string) error {
 	return c.sendMultipartMedia(ctx, "sendPhoto", "photo", chatID, fileName, imgBytes, caption)
+}
+
+// SendVideo sends a video via sendVideo when within maxVideoInlineBytes (20 MiB);
+// larger videos automatically fall back to sendDocument (file) so no compression is needed.
+func (c *TelegramClient) SendVideo(ctx context.Context, chatID, fileName string, videoBytes []byte, caption string) error {
+	if len(videoBytes) > maxVideoInlineBytes {
+		return c.SendFile(ctx, chatID, fileName, videoBytes, caption)
+	}
+	err := c.sendMultipartMedia(ctx, "sendVideo", "video", chatID, fileName, videoBytes, caption)
+	if err != nil && ctx.Err() == nil {
+		return c.SendFile(ctx, chatID, fileName, videoBytes, caption)
+	}
+	return err
 }
 
 // SendFile sends a file via multipart sendDocument.

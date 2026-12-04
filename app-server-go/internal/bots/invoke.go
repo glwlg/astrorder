@@ -15,6 +15,9 @@ func (s *Service) Invoke(ctx context.Context, req InvokeRequest) (*InvokeRespons
 		return nil, fmt.Errorf("%w: bot 标识不能为空", ErrInvalid)
 	}
 	prompt := strings.TrimSpace(req.Prompt)
+	if prompt == "" && len(req.AttachmentIDs) > 0 {
+		prompt = "请处理随本消息附带的图片/文件附件。"
+	}
 	if prompt == "" {
 		return nil, fmt.Errorf("%w: 任务说明（prompt）不能为空", ErrInvalid)
 	}
@@ -46,10 +49,28 @@ func (s *Service) Invoke(ctx context.Context, req InvokeRequest) (*InvokeRespons
 
 	fullPrompt := composeBotBrief(*bot, jobID, prompt, inboxDir, stagedFiles, req.CallerSessionKey, req.CallerWorkspace, req.CallerConnectionID, notifyCaller)
 
-	agentID := nonEmpty(strings.TrimSpace(req.AgentID), bot.DefaultAgentID)
-	provider := nonEmpty(strings.TrimSpace(req.Provider), bot.DefaultProvider)
-	model := nonEmpty(strings.TrimSpace(req.Model), bot.DefaultModel)
-	effort := nonEmpty(strings.TrimSpace(req.Effort), bot.DefaultEffort)
+	reqAgentID := strings.TrimSpace(req.AgentID)
+	agentID := nonEmpty(reqAgentID, bot.DefaultAgentID)
+	var baseProvider, baseModel, baseEffort string
+	if cfg, ok := bot.FindAgentConfig(agentID); ok {
+		baseProvider = cfg.Provider
+		baseModel = cfg.Model
+		baseEffort = cfg.Effort
+	} else if reqAgentID == "" || reqAgentID == bot.DefaultAgentID {
+		baseProvider = bot.DefaultProvider
+		baseModel = bot.DefaultModel
+		baseEffort = bot.DefaultEffort
+	}
+	reqProvider := strings.TrimSpace(req.Provider)
+	reqModel := strings.TrimSpace(req.Model)
+	reqEffort := strings.TrimSpace(req.Effort)
+
+	provider := nonEmpty(reqProvider, baseProvider)
+	model := nonEmpty(reqModel, baseModel)
+	effort := reqEffort
+	if effort == "" && (reqModel == "" || strings.EqualFold(reqModel, baseModel)) {
+		effort = baseEffort
+	}
 	rawApproval := nonEmpty(strings.TrimSpace(req.ApprovalMode), bot.DefaultApprovalMode)
 	approvalMode, err := NormalizeApprovalMode(rawApproval)
 	if err != nil {
@@ -72,9 +93,10 @@ func (s *Service) Invoke(ctx context.Context, req InvokeRequest) (*InvokeRespons
 		Model:        model,
 		Provider:     provider,
 		Effort:       effort,
-		ApprovalMode: approvalMode,
-		Prompt:       fullPrompt,
-		Caller:       req.Caller,
+		ApprovalMode:  approvalMode,
+		Prompt:        fullPrompt,
+		AttachmentIDs: req.AttachmentIDs,
+		Caller:        req.Caller,
 	})
 	if err != nil {
 		return nil, err

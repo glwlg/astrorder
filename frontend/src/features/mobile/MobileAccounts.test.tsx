@@ -151,4 +151,70 @@ describe('Mobile account switching', () => {
     const codexList = await within(sheet).findByRole('list', { name: 'Codex 账号列表' })
     expect(within(codexList).getByText('Codex 账号')).toBeVisible()
   })
+
+  it('still opens the switch dialog when current targetState probe fails (unusable current account)', async () => {
+    const debianAgent: Agent = {
+      id: 'agy-debian',
+      kind: 'antigravity-ssh',
+      name: 'AGY · Debian',
+      connection_id: 'debian',
+      status: 'ready',
+      capabilities: ['chat', 'stop'],
+      limitation: null,
+    }
+    const debianSession: Session = {
+      id: 'sess-debian',
+      agent_id: debianAgent.id,
+      connection_id: 'debian',
+      title: 'Debian 异常账号测试',
+      status: 'idle',
+      workspace: '/home/luwei',
+      updated_at: '2026-12-04T11:00:00Z',
+    }
+    useAstrorderStore.getState().resetRuntime()
+    useAstrorderStore.setState({
+      agents: { [debianAgent.id]: debianAgent },
+      sessions: { [`${debianAgent.id}::${debianSession.id}`]: debianSession },
+      connection: 'connected',
+    })
+
+    vi.spyOn(api, 'getOpenSessions').mockResolvedValue({ known_agent_ids: [debianAgent.id], items: [] })
+    vi.spyOn(api, 'getMessages').mockResolvedValue({ items: [], next_cursor: null })
+    vi.spyOn(api, 'getCommands').mockResolvedValue({ items: [] })
+    vi.spyOn(api, 'getTasks').mockResolvedValue({ items: [] })
+    vi.spyOn(api, 'getSessionModel').mockResolvedValue({ provider: 'antigravity', model: 'gemini-4', label: 'gemini-4' } as never)
+    vi.spyOn(api, 'getSessionUsage').mockResolvedValue({ context_available: false, context_window: 0, last_input_tokens: 0 } as never)
+
+    vi.spyOn(agyAccountsApi, 'targets').mockResolvedValue({ items: [{ id: 'debian', name: 'AGY · Debian' }] })
+    vi.spyOn(agyAccountsApi, 'accounts').mockResolvedValue({
+      items: [
+        { id: 'acc-1', name: 'anixitesu' },
+        { id: 'acc-2', name: 'guojuzi1994' },
+      ],
+    })
+    vi.spyOn(agyAccountsApi, 'targetState').mockRejectedValue(new Error('当前账号不可用'))
+    const switchSpy = vi.spyOn(agyAccountsApi, 'switch').mockResolvedValue({ account_id: 'acc-1', restarted: true })
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    clients.push(client)
+
+    render(
+      <MantineProvider>
+        <QueryClientProvider client={client}>
+          <MemoryRouter initialEntries={[`/mobile/chat/${debianSession.id}?agent_id=${debianAgent.id}`]}>
+            <MobileWorkspace />
+          </MemoryRouter>
+        </QueryClientProvider>
+      </MantineProvider>,
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: '应用设置' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: '账号切换' }))
+
+    const sheet = (await screen.findByRole('dialog', { name: '账号切换' })) as HTMLElement
+    const list = await within(sheet).findByRole('list', { name: 'AGY 账号列表' })
+    fireEvent.click(within(list).getByRole('button', { name: '切换到 anixitesu' }))
+    fireEvent.click(await screen.findByRole('button', { name: '确认切换' }))
+    await waitFor(() => expect(switchSpy).toHaveBeenCalledWith('debian', 'acc-1', false))
+  })
 })

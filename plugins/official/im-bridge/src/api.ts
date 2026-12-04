@@ -1,5 +1,6 @@
 import type { AstrorderPluginContext } from '@astrorder/sdk'
 import type {
+  BotOption,
   BridgeSettings,
   ChatBinding,
   OverviewResponse,
@@ -15,6 +16,7 @@ export const IM_BRIDGE_MEDIA_TYPE = 'application/x-im-bridge'
 
 export interface ImBridgeApi {
   getOverview(): Promise<OverviewResponse>
+  listBots(): Promise<BotOption[]>
   listSessions(): Promise<SessionOption[]>
   startWeChatQR(baseURL?: string): Promise<QRLoginSession>
   getWeChatQRStatus(): Promise<QRLoginSession>
@@ -54,7 +56,13 @@ export interface ImBridgeApi {
   }): Promise<OverviewResponse>
   testTelegram(): Promise<{ ok: boolean; username?: string; name?: string; message?: string }>
   updateSettings(settings: BridgeSettings): Promise<BridgeSettings>
-  upsertBinding(channel: string, targetId: string, sessionKey: string): Promise<ChatBinding>
+  upsertBinding(payload: {
+    channel: string
+    target_id: string
+    bot_id?: string
+    session_key?: string
+  }): Promise<ChatBinding>
+  resetBindingSession(key: string): Promise<ChatBinding>
   deleteBinding(key: string): Promise<{ ok: boolean }>
   send(payload: SendPayload): Promise<SendResponse>
   clearLogs(): Promise<{ ok: boolean }>
@@ -67,6 +75,10 @@ export function createImBridgeApi(ctx: AstrorderPluginContext): ImBridgeApi {
   return {
     getOverview() {
       return req<OverviewResponse>('/overview')
+    },
+    async listBots() {
+      const res = await req<{ items?: BotOption[] }>('/bots')
+      return Array.isArray(res?.items) ? res.items : []
     },
     async listSessions() {
       const res = await req<{ items?: SessionOption[] }>('/sessions')
@@ -127,11 +139,18 @@ export function createImBridgeApi(ctx: AstrorderPluginContext): ImBridgeApi {
         body: JSON.stringify(settings),
       })
     },
-    upsertBinding(channel, targetId, sessionKey) {
+    upsertBinding(payload) {
       return req<ChatBinding>('/bindings', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ channel, target_id: targetId, session_key: sessionKey }),
+        body: JSON.stringify(payload),
+      })
+    },
+    resetBindingSession(key) {
+      return req<ChatBinding>('/bindings/reset', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ key }),
       })
     },
     deleteBinding(key) {

@@ -3,6 +3,7 @@ package bots
 import (
 	"context"
 	"net/http"
+	"strings"
 
 	"astrorder.dev/app-server/internal/auth"
 	"astrorder.dev/app-server/internal/store"
@@ -29,15 +30,16 @@ type SessionHistoryReader func(ctx context.Context, agentID, sessionID string, l
 
 // SpawnRequest describes spawning a clean job session in a Bot's workspace and sending its initial brief.
 type SpawnRequest struct {
-	OperationID  string
-	AgentID      string
-	Title        string
-	Workspace    string
-	Model        string
-	Provider     string
-	Effort       string
-	ApprovalMode string
-	Prompt       string
+	OperationID   string
+	AgentID       string
+	Title         string
+	Workspace     string
+	Model         string
+	Provider      string
+	Effort        string
+	ApprovalMode  string
+	Prompt        string
+	AttachmentIDs []string
 	// Caller is optional; present when invoked from another Agent session via astrorder-agent.
 	Caller map[string]any
 }
@@ -82,6 +84,15 @@ type BotSecretBinding struct {
 	EnvMap       map[string]string `json:"env_map,omitempty"`
 }
 
+// BotAgentConfig binds one executable Agent and its own default provider/model/effort to a Bot.
+type BotAgentConfig struct {
+	AgentID   string `json:"agent_id"`
+	Provider  string `json:"provider,omitempty"`
+	Model     string `json:"model,omitempty"`
+	Effort    string `json:"effort,omitempty"`
+	IsDefault bool   `json:"is_default,omitempty"`
+}
+
 // BotProfile is the persisted registry record for one Bot (1 Bot = 1 workspace/project).
 type BotProfile struct {
 	ID                  string             `json:"id"`
@@ -95,6 +106,7 @@ type BotProfile struct {
 	DefaultProvider     string             `json:"default_provider,omitempty"`
 	DefaultModel        string             `json:"default_model,omitempty"`
 	DefaultEffort       string             `json:"default_effort,omitempty"`
+	AgentConfigs        []BotAgentConfig   `json:"agent_configs,omitempty"`
 	DefaultApprovalMode string             `json:"default_approval_mode,omitempty"`
 	DefaultNotifyCaller *bool              `json:"default_notify_caller,omitempty"`
 	Presets             []BotPreset        `json:"presets,omitempty"`
@@ -107,6 +119,43 @@ type BotProfile struct {
 	PluginDisabled      bool               `json:"plugin_disabled,omitempty"`
 	CreatedAt           string             `json:"created_at"`
 	UpdatedAt           string             `json:"updated_at"`
+}
+
+// NormalizedAgentConfigs returns a normalized copy of the Bot's configured Agents,
+// synthesizing the default Agent entry for legacy single-Agent Bot profiles.
+func (b BotProfile) NormalizedAgentConfigs() []BotAgentConfig {
+	if len(b.AgentConfigs) > 0 {
+		out := make([]BotAgentConfig, len(b.AgentConfigs))
+		copy(out, b.AgentConfigs)
+		return out
+	}
+	aid := strings.TrimSpace(b.DefaultAgentID)
+	if aid == "" {
+		return nil
+	}
+	return []BotAgentConfig{
+		{
+			AgentID:   aid,
+			Provider:  strings.TrimSpace(b.DefaultProvider),
+			Model:     strings.TrimSpace(b.DefaultModel),
+			Effort:    strings.TrimSpace(b.DefaultEffort),
+			IsDefault: true,
+		},
+	}
+}
+
+// FindAgentConfig looks up a configured Agent profile by agent_id.
+func (b BotProfile) FindAgentConfig(agentID string) (BotAgentConfig, bool) {
+	target := strings.TrimSpace(agentID)
+	if target == "" {
+		return BotAgentConfig{}, false
+	}
+	for _, cfg := range b.NormalizedAgentConfigs() {
+		if strings.TrimSpace(cfg.AgentID) == target {
+			return cfg, true
+		}
+	}
+	return BotAgentConfig{}, false
 }
 
 // BotSkillSummary is lightweight metadata about one skill under <workspace>/.agents/skills/<slug>/SKILL.md.
@@ -156,11 +205,12 @@ type CreateBotRequest struct {
 	Icon                string      `json:"icon,omitempty"`
 	Workspace           string      `json:"workspace"`
 	ConnectionID        string      `json:"connection_id,omitempty"`
-	DefaultAgentID      string      `json:"default_agent_id"`
-	DefaultProvider     string      `json:"default_provider,omitempty"`
-	DefaultModel        string      `json:"default_model,omitempty"`
-	DefaultEffort       string      `json:"default_effort,omitempty"`
-	DefaultApprovalMode string      `json:"default_approval_mode,omitempty"`
+	DefaultAgentID      string             `json:"default_agent_id"`
+	DefaultProvider     string             `json:"default_provider,omitempty"`
+	DefaultModel        string             `json:"default_model,omitempty"`
+	DefaultEffort       string             `json:"default_effort,omitempty"`
+	AgentConfigs        []BotAgentConfig   `json:"agent_configs,omitempty"`
+	DefaultApprovalMode string             `json:"default_approval_mode,omitempty"`
 	DefaultNotifyCaller *bool              `json:"default_notify_caller,omitempty"`
 	Presets             []BotPreset        `json:"presets,omitempty"`
 	SecretBindings      []BotSecretBinding `json:"secret_bindings,omitempty"`
@@ -183,11 +233,12 @@ type UpdateBotRequest struct {
 	Icon                *string      `json:"icon,omitempty"`
 	Workspace           *string      `json:"workspace,omitempty"`
 	ConnectionID        *string      `json:"connection_id,omitempty"`
-	DefaultAgentID      *string      `json:"default_agent_id,omitempty"`
-	DefaultProvider     *string      `json:"default_provider,omitempty"`
-	DefaultModel        *string      `json:"default_model,omitempty"`
-	DefaultEffort       *string      `json:"default_effort,omitempty"`
-	DefaultApprovalMode *string      `json:"default_approval_mode,omitempty"`
+	DefaultAgentID      *string             `json:"default_agent_id,omitempty"`
+	DefaultProvider     *string             `json:"default_provider,omitempty"`
+	DefaultModel        *string             `json:"default_model,omitempty"`
+	DefaultEffort       *string             `json:"default_effort,omitempty"`
+	AgentConfigs        *[]BotAgentConfig   `json:"agent_configs,omitempty"`
+	DefaultApprovalMode *string             `json:"default_approval_mode,omitempty"`
 	DefaultNotifyCaller *bool               `json:"default_notify_caller,omitempty"`
 	Presets             *[]BotPreset        `json:"presets,omitempty"`
 	SecretBindings      *[]BotSecretBinding `json:"secret_bindings,omitempty"`
@@ -298,6 +349,7 @@ type InvokeRequest struct {
 	Title              string         `json:"title,omitempty"`
 	Prompt             string         `json:"prompt"`
 	AttachPaths        []string       `json:"attach_paths,omitempty"`
+	AttachmentIDs      []string       `json:"attachment_ids,omitempty"`
 	CallerSessionKey   string         `json:"caller_session_key,omitempty"`
 	CallerWorkspace    string         `json:"caller_workspace,omitempty"`
 	CallerConnectionID string         `json:"caller_connection_id,omitempty"`

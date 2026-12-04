@@ -129,3 +129,29 @@ it('renders CodexAccountsPage and GrokAccountsPage with platform quotas and dele
   expect(await grokRow.findByText('SuperGrok')).toBeVisible()
   expect(grokRow.getByText('已认证（xai@example.com）')).toBeVisible()
 })
+
+it('still allows switching AGY accounts when probing the broken current account fails', async () => {
+  HTMLDialogElement.prototype.showModal = function showModal() { this.setAttribute('open', '') }
+  HTMLDialogElement.prototype.close = function close() { this.removeAttribute('open') }
+
+  vi.spyOn(agyAccountsApi, 'targets').mockResolvedValue({ items: [{ id: 'debian', name: 'AGY · Debian' }] })
+  vi.spyOn(agyAccountsApi, 'accounts').mockResolvedValue({
+    items: [
+      { id: 'acc-1', name: 'anixitesu' },
+      { id: 'acc-2', name: 'guojuzi1994' },
+    ],
+  })
+  vi.spyOn(agyAccountsApi, 'targetState').mockRejectedValue(new Error('当前账号凭证已失效'))
+  const switchSpy = vi.spyOn(agyAccountsApi, 'switch').mockResolvedValue({ account_id: 'acc-1', restarted: true })
+
+  render(<MantineProvider env="test"><MemoryRouter initialEntries={['/agent-accounts?environment=debian']}>
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <AgyAccountsPage />
+    </QueryClientProvider>
+  </MemoryRouter></MantineProvider>)
+
+  const row = within(await screen.findByRole('row', { name: /anixitesu/ }))
+  fireEvent.click(row.getByRole('button', { name: '切换到 anixitesu' }))
+  fireEvent.click(await screen.findByRole('button', { name: '确认切换' }))
+  await waitFor(() => expect(switchSpy).toHaveBeenCalledWith('debian', 'acc-1', false))
+})

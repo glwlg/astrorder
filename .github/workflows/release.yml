@@ -208,13 +208,46 @@ jobs:
         with:
           path: release-artifacts
           merge-multiple: true
+      - name: Generate release notes
+        shell: bash
+        run: |
+          TAG="${{ needs.prepare.outputs.tag }}"
+          VER="${{ needs.prepare.outputs.version }}"
+          REPO="${{ github.repository }}"
+          git fetch origin --tags --force >/dev/null 2>&1 || true
+          git fetch --tags --unshallow >/dev/null 2>&1 || true
+          PREV_TAG="$(git tag --sort=-v:refname 'v*' | grep -vxF "$TAG" | head -n 1 || true)"
+          {
+            echo "## 更新内容"
+            echo ""
+            if [[ -n "$PREV_TAG" ]]; then
+              COMMITS="$(git log "${PREV_TAG}..HEAD" --no-merges --pretty=format:'- %s (`%h`)' || true)"
+              if [[ -n "$COMMITS" ]]; then
+                echo "$COMMITS"
+              else
+                echo "- 常规维护与构建更新"
+              fi
+            else
+              echo "- Astrorder ${TAG} 正式发布"
+            fi
+            echo ""
+            echo "### 下载说明"
+            echo "- **Windows (x64)**: \`Astrorder-Setup-${VER}.exe\`（首次安装及应用内在线更新）"
+            echo "- **macOS (Apple Silicon / Intel)**: \`.dmg\`（首次安装） / \`.zip\`（应用内在线更新）"
+            if [[ -n "$PREV_TAG" ]]; then
+              echo ""
+              echo "**Full Changelog**: https://github.com/${REPO}/compare/${PREV_TAG}...${TAG}"
+            fi
+          } > release-notes.md
+          cat release-notes.md
       - name: Generate unified SHA256SUMS and release-manifest.json
         shell: bash
         run: |
           node scripts/generate-release-manifest.mjs \
             --dir release-artifacts \
             --version "${{ needs.prepare.outputs.version }}" \
-            --repo "${{ github.repository }}"
+            --repo "${{ github.repository }}" \
+            --notes-file release-notes.md
           ls -la release-artifacts
       - name: Publish GitHub Release
         shell: bash
@@ -222,8 +255,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="${{ needs.prepare.outputs.tag }}"
-          VER="${{ needs.prepare.outputs.version }}"
-          REPO="${{ github.repository }}"
           PRERELEASE_FLAG=""
           if [[ "${{ needs.prepare.outputs.prerelease }}" == "true" ]]; then
             PRERELEASE_FLAG="--prerelease"
@@ -231,31 +262,6 @@ jobs:
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" release-artifacts/* --clobber
           else
-            git fetch origin --tags --force >/dev/null 2>&1 || true
-            git fetch --tags --unshallow >/dev/null 2>&1 || true
-            PREV_TAG="$(git tag --sort=-v:refname 'v*' | grep -vxF "$TAG" | head -n 1 || true)"
-            {
-              echo "## 更新内容"
-              echo ""
-              if [[ -n "$PREV_TAG" ]]; then
-                COMMITS="$(git log "${PREV_TAG}..HEAD" --no-merges --pretty=format:'- %s (`%h`)' || true)"
-                if [[ -n "$COMMITS" ]]; then
-                  echo "$COMMITS"
-                else
-                  echo "- 常规维护与构建更新"
-                fi
-              else
-                echo "- Astrorder ${TAG} 正式发布"
-              fi
-              echo ""
-              echo "### 下载说明"
-              echo "- **Windows (x64)**: \`Astrorder-Setup-${VER}.exe\`（首次安装及应用内在线更新）"
-              echo "- **macOS (Apple Silicon / Intel)**: \`.dmg\`（首次安装） / \`.zip\`（应用内在线更新）"
-              if [[ -n "$PREV_TAG" ]]; then
-                echo ""
-                echo "**Full Changelog**: https://github.com/${REPO}/compare/${PREV_TAG}...${TAG}"
-              fi
-            } > release-notes.md
             gh release create "$TAG" release-artifacts/* \
               --title "Astrorder ${TAG}" \
               --notes-file release-notes.md \

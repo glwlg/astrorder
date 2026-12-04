@@ -795,16 +795,26 @@ func (a *Adapter) openSession(ctx context.Context, id string, p map[string]any, 
 		}
 	}
 
+	fellBackModel := false
 	if reqModel != "" {
 		if err := a.applyModelOnOpen(ctx, sess, c, reqModel); err != nil {
-			cleanupNew()
-			return core.Result{}, err
+			if id != "" && isUnavailableAntigravityModelError(err) {
+				// Resuming an existing session after an account switch or model catalog
+				// change must not fail just because the persisted model is unavailable
+				// on the active account; keep the account's current/default model.
+				fellBackModel = true
+			} else {
+				cleanupNew()
+				return core.Result{}, err
+			}
 		}
 	}
-	if reqEffort != "" {
+	if reqEffort != "" && !fellBackModel {
 		if err := a.applyEffortOnOpen(ctx, sess, c, reqEffort); err != nil {
-			cleanupNew()
-			return core.Result{}, err
+			if id == "" {
+				cleanupNew()
+				return core.Result{}, err
+			}
 		}
 	}
 	if reqMode != "" {
@@ -814,7 +824,7 @@ func (a *Adapter) openSession(ctx context.Context, id string, p map[string]any, 
 		}
 	}
 
-	if id == "" {
+	if id == "" || fellBackModel {
 		sess.mu.Lock()
 		emptyModel := sess.model == ""
 		sess.mu.Unlock()

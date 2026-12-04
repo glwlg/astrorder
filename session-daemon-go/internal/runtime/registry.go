@@ -5,8 +5,35 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
+	"time"
 )
+
+const defaultDisconnectDrainTimeout = 12 * time.Second
+
+func connScopeKey(kind, connectionID string) string {
+	return kind + "\x00" + connectionID
+}
+
+func requestConnectionID(request Request) string {
+	if request.Fields == nil {
+		return ""
+	}
+	if params, ok := request.Fields["params"].(map[string]any); ok {
+		if value, ok := params["connection_id"].(string); ok {
+			if trimmed := strings.TrimSpace(value); trimmed != "" {
+				return trimmed
+			}
+		}
+	}
+	if value, ok := request.Fields["connection_id"].(string); ok {
+		if trimmed := strings.TrimSpace(value); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
+}
 
 type Request struct {
 	AgentType string
@@ -69,27 +96,78 @@ type Registry struct {
 	// adapter read even when the identity fields are unchanged or all nil.
 	generations    map[string]uint64
 	nextGeneration uint64
-	opening        map[string]bool
-	inflight       int
-	operations     map[string]int
-	reloading      map[string]bool
-	draining       bool
+	opening                map[string]bool
+	inflight               int
+	operations             map[string]int
+	connOperations         map[string]int
+	unscopedOperations     map[string]int
+	reloading              map[string]bool
+	connReloading          map[string]bool
+	opDoneCh               chan struct{}
+	disconnectDrainTimeout time.Duration
+	draining               bool
 }
 
 func NewRegistry() *Registry {
 	return &Registry{
-		adapters:   map[string]Adapter{},
-		slots:      map[string]*adapterSlot{},
-		owners:     map[string]string{},
-		ownerSlots: map[string]*adapterSlot{},
-		retired:    map[*adapterSlot]bool{},
-		identities: map[string]SessionReadIdentity{},
-		states:     map[string]Result{},
-		generations: map[string]uint64{},
-		opening:    map[string]bool{},
-		operations: map[string]int{},
-		reloading:  map[string]bool{},
+		adapters:               map[string]Adapter{},
+		slots:                  map[string]*adapterSlot{},
+		owners:                 map[string]string{},
+		ownerSlots:             map[string]*adapterSlot{},
+		retired:                map[*adapterSlot]bool{},
+		identities:             map[string]SessionReadIdentity{},
+		states:                 map[string]Result{},
+		generations:            map[string]uint64{},
+		opening:                map[string]bool{},
+		operations:             map[string]int{},
+		connOperations:         map[string]int{},
+		unscopedOperations:     map[string]int{},
+		reloading:              map[string]bool{},
+		connReloading:          map[string]bool{},
+		opDoneCh:               make(chan struct{}),
+		disconnectDrainTimeout: defaultDisconnectDrainTimeout,
 	}
+}
+
+func (r *Registry) drainTimeout() time.Duration {
+	if r.disconnectDrainTimeout > 0 {
+		return r.disconnectDrainTimeout
+	}
+	return defaultDisconnectDrainTimeout
+}
+
+func (r *Registry) notifyOpDoneLocked() {
+	if r.opDoneCh != nil {
+		close(r.opDoneCh)
+		r.opDoneCh = make(chan struct{})
+	}
+}
+
+func (r *Registry) hasAnyConnReloadingLocked(kind string) bool {
+	prefix := kind + "\x00"
+	for key, active := range r.connReloading {
+		if active && strings.HasPrefix(key, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *Registry) isReloadingLocked(kind, connectionID string) bool {
+	if r.reloading[kind] {
+		return true
+	}
+	if connectionID != "" {
+		return r.connReloading[connScopeKey(kind, connectionID)]
+	}
+	return r.hasAnyConnReloadingLocked(kind)
+}
+
+func (r *Registry) hasBusyOperationsLocked(kind, connectionID string) bool {
+	if connectionID != "" {
+		return r.connOperations[connScopeKey(kind, connectionID)] > 0 || r.unscopedOperations[kind] > 0
+	}
+	return r.operations[kind] > 0
 }
 
 func (r *Registry) slotForSessionLocked(sessionID, kind string) *adapterSlot {
@@ -128,9 +206,12 @@ func (r *Registry) takeDrainableRetiredLocked(slot *adapterSlot) *adapterSlot {
 }
 
 func (r *Registry) releaseSlot(kind string, slot *adapterSlot) {
+	r.releaseSlotConn(kind, "", slot)
+}
+
+func (r *Registry) releaseSlotConn(kind, connectionID string, slot *adapterSlot) {
 	r.mu.Lock()
-	r.inflight--
-	r.operations[kind]--
+	r.releaseConnLocked(kind, connectionID)
 	var toClose *adapterSlot
 	if slot != nil {
 		slot.inflight--
@@ -274,19 +355,20 @@ func (r *Registry) OwnsAdapterSession(kind, id string) bool {
 }
 
 func (registry *Registry) Create(ctx context.Context, request Request) (Result, error) {
+	connID := requestConnectionID(request)
 	registry.mu.Lock()
 	slot := registry.slots[request.AgentType]
 	if slot == nil || slot.adapter == nil {
 		registry.mu.Unlock()
 		return Result{}, fmt.Errorf("runtime %q is not registered", request.AgentType)
 	}
-	if err := registry.reserveLocked(request.AgentType); err != nil {
+	if err := registry.reserveConnLocked(request.AgentType, connID); err != nil {
 		registry.mu.Unlock()
 		return Result{}, err
 	}
 	slot.inflight++
 	registry.mu.Unlock()
-	defer registry.releaseSlot(request.AgentType, slot)
+	defer registry.releaseSlotConn(request.AgentType, connID, slot)
 	result, err := slot.adapter.Create(ctx, request)
 	if err != nil {
 		return Result{}, err

@@ -10,8 +10,9 @@ import (
 
 const (
 	// PluginID is the built-in workspace plugin toggle key controlling Learning Radar.
-	PluginID             = "workspace-learning-radar"
-	defaultSchedulerTick = 30 * time.Second
+	PluginID                       = "workspace-learning-radar"
+	defaultSchedulerTick           = 30 * time.Second
+	defaultSchedulerFailureBackoff = 15 * time.Minute
 )
 
 func (s *Service) isPluginEnabled(ctx context.Context) bool {
@@ -35,6 +36,7 @@ func (s *Service) WakeScheduler() {
 	if s == nil || s.wakeCh == nil {
 		return
 	}
+	s.lastFailedAt.Store(0)
 	select {
 	case s.wakeCh <- struct{}{}:
 	default:
@@ -88,6 +90,11 @@ func (s *Service) tick(ctx context.Context) {
 	if running, _ := s.repo.HasRunningRun(ctx); running != nil {
 		return
 	}
+	if lastFail := s.lastFailedAt.Load(); lastFail > 0 {
+		if s.now().UTC().Sub(time.Unix(0, lastFail)) < defaultSchedulerFailureBackoff {
+			return
+		}
+	}
 
 	// Prevent concurrent overlapping scheduler dispatches.
 	if !s.dispatching.CompareAndSwap(false, true) {
@@ -103,8 +110,11 @@ func (s *Service) tick(ctx context.Context) {
 			Trigger:      "scheduled",
 		})
 		if dispatchErr != nil {
+			s.lastFailedAt.Store(s.now().UTC().UnixNano())
 			s.logger.Warn("scheduled learning radar scan failed", "error", dispatchErr)
+			return
 		}
+		s.lastFailedAt.Store(0)
 	}()
 }
 

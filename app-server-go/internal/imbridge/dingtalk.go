@@ -85,7 +85,7 @@ func newDingTalkClient(apiBase, oapiBase, clientID, clientSecret, robotCode stri
 	}
 	cl := httpClient
 	if cl == nil {
-		cl = &http.Client{Timeout: 30 * time.Second}
+		cl = &http.Client{Timeout: 2 * time.Minute}
 	}
 	return &DingTalkClient{
 		APIBaseURL:   api,
@@ -412,7 +412,7 @@ func (c *DingTalkClient) DownloadRobotFile(ctx context.Context, robotCode, downl
 	if fileResp.StatusCode < 200 || fileResp.StatusCode >= 300 {
 		return nil, "", fmt.Errorf("dingtalk file fetch HTTP %d", fileResp.StatusCode)
 	}
-	data, err := io.ReadAll(io.LimitReader(fileResp.Body, maxMediaBytes))
+	data, err := io.ReadAll(io.LimitReader(fileResp.Body, int64(maxFileBytes)))
 	if err != nil {
 		return nil, "", err
 	}
@@ -585,6 +585,11 @@ func (c *DingTalkClient) SendImage(ctx context.Context, target, fileName string,
 	return c.sendRobotMessage(ctx, target, "sampleImageMsg", map[string]string{
 		"photoURL": mediaID,
 	})
+}
+
+// SendVideo delivers a video file via DingTalk sampleFile (avoids thumbnail metadata requirements).
+func (c *DingTalkClient) SendVideo(ctx context.Context, target, fileName string, videoBytes []byte, caption string) error {
+	return c.SendFile(ctx, target, fileName, videoBytes, caption)
 }
 
 // SendFile uploads fileBytes via /media/upload and sends a DingTalk sampleFile message.

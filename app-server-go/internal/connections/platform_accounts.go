@@ -540,14 +540,43 @@ func (h *Handler) handlePlatformAccounts(w http.ResponseWriter, r *http.Request,
 					return
 				}
 			}
-			opID := fmt.Sprintf("acct-switch-disconnect-%s-%s-%d", platform, envID, time.Now().UnixNano())
-			resp, discErr := h.client.Runtime.DisconnectRuntime(ctx, &sessiondv1.DisconnectRuntimeRequest{
-				Meta:          canonicalMeta(opID),
-				Target:        runtimeTarget(platform, connPtr, sshConn),
-				ConfirmActive: postBody.ConfirmActive,
-			})
-			if err := h.disconnectReceipt(resp, discErr); err != nil {
-				writeError(w, http.StatusConflict, "disconnect_refused", err.Error())
+			deadline := time.Now().Add(agySwitchBusyRetryTimeout)
+			var disconnectErr error
+			for {
+				opID := fmt.Sprintf("acct-switch-disconnect-%s-%s-%d", platform, envID, time.Now().UnixNano())
+				resp, discErr := h.client.Runtime.DisconnectRuntime(ctx, &sessiondv1.DisconnectRuntimeRequest{
+					Meta:          canonicalMeta(opID),
+					Target:        runtimeTarget(platform, connPtr, sshConn),
+					ConfirmActive: postBody.ConfirmActive,
+				})
+				disconnectErr = h.disconnectReceipt(resp, discErr)
+				if disconnectErr == nil || !isRuntimeBusyError(disconnectErr) || time.Now().After(deadline) {
+					break
+				}
+				wait := agySwitchBusyRetryInterval
+				if rem := time.Until(deadline); rem < wait {
+					wait = rem
+				}
+				if wait <= 0 {
+					break
+				}
+				timer := time.NewTimer(wait)
+				select {
+				case <-ctx.Done():
+					timer.Stop()
+					disconnectErr = ctx.Err()
+				case <-timer.C:
+				}
+				if ctx.Err() != nil {
+					break
+				}
+			}
+			if disconnectErr != nil {
+				msg := disconnectErr.Error()
+				if isRuntimeBusyError(disconnectErr) {
+					msg = fmt.Sprintf("%s 运行时当前仍有后台请求未结束（runtime activity is not confirmed idle），请稍后重试；若反复出现，请在系统托盘更新或重启小内核后再切换", spec.label)
+				}
+				writeError(w, http.StatusConflict, "disconnect_refused", msg)
 				return
 			}
 		}

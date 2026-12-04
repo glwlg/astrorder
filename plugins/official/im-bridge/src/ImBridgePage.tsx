@@ -16,6 +16,7 @@ import {
   WeChatIcon,
 } from './icons'
 import type {
+  BotOption,
   BridgeSettings,
   ChannelId,
   ChannelRuntimeStatus,
@@ -189,15 +190,18 @@ function SecretInput({
 }
 
 const QUICK_COMMANDS = [
-  { cmd: '/sessions', desc: '列出会话并锁定编号' },
-  { cmd: '/use 1', desc: '切换当前绑定会话' },
-  { cmd: '/status', desc: '查看运行状态与队列' },
+  { cmd: '/new', desc: '在当前 Bot 下开启新会话' },
+  { cmd: '/bots', desc: '列出可用 Bot 并锁定编号' },
+  { cmd: '/bind 1', desc: '绑定聊天到指定 Bot' },
+  { cmd: '/status', desc: '查看当前 Bot 与活跃会话' },
+  { cmd: '/sessions', desc: '查看并切换历史会话' },
   { cmd: '/get ', desc: '取回图片或工作区文件' },
 ]
 
 export function ImBridgePage({ api, embedded = false }: ImBridgePageProps) {
   const uid = useId()
   const [overview, setOverview] = useState<OverviewResponse | null>(null)
+  const [bots, setBots] = useState<BotOption[]>([])
   const [sessions, setSessions] = useState<SessionOption[]>([])
   const [loading, setLoading] = useState(true)
   const [busyKey, setBusyKey] = useState<string | null>(null)
@@ -241,7 +245,9 @@ export function ImBridgePage({ api, embedded = false }: ImBridgePageProps) {
 
   // Routing & Alert settings
   const [defaultPushChannel, setDefaultPushChannel] = useState('')
+  const [defaultBotId, setDefaultBotId] = useState('')
   const [defaultSessionKey, setDefaultSessionKey] = useState('')
+  const [showLegacyDefaultSession, setShowLegacyDefaultSession] = useState(false)
   const [autoForwardImages, setAutoForwardImages] = useState(true)
   const [notificationsEnabled, setNotificationsEnabled] = useState(true)
   const [forwardApprovals, setForwardApprovals] = useState(true)
@@ -264,6 +270,8 @@ export function ImBridgePage({ api, embedded = false }: ImBridgePageProps) {
   // New binding form
   const [bindChannel, setBindChannel] = useState<string>('wechat')
   const [bindTarget, setBindTarget] = useState('')
+  const [bindMode, setBindMode] = useState<'bot' | 'session'>('bot')
+  const [bindBotId, setBindBotId] = useState('')
   const [bindSessionKey, setBindSessionKey] = useState('')
 
   const hydrateForms = useCallback((ov: OverviewResponse) => {
@@ -294,7 +302,11 @@ export function ImBridgePage({ api, embedded = false }: ImBridgePageProps) {
     setTgAllowed((ov.config.telegram.allowed_chat_ids || []).join(', '))
 
     setDefaultPushChannel(ov.config.settings.default_push_channel || '')
+    setDefaultBotId(ov.config.settings.default_bot_id || '')
     setDefaultSessionKey(ov.config.settings.default_session_key || '')
+    if (ov.config.settings.default_session_key && !ov.config.settings.default_bot_id) {
+      setShowLegacyDefaultSession(true)
+    }
     setAutoForwardImages(ov.config.settings.auto_forward_images !== false)
     setNotificationsEnabled(ov.config.settings.notifications?.enabled !== false)
     setForwardApprovals(Boolean(ov.config.settings.notifications?.forward_approvals))
@@ -314,8 +326,13 @@ export function ImBridgePage({ api, embedded = false }: ImBridgePageProps) {
       if (!silent) setLoading(true)
       setErrorText(null)
       try {
-        const [ov, sess] = await Promise.all([api.getOverview(), api.listSessions().catch(() => [])])
+        const [ov, botList, sess] = await Promise.all([
+          api.getOverview(),
+          api.listBots().catch(() => []),
+          api.listSessions().catch(() => []),
+        ])
         hydrateForms(ov)
+        setBots(botList)
         setSessions(sess)
       } catch (err) {
         setErrorText(err instanceof Error ? err.message : String(err))
@@ -367,6 +384,18 @@ export function ImBridgePage({ api, embedded = false }: ImBridgePageProps) {
   const connectedCount = useMemo(
     () => (overview?.channels || []).filter((c) => c.state === 'connected').length,
     [overview],
+  )
+
+  const botSelectData = useMemo(
+    () =>
+      bots.map((b) => {
+        const wsName = (b.workspace || '').replace(/\\/g, '/').replace(/\/+$/, '').split('/').pop()
+        return {
+          value: b.id,
+          label: wsName ? `${b.name} (${wsName})` : b.name,
+        }
+      }),
+    [bots],
   )
 
   const sessionSelectData = useMemo(
@@ -485,6 +514,7 @@ export function ImBridgePage({ api, embedded = false }: ImBridgePageProps) {
     runAction('settings-save', async () => {
       const next: BridgeSettings = {
         default_push_channel: defaultPushChannel,
+        default_bot_id: defaultBotId,
         default_session_key: defaultSessionKey,
         auto_forward_images: autoForwardImages,
         notifications: {
@@ -505,6 +535,7 @@ export function ImBridgePage({ api, embedded = false }: ImBridgePageProps) {
       const base = overview?.config.settings
       const next: BridgeSettings = {
         default_push_channel: base?.default_push_channel ?? defaultPushChannel,
+        default_bot_id: base?.default_bot_id ?? defaultBotId,
         default_session_key: base?.default_session_key ?? defaultSessionKey,
         auto_forward_images: base?.auto_forward_images ?? autoForwardImages,
         notifications: {
@@ -528,14 +559,52 @@ export function ImBridgePage({ api, embedded = false }: ImBridgePageProps) {
 
   const handleAddBinding = () =>
     runAction('bind-add', async () => {
-      if (!bindTarget.trim() || !bindSessionKey) {
-        throw new Error('请填写聊天目标 ID 并选择星序会话')
+      if (!bindTarget.trim()) {
+        throw new Error('请填写聊天 / 用户 ID（可从下方已识别目标一键填入）')
       }
-      await api.upsertBinding(bindChannel, bindTarget.trim(), bindSessionKey)
+      if (bindMode === 'bot') {
+        if (!bindBotId) {
+          throw new Error('请选择要绑定的目标 Bot（项目）')
+        }
+        await api.upsertBinding({
+          channel: bindChannel,
+          target_id: bindTarget.trim(),
+          bot_id: bindBotId,
+        })
+        setBindTarget('')
+        await reload(true)
+        notifyBindingsChanged()
+        notifications.show({
+          color: 'teal',
+          title: 'Bot 绑定已保存',
+          message: '后续消息将自动在该 Bot 下创建会话，可随时发 /new 开启新会话',
+        })
+        return
+      }
+      if (!bindSessionKey) {
+        throw new Error('请选择要绑定的星序会话')
+      }
+      await api.upsertBinding({
+        channel: bindChannel,
+        target_id: bindTarget.trim(),
+        session_key: bindSessionKey,
+      })
       setBindTarget('')
       await reload(true)
       notifyBindingsChanged()
       notifications.show({ color: 'teal', title: '会话绑定已保存', message: '后续消息将直接路由至该会话' })
+    })
+
+  const handleResetBindingSession = (key: string, label: string) =>
+    runAction(`bind-reset-${key}`, async () => {
+      await api.resetBindingSession(key)
+      await reload(true)
+      notifyBindingsChanged()
+      notifications.show({
+        color: 'teal',
+        title: '已切换为新会话模式',
+        message: `「${label}」下一条消息将自动开启全新会话`,
+      })
     })
 
   const handleDeleteBinding = (key: string) =>
@@ -1637,12 +1706,12 @@ export function ImBridgePage({ api, embedded = false }: ImBridgePageProps) {
                     </div>
                   </section>
 
-                  {/* Card A: Active Session Bindings & Quick Commands */}
+                  {/* Card A: Active Bot / Session Bindings & Quick Commands */}
                   <section className="imb-card imb-card--compact">
                     <div className="imb-card-header">
                       <div className="imb-card-header-left">
                         <span className="imb-accent-bar" aria-hidden="true" />
-                        <h3 className="imb-card-title imb-card-title--sm">当前会话绑定</h3>
+                        <h3 className="imb-card-title imb-card-title--sm">当前通道绑定</h3>
                       </div>
                       <button type="button" className="imb-link-btn" onClick={() => setActiveTab('routing')}>
                         管理全部 →
@@ -1651,8 +1720,9 @@ export function ImBridgePage({ api, embedded = false }: ImBridgePageProps) {
 
                     {bindings.length === 0 ? (
                       <div className="imb-empty-note">
-                        暂无固定绑定。在微信 / 钉钉 / Telegram 中发送 <span className="imb-cli-code">/sessions</span> 和{' '}
-                        <span className="imb-cli-code">/use 1</span> 即可直接锁定会话。
+                        暂无固定绑定。在微信 / 钉钉 / Telegram 中发送 <span className="imb-cli-code">/bots</span> 和{' '}
+                        <span className="imb-cli-code">/bind 1</span> 即可绑定 Bot（项目），之后随时发{' '}
+                        <span className="imb-cli-code">/new</span> 开启新会话。
                       </div>
                     ) : (
                       bindings.slice(0, 3).map((b) => (
@@ -1665,12 +1735,30 @@ export function ImBridgePage({ api, embedded = false }: ImBridgePageProps) {
                               </span>
                             </div>
                           </div>
-                          <div className="imb-binding-session">
-                            <span className="imb-binding-arrow">→</span>
-                            <span className="imb-binding-session-name" title={b.session_title || b.session_key}>
-                              {b.session_title || b.session_key}
-                            </span>
-                          </div>
+                          {b.bot_id ? (
+                            <>
+                              <div className="imb-binding-session">
+                                <span className="imb-binding-arrow">→</span>
+                                <span className="imb-kind-badge imb-kind-badge--bot">Bot</span>
+                                <span className="imb-binding-session-name" title={b.bot_workspace || b.bot_name || b.bot_id}>
+                                  {b.bot_name || b.bot_slug || b.bot_id}
+                                </span>
+                              </div>
+                              <div className="imb-binding-sub">
+                                {b.session_key
+                                  ? `活跃会话：${b.session_title || b.session_key}`
+                                  : '待新建会话（下条消息自动创建 · 支持 /new）'}
+                              </div>
+                            </>
+                          ) : (
+                            <div className="imb-binding-session">
+                              <span className="imb-binding-arrow">→</span>
+                              <span className="imb-kind-badge">会话</span>
+                              <span className="imb-binding-session-name" title={b.session_title || b.session_key}>
+                                {b.session_title || b.session_key}
+                              </span>
+                            </div>
+                          )}
                         </div>
                       ))
                     )}
@@ -1764,7 +1852,7 @@ export function ImBridgePage({ api, embedded = false }: ImBridgePageProps) {
                     <span className="imb-accent-bar" aria-hidden="true" />
                     <div>
                       <h2 className="imb-card-title">默认路由与主动提醒策略</h2>
-                      <p className="imb-card-desc">在 IM 中直接发消息即可与星序会话双向对话（支持 /sessions 与 /use 切换）</p>
+                      <p className="imb-card-desc">推荐直接绑定默认 Bot（项目），在 IM 中随时发送 /new 开启独立新会话</p>
                     </div>
                   </div>
                 </div>
@@ -1793,20 +1881,56 @@ export function ImBridgePage({ api, embedded = false }: ImBridgePageProps) {
 
                   <div className="imb-setting-row imb-setting-row--field">
                     <div className="imb-setting-copy">
-                      <span className="imb-setting-label">默认接收会话</span>
-                      <span className="imb-setting-hint">未单独绑定聊天窗口时的兜底路由目标，可留空</span>
+                      <span className="imb-setting-label">默认接收 Bot（推荐）</span>
+                      <span className="imb-setting-hint">
+                        未单独绑定聊天窗口时的默认 Bot（项目）；首条消息自动创建新会话，支持随时 /new 开新会话
+                      </span>
                     </div>
                     <div className="imb-setting-control">
                       <Select
                         size="xs"
-                        placeholder="留空则由用户在聊天内 /sessions 选择"
+                        placeholder={bots.length > 0 ? '选择默认 Bot（留空由聊天内 /bots 选择）' : '暂无已创建的 Bot'}
                         clearable
                         searchable
-                        value={defaultSessionKey || null}
-                        onChange={(v) => setDefaultSessionKey(v || '')}
-                        data={sessionSelectData}
+                        value={defaultBotId || null}
+                        onChange={(v) => {
+                          setDefaultBotId(v || '')
+                          if (v) setDefaultSessionKey('')
+                        }}
+                        data={botSelectData}
                       />
                     </div>
+                  </div>
+
+                  <div>
+                    <button
+                      type="button"
+                      className="imb-disclosure-btn"
+                      aria-expanded={showLegacyDefaultSession}
+                      onClick={() => setShowLegacyDefaultSession((v) => !v)}
+                    >
+                      <span className="imb-disclosure-left">
+                        <ChevronRightIcon size={14} className={`imb-chevron${showLegacyDefaultSession ? ' is-open' : ''}`} />
+                        <span>兼容模式：兜底固定会话（未选默认 Bot 时生效）</span>
+                      </span>
+                      {defaultSessionKey && <span className="imb-pill imb-pill--mono">已设</span>}
+                    </button>
+                    {showLegacyDefaultSession && (
+                      <div className="imb-disclosure-body">
+                        <div className="imb-field-block">
+                          <span className="imb-field-label">默认接收会话（旧模式兜底）</span>
+                          <Select
+                            size="xs"
+                            placeholder="留空即可（推荐改用上方默认 Bot）"
+                            clearable
+                            searchable
+                            value={defaultSessionKey || null}
+                            onChange={(v) => setDefaultSessionKey(v || '')}
+                            data={sessionSelectData}
+                          />
+                        </div>
+                      </div>
+                    )}
                   </div>
 
                   <div className="imb-setting-row">
@@ -1917,14 +2041,14 @@ export function ImBridgePage({ api, embedded = false }: ImBridgePageProps) {
                 </div>
               </section>
 
-              {/* Right: Chat <-> Session Bindings */}
+              {/* Right: Chat <-> Bot (Project) Bindings */}
               <section className="imb-card">
                 <div className="imb-card-header">
                   <div className="imb-card-header-left">
                     <span className="imb-accent-bar imb-accent-bar--sage" aria-hidden="true" />
                     <div>
-                      <h2 className="imb-card-title">IM 聊天 ↔ 星序会话绑定</h2>
-                      <p className="imb-card-desc">为不同聊天窗口固定绑定特定项目会话</p>
+                      <h2 className="imb-card-title">IM 聊天 ↔ Bot（项目）绑定</h2>
+                      <p className="imb-card-desc">为不同聊天窗口绑定指定 Bot，在通道内随时发 /new 开启全新会话</p>
                     </div>
                   </div>
                   <span className="imb-pill imb-pill--mono">{bindings.length} 条</span>
@@ -1959,17 +2083,57 @@ export function ImBridgePage({ api, embedded = false }: ImBridgePageProps) {
                       />
                     </div>
                   </div>
+
+                  <fieldset className="imb-bind-mode-fieldset">
+                    <legend className="imb-field-label">绑定方式</legend>
+                    <div className="imb-bind-mode-radios">
+                      <label className={`imb-radio-pill${bindMode === 'bot' ? ' is-selected' : ''}`}>
+                        <input
+                          type="radio"
+                          name={`${uid}-bind-mode`}
+                          value="bot"
+                          checked={bindMode === 'bot'}
+                          onChange={() => setBindMode('bot')}
+                        />
+                        <span>绑定 Bot（推荐 · 支持 /new）</span>
+                      </label>
+                      <label className={`imb-radio-pill${bindMode === 'session' ? ' is-selected' : ''}`}>
+                        <input
+                          type="radio"
+                          name={`${uid}-bind-mode`}
+                          value="session"
+                          checked={bindMode === 'session'}
+                          onChange={() => setBindMode('session')}
+                        />
+                        <span>固定单个会话（旧模式）</span>
+                      </label>
+                    </div>
+                  </fieldset>
+
                   <div className="imb-bind-form-foot">
                     <div className="imb-field-block">
-                      <span className="imb-field-label">绑定目标会话</span>
-                      <Select
-                        size="xs"
-                        placeholder="搜索并选择星序会话"
-                        searchable
-                        value={bindSessionKey || null}
-                        onChange={(v) => setBindSessionKey(v || '')}
-                        data={sessionSelectData}
-                      />
+                      <span className="imb-field-label">
+                        {bindMode === 'bot' ? '绑定目标 Bot（项目）' : '绑定目标会话'}
+                      </span>
+                      {bindMode === 'bot' ? (
+                        <Select
+                          size="xs"
+                          placeholder={bots.length > 0 ? '搜索并选择星序 Bot' : '请先在 Bot 页面创建一个 Bot'}
+                          searchable
+                          value={bindBotId || null}
+                          onChange={(v) => setBindBotId(v || '')}
+                          data={botSelectData}
+                        />
+                      ) : (
+                        <Select
+                          size="xs"
+                          placeholder="搜索并选择星序会话"
+                          searchable
+                          value={bindSessionKey || null}
+                          onChange={(v) => setBindSessionKey(v || '')}
+                          data={sessionSelectData}
+                        />
+                      )}
                     </div>
                     <button
                       type="button"
@@ -1985,35 +2149,71 @@ export function ImBridgePage({ api, embedded = false }: ImBridgePageProps) {
 
                 {bindings.length === 0 ? (
                   <div className="imb-empty-note">
-                    暂无独立绑定。也可直接在微信 / 钉钉 / Telegram 发送 <span className="imb-cli-code">/sessions</span> 和{' '}
-                    <span className="imb-cli-code">/use 1</span> 快速绑定。
+                    暂无独立绑定。也可直接在微信 / 钉钉 / Telegram 发送 <span className="imb-cli-code">/bots</span> 和{' '}
+                    <span className="imb-cli-code">/bind 1</span> 绑定 Bot，之后随时发 <span className="imb-cli-code">/new</span>{' '}
+                    开启新会话。
                   </div>
                 ) : (
                   <div style={{ marginTop: 14 }}>
-                    {bindings.map((b) => (
-                      <div key={b.key} className="imb-binding-tile">
-                        <div className="imb-binding-top">
-                          <div className="imb-binding-target">
-                            <span className={channelTagClass(b.channel)}>{channelName(b.channel)}</span>
-                            <span className="imb-binding-id" title={b.target_id}>
-                              {b.target_id}
-                            </span>
+                    {bindings.map((b) => {
+                      const botDisplay = b.bot_name || b.bot_slug || b.bot_id || ''
+                      return (
+                        <div key={b.key} className="imb-binding-tile">
+                          <div className="imb-binding-top">
+                            <div className="imb-binding-target">
+                              <span className={channelTagClass(b.channel)}>{channelName(b.channel)}</span>
+                              <span className="imb-binding-id" title={b.target_id}>
+                                {b.target_id}
+                              </span>
+                            </div>
+                            <div className="imb-binding-actions">
+                              {b.bot_id && b.session_key && (
+                                <button
+                                  type="button"
+                                  className="imb-btn imb-btn--keycap imb-btn--sm"
+                                  aria-label={`开启新会话 ${botDisplay} (${b.target_id})`}
+                                  disabled={busyKey === `bind-reset-${b.key}`}
+                                  onClick={() => void handleResetBindingSession(b.key, botDisplay)}
+                                >
+                                  开启新会话
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                className="imb-btn imb-btn--danger-ghost imb-btn--sm"
+                                aria-label={`解绑 ${channelName(b.channel)} ${b.target_id}`}
+                                disabled={busyKey === `bind-del-${b.key}`}
+                                onClick={() => void handleDeleteBinding(b.key)}
+                              >
+                                解绑
+                              </button>
+                            </div>
                           </div>
-                          <button
-                            type="button"
-                            className="imb-btn imb-btn--danger-ghost imb-btn--sm"
-                            disabled={busyKey === `bind-del-${b.key}`}
-                            onClick={() => void handleDeleteBinding(b.key)}
-                          >
-                            解绑
-                          </button>
+                          {b.bot_id ? (
+                            <>
+                              <div className="imb-binding-session">
+                                <span className="imb-binding-arrow">→</span>
+                                <span className="imb-kind-badge imb-kind-badge--bot">Bot</span>
+                                <span className="imb-binding-session-name" title={b.bot_workspace || botDisplay}>
+                                  {botDisplay}
+                                </span>
+                              </div>
+                              <div className="imb-binding-sub">
+                                {b.session_key
+                                  ? `当前活跃会话：${b.session_title || b.session_key}`
+                                  : '新会话就绪：下条消息将自动创建干净会话（也支持通道内 /new）'}
+                              </div>
+                            </>
+                          ) : (
+                            <div className="imb-binding-session">
+                              <span className="imb-binding-arrow">→</span>
+                              <span className="imb-kind-badge">会话</span>
+                              <span className="imb-binding-session-name">{b.session_title || b.session_key}</span>
+                            </div>
+                          )}
                         </div>
-                        <div className="imb-binding-session">
-                          <span className="imb-binding-arrow">→</span>
-                          <span className="imb-binding-session-name">{b.session_title || b.session_key}</span>
-                        </div>
-                      </div>
-                    ))}
+                      )
+                    })}
                   </div>
                 )}
 

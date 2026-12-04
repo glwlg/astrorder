@@ -72,11 +72,18 @@ export function MobileAccountsPanel({
 
   async function openAction(account?: typeof rows[number]) {
     const latest = await targetState.refetch({ cancelRefetch: false })
+    if (account) {
+      const active = !latest.isError && latest.data ? latest.data.current_account_id : undefined
+      setDialog({
+        platform,
+        environment,
+        prompt: { kind: 'switch', account: { ...account, current: active !== undefined ? active === account.id : account.current } },
+      })
+      return
+    }
     if (latest.isError || !latest.data) return
     const active = latest.data.current_account_id
-    if (account) {
-      setDialog({ platform, environment, prompt: { kind: 'switch', account: { ...account, current: active === account.id } } })
-    } else if (active) {
+    if (active) {
       setDialog({ platform, environment, prompt: { kind: 'save', name: rows.find(row => row.id === active && active !== 'current')?.name ?? '' } })
     } else {
       notifications.show({ message: meta.notLoggedInHint })

@@ -28,30 +28,45 @@ astrorder-agent ext call im-bridge send_image \
   --param channel=wechat
 ```
 
-### 3. Push Any File (PDF, ZIP, Video, Report, Log, Build Artifact)
+### 3. Push Any Video (MP4 / MOV — Auto-Fallback to File Above 20 MiB)
+```bash
+astrorder-agent ext call im-bridge send_video \
+  --param file_path="path/to/video.mp4" \
+  --param caption="视频说明（可选）" \
+  --param channel=wechat
+```
+> **Large Video Rule:** Compact MP4 videos (`<= 20 MiB`) are sent as native playable videos. Videos **larger than 20 MiB (up to 100 MiB)** are **automatically sent as file attachments** by `im-bridge` — **do NOT compress or re-encode videos just to squeeze them under 20 MiB**.
+
+### 4. Push Any File (PDF, ZIP, Video, Report, Log, Build Artifact — up to 100 MiB)
 ```bash
 astrorder-agent ext call im-bridge send_file \
   --param file_path="dist/report.pdf" \
   --param caption="附件说明（可选）"
 ```
 
-### 4. Push Text / Markdown Notification
+### 5. Push Text / Markdown Notification
 ```bash
 astrorder-agent ext call im-bridge send_text \
   --param text="任务已完成"
 ```
 
-### 5. Render a URL/Text as a QR Code Image and Push (Optional)
+### 6. Render a URL/Text as a QR Code Image and Push (Optional)
 ```bash
 astrorder-agent ext call im-bridge send_qr \
   --param content="https://example.com/..." \
   --param caption="扫码链接说明"
 ```
 
-### 6. List Known IM Recipients & Bound Chats
+### 7. List Known IM Recipients & Bound Chats
 ```bash
 astrorder-agent ext call im-bridge list_targets
 ```
+
+## Channel ↔ Bot Binding & `/new` Slash Command
+IM chats (WeChat / DingTalk / Telegram) bind directly to a **Specialist Bot (project workspace)**:
+- `/bots` + `/bind <index|name>` binds the IM chat to a Bot.
+- `/new` (or `/new <task>`) starts a brand-new clean session under the bound Bot instead of staying in one growing conversation.
+- `/sessions` lists that Bot's recent sessions and `/use <index>` switches back to an earlier session if needed.
 
 ## WeChat `context_token` Note
 WeChat iLink Bot requires a recent inbound message `context_token` from the user. If a push returns `queued: true` with `needs_wechat_ping: true`, let the user know they can send any short message to the bot in WeChat and Astrorder will automatically flush the queued image/file right away.

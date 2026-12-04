@@ -13,22 +13,49 @@ type ConfigReloader interface{ ReloadConfig(context.Context) error }
 // reserveLocked gates starts/commands against per-runtime maintenance. Metadata
 // locks are never held while the native reload callback performs IO.
 func (r *Registry) reserveLocked(kind string) error {
-	if r.draining || r.reloading[kind] {
+	return r.reserveConnLocked(kind, "")
+}
+
+func (r *Registry) reserveConnLocked(kind, connectionID string) error {
+	if r.draining || r.isReloadingLocked(kind, connectionID) {
 		return ErrRuntimeBusy
 	}
 	r.inflight++
 	r.operations[kind]++
+	if connectionID != "" {
+		r.connOperations[connScopeKey(kind, connectionID)]++
+	} else {
+		r.unscopedOperations[kind]++
+	}
 	return nil
 }
-func (r *Registry) release(kind string) {
-	r.mu.Lock()
+
+func (r *Registry) releaseConnLocked(kind, connectionID string) {
 	r.inflight--
 	r.operations[kind]--
+	if connectionID != "" {
+		key := connScopeKey(kind, connectionID)
+		r.connOperations[key]--
+		if r.connOperations[key] <= 0 {
+			delete(r.connOperations, key)
+		}
+	} else {
+		r.unscopedOperations[kind]--
+		if r.unscopedOperations[kind] <= 0 {
+			delete(r.unscopedOperations, kind)
+		}
+	}
+	r.notifyOpDoneLocked()
+}
+
+func (r *Registry) release(kind string) {
+	r.mu.Lock()
+	r.releaseConnLocked(kind, "")
 	r.mu.Unlock()
 }
 func (r *Registry) BusyFor(kind string) bool {
 	r.mu.RLock()
-	busy := r.operations[kind] > 0 || r.reloading[kind]
+	busy := r.operations[kind] > 0 || r.reloading[kind] || r.hasAnyConnReloadingLocked(kind)
 	owners := map[string]bool{}
 	for id, owner := range r.owners {
 		if owner == kind {
@@ -63,7 +90,7 @@ func (r *Registry) ReloadConfig(ctx context.Context, kind string) error {
 		r.mu.Unlock()
 		return fmt.Errorf("runtime %q has no native config reloader", kind)
 	}
-	if r.draining || r.operations[kind] > 0 || r.reloading[kind] {
+	if r.draining || r.operations[kind] > 0 || r.reloading[kind] || r.hasAnyConnReloadingLocked(kind) {
 		r.mu.Unlock()
 		return ErrRuntimeBusy
 	}

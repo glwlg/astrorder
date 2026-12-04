@@ -568,6 +568,9 @@ func NewHandlerChecked(options Options) (http.Handler, error) {
 				if req.Caller != nil {
 					payload["caller"] = req.Caller
 				}
+				if len(req.AttachmentIDs) > 0 {
+					payload["attachment_ids"] = req.AttachmentIDs
+				}
 				res, err := sp.SpawnForBot(ctx, payload)
 				if err != nil {
 					return nil, err

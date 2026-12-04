@@ -49,6 +49,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useShallow } from 'zustand/react/shallow'
 import {
   api,
+  type BotAgentConfig,
   type BotApprovalMode,
   type BotPreset,
   type BotSummary,
@@ -63,6 +64,12 @@ import { setProjectOfficeMode } from '../office/officeWorkspaceMode'
 import { artifactViewerRegistry } from '../sidecar/registry'
 import { resolveArtifactFromPath } from '../sidecar/resolver'
 import { useSidecarStore } from '../sidecar/sidecarStore'
+import { BotAgentConfigsEditor } from './BotAgentConfigsEditor'
+import {
+  buildDispatchAgentLabels,
+  extractDefaultBotAgentConfig,
+  normalizeBotAgentConfigs,
+} from './botAgentConfigs'
 import { BotCreateModal, type BotModalMode } from './BotCreateModal'
 import { BotDeliverablesCard } from './BotDeliverablesCard'
 import { BotSecretBindingsSection } from './BotSecretBindingsSection'
@@ -82,6 +89,7 @@ import {
   BOT_APPROVAL_MODE_OPTIONS,
   effortOptionsForBotSelection,
   formatBotModelSummary,
+  isAntigravityAgentKind,
   normalizeBotApprovalMode,
   resolveBotModelSelection,
   splitBotModelSelection,
@@ -269,6 +277,7 @@ export function BotsPage() {
   const [handoffContext, setHandoffContext] = useState<HandoffBotIntent | null>(null)
   const [notifyCallerOnDispatch, setNotifyCallerOnDispatch] = useState(true)
   const [overrideApprovalMode, setOverrideApprovalMode] = useState<'' | BotApprovalMode>('')
+  const [dispatchAgentId, setDispatchAgentId] = useState('')
   const [overrideModelKey, setOverrideModelKey] = useState('')
   const [overrideEffort, setOverrideEffort] = useState('')
   const [savingPresetOpen, setSavingPresetOpen] = useState(false)
@@ -300,9 +309,7 @@ export function BotsPage() {
   const [cfgIcon, setCfgIcon] = useState('robot')
   const [cfgWorkspace, setCfgWorkspace] = useState('')
   const [cfgConn, setCfgConn] = useState('')
-  const [cfgAgentId, setCfgAgentId] = useState('')
-  const [cfgModelKey, setCfgModelKey] = useState('')
-  const [cfgEffort, setCfgEffort] = useState('')
+  const [cfgAgentConfigs, setCfgAgentConfigs] = useState<BotAgentConfig[]>([])
   const [cfgApprovalMode, setCfgApprovalMode] = useState<BotApprovalMode>('full_access')
   const [cfgNotifyCaller, setCfgNotifyCaller] = useState(true)
   const [cfgPresets, setCfgPresets] = useState<BotPreset[]>([])
@@ -314,7 +321,6 @@ export function BotsPage() {
   const [cfgSaving, setCfgSaving] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [deleting, setDeleting] = useState(false)
-  const cfgModelDirtyRef = useRef(false)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const promptTextareaRef = useRef<HTMLTextAreaElement | null>(null)
   const pendingHandoffSourceRef = useRef<string | null>(null)
@@ -420,10 +426,21 @@ export function BotsPage() {
     [bots, selectedBot],
   )
 
-  const cfgEffectiveAgentId = cfgAgentId || selectedBot?.default_agent_id || ''
-  const settingsModelCatalog = useBotModelCatalog(
-    cfgEffectiveAgentId,
-    agentsMap[cfgEffectiveAgentId],
+  const configuredAgents = useMemo(
+    () => (selectedBot ? normalizeBotAgentConfigs(selectedBot) : []),
+    [selectedBot],
+  )
+  const effectiveDispatchAgentId = dispatchAgentId || selectedBot?.default_agent_id || ''
+  const activeDispatchAgentConfig = useMemo(
+    () =>
+      configuredAgents.find((a) => a.agent_id === effectiveDispatchAgentId) ||
+      configuredAgents[0] ||
+      null,
+    [configuredAgents, effectiveDispatchAgentId],
+  )
+  const dispatchModelCatalog = useBotModelCatalog(
+    effectiveDispatchAgentId,
+    effectiveDispatchAgentId ? agentsMap[effectiveDispatchAgentId] : undefined,
     allSessions,
     Boolean(selectedBot),
   )
@@ -432,6 +449,46 @@ export function BotsPage() {
     selectedBot ? agentsMap[selectedBot.default_agent_id] : undefined,
     allSessions,
     Boolean(selectedBot),
+  )
+  const configuredDispatchSplit = useMemo(
+    () =>
+      splitBotModelSelection(
+        dispatchModelCatalog.groups,
+        dispatchModelCatalog.isAntigravity,
+        activeDispatchAgentConfig?.provider,
+        activeDispatchAgentConfig?.model,
+        activeDispatchAgentConfig?.effort,
+      ),
+    [
+      dispatchModelCatalog.groups,
+      dispatchModelCatalog.isAntigravity,
+      activeDispatchAgentConfig?.provider,
+      activeDispatchAgentConfig?.model,
+      activeDispatchAgentConfig?.effort,
+    ],
+  )
+  const activeDispatchModelSummary = useMemo(
+    () =>
+      formatBotModelSummary(
+        {
+          default_provider: activeDispatchAgentConfig?.provider,
+          default_model: activeDispatchAgentConfig?.model,
+          default_effort: activeDispatchAgentConfig?.effort,
+        },
+        dispatchModelCatalog.groups,
+        dispatchModelCatalog.isAntigravity,
+      ),
+    [
+      activeDispatchAgentConfig?.provider,
+      activeDispatchAgentConfig?.model,
+      activeDispatchAgentConfig?.effort,
+      dispatchModelCatalog.groups,
+      dispatchModelCatalog.isAntigravity,
+    ],
+  )
+  const dispatchAgentLabels = useMemo(
+    () => buildDispatchAgentLabels(configuredAgents, agentsMap),
+    [configuredAgents, agentsMap],
   )
 
   useEffect(() => {
@@ -442,7 +499,7 @@ export function BotsPage() {
     setCfgIcon(selectedBot.icon || 'robot')
     setCfgWorkspace(selectedBot.workspace)
     setCfgConn(selectedBot.connection_id || '')
-    setCfgAgentId(selectedBot.default_agent_id)
+    setCfgAgentConfigs(normalizeBotAgentConfigs(selectedBot))
     setCfgApprovalMode(normalizeBotApprovalMode(selectedBot.default_approval_mode))
     setCfgNotifyCaller(selectedBot.default_notify_caller ?? true)
     setCfgPresets(selectedBot.presets || [])
@@ -460,6 +517,7 @@ export function BotsPage() {
     setExpandedDeliverablesKey(null)
     setShowInboxBrowser(false)
     setShowDispatchOverrides(false)
+    setDispatchAgentId('')
     setOverrideApprovalMode('')
     setOverrideModelKey('')
     setOverrideEffort('')
@@ -468,28 +526,7 @@ export function BotsPage() {
     setNewPresetLabel('')
     setNewPresetTitle('')
     setNewPresetPrompt('')
-    cfgModelDirtyRef.current = false
   }, [selectedBot])
-
-  // Sync saved (provider, model, effort) into grouped dropdown once model catalog loads or Bot switches.
-  useEffect(() => {
-    if (!selectedBot || cfgModelDirtyRef.current) return
-    if (cfgAgentId && cfgAgentId !== selectedBot.default_agent_id) return
-    const split = splitBotModelSelection(
-      settingsModelCatalog.groups,
-      settingsModelCatalog.isAntigravity,
-      selectedBot.default_provider,
-      selectedBot.default_model,
-      selectedBot.default_effort,
-    )
-    setCfgModelKey(split.groupKey)
-    setCfgEffort(split.effort)
-  }, [
-    selectedBot,
-    cfgAgentId,
-    settingsModelCatalog.groups,
-    settingsModelCatalog.isAntigravity,
-  ])
 
   useEffect(() => {
     if (!docsQuery.data) return
@@ -884,14 +921,20 @@ export function BotsPage() {
         if (handoffContext.callerConnectionId) payload.caller_connection_id = handoffContext.callerConnectionId
         payload.notify_caller = notifyCallerOnDispatch
       }
+      if (effectiveDispatchAgentId && effectiveDispatchAgentId !== selectedBot.default_agent_id) {
+        payload.agent_id = effectiveDispatchAgentId
+      }
       if (overrideApprovalMode) {
         payload.approval_mode = overrideApprovalMode
       }
       if (overrideModelKey || overrideEffort) {
+        const effectiveGroupKey =
+          overrideModelKey ||
+          (dispatchModelCatalog.isAntigravity ? configuredDispatchSplit.groupKey : '')
         const resolved = resolveBotModelSelection(
-          selectedBotModelCatalog.groups,
-          selectedBotModelCatalog.isAntigravity,
-          overrideModelKey,
+          dispatchModelCatalog.groups,
+          dispatchModelCatalog.isAntigravity,
+          effectiveGroupKey,
           overrideEffort,
         )
         if (resolved.default_provider) payload.provider = resolved.default_provider
@@ -905,6 +948,7 @@ export function BotsPage() {
       setUploadedFiles([])
       setHandoffContext(null)
       setShowDispatchOverrides(false)
+      setDispatchAgentId('')
       setOverrideApprovalMode('')
       setOverrideModelKey('')
       setOverrideEffort('')
@@ -919,7 +963,7 @@ export function BotsPage() {
           : '已派生干净新会话开始执行',
       })
       const createdId = res.session?.id || ''
-      const createdAgent = res.session?.agent_id || selectedBot.default_agent_id
+      const createdAgent = res.session?.agent_id || effectiveDispatchAgentId || selectedBot.default_agent_id
       if (openAfterDispatch && createdId) {
         navigate(`/chat/${encodeURIComponent(createdId)}?agent_id=${encodeURIComponent(createdAgent)}`)
       }
@@ -1032,18 +1076,17 @@ export function BotsPage() {
 
   const handleSaveSettings = async () => {
     if (!selectedBot) return
+    const defaultCfg = extractDefaultBotAgentConfig(cfgAgentConfigs)
+    if (!defaultCfg?.agent_id?.trim()) {
+      notifications.show({ color: 'yellow', message: '请至少配置一个默认执行 Agent' })
+      return
+    }
     setCfgSaving(true)
     try {
       const tags = cfgTags
         .split(/[,，、]/)
         .map((s) => s.trim())
         .filter(Boolean)
-      const resolvedModel = resolveBotModelSelection(
-        settingsModelCatalog.groups,
-        settingsModelCatalog.isAntigravity,
-        cfgModelKey,
-        cfgEffort,
-      )
       await api.updateBot(selectedBot.id, {
         name: cfgName.trim(),
         slug: cfgSlug.trim(),
@@ -1051,17 +1094,17 @@ export function BotsPage() {
         icon: cfgIcon,
         workspace: cfgWorkspace.trim(),
         connection_id: cfgConn.trim(),
-        default_agent_id: cfgAgentId.trim(),
-        default_provider: resolvedModel.default_provider,
-        default_model: resolvedModel.default_model,
-        default_effort: resolvedModel.default_effort,
+        default_agent_id: defaultCfg.agent_id.trim(),
+        default_provider: (defaultCfg.provider || '').trim(),
+        default_model: (defaultCfg.model || '').trim(),
+        default_effort: (defaultCfg.effort || '').trim(),
+        agent_configs: cfgAgentConfigs,
         default_approval_mode: cfgApprovalMode,
         default_notify_caller: cfgNotifyCaller,
         presets: cfgPresets,
         office_mode: cfgOfficeMode,
         tags,
       })
-      cfgModelDirtyRef.current = false
       if (cfgWorkspace.trim()) {
         setProjectOfficeMode({ projectKey: `bot:${selectedBot.slug}`, workspace: cfgWorkspace.trim() }, cfgOfficeMode)
       }
@@ -1118,7 +1161,16 @@ export function BotsPage() {
     () => (!creatingSkill ? docsQuery.data?.skills.find((s) => s.slug === selectedSkillSlug) : undefined),
     [creatingSkill, docsQuery.data?.skills, selectedSkillSlug],
   )
-  const hasActiveDispatchOverride = Boolean(overrideApprovalMode || overrideModelKey || overrideEffort)
+  const hasMultipleConfiguredAgents = configuredAgents.length > 1
+  const hasActiveDispatchOverride = Boolean(
+    overrideApprovalMode || (!hasMultipleConfiguredAgents && (overrideModelKey || overrideEffort)),
+  )
+
+  const handleSelectDispatchAgent = (nextAgentId: string) => {
+    setDispatchAgentId(selectedBot && nextAgentId === selectedBot.default_agent_id ? '' : nextAgentId)
+    setOverrideModelKey('')
+    setOverrideEffort('')
+  }
 
   const handlePersistPresets = async (nextPresets: BotPreset[], message: string) => {
     if (!selectedBot) return
@@ -1320,7 +1372,11 @@ export function BotsPage() {
                       <span className="bot-meta-sep" aria-hidden="true">·</span>
                       <span className="bot-meta-path">{selectedBot.workspace}</span>
                       <span className="bot-meta-sep" aria-hidden="true">·</span>
-                      <span>{selectedAgentLabel}</span>
+                      <span>
+                        {hasMultipleConfiguredAgents
+                          ? `${selectedAgentLabel} 等 ${configuredAgents.length} 个 Agent`
+                          : selectedAgentLabel}
+                      </span>
                     </p>
                   </div>
                 </div>
@@ -1537,6 +1593,131 @@ export function BotsPage() {
                         />
                       </div>
 
+                      {hasMultipleConfiguredAgents &&
+                        (() => {
+                          const effectiveModelGroupKeyForEffort =
+                            overrideModelKey || configuredDispatchSplit.groupKey
+                          const dispatchEffortMeta = effortOptionsForBotSelection(
+                            dispatchModelCatalog.groups,
+                            dispatchModelCatalog.isAntigravity,
+                            effectiveModelGroupKeyForEffort,
+                          )
+                          return (
+                            <div className="bot-dispatch-agent-bar">
+                              <fieldset className="bot-dispatch-agent-fieldset">
+                                <legend className="bot-dispatch-agent-legend">执行 Agent</legend>
+                                {configuredAgents.length <= 5 ? (
+                                  <div className="bot-dispatch-agent-pills">
+                                    {configuredAgents.map((cfg) => {
+                                      const checked = effectiveDispatchAgentId === cfg.agent_id
+                                      const label = dispatchAgentLabels[cfg.agent_id] || cfg.agent_id
+                                      return (
+                                        <label
+                                          key={cfg.agent_id}
+                                          className={`bot-dispatch-agent-pill${checked ? ' is-selected' : ''}`}
+                                        >
+                                          <input
+                                            type="radio"
+                                            name={`bot-dispatch-agent-${selectedBot.id}`}
+                                            value={cfg.agent_id}
+                                            checked={checked}
+                                            onChange={() => handleSelectDispatchAgent(cfg.agent_id)}
+                                          />
+                                          <span>{label}</span>
+                                          {cfg.is_default && (
+                                            <span className="bot-dispatch-agent-default-tag">默认</span>
+                                          )}
+                                        </label>
+                                      )
+                                    })}
+                                  </div>
+                                ) : (
+                                  <select
+                                    aria-label="本次执行 Agent"
+                                    className="bot-composer-inline-select"
+                                    value={effectiveDispatchAgentId}
+                                    onChange={(e) => handleSelectDispatchAgent(e.target.value)}
+                                  >
+                                    {configuredAgents.map((cfg) => {
+                                      const label = dispatchAgentLabels[cfg.agent_id] || cfg.agent_id
+                                      return (
+                                        <option key={cfg.agent_id} value={cfg.agent_id}>
+                                          {cfg.is_default ? `${label}（默认）` : label}
+                                        </option>
+                                      )
+                                    })}
+                                  </select>
+                                )}
+                              </fieldset>
+
+                              <div className="bot-dispatch-model-controls">
+                                <div className="bot-composer-override-field">
+                                  <label htmlFor="bot-override-model" className="bot-composer-override-label">
+                                    本次模型
+                                  </label>
+                                  <select
+                                    id="bot-override-model"
+                                    className="bot-composer-inline-select"
+                                    value={overrideModelKey}
+                                    onChange={(e) => {
+                                      const nextKey = e.target.value
+                                      setOverrideModelKey(nextKey)
+                                      const nextMeta = effortOptionsForBotSelection(
+                                        dispatchModelCatalog.groups,
+                                        dispatchModelCatalog.isAntigravity,
+                                        nextKey || configuredDispatchSplit.groupKey,
+                                      )
+                                      if (nextMeta.disabled) {
+                                        setOverrideEffort(nextMeta.options[0]?.value || '')
+                                      } else if (
+                                        overrideEffort &&
+                                        !nextMeta.options.some((opt) => opt.value === overrideEffort)
+                                      ) {
+                                        setOverrideEffort('')
+                                      }
+                                    }}
+                                  >
+                                    <option value="">
+                                      {dispatchModelCatalog.isLoading
+                                        ? '正在加载模型…'
+                                        : `默认（${activeDispatchModelSummary}）`}
+                                    </option>
+                                    {dispatchModelCatalog.groups.map((g) => (
+                                      <option key={g.key} value={g.key}>
+                                        {g.label}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </div>
+
+                                <div className="bot-composer-override-field">
+                                  <label htmlFor="bot-override-effort" className="bot-composer-override-label">
+                                    本次思考
+                                  </label>
+                                  <select
+                                    id="bot-override-effort"
+                                    className="bot-composer-inline-select"
+                                    value={
+                                      dispatchEffortMeta.disabled
+                                        ? dispatchEffortMeta.options[0]?.value || ''
+                                        : overrideEffort
+                                    }
+                                    disabled={dispatchEffortMeta.disabled}
+                                    onChange={(e) => setOverrideEffort(e.target.value)}
+                                  >
+                                    <option value="">{dispatchEffortMeta.placeholder}</option>
+                                    {dispatchEffortMeta.options.map((opt) => (
+                                      <option key={opt.value} value={opt.value}>
+                                        {opt.label}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </div>
+                              </div>
+                            </div>
+                          )
+                        })()}
+
                       {uploadedFiles.length > 0 && (
                         <div className="bot-upload-chips" aria-label="已投递与暂存素材">
                           {uploadedFiles.map((file) => (
@@ -1649,12 +1830,14 @@ export function BotsPage() {
                           {(showDispatchOverrides || hasActiveDispatchOverride) &&
                             (() => {
                               const overrideEffortMeta = effortOptionsForBotSelection(
-                                selectedBotModelCatalog.groups,
-                                selectedBotModelCatalog.isAntigravity,
-                                overrideModelKey,
+                                dispatchModelCatalog.groups,
+                                dispatchModelCatalog.isAntigravity,
+                                overrideModelKey || configuredDispatchSplit.groupKey,
                               )
                               return (
-                                <div className="bot-composer-override-row">
+                                <div
+                                  className={`bot-composer-override-row${hasMultipleConfiguredAgents ? ' is-single' : ''}`}
+                                >
                                   <div className="bot-composer-override-field">
                                     <label htmlFor="bot-override-approval" className="bot-composer-override-label">
                                       本次权限
@@ -1677,63 +1860,67 @@ export function BotsPage() {
                                       ))}
                                     </select>
                                   </div>
-                                  <div className="bot-composer-override-field">
-                                    <label htmlFor="bot-override-model" className="bot-composer-override-label">
-                                      本次模型
-                                    </label>
-                                    <select
-                                      id="bot-override-model"
-                                      className="bot-composer-inline-select"
-                                      value={overrideModelKey}
-                                      onChange={(e) => {
-                                        const nextKey = e.target.value
-                                        setOverrideModelKey(nextKey)
-                                        const nextMeta = effortOptionsForBotSelection(
-                                          selectedBotModelCatalog.groups,
-                                          selectedBotModelCatalog.isAntigravity,
-                                          nextKey,
-                                        )
-                                        if (nextMeta.disabled) {
-                                          setOverrideEffort(nextMeta.options[0]?.value || '')
-                                        } else if (
-                                          overrideEffort &&
-                                          !nextMeta.options.some((opt) => opt.value === overrideEffort)
-                                        ) {
-                                          setOverrideEffort('')
-                                        }
-                                      }}
-                                    >
-                                      <option value="">沿用 Bot 默认模型</option>
-                                      {selectedBotModelCatalog.groups.map((g) => (
-                                        <option key={g.key} value={g.key}>
-                                          {g.label}
-                                        </option>
-                                      ))}
-                                    </select>
-                                  </div>
-                                  <div className="bot-composer-override-field">
-                                    <label htmlFor="bot-override-effort" className="bot-composer-override-label">
-                                      本次思考
-                                    </label>
-                                    <select
-                                      id="bot-override-effort"
-                                      className="bot-composer-inline-select"
-                                      value={
-                                        overrideEffortMeta.disabled
-                                          ? overrideEffortMeta.options[0]?.value || ''
-                                          : overrideEffort
-                                      }
-                                      disabled={overrideEffortMeta.disabled}
-                                      onChange={(e) => setOverrideEffort(e.target.value)}
-                                    >
-                                      <option value="">{overrideEffortMeta.placeholder}</option>
-                                      {overrideEffortMeta.options.map((opt) => (
-                                        <option key={opt.value} value={opt.value}>
-                                          {opt.label}
-                                        </option>
-                                      ))}
-                                    </select>
-                                  </div>
+                                  {!hasMultipleConfiguredAgents && (
+                                    <>
+                                      <div className="bot-composer-override-field">
+                                        <label htmlFor="bot-override-model" className="bot-composer-override-label">
+                                          本次模型
+                                        </label>
+                                        <select
+                                          id="bot-override-model"
+                                          className="bot-composer-inline-select"
+                                          value={overrideModelKey}
+                                          onChange={(e) => {
+                                            const nextKey = e.target.value
+                                            setOverrideModelKey(nextKey)
+                                            const nextMeta = effortOptionsForBotSelection(
+                                              dispatchModelCatalog.groups,
+                                              dispatchModelCatalog.isAntigravity,
+                                              nextKey || configuredDispatchSplit.groupKey,
+                                            )
+                                            if (nextMeta.disabled) {
+                                              setOverrideEffort(nextMeta.options[0]?.value || '')
+                                            } else if (
+                                              overrideEffort &&
+                                              !nextMeta.options.some((opt) => opt.value === overrideEffort)
+                                            ) {
+                                              setOverrideEffort('')
+                                            }
+                                          }}
+                                        >
+                                          <option value="">沿用 Bot 默认模型</option>
+                                          {dispatchModelCatalog.groups.map((g) => (
+                                            <option key={g.key} value={g.key}>
+                                              {g.label}
+                                            </option>
+                                          ))}
+                                        </select>
+                                      </div>
+                                      <div className="bot-composer-override-field">
+                                        <label htmlFor="bot-override-effort" className="bot-composer-override-label">
+                                          本次思考
+                                        </label>
+                                        <select
+                                          id="bot-override-effort"
+                                          className="bot-composer-inline-select"
+                                          value={
+                                            overrideEffortMeta.disabled
+                                              ? overrideEffortMeta.options[0]?.value || ''
+                                              : overrideEffort
+                                          }
+                                          disabled={overrideEffortMeta.disabled}
+                                          onChange={(e) => setOverrideEffort(e.target.value)}
+                                        >
+                                          <option value="">{overrideEffortMeta.placeholder}</option>
+                                          {overrideEffortMeta.options.map((opt) => (
+                                            <option key={opt.value} value={opt.value}>
+                                              {opt.label}
+                                            </option>
+                                          ))}
+                                        </select>
+                                      </div>
+                                    </>
+                                  )}
                                 </div>
                               )
                             })()}
@@ -2004,16 +2191,55 @@ export function BotsPage() {
                             {approvalModeShortLabel(selectedBot.default_approval_mode)}
                           </span>
                         </div>
-                        <div className="bot-policy-row">
-                          <span className="bot-policy-key">模型与思考</span>
-                          <span className="bot-policy-val">
-                            {formatBotModelSummary(
-                              selectedBot,
-                              selectedBotModelCatalog.groups,
-                              selectedBotModelCatalog.isAntigravity,
-                            )}
-                          </span>
-                        </div>
+                        {hasMultipleConfiguredAgents ? (
+                          <div className="bot-policy-agents-block">
+                            <span className="bot-policy-key">可用 Agent（{configuredAgents.length}）</span>
+                            <ul className="bot-policy-agent-list">
+                              {configuredAgents.map((cfg) => {
+                                const agent = agentsMap[cfg.agent_id]
+                                const label = dispatchAgentLabels[cfg.agent_id] || cfg.agent_id
+                                const isDefaultEntry = cfg.agent_id === selectedBot.default_agent_id
+                                const summary = formatBotModelSummary(
+                                  {
+                                    default_provider: cfg.provider,
+                                    default_model: cfg.model,
+                                    default_effort: cfg.effort,
+                                  },
+                                  isDefaultEntry
+                                    ? selectedBotModelCatalog.groups
+                                    : cfg.agent_id === effectiveDispatchAgentId
+                                      ? dispatchModelCatalog.groups
+                                      : [],
+                                  isAntigravityAgentKind(agent?.kind),
+                                )
+                                return (
+                                  <li key={cfg.agent_id} className="bot-policy-agent-item">
+                                    <span className="bot-policy-agent-name">
+                                      {label}
+                                      {cfg.is_default && (
+                                        <span className="bot-dispatch-agent-default-tag">默认</span>
+                                      )}
+                                    </span>
+                                    <span className="bot-policy-agent-model" title={summary}>
+                                      {summary}
+                                    </span>
+                                  </li>
+                                )
+                              })}
+                            </ul>
+                          </div>
+                        ) : (
+                          <div className="bot-policy-row">
+                            <span className="bot-policy-key">模型与思考</span>
+                            <span className="bot-policy-val">
+                              {formatBotModelSummary(
+                                selectedBot,
+                                selectedBotModelCatalog.groups,
+                                selectedBotModelCatalog.isAntigravity,
+                              )}
+                            </span>
+                          </div>
+                        )}
                         <div className="bot-policy-row">
                           <span className="bot-policy-key">完成回告</span>
                           <span className="bot-policy-val">
@@ -2528,146 +2754,34 @@ export function BotsPage() {
                         </div>
                       </div>
 
-                      <div className="bot-field-row">
-                        <div className="bot-field">
-                          <label htmlFor="cfg-bot-agent" className="bot-label">
-                            默认执行 Agent
-                          </label>
-                          <select
-                            id="cfg-bot-agent"
-                            className="bot-select"
-                            value={cfgAgentId}
-                            onChange={(e) => {
-                              cfgModelDirtyRef.current = true
-                              setCfgAgentId(e.target.value)
-                              setCfgModelKey('')
-                              setCfgEffort('')
-                            }}
-                          >
-                            {agents.map((a) => {
-                              const agentLabel = formatBotAgentLabel(a.id, a)
-                              const envLabel = formatBotEnvLabel(a.connection_id || undefined, a)
-                              const display = a.name || `${agentLabel} · ${envLabel}`
-                              const suffix = `${agentLabel} · ${envLabel}`
-                              const redundant =
-                                display.toLowerCase().includes(agentLabel.toLowerCase()) &&
-                                display.toLowerCase().includes(envLabel.toLowerCase())
-                              return (
-                                <option key={a.id} value={a.id}>
-                                  {redundant ? display : `${display} (${suffix})`}
-                                </option>
-                              )
-                            })}
-                            {!agents.some((a) => a.id === cfgAgentId) && cfgAgentId && (
-                              <option value={cfgAgentId}>{formatBotAgentLabel(cfgAgentId, undefined)}</option>
-                            )}
-                          </select>
-                        </div>
-                        <div className="bot-field">
-                          <label htmlFor="cfg-bot-approval" className="bot-label">
-                            默认执行权限
-                          </label>
-                          <select
-                            id="cfg-bot-approval"
-                            className="bot-select"
-                            value={cfgApprovalMode}
-                            onChange={(e) => setCfgApprovalMode(normalizeBotApprovalMode(e.target.value))}
-                          >
-                            {BOT_APPROVAL_MODE_OPTIONS.map((opt) => (
-                              <option key={opt.value} value={opt.value}>
-                                {opt.label}
-                              </option>
-                            ))}
-                          </select>
-                          <span className="bot-field-hint">{approvalModeDescription(cfgApprovalMode)}</span>
-                        </div>
-                      </div>
+                      <BotAgentConfigsEditor
+                        value={cfgAgentConfigs}
+                        onChange={setCfgAgentConfigs}
+                        agents={agents}
+                        agentsMap={agentsMap}
+                        sessions={allSessions}
+                        preferredConnectionId={cfgConn}
+                        enabled={Boolean(selectedBot)}
+                      />
 
-                      {(() => {
-                        const effortMeta = effortOptionsForBotSelection(
-                          settingsModelCatalog.groups,
-                          settingsModelCatalog.isAntigravity,
-                          cfgModelKey,
-                        )
-                        const hasSelectedInCatalog =
-                          !cfgModelKey || settingsModelCatalog.groups.some((g) => g.key === cfgModelKey)
-                        const fallbackModelLabel = (() => {
-                          if (!cfgModelKey) return ''
-                          try {
-                            const parsed = JSON.parse(cfgModelKey) as [string, string]
-                            if (Array.isArray(parsed)) return parsed[1] || cfgModelKey
-                          } catch {
-                            // ignore
-                          }
-                          return cfgModelKey
-                        })()
-                        return (
-                          <div className="bot-field-row">
-                            <div className="bot-field">
-                              <label htmlFor="cfg-bot-model" className="bot-label">
-                                默认模型
-                              </label>
-                              <select
-                                id="cfg-bot-model"
-                                className="bot-select"
-                                value={cfgModelKey}
-                                onChange={(e) => {
-                                  const nextKey = e.target.value
-                                  cfgModelDirtyRef.current = true
-                                  setCfgModelKey(nextKey)
-                                  const nextMeta = effortOptionsForBotSelection(
-                                    settingsModelCatalog.groups,
-                                    settingsModelCatalog.isAntigravity,
-                                    nextKey,
-                                  )
-                                  if (nextMeta.disabled) {
-                                    setCfgEffort(nextMeta.options[0]?.value || '')
-                                  } else if (
-                                    cfgEffort &&
-                                    !nextMeta.options.some((opt) => opt.value === cfgEffort)
-                                  ) {
-                                    setCfgEffort('')
-                                  }
-                                }}
-                              >
-                                <option value="">
-                                  {settingsModelCatalog.isLoading ? '正在加载模型列表…' : '沿用 Agent 默认模型'}
-                                </option>
-                                {!hasSelectedInCatalog && cfgModelKey && (
-                                  <option value={cfgModelKey}>{fallbackModelLabel}</option>
-                                )}
-                                {settingsModelCatalog.groups.map((g) => (
-                                  <option key={g.key} value={g.key}>
-                                    {g.label}
-                                  </option>
-                                ))}
-                              </select>
-                            </div>
-                            <div className="bot-field">
-                              <label htmlFor="cfg-bot-effort" className="bot-label">
-                                默认思考强度
-                              </label>
-                              <select
-                                id="cfg-bot-effort"
-                                className="bot-select"
-                                value={effortMeta.disabled ? (effortMeta.options[0]?.value || '') : cfgEffort}
-                                disabled={effortMeta.disabled}
-                                onChange={(e) => {
-                                  cfgModelDirtyRef.current = true
-                                  setCfgEffort(e.target.value)
-                                }}
-                              >
-                                <option value="">{effortMeta.placeholder}</option>
-                                {effortMeta.options.map((opt) => (
-                                  <option key={opt.value} value={opt.value}>
-                                    {opt.label}
-                                  </option>
-                                ))}
-                              </select>
-                            </div>
-                          </div>
-                        )
-                      })()}
+                      <div className="bot-field">
+                        <label htmlFor="cfg-bot-approval" className="bot-label">
+                          默认执行权限
+                        </label>
+                        <select
+                          id="cfg-bot-approval"
+                          className="bot-select"
+                          value={cfgApprovalMode}
+                          onChange={(e) => setCfgApprovalMode(normalizeBotApprovalMode(e.target.value))}
+                        >
+                          {BOT_APPROVAL_MODE_OPTIONS.map((opt) => (
+                            <option key={opt.value} value={opt.value}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
+                        <span className="bot-field-hint">{approvalModeDescription(cfgApprovalMode)}</span>
+                      </div>
 
                       <div className="bot-field-row">
                         <div className="bot-field">

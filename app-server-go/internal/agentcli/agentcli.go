@@ -1442,7 +1442,7 @@ func invoke(ctx context.Context, capability string, payload map[string]any, envL
 		} else if strings.HasPrefix(capability, "ext.colab-compute.") {
 			timeout = colabRequestTimeout
 		} else if strings.HasPrefix(capability, "ext.im-bridge.") {
-			timeout = 60 * time.Second
+			timeout = 3 * time.Minute
 		}
 	}
 	requestContext, cancel := context.WithTimeout(ctx, timeout)

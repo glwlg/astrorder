@@ -2926,6 +2926,14 @@ export interface SecretTestResult {
   meta?: Record<string, string>
 }
 
+export interface BotAgentConfig {
+  agent_id: string
+  provider?: string
+  model?: string
+  effort?: string
+  is_default?: boolean
+}
+
 export interface BotProfile {
   id: string
   slug: string
@@ -2938,6 +2946,7 @@ export interface BotProfile {
   default_provider?: string
   default_model?: string
   default_effort?: string
+  agent_configs?: BotAgentConfig[]
   default_approval_mode?: BotApprovalMode
   default_notify_caller?: boolean
   presets?: BotPreset[]
@@ -3055,6 +3064,7 @@ export interface CreateBotRequest {
   default_provider?: string
   default_model?: string
   default_effort?: string
+  agent_configs?: BotAgentConfig[]
   default_approval_mode?: BotApprovalMode
   default_notify_caller?: boolean
   presets?: BotPreset[]
@@ -3081,6 +3091,7 @@ export interface UpdateBotRequest {
   default_provider?: string
   default_model?: string
   default_effort?: string
+  agent_configs?: BotAgentConfig[]
   default_approval_mode?: BotApprovalMode
   default_notify_caller?: boolean
   presets?: BotPreset[]

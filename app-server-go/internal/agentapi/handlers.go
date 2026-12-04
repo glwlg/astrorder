@@ -63,15 +63,15 @@ func (h *Handler) resolveRuntimeTarget(ctx context.Context, agent map[string]any
 	}
 
 	isSSH := connID != "" && connID != "local"
-	switch kind {
-	case "codex":
-		if isSSH {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "codex", "codex-ssh":
+		if isSSH || kind == "codex-ssh" {
 			target.Runtime = sessiondv1.RuntimeKind_RUNTIME_KIND_CODEX_SSH
 		} else {
 			target.Runtime = sessiondv1.RuntimeKind_RUNTIME_KIND_CODEX
 		}
-	case "hermes":
-		if isSSH {
+	case "hermes", "ssh":
+		if isSSH || kind == "ssh" {
 			target.Runtime = sessiondv1.RuntimeKind_RUNTIME_KIND_SSH_HERMES
 		} else {
 			target.Runtime = sessiondv1.RuntimeKind_RUNTIME_KIND_HERMES
@@ -82,8 +82,8 @@ func (h *Handler) resolveRuntimeTarget(ctx context.Context, agent map[string]any
 		} else {
 			target.Runtime = sessiondv1.RuntimeKind_RUNTIME_KIND_ANTIGRAVITY
 		}
-	case "grok":
-		if isSSH {
+	case "grok", "grok-ssh":
+		if isSSH || kind == "grok-ssh" {
 			target.Runtime = sessiondv1.RuntimeKind_RUNTIME_KIND_GROK_SSH
 		} else {
 			target.Runtime = sessiondv1.RuntimeKind_RUNTIME_KIND_GROK
@@ -784,15 +784,15 @@ func (h *Handler) invokeSessionsCreate(ctx context.Context, payload map[string]a
 			pSidPtr = &parentSid
 		}
 		kind, _ := agent["kind"].(string)
-		switch kind {
-		case "codex":
+		switch strings.ToLower(strings.TrimSpace(kind)) {
+		case "codex", "codex-ssh":
 			createReq.Options = &sessiondv1.CreateSessionRequest_Codex{
 				Codex: &sessiondv1.CodexCreateOptions{
 					Cwd:             workspace,
 					ParentSessionId: pSidPtr,
 				},
 			}
-		case "hermes":
+		case "hermes", "ssh":
 			createReq.Options = &sessiondv1.CreateSessionRequest_Hermes{
 				Hermes: &sessiondv1.HermesCreateOptions{
 					ParentSessionId: pSidPtr,
@@ -804,7 +804,7 @@ func (h *Handler) invokeSessionsCreate(ctx context.Context, payload map[string]a
 				nativeParent = nil
 			}
 			createReq.Options = &sessiondv1.CreateSessionRequest_Antigravity{Antigravity: &sessiondv1.AntigravityCreateOptions{Cwd: workspace, ParentSessionId: nativeParent}}
-		case "grok":
+		case "grok", "grok-ssh":
 			createReq.Options = &sessiondv1.CreateSessionRequest_Grok{
 				Grok: &sessiondv1.GrokCreateOptions{
 					Cwd: workspace,

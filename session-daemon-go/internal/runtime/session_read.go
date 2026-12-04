@@ -85,13 +85,20 @@ func (r *Registry) ReadSession(ctx context.Context, request Request, expected Se
 		r.mu.Unlock()
 		return Result{}, "", ErrSessionReadUnsupported
 	}
-	if err := r.reserveLocked(kind); err != nil {
+	connID := requestConnectionID(request)
+	if connID == "" && identity.ConnectionID != nil {
+		connID = *identity.ConnectionID
+	}
+	if connID == "" && expected.ConnectionID != nil {
+		connID = *expected.ConnectionID
+	}
+	if err := r.reserveConnLocked(kind, connID); err != nil {
 		r.mu.Unlock()
 		return Result{}, "", err
 	}
 	slot.inflight++
 	r.mu.Unlock()
-	defer r.releaseSlot(kind, slot)
+	defer r.releaseSlotConn(kind, connID, slot)
 	request.AgentType = kind
 	result, err := commander.Command(ctx, request)
 	if err != nil {

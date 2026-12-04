@@ -25,6 +25,7 @@ const (
 	SendKindAuto  = "auto"
 	SendKindText  = "text"
 	SendKindImage = "image"
+	SendKindVideo = "video"
 	SendKindQR    = "qr"
 	SendKindFile  = "file"
 
@@ -34,9 +35,14 @@ const (
 	DefaultDingTalkOAPIBase = "https://oapi.dingtalk.com"
 	DefaultTelegramAPIBase  = "https://api.telegram.org"
 
-	maxMediaBytes        = 20 << 20 // 20 MiB
 	maxMessageLogs       = 100
 	maxPendingWeChatPush = 12
+)
+
+var (
+	maxImageBytes       = 20 << 20  // 20 MiB for inline images & QR codes
+	maxVideoInlineBytes = 20 << 20  // 20 MiB threshold for inline video; larger videos automatically fall back to file
+	maxFileBytes        = 100 << 20 // 100 MiB for file attachments (including large videos sent as files)
 )
 
 var (
@@ -63,28 +69,42 @@ type EventPublisher interface {
 	Publish(ctx context.Context, eventType string, data map[string]any) error
 }
 
-// BotInfo summarizes an Astrorder specialist Bot available for IM /bots & /bot commands.
+// BotInfo summarizes an Astrorder specialist Bot available for IM channel binding and /bots, /new, /bot commands.
 type BotInfo struct {
-	ID          string `json:"id"`
-	Slug        string `json:"slug"`
-	Name        string `json:"name"`
-	Description string `json:"description,omitempty"`
-	Workspace   string `json:"workspace,omitempty"`
+	ID             string `json:"id"`
+	Slug           string `json:"slug"`
+	Name           string `json:"name"`
+	Description    string `json:"description,omitempty"`
+	Workspace      string `json:"workspace,omitempty"`
+	ConnectionID   string `json:"connection_id,omitempty"`
+	DefaultAgentID string `json:"default_agent_id,omitempty"`
+}
+
+// BotDispatchRequest spawns a clean session under a Specialist Bot with an initial prompt and optional attachments.
+type BotDispatchRequest struct {
+	Bot           string
+	Prompt        string
+	Title         string
+	AgentID       string
+	AttachmentIDs []string
 }
 
 // BotDispatchResult captures the spawned session created when dispatching a specialist Bot from IM.
 type BotDispatchResult struct {
-	BotID      string
-	BotName    string
-	SessionKey string
-	SessionID  string
-	AgentID    string
+	BotID        string
+	BotSlug      string
+	BotName      string
+	BotWorkspace string
+	SessionKey   string
+	SessionID    string
+	AgentID      string
+	SessionTitle string
 }
 
-// BotDispatcher integrates im-bridge slash commands (/bots, /bot) with Astrorder's Bots service.
+// BotDispatcher integrates im-bridge Bot bindings and slash commands (/bots, /bind, /new, /bot) with Astrorder's Bots service.
 type BotDispatcher interface {
 	ListBots(ctx context.Context) ([]BotInfo, error)
-	DispatchBot(ctx context.Context, bot, prompt, title string) (*BotDispatchResult, error)
+	DispatchBot(ctx context.Context, req BotDispatchRequest) (*BotDispatchResult, error)
 }
 
 // Options wires dependencies into the builtin IM Bridge plugin service.
@@ -191,7 +211,8 @@ func (p NotificationPolicy) IsEnabled() bool {
 // Settings holds bridge-wide routing and notification preferences.
 type Settings struct {
 	DefaultPushChannel string             `json:"default_push_channel,omitempty"` // wechat | dingtalk | telegram | all
-	DefaultSessionKey  string             `json:"default_session_key,omitempty"`  // agent_id::session_id
+	DefaultBotID       string             `json:"default_bot_id,omitempty"`       // Specialist Bot ID (primary project binding)
+	DefaultSessionKey  string             `json:"default_session_key,omitempty"`  // legacy fallback: agent_id::session_id
 	AutoForwardImages  bool               `json:"auto_forward_images"`
 	Notifications      NotificationPolicy `json:"notifications"`
 }
@@ -250,13 +271,20 @@ type KnownTarget struct {
 	LastMessageAt string `json:"last_message_at,omitempty"`
 }
 
-// ChatBinding maps an IM conversation (channel + chat_id) to an Astrorder session (agent_id::session_id).
+// ChatBinding maps an IM conversation (channel + chat_id) to a Specialist Bot (project)
+// and tracks its current active session (or holds a legacy direct session binding).
+// When BotID is set and SessionKey is empty (e.g. freshly bound or right after /new),
+// the next inbound message automatically spawns a clean new session under that Bot.
 type ChatBinding struct {
 	Key          string `json:"key"` // "<channel>:<target_id>"
 	Channel      string `json:"channel"`
 	TargetID     string `json:"target_id"`
 	DisplayName  string `json:"display_name,omitempty"`
-	SessionKey   string `json:"session_key"`
+	BotID        string `json:"bot_id,omitempty"`
+	BotSlug      string `json:"bot_slug,omitempty"`
+	BotName      string `json:"bot_name,omitempty"`
+	BotWorkspace string `json:"bot_workspace,omitempty"`
+	SessionKey   string `json:"session_key,omitempty"`
 	SessionTitle string `json:"session_title,omitempty"`
 	UpdatedAt    string `json:"updated_at"`
 }

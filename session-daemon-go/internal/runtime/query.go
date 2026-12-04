@@ -17,6 +17,7 @@ func (r *Registry) Query(ctx context.Context, request Request) (map[string]any, 
 	if !ok || method == "" {
 		return nil, fmt.Errorf("runtime method is required")
 	}
+	connID := requestConnectionID(request)
 	r.mu.Lock()
 	slot := r.slots[request.AgentType]
 	var adapter Querier
@@ -28,13 +29,13 @@ func (r *Registry) Query(ctx context.Context, request Request) (map[string]any, 
 		r.mu.Unlock()
 		return nil, fmt.Errorf("agent type does not support runtime requests")
 	}
-	if err := r.reserveLocked(request.AgentType); err != nil {
+	if err := r.reserveConnLocked(request.AgentType, connID); err != nil {
 		r.mu.Unlock()
 		return nil, err
 	}
 	slot.inflight++
 	r.mu.Unlock()
-	defer r.releaseSlot(request.AgentType, slot)
+	defer r.releaseSlotConn(request.AgentType, connID, slot)
 	result, err := adapter.Query(ctx, request)
 	if err != nil {
 		return nil, err

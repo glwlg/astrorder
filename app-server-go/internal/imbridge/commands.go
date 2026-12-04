@@ -6,7 +6,6 @@ import (
 	"path"
 	"strconv"
 	"strings"
-	"time"
 )
 
 type approvalSnapshotItem struct {
@@ -41,7 +40,19 @@ func (s *Service) handleSlashCommand(ctx context.Context, msg InboundMessage, ra
 		_ = s.replyToInbound(ctx, msg, s.buildFrozenSessionsList(ctx, chatKey, msg.Channel, msg.TargetID, rest, true))
 		return true
 
-	case "/use", "/u", "/bind":
+	case "/new", "/reset", "/clear":
+		s.handleNewSessionCommand(ctx, msg, chatKey, rest)
+		return true
+
+	case "/usebot":
+		s.handleBindBotCommand(ctx, msg, chatKey, rest)
+		return true
+
+	case "/bind":
+		s.handleSmartBindCommand(ctx, msg, chatKey, rest)
+		return true
+
+	case "/use", "/u":
 		s.handleUseCommand(ctx, msg, chatKey, rest)
 		return true
 
@@ -49,8 +60,10 @@ func (s *Service) handleSlashCommand(ctx context.Context, msg InboundMessage, ra
 		s.DeleteBinding(chatKey)
 		s.mu.Lock()
 		delete(s.sessionSnapshots, chatKey)
+		delete(s.botSnapshots, chatKey)
+		delete(s.lastListKind, chatKey)
 		s.mu.Unlock()
-		_ = s.replyToInbound(ctx, msg, "已解除当前聊天的独立会话绑定。")
+		_ = s.replyToInbound(ctx, msg, "已解除当前聊天的 Bot 与会话绑定。")
 		return true
 
 	case "/status", "/st":
@@ -111,27 +124,29 @@ func buildHelpText() string {
 	return strings.Join([]string{
 		"星序消息通道指令速查：",
 		"",
-		"【会话切换（序号自动锁定）】",
-		"• /sessions [关键词]（/ls）— 列出最近会话并锁定编号",
-		"• /running — 只看运行中 / 待审批会话并锁定编号",
-		"• /use <序号|ID>（/u）— 切换到锁定列表中的对应会话",
-		"• /status（/st）— 查看当前会话状态、工作区与待审批数",
+		"【Bot（项目）绑定与新会话（推荐）】",
+		"• /new [任务]（/reset）— 在当前绑定 Bot 下开启全新会话",
+		"• /bots — 列出可用 Bot（项目）并锁定编号",
+		"• /bind <序号|名称>（/usebot）— 绑定当前聊天到指定 Bot",
+		"• /bot <序号|名称> <任务> — 立即向指定 Bot 新建任务会话",
+		"• /status（/st）— 查看当前绑定 Bot、活跃会话与待审批数",
 		"• /unbind — 解除当前聊天绑定",
+		"",
+		"【历史会话切换（序号自动锁定）】",
+		"• /sessions [关键词|all]（/ls）— 列出最近会话并锁定编号",
+		"• /running — 只看运行中 / 待审批会话并锁定编号",
+		"• /use <序号|ID>（/u）— 切换到锁定列表中的历史会话",
 		"",
 		"【会话查看与控制】",
 		"• /last [条数]（/tail）— 查看当前会话最近回复（默认 3 条）",
 		"• /queue <内容>（/q）— 追加排队指令，不打断当前任务",
 		"• /stop — 停止当前会话正在运行的任务",
 		"",
-		"【远程审批】",
+		"【远程审批与文件】",
 		"• /approvals（/ap）— 查看所有待审批操作并锁定编号",
 		"• /approve [序号]（/ok）— 批准待审批操作",
 		"• /reject [序号]（/no）— 拒绝待审批操作",
-		"",
-		"【文件与专业 Bot】",
 		"• /get <路径>（/file）— 从当前工作区把图片/文件发到此聊天",
-		"• /bots — 列出可用专业 Bot 并锁定编号",
-		"• /bot <序号|名称> <任务> — 向专业 Bot 派单并回传结果",
 	}, "\n")
 }
 
@@ -170,24 +185,51 @@ func (s *Service) buildFrozenSessionsList(ctx context.Context, chatKey, channel,
 		return "暂无可用星序会话，请先在星序桌面端或 PWA 创建一个会话。"
 	}
 	kw := strings.ToLower(strings.TrimSpace(keyword))
-	filtered := make([]SessionOption, 0, 12)
-	for _, item := range all {
-		if runningOnly {
-			st := strings.ToLower(strings.TrimSpace(item.Status))
-			if st != "running" && st != "waiting_approval" {
+	showAll := kw == "all" || kw == "*"
+	if showAll {
+		kw = ""
+	}
+	var scopedBot *BotInfo
+	if !runningOnly && !showAll && kw == "" {
+		if b, ok := s.getChatBinding(channel, targetID); ok && strings.TrimSpace(b.BotID) != "" && strings.TrimSpace(b.BotWorkspace) != "" {
+			scopedBot = s.resolveChatBot(ctx, channel, targetID)
+		}
+	}
+
+	filterSessions := func(botScope *BotInfo) []SessionOption {
+		out := make([]SessionOption, 0, 12)
+		botWSKey := ""
+		if botScope != nil {
+			botWSKey = normalizeIMWorkspace(botScope.Workspace)
+		}
+		for _, item := range all {
+			if runningOnly {
+				st := strings.ToLower(strings.TrimSpace(item.Status))
+				if st != "running" && st != "waiting_approval" {
+					continue
+				}
+			}
+			if botWSKey != "" && normalizeIMWorkspace(item.Workspace) != botWSKey {
 				continue
 			}
-		}
-		if kw != "" {
-			haystack := strings.ToLower(item.Title + " " + item.ProjectName + " " + item.Workspace + " " + item.AgentID + " " + item.SessionID)
-			if !strings.Contains(haystack, kw) {
-				continue
+			if kw != "" {
+				haystack := strings.ToLower(item.Title + " " + item.ProjectName + " " + item.Workspace + " " + item.AgentID + " " + item.SessionID)
+				if !strings.Contains(haystack, kw) {
+					continue
+				}
+			}
+			out = append(out, item)
+			if len(out) >= 12 {
+				break
 			}
 		}
-		filtered = append(filtered, item)
-		if len(filtered) >= 12 {
-			break
-		}
+		return out
+	}
+
+	filtered := filterSessions(scopedBot)
+	if len(filtered) == 0 && scopedBot != nil {
+		scopedBot = nil
+		filtered = filterSessions(nil)
 	}
 	if len(filtered) == 0 {
 		if runningOnly {
@@ -200,6 +242,7 @@ func (s *Service) buildFrozenSessionsList(ctx context.Context, chatKey, channel,
 	snapshot := append([]SessionOption(nil), filtered...)
 	s.mu.Lock()
 	s.sessionSnapshots[chatKey] = snapshot
+	s.lastListKind[chatKey] = "sessions"
 	s.mu.Unlock()
 
 	currentKey := s.resolveBoundSessionKey(channel, targetID)
@@ -207,6 +250,8 @@ func (s *Service) buildFrozenSessionsList(ctx context.Context, chatKey, channel,
 	switch {
 	case runningOnly:
 		b.WriteString("运行中 / 待审批会话（序号已锁定，回复 /use <序号> 切换）：\n")
+	case scopedBot != nil:
+		b.WriteString(fmt.Sprintf("【%s】历史会话（序号已锁定，回复 /use <序号> 切换；发 /new 开启新会话）：\n", scopedBot.Name))
 	case kw != "":
 		b.WriteString(fmt.Sprintf("搜索「%s」结果（序号已锁定，回复 /use <序号> 切换）：\n", keyword))
 	default:
@@ -224,13 +269,123 @@ func (s *Service) buildFrozenSessionsList(ctx context.Context, chatKey, channel,
 		}
 		b.WriteString(fmt.Sprintf("%d. %s %s%s%s\n", i+1, sessionStatusBadge(item.Status), truncateRunes(item.Title, 32), meta, star))
 	}
-	b.WriteString("提示：编号在 /use 或再次 /sessions 前固定不变；也可输入 /sessions <关键词> 筛选。")
+	if scopedBot != nil {
+		b.WriteString("提示：发 /sessions all 可查看全部项目会话，发 /new 开启新会话。")
+	} else {
+		b.WriteString("提示：编号在 /use 或再次 /sessions 前固定不变；也可输入 /sessions <关键词> 筛选。")
+	}
 	return strings.TrimSpace(b.String())
 }
 
 func (s *Service) buildUnboundHelpText(ctx context.Context, msg InboundMessage) string {
 	chatKey := targetKey(msg.Channel, msg.TargetID)
-	return "当前聊天尚未绑定星序会话。\n\n" + s.buildFrozenSessionsList(ctx, chatKey, msg.Channel, msg.TargetID, "", false)
+	if bots, err := s.ListBots(ctx); err == nil && len(bots) > 0 {
+		return "当前聊天尚未绑定 Bot（项目）。绑定 Bot 后可随时用 /new 开启全新会话：\n\n" +
+			s.buildFrozenBotsList(ctx, chatKey) +
+			"\n\n也可发送 /sessions 临时切换到某个已有历史会话。"
+	}
+	return "当前聊天尚未绑定星序 Bot 或会话。\n\n" + s.buildFrozenSessionsList(ctx, chatKey, msg.Channel, msg.TargetID, "", false)
+}
+
+func (s *Service) handleSmartBindCommand(ctx context.Context, msg InboundMessage, chatKey, arg string) {
+	trimmed := strings.TrimSpace(arg)
+	if trimmed == "" {
+		_ = s.replyToInbound(ctx, msg, "用法：/bind <Bot序号|名称|slug>\n先发送 /bots 查看可用 Bot 并锁定编号，绑定后即可用 /new 随时开启新会话。")
+		return
+	}
+	if strings.Contains(trimmed, "::") {
+		s.handleUseCommand(ctx, msg, chatKey, trimmed)
+		return
+	}
+	s.mu.Lock()
+	lastKind := s.lastListKind[chatKey]
+	hasSessions := len(s.sessionSnapshots[chatKey]) > 0
+	s.mu.Unlock()
+	if _, err := strconv.Atoi(trimmed); err == nil && lastKind == "sessions" && hasSessions {
+		s.handleUseCommand(ctx, msg, chatKey, trimmed)
+		return
+	}
+	s.handleBindBotCommand(ctx, msg, chatKey, trimmed)
+}
+
+func (s *Service) handleBindBotCommand(ctx context.Context, msg InboundMessage, chatKey, arg string) {
+	if s.options.BotDispatcher == nil {
+		_ = s.replyToInbound(ctx, msg, "当前未启用 Bot 绑定能力。")
+		return
+	}
+	botRef := strings.TrimSpace(arg)
+	if botRef == "" {
+		_ = s.replyToInbound(ctx, msg, "用法：/bind <Bot序号|名称|slug>\n\n"+s.buildFrozenBotsList(ctx, chatKey))
+		return
+	}
+	if idx, err := strconv.Atoi(botRef); err == nil {
+		s.mu.Lock()
+		frozen := append([]BotInfo(nil), s.botSnapshots[chatKey]...)
+		s.mu.Unlock()
+		if len(frozen) == 0 {
+			_ = s.replyToInbound(ctx, msg, "当前没有锁定的 Bot 列表，请先发送 /bots 再输入 /bind <序号>。")
+			return
+		}
+		if idx < 1 || idx > len(frozen) {
+			_ = s.replyToInbound(ctx, msg, fmt.Sprintf("Bot 编号超出范围（共 %d 个），请发送 1~%d 或重新 /bots。", len(frozen), len(frozen)))
+			return
+		}
+		botRef = firstNonEmpty(frozen[idx-1].ID, frozen[idx-1].Slug, frozen[idx-1].Name)
+	}
+	binding, err := s.UpsertBotBinding(ctx, msg.Channel, msg.TargetID, botRef, "")
+	if err != nil {
+		_ = s.replyToInbound(ctx, msg, "绑定 Bot 失败："+err.Error())
+		return
+	}
+	s.mu.Lock()
+	delete(s.botSnapshots, chatKey)
+	s.mu.Unlock()
+	wsLine := ""
+	if binding.BotWorkspace != "" {
+		wsLine = "\n工作区：" + binding.BotWorkspace
+	}
+	_ = s.replyToInbound(ctx, msg, fmt.Sprintf("已将当前聊天绑定到 Bot「%s」%s\n直接发消息将自动开启全新会话，后续随时可发 /new 开启新会话，或发 /sessions 切回历史会话。", firstNonEmpty(binding.BotName, binding.BotSlug, binding.BotID), wsLine))
+}
+
+func (s *Service) handleNewSessionCommand(ctx context.Context, msg InboundMessage, chatKey, rest string) {
+	bot := s.resolveChatBot(ctx, msg.Channel, msg.TargetID)
+	if bot == nil {
+		if list, err := s.ListBots(ctx); err == nil && len(list) > 0 {
+			_ = s.replyToInbound(ctx, msg, "当前聊天尚未绑定 Bot（项目），请先绑定一个 Bot 后即可用 /new 开启新会话：\n\n"+s.buildFrozenBotsList(ctx, chatKey))
+			return
+		}
+		_ = s.replyToInbound(ctx, msg, "当前聊天尚未绑定 Bot（项目），请先在星序创建一个 Bot 并在「消息通道 → 路由与通知」中绑定。")
+		return
+	}
+
+	prompt := strings.TrimSpace(rest)
+	botRef := firstNonEmpty(bot.ID, bot.Slug, bot.Name)
+	botLabel := firstNonEmpty(bot.Name, bot.Slug, bot.ID)
+
+	if prompt == "" && len(msg.Attachments) == 0 {
+		if _, err := s.UpsertBotBinding(ctx, msg.Channel, msg.TargetID, botRef, ""); err != nil {
+			_ = s.replyToInbound(ctx, msg, "开启新会话失败："+err.Error())
+			return
+		}
+		_ = s.replyToInbound(ctx, msg, fmt.Sprintf("已为「%s」准备好新会话。\n直接发送下一条消息（文字/图片/文件）即可自动创建独立新会话并开始执行。", botLabel))
+		return
+	}
+
+	attIDs := make([]string, 0, len(msg.Attachments))
+	for _, att := range msg.Attachments {
+		if id, err := s.saveInboundAttachment(ctx, att); err == nil && id != "" {
+			attIDs = append(attIDs, id)
+		}
+	}
+	if prompt == "" && len(attIDs) > 0 {
+		prompt = fmt.Sprintf("（来自 %s 的图片/文件附件）", channelDisplayName(msg.Channel))
+	}
+	res, err := s.spawnAndBindBotSession(ctx, msg, botRef, prompt, truncateRunes(prompt, 32), attIDs)
+	if err != nil {
+		_ = s.replyToInbound(ctx, msg, "新建会话失败："+err.Error())
+		return
+	}
+	_ = s.replyToInbound(ctx, msg, fmt.Sprintf("🆕 已为「%s」新建会话并开始执行，完成后会自动回传回复。", firstNonEmpty(res.BotName, botLabel)))
 }
 
 func (s *Service) handleUseCommand(ctx context.Context, msg InboundMessage, chatKey, arg string) {
@@ -309,6 +464,7 @@ func (s *Service) handleUseCommand(ctx context.Context, msg InboundMessage, chat
 
 func (s *Service) buildStatusCommandText(ctx context.Context, channel, targetID string) string {
 	bound := s.resolveBoundSessionKey(channel, targetID)
+	boundBot := s.resolveChatBot(ctx, channel, targetID)
 	pendingCount := 0
 	if s.options.Store != nil {
 		if approvals, err := s.options.Store.PendingApprovals(ctx); err == nil {
@@ -317,16 +473,29 @@ func (s *Service) buildStatusCommandText(ctx context.Context, channel, targetID 
 	}
 	var lines []string
 	lines = append(lines, fmt.Sprintf("通道：%s（在线）", channelDisplayName(channel)))
+	if boundBot != nil {
+		lines = append(lines, fmt.Sprintf("绑定 Bot：%s", firstNonEmpty(boundBot.Name, boundBot.Slug, boundBot.ID)))
+		if boundBot.Workspace != "" {
+			lines = append(lines, "项目目录："+boundBot.Workspace)
+		}
+	}
 	if bound == "" {
-		lines = append(lines, "当前未绑定会话，发送 /sessions 选择会话。")
+		if boundBot != nil {
+			lines = append(lines, "当前会话：待新建（下一条消息自动创建新会话，或发 /sessions 切换历史会话）")
+		} else {
+			lines = append(lines, "当前未绑定 Bot 或会话，发送 /bots 绑定 Bot（推荐）或 /sessions 选择会话。")
+		}
 	} else {
 		title := firstNonEmpty(s.lookupSessionTitle(ctx, bound), bound)
 		ws, status := s.lookupSessionMeta(ctx, bound)
 		lines = append(lines, fmt.Sprintf("当前会话：%s %s", sessionStatusBadge(status), title))
-		if ws != "" {
+		if ws != "" && (boundBot == nil || normalizeIMWorkspace(ws) != normalizeIMWorkspace(boundBot.Workspace)) {
 			lines = append(lines, "工作区："+ws)
 		}
 		lines = append(lines, "状态："+firstNonEmpty(status, "idle"))
+		if boundBot != nil {
+			lines = append(lines, "提示：发送 /new 可开启新会话，/bots 切换 Bot")
+		}
 	}
 	if pendingCount > 0 {
 		lines = append(lines, fmt.Sprintf("待审批操作：%d 项（发 /approvals 查看，/ok 批准）", pendingCount))
@@ -453,16 +622,10 @@ func (s *Service) handleQueueCommand(ctx context.Context, msg InboundMessage, te
 	if len(parts) != 2 {
 		return
 	}
-	s.mu.Lock()
-	s.pendingReplies[bound] = pendingReplyRoute{
-		Channel:      msg.Channel,
-		TargetID:     msg.TargetID,
-		ContextToken: msg.ContextToken,
-		CreatedAt:    time.Now(),
-	}
-	s.mu.Unlock()
+	cmdID := "im-q-" + randomHexBytes(6)
+	s.registerPendingReply(ctx, bound, msg, cmdID, true)
 	_, err := s.options.SessionSubmit(ctx, map[string]any{
-		"id":             "im-q-" + randomHexBytes(6),
+		"id":             cmdID,
 		"agent_id":       parts[0],
 		"session_id":     parts[1],
 		"action":         "enqueue",
@@ -471,6 +634,7 @@ func (s *Service) handleQueueCommand(ctx context.Context, msg InboundMessage, te
 		"target_id":      nil,
 	})
 	if err != nil {
+		s.clearPendingReplyIfMatch(bound, cmdID)
 		_ = s.replyToInbound(ctx, msg, "加入队列失败："+err.Error())
 		return
 	}
@@ -625,6 +789,10 @@ func (s *Service) handleGetFileCommand(ctx context.Context, msg InboundMessage, 
 		parts := strings.SplitN(bound, "::", 2)
 		aid, sid = parts[0], parts[1]
 		ws, connID = s.lookupSessionWorkspace(ctx, aid, sid)
+	} else if bot := s.resolveChatBot(ctx, msg.Channel, msg.TargetID); bot != nil {
+		ws = bot.Workspace
+		connID = bot.ConnectionID
+		aid = bot.DefaultAgentID
 	}
 	res, err := s.Send(ctx, SendRequest{
 		Channel:      msg.Channel,
@@ -652,7 +820,7 @@ func (s *Service) handleGetFileCommand(ctx context.Context, msg InboundMessage, 
 
 func (s *Service) buildFrozenBotsList(ctx context.Context, chatKey string) string {
 	if s.options.BotDispatcher == nil {
-		return "当前未启用专业 Bot 派单能力。"
+		return "当前未启用专业 Bot 能力。"
 	}
 	list, err := s.options.BotDispatcher.ListBots(ctx)
 	if err != nil {
@@ -663,18 +831,30 @@ func (s *Service) buildFrozenBotsList(ctx context.Context, chatKey string) strin
 	}
 	s.mu.Lock()
 	s.botSnapshots[chatKey] = append([]BotInfo(nil), list...)
+	s.lastListKind[chatKey] = "bots"
+	currentBotID := ""
+	if b, ok := s.bindings[chatKey]; ok && strings.TrimSpace(b.BotID) != "" {
+		currentBotID = strings.TrimSpace(b.BotID)
+	} else {
+		currentBotID = strings.TrimSpace(s.config.Settings.DefaultBotID)
+	}
 	s.mu.Unlock()
 
 	var b strings.Builder
-	b.WriteString("专业 Bot 列表（编号已锁定，发 /bot <序号|名称> <任务> 派单）：\n")
+	b.WriteString("专业 Bot（项目）列表（编号已锁定）：\n")
 	for i, item := range list {
+		star := ""
+		if currentBotID != "" && (item.ID == currentBotID || strings.EqualFold(item.Slug, currentBotID)) {
+			star = " ★"
+		}
 		desc := truncateRunes(item.Description, 28)
 		if desc != "" {
-			b.WriteString(fmt.Sprintf("%d. %s (%s) — %s\n", i+1, item.Name, item.Slug, desc))
+			b.WriteString(fmt.Sprintf("%d. %s (%s) — %s%s\n", i+1, item.Name, item.Slug, desc, star))
 		} else {
-			b.WriteString(fmt.Sprintf("%d. %s (%s)\n", i+1, item.Name, item.Slug))
+			b.WriteString(fmt.Sprintf("%d. %s (%s)%s\n", i+1, item.Name, item.Slug, star))
 		}
 	}
+	b.WriteString("提示：回复 /bind <序号> 绑定当前聊天（支持随时 /new 开新会话）；或回复 /bot <序号> <任务> 立即新建任务会话。")
 	return strings.TrimSpace(b.String())
 }
 
@@ -683,12 +863,18 @@ func (s *Service) handleBotDispatchCommand(ctx context.Context, msg InboundMessa
 		_ = s.replyToInbound(ctx, msg, "当前未启用专业 Bot 派单能力。")
 		return
 	}
-	parts := strings.SplitN(strings.TrimSpace(rest), " ", 2)
-	if len(parts) < 2 || strings.TrimSpace(parts[0]) == "" || strings.TrimSpace(parts[1]) == "" {
-		_ = s.replyToInbound(ctx, msg, "用法：/bot <Bot序号|slug|名称> <任务内容>\n先发送 /bots 查看可用专业 Bot。")
+	trimmed := strings.TrimSpace(rest)
+	if trimmed == "" {
+		_ = s.replyToInbound(ctx, msg, "用法：/bot <Bot序号|slug|名称> <任务内容>\n或发送 /bind <序号> 绑定当前聊天到指定 Bot。")
 		return
 	}
+	parts := strings.SplitN(trimmed, " ", 2)
 	botRef := strings.TrimSpace(parts[0])
+	if len(parts) < 2 || strings.TrimSpace(parts[1]) == "" {
+		// No task text provided: treat as binding this chat to the specified Bot.
+		s.handleBindBotCommand(ctx, msg, chatKey, botRef)
+		return
+	}
 	prompt := strings.TrimSpace(parts[1])
 
 	if idx, err := strconv.Atoi(botRef); err == nil {
@@ -706,21 +892,10 @@ func (s *Service) handleBotDispatchCommand(ctx context.Context, msg InboundMessa
 		botRef = firstNonEmpty(frozen[idx-1].Slug, frozen[idx-1].ID, frozen[idx-1].Name)
 	}
 
-	res, err := s.options.BotDispatcher.DispatchBot(ctx, botRef, prompt, truncateRunes(prompt, 32))
+	res, err := s.spawnAndBindBotSession(ctx, msg, botRef, prompt, truncateRunes(prompt, 32), nil)
 	if err != nil {
 		_ = s.replyToInbound(ctx, msg, "派单失败："+err.Error())
 		return
 	}
-	if res.SessionKey != "" {
-		s.mu.Lock()
-		s.pendingReplies[res.SessionKey] = pendingReplyRoute{
-			Channel:      msg.Channel,
-			TargetID:     msg.TargetID,
-			ContextToken: msg.ContextToken,
-			CreatedAt:    time.Now(),
-		}
-		s.mu.Unlock()
-		_, _ = s.UpsertBinding(ctx, msg.Channel, msg.TargetID, res.SessionKey)
-	}
-	_ = s.replyToInbound(ctx, msg, fmt.Sprintf("已派单给「%s」，当前聊天已自动切换到该任务会话，完成后会自动回传结果。", firstNonEmpty(res.BotName, botRef)))
+	_ = s.replyToInbound(ctx, msg, fmt.Sprintf("已派单给「%s」，当前聊天已绑定到该 Bot 与新会话，完成后会自动回传结果（后续可随时 /new 开启新会话）。", firstNonEmpty(res.BotName, botRef)))
 }

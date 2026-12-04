@@ -206,6 +206,7 @@ func (s *Service) ListForAgentAPI(ctx context.Context) (map[string]any, error) {
 			"default_provider":      b.DefaultProvider,
 			"default_model":         b.DefaultModel,
 			"default_effort":        b.DefaultEffort,
+			"agent_configs":         b.NormalizedAgentConfigs(),
 			"default_approval_mode": nonEmpty(b.DefaultApprovalMode, ApprovalModeFullAccess),
 			"tags":                  b.Tags,
 			"has_agents_md":         b.HasAgentsMD,

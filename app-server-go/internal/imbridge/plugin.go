@@ -135,9 +135,26 @@ func (s *Service) Manifest() pluginhost.Manifest {
 					RequiresCaller: true,
 				},
 				{
+					ID:       "send_video",
+					CLIAlias: []string{"im", "send-video"},
+					Summary:  "Push a local/workspace video to WeChat, DingTalk, or Telegram. Compact MP4 videos (<= 20 MiB) send as native playable video; larger videos (> 20 MiB, up to 100 MiB) automatically fall back to file attachment without needing compression.",
+					InputSchema: map[string]any{
+						"file_path":     "required workspace-relative or absolute video path",
+						"file_name":     "optional display filename override",
+						"caption":       "optional caption text sent alongside the video",
+						"channel":       "optional target channel: wechat | dingtalk | telegram | all",
+						"target":        "optional override recipient ID",
+						"queue_on_miss": "optional boolean (default true)",
+						"workspace":     "optional workspace path (auto-injected from caller session)",
+						"connection_id": "optional connection id (auto-injected from caller session)",
+						"session_id":    "optional session id (auto-injected from caller session)",
+					},
+					RequiresCaller: true,
+				},
+				{
 					ID:       "send_file",
 					CLIAlias: []string{"im", "send-file"},
-					Summary:  "Push a local/workspace file (build artifact, report, PDF, ZIP, log) to WeChat, DingTalk, or Telegram.",
+					Summary:  "Push a local/workspace file (build artifact, report, PDF, ZIP, video, log; up to 100 MiB on WeChat) to WeChat, DingTalk, or Telegram.",
 					InputSchema: map[string]any{
 						"file_path":     "required workspace-relative or absolute file path",
 						"file_name":     "optional display filename override",
@@ -198,6 +215,14 @@ func (s *Service) ServeExtension(w http.ResponseWriter, r *http.Request, subpath
 		return
 	case clean == "/sessions" && r.Method == http.MethodGet:
 		items, err := s.ListSessions(r.Context(), 50)
+		if err != nil {
+			writeServiceError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"items": items})
+		return
+	case clean == "/bots" && r.Method == http.MethodGet:
+		items, err := s.ListBots(r.Context())
 		if err != nil {
 			writeServiceError(w, err)
 			return
@@ -302,13 +327,37 @@ func (s *Service) ServeExtension(w http.ResponseWriter, r *http.Request, subpath
 		var req struct {
 			Channel    string `json:"channel"`
 			TargetID   string `json:"target_id"`
+			BotID      string `json:"bot_id"`
 			SessionKey string `json:"session_key"`
 		}
 		if err := decodeJSONBody(r, &req); err != nil {
 			writeJSONError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		b, err := s.UpsertBinding(r.Context(), req.Channel, req.TargetID, req.SessionKey)
+		var (
+			b   ChatBinding
+			err error
+		)
+		if strings.TrimSpace(req.BotID) != "" {
+			b, err = s.UpsertBotBinding(r.Context(), req.Channel, req.TargetID, req.BotID, req.SessionKey)
+		} else {
+			b, err = s.UpsertBinding(r.Context(), req.Channel, req.TargetID, req.SessionKey)
+		}
+		if err != nil {
+			writeServiceError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, b)
+		return
+	case clean == "/bindings/reset" && r.Method == http.MethodPost:
+		var req struct {
+			Key string `json:"key"`
+		}
+		if err := decodeJSONBody(r, &req); err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		b, err := s.ResetBindingSession(r.Context(), req.Key)
 		if err != nil {
 			writeServiceError(w, err)
 			return
@@ -403,6 +452,23 @@ func (s *Service) InvokeCapability(ctx context.Context, capID string, payload ma
 			FilePath:     firstNonEmpty(stringArg(payload, "file_path"), stringArg(payload, "local_path")),
 			FileName:     stringArg(payload, "file_name"),
 			ImageURL:     stringArg(payload, "image_url"),
+			DataBase64:   stringArg(payload, "data_base64"),
+			Caption:      firstNonEmpty(stringArg(payload, "caption"), stringArg(payload, "text")),
+			QueueOnMiss:  boolArgDefault(payload, "queue_on_miss", true),
+			Workspace:    stringArg(payload, "workspace"),
+			ConnectionID: stringArg(payload, "connection_id"),
+			SessionID:    stringArg(payload, "session_id"),
+			AgentID:      stringArg(payload, "agent_id"),
+		})
+
+	case "send_video":
+		return s.Send(ctx, SendRequest{
+			Channel:      stringArg(payload, "channel"),
+			Target:       stringArg(payload, "target"),
+			Kind:         SendKindVideo,
+			FilePath:     firstNonEmpty(stringArg(payload, "file_path"), stringArg(payload, "local_path")),
+			FileName:     stringArg(payload, "file_name"),
+			ImageURL:     stringArg(payload, "video_url"),
 			DataBase64:   stringArg(payload, "data_base64"),
 			Caption:      firstNonEmpty(stringArg(payload, "caption"), stringArg(payload, "text")),
 			QueueOnMiss:  boolArgDefault(payload, "queue_on_miss", true),

@@ -617,3 +617,175 @@ func TestBotSecretBindingsPersistenceAndBriefInjection(t *testing.T) {
 		t.Fatalf("expected secret usage guidance in brief, got:\n%s", captured[0].Prompt)
 	}
 }
+
+func TestBotMultiAgentConfigsAndInvokeResolution(t *testing.T) {
+	var captured []SpawnRequest
+	spawner := func(_ context.Context, req SpawnRequest) (*SpawnResult, error) {
+		captured = append(captured, req)
+		return &SpawnResult{
+			OperationID: req.OperationID,
+			Stage:       "completed",
+			Session:     map[string]any{"id": "job-ma-" + req.AgentID, "agent_id": req.AgentID},
+		}, nil
+	}
+	svc, st, tmp := setupTestService(t, spawner, nil)
+	ctx := context.Background()
+	botWS := filepath.Join(tmp, "video-studio")
+
+	// 1. Seed a legacy single-Agent Bot directly in preferences (no agent_configs) and verify synthesis on load.
+	legacyPayload := map[string]any{
+		"version": 1,
+		"items": []map[string]any{
+			{
+				"id":               "bot_legacy1",
+				"slug":             "legacy-bot",
+				"name":             "历史单AgentBot",
+				"workspace":        botWS,
+				"default_agent_id": "agy-wsl",
+				"default_provider": "antigravity",
+				"default_model":    "gemini-4-neon-high",
+				"default_effort":   "high",
+			},
+		},
+	}
+	if err := st.SetPreference(ctx, PreferenceKey, legacyPayload, true); err != nil {
+		t.Fatalf("seed legacy preference: %v", err)
+	}
+	legacyLoaded, err := svc.GetSummary(ctx, "bot_legacy1")
+	if err != nil {
+		t.Fatalf("load legacy bot: %v", err)
+	}
+	if len(legacyLoaded.AgentConfigs) != 1 ||
+		legacyLoaded.AgentConfigs[0].AgentID != "agy-wsl" ||
+		legacyLoaded.AgentConfigs[0].Model != "gemini-4-neon-high" ||
+		!legacyLoaded.AgentConfigs[0].IsDefault {
+		t.Fatalf("expected synthesized default agent_config for legacy bot, got %+v", legacyLoaded.AgentConfigs)
+	}
+
+	// 2. Create a multi-Agent Bot via HTTP with two Agents (second marked default) and verify sync.
+	createBody := `{
+		"name": "全能研发",
+		"slug": "fullstack-dev",
+		"workspace": "` + strings.ReplaceAll(botWS, `\`, `\\`) + `",
+		"agent_configs": [
+			{"agent_id": "agy-wsl", "provider": "antigravity", "model": "gemini-4-neon-xhigh", "effort": "xhigh"},
+			{"agent_id": "codex-wsl", "provider": "openai", "model": "gpt-6.1-sol", "effort": "high", "is_default": true},
+			{"agent_id": "agy-wsl", "provider": "antigravity", "model": "dup-ignored"}
+		]
+	}`
+	cReq := httptest.NewRequest(http.MethodPost, BasePath, strings.NewReader(createBody))
+	cW := httptest.NewRecorder()
+	svc.ServeHTTP(cW, cReq)
+	if cW.Code != http.StatusCreated {
+		t.Fatalf("create multi-agent status = %d, body = %s", cW.Code, cW.Body.String())
+	}
+	var createResp struct {
+		Bot BotSummary `json:"bot"`
+	}
+	if err := json.Unmarshal(cW.Body.Bytes(), &createResp); err != nil {
+		t.Fatal(err)
+	}
+	bot := createResp.Bot
+	if len(bot.AgentConfigs) != 2 {
+		t.Fatalf("expected deduplicated 2 agent_configs, got %+v", bot.AgentConfigs)
+	}
+	if bot.DefaultAgentID != "codex-wsl" || bot.DefaultProvider != "openai" || bot.DefaultModel != "gpt-6.1-sol" || bot.DefaultEffort != "high" {
+		t.Fatalf("expected top-level default_* synced from default entry, got agent=%q provider=%q model=%q effort=%q",
+			bot.DefaultAgentID, bot.DefaultProvider, bot.DefaultModel, bot.DefaultEffort)
+	}
+
+	// 3. Invoke without agent_id -> uses default Agent (codex-wsl) and its own model.
+	if _, err := svc.Invoke(ctx, InvokeRequest{Bot: bot.ID, Prompt: "任务1：默认Agent"}); err != nil {
+		t.Fatalf("invoke default: %v", err)
+	}
+	// 4. Invoke with secondary configured Agent (agy-wsl) -> uses agy-wsl's own model/provider/effort (NOT codex-wsl's).
+	if _, err := svc.Invoke(ctx, InvokeRequest{Bot: bot.ID, AgentID: "agy-wsl", Prompt: "任务2：备用Agent默认模型"}); err != nil {
+		t.Fatalf("invoke secondary: %v", err)
+	}
+	// 5. Invoke with secondary configured Agent + explicit model override (no effort) -> uses override without leaking xhigh effort.
+	if _, err := svc.Invoke(ctx, InvokeRequest{
+		Bot:      bot.ID,
+		AgentID:  "agy-wsl",
+		Provider: "antigravity",
+		Model:    "gemini-4-flash",
+		Prompt:   "任务3：备用Agent显式模型",
+	}); err != nil {
+		t.Fatalf("invoke secondary override: %v", err)
+	}
+	// 6. Invoke with an unconfigured ad-hoc Agent -> must NOT leak default Agent's model.
+	if _, err := svc.Invoke(ctx, InvokeRequest{Bot: bot.ID, AgentID: "grok-wsl", Prompt: "任务4：临时未配置Agent"}); err != nil {
+		t.Fatalf("invoke adhoc: %v", err)
+	}
+
+	if len(captured) != 4 {
+		t.Fatalf("expected 4 spawns, got %d", len(captured))
+	}
+	if captured[0].AgentID != "codex-wsl" || captured[0].Provider != "openai" || captured[0].Model != "gpt-6.1-sol" || captured[0].Effort != "high" {
+		t.Fatalf("spawn[0] default mismatch: %+v", captured[0])
+	}
+	if captured[1].AgentID != "agy-wsl" || captured[1].Provider != "antigravity" || captured[1].Model != "gemini-4-neon-xhigh" || captured[1].Effort != "xhigh" {
+		t.Fatalf("spawn[1] secondary mismatch: %+v", captured[1])
+	}
+	if captured[2].AgentID != "agy-wsl" || captured[2].Model != "gemini-4-flash" || captured[2].Effort != "" {
+		t.Fatalf("spawn[2] secondary override mismatch (should not leak stale effort): %+v", captured[2])
+	}
+	if captured[3].AgentID != "grok-wsl" || captured[3].Provider != "" || captured[3].Model != "" || captured[3].Effort != "" {
+		t.Fatalf("spawn[3] ad-hoc agent leaked default model: %+v", captured[3])
+	}
+
+	// 7. PATCH agent_configs to switch default to agy-wsl; verify top-level default_* syncs.
+	patchBody := `{
+		"agent_configs": [
+			{"agent_id": "agy-wsl", "provider": "antigravity", "model": "gemini-4-neon-medium", "effort": "medium", "is_default": true},
+			{"agent_id": "codex-wsl", "provider": "openai", "model": "gpt-6.1-sol", "effort": "low"}
+		]
+	}`
+	pReq := httptest.NewRequest(http.MethodPatch, BasePath+"/"+bot.ID, strings.NewReader(patchBody))
+	pW := httptest.NewRecorder()
+	svc.ServeHTTP(pW, pReq)
+	if pW.Code != http.StatusOK {
+		t.Fatalf("patch agent_configs status = %d, body = %s", pW.Code, pW.Body.String())
+	}
+	updated, err := svc.GetSummary(ctx, bot.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.DefaultAgentID != "agy-wsl" || updated.DefaultModel != "gemini-4-neon-medium" || updated.DefaultEffort != "medium" {
+		t.Fatalf("expected updated default synced to agy-wsl, got %+v", updated)
+	}
+
+	// 8. Legacy PATCH updating only default_model must keep codex-wsl intact.
+	legacyPatch := `{"default_model": "gemini-4-neon-high", "default_effort": "high"}`
+	lpReq := httptest.NewRequest(http.MethodPatch, BasePath+"/"+bot.ID, strings.NewReader(legacyPatch))
+	lpW := httptest.NewRecorder()
+	svc.ServeHTTP(lpW, lpReq)
+	if lpW.Code != http.StatusOK {
+		t.Fatalf("legacy patch status = %d, body = %s", lpW.Code, lpW.Body.String())
+	}
+	afterLegacy, err := svc.GetSummary(ctx, bot.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(afterLegacy.AgentConfigs) != 2 || afterLegacy.AgentConfigs[0].Model != "gemini-4-neon-high" || afterLegacy.AgentConfigs[1].AgentID != "codex-wsl" {
+		t.Fatalf("legacy patch clobbered multi-agent configs: %+v", afterLegacy.AgentConfigs)
+	}
+
+	// 9. PATCH with empty agent_configs is rejected with 400.
+	emptyPatch := `{"agent_configs": []}`
+	eReq := httptest.NewRequest(http.MethodPatch, BasePath+"/"+bot.ID, strings.NewReader(emptyPatch))
+	eW := httptest.NewRecorder()
+	svc.ServeHTTP(eW, eReq)
+	if eW.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for empty agent_configs, got %d body=%s", eW.Code, eW.Body.String())
+	}
+
+	// 10. ListForAgentAPI exposes agent_configs.
+	apiList, err := svc.ListForAgentAPI(ctx)
+	if err != nil {
+		t.Fatalf("ListForAgentAPI: %v", err)
+	}
+	rawList, _ := json.Marshal(apiList)
+	if !strings.Contains(string(rawList), `"agent_configs"`) || !strings.Contains(string(rawList), `"codex-wsl"`) {
+		t.Fatalf("expected agent_configs in ListForAgentAPI output: %s", string(rawList))
+	}
+}

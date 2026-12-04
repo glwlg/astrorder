@@ -9,6 +9,9 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -208,4 +211,279 @@ func TestDownloadRejectsSHA256Mismatch(t *testing.T) {
 		time.Sleep(25 * time.Millisecond)
 	}
 	t.Fatalf("download did not fail on SHA-256 mismatch: %+v", svc.Status(ctx).Download)
+}
+
+func TestCheckLatestPrefersQuotaFreeManifestOverRateLimitedAPI(t *testing.T) {
+	resetGitHubAPICache()
+	const validSHA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	var apiHits atomic.Int32
+	var manifestHits atomic.Int32
+
+	var server *httptest.Server
+	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/glwlg/astrorder/releases/latest/download/release-manifest.json":
+			manifestHits.Add(1)
+			_ = json.NewEncoder(w).Encode(ReleaseManifest{
+				Version:     "0.2.0",
+				Tag:         "v0.2.0",
+				PublishedAt: "2026-12-04T10:00:00Z",
+				Notes:       "## 更新内容\n- 免 API 配额静态清单通道",
+				Assets: map[string]ReleaseManifestItem{
+					"windows-amd64": {
+						Filename: "Astrorder-Setup-0.2.0.exe",
+						URL:      server.URL + "/glwlg/astrorder/releases/download/v0.2.0/Astrorder-Setup-0.2.0.exe",
+						SHA256:   validSHA,
+						Size:     128000000,
+						Kind:     "nsis",
+					},
+				},
+			})
+		default:
+			apiHits.Add(1)
+			w.Header().Set("X-RateLimit-Remaining", "0")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"message":"API rate limit exceeded"}`))
+		}
+	}))
+	defer server.Close()
+
+	t.Setenv("ASTRORDER_UPDATE_WEB_BASE", server.URL)
+	info, err := CheckLatest(context.Background(), server.Client(), Config{
+		Repo:    "glwlg/astrorder",
+		APIBase: server.URL,
+	}, "0.1.12", "windows", "amd64")
+	if err != nil {
+		t.Fatalf("expected manifest check to succeed despite rate-limited API, got error: %v", err)
+	}
+	if manifestHits.Load() != 1 {
+		t.Fatalf("expected 1 manifest hit, got %d", manifestHits.Load())
+	}
+	if apiHits.Load() != 0 {
+		t.Fatalf("expected 0 GitHub API hits when manifest includes notes, got %d", apiHits.Load())
+	}
+	if info.Version != "0.2.0" || info.Tag != "v0.2.0" || !strings.Contains(info.Notes, "静态清单通道") {
+		t.Fatalf("unexpected release info: %+v", info)
+	}
+	if info.Asset == nil || info.Asset.SHA256 != validSHA || info.Asset.Filename != "Astrorder-Setup-0.2.0.exe" {
+		t.Fatalf("unexpected asset: %+v", info.Asset)
+	}
+	if info.HTMLURL != server.URL+"/glwlg/astrorder/releases/tag/v0.2.0" {
+		t.Fatalf("unexpected html_url: %q", info.HTMLURL)
+	}
+}
+
+func TestCheckLatestManifestLegacyNotesEnrichmentHandlesRateLimit(t *testing.T) {
+	resetGitHubAPICache()
+	const validSHA = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	var apiHits atomic.Int32
+
+	var server *httptest.Server
+	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/glwlg/astrorder/releases/latest/download/release-manifest.json":
+			_ = json.NewEncoder(w).Encode(ReleaseManifest{
+				Version:     "0.1.12",
+				Tag:         "v0.1.12",
+				PublishedAt: "2026-12-04T09:18:00Z",
+				Notes:       "",
+				Assets: map[string]ReleaseManifestItem{
+					"windows-amd64": {
+						Filename: "Astrorder-Setup-0.1.12.exe",
+						URL:      server.URL + "/glwlg/astrorder/releases/download/v0.1.12/Astrorder-Setup-0.1.12.exe",
+						SHA256:   validSHA,
+						Size:     128018028,
+						Kind:     "nsis",
+					},
+				},
+			})
+		case "/repos/glwlg/astrorder/releases/tags/v0.1.12":
+			apiHits.Add(1)
+			w.Header().Set("X-RateLimit-Remaining", "0")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"message":"API rate limit exceeded"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	t.Setenv("ASTRORDER_UPDATE_WEB_BASE", server.URL)
+
+	// Already on latest version -> must not touch API at all even when manifest notes are empty.
+	infoUpToDate, err := CheckLatest(context.Background(), server.Client(), Config{
+		Repo:    "glwlg/astrorder",
+		APIBase: server.URL,
+	}, "0.1.12", "windows", "amd64")
+	if err != nil {
+		t.Fatalf("up-to-date check failed: %v", err)
+	}
+	if apiHits.Load() != 0 {
+		t.Fatalf("expected 0 API hits when already up to date, got %d", apiHits.Load())
+	}
+	if infoUpToDate.Version != "0.1.12" {
+		t.Fatalf("unexpected version: %+v", infoUpToDate)
+	}
+
+	// Older version -> best-effort notes enrichment hits API, ignores 403 rate limit, still returns complete asset.
+	infoNewer, err := CheckLatest(context.Background(), server.Client(), Config{
+		Repo:    "glwlg/astrorder",
+		APIBase: server.URL,
+	}, "0.1.11", "windows", "amd64")
+	if err != nil {
+		t.Fatalf("newer check should survive rate-limited notes enrichment, got: %v", err)
+	}
+	if apiHits.Load() != 1 {
+		t.Fatalf("expected 1 best-effort notes enrichment hit, got %d", apiHits.Load())
+	}
+	if infoNewer.Asset == nil || infoNewer.Asset.SHA256 != validSHA {
+		t.Fatalf("expected intact manifest asset after ignored notes error, got %+v", infoNewer.Asset)
+	}
+}
+
+func TestCheckLatestManifestRejectsTamperedMirrorAndFallsBackToDirect(t *testing.T) {
+	resetGitHubAPICache()
+	const validSHA = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+	var mirrorHits atomic.Int32
+	var directHits atomic.Int32
+
+	var server *httptest.Server
+	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/mirror/") {
+			mirrorHits.Add(1)
+			// Simulate a malicious/broken mirror returning an untrusted download host.
+			_ = json.NewEncoder(w).Encode(ReleaseManifest{
+				Version: "0.2.5",
+				Tag:     "v0.2.5",
+				Assets: map[string]ReleaseManifestItem{
+					"windows-amd64": {
+						Filename: "Astrorder-Setup-0.2.5.exe",
+						URL:      "https://evil.example/Astrorder-Setup-0.2.5.exe",
+						SHA256:   validSHA,
+						Size:     100,
+						Kind:     "nsis",
+					},
+				},
+			})
+			return
+		}
+		if r.URL.Path == "/glwlg/astrorder/releases/latest/download/release-manifest.json" {
+			directHits.Add(1)
+			_ = json.NewEncoder(w).Encode(ReleaseManifest{
+				Version: "0.2.5",
+				Tag:     "v0.2.5",
+				Notes:   "Direct verified manifest",
+				Assets: map[string]ReleaseManifestItem{
+					"windows-amd64": {
+						Filename: "Astrorder-Setup-0.2.5.exe",
+						URL:      server.URL + "/glwlg/astrorder/releases/download/v0.2.5/Astrorder-Setup-0.2.5.exe",
+						SHA256:   validSHA,
+						Size:     2048,
+						Kind:     "nsis",
+					},
+				},
+			})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+
+	t.Setenv("ASTRORDER_UPDATE_WEB_BASE", server.URL)
+	info, err := CheckLatest(context.Background(), server.Client(), Config{
+		Repo:           "glwlg/astrorder",
+		APIBase:        server.URL,
+		DownloadMirror: server.URL + "/mirror",
+	}, "0.1.12", "windows", "amd64")
+	if err != nil {
+		t.Fatalf("expected fallback to direct manifest, got: %v", err)
+	}
+	if mirrorHits.Load() != 1 || directHits.Load() != 1 {
+		t.Fatalf("expected 1 mirror hit and 1 direct fallback hit, got mirror=%d direct=%d", mirrorHits.Load(), directHits.Load())
+	}
+	if info.Asset == nil || !strings.HasPrefix(info.Asset.URL, server.URL+"/glwlg/astrorder/releases/download/") {
+		t.Fatalf("expected trusted direct asset URL, got %+v", info.Asset)
+	}
+}
+
+func TestCheckLatestAPIFallbackUsesETagCacheAndFormatsRateLimitReset(t *testing.T) {
+	resetGitHubAPICache()
+	const validSHA = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+	var apiCalls atomic.Int32
+	var sawIfNoneMatch atomic.Bool
+
+	var server *httptest.Server
+	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/glwlg/astrorder/releases/latest/download/release-manifest.json":
+			http.NotFound(w, r)
+		case "/repos/glwlg/astrorder/releases/latest":
+			call := apiCalls.Add(1)
+			if r.Header.Get("If-None-Match") == `"etag-v0.2.1"` {
+				sawIfNoneMatch.Store(true)
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+			if call == 1 {
+				w.Header().Set("ETag", `"etag-v0.2.1"`)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"tag_name": "v0.2.1",
+					"name":     "Astrorder v0.2.1",
+					"body":     "Fallback API release",
+					"assets": []map[string]any{
+						{
+							"name":                 "Astrorder-Setup-0.2.1.exe",
+							"size":                 4096,
+							"browser_download_url": server.URL + "/download/Astrorder-Setup-0.2.1.exe",
+							"digest":               "sha256:" + validSHA,
+						},
+					},
+				})
+				return
+			}
+			http.Error(w, "unexpected call", http.StatusInternalServerError)
+		case "/repos/glwlg/rate-limited/releases/latest":
+			w.Header().Set("X-RateLimit-Remaining", "0")
+			w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(time.Now().Add(15*time.Minute).Unix(), 10))
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"message":"API rate limit exceeded"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	t.Setenv("ASTRORDER_UPDATE_WEB_BASE", server.URL)
+	t.Setenv("ASTRORDER_GITHUB_TOKEN", "")
+
+	first, err := CheckLatest(context.Background(), server.Client(), Config{
+		Repo:    "glwlg/astrorder",
+		APIBase: server.URL,
+	}, "0.1.12", "windows", "amd64")
+	if err != nil || first.Version != "0.2.1" {
+		t.Fatalf("first fallback API check failed: info=%+v err=%v", first, err)
+	}
+
+	second, err := CheckLatest(context.Background(), server.Client(), Config{
+		Repo:    "glwlg/astrorder",
+		APIBase: server.URL,
+	}, "0.1.12", "windows", "amd64")
+	if err != nil || second.Version != "0.2.1" {
+		t.Fatalf("second cached 304 check failed: info=%+v err=%v", second, err)
+	}
+	if !sawIfNoneMatch.Load() {
+		t.Fatal("expected second API request to send If-None-Match ETag header")
+	}
+
+	_, rlErr := CheckLatest(context.Background(), server.Client(), Config{
+		Repo:    "glwlg/rate-limited",
+		APIBase: server.URL,
+	}, "0.1.12", "windows", "amd64")
+	if rlErr == nil {
+		t.Fatal("expected rate limit error")
+	}
+	msg := rlErr.Error()
+	if !strings.Contains(msg, "预计约") || !strings.Contains(msg, "ASTRORDER_GITHUB_TOKEN") {
+		t.Fatalf("expected reset countdown and token hint in rate limit error, got: %q", msg)
+	}
 }

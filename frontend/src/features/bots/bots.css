@@ -951,6 +951,10 @@
   padding-top: 2px;
 }
 
+.bot-composer-override-row.is-single {
+  grid-template-columns: minmax(0, 260px);
+}
+
 @media (max-width: 720px) {
   .bot-composer-override-row {
     grid-template-columns: 1fr;
@@ -3612,6 +3616,323 @@
   word-break: break-all;
 }
 
+/* ============================================================================
+   Multi-Agent Bot Configuration & Dispatch Switcher
+   ============================================================================ */
+.bot-agents-fieldset {
+  margin: 0;
+  padding: 12px 14px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--bot-border);
+  background: var(--bot-rail);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.bot-agents-legend {
+  padding: 0 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--bot-ink);
+}
+
+.bot-agents-hint {
+  margin: 0;
+}
+
+.bot-agent-config-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.bot-agent-config-card {
+  padding: 11px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--bot-border);
+  background: var(--bot-paper);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.bot-agent-config-card.is-default {
+  border-color: color-mix(in srgb, var(--bot-accent) 42%, var(--bot-border));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--bot-accent) 14%, transparent);
+}
+
+.bot-agent-config-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.bot-agent-config-identity {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.bot-agent-config-index {
+  font-family: var(--bot-mono);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--bot-muted);
+}
+
+.bot-agent-default-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  min-block-size: 24px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--bot-accent);
+  background: color-mix(in srgb, var(--bot-accent) 12%, transparent);
+}
+
+.bot-agent-env-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  min-block-size: 22px;
+  border-radius: 999px;
+  font-size: 11px;
+  color: var(--bot-muted);
+  background: var(--bot-hover);
+  border: 1px solid var(--bot-hairline);
+}
+
+.bot-agent-action-btn,
+.bot-agent-remove-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-block-size: 26px;
+  min-inline-size: 26px;
+  padding: 2px 9px;
+  border-radius: 6px;
+  border: 1px solid var(--bot-border);
+  background: var(--bot-paper);
+  color: var(--bot-body);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.bot-agent-action-btn:hover {
+  background: var(--bot-hover);
+  border-color: color-mix(in srgb, var(--bot-accent) 45%, var(--bot-border));
+  color: var(--bot-ink);
+}
+
+.bot-agent-remove-btn {
+  color: var(--bot-muted);
+}
+
+.bot-agent-remove-btn:hover {
+  background: color-mix(in srgb, #e03131 10%, var(--bot-paper));
+  border-color: color-mix(in srgb, #e03131 40%, var(--bot-border));
+  color: #c92a2a;
+}
+
+.bot-agent-action-btn:focus-visible,
+.bot-agent-remove-btn:focus-visible,
+.bot-dispatch-agent-pill:focus-within {
+  outline: 2px solid var(--astr-focus-ring, var(--bot-accent));
+  outline-offset: 2px;
+}
+
+.bot-agent-config-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.bot-agents-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+/* Spotlight Composer Multi-Agent Switcher Strip */
+.bot-dispatch-agent-bar {
+  margin: 0 14px 8px;
+  padding: 9px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--bot-hairline);
+  background: var(--bot-rail);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.bot-dispatch-agent-fieldset {
+  margin: 0;
+  padding: 0;
+  border: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.bot-dispatch-agent-legend {
+  float: left;
+  padding: 0;
+  margin-right: 2px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--bot-muted);
+  white-space: nowrap;
+}
+
+.bot-dispatch-agent-pills {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.bot-dispatch-agent-pill {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-block-size: 28px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--bot-border);
+  background: var(--bot-paper);
+  color: var(--bot-body);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  user-select: none;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.bot-dispatch-agent-pill input[type='radio'] {
+  position: absolute;
+  opacity: 0;
+  inline-size: 1px;
+  block-size: 1px;
+  margin: 0;
+  pointer-events: none;
+}
+
+.bot-dispatch-agent-pill:hover {
+  background: var(--bot-hover);
+  color: var(--bot-ink);
+}
+
+.bot-dispatch-agent-pill.is-selected {
+  border-color: color-mix(in srgb, var(--bot-accent) 55%, var(--bot-border));
+  background: color-mix(in srgb, var(--bot-accent) 12%, var(--bot-paper));
+  color: var(--bot-ink);
+  font-weight: 600;
+}
+
+.bot-dispatch-agent-default-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.5;
+  color: var(--bot-accent);
+  background: color-mix(in srgb, var(--bot-accent) 14%, transparent);
+}
+
+.bot-dispatch-model-controls {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
+  gap: 8px;
+}
+
+/* Inspector Multi-Agent Policy List */
+.bot-policy-agents-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.bot-policy-agent-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.bot-policy-agent-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: var(--bot-rail);
+  border: 1px solid var(--bot-hairline);
+  font-size: 11.5px;
+}
+
+.bot-policy-agent-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--bot-ink);
+  font-weight: 500;
+  flex: none;
+}
+
+.bot-policy-agent-model {
+  color: var(--bot-muted);
+  font-size: 11px;
+  text-align: right;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+@media (max-width: 780px) {
+  .bot-agent-config-grid,
+  .bot-dispatch-model-controls {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.mobile-workspace .bot-agent-config-grid,
+.mobile-workspace .bot-dispatch-model-controls,
+.mobile-workspace .bot-composer-override-row.is-single {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.mobile-workspace .bot-dispatch-agent-bar {
+  margin: 0 10px 8px;
+  padding: 9px 10px;
+}
+
+.mobile-workspace .bot-dispatch-agent-pill,
+.mobile-workspace .bot-agent-action-btn,
+.mobile-workspace .bot-agent-remove-btn {
+  min-block-size: 34px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .bot-studio .bot-icon-btn,
   .bot-studio .bot-search-input,
@@ -3619,7 +3940,10 @@
   .bot-studio .bot-tab,
   .bot-studio .bot-preset-chip,
   .bot-studio .bot-composer,
-  .bot-studio .bot-deliverable-thumb {
+  .bot-studio .bot-deliverable-thumb,
+  .bot-agent-action-btn,
+  .bot-agent-remove-btn,
+  .bot-dispatch-agent-pill {
     transition: none;
   }
 }
@@ -3630,14 +3954,19 @@
   .bot-studio .bot-insp-skill-btn,
   .bot-studio .bot-btn-secondary,
   .bot-native-dialog,
-  .bot-relay-menu {
+  .bot-relay-menu,
+  .bot-agents-fieldset,
+  .bot-agent-config-card,
+  .bot-dispatch-agent-bar {
     border: 1px solid ButtonBorder;
   }
   .bot-studio .bot-list-btn[aria-current='true'],
   .bot-studio .bot-tab[aria-selected='true'],
   .bot-share-peer-card.is-selected,
   .bot-share-sec-card.is-selected,
-  .bot-share-chip.is-selected {
+  .bot-share-chip.is-selected,
+  .bot-dispatch-agent-pill.is-selected,
+  .bot-agent-config-card.is-default {
     outline: 1px solid Highlight;
   }
 }
