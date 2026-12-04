@@ -10602,7 +10602,10 @@ function Ct() {
 				m("未找到可刷新的目标网页");
 				return;
 			}
-			await chrome.tabs.reload(e), await new Promise((e) => setTimeout(e, 3e3)), await de(!1);
+			(await chrome.runtime.sendMessage({
+				type: "SENTINEL_SILENT_RELOAD_TAB",
+				tabId: e
+			}).catch(() => null))?.ok || await chrome.tabs.reload(e), await new Promise((e) => setTimeout(e, 3e3)), await de(!1);
 		} catch {
 			m("重载目标页失败，请手动刷新目标网页后再点「刷新」");
 		} finally {
@@ -12118,7 +12121,7 @@ function wt({ initialRule: e, autoOpenXhrPicker: t, targets: n, pickedElement: r
 							})]
 						}), /* @__PURE__ */ (0, L.jsx)("span", {
 							className: "sp-muted",
-							children: "到期自动重载匹配该规则的已打开标签页（遵循免打扰时段；未开巡检也可独立保活）。"
+							children: "到期静默重载匹配该规则的已打开标签页（自动跳过「重新加载站点？」未保存提示并防浏览器内存回收休眠；遵循免打扰时段）。"
 						})]
 					}),
 					/* @__PURE__ */ (0, L.jsxs)("div", {

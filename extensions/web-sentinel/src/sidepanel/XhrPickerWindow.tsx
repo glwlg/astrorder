@@ -518,7 +518,12 @@ export function XhrPickerWindow() {
         setError('未找到可刷新的目标网页')
         return
       }
-      await chrome.tabs.reload(tid)
+      const res = (await chrome.runtime
+        .sendMessage({ type: 'SENTINEL_SILENT_RELOAD_TAB', tabId: tid })
+        .catch(() => null)) as { ok?: boolean } | null
+      if (!res?.ok) {
+        await chrome.tabs.reload(tid)
+      }
       await new Promise((r) => setTimeout(r, 3000))
       await loadEntries(false)
     } catch {

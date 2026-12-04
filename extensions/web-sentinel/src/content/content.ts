@@ -1717,14 +1717,26 @@ function showToast(message: string, isError = false) {
 
 let activeRules: WatchRule[] = []
 let observer: MutationObserver | null = null
-let mutationRaf = 0
+let mutationTimer = 0
 const debounceTimers = new Map<string, number>()
 
 async function reloadMatchingRules() {
   try {
     const all = await getRules()
     const href = window.location.href
-    activeRules = all.filter((r) => r.enabled && matchesUrlPattern(href, r.urlPattern))
+    let topHref = ''
+    if (window.self !== window.top) {
+      try {
+        topHref = window.top?.location?.href || ''
+      } catch {
+        // Cross-origin parent frame; ignore
+      }
+    }
+    activeRules = all.filter(
+      (r) =>
+        r.enabled &&
+        (matchesUrlPattern(href, r.urlPattern) || (topHref ? matchesUrlPattern(topHref, r.urlPattern) : false)),
+    )
     reconcileObserver()
     // Initial check on load for DOM/List rules
     for (const rule of activeRules) {
@@ -1755,6 +1767,10 @@ function scheduleRuleCheck(rule: WatchRule, delayOverrideMs?: number) {
 function reconcileObserver() {
   const needsDom = activeRules.some((r) => r.captureMode === 'dom' || r.captureMode === 'list')
   if (!needsDom) {
+    if (mutationTimer) {
+      window.clearTimeout(mutationTimer)
+      mutationTimer = 0
+    }
     if (observer) {
       observer.disconnect()
       observer = null
@@ -1762,16 +1778,18 @@ function reconcileObserver() {
     return
   }
   if (observer || !document.body) return
+  // Use setTimeout instead of requestAnimationFrame: Chromium suspends rAF completely
+  // in background/hidden tabs, which froze DOM change notifications until the user clicked the tab!
   observer = new MutationObserver(() => {
-    if (mutationRaf) return
-    mutationRaf = requestAnimationFrame(() => {
-      mutationRaf = 0
+    if (mutationTimer) return
+    mutationTimer = window.setTimeout(() => {
+      mutationTimer = 0
       for (const rule of activeRules) {
         if (rule.captureMode === 'dom' || rule.captureMode === 'list') {
           scheduleRuleCheck(rule)
         }
       }
-    })
+    }, 120)
   })
   observer.observe(document.body, {
     childList: true,
@@ -2990,18 +3008,31 @@ const handleRuntimeMessage: Parameters<typeof chrome.runtime.onMessage.addListen
   if (message.type === 'SENTINEL_EXTRACT_RULE') {
     const rule = message.rule as WatchRule | undefined
     if (!rule) {
-      sendResponse({ ok: false })
+      if (window.self === window.top) sendResponse({ ok: false })
       return false
     }
     const snap = extractForRule(rule, 'scheduled')
+    if (window.self !== window.top) {
+      // Only answer from an iframe when it actually matched elements; otherwise stay silent
+      // so another matching iframe or the top frame can respond!
+      if (snap && snap.matchedCount > 0) {
+        sendResponse({ ok: true, snapshot: snap })
+      }
+      return false
+    }
     if (snap && snap.matchedCount > 0) {
       sendResponse({ ok: true, snapshot: snap })
-    } else if (window.self === window.top) {
-      sendResponse({ ok: true, snapshot: snap })
-    } else {
-      sendResponse({ ok: false })
+      return false
     }
-    return false
+    // Top frame matched 0 elements: give same-origin iframes 80ms to answer first
+    window.setTimeout(() => {
+      try {
+        sendResponse({ ok: true, snapshot: snap })
+      } catch {
+        // ignore if an iframe already responded
+      }
+    }, 80)
+    return true
   }
 
   if (message.type === 'SENTINEL_SNIFF_PAGE') {
@@ -3223,6 +3254,18 @@ sentinelWin.__ASTRORDER_SENTINEL_TEARDOWN__ = () => {
     chrome.storage.onChanged.removeListener(handleStorageChanged)
   } catch {
     // ignore
+  }
+  if (mutationTimer) {
+    window.clearTimeout(mutationTimer)
+    mutationTimer = 0
+  }
+  for (const id of debounceTimers.values()) {
+    window.clearTimeout(id)
+  }
+  debounceTimers.clear()
+  if (observer) {
+    observer.disconnect()
+    observer = null
   }
   clearInspectHighlight()
   stopVisualPicker()

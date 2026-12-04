@@ -8,9 +8,68 @@
  */
 ;(() => {
   const FLAG = '__ASTRORDER_WEB_SENTINEL_NET_HOOKED__'
+  const BYPASS_UNTIL_KEY = '__ASTRORDER_SENTINEL_BYPASS_BEFOREUNLOAD_UNTIL__'
   const w = window as unknown as Record<string, unknown>
   if (w[FLAG]) return
   w[FLAG] = true
+
+  // 0. Scoped beforeunload bypass: ONLY active during the brief window set by
+  //    Web Sentinel right before an automated background tab reload. Normal user
+  //    navigation / closing tabs with unsaved changes remains 100% protected.
+  const isBeforeUnloadBypassActive = (): boolean => {
+    const until = Number(w[BYPASS_UNTIL_KEY] || 0)
+    return until > 0 && Date.now() < until
+  }
+
+  try {
+    const origWinAdd = window.addEventListener.bind(window)
+    const origWinRemove = window.removeEventListener.bind(window)
+    const beforeUnloadMap = new WeakMap<
+      EventListenerOrEventListenerObject,
+      EventListener
+    >()
+
+    window.addEventListener = function (
+      type: string,
+      listener: EventListenerOrEventListenerObject | null,
+      options?: boolean | AddEventListenerOptions,
+    ) {
+      if (type === 'beforeunload' && listener) {
+        let wrapped = beforeUnloadMap.get(listener)
+        if (!wrapped) {
+          wrapped = function (this: unknown, event: Event) {
+            if (isBeforeUnloadBypassActive()) return undefined
+            if (typeof listener === 'function') {
+              return listener.call(this, event)
+            }
+            if (typeof listener.handleEvent === 'function') {
+              return listener.handleEvent(event)
+            }
+            return undefined
+          }
+          beforeUnloadMap.set(listener, wrapped)
+        }
+        return origWinAdd(type, wrapped, options)
+      }
+      return origWinAdd(type, listener as EventListenerOrEventListenerObject, options)
+    } as typeof window.addEventListener
+
+    window.removeEventListener = function (
+      type: string,
+      listener: EventListenerOrEventListenerObject | null,
+      options?: boolean | EventListenerOptions,
+    ) {
+      if (type === 'beforeunload' && listener) {
+        const wrapped = beforeUnloadMap.get(listener)
+        if (wrapped) {
+          return origWinRemove(type, wrapped, options)
+        }
+      }
+      return origWinRemove(type, listener as EventListenerOrEventListenerObject, options)
+    } as typeof window.removeEventListener
+  } catch {
+    // Never break host page window listeners
+  }
 
   const MAX_BODY_CHARS = 512 * 1024
   const MAX_REQ_BODY_CHARS = 32 * 1024

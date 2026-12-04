@@ -78,13 +78,7 @@ const MENU_PICK_NEW = 'ws-pick-new'
 // Setup: Side Panel, Context Menus & 1-Min Patrol Alarm
 // ============================================================================
 
-async function ensureExtensionSetup() {
-  try {
-    await chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true })
-  } catch {
-    // Older Chromium fallback handled by chrome.action.onClicked
-  }
-
+async function ensurePatrolAlarm() {
   try {
     const existing = await chrome.alarms.get(PATROL_ALARM_NAME)
     if (!existing) {
@@ -93,6 +87,16 @@ async function ensureExtensionSetup() {
   } catch {
     // Ignore alarm registration failures
   }
+}
+
+async function ensureExtensionSetup() {
+  try {
+    await chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true })
+  } catch {
+    // Older Chromium fallback handled by chrome.action.onClicked
+  }
+
+  await ensurePatrolAlarm()
 
   try {
     await chrome.contextMenus.removeAll()
@@ -732,10 +736,86 @@ async function waitForTabLoad(tabId: number, timeoutMs = 15000): Promise<chrome.
   })
 }
 
+/**
+ * Neutralizes `beforeunload` dialogs ("重新加载站点？你所做的更改可能未保存。") across all
+ * frames for a short 10s window strictly for extension-initiated reloads, then reloads the tab.
+ */
+async function prepareSilentBeforeUnloadBypass(tabId: number): Promise<void> {
+  try {
+    await chrome.scripting.executeScript({
+      target: { tabId, allFrames: true },
+      world: 'MAIN',
+      func: () => {
+        const BYPASS_KEY = '__ASTRORDER_SENTINEL_BYPASS_BEFOREUNLOAD_UNTIL__'
+        const GUARD_KEY = '__ASTRORDER_SENTINEL_CAPTURE_GUARD__'
+        const w = window as unknown as Record<string, unknown>
+        w[BYPASS_KEY] = Date.now() + 10_000
+        try {
+          window.onbeforeunload = null
+        } catch {
+          // ignore
+        }
+        try {
+          document.body?.removeAttribute('onbeforeunload')
+          document.documentElement?.removeAttribute('onbeforeunload')
+        } catch {
+          // ignore
+        }
+        if (!w[GUARD_KEY]) {
+          w[GUARD_KEY] = true
+          try {
+            window.addEventListener(
+              'beforeunload',
+              (ev: BeforeUnloadEvent) => {
+                const until = Number(w[BYPASS_KEY] || 0)
+                if (until > 0 && Date.now() < until) {
+                  ev.stopImmediatePropagation()
+                  try {
+                    delete (ev as unknown as { returnValue?: unknown }).returnValue
+                  } catch {
+                    // ignore
+                  }
+                }
+              },
+              { capture: true },
+            )
+          } catch {
+            // ignore
+          }
+        }
+      },
+    })
+  } catch {
+    // Ignore restricted pages (chrome://, discarded tabs, etc.)
+  }
+}
+
+async function silentReloadTab(tabId: number): Promise<void> {
+  await prepareSilentBeforeUnloadBypass(tabId)
+  await chrome.tabs.reload(tabId)
+}
+
 async function reloadTabAndWait(tabId: number, timeoutMs = 15000): Promise<void> {
   const waitP = waitForTabLoad(tabId, timeoutMs).catch(() => null)
-  await chrome.tabs.reload(tabId)
+  await silentReloadTab(tabId)
   await waitP
+}
+
+/**
+ * Prevents Chrome/Edge Memory Saver from auto-discarding tabs actively monitored by
+ * Web Sentinel so background DOM/XHR listeners keep firing without needing user clicks.
+ */
+async function protectWatchedTabsFromDiscard(rules: WatchRule[], openTabs: chrome.tabs.Tab[]): Promise<void> {
+  const protectedIds = new Set<number>()
+  for (const rule of rules) {
+    if (!rule.enabled) continue
+    for (const tab of findMatchingOpenTabs(rule, openTabs)) {
+      if (tab.id !== undefined && tab.autoDiscardable !== false && !protectedIds.has(tab.id)) {
+        protectedIds.add(tab.id)
+        await chrome.tabs.update(tab.id, { autoDiscardable: false }).catch(() => {})
+      }
+    }
+  }
 }
 
 function findMatchingOpenTabs(rule: WatchRule, openTabs: chrome.tabs.Tab[]): chrome.tabs.Tab[] {
@@ -978,7 +1058,7 @@ async function runXhrRulePatrol(
     const waiter = waitForRuleXhrSnapshot(rule.id, 16000)
     try {
       await recordRuleRefreshed(rule.id)
-      await chrome.tabs.reload(liveTab.id)
+      await silentReloadTab(liveTab.id)
       const captured = await waiter.promise
       if (captured) return captured
 
@@ -1117,7 +1197,10 @@ async function runSingleRulePatrol(
   // 1. Check if any live open tab already matches this DOM/list rule
   if (liveTab && liveTab.id !== undefined) {
     try {
-      if (rule.autoRefreshEnabled) {
+      if (liveTab.discarded) {
+        await reloadTabAndWait(liveTab.id, 15000)
+        await new Promise((r) => setTimeout(r, 2200))
+      } else if (rule.autoRefreshEnabled) {
         const states = await getRuleStates()
         const refreshMs = Math.max(1, rule.autoRefreshIntervalMin || 10) * 60 * 1000
         const lastRefreshed = states[rule.id]?.lastRefreshedAt || 0
@@ -1337,8 +1420,13 @@ chrome.alarms.onAlarm.addListener((alarm) => {
     const now = Date.now()
     const nowDate = new Date(now)
 
+    // Keep all watched tabs protected from Chrome/Edge Memory Saver auto-discarding
+    await protectWatchedTabsFromDiscard(rules, openTabs)
+
     // Pass 1: Periodic page auto-refresh (anti-freeze for OA / SPA tabs; runs independently of scheduleEnabled!)
     const reloadedTabIds = new Set<number>()
+    const refreshedNonScheduledRules: Array<{ rule: WatchRule; tab: chrome.tabs.Tab }> = []
+    const reloadPromises: Array<Promise<void>> = []
     for (const rule of rules) {
       if (!rule.enabled || !rule.autoRefreshEnabled) continue
       if (rule.respectQuietHours && isWithinQuietHours(nowDate, settings)) continue
@@ -1350,6 +1438,7 @@ chrome.alarms.onAlarm.addListener((alarm) => {
       if (matchingTabs.length === 0) continue
 
       let refreshedAny = false
+      let firstRefreshedTab: chrome.tabs.Tab | undefined
       for (const tab of matchingTabs) {
         if (tab.id === undefined) continue
         if (
@@ -1362,18 +1451,40 @@ chrome.alarms.onAlarm.addListener((alarm) => {
         }
         if (!reloadedTabIds.has(tab.id)) {
           reloadedTabIds.add(tab.id)
-          await chrome.tabs.reload(tab.id).catch(() => {})
+          reloadPromises.push(reloadTabAndWait(tab.id, 15000).catch(() => {}))
         }
+        if (!firstRefreshedTab) firstRefreshedTab = tab
         refreshedAny = true
       }
       if (refreshedAny) {
         await recordRuleRefreshed(rule.id, now)
+        if (!rule.scheduleEnabled && firstRefreshedTab && (rule.captureMode === 'dom' || rule.captureMode === 'list')) {
+          refreshedNonScheduledRules.push({ rule, tab: firstRefreshedTab })
+        }
       }
     }
 
-    // If any live tabs were reloaded, wait briefly so SPA finishes hydrating before scheduled patrols read them
-    if (reloadedTabIds.size > 0) {
+    // Wait for silently reloaded tabs to finish loading + SPA hydration before reading them
+    if (reloadPromises.length > 0) {
+      await Promise.allSettled(reloadPromises)
       await new Promise((r) => setTimeout(r, 3000))
+    }
+
+    // Proactively extract DOM/list snapshots for refreshed rules that don't have scheduleEnabled on,
+    // so background notifications fire reliably even if the page rendered before content.js observed mutations.
+    for (const { rule, tab } of refreshedNonScheduledRules) {
+      if (tab.id === undefined) continue
+      try {
+        const resp = (await chrome.tabs.sendMessage(tab.id, {
+          type: 'SENTINEL_EXTRACT_RULE',
+          rule,
+        })) as { ok?: boolean; snapshot?: CapturedSnapshot } | undefined
+        if (resp?.ok && resp.snapshot && resp.snapshot.matchedCount > 0) {
+          await processSnapshot(resp.snapshot, tab, false)
+        }
+      } catch {
+        // Content script's own MutationObserver / initial check will still handle it
+      }
     }
 
     // Pass 2: Scheduled background patrol
@@ -2670,7 +2781,20 @@ async function ensureRemoteCommandPoller(): Promise<void> {
   }
 }
 
-// Kick remote bridge poller whenever SW starts up
+// Keep newly loaded watched tabs exempt from Chrome/Edge Memory Saver discarding
+chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+  if (changeInfo.status !== 'complete' || !tab.url || !/^https?:\/\//i.test(tab.url)) return
+  if (tab.autoDiscardable === false) return
+  void (async () => {
+    const rules = await getRules()
+    if (rules.some((r) => r.enabled && findMatchingOpenTabs(r, [tab]).length > 0)) {
+      await chrome.tabs.update(tabId, { autoDiscardable: false }).catch(() => {})
+    }
+  })()
+})
+
+// Kick patrol alarm & remote bridge poller whenever SW starts up
+void ensurePatrolAlarm()
 void ensureRemoteCommandPoller()
 
 // ============================================================================
@@ -2809,6 +2933,23 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           targetTabId: cp.tabId,
         })
         sendResponse({ ok: true, started: true })
+      } catch (err) {
+        sendResponse({ ok: false, error: err instanceof Error ? err.message : String(err) })
+      }
+    })()
+    return true
+  }
+
+  if (message.type === 'SENTINEL_SILENT_RELOAD_TAB') {
+    const targetTabId = Number(message.tabId)
+    if (!Number.isInteger(targetTabId) || targetTabId <= 0) {
+      sendResponse({ ok: false, error: '无效的标签页 ID' })
+      return false
+    }
+    void (async () => {
+      try {
+        await silentReloadTab(targetTabId)
+        sendResponse({ ok: true })
       } catch (err) {
         sendResponse({ ok: false, error: err instanceof Error ? err.message : String(err) })
       }
