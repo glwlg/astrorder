@@ -21,8 +21,10 @@ import (
 
 const (
 	agyAccountsPath      = "/api/v1/agy-accounts"
-	agyStateReadCacheTTL = 15 * time.Second
-	agyQuotaReadCacheTTL = 30 * time.Second
+	agyStateReadCacheTTL = 30 * time.Second
+	agyStateStaleTTL     = 3 * time.Minute
+	agyQuotaReadCacheTTL = 90 * time.Second
+	agyQuotaStaleTTL     = 15 * time.Minute
 )
 
 // agyQuotaQueryPaused can disable outbound AGY account quota probes in tests or
@@ -38,91 +40,150 @@ var (
 )
 
 type agyReadCache struct {
-	mu       sync.Mutex
-	entries  map[string]cachedAgyRead
-	inFlight map[string]*agyReadFlight
+	mu        sync.Mutex
+	entries   map[string]cachedAgyRead
+	inFlight  map[string]*agyReadFlight
+	envGen    map[string]uint64
+	globalGen uint64
 }
 
 type cachedAgyRead struct {
-	envID     string
-	out       *pb.AgyAccountResponse
-	expiresAt time.Time
+	envID      string
+	out        *pb.AgyAccountResponse
+	freshUntil time.Time
+	staleUntil time.Time
 }
 
 type agyReadFlight struct {
-	done chan struct{}
-	out  *pb.AgyAccountResponse
-	err  error
+	envID string
+	done  chan struct{}
+	out   *pb.AgyAccountResponse
+	err   error
 }
 
 func (c *agyReadCache) invalidate(envID string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.envGen == nil {
+		c.envGen = make(map[string]uint64)
+	}
 	if envID == "" {
+		c.globalGen++
 		c.entries = nil
+		c.inFlight = nil
 		return
 	}
+	c.envGen[envID]++
 	for k, entry := range c.entries {
 		if entry.envID == envID {
 			delete(c.entries, k)
 		}
 	}
+	for k, flight := range c.inFlight {
+		if flight.envID == envID {
+			delete(c.inFlight, k)
+		}
+	}
+}
+
+func (c *agyReadCache) startFlightLocked(
+	key string,
+	cacheEnv string,
+	freshTTL time.Duration,
+	staleTTL time.Duration,
+	fn func(context.Context) (*pb.AgyAccountResponse, error),
+) *agyReadFlight {
+	if c.inFlight == nil {
+		c.inFlight = make(map[string]*agyReadFlight)
+	}
+	gen := c.envGen[cacheEnv]
+	globalGen := c.globalGen
+	flight := &agyReadFlight{envID: cacheEnv, done: make(chan struct{})}
+	c.inFlight[key] = flight
+	go func() {
+		// Detach cancellation of one waiting HTTP caller from the shared upstream probe,
+		// while keeping the bounded 95s handler deadline.
+		callCtx, cancel := context.WithTimeout(context.Background(), 95*time.Second)
+		defer cancel()
+		out, err := fn(callCtx)
+
+		c.mu.Lock()
+		if c.inFlight[key] == flight {
+			delete(c.inFlight, key)
+		}
+		if err == nil && freshTTL > 0 && cacheEnv != "" && c.envGen[cacheEnv] == gen && c.globalGen == globalGen {
+			if c.entries == nil {
+				c.entries = make(map[string]cachedAgyRead)
+			}
+			now := time.Now()
+			effectiveStale := staleTTL
+			if effectiveStale < freshTTL {
+				effectiveStale = freshTTL
+			}
+			c.entries[key] = cachedAgyRead{
+				envID:      cacheEnv,
+				out:        out,
+				freshUntil: now.Add(freshTTL),
+				staleUntil: now.Add(effectiveStale),
+			}
+		}
+		flight.out = out
+		flight.err = err
+		close(flight.done)
+		c.mu.Unlock()
+	}()
+	return flight
 }
 
 func (c *agyReadCache) run(
 	ctx context.Context,
 	key string,
 	cacheEnv string,
-	ttl time.Duration,
+	freshTTL time.Duration,
+	staleTTL time.Duration,
 	bypassCache bool,
 	fn func(context.Context) (*pb.AgyAccountResponse, error),
 ) (*pb.AgyAccountResponse, error) {
+	now := time.Now()
 	c.mu.Lock()
-	if !bypassCache && ttl > 0 && cacheEnv != "" {
-		if entry, ok := c.entries[key]; ok && time.Now().Before(entry.expiresAt) {
-			c.mu.Unlock()
-			return entry.out, nil
+	var staleEntry *cachedAgyRead
+	if !bypassCache && freshTTL > 0 && cacheEnv != "" {
+		if entry, ok := c.entries[key]; ok {
+			if now.Before(entry.freshUntil) {
+				c.mu.Unlock()
+				return entry.out, nil
+			}
+			if now.Before(entry.staleUntil) {
+				// Stale-while-revalidate: serve the last good snapshot immediately
+				// and refresh asynchronously in the background (coalesced via inFlight).
+				if _, running := c.inFlight[key]; !running {
+					c.startFlightLocked(key, cacheEnv, freshTTL, staleTTL, fn)
+				}
+				c.mu.Unlock()
+				return entry.out, nil
+			}
+			copyEntry := entry
+			staleEntry = &copyEntry
 		}
 	}
-	if flight, ok := c.inFlight[key]; ok {
-		c.mu.Unlock()
-		select {
-		case <-flight.done:
-			return flight.out, flight.err
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
+	flight, ok := c.inFlight[key]
+	if !ok {
+		flight = c.startFlightLocked(key, cacheEnv, freshTTL, staleTTL, fn)
 	}
-	if c.inFlight == nil {
-		c.inFlight = make(map[string]*agyReadFlight)
-	}
-	flight := &agyReadFlight{done: make(chan struct{})}
-	c.inFlight[key] = flight
 	c.mu.Unlock()
 
-	// Detach cancellation of one waiting HTTP caller from the shared upstream probe,
-	// while keeping the bounded 95s handler deadline.
-	callCtx, cancel := context.WithTimeout(context.Background(), 95*time.Second)
-	defer cancel()
-	out, err := fn(callCtx)
-
-	c.mu.Lock()
-	delete(c.inFlight, key)
-	if err == nil && ttl > 0 && cacheEnv != "" {
-		if c.entries == nil {
-			c.entries = make(map[string]cachedAgyRead)
+	select {
+	case <-flight.done:
+		if flight.err != nil && !bypassCache && staleEntry != nil {
+			return staleEntry.out, nil
 		}
-		c.entries[key] = cachedAgyRead{
-			envID:     cacheEnv,
-			out:       out,
-			expiresAt: time.Now().Add(ttl),
+		return flight.out, flight.err
+	case <-ctx.Done():
+		if !bypassCache && staleEntry != nil {
+			return staleEntry.out, nil
 		}
+		return nil, ctx.Err()
 	}
-	flight.out = out
-	flight.err = err
-	close(flight.done)
-	c.mu.Unlock()
-	return out, err
 }
 
 type agyAccountTarget struct {
@@ -236,7 +297,7 @@ func (h *Handler) readAgyState(ctx context.Context, envID string, target *pb.Run
 		Target: target,
 		Action: pb.AgyAccountAction_AGY_ACCOUNT_ACTION_READ_STATE,
 	}
-	out, err := h.agyReadCache.run(ctx, "state:"+envID, envID, agyStateReadCacheTTL, freshRead, func(callCtx context.Context) (*pb.AgyAccountResponse, error) {
+	out, err := h.agyReadCache.run(ctx, "state:"+envID, envID, agyStateReadCacheTTL, agyStateStaleTTL, freshRead, func(callCtx context.Context) (*pb.AgyAccountResponse, error) {
 		return h.client.Runtime.ManageAgyAccount(callCtx, stateReq)
 	})
 	if err != nil {
@@ -268,7 +329,7 @@ func (h *Handler) readAgyState(ctx context.Context, envID string, target *pb.Run
 }
 
 func (h *Handler) readActiveAgyQuota(ctx context.Context, envID, currentID string, target *pb.RuntimeTarget, freshRead bool) ([]byte, error) {
-	out, err := h.agyReadCache.run(ctx, "quota:"+envID+":"+currentID, envID, agyQuotaReadCacheTTL, freshRead, func(callCtx context.Context) (*pb.AgyAccountResponse, error) {
+	out, err := h.agyReadCache.run(ctx, "quota:"+envID+":"+currentID, envID, agyQuotaReadCacheTTL, agyQuotaStaleTTL, freshRead, func(callCtx context.Context) (*pb.AgyAccountResponse, error) {
 		resp, err := h.client.Runtime.QueryNative(callCtx, &pb.NativeQueryRequest{
 			Target: target,
 			Query: &pb.NativeQueryRequest_AntigravityQuotaRead{

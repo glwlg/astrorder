@@ -1442,6 +1442,295 @@
   }
 }
 
+/* ============================================================================
+   Composer Skill Quick-Picker Pill, Popover & Selected Chips — Braun ET66
+   ============================================================================ */
+
+.composer-skill-sr-only:where(:not(:focus-within, :active)) {
+  position: absolute !important;
+  clip-path: inset(50%) !important;
+  overflow: hidden !important;
+  width: 1px !important;
+  height: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  white-space: nowrap !important;
+}
+
+.composer-skill-pill {
+  min-block-size: 26px;
+}
+
+.composer-skill-pill > .astr-skeuo-icon {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+
+.composer-skill-pill.is-has-selection {
+  border-color: color-mix(in oklab, var(--astr-braun-orange, #dc6028) 44%, var(--astr-key-border, #cfccc1));
+  color: var(--astr-text, #1f2126);
+}
+
+.composer-skill-pill-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-inline-size: 16px;
+  block-size: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--astr-braun-orange, #dc6028) 15%, var(--astr-surface-muted, #f0efe9));
+  color: var(--astr-braun-orange, #dc6028);
+  font-family: var(--astr-session-mono-font, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.composer-skill-office-chip .composer-skill-pill-badge {
+  margin-left: 1px;
+}
+
+.composer-skill-popover {
+  max-inline-size: calc(100vw - 24px) !important;
+  display: flex;
+  flex-direction: column;
+}
+
+.composer-skill-search-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--astr-border, #dcdad0);
+  background: color-mix(in oklab, var(--astr-surface-muted, #f0efe9) 52%, var(--astr-surface, #fbfaf7));
+}
+
+.composer-skill-search-icon {
+  color: var(--astr-muted, #5d6169);
+  flex-shrink: 0;
+}
+
+.composer-skill-search-input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--astr-text, #1f2126);
+  font: 450 12.5px/1.4 var(--astr-session-font, inherit);
+  outline: none;
+}
+
+.composer-skill-search-input::placeholder {
+  color: var(--astr-muted, #5d6169);
+  opacity: 0.78;
+}
+
+.composer-skill-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-inline-size: 24px;
+  min-block-size: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--astr-muted, #5d6169);
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.composer-skill-icon-btn:hover:not(:disabled) {
+  background: color-mix(in oklab, var(--astr-text, #1f2126) 8%, transparent);
+  color: var(--astr-text, #1f2126);
+}
+
+.composer-skill-icon-btn:focus-visible,
+.composer-skill-pill:focus-visible,
+.composer-skill-clear-btn:focus-visible,
+.composer-skill-link-btn:focus-visible {
+  outline: 2px solid var(--astr-blue, #2563eb);
+  outline-offset: 2px;
+}
+
+.composer-skill-icon-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.composer-skill-list {
+  max-block-size: min(320px, 50vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.composer-skill-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.composer-skill-group-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 8px 2px;
+  font-size: 10.5px;
+  font-weight: 650;
+  letter-spacing: 0.03em;
+  color: var(--astr-muted, #5d6169);
+  user-select: none;
+}
+
+.composer-skill-group-count {
+  font-family: var(--astr-session-mono-font, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.78;
+}
+
+.composer-skill-option {
+  display: flex;
+  align-items: flex-start;
+  width: 100%;
+  min-block-size: 40px;
+  padding: 7px 10px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--astr-text, #1f2126);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 110ms ease, border-color 110ms ease;
+}
+
+.composer-skill-option.is-active,
+.composer-skill-option:hover {
+  background: color-mix(in oklab, var(--astr-surface-muted, #f0efe9) 88%, transparent);
+}
+
+.composer-skill-option:focus-visible {
+  outline: 2px solid var(--astr-blue, #2563eb);
+  outline-offset: -2px;
+}
+
+.composer-skill-option-body {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.composer-skill-option-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.composer-skill-option-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--astr-text, #1f2126);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer-skill-option-display {
+  font-size: 11px;
+  color: var(--astr-muted, #5d6169);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex-shrink: 1;
+}
+
+.composer-skill-origin-tag {
+  margin-left: auto;
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 5px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.5;
+  border: 1px solid color-mix(in oklab, var(--astr-border, #dcdad0) 80%, transparent);
+  background: color-mix(in oklab, var(--astr-surface-muted, #f0efe9) 80%, var(--astr-surface, #fbfaf7));
+  color: var(--astr-muted, #5d6169);
+}
+
+.composer-skill-origin-tag.is-workspace {
+  border-color: color-mix(in oklab, var(--astr-braun-orange, #dc6028) 38%, var(--astr-border, #dcdad0));
+  background: color-mix(in oklab, var(--astr-braun-orange, #dc6028) 12%, var(--astr-surface-muted, #f0efe9));
+  color: var(--astr-braun-orange, #dc6028);
+}
+
+.composer-skill-origin-tag.is-user {
+  border-color: color-mix(in oklab, var(--astr-green, #2f7d4d) 36%, var(--astr-border, #dcdad0));
+  background: color-mix(in oklab, var(--astr-green, #2f7d4d) 10%, var(--astr-surface-muted, #f0efe9));
+  color: var(--astr-green, #2f7d4d);
+}
+
+.composer-skill-option-desc {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--astr-muted, #5d6169);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer-skill-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 24px 12px;
+  text-align: center;
+}
+
+.composer-skill-link-btn,
+.composer-skill-clear-btn {
+  border: 0;
+  background: transparent;
+  color: var(--astr-braun-orange, #dc6028);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 6px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.composer-skill-link-btn:hover,
+.composer-skill-clear-btn:hover {
+  background: color-mix(in oklab, var(--astr-braun-orange, #dc6028) 10%, transparent);
+}
+
+.composer-skill-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-top: 1px solid var(--astr-border, #dcdad0);
+  background: color-mix(in oklab, var(--astr-surface-muted, #f0efe9) 46%, var(--astr-surface, #fbfaf7));
+}
+
+.composer-skill-hint {
+  font-size: 10.5px;
+  color: var(--astr-muted, #5d6169);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .codex-model-pill,
   .codex-model-title-btn,
@@ -1454,6 +1743,8 @@
   .composer-git-status-bar .composer-git-branch,
   .composer-git-status-bar .composer-git-branch .composer-git-chevron,
   .composer-git-status-bar .composer-workspace-pill,
+  .composer-skill-option,
+  .composer-skill-icon-btn,
   .braun-btn-primary,
   .braun-btn-signal,
   .braun-btn-secondary,
@@ -1467,6 +1758,7 @@
   .codex-model-popover-dropdown,
   .composer-branch-menu,
   .composer-occupancy-popover,
+  .composer-skill-popover,
   .multi-review-modal .mantine-Modal-content,
   .codex-model-menu-item.is-selected,
   .multi-review-preset-btn.is-selected,

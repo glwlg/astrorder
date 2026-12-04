@@ -629,6 +629,65 @@ func (s *Supervisor) CloseContext(ctx context.Context) error {
 	}
 }
 
+// retryablePluginProxyErr reports transient loopback dial/EOF errors while a
+// managed external plugin process is starting or restarting.
+func retryablePluginProxyErr(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "connection refused") ||
+		strings.Contains(msg, "actively refused") ||
+		strings.Contains(msg, "connection reset") ||
+		strings.Contains(msg, "broken pipe") ||
+		strings.Contains(msg, "unexpected eof") ||
+		errors.Is(err, io.EOF)
+}
+
+var defaultPluginProxyBackoffs = []time.Duration{
+	80 * time.Millisecond,
+	200 * time.Millisecond,
+	400 * time.Millisecond,
+}
+
+type retryingPluginTransport struct {
+	base     http.RoundTripper
+	backoffs []time.Duration
+}
+
+func (t *retryingPluginTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	// Only retry body-less idempotent GET/HEAD requests (e.g. plugin JS/CSS assets & read probes).
+	canRetry := (req.Method == http.MethodGet || req.Method == http.MethodHead) &&
+		(req.Body == nil || req.Body == http.NoBody || req.ContentLength == 0)
+	backoffs := t.backoffs
+	if len(backoffs) == 0 {
+		backoffs = defaultPluginProxyBackoffs
+	}
+	var lastErr error
+	for attempt := 0; attempt <= len(backoffs); attempt++ {
+		attemptReq := req
+		if attempt > 0 {
+			attemptReq = req.Clone(req.Context())
+			if attemptReq.Body != nil {
+				attemptReq.Body = http.NoBody
+			}
+		}
+		resp, err := t.base.RoundTrip(attemptReq)
+		if err == nil || !canRetry || !retryablePluginProxyErr(err) || attempt == len(backoffs) {
+			return resp, err
+		}
+		lastErr = err
+		timer := time.NewTimer(backoffs[attempt])
+		select {
+		case <-req.Context().Done():
+			timer.Stop()
+			return nil, req.Context().Err()
+		case <-timer.C:
+		}
+	}
+	return nil, lastErr
+}
+
 // ProxyHTTP reverse-proxies an extension request to targetBaseURL + subpath,
 // stripping sensitive browser credentials (Authorization, Cookie, Host Token).
 func (s *Supervisor) ProxyHTTP(w http.ResponseWriter, r *http.Request, pluginID, targetBaseURL, subpath string) {
@@ -643,7 +702,7 @@ func (s *Supervisor) ProxyHTTP(w http.ResponseWriter, r *http.Request, pluginID,
 	}
 
 	proxy := &httputil.ReverseProxy{
-		Transport: s.proxyTransport,
+		Transport: &retryingPluginTransport{base: s.proxyTransport},
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(parsedBase)
 			pr.Out.URL.Path = upstreamPath

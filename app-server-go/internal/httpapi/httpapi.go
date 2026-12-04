@@ -1835,7 +1835,7 @@ func cors(authenticator *auth.Authenticator, next http.Handler) http.Handler {
 		if allowed {
 			response.Header().Set("Access-Control-Allow-Origin", origin)
 			response.Header().Set("Access-Control-Allow-Credentials", "true")
-			response.Header().Set("Access-Control-Expose-Headers", "X-Astrorder-Resolved-Path, X-Astrorder-Worktree-Path, X-Astrorder-Worktree-Branch")
+			response.Header().Set("Access-Control-Expose-Headers", "X-Astrorder-Resolved-Path, X-Astrorder-Worktree-Path, X-Astrorder-Worktree-Branch, X-Astrorder-File-Mtime-Ms")
 			appendVary(response.Header(), "Origin")
 		}
 		if request.Method == http.MethodOptions && request.Header.Get("Access-Control-Request-Method") != "" {

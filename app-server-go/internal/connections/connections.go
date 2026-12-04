@@ -169,6 +169,7 @@ type Handler struct {
 	codexVault        *agentaccounts.Vault
 	grokVault         *agentaccounts.Vault
 	platformReadCache platformReadCache
+	idleReconnect     idleReconnectManager
 	autoOnce          sync.Once
 	recovery          sessionRecovery
 	upgradeMu         sync.Mutex
@@ -378,12 +379,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	path := strings.TrimRight(r.URL.Path, "/")
 	// Serialize user connection changes with automatic reconciliation so a
 	// confirmed disconnect cannot be overtaken by an already queued attach.
-	if r.Method != http.MethodGet && (path == agyAccountsPath || matchesPlatformAccounts(path) || strings.HasPrefix(path, "/api/v1/connections/") ||
+	if r.Method != http.MethodGet && !matchesIdleReconnect(path) && (path == agyAccountsPath || matchesPlatformAccounts(path) || strings.HasPrefix(path, "/api/v1/connections/") ||
 		strings.HasPrefix(path, "/api/v1/environments/") && strings.Contains(path, "/agents/")) {
 		h.restoreMu.Lock()
 		defer h.restoreMu.Unlock()
 	}
 	switch {
+	case matchesIdleReconnect(path):
+		h.handleIdleReconnect(w, r, path)
 	case matchesAgyAccounts(path):
 		h.handleAgyAccounts(w, r, path)
 	case matchesPlatformAccounts(path):

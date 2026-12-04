@@ -24,9 +24,10 @@ import (
 
 const (
 	maxJSONBody          = 1024 * 1024
-	existsPathCacheTTL   = 15 * time.Second
+	existsPathCacheTTL   = 60 * time.Second
 	existsPathCacheMax   = 1024
 	existsMaxConcurrency = 8
+	headerFileMtimeMs    = "X-Astrorder-File-Mtime-Ms"
 )
 
 type Registration struct {
@@ -92,6 +93,20 @@ type existsCacheEntry struct {
 	connectionID string
 	outcome      existsCacheOutcome
 	resolvedPath string
+	modTimeMs    int64
+}
+
+func infoModTimeMs(t time.Time) int64 {
+	if t.IsZero() {
+		return 0
+	}
+	return t.UTC().UnixMilli()
+}
+
+func setFileMtimeHeader(response http.ResponseWriter, modTime time.Time) {
+	if ms := infoModTimeMs(modTime); ms > 0 {
+		response.Header().Set(headerFileMtimeMs, strconv.FormatInt(ms, 10))
+	}
 }
 
 type existsPathCache struct {
@@ -586,6 +601,7 @@ func (h *Handler) exists(response http.ResponseWriter, request *http.Request) er
 		Paths        []string `json:"paths"`
 		SessionID    string   `json:"session_id"`
 		ConnectionID string   `json:"connection_id"`
+		Fresh        bool     `json:"fresh,omitempty"`
 	}
 	if err := decodeJSON(response, request, &payload); err != nil {
 		return err
@@ -612,6 +628,7 @@ func (h *Handler) exists(response http.ResponseWriter, request *http.Request) er
 	type itemResult struct {
 		exists       bool
 		resolvedPath string
+		modTimeMs    int64
 		err          error
 	}
 	results := make([]itemResult, len(payload.Paths))
@@ -656,11 +673,17 @@ func (h *Handler) exists(response http.ResponseWriter, request *http.Request) er
 					candidate = joinTargetPath(resolved.Workspace, candidate)
 				}
 				cacheKey := cachePrefix + candidate
-				if cached, ok := h.existsCache.get(cacheKey); ok {
-					if cached.outcome == existsOutcomeFound {
-						results[idx] = itemResult{exists: true, resolvedPath: cached.resolvedPath}
+				if !payload.Fresh {
+					if cached, ok := h.existsCache.get(cacheKey); ok {
+						if cached.outcome == existsOutcomeFound {
+							results[idx] = itemResult{
+								exists:       true,
+								resolvedPath: cached.resolvedPath,
+								modTimeMs:    cached.modTimeMs,
+							}
+						}
+						return
 					}
-					return
 				}
 
 				select {
@@ -673,23 +696,31 @@ func (h *Handler) exists(response http.ResponseWriter, request *http.Request) er
 
 				info, statErr := resolved.FileSystem.Stat(ctx, candidate)
 				if statErr == nil && !info.IsDir {
+					modTimeMs := infoModTimeMs(info.ModTime)
 					h.existsCache.set(cacheKey, existsCacheEntry{
 						expiresAt:    time.Now().Add(existsPathCacheTTL),
 						connectionID: resolved.ConnectionID,
 						outcome:      existsOutcomeFound,
+						modTimeMs:    modTimeMs,
 					})
-					results[idx] = itemResult{exists: true}
+					results[idx] = itemResult{exists: true, modTimeMs: modTimeMs}
 					return
 				}
 				if statErr != nil && targetfs.IsNotFound(statErr) {
 					if match, found := getFallback(ctx).match(ctx, candidate); found {
+						modTimeMs := infoModTimeMs(match.Info.ModTime)
 						h.existsCache.set(cacheKey, existsCacheEntry{
 							expiresAt:    time.Now().Add(existsPathCacheTTL),
 							connectionID: resolved.ConnectionID,
 							outcome:      existsOutcomeFound,
 							resolvedPath: match.ResolvedPath,
+							modTimeMs:    modTimeMs,
 						})
-						results[idx] = itemResult{exists: true, resolvedPath: match.ResolvedPath}
+						results[idx] = itemResult{
+							exists:       true,
+							resolvedPath: match.ResolvedPath,
+							modTimeMs:    modTimeMs,
+						}
 						return
 					}
 					if ctx.Err() == nil {
@@ -726,6 +757,7 @@ func (h *Handler) exists(response http.ResponseWriter, request *http.Request) er
 
 	existing := make([]string, 0)
 	resolvedMap := make(map[string]string)
+	mtimesMap := make(map[string]int64)
 	for i, res := range results {
 		if res.err != nil {
 			return res.err
@@ -736,11 +768,17 @@ func (h *Handler) exists(response http.ResponseWriter, request *http.Request) er
 			if res.resolvedPath != "" {
 				resolvedMap[raw] = res.resolvedPath
 			}
+			if res.modTimeMs > 0 {
+				mtimesMap[raw] = res.modTimeMs
+			}
 		}
 	}
 	respBody := map[string]any{"existing": existing}
 	if len(resolvedMap) > 0 {
 		respBody["resolved_paths"] = resolvedMap
+	}
+	if len(mtimesMap) > 0 {
+		respBody["mtimes"] = mtimesMap
 	}
 	writeJSON(response, http.StatusOK, respBody)
 	return nil
@@ -906,6 +944,7 @@ func (h *Handler) raw(response http.ResponseWriter, request *http.Request) error
 		response.Header().Set("Content-Type", ct)
 		response.Header().Set("Accept-Ranges", "bytes")
 		response.Header().Set("Content-Length", strconv.FormatInt(info.Size, 10))
+		setFileMtimeHeader(response, info.ModTime)
 		if download {
 			response.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": info.Name}))
 		}
@@ -983,6 +1022,7 @@ func (h *Handler) raw(response http.ResponseWriter, request *http.Request) error
 	contentType := mediaContentTypeFallback(result.Info.Name, result.ContentType)
 	response.Header().Set("Content-Type", contentType)
 	response.Header().Set("Accept-Ranges", "bytes")
+	setFileMtimeHeader(response, result.Info.ModTime)
 	if download {
 		response.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": result.Info.Name}))
 	}

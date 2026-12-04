@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Badge, Button, Checkbox, Group, Loader, Modal, Stack, Text, TextInput, Tooltip } from '@mantine/core'
 import { notifications } from '@mantine/notifications'
 import {
@@ -73,6 +73,7 @@ export interface OfficeSourcesBarProps {
   onChangeSources: (next: PinnedOfficeSource[]) => void
   onSendPromptToChat: (prompt: string) => void
   onOpenTemplateModal: () => void
+  skillPicker?: ReactNode
 }
 
 export function OfficeSourcesBar({
@@ -81,6 +82,7 @@ export function OfficeSourcesBar({
   onChangeSources,
   onSendPromptToChat,
   onOpenTemplateModal,
+  skillPicker,
 }: OfficeSourcesBarProps) {
   const [pickerOpen, setPickerOpen] = useState(false)
   const [workspaceDocs, setWorkspaceDocs] = useState<RecentOfficeDoc[]>([])
@@ -314,6 +316,8 @@ export function OfficeSourcesBar({
             <span>传资料</span>
           </button>
         </Tooltip>
+
+        {skillPicker}
 
         {pinnedSources.map((src) => (
           <span key={src.path} className="office-source-pill" title={src.path}>

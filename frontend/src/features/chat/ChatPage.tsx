@@ -392,7 +392,10 @@ function ChatPageBody() {
       .map((m) => `### ${m.role === 'user' ? '我' : 'AI 助手'}\n\n${m.text.trim()}`)
     return blocks.length > 0 ? `# ${title}\n\n${blocks.join('\n\n---\n\n')}` : ''
   }, [isOfficeMode, messages, selected?.title])
-  const runtimeTasks = [...tasks.filter(task => task.kind !== 'background'), ...background.items]
+  const runtimeTasks = useMemo(
+    () => [...tasks.filter((task) => task.kind !== 'background'), ...background.items],
+    [background.items, tasks],
+  )
   const handleApproval = async (approval: Approval, action: 'approve' | 'cancel') => {
     if (!selected || !agent?.capabilities.includes('approvals')) return
     const id = newCommandId()

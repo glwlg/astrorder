@@ -10,7 +10,7 @@ import {
   type MeetingActionItem,
   type OfficeTodoItem,
 } from '../../api/client'
-import type { SessionSchedule } from '../../domain/types'
+import type { Message, SessionSchedule } from '../../domain/types'
 import { buildActionInboxItems, countUrgentInboxItems, type ActionInboxItem } from '../../domain/actionInbox'
 import { useSessionUnread } from '../../hooks/useSessionUnread'
 import { WORKSPACE_MEETINGS_PLUGIN_ID } from '../plugins/builtinPlugins'
@@ -55,7 +55,19 @@ export function useActionInbox(activeSessionKey?: string): {
   const sessions = useAstrorderStore(useShallow(selectSessions))
   const agents = useAstrorderStore((state) => state.agents)
   const approvals = useAstrorderStore((state) => state.approvals)
-  const messages = useAstrorderStore((state) => state.messages)
+  // Ignore high-frequency message bags for currently running sessions — buildActionInboxItems
+  // skips running sessions anyway, so filtering them here stops Sidebar from re-rendering on
+  // every streaming message.upsert.
+  const messages = useAstrorderStore(
+    useShallow((state) => {
+      const filtered: Record<string, Record<string, Message>> = {}
+      for (const [key, bag] of Object.entries(state.messages)) {
+        if (state.sessions[key]?.status === 'running') continue
+        filtered[key] = bag
+      }
+      return filtered
+    }),
+  )
   const commands = useAstrorderStore((state) => state.commands)
   const notifications = useAstrorderStore((state) => state.notifications)
   const meetingsEnabled = usePluginSettingsStore((s) => s.isPluginEnabled(WORKSPACE_MEETINGS_PLUGIN_ID))

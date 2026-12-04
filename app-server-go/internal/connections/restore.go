@@ -28,6 +28,7 @@ func (h *Handler) AutoConnect(ctx context.Context) {
 				}
 			}
 		}()
+		go h.runIdleReconnectLoop(ctx)
 	})
 }
 

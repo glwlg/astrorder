@@ -37,6 +37,7 @@ type mockColabServer struct {
 	driveDryRunCalls      int
 	driveFinalCalls       int
 	driveColabRepliesRecv int
+	userInfoEmail         string
 }
 
 func newMockColabServer(t *testing.T) *mockColabServer {
@@ -78,7 +79,13 @@ func newMockColabServer(t *testing.T) *mockColabServer {
 
 	// Google userinfo endpoint
 	mux.HandleFunc("/oauth/userinfo", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]any{"email": "ultra.user@gmail.com"})
+		m.mu.Lock()
+		email := m.userInfoEmail
+		m.mu.Unlock()
+		if email == "" {
+			email = "ultra.user@gmail.com"
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"email": email})
 	})
 
 	// Colab CCU info (with XSSI prefix)
@@ -1928,5 +1935,274 @@ func TestUpdateQueuedJobLiveChangesDeadlineAndPriority(t *testing.T) {
 	updated2, ok := res.(*ComputeJob)
 	if !ok || updated2.MaxWaitMinutes != 0 || updated2.Title != "Agent 已改为无限排队" {
 		t.Fatalf("unexpected update_job capability result: %#v", res)
+	}
+}
+
+func TestDrivePreauthAllocatesTempCPUHandlesConsentAndAutoReleases(t *testing.T) {
+	mock := newMockColabServer(t)
+	mock.driveRequireConsent = true
+
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "app.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	svc := NewService(Options{
+		Store:                 st,
+		HTTPClient:            mock.server.Client(),
+		OAuthTokenURI:         mock.server.URL + "/oauth/token",
+		UserInfoURI:           mock.server.URL + "/oauth/userinfo",
+		ColabDomain:           mock.server.URL,
+		ColabPAAPI:            mock.server.URL,
+		ColabPublicAPI:        mock.server.URL,
+		KeepAliveInterval:     5 * time.Second,
+		DriveAuthPollInterval: 30 * time.Millisecond,
+	})
+	defer svc.Close(context.Background())
+
+	if _, err := svc.ExchangeAuthCode(context.Background(), "preauth-cpu-code"); err != nil {
+		t.Fatalf("ExchangeAuthCode: %v", err)
+	}
+
+	// Initially unverified.
+	if ov := svc.Overview(context.Background()); ov.Account.DriveVerifiedAt != "" {
+		t.Fatalf("expected DriveVerifiedAt empty initially, got %q", ov.Account.DriveVerifiedAt)
+	}
+
+	// Trigger POST /drive/preauth via ServeExtension.
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/ext/colab-compute/drive/preauth", strings.NewReader(`{}`))
+	rec := httptest.NewRecorder()
+	svc.ServeExtension(rec, req, "/drive/preauth")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /drive/preauth status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Wait until waiting_consent surfaces drive_auth_url on the temporary CPU runtime.
+	waitConsent := time.Now().Add(4 * time.Second)
+	var waiting DrivePreauthStatus
+	for time.Now().Before(waitConsent) {
+		stSnap := svc.DrivePreauthState()
+		if stSnap.State == "waiting_consent" && stSnap.DriveAuthURL != "" {
+			waiting = stSnap
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if waiting.State != "waiting_consent" || !strings.Contains(waiting.DriveAuthURL, "drive-consent-mock") {
+		t.Fatalf("expected waiting_consent with consent url, got %+v", svc.DrivePreauthState())
+	}
+	if waiting.ReusedRuntime || waiting.Accelerator != "NONE" {
+		t.Fatalf("expected temporary CPU (NONE) runtime, got %+v", waiting)
+	}
+
+	// Simulate user clicking "Allow" in browser: Colab dry-run now returns authorized!
+	mock.mu.Lock()
+	mock.driveRequireConsent = false
+	mock.mu.Unlock()
+
+	// Wait until pre-auth completes and auto-releases the temporary CPU runtime.
+	waitDone := time.Now().Add(4 * time.Second)
+	var done DrivePreauthStatus
+	for time.Now().Before(waitDone) {
+		stSnap := svc.DrivePreauthState()
+		if stSnap.State == "completed" {
+			done = stSnap
+			break
+		}
+		if stSnap.State == "failed" {
+			t.Fatalf("preauth unexpectedly failed: %+v", stSnap)
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if done.State != "completed" || !done.AutoReleased {
+		t.Fatalf("expected completed with auto_released=true, got %+v", svc.DrivePreauthState())
+	}
+
+	ov := svc.Overview(context.Background())
+	if ov.Account.DriveVerifiedAt == "" || ov.Account.DriveVerifiedEmail != "ultra.user@gmail.com" {
+		t.Fatalf("expected persisted DriveVerifiedAt for ultra.user@gmail.com, got %+v", ov.Account)
+	}
+	if len(ov.Runtimes) != 0 {
+		t.Fatalf("expected temporary CPU runtime removed after auto-release, got %+v", ov.Runtimes)
+	}
+	mock.mu.Lock()
+	unassigned := append([]string(nil), mock.unassigned...)
+	mock.mu.Unlock()
+	if len(unassigned) != 1 || unassigned[0] != waiting.Endpoint {
+		t.Fatalf("expected exact temporary endpoint %q unassigned, got %v", waiting.Endpoint, unassigned)
+	}
+
+	// Switching to a different Google account must clear DriveVerifiedAt!
+	mock.mu.Lock()
+	mock.userInfoEmail = "switched.account@gmail.com"
+	mock.mu.Unlock()
+	if _, err := svc.ExchangeAuthCode(context.Background(), "switched-code"); err != nil {
+		t.Fatalf("ExchangeAuthCode switched: %v", err)
+	}
+	ovSwitched := svc.Overview(context.Background())
+	if ovSwitched.Account.Email != "switched.account@gmail.com" || ovSwitched.Account.DriveVerifiedAt != "" {
+		t.Fatalf("expected DriveVerifiedAt cleared after switching Google account, got %+v", ovSwitched.Account)
+	}
+}
+
+func TestDrivePreauthReusesActiveGPUWithoutReleasing(t *testing.T) {
+	mock := newMockColabServer(t)
+	mock.driveRequireConsent = false
+
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "app.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	svc := NewService(Options{
+		Store:             st,
+		HTTPClient:        mock.server.Client(),
+		OAuthTokenURI:     mock.server.URL + "/oauth/token",
+		UserInfoURI:       mock.server.URL + "/oauth/userinfo",
+		ColabDomain:       mock.server.URL,
+		ColabPAAPI:        mock.server.URL,
+		ColabPublicAPI:    mock.server.URL,
+		KeepAliveInterval: 5 * time.Second,
+	})
+	defer svc.Close(context.Background())
+
+	if _, err := svc.ExchangeAuthCode(context.Background(), "preauth-reuse-code"); err != nil {
+		t.Fatalf("ExchangeAuthCode: %v", err)
+	}
+
+	// Register an already-online protected G4 runtime.
+	existingRT := &RuntimeInstance{
+		Endpoint:       "gpu-g4-existing-protected",
+		Accelerator:    "G4",
+		Variant:        "GPU",
+		MachineShape:   "High-RAM",
+		ProxyURL:       mock.server.URL,
+		RelayProtected: true,
+		proxyToken:     "proxy-tok-existing",
+	}
+	mock.mu.Lock()
+	mock.assignments = []map[string]any{
+		{
+			"endpoint":     existingRT.Endpoint,
+			"accelerator":  "G4",
+			"variant":      1,
+			"machineShape": 1,
+			"runtimeProxyInfo": map[string]any{
+				"token":                 "proxy-tok-existing",
+				"tokenExpiresInSeconds": 3600,
+				"url":                   mock.server.URL,
+			},
+		},
+	}
+	mock.mu.Unlock()
+	svc.registerManagedRuntime(existingRT, "")
+
+	// Invoke via Agent capability `preauth_drive` with wait_sec=5.
+	res, err := svc.InvokeCapability(context.Background(), "preauth_drive", map[string]any{
+		"wait_sec": 5,
+	})
+	if err != nil {
+		t.Fatalf("InvokeCapability(preauth_drive): %v", err)
+	}
+	final, ok := res.(DrivePreauthStatus)
+	if !ok {
+		t.Fatalf("expected DrivePreauthStatus, got %T", res)
+	}
+	if final.State != "completed" || !final.ReusedRuntime || final.AutoReleased || final.Endpoint != existingRT.Endpoint {
+		t.Fatalf("expected reused active G4 without releasing, got %+v", final)
+	}
+
+	mock.mu.Lock()
+	unassigned := append([]string(nil), mock.unassigned...)
+	assignCalls := append([]string(nil), mock.assignAttempts...)
+	mock.mu.Unlock()
+	if len(unassigned) != 0 {
+		t.Fatalf("MUST NOT unassign existing active GPU during preauth, unassigned=%v", unassigned)
+	}
+	if len(assignCalls) != 0 {
+		t.Fatalf("expected zero extra VM allocations when active GPU is idle, got %v", assignCalls)
+	}
+	ov := svc.Overview(context.Background())
+	if len(ov.Runtimes) != 1 || !ov.Runtimes[0].DriveMounted || ov.Account.DriveVerifiedAt == "" {
+		t.Fatalf("expected active GPU still alive with DriveMounted=true & DriveVerifiedAt set, got %+v", ov)
+	}
+}
+
+func TestDrivePreauthCancelStillReleasesTempCPU(t *testing.T) {
+	mock := newMockColabServer(t)
+	mock.driveRequireConsent = true
+
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "app.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	svc := NewService(Options{
+		Store:                 st,
+		HTTPClient:            mock.server.Client(),
+		OAuthTokenURI:         mock.server.URL + "/oauth/token",
+		UserInfoURI:           mock.server.URL + "/oauth/userinfo",
+		ColabDomain:           mock.server.URL,
+		ColabPAAPI:            mock.server.URL,
+		ColabPublicAPI:        mock.server.URL,
+		KeepAliveInterval:     5 * time.Second,
+		DriveAuthPollInterval: 50 * time.Millisecond,
+	})
+	defer svc.Close(context.Background())
+
+	if _, err := svc.ExchangeAuthCode(context.Background(), "preauth-cancel-code"); err != nil {
+		t.Fatalf("ExchangeAuthCode: %v", err)
+	}
+
+	if _, err := svc.StartDrivePreauth(context.Background(), PreauthDriveRequest{}); err != nil {
+		t.Fatalf("StartDrivePreauth: %v", err)
+	}
+
+	waitConsent := time.Now().Add(4 * time.Second)
+	var ep string
+	for time.Now().Before(waitConsent) {
+		stSnap := svc.DrivePreauthState()
+		if stSnap.State == "waiting_consent" && stSnap.Endpoint != "" {
+			ep = stSnap.Endpoint
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if ep == "" {
+		t.Fatalf("expected waiting_consent state with endpoint, got %+v", svc.DrivePreauthState())
+	}
+
+	// Cancel via POST /drive/preauth/cancel.
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/ext/colab-compute/drive/preauth/cancel", nil)
+	rec := httptest.NewRecorder()
+	svc.ServeExtension(rec, req, "/drive/preauth/cancel")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /drive/preauth/cancel status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	waitCanceled := time.Now().Add(4 * time.Second)
+	var final DrivePreauthStatus
+	for time.Now().Before(waitCanceled) {
+		stSnap := svc.DrivePreauthState()
+		if stSnap.State == "canceled" {
+			final = stSnap
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if final.State != "canceled" || !final.AutoReleased {
+		t.Fatalf("expected canceled with auto_released=true, got %+v", svc.DrivePreauthState())
+	}
+	mock.mu.Lock()
+	unassigned := append([]string(nil), mock.unassigned...)
+	mock.mu.Unlock()
+	if len(unassigned) != 1 || unassigned[0] != ep {
+		t.Fatalf("expected temp CPU %q released on cancel, got %v", ep, unassigned)
 	}
 }

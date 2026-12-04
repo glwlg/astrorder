@@ -45,6 +45,37 @@ export interface DatabaseToolProvider {
   openSqlSnippet: (params: OpenSqlSnippetParams) => void
 }
 
+const lastReadSqlFileMtimeMap = new Map<string, number>()
+
+function normalizeReadSqlMtimePathKey(rawPath: string): string {
+  return rawPath.trim().replace(/\\/g, '/').replace(/\/{2,}/g, '/')
+}
+
+export function getLastReadSqlFileMtime(path?: string | null): number | undefined {
+  if (!path) return undefined
+  const key = normalizeReadSqlMtimePathKey(path)
+  if (!key) return undefined
+  return lastReadSqlFileMtimeMap.get(key)
+}
+
+export function clearLastReadSqlFileMtimes(): void {
+  lastReadSqlFileMtimeMap.clear()
+}
+
+function parseResponseFileMtimeMs(res: Response): number | undefined {
+  const headerMs = res.headers?.get?.('X-Astrorder-File-Mtime-Ms')
+  if (headerMs) {
+    const parsed = Number(headerMs)
+    if (Number.isFinite(parsed) && parsed > 0) return parsed
+  }
+  const lastMod = res.headers?.get?.('Last-Modified')
+  if (lastMod) {
+    const parsed = Date.parse(lastMod)
+    if (Number.isFinite(parsed) && parsed > 0) return parsed
+  }
+  return undefined
+}
+
 export async function readSqlText(
   path: string,
   sessionId?: string,
@@ -58,6 +89,11 @@ export async function readSqlText(
   })
   if (!res.ok) {
     throw new Error(`无法读取 SQL 文件（HTTP ${res.status}）`)
+  }
+  const mtimeMs = parseResponseFileMtimeMs(res)
+  const pathKey = normalizeReadSqlMtimePathKey(path)
+  if (pathKey && mtimeMs !== undefined) {
+    lastReadSqlFileMtimeMap.set(pathKey, mtimeMs)
   }
   const bytes = new Uint8Array(await res.arrayBuffer())
   const encoding =

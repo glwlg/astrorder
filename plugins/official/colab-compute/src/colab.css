@@ -124,6 +124,18 @@
   color: var(--cb-crimson);
 }
 
+.colab-chip--green {
+  background: rgba(21, 128, 61, 0.08);
+  border-color: rgba(21, 128, 61, 0.28);
+  color: var(--cb-green);
+}
+
+.colab-chip--amber {
+  background: rgba(180, 83, 9, 0.09);
+  border-color: rgba(180, 83, 9, 0.32);
+  color: var(--cb-amber);
+}
+
 .colab-status-dot {
   width: 7px;
   height: 7px;
@@ -319,6 +331,11 @@
 .colab-btn:disabled {
   opacity: 0.5;
   cursor: not-allowed;
+}
+
+.colab-btn:focus-visible {
+  outline: 2px solid var(--cb-accent);
+  outline-offset: 2px;
 }
 
 .colab-btn--sm {

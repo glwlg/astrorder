@@ -839,6 +839,117 @@
   line-height: 1.5;
 }
 
+.st-visually-hidden {
+  position: absolute;
+  clip-path: inset(50%);
+  overflow: hidden;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  border: 0;
+  white-space: nowrap;
+}
+
+.st-idle-reconnect-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 18px 0;
+  border-bottom: 1px solid var(--st-hairline);
+}
+
+.st-idle-reconnect-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+}
+
+.st-idle-reconnect-fieldset {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+
+.st-idle-reconnect-controls {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.st-idle-reconnect-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.st-idle-reconnect-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--st-muted);
+  line-height: 1.4;
+}
+
+.st-idle-reconnect-select {
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.4;
+  min-height: 36px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--st-hairline-strong, var(--st-hairline));
+  background: var(--st-paper);
+  color: var(--st-ink);
+  box-sizing: border-box;
+}
+
+.st-idle-reconnect-select:focus-visible {
+  outline: 2px solid var(--st-orange, #d96b27);
+  outline-offset: 2px;
+}
+
+.st-idle-reconnect-select[aria-invalid='true'] {
+  border-color: var(--astr-red, #e03131);
+}
+
+.st-idle-reconnect-error {
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--astr-red, #e03131);
+  line-height: 1.4;
+}
+
+.st-idle-reconnect-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.st-idle-reconnect-status {
+  font-size: 12px;
+  color: var(--st-muted);
+  line-height: 1.5;
+  flex: 1 1 240px;
+  min-width: 0;
+}
+
+@media (max-width: 640px) {
+  .st-idle-reconnect-header {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 10px;
+  }
+
+  .st-idle-reconnect-controls {
+    grid-template-columns: 1fr;
+  }
+}
+
 .st-section-block {
   padding: 24px 0;
   border-bottom: 1px solid var(--st-hairline);

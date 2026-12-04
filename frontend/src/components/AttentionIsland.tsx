@@ -41,7 +41,7 @@ import { newCommandId, scopeKey } from '../domain/semantics'
 import type { Approval, Command, EventNotification, Session } from '../domain/types'
 import { selectSessions, useAstrorderStore } from '../state/store'
 import { AgentBrandIcon } from './AgentBrandIcon'
-import { displaySessionTitle, sessionActivityStatus } from './sessionRailModel'
+import { displaySessionTitle, selectLiveActivityStatuses } from './sessionRailModel'
 import { isUserInput } from './UserInputCard'
 import { WORKSPACE_MONITOR_PLUGIN_ID } from '../features/plugins/builtinPlugins'
 import { usePluginSettingsStore } from '../features/plugins/pluginSettingsStore'
@@ -112,8 +112,7 @@ export function AttentionIsland({ activeSessionKey }: AttentionIslandProps) {
   const sessions = useAstrorderStore(useShallow(selectSessions))
   const agents = useAstrorderStore((state) => state.agents)
   const approvalsMap = useAstrorderStore((state) => state.approvals)
-  const tasks = useAstrorderStore((state) => state.tasks)
-  const liveActivityAt = useAstrorderStore((state) => state.liveActivityAt)
+  const liveStatuses = useAstrorderStore(useShallow(selectLiveActivityStatuses))
   const botGroups = useAstrorderStore((state) => state.botGroups)
 
   const [expanded, setExpanded] = useState(false)
@@ -314,14 +313,14 @@ export function AttentionIsland({ activeSessionKey }: AttentionIslandProps) {
   // Running sessions outside the currently open chat session (suppressed on Matrix where user already monitors live)
   const runningSessions = useMemo(() => {
     if (isMonitorRoute) return []
-    void tasks
-    void liveActivityAt
     return sessions.filter((session) => {
       const key = scopeKey(session.agent_id, session.id)
       if (isChatSessionRoute && activeSessionKey && key === activeSessionKey) return false
-      return sessionActivityStatus(session) === 'running'
+      if (session.status === 'running') return true
+      if (session.status === 'error' || session.status === 'waiting_approval') return false
+      return liveStatuses[key] === 'running'
     })
-  }, [activeSessionKey, isChatSessionRoute, isMonitorRoute, liveActivityAt, sessions, tasks])
+  }, [activeSessionKey, isChatSessionRoute, isMonitorRoute, liveStatuses, sessions])
 
   const activeGroups = useMemo(() => {
     if (isGroupsRoute) return []

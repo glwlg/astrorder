@@ -34,11 +34,14 @@ type persistedRuntimeMeta struct {
 }
 
 type persistedState struct {
-	Version       int                             `json:"version"`
-	Settings      Settings                        `json:"settings"`
-	Jobs          []ComputeJob                    `json:"jobs,omitempty"`
-	RuntimeMeta   map[string]persistedRuntimeMeta `json:"runtime_meta,omitempty"`
-	ObservedRates map[string]float64              `json:"observed_rates,omitempty"`
+	Version                int                             `json:"version"`
+	Settings               Settings                        `json:"settings"`
+	Jobs                   []ComputeJob                    `json:"jobs,omitempty"`
+	RuntimeMeta            map[string]persistedRuntimeMeta `json:"runtime_meta,omitempty"`
+	ObservedRates          map[string]float64              `json:"observed_rates,omitempty"`
+	DriveVerifiedEmail     string                          `json:"drive_verified_email,omitempty"`
+	DriveVerifiedAt        string                          `json:"drive_verified_at,omitempty"`
+	DriveVerifiedCachePath string                          `json:"drive_verified_cache_path,omitempty"`
 }
 
 // Service manages Google Colab OAuth credentials, quota telemetry, active runtimes,
@@ -53,28 +56,33 @@ type Service struct {
 	parentCtx    context.Context
 	parentCancel context.CancelFunc
 
-	mu                 sync.Mutex
-	notifier           SessionNotifier
-	botDispatcher      BotDispatcher
-	eventPublisher     EventPublisher
-	settings           Settings
-	account            AccountStatus
-	quota              *QuotaInfo
-	runtimes           map[string]*RuntimeInstance
-	runtimeMeta        map[string]persistedRuntimeMeta
-	observedRates      map[string]float64
-	runtimeCancels     map[string]context.CancelFunc
-	activeExecs        map[string]int
-	jobs               map[string]*ComputeJob
-	jobOrder           []string
-	jobCancels         map[string]context.CancelFunc
-	jobFallbackSignals map[string]chan struct{}
-	driveAuthWaiters   map[string]chan struct{}
-	cachedHTTPClient   *http.Client
-	cachedWSClient     *http.Client
-	cachedProxyURL     string
-	closed             bool
-	wg                 sync.WaitGroup
+	mu                     sync.Mutex
+	notifier               SessionNotifier
+	botDispatcher          BotDispatcher
+	eventPublisher         EventPublisher
+	settings               Settings
+	account                AccountStatus
+	quota                  *QuotaInfo
+	driveVerifiedEmail     string
+	driveVerifiedAt        string
+	driveVerifiedCachePath string
+	drivePreauth           *DrivePreauthStatus
+	drivePreauthCancel     context.CancelFunc
+	runtimes               map[string]*RuntimeInstance
+	runtimeMeta            map[string]persistedRuntimeMeta
+	observedRates          map[string]float64
+	runtimeCancels         map[string]context.CancelFunc
+	activeExecs            map[string]int
+	jobs                   map[string]*ComputeJob
+	jobOrder               []string
+	jobCancels             map[string]context.CancelFunc
+	jobFallbackSignals     map[string]chan struct{}
+	driveAuthWaiters       map[string]chan struct{}
+	cachedHTTPClient       *http.Client
+	cachedWSClient         *http.Client
+	cachedProxyURL         string
+	closed                 bool
+	wg                     sync.WaitGroup
 }
 
 // NewService initializes the builtin Google Colab compute plugin service.
@@ -276,6 +284,9 @@ func (s *Service) loadPersistedState(ctx context.Context) {
 			}
 		}
 	}
+	s.driveVerifiedEmail = strings.TrimSpace(ps.DriveVerifiedEmail)
+	s.driveVerifiedAt = strings.TrimSpace(ps.DriveVerifiedAt)
+	s.driveVerifiedCachePath = strings.TrimSpace(ps.DriveVerifiedCachePath)
 	now := time.Now().UTC()
 	for _, j := range ps.Jobs {
 		cp := j
@@ -465,11 +476,14 @@ func (s *Service) persistStateLocked() {
 		}
 	}
 	ps := persistedState{
-		Version:       3,
-		Settings:      s.settings,
-		Jobs:          jobs,
-		RuntimeMeta:   metaCopy,
-		ObservedRates: ratesCopy,
+		Version:                3,
+		Settings:               s.settings,
+		Jobs:                   jobs,
+		RuntimeMeta:            metaCopy,
+		ObservedRates:          ratesCopy,
+		DriveVerifiedEmail:     s.driveVerifiedEmail,
+		DriveVerifiedAt:        s.driveVerifiedAt,
+		DriveVerifiedCachePath: s.driveVerifiedCachePath,
 	}
 	raw, err := json.Marshal(ps)
 	if err != nil {
@@ -524,7 +538,12 @@ func (s *Service) cancelAllBackground(reason string) {
 		rtCancels = append(rtCancels, fn)
 		delete(s.runtimeCancels, ep)
 	}
+	preauthCancel := s.drivePreauthCancel
+	s.drivePreauthCancel = nil
 	s.mu.Unlock()
+	if preauthCancel != nil {
+		preauthCancel()
+	}
 	for _, fn := range jobCancels {
 		fn()
 	}
@@ -1061,9 +1080,23 @@ func (s *Service) exchangeCodeAndProbe(ctx context.Context, code, redirectURI, v
 	if err != nil {
 		return nil, err
 	}
+	var oldPreauthCancel context.CancelFunc
 	s.mu.Lock()
+	accountChanged := acc.Email != "" && s.driveVerifiedEmail != "" && !strings.EqualFold(s.driveVerifiedEmail, acc.Email)
+	if accountChanged {
+		s.driveVerifiedEmail = ""
+		s.driveVerifiedAt = ""
+		s.driveVerifiedCachePath = ""
+		s.drivePreauth = nil
+		oldPreauthCancel = s.drivePreauthCancel
+		s.drivePreauthCancel = nil
+		s.persistStateLocked()
+	}
 	s.account = acc
 	s.mu.Unlock()
+	if oldPreauthCancel != nil {
+		oldPreauthCancel()
+	}
 	report := s.ProbeConnectivity(ctx)
 	return report, nil
 }
@@ -1078,6 +1111,11 @@ func (s *Service) DisconnectAccount(ctx context.Context) error {
 	s.account = AccountStatus{Connected: false}
 	s.quota = nil
 	s.runtimes = map[string]*RuntimeInstance{}
+	s.driveVerifiedEmail = ""
+	s.driveVerifiedAt = ""
+	s.driveVerifiedCachePath = ""
+	s.drivePreauth = nil
+	s.persistStateLocked()
 	s.mu.Unlock()
 	return nil
 }
@@ -1485,6 +1523,17 @@ func (s *Service) Overview(ctx context.Context) OverviewResponse {
 		if s.account.LastError != "" {
 			acc.LastError = s.account.LastError
 		}
+		if s.driveVerifiedAt != "" &&
+			(s.driveVerifiedEmail == "" || acc.Email == "" || strings.EqualFold(s.driveVerifiedEmail, acc.Email)) {
+			acc.DriveVerifiedAt = s.driveVerifiedAt
+			acc.DriveVerifiedEmail = s.driveVerifiedEmail
+			acc.DriveCachePath = s.driveVerifiedCachePath
+		}
+	}
+	var drivePreauthCopy *DrivePreauthStatus
+	if s.drivePreauth != nil {
+		dp := *s.drivePreauth
+		drivePreauthCopy = &dp
 	}
 	var quotaCopy *QuotaInfo
 	if s.quota != nil {
@@ -1553,6 +1602,7 @@ func (s *Service) Overview(ctx context.Context) OverviewResponse {
 		Jobs:         jobs,
 		Catalog:      catalog,
 		Settings:     settings,
+		DrivePreauth: drivePreauthCopy,
 		AuthURL:      BuildOAuthAuthURL(),
 		ServerTime:   time.Now().UTC().Format(time.RFC3339),
 		ActiveQueued: queued,
@@ -2862,6 +2912,12 @@ func (s *Service) MountDriveOnRuntime(ctx context.Context, endpoint, cacheSubdir
 				curRT.DriveAuthURL = prop.UnauthorizedRedirectURI
 				curRT.DriveError = ""
 			}
+			if s.drivePreauth != nil && s.drivePreauth.Endpoint == rt.Endpoint && isDrivePreauthActiveState(s.drivePreauth.State) {
+				s.drivePreauth.State = "waiting_consent"
+				s.drivePreauth.DriveAuthURL = prop.UnauthorizedRedirectURI
+				s.drivePreauth.StageLabel = "等待浏览器点击一次「允许」（点完 3 秒内自动检测并继续挂载）"
+				s.drivePreauth.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+			}
 			if jobID != "" {
 				if j, ok := s.jobs[jobID]; ok {
 					j.DriveAuthURL = prop.UnauthorizedRedirectURI
@@ -2899,6 +2955,14 @@ func (s *Service) MountDriveOnRuntime(ctx context.Context, endpoint, cacheSubdir
 				}
 				if curRT, ok := s.runtimes[rt.Endpoint]; ok {
 					curRT.DriveAuthURL = ""
+				}
+				if s.drivePreauth != nil && s.drivePreauth.Endpoint == rt.Endpoint {
+					s.drivePreauth.DriveAuthURL = ""
+					if reqCtx.Err() == nil && s.drivePreauth.State == "waiting_consent" {
+						s.drivePreauth.State = "mounting"
+						s.drivePreauth.StageLabel = "已检测到授权批准，正在挂载并校验缓存目录…"
+						s.drivePreauth.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+					}
 				}
 				if jobID != "" {
 					if j, ok := s.jobs[jobID]; ok {
@@ -2971,6 +3035,12 @@ func (s *Service) MountDriveOnRuntime(ctx context.Context, endpoint, cacheSubdir
 		return nil, hookErr
 	}
 
+	verifiedEmail := ""
+	if acc, aErr := s.auth.Status(ctx); aErr == nil && acc.Connected {
+		verifiedEmail = strings.TrimSpace(acc.Email)
+	}
+	nowISO := time.Now().UTC().Format(time.RFC3339)
+
 	s.mu.Lock()
 	if curRT, ok := s.runtimes[rt.Endpoint]; ok {
 		if summary.KernelID != "" {
@@ -2983,8 +3053,16 @@ func (s *Service) MountDriveOnRuntime(ctx context.Context, endpoint, cacheSubdir
 		curRT.DriveCachedModels = append([]DriveModelEntry(nil), summary.CachedModels...)
 		curRT.DriveAuthURL = ""
 		curRT.DriveError = ""
-		curRT.LastActiveAt = time.Now().UTC().Format(time.RFC3339)
+		curRT.LastActiveAt = nowISO
 		s.recordRuntimeMetaLocked(curRT)
+	}
+	if summary != nil && summary.Mounted {
+		if verifiedEmail == "" {
+			verifiedEmail = strings.TrimSpace(s.account.Email)
+		}
+		s.driveVerifiedEmail = verifiedEmail
+		s.driveVerifiedAt = nowISO
+		s.driveVerifiedCachePath = summary.CachePath
 	}
 	if jobID != "" {
 		if j, ok := s.jobs[jobID]; ok {
@@ -3033,6 +3111,383 @@ func (s *Service) ConfirmDriveAuth(endpoint string) bool {
 		return true
 	}
 	return false
+}
+
+func isDrivePreauthActiveState(state string) bool {
+	switch state {
+	case "allocating", "mounting", "waiting_consent", "releasing":
+		return true
+	default:
+		return false
+	}
+}
+
+// DrivePreauthState returns the current or most recent Google Drive pre-authorization snapshot.
+func (s *Service) DrivePreauthState() DrivePreauthStatus {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.drivePreauth == nil {
+		return DrivePreauthStatus{State: "idle"}
+	}
+	return *s.drivePreauth
+}
+
+// StartDrivePreauth initiates a one-click Google Drive mount pre-authorization flow.
+// It reuses an already-idle online runtime (never stopping it!) or allocates a near-zero-cost
+// temporary CPU runtime (NONE, fallback T4/L4), runs MountDriveOnRuntime (surfacing drive_auth_url
+// when one-time browser consent is needed), persists DriveVerifiedAt on success, and automatically
+// releases any temporary runtime immediately upon completion, failure, or cancellation.
+func (s *Service) StartDrivePreauth(ctx context.Context, req PreauthDriveRequest) (*DrivePreauthStatus, error) {
+	acc, err := s.auth.Status(ctx)
+	if err != nil || !acc.Connected {
+		return nil, ErrUnauthorized
+	}
+
+	nowISO := time.Now().UTC().Format(time.RFC3339)
+
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return nil, ErrDisabled
+	}
+	if s.drivePreauth != nil && isDrivePreauthActiveState(s.drivePreauth.State) {
+		cp := *s.drivePreauth
+		s.mu.Unlock()
+		return &cp, nil
+	}
+
+	preauthID := "drive-preauth-" + randomHex(6)
+	preauthCtx, preauthCancel := context.WithCancel(s.parentCtx)
+	st := &DrivePreauthStatus{
+		ID:         preauthID,
+		State:      "allocating",
+		StageLabel: "正在查找可用实例或申请临时低功耗 CPU 实例…",
+		StartedAt:  nowISO,
+		UpdatedAt:  nowISO,
+	}
+	s.drivePreauth = st
+	s.drivePreauthCancel = preauthCancel
+	cp := *st
+	s.mu.Unlock()
+
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		s.runDrivePreauth(preauthCtx, preauthID, req)
+	}()
+
+	return &cp, nil
+}
+
+// WaitDrivePreauthReady waits briefly until a pre-auth run reaches waiting_consent or a terminal state,
+// making Agent CLI invocations immediately return either the browser consent URL or final result.
+func (s *Service) WaitDrivePreauthReady(ctx context.Context, preauthID string, maxWait time.Duration) DrivePreauthStatus {
+	if maxWait <= 0 {
+		return s.DrivePreauthState()
+	}
+	deadline := time.NewTimer(maxWait)
+	defer deadline.Stop()
+	ticker := time.NewTicker(200 * time.Millisecond)
+	defer ticker.Stop()
+
+	for {
+		st := s.DrivePreauthState()
+		if preauthID != "" && st.ID != preauthID {
+			return st
+		}
+		if st.State == "waiting_consent" || !isDrivePreauthActiveState(st.State) {
+			return st
+		}
+		select {
+		case <-ctx.Done():
+			return st
+		case <-deadline.C:
+			return st
+		case <-ticker.C:
+		}
+	}
+}
+
+// CancelDrivePreauth cancels an in-flight Google Drive pre-authorization run (still releasing
+// any temporary CPU runtime it allocated, while leaving reused GPUs untouched).
+func (s *Service) CancelDrivePreauth() DrivePreauthStatus {
+	s.mu.Lock()
+	cancel := s.drivePreauthCancel
+	if s.drivePreauth != nil && isDrivePreauthActiveState(s.drivePreauth.State) {
+		s.drivePreauth.StageLabel = "正在取消预授权并清理临时实例…"
+		s.drivePreauth.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+	}
+	var snap DrivePreauthStatus
+	if s.drivePreauth != nil {
+		snap = *s.drivePreauth
+	} else {
+		snap = DrivePreauthStatus{State: "idle"}
+	}
+	s.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	return snap
+}
+
+func (s *Service) updateDrivePreauth(preauthID string, mutate func(st *DrivePreauthStatus)) {
+	nowISO := time.Now().UTC().Format(time.RFC3339)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.drivePreauth == nil || (preauthID != "" && s.drivePreauth.ID != preauthID) {
+		return
+	}
+	mutate(s.drivePreauth)
+	s.drivePreauth.UpdatedAt = nowISO
+}
+
+func (s *Service) registerPreauthTempRuntime(rt *RuntimeInstance) {
+	if rt == nil || strings.TrimSpace(rt.Endpoint) == "" {
+		return
+	}
+	nowISO := time.Now().UTC().Format(time.RFC3339)
+	s.mu.Lock()
+	cp := *rt
+	cp.BoundJobTitle = "Google Drive 挂载预授权（临时实例，完成后自动释放）"
+	cp.IdleReleaseMinutes = 10
+	cp.AutoGuardEnabled = true
+	cp.RelayProtected = false
+	cp.LastActiveAt = nowISO
+	s.runtimes[cp.Endpoint] = &cp
+	if oldCancel, ok := s.runtimeCancels[cp.Endpoint]; ok {
+		oldCancel()
+	}
+	guardCtx, guardCancel := context.WithCancel(s.parentCtx)
+	s.runtimeCancels[cp.Endpoint] = guardCancel
+	s.mu.Unlock()
+
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		s.runRuntimeGuard(guardCtx, cp.Endpoint)
+	}()
+}
+
+func (s *Service) pickIdleRuntimeForPreauth(explicitEndpoint string) (endpoint, accelerator string, ok bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	clean := strings.TrimSpace(explicitEndpoint)
+	if clean != "" {
+		if rt, exists := s.runtimes[clean]; exists {
+			return rt.Endpoint, rt.Accelerator, true
+		}
+		return "", "", false
+	}
+	var fallback *RuntimeInstance
+	for _, rt := range s.runtimes {
+		if rt == nil || strings.TrimSpace(rt.Endpoint) == "" {
+			continue
+		}
+		if s.activeExecs[rt.Endpoint] > 0 {
+			continue
+		}
+		if !rt.DriveMounted {
+			return rt.Endpoint, rt.Accelerator, true
+		}
+		if fallback == nil {
+			fallback = rt
+		}
+	}
+	if fallback != nil {
+		return fallback.Endpoint, fallback.Accelerator, true
+	}
+	return "", "", false
+}
+
+func (s *Service) runDrivePreauth(ctx context.Context, preauthID string, req PreauthDriveRequest) {
+	var (
+		allocatedTempEndpoint string
+		targetEndpoint        string
+		targetAcc             string
+		reusedRuntime         bool
+		autoReleased          bool
+		releaseWarn           string
+		finalState            = "failed"
+		finalStage            string
+		finalErr              string
+		cachePath             string
+		totalSizeGB           float64
+	)
+
+	defer func() {
+		// Safety invariant: ONLY unassign a temporary runtime allocated by this pre-auth run;
+		// NEVER touch or release an existing reused GPU runtime!
+		if allocatedTempEndpoint != "" && !reusedRuntime {
+			s.updateDrivePreauth(preauthID, func(st *DrivePreauthStatus) {
+				st.State = "releasing"
+				st.DriveAuthURL = ""
+				st.StageLabel = fmt.Sprintf("正在自动释放临时 %s 实例 (%s)…", targetAcc, allocatedTempEndpoint)
+			})
+			relCtx, relCancel := context.WithTimeout(context.Background(), 20*time.Second)
+			relErr := s.UnassignRuntime(relCtx, allocatedTempEndpoint)
+			relCancel()
+			if relErr == nil {
+				autoReleased = true
+			} else {
+				releaseWarn = relErr.Error()
+			}
+		}
+
+		nowISO := time.Now().UTC().Format(time.RFC3339)
+		s.mu.Lock()
+		if s.drivePreauth != nil && s.drivePreauth.ID == preauthID {
+			s.drivePreauth.State = finalState
+			s.drivePreauth.DriveAuthURL = ""
+			s.drivePreauth.AutoReleased = autoReleased
+			s.drivePreauth.CompletedAt = nowISO
+			s.drivePreauth.UpdatedAt = nowISO
+			if cachePath != "" {
+				s.drivePreauth.DriveCachePath = cachePath
+				s.drivePreauth.TotalSizeGB = totalSizeGB
+			}
+			if finalStage != "" {
+				s.drivePreauth.StageLabel = finalStage
+			}
+			if finalState == "completed" {
+				if reusedRuntime {
+					s.drivePreauth.StageLabel = fmt.Sprintf("已完成 Drive 预授权（复用在线 %s 实例，实例保持运行）", targetAcc)
+				} else if autoReleased {
+					s.drivePreauth.StageLabel = fmt.Sprintf("已完成 Drive 预授权，临时 %s 实例已自动释放", targetAcc)
+				} else if releaseWarn != "" {
+					s.drivePreauth.StageLabel = fmt.Sprintf("已完成 Drive 预授权，但自动释放临时实例失败（%s），请手动释放", releaseWarn)
+				}
+			}
+			s.drivePreauth.Error = finalErr
+			s.drivePreauthCancel = nil
+		}
+		s.mu.Unlock()
+	}()
+
+	cacheDir := strings.TrimSpace(req.DriveCacheDir)
+	if cacheDir == "" {
+		cacheDir = s.Settings().DriveCacheDir
+	}
+
+	// Step 1: Try reusing an existing idle online runtime unless ForceNewCPU is requested.
+	if !req.ForceNewCPU {
+		if serverList, err := s.client.ListAssignments(ctx); err == nil {
+			s.mergeServerRuntimes(serverList)
+		}
+		if ep, acc, found := s.pickIdleRuntimeForPreauth(req.Endpoint); found {
+			targetEndpoint = ep
+			targetAcc = acc
+			reusedRuntime = true
+		} else if strings.TrimSpace(req.Endpoint) != "" {
+			finalErr = fmt.Sprintf("未找到指定的在线实例 %s", strings.TrimSpace(req.Endpoint))
+			finalStage = "预授权失败"
+			return
+		}
+	}
+
+	// Step 2: Otherwise allocate the cheapest available temporary device (CPU NONE -> T4 -> L4).
+	if targetEndpoint == "" {
+		candidates := []string{"NONE", "T4", "L4"}
+		var lastAssignErr error
+		for i, cand := range candidates {
+			if ctx.Err() != nil {
+				finalState = "canceled"
+				finalStage = "已取消 Google Drive 预授权"
+				return
+			}
+			label := cand
+			if cand == "NONE" {
+				label = "CPU (低功耗)"
+			}
+			if i == 0 {
+				s.updateDrivePreauth(preauthID, func(st *DrivePreauthStatus) {
+					st.State = "allocating"
+					st.StageLabel = fmt.Sprintf("当前无空闲实例，正在申请临时 %s 实例进行预授权…", label)
+				})
+			} else {
+				s.updateDrivePreauth(preauthID, func(st *DrivePreauthStatus) {
+					st.State = "allocating"
+					st.StageLabel = fmt.Sprintf("切换申请临时 %s 实例进行预授权…", label)
+				})
+			}
+			assignCtx, assignCancel := context.WithTimeout(ctx, 45*time.Second)
+			rt, aErr := s.client.Assign(assignCtx, AssignRequest{
+				Accelerator: cand,
+				HighMem:     false,
+			})
+			assignCancel()
+			if aErr == nil && rt != nil {
+				allocatedTempEndpoint = rt.Endpoint
+				targetEndpoint = rt.Endpoint
+				targetAcc = rt.Accelerator
+				s.registerPreauthTempRuntime(rt)
+				break
+			}
+			lastAssignErr = aErr
+			var apiErr *APIError
+			if errors.As(aErr, &apiErr) && apiErr.Category == ErrCategoryAuth {
+				finalErr = apiErr.Message
+				finalStage = "Google 授权失效"
+				return
+			}
+		}
+		if targetEndpoint == "" {
+			if ctx.Err() != nil {
+				finalState = "canceled"
+				finalStage = "已取消 Google Drive 预授权"
+				return
+			}
+			if lastAssignErr != nil {
+				finalErr = fmt.Sprintf("未能分配临时实例用于 Drive 预授权：%v", lastAssignErr)
+			} else {
+				finalErr = "当前暂无可用临时实例（CPU/T4/L4）完成预授权，请稍后重试"
+			}
+			finalStage = "申请临时实例失败"
+			return
+		}
+	}
+
+	s.updateDrivePreauth(preauthID, func(st *DrivePreauthStatus) {
+		st.State = "mounting"
+		st.Endpoint = targetEndpoint
+		st.Accelerator = targetAcc
+		st.ReusedRuntime = reusedRuntime
+		if reusedRuntime {
+			st.StageLabel = fmt.Sprintf("正在复用在线 %s 实例验证 Google Drive 挂载…", targetAcc)
+		} else {
+			st.StageLabel = fmt.Sprintf("临时 %s 实例已就绪，正在执行 Google Drive 挂载授权…", targetAcc)
+		}
+	})
+
+	// Step 3: Mount Drive & verify persistent model cache folder.
+	summary, mountErr := s.MountDriveOnRuntime(ctx, targetEndpoint, cacheDir, "")
+	if mountErr != nil {
+		if ctx.Err() != nil {
+			finalState = "canceled"
+			finalStage = "已取消 Google Drive 预授权"
+			return
+		}
+		finalErr = mountErr.Error()
+		finalStage = "Google Drive 挂载验证失败"
+		return
+	}
+	if summary == nil || !summary.Mounted {
+		finalErr = "Google Drive 挂载未返回就绪状态，请检查浏览器授权后重试"
+		finalStage = "Google Drive 挂载未完成"
+		return
+	}
+
+	finalState = "completed"
+	cachePath = summary.CachePath
+	totalSizeGB = summary.TotalSizeGB
+	s.publishNotice(
+		context.Background(),
+		"task_completed",
+		fmt.Sprintf("colab-drive-preauth-done:%s", preauthID),
+		"Colab 算力台 · Google Drive 预授权完成",
+		fmt.Sprintf("缓存目录 %s 验证通过（%.2f GB），后续抢卡任务将自动静默挂载。", summary.CachePath, summary.TotalSizeGB),
+		"",
+		PagePath,
+	)
 }
 
 func (s *Service) setJobRetryState(jobID string, attempt, backoffSec int, stage, errMsg string) {

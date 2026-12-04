@@ -56,6 +56,7 @@ var routes = []route{
 	{http.MethodGet, capPrefix + "dispatch/jobs/*"},
 	{http.MethodGet, skillsPrefix + "targets"},
 	{http.MethodGet, skillsPrefix + "search"},
+	{http.MethodGet, skillsPrefix + "session"},
 	{http.MethodGet, skillsPrefix + "target/*"},
 	{http.MethodPost, skillsPrefix + "install"},
 	{http.MethodPost, skillsPrefix + "remove"},
@@ -297,6 +298,17 @@ func (h *handler) skills(ctx context.Context, w http.ResponseWriter, r *http.Req
 			return
 		}
 		writeJSON(w, http.StatusOK, h.svc.Search(ctx, query))
+	case tail == "session":
+		q := r.URL.Query()
+		refresh := q.Get("refresh") == "1" || strings.EqualFold(q.Get("refresh"), "true")
+		result, err := h.svc.SessionSkills(ctx, SessionSkillsRequest{
+			AgentID:      q.Get("agent_id"),
+			AgentKind:    q.Get("agent_kind"),
+			ConnectionID: q.Get("connection_id"),
+			Workspace:    q.Get("workspace"),
+			Refresh:      refresh,
+		})
+		reply(w, result, err)
 	case strings.HasPrefix(tail, "target/"):
 		id := strings.TrimPrefix(tail, "target/")
 		skills, err := h.svc.TargetSkillList(ctx, id)

@@ -233,7 +233,7 @@ function pruneTaskMap(tasks: Record<string, Task>, protectedScopes: Set<string>)
     evictable.push(entry)
   }
   if (evictable.length === 0) return tasks
-  evictable.sort((a, b) => (a[1].updated_at || '').localeCompare(b[1].updated_at || ''))
+  evictable.sort((a, b) => compareIsoAsc(a[1].updated_at || '', b[1].updated_at || ''))
   const next = { ...tasks }
   for (let i = 0; i < evictable.length && overflow > 0; i += 1) {
     delete next[evictable[i][0]]
@@ -1103,45 +1103,141 @@ export function isDisconnectedSessionRoute(state: AstrorderStore, sessionId: str
   return candidates.length === 1 && isSessionAgentDisconnected(state, candidates[0].agent_id)
 }
 
+function compareIsoAsc(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0
+}
+
+function compareIsoDesc(a: string, b: string): number {
+  return a < b ? 1 : a > b ? -1 : 0
+}
+
+const EMPTY_MESSAGES_LIST: Message[] = []
+const EMPTY_COMMANDS_LIST: Command[] = []
+const EMPTY_TASKS_LIST: Task[] = []
+const EMPTY_OUTBOX_LIST: OutboxEntry[] = []
+const EMPTY_APPROVALS_LIST: Approval[] = []
+
+let cachedSessionsMap: Record<string, Session> | null = null
+let cachedSessionsAgents: Record<string, Agent> | null = null
+let cachedSessionsDisabled: ReadonlySet<string> | null = null
+let cachedSessionsList: Session[] = []
+
+const projectsCache = new WeakMap<Record<string, Project>, Project[]>()
+const sessionMessagesCache = new WeakMap<Record<string, Message>, Message[]>()
+const commandsBySessionCache = new WeakMap<Record<string, Command>, Map<string, Command[]>>()
+const tasksBySessionCache = new WeakMap<Record<string, Task>, Map<string, Task[]>>()
+const outboxBySessionCache = new WeakMap<Record<string, OutboxEntry>, Map<string, OutboxEntry[]>>()
+const approvalsBySessionCache = new WeakMap<Record<string, Approval>, Map<string, Approval[]>>()
+
 export function selectSessions(state: AstrorderStore): Session[] {
-  return Object.values(state.sessions)
-    .filter(session => !isEphemeralSession(session) && !isSessionAgentDisconnected(state, session.agent_id))
-    .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
+  const hasDisabled = state.disabledAgentConnections.size > 0
+  if (
+    state.sessions === cachedSessionsMap &&
+    state.disabledAgentConnections === cachedSessionsDisabled &&
+    (!hasDisabled || state.agents === cachedSessionsAgents)
+  ) {
+    return cachedSessionsList
+  }
+  const next = Object.values(state.sessions)
+    .filter((session) => !isEphemeralSession(session) && !isSessionAgentDisconnected(state, session.agent_id))
+    .sort((a, b) => compareIsoDesc(a.updated_at || '', b.updated_at || ''))
+  cachedSessionsMap = state.sessions
+  cachedSessionsAgents = state.agents
+  cachedSessionsDisabled = state.disabledAgentConnections
+  cachedSessionsList = next
+  return next
 }
 
 export function selectProjects(state: AstrorderStore): Project[] {
-  return Object.values(state.projects).sort(
-    (a, b) => b.updated_at.localeCompare(a.updated_at) || (a.project_name || '').localeCompare(b.project_name || '') || a.id.localeCompare(b.id),
+  const cached = projectsCache.get(state.projects)
+  if (cached) return cached
+  const next = Object.values(state.projects).sort(
+    (a, b) =>
+      compareIsoDesc(a.updated_at || '', b.updated_at || '') ||
+      compareIsoAsc(a.project_name || '', b.project_name || '') ||
+      compareIsoAsc(a.id, b.id),
   )
+  projectsCache.set(state.projects, next)
+  return next
 }
 
 export function selectMessages(state: AstrorderStore, agentId: string, sessionId: string): Message[] {
-  return Object.values(state.messages[scopeKey(agentId, sessionId)] || {})
+  const bag = state.messages[scopeKey(agentId, sessionId)]
+  if (!bag) return EMPTY_MESSAGES_LIST
+  const cached = sessionMessagesCache.get(bag)
+  if (cached) return cached
+  const next = Object.values(bag)
+  sessionMessagesCache.set(bag, next)
+  return next
 }
 
 export function selectCommands(state: AstrorderStore, agentId: string, sessionId: string): Command[] {
-  return Object.values(state.commands).filter(
-    (command) => command.agent_id === agentId && command.session_id === sessionId,
-  )
+  let index = commandsBySessionCache.get(state.commands)
+  if (!index) {
+    index = new Map<string, Command[]>()
+    for (const command of Object.values(state.commands)) {
+      const key = scopeKey(command.agent_id, command.session_id)
+      const list = index.get(key)
+      if (list) list.push(command)
+      else index.set(key, [command])
+    }
+    commandsBySessionCache.set(state.commands, index)
+  }
+  return index.get(scopeKey(agentId, sessionId)) || EMPTY_COMMANDS_LIST
 }
 
 export function selectTasks(state: AstrorderStore, agentId: string, sessionId: string): Task[] {
-  return Object.values(state.tasks)
-    .filter((task) => task.agent_id === agentId && task.session_id === sessionId)
-    .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
+  let index = tasksBySessionCache.get(state.tasks)
+  if (!index) {
+    index = new Map<string, Task[]>()
+    for (const task of Object.values(state.tasks)) {
+      const key = scopeKey(task.agent_id, task.session_id)
+      const list = index.get(key)
+      if (list) list.push(task)
+      else index.set(key, [task])
+    }
+    for (const list of index.values()) {
+      if (list.length > 1) {
+        list.sort((a, b) => compareIsoDesc(a.updated_at || '', b.updated_at || ''))
+      }
+    }
+    tasksBySessionCache.set(state.tasks, index)
+  }
+  return index.get(scopeKey(agentId, sessionId)) || EMPTY_TASKS_LIST
 }
 
 export function selectOutbox(state: AstrorderStore, agentId: string, sessionId: string): OutboxEntry[] {
-  return Object.values(state.outbox)
-    .filter(
-      (entry) =>
-        entry.command.agent_id === agentId && entry.command.session_id === sessionId,
-    )
-    .sort((a, b) => a.command.created_at.localeCompare(b.command.created_at))
+  let index = outboxBySessionCache.get(state.outbox)
+  if (!index) {
+    index = new Map<string, OutboxEntry[]>()
+    for (const entry of Object.values(state.outbox)) {
+      const key = scopeKey(entry.command.agent_id, entry.command.session_id)
+      const list = index.get(key)
+      if (list) list.push(entry)
+      else index.set(key, [entry])
+    }
+    for (const list of index.values()) {
+      if (list.length > 1) {
+        list.sort((a, b) => compareIsoAsc(a.command.created_at || '', b.command.created_at || ''))
+      }
+    }
+    outboxBySessionCache.set(state.outbox, index)
+  }
+  return index.get(scopeKey(agentId, sessionId)) || EMPTY_OUTBOX_LIST
 }
 
 export function selectApprovals(state: AstrorderStore, agentId: string, sessionId: string): Approval[] {
-  return Object.values(state.approvals).filter(
-    (approval) => approval.agent_id === agentId && approval.session_id === sessionId && approval.state === 'pending',
-  )
+  let index = approvalsBySessionCache.get(state.approvals)
+  if (!index) {
+    index = new Map<string, Approval[]>()
+    for (const approval of Object.values(state.approvals)) {
+      if (approval.state !== 'pending' || !approval.agent_id || !approval.session_id) continue
+      const key = scopeKey(approval.agent_id, approval.session_id)
+      const list = index.get(key)
+      if (list) list.push(approval)
+      else index.set(key, [approval])
+    }
+    approvalsBySessionCache.set(state.approvals, index)
+  }
+  return index.get(scopeKey(agentId, sessionId)) || EMPTY_APPROVALS_LIST
 }

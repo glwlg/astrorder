@@ -6,6 +6,7 @@ import { AppearanceSettingsPage } from '../appearance/AppearanceSettingsPage'
 import { setAppProfile, useAppProfile, type AppProfile } from '../office/appProfile'
 import { OfficePersonaCard } from '../office/OfficePersonaCard'
 import { openOnboardingWizard } from '../office/OnboardingWizard'
+import { AgentIdleReconnectSetting } from './AgentIdleReconnectSetting'
 
 type StartupSettings = { available: boolean; enabled: boolean }
 type DesktopBridge = {
@@ -171,6 +172,8 @@ export function GeneralSettingsPage() {
           onChange={(event) => void updateStartup(event.currentTarget.checked)}
         />
       </div>
+
+      <AgentIdleReconnectSetting />
 
       <OfficePersonaCard />
 

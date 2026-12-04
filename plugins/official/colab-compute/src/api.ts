@@ -5,10 +5,12 @@ import type {
   ColabSettings,
   ComputeJob,
   CreateJobPayload,
+  DrivePreauthStatus,
   ExecResponse,
   HandoffRuntimePayload,
   HandoffRuntimeResponse,
   OverviewResponse,
+  PreauthDrivePayload,
   ProbeReport,
   RuntimeInstance,
   SyncedArtifact,
@@ -43,6 +45,9 @@ export interface ColabApiClient {
   probeRuntime(endpoint: string): Promise<{ ok: boolean }>
   mountDrive(endpoint: string, driveCacheDir?: string): Promise<{ mounted: boolean; cache_path: string; total_size_gb: number }>
   confirmDriveAuth(endpoint: string): Promise<{ ok: boolean; endpoint: string }>
+  preauthDrive(payload?: PreauthDrivePayload): Promise<DrivePreauthStatus>
+  getDrivePreauth(): Promise<DrivePreauthStatus>
+  cancelDrivePreauth(): Promise<DrivePreauthStatus>
   execOnRuntime(endpoint: string, code: string, timeoutSec?: number): Promise<ExecResponse>
   syncArtifact(
     endpoint: string,
@@ -195,6 +200,19 @@ export function createColabApi(ctx: AstrorderPluginContext): ColabApiClient {
         `/runtimes/${encodeURIComponent(endpoint)}/drive-auth-continue`,
         { method: 'POST' },
       )
+    },
+    preauthDrive(payload?: PreauthDrivePayload) {
+      return req<DrivePreauthStatus>('/drive/preauth', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload || {}),
+      })
+    },
+    getDrivePreauth() {
+      return req<DrivePreauthStatus>('/drive/preauth')
+    },
+    cancelDrivePreauth() {
+      return req<DrivePreauthStatus>('/drive/preauth/cancel', { method: 'POST' })
     },
     execOnRuntime(endpoint: string, code: string, timeoutSec = 300) {
       return req<ExecResponse>(`/runtimes/${encodeURIComponent(endpoint)}/exec`, {

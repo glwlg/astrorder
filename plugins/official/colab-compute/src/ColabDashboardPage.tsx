@@ -18,7 +18,13 @@ import {
   TerminalIcon,
 } from './icons'
 import { NewJobDrawer } from './NewJobDrawer'
-import type { ComputeJob, OverviewResponse, RuntimeInstance } from './types'
+import type { ComputeJob, DrivePreauthStatus, OverviewResponse, RuntimeInstance } from './types'
+
+function isDrivePreauthActive(st?: DrivePreauthStatus | null): boolean {
+  return Boolean(
+    st && (st.state === 'allocating' || st.state === 'mounting' || st.state === 'waiting_consent' || st.state === 'releasing'),
+  )
+}
 
 type ConfirmAction =
   | { kind: 'unassign_one'; runtime: RuntimeInstance }
@@ -126,7 +132,11 @@ export function ColabDashboardPage({ ctx, api }: ColabDashboardPageProps) {
   const [confirmBusy, setConfirmBusy] = useState(false)
   const [handoffRuntime, setHandoffRuntime] = useState<RuntimeInstance | null>(null)
   const [editingJob, setEditingJob] = useState<ComputeJob | null>(null)
+  const [startingPreauth, setStartingPreauth] = useState(false)
+  const [cancelingPreauth, setCancelingPreauth] = useState(false)
+  const [dismissedPreauthId, setDismissedPreauthId] = useState<string>('')
   const notifiedDriveAuthRef = useRef<Set<string>>(new Set())
+  const prevPreauthStateRef = useRef<string>('idle')
   const [, setTick] = useState(0)
 
   const loadOverview = useCallback(
@@ -159,11 +169,13 @@ export function ColabDashboardPage({ ctx, api }: ColabDashboardPageProps) {
     void loadOverview(true)
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Gentle UI polling while page is mounted (8s) + 1s local countdown tick
+  const drivePreauthActive = isDrivePreauthActive(overview?.drive_preauth)
+
+  // Gentle UI polling while page is mounted (2s during Drive pre-auth, 8s normally) + 1s local countdown tick
   useEffect(() => {
     const poll = window.setInterval(() => {
       void loadOverview(false)
-    }, 8000)
+    }, drivePreauthActive ? 2000 : 8000)
     const clock = window.setInterval(() => {
       setTick((t) => (t + 1) % 1000000)
     }, 1000)
@@ -171,7 +183,28 @@ export function ColabDashboardPage({ ctx, api }: ColabDashboardPageProps) {
       window.clearInterval(poll)
       window.clearInterval(clock)
     }
-  }, [loadOverview])
+  }, [loadOverview, drivePreauthActive])
+
+  useEffect(() => {
+    const dp = overview?.drive_preauth
+    const curState = dp?.state || 'idle'
+    const prevState = prevPreauthStateRef.current
+    prevPreauthStateRef.current = curState
+    if (prevState === curState || prevState === 'idle') return
+    if (curState === 'completed') {
+      ctx.api.notify({
+        title: 'Google Drive 预授权已完成',
+        message: dp?.stage_label || '缓存目录校验通过，后续抢卡任务将自动静默挂载。',
+        color: 'teal',
+      })
+    } else if (curState === 'failed') {
+      ctx.api.notify({
+        title: 'Google Drive 预授权失败',
+        message: dp?.error || dp?.stage_label || '请重试。',
+        color: 'red',
+      })
+    }
+  }, [overview?.drive_preauth, ctx.api])
 
   const filteredJobs = useMemo(() => {
     const all = overview?.jobs || []
@@ -348,6 +381,49 @@ export function ColabDashboardPage({ ctx, api }: ColabDashboardPageProps) {
     }
   }
 
+  const handleStartDrivePreauth = async () => {
+    setStartingPreauth(true)
+    try {
+      const st = await api.preauthDrive({ drive_cache_dir: overview?.settings?.drive_cache_dir })
+      setDismissedPreauthId('')
+      await loadOverview(false)
+      ctx.api.notify({
+        title: '已启动 Google Drive 挂载预授权',
+        message: st.stage_label || '自动复用空闲实例或分配低功耗 CPU 临时实例进行验证，完成后自动释放。',
+        color: 'indigo',
+      })
+    } catch (err) {
+      ctx.api.notify({
+        title: '启动 Drive 预授权失败',
+        message: err instanceof Error ? err.message : String(err),
+        color: 'red',
+      })
+    } finally {
+      setStartingPreauth(false)
+    }
+  }
+
+  const handleCancelDrivePreauth = async () => {
+    setCancelingPreauth(true)
+    try {
+      await api.cancelDrivePreauth()
+      await loadOverview(false)
+      ctx.api.notify({
+        title: '已取消 Drive 预授权',
+        message: '如分配了临时实例，已同步自动释放。',
+        color: 'gray',
+      })
+    } catch (err) {
+      ctx.api.notify({
+        title: '取消预授权失败',
+        message: err instanceof Error ? err.message : String(err),
+        color: 'red',
+      })
+    } finally {
+      setCancelingPreauth(false)
+    }
+  }
+
   const handleToggleRelayProtect = async (rt: RuntimeInstance) => {
     const nextProtected = !rt.relay_protected
     setBusyEndpoint(rt.endpoint)
@@ -476,6 +552,12 @@ export function ColabDashboardPage({ ctx, api }: ColabDashboardPageProps) {
   const quota = overview?.quota
   const runtimes = overview?.runtimes || []
   const settings = overview?.settings
+  const drivePreauth = overview?.drive_preauth
+  const showPreauthBanner = Boolean(
+    drivePreauth &&
+      drivePreauth.state !== 'idle' &&
+      (isDrivePreauthActive(drivePreauth) || (drivePreauth.id && drivePreauth.id !== dismissedPreauthId)),
+  )
   const nextRetryJob = (overview?.jobs || []).find((j) => j.state === 'queued' && j.next_retry_at)
   const retryCountdown = formatRetryCountdown(nextRetryJob?.next_retry_at)
 
@@ -555,8 +637,9 @@ export function ColabDashboardPage({ ctx, api }: ColabDashboardPageProps) {
               api={api}
               overview={overview}
               onUpdated={(next) => {
+                const wasConnected = Boolean(overview?.account?.connected)
                 setOverview(next)
-                if (next.account.connected) {
+                if (!wasConnected && next.account.connected) {
                   setShowSettingsView(false)
                 }
               }}
@@ -618,11 +701,45 @@ export function ColabDashboardPage({ ctx, api }: ColabDashboardPageProps) {
                 <div className="colab-card colab-kpi-card">
                   <div className="colab-kpi-top">
                     <span>Google Drive 模型缓存</span>
-                    <CloudDriveIcon size={15} color="#4f46e5" />
+                    <button
+                      type="button"
+                      className={`colab-btn colab-btn--sm ${!account?.drive_verified_at && !runtimes.some((r) => r.drive_mounted) && !drivePreauthActive ? 'colab-btn--primary' : ''}`}
+                      style={{ height: 24, padding: '0 8px', fontSize: 11 }}
+                      onClick={() => void handleStartDrivePreauth()}
+                      disabled={startingPreauth || drivePreauthActive}
+                      aria-busy={startingPreauth || drivePreauthActive}
+                      title="自动复用空闲实例或拉起低功耗 CPU 临时实例完成 Google Drive 首次授权并在完成后自动释放"
+                    >
+                      <CloudDriveIcon size={12} />
+                      <span>
+                        {drivePreauthActive
+                          ? '预授权中…'
+                          : startingPreauth
+                            ? '启动中…'
+                            : account?.drive_verified_at
+                              ? '重新预授权'
+                              : '一键预授权'}
+                      </span>
+                    </button>
                   </div>
                   {(() => {
                     const mountedRt = runtimes.find((r) => r.drive_mounted)
                     const pendingAuthRt = runtimes.find((r) => r.drive_auth_url)
+                    if (drivePreauthActive && drivePreauth) {
+                      return (
+                        <>
+                          <div
+                            className="colab-kpi-value"
+                            style={{ color: drivePreauth.state === 'waiting_consent' ? 'var(--cb-amber)' : 'var(--cb-accent)' }}
+                          >
+                            {drivePreauth.state === 'waiting_consent' ? '待浏览器批准' : '预授权校验中'}
+                          </div>
+                          <div className="colab-kpi-sub" title={drivePreauth.stage_label}>
+                            {drivePreauth.stage_label || '正在验证 Google Drive 挂载…'}
+                          </div>
+                        </>
+                      )
+                    }
                     if (pendingAuthRt) {
                       return (
                         <>
@@ -648,17 +765,157 @@ export function ColabDashboardPage({ ctx, api }: ColabDashboardPageProps) {
                         </>
                       )
                     }
+                    if (account?.drive_verified_at) {
+                      return (
+                        <>
+                          <div className="colab-kpi-value" style={{ color: 'var(--cb-green)' }}>已预授权就绪</div>
+                          <div className="colab-kpi-sub colab-mono" title={account.drive_cache_path || settings?.drive_cache_dir}>
+                            {account.drive_cache_path || settings?.drive_cache_dir || '/MyDrive/astrorder-models'} · 后续静默挂载
+                          </div>
+                        </>
+                      )
+                    }
                     return (
                       <>
-                        <div className="colab-kpi-value">自动挂载就绪</div>
-                        <div className="colab-kpi-sub colab-mono" title={settings?.drive_cache_dir}>
-                          {settings?.drive_cache_dir || '/MyDrive/astrorder-models'} · HF/Torch/H3 免重下
+                        <div className="colab-kpi-value" style={{ color: 'var(--cb-amber)' }}>待预授权验证</div>
+                        <div className="colab-kpi-sub" title="新账号建议先点右上角一键预授权，自动用低功耗设备验证后即刻释放">
+                          新账号点「一键预授权」免等正式任务才发现挂载异常
                         </div>
                       </>
                     )
                   })()}
                 </div>
               </section>
+
+              {/* Active or Recently Finished Drive Pre-Authorization Status Strip */}
+              {showPreauthBanner && drivePreauth && (
+                <div
+                  role={
+                    drivePreauth.state === 'waiting_consent' || drivePreauth.state === 'failed'
+                      ? 'alert'
+                      : drivePreauth.state === 'completed' || drivePreauth.state === 'canceled'
+                        ? 'status'
+                        : undefined
+                  }
+                  className="colab-inset-strip"
+                  style={{
+                    borderColor:
+                      drivePreauth.state === 'waiting_consent'
+                        ? 'rgba(180, 83, 9, 0.45)'
+                        : drivePreauth.state === 'failed'
+                          ? 'var(--cb-crimson-border)'
+                          : drivePreauth.state === 'completed'
+                            ? 'rgba(21, 128, 61, 0.35)'
+                            : 'var(--cb-accent-border)',
+                    background:
+                      drivePreauth.state === 'waiting_consent'
+                        ? 'rgba(245, 158, 11, 0.08)'
+                        : drivePreauth.state === 'failed'
+                          ? 'var(--cb-crimson-tint)'
+                          : drivePreauth.state === 'completed'
+                            ? 'rgba(21, 128, 61, 0.06)'
+                            : 'var(--cb-accent-tint)',
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', minWidth: 0, flex: 1 }}>
+                    <span
+                      aria-hidden="true"
+                      className={`colab-status-dot ${
+                        drivePreauth.state === 'completed'
+                          ? 'colab-status-dot--green'
+                          : drivePreauth.state === 'failed'
+                            ? 'colab-status-dot--crimson'
+                            : drivePreauth.state === 'waiting_consent'
+                              ? 'colab-status-dot--amber colab-pill-pulse'
+                              : drivePreauth.state === 'canceled'
+                                ? 'colab-status-dot--muted'
+                                : 'colab-status-dot--indigo colab-pill-pulse'
+                      }`}
+                    />
+                    <span style={{ fontWeight: 600, fontSize: 12.5 }}>
+                      Google Drive 挂载预授权：
+                    </span>
+                    <span
+                      style={{
+                        fontSize: 12.5,
+                        color:
+                          drivePreauth.state === 'waiting_consent'
+                            ? 'var(--cb-amber)'
+                            : drivePreauth.state === 'failed'
+                              ? 'var(--cb-crimson)'
+                              : drivePreauth.state === 'completed'
+                                ? 'var(--cb-green)'
+                                : 'var(--cb-ink-secondary)',
+                      }}
+                    >
+                      {drivePreauth.state === 'failed'
+                        ? drivePreauth.error || drivePreauth.stage_label || '预授权失败'
+                        : drivePreauth.stage_label || '正在验证…'}
+                    </span>
+                    {drivePreauth.endpoint && (
+                      <span className="colab-chip">
+                        {drivePreauth.reused_runtime ? '复用' : '临时'} {drivePreauth.accelerator || 'CPU'} · {drivePreauth.endpoint}
+                      </span>
+                    )}
+                    {drivePreauth.drive_cache_path && drivePreauth.state === 'completed' && (
+                      <span className="colab-chip colab-chip--green">{drivePreauth.drive_cache_path}</span>
+                    )}
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0, flexWrap: 'wrap' }}>
+                    {drivePreauth.state === 'waiting_consent' && drivePreauth.drive_auth_url && (
+                      <>
+                        <button
+                          type="button"
+                          className="colab-btn colab-btn--primary colab-btn--sm"
+                          onClick={() => ctx.api.openExternal(drivePreauth.drive_auth_url!)}
+                        >
+                          <span>打开 Drive 授权页</span>
+                          <ExternalLinkIcon size={12} />
+                        </button>
+                        {drivePreauth.endpoint && (
+                          <button
+                            type="button"
+                            className="colab-btn colab-btn--sm"
+                            onClick={() => void handleContinueDriveAuth(drivePreauth.endpoint!)}
+                          >
+                            已点允许，立即继续
+                          </button>
+                        )}
+                      </>
+                    )}
+                    {drivePreauthActive ? (
+                      <button
+                        type="button"
+                        className="colab-btn colab-btn--danger colab-btn--sm"
+                        onClick={() => void handleCancelDrivePreauth()}
+                        disabled={cancelingPreauth}
+                      >
+                        {cancelingPreauth ? '取消中…' : '取消'}
+                      </button>
+                    ) : (
+                      <>
+                        {drivePreauth.state === 'failed' && (
+                          <button
+                            type="button"
+                            className="colab-btn colab-btn--primary colab-btn--sm"
+                            onClick={() => void handleStartDrivePreauth()}
+                            disabled={startingPreauth}
+                          >
+                            重试预授权
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="colab-btn colab-btn--sm"
+                          onClick={() => setDismissedPreauthId(drivePreauth.id || '__dismissed__')}
+                        >
+                          知道了
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+              )}
 
               {/* Main Split Workbench 62% / 38% */}
               <div className="colab-split">

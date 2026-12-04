@@ -5,7 +5,7 @@ import type { Session } from '../../domain/types'
 import { scopeKey } from '../../domain/semantics'
 import { useAstrorderStore } from '../../state/store'
 import { usePluginSettingsStore } from '../plugins/pluginSettingsStore'
-import { DBX_PLUGIN_ID, readSqlText } from '../sidecar/databaseTool'
+import { DBX_PLUGIN_ID, getLastReadSqlFileMtime, readSqlText } from '../sidecar/databaseTool'
 import { extractSqlFileName, stripSqlLocationSuffix } from '../sidecar/sqlFormats'
 import { classifySql, requiresExecutionConfirmation } from './sqlSafety'
 import {
@@ -16,6 +16,7 @@ import {
 } from './projectDbStore'
 import { recordToPersistedState } from './runbookExtractor'
 import {
+  buildSqlFileMtimeKey,
   collectSqlWorkspaceRoots,
   resolveCanonicalSqlFileKey,
   resolveSqlFileScopeKey,
@@ -99,6 +100,7 @@ export interface PendingRunInput {
   sourceLabel?: string
   sourcePath?: string
   displayPath?: string
+  fileMtimeMs?: number
   target?: ProjectDatabaseTarget
 }
 
@@ -146,6 +148,7 @@ export function useInlineSqlExecutor(
   const [confirmState, setConfirmState] = useState<{
     runKey: string
     displayPath?: string
+    fileMtimeMs?: number
     request: SqlConfirmRequest
   } | null>(null)
   const [bindModalOpened, setBindModalOpened] = useState(false)
@@ -170,20 +173,27 @@ export function useInlineSqlExecutor(
         sourceKind: 'snippet' | 'file'
         sourcePath?: string
         displayPath?: string
+        fileMtimeMs?: number
         target: ProjectDatabaseTarget
       },
       record: InlineSqlRunRecord,
     ) => {
       if (input.sourceKind !== 'file') return
+      const effectiveSourcePath = input.sourcePath || runKey.replace(/^file:/, '')
       const canonicalFileKey = resolveCanonicalSqlFileKey({
-        sourcePath: input.sourcePath || runKey.replace(/^file:/, ''),
+        sourcePath: effectiveSourcePath,
         displayPath: input.displayPath,
         workspaceRoots,
         resolvedPaths: resolvedPathsRef.current,
       })
       if (!canonicalFileKey) return
+      const store = useSqlFileStatusStore.getState()
+      const resolvedFileMtimeMs =
+        input.fileMtimeMs ??
+        getLastReadSqlFileMtime(effectiveSourcePath) ??
+        store.observedMtimes[buildSqlFileMtimeKey(fileStatusScopeKey, canonicalFileKey)]
       const persisted = recordToPersistedState(record)
-      useSqlFileStatusStore.getState().setFileStatus(
+      store.setFileStatus(
         fileStatusScopeKey,
         input.target.id,
         canonicalFileKey,
@@ -191,6 +201,7 @@ export function useInlineSqlExecutor(
           ...persisted,
           status: persisted.status === 'failed' ? 'failed' : 'succeeded',
           sourcePath: input.sourcePath,
+          fileMtimeMs: resolvedFileMtimeMs,
         },
       )
     },
@@ -206,6 +217,7 @@ export function useInlineSqlExecutor(
         sourceLabel?: string
         sourcePath?: string
         displayPath?: string
+        fileMtimeMs?: number
         target: ProjectDatabaseTarget
         confirmed: boolean
         suppressConfirmModalOn428?: boolean
@@ -299,6 +311,7 @@ export function useInlineSqlExecutor(
             setConfirmState({
               runKey,
               displayPath: input.displayPath,
+              fileMtimeMs: input.fileMtimeMs,
               request: {
                 sql: input.sql,
                 sourceKind: input.sourceKind,
@@ -364,6 +377,7 @@ export function useInlineSqlExecutor(
         setConfirmState({
           runKey: input.runKey,
           displayPath: input.displayPath,
+          fileMtimeMs: input.fileMtimeMs,
           request: {
             sql,
             sourceKind: input.sourceKind,
@@ -381,6 +395,7 @@ export function useInlineSqlExecutor(
         sourceLabel: input.sourceLabel,
         sourcePath: input.sourcePath,
         displayPath: input.displayPath,
+        fileMtimeMs: input.fileMtimeMs,
         target,
         confirmed: false,
       })
@@ -400,6 +415,19 @@ export function useInlineSqlExecutor(
       setLoadingFileKey(runKey)
       try {
         const sqlText = await readSqlText(cleanPath, session?.id, session?.connection_id || undefined)
+        const canonicalFileKey = resolveCanonicalSqlFileKey({
+          sourcePath: cleanPath,
+          displayPath,
+          workspaceRoots,
+          resolvedPaths: resolvedPathsRef.current,
+        })
+        const fileMtimeMs =
+          getLastReadSqlFileMtime(cleanPath) ??
+          (canonicalFileKey
+            ? useSqlFileStatusStore.getState().observedMtimes[
+                buildSqlFileMtimeKey(fileStatusScopeKey, canonicalFileKey)
+              ]
+            : undefined)
         triggerRun({
           runKey,
           sql: sqlText,
@@ -407,6 +435,7 @@ export function useInlineSqlExecutor(
           sourceLabel: filename,
           sourcePath: cleanPath,
           displayPath,
+          fileMtimeMs,
         })
       } catch (err) {
         notifications.show({
@@ -418,7 +447,7 @@ export function useInlineSqlExecutor(
         setLoadingFileKey((curr) => (curr === runKey ? null : curr))
       }
     },
-    [session?.connection_id, session?.id, triggerRun],
+    [fileStatusScopeKey, session?.connection_id, session?.id, triggerRun, workspaceRoots],
   )
 
   const cancelRun = useCallback((runKey: string) => {
@@ -453,7 +482,7 @@ export function useInlineSqlExecutor(
 
   const confirmAndRun = useCallback(() => {
     if (!confirmState) return
-    const { runKey, displayPath, request } = confirmState
+    const { runKey, displayPath, fileMtimeMs, request } = confirmState
     setConfirmState(null)
     void executeConfirmed(runKey, {
       sql: request.sql,
@@ -461,6 +490,7 @@ export function useInlineSqlExecutor(
       sourceLabel: request.sourceKind === 'file' ? request.sourceName : undefined,
       sourcePath: request.sourcePath,
       displayPath,
+      fileMtimeMs,
       target: request.target,
       confirmed: true,
     })

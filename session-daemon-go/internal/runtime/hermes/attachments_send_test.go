@@ -15,10 +15,14 @@ func TestValidateWordAttachments(t *testing.T) {
 	for _, test := range []struct{ name, media string }{
 		{"说明.doc", "application/msword"},
 		{"说明.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"},
+		{"报名商品信息 (10).xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"},
+		{"旧版表格.xls", "application/vnd.ms-excel"},
+		{"汇报.pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation"},
+		{"汇报.ppt", "application/vnd.ms-powerpoint"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			if err := validateAttachments([]any{map[string]any{"name": test.name, "media_type": test.media, "content_base64": "eA=="}}); err != nil {
-				t.Fatalf("Word attachment rejected: %v", err)
+				t.Fatalf("Office attachment rejected: %v", err)
 			}
 		})
 	}

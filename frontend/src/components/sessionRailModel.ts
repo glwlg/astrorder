@@ -1,10 +1,62 @@
 import type { Agent, Command, Project, Session, SessionStatus, Task } from '../domain/types'
 import { isEphemeralSession, scopeKey } from '../domain/semantics'
-import { LIVE_ACTIVITY_MS, useAstrorderStore } from '../state/store'
+import { LIVE_ACTIVITY_MS, useAstrorderStore, type AstrorderStore } from '../state/store'
 
 export type RailFilter = 'all' | 'running' | 'unread' | 'pinned' | 'recent'
 
 export { LIVE_ACTIVITY_MS }
+
+const EMPTY_SUBAGENT_STATUSES = new Map<string, 'running' | 'waiting_approval'>()
+const subagentTaskStatusCache = new WeakMap<
+  Record<string, Task>,
+  Map<string, 'running' | 'waiting_approval'>
+>()
+
+/**
+ * WeakMap-cached O(T) index of blocking subagent task states keyed by state.tasks.
+ * Turns per-session activity checks from O(S * T) into O(1) lookups.
+ */
+export function getSubagentTaskStatuses(
+  tasksMap: Record<string, Task> | undefined,
+): Map<string, 'running' | 'waiting_approval'> {
+  if (!tasksMap) return EMPTY_SUBAGENT_STATUSES
+  const cached = subagentTaskStatusCache.get(tasksMap)
+  if (cached) return cached
+  const index = new Map<string, 'running' | 'waiting_approval'>()
+  for (const task of Object.values(tasksMap)) {
+    if (task.kind !== 'subagent' || task.progress?.blocking === false) continue
+    const key = scopeKey(task.agent_id, task.session_id)
+    if (task.status === 'waiting_approval') {
+      index.set(key, 'waiting_approval')
+    } else if (
+      (task.status === 'running' || task.status === 'pending') &&
+      index.get(key) !== 'waiting_approval'
+    ) {
+      index.set(key, 'running')
+    }
+  }
+  subagentTaskStatusCache.set(tasksMap, index)
+  return index
+}
+
+/**
+ * Zustand selector returning only sessions with active subagent tasks or recent live activity.
+ * Pair with `useShallow` so consumers skip re-renders when active session statuses are unchanged.
+ */
+export function selectLiveActivityStatuses(state: AstrorderStore): Record<string, SessionStatus> {
+  const result: Record<string, SessionStatus> = {}
+  const subagentStatuses = getSubagentTaskStatuses(state.tasks)
+  for (const [key, status] of subagentStatuses) {
+    result[key] = status
+  }
+  const now = Date.now()
+  for (const [key, at] of Object.entries(state.liveActivityAt)) {
+    if (!result[key] && now - at >= 0 && now - at < LIVE_ACTIVITY_MS) {
+      result[key] = 'running'
+    }
+  }
+  return result
+}
 
 export function sessionActivityStatus(
   session: Partial<Pick<Session, 'id' | 'agent_id' | 'status' | 'live'>>,
@@ -17,17 +69,11 @@ export function sessionActivityStatus(
   if (session.agent_id && session.id) {
     try {
       const state = useAstrorderStore.getState()
-      const tasks = Object.values(state.tasks || {}).filter(
-        (task: Task) => task.agent_id === session.agent_id && task.session_id === session.id,
-      )
-      const detachedTasks = tasks.filter((task) => {
-        if (task.kind !== 'subagent') return false
-        return task.progress?.blocking !== false
-      })
-      if (detachedTasks.some((task) => task.status === 'waiting_approval')) return 'waiting_approval'
-      if (detachedTasks.some((task) => task.status === 'running' || task.status === 'pending')) return 'running'
+      const key = scopeKey(session.agent_id, session.id)
+      const subagentStatus = getSubagentTaskStatuses(state.tasks).get(key)
+      if (subagentStatus) return subagentStatus
 
-      const liveAt = state.liveActivityAt?.[scopeKey(session.agent_id, session.id)]
+      const liveAt = state.liveActivityAt?.[key]
       if (typeof liveAt === 'number' && Date.now() - liveAt >= 0 && Date.now() - liveAt < LIVE_ACTIVITY_MS) {
         return 'running'
       }

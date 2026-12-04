@@ -611,7 +611,7 @@ mount_root = %q
 cache_root = %q
 
 if not os.path.ismount(mount_root) and not os.path.isdir(os.path.join(mount_root, "MyDrive")):
-    drive.mount(mount_root)
+    drive.mount(mount_root, timeout_ms=600000)
 
 subfolders = ["hf", "torch", "modelscope", "minimax-h3", "outputs"]
 for sub in subfolders:

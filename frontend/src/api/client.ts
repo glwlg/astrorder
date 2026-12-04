@@ -42,6 +42,37 @@ import type { PreferencePatch, WorkspacePreferences } from '../hooks/useWorkspac
 
 export interface SessionModelBinding { model: string; provider: string | null; deferred?: boolean; branch?: string; effort?: string | null; supported_efforts?: string[]; read_only?: boolean; model_read_only?: boolean; reasoning_read_only?: boolean; detail?: string }
 export interface CodexConnectionStatus { kind: 'codex'; state: 'disconnected' | 'connecting' | 'connected' | 'error' | 'authentication_required'; available: boolean; agent_id: string; session_count: number; auth_required: boolean; detail: string; daemon_mode: boolean }
+export interface IdleReconnectSettings {
+  enabled: boolean
+  window_start: string
+  window_end: string
+  min_idle_min: number
+}
+export interface IdleReconnectTargetResult {
+  connection_id: string
+  kind: string
+  status: 'reconnected' | 'skipped_busy' | 'failed'
+  detail?: string
+}
+export interface IdleReconnectRunSummary {
+  trigger: 'scheduled' | 'manual'
+  started_at: string
+  finished_at: string
+  status: 'completed' | 'partial' | 'skipped_busy' | 'skipped_empty' | 'failed'
+  message: string
+  reconnected: number
+  skipped_busy: number
+  failed: number
+  results?: IdleReconnectTargetResult[]
+}
+export interface IdleReconnectStatusResponse {
+  settings: IdleReconnectSettings
+  running: boolean
+  last_run_date?: string
+  last_run?: IdleReconnectRunSummary
+  next_window_at?: string
+  busy_reason?: string
+}
 export interface GatewayProfile {
   statistics_url?: string
   gateway_type: 'opencodex' | 'magpie'
@@ -1025,6 +1056,12 @@ export const api = {
   changeEnvironmentAgent: (id: string, kind: string, connect: boolean) => request(`/environments/${encodeURIComponent(id)}/agents/${kind}/${connect ? 'connect' : 'disconnect'}`, { method: 'POST' }),
   restartEnvironmentAgent: (id: string, kind: string, confirmActive = false) =>
     jsonRequest(`/environments/${encodeURIComponent(id)}/agents/${kind}/restart`, { confirm_active: confirmActive }),
+  getIdleReconnectSettings: () =>
+    request<IdleReconnectStatusResponse>('/connections/idle-reconnect'),
+  updateIdleReconnectSettings: (settings: IdleReconnectSettings) =>
+    jsonRequest<IdleReconnectStatusResponse>('/connections/idle-reconnect', settings, 'PUT'),
+  runIdleReconnectNow: () =>
+    request<IdleReconnectStatusResponse>('/connections/idle-reconnect/run', { method: 'POST' }),
   getCodexConnection: () => request<CodexConnectionStatus>('/connections/codex'),
   connectCodex: () => request<CodexConnectionStatus>('/connections/codex/connect', { method: 'POST' }),
   disconnectCodex: () => request<CodexConnectionStatus>('/connections/codex/disconnect', { method: 'POST' }),
@@ -1107,6 +1144,33 @@ export const api = {
 
   // Skills 管理相关
   getSkillsTargets: () => request<{ targets: Array<{ id: string; kind: 'local' | 'wsl' | 'ssh'; name: string; skills_count: number; skills: Array<{ name: string; path?: string; scope?: string; agents?: string[]; source?: string; sourceUrl?: string }> }> }>('/skills/targets'),
+  getSessionSkills: (params: { agent_id?: string; agent_kind?: string; connection_id?: string | null; workspace?: string | null; refresh?: boolean }) => {
+    const query = new URLSearchParams()
+    if (params.agent_id) query.set('agent_id', params.agent_id)
+    if (params.agent_kind) query.set('agent_kind', params.agent_kind)
+    if (params.connection_id) query.set('connection_id', params.connection_id)
+    if (params.workspace) query.set('workspace', params.workspace)
+    if (params.refresh) query.set('refresh', '1')
+    const qs = query.toString()
+    return request<{
+      target_id: string
+      agent_family?: string
+      workspace?: string
+      items: Array<{
+        name: string
+        display_name?: string
+        description: string
+        path?: string
+        scope: string
+        origin: 'workspace' | 'user' | 'official' | 'plugin' | 'system'
+        is_user: boolean
+        tier: number
+        source?: string
+        plugin_id?: string
+        agents?: string[]
+      }>
+    }>(`/skills/session${qs ? `?${qs}` : ''}`)
+  },
   searchCommunitySkills: (q: string) => request<{ query: string; items: Array<{ pkg: string; name: string; repo: string; installs: string; url: string }> }>(`/skills/search?q=${encodeURIComponent(q)}`),
   installSkill: (payload: { target_ids: string[]; package_source: string; skill_name?: string }) => jsonRequest<{ results: Array<{ target_id: string; success: boolean; package: string; skill?: string; output?: string; error?: string }> }>('/skills/install', payload, 'POST'),
   removeSkill: (payload: { target_id: string; skill_name: string }) => jsonRequest<{ target_id: string; success: boolean; skill: string; output?: string }>('/skills/remove', payload, 'POST'),
@@ -1213,12 +1277,23 @@ export const api = {
     if (connectionId) query.set('connection_id', connectionId)
     return request<{ root: string; items: Array<{ name: string; is_dir: boolean }> }>(`/files/tree?${query.toString()}`)
   },
-  checkWorkspaceFiles: (workspace: string, paths: string[], connectionId?: string | null, sessionId?: string | null) =>
-    jsonRequest<{ existing: string[]; resolved_paths?: Record<string, string> }>('/files/exists', {
+  checkWorkspaceFiles: (
+    workspace: string,
+    paths: string[],
+    connectionId?: string | null,
+    sessionId?: string | null,
+    options?: { fresh?: boolean },
+  ) =>
+    jsonRequest<{
+      existing: string[]
+      resolved_paths?: Record<string, string>
+      mtimes?: Record<string, number>
+    }>('/files/exists', {
       workspace,
       paths,
       connection_id: connectionId,
       ...(sessionId ? { session_id: sessionId } : {}),
+      ...(options?.fresh ? { fresh: true } : {}),
     }),
   createDirectory: (parentPath: string, name: string, connectionId?: string | null) =>
     jsonRequest<{ ok: boolean; path: string }>('/files/mkdir', { parent_path: parentPath, name, connection_id: connectionId }),

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { type ReactNode, useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
   Button,
@@ -73,9 +73,10 @@ function WorktreeNewSessionLauncher({
 
 interface GitStatusBarProps {
   session: Session
+  extraControls?: ReactNode
 }
 
-export function GitStatusBar({ session }: GitStatusBarProps) {
+export function GitStatusBar({ session, extraControls }: GitStatusBarProps) {
   const [createModalOpened, setCreateModalOpened] = useState(false)
   const [createWorktreeSessionOpened, setCreateWorktreeSessionOpened] = useState(false)
   const [newBranchName, setNewBranchName] = useState('')
@@ -466,6 +467,7 @@ export function GitStatusBar({ session }: GitStatusBarProps) {
               </Popover.Dropdown>
             </Popover>
           )}
+          {extraControls}
         </div>
 
         {/* 右侧：代码变更数统计（点击在侧边栏展开 git diff 文件浏览器） */}

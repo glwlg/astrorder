@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildProjectGroups, displaySessionTitle, resolveSessionDisplayTitle, sessionActivityStatus } from './sessionRailModel'
+import { buildProjectGroups, displaySessionTitle, resolveSessionDisplayTitle, selectLiveActivityStatuses, sessionActivityStatus } from './sessionRailModel'
 import type { Command, Message, Session, Task } from '../domain/types'
 import { useAstrorderStore } from '../state/store'
 
@@ -301,5 +301,50 @@ describe('session rail hygiene', () => {
     expect(resolveSessionDisplayTitle(map, 'ssh-antigravity-wsl', 's-1', { title: 'UI/UX Review Of Astrorder' })).toBe('功能迭代')
     expect(resolveSessionDisplayTitle({}, 'ssh-antigravity-wsl', 's-missing', { title: 'New Session', workspace: '/home/luwei/workspace/OpsCore' })).toBe('OpsCore')
     expect(resolveSessionDisplayTitle({}, 'ssh-antigravity-wsl', 's-missing', { title: '独立标题' })).toBe('独立标题')
+  })
+
+  it('derives selectLiveActivityStatuses with O(1) subagent task indexing', () => {
+    useAstrorderStore.getState().resetRuntime()
+    const idleSession = railSession({ id: 's-sub', agent_id: 'local-codex', title: '子代理测试', status: 'idle' })
+    useAstrorderStore.getState().hydrateBootstrap({
+      protocol_version: 1,
+      cursor: 1,
+      agents: [],
+      sessions: [idleSession],
+      tasks: [
+        {
+          id: 'task-sub-1',
+          agent_id: 'local-codex',
+          session_id: 's-sub',
+          title: 'Subagent work',
+          status: 'running',
+          kind: 'subagent',
+          progress: null,
+          command: null,
+          logs: [],
+          target_id: null,
+          created_at: '2026-09-11T12:00:00Z',
+          updated_at: '2026-09-11T12:01:00Z',
+        },
+        {
+          id: 'task-bg-1',
+          agent_id: 'local-codex',
+          session_id: 's-bg',
+          title: 'Background shell',
+          status: 'running',
+          kind: 'background',
+          progress: null,
+          command: null,
+          logs: [],
+          target_id: null,
+          created_at: '2026-09-11T12:00:00Z',
+          updated_at: '2026-09-11T12:01:00Z',
+        },
+      ],
+    })
+    const live = selectLiveActivityStatuses(useAstrorderStore.getState())
+    expect(live['local-codex::s-sub']).toBe('running')
+    expect(live['local-codex::s-bg']).toBeUndefined()
+    expect(sessionActivityStatus(idleSession)).toBe('running')
   })
 })

@@ -837,6 +837,11 @@
   color: var(--astr-yellow, #d97706);
 }
 
+.sql-runbook-status-badge.is-stale {
+  background: color-mix(in oklab, var(--astr-yellow, #d97706) 18%, transparent);
+  color: var(--astr-yellow, #b45309);
+}
+
 .sql-runbook-step-main {
   display: inline-flex;
   align-items: center;

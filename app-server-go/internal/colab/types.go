@@ -415,13 +415,41 @@ func (s *Settings) Normalize() {
 
 // AccountStatus summarizes the authenticated Google Colab account without exposing tokens.
 type AccountStatus struct {
-	Connected        bool   `json:"connected"`
-	Email            string `json:"email,omitempty"`
-	MaskedEmail      string `json:"masked_email,omitempty"`
-	SubscriptionTier string `json:"subscription_tier,omitempty"`
-	ConnectedAt      string `json:"connected_at,omitempty"`
-	LastVerifiedAt   string `json:"last_verified_at,omitempty"`
-	LastError        string `json:"last_error,omitempty"`
+	Connected          bool   `json:"connected"`
+	Email              string `json:"email,omitempty"`
+	MaskedEmail        string `json:"masked_email,omitempty"`
+	SubscriptionTier   string `json:"subscription_tier,omitempty"`
+	ConnectedAt        string `json:"connected_at,omitempty"`
+	LastVerifiedAt     string `json:"last_verified_at,omitempty"`
+	LastError          string `json:"last_error,omitempty"`
+	DriveVerifiedAt    string `json:"drive_verified_at,omitempty"`
+	DriveVerifiedEmail string `json:"drive_verified_email,omitempty"`
+	DriveCachePath     string `json:"drive_cache_path,omitempty"`
+}
+
+// PreauthDriveRequest configures a one-click Google Drive mount pre-authorization check.
+type PreauthDriveRequest struct {
+	DriveCacheDir string `json:"drive_cache_dir,omitempty"`
+	Endpoint      string `json:"endpoint,omitempty"`
+	ForceNewCPU   bool   `json:"force_new_cpu,omitempty"`
+}
+
+// DrivePreauthStatus tracks an in-flight or most recent Google Drive pre-authorization run.
+type DrivePreauthStatus struct {
+	ID             string  `json:"id,omitempty"`
+	State          string  `json:"state"` // idle | allocating | mounting | waiting_consent | releasing | completed | failed | canceled
+	StageLabel     string  `json:"stage_label,omitempty"`
+	Endpoint       string  `json:"endpoint,omitempty"`
+	Accelerator    string  `json:"accelerator,omitempty"`
+	ReusedRuntime  bool    `json:"reused_runtime,omitempty"`
+	AutoReleased   bool    `json:"auto_released,omitempty"`
+	DriveAuthURL   string  `json:"drive_auth_url,omitempty"`
+	DriveCachePath string  `json:"drive_cache_path,omitempty"`
+	TotalSizeGB    float64 `json:"total_size_gb,omitempty"`
+	Error          string  `json:"error,omitempty"`
+	StartedAt      string  `json:"started_at,omitempty"`
+	CompletedAt    string  `json:"completed_at,omitempty"`
+	UpdatedAt      string  `json:"updated_at,omitempty"`
 }
 
 // QuotaInfo represents live compute-unit balance and burn telemetry from Google Colab.
@@ -709,14 +737,15 @@ type ProbeReport struct {
 
 // OverviewResponse is the single aggregated payload powering the Colab Compute UI.
 type OverviewResponse struct {
-	Account      AccountStatus     `json:"account"`
-	Quota        *QuotaInfo        `json:"quota,omitempty"`
-	Runtimes     []RuntimeInstance `json:"runtimes"`
-	Jobs         []ComputeJob      `json:"jobs"`
-	Catalog      []AcceleratorSpec `json:"catalog"`
-	Settings     Settings          `json:"settings"`
-	AuthURL      string            `json:"auth_url"`
-	ServerTime   string            `json:"server_time"`
-	ActiveQueued int               `json:"active_queued"`
-	ActiveRun    int               `json:"active_running"`
+	Account      AccountStatus       `json:"account"`
+	Quota        *QuotaInfo          `json:"quota,omitempty"`
+	Runtimes     []RuntimeInstance   `json:"runtimes"`
+	Jobs         []ComputeJob        `json:"jobs"`
+	Catalog      []AcceleratorSpec   `json:"catalog"`
+	Settings     Settings            `json:"settings"`
+	DrivePreauth *DrivePreauthStatus `json:"drive_preauth,omitempty"`
+	AuthURL      string              `json:"auth_url"`
+	ServerTime   string              `json:"server_time"`
+	ActiveQueued int                 `json:"active_queued"`
+	ActiveRun    int                 `json:"active_running"`
 }

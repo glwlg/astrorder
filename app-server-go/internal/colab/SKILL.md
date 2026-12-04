@@ -40,8 +40,13 @@ Use this installed skill's verified sibling executable: `<skill_dir>/scripts/ast
 astrorder-agent ext call colab-compute status --param refresh=true
 ```
 
-### 1b. Manually Mount Google Drive & Setup Persistent Model Cache (if connecting to an existing VM)
+### 1b. Pre-Authorize or Manually Mount Google Drive & Setup Persistent Model Cache
 ```bash
+# Recommended after binding or switching Google accounts (reuses idle runtime without stopping it,
+# or allocates a low-cost temporary CPU runtime, surfaces consent URL if needed, and auto-releases it):
+astrorder-agent ext call colab-compute preauth_drive
+
+# Manually mount on a specific active runtime:
 astrorder-agent ext call colab-compute mount_drive --param endpoint="<ENDPOINT>"
 # If first-time browser Drive consent was approved by the user:
 astrorder-agent ext call colab-compute confirm_drive_auth --param endpoint="<ENDPOINT>"

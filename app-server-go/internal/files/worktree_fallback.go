@@ -21,7 +21,7 @@ const (
 	headerWorktreePath   = "X-Astrorder-Worktree-Path"
 	headerWorktreeBranch = "X-Astrorder-Worktree-Branch"
 
-	worktreeCacheTTL = 30 * time.Second
+	worktreeCacheTTL = 60 * time.Second
 )
 
 type worktreeCacheEntry struct {

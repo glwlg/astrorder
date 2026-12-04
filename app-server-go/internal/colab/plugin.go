@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"astrorder.dev/app-server/internal/pluginhost"
 )
@@ -234,6 +235,17 @@ func (s *Service) Manifest() pluginhost.Manifest {
 					},
 				},
 				{
+					ID:       "preauth_drive",
+					CLIAlias: []string{"colab", "drive-preauth"},
+					Summary:  "Pre-authorize and verify Google Drive mounting for the bound Google account. Automatically reuses an active idle runtime (never releasing it) or allocates a low-cost temporary CPU runtime (NONE, fallback T4/L4), surfaces the one-time browser consent URL if needed, verifies /content/drive cache setup, and auto-releases the temporary runtime once done.",
+					InputSchema: map[string]any{
+						"drive_cache_dir": "optional Drive cache folder (defaults to /MyDrive/astrorder-models)",
+						"endpoint":        "optional active runtime endpoint to reuse",
+						"force_new_cpu":   "optional boolean (default false); allocate a temporary CPU runtime instead of reusing an active runtime",
+						"wait_sec":        "optional integer (default 15, max 30); wait up to N seconds for consent URL or immediate completion before returning",
+					},
+				},
+				{
 					ID:       "handoff",
 					CLIAlias: []string{"colab", "handoff"},
 					Summary:  "Hand off an already-running Colab GPU runtime to another specialist Bot or existing session (optionally restarting the remote Jupyter kernel to free VRAM while keeping Drive models intact).",
@@ -389,6 +401,22 @@ func (s *Service) ServeExtension(w http.ResponseWriter, r *http.Request, subpath
 			return
 		}
 		writeJSON(w, http.StatusCreated, job)
+		return
+	case clean == "/drive/preauth" && r.Method == http.MethodGet:
+		writeJSON(w, http.StatusOK, s.DrivePreauthState())
+		return
+	case clean == "/drive/preauth" && r.Method == http.MethodPost:
+		var req PreauthDriveRequest
+		_ = decodeJSONBody(r, &req)
+		st, err := s.StartDrivePreauth(r.Context(), req)
+		if err != nil {
+			writeServiceError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, st)
+		return
+	case clean == "/drive/preauth/cancel" && r.Method == http.MethodPost:
+		writeJSON(w, http.StatusOK, s.CancelDrivePreauth())
 		return
 	case clean == "/runtimes/unassign-all" && r.Method == http.MethodPost:
 		released, errs := s.UnassignAllRuntimes(r.Context())
@@ -775,6 +803,26 @@ func (s *Service) InvokeCapability(ctx context.Context, capID string, payload ma
 	case "confirm_drive_auth":
 		ep := parseString(payload, "endpoint")
 		return map[string]any{"ok": s.ConfirmDriveAuth(ep), "endpoint": ep}, nil
+
+	case "preauth_drive":
+		req := PreauthDriveRequest{
+			DriveCacheDir: parseString(payload, "drive_cache_dir"),
+			Endpoint:      parseString(payload, "endpoint"),
+			ForceNewCPU:   parseBool(payload["force_new_cpu"], false),
+		}
+		st, err := s.StartDrivePreauth(ctx, req)
+		if err != nil {
+			return nil, err
+		}
+		waitSec := parseInt(payload["wait_sec"], 15)
+		if waitSec > 30 {
+			waitSec = 30
+		}
+		if waitSec > 0 && st != nil {
+			ready := s.WaitDrivePreauthReady(ctx, st.ID, time.Duration(waitSec)*time.Second)
+			return ready, nil
+		}
+		return st, nil
 
 	case "handoff":
 		return s.HandoffRuntime(ctx, parseString(payload, "endpoint"), HandoffRuntimeRequest{

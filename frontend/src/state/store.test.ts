@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Agent, BootstrapPayload, Command, Message, Project } from '../domain/types'
-import { isDisconnectedSessionRoute, selectOutbox, selectProjects, selectSessions, useAstrorderStore } from './store'
+import { isDisconnectedSessionRoute, selectMessages, selectOutbox, selectProjects, selectSessions, selectTasks, useAstrorderStore } from './store'
 
 const session = {
   id: 'session-1',
@@ -620,5 +620,62 @@ describe('shared runtime store', () => {
     const afterIdle = useAstrorderStore.getState().messages
     expect(afterIdle[`${session.agent_id}::running-protected`]).toBeUndefined()
     expect(afterIdle[`${session.agent_id}::idle-recent`]).toBeDefined()
+  })
+
+  it('memoizes selectSessions, selectProjects, selectMessages, and selectTasks across unrelated updates', () => {
+    const store = useAstrorderStore.getState()
+    store.hydrateBootstrap({
+      protocol_version: 1,
+      cursor: 1,
+      agents: [{ id: session.agent_id, name: 'Codex', kind: 'codex', status: 'ready', connection_id: 'local', capabilities: [], limitation: null }],
+      projects: [{
+        id: 'p-1',
+        source_id: 's-1',
+        connection_id: 'local',
+        project_id: 'proj-1',
+        project_name: 'Proj',
+        workspace: '/w',
+        session_count: 1,
+        updated_at: '2026-09-10T01:00:00Z',
+      }],
+      sessions: [session],
+    })
+    store.mergeMessages(session.agent_id, session.id, [message('m-1', 'hello')])
+    store.mergeTasks([{
+      id: 't-1',
+      agent_id: session.agent_id,
+      session_id: session.id,
+      kind: 'tool',
+      title: 'Run',
+      status: 'running',
+      progress: null,
+      command: null,
+      logs: [],
+      target_id: null,
+      created_at: '2026-09-10T01:00:00Z',
+      updated_at: '2026-09-10T01:00:00Z',
+    }])
+
+    const s1 = useAstrorderStore.getState()
+    const sessionsRef1 = selectSessions(s1)
+    const projectsRef1 = selectProjects(s1)
+    const messagesRef1 = selectMessages(s1, session.agent_id, session.id)
+    const tasksRef1 = selectTasks(s1, session.agent_id, session.id)
+
+    // Unrelated message update in another session must NOT invalidate sessions/projects/tasks or session-1 messages.
+    store.applyEvent({
+      id: 'evt-other-msg',
+      cursor: 2,
+      type: 'message.upsert',
+      agent_id: session.agent_id,
+      session_id: 'other-session',
+      data: { ...message('m-other', 'stream'), session_id: 'other-session' },
+    })
+
+    const s2 = useAstrorderStore.getState()
+    expect(selectSessions(s2)).toBe(sessionsRef1)
+    expect(selectProjects(s2)).toBe(projectsRef1)
+    expect(selectMessages(s2, session.agent_id, session.id)).toBe(messagesRef1)
+    expect(selectTasks(s2, session.agent_id, session.id)).toBe(tasksRef1)
   })
 })

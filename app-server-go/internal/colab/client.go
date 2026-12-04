@@ -523,30 +523,41 @@ func (c *Client) drivePropagationURL(endpoint string, dryRun bool) string {
 		params.Set("dryrun", "false")
 	}
 	params.Set("propagate", "true")
-	params.Set("record", "true")
+	params.Set("record", "false")
 	return c.domain + "/tun/m/credentials-propagation/" + url.PathEscape(endpoint) + "?" + params.Encode()
 }
 
-func (c *Client) postDrivePropagation(ctx context.Context, rawURL, xsrfToken string) (int, map[string]any, string, error) {
+func (c *Client) postDrivePropagation(ctx context.Context, rawURL, xsrfToken string, sendTunnelHeader bool, formBody bool) (int, map[string]any, string, error) {
 	accessToken, err := c.auth.AccessToken(ctx, false)
 	if err != nil {
 		return 0, nil, "", err
 	}
 
-	var body bytes.Buffer
-	mw := multipart.NewWriter(&body)
-	_ = mw.WriteField("file_id", "empty.ipynb")
-	_ = mw.Close()
+	var bodyReader io.Reader
+	contentType := ""
+	if formBody {
+		var body bytes.Buffer
+		mw := multipart.NewWriter(&body)
+		_ = mw.WriteField("file_id", "empty.ipynb")
+		_ = mw.Close()
+		bodyReader = &body
+		contentType = mw.FormDataContentType()
+	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, rawURL, &body)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, rawURL, bodyReader)
 	if err != nil {
 		return 0, nil, "", err
 	}
 	req.Header.Set("Authorization", "Bearer "+accessToken)
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("Content-Type", mw.FormDataContentType())
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
+	}
 	req.Header.Set(headerClientAgent, colabClientAgent)
 	req.Header.Set(headerXSRFToken, xsrfToken)
+	if sendTunnelHeader {
+		req.Header.Set(headerColabTunnel, colabTunnelValue)
+	}
 
 	resp, err := c.httpClient().Do(req)
 	if err != nil {
@@ -557,6 +568,107 @@ func (c *Client) postDrivePropagation(ctx context.Context, rawURL, xsrfToken str
 	rawText := string(rawBytes)
 	parsed := parseLooseJSONObject(rawText)
 	return resp.StatusCode, parsed, rawText, nil
+}
+
+func extractDrivePropagationDetail(data map[string]any, rawText string) string {
+	if v, _ := data["error"].(string); strings.TrimSpace(v) != "" {
+		return strings.TrimSpace(v)
+	}
+	if v, _ := data["message"].(string); strings.TrimSpace(v) != "" {
+		return strings.TrimSpace(v)
+	}
+	stripped := stripXSSI(rawText)
+	lower := strings.ToLower(stripped)
+	if strings.Contains(lower, "<html") || strings.Contains(lower, "<!doctype html") {
+		// Remove <style>...</style> and HTML tags to expose Google's actual <p> error detail.
+		cleaned := stripped
+		for {
+			l := strings.ToLower(cleaned)
+			s := strings.Index(l, "<style")
+			if s < 0 {
+				break
+			}
+			e := strings.Index(l[s:], "</style>")
+			if e < 0 {
+				break
+			}
+			cleaned = cleaned[:s] + " " + cleaned[s+e+len("</style>"):]
+		}
+		var out strings.Builder
+		inTag := false
+		for _, r := range cleaned {
+			switch r {
+			case '<':
+				inTag = true
+				out.WriteByte(' ')
+			case '>':
+				inTag = false
+			default:
+				if !inTag {
+					out.WriteRune(r)
+				}
+			}
+		}
+		flat := strings.Join(strings.Fields(out.String()), " ")
+		if flat != "" {
+			return truncateText(flat, 320)
+		}
+	}
+	return truncateText(stripped, 320)
+}
+
+func (c *Client) execDrivePropagationStep(ctx context.Context, stepURL string) (int, map[string]any, string, string, error) {
+	type attemptMode struct {
+		tunnelHeader bool
+		formBody     bool
+	}
+	// Primary mode matches official google-colab-cli (record=false, empty POST body, X-Goog-Colab-Token).
+	// Fallback modes cover Colab tunnel variants if primary returns HTTP 400.
+	modes := []attemptMode{
+		{tunnelHeader: false, formBody: false},
+		{tunnelHeader: true, formBody: false},
+		{tunnelHeader: false, formBody: true},
+	}
+
+	var lastStatus int
+	var lastData map[string]any
+	var lastRaw string
+	var lastTok string
+	for idx, mode := range modes {
+		var step1 struct {
+			Token string `json:"token"`
+		}
+		extra := map[string]string(nil)
+		if mode.tunnelHeader {
+			extra = map[string]string{headerColabTunnel: colabTunnelValue}
+		}
+		if err := c.doJSON(ctx, http.MethodGet, stepURL, extra, false, &step1); err != nil {
+			if idx == 0 {
+				return 0, nil, "", "", fmt.Errorf("drive propagation GET xsrf: %w", err)
+			}
+			break
+		}
+		if strings.TrimSpace(step1.Token) == "" {
+			if idx == 0 {
+				return 0, nil, "", "", errors.New("drive propagation GET did not return an XSRF token")
+			}
+			break
+		}
+		lastTok = step1.Token
+		status, data, rawText, err := c.postDrivePropagation(ctx, stepURL, step1.Token, mode.tunnelHeader, mode.formBody)
+		if err != nil {
+			return 0, nil, "", lastTok, err
+		}
+		lastStatus, lastData, lastRaw = status, data, rawText
+		if status != http.StatusBadRequest {
+			return status, data, rawText, lastTok, nil
+		}
+		// If JSON payload already contains structured response (e.g. unauthorized_redirect_uri), stop retrying.
+		if _, hasURI := data["unauthorized_redirect_uri"]; hasURI {
+			return status, data, rawText, lastTok, nil
+		}
+	}
+	return lastStatus, lastData, lastRaw, lastTok, nil
 }
 
 // StartDriveCredentialPropagation performs steps 1 & 2 of Colab's official dfs_ephemeral Drive mount
@@ -570,22 +682,12 @@ func (c *Client) StartDriveCredentialPropagation(ctx context.Context, endpoint s
 	}
 	dryURL := c.drivePropagationURL(clean, true)
 
-	var step1 struct {
-		Token string `json:"token"`
-	}
-	if err := c.doJSON(ctx, http.MethodGet, dryURL, nil, false, &step1); err != nil {
-		return nil, fmt.Errorf("drive propagation GET xsrf: %w", err)
-	}
-	if strings.TrimSpace(step1.Token) == "" {
-		return nil, errors.New("drive propagation GET did not return an XSRF token")
-	}
-
-	status, data, rawText, err := c.postDrivePropagation(ctx, dryURL, step1.Token)
+	status, data, rawText, tok, err := c.execDrivePropagationStep(ctx, dryURL)
 	if err != nil {
-		return nil, fmt.Errorf("drive propagation dryrun POST: %w", err)
+		return nil, fmt.Errorf("drive propagation dryrun: %w", err)
 	}
 	res := &DrivePropagationResult{
-		XSRFToken: step1.Token,
+		XSRFToken: tok,
 	}
 	if okVal, _ := data["success"].(bool); okVal {
 		res.Authorized = true
@@ -595,48 +697,33 @@ func (c *Client) StartDriveCredentialPropagation(ctx context.Context, endpoint s
 		res.UnauthorizedRedirectURI = strings.TrimSpace(uri)
 		return res, nil
 	}
-	detail := ""
-	if v, _ := data["error"].(string); strings.TrimSpace(v) != "" {
-		detail = strings.TrimSpace(v)
-	} else if v, _ := data["message"].(string); strings.TrimSpace(v) != "" {
-		detail = strings.TrimSpace(v)
-	} else {
-		detail = truncateText(stripXSSI(rawText), 240)
-	}
+	detail := extractDrivePropagationDetail(data, rawText)
 	res.ErrorMessage = fmt.Sprintf("HTTP %d: %s", status, detail)
 	return res, fmt.Errorf("drive credentials propagation rejected (%s)", res.ErrorMessage)
 }
 
-// FinishDriveCredentialPropagation performs step 3 (POST dryrun=false) to push ephemeral Drive
-// credentials into the remote Colab VM so `drive.mount('/content/drive')` completes cleanly.
-func (c *Client) FinishDriveCredentialPropagation(ctx context.Context, endpoint, xsrfToken string) error {
+// FinishDriveCredentialPropagation performs step 3 (GET fresh XSRF -> POST dryrun=false) to push
+// ephemeral Drive credentials into the remote Colab VM so `drive.mount('/content/drive')` completes cleanly.
+func (c *Client) FinishDriveCredentialPropagation(ctx context.Context, endpoint, _ string) error {
 	clean := strings.TrimSpace(endpoint)
 	if clean == "" {
 		return fmt.Errorf("%w: endpoint is required", ErrInvalid)
 	}
-	tok := strings.TrimSpace(xsrfToken)
-	if tok == "" {
-		var step1 struct {
-			Token string `json:"token"`
-		}
-		if err := c.doJSON(ctx, http.MethodGet, c.drivePropagationURL(clean, false), nil, false, &step1); err != nil {
-			return err
-		}
-		tok = strings.TrimSpace(step1.Token)
-	}
-	status, data, rawText, err := c.postDrivePropagation(ctx, c.drivePropagationURL(clean, false), tok)
+	finalURL := c.drivePropagationURL(clean, false)
+	status, data, rawText, _, err := c.execDrivePropagationStep(ctx, finalURL)
 	if err != nil {
-		return fmt.Errorf("drive propagation finalize POST: %w", err)
+		return fmt.Errorf("drive propagation finalize: %w", err)
 	}
 	if status < 200 || status >= 300 {
-		detail, _ := data["error"].(string)
-		if detail == "" {
-			detail, _ = data["message"].(string)
-		}
-		if detail == "" {
-			detail = truncateText(stripXSSI(rawText), 240)
-		}
+		detail := extractDrivePropagationDetail(data, rawText)
 		return fmt.Errorf("drive propagation finalize HTTP %d: %s", status, detail)
+	}
+	if okVal, hasOK := data["success"].(bool); hasOK && !okVal {
+		if uri, _ := data["unauthorized_redirect_uri"].(string); strings.TrimSpace(uri) != "" {
+			return fmt.Errorf("drive propagation still requires browser consent: %s", strings.TrimSpace(uri))
+		}
+		detail := extractDrivePropagationDetail(data, rawText)
+		return fmt.Errorf("drive propagation finalize rejected: %s", detail)
 	}
 	return nil
 }

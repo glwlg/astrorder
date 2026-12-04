@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
+  buildSqlFileMtimeKey,
   buildSqlFileStatusEntryKey,
   collectSqlWorkspaceRoots,
+  evaluateSqlFileStatus,
   MAX_PERSISTED_SQL_FILE_ENTRIES,
   resolveCanonicalSqlFileKey,
   resolveSqlFileScopeKey,
@@ -179,5 +181,70 @@ describe('sqlFileStatusStore', () => {
       entries[buildSqlFileStatusEntryKey(scope, 'target-1', `rel:sql/${MAX_PERSISTED_SQL_FILE_ENTRIES + 4}.sql`)]
         ?.status,
     ).toBe('succeeded')
+  })
+
+  it('matches persisted SQL file status by path + fileMtimeMs and invalidates modified or legacy stale files', () => {
+    const scope = 'connection:local\u0000/home/luwei/workspace/OpsCore'
+    const targetId = 'conn-prod::ops_metadata::'
+    const fileKey = 'rel:backend/migrations/automation-rules/record-applied.sql'
+    const t1 = 1_796_360_000_000
+    const t2 = 1_796_362_500_000
+
+    useSqlFileStatusStore.getState().setFileStatus(scope, targetId, fileKey, {
+      status: 'succeeded',
+      summaryText: '影响 0 行 · 136 ms',
+      fileMtimeMs: t1,
+      completedAt: t1 + 5000,
+    })
+
+    // Persists fileMtimeMs across localStorage reload & updates observedMtimes
+    expect(useSqlFileStatusStore.getState().observedMtimes[buildSqlFileMtimeKey(scope, fileKey)]).toBe(t1)
+    useSqlFileStatusStore.setState({ entries: {} })
+    useSqlFileStatusStore.getState().reloadFromStorage()
+    const reloaded = useSqlFileStatusStore.getState().entries[buildSqlFileStatusEntryKey(scope, targetId, fileKey)]
+    expect(reloaded?.fileMtimeMs).toBe(t1)
+
+    // Same path + same mtime => valid
+    expect(evaluateSqlFileStatus(reloaded, t1)).toEqual({
+      effectiveRecord: reloaded,
+      isStale: false,
+    })
+
+    // Same path + newer mtime => stale (needs re-execution)
+    expect(evaluateSqlFileStatus(reloaded, t2)).toEqual({
+      effectiveRecord: undefined,
+      isStale: true,
+      previousRecord: reloaded,
+    })
+
+    // Same path + older mtime (e.g. git branch switch/revert) => also stale
+    expect(evaluateSqlFileStatus(reloaded, t1 - 60_000)).toEqual({
+      effectiveRecord: undefined,
+      isStale: true,
+      previousRecord: reloaded,
+    })
+
+    // Unknown disk mtime => preserves persisted state
+    expect(evaluateSqlFileStatus(reloaded, undefined)).toEqual({
+      effectiveRecord: reloaded,
+      isStale: false,
+    })
+
+    // Legacy record (no fileMtimeMs): invalidated if file was modified after completedAt, preserved otherwise
+    const legacyRecord = {
+      ...reloaded!,
+      fileMtimeMs: undefined,
+      completedAt: t1 + 5000,
+      updatedAt: t1 + 5000,
+    }
+    expect(evaluateSqlFileStatus(legacyRecord, t2)).toEqual({
+      effectiveRecord: undefined,
+      isStale: true,
+      previousRecord: legacyRecord,
+    })
+    expect(evaluateSqlFileStatus(legacyRecord, t1)).toEqual({
+      effectiveRecord: legacyRecord,
+      isStale: false,
+    })
   })
 })

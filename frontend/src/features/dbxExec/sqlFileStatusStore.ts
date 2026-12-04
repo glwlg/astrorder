@@ -12,12 +12,74 @@ export interface SqlFileStatusRecord extends PersistedRunbookStepState {
   targetId: string
   canonicalFileKey: string
   sourcePath?: string
+  /** Filesystem mtime (Unix ms) of the SQL file at the time this execution/check occurred. */
+  fileMtimeMs?: number
   updatedAt: number
 }
 
 export type SqlFileStatusMap = Record<string, SqlFileStatusRecord>
+export type SqlFileMtimeMap = Record<string, number>
 
 export const EMPTY_SQL_FILE_STATUSES: SqlFileStatusMap = Object.freeze({})
+export const EMPTY_SQL_FILE_MTIMES: SqlFileMtimeMap = Object.freeze({})
+
+export interface SqlFileStatusEvaluation {
+  effectiveRecord: SqlFileStatusRecord | undefined
+  isStale: boolean
+  previousRecord?: SqlFileStatusRecord
+}
+
+export function buildSqlFileMtimeKey(scopeKey: string, canonicalFileKey: string): string {
+  const safeScope = scopeKey || 'global'
+  return `${safeScope}\u0000${canonicalFileKey}`
+}
+
+/**
+ * Evaluates whether a persisted SQL file execution record still applies to the file currently on disk
+ * by matching canonical path + file modification time (`fileMtimeMs`).
+ *
+ * - Records with `fileMtimeMs`: must match the current disk `mtime` exactly (catches edits, reverts, and branch switches).
+ * - Legacy records without `fileMtimeMs`: invalidated if the file's disk `mtime` is newer than `completedAt`/`updatedAt`.
+ */
+export function evaluateSqlFileStatus(
+  record: SqlFileStatusRecord | undefined,
+  currentFileMtimeMs: number | undefined,
+): SqlFileStatusEvaluation {
+  if (!record) {
+    return { effectiveRecord: undefined, isStale: false }
+  }
+  if (
+    typeof currentFileMtimeMs !== 'number' ||
+    !Number.isFinite(currentFileMtimeMs) ||
+    currentFileMtimeMs <= 0
+  ) {
+    return { effectiveRecord: record, isStale: false }
+  }
+  if (
+    typeof record.fileMtimeMs === 'number' &&
+    Number.isFinite(record.fileMtimeMs) &&
+    record.fileMtimeMs > 0
+  ) {
+    if (record.fileMtimeMs === currentFileMtimeMs) {
+      return { effectiveRecord: record, isStale: false }
+    }
+    return { effectiveRecord: undefined, isStale: true, previousRecord: record }
+  }
+  // Legacy record persisted prior to fileMtimeMs tracking: invalidate if file changed after execution.
+  const executedAt = record.completedAt ?? record.updatedAt ?? 0
+  if (executedAt > 0 && currentFileMtimeMs > executedAt) {
+    return { effectiveRecord: undefined, isStale: true, previousRecord: record }
+  }
+  return { effectiveRecord: record, isStale: false }
+}
+
+export function formatSqlFileMtimeLabel(mtimeMs?: number): string {
+  if (typeof mtimeMs !== 'number' || !Number.isFinite(mtimeMs) || mtimeMs <= 0) return ''
+  const d = new Date(mtimeMs)
+  if (Number.isNaN(d.getTime())) return ''
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
+}
 
 export interface CanonicalSqlFileKeyInput {
   sourcePath?: string | null
@@ -296,6 +358,10 @@ export function loadPersistedSqlFileStatuses(): SqlFileStatusMap {
         status: rec.status,
         targetId: typeof rec.targetId === 'string' ? rec.targetId : '__unbound__',
         canonicalFileKey: typeof rec.canonicalFileKey === 'string' ? rec.canonicalFileKey : '',
+        fileMtimeMs:
+          typeof rec.fileMtimeMs === 'number' && Number.isFinite(rec.fileMtimeMs) && rec.fileMtimeMs > 0
+            ? rec.fileMtimeMs
+            : undefined,
         updatedAt: typeof rec.updatedAt === 'number' ? rec.updatedAt : rec.completedAt || 0,
       }
     }
@@ -320,6 +386,7 @@ function savePersistedSqlFileStatuses(entries: SqlFileStatusMap): void {
 
 interface SqlFileStatusStoreState {
   entries: SqlFileStatusMap
+  observedMtimes: SqlFileMtimeMap
   setFileStatus: (
     scopeKey: string,
     targetId: string | null | undefined,
@@ -328,6 +395,7 @@ interface SqlFileStatusStoreState {
       updatedAt?: number
     },
   ) => void
+  setObservedFileMtimes: (scopeKey: string, mtimesByCanonicalKey: Record<string, number>) => void
   clearFileStatus: (
     scopeKey: string,
     targetId: string | null | undefined,
@@ -344,16 +412,24 @@ interface SqlFileStatusStoreState {
 
 export const useSqlFileStatusStore = create<SqlFileStatusStoreState>((set) => ({
   entries: loadPersistedSqlFileStatuses(),
+  observedMtimes: {},
 
   setFileStatus: (scopeKey, targetId, canonicalFileKey, record) => {
     if (!canonicalFileKey) return
     const safeTarget = targetId || '__unbound__'
     const entryKey = buildSqlFileStatusEntryKey(scopeKey, safeTarget, canonicalFileKey)
     const now = record.updatedAt ?? record.completedAt ?? Date.now()
+    const validMtime =
+      typeof record.fileMtimeMs === 'number' &&
+      Number.isFinite(record.fileMtimeMs) &&
+      record.fileMtimeMs > 0
+        ? record.fileMtimeMs
+        : undefined
     const fullRecord: SqlFileStatusRecord = {
       ...record,
       targetId: safeTarget,
       canonicalFileKey,
+      fileMtimeMs: validMtime,
       completedAt: record.completedAt ?? now,
       updatedAt: now,
     }
@@ -363,7 +439,42 @@ export const useSqlFileStatusStore = create<SqlFileStatusStoreState>((set) => ({
         [entryKey]: fullRecord,
       })
       savePersistedSqlFileStatuses(next)
+      if (validMtime !== undefined) {
+        const mtimeKey = buildSqlFileMtimeKey(scopeKey, canonicalFileKey)
+        if (state.observedMtimes[mtimeKey] !== validMtime) {
+          return {
+            entries: next,
+            observedMtimes: {
+              ...state.observedMtimes,
+              [mtimeKey]: validMtime,
+            },
+          }
+        }
+      }
       return { entries: next }
+    })
+  },
+
+  setObservedFileMtimes: (scopeKey, mtimesByCanonicalKey) => {
+    const keys = Object.keys(mtimesByCanonicalKey)
+    if (keys.length === 0) return
+    set((state) => {
+      let changed = false
+      let next = state.observedMtimes
+      for (const canonicalKey of keys) {
+        if (!canonicalKey) continue
+        const mtime = mtimesByCanonicalKey[canonicalKey]
+        if (typeof mtime !== 'number' || !Number.isFinite(mtime) || mtime <= 0) continue
+        const mtimeKey = buildSqlFileMtimeKey(scopeKey, canonicalKey)
+        if (next[mtimeKey] !== mtime) {
+          if (!changed) {
+            next = { ...state.observedMtimes }
+            changed = true
+          }
+          next[mtimeKey] = mtime
+        }
+      }
+      return changed ? { observedMtimes: next } : state
     })
   },
 
@@ -404,7 +515,7 @@ export const useSqlFileStatusStore = create<SqlFileStatusStoreState>((set) => ({
 
   resetAll: () => {
     savePersistedSqlFileStatuses({})
-    set({ entries: {} })
+    set({ entries: {}, observedMtimes: {} })
   },
 }))
 

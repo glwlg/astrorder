@@ -56,7 +56,12 @@ interface CommandPaletteProps {
   onOpenSettings: () => void
 }
 
-export function CommandPalette({ opened, onClose, onToggleSidebar, onOpenSettings }: CommandPaletteProps) {
+export function CommandPalette(props: CommandPaletteProps) {
+  if (!props.opened) return null
+  return <CommandPaletteBody {...props} />
+}
+
+function CommandPaletteBody({ opened, onClose, onToggleSidebar, onOpenSettings }: CommandPaletteProps) {
   const navigate = useNavigate()
   const { setColorScheme } = useMantineColorScheme()
   const computedScheme = useComputedColorScheme('light')
@@ -135,7 +140,9 @@ export function CommandPalette({ opened, onClose, onToggleSidebar, onOpenSetting
       const aRun = sessionActivityStatus(a) === 'running' ? 1 : 0
       const bRun = sessionActivityStatus(b) === 'running' ? 1 : 0
       if (aRun !== bRun) return bRun - aRun
-      return (b.updated_at || '').localeCompare(a.updated_at || '')
+      const aTs = a.updated_at || ''
+      const bTs = b.updated_at || ''
+      return aTs < bTs ? 1 : aTs > bTs ? -1 : 0
     })
 
     for (const session of sortedSessions) {

@@ -10,8 +10,10 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"astrorder.dev/app-server/internal/auth"
 	"astrorder.dev/app-server/internal/targetfs"
@@ -336,6 +338,85 @@ func TestFilesTreeHideHiddenAndManualHiddenNavigation(t *testing.T) {
 	}
 	if filepath.Clean(hiddenListed.Root) != filepath.Clean(hiddenTarget) || len(hiddenListed.Items) != 1 || hiddenListed.Items[0].Name != "sub" {
 		t.Fatalf("unexpected manual hidden listing: %+v", hiddenListed)
+	}
+}
+
+func TestExistsReturnsFreshMtimesAndRawEmitsMtimeHeader(t *testing.T) {
+	root := t.TempDir()
+	sqlDir := filepath.Join(root, "backend", "migrations", "automation-rules")
+	if err := os.MkdirAll(sqlDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sqlPath := filepath.Join(sqlDir, "record-applied.sql")
+	if err := os.WriteFile(sqlPath, []byte("INSERT INTO schema_migrations VALUES ('001');\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t1 := time.Date(2026, 12, 4, 5, 0, 0, 0, time.UTC)
+	if err := os.Chtimes(sqlPath, t1, t1); err != nil {
+		t.Fatal(err)
+	}
+
+	handler := testHandler(root, fakeStore{}, nil, nil)
+	relPath := "backend/migrations/automation-rules/record-applied.sql"
+
+	// 1. Initial POST /api/v1/files/exists returns mtimes[relPath] == t1.
+	body1 := `{"workspace":` + quote(root) + `,"paths":[` + quote(relPath) + `]}`
+	res1 := call(t, handler, http.MethodPost, "/api/v1/files/exists", strings.NewReader(body1))
+	if res1.Code != http.StatusOK {
+		t.Fatalf("exists #1 status=%d body=%s", res1.Code, res1.Body.String())
+	}
+	var parsed1 struct {
+		Existing []string         `json:"existing"`
+		Mtimes   map[string]int64 `json:"mtimes"`
+	}
+	if err := json.Unmarshal(res1.Body.Bytes(), &parsed1); err != nil {
+		t.Fatal(err)
+	}
+	if parsed1.Mtimes[relPath] != t1.UnixMilli() {
+		t.Fatalf("mtimes[relPath]=%d, want %d", parsed1.Mtimes[relPath], t1.UnixMilli())
+	}
+
+	// 2. Update the file on disk (new mtime t2 > t1) within the 60s cache window.
+	if err := os.WriteFile(sqlPath, []byte("INSERT INTO schema_migrations VALUES ('002');\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t2 := t1.Add(35 * time.Minute)
+	if err := os.Chtimes(sqlPath, t2, t2); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. POST /api/v1/files/exists with fresh=true bypasses the 60s cache and returns t2.
+	bodyFresh := `{"workspace":` + quote(root) + `,"paths":[` + quote(relPath) + `],"fresh":true}`
+	resFresh := call(t, handler, http.MethodPost, "/api/v1/files/exists", strings.NewReader(bodyFresh))
+	if resFresh.Code != http.StatusOK {
+		t.Fatalf("exists fresh status=%d body=%s", resFresh.Code, resFresh.Body.String())
+	}
+	var parsedFresh struct {
+		Existing []string         `json:"existing"`
+		Mtimes   map[string]int64 `json:"mtimes"`
+	}
+	if err := json.Unmarshal(resFresh.Body.Bytes(), &parsedFresh); err != nil {
+		t.Fatal(err)
+	}
+	if parsedFresh.Mtimes[relPath] != t2.UnixMilli() {
+		t.Fatalf("fresh mtimes[relPath]=%d, want %d", parsedFresh.Mtimes[relPath], t2.UnixMilli())
+	}
+
+	// 4. Both HEAD and GET /api/v1/files/raw emit X-Astrorder-File-Mtime-Ms == t2.
+	wantHeader := strconv.FormatInt(t2.UnixMilli(), 10)
+	headRes := call(t, handler, http.MethodHead, "/api/v1/files/raw?path="+queryEscape(sqlPath), nil)
+	if headRes.Code != http.StatusOK {
+		t.Fatalf("HEAD raw status=%d", headRes.Code)
+	}
+	if got := headRes.Header().Get(headerFileMtimeMs); got != wantHeader {
+		t.Fatalf("HEAD %s=%q, want %q", headerFileMtimeMs, got, wantHeader)
+	}
+	getRes := call(t, handler, http.MethodGet, "/api/v1/files/raw?path="+queryEscape(sqlPath), nil)
+	if getRes.Code != http.StatusOK {
+		t.Fatalf("GET raw status=%d", getRes.Code)
+	}
+	if got := getRes.Header().Get(headerFileMtimeMs); got != wantHeader {
+		t.Fatalf("GET %s=%q, want %q", headerFileMtimeMs, got, wantHeader)
 	}
 }
 

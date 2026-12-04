@@ -19,12 +19,14 @@ import {
   IconSend,
   IconSettings,
 } from '@tabler/icons-react'
-import type { DbxSqlClassification, ProjectDatabaseTarget } from '../../api/client'
+import { api, type DbxSqlClassification, type ProjectDatabaseTarget } from '../../api/client'
 import type { Session } from '../../domain/types'
 import {
+  getLastReadSqlFileMtime,
   openSqlFileInDatabaseTool,
   openSqlSnippetInDatabaseTool,
   readSqlText,
+  stripSqlLocationSuffix,
 } from '../sidecar/databaseTool'
 import { dispatchQuoteToComposer, dispatchSendToComposer } from '../chat/composerEvents'
 import { InlineSqlResultCard, type InlineSqlRunRecord } from './InlineSqlResultCard'
@@ -50,8 +52,11 @@ import {
   type SqlBatchConfirmStep,
 } from './SqlExecuteConfirmModal'
 import {
+  buildSqlFileMtimeKey,
   buildSqlFileStatusEntryKey,
   collectSqlWorkspaceRoots,
+  evaluateSqlFileStatus,
+  formatSqlFileMtimeLabel,
   resolveCanonicalSqlFileKey,
   resolveSqlFileScopeKey,
   useSqlFileStatusStore,
@@ -85,6 +90,7 @@ interface PreparedPipelineStep {
   step: SqlRunbookStep
   sql: string
   classification: DbxSqlClassification
+  fileMtimeMs?: number
 }
 
 export interface SqlRunbookCardProps {
@@ -110,7 +116,9 @@ export function SqlRunbookCard({
   )
 
   const sqlFileStatuses = useSqlFileStatusStore((s) => s.entries)
+  const observedFileMtimes = useSqlFileStatusStore((s) => s.observedMtimes)
   const setSqlFileStatus = useSqlFileStatusStore((s) => s.setFileStatus)
+  const setObservedFileMtimes = useSqlFileStatusStore((s) => s.setObservedFileMtimes)
   const clearSqlFileStatus = useSqlFileStatusStore((s) => s.clearFileStatus)
   const clearSqlFileStatuses = useSqlFileStatusStore((s) => s.clearFileStatuses)
 
@@ -219,18 +227,125 @@ export function SqlRunbookCard({
     }
   }, [displayTarget?.id, sqlExec.runs, steps, updateStepStates])
 
+  // Probe fresh disk mtimes for all SQL file steps on mount and when the window regains focus
+  // so updated SQL files sharing the same path (e.g. record-applied.sql) are never misreported as done.
+  const fileStepProbeTargets = useMemo(() => {
+    const seen = new Set<string>()
+    const list: Array<{ rawPath: string; canonicalKey: string; displayPath?: string }> = []
+    for (const step of steps) {
+      if (step.kind !== 'file') continue
+      const rawPath = stripSqlLocationSuffix(step.sourcePath || step.displayPath || '')
+      const canonicalKey = stepFileKeys.get(step.persistKey)
+      if (!rawPath || !canonicalKey || seen.has(rawPath)) continue
+      seen.add(rawPath)
+      list.push({ rawPath, canonicalKey, displayPath: step.displayPath })
+    }
+    return list
+  }, [stepFileKeys, steps])
+
+  const fileStepProbeKey = useMemo(
+    () => fileStepProbeTargets.map((t) => `${t.rawPath}\u0000${t.canonicalKey}`).join('\u0001'),
+    [fileStepProbeTargets],
+  )
+
+  useEffect(() => {
+    if (fileStepProbeTargets.length === 0) return
+    if (!session?.workspace && !session?.id) return
+    let cancelled = false
+
+    const probeMtimes = () => {
+      const paths = fileStepProbeTargets.map((item) => item.rawPath)
+      void api
+        .checkWorkspaceFiles(
+          session.workspace || '',
+          paths,
+          session.connection_id,
+          session.id,
+          { fresh: true },
+        )
+        .then((res) => {
+          if (cancelled || !res?.mtimes) return
+          const mapped: Record<string, number> = {}
+          for (const item of fileStepProbeTargets) {
+            const mtime = res.mtimes[item.rawPath]
+            if (typeof mtime === 'number' && Number.isFinite(mtime) && mtime > 0) {
+              mapped[item.canonicalKey] = mtime
+            }
+          }
+          if (Object.keys(mapped).length > 0) {
+            setObservedFileMtimes(fileStatusScopeKey, mapped)
+          }
+        })
+        .catch(() => {})
+    }
+
+    probeMtimes()
+    const handleFocus = () => probeMtimes()
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('focus', handleFocus)
+      return () => {
+        cancelled = true
+        window.removeEventListener('focus', handleFocus)
+      }
+    }
+    return () => {
+      cancelled = true
+    }
+  }, [
+    fileStatusScopeKey,
+    fileStepProbeKey,
+    fileStepProbeTargets,
+    session?.connection_id,
+    session?.id,
+    session?.workspace,
+    setObservedFileMtimes,
+  ])
+
+  const getStepFileEvaluation = useCallback(
+    (step: SqlRunbookStep) => {
+      if (step.kind !== 'file') {
+        return {
+          effectiveRecord: undefined,
+          isStale: false,
+          currentMtimeMs: undefined as number | undefined,
+        }
+      }
+      const canonicalKey = stepFileKeys.get(step.persistKey)
+      const rawFileState = canonicalKey
+        ? sqlFileStatuses[buildSqlFileStatusEntryKey(fileStatusScopeKey, effectiveTargetId, canonicalKey)]
+        : undefined
+      const currentMtimeMs = canonicalKey
+        ? observedFileMtimes[buildSqlFileMtimeKey(fileStatusScopeKey, canonicalKey)]
+        : undefined
+      const evaluation = evaluateSqlFileStatus(rawFileState, currentMtimeMs)
+      return {
+        ...evaluation,
+        currentMtimeMs,
+      }
+    },
+    [effectiveTargetId, fileStatusScopeKey, observedFileMtimes, sqlFileStatuses, stepFileKeys],
+  )
+
   const getStepPersistedState = useCallback(
     (step: SqlRunbookStep): PersistedRunbookStepState | undefined => {
       const localState = stepStates[step.persistKey]
       if (step.kind !== 'file') {
         return localState
       }
-      const canonicalKey = stepFileKeys.get(step.persistKey)
-      const fileState = canonicalKey
-        ? sqlFileStatuses[buildSqlFileStatusEntryKey(fileStatusScopeKey, effectiveTargetId, canonicalKey)]
-        : undefined
+      const { effectiveRecord: fileState, isStale, currentMtimeMs } = getStepFileEvaluation(step)
       if (fileState?.status === 'succeeded') {
         return fileState
+      }
+      if (isStale) {
+        // Ignore stale pre-edit message-local state too, except explicit skip/halted set after the edit.
+        if (
+          localState &&
+          (localState.status === 'skipped' || localState.status === 'halted') &&
+          (currentMtimeMs === undefined || (localState.completedAt ?? 0) >= currentMtimeMs)
+        ) {
+          return localState
+        }
+        return undefined
       }
       if (fileState && localState) {
         const localTs = localState.completedAt ?? 0
@@ -239,7 +354,7 @@ export function SqlRunbookCard({
       }
       return fileState || localState
     },
-    [effectiveTargetId, fileStatusScopeKey, sqlFileStatuses, stepFileKeys, stepStates],
+    [getStepFileEvaluation, stepStates],
   )
 
   const getStepStatus = useCallback(
@@ -286,15 +401,22 @@ export function SqlRunbookCard({
     [displayTarget?.id, getStepPersistedState, loadedSqlMap, sqlExec.runs],
   )
 
-  const summaryItems = useMemo<RunbookSummaryStepInput[]>(
+  const summaryItems = useMemo<
+    Array<RunbookSummaryStepInput & { isStale: boolean; currentFileMtimeMs?: number }>
+  >(
     () =>
-      steps.map((step) => ({
-        step,
-        status: getStepStatus(step),
-        persisted: getStepPersistedState(step),
-        liveRun: findLiveRunForStep(step, sqlExec.runs, displayTarget?.id),
-      })),
-    [displayTarget?.id, getStepPersistedState, getStepStatus, sqlExec.runs, steps],
+      steps.map((step) => {
+        const fileEval = getStepFileEvaluation(step)
+        return {
+          step,
+          status: getStepStatus(step),
+          persisted: getStepPersistedState(step),
+          liveRun: findLiveRunForStep(step, sqlExec.runs, displayTarget?.id),
+          isStale: fileEval.isStale,
+          currentFileMtimeMs: fileEval.currentMtimeMs,
+        }
+      }),
+    [displayTarget?.id, getStepFileEvaluation, getStepPersistedState, getStepStatus, sqlExec.runs, steps],
   )
 
   const succeededCount = summaryItems.filter((it) => it.status === 'succeeded').length
@@ -321,6 +443,7 @@ export function SqlRunbookCard({
         }
       } else if (canonicalKey) {
         const existing = getStepPersistedState(step)
+        const currentMtimeMs = observedFileMtimes[buildSqlFileMtimeKey(fileStatusScopeKey, canonicalKey)]
         setSqlFileStatus(fileStatusScopeKey, effectiveTargetId, canonicalKey, {
           ...existing,
           status: 'succeeded',
@@ -334,6 +457,7 @@ export function SqlRunbookCard({
           manual: !existing?.elapsedMs,
           completedAt: Date.now(),
           sourcePath: step.sourcePath,
+          fileMtimeMs: currentMtimeMs,
         })
       }
       updateStepStates((prev) => {
@@ -440,6 +564,7 @@ export function SqlRunbookCard({
             sourceLabel: item.step.kind === 'file' ? item.step.label : undefined,
             sourcePath: item.step.sourcePath,
             displayPath: item.step.displayPath,
+            fileMtimeMs: item.fileMtimeMs,
             target,
             confirmed,
             suppressConfirmModalOn428: true,
@@ -471,6 +596,7 @@ export function SqlRunbookCard({
                   completedAt: Date.now(),
                   riskLevel: item.classification.risk_level,
                   sourcePath: item.step.sourcePath,
+                  fileMtimeMs: item.fileMtimeMs,
                 })
               }
               updateStepStates((prev) => {
@@ -523,6 +649,7 @@ export function SqlRunbookCard({
                 ...failedState,
                 status: 'failed',
                 sourcePath: item.step.sourcePath,
+                fileMtimeMs: item.fileMtimeMs,
               })
             }
           } else {
@@ -577,6 +704,7 @@ export function SqlRunbookCard({
       for (let i = 0; i < runnableSteps.length; i += 1) {
         const step = runnableSteps[i]
         let sqlText = ''
+        let stepFileMtimeMs: number | undefined
         if (step.kind === 'snippet') {
           sqlText = (step.sql || '').replace(/\r\n/g, '\n').trim()
         } else if (step.sourcePath) {
@@ -586,6 +714,14 @@ export function SqlRunbookCard({
             )
               .replace(/\r\n/g, '\n')
               .trim()
+            const canonicalKey = stepFileKeys.get(step.persistKey)
+            stepFileMtimeMs =
+              getLastReadSqlFileMtime(step.sourcePath) ??
+              (canonicalKey
+                ? useSqlFileStatusStore.getState().observedMtimes[
+                    buildSqlFileMtimeKey(fileStatusScopeKey, canonicalKey)
+                  ]
+                : undefined)
           } catch (err) {
             const errMsg = `读取 ${step.label} 失败：${
               err instanceof Error ? err.message : '请确认文件存在且有权限读取'
@@ -666,7 +802,7 @@ export function SqlRunbookCard({
 
         const classification = classifySql(sqlText)
         newlyLoaded[step.runKey] = { sql: sqlText, classification }
-        prepared.push({ step, sql: sqlText, classification })
+        prepared.push({ step, sql: sqlText, classification, fileMtimeMs: stepFileMtimeMs })
       }
 
       if (Object.keys(newlyLoaded).length > 0) {
@@ -907,7 +1043,7 @@ export function SqlRunbookCard({
       {!collapsed && (
         <>
           <div className="sql-runbook-steps" role="list" aria-label="SQL 执行步骤清单">
-            {summaryItems.map(({ step, status, persisted, liveRun }) => {
+            {summaryItems.map(({ step, status, persisted, liveRun, isStale, currentFileMtimeMs }) => {
               const { risk, estimated } = getStepRisk(step)
               const isReadOnly = risk === 'read_only'
               const isDestructive = risk === 'destructive'
@@ -915,14 +1051,17 @@ export function SqlRunbookCard({
               const loaded = loadedSqlMap[step.runKey]
               const previewSql = liveRun?.sql || loaded?.sql || step.sql
               const canExpand = Boolean(liveRun || persisted?.error || previewSql)
+              const showStaleBadge = status === 'pending' && isStale
+              const mtimeLabel = formatSqlFileMtimeLabel(currentFileMtimeMs)
 
               return (
                 <div
                   key={step.persistKey}
-                  className={`sql-runbook-step is-${status}`}
+                  className={`sql-runbook-step is-${status}${showStaleBadge ? ' is-stale' : ''}`}
                   role="listitem"
                   data-step-order={step.order}
                   data-step-status={status}
+                  data-step-stale={showStaleBadge ? 'true' : undefined}
                 >
                   <div className="sql-runbook-step-row">
                     <label className="sql-runbook-check-wrap">
@@ -938,24 +1077,34 @@ export function SqlRunbookCard({
 
                     <span className="sql-runbook-step-index">{step.order}.</span>
 
-                    <span className={`sql-runbook-status-badge is-${status}`}>
+                    <span
+                      className={`sql-runbook-status-badge is-${showStaleBadge ? 'stale' : status}`}
+                      title={
+                        showStaleBadge
+                          ? `SQL 文件已更新${mtimeLabel ? `（${mtimeLabel}）` : ''}，与上次执行版本不同，需重新执行`
+                          : undefined
+                      }
+                    >
                       {status === 'running' && (
                         <IconLoader2 size={11} className="astrorder-spin" aria-hidden="true" />
                       )}
                       {status === 'succeeded' && <IconCheck size={11} aria-hidden="true" />}
                       {status === 'failed' && <IconAlertCircle size={11} aria-hidden="true" />}
+                      {showStaleBadge && <IconRotateClockwise size={11} aria-hidden="true" />}
                       <span>
-                        {status === 'pending'
-                          ? '待执行'
-                          : status === 'running'
-                            ? '执行中'
-                            : status === 'succeeded'
-                              ? '已通过'
-                              : status === 'failed'
-                                ? '失败'
-                                : status === 'skipped'
-                                  ? '已跳过'
-                                  : '未执行'}
+                        {showStaleBadge
+                          ? '已更新'
+                          : status === 'pending'
+                            ? '待执行'
+                            : status === 'running'
+                              ? '执行中'
+                              : status === 'succeeded'
+                                ? '已通过'
+                                : status === 'failed'
+                                  ? '失败'
+                                  : status === 'skipped'
+                                    ? '已跳过'
+                                    : '未执行'}
                       </span>
                     </span>
 

@@ -12,6 +12,7 @@ import { selectCommands, useAstrorderStore } from '../../state/store'
 import { submitBrowserCommand } from './commandActions'
 import { applyVoiceTranscript, useVoiceInput } from './useVoiceInput'
 import { SessionModelControl } from './SessionModelControl'
+import { ComposerSkillPicker, insertSkillIntoText, type PickerSkillItem } from './ComposerSkillPicker'
 import { GitStatusBar } from './GitStatusBar'
 import { GoalManager } from './GoalManager'
 import { clipboardFiles } from './composerMedia'
@@ -374,6 +375,7 @@ export function ChatComposer({
   const sessionRefs = draft.sessionRefs || []
   const hasDraft = isDraftSendable(draft.text, draft.attachments, sessionRefs)
   const hasDraftContent = Boolean(draft.text || draft.attachments.length || sessionRefs.length)
+  const textareaSelectionRef = useRef<{ start: number; end: number } | null>(null)
   const isOfficeWorkspace = useIsOfficeExperience(session)
   const [pinnedSources, setPinnedSources] = useState<PinnedOfficeSource[]>([])
   const [templateModalOpen, setTemplateModalOpen] = useState(false)
@@ -477,6 +479,36 @@ export function ChatComposer({
   const removeSessionRef = (key: string) => {
     updateDraft({ ...draft, sessionRefs: sessionRefs.filter((item) => item.key !== key) })
   }
+  const syncTextareaSelection = useCallback(() => {
+    const el = textareaRef.current
+    if (!el) return
+    textareaSelectionRef.current = {
+      start: el.selectionStart ?? el.value.length,
+      end: el.selectionEnd ?? el.value.length,
+    }
+  }, [])
+  const insertSkillAtCaret = useCallback((skill: PickerSkillItem) => {
+    const el = textareaRef.current
+    const selection = textareaSelectionRef.current || (el ? { start: el.selectionStart ?? el.value.length, end: el.selectionEnd ?? el.value.length } : null)
+    let nextCaret = 0
+    updateDraft((current) => {
+      const result = insertSkillIntoText(current.text, selection, skill.name, agent?.kind)
+      nextCaret = result.caret
+      return { ...current, text: result.text }
+    })
+    textareaSelectionRef.current = { start: nextCaret, end: nextCaret }
+    setDismissedMenuText(null)
+    requestAnimationFrame(() => {
+      const input = textareaRef.current
+      if (!input) return
+      input.focus()
+      try {
+        input.setSelectionRange(nextCaret, nextCaret)
+      } catch {
+        // Ignore selection range errors on detached inputs.
+      }
+    })
+  }, [agent?.kind, updateDraft])
   const handleSessionDragOver = (event: DragEvent<HTMLDivElement>) => {
     const types = Array.from(event.dataTransfer?.types || [])
     if (types.includes('application/x-astrorder-session')) {
@@ -1044,6 +1076,33 @@ ${draft.text}` : entry.payload.text)
     return true
   }, [draftKey, session.agent_id, session.id])
 
+  const statusBarSkillPicker = useMemo(
+    () => (
+      <ComposerSkillPicker
+        session={session}
+        agent={agent}
+        nativeMentions={mentionQuery.data?.items || EMPTY_MENTION_ITEMS}
+        variant="status-bar"
+        disabled={!canChat || submitting}
+        onInsertSkill={insertSkillAtCaret}
+      />
+    ),
+    [session, agent, mentionQuery.data?.items, canChat, submitting, insertSkillAtCaret],
+  )
+  const officeSkillPicker = useMemo(
+    () => (
+      <ComposerSkillPicker
+        session={session}
+        agent={agent}
+        nativeMentions={mentionQuery.data?.items || EMPTY_MENTION_ITEMS}
+        variant="office-chip"
+        disabled={!canChat || submitting}
+        onInsertSkill={insertSkillAtCaret}
+      />
+    ),
+    [session, agent, mentionQuery.data?.items, canChat, submitting, insertSkillAtCaret],
+  )
+
   return (
     <>
       <Paper
@@ -1061,12 +1120,13 @@ ${draft.text}` : entry.payload.text)
         onDrop={handleSessionDrop}
       >
         {!isOfficeWorkspace && <MemoGoalManager key={`${session.agent_id}::${session.id}`} session={session} agent={agent} tasks={tasks} />}
-        {!isOfficeWorkspace && <MemoGitStatusBar session={session} />}
+        {!isOfficeWorkspace && <MemoGitStatusBar session={session} extraControls={statusBarSkillPicker} />}
         {isOfficeWorkspace && (
           <OfficeSourcesBar
             session={session}
             pinnedSources={pinnedSources}
             onChangeSources={setPinnedSources}
+            skillPicker={officeSkillPicker}
             onSendPromptToChat={(promptText) => {
               if (canChat && !submitting && !recoveryDraft && !nativeBusy) {
                 void submitDirectMessage(promptText, { preserveDraft: true })
@@ -1229,7 +1289,15 @@ ${draft.text}` : entry.payload.text)
               if (commandIndex !== 0) setCommandIndex(0)
               if (dismissedMenuText !== null) setDismissedMenuText(null)
               setText(event.currentTarget.value)
+              textareaSelectionRef.current = {
+                start: event.currentTarget.selectionStart ?? event.currentTarget.value.length,
+                end: event.currentTarget.selectionEnd ?? event.currentTarget.value.length,
+              }
             }}
+            onSelect={syncTextareaSelection}
+            onClick={syncTextareaSelection}
+            onKeyUp={syncTextareaSelection}
+            onBlur={syncTextareaSelection}
             onPaste={handlePaste}
             onKeyDown={handleKeyDown}
             disabled={!canChat || submitting}

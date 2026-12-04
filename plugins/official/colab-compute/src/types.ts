@@ -6,6 +6,42 @@ export interface AccountStatus {
   connected_at?: string
   last_verified_at?: string
   last_error?: string
+  drive_verified_at?: string
+  drive_verified_email?: string
+  drive_cache_path?: string
+}
+
+export interface PreauthDrivePayload {
+  drive_cache_dir?: string
+  endpoint?: string
+  force_new_cpu?: boolean
+}
+
+export type DrivePreauthState =
+  | 'idle'
+  | 'allocating'
+  | 'mounting'
+  | 'waiting_consent'
+  | 'releasing'
+  | 'completed'
+  | 'failed'
+  | 'canceled'
+
+export interface DrivePreauthStatus {
+  id?: string
+  state: DrivePreauthState
+  stage_label?: string
+  endpoint?: string
+  accelerator?: string
+  reused_runtime?: boolean
+  auto_released?: boolean
+  drive_auth_url?: string
+  drive_cache_path?: string
+  total_size_gb?: number
+  error?: string
+  started_at?: string
+  completed_at?: string
+  updated_at?: string
 }
 
 export interface QuotaInfo {
@@ -225,6 +261,7 @@ export interface OverviewResponse {
   jobs: ComputeJob[]
   catalog: AcceleratorSpec[]
   settings: ColabSettings
+  drive_preauth?: DrivePreauthStatus
   auth_url: string
   server_time: string
   active_queued: number

@@ -66,18 +66,43 @@ function latestNoticeBySession(notifications: Record<string, EventNotification>)
   return map
 }
 
+const sortedMessagesCache = new WeakMap<Record<string, Message>, Message[]>()
+const turnArtifactsCache = new WeakMap<Message[], ReturnType<typeof collectTurnArtifactReviews>>()
+
+function compareIsoAsc(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0
+}
+
+function compareIsoDesc(a: string, b: string): number {
+  return a < b ? 1 : a > b ? -1 : 0
+}
+
 function sortedSessionMessages(bag: Record<string, Message> | undefined): Message[] {
   if (!bag) return []
+  const cached = sortedMessagesCache.get(bag)
+  if (cached) return cached
   const all = Object.values(bag)
   const nativeAsync = all.filter((m) => m.delivery === 'async' && !m.id.includes(':live:'))
-  return all
-    .filter((m) => {
-      if (m.id.includes(':live:') && m.delivery === 'async') {
-        return !nativeAsync.some((native) => sameAsyncQuestion(m, native))
-      }
-      return true
-    })
-    .sort((a, b) => (a.created_at || '').localeCompare(b.created_at || ''))
+  const sorted = (
+    nativeAsync.length > 0
+      ? all.filter((m) => {
+          if (m.id.includes(':live:') && m.delivery === 'async') {
+            return !nativeAsync.some((native) => sameAsyncQuestion(m, native))
+          }
+          return true
+        })
+      : all
+  ).sort((a, b) => compareIsoAsc(a.created_at || '', b.created_at || ''))
+  sortedMessagesCache.set(bag, sorted)
+  return sorted
+}
+
+function cachedTurnArtifactReviews(rows: Message[]): ReturnType<typeof collectTurnArtifactReviews> {
+  const cached = turnArtifactsCache.get(rows)
+  if (cached) return cached
+  const collected = collectTurnArtifactReviews(rows)
+  turnArtifactsCache.set(rows, collected)
+  return collected
 }
 
 function hasLaterAgentProgress(rows: Message[], index: number): boolean {
@@ -221,7 +246,7 @@ export function buildActionInboxItems(input: BuildActionInboxInput): ActionInbox
     if (session?.status === 'running' || session?.control_state === 'readonly') continue
     const rows = sortedSessionMessages(bag)
     const sessionCommands = commandsBySession.get(key) || []
-    const collected = collectTurnArtifactReviews(rows)
+    const collected = cachedTurnArtifactReviews(rows)
     for (let i = collected.all.length - 1; i >= 0; i -= 1) {
       const entry = collected.all[i]
       if (!entry.artifact.requestFeedback) continue
@@ -317,7 +342,7 @@ export function buildActionInboxItems(input: BuildActionInboxInput): ActionInbox
 
   items.sort((a, b) => {
     if (a.priority !== b.priority) return a.priority - b.priority
-    return (b.timestamp || '').localeCompare(a.timestamp || '')
+    return compareIsoDesc(a.timestamp || '', b.timestamp || '')
   })
 
   return items

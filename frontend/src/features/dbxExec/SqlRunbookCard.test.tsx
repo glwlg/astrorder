@@ -14,7 +14,11 @@ import {
   extractSqlRunbookSteps,
   formatRunbookSummaryMarkdown,
 } from './runbookExtractor'
-import { SQL_FILE_STATUS_STORAGE_KEY, useSqlFileStatusStore } from './sqlFileStatusStore'
+import {
+  resolveSqlFileScopeKey,
+  SQL_FILE_STATUS_STORAGE_KEY,
+  useSqlFileStatusStore,
+} from './sqlFileStatusStore'
 
 const sampleSession: Session = {
   id: 'sess-opscore-runbook',
@@ -932,5 +936,151 @@ describe('SqlRunbookCard & Multi-SQL Sequential Pipeline', () => {
       expect.objectContaining({ source_name: '002_second.sql' }),
       expect.any(AbortSignal),
     )
+  })
+
+  it('invalidates prior succeeded status when a reused SQL file path (e.g. record-applied.sql) has a newer mtime and re-runs it in pipeline', async () => {
+    const t1 = 1_796_360_000_000
+    const t2 = 1_796_362_500_000
+    const rel002 = 'backend/migrations/automation-rules/002_schedule_and_job_action.sql'
+    const relRecord = 'backend/migrations/automation-rules/record-applied.sql'
+    const abs002 = `${sampleSession.workspace}/${rel002}`
+    const absRecord = `${sampleSession.workspace}/${relRecord}`
+
+    // Simulate earlier execution of record-applied.sql at mtime=t1 (v1).
+    const scopeKey = resolveSqlFileScopeKey(null, sampleSession)
+    useSqlFileStatusStore.getState().setFileStatus(
+      scopeKey,
+      'conn-local::opscore_dev::',
+      `rel:${relRecord}`,
+      {
+        status: 'succeeded',
+        summaryText: '影响 0 行 · 136 ms',
+        targetLabel: '本地开发库',
+        targetIsProd: false,
+        fileMtimeMs: t1,
+        completedAt: t1 + 2000,
+        sourcePath: absRecord,
+      },
+    )
+
+    // Disk now has record-applied.sql updated at t2 (v2) along with new 002 migration.
+    vi.spyOn(api, 'checkWorkspaceFiles').mockImplementation(async (_ws, paths) => {
+      const mtimes: Record<string, number> = {}
+      for (const p of paths) {
+        if (p.endsWith('002_schedule_and_job_action.sql')) mtimes[p] = t2
+        if (p.endsWith('record-applied.sql')) mtimes[p] = t2
+      }
+      return {
+        existing: paths,
+        mtimes,
+      }
+    })
+    vi.spyOn(databaseTool, 'readSqlText').mockImplementation(async (path) => {
+      if (path.endsWith('002_schedule_and_job_action.sql')) return 'SELECT 2 AS mig_002;'
+      if (path.endsWith('record-applied.sql')) return 'SELECT 2 AS rec_002;'
+      throw new Error(`unexpected path: ${path}`)
+    })
+    const execSpy = vi.spyOn(api, 'executeDbxSql').mockResolvedValue(makeOkResult({ total_elapsed_ms: 15 }))
+
+    const md = [
+      `1. [002_schedule_and_job_action.sql](${rel002})`,
+      `2. [record-applied.sql](${relRecord})`,
+    ].join('\n')
+
+    render(
+      <MantineProvider>
+        <MarkdownContent value={md} session={sampleSession} messageId="msg-automation-002" />
+      </MantineProvider>,
+    )
+
+    const card = await screen.findByRole('region', { name: '交付执行清单 · 2 步 SQL' })
+
+    // Once fresh mtimes arrive, record-applied.sql (t2 !== t1) must flip back to pending + stale ("已更新"),
+    // NOT stay falsely marked "已通过".
+    await waitFor(() => {
+      const items = within(card).getAllByRole('listitem')
+      expect(items[0]).toHaveAttribute('data-step-status', 'pending')
+      expect(items[1]).toHaveAttribute('data-step-status', 'pending')
+      expect(items[1]).toHaveAttribute('data-step-stale', 'true')
+      expect(within(items[1]).getByText('已更新')).toBeInTheDocument()
+      expect(within(card).getByText('已完成 0/2')).toBeInTheDocument()
+    })
+
+    // Inline SQL link button next to record-applied.sql must also show "执行" rather than "已执行".
+    expect(screen.getByRole('button', { name: '原地执行 SQL 文件 record-applied.sql' })).toHaveTextContent('执行')
+
+    // Sequential pipeline must execute BOTH 002 and the updated record-applied.sql!
+    fireEvent.click(within(card).getByRole('button', { name: '按序串行执行' }))
+    await waitFor(() => {
+      expect(within(card).getByText('已完成 2/2')).toBeInTheDocument()
+    })
+    expect(execSpy).toHaveBeenCalledTimes(2)
+    expect(execSpy).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ source_name: '002_schedule_and_job_action.sql' }),
+      expect.any(AbortSignal),
+    )
+    expect(execSpy).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ source_name: 'record-applied.sql' }),
+      expect.any(AbortSignal),
+    )
+
+    // Persisted record for record-applied.sql now records fileMtimeMs=t2 and clears stale badge.
+    const saved =
+      useSqlFileStatusStore.getState().entries[
+        `${scopeKey}\u0000conn-local::opscore_dev::\u0000rel:${relRecord}`
+      ]
+    expect(saved?.status).toBe('succeeded')
+    expect(saved?.fileMtimeMs).toBe(t2)
+    expect(abs002).toContain('002_schedule_and_job_action.sql')
+  })
+
+  it('invalidates legacy pre-upgrade persisted record (missing fileMtimeMs) when disk mtime is newer than completedAt', async () => {
+    const tOld = 1_796_360_000_000
+    const tNew = 1_796_362_500_000
+    const rel002 = 'backend/migrations/automation-rules/002_legacy_check.sql'
+    const relRecord = 'backend/migrations/automation-rules/record-applied.sql'
+
+    const scopeKey = resolveSqlFileScopeKey(null, sampleSession)
+    useSqlFileStatusStore.getState().setFileStatus(
+      scopeKey,
+      'conn-local::opscore_dev::',
+      `rel:${relRecord}`,
+      {
+        status: 'succeeded',
+        summaryText: '影响 0 行 · 136 ms',
+        completedAt: tOld,
+        updatedAt: tOld,
+      },
+    )
+
+    vi.spyOn(api, 'checkWorkspaceFiles').mockImplementation(async (_ws, paths) => {
+      const mtimes: Record<string, number> = {}
+      for (const p of paths) {
+        if (p.endsWith('002_legacy_check.sql')) mtimes[p] = tNew
+        if (p.endsWith('record-applied.sql')) mtimes[p] = tNew
+      }
+      return { existing: paths, mtimes }
+    })
+
+    const md = [
+      `1. [002_legacy_check.sql](${rel002})`,
+      `2. [record-applied.sql](${relRecord})`,
+    ].join('\n')
+
+    render(
+      <MantineProvider>
+        <MarkdownContent value={md} session={sampleSession} messageId="msg-legacy-stale" />
+      </MantineProvider>,
+    )
+
+    const card = await screen.findByRole('region', { name: '交付执行清单 · 2 步 SQL' })
+    await waitFor(() => {
+      const items = within(card).getAllByRole('listitem')
+      expect(items[1]).toHaveAttribute('data-step-status', 'pending')
+      expect(items[1]).toHaveAttribute('data-step-stale', 'true')
+      expect(within(card).getByText('已完成 0/2')).toBeInTheDocument()
+    })
   })
 })

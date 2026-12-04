@@ -71,14 +71,14 @@ import {
 } from '../features/bots/useBots'
 import { moveProject, reconcileProjectOrder } from './projectOrder'
 import { useWorkspacePreferences } from '../hooks/useWorkspacePreferences'
-import type { Agent, Project, Session, SessionStatus, Task } from '../domain/types'
+import type { Agent, Project, Session } from '../domain/types'
 import { scopeKey } from '../domain/semantics'
 import { SessionRowMeta } from './SessionRowMeta'
 import { ConfirmPopover } from './ConfirmPopover'
 import { confirmationCoordinatesFromEvent, type ConfirmationCoordinates } from './confirmationPosition'
 import { AgentKindBadge } from './SessionRuntimeFacts'
 import { agentKindLabel } from './AgentBrandIcon'
-import { buildProjectGroups, displaySessionTitle, type ProjectGroup, type RailFilter } from './sessionRailModel'
+import { buildProjectGroups, displaySessionTitle, selectLiveActivityStatuses, type ProjectGroup, type RailFilter } from './sessionRailModel'
 import { api } from '../api/client'
 import './sessionPins.css'
 const COLLAPSED_PROJECTS_STORAGE_KEY = 'astrorder:collapsed-projects'
@@ -105,23 +105,6 @@ function sessionRunningStyle(appearance?: ProjectAppearanceEntry): CSSProperties
   } as CSSProperties
 }
 
-function selectRailLiveStatuses(
-  state: ReturnType<typeof useAstrorderStore.getState>,
-): Record<string, SessionStatus> {
-  const result: Record<string, SessionStatus> = {}
-  for (const task of Object.values(state.tasks) as Task[]) {
-    if (task.kind !== 'subagent' || task.progress?.blocking === false) continue
-    const key = scopeKey(task.agent_id, task.session_id)
-    if (task.status === 'waiting_approval') result[key] = 'waiting_approval'
-    else if (!result[key] && (task.status === 'running' || task.status === 'pending')) result[key] = 'running'
-  }
-  const now = Date.now()
-  for (const [key, at] of Object.entries(state.liveActivityAt)) {
-    if (!result[key] && now - at >= 0 && now - at < 15_000) result[key] = 'running'
-  }
-  return result
-}
-
 export function SessionRail({
   sessions: incomingSessions,
   agents,
@@ -138,7 +121,7 @@ export function SessionRail({
   const [filter, setFilter] = useState('')
   const searchRef = useRef<HTMLInputElement>(null)
   const sessions = useSessionOrder(incomingSessions)
-  const liveStatuses = useAstrorderStore(useShallow(selectRailLiveStatuses))
+  const liveStatuses = useAstrorderStore(useShallow(selectLiveActivityStatuses))
   const [statusFilter, setStatusFilter] = useState<RailFilter>('all')
   const [agentFilter, setAgentFilter] = useState(() => {
     try {
@@ -371,7 +354,7 @@ export function SessionRail({
   // 新建会话加载中
   const creatingForProject = createOpened ? createProject?.key : null
 
-  const activityStatusFor = useCallback((session: Session): SessionStatus => (
+  const activityStatusFor = useCallback((session: Session): Session['status'] => (
     session.status === 'error'
       ? 'idle'
       : session.status === 'running' || session.status === 'waiting_approval'

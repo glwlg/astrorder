@@ -563,7 +563,14 @@ func (sn *snapshot) discoverSkills(ctx context.Context) ([]Skill, error) {
 	locked := asMap(sn.lock["skills"])
 	byName := map[string]*Skill{}
 
-	var order []string
+	type matchedHit struct {
+		hit  envtarget.Found
+		root *skillRoot
+		dir  string
+	}
+	matched := make([]matchedHit, 0, len(found))
+	manifestPaths := make([]string, 0, len(found))
+	seenManifest := make(map[string]bool, len(found))
 	for _, hit := range found {
 		var root *skillRoot
 		for i := range roots {
@@ -575,10 +582,22 @@ func (sn *snapshot) discoverSkills(ctx context.Context) ([]Skill, error) {
 			continue
 		}
 		dir := path.Dir(hit.Path)
+		matched = append(matched, matchedHit{hit: hit, root: root, dir: dir})
+		mp := path.Join(dir, officialManifestFile)
+		if !seenManifest[mp] {
+			seenManifest[mp] = true
+			manifestPaths = append(manifestPaths, mp)
+		}
+	}
+	manifests, _ := sn.env.ReadMany(ctx, manifestPaths)
+
+	var order []string
+	for _, entry := range matched {
+		hit, root, dir := entry.hit, entry.root, entry.dir
 		name, description := parseFrontMatter(hit.Head, path.Base(dir))
 		managedOfficial := false
 		managedPluginID := ""
-		if raw, err := sn.env.Read(ctx, path.Join(dir, officialManifestFile)); err == nil {
+		if raw := manifests[path.Join(dir, officialManifestFile)]; len(raw) > 0 {
 			var manifest officialManifest
 			if json.Unmarshal(raw, &manifest) == nil && manifest.Owner == officialManifestOwner && manifest.Version == officialManifestVersion && manifest.Skill == name && manifest.Agent == root.agent && manifest.Files["SKILL.md"] != "" {
 				if _, official := officialskills.GetOfficialSkill(name); official && manifest.PluginID == "" {

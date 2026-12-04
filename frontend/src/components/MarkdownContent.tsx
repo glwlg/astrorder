@@ -46,8 +46,12 @@ import { SqlRunbookCard } from '../features/dbxExec/SqlRunbookCard'
 import { formatTargetLabel } from '../features/dbxExec/projectDbStore'
 import { extractSqlRunbookSteps, hashSqlSnippet } from '../features/dbxExec/runbookExtractor'
 import {
+  buildSqlFileMtimeKey,
   buildSqlFileStatusEntryKey,
+  EMPTY_SQL_FILE_MTIMES,
   EMPTY_SQL_FILE_STATUSES,
+  evaluateSqlFileStatus,
+  formatSqlFileMtimeLabel,
   resolveCanonicalSqlFileKey,
   useSqlFileStatusStore,
 } from '../features/dbxExec/sqlFileStatusStore'
@@ -948,6 +952,7 @@ const CALLOUT_ICONS: Record<CalloutKind, typeof IconInfoCircle> = {
 interface PathCheckResult {
   existing: Set<string>
   resolved: Record<string, string>
+  mtimes: Record<string, number>
 }
 
 const rootFileCache = new Map<string, { expires: number; promise: Promise<Set<string>> }>()
@@ -987,7 +992,12 @@ export const MarkdownContent = memo(function MarkdownContent({
     [shadowWorktreePaths],
   )
   const [rootFiles, setRootFiles] = useState<{ key: string; names: Set<string> } | null>(null)
-  const [checkedPaths, setCheckedPaths] = useState<{ key: string; names: Set<string>; resolved: Record<string, string> } | null>(null)
+  const [checkedPaths, setCheckedPaths] = useState<{
+    key: string
+    names: Set<string>
+    resolved: Record<string, string>
+    mtimes: Record<string, number>
+  } | null>(null)
   const [linkMenu, setLinkMenu] = useState<(MarkdownLinkMenuTarget & { displayPath?: string; session?: Session | null }) | null>(null)
   const [fallbackLightbox, setFallbackLightbox] = useState<{ src: string; images?: string[] } | null>(null)
   const [failedLinkedImages, setFailedLinkedImages] = useState<Set<string>>(() => new Set())
@@ -1101,34 +1111,43 @@ export const MarkdownContent = memo(function MarkdownContent({
   useEffect(() => {
     if (!rootKey || !session?.workspace || pathKey === '[]') return
     let active = true
-    let cached = pathCheckCache.get(checkKey)
+    let cached = hasSqlCandidate ? undefined : pathCheckCache.get(checkKey)
     if (!cached || cached.expires < Date.now()) {
-      const promise = api.checkWorkspaceFiles(session.workspace, JSON.parse(pathKey) as string[], session.connection_id, session.id)
+      const promise = api
+        .checkWorkspaceFiles(
+          session.workspace,
+          JSON.parse(pathKey) as string[],
+          session.connection_id,
+          session.id,
+          hasSqlCandidate ? { fresh: true } : undefined,
+        )
         .then((res) => ({
           existing: new Set(res?.existing || []),
           resolved: res?.resolved_paths || {},
+          mtimes: res?.mtimes || {},
         }))
         .catch(() => {
           pathCheckCache.delete(checkKey)
-          return { existing: new Set<string>(), resolved: {} }
+          return { existing: new Set<string>(), resolved: {}, mtimes: {} }
         })
       cached = { expires: Date.now() + 60_000, promise }
       pathCheckCache.set(checkKey, cached)
     }
-    void cached.promise.then(({ existing, resolved }) => {
+    void cached.promise.then(({ existing, resolved, mtimes }) => {
       if (!active) return
-      setCheckedPaths({ key: checkKey, names: existing, resolved })
+      setCheckedPaths({ key: checkKey, names: existing, resolved, mtimes })
       const resolvedTargets = Object.values(resolved)
       if (resolvedTargets.length > 0 && session?.agent_id && session?.id) {
         reportSessionResolvedPaths(session.agent_id, session.id, resolvedTargets)
       }
     })
     return () => { active = false }
-  }, [checkKey, pathKey, rootKey, session?.agent_id, session?.id, session?.workspace, session?.connection_id])
+  }, [checkKey, hasSqlCandidate, pathKey, rootKey, session?.agent_id, session?.id, session?.workspace, session?.connection_id])
 
   const effectiveRootFiles = rootFiles?.key === rootKey && rootKey ? rootFiles.names : null
   const effectiveCheckedPaths = checkedPaths?.key === checkKey && rootKey ? checkedPaths.names : null
   const effectiveResolvedPaths = checkedPaths?.key === checkKey && rootKey ? checkedPaths.resolved : null
+  const effectiveCheckedMtimes = checkedPaths?.key === checkKey && rootKey ? checkedPaths.mtimes : null
   const sqlExec = useInlineSqlExecutor(currentSession, hasSqlCandidate, {
     shadowWorktreePaths,
     resolvedPaths: effectiveResolvedPaths,
@@ -1139,6 +1158,97 @@ export const MarkdownContent = memo(function MarkdownContent({
       [hasSqlCandidate, sqlExec.enabled],
     ),
   )
+  const sqlFileObservedMtimes = useSqlFileStatusStore(
+    useCallback(
+      (s) => (hasSqlCandidate && sqlExec.enabled ? s.observedMtimes : EMPTY_SQL_FILE_MTIMES),
+      [hasSqlCandidate, sqlExec.enabled],
+    ),
+  )
+
+  // Publish observed SQL file mtimes returned by checkWorkspaceFiles into sqlFileStatusStore.
+  useEffect(() => {
+    if (!hasSqlCandidate || !sqlExec.enabled || !effectiveCheckedMtimes) return
+    const mapped: Record<string, number> = {}
+    for (const [rawPath, mtime] of Object.entries(effectiveCheckedMtimes)) {
+      if (!isSqlFilePath(rawPath) || typeof mtime !== 'number' || mtime <= 0) continue
+      const resolvedTarget = effectiveResolvedPaths?.[rawPath] || rawPath
+      const canonical = resolveCanonicalSqlFileKey({
+        sourcePath: resolvedTarget,
+        displayPath: rawPath,
+        workspaceRoots: sqlExec.workspaceRoots,
+        resolvedPaths: effectiveResolvedPaths,
+      })
+      if (canonical) mapped[canonical] = mtime
+    }
+    if (Object.keys(mapped).length > 0) {
+      useSqlFileStatusStore.getState().setObservedFileMtimes(sqlExec.fileStatusScopeKey, mapped)
+    }
+  }, [
+    effectiveCheckedMtimes,
+    effectiveResolvedPaths,
+    hasSqlCandidate,
+    sqlExec.enabled,
+    sqlExec.fileStatusScopeKey,
+    sqlExec.workspaceRoots,
+  ])
+
+  // Also probe fresh mtimes for explicit absolute SQL file links (e.g. file:///.../record-applied.sql)
+  // so inline single-SQL buttons detect edits immediately even without a multi-step runbook card.
+  const explicitAbsSqlPathsKey = useMemo(() => {
+    if (!hasSqlCandidate || !sqlExec.enabled || !currentSession) return ''
+    const seen = new Set<string>()
+    const out: string[] = []
+    for (const absPath of explicitLinks.allAbsPaths) {
+      const clean = stripSqlLocationSuffix(absPath)
+      if (!clean || !isSqlFilePath(clean) || seen.has(clean)) continue
+      seen.add(clean)
+      out.push(clean)
+    }
+    return JSON.stringify(out.slice(0, 30))
+  }, [currentSession, explicitLinks.allAbsPaths, hasSqlCandidate, sqlExec.enabled])
+
+  useEffect(() => {
+    if (!explicitAbsSqlPathsKey || explicitAbsSqlPathsKey === '[]') return
+    if (!currentSession?.workspace && !currentSession?.id) return
+    let cancelled = false
+    const paths = JSON.parse(explicitAbsSqlPathsKey) as string[]
+    void api
+      .checkWorkspaceFiles(
+        currentSession.workspace || '',
+        paths,
+        currentSession.connection_id,
+        currentSession.id,
+        { fresh: true },
+      )
+      .then((res) => {
+        if (cancelled || !res?.mtimes) return
+        const mapped: Record<string, number> = {}
+        for (const [rawPath, mtime] of Object.entries(res.mtimes)) {
+          if (typeof mtime !== 'number' || mtime <= 0) continue
+          const canonical = resolveCanonicalSqlFileKey({
+            sourcePath: res.resolved_paths?.[rawPath] || rawPath,
+            workspaceRoots: sqlExec.workspaceRoots,
+            resolvedPaths: res.resolved_paths || effectiveResolvedPaths,
+          })
+          if (canonical) mapped[canonical] = mtime
+        }
+        if (Object.keys(mapped).length > 0) {
+          useSqlFileStatusStore.getState().setObservedFileMtimes(sqlExec.fileStatusScopeKey, mapped)
+        }
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [
+    currentSession?.connection_id,
+    currentSession?.id,
+    currentSession?.workspace,
+    effectiveResolvedPaths,
+    explicitAbsSqlPathsKey,
+    sqlExec.fileStatusScopeKey,
+    sqlExec.workspaceRoots,
+  ])
   const normalizedValue = useMemo(() => {
     void viewerRegistryVersion
     return autoLinkArtifacts(
@@ -1603,7 +1713,7 @@ export const MarkdownContent = memo(function MarkdownContent({
                   workspaceRoots: sqlExec.workspaceRoots,
                   resolvedPaths: effectiveResolvedPaths,
                 })
-                const persistedFileStatus = canonicalFileKey
+                const rawPersistedFileStatus = canonicalFileKey
                   ? sqlFileStatuses[
                       buildSqlFileStatusEntryKey(
                         sqlExec.fileStatusScopeKey,
@@ -1612,6 +1722,13 @@ export const MarkdownContent = memo(function MarkdownContent({
                       )
                     ]
                   : undefined
+                const currentSqlMtimeMs = canonicalFileKey
+                  ? sqlFileObservedMtimes[buildSqlFileMtimeKey(sqlExec.fileStatusScopeKey, canonicalFileKey)]
+                  : undefined
+                const { effectiveRecord: persistedFileStatus, isStale: fileStale } = evaluateSqlFileStatus(
+                  rawPersistedFileStatus,
+                  currentSqlMtimeMs,
+                )
                 const fileBusy = sqlExec.loadingFileKey === fileRunKey || Boolean(fileRun?.running)
                 const fileOk = !fileBusy && persistedFileStatus?.status === 'succeeded'
                 const fileFailed = !fileBusy && persistedFileStatus?.status === 'failed'
@@ -1620,11 +1737,14 @@ export const MarkdownContent = memo(function MarkdownContent({
                   ? `${formatTargetLabel(sqlExec.activeTarget)}${isProdTarget ? ' [PROD]' : ''}`
                   : '先关联项目数据库'
                 const btnStateClass = fileOk ? ' is-ok' : fileFailed ? ' is-error' : isProdTarget ? ' is-prod' : ''
+                const mtimeLabel = formatSqlFileMtimeLabel(currentSqlMtimeMs)
                 const btnTitle = fileOk
                   ? `已执行 ${displayName}（目标：${targetTitle}${persistedFileStatus?.summaryText ? ` · ${persistedFileStatus.summaryText}` : ''}）· 点击重新执行`
                   : fileFailed
                     ? `上次执行失败（目标：${targetTitle}${persistedFileStatus?.error ? ` · ${persistedFileStatus.error}` : ''}）· 点击重新执行`
-                    : `原地执行 ${displayName}（目标：${targetTitle}）`
+                    : fileStale
+                      ? `${displayName} 已更新${mtimeLabel ? `（${mtimeLabel}）` : ''}，与上次执行版本不同 · 点击执行最新 SQL（目标：${targetTitle}）`
+                      : `原地执行 ${displayName}（目标：${targetTitle}）`
 
                 return (
                   <span className="markdown-sql-file-group">
