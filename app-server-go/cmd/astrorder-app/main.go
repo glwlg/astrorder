@@ -432,6 +432,7 @@ func runServer(ctx context.Context, cfg config.Config, ready io.Writer, logger *
 			Packaged:       updaterPackaged,
 		})
 		_ = updaterSvc.SyncHelperSourceConfig(serverContext)
+		go updaterSvc.PruneStaleArtifacts()
 
 		hookResolver = targetfs.NewResolver(targetfs.ResolverOptions{
 			Store:           st,
