@@ -13,7 +13,7 @@ import { notifications } from '@mantine/notifications'
 import { isUserInput } from '../../components/UserInputCard'
 import { useDisclosure, useMediaQuery } from '@mantine/hooks'
 import { useQueryClient, useQuery } from '@tanstack/react-query'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { Navigate, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { ApiError, api } from '../../api/client'
@@ -54,6 +54,7 @@ import {
   MEMORY_VIEWER_PLUGIN_ID,
   SIDECHAT_VIEWER_PLUGIN_ID,
   WORKFLOW_GIT_WORKTREE_PLUGIN_ID,
+  WORKSPACE_COLLAB_STAGE_PLUGIN_ID,
   XTERM_VIEWER_PLUGIN_ID,
 } from '../plugins/builtinPlugins'
 import { usePluginSettingsStore } from '../plugins/pluginSettingsStore'
@@ -70,7 +71,10 @@ import { WorkspaceChangesPanel } from './WorkspaceChangesPanel'
 import { SessionCheckpointsPanel } from './SessionCheckpointsPanel'
 import { ShadowWorktreesContext, useSessionActiveWorktree } from './useSessionActiveWorktree'
 import { SessionWorktreeBanner } from './SessionWorktreeBanner'
-import { AgentCollabStage } from './AgentCollabStage'
+
+const AgentCollabStage = lazy(() =>
+  import('./AgentCollabStage').then((m) => ({ default: m.AgentCollabStage })),
+)
 
 const COLLAB_STAGE_COLLAPSED_KEY = 'astrorder:collab_stage_collapsed'
 
@@ -225,8 +229,9 @@ function ChatPageBody() {
     })
   }, [])
   const wideViewportForCollab = useMediaQuery('(min-width: 1260px)', false, { getInitialValueInEffect: false })
+  const collabStagePluginEnabled = usePluginSettingsStore((s) => s.isPluginEnabled(WORKSPACE_COLLAB_STAGE_PLUGIN_ID))
   const showRightPanel = detailsPinned || sidecarOpen
-  const renderCollabStage = !showRightPanel && wideViewportForCollab
+  const renderCollabStage = collabStagePluginEnabled && !showRightPanel && wideViewportForCollab
   const showCollabStage = renderCollabStage && !collabStageCollapsed
   const toggleRightPanel = () => {
     if (showRightPanel) {
@@ -791,46 +796,48 @@ function ChatPageBody() {
           </SessionComposerGate>
         </section>
         {renderCollabStage && (
-          <AgentCollabStage
-            session={activeWorktreeState.effectiveSession ?? selected}
-            agent={agent}
-            agents={agents}
-            allSessions={allSessions}
-            tasks={tasks}
-            messages={messages}
-            swarm={sessionSwarm.data}
-            swarmSupported={showSwarmPanel}
-            swarmFetching={sessionSwarm.isFetching}
-            collapsed={collabStageCollapsed}
-            onToggleCollapsed={toggleCollabStage}
-            onRefreshSwarm={() => void sessionSwarm.refetch()}
-            onOpenSession={(aid, sid) => navigate(`/chat/${encodeURIComponent(sid)}?agent_id=${encodeURIComponent(aid)}`)}
-            onOpenTask={(taskId) => {
-              const target = tasks.find((t) => t.id === taskId)
-              if (!target) return
-              setTaskSelection({ id: target.id, agent_id: target.agent_id, session_id: target.session_id })
-              openTaskDetails()
-            }}
-            onOpenAgentGraph={
-              isViewerEnabled(AGENT_GRAPH_VIEWER_PLUGIN_ID)
-                ? () => useSidecarStore.getState().openAgentGraph(selected.id, selected.agent_id, selected.title || undefined, selected.connection_id || undefined)
-                : undefined
-            }
-            onOpenBlackboard={
-              isViewerEnabled(BLACKBOARD_VIEWER_PLUGIN_ID)
-                ? () => useSidecarStore.getState().openBlackboard(selected.id, selected.agent_id, selected.connection_id || undefined)
-                : undefined
-            }
-            onOpenSwarmPanel={showSwarmPanel ? openChanges : undefined}
-            onOpenMultiReview={() => {
-              const effective = activeWorktreeState.effectiveSession ?? selected
-              window.dispatchEvent(
-                new CustomEvent('astrorder:open-multi-review', {
-                  detail: scopeKey(effective.agent_id, effective.id),
-                }),
-              )
-            }}
-          />
+          <Suspense fallback={null}>
+            <AgentCollabStage
+              session={activeWorktreeState.effectiveSession ?? selected}
+              agent={agent}
+              agents={agents}
+              allSessions={allSessions}
+              tasks={tasks}
+              messages={messages}
+              swarm={sessionSwarm.data}
+              swarmSupported={showSwarmPanel}
+              swarmFetching={sessionSwarm.isFetching}
+              collapsed={collabStageCollapsed}
+              onToggleCollapsed={toggleCollabStage}
+              onRefreshSwarm={() => void sessionSwarm.refetch()}
+              onOpenSession={(aid, sid) => navigate(`/chat/${encodeURIComponent(sid)}?agent_id=${encodeURIComponent(aid)}`)}
+              onOpenTask={(taskId) => {
+                const target = tasks.find((t) => t.id === taskId)
+                if (!target) return
+                setTaskSelection({ id: target.id, agent_id: target.agent_id, session_id: target.session_id })
+                openTaskDetails()
+              }}
+              onOpenAgentGraph={
+                isViewerEnabled(AGENT_GRAPH_VIEWER_PLUGIN_ID)
+                  ? () => useSidecarStore.getState().openAgentGraph(selected.id, selected.agent_id, selected.title || undefined, selected.connection_id || undefined)
+                  : undefined
+              }
+              onOpenBlackboard={
+                isViewerEnabled(BLACKBOARD_VIEWER_PLUGIN_ID)
+                  ? () => useSidecarStore.getState().openBlackboard(selected.id, selected.agent_id, selected.connection_id || undefined)
+                  : undefined
+              }
+              onOpenSwarmPanel={showSwarmPanel ? openChanges : undefined}
+              onOpenMultiReview={() => {
+                const effective = activeWorktreeState.effectiveSession ?? selected
+                window.dispatchEvent(
+                  new CustomEvent('astrorder:open-multi-review', {
+                    detail: scopeKey(effective.agent_id, effective.id),
+                  }),
+                )
+              }}
+            />
+          </Suspense>
         )}
         <aside
           id="session-sidecar"

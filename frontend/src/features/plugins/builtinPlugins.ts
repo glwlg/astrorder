@@ -10,6 +10,7 @@ import {
   IconMicrophone,
   IconNotebook,
   IconPlugConnected,
+  IconRobot,
   IconTerminal,
   IconUsers,
 } from '@tabler/icons-react'
@@ -51,6 +52,7 @@ export const WORKSPACE_MONITOR_PLUGIN_ID = 'workspace-monitor'
 export const WORKSPACE_DIGEST_PLUGIN_ID = 'workspace-digest'
 export const WORKSPACE_MEETINGS_PLUGIN_ID = 'workspace-meetings'
 export const WORKSPACE_LEARNING_RADAR_PLUGIN_ID = 'workspace-learning-radar'
+export const WORKSPACE_COLLAB_STAGE_PLUGIN_ID = 'workspace-collab-stage'
 
 // 内置 Sidecar 查看器插件 ID 常量
 export const MEMORY_VIEWER_PLUGIN_ID = 'memory-viewer'
@@ -137,6 +139,15 @@ export const BUILTIN_SYSTEM_PLUGINS: SystemPluginDescriptor[] = [
     icon: IconGitBranch,
     badgeLabel: '开发工作流',
     searchKeywords: ['git', 'worktree', '工作树', '分支', '分叉', 'fork'],
+  },
+  {
+    id: WORKSPACE_COLLAB_STAGE_PLUGIN_ID,
+    title: '工位小剧场',
+    description: '在宽屏对话右侧展示 3D 伴生机器人实时协作状态、审批气泡与换装互动（内置默认皮肤，其余 9 套皮肤首次启用时自动按需下载）；专注纯对话界面时可关闭以释放视野并跳过加载',
+    category: 'workspace',
+    icon: IconRobot,
+    badgeLabel: '工作台插件',
+    searchKeywords: ['studio', 'stage', 'collab', 'robot', 'bot', 'skin', 'arcade', '工位', '小剧场', '机器人', '皮肤', '伴生', '协作'],
   },
   {
     id: SIDEBAR_INTEGRATIONS_PLUGIN_ID,

@@ -8,6 +8,7 @@ import { selectMessages, useAstrorderStore } from '../../state/store'
 import { ChatPage } from './ChatPage'
 import { useSidecarStore } from '../sidecar/sidecarStore'
 import { usePluginSettingsStore } from '../plugins/pluginSettingsStore'
+import { WORKSPACE_COLLAB_STAGE_PLUGIN_ID } from '../plugins/builtinPlugins'
 import { setProjectOfficeMode } from '../office/officeWorkspaceMode'
 
 function Switcher() {
@@ -357,4 +358,70 @@ it('hides GoalManager, SessionRuntimeBar, and SessionSchedulesView (Cron) in off
   localStorage.clear()
   usePluginSettingsStore.getState().reset()
   client.clear()
+})
+
+it('mounts or completely hides AgentCollabStage based on workspace-collab-stage plugin toggle', async () => {
+  const originalMatchMedia = window.matchMedia
+  window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+    matches: query.includes('1260px'),
+    media: query,
+    onchange: null,
+    addListener: vi.fn(),
+    removeListener: vi.fn(),
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+    dispatchEvent: vi.fn(),
+  }))
+  try {
+    useAstrorderStore.getState().resetRuntime()
+    useAstrorderStore.getState().hydrateBootstrap({
+      protocol_version: 1,
+      cursor: 1,
+      agents: [{ id: 'codex', name: 'Codex', kind: 'codex', status: 'ready', capabilities: ['chat'], limitation: null }],
+      sessions: [{ id: 'stage-s1', agent_id: 'codex', title: '工位开关测试', workspace: null, status: 'idle', updated_at: '2026-10-14T00:00:00Z' }],
+    })
+    vi.spyOn(api, 'syncSession').mockResolvedValue({ cursor: 1 } as never)
+    vi.spyOn(api, 'getMessages').mockResolvedValue({ items: [], next_cursor: null })
+    vi.spyOn(api, 'getCommands').mockResolvedValue({ items: [] })
+    vi.spyOn(api, 'getTasks').mockResolvedValue({ items: [] })
+    vi.spyOn(api, 'getSessionModel').mockResolvedValue({ model: 'model', provider: 'provider' })
+    vi.spyOn(api, 'listSessionSchedules').mockResolvedValue({ items: [] })
+
+    usePluginSettingsStore.setState({
+      enabledPlugins: { [WORKSPACE_COLLAB_STAGE_PLUGIN_ID]: false },
+      hydrated: true,
+    })
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const { container } = render(
+      <MantineProvider>
+        <QueryClientProvider client={client}>
+          <MemoryRouter initialEntries={['/chat/stage-s1?agent_id=codex']}>
+            <Routes>
+              <Route path="/chat/:sessionId" element={<ChatPage />} />
+            </Routes>
+          </MemoryRouter>
+        </QueryClientProvider>
+      </MantineProvider>,
+    )
+
+    expect(await screen.findByRole('heading', { level: 2, name: '工位开关测试' })).toBeInTheDocument()
+    expect(screen.queryByLabelText('工位小剧场')).toBeNull()
+    expect(container.querySelector('.chat-layout.has-collab-stage')).toBeNull()
+
+    // Re-enabling the plugin lazily mounts AgentCollabStage immediately
+    act(() => {
+      usePluginSettingsStore.setState({
+        enabledPlugins: { [WORKSPACE_COLLAB_STAGE_PLUGIN_ID]: true },
+        hydrated: true,
+      })
+    })
+    expect(await screen.findByLabelText('工位小剧场')).toBeInTheDocument()
+    expect(container.querySelector('.chat-layout.has-collab-stage')).not.toBeNull()
+
+    usePluginSettingsStore.getState().reset()
+    client.clear()
+  } finally {
+    window.matchMedia = originalMatchMedia
+  }
 })

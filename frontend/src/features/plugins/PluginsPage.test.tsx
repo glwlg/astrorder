@@ -7,6 +7,7 @@ import {
   COMMAND_COMPRESSION_PLUGIN_ID,
   SIDEBAR_INTEGRATIONS_PLUGIN_ID,
   VOICE_INPUT_PLUGIN_ID,
+  WORKSPACE_COLLAB_STAGE_PLUGIN_ID,
 } from './builtinPlugins'
 import { usePluginSettingsStore } from './pluginSettingsStore'
 import { api, type LocalVoicePluginStatus } from '../../api/client'
@@ -357,6 +358,7 @@ describe('PluginsPage Component', () => {
     expect(screen.getByText('LLM 网关同步与用量统计')).toBeInTheDocument()
     expect(screen.getByText('多 Agent 群聊协作')).toBeInTheDocument()
     expect(screen.getByText('多会话监控矩阵')).toBeInTheDocument()
+    expect(screen.getByText('工位小剧场')).toBeInTheDocument()
     expect(screen.getByText('浏览器自动化')).toBeInTheDocument()
     expect(screen.getByText('矢量流程图')).toBeInTheDocument()
     expect(screen.getByText('Mermaid 架构图')).toBeInTheDocument()
@@ -388,6 +390,23 @@ describe('PluginsPage Component', () => {
       enabled: { [SIDEBAR_INTEGRATIONS_PLUGIN_ID]: false },
     }))
     expect(localStorage.getItem('astrorder:plugins:enabled')).toBeNull()
+  })
+
+  it('allows toggling the workspace-collab-stage (工位小剧场) plugin', async () => {
+    vi.spyOn(api, 'getLocalVoicePlugin').mockResolvedValue(disabledStatus)
+    vi.spyOn(api, 'getPluginSettings').mockResolvedValue({ enabled: {}, configs: {} })
+    vi.spyOn(api, 'getBrowserEngine').mockResolvedValue({ engine: 'browser_use' })
+    const updateSpy = vi.spyOn(api, 'updatePluginSettings').mockResolvedValue({
+      enabled: { [WORKSPACE_COLLAB_STAGE_PLUGIN_ID]: false },
+      configs: {},
+    })
+    render(<MantineProvider><PluginsPage /></MantineProvider>)
+
+    const toggle = await screen.findByRole('switch', { name: '启用 工位小剧场' })
+    fireEvent.click(toggle)
+    await waitFor(() => expect(updateSpy).toHaveBeenCalledWith({
+      enabled: { [WORKSPACE_COLLAB_STAGE_PLUGIN_ID]: false },
+    }))
   })
 
   it('migrates legacy localStorage plugin settings to the database on first hydration', async () => {
