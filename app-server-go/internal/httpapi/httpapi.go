@@ -909,6 +909,12 @@ func NewHandlerChecked(options Options) (http.Handler, error) {
 			Logger:         logger,
 			Context:        options.Context,
 		})
+		notifications.SetInAppSuppressor(func(agentID, sessionID, kind, turnID, _ string) bool {
+			if kind != "task_completed" && kind != "task_failed" {
+				return false
+			}
+			return imSvc.HasPendingIMReply(agentID, sessionID, turnID)
+		})
 		if regErr := pluginMgr.RegisterBuiltin(imSvc); regErr != nil {
 			logger.Warn("failed to register im-bridge builtin plugin", "error", regErr)
 		}

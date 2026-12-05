@@ -498,3 +498,82 @@ func TestLatestNoticesIgnoreSessionMetadataAndRespectSnapshotCursor(t *testing.T
 		t.Fatal(rows, err)
 	}
 }
+
+func TestIMOriginatedRepliesAreMarkedSilentInAppAndSkippedByLatestAndPush(t *testing.T) {
+	ctx := context.Background()
+	st := testStore(t)
+	if _, err := st.UpsertAgent(ctx, map[string]any{"id": "agy", "kind": "antigravity-ssh", "name": "WSL AGY", "status": "ready"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.UpsertSession(ctx, map[string]any{"id": "s-im", "agent_id": "agy", "title": "hi", "status": "idle", "updated_at": time.Now().UTC().Format(time.RFC3339Nano)}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Command ID with "im-" prefix automatically marks task_completed as silent_in_app=true.
+	imNotices, err := Events(ctx, st.DB(), []store.Event{
+		{
+			ID: "e-im-cmd", Type: "command.upsert", AgentID: "agy", SessionID: "s-im",
+			Data: map[string]any{"id": "im-abc123", "action": "send", "state": "completed"},
+		},
+	})
+	if err != nil || len(imNotices) != 1 {
+		t.Fatalf("expected 1 notice for im- command, got len=%d err=%v", len(imNotices), err)
+	}
+	if silent, _ := imNotices[0].Data["silent_in_app"].(bool); !silent {
+		t.Fatalf("expected silent_in_app=true for im- command, got %+v", imNotices[0].Data)
+	}
+
+	// 2. Registered InAppSuppressor marks task_completed silent_in_app=true even for native turn IDs (e.g. Codex/Hermes),
+	//    while leaving approval_pending visible inside Astrorder.
+	SetInAppSuppressor(func(agentID, sessionID, kind, _, _ string) bool {
+		return agentID == "a" && sessionID == "s" && (kind == "task_completed" || kind == "task_failed")
+	})
+	defer SetInAppSuppressor(nil)
+
+	suppressedNotices, err := Events(ctx, st.DB(), []store.Event{
+		{
+			ID: "e-codex-turn", Type: "codex.notification", AgentID: "a", SessionID: "s",
+			Data: map[string]any{"frame": map[string]any{"method": "turn/completed", "params": map[string]any{"turn": map[string]any{"id": "turn-native-1", "status": "completed"}}}},
+		},
+		{
+			ID: "e-approval", Type: "approval.upsert", AgentID: "a", SessionID: "s",
+			Data: map[string]any{"id": "ap-1", "state": "pending", "turn_id": "turn-native-1"},
+		},
+	})
+	if err != nil || len(suppressedNotices) != 2 {
+		t.Fatalf("expected 2 notices, got len=%d err=%v", len(suppressedNotices), err)
+	}
+	if silent, _ := suppressedNotices[0].Data["silent_in_app"].(bool); !silent {
+		t.Fatalf("expected silent_in_app=true on suppressed task_completed, got %+v", suppressedNotices[0].Data)
+	}
+	if silent, _ := suppressedNotices[1].Data["silent_in_app"].(bool); silent {
+		t.Fatalf("approval_pending must remain visible in-app, got %+v", suppressedNotices[1].Data)
+	}
+
+	// 3. Latest() excludes silent_in_app notices so bootstrap never resurrects unread badges for IM replies.
+	if _, err := st.AppendEvent(ctx, imNotices[0]); err != nil {
+		t.Fatal(err)
+	}
+	latest, err := Latest(ctx, st, 999999)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range latest {
+		if row["key"] == imNotices[0].ID {
+			t.Fatalf("Latest() must exclude silent_in_app notice: %+v", row)
+		}
+	}
+
+	// 4. Web Push stillRelevant skips silent_in_app notices.
+	pushSvc := &Service{store: st}
+	deliver, err := pushSvc.stillRelevant(ctx, Notice{
+		Kind:        "task_completed",
+		AgentID:     "agy",
+		SessionID:   "s-im",
+		CreatedAt:   time.Now(),
+		SilentInApp: true,
+	})
+	if err != nil || deliver {
+		t.Fatalf("Web Push must skip silent_in_app notice, got deliver=%v err=%v", deliver, err)
+	}
+}

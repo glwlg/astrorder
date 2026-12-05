@@ -48,9 +48,10 @@ type Notice struct {
 	AgentID   string    `json:"agent_id"`
 	SessionID string    `json:"session_id"`
 	GroupID   string    `json:"group_id"`
-	CreatedAt time.Time `json:"created_at"`
-	TargetID  string    `json:"target_id"`
-	Source    string    `json:"source"`
+	CreatedAt   time.Time `json:"created_at"`
+	TargetID    string    `json:"target_id"`
+	Source      string    `json:"source"`
+	SilentInApp bool      `json:"silent_in_app,omitempty"`
 }
 
 type Service struct {
@@ -385,6 +386,9 @@ func (s *Service) deliverPending(ctx context.Context) error {
 }
 
 func (s *Service) stillRelevant(ctx context.Context, notice Notice) (bool, error) {
+	if notice.SilentInApp {
+		return false, nil
+	}
 	ttl := time.Hour
 	if notice.Kind == "approval_pending" {
 		ttl = 5 * time.Minute

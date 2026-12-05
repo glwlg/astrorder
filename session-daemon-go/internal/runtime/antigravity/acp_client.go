@@ -5,16 +5,74 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os/exec"
+	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"astrorder.dev/session-daemon/internal/process"
 	core "astrorder.dev/session-daemon/internal/runtime"
 	"astrorder.dev/session-daemon/internal/transport/ssh"
 )
+
+const maxACPStderrCaptureBytes = 8192
+
+type cappedBuffer struct {
+	mu    sync.Mutex
+	limit int
+	buf   bytes.Buffer
+}
+
+func (b *cappedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.limit <= 0 {
+		return len(p), nil
+	}
+	rem := b.limit - b.buf.Len()
+	if rem > 0 {
+		if len(p) <= rem {
+			_, _ = b.buf.Write(p)
+		} else {
+			_, _ = b.buf.Write(p[:rem])
+		}
+	}
+	return len(p), nil
+}
+
+func (b *cappedBuffer) String() string {
+	if b == nil {
+		return ""
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+type acpStartError struct {
+	cause       error
+	launched    bool
+	exitedEarly bool
+	stderr      string
+}
+
+func (e *acpStartError) Error() string {
+	if e == nil || e.cause == nil {
+		return ""
+	}
+	return e.cause.Error()
+}
+
+func (e *acpStartError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.cause
+}
 
 type acpRPCError struct {
 	Code    int
@@ -36,11 +94,13 @@ type acpCallResult struct {
 type acpClient struct {
 	adapter *Adapter
 
-	cmd   *exec.Cmd
-	owner *process.CommandOwner
-	ssh   SSHSession
-	stdin io.WriteCloser
-	done  chan struct{}
+	cmd        *exec.Cmd
+	owner      *process.CommandOwner
+	ssh        SSHSession
+	stderr     *cappedBuffer
+	perSession bool
+	stdin      io.WriteCloser
+	done       chan struct{}
 
 	writeMu sync.Mutex
 
@@ -61,6 +121,23 @@ type acpClient struct {
 	hasList        bool
 }
 
+func explicitPerSessionOption(raw []string) (enabled bool, explicit bool) {
+	for _, arg := range raw {
+		switch {
+		case arg == "--process-per-session" || arg == "-process-per-session":
+			enabled = true
+			explicit = true
+		case strings.HasPrefix(arg, "--process-per-session=") || strings.HasPrefix(arg, "-process-per-session="):
+			_, val, _ := strings.Cut(arg, "=")
+			if parsed, err := strconv.ParseBool(strings.TrimSpace(val)); err == nil {
+				enabled = parsed
+				explicit = true
+			}
+		}
+	}
+	return enabled, explicit
+}
+
 func cleanACPArgs(raw []string) []string {
 	out := make([]string, 0, len(raw)+1)
 	for i := 0; i < len(raw); i++ {
@@ -68,6 +145,10 @@ func cleanACPArgs(raw []string) []string {
 		switch {
 		case arg == "--dangerously-skip-permissions",
 			strings.HasPrefix(arg, "--dangerously-skip-permissions="),
+			arg == "--process-per-session",
+			arg == "-process-per-session",
+			strings.HasPrefix(arg, "--process-per-session="),
+			strings.HasPrefix(arg, "-process-per-session="),
 			strings.HasPrefix(arg, "--input-format="),
 			strings.HasPrefix(arg, "--output-format="),
 			strings.HasPrefix(arg, "--csrf_token="),
@@ -91,6 +172,71 @@ func cleanACPArgs(raw []string) []string {
 		out = append(out, "acp")
 	}
 	return out
+}
+
+func buildACPStartArgs(raw []string, perSession bool) []string {
+	args := cleanACPArgs(raw)
+	if perSession {
+		args = append(args, "--process-per-session")
+	}
+	return args
+}
+
+func isExplicitPerSessionFlagError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var startErr *acpStartError
+	combined := err.Error()
+	if errors.As(err, &startErr) && startErr.stderr != "" {
+		combined = startErr.stderr + "\n" + combined
+	}
+	lower := strings.ToLower(combined)
+	for _, needle := range []string{
+		"process-per-session",
+		"flags provided but not defined",
+		"flag provided but not defined",
+		"unknown flag",
+		"unrecognized option",
+		"unrecognized flag",
+		"invalid flag",
+		"unexpected argument",
+		"usage: agy acp",
+	} {
+		if strings.Contains(lower, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+func shouldFallbackFromPerSession(err error) bool {
+	if err == nil {
+		return false
+	}
+	if isExplicitPerSessionFlagError(err) {
+		return true
+	}
+	var startErr *acpStartError
+	if !errors.As(err, &startErr) || !startErr.launched || !startErr.exitedEarly {
+		return false
+	}
+	lower := strings.ToLower(startErr.stderr + "\n" + startErr.cause.Error())
+	for _, fatal := range []string{
+		"command not found",
+		"no such file or directory",
+		"permission denied",
+		"cannot execute",
+		"status 126",
+		"status 127",
+		"exit status 126",
+		"exit status 127",
+	} {
+		if strings.Contains(lower, fatal) {
+			return false
+		}
+	}
+	return true
 }
 
 func (a *Adapter) ensureClient(ctx context.Context) (*acpClient, error) {
@@ -125,9 +271,28 @@ func (a *Adapter) ensureClient(ctx context.Context) (*acpClient, error) {
 		startDir = ws
 	}
 
-	c, err := a.startACPClient(ctx, startDir)
-	if err != nil && a.sshStarter != nil && startDir != "" && startDir != "/" && ctx.Err() == nil {
-		c, err = a.startACPClient(ctx, "")
+	wantPerSession := !a.perSessionUnsupported
+	explicitPerSession := false
+	if enabled, explicit := explicitPerSessionOption(a.config.Arguments); explicit {
+		wantPerSession = enabled
+		explicitPerSession = true
+	}
+
+	startWithDirFallback := func(perSession bool) (*acpClient, error) {
+		c, err := a.startACPClientWithOptions(ctx, startDir, perSession)
+		if err != nil && a.sshStarter != nil && startDir != "" && startDir != "/" && ctx.Err() == nil && !isExplicitPerSessionFlagError(err) {
+			c, err = a.startACPClientWithOptions(ctx, "", perSession)
+		}
+		return c, err
+	}
+
+	c, err := startWithDirFallback(wantPerSession)
+	if err != nil && wantPerSession && !explicitPerSession && ctx.Err() == nil && shouldFallbackFromPerSession(err) {
+		if fbClient, fbErr := startWithDirFallback(false); fbErr == nil {
+			a.perSessionUnsupported = true
+			c = fbClient
+			err = nil
+		}
 	}
 	if err != nil {
 		return nil, err
@@ -137,11 +302,16 @@ func (a *Adapter) ensureClient(ctx context.Context) (*acpClient, error) {
 }
 
 func (a *Adapter) startACPClient(ctx context.Context, dir string) (*acpClient, error) {
-	args := cleanACPArgs(a.config.Arguments)
+	return a.startACPClientWithOptions(ctx, dir, false)
+}
+
+func (a *Adapter) startACPClientWithOptions(ctx context.Context, dir string, perSession bool) (*acpClient, error) {
+	args := buildACPStartArgs(a.config.Arguments, perSession)
 	c := &acpClient{
-		adapter: a,
-		done:    make(chan struct{}),
-		pending: make(map[string]chan acpCallResult),
+		adapter:    a,
+		perSession: perSession,
+		done:       make(chan struct{}),
+		pending:    make(map[string]chan acpCallResult),
 	}
 
 	var stdout io.ReadCloser
@@ -152,7 +322,7 @@ func (a *Adapter) startACPClient(ctx context.Context, dir string) (*acpClient, e
 			Dir:        dir,
 		})
 		if err != nil {
-			return nil, err
+			return nil, &acpStartError{cause: err, launched: false}
 		}
 		c.ssh = sshSess
 		c.stdin = sshSess.Stdin()
@@ -165,18 +335,19 @@ func (a *Adapter) startACPClient(ctx context.Context, dir string) (*acpClient, e
 		cmd.Env = process.NativeEnvironment(a.config.Environment)
 		stdin, err := cmd.StdinPipe()
 		if err != nil {
-			return nil, err
+			return nil, &acpStartError{cause: err, launched: false}
 		}
 		outPipe, err := cmd.StdoutPipe()
 		if err != nil {
 			_ = stdin.Close()
-			return nil, err
+			return nil, &acpStartError{cause: err, launched: false}
 		}
-		cmd.Stderr = io.Discard
+		c.stderr = &cappedBuffer{limit: maxACPStderrCaptureBytes}
+		cmd.Stderr = c.stderr
 		owner, err := process.StartOwnedCommand(cmd)
 		if err != nil {
 			_ = stdin.Close()
-			return nil, err
+			return nil, &acpStartError{cause: err, launched: false}
 		}
 		c.cmd = cmd
 		c.owner = owner
@@ -195,13 +366,46 @@ func (a *Adapter) startACPClient(ctx context.Context, dir string) (*acpClient, e
 		"capabilities": map[string]any{},
 	})
 	if err != nil {
+		var rpcErr *acpRPCError
+		exitedEarly := ctx.Err() == nil && !errors.As(err, &rpcErr)
+		if exitedEarly && !c.exited() {
+			c.writeMu.Lock()
+			if c.stdin != nil {
+				_ = c.stdin.Close()
+			}
+			c.writeMu.Unlock()
+			waitTimer := time.NewTimer(250 * time.Millisecond)
+			select {
+			case <-c.done:
+			case <-waitTimer.C:
+			}
+			waitTimer.Stop()
+		}
 		_ = c.forceClose()
 		<-c.done
-		return nil, fmt.Errorf("Antigravity ACP initialize failed: %w", err)
+		return nil, &acpStartError{
+			cause:       fmt.Errorf("Antigravity ACP initialize failed: %w", err),
+			launched:    true,
+			exitedEarly: exitedEarly,
+			stderr:      c.stderrText(),
+		}
 	}
 
 	c.applyInitializeCapabilities(initResp)
 	return c, nil
+}
+
+func (c *acpClient) stderrText() string {
+	if c == nil {
+		return ""
+	}
+	if c.ssh != nil {
+		return string(c.ssh.Stderr())
+	}
+	if c.stderr != nil {
+		return c.stderr.String()
+	}
+	return ""
 }
 
 func (c *acpClient) applyInitializeCapabilities(initResp map[string]any) {

@@ -8,12 +8,47 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"astrorder.dev/app-server/internal/store"
 )
 
 const EventType = "notification.created"
+
+// InAppSuppressor reports whether an in-app notification for a turn outcome
+// should be silenced inside Astrorder (for example, IM-originated turns whose
+// replies are already delivered directly back to WeChat / DingTalk / Telegram).
+type InAppSuppressor func(agentID, sessionID, kind, turnID, source string) bool
+
+var (
+	inAppSuppressorMu sync.RWMutex
+	inAppSuppressorFn InAppSuppressor
+)
+
+// SetInAppSuppressor registers a process-wide predicate checked when building
+// notification.created events. Passing nil clears the suppressor.
+func SetInAppSuppressor(fn InAppSuppressor) {
+	inAppSuppressorMu.Lock()
+	inAppSuppressorFn = fn
+	inAppSuppressorMu.Unlock()
+}
+
+func shouldSuppressInApp(agentID, sessionID, kind, turnID, source string) bool {
+	if kind != "task_completed" && kind != "task_failed" {
+		return false
+	}
+	if strings.HasPrefix(strings.TrimSpace(turnID), "im-") {
+		return true
+	}
+	inAppSuppressorMu.RLock()
+	fn := inAppSuppressorFn
+	inAppSuppressorMu.RUnlock()
+	if fn == nil {
+		return false
+	}
+	return fn(agentID, sessionID, kind, turnID, source)
+}
 
 type queryer interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
@@ -23,7 +58,7 @@ type queryer interface {
 func Latest(ctx context.Context, st *store.Store, through int64) ([]map[string]any, error) {
 	rows, err := st.QueryRows(ctx, `SELECT e.cursor,e.data FROM events e JOIN (
 		SELECT agent_id,session_id,max(cursor) AS cursor FROM events
-		WHERE type=? AND cursor<=? GROUP BY agent_id,session_id
+		WHERE type=? AND cursor<=? AND coalesce(json_extract(data,'$.silent_in_app'),0)=0 GROUP BY agent_id,session_id
 	) latest ON latest.cursor=e.cursor JOIN sessions s ON s.agent_id=e.agent_id AND s.id=e.session_id
 	WHERE s.ephemeral=0`, EventType, through)
 	if err != nil {
@@ -238,15 +273,20 @@ func Events(ctx context.Context, db queryer, events []store.Event) ([]store.Even
 			message = fmt.Sprintf("%s · %s", memberName, title)
 			title = groupName
 		}
+		noticeData := map[string]any{
+			"key": key, "kind": kind, "title": title, "message": message,
+			"agent_id": event.AgentID, "session_id": event.SessionID,
+			"group_id": groupID, "group_name": groupName,
+			"created_at": time.Now().UTC().Format(time.RFC3339Nano),
+			"target_id":  target, "turn_id": turn, "source": event.Type,
+		}
+		if shouldSuppressInApp(event.AgentID, event.SessionID, kind, turn, event.Type) {
+			noticeData["silent_in_app"] = true
+			noticeData["origin"] = "im_bridge"
+		}
 		notices = append(notices, store.Event{
 			ID: key, Type: EventType, AgentID: event.AgentID, SessionID: event.SessionID,
-			Data: map[string]any{
-				"key": key, "kind": kind, "title": title, "message": message,
-				"agent_id": event.AgentID, "session_id": event.SessionID,
-				"group_id": groupID, "group_name": groupName,
-				"created_at": time.Now().UTC().Format(time.RFC3339Nano),
-				"target_id":  target, "turn_id": turn, "source": event.Type,
-			},
+			Data: noticeData,
 		})
 	}
 	return notices, nil

@@ -276,6 +276,9 @@ func (h *Handler) SpawnForBot(ctx context.Context, input map[string]any) (map[st
 		b := make([]byte, 8)
 		_, _ = rand.Read(b)
 		cmdID := "bot-cmd-" + hex.EncodeToString(b)
+		if strings.HasPrefix(opID, "im-") {
+			cmdID = "im-bot-" + hex.EncodeToString(b)
+		}
 		attIDs := []any{}
 		switch rawAtts := input["attachment_ids"].(type) {
 		case []string:

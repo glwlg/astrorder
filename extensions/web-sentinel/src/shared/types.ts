@@ -128,9 +128,21 @@ export interface RuleState {
   lastAuthAlertAt?: number
   lastRefreshedAt?: number
   lastXhrRequest?: RecordedXhrRequest
-  lastStatus?: 'idle' | 'ok' | 'changed' | 'auth_expired' | 'error'
+  lastStatus?: 'idle' | 'ok' | 'changed' | 'auth_expired' | 'error' | 'skipped'
   lastError?: string
   triggerCount: number
+}
+
+export interface PatrolHealth {
+  lastTickAt?: number
+  lastCompletedAt?: number
+  lastTriggerSource?: 'alarm' | 'watchdog' | 'manual' | 'startup'
+  lastCheckedRules?: number
+  lastSkippedQuietRules?: number
+  lastErrorRules?: number
+  lastErrorMessage?: string
+  nextAlarmAt?: number
+  inProgressSince?: number
 }
 
 export interface ExtensionSettings {

@@ -2,10 +2,17 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const BYPASS_KEY = '__ASTRORDER_SENTINEL_BYPASS_BEFOREUNLOAD_UNTIL__'
+const origAddEventListener = window.addEventListener
+const origRemoveEventListener = window.removeEventListener
 
 describe('network-hook scoped beforeunload bypass', () => {
   beforeAll(async () => {
     await import('./network-hook')
+  })
+
+  it('does NOT monkey-patch window.addEventListener or window.removeEventListener', () => {
+    expect(window.addEventListener).toBe(origAddEventListener)
+    expect(window.removeEventListener).toBe(origRemoveEventListener)
   })
 
   beforeEach(() => {

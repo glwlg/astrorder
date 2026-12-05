@@ -788,7 +788,11 @@ export const useAstrorderStore = create<AstrorderStore>((set) => ({
         sessions,
         tasks,
         notifications: {
-          ...Object.fromEntries((payload.notifications || []).map(notice => [notice.key, notice])),
+          ...Object.fromEntries(
+            (payload.notifications || [])
+              .filter(notice => !notice.silent_in_app)
+              .map(notice => [notice.key, notice]),
+          ),
           ...state.notifications,
         },
         commands: payload.cursor >= state.cursor && payload.commands ? {
@@ -883,6 +887,7 @@ export const useAstrorderStore = create<AstrorderStore>((set) => ({
   }),
 
   addNotification: (notification) => {
+    if (notification.silent_in_app) return false
     let added = false
     set((state) => {
       if (state.notifications[notification.key]) return state

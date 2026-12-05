@@ -584,4 +584,23 @@ describe('event stream notifications', () => {
       vi.useRealTimers()
     }
   })
+
+  it('silences in-app toast, Dynamic Island, and unread state for silent_in_app IM replies while still refreshing messages', () => {
+    let options: { onEvent: (event: EventEnvelope) => void } | undefined
+    mocks.connectEventStream.mockImplementation((next) => { options = next; return vi.fn() })
+    const client = new QueryClient()
+    const invalidate = vi.spyOn(client, 'invalidateQueries').mockResolvedValue()
+    const view = render(<StreamHarness client={client} />)
+
+    act(() => {
+      const ev = noticeEvent('task_completed', 20)
+      ev.data = { ...ev.data, silent_in_app: true, origin: 'im_bridge' }
+      options?.onEvent(ev)
+    })
+
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ['astrorder', 'messages', 'agent-1', 'session-1'] })
+    expect(mocks.show).not.toHaveBeenCalled()
+    expect(Object.keys(useAstrorderStore.getState().notifications)).toHaveLength(0)
+    view.unmount()
+  })
 })

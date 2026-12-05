@@ -4,6 +4,7 @@ import {
   evaluateSnapshot,
   extractJsonPath,
   extractNumber,
+  getQuietHoursReason,
   isLikelyAuthRedirect,
   isWithinQuietHours,
   looksLikeHtmlPayload,
@@ -180,10 +181,13 @@ describe('Web Sentinel Engine', () => {
     }
     // Wednesday 23:15 -> quiet
     expect(isWithinQuietHours(new Date('2026-12-02T23:15:00'), overnight)).toBe(true)
+    expect(getQuietHoursReason(new Date('2026-12-02T23:15:00'), overnight)).toContain('22:00–08:30')
     // Wednesday 10:00 -> active
     expect(isWithinQuietHours(new Date('2026-12-02T10:00:00'), overnight)).toBe(false)
+    expect(getQuietHoursReason(new Date('2026-12-02T10:00:00'), overnight)).toBeNull()
     // Saturday 11:00 -> quiet because workdaysOnly
     expect(isWithinQuietHours(new Date('2026-12-05T11:00:00'), overnight)).toBe(true)
+    expect(getQuietHoursReason(new Date('2026-12-05T11:00:00'), overnight)).toContain('仅工作日巡检')
   })
 
   it('detects SSO / login redirects cleanly', () => {

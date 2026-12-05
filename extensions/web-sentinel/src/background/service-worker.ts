@@ -18,6 +18,7 @@ import {
 import {
   evaluateSnapshot,
   extractJsonPath,
+  getQuietHoursReason,
   isLikelyAuthRedirect,
   isWithinQuietHours,
   looksLikeHtmlPayload,
@@ -25,6 +26,15 @@ import {
   normalizeXhrValue,
   redactSnapshot,
 } from '../shared/engine'
+import {
+  fetchWithTimeout,
+  isAlarmStale,
+  isPatrolLockActive,
+  isRuleDueForPatrol,
+  PATROL_PERIOD_MINUTES,
+  shouldTriggerWatchdogPatrol,
+  withTimeout,
+} from '../shared/patrol'
 import {
   buildScrapeDeliveryPayload,
   collectColumns,
@@ -35,6 +45,7 @@ import {
 import {
   appendLog,
   getLastScrapeResult,
+  getPatrolHealth,
   getRules,
   getRuleStates,
   getScrapeCheckpoint,
@@ -42,6 +53,8 @@ import {
   getSettings,
   getUnreadBadge,
   isScrapeCancelled,
+  patchPatrolHealth,
+  patchRuleState,
   setLastScrapeResult,
   setScrapeCancelled,
   setScrapeCheckpoint,
@@ -78,14 +91,27 @@ const MENU_PICK_NEW = 'ws-pick-new'
 // Setup: Side Panel, Context Menus & 1-Min Patrol Alarm
 // ============================================================================
 
-async function ensurePatrolAlarm() {
+async function ensurePatrolAlarm(forceRecreate = false): Promise<number | undefined> {
   try {
     const existing = await chrome.alarms.get(PATROL_ALARM_NAME)
-    if (!existing) {
-      await chrome.alarms.create(PATROL_ALARM_NAME, { periodInMinutes: 1 })
+    const now = Date.now()
+    if (forceRecreate || isAlarmStale(existing, now, PATROL_PERIOD_MINUTES)) {
+      if (existing) {
+        await chrome.alarms.clear(PATROL_ALARM_NAME).catch(() => {})
+      }
+      await chrome.alarms.create(PATROL_ALARM_NAME, {
+        delayInMinutes: forceRecreate ? 0.5 : PATROL_PERIOD_MINUTES,
+        periodInMinutes: PATROL_PERIOD_MINUTES,
+      })
+      const recreated = await chrome.alarms.get(PATROL_ALARM_NAME).catch(() => undefined)
+      const nextAt = recreated?.scheduledTime || now + PATROL_PERIOD_MINUTES * 60_000
+      await patchPatrolHealth({ nextAlarmAt: nextAt }).catch(() => {})
+      return nextAt
     }
+    return existing?.scheduledTime
   } catch {
     // Ignore alarm registration failures
+    return undefined
   }
 }
 
@@ -135,11 +161,11 @@ async function ensureExtensionSetup() {
 }
 
 chrome.runtime.onInstalled.addListener(() => {
-  void ensureExtensionSetup()
+  void ensureExtensionSetup().then(() => runPatrolCycle('startup'))
 })
 
 chrome.runtime.onStartup.addListener(() => {
-  void ensureExtensionSetup()
+  void ensureExtensionSetup().then(() => runPatrolCycle('startup'))
 })
 
 chrome.action.onClicked.addListener((tab) => {
@@ -832,11 +858,28 @@ function findMatchingOpenTabs(rule: WatchRule, openTabs: chrome.tabs.Tab[]): chr
 }
 
 async function recordRuleRefreshed(ruleId: string, now = Date.now()): Promise<void> {
-  const states = await getRuleStates()
-  await updateRuleState(ruleId, {
-    ...(states[ruleId] || { triggerCount: 0 }),
-    lastRefreshedAt: now,
-  })
+  await patchRuleState(ruleId, { lastRefreshedAt: now })
+}
+
+async function sendTabMessageSafe<T>(
+  tabId: number,
+  message: unknown,
+  options?: { timeoutMs?: number; retryInject?: boolean },
+): Promise<T | undefined> {
+  const timeoutMs = options?.timeoutMs ?? 8000
+  const retryInject = options?.retryInject !== false
+  try {
+    return (await withTimeout(chrome.tabs.sendMessage(tabId, message), timeoutMs, '页面通信')) as T
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err)
+    const isDisconnected =
+      /receiving end does not exist|could not establish connection|message port closed/i.test(msg)
+    if (retryInject && isDisconnected) {
+      await ensureContentScriptOnTab(tabId).catch(() => {})
+      return (await withTimeout(chrome.tabs.sendMessage(tabId, message), timeoutMs, '页面通信')) as T
+    }
+    throw err
+  }
 }
 
 async function evaluateXhrPayload(
@@ -935,16 +978,31 @@ async function runXhrRulePatrol(
 ): Promise<{ status: string; summary: string; triggered: boolean }> {
   const states = await getRuleStates()
   let blueprint: RecordedXhrRequest | null = states[rule.id]?.lastXhrRequest || null
+  let lastAttemptError = ''
+
+  // 0. If matching live tab was discarded by browser Memory Saver, wake it before talking to it
+  if (liveTab?.id !== undefined && liveTab.discarded) {
+    try {
+      await reloadTabAndWait(liveTab.id, 15000)
+      await new Promise((r) => setTimeout(r, 2200))
+    } catch {
+      // Continue with fallback replay paths
+    }
+  }
 
   // 1. Prefer the freshest recorded XHR blueprint from the live tab (carries latest auth headers & POST body!)
   if (liveTab?.id !== undefined) {
     try {
-      const resp = (await chrome.tabs.sendMessage(liveTab.id, {
-        type: 'SENTINEL_GET_MATCHING_XHR',
-        ruleId: rule.id,
-        xhrUrlPattern: rule.xhrUrlPattern,
-        xhrMethod: rule.xhrMethod,
-      })) as { ok?: boolean; request?: RecordedXhrRequest | null } | undefined
+      const resp = await sendTabMessageSafe<{ ok?: boolean; request?: RecordedXhrRequest | null }>(
+        liveTab.id,
+        {
+          type: 'SENTINEL_GET_MATCHING_XHR',
+          ruleId: rule.id,
+          xhrUrlPattern: rule.xhrUrlPattern,
+          xhrMethod: rule.xhrMethod,
+        },
+        { timeoutMs: 8000, retryInject: true },
+      )
       if (resp?.ok && resp.request && (!blueprint || resp.request.capturedAt >= blueprint.capturedAt)) {
         blueprint = resp.request
       }
@@ -961,13 +1019,17 @@ async function runXhrRulePatrol(
     // 2a. Fastest & most authentic: replay in liveTab's MAIN world (inherits page origin, cookies, Referer)
     if (liveTab?.id !== undefined) {
       try {
-        const rep = (await chrome.tabs.sendMessage(liveTab.id, {
-          type: 'SENTINEL_API_REPLAY_FETCH',
-          url: blueprint.url,
-          method: blueprint.method || 'GET',
-          headers: blueprint.headers || {},
-          body: blueprint.method && blueprint.method !== 'GET' ? blueprint.body : undefined,
-        })) as { ok?: boolean; status?: number; text?: string; error?: string } | undefined
+        const rep = await sendTabMessageSafe<{ ok?: boolean; status?: number; text?: string; error?: string }>(
+          liveTab.id,
+          {
+            type: 'SENTINEL_API_REPLAY_FETCH',
+            url: blueprint.url,
+            method: blueprint.method || 'GET',
+            headers: blueprint.headers || {},
+            body: blueprint.method && blueprint.method !== 'GET' ? blueprint.body : undefined,
+          },
+          { timeoutMs: 12_000, retryInject: true },
+        )
         if (rep && (rep.status || 0) > 0) {
           const evalRes = await evaluateXhrPayload(
             rule,
@@ -982,13 +1044,16 @@ async function runXhrRulePatrol(
           if (evalRes.handled && evalRes.result) {
             return evalRes.result
           }
+        } else if (rep?.error) {
+          lastAttemptError = rep.error
         }
-      } catch {
+      } catch (err) {
+        lastAttemptError = err instanceof Error ? err.message : String(err)
         // Fall through to service worker fetch / page reload
       }
     }
 
-    // 2b. Service Worker credentialed replay (works even when the OA tab is closed!)
+    // 2b. Service Worker credentialed replay with hard 12s timeout (prevents LAN/VPN blackhole hangs!)
     try {
       const method = (blueprint.method || 'GET').toUpperCase()
       const init: RequestInit = {
@@ -1000,7 +1065,7 @@ async function runXhrRulePatrol(
       if (method !== 'GET' && method !== 'HEAD' && blueprint.body !== undefined) {
         init.body = blueprint.body
       }
-      const resp = await fetch(blueprint.url, init)
+      const resp = await fetchWithTimeout(blueprint.url, init, 12_000)
       const bodyText = await resp.text()
       const evalRes = await evaluateXhrPayload(
         rule,
@@ -1015,7 +1080,9 @@ async function runXhrRulePatrol(
       if (evalRes.handled && evalRes.result) {
         return evalRes.result
       }
-    } catch {
+      lastAttemptError = `接口返回非 JSON 内容（HTTP ${resp.status}），登录态可能已失效`
+    } catch (err) {
+      lastAttemptError = err instanceof Error ? err.message : String(err)
       // Fall through to live/background tab capture
     }
   }
@@ -1029,11 +1096,15 @@ async function runXhrRulePatrol(
 
   if (targetMatchesApi && rule.patrolMode !== 'background_tab') {
     try {
-      const resp = await fetch(targetUrl, {
-        method: 'GET',
-        credentials: 'include',
-        redirect: 'follow',
-      })
+      const resp = await fetchWithTimeout(
+        targetUrl,
+        {
+          method: 'GET',
+          credentials: 'include',
+          redirect: 'follow',
+        },
+        12_000,
+      )
       const bodyText = await resp.text()
       const evalRes = await evaluateXhrPayload(
         rule,
@@ -1048,7 +1119,8 @@ async function runXhrRulePatrol(
       if (evalRes.handled && evalRes.result) {
         return evalRes.result
       }
-    } catch {
+    } catch (err) {
+      lastAttemptError = err instanceof Error ? err.message : String(err)
       // Fall through to SPA tab capture
     }
   }
@@ -1091,9 +1163,7 @@ async function runXhrRulePatrol(
         }
       }
       const errMsg = `已刷新页面但 16 秒内未捕获到匹配「${rule.xhrUrlPattern || '接口'}」的 JSON 响应`
-      const latestStates = await getRuleStates()
-      await updateRuleState(rule.id, {
-        ...(latestStates[rule.id] || { triggerCount: 0 }),
+      await patchRuleState(rule.id, {
         lastCheckedAt: Date.now(),
         lastStatus: 'error',
         lastError: errMsg,
@@ -1102,9 +1172,7 @@ async function runXhrRulePatrol(
     } catch (err) {
       waiter.cancel()
       const errMsg = err instanceof Error ? err.message : String(err)
-      const latestStates = await getRuleStates()
-      await updateRuleState(rule.id, {
-        ...(latestStates[rule.id] || { triggerCount: 0 }),
+      await patchRuleState(rule.id, {
         lastCheckedAt: Date.now(),
         lastStatus: 'error',
         lastError: errMsg,
@@ -1114,9 +1182,17 @@ async function runXhrRulePatrol(
   }
 
   if (!targetUrl || !/^https?:\/\//i.test(targetUrl)) {
+    const skipMsg = lastAttemptError
+      ? `后台接口回放失败（${lastAttemptError}），且未打开匹配网页或填写目标 URL`
+      : '未打开匹配网页且未填写巡检目标 URL（打开目标页触发一次接口后即可自动录制回放）'
+    await patchRuleState(rule.id, {
+      lastCheckedAt: Date.now(),
+      lastStatus: lastAttemptError ? 'error' : 'skipped',
+      lastError: skipMsg,
+    })
     return {
-      status: 'skipped',
-      summary: '未打开匹配网页且未填写巡检目标 URL（打开目标页触发一次接口后即可自动录制回放）',
+      status: lastAttemptError ? 'error' : 'skipped',
+      summary: skipMsg,
       triggered: false,
     }
   }
@@ -1155,10 +1231,10 @@ async function runXhrRulePatrol(
         )
       }
     }
-    const errMsg = `后台静默打开目标页 18 秒内未捕获到匹配「${rule.xhrUrlPattern || '接口'}」的 JSON 响应`
-    const latestStates = await getRuleStates()
-    await updateRuleState(rule.id, {
-      ...(latestStates[rule.id] || { triggerCount: 0 }),
+    const errMsg = lastAttemptError
+      ? `接口回放失败（${lastAttemptError}），后台打开目标页 18 秒内也未捕获到 JSON 响应`
+      : `后台静默打开目标页 18 秒内未捕获到匹配「${rule.xhrUrlPattern || '接口'}」的 JSON 响应`
+    await patchRuleState(rule.id, {
       lastCheckedAt: Date.now(),
       lastStatus: 'error',
       lastError: errMsg,
@@ -1167,9 +1243,7 @@ async function runXhrRulePatrol(
   } catch (err) {
     waiter.cancel()
     const errMsg = err instanceof Error ? err.message : String(err)
-    const latestStates = await getRuleStates()
-    await updateRuleState(rule.id, {
-      ...(latestStates[rule.id] || { triggerCount: 0 }),
+    await patchRuleState(rule.id, {
       lastCheckedAt: Date.now(),
       lastStatus: 'error',
       lastError: errMsg,
@@ -1219,10 +1293,14 @@ async function runSingleRulePatrol(
         }
       }
 
-      const resp = (await chrome.tabs.sendMessage(liveTab.id, {
-        type: 'SENTINEL_EXTRACT_RULE',
-        rule,
-      })) as { ok?: boolean; snapshot?: CapturedSnapshot } | undefined
+      const resp = await sendTabMessageSafe<{ ok?: boolean; snapshot?: CapturedSnapshot }>(
+        liveTab.id,
+        {
+          type: 'SENTINEL_EXTRACT_RULE',
+          rule,
+        },
+        { timeoutMs: 8000, retryInject: true },
+      )
       if (resp?.ok && resp.snapshot) {
         return await processSnapshot(resp.snapshot, liveTab, forceRun)
       }
@@ -1233,18 +1311,28 @@ async function runSingleRulePatrol(
 
   const targetUrl = (rule.targetUrl || '').trim()
   if (!targetUrl || !/^https?:\/\//i.test(targetUrl)) {
-    return { status: 'skipped', summary: '未配置后台巡检目标 URL（请打开目标页或填写完整 URL）', triggered: false }
+    const skipMsg = '未配置后台巡检目标 URL（请打开目标页或填写完整 URL）'
+    await patchRuleState(rule.id, {
+      lastCheckedAt: Date.now(),
+      lastStatus: 'skipped',
+      lastError: skipMsg,
+    })
+    return { status: 'skipped', summary: skipMsg, triggered: false }
   }
 
   // 2. Fast credentialed Fetch patrol (great for server-rendered HTML OAs!)
   const useFetch = rule.patrolMode === 'fetch'
   if (useFetch) {
     try {
-      const resp = await fetch(targetUrl, {
-        method: 'GET',
-        credentials: 'include',
-        redirect: 'follow',
-      })
+      const resp = await fetchWithTimeout(
+        targetUrl,
+        {
+          method: 'GET',
+          credentials: 'include',
+          redirect: 'follow',
+        },
+        12_000,
+      )
       if (resp.status === 401 || resp.status === 403) {
         return await processSnapshot(
           {
@@ -1335,14 +1423,13 @@ async function runSingleRulePatrol(
         forceRun,
       )
     } catch (err) {
-      const states = await getRuleStates()
-      await updateRuleState(rule.id, {
-        ...(states[rule.id] || { triggerCount: 0 }),
+      const errMsg = err instanceof Error ? err.message : String(err)
+      await patchRuleState(rule.id, {
         lastCheckedAt: Date.now(),
         lastStatus: 'error',
-        lastError: err instanceof Error ? err.message : String(err),
+        lastError: errMsg,
       })
-      return { status: 'error', summary: err instanceof Error ? err.message : String(err), triggered: false }
+      return { status: 'error', summary: errMsg, triggered: false }
     }
   }
 
@@ -1381,24 +1468,45 @@ async function runSingleRulePatrol(
       }
     }
 
-    const resp = (await chrome.tabs.sendMessage(tempTabId, {
-      type: 'SENTINEL_EXTRACT_RULE',
-      rule,
-    })) as { ok?: boolean; snapshot?: CapturedSnapshot } | undefined
+    let resp = await sendTabMessageSafe<{ ok?: boolean; snapshot?: CapturedSnapshot }>(
+      tempTabId,
+      {
+        type: 'SENTINEL_EXTRACT_RULE',
+        rule,
+      },
+      { timeoutMs: 8000, retryInject: true },
+    )
+    // Give slower SPA dashboards one extra 2.5s hydration window when first pass matched 0 elements
+    if (!resp?.ok || !resp.snapshot || resp.snapshot.matchedCount === 0) {
+      await new Promise((r) => setTimeout(r, 2500))
+      resp = await sendTabMessageSafe<{ ok?: boolean; snapshot?: CapturedSnapshot }>(
+        tempTabId,
+        {
+          type: 'SENTINEL_EXTRACT_RULE',
+          rule,
+        },
+        { timeoutMs: 8000, retryInject: true },
+      )
+    }
 
-    if (resp?.ok && resp.snapshot) {
+    if (resp?.ok && resp.snapshot && resp.snapshot.matchedCount > 0) {
       return await processSnapshot(resp.snapshot, undefined, forceRun)
     }
-    return { status: 'empty', summary: '后台标签页未匹配到目标选择器', triggered: false }
-  } catch (err) {
-    const states = await getRuleStates()
-    await updateRuleState(rule.id, {
-      ...(states[rule.id] || { triggerCount: 0 }),
+    const emptyMsg = '后台巡检页未匹配到目标选择器（页面可能需重新登录、正在加载或结构已变更）'
+    await patchRuleState(rule.id, {
       lastCheckedAt: Date.now(),
       lastStatus: 'error',
-      lastError: err instanceof Error ? err.message : String(err),
+      lastError: emptyMsg,
     })
-    return { status: 'error', summary: err instanceof Error ? err.message : String(err), triggered: false }
+    return { status: 'empty', summary: emptyMsg, triggered: false }
+  } catch (err) {
+    const errMsg = err instanceof Error ? err.message : String(err)
+    await patchRuleState(rule.id, {
+      lastCheckedAt: Date.now(),
+      lastStatus: 'error',
+      lastError: errMsg,
+    })
+    return { status: 'error', summary: errMsg, triggered: false }
   } finally {
     if (tempTabId !== undefined) {
       await chrome.tabs.remove(tempTabId).catch(() => {})
@@ -1406,10 +1514,39 @@ async function runSingleRulePatrol(
   }
 }
 
-chrome.alarms.onAlarm.addListener((alarm) => {
-  if (alarm.name !== PATROL_ALARM_NAME) return
-  void (async () => {
+let patrolCycleInFlight = false
+let lastWatchdogCheckAt = 0
+
+async function runPatrolCycle(
+  source: 'alarm' | 'watchdog' | 'manual' | 'startup',
+  options?: { forceAll?: boolean; ignoreQuietHours?: boolean },
+): Promise<{ checkedRules: number; skippedQuietRules: number; errorRules: number }> {
+  const now = Date.now()
+  if (patrolCycleInFlight) {
+    return { checkedRules: 0, skippedQuietRules: 0, errorRules: 0 }
+  }
+  const prevHealth = await getPatrolHealth().catch((): PatrolHealth => ({}))
+  if (!options?.forceAll && isPatrolLockActive(prevHealth.inProgressSince, now)) {
+    return { checkedRules: 0, skippedQuietRules: 0, errorRules: 0 }
+  }
+
+  patrolCycleInFlight = true
+  let checkedRules = 0
+  let skippedQuietRules = 0
+  let errorRules = 0
+  let lastErrorMessage = ''
+
+  try {
+    const nextAlarmAt = await ensurePatrolAlarm(source === 'manual')
+    await patchPatrolHealth({
+      lastTickAt: now,
+      lastTriggerSource: source,
+      inProgressSince: now,
+      ...(nextAlarmAt ? { nextAlarmAt } : {}),
+    })
+
     void ensureRemoteCommandPoller()
+
     const [rules, states, settings, openTabs, focusedWin] = await Promise.all([
       getRules(),
       getRuleStates(),
@@ -1417,8 +1554,8 @@ chrome.alarms.onAlarm.addListener((alarm) => {
       chrome.tabs.query({}),
       chrome.windows.getLastFocused().catch(() => null),
     ])
-    const now = Date.now()
     const nowDate = new Date(now)
+    const quietActive = !options?.ignoreQuietHours && isWithinQuietHours(nowDate, settings)
 
     // Keep all watched tabs protected from Chrome/Edge Memory Saver auto-discarding
     await protectWatchedTabsFromDiscard(rules, openTabs)
@@ -1429,10 +1566,10 @@ chrome.alarms.onAlarm.addListener((alarm) => {
     const reloadPromises: Array<Promise<void>> = []
     for (const rule of rules) {
       if (!rule.enabled || !rule.autoRefreshEnabled) continue
-      if (rule.respectQuietHours && isWithinQuietHours(nowDate, settings)) continue
+      if (rule.respectQuietHours && quietActive) continue
       const refreshMs = Math.max(1, rule.autoRefreshIntervalMin || 10) * 60 * 1000
       const lastRefreshed = states[rule.id]?.lastRefreshedAt || 0
-      if (now - lastRefreshed < refreshMs - 10_000) continue
+      if (!options?.forceAll && now - lastRefreshed < refreshMs - 10_000) continue
 
       const matchingTabs = findMatchingOpenTabs(rule, openTabs)
       if (matchingTabs.length === 0) continue
@@ -1442,6 +1579,7 @@ chrome.alarms.onAlarm.addListener((alarm) => {
       for (const tab of matchingTabs) {
         if (tab.id === undefined) continue
         if (
+          !options?.forceAll &&
           rule.autoRefreshSkipActiveTab &&
           tab.active &&
           focusedWin?.focused &&
@@ -1470,15 +1608,18 @@ chrome.alarms.onAlarm.addListener((alarm) => {
       await new Promise((r) => setTimeout(r, 3000))
     }
 
-    // Proactively extract DOM/list snapshots for refreshed rules that don't have scheduleEnabled on,
-    // so background notifications fire reliably even if the page rendered before content.js observed mutations.
+    // Proactively extract DOM/list snapshots for refreshed rules that don't have scheduleEnabled on
     for (const { rule, tab } of refreshedNonScheduledRules) {
       if (tab.id === undefined) continue
       try {
-        const resp = (await chrome.tabs.sendMessage(tab.id, {
-          type: 'SENTINEL_EXTRACT_RULE',
-          rule,
-        })) as { ok?: boolean; snapshot?: CapturedSnapshot } | undefined
+        const resp = await sendTabMessageSafe<{ ok?: boolean; snapshot?: CapturedSnapshot }>(
+          tab.id,
+          {
+            type: 'SENTINEL_EXTRACT_RULE',
+            rule,
+          },
+          { timeoutMs: 8000, retryInject: true },
+        )
         if (resp?.ok && resp.snapshot && resp.snapshot.matchedCount > 0) {
           await processSnapshot(resp.snapshot, tab, false)
         }
@@ -1487,17 +1628,85 @@ chrome.alarms.onAlarm.addListener((alarm) => {
       }
     }
 
-    // Pass 2: Scheduled background patrol
+    // Pass 2: Scheduled background patrol (strictly isolated per rule with a hard 45s cap)
     const latestStates = reloadedTabIds.size > 0 ? await getRuleStates() : states
     for (const rule of rules) {
       if (!rule.enabled || !rule.scheduleEnabled) continue
-      if (rule.respectQuietHours && isWithinQuietHours(nowDate, settings)) continue
-      const intervalMs = Math.max(1, rule.scheduleIntervalMin || 5) * 60 * 1000
-      const lastChecked = latestStates[rule.id]?.lastCheckedAt || 0
-      if (Date.now() - lastChecked < intervalMs - 10_000) continue
-      await runSingleRulePatrol(rule, false)
+      if (rule.respectQuietHours && quietActive) {
+        skippedQuietRules++
+        continue
+      }
+      if (!options?.forceAll && !isRuleDueForPatrol(rule, latestStates[rule.id], Date.now())) {
+        continue
+      }
+      checkedRules++
+      try {
+        const res = await withTimeout(
+          runSingleRulePatrol(rule, Boolean(options?.forceAll)),
+          45_000,
+          `规则「${rule.name}」巡检`,
+        )
+        if (res.status === 'error' || res.status === 'empty') {
+          errorRules++
+          lastErrorMessage = `${rule.name}：${res.summary}`
+        }
+      } catch (err) {
+        errorRules++
+        const errMsg = err instanceof Error ? err.message : String(err)
+        lastErrorMessage = `${rule.name}：${errMsg}`
+        await patchRuleState(rule.id, {
+          lastCheckedAt: Date.now(),
+          lastStatus: 'error',
+          lastError: errMsg,
+        }).catch(() => {})
+      }
+    }
+
+    return { checkedRules, skippedQuietRules, errorRules }
+  } catch (err) {
+    lastErrorMessage = err instanceof Error ? err.message : String(err)
+    return { checkedRules, skippedQuietRules, errorRules }
+  } finally {
+    patrolCycleInFlight = false
+    const freshAlarm = await chrome.alarms.get(PATROL_ALARM_NAME).catch(() => undefined)
+    await patchPatrolHealth({
+      lastCompletedAt: Date.now(),
+      inProgressSince: undefined,
+      lastCheckedRules: checkedRules,
+      lastSkippedQuietRules: skippedQuietRules,
+      lastErrorRules: errorRules,
+      lastErrorMessage: lastErrorMessage || undefined,
+      ...(freshAlarm?.scheduledTime ? { nextAlarmAt: freshAlarm.scheduledTime } : {}),
+    }).catch(() => {})
+  }
+}
+
+function kickWatchdogIfStale() {
+  const now = Date.now()
+  if (now - lastWatchdogCheckAt < 30_000) return
+  lastWatchdogCheckAt = now
+  void (async () => {
+    const [rules, health] = await Promise.all([getRules(), getPatrolHealth()])
+    const hasActive = rules.some((r) => r.enabled && (r.scheduleEnabled || r.autoRefreshEnabled))
+    await ensurePatrolAlarm()
+    if (shouldTriggerWatchdogPatrol(health, Date.now(), hasActive)) {
+      await runPatrolCycle('watchdog')
     }
   })()
+}
+
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name !== PATROL_ALARM_NAME) return
+  void runPatrolCycle('alarm')
+})
+
+chrome.windows.onFocusChanged.addListener((windowId) => {
+  if (windowId === chrome.windows.WINDOW_ID_NONE) return
+  kickWatchdogIfStale()
+})
+
+chrome.tabs.onActivated.addListener(() => {
+  kickWatchdogIfStale()
 })
 
 // ============================================================================
@@ -2958,9 +3167,47 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message.type === 'SENTINEL_PING_REMOTE_BRIDGE') {
+    void ensurePatrolAlarm()
     void ensureRemoteCommandPoller()
     sendResponse({ ok: true })
     return false
+  }
+
+  if (message.type === 'SENTINEL_GET_PATROL_HEALTH') {
+    void (async () => {
+      try {
+        const nextAlarmAt = await ensurePatrolAlarm()
+        const [health, settings, rules] = await Promise.all([getPatrolHealth(), getSettings(), getRules()])
+        const hasActive = rules.some((r) => r.enabled && (r.scheduleEnabled || r.autoRefreshEnabled))
+        if (shouldTriggerWatchdogPatrol(health, Date.now(), hasActive)) {
+          void runPatrolCycle('watchdog')
+        }
+        sendResponse({
+          ok: true,
+          health: { ...health, ...(nextAlarmAt ? { nextAlarmAt } : {}) },
+          quietReason: getQuietHoursReason(new Date(), settings),
+        })
+      } catch (err) {
+        sendResponse({ ok: false, error: err instanceof Error ? err.message : String(err) })
+      }
+    })()
+    return true
+  }
+
+  if (message.type === 'SENTINEL_RUN_PATROL_NOW') {
+    void (async () => {
+      try {
+        const summary = await runPatrolCycle('manual', {
+          forceAll: Boolean(message.forceAll),
+          ignoreQuietHours: Boolean(message.ignoreQuietHours),
+        })
+        const health = await getPatrolHealth()
+        sendResponse({ ok: true, summary, health })
+      } catch (err) {
+        sendResponse({ ok: false, error: err instanceof Error ? err.message : String(err) })
+      }
+    })()
+    return true
   }
 
   if (message.type === 'SENTINEL_DELIVER_SCRAPE') {

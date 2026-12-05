@@ -197,15 +197,18 @@ function d(e) {
 function f(e, t) {
 	if (t.workdaysOnly) {
 		let t = e.getDay();
-		if (t === 0 || t === 6) return !0;
+		if (t === 0 || t === 6) return "已开启「仅工作日巡检」，周末自动暂停";
 	}
-	if (!t.quietHoursEnabled) return !1;
+	if (!t.quietHoursEnabled) return null;
 	let n = d(t.quietStart), r = d(t.quietEnd);
-	if (n === null || r === null || n === r) return !1;
+	if (n === null || r === null || n === r) return null;
 	let i = e.getHours() * 60 + e.getMinutes();
-	return n < r ? i >= n && i < r : i >= n || i < r;
+	return (n < r ? i >= n && i < r : i >= n || i < r) ? `夜间免打扰时段（${t.quietStart}–${t.quietEnd}）暂停巡检` : null;
 }
-function p(e, t, n, r, i) {
+function p(e, t) {
+	return f(e, t) !== null;
+}
+function m(e, t, n, r, i) {
 	let a = (i || "login,signin,sso,cas/login,oauth,authorize,auth/login,passport").split(",").map((e) => e.trim().toLowerCase()).filter(Boolean), o = (e || "").toLowerCase(), s = (t || "").toLowerCase();
 	if (s && o && s !== o) {
 		for (let e of a) if (!o.includes(e) && s.includes(e)) return `页面重定向至登录地址（匹配 ${e}）`;
@@ -215,37 +218,37 @@ function p(e, t, n, r, i) {
 	let l = (r || "").toLowerCase();
 	return l.includes("type=\"password\"") && (l.includes("登录") || l.includes("sign in") || l.includes("sso")) ? "页面出现密码登录表单，当前登录态可能已过期" : null;
 }
-function m(e) {
+function h(e) {
 	let t = 2166136261;
 	for (let n = 0; n < e.length; n++) t ^= e.charCodeAt(n), t = Math.imul(t, 16777619);
 	return (t >>> 0).toString(16).padStart(8, "0");
 }
-function h(e) {
+function g(e) {
 	return (e || "").replace(/-?\d+(?:[.,]\d+)?/g, "#").replace(/\s+/g, " ").trim();
 }
-function g(e, t) {
+function _(e, t) {
 	let n = o(e);
 	if (n === null) return !1;
-	let r = h(e);
+	let r = g(e);
 	if (!r.includes("#")) return !1;
 	for (let e of t) {
-		if (h(e) !== r) continue;
+		if (g(e) !== r) continue;
 		let t = o(e);
 		if (t !== null && n <= t) return !0;
 	}
 	return !1;
 }
-function _(e) {
+function v(e) {
 	let t = (e || "").trim().toLowerCase();
 	return !t || /^(加载中|正在加载|loading|please wait|刷新中)[.。…]*$/i.test(t);
 }
-function v(e) {
+function y(e) {
 	let t = (e || "").trimStart().slice(0, 128).toLowerCase();
 	return t.startsWith("<!doctype") || t.startsWith("<html") || t.startsWith("<head") || t.startsWith("<body") || t.startsWith("<script") || t.startsWith("<?xml");
 }
-function y(e, t, n, r = Date.now()) {
-	let i = t || { triggerCount: 0 }, a = (n.text || "").trim(), s = n.items && n.items.length > 0 ? n.items : a ? a.split(/\r?\n/) : [], c = Array.from(new Set(s.map((e) => e.trim()).filter(Boolean))), l = o(a), u = m(e.captureMode === "list" || c.length > 1 ? c.join("\n") : a), d = i.lastCheckedAt === void 0 && i.lastFingerprint === void 0;
-	if (!d && (c.length === 0 || _(a)) && (i.lastNonEmptyItems?.length || 0) > 0) {
+function b(e, t, n, r = Date.now()) {
+	let i = t || { triggerCount: 0 }, a = (n.text || "").trim(), s = n.items && n.items.length > 0 ? n.items : a ? a.split(/\r?\n/) : [], c = Array.from(new Set(s.map((e) => e.trim()).filter(Boolean))), l = o(a), u = h(e.captureMode === "list" || c.length > 1 ? c.join("\n") : a), d = i.lastCheckedAt === void 0 && i.lastFingerprint === void 0;
+	if (!d && (c.length === 0 || v(a)) && (i.lastNonEmptyItems?.length || 0) > 0) {
 		let e = i.emptySinceAt || r;
 		if (r - e < 15e3) return {
 			shouldTrigger: !1,
@@ -291,7 +294,7 @@ function y(e, t, n, r = Date.now()) {
 		fingerprint: u,
 		nextState: p
 	};
-	let h = new Set(f), v = new Set(c), y = c.filter((e) => !h.has(e)), b = f.filter((e) => !v.has(e)), x = y.filter((e) => !g(e, b)), S = i.lastNumber ?? null, C = S !== null && l !== null ? Number((l - S).toFixed(4)) : void 0, w = {
+	let m = new Set(f), g = new Set(c), y = c.filter((e) => !m.has(e)), b = f.filter((e) => !g.has(e)), x = y.filter((e) => !_(e, b)), S = i.lastNumber ?? null, C = S !== null && l !== null ? Number((l - S).toFixed(4)) : void 0, w = {
 		before: i.lastText || "",
 		after: a,
 		added_items: x.length > 0 ? x : void 0,
@@ -346,8 +349,8 @@ function y(e, t, n, r = Date.now()) {
 		fingerprint: u,
 		nextState: p
 	};
-	let O = Math.max(0, (e.cooldownSec || 0) * 1e3);
-	return O > 0 && i.lastTriggeredAt && r - i.lastTriggeredAt < O && i.lastFingerprint === u ? {
+	let ee = Math.max(0, (e.cooldownSec || 0) * 1e3);
+	return ee > 0 && i.lastTriggeredAt && r - i.lastTriggeredAt < ee && i.lastFingerprint === u ? {
 		shouldTrigger: !1,
 		isBaseline: !1,
 		reason: "冷却期内跳过重复告警",
@@ -368,21 +371,21 @@ function y(e, t, n, r = Date.now()) {
 		}
 	};
 }
-function b(e, t) {
+function x(e, t) {
 	return (e || "").replace(/\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}/g, (e, n) => t[n] ?? "");
 }
 // extensions/web-sentinel/src/shared/client.ts
-function x(e) {
+function S(e) {
 	return (e || "").trim().replace(/\/+$/, "");
 }
-function S(e) {
+function C(e) {
 	return {
 		"Content-Type": "application/json",
 		Authorization: `Bearer ${(e || "").trim()}`,
 		"X-Web-Sentinel-Token": (e || "").trim()
 	};
 }
-async function C(e) {
+async function w(e) {
 	let t = await e.text(), n = null;
 	if (t) try {
 		n = JSON.parse(t);
@@ -395,16 +398,16 @@ async function C(e) {
 	}
 	return n;
 }
-async function w(e, t) {
-	let n = x(e.serverUrl);
+async function T(e, t) {
+	let n = S(e.serverUrl);
 	if (!n || !e.pairingToken.trim()) throw Error("未配置星序连接（请在「连接与设置」填入服务地址与配对 Token）");
-	return C(await fetch(`${n}/api/v1/web-sentinel/bridge/events`, {
+	return w(await fetch(`${n}/api/v1/web-sentinel/bridge/events`, {
 		method: "POST",
-		headers: S(e.pairingToken),
+		headers: C(e.pairingToken),
 		body: JSON.stringify(t)
 	}));
 }
-async function T(e, t) {
+async function E(e, t) {
 	let n = (e.url || "").trim();
 	if (!n) throw Error("Webhook URL 为空");
 	let r = { "Content-Type": "application/json" };
@@ -416,7 +419,7 @@ async function T(e, t) {
 	}
 	let i = {};
 	for (let [e, n] of Object.entries(t)) i[e] = JSON.stringify(n).slice(1, -1);
-	let a = e.bodyTemplate?.trim() ? b(e.bodyTemplate, i) : JSON.stringify(t), o = await fetch(n, {
+	let a = e.bodyTemplate?.trim() ? x(e.bodyTemplate, i) : JSON.stringify(t), o = await fetch(n, {
 		method: e.method === "PUT" ? "PUT" : "POST",
 		headers: r,
 		body: a
@@ -427,12 +430,12 @@ async function T(e, t) {
 		detail: `HTTP ${o.status}`
 	};
 }
-async function E(e, t) {
-	let n = x(e.serverUrl);
+async function D(e, t) {
+	let n = S(e.serverUrl);
 	if (!n || !e.pairingToken.trim()) throw Error("请先在「设置」连接星序后再使用 AI 一句话配置");
-	let r = await C(await fetch(`${n}/api/v1/web-sentinel/bridge/ai/plan`, {
+	let r = await w(await fetch(`${n}/api/v1/web-sentinel/bridge/ai/plan`, {
 		method: "POST",
-		headers: S(e.pairingToken),
+		headers: C(e.pairingToken),
 		body: JSON.stringify({
 			goal: t.goal,
 			intent: t.mode === "monitor" ? "watch" : "scrape",
@@ -470,12 +473,12 @@ async function E(e, t) {
 	}));
 	return !r.task_name && r.name && (r.task_name = r.name), r;
 }
-async function D(e, t) {
-	let n = x(e.serverUrl);
+async function ee(e, t) {
+	let n = S(e.serverUrl);
 	if (!n || !e.pairingToken.trim()) throw Error("未配置星序连接");
-	let r = await C(await fetch(`${n}/api/v1/web-sentinel/bridge/ai/heal`, {
+	let r = await w(await fetch(`${n}/api/v1/web-sentinel/bridge/ai/heal`, {
 		method: "POST",
-		headers: S(e.pairingToken),
+		headers: C(e.pairingToken),
 		body: JSON.stringify({
 			page_url: t.pageUrl,
 			page_title: t.pageTitle,
@@ -493,12 +496,12 @@ async function D(e, t) {
 	}));
 	return !r.healed_selector && r.new_selector && (r.healed_selector = r.new_selector), r;
 }
-async function O(e, t) {
-	let n = x(e.serverUrl);
+async function te(e, t) {
+	let n = S(e.serverUrl);
 	if (!n || !e.pairingToken.trim()) throw Error("请先在「设置」连接星序后再使用 AI 清洗拆列");
-	let r = await C(await fetch(`${n}/api/v1/web-sentinel/bridge/ai/clean`, {
+	let r = await w(await fetch(`${n}/api/v1/web-sentinel/bridge/ai/clean`, {
 		method: "POST",
-		headers: S(e.pairingToken),
+		headers: C(e.pairingToken),
 		body: JSON.stringify({
 			columns: t.columns,
 			rows: t.rows,
@@ -507,12 +510,12 @@ async function O(e, t) {
 	}));
 	return !r.summary && r.explanation && (r.summary = r.explanation), r;
 }
-async function ee(e, t) {
-	let n = x(e.serverUrl);
+async function ne(e, t) {
+	let n = S(e.serverUrl);
 	if (!n || !e.pairingToken.trim()) throw Error("请先在「设置」连接星序");
-	return C(await fetch(`${n}/api/v1/web-sentinel/bridge/series/ingest`, {
+	return w(await fetch(`${n}/api/v1/web-sentinel/bridge/series/ingest`, {
 		method: "POST",
-		headers: S(e.pairingToken),
+		headers: C(e.pairingToken),
 		body: JSON.stringify({
 			source_rule: t.sourceRule || "",
 			page_url: t.pageUrl,
@@ -520,30 +523,75 @@ async function ee(e, t) {
 		})
 	}));
 }
-async function te(e, t, n = 0) {
-	let r = x(e.serverUrl);
+async function re(e, t, n = 0) {
+	let r = S(e.serverUrl);
 	return !r || !e.pairingToken.trim() ? {
 		ok: !1,
 		commands: []
-	} : C(await fetch(`${r}/api/v1/web-sentinel/bridge/commands/poll`, {
+	} : w(await fetch(`${r}/api/v1/web-sentinel/bridge/commands/poll`, {
 		method: "POST",
-		headers: S(e.pairingToken),
+		headers: C(e.pairingToken),
 		body: JSON.stringify({
 			tabs: t,
 			wait_sec: n
 		})
 	}));
 }
-async function k(e, t, n) {
-	let r = x(e.serverUrl);
+async function O(e, t, n) {
+	let r = S(e.serverUrl);
 	r && e.pairingToken.trim() && await fetch(`${r}/api/v1/web-sentinel/bridge/commands/${encodeURIComponent(t)}/result`, {
 		method: "POST",
-		headers: S(e.pairingToken),
+		headers: C(e.pairingToken),
 		body: JSON.stringify(n)
 	});
 }
+function ie(e, t = Date.now(), n = 1) {
+	if (!e || e.periodInMinutes !== n) return !0;
+	let r = typeof e.scheduledTime == "number" ? e.scheduledTime : 0;
+	return r <= 0 || r < t - 12e4;
+}
+function ae(e, t, n = Date.now()) {
+	if (!e.enabled || !e.scheduleEnabled) return !1;
+	let r = Math.max(1, e.scheduleIntervalMin || 5) * 60 * 1e3;
+	return n - (t?.lastCheckedAt || 0) >= r - 1e4;
+}
+function oe(e, t = Date.now(), n = 9e4) {
+	if (!e || e <= 0) return !1;
+	let r = t - e;
+	return r >= 0 && r < n;
+}
+function se(e, t, n) {
+	if (!n || oe(e?.inProgressSince, t)) return !1;
+	let r = e?.lastTickAt || 0;
+	return !r || t - r >= 9e4;
+}
+async function ce(e, t, n) {
+	let r;
+	try {
+		return await Promise.race([e, new Promise((e, i) => {
+			r = setTimeout(() => {
+				i(/* @__PURE__ */ Error(`${n}超时（>${Math.round(t / 1e3)}s）`));
+			}, t);
+		})]);
+	} finally {
+		r !== void 0 && clearTimeout(r);
+	}
+}
+async function le(e, t = {}, n = 12e3) {
+	let r = new AbortController(), i = setTimeout(() => r.abort(), n);
+	try {
+		return await fetch(e, {
+			...t,
+			signal: r.signal
+		});
+	} catch (e) {
+		throw r.signal.aborted || e instanceof DOMException && e.name === "AbortError" ? Error(`请求超时（>${Math.round(n / 1e3)}s）：目标地址不可达或响应过慢`) : e;
+	} finally {
+		clearTimeout(i);
+	}
+}
 // extensions/web-sentinel/src/shared/scrape.ts
-function ne(e) {
+function ue(e) {
 	let t = (/* @__PURE__ */ new Date()).toISOString();
 	return {
 		id: `scrape_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
@@ -575,16 +623,16 @@ function ne(e) {
 		...e
 	};
 }
-function re(e) {
+function de(e) {
 	return Object.keys(e).sort().map((t) => `${t}=${(e[t] || "").trim()}`).join("");
 }
-function ie(e, t, n, r) {
-	let i = Math.max(1, r || 500), a = [...e], o = n ? new Set(e.map(re)) : null, s = 0;
+function fe(e, t, n, r) {
+	let i = Math.max(1, r || 500), a = [...e], o = n ? new Set(e.map(de)) : null, s = 0;
 	for (let e of t) {
 		if (a.length >= i) break;
 		if (Object.values(e).some((e) => String(e || "").trim() !== "")) {
 			if (o) {
-				let t = re(e);
+				let t = de(e);
 				if (o.has(t)) continue;
 				o.add(t);
 			}
@@ -596,7 +644,7 @@ function ie(e, t, n, r) {
 		addedCount: s
 	};
 }
-function ae(e, t) {
+function pe(e, t) {
 	let n = [], r = /* @__PURE__ */ new Set();
 	for (let e of t || []) {
 		let t = e.name.trim();
@@ -605,39 +653,39 @@ function ae(e, t) {
 	for (let t of e) for (let e of Object.keys(t)) r.has(e) || (r.add(e), n.push(e));
 	return n;
 }
-function oe(e, t) {
+function me(e, t) {
 	return !t || t.length === 0 ? e : e.map((e) => {
 		let n = {};
 		for (let [r, i] of Object.entries(e)) n[r] = s(String(i ?? ""), t);
 		return n;
 	});
 }
-function se(e) {
+function he(e) {
 	return String(e ?? "").replace(/\|/g, "\\|").replace(/\r?\n/g, " ").trim();
 }
-function ce(e, t, n = 50) {
+function ge(e, t, n = 50) {
 	if (e.length === 0 || t.length === 0) return "（无数据）";
 	let r = e.slice(0, n), i = [
-		`| # | ${t.map(se).join(" | ")} |`,
+		`| # | ${t.map(he).join(" | ")} |`,
 		`| --- | ${t.map(() => "---").join(" | ")} |`,
-		...r.map((e, n) => `| ${n + 1} | ${t.map((t) => se(e[t] || "")).join(" | ")} |`)
+		...r.map((e, n) => `| ${n + 1} | ${t.map((t) => he(e[t] || "")).join(" | ")} |`)
 	];
 	return e.length > r.length && i.push(`\n> 仅内联展示前 ${r.length} 条，完整 ${e.length} 条记录已作为数据附件一并附上。`), i.join("\n");
 }
-function le(e) {
+function _e(e) {
 	let t = String(e ?? "");
 	return /[",\r\n]/.test(t) ? `"${t.replace(/"/g, "\"\"")}"` : t;
 }
-function ue(e, t) {
-	return t.length === 0 ? "" : "﻿" + [t.map(le).join(","), ...e.map((e) => t.map((t) => le(e[t] || "")).join(","))].join("\r\n");
+function ve(e, t) {
+	return t.length === 0 ? "" : "﻿" + [t.map(_e).join(","), ...e.map((e) => t.map((t) => _e(e[t] || "")).join(","))].join("\r\n");
 }
-function A(e) {
+function ye(e) {
 	return JSON.stringify(e, null, 2);
 }
-function de(e, t) {
+function be(e, t) {
 	let n = e.deliverFormat || "markdown", r = n === "json" ? 25 : 40, i = "", a = "", o = "application/json", s = "", c = (e.name || "scrape").replace(/[^a-zA-Z0-9\u4e00-\u9fa5_-]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 32) || "scrape";
-	return n === "csv" ? (a = `${c}_${t.rows.length}rows.csv`, o = "text/csv", s = ue(t.rows, t.columns), i = ce(t.rows, t.columns, r)) : n === "json" ? (a = `${c}_${t.rows.length}rows.json`, o = "application/json", s = A(t.rows), i = t.rows.length <= r ? `\`\`\`json\n${s}\n\`\`\`` : `\`\`\`json\n${A(t.rows.slice(0, r))}\n\`\`\`\n> 仅内联展示前 ${r} 条，完整 ${t.rows.length} 条记录已作为 JSON 附件附上。`) : (a = `${c}_${t.rows.length}rows.json`, o = "application/json", s = A(t.rows), i = ce(t.rows, t.columns, r)), {
-		prompt: b(e.promptTemplate, {
+	return n === "csv" ? (a = `${c}_${t.rows.length}rows.csv`, o = "text/csv", s = ve(t.rows, t.columns), i = ge(t.rows, t.columns, r)) : n === "json" ? (a = `${c}_${t.rows.length}rows.json`, o = "application/json", s = ye(t.rows), i = t.rows.length <= r ? `\`\`\`json\n${s}\n\`\`\`` : `\`\`\`json\n${ye(t.rows.slice(0, r))}\n\`\`\`\n> 仅内联展示前 ${r} 条，完整 ${t.rows.length} 条记录已作为 JSON 附件附上。`) : (a = `${c}_${t.rows.length}rows.json`, o = "application/json", s = ye(t.rows), i = ge(t.rows, t.columns, r)), {
+		prompt: x(e.promptTemplate, {
 			"task.name": e.name,
 			"page.title": t.pageTitle || t.pageUrl,
 			"page.url": t.pageUrl,
@@ -653,65 +701,65 @@ function de(e, t) {
 	};
 }
 // extensions/web-sentinel/src/shared/idb.ts
-var j = "scrape_results", M = "scrape_checkpoints", fe = null;
-function pe() {
-	return typeof indexedDB > "u" ? Promise.reject(/* @__PURE__ */ Error("IndexedDB unavailable")) : (fe ||= new Promise((e, t) => {
+var k = "scrape_results", A = "scrape_checkpoints", xe = null;
+function Se() {
+	return typeof indexedDB > "u" ? Promise.reject(/* @__PURE__ */ Error("IndexedDB unavailable")) : (xe ||= new Promise((e, t) => {
 		let n = indexedDB.open("astrorder_web_sentinel_db", 1);
 		n.onupgradeneeded = () => {
 			let e = n.result;
-			e.objectStoreNames.contains(j) || e.createObjectStore(j), e.objectStoreNames.contains(M) || e.createObjectStore(M);
+			e.objectStoreNames.contains(k) || e.createObjectStore(k), e.objectStoreNames.contains(A) || e.createObjectStore(A);
 		}, n.onsuccess = () => e(n.result), n.onerror = () => {
-			fe = null, t(n.error || /* @__PURE__ */ Error("IndexedDB open failed"));
+			xe = null, t(n.error || /* @__PURE__ */ Error("IndexedDB open failed"));
 		};
-	}), fe);
+	}), xe);
 }
-async function me(e, t) {
-	let n = await pe();
+async function Ce(e, t) {
+	let n = await Se();
 	return new Promise((r, i) => {
 		let a = n.transaction(e, "readonly").objectStore(e).get(t);
 		a.onsuccess = () => r(a.result ?? null), a.onerror = () => i(a.error);
 	});
 }
-async function he(e, t, n) {
-	let r = await pe();
+async function we(e, t, n) {
+	let r = await Se();
 	return new Promise((i, a) => {
 		let o = r.transaction(e, "readwrite");
 		o.objectStore(e).put(n, t), o.oncomplete = () => i(), o.onerror = () => a(o.error);
 	});
 }
-async function ge(e, t) {
-	let n = await pe();
+async function Te(e, t) {
+	let n = await Se();
 	return new Promise((r, i) => {
 		let a = n.transaction(e, "readwrite");
 		a.objectStore(e).delete(t), a.oncomplete = () => r(), a.onerror = () => i(a.error);
 	});
 }
-async function _e(e) {
+async function Ee(e) {
 	try {
-		e ? await he(j, "last", e) : await ge(j, "last");
+		e ? await we(k, "last", e) : await Te(k, "last");
 	} catch {}
 }
-async function ve() {
+async function De() {
 	try {
-		return await me(j, "last");
+		return await Ce(k, "last");
 	} catch {
 		return null;
 	}
 }
-async function ye(e) {
+async function Oe(e) {
 	try {
-		e ? await he(M, "active", e) : await ge(M, "active");
+		e ? await we(A, "active", e) : await Te(A, "active");
 	} catch {}
 }
-async function be() {
+async function ke() {
 	try {
-		return await me(M, "active");
+		return await Ce(A, "active");
 	} catch {
 		return null;
 	}
 }
 // extensions/web-sentinel/src/shared/storage.ts
-var xe = "ws_settings_v1", Se = "ws_rules_v1", Ce = "ws_rule_states_v1", N = "ws_event_logs_v1", P = "ws_unread_badge_v1", F = "ws_scrape_tasks_v1", we = "ws_scrape_progress_v1", I = "ws_scrape_last_result_v1", Te = "ws_scrape_checkpoint_meta_v1", L = "ws_scrape_cancel_v1", Ee = {
+var Ae = "ws_settings_v1", je = "ws_rules_v1", j = "ws_rule_states_v1", Me = "ws_patrol_health_v1", M = "ws_event_logs_v1", N = "ws_unread_badge_v1", P = "ws_scrape_tasks_v1", Ne = "ws_scrape_progress_v1", F = "ws_scrape_last_result_v1", Pe = "ws_scrape_checkpoint_meta_v1", Fe = "ws_scrape_cancel_v1", Ie = {
 	serverUrl: "http://127.0.0.1:30001",
 	pairingToken: "",
 	quietHoursEnabled: !1,
@@ -724,68 +772,100 @@ var xe = "ws_settings_v1", Se = "ws_rules_v1", Ce = "ws_rule_states_v1", N = "ws
 	defaultClipBot: "",
 	defaultClipIMChannel: ""
 };
-async function R() {
-	let e = await chrome.storage.local.get(xe);
+async function I() {
+	let e = await chrome.storage.local.get(Ae);
 	return {
-		...Ee,
-		...e[xe] || {}
+		...Ie,
+		...e[Ae] || {}
 	};
 }
+async function L() {
+	let e = await chrome.storage.local.get(je);
+	return Array.isArray(e[je]) ? e[je] : [];
+}
+var R = Promise.resolve();
 async function z() {
-	let e = await chrome.storage.local.get(Se);
-	return Array.isArray(e[Se]) ? e[Se] : [];
+	return (await chrome.storage.local.get(j))[j] || {};
 }
-async function B() {
-	return (await chrome.storage.local.get(Ce))[Ce] || {};
+async function Le(e, t) {
+	let n = R.then(async () => {
+		let n = await z();
+		n[e] = t, await chrome.storage.local.set({ [j]: n });
+	});
+	return R = n.catch(() => {}), n;
 }
-async function V(e, t) {
-	let n = await B();
-	n[e] = t, await chrome.storage.local.set({ [Ce]: n });
+async function B(e, t) {
+	let n = {
+		triggerCount: 0,
+		...t
+	}, r = R.then(async () => {
+		let r = await z();
+		n = {
+			...r[e] || { triggerCount: 0 },
+			...t
+		}, r[e] = n, await chrome.storage.local.set({ [j]: r });
+	});
+	return R = r.catch(() => {}), await r, n;
 }
-async function De() {
+var Re = Promise.resolve();
+async function V() {
+	return (await chrome.storage.local.get(Me))[Me] || {};
+}
+async function ze(e) {
+	let t = {}, n = Re.then(async () => {
+		t = {
+			...await V(),
+			...e
+		};
+		for (let e of Object.keys(t)) t[e] === void 0 && delete t[e];
+		await chrome.storage.local.set({ [Me]: t });
+	});
+	return Re = n.catch(() => {}), await n, t;
+}
+async function Be() {
+	let e = await chrome.storage.local.get(M);
+	return Array.isArray(e[M]) ? e[M] : [];
+}
+async function Ve(e) {
+	let t = await Be();
+	t.unshift(e), t.length > 150 && (t.length = 150), await chrome.storage.local.set({ [M]: t });
+}
+async function He() {
 	let e = await chrome.storage.local.get(N);
-	return Array.isArray(e[N]) ? e[N] : [];
+	return typeof e[N] == "number" ? e[N] : 0;
 }
-async function H(e) {
-	let t = await De();
-	t.unshift(e), t.length > 150 && (t.length = 150), await chrome.storage.local.set({ [N]: t });
-}
-async function Oe() {
-	let e = await chrome.storage.local.get(P);
-	return typeof e[P] == "number" ? e[P] : 0;
-}
-async function ke(e) {
+async function Ue(e) {
 	let t = Math.max(0, Math.floor(e));
-	await chrome.storage.local.set({ [P]: t });
+	await chrome.storage.local.set({ [N]: t });
 	try {
 		await chrome.action.setBadgeText({ text: t > 0 ? t > 99 ? "99+" : String(t) : "" }), await chrome.action.setBadgeBackgroundColor({ color: "#E86228" });
 	} catch {}
 }
-async function Ae() {
-	let e = await chrome.storage.local.get(F);
-	return Array.isArray(e[F]) ? e[F] : [];
+async function We() {
+	let e = await chrome.storage.local.get(P);
+	return Array.isArray(e[P]) ? e[P] : [];
 }
-async function je(e) {
-	await chrome.storage.local.set({ [F]: e });
+async function Ge(e) {
+	await chrome.storage.local.set({ [P]: e });
 }
-async function Me(e) {
-	let t = await Ae(), n = t.findIndex((t) => t.id === e.id), r = {
+async function Ke(e) {
+	let t = await We(), n = t.findIndex((t) => t.id === e.id), r = {
 		...e,
 		updatedAt: (/* @__PURE__ */ new Date()).toISOString()
 	};
-	return n >= 0 ? t[n] = r : t.unshift(r), await je(t), t;
+	return n >= 0 ? t[n] = r : t.unshift(r), await Ge(t), t;
 }
-async function U(e) {
-	e === null ? await chrome.storage.local.remove(we) : await chrome.storage.local.set({ [we]: e });
+async function H(e) {
+	e === null ? await chrome.storage.local.remove(Ne) : await chrome.storage.local.set({ [Ne]: e });
 }
-async function Ne() {
-	let e = await ve();
+async function qe() {
+	let e = await De();
 	if (e) return e;
-	let t = (await chrome.storage.local.get(I))[I];
+	let t = (await chrome.storage.local.get(F))[F];
 	return !t || t.__idb ? null : t;
 }
-async function Pe(e) {
-	if (await _e(e), e === null) await chrome.storage.local.remove(I);
+async function Je(e) {
+	if (await Ee(e), e === null) await chrome.storage.local.remove(F);
 	else {
 		let t = {
 			__idb: !0,
@@ -793,39 +873,50 @@ async function Pe(e) {
 			rowCount: e.rows.length,
 			updatedAt: Date.now()
 		};
-		await chrome.storage.local.set({ [I]: t });
+		await chrome.storage.local.set({ [F]: t });
 	}
 }
-async function Fe() {
-	return be();
+async function Ye() {
+	return ke();
 }
-async function Ie(e) {
-	await ye(e), e ? await chrome.storage.local.set({ [Te]: {
+async function Xe(e) {
+	await Oe(e), e ? await chrome.storage.local.set({ [Pe]: {
 		taskId: e.taskId,
 		taskName: e.taskName,
 		currentPage: e.currentPage,
 		rowCount: e.rows.length,
 		updatedAt: e.updatedAt
-	} }) : await chrome.storage.local.remove(Te);
+	} }) : await chrome.storage.local.remove(Pe);
 }
-async function W() {
-	return !!(await chrome.storage.local.get(L))[L];
+async function U() {
+	return !!(await chrome.storage.local.get(Fe))[Fe];
 }
-async function Le(e) {
-	await chrome.storage.local.set({ [L]: e });
+async function Ze(e) {
+	await chrome.storage.local.set({ [Fe]: e });
 }
 // extensions/web-sentinel/src/background/service-worker.ts
-var Re = "web-sentinel-patrol", ze = "ws_notif_url_", G = "ws-root", Be = "ws-clip-agent", Ve = "ws-clip-todo", He = "ws-clip-im", Ue = "ws-pick-new";
-async function We() {
+var W = "web-sentinel-patrol", Qe = "ws_notif_url_", G = "ws-root", $e = "ws-clip-agent", et = "ws-clip-todo", tt = "ws-clip-im", nt = "ws-pick-new";
+async function K(e = !1) {
 	try {
-		await chrome.alarms.get(Re) || await chrome.alarms.create(Re, { periodInMinutes: 1 });
-	} catch {}
+		let t = await chrome.alarms.get(W), n = Date.now();
+		if (e || ie(t, n, 1)) {
+			t && await chrome.alarms.clear(W).catch(() => {}), await chrome.alarms.create(W, {
+				delayInMinutes: e ? .5 : 1,
+				periodInMinutes: 1
+			});
+			let r = (await chrome.alarms.get(W).catch(() => void 0))?.scheduledTime || n + 6e4;
+			return await ze({ nextAlarmAt: r }).catch(() => {}), r;
+		}
+		return t?.scheduledTime;
+	} catch {
+		return;
+	}
 }
-async function Ge() {
+async function rt() {
 	try {
 		await chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: !0 });
 	} catch {}
-	await We();
+	await K();
 	try {
 		await chrome.contextMenus.removeAll(), chrome.contextMenus.create({
 			id: G,
@@ -836,7 +927,7 @@ async function Ge() {
 				"link"
 			]
 		}), chrome.contextMenus.create({
-			id: Be,
+			id: $e,
 			parentId: G,
 			title: "投喂当前内容给星序 Agent",
 			contexts: [
@@ -845,7 +936,7 @@ async function Ge() {
 				"link"
 			]
 		}), chrome.contextMenus.create({
-			id: Ve,
+			id: et,
 			parentId: G,
 			title: "写入星序「待我决策」个人待办",
 			contexts: [
@@ -854,7 +945,7 @@ async function Ge() {
 				"link"
 			]
 		}), chrome.contextMenus.create({
-			id: He,
+			id: tt,
 			parentId: G,
 			title: "转发到微信 / 钉钉 / Telegram",
 			contexts: [
@@ -863,7 +954,7 @@ async function Ge() {
 				"link"
 			]
 		}), chrome.contextMenus.create({
-			id: Ue,
+			id: nt,
 			parentId: G,
 			title: "可视化圈选元素并新建监控规则",
 			contexts: [
@@ -875,14 +966,14 @@ async function Ge() {
 	} catch {}
 }
 chrome.runtime.onInstalled.addListener(() => {
-	Ge();
+	rt().then(() => Q("startup"));
 }), chrome.runtime.onStartup.addListener(() => {
-	Ge();
+	rt().then(() => Q("startup"));
 }), chrome.action.onClicked.addListener((e) => {
 	e.windowId !== void 0 && chrome.sidePanel.open({ windowId: e.windowId }).catch(() => {});
 }), chrome.notifications.onClicked.addListener((e) => {
 	(async () => {
-		let t = ze + e, n = await chrome.storage.local.get(t), r = typeof n[t] == "string" ? n[t] : "";
+		let t = Qe + e, n = await chrome.storage.local.get(t), r = typeof n[t] == "string" ? n[t] : "";
 		if (await chrome.storage.local.remove(t), await chrome.notifications.clear(e), !r) return;
 		let i = (await chrome.tabs.query({})).find((e) => e.url === r || e.url && e.url.startsWith(r.split("#")[0]));
 		i && i.id !== void 0 ? (await chrome.tabs.update(i.id, { active: !0 }), i.windowId !== void 0 && await chrome.windows.update(i.windowId, { focused: !0 })) : await chrome.tabs.create({
@@ -891,9 +982,9 @@ chrome.runtime.onInstalled.addListener(() => {
 		});
 	})();
 });
-async function Ke(e, t, n) {
+async function it(e, t, n) {
 	let r = `ws_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
-	n && await chrome.storage.local.set({ [ze + r]: n }), await chrome.notifications.create(r, {
+	n && await chrome.storage.local.set({ [Qe + r]: n }), await chrome.notifications.create(r, {
 		type: "basic",
 		iconUrl: chrome.runtime.getURL("icons/icon-128.png"),
 		title: e,
@@ -901,7 +992,7 @@ async function Ke(e, t, n) {
 		priority: 2
 	});
 }
-async function K(e, t, n = !1) {
+async function q(e, t, n = !1) {
 	if (e !== void 0) try {
 		await chrome.tabs.sendMessage(e, {
 			type: "SENTINEL_TOAST",
@@ -910,12 +1001,12 @@ async function K(e, t, n = !1) {
 		});
 	} catch {}
 }
-async function qe(e) {
+async function at(e) {
 	let t = new Uint8Array(await e.arrayBuffer()), n = "", r = 32768;
 	for (let e = 0; e < t.length; e += r) n += String.fromCharCode(...t.subarray(e, e + r));
 	return `data:${e.type || "image/jpeg"};base64,${btoa(n)}`;
 }
-async function Je(e, t) {
+async function ot(e, t) {
 	if (!e || !t || t.width < 16 || t.height < 16 || typeof OffscreenCanvas > "u" || typeof createImageBitmap > "u") return e;
 	try {
 		let n = await (await fetch(e)).blob(), r = await createImageBitmap(n);
@@ -923,7 +1014,7 @@ async function Je(e, t) {
 			let n = t.viewportWidth > 0 ? r.width / t.viewportWidth : t.dpr || 1, i = t.viewportHeight > 0 ? r.height / t.viewportHeight : t.dpr || 1, a = Math.max(0, Math.min(r.width - 1, Math.round(t.x * n))), o = Math.max(0, Math.min(r.height - 1, Math.round(t.y * i))), s = Math.min(r.width - a, Math.max(1, Math.round(t.width * n))), c = Math.min(r.height - o, Math.max(1, Math.round(t.height * i)));
 			if (s < 16 || c < 16) return e;
 			let l = new OffscreenCanvas(s, c), u = l.getContext("2d");
-			return u ? (u.drawImage(r, a, o, s, c, 0, 0, s, c), await qe(await l.convertToBlob({
+			return u ? (u.drawImage(r, a, o, s, c, 0, 0, s, c), await at(await l.convertToBlob({
 				type: "image/jpeg",
 				quality: .86
 			}))) : e;
@@ -934,26 +1025,26 @@ async function Je(e, t) {
 		return e;
 	}
 }
-async function Ye(e, t) {
+async function st(e, t) {
 	try {
 		let n = await chrome.tabs.captureVisibleTab(e ?? chrome.windows.WINDOW_ID_CURRENT, {
 			format: "jpeg",
 			quality: 85
 		});
-		return n ? t ? await Je(n, t) : n : "";
+		return n ? t ? await ot(n, t) : n : "";
 	} catch {
 		return "";
 	}
 }
-async function Xe() {
+async function ct() {
 	await chrome.offscreen.hasDocument?.().catch(() => !1) || await chrome.offscreen.createDocument({
 		url: "offscreen/offscreen.html",
 		reasons: [chrome.offscreen.Reason.DOM_PARSER],
 		justification: "Parse HTML pages for Web Sentinel patrols and detail-page scraping"
 	});
 }
-async function Ze(e, t, n, r = !1) {
-	await Xe();
+async function lt(e, t, n, r = !1) {
+	await ct();
 	let i = await chrome.runtime.sendMessage({
 		type: "OFFSCREEN_PARSE_SCRAPE_FIELDS",
 		html: e,
@@ -963,7 +1054,7 @@ async function Ze(e, t, n, r = !1) {
 	});
 	return i?.ok && i.values ? i.values : {};
 }
-async function Qe(e, t) {
+async function ut(e, t) {
 	let n = chrome.runtime.getURL("offscreen/offscreen.html");
 	(await chrome.runtime.getContexts({
 		contextTypes: [chrome.runtime.ContextType.OFFSCREEN_DOCUMENT],
@@ -990,10 +1081,10 @@ async function Qe(e, t) {
 		matchedCount: r.matchedCount || 0
 	};
 }
-async function $e(e, t, n, r, i) {
-	let a = (await B())[e.id] || { triggerCount: 0 }, o = Date.now();
+async function dt(e, t, n, r, i) {
+	let a = (await z())[e.id] || { triggerCount: 0 }, o = Date.now();
 	if (a.lastAuthAlertAt && o - a.lastAuthAlertAt < 18e5) {
-		await V(e.id, {
+		await Le(e.id, {
 			...a,
 			lastCheckedAt: o,
 			lastStatus: "auth_expired",
@@ -1001,7 +1092,7 @@ async function $e(e, t, n, r, i) {
 		});
 		return;
 	}
-	await V(e.id, {
+	await Le(e.id, {
 		...a,
 		lastCheckedAt: o,
 		lastAuthAlertAt: o,
@@ -1010,7 +1101,7 @@ async function $e(e, t, n, r, i) {
 	});
 	let s = [], c = new Date(o).toISOString();
 	if (i.pairingToken.trim()) try {
-		await w(i, {
+		await T(i, {
 			rule_id: e.id,
 			rule_name: e.name,
 			source: "auth_expired",
@@ -1045,11 +1136,11 @@ async function $e(e, t, n, r, i) {
 			detail: e instanceof Error ? e.message : String(e)
 		});
 	}
-	e.actions.browserNotification.enabled && (await Ke(`登录态已过期 · ${e.name}`, `${t}（点击重新登录）`, n), s.push({
+	e.actions.browserNotification.enabled && (await it(`登录态已过期 · ${e.name}`, `${t}（点击重新登录）`, n), s.push({
 		channel: "浏览器通知",
 		ok: !0,
 		detail: "已弹窗提醒"
-	})), await H({
+	})), await Ve({
 		id: `log_${o.toString(36)}`,
 		ruleId: e.id,
 		ruleName: e.name,
@@ -1060,38 +1151,38 @@ async function $e(e, t, n, r, i) {
 		authExpired: !0,
 		timestamp: c,
 		results: s
-	}), await ke(await Oe() + 1);
+	}), await Ue(await He() + 1);
 }
-async function q(e, t, n = !1) {
+async function J(e, t, n = !1) {
 	let [r, i, a] = await Promise.all([
+		L(),
 		z(),
-		B(),
-		R()
+		I()
 	]), o = r.find((t) => t.id === e.ruleId);
 	if (!o || !o.enabled && !n) return {
 		status: "ignored",
 		summary: "规则未启用或不存在",
 		triggered: !1
 	};
-	if (e.authExpired) return o.detectAuthExpiry && await $e(o, e.authReason || "检测到目标页面登录态已过期", e.pageUrl, e.pageTitle, a), {
+	if (e.authExpired) return o.detectAuthExpiry && await dt(o, e.authReason || "检测到目标页面登录态已过期", e.pageUrl, e.pageTitle, a), {
 		status: "auth_expired",
 		summary: e.authReason || "登录态过期",
 		triggered: !0
 	};
-	let s = c(e, [...a.globalRedactPatterns || [], ...o.redactPatterns || []]), l = Date.now(), u = y(o, i[o.id], s, l);
-	if (await V(o.id, u.nextState), !u.shouldTrigger) return {
+	let s = c(e, [...a.globalRedactPatterns || [], ...o.redactPatterns || []]), l = Date.now(), u = b(o, i[o.id], s, l);
+	if (await Le(o.id, u.nextState), !u.shouldTrigger) return {
 		status: u.isBaseline ? "baseline" : "unchanged",
 		summary: u.reason,
 		triggered: !1
 	};
-	if (!n && o.respectQuietHours && f(new Date(l), a)) return {
+	if (!n && o.respectQuietHours && p(new Date(l), a)) return {
 		status: "quiet_hours",
 		summary: "免打扰时段内跳过推送",
 		triggered: !1
 	};
 	let d = "";
-	(o.actions.astrorderAgent.enabled && o.actions.astrorderAgent.attachScreenshot || o.actions.astrorderIM.enabled && o.actions.astrorderIM.sendScreenshot) && t?.active && (d = await Ye(t.windowId, s.captureRect));
-	let p = await et(o, s, u.diff, u.fingerprint, d, a), m = new Date(l).toISOString(), h = {
+	(o.actions.astrorderAgent.enabled && o.actions.astrorderAgent.attachScreenshot || o.actions.astrorderIM.enabled && o.actions.astrorderIM.sendScreenshot) && t?.active && (d = await st(t.windowId, s.captureRect));
+	let f = await ft(o, s, u.diff, u.fingerprint, d, a), m = new Date(l).toISOString(), h = {
 		id: `log_${l.toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
 		ruleId: o.id,
 		ruleName: o.name,
@@ -1102,15 +1193,15 @@ async function q(e, t, n = !1) {
 		diff: u.diff,
 		fields: s.fields,
 		timestamp: m,
-		results: p
+		results: f
 	};
-	return await H(h), await ke(await Oe() + 1), {
+	return await Ve(h), await Ue(await He() + 1), {
 		status: "triggered",
 		summary: h.summary,
 		triggered: !0
 	};
 }
-async function et(e, t, n, r, i, a) {
+async function ft(e, t, n, r, i, a) {
 	let o = [], s = (/* @__PURE__ */ new Date()).toISOString();
 	if (e.actions.astrorderAgent.enabled || e.actions.astrorderTodo.enabled || e.actions.astrorderDynamicIsland.enabled || e.actions.astrorderIM.enabled) {
 		let c = {
@@ -1163,7 +1254,7 @@ async function et(e, t, n, r, i, a) {
 			}
 		};
 		try {
-			let e = (await w(a, c)).event?.actions || [];
+			let e = (await T(a, c)).event?.actions || [];
 			if (e.length > 0) for (let t of e) o.push({
 				channel: `星序:${t.kind}`,
 				ok: t.status === "ok",
@@ -1183,7 +1274,7 @@ async function et(e, t, n, r, i, a) {
 		}
 	}
 	if (e.actions.browserNotification.enabled) try {
-		await Ke(`星序哨兵 · ${e.name}`, n.summary || t.text.slice(0, 140), t.pageUrl), o.push({
+		await it(`星序哨兵 · ${e.name}`, n.summary || t.text.slice(0, 140), t.pageUrl), o.push({
 			channel: "浏览器通知",
 			ok: !0,
 			detail: "已弹出桌面通知"
@@ -1210,7 +1301,7 @@ async function et(e, t, n, r, i, a) {
 			timestamp: s
 		};
 		for (let [e, n] of Object.entries(t.fields || {})) r[`fields.${e}`] = n;
-		let i = await T(e.actions.webhook, r);
+		let i = await E(e.actions.webhook, r);
 		o.push({
 			channel: "Webhook",
 			ok: !0,
@@ -1225,23 +1316,23 @@ async function et(e, t, n, r, i, a) {
 	}
 	return o;
 }
-var J = /* @__PURE__ */ new Map();
-function tt(e, t) {
-	let n = J.get(e);
+var Y = /* @__PURE__ */ new Map();
+function pt(e, t) {
+	let n = Y.get(e);
 	if (n && n.length !== 0) {
-		J.delete(e);
+		Y.delete(e);
 		for (let e of n) try {
 			e(t);
 		} catch {}
 	}
 }
-function nt(e, t = 16e3) {
+function mt(e, t = 16e3) {
 	let n = !1, r = null, i = null, a = () => {
 		if (r &&= (clearTimeout(r), null), i) {
-			let t = J.get(e);
+			let t = Y.get(e);
 			if (t) {
 				let n = t.filter((e) => e !== i);
-				n.length > 0 ? J.set(e, n) : J.delete(e);
+				n.length > 0 ? Y.set(e, n) : Y.delete(e);
 			}
 			i = null;
 		}
@@ -1252,8 +1343,8 @@ function nt(e, t = 16e3) {
 				n || (n = !0, a(), o(e));
 			};
 			i = s;
-			let c = J.get(e) || [];
-			c.push(s), J.set(e, c), r = setTimeout(() => {
+			let c = Y.get(e) || [];
+			c.push(s), Y.set(e, c), r = setTimeout(() => {
 				n || (n = !0, a(), o(null));
 			}, t);
 		}),
@@ -1262,7 +1353,7 @@ function nt(e, t = 16e3) {
 		}
 	};
 }
-async function Y(e, t = 15e3) {
+async function X(e, t = 15e3) {
 	return new Promise((n, r) => {
 		let i = setTimeout(() => {
 			chrome.tabs.onUpdated.removeListener(a), r(/* @__PURE__ */ Error("后台巡检标签页加载超时"));
@@ -1272,7 +1363,7 @@ async function Y(e, t = 15e3) {
 		chrome.tabs.onUpdated.addListener(a);
 	});
 }
-async function rt(e) {
+async function ht(e) {
 	try {
 		await chrome.scripting.executeScript({
 			target: {
@@ -1307,31 +1398,38 @@ async function rt(e) {
 		});
 	} catch {}
 }
-async function it(e) {
-	await rt(e), await chrome.tabs.reload(e);
+async function gt(e) {
+	await ht(e), await chrome.tabs.reload(e);
 }
-async function at(e, t = 15e3) {
-	let n = Y(e, t).catch(() => null);
-	await it(e), await n;
+async function _t(e, t = 15e3) {
+	let n = X(e, t).catch(() => null);
+	await gt(e), await n;
 }
-async function ot(e, t) {
+async function vt(e, t) {
 	let n = /* @__PURE__ */ new Set();
-	for (let r of e) if (r.enabled) for (let e of X(r, t)) e.id !== void 0 && e.autoDiscardable !== !1 && !n.has(e.id) && (n.add(e.id), await chrome.tabs.update(e.id, { autoDiscardable: !1 }).catch(() => {}));
+	for (let r of e) if (r.enabled) for (let e of yt(r, t)) e.id !== void 0 && e.autoDiscardable !== !1 && !n.has(e.id) && (n.add(e.id), await chrome.tabs.update(e.id, { autoDiscardable: !1 }).catch(() => {}));
 }
-function X(e, t) {
+function yt(e, t) {
 	let n = (e.urlPattern || "").trim(), r = (e.targetUrl || "").trim().split("#")[0];
 	return t.filter((e) => e.id === void 0 || !e.url || !/^https?:\/\//i.test(e.url) ? !1 : n ? a(e.url, n) : r && /^https?:\/\//i.test(r) ? e.url.split("#")[0] === r || e.url.startsWith(r) : !1);
 }
-async function st(e, t = Date.now()) {
-	await V(e, {
-		...(await B())[e] || { triggerCount: 0 },
-		lastRefreshedAt: t
-	});
+async function bt(e, t = Date.now()) {
+	await B(e, { lastRefreshedAt: t });
 }
-async function Z(e, t, n, r, i, a, o, s) {
+async function Z(e, t, n) {
+	let r = n?.timeoutMs ?? 8e3, i = n?.retryInject !== !1;
+	try {
+		return await ce(chrome.tabs.sendMessage(e, t), r, "页面通信");
+	} catch (n) {
+		let a = n instanceof Error ? n.message : String(n), o = /receiving end does not exist|could not establish connection|message port closed/i.test(a);
+		if (i && o) return await $(e).catch(() => {}), await ce(chrome.tabs.sendMessage(e, t), r, "页面通信");
+		throw n;
+	}
+}
+async function xt(e, t, n, r, i, a, o, s) {
 	if (n === 401 || n === 403) return {
 		handled: !0,
-		result: await q({
+		result: await J({
 			ruleId: e.id,
 			source: "scheduled",
 			pageUrl: i,
@@ -1348,12 +1446,12 @@ async function Z(e, t, n, r, i, a, o, s) {
 			authReason: `接口 ${t.url} 返回 HTTP ${n}，需要重新登录`
 		}, o, s)
 	};
-	if (!r || v(r)) {
+	if (!r || y(r)) {
 		if (e.detectAuthExpiry && r) {
-			let n = p(t.url, i, "", r.slice(0, 4e3), e.authRedirectPatterns);
+			let n = m(t.url, i, "", r.slice(0, 4e3), e.authRedirectPatterns);
 			if (n) return {
 				handled: !0,
-				result: await q({
+				result: await J({
 					ruleId: e.id,
 					source: "scheduled",
 					pageUrl: i,
@@ -1374,7 +1472,7 @@ async function Z(e, t, n, r, i, a, o, s) {
 		let n = u(l(JSON.parse(r), e.xhrJsonPath), e.xhrItemField);
 		return {
 			handled: !0,
-			result: await q({
+			result: await J({
 				ruleId: e.id,
 				source: "scheduled",
 				pageUrl: i,
@@ -1390,90 +1488,105 @@ async function Z(e, t, n, r, i, a, o, s) {
 		return { handled: !1 };
 	}
 }
-async function ct(e, t, n) {
-	let r = (await B())[e.id]?.lastXhrRequest || null;
+async function St(e, t, n) {
+	let r = (await z())[e.id]?.lastXhrRequest || null, i = "";
+	if (t?.id !== void 0 && t.discarded) try {
+		await _t(t.id, 15e3), await new Promise((e) => setTimeout(e, 2200));
+	} catch {}
 	if (t?.id !== void 0) try {
-		let n = await chrome.tabs.sendMessage(t.id, {
+		let n = await Z(t.id, {
 			type: "SENTINEL_GET_MATCHING_XHR",
 			ruleId: e.id,
 			xhrUrlPattern: e.xhrUrlPattern,
 			xhrMethod: e.xhrMethod
+		}, {
+			timeoutMs: 8e3,
+			retryInject: !0
 		});
 		n?.ok && n.request && (!r || n.request.capturedAt >= r.capturedAt) && (r = n.request);
 	} catch {}
-	let i = t?.url || e.targetUrl || e.urlPattern, o = t?.title || e.name;
+	let o = t?.url || e.targetUrl || e.urlPattern, s = t?.title || e.name;
 	if (r && e.patrolMode !== "background_tab") {
 		if (t?.id !== void 0) try {
-			let a = await chrome.tabs.sendMessage(t.id, {
+			let a = await Z(t.id, {
 				type: "SENTINEL_API_REPLAY_FETCH",
 				url: r.url,
 				method: r.method || "GET",
 				headers: r.headers || {},
 				body: r.method && r.method !== "GET" ? r.body : void 0
+			}, {
+				timeoutMs: 12e3,
+				retryInject: !0
 			});
 			if (a && (a.status || 0) > 0) {
-				let s = await Z(e, {
+				let i = await xt(e, {
 					...r,
 					capturedAt: Date.now()
-				}, a.status || 0, a.text || "", i, o, t, n);
-				if (s.handled && s.result) return s.result;
-			}
-		} catch {}
+				}, a.status || 0, a.text || "", o, s, t, n);
+				if (i.handled && i.result) return i.result;
+			} else a?.error && (i = a.error);
+		} catch (e) {
+			i = e instanceof Error ? e.message : String(e);
+		}
 		try {
-			let a = (r.method || "GET").toUpperCase(), s = {
+			let a = (r.method || "GET").toUpperCase(), c = {
 				method: a,
 				credentials: "include",
 				redirect: "follow",
 				headers: r.headers || {}
 			};
-			a !== "GET" && a !== "HEAD" && r.body !== void 0 && (s.body = r.body);
-			let c = await fetch(r.url, s), l = await c.text(), u = await Z(e, {
+			a !== "GET" && a !== "HEAD" && r.body !== void 0 && (c.body = r.body);
+			let l = await le(r.url, c, 12e3), u = await l.text(), d = await xt(e, {
 				...r,
 				capturedAt: Date.now()
-			}, c.status, l, c.url || i, o, t, n);
-			if (u.handled && u.result) return u.result;
-		} catch {}
+			}, l.status, u, l.url || o, s, t, n);
+			if (d.handled && d.result) return d.result;
+			i = `接口返回非 JSON 内容（HTTP ${l.status}），登录态可能已失效`;
+		} catch (e) {
+			i = e instanceof Error ? e.message : String(e);
+		}
 	}
-	let s = (e.targetUrl || "").trim();
-	if (s && /^https?:\/\//i.test(s) && (!e.xhrUrlPattern.trim() || a(s, e.xhrUrlPattern)) && (e.xhrMethod === "ANY" || e.xhrMethod === "GET") && e.patrolMode !== "background_tab") try {
-		let r = await fetch(s, {
+	let c = (e.targetUrl || "").trim();
+	if (c && /^https?:\/\//i.test(c) && (!e.xhrUrlPattern.trim() || a(c, e.xhrUrlPattern)) && (e.xhrMethod === "ANY" || e.xhrMethod === "GET") && e.patrolMode !== "background_tab") try {
+		let r = await le(c, {
 			method: "GET",
 			credentials: "include",
 			redirect: "follow"
-		}), i = await r.text(), a = await Z(e, {
-			url: s,
+		}, 12e3), i = await r.text(), a = await xt(e, {
+			url: c,
 			method: "GET",
 			headers: {},
 			body: "",
 			capturedAt: Date.now()
-		}, r.status, i, r.url || s, e.name, t, n);
+		}, r.status, i, r.url || c, e.name, t, n);
 		if (a.handled && a.result) return a.result;
-	} catch {}
+	} catch (e) {
+		i = e instanceof Error ? e.message : String(e);
+	}
 	if (t?.id !== void 0 && e.patrolMode !== "background_tab") {
-		let r = nt(e.id, 16e3);
+		let r = mt(e.id, 16e3);
 		try {
-			await st(e.id), await it(t.id);
-			let a = await r.promise;
-			if (a) return a;
-			let o = await chrome.tabs.get(t.id).catch(() => t);
-			if (e.detectAuthExpiry && o?.url) {
-				let t = p(i, o.url, o.title || "", "", e.authRedirectPatterns);
-				if (t) return await q({
+			await bt(e.id), await gt(t.id);
+			let i = await r.promise;
+			if (i) return i;
+			let a = await chrome.tabs.get(t.id).catch(() => t);
+			if (e.detectAuthExpiry && a?.url) {
+				let t = m(o, a.url, a.title || "", "", e.authRedirectPatterns);
+				if (t) return await J({
 					ruleId: e.id,
 					source: "scheduled",
-					pageUrl: o.url,
-					pageTitle: o.title || e.name,
+					pageUrl: a.url,
+					pageTitle: a.title || e.name,
 					text: "",
 					items: [],
 					fields: {},
 					matchedCount: 0,
 					authExpired: !0,
 					authReason: t
-				}, o, n);
+				}, a, n);
 			}
-			let s = `已刷新页面但 16 秒内未捕获到匹配「${e.xhrUrlPattern || "接口"}」的 JSON 响应`, c = await B();
-			return await V(e.id, {
-				...c[e.id] || { triggerCount: 0 },
+			let s = `已刷新页面但 16 秒内未捕获到匹配「${e.xhrUrlPattern || "接口"}」的 JSON 响应`;
+			return await B(e.id, {
 				lastCheckedAt: Date.now(),
 				lastStatus: "error",
 				lastError: s
@@ -1484,9 +1597,8 @@ async function ct(e, t, n) {
 			};
 		} catch (t) {
 			r.cancel();
-			let n = t instanceof Error ? t.message : String(t), i = await B();
-			return await V(e.id, {
-				...i[e.id] || { triggerCount: 0 },
+			let n = t instanceof Error ? t.message : String(t);
+			return await B(e.id, {
 				lastCheckedAt: Date.now(),
 				lastStatus: "error",
 				lastError: n
@@ -1497,27 +1609,34 @@ async function ct(e, t, n) {
 			};
 		}
 	}
-	if (!s || !/^https?:\/\//i.test(s)) return {
-		status: "skipped",
-		summary: "未打开匹配网页且未填写巡检目标 URL（打开目标页触发一次接口后即可自动录制回放）",
-		triggered: !1
-	};
-	let c, l = nt(e.id, 18e3);
+	if (!c || !/^https?:\/\//i.test(c)) {
+		let t = i ? `后台接口回放失败（${i}），且未打开匹配网页或填写目标 URL` : "未打开匹配网页且未填写巡检目标 URL（打开目标页触发一次接口后即可自动录制回放）";
+		return await B(e.id, {
+			lastCheckedAt: Date.now(),
+			lastStatus: i ? "error" : "skipped",
+			lastError: t
+		}), {
+			status: i ? "error" : "skipped",
+			summary: t,
+			triggered: !1
+		};
+	}
+	let l, u = mt(e.id, 18e3);
 	try {
-		if (c = (await chrome.tabs.create({
-			url: s,
+		if (l = (await chrome.tabs.create({
+			url: c,
 			active: !1
-		})).id, c === void 0) throw Error("无法创建后台巡检标签页");
-		let t = await l.promise;
+		})).id, l === void 0) throw Error("无法创建后台巡检标签页");
+		let t = await u.promise;
 		if (t) return t;
-		let r = await chrome.tabs.get(c).catch(() => null), i = r?.url || s, a = r?.title || e.name;
+		let r = await chrome.tabs.get(l).catch(() => null), a = r?.url || c, o = r?.title || e.name;
 		if (e.detectAuthExpiry) {
-			let t = p(s, i, a, "", e.authRedirectPatterns);
-			if (t) return await q({
+			let t = m(c, a, o, "", e.authRedirectPatterns);
+			if (t) return await J({
 				ruleId: e.id,
 				source: "scheduled",
-				pageUrl: i,
-				pageTitle: a,
+				pageUrl: a,
+				pageTitle: o,
 				text: "",
 				items: [],
 				fields: {},
@@ -1526,22 +1645,20 @@ async function ct(e, t, n) {
 				authReason: t
 			}, void 0, n);
 		}
-		let o = `后台静默打开目标页 18 秒内未捕获到匹配「${e.xhrUrlPattern || "接口"}」的 JSON 响应`, u = await B();
-		return await V(e.id, {
-			...u[e.id] || { triggerCount: 0 },
+		let s = i ? `接口回放失败（${i}），后台打开目标页 18 秒内也未捕获到 JSON 响应` : `后台静默打开目标页 18 秒内未捕获到匹配「${e.xhrUrlPattern || "接口"}」的 JSON 响应`;
+		return await B(e.id, {
 			lastCheckedAt: Date.now(),
 			lastStatus: "error",
-			lastError: o
+			lastError: s
 		}), {
 			status: "error",
-			summary: o,
+			summary: s,
 			triggered: !1
 		};
 	} catch (t) {
-		l.cancel();
-		let n = t instanceof Error ? t.message : String(t), r = await B();
-		return await V(e.id, {
-			...r[e.id] || { triggerCount: 0 },
+		u.cancel();
+		let n = t instanceof Error ? t.message : String(t);
+		return await B(e.id, {
 			lastCheckedAt: Date.now(),
 			lastStatus: "error",
 			lastError: n
@@ -1551,41 +1668,51 @@ async function ct(e, t, n) {
 			triggered: !1
 		};
 	} finally {
-		c !== void 0 && await chrome.tabs.remove(c).catch(() => {});
+		l !== void 0 && await chrome.tabs.remove(l).catch(() => {});
 	}
 }
-async function lt(e, t = !1) {
-	let n = X(e, await chrome.tabs.query({}))[0];
-	if (e.captureMode === "xhr") return await ct(e, n, t);
+async function Ct(e, t = !1) {
+	let n = yt(e, await chrome.tabs.query({}))[0];
+	if (e.captureMode === "xhr") return await St(e, n, t);
 	if (n && n.id !== void 0) try {
-		if (n.discarded) await at(n.id, 15e3), await new Promise((e) => setTimeout(e, 2200));
+		if (n.discarded) await _t(n.id, 15e3), await new Promise((e) => setTimeout(e, 2200));
 		else if (e.autoRefreshEnabled) {
-			let r = await B(), i = Math.max(1, e.autoRefreshIntervalMin || 10) * 60 * 1e3, a = r[e.id]?.lastRefreshedAt || 0, o = t || Date.now() - a >= i - 1e4, s = !1;
+			let r = await z(), i = Math.max(1, e.autoRefreshIntervalMin || 10) * 60 * 1e3, a = r[e.id]?.lastRefreshedAt || 0, o = t || Date.now() - a >= i - 1e4, s = !1;
 			if (!t && e.autoRefreshSkipActiveTab && n.active) {
 				let e = await chrome.windows.getLastFocused().catch(() => null);
 				e?.focused && e.id === n.windowId && (s = !0);
 			}
-			o && !s && (await at(n.id, 15e3), await st(e.id), await new Promise((e) => setTimeout(e, 2200)));
+			o && !s && (await _t(n.id, 15e3), await bt(e.id), await new Promise((e) => setTimeout(e, 2200)));
 		}
-		let r = await chrome.tabs.sendMessage(n.id, {
+		let r = await Z(n.id, {
 			type: "SENTINEL_EXTRACT_RULE",
 			rule: e
+		}, {
+			timeoutMs: 8e3,
+			retryInject: !0
 		});
-		if (r?.ok && r.snapshot) return await q(r.snapshot, n, t);
+		if (r?.ok && r.snapshot) return await J(r.snapshot, n, t);
 	} catch {}
 	let r = (e.targetUrl || "").trim();
-	if (!r || !/^https?:\/\//i.test(r)) return {
-		status: "skipped",
-		summary: "未配置后台巡检目标 URL（请打开目标页或填写完整 URL）",
-		triggered: !1
-	};
+	if (!r || !/^https?:\/\//i.test(r)) {
+		let t = "未配置后台巡检目标 URL（请打开目标页或填写完整 URL）";
+		return await B(e.id, {
+			lastCheckedAt: Date.now(),
+			lastStatus: "skipped",
+			lastError: t
+		}), {
+			status: "skipped",
+			summary: t,
+			triggered: !1
+		};
+	}
 	if (e.patrolMode === "fetch") try {
-		let n = await fetch(r, {
+		let n = await le(r, {
 			method: "GET",
 			credentials: "include",
 			redirect: "follow"
-		});
-		if (n.status === 401 || n.status === 403) return await q({
+		}, 12e3);
+		if (n.status === 401 || n.status === 403) return await J({
 			ruleId: e.id,
 			source: "scheduled",
 			pageUrl: r,
@@ -1599,8 +1726,8 @@ async function lt(e, t = !1) {
 		}, void 0, t);
 		let i = await n.text();
 		if (e.detectAuthExpiry) {
-			let a = p(r, n.url || r, "", i.slice(0, 4e3), e.authRedirectPatterns);
-			if (a) return await q({
+			let a = m(r, n.url || r, "", i.slice(0, 4e3), e.authRedirectPatterns);
+			if (a) return await J({
 				ruleId: e.id,
 				source: "scheduled",
 				pageUrl: n.url || r,
@@ -1613,10 +1740,10 @@ async function lt(e, t = !1) {
 				authReason: a
 			}, void 0, t);
 		}
-		let a = await Qe(i, e);
+		let a = await ut(i, e);
 		if (e.detectAuthExpiry) {
-			let o = p(r, n.url || r, a.title, i.slice(0, 4e3), e.authRedirectPatterns);
-			if (o) return await q({
+			let o = m(r, n.url || r, a.title, i.slice(0, 4e3), e.authRedirectPatterns);
+			if (o) return await J({
 				ruleId: e.id,
 				source: "scheduled",
 				pageUrl: n.url || r,
@@ -1629,7 +1756,7 @@ async function lt(e, t = !1) {
 				authReason: o
 			}, void 0, t);
 		}
-		return await q({
+		return await J({
 			ruleId: e.id,
 			source: "scheduled",
 			pageUrl: n.url || r,
@@ -1640,15 +1767,14 @@ async function lt(e, t = !1) {
 			matchedCount: a.matchedCount
 		}, void 0, t);
 	} catch (t) {
-		let n = await B();
-		return await V(e.id, {
-			...n[e.id] || { triggerCount: 0 },
+		let n = t instanceof Error ? t.message : String(t);
+		return await B(e.id, {
 			lastCheckedAt: Date.now(),
 			lastStatus: "error",
-			lastError: t instanceof Error ? t.message : String(t)
+			lastError: n
 		}), {
 			status: "error",
-			summary: t instanceof Error ? t.message : String(t),
+			summary: n,
 			triggered: !1
 		};
 	}
@@ -1658,12 +1784,12 @@ async function lt(e, t = !1) {
 			url: r,
 			active: !1
 		})).id, i === void 0) throw Error("无法创建后台巡检标签页");
-		let n = await Y(i, 16e3);
+		let n = await X(i, 16e3);
 		await new Promise((e) => setTimeout(e, 2500));
 		let a = await chrome.tabs.get(i), o = a.url || n.url || r, s = a.title || n.title || e.name;
 		if (e.detectAuthExpiry) {
-			let n = p(r, o, s, "", e.authRedirectPatterns);
-			if (n) return await q({
+			let n = m(r, o, s, "", e.authRedirectPatterns);
+			if (n) return await J({
 				ruleId: e.id,
 				source: "scheduled",
 				pageUrl: o,
@@ -1676,74 +1802,162 @@ async function lt(e, t = !1) {
 				authReason: n
 			}, void 0, t);
 		}
-		let c = await chrome.tabs.sendMessage(i, {
+		let c = await Z(i, {
 			type: "SENTINEL_EXTRACT_RULE",
 			rule: e
+		}, {
+			timeoutMs: 8e3,
+			retryInject: !0
 		});
-		return c?.ok && c.snapshot ? await q(c.snapshot, void 0, t) : {
+		if (c?.ok && c.snapshot && c.snapshot.matchedCount !== 0 || (await new Promise((e) => setTimeout(e, 2500)), c = await Z(i, {
+			type: "SENTINEL_EXTRACT_RULE",
+			rule: e
+		}, {
+			timeoutMs: 8e3,
+			retryInject: !0
+		})), c?.ok && c.snapshot && c.snapshot.matchedCount > 0) return await J(c.snapshot, void 0, t);
+		let l = "后台巡检页未匹配到目标选择器（页面可能需重新登录、正在加载或结构已变更）";
+		return await B(e.id, {
+			lastCheckedAt: Date.now(),
+			lastStatus: "error",
+			lastError: l
+		}), {
 			status: "empty",
-			summary: "后台标签页未匹配到目标选择器",
+			summary: l,
 			triggered: !1
 		};
 	} catch (t) {
-		let n = await B();
-		return await V(e.id, {
-			...n[e.id] || { triggerCount: 0 },
+		let n = t instanceof Error ? t.message : String(t);
+		return await B(e.id, {
 			lastCheckedAt: Date.now(),
 			lastStatus: "error",
-			lastError: t instanceof Error ? t.message : String(t)
+			lastError: n
 		}), {
 			status: "error",
-			summary: t instanceof Error ? t.message : String(t),
+			summary: n,
 			triggered: !1
 		};
 	} finally {
 		i !== void 0 && await chrome.tabs.remove(i).catch(() => {});
 	}
 }
-chrome.alarms.onAlarm.addListener((e) => {
-	e.name === Re && (async () => {
-		$();
-		let [e, t, n, r, i] = await Promise.all([
+var wt = !1, Tt = 0;
+async function Q(e, t) {
+	let n = Date.now();
+	if (wt) return {
+		checkedRules: 0,
+		skippedQuietRules: 0,
+		errorRules: 0
+	};
+	let r = await V().catch(() => ({}));
+	if (!t?.forceAll && oe(r.inProgressSince, n)) return {
+		checkedRules: 0,
+		skippedQuietRules: 0,
+		errorRules: 0
+	};
+	wt = !0;
+	let i = 0, a = 0, o = 0, s = "";
+	try {
+		let r = await K(e === "manual");
+		await ze({
+			lastTickAt: n,
+			lastTriggerSource: e,
+			inProgressSince: n,
+			...r ? { nextAlarmAt: r } : {}
+		}), Lt();
+		let [c, l, u, d, f] = await Promise.all([
+			L(),
 			z(),
-			B(),
-			R(),
+			I(),
 			chrome.tabs.query({}),
 			chrome.windows.getLastFocused().catch(() => null)
-		]), a = Date.now(), o = new Date(a);
-		await ot(e, r);
-		let s = /* @__PURE__ */ new Set(), c = [], l = [];
-		for (let u of e) {
-			if (!u.enabled || !u.autoRefreshEnabled || u.respectQuietHours && f(o, n)) continue;
-			let e = Math.max(1, u.autoRefreshIntervalMin || 10) * 60 * 1e3;
-			if (a - (t[u.id]?.lastRefreshedAt || 0) < e - 1e4) continue;
-			let d = X(u, r);
-			if (d.length === 0) continue;
-			let p = !1, m;
-			for (let e of d) e.id !== void 0 && (u.autoRefreshSkipActiveTab && e.active && i?.focused && i.id === e.windowId || (s.has(e.id) || (s.add(e.id), l.push(at(e.id, 15e3).catch(() => {}))), m ||= e, p = !0));
-			p && (await st(u.id, a), !u.scheduleEnabled && m && (u.captureMode === "dom" || u.captureMode === "list") && c.push({
-				rule: u,
-				tab: m
+		]), m = new Date(n), h = !t?.ignoreQuietHours && p(m, u);
+		await vt(c, d);
+		let g = /* @__PURE__ */ new Set(), _ = [], v = [];
+		for (let e of c) {
+			if (!e.enabled || !e.autoRefreshEnabled || e.respectQuietHours && h) continue;
+			let r = Math.max(1, e.autoRefreshIntervalMin || 10) * 60 * 1e3, i = l[e.id]?.lastRefreshedAt || 0;
+			if (!t?.forceAll && n - i < r - 1e4) continue;
+			let a = yt(e, d);
+			if (a.length === 0) continue;
+			let o = !1, s;
+			for (let n of a) n.id !== void 0 && (!t?.forceAll && e.autoRefreshSkipActiveTab && n.active && f?.focused && f.id === n.windowId || (g.has(n.id) || (g.add(n.id), v.push(_t(n.id, 15e3).catch(() => {}))), s ||= n, o = !0));
+			o && (await bt(e.id, n), !e.scheduleEnabled && s && (e.captureMode === "dom" || e.captureMode === "list") && _.push({
+				rule: e,
+				tab: s
 			}));
 		}
-		l.length > 0 && (await Promise.allSettled(l), await new Promise((e) => setTimeout(e, 3e3)));
-		for (let { rule: e, tab: t } of c) if (t.id !== void 0) try {
-			let n = await chrome.tabs.sendMessage(t.id, {
+		v.length > 0 && (await Promise.allSettled(v), await new Promise((e) => setTimeout(e, 3e3)));
+		for (let { rule: e, tab: t } of _) if (t.id !== void 0) try {
+			let n = await Z(t.id, {
 				type: "SENTINEL_EXTRACT_RULE",
 				rule: e
+			}, {
+				timeoutMs: 8e3,
+				retryInject: !0
 			});
-			n?.ok && n.snapshot && n.snapshot.matchedCount > 0 && await q(n.snapshot, t, !1);
+			n?.ok && n.snapshot && n.snapshot.matchedCount > 0 && await J(n.snapshot, t, !1);
 		} catch {}
-		let u = s.size > 0 ? await B() : t;
-		for (let t of e) {
-			if (!t.enabled || !t.scheduleEnabled || t.respectQuietHours && f(o, n)) continue;
-			let e = Math.max(1, t.scheduleIntervalMin || 5) * 60 * 1e3, r = u[t.id]?.lastCheckedAt || 0;
-			Date.now() - r < e - 1e4 || await lt(t, !1);
+		let y = g.size > 0 ? await z() : l;
+		for (let e of c) if (e.enabled && e.scheduleEnabled) {
+			if (e.respectQuietHours && h) a++;
+			else if (t?.forceAll || ae(e, y[e.id], Date.now())) {
+				i++;
+				try {
+					let n = await ce(Ct(e, !!t?.forceAll), 45e3, `规则「${e.name}」巡检`);
+					(n.status === "error" || n.status === "empty") && (o++, s = `${e.name}：${n.summary}`);
+				} catch (t) {
+					o++;
+					let n = t instanceof Error ? t.message : String(t);
+					s = `${e.name}：${n}`, await B(e.id, {
+						lastCheckedAt: Date.now(),
+						lastStatus: "error",
+						lastError: n
+					}).catch(() => {});
+				}
+			}
 		}
-	})();
+		return {
+			checkedRules: i,
+			skippedQuietRules: a,
+			errorRules: o
+		};
+	} catch (e) {
+		return s = e instanceof Error ? e.message : String(e), {
+			checkedRules: i,
+			skippedQuietRules: a,
+			errorRules: o
+		};
+	} finally {
+		wt = !1;
+		let e = await chrome.alarms.get(W).catch(() => void 0);
+		await ze({
+			lastCompletedAt: Date.now(),
+			inProgressSince: void 0,
+			lastCheckedRules: i,
+			lastSkippedQuietRules: a,
+			lastErrorRules: o,
+			lastErrorMessage: s || void 0,
+			...e?.scheduledTime ? { nextAlarmAt: e.scheduledTime } : {}
+		}).catch(() => {});
+	}
+}
+function Et() {
+	let e = Date.now();
+	e - Tt < 3e4 || (Tt = e, (async () => {
+		let [e, t] = await Promise.all([L(), V()]), n = e.some((e) => e.enabled && (e.scheduleEnabled || e.autoRefreshEnabled));
+		await K(), se(t, Date.now(), n) && await Q("watchdog");
+	})());
+}
+chrome.alarms.onAlarm.addListener((e) => {
+	e.name === W && Q("alarm");
+}), chrome.windows.onFocusChanged.addListener((e) => {
+	e !== chrome.windows.WINDOW_ID_NONE && Et();
+}), chrome.tabs.onActivated.addListener(() => {
+	Et();
 });
-async function ut(e) {
-	let t = await R(), n = e.pageUrl || e.tab?.url || "", r = e.pageTitle || e.tab?.title || n, i = [e.note?.trim(), e.text.trim()].filter(Boolean).join("\n\n"), a = e.includeScreenshot ? await Ye(e.tab?.windowId) : "", o = { dynamic_island: {
+async function Dt(e) {
+	let t = await I(), n = e.pageUrl || e.tab?.url || "", r = e.pageTitle || e.tab?.title || n, i = [e.note?.trim(), e.text.trim()].filter(Boolean).join("\n\n"), a = e.includeScreenshot ? await st(e.tab?.windowId) : "", o = { dynamic_island: {
 		enabled: !0,
 		kind: "task_completed",
 		title_template: "网页哨兵 · 快捷投喂已送达",
@@ -1770,7 +1984,7 @@ async function ut(e) {
 		message_template: `【网页速递 · ${r}】\n${i.slice(0, 1200)}\n链接：${n}`,
 		send_screenshot: !!a
 	});
-	let s = (await w(t, {
+	let s = (await T(t, {
 		rule_id: "quick-clip",
 		rule_name: "快捷投喂",
 		source: "clip",
@@ -1782,7 +1996,7 @@ async function ut(e) {
 		timestamp: (/* @__PURE__ */ new Date()).toISOString(),
 		actions: o
 	})).event?.actions?.find((e) => e.kind !== "dynamic_island"), c = !s || s.status === "ok", l = s?.status === "error" ? s.error || "执行失败" : s?.detail || "已送达星序";
-	return await H({
+	return await Ve({
 		id: `clip_${Date.now().toString(36)}`,
 		ruleId: "quick-clip",
 		ruleName: "快捷投喂",
@@ -1803,7 +2017,7 @@ async function ut(e) {
 }
 chrome.contextMenus.onClicked.addListener((e, t) => {
 	(async () => {
-		if (e.menuItemId === Ue) {
+		if (e.menuItemId === nt) {
 			t?.windowId !== void 0 && await chrome.sidePanel.open({ windowId: t.windowId }).catch(() => {}), t?.id !== void 0 && await chrome.tabs.sendMessage(t.id, {
 				type: "SENTINEL_START_PICKER",
 				listMode: !1
@@ -1816,9 +2030,9 @@ chrome.contextMenus.onClicked.addListener((e, t) => {
 		} catch {
 			n = t.title || e.pageUrl || "";
 		}
-		let r = e.menuItemId === Ve ? "todo" : e.menuItemId === He ? "im" : "agent";
+		let r = e.menuItemId === et ? "todo" : e.menuItemId === tt ? "im" : "agent";
 		try {
-			let i = await ut({
+			let i = await Dt({
 				tab: t,
 				destination: r,
 				text: n,
@@ -1826,14 +2040,14 @@ chrome.contextMenus.onClicked.addListener((e, t) => {
 				pageUrl: e.pageUrl || t?.url || "",
 				pageTitle: t?.title || e.pageUrl || ""
 			});
-			await K(t?.id, i.ok ? `星序哨兵：${i.detail}` : `发送失败：${i.detail}`, !i.ok);
+			await q(t?.id, i.ok ? `星序哨兵：${i.detail}` : `发送失败：${i.detail}`, !i.ok);
 		} catch (e) {
 			let n = e instanceof Error ? e.message : String(e);
-			await K(t?.id, `星序哨兵发送失败：${n}`, !0);
+			await q(t?.id, `星序哨兵发送失败：${n}`, !0);
 		}
 	})();
 });
-async function Q(e) {
+async function $(e) {
 	try {
 		await chrome.tabs.sendMessage(e, { type: "SENTINEL_STOP_PICKER" });
 	} catch {
@@ -1846,8 +2060,8 @@ async function Q(e) {
 		});
 	}
 }
-async function dt(e, t, n) {
-	let r = await R(), i = de(e, t), a = e.agentMode || (e.bot ? "bot" : e.sessionKey ? "existing" : "new_session"), o = e.sessionKey || r.defaultClipSessionKey, s = e.agentId || r.defaultClipAgentId, c = e.bot || r.defaultClipBot, l = (await w(r, {
+async function Ot(e, t, n) {
+	let r = await I(), i = be(e, t), a = e.agentMode || (e.bot ? "bot" : e.sessionKey ? "existing" : "new_session"), o = e.sessionKey || r.defaultClipSessionKey, s = e.agentId || r.defaultClipAgentId, c = e.bot || r.defaultClipBot, l = (await T(r, {
 		rule_id: e.id,
 		rule_name: e.name || "网页结构化采集",
 		source: "scrape",
@@ -1880,7 +2094,7 @@ async function dt(e, t, n) {
 			}
 		}
 	})).event?.actions?.find((e) => e.kind === "agent"), u = !l || l.status === "ok", d = l?.status === "error" ? l.error || "投递 Agent 失败" : l?.detail || `已投递 ${t.rows.length} 条采集数据`;
-	return await H({
+	return await Ve({
 		id: `scrape_${Date.now().toString(36)}`,
 		ruleId: e.id,
 		ruleName: e.name,
@@ -1894,17 +2108,17 @@ async function dt(e, t, n) {
 			ok: u,
 			detail: d
 		}]
-	}), await K(n, u ? `星序采集：${d}` : `投递失败：${d}`, !u), {
+	}), await q(n, u ? `星序采集：${d}` : `投递失败：${d}`, !u), {
 		ok: u,
 		detail: d
 	};
 }
-async function ft(e, t, n) {
+async function kt(e, t, n) {
 	if (!n.serverUrl?.trim() || !n.pairingToken?.trim()) return null;
 	try {
 		let r = (await chrome.tabs.sendMessage(e, { type: "SENTINEL_SNIFF_PAGE" }))?.sniff;
 		if (!r) return null;
-		let i = ((await D(n, {
+		let i = ((await ee(n, {
 			pageUrl: r.pageUrl,
 			pageTitle: r.pageTitle,
 			brokenSelector: t.itemSelector,
@@ -1916,12 +2130,12 @@ async function ft(e, t, n) {
 	} catch {}
 	return null;
 }
-async function pt(e, t, n, r) {
+async function At(e, t, n, r) {
 	let i = t.detailEnrich;
 	if (!i?.enabled || i.mode !== "click_row") return n;
 	let a = !(!i.autoExtractBody && i.fields && i.fields.length !== 0), o = Math.max(250, Math.min(8e3, i.delayMs || 700)), s = n.map((e) => ({ ...e }));
-	for (let n = 0; n < s.length && !(r.drilled >= r.maxDetails || await W()); n++) {
-		await U({
+	for (let n = 0; n < s.length && !(r.drilled >= r.maxDetails || await U()); n++) {
+		await H({
 			taskId: t.id,
 			taskName: t.name,
 			status: "running",
@@ -1940,7 +2154,7 @@ async function pt(e, t, n, r) {
 		chrome.tabs.onCreated.addListener(l);
 		let u, d = !1;
 		try {
-			await Q(e), u = await chrome.tabs.sendMessage(e, {
+			await $(e), u = await chrome.tabs.sendMessage(e, {
 				type: "SENTINEL_CLICK_ROW_FOR_DETAIL",
 				itemSelector: t.itemSelector,
 				rowIndex: n,
@@ -1960,7 +2174,7 @@ async function pt(e, t, n, r) {
 				for (let [e, t] of Object.entries(u.values)) t && (s[n][e] = t);
 				r.drilled++;
 			} else if (c !== void 0) try {
-				await Y(c, 14e3).catch(() => {}), await new Promise((e) => setTimeout(e, 1200)), await Q(c);
+				await X(c, 14e3).catch(() => {}), await new Promise((e) => setTimeout(e, 1200)), await $(c);
 				let e = await chrome.tabs.sendMessage(c, {
 					type: "SENTINEL_EXTRACT_DETAIL_FIELDS",
 					fields: i.fields || [],
@@ -1972,7 +2186,7 @@ async function pt(e, t, n, r) {
 				await chrome.tabs.remove(c).catch(() => {}), await chrome.tabs.update(e, { active: !0 }).catch(() => {});
 			}
 			else if (u?.outcome === "navigated" || d) try {
-				d && await Y(e, 14e3).catch(() => {}), await new Promise((e) => setTimeout(e, 1100)), await Q(e);
+				d && await X(e, 14e3).catch(() => {}), await new Promise((e) => setTimeout(e, 1100)), await $(e);
 				let t = await chrome.tabs.sendMessage(e, {
 					type: "SENTINEL_EXTRACT_DETAIL_FIELDS",
 					fields: i.fields || [],
@@ -1981,14 +2195,14 @@ async function pt(e, t, n, r) {
 				if (t?.ok && t.values) for (let [e, r] of Object.entries(t.values)) r && (s[n][e] = r);
 				t?.url && !s[n].详情链接 && (s[n].详情链接 = t.url), r.drilled++;
 			} finally {
-				await chrome.tabs.goBack(e).catch(() => {}), await new Promise((e) => setTimeout(e, 1200)), await Q(e).catch(() => {});
+				await chrome.tabs.goBack(e).catch(() => {}), await new Promise((e) => setTimeout(e, 1200)), await $(e).catch(() => {});
 			}
 		} catch {}
 		await new Promise((e) => setTimeout(e, o));
 	}
 	return s;
 }
-async function mt(e, t, n, r, i) {
+async function jt(e, t, n, r, i) {
 	let a = e.detailEnrich;
 	if (!a?.enabled || a.mode === "click_row") return t;
 	let o = !(!a.autoExtractBody && a.fields && a.fields.length !== 0);
@@ -2000,7 +2214,7 @@ async function mt(e, t, n, r, i) {
 	}
 	if (u.length === 0) return t;
 	let d = t.map((e) => ({ ...e })), f = 0, p = async () => {
-		await U({
+		await H({
 			taskId: e.id,
 			taskName: e.name,
 			status: "running",
@@ -2017,7 +2231,7 @@ async function mt(e, t, n, r, i) {
 	if (await p(), a.mode === "fetch") {
 		let e = 0, t = async () => {
 			for (; e < u.length;) {
-				if (await W()) return;
+				if (await U()) return;
 				let t = u[e++], n = d[t][s];
 				try {
 					let e = await fetch(n, {
@@ -2025,7 +2239,7 @@ async function mt(e, t, n, r, i) {
 						credentials: "include"
 					});
 					if (e.ok) {
-						let r = await Ze(await e.text(), n, a.fields || [], o);
+						let r = await lt(await e.text(), n, a.fields || [], o);
 						for (let [e, n] of Object.entries(r)) n && (d[t][e] = n);
 					}
 				} catch {}
@@ -2035,14 +2249,14 @@ async function mt(e, t, n, r, i) {
 		return await Promise.all(Array.from({ length: Math.min(2, u.length) }, () => t())), d;
 	}
 	for (let e of u) {
-		if (await W()) break;
+		if (await U()) break;
 		let t = d[e][s], n;
 		try {
 			if (n = (await chrome.tabs.create({
 				url: t,
 				active: !1
 			})).id, n !== void 0) {
-				await Y(n, 14e3), await new Promise((e) => setTimeout(e, 1200)), await Q(n);
+				await X(n, 14e3), await new Promise((e) => setTimeout(e, 1200)), await $(n);
 				let t = await chrome.tabs.sendMessage(n, {
 					type: "SENTINEL_EXTRACT_DETAIL_FIELDS",
 					fields: a.fields || [],
@@ -2057,12 +2271,12 @@ async function mt(e, t, n, r, i) {
 	}
 	return d;
 }
-async function ht(e, n, r) {
+async function Mt(e, n, r) {
 	let o;
 	if (r?.targetTabId !== void 0 && (o = await chrome.tabs.get(r.targetTabId).catch(() => void 0)), o || ([o] = await chrome.tabs.query({
 		active: !0,
 		lastFocusedWindow: !0
-	})), !o?.id || !o.url || !/^https?:\/\//i.test(o.url)) return await U({
+	})), !o?.id || !o.url || !/^https?:\/\//i.test(o.url)) return await H({
 		taskId: e.id,
 		taskName: e.name,
 		status: "error",
@@ -2076,9 +2290,9 @@ async function ht(e, n, r) {
 		updatedAt: Date.now()
 	}), null;
 	let s = o.id, c = Date.now(), l = r?.resumeCheckpoint, u = e.mode === "single" || e.paginationMode === "none" ? 1 : Math.max(1, Math.min(500, e.maxPages || 10)), d = Math.max(1, Math.min(5e4, e.maxItems || 1e3));
-	await Le(!1);
+	await Ze(!1);
 	let f = l ? [...l.rows] : [], p = l ? l.currentPage : 0, m = l ? Math.max(1, l.currentPage + 1) : 1, h = !1, g = l?.pageUrl || o.url || "", _ = l?.pageTitle || o.title || g, v = 0, y = e;
-	await U({
+	await H({
 		taskId: e.id,
 		taskName: e.name,
 		status: "running",
@@ -2092,7 +2306,7 @@ async function ht(e, n, r) {
 		updatedAt: Date.now()
 	});
 	let b = async (e) => {
-		await Ie({
+		await Xe({
 			taskId: y.id,
 			taskName: y.name,
 			tabId: s,
@@ -2100,21 +2314,21 @@ async function ht(e, n, r) {
 			pageTitle: _,
 			currentPage: e,
 			maxPages: u,
-			columns: ae(f, y.fields),
+			columns: pe(f, y.fields),
 			rows: f,
 			seenFingerprints: [],
 			updatedAt: (/* @__PURE__ */ new Date()).toISOString()
 		});
 	};
 	try {
-		let e = await R();
+		let e = await I();
 		if (y.paginationMode === "api_replay") {
 			let e = y.apiReplay;
 			if (!e?.urlTemplate?.trim()) throw Error("请先在 API 协议直采设置中选择已录制的接口或填写接口 URL");
-			await Q(s);
+			await $(s);
 			let n = Math.max(120, Math.min(5e3, y.waitMs || 350));
 			for (let r = m; r <= u; r++) {
-				if (await W()) {
+				if (await U()) {
 					h = !0;
 					break;
 				}
@@ -2127,7 +2341,7 @@ async function ht(e, n, r) {
 				});
 				if (!o?.ok) {
 					if (o?.status === 401 || o?.status === 403) {
-						h = !0, await K(s, `API 返回 HTTP ${o.status}，登录态可能过期，已保存断点`, !0);
+						h = !0, await q(s, `API 返回 HTTP ${o.status}，登录态可能过期，已保存断点`, !0);
 						break;
 					}
 					throw Error(o?.error || `API 直采第 ${r} 页失败（HTTP ${o?.status || 0}）`);
@@ -2138,8 +2352,8 @@ async function ht(e, n, r) {
 				} catch {
 					throw Error(`第 ${r} 页接口未返回有效 JSON`);
 				}
-				let m = i(l, e.arrayPath, e.fieldMap || []), { merged: g, addedCount: _ } = ie(f, m, y.dedupeByRow !== !1, d);
-				if (f = g, p = r, await b(r), await U({
+				let m = i(l, e.arrayPath, e.fieldMap || []), { merged: g, addedCount: _ } = fe(f, m, y.dedupeByRow !== !1, d);
+				if (f = g, p = r, await b(r), await H({
 					taskId: y.id,
 					taskName: y.name,
 					status: "running",
@@ -2164,13 +2378,13 @@ async function ht(e, n, r) {
 			}
 			let n = e.filter((e) => e.id !== void 0 && e.url && /^https?:\/\//i.test(e.url) && a(e.url, t)), r = Math.min(u, Math.max(1, n.length));
 			for (let e = Math.max(0, m - 1); e < r; e++) {
-				if (await W()) {
+				if (await U()) {
 					h = !0;
 					break;
 				}
 				let t = n[e];
 				if (t.id !== void 0) try {
-					await Q(t.id), y.preScrollPage && await chrome.tabs.sendMessage(t.id, { type: "SENTINEL_SCRAPE_PRESCROLL" }).catch(() => {});
+					await $(t.id), y.preScrollPage && await chrome.tabs.sendMessage(t.id, { type: "SENTINEL_SCRAPE_PRESCROLL" }).catch(() => {});
 					let n = await chrome.tabs.sendMessage(t.id, {
 						type: "SENTINEL_SCRAPE_EXTRACT_PAGE",
 						task: y
@@ -2183,8 +2397,8 @@ async function ht(e, n, r) {
 						...e,
 						来源页面: e.来源页面 || n?.pageTitle || t.title || "",
 						页面链接: e.页面链接 || n?.pageUrl || t.url || ""
-					})), { merged: a, addedCount: o } = ie(f, i, y.dedupeByRow !== !1, d);
-					f = a, p = e + 1, await b(p), await U({
+					})), { merged: a, addedCount: o } = fe(f, i, y.dedupeByRow !== !1, d);
+					f = a, p = e + 1, await b(p), await H({
 						taskId: y.id,
 						taskName: y.name,
 						status: "running",
@@ -2200,7 +2414,7 @@ async function ht(e, n, r) {
 				} catch {}
 			}
 		} else {
-			await Q(s);
+			await $(s);
 			let t = {
 				drilled: 0,
 				maxDetails: Math.max(1, Math.min(200, y.detailEnrich?.maxDetails || 20)),
@@ -2210,11 +2424,11 @@ async function ht(e, n, r) {
 				totalSoFar: f.length
 			};
 			for (let n = m; n <= u; n++) {
-				if (await W()) {
+				if (await U()) {
 					h = !0;
 					break;
 				}
-				y.preScrollPage && (await U({
+				y.preScrollPage && (await H({
 					taskId: y.id,
 					taskName: y.name,
 					status: "running",
@@ -2232,7 +2446,7 @@ async function ht(e, n, r) {
 					task: y
 				});
 				if (n === 1 && y.mode === "list" && y.itemSelector.trim() && r?.ok && !r.challengeDetected && (r.rows?.length || 0) === 0) {
-					await U({
+					await H({
 						taskId: y.id,
 						taskName: y.name,
 						status: "running",
@@ -2245,7 +2459,7 @@ async function ht(e, n, r) {
 						startedAt: c,
 						updatedAt: Date.now()
 					});
-					let t = await ft(s, y, e);
+					let t = await kt(s, y, e);
 					if (t) {
 						y = {
 							...y,
@@ -2255,19 +2469,19 @@ async function ht(e, n, r) {
 							type: "SENTINEL_SCRAPE_EXTRACT_PAGE",
 							task: y
 						});
-						e?.ok && (e.rows?.length || 0) > 0 && (r = e, await Me(y).catch(() => {}), await K(s, `AI 已自动自愈选择器并恢复提取（命中 ${e.rows.length} 条）`));
+						e?.ok && (e.rows?.length || 0) > 0 && (r = e, await Ke(y).catch(() => {}), await q(s, `AI 已自动自愈选择器并恢复提取（命中 ${e.rows.length} 条）`));
 					}
 				}
 				if (!r?.ok) throw Error(`第 ${n} 页提取失败（请确认选择器有效并保持页面打开）`);
 				if (r.challengeDetected) {
-					h = !0, await b(p), await K(s, `${r.challengeDetected}（已保存断点，完成验证后可一键继续）`, !0);
+					h = !0, await b(p), await q(s, `${r.challengeDetected}（已保存断点，完成验证后可一键继续）`, !0);
 					break;
 				}
 				p = n, g = r.pageUrl || g, _ = r.pageTitle || _;
 				let i = r.rows || [];
-				y.detailEnrich?.enabled && y.detailEnrich.mode === "click_row" && i.length > 0 && t.drilled < t.maxDetails && (t.page = n, t.totalSoFar = f.length, i = await pt(s, y, i, t), await W() && (h = !0));
-				let { merged: a, addedCount: o } = ie(f, i, y.dedupeByRow !== !1, d);
-				if (f = a, await b(n), await U({
+				y.detailEnrich?.enabled && y.detailEnrich.mode === "click_row" && i.length > 0 && t.drilled < t.maxDetails && (t.page = n, t.totalSoFar = f.length, i = await At(s, y, i, t), await U() && (h = !0));
+				let { merged: a, addedCount: o } = fe(f, i, y.dedupeByRow !== !1, d);
+				if (f = a, await b(n), await H({
 					taskId: y.id,
 					taskName: y.name,
 					status: "running",
@@ -2284,7 +2498,7 @@ async function ht(e, n, r) {
 					if (v++, y.paginationMode === "click_next" || v >= 2) break;
 				} else v = 0;
 				if (y.paginationMode === "click_next" && (!r.nextPageFound || r.nextPageDisabled)) break;
-				if (await W()) {
+				if (await U()) {
 					h = !0;
 					break;
 				}
@@ -2292,7 +2506,7 @@ async function ht(e, n, r) {
 					let e = 450 + Math.floor(Math.random() * 1250);
 					await new Promise((t) => setTimeout(t, e));
 				}
-				await U({
+				await H({
 					taskId: y.id,
 					taskName: y.name,
 					status: "running",
@@ -2313,15 +2527,15 @@ async function ht(e, n, r) {
 					}))?.advanced) break;
 				} catch {
 					try {
-						await Y(s, 16e3), await new Promise((e) => setTimeout(e, Math.max(800, y.waitMs || 1500))), await Q(s);
+						await X(s, 16e3), await new Promise((e) => setTimeout(e, Math.max(800, y.waitMs || 1500))), await $(s);
 					} catch {
 						break;
 					}
 				}
 			}
 		}
-		!h && y.detailEnrich?.enabled && f.length > 0 && (f = await mt(y, f, c, p, u));
-		let r = [...e.globalRedactPatterns || [], ...y.redactPatterns || []], l = oe(f, r), x = ae(l, y.fields), S = {
+		!h && y.detailEnrich?.enabled && f.length > 0 && (f = await jt(y, f, c, p, u));
+		let r = [...e.globalRedactPatterns || [], ...y.redactPatterns || []], l = me(f, r), x = pe(l, y.fields), S = {
 			id: `sres_${Date.now().toString(36)}`,
 			taskId: y.id,
 			taskName: y.name,
@@ -2333,16 +2547,16 @@ async function ht(e, n, r) {
 			rows: l,
 			createdAt: (/* @__PURE__ */ new Date()).toISOString()
 		};
-		await Pe(S), h ? f.length > 0 && await b(p) : await Ie(null);
+		await Je(S), h ? f.length > 0 && await b(p) : await Xe(null);
 		let C = h ? `已暂停并保存断点：共保留 ${p} 页 / ${l.length} 条数据` : `采集完成：共 ${p} 页 / ${l.length} 条数据`;
 		if (n && l.length > 0) try {
-			let e = await dt(y, S, s);
+			let e = await Ot(y, S, s);
 			C = e.ok ? `${C} · ${e.detail}` : `${C}（投递失败：${e.detail}）`;
 		} catch (e) {
 			C = `${C}（投递失败：${e instanceof Error ? e.message : String(e)}）`;
 		}
-		else await K(s, C);
-		return await U({
+		else await q(s, C);
+		return await H({
 			taskId: y.id,
 			taskName: y.name,
 			status: h ? "stopped" : "done",
@@ -2357,7 +2571,7 @@ async function ht(e, n, r) {
 		}), S;
 	} catch (e) {
 		let t = e instanceof Error ? e.message : String(e);
-		return f.length > 0 && await b(p), await U({
+		return f.length > 0 && await b(p), await H({
 			taskId: y.id,
 			taskName: y.name,
 			status: "error",
@@ -2369,11 +2583,11 @@ async function ht(e, n, r) {
 			previewRows: f.slice(0, 6),
 			startedAt: c,
 			updatedAt: Date.now()
-		}), await K(s, `采集失败：${t}`, !0), null;
+		}), await q(s, `采集失败：${t}`, !0), null;
 	}
 }
-var gt = !1;
-async function _t() {
+var Nt = !1;
+async function Pt() {
 	return (await chrome.tabs.query({})).filter((e) => e.id !== void 0 && e.url && /^https?:\/\//i.test(e.url)).slice(0, 30).map((e) => ({
 		id: e.id,
 		title: (e.title || e.url || "").slice(0, 120),
@@ -2381,7 +2595,7 @@ async function _t() {
 		active: !!e.active
 	}));
 }
-async function vt(e) {
+async function Ft(e) {
 	let t = typeof e == "number" ? e : Number(e);
 	if (Number.isInteger(t) && t > 0) {
 		let e = await chrome.tabs.get(t).catch(() => void 0);
@@ -2393,35 +2607,35 @@ async function vt(e) {
 	});
 	return n?.id && n.url && /^https?:\/\//i.test(n.url) ? n : (await chrome.tabs.query({})).find((e) => e.id !== void 0 && e.url && /^https?:\/\//i.test(e.url));
 }
-async function yt(e, t) {
+async function It(e, t) {
 	try {
 		if (t.action === "list_tabs") {
-			let n = await _t();
-			await k(e, t.id, {
+			let n = await Pt();
+			await O(e, t.id, {
 				ok: !0,
 				data: { tabs: n }
 			});
 			return;
 		}
 		if (t.action === "sniff_page") {
-			let n = await vt(t.payload?.tab_id);
+			let n = await Ft(t.payload?.tab_id);
 			if (!n?.id) {
-				await k(e, t.id, {
+				await O(e, t.id, {
 					ok: !1,
 					error: "未找到可嗅探的 http/https 标签页"
 				});
 				return;
 			}
-			await Q(n.id);
+			await $(n.id);
 			let r = await chrome.tabs.sendMessage(n.id, { type: "SENTINEL_SNIFF_PAGE" });
 			if (!r?.ok || !r.sniff) {
-				await k(e, t.id, {
+				await O(e, t.id, {
 					ok: !1,
 					error: r?.error || "页面嗅探失败"
 				});
 				return;
 			}
-			await k(e, t.id, {
+			await O(e, t.id, {
 				ok: !0,
 				data: {
 					tab_id: n.id,
@@ -2439,28 +2653,28 @@ async function yt(e, t) {
 			return;
 		}
 		if (t.action === "run_scrape") {
-			let n = await vt(t.payload?.tab_id);
+			let n = await Ft(t.payload?.tab_id);
 			if (!n?.id || !n.url) {
-				await k(e, t.id, {
+				await O(e, t.id, {
 					ok: !1,
 					error: "未找到可采集的 http/https 标签页"
 				});
 				return;
 			}
-			await Q(n.id);
+			await $(n.id);
 			let r = (await chrome.tabs.sendMessage(n.id, { type: "SENTINEL_SNIFF_PAGE" }))?.sniff;
 			if (!r) {
-				await k(e, t.id, {
+				await O(e, t.id, {
 					ok: !1,
 					error: "无法嗅探目标页面结构"
 				});
 				return;
 			}
-			let i = String(t.payload?.goal || "提取页面列表结构化数据").trim(), a = await E(e, {
+			let i = String(t.payload?.goal || "提取页面列表结构化数据").trim(), a = await D(e, {
 				goal: i,
 				mode: "scrape",
 				sniff: r
-			}), o = ne({
+			}), o = ue({
 				urlPattern: n.url.split("#")[0],
 				name: a.task_name || a.name || n.title || "远程采集"
 			});
@@ -2491,9 +2705,9 @@ async function yt(e, t) {
 				nextSelector: o.nextPageSelector,
 				message: `星序 Agent 正在远程采集：${o.name}`
 			}).catch(() => {});
-			let l = await ht(o, !1, { targetTabId: n.id });
+			let l = await Mt(o, !1, { targetTabId: n.id });
 			if (!l) {
-				await k(e, t.id, {
+				await O(e, t.id, {
 					ok: !1,
 					error: "远程采集未返回结果"
 				});
@@ -2501,7 +2715,7 @@ async function yt(e, t) {
 			}
 			let u = l.rows, d = l.columns, f = "";
 			if (t.payload?.auto_clean && u.length > 0) try {
-				let t = await O(e, {
+				let t = await te(e, {
 					columns: d,
 					rows: u.slice(0, 150),
 					goal: i
@@ -2510,14 +2724,14 @@ async function yt(e, t) {
 			} catch {}
 			let p = 0, m = [];
 			if (t.payload?.track_price && u.length > 0) try {
-				let t = await ee(e, {
+				let t = await ne(e, {
 					sourceRule: o.name,
 					pageUrl: l.pageUrl,
 					rows: u.slice(0, 200)
 				});
 				p = t.ingested, m = t.alerts || [];
 			} catch {}
-			await k(e, t.id, {
+			await O(e, t.id, {
 				ok: !0,
 				data: {
 					task_name: o.name,
@@ -2535,46 +2749,46 @@ async function yt(e, t) {
 			});
 			return;
 		}
-		await k(e, t.id, {
+		await O(e, t.id, {
 			ok: !1,
 			error: `未知远程指令: ${t.action}`
 		});
 	} catch (n) {
-		await k(e, t.id, {
+		await O(e, t.id, {
 			ok: !1,
 			error: n instanceof Error ? n.message : String(n)
 		}).catch(() => {});
 	}
 }
-async function $() {
-	if (!gt) {
-		gt = !0;
+async function Lt() {
+	if (!Nt) {
+		Nt = !0;
 		try {
 			for (let e = 0; e < 4; e++) {
-				let e = await R();
+				let e = await I();
 				if (!e.serverUrl?.trim() || !e.pairingToken?.trim()) break;
 				try {
-					let t = await te(e, await _t(), 12);
-					if (t.commands && t.commands.length > 0) for (let n of t.commands) await yt(e, n);
+					let t = await re(e, await Pt(), 12);
+					if (t.commands && t.commands.length > 0) for (let n of t.commands) await It(e, n);
 				} catch {
 					break;
 				}
 			}
 		} finally {
-			gt = !1;
+			Nt = !1;
 		}
 	}
 }
 chrome.tabs.onUpdated.addListener((e, t, n) => {
 	t.status === "complete" && n.url && /^https?:\/\//i.test(n.url) && n.autoDiscardable !== !1 && (async () => {
-		(await z()).some((e) => e.enabled && X(e, [n]).length > 0) && await chrome.tabs.update(e, { autoDiscardable: !1 }).catch(() => {});
+		(await L()).some((e) => e.enabled && yt(e, [n]).length > 0) && await chrome.tabs.update(e, { autoDiscardable: !1 }).catch(() => {});
 	})();
-}), We(), $(), chrome.runtime.onMessage.addListener((e, t, n) => {
+}), K(), Lt(), chrome.runtime.onMessage.addListener((e, t, n) => {
 	if (!e || typeof e != "object") return !1;
 	if (e.type === "SENTINEL_SNAPSHOT") return (async () => {
 		try {
-			let r = e.payload, i = await q(r, t.tab, !1);
-			r?.ruleId && r.source === "xhr" && tt(r.ruleId, i), n({
+			let r = e.payload, i = await J(r, t.tab, !1);
+			r?.ruleId && r.source === "xhr" && pt(r.ruleId, i), n({
 				ok: !0,
 				...i
 			});
@@ -2588,8 +2802,8 @@ chrome.tabs.onUpdated.addListener((e, t, n) => {
 	if (e.type === "SENTINEL_SEED_RULE_XHR") return (async () => {
 		try {
 			let t = String(e.ruleId || "").trim(), r = e.request;
-			t && r?.url && await V(t, {
-				...(await B())[t] || { triggerCount: 0 },
+			t && r?.url && await Le(t, {
+				...(await z())[t] || { triggerCount: 0 },
 				lastXhrRequest: r
 			}), n({ ok: !0 });
 		} catch (e) {
@@ -2601,7 +2815,7 @@ chrome.tabs.onUpdated.addListener((e, t, n) => {
 	})(), !0;
 	if (e.type === "SENTINEL_RUN_RULE_NOW") return (async () => {
 		try {
-			let t = (await z()).find((t) => t.id === e.ruleId);
+			let t = (await L()).find((t) => t.id === e.ruleId);
 			if (!t) {
 				n({
 					ok: !1,
@@ -2611,7 +2825,7 @@ chrome.tabs.onUpdated.addListener((e, t, n) => {
 			}
 			n({
 				ok: !0,
-				...await lt(t, !0)
+				...await Ct(t, !0)
 			});
 		} catch (e) {
 			n({
@@ -2626,7 +2840,7 @@ chrome.tabs.onUpdated.addListener((e, t, n) => {
 				active: !0,
 				lastFocusedWindow: !0
 			});
-			n(await ut({
+			n(await Dt({
 				tab: t,
 				...e.payload
 			}));
@@ -2639,7 +2853,7 @@ chrome.tabs.onUpdated.addListener((e, t, n) => {
 	})(), !0;
 	if (e.type === "SENTINEL_CLEAR_BADGE") return (async () => {
 		try {
-			await ke(0), n({ ok: !0 });
+			await Ue(0), n({ ok: !0 });
 		} catch {
 			n({ ok: !1 });
 		}
@@ -2652,7 +2866,7 @@ chrome.tabs.onUpdated.addListener((e, t, n) => {
 	})(), !0;
 	if (e.type === "SENTINEL_START_SCRAPE") {
 		let t = e.task, r = !!e.autoDeliver;
-		return t ? (ht(t, r), n({
+		return t ? (Mt(t, r), n({
 			ok: !0,
 			started: !0
 		}), !1) : (n({
@@ -2661,11 +2875,11 @@ chrome.tabs.onUpdated.addListener((e, t, n) => {
 		}), !1);
 	}
 	if (e.type === "SENTINEL_STOP_SCRAPE") return (async () => {
-		await Le(!0), n({ ok: !0 });
+		await Ze(!0), n({ ok: !0 });
 	})(), !0;
 	if (e.type === "SENTINEL_RESUME_SCRAPE") return (async () => {
 		try {
-			let t = await Fe();
+			let t = await Ye();
 			if (!t) {
 				n({
 					ok: !1,
@@ -2673,7 +2887,7 @@ chrome.tabs.onUpdated.addListener((e, t, n) => {
 				});
 				return;
 			}
-			let r = await Ae(), i = e.task || r.find((e) => e.id === t.taskId);
+			let r = await We(), i = e.task || r.find((e) => e.id === t.taskId);
 			if (!i) {
 				n({
 					ok: !1,
@@ -2681,7 +2895,7 @@ chrome.tabs.onUpdated.addListener((e, t, n) => {
 				});
 				return;
 			}
-			ht(i, !!e.autoDeliver, {
+			Mt(i, !!e.autoDeliver, {
 				resumeCheckpoint: t,
 				targetTabId: t.tabId
 			}), n({
@@ -2702,7 +2916,7 @@ chrome.tabs.onUpdated.addListener((e, t, n) => {
 			error: "无效的标签页 ID"
 		}), !1) : ((async () => {
 			try {
-				await it(t), n({ ok: !0 });
+				await gt(t), n({ ok: !0 });
 			} catch (e) {
 				n({
 					ok: !1,
@@ -2711,9 +2925,46 @@ chrome.tabs.onUpdated.addListener((e, t, n) => {
 			}
 		})(), !0);
 	}
-	return e.type === "SENTINEL_PING_REMOTE_BRIDGE" ? ($(), n({ ok: !0 }), !1) : e.type === "SENTINEL_DELIVER_SCRAPE" && ((async () => {
+	return e.type === "SENTINEL_PING_REMOTE_BRIDGE" ? (K(), Lt(), n({ ok: !0 }), !1) : e.type === "SENTINEL_GET_PATROL_HEALTH" ? ((async () => {
 		try {
-			let t = e.task, r = e.result || await Ne();
+			let e = await K(), [t, r, i] = await Promise.all([
+				V(),
+				I(),
+				L()
+			]), a = i.some((e) => e.enabled && (e.scheduleEnabled || e.autoRefreshEnabled));
+			se(t, Date.now(), a) && Q("watchdog"), n({
+				ok: !0,
+				health: {
+					...t,
+					...e ? { nextAlarmAt: e } : {}
+				},
+				quietReason: f(/* @__PURE__ */ new Date(), r)
+			});
+		} catch (e) {
+			n({
+				ok: !1,
+				error: e instanceof Error ? e.message : String(e)
+			});
+		}
+	})(), !0) : e.type === "SENTINEL_RUN_PATROL_NOW" ? ((async () => {
+		try {
+			n({
+				ok: !0,
+				summary: await Q("manual", {
+					forceAll: !!e.forceAll,
+					ignoreQuietHours: !!e.ignoreQuietHours
+				}),
+				health: await V()
+			});
+		} catch (e) {
+			n({
+				ok: !1,
+				error: e instanceof Error ? e.message : String(e)
+			});
+		}
+	})(), !0) : e.type === "SENTINEL_DELIVER_SCRAPE" && ((async () => {
+		try {
+			let t = e.task, r = e.result || await qe();
 			if (!r || r.rows.length === 0) {
 				n({
 					ok: !1,
@@ -2725,7 +2976,7 @@ chrome.tabs.onUpdated.addListener((e, t, n) => {
 				active: !0,
 				lastFocusedWindow: !0
 			});
-			n(await dt(t, r, i?.id));
+			n(await Ot(t, r, i?.id));
 		} catch (e) {
 			n({
 				ok: !1,

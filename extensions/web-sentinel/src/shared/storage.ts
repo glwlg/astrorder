@@ -8,6 +8,7 @@ import type {
   AstrorderTargets,
   EventLogEntry,
   ExtensionSettings,
+  PatrolHealth,
   RuleState,
   ScrapeCheckpoint,
   ScrapeProgress,
@@ -19,6 +20,7 @@ import type {
 const KEY_SETTINGS = 'ws_settings_v1'
 const KEY_RULES = 'ws_rules_v1'
 const KEY_STATES = 'ws_rule_states_v1'
+const KEY_PATROL_HEALTH = 'ws_patrol_health_v1'
 const KEY_LOGS = 'ws_event_logs_v1'
 const KEY_TARGETS = 'ws_cached_targets_v1'
 const KEY_UNREAD = 'ws_unread_badge_v1'
@@ -87,15 +89,64 @@ export async function deleteRule(ruleId: string): Promise<WatchRule[]> {
   return list
 }
 
+let stateWriteQueue: Promise<void> = Promise.resolve()
+
 export async function getRuleStates(): Promise<Record<string, RuleState>> {
   const res = await chrome.storage.local.get(KEY_STATES)
   return (res[KEY_STATES] as Record<string, RuleState>) || {}
 }
 
 export async function updateRuleState(ruleId: string, state: RuleState): Promise<void> {
-  const states = await getRuleStates()
-  states[ruleId] = state
-  await chrome.storage.local.set({ [KEY_STATES]: states })
+  const task = stateWriteQueue.then(async () => {
+    const states = await getRuleStates()
+    states[ruleId] = state
+    await chrome.storage.local.set({ [KEY_STATES]: states })
+  })
+  stateWriteQueue = task.catch(() => {})
+  return task
+}
+
+export async function patchRuleState(
+  ruleId: string,
+  patch: Partial<RuleState>,
+): Promise<RuleState> {
+  let merged: RuleState = { triggerCount: 0, ...patch }
+  const task = stateWriteQueue.then(async () => {
+    const states = await getRuleStates()
+    merged = {
+      ...(states[ruleId] || { triggerCount: 0 }),
+      ...patch,
+    }
+    states[ruleId] = merged
+    await chrome.storage.local.set({ [KEY_STATES]: states })
+  })
+  stateWriteQueue = task.catch(() => {})
+  await task
+  return merged
+}
+
+let patrolHealthWriteQueue: Promise<void> = Promise.resolve()
+
+export async function getPatrolHealth(): Promise<PatrolHealth> {
+  const res = await chrome.storage.local.get(KEY_PATROL_HEALTH)
+  return (res[KEY_PATROL_HEALTH] as PatrolHealth) || {}
+}
+
+export async function patchPatrolHealth(patch: Partial<PatrolHealth>): Promise<PatrolHealth> {
+  let next: PatrolHealth = {}
+  const task = patrolHealthWriteQueue.then(async () => {
+    const prev = await getPatrolHealth()
+    next = { ...prev, ...patch }
+    for (const key of Object.keys(next) as Array<keyof PatrolHealth>) {
+      if (next[key] === undefined) {
+        delete next[key]
+      }
+    }
+    await chrome.storage.local.set({ [KEY_PATROL_HEALTH]: next })
+  })
+  patrolHealthWriteQueue = task.catch(() => {})
+  await task
+  return next
 }
 
 export async function getLogs(): Promise<EventLogEntry[]> {

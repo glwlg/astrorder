@@ -463,46 +463,48 @@ export function useEventStream(
         const store = useAstrorderStore.getState();
         const notification =
           event.cursor > store.cursor ? notificationForEvent(event) : null;
-        if (notification && store.addNotification(notification)) {
+        if (notification) {
           if (notification.kind === "task_completed" || notification.kind === "task_failed") {
             invalidateSessionMessages(notification.agent_id, notification.session_id);
           }
-          if (hasIslandNotificationHost()) {
-            pushIslandNotification(notification);
-          } else {
-            mantineNotifications.show({
-              id: notification.key,
-              title: notification.title,
-              message: `${notification.message}（点击跳转）`,
-              color:
-                notification.kind === "task_failed"
-                  ? "red"
-                  : notification.kind === "approval_pending"
-                    ? "yellow"
-                    : "teal",
-              autoClose: 10000,
-              style: { cursor: "pointer" },
-              onClick: () => {
-                if (notification.session_id && notification.agent_id) {
-                  const isMobile =
-                    typeof window !== "undefined" &&
-                    (window.location.pathname.startsWith("/mobile") ||
-                      window.innerWidth < 768 ||
-                      window.matchMedia?.("(max-width: 767px)").matches);
-                  const targetPath = notificationPath(notification, isMobile);
-                  const nav = navigateRef.current;
-                  if (nav) {
-                    nav(targetPath);
-                  } else if (typeof window !== "undefined") {
-                    window.history.pushState({}, "", targetPath);
-                    window.dispatchEvent(new PopStateEvent("popstate"));
+          if (!notification.silent_in_app && store.addNotification(notification)) {
+            if (hasIslandNotificationHost()) {
+              pushIslandNotification(notification);
+            } else {
+              mantineNotifications.show({
+                id: notification.key,
+                title: notification.title,
+                message: `${notification.message}（点击跳转）`,
+                color:
+                  notification.kind === "task_failed"
+                    ? "red"
+                    : notification.kind === "approval_pending"
+                      ? "yellow"
+                      : "teal",
+                autoClose: 10000,
+                style: { cursor: "pointer" },
+                onClick: () => {
+                  if (notification.session_id && notification.agent_id) {
+                    const isMobile =
+                      typeof window !== "undefined" &&
+                      (window.location.pathname.startsWith("/mobile") ||
+                        window.innerWidth < 768 ||
+                        window.matchMedia?.("(max-width: 767px)").matches);
+                    const targetPath = notificationPath(notification, isMobile);
+                    const nav = navigateRef.current;
+                    if (nav) {
+                      nav(targetPath);
+                    } else if (typeof window !== "undefined") {
+                      window.history.pushState({}, "", targetPath);
+                      window.dispatchEvent(new PopStateEvent("popstate"));
+                    }
+                    mantineNotifications.hide(notification.key);
                   }
-                  mantineNotifications.hide(notification.key);
-                }
-              },
-            });
+                },
+              });
+            }
+            void deliverBrowserNotification(notification);
           }
-          void deliverBrowserNotification(notification);
         }
         const previousSessionStatus = event.agent_id && event.session_id
           ? store.sessions[scopeKey(event.agent_id, event.session_id)]?.status

@@ -31,28 +31,29 @@ type Config struct {
 }
 
 type Adapter struct {
-	mu             sync.Mutex
-	acpMu          sync.Mutex
-	config         Config
-	client         *acpClient
-	sessions       map[string]*session
-	earlyUpdates   map[string][]map[string]any
-	opening        map[string]bool
-	closed         bool
-	catalog        map[string]string
-	sshStarter     SSHStarter
-	remoteHelper   RemoteHelperFunc
-	quotaMu        sync.Mutex
-	tierInfo       map[string]any
-	quotaCache     map[string]any
-	quotaCachedAt  time.Time
-	quotaFailedAt  time.Time
-	quotaInFlight  chan struct{}
-	modelsMu       sync.Mutex
-	modelsCache    []map[string]any
-	modelsCachedAt time.Time
-	usageCacheMu   sync.Mutex
-	usageCache     map[string]cachedConvEntry
+	mu                    sync.Mutex
+	acpMu                 sync.Mutex
+	config                Config
+	client                *acpClient
+	perSessionUnsupported bool
+	sessions              map[string]*session
+	earlyUpdates          map[string][]map[string]any
+	opening               map[string]bool
+	closed                bool
+	catalog               map[string]string
+	sshStarter            SSHStarter
+	remoteHelper          RemoteHelperFunc
+	quotaMu               sync.Mutex
+	tierInfo              map[string]any
+	quotaCache            map[string]any
+	quotaCachedAt         time.Time
+	quotaFailedAt         time.Time
+	quotaInFlight         chan struct{}
+	modelsMu              sync.Mutex
+	modelsCache           []map[string]any
+	modelsCachedAt        time.Time
+	usageCacheMu          sync.Mutex
+	usageCache            map[string]cachedConvEntry
 }
 
 type session struct {
@@ -1599,6 +1600,7 @@ func (a *Adapter) shutdown(ctx context.Context, force bool) ([]string, error) {
 			}
 		}
 		a.client = nil
+		a.perSessionUnsupported = false
 	}
 	a.acpMu.Unlock()
 
@@ -1608,6 +1610,7 @@ func (a *Adapter) shutdown(ctx context.Context, force bool) ([]string, error) {
 		}
 		a.acpMu.Lock()
 		a.client = nil
+		a.perSessionUnsupported = false
 		a.acpMu.Unlock()
 	}
 	for _, s := range sessions {

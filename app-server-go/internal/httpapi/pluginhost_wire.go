@@ -251,6 +251,7 @@ func (a *imBridgeBotDispatcherAdapter) DispatchBot(ctx context.Context, req imbr
 		return nil, imbridge.ErrInvalid
 	}
 	resp, err := a.bots.Invoke(ctx, bots.InvokeRequest{
+		OperationID:   req.OperationID,
 		Bot:           req.Bot,
 		Title:         req.Title,
 		Prompt:        req.Prompt,

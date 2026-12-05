@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { fetchAstrorderTargets, pingAstrorder, requestAIPlan } from '../shared/client'
+import { getQuietHoursReason } from '../shared/engine'
 import { createEmptyRule, RULE_PRESETS } from '../shared/presets'
 import {
   clearLogs,
@@ -7,6 +8,7 @@ import {
   deleteRule,
   getCachedTargets,
   getLogs,
+  getPatrolHealth,
   getRules,
   getRuleStates,
   getSettings,
@@ -20,6 +22,7 @@ import type {
   EventLogEntry,
   ExtensionSettings,
   PageSniffResult,
+  PatrolHealth,
   PickedElementResult,
   PickPurpose,
   RuleState,
@@ -60,6 +63,23 @@ function fmtTime(ts?: number | string): string {
   return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
 }
 
+function fmtRelativeAgo(ts?: number, now = Date.now()): string {
+  if (!ts) return '尚未巡检'
+  const diffSec = Math.max(0, Math.floor((now - ts) / 1000))
+  if (diffSec < 60) return '刚刚'
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)} 分钟前`
+  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)} 小时前`
+  return fmtTime(ts)
+}
+
+function getExtensionVersion(): string {
+  try {
+    return chrome.runtime.getManifest().version || '2.1.4'
+  } catch {
+    return '2.1.4'
+  }
+}
+
 function formatEndpointHost(url: string): string {
   try {
     const u = new URL(url)
@@ -74,6 +94,9 @@ export function App() {
   const [settings, setSettings] = useState<ExtensionSettings>(DEFAULT_SETTINGS)
   const [rules, setRules] = useState<WatchRule[]>([])
   const [states, setStates] = useState<Record<string, RuleState>>({})
+  const [patrolHealth, setPatrolHealth] = useState<PatrolHealth>({})
+  const [patrolRunningNow, setPatrolRunningNow] = useState(false)
+  const [nowTick, setNowTick] = useState(() => Date.now())
   const [logs, setLogs] = useState<EventLogEntry[]>([])
   const [targets, setTargets] = useState<AstrorderTargets | null>(null)
   const [connected, setConnected] = useState(false)
@@ -110,10 +133,11 @@ export function App() {
   }, [])
 
   const hydrateAll = useCallback(async () => {
-    const [s, r, st, l, cachedT] = await Promise.all([
+    const [s, r, st, ph, l, cachedT] = await Promise.all([
       getSettings(),
       getRules(),
       getRuleStates(),
+      getPatrolHealth(),
       getLogs(),
       getCachedTargets(),
     ])
@@ -125,6 +149,7 @@ export function App() {
     setClipIMChannel((prev) => prev || s.defaultClipIMChannel || '')
     setRules(r)
     setStates(st)
+    setPatrolHealth(ph)
     setLogs(l)
     if (cachedT) setTargets(cachedT)
 
@@ -151,11 +176,26 @@ export function App() {
   useEffect(() => {
     void hydrateAll()
     void chrome.runtime.sendMessage({ type: 'SENTINEL_CLEAR_BADGE' }).catch(() => {})
+    void chrome.runtime
+      .sendMessage({ type: 'SENTINEL_GET_PATROL_HEALTH' })
+      .then((resp: { ok?: boolean; health?: PatrolHealth } | undefined) => {
+        if (resp?.ok && resp.health) setPatrolHealth(resp.health)
+      })
+      .catch(() => {})
+
+    const tickTimer = window.setInterval(() => setNowTick(Date.now()), 30_000)
 
     const onStorageChange = (changes: Record<string, chrome.storage.StorageChange>, area: string) => {
       if (area !== 'local') return
+      if (changes.ws_settings_v1) {
+        setSettings({
+          ...DEFAULT_SETTINGS,
+          ...((changes.ws_settings_v1.newValue as Partial<ExtensionSettings>) || {}),
+        })
+      }
       if (changes.ws_rules_v1) setRules((changes.ws_rules_v1.newValue as WatchRule[]) || [])
       if (changes.ws_rule_states_v1) setStates((changes.ws_rule_states_v1.newValue as Record<string, RuleState>) || {})
+      if (changes.ws_patrol_health_v1) setPatrolHealth((changes.ws_patrol_health_v1.newValue as PatrolHealth) || {})
       if (changes.ws_event_logs_v1) setLogs((changes.ws_event_logs_v1.newValue as EventLogEntry[]) || [])
       if (changes.ws_last_pick_v1?.newValue) {
         const picked = changes.ws_last_pick_v1.newValue as PickedElementResult
@@ -211,6 +251,7 @@ export function App() {
     }
     chrome.runtime.onMessage.addListener(onRuntimeMsg)
     return () => {
+      window.clearInterval(tickTimer)
       chrome.storage.onChanged.removeListener(onStorageChange)
       chrome.runtime.onMessage.removeListener(onRuntimeMsg)
     }
@@ -372,6 +413,39 @@ export function App() {
       }
     } finally {
       setRunningRuleId(null)
+    }
+  }
+
+  const handleRunPatrolNow = async (ignoreQuietHours = true) => {
+    setPatrolRunningNow(true)
+    try {
+      const resp = (await chrome.runtime.sendMessage({
+        type: 'SENTINEL_RUN_PATROL_NOW',
+        forceAll: true,
+        ignoreQuietHours,
+      })) as {
+        ok?: boolean
+        summary?: { checkedRules: number; skippedQuietRules: number; errorRules: number }
+        health?: PatrolHealth
+        error?: string
+      }
+      if (resp?.health) setPatrolHealth(resp.health)
+      if (resp?.ok) {
+        const checked = resp.summary?.checkedRules ?? 0
+        const errs = resp.summary?.errorRules ?? 0
+        if (checked === 0) {
+          flash('info', '当前没有已开启的定时巡检规则')
+        } else if (errs > 0) {
+          flash('err', `全量巡检完成：已检 ${checked} 条，异常 ${errs} 条（详见下方规则卡片）`)
+        } else {
+          flash('ok', `全量巡检完成：已检测 ${checked} 条定时规则，全部正常`)
+        }
+      } else {
+        flash('err', resp?.error || '手动触发巡检失败')
+      }
+    } finally {
+      setPatrolRunningNow(false)
+      setNowTick(Date.now())
     }
   }
 
@@ -561,6 +635,23 @@ export function App() {
   }
 
   const endpointHost = useMemo(() => formatEndpointHost(settings.serverUrl), [settings.serverUrl])
+  const extensionVersion = useMemo(() => getExtensionVersion(), [])
+  const quietReason = useMemo(() => getQuietHoursReason(new Date(nowTick), settings), [nowTick, settings])
+  const hasScheduledRules = useMemo(
+    () => rules.some((r) => r.enabled && (r.scheduleEnabled || r.autoRefreshEnabled)),
+    [rules],
+  )
+  const hasQuietAffectedRule = useMemo(
+    () => rules.some((r) => r.enabled && (r.scheduleEnabled || r.autoRefreshEnabled) && r.respectQuietHours),
+    [rules],
+  )
+  const isPatrolInProgress = Boolean(
+    patrolRunningNow || (patrolHealth.inProgressSince && nowTick - patrolHealth.inProgressSince < 90_000),
+  )
+  const lastHeartbeatTs = patrolHealth.lastCompletedAt || patrolHealth.lastTickAt
+  const isPatrolStale = Boolean(
+    hasScheduledRules && !isPatrolInProgress && lastHeartbeatTs && nowTick - lastHeartbeatTs > 3 * 60_000,
+  )
 
   return (
     <div className="sp-shell">
@@ -572,10 +663,10 @@ export function App() {
               <RadarIcon size={13} />
             </span>
             <span className="sp-brand-title">星序哨兵</span>
-            <span className="sp-ver-tag">v2.1.1</span>
+            <span className="sp-ver-tag">v{extensionVersion}</span>
             <span className="sp-vsep" />
             <span className={`sp-conn-inline${connected ? ' ok' : ''}`}>
-              <span className={`sp-diode ${connected ? 'green' : 'amber'}`} />
+              <span className={`sp-diode ${connected ? 'green' : 'amber'}`} aria-hidden="true" />
               {connected ? '已就绪' : '待配对'}
             </span>
           </div>
@@ -711,7 +802,11 @@ export function App() {
         )}
 
         {banner && (
-          <div className={`sp-banner ${banner.kind === 'ok' ? 'ok' : banner.kind === 'err' ? 'err' : ''}`}>
+          <div
+            role={banner.kind === 'err' ? 'alert' : 'status'}
+            aria-live={banner.kind === 'err' ? 'assertive' : 'polite'}
+            className={`sp-banner ${banner.kind === 'ok' ? 'ok' : banner.kind === 'err' ? 'err' : ''}`}
+          >
             {banner.text}
           </div>
         )}
@@ -777,6 +872,64 @@ export function App() {
                 </div>
               </section>
 
+              {/* Quiet Hours / Weekend Pause Notice */}
+              {quietReason && hasQuietAffectedRule && (
+                <div className="sp-quiet-bar">
+                  <div className="sp-quiet-bar-top">
+                    <span className="sp-diode amber" aria-hidden="true" />
+                    <span className="sp-quiet-bar-text">
+                      <strong>定时巡检已暂停</strong> · {quietReason}
+                    </span>
+                  </div>
+                  <div className="sp-quiet-bar-actions">
+                    <button
+                      type="button"
+                      className="sp-flat-act"
+                      onClick={() => setTab('settings')}
+                    >
+                      调整免打扰设置
+                    </button>
+                    <button
+                      type="button"
+                      className="sp-flat-act is-primary"
+                      disabled={isPatrolInProgress}
+                      onClick={() => void handleRunPatrolNow(true)}
+                    >
+                      {isPatrolInProgress ? '巡检中…' : '忽略免打扰立即全检'}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Background Patrol Heartbeat Telemetry */}
+              {hasScheduledRules && (
+                <div className={`sp-patrol-bar${isPatrolStale ? ' is-stale' : ''}`}>
+                  <div className="sp-patrol-left">
+                    <span
+                      className={`sp-diode ${isPatrolInProgress ? 'orange' : isPatrolStale ? 'danger' : 'green'}`}
+                      aria-hidden="true"
+                    />
+                    <span className="sp-patrol-text">
+                      {isPatrolInProgress
+                        ? '后台巡检执行中…'
+                        : isPatrolStale
+                          ? `巡检心跳停滞（上次 ${fmtRelativeAgo(lastHeartbeatTs, nowTick)}）`
+                          : lastHeartbeatTs
+                            ? `后台巡检正常 · 心跳 ${fmtRelativeAgo(lastHeartbeatTs, nowTick)}`
+                            : '后台巡检已就绪 · 等待首次心跳'}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    className="sp-flat-act is-primary sp-patrol-btn"
+                    disabled={isPatrolInProgress}
+                    onClick={() => void handleRunPatrolNow(true)}
+                  >
+                    {isPatrolInProgress ? '巡检中…' : isPatrolStale ? '恢复巡检' : '立即全检'}
+                  </button>
+                </div>
+              )}
+
               {/* Watch Rule List Header */}
               <div className="sp-section-head">
                 <div className="sp-section-label">
@@ -834,6 +987,10 @@ export function App() {
                   const st = states[rule.id]
                   const isAuth = st?.lastStatus === 'auth_expired'
                   const isErr = st?.lastStatus === 'error'
+                  const isSkipped = st?.lastStatus === 'skipped'
+                  const isQuietPaused = Boolean(
+                    rule.enabled && (rule.scheduleEnabled || rule.autoRefreshEnabled) && rule.respectQuietHours && quietReason,
+                  )
                   const modeTag =
                     rule.captureMode === 'xhr'
                       ? st?.lastXhrRequest
@@ -851,18 +1008,18 @@ export function App() {
                       : '实时监听'
                   const diodeTone = !rule.enabled
                     ? ''
-                    : isAuth || isErr
+                    : isAuth || isErr || isSkipped || isQuietPaused
                       ? 'amber'
                       : 'green'
 
                   return (
                     <article
                       key={rule.id}
-                      className={`sp-rule-card${isAuth ? ' auth-alert' : isErr ? ' is-warn' : ''}`}
+                      className={`sp-rule-card${isAuth ? ' auth-alert' : isErr || isSkipped ? ' is-warn' : ''}`}
                     >
                       <div className="sp-rule-head">
                         <div className="sp-rule-title-wrap">
-                          <span className={`sp-diode ${diodeTone}`} />
+                          <span className={`sp-diode ${diodeTone}`} aria-hidden="true" />
                           <span className="sp-rule-name" title={rule.name}>
                             {rule.name}
                           </span>
@@ -907,13 +1064,17 @@ export function App() {
                           <span className="sp-rule-reading-right err">登录态过期</span>
                         ) : isErr ? (
                           <span className="sp-rule-reading-right warn">检测异常</span>
+                        ) : isSkipped ? (
+                          <span className="sp-rule-reading-right warn">已跳过</span>
+                        ) : isQuietPaused ? (
+                          <span className="sp-rule-reading-right warn">免打扰暂停</span>
                         ) : (
                           <span className="sp-rule-reading-right ok">触发 {st?.triggerCount || 0} 次</span>
                         )}
                       </div>
 
                       {st?.lastError && (
-                        <div className="sp-rule-error">
+                        <div className={`sp-rule-error${isSkipped ? ' is-warn' : ''}`}>
                           {st.lastError}
                         </div>
                       )}

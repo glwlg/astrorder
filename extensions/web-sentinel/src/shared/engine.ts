@@ -169,21 +169,27 @@ function parseMinutes(hhmm: string): number | null {
   return h * 60 + min
 }
 
-export function isWithinQuietHours(now: Date, settings: ExtensionSettings): boolean {
+export function getQuietHoursReason(now: Date, settings: ExtensionSettings): string | null {
   if (settings.workdaysOnly) {
     const day = now.getDay()
-    if (day === 0 || day === 6) return true
+    if (day === 0 || day === 6) {
+      return '已开启「仅工作日巡检」，周末自动暂停'
+    }
   }
-  if (!settings.quietHoursEnabled) return false
+  if (!settings.quietHoursEnabled) return null
   const start = parseMinutes(settings.quietStart)
   const end = parseMinutes(settings.quietEnd)
-  if (start === null || end === null || start === end) return false
+  if (start === null || end === null || start === end) return null
   const cur = now.getHours() * 60 + now.getMinutes()
-  if (start < end) {
-    return cur >= start && cur < end
+  const inWindow = start < end ? cur >= start && cur < end : cur >= start || cur < end
+  if (inWindow) {
+    return `夜间免打扰时段（${settings.quietStart}–${settings.quietEnd}）暂停巡检`
   }
-  // Overnight quiet window (e.g. 22:00 -> 08:30)
-  return cur >= start || cur < end
+  return null
+}
+
+export function isWithinQuietHours(now: Date, settings: ExtensionSettings): boolean {
+  return getQuietHoursReason(now, settings) !== null
 }
 
 export function isLikelyAuthRedirect(

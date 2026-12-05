@@ -1908,6 +1908,7 @@ func (s *Service) spawnAndBindBotSession(
 		return nil, fmt.Errorf("当前未启用 Bot 派单能力")
 	}
 	res, err := s.options.BotDispatcher.DispatchBot(ctx, BotDispatchRequest{
+		OperationID:   "im-bot-" + randomHexBytes(6),
 		Bot:           botRef,
 		Prompt:        prompt,
 		Title:         title,
@@ -2086,6 +2087,38 @@ func (s *Service) registerPendingReply(ctx context.Context, sessionKey string, m
 		HasBaseline:  hasBaseline,
 	}
 	s.mu.Unlock()
+}
+
+// HasPendingIMReply reports whether (agentID, sessionID) currently has an active
+// IM-originated turn awaiting reply delivery back to WeChat / DingTalk / Telegram.
+func (s *Service) HasPendingIMReply(agentID, sessionID, turnID string) bool {
+	if s == nil {
+		return false
+	}
+	aid := strings.TrimSpace(agentID)
+	sid := strings.TrimSpace(sessionID)
+	if aid == "" || sid == "" {
+		return false
+	}
+	sKey := aid + "::" + sid
+	tid := strings.TrimSpace(turnID)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return false
+	}
+	r, ok := s.pendingReplies[sKey]
+	if !ok {
+		return false
+	}
+	if time.Since(r.CreatedAt) > pendingReplyTTL {
+		delete(s.pendingReplies, sKey)
+		return false
+	}
+	if r.CommandID != "" && tid != "" && strings.HasPrefix(tid, "im-") && tid != r.CommandID {
+		return false
+	}
+	return true
 }
 
 func (s *Service) clearPendingReplyIfMatch(sessionKey, cmdID string) {

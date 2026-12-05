@@ -82,6 +82,7 @@ type BotInfo struct {
 
 // BotDispatchRequest spawns a clean session under a Specialist Bot with an initial prompt and optional attachments.
 type BotDispatchRequest struct {
+	OperationID   string
 	Bot           string
 	Prompt        string
 	Title         string

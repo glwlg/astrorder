@@ -327,8 +327,8 @@ func TestFastUnboundDeleteAndMultiplexedACPControls(t *testing.T) {
 			}()
 			return fake, nil
 		}
-		if len(spec.Args) == 0 || spec.Args[len(spec.Args)-1] != "acp" {
-			return nil, fmt.Errorf("expected official 'acp' subcommand, got %v", spec.Args)
+		if len(spec.Args) < 2 || spec.Args[len(spec.Args)-2] != "acp" || spec.Args[len(spec.Args)-1] != "--process-per-session" {
+			return nil, fmt.Errorf("expected official 'acp --process-per-session' subcommand, got %v", spec.Args)
 		}
 		acpStarts.Add(1)
 		fake := newFakeAgySSHSession()

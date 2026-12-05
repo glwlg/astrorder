@@ -16,57 +16,28 @@
   // 0. Scoped beforeunload bypass: ONLY active during the brief window set by
   //    Web Sentinel right before an automated background tab reload. Normal user
   //    navigation / closing tabs with unsaved changes remains 100% protected.
+  //    IMPORTANT: Do NOT monkey-patch window.addEventListener / removeEventListener!
+  //    Otherwise host-page calls such as window.addEventListener('unload', ...)
+  //    pass through our extension's stack frame and cause Chrome/Edge to attribute
+  //    "Permissions policy violation: unload is not allowed in this document."
+  //    to our extension's error log. Because this script runs at document_start
+  //    before any host script, a single early capture listener calling
+  //    stopImmediatePropagation() suppresses all subsequent host beforeunload
+  //    handlers during the bypass window without touching native globals.
   const isBeforeUnloadBypassActive = (): boolean => {
     const until = Number(w[BYPASS_UNTIL_KEY] || 0)
     return until > 0 && Date.now() < until
   }
 
   try {
-    const origWinAdd = window.addEventListener.bind(window)
-    const origWinRemove = window.removeEventListener.bind(window)
-    const beforeUnloadMap = new WeakMap<
-      EventListenerOrEventListenerObject,
-      EventListener
-    >()
-
-    window.addEventListener = function (
-      type: string,
-      listener: EventListenerOrEventListenerObject | null,
-      options?: boolean | AddEventListenerOptions,
-    ) {
-      if (type === 'beforeunload' && listener) {
-        let wrapped = beforeUnloadMap.get(listener)
-        if (!wrapped) {
-          wrapped = function (this: unknown, event: Event) {
-            if (isBeforeUnloadBypassActive()) return undefined
-            if (typeof listener === 'function') {
-              return listener.call(this, event)
-            }
-            if (typeof listener.handleEvent === 'function') {
-              return listener.handleEvent(event)
-            }
-            return undefined
-          }
-          beforeUnloadMap.set(listener, wrapped)
-        }
-        return origWinAdd(type, wrapped, options)
-      }
-      return origWinAdd(type, listener as EventListenerOrEventListenerObject, options)
-    } as typeof window.addEventListener
-
-    window.removeEventListener = function (
-      type: string,
-      listener: EventListenerOrEventListenerObject | null,
-      options?: boolean | EventListenerOptions,
-    ) {
-      if (type === 'beforeunload' && listener) {
-        const wrapped = beforeUnloadMap.get(listener)
-        if (wrapped) {
-          return origWinRemove(type, wrapped, options)
-        }
-      }
-      return origWinRemove(type, listener as EventListenerOrEventListenerObject, options)
-    } as typeof window.removeEventListener
+    window.addEventListener(
+      'beforeunload',
+      (event: BeforeUnloadEvent) => {
+        if (!isBeforeUnloadBypassActive()) return
+        event.stopImmediatePropagation()
+      },
+      { capture: true },
+    )
   } catch {
     // Never break host page window listeners
   }
