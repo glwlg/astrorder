@@ -1,7 +1,7 @@
 ; Astrorder Wails 3 NSIS Installer Script
 Unicode True
 SetCompressor /SOLID lzma
-SetCompressorDictSize 32
+SetCompressorDictSize 64
 
 !define PRODUCT_NAME "Astrorder"
 !ifndef PRODUCT_VERSION
@@ -209,8 +209,9 @@ stage_daemon:
 fresh_daemon:
   File "build-package\server\bin\astrorder-sessiond.exe"
 daemon_ready:
-  ; Replace official plugins cleanly on upgrade while preserving server\plugins\external
+  ; Replace official plugins and frontend dist cleanly on upgrade while preserving server\plugins\external
   RMDir /r "$INSTDIR\server\plugins\official"
+  RMDir /r "$INSTDIR\server\frontend\dist"
   SetOutPath "$INSTDIR"
   File /r /x astrorder-sessiond.exe "build-package\*.*"
 

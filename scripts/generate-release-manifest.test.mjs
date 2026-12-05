@@ -75,6 +75,7 @@ test('generateReleaseManifest indexes on-demand components and delta archives wi
     writeFileSync(path.join(dir, 'astrorder-helpers-linux-amd64.tar.gz'), 'linux-amd64-helpers')
     writeFileSync(path.join(dir, 'astrorder-helpers-linux-arm64.tar.gz'), 'linux-arm64-helpers')
     writeFileSync(path.join(dir, 'astrorder-bastion-putty-windows-amd64.exe'), 'putty-bytes')
+    writeFileSync(path.join(dir, 'astrorder-studio-robots.tar.gz'), 'studio-robots-bytes')
     writeFileSync(path.join(dir, 'astrorder-frontend.tar.gz'), 'frontend-delta-bytes')
     writeFileSync(
       path.join(dir, 'delta-meta.json'),
@@ -95,6 +96,8 @@ test('generateReleaseManifest indexes on-demand components and delta archives wi
     assert.equal(manifest.components['helpers-linux-amd64'].kind, 'helpers-tar-gz')
     assert.equal(manifest.components['helpers-linux-arm64'].filename, 'astrorder-helpers-linux-arm64.tar.gz')
     assert.equal(manifest.components['bastion-putty-windows-amd64'].kind, 'binary')
+    assert.equal(manifest.components['studio-robots'].kind, 'studio-robots-tar-gz')
+    assert.equal(manifest.components['studio-robots'].filename, 'astrorder-studio-robots.tar.gz')
     assert.equal(manifest.delta.frontend.content_sha256, 'a'.repeat(64))
     assert.equal(
       manifest.delta.frontend.url,
@@ -102,7 +105,7 @@ test('generateReleaseManifest indexes on-demand components and delta archives wi
     )
 
     const sums = readFileSync(path.join(dir, 'SHA256SUMS'), 'utf8').trim().split('\n')
-    assert.equal(sums.length, 5)
+    assert.equal(sums.length, 6)
     assert.ok(!sums.some((l) => l.includes('delta-meta.json')))
   } finally {
     rmSync(dir, { recursive: true, force: true })

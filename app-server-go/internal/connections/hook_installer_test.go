@@ -3,6 +3,9 @@ package connections
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -50,5 +53,47 @@ func TestHookInstallerLocalNeedsHelperBinary(t *testing.T) {
 	installer := &NativeHookInstaller{LocalHelper: "Z:/definitely/missing/astrorder-helper.exe"}
 	if _, err := installer.Install(context.Background(), map[string]any{"kind": "codex"}); err == nil {
 		t.Fatal("a missing local helper must be an explicit error, not hooks pointing at nothing")
+	}
+}
+
+func TestNewNativeHookInstallerFallsBackToAstrorderctl(t *testing.T) {
+	dir := t.TempDir()
+	ext := ""
+	if runtime.GOOS == "windows" {
+		ext = ".exe"
+	}
+	fakeApp := filepath.Join(dir, "astrorder-app"+ext)
+	helperPath := filepath.Join(dir, "astrorder-helper"+ext)
+	ctlPath := filepath.Join(dir, "astrorderctl"+ext)
+
+	origExecutable := currentExecutable
+	t.Cleanup(func() { currentExecutable = origExecutable })
+	currentExecutable = func() (string, error) { return fakeApp, nil }
+
+	// When neither exists, fall back to sibling astrorderctl and report an accurate missing error.
+	installer := NewNativeHookInstaller(nil)
+	if installer.LocalHelper != ctlPath {
+		t.Fatalf("LocalHelper = %q, want fallback %q", installer.LocalHelper, ctlPath)
+	}
+	if _, err := installer.Install(context.Background(), map[string]any{"kind": "codex"}); err == nil || !strings.Contains(err.Error(), filepath.Base(ctlPath)) {
+		t.Fatalf("expected error mentioning %s, got %v", filepath.Base(ctlPath), err)
+	}
+
+	// When only astrorderctl exists, fall back cleanly to astrorderctl.
+	if err := os.WriteFile(ctlPath, []byte("ctl"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	installer = NewNativeHookInstaller(nil)
+	if installer.LocalHelper != ctlPath {
+		t.Fatalf("LocalHelper = %q, want %q when astrorder-helper is absent", installer.LocalHelper, ctlPath)
+	}
+
+	// When astrorder-helper also exists, prefer astrorder-helper.
+	if err := os.WriteFile(helperPath, []byte("helper"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	installer = NewNativeHookInstaller(nil)
+	if installer.LocalHelper != helperPath {
+		t.Fatalf("LocalHelper = %q, want preferred %q when astrorder-helper exists", installer.LocalHelper, helperPath)
 	}
 }

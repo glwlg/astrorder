@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strconv"
 	"strings"
@@ -20,12 +21,39 @@ import (
 
 	"astrorder.dev/app-server/internal/buildinfo"
 	"astrorder.dev/app-server/internal/lifecycle"
-	"astrorder.dev/app-server/internal/store"
 )
+
+// PreferenceStore is the minimal subset of *store.Store required by Service to
+// load and persist updater preferences without importing internal/store (SQLite).
+// *store.Store satisfies this interface directly.
+type PreferenceStore interface {
+	ListPreferences(ctx context.Context) (map[string]any, error)
+	SetPreference(ctx context.Context, key string, value any, overwrite bool) error
+}
+
+// preferenceRowQuerier is an optional single-row fast path satisfied by *store.Store
+// so Config avoids scanning unrelated workspace preferences.
+type preferenceRowQuerier interface {
+	QueryRow(ctx context.Context, query string, args ...any) (map[string]any, error)
+}
+
+func normalizePreferenceStore(s PreferenceStore) PreferenceStore {
+	if s == nil {
+		return nil
+	}
+	v := reflect.ValueOf(s)
+	switch v.Kind() {
+	case reflect.Ptr, reflect.Interface, reflect.Map, reflect.Slice, reflect.Func:
+		if v.IsNil() {
+			return nil
+		}
+	}
+	return s
+}
 
 // Options configures the in-process updater service hosted by astrorder-app.
 type Options struct {
-	Store          *store.Store
+	Store          PreferenceStore
 	StateDir       string
 	RootDir        string
 	ControllerPath string
@@ -42,7 +70,7 @@ type Options struct {
 // Service coordinates GitHub Releases checking, SHA-256 verified downloading,
 // and detached handoff to astrorderctl update apply.
 type Service struct {
-	store          *store.Store
+	store          PreferenceStore
 	stateDir       string
 	rootDir        string
 	controllerPath string
@@ -104,7 +132,7 @@ func NewService(opts Options) *Service {
 		}
 	}
 	svc := &Service{
-		store:          opts.Store,
+		store:          normalizePreferenceStore(opts.Store),
 		stateDir:       strings.TrimSpace(opts.StateDir),
 		rootDir:        strings.TrimSpace(opts.RootDir),
 		controllerPath: strings.TrimSpace(opts.ControllerPath),
@@ -179,12 +207,22 @@ func (s *Service) Config(ctx context.Context) Config {
 		cfg.APIBase = DefaultAPIBase
 	}
 	if s.store != nil {
-		if pref, err := s.store.GetPreference(ctx, PrefConfigKey); err == nil && pref.Exists && pref.Value != nil {
+		var val any
+		var exists bool
+		if querier, ok := s.store.(preferenceRowQuerier); ok {
+			if row, err := querier.QueryRow(ctx, `SELECT "key",value FROM workspace_preferences WHERE "key"=?`, PrefConfigKey); err == nil && row != nil {
+				val = row["value"]
+				exists = true
+			}
+		} else if prefs, err := s.store.ListPreferences(ctx); err == nil {
+			val, exists = prefs[PrefConfigKey]
+		}
+		if exists && val != nil {
 			var raw []byte
-			if sVal, ok := pref.Value.(string); ok {
+			if sVal, ok := val.(string); ok {
 				raw = []byte(sVal)
 			} else {
-				raw, _ = json.Marshal(pref.Value)
+				raw, _ = json.Marshal(val)
 			}
 			var saved Config
 			if len(raw) > 0 && json.Unmarshal(raw, &saved) == nil {

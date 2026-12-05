@@ -476,9 +476,13 @@ func runServer(ctx context.Context, cfg config.Config, ready io.Writer, logger *
 
 	var ensureHelperFn func(context.Context, string, string) (string, error)
 	var ensureBastionPuttyFn func(context.Context, string) (string, error)
+	var resolveStudioRobotFn func(string, string) string
+	var prefetchStudioRobotsFn func(context.Context)
 	if updaterSvc != nil {
 		ensureHelperFn = updaterSvc.EnsureHelperBinary
 		ensureBastionPuttyFn = updaterSvc.EnsureBastionPutty
+		resolveStudioRobotFn = updaterSvc.ResolveCachedStudioRobot
+		prefetchStudioRobotsFn = updaterSvc.TriggerStudioRobotsPrefetch
 	}
 	officialPluginsDir := resolveOfficialPluginsDir(cfg)
 	buildHTTPHandler := func(handlerCtx context.Context, client *daemonclient.Client, nativeSessions interface{ SetNativeSessionRegistrar(func(agentID, nativeID string)) }, groupService *botgroups.Service, modelHandler, connHandler http.Handler) (http.Handler, error) {
@@ -503,9 +507,11 @@ func runServer(ctx context.Context, cfg config.Config, ready io.Writer, logger *
 			Connections:        connHandler,
 			Notifications:      notificationHandler,
 			DesktopShutdown:    stopServer,
-			EnsureHelper:       ensureHelperFn,
-			EnsureBastionPutty: ensureBastionPuttyFn,
-			Logger:             logger,
+			EnsureHelper:         ensureHelperFn,
+			EnsureBastionPutty:   ensureBastionPuttyFn,
+			ResolveStudioRobot:   resolveStudioRobotFn,
+			PrefetchStudioRobots: prefetchStudioRobotsFn,
+			Logger:               logger,
 		})
 	}
 

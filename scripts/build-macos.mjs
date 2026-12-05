@@ -214,24 +214,31 @@ async function main() {
     .replaceAll('{{BUILD_VERSION}}', `${appVersion}.${appCommit}`)
   writeFileSync(path.join(contentsDir, 'Info.plist'), plistContent)
 
-  const icnsSrc = path.join(desktop, 'assets', 'AppIcon.icns')
+  const icnsSrc = path.join(desktop, 'build', 'darwin', 'AppIcon.icns')
   if (!existsSync(icnsSrc)) {
-    throw new Error('Missing desktop-wails/assets/AppIcon.icns. Run python3 scripts/build_brand_icons.py first.')
+    throw new Error('Missing desktop-wails/build/darwin/AppIcon.icns. Run python3 scripts/build_brand_icons.py first.')
   }
   cpSync(icnsSrc, path.join(resourcesDir, 'AppIcon.icns'))
 
   const serverBin = path.join(serverDir, 'bin')
   mkdirSync(serverBin, { recursive: true })
   cpSync(goStage, serverBin, { recursive: true })
-  for (const binName of [
+  const macCoreBins = [
     'astrorder-sessiond',
     'astrorder-app',
     'astrorderctl',
     'astrorder-agent',
+  ]
+  const macOptionalBins = [
     'astrorder-helper',
     'astrorder-model-helper',
     'astrorder-memory-helper',
-  ]) {
+  ]
+  const macInstalledBins = [
+    ...macCoreBins,
+    ...macOptionalBins.filter((name) => existsSync(path.join(serverBin, name))),
+  ]
+  for (const binName of macInstalledBins) {
     chmodSync(path.join(serverBin, binName), 0o755)
   }
 
@@ -257,7 +264,16 @@ async function main() {
   run('npm', ['run', 'build'], path.join(root, 'frontend'), browserEnv)
   const frontDist = path.join(serverDir, 'frontend', 'dist')
   mkdirSync(path.dirname(frontDist), { recursive: true })
-  cpSync(path.join(root, 'frontend', 'dist'), frontDist, { recursive: true })
+  const srcRobotsDir = path.join(root, 'frontend', 'dist', 'studio-robots')
+  cpSync(path.join(root, 'frontend', 'dist'), frontDist, {
+    recursive: true,
+    filter: (source) => {
+      const rel = path.relative(srcRobotsDir, source)
+      if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return true
+      const topDir = rel.split(path.sep)[0]
+      return topDir === 'default'
+    },
+  })
   verifyFrontendDist(frontDist, { mode: 'browser' })
 
   const favDest = path.join(serverDir, 'frontend', 'public', 'favicon.ico')
@@ -284,15 +300,7 @@ async function main() {
   const signingIdentity = process.env.APPLE_SIGNING_IDENTITY?.trim() || ''
   const entitlements = path.join(desktop, 'assets', 'entitlements.plist')
   console.log(`\n[6/8] 代码签名 (${signingIdentity ? 'Developer ID Hardened Runtime' : 'Ad-hoc'})...`)
-  for (const binName of [
-    'astrorder-sessiond',
-    'astrorder-app',
-    'astrorderctl',
-    'astrorder-agent',
-    'astrorder-helper',
-    'astrorder-model-helper',
-    'astrorder-memory-helper',
-  ]) {
+  for (const binName of macInstalledBins) {
     codesignBinary(path.join(serverBin, binName), signingIdentity, '')
   }
   codesignBinary(desktopBin, signingIdentity, signingIdentity ? entitlements : '')

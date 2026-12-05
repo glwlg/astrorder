@@ -74,7 +74,9 @@ def main() -> None:
     save_ico(image, PUBLIC / "favicon.ico", ICON_SIZES)
     save_png(image, DESKTOP / "icon.png", 256)
     save_ico(image, DESKTOP / "app.ico", ICON_SIZES)
-    save_icns(image, DESKTOP / "AppIcon.icns")
+    icns_path = DESKTOP.parent / "build" / "darwin" / "AppIcon.icns"
+    icns_path.parent.mkdir(parents=True, exist_ok=True)
+    save_icns(image, icns_path)
     save_macos_template_png(image, DESKTOP / "trayTemplate.png", 22)
     save_macos_template_png(image, DESKTOP / "trayTemplate@2x.png", 44)
     for name in ("tray.ico", "tray-dark.ico"):

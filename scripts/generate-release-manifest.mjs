@@ -138,6 +138,18 @@ export function generateReleaseManifest({
       continue
     }
 
+    if (lower === 'astrorder-studio-robots.tar.gz') {
+      components['studio-robots'] = {
+        filename: name,
+        url: `${baseURL}/${name}`,
+        sha256,
+        size,
+        kind: 'studio-robots-tar-gz',
+      }
+      recordChecksum(name, sha256)
+      continue
+    }
+
     const matchedDelta = deltaFilenameToEntry.get(lower)
     if (matchedDelta) {
       const { key, item } = matchedDelta

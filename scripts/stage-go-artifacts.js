@@ -13,13 +13,19 @@ const LINUX_HELPER_ARTIFACTS = Object.freeze([
   'helpers/linux-arm64/astrorder-agent',
 ])
 
-function artifactsForTarget(target = 'windows-amd64', { includeLinuxHelpers = false } = {}) {
+function artifactsForTarget(target = 'windows-amd64', { includeExtraHelpers = false, includeLinuxHelpers = false } = {}) {
   const ext = target.startsWith('windows-') ? '.exe' : ''
   const base = [
     `astrorder-sessiond${ext}`, `astrorder-app${ext}`, `astrorderctl${ext}`,
-    `astrorder-agent${ext}`, `astrorder-helper${ext}`,
-    `astrorder-model-helper${ext}`, `astrorder-memory-helper${ext}`,
+    `astrorder-agent${ext}`,
   ]
+  if (includeExtraHelpers) {
+    base.push(
+      `astrorder-helper${ext}`,
+      `astrorder-model-helper${ext}`,
+      `astrorder-memory-helper${ext}`,
+    )
+  }
   if (includeLinuxHelpers) {
     base.push(...LINUX_HELPER_ARTIFACTS)
   }
@@ -52,8 +58,10 @@ async function verifyArtifacts(directory, target = 'windows-amd64') {
   const manifestFile = await regularFile(root, 'SHA256SUMS')
   const manifest = await fs.readFile(manifestFile, 'utf8')
   const lines = manifest.trim().split(/\r?\n/)
+  const ext = target.startsWith('windows-') ? '.exe' : ''
+  const hasExtraHelpers = lines.some(line => line.endsWith(` astrorder-helper${ext}`) || line.endsWith(`*astrorder-helper${ext}`))
   const hasLinuxHelpers = lines.some(line => line.includes('helpers/linux-'))
-  const expectedArtifacts = artifactsForTarget(target, { includeLinuxHelpers: hasLinuxHelpers })
+  const expectedArtifacts = artifactsForTarget(target, { includeExtraHelpers: hasExtraHelpers, includeLinuxHelpers: hasLinuxHelpers })
   const expected = new Map()
   for (const line of lines) {
     const match = /^([a-f0-9]{64}) [ *]([A-Za-z0-9_./-]+)$/.exec(line)

@@ -519,3 +519,134 @@ func TestAssetsFallbackToEmbeddedWhenDiskDistMissing(t *testing.T) {
 		t.Fatalf("expected embedded fallback index (code=%d, len=%d, wantLen=%d)", w.Code, w.Body.Len(), len(wantIndex))
 	}
 }
+
+func TestAssetsStudioRobotsBundledCacheProxyAndOfflineFallback(t *testing.T) {
+	rootDir := t.TempDir()
+	distDir := filepath.Join(rootDir, "frontend", "dist")
+	defaultDir := filepath.Join(distDir, "studio-robots", "default")
+	if err := os.MkdirAll(defaultDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(distDir, "index.html"), []byte(`<!doctype html><html><head><script type="module" crossorigin src="/assets/app.js"></script></head><body></body></html>`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	bundledDefault := []byte("RIFF\x10\x00\x00\x00WEBPVP8 bundled-default")
+	if err := os.WriteFile(filepath.Join(defaultDir, "working.webp"), bundledDefault, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	stateDir := t.TempDir()
+	cachedCodexDir := filepath.Join(stateDir, "assets", "studio-robots", "codex")
+	if err := os.MkdirAll(cachedCodexDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cachedCodex := []byte("RIFF\x10\x00\x00\x00WEBPVP8 cached-codex")
+	if err := os.WriteFile(filepath.Join(cachedCodexDir, "working.webp"), cachedCodex, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	proxiedBody := []byte("RIFF\x10\x00\x00\x00WEBPVP8 proxied-fallback")
+	var proxiedPaths []string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxiedPaths = append(proxiedPaths, r.URL.Path)
+		w.Header().Set("Content-Type", "image/webp")
+		w.Header().Set("Cache-Control", "no-store")
+		_, _ = w.Write(proxiedBody)
+	}))
+	defer upstream.Close()
+	backendURL, err := url.Parse(upstream.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	handler, err := assetHandler(Config{
+		Backend:  backendURL,
+		StateDir: stateDir,
+		RootDir:  rootDir,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Step 1: Bundled studio-robots/default/working.webp served directly from appFiles.
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/studio-robots/default/working.webp", nil))
+	if w.Code != http.StatusOK || w.Body.String() != string(bundledDefault) {
+		t.Fatalf("bundled default response = %d %q", w.Code, w.Body.String())
+	}
+	if len(proxiedPaths) != 0 {
+		t.Fatalf("bundled default unexpectedly hit backend proxy: %v", proxiedPaths)
+	}
+
+	// Step 2: Cached non-default robot served from StateDir/assets/studio-robots with cache & content-type headers.
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/studio-robots/codex/working.webp", nil))
+	if w.Code != http.StatusOK || w.Body.String() != string(cachedCodex) {
+		t.Fatalf("cached robot response = %d %q", w.Code, w.Body.String())
+	}
+	if got := w.Header().Get("Cache-Control"); got != "public, max-age=604800" {
+		t.Fatalf("cached robot Cache-Control = %q, want public, max-age=604800", got)
+	}
+	if got := w.Header().Get("Content-Type"); got != "image/webp" {
+		t.Fatalf("cached robot Content-Type = %q, want image/webp", got)
+	}
+	if len(proxiedPaths) != 0 {
+		t.Fatalf("cached robot unexpectedly hit backend proxy: %v", proxiedPaths)
+	}
+
+	// Step 3: Uncached non-default robot proxied to backend astrorder-app.
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/studio-robots/engineer/working.webp", nil))
+	if w.Code != http.StatusOK || w.Body.String() != string(proxiedBody) {
+		t.Fatalf("proxied robot response = %d %q", w.Code, w.Body.String())
+	}
+	if got := w.Header().Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("proxied robot Cache-Control = %q, want no-store", got)
+	}
+	if len(proxiedPaths) != 1 || proxiedPaths[0] != "/studio-robots/engineer/working.webp" {
+		t.Fatalf("expected backend proxy for /studio-robots/engineer/working.webp, got %v", proxiedPaths)
+	}
+
+	// Step 4: No backend configured falls back to studio-robots/default/<file> with Cache-Control: no-store.
+	offlineHandler, err := assetHandler(Config{
+		Backend:  nil,
+		StateDir: stateDir,
+		RootDir:  rootDir,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w = httptest.NewRecorder()
+	offlineHandler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/studio-robots/engineer/working.webp", nil))
+	if w.Code != http.StatusOK || w.Body.String() != string(bundledDefault) {
+		t.Fatalf("offline fallback response = %d %q", w.Code, w.Body.String())
+	}
+	if got := w.Header().Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("offline fallback Cache-Control = %q, want no-store", got)
+	}
+	if got := w.Header().Get("Content-Type"); got != "image/webp" {
+		t.Fatalf("offline fallback Content-Type = %q, want image/webp", got)
+	}
+
+	// Missing fallback file returns 404.
+	w = httptest.NewRecorder()
+	offlineHandler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/studio-robots/engineer/missing.webp", nil))
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("missing robot file status = %d, want 404", w.Code)
+	}
+
+	// Invalid / traversal / non-webp studio-robots paths return 404 (never index.html).
+	for _, badPath := range []string{
+		"/studio-robots/../index.html",
+		"/studio-robots/codex/working.png",
+		"/studio-robots/Codex/working.webp",
+		"/studio-robots/codex",
+		"/studio-robots/codex/sub/working.webp",
+	} {
+		w = httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, badPath, nil))
+		if w.Code != http.StatusNotFound {
+			t.Fatalf("%s: expected 404, got %d", badPath, w.Code)
+		}
+	}
+}

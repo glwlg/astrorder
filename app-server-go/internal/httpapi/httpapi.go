@@ -172,9 +172,11 @@ type Options struct {
 	Telemetry        http.Handler
 	DynamicOrigins     auth.DynamicOriginLookup
 	DesktopShutdown    func()
-	EnsureHelper       func(ctx context.Context, platform, binaryName string) (string, error)
-	EnsureBastionPutty func(ctx context.Context, destPath string) (string, error)
-	Logger             *slog.Logger
+	EnsureHelper         func(ctx context.Context, platform, binaryName string) (string, error)
+	EnsureBastionPutty   func(ctx context.Context, destPath string) (string, error)
+	ResolveStudioRobot   func(kind, filename string) string
+	PrefetchStudioRobots func(ctx context.Context)
+	Logger               *slog.Logger
 	// NativeSessions receives the callback that lists a Codex session started
 	// outside Astrorder when a hook reports activity for it.
 	NativeSessions interface {
@@ -1142,6 +1144,8 @@ func NewHandlerChecked(options Options) (http.Handler, error) {
 		if app.static == nil {
 			return nil, fmt.Errorf("invalid static directory: %s", options.Config.StaticDir)
 		}
+		app.static.resolveStudioRobot = options.ResolveStudioRobot
+		app.static.prefetchStudioRobots = options.PrefetchStudioRobots
 	}
 	var botsCloser interface{ Close(context.Context) error }
 	if c, ok := botsHandler.(interface{ Close(context.Context) error }); ok {
@@ -1696,8 +1700,10 @@ func isReservedPath(requestPath string) bool {
 }
 
 type staticHandler struct {
-	root      string
-	indexPath string
+	root                 string
+	indexPath            string
+	resolveStudioRobot   func(kind, filename string) string
+	prefetchStudioRobots func(ctx context.Context)
 }
 
 func newStaticHandler(root string) *staticHandler {
@@ -1740,6 +1746,9 @@ func (s *staticHandler) Serve(response http.ResponseWriter, request *http.Reques
 		serveStaticFile(response, request, resolved, info)
 		return true
 	}
+	if strings.HasPrefix(clean, "/studio-robots/") {
+		return s.serveStudioRobotFallback(response, request, clean)
+	}
 	if custom404, info, ok := confinedRegularFile(s.root, filepath.Join(s.root, "404.html")); ok {
 		setStaticCache(response.Header(), request.URL.Path, filepath.Base(custom404))
 		serveStaticFileStatus(response, request, custom404, info, http.StatusNotFound)
@@ -1752,6 +1761,68 @@ func (s *staticHandler) Serve(response http.ResponseWriter, request *http.Reques
 		return true
 	}
 	return false
+}
+
+func (s *staticHandler) serveStudioRobotFallback(response http.ResponseWriter, request *http.Request, cleanPath string) bool {
+	kind, filename, ok := parseStudioRobotAssetPath(cleanPath)
+	if !ok {
+		http.NotFound(response, request)
+		return true
+	}
+	if s.resolveStudioRobot != nil {
+		if cached := strings.TrimSpace(s.resolveStudioRobot(kind, filename)); cached != "" {
+			if info, err := os.Stat(cached); err == nil && info.Mode().IsRegular() {
+				response.Header().Set("Content-Type", "image/webp")
+				response.Header().Set("Cache-Control", "public, max-age=604800")
+				serveStaticFileStatus(response, request, cached, info, http.StatusOK)
+				return true
+			}
+		}
+	}
+	if s.prefetchStudioRobots != nil {
+		s.prefetchStudioRobots(request.Context())
+	}
+	if resolved, info, ok := confinedRegularFile(s.root, filepath.Join(s.root, "studio-robots", "default", filename)); ok {
+		response.Header().Set("Content-Type", "image/webp")
+		response.Header().Set("Cache-Control", "no-store")
+		serveStaticFileStatus(response, request, resolved, info, http.StatusOK)
+		return true
+	}
+	http.NotFound(response, request)
+	return true
+}
+
+func parseStudioRobotAssetPath(cleanPath string) (string, string, bool) {
+	rest := strings.TrimPrefix(cleanPath, "/studio-robots/")
+	if rest == cleanPath || rest == "" || strings.Contains(rest, "..") {
+		return "", "", false
+	}
+	parts := strings.Split(rest, "/")
+	if len(parts) != 2 {
+		return "", "", false
+	}
+	kind, file := parts[0], parts[1]
+	if !isSimpleAssetSegment(kind) || !strings.HasSuffix(file, ".webp") {
+		return "", "", false
+	}
+	stem := strings.TrimSuffix(file, ".webp")
+	if !isSimpleAssetSegment(stem) {
+		return "", "", false
+	}
+	return kind, file, true
+}
+
+func isSimpleAssetSegment(value string) bool {
+	if value == "" || len(value) > 64 {
+		return false
+	}
+	for i := 0; i < len(value); i++ {
+		c := value[i]
+		if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_') {
+			return false
+		}
+	}
+	return true
 }
 
 func serveStaticFile(response http.ResponseWriter, request *http.Request, filename string, info os.FileInfo) {

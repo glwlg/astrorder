@@ -13,6 +13,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync"
@@ -200,6 +201,30 @@ func isBlockedServiceWorkerPath(rawPath string) bool {
 	return cleaned == "/sw-astrorder.js" || strings.HasPrefix(cleaned, "/workbox-") || cleaned == "/registerSW.js"
 }
 
+var (
+	validStudioRobotKindRe = regexp.MustCompile(`^[a-z0-9_-]+$`)
+	validStudioRobotFileRe = regexp.MustCompile(`^[a-z0-9_-]+\.webp$`)
+)
+
+func parseStudioRobotPath(rawPath string) (kind, file string, ok bool) {
+	if !strings.HasPrefix(rawPath, "/studio-robots/") {
+		return "", "", false
+	}
+	if strings.Contains(rawPath, "\\") || strings.Contains(rawPath, "..") {
+		return "", "", false
+	}
+	rest := strings.TrimPrefix(rawPath, "/studio-robots/")
+	parts := strings.Split(rest, "/")
+	if len(parts) != 2 {
+		return "", "", false
+	}
+	kind, file = parts[0], parts[1]
+	if !validStudioRobotKindRe.MatchString(kind) || !validStudioRobotFileRe.MatchString(file) {
+		return "", "", false
+	}
+	return kind, file, true
+}
+
 func assetHandler(cfg Config) (http.Handler, error) {
 	return assetHandlerWithAuth(cfg, nil)
 }
@@ -316,6 +341,41 @@ func assetHandlerWithAuth(cfg Config, tokenProvider desktopTokenProvider) (http.
 			_, _ = w.Write(bridge)
 			return
 		case isBlockedServiceWorkerPath(r.URL.Path):
+			http.NotFound(w, r)
+			return
+		case strings.HasPrefix(r.URL.Path, "/studio-robots/"):
+			kind, file, ok := parseStudioRobotPath(r.URL.Path)
+			if !ok {
+				http.NotFound(w, r)
+				return
+			}
+			relPath := "studio-robots/" + kind + "/" + file
+			if info, err := fs.Stat(appFiles, relPath); err == nil && info.Mode().IsRegular() {
+				app.ServeHTTP(w, r)
+				return
+			}
+			if stateDir := strings.TrimSpace(cfg.StateDir); stateDir != "" {
+				cachedPath := filepath.Join(stateDir, "assets", "studio-robots", kind, file)
+				if info, err := os.Lstat(cachedPath); err == nil && info.Mode().IsRegular() && info.Size() > 0 {
+					w.Header().Set("Content-Type", "image/webp")
+					w.Header().Set("Cache-Control", "public, max-age=604800")
+					http.ServeFile(w, r, cachedPath)
+					return
+				}
+			}
+			if proxy != nil {
+				proxy.ServeHTTP(w, r)
+				return
+			}
+			fallbackRel := "studio-robots/default/" + file
+			if info, err := fs.Stat(appFiles, fallbackRel); err == nil && info.Mode().IsRegular() {
+				if raw, err := fs.ReadFile(appFiles, fallbackRel); err == nil {
+					w.Header().Set("Content-Type", "image/webp")
+					w.Header().Set("Cache-Control", "no-store")
+					http.ServeContent(w, r, file, time.Time{}, bytes.NewReader(raw))
+					return
+				}
+			}
 			http.NotFound(w, r)
 			return
 		case strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/ws/") || r.URL.Path == "/health" || strings.HasPrefix(r.URL.Path, "/attachments/") || strings.HasPrefix(r.URL.Path, "/static/"):

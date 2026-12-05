@@ -140,7 +140,7 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: '26.11.1'
-      - name: Build on-demand helper packs (linux-amd64/arm64) and Windows bastion putty.exe
+      - name: Build on-demand helper packs (linux-amd64/arm64), studio robots, and Windows bastion putty.exe
         shell: bash
         run: |
           node scripts/build-components.mjs \
@@ -155,6 +155,7 @@ jobs:
           path: |
             release-components/astrorder-helpers-*.tar.gz
             release-components/astrorder-bastion-putty-*.exe
+            release-components/astrorder-studio-robots.tar.gz
           if-no-files-found: error
 
   build-macos:

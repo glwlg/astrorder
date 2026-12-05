@@ -1,3 +1,5 @@
+//go:build !slimctl
+
 package main
 
 import (

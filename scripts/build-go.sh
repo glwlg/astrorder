@@ -7,6 +7,7 @@ readonly expected_protoc_gen_go_version="v1.36.12"
 readonly expected_protoc_gen_go_grpc_version="1.6.2"
 
 build_only=0
+bundle_extra_helpers="${ASTRORDER_BUNDLE_EXTRA_HELPERS:-0}"
 bundle_linux_helpers="${ASTRORDER_BUNDLE_LINUX_HELPERS:-0}"
 target="windows-amd64"
 while [[ $# -gt 0 ]]; do
@@ -15,20 +16,24 @@ while [[ $# -gt 0 ]]; do
       build_only=1
       shift
       ;;
+    --include-extra-helpers)
+      bundle_extra_helpers=1
+      shift
+      ;;
     --include-linux-helpers)
       bundle_linux_helpers=1
       shift
       ;;
     --target)
       if [[ $# -lt 2 ]]; then
-        printf 'Usage: %s [--build-only] [--include-linux-helpers] [--target windows-amd64|darwin-arm64|darwin-amd64]\n' "$0" >&2
+        printf 'Usage: %s [--build-only] [--include-extra-helpers] [--include-linux-helpers] [--target windows-amd64|darwin-arm64|darwin-amd64]\n' "$0" >&2
         exit 2
       fi
       target="$2"
       shift 2
       ;;
     *)
-      printf 'Usage: %s [--build-only] [--include-linux-helpers] [--target windows-amd64|darwin-arm64|darwin-amd64]\n' "$0" >&2
+      printf 'Usage: %s [--build-only] [--include-extra-helpers] [--include-linux-helpers] [--target windows-amd64|darwin-arm64|darwin-amd64]\n' "$0" >&2
       exit 2
       ;;
   esac
@@ -203,19 +208,23 @@ run_clean "Build astrorder-app${exe_ext} (${target})" "$app_dir" "GOOS=${target_
 run_clean "Build astrorderctl${exe_ext} (${target}, slimctl)" "$app_dir" "GOOS=${target_goos}" "GOARCH=${target_goarch}" "CGO_ENABLED=0" "$go_bin" build -trimpath -tags slimctl -ldflags "$app_ldflags" -o "$partial_native/astrorderctl${exe_ext}" ./cmd/astrorderctl
 run_clean "Build astrorder-agent${exe_ext} (${target})" "$app_dir" "GOOS=${target_goos}" "GOARCH=${target_goarch}" "CGO_ENABLED=0" "$go_bin" build -trimpath -ldflags "$app_ldflags" -o "$partial_native/astrorder-agent${exe_ext}" ./cmd/astrorder-agent
 
-run_clean "Build astrorder-helper${exe_ext} (${target})" "$app_dir" "GOOS=${target_goos}" "GOARCH=${target_goarch}" "CGO_ENABLED=0" "$go_bin" build -trimpath -ldflags "$helper_ldflags" -o "$partial_native/astrorder-helper${exe_ext}" ./cmd/astrorder-helper
-run_clean "Build astrorder-model-helper${exe_ext} (${target})" "$daemon_dir" "GOOS=${target_goos}" "GOARCH=${target_goarch}" "CGO_ENABLED=0" "$go_bin" build -trimpath -ldflags "$helper_ldflags" -o "$partial_native/astrorder-model-helper${exe_ext}" ./cmd/astrorder-model-helper
-run_clean "Build astrorder-memory-helper${exe_ext} (${target})" "$app_dir" "GOOS=${target_goos}" "GOARCH=${target_goarch}" "CGO_ENABLED=0" "$go_bin" build -trimpath -ldflags "$helper_ldflags" -o "$partial_native/astrorder-memory-helper${exe_ext}" ./cmd/astrorder-memory-helper
-
 artifact_list=(
   "astrorder-sessiond${exe_ext}"
   "astrorder-app${exe_ext}"
   "astrorderctl${exe_ext}"
   "astrorder-agent${exe_ext}"
-  "astrorder-helper${exe_ext}"
-  "astrorder-model-helper${exe_ext}"
-  "astrorder-memory-helper${exe_ext}"
 )
+
+if [[ "$bundle_extra_helpers" == "1" ]]; then
+  run_clean "Build astrorder-helper${exe_ext} (${target})" "$app_dir" "GOOS=${target_goos}" "GOARCH=${target_goarch}" "CGO_ENABLED=0" "$go_bin" build -trimpath -ldflags "$helper_ldflags" -o "$partial_native/astrorder-helper${exe_ext}" ./cmd/astrorder-helper
+  run_clean "Build astrorder-model-helper${exe_ext} (${target})" "$daemon_dir" "GOOS=${target_goos}" "GOARCH=${target_goarch}" "CGO_ENABLED=0" "$go_bin" build -trimpath -ldflags "$helper_ldflags" -o "$partial_native/astrorder-model-helper${exe_ext}" ./cmd/astrorder-model-helper
+  run_clean "Build astrorder-memory-helper${exe_ext} (${target})" "$app_dir" "GOOS=${target_goos}" "GOARCH=${target_goarch}" "CGO_ENABLED=0" "$go_bin" build -trimpath -ldflags "$helper_ldflags" -o "$partial_native/astrorder-memory-helper${exe_ext}" ./cmd/astrorder-memory-helper
+  artifact_list+=(
+    "astrorder-helper${exe_ext}"
+    "astrorder-model-helper${exe_ext}"
+    "astrorder-memory-helper${exe_ext}"
+  )
+fi
 
 if [[ "$bundle_linux_helpers" == "1" ]]; then
   for helper_arch in amd64 arm64; do

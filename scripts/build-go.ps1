@@ -99,6 +99,7 @@ $appLdflags = "-s -w -X astrorder.dev/app-server/internal/buildinfo.Version=$app
 $daemonLdflags = "-s -w -X astrorder.dev/session-daemon/internal/buildinfo.Version=$appVersion -X astrorder.dev/session-daemon/internal/buildinfo.Commit=$appCommit -X astrorder.dev/session-daemon/internal/buildinfo.BuildDate=$appBuildDate -X astrorder.dev/session-daemon/internal/buildinfo.UpdateRepo=$appUpdateRepo"
 $helperLdflags = "-s -w"
 $skipTests = $env:ASTRORDER_GO_BUILD_ONLY -eq '1'
+$bundleExtraHelpers = $env:ASTRORDER_BUNDLE_EXTRA_HELPERS -eq '1'
 $bundleLinuxHelpers = $env:ASTRORDER_BUNDLE_LINUX_HELPERS -eq '1'
 
 $buf = Resolve-Tool $(if ($env:ASTRORDER_BUF) { $env:ASTRORDER_BUF } else { 'buf' })
@@ -152,19 +153,23 @@ try {
     Invoke-Native 'Build astrorderctl.exe (slimctl)' $appDir $go @('build', '-trimpath', '-tags', 'slimctl', '-ldflags', $appLdflags, '-o', (Join-Path $partialDir 'astrorderctl.exe'), './cmd/astrorderctl')
     Invoke-Native 'Build astrorder-agent.exe' $appDir $go @('build', '-trimpath', '-ldflags', $appLdflags, '-o', (Join-Path $partialDir 'astrorder-agent.exe'), './cmd/astrorder-agent')
 
-    Invoke-Native 'Build astrorder-helper.exe' $appDir $go @('build', '-trimpath', '-ldflags', $helperLdflags, '-o', (Join-Path $partialDir 'astrorder-helper.exe'), './cmd/astrorder-helper')
-    Invoke-Native 'Build astrorder-model-helper.exe' $daemonDir $go @('build', '-trimpath', '-ldflags', $helperLdflags, '-o', (Join-Path $partialDir 'astrorder-model-helper.exe'), './cmd/astrorder-model-helper')
-    Invoke-Native 'Build astrorder-memory-helper.exe' $appDir $go @('build', '-trimpath', '-ldflags', $helperLdflags, '-o', (Join-Path $partialDir 'astrorder-memory-helper.exe'), './cmd/astrorder-memory-helper')
-
     $artifactNames = @(
         'astrorder-sessiond.exe',
         'astrorder-app.exe',
         'astrorderctl.exe',
-        'astrorder-agent.exe',
-        'astrorder-helper.exe',
-        'astrorder-model-helper.exe',
-        'astrorder-memory-helper.exe'
+        'astrorder-agent.exe'
     )
+
+    if ($bundleExtraHelpers) {
+        Invoke-Native 'Build astrorder-helper.exe' $appDir $go @('build', '-trimpath', '-ldflags', $helperLdflags, '-o', (Join-Path $partialDir 'astrorder-helper.exe'), './cmd/astrorder-helper')
+        Invoke-Native 'Build astrorder-model-helper.exe' $daemonDir $go @('build', '-trimpath', '-ldflags', $helperLdflags, '-o', (Join-Path $partialDir 'astrorder-model-helper.exe'), './cmd/astrorder-model-helper')
+        Invoke-Native 'Build astrorder-memory-helper.exe' $appDir $go @('build', '-trimpath', '-ldflags', $helperLdflags, '-o', (Join-Path $partialDir 'astrorder-memory-helper.exe'), './cmd/astrorder-memory-helper')
+        $artifactNames += @(
+            'astrorder-helper.exe',
+            'astrorder-model-helper.exe',
+            'astrorder-memory-helper.exe'
+        )
+    }
 
     if ($bundleLinuxHelpers) {
         foreach ($helperArch in @('amd64', 'arm64')) {

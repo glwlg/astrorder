@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -118,6 +118,41 @@ export function buildOnDemandComponents({ outDir, version, repo, commit, buildDa
       filename: puttyName,
       size: statSync(puttyPath).size,
       sha256: sha256File(puttyPath),
+    }
+
+    // 3. On-demand Studio Robots 3D sprite packs (all characters except bundled 'default')
+    const robotsSrcDir = path.join(root, 'frontend', 'public', 'studio-robots')
+    if (existsSync(robotsSrcDir)) {
+      const robotEntries = []
+      const kinds = readdirSync(robotsSrcDir, { withFileTypes: true })
+        .filter((d) => d.isDirectory() && d.name !== 'default' && !d.name.startsWith('.'))
+        .map((d) => d.name)
+        .sort()
+      for (const kind of kinds) {
+        const kindDir = path.join(robotsSrcDir, kind)
+        const files = readdirSync(kindDir, { withFileTypes: true })
+          .filter((f) => f.isFile() && f.name.toLowerCase().endsWith('.webp'))
+          .map((f) => f.name)
+          .sort()
+        for (const file of files) {
+          robotEntries.push({
+            name: `${kind}/${file}`,
+            filePath: path.join(kindDir, file),
+            mode: 0o644,
+          })
+        }
+      }
+      if (robotEntries.length > 0) {
+        const robotsName = 'astrorder-studio-robots.tar.gz'
+        const robotsPath = path.join(outDir, robotsName)
+        const packedRobots = writeTarGz(robotsPath, robotEntries)
+        summary.components['studio-robots'] = {
+          filename: robotsName,
+          size: packedRobots.size,
+          sha256: packedRobots.sha256,
+          files: robotEntries.length,
+        }
+      }
     }
   } finally {
     rmSync(tmpDir, { recursive: true, force: true })

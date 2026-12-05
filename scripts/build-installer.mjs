@@ -198,10 +198,19 @@ async function main() {
   run(hasLocalNode ? node : npm, hasLocalNode ? [npm, 'run', 'build'] : ['run', 'build'], path.join(root, 'frontend'), browserEnv)
   verifyFrontendDist(path.join(root, 'frontend', 'dist'), { mode: 'browser' })
 
-  // 5.4 frontend/dist
+  // 5.4 frontend/dist (keep only 'default' studio-robots bundled; remaining 9 characters load on demand)
   const frontDist = path.join(pkgDir, 'server', 'frontend', 'dist')
   mkdirSync(path.dirname(frontDist), { recursive: true })
-  cpSync(path.join(root, 'frontend', 'dist'), frontDist, { recursive: true })
+  const srcRobotsDir = path.join(root, 'frontend', 'dist', 'studio-robots')
+  cpSync(path.join(root, 'frontend', 'dist'), frontDist, {
+    recursive: true,
+    filter: (source) => {
+      const rel = path.relative(srcRobotsDir, source)
+      if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return true
+      const topDir = rel.split(path.sep)[0]
+      return topDir === 'default'
+    },
+  })
   verifyFrontendDist(frontDist, { mode: 'browser' })
 
   // 5.5 favicon.ico
@@ -280,9 +289,6 @@ async function main() {
       'windows-amd64-tools': packFileGroup('astrorder-delta-windows-amd64-tools.tar.gz', [
         'server/bin/astrorderctl.exe',
         'server/bin/astrorder-agent.exe',
-        'server/bin/astrorder-helper.exe',
-        'server/bin/astrorder-model-helper.exe',
-        'server/bin/astrorder-memory-helper.exe',
       ]),
     },
   }

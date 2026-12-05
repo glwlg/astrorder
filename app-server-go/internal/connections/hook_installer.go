@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -32,17 +33,30 @@ type NativeHookInstaller struct {
 	LocalHelper string
 }
 
+var currentExecutable = os.Executable
+
 // NewNativeHookInstaller builds the installer next to the running executable.
+// It prefers a sibling astrorder-helper binary when present on disk, and
+// otherwise falls back cleanly to sibling astrorderctl (which embeds the helper
+// subcommands).
 func NewNativeHookInstaller(resolver *targetfs.Resolver) *NativeHookInstaller {
 	installer := &NativeHookInstaller{Resolver: resolver}
-	if executable, err := os.Executable(); err == nil {
-		name := "astrorder-helper"
-		if runtime.GOOS == "windows" {
-			name += ".exe"
-		}
-		installer.LocalHelper = filepath.Join(filepath.Dir(executable), name)
+	if executable, err := currentExecutable(); err == nil {
+		installer.LocalHelper = resolveLocalHelperPath(filepath.Dir(executable))
 	}
 	return installer
+}
+
+func resolveLocalHelperPath(dir string) string {
+	ext := ""
+	if runtime.GOOS == "windows" {
+		ext = ".exe"
+	}
+	helperPath := filepath.Join(dir, "astrorder-helper"+ext)
+	if info, err := os.Stat(helperPath); err == nil && !info.IsDir() {
+		return helperPath
+	}
+	return filepath.Join(dir, "astrorderctl"+ext)
 }
 
 func (i *NativeHookInstaller) Install(ctx context.Context, agent map[string]any) (observe.InstallResult, error) {
@@ -54,8 +68,8 @@ func (i *NativeHookInstaller) Install(ctx context.Context, agent map[string]any)
 		if i.LocalHelper == "" {
 			return observe.InstallResult{}, errors.New("local helper path is unknown")
 		}
-		if _, err := os.Stat(i.LocalHelper); err != nil {
-			return observe.InstallResult{}, errors.New("local astrorder-helper is missing")
+		if info, err := os.Stat(i.LocalHelper); err != nil || info.IsDir() {
+			return observe.InstallResult{}, fmt.Errorf("local helper binary %q is missing", filepath.Base(i.LocalHelper))
 		}
 		return observe.InstallHooks(ctx, observe.InstallOptions{Helper: i.LocalHelper, Trust: true}), nil
 	}

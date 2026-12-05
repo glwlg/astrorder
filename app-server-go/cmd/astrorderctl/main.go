@@ -44,6 +44,16 @@ func run(args []string, output io.Writer) int {
 			return runPlugin(args[1:], output)
 		case "update":
 			return runUpdate(args[1:], output)
+		case "observe":
+			return runHelperObserve(args[1:], output)
+		case "tail":
+			return runHelperTail(args[1:], output)
+		case "install-hooks":
+			return runHelperInstallHooks(args[1:], output)
+		case "--stdio", "-stdio":
+			return runHelperStdio(args, output)
+		case "helper":
+			return runHelperDispatch(args[1:], output)
 		}
 	}
 	fail := func(message string) int {

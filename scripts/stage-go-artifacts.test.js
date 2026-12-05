@@ -59,9 +59,9 @@ test('staging cannot replace an ancestor containing its source', async t => {
   assert.equal((await verifyArtifacts(source)).length, requiredArtifacts.length)
 })
 
-test('stages candidate with optional bundled Linux helpers when present', async t => {
-  const fullArtifacts = artifactsForTarget('windows-amd64', { includeLinuxHelpers: true })
-  assert.equal(fullArtifacts.length, requiredArtifacts.length + 6)
+test('stages candidate with optional bundled extra and Linux helpers when present', async t => {
+  const fullArtifacts = artifactsForTarget('windows-amd64', { includeExtraHelpers: true, includeLinuxHelpers: true })
+  assert.equal(fullArtifacts.length, requiredArtifacts.length + 9)
   const { source, destination } = await candidateFixture(t, fullArtifacts)
   const result = await stageArtifacts(source, destination)
   assert.equal(result.artifacts.length, fullArtifacts.length)
