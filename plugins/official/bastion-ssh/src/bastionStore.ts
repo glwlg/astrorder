@@ -51,6 +51,8 @@ export interface BastionLaunchDiagnostic {
 export interface BastionStatusSnapshot {
   ok: boolean
   bridge_exe_path: string
+  bridge_exe_installed?: boolean
+  bridge_exe_supported?: boolean
   xshell_script_path?: string
   securecrt_script_path?: string
   bridge_token_file: string
@@ -193,6 +195,21 @@ export async function updateBastionConfig(cfg: BastionConfig): Promise<void> {
     }
     emit()
   }
+}
+
+export async function downloadBastionPuttyBridge(): Promise<BastionStatusSnapshot | null> {
+  if (!pluginCtx) return null
+  const snap = await pluginCtx.api.fetchExt<BastionStatusSnapshot>('/bridge/download', {
+    method: 'POST',
+  })
+  if (snap) {
+    state = {
+      ...state,
+      status: snap,
+    }
+    emit()
+  }
+  return snap
 }
 
 export async function disconnectBastionSession(sessionId: string): Promise<void> {

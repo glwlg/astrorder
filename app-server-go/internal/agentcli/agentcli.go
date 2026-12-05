@@ -21,7 +21,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"astrorder.dev/app-server/internal/lifecycle"
+	"astrorder.dev/app-server/internal/envstore"
 )
 
 const (
@@ -1573,7 +1573,7 @@ func resolveToken(envLookup EnvLookup, config Config, targetURL string) (string,
 		if stateDir != "" && filepath.IsAbs(stateDir) {
 			openEnv := config.OpenEnvironment
 			if openEnv == nil {
-				openEnv = lifecycle.OpenEnvironment
+				openEnv = envstore.OpenEnvironment
 			}
 			if envMap, err := openEnv(stateDir); err == nil && envMap != nil {
 				for _, key := range []string{"ASTRORDER_AGENT_TOKEN", "ASTRORDER_BROWSER_SECRET", "ASTRORDER_CONNECTOR_SECRET"} {

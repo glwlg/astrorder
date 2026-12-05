@@ -63,6 +63,7 @@ type Options struct {
 	DataDir              string
 	ServerURL            string
 	BridgeExePath        string
+	EnsureBridgeExe      func(ctx context.Context, destPath string) (string, error)
 	XshellScriptPath     string
 	SecureCRTScriptPath  string
 	RelayHeartbeatWindow time.Duration // optional override for tests (default 20s)

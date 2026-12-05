@@ -228,6 +228,8 @@ func EnsureDaemonConfig(stateDir, rootDir string) (string, error) {
 	}
 	if info, err := os.Stat(filepath.Join(rootDir, "bin", "helpers")); err == nil && info.IsDir() {
 		cfg.ModelConfig.HelperAssetsDir = filepath.Join(rootDir, "bin", "helpers")
+	} else if stateDir != "" {
+		cfg.ModelConfig.HelperAssetsDir = filepath.Join(stateDir, "helpers")
 	}
 
 	data, err := json.MarshalIndent(cfg, "", "  ")

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -10,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestConfigRejectsProductionAndRemoteTargets(t *testing.T) {
@@ -355,5 +357,165 @@ func TestEnsureAppVersionCurrentRestartsStaleAppOnlyOnMismatch(t *testing.T) {
 	}
 	if len(actions) != 0 {
 		t.Fatalf("dev shell should not restart, got %v", actions)
+	}
+}
+
+func TestAssetsServeFromDiskFrontendDistWhenPresent(t *testing.T) {
+	rootDir := t.TempDir()
+	distDir := filepath.Join(rootDir, "frontend", "dist")
+	if err := os.MkdirAll(filepath.Join(distDir, "assets"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	diskIndex := `<!doctype html><html><head><title>Disk App</title><script type="module" crossorigin src="/assets/app.js"></script></head><body><div id="root">disk-frontend-v1</div></body></html>`
+	if err := os.WriteFile(filepath.Join(distDir, "index.html"), []byte(diskIndex), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(distDir, "assets", "app.js"), []byte(`console.log("from-disk-v1");`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	handler, err := assetHandler(Config{RootDir: rootDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, route := range []string{"/", "/index.html", "/chat/deep"} {
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, route, nil))
+		body := w.Body.String()
+		bridge := strings.Index(body, `src="`+bridgePath+`"`)
+		entry := strings.Index(body, `<script type="module" crossorigin src="/assets/app.js">`)
+		if w.Code != http.StatusOK || !strings.Contains(body, "disk-frontend-v1") || bridge < 0 || entry < 0 || bridge > entry {
+			t.Fatalf("%s: expected disk index with injected bridge before module entry (code=%d bridge=%d entry=%d body=%q)", route, w.Code, bridge, entry, body)
+		}
+	}
+
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/assets/app.js", nil))
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `from-disk-v1`) {
+		t.Fatalf("expected disk /assets/app.js, got %d %q", w.Code, w.Body.String())
+	}
+}
+
+func TestAssetsReloadDiskIndexOnUpdate(t *testing.T) {
+	rootDir := t.TempDir()
+	distDir := filepath.Join(rootDir, "frontend", "dist")
+	if err := os.MkdirAll(filepath.Join(distDir, "assets"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	indexPath := filepath.Join(distDir, "index.html")
+	v1 := `<!doctype html><html><head><script type="module" crossorigin src="/assets/v1.js"></script></head><body>disk-v1</body></html>`
+	if err := os.WriteFile(indexPath, []byte(v1), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	handler, err := assetHandler(Config{RootDir: rootDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/", nil))
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "disk-v1") {
+		t.Fatalf("initial index response: %d %q", w.Code, w.Body.String())
+	}
+
+	v2 := `<!doctype html><html><head><script type="module" crossorigin src="/assets/v2.js"></script></head><body>disk-v2-hot-reloaded</body></html>`
+	if err := os.WriteFile(indexPath, []byte(v2), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(distDir, "assets", "v2.js"), []byte(`console.log("v2");`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	future := time.Now().Add(5 * time.Second)
+	if err := os.Chtimes(indexPath, future, future); err != nil {
+		t.Fatal(err)
+	}
+
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/", nil))
+	body := w.Body.String()
+	bridge := strings.Index(body, `src="`+bridgePath+`"`)
+	entry := strings.Index(body, `<script type="module" crossorigin src="/assets/v2.js">`)
+	if w.Code != http.StatusOK || !strings.Contains(body, "disk-v2-hot-reloaded") || strings.Contains(body, "disk-v1") || bridge < 0 || entry < 0 || bridge > entry {
+		t.Fatalf("updated index response did not reload with bridge (code=%d bridge=%d entry=%d body=%q)", w.Code, bridge, entry, body)
+	}
+
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/assets/v2.js", nil))
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `console.log("v2")`) {
+		t.Fatalf("expected updated /assets/v2.js, got %d %q", w.Code, w.Body.String())
+	}
+}
+
+func TestAssetsBlockServiceWorkerFiles(t *testing.T) {
+	rootDir := t.TempDir()
+	distDir := filepath.Join(rootDir, "frontend", "dist")
+	if err := os.MkdirAll(filepath.Join(distDir, "assets"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(distDir, "index.html"), []byte(`<!doctype html><html><head><script type="module" crossorigin src="/assets/app.js"></script></head><body></body></html>`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(distDir, "assets", "app.js"), []byte(`console.log("ok");`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, swFile := range []string{"sw-astrorder.js", "workbox-1234.js", "registerSW.js"} {
+		if err := os.WriteFile(filepath.Join(distDir, swFile), []byte(`// sw`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	handler, err := assetHandler(Config{RootDir: rootDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, swPath := range []string{"/sw-astrorder.js", "/workbox-1234.js", "/registerSW.js"} {
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, swPath, nil))
+		if w.Code != http.StatusNotFound {
+			t.Fatalf("%s: expected 404, got %d", swPath, w.Code)
+		}
+	}
+
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/assets/app.js", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("/assets/app.js: expected 200, got %d", w.Code)
+	}
+}
+
+func TestAssetsFallbackToEmbeddedWhenDiskDistMissing(t *testing.T) {
+	rootDir := t.TempDir()
+	files, err := fs.Sub(embedded, "assets")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, diskDir, err := resolveDesktopAppFS(Config{RootDir: rootDir}, files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diskDir != "" {
+		t.Fatalf("expected embedded fallback (diskDir == \"\"), got %q", diskDir)
+	}
+
+	rawEmbedded, err := fs.ReadFile(embedded, "assets/app/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantIndex, err := injectBridge(rawEmbedded)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	handler, err := assetHandler(Config{RootDir: rootDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/", nil))
+	if w.Code != http.StatusOK || w.Body.String() != string(wantIndex) {
+		t.Fatalf("expected embedded fallback index (code=%d, len=%d, wantLen=%d)", w.Code, w.Body.Len(), len(wantIndex))
 	}
 }

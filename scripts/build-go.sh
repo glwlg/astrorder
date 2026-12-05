@@ -7,6 +7,7 @@ readonly expected_protoc_gen_go_version="v1.36.12"
 readonly expected_protoc_gen_go_grpc_version="1.6.2"
 
 build_only=0
+bundle_linux_helpers="${ASTRORDER_BUNDLE_LINUX_HELPERS:-0}"
 target="windows-amd64"
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -14,16 +15,20 @@ while [[ $# -gt 0 ]]; do
       build_only=1
       shift
       ;;
+    --include-linux-helpers)
+      bundle_linux_helpers=1
+      shift
+      ;;
     --target)
       if [[ $# -lt 2 ]]; then
-        printf 'Usage: %s [--build-only] [--target windows-amd64|darwin-arm64|darwin-amd64]\n' "$0" >&2
+        printf 'Usage: %s [--build-only] [--include-linux-helpers] [--target windows-amd64|darwin-arm64|darwin-amd64]\n' "$0" >&2
         exit 2
       fi
       target="$2"
       shift 2
       ;;
     *)
-      printf 'Usage: %s [--build-only] [--target windows-amd64|darwin-arm64|darwin-amd64]\n' "$0" >&2
+      printf 'Usage: %s [--build-only] [--include-linux-helpers] [--target windows-amd64|darwin-arm64|darwin-amd64]\n' "$0" >&2
       exit 2
       ;;
   esac
@@ -70,6 +75,7 @@ app_update_repo="${ASTRORDER_UPDATE_REPO:-glwlg/astrorder}"
 
 app_ldflags="-s -w -X astrorder.dev/app-server/internal/buildinfo.Version=${app_version} -X astrorder.dev/app-server/internal/buildinfo.Commit=${app_commit} -X astrorder.dev/app-server/internal/buildinfo.BuildDate=${app_build_date} -X astrorder.dev/app-server/internal/buildinfo.UpdateRepo=${app_update_repo}"
 daemon_ldflags="-s -w -X astrorder.dev/session-daemon/internal/buildinfo.Version=${app_version} -X astrorder.dev/session-daemon/internal/buildinfo.Commit=${app_commit} -X astrorder.dev/session-daemon/internal/buildinfo.BuildDate=${app_build_date} -X astrorder.dev/session-daemon/internal/buildinfo.UpdateRepo=${app_update_repo}"
+helper_ldflags="-s -w"
 
 sha256_file() {
   if command -v sha256sum >/dev/null 2>&1; then
@@ -194,44 +200,51 @@ fi
 partial_native="$(native_path "$partial_dir")"
 run_clean "Build astrorder-sessiond${exe_ext} (${target})" "$daemon_dir" "GOOS=${target_goos}" "GOARCH=${target_goarch}" "CGO_ENABLED=0" "$go_bin" build -trimpath -ldflags "$daemon_ldflags" -o "$partial_native/astrorder-sessiond${exe_ext}" ./cmd/astrorder-sessiond
 run_clean "Build astrorder-app${exe_ext} (${target})" "$app_dir" "GOOS=${target_goos}" "GOARCH=${target_goarch}" "CGO_ENABLED=0" "$go_bin" build -trimpath -ldflags "$app_ldflags" -o "$partial_native/astrorder-app${exe_ext}" ./cmd/astrorder-app
-run_clean "Build astrorderctl${exe_ext} (${target})" "$app_dir" "GOOS=${target_goos}" "GOARCH=${target_goarch}" "CGO_ENABLED=0" "$go_bin" build -trimpath -ldflags "$app_ldflags" -o "$partial_native/astrorderctl${exe_ext}" ./cmd/astrorderctl
+run_clean "Build astrorderctl${exe_ext} (${target}, slimctl)" "$app_dir" "GOOS=${target_goos}" "GOARCH=${target_goarch}" "CGO_ENABLED=0" "$go_bin" build -trimpath -tags slimctl -ldflags "$app_ldflags" -o "$partial_native/astrorderctl${exe_ext}" ./cmd/astrorderctl
 run_clean "Build astrorder-agent${exe_ext} (${target})" "$app_dir" "GOOS=${target_goos}" "GOARCH=${target_goarch}" "CGO_ENABLED=0" "$go_bin" build -trimpath -ldflags "$app_ldflags" -o "$partial_native/astrorder-agent${exe_ext}" ./cmd/astrorder-agent
 
-run_clean "Build astrorder-helper${exe_ext} (${target})" "$app_dir" "GOOS=${target_goos}" "GOARCH=${target_goarch}" "CGO_ENABLED=0" "$go_bin" build -trimpath -o "$partial_native/astrorder-helper${exe_ext}" ./cmd/astrorder-helper
-run_clean "Build astrorder-model-helper${exe_ext} (${target})" "$daemon_dir" "GOOS=${target_goos}" "GOARCH=${target_goarch}" "CGO_ENABLED=0" "$go_bin" build -trimpath -o "$partial_native/astrorder-model-helper${exe_ext}" ./cmd/astrorder-model-helper
-run_clean "Build astrorder-memory-helper${exe_ext} (${target})" "$app_dir" "GOOS=${target_goos}" "GOARCH=${target_goarch}" "CGO_ENABLED=0" "$go_bin" build -trimpath -o "$partial_native/astrorder-memory-helper${exe_ext}" ./cmd/astrorder-memory-helper
+run_clean "Build astrorder-helper${exe_ext} (${target})" "$app_dir" "GOOS=${target_goos}" "GOARCH=${target_goarch}" "CGO_ENABLED=0" "$go_bin" build -trimpath -ldflags "$helper_ldflags" -o "$partial_native/astrorder-helper${exe_ext}" ./cmd/astrorder-helper
+run_clean "Build astrorder-model-helper${exe_ext} (${target})" "$daemon_dir" "GOOS=${target_goos}" "GOARCH=${target_goarch}" "CGO_ENABLED=0" "$go_bin" build -trimpath -ldflags "$helper_ldflags" -o "$partial_native/astrorder-model-helper${exe_ext}" ./cmd/astrorder-model-helper
+run_clean "Build astrorder-memory-helper${exe_ext} (${target})" "$app_dir" "GOOS=${target_goos}" "GOARCH=${target_goarch}" "CGO_ENABLED=0" "$go_bin" build -trimpath -ldflags "$helper_ldflags" -o "$partial_native/astrorder-memory-helper${exe_ext}" ./cmd/astrorder-memory-helper
 
-for helper_arch in amd64 arm64; do
-  helper_platform="linux-$helper_arch"
-  mkdir -p -- "$partial_dir/helpers/$helper_platform"
-  run_clean "Build model helper for $helper_platform" "$daemon_dir" \
-    "GOOS=linux" "GOARCH=$helper_arch" "CGO_ENABLED=0" "$go_bin" build -trimpath \
-    -o "$partial_native/helpers/$helper_platform/astrorder-model-helper" ./cmd/astrorder-model-helper
-  (cd -- "$partial_dir/helpers/$helper_platform" && sha256_file astrorder-model-helper > SHA256SUMS)
-  run_clean "Build target helper for $helper_platform" "$app_dir" \
-    "GOOS=linux" "GOARCH=$helper_arch" "CGO_ENABLED=0" "$go_bin" build -trimpath \
-    -o "$partial_native/helpers/$helper_platform/astrorder-helper" ./cmd/astrorder-helper
-  run_clean "Build session CLI for $helper_platform" "$app_dir" \
-    "GOOS=linux" "GOARCH=$helper_arch" "CGO_ENABLED=0" "$go_bin" build -trimpath -ldflags "$app_ldflags" \
-    -o "$partial_native/helpers/$helper_platform/astrorder-agent" ./cmd/astrorder-agent
-done
+artifact_list=(
+  "astrorder-sessiond${exe_ext}"
+  "astrorder-app${exe_ext}"
+  "astrorderctl${exe_ext}"
+  "astrorder-agent${exe_ext}"
+  "astrorder-helper${exe_ext}"
+  "astrorder-model-helper${exe_ext}"
+  "astrorder-memory-helper${exe_ext}"
+)
+
+if [[ "$bundle_linux_helpers" == "1" ]]; then
+  for helper_arch in amd64 arm64; do
+    helper_platform="linux-$helper_arch"
+    mkdir -p -- "$partial_dir/helpers/$helper_platform"
+    run_clean "Build model helper for $helper_platform" "$daemon_dir" \
+      "GOOS=linux" "GOARCH=$helper_arch" "CGO_ENABLED=0" "$go_bin" build -trimpath -ldflags "$helper_ldflags" \
+      -o "$partial_native/helpers/$helper_platform/astrorder-model-helper" ./cmd/astrorder-model-helper
+    (cd -- "$partial_dir/helpers/$helper_platform" && sha256_file astrorder-model-helper > SHA256SUMS)
+    run_clean "Build target helper for $helper_platform" "$app_dir" \
+      "GOOS=linux" "GOARCH=$helper_arch" "CGO_ENABLED=0" "$go_bin" build -trimpath -ldflags "$helper_ldflags" \
+      -o "$partial_native/helpers/$helper_platform/astrorder-helper" ./cmd/astrorder-helper
+    run_clean "Build session CLI for $helper_platform" "$app_dir" \
+      "GOOS=linux" "GOARCH=$helper_arch" "CGO_ENABLED=0" "$go_bin" build -trimpath -ldflags "$app_ldflags" \
+      -o "$partial_native/helpers/$helper_platform/astrorder-agent" ./cmd/astrorder-agent
+  done
+  artifact_list+=(
+    helpers/linux-amd64/astrorder-model-helper
+    helpers/linux-arm64/astrorder-model-helper
+    helpers/linux-amd64/astrorder-helper
+    helpers/linux-arm64/astrorder-helper
+    helpers/linux-amd64/astrorder-agent
+    helpers/linux-arm64/astrorder-agent
+  )
+fi
 
 (
   cd -- "$partial_dir"
-  sha256_file \
-    "astrorder-sessiond${exe_ext}" \
-    "astrorder-app${exe_ext}" \
-    "astrorderctl${exe_ext}" \
-    "astrorder-agent${exe_ext}" \
-    "astrorder-helper${exe_ext}" \
-    "astrorder-model-helper${exe_ext}" \
-    "astrorder-memory-helper${exe_ext}" \
-    helpers/linux-amd64/astrorder-model-helper \
-    helpers/linux-arm64/astrorder-model-helper \
-    helpers/linux-amd64/astrorder-helper \
-    helpers/linux-arm64/astrorder-helper \
-    helpers/linux-amd64/astrorder-agent \
-    helpers/linux-arm64/astrorder-agent > SHA256SUMS
+  sha256_file "${artifact_list[@]}" > SHA256SUMS
 )
 
 candidate_name="candidate-$(date -u +%Y%m%dT%H%M%SZ)-${partial_dir##*.}"

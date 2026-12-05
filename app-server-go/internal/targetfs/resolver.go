@@ -31,8 +31,12 @@ type ResolverOptions struct {
 	LocalStageRoots  []string
 	// HelperAssetsDir holds helpers/<platform>/astrorder-helper builds that are
 	// installed on remote targets on first use. Remote access requires these
-	// bundled assets unless a helper path is explicitly configured.
+	// bundled assets unless a helper path is explicitly configured or EnsureHelper
+	// provides on-demand downloading.
 	HelperAssetsDir string
+	// EnsureHelper optionally resolves/downloads the remote helper binary on demand
+	// when not present in HelperAssetsDir.
+	EnsureHelper func(ctx context.Context, platform, binaryName string) (string, error)
 }
 
 type ResolveRequest struct {
@@ -98,9 +102,11 @@ func NewResolver(options ResolverOptions) *Resolver {
 	options.AllowedRoots = append([]string(nil), options.AllowedRoots...)
 	options.LocalStageRoots = append([]string(nil), options.LocalStageRoots...)
 	resolver := &Resolver{options: options}
-	if options.HelperAssetsDir != "" {
+	if options.EnsureHelper != nil {
+		resolver.installer = newHelperInstaller(options.HelperAssetsDir, options.EnsureHelper)
+	} else if options.HelperAssetsDir != "" {
 		if info, err := os.Stat(options.HelperAssetsDir); err == nil && info.IsDir() {
-			resolver.installer = newHelperInstaller(options.HelperAssetsDir)
+			resolver.installer = newHelperInstaller(options.HelperAssetsDir, nil)
 		}
 	}
 	return resolver

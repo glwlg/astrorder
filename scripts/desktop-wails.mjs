@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { prepareWailsImeFix } from './wails-ime-fix.mjs'
@@ -16,7 +16,8 @@ const node = windows ? path.join(nodeDir, 'node.exe') : process.execPath
 const npm = windows ? path.join(nodeDir, 'node_modules', 'npm', 'bin', 'npm-cli.js') : 'npm'
 const wails = windows ? path.join(tools, 'bin', 'wails3.exe') : 'wails3'
 const action = process.argv[2] || 'check'
-const env = { ...process.env, GOTOOLCHAIN: `go${versions.go}`, ASTRORDER_WAILS: '1' }
+const env = { ...process.env, GOTOOLCHAIN: `go${versions.go}` }
+delete env.ASTRORDER_WAILS
 if (windows) env.PATH = `${nodeDir}${path.delimiter}${path.join(tools, 'bin')}${path.delimiter}${process.env.PATH}`
 
 function readAppVersion() {
@@ -54,16 +55,28 @@ function withWailsImeFix(callback) {
   const fix = prepareWailsImeFix(desktop, windowsEnv)
   try { callback(fix) } finally { fix.cleanup() }
 }
-function frontend() {
+function writeEmbeddedDesktopStub() {
   const target = path.join(desktop, 'assets', 'app')
   rmSync(target, { recursive: true, force: true })
+  mkdirSync(target, { recursive: true })
+  writeFileSync(
+    path.join(target, 'index.html'),
+    '<!doctype html><html><head><script type="module" crossorigin src="/assets/index.js"></script></head><body></body></html>\n',
+    'utf8',
+  )
+}
+function frontend() {
+  const target = path.join(root, 'frontend', 'dist')
+  const frontendEnv = { ...env }
+  delete frontendEnv.ASTRORDER_WAILS
+  delete frontendEnv.ASTRORDER_OUT_DIR
   run(
     windows ? node : npm,
     windows ? [npm, 'run', 'build'] : ['run', 'build'],
     path.join(root, 'frontend'),
-    { env: { ...env, ASTRORDER_OUT_DIR: target } },
+    { env: frontendEnv },
   )
-  verifyFrontendDist(target, { mode: 'desktop' })
+  verifyFrontendDist(target, { mode: 'browser' })
 }
 if (!windows && !macos && process.platform !== 'linux') throw new Error('Windows, macOS, and WSL/Linux build hosts are supported.')
 if (windows) {
@@ -83,6 +96,7 @@ switch (action) {
   case 'build':
     bindings()
     frontend()
+    writeEmbeddedDesktopStub()
     if (macos) {
       run('go', ['build', '-trimpath', '-tags', 'production', '-ldflags', versionLdflags, '-o', output, '.'], desktop, { env: macosEnv })
       run(output, ['--check'], desktop)
@@ -98,6 +112,7 @@ switch (action) {
   case 'build-packaged':
     bindings()
     frontend()
+    writeEmbeddedDesktopStub()
     if (macos) {
       run('go', ['build', '-trimpath', '-tags', 'production', '-ldflags', `-s -w -X main.defaultPackaged=true ${versionLdflags}`, '-o', packagedOutput, '.'], desktop, { env: macosEnv })
       run(packagedOutput, ['--check'], desktop)
@@ -111,6 +126,9 @@ switch (action) {
     }
     break
   case 'check':
+    if (!existsSync(path.join(desktop, 'assets', 'app', 'index.html'))) {
+      writeEmbeddedDesktopStub()
+    }
     run('go', ['version'], desktop)
     run(wails, ['version'], desktop)
     run(node, ['--version'])

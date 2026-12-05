@@ -16,7 +16,7 @@ import (
 
 const (
 	maxRemoteHelperBytes = 64 * 1024 * 1024
-	helperSetupTimeout   = 60 * time.Second
+	helperSetupTimeout   = 120 * time.Second
 	helperBinaryName     = "astrorder-helper"
 )
 
@@ -54,16 +54,17 @@ if mv -T -- "$stage" "$final" 2>/dev/null; then :; else
 fi
 printf '%s\n' "$final/astrorder-helper"`
 
-// helperInstaller copies the bundled Linux astrorder-helper to a remote target
-// on first use and remembers the installed path for the process lifetime.
+// helperInstaller copies the bundled or on-demand downloaded Linux astrorder-helper
+// to a remote target on first use and remembers the installed path for the process lifetime.
 type helperInstaller struct {
-	assets string
-	mu     sync.Mutex
-	paths  map[string]string
+	assets       string
+	ensureHelper func(ctx context.Context, platform, binaryName string) (string, error)
+	mu           sync.Mutex
+	paths        map[string]string
 }
 
-func newHelperInstaller(assets string) *helperInstaller {
-	return &helperInstaller{assets: assets, paths: map[string]string{}}
+func newHelperInstaller(assets string, ensureHelper func(ctx context.Context, platform, binaryName string) (string, error)) *helperInstaller {
+	return &helperInstaller{assets: assets, ensureHelper: ensureHelper, paths: map[string]string{}}
 }
 
 // shellRunner builds the local command that runs `sh -c script name args...`
@@ -86,7 +87,24 @@ func (i *helperInstaller) ensure(ctx context.Context, key string, run shellRunne
 	if platform != "linux-amd64" && platform != "linux-arm64" {
 		return "", errorf(503, "helper_platform_unsupported", "Remote host platform is not supported", nil)
 	}
-	file, err := os.Open(filepath.Join(i.assets, platform, helperBinaryName))
+	helperPathOnHost := ""
+	if i.assets != "" {
+		candidate := filepath.Join(i.assets, platform, helperBinaryName)
+		if info, statErr := os.Stat(candidate); statErr == nil && info.Mode().IsRegular() {
+			helperPathOnHost = candidate
+		}
+	}
+	if helperPathOnHost == "" && i.ensureHelper != nil {
+		resolved, ensureErr := i.ensureHelper(ctx, platform, helperBinaryName)
+		if ensureErr != nil {
+			return "", errorf(503, "helper_asset_missing", "按需加载 "+platform+" 远程辅助工具失败: "+ensureErr.Error(), ensureErr)
+		}
+		helperPathOnHost = resolved
+	}
+	if helperPathOnHost == "" {
+		helperPathOnHost = filepath.Join(i.assets, platform, helperBinaryName)
+	}
+	file, err := os.Open(helperPathOnHost)
 	if err != nil {
 		return "", errorf(503, "helper_asset_missing", "Bundled helper is unavailable for "+platform, err)
 	}

@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { prepareWailsImeFix } from './wails-ime-fix.mjs'
 import { verifyFrontendDist } from './verify-frontend-dist.mjs'
 import { verifyOfficialPluginsDir } from './verify-local-release.mjs'
+import { packDirectoryTarGz, writeTarGz } from './lib-archive.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const desktop = path.join(root, 'desktop-wails')
@@ -126,17 +127,15 @@ async function main() {
   // Must match scripts/desktop-wails.mjs: the shell embeds assets/bindings.
   run(wails, ['generate', 'bindings', '-b', '-i', '-names', '-d', 'assets/bindings', '.'], desktop, windowsEnv)
 
-  // 3. 构建桌面内嵌前端（直接输出到 desktop-wails/assets/app，不污染 frontend/dist）
-  console.log('\n[3/7] 构建桌面内嵌前端 React SPA...')
+  // 3. 写入极简桌面占位 index.html（桌面壳运行时直接读取 server/frontend/dist，消除 18 MB 重复嵌入）
+  console.log('\n[3/7] 准备桌面壳占位资源（单一前端构建模式）...')
   const embeddedApp = path.join(desktop, 'assets', 'app')
   rmSync(embeddedApp, { recursive: true, force: true })
-  run(
-    hasLocalNode ? node : npm,
-    hasLocalNode ? [npm, 'run', 'build'] : ['run', 'build'],
-    path.join(root, 'frontend'),
-    { ...env, ASTRORDER_OUT_DIR: embeddedApp },
+  mkdirSync(embeddedApp, { recursive: true })
+  writeFileSync(
+    path.join(embeddedApp, 'index.html'),
+    '<!doctype html><html><head><script type="module" crossorigin src="/assets/index.js"></script></head><body></body></html>\n',
   )
-  verifyFrontendDist(embeddedApp, { mode: 'desktop' })
 
   // 4. 编译 Wails 正式版 Astrorder.exe
   console.log('\n[4/7] 编译正式版 Wails 桌面客户端 Astrorder.exe...')
@@ -192,14 +191,12 @@ async function main() {
     filter: source => path.basename(source) !== '__pycache__' && !/\.(pyc|pyo)$/.test(source),
   })
 
-  // The shell keeps its embedded Wails build; browser/PWA assets need a
-  // separate build without ASTRORDER_WAILS before entering the installer.
+  // Single unified frontend build shared by both desktop shell (via disk FS) and browser/PWA.
   const browserEnv = { ...env }
   delete browserEnv.ASTRORDER_WAILS
   delete browserEnv.ASTRORDER_OUT_DIR
   run(hasLocalNode ? node : npm, hasLocalNode ? [npm, 'run', 'build'] : ['run', 'build'], path.join(root, 'frontend'), browserEnv)
   verifyFrontendDist(path.join(root, 'frontend', 'dist'), { mode: 'browser' })
-  verifyFrontendDist(embeddedApp, { mode: 'desktop' })
 
   // 5.4 frontend/dist
   const frontDist = path.join(pkgDir, 'server', 'frontend', 'dist')
@@ -221,6 +218,75 @@ async function main() {
   cpSync(path.join(root, 'tools', 'browser_extension'), path.join(pkgDir, 'server', 'tools', 'browser_extension'), {
     recursive: true, filter: source => !source.endsWith('.test.mjs'),
   })
+
+  // 5.7 生成组件级增量更新分包与 server/component-state.json（Windows 后续在线更新仅下载变更组件）
+  const deltaOutDir = path.join(release, 'delta')
+  rmSync(deltaOutDir, { recursive: true, force: true })
+  mkdirSync(deltaOutDir, { recursive: true })
+
+  const frontendPack = packDirectoryTarGz(frontDist, path.join(deltaOutDir, 'astrorder-frontend.tar.gz'))
+  const pluginsDestDir = path.join(pkgDir, 'server', 'plugins', 'official')
+  const pluginsPack = packDirectoryTarGz(pluginsDestDir, path.join(deltaOutDir, 'astrorder-plugins-official.tar.gz'))
+
+  writeFileSync(
+    path.join(pkgDir, 'server', 'component-state.json'),
+    JSON.stringify(
+      {
+        version: appVersion,
+        components: {
+          frontend: frontendPack.contentSha256,
+          'plugins-official': pluginsPack.contentSha256,
+        },
+      },
+      null,
+      2,
+    ) + '\n',
+  )
+
+  const packFileGroup = (archiveName, relPaths) => {
+    const entries = []
+    const files = {}
+    for (const rel of relPaths) {
+      const fullPath = path.join(pkgDir, ...rel.split('/'))
+      files[rel] = hashFile(fullPath)
+      entries.push({ name: rel, filePath: fullPath, mode: 0o755 })
+    }
+    const packed = writeTarGz(path.join(deltaOutDir, archiveName), entries)
+    return { filename: archiveName, sha256: packed.sha256, size: packed.size, kind: 'files-tar-gz', files }
+  }
+
+  const deltaMeta = {
+    version: appVersion,
+    delta: {
+      frontend: {
+        filename: 'astrorder-frontend.tar.gz',
+        sha256: frontendPack.sha256,
+        size: frontendPack.size,
+        kind: 'dir-tar-gz',
+        target: 'server/frontend/dist',
+        content_sha256: frontendPack.contentSha256,
+      },
+      'plugins-official': {
+        filename: 'astrorder-plugins-official.tar.gz',
+        sha256: pluginsPack.sha256,
+        size: pluginsPack.size,
+        kind: 'dir-tar-gz',
+        target: 'server/plugins/official',
+        content_sha256: pluginsPack.contentSha256,
+      },
+      'windows-amd64-desktop': packFileGroup('astrorder-delta-windows-amd64-desktop.tar.gz', ['Astrorder.exe']),
+      'windows-amd64-app': packFileGroup('astrorder-delta-windows-amd64-app.tar.gz', ['server/bin/astrorder-app.exe']),
+      'windows-amd64-sessiond': packFileGroup('astrorder-delta-windows-amd64-sessiond.tar.gz', ['server/bin/astrorder-sessiond.exe']),
+      'windows-amd64-tools': packFileGroup('astrorder-delta-windows-amd64-tools.tar.gz', [
+        'server/bin/astrorderctl.exe',
+        'server/bin/astrorder-agent.exe',
+        'server/bin/astrorder-helper.exe',
+        'server/bin/astrorder-model-helper.exe',
+        'server/bin/astrorder-memory-helper.exe',
+      ]),
+    },
+  }
+  writeFileSync(path.join(deltaOutDir, 'delta-meta.json'), JSON.stringify(deltaMeta, null, 2) + '\n')
 
   // 再次核对 staged 出来的 server/bin SHA256 确保无损
   await verifyStage(serverBin)

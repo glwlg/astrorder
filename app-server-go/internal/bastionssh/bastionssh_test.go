@@ -730,9 +730,58 @@ func TestXshellUTF16LELogDecodingAndLivePromptSync(t *testing.T) {
 	case frame := <-ch:
 		want := "\r\x1b[2K" + prompt
 		if string(frame) != want {
-			t.Fatalf("expected live prompt WS frame %q, got %q", want, string(frame))
+			t.Fatalf("expected live prompt frame on WS subscriber %q, got %q", want, string(frame))
 		}
 	case <-time.After(time.Second):
 		t.Fatal("expected live prompt frame on WS subscriber after committed log output")
+	}
+}
+
+func TestBastionOnDemandPuttyDownloadEndpoint(t *testing.T) {
+	dataDir := t.TempDir()
+	called := 0
+	svc := NewService(Options{
+		DataDir:   dataDir,
+		ServerURL: "http://127.0.0.1:30001",
+		EnsureBridgeExe: func(_ context.Context, destPath string) (string, error) {
+			called++
+			if err := os.MkdirAll(filepath.Dir(destPath), 0o700); err != nil {
+				return "", err
+			}
+			fakePE := append([]byte{'M', 'Z'}, make([]byte, 128)...)
+			if err := os.WriteFile(destPath, fakePE, 0o755); err != nil {
+				return "", err
+			}
+			return destPath, nil
+		},
+	})
+	defer svc.Close()
+
+	before := svc.StatusSnapshot()
+	if installed, _ := before["bridge_exe_installed"].(bool); installed {
+		t.Fatalf("expected putty.exe not installed initially, got %+v", before)
+	}
+	if pathStr, _ := before["bridge_exe_path"].(string); pathStr != "" {
+		t.Fatalf("expected empty display path before on-demand download, got %q", pathStr)
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/ext/bastion-ssh/bridge/download", nil)
+	rec := httptest.NewRecorder()
+	svc.ServeExtension(rec, req, "/bridge/download")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on /bridge/download, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	if called != 1 {
+		t.Fatalf("expected EnsureBridgeExe called once, got %d", called)
+	}
+	var resp map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if installed, _ := resp["bridge_exe_installed"].(bool); !installed {
+		t.Fatalf("expected bridge_exe_installed=true, got %+v", resp)
+	}
+	if gotPath, _ := resp["bridge_exe_path"].(string); !strings.HasSuffix(gotPath, filepath.Join("bastion-ssh", "bin", "putty.exe")) {
+		t.Fatalf("unexpected downloaded bridge_exe_path=%q", gotPath)
 	}
 }

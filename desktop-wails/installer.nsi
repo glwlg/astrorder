@@ -1,5 +1,7 @@
 ; Astrorder Wails 3 NSIS Installer Script
 Unicode True
+SetCompressor /SOLID lzma
+SetCompressorDictSize 32
 
 !define PRODUCT_NAME "Astrorder"
 !ifndef PRODUCT_VERSION

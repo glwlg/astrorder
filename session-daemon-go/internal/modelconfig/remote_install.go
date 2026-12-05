@@ -64,7 +64,13 @@ func (s *Service) helperAssetsDirectory() string {
 
 func (s *Service) ensureRemoteHelper(ctx context.Context, target map[string]any) (string, error) {
 	assets := s.helperAssetsDirectory()
-	if _, err := os.Stat(assets); os.IsNotExist(err) && s.config.HelperAssetsDir == "" {
+	if assets == "" {
+		if s.config.HelperAssetsDir == "" {
+			return "astrorder-model-helper", nil
+		}
+		return "", newProtocolErrorf("bundled model helper directory is unavailable")
+	}
+	if _, err := os.Stat(assets); os.IsNotExist(err) && s.config.HelperAssetsDir == "" && !canAttemptHelperDownload(assets) {
 		// Existing installations can use their preinstalled helper; bundled
 		// candidates always select and verify their shipped target binary.
 		return "astrorder-model-helper", nil
@@ -77,7 +83,13 @@ func (s *Service) ensureRemoteHelper(ctx context.Context, target map[string]any)
 	if platform != "linux-amd64" && platform != "linux-arm64" {
 		return "", newProtocolErrorf("remote model helper platform is unavailable")
 	}
-	dir := filepath.Join(assets, platform)
+	dir, err := ensureModelHelperAsset(ctx, assets, platform)
+	if err != nil {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		return "", newProtocolErrorf("bundled model helper is unavailable for %s: %v", platform, err)
+	}
 	file, err := os.Open(filepath.Join(dir, "astrorder-model-helper"))
 	if err != nil {
 		return "", newProtocolErrorf("bundled model helper is unavailable for %s", platform)

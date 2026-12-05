@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -996,6 +997,45 @@ func (s *Service) UpdateConfig(ctx context.Context, cfg Config) (Config, error) 
 	return normalized, nil
 }
 
+func (s *Service) resolveBridgeExePath() (string, bool) {
+	candidates := []string{}
+	if strings.TrimSpace(s.options.DataDir) != "" {
+		candidates = append(candidates, filepath.Join(s.options.DataDir, "bastion-ssh", "bin", "putty.exe"))
+	}
+	if strings.TrimSpace(s.options.BridgeExePath) != "" {
+		candidates = append(candidates, filepath.Clean(s.options.BridgeExePath))
+	}
+	for _, p := range candidates {
+		if info, err := os.Stat(p); err == nil && info.Mode().IsRegular() && info.Size() > 0 {
+			return p, true
+		}
+	}
+	if len(candidates) > 0 {
+		return candidates[0], false
+	}
+	return "", false
+}
+
+// EnsureBridgeExecutable downloads putty.exe on demand (Windows only) into the writable data directory.
+func (s *Service) EnsureBridgeExecutable(ctx context.Context) (string, error) {
+	if p, ok := s.resolveBridgeExePath(); ok {
+		return p, nil
+	}
+	if s.options.EnsureBridgeExe == nil {
+		if runtime.GOOS != "windows" {
+			return "", errors.New("PuTTY 桥接程序仅适用于 Windows 系统")
+		}
+		return "", errors.New("未配置 PuTTY 桥接程序按需下载器")
+	}
+	dest := ""
+	if strings.TrimSpace(s.options.DataDir) != "" {
+		dest = filepath.Join(s.options.DataDir, "bastion-ssh", "bin", "putty.exe")
+	} else {
+		dest = strings.TrimSpace(s.options.BridgeExePath)
+	}
+	return s.options.EnsureBridgeExe(ctx, dest)
+}
+
 func (s *Service) StatusSnapshot() map[string]any {
 	s.mu.RLock()
 	cfg := s.config
@@ -1009,9 +1049,19 @@ func (s *Service) StatusSnapshot() map[string]any {
 			connectedCount++
 		}
 	}
+	bridgePath, bridgeInstalled := s.resolveBridgeExePath()
+	displayBridgePath := ""
+	if bridgeInstalled {
+		displayBridgePath = bridgePath
+	} else if s.options.EnsureBridgeExe == nil {
+		// Preserve legacy explicit path in unit tests without downloader configured.
+		displayBridgePath = strings.TrimSpace(s.options.BridgeExePath)
+	}
 	return map[string]any{
 		"ok":                    true,
-		"bridge_exe_path":       s.options.BridgeExePath,
+		"bridge_exe_path":       displayBridgePath,
+		"bridge_exe_installed":  bridgeInstalled,
+		"bridge_exe_supported":  runtime.GOOS == "windows",
 		"xshell_script_path":    s.options.XshellScriptPath,
 		"securecrt_script_path": s.options.SecureCRTScriptPath,
 		"bridge_token_file":     s.tokenFile,

@@ -6,6 +6,7 @@ import '@xterm/xterm/css/xterm.css'
 import {
   decideBastionApproval,
   disconnectBastionSession,
+  downloadBastionPuttyBridge,
   fetchBastionTail,
   getBastionPluginContext,
   interruptBastionSession,
@@ -235,6 +236,7 @@ export function BastionTerminalPanel({ isActive = true }: { isActive?: boolean }
   const [copiedKey, setCopiedKey] = useState<string>('')
   const [fallbackDraft, setFallbackDraft] = useState('')
   const [savingCfg, setSavingCfg] = useState(false)
+  const [downloadingBridge, setDownloadingBridge] = useState(false)
   const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({})
 
   useEffect(() => {
@@ -254,6 +256,8 @@ export function BastionTerminalPanel({ isActive = true }: { isActive?: boolean }
   const xshellScriptPath = status?.xshell_script_path || ''
   const securecrtScriptPath = status?.securecrt_script_path || ''
   const bridgePath = status?.bridge_exe_path || ''
+  const bridgeInstalled = Boolean(status?.bridge_exe_installed && bridgePath)
+  const bridgeSupported = status?.bridge_exe_supported !== false
   const policy = status?.config?.policy || 'manual'
 
   const activeSession = useMemo(
@@ -305,6 +309,26 @@ export function BastionTerminalPanel({ isActive = true }: { isActive?: boolean }
       })
     } finally {
       setSavingCfg(false)
+    }
+  }
+
+  const handleDownloadPuttyBridge = async () => {
+    setDownloadingBridge(true)
+    try {
+      const snap = await downloadBastionPuttyBridge()
+      if (snap?.bridge_exe_path) {
+        getBastionPluginContext()?.api.notify({
+          color: 'teal',
+          message: '已按需下载并校验 putty.exe 桥接程序',
+        })
+      }
+    } catch (err) {
+      getBastionPluginContext()?.api.notify({
+        color: 'red',
+        message: err instanceof Error ? err.message : '按需下载 putty.exe 失败',
+      })
+    } finally {
+      setDownloadingBridge(false)
     }
   }
 
@@ -525,28 +549,46 @@ export function BastionTerminalPanel({ isActive = true }: { isActive?: boolean }
 
                 <div>
                   <Text size="xs" fw={600} mb={4}>
-                    PuTTY 桥接程序（仅适用于不校验客户端签名的拉起环境）
+                    PuTTY 桥接程序（Windows 按需下载，仅适用于不校验客户端签名的拉起环境）
                   </Text>
                   <div className="bastion-path-row">
                     <input
                       type="text"
                       readOnly
                       className="bastion-path-input"
-                      value={bridgePath || '尚未生成 putty.exe'}
+                      value={
+                        bridgeInstalled
+                          ? bridgePath
+                          : bridgeSupported
+                            ? '未下载（点击右侧按钮从 GitHub 按需下载，免打包体积）'
+                            : '仅 Windows 堡垒机环境需要'
+                      }
                       aria-label="星序 PuTTY 桥接程序路径"
                       onFocus={(e) => e.currentTarget.select()}
                     />
-                    <Button
-                      type="button"
-                      size="compact-xs"
-                      variant="default"
-                      disabled={!bridgePath}
-                      onClick={() =>
-                        void handleCopyPath('putty', bridgePath, '已复制 PuTTY 桥接程序路径')
-                      }
-                    >
-                      {copiedKey === 'putty' ? '已复制' : '复制'}
-                    </Button>
+                    {bridgeInstalled ? (
+                      <Button
+                        type="button"
+                        size="compact-xs"
+                        variant="default"
+                        onClick={() =>
+                          void handleCopyPath('putty', bridgePath, '已复制 PuTTY 桥接程序路径')
+                        }
+                      >
+                        {copiedKey === 'putty' ? '已复制' : '复制'}
+                      </Button>
+                    ) : bridgeSupported ? (
+                      <Button
+                        type="button"
+                        size="compact-xs"
+                        variant="light"
+                        color="teal"
+                        loading={downloadingBridge}
+                        onClick={() => void handleDownloadPuttyBridge()}
+                      >
+                        按需下载
+                      </Button>
+                    ) : null}
                   </div>
                 </div>
 

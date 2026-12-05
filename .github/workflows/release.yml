@@ -114,11 +114,47 @@ jobs:
       - name: Build Windows NSIS installer
         shell: pwsh
         run: node scripts/build-installer.mjs
-      - name: Upload Windows installer artifact
+      - name: Upload Windows installer and delta artifacts
         uses: actions/upload-artifact@v7
         with:
           name: release-windows-amd64
-          path: release/Astrorder-Setup-*.exe
+          path: |
+            release/Astrorder-Setup-*.exe
+            release/delta/*.tar.gz
+            release/delta/delta-meta.json
+          if-no-files-found: error
+
+  build-components:
+    needs: prepare
+    runs-on: ubuntu-latest
+    env:
+      ASTRORDER_VERSION: ${{ needs.prepare.outputs.version }}
+      ASTRORDER_UPDATE_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.3'
+          cache: true
+          cache-dependency-path: '**/go.sum'
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '26.11.1'
+      - name: Build on-demand helper packs (linux-amd64/arm64) and Windows bastion putty.exe
+        shell: bash
+        run: |
+          node scripts/build-components.mjs \
+            --version "${{ needs.prepare.outputs.version }}" \
+            --repo "${{ github.repository }}" \
+            --out release-components
+          ls -lh release-components
+      - name: Upload on-demand component artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-components
+          path: |
+            release-components/astrorder-helpers-*.tar.gz
+            release-components/astrorder-bastion-putty-*.exe
           if-no-files-found: error
 
   build-macos:
@@ -194,7 +230,7 @@ jobs:
           if-no-files-found: error
 
   publish-release:
-    needs: [prepare, build-windows, build-macos]
+    needs: [prepare, build-windows, build-macos, build-components]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -208,6 +244,14 @@ jobs:
         with:
           path: release-artifacts
           merge-multiple: true
+      - name: Flatten nested delta artifacts
+        shell: bash
+        run: |
+          if [[ -d release-artifacts/delta ]]; then
+            mv release-artifacts/delta/* release-artifacts/
+            rmdir release-artifacts/delta
+          fi
+          ls -lh release-artifacts
       - name: Generate release notes
         shell: bash
         run: |
@@ -248,7 +292,8 @@ jobs:
             --version "${{ needs.prepare.outputs.version }}" \
             --repo "${{ github.repository }}" \
             --notes-file release-notes.md
-          ls -la release-artifacts
+          rm -f release-artifacts/delta-meta.json
+          ls -lh release-artifacts
       - name: Publish GitHub Release
         shell: bash
         env:

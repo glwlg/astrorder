@@ -116,7 +116,7 @@ func (s *Service) SessionCLI(ctx context.Context, id string, install bool) (*Ses
 	}
 	provider := s.CLIBinary
 	if provider == nil {
-		provider = bundledSessionCLI
+		provider = s.bundledSessionCLI
 	}
 	bin, binary, err := provider(ctx, d.env)
 	if err != nil {
@@ -203,7 +203,7 @@ func (s *Service) SessionCLI(ctx context.Context, id string, install bool) (*Ses
 
 // Only packaged binaries for the destination platform are installed. Never copy
 // an executable or caller binding from another Agent's skill directory.
-func bundledSessionCLI(ctx context.Context, env envtarget.Env) (string, []byte, error) {
+func (s *Service) bundledSessionCLI(ctx context.Context, env envtarget.Env) (string, []byte, error) {
 	exe, err := os.Executable()
 	if err != nil {
 		return "", nil, err
@@ -234,7 +234,15 @@ func bundledSessionCLI(ctx context.Context, env envtarget.Env) (string, []byte, 
 		default:
 			return "", nil, envtarget.Errorf(422, "目标 CPU 架构暂不支持星序 CLI")
 		}
-		file = filepath.Join(base, "helpers", "linux-"+arch, name)
+		platform := "linux-" + arch
+		file = filepath.Join(base, "helpers", platform, name)
+		if _, statErr := os.Stat(file); statErr != nil && s.EnsureHelper != nil {
+			if ensured, ensureErr := s.EnsureHelper(ctx, platform, name); ensureErr == nil && ensured != "" {
+				file = ensured
+			} else if ensureErr != nil {
+				return "", nil, envtarget.Errorf(503, "按需下载目标平台星序 CLI (%s) 失败：%v", platform, ensureErr)
+			}
+		}
 	}
 	data, err := os.ReadFile(file)
 	if err != nil {

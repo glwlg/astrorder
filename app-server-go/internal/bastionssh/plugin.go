@@ -115,6 +115,18 @@ func (s *Service) ServeExtension(w http.ResponseWriter, r *http.Request, subpath
 		writeJSON(w, http.StatusOK, s.StatusSnapshot())
 		return
 
+	case clean == "/bridge/download" && r.Method == http.MethodPost:
+		exePath, err := s.EnsureBridgeExecutable(r.Context())
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		snap := s.StatusSnapshot()
+		snap["bridge_exe_path"] = exePath
+		snap["bridge_exe_installed"] = true
+		writeJSON(w, http.StatusOK, snap)
+		return
+
 	case clean == "/config" && r.Method == http.MethodPut:
 		var cfg Config
 		if err := json.NewDecoder(io.LimitReader(r.Body, 64*1024)).Decode(&cfg); err != nil {

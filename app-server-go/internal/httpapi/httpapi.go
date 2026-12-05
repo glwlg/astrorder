@@ -170,9 +170,11 @@ type Options struct {
 	Digest           http.Handler
 	Meetings         http.Handler
 	Telemetry        http.Handler
-	DynamicOrigins   auth.DynamicOriginLookup
-	DesktopShutdown  func()
-	Logger           *slog.Logger
+	DynamicOrigins     auth.DynamicOriginLookup
+	DesktopShutdown    func()
+	EnsureHelper       func(ctx context.Context, platform, binaryName string) (string, error)
+	EnsureBastionPutty func(ctx context.Context, destPath string) (string, error)
+	Logger             *slog.Logger
 	// NativeSessions receives the callback that lists a Codex session started
 	// outside Astrorder when a hook reports activity for it.
 	NativeSessions interface {
@@ -298,6 +300,7 @@ func NewHandlerChecked(options Options) (http.Handler, error) {
 			DefaultWorkspace: defaultWS,
 			AllowTempDirs:    true,
 			HelperAssetsDir:  bundledHelperAssets(),
+			EnsureHelper:     options.EnsureHelper,
 			LocalStageRoots:  []string{options.Config.StagingDir},
 		})
 	}
@@ -992,6 +995,7 @@ func NewHandlerChecked(options Options) (http.Handler, error) {
 			DataDir:             dbxAuditDir,
 			ServerURL:           normalizeLoopbackHostBaseURL(options.HostBaseURL, options.Config.Listen),
 			BridgeExePath:       bastionBridgeExe,
+			EnsureBridgeExe:     options.EnsureBastionPutty,
 			XshellScriptPath:    bastionXshellScript,
 			SecureCRTScriptPath: bastionSecureCRTScript,
 			EventPub:            eventHub,

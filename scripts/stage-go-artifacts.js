@@ -4,19 +4,26 @@ const path = require('node:path')
 const { createHash } = require('node:crypto')
 const { spawn } = require('node:child_process')
 
-function artifactsForTarget(target = 'windows-amd64') {
+const LINUX_HELPER_ARTIFACTS = Object.freeze([
+  'helpers/linux-amd64/astrorder-model-helper',
+  'helpers/linux-arm64/astrorder-model-helper',
+  'helpers/linux-amd64/astrorder-helper',
+  'helpers/linux-arm64/astrorder-helper',
+  'helpers/linux-amd64/astrorder-agent',
+  'helpers/linux-arm64/astrorder-agent',
+])
+
+function artifactsForTarget(target = 'windows-amd64', { includeLinuxHelpers = false } = {}) {
   const ext = target.startsWith('windows-') ? '.exe' : ''
-  return Object.freeze([
+  const base = [
     `astrorder-sessiond${ext}`, `astrorder-app${ext}`, `astrorderctl${ext}`,
     `astrorder-agent${ext}`, `astrorder-helper${ext}`,
     `astrorder-model-helper${ext}`, `astrorder-memory-helper${ext}`,
-    'helpers/linux-amd64/astrorder-model-helper',
-    'helpers/linux-arm64/astrorder-model-helper',
-    'helpers/linux-amd64/astrorder-helper',
-    'helpers/linux-arm64/astrorder-helper',
-    'helpers/linux-amd64/astrorder-agent',
-    'helpers/linux-arm64/astrorder-agent',
-  ])
+  ]
+  if (includeLinuxHelpers) {
+    base.push(...LINUX_HELPER_ARTIFACTS)
+  }
+  return Object.freeze(base)
 }
 
 const requiredArtifacts = artifactsForTarget('windows-amd64')
@@ -39,14 +46,16 @@ async function regularFile(root, relative) {
 }
 
 async function verifyArtifacts(directory, target = 'windows-amd64') {
-  const expectedArtifacts = artifactsForTarget(target)
   const root = path.resolve(directory)
   const info = await fs.lstat(root)
   if (!info.isDirectory() || info.isSymbolicLink()) throw new Error('artifact directory must be a regular directory')
   const manifestFile = await regularFile(root, 'SHA256SUMS')
   const manifest = await fs.readFile(manifestFile, 'utf8')
+  const lines = manifest.trim().split(/\r?\n/)
+  const hasLinuxHelpers = lines.some(line => line.includes('helpers/linux-'))
+  const expectedArtifacts = artifactsForTarget(target, { includeLinuxHelpers: hasLinuxHelpers })
   const expected = new Map()
-  for (const line of manifest.trim().split(/\r?\n/)) {
+  for (const line of lines) {
     const match = /^([a-f0-9]{64}) [ *]([A-Za-z0-9_./-]+)$/.exec(line)
     if (!match || !expectedArtifacts.includes(match[2]) || expected.has(match[2])) throw new Error('invalid artifact manifest entry')
     expected.set(match[2], match[1])
@@ -67,20 +76,25 @@ async function verifyArtifacts(directory, target = 'windows-amd64') {
 }
 
 async function stageArtifacts(source, destination, target = 'windows-amd64') {
-  const expectedArtifacts = artifactsForTarget(target)
   source = path.resolve(source)
   destination = path.resolve(destination)
   for (const relative of [path.relative(source, destination), path.relative(destination, source)]) {
     if (!relative || (relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative))) throw new Error('staging destination overlaps source')
   }
   const artifacts = await verifyArtifacts(source, target)
+  const expectedArtifacts = artifacts.map(a => a.name)
+  const hasLinuxHelpers = expectedArtifacts.some(name => name.startsWith('helpers/linux-'))
+  const extraFiles = ['SHA256SUMS']
+  if (hasLinuxHelpers) {
+    extraFiles.push('helpers/linux-amd64/SHA256SUMS', 'helpers/linux-arm64/SHA256SUMS')
+  }
   const parent = path.dirname(destination)
   await fs.mkdir(parent, { recursive: true })
   const temporary = await fs.mkdtemp(path.join(parent, '.go-stage-'))
   const backup = temporary + '.previous'
   let movedPrevious = false
   try {
-    for (const name of [...expectedArtifacts, 'SHA256SUMS', 'helpers/linux-amd64/SHA256SUMS', 'helpers/linux-arm64/SHA256SUMS']) {
+    for (const name of [...expectedArtifacts, ...extraFiles]) {
       const targetFile = path.join(temporary, name)
       await fs.mkdir(path.dirname(targetFile), { recursive: true })
       await fs.copyFile(await regularFile(source, name), targetFile)

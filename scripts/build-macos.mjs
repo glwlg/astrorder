@@ -167,15 +167,15 @@ async function main() {
   console.log('\n[2/8] 生成 Wails 原生绑定...')
   run('wails3', ['generate', 'bindings', '-b', '-i', '-names', '-d', 'assets/bindings', '.'], desktop, macGoEnv)
 
-  // 3. Build embedded desktop React SPA (ASTRORDER_WAILS=1, no service worker)
-  console.log('\n[3/8] 构建桌面内嵌前端 React SPA...')
+  // 3. Write minimal embedded placeholder (desktop shell serves unified server/frontend/dist from disk)
+  console.log('\n[3/8] 准备桌面壳占位资源（单一前端构建模式）...')
   const embeddedApp = path.join(desktop, 'assets', 'app')
   rmSync(embeddedApp, { recursive: true, force: true })
-  run('npm', ['run', 'build'], path.join(root, 'frontend'), {
-    ...baseEnv,
-    ASTRORDER_OUT_DIR: embeddedApp,
-  })
-  verifyFrontendDist(embeddedApp, { mode: 'desktop' })
+  mkdirSync(embeddedApp, { recursive: true })
+  writeFileSync(
+    path.join(embeddedApp, 'index.html'),
+    '<!doctype html><html><head><script type="module" crossorigin src="/assets/index.js"></script></head><body></body></html>\n',
+  )
 
   // 4. Compile packaged Wails desktop binary for darwin/<arch>
   console.log(`\n[4/8] 编译正式版 macOS 桌面客户端 (${target})...`)
@@ -264,12 +264,15 @@ async function main() {
   mkdirSync(path.dirname(favDest), { recursive: true })
   cpSync(path.join(root, 'frontend', 'public', 'favicon.ico'), favDest)
 
-  // Official ESM plugins
+  // Official ESM plugins (exclude any Windows-only .exe helper binaries on macOS)
   run(process.execPath, ['scripts/build-official-plugins.mjs'], root, baseEnv)
   const officialPluginsSrc = path.join(root, 'plugins', 'official-dist')
   const officialPluginsDest = path.join(serverDir, 'plugins', 'official')
   mkdirSync(path.dirname(officialPluginsDest), { recursive: true })
-  cpSync(officialPluginsSrc, officialPluginsDest, { recursive: true })
+  cpSync(officialPluginsSrc, officialPluginsDest, {
+    recursive: true,
+    filter: (source) => !source.toLowerCase().endsWith('.exe'),
+  })
   const verifiedPlugins = verifyOfficialPluginsDir(officialPluginsDest, officialPluginsSrc)
 
   cpSync(path.join(root, 'tools', 'browser_extension'), path.join(serverDir, 'tools', 'browser_extension'), {
@@ -323,7 +326,7 @@ async function main() {
     symlinkSync('/Applications', path.join(dmgRoot, 'Applications'))
     run(
       'hdiutil',
-      ['create', '-volname', `Astrorder ${appVersion}`, '-srcfolder', dmgRoot, '-ov', '-format', 'UDZO', dmgPath],
+      ['create', '-volname', `Astrorder ${appVersion}`, '-srcfolder', dmgRoot, '-ov', '-format', 'ULMO', dmgPath],
       workDir,
       process.env,
     )

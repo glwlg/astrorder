@@ -55,13 +55,19 @@ type Service struct {
 	desktopPID     int
 	launchApply    func(ApplyOptions) error
 
-	mu            sync.Mutex
-	checking      bool
-	lastCheckedAt *time.Time
-	checkError    string
-	release       *ReleaseInfo
-	download      DownloadState
+	mu             sync.Mutex
+	checking       bool
+	lastCheckedAt  *time.Time
+	checkError     string
+	release        *ReleaseInfo
+	download       DownloadState
 	downloadCancel context.CancelFunc
+	componentLocks sync.Map
+}
+
+func (s *Service) componentLock(key string) *sync.Mutex {
+	val, _ := s.componentLocks.LoadOrStore(key, &sync.Mutex{})
+	return val.(*sync.Mutex)
 }
 
 // NewService constructs a configured updater Service.
@@ -211,6 +217,7 @@ func (s *Service) SaveConfig(ctx context.Context, next Config) (Config, error) {
 			return Config{}, fmt.Errorf("保存更新配置失败: %w", err)
 		}
 	}
+	_ = s.SyncHelperSourceConfig(ctx)
 	return normalized, nil
 }
 
@@ -280,6 +287,13 @@ func (s *Service) Status(ctx context.Context) StatusSnapshot {
 		if c.ManualAsset != nil {
 			m := *c.ManualAsset
 			c.ManualAsset = &m
+		}
+		if len(c.Delta) > 0 {
+			dc := make(map[string]DeltaPackage, len(c.Delta))
+			for k, v := range c.Delta {
+				dc[k] = v
+			}
+			c.Delta = dc
 		}
 		releaseCopy = &c
 	}
@@ -391,6 +405,31 @@ func (s *Service) StartDownload(ctx context.Context) (StatusSnapshot, error) {
 	if err := os.MkdirAll(versionDir, 0o700); err != nil {
 		return s.Status(ctx), fmt.Errorf("创建更新缓存目录失败: %w", err)
 	}
+
+	// On Windows packaged installs, prefer component-level incremental delta updates
+	// when manifest.Delta is present and reduces download transfer (< 85% of full NSIS).
+	if s.targetOS == "windows" && s.packaged && s.rootDir != "" && len(release.Delta) > 0 {
+		installDir := ResolveInstallDir(s.rootDir, "windows")
+		if selection := PlanWindowsDelta(installDir, release); selection != nil {
+			dlCtx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+			planPath := filepath.Join(versionDir, "delta-plan.json")
+			s.mu.Lock()
+			s.downloadCancel = cancel
+			s.download = DownloadState{
+				State:      "downloading",
+				Version:    release.Version,
+				Filename:   fmt.Sprintf("增量更新 (%d 个变更组件)", len(selection.Packages)),
+				FilePath:   planPath,
+				TotalBytes: selection.TotalBytes,
+				Percent:    0,
+				UpdatedAt:  time.Now().UTC(),
+			}
+			s.mu.Unlock()
+			go s.runDeltaDownload(dlCtx, cancel, cfg, *release, selection, versionDir, planPath)
+			return s.Status(ctx), nil
+		}
+	}
+
 	targetFile := filepath.Join(versionDir, asset.Filename)
 
 	// Fast path: reuse already downloaded and SHA-256 verified archive.
@@ -527,6 +566,139 @@ func (s *Service) runDownload(ctx context.Context, cancel context.CancelFunc, cf
 		SHA256:          strings.ToLower(asset.SHA256),
 		DownloadedBytes: info.Size(),
 		TotalBytes:      info.Size(),
+		Percent:         100,
+		UpdatedAt:       now,
+	}
+	s.mu.Unlock()
+}
+
+func (s *Service) runDeltaDownload(ctx context.Context, cancel context.CancelFunc, cfg Config, release ReleaseInfo, selection *WindowsDeltaSelection, versionDir, planPath string) {
+	defer cancel()
+	deltaDir := filepath.Join(versionDir, "delta")
+	if err := os.MkdirAll(deltaDir, 0o700); err != nil {
+		s.setDownloadError(fmt.Errorf("创建增量更新目录失败: %w", err))
+		return
+	}
+
+	steps := make([]DeltaPlanStep, 0, len(selection.Packages))
+	var completedBytes int64
+	totalBytes := selection.TotalBytes
+	if totalBytes <= 0 {
+		for _, item := range selection.Packages {
+			totalBytes += item.Package.Size
+		}
+	}
+
+	for _, item := range selection.Packages {
+		if ctx.Err() != nil {
+			s.setDownloadError(ctx.Err())
+			return
+		}
+		archivePath := filepath.Join(deltaDir, item.Package.Filename)
+		// Reuse already verified delta archive if present.
+		if actual, err := ComputeFileSHA256(archivePath); err != nil || !strings.EqualFold(actual, item.Package.SHA256) {
+			partFile := archivePath + ".part"
+			_ = os.Remove(partFile)
+			if err := s.downloadVerifiedFile(ctx, cfg, item.Package.URL, item.Package.SHA256, partFile, maxDeltaArchiveBytes); err != nil {
+				_ = os.Remove(partFile)
+				s.setDownloadError(fmt.Errorf("下载增量组件 %s 失败: %w", item.Key, err))
+				return
+			}
+			if err := replaceFileAtomic(partFile, archivePath); err != nil {
+				_ = os.Remove(partFile)
+				s.setDownloadError(fmt.Errorf("保存增量组件 %s 失败: %w", item.Key, err))
+				return
+			}
+		}
+		info, _ := os.Stat(archivePath)
+		if info != nil {
+			completedBytes += info.Size()
+		} else {
+			completedBytes += item.Package.Size
+		}
+		pct := 0.0
+		if totalBytes > 0 {
+			pct = float64(completedBytes) * 100.0 / float64(totalBytes)
+			if pct > 99.9 {
+				pct = 99.9
+			}
+		}
+		s.mu.Lock()
+		s.download.DownloadedBytes = completedBytes
+		s.download.TotalBytes = totalBytes
+		s.download.Percent = pct
+		s.download.UpdatedAt = time.Now().UTC()
+		s.mu.Unlock()
+
+		steps = append(steps, DeltaPlanStep{
+			Key:           item.Key,
+			Kind:          item.Package.Kind,
+			Target:        item.Package.Target,
+			ArchivePath:   archivePath,
+			ArchiveSHA256: strings.ToLower(item.Package.SHA256),
+			ContentSHA256: strings.ToLower(item.Package.ContentSHA256),
+			Files:         item.Package.Files,
+			StageDaemon:   item.StageDaemon,
+		})
+	}
+
+	s.mu.Lock()
+	s.download.State = "verifying"
+	s.download.UpdatedAt = time.Now().UTC()
+	s.mu.Unlock()
+
+	plan := DeltaPlan{
+		Version:            release.Version,
+		Tag:                release.Tag,
+		Platform:           s.targetOS,
+		Arch:               s.targetArch,
+		Steps:              steps,
+		NextComponentState: selection.NextComponentState,
+	}
+	planRaw, err := json.MarshalIndent(plan, "", "  ")
+	if err != nil {
+		s.setDownloadError(fmt.Errorf("生成增量更新计划失败: %w", err))
+		return
+	}
+	planRaw = append(planRaw, '\n')
+	if err := writeFileAtomic(planPath, planRaw, 0o600); err != nil {
+		s.setDownloadError(fmt.Errorf("写入增量更新计划失败: %w", err))
+		return
+	}
+	planHash, err := ComputeFileSHA256(planPath)
+	if err != nil {
+		s.setDownloadError(fmt.Errorf("校验增量更新计划失败: %w", err))
+		return
+	}
+
+	now := time.Now().UTC()
+	label := fmt.Sprintf("增量更新 (%d 个变更组件)", len(steps))
+	meta := StagedMetadata{
+		Version:    release.Version,
+		Tag:        release.Tag,
+		Filename:   label,
+		FilePath:   planPath,
+		SHA256:     planHash,
+		Size:       completedBytes,
+		Kind:       "windows-delta",
+		Platform:   s.targetOS,
+		Arch:       s.targetArch,
+		VerifiedAt: now,
+	}
+	if err := s.writeStagedMeta(meta); err != nil {
+		s.setDownloadError(err)
+		return
+	}
+
+	s.mu.Lock()
+	s.download = DownloadState{
+		State:           "ready",
+		Version:         release.Version,
+		Filename:        label,
+		FilePath:        planPath,
+		SHA256:          planHash,
+		DownloadedBytes: completedBytes,
+		TotalBytes:      completedBytes,
 		Percent:         100,
 		UpdatedAt:       now,
 	}

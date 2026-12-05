@@ -187,7 +187,7 @@ func (s *Service) syncMachineManagedSkills(ctx context.Context, target envtarget
 
 	cliProvider := s.CLIBinary
 	if cliProvider == nil {
-		cliProvider = bundledSessionCLI
+		cliProvider = s.bundledSessionCLI
 	}
 	binName, bundledBin, cliErr := cliProvider(ctx, env)
 	bundledBinHash := ""

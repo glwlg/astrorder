@@ -4,14 +4,14 @@ const { mkdtemp, mkdir, writeFile, readFile, rm } = require('node:fs/promises')
 const { createHash } = require('node:crypto')
 const os = require('node:os')
 const path = require('node:path')
-const { requiredArtifacts, stageArtifacts, verifyArtifacts } = require('./stage-go-artifacts')
+const { artifactsForTarget, requiredArtifacts, stageArtifacts, verifyArtifacts } = require('./stage-go-artifacts')
 
-async function candidateFixture(t) {
+async function candidateFixture(t, artifactNames = requiredArtifacts) {
   const root = await mkdtemp(path.join(process.env.TMPDIR || os.tmpdir(), 'astrorder-stage-'))
   t.after(() => rm(root, { recursive: true, force: true }))
   const source = path.join(root, 'candidate')
   const lines = []
-  for (const name of requiredArtifacts) {
+  for (const name of artifactNames) {
     const file = path.join(source, name)
     const bytes = Buffer.from(`fixture artifact ${name}`)
     await mkdir(path.dirname(file), { recursive: true })
@@ -57,4 +57,13 @@ test('staging cannot replace an ancestor containing its source', async t => {
   const { source } = await candidateFixture(t)
   await assert.rejects(stageArtifacts(source, path.dirname(source)), /overlap/)
   assert.equal((await verifyArtifacts(source)).length, requiredArtifacts.length)
+})
+
+test('stages candidate with optional bundled Linux helpers when present', async t => {
+  const fullArtifacts = artifactsForTarget('windows-amd64', { includeLinuxHelpers: true })
+  assert.equal(fullArtifacts.length, requiredArtifacts.length + 6)
+  const { source, destination } = await candidateFixture(t, fullArtifacts)
+  const result = await stageArtifacts(source, destination)
+  assert.equal(result.artifacts.length, fullArtifacts.length)
+  assert.equal((await verifyArtifacts(destination)).length, fullArtifacts.length)
 })

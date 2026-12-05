@@ -40,15 +40,16 @@ type AssetInfo struct {
 
 // ReleaseInfo describes the latest discovered GitHub Release.
 type ReleaseInfo struct {
-	Tag         string     `json:"tag"`
-	Version     string     `json:"version"`
-	Name        string     `json:"name"`
-	Notes       string     `json:"notes"`
-	HTMLURL     string     `json:"html_url"`
-	PublishedAt string     `json:"published_at,omitempty"`
-	Prerelease  bool       `json:"prerelease"`
-	Asset       *AssetInfo `json:"asset,omitempty"`
-	ManualAsset *AssetInfo `json:"manual_asset,omitempty"`
+	Tag         string                  `json:"tag"`
+	Version     string                  `json:"version"`
+	Name        string                  `json:"name"`
+	Notes       string                  `json:"notes"`
+	HTMLURL     string                  `json:"html_url"`
+	PublishedAt string                  `json:"published_at,omitempty"`
+	Prerelease  bool                    `json:"prerelease"`
+	Asset       *AssetInfo              `json:"asset,omitempty"`
+	ManualAsset *AssetInfo              `json:"manual_asset,omitempty"`
+	Delta       map[string]DeltaPackage `json:"delta,omitempty"`
 }
 
 // DownloadState tracks active or completed update package download and verification.
@@ -107,6 +108,59 @@ type ReleaseManifest struct {
 	PublishedAt string                         `json:"published_at,omitempty"`
 	Notes       string                         `json:"notes,omitempty"`
 	Assets      map[string]ReleaseManifestItem `json:"assets"`
+	Components  map[string]ComponentAsset      `json:"components,omitempty"`
+	Delta       map[string]DeltaPackage        `json:"delta,omitempty"`
+}
+
+// ComponentAsset describes an on-demand downloadable component published alongside a release
+// (e.g., helpers-linux-amd64, helpers-linux-arm64, bastion-putty-windows-amd64).
+type ComponentAsset struct {
+	Filename string `json:"filename"`
+	URL      string `json:"url,omitempty"`
+	SHA256   string `json:"sha256"`
+	Size     int64  `json:"size"`
+	Kind     string `json:"kind"` // "helpers-tar-gz" | "binary"
+}
+
+// DeltaPackage describes a single component-level incremental update archive published with a release.
+type DeltaPackage struct {
+	Filename      string            `json:"filename"`
+	URL           string            `json:"url,omitempty"`
+	SHA256        string            `json:"sha256"`
+	Size          int64             `json:"size"`
+	Kind          string            `json:"kind"` // "dir-tar-gz" | "files-tar-gz"
+	Target        string            `json:"target,omitempty"`
+	ContentSHA256 string            `json:"content_sha256,omitempty"`
+	Files         map[string]string `json:"files,omitempty"` // install-dir relative slash path -> file sha256
+}
+
+// ComponentState records installed tree hashes (frontend, plugins-official) so delta planning
+// can determine whether directory-level components changed without hashing hundreds of files.
+type ComponentState struct {
+	Version    string            `json:"version"`
+	Components map[string]string `json:"components"`
+}
+
+// DeltaPlan is written as the staged update package for component-level incremental updates on Windows.
+type DeltaPlan struct {
+	Version            string            `json:"version"`
+	Tag                string            `json:"tag"`
+	Platform           string            `json:"platform"`
+	Arch               string            `json:"arch"`
+	Steps              []DeltaPlanStep   `json:"steps"`
+	NextComponentState map[string]string `json:"next_component_state,omitempty"`
+}
+
+// DeltaPlanStep describes one verified, downloaded component archive ready to apply.
+type DeltaPlanStep struct {
+	Key           string            `json:"key"`
+	Kind          string            `json:"kind"` // "dir-tar-gz" | "files-tar-gz"
+	Target        string            `json:"target,omitempty"`
+	ArchivePath   string            `json:"archive_path"`
+	ArchiveSHA256 string            `json:"archive_sha256"`
+	ContentSHA256 string            `json:"content_sha256,omitempty"`
+	Files         map[string]string `json:"files,omitempty"`
+	StageDaemon   bool              `json:"stage_daemon,omitempty"`
 }
 
 // ReleaseManifestItem describes a platform-arch entry inside release-manifest.json.

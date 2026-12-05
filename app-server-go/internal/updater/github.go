@@ -246,6 +246,7 @@ func checkLatestViaManifest(ctx context.Context, client *http.Client, cfg Config
 		Prerelease:  false,
 		Asset:       primary,
 		ManualAsset: manual,
+		Delta:       normalizeManifestDelta(manifest.Delta, webBase, cfg.Repo, tag),
 	}
 
 	// Legacy releases published before notes were embedded in release-manifest.json:
@@ -319,8 +320,8 @@ func fetchReleaseManifest(ctx context.Context, client *http.Client, manifestURL,
 			lastErr = fmt.Errorf("manifest from %s has invalid version %q: %w", u, parsed.Version, err)
 			continue
 		}
-		if len(parsed.Assets) == 0 {
-			lastErr = fmt.Errorf("manifest from %s has no assets", u)
+		if len(parsed.Assets) == 0 && len(parsed.Components) == 0 {
+			lastErr = fmt.Errorf("manifest from %s has no assets or components", u)
 			continue
 		}
 		validURLs := true
@@ -332,6 +333,22 @@ func fetchReleaseManifest(ctx context.Context, client *http.Client, manifestURL,
 			if strings.TrimSpace(item.DmgURL) != "" && validateManifestAssetURL(item.DmgURL, webBase, repo) != nil {
 				validURLs = false
 				break
+			}
+		}
+		if validURLs {
+			for _, comp := range parsed.Components {
+				if strings.TrimSpace(comp.URL) != "" && validateManifestAssetURL(comp.URL, webBase, repo) != nil {
+					validURLs = false
+					break
+				}
+			}
+		}
+		if validURLs {
+			for _, dp := range parsed.Delta {
+				if strings.TrimSpace(dp.URL) != "" && validateManifestAssetURL(dp.URL, webBase, repo) != nil {
+					validURLs = false
+					break
+				}
 			}
 		}
 		if !validURLs {
@@ -477,7 +494,42 @@ func checkLatestViaAPI(ctx context.Context, client *http.Client, normCfg Config,
 	primary, manual := selectPlatformAssets(release.Assets, manifest, checksums, targetOS, targetArch)
 	info.Asset = primary
 	info.ManualAsset = manual
+	if manifest != nil && len(manifest.Delta) > 0 {
+		webBase := resolveManifestWebBase(normCfg)
+		if webBase == "" {
+			webBase = DefaultWebBase
+		}
+		info.Delta = normalizeManifestDelta(manifest.Delta, webBase, normCfg.Repo, info.Tag)
+	}
 	return info, nil
+}
+
+func normalizeManifestDelta(raw map[string]DeltaPackage, webBase, repo, tag string) map[string]DeltaPackage {
+	if len(raw) == 0 {
+		return nil
+	}
+	out := make(map[string]DeltaPackage, len(raw))
+	cleanWeb := strings.TrimRight(strings.TrimSpace(webBase), "/")
+	for key, item := range raw {
+		item.Filename = strings.TrimSpace(item.Filename)
+		item.SHA256 = strings.ToLower(strings.TrimSpace(item.SHA256))
+		item.ContentSHA256 = strings.ToLower(strings.TrimSpace(item.ContentSHA256))
+		item.URL = strings.TrimSpace(item.URL)
+		if item.Filename == "" || !validAssetName.MatchString(item.Filename) || !validSHA256Pattern.MatchString(item.SHA256) {
+			continue
+		}
+		if item.URL == "" && cleanWeb != "" {
+			item.URL = fmt.Sprintf("%s/%s/releases/download/%s/%s", cleanWeb, repo, url.PathEscape(tag), url.PathEscape(item.Filename))
+		}
+		if validateUpdateURL(item.URL) != nil {
+			continue
+		}
+		out[key] = item
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 func selectPlatformAssets(assets []githubAssetDTO, manifest *ReleaseManifest, checksums map[string]string, targetOS, targetArch string) (primary *AssetInfo, manual *AssetInfo) {

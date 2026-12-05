@@ -41,6 +41,7 @@ type SSHHelperInstaller struct {
 	installedPath     string
 	installedDigest   string
 	installedPlatform string
+	installedDir      string
 }
 
 // NewSSHHelperInstaller constructs an installer backed by an *ssh.Transport.
@@ -101,15 +102,24 @@ func (i *SSHHelperInstaller) resolveAssetsDir() string {
 
 func (i *SSHHelperInstaller) currentCachedPath(assets string) string {
 	i.mu.Lock()
-	path, digest, platform := i.installedPath, i.installedDigest, i.installedPlatform
+	path, digest, platform, dir := i.installedPath, i.installedDigest, i.installedPlatform, i.installedDir
 	i.mu.Unlock()
 	if path == "" {
 		return ""
 	}
-	if assets != "" && platform != "" && digest != "" {
-		manifest, err := os.ReadFile(filepath.Join(assets, platform, "SHA256SUMS"))
-		if err != nil || strings.TrimSpace(string(manifest)) != digest+"  astrorder-model-helper" {
-			return ""
+	if platform != "" && digest != "" {
+		activeDir := dir
+		if assets != "" {
+			primaryDir := filepath.Join(assets, platform)
+			if activeDir == "" || hasModelHelperBinary(primaryDir) {
+				activeDir = primaryDir
+			}
+		}
+		if activeDir != "" {
+			manifest, err := os.ReadFile(filepath.Join(activeDir, "SHA256SUMS"))
+			if err != nil || strings.TrimSpace(string(manifest)) != digest+"  astrorder-model-helper" {
+				return ""
+			}
 		}
 	}
 	return path
@@ -131,7 +141,13 @@ func (i *SSHHelperInstaller) Ensure(ctx context.Context) (string, error) {
 		return cached, nil
 	}
 
-	if _, err := os.Stat(assets); os.IsNotExist(err) && i.helperAssetsDir == "" {
+	if assets == "" {
+		if i.helperAssetsDir == "" {
+			return "astrorder-model-helper", nil
+		}
+		return "", &HelperInvokeError{Detail: "bundled helper directory is unavailable", BeforeDispatch: true}
+	}
+	if _, err := os.Stat(assets); os.IsNotExist(err) && i.helperAssetsDir == "" && !canAttemptHelperDownload(assets) {
 		return "astrorder-model-helper", nil
 	}
 
@@ -150,7 +166,13 @@ func (i *SSHHelperInstaller) Ensure(ctx context.Context) (string, error) {
 		return "", &HelperInvokeError{Detail: "remote helper platform is unavailable", BeforeDispatch: true}
 	}
 
-	dir := filepath.Join(assets, platform)
+	dir, err := ensureModelHelperAsset(ctx, assets, platform)
+	if err != nil {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		return "", &HelperInvokeError{Detail: fmt.Sprintf("bundled helper is unavailable for %s: %v", platform, err), BeforeDispatch: true}
+	}
 	file, err := os.Open(filepath.Join(dir, "astrorder-model-helper"))
 	if err != nil {
 		return "", &HelperInvokeError{Detail: fmt.Sprintf("bundled helper is unavailable for %s", platform), BeforeDispatch: true}
@@ -186,6 +208,7 @@ func (i *SSHHelperInstaller) Ensure(ctx context.Context) (string, error) {
 	i.installedPath = path
 	i.installedDigest = digest
 	i.installedPlatform = platform
+	i.installedDir = dir
 	i.mu.Unlock()
 	return path, nil
 }
@@ -199,7 +222,7 @@ func (i *SSHHelperInstaller) Invoke(ctx context.Context, subcommand string, payl
 	}
 
 	for attempt := 0; attempt < 2; attempt++ {
-		ensureCtx, ensureCancel := context.WithTimeout(ctx, 45*time.Second)
+		ensureCtx, ensureCancel := context.WithTimeout(ctx, 90*time.Second)
 		helperPath, ensureErr := i.Ensure(ensureCtx)
 		ensureCancel()
 		if ensureErr != nil {

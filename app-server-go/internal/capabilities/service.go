@@ -50,6 +50,7 @@ type Service struct {
 	}
 	CLIBinary    func(context.Context, envtarget.Env) (string, []byte, error)
 	CLITransport func(context.Context, envtarget.Env) ([]byte, error)
+	EnsureHelper func(ctx context.Context, platform, binaryName string) (string, error)
 	PluginSkills PluginSkillProvider
 	Logger       *slog.Logger
 

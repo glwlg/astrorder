@@ -375,6 +375,7 @@ func runServer(ctx context.Context, cfg config.Config, ready io.Writer, logger *
 	var hookResolver *targetfs.Resolver
 	var envResolver *envtarget.Resolver
 	var browserHandler, settingsHandler, capabilitiesHandler, toolchainHandler, notificationHandler http.Handler
+	var updaterSvc *updater.Service
 	var dataDir, stateDir string
 	if st != nil {
 		remoteExecutable = newCachedRemoteExecutableResolver(&connections.NativeRemoteExecutableResolver{}, 30*time.Second)
@@ -407,13 +408,6 @@ func runServer(ctx context.Context, cfg config.Config, ready io.Writer, logger *
 		if err != nil {
 			return fmt.Errorf("resolve kernel controller: %w", err)
 		}
-		hookResolver = targetfs.NewResolver(targetfs.ResolverOptions{Store: st, HelperAssetsDir: bundledHelperAssetsDir()})
-		envResolver = &envtarget.Resolver{Store: st, Remote: hookResolver}
-		capabilityService = capabilities.New(envResolver)
-		capabilityService.Agents = st
-		capabilityService.Logger = logger
-		capabilityService.CLITransport = capabilities.TransportProvisioner(listenPort, os.Getenv("ASTRORDER_PUBLIC_URL"), cfg.BrowserSecret)
-		capabilitiesHandler = capabilities.NewHandler(capabilityService, authorizer)
 
 		stateDir = dataDir
 		if daemonCfg := strings.TrimSpace(os.Getenv("ASTRORDER_SESSION_DAEMON_CONFIG")); daemonCfg != "" {
@@ -430,13 +424,28 @@ func runServer(ctx context.Context, cfg config.Config, ready io.Writer, logger *
 				updaterStateDir = kernelsSvc.StateDir
 			}
 		}
-		updaterSvc := updater.NewService(updater.Options{
+		updaterSvc = updater.NewService(updater.Options{
 			Store:          st,
 			StateDir:       updaterStateDir,
 			RootDir:        updaterRoot,
 			ControllerPath: updaterCtl,
 			Packaged:       updaterPackaged,
 		})
+		_ = updaterSvc.SyncHelperSourceConfig(serverContext)
+
+		hookResolver = targetfs.NewResolver(targetfs.ResolverOptions{
+			Store:           st,
+			HelperAssetsDir: bundledHelperAssetsDir(),
+			EnsureHelper:    updaterSvc.EnsureHelperBinary,
+		})
+		envResolver = &envtarget.Resolver{Store: st, Remote: hookResolver}
+		capabilityService = capabilities.New(envResolver)
+		capabilityService.Agents = st
+		capabilityService.Logger = logger
+		capabilityService.EnsureHelper = updaterSvc.EnsureHelperBinary
+		capabilityService.CLITransport = capabilities.TransportProvisioner(listenPort, os.Getenv("ASTRORDER_PUBLIC_URL"), cfg.BrowserSecret)
+		capabilitiesHandler = capabilities.NewHandler(capabilityService, authorizer)
+
 		settingsHandler = settingsapi.NewHandler(settingsapi.Options{
 			Store: st, Authorizer: authorizer, Port: portNumber, Origins: cfg.AllowedOrigins,
 			PublicURL: os.Getenv("ASTRORDER_PUBLIC_URL"), BrowserSecret: cfg.BrowserSecret,
@@ -465,6 +474,12 @@ func runServer(ctx context.Context, cfg config.Config, ready io.Writer, logger *
 		toolchainHandler = toolchain.NewHandler(toolchainService, authorizer)
 	}
 
+	var ensureHelperFn func(context.Context, string, string) (string, error)
+	var ensureBastionPuttyFn func(context.Context, string) (string, error)
+	if updaterSvc != nil {
+		ensureHelperFn = updaterSvc.EnsureHelperBinary
+		ensureBastionPuttyFn = updaterSvc.EnsureBastionPutty
+	}
 	officialPluginsDir := resolveOfficialPluginsDir(cfg)
 	buildHTTPHandler := func(handlerCtx context.Context, client *daemonclient.Client, nativeSessions interface{ SetNativeSessionRegistrar(func(agentID, nativeID string)) }, groupService *botgroups.Service, modelHandler, connHandler http.Handler) (http.Handler, error) {
 		return httpapi.NewHandlerChecked(httpapi.Options{
@@ -473,22 +488,24 @@ func runServer(ctx context.Context, cfg config.Config, ready io.Writer, logger *
 			Config:             cfg,
 			OfficialPluginsDir: officialPluginsDir,
 			HostBaseURL:        "http://" + hostAddr,
-			Store:            st,
-			DaemonClient:     client,
-			RemoteExecutable: remoteExecutable,
-			EventHub:         eventHub,
-			MemoryService:    memoryService,
-			BotGroups:        groupService,
-			AudioService:     audioService,
-			BrowserHandler:   browserHandler,
-			ModelGateway:     modelHandler,
-			Settings:         settingsHandler,
-			Capabilities:     capabilitiesHandler,
-			Toolchain:        toolchainHandler,
-			Connections:      connHandler,
-			Notifications:    notificationHandler,
-			DesktopShutdown:  stopServer,
-			Logger:           logger,
+			Store:              st,
+			DaemonClient:       client,
+			RemoteExecutable:   remoteExecutable,
+			EventHub:           eventHub,
+			MemoryService:      memoryService,
+			BotGroups:          groupService,
+			AudioService:       audioService,
+			BrowserHandler:     browserHandler,
+			ModelGateway:       modelHandler,
+			Settings:           settingsHandler,
+			Capabilities:       capabilitiesHandler,
+			Toolchain:          toolchainHandler,
+			Connections:        connHandler,
+			Notifications:      notificationHandler,
+			DesktopShutdown:    stopServer,
+			EnsureHelper:       ensureHelperFn,
+			EnsureBastionPutty: ensureBastionPuttyFn,
+			Logger:             logger,
 		})
 	}
 

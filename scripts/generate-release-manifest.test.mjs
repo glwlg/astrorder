@@ -67,3 +67,44 @@ test('CLI embeds markdown release notes from --notes-file into release-manifest.
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('generateReleaseManifest indexes on-demand components and delta archives with SHA256SUMS', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'astrorder-manifest-comp-'))
+  try {
+    writeFileSync(path.join(dir, 'Astrorder-Setup-0.2.2.exe'), 'nsis-bytes')
+    writeFileSync(path.join(dir, 'astrorder-helpers-linux-amd64.tar.gz'), 'linux-amd64-helpers')
+    writeFileSync(path.join(dir, 'astrorder-helpers-linux-arm64.tar.gz'), 'linux-arm64-helpers')
+    writeFileSync(path.join(dir, 'astrorder-bastion-putty-windows-amd64.exe'), 'putty-bytes')
+    writeFileSync(path.join(dir, 'astrorder-frontend.tar.gz'), 'frontend-delta-bytes')
+    writeFileSync(
+      path.join(dir, 'delta-meta.json'),
+      JSON.stringify({
+        version: '0.2.2',
+        delta: {
+          frontend: {
+            filename: 'astrorder-frontend.tar.gz',
+            kind: 'dir-tar-gz',
+            target: 'server/frontend/dist',
+            content_sha256: 'a'.repeat(64),
+          },
+        },
+      }),
+    )
+
+    const { manifest } = generateReleaseManifest({ dir, version: '0.2.2', repo: 'glwlg/astrorder' })
+    assert.equal(manifest.components['helpers-linux-amd64'].kind, 'helpers-tar-gz')
+    assert.equal(manifest.components['helpers-linux-arm64'].filename, 'astrorder-helpers-linux-arm64.tar.gz')
+    assert.equal(manifest.components['bastion-putty-windows-amd64'].kind, 'binary')
+    assert.equal(manifest.delta.frontend.content_sha256, 'a'.repeat(64))
+    assert.equal(
+      manifest.delta.frontend.url,
+      'https://github.com/glwlg/astrorder/releases/download/v0.2.2/astrorder-frontend.tar.gz',
+    )
+
+    const sums = readFileSync(path.join(dir, 'SHA256SUMS'), 'utf8').trim().split('\n')
+    assert.equal(sums.length, 5)
+    assert.ok(!sums.some((l) => l.includes('delta-meta.json')))
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

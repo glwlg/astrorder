@@ -6,11 +6,13 @@ import (
 	"embed"
 	"encoding/json"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/http"
 	"net/http/httputil"
 	"os"
 	"path"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -155,6 +157,49 @@ func newCachedDesktopTokenProvider(ctl *CtlClient) desktopTokenProvider {
 	}
 }
 
+func resolveDesktopAppFS(cfg Config, embeddedAssets fs.FS) (fs.FS, string, error) {
+	if root := strings.TrimSpace(cfg.RootDir); root != "" {
+		diskDir := filepath.Join(root, "frontend", "dist")
+		if info, err := os.Stat(filepath.Join(diskDir, "index.html")); err == nil && info.Mode().IsRegular() {
+			return os.DirFS(diskDir), diskDir, nil
+		}
+	}
+	sub, err := fs.Sub(embeddedAssets, "app")
+	if err != nil {
+		return nil, "", err
+	}
+	return sub, "", nil
+}
+
+func loadDiskIndex(indexPath string) ([]byte, time.Time, int64, error) {
+	f, err := os.Open(indexPath)
+	if err != nil {
+		return nil, time.Time{}, 0, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, time.Time{}, 0, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, time.Time{}, 0, fmt.Errorf("%s is not a regular file", indexPath)
+	}
+	rawIndex, err := io.ReadAll(f)
+	if err != nil {
+		return nil, time.Time{}, 0, err
+	}
+	injected, err := injectBridge(rawIndex)
+	if err != nil {
+		return nil, time.Time{}, 0, err
+	}
+	return injected, info.ModTime(), info.Size(), nil
+}
+
+func isBlockedServiceWorkerPath(rawPath string) bool {
+	cleaned := path.Clean("/" + rawPath)
+	return cleaned == "/sw-astrorder.js" || strings.HasPrefix(cleaned, "/workbox-") || cleaned == "/registerSW.js"
+}
+
 func assetHandler(cfg Config) (http.Handler, error) {
 	return assetHandlerWithAuth(cfg, nil)
 }
@@ -164,20 +209,39 @@ func assetHandlerWithAuth(cfg Config, tokenProvider desktopTokenProvider) (http.
 	if err != nil {
 		return nil, err
 	}
-	appFiles, err := fs.Sub(files, "app")
+	appFiles, diskDir, err := resolveDesktopAppFS(cfg, files)
 	if err != nil {
 		return nil, err
 	}
-	rawIndex, err := fs.ReadFile(appFiles, "index.html")
-	if err != nil {
-		return nil, err
-	}
-	index, err := injectBridge(rawIndex)
-	if err != nil {
-		return nil, err
+	var (
+		indexMu        sync.RWMutex
+		cachedIndex    []byte
+		cachedMod      time.Time
+		cachedSize     int64
+		cachedServedAt = time.Now()
+		indexPath      string
+	)
+	if diskDir != "" {
+		indexPath = filepath.Join(diskDir, "index.html")
+		loaded, mod, size, err := loadDiskIndex(indexPath)
+		if err != nil {
+			return nil, err
+		}
+		cachedIndex = loaded
+		cachedMod = mod
+		cachedSize = size
+	} else {
+		rawIndex, err := fs.ReadFile(appFiles, "index.html")
+		if err != nil {
+			return nil, err
+		}
+		loaded, err := injectBridge(rawIndex)
+		if err != nil {
+			return nil, err
+		}
+		cachedIndex = loaded
 	}
 	bridge := bridgeScript(cfg)
-	built := time.Now()
 	var explicitLogout atomic.Bool
 	var proxy *httputil.ReverseProxy
 	if cfg.Backend != nil {
@@ -200,8 +264,46 @@ func assetHandlerWithAuth(cfg Config, tokenProvider desktopTokenProvider) (http.
 	runtime := application.BundledAssetFileServer(files)
 	app := http.FileServer(http.FS(appFiles))
 	serveIndex := func(w http.ResponseWriter, r *http.Request) {
+		var content []byte
+		var servedAt time.Time
+		if indexPath == "" {
+			content = cachedIndex
+			servedAt = cachedServedAt
+		} else {
+			if info, err := os.Stat(indexPath); err == nil && info.Mode().IsRegular() {
+				indexMu.RLock()
+				unchanged := info.ModTime().Equal(cachedMod) && info.Size() == cachedSize
+				if unchanged {
+					content = cachedIndex
+					servedAt = cachedServedAt
+				}
+				indexMu.RUnlock()
+
+				if !unchanged {
+					indexMu.Lock()
+					if info2, err2 := os.Stat(indexPath); err2 == nil && info2.Mode().IsRegular() {
+						if !info2.ModTime().Equal(cachedMod) || info2.Size() != cachedSize {
+							if loaded, mod, size, loadErr := loadDiskIndex(indexPath); loadErr == nil {
+								cachedIndex = loaded
+								cachedMod = mod
+								cachedSize = size
+								cachedServedAt = time.Now()
+							}
+						}
+					}
+					content = cachedIndex
+					servedAt = cachedServedAt
+					indexMu.Unlock()
+				}
+			} else {
+				indexMu.RLock()
+				content = cachedIndex
+				servedAt = cachedServedAt
+				indexMu.RUnlock()
+			}
+		}
 		w.Header().Set("Cache-Control", "no-store")
-		http.ServeContent(w, r, "index.html", built, bytes.NewReader(index))
+		http.ServeContent(w, r, "index.html", servedAt, bytes.NewReader(content))
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -212,6 +314,9 @@ func assetHandlerWithAuth(cfg Config, tokenProvider desktopTokenProvider) (http.
 			w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
 			w.Header().Set("Cache-Control", "no-store")
 			_, _ = w.Write(bridge)
+			return
+		case isBlockedServiceWorkerPath(r.URL.Path):
+			http.NotFound(w, r)
 			return
 		case strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/ws/") || r.URL.Path == "/health" || strings.HasPrefix(r.URL.Path, "/attachments/") || strings.HasPrefix(r.URL.Path, "/static/"):
 			if proxy == nil {

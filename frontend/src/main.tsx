@@ -97,7 +97,13 @@ if (typeof window !== 'undefined' && 'astrorderDesktop' in window) {
   document.documentElement.classList.add('is-desktop-app')
 }
 
-if (import.meta.env.PROD) {
+const isDesktopShell =
+  typeof window !== 'undefined' &&
+  ('astrorderDesktop' in window ||
+    window.location.protocol === 'wails:' ||
+    window.location.hostname === 'wails.localhost')
+
+if (import.meta.env.PROD && !isDesktopShell) {
   const hadController = typeof navigator !== 'undefined' && Boolean(navigator.serviceWorker?.controller)
   let updateNotified = false
   const showUpdateNotification = (reloadAction: () => void) => {

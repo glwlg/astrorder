@@ -43,6 +43,9 @@ func ApplyPackage(ctx context.Context, opts ApplyOptions) (ApplyResult, error) {
 			return result, fmt.Errorf("installer SHA-256 mismatch: expected %s, got %s", opts.ExpectedSHA256, actual)
 		}
 	}
+	if strings.EqualFold(filepath.Ext(opts.PackagePath), ".json") {
+		return applyWindowsDeltaPlan(ctx, opts)
+	}
 	if err := validateWindowsInstallerPE(opts.PackagePath); err != nil {
 		return result, err
 	}
