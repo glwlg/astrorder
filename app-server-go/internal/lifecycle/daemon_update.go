@@ -13,6 +13,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
+	"strings"
 	"time"
 )
 
@@ -282,7 +284,52 @@ func UpdateDaemonWithLifecycle(ctx context.Context, options DaemonOptions, confi
 			result.UpdateAvailable = false
 		}
 	}
+	pruneOldDaemonBackups(filepath.Dir(options.ExecutablePath), filepath.Base(options.ExecutablePath)+".backup-", result.BackupPath, 2)
 	return result, nil
+}
+
+func pruneOldDaemonBackups(dir, prefix, keepPath string, maxKeep int) {
+	if dir == "" || prefix == "" || maxKeep <= 0 {
+		return
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	type backupItem struct {
+		path    string
+		modTime time.Time
+		isKeep  bool
+	}
+	keepClean := ""
+	if keepPath != "" {
+		keepClean = filepath.Clean(keepPath)
+	}
+	var items []backupItem
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasPrefix(entry.Name(), prefix) {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		full := filepath.Clean(filepath.Join(dir, entry.Name()))
+		isKeep := keepClean != "" && (full == keepClean || (runtime.GOOS == "windows" && strings.EqualFold(full, keepClean)))
+		items = append(items, backupItem{path: full, modTime: info.ModTime(), isKeep: isKeep})
+	}
+	if len(items) <= maxKeep {
+		return
+	}
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].isKeep != items[j].isKeep {
+			return items[i].isKeep
+		}
+		return items[i].modTime.After(items[j].modTime)
+	})
+	for _, item := range items[maxKeep:] {
+		_ = os.Remove(item.path)
+	}
 }
 
 func replaceDaemonExecutable(ctx context.Context, source, destination string) error {

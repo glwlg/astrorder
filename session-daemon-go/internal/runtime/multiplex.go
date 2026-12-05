@@ -287,10 +287,18 @@ func (m *MultiplexRegistry) Close() error {
 	m.states = map[string]Result{}
 	m.mu.Unlock()
 
+	var wg sync.WaitGroup
 	for _, c := range children {
-		if closer, ok := c.adapter.(interface{ Close() error }); ok {
-			_ = closer.Close()
+		closer, ok := c.adapter.(interface{ Close() error })
+		if !ok {
+			continue
 		}
+		wg.Add(1)
+		go func(cl interface{ Close() error }) {
+			defer wg.Done()
+			_ = cl.Close()
+		}(closer)
 	}
+	wg.Wait()
 	return nil
 }

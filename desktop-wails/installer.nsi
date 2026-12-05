@@ -212,6 +212,11 @@ daemon_ready:
   ; Replace official plugins and frontend dist cleanly on upgrade while preserving server\plugins\external
   RMDir /r "$INSTDIR\server\plugins\official"
   RMDir /r "$INSTDIR\server\frontend\dist"
+  ; Remove legacy bundled helper binaries/dirs moved to on-demand download or folded into astrorderctl
+  Delete "$INSTDIR\server\bin\astrorder-helper.exe"
+  Delete "$INSTDIR\server\bin\astrorder-model-helper.exe"
+  Delete "$INSTDIR\server\bin\astrorder-memory-helper.exe"
+  RMDir /r "$INSTDIR\server\bin\helpers"
   SetOutPath "$INSTDIR"
   File /r /x astrorder-sessiond.exe "build-package\*.*"
 

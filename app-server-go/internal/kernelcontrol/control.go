@@ -312,7 +312,8 @@ func (s *Service) Execute(ctx context.Context, id string) (err error) {
 	if err != nil {
 		return err
 	}
-	if before["identity_verified"] != true {
+	cleanStopped := before["state"] == "stopped" && before["port_owned"] == false
+	if before["identity_verified"] != true && !cleanStopped {
 		return errors.New("无法确认原内核进程身份")
 	}
 	if op.Action == "update" {
@@ -348,7 +349,7 @@ func (s *Service) Execute(ctx context.Context, id string) (err error) {
 			return statusErr
 		}
 	}
-	if after["state"] != "running" || after["identity_verified"] != true || after["port_owned"] != true || op.Target == "app" && after["healthy"] != true || reflect.DeepEqual(before["process"], after["process"]) {
+	if after["state"] != "running" || after["identity_verified"] != true || after["port_owned"] != true || op.Target == "app" && after["healthy"] != true || (!cleanStopped && reflect.DeepEqual(before["process"], after["process"])) {
 		if actionErr != nil {
 			return actionErr
 		}

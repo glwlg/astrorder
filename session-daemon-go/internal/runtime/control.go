@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 )
 
 type Spawner interface {
@@ -330,10 +331,21 @@ func (r *Registry) Close() error {
 	}
 	r.retired = map[*adapterSlot]bool{}
 	r.mu.Unlock()
+	var (
+		wg  sync.WaitGroup
+		fmu sync.Mutex
+	)
 	for _, slot := range slots {
-		if err := closeSlot(slot); err != nil {
-			failures = errors.Join(failures, err)
-		}
+		wg.Add(1)
+		go func(s *adapterSlot) {
+			defer wg.Done()
+			if err := closeSlot(s); err != nil {
+				fmu.Lock()
+				failures = errors.Join(failures, err)
+				fmu.Unlock()
+			}
+		}(slot)
 	}
+	wg.Wait()
 	return failures
 }

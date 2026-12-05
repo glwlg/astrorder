@@ -155,6 +155,7 @@ func discoverAntigravity(stateDir string) string {
 func EnsureDaemonConfig(stateDir, rootDir string) (string, error) {
 	cfgPath := filepath.Join(stateDir, "session-daemon.json")
 	if _, err := os.Stat(cfgPath); err == nil {
+		migrateStaleHelperAssetsDir(cfgPath, stateDir, rootDir)
 		return cfgPath, nil
 	}
 
@@ -401,4 +402,44 @@ func sameStringSlice(a, b []string) bool {
 		}
 	}
 	return true
+}
+
+// migrateStaleHelperAssetsDir rewrites model_config.helper_assets_dir from a
+// removed legacy <rootDir>/bin/helpers directory to the writable <stateDir>/helpers
+// cache without disturbing any other fields in session-daemon.json.
+func migrateStaleHelperAssetsDir(cfgPath, stateDir, rootDir string) {
+	if stateDir == "" || rootDir == "" {
+		return
+	}
+	legacyHelpers := filepath.Clean(filepath.Join(rootDir, "bin", "helpers"))
+	if info, err := os.Stat(legacyHelpers); err == nil && info.IsDir() {
+		return
+	}
+	raw, err := os.ReadFile(cfgPath)
+	if err != nil {
+		return
+	}
+	var doc map[string]any
+	if json.Unmarshal(raw, &doc) != nil || doc == nil {
+		return
+	}
+	mc, ok := doc["model_config"].(map[string]any)
+	if !ok || mc == nil {
+		return
+	}
+	current, _ := mc["helper_assets_dir"].(string)
+	currentClean := filepath.Clean(strings.TrimSpace(current))
+	same := currentClean == legacyHelpers || (runtime.GOOS == "windows" && strings.EqualFold(currentClean, legacyHelpers))
+	if !same {
+		return
+	}
+	mc["helper_assets_dir"] = filepath.Join(stateDir, "helpers")
+	updated, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return
+	}
+	updated = append(updated, '\n')
+	if err := atomicWrite(cfgPath, updated, 0o600); err == nil && runtime.GOOS == "windows" {
+		_ = privateFile(cfgPath)
+	}
 }
