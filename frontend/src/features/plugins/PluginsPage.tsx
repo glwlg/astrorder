@@ -273,33 +273,83 @@ function VoiceInputPluginCard() {
   const [expanded, setExpanded] = useState(false)
   const [status, setStatus] = useState<LocalVoicePluginStatus | null>(null)
   const [loading, setLoading] = useState(true)
+  const pollTimerRef = useRef<number | null>(null)
+  const mountedRef = useRef(true)
+
+  const stopPolling = useCallback(() => {
+    if (pollTimerRef.current !== null) {
+      window.clearInterval(pollTimerRef.current)
+      pollTimerRef.current = null
+    }
+  }, [])
+
+  const refresh = useCallback(async () => {
+    try {
+      const next = await api.getLocalVoicePlugin()
+      if (!mountedRef.current) return
+      setStatus(next)
+      setLoading(false)
+      const isTransitional =
+        next.state === 'installing' || next.state === 'starting' || next.state === 'stopping'
+      const isHidden = typeof document !== 'undefined' && document.visibilityState === 'hidden'
+      if (!isTransitional || isHidden) {
+        stopPolling()
+      } else if (pollTimerRef.current === null) {
+        pollTimerRef.current = window.setInterval(() => {
+          if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+            stopPolling()
+            return
+          }
+          void refresh()
+        }, 1500)
+      }
+    } catch {
+      if (mountedRef.current) setLoading(false)
+      stopPolling()
+    }
+  }, [stopPolling])
 
   useEffect(() => {
-    let active = true
-    const refresh = async () => {
-      try {
-        const next = await api.getLocalVoicePlugin()
-        if (!active) return
-        setStatus(next)
-        setLoading(false)
-      } catch {
-        if (active) setLoading(false)
+    mountedRef.current = true
+    void refresh()
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        stopPolling()
+      } else {
+        void refresh()
       }
     }
-    void refresh()
-    const timer = window.setInterval(() => { void refresh() }, 1500)
-    return () => { active = false; window.clearInterval(timer) }
-  }, [])
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    return () => {
+      mountedRef.current = false
+      stopPolling()
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+    }
+  }, [refresh, stopPolling])
 
   const toggleLocalRuntime = async () => {
     if (!status || loading) return
     setLoading(true)
     try {
       const next = await api.setLocalVoicePlugin(!status.enabled)
+      if (!mountedRef.current) return
       setStatus(next)
       setLoading(false)
+      if (next.state === 'installing' || next.state === 'starting' || next.state === 'stopping') {
+        if (pollTimerRef.current === null && document.visibilityState !== 'hidden') {
+          pollTimerRef.current = window.setInterval(() => {
+            if (document.visibilityState === 'hidden') {
+              stopPolling()
+              return
+            }
+            void refresh()
+          }, 1500)
+        }
+      } else {
+        stopPolling()
+      }
     } catch {
-      setLoading(false)
+      if (mountedRef.current) setLoading(false)
     }
   }
 

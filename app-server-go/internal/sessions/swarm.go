@@ -14,13 +14,41 @@ import (
 )
 
 const (
-	swarmResponseCacheTTL = 3 * time.Second
-	swarmFlightTimeout    = 20 * time.Second
+	swarmActiveFreshTTL = 5 * time.Second
+	swarmActiveStaleTTL = 45 * time.Second
+	swarmIdleFreshTTL   = 30 * time.Second
+	swarmIdleStaleTTL   = 5 * time.Minute
+	swarmFlightTimeout  = 20 * time.Second
 )
 
 type cachedSwarmResponse struct {
-	body      []byte
-	expiresAt time.Time
+	body       []byte
+	freshUntil time.Time
+	staleUntil time.Time
+}
+
+func swarmWorkingCount(payload map[string]any) int {
+	if payload == nil {
+		return 0
+	}
+	switch sum := payload["summary"].(type) {
+	case map[string]int:
+		return sum["working"]
+	case map[string]any:
+		switch v := sum["working"].(type) {
+		case int:
+			return v
+		case int64:
+			return int(v)
+		case float64:
+			return int(v)
+		case json.Number:
+			if n, err := v.Int64(); err == nil {
+				return int(n)
+			}
+		}
+	}
+	return 0
 }
 
 type swarmResponseFlight struct {
@@ -125,10 +153,70 @@ func (h *Handler) handleGetSessionSwarm(w http.ResponseWriter, r *http.Request, 
 	cacheKey := aid + "\x00" + sid + "\x00" + stringValue(row, "status") + "\x00" + stringValue(row, "updated_at") + "\x00" + stringValue(row, "title")
 
 	if cacheable && !bypassCache {
-		h.swarmCacheMu.Lock()
-		if entry, ok := h.swarmCache[cacheKey]; ok && time.Now().Before(entry.expiresAt) {
-			body := entry.body
+		startSwarmFlight := func(flight *swarmResponseFlight) {
+			runCtx, cancel := context.WithTimeout(context.Background(), swarmFlightTimeout)
+			defer cancel()
+			statusCode, payload, errMsg := h.computeSessionSwarmPayload(runCtx, aid, sid, nativeID, row, target, query)
+			var body []byte
+			if errMsg == "" {
+				body, _ = json.Marshal(payload)
+				body = append(body, '\n')
+			}
+			h.swarmCacheMu.Lock()
+			if h.swarmFlights[cacheKey] == flight {
+				delete(h.swarmFlights, cacheKey)
+			}
+			if errMsg == "" && statusCode == http.StatusOK && len(body) > 0 {
+				if avail, _ := payload["available"].(bool); avail {
+					if h.swarmCache == nil {
+						h.swarmCache = make(map[string]cachedSwarmResponse)
+					}
+					now := time.Now()
+					if len(h.swarmCache) >= 128 {
+						for k, v := range h.swarmCache {
+							if !now.Before(v.staleUntil) {
+								delete(h.swarmCache, k)
+							}
+						}
+					}
+					freshTTL := swarmActiveFreshTTL
+					staleTTL := swarmActiveStaleTTL
+					if stringValue(row, "status") == "idle" && swarmWorkingCount(payload) == 0 {
+						freshTTL = swarmIdleFreshTTL
+						staleTTL = swarmIdleStaleTTL
+					}
+					h.swarmCache[cacheKey] = cachedSwarmResponse{
+						body:       body,
+						freshUntil: now.Add(freshTTL),
+						staleUntil: now.Add(staleTTL),
+					}
+				}
+			}
+			flight.status = statusCode
+			flight.body = body
+			flight.errMsg = errMsg
+			close(flight.done)
 			h.swarmCacheMu.Unlock()
+		}
+
+		now := time.Now()
+		h.swarmCacheMu.Lock()
+		if entry, ok := h.swarmCache[cacheKey]; ok && now.Before(entry.staleUntil) {
+			body := entry.body
+			var bgFlight *swarmResponseFlight
+			if !now.Before(entry.freshUntil) {
+				if h.swarmFlights == nil {
+					h.swarmFlights = make(map[string]*swarmResponseFlight)
+				}
+				if _, inFlight := h.swarmFlights[cacheKey]; !inFlight {
+					bgFlight = &swarmResponseFlight{done: make(chan struct{})}
+					h.swarmFlights[cacheKey] = bgFlight
+				}
+			}
+			h.swarmCacheMu.Unlock()
+			if bgFlight != nil {
+				go startSwarmFlight(bgFlight)
+			}
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write(body)
@@ -156,42 +244,7 @@ func (h *Handler) handleGetSessionSwarm(w http.ResponseWriter, r *http.Request, 
 		h.swarmFlights[cacheKey] = flight
 		h.swarmCacheMu.Unlock()
 
-		go func() {
-			runCtx, cancel := context.WithTimeout(context.Background(), swarmFlightTimeout)
-			defer cancel()
-			statusCode, payload, errMsg := h.computeSessionSwarmPayload(runCtx, aid, sid, nativeID, row, target, query)
-			var body []byte
-			if errMsg == "" {
-				body, _ = json.Marshal(payload)
-				body = append(body, '\n')
-			}
-			h.swarmCacheMu.Lock()
-			delete(h.swarmFlights, cacheKey)
-			if errMsg == "" && statusCode == http.StatusOK && len(body) > 0 {
-				if avail, _ := payload["available"].(bool); avail {
-					if h.swarmCache == nil {
-						h.swarmCache = make(map[string]cachedSwarmResponse)
-					}
-					if len(h.swarmCache) >= 128 {
-						now := time.Now()
-						for k, v := range h.swarmCache {
-							if !now.Before(v.expiresAt) {
-								delete(h.swarmCache, k)
-							}
-						}
-					}
-					h.swarmCache[cacheKey] = cachedSwarmResponse{
-						body:      body,
-						expiresAt: time.Now().Add(swarmResponseCacheTTL),
-					}
-				}
-			}
-			flight.status = statusCode
-			flight.body = body
-			flight.errMsg = errMsg
-			close(flight.done)
-			h.swarmCacheMu.Unlock()
-		}()
+		go startSwarmFlight(flight)
 
 		select {
 		case <-flight.done:

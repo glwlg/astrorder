@@ -32,10 +32,10 @@ export function useSessionSwarm(
       // Only poll aggressively while the swarm panel is open or workers/session are actively running.
       // Completed historical subagent sessions (active=true, working=0, idle) pause completely.
       if (panelOpen) {
-        return hasWorkingMembers || isSessionRunning ? 5_000 : 30_000
+        return hasWorkingMembers || isSessionRunning ? 5_000 : 60_000
       }
       if (hasWorkingMembers) return 10_000
-      if (isSessionRunning) return 45_000
+      if (isSessionRunning) return 20_000
       return false
     },
   })

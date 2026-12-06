@@ -22,9 +22,9 @@ import (
 const (
 	agyAccountsPath      = "/api/v1/agy-accounts"
 	agyStateReadCacheTTL = 30 * time.Second
-	agyStateStaleTTL     = 3 * time.Minute
+	agyStateStaleTTL     = 2 * time.Hour
 	agyQuotaReadCacheTTL = 90 * time.Second
-	agyQuotaStaleTTL     = 15 * time.Minute
+	agyQuotaStaleTTL     = 2 * time.Hour
 )
 
 // agyQuotaQueryPaused can disable outbound AGY account quota probes in tests or

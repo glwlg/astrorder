@@ -80,7 +80,7 @@ type agyQuotaSnapshotFlight struct {
 
 const (
 	analyticsUsageFreshTTL        = 45 * time.Second
-	analyticsUsageStaleTTL        = 10 * time.Minute
+	analyticsUsageStaleTTL        = 2 * time.Hour
 	analyticsUsageBgTimeout       = 20 * time.Second
 	analyticsUsageCacheMaxEntries = 32
 )

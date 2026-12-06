@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
+	"time"
 
 	pb "astrorder.dev/contracts/gen/go/astrorder/sessiond/v1"
 	"google.golang.org/grpc/codes"
@@ -14,17 +16,22 @@ import (
 
 type swarmQueryMockRuntime struct {
 	pb.UnimplementedRuntimeQueryServer
+	mu      sync.Mutex
 	lastReq *pb.NativeQueryRequest
 	resp    map[string]any
 	err     error
 }
 
 func (m *swarmQueryMockRuntime) QueryNative(_ context.Context, req *pb.NativeQueryRequest) (*pb.NativeQueryResponse, error) {
+	m.mu.Lock()
 	m.lastReq = req
-	if m.err != nil {
-		return nil, m.err
+	resp := m.resp
+	err := m.err
+	m.mu.Unlock()
+	if err != nil {
+		return nil, err
 	}
-	b, _ := json.Marshal(m.resp)
+	b, _ := json.Marshal(resp)
 	return &pb.NativeQueryResponse{
 		Result: &pb.NativeJson{
 			Schema:   "astrorder.session.swarm.v1",
@@ -229,4 +236,58 @@ func TestHandleGetSessionSwarmAntigravityAndNonAntigravity(t *testing.T) {
 	if titleMembers[0].(map[string]any)["title"] != "功能迭代" {
 		t.Fatalf("expected coordinator member title replaced with stored session title, got %+v", titleMembers[0])
 	}
+
+	// 7. Stale-while-revalidate: aged freshUntil with valid staleUntil returns cached body immediately
+	// and refreshes in the background without blocking the HTTP handler.
+	h.swarmCacheMu.Lock()
+	for k, v := range h.swarmCache {
+		v.freshUntil = time.Now().Add(-time.Second)
+		v.staleUntil = time.Now().Add(time.Minute)
+		h.swarmCache[k] = v
+	}
+	h.swarmCacheMu.Unlock()
+
+	rt.mu.Lock()
+	rt.resp = map[string]any{
+		"supported":              true,
+		"available":              true,
+		"active":                 false,
+		"kind":                   "subagents",
+		"title":                  "Refreshed Title",
+		"coordinator_session_id": coordID,
+		"current_session_id":     coordID,
+		"is_coordinator":         true,
+		"summary":                map[string]any{"total": 1, "working": 0, "waiting": 0, "stopped": 1, "killed": 0},
+		"members":                []any{},
+		"board":                  []any{},
+		"updated_at":             "2026-11-22T12:07:00Z",
+	}
+	rt.mu.Unlock()
+	swrReq := httptest.NewRequest(http.MethodGet, "/api/v1/sessions/"+coordID+"/swarm?agent_id=local-antigravity", nil)
+	swrReq.Header.Set("Authorization", "Bearer browser-sec")
+	swrRec := httptest.NewRecorder()
+	h.ServeHTTP(swrRec, swrReq)
+	if swrRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on SWR stale hit, got %d", swrRec.Code)
+	}
+	var swrPayload map[string]any
+	_ = json.Unmarshal(swrRec.Body.Bytes(), &swrPayload)
+	if swrPayload["title"] != "功能迭代" {
+		t.Fatalf("expected immediate stale cached title, got %v", swrPayload["title"])
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		afterReq := httptest.NewRequest(http.MethodGet, "/api/v1/sessions/"+coordID+"/swarm?agent_id=local-antigravity", nil)
+		afterReq.Header.Set("Authorization", "Bearer browser-sec")
+		afterRec := httptest.NewRecorder()
+		h.ServeHTTP(afterRec, afterReq)
+		var afterPayload map[string]any
+		_ = json.Unmarshal(afterRec.Body.Bytes(), &afterPayload)
+		if afterPayload["title"] == "Refreshed Title" {
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatal("expected SWR background refresh to update cached swarm payload")
 }

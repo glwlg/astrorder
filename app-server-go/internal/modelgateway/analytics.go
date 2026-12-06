@@ -384,7 +384,7 @@ func (h *Handler) fetchMagpieUsage(w http.ResponseWriter, r *http.Request, cfg G
 
 const (
 	modelQuotaFreshTTL    = 90 * time.Second
-	modelQuotaStaleTTL    = 10 * time.Minute
+	modelQuotaStaleTTL    = 2 * time.Hour
 	modelQuotaCallTimeout = 22 * time.Second
 )
 

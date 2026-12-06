@@ -414,7 +414,7 @@ type antigravityRawQuota struct {
 
 const (
 	agyQuotaSnapshotFreshTTL = 90 * time.Second
-	agyQuotaSnapshotStaleTTL = 10 * time.Minute
+	agyQuotaSnapshotStaleTTL = 2 * time.Hour
 	agyQuotaSnapshotTimeout  = 20 * time.Second
 )
 

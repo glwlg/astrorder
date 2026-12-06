@@ -205,6 +205,12 @@ describe('clientPerf sanitizers and metrics', () => {
       nowMs += 90_000
       clientPerf.markSessionSwitchReady('agy::sleep-2', 15)
 
+      // 2b) Switch interrupted by pagehide (iOS standalone PWA exit) is abandoned
+      clientPerf.markSessionSwitchStart('agy::pagehide-1', false)
+      window.dispatchEvent(new Event('pagehide'))
+      nowMs += 20_511
+      clientPerf.markSessionSwitchReady('agy::pagehide-1', 59)
+
       // 3) Normal switch (42ms) is recorded accurately
       clientPerf.markSessionSwitchStart('agy::fast-1', true)
       nowMs += 42

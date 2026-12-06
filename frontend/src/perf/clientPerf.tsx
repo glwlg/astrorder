@@ -287,11 +287,15 @@ class ClientPerfCollector {
   private wsReconnects = 0
   private wsStatus = 'disconnected'
 
-  private switchPending: { key: string; startMs: number; cached: boolean; route: string } | null = null
+  private switchPending: { key: string; startMs: number; startWallMs: number; cached: boolean; route: string } | null = null
   private switchDurations: number[] = []
   private recentSwitches: SessionSwitchSample[] = []
 
   private profilerStats = new Map<string, ProfilerBucket>()
+
+  private readonly handlePageSuspend = (): void => {
+    this.switchPending = null
+  }
 
   private readonly handleVisibilityChange = (): void => {
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
@@ -311,7 +315,9 @@ class ClientPerfCollector {
     this.installObservers()
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', this.handleVisibilityChange)
+      document.addEventListener('freeze', this.handlePageSuspend)
     }
+    window.addEventListener('pagehide', this.handlePageSuspend)
     this.tickTimer = setInterval(() => this.onTick(), BEACON_REFRESH_MS)
     ;(window as unknown as Record<string, unknown>).__astrorderPerf = {
       snapshot: () => this.buildSnapshot(),
@@ -326,6 +332,10 @@ class ClientPerfCollector {
     }
     if (typeof document !== 'undefined') {
       document.removeEventListener('visibilitychange', this.handleVisibilityChange)
+      document.removeEventListener('freeze', this.handlePageSuspend)
+    }
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('pagehide', this.handlePageSuspend)
     }
     for (const obs of this.observers) {
       try {
@@ -436,10 +446,12 @@ class ClientPerfCollector {
 
   markSessionSwitchStart(key: string, fromCached: boolean): void {
     if (!key) return
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
     if (this.switchPending?.key === key) return
     this.switchPending = {
       key,
       startMs: typeof performance !== 'undefined' ? performance.now() : Date.now(),
+      startWallMs: Date.now(),
       cached: fromCached,
       route: this.currentRoute,
     }
@@ -454,7 +466,9 @@ class ClientPerfCollector {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
       const now = typeof performance !== 'undefined' ? performance.now() : Date.now()
       const elapsed = Math.max(0, round1(now - pending.startMs))
+      const wallElapsed = Math.max(0, Date.now() - pending.startWallMs)
       if (elapsed > MAX_VALID_SWITCH_MS) return
+      if (typeof performance !== 'undefined' && Math.abs(wallElapsed - elapsed) > 2_000) return
       if (this.firstSessionReadyMs === null) {
         this.firstSessionReadyMs = round1(now)
       }

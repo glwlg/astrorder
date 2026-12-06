@@ -837,4 +837,42 @@ describe('PluginsPage Component', () => {
     fireEvent.click(screen.getByRole('button', { name: '配置' }))
     expect(await screen.findByRole('button', { name: '测试连接' })).toBeInTheDocument()
   })
+
+  it('does not poll /audio/local-plugin continuously in steady state, and polls only during transitional states', async () => {
+    vi.useFakeTimers()
+    try {
+      const voiceSpy = vi.spyOn(api, 'getLocalVoicePlugin')
+        .mockResolvedValueOnce({
+          ...disabledStatus,
+          enabled: true,
+          state: 'starting',
+          available: false,
+        })
+        .mockResolvedValue({
+          ...disabledStatus,
+          enabled: true,
+          state: 'running',
+          available: true,
+        })
+      vi.spyOn(api, 'getPluginSettings').mockResolvedValue({ enabled: {}, configs: {} })
+      vi.spyOn(api, 'getBrowserEngine').mockResolvedValue({ engine: 'browser_use' })
+      vi.spyOn(extensionsApi, 'listExtensions').mockResolvedValue({ items: [] })
+
+      render(<MantineProvider><PluginsPage /></MantineProvider>)
+
+      // Initial mount fetch returns transitional "starting" -> schedules one 1.5s poll
+      await vi.advanceTimersByTimeAsync(10)
+      expect(voiceSpy).toHaveBeenCalledTimes(1)
+
+      // Next poll at 1.5s observes steady "running" -> stops polling completely
+      await vi.advanceTimersByTimeAsync(1500)
+      expect(voiceSpy).toHaveBeenCalledTimes(2)
+
+      // Advancing 60s in steady state must issue ZERO additional /audio/local-plugin polls
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(voiceSpy).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

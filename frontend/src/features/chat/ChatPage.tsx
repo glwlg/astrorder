@@ -381,7 +381,7 @@ function ChatPageBody() {
   }, [agents, selected])
 
   const background = useBackgroundProcesses(selected, !isOfficeMode && Boolean(agent && ['hermes', 'codex'].includes(agent.kind)))
-  const sessionSwarm = useSessionSwarm(selected, agent, !isOfficeMode && (changesOpened || showCollabStage))
+  const sessionSwarm = useSessionSwarm(selected, agent, !isOfficeMode && changesOpened)
   const sessionSchedules = useSessionSchedules(selected)
   const sessionCheckpoints = useSessionCheckpoints(selected, Boolean(selected?.workspace) && !isOfficeMode)
   const enabledScheduleCount = useMemo(
