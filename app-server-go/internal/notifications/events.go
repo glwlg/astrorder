@@ -21,9 +21,16 @@ const EventType = "notification.created"
 // replies are already delivered directly back to WeChat / DingTalk / Telegram).
 type InAppSuppressor func(agentID, sessionID, kind, turnID, source string) bool
 
+// CompletionInAppAllowlist reports whether a task_completed notification for a
+// single-session turn should alert the user in-app (true only when the turn was
+// initiated by the user in a UI composer). Non-composer sessions still alert on
+// errors (task_failed) and approval/question prompts (approval_pending).
+type CompletionInAppAllowlist func(agentID, sessionID, turnID, source string) bool
+
 var (
-	inAppSuppressorMu sync.RWMutex
-	inAppSuppressorFn InAppSuppressor
+	inAppSuppressorMu        sync.RWMutex
+	inAppSuppressorFn        InAppSuppressor
+	completionInAppAllowlist CompletionInAppAllowlist
 )
 
 // SetInAppSuppressor registers a process-wide predicate checked when building
@@ -32,6 +39,32 @@ func SetInAppSuppressor(fn InAppSuppressor) {
 	inAppSuppressorMu.Lock()
 	inAppSuppressorFn = fn
 	inAppSuppressorMu.Unlock()
+}
+
+// SetCompletionInAppAllowlist registers a process-wide predicate deciding whether
+// single-session task_completed notifications should surface in-app. Passing nil
+// disables composer-only filtering (default in isolated unit tests).
+func SetCompletionInAppAllowlist(fn CompletionInAppAllowlist) {
+	inAppSuppressorMu.Lock()
+	completionInAppAllowlist = fn
+	inAppSuppressorMu.Unlock()
+}
+
+func hasCompletionInAppAllowlist() bool {
+	inAppSuppressorMu.RLock()
+	fn := completionInAppAllowlist
+	inAppSuppressorMu.RUnlock()
+	return fn != nil
+}
+
+func isCompletionAllowedInApp(agentID, sessionID, turnID, source string) (allowed bool, enforced bool) {
+	inAppSuppressorMu.RLock()
+	fn := completionInAppAllowlist
+	inAppSuppressorMu.RUnlock()
+	if fn == nil {
+		return true, false
+	}
+	return fn(agentID, sessionID, turnID, source), true
 }
 
 func shouldSuppressInApp(agentID, sessionID, kind, turnID, source string) bool {
@@ -65,8 +98,18 @@ func Latest(ctx context.Context, st *store.Store, through int64) ([]map[string]a
 		return nil, err
 	}
 	result := make([]map[string]any, 0, len(rows))
+	enforcedComposerOnly := hasCompletionInAppAllowlist()
 	for _, row := range rows {
 		data := object(row["data"])
+		// When composer-only completion alerts are active, skip legacy pre-upgrade
+		// single-session task_completed notices that were not explicitly tagged as
+		// composer-originated so stale delegated/bot sessions leave the Action Inbox.
+		if enforcedComposerOnly &&
+			text(data, "kind") == "task_completed" &&
+			text(data, "group_id") == "" &&
+			text(data, "origin") != "composer" {
+			continue
+		}
 		data["cursor"] = row["cursor"]
 		result = append(result, data)
 	}
@@ -283,6 +326,16 @@ func Events(ctx context.Context, db queryer, events []store.Event) ([]store.Even
 		if shouldSuppressInApp(event.AgentID, event.SessionID, kind, turn, event.Type) {
 			noticeData["silent_in_app"] = true
 			noticeData["origin"] = "im_bridge"
+		} else if kind == "task_completed" && groupID == "" {
+			if allowed, enforced := isCompletionAllowedInApp(event.AgentID, event.SessionID, turn, event.Type); enforced {
+				if allowed {
+					noticeData["origin"] = "composer"
+				} else {
+					noticeData["silent_in_app"] = true
+					noticeData["origin"] = "non_composer"
+					noticeData["skip_im_forward"] = true
+				}
+			}
 		}
 		notices = append(notices, store.Event{
 			ID: key, Type: EventType, AgentID: event.AgentID, SessionID: event.SessionID,

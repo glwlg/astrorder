@@ -53,6 +53,8 @@ type Options struct {
 	AgentInstalledProbe func(kind string) bool
 	OnPluginsChanged    func()
 	ListAgentModels     func(ctx context.Context, agentID string) ([]string, error)
+	SessionSubmit       func(ctx context.Context, payload map[string]any) (map[string]any, error)
+	EventPub            TodoEventPublisher
 }
 
 type handler struct {
@@ -67,6 +69,17 @@ func (h *handler) SetAgentModelsLister(fn func(ctx context.Context, agentID stri
 	h.ListAgentModels = fn
 }
 
+// SetSessionSubmitter registers the callback used to push silent todo calibration
+// feedback events into the configured command-center session.
+func (h *handler) SetSessionSubmitter(fn func(ctx context.Context, payload map[string]any) (map[string]any, error)) {
+	h.SessionSubmit = fn
+}
+
+// SetEventPublisher registers the event hub publisher for silent UI refresh events.
+func (h *handler) SetEventPublisher(pub TodoEventPublisher) {
+	h.EventPub = pub
+}
+
 var paths = map[string][]string{
 	"/api/v1/network/config":          {http.MethodGet, http.MethodPost},
 	"/api/v1/services/llm/config":     {http.MethodGet, http.MethodPost},
@@ -77,6 +90,8 @@ var paths = map[string][]string{
 	"/api/v1/services/jev/config":        {http.MethodGet, http.MethodPost},
 	"/api/v1/services/browser/config": {http.MethodGet, http.MethodPost},
 	"/api/v1/plugins/settings":        {http.MethodGet, http.MethodPut},
+	"/api/v1/office/routing":          {http.MethodGet, http.MethodPut},
+	"/api/v1/office/governance":       {http.MethodGet, http.MethodPut},
 	"/api/v1/runtime/launch":          {http.MethodPost},
 	"/api/v1/runtime":                 {http.MethodGet},
 	"/api/v1/codex-desktop/status":    {http.MethodGet},
@@ -179,6 +194,18 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			h.getPluginSettings(w, r)
 		} else {
 			h.setPluginSettings(w, r)
+		}
+	case officeRoutingPath:
+		if r.Method == http.MethodGet {
+			h.getOfficeRouting(w, r)
+		} else {
+			h.setOfficeRouting(w, r)
+		}
+	case officeGovernancePath:
+		if r.Method == http.MethodGet {
+			h.getOfficeGovernance(w, r)
+		} else {
+			h.setOfficeGovernance(w, r)
 		}
 	case "/api/v1/runtime/launch":
 		var payload struct {

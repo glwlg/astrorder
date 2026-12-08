@@ -577,3 +577,85 @@ func TestIMOriginatedRepliesAreMarkedSilentInAppAndSkippedByLatestAndPush(t *tes
 		t.Fatalf("Web Push must skip silent_in_app notice, got deliver=%v err=%v", deliver, err)
 	}
 }
+
+func TestCompletionInAppAllowlistSilencesNonComposerButKeepsErrorsAndApprovals(t *testing.T) {
+	st := testStore(t)
+	ctx := context.Background()
+	_, _ = st.UpsertSession(ctx, map[string]any{
+		"id": "s-delegated", "agent_id": "a", "title": "可信空间实施关注点与集团制度对标",
+		"status": "idle", "updated_at": time.Now().UTC().Format(time.RFC3339Nano),
+	})
+	_, _ = st.UpsertSession(ctx, map[string]any{
+		"id": "s-user", "agent_id": "a", "title": "我手动发起的会话",
+		"status": "idle", "updated_at": time.Now().UTC().Format(time.RFC3339Nano),
+	})
+
+	SetCompletionInAppAllowlist(func(agentID, sessionID, turnID, source string) bool {
+		return agentID == "a" && sessionID == "s-user"
+	})
+	defer SetCompletionInAppAllowlist(nil)
+
+	notices, err := Events(ctx, st.DB(), []store.Event{
+		{
+			ID: "e-del-done", Type: "codex.notification", AgentID: "a", SessionID: "s-delegated",
+			Data: map[string]any{"frame": map[string]any{"method": "turn/completed", "params": map[string]any{"turn": map[string]any{"id": "t-del-1", "status": "completed"}}}},
+		},
+		{
+			ID: "e-del-fail", Type: "codex.notification", AgentID: "a", SessionID: "s-delegated",
+			Data: map[string]any{"frame": map[string]any{"method": "turn/completed", "params": map[string]any{"turn": map[string]any{"id": "t-del-2", "status": "failed"}}}},
+		},
+		{
+			ID: "e-del-ap", Type: "approval.upsert", AgentID: "a", SessionID: "s-delegated",
+			Data: map[string]any{"id": "ap-del-1", "state": "pending", "turn_id": "t-del-3"},
+		},
+		{
+			ID: "e-user-done", Type: "codex.notification", AgentID: "a", SessionID: "s-user",
+			Data: map[string]any{"frame": map[string]any{"method": "turn/completed", "params": map[string]any{"turn": map[string]any{"id": "t-user-1", "status": "completed"}}}},
+		},
+	})
+	if err != nil || len(notices) != 4 {
+		t.Fatalf("expected 4 notices, got %d err=%v", len(notices), err)
+	}
+
+	// 1. Delegated completion is silenced in-app & skipped by IM proactive forwarder.
+	if silent, _ := notices[0].Data["silent_in_app"].(bool); !silent || notices[0].Data["origin"] != "non_composer" || notices[0].Data["skip_im_forward"] != true {
+		t.Fatalf("expected non-composer task_completed to be silent_in_app & skip_im_forward, got %+v", notices[0].Data)
+	}
+	// 2. Delegated failure STILL alerts the user in-app.
+	if silent, _ := notices[1].Data["silent_in_app"].(bool); silent || notices[1].Data["kind"] != "task_failed" {
+		t.Fatalf("expected non-composer task_failed to remain visible in-app, got %+v", notices[1].Data)
+	}
+	// 3. Delegated approval/question STILL alerts the user in-app.
+	if silent, _ := notices[2].Data["silent_in_app"].(bool); silent || notices[2].Data["kind"] != "approval_pending" {
+		t.Fatalf("expected non-composer approval_pending to remain visible in-app, got %+v", notices[2].Data)
+	}
+	// 4. Composer-initiated completion alerts the user in-app and is tagged origin=composer.
+	if silent, _ := notices[3].Data["silent_in_app"].(bool); silent || notices[3].Data["origin"] != "composer" {
+		t.Fatalf("expected composer task_completed to alert in-app with origin=composer, got %+v", notices[3].Data)
+	}
+
+	// 5. Latest() returns composer completion + non-composer error/approval, never non-composer completion.
+	for _, n := range notices {
+		if _, err := st.AppendEvent(ctx, n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	latest, err := Latest(ctx, st, 999999)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range latest {
+		if row["key"] == notices[0].ID {
+			t.Fatalf("Latest() must exclude silenced non-composer completion: %+v", row)
+		}
+	}
+	foundUserDone := false
+	for _, row := range latest {
+		if row["key"] == notices[3].ID {
+			foundUserDone = true
+		}
+	}
+	if !foundUserDone {
+		t.Fatalf("Latest() must retain composer-initiated completion notice: %+v", latest)
+	}
+}

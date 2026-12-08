@@ -57,15 +57,36 @@ func (s *Store) RefreshSessionStatus(ctx context.Context, agentID, sessionID str
 	if strings.TrimSpace(status) == "" {
 		return nil, RefreshSessionStatusUnspecified, errors.New("status is required")
 	}
+	const sessionQuery = `SELECT s.*, e.parent_agent_id AS delegation_parent_agent_id, e.parent_session_id AS delegation_parent_session_id
+FROM sessions s
+LEFT JOIN delegation_edges e ON s.agent_id=e.child_agent_id AND s.id=e.child_session_id
+WHERE s.agent_id=? AND s.id=?`
+
+	// Fast read-only precheck avoids acquiring an IMMEDIATE write transaction on
+	// the common no-op case (row already matches daemon status, deleted, or rebound).
+	preRows, preErr := queryRows(ctx, s.db, sessionQuery, agentID, sessionID)
+	if preErr != nil {
+		return nil, RefreshSessionStatusUnspecified, preErr
+	}
+	if len(preRows) == 0 {
+		return nil, RefreshSessionStatusGone, nil
+	}
+	if !sessionBindingMatchesExpectation(preRows[0], sessionID, expect) || expect.Status != "" && refreshRowText(preRows[0], "status") != expect.Status {
+		return nil, RefreshSessionStatusRebound, nil
+	}
+	if refreshRowText(preRows[0], "status") == status {
+		wire, wireErr := sessionWire(preRows[0])
+		if wireErr != nil {
+			return nil, RefreshSessionStatusUnspecified, wireErr
+		}
+		return wire, RefreshSessionStatusCurrent, nil
+	}
+
 	var (
 		row     map[string]any
 		outcome = RefreshSessionStatusUnspecified
 	)
 	err := s.WithTx(ctx, func(tx *sql.Tx) error {
-		const sessionQuery = `SELECT s.*, e.parent_agent_id AS delegation_parent_agent_id, e.parent_session_id AS delegation_parent_session_id
-FROM sessions s
-LEFT JOIN delegation_edges e ON s.agent_id=e.child_agent_id AND s.id=e.child_session_id
-WHERE s.agent_id=? AND s.id=?`
 		rows, err := queryRows(ctx, tx, sessionQuery, agentID, sessionID)
 		if err != nil {
 			return err

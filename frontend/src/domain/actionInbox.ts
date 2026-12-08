@@ -56,7 +56,7 @@ function compactText(raw: string | null | undefined, maxLen = 140): string {
 function latestNoticeBySession(notifications: Record<string, EventNotification>): Map<string, EventNotification> {
   const map = new Map<string, EventNotification>()
   for (const notice of Object.values(notifications)) {
-    if (notice.group_id || !notice.agent_id || !notice.session_id) continue
+    if (notice.silent_in_app || notice.group_id || !notice.agent_id || !notice.session_id) continue
     const key = scopeKey(notice.agent_id, notice.session_id)
     const prev = map.get(key)
     if (!prev || (notice.cursor || 0) > (prev.cursor || 0)) {
@@ -319,6 +319,9 @@ export function buildActionInboxItems(input: BuildActionInboxInput): ActionInbox
 
     const agent = agents[session.agent_id]
     const notice = notices.get(key)
+    // Only show "待验收" for genuine unread composer-initiated task_completed notices;
+    // never let a stale resolved approval_pending notice masquerade as a ready card.
+    if (!notice || notice.kind !== 'task_completed') continue
     const rows = sortedSessionMessages(messages[key])
     const lastAssistant = [...rows].reverse().find((m) => m.role === 'assistant' && m.kind === 'message' && m.text.trim())
     const summary = compactText(notice?.message || lastAssistant?.text) || '已完成本轮执行，点击验收结果'

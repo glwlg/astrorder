@@ -244,4 +244,44 @@ describe('buildActionInboxItems', () => {
       }),
     ).toEqual([])
   })
+
+  it('never renders a ready card for silent_in_app completions or stale resolved approval notices', () => {
+    const sDelegated = makeSession({ id: 's-del', title: 'Agent 委派子会话', status: 'idle' })
+    const sApproved = makeSession({ id: 's-ap-done', title: '已批准的委派会话', status: 'idle' })
+    const keyDel = scopeKey('agent-1', 's-del')
+    const keyAp = scopeKey('agent-1', 's-ap-done')
+
+    const silentNotice: EventNotification = {
+      key: 'n-silent',
+      agent_id: 'agent-1',
+      session_id: 's-del',
+      kind: 'task_completed',
+      title: '会话已完成',
+      message: 'Agent 委派子会话 · 会话已完成',
+      created_at: '2026-12-08T02:00:00Z',
+      cursor: 20,
+      silent_in_app: true,
+    }
+    const staleApprovalNotice: EventNotification = {
+      key: 'n-ap',
+      agent_id: 'agent-1',
+      session_id: 's-ap-done',
+      kind: 'approval_pending',
+      title: '操作等待审批',
+      message: '已批准的委派会话 · 操作等待审批',
+      created_at: '2026-12-08T01:55:00Z',
+      cursor: 19,
+    }
+
+    const items = buildActionInboxItems({
+      sessions: [sDelegated, sApproved],
+      agents: { 'agent-1': readyAgent },
+      approvals: {},
+      messages: {},
+      notifications: { 'n-silent': silentNotice, 'n-ap': staleApprovalNotice },
+      isUnread: (k) => k === keyDel || k === keyAp,
+    })
+
+    expect(items).toEqual([])
+  })
 })

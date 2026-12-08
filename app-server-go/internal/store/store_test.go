@@ -39,6 +39,7 @@ func TestOpenModesSchemaAndPragmas(t *testing.T) {
 		"foreign_keys": int64(1),
 		"busy_timeout": int64(30000),
 		"journal_mode": "wal",
+		"synchronous":  int64(1),
 	} {
 		got, queryErr := st.QueryRow(ctx, "PRAGMA "+pragma)
 		if queryErr != nil {
@@ -513,14 +514,14 @@ func assertCanonicalSchema(ctx context.Context, t *testing.T, st *Store) error {
 	}
 	wantIndices := []string{
 		"ix_agent_invocation_usage_created_at",
-		"ix_agents_connection_id", "ix_agents_source_id", "ix_backup_jobs_next_run_at", "ix_backup_versions_job_id", "ix_commands_agent_id", "ix_commands_session_id",
+		"ix_agents_connection_id", "ix_agents_source_id", "ix_backup_jobs_next_run_at", "ix_backup_versions_job_id", "ix_commands_action_scope", "ix_commands_agent_id", "ix_commands_scope_row", "ix_commands_session_id",
 		"ix_connection_history_connection_id", "ix_delegation_edges_parent", "ix_delegation_operations_caller",
 		"ix_events_agent_id", "ix_events_session_id", "ix_messages_agent_id",
 		"ix_messages_session_id", "ix_projects_agent_id", "ix_projects_connection_id", "ix_projects_source_id",
 		"ix_review_relay_runs_source_agent_id", "ix_review_relay_runs_source_session_id", "ix_session_checkpoints_session", "ix_session_schedules_due", "ix_session_schedules_session", "ix_session_worktrees_root", "ix_sessions_agent_id",
 		"ix_sessions_connection_id", "ix_sessions_handoff_from_agent_id", "ix_sessions_handoff_from_session_id",
 		"ix_sessions_project_id", "ix_sessions_source_id", "ix_sessions_source_session_id", "ix_tasks_agent_id",
-		"ix_tasks_session_id", "ix_token_metrics_agent_id", "ix_token_metrics_date", "ix_token_metrics_model",
+		"ix_tasks_scope_status_updated", "ix_tasks_session_id", "ix_tasks_status", "ix_token_metrics_agent_id", "ix_token_metrics_date", "ix_token_metrics_model",
 		"ix_token_metrics_session_id",
 	}
 	rows, err = st.QueryRows(ctx, "SELECT name FROM sqlite_master WHERE type='index' AND name NOT LIKE 'sqlite_%' AND sql IS NOT NULL ORDER BY name")

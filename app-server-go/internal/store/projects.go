@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"strings"
 )
 
 // ListProjects returns project projections newest-first.
@@ -89,4 +90,100 @@ func ProjectID(sourceID, projectID string) (string, error) {
 		return "", fmt.Errorf("sourceID and projectID are required")
 	}
 	return "project:" + sourceID + "\x00" + projectID, nil
+}
+
+func normalizeWorkspaceMatchKey(ws string) string {
+	norm := strings.TrimRight(strings.ReplaceAll(strings.TrimSpace(ws), "\\", "/"), "/")
+	if norm == "" && strings.HasPrefix(strings.TrimSpace(ws), "/") {
+		return "/"
+	}
+	if len(norm) >= 2 &&
+		((norm[0] >= 'a' && norm[0] <= 'z') || (norm[0] >= 'A' && norm[0] <= 'Z')) &&
+		norm[1] == ':' {
+		return strings.ToLower(norm)
+	}
+	return norm
+}
+
+func isLocalSourceID(sourceID string) bool {
+	s := strings.TrimSpace(sourceID)
+	if s == "" || s == "local" {
+		return true
+	}
+	if strings.HasPrefix(s, "local-") || strings.HasPrefix(s, "hermes-local-") {
+		return true
+	}
+	switch s {
+	case "codex", "hermes", "antigravity", "grok":
+		return true
+	}
+	return false
+}
+
+// NormalizeWorkspaceMatchKey normalizes a project/session workspace path for matching.
+func NormalizeWorkspaceMatchKey(ws string) string {
+	return normalizeWorkspaceMatchKey(ws)
+}
+
+// MachineScope resolves a canonical machine scope string ("local" or SSH connection ID).
+func MachineScope(connID, sourceID string) string {
+	c := strings.TrimSpace(connID)
+	if c != "" && c != "local" {
+		return c
+	}
+	if isLocalSourceID(sourceID) {
+		return "local"
+	}
+	return strings.TrimSpace(sourceID)
+}
+
+// SameMachineScope reports whether two (connection_id, source_id) pairs belong to the same machine.
+func SameMachineScope(sessionConnID, sessionSourceID, targetConnID, targetSourceID string) bool {
+	return MachineScope(sessionConnID, sessionSourceID) == MachineScope(targetConnID, targetSourceID)
+}
+
+func sameMachineScope(sessionConnID, sessionSourceID, targetConnID, targetSourceID string) bool {
+	return SameMachineScope(sessionConnID, sessionSourceID, targetConnID, targetSourceID)
+}
+
+// UpdateSessionsProjectName updates only the display project_name on sessions
+// belonging to the given project/workspace on the same machine, never altering
+// any session's actual filesystem workspace path.
+func (s *Store) UpdateSessionsProjectName(ctx context.Context, sourceID, connectionID, projectID, workspace, projectName string) (int, error) {
+	cleanName := strings.TrimSpace(projectName)
+	if cleanName == "" {
+		return 0, nil
+	}
+	normWS := normalizeWorkspaceMatchKey(workspace)
+	sessions, err := s.ListSessions(ctx, "")
+	if err != nil {
+		return 0, err
+	}
+	updated := 0
+	for _, row := range sessions {
+		sessID, _ := row["id"].(string)
+		agentID, _ := row["agent_id"].(string)
+		if sessID == "" || agentID == "" {
+			continue
+		}
+		sessSource, _ := row["source_id"].(string)
+		sessConn, _ := row["connection_id"].(string)
+		sessPID, _ := row["project_id"].(string)
+		sessWS, _ := row["workspace"].(string)
+
+		matched := false
+		if projectID != "" && projectID != "__no_project__" && sessPID == projectID && sameMachineScope(sessConn, sessSource, connectionID, sourceID) {
+			matched = true
+		} else if normWS != "" && normalizeWorkspaceMatchKey(sessWS) == normWS && sameMachineScope(sessConn, sessSource, connectionID, sourceID) {
+			matched = true
+		}
+		if !matched {
+			continue
+		}
+		if _, err := s.db.ExecContext(ctx, "UPDATE sessions SET project_name=? WHERE agent_id=? AND id=?", cleanName, agentID, sessID); err != nil {
+			return updated, err
+		}
+		updated++
+	}
+	return updated, nil
 }

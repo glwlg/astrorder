@@ -6,18 +6,22 @@ import {
   IconAlertTriangle,
   IconArrowBackUp,
   IconArrowRight,
+  IconBell,
   IconBolt,
   IconCalendarEvent,
   IconCheck,
   IconChecks,
   IconClock,
   IconCopy,
+  IconFileText,
   IconInbox,
+  IconLink,
   IconMessageForward,
   IconMessageQuestion,
   IconMicrophone,
   IconPencil,
   IconPlus,
+  IconRepeat,
   IconSearch,
   IconSend,
   IconShieldCheck,
@@ -29,6 +33,7 @@ import {
   api,
   type MeetingActionItem,
   type OfficeTodoItem,
+  type TodoFeedbackDecision,
 } from '../../api/client'
 import { AgentBrandIcon } from '../../components/AgentBrandIcon'
 import { ArtifactReviewCard } from '../../components/ArtifactReviewCard'
@@ -43,6 +48,9 @@ import type { Command, SessionSchedule, SessionScheduleInput } from '../../domai
 import { selectSessions, useAstrorderStore } from '../../state/store'
 import { useShallow } from 'zustand/react/shallow'
 import { useIsOfficeProfile } from '../office/appProfile'
+import { artifactViewerRegistry } from '../sidecar/registry'
+import { resolveArtifactFromPath } from '../sidecar/resolver'
+import { useSidecarStore } from '../sidecar/sidecarStore'
 import { formatWeekdayMask } from '../../hooks/useSessionSchedules'
 import { isDueTodayOrOverdue, isOverdue, useActionInbox } from './useActionInbox'
 import {
@@ -79,6 +87,77 @@ function priorityLabel(p?: string): string {
   if (p === 'high') return '高'
   if (p === 'low') return '低'
   return '中'
+}
+
+const WEEKDAY_LABEL_MAP: Record<string, string> = {
+  mon: '周一',
+  tue: '周二',
+  wed: '周三',
+  thu: '周四',
+  fri: '周五',
+  sat: '周六',
+  sun: '周日',
+}
+
+function formatTodoRecurrenceLabel(rec?: string): string {
+  const clean = (rec || '').trim().toLowerCase()
+  if (!clean) return ''
+  if (clean === 'daily') return '每天'
+  if (clean === 'weekdays') return '工作日'
+  if (clean === 'weekly') return '每周'
+  if (clean === 'monthly') return '每月'
+  if (clean.startsWith('weekly:')) {
+    const parts = clean
+      .slice('weekly:'.length)
+      .split(',')
+      .map((p) => WEEKDAY_LABEL_MAP[p.trim()] || p.trim())
+      .filter(Boolean)
+    return parts.length > 0 ? `每${parts.join('、')}` : clean
+  }
+  if (clean.startsWith('monthly:')) {
+    return `每月${clean.slice('monthly:'.length)}日`
+  }
+  return rec || ''
+}
+
+function formatTodoReminderLabel(reminderAt?: string, sentAt?: string): string {
+  if (!reminderAt) return ''
+  const d = new Date(reminderAt)
+  if (Number.isNaN(d.getTime())) return reminderAt
+  const mm = String(d.getMonth() + 1).padStart(2, '0')
+  const dd = String(d.getDate()).padStart(2, '0')
+  const hh = String(d.getHours()).padStart(2, '0')
+  const min = String(d.getMinutes()).padStart(2, '0')
+  return `${mm}-${dd} ${hh}:${min}${sentAt ? ' · 已提醒' : ''}`
+}
+
+function toDatetimeLocalValue(rfc3339?: string): string {
+  if (!rfc3339) return ''
+  const d = new Date(rfc3339)
+  if (Number.isNaN(d.getTime())) return ''
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
+function fromDatetimeLocalValue(localVal: string): string {
+  const trimmed = localVal.trim()
+  if (!trimmed) return ''
+  const d = new Date(trimmed)
+  if (Number.isNaN(d.getTime())) return ''
+  return d.toISOString()
+}
+
+function parseTodoSessionKey(raw?: string): { agentId: string; sessionId: string } | null {
+  const clean = (raw || '').trim()
+  const idx = clean.indexOf('::')
+  if (idx <= 0 || idx + 2 >= clean.length) return null
+  return { agentId: clean.slice(0, idx), sessionId: clean.slice(idx + 2) }
+}
+
+function todoSourceBasename(rawPath: string): string {
+  const norm = rawPath.trim().replaceAll('\\', '/').replace(/\/+$/, '')
+  const idx = norm.lastIndexOf('/')
+  return idx >= 0 ? norm.slice(idx + 1) || rawPath : norm
 }
 
 function formatScheduleCadence(s: SessionSchedule): string {
@@ -132,14 +211,25 @@ export function ActionInboxView({ compact = false, onOpenSession }: ActionInboxV
   // Inline edit state for personal todo & meeting action item
   const [editingTodoId, setEditingTodoId] = useState<string | null>(null)
   const [editTodoTitle, setEditTodoTitle] = useState('')
+  const [editTodoNote, setEditTodoNote] = useState('')
   const [editTodoPriority, setEditTodoPriority] = useState<'high' | 'medium' | 'low'>('medium')
   const [editTodoDue, setEditTodoDue] = useState('')
+  const [editTodoReminder, setEditTodoReminder] = useState('')
+  const [editTodoRecurrence, setEditTodoRecurrence] = useState('')
+
+  // One-click decision calibration state (shared across personal todos & meeting action items)
+  const [calibratingTodoId, setCalibratingTodoId] = useState<string | null>(null)
+  const [calibratingMtgId, setCalibratingMtgId] = useState<string | null>(null)
+  const [calibrationNote, setCalibrationNote] = useState('')
 
   const [editingMtgId, setEditingMtgId] = useState<string | null>(null)
   const [editMtgText, setEditMtgText] = useState('')
+  const [editMtgNote, setEditMtgNote] = useState('')
   const [editMtgOwner, setEditMtgOwner] = useState('')
   const [editMtgDue, setEditMtgDue] = useState('')
-  const [editMtgPriority, setEditMtgPriority] = useState('medium')
+  const [editMtgPriority, setEditMtgPriority] = useState<'high' | 'medium' | 'low'>('medium')
+  const [editMtgReminder, setEditMtgReminder] = useState('')
+  const [editMtgRecurrence, setEditMtgRecurrence] = useState('')
 
   // Dispatch-to-AI-chat session picker modal
   const [dispatchTask, setDispatchTask] = useState<{ title: string; prompt: string } | null>(null)
@@ -230,9 +320,14 @@ export function ActionInboxView({ compact = false, onOpenSession }: ActionInboxV
     if (filter !== 'all' && filter !== 'meeting' && filter !== 'today') return []
     return meetingActions.filter((a) => {
       if (filter === 'today' && !isDueTodayOrOverdue(a.due_date) && a.priority !== 'high') return false
-      return matchesSearchAndPriority(a.text, `${a.meeting_title || ''} ${a.owner || ''}`, a.priority)
+      const projLabel = a.project_key ? projectNameByKey.get(a.project_key) || a.project_key : ''
+      return matchesSearchAndPriority(
+        a.text,
+        `${a.note || ''} ${a.meeting_title || ''} ${a.owner || ''} ${projLabel}`,
+        a.priority,
+      )
     })
-  }, [filter, matchesSearchAndPriority, meetingActions])
+  }, [filter, matchesSearchAndPriority, meetingActions, projectNameByKey])
 
   const visibleAgentItems = useMemo(() => {
     if (filter !== 'all' && filter !== 'agent') return []
@@ -278,10 +373,15 @@ export function ActionInboxView({ compact = false, onOpenSession }: ActionInboxV
 
   const visibleDoneMeetings = useMemo(() => {
     if (filter !== 'done') return []
-    return doneMeetingActions.filter((a) =>
-      matchesSearchAndPriority(a.text, `${a.meeting_title || ''} ${a.owner || ''}`, a.priority),
-    )
-  }, [doneMeetingActions, filter, matchesSearchAndPriority])
+    return doneMeetingActions.filter((a) => {
+      const projLabel = a.project_key ? projectNameByKey.get(a.project_key) || a.project_key : ''
+      return matchesSearchAndPriority(
+        a.text,
+        `${a.note || ''} ${a.meeting_title || ''} ${a.owner || ''} ${projLabel}`,
+        a.priority,
+      )
+    })
+  }, [doneMeetingActions, filter, matchesSearchAndPriority, projectNameByKey])
 
   const workspaceOptions = useMemo(() => {
     const list: Array<{ key: string; workspace: string; name: string }> = []
@@ -341,14 +441,87 @@ export function ActionInboxView({ compact = false, onOpenSession }: ActionInboxV
     }
   }
 
+  const sessionByKey = useMemo(() => {
+    const map = new Map<string, (typeof sessions)[number]>()
+    for (const s of sessions) {
+      map.set(scopeKey(s.agent_id, s.id), s)
+    }
+    return map
+  }, [sessions])
+
+  const handleJumpTodoSession = useCallback(
+    (todo: Pick<OfficeTodoItem, 'linked_session_key'>) => {
+      const parsed = parseTodoSessionKey(todo.linked_session_key)
+      if (!parsed) return
+      onOpenSession(parsed.agentId, parsed.sessionId)
+    },
+    [onOpenSession],
+  )
+
+  const handleOpenTodoSource = useCallback(
+    (todo: Pick<OfficeTodoItem, 'linked_session_key' | 'source_path' | 'project_key'>) => {
+      const sourcePath = (todo.source_path || '').trim()
+      if (!sourcePath) return
+      const linked = parseTodoSessionKey(todo.linked_session_key)
+      let targetSession = linked ? sessionByKey.get(scopeKey(linked.agentId, linked.sessionId)) : undefined
+      if (!targetSession && todo.project_key) {
+        targetSession = reminderSessionOptions.find(
+          (s) => s.project_id === todo.project_key || s.project_name === todo.project_key,
+        )
+      }
+      if (!targetSession) {
+        targetSession = reminderSessionOptions[0]
+      }
+      const fileName = todoSourceBasename(sourcePath)
+      if (targetSession) {
+        onOpenSession(targetSession.agent_id, targetSession.id)
+        const target = targetSession
+        window.setTimeout(() => {
+          const artifact = resolveArtifactFromPath(sourcePath, target, { name: fileName })
+          const viewer = artifactViewerRegistry.findViewer(artifact)
+          useSidecarStore.getState().openArtifact(
+            { ...artifact, metadata: { ...artifact.metadata, preferRich: true } },
+            viewer?.id || 'monaco-viewer',
+          )
+        }, 160)
+      } else {
+        const artifact = resolveArtifactFromPath(sourcePath, { id: 'inbox', agent_id: 'local' } as never, {
+          name: fileName,
+        })
+        const viewer = artifactViewerRegistry.findViewer(artifact)
+        useSidecarStore.getState().openArtifact(
+          { ...artifact, metadata: { ...artifact.metadata, preferRich: true } },
+          viewer?.id || 'monaco-viewer',
+        )
+      }
+    },
+    [onOpenSession, reminderSessionOptions, sessionByKey],
+  )
+
+  const handleOpenMeetingMinutes = useCallback((meetingId?: string) => {
+    window.dispatchEvent(
+      new CustomEvent('astrorder:navigate', {
+        detail: {
+          to: meetingId ? `/meetings?id=${encodeURIComponent(meetingId)}` : '/meetings',
+        },
+      }),
+    )
+  }, [])
+
   const handleToggleTodo = async (todo: OfficeTodoItem) => {
     const key = `todo:${todo.id}`
     if (busyIds[key]) return
     setBusyIds((prev) => ({ ...prev, [key]: true }))
     const nextStatus = todo.status === 'done' ? 'open' : 'done'
     try {
-      await api.patchTodo(todo.id, { status: nextStatus })
+      const updated = await api.patchTodo(todo.id, { status: nextStatus })
       await queryClient.invalidateQueries({ queryKey: ['astrorder', 'office-todos'] })
+      if (nextStatus === 'done' && updated?.next_item) {
+        notifications.show({
+          color: 'teal',
+          message: `已完成，已自动生成下期循环待办${updated.next_item.due_date ? `（${updated.next_item.due_date}）` : ''}`,
+        })
+      }
     } catch (cause) {
       notifications.show({ color: 'red', message: cause instanceof Error ? cause.message : '更新待办失败' })
     } finally {
@@ -366,8 +539,11 @@ export function ActionInboxView({ compact = false, onOpenSession }: ActionInboxV
     try {
       await api.patchTodo(todo.id, {
         text: trimmed,
+        note: editTodoNote.trim(),
         priority: editTodoPriority,
         due_date: editTodoDue.trim(),
+        reminder_at: fromDatetimeLocalValue(editTodoReminder),
+        recurrence: editTodoRecurrence.trim(),
       })
       setEditingTodoId(null)
       await queryClient.invalidateQueries({ queryKey: ['astrorder', 'office-todos'] })
@@ -396,18 +572,67 @@ export function ActionInboxView({ compact = false, onOpenSession }: ActionInboxV
     }
   }
 
+  const formatTodoDecisionLabel = (decision?: string): string => {
+    switch (decision) {
+      case 'accepted':
+        return '已采纳执行'
+      case 'fix_in_execution':
+        return '已降级落地调'
+      case 'out_of_scope':
+        return '非我职责'
+      default:
+        return ''
+    }
+  }
+
+  const handleSubmitTodoFeedback = async (todo: OfficeTodoItem, decision: TodoFeedbackDecision) => {
+    const key = `todo-fb:${todo.id}`
+    if (busyIds[key]) return
+    setBusyIds((prev) => ({ ...prev, [key]: true }))
+    try {
+      const reason = calibrationNote.trim()
+      const res = await api.submitTodoFeedback(todo.id, {
+        decision,
+        reason: reason || undefined,
+      })
+      setCalibratingTodoId(null)
+      setCalibrationNote('')
+      await queryClient.invalidateQueries({ queryKey: ['astrorder', 'office-todos'] })
+      const label = res?.feedback?.decision_label || formatTodoDecisionLabel(decision)
+      const syncHint = res?.notified_session ? '（已静默同步给指挥中枢）' : ''
+      notifications.show({ color: 'teal', message: `已记录校准：${label}${syncHint}` })
+    } catch (cause) {
+      notifications.show({
+        color: 'red',
+        message: cause instanceof Error ? cause.message : '提交决策校准失败',
+      })
+    } finally {
+      setBusyIds((prev) => {
+        const next = { ...prev }
+        delete next[key]
+        return next
+      })
+    }
+  }
+
   const handleToggleMeetingAction = useCallback(
     async (action: MeetingActionItem, nextStatus: 'open' | 'done') => {
       const busyKey = `mtg:${action.id}`
       if (busyIds[busyKey]) return
       setBusyIds((prev) => ({ ...prev, [busyKey]: true }))
       try {
-        await api.patchMeetingActionItem({
+        const updated = await api.patchMeetingActionItem({
           meeting_id: action.meeting_id,
           item_id: action.id,
           status: nextStatus,
         })
         await queryClient.invalidateQueries({ queryKey: ['astrorder', 'meeting-action-items'] })
+        if (nextStatus === 'done' && updated?.next_item) {
+          notifications.show({
+            color: 'teal',
+            message: `已完成，已自动生成下期循环待办${updated.next_item.due_date ? `（${updated.next_item.due_date}）` : ''}`,
+          })
+        }
       } catch (cause) {
         notifications.show({
           color: 'red',
@@ -432,18 +657,72 @@ export function ActionInboxView({ compact = false, onOpenSession }: ActionInboxV
         meeting_id: act.meeting_id,
         item_id: act.id,
         text: trimmed,
+        note: editMtgNote.trim(),
         owner: editMtgOwner.trim(),
         due_date: editMtgDue.trim(),
-        priority:
-          editMtgPriority === 'high' || editMtgPriority === 'medium' || editMtgPriority === 'low'
-            ? editMtgPriority
-            : undefined,
+        priority: editMtgPriority,
+        reminder_at: fromDatetimeLocalValue(editMtgReminder),
+        recurrence: editMtgRecurrence.trim(),
       })
       setEditingMtgId(null)
       await queryClient.invalidateQueries({ queryKey: ['astrorder', 'meeting-action-items'] })
       notifications.show({ color: 'teal', message: '已更新会议行动项' })
     } catch (cause) {
       notifications.show({ color: 'red', message: cause instanceof Error ? cause.message : '更新失败' })
+    }
+  }
+
+  const handleDeleteMeetingAction = async (act: MeetingActionItem) => {
+    const key = `mtg-del:${act.id}`
+    if (busyIds[key]) return
+    setBusyIds((prev) => ({ ...prev, [key]: true }))
+    try {
+      await api.deleteMeetingActionItem(act.meeting_id, act.id)
+      await queryClient.invalidateQueries({ queryKey: ['astrorder', 'meeting-action-items'] })
+      notifications.show({ color: 'teal', message: '已删除会议行动项' })
+    } catch (cause) {
+      notifications.show({ color: 'red', message: cause instanceof Error ? cause.message : '删除行动项失败' })
+    } finally {
+      setBusyIds((prev) => {
+        const next = { ...prev }
+        delete next[key]
+        return next
+      })
+    }
+  }
+
+  const handleSubmitMeetingActionFeedback = async (
+    act: MeetingActionItem,
+    decision: TodoFeedbackDecision,
+  ) => {
+    const key = `mtg-fb:${act.id}`
+    if (busyIds[key]) return
+    setBusyIds((prev) => ({ ...prev, [key]: true }))
+    try {
+      const reason = calibrationNote.trim()
+      const res = await api.submitMeetingActionFeedback({
+        meeting_id: act.meeting_id,
+        item_id: act.id,
+        decision,
+        reason: reason || undefined,
+      })
+      setCalibratingMtgId(null)
+      setCalibrationNote('')
+      await queryClient.invalidateQueries({ queryKey: ['astrorder', 'meeting-action-items'] })
+      const label = res?.feedback?.decision_label || formatTodoDecisionLabel(decision)
+      const syncHint = res?.notified_session ? '（已静默同步给指挥中枢）' : ''
+      notifications.show({ color: 'teal', message: `已记录校准：${label}${syncHint}` })
+    } catch (cause) {
+      notifications.show({
+        color: 'red',
+        message: cause instanceof Error ? cause.message : '提交决策校准失败',
+      })
+    } finally {
+      setBusyIds((prev) => {
+        const next = { ...prev }
+        delete next[key]
+        return next
+      })
     }
   }
 
@@ -914,45 +1193,116 @@ export function ActionInboxView({ compact = false, onOpenSession }: ActionInboxV
             return (
               <article key={`todo-${todo.id}`} className="action-inbox-card is-todo">
                 {isEditing ? (
-                  <div className="action-inbox-inline-edit">
-                    <input
-                      type="text"
-                      className="action-inbox-add-input"
-                      aria-label="编辑待办标题"
-                      value={editTodoTitle}
-                      onChange={(e) => setEditTodoTitle(e.currentTarget.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          e.preventDefault()
-                          void handleSaveEditTodo(todo)
-                        } else if (e.key === 'Escape') {
-                          setEditingTodoId(null)
-                        }
-                      }}
-                      autoFocus
-                    />
-                    <select
-                      className="action-inbox-add-select"
-                      value={editTodoPriority}
-                      onChange={(e) => setEditTodoPriority(e.currentTarget.value as 'high' | 'medium' | 'low')}
-                    >
-                      <option value="high">高</option>
-                      <option value="medium">中</option>
-                      <option value="low">低</option>
-                    </select>
-                    <input
-                      type="date"
-                      className="action-inbox-add-date"
-                      value={editTodoDue}
-                      onChange={(e) => setEditTodoDue(e.currentTarget.value)}
-                    />
-                    <Button size="compact-xs" color="dark" onClick={() => void handleSaveEditTodo(todo)}>
-                      保存
-                    </Button>
-                    <Button size="compact-xs" variant="subtle" color="gray" onClick={() => setEditingTodoId(null)}>
-                      取消
-                    </Button>
-                  </div>
+                  <form
+                    className="action-inbox-todo-editor"
+                    onSubmit={(e) => {
+                      e.preventDefault()
+                      void handleSaveEditTodo(todo)
+                    }}
+                  >
+                    <div className="action-inbox-editor-field">
+                      <label className="action-inbox-editor-label" htmlFor={`todo-edit-title-${todo.id}`}>
+                        标题
+                      </label>
+                      <textarea
+                        id={`todo-edit-title-${todo.id}`}
+                        className="action-inbox-editor-title"
+                        aria-label="编辑待办标题"
+                        placeholder="输入待办标题…"
+                        rows={2}
+                        value={editTodoTitle}
+                        onChange={(e) => setEditTodoTitle(e.currentTarget.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && !e.shiftKey) {
+                            e.preventDefault()
+                            if (e.nativeEvent.isComposing || e.keyCode === 229) {
+                              return
+                            }
+                            void handleSaveEditTodo(todo)
+                          } else if (e.key === 'Escape') {
+                            setEditingTodoId(null)
+                          }
+                        }}
+                        autoFocus
+                      />
+                    </div>
+                    <div className="action-inbox-editor-field">
+                      <label className="action-inbox-editor-label" htmlFor={`todo-edit-note-${todo.id}`}>
+                        详情 / 备注
+                      </label>
+                      <textarea
+                        id={`todo-edit-note-${todo.id}`}
+                        className="action-inbox-editor-note"
+                        aria-label="编辑待办详情"
+                        placeholder="补充背景、关键结论、核对要点或备注（可选，Ctrl/Cmd + Enter 保存）…"
+                        rows={3}
+                        value={editTodoNote}
+                        onChange={(e) => setEditTodoNote(e.currentTarget.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+                            e.preventDefault()
+                            void handleSaveEditTodo(todo)
+                          } else if (e.key === 'Escape') {
+                            setEditingTodoId(null)
+                          }
+                        }}
+                      />
+                    </div>
+                    <div className="action-inbox-editor-footer">
+                      <div className="action-inbox-editor-controls">
+                        <select
+                          className="action-inbox-add-select"
+                          aria-label="编辑待办优先级"
+                          value={editTodoPriority}
+                          onChange={(e) => setEditTodoPriority(e.currentTarget.value as 'high' | 'medium' | 'low')}
+                        >
+                          <option value="high">高优先级</option>
+                          <option value="medium">中优先级</option>
+                          <option value="low">低优先级</option>
+                        </select>
+                        <input
+                          type="date"
+                          className="action-inbox-add-date"
+                          aria-label="编辑待办截止日期"
+                          title="截止日期"
+                          value={editTodoDue}
+                          onChange={(e) => setEditTodoDue(e.currentTarget.value)}
+                        />
+                        <input
+                          type="datetime-local"
+                          className="action-inbox-add-date"
+                          aria-label="编辑待办提醒时间"
+                          title="到期提醒时间"
+                          value={editTodoReminder}
+                          onChange={(e) => setEditTodoReminder(e.currentTarget.value)}
+                        />
+                        <select
+                          className="action-inbox-add-select"
+                          aria-label="编辑待办重复周期"
+                          value={editTodoRecurrence}
+                          onChange={(e) => setEditTodoRecurrence(e.currentTarget.value)}
+                        >
+                          <option value="">不重复</option>
+                          <option value="daily">每天</option>
+                          <option value="weekdays">工作日</option>
+                          <option value="weekly:mon">每周一</option>
+                          <option value="weekly:tue">每周二</option>
+                          <option value="weekly:wed">每周三</option>
+                          <option value="weekly:thu">每周四</option>
+                          <option value="weekly:fri">每周五</option>
+                          <option value="monthly">每月</option>
+                        </select>
+                      </div>
+                      <div className="action-inbox-editor-actions">
+                        <Button size="compact-xs" color="dark" type="submit" disabled={!editTodoTitle.trim()}>
+                          保存
+                        </Button>
+                        <Button size="compact-xs" variant="subtle" color="gray" type="button" onClick={() => setEditingTodoId(null)}>
+                          取消
+                        </Button>
+                      </div>
+                    </div>
+                  </form>
                 ) : (
                   <div className="action-inbox-todo-row">
                     <button
@@ -964,6 +1314,11 @@ export function ActionInboxView({ compact = false, onOpenSession }: ActionInboxV
                     />
                     <div className="action-inbox-todo-main">
                       <div className="action-inbox-todo-title">{todo.text}</div>
+                      {todo.note && (
+                        <div className="action-inbox-todo-note" title={todo.note}>
+                          {todo.note}
+                        </div>
+                      )}
                       <div className="action-inbox-todo-meta">
                         <span className={`action-inbox-prio-tag is-${todo.priority || 'medium'}`}>
                           {priorityLabel(todo.priority)}
@@ -974,26 +1329,95 @@ export function ActionInboxView({ compact = false, onOpenSession }: ActionInboxV
                             <span>{overdue ? `已逾期 ${todo.due_date}` : todo.due_date}</span>
                           </span>
                         )}
+                        {todo.recurrence && (
+                          <span className="action-inbox-recurrence-tag" title={`重复规则：${todo.recurrence}`}>
+                            <IconRepeat size={11} />
+                            <span>{formatTodoRecurrenceLabel(todo.recurrence)}</span>
+                          </span>
+                        )}
+                        {todo.reminder_at && (
+                          <span
+                            className={`action-inbox-reminder-tag${todo.reminder_sent_at ? ' is-sent' : ''}`}
+                            title={`提醒时间：${todo.reminder_at}`}
+                          >
+                            <IconBell size={11} />
+                            <span>{formatTodoReminderLabel(todo.reminder_at, todo.reminder_sent_at)}</span>
+                          </span>
+                        )}
                         {todo.project_key && (
                           <span className="action-inbox-project-tag">
                             {projectNameByKey.get(todo.project_key) || todo.project_key}
                           </span>
+                        )}
+                        {todo.last_decision && formatTodoDecisionLabel(todo.last_decision) && (
+                          <span
+                            className={`action-inbox-decision-tag is-${todo.last_decision}`}
+                            title={todo.last_decision_note || formatTodoDecisionLabel(todo.last_decision)}
+                          >
+                            {formatTodoDecisionLabel(todo.last_decision)}
+                          </span>
+                        )}
+                        {todo.linked_session_key && parseTodoSessionKey(todo.linked_session_key) && (
+                          <button
+                            type="button"
+                            className="action-inbox-link-chip"
+                            title={`跳转到关联会话：${todo.linked_session_key}`}
+                            onClick={() => handleJumpTodoSession(todo)}
+                          >
+                            <IconLink size={11} />
+                            <span>
+                              {sessionByKey.get(todo.linked_session_key)?.title || '跳转关联会话'}
+                            </span>
+                          </button>
+                        )}
+                        {todo.source_path && (
+                          <button
+                            type="button"
+                            className="action-inbox-link-chip"
+                            title={`预览关联文档：${todo.source_path}`}
+                            onClick={() => handleOpenTodoSource(todo)}
+                          >
+                            <IconFileText size={11} />
+                            <span>{todoSourceBasename(todo.source_path)}</span>
+                          </button>
                         )}
                       </div>
                     </div>
                     <div className="action-inbox-todo-ops">
                       <button
                         type="button"
+                        className={`action-inbox-icon-ghost${calibratingTodoId === todo.id ? ' is-active' : ''}`}
+                        title="决策校准反馈（采纳执行 / 降级落地调 / 非我职责）"
+                        aria-label={`决策校准 ${todo.text}`}
+                        onClick={() => {
+                          if (calibratingTodoId === todo.id) {
+                            setCalibratingTodoId(null)
+                            setCalibrationNote('')
+                          } else {
+                            setCalibratingMtgId(null)
+                            setCalibratingTodoId(todo.id)
+                            setCalibrationNote('')
+                          }
+                        }}
+                      >
+                        <IconShieldCheck size={14} />
+                      </button>
+                      <button
+                        type="button"
                         className="action-inbox-icon-ghost"
                         title="编辑"
                         aria-label={`编辑待办 ${todo.text}`}
                         onClick={() => {
+                          setEditingMtgId(null)
                           setEditingTodoId(todo.id)
                           setEditTodoTitle(todo.text)
+                          setEditTodoNote(todo.note || '')
                           setEditTodoPriority(
                             todo.priority === 'high' || todo.priority === 'low' ? todo.priority : 'medium',
                           )
                           setEditTodoDue(todo.due_date || '')
+                          setEditTodoReminder(toDatetimeLocalValue(todo.reminder_at))
+                          setEditTodoRecurrence(todo.recurrence || '')
                         }}
                       >
                         <IconPencil size={14} />
@@ -1025,142 +1449,382 @@ export function ActionInboxView({ compact = false, onOpenSession }: ActionInboxV
                     </div>
                   </div>
                 )}
+                {!isEditing && calibratingTodoId === todo.id && (
+                  <div className="action-inbox-calibration-tray" role="region" aria-label="决策校准反馈">
+                    <input
+                      type="text"
+                      className="action-inbox-calibration-input"
+                      placeholder="可选一句批注（如：该项属于落地调优 / 不在我职责范围）…"
+                      aria-label="校准批注"
+                      value={calibrationNote}
+                      onChange={(e) => setCalibrationNote(e.currentTarget.value)}
+                    />
+                    <div className="action-inbox-calibration-actions">
+                      <button
+                        type="button"
+                        className="action-inbox-calibration-btn is-accepted"
+                        disabled={Boolean(busyIds[`todo-fb:${todo.id}`])}
+                        onClick={() => void handleSubmitTodoFeedback(todo, 'accepted')}
+                      >
+                        采纳执行
+                      </button>
+                      <button
+                        type="button"
+                        className="action-inbox-calibration-btn is-downgrade"
+                        disabled={Boolean(busyIds[`todo-fb:${todo.id}`])}
+                        onClick={() => void handleSubmitTodoFeedback(todo, 'fix_in_execution')}
+                      >
+                        降级落地调
+                      </button>
+                      <button
+                        type="button"
+                        className="action-inbox-calibration-btn is-out-of-scope"
+                        disabled={Boolean(busyIds[`todo-fb:${todo.id}`])}
+                        onClick={() => void handleSubmitTodoFeedback(todo, 'out_of_scope')}
+                      >
+                        非我职责
+                      </button>
+                    </div>
+                  </div>
+                )}
               </article>
             )
           })}
 
-          {/* Open Meeting Action Items */}
+          {/* Open Meeting Action Items (aligned with Personal Todos) */}
           {visibleMeetingActions.map((act) => {
             const busy = Boolean(busyIds[`mtg:${act.id}`])
             const overdue = isOverdue(act.due_date)
             const isEditing = editingMtgId === act.id
             return (
-              <article key={`mtg-${act.id}`} className="action-inbox-card is-meeting">
-                <div className="action-inbox-card-head">
-                  <div className="action-inbox-card-meta">
-                    <span className="action-inbox-brand" aria-hidden="true">
-                      <IconMicrophone size={14} />
-                    </span>
-                    <strong className="action-inbox-card-title" title={act.meeting_title}>
-                      {act.meeting_title || '会议行动项'}
-                    </strong>
-                    <Badge size="xs" variant="light" color="gray">会议行动项</Badge>
-                    {act.priority === 'high' && <span className="action-inbox-prio-tag is-high">高</span>}
-                    {act.owner && <span className="action-inbox-project-tag">{act.owner}</span>}
-                    {act.due_date && (
-                      <span className={`action-inbox-due-tag${overdue ? ' is-overdue' : ''}`}>
-                        {overdue ? `已逾期 ${act.due_date}` : act.due_date}
-                      </span>
-                    )}
-                  </div>
-                  <div className="action-inbox-card-right">
+              <article key={`mtg-${act.id}`} className="action-inbox-card is-todo is-meeting">
+                {isEditing ? (
+                  <form
+                    className="action-inbox-todo-editor"
+                    onSubmit={(e) => {
+                      e.preventDefault()
+                      void handleSaveEditMeetingAction(act)
+                    }}
+                  >
+                    <div className="action-inbox-editor-field">
+                      <label className="action-inbox-editor-label" htmlFor={`mtg-edit-title-${act.id}`}>
+                        标题
+                      </label>
+                      <textarea
+                        id={`mtg-edit-title-${act.id}`}
+                        className="action-inbox-editor-title"
+                        aria-label="编辑会议行动项标题"
+                        placeholder="输入行动项标题…"
+                        rows={2}
+                        value={editMtgText}
+                        onChange={(e) => setEditMtgText(e.currentTarget.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && !e.shiftKey) {
+                            e.preventDefault()
+                            if (e.nativeEvent.isComposing || e.keyCode === 229) {
+                              return
+                            }
+                            void handleSaveEditMeetingAction(act)
+                          } else if (e.key === 'Escape') {
+                            setEditingMtgId(null)
+                          }
+                        }}
+                        autoFocus
+                      />
+                    </div>
+                    <div className="action-inbox-editor-field">
+                      <label className="action-inbox-editor-label" htmlFor={`mtg-edit-note-${act.id}`}>
+                        详情 / 备注
+                      </label>
+                      <textarea
+                        id={`mtg-edit-note-${act.id}`}
+                        className="action-inbox-editor-note"
+                        aria-label="编辑会议行动项详情"
+                        placeholder="补充背景、关键结论、核对要点或备注（可选，Ctrl/Cmd + Enter 保存）…"
+                        rows={3}
+                        value={editMtgNote}
+                        onChange={(e) => setEditMtgNote(e.currentTarget.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+                            e.preventDefault()
+                            void handleSaveEditMeetingAction(act)
+                          } else if (e.key === 'Escape') {
+                            setEditingMtgId(null)
+                          }
+                        }}
+                      />
+                    </div>
+                    <div className="action-inbox-editor-footer">
+                      <div className="action-inbox-editor-controls">
+                        <input
+                          type="text"
+                          className="action-inbox-add-select"
+                          style={{ width: 96 }}
+                          aria-label="编辑会议行动项负责人"
+                          placeholder="负责人"
+                          value={editMtgOwner}
+                          onChange={(e) => setEditMtgOwner(e.currentTarget.value)}
+                        />
+                        <select
+                          className="action-inbox-add-select"
+                          aria-label="编辑会议行动项优先级"
+                          value={editMtgPriority}
+                          onChange={(e) =>
+                            setEditMtgPriority(e.currentTarget.value as 'high' | 'medium' | 'low')
+                          }
+                        >
+                          <option value="high">高优先级</option>
+                          <option value="medium">中优先级</option>
+                          <option value="low">低优先级</option>
+                        </select>
+                        <input
+                          type="date"
+                          className="action-inbox-add-date"
+                          aria-label="编辑会议行动项截止日期"
+                          title="截止日期"
+                          value={editMtgDue}
+                          onChange={(e) => setEditMtgDue(e.currentTarget.value)}
+                        />
+                        <input
+                          type="datetime-local"
+                          className="action-inbox-add-date"
+                          aria-label="编辑会议行动项提醒时间"
+                          title="到期提醒时间"
+                          value={editMtgReminder}
+                          onChange={(e) => setEditMtgReminder(e.currentTarget.value)}
+                        />
+                        <select
+                          className="action-inbox-add-select"
+                          aria-label="编辑会议行动项重复周期"
+                          value={editMtgRecurrence}
+                          onChange={(e) => setEditMtgRecurrence(e.currentTarget.value)}
+                        >
+                          <option value="">不重复</option>
+                          <option value="daily">每天</option>
+                          <option value="weekdays">工作日</option>
+                          <option value="weekly:mon">每周一</option>
+                          <option value="weekly:tue">每周二</option>
+                          <option value="weekly:wed">每周三</option>
+                          <option value="weekly:thu">每周四</option>
+                          <option value="weekly:fri">每周五</option>
+                          <option value="monthly">每月</option>
+                        </select>
+                      </div>
+                      <div className="action-inbox-editor-actions">
+                        <Button size="compact-xs" color="dark" type="submit" disabled={!editMtgText.trim()}>
+                          保存
+                        </Button>
+                        <Button
+                          size="compact-xs"
+                          variant="subtle"
+                          color="gray"
+                          type="button"
+                          onClick={() => setEditingMtgId(null)}
+                        >
+                          取消
+                        </Button>
+                      </div>
+                    </div>
+                  </form>
+                ) : (
+                  <div className="action-inbox-todo-row">
                     <button
                       type="button"
-                      className="action-inbox-open-btn"
-                      onClick={() =>
-                        window.dispatchEvent(
-                          new CustomEvent('astrorder:navigate', {
-                            detail: {
-                              to: act.meeting_id
-                                ? `/meetings?id=${encodeURIComponent(act.meeting_id)}`
-                                : '/meetings',
-                            },
-                          }),
-                        )
-                      }
-                    >
-                      <span>查看纪要</span>
-                      <IconArrowRight size={13} aria-hidden="true" />
-                    </button>
-                  </div>
-                </div>
-
-                {isEditing ? (
-                  <div className="action-inbox-inline-edit">
-                    <input
-                      type="text"
-                      className="action-inbox-add-input"
-                      aria-label="编辑会议行动项内容"
-                      value={editMtgText}
-                      onChange={(e) => setEditMtgText(e.currentTarget.value)}
-                      autoFocus
+                      className="action-inbox-check-btn"
+                      aria-label={`完成会议行动项 ${act.text}`}
+                      disabled={busy}
+                      onClick={() => void handleToggleMeetingAction(act, 'done')}
                     />
-                    <input
-                      type="text"
-                      className="action-inbox-add-select"
-                      style={{ width: 84 }}
-                      placeholder="负责人"
-                      value={editMtgOwner}
-                      onChange={(e) => setEditMtgOwner(e.currentTarget.value)}
-                    />
-                    <input
-                      type="date"
-                      className="action-inbox-add-date"
-                      value={editMtgDue}
-                      onChange={(e) => setEditMtgDue(e.currentTarget.value)}
-                    />
-                    <select
-                      className="action-inbox-add-select"
-                      value={editMtgPriority}
-                      onChange={(e) => setEditMtgPriority(e.currentTarget.value)}
-                    >
-                      <option value="high">高</option>
-                      <option value="medium">中</option>
-                      <option value="low">低</option>
-                    </select>
-                    <Button size="compact-xs" color="dark" onClick={() => void handleSaveEditMeetingAction(act)}>
-                      保存
-                    </Button>
-                    <Button size="compact-xs" variant="subtle" color="gray" onClick={() => setEditingMtgId(null)}>
-                      取消
-                    </Button>
-                  </div>
-                ) : (
-                  <>
-                    <p className="action-inbox-summary">{act.text}</p>
-                    <div className="action-inbox-actions">
-                      <Button
-                        size="compact-xs"
-                        variant="subtle"
-                        color="gray"
-                        leftSection={<IconPencil size={12} />}
+                    <div className="action-inbox-todo-main">
+                      <div className="action-inbox-todo-title">{act.text}</div>
+                      {act.note && (
+                        <div className="action-inbox-todo-note" title={act.note}>
+                          {act.note}
+                        </div>
+                      )}
+                      <div className="action-inbox-todo-meta">
+                        <span className={`action-inbox-prio-tag is-${act.priority || 'medium'}`}>
+                          {priorityLabel(act.priority)}
+                        </span>
+                        {act.due_date && (
+                          <span className={`action-inbox-due-tag${overdue ? ' is-overdue' : ''}`}>
+                            <IconCalendarEvent size={11} />
+                            <span>{overdue ? `已逾期 ${act.due_date}` : act.due_date}</span>
+                          </span>
+                        )}
+                        {act.owner && (
+                          <span className="action-inbox-project-tag" title="负责人">
+                            {act.owner}
+                          </span>
+                        )}
+                        {act.recurrence && (
+                          <span className="action-inbox-recurrence-tag" title={`重复规则：${act.recurrence}`}>
+                            <IconRepeat size={11} />
+                            <span>{formatTodoRecurrenceLabel(act.recurrence)}</span>
+                          </span>
+                        )}
+                        {act.reminder_at && (
+                          <span
+                            className={`action-inbox-reminder-tag${act.reminder_sent_at ? ' is-sent' : ''}`}
+                            title={`提醒时间：${act.reminder_at}`}
+                          >
+                            <IconBell size={11} />
+                            <span>{formatTodoReminderLabel(act.reminder_at, act.reminder_sent_at)}</span>
+                          </span>
+                        )}
+                        {act.project_key && (
+                          <span className="action-inbox-project-tag">
+                            {projectNameByKey.get(act.project_key) || act.project_key}
+                          </span>
+                        )}
+                        {act.last_decision && formatTodoDecisionLabel(act.last_decision) && (
+                          <span
+                            className={`action-inbox-decision-tag is-${act.last_decision}`}
+                            title={act.last_decision_note || formatTodoDecisionLabel(act.last_decision)}
+                          >
+                            {formatTodoDecisionLabel(act.last_decision)}
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          className="action-inbox-meeting-chip"
+                          title={`查看会议纪要：${act.meeting_title || '会议纪要'}`}
+                          onClick={() => handleOpenMeetingMinutes(act.meeting_id)}
+                        >
+                          <IconMicrophone size={11} />
+                          <span>{act.meeting_title || '会议纪要'}</span>
+                        </button>
+                        {act.linked_session_key && parseTodoSessionKey(act.linked_session_key) && (
+                          <button
+                            type="button"
+                            className="action-inbox-link-chip"
+                            title={`跳转到关联会话：${act.linked_session_key}`}
+                            onClick={() => handleJumpTodoSession(act)}
+                          >
+                            <IconLink size={11} />
+                            <span>
+                              {sessionByKey.get(act.linked_session_key)?.title || '跳转关联会话'}
+                            </span>
+                          </button>
+                        )}
+                        {act.source_path && (
+                          <button
+                            type="button"
+                            className="action-inbox-link-chip"
+                            title={`预览关联文档：${act.source_path}`}
+                            onClick={() => handleOpenTodoSource(act)}
+                          >
+                            <IconFileText size={11} />
+                            <span>{todoSourceBasename(act.source_path)}</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    <div className="action-inbox-todo-ops">
+                      <button
+                        type="button"
+                        className={`action-inbox-icon-ghost${calibratingMtgId === act.id ? ' is-active' : ''}`}
+                        title="决策校准反馈（采纳执行 / 降级落地调 / 非我职责）"
+                        aria-label={`决策校准 ${act.text}`}
                         onClick={() => {
-                          setEditingMtgId(act.id)
-                          setEditMtgText(act.text)
-                          setEditMtgOwner(act.owner || '')
-                          setEditMtgDue(act.due_date || '')
-                          setEditMtgPriority(act.priority || 'medium')
+                          if (calibratingMtgId === act.id) {
+                            setCalibratingMtgId(null)
+                            setCalibrationNote('')
+                          } else {
+                            setCalibratingTodoId(null)
+                            setCalibratingMtgId(act.id)
+                            setCalibrationNote('')
+                          }
                         }}
                       >
-                        编辑
-                      </Button>
-                      <Button
-                        size="compact-xs"
-                        variant="subtle"
-                        color="gray"
-                        leftSection={<IconMessageForward size={12} />}
+                        <IconShieldCheck size={14} />
+                      </button>
+                      <button
+                        type="button"
+                        className="action-inbox-icon-ghost"
+                        title="编辑"
+                        aria-label={`编辑会议行动项 ${act.text}`}
+                        onClick={() => {
+                          setEditingTodoId(null)
+                          setEditingMtgId(act.id)
+                          setEditMtgText(act.text)
+                          setEditMtgNote(act.note || '')
+                          setEditMtgOwner(act.owner || '')
+                          setEditMtgDue(act.due_date || '')
+                          setEditMtgPriority(
+                            act.priority === 'high' || act.priority === 'low' ? act.priority : 'medium',
+                          )
+                          setEditMtgReminder(toDatetimeLocalValue(act.reminder_at))
+                          setEditMtgRecurrence(act.recurrence || '')
+                        }}
+                      >
+                        <IconPencil size={14} />
+                      </button>
+                      <button
+                        type="button"
+                        className="action-inbox-icon-ghost"
+                        title="交由 AI 助手协助处理"
+                        aria-label={`交由 AI 处理 ${act.text}`}
                         onClick={() => {
                           setDispatchSearch('')
                           setDispatchTask({
                             title: act.text,
-                            prompt: `请协助跟进会议《${act.meeting_title || '会议纪要'}》的行动项：${act.text}${act.owner ? `（负责人：${act.owner}）` : ''}${act.due_date ? `（截止：${act.due_date}）` : ''}`,
+                            prompt: `请协助跟进会议《${act.meeting_title || '会议纪要'}》的行动项：${act.text}${act.note ? `\n补充详情：${act.note}` : ''}${act.owner ? `（负责人：${act.owner}）` : ''}${act.due_date ? `（截止：${act.due_date}）` : ''}`,
                           })
                         }}
                       >
-                        交由 AI 协助
-                      </Button>
-                      <Button
-                        size="xs"
-                        color="dark"
-                        variant="light"
-                        loading={busy}
-                        leftSection={<IconCheck size={14} />}
-                        onClick={() => void handleToggleMeetingAction(act, 'done')}
+                        <IconMessageForward size={14} />
+                      </button>
+                      <button
+                        type="button"
+                        className="action-inbox-icon-ghost is-danger"
+                        title="删除"
+                        aria-label={`删除会议行动项 ${act.text}`}
+                        disabled={Boolean(busyIds[`mtg-del:${act.id}`])}
+                        onClick={() => void handleDeleteMeetingAction(act)}
                       >
-                        标为完成
-                      </Button>
+                        <IconTrash size={14} />
+                      </button>
                     </div>
-                  </>
+                  </div>
+                )}
+                {!isEditing && calibratingMtgId === act.id && (
+                  <div className="action-inbox-calibration-tray" role="region" aria-label="决策校准反馈">
+                    <input
+                      type="text"
+                      className="action-inbox-calibration-input"
+                      placeholder="可选一句批注（如：该项属于落地调优 / 不在我职责范围）…"
+                      aria-label="校准批注"
+                      value={calibrationNote}
+                      onChange={(e) => setCalibrationNote(e.currentTarget.value)}
+                    />
+                    <div className="action-inbox-calibration-actions">
+                      <button
+                        type="button"
+                        className="action-inbox-calibration-btn is-accepted"
+                        disabled={Boolean(busyIds[`mtg-fb:${act.id}`])}
+                        onClick={() => void handleSubmitMeetingActionFeedback(act, 'accepted')}
+                      >
+                        采纳执行
+                      </button>
+                      <button
+                        type="button"
+                        className="action-inbox-calibration-btn is-downgrade"
+                        disabled={Boolean(busyIds[`mtg-fb:${act.id}`])}
+                        onClick={() => void handleSubmitMeetingActionFeedback(act, 'fix_in_execution')}
+                      >
+                        降级落地调
+                      </button>
+                      <button
+                        type="button"
+                        className="action-inbox-calibration-btn is-out-of-scope"
+                        disabled={Boolean(busyIds[`mtg-fb:${act.id}`])}
+                        onClick={() => void handleSubmitMeetingActionFeedback(act, 'out_of_scope')}
+                      >
+                        非我职责
+                      </button>
+                    </div>
+                  </div>
                 )}
               </article>
             )
@@ -1343,10 +2007,37 @@ export function ActionInboxView({ compact = false, onOpenSession }: ActionInboxV
                   <div className="action-inbox-todo-title is-done">{todo.text}</div>
                   <div className="action-inbox-todo-meta">
                     <span className="action-inbox-project-tag">个人待办</span>
+                    {todo.recurrence && (
+                      <span className="action-inbox-recurrence-tag">
+                        <IconRepeat size={11} />
+                        <span>{formatTodoRecurrenceLabel(todo.recurrence)}</span>
+                      </span>
+                    )}
                     {todo.project_key && (
                       <span className="action-inbox-project-tag">
                         {projectNameByKey.get(todo.project_key) || todo.project_key}
                       </span>
+                    )}
+                    {todo.linked_session_key && parseTodoSessionKey(todo.linked_session_key) && (
+                      <button
+                        type="button"
+                        className="action-inbox-link-chip"
+                        onClick={() => handleJumpTodoSession(todo)}
+                      >
+                        <IconLink size={11} />
+                        <span>{sessionByKey.get(todo.linked_session_key)?.title || '跳转关联会话'}</span>
+                      </button>
+                    )}
+                    {todo.source_path && (
+                      <button
+                        type="button"
+                        className="action-inbox-link-chip"
+                        title={todo.source_path}
+                        onClick={() => handleOpenTodoSource(todo)}
+                      >
+                        <IconFileText size={11} />
+                        <span>{todoSourceBasename(todo.source_path)}</span>
+                      </button>
                     )}
                   </div>
                 </div>
@@ -1374,7 +2065,7 @@ export function ActionInboxView({ compact = false, onOpenSession }: ActionInboxV
           ))}
 
           {visibleDoneMeetings.map((act) => (
-            <article key={`done-mtg-${act.id}`} className="action-inbox-card is-done-item">
+            <article key={`done-mtg-${act.id}`} className="action-inbox-card is-done-item is-meeting">
               <div className="action-inbox-todo-row">
                 <button
                   type="button"
@@ -1386,20 +2077,81 @@ export function ActionInboxView({ compact = false, onOpenSession }: ActionInboxV
                 </button>
                 <div className="action-inbox-todo-main">
                   <div className="action-inbox-todo-title is-done">{act.text}</div>
+                  {act.note && (
+                    <div className="action-inbox-todo-note" title={act.note}>
+                      {act.note}
+                    </div>
+                  )}
                   <div className="action-inbox-todo-meta">
-                    <span className="action-inbox-project-tag">会议 · {act.meeting_title || '未命名'}</span>
+                    <button
+                      type="button"
+                      className="action-inbox-meeting-chip"
+                      title={`查看会议纪要：${act.meeting_title || '会议纪要'}`}
+                      onClick={() => handleOpenMeetingMinutes(act.meeting_id)}
+                    >
+                      <IconMicrophone size={11} />
+                      <span>{act.meeting_title || '会议纪要'}</span>
+                    </button>
                     {act.owner && <span className="action-inbox-project-tag">{act.owner}</span>}
+                    {act.recurrence && (
+                      <span className="action-inbox-recurrence-tag">
+                        <IconRepeat size={11} />
+                        <span>{formatTodoRecurrenceLabel(act.recurrence)}</span>
+                      </span>
+                    )}
+                    {act.project_key && (
+                      <span className="action-inbox-project-tag">
+                        {projectNameByKey.get(act.project_key) || act.project_key}
+                      </span>
+                    )}
+                    {act.last_decision && formatTodoDecisionLabel(act.last_decision) && (
+                      <span className={`action-inbox-decision-tag is-${act.last_decision}`}>
+                        {formatTodoDecisionLabel(act.last_decision)}
+                      </span>
+                    )}
+                    {act.linked_session_key && parseTodoSessionKey(act.linked_session_key) && (
+                      <button
+                        type="button"
+                        className="action-inbox-link-chip"
+                        onClick={() => handleJumpTodoSession(act)}
+                      >
+                        <IconLink size={11} />
+                        <span>{sessionByKey.get(act.linked_session_key)?.title || '跳转关联会话'}</span>
+                      </button>
+                    )}
+                    {act.source_path && (
+                      <button
+                        type="button"
+                        className="action-inbox-link-chip"
+                        title={act.source_path}
+                        onClick={() => handleOpenTodoSource(act)}
+                      >
+                        <IconFileText size={11} />
+                        <span>{todoSourceBasename(act.source_path)}</span>
+                      </button>
+                    )}
                   </div>
                 </div>
-                <Button
-                  size="compact-xs"
-                  variant="subtle"
-                  color="gray"
-                  leftSection={<IconArrowBackUp size={12} />}
-                  onClick={() => void handleToggleMeetingAction(act, 'open')}
-                >
-                  恢复未完成
-                </Button>
+                <div className="action-inbox-todo-ops">
+                  <Button
+                    size="compact-xs"
+                    variant="subtle"
+                    color="gray"
+                    leftSection={<IconArrowBackUp size={12} />}
+                    onClick={() => void handleToggleMeetingAction(act, 'open')}
+                  >
+                    恢复未完成
+                  </Button>
+                  <button
+                    type="button"
+                    className="action-inbox-icon-ghost is-danger"
+                    aria-label={`删除已完成会议行动项 ${act.text}`}
+                    disabled={Boolean(busyIds[`mtg-del:${act.id}`])}
+                    onClick={() => void handleDeleteMeetingAction(act)}
+                  >
+                    <IconTrash size={14} />
+                  </button>
+                </div>
               </div>
             </article>
           ))}

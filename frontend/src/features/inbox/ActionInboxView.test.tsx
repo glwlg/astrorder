@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from '../../api/client'
 import { useAstrorderStore } from '../../state/store'
 import { ActionInboxView } from './ActionInboxView'
+import { ActionInboxPage } from './ActionInboxPage'
+import { MemoryRouter } from 'react-router-dom'
 
 describe('ActionInboxView', () => {
   beforeEach(() => {
@@ -457,5 +459,327 @@ describe('ActionInboxView', () => {
         }),
       )
     })
+  })
+
+  it('renders linked session jump, source doc preview chip, reminder and recurrence badges on enhanced todos', async () => {
+    const onOpenSession = vi.fn()
+    vi.spyOn(api, 'listAllSchedules').mockResolvedValue({ items: [] })
+    vi.spyOn(api, 'listTodos').mockResolvedValue({
+      items: [
+        {
+          id: 'todo_enh_1',
+          text: '复核方案审查结论并归档',
+          status: 'open',
+          priority: 'high',
+          due_date: '2026-12-11',
+          project_key: 'k8s',
+          note: '重点核对限流与熔断参数',
+          linked_session_key: 'agent-1::s-review',
+          source_path: '/workspace/k8s/gateway-plan.md',
+          reminder_at: '2026-12-11T09:30:00+08:00',
+          recurrence: 'weekly:fri',
+        },
+      ],
+      open_count: 1,
+    })
+
+    useAstrorderStore.getState().hydrateBootstrap({
+      protocol_version: 1,
+      cursor: 1,
+      agents: [{
+        id: 'agent-1',
+        kind: 'codex',
+        name: 'Codex',
+        status: 'ready',
+        capabilities: ['chat'],
+        limitation: null,
+      }],
+      sessions: [
+        { id: 's-review', agent_id: 'agent-1', title: '网关方案只读审查', workspace: '/workspace/k8s', project_name: 'k8s', status: 'idle', updated_at: '2026-12-07T09:00:00Z' },
+      ],
+    })
+
+    render(
+      <MantineProvider>
+        <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+          <ActionInboxView onOpenSession={onOpenSession} />
+        </QueryClientProvider>
+      </MantineProvider>,
+    )
+
+    expect(await screen.findByText('复核方案审查结论并归档')).toBeInTheDocument()
+    expect(screen.getByText('重点核对限流与熔断参数')).toBeInTheDocument()
+    expect(screen.getByText('每周五')).toBeInTheDocument()
+
+    const sessionJumpBtn = screen.getByRole('button', { name: '网关方案只读审查' })
+    fireEvent.click(sessionJumpBtn)
+    expect(onOpenSession).toHaveBeenCalledWith('agent-1', 's-review')
+
+    const docBtn = screen.getByRole('button', { name: 'gateway-plan.md' })
+    fireEvent.click(docBtn)
+    expect(onOpenSession).toHaveBeenCalledTimes(2)
+  })
+
+  it('submits one-click decision calibration feedback with optional note from Action Inbox todo card', async () => {
+    vi.spyOn(api, 'listAllSchedules').mockResolvedValue({ items: [] })
+    vi.spyOn(api, 'listTodos').mockResolvedValue({
+      items: [
+        {
+          id: 'todo_cal_1',
+          text: '评估网关熔断阈值细化参数',
+          status: 'open',
+          priority: 'high',
+          project_key: '可信空间',
+        },
+      ],
+      open_count: 1,
+    })
+    const submitFeedback = vi.spyOn(api, 'submitTodoFeedback').mockResolvedValue({
+      ok: true,
+      feedback: {
+        id: 'tfb_1',
+        todo_id: 'todo_cal_1',
+        todo_text: '评估网关熔断阈值细化参数',
+        decision: 'fix_in_execution',
+        decision_label: '降级落地调',
+        reason: '留到落地联调阶段处理',
+        notified_session: 'agent-1::hub-1',
+        created_at: '2026-12-07T08:00:00Z',
+      },
+      item: {
+        id: 'todo_cal_1',
+        text: '评估网关熔断阈值细化参数',
+        status: 'open',
+        priority: 'low',
+        project_key: '可信空间',
+        last_decision: 'fix_in_execution',
+        last_decision_note: '留到落地联调阶段处理',
+      },
+      notified_session: 'agent-1::hub-1',
+    })
+
+    render(
+      <MantineProvider>
+        <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+          <ActionInboxView onOpenSession={vi.fn()} />
+        </QueryClientProvider>
+      </MantineProvider>,
+    )
+
+    expect(await screen.findByText('评估网关熔断阈值细化参数')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '决策校准 评估网关熔断阈值细化参数' }))
+    const noteInput = screen.getByLabelText('校准批注')
+    fireEvent.change(noteInput, { target: { value: '留到落地联调阶段处理' } })
+    fireEvent.click(screen.getByRole('button', { name: '降级落地调' }))
+
+    await waitFor(() => {
+      expect(submitFeedback).toHaveBeenCalledWith('todo_cal_1', {
+        decision: 'fix_in_execution',
+        reason: '留到落地联调阶段处理',
+      })
+    })
+  })
+
+  it('mounts ActionInboxPage with route-page scroll container and edits both todo title and details cleanly (IME-safe)', async () => {
+    vi.spyOn(api, 'listAllSchedules').mockResolvedValue({ items: [] })
+    vi.spyOn(api, 'listTodos').mockResolvedValue({
+      items: [
+        {
+          id: 'todo_edit_1',
+          text: '[可信空间] 核实强依赖无锡城市可信空间的政策依据',
+          note: '12.07与万亚磊确认原始口径',
+          status: 'open',
+          priority: 'high',
+          due_date: '2026-12-08',
+        },
+      ],
+      open_count: 1,
+    })
+    const patchTodo = vi.spyOn(api, 'patchTodo').mockResolvedValue({
+      id: 'todo_edit_1',
+      text: '[可信空间] 核实强依赖政策依据与断联降级机制',
+      note: '已补充下午周会预警要点',
+      status: 'open',
+      priority: 'high',
+      due_date: '2026-12-08',
+    })
+
+    const { container } = render(
+      <MantineProvider>
+        <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+          <MemoryRouter>
+            <ActionInboxPage />
+          </MemoryRouter>
+        </QueryClientProvider>
+      </MantineProvider>,
+    )
+
+    expect(container.querySelector('.route-page.action-inbox-page')).toBeInTheDocument()
+    expect(await screen.findByText('[可信空间] 核实强依赖无锡城市可信空间的政策依据')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '编辑待办 [可信空间] 核实强依赖无锡城市可信空间的政策依据' }))
+
+    const titleField = screen.getByLabelText('编辑待办标题') as HTMLTextAreaElement
+    const noteField = screen.getByLabelText('编辑待办详情') as HTMLTextAreaElement
+    expect(titleField.value).toBe('[可信空间] 核实强依赖无锡城市可信空间的政策依据')
+    expect(noteField.value).toBe('12.07与万亚磊确认原始口径')
+
+    // IME-confirming Enter (keyCode 229) must NOT submit prematurely
+    fireEvent.keyDown(titleField, { key: 'Enter', keyCode: 229 })
+    expect(patchTodo).not.toHaveBeenCalled()
+
+    fireEvent.change(titleField, { target: { value: '[可信空间] 核实强依赖政策依据与断联降级机制' } })
+    fireEvent.change(noteField, { target: { value: '已补充下午周会预警要点' } })
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+
+    await waitFor(() => {
+      expect(patchTodo).toHaveBeenCalledWith(
+        'todo_edit_1',
+        expect.objectContaining({
+          text: '[可信空间] 核实强依赖政策依据与断联降级机制',
+          note: '已补充下午周会预警要点',
+          priority: 'high',
+          due_date: '2026-12-08',
+        }),
+      )
+    })
+  })
+
+  it('aligns meeting action items with personal todos (unified layout, note/recurrence edit, calibration, delete, meeting chip)', async () => {
+    vi.spyOn(api, 'listAllSchedules').mockResolvedValue({ items: [] })
+    vi.spyOn(api, 'listTodos').mockResolvedValue({ items: [], open_count: 0 })
+    vi.spyOn(api, 'listMeetingActionItems').mockResolvedValue({
+      items: [
+        {
+          id: 'act_align_1',
+          meeting_id: 'mtg_align_1',
+          meeting_title: '合同技术条款审核职责与流程对齐',
+          text: '与天涯沟通项目实施中的技术关注点',
+          note: '重点关注验收环节接口边界',
+          owner: '郭路伟',
+          due_date: '2026-12-10',
+          priority: 'high',
+          status: 'open',
+          recurrence: 'weekly:fri',
+          project_key: '可信空间',
+        },
+      ],
+      open_count: 1,
+    })
+
+    const patchMtg = vi.spyOn(api, 'patchMeetingActionItem').mockResolvedValue({
+      id: 'act_align_1',
+      meeting_id: 'mtg_align_1',
+      meeting_title: '合同技术条款审核职责与流程对齐',
+      text: '与天涯对齐实施关注点与验收清单',
+      note: '补充安全合规条款核对',
+      owner: '郭路伟',
+      due_date: '2026-12-10',
+      priority: 'high',
+      status: 'open',
+      recurrence: 'weekdays',
+    })
+    const fbMtg = vi.spyOn(api, 'submitMeetingActionFeedback').mockResolvedValue({
+      ok: true,
+      feedback: {
+        id: 'tfb_mtg_1',
+        todo_id: 'act_align_1',
+        todo_text: '与天涯沟通项目实施中的技术关注点',
+        decision: 'fix_in_execution',
+        decision_label: '降级落地调',
+        reason: '验收前落地跟进即可',
+        notified_session: 'agent-1::hub-1',
+        created_at: '2026-12-07T08:00:00Z',
+      },
+      item: {
+        id: 'act_align_1',
+        meeting_id: 'mtg_align_1',
+        meeting_title: '合同技术条款审核职责与流程对齐',
+        text: '与天涯沟通项目实施中的技术关注点',
+        status: 'open',
+        priority: 'low',
+        last_decision: 'fix_in_execution',
+      },
+      notified_session: 'agent-1::hub-1',
+    })
+    const delMtg = vi.spyOn(api, 'deleteMeetingActionItem').mockResolvedValue({
+      ok: true,
+      item_id: 'act_align_1',
+    })
+
+    const navEvents: string[] = []
+    const onNav = (e: Event) => {
+      navEvents.push((e as CustomEvent<{ to: string }>).detail.to)
+    }
+    window.addEventListener('astrorder:navigate', onNav)
+
+    try {
+      render(
+        <MantineProvider>
+          <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+            <ActionInboxView onOpenSession={vi.fn()} />
+          </QueryClientProvider>
+        </MantineProvider>,
+      )
+
+      expect(await screen.findByText('与天涯沟通项目实施中的技术关注点')).toBeInTheDocument()
+      expect(screen.getByText('重点关注验收环节接口边界')).toBeInTheDocument()
+      expect(screen.getByText('每周五')).toBeInTheDocument()
+
+      // Clicking the compact meeting-minutes chip navigates directly to the source meeting
+      fireEvent.click(screen.getByRole('button', { name: '合同技术条款审核职责与流程对齐' }))
+      expect(navEvents).toEqual(['/meetings?id=mtg_align_1'])
+
+      // Spacious stacked editor with title + note + recurrence + IME safety
+      fireEvent.click(screen.getByRole('button', { name: '编辑会议行动项 与天涯沟通项目实施中的技术关注点' }))
+      const titleField = screen.getByLabelText('编辑会议行动项标题') as HTMLTextAreaElement
+      const noteField = screen.getByLabelText('编辑会议行动项详情') as HTMLTextAreaElement
+      expect(titleField.value).toBe('与天涯沟通项目实施中的技术关注点')
+      expect(noteField.value).toBe('重点关注验收环节接口边界')
+
+      fireEvent.keyDown(titleField, { key: 'Enter', keyCode: 229 })
+      expect(patchMtg).not.toHaveBeenCalled()
+
+      fireEvent.change(titleField, { target: { value: '与天涯对齐实施关注点与验收清单' } })
+      fireEvent.change(noteField, { target: { value: '补充安全合规条款核对' } })
+      fireEvent.change(screen.getByLabelText('编辑会议行动项重复周期'), { target: { value: 'weekdays' } })
+      fireEvent.click(screen.getByRole('button', { name: '保存' }))
+
+      await waitFor(() => {
+        expect(patchMtg).toHaveBeenCalledWith(
+          expect.objectContaining({
+            meeting_id: 'mtg_align_1',
+            item_id: 'act_align_1',
+            text: '与天涯对齐实施关注点与验收清单',
+            note: '补充安全合规条款核对',
+            owner: '郭路伟',
+            due_date: '2026-12-10',
+            priority: 'high',
+            recurrence: 'weekdays',
+          }),
+        )
+      })
+
+      // One-click decision calibration on meeting action item
+      fireEvent.click(screen.getByRole('button', { name: '决策校准 与天涯沟通项目实施中的技术关注点' }))
+      fireEvent.change(screen.getByLabelText('校准批注'), { target: { value: '验收前落地跟进即可' } })
+      fireEvent.click(screen.getByRole('button', { name: '降级落地调' }))
+      await waitFor(() => {
+        expect(fbMtg).toHaveBeenCalledWith({
+          meeting_id: 'mtg_align_1',
+          item_id: 'act_align_1',
+          decision: 'fix_in_execution',
+          reason: '验收前落地跟进即可',
+        })
+      })
+
+      // Delete meeting action item
+      fireEvent.click(screen.getByRole('button', { name: '删除会议行动项 与天涯沟通项目实施中的技术关注点' }))
+      await waitFor(() => {
+        expect(delMtg).toHaveBeenCalledWith('mtg_align_1', 'act_align_1')
+      })
+    } finally {
+      window.removeEventListener('astrorder:navigate', onNav)
+    }
   })
 })
