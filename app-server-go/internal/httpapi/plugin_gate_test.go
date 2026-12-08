@@ -175,6 +175,7 @@ func TestHTTPAPIBuiltinPluginGatingSettingsToggleAndExtensionChangedEvent(t *tes
 		pluginID string
 		path     string
 	}{
+		{PluginNoosphere, "/api/v1/noosphere/overview"},
 		{PluginLearningRadar, "/api/v1/learning/overview"},
 		{PluginBackups, "/api/v1/backups/targets"},
 		{PluginDigest, "/api/v1/digest/history"},
@@ -185,7 +186,32 @@ func TestHTTPAPIBuiltinPluginGatingSettingsToggleAndExtensionChangedEvent(t *tes
 		{PluginIntegrations, "/api/v1/integrations"},
 	}
 
-	// 1. All 8 routes work by default.
+	// 0. Opt-in heavy plugin workspace-noosphere-avatar MUST be disabled by default (403)!
+	defaultAvatarRec := call(http.MethodGet, "/api/v1/concierge/state", "")
+	if defaultAvatarRec.Code != http.StatusForbidden {
+		t.Fatalf("expected %s disabled by default (403), got %d %s", PluginNoosphereAvatar, defaultAvatarRec.Code, defaultAvatarRec.Body.String())
+	}
+	var avatarErrBody map[string]any
+	if err := json.Unmarshal(defaultAvatarRec.Body.Bytes(), &avatarErrBody); err != nil {
+		t.Fatalf("decode default avatar 403: %v", err)
+	}
+	if avatarErrBody["detail"] != "插件已停用" || avatarErrBody["plugin_id"] != PluginNoosphereAvatar {
+		t.Fatalf("unexpected default avatar 403 body: %+v", avatarErrBody)
+	}
+
+	// Enabling workspace-noosphere-avatar restores /api/v1/concierge/* immediately.
+	rawEnableAvatar, _ := json.Marshal(map[string]any{
+		"enabled": map[string]bool{PluginNoosphereAvatar: true},
+	})
+	if rec := call(http.MethodPut, "/api/v1/plugins/settings", string(rawEnableAvatar)); rec.Code != http.StatusOK {
+		t.Fatalf("enable avatar PUT failed: %d %s", rec.Code, rec.Body.String())
+	}
+	enabledAvatarRec := call(http.MethodGet, "/api/v1/concierge/state", "")
+	if enabledAvatarRec.Code == http.StatusForbidden {
+		t.Fatalf("expected /api/v1/concierge/state enabled after opt-in, got 403: %s", enabledAvatarRec.Body.String())
+	}
+
+	// 1. All 9 default-enabled routes work by default.
 	for _, tc := range gatedRoutes {
 		rec := call(http.MethodGet, tc.path, "")
 		if rec.Code == http.StatusForbidden {
@@ -193,9 +219,10 @@ func TestHTTPAPIBuiltinPluginGatingSettingsToggleAndExtensionChangedEvent(t *tes
 		}
 	}
 
-	// 2. Disable all 8 via PUT /api/v1/plugins/settings (must work and invalidate gate immediately!).
+	// 2. Disable all 9 default-enabled plugins via PUT /api/v1/plugins/settings (must work and invalidate gate immediately!).
 	disablePayload := map[string]any{
 		"enabled": map[string]bool{
+			PluginNoosphere:        false,
 			PluginLearningRadar:    false,
 			PluginBackups:          false,
 			PluginDigest:           false,
@@ -225,6 +252,12 @@ func TestHTTPAPIBuiltinPluginGatingSettingsToggleAndExtensionChangedEvent(t *tes
 		if errBody["detail"] != "插件已停用" || errBody["plugin_id"] != tc.pluginID {
 			t.Fatalf("unexpected 403 body for %s: %+v", tc.pluginID, errBody)
 		}
+	}
+
+	// Disabling workspace-noosphere MUST also block /api/v1/concierge/* even though avatar was enabled!
+	cascadeAvatarRec := call(http.MethodGet, "/api/v1/concierge/state", "")
+	if cascadeAvatarRec.Code != http.StatusForbidden {
+		t.Fatalf("expected /api/v1/concierge/state blocked when %s is disabled, got %d %s", PluginNoosphere, cascadeAvatarRec.Code, cascadeAvatarRec.Body.String())
 	}
 
 	// Core non-account connections route MUST stay accessible even when workspace-agent-accounts is disabled!

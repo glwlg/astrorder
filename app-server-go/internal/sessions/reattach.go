@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"time"
 )
 
 var nativeAttachLocks sync.Map
@@ -159,6 +160,28 @@ func (h *Handler) bindNativeSessionWithOptions(ctx context.Context, session map[
 		}
 	}
 	receipt, err := h.client.Session.AttachSession(ctx, attachReq)
+	alreadyAttachedViaReadModel := false
+	if err != nil && isSessionAlreadyLoadingError(ctx, err) {
+		for attempt, delay := range alreadyLoadingRetryDelays {
+			slog.Warn("native session is already being loaded; waiting before retry", "agent_id", aid, "session_id", sid, "attempt", attempt+1, "delay", delay, "error", err)
+			timer := time.NewTimer(delay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return ctx.Err()
+			case <-timer.C:
+			}
+			if _, rmErr := h.client.Runtime.ReadModel(ctx, &pb.ReadModelRequest{Session: ref}); rmErr == nil {
+				alreadyAttachedViaReadModel = true
+				err = nil
+				break
+			}
+			receipt, err = h.client.Session.AttachSession(ctx, attachReq)
+			if err == nil || !isSessionAlreadyLoadingError(ctx, err) {
+				break
+			}
+		}
+	}
 	fallbackModelAttached := false
 	if err != nil && kind == "antigravity" && attachedWithSavedModel && !deleteOnly && isStaleModelAttachError(ctx, err) {
 		slog.Warn("retrying Antigravity attach without unavailable saved model", "agent_id", aid, "session_id", sid, "saved_model", nativeOpts["model"], "error", err)
@@ -202,11 +225,13 @@ func (h *Handler) bindNativeSessionWithOptions(ctx context.Context, session map[
 	if err != nil {
 		return err
 	}
-	if receipt == nil || !receipt.Attached || receipt.Session == nil || receipt.Session.SessionId != nativeID || receipt.Session.GetAgentId() != aid || receipt.Session.GetConnectionId() != ref.GetConnectionId() {
-		return fmt.Errorf("native reattachment identity was not confirmed")
-	}
-	if receipt.Status != pb.SessionStatus_SESSION_STATUS_IDLE && receipt.Status != pb.SessionStatus_SESSION_STATUS_RUNNING && receipt.Status != pb.SessionStatus_SESSION_STATUS_WAITING_APPROVAL {
-		return fmt.Errorf("native reattachment status was not confirmed")
+	if !alreadyAttachedViaReadModel {
+		if receipt == nil || !receipt.Attached || receipt.Session == nil || receipt.Session.SessionId != nativeID || receipt.Session.GetAgentId() != aid || receipt.Session.GetConnectionId() != ref.GetConnectionId() {
+			return fmt.Errorf("native reattachment identity was not confirmed")
+		}
+		if receipt.Status != pb.SessionStatus_SESSION_STATUS_IDLE && receipt.Status != pb.SessionStatus_SESSION_STATUS_RUNNING && receipt.Status != pb.SessionStatus_SESSION_STATUS_WAITING_APPROVAL {
+			return fmt.Errorf("native reattachment status was not confirmed")
+		}
 	}
 	if deleteOnly {
 		return nil
@@ -278,6 +303,35 @@ func isDeleteMissingWorkspaceError(ctx context.Context, err error) bool {
 		"directory name is invalid",
 		"not a directory",
 		"chdir ",
+	} {
+		if strings.Contains(msg, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+var alreadyLoadingRetryDelays = []time.Duration{
+	400 * time.Millisecond,
+	700 * time.Millisecond,
+	1000 * time.Millisecond,
+	1400 * time.Millisecond,
+	1800 * time.Millisecond,
+}
+
+func isSessionAlreadyLoadingError(ctx context.Context, err error) bool {
+	if err == nil || ctx.Err() != nil {
+		return false
+	}
+	code := status.Code(err)
+	if code == codes.Canceled || code == codes.DeadlineExceeded || code == codes.PermissionDenied || code == codes.Unauthenticated {
+		return false
+	}
+	msg := strings.ToLower(strings.TrimSpace(err.Error()))
+	for _, needle := range []string{
+		"already being loaded",
+		"session is loading",
+		"already loading",
 	} {
 		if strings.Contains(msg, needle) {
 			return true

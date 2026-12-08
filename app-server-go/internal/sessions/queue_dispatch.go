@@ -218,6 +218,7 @@ func (h *Handler) dispatchQueuedSession(ctx context.Context, live *pb.GetStatusR
 	if err = h.publisher.Publish(ctx, "command.upsert", claimed); err != nil {
 		return err
 	}
+	h.composerTurns.OnQueuedCommandDispatched(ctx, aid, sid, cid)
 	// submitStored persists definitive failure/uncertainty. Never return work to
 	// queued after crossing this durable boundary, including on shutdown.
 	claimed["idle_only"] = true

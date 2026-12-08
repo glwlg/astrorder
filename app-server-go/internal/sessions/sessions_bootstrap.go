@@ -118,9 +118,15 @@ func (h *Handler) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusInternalServerError, "Failed to read session notifications")
 		return
 	}
+	readMarkers, err := ReadSessionReadMarkers(ctx, h.store)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "Failed to read session read markers")
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"disabled_agent_connections": disabledConnections,
 		"notifications":              notices,
+		"session_read_markers":       readMarkers,
 		"commands":                   commands,
 		"protocol_version":           1,
 		"agents":                     effectiveAgents,

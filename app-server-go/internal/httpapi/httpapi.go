@@ -41,6 +41,7 @@ import (
 	"astrorder.dev/app-server/internal/buildinfo"
 	"astrorder.dev/app-server/internal/capabilities"
 	"astrorder.dev/app-server/internal/colab"
+	"astrorder.dev/app-server/internal/concierge"
 	"astrorder.dev/app-server/internal/config"
 	"astrorder.dev/app-server/internal/connections"
 	"astrorder.dev/app-server/internal/connector"
@@ -52,6 +53,7 @@ import (
 	"astrorder.dev/app-server/internal/git"
 	"astrorder.dev/app-server/internal/gitlabci"
 	"astrorder.dev/app-server/internal/imbridge"
+	"astrorder.dev/app-server/internal/noosphere"
 	"astrorder.dev/app-server/internal/integrations"
 	"astrorder.dev/app-server/internal/learning"
 	"astrorder.dev/app-server/internal/lifecycle"
@@ -72,6 +74,7 @@ import (
 	"astrorder.dev/app-server/internal/telemetry"
 	"astrorder.dev/app-server/internal/terminal"
 	"astrorder.dev/app-server/internal/toolchain"
+	"astrorder.dev/app-server/internal/workspacewatch"
 )
 
 const (
@@ -229,6 +232,9 @@ type api struct {
 	digest          http.Handler
 	meetings        http.Handler
 	telemetry       http.Handler
+	workspaceWatch  http.Handler
+	noosphere       http.Handler
+	concierge       http.Handler
 }
 
 // StoreOriginLookup implements auth.DynamicOriginLookup by querying store.Store for
@@ -377,6 +383,11 @@ func NewHandlerChecked(options Options) (http.Handler, error) {
 			if err != nil {
 				return nil, fmt.Errorf("configure session handler: %w", err)
 			}
+			if allowlist, ok := sessionHandler.(interface {
+				AllowCompletionInApp(agentID, sessionID, turnID, source string) bool
+			}); ok {
+				notifications.SetCompletionInAppAllowlist(allowlist.AllowCompletionInApp)
+			}
 			if registrar, ok := sessionHandler.(interface {
 				RegisterNativeSession(agentID, nativeID string)
 			}); ok && options.NativeSessions != nil {
@@ -408,6 +419,20 @@ func NewHandlerChecked(options Options) (http.Handler, error) {
 					binder.SetAgentModelsLister(lister.ListAgentModels)
 				}
 			}
+			if submitter, ok := sessionHandler.(interface {
+				Submit(context.Context, map[string]any) (map[string]any, error)
+			}); ok {
+				if binder, ok := options.Settings.(interface {
+					SetSessionSubmitter(func(context.Context, map[string]any) (map[string]any, error))
+				}); ok {
+					binder.SetSessionSubmitter(submitter.Submit)
+				}
+			}
+		}
+		if binder, ok := options.Settings.(interface {
+			SetEventPublisher(settingsapi.TodoEventPublisher)
+		}); ok && eventHub != nil {
+			binder.SetEventPublisher(eventHub)
 		}
 		if recovery, ok := sessionHandler.(interface {
 			RecoverDisconnectedSessions(context.Context, string, string) error
@@ -436,7 +461,7 @@ func NewHandlerChecked(options Options) (http.Handler, error) {
 				browserInvoke = invoker.Invoke
 			}
 			var err error
-			agentHandler, err = agentapi.NewHandler(agentapi.Options{Store: options.Store, Client: options.DaemonClient, Authorizer: authenticator, Publisher: eventHub, Logger: logger, DefaultWorkspace: options.Config.DefaultWorkspace, FileResolver: resolver, RemoteExecutable: options.RemoteExecutable, BrowserInvoke: browserInvoke, CommandSubmit: commandSubmit, WakeScheduler: wakeScheduler})
+			agentHandler, err = agentapi.NewHandler(agentapi.Options{Context: options.Context, Store: options.Store, Client: options.DaemonClient, Authorizer: authenticator, Publisher: eventHub, EventSub: eventHub, Logger: logger, DefaultWorkspace: options.Config.DefaultWorkspace, FileResolver: resolver, RemoteExecutable: options.RemoteExecutable, BrowserInvoke: browserInvoke, CommandSubmit: commandSubmit, WakeScheduler: wakeScheduler})
 			if err != nil {
 				return nil, fmt.Errorf("configure agent handler: %w", err)
 			}
@@ -527,10 +552,26 @@ func NewHandlerChecked(options Options) (http.Handler, error) {
 
 	meetingsHandler := options.Meetings
 	if meetingsHandler == nil {
+		var mtgSubmit func(context.Context, map[string]any) (map[string]any, error)
+		if submitter, ok := sessionHandler.(interface {
+			Submit(context.Context, map[string]any) (map[string]any, error)
+		}); ok {
+			mtgSubmit = submitter.Submit
+		}
 		meetingsHandler = meetings.NewHandler(meetings.Options{
-			Store:      options.Store,
-			Authorizer: authenticator,
-			Logger:     logger,
+			Store:         options.Store,
+			Authorizer:    authenticator,
+			SessionSubmit: mtgSubmit,
+			MindCapsule: func(ctx context.Context, projectKey, title string) string {
+				if strings.TrimSpace(projectKey) == "" {
+					return ""
+				}
+				if res, ok := noosphere.BuildInjectionCapsuleForStoreProject(ctx, options.Store, projectKey, projectKey, "", title, 1800); ok {
+					return res.Text
+				}
+				return ""
+			},
+			Logger: logger,
 		})
 	}
 
@@ -747,6 +788,7 @@ func NewHandlerChecked(options Options) (http.Handler, error) {
 	}
 	pluginGate := NewPluginGate(options.Store, defaultPluginGateCacheTTL)
 	var pluginCloser *pluginHostCloser
+	var imBridgeSvc *imbridge.Service
 	if pluginMgr != nil {
 		if secretSvc, ok := secretsHandler.(*secrets.Service); ok && secretSvc != nil {
 			secretSvc.SetPluginProviderBridge(
@@ -909,6 +951,7 @@ func NewHandlerChecked(options Options) (http.Handler, error) {
 			Logger:         logger,
 			Context:        options.Context,
 		})
+		imBridgeSvc = imSvc
 		notifications.SetInAppSuppressor(func(agentID, sessionID, kind, turnID, _ string) bool {
 			if kind != "task_completed" && kind != "task_failed" {
 				return false
@@ -917,6 +960,30 @@ func NewHandlerChecked(options Options) (http.Handler, error) {
 		})
 		if regErr := pluginMgr.RegisterBuiltin(imSvc); regErr != nil {
 			logger.Warn("failed to register im-bridge builtin plugin", "error", regErr)
+		}
+		if options.Context != nil && options.Store != nil {
+			var extraDue func(context.Context, time.Time) []settingsapi.OfficeTodoItem
+			if claimer, ok := meetingsHandler.(interface {
+				ClaimDueActionItemReminders(context.Context, time.Time) []settingsapi.OfficeTodoItem
+			}); ok {
+				extraDue = claimer.ClaimDueActionItemReminders
+			}
+			settingsapi.StartTodoReminderLoop(options.Context, settingsapi.TodoReminderOptions{
+				Store:         options.Store,
+				EventPub:      eventHub,
+				ExtraDueItems: extraDue,
+				SendIM: func(ctx context.Context, channel, target, text string) error {
+					_, sendErr := imSvc.Send(ctx, imbridge.SendRequest{
+						Channel:     channel,
+						Target:      target,
+						Kind:        imbridge.SendKindText,
+						Text:        text,
+						QueueOnMiss: true,
+					})
+					return sendErr
+				},
+				Logger: logger,
+			})
 		}
 
 		var wsSpawner websentinel.SessionSpawner
@@ -1011,6 +1078,29 @@ func NewHandlerChecked(options Options) (http.Handler, error) {
 			IsEnabled: func(ctx context.Context) bool {
 				return pluginGate.IsEnabled(ctx, bastionssh.PluginID)
 			},
+			ActiveChatSession: func() (string, string, string, time.Time) {
+				viewer, ok := sessionHandler.(interface {
+					ActiveViewingSession() (string, string, time.Time)
+				})
+				if !ok {
+					return "", "", "", time.Time{}
+				}
+				aid, sid, at := viewer.ActiveViewingSession()
+				if sid == "" {
+					return "", "", "", time.Time{}
+				}
+				title := ""
+				if options.Store != nil {
+					qctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+					if row, err := options.Store.GetSession(qctx, aid, sid); err == nil && row != nil {
+						if rawTitle, ok := row["title"].(string); ok {
+							title = strings.TrimSpace(rawTitle)
+						}
+					}
+					cancel()
+				}
+				return aid, sid, title, at
+			},
 			Logger: logger,
 		})
 		if regErr := pluginMgr.RegisterBuiltin(bastionSSHSvc); regErr != nil {
@@ -1083,6 +1173,310 @@ func NewHandlerChecked(options Options) (http.Handler, error) {
 		})
 	}
 
+	var workspaceWatchSvc *workspacewatch.Service
+	if options.Store != nil {
+		var watchSubmit workspacewatch.SessionSubmitter
+		if submitter, ok := sessionHandler.(interface {
+			Submit(context.Context, map[string]any) (map[string]any, error)
+		}); ok {
+			watchSubmit = submitter.Submit
+		}
+		workspaceWatchSvc = workspacewatch.NewService(workspacewatch.Options{
+			Store:         options.Store,
+			Authorizer:    authenticator,
+			Resolver:      resolver,
+			SessionSubmit: watchSubmit,
+			EventPub:      eventHub,
+			Logger:        logger,
+		})
+		if binder, ok := agentHandler.(interface {
+			SetWorkspaceWatchCallbacks(
+				func(context.Context, map[string]any) (any, error),
+				func(context.Context, map[string]any) (any, error),
+				func(context.Context, map[string]any) (any, error),
+			)
+		}); ok {
+			binder.SetWorkspaceWatchCallbacks(
+				func(ctx context.Context, _ map[string]any) (any, error) {
+					rules, defaultSK, events, err := workspaceWatchSvc.List(ctx)
+					if err != nil {
+						return nil, err
+					}
+					return map[string]any{
+						"ok":                  true,
+						"items":               rules,
+						"total":               len(rules),
+						"default_session_key": defaultSK,
+						"recent_events":       events,
+					}, nil
+				},
+				func(ctx context.Context, payload map[string]any) (any, error) {
+					return agentapi.InvokeWorkspaceWatchAdd(ctx, workspaceWatchSvc, payload)
+				},
+				func(ctx context.Context, payload map[string]any) (any, error) {
+					return agentapi.InvokeWorkspaceWatchRemove(ctx, workspaceWatchSvc, payload)
+				},
+			)
+		}
+		if options.Context != nil {
+			go workspaceWatchSvc.Run(options.Context)
+		}
+	}
+
+	var nooMsgReader noosphere.SessionMessageReader
+	if historyReader != nil {
+		nooMsgReader = noosphere.SessionMessageReader(historyReader)
+	}
+	noosphereHandler := noosphere.NewHandler(noosphere.Options{
+		Store:         options.Store,
+		Authorizer:    authenticator,
+		Publisher:     eventHub,
+		Subscriber:    eventHub,
+		MessageReader: nooMsgReader,
+		Logger:        logger,
+		IsEnabled: func(ctx context.Context) bool {
+			return pluginGate.IsEnabled(ctx, PluginNoosphere)
+		},
+	})
+	if setter, ok := agentHandler.(interface{ SetNoosphereRepository(*noosphere.Repository) }); ok {
+		setter.SetNoosphereRepository(noosphereHandler.Repository())
+	}
+	if options.Context != nil && options.Store != nil {
+		noosphereHandler.Start(options.Context)
+	}
+
+	var conciergeDelegate concierge.SessionDelegator
+	if delegator, ok := agentHandler.(interface {
+		DelegateForConcierge(context.Context, agentapi.ConciergeDelegateRequest) (agentapi.ConciergeDelegateResult, error)
+	}); ok {
+		conciergeDelegate = func(ctx context.Context, req concierge.DelegateRequest) (concierge.DelegateResult, error) {
+			res, err := delegator.DelegateForConcierge(ctx, agentapi.ConciergeDelegateRequest{
+				OperationID:  req.OperationID,
+				AgentID:      req.AgentID,
+				Project:      req.Project,
+				Workspace:    req.Workspace,
+				Title:        req.Title,
+				Prompt:       req.Prompt,
+				RealmID:      req.RealmID,
+				ApprovalMode: req.ApprovalMode,
+			})
+			if err != nil {
+				return concierge.DelegateResult{}, err
+			}
+			return concierge.DelegateResult{
+				AgentID:         res.AgentID,
+				SessionID:       res.SessionID,
+				SessionKey:      res.SessionKey,
+				WatchID:         res.WatchID,
+				ProjectName:     res.ProjectName,
+				Workspace:       res.Workspace,
+				AutoRoutedCodex: res.AutoRoutedCodex,
+				SensitivityHit:  res.SensitivityHit,
+			}, nil
+		}
+	}
+	var conciergeListBots concierge.BotLister
+	var conciergeInvokeBot concierge.BotInvoker
+	if botSvc, ok := botsHandler.(*bots.Service); ok {
+		conciergeListBots = func(ctx context.Context) ([]concierge.BotSummary, error) {
+			profiles, err := botSvc.ListProfiles(ctx)
+			if err != nil {
+				return nil, err
+			}
+			out := make([]concierge.BotSummary, 0, len(profiles))
+			for _, p := range profiles {
+				if p.PluginDisabled {
+					continue
+				}
+				out = append(out, concierge.BotSummary{
+					ID:          p.ID,
+					Name:        p.Name,
+					Description: p.Description,
+					Workspace:   p.Workspace,
+					Tags:        p.Tags,
+				})
+			}
+			return out, nil
+		}
+		conciergeInvokeBot = func(ctx context.Context, req concierge.BotInvokeRequest) (concierge.BotInvokeResult, error) {
+			notify := false
+			res, err := botSvc.Invoke(ctx, bots.InvokeRequest{
+				Bot:          req.Bot,
+				OperationID:  req.OperationID,
+				Title:        req.Title,
+				Prompt:       req.Prompt,
+				NotifyCaller: &notify,
+			})
+			if err != nil {
+				return concierge.BotInvokeResult{}, err
+			}
+			aid, _ := res.Session["agent_id"].(string)
+			sid, _ := res.Session["session_id"].(string)
+			if sid == "" {
+				sid, _ = res.Session["id"].(string)
+			}
+			watchID := ""
+			if aid != "" && sid != "" {
+				if watcher, ok := agentHandler.(interface {
+					WatchSessionForConcierge(context.Context, string, string, string) (string, error)
+				}); ok {
+					watchID, _ = watcher.WatchSessionForConcierge(ctx, aid, sid, req.Title)
+				}
+			}
+			return concierge.BotInvokeResult{
+				BotID:      res.Bot.ID,
+				BotName:    res.Bot.Name,
+				AgentID:    aid,
+				SessionID:  sid,
+				SessionKey: aid + "::" + sid,
+				WatchID:    watchID,
+			}, nil
+		}
+	}
+	var conciergeSubmit concierge.SessionSubmitter
+	if submitter, ok := sessionHandler.(interface {
+		Submit(context.Context, map[string]any) (map[string]any, error)
+	}); ok {
+		conciergeSubmit = submitter.Submit
+	}
+	var isMeetingSilent func() bool
+	var onRouteModeChange func(string)
+	if options.AudioService != nil {
+		isMeetingSilent = options.AudioService.HasActiveLocalStream
+		onRouteModeChange = func(mode string) {
+			_ = options.AudioService.SetBLERemoteRouteMode(mode)
+		}
+	}
+	var conciergeSteward concierge.StewardSender
+	if steward, ok := agentHandler.(interface {
+		SendToStewardSession(context.Context, agentapi.StewardTurnRequest) (agentapi.StewardTurnResult, error)
+	}); ok {
+		conciergeSteward = func(ctx context.Context, req concierge.StewardTurnRequest) (concierge.StewardTurnResult, error) {
+			res, err := steward.SendToStewardSession(ctx, agentapi.StewardTurnRequest{
+				OperationID:        req.OperationID,
+				ExistingSessionKey: req.ExistingSessionKey,
+				ForceNewSession:    req.ForceNewSession,
+				ProjectKey:         req.ProjectKey,
+				ProjectName:        req.ProjectName,
+				Workspace:          req.Workspace,
+				AgentID:            req.AgentID,
+				Model:              req.Model,
+				Provider:           req.Provider,
+				Effort:             req.Effort,
+				Prompt:             req.Prompt,
+				RealmID:            req.RealmID,
+			})
+			if err != nil {
+				return concierge.StewardTurnResult{}, err
+			}
+			return concierge.StewardTurnResult{
+				AgentID:      res.AgentID,
+				SessionID:    res.SessionID,
+				SessionKey:   res.SessionKey,
+				SessionTitle: res.SessionTitle,
+				WatchID:      res.WatchID,
+				CreatedNew:   res.CreatedNew,
+				Workspace:    res.Workspace,
+				ProjectName:  res.ProjectName,
+			}, nil
+		}
+	}
+	conciergeHandler := concierge.NewHandler(concierge.Options{
+		Context:           options.Context,
+		Store:             options.Store,
+		Resolver:          resolver,
+		Noosphere:         noosphereHandler.Repository(),
+		Authorizer:        authenticator,
+		Publisher:         eventHub,
+		Delegate:          conciergeDelegate,
+		SendToSteward:     conciergeSteward,
+		ListBots:          conciergeListBots,
+		InvokeBot:         conciergeInvokeBot,
+		SessionSubmit:     conciergeSubmit,
+		IsMeetingSilent:   isMeetingSilent,
+		OnRouteModeChange: onRouteModeChange,
+		Logger:            logger,
+	})
+	noosphereHandler.SetOnProactiveNotice(func(ctx context.Context, kind, title, summary, detail string, pack *noosphere.PreFlightPack) {
+		if !pluginGate.IsNoosphereAvatarEnabled(ctx) {
+			return
+		}
+		conciergeHandler.Service().PushProactiveNotice(ctx, kind, title, summary, detail, pack)
+	})
+	if imBridgeSvc != nil {
+		noosphereHandler.SetIMBridgeSender(func(ctx context.Context, channel, text string) (string, error) {
+			res, err := imBridgeSvc.Send(ctx, imbridge.SendRequest{
+				Channel:     channel,
+				Kind:        imbridge.SendKindText,
+				Text:        text,
+				QueueOnMiss: true,
+			})
+			if err != nil {
+				return "", err
+			}
+			if res != nil && res.Queued {
+				return "已入队等待 IM 通道重连", nil
+			}
+			if res != nil && len(res.Deliveries) > 0 {
+				return fmt.Sprintf("已送达 %d 个通道", len(res.Deliveries)), nil
+			}
+			return "已发送", nil
+		})
+	}
+	if conciergeDelegate != nil {
+		noosphereHandler.SetWarRoomDelegator(func(ctx context.Context, title, prompt, realmID string) (string, string, error) {
+			res, err := conciergeDelegate(ctx, concierge.DelegateRequest{
+				Title:   title,
+				Prompt:  prompt,
+				RealmID: realmID,
+			})
+			if err != nil {
+				return "", "", err
+			}
+			return res.SessionKey, res.AgentID, nil
+		})
+	}
+	if binder, ok := agentHandler.(interface {
+		SetOnConciergeWatchCompleted(func(context.Context, agentapi.SessionWatch))
+	}); ok {
+		binder.SetOnConciergeWatchCompleted(func(ctx context.Context, rec agentapi.SessionWatch) {
+			conciergeHandler.Service().OnWatchCompleted(ctx, concierge.WatchCompletion{
+				WatchID:        rec.ID,
+				ParentKey:      rec.ParentKey,
+				State:          rec.State,
+				ChildKey:       rec.ChildKey,
+				ChildAgentID:   rec.ChildAgentID,
+				ChildSessionID: rec.ChildSessionID,
+				ChildTitle:     rec.ChildTitle,
+				FinalStatus:    rec.FinalStatus,
+				ReplySummary:   rec.ReplySummary,
+			})
+		})
+	}
+	if options.AudioService != nil {
+		options.AudioService.SetRemoteVoiceHook(func(state string, payload map[string]any) bool {
+			if !pluginGate.IsNoosphereAvatarEnabled(context.Background()) {
+				return false
+			}
+			return conciergeHandler.Service().HandleRemoteVoiceEvent(state, payload)
+		})
+		options.AudioService.SetMeetingWhisperHook(func(ctx context.Context, meetingID, speaker, text string, seconds int) []map[string]any {
+			whispers := noosphereHandler.EvaluateMeetingWhisper(ctx, meetingID, speaker, text, seconds)
+			if len(whispers) == 0 {
+				return nil
+			}
+			raw, err := json.Marshal(whispers)
+			if err != nil {
+				return nil
+			}
+			var out []map[string]any
+			if json.Unmarshal(raw, &out) != nil {
+				return nil
+			}
+			return out
+		})
+	}
+
 	app := &api{
 		draftStore:      options.Store,
 		qr:              newQRLogins(),
@@ -1124,6 +1518,9 @@ func NewHandlerChecked(options Options) (http.Handler, error) {
 		digest:          digestHandler,
 		meetings:        meetingsHandler,
 		telemetry:       telemetryHandler,
+		workspaceWatch:  workspaceWatchSvc,
+		noosphere:       noosphereHandler,
+		concierge:       conciergeHandler,
 	}
 	if options.BotGroups == nil {
 		app.botGroups = nil
@@ -1158,9 +1555,11 @@ func NewHandlerChecked(options Options) (http.Handler, error) {
 		botsCloser = c
 	}
 	return &closableHTTPHandler{
-		Handler:      recoverPanics(logger, accessLog(logger, cors(app.auth, gzipResponses(app)))),
-		pluginCloser: pluginCloser,
-		botsCloser:   botsCloser,
+		Handler:         recoverPanics(logger, accessLog(logger, cors(app.auth, gzipResponses(app)))),
+		pluginCloser:    pluginCloser,
+		botsCloser:      botsCloser,
+		noosphereCloser: noosphereHandler,
+		conciergeCloser: conciergeHandler.Service(),
 	}, nil
 }
 
@@ -1221,13 +1620,21 @@ func (c *pluginHostCloser) Close(ctx context.Context) error {
 
 type closableHTTPHandler struct {
 	http.Handler
-	pluginCloser *pluginHostCloser
-	botsCloser   interface{ Close(context.Context) error }
+	pluginCloser    *pluginHostCloser
+	botsCloser      interface{ Close(context.Context) error }
+	noosphereCloser interface{ Close(context.Context) error }
+	conciergeCloser interface{ Close(context.Context) error }
 }
 
 func (h *closableHTTPHandler) Close(ctx context.Context) error {
 	if h == nil {
 		return nil
+	}
+	if h.conciergeCloser != nil {
+		_ = h.conciergeCloser.Close(ctx)
+	}
+	if h.noosphereCloser != nil {
+		_ = h.noosphereCloser.Close(ctx)
 	}
 	if h.botsCloser != nil {
 		_ = h.botsCloser.Close(ctx)
@@ -1348,6 +1755,27 @@ func (a *api) ServeHTTP(response http.ResponseWriter, request *http.Request) {
 	}
 	if a.telemetry != nil && telemetry.Matches(request.Method, request.URL.Path) {
 		a.telemetry.ServeHTTP(response, request)
+		return
+	}
+	if a.workspaceWatch != nil && workspacewatch.Matches(request.Method, request.URL.Path) {
+		a.workspaceWatch.ServeHTTP(response, request)
+		return
+	}
+	if a.noosphere != nil && noosphere.Matches(request.Method, request.URL.Path) {
+		if !a.allowPluginRequest(response, request, PluginNoosphere) {
+			return
+		}
+		a.noosphere.ServeHTTP(response, request)
+		return
+	}
+	if a.concierge != nil && concierge.Matches(request.Method, request.URL.Path) {
+		if !a.allowPluginRequest(response, request, PluginNoosphere) {
+			return
+		}
+		if !a.allowPluginRequest(response, request, PluginNoosphereAvatar) {
+			return
+		}
+		a.concierge.ServeHTTP(response, request)
 		return
 	}
 	if a.sessions != nil && sessions.Matches(request.Method, request.URL.Path) {

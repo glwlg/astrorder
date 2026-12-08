@@ -9,16 +9,39 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
+
+const (
+	botDocsCacheFreshTTL  = 60 * time.Second
+	botDocsCacheStaleTTL  = 10 * time.Minute
+	botDocsRefreshTimeout = 15 * time.Second
+)
+
+type cachedBotDocs struct {
+	hasAgentsMD     bool
+	agentsMDExcerpt string
+	skills          []BotSkillSummary
+	freshUntil      time.Time
+	staleUntil      time.Time
+}
+
+type botDocsFlight struct {
+	done chan struct{}
+	docs cachedBotDocs
+}
 
 // Service owns Specialist Bot registry, workspace docs (AGENTS.md & .agents/skills),
 // LLM optimization/distillation, unified job dispatch, and ephemeral Tailcat Bot sharing.
 type Service struct {
-	options    Options
-	registry   *Registry
-	httpClient *http.Client
-	shares     *botShareManager
+	options     Options
+	registry    *Registry
+	httpClient  *http.Client
+	shares      *botShareManager
+	docsMu      sync.Mutex
+	docsCache   map[string]cachedBotDocs
+	docsFlights map[string]*botDocsFlight
 }
 
 // NewService creates a Bots Service (also implements http.Handler).
@@ -107,9 +130,29 @@ func (s *Service) ListSummaries(ctx context.Context) ([]BotSummary, error) {
 		}
 	}
 
-	summaries := make([]BotSummary, 0, len(profiles))
-	for _, bot := range profiles {
-		summaries = append(summaries, s.enrichProfile(ctx, bot, allSessions))
+	summaries := make([]BotSummary, len(profiles))
+	if len(profiles) <= 1 {
+		for i, bot := range profiles {
+			summaries[i] = s.enrichProfile(ctx, bot, allSessions)
+		}
+	} else {
+		sem := make(chan struct{}, 6)
+		var wg sync.WaitGroup
+		for i, bot := range profiles {
+			wg.Add(1)
+			go func(idx int, b BotProfile) {
+				defer wg.Done()
+				select {
+				case sem <- struct{}{}:
+					defer func() { <-sem }()
+				case <-ctx.Done():
+					summaries[idx] = s.enrichProfileWithoutDocs(b, allSessions)
+					return
+				}
+				summaries[idx] = s.enrichProfile(ctx, b, allSessions)
+			}(i, bot)
+		}
+		wg.Wait()
 	}
 	sort.SliceStable(summaries, func(i, j int) bool {
 		if summaries[i].RunningCount != summaries[j].RunningCount {
@@ -136,7 +179,122 @@ func (s *Service) GetSummary(ctx context.Context, ref string) (*BotSummary, erro
 	return &summary, nil
 }
 
-func (s *Service) enrichProfile(ctx context.Context, bot BotProfile, allSessions []map[string]any) BotSummary {
+func botDocsCacheKey(bot BotProfile) string {
+	return bot.ID + "\x00" + NormalizeWorkspaceKey(bot.Workspace) + "\x00" + normalizeConnectionID(bot.ConnectionID)
+}
+
+// InvalidateDocsCache clears cached AGENTS.md and skills metadata for a Bot
+// after external callers write files directly to the Bot's workspace.
+func (s *Service) InvalidateDocsCache(botID string) {
+	s.invalidateBotDocsCache(botID)
+}
+
+func (s *Service) invalidateBotDocsCache(botID string) {
+	if strings.TrimSpace(botID) == "" {
+		return
+	}
+	prefix := botID + "\x00"
+	s.docsMu.Lock()
+	for k := range s.docsCache {
+		if strings.HasPrefix(k, prefix) {
+			delete(s.docsCache, k)
+		}
+	}
+	s.docsMu.Unlock()
+}
+
+func (s *Service) loadBotWorkspaceDocsDirect(ctx context.Context, bot BotProfile) cachedBotDocs {
+	var out cachedBotDocs
+	if s.options.Resolver == nil || strings.TrimSpace(bot.Workspace) == "" {
+		return out
+	}
+	if _, content, exists, err := s.ReadAgentsMD(ctx, bot); err == nil && exists {
+		out.hasAgentsMD = true
+		out.agentsMDExcerpt = excerptAgentsMD(content)
+	}
+	if skills, err := s.ListSkills(ctx, bot, false); err == nil {
+		out.skills = make([]BotSkillSummary, 0, len(skills))
+		for _, sk := range skills {
+			out.skills = append(out.skills, sk.BotSkillSummary)
+		}
+	}
+	return out
+}
+
+func (s *Service) loadBotWorkspaceDocsCached(ctx context.Context, bot BotProfile) cachedBotDocs {
+	if s.options.Resolver == nil || strings.TrimSpace(bot.Workspace) == "" {
+		return cachedBotDocs{}
+	}
+	key := botDocsCacheKey(bot)
+	now := time.Now()
+	s.docsMu.Lock()
+	cached, hasCached := s.docsCache[key]
+	if hasCached && now.Before(cached.staleUntil) {
+		isFresh := now.Before(cached.freshUntil)
+		var bgFlight *botDocsFlight
+		if !isFresh {
+			if s.docsFlights == nil {
+				s.docsFlights = make(map[string]*botDocsFlight)
+			}
+			if _, running := s.docsFlights[key]; !running {
+				bgFlight = &botDocsFlight{done: make(chan struct{})}
+				s.docsFlights[key] = bgFlight
+			}
+		}
+		s.docsMu.Unlock()
+		if bgFlight != nil {
+			go s.runBotDocsFlight(key, bot, bgFlight)
+		}
+		return cached
+	}
+	if s.docsFlights == nil {
+		s.docsFlights = make(map[string]*botDocsFlight)
+	}
+	if existing, ok := s.docsFlights[key]; ok {
+		s.docsMu.Unlock()
+		select {
+		case <-existing.done:
+			return existing.docs
+		case <-ctx.Done():
+			return cached
+		}
+	}
+	flight := &botDocsFlight{done: make(chan struct{})}
+	s.docsFlights[key] = flight
+	s.docsMu.Unlock()
+
+	go s.runBotDocsFlight(key, bot, flight)
+
+	select {
+	case <-flight.done:
+		return flight.docs
+	case <-ctx.Done():
+		return cached
+	}
+}
+
+func (s *Service) runBotDocsFlight(key string, bot BotProfile, flight *botDocsFlight) {
+	runCtx, cancel := context.WithTimeout(context.Background(), botDocsRefreshTimeout)
+	defer cancel()
+	docs := s.loadBotWorkspaceDocsDirect(runCtx, bot)
+	completedAt := time.Now()
+	docs.freshUntil = completedAt.Add(botDocsCacheFreshTTL)
+	docs.staleUntil = completedAt.Add(botDocsCacheStaleTTL)
+
+	s.docsMu.Lock()
+	if s.docsCache == nil {
+		s.docsCache = make(map[string]cachedBotDocs)
+	}
+	s.docsCache[key] = docs
+	flight.docs = docs
+	if s.docsFlights[key] == flight {
+		delete(s.docsFlights, key)
+	}
+	close(flight.done)
+	s.docsMu.Unlock()
+}
+
+func (s *Service) enrichProfileWithoutDocs(bot BotProfile, allSessions []map[string]any) BotSummary {
 	shareBriefs := s.shares.getBriefs(bot.ID)
 	summary := BotSummary{
 		BotProfile:       bot,
@@ -147,17 +305,6 @@ func (s *Service) enrichProfile(ctx context.Context, bot BotProfile, allSessions
 	if len(shareBriefs) > 0 {
 		latest := shareBriefs[0]
 		summary.ActiveShare = &latest
-	}
-	if s.options.Resolver != nil && strings.TrimSpace(bot.Workspace) != "" {
-		if _, content, exists, err := s.ReadAgentsMD(ctx, bot); err == nil && exists {
-			summary.HasAgentsMD = true
-			summary.AgentsMDExcerpt = excerptAgentsMD(content)
-		}
-		if skills, err := s.ListSkills(ctx, bot, false); err == nil {
-			for _, sk := range skills {
-				summary.Skills = append(summary.Skills, sk.BotSkillSummary)
-			}
-		}
 	}
 	botWSKey := NormalizeWorkspaceKey(bot.Workspace)
 	botConn := normalizeConnectionID(bot.ConnectionID)
@@ -178,6 +325,19 @@ func (s *Service) enrichProfile(ctx context.Context, bot BotProfile, allSessions
 		updatedAt, _ := sess["updated_at"].(string)
 		if updatedAt > summary.LastActiveAt {
 			summary.LastActiveAt = updatedAt
+		}
+	}
+	return summary
+}
+
+func (s *Service) enrichProfile(ctx context.Context, bot BotProfile, allSessions []map[string]any) BotSummary {
+	summary := s.enrichProfileWithoutDocs(bot, allSessions)
+	if s.options.Resolver != nil && strings.TrimSpace(bot.Workspace) != "" {
+		docs := s.loadBotWorkspaceDocsCached(ctx, bot)
+		summary.HasAgentsMD = docs.hasAgentsMD
+		summary.AgentsMDExcerpt = docs.agentsMDExcerpt
+		if len(docs.skills) > 0 {
+			summary.Skills = append([]BotSkillSummary(nil), docs.skills...)
 		}
 	}
 	return summary
@@ -366,6 +526,7 @@ func (s *Service) CreateBot(ctx context.Context, req CreateBotRequest) (*BotSumm
 		}
 	}
 
+	s.invalidateBotDocsCache(bot.ID)
 	summary, sumErr := s.GetSummary(ctx, bot.ID)
 	if sumErr != nil {
 		fallback := BotSummary{BotProfile: *bot, Skills: []BotSkillSummary{}}
@@ -412,6 +573,7 @@ func (s *Service) handleUpdate(w http.ResponseWriter, r *http.Request, id string
 		writeServiceError(w, err)
 		return
 	}
+	s.invalidateBotDocsCache(bot.ID)
 	summary, err := s.GetSummary(r.Context(), bot.ID)
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{"bot": bot})
@@ -426,6 +588,7 @@ func (s *Service) handleDelete(w http.ResponseWriter, r *http.Request, id string
 		writeServiceError(w, err)
 		return
 	}
+	s.invalidateBotDocsCache(removed.ID)
 	s.shares.stopByBot(removed.ID)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":      true,
@@ -593,6 +756,7 @@ func (s *Service) handlePutAgentsMD(w http.ResponseWriter, r *http.Request, id s
 		writeServiceError(w, err)
 		return
 	}
+	s.invalidateBotDocsCache(bot.ID)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":      true,
 		"path":    filePath,
@@ -616,6 +780,7 @@ func (s *Service) handlePutSkill(w http.ResponseWriter, r *http.Request, id, ski
 		writeServiceError(w, err)
 		return
 	}
+	s.invalidateBotDocsCache(bot.ID)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":    true,
 		"skill": doc,

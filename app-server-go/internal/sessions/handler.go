@@ -108,6 +108,10 @@ type Handler struct {
 	swarmCacheMu      sync.Mutex
 	swarmCache        map[string]cachedSwarmResponse
 	swarmFlights      map[string]*swarmResponseFlight
+	historyCacheMu    sync.Mutex
+	historyCache      map[string]cachedHistoryPage
+	historyRefreshing map[string]struct{}
+	composerTurns     *composerTurnTracker
 	nativeGuard
 }
 
@@ -128,6 +132,7 @@ func NewHandler(options Options) (http.Handler, error) {
 		resolver:          options.Resolver,
 		remoteExecutable:  options.RemoteExecutable,
 		scheduleWake:      make(chan struct{}, 1),
+		composerTurns:     newComposerTurnTracker(options.Store),
 	}, nil
 }
 
@@ -162,6 +167,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.handleUserActivity(w, r)
 	case "refresh_activity":
 		h.handleRefreshActivity(w, r)
+	case "get_read_markers":
+		h.handleGetReadMarkers(w, r)
+	case "upsert_read_markers":
+		h.handleUpsertReadMarkers(w, r)
 	case "view_lease":
 		h.handleViewLease(w, r, params.SessionID)
 	case "sync_session":
@@ -210,6 +219,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.handleBatchDeleteSessions(w, r)
 	case "create_project":
 		h.handleCreateProject(w, r)
+	case "rename_project":
+		h.handleRenameProject(w, r)
 	case "delete_project":
 		h.handleDeleteProject(w, r)
 

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"astrorder.dev/app-server/internal/connections"
+	"astrorder.dev/app-server/internal/noosphere"
 	sessiondv1 "astrorder.dev/contracts/gen/go/astrorder/sessiond/v1"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -35,8 +36,9 @@ type createSessionPayload struct {
 	Ephemeral       bool             `json:"ephemeral"`
 	Provider        string           `json:"provider"`
 	Model           string           `json:"model"`
-	Effort          string           `json:"effort"`
-	Worktree        *WorktreeOptions `json:"worktree,omitempty"`
+	Effort                  string           `json:"effort"`
+	Worktree                *WorktreeOptions `json:"worktree,omitempty"`
+	NoosphereDisableCapsule bool             `json:"noosphere_disable_capsule,omitempty"`
 }
 
 func (h *Handler) handleCreateSession(w http.ResponseWriter, r *http.Request) {
@@ -285,7 +287,11 @@ func (h *Handler) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusInternalServerError, "Failed to persist session: "+err.Error())
 		return
 	}
+	if !payload.Ephemeral && payload.NoosphereDisableCapsule {
+		_ = noosphere.SetSessionCapsuleDisabled(ctx, h.store, payload.AgentID, sessionID, true)
+	}
 	commitWorktree = true
+	h.composerTurns.RecordSessionCreated(ctx, payload.AgentID, sessionID)
 	h.notifyWorktreesChanged(ctx, prepared)
 	h.publishEvent(ctx, "session.upsert", upserted)
 	writeJSON(w, http.StatusOK, upserted)
@@ -312,6 +318,7 @@ func (h *Handler) handleUpdateSession(w http.ResponseWriter, r *http.Request, se
 		writeJSONError(w, http.StatusNotFound, "Session was not found")
 		return
 	}
+	h.invalidateHistoryCache(agentID, sessionID)
 	updates := make(map[string]any)
 	if newTitle := stringValue(payload, "title"); newTitle != "" {
 		agent, agentErr := h.store.GetAgent(ctx, agentID)
@@ -455,6 +462,7 @@ func (h *Handler) handleDeleteSession(w http.ResponseWriter, r *http.Request, se
 		writeJSONError(w, http.StatusNotFound, "Session was not found")
 		return
 	}
+	h.invalidateHistoryCache(agentID, sessionID)
 	if h.client != nil {
 		agent, agentErr := h.store.GetAgent(ctx, agentID)
 		if agentErr != nil {

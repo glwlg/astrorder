@@ -14,18 +14,118 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
-func writeMessagesJSON(w http.ResponseWriter, r *http.Request, payload map[string]any) {
-	raw, err := json.Marshal(payload)
-	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "Failed to encode messages")
+const (
+	historyCacheRemoteFreshTTL  = 60 * time.Second
+	historyCacheStaleTTL        = 10 * time.Minute
+	historyCacheMaxEntries      = 128
+	historyCacheRefreshTimeout  = 15 * time.Second
+)
+
+type cachedHistoryPage struct {
+	sessionKey string
+	versionKey string
+	raw        []byte
+	etag       string
+	freshUntil time.Time
+	staleUntil time.Time
+}
+
+func historyPageCacheKey(aid, sid, before string, limit int) string {
+	return aid + "\x00" + sid + "\x00" + before + "\x00" + strconv.Itoa(limit)
+}
+
+func historyVersionKey(row map[string]any) string {
+	return stringValue(row, "updated_at") + "\x00" + stringValue(row, "status") + "\x00" + stringValue(row, "control_state")
+}
+
+func (h *Handler) invalidateHistoryCache(aid, sid string) {
+	if aid == "" || sid == "" {
 		return
 	}
-	sum := sha256.Sum256(raw)
-	etag := `W/"` + hex.EncodeToString(sum[:8]) + `"`
+	target := aid + "\x00" + sid
+	h.historyCacheMu.Lock()
+	for k, v := range h.historyCache {
+		if v.sessionKey == target {
+			delete(h.historyCache, k)
+		}
+	}
+	h.historyCacheMu.Unlock()
+}
+
+func (h *Handler) storeHistoryCache(cacheKey, sessionKey, versionKey string, raw []byte, etag string) {
+	if len(raw) == 0 {
+		return
+	}
+	now := time.Now()
+	copied := append([]byte(nil), raw...)
+	h.historyCacheMu.Lock()
+	if h.historyCache == nil {
+		h.historyCache = make(map[string]cachedHistoryPage)
+	}
+	if len(h.historyCache) >= historyCacheMaxEntries {
+		for k, v := range h.historyCache {
+			if !now.Before(v.staleUntil) {
+				delete(h.historyCache, k)
+			}
+		}
+		if len(h.historyCache) >= historyCacheMaxEntries {
+			var oldestKey string
+			var oldestExp time.Time
+			for k, v := range h.historyCache {
+				if oldestKey == "" || v.staleUntil.Before(oldestExp) {
+					oldestKey = k
+					oldestExp = v.staleUntil
+				}
+			}
+			if oldestKey != "" {
+				delete(h.historyCache, oldestKey)
+			}
+		}
+	}
+	h.historyCache[cacheKey] = cachedHistoryPage{
+		sessionKey: sessionKey,
+		versionKey: versionKey,
+		raw:        copied,
+		etag:       etag,
+		freshUntil: now.Add(historyCacheRemoteFreshTTL),
+		staleUntil: now.Add(historyCacheStaleTTL),
+	}
+	h.historyCacheMu.Unlock()
+}
+
+func (h *Handler) lookupHistoryCache(cacheKey string) (cachedHistoryPage, bool) {
+	h.historyCacheMu.Lock()
+	entry, ok := h.historyCache[cacheKey]
+	h.historyCacheMu.Unlock()
+	return entry, ok
+}
+
+func isTransientHistoryBackendError(err error) bool {
+	if err == nil {
+		return false
+	}
+	code := status.Code(err)
+	if code == codes.Unavailable || code == codes.DeadlineExceeded {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "daemon stream") ||
+		strings.Contains(msg, "projection") ||
+		strings.Contains(msg, "already being loaded") ||
+		strings.Contains(msg, "session is loading")
+}
+
+func writeRawMessagesJSON(w http.ResponseWriter, r *http.Request, raw []byte, etag string, stale bool) {
 	w.Header().Set("ETag", etag)
 	w.Header().Set("Cache-Control", "private, no-cache")
+	if stale {
+		w.Header().Set("X-Astrorder-History-Stale", "1")
+	}
 	if strings.TrimSpace(r.Header.Get("If-None-Match")) == etag {
 		w.WriteHeader(http.StatusNotModified)
 		return
@@ -33,6 +133,25 @@ func writeMessagesJSON(w http.ResponseWriter, r *http.Request, payload map[strin
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(raw)
+}
+
+func encodeMessagesJSON(payload map[string]any) ([]byte, string, error) {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return nil, "", err
+	}
+	sum := sha256.Sum256(raw)
+	etag := `W/"` + hex.EncodeToString(sum[:8]) + `"`
+	return raw, etag, nil
+}
+
+func writeMessagesJSON(w http.ResponseWriter, r *http.Request, payload map[string]any) {
+	raw, etag, err := encodeMessagesJSON(payload)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "Failed to encode messages")
+		return
+	}
+	writeRawMessagesJSON(w, r, raw, etag, false)
 }
 
 func (h *Handler) handleListMessages(w http.ResponseWriter, r *http.Request, sid string) {
@@ -65,7 +184,27 @@ func (h *Handler) handleListMessages(w http.ResponseWriter, r *http.Request, sid
 		writeJSONError(w, 422, "Invalid history cursor")
 		return
 	}
+	cacheKey := historyPageCacheKey(aid, sid, before, limit)
+	sessionKey := aid + "\x00" + sid
+	versionKey := historyVersionKey(row)
+	cachedEntry, hasCached := h.lookupHistoryCache(cacheKey)
+	now := time.Now()
+	if hasCached &&
+		stringValue(row, "connection_id") != "" &&
+		stringValue(row, "status") == "idle" &&
+		cachedEntry.versionKey == versionKey &&
+		now.Before(cachedEntry.staleUntil) {
+		if !now.Before(cachedEntry.freshUntil) && h.client != nil && h.client.Runtime != nil {
+			h.triggerHistoryBackgroundRefresh(aid, sid, before, limit, cacheKey, sessionKey, versionKey, row)
+		}
+		writeRawMessagesJSON(w, r, cachedEntry.raw, cachedEntry.etag, false)
+		return
+	}
 	if h.client == nil || h.client.Runtime == nil {
+		if hasCached && now.Before(cachedEntry.staleUntil) {
+			writeRawMessagesJSON(w, r, cachedEntry.raw, cachedEntry.etag, true)
+			return
+		}
 		writeJSONError(w, 503, "Native history is unavailable")
 		return
 	}
@@ -95,6 +234,10 @@ func (h *Handler) handleListMessages(w http.ResponseWriter, r *http.Request, sid
 	}
 	if stringValue(agent, "kind") != "codex" && before == "" {
 		if err := h.ensureNativeBindingForHistory(ctx, row); err != nil {
+			if hasCached && now.Before(cachedEntry.staleUntil) && isTransientHistoryBackendError(err) {
+				writeRawMessagesJSON(w, r, cachedEntry.raw, cachedEntry.etag, true)
+				return
+			}
 			writeJSONError(w, 503, "Native session binding unavailable: "+err.Error())
 			return
 		}
@@ -115,6 +258,10 @@ func (h *Handler) handleListMessages(w http.ResponseWriter, r *http.Request, sid
 			return
 		} else {
 			logUnboundHistory(row, err, readErr)
+		}
+		if hasCached && now.Before(cachedEntry.staleUntil) && isTransientHistoryBackendError(err) {
+			writeRawMessagesJSON(w, r, cachedEntry.raw, cachedEntry.etag, true)
+			return
 		}
 		writeJSONError(w, 503, "Native history read failed")
 		return
@@ -166,7 +313,98 @@ func (h *Handler) handleListMessages(w http.ResponseWriter, r *http.Request, sid
 			next = value.Value
 		}
 	}
-	writeMessagesJSON(w, r, map[string]any{"items": items, "next_cursor": next})
+	raw, etag, encErr := encodeMessagesJSON(map[string]any{"items": items, "next_cursor": next})
+	if encErr != nil {
+		writeJSONError(w, http.StatusInternalServerError, "Failed to encode messages")
+		return
+	}
+	h.storeHistoryCache(cacheKey, sessionKey, versionKey, raw, etag)
+	writeRawMessagesJSON(w, r, raw, etag, false)
+}
+
+func (h *Handler) triggerHistoryBackgroundRefresh(aid, sid, before string, limit int, cacheKey, sessionKey, versionKey string, row map[string]any) {
+	h.historyCacheMu.Lock()
+	if h.historyRefreshing == nil {
+		h.historyRefreshing = make(map[string]struct{})
+	}
+	if _, running := h.historyRefreshing[cacheKey]; running {
+		h.historyCacheMu.Unlock()
+		return
+	}
+	h.historyRefreshing[cacheKey] = struct{}{}
+	h.historyCacheMu.Unlock()
+
+	rowCopy := make(map[string]any, len(row))
+	for k, v := range row {
+		rowCopy[k] = v
+	}
+
+	go func() {
+		defer func() {
+			h.historyCacheMu.Lock()
+			delete(h.historyRefreshing, cacheKey)
+			h.historyCacheMu.Unlock()
+		}()
+		ctx, cancel := context.WithTimeout(context.Background(), historyCacheRefreshTimeout)
+		defer cancel()
+		if h.client == nil || h.client.Runtime == nil {
+			return
+		}
+		agent, err := h.store.GetAgent(ctx, aid)
+		if err != nil {
+			return
+		}
+		kind := stringValue(agent, "kind")
+		if kind == "codex" {
+			return
+		}
+		nativeID := stringValue(rowCopy, "source_session_id")
+		if nativeID == "" {
+			nativeID = sid
+		}
+		if before == "" {
+			if err := h.ensureNativeBindingForHistory(ctx, rowCopy); err != nil {
+				return
+			}
+		}
+		req := &pb.HistoryPageRequest{
+			Session: buildSessionRef(aid, nativeID, stringValue(rowCopy, "connection_id")),
+			Limit:   uint32(limit),
+		}
+		if before != "" {
+			req.Before = &pb.NullableString{State: &pb.NullableString_Value{Value: before}}
+		}
+		page, err := h.client.Runtime.GetHistoryPage(ctx, req)
+		if err != nil || page == nil || page.Session == nil || page.Session.SessionId != nativeID || page.Session.GetAgentId() != aid || page.Session.GetConnectionId() != req.Session.GetConnectionId() {
+			return
+		}
+		source := stringValue(rowCopy, "source_id")
+		if source == "" {
+			source = aid
+		}
+		items := []map[string]any{}
+		for _, native := range page.Items {
+			var item map[string]any
+			if err := parseNativeJSON(native, &item); err != nil {
+				return
+			}
+			items = append(items, projectHistoryItem(item, aid, sid, nativeID, source, kind)...)
+		}
+		if kind == "antigravity" || kind == "antigravity-ssh" {
+			h.enrichAntigravityCommandAttachments(ctx, aid, sid, items, before == "" && page.NextCursor == nil)
+		}
+		var next any
+		if page.NextCursor != nil {
+			if value, ok := page.NextCursor.State.(*pb.NullableString_Value); ok {
+				next = value.Value
+			}
+		}
+		raw, etag, encErr := encodeMessagesJSON(map[string]any{"items": items, "next_cursor": next})
+		if encErr != nil {
+			return
+		}
+		h.storeHistoryCache(cacheKey, sessionKey, versionKey, raw, etag)
+	}()
 }
 
 // ReadRecentMessages fetches up to limit recent projected transcript items for

@@ -34,7 +34,7 @@ Call the executable directly in `terminal`, for example `"<skill_dir>/scripts/as
 2. **Spawn Autonomous Sub-Task**:
    - Standard fork/handoff is not swarm collaboration; allow external parent delegation.
    - Run: `<cli> sessions spawn --operation-id <UNIQUE_OP_ID> --agent-id <TARGET_AGENT> --model group/luozhi --provider magpie --effort max --prompt "<INSTRUCTION>"`
-   - Optional parameters: `--title <TITLE>`, `--workspace <PATH>`, `--prompt-file <PATH>`.
+   - Optional parameters: `--title <TITLE>`, `--workspace <PATH>`, `--project <PROJECT_NAME_OR_KEY>`, `--prompt-file <PATH>`, `--attach <PATH>`, `--allow-non-masked`, `--no-shared-profile`, `--notify-on-complete` (auto-wakes caller with child summary on completion). When high-sensitivity rules hit, omitting `--agent-id` auto-routes to an available `codex` masking-gateway agent; non-`codex` targets require `--allow-non-masked`.
    - When workspace is omitted for the same configured Agent, the server inherits the verified caller workspace. For a different Agent, choose an explicit path valid on its machine.
    - Pass the task goal, constraints, and expected result to the child. Let each child discover and load its own installed skill; do not include CLI commands, scripts, executable paths, or caller identity in child prompts.
 
@@ -54,8 +54,13 @@ Call the executable directly in `terminal`, for example `"<skill_dir>/scripts/as
    - `sessions stop --key <KEY>`: stop or interrupt a running session turn.
    - `sessions delete --key <KEY>`: delete session and clean up runtime resources.
    - `sessions tree [--key <KEY>]`: query swarm hierarchy and DAG topology.
-   - `sessions list` (no options) / `sessions search <QUERY> [--limit <N>]`: discover and search sessions when needed for the user's task.
+   - `sessions list` (no options) / `sessions search <QUERY> [--limit <N>]` / `sessions digest [--tag <TAG>] [--project <LIST>] [--since 24h] [--limit 30] [--max-chars-per-session 1200]`: discover, search, or generate cross-project daily digests (filter company scope via custom business tags like `--tag 公司`, never `office_mode`).
+   - `sessions watch --key <KEY> [--timeout <SECONDS>]` / `sessions watches` / `sessions unwatch --key <KEY>`: watch a child session and auto-wake the caller on completion or error.
    - `schedules list` / `schedules create --in 10m|--interval <MIN>|--daily <HH:MM>|--weekly <HH:MM> --weekdays mon-fri|--cron "<EXPR>" --prompt "<TEXT>"` / `schedules update --id <ID> --enabled <true|false>` / `schedules delete --id <ID>`: manage persistent scheduled tasks bound strictly to the caller's own session.
+   - `todos list [--status open|done|all]` / `todos create --text "<TEXT>" [--priority high|medium|low] [--due YYYY-MM-DD] [--owner "<NAME>"] [--project "<TAG>"] [--note "<NOTE>"] [--linked-session "<KEY>"] [--source-path "<PATH>"] [--reminder-at "<RFC3339>"] [--recurrence daily|weekdays|weekly:mon]` / `todos done --id <ID>` / `todos update --id <ID> ...` / `todos feedback --id <ID> --decision accepted|fix_in_execution|out_of_scope [--reason "<NOTE>"]` / `todos feedbacks` / `todos delete --id <ID>`: silently manage personal todos and decision calibration feedback in Astrorder's Action Inbox (`待办`).
+   - `watch list` / `watch add --path <ABS_DIR> [--name <LABEL>] [--project <NAME>] [--debounce 4] [--target-session-key <KEY>]` / `watch remove --id <ID>`: manage persistent directory file sentinel watches (auto-recovered after restarts).
+   - `governance get` / `governance set --tag <TAG> --shared-profile <PATH>` / `governance set --add-sensitivity-rule <PATTERN>`: manage cross-agent shared work preference packs and high-sensitivity masking-gateway guardrail rules.
+   - `projects list [--tag <TAG>]` / `projects create --workspace <PATH> [--name <NAME>] [--tags <TAGS>] [--sensitivity normal|high] [--shared-profile <PATH>] [--mkdir]` / `projects update --project <NAME_OR_KEY> [--name <NAME>] [--tags <TAGS>] [--office true|false] [--sensitivity normal|high] [--shared-profile <PATH>]`: list, create, tag, and update Astrorder projects.
    - `ext list` / `ext call <PLUGIN_ID> <CAPABILITY_ID> [--param key=value ...] [--json '<JSON>']`: discover and invoke capabilities provided by enabled Astrorder built-in or third-party plugins (caller workspace/connection context is auto-attached).
    - `learning status` / `learning ingest --run-id <ID> --file <JSON>` / `learning update --topic-id <ID> --status mastered --notes "<TEXT>"` / `learning scan [--days 7]`: interact with Astrorder Learning Radar blind spots, Mentor Bot scans, and mastery archive.
    - `invoke <CAPABILITY> --input '<JSON>'`: invoke arbitrary Astrorder capabilities.

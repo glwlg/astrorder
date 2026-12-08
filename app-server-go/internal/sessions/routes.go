@@ -26,6 +26,8 @@ var allRoutes = []Registration{
 	{Method: http.MethodGet, Path: "/api/v1/sessions"},
 	{Method: http.MethodPost, Path: "/api/v1/sessions"},
 	{Method: http.MethodPost, Path: "/api/v1/sessions/refresh-activity"},
+	{Method: http.MethodGet, Path: "/api/v1/sessions/read-markers"},
+	{Method: http.MethodPost, Path: "/api/v1/sessions/read-markers"},
 	{Method: http.MethodPost, Path: "/api/v1/sessions/batch-delete"},
 	{Method: http.MethodPost, Path: "/api/v1/sessions/handoff-curate"},
 	{Method: http.MethodPatch, Path: "/api/v1/sessions/{session_id}"},
@@ -61,6 +63,8 @@ var allRoutes = []Registration{
 	{Method: http.MethodDelete, Path: "/api/v1/commands/{command_id}"},
 	{Method: http.MethodPost, Path: "/api/v1/commands/{command_id}/send"},
 	{Method: http.MethodPost, Path: "/api/v1/projects"},
+	{Method: http.MethodPatch, Path: "/api/v1/projects"},
+	{Method: http.MethodPost, Path: "/api/v1/projects/rename"},
 	{Method: http.MethodPost, Path: "/api/v1/projects/delete"},
 	{Method: http.MethodDelete, Path: "/api/v1/projects"},
 	{Method: http.MethodPost, Path: "/api/v1/background-tasks/{operation_id}/cancel"},
@@ -117,6 +121,13 @@ func parseRoute(method, path string) (string, parsedParams) {
 		if method == http.MethodPost {
 			return "refresh_activity", params
 		}
+	case "/api/v1/sessions/read-markers":
+		if method == http.MethodGet {
+			return "get_read_markers", params
+		}
+		if method == http.MethodPost {
+			return "upsert_read_markers", params
+		}
 	case "/api/v1/sessions/batch-delete":
 		if method == http.MethodPost {
 			return "batch_delete_sessions", params
@@ -133,8 +144,15 @@ func parseRoute(method, path string) (string, parsedParams) {
 		if method == http.MethodPost {
 			return "create_project", params
 		}
+		if method == http.MethodPatch {
+			return "rename_project", params
+		}
 		if method == http.MethodDelete {
 			return "delete_project", params
+		}
+	case "/api/v1/projects/rename":
+		if method == http.MethodPost {
+			return "rename_project", params
 		}
 	case "/api/v1/projects/delete":
 		if method == http.MethodPost {

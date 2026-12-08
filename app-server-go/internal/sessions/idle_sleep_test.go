@@ -63,3 +63,27 @@ func TestIdleSleepProtectsViewAndResumesExactSession(t *testing.T) {
 		t.Fatal("explicit wake kept sleep marker")
 	}
 }
+
+func TestViewLeasesLatestPrefersLocalOverRemote(t *testing.T) {
+	var vl viewLeases
+	base := time.Unix(20000, 0)
+	vl.touchWithLocality("antigravity::desktop-sess", base, true)
+	vl.touchWithLocality("codex::mobile-sess", base.Add(10*time.Second), false)
+
+	aid, sid, at := vl.latest(base.Add(20 * time.Second))
+	if aid != "antigravity" || sid != "desktop-sess" || !at.Equal(base) {
+		t.Fatalf("expected active local desktop viewer to win over remote viewer, got aid=%q sid=%q at=%v", aid, sid, at)
+	}
+
+	// After desktop lease expires, fallback to active remote viewer.
+	aid, sid, _ = vl.latest(base.Add(95 * time.Second))
+	if aid != "codex" || sid != "mobile-sess" {
+		t.Fatalf("expected fallback to active remote viewer after local expiry, got aid=%q sid=%q", aid, sid)
+	}
+
+	// After all leases expire, returns empty.
+	aid, sid, _ = vl.latest(base.Add(120 * time.Second))
+	if aid != "" || sid != "" {
+		t.Fatalf("expected empty after all leases expired, got aid=%q sid=%q", aid, sid)
+	}
+}

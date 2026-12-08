@@ -285,9 +285,63 @@ func TestHandleGetSessionSwarmAntigravityAndNonAntigravity(t *testing.T) {
 		var afterPayload map[string]any
 		_ = json.Unmarshal(afterRec.Body.Bytes(), &afterPayload)
 		if afterPayload["title"] == "Refreshed Title" {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	// 8. Turning updated_at forward (typical mid-turn timestamp tick) while status & title stay
+	// unchanged must still hit SWR immediately and refresh in the background without blocking.
+	if _, err := st.UpsertSession(ctx, map[string]any{
+		"id":            coordID,
+		"agent_id":      "local-antigravity",
+		"title":         "功能迭代",
+		"status":        "running",
+		"control_state": "owned",
+		"updated_at":    "2026-11-22T12:09:00Z",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rt.mu.Lock()
+	rt.resp = map[string]any{
+		"supported":              true,
+		"available":              true,
+		"active":                 false,
+		"kind":                   "subagents",
+		"title":                  "Tick Refreshed Title",
+		"coordinator_session_id": coordID,
+		"current_session_id":     coordID,
+		"is_coordinator":         true,
+		"summary":                map[string]any{"total": 1, "working": 0, "waiting": 0, "stopped": 1, "killed": 0},
+		"members":                []any{},
+		"board":                  []any{},
+		"updated_at":             "2026-11-22T12:09:00Z",
+	}
+	rt.mu.Unlock()
+	tickReq := httptest.NewRequest(http.MethodGet, "/api/v1/sessions/"+coordID+"/swarm?agent_id=local-antigravity", nil)
+	tickReq.Header.Set("Authorization", "Bearer browser-sec")
+	tickRec := httptest.NewRecorder()
+	h.ServeHTTP(tickRec, tickReq)
+	if tickRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on updated_at tick SWR hit, got %d", tickRec.Code)
+	}
+	var tickPayload map[string]any
+	_ = json.Unmarshal(tickRec.Body.Bytes(), &tickPayload)
+	if tickPayload["title"] != "Refreshed Title" {
+		t.Fatalf("expected immediate cached body on updated_at tick, got %v", tickPayload["title"])
+	}
+	tickDeadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(tickDeadline) {
+		afterReq := httptest.NewRequest(http.MethodGet, "/api/v1/sessions/"+coordID+"/swarm?agent_id=local-antigravity", nil)
+		afterReq.Header.Set("Authorization", "Bearer browser-sec")
+		afterRec := httptest.NewRecorder()
+		h.ServeHTTP(afterRec, afterReq)
+		var afterPayload map[string]any
+		_ = json.Unmarshal(afterRec.Body.Bytes(), &afterPayload)
+		if afterPayload["title"] == "Tick Refreshed Title" {
 			return
 		}
 		time.Sleep(15 * time.Millisecond)
 	}
-	t.Fatal("expected SWR background refresh to update cached swarm payload")
+	t.Fatal("expected SWR background refresh after updated_at tick to update cached swarm payload")
 }

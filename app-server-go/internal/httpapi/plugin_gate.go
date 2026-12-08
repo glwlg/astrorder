@@ -14,6 +14,8 @@ import (
 
 const (
 	// Built-in Category-3 workspace module plugin IDs gated at the Go HTTP layer.
+	PluginNoosphere        = "workspace-noosphere"
+	PluginNoosphereAvatar  = "workspace-noosphere-avatar"
 	PluginLearningRadar    = "workspace-learning-radar"
 	PluginBackups          = "workspace-backups"
 	PluginDigest           = "workspace-digest"
@@ -25,6 +27,15 @@ const (
 
 	defaultPluginGateCacheTTL = 2 * time.Second
 )
+
+func defaultEnabledForPlugin(pluginID string) bool {
+	switch strings.TrimSpace(pluginID) {
+	case PluginNoosphereAvatar:
+		return false
+	default:
+		return true
+	}
+}
 
 // PluginGate evaluates whether a built-in workspace plugin is enabled according to
 // the persisted plugins:enabled preference, backed by a short-TTL cache that is
@@ -61,15 +72,17 @@ func (g *PluginGate) Invalidate() {
 	g.mu.Unlock()
 }
 
-// IsEnabled reports whether pluginID is currently enabled. Missing keys or a nil
-// store default to true (built-in workspace modules are enabled by default).
+// IsEnabled reports whether pluginID is currently enabled. Missing keys fall back
+// to defaultEnabledForPlugin(pluginID) (most built-in workspace modules default to
+// true, while opt-in heavy modules such as workspace-noosphere-avatar default to false).
 func (g *PluginGate) IsEnabled(ctx context.Context, pluginID string) bool {
-	if g == nil || g.store == nil {
-		return true
-	}
 	id := strings.TrimSpace(pluginID)
 	if id == "" {
 		return true
+	}
+	fallback := defaultEnabledForPlugin(id)
+	if g == nil || g.store == nil {
+		return fallback
 	}
 
 	now := time.Now()
@@ -80,13 +93,13 @@ func (g *PluginGate) IsEnabled(ctx context.Context, pluginID string) bool {
 		if exists {
 			return flag
 		}
-		return true
+		return fallback
 	}
 	g.mu.RUnlock()
 
 	snapshot, err := loadPluginEnabledSnapshot(ctx, g.store)
 	if err != nil {
-		return true
+		return fallback
 	}
 
 	g.mu.Lock()
@@ -97,7 +110,13 @@ func (g *PluginGate) IsEnabled(ctx context.Context, pluginID string) bool {
 	if exists {
 		return flag
 	}
-	return true
+	return fallback
+}
+
+// IsNoosphereAvatarEnabled reports whether Noosphere Avatar / Concierge is effectively active
+// (requires both workspace-noosphere and workspace-noosphere-avatar to be enabled).
+func (g *PluginGate) IsNoosphereAvatarEnabled(ctx context.Context) bool {
+	return g.IsEnabled(ctx, PluginNoosphere) && g.IsEnabled(ctx, PluginNoosphereAvatar)
 }
 
 // Middleware returns an http.Handler middleware that rejects requests with HTTP 403
@@ -122,10 +141,15 @@ func PluginGateMiddleware(st *store.Store, pluginID string) func(http.Handler) h
 	// Standalone helper performs live store reads so external toggles take effect immediately.
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			id := strings.TrimSpace(pluginID)
 			if st != nil {
 				snapshot, err := loadPluginEnabledSnapshot(r.Context(), st)
 				if err == nil {
-					if enabled, exists := snapshot[strings.TrimSpace(pluginID)]; exists && !enabled {
+					enabled, exists := snapshot[id]
+					if !exists {
+						enabled = defaultEnabledForPlugin(id)
+					}
+					if !enabled {
 						writePluginDisabledError(w, pluginID)
 						return
 					}

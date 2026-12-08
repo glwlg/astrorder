@@ -9,6 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -691,52 +693,627 @@ func (h *Handler) invokeMachinesList(ctx context.Context, payload map[string]any
 	return map[string]any{"items": items}, nil
 }
 
-func (h *Handler) invokeProjectsList(ctx context.Context, payload map[string]any) (any, error) {
-	projects, err := h.options.Store.ListProjects(ctx)
+func isAbsoluteProjectWorkspace(ws string) bool {
+	if ws == "" || strings.ContainsAny(ws, "\x00\r\n") {
+		return false
+	}
+	if strings.HasPrefix(ws, "/") || strings.HasPrefix(ws, "\\\\") {
+		return true
+	}
+	if len(ws) >= 3 &&
+		((ws[0] >= 'a' && ws[0] <= 'z') || (ws[0] >= 'A' && ws[0] <= 'Z')) &&
+		ws[1] == ':' &&
+		(ws[2] == '/' || ws[2] == '\\') {
+		return true
+	}
+	return false
+}
+
+func normalizeProjectWorkspaceKey(ws string) string {
+	norm := strings.TrimRight(strings.ReplaceAll(strings.TrimSpace(ws), "\\", "/"), "/")
+	if norm == "" && strings.HasPrefix(strings.TrimSpace(ws), "/") {
+		return "/"
+	}
+	if len(norm) >= 2 &&
+		((norm[0] >= 'a' && norm[0] <= 'z') || (norm[0] >= 'A' && norm[0] <= 'Z')) &&
+		norm[1] == ':' {
+		return strings.ToLower(norm)
+	}
+	return norm
+}
+
+func isRootWorkspacePath(norm string) bool {
+	if norm == "" || norm == "/" {
+		return true
+	}
+	if len(norm) == 2 &&
+		((norm[0] >= 'a' && norm[0] <= 'z') || (norm[0] >= 'A' && norm[0] <= 'Z')) &&
+		norm[1] == ':' {
+		return true
+	}
+	return false
+}
+
+func (h *Handler) invokeProjectsCreate(ctx context.Context, payload map[string]any) (any, error) {
+	rawWS, _ := payload["workspace"].(string)
+	ws := strings.TrimSpace(rawWS)
+	if ws == "" {
+		return nil, NewAgentApiError("invalid_input", "workspace is required")
+	}
+	if !isAbsoluteProjectWorkspace(ws) {
+		return nil, NewAgentApiError("invalid_input", "workspace must be an absolute path")
+	}
+
+	rawName, _ := payload["name"].(string)
+	explicitName := strings.TrimSpace(rawName)
+
+	rawAgentID, _ := payload["agent_id"].(string)
+	explicitAgentID := strings.TrimSpace(rawAgentID)
+
+	rawConnID, _ := payload["connection_id"].(string)
+	explicitConnID := strings.TrimSpace(rawConnID)
+
+	createDir := false
+	if rawCreateDir, exists := payload["create_dir"]; exists && rawCreateDir != nil {
+		b, ok := rawCreateDir.(bool)
+		if !ok {
+			return nil, NewAgentApiError("invalid_input", "create_dir must be a boolean")
+		}
+		createDir = b
+	}
+
+	var targetAgent map[string]any
+	if explicitAgentID != "" {
+		agent, err := h.options.Store.GetAgent(ctx, explicitAgentID)
+		if err != nil {
+			return nil, err
+		}
+		if agent == nil {
+			return nil, NewAgentApiError("not_found", fmt.Sprintf("Agent '%s' was not found", explicitAgentID))
+		}
+		targetAgent = agent
+	}
+
+	// Resolve machine / connection_id:
+	// 1. Explicit connection_id if supplied
+	// 2. Explicit agent's connection_id if that agent is remote SSH
+	// 3. Verified caller's connection_id (so WSL/SSH agents default to their own machine)
+	// 4. "local"
+	connID := explicitConnID
+	if connID == "" && targetAgent != nil {
+		if agentConn, _ := targetAgent["connection_id"].(string); strings.TrimSpace(agentConn) != "" {
+			connID = strings.TrimSpace(agentConn)
+		}
+	}
+	if connID == "" {
+		if callerConn, _ := payload["caller_connection_id"].(string); strings.TrimSpace(callerConn) != "" {
+			connID = strings.TrimSpace(callerConn)
+		}
+	}
+
+	sourceID := "local"
+	var connPtr any = nil
+	if connID != "" && connID != "local" {
+		conns, err := h.options.Store.ListSSHConnections(ctx)
+		if err != nil {
+			return nil, err
+		}
+		foundConn := false
+		for _, c := range conns {
+			if id, _ := c["id"].(string); id == connID {
+				foundConn = true
+				break
+			}
+		}
+		if !foundConn {
+			return nil, NewAgentApiError("not_found", fmt.Sprintf("Connection '%s' was not found", connID))
+		}
+		sourceID = connID
+		connPtr = connID
+	}
+
+	agentID := explicitAgentID
+	if agentID == "" {
+		if callerAgent, _ := payload["caller_agent_id"].(string); strings.TrimSpace(callerAgent) != "" {
+			agentID = strings.TrimSpace(callerAgent)
+		}
+	}
+	if agentID == "" {
+		agentID = "codex"
+	}
+
+	normWS := strings.TrimRight(strings.ReplaceAll(ws, "\\", "/"), "/")
+	normKey := normalizeProjectWorkspaceKey(ws)
+	folderName := normWS
+	if idx := strings.LastIndex(normWS, "/"); idx >= 0 && idx+1 < len(normWS) {
+		folderName = normWS[idx+1:]
+	}
+	if folderName == "" {
+		folderName = ws
+	}
+
+	dirCreated := false
+	if createDir {
+		if sourceID != "local" {
+			return nil, NewAgentApiError("invalid_input", "create_dir is only supported for local workspaces; create remote directories on the target machine first")
+		}
+		if isRootWorkspacePath(normKey) {
+			return nil, NewAgentApiError("invalid_input", "create_dir cannot target a filesystem root")
+		}
+		if !filepath.IsAbs(ws) {
+			return nil, NewAgentApiError("invalid_input", "create_dir requires a native absolute path for the local host OS")
+		}
+		info, statErr := os.Stat(ws)
+		if statErr == nil {
+			if !info.IsDir() {
+				return nil, NewAgentApiError("invalid_input", "workspace path exists and is not a directory")
+			}
+		} else if os.IsNotExist(statErr) {
+			if mkErr := os.MkdirAll(ws, 0o755); mkErr != nil {
+				return nil, NewAgentApiError("internal_error", fmt.Sprintf("failed to create workspace directory: %v", mkErr))
+			}
+			dirCreated = true
+		} else {
+			return nil, NewAgentApiError("internal_error", fmt.Sprintf("failed to inspect workspace directory: %v", statErr))
+		}
+	}
+
+	// Idempotent deduplication by (source_id, normalized workspace)
+	existingList, err := h.options.Store.ListProjects(ctx)
 	if err != nil {
 		return nil, err
 	}
-	items := make([]map[string]any, len(projects))
-	for i, row := range projects {
-		items[i] = map[string]any{
-			"id":            row["id"],
-			"project_name":  row["project_name"],
-			"workspace":     row["workspace"],
-			"agent_id":      row["agent_id"],
-			"source_id":     row["source_id"],
-			"connection_id": row["connection_id"],
-			"session_count": row["session_count"],
+	var existing map[string]any
+	for _, row := range existingList {
+		rowSource, _ := row["source_id"].(string)
+		rowWS, _ := row["workspace"].(string)
+		if rowSource == sourceID && normalizeProjectWorkspaceKey(rowWS) == normKey {
+			existing = row
+			break
 		}
 	}
-	return map[string]any{"items": items}, nil
+
+	now := time.Now().UTC().Format(time.RFC3339)
+	if existing != nil {
+		projectID, _ := existing["project_id"].(string)
+		pName, _ := existing["project_name"].(string)
+		if explicitName != "" {
+			pName = explicitName
+		} else if pName == "" {
+			pName = folderName
+		}
+		keepAgentID, _ := existing["agent_id"].(string)
+		if explicitAgentID != "" {
+			keepAgentID = explicitAgentID
+		} else if keepAgentID == "" {
+			keepAgentID = agentID
+		}
+		projectData := map[string]any{
+			"project_id":    projectID,
+			"project_name":  pName,
+			"workspace":     existing["workspace"],
+			"source_id":     sourceID,
+			"connection_id": connPtr,
+			"agent_id":      keepAgentID,
+			"profile_name":  existing["profile_name"],
+			"session_count": existing["session_count"],
+			"updated_at":    now,
+		}
+		canonical, err := h.options.Store.UpsertProject(ctx, projectData)
+		if err != nil {
+			return nil, err
+		}
+		if _, tagErr := h.applyProjectTagsFromPayload(ctx, canonical, payload); tagErr != nil {
+			return nil, tagErr
+		}
+		if h.options.Publisher != nil {
+			_ = h.options.Publisher.Publish(ctx, "project.upsert", canonical)
+		}
+		return map[string]any{
+			"ok":          true,
+			"created":     false,
+			"dir_created": dirCreated,
+			"project":     canonical,
+		}, nil
+	}
+
+	pName := explicitName
+	if pName == "" {
+		pName = folderName
+	}
+	idBytes := make([]byte, 16)
+	_, _ = rand.Read(idBytes)
+	projectID := hex.EncodeToString(idBytes)
+	projectData := map[string]any{
+		"project_id":    projectID,
+		"project_name":  pName,
+		"workspace":     ws,
+		"source_id":     sourceID,
+		"connection_id": connPtr,
+		"agent_id":      agentID,
+		"session_count": 0,
+		"updated_at":    now,
+	}
+	canonical, err := h.options.Store.UpsertProject(ctx, projectData)
+	if err != nil {
+		return nil, err
+	}
+	if _, tagErr := h.applyProjectTagsFromPayload(ctx, canonical, payload); tagErr != nil {
+		return nil, tagErr
+	}
+	if h.options.Publisher != nil {
+		_ = h.options.Publisher.Publish(ctx, "project.upsert", canonical)
+	}
+	return map[string]any{
+		"ok":          true,
+		"created":     true,
+		"dir_created": dirCreated,
+		"project":     canonical,
+	}, nil
+}
+
+func projectLocationScope(sourceID, connID string) string {
+	c := strings.TrimSpace(connID)
+	if c != "" && c != "local" {
+		return c
+	}
+	s := strings.TrimSpace(sourceID)
+	if s == "" || s == "local" || strings.HasPrefix(s, "local-") || strings.HasPrefix(s, "hermes-local-") {
+		return "local"
+	}
+	switch s {
+	case "codex", "hermes", "antigravity", "grok":
+		return "local"
+	}
+	return s
+}
+
+func (h *Handler) invokeProjectsRename(ctx context.Context, payload map[string]any) (any, error) {
+	rawName, _ := payload["name"].(string)
+	newName := strings.TrimSpace(rawName)
+	if newName == "" {
+		return nil, NewAgentApiError("invalid_input", "name is required")
+	}
+	if len(newName) > 256 || strings.ContainsAny(newName, "\x00\r\n") {
+		return nil, NewAgentApiError("invalid_input", "invalid project name")
+	}
+
+	rawKey, _ := payload["project_key"].(string)
+	projectKey := strings.TrimSpace(rawKey)
+	rawPID, _ := payload["project_id"].(string)
+	projectID := strings.TrimSpace(rawPID)
+	rawSource, _ := payload["source_id"].(string)
+	sourceID := strings.TrimSpace(rawSource)
+	rawConn, _ := payload["connection_id"].(string)
+	connID := strings.TrimSpace(rawConn)
+	rawAgent, _ := payload["agent_id"].(string)
+	agentID := strings.TrimSpace(rawAgent)
+	rawWS, _ := payload["workspace"].(string)
+	ws := strings.TrimSpace(rawWS)
+
+	if strings.HasPrefix(projectKey, "workspace:") {
+		rest := strings.TrimPrefix(projectKey, "workspace:")
+		if parts := strings.SplitN(rest, "\x00", 2); len(parts) == 2 {
+			loc := strings.TrimSpace(parts[0])
+			loc = strings.TrimPrefix(loc, "connection:")
+			loc = strings.TrimPrefix(loc, "source:")
+			if connID == "" && sourceID == "" && loc != "" && loc != "local" {
+				connID = loc
+				sourceID = loc
+			}
+			if ws == "" {
+				ws = strings.TrimSpace(parts[1])
+			}
+		}
+	} else if strings.HasPrefix(projectKey, "project:") {
+		rest := strings.TrimPrefix(projectKey, "project:")
+		if parts := strings.SplitN(rest, "\x00", 2); len(parts) == 2 {
+			if sourceID == "" {
+				sourceID = parts[0]
+			}
+			if projectID == "" {
+				projectID = parts[1]
+			}
+		}
+	}
+
+	if projectKey == "" && projectID == "" && ws == "" {
+		return nil, NewAgentApiError("invalid_input", "project_key, project_id, or workspace is required")
+	}
+
+	// Default scope to caller's connection_id when matching by workspace without an explicit connection_id
+	if connID == "" && sourceID == "" && projectKey == "" && ws != "" {
+		if callerConn, _ := payload["caller_connection_id"].(string); strings.TrimSpace(callerConn) != "" {
+			connID = strings.TrimSpace(callerConn)
+		}
+	}
+
+	if connID != "" && connID != "local" {
+		conns, err := h.options.Store.ListSSHConnections(ctx)
+		if err != nil {
+			return nil, err
+		}
+		foundConn := false
+		for _, c := range conns {
+			if id, _ := c["id"].(string); id == connID {
+				foundConn = true
+				break
+			}
+		}
+		if !foundConn {
+			return nil, NewAgentApiError("not_found", fmt.Sprintf("Connection '%s' was not found", connID))
+		}
+	}
+
+	allProjects, err := h.options.Store.ListProjects(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	normWS := normalizeProjectWorkspaceKey(ws)
+	hasScopeFilter := connID != "" || sourceID != ""
+	wantScope := projectLocationScope(sourceID, connID)
+
+	matched := make([]map[string]any, 0)
+	seenIDs := map[string]bool{}
+	addMatch := func(row map[string]any) {
+		id, _ := row["id"].(string)
+		if id != "" && !seenIDs[id] {
+			seenIDs[id] = true
+			matched = append(matched, row)
+		}
+	}
+
+	for _, p := range allProjects {
+		pIDKey, _ := p["id"].(string)
+		pShortID, _ := p["project_id"].(string)
+		pSource, _ := p["source_id"].(string)
+		pConn, _ := p["connection_id"].(string)
+		pWS, _ := p["workspace"].(string)
+
+		if projectKey != "" && pIDKey == projectKey {
+			addMatch(p)
+			continue
+		}
+		if projectID != "" && pShortID == projectID {
+			if !hasScopeFilter || projectLocationScope(pSource, pConn) == wantScope {
+				addMatch(p)
+				continue
+			}
+		}
+		if normWS != "" && normalizeProjectWorkspaceKey(pWS) == normWS {
+			if !hasScopeFilter || projectLocationScope(pSource, pConn) == wantScope {
+				addMatch(p)
+			}
+		}
+	}
+
+	if !hasScopeFilter && projectKey == "" && len(matched) > 1 {
+		s0, _ := matched[0]["source_id"].(string)
+		c0, _ := matched[0]["connection_id"].(string)
+		firstScope := projectLocationScope(s0, c0)
+		for _, p := range matched[1:] {
+			ps, _ := p["source_id"].(string)
+			pc, _ := p["connection_id"].(string)
+			if projectLocationScope(ps, pc) != firstScope {
+				return nil, NewAgentApiError("conflict", "project identity is ambiguous across machines; provide project_key or connection_id")
+			}
+		}
+	}
+
+	if len(matched) > 0 {
+		p0 := matched[0]
+		s0, _ := p0["source_id"].(string)
+		c0, _ := p0["connection_id"].(string)
+		w0, _ := p0["workspace"].(string)
+		primaryScope := projectLocationScope(s0, c0)
+		primaryWS := normalizeProjectWorkspaceKey(w0)
+		if primaryWS != "" {
+			for _, p := range allProjects {
+				ps, _ := p["source_id"].(string)
+				pc, _ := p["connection_id"].(string)
+				pw, _ := p["workspace"].(string)
+				if normalizeProjectWorkspaceKey(pw) == primaryWS && projectLocationScope(ps, pc) == primaryScope {
+					addMatch(p)
+				}
+			}
+		}
+	}
+
+	now := time.Now().UTC().Format(time.RFC3339)
+	updatedRows := make([]map[string]any, 0, len(matched)+1)
+
+	if len(matched) == 0 {
+		if ws == "" {
+			return nil, NewAgentApiError("not_found", "project not found")
+		}
+		if !isAbsoluteProjectWorkspace(ws) {
+			return nil, NewAgentApiError("invalid_input", "workspace must be an absolute path")
+		}
+		effSource := "local"
+		var effConn any = nil
+		if connID != "" && connID != "local" {
+			effSource = connID
+			effConn = connID
+		} else if sourceID != "" && sourceID != "local" {
+			effSource = sourceID
+			if !strings.HasPrefix(sourceID, "local-") {
+				effConn = sourceID
+			}
+		}
+		effAgent := agentID
+		if effAgent == "" {
+			if callerAgent, _ := payload["caller_agent_id"].(string); strings.TrimSpace(callerAgent) != "" {
+				effAgent = strings.TrimSpace(callerAgent)
+			}
+		}
+		if effAgent == "" {
+			effAgent = "codex"
+		}
+		idBytes := make([]byte, 16)
+		_, _ = rand.Read(idBytes)
+		projectData := map[string]any{
+			"project_id":    hex.EncodeToString(idBytes),
+			"project_name":  newName,
+			"workspace":     ws,
+			"source_id":     effSource,
+			"connection_id": effConn,
+			"agent_id":      effAgent,
+			"session_count": 0,
+			"updated_at":    now,
+		}
+		canonical, err := h.options.Store.UpsertProject(ctx, projectData)
+		if err != nil {
+			return nil, err
+		}
+		if h.options.Publisher != nil {
+			_ = h.options.Publisher.Publish(ctx, "project.upsert", canonical)
+		}
+		cConn, _ := canonical["connection_id"].(string)
+		cPID, _ := canonical["project_id"].(string)
+		_, _ = h.options.Store.UpdateSessionsProjectName(ctx, effSource, cConn, cPID, ws, newName)
+		updatedRows = append(updatedRows, canonical)
+	} else {
+		for _, p := range matched {
+			projectData := map[string]any{
+				"project_id":    p["project_id"],
+				"project_name":  newName,
+				"workspace":     p["workspace"],
+				"source_id":     p["source_id"],
+				"connection_id": p["connection_id"],
+				"agent_id":      p["agent_id"],
+				"profile_name":  p["profile_name"],
+				"session_count": p["session_count"],
+				"updated_at":    now,
+			}
+			canonical, err := h.options.Store.UpsertProject(ctx, projectData)
+			if err != nil {
+				return nil, err
+			}
+			if h.options.Publisher != nil {
+				_ = h.options.Publisher.Publish(ctx, "project.upsert", canonical)
+			}
+			cSource, _ := canonical["source_id"].(string)
+			cConn, _ := canonical["connection_id"].(string)
+			cPID, _ := canonical["project_id"].(string)
+			cWS, _ := canonical["workspace"].(string)
+			_, _ = h.options.Store.UpdateSessionsProjectName(ctx, cSource, cConn, cPID, cWS, newName)
+			updatedRows = append(updatedRows, canonical)
+		}
+	}
+
+	return map[string]any{
+		"ok":       true,
+		"project":  updatedRows[0],
+		"projects": updatedRows,
+	}, nil
 }
 
 func (h *Handler) invokeSessionsCreate(ctx context.Context, payload map[string]any) (any, error) {
 	rawAid, _ := payload["agent_id"].(string)
-	agentID := rawAid
-	if agentID == "" {
-		return nil, NewAgentApiError("invalid_input", "agent_id is required")
+	agentID := strings.TrimSpace(rawAid)
+
+	rawWorkspace, _ := payload["workspace"].(string)
+	projectRef := strings.TrimSpace(payloadString(payload, "project"))
+	if projectRef == "" {
+		projectRef = strings.TrimSpace(payloadString(payload, "project_key"))
+	}
+	initialPrompt, _ := payload["prompt"].(string)
+	allowNonMasked := false
+	if rawAllow, exists := payload["allow_non_masked"]; exists && rawAllow != nil {
+		b, ok := parseLooseBool(rawAllow)
+		if !ok {
+			return nil, NewAgentApiError("invalid_input", "allow_non_masked must be a boolean")
+		}
+		allowNonMasked = b
+	}
+	noSharedProfile := false
+	if rawNoProf, exists := payload["no_shared_profile"]; exists && rawNoProf != nil {
+		b, ok := parseLooseBool(rawNoProf)
+		if !ok {
+			return nil, NewAgentApiError("invalid_input", "no_shared_profile must be a boolean")
+		}
+		noSharedProfile = b
+	}
+	var attachPaths []string
+	if rawAttach, exists := payload["attach_paths"]; exists && rawAttach != nil {
+		parsedAttach, aErr := parseStringListValue(rawAttach, "attach_paths")
+		if aErr != nil {
+			return nil, NewAgentApiError("invalid_input", aErr.Error())
+		}
+		attachPaths = parsedAttach
 	}
 
-	agent, err := h.options.Store.GetAgent(ctx, agentID)
-	if err != nil {
-		return nil, err
+	var agent map[string]any
+	if agentID != "" {
+		var err error
+		agent, err = h.options.Store.GetAgent(ctx, agentID)
+		if err != nil {
+			return nil, err
+		}
+		if agent == nil {
+			return nil, NewAgentApiError("not_found", fmt.Sprintf("Agent '%s' was not found", agentID))
+		}
 	}
-	if agent == nil {
-		return nil, NewAgentApiError("not_found", fmt.Sprintf("Agent '%s' was not found", agentID))
+
+	callerAid, _ := payload["caller_agent_id"].(string)
+	callerConn, _ := payload["caller_connection_id"].(string)
+	govRes, routedAgent, routedID, govErr := h.evaluateDelegationGovernance(
+		ctx,
+		projectRef,
+		agent,
+		callerAid,
+		callerConn,
+		rawWorkspace,
+		initialPrompt,
+		attachPaths,
+		allowNonMasked,
+		noSharedProfile,
+	)
+	if govErr != nil {
+		return nil, govErr
+	}
+	if agentID == "" {
+		if routedAgent == nil || routedID == "" {
+			return nil, NewAgentApiError("invalid_input", "agent_id is required")
+		}
+		agent = routedAgent
+		agentID = routedID
 	}
 
 	title, _ := payload["title"].(string)
 	if title == "" {
 		title = "新会话"
 	}
-	rawWorkspace, _ := payload["workspace"].(string)
-	workspace := rawWorkspace
+	resolvedProjID, resolvedProjName, workspace, projErr := h.resolveSessionProject(ctx, projectRef, agent, rawWorkspace)
+	if projErr != nil {
+		return nil, projErr
+	}
 	if workspace == "" && !connections.IsRemoteAgent(agent) {
 		workspace = h.options.DefaultWorkspace
 	}
 	if workspace == "" && !connections.IsRemoteAgent(agent) {
 		return nil, NewAgentApiError("invalid_input", "workspace is required and no default workspace configured")
+	}
+	if workspace != rawWorkspace {
+		govRes2, _, _, govErr2 := h.evaluateDelegationGovernance(
+			ctx,
+			projectRef,
+			agent,
+			callerAid,
+			callerConn,
+			workspace,
+			initialPrompt,
+			attachPaths,
+			allowNonMasked,
+			noSharedProfile,
+		)
+		if govErr2 != nil {
+			return nil, govErr2
+		}
+		autoRouted := govRes.AutoRoutedAgent
+		govRes = govRes2
+		govRes.AutoRoutedAgent = autoRouted
 	}
 
 	var parentAid, parentSid string
@@ -872,6 +1449,12 @@ func (h *Handler) invokeSessionsCreate(ctx context.Context, payload map[string]a
 		sessData["parent_agent_id"] = parentAid
 		sessData["handoff_from_agent_id"] = parentAid
 	}
+	if resolvedProjID != "" {
+		sessData["project_id"] = resolvedProjID
+	}
+	if resolvedProjName != "" {
+		sessData["project_name"] = resolvedProjName
+	}
 
 	canonical, err := h.options.Store.UpsertSession(ctx, sessData)
 	if err != nil {
@@ -914,7 +1497,42 @@ func (h *Handler) invokeSessionsCreate(ctx context.Context, payload map[string]a
 		_ = h.options.Publisher.Publish(ctx, "session.upsert", canonical)
 	}
 
-	return map[string]any{"session": publicSession(canonical)}, nil
+	childKey := agentID + "::" + sid
+	resp := map[string]any{
+		"session":         publicSession(canonical),
+		"sensitivity":     govRes.Sensitivity.Level,
+		"hit_sensitivity": govRes.Sensitivity.Hit,
+	}
+	if len(govRes.Sensitivity.MatchedRules) > 0 {
+		resp["matched_sensitivity_rules"] = govRes.Sensitivity.MatchedRules
+	}
+	if govRes.AutoRoutedAgent {
+		resp["auto_routed_agent"] = true
+	}
+	if strings.TrimSpace(initialPrompt) != "" {
+		sendText := govRes.EffectivePrompt
+		if strings.TrimSpace(sendText) == "" {
+			sendText = initialPrompt
+		}
+		if sendErr := h.Send(ctx, childKey, sendText); sendErr != nil {
+			resp["initial_prompt_error"] = sendErr.Error()
+		} else {
+			resp["initial_prompt_sent"] = true
+		}
+		if govRes.SharedProfileInjected {
+			resp["shared_profile_injected"] = true
+			resp["shared_profile_paths"] = govRes.SharedProfilePaths
+		}
+	} else if govRes.SharedProfileInjected && strings.TrimSpace(govRes.EffectivePrompt) != "" {
+		h.storePendingSharedProfile(childKey, govRes.EffectivePrompt, govRes.SharedProfilePaths)
+		resp["shared_profile_pending"] = true
+		resp["shared_profile_paths"] = govRes.SharedProfilePaths
+	}
+	if len(govRes.SharedProfileWarnings) > 0 {
+		resp["shared_profile_warnings"] = govRes.SharedProfileWarnings
+	}
+
+	return resp, nil
 }
 
 func (h *Handler) invokeSessionsDelete(ctx context.Context, payload map[string]any) (any, error) {
@@ -1121,6 +1739,10 @@ func (h *Handler) invokeSessionsSend(ctx context.Context, payload map[string]any
 	text, _ := payload["text"].(string)
 	if text == "" {
 		return nil, NewAgentApiError("invalid_input", "text is required")
+	}
+	// Inject queued shared work preference pack on the first turn of a sessions.create child session.
+	if bundle, _ := h.consumePendingSharedProfile(agentID + "::" + sessionID); bundle != "" {
+		text = bundle + "\n\n" + text
 	}
 
 	commandID := ""

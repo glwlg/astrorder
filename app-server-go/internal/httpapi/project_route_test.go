@@ -42,6 +42,16 @@ func TestFormalProjectRoutesPersistAndPublishExactDeletion(t *testing.T) {
 	if len(bootstrap["projects"].([]any)) != 1 {
 		t.Fatal("created project missing from bootstrap")
 	}
+	renameBody, _ := json.Marshal(map[string]any{"project_key": created["id"], "name": "renamed display name"})
+	renamed := call(http.MethodPost, "/api/v1/projects/rename", string(renameBody))["project"].(map[string]any)
+	if renamed["project_name"] != "renamed display name" || renamed["workspace"] != "C:/fixture" || renamed["id"] != created["id"] {
+		t.Fatalf("rename mismatch: %v", renamed)
+	}
+	patchBody, _ := json.Marshal(map[string]any{"project_key": created["id"], "name": "patched display name"})
+	patched := call(http.MethodPatch, "/api/v1/projects", string(patchBody))["project"].(map[string]any)
+	if patched["project_name"] != "patched display name" || patched["workspace"] != "C:/fixture" {
+		t.Fatalf("patch rename mismatch: %v", patched)
+	}
 	body, _ := json.Marshal(map[string]any{"project_key": created["id"], "delete_sessions": false})
 	deleted := call(http.MethodPost, "/api/v1/projects/delete", string(body))
 	if deleted["ok"] != true {

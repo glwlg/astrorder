@@ -7,11 +7,13 @@ import (
 
 	"net/http"
 	"strings"
+	"sync"
 
 	"astrorder.dev/app-server/internal/auth"
 	"astrorder.dev/app-server/internal/blackboard"
 	"astrorder.dev/app-server/internal/browser"
 	"astrorder.dev/app-server/internal/daemonclient"
+	"astrorder.dev/app-server/internal/noosphere"
 	"astrorder.dev/app-server/internal/store"
 	"astrorder.dev/app-server/internal/swarm"
 )
@@ -19,6 +21,11 @@ import (
 // Publisher interface for publishing application events.
 type Publisher interface {
 	Publish(ctx context.Context, eventType string, data map[string]any) error
+}
+
+// EventSubscriber subscribes to live store events emitted by EventHub.
+type EventSubscriber interface {
+	Subscribe() (<-chan *store.Event, func())
 }
 
 // Authorizer authorizes agent and browser HTTP requests.
@@ -41,10 +48,12 @@ type RemoteExecutableResolver interface {
 
 // Options configure the Agent API gateway. MCP handlers are retired.
 type Options struct {
+	Context          context.Context
 	Store            *store.Store
 	Client           *daemonclient.Client
 	Authorizer       Authorizer
 	Publisher        Publisher
+	EventSub         EventSubscriber
 	Logger           *slog.Logger
 	BrowserManager   BrowserManager
 	BrowserInvoke    func(context.Context, string, map[string]any) (any, error)
@@ -59,11 +68,15 @@ type Options struct {
 	LearningIngest   func(context.Context, map[string]any) (any, error)
 	LearningUpdate   func(context.Context, map[string]any) (any, error)
 	LearningScan     func(context.Context, map[string]any) (any, error)
+	WatchList        func(context.Context, map[string]any) (any, error)
+	WatchAdd         func(context.Context, map[string]any) (any, error)
+	WatchRemove      func(context.Context, map[string]any) (any, error)
 	SecretBroker     SecretBroker
 	Extensions       ExtensionDispatcher
 	DefaultWorkspace string
 	FileResolver     blackboard.FileResolver
 	RemoteExecutable RemoteExecutableResolver
+	NoosphereRepo    *noosphere.Repository
 }
 
 // AgentApiError represents structured Agent API errors.
@@ -83,9 +96,14 @@ func NewAgentApiError(code, message string) *AgentApiError {
 // Handler handles /api/v1/agent/catalog, /api/v1/agent/invoke, and the retired
 // MCP endpoints (which always return 410 Gone).
 type Handler struct {
-	options    Options
-	blackboard *blackboard.Service
-	swarm      *swarm.Service
+	options           Options
+	blackboard        *blackboard.Service
+	swarm             *swarm.Service
+	sessionWatcher    *SessionWatchManager
+	noosphereMu       sync.Mutex
+	noosphere         *noosphere.Repository
+	pendingProfilesMu sync.Mutex
+	pendingProfiles   map[string]pendingSharedProfile
 }
 
 // NewHandler constructs a complete Agent API handler.
@@ -95,13 +113,40 @@ func NewHandler(options Options) (http.Handler, error) {
 	}
 
 	h := &Handler{
-		options: options,
+		options:   options,
+		noosphere: options.NoosphereRepo,
 	}
 
 	h.blackboard = blackboard.NewService(options.Store, options.Publisher).WithFileResolver(options.FileResolver)
 	h.swarm = swarm.NewService(options.Store, options.Publisher, h)
+	h.sessionWatcher = NewSessionWatchManager(h, options.Context)
 
 	return h, nil
+}
+
+// SetNoosphereRepository binds the process-wide shared Noosphere Repository so
+// HTTP, Concierge, Dreamer, and Agent API writes serialize on a single mutex.
+func (h *Handler) SetNoosphereRepository(repo *noosphere.Repository) {
+	if h == nil || repo == nil {
+		return
+	}
+	h.noosphereMu.Lock()
+	h.noosphere = repo
+	h.noosphereMu.Unlock()
+}
+
+// SetWorkspaceWatchCallbacks binds the live WorkspaceWatch service callbacks after construction.
+func (h *Handler) SetWorkspaceWatchCallbacks(
+	listFn func(context.Context, map[string]any) (any, error),
+	addFn func(context.Context, map[string]any) (any, error),
+	removeFn func(context.Context, map[string]any) (any, error),
+) {
+	if h == nil {
+		return
+	}
+	h.options.WatchList = listFn
+	h.options.WatchAdd = addFn
+	h.options.WatchRemove = removeFn
 }
 
 // Matches returns true if method and path match the Agent API gateway routes.

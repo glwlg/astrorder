@@ -48,7 +48,7 @@ var officialCatalog = []OfficialSkill{
 	{
 		Name:                  "astrorder-sessions",
 		DisplayName:           "会话管理",
-		Description:           "Astrorder 多 Agent 会话管理与协作调度 (sessions spawn/read/send/tree/list)",
+		Description:           "Astrorder 多 Agent 会话管理、定时任务、个人待办与协作调度 (sessions/schedules/todos)",
 		Category:              "astrorder",
 		Source:                "astrorder",
 		Scope:                 "builtin",

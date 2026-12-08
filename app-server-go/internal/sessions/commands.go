@@ -28,7 +28,7 @@ func (h *Handler) handleCreateCommand(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, 422, "Invalid command submission")
 		return
 	}
-	result, err := h.Submit(r.Context(), payload)
+	result, err := h.Submit(withComposerOrigin(r.Context()), payload)
 	if err != nil {
 		writeQueueError(w, err)
 		return
@@ -40,7 +40,7 @@ func (h *Handler) handleCreateCommand(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) Submit(ctx context.Context, payload map[string]any) (map[string]any, error) {
 	for key := range payload {
 		switch key {
-		case "id", "agent_id", "session_id", "action", "text", "attachment_ids", "target_id":
+		case "id", "agent_id", "session_id", "action", "text", "attachment_ids", "target_id", "disable_noosphere_capsule":
 		default:
 			return nil, commandFailure(422, "Unknown command field")
 		}
@@ -103,6 +103,9 @@ func (h *Handler) Submit(ctx context.Context, payload map[string]any) (map[strin
 	}
 	command := map[string]any{}
 	for key, value := range payload {
+		if key == "disable_noosphere_capsule" {
+			continue
+		}
 		command[key] = value
 	}
 	parts := make([]any, len(attachments))
@@ -120,6 +123,15 @@ func (h *Handler) Submit(ctx context.Context, payload map[string]any) (map[strin
 	}
 	if !created {
 		return stored, nil
+	}
+	h.invalidateHistoryCache(aid, sid)
+	if action == "send" || action == "enqueue" {
+		cid := stringValue(stored, "id")
+		if isComposerOrigin(ctx) {
+			h.composerTurns.RecordComposerCommand(ctx, aid, sid, cid)
+		} else {
+			h.composerTurns.RecordAutomatedCommand(ctx, aid, sid, cid)
+		}
 	}
 	if err = h.publisher.Publish(ctx, "command.upsert", stored); err != nil {
 		return nil, err
@@ -395,7 +407,11 @@ func (h *Handler) submitStored(ctx context.Context, command map[string]any) (map
 			return nil, err
 		}
 	}
-	return setState("accepted", nil)
+	row, stateErr := setState("accepted", nil)
+	if stateErr != nil {
+		return nil, stateErr
+	}
+	return row, nil
 }
 func (h *Handler) runningGuidance(ctx context.Context, ref *pb.SessionRef) (bool, error) {
 	// Guidance belongs to the current execution and its frozen model policy.

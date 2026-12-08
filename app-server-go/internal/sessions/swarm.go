@@ -23,6 +23,7 @@ const (
 
 type cachedSwarmResponse struct {
 	body       []byte
+	updatedAt  string
 	freshUntil time.Time
 	staleUntil time.Time
 }
@@ -150,10 +151,14 @@ func (h *Handler) handleGetSessionSwarm(w http.ResponseWriter, r *http.Request, 
 
 	bypassCache := r.URL.Query().Get("refresh") == "1" || r.URL.Query().Get("refresh") == "true"
 	cacheable := memberConvID == "" && memberLimitPtr == nil
-	cacheKey := aid + "\x00" + sid + "\x00" + stringValue(row, "status") + "\x00" + stringValue(row, "updated_at") + "\x00" + stringValue(row, "title")
+	// Keep status and title in the cache key so lifecycle/rename transitions reflect immediately,
+	// while tracking updated_at inside the cache entry so frequent turn-activity timestamp ticks
+	// hit stale-while-revalidate instead of causing cold blocking RPC misses.
+	rowUpdatedAt := stringValue(row, "updated_at")
+	cacheKey := aid + "\x00" + sid + "\x00" + stringValue(row, "status") + "\x00" + stringValue(row, "title")
 
 	if cacheable && !bypassCache {
-		startSwarmFlight := func(flight *swarmResponseFlight) {
+		startSwarmFlight := func(flight *swarmResponseFlight, updatedAt string) {
 			runCtx, cancel := context.WithTimeout(context.Background(), swarmFlightTimeout)
 			defer cancel()
 			statusCode, payload, errMsg := h.computeSessionSwarmPayload(runCtx, aid, sid, nativeID, row, target, query)
@@ -187,6 +192,7 @@ func (h *Handler) handleGetSessionSwarm(w http.ResponseWriter, r *http.Request, 
 					}
 					h.swarmCache[cacheKey] = cachedSwarmResponse{
 						body:       body,
+						updatedAt:  updatedAt,
 						freshUntil: now.Add(freshTTL),
 						staleUntil: now.Add(staleTTL),
 					}
@@ -204,7 +210,8 @@ func (h *Handler) handleGetSessionSwarm(w http.ResponseWriter, r *http.Request, 
 		if entry, ok := h.swarmCache[cacheKey]; ok && now.Before(entry.staleUntil) {
 			body := entry.body
 			var bgFlight *swarmResponseFlight
-			if !now.Before(entry.freshUntil) {
+			needsRefresh := !now.Before(entry.freshUntil) || entry.updatedAt != rowUpdatedAt
+			if needsRefresh {
 				if h.swarmFlights == nil {
 					h.swarmFlights = make(map[string]*swarmResponseFlight)
 				}
@@ -215,7 +222,7 @@ func (h *Handler) handleGetSessionSwarm(w http.ResponseWriter, r *http.Request, 
 			}
 			h.swarmCacheMu.Unlock()
 			if bgFlight != nil {
-				go startSwarmFlight(bgFlight)
+				go startSwarmFlight(bgFlight, rowUpdatedAt)
 			}
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusOK)
@@ -244,7 +251,7 @@ func (h *Handler) handleGetSessionSwarm(w http.ResponseWriter, r *http.Request, 
 		h.swarmFlights[cacheKey] = flight
 		h.swarmCacheMu.Unlock()
 
-		go startSwarmFlight(flight)
+		go startSwarmFlight(flight, rowUpdatedAt)
 
 		select {
 		case <-flight.done:

@@ -235,6 +235,7 @@ func (h *Handler) handleSendQueuedCommand(w http.ResponseWriter, r *http.Request
 		writeJSONError(w, http.StatusConflict, "Command is no longer queued")
 		return
 	}
+	h.composerTurns.RecordComposerCommand(ctx, aid, sid, commandID)
 	res, err := h.submitStored(ctx, claimedCmd)
 	if err != nil {
 		writeQueueError(w, err)

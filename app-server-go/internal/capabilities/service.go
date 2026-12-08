@@ -61,8 +61,9 @@ type Service struct {
 	locks              sync.Map
 	dispatchJobsMu     sync.RWMutex
 	dispatchJobs       []*DispatchJob
-	sessionSkillsMu    sync.RWMutex
-	sessionSkillsCache map[string]sessionSkillsCacheEntry
+	sessionSkillsMu      sync.RWMutex
+	sessionSkillsCache   map[string]sessionSkillsCacheEntry
+	sessionSkillsFlights map[string]*sessionSkillsFlight
 }
 
 // SetPluginSkillProvider configures the optional provider for enabled extension SKILL.md entries.

@@ -17,50 +17,68 @@ import (
 
 // CanonicalDelegateRequest ensures deterministic JSON serialization for request hashing.
 type CanonicalDelegateRequest struct {
-	ApprovalMode       string `json:"approval_mode,omitempty"`
-	CallerAgentID      string `json:"caller_agent_id"`
-	CallerConnectionID string `json:"caller_connection_id"`
-	CallerProfileName  string `json:"caller_profile_name"`
-	CallerRuntime      string `json:"caller_runtime"`
-	CallerSessionID    string `json:"caller_session_id"`
-	Effort             string `json:"effort"`
-	Model              string `json:"model"`
-	Prompt             string `json:"prompt"`
-	Provider           string `json:"provider"`
-	TargetAgentID      string `json:"target_agent_id"`
-	Title              string `json:"title"`
-	Workspace          string `json:"workspace"`
+	AllowNonMasked      bool     `json:"allow_non_masked,omitempty"`
+	ApprovalMode        string   `json:"approval_mode,omitempty"`
+	AttachPaths         []string `json:"attach_paths,omitempty"`
+	CallerAgentID       string   `json:"caller_agent_id"`
+	CallerConnectionID  string   `json:"caller_connection_id"`
+	CallerProfileName   string   `json:"caller_profile_name"`
+	CallerRuntime       string   `json:"caller_runtime"`
+	CallerSessionID     string   `json:"caller_session_id"`
+	Effort              string   `json:"effort"`
+	Model               string   `json:"model"`
+	NoSharedProfile     bool     `json:"no_shared_profile,omitempty"`
+	NotifyOnComplete    bool     `json:"notify_on_complete,omitempty"`
+	Project             string   `json:"project,omitempty"`
+	Prompt              string   `json:"prompt"`
+	Provider            string   `json:"provider"`
+	TargetAgentID       string   `json:"target_agent_id"`
+	Title               string   `json:"title"`
+	WatchTimeoutSeconds int      `json:"watch_timeout_seconds,omitempty"`
+	Workspace           string   `json:"workspace"`
 }
 
 // DelegateInput is the input payload for sessions.delegate capability.
 type DelegateInput struct {
-	OperationID  string  `json:"operation_id"`
-	AgentID      string  `json:"agent_id"`
-	Title        string  `json:"title"`
-	Workspace    string  `json:"workspace"`
-	Model        string  `json:"model"`
-	Provider     string  `json:"provider"`
-	Effort       string  `json:"effort"`
-	ApprovalMode string  `json:"approval_mode,omitempty"`
-	Prompt       string  `json:"prompt"`
-	Caller       *Caller `json:"caller"`
+	OperationID         string   `json:"operation_id"`
+	AgentID             string   `json:"agent_id"`
+	Title               string   `json:"title"`
+	Workspace           string   `json:"workspace"`
+	Project             string   `json:"project,omitempty"`
+	Model               string   `json:"model"`
+	Provider            string   `json:"provider"`
+	Effort              string   `json:"effort"`
+	ApprovalMode        string   `json:"approval_mode,omitempty"`
+	Prompt              string   `json:"prompt"`
+	AttachPaths         []string `json:"attach_paths,omitempty"`
+	AllowNonMasked      bool     `json:"allow_non_masked,omitempty"`
+	NoSharedProfile     bool     `json:"no_shared_profile,omitempty"`
+	NotifyOnComplete    bool     `json:"notify_on_complete,omitempty"`
+	WatchTimeoutSeconds int      `json:"watch_timeout_seconds,omitempty"`
+	Caller              *Caller  `json:"caller"`
 }
 
 func computeRequestHash(input *DelegateInput, caller *Caller) string {
 	canonical := CanonicalDelegateRequest{
-		ApprovalMode:       input.ApprovalMode,
-		CallerAgentID:      caller.AgentID,
-		CallerConnectionID: caller.ConnectionID,
-		CallerProfileName:  caller.ProfileName,
-		CallerRuntime:      caller.Runtime,
-		CallerSessionID:    caller.SessionID, // Exact native ID, never trimmed
-		Effort:             input.Effort,
-		Model:              input.Model,
-		Prompt:             input.Prompt,
-		Provider:           input.Provider,
-		TargetAgentID:      input.AgentID,
-		Title:              input.Title,
-		Workspace:          input.Workspace,
+		AllowNonMasked:      input.AllowNonMasked,
+		ApprovalMode:        input.ApprovalMode,
+		AttachPaths:         input.AttachPaths,
+		CallerAgentID:       caller.AgentID,
+		CallerConnectionID:  caller.ConnectionID,
+		CallerProfileName:   caller.ProfileName,
+		CallerRuntime:       caller.Runtime,
+		CallerSessionID:     caller.SessionID, // Exact native ID, never trimmed
+		Effort:              input.Effort,
+		Model:               input.Model,
+		NoSharedProfile:     input.NoSharedProfile,
+		NotifyOnComplete:    input.NotifyOnComplete,
+		Project:             input.Project,
+		Prompt:              input.Prompt,
+		Provider:            input.Provider,
+		TargetAgentID:       input.AgentID,
+		Title:               input.Title,
+		WatchTimeoutSeconds: input.WatchTimeoutSeconds,
+		Workspace:           input.Workspace,
 	}
 	data, _ := json.Marshal(canonical)
 	sum := sha256.Sum256(data)
@@ -78,9 +96,13 @@ func ParseDelegateInput(payload map[string]any) (*DelegateInput, error) {
 		return nil, NewAgentApiError("invalid_input", "operation_id must be a non-empty string without whitespace")
 	}
 
-	rawAgentID, ok := payload["agent_id"].(string)
-	if !ok || rawAgentID == "" || hasWhitespace(rawAgentID) {
-		return nil, NewAgentApiError("invalid_input", "agent_id must be a non-empty string without whitespace")
+	var rawAgentID string
+	if rawVal, exists := payload["agent_id"]; exists && rawVal != nil {
+		s, ok := rawVal.(string)
+		if !ok || (s != "" && hasWhitespace(s)) {
+			return nil, NewAgentApiError("invalid_input", "agent_id must be a non-empty string without whitespace")
+		}
+		rawAgentID = s
 	}
 
 	rawPrompt, ok := payload["prompt"].(string)
@@ -135,18 +157,77 @@ func ParseDelegateInput(payload map[string]any) (*DelegateInput, error) {
 	if err != nil {
 		return nil, err
 	}
+	project, err := parseOptionalString("project")
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(project) == "" {
+		project, err = parseOptionalString("project_key")
+		if err != nil {
+			return nil, err
+		}
+	}
+	notifyOnComplete := false
+	if rawNotify, exists := payload["notify_on_complete"]; exists && rawNotify != nil {
+		b, ok := parseLooseBool(rawNotify)
+		if !ok {
+			return nil, NewAgentApiError("invalid_input", "notify_on_complete must be a boolean")
+		}
+		notifyOnComplete = b
+	}
+	allowNonMasked := false
+	if rawAllow, exists := payload["allow_non_masked"]; exists && rawAllow != nil {
+		b, ok := parseLooseBool(rawAllow)
+		if !ok {
+			return nil, NewAgentApiError("invalid_input", "allow_non_masked must be a boolean")
+		}
+		allowNonMasked = b
+	}
+	noSharedProfile := false
+	if rawNoProf, exists := payload["no_shared_profile"]; exists && rawNoProf != nil {
+		b, ok := parseLooseBool(rawNoProf)
+		if !ok {
+			return nil, NewAgentApiError("invalid_input", "no_shared_profile must be a boolean")
+		}
+		noSharedProfile = b
+	}
+	var attachPaths []string
+	if rawAttach, exists := payload["attach_paths"]; exists && rawAttach != nil {
+		parsedAttach, aErr := parseStringListValue(rawAttach, "attach_paths")
+		if aErr != nil {
+			return nil, NewAgentApiError("invalid_input", aErr.Error())
+		}
+		attachPaths = parsedAttach
+	}
+	watchTimeoutSeconds := 0
+	if rawTimeout, exists := payload["watch_timeout_seconds"]; exists && rawTimeout != nil {
+		secs, ok := parseLooseInt(rawTimeout)
+		if !ok || secs <= 0 {
+			return nil, NewAgentApiError("invalid_input", "watch_timeout_seconds must be a positive integer")
+		}
+		if secs < int(minSessionWatchTimeout.Seconds()) || secs > int(maxSessionWatchTimeout.Seconds()) {
+			return nil, NewAgentApiError("invalid_input", fmt.Sprintf("watch_timeout_seconds must be between %d and %d", int(minSessionWatchTimeout.Seconds()), int(maxSessionWatchTimeout.Seconds())))
+		}
+		watchTimeoutSeconds = secs
+	}
 
 	return &DelegateInput{
-		OperationID:  rawOpID,
-		AgentID:      rawAgentID,
-		Title:        title,
-		Workspace:    workspace,
-		Model:        model,
-		Provider:     provider,
-		Effort:       effort,
-		ApprovalMode: approvalMode,
-		Prompt:       rawPrompt,
-		Caller:       caller,
+		OperationID:         rawOpID,
+		AgentID:             rawAgentID,
+		Title:               title,
+		Workspace:           workspace,
+		Project:             strings.TrimSpace(project),
+		Model:               model,
+		Provider:            provider,
+		Effort:              effort,
+		ApprovalMode:        approvalMode,
+		Prompt:              rawPrompt,
+		AttachPaths:         attachPaths,
+		AllowNonMasked:      allowNonMasked,
+		NoSharedProfile:     noSharedProfile,
+		NotifyOnComplete:    notifyOnComplete,
+		WatchTimeoutSeconds: watchTimeoutSeconds,
+		Caller:              caller,
 	}, nil
 }
 
@@ -167,17 +248,51 @@ func (h *Handler) invokeSessionsDelegate(ctx context.Context, payload map[string
 		return nil, vErr
 	}
 
-	// 2. Resolve target agent
-	targetAgent, aErr := h.options.Store.GetAgent(ctx, input.AgentID)
-	if aErr != nil {
-		return nil, fmt.Errorf("failed to get target agent '%s': %w", input.AgentID, aErr)
-	}
-	if targetAgent == nil {
-		return nil, NewAgentApiError("not_found", fmt.Sprintf("target agent '%s' not found", input.AgentID))
+	// 2. Resolve target agent (and apply P1-5 high-sensitivity guardrail + auto-routing)
+	var targetAgent map[string]any
+	if input.AgentID != "" {
+		var aErr error
+		targetAgent, aErr = h.options.Store.GetAgent(ctx, input.AgentID)
+		if aErr != nil {
+			return nil, fmt.Errorf("failed to get target agent '%s': %w", input.AgentID, aErr)
+		}
+		if targetAgent == nil {
+			return nil, NewAgentApiError("not_found", fmt.Sprintf("target agent '%s' not found", input.AgentID))
+		}
 	}
 
-	// 3. Normalize workspace and title
-	workspace := input.Workspace
+	preWorkspace := input.Workspace
+	if preWorkspace == "" && input.Project == "" && (input.AgentID == "" || input.AgentID == input.Caller.AgentID) {
+		preWorkspace, _ = callerSession["workspace"].(string)
+	}
+	govRes, routedAgent, routedAgentID, govErr := h.evaluateDelegationGovernance(
+		ctx,
+		input.Project,
+		targetAgent,
+		input.Caller.AgentID,
+		input.Caller.ConnectionID,
+		preWorkspace,
+		input.Prompt,
+		input.AttachPaths,
+		input.AllowNonMasked,
+		input.NoSharedProfile,
+	)
+	if govErr != nil {
+		return nil, govErr
+	}
+	if input.AgentID == "" {
+		if routedAgent == nil || routedAgentID == "" {
+			return nil, NewAgentApiError("invalid_input", "agent_id must be a non-empty string without whitespace")
+		}
+		targetAgent = routedAgent
+		input.AgentID = routedAgentID
+	}
+
+	// 3. Normalize project, workspace, and title
+	resolvedProjID, resolvedProjName, workspace, projErr := h.resolveSessionProject(ctx, input.Project, targetAgent, input.Workspace)
+	if projErr != nil {
+		return nil, projErr
+	}
 	if workspace == "" && input.AgentID == input.Caller.AgentID {
 		// The verified caller's workspace is meaningful on the same configured
 		// Agent. A different Agent may run on another machine or runtime.
@@ -188,6 +303,35 @@ func (h *Handler) invokeSessionsDelegate(ctx context.Context, payload map[string
 	}
 	if workspace == "" && !connections.IsRemoteAgent(targetAgent) {
 		return nil, NewAgentApiError("invalid_input", "workspace is required and no default workspace configured")
+	}
+	if resolvedProjID == "" && resolvedProjName == "" && workspace != "" {
+		resolvedProjID, resolvedProjName, _, _ = h.resolveSessionProject(ctx, "", targetAgent, workspace)
+	}
+
+	// Re-evaluate governance with the final resolved workspace/project in case workspace resolution surfaced new rules or profile bindings.
+	if workspace != preWorkspace {
+		govRes2, _, _, govErr2 := h.evaluateDelegationGovernance(
+			ctx,
+			input.Project,
+			targetAgent,
+			input.Caller.AgentID,
+			input.Caller.ConnectionID,
+			workspace,
+			input.Prompt,
+			input.AttachPaths,
+			input.AllowNonMasked,
+			input.NoSharedProfile,
+		)
+		if govErr2 != nil {
+			return nil, govErr2
+		}
+		autoRouted := govRes.AutoRoutedAgent
+		govRes = govRes2
+		govRes.AutoRoutedAgent = autoRouted
+	}
+	effectivePrompt := govRes.EffectivePrompt
+	if strings.TrimSpace(effectivePrompt) == "" {
+		effectivePrompt = input.Prompt
 	}
 	title := input.Title
 	if title == "" {
@@ -471,6 +615,12 @@ func (h *Handler) invokeSessionsDelegate(ctx context.Context, payload map[string
 		"ephemeral":     false,
 		"updated_at":    time.Now().UTC().Format(time.RFC3339Nano),
 	}
+	if resolvedProjID != "" {
+		childData["project_id"] = resolvedProjID
+	}
+	if resolvedProjName != "" {
+		childData["project_name"] = resolvedProjName
+	}
 	if _, sErr := h.options.Store.UpsertSession(ctx, childData); sErr != nil {
 		errMsg := fmt.Sprintf("failed to persist child session: %v", sErr)
 		_ = h.options.Store.TransitionDelegationOperation(ctx, input.OperationID, store.OpStageCreating, store.OpStageUncertain, &store.DelegationOperationUpdate{
@@ -533,7 +683,7 @@ func (h *Handler) invokeSessionsDelegate(ctx context.Context, payload map[string
 		Meta:    newCommandMeta(sendOpID, sendOpID),
 		Session: buildSessionRef(input.AgentID, childSID, connID),
 		Input: []*sessiondv1.InputPart{
-			{Part: &sessiondv1.InputPart_Text{Text: &sessiondv1.TextInput{Text: input.Prompt}}},
+			{Part: &sessiondv1.InputPart_Text{Text: &sessiondv1.TextInput{Text: effectivePrompt}}},
 		},
 	})
 
@@ -633,21 +783,67 @@ func (h *Handler) invokeSessionsDelegate(ctx context.Context, payload map[string
 		"status":          sendReceipt.Status.String(),
 	}
 
+	sessionResp := map[string]any{
+		"key":                          childKey,
+		"id":                           childSID,
+		"agent_id":                     input.AgentID,
+		"title":                        title,
+		"workspace":                    workspace,
+		"status":                       childStatus,
+		"delegation_parent_agent_id":   input.Caller.AgentID,
+		"delegation_parent_session_id": input.Caller.SessionID,
+	}
+	if resolvedProjID != "" {
+		sessionResp["project_id"] = resolvedProjID
+	}
+	if resolvedProjName != "" {
+		sessionResp["project_name"] = resolvedProjName
+	}
+
 	finalResult := map[string]any{
-		"ok":           true,
-		"operation_id": input.OperationID,
-		"stage":        string(store.OpStageCompleted),
-		"session": map[string]any{
-			"key":                          childKey,
-			"id":                           childSID,
-			"agent_id":                     input.AgentID,
-			"title":                        title,
-			"workspace":                    workspace,
-			"status":                       childStatus,
-			"delegation_parent_agent_id":   input.Caller.AgentID,
-			"delegation_parent_session_id": input.Caller.SessionID,
-		},
-		"receipt": receiptMap,
+		"ok":              true,
+		"operation_id":    input.OperationID,
+		"stage":           string(store.OpStageCompleted),
+		"session":         sessionResp,
+		"receipt":         receiptMap,
+		"sensitivity":     govRes.Sensitivity.Level,
+		"hit_sensitivity": govRes.Sensitivity.Hit,
+	}
+	if len(govRes.Sensitivity.MatchedRules) > 0 {
+		finalResult["matched_sensitivity_rules"] = govRes.Sensitivity.MatchedRules
+	}
+	if govRes.AutoRoutedAgent {
+		finalResult["auto_routed_agent"] = true
+	}
+	if govRes.SharedProfileInjected {
+		finalResult["shared_profile_injected"] = true
+		finalResult["shared_profile_paths"] = govRes.SharedProfilePaths
+	}
+	if len(govRes.SharedProfileWarnings) > 0 {
+		finalResult["shared_profile_warnings"] = govRes.SharedProfileWarnings
+	}
+
+	if input.NotifyOnComplete && h.sessionWatcher != nil {
+		timeout := defaultSessionWatchTimeout
+		if input.WatchTimeoutSeconds > 0 {
+			timeout = time.Duration(input.WatchTimeoutSeconds) * time.Second
+		}
+		watchRec, _, watchErr := h.sessionWatcher.Start(ctx, sessionWatchStartOpts{
+			ParentKey:              input.Caller.AgentID + "::" + input.Caller.SessionID,
+			ChildAgentID:           input.AgentID,
+			ChildSessionID:         childSID,
+			ChildTitle:             title,
+			Timeout:                timeout,
+			WaitForNewReplyOnly:    true,
+			AllowImmediateIfDone:   true,
+			BaselineAssistantCount: 0,
+			BaselineAssistantID:    "",
+		})
+		if watchErr == nil {
+			finalResult["watch"] = watchRec
+		} else {
+			finalResult["watch_error"] = watchErr.Error()
+		}
 	}
 
 	// Transition to OpStageCompleted

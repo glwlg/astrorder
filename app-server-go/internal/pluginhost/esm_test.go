@@ -53,7 +53,7 @@ func TestSDKESMShimsServeExplicitJSMIMEAndExactExports(t *testing.T) {
 		"sdk.js":                   {prop: "sdk", count: 27, mustHit: []string{"SDK_VERSION", "defineAstrorderPlugin", "downloadFile", "emitPluginEvent", "getActiveSession", "getHostRuntime", "getService", "getSessions", "listWorkspaceFiles", "onHostEvent", "onPluginEvent", "onSessionEvent", "openArtifact", "openDatabaseWorkbench", "openExternal", "openPluginPanel", "openSettings", "quoteToComposer", "readWorkspaceFile", "usePluginConfig", "useService", "useThemeMode", "writeWorkspaceFile"}},
 		"react-router-dom.js":      {prop: "reactRouterDom", count: 12, mustHit: []string{"Link", "NavLink", "Outlet", "useInRouterContext", "useLocation", "useNavigate", "useParams", "useSearchParams"}},
 		"react-query.js":           {prop: "reactQuery", count: 12, mustHit: []string{"QueryClient", "QueryObserver", "skipToken", "useIsMutating", "useMutation", "useQuery", "useQueryClient"}},
-		"workspace-bridge.js":      {prop: "workspaceBridge", count: 56, mustHit: []string{"MarkdownContent", "ExportMenu", "api", "useAstrorderStore", "useSidecarStore", "useUserIdle", "workbenchIcons"}},
+		"workspace-bridge.js":      {prop: "workspaceBridge", count: 58, mustHit: []string{"MarkdownContent", "ExportMenu", "SkeuoIcon", "skeuoIconSrc", "api", "useAstrorderStore", "useSidecarStore", "useUserIdle", "workbenchIcons"}},
 	}
 
 	if len(sdkESMModuleSpecs) != len(expectedCounts) {

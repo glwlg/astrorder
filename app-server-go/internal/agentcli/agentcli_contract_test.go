@@ -71,6 +71,42 @@ func TestCompatibleCommandGrammar(t *testing.T) {
 		{"schedules create cron", []string{"schedules", "create", "--cron", "0 9 * * 1-5", "--timezone", "Asia/Shanghai", "--prompt", "工作日早报"}, "schedules.create", map[string]any{"prompt": "工作日早报", "schedule_kind": "cron", "cron_expr": "0 9 * * 1-5", "timezone": "Asia/Shanghai", "session_key": "hermes::session-1", "caller": expectedCaller}},
 		{"schedules update", []string{"schedules", "update", "--id", "sched-1", "--enabled", "false"}, "schedules.update", map[string]any{"id": "sched-1", "enabled": false, "session_key": "hermes::session-1", "caller": expectedCaller}},
 		{"schedules delete", []string{"schedules", "delete", "--id", "sched-1"}, "schedules.delete", map[string]any{"id": "sched-1", "session_key": "hermes::session-1", "caller": expectedCaller}},
+		{"todos list", []string{"todos", "list", "--status", "open", "--priority", "high", "--project", "财务", "--query", "报销", "--limit", "20"}, "todos.list", map[string]any{"status": "open", "priority": "high", "project_key": "财务", "query": "报销", "limit": json.Number("20")}},
+		{"todos create", []string{"todos", "create", "--text", "提交差旅报销", "--priority", "high", "--due", "2026-12-11", "--owner", "luwei", "--project", "行政", "--note", "附发票", "--linked-session", "codex::s-1", "--source-path", "/docs/reimburse.md", "--reminder-at", "2026-12-11T09:30:00+08:00", "--reminder-channel", "wechat", "--recurrence", "weekly:fri"}, "todos.create", map[string]any{"text": "提交差旅报销", "priority": "high", "due_date": "2026-12-11", "owner": "luwei", "project_key": "行政", "note": "附发票", "linked_session_key": "codex::s-1", "source_path": "/docs/reimburse.md", "reminder_at": "2026-12-11T09:30:00+08:00", "reminder_channel": "wechat", "recurrence": "weekly:fri"}},
+		{"todos update", []string{"todos", "update", "--id", "todo_abc", "--status", "done", "--due", "", "--note", "已提交", "--linked-session", "", "--recurrence", "daily"}, "todos.update", map[string]any{"id": "todo_abc", "status": "done", "due_date": "", "note": "已提交", "linked_session_key": "", "recurrence": "daily"}},
+		{"todos done", []string{"todos", "done", "--id", "todo_abc"}, "todos.update", map[string]any{"id": "todo_abc", "status": "done"}},
+		{"todos delete", []string{"todos", "delete", "--id", "todo_abc"}, "todos.delete", map[string]any{"id": "todo_abc"}},
+		{"todos feedback", []string{"todos", "feedback", "--id", "todo_abc", "--decision", "fix_in_execution", "--reason", "落地调优项"}, "todos.feedback", map[string]any{"id": "todo_abc", "decision": "fix_in_execution", "reason": "落地调优项"}},
+		{"todos feedbacks", []string{"todos", "feedbacks", "--decision", "out_of_scope", "--limit", "15"}, "todos.feedback.list", map[string]any{"decision": "out_of_scope", "limit": json.Number("15")}},
+		{"todos list include meetings", []string{"todos", "list", "--include-meetings", "--owner", "郭路伟", "--status", "open"}, "todos.list", map[string]any{"include_meetings": true, "owner": "郭路伟", "status": "open"}},
+		{"meetings list", []string{"meetings", "list", "--status", "open_actions", "--project", "OpsCore", "--query", "周例会", "--limit", "10"}, "meetings.list", map[string]any{"status": "open_actions", "project_key": "OpsCore", "query": "周例会", "limit": json.Number("10")}},
+		{"meetings get", []string{"meetings", "get", "--id", "mtg_1", "--no-transcript"}, "meetings.get", map[string]any{"id": "mtg_1", "include_transcript": false}},
+		{"meetings action-items list", []string{"meetings", "action-items", "list", "--meeting-id", "mtg_1", "--status", "open", "--owner", "张工"}, "meetings.action_items.list", map[string]any{"meeting_id": "mtg_1", "status": "open", "owner": "张工"}},
+		{"meetings action-items update", []string{"meetings", "action-items", "update", "--id", "act_1", "--meeting-id", "mtg_1", "--status", "done", "--note", "已核对"}, "meetings.action_items.update", map[string]any{"id": "act_1", "meeting_id": "mtg_1", "status": "done", "note": "已核对"}},
+		{"meetings action-items done", []string{"meetings", "action-items", "done", "--id", "act_1"}, "meetings.action_items.update", map[string]any{"id": "act_1", "status": "done"}},
+		{"meetings action-items delete", []string{"meetings", "action-items", "delete", "--id", "act_2", "--meeting-id", "mtg_1"}, "meetings.action_items.delete", map[string]any{"id": "act_2", "meeting_id": "mtg_1"}},
+		{"meetings action-items feedback", []string{"meetings", "action-items", "feedback", "--id", "act_3", "--decision", "out_of_scope", "--reason", "非我职责", "--no-notify"}, "meetings.action_items.feedback", map[string]any{"id": "act_3", "decision": "out_of_scope", "reason": "非我职责", "notify_hub": false}},
+		{"mind overview", []string{"mind", "overview", "--realm", "work"}, "mind.overview", map[string]any{"realm": "work"}},
+		{"mind identity", []string{"mind", "identity", "--name", "郭路伟", "--tagline", "中后台架构小组长", "--values", "架构底线,务实推进"}, "mind.identity.set", map[string]any{"owner_name": "郭路伟", "tagline": "中后台架构小组长", "core_values": []any{"架构底线", "务实推进"}}},
+		{"mind entities upsert", []string{"mind", "entities", "upsert", "--realm", "work", "--ref", "sys:kexin", "--kind", "project", "--name", "可信数据空间", "--importance", "5", "--project", "可信空间"}, "mind.entities.upsert", map[string]any{"realm": "work", "ref": "sys:kexin", "kind": "project", "name": "可信数据空间", "importance": json.Number("5"), "linked_project": "可信空间"}},
+		{"mind relations upsert", []string{"mind", "relations", "upsert", "--realm", "work", "--from", "person:glw", "--to", "sys:kexin", "--rel", "pm", "--label", "主责 PM"}, "mind.relations.upsert", map[string]any{"realm": "work", "from": "person:glw", "to": "sys:kexin", "rel": "pm", "label": "主责 PM"}},
+		{"mind memories add", []string{"mind", "memories", "add", "--realm", "work", "--kind", "decision", "--title", "初期暂不拉双专线", "--content", "业务方拍板初期人少暂不拉双专线", "--impact", "high", "--pinned"}, "mind.memories.add", map[string]any{"realm": "work", "kind": "decision", "title": "初期暂不拉双专线", "content": "业务方拍板初期人少暂不拉双专线", "impact": "high", "pinned": true}},
+		{"mind principles upsert", []string{"mind", "principles", "upsert", "--realm", "work", "--category", "redline", "--title", "管理端绝不外露", "--statement", "生产管理端禁止公网暴露", "--confidence", "0.96"}, "mind.principles.upsert", map[string]any{"realm": "work", "category": "redline", "title": "管理端绝不外露", "statement": "生产管理端禁止公网暴露", "confidence": json.Number("0.96"), "active": true}},
+		{"mind proposals resolve", []string{"mind", "proposals", "resolve", "--id", "prop_1", "--action", "accept"}, "mind.proposals.resolve", map[string]any{"id": "prop_1", "action": "accept"}},
+		{"mind capsule", []string{"mind", "capsule", "--realm", "work", "--query", "可信空间", "--max-chars", "1600"}, "mind.capsule", map[string]any{"realm": "work", "query": "可信空间", "max_chars": json.Number("1600")}},
+		{"mind assimilate", []string{"mind", "assimilate", "--realm", "work", "--since", "7d", "--auto-commit"}, "mind.assimilate", map[string]any{"realm": "work", "since": "7d", "auto_commit": true}},
+		{"mind mirror", []string{"mind", "mirror", "--realm", "work", "--prompt", "这事怎么回程总？", "--save"}, "mind.mirror", map[string]any{"realm": "work", "prompt": "这事怎么回程总？", "save_as_memory": true}},
+		{"sessions digest", []string{"sessions", "digest", "--tag", "公司", "--project", "可信空间,k8s", "--since", "24h", "--limit", "10", "--max-chars-per-session", "800"}, "sessions.digest", map[string]any{"tags": []any{"公司"}, "projects": []any{"可信空间", "k8s"}, "since": "24h", "limit": json.Number("10"), "max_chars_per_session": json.Number("800"), "caller": expectedCaller}},
+		{"sessions spawn high-sens auto-route & options", []string{"sessions", "spawn", "--operation-id", "op-hs-1", "--project", "可信空间", "--prompt", "审查保密协议", "--attach", "/docs/保密协议.docx", "--no-shared-profile"}, "sessions.delegate", map[string]any{"operation_id": "op-hs-1", "project": "可信空间", "prompt": "审查保密协议", "attach_paths": []any{"/docs/保密协议.docx"}, "no_shared_profile": true, "caller": expectedCaller}},
+		{"watch list", []string{"watch", "list"}, "workspace.watch.list", map[string]any{}},
+		{"watch add", []string{"watch", "add", "--path", "/workspace/docs", "--project", "可信空间", "--debounce", "5", "--ignore", "*.bak"}, "workspace.watch.add", map[string]any{"path": "/workspace/docs", "project_name": "可信空间", "debounce_seconds": json.Number("5"), "ignore_patterns": []any{"*.bak"}}},
+		{"watch remove", []string{"watch", "remove", "--id", "watch_1"}, "workspace.watch.remove", map[string]any{"id": "watch_1"}},
+		{"governance get", []string{"governance", "get"}, "governance.get", map[string]any{}},
+		{"governance set", []string{"governance", "set", "--tag", "公司", "--shared-profile", "/docs/pref.md", "--add-sensitivity-rule", "*客户名单*"}, "governance.update", map[string]any{"tag": "公司", "shared_profile_paths": []any{"/docs/pref.md"}, "add_sensitivity_rules": []any{"*客户名单*"}}},
+		{"sessions spawn watch and project", []string{"sessions", "spawn", "--operation-id", "op-w-1", "--agent-id", "codex", "--project", "可信空间", "--prompt", "审查方案", "--notify-on-complete", "--watch-timeout", "900"}, "sessions.delegate", map[string]any{"operation_id": "op-w-1", "agent_id": "codex", "project": "可信空间", "prompt": "审查方案", "notify_on_complete": true, "watch_timeout_seconds": json.Number("900"), "caller": expectedCaller}},
+		{"sessions watch", []string{"sessions", "watch", "--key", "codex::child-1", "--timeout", "600"}, "sessions.watch", map[string]any{"key": "codex::child-1", "timeout_seconds": json.Number("600"), "caller": expectedCaller}},
+		{"sessions unwatch", []string{"sessions", "unwatch", "--key", "codex::child-1"}, "sessions.unwatch", map[string]any{"key": "codex::child-1", "caller": expectedCaller}},
+		{"sessions watches", []string{"sessions", "watches"}, "sessions.watches", map[string]any{"caller": expectedCaller}},
 		{"gitlab pipelines", []string{"gitlab", "pipelines", "--ref", "main", "--limit", "5"}, "gitlab.pipelines", map[string]any{"ref": "main", "limit": json.Number("5"), "caller": expectedCaller}},
 		{"gitlab status default", []string{"gitlab", "status"}, "gitlab.pipeline", map[string]any{"caller": expectedCaller}},
 		{"gitlab status pipeline", []string{"gitlab", "status", "--pipeline-id", "301", "--project", "team/app"}, "gitlab.pipeline", map[string]any{"pipeline_id": json.Number("301"), "project": "team/app", "caller": expectedCaller}},
@@ -83,6 +119,11 @@ func TestCompatibleCommandGrammar(t *testing.T) {
 		{"agents", []string{"agents"}, "agents.list", map[string]any{}},
 		{"machines", []string{"machines"}, "machines.list", map[string]any{}},
 		{"projects", []string{"projects"}, "projects.list", map[string]any{}},
+		{"projects list", []string{"projects", "list"}, "projects.list", map[string]any{}},
+		{"projects list tag filter", []string{"projects", "list", "--tag", "办公", "--office-only", "--query", "空间"}, "projects.list", map[string]any{"tag": "办公", "office_only": true, "query": "空间"}},
+		{"projects create", []string{"projects", "create", "--workspace", "/workspace/demo", "--name", "Demo", "--agent-id", "codex", "--connection-id", "local", "--mkdir", "--tags", "办公,重点", "--office"}, "projects.create", map[string]any{"workspace": "/workspace/demo", "name": "Demo", "agent_id": "codex", "connection_id": "local", "create_dir": true, "tags": "办公,重点", "office_mode": true, "caller": expectedCaller}},
+		{"projects rename", []string{"projects", "rename", "--workspace", "/workspace/demo", "--name", "演示项目"}, "projects.rename", map[string]any{"workspace": "/workspace/demo", "name": "演示项目", "caller": expectedCaller}},
+		{"projects update", []string{"projects", "update", "--project", "演示项目", "--add-tags", "办公", "--office", "true"}, "projects.update", map[string]any{"project": "演示项目", "add_tags": "办公", "office_mode": true, "caller": expectedCaller}},
 	}
 
 	lookup := mapLookup(map[string]string{
@@ -305,17 +346,23 @@ func TestHelpUsageAndRegistrationsShareGrammar(t *testing.T) {
 	}
 	wantCommands := []string{
 		"catalog", "invoke", "sessions",
-		"sessions list", "sessions search", "sessions read",
+		"sessions list", "sessions search", "sessions read", "sessions digest",
 		"sessions spawn", "sessions delegate", "sessions operation",
 		"sessions send", "sessions stop", "sessions delete", "sessions tree",
+		"sessions watch", "sessions unwatch", "sessions watches",
 		"schedules", "schedules list", "schedules create", "schedules update", "schedules delete",
+		"todos", "todos list", "todos create", "todos update", "todos done", "todos delete", "todos feedback", "todos feedbacks",
+		"meetings", "meetings list", "meetings get", "meetings action-items", "meetings action-items list", "meetings action-items update", "meetings action-items done", "meetings action-items delete", "meetings action-items feedback",
+		"mind", "mind overview", "mind identity", "mind realms", "mind realms list", "mind realms upsert", "mind entities", "mind entities list", "mind entities get", "mind entities upsert", "mind entities delete", "mind relations", "mind relations upsert", "mind relations delete", "mind memories", "mind memories list", "mind memories add", "mind capture", "mind principles", "mind principles list", "mind principles upsert", "mind proposals", "mind proposals list", "mind proposals resolve", "mind batch", "mind capsule", "mind assimilate", "mind mirror", "mind loops", "mind loops resolve", "mind briefing", "mind briefing publish", "mind council", "mind decisions", "mind decisions list", "mind decisions log", "mind preflight", "mind preflight resolve", "mind preflight reconcile", "mind dream", "mind graphrag", "mind pulse", "mind domino", "mind reflex", "mind reflex run", "mind ghostwrite", "mind style", "mind style samples", "mind style sample-add", "mind style sample-delete", "mind saydo", "mind warroom", "mind copilot",
+		"watch", "watch list", "watch add", "watch remove",
+		"governance", "governance get", "governance set",
 		"bots", "bots list", "bots invoke",
 		"secrets", "secrets list", "secrets http", "secrets token", "secrets gateway-url", "secrets exec",
 		"gitlab", "gitlab pipelines", "gitlab status", "gitlab log",
 		"learning", "learning status", "learning ingest", "learning update", "learning scan",
 		"ext", "ext list", "ext call",
 		"browser", "browser eval", "browser screenshot",
-		"agents", "machines", "projects", "bind",
+		"agents", "machines", "projects", "projects list", "projects create", "projects rename", "projects update", "bind",
 	}
 	if !reflect.DeepEqual(commands, wantCommands) {
 		t.Fatalf("commands = %#v", commands)
@@ -349,7 +396,7 @@ func TestHelpUsageAndRegistrationsShareGrammar(t *testing.T) {
 		t.Fatalf("root help exit = %d, stderr = %q", code, stderr.String())
 	}
 	normalizedHelp := strings.Join(strings.Fields(stdout.String()), " ")
-	for _, text := range []string{"usage: astrorder-agent [-h] {catalog,invoke,sessions,schedules,bots,secrets,gitlab,learning,ext,browser,agents,machines,projects,bind} ...", "Call Astrorder agent APIs", "catalog", "List capabilities", "invoke", "Call a capability by id"} {
+	for _, text := range []string{"usage: astrorder-agent [-h] {catalog,invoke,sessions,schedules,todos,meetings,mind,watch,governance,bots,secrets,gitlab,learning,ext,browser,agents,machines,projects,bind} ...", "Call Astrorder agent APIs", "catalog", "List capabilities", "invoke", "Call a capability by id"} {
 		if !strings.Contains(normalizedHelp, text) {
 			t.Fatalf("root help missing %q:\n%s", text, stdout.String())
 		}

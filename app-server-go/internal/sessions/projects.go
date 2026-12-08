@@ -218,6 +218,244 @@ func (h *Handler) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"project": canonical})
 }
 
+type renameProjectPayload struct {
+	ProjectKey   string `json:"project_key"`
+	ProjectID    string `json:"project_id"`
+	SourceID     string `json:"source_id"`
+	ConnectionID string `json:"connection_id"`
+	AgentID      string `json:"agent_id"`
+	Workspace    string `json:"workspace"`
+	Name         string `json:"name"`
+}
+
+func normalizeProjectWSKey(ws string) string {
+	norm := strings.TrimRight(strings.ReplaceAll(strings.TrimSpace(ws), "\\", "/"), "/")
+	if norm == "" && strings.HasPrefix(strings.TrimSpace(ws), "/") {
+		return "/"
+	}
+	if len(norm) >= 2 &&
+		((norm[0] >= 'a' && norm[0] <= 'z') || (norm[0] >= 'A' && norm[0] <= 'Z')) &&
+		norm[1] == ':' {
+		return strings.ToLower(norm)
+	}
+	return norm
+}
+
+func projectLocationScope(sourceID, connID string) string {
+	c := strings.TrimSpace(connID)
+	if c != "" && c != "local" {
+		return c
+	}
+	s := strings.TrimSpace(sourceID)
+	if s == "" || s == "local" || strings.HasPrefix(s, "local-") || strings.HasPrefix(s, "hermes-local-") {
+		return "local"
+	}
+	switch s {
+	case "codex", "hermes", "antigravity", "grok":
+		return "local"
+	}
+	return s
+}
+
+func (h *Handler) handleRenameProject(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	var payload renameProjectPayload
+	if err := decodeJSON(r.Body, &payload); err != nil {
+		writeJSONError(w, http.StatusUnprocessableEntity, "Invalid request payload")
+		return
+	}
+	newName := strings.TrimSpace(payload.Name)
+	if newName == "" {
+		writeJSONError(w, http.StatusUnprocessableEntity, "name is required")
+		return
+	}
+	if len(newName) > 256 || strings.ContainsAny(newName, "\x00\r\n") {
+		writeJSONError(w, http.StatusUnprocessableEntity, "invalid project name")
+		return
+	}
+
+	projectKey := strings.TrimSpace(payload.ProjectKey)
+	projectID := strings.TrimSpace(payload.ProjectID)
+	sourceID := strings.TrimSpace(payload.SourceID)
+	connID := strings.TrimSpace(payload.ConnectionID)
+	agentID := strings.TrimSpace(payload.AgentID)
+	ws := strings.TrimSpace(payload.Workspace)
+
+	if strings.HasPrefix(projectKey, "workspace:") {
+		rest := strings.TrimPrefix(projectKey, "workspace:")
+		if parts := strings.SplitN(rest, "\x00", 2); len(parts) == 2 {
+			loc := strings.TrimSpace(parts[0])
+			loc = strings.TrimPrefix(loc, "connection:")
+			loc = strings.TrimPrefix(loc, "source:")
+			if connID == "" && sourceID == "" && loc != "" && loc != "local" {
+				connID = loc
+				sourceID = loc
+			}
+			if ws == "" {
+				ws = strings.TrimSpace(parts[1])
+			}
+		}
+	} else if strings.HasPrefix(projectKey, "project:") {
+		rest := strings.TrimPrefix(projectKey, "project:")
+		if parts := strings.SplitN(rest, "\x00", 2); len(parts) == 2 {
+			if sourceID == "" {
+				sourceID = parts[0]
+			}
+			if projectID == "" {
+				projectID = parts[1]
+			}
+		}
+	}
+
+	if projectKey == "" && projectID == "" && ws == "" {
+		writeJSONError(w, http.StatusUnprocessableEntity, "project_key, project_id, or workspace is required")
+		return
+	}
+
+	allProjects, err := h.store.ListProjects(ctx)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "Failed to read projects: "+err.Error())
+		return
+	}
+
+	normWS := normalizeProjectWSKey(ws)
+	hasScopeFilter := connID != "" || sourceID != ""
+	wantScope := projectLocationScope(sourceID, connID)
+
+	matched := make([]map[string]any, 0)
+	seenIDs := map[string]bool{}
+	addMatch := func(row map[string]any) {
+		id := stringValue(row, "id")
+		if id != "" && !seenIDs[id] {
+			seenIDs[id] = true
+			matched = append(matched, row)
+		}
+	}
+
+	for _, p := range allProjects {
+		if projectKey != "" && stringValue(p, "id") == projectKey {
+			addMatch(p)
+			continue
+		}
+		if projectID != "" && stringValue(p, "project_id") == projectID {
+			if !hasScopeFilter || projectLocationScope(stringValue(p, "source_id"), stringValue(p, "connection_id")) == wantScope {
+				addMatch(p)
+				continue
+			}
+		}
+		if normWS != "" && normalizeProjectWSKey(stringValue(p, "workspace")) == normWS {
+			if !hasScopeFilter || projectLocationScope(stringValue(p, "source_id"), stringValue(p, "connection_id")) == wantScope {
+				addMatch(p)
+			}
+		}
+	}
+
+	// Reject ambiguous matches across distinct machines when caller did not disambiguate
+	if !hasScopeFilter && projectKey == "" && len(matched) > 1 {
+		firstScope := projectLocationScope(stringValue(matched[0], "source_id"), stringValue(matched[0], "connection_id"))
+		for _, p := range matched[1:] {
+			if projectLocationScope(stringValue(p, "source_id"), stringValue(p, "connection_id")) != firstScope {
+				writeJSONError(w, http.StatusConflict, "Project identity is ambiguous across machines; provide project_key or connection_id")
+				return
+			}
+		}
+	}
+
+	// Also include sibling catalog rows on the same machine & workspace so merged sidebar groups stay consistent
+	if len(matched) > 0 {
+		primary := matched[0]
+		primaryScope := projectLocationScope(stringValue(primary, "source_id"), stringValue(primary, "connection_id"))
+		primaryWS := normalizeProjectWSKey(stringValue(primary, "workspace"))
+		if primaryWS != "" {
+			for _, p := range allProjects {
+				if normalizeProjectWSKey(stringValue(p, "workspace")) == primaryWS &&
+					projectLocationScope(stringValue(p, "source_id"), stringValue(p, "connection_id")) == primaryScope {
+					addMatch(p)
+				}
+			}
+		}
+	}
+
+	now := time.Now().UTC().Format(time.RFC3339)
+	updatedRows := make([]map[string]any, 0, len(matched)+1)
+
+	if len(matched) == 0 {
+		if ws == "" {
+			writeJSONError(w, http.StatusNotFound, "Project not found")
+			return
+		}
+		// Promote implicit session-only workspace group into the projects catalog (Astrorder display name only, disk untouched)
+		effSource := "local"
+		var effConn any = nil
+		if connID != "" && connID != "local" {
+			effSource = connID
+			effConn = connID
+		} else if sourceID != "" && sourceID != "local" {
+			effSource = sourceID
+			if !strings.HasPrefix(sourceID, "local-") {
+				effConn = sourceID
+			}
+		}
+		effAgent := agentID
+		if effAgent == "" {
+			effAgent = "codex"
+		}
+		projectData := map[string]any{
+			"project_id":    randomHex(16),
+			"project_name":  newName,
+			"workspace":     ws,
+			"source_id":     effSource,
+			"connection_id": effConn,
+			"agent_id":      effAgent,
+			"session_count": 0,
+			"updated_at":    now,
+		}
+		canonical, err := h.store.UpsertProject(ctx, projectData)
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, "Failed to save renamed project: "+err.Error())
+			return
+		}
+		h.publishEvent(ctx, "project.upsert", canonical)
+		_, _ = h.store.UpdateSessionsProjectName(ctx, effSource, stringValue(canonical, "connection_id"), stringValue(canonical, "project_id"), ws, newName)
+		updatedRows = append(updatedRows, canonical)
+	} else {
+		for _, p := range matched {
+			projectData := map[string]any{
+				"project_id":    p["project_id"],
+				"project_name":  newName,
+				"workspace":     p["workspace"],
+				"source_id":     p["source_id"],
+				"connection_id": p["connection_id"],
+				"agent_id":      p["agent_id"],
+				"profile_name":  p["profile_name"],
+				"session_count": p["session_count"],
+				"updated_at":    now,
+			}
+			canonical, err := h.store.UpsertProject(ctx, projectData)
+			if err != nil {
+				writeJSONError(w, http.StatusInternalServerError, "Failed to rename project: "+err.Error())
+				return
+			}
+			h.publishEvent(ctx, "project.upsert", canonical)
+			_, _ = h.store.UpdateSessionsProjectName(
+				ctx,
+				stringValue(canonical, "source_id"),
+				stringValue(canonical, "connection_id"),
+				stringValue(canonical, "project_id"),
+				stringValue(canonical, "workspace"),
+				newName,
+			)
+			updatedRows = append(updatedRows, canonical)
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":       true,
+		"project":  updatedRows[0],
+		"projects": updatedRows,
+	})
+}
+
 type deleteProjectPayload struct {
 	ProjectKey     string              `json:"project_key"`
 	ProjectID      string              `json:"project_id"`

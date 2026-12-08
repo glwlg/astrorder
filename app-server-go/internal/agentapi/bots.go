@@ -443,19 +443,61 @@ func (h *Handler) applySpawnedSessionPolicy(
 					}
 				}
 				shouldSetEffort := effort != "" && (!isAgy || !modelHasEffortSuffix(model))
-				if shouldSetEffort && !strings.EqualFold(strings.TrimSpace(state.GetEffort()), effort) {
-					eReceipt, eErr := h.options.Client.Runtime.SetReasoning(ctx, &sessiondv1.SetReasoningRequest{
-						Meta:    newCommandMeta(opID+"-effort", ""),
-						Session: ref,
-						Effort:  effort,
-					})
-					if eErr != nil {
-						return NewAgentApiError("command_rejected", fmt.Sprintf("设置 Bot 思考强度(%s)失败: %v", effort, eErr))
+				if shouldSetEffort {
+					// Normalize/clamp requested effort (e.g. "max" -> "xhigh" -> "high") against the
+					// model's advertised SupportedEfforts so delegated tasks never fail twice on tier aliases.
+					var supportedEfforts []string
+					if listResp, lErr := h.options.Client.Runtime.ListModels(ctx, &sessiondv1.ListModelsRequest{Session: ref}); lErr == nil && listResp != nil {
+						activeModel := model
+						if activeModel == "" {
+							activeModel = strings.TrimSpace(state.GetModel())
+						}
+						activeProvider := provider
+						if activeProvider == "" {
+							activeProvider = strings.TrimSpace(state.GetProvider())
+						}
+						for _, opt := range listResp.GetItems() {
+							if activeModel != "" && !modelOptionMatches(activeProvider, activeModel, opt) {
+								continue
+							}
+							if len(opt.GetSupportedEfforts()) > 0 {
+								supportedEfforts = opt.GetSupportedEfforts()
+								break
+							}
+						}
 					}
-					if eReceipt == nil || !eReceipt.Accepted || eReceipt.OperationState != sessiondv1.OperationState_OPERATION_STATE_COMPLETED {
-						return NewAgentApiError("command_rejected", fmt.Sprintf("设置 Bot 思考强度(%s)未被小内核确认", effort))
+					if len(supportedEfforts) > 0 {
+						effort = normalizeEffortForSupported(effort, supportedEfforts)
+					}
+					if effort != "" && !strings.EqualFold(strings.TrimSpace(state.GetEffort()), effort) {
+						eReceipt, eErr := h.options.Client.Runtime.SetReasoning(ctx, &sessiondv1.SetReasoningRequest{
+							Meta:    newCommandMeta(opID+"-effort", ""),
+							Session: ref,
+							Effort:  effort,
+						})
+						if eErr != nil {
+							return NewAgentApiError("command_rejected", fmt.Sprintf("设置 Bot 思考强度(%s)失败: %v", effort, eErr))
+						}
+						if eReceipt == nil || !eReceipt.Accepted || eReceipt.OperationState != sessiondv1.OperationState_OPERATION_STATE_COMPLETED {
+							// Fallback ladder for ceiling aliases when ListModels didn't advertise SupportedEfforts
+							if fallbackEffort := fallbackReasoningEffort(effort); fallbackEffort != "" && len(supportedEfforts) == 0 {
+								if fbReceipt, fbErr := h.options.Client.Runtime.SetReasoning(ctx, &sessiondv1.SetReasoningRequest{
+									Meta:    newCommandMeta(opID+"-effort-fb", ""),
+									Session: ref,
+									Effort:  fallbackEffort,
+								}); fbErr == nil && fbReceipt != nil && fbReceipt.Accepted && fbReceipt.OperationState == sessiondv1.OperationState_OPERATION_STATE_COMPLETED {
+									effort = fallbackEffort
+									goto effortApplied
+								}
+							}
+							if len(supportedEfforts) > 0 {
+								return NewAgentApiError("command_rejected", fmt.Sprintf("设置 Bot 思考强度(%s)未被小内核确认（当前模型支持: %s）", effort, strings.Join(supportedEfforts, "/")))
+							}
+							return NewAgentApiError("command_rejected", fmt.Sprintf("设置 Bot 思考强度(%s)未被小内核确认", effort))
+						}
 					}
 				}
+			effortApplied:
 				if provider == "" && strings.TrimSpace(state.GetProvider()) != "" {
 					provider = strings.TrimSpace(state.GetProvider())
 				}
@@ -481,6 +523,75 @@ func (h *Handler) applySpawnedSessionPolicy(
 		}
 	}
 	return nil
+}
+
+func modelOptionMatches(provider, model string, opt *sessiondv1.ModelOption) bool {
+	if opt == nil || model == "" {
+		return false
+	}
+	wantModel := strings.TrimSpace(model)
+	gotModel := strings.TrimSpace(opt.GetModel())
+	if strings.EqualFold(wantModel, gotModel) {
+		return true
+	}
+	qual := strings.TrimSpace(provider)
+	if qual == "" {
+		qual = strings.TrimSpace(opt.GetProvider())
+	}
+	if qual != "" {
+		wantStripped := strings.TrimPrefix(wantModel, qual+"/")
+		gotStripped := strings.TrimPrefix(gotModel, qual+"/")
+		if wantStripped != "" && strings.EqualFold(wantStripped, gotStripped) {
+			return true
+		}
+	}
+	return false
+}
+
+// normalizeEffortForSupported maps ceiling/floor aliases (e.g. "max" -> "xhigh" -> "high")
+// onto the closest reasoning effort advertised by the active model.
+func normalizeEffortForSupported(requested string, supported []string) string {
+	req := strings.ToLower(strings.TrimSpace(requested))
+	if req == "" || len(supported) == 0 {
+		return requested
+	}
+	byLower := make(map[string]string, len(supported))
+	for _, s := range supported {
+		if t := strings.TrimSpace(s); t != "" {
+			byLower[strings.ToLower(t)] = t
+		}
+	}
+	if exact, ok := byLower[req]; ok {
+		return exact
+	}
+	ladders := map[string][]string{
+		"max":     {"max", "xhigh", "extra_high", "high", "medium", "low"},
+		"xhigh":   {"xhigh", "extra_high", "max", "high", "medium", "low"},
+		"high":    {"high", "xhigh", "medium", "low"},
+		"medium":  {"medium", "high", "low"},
+		"low":     {"low", "minimal", "medium"},
+		"minimal": {"minimal", "low", "none", "medium"},
+		"none":    {"none", "minimal", "low"},
+	}
+	if ladder, ok := ladders[req]; ok {
+		for _, cand := range ladder {
+			if match, exists := byLower[cand]; exists {
+				return match
+			}
+		}
+	}
+	return requested
+}
+
+func fallbackReasoningEffort(effort string) string {
+	switch strings.ToLower(strings.TrimSpace(effort)) {
+	case "max", "xhigh", "extra_high":
+		return "high"
+	case "minimal", "none":
+		return "low"
+	default:
+		return ""
+	}
 }
 
 func isStaleBotModelError(err error) bool {

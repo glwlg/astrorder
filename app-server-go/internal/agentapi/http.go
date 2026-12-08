@@ -13,6 +13,7 @@ import (
 
 	"astrorder.dev/app-server/internal/auth"
 	"astrorder.dev/app-server/internal/blackboard"
+	"astrorder.dev/app-server/internal/noosphere"
 	"astrorder.dev/app-server/internal/store"
 )
 
@@ -162,6 +163,10 @@ func (h *Handler) invoke(ctx context.Context, capability string, payload map[str
 		}
 	}
 
+	if strings.HasPrefix(capability, "mind.") && !noosphere.IsPluginEnabled(ctx, h.options.Store) {
+		return nil, NewAgentApiError("plugin_disabled", "插件「识海」已停用（workspace-noosphere）")
+	}
+
 	switch capability {
 	case "catalog.list":
 		return map[string]any{"items": h.buildCatalog(ctx)}, nil
@@ -171,12 +176,20 @@ func (h *Handler) invoke(ctx context.Context, capability string, payload map[str
 		return h.invokeMachinesList(ctx, payload)
 	case "projects.list":
 		return h.invokeProjectsList(ctx, payload)
+	case "projects.create":
+		return h.invokeProjectsCreate(ctx, payload)
+	case "projects.rename":
+		return h.invokeProjectsRename(ctx, payload)
+	case "projects.update":
+		return h.invokeProjectsUpdate(ctx, payload)
 	case "sessions.list":
 		return h.invokeSessionsList(ctx, payload)
 	case "sessions.search":
 		return h.invokeSessionsSearch(ctx, payload)
 	case "sessions.read":
 		return h.invokeSessionsRead(ctx, payload)
+	case "sessions.digest":
+		return h.invokeSessionsDigest(ctx, payload)
 	case "sessions.create":
 		return h.invokeSessionsCreate(ctx, payload)
 	case "sessions.delete":
@@ -191,6 +204,12 @@ func (h *Handler) invoke(ctx context.Context, capability string, payload map[str
 		return h.invokeSessionsDelegate(ctx, payload)
 	case "sessions.operation":
 		return h.invokeSessionsOperation(ctx, payload)
+	case "sessions.watch":
+		return h.invokeSessionsWatch(ctx, payload)
+	case "sessions.unwatch":
+		return h.invokeSessionsUnwatch(ctx, payload)
+	case "sessions.watches":
+		return h.invokeSessionsWatches(ctx, payload)
 	case "plugins.list":
 		return h.invokePluginsList(ctx, payload)
 	case "plugins.configure":
@@ -259,6 +278,128 @@ func (h *Handler) invoke(ctx context.Context, capability string, payload map[str
 		return h.invokeSchedulesUpdate(ctx, payload)
 	case "schedules.delete":
 		return h.invokeSchedulesDelete(ctx, payload)
+	case "todos.list":
+		return h.invokeTodosList(ctx, payload)
+	case "todos.create":
+		return h.invokeTodosCreate(ctx, payload)
+	case "todos.update":
+		return h.invokeTodosUpdate(ctx, payload)
+	case "todos.delete":
+		return h.invokeTodosDelete(ctx, payload)
+	case "todos.feedback":
+		return h.invokeTodosFeedback(ctx, payload)
+	case "todos.feedback.list":
+		return h.invokeTodosFeedbackList(ctx, payload)
+	case "meetings.list":
+		return h.invokeMeetingsList(ctx, payload)
+	case "meetings.get":
+		return h.invokeMeetingsGet(ctx, payload)
+	case "meetings.action_items.list":
+		return h.invokeMeetingActionItemsList(ctx, payload)
+	case "meetings.action_items.update":
+		return h.invokeMeetingActionItemsUpdate(ctx, payload)
+	case "meetings.action_items.delete":
+		return h.invokeMeetingActionItemsDelete(ctx, payload)
+	case "meetings.action_items.feedback":
+		return h.invokeMeetingActionItemsFeedback(ctx, payload)
+	case "mind.overview":
+		return h.invokeMindOverview(ctx, payload)
+	case "mind.identity.set":
+		return h.invokeMindIdentitySet(ctx, payload)
+	case "mind.realms.list":
+		return h.invokeMindRealmsList(ctx, payload)
+	case "mind.realms.upsert":
+		return h.invokeMindRealmsUpsert(ctx, payload)
+	case "mind.entities.list":
+		return h.invokeMindEntitiesList(ctx, payload)
+	case "mind.entities.get":
+		return h.invokeMindEntitiesGet(ctx, payload)
+	case "mind.entities.upsert":
+		return h.invokeMindEntitiesUpsert(ctx, payload)
+	case "mind.entities.delete":
+		return h.invokeMindEntitiesDelete(ctx, payload)
+	case "mind.relations.upsert":
+		return h.invokeMindRelationsUpsert(ctx, payload)
+	case "mind.relations.delete":
+		return h.invokeMindRelationsDelete(ctx, payload)
+	case "mind.memories.list":
+		return h.invokeMindMemoriesList(ctx, payload)
+	case "mind.memories.add":
+		return h.invokeMindMemoriesAdd(ctx, payload)
+	case "mind.principles.list":
+		return h.invokeMindPrinciplesList(ctx, payload)
+	case "mind.principles.upsert":
+		return h.invokeMindPrinciplesUpsert(ctx, payload)
+	case "mind.proposals.list":
+		return h.invokeMindProposalsList(ctx, payload)
+	case "mind.proposals.resolve":
+		return h.invokeMindProposalsResolve(ctx, payload)
+	case "mind.proposals.batch_resolve":
+		return h.invokeMindProposalsBatchResolve(ctx, payload)
+	case "mind.batch":
+		return h.invokeMindBatch(ctx, payload)
+	case "mind.capsule":
+		return h.invokeMindCapsule(ctx, payload)
+	case "mind.assimilate":
+		return h.invokeMindAssimilate(ctx, payload)
+	case "mind.mirror":
+		return h.invokeMindMirror(ctx, payload)
+	case "mind.loops":
+		return h.invokeMindLoops(ctx, payload)
+	case "mind.loops.resolve":
+		return h.invokeMindLoopsResolve(ctx, payload)
+	case "mind.briefing":
+		return h.invokeMindBriefing(ctx, payload)
+	case "mind.briefing.publish":
+		return h.invokeMindBriefingPublish(ctx, payload)
+	case "mind.council":
+		return h.invokeMindCouncil(ctx, payload)
+	case "mind.decisions.list":
+		return h.invokeMindDecisionsList(ctx, payload)
+	case "mind.decisions.log":
+		return h.invokeMindDecisionsLog(ctx, payload)
+	case "mind.preflight.list":
+		return h.invokeMindPreFlightList(ctx, payload)
+	case "mind.preflight.resolve":
+		return h.invokeMindPreFlightResolve(ctx, payload)
+	case "mind.preflight.reconcile":
+		return h.invokeMindPreFlightReconcile(ctx, payload)
+	case "mind.dream":
+		return h.invokeMindDream(ctx, payload)
+	case "mind.graphrag":
+		return h.invokeMindGraphRAG(ctx, payload)
+	case "mind.pulse":
+		return h.invokeMindEntityPulse(ctx, payload)
+	case "mind.domino":
+		return h.invokeMindDomino(ctx, payload)
+	case "mind.reflex.list":
+		return h.invokeMindReflexList(ctx, payload)
+	case "mind.reflex.run":
+		return h.invokeMindReflexRun(ctx, payload)
+	case "mind.ghostwrite":
+		return h.invokeMindGhostwrite(ctx, payload)
+	case "mind.style.samples.list":
+		return h.invokeMindStyleSamplesList(ctx, payload)
+	case "mind.style.samples.add":
+		return h.invokeMindStyleSamplesAdd(ctx, payload)
+	case "mind.style.samples.delete":
+		return h.invokeMindStyleSamplesDelete(ctx, payload)
+	case "mind.saydo":
+		return h.invokeMindSayDoGap(ctx, payload)
+	case "mind.warroom":
+		return h.invokeMindWarRoom(ctx, payload)
+	case "mind.copilot":
+		return h.invokeMindCoPilot(ctx, payload)
+	case "workspace.watch.list":
+		return h.invokeWorkspaceWatchList(ctx, payload)
+	case "workspace.watch.add":
+		return h.invokeWorkspaceWatchAdd(ctx, payload)
+	case "workspace.watch.remove":
+		return h.invokeWorkspaceWatchRemove(ctx, payload)
+	case "governance.get":
+		return h.invokeGovernanceGet(ctx, payload)
+	case "governance.update":
+		return h.invokeGovernanceUpdate(ctx, payload)
 	case "gitlab.pipelines":
 		return h.invokeGitLabPipelines(ctx, payload)
 	case "gitlab.pipeline":

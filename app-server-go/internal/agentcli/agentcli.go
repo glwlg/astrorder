@@ -77,6 +77,7 @@ type valueKind string
 const (
 	kindString  valueKind = "string"
 	kindInteger valueKind = "integer"
+	kindBool    valueKind = "boolean"
 	kindJSON    valueKind = "json_object"
 	kindHelp    valueKind = "help"
 )
@@ -198,14 +199,20 @@ func buildCommands() *commandDefinition {
 
 	spawnOptions := []optionDefinition{
 		{name: "operation_id", flags: []string{"--operation-id"}, metavar: "OPERATION_ID", kind: kindString, required: true, help: "Unique operation ID"},
-		{name: "agent_id", flags: []string{"--agent-id", "--agent"}, metavar: "AGENT_ID", kind: kindString, required: true, help: "Target agent ID"},
+		{name: "agent_id", flags: []string{"--agent-id", "--agent"}, metavar: "AGENT_ID", kind: kindString, help: "Target agent ID (optional when high-sensitivity rules auto-route to codex)"},
 		{name: "title", flags: []string{"--title"}, metavar: "TITLE", kind: kindString, help: "Session title"},
 		{name: "workspace", flags: []string{"--workspace"}, metavar: "WORKSPACE", kind: kindString, help: "Target workspace path"},
+		{name: "project", flags: []string{"--project", "--project-key"}, metavar: "PROJECT", kind: kindString, help: "Target sidebar project name, project_id, or project_key"},
 		{name: "model", flags: []string{"--model"}, metavar: "MODEL", kind: kindString, help: "Model name"},
 		{name: "provider", flags: []string{"--provider"}, metavar: "PROVIDER", kind: kindString, help: "Model provider"},
 		{name: "effort", flags: []string{"--effort"}, metavar: "EFFORT", kind: kindString, help: "Reasoning effort level"},
 		{name: "prompt", flags: []string{"--prompt"}, metavar: "PROMPT", kind: kindString, help: "Initial prompt text"},
 		{name: "prompt_file", flags: []string{"--prompt-file"}, metavar: "PROMPT_FILE", kind: kindString, help: "Read prompt text from UTF-8 file"},
+		{name: "attach", flags: []string{"--attach", "--attach-path"}, metavar: "PATH", kind: kindString, repeatable: true, help: "Optional file path(s) evaluated by high-sensitivity guardrail (repeatable or comma-separated)"},
+		{name: "allow_non_masked", flags: []string{"--allow-non-masked"}, kind: kindBool, help: "Explicitly allow routing a high-sensitivity task to a non-codex agent"},
+		{name: "no_shared_profile", flags: []string{"--no-shared-profile"}, kind: kindBool, help: "Skip injecting project/tag shared work preference pack into the first prompt"},
+		{name: "notify_on_complete", flags: []string{"--notify-on-complete"}, kind: kindBool, help: "Watch child session and automatically wake caller with final summary upon completion"},
+		{name: "watch_timeout", flags: []string{"--watch-timeout"}, metavar: "SECONDS", kind: kindInteger, help: "Optional watch timeout in seconds when --notify-on-complete is set (default 1800)"},
 	}
 
 	spawnCapability := func(values map[string]any, config Config) (string, map[string]any, error) {
@@ -218,22 +225,49 @@ func buildCommands() *commandDefinition {
 		if containsWhitespace(opID) {
 			return "", nil, fmt.Errorf("operation_id contains illegal whitespace: %q", opID)
 		}
-		if containsWhitespace(agentID) {
+		if agentID != "" && containsWhitespace(agentID) {
 			return "", nil, fmt.Errorf("agent_id contains illegal whitespace: %q", agentID)
 		}
 		payload := map[string]any{
 			"operation_id": opID,
-			"agent_id":     agentID,
 		}
-		for _, key := range []string{"title", "workspace", "model", "provider", "effort"} {
+		if agentID != "" {
+			payload["agent_id"] = agentID
+		}
+		for _, key := range []string{"title", "workspace", "project", "model", "provider", "effort"} {
 			if value, ok := values[key]; ok {
-				if str, ok := value.(string); ok && str != "" {
-					payload[key] = str
+				if str, ok := value.(string); ok && strings.TrimSpace(str) != "" {
+					payload[key] = strings.TrimSpace(str)
 				}
 			}
 		}
 		if promptText != "" {
 			payload["prompt"] = promptText
+		}
+		if rawAttach, ok := values["attach"].([]string); ok && len(rawAttach) > 0 {
+			var paths []string
+			for _, item := range rawAttach {
+				for _, part := range strings.Split(item, ",") {
+					if p := strings.TrimSpace(part); p != "" {
+						paths = append(paths, p)
+					}
+				}
+			}
+			if len(paths) > 0 {
+				payload["attach_paths"] = paths
+			}
+		}
+		if b, ok := values["allow_non_masked"].(bool); ok && b {
+			payload["allow_non_masked"] = true
+		}
+		if b, ok := values["no_shared_profile"].(bool); ok && b {
+			payload["no_shared_profile"] = true
+		}
+		if b, ok := values["notify_on_complete"].(bool); ok && b {
+			payload["notify_on_complete"] = true
+		}
+		if secs, ok := values["watch_timeout"].(int); ok && secs > 0 {
+			payload["watch_timeout_seconds"] = secs
 		}
 		return "sessions.delegate", payload, nil
 	}
@@ -351,12 +385,120 @@ func buildCommands() *commandDefinition {
 		},
 	}
 
+	sessionsWatch := &commandDefinition{
+		name: "watch",
+		help: "Watch a child session and automatically wake the current session upon completion or error",
+		options: []optionDefinition{
+			{name: "key", flags: []string{"--key"}, metavar: "KEY", kind: kindString, help: "Target child session key (agent_id::session_id)"},
+			{name: "agent_id", flags: []string{"--agent-id"}, metavar: "AGENT_ID", kind: kindString, help: "Target child agent ID if --key is omitted"},
+			{name: "session_id", flags: []string{"--session-id"}, metavar: "SESSION_ID", kind: kindString, help: "Target child session ID if --key is omitted"},
+			{name: "timeout", flags: []string{"--timeout", "--timeout-seconds"}, metavar: "SECONDS", kind: kindInteger, help: "Watch timeout in seconds (default 1800, max 7200)"},
+		},
+		capability: func(values map[string]any, _ Config) (string, map[string]any, error) {
+			payload := map[string]any{}
+			for _, k := range []string{"key", "agent_id", "session_id"} {
+				if s, ok := values[k].(string); ok && strings.TrimSpace(s) != "" {
+					payload[k] = strings.TrimSpace(s)
+				}
+			}
+			if _, hasKey := payload["key"]; !hasKey {
+				if payload["agent_id"] == nil || payload["session_id"] == nil {
+					return "", nil, errors.New("provide --key (agent_id::session_id) or both --agent-id and --session-id")
+				}
+			}
+			if secs, ok := values["timeout"].(int); ok && secs > 0 {
+				payload["timeout_seconds"] = secs
+			}
+			return "sessions.watch", payload, nil
+		},
+	}
+
+	sessionsUnwatch := &commandDefinition{
+		name: "unwatch",
+		help: "Cancel an active child-session completion watch",
+		options: []optionDefinition{
+			{name: "watch_id", flags: []string{"--watch-id", "--id"}, metavar: "WATCH_ID", kind: kindString, help: "Watch ID to cancel"},
+			{name: "key", flags: []string{"--key"}, metavar: "KEY", kind: kindString, help: "Watched child session key (agent_id::session_id)"},
+		},
+		capability: func(values map[string]any, _ Config) (string, map[string]any, error) {
+			payload := map[string]any{}
+			if id, ok := values["watch_id"].(string); ok && strings.TrimSpace(id) != "" {
+				payload["watch_id"] = strings.TrimSpace(id)
+			}
+			if k, ok := values["key"].(string); ok && strings.TrimSpace(k) != "" {
+				payload["key"] = strings.TrimSpace(k)
+			}
+			if len(payload) == 0 {
+				return "", nil, errors.New("--watch-id or --key is required")
+			}
+			return "sessions.unwatch", payload, nil
+		},
+	}
+
+	sessionsWatches := simple("watches", "List active and recently completed child-session watches", "sessions.watches")
+
+	sessionsDigest := &commandDefinition{
+		name: "digest",
+		help: "Read-only cross-project shadow-learning daily digest across active non-ephemeral sessions",
+		options: []optionDefinition{
+			{name: "tag", flags: []string{"--tag", "--tags"}, metavar: "TAG", kind: kindString, repeatable: true, help: "Business tag filter (e.g. 公司; repeatable or comma-separated)"},
+			{name: "project", flags: []string{"--project", "--projects"}, metavar: "LIST", kind: kindString, repeatable: true, help: "Explicit project name/key allowlist (repeatable or comma-separated; combinable with --tag)"},
+			{name: "since", flags: []string{"--since"}, metavar: "TIME", kind: kindString, help: "RFC3339 timestamp or relative duration such as 24h or 7d (default 24h)"},
+			{name: "limit", flags: []string{"--limit"}, metavar: "N", kind: kindInteger, help: "Maximum number of sessions to summarize (default 30, max 100)"},
+			{name: "max_chars", flags: []string{"--max-chars-per-session"}, metavar: "N", kind: kindInteger, help: "Maximum characters per session summary (default 1200)"},
+			{name: "match_mode", flags: []string{"--match-mode"}, metavar: "MODE", kind: kindString, help: "Combine mode when both --tag and --project are passed: union (default) or intersect"},
+		},
+		capability: func(values map[string]any, _ Config) (string, map[string]any, error) {
+			payload := map[string]any{}
+			if tags, ok := values["tag"].([]string); ok && len(tags) > 0 {
+				var flat []string
+				for _, item := range tags {
+					for _, p := range strings.Split(item, ",") {
+						if t := strings.TrimSpace(p); t != "" {
+							flat = append(flat, t)
+						}
+					}
+				}
+				if len(flat) > 0 {
+					payload["tags"] = flat
+				}
+			}
+			if projects, ok := values["project"].([]string); ok && len(projects) > 0 {
+				var flat []string
+				for _, item := range projects {
+					for _, p := range strings.Split(item, ",") {
+						if pr := strings.TrimSpace(p); pr != "" {
+							flat = append(flat, pr)
+						}
+					}
+				}
+				if len(flat) > 0 {
+					payload["projects"] = flat
+				}
+			}
+			if s, ok := values["since"].(string); ok && strings.TrimSpace(s) != "" {
+				payload["since"] = strings.TrimSpace(s)
+			}
+			if n, ok := values["limit"].(int); ok && n > 0 {
+				payload["limit"] = n
+			}
+			if n, ok := values["max_chars"].(int); ok && n > 0 {
+				payload["max_chars_per_session"] = n
+			}
+			if m, ok := values["match_mode"].(string); ok && strings.TrimSpace(m) != "" {
+				payload["match_mode"] = strings.TrimSpace(m)
+			}
+			return "sessions.digest", payload, nil
+		},
+	}
+
 	sessions := &commandDefinition{
 		name: "sessions",
 		children: []*commandDefinition{
 			sessionsList,
 			sessionsSearch,
 			sessionsRead,
+			sessionsDigest,
 			sessionsSpawn,
 			sessionsDelegate,
 			sessionsOperation,
@@ -364,6 +506,9 @@ func buildCommands() *commandDefinition {
 			sessionsStop,
 			sessionsDelete,
 			sessionsTree,
+			sessionsWatch,
+			sessionsUnwatch,
+			sessionsWatches,
 		},
 	}
 
@@ -731,6 +876,599 @@ func buildCommands() *commandDefinition {
 		},
 	}
 
+	todosList := &commandDefinition{
+		name: "list",
+		help: "List personal todos (and optionally meeting action items) in Astrorder's Action Inbox",
+		options: []optionDefinition{
+			{name: "status", flags: []string{"--status"}, metavar: "STATUS", kind: kindString, help: "Filter by status (all, open, done)"},
+			{name: "priority", flags: []string{"--priority"}, metavar: "PRIORITY", kind: kindString, help: "Filter by priority (high, medium, low)"},
+			{name: "owner", flags: []string{"--owner"}, metavar: "OWNER", kind: kindString, help: "Filter by owner/assignee substring"},
+			{name: "project", flags: []string{"--project", "--project-key"}, metavar: "PROJECT", kind: kindString, help: "Filter by project/category substring"},
+			{name: "query", flags: []string{"--query", "-q"}, metavar: "QUERY", kind: kindString, help: "Keyword filter across text, note, owner, project, and meeting title"},
+			{name: "include_meetings", flags: []string{"--include-meetings"}, kind: kindBool, help: "Merge meeting action items (录音待办) with source=meeting and meeting_id"},
+			{name: "source", flags: []string{"--source"}, metavar: "SOURCE", kind: kindString, help: "Filter by source: personal (default), meeting, or all"},
+			{name: "meeting_id", flags: []string{"--meeting-id"}, metavar: "MEETING_ID", kind: kindString, help: "Filter action items belonging to a specific meeting ID"},
+			{name: "limit", flags: []string{"--limit"}, metavar: "LIMIT", kind: kindInteger, help: "Maximum items to return (default 100, max 500)"},
+		},
+		capability: func(values map[string]any, _ Config) (string, map[string]any, error) {
+			payload := map[string]any{}
+			if s, ok := values["status"].(string); ok && strings.TrimSpace(s) != "" {
+				payload["status"] = strings.TrimSpace(s)
+			}
+			if p, ok := values["priority"].(string); ok && strings.TrimSpace(p) != "" {
+				payload["priority"] = strings.TrimSpace(p)
+			}
+			if o, ok := values["owner"].(string); ok && strings.TrimSpace(o) != "" {
+				payload["owner"] = strings.TrimSpace(o)
+			}
+			if proj, ok := values["project"].(string); ok && strings.TrimSpace(proj) != "" {
+				payload["project_key"] = strings.TrimSpace(proj)
+			}
+			if q, ok := values["query"].(string); ok && strings.TrimSpace(q) != "" {
+				payload["query"] = strings.TrimSpace(q)
+			}
+			if inc, ok := values["include_meetings"].(bool); ok && inc {
+				payload["include_meetings"] = true
+			}
+			if src, ok := values["source"].(string); ok && strings.TrimSpace(src) != "" {
+				payload["source"] = strings.TrimSpace(src)
+			}
+			if mid, ok := values["meeting_id"].(string); ok && strings.TrimSpace(mid) != "" {
+				payload["meeting_id"] = strings.TrimSpace(mid)
+			}
+			if limit, ok := values["limit"].(int); ok && limit > 0 {
+				payload["limit"] = limit
+			}
+			return "todos.list", payload, nil
+		},
+	}
+
+	todosCreate := &commandDefinition{
+		name: "create",
+		help: "Silently create a personal todo in Astrorder's Action Inbox",
+		options: []optionDefinition{
+			{name: "text", flags: []string{"--text", "--title"}, metavar: "TEXT", kind: kindString, required: true, help: "Todo content/title"},
+			{name: "priority", flags: []string{"--priority"}, metavar: "PRIORITY", kind: kindString, help: "Priority: high, medium (default), or low"},
+			{name: "due", flags: []string{"--due", "--due-date"}, metavar: "YYYY-MM-DD", kind: kindString, help: "Optional due date (e.g. 2026-12-11)"},
+			{name: "owner", flags: []string{"--owner"}, metavar: "OWNER", kind: kindString, help: "Optional owner/assignee"},
+			{name: "project", flags: []string{"--project", "--project-key"}, metavar: "PROJECT", kind: kindString, help: "Optional project or category tag"},
+			{name: "note", flags: []string{"--note"}, metavar: "NOTE", kind: kindString, help: "Optional extra notes or context"},
+			{name: "linked_session", flags: []string{"--linked-session", "--session-key"}, metavar: "SESSION_KEY", kind: kindString, help: "Optional linked Astrorder session key (agent_id::session_id)"},
+			{name: "source_path", flags: []string{"--source-path", "--file"}, metavar: "PATH", kind: kindString, help: "Optional local/workspace document path for sidecar preview"},
+			{name: "reminder_at", flags: []string{"--reminder-at"}, metavar: "RFC3339", kind: kindString, help: "Optional RFC3339 due reminder timestamp (e.g. 2026-12-11T09:30:00+08:00)"},
+			{name: "reminder_channel", flags: []string{"--reminder-channel"}, metavar: "CHANNEL", kind: kindString, help: "Optional IM reminder channel override (wechat, dingtalk, telegram, or none)"},
+			{name: "reminder_target", flags: []string{"--reminder-target"}, metavar: "TARGET", kind: kindString, help: "Optional IM reminder recipient override"},
+			{name: "recurrence", flags: []string{"--recurrence"}, metavar: "RULE", kind: kindString, help: "Optional recurrence rule (daily, weekdays, weekly:mon, weekly:fri, monthly:15)"},
+		},
+		capability: func(values map[string]any, _ Config) (string, map[string]any, error) {
+			text := strings.TrimSpace(values["text"].(string))
+			if text == "" {
+				return "", nil, errors.New("--text must not be empty")
+			}
+			payload := map[string]any{
+				"text": text,
+			}
+			if p, ok := values["priority"].(string); ok && strings.TrimSpace(p) != "" {
+				payload["priority"] = strings.TrimSpace(p)
+			}
+			if d, ok := values["due"].(string); ok && strings.TrimSpace(d) != "" {
+				payload["due_date"] = strings.TrimSpace(d)
+			}
+			if o, ok := values["owner"].(string); ok && strings.TrimSpace(o) != "" {
+				payload["owner"] = strings.TrimSpace(o)
+			}
+			if proj, ok := values["project"].(string); ok && strings.TrimSpace(proj) != "" {
+				payload["project_key"] = strings.TrimSpace(proj)
+			}
+			if n, ok := values["note"].(string); ok && strings.TrimSpace(n) != "" {
+				payload["note"] = strings.TrimSpace(n)
+			}
+			if ls, ok := values["linked_session"].(string); ok && strings.TrimSpace(ls) != "" {
+				payload["linked_session_key"] = strings.TrimSpace(ls)
+			}
+			if sp, ok := values["source_path"].(string); ok && strings.TrimSpace(sp) != "" {
+				payload["source_path"] = strings.TrimSpace(sp)
+			}
+			if ra, ok := values["reminder_at"].(string); ok && strings.TrimSpace(ra) != "" {
+				payload["reminder_at"] = strings.TrimSpace(ra)
+			}
+			if rc, ok := values["reminder_channel"].(string); ok && strings.TrimSpace(rc) != "" {
+				payload["reminder_channel"] = strings.TrimSpace(rc)
+			}
+			if rt, ok := values["reminder_target"].(string); ok && strings.TrimSpace(rt) != "" {
+				payload["reminder_target"] = strings.TrimSpace(rt)
+			}
+			if rec, ok := values["recurrence"].(string); ok && strings.TrimSpace(rec) != "" {
+				payload["recurrence"] = strings.TrimSpace(rec)
+			}
+			return "todos.create", payload, nil
+		},
+	}
+
+	todosUpdate := &commandDefinition{
+		name: "update",
+		help: "Silently update a personal todo or meeting action item (edit fields or mark open/done)",
+		options: []optionDefinition{
+			{name: "id", flags: []string{"--id"}, metavar: "TODO_ID", kind: kindString, required: true, help: "Todo or meeting action item ID to update"},
+			{name: "meeting_id", flags: []string{"--meeting-id"}, metavar: "MEETING_ID", kind: kindString, help: "Optional meeting ID when updating a meeting action item"},
+			{name: "source", flags: []string{"--source"}, metavar: "SOURCE", kind: kindString, help: "Optional explicit source (personal | meeting)"},
+			{name: "text", flags: []string{"--text", "--title"}, metavar: "TEXT", kind: kindString, help: "Updated todo content"},
+			{name: "status", flags: []string{"--status"}, metavar: "STATUS", kind: kindString, help: "Updated status: open or done"},
+			{name: "priority", flags: []string{"--priority"}, metavar: "PRIORITY", kind: kindString, help: "Updated priority: high, medium, or low"},
+			{name: "due", flags: []string{"--due", "--due-date"}, metavar: "YYYY-MM-DD", kind: kindString, help: "Updated due date (empty string clears)"},
+			{name: "owner", flags: []string{"--owner"}, metavar: "OWNER", kind: kindString, help: "Updated owner (empty string clears)"},
+			{name: "project", flags: []string{"--project", "--project-key"}, metavar: "PROJECT", kind: kindString, help: "Updated project tag (empty string clears)"},
+			{name: "note", flags: []string{"--note"}, metavar: "NOTE", kind: kindString, help: "Updated notes (empty string clears)"},
+			{name: "linked_session", flags: []string{"--linked-session", "--session-key"}, metavar: "SESSION_KEY", kind: kindString, help: "Updated linked session key (empty string clears)"},
+			{name: "source_path", flags: []string{"--source-path", "--file"}, metavar: "PATH", kind: kindString, help: "Updated document path (empty string clears)"},
+			{name: "reminder_at", flags: []string{"--reminder-at"}, metavar: "RFC3339", kind: kindString, help: "Updated RFC3339 reminder timestamp (empty string clears)"},
+			{name: "reminder_channel", flags: []string{"--reminder-channel"}, metavar: "CHANNEL", kind: kindString, help: "Updated IM reminder channel override (empty string clears)"},
+			{name: "reminder_target", flags: []string{"--reminder-target"}, metavar: "TARGET", kind: kindString, help: "Updated IM reminder recipient override (empty string clears)"},
+			{name: "recurrence", flags: []string{"--recurrence"}, metavar: "RULE", kind: kindString, help: "Updated recurrence rule (empty string clears)"},
+		},
+		capability: func(values map[string]any, _ Config) (string, map[string]any, error) {
+			id := strings.TrimSpace(values["id"].(string))
+			if id == "" {
+				return "", nil, errors.New("--id must not be empty")
+			}
+			payload := map[string]any{
+				"id": id,
+			}
+			if raw, present := values["meeting_id"]; present && strings.TrimSpace(raw.(string)) != "" {
+				payload["meeting_id"] = strings.TrimSpace(raw.(string))
+			}
+			if raw, present := values["source"]; present && strings.TrimSpace(raw.(string)) != "" {
+				payload["source"] = strings.TrimSpace(raw.(string))
+			}
+			if raw, present := values["text"]; present {
+				payload["text"] = strings.TrimSpace(raw.(string))
+			}
+			if raw, present := values["status"]; present {
+				payload["status"] = strings.TrimSpace(raw.(string))
+			}
+			if raw, present := values["priority"]; present {
+				payload["priority"] = strings.TrimSpace(raw.(string))
+			}
+			if raw, present := values["due"]; present {
+				payload["due_date"] = strings.TrimSpace(raw.(string))
+			}
+			if raw, present := values["owner"]; present {
+				payload["owner"] = strings.TrimSpace(raw.(string))
+			}
+			if raw, present := values["project"]; present {
+				payload["project_key"] = strings.TrimSpace(raw.(string))
+			}
+			if raw, present := values["note"]; present {
+				payload["note"] = strings.TrimSpace(raw.(string))
+			}
+			if raw, present := values["linked_session"]; present {
+				payload["linked_session_key"] = strings.TrimSpace(raw.(string))
+			}
+			if raw, present := values["source_path"]; present {
+				payload["source_path"] = strings.TrimSpace(raw.(string))
+			}
+			if raw, present := values["reminder_at"]; present {
+				payload["reminder_at"] = strings.TrimSpace(raw.(string))
+			}
+			if raw, present := values["reminder_channel"]; present {
+				payload["reminder_channel"] = strings.TrimSpace(raw.(string))
+			}
+			if raw, present := values["reminder_target"]; present {
+				payload["reminder_target"] = strings.TrimSpace(raw.(string))
+			}
+			if raw, present := values["recurrence"]; present {
+				payload["recurrence"] = strings.TrimSpace(raw.(string))
+			}
+			return "todos.update", payload, nil
+		},
+	}
+
+	todosDone := &commandDefinition{
+		name: "done",
+		help: "Silently mark a personal todo or meeting action item as done",
+		options: []optionDefinition{
+			{name: "id", flags: []string{"--id"}, metavar: "TODO_ID", kind: kindString, required: true, help: "Todo or meeting action item ID to mark as done"},
+			{name: "meeting_id", flags: []string{"--meeting-id"}, metavar: "MEETING_ID", kind: kindString, help: "Optional meeting ID when targeting a meeting action item"},
+			{name: "source", flags: []string{"--source"}, metavar: "SOURCE", kind: kindString, help: "Optional explicit source (personal | meeting)"},
+		},
+		capability: func(values map[string]any, _ Config) (string, map[string]any, error) {
+			id := strings.TrimSpace(values["id"].(string))
+			if id == "" {
+				return "", nil, errors.New("--id must not be empty")
+			}
+			payload := map[string]any{
+				"id":     id,
+				"status": "done",
+			}
+			if mid, ok := values["meeting_id"].(string); ok && strings.TrimSpace(mid) != "" {
+				payload["meeting_id"] = strings.TrimSpace(mid)
+			}
+			if src, ok := values["source"].(string); ok && strings.TrimSpace(src) != "" {
+				payload["source"] = strings.TrimSpace(src)
+			}
+			return "todos.update", payload, nil
+		},
+	}
+
+	todosDelete := &commandDefinition{
+		name: "delete",
+		help: "Silently delete a personal todo or meeting action item",
+		options: []optionDefinition{
+			{name: "id", flags: []string{"--id"}, metavar: "TODO_ID", kind: kindString, required: true, help: "Todo or meeting action item ID to delete"},
+			{name: "meeting_id", flags: []string{"--meeting-id"}, metavar: "MEETING_ID", kind: kindString, help: "Optional meeting ID when targeting a meeting action item"},
+			{name: "source", flags: []string{"--source"}, metavar: "SOURCE", kind: kindString, help: "Optional explicit source (personal | meeting)"},
+		},
+		capability: func(values map[string]any, _ Config) (string, map[string]any, error) {
+			id := strings.TrimSpace(values["id"].(string))
+			if id == "" {
+				return "", nil, errors.New("--id must not be empty")
+			}
+			payload := map[string]any{"id": id}
+			if mid, ok := values["meeting_id"].(string); ok && strings.TrimSpace(mid) != "" {
+				payload["meeting_id"] = strings.TrimSpace(mid)
+			}
+			if src, ok := values["source"].(string); ok && strings.TrimSpace(src) != "" {
+				payload["source"] = strings.TrimSpace(src)
+			}
+			return "todos.delete", payload, nil
+		},
+	}
+
+	todosFeedback := &commandDefinition{
+		name: "feedback",
+		help: "Record decision calibration feedback (accepted | fix_in_execution | out_of_scope) on a personal todo or meeting action item",
+		options: []optionDefinition{
+			{name: "id", flags: []string{"--id"}, metavar: "TODO_ID", kind: kindString, required: true, help: "Todo or meeting action item ID to calibrate"},
+			{name: "meeting_id", flags: []string{"--meeting-id"}, metavar: "MEETING_ID", kind: kindString, help: "Optional meeting ID when targeting a meeting action item"},
+			{name: "source", flags: []string{"--source"}, metavar: "SOURCE", kind: kindString, help: "Optional explicit source (personal | meeting)"},
+			{name: "decision", flags: []string{"--decision"}, metavar: "DECISION", kind: kindString, required: true, help: "Calibration decision: accepted | fix_in_execution | out_of_scope"},
+			{name: "reason", flags: []string{"--reason", "--note"}, metavar: "REASON", kind: kindString, help: "Optional concise calibration rationale/note"},
+			{name: "target_session", flags: []string{"--target-session-key"}, metavar: "SESSION_KEY", kind: kindString, help: "Optional override session key for silent calibration push"},
+			{name: "no_notify", flags: []string{"--no-notify"}, kind: kindBool, help: "Do not silently notify the default command-center session"},
+			{name: "no_effect", flags: []string{"--no-effect"}, kind: kindBool, help: "Record feedback only without changing todo priority or status"},
+		},
+		capability: func(values map[string]any, _ Config) (string, map[string]any, error) {
+			id := strings.TrimSpace(values["id"].(string))
+			decision := strings.TrimSpace(values["decision"].(string))
+			if id == "" {
+				return "", nil, errors.New("--id must not be empty")
+			}
+			if decision == "" {
+				return "", nil, errors.New("--decision must not be empty")
+			}
+			payload := map[string]any{
+				"id":       id,
+				"decision": decision,
+			}
+			if mid, ok := values["meeting_id"].(string); ok && strings.TrimSpace(mid) != "" {
+				payload["meeting_id"] = strings.TrimSpace(mid)
+			}
+			if src, ok := values["source"].(string); ok && strings.TrimSpace(src) != "" {
+				payload["source"] = strings.TrimSpace(src)
+			}
+			if r, ok := values["reason"].(string); ok && strings.TrimSpace(r) != "" {
+				payload["reason"] = strings.TrimSpace(r)
+			}
+			if ts, ok := values["target_session"].(string); ok && strings.TrimSpace(ts) != "" {
+				payload["target_session_key"] = strings.TrimSpace(ts)
+			}
+			if b, ok := values["no_notify"].(bool); ok && b {
+				payload["notify_hub"] = false
+			}
+			if b, ok := values["no_effect"].(bool); ok && b {
+				payload["apply_todo_effect"] = false
+			}
+			return "todos.feedback", payload, nil
+		},
+	}
+
+	todosFeedbackList := &commandDefinition{
+		name: "feedbacks",
+		help: "List persisted personal todo decision calibration feedback history",
+		options: []optionDefinition{
+			{name: "todo_id", flags: []string{"--todo-id", "--id"}, metavar: "TODO_ID", kind: kindString, help: "Filter by todo ID"},
+			{name: "decision", flags: []string{"--decision"}, metavar: "DECISION", kind: kindString, help: "Filter by decision: accepted | fix_in_execution | out_of_scope"},
+			{name: "limit", flags: []string{"--limit"}, metavar: "LIMIT", kind: kindInteger, help: "Maximum records to return (default 50)"},
+		},
+		capability: func(values map[string]any, _ Config) (string, map[string]any, error) {
+			payload := map[string]any{}
+			if id, ok := values["todo_id"].(string); ok && strings.TrimSpace(id) != "" {
+				payload["todo_id"] = strings.TrimSpace(id)
+			}
+			if dec, ok := values["decision"].(string); ok && strings.TrimSpace(dec) != "" {
+				payload["decision"] = strings.TrimSpace(dec)
+			}
+			if limit, ok := values["limit"].(int); ok && limit > 0 {
+				payload["limit"] = limit
+			}
+			return "todos.feedback.list", payload, nil
+		},
+	}
+
+	todosCmd := &commandDefinition{
+		name: "todos",
+		help: "Manage personal and meeting todos in Astrorder's Action Inbox (list, create, update, done, delete, feedback, feedbacks)",
+		children: []*commandDefinition{
+			todosList,
+			todosCreate,
+			todosUpdate,
+			todosDone,
+			todosDelete,
+			todosFeedback,
+			todosFeedbackList,
+		},
+	}
+
+	meetingsList := &commandDefinition{
+		name: "list",
+		help: "List recorded meeting minutes with summary and action item counts",
+		options: []optionDefinition{
+			{name: "status", flags: []string{"--status"}, metavar: "STATUS", kind: kindString, help: "Filter by status: all (default), open_actions, or completed"},
+			{name: "project", flags: []string{"--project", "--project-key"}, metavar: "PROJECT", kind: kindString, help: "Filter by project substring"},
+			{name: "query", flags: []string{"--query", "-q"}, metavar: "QUERY", kind: kindString, help: "Keyword filter across title, summary, project, and participants"},
+			{name: "limit", flags: []string{"--limit"}, metavar: "LIMIT", kind: kindInteger, help: "Maximum meetings to return (default 50, max 200)"},
+		},
+		capability: func(values map[string]any, _ Config) (string, map[string]any, error) {
+			payload := map[string]any{}
+			if s, ok := values["status"].(string); ok && strings.TrimSpace(s) != "" {
+				payload["status"] = strings.TrimSpace(s)
+			}
+			if proj, ok := values["project"].(string); ok && strings.TrimSpace(proj) != "" {
+				payload["project_key"] = strings.TrimSpace(proj)
+			}
+			if q, ok := values["query"].(string); ok && strings.TrimSpace(q) != "" {
+				payload["query"] = strings.TrimSpace(q)
+			}
+			if limit, ok := values["limit"].(int); ok && limit > 0 {
+				payload["limit"] = limit
+			}
+			return "meetings.list", payload, nil
+		},
+	}
+
+	meetingsGet := &commandDefinition{
+		name: "get",
+		help: "Read a meeting's full structured minutes, summary, optional transcript, and all action items",
+		options: []optionDefinition{
+			{name: "id", flags: []string{"--id", "--meeting-id"}, metavar: "MEETING_ID", kind: kindString, required: true, help: "Meeting ID (from meetings list)"},
+			{name: "no_transcript", flags: []string{"--no-transcript"}, kind: kindBool, help: "Omit raw transcript and segments for leaner output"},
+		},
+		capability: func(values map[string]any, _ Config) (string, map[string]any, error) {
+			id := strings.TrimSpace(values["id"].(string))
+			if id == "" {
+				return "", nil, errors.New("--id must not be empty")
+			}
+			payload := map[string]any{"id": id}
+			if b, ok := values["no_transcript"].(bool); ok && b {
+				payload["include_transcript"] = false
+			}
+			return "meetings.get", payload, nil
+		},
+	}
+
+	meetingActionsList := &commandDefinition{
+		name: "list",
+		help: "List meeting action items (录音待办) across all meetings or a single meeting",
+		options: []optionDefinition{
+			{name: "meeting_id", flags: []string{"--meeting-id"}, metavar: "MEETING_ID", kind: kindString, help: "Filter by meeting ID"},
+			{name: "status", flags: []string{"--status"}, metavar: "STATUS", kind: kindString, help: "Filter by status (all, open, done)"},
+			{name: "priority", flags: []string{"--priority"}, metavar: "PRIORITY", kind: kindString, help: "Filter by priority (high, medium, low)"},
+			{name: "owner", flags: []string{"--owner"}, metavar: "OWNER", kind: kindString, help: "Filter by owner substring"},
+			{name: "project", flags: []string{"--project", "--project-key"}, metavar: "PROJECT", kind: kindString, help: "Filter by project substring"},
+			{name: "query", flags: []string{"--query", "-q"}, metavar: "QUERY", kind: kindString, help: "Keyword filter across text, note, owner, project, and meeting title"},
+			{name: "limit", flags: []string{"--limit"}, metavar: "LIMIT", kind: kindInteger, help: "Maximum items to return (default 100, max 500)"},
+		},
+		capability: func(values map[string]any, _ Config) (string, map[string]any, error) {
+			payload := map[string]any{}
+			if mid, ok := values["meeting_id"].(string); ok && strings.TrimSpace(mid) != "" {
+				payload["meeting_id"] = strings.TrimSpace(mid)
+			}
+			if s, ok := values["status"].(string); ok && strings.TrimSpace(s) != "" {
+				payload["status"] = strings.TrimSpace(s)
+			}
+			if p, ok := values["priority"].(string); ok && strings.TrimSpace(p) != "" {
+				payload["priority"] = strings.TrimSpace(p)
+			}
+			if o, ok := values["owner"].(string); ok && strings.TrimSpace(o) != "" {
+				payload["owner"] = strings.TrimSpace(o)
+			}
+			if proj, ok := values["project"].(string); ok && strings.TrimSpace(proj) != "" {
+				payload["project_key"] = strings.TrimSpace(proj)
+			}
+			if q, ok := values["query"].(string); ok && strings.TrimSpace(q) != "" {
+				payload["query"] = strings.TrimSpace(q)
+			}
+			if limit, ok := values["limit"].(int); ok && limit > 0 {
+				payload["limit"] = limit
+			}
+			return "meetings.action_items.list", payload, nil
+		},
+	}
+
+	meetingActionsUpdate := &commandDefinition{
+		name: "update",
+		help: "Silently update a meeting action item (edit fields or mark open/done)",
+		options: []optionDefinition{
+			{name: "id", flags: []string{"--id", "--item-id"}, metavar: "ITEM_ID", kind: kindString, required: true, help: "Meeting action item ID"},
+			{name: "meeting_id", flags: []string{"--meeting-id"}, metavar: "MEETING_ID", kind: kindString, help: "Optional meeting ID"},
+			{name: "text", flags: []string{"--text", "--title"}, metavar: "TEXT", kind: kindString, help: "Updated action item text"},
+			{name: "status", flags: []string{"--status"}, metavar: "STATUS", kind: kindString, help: "Updated status: open or done"},
+			{name: "priority", flags: []string{"--priority"}, metavar: "PRIORITY", kind: kindString, help: "Updated priority: high, medium, or low"},
+			{name: "owner", flags: []string{"--owner"}, metavar: "OWNER", kind: kindString, help: "Updated owner (empty string clears)"},
+			{name: "due", flags: []string{"--due", "--due-date"}, metavar: "YYYY-MM-DD", kind: kindString, help: "Updated due date (empty string clears)"},
+			{name: "project", flags: []string{"--project", "--project-key"}, metavar: "PROJECT", kind: kindString, help: "Updated project tag (empty string clears)"},
+			{name: "note", flags: []string{"--note"}, metavar: "NOTE", kind: kindString, help: "Updated notes (empty string clears)"},
+			{name: "linked_session", flags: []string{"--linked-session", "--session-key"}, metavar: "SESSION_KEY", kind: kindString, help: "Updated linked session key (empty string clears)"},
+			{name: "source_path", flags: []string{"--source-path", "--file"}, metavar: "PATH", kind: kindString, help: "Updated document path (empty string clears)"},
+			{name: "reminder_at", flags: []string{"--reminder-at"}, metavar: "RFC3339", kind: kindString, help: "Updated RFC3339 reminder timestamp (empty string clears)"},
+			{name: "reminder_channel", flags: []string{"--reminder-channel"}, metavar: "CHANNEL", kind: kindString, help: "Updated IM reminder channel override (empty string clears)"},
+			{name: "reminder_target", flags: []string{"--reminder-target"}, metavar: "TARGET", kind: kindString, help: "Updated IM reminder recipient override (empty string clears)"},
+			{name: "recurrence", flags: []string{"--recurrence"}, metavar: "RULE", kind: kindString, help: "Updated recurrence rule (empty string clears)"},
+		},
+		capability: func(values map[string]any, _ Config) (string, map[string]any, error) {
+			id := strings.TrimSpace(values["id"].(string))
+			if id == "" {
+				return "", nil, errors.New("--id must not be empty")
+			}
+			payload := map[string]any{"id": id}
+			if raw, present := values["meeting_id"]; present && strings.TrimSpace(raw.(string)) != "" {
+				payload["meeting_id"] = strings.TrimSpace(raw.(string))
+			}
+			if raw, present := values["text"]; present {
+				payload["text"] = strings.TrimSpace(raw.(string))
+			}
+			if raw, present := values["status"]; present {
+				payload["status"] = strings.TrimSpace(raw.(string))
+			}
+			if raw, present := values["priority"]; present {
+				payload["priority"] = strings.TrimSpace(raw.(string))
+			}
+			if raw, present := values["owner"]; present {
+				payload["owner"] = strings.TrimSpace(raw.(string))
+			}
+			if raw, present := values["due"]; present {
+				payload["due_date"] = strings.TrimSpace(raw.(string))
+			}
+			if raw, present := values["project"]; present {
+				payload["project_key"] = strings.TrimSpace(raw.(string))
+			}
+			if raw, present := values["note"]; present {
+				payload["note"] = strings.TrimSpace(raw.(string))
+			}
+			if raw, present := values["linked_session"]; present {
+				payload["linked_session_key"] = strings.TrimSpace(raw.(string))
+			}
+			if raw, present := values["source_path"]; present {
+				payload["source_path"] = strings.TrimSpace(raw.(string))
+			}
+			if raw, present := values["reminder_at"]; present {
+				payload["reminder_at"] = strings.TrimSpace(raw.(string))
+			}
+			if raw, present := values["reminder_channel"]; present {
+				payload["reminder_channel"] = strings.TrimSpace(raw.(string))
+			}
+			if raw, present := values["reminder_target"]; present {
+				payload["reminder_target"] = strings.TrimSpace(raw.(string))
+			}
+			if raw, present := values["recurrence"]; present {
+				payload["recurrence"] = strings.TrimSpace(raw.(string))
+			}
+			return "meetings.action_items.update", payload, nil
+		},
+	}
+
+	meetingActionsDone := &commandDefinition{
+		name: "done",
+		help: "Silently mark a meeting action item as done",
+		options: []optionDefinition{
+			{name: "id", flags: []string{"--id", "--item-id"}, metavar: "ITEM_ID", kind: kindString, required: true, help: "Meeting action item ID"},
+			{name: "meeting_id", flags: []string{"--meeting-id"}, metavar: "MEETING_ID", kind: kindString, help: "Optional meeting ID"},
+		},
+		capability: func(values map[string]any, _ Config) (string, map[string]any, error) {
+			id := strings.TrimSpace(values["id"].(string))
+			if id == "" {
+				return "", nil, errors.New("--id must not be empty")
+			}
+			payload := map[string]any{"id": id, "status": "done"}
+			if mid, ok := values["meeting_id"].(string); ok && strings.TrimSpace(mid) != "" {
+				payload["meeting_id"] = strings.TrimSpace(mid)
+			}
+			return "meetings.action_items.update", payload, nil
+		},
+	}
+
+	meetingActionsDelete := &commandDefinition{
+		name: "delete",
+		help: "Silently delete a meeting action item (录音待办)",
+		options: []optionDefinition{
+			{name: "id", flags: []string{"--id", "--item-id"}, metavar: "ITEM_ID", kind: kindString, required: true, help: "Meeting action item ID to delete"},
+			{name: "meeting_id", flags: []string{"--meeting-id"}, metavar: "MEETING_ID", kind: kindString, help: "Optional meeting ID"},
+		},
+		capability: func(values map[string]any, _ Config) (string, map[string]any, error) {
+			id := strings.TrimSpace(values["id"].(string))
+			if id == "" {
+				return "", nil, errors.New("--id must not be empty")
+			}
+			payload := map[string]any{"id": id}
+			if mid, ok := values["meeting_id"].(string); ok && strings.TrimSpace(mid) != "" {
+				payload["meeting_id"] = strings.TrimSpace(mid)
+			}
+			return "meetings.action_items.delete", payload, nil
+		},
+	}
+
+	meetingActionsFeedback := &commandDefinition{
+		name: "feedback",
+		help: "Record decision calibration feedback (accepted | fix_in_execution | out_of_scope) on a meeting action item",
+		options: []optionDefinition{
+			{name: "id", flags: []string{"--id", "--item-id"}, metavar: "ITEM_ID", kind: kindString, required: true, help: "Meeting action item ID"},
+			{name: "meeting_id", flags: []string{"--meeting-id"}, metavar: "MEETING_ID", kind: kindString, help: "Optional meeting ID"},
+			{name: "decision", flags: []string{"--decision"}, metavar: "DECISION", kind: kindString, required: true, help: "Calibration decision: accepted | fix_in_execution | out_of_scope"},
+			{name: "reason", flags: []string{"--reason", "--note"}, metavar: "REASON", kind: kindString, help: "Optional concise calibration rationale/note"},
+			{name: "target_session", flags: []string{"--target-session-key"}, metavar: "SESSION_KEY", kind: kindString, help: "Optional override session key for silent calibration push"},
+			{name: "no_notify", flags: []string{"--no-notify"}, kind: kindBool, help: "Do not silently notify the default command-center session"},
+			{name: "no_effect", flags: []string{"--no-effect"}, kind: kindBool, help: "Record feedback only without changing item priority or status"},
+		},
+		capability: func(values map[string]any, _ Config) (string, map[string]any, error) {
+			id := strings.TrimSpace(values["id"].(string))
+			decision := strings.TrimSpace(values["decision"].(string))
+			if id == "" {
+				return "", nil, errors.New("--id must not be empty")
+			}
+			if decision == "" {
+				return "", nil, errors.New("--decision must not be empty")
+			}
+			payload := map[string]any{
+				"id":       id,
+				"decision": decision,
+			}
+			if mid, ok := values["meeting_id"].(string); ok && strings.TrimSpace(mid) != "" {
+				payload["meeting_id"] = strings.TrimSpace(mid)
+			}
+			if r, ok := values["reason"].(string); ok && strings.TrimSpace(r) != "" {
+				payload["reason"] = strings.TrimSpace(r)
+			}
+			if ts, ok := values["target_session"].(string); ok && strings.TrimSpace(ts) != "" {
+				payload["target_session_key"] = strings.TrimSpace(ts)
+			}
+			if b, ok := values["no_notify"].(bool); ok && b {
+				payload["notify_hub"] = false
+			}
+			if b, ok := values["no_effect"].(bool); ok && b {
+				payload["apply_todo_effect"] = false
+			}
+			return "meetings.action_items.feedback", payload, nil
+		},
+	}
+
+	meetingActionsCmd := &commandDefinition{
+		name: "action-items",
+		help: "Manage meeting action items / 录音待办 (list, update, done, delete, feedback)",
+		children: []*commandDefinition{
+			meetingActionsList,
+			meetingActionsUpdate,
+			meetingActionsDone,
+			meetingActionsDelete,
+			meetingActionsFeedback,
+		},
+		capability: func(map[string]any, Config) (string, map[string]any, error) {
+			return "meetings.action_items.list", map[string]any{}, nil
+		},
+	}
+
+	meetingsCmd := &commandDefinition{
+		name: "meetings",
+		help: "Read recorded meeting minutes and manage meeting action items (list, get, action-items)",
+		children: []*commandDefinition{
+			meetingsList,
+			meetingsGet,
+			meetingActionsCmd,
+		},
+		capability: func(map[string]any, Config) (string, map[string]any, error) {
+			return "meetings.list", map[string]any{}, nil
+		},
+	}
+
 	gitlabTargetOptions := []optionDefinition{
 		{name: "project", flags: []string{"--project"}, metavar: "PROJECT_PATH", kind: kindString, help: "GitLab project path override (e.g. group/repo)"},
 		{name: "instance", flags: []string{"--instance"}, metavar: "INSTANCE", kind: kindString, help: "Configured GitLab instance ID or name"},
@@ -984,12 +1722,370 @@ func buildCommands() *commandDefinition {
 		},
 	}
 
+	projectsList := &commandDefinition{
+		name: "list",
+		help: "List all projects on this Astrorder instance (with live session counts, last_active_at, and tag filtering)",
+		options: []optionDefinition{
+			{name: "tag", flags: []string{"--tag", "--tags"}, metavar: "TAG", kind: kindString, help: "Filter projects by tag(s), comma-separated (e.g. 办公)"},
+			{name: "office_only", flags: []string{"--office-only"}, kind: kindBool, help: "List only office-tagged (办公) projects"},
+			{name: "query", flags: []string{"--query", "-q"}, metavar: "QUERY", kind: kindString, help: "Substring filter across project name, workspace, and tags"},
+		},
+		capability: func(values map[string]any, _ Config) (string, map[string]any, error) {
+			payload := map[string]any{}
+			if t, ok := values["tag"].(string); ok && strings.TrimSpace(t) != "" {
+				payload["tag"] = strings.TrimSpace(t)
+			}
+			if b, ok := values["office_only"].(bool); ok && b {
+				payload["office_only"] = true
+			}
+			if q, ok := values["query"].(string); ok && strings.TrimSpace(q) != "" {
+				payload["query"] = strings.TrimSpace(q)
+			}
+			return "projects.list", payload, nil
+		},
+	}
+	projectsCreate := &commandDefinition{
+		name: "create",
+		help: "Register a project workspace on this Astrorder instance (idempotent; optional --mkdir for local paths and --tags)",
+		options: []optionDefinition{
+			{name: "workspace", flags: []string{"--workspace"}, metavar: "PATH", kind: kindString, required: true, help: "Absolute workspace directory path"},
+			{name: "name", flags: []string{"--name"}, metavar: "NAME", kind: kindString, help: "Optional project display name (defaults to folder name)"},
+			{name: "agent_id", flags: []string{"--agent-id"}, metavar: "AGENT_ID", kind: kindString, help: "Optional default agent id (defaults to caller agent)"},
+			{name: "connection_id", flags: []string{"--connection-id"}, metavar: "CONNECTION_ID", kind: kindString, help: "Optional machine/SSH connection id (defaults to caller connection or local)"},
+			{name: "create_dir", flags: []string{"--mkdir", "--create-dir"}, kind: kindBool, help: "Create the directory on disk if missing (local machine only)"},
+			{name: "tags", flags: []string{"--tags", "--tag"}, metavar: "TAGS", kind: kindString, help: "Optional comma-separated tags (e.g. 公司 or 办公,公司)"},
+			{name: "office_mode", flags: []string{"--office"}, kind: kindBool, help: "Enable UI office workbench mode (办公)"},
+			{name: "sensitivity", flags: []string{"--sensitivity"}, metavar: "LEVEL", kind: kindString, help: "Optional project sensitivity level: normal | high"},
+			{name: "shared_profile", flags: []string{"--shared-profile", "--shared-profile-paths"}, metavar: "PATH", kind: kindString, repeatable: true, help: "Optional shared work preference Markdown file path(s)"},
+		},
+		capability: func(values map[string]any, _ Config) (string, map[string]any, error) {
+			workspace := strings.TrimSpace(values["workspace"].(string))
+			if workspace == "" {
+				return "", nil, errors.New("--workspace must not be empty")
+			}
+			payload := map[string]any{"workspace": workspace}
+			for _, key := range []string{"name", "agent_id", "connection_id"} {
+				if s, ok := values[key].(string); ok && strings.TrimSpace(s) != "" {
+					payload[key] = strings.TrimSpace(s)
+				}
+			}
+			if b, ok := values["create_dir"].(bool); ok && b {
+				payload["create_dir"] = true
+			}
+			if tags, ok := values["tags"].(string); ok && strings.TrimSpace(tags) != "" {
+				payload["tags"] = strings.TrimSpace(tags)
+			}
+			if b, ok := values["office_mode"].(bool); ok && b {
+				payload["office_mode"] = true
+			}
+			if sens, ok := values["sensitivity"].(string); ok && strings.TrimSpace(sens) != "" {
+				payload["sensitivity"] = strings.TrimSpace(sens)
+			}
+			if profs, ok := values["shared_profile"].([]string); ok && len(profs) > 0 {
+				var flat []string
+				for _, item := range profs {
+					for _, p := range strings.Split(item, ",") {
+						if clean := strings.TrimSpace(p); clean != "" {
+							flat = append(flat, clean)
+						}
+					}
+				}
+				if len(flat) > 0 {
+					payload["shared_profile_paths"] = flat
+				}
+			}
+			return "projects.create", payload, nil
+		},
+	}
+	projectsRename := &commandDefinition{
+		name: "rename",
+		help: "Rename a project's display name in Astrorder without changing its filesystem workspace path",
+		options: []optionDefinition{
+			{name: "name", flags: []string{"--name"}, metavar: "NAME", kind: kindString, required: true, help: "New display name in Astrorder"},
+			{name: "workspace", flags: []string{"--workspace"}, metavar: "PATH", kind: kindString, help: "Workspace path of the project to rename"},
+			{name: "project_key", flags: []string{"--project-key"}, metavar: "KEY", kind: kindString, help: "Exact project id from `astrorder-agent projects`"},
+			{name: "project_id", flags: []string{"--project-id"}, metavar: "PROJECT_ID", kind: kindString, help: "Short project_id"},
+			{name: "connection_id", flags: []string{"--connection-id"}, metavar: "CONNECTION_ID", kind: kindString, help: "Optional machine/SSH connection id"},
+			{name: "agent_id", flags: []string{"--agent-id"}, metavar: "AGENT_ID", kind: kindString, help: "Optional agent id when promoting an implicit workspace"},
+		},
+		capability: func(values map[string]any, _ Config) (string, map[string]any, error) {
+			name := strings.TrimSpace(values["name"].(string))
+			if name == "" {
+				return "", nil, errors.New("--name must not be empty")
+			}
+			payload := map[string]any{"name": name}
+			hasTarget := false
+			for _, key := range []string{"workspace", "project_key", "project_id"} {
+				if s, ok := values[key].(string); ok && strings.TrimSpace(s) != "" {
+					payload[key] = strings.TrimSpace(s)
+					hasTarget = true
+				}
+			}
+			if !hasTarget {
+				return "", nil, errors.New("at least one of --workspace, --project-key, or --project-id is required")
+			}
+			for _, key := range []string{"connection_id", "agent_id"} {
+				if s, ok := values[key].(string); ok && strings.TrimSpace(s) != "" {
+					payload[key] = strings.TrimSpace(s)
+				}
+			}
+			return "projects.rename", payload, nil
+		},
+	}
+	projectsUpdate := &commandDefinition{
+		name: "update",
+		help: "Update a project's display name, tags (e.g. 办公), or UI office mode",
+		options: []optionDefinition{
+			{name: "project", flags: []string{"--project"}, metavar: "PROJECT", kind: kindString, help: "Target project name, key, or workspace"},
+			{name: "workspace", flags: []string{"--workspace"}, metavar: "PATH", kind: kindString, help: "Workspace path of the target project"},
+			{name: "project_key", flags: []string{"--project-key"}, metavar: "KEY", kind: kindString, help: "Exact project id from `astrorder-agent projects`"},
+			{name: "project_id", flags: []string{"--project-id"}, metavar: "PROJECT_ID", kind: kindString, help: "Short project_id"},
+			{name: "connection_id", flags: []string{"--connection-id"}, metavar: "CONNECTION_ID", kind: kindString, help: "Optional machine/SSH connection id"},
+			{name: "name", flags: []string{"--name"}, metavar: "NAME", kind: kindString, help: "Optional updated display name"},
+			{name: "tags", flags: []string{"--tags", "--tag"}, metavar: "TAGS", kind: kindString, help: "Replace project tags (comma-separated; empty string clears)"},
+			{name: "add_tags", flags: []string{"--add-tags"}, metavar: "TAGS", kind: kindString, help: "Comma-separated tags to add"},
+			{name: "remove_tags", flags: []string{"--remove-tags"}, metavar: "TAGS", kind: kindString, help: "Comma-separated tags to remove"},
+			{name: "office_mode", flags: []string{"--office"}, metavar: "BOOL", kind: kindString, help: "Set UI office workbench mode (true or false)"},
+			{name: "sensitivity", flags: []string{"--sensitivity"}, metavar: "LEVEL", kind: kindString, help: "Set project sensitivity level (normal or high)"},
+			{name: "shared_profile", flags: []string{"--shared-profile", "--shared-profile-paths"}, metavar: "PATH", kind: kindString, repeatable: true, help: "Set project shared work preference Markdown file path(s) (pass empty string to clear)"},
+		},
+		capability: func(values map[string]any, _ Config) (string, map[string]any, error) {
+			payload := map[string]any{}
+			hasTarget := false
+			for _, key := range []string{"project", "workspace", "project_key", "project_id"} {
+				if s, ok := values[key].(string); ok && strings.TrimSpace(s) != "" {
+					payload[key] = strings.TrimSpace(s)
+					hasTarget = true
+				}
+			}
+			if !hasTarget {
+				return "", nil, errors.New("at least one of --project, --workspace, --project-key, or --project-id is required")
+			}
+			if c, ok := values["connection_id"].(string); ok && strings.TrimSpace(c) != "" {
+				payload["connection_id"] = strings.TrimSpace(c)
+			}
+			hasUpdate := false
+			if n, ok := values["name"].(string); ok && strings.TrimSpace(n) != "" {
+				payload["name"] = strings.TrimSpace(n)
+				hasUpdate = true
+			}
+			if raw, present := values["tags"]; present {
+				payload["tags"] = strings.TrimSpace(raw.(string))
+				hasUpdate = true
+			}
+			if raw, ok := values["add_tags"].(string); ok && strings.TrimSpace(raw) != "" {
+				payload["add_tags"] = strings.TrimSpace(raw)
+				hasUpdate = true
+			}
+			if raw, ok := values["remove_tags"].(string); ok && strings.TrimSpace(raw) != "" {
+				payload["remove_tags"] = strings.TrimSpace(raw)
+				hasUpdate = true
+			}
+			if raw, ok := values["office_mode"].(string); ok && strings.TrimSpace(raw) != "" {
+				b, err := strconv.ParseBool(strings.TrimSpace(raw))
+				if err != nil {
+					return "", nil, fmt.Errorf("invalid --office value %q (must be true or false)", raw)
+				}
+				payload["office_mode"] = b
+				hasUpdate = true
+			}
+			if raw, ok := values["sensitivity"].(string); ok && strings.TrimSpace(raw) != "" {
+				payload["sensitivity"] = strings.TrimSpace(raw)
+				hasUpdate = true
+			}
+			if rawProfs, present := values["shared_profile"]; present {
+				profs, _ := rawProfs.([]string)
+				var flat []string
+				for _, item := range profs {
+					for _, p := range strings.Split(item, ",") {
+						if clean := strings.TrimSpace(p); clean != "" {
+							flat = append(flat, clean)
+						}
+					}
+				}
+				payload["shared_profile_paths"] = flat
+				hasUpdate = true
+			}
+			if !hasUpdate {
+				return "", nil, errors.New("at least one of --name, --tags, --add-tags, --remove-tags, --office, --sensitivity, or --shared-profile is required")
+			}
+			return "projects.update", payload, nil
+		},
+	}
+	projectsCmd := &commandDefinition{
+		name: "projects",
+		help: "List, create, rename, or update Astrorder projects",
+		children: []*commandDefinition{
+			projectsList,
+			projectsCreate,
+			projectsRename,
+			projectsUpdate,
+		},
+		capability: func(map[string]any, Config) (string, map[string]any, error) {
+			return "projects.list", map[string]any{}, nil
+		},
+	}
+
+	watchList := simple("list", "List configured directory file sentinel watch rules", "workspace.watch.list")
+	watchAdd := &commandDefinition{
+		name: "add",
+		help: "Register a directory file sentinel watch (Windows local or WSL/SSH path)",
+		options: []optionDefinition{
+			{name: "path", flags: []string{"--path"}, metavar: "PATH", kind: kindString, required: true, help: "Absolute directory path to watch (Windows or POSIX/WSL)"},
+			{name: "name", flags: []string{"--name"}, metavar: "NAME", kind: kindString, help: "Optional display name for this watch rule"},
+			{name: "project", flags: []string{"--project", "--project-name"}, metavar: "PROJECT", kind: kindString, help: "Optional project name label attached to pushed events"},
+			{name: "connection_id", flags: []string{"--connection-id"}, metavar: "CONNECTION_ID", kind: kindString, help: "Optional SSH/WSL connection ID (omit for local host or auto-detected WSL)"},
+			{name: "target_session", flags: []string{"--target-session-key"}, metavar: "SESSION_KEY", kind: kindString, help: "Optional override session key (defaults to office:command_center)"},
+			{name: "debounce", flags: []string{"--debounce", "--debounce-seconds"}, metavar: "SECONDS", kind: kindInteger, help: "Debounce coalescing window in seconds (default 4)"},
+			{name: "no_recursive", flags: []string{"--no-recursive"}, kind: kindBool, help: "Watch only the top-level directory without recursing"},
+			{name: "ignore", flags: []string{"--ignore"}, metavar: "PATTERN", kind: kindString, repeatable: true, help: "Additional ignore glob/substring pattern (repeatable or comma-separated)"},
+		},
+		capability: func(values map[string]any, _ Config) (string, map[string]any, error) {
+			p := strings.TrimSpace(values["path"].(string))
+			if p == "" {
+				return "", nil, errors.New("--path must not be empty")
+			}
+			payload := map[string]any{"path": p}
+			if s, ok := values["name"].(string); ok && strings.TrimSpace(s) != "" {
+				payload["name"] = strings.TrimSpace(s)
+			}
+			if s, ok := values["project"].(string); ok && strings.TrimSpace(s) != "" {
+				payload["project_name"] = strings.TrimSpace(s)
+			}
+			if s, ok := values["connection_id"].(string); ok && strings.TrimSpace(s) != "" {
+				payload["connection_id"] = strings.TrimSpace(s)
+			}
+			if s, ok := values["target_session"].(string); ok && strings.TrimSpace(s) != "" {
+				payload["target_session_key"] = strings.TrimSpace(s)
+			}
+			if n, ok := values["debounce"].(int); ok && n > 0 {
+				payload["debounce_seconds"] = n
+			}
+			if b, ok := values["no_recursive"].(bool); ok && b {
+				payload["recursive"] = false
+			}
+			if igs, ok := values["ignore"].([]string); ok && len(igs) > 0 {
+				var flat []string
+				for _, item := range igs {
+					for _, part := range strings.Split(item, ",") {
+						if clean := strings.TrimSpace(part); clean != "" {
+							flat = append(flat, clean)
+						}
+					}
+				}
+				if len(flat) > 0 {
+					payload["ignore_patterns"] = flat
+				}
+			}
+			return "workspace.watch.add", payload, nil
+		},
+	}
+	watchRemove := &commandDefinition{
+		name: "remove",
+		help: "Remove a configured directory file sentinel watch rule by --id or --path",
+		options: []optionDefinition{
+			{name: "id", flags: []string{"--id"}, metavar: "WATCH_ID", kind: kindString, help: "Watch rule ID from `astrorder-agent watch list`"},
+			{name: "path", flags: []string{"--path"}, metavar: "PATH", kind: kindString, help: "Watched directory path if --id is omitted"},
+		},
+		capability: func(values map[string]any, _ Config) (string, map[string]any, error) {
+			payload := map[string]any{}
+			if id, ok := values["id"].(string); ok && strings.TrimSpace(id) != "" {
+				payload["id"] = strings.TrimSpace(id)
+			}
+			if p, ok := values["path"].(string); ok && strings.TrimSpace(p) != "" {
+				payload["path"] = strings.TrimSpace(p)
+			}
+			if len(payload) == 0 {
+				return "", nil, errors.New("--id or --path is required")
+			}
+			return "workspace.watch.remove", payload, nil
+		},
+	}
+	watchCmd := &commandDefinition{
+		name: "watch",
+		help: "Manage persistent directory file sentinel watches (list, add, remove)",
+		children: []*commandDefinition{
+			watchList,
+			watchAdd,
+			watchRemove,
+		},
+		capability: func(map[string]any, Config) (string, map[string]any, error) {
+			return "workspace.watch.list", map[string]any{}, nil
+		},
+	}
+
+	governanceGet := simple("get", "Inspect shared work preference pack bindings and high-sensitivity guardrail rules", "governance.get")
+	governanceSet := &commandDefinition{
+		name: "set",
+		help: "Configure tag shared work preference packs and high-sensitivity masking-gateway rules",
+		options: []optionDefinition{
+			{name: "tag", flags: []string{"--tag"}, metavar: "TAG", kind: kindString, help: "Business tag to bind shared preference paths (e.g. 公司)"},
+			{name: "shared_profile", flags: []string{"--shared-profile", "--shared-profile-paths"}, metavar: "PATH", kind: kindString, repeatable: true, help: "Markdown preference file path(s) to bind to --tag (pass empty string to clear)"},
+			{name: "sensitivity_rules", flags: []string{"--sensitivity-rules"}, metavar: "RULES", kind: kindString, help: "Replace global sensitivity wildcard rules (comma-separated)"},
+			{name: "add_sensitivity_rule", flags: []string{"--add-sensitivity-rule"}, metavar: "RULE", kind: kindString, repeatable: true, help: "Add a global sensitivity wildcard rule (repeatable)"},
+			{name: "remove_sensitivity_rule", flags: []string{"--remove-sensitivity-rule"}, metavar: "RULE", kind: kindString, repeatable: true, help: "Remove a global sensitivity wildcard rule (repeatable)"},
+			{name: "max_chars", flags: []string{"--max-chars"}, metavar: "N", kind: kindInteger, help: "Max total characters injected from shared profile packs (500..24000)"},
+		},
+		capability: func(values map[string]any, _ Config) (string, map[string]any, error) {
+			payload := map[string]any{}
+			if t, ok := values["tag"].(string); ok && strings.TrimSpace(t) != "" {
+				payload["tag"] = strings.TrimSpace(t)
+				var flat []string
+				if rawProfs, present := values["shared_profile"]; present {
+					profs, _ := rawProfs.([]string)
+					for _, item := range profs {
+						for _, p := range strings.Split(item, ",") {
+							if clean := strings.TrimSpace(p); clean != "" {
+								flat = append(flat, clean)
+							}
+						}
+					}
+					payload["shared_profile_paths"] = flat
+				} else {
+					return "", nil, errors.New("--shared-profile is required when --tag is specified")
+				}
+			}
+			if raw, present := values["sensitivity_rules"]; present {
+				payload["sensitivity_rules"] = strings.TrimSpace(raw.(string))
+			}
+			if addRules, ok := values["add_sensitivity_rule"].([]string); ok && len(addRules) > 0 {
+				payload["add_sensitivity_rules"] = addRules
+			}
+			if remRules, ok := values["remove_sensitivity_rule"].([]string); ok && len(remRules) > 0 {
+				payload["remove_sensitivity_rules"] = remRules
+			}
+			if n, ok := values["max_chars"].(int); ok && n > 0 {
+				payload["shared_profile_max_chars"] = n
+			}
+			if len(payload) == 0 {
+				return "", nil, errors.New("at least one governance setting flag is required")
+			}
+			return "governance.update", payload, nil
+		},
+	}
+	governanceCmd := &commandDefinition{
+		name: "governance",
+		help: "Manage cross-agent shared work preference packs and high-sensitivity guardrails (get, set)",
+		children: []*commandDefinition{
+			governanceGet,
+			governanceSet,
+		},
+		capability: func(map[string]any, Config) (string, map[string]any, error) {
+			return "governance.get", map[string]any{}, nil
+		},
+	}
+
 	return &commandDefinition{
 		children: []*commandDefinition{
 			catalog,
 			invoke,
 			sessions,
 			schedulesCmd,
+			todosCmd,
+			meetingsCmd,
+			buildMindCommand(),
+			watchCmd,
+			governanceCmd,
 			botsCmd,
 			buildSecretsCommand(),
 			gitlabCmd,
@@ -998,7 +2094,7 @@ func buildCommands() *commandDefinition {
 			browser,
 			simple("agents", "", "agents.list"),
 			simple("machines", "", "machines.list"),
-			simple("projects", "", "projects.list"),
+			projectsCmd,
 			bind,
 		},
 	}
@@ -1146,6 +2242,9 @@ func parse(args []string) (*parseResult, error) {
 			return &parseResult{command: command, path: path, help: true}, nil
 		}
 		if len(remaining) == 0 {
+			if command.capability != nil {
+				break
+			}
 			name := "cmd"
 			if len(path) > 0 {
 				name = path[len(path)-1] + "_cmd"
@@ -1243,6 +2342,18 @@ func parseLeaf(command *commandDefinition, args []string) (map[string]any, error
 				}
 				return nil, fmt.Errorf("unrecognized arguments: %s", argument)
 			}
+			if option.kind == kindBool {
+				if hasInlineValue {
+					value, err := parseValue(*option, inlineValue)
+					if err != nil {
+						return nil, err
+					}
+					values[option.name] = value
+				} else {
+					values[option.name] = true
+				}
+				continue
+			}
 			var raw string
 			if hasInlineValue {
 				raw = inlineValue
@@ -1326,6 +2437,15 @@ func parseValue(option optionDefinition, raw string) (any, error) {
 			return nil, fmt.Errorf("argument %s: invalid int value: %s", option.flags[0], argumentRepr(raw))
 		}
 		return value, nil
+	case kindBool:
+		switch strings.ToLower(strings.TrimSpace(raw)) {
+		case "true", "1", "yes":
+			return true, nil
+		case "false", "0", "no":
+			return false, nil
+		default:
+			return nil, fmt.Errorf("argument %s: invalid bool value: %s", option.flags[0], argumentRepr(raw))
+		}
 	case kindJSON:
 		return raw, nil
 	default:
@@ -1557,6 +2677,23 @@ func resolveToken(envLookup EnvLookup, config Config, targetURL string) (string,
 	if raw, err := readFile(path); err == nil {
 		return strings.TrimSpace(string(raw)), nil
 	}
+	// When running the installed binary from another cwd without ASTRORDER_TOKEN_FILE,
+	// also check sibling .token next to the executable (real OS runtime only).
+	if config.ReadFile == nil {
+		if _, explicitFile := envLookup("ASTRORDER_TOKEN_FILE"); !explicitFile {
+			if exe, err := os.Executable(); err == nil && strings.TrimSpace(exe) != "" {
+				exeDir := filepath.Dir(exe)
+				for _, cand := range []string{
+					filepath.Join(exeDir, ".token"),
+					filepath.Join(filepath.Dir(exeDir), ".token"),
+				} {
+					if raw, rErr := os.ReadFile(cand); rErr == nil && strings.TrimSpace(string(raw)) != "" {
+						return strings.TrimSpace(string(raw)), nil
+					}
+				}
+			}
+		}
+	}
 
 	// DPAPI fallback ONLY for local loopback origin:
 	if isAllowedLocalOrigin(targetURL, config.OpenEnvironment != nil) {
@@ -1650,7 +2787,10 @@ func writeUsage(writer io.Writer, command *commandDefinition, path []string) {
 					terms = append(terms, label)
 					continue
 				}
-				term := option.flags[0] + " " + label
+				term := option.flags[0]
+				if label != "" {
+					term += " " + label
+				}
 				if !option.required {
 					term = "[" + term + "]"
 				}
@@ -2219,7 +3359,10 @@ func requiresCaller(capability string) bool {
 		return true
 	}
 	switch capability {
-	case "swarm.telemetry.report",
+	case "projects.create",
+		"projects.rename",
+		"projects.update",
+		"swarm.telemetry.report",
 		"swarm.lock.acquire",
 		"swarm.lock.release",
 		"swarm.sos.escalate",

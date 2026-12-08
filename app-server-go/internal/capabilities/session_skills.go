@@ -12,11 +12,22 @@ import (
 	"astrorder.dev/app-server/internal/envtarget"
 )
 
-const sessionSkillsCacheTTL = 60 * time.Second
+const (
+	sessionSkillsFreshTTL      = 60 * time.Second
+	sessionSkillsStaleTTL      = 10 * time.Minute
+	sessionSkillsFlightTimeout = 20 * time.Second
+)
 
 type sessionSkillsCacheEntry struct {
-	expiresAt time.Time
-	response  *SessionSkillsResponse
+	freshUntil time.Time
+	staleUntil time.Time
+	response   *SessionSkillsResponse
+}
+
+type sessionSkillsFlight struct {
+	done chan struct{}
+	resp *SessionSkillsResponse
+	err  error
 }
 
 // SessionSkillsRequest identifies the active chat session context so the
@@ -209,15 +220,93 @@ func (s *Service) SessionSkills(ctx context.Context, req SessionSkillsRequest) (
 	ws := strings.TrimRight(strings.ReplaceAll(strings.TrimSpace(req.Workspace), "\\", "/"), "/")
 
 	cacheKey := targetID + "\x00" + agentFamily + "\x00" + ws
-	if !req.Refresh {
-		s.sessionSkillsMu.RLock()
-		if entry, ok := s.sessionSkillsCache[cacheKey]; ok && time.Now().Before(entry.expiresAt) {
-			cached := cloneSessionSkillsResponse(entry.response)
-			s.sessionSkillsMu.RUnlock()
-			return cached, nil
+	now := time.Now()
+	var (
+		hasStale   bool
+		staleResp  *SessionSkillsResponse
+		joinFlight *sessionSkillsFlight
+		ownFlight  *sessionSkillsFlight
+		bgFlight   *sessionSkillsFlight
+	)
+	s.sessionSkillsMu.Lock()
+	if entry, ok := s.sessionSkillsCache[cacheKey]; ok && entry.response != nil && now.Before(entry.staleUntil) {
+		hasStale = true
+		staleResp = cloneSessionSkillsResponse(entry.response)
+		if !req.Refresh {
+			if !now.Before(entry.freshUntil) {
+				if s.sessionSkillsFlights == nil {
+					s.sessionSkillsFlights = make(map[string]*sessionSkillsFlight)
+				}
+				if _, running := s.sessionSkillsFlights[cacheKey]; !running {
+					bgFlight = &sessionSkillsFlight{done: make(chan struct{})}
+					s.sessionSkillsFlights[cacheKey] = bgFlight
+				}
+			}
+			s.sessionSkillsMu.Unlock()
+			if bgFlight != nil {
+				go s.runSessionSkillsFlight(cacheKey, targetID, agentFamily, ws, bgFlight)
+			}
+			return staleResp, nil
 		}
-		s.sessionSkillsMu.RUnlock()
 	}
+	if s.sessionSkillsFlights == nil {
+		s.sessionSkillsFlights = make(map[string]*sessionSkillsFlight)
+	}
+	if existing, ok := s.sessionSkillsFlights[cacheKey]; ok && !req.Refresh {
+		joinFlight = existing
+	} else {
+		ownFlight = &sessionSkillsFlight{done: make(chan struct{})}
+		s.sessionSkillsFlights[cacheKey] = ownFlight
+	}
+	s.sessionSkillsMu.Unlock()
+
+	if ownFlight != nil {
+		go s.runSessionSkillsFlight(cacheKey, targetID, agentFamily, ws, ownFlight)
+		joinFlight = ownFlight
+	}
+	select {
+	case <-joinFlight.done:
+		if joinFlight.err != nil {
+			if hasStale && staleResp != nil {
+				return staleResp, nil
+			}
+			return nil, joinFlight.err
+		}
+		return cloneSessionSkillsResponse(joinFlight.resp), nil
+	case <-ctx.Done():
+		if hasStale && staleResp != nil {
+			return staleResp, nil
+		}
+		return nil, ctx.Err()
+	}
+}
+
+func (s *Service) runSessionSkillsFlight(cacheKey, targetID, agentFamily, ws string, flight *sessionSkillsFlight) {
+	runCtx, cancel := context.WithTimeout(context.Background(), sessionSkillsFlightTimeout)
+	defer cancel()
+	resp, err := s.computeSessionSkills(runCtx, targetID, agentFamily, ws)
+	completedAt := time.Now()
+	s.sessionSkillsMu.Lock()
+	if s.sessionSkillsFlights[cacheKey] == flight {
+		delete(s.sessionSkillsFlights, cacheKey)
+	}
+	if err == nil && resp != nil {
+		if s.sessionSkillsCache == nil {
+			s.sessionSkillsCache = make(map[string]sessionSkillsCacheEntry)
+		}
+		s.sessionSkillsCache[cacheKey] = sessionSkillsCacheEntry{
+			freshUntil: completedAt.Add(sessionSkillsFreshTTL),
+			staleUntil: completedAt.Add(sessionSkillsStaleTTL),
+			response:   cloneSessionSkillsResponse(resp),
+		}
+	}
+	flight.resp = resp
+	flight.err = err
+	close(flight.done)
+	s.sessionSkillsMu.Unlock()
+}
+
+func (s *Service) computeSessionSkills(ctx context.Context, targetID, agentFamily, ws string) (*SessionSkillsResponse, error) {
 
 	env, err := s.open(ctx, targetID)
 	if err != nil {
@@ -517,22 +606,10 @@ func (s *Service) SessionSkills(ctx context.Context, req SessionSkillsRequest) (
 		return items[i].Name < items[j].Name
 	})
 
-	resp := &SessionSkillsResponse{
+	return &SessionSkillsResponse{
 		TargetID:    env.Target().ID,
 		AgentFamily: agentFamily,
 		Workspace:   ws,
 		Items:       items,
-	}
-
-	s.sessionSkillsMu.Lock()
-	if s.sessionSkillsCache == nil {
-		s.sessionSkillsCache = make(map[string]sessionSkillsCacheEntry)
-	}
-	s.sessionSkillsCache[cacheKey] = sessionSkillsCacheEntry{
-		expiresAt: time.Now().Add(sessionSkillsCacheTTL),
-		response:  cloneSessionSkillsResponse(resp),
-	}
-	s.sessionSkillsMu.Unlock()
-
-	return resp, nil
+	}, nil
 }

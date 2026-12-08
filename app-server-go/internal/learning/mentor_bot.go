@@ -39,6 +39,9 @@ func (s *Service) BootstrapMentorBot(ctx context.Context, req BootstrapMentorBot
 			// Ensure newly introduced companion skills exist without overwriting user-customized AGENTS.md.
 			_ = s.seedMentorWorkspaceDocs(ctx, existing.ConnectionID, existing.Workspace, false)
 		}
+		if inv, ok := s.options.Bots.(interface{ InvalidateDocsCache(string) }); ok {
+			inv.InvalidateDocsCache(existing.ID)
+		}
 		if refreshed, rErr := s.options.Bots.GetSummary(ctx, slug); rErr == nil && refreshed != nil {
 			existing = refreshed
 		}
@@ -105,8 +108,13 @@ func (s *Service) BootstrapMentorBot(ctx context.Context, req BootstrapMentorBot
 
 	if seedErr := s.seedMentorWorkspaceDocs(ctx, created.ConnectionID, created.Workspace, false); seedErr != nil {
 		warnings = append(warnings, "写入配套教学与图解技能时遇到警告："+seedErr.Error())
-	} else if refreshed, rErr := s.options.Bots.GetSummary(ctx, created.ID); rErr == nil && refreshed != nil {
-		created = refreshed
+	} else {
+		if inv, ok := s.options.Bots.(interface{ InvalidateDocsCache(string) }); ok {
+			inv.InvalidateDocsCache(created.ID)
+		}
+		if refreshed, rErr := s.options.Bots.GetSummary(ctx, created.ID); rErr == nil && refreshed != nil {
+			created = refreshed
+		}
 	}
 
 	cfg, _ := s.repo.GetConfig(ctx)

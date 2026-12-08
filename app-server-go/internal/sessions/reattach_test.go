@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 )
 
 func TestHistoryReattachesMissingHermesOwnerAfterDaemonRestart(t *testing.T) {
@@ -125,4 +126,112 @@ func TestReattachAntigravityFallsBackWhenSavedModelUnavailable(t *testing.T) {
 	if got := stringValue(updated, "selected_model"); got != fallbackModel {
 		t.Fatalf("expected persisted selected_model to sync to %q, got %q", fallbackModel, got)
 	}
+}
+
+func TestReattachRetriesWhenSessionAlreadyBeingLoaded(t *testing.T) {
+	origDelays := alreadyLoadingRetryDelays
+	alreadyLoadingRetryDelays = []time.Duration{5 * time.Millisecond, 5 * time.Millisecond, 5 * time.Millisecond}
+	t.Cleanup(func() {
+		alreadyLoadingRetryDelays = origDelays
+	})
+
+	t.Run("recovers via ReadModel once concurrent load finishes", func(t *testing.T) {
+		ctx := context.Background()
+		readCalls := 0
+		attachCalls := 0
+		srv := &mockDaemonServer{
+			readModelCb: func(r *pb.ReadModelRequest) (*pb.ModelState, error) {
+				readCalls++
+				if attachCalls == 0 {
+					return nil, status.Error(codes.NotFound, "not attached")
+				}
+				return &pb.ModelState{}, nil
+			},
+			attachCb: func(r *pb.AttachSessionRequest) (*pb.SessionReceipt, error) {
+				attachCalls++
+				return nil, status.Error(codes.FailedPrecondition, "daemon command was rejected before a confirmed receipt: Session agy-loading-1 is already being loaded")
+			},
+		}
+		h, st, _, cleanup := setupTestServer(t, srv)
+		defer cleanup()
+
+		if _, err := st.UpsertAgent(ctx, map[string]any{"id": "local-antigravity", "kind": "antigravity", "name": "AGY", "status": "ready"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.UpsertSession(ctx, map[string]any{
+			"id":            "agy-loading-1",
+			"agent_id":      "local-antigravity",
+			"title":         "concurrent load",
+			"workspace":     "C:/work",
+			"status":        "idle",
+			"control_state": "unbound",
+			"history_state": "available",
+			"updated_at":    "2026-12-08T01:58:00Z",
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/sessions/agy-loading-1/messages?agent_id=local-antigravity", nil)
+		req.Header.Set("Authorization", "Bearer browser-sec")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("expected HTTP 200 after concurrent load recovery, got %d body=%s", w.Code, w.Body.String())
+		}
+		if attachCalls != 1 {
+			t.Fatalf("expected 1 AttachSession call followed by ReadModel recovery, got attachCalls=%d readCalls=%d", attachCalls, readCalls)
+		}
+		updated, err := st.GetSession(ctx, "local-antigravity", "agy-loading-1")
+		if err != nil || stringValue(updated, "control_state") != "owned" {
+			t.Fatalf("expected control_state=owned after recovery, got %+v err=%v", updated, err)
+		}
+	})
+
+	t.Run("recovers via AttachSession retry", func(t *testing.T) {
+		ctx := context.Background()
+		attached := false
+		attachCalls := 0
+		srv := &mockDaemonServer{
+			readModelCb: func(r *pb.ReadModelRequest) (*pb.ModelState, error) {
+				if !attached {
+					return nil, status.Error(codes.Unavailable, "session loading")
+				}
+				return &pb.ModelState{}, nil
+			},
+			attachCb: func(r *pb.AttachSessionRequest) (*pb.SessionReceipt, error) {
+				attachCalls++
+				if attachCalls < 3 {
+					return nil, status.Error(codes.FailedPrecondition, "daemon command was rejected before a confirmed receipt: Session agy-loading-2 is already being loaded")
+				}
+				attached = true
+				return &pb.SessionReceipt{Session: r.Session, Attached: true, Status: pb.SessionStatus_SESSION_STATUS_IDLE}, nil
+			},
+		}
+		h, st, _, cleanup := setupTestServer(t, srv)
+		defer cleanup()
+
+		if _, err := st.UpsertAgent(ctx, map[string]any{"id": "local-antigravity", "kind": "antigravity", "name": "AGY", "status": "ready"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.UpsertSession(ctx, map[string]any{
+			"id":            "agy-loading-2",
+			"agent_id":      "local-antigravity",
+			"title":         "retry attach",
+			"workspace":     "C:/work",
+			"status":        "idle",
+			"control_state": "owned",
+			"history_state": "available",
+			"updated_at":    "2026-12-08T01:58:00Z",
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/sessions/agy-loading-2/messages?agent_id=local-antigravity", nil)
+		req.Header.Set("Authorization", "Bearer browser-sec")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		if w.Code != http.StatusOK || !attached || attachCalls != 3 {
+			t.Fatalf("expected retry attach to succeed on 3rd attempt, got status=%d attached=%v calls=%d body=%s", w.Code, attached, attachCalls, w.Body.String())
+		}
+	})
 }

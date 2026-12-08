@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"strconv"
+	"strings"
 )
 
 // RunCLI implements the legacy Python astrorder.agents.cli command router.
@@ -137,12 +138,97 @@ func RunCLI(ctx context.Context, args []string, in io.Reader, out io.Writer, err
 		capability = "machines.list"
 		payload = map[string]any{}
 	case "projects":
-		if len(rest) > 0 {
-			fmt.Fprintf(errOut, "projects takes no arguments, got: %v\n", rest)
+		if len(rest) == 0 || (len(rest) == 1 && rest[0] == "list") {
+			capability = "projects.list"
+			payload = map[string]any{}
+		} else if rest[0] == "create" {
+			flags := flag.NewFlagSet("projects create", flag.ContinueOnError)
+			flags.SetOutput(errOut)
+			workspace := flags.String("workspace", "", "absolute workspace path")
+			name := flags.String("name", "", "optional project display name")
+			agentID := flags.String("agent-id", "", "optional default agent id")
+			connID := flags.String("connection-id", "", "optional connection id")
+			mkdirFlag := flags.Bool("mkdir", false, "create local directory if missing")
+			createDirFlag := flags.Bool("create-dir", false, "create local directory if missing")
+			if err := flags.Parse(rest[1:]); err != nil {
+				fmt.Fprintf(errOut, "%v\n", err)
+				return 2
+			}
+			if flags.NArg() != 0 {
+				fmt.Fprintf(errOut, "unexpected positional arguments: %v\n", flags.Args())
+				return 2
+			}
+			ws := strings.TrimSpace(*workspace)
+			if ws == "" {
+				fmt.Fprintf(errOut, "--workspace is required\n")
+				return 2
+			}
+			capability = "projects.create"
+			p := map[string]any{"workspace": ws}
+			if v := strings.TrimSpace(*name); v != "" {
+				p["name"] = v
+			}
+			if v := strings.TrimSpace(*agentID); v != "" {
+				p["agent_id"] = v
+			}
+			if v := strings.TrimSpace(*connID); v != "" {
+				p["connection_id"] = v
+			}
+			if *mkdirFlag || *createDirFlag {
+				p["create_dir"] = true
+			}
+			payload = p
+		} else if rest[0] == "rename" {
+			flags := flag.NewFlagSet("projects rename", flag.ContinueOnError)
+			flags.SetOutput(errOut)
+			name := flags.String("name", "", "new display name in Astrorder")
+			workspace := flags.String("workspace", "", "workspace path")
+			projectKey := flags.String("project-key", "", "exact project key")
+			projectID := flags.String("project-id", "", "project id")
+			connID := flags.String("connection-id", "", "optional connection id")
+			agentID := flags.String("agent-id", "", "optional agent id")
+			if err := flags.Parse(rest[1:]); err != nil {
+				fmt.Fprintf(errOut, "%v\n", err)
+				return 2
+			}
+			if flags.NArg() != 0 {
+				fmt.Fprintf(errOut, "unexpected positional arguments: %v\n", flags.Args())
+				return 2
+			}
+			cleanName := strings.TrimSpace(*name)
+			if cleanName == "" {
+				fmt.Fprintf(errOut, "--name is required\n")
+				return 2
+			}
+			ws := strings.TrimSpace(*workspace)
+			pk := strings.TrimSpace(*projectKey)
+			pid := strings.TrimSpace(*projectID)
+			if ws == "" && pk == "" && pid == "" {
+				fmt.Fprintf(errOut, "at least one of --workspace, --project-key, or --project-id is required\n")
+				return 2
+			}
+			capability = "projects.rename"
+			p := map[string]any{"name": cleanName}
+			if ws != "" {
+				p["workspace"] = ws
+			}
+			if pk != "" {
+				p["project_key"] = pk
+			}
+			if pid != "" {
+				p["project_id"] = pid
+			}
+			if v := strings.TrimSpace(*connID); v != "" {
+				p["connection_id"] = v
+			}
+			if v := strings.TrimSpace(*agentID); v != "" {
+				p["agent_id"] = v
+			}
+			payload = p
+		} else {
+			fmt.Fprintf(errOut, "unknown projects subcommand: %v\n", rest)
 			return 2
 		}
-		capability = "projects.list"
-		payload = map[string]any{}
 	default:
 		fmt.Fprintf(errOut, "unknown command: %s\n", cmd)
 		return 2
