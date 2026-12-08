@@ -1,102 +1,420 @@
+/* Chrome / Edge-style top browser tabstrip + optional Edge-style left vertical tab sidebar */
+
 .sidecar-header-bar {
   display: flex;
-  align-items: center;
-  gap: .875rem;
   flex: none;
-  block-size: var(--astr-header-height);
   min-inline-size: 0;
-  padding-inline: var(--astr-header-padding);
+  min-block-size: 0;
   box-sizing: border-box;
-  border-block-end: 1px solid var(--astr-border);
-  background: linear-gradient(180deg, color-mix(in oklab, var(--astr-surface) 55%, var(--astr-surface-muted)) 0%, var(--astr-surface-muted) 100%);
+  --sidecar-strip-bg: color-mix(in oklab, var(--astr-surface-muted) 88%, var(--astr-border));
 }
 
-.sidecar-header-tabs {
+:root[data-mantine-color-scheme='dark'] .sidecar-header-bar {
+  --sidecar-strip-bg: color-mix(in oklab, var(--astr-surface-muted) 92%, #000);
+}
+
+/* ---------- Horizontal Top Browser Tabstrip ---------- */
+.sidecar-header-bar.is-horizontal {
+  align-items: flex-end;
+  gap: 6px;
+  block-size: 38px;
+  min-block-size: 38px;
+  padding: 5px 8px 0 8px;
+  border-block-end: 1px solid var(--astr-border);
+  background: var(--sidecar-strip-bg);
+}
+
+.sidecar-header-tabs.is-horizontal {
+  display: flex;
+  align-items: flex-end;
+  gap: 4px;
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  block-size: 100%;
+}
+
+.sidecar-header-controls {
   display: flex;
   align-items: center;
-  gap: .375rem;
-  flex: 1;
-  min-inline-size: 0;
+  gap: 2px;
+  flex: none;
+  margin-block-end: 4px;
 }
 
 .sidecar-header-bar .sidecar-header-action {
   flex: none;
-  inline-size: var(--astr-header-control-width);
-  min-inline-size: var(--astr-header-control-width);
-  block-size: var(--astr-header-control-height);
-  min-block-size: var(--astr-header-control-height);
+  inline-size: 26px;
+  min-inline-size: 26px;
+  block-size: 26px;
+  min-block-size: 26px;
+  color: var(--astr-muted);
+  border-radius: 6px;
+}
+
+.sidecar-header-bar .sidecar-header-action:hover {
   color: var(--astr-text);
-  border-radius: .5rem;
+  background: color-mix(in oklab, var(--astr-text) 8%, transparent);
 }
 
 .sidecar-header-bar .sidecar-header-action svg {
-  inline-size: var(--astr-header-icon-size);
-  block-size: var(--astr-header-icon-size);
+  inline-size: 16px;
+  block-size: 16px;
   stroke-width: 1.75;
 }
 
-.sidecar-tabs-bar {
+.sidecar-new-tab-btn {
+  margin-block-end: 4px;
+}
+
+/* Horizontal tablist: single-row scrollable, browser-style flush tabs */
+.sidecar-tabs-bar.is-horizontal {
   display: flex;
-  align-items: center;
-  gap: .1875rem;
+  align-items: flex-end;
+  gap: 0;
   flex: 0 1 auto;
   min-inline-size: 0;
   max-inline-size: 100%;
+  block-size: 100%;
   overflow-x: auto;
-  padding: .1875rem;
-  border: 1px solid var(--astr-key-border, var(--astr-border));
-  border-radius: .625rem;
-  background: var(--astr-trough-bg, var(--astr-surface-muted));
-  box-shadow: var(--astr-well-shadow, inset 0 1px 2px rgb(24 23 19 / 8%));
+  overflow-y: hidden;
+  padding-inline: 2px;
+  scroll-snap-type: inline proximity;
+  scrollbar-width: none;
+  interpolate-size: allow-keywords;
 }
 
-.sidecar-tab {
+.sidecar-tabs-bar.is-horizontal::-webkit-scrollbar {
+  display: none;
+}
+
+.sidecar-tabs-bar.is-horizontal .sidecar-tab {
   position: relative;
-  display: inline-flex;
+  display: flex;
+  align-items: center;
+  flex: 0 1 200px;
+  min-inline-size: 108px;
+  max-inline-size: 224px;
+  block-size: 32px;
+  border: 1px solid transparent;
+  border-block-end: 0;
+  border-radius: 9px 9px 0 0;
+  background: transparent;
+  color: var(--astr-muted);
+  scroll-snap-align: start;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .sidecar-tabs-bar.is-horizontal .sidecar-tab {
+    transition: background-color 120ms ease, color 120ms ease, min-inline-size 160ms ease;
+  }
+}
+
+/* Hairline Chrome/Edge divider between adjacent inactive tabs */
+.sidecar-tabs-bar.is-horizontal .sidecar-tab:not(:last-child)::before {
+  content: '';
+  position: absolute;
+  inset-inline-end: 0;
+  inset-block: 8px;
+  inline-size: 1px;
+  background: color-mix(in oklab, var(--astr-border) 95%, transparent);
+  pointer-events: none;
+  transition: opacity 100ms ease;
+}
+
+.sidecar-tabs-bar.is-horizontal .sidecar-tab.is-active::before,
+.sidecar-tabs-bar.is-horizontal .sidecar-tab:hover::before,
+.sidecar-tabs-bar.is-horizontal .sidecar-tab:has(+ .sidecar-tab.is-active)::before,
+.sidecar-tabs-bar.is-horizontal .sidecar-tab:has(+ .sidecar-tab:hover)::before {
+  opacity: 0;
+}
+
+@media (hover: hover) {
+  .sidecar-tabs-bar.is-horizontal .sidecar-tab:not(.is-active):hover {
+    background: color-mix(in oklab, var(--astr-surface) 58%, transparent);
+    color: var(--astr-text);
+  }
+}
+
+/* Active horizontal tab: seamlessly merges downward into the document surface */
+.sidecar-tabs-bar.is-horizontal .sidecar-tab.is-active {
+  flex: 0 1 240px;
+  min-inline-size: 132px;
+  max-inline-size: 260px;
+  block-size: 33px;
+  margin-block-end: -1px;
+  padding-block-end: 1px;
+  z-index: 2;
+  border-color: var(--astr-border);
+  background: var(--astr-surface);
+  color: var(--astr-text);
+  box-shadow: 0 -1px 3px rgb(15 23 42 / 5%);
+}
+
+/* Subtle inverted bottom corner flares matching Chrome / Edge browser tabs */
+.sidecar-tabs-bar.is-horizontal .sidecar-tab.is-active::after {
+  content: '';
+  position: absolute;
+  inset: auto 0 0;
+  block-size: 2px;
+  background: var(--astr-surface);
+  pointer-events: none;
+}
+
+/* ---------- Vertical Left Edge-Style Tab Sidebar ---------- */
+.sidecar-header-bar.is-vertical {
+  flex-direction: column;
+  inline-size: 228px;
+  block-size: 100%;
+  border-inline-end: 1px solid var(--astr-border);
+  background: color-mix(in oklab, var(--astr-surface-muted) 92%, var(--astr-surface));
+  transition: inline-size 160ms ease;
+}
+
+.sidecar-header-bar.is-vertical.is-collapsed {
+  inline-size: 48px;
+}
+
+.sidecar-vertical-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 6px 8px;
+  border-block-end: 1px solid color-mix(in oklab, var(--astr-border) 72%, transparent);
   flex: none;
 }
 
-.sidecar-tab-active {
-  position: absolute;
-  inset: 0;
-  border: 1px solid var(--astr-key-border, var(--astr-border));
-  border-bottom-color: var(--astr-key-bottom, var(--astr-border));
-  border-radius: .4375rem;
-  background: var(--astr-key-face, var(--astr-surface));
-  box-shadow: var(--astr-key-highlight, inset 0 1px 0 rgb(255 255 255 / 80%)), 0 1px 2px rgb(24 23 19 / 10%);
-}
-
-.sidecar-tab-active::before {
-  content: '';
-  position: absolute;
-  top: 0;
-  left: 10px;
-  right: 10px;
-  height: 2px;
-  border-radius: 0 0 2px 2px;
-  background: var(--astr-braun-orange, #dc6028);
-}
-
-.sidecar-tab-label {
-  position: relative;
-  z-index: 1;
+.sidecar-vertical-top-right {
   display: flex;
   align-items: center;
-  gap: .375rem;
-  padding: .25rem .5625rem;
+  gap: 2px;
+}
+
+.sidecar-header-bar.is-vertical.is-collapsed .sidecar-vertical-top {
+  flex-direction: column;
+  padding: 6px 4px;
+}
+
+.sidecar-header-bar.is-vertical.is-collapsed .sidecar-vertical-top-right {
+  flex-direction: column;
+}
+
+.sidecar-header-tabs.is-vertical {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-block-size: 0;
+  min-inline-size: 0;
+}
+
+.sidecar-tabs-bar.is-vertical {
+  --scrollbar-thumb: #64748b;
+  --scrollbar-track: transparent;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1 1 auto;
+  min-block-size: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 6px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+}
+
+:root[data-mantine-color-scheme='dark'] .sidecar-tabs-bar.is-vertical {
+  --scrollbar-thumb: #94a3b8;
+}
+
+@supports not (scrollbar-color: auto) {
+  .sidecar-tabs-bar.is-vertical {
+    scrollbar-width: auto;
+  }
+
+  .sidecar-tabs-bar.is-vertical::-webkit-scrollbar {
+    width: 6px;
+  }
+
+  .sidecar-tabs-bar.is-vertical::-webkit-scrollbar-thumb {
+    background: var(--scrollbar-thumb);
+    border-radius: 999px;
+  }
+
+  .sidecar-tabs-bar.is-vertical::-webkit-scrollbar-track {
+    background: var(--scrollbar-track);
+  }
+}
+
+.sidecar-tabs-bar.is-vertical.is-collapsed {
+  padding: 6px 4px;
+  align-items: center;
+}
+
+.sidecar-tabs-bar.is-vertical .sidecar-tab {
+  position: relative;
+  display: flex;
+  align-items: center;
+  inline-size: 100%;
+  min-block-size: 34px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  color: var(--astr-muted);
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.sidecar-tabs-bar.is-vertical.is-collapsed .sidecar-tab {
+  inline-size: 36px;
+  min-block-size: 36px;
+  justify-content: center;
+}
+
+@media (hover: hover) {
+  .sidecar-tabs-bar.is-vertical .sidecar-tab:not(.is-active):hover {
+    background: color-mix(in oklab, var(--astr-text) 6%, transparent);
+    color: var(--astr-text);
+  }
+}
+
+.sidecar-tabs-bar.is-vertical .sidecar-tab.is-active {
+  background: color-mix(in oklab, var(--astr-blue) 12%, var(--astr-surface));
+  border-color: color-mix(in oklab, var(--astr-blue) 22%, var(--astr-border));
+  color: var(--astr-text);
+}
+
+.sidecar-vertical-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  padding: 6px 8px;
+  border-block-start: 1px solid color-mix(in oklab, var(--astr-border) 72%, transparent);
+  flex: none;
+}
+
+.sidecar-header-bar.is-vertical.is-collapsed .sidecar-vertical-footer {
+  flex-direction: column;
+  align-items: center;
+  padding: 6px 4px;
+}
+
+/* ---------- Shared Semantic Tab Trigger & Close Button ---------- */
+.sidecar-tab-trigger {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  block-size: 100%;
+  min-block-size: 30px;
+  padding: 0 8px 0 10px;
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.35;
+  text-align: start;
   cursor: pointer;
   user-select: none;
+}
+
+.sidecar-tab.is-closable .sidecar-tab-trigger {
+  padding-inline-end: 26px;
+}
+
+.sidecar-tabs-bar.is-vertical.is-collapsed .sidecar-tab-trigger {
+  justify-content: center;
+  padding: 0;
+}
+
+/* Non-color WCAG 1.4.1 shape indicator driven by aria-selected (survives forced-colors mode) */
+.sidecar-tabs-bar.is-horizontal .sidecar-tab-trigger[aria-selected='true']::after {
+  content: '';
+  position: absolute;
+  inset: 0 10px auto 10px;
+  border-block-start: 2px solid var(--astr-blue);
+  border-radius: 0 0 2px 2px;
+  pointer-events: none;
+}
+
+.sidecar-tabs-bar.is-vertical .sidecar-tab-trigger[aria-selected='true']::after {
+  content: '';
+  position: absolute;
+  inset: 7px auto 7px 0;
+  border-inline-start: 3px solid var(--astr-blue);
+  border-radius: 0 3px 3px 0;
+  pointer-events: none;
+}
+
+.sidecar-tab-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+
+.sidecar-tab-title {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.sidecar-tab-label > .mantine-Text-root {
-  max-inline-size: 16rem;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  font-size: .8125rem;
-  line-height: 1.5;
+.sidecar-tab-dirty {
+  flex: none;
+  inline-size: 6px;
+  block-size: 6px;
+  border-radius: 999px;
+  background: var(--astr-warning, #f59e0b);
 }
 
+.sidecar-tab-close {
+  position: absolute;
+  inset-inline-end: 5px;
+  inset-block-start: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: 20px;
+  block-size: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--astr-muted);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 100ms ease, background-color 120ms ease, color 120ms ease;
+}
+
+.sidecar-tabs-bar.is-horizontal .sidecar-tab-close {
+  opacity: 0.65;
+}
+
+.sidecar-tab.is-active .sidecar-tab-close,
+.sidecar-tab:hover .sidecar-tab-close,
+.sidecar-tab:focus-within .sidecar-tab-close {
+  opacity: 1;
+}
+
+.sidecar-tab-close:hover {
+  background: color-mix(in oklab, var(--astr-text) 10%, transparent);
+  color: var(--astr-text);
+}
+
+@media (hover: none) {
+  .sidecar-tab-close {
+    opacity: 0.85;
+  }
+}
+
+/* ---------- Welcome Menu & Focus Styles ---------- */
 .sidecar-welcome-container {
   container-type: inline-size;
   background: radial-gradient(circle 420px at 50% 42%, color-mix(in oklab, var(--astr-indigo) 7%, transparent), transparent 72%);
@@ -154,7 +472,7 @@
   transition: border-color 140ms ease, background-color 140ms ease;
 }
 
-:where(.desktop-sidecar, .mobile-sidecar, .group-sidecar) :where(button, a):focus-visible {
+:where(.desktop-sidecar, .mobile-sidecar, .group-sidecar, .sidecar-popout-window) :where(button, a):focus-visible {
   outline: 2px solid var(--astr-blue);
   outline-offset: 2px;
 }
@@ -166,7 +484,7 @@
 
 @media (pointer: coarse) {
   .sidecar-header-bar .sidecar-header-action {
-    min-inline-size: 2.75rem;
-    min-block-size: 2.75rem;
+    min-inline-size: 2.25rem;
+    min-block-size: 2.25rem;
   }
 }

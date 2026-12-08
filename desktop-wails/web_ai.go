@@ -28,6 +28,7 @@ func validateWebAISlot(slot string) (string, error) {
 
 type webAIInstance struct {
 	window        *application.WebviewWindow
+	hostWindow    *application.WebviewWindow
 	address       string
 	visible       bool
 	hasCutouts    bool
@@ -101,6 +102,10 @@ func (p *WebAIViewPool) emitSlotCmd(slot, cmd string) {
 }
 
 func (p *WebAIViewPool) show(slot string, address string, bounds StatisticsBounds, refresh bool) error {
+	return p.showForWindow(nil, slot, address, bounds, refresh)
+}
+
+func (p *WebAIViewPool) showForWindow(hostWin *application.WebviewWindow, slot string, address string, bounds StatisticsBounds, refresh bool) error {
 	cleanSlot, err := validateWebAISlot(slot)
 	if err != nil {
 		return err
@@ -116,6 +121,9 @@ func (p *WebAIViewPool) show(slot string, address string, bounds StatisticsBound
 	defer p.mu.Unlock()
 	if p.shell == nil || p.shell.app == nil || p.shell.window == nil {
 		return errors.New("桌面端主窗口尚未就绪")
+	}
+	if hostWin == nil {
+		hostWin = p.shell.window
 	}
 	if p.views == nil {
 		p.views = make(map[string]*webAIInstance)
@@ -134,7 +142,7 @@ func (p *WebAIViewPool) show(slot string, address string, bounds StatisticsBound
 	}
 
 	inst := p.views[cleanSlot]
-	if inst != nil && inst.visible && !refresh && address == inst.address && inst.hasLastBounds && statisticsBoundsEqual(inst.lastBounds, bounds) {
+	if inst != nil && inst.visible && !refresh && address == inst.address && inst.hostWindow == hostWin && inst.hasLastBounds && statisticsBoundsEqual(inst.lastBounds, bounds) {
 		p.activeSlot = cleanSlot
 		return nil
 	}
@@ -211,7 +219,7 @@ func (p *WebAIViewPool) show(slot string, address string, bounds StatisticsBound
 	var placeErr error
 	var hasCutouts bool
 	application.InvokeSync(func() {
-		hasCutouts, placeErr = placeStatisticsWindow(inst.window, p.shell.window, bounds, inst.hasCutouts)
+		hasCutouts, placeErr = placeStatisticsWindow(inst.window, hostWin, bounds, inst.hasCutouts)
 	})
 	if placeErr != nil {
 		inst.window.Hide()
@@ -220,6 +228,7 @@ func (p *WebAIViewPool) show(slot string, address string, bounds StatisticsBound
 		inst.lastHiddenAt = now
 		return placeErr
 	}
+	inst.hostWindow = hostWin
 	inst.hasCutouts = hasCutouts
 	inst.lastBounds = cloneStatisticsBounds(bounds)
 	inst.hasLastBounds = true
@@ -230,6 +239,30 @@ func (p *WebAIViewPool) show(slot string, address string, bounds StatisticsBound
 	}
 	p.activeSlot = cleanSlot
 	return nil
+}
+
+func (p *WebAIViewPool) hideForHost(hostWin *application.WebviewWindow) {
+	if hostWin == nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	now := time.Now()
+	for slot, inst := range p.views {
+		if inst == nil || inst.hostWindow != hostWin {
+			continue
+		}
+		if inst.window != nil && inst.visible {
+			inst.window.Hide()
+		}
+		inst.visible = false
+		inst.hasLastBounds = false
+		inst.lastHiddenAt = now
+		inst.hostWindow = nil
+		if p.activeSlot == slot {
+			p.activeSlot = ""
+		}
+	}
 }
 
 func (p *WebAIViewPool) hide(slot string) {

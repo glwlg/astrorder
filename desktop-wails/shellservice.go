@@ -56,14 +56,18 @@ type ShellService struct {
 	window         *application.WebviewWindow
 	settingsMu     sync.Mutex
 	settingsWindow *application.WebviewWindow
+	popupMu        sync.Mutex
+	popupWindows   map[string]*application.WebviewWindow
 	quitting       *atomic.Bool
 	config         Config
 	ctl            *CtlClient
+	tokenProvider  desktopTokenProvider
 	smokeReport    string
 	quit           func()
-	preview        *PreviewService
-	meetingCapsule *MeetingCapsuleService
-	statistics     *StatisticsView
+	preview         *PreviewService
+	meetingCapsule  *MeetingCapsuleService
+	noosphereAvatar *NoosphereAvatarService
+	statistics      *StatisticsView
 	webAI          *WebAIViewPool
 	opMu           sync.Mutex
 	isPackaged     bool

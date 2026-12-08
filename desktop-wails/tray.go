@@ -110,6 +110,30 @@ func describeTrayTooltip(appState, daemonState map[string]any) string {
 func (s *ShellService) installTray(tray *application.SystemTray, show func()) {
 	menu := s.app.NewMenu()
 	menu.Add("打开星序").OnClick(func(*application.Context) { show() })
+	menu.Add("召唤 / 收起识海全息化身").OnClick(func(*application.Context) {
+		go func() {
+			if !isNoosphereAvatarPluginEnabled(s.config, s.tokenProvider) {
+				application.InvokeAsync(func() {
+					if s.noosphereAvatar != nil {
+						s.noosphereAvatar.hide()
+					}
+					info := s.app.Dialog.Info().
+						SetTitle("识海化身未启用").
+						SetMessage("「识海化身」插件默认关闭，请先在星序「功能与插件」中启用后再召唤桌面语音球。")
+					if runtime.GOOS != "darwin" && s.window != nil {
+						info.AttachToWindow(s.window)
+					}
+					info.Show()
+				})
+				return
+			}
+			if s.noosphereAvatar != nil {
+				application.InvokeAsync(func() {
+					_, _ = s.noosphereAvatar.toggle()
+				})
+			}
+		}()
+	})
 	menu.Add("设置").OnClick(func(*application.Context) { _ = s.OpenSettings("") })
 	menu.Add("检查更新…").OnClick(func(*application.Context) { _ = s.OpenSettings("about") })
 	menu.Add("复制网页登录口令").OnClick(func(*application.Context) {

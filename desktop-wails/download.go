@@ -56,7 +56,8 @@ func saveBackendFile(ctx context.Context, origin, token, address, destination st
 }
 
 func (d *DesktopService) SaveDownload(ctx context.Context, address, filename string) (bool, error) {
-	if err := requireWindow(ctx, d.shell.window); err != nil {
+	win, err := d.callerAppWindow(ctx)
+	if err != nil {
 		return false, err
 	}
 	s := d.shell
@@ -67,7 +68,7 @@ func (d *DesktopService) SaveDownload(ctx context.Context, address, filename str
 	if filename == "." || filename == "" {
 		filename = "download"
 	}
-	destination, err := s.app.Dialog.SaveFile().AttachToWindow(s.window).SetMessage("保存文件").SetFilename(filename).PromptForSingleSelection()
+	destination, err := s.app.Dialog.SaveFile().AttachToWindow(win).SetMessage("保存文件").SetFilename(filename).PromptForSingleSelection()
 	if err != nil || destination == "" {
 		return false, err
 	}

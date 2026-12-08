@@ -94,6 +94,8 @@ describe('SidecarHost tab keep-alive', () => {
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
     localStorage.removeItem('astrorder:token')
+    localStorage.removeItem('astrorder:sidecar-tab-layout:docked')
+    localStorage.removeItem('astrorder:sidecar-tab-collapsed:docked')
     viewerLifecycle.mounts.clear()
     viewerLifecycle.unmounts.clear()
     viewerLifecycle.crashIds.clear()
@@ -318,5 +320,93 @@ describe('SidecarHost tab keep-alive', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('pops out the active sidecar tab into a standalone desktop window and collapses when it is the last clean tab', async () => {
+    const openPopupWindow = vi.fn().mockResolvedValue(undefined)
+    ;(window as unknown as { astrorderDesktop?: { openPopupWindow: typeof openPopupWindow } }).astrorderDesktop = {
+      openPopupWindow,
+    }
+    const onCloseSidecar = vi.fn()
+    const doc = artifact('artifact:checklist.md')
+    useSidecarStore.setState({
+      isOpen: true,
+      activeTabId: doc.id,
+      activeSessionKey: `${session.agent_id}:${session.id}`,
+      tabs: [{ id: doc.id, type: 'artifact', title: '对标清单.md', artifact: doc, viewerId: 'test', closable: true }],
+    })
+
+    try {
+      render(
+        <MantineProvider>
+          <SidecarHost
+            session={session}
+            commands={[]}
+            messages={[]}
+            approvals={[]}
+            onApproval={() => undefined}
+            onCloseSidecar={onCloseSidecar}
+          />
+        </MantineProvider>,
+      )
+
+      fireEvent.click(screen.getByRole('button', { name: '弹出新窗口' }))
+
+      await waitFor(() => expect(openPopupWindow).toHaveBeenCalledTimes(1))
+      const callArg = openPopupWindow.mock.calls[0][0]
+      expect(callArg.key).toBe('shared-workbench')
+      expect(callArg.title).toBe('对标清单.md')
+      expect(callArg.path).toMatch(/^\/popout\?id=/)
+      expect(useSidecarStore.getState().tabs).toHaveLength(0)
+      expect(onCloseSidecar).toHaveBeenCalledTimes(1)
+    } finally {
+      delete (window as unknown as { astrorderDesktop?: unknown }).astrorderDesktop
+    }
+  })
+
+  it('preserves a dirty tab in SidecarHost while opening a browser popup window for it', async () => {
+    const mockPopup = { focus: vi.fn() } as unknown as Window
+    const openSpy = vi.spyOn(window, 'open').mockReturnValue(mockPopup)
+    const doc = artifact('artifact:dirty-doc')
+    useSidecarStore.setState({
+      isOpen: true,
+      activeTabId: doc.id,
+      activeSessionKey: `${session.agent_id}:${session.id}`,
+      dirtyTabs: { [doc.id]: true },
+      tabs: [{ id: doc.id, type: 'artifact', title: '草稿.md', artifact: doc, viewerId: 'test', closable: true }],
+    })
+
+    renderHost()
+    fireEvent.click(screen.getByRole('button', { name: '弹出新窗口' }))
+
+    await waitFor(() => expect(openSpy).toHaveBeenCalledTimes(1))
+    expect(openSpy.mock.calls[0][0]).toMatch(/^\/popout\?id=/)
+    expect(useSidecarStore.getState().tabs).toHaveLength(1)
+  })
+
+  it('supports switching docked desktop sidecar tabs between top browser tabs and left vertical tabs', () => {
+    const first = artifact('artifact:one')
+    const second = artifact('artifact:two')
+    useSidecarStore.setState({
+      isOpen: true,
+      activeTabId: first.id,
+      activeSessionKey: `${session.agent_id}:${session.id}`,
+      tabs: [
+        { id: first.id, type: 'artifact', title: 'One.md', artifact: first, viewerId: 'test', closable: true },
+        { id: second.id, type: 'artifact', title: 'Two.md', artifact: second, viewerId: 'test', closable: true },
+      ],
+    })
+
+    const { container } = renderHost()
+    expect(screen.getByRole('tablist', { name: '已打开的标签页' })).toHaveAttribute('aria-orientation', 'horizontal')
+    expect(container.querySelector('.desktop-sidecar')).not.toHaveClass('is-vertical-tabs')
+
+    fireEvent.click(screen.getByRole('button', { name: '切换到左侧竖向标签栏' }))
+    expect(screen.getByRole('tablist', { name: '已打开的标签页' })).toHaveAttribute('aria-orientation', 'vertical')
+    expect(container.querySelector('.desktop-sidecar')).toHaveClass('is-vertical-tabs')
+
+    fireEvent.click(screen.getByRole('button', { name: '切换到顶部标签栏' }))
+    expect(screen.getByRole('tablist', { name: '已打开的标签页' })).toHaveAttribute('aria-orientation', 'horizontal')
+    expect(container.querySelector('.desktop-sidecar')).not.toHaveClass('is-vertical-tabs')
   })
 })

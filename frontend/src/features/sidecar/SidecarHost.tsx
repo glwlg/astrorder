@@ -1,9 +1,11 @@
-import { memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { api } from '../../api/client'
 import { notifications } from '@mantine/notifications'
 import { ActionIcon, Center, Group, Loader, Menu, Tooltip } from '@mantine/core'
 import { IconArrowsExchange, IconCheck, IconFolderSearch, IconQuote } from '@tabler/icons-react'
 import { SidecarHeader } from './SidecarHeader'
+import { useSidecarTabLayout } from './sidecarTabLayout'
+import { openSidecarTabInPopout } from './popoutWindow'
 import { ChannelShareButton } from '../../components/ChannelShareMenu'
 import { isShareableArtifact, payloadFromArtifact } from '../imShare/channelShare'
 import { displaySessionTitle } from '../../components/sessionRailModel'
@@ -68,7 +70,31 @@ const KEEP_ALIVE_HIDDEN_VIEWER_IDS = new Set<string>([
 ])
 const HIDDEN_TAB_UNMOUNT_GRACE_MS = 45_000
 
-interface SidecarArtifactPaneProps {
+export async function saveSidecarFileContent(
+  path: string | undefined,
+  content: string,
+  sessionId: string,
+  connectionId?: string,
+): Promise<boolean> {
+  if (!path) return false
+  try {
+    await api.writeFile({
+      path,
+      content,
+      session_id: sessionId,
+      connection_id: connectionId,
+    })
+    return true
+  } catch (err: unknown) {
+    notifications.show({
+      color: 'red',
+      message: err instanceof Error ? err.message : '保存网络异常',
+    })
+    return false
+  }
+}
+
+export interface SidecarArtifactPaneProps {
   ownerSessionKey: string
   tab: import('./sidecarStore').SidecarTab
   session?: Session
@@ -77,13 +103,14 @@ interface SidecarArtifactPaneProps {
   isOfficeMode: boolean
   surface: 'desktop' | 'mobile'
   viewerRegistryVersion: number
+  extraToolbarActions?: ReactNode
   onSelectViewer: (tabId: string, viewerId: string) => void
   onDirtyChange: (tabId: string, dirty: boolean) => void
   onSaveContent: (path: string | undefined, content: string, sessionId: string, connectionId?: string) => Promise<boolean>
   onCloseTab: (tabId: string) => void
 }
 
-const SidecarArtifactPane = memo(function SidecarArtifactPane({
+export const SidecarArtifactPane = memo(function SidecarArtifactPane({
   ownerSessionKey,
   tab,
   session,
@@ -92,6 +119,7 @@ const SidecarArtifactPane = memo(function SidecarArtifactPane({
   isOfficeMode,
   surface,
   viewerRegistryVersion,
+  extraToolbarActions,
   onSelectViewer,
   onDirtyChange,
   onSaveContent,
@@ -272,10 +300,12 @@ const SidecarArtifactPane = memo(function SidecarArtifactPane({
             </ActionIcon>
           </Tooltip>
         )}
+        {extraToolbarActions}
       </Group>
     )
   }, [
     artifact,
+    extraToolbarActions,
     onSelectViewer,
     quoteArtifactToComposer,
     session?.project_name,
@@ -420,9 +450,16 @@ export function SidecarHost({
   const meetingsEnabled = usePluginSettingsStore((s) => s.isPluginEnabled(WORKSPACE_MEETINGS_PLUGIN_ID))
   const isOfficeMode = useIsOfficeExperience(session)
   const welcomeExtensionItems = useWelcomeMenuExtensions(session, isOfficeMode)
+  const {
+    layout: tabLayout,
+    toggleLayout: toggleTabLayout,
+    collapsed: verticalTabsCollapsed,
+    toggleCollapsed: toggleVerticalTabsCollapsed,
+  } = useSidecarTabLayout('docked')
 
   const visibleTabs = isOfficeMode ? tabs.filter((t) => !isDevOnlySidecarTab(t)) : tabs
   const activeTab = visibleTabs.find((t) => t.id === activeTabId)
+  const isVerticalTabs = surface === 'desktop' && !immersive && visibleTabs.length > 0 && tabLayout === 'left'
   const currentSessionKey = `${session.agent_id}:${session.id}`
   // Stabilize session identity across volatile status/updated_at updates so chat streaming
   // does not re-render heavy sidecar viewers on every WS event.
@@ -579,36 +616,41 @@ export function SidecarHost({
       .openAgentGraph(session.id, session.agent_id, displaySessionTitle(session), session.connection_id || undefined)
   }
 
-  const handleSaveContent = useCallback(async (
-    path: string | undefined,
-    content: string,
-    sessionId: string,
-    connectionId?: string,
-  ): Promise<boolean> => {
-    if (!path) return false
-    try {
-      await api.writeFile({
-        path,
-        content,
-        session_id: sessionId,
-        connection_id: connectionId,
-      })
-      return true
-    } catch (err: unknown) {
+  const handleSaveContent = useCallback(saveSidecarFileContent, [])
+
+  const handlePopoutTab = useCallback(async (tabId: string) => {
+    const targetTab = visibleTabs.find((tab) => tab.id === tabId)
+    if (!targetTab) return
+    const result = await openSidecarTabInPopout(targetTab, {
+      session: stableSession,
+    })
+    if (result === 'fallback') {
       notifications.show({
-        color: 'red',
-        message: err instanceof Error ? err.message : '保存网络异常',
+        color: 'yellow',
+        message: '未能弹出新窗口，请检查浏览器是否拦截了弹窗',
       })
-      return false
+      return
     }
-  }, [])
+    if (dirtyTabs[tabId]) {
+      notifications.show({
+        color: 'blue',
+        message: '已在新窗口打开，当前标签页保留未保存修改',
+      })
+      return
+    }
+    const closingLastTab = visibleTabs.length <= 1
+    closeTab(tabId)
+    if (closingLastTab && surface === 'desktop') {
+      onCloseSidecar()
+    }
+  }, [closeTab, dirtyTabs, onCloseSidecar, stableSession, surface, visibleTabs])
 
   return (
     <aside
-      className={`${surface === 'mobile' ? 'mobile-sidecar' : 'desktop-sidecar'}${immersive ? ' is-immersive' : ''}`}
+      className={`${surface === 'mobile' ? 'mobile-sidecar' : 'desktop-sidecar'}${immersive ? ' is-immersive' : ''}${isVerticalTabs ? ' is-vertical-tabs' : ''}`}
       style={{
         display: 'flex',
-        flexDirection: 'column',
+        flexDirection: isVerticalTabs ? 'row' : 'column',
         height: '100%',
         minWidth: 0,
         background: 'var(--astr-surface)',
@@ -619,8 +661,13 @@ export function SidecarHost({
           tabs={visibleTabs}
           activeId={activeTab ? activeTab.id : ''}
           dirtyTabs={dirtyTabs}
+          orientation={isVerticalTabs ? 'vertical' : 'horizontal'}
+          collapsed={verticalTabsCollapsed}
+          onToggleLayout={surface === 'desktop' ? toggleTabLayout : undefined}
+          onToggleCollapsed={surface === 'desktop' ? toggleVerticalTabsCollapsed : undefined}
           onSelect={setActiveTabId}
           onCloseTab={closeTab}
+          onPopoutTab={surface === 'desktop' ? (tabId) => { void handlePopoutTab(tabId) } : undefined}
           onNewPanel={() => setActiveTabId('')}
           onClose={surface === 'desktop' ? onCloseSidecar : undefined}
           extraAction={
@@ -639,7 +686,7 @@ export function SidecarHost({
         />
       )}
 
-      <div style={{ flex: 1, minHeight: 0, overflow: 'auto', position: 'relative' }}>
+      <div style={{ flex: 1, minHeight: 0, minWidth: 0, overflow: 'auto', position: 'relative' }}>
         {/* 没有活动 Tab 时显示操作菜单；已打开的插件保持挂载，仅切换可见性。 */}
         {!activeTab && (
           <SidecarWelcomeMenu

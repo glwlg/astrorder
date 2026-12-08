@@ -32,6 +32,9 @@ func (d *DesktopService) callerAppWindow(ctx context.Context) (*application.Webv
 	if settingsWin != nil && caller.ID() == settingsWin.ID() {
 		return settingsWin, nil
 	}
+	if popupWin, ok := d.shell.lookupPopupWindow(caller.ID()); ok {
+		return popupWin, nil
+	}
 	return nil, errors.New("desktop capability is not available to this window")
 }
 
@@ -88,6 +91,12 @@ func (d *DesktopService) OpenSettings(ctx context.Context, tab string) error {
 	}
 	return d.shell.OpenSettings(tab)
 }
+func (d *DesktopService) OpenPopupWindow(ctx context.Context, key, path, title string, width, height int) error {
+	if err := d.requireAppWindow(ctx); err != nil {
+		return err
+	}
+	return d.shell.OpenPopupWindow(key, path, title, width, height)
+}
 func (d *DesktopService) FocusMain(ctx context.Context, path string) error {
 	if err := d.requireAppWindow(ctx); err != nil {
 		return err
@@ -119,7 +128,18 @@ func (d *DesktopService) Close(ctx context.Context) error {
 		d.shell.Close()
 		return nil
 	}
-	win.Hide()
+	d.shell.settingsMu.Lock()
+	settingsWin := d.shell.settingsWindow
+	d.shell.settingsMu.Unlock()
+	if win == settingsWin {
+		win.Hide()
+		return nil
+	}
+	d.shell.removePopupWindow(win)
+	if d.shell.webAI != nil {
+		d.shell.webAI.hideForHost(win)
+	}
+	win.Close()
 	return nil
 }
 func (d *DesktopService) IsMaximized(ctx context.Context) (bool, error) {
@@ -173,16 +193,17 @@ func (d *DesktopService) HideStatistics(ctx context.Context) error {
 	return d.HideEmbeddedPage(ctx)
 }
 func (d *DesktopService) ShowWebAI(ctx context.Context, slot, address string, bounds StatisticsBounds, refresh bool) error {
-	if err := requireWindow(ctx, d.shell.window); err != nil {
+	win, err := d.callerAppWindow(ctx)
+	if err != nil {
 		return err
 	}
 	if d.shell.webAI == nil {
 		return errors.New("Web AI 视图服务尚未初始化")
 	}
-	return d.shell.webAI.show(slot, address, bounds, refresh)
+	return d.shell.webAI.showForWindow(win, slot, address, bounds, refresh)
 }
 func (d *DesktopService) HideWebAI(ctx context.Context, slot string) error {
-	if err := requireWindow(ctx, d.shell.window); err != nil {
+	if err := d.requireAppWindow(ctx); err != nil {
 		return err
 	}
 	if d.shell.webAI != nil {
@@ -191,7 +212,7 @@ func (d *DesktopService) HideWebAI(ctx context.Context, slot string) error {
 	return nil
 }
 func (d *DesktopService) NavigateWebAI(ctx context.Context, slot, address string) error {
-	if err := requireWindow(ctx, d.shell.window); err != nil {
+	if err := d.requireAppWindow(ctx); err != nil {
 		return err
 	}
 	if d.shell.webAI == nil {
@@ -200,7 +221,7 @@ func (d *DesktopService) NavigateWebAI(ctx context.Context, slot, address string
 	return d.shell.webAI.navigate(slot, address)
 }
 func (d *DesktopService) FocusWebAI(ctx context.Context, slot string) error {
-	if err := requireWindow(ctx, d.shell.window); err != nil {
+	if err := d.requireAppWindow(ctx); err != nil {
 		return err
 	}
 	if d.shell.webAI != nil {
@@ -209,7 +230,7 @@ func (d *DesktopService) FocusWebAI(ctx context.Context, slot string) error {
 	return nil
 }
 func (d *DesktopService) ExtractWebAI(ctx context.Context, slot string) (ClipboardPayload, error) {
-	if err := requireWindow(ctx, d.shell.window); err != nil {
+	if err := d.requireAppWindow(ctx); err != nil {
 		return ClipboardPayload{}, err
 	}
 	if d.shell.webAI == nil {
@@ -218,7 +239,7 @@ func (d *DesktopService) ExtractWebAI(ctx context.Context, slot string) (Clipboa
 	return d.shell.webAI.extractActive(slot)
 }
 func (d *DesktopService) SetWebAIZoom(ctx context.Context, slot string, factor float64) error {
-	if err := requireWindow(ctx, d.shell.window); err != nil {
+	if err := d.requireAppWindow(ctx); err != nil {
 		return err
 	}
 	if d.shell.webAI == nil {
@@ -227,7 +248,7 @@ func (d *DesktopService) SetWebAIZoom(ctx context.Context, slot string, factor f
 	return d.shell.webAI.setZoom(slot, factor)
 }
 func (d *DesktopService) WebAIGoBack(ctx context.Context, slot string) error {
-	if err := requireWindow(ctx, d.shell.window); err != nil {
+	if err := d.requireAppWindow(ctx); err != nil {
 		return err
 	}
 	if d.shell.webAI == nil {
@@ -236,7 +257,7 @@ func (d *DesktopService) WebAIGoBack(ctx context.Context, slot string) error {
 	return d.shell.webAI.goBack(slot)
 }
 func (d *DesktopService) WebAIGoForward(ctx context.Context, slot string) error {
-	if err := requireWindow(ctx, d.shell.window); err != nil {
+	if err := d.requireAppWindow(ctx); err != nil {
 		return err
 	}
 	if d.shell.webAI == nil {
@@ -245,7 +266,7 @@ func (d *DesktopService) WebAIGoForward(ctx context.Context, slot string) error 
 	return d.shell.webAI.goForward(slot)
 }
 func (d *DesktopService) SetWebAITheme(ctx context.Context, theme string) error {
-	if err := requireWindow(ctx, d.shell.window); err != nil {
+	if err := d.requireAppWindow(ctx); err != nil {
 		return err
 	}
 	if d.shell.webAI != nil {
@@ -254,7 +275,7 @@ func (d *DesktopService) SetWebAITheme(ctx context.Context, theme string) error 
 	return nil
 }
 func (d *DesktopService) SyncWebAITargets(ctx context.Context, targets []WebAITargetSession) error {
-	if err := requireWindow(ctx, d.shell.window); err != nil {
+	if err := d.requireAppWindow(ctx); err != nil {
 		return err
 	}
 	if d.shell.webAI != nil {
@@ -263,7 +284,7 @@ func (d *DesktopService) SyncWebAITargets(ctx context.Context, targets []WebAITa
 	return nil
 }
 func (d *DesktopService) AskWebAI(ctx context.Context, slot, prompt string, autoSubmit bool) error {
-	if err := requireWindow(ctx, d.shell.window); err != nil {
+	if err := d.requireAppWindow(ctx); err != nil {
 		return err
 	}
 	if d.shell.webAI == nil {
@@ -272,13 +293,14 @@ func (d *DesktopService) AskWebAI(ctx context.Context, slot, prompt string, auto
 	return d.shell.webAI.ask(slot, prompt, autoSubmit)
 }
 func (d *DesktopService) ReadClipboard(ctx context.Context) (ClipboardPayload, error) {
-	if err := requireWindow(ctx, d.shell.window); err != nil {
+	win, err := d.callerAppWindow(ctx)
+	if err != nil {
 		return ClipboardPayload{}, err
 	}
-	return readOSClipboard(uintptr(d.shell.window.NativeWindow()))
+	return readOSClipboard(uintptr(win.NativeWindow()))
 }
 func (d *DesktopService) OpenPreview(ctx context.Context, payload PreviewPayload) error {
-	if err := requireWindow(ctx, d.shell.window); err != nil {
+	if err := d.requireAppWindow(ctx); err != nil {
 		return err
 	}
 	return d.shell.preview.open(payload)
@@ -309,6 +331,42 @@ func (d *DesktopService) HideMeetingCapsule(ctx context.Context) error {
 		d.shell.meetingCapsule.hide()
 	}
 	return nil
+}
+func (d *DesktopService) ShowNoosphereAvatar(ctx context.Context) error {
+	if err := d.requireAppWindow(ctx); err != nil {
+		return err
+	}
+	if d.shell.noosphereAvatar == nil {
+		return errors.New("noosphere avatar service not available")
+	}
+	return d.shell.noosphereAvatar.show()
+}
+func (d *DesktopService) HideNoosphereAvatar(ctx context.Context) error {
+	if err := d.requireAppWindow(ctx); err != nil {
+		return err
+	}
+	if d.shell.noosphereAvatar != nil {
+		d.shell.noosphereAvatar.hide()
+	}
+	return nil
+}
+func (d *DesktopService) ToggleNoosphereAvatar(ctx context.Context) (bool, error) {
+	if err := d.requireAppWindow(ctx); err != nil {
+		return false, err
+	}
+	if d.shell.noosphereAvatar == nil {
+		return false, errors.New("noosphere avatar service not available")
+	}
+	return d.shell.noosphereAvatar.toggle()
+}
+func (d *DesktopService) NoosphereAvatarVisible(ctx context.Context) (bool, error) {
+	if err := d.requireAppWindow(ctx); err != nil {
+		return false, err
+	}
+	if d.shell.noosphereAvatar == nil {
+		return false, nil
+	}
+	return d.shell.noosphereAvatar.isVisible(), nil
 }
 func (d *DesktopService) ReportReady(ctx context.Context) error {
 	if err := requireWindow(ctx, d.shell.window); err != nil {

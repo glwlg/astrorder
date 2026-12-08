@@ -33,8 +33,8 @@ describe('MonacoViewer markdown mode', () => {
     expect(screen.queryByText('● 未保存')).not.toBeInTheDocument()
   })
 
-  it('opens markdown in reading mode and can switch to editing', async () => {
-    vi.stubGlobal('fetch', vi.fn(async () => new Response('# 阅读标题', { status: 200 })))
+  it('opens markdown in rendered preview mode by default (not section refine) and can switch to editing or refine', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('# 阅读标题\n\n## 第二节\n\n正文内容', { status: 200 })))
     const artifact: ArtifactRef = {
       id: 'markdown-file', sessionId: 'session-1', agentId: 'agent-1', name: 'README.md',
       kind: 'workspace_file', path: '/repo/README.md', readUrl: '/files/readme',
@@ -44,7 +44,15 @@ describe('MonacoViewer markdown mode', () => {
     render(<MantineProvider><MonacoViewer artifact={artifact} /></MantineProvider>)
 
     expect(await screen.findByRole('heading', { name: '阅读标题' })).toBeInTheDocument()
+    expect(screen.getByTestId('markdown-preview-view')).toBeInTheDocument()
+    expect(screen.queryByText(/悬停任意段落/)).not.toBeInTheDocument()
     expect(screen.queryByTestId('monaco-editor')).not.toBeInTheDocument()
+
+    // Can switch to refine explicitly if needed
+    fireEvent.click(screen.getByText('精修'))
+    expect(screen.getByText(/悬停任意段落/)).toBeInTheDocument()
+
+    // Quick toggle switches cleanly to source editor
     fireEvent.click(screen.getByRole('button', { name: '编辑 Markdown' }))
     expect(screen.getByTestId('monaco-editor')).toBeInTheDocument()
   })
@@ -60,7 +68,9 @@ describe('MonacoViewer markdown mode', () => {
     render(<MantineProvider><MonacoViewer artifact={artifact} surface="mobile" /></MantineProvider>)
 
     expect(await screen.findByRole('heading', { name: '移动端文档' })).toBeInTheDocument()
+    expect(screen.getByTestId('markdown-preview-view')).toBeInTheDocument()
     // Compact 2-character segment labels and no redundant desktop hover hint
+    expect(screen.getByText('阅读')).toBeInTheDocument()
     expect(screen.getByText('写作')).toBeInTheDocument()
     expect(screen.getByText('精修')).toBeInTheDocument()
     expect(screen.getByText('源码')).toBeInTheDocument()

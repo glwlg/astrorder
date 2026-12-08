@@ -59,4 +59,31 @@ describe('sidecar tab lifecycle', () => {
     expect(state.tabs[0].viewerId).toBe('html-viewer')
     expect(state.isOpen).toBe(true)
   })
+
+  it('stages plugin panel into owning session memory without disturbing an unrelated active session', () => {
+    const store = useSidecarStore.getState()
+    store.switchSession('codex:chat-unrelated')
+    expect(useSidecarStore.getState().isOpen).toBe(false)
+    expect(useSidecarStore.getState().tabs).toHaveLength(0)
+
+    store.openPluginPanel('bastion-ssh', 'bastion-terminal-panel', {
+      title: 'SSH 桥接',
+      mediaType: 'application/x-bastion-ssh',
+      viewerId: 'bastion-ssh',
+      sessionId: 'chat-k8s',
+      agentId: 'antigravity',
+    })
+
+    // Currently viewed unrelated session remains completely untouched.
+    expect(useSidecarStore.getState().isOpen).toBe(false)
+    expect(useSidecarStore.getState().tabs).toHaveLength(0)
+
+    // Switching back to the owning session reveals the staged SSH 桥接 tab.
+    store.switchSession('antigravity:chat-k8s')
+    const afterSwitch = useSidecarStore.getState()
+    expect(afterSwitch.isOpen).toBe(true)
+    expect(afterSwitch.tabs).toHaveLength(1)
+    expect(afterSwitch.tabs[0].id).toBe('ext:bastion-ssh:bastion-terminal-panel:chat-k8s')
+    expect(afterSwitch.tabs[0].artifact?.sessionId).toBe('chat-k8s')
+  })
 })

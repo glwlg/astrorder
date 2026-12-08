@@ -4,14 +4,22 @@
 
 import * as DesktopService from "./desktopservice.js";
 import * as MeetingCapsuleService from "./meetingcapsuleservice.js";
+import * as NoosphereAvatarService from "./noosphereavatarservice.js";
 import * as PreviewService from "./previewservice.js";
 export {
     DesktopService,
     MeetingCapsuleService,
+    NoosphereAvatarService,
     PreviewService
 };
 
 import * as $models from "./models.js";
+
+/**
+ * AvatarPosition describes the Avatar window's top-left DIP coordinates, preferred
+ * inward expansion side ("left" | "right"), and whether it is magnetically snapped to an edge.
+ * @typedef {$models.AvatarPosition} AvatarPosition
+ */
 
 /**
  * ClipboardPayload represents text or an image read from the native OS clipboard

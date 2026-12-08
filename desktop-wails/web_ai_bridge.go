@@ -1039,8 +1039,32 @@ func (p *WebAIViewPool) dispatchNativeContextAction(slot string, msg webAIInboun
 	inst.window.ExecJS(script)
 }
 
+func (p *WebAIViewPool) targetHostWindow(slot string) *application.WebviewWindow {
+	if p == nil || p.shell == nil {
+		return nil
+	}
+	p.mu.Lock()
+	var host *application.WebviewWindow
+	if slot != "" && p.views != nil {
+		if inst := p.views[slot]; inst != nil && inst.hostWindow != nil {
+			host = inst.hostWindow
+		}
+	}
+	if host == nil && p.activeSlot != "" && p.views != nil {
+		if inst := p.views[p.activeSlot]; inst != nil && inst.hostWindow != nil {
+			host = inst.hostWindow
+		}
+	}
+	p.mu.Unlock()
+	if host != nil {
+		return host
+	}
+	return p.shell.window
+}
+
 func (p *WebAIViewPool) deliverActionToMain(ev webAIFrontendActionEvent) {
-	if p == nil || p.shell == nil || p.shell.window == nil {
+	target := p.targetHostWindow(ev.Slot)
+	if target == nil {
 		return
 	}
 	payloadJSON, err := json.Marshal(ev)
@@ -1051,11 +1075,12 @@ func (p *WebAIViewPool) deliverActionToMain(ev webAIFrontendActionEvent) {
 		`window.dispatchEvent(new CustomEvent('astrorder:webai-action', { detail: %s }));`,
 		string(payloadJSON),
 	)
-	p.shell.window.ExecJS(script)
+	target.ExecJS(script)
 }
 
 func (p *WebAIViewPool) deliverNavToMain(ev webAIFrontendNavEvent) {
-	if p == nil || p.shell == nil || p.shell.window == nil {
+	target := p.targetHostWindow(ev.Slot)
+	if target == nil {
 		return
 	}
 	payloadJSON, err := json.Marshal(ev)
@@ -1066,5 +1091,5 @@ func (p *WebAIViewPool) deliverNavToMain(ev webAIFrontendNavEvent) {
 		`window.dispatchEvent(new CustomEvent('astrorder:webai-nav', { detail: %s }));`,
 		string(payloadJSON),
 	)
-	p.shell.window.ExecJS(script)
+	target.ExecJS(script)
 }

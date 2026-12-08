@@ -59,6 +59,7 @@ window.astrorderDesktop = Object.freeze({
   notify: (opts) => svc.Notify(String(opts?.title ?? ''), String(opts?.body ?? ''), String(opts?.url ?? '')),
   isForeground: () => svc.IsForeground(),
   openSettings: (tab) => svc.OpenSettings(String(tab ?? '')),
+  openPopupWindow: (opts) => svc.OpenPopupWindow(String(opts?.key ?? ''), String(opts?.path ?? ''), String(opts?.title ?? ''), Number(opts?.width ?? 1180), Number(opts?.height ?? 820)),
   focusMain: (path) => svc.FocusMain(String(path ?? '')),
   minimize: () => svc.Minimize(),
   maximize: () => svc.Maximize(),
@@ -86,6 +87,10 @@ window.astrorderDesktop = Object.freeze({
   showMeetingCapsule: (state) => svc.ShowMeetingCapsule(state || {}),
   updateMeetingCapsule: (state) => svc.UpdateMeetingCapsule(state || {}),
   hideMeetingCapsule: () => svc.HideMeetingCapsule(),
+  showNoosphereAvatar: () => svc.ShowNoosphereAvatar(),
+  hideNoosphereAvatar: () => svc.HideNoosphereAvatar(),
+  toggleNoosphereAvatar: () => svc.ToggleNoosphereAvatar(),
+  noosphereAvatarVisible: () => svc.NoosphereAvatarVisible(),
 });
 installExternalLinks(window, window.astrorderDesktop.openExternal);
 document.documentElement.classList.add('is-desktop-app');
@@ -433,7 +438,7 @@ func assetHandlerWithAuth(cfg Config, tokenProvider desktopTokenProvider) (http.
 			}
 			proxy.ServeHTTP(w, r)
 			return
-		case r.URL.Path == "/desktop-files.js" || r.URL.Path == "/desktop-links.js" || r.URL.Path == "/image-preview.html" || r.URL.Path == "/meeting-capsule.html":
+		case r.URL.Path == "/desktop-files.js" || r.URL.Path == "/desktop-links.js" || r.URL.Path == "/image-preview.html" || r.URL.Path == "/meeting-capsule.html" || r.URL.Path == "/noosphere-avatar.html":
 			static.ServeHTTP(w, r)
 			return
 		case strings.HasPrefix(r.URL.Path, "/bindings/"):

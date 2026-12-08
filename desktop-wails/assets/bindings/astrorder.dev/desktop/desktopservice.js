@@ -81,6 +81,13 @@ export function HideMeetingCapsule() {
 /**
  * @returns {$CancellablePromise<void>}
  */
+export function HideNoosphereAvatar() {
+    return $Call.ByName("main.DesktopService.HideNoosphereAvatar");
+}
+
+/**
+ * @returns {$CancellablePromise<void>}
+ */
 export function HideStatistics() {
     return $Call.ByName("main.DesktopService.HideStatistics");
 }
@@ -138,6 +145,13 @@ export function NavigateWebAI(slot, address) {
 }
 
 /**
+ * @returns {$CancellablePromise<boolean>}
+ */
+export function NoosphereAvatarVisible() {
+    return $Call.ByName("main.DesktopService.NoosphereAvatarVisible");
+}
+
+/**
  * @param {string} title
  * @param {string} body
  * @param {string} path
@@ -169,6 +183,18 @@ export function OpenExternal(url) {
  */
 export function OpenFileDialog(path) {
     return $Call.ByName("main.DesktopService.OpenFileDialog", path);
+}
+
+/**
+ * @param {string} key
+ * @param {string} path
+ * @param {string} title
+ * @param {number} width
+ * @param {number} height
+ * @returns {$CancellablePromise<void>}
+ */
+export function OpenPopupWindow(key, path, title, width, height) {
+    return $Call.ByName("main.DesktopService.OpenPopupWindow", key, path, title, width, height);
 }
 
 /**
@@ -271,6 +297,13 @@ export function ShowMeetingCapsule(state) {
 }
 
 /**
+ * @returns {$CancellablePromise<void>}
+ */
+export function ShowNoosphereAvatar() {
+    return $Call.ByName("main.DesktopService.ShowNoosphereAvatar");
+}
+
+/**
  * @param {string} address
  * @param {$models.StatisticsBounds} bounds
  * @param {boolean} refresh
@@ -304,6 +337,13 @@ export function Status() {
  */
 export function SyncWebAITargets(targets) {
     return $Call.ByName("main.DesktopService.SyncWebAITargets", targets);
+}
+
+/**
+ * @returns {$CancellablePromise<boolean>}
+ */
+export function ToggleNoosphereAvatar() {
+    return $Call.ByName("main.DesktopService.ToggleNoosphereAvatar");
 }
 
 /**

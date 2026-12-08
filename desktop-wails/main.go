@@ -91,14 +91,16 @@ func main() {
 	}
 
 	service := &ShellService{
-		config:      cfg,
-		ctl:         ctl,
-		smokeReport: *smoke,
-		isPackaged:  *packaged,
+		config:        cfg,
+		ctl:           ctl,
+		tokenProvider: tokenProvider,
+		smokeReport:   *smoke,
+		isPackaged:    *packaged,
 	}
 
 	service.preview = &PreviewService{shell: service}
 	service.meetingCapsule = &MeetingCapsuleService{shell: service}
+	service.noosphereAvatar = &NoosphereAvatarService{shell: service}
 	service.statistics = &StatisticsView{shell: service}
 	service.webAI = &WebAIViewPool{shell: service}
 	var quitting atomic.Bool
@@ -116,6 +118,7 @@ func main() {
 			application.NewService(&DesktopService{shell: service}),
 			application.NewService(service.preview),
 			application.NewService(service.meetingCapsule),
+			application.NewService(service.noosphereAvatar),
 		},
 		Assets:  application.AssetOptions{Handler: handler, DisableLogging: true},
 		Windows: windowsOptions,
@@ -206,6 +209,22 @@ func main() {
 					return
 				}
 				service.window.SetURL(startURL)
+				if shouldAutoShowAvatar(cfg, tokenProvider) {
+					application.InvokeAsync(func() {
+						_ = service.noosphereAvatar.prewarm()
+					})
+				}
+			}()
+		})
+	} else if *smoke == "" {
+		app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(_ *application.ApplicationEvent) {
+			go func() {
+				time.Sleep(800 * time.Millisecond)
+				if shouldAutoShowAvatar(cfg, tokenProvider) {
+					application.InvokeAsync(func() {
+						_ = service.noosphereAvatar.prewarm()
+					})
+				}
 			}()
 		})
 	}

@@ -14,6 +14,7 @@ import { ExportMenu } from '../../../office/export/ExportMenu'
 import { useIsOfficeExperience } from '../../../office/appProfile'
 import { useSidecarStore } from '../../sidecarStore'
 import { dispatchQuoteToComposer } from '../../../chat/composerEvents'
+import { MarkdownPreviewView } from './MarkdownPreviewView'
 import { MarkdownRefineView } from './MarkdownRefineView'
 import { RichDocumentEditor } from './RichDocumentEditor'
 
@@ -87,11 +88,11 @@ export function MonacoViewer({ artifact, session: sourceSession, onSave, onDirty
     : undefined
   const preferRichStudio = Boolean((artifact.metadata as { preferRich?: unknown } | undefined)?.preferRich)
   const inlineEditable = Boolean((artifact.metadata as { inlineEditable?: unknown } | undefined)?.inlineEditable)
-  const [mdMode, setMdMode] = useState<'rich' | 'refine' | 'source'>(() => {
+  const [mdMode, setMdMode] = useState<'preview' | 'rich' | 'refine' | 'source'>(() => {
     if (!isMarkdown) return 'source'
     if (targetLine) return 'source'
-    if (preferRichStudio || isOfficeMode) return 'rich'
-    return 'refine'
+    if (preferRichStudio) return 'rich'
+    return 'preview'
   })
   const isReadingMode = mdMode !== 'source'
   const [dirty, setDirty] = useState(false)
@@ -281,8 +282,9 @@ export function MonacoViewer({ artifact, session: sourceSession, onSave, onDirty
                 size="xs"
                 aria-label="文档视图模式"
                 value={mdMode}
-                onChange={(val) => setMdMode(val as 'rich' | 'refine' | 'source')}
+                onChange={(val) => setMdMode(val as 'preview' | 'rich' | 'refine' | 'source')}
                 data={[
+                  { value: 'preview', label: '阅读' },
                   { value: 'rich', label: '写作' },
                   { value: 'refine', label: '精修' },
                   { value: 'source', label: '源码' },
@@ -434,10 +436,11 @@ export function MonacoViewer({ artifact, session: sourceSession, onSave, onDirty
                   size="xs"
                   aria-label="文档视图模式"
                   value={mdMode}
-                  onChange={(val) => setMdMode(val as 'rich' | 'refine' | 'source')}
+                  onChange={(val) => setMdMode(val as 'preview' | 'rich' | 'refine' | 'source')}
                   data={[
-                    { value: 'rich', label: '富文本写作' },
-                    { value: 'refine', label: '分段精修' },
+                    { value: 'preview', label: '阅读' },
+                    { value: 'rich', label: '富文本' },
+                    { value: 'refine', label: '精修' },
                     { value: 'source', label: '源码' },
                   ]}
                 />
@@ -446,7 +449,7 @@ export function MonacoViewer({ artifact, session: sourceSession, onSave, onDirty
                     variant="subtle"
                     size="sm"
                     aria-label={isReadingMode ? '编辑 Markdown' : '阅读 Markdown'}
-                    onClick={() => setMdMode((cur) => (cur === 'source' ? (isOfficeMode ? 'rich' : 'refine') : 'source'))}
+                    onClick={() => setMdMode((cur) => (cur === 'source' ? 'preview' : 'source'))}
                   >
                     {isReadingMode ? <IconCode size={14} /> : <IconBook2 size={14} />}
                   </ActionIcon>
@@ -579,6 +582,12 @@ export function MonacoViewer({ artifact, session: sourceSession, onSave, onDirty
               重试
             </Button>
           </div>
+        ) : isMarkdown && mdMode === 'preview' ? (
+          <MarkdownPreviewView
+            markdown={content}
+            session={session}
+            compact={isMobileSurface}
+          />
         ) : isMarkdown && mdMode === 'rich' ? (
           <RichDocumentEditor
             markdown={content}

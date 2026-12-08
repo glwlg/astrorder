@@ -1,0 +1,98 @@
+.route-page.sidecar-popout-window {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: none;
+  height: 100dvh;
+  margin: 0;
+  padding: 0;
+  min-height: 0;
+  min-width: 0;
+  background: var(--astr-surface);
+  color: var(--astr-text);
+  box-sizing: border-box;
+  overflow: hidden;
+}
+
+.route-page.sidecar-popout-window.is-vertical-tabs {
+  flex-direction: row;
+}
+
+html.has-custom-titlebar .route-page.sidecar-popout-window {
+  padding-top: var(--astr-desktop-titlebar-height, 34px);
+}
+
+.sidecar-popout-single-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 40px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--astr-border);
+  background: var(--astr-surface-muted);
+  flex-shrink: 0;
+}
+
+.sidecar-popout-single-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--astr-text);
+}
+
+.sidecar-popout-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  width: 100%;
+  position: relative;
+  overflow: auto;
+  scrollbar-width: thin;
+  scrollbar-color: #7c7a72 transparent;
+}
+
+:root[data-mantine-color-scheme='dark'] .sidecar-popout-body {
+  scrollbar-color: #6b6e78 transparent;
+}
+
+@supports not (scrollbar-color: auto) {
+  .sidecar-popout-body::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+
+  .sidecar-popout-body::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  .sidecar-popout-body::-webkit-scrollbar-thumb {
+    background: #7c7a72;
+    border-radius: 999px;
+  }
+
+  :root[data-mantine-color-scheme='dark'] .sidecar-popout-body::-webkit-scrollbar-thumb {
+    background: #6b6e78;
+  }
+}
+
+.sidecar-popout-pane {
+  height: 100%;
+  min-height: 0;
+  width: 100%;
+}
+
+.sidecar-popout-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  height: 100%;
+  padding: 24px;
+  text-align: center;
+  color: var(--astr-muted);
+}

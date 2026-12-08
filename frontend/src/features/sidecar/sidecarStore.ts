@@ -69,6 +69,8 @@ export interface SidecarState {
   sessionMemories: Record<string, SessionSidecarMemory>
   mountedTabs: Record<string, SidecarTab[]>
   tabCloseHandlers: Record<string, () => void>
+  popoutHandler: ((tab: SidecarTab) => void) | null
+  setPopoutHandler: (handler: ((tab: SidecarTab) => void) | null) => void
   openArtifact: (artifact: ArtifactRef, viewerId: string) => void
   openDetails: () => void
   closeTab: (tabId: string) => void
@@ -109,6 +111,16 @@ export function groupSidecarKey(groupId: string): string {
   return `group:${groupId}`
 }
 
+function normalizeSidecarSessionKey(key: string | null | undefined): string {
+  if (!key) return ''
+  if (key.startsWith('group:')) return key
+  const doubleIdx = key.indexOf('::')
+  if (doubleIdx > 0) {
+    return `${key.slice(0, doubleIdx)}:${key.slice(doubleIdx + 2)}`
+  }
+  return key
+}
+
 const unavailableStorage = {
   getItem: (_key: string) => null,
   setItem: (_key: string, _value: string) => undefined,
@@ -116,6 +128,9 @@ const unavailableStorage = {
 }
 
 function sidecarStorage() {
+  if (typeof window !== 'undefined' && window.location?.pathname === '/popout') {
+    return unavailableStorage
+  }
   try {
     const storage = globalThis.localStorage
     if (
@@ -139,6 +154,11 @@ export const useSidecarStore = create<SidecarState>()(persist((set, get) => ({
   sessionMemories: {},
   mountedTabs: {},
   tabCloseHandlers: {},
+  popoutHandler: null,
+
+  setPopoutHandler: (handler) => {
+    set({ popoutHandler: handler })
+  },
 
   switchSession: (sessionKey: string) => {
     const { activeSessionKey, tabs, activeTabId, isOpen, sessionMemories, mountedTabs } = get()
@@ -189,6 +209,30 @@ export const useSidecarStore = create<SidecarState>()(persist((set, get) => ({
 
   openFileTree: (sessionId: string, agentId: string, workspacePath?: string, workspaceName?: string, connectionId?: string) => {
     const tabId = `filetree:${sessionId}`
+    const popoutHandler = get().popoutHandler
+    if (popoutHandler) {
+      const title = workspaceName ? `文件 (${workspaceName})` : '工作区文件'
+      popoutHandler({
+        id: tabId,
+        type: 'artifact',
+        title,
+        artifact: {
+          id: tabId,
+          name: title,
+          kind: 'workspace_file',
+          mediaType: 'application/x-directory',
+          readUrl: '',
+          writable: false,
+          path: workspacePath || '.',
+          sessionId,
+          agentId,
+          connectionId,
+        },
+        viewerId: 'filetree-viewer',
+        closable: true,
+      })
+      return
+    }
     const { tabs, activeSessionKey, sessionMemories } = get()
     const existingIndex = tabs.findIndex((t) => t.id === tabId)
     if (existingIndex >= 0) {
@@ -270,6 +314,39 @@ export const useSidecarStore = create<SidecarState>()(persist((set, get) => ({
 
   revealFileInTree: (sessionId, agentId, filePath, workspacePath, workspaceName, connectionId) => {
     const dirRoot = parentDirectoryOf(filePath)
+    const popoutHandler = get().popoutHandler
+    if (popoutHandler) {
+      const outsideRoot = Boolean(workspacePath && dirRoot && !isPathWithinRoot(filePath, workspacePath))
+      const rootPath = outsideRoot ? dirRoot : (workspacePath || dirRoot || '.')
+      const dirLabel = rootPath.replace(/[/\\]+$/, '').split(/[/\\]/).filter(Boolean).pop() || rootPath
+      const tabId = outsideRoot ? `filetree:${sessionId}:${dirRoot}` : `filetree:${sessionId}`
+      const title = outsideRoot
+        ? `目录 (${dirLabel})`
+        : workspaceName
+          ? `文件 (${workspaceName})`
+          : '工作区文件'
+      popoutHandler({
+        id: tabId,
+        type: 'artifact',
+        title,
+        artifact: {
+          id: tabId,
+          name: title,
+          kind: 'workspace_file',
+          mediaType: 'application/x-directory',
+          readUrl: '',
+          writable: false,
+          path: rootPath,
+          sessionId,
+          agentId,
+          connectionId,
+          metadata: { revealPath: filePath, revealAt: Date.now() },
+        },
+        viewerId: 'filetree-viewer',
+        closable: true,
+      })
+      return
+    }
     if (workspacePath && dirRoot && !isPathWithinRoot(filePath, workspacePath)) {
       const current = get()
       const tabId = `filetree:${sessionId}:${dirRoot}`
@@ -345,6 +422,28 @@ export const useSidecarStore = create<SidecarState>()(persist((set, get) => ({
 
   openAgentGraph: (sessionId: string, agentId: string, _workspaceName?: string, connectionId?: string) => {
     const tabId = `agentgraph:${sessionId}`
+    const popoutHandler = get().popoutHandler
+    if (popoutHandler) {
+      popoutHandler({
+        id: tabId,
+        type: 'artifact',
+        title: '决策与轨迹',
+        artifact: {
+          id: tabId,
+          name: '决策与轨迹',
+          kind: 'workspace_file',
+          mediaType: 'application/x-agent-graph',
+          readUrl: '',
+          writable: false,
+          sessionId,
+          agentId,
+          connectionId,
+        },
+        viewerId: 'agent-graph-viewer',
+        closable: true,
+      })
+      return
+    }
     const { tabs, activeSessionKey, sessionMemories } = get()
     const existingIndex = tabs.findIndex((t) => t.id === tabId)
     if (existingIndex >= 0) {
@@ -391,6 +490,30 @@ export const useSidecarStore = create<SidecarState>()(persist((set, get) => ({
 
   openGitDiff: (sessionId: string, agentId: string, workspacePath?: string, connectionId?: string, baseBranch?: string) => {
     const tabId = `gitdifftree:${sessionId}:${baseBranch || 'working-tree'}`
+    const popoutHandler = get().popoutHandler
+    if (popoutHandler) {
+      const title = baseBranch ? `审查 (${baseBranch})` : '审查'
+      popoutHandler({
+        id: tabId,
+        type: 'artifact',
+        title,
+        artifact: {
+          id: tabId,
+          name: title,
+          kind: 'workspace_file',
+          mediaType: 'application/x-git-diff-tree',
+          readUrl: baseBranch ? `?base_branch=${encodeURIComponent(baseBranch)}` : '',
+          writable: false,
+          path: workspacePath,
+          sessionId,
+          agentId,
+          connectionId,
+        },
+        viewerId: 'git-diff-viewer',
+        closable: true,
+      })
+      return
+    }
     const { tabs, activeSessionKey, sessionMemories } = get()
     const existingIndex = tabs.findIndex((t) => t.id === tabId)
     if (existingIndex >= 0) {
@@ -448,6 +571,29 @@ export const useSidecarStore = create<SidecarState>()(persist((set, get) => ({
 
   openWorktrees: (sessionId: string, agentId: string, workspacePath?: string, connectionId?: string) => {
     const tabId = `gitworktrees:${sessionId || workspacePath || 'repo'}`
+    const popoutHandler = get().popoutHandler
+    if (popoutHandler) {
+      popoutHandler({
+        id: tabId,
+        type: 'artifact',
+        title: 'Worktree 工作区',
+        artifact: {
+          id: tabId,
+          name: 'Worktree 工作区',
+          kind: 'workspace_file',
+          mediaType: 'application/x-git-worktrees',
+          readUrl: '',
+          writable: false,
+          path: workspacePath,
+          sessionId,
+          agentId,
+          connectionId,
+        },
+        viewerId: 'git-worktrees-viewer',
+        closable: true,
+      })
+      return
+    }
     const { tabs, activeSessionKey, sessionMemories } = get()
     const existingIndex = tabs.findIndex((t) => t.id === tabId)
     if (existingIndex >= 0) {
@@ -518,34 +664,60 @@ export const useSidecarStore = create<SidecarState>()(persist((set, get) => ({
     const title = opts.title || panelId
     const mediaType = opts.mediaType || `application/x-astrorder-ext.${pluginId}.${panelId}`
     const viewerId = opts.viewerId || 'external-plugin-panel'
-    const { tabs, activeSessionKey, sessionMemories } = get()
-    const existingIndex = tabs.findIndex((t) => t.id === tabId)
-    if (existingIndex >= 0) {
-      const updated = tabs.map((tab, idx) => idx === existingIndex && tab.artifact ? {
-        ...tab,
-        title: opts.title || tab.title,
-        viewerId: opts.viewerId || tab.viewerId || viewerId,
+    const popoutHandler = get().popoutHandler
+    if (popoutHandler) {
+      popoutHandler({
+        id: tabId,
+        type: 'artifact',
+        title,
         artifact: {
-          ...tab.artifact,
-          name: opts.title || tab.artifact.name,
-          mediaType: opts.mediaType || tab.artifact.mediaType,
-          path: opts.workspacePath || tab.artifact.path,
-          connectionId: opts.connectionId ?? tab.artifact.connectionId,
-          readUrl: readUrl || tab.artifact.readUrl,
+          id: tabId,
+          name: title,
+          kind: 'workspace_file',
+          mediaType,
+          readUrl,
+          writable: false,
+          path: opts.workspacePath,
+          sessionId: opts.sessionId,
+          agentId: opts.agentId,
+          connectionId: opts.connectionId,
           metadata: {
-            ...tab.artifact.metadata,
             pluginId,
             panelId,
-            params: opts.params ? { ...(tab.artifact.metadata?.params as Record<string, unknown> | undefined), ...opts.params } : tab.artifact.metadata?.params,
+            params: opts.params || {},
           },
         },
-      } : tab)
-      set({
-        isOpen: true,
-        activeTabId: tabId,
-        tabs: updated,
+        viewerId,
+        closable: true,
       })
-    } else {
+      return
+    }
+    const { tabs, activeSessionKey, sessionMemories } = get()
+    const upsertTab = (sourceTabs: SidecarTab[]): SidecarTab[] => {
+      const idx = sourceTabs.findIndex((t) => t.id === tabId)
+      if (idx >= 0) {
+        return sourceTabs.map((tab, i) => i === idx && tab.artifact ? {
+          ...tab,
+          title: opts.title || tab.title,
+          viewerId: opts.viewerId || tab.viewerId || viewerId,
+          artifact: {
+            ...tab.artifact,
+            name: opts.title || tab.artifact.name,
+            mediaType: opts.mediaType || tab.artifact.mediaType,
+            path: opts.workspacePath || tab.artifact.path,
+            sessionId: opts.sessionId || tab.artifact.sessionId,
+            agentId: opts.agentId || tab.artifact.agentId,
+            connectionId: opts.connectionId ?? tab.artifact.connectionId,
+            readUrl: readUrl || tab.artifact.readUrl,
+            metadata: {
+              ...tab.artifact.metadata,
+              pluginId,
+              panelId,
+              params: opts.params ? { ...(tab.artifact.metadata?.params as Record<string, unknown> | undefined), ...opts.params } : tab.artifact.metadata?.params,
+            },
+          },
+        } : tab)
+      }
       const panelArtifact: ArtifactRef = {
         id: tabId,
         name: title,
@@ -571,12 +743,38 @@ export const useSidecarStore = create<SidecarState>()(persist((set, get) => ({
         viewerId,
         closable: true,
       }
-      set({
-        isOpen: true,
-        activeTabId: tabId,
-        tabs: [...tabs, newTab],
-      })
+      return [...sourceTabs, newTab]
     }
+
+    // Never leak a session-scoped plugin panel into a different currently viewed session.
+    // Instead, stage it cleanly into the owning session's memory so it awaits when switched back.
+    const targetSessionKey = opts.agentId && opts.sessionId ? `${opts.agentId}:${opts.sessionId}` : ''
+    if (
+      targetSessionKey &&
+      activeSessionKey &&
+      normalizeSidecarSessionKey(activeSessionKey) !== targetSessionKey
+    ) {
+      const targetMem = sessionMemories[targetSessionKey]
+      const nextTargetTabs = upsertTab(targetMem?.tabs || [])
+      set({
+        sessionMemories: {
+          ...sessionMemories,
+          [targetSessionKey]: {
+            tabs: nextTargetTabs,
+            activeTabId: tabId,
+            isOpen: true,
+          },
+        },
+      })
+      return
+    }
+
+    const nextTabs = upsertTab(tabs)
+    set({
+      isOpen: true,
+      activeTabId: tabId,
+      tabs: nextTabs,
+    })
     if (activeSessionKey) {
       const curr = get()
       set({
@@ -590,6 +788,29 @@ export const useSidecarStore = create<SidecarState>()(persist((set, get) => ({
 
   openTerminal: (sessionId: string, agentId: string, workspaceName?: string, connectionId?: string) => {
     const tabId = `terminal:${sessionId}`
+    const popoutHandler = get().popoutHandler
+    if (popoutHandler) {
+      const title = workspaceName ? `终端 (${workspaceName})` : '终端'
+      popoutHandler({
+        id: tabId,
+        type: 'artifact',
+        title,
+        artifact: {
+          id: tabId,
+          name: title,
+          kind: 'workspace_file',
+          mediaType: 'application/x-terminal',
+          readUrl: '',
+          writable: false,
+          sessionId,
+          agentId,
+          connectionId,
+        },
+        viewerId: 'xterm-viewer',
+        closable: true,
+      })
+      return
+    }
     const { tabs, activeSessionKey, sessionMemories } = get()
     const existingIndex = tabs.findIndex((t) => t.id === tabId)
     if (existingIndex >= 0) {
@@ -642,10 +863,32 @@ export const useSidecarStore = create<SidecarState>()(persist((set, get) => ({
     connectionId?: string,
   ) => {
     const tabId = 'database:workbench'
-    const { tabs, activeSessionKey, sessionMemories } = get()
-    const existingIndex = tabs.findIndex((t) => t.id === tabId)
     const resolvedSessionId = sessionId || 'global'
     const resolvedAgentId = agentId || ''
+    const popoutHandler = get().popoutHandler
+    if (popoutHandler) {
+      popoutHandler({
+        id: tabId,
+        type: 'artifact',
+        title: '数据库',
+        artifact: {
+          id: tabId,
+          name: '数据库',
+          kind: 'workspace_file',
+          mediaType,
+          readUrl: '',
+          writable: false,
+          sessionId: resolvedSessionId,
+          agentId: resolvedAgentId,
+          connectionId,
+        },
+        viewerId,
+        closable: true,
+      })
+      return
+    }
+    const { tabs, activeSessionKey, sessionMemories } = get()
+    const existingIndex = tabs.findIndex((t) => t.id === tabId)
     if (existingIndex >= 0) {
       const nextTabs = tabs.map((tab, index) => index === existingIndex && tab.artifact
         ? {
@@ -704,6 +947,28 @@ export const useSidecarStore = create<SidecarState>()(persist((set, get) => ({
 
   openBlackboard: (sessionId?: string, agentId?: string, connectionId?: string) => {
     const tabId = sessionId ? `blackboard:${sessionId}` : 'blackboard:global'
+    const popoutHandler = get().popoutHandler
+    if (popoutHandler) {
+      popoutHandler({
+        id: tabId,
+        type: 'artifact',
+        title: '黑板',
+        artifact: {
+          id: tabId,
+          name: '黑板',
+          kind: 'workspace_file',
+          mediaType: 'application/x-blackboard',
+          readUrl: '',
+          writable: true,
+          sessionId: sessionId || 'global',
+          agentId: agentId || '',
+          connectionId,
+        },
+        viewerId: 'blackboard-viewer',
+        closable: true,
+      })
+      return
+    }
     const { tabs, activeSessionKey, sessionMemories } = get()
     const existingIndex = tabs.findIndex((t) => t.id === tabId)
     if (existingIndex >= 0) {
@@ -775,6 +1040,27 @@ export const useSidecarStore = create<SidecarState>()(persist((set, get) => ({
 
   openMemory: (sessionId?: string) => {
     const tabId = 'memory:viking'
+    const popoutHandler = get().popoutHandler
+    if (popoutHandler) {
+      popoutHandler({
+        id: tabId,
+        type: 'artifact',
+        title: '知识记忆',
+        artifact: {
+          id: tabId,
+          name: '知识记忆',
+          kind: 'workspace_file',
+          mediaType: 'application/x-openviking-memory',
+          readUrl: '',
+          writable: false,
+          sessionId: sessionId || 'global',
+          agentId: '',
+        },
+        viewerId: 'memory-viewer',
+        closable: true,
+      })
+      return
+    }
     const { tabs, activeSessionKey, sessionMemories } = get()
     const existingIndex = tabs.findIndex((t) => t.id === tabId)
     if (existingIndex >= 0) {
@@ -820,6 +1106,28 @@ export const useSidecarStore = create<SidecarState>()(persist((set, get) => ({
 
   openSideChat: (sessionId: string, agentId: string, _workspaceName?: string, connectionId?: string) => {
     const tabId = `sidechat:${sessionId}`
+    const popoutHandler = get().popoutHandler
+    if (popoutHandler) {
+      popoutHandler({
+        id: tabId,
+        type: 'artifact',
+        title: '侧边聊天',
+        artifact: {
+          id: tabId,
+          name: '侧边聊天',
+          kind: 'workspace_file',
+          mediaType: 'application/x-astrorder-side-chat',
+          readUrl: '',
+          writable: false,
+          sessionId,
+          agentId,
+          connectionId,
+        },
+        viewerId: 'sidecar-chat-viewer',
+        closable: true,
+      })
+      return
+    }
     const { tabs, activeSessionKey, sessionMemories } = get()
     const existingIndex = tabs.findIndex((t) => t.id === tabId)
     if (existingIndex >= 0) {
@@ -866,6 +1174,29 @@ export const useSidecarStore = create<SidecarState>()(persist((set, get) => ({
 
   openWebAI: (sessionId: string, agentId: string, providerId?: string, connectionId?: string) => {
     const tabId = `webai:${sessionId}`
+    const popoutHandler = get().popoutHandler
+    if (popoutHandler) {
+      popoutHandler({
+        id: tabId,
+        type: 'artifact',
+        title: 'AI 网页台',
+        artifact: {
+          id: tabId,
+          name: 'AI 网页台',
+          kind: 'workspace_file',
+          mediaType: 'application/x-astrorder-web-ai',
+          readUrl: '',
+          writable: false,
+          sessionId,
+          agentId,
+          connectionId,
+          metadata: providerId ? { providerId } : undefined,
+        },
+        viewerId: 'web-ai-viewer',
+        closable: true,
+      })
+      return
+    }
     const { tabs, activeSessionKey, sessionMemories } = get()
     const existingIndex = tabs.findIndex((t) => t.id === tabId)
     if (existingIndex >= 0) {
@@ -927,9 +1258,31 @@ export const useSidecarStore = create<SidecarState>()(persist((set, get) => ({
 
   openBrowser: (sessionId: string, agentId: string, initialUrl?: string, connectionId?: string) => {
     const tabId = `browser:${sessionId}`
+    const url = initialUrl || 'https://www.bing.com'
+    const popoutHandler = get().popoutHandler
+    if (popoutHandler) {
+      popoutHandler({
+        id: tabId,
+        type: 'artifact',
+        title: '浏览器',
+        artifact: {
+          id: tabId,
+          name: '浏览器',
+          kind: 'remote_url',
+          mediaType: 'text/html',
+          readUrl: url,
+          writable: false,
+          sessionId,
+          agentId,
+          connectionId,
+        },
+        viewerId: 'html-viewer',
+        closable: true,
+      })
+      return
+    }
     const { tabs, activeSessionKey, sessionMemories } = get()
     const existingIndex = tabs.findIndex((t) => t.id === tabId)
-    const url = initialUrl || 'https://www.bing.com'
     if (existingIndex >= 0) {
       const nextTabs = tabs.map((tab, index) => index === existingIndex && tab.artifact
         ? { ...tab, artifact: { ...tab.artifact, readUrl: url, agentId, connectionId } }
@@ -977,6 +1330,18 @@ export const useSidecarStore = create<SidecarState>()(persist((set, get) => ({
   },
 
   openArtifact: (artifact: ArtifactRef, viewerId: string) => {
+    const popoutHandler = get().popoutHandler
+    if (popoutHandler) {
+      popoutHandler({
+        id: artifact.id,
+        type: 'artifact',
+        title: artifact.name,
+        artifact,
+        viewerId,
+        closable: true,
+      })
+      return
+    }
     const { tabs, activeSessionKey, sessionMemories, mountedTabs } = get()
     const existingIndex = tabs.findIndex((t) => t.id === artifact.id)
     if (existingIndex >= 0) {
@@ -1020,6 +1385,16 @@ export const useSidecarStore = create<SidecarState>()(persist((set, get) => ({
   },
 
   openDetails: () => {
+    const popoutHandler = get().popoutHandler
+    if (popoutHandler) {
+      popoutHandler({
+        id: 'details',
+        type: 'details',
+        title: '会话详情',
+        closable: true,
+      })
+      return
+    }
     const { tabs, activeSessionKey, sessionMemories } = get()
     const detailsTab = tabs.find((t) => t.id === 'details')
     if (!detailsTab) {
