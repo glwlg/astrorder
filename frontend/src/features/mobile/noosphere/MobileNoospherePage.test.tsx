@@ -1,0 +1,323 @@
+import { MantineProvider } from '@mantine/core'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { api } from '../../../api/client'
+import { MobileNoospherePage } from './MobileNoospherePage'
+
+afterEach(() => {
+  cleanup()
+  vi.restoreAllMocks()
+})
+
+describe('MobileNoospherePage (Full-Screen Holographic Sphere PWA)', () => {
+  it('renders pure full-screen holographic sphere, icon-only controls, and optional utility sheet', async () => {
+    vi.spyOn(api, 'getConciergeMobileState').mockResolvedValue({
+      ok: true,
+      active_realm_id: 'realm_work',
+      realms: [],
+      state: {
+        avatar_state: 'idle',
+        bound_mode: true,
+        steward_session_key: 'ssh::pm-1',
+        settings: {
+          skin: 'orb',
+          voice_policy: 'remote_voice_only',
+          tts_voice: 'male',
+          tts_rate: 1.08,
+          l1_auto_execute: true,
+          l2_auto_draft: true,
+          l3_always_confirm: true,
+          route_remote_to_concierge: true,
+          avatar_enabled: true,
+          voiceprint_gate_enabled: true,
+          bound_project_name: '识海',
+        },
+        active_jobs: [],
+        recent_jobs: [],
+        pending_decisions: [],
+        briefings: [],
+        counts: { active_jobs: 0, pending_decisions: 0, unread_briefings: 0 },
+        meeting_silent: false,
+        updated_at: '2026-12-07T14:00:00Z',
+      },
+      preflight_packs: [
+        {
+          id: 'pfp_1',
+          realm_id: 'realm_work',
+          source: 'oa_sentinel',
+          autonomy_level: 'L3',
+          status: 'pending',
+          title: 'OA 外部接口放行',
+          summary: '申请通过外部接口同步数据',
+          triggered_redlines: ['核心数据严禁外发'],
+          recommendation: '建议退回走内网专线',
+          recommended_action: 'reject',
+          created_at: '2026-12-07T13:55:00Z',
+        },
+      ],
+      battle_briefs: [],
+      due_decisions: [],
+      top_loops: [
+        {
+          id: 'todo:1',
+          realm_id: 'realm_work',
+          category: 'owed_to_me',
+          title: '双专线排期确认',
+          counterparty: '王歆越',
+          overdue_days: 3,
+          status_label: '逾期 3 天',
+          severity: 'high',
+          source: 'personal_todo',
+        },
+      ],
+      loop_counts: { owed_to_me: 1, my_commitments: 0, stalled_loops: 0, total: 1 },
+      decision_stats: {
+        total_decisions: 0,
+        calibrated_count: 0,
+        pending_due_count: 0,
+        accurate_count: 0,
+        partial_count: 0,
+        regret_count: 0,
+        accuracy_rate: 0,
+        has_real_calibration: false,
+        evolution: [],
+      },
+      generated_at: '2026-12-07T14:00:00Z',
+    })
+
+    const actSpy = vi.spyOn(api, 'actOnNoospherePreFlight').mockResolvedValue({
+      ok: true,
+      pack: {
+        id: 'pfp_1',
+        realm_id: 'realm_work',
+        source: 'oa_sentinel',
+        autonomy_level: 'L3',
+        status: 'rejected',
+        title: 'OA 外部接口放行',
+        summary: '申请通过外部接口同步数据',
+        recommendation: '建议退回走内网专线',
+        recommended_action: 'reject',
+        created_at: '2026-12-07T13:55:00Z',
+      },
+    })
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={qc}>
+        <MantineProvider>
+          <MobileNoospherePage />
+        </MantineProvider>
+      </QueryClientProvider>,
+    )
+
+    // Default screen is pure full-screen holographic sphere (zero text clutter)
+    expect(screen.getByRole('button', { name: /识海语音球/ })).toBeInTheDocument()
+    expect(screen.queryByText(/OA 外部接口放行/)).toBeNull()
+
+    // Open optional slide-up utility sheet -> approve/reject L3 pack & view radar
+    fireEvent.click(screen.getByRole('button', { name: '打开识海面板' }))
+    expect(await screen.findByText(/L3 · OA 外部接口放行/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '退回' }))
+    await waitFor(() => {
+      expect(actSpy).toHaveBeenCalledWith('pfp_1', expect.objectContaining({ action: 'reject' }))
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: /承诺追踪/ }))
+    expect(await screen.findByText(/王歆越 · 双专线排期确认/)).toBeInTheDocument()
+  })
+
+  it('connects to /api/v1/audio/local-stream?mode=concierge, dispatches voice utterances, and exits on long-press', async () => {
+    vi.spyOn(api, 'getConciergeMobileState').mockResolvedValue({
+      ok: true,
+      active_realm_id: 'realm_work',
+      realms: [],
+      state: {
+        avatar_state: 'idle',
+        bound_mode: true,
+        settings: {
+          skin: 'orb',
+          voice_policy: 'muted',
+          tts_voice: 'male',
+          tts_rate: 1.08,
+          l1_auto_execute: true,
+          l2_auto_draft: true,
+          l3_always_confirm: true,
+          route_remote_to_concierge: true,
+          avatar_enabled: true,
+          voiceprint_gate_enabled: true,
+        },
+        active_jobs: [],
+        recent_jobs: [],
+        pending_decisions: [],
+        briefings: [],
+        counts: { active_jobs: 0, pending_decisions: 0, unread_briefings: 0 },
+        meeting_silent: false,
+        updated_at: '2026-12-08T00:00:00Z',
+      },
+      preflight_packs: [],
+      battle_briefs: [],
+      due_decisions: [],
+      top_loops: [],
+      loop_counts: { owed_to_me: 0, my_commitments: 0, stalled_loops: 0, total: 0 },
+      decision_stats: {
+        total_decisions: 0,
+        calibrated_count: 0,
+        pending_due_count: 0,
+        accurate_count: 0,
+        partial_count: 0,
+        regret_count: 0,
+        accuracy_rate: 0,
+        has_real_calibration: false,
+        evolution: [],
+      },
+      generated_at: '2026-12-08T00:00:00Z',
+    })
+
+    const sendSpy = vi.spyOn(api, 'sendConciergeUtterance').mockResolvedValue({
+      ok: true,
+      spoken_reply: '收到',
+      should_speak: false,
+      state: {
+        avatar_state: 'idle',
+        bound_mode: true,
+        settings: {
+          skin: 'orb',
+          voice_policy: 'muted',
+          tts_voice: 'male',
+          tts_rate: 1.08,
+          l1_auto_execute: true,
+          l2_auto_draft: true,
+          l3_always_confirm: true,
+          route_remote_to_concierge: true,
+          avatar_enabled: true,
+        },
+        active_jobs: [],
+        recent_jobs: [],
+        pending_decisions: [],
+        briefings: [],
+        counts: { active_jobs: 0, pending_decisions: 0, unread_briefings: 0 },
+        meeting_silent: false,
+        updated_at: '2026-12-08T00:00:00Z',
+      },
+    })
+
+    // Mock getUserMedia, AudioContext, and WebSocket
+    const origMediaDevices = navigator.mediaDevices
+    const origAudioCtx = window.AudioContext
+    const origWS = window.WebSocket
+    const createdSockets: Array<{ url: string; readyState: number; onopen?: () => void; onmessage?: (ev: { data: string }) => void; onclose?: () => void; send: ReturnType<typeof vi.fn>; close: ReturnType<typeof vi.fn> }> = []
+
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: {
+        getUserMedia: vi.fn().mockResolvedValue({
+          getTracks: () => [{ stop: vi.fn() }],
+        }),
+      },
+    })
+    class MockAudioContext {
+      sampleRate = 16000
+      state = 'running'
+      destination = {}
+      resume = vi.fn().mockResolvedValue(undefined)
+      close = vi.fn().mockResolvedValue(undefined)
+      createMediaStreamSource = () => ({ connect: vi.fn() })
+      createScriptProcessor = () => ({ connect: vi.fn(), disconnect: vi.fn(), onaudioprocess: null })
+      createGain = () => ({ gain: { value: 1 }, connect: vi.fn(), disconnect: vi.fn() })
+    }
+    class MockWebSocket {
+      static OPEN = 1
+      static CONNECTING = 0
+      url: string
+      binaryType = ''
+      readyState = 1
+      onopen?: () => void
+      onmessage?: (ev: { data: string }) => void
+      onclose?: () => void
+      onerror?: () => void
+      send = vi.fn()
+      close = vi.fn()
+      constructor(url: string) {
+        this.url = url
+        createdSockets.push(this)
+        queueMicrotask(() => {
+          this.onopen?.()
+          this.onmessage?.({ data: JSON.stringify({ type: 'ready', sample_rate: 16000, mic_available: true }) })
+        })
+      }
+    }
+    ;(window as unknown as { AudioContext: unknown }).AudioContext = MockAudioContext
+    ;(window as unknown as { WebSocket: unknown }).WebSocket = MockWebSocket
+    const origFetch = globalThis.fetch
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ ticket: 'tk_test' }) }))
+
+    const onExit = vi.fn()
+    try {
+      const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+      render(
+        <QueryClientProvider client={qc}>
+          <MantineProvider>
+            <MobileNoospherePage onExit={onExit} />
+          </MantineProvider>
+        </QueryClientProvider>,
+      )
+
+      await waitFor(() => {
+        expect(createdSockets.length).toBe(1)
+      })
+      expect(createdSockets[0].url).toContain('/api/v1/audio/local-stream?')
+      expect(createdSockets[0].url).toContain('mode=concierge')
+      expect(createdSockets[0].url).toContain('capture=browser')
+
+      // Mic stays live after ready frame (never flips back to muted)
+      await waitFor(() => {
+        expect(screen.getByRole('button', { name: '暂停麦克风收音' })).toBeInTheDocument()
+      })
+
+      // Server utterance dispatches command to concierge
+      createdSockets[0].onmessage?.({
+        data: JSON.stringify({ type: 'utterance', text: '帮我看看今天的待办', owner_verified: true }),
+      })
+      await waitFor(() => {
+        expect(sendSpy).toHaveBeenCalledWith(
+          expect.objectContaining({ text: '帮我看看今天的待办', source: 'mobile_pwa' }),
+        )
+      })
+
+      // Toggle voiceprint shield sends live set_gate without dropping WS
+      vi.spyOn(api, 'updateConciergeSettings').mockResolvedValue({
+        ok: true,
+        settings: {} as never,
+        state: {} as never,
+      })
+      fireEvent.click(screen.getByRole('button', { name: /本人声纹过滤已开启/ }))
+      expect(createdSockets[0].send).toHaveBeenCalledWith(
+        JSON.stringify({ type: 'set_gate', enabled: false }),
+      )
+
+      // Long-press on the voice sphere triggers onExit
+      const sphereBtn = screen.getByRole('button', { name: /识海语音球/ })
+      const nowSpy = vi.spyOn(performance, 'now')
+      let fakeTime = 1000
+      nowSpy.mockImplementation(() => fakeTime)
+      const rafCallbacks: FrameRequestCallback[] = []
+      vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+        rafCallbacks.push(cb)
+        return rafCallbacks.length
+      })
+      fireEvent.pointerDown(sphereBtn, { button: 0, pointerId: 1, clientX: 200, clientY: 300, pointerType: 'touch' })
+      fakeTime = 1700
+      const cb = rafCallbacks.shift()
+      cb?.(1700)
+      await waitFor(() => {
+        expect(onExit).toHaveBeenCalledTimes(1)
+      })
+    } finally {
+      Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: origMediaDevices })
+      ;(window as unknown as { AudioContext: unknown }).AudioContext = origAudioCtx
+      ;(window as unknown as { WebSocket: unknown }).WebSocket = origWS
+      vi.stubGlobal('fetch', origFetch)
+    }
+  })
+})

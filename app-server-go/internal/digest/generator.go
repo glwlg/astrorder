@@ -9,7 +9,9 @@ import (
 
 	"astrorder.dev/app-server/internal/aiprovider"
 	"astrorder.dev/app-server/internal/llmcompat"
+	"astrorder.dev/app-server/internal/noosphere"
 	"astrorder.dev/app-server/internal/officepersona"
+	"astrorder.dev/app-server/internal/store"
 )
 
 // GenerateRequest is accepted by POST /api/v1/digest/generate.
@@ -54,7 +56,6 @@ func (h *handler) Generate(ctx context.Context, req GenerateRequest) (*GenerateR
 	if persona := officepersona.PromptSection(officepersona.Load(ctx, h.store)); persona != "" {
 		systemPrompt += "\n\n" + persona
 	}
-
 	selected := make([]DigestItem, 0, len(req.Items))
 	for _, it := range req.Items {
 		if it.Selected {
@@ -65,6 +66,10 @@ func (h *handler) Generate(ctx context.Context, req GenerateRequest) (*GenerateR
 	title := strings.TrimSpace(req.Title)
 	if title == "" {
 		title = buildDefaultReportTitle(tpl.Name, req.From, req.To)
+	}
+
+	if capsule := resolveDigestMindCapsule(ctx, h.store, selected, title); capsule != "" {
+		systemPrompt += "\n\n" + capsule
 	}
 
 	userPrompt := buildDigestUserPrompt(req, selected, title)
@@ -321,4 +326,61 @@ func digestKindLabel(kind string) string {
 	default:
 		return "记录"
 	}
+}
+
+// resolveDigestMindCapsule dynamically determines which Noosphere Realm (if any) the selected
+// digest items belong to. It strictly avoids injecting any capsule when items span multiple
+// strictly isolated realms or match no auto-inject realm (no hardcoded "公司" fallback).
+func resolveDigestMindCapsule(ctx context.Context, st *store.Store, selected []DigestItem, title string) string {
+	if st == nil || len(selected) == 0 {
+		return ""
+	}
+	repo := noosphere.NewRepository(st, nil)
+	matchedRealmIDs := map[string]noosphere.Realm{}
+	seenProj := map[string]bool{}
+	projNames := make([]string, 0, 4)
+
+	for _, it := range selected {
+		pKey := strings.TrimSpace(it.ProjectKey)
+		pName := strings.TrimSpace(it.ProjectName)
+		ws := ""
+		if it.Meta != nil {
+			ws, _ = it.Meta["workspace"].(string)
+		}
+		cacheKey := strings.ToLower(pKey + "|" + pName + "|" + ws)
+		if cacheKey == "||" || seenProj[cacheKey] {
+			continue
+		}
+		seenProj[cacheKey] = true
+		resolved := noosphere.ResolveProjectContextFromStore(ctx, st, pName, pKey, ws)
+		if resolved.ProjectName != "" {
+			projNames = append(projNames, resolved.ProjectName)
+		}
+		if rm, ok := repo.ResolveRealmForProject(ctx, resolved.ProjectName, resolved.Tags, resolved.Workspace); ok {
+			matchedRealmIDs[rm.ID] = rm
+		}
+	}
+
+	if len(matchedRealmIDs) != 1 {
+		// 0 matched realms -> do not guess; >1 matched realms -> preserve strict realm isolation
+		return ""
+	}
+	var target noosphere.Realm
+	for _, rm := range matchedRealmIDs {
+		target = rm
+	}
+	if !target.AutoInjectCapsule {
+		return ""
+	}
+	query := strings.TrimSpace(title + " " + strings.Join(projNames, " "))
+	res, err := repo.BuildMindCapsule(ctx, noosphere.CapsuleOptions{
+		RealmID:  target.ID,
+		Query:    query,
+		MaxChars: 1800,
+		OnlyAuto: true,
+	})
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(res.Text)
 }

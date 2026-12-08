@@ -1,0 +1,691 @@
+/* Noosphere Unified Chat Home — Dieter Rams / Braun ET66 Minimalist Precision */
+
+.nuh-workbench {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  background: var(--astr-surface);
+  overflow: hidden;
+}
+
+.nuh-header {
+  flex: 0 0 auto;
+  height: 50px;
+  min-height: 50px;
+  padding: 0 20px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border-bottom: 1px solid color-mix(in oklab, var(--astr-border) 78%, transparent);
+  background: color-mix(in oklab, var(--astr-surface) 94%, var(--astr-surface-muted));
+  user-select: none;
+}
+
+.nuh-workbench.is-mobile .nuh-header {
+  height: 44px;
+  min-height: 44px;
+  padding: 0 12px;
+}
+
+.nuh-header-left {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.nuh-brand-icon {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  object-fit: contain;
+  flex-shrink: 0;
+}
+
+.nuh-brand-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 650;
+  letter-spacing: -0.015em;
+  color: var(--astr-text);
+  line-height: 1.2;
+}
+
+.nuh-busy-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--astr-indigo, #4f6bff);
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--astr-indigo, #4f6bff) 22%, transparent);
+  animation: nuh-pulse 1.6s ease-in-out infinite;
+  flex-shrink: 0;
+}
+
+@keyframes nuh-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.86); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nuh-busy-dot { animation: none; }
+}
+
+.nuh-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.nuh-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in oklab, var(--astr-border) 90%, transparent);
+  background: var(--astr-surface);
+  color: var(--astr-text);
+  font-size: 12px;
+  font-weight: 550;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.nuh-pill-btn:hover:not(:disabled) {
+  background: var(--astr-surface-muted);
+  border-color: color-mix(in oklab, var(--astr-text) 22%, var(--astr-border));
+}
+
+.nuh-pill-btn:focus-visible,
+.nuh-icon-btn:focus-visible,
+.nuh-older-btn:focus-visible,
+.nuh-divider-open-btn:focus-visible,
+.nuh-divider-cancel-btn:focus-visible {
+  outline: 2px solid var(--astr-indigo, #4f6bff);
+  outline-offset: 2px;
+}
+
+.nuh-pill-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.nuh-pill-btn.is-active {
+  border-color: color-mix(in oklab, var(--astr-indigo, #4f6bff) 55%, var(--astr-border));
+  background: color-mix(in oklab, var(--astr-indigo, #4f6bff) 10%, var(--astr-surface));
+  color: var(--astr-indigo, #4f6bff);
+}
+
+.nuh-agent-label {
+  max-width: 128px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.nuh-workbench.is-mobile .nuh-agent-label {
+  max-width: 84px;
+}
+
+.nuh-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--astr-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.nuh-icon-btn:hover {
+  background: var(--astr-surface-muted);
+  color: var(--astr-text);
+}
+
+.nuh-icon-btn.is-voice {
+  border-color: color-mix(in oklab, var(--astr-border) 88%, transparent);
+  background: var(--astr-surface);
+  color: var(--astr-indigo, #4f6bff);
+}
+
+.nuh-icon-btn.is-voice:hover {
+  border-color: color-mix(in oklab, var(--astr-indigo, #4f6bff) 48%, var(--astr-border));
+  background: color-mix(in oklab, var(--astr-indigo, #4f6bff) 10%, var(--astr-surface));
+}
+
+/* Main stream layout inheriting Astrorder chat-column geometry + edge scrollbar */
+.nuh-workbench > .chat-layout {
+  flex: 1 1 0;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.nuh-workbench .chat-column {
+  height: 100%;
+  min-height: 0;
+  position: relative;
+}
+
+.nuh-workbench .transcript {
+  width: 100%;
+  scrollbar-width: thin;
+  scrollbar-color: #8c877c transparent;
+}
+
+:root[data-mantine-color-scheme='dark'] .nuh-workbench .transcript {
+  scrollbar-color: #707786 transparent;
+}
+
+@supports not (scrollbar-color: auto) {
+  .nuh-workbench .transcript::-webkit-scrollbar {
+    width: 8px;
+  }
+  .nuh-workbench .transcript::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  .nuh-workbench .transcript::-webkit-scrollbar-thumb {
+    background: #8c877c;
+    border-radius: 999px;
+    border: 2px solid transparent;
+    background-clip: content-box;
+  }
+  :root[data-mantine-color-scheme='dark'] .nuh-workbench .transcript::-webkit-scrollbar-thumb {
+    background: #707786;
+  }
+}
+
+.nuh-workbench.is-mobile .chat-column .transcript-inner {
+  width: 100%;
+  padding-inline: 14px;
+  gap: 18px;
+}
+
+.nuh-workbench.is-mobile .chat-column > .transcript-wrap .transcript,
+.nuh-workbench.is-mobile .chat-column > .transcript {
+  padding-top: 16px;
+}
+
+/* Older sessions trigger */
+.nuh-older-row {
+  display: flex;
+  justify-content: center;
+  padding: 2px 0 6px;
+}
+
+.nuh-older-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in oklab, var(--astr-border) 86%, transparent);
+  background: var(--astr-surface);
+  color: var(--astr-muted);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: color 120ms ease, border-color 120ms ease, background-color 120ms ease;
+}
+
+.nuh-older-btn:hover {
+  color: var(--astr-text);
+  border-color: color-mix(in oklab, var(--astr-text) 20%, var(--astr-border));
+  background: var(--astr-surface-muted);
+}
+
+/* Quiet hairline session divider */
+.nuh-session-divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  margin: 8px 0 4px;
+  color: var(--astr-muted);
+  font-size: 11px;
+  line-height: 1;
+}
+
+.nuh-session-divider::before,
+.nuh-session-divider::after {
+  content: '';
+  flex: 1 1 0;
+  height: 1px;
+  background: color-mix(in oklab, var(--astr-border) 85%, transparent);
+}
+
+.nuh-session-divider.is-pending {
+  margin: 18px 0 8px;
+}
+
+.nuh-session-divider.is-pending::before,
+.nuh-session-divider.is-pending::after {
+  background: color-mix(in oklab, var(--astr-indigo, #4f6bff) 34%, var(--astr-border));
+}
+
+.nuh-divider-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in oklab, var(--astr-border) 78%, transparent);
+  background: color-mix(in oklab, var(--astr-surface-muted) 48%, var(--astr-surface));
+  color: var(--astr-muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.nuh-session-divider.is-pending .nuh-divider-chip {
+  border-color: color-mix(in oklab, var(--astr-indigo, #4f6bff) 42%, var(--astr-border));
+  background: color-mix(in oklab, var(--astr-indigo, #4f6bff) 9%, var(--astr-surface));
+  color: var(--astr-text);
+  font-weight: 550;
+}
+
+.nuh-pending-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--astr-indigo, #4f6bff);
+  flex-shrink: 0;
+}
+
+.nuh-divider-open-btn,
+.nuh-divider-cancel-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  margin-left: 1px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--astr-muted);
+  cursor: pointer;
+  transition: opacity 120ms ease, color 120ms ease, background-color 120ms ease;
+}
+
+.nuh-divider-open-btn {
+  opacity: 0;
+}
+
+.nuh-session-divider:hover .nuh-divider-open-btn,
+.nuh-divider-open-btn:focus-visible,
+.nuh-workbench.is-mobile .nuh-divider-open-btn {
+  opacity: 1;
+}
+
+.nuh-divider-open-btn:hover,
+.nuh-divider-cancel-btn:hover {
+  color: var(--astr-text);
+  background: color-mix(in oklab, var(--astr-text) 9%, transparent);
+}
+
+/* Historical segment container */
+.nuh-hist-segment {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  width: 100%;
+}
+
+.nuh-hist-loading {
+  height: 28px;
+  border-radius: 10px;
+  background: linear-gradient(
+    90deg,
+    color-mix(in oklab, var(--astr-surface-muted) 65%, transparent) 0%,
+    color-mix(in oklab, var(--astr-border) 42%, transparent) 50%,
+    color-mix(in oklab, var(--astr-surface-muted) 65%, transparent) 100%
+  );
+  background-size: 200% 100%;
+  width: 46%;
+}
+
+.nuh-hist-activity {
+  align-self: flex-start;
+  max-width: min(88%, 780px);
+  font-size: 12px;
+  color: var(--astr-muted);
+}
+
+.nuh-hist-activity > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in oklab, var(--astr-border) 75%, transparent);
+  background: color-mix(in oklab, var(--astr-surface-muted) 45%, var(--astr-surface));
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+
+.nuh-hist-activity > summary::-webkit-details-marker {
+  display: none;
+}
+
+.nuh-hist-activity > summary:hover {
+  color: var(--astr-text);
+  border-color: var(--astr-border);
+}
+
+.nuh-hist-activity-list {
+  margin-top: 6px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in oklab, var(--astr-border) 80%, transparent);
+  background: color-mix(in oklab, var(--astr-surface-muted) 40%, var(--astr-surface));
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.nuh-hist-activity-item {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Minimal empty state when Noosphere has zero messages */
+.nuh-empty-state {
+  margin: auto;
+  padding: 64px 20px 28px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  user-select: none;
+}
+
+.nuh-empty-icon {
+  width: 52px;
+  height: 52px;
+  border-radius: 16px;
+  object-fit: contain;
+  opacity: 0.92;
+}
+
+.nuh-empty-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--astr-text);
+}
+
+/* Fresh-context composer matching native .composer-card surface */
+.nuh-fresh-composer {
+  position: relative;
+  z-index: 6;
+  width: min(calc(100% - 64px), var(--astr-reading-width, 1280px));
+  margin: 0 auto var(--composer-bottom, 24px);
+  padding: 12px 14px 10px;
+  border-radius: 16px;
+  border: 1px solid color-mix(in oklab, var(--astr-border) 92%, transparent);
+  background: var(--astr-surface);
+  box-shadow: var(--astr-shadow-soft, 0 4px 20px rgb(24 23 19 / 6%));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.nuh-fresh-composer:focus-within {
+  border-color: color-mix(in oklab, var(--astr-indigo, #4f6bff) 48%, var(--astr-border));
+  box-shadow: 0 6px 24px color-mix(in oklab, var(--astr-indigo, #4f6bff) 8%, rgb(24 23 19 / 8%));
+}
+
+.nuh-workbench.is-mobile .nuh-fresh-composer {
+  width: calc(100% - 24px);
+  margin: 0 auto 12px;
+  border-radius: 14px;
+}
+
+.nuh-fresh-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.nuh-fresh-attachment-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 220px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--astr-border);
+  background: var(--astr-surface-muted);
+  font-size: 12px;
+  color: var(--astr-text);
+}
+
+.nuh-fresh-attachment-chip span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nuh-fresh-attachment-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--astr-muted);
+  cursor: pointer;
+}
+
+.nuh-fresh-attachment-remove:hover {
+  color: var(--astr-text);
+}
+
+.nuh-fresh-textarea {
+  width: 100%;
+  min-height: 40px;
+  max-height: 200px;
+  padding: 2px 4px;
+  border: 0;
+  outline: none;
+  resize: none;
+  background: transparent;
+  color: var(--astr-text);
+  font-family: var(--astr-session-font, inherit);
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+.nuh-fresh-textarea::placeholder {
+  color: var(--astr-muted);
+}
+
+.nuh-fresh-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.nuh-fresh-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.nuh-fresh-agent-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--astr-surface-muted) 65%, transparent);
+  color: var(--astr-muted);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+.nuh-fresh-send {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: var(--astr-indigo, #4f6bff);
+  color: #fff;
+  cursor: pointer;
+  transition: opacity 120ms ease, transform 120ms ease;
+}
+
+.nuh-fresh-send:hover:not(:disabled) {
+  transform: translateY(-1px);
+}
+
+.nuh-fresh-send:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+/* Return-to-Noosphere subtle pill inside classic home */
+.chat-page {
+  position: relative;
+}
+
+.nuh-return-pill {
+  position: absolute;
+  top: 16px;
+  right: 20px;
+  z-index: 10;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 32px;
+  padding: 0 12px 0 8px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in oklab, var(--astr-border) 90%, transparent);
+  background: color-mix(in oklab, var(--astr-surface) 92%, transparent);
+  color: var(--astr-text);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: var(--astr-shadow-soft);
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+
+.nuh-return-pill:hover {
+  border-color: color-mix(in oklab, var(--astr-indigo, #4f6bff) 50%, var(--astr-border));
+  background: var(--astr-surface);
+}
+
+/* Pending proposals subtle collapsible triage strip */
+.nuh-proposal-bar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 20px;
+  border-bottom: 1px solid color-mix(in oklab, var(--astr-border) 68%, transparent);
+  background: color-mix(in oklab, var(--astr-surface-muted) 72%, var(--astr-surface));
+  font-size: 12px;
+  color: var(--astr-text-secondary, var(--astr-muted));
+}
+
+.nuh-proposal-bar-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #e05a2b;
+  flex-shrink: 0;
+}
+
+.nuh-proposal-bar-text {
+  white-space: nowrap;
+}
+
+.nuh-proposal-bar-text strong {
+  color: var(--astr-text);
+  font-weight: 650;
+}
+
+.nuh-proposal-bar-actions {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.nuh-proposal-bar-btn {
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in oklab, var(--astr-border) 88%, transparent);
+  background: var(--astr-surface);
+  color: var(--astr-text);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+
+.nuh-proposal-bar-btn:hover:not(:disabled) {
+  border-color: color-mix(in oklab, var(--astr-indigo, #4f6bff) 52%, var(--astr-border));
+}
+
+.nuh-proposal-bar-btn.is-primary {
+  background: color-mix(in oklab, #e05a2b 12%, var(--astr-surface));
+  border-color: color-mix(in oklab, #e05a2b 40%, var(--astr-border));
+  color: #c84b20;
+  font-weight: 600;
+}
+
+:root[data-mantine-color-scheme='dark'] .nuh-proposal-bar-btn.is-primary {
+  color: #ff9c75;
+}
+
+.nuh-proposal-bar-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  border: none;
+  background: transparent;
+  color: var(--astr-muted);
+  cursor: pointer;
+}
+
+.nuh-proposal-bar-close:hover {
+  background: color-mix(in oklab, var(--astr-border) 45%, transparent);
+  color: var(--astr-text);
+}

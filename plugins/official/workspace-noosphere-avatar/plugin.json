@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "id": "workspace-noosphere-avatar",
+  "name": "识海化身 · 语音球与常驻管家",
+  "version": "1.0.0",
+  "category": "workspace",
+  "description": "提供桌面全息悬浮语音球、移动端语音交互球、蓝牙遥控语音直达与常驻项目管家对话首页；依赖「识海」插件，开启条件较高（需本地语音/声纹模型或绑定常驻项目），默认关闭",
+  "author": "Astrorder",
+  "icon": "microphone",
+  "default_enabled": false,
+  "permissions": [],
+  "backend": {
+    "type": "none"
+  },
+  "settings": {
+    "mode": "none"
+  },
+  "frontend": {
+    "mode": "esm",
+    "entry": "ui/entry.js",
+    "styles": [],
+    "sdk_version": "^1.0"
+  }
+}

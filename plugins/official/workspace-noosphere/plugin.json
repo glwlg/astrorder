@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "id": "workspace-noosphere",
+  "name": "识海 · 个人认知中枢",
+  "version": "1.0.0",
+  "category": "workspace",
+  "description": "领域隔离的个人识海脉络、决策原则、承诺追踪、话术推演与心智胶囊自动注入；默认开启，关闭后隐藏「识海」入口并停止后台记忆整理与预审巡检",
+  "author": "Astrorder",
+  "icon": "sparkles",
+  "default_enabled": true,
+  "permissions": [],
+  "backend": {
+    "type": "none"
+  },
+  "settings": {
+    "mode": "none"
+  },
+  "frontend": {
+    "mode": "esm",
+    "entry": "ui/entry.js",
+    "styles": [
+      "ui/entry.css"
+    ],
+    "sdk_version": "^1.0"
+  },
+  "contributes": {
+    "pages": [
+      {
+        "id": "noosphere",
+        "title": "识海",
+        "path": "/noosphere",
+        "mobile_path": "/mobile/noosphere",
+        "icon": "sparkles",
+        "category": "workspace",
+        "order": 30,
+        "hide_in_office_mode": false
+      }
+    ]
+  }
+}

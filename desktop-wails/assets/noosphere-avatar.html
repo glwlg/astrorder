@@ -1,0 +1,1518 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="color-scheme" content="dark">
+<title>识海 · 全息化身</title>
+<style>
+  * {
+    box-sizing: border-box;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  html,
+  body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: transparent !important;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+
+  .hidden {
+    display: none !important;
+  }
+
+  /* Pure Full-Screen Deep-Space Holographic Stage — ZERO Text Clutter */
+  .holo-stage {
+    position: fixed;
+    inset: 0;
+    width: 100vw;
+    height: 100vh;
+    background:
+      radial-gradient(circle at 50% 50%, rgba(7, 16, 32, 0.88) 0%, rgba(3, 8, 18, 0.94) 56%, rgba(1, 3, 9, 0.98) 100%);
+    backdrop-filter: blur(22px) saturate(145%);
+    -webkit-backdrop-filter: blur(22px) saturate(145%);
+    overflow: hidden;
+    animation: stageBloom 260ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  @keyframes stageBloom {
+    from { opacity: 0; transform: scale(0.98); }
+    to { opacity: 1; transform: scale(1); }
+  }
+
+  #jarvisCanvas {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+    z-index: 1;
+    cursor: default;
+  }
+
+  /* Ultra-Subtle Ghost Icon-Only Controls (Invisible at rest, appear softly on mouse movement) */
+  .ghost-controls {
+    position: fixed;
+    top: 26px;
+    right: 28px;
+    z-index: 10;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 280ms ease;
+  }
+
+  .holo-stage.show-ghost .ghost-controls,
+  .ghost-controls:hover,
+  .ghost-controls:focus-within {
+    opacity: 0.72;
+    pointer-events: auto;
+  }
+
+  .ghost-icon-btn {
+    width: 40px;
+    height: 40px;
+    border-radius: 50%;
+    border: 1px solid rgba(125, 211, 252, 0.24);
+    background: rgba(8, 18, 34, 0.62);
+    color: rgba(226, 232, 240, 0.88);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: border-color 150ms ease, background-color 150ms ease, color 150ms ease, transform 110ms ease, box-shadow 150ms ease;
+  }
+
+  .ghost-icon-btn:hover {
+    border-color: rgba(125, 211, 252, 0.68);
+    background: rgba(14, 30, 56, 0.86);
+    color: #ffffff;
+    box-shadow: 0 0 18px rgba(56, 189, 248, 0.28);
+  }
+
+  .ghost-icon-btn:active {
+    transform: scale(0.94);
+  }
+
+  .ghost-icon-btn.is-live {
+    border-color: rgba(56, 189, 248, 0.52);
+    color: #7dd3fc;
+    box-shadow: 0 0 14px rgba(56, 189, 248, 0.24);
+  }
+
+  .ghost-icon-btn.is-muted {
+    border-color: rgba(148, 163, 184, 0.24);
+    color: rgba(148, 163, 184, 0.68);
+  }
+
+  .ghost-icon-btn.is-close:hover {
+    border-color: rgba(248, 113, 113, 0.68);
+    color: #fecaca;
+    box-shadow: 0 0 18px rgba(248, 113, 113, 0.26);
+  }
+
+  /* Pure Icon-Only L3 Approval Orbs (Only rendered when an L3 redline verdict is pending) */
+  .decision-orbs {
+    position: fixed;
+    left: 50%;
+    bottom: 64px;
+    transform: translateX(-50%);
+    z-index: 9;
+    display: flex;
+    align-items: center;
+    gap: 28px;
+    animation: orbRise 220ms cubic-bezier(0.2, 0.9, 0.2, 1);
+  }
+
+  @keyframes orbRise {
+    from { opacity: 0; transform: translate(-50%, 14px) scale(0.92); }
+    to { opacity: 1; transform: translate(-50%, 0) scale(1); }
+  }
+
+  .verdict-orb {
+    width: 56px;
+    height: 56px;
+    border-radius: 50%;
+    border: 1.5px solid rgba(255, 255, 255, 0.22);
+    background: rgba(10, 20, 38, 0.72);
+    backdrop-filter: blur(14px);
+    color: #ffffff;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: transform 130ms ease, box-shadow 150ms ease, border-color 150ms ease, background-color 150ms ease;
+  }
+
+  .verdict-orb.is-approve {
+    border-color: rgba(45, 212, 191, 0.62);
+    color: #5eead4;
+    box-shadow: 0 0 24px rgba(45, 212, 191, 0.28);
+  }
+  .verdict-orb.is-approve:hover {
+    transform: scale(1.08);
+    background: rgba(13, 148, 136, 0.55);
+    color: #ffffff;
+  }
+
+  .verdict-orb.is-reject {
+    border-color: rgba(251, 113, 133, 0.62);
+    color: #fda4af;
+    box-shadow: 0 0 24px rgba(251, 113, 133, 0.28);
+  }
+  .verdict-orb.is-reject:hover {
+    transform: scale(1.08);
+    background: rgba(190, 18, 60, 0.55);
+    color: #ffffff;
+  }
+</style>
+</head>
+<body>
+  <div id="liveAnnouncer" class="sr-only" aria-live="polite" aria-atomic="true"></div>
+
+  <div id="stage" class="holo-stage" data-state="idle">
+    <canvas id="jarvisCanvas" aria-label="识海全息球体核心"></canvas>
+
+    <!-- Zero-Text Ghost Icon Controls (Fade in softly on mouse motion) -->
+    <div class="ghost-controls" role="toolbar" aria-label="全息核心控制">
+      <button id="micToggleBtn" type="button" class="ghost-icon-btn is-live" aria-label="切换麦克风收音">
+        <svg id="micOnSvg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="9" y="2" width="6" height="11" rx="3"></rect>
+          <path d="M5 10a7 7 0 0 0 14 0"></path>
+          <line x1="12" y1="19" x2="12" y2="22"></line>
+        </svg>
+        <svg id="micOffSvg" class="hidden" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <line x1="2" y1="2" x2="22" y2="22"></line>
+          <path d="M18.89 13.23A7.12 7.12 0 0 0 19 10"></path>
+          <path d="M5 10a7 7 0 0 0 12 4.9"></path>
+          <path d="M15 9.34V5a3 3 0 0 0-5.68-1.33"></path>
+          <path d="M9 9v1a3 3 0 0 0 5.12 2.12"></path>
+          <line x1="12" y1="19" x2="12" y2="22"></line>
+        </svg>
+      </button>
+      <button id="hideAvatarBtn" type="button" class="ghost-icon-btn is-close" aria-label="收起全息化身">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round">
+          <line x1="18" y1="6" x2="6" y2="18"></line>
+          <line x1="6" y1="6" x2="18" y2="18"></line>
+        </svg>
+      </button>
+    </div>
+
+    <!-- Pure Icon-Only L3 Decision Orbs (Only visible when an L3 decision awaits approval) -->
+    <div id="decisionOrbs" class="decision-orbs hidden" role="group" aria-label="高风险操作拍板">
+      <button id="decApproveBtn" type="button" class="verdict-orb is-approve" aria-label="批准">
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+          <polyline points="20 6 9 17 4 12"></polyline>
+        </svg>
+      </button>
+      <button id="decRejectBtn" type="button" class="verdict-orb is-reject" aria-label="退回">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round">
+          <line x1="18" y1="6" x2="6" y2="18"></line>
+          <line x1="6" y1="6" x2="18" y2="18"></line>
+        </svg>
+      </button>
+    </div>
+  </div>
+
+  <script type="module">
+    import * as svc from '/bindings/astrorder.dev/desktop/noosphereavatarservice.js';
+
+    const state = {
+      live: null,
+      ownerName: '',
+      lastSpokenReplyId: '',
+      lastSpokenBriefId: '',
+      activeAudio: null,
+      activeAudioUrl: '',
+      speakingActive: false,
+      ws: null,
+      wsReconnectTimer: null,
+      // Continuous Owner-Voiceprint-Gated Mic Stream
+      micEnabled: true,
+      micAvailable: false,
+      micSpeaking: false,
+      micWs: null,
+      micReconnectTimer: null,
+      browserStream: null,
+      browserAudioCtx: null,
+      browserProcessor: null,
+      unmuteTimer: null,
+      ghostTimer: null,
+      pendingDecisionId: '',
+    };
+
+    const el = {
+      stage: document.getElementById('stage'),
+      canvas: document.getElementById('jarvisCanvas'),
+      liveAnnouncer: document.getElementById('liveAnnouncer'),
+      micToggleBtn: document.getElementById('micToggleBtn'),
+      micOnSvg: document.getElementById('micOnSvg'),
+      micOffSvg: document.getElementById('micOffSvg'),
+      hideAvatarBtn: document.getElementById('hideAvatarBtn'),
+      decisionOrbs: document.getElementById('decisionOrbs'),
+      decApproveBtn: document.getElementById('decApproveBtn'),
+      decRejectBtn: document.getElementById('decRejectBtn'),
+    };
+
+    // =========================================================================
+    // 60FPS PURE 3D FUTURISTIC HOLOGRAPHIC J.A.R.V.I.S. SPHERE ENGINE
+    // =========================================================================
+    const PALETTES = {
+      idle: {
+        primary: [56, 189, 248],
+        secondary: [37, 99, 235],
+        spark: [251, 191, 36],
+        speed: 1.0,
+        energy: 0.24,
+        waveAmp: 0.20,
+      },
+      listening: {
+        primary: [251, 146, 60],
+        secondary: [250, 204, 21],
+        spark: [56, 189, 248],
+        speed: 2.35,
+        energy: 0.94,
+        waveAmp: 0.96,
+      },
+      working: {
+        primary: [34, 211, 238],
+        secondary: [129, 140, 248],
+        spark: [96, 165, 250],
+        speed: 2.05,
+        energy: 0.72,
+        waveAmp: 0.58,
+      },
+      approval: {
+        primary: [245, 158, 11],
+        secondary: [249, 115, 22],
+        spark: [251, 113, 133],
+        speed: 1.5,
+        energy: 0.76,
+        waveAmp: 0.64,
+      },
+      speaking: {
+        primary: [45, 212, 191],
+        secondary: [56, 189, 248],
+        spark: [253, 224, 71],
+        speed: 1.8,
+        energy: 0.85,
+        waveAmp: 0.90,
+      },
+    };
+
+    const holo = {
+      ctx: el.canvas.getContext('2d'),
+      width: window.innerWidth,
+      height: window.innerHeight,
+      dpr: Math.min(window.devicePixelRatio || 1, 2),
+      time: 0,
+      lastTs: 0,
+      raf: 0,
+      targetKey: 'idle',
+      liveAudioLevel: 0,
+      smoothAudioLevel: 0,
+      cur: {
+        primary: [56, 189, 248],
+        secondary: [37, 99, 235],
+        spark: [251, 191, 36],
+        speed: 1.0,
+        energy: 0.24,
+        waveAmp: 0.20,
+      },
+      pointerX: 0,
+      pointerY: 0,
+      smoothPtrX: 0,
+      smoothPtrY: 0,
+      shockwaves: [],
+      particles: [],
+      dust: [],
+      satellites: [],
+      reducedMotion: window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches || false,
+    };
+
+    (function initSphereGeometry() {
+      const N = 380;
+      const goldenAngle = Math.PI * (3 - Math.sqrt(5));
+      for (let i = 0; i < N; i++) {
+        const y = 1 - (i / (N - 1)) * 2;
+        const r = Math.sqrt(Math.max(0, 1 - y * y));
+        const theta = goldenAngle * i;
+        holo.particles.push({
+          bx: Math.cos(theta) * r,
+          by: y,
+          bz: Math.sin(theta) * r,
+          theta,
+          phi: Math.acos(Math.max(-1, Math.min(1, y))),
+          isSpark: i % 11 === 0,
+          size: i % 17 === 0 ? 2.6 : i % 5 === 0 ? 1.9 : 1.25,
+        });
+      }
+      for (let i = 0; i < 96; i++) {
+        holo.dust.push({
+          x: Math.random(),
+          y: Math.random(),
+          vx: (Math.random() - 0.5) * 0.00018,
+          vy: -0.00008 - Math.random() * 0.00022,
+          r: 0.7 + Math.random() * 1.5,
+          a: 0.14 + Math.random() * 0.36,
+          p: Math.random() * Math.PI * 2,
+        });
+      }
+    })();
+
+    function triggerShockwave(strength = 1.0, colorOverride = null) {
+      holo.shockwaves.push({ age: 0, maxAge: 1.4, strength, color: colorOverride });
+      if (holo.shockwaves.length > 7) holo.shockwaves.shift();
+    }
+
+    function resizeCanvas() {
+      holo.width = window.innerWidth;
+      holo.height = window.innerHeight;
+      holo.dpr = Math.min(window.devicePixelRatio || 1, 2);
+      el.canvas.width = Math.max(1, Math.floor(holo.width * holo.dpr));
+      el.canvas.height = Math.max(1, Math.floor(holo.height * holo.dpr));
+      if (holo.ctx) holo.ctx.setTransform(holo.dpr, 0, 0, holo.dpr, 0, 0);
+    }
+
+    function lerp(a, b, k) { return a + (b - a) * k; }
+    function lerpRGB(cur, target, k) {
+      cur[0] = lerp(cur[0], target[0], k);
+      cur[1] = lerp(cur[1], target[1], k);
+      cur[2] = lerp(cur[2], target[2], k);
+    }
+    function rgba(rgb, a) {
+      return `rgba(${Math.round(rgb[0])}, ${Math.round(rgb[1])}, ${Math.round(rgb[2])}, ${a})`;
+    }
+    function accentRGB(accent) {
+      switch (accent) {
+        case 'teal': return [45, 212, 191];
+        case 'orange': return [251, 146, 60];
+        case 'mustard': return [251, 191, 36];
+        case 'indigo': return [129, 140, 248];
+        default: return [96, 165, 250];
+      }
+    }
+
+    function drawProjectedRing(ctx, cx, cy, radius, tiltX, tiltY, rotZ, segments, color, lineWidth, dashed) {
+      const steps = 96;
+      ctx.save();
+      ctx.lineWidth = lineWidth;
+      ctx.strokeStyle = color;
+      if (dashed) ctx.setLineDash([7, 10]);
+      const cosX = Math.cos(tiltX), sinX = Math.sin(tiltX);
+      const cosY = Math.cos(tiltY), sinY = Math.sin(tiltY);
+
+      for (let seg = 0; seg < segments.length; seg++) {
+        const [a0, a1] = segments[seg];
+        ctx.beginPath();
+        const count = Math.max(12, Math.round(((a1 - a0) / (Math.PI * 2)) * steps));
+        for (let i = 0; i <= count; i++) {
+          const a = rotZ + a0 + ((a1 - a0) * i) / count;
+          const x0 = Math.cos(a) * radius;
+          const y0 = Math.sin(a) * radius;
+          const y1 = y0 * cosX;
+          const z1 = y0 * sinX;
+          const x2 = x0 * cosY + z1 * sinY;
+          const z2 = -x0 * sinY + z1 * cosY;
+          const p = 760 / (760 - z2);
+          const sx = cx + x2 * p;
+          const sy = cy + y1 * p;
+          if (i === 0) ctx.moveTo(sx, sy);
+          else ctx.lineTo(sx, sy);
+        }
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    function drawFrame(ts) {
+      if (document.hidden) {
+        holo.raf = 0;
+        return;
+      }
+      const ctx = holo.ctx;
+      if (!ctx) return;
+      const dt = holo.lastTs ? Math.min(0.05, (ts - holo.lastTs) / 1000) : 0.016;
+      holo.lastTs = ts;
+
+      const target = PALETTES[holo.targetKey] || PALETTES.idle;
+      const k = Math.min(1, dt * 4.8);
+      lerpRGB(holo.cur.primary, target.primary, k);
+      lerpRGB(holo.cur.secondary, target.secondary, k);
+      lerpRGB(holo.cur.spark, target.spark, k);
+      holo.cur.speed = lerp(holo.cur.speed, target.speed, k);
+      holo.cur.energy = lerp(holo.cur.energy, target.energy, k);
+      holo.cur.waveAmp = lerp(holo.cur.waveAmp, target.waveAmp, k);
+
+      holo.smoothAudioLevel = lerp(holo.smoothAudioLevel, holo.liveAudioLevel, Math.min(1, dt * 16));
+      holo.liveAudioLevel = Math.max(0, holo.liveAudioLevel - dt * 1.4);
+
+      holo.smoothPtrX = lerp(holo.smoothPtrX, holo.pointerX, Math.min(1, dt * 5.5));
+      holo.smoothPtrY = lerp(holo.smoothPtrY, holo.pointerY, Math.min(1, dt * 5.5));
+
+      const voiceBoost = holo.smoothAudioLevel;
+      const effEnergy = Math.min(1.25, holo.cur.energy + voiceBoost * 0.72);
+      const effWave = Math.min(1.35, holo.cur.waveAmp + voiceBoost * 1.05);
+
+      if (!holo.reducedMotion) {
+        holo.time += dt * (holo.cur.speed + voiceBoost * 1.2);
+      }
+
+      const W = holo.width;
+      const H = holo.height;
+      const cx = W * 0.5;
+      const cy = H * 0.5; // Dead center of screen!
+      const baseR = Math.max(132, Math.min(238, Math.min(W, H) * 0.235));
+      const t = holo.time;
+
+      ctx.clearRect(0, 0, W, H);
+
+      // 1. Subtle Deep-Space Ambient Holo-Dust
+      ctx.save();
+      for (const d of holo.dust) {
+        if (!holo.reducedMotion) {
+          d.x = (d.x + d.vx + 1) % 1;
+          d.y = (d.y + d.vy + 1) % 1;
+        }
+        const twinkle = 0.55 + 0.45 * Math.sin(t * 1.4 + d.p);
+        ctx.fillStyle = rgba(holo.cur.primary, d.a * twinkle * 0.68);
+        ctx.beginPath();
+        ctx.arc(d.x * W, d.y * H, d.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+
+      // 2. Atmospheric Outer Bloom
+      ctx.save();
+      const outerBloom = ctx.createRadialGradient(cx, cy, baseR * 0.14, cx, cy, baseR * 2.25);
+      outerBloom.addColorStop(0, rgba(holo.cur.primary, 0.26 + effEnergy * 0.16));
+      outerBloom.addColorStop(0.46, rgba(holo.cur.secondary, 0.13 + effEnergy * 0.09));
+      outerBloom.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      ctx.fillStyle = outerBloom;
+      ctx.beginPath();
+      ctx.arc(cx, cy, baseR * 2.25, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+
+      // 3. Precision Outer Compass Ring (Pure Geometric Ticks — Zero Text)
+      ctx.save();
+      const compassR = baseR * 1.48;
+      ctx.strokeStyle = rgba(holo.cur.primary, 0.18 + voiceBoost * 0.12);
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.arc(cx, cy, compassR, 0, Math.PI * 2);
+      ctx.stroke();
+
+      const tickRot = t * 0.08;
+      for (let i = 0; i < 72; i++) {
+        const a = tickRot + (i / 72) * Math.PI * 2;
+        const major = i % 9 === 0;
+        const r1 = compassR - (major ? 12 : 5);
+        const r2 = compassR;
+        ctx.strokeStyle = rgba(holo.cur.primary, major ? 0.52 : 0.18);
+        ctx.lineWidth = major ? 1.6 : 0.9;
+        ctx.beginPath();
+        ctx.moveTo(cx + Math.cos(a) * r1, cy + Math.sin(a) * r1);
+        ctx.lineTo(cx + Math.cos(a) * r2, cy + Math.sin(a) * r2);
+        ctx.stroke();
+      }
+      ctx.restore();
+
+      // 4. 96-Bar Real-Time Voice-Reactive Circular Acoustic Spectrum Crown
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      const barCount = 96;
+      const specBaseR = baseR * 1.13;
+      for (let i = 0; i < barCount; i++) {
+        const a = (i / barCount) * Math.PI * 2 - Math.PI / 2;
+        const w1 = Math.sin(i * 0.42 + t * 5.2) * 0.5 + 0.5;
+        const w2 = Math.cos(i * 0.78 - t * 3.8) * 0.5 + 0.5;
+        const w3 = Math.sin(i * 1.38 + t * 8.4) * 0.5 + 0.5;
+        const wave = w1 * 0.45 + w2 * 0.35 + w3 * 0.2;
+        const len = 4 + wave * (10 + effWave * 42);
+        const isHot = i % 6 === 0;
+        ctx.strokeStyle = rgba(isHot ? holo.cur.spark : holo.cur.primary, 0.24 + wave * (0.3 + effWave * 0.42));
+        ctx.lineWidth = isHot ? 2.4 : 1.5;
+        ctx.beginPath();
+        ctx.moveTo(cx + Math.cos(a) * specBaseR, cy + Math.sin(a) * specBaseR);
+        ctx.lineTo(cx + Math.cos(a) * (specBaseR + len), cy + Math.sin(a) * (specBaseR + len));
+        ctx.stroke();
+      }
+      ctx.restore();
+
+      // 5. Tilted 3D Gyroscopic Energy Rings
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      drawProjectedRing(
+        ctx, cx, cy, baseR * 1.3,
+        0.58 + holo.smoothPtrY * 0.25,
+        0.26 + holo.smoothPtrX * 0.25,
+        t * 0.55,
+        [[0.0, 1.35], [1.9, 3.3], [4.1, 5.45]],
+        rgba(holo.cur.primary, 0.56),
+        2.1,
+        false
+      );
+      drawProjectedRing(
+        ctx, cx, cy, baseR * 1.39,
+        -0.64 + holo.smoothPtrY * 0.2,
+        -0.36 + holo.smoothPtrX * 0.2,
+        -t * 0.42,
+        [[0.2, 2.1], [2.8, 5.1]],
+        rgba(holo.cur.spark, 0.44),
+        1.5,
+        true
+      );
+      drawProjectedRing(
+        ctx, cx, cy, baseR * 1.22,
+        1.05 + holo.smoothPtrY * 0.15,
+        -0.18 + holo.smoothPtrX * 0.15,
+        t * 0.84,
+        [[0.0, 0.9], [1.6, 2.5], [3.3, 4.4], [5.1, 5.9]],
+        rgba(holo.cur.secondary, 0.48),
+        1.65,
+        false
+      );
+      ctx.restore();
+
+      // 6. Volumetric Liquid-Light Inner Core Plasma
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      const corePulse = 1 + Math.sin(t * 2.6) * (0.03 + effEnergy * 0.05) + voiceBoost * 0.09;
+      const coreGrad = ctx.createRadialGradient(cx, cy, 4, cx, cy, baseR * 0.98 * corePulse);
+      coreGrad.addColorStop(0, rgba([255, 255, 255], 0.62 + effEnergy * 0.2));
+      coreGrad.addColorStop(0.22, rgba(holo.cur.spark, 0.46 + effEnergy * 0.2));
+      coreGrad.addColorStop(0.55, rgba(holo.cur.primary, 0.30 + effEnergy * 0.16));
+      coreGrad.addColorStop(0.86, rgba(holo.cur.secondary, 0.12));
+      coreGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      ctx.fillStyle = coreGrad;
+      ctx.beginPath();
+      ctx.arc(cx, cy, baseR * 0.98 * corePulse, 0, Math.PI * 2);
+      ctx.fill();
+
+      for (let lobe = 0; lobe < 3; lobe++) {
+        const la = t * (0.9 + lobe * 0.35) + lobe * ((Math.PI * 2) / 3);
+        const lx = cx + Math.cos(la) * baseR * 0.28;
+        const ly = cy + Math.sin(la * 1.2) * baseR * 0.24;
+        const lg = ctx.createRadialGradient(lx, ly, 2, lx, ly, baseR * 0.58);
+        const col = lobe === 0 ? holo.cur.primary : lobe === 1 ? holo.cur.secondary : holo.cur.spark;
+        lg.addColorStop(0, rgba(col, 0.36 + effEnergy * 0.14));
+        lg.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        ctx.fillStyle = lg;
+        ctx.beginPath();
+        ctx.arc(lx, ly, baseR * 0.58, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+
+      // 7. 3D Fibonacci Neural Particle Lattice + Synaptic Web
+      const rotY = t * 0.46 + holo.smoothPtrX * 0.62;
+      const rotX = Math.sin(t * 0.27) * 0.28 + holo.smoothPtrY * 0.52;
+      const cosY = Math.cos(rotY), sinY = Math.sin(rotY);
+      const cosX = Math.cos(rotX), sinX = Math.sin(rotX);
+
+      const projected = new Array(holo.particles.length);
+      const frontNodes = [];
+
+      for (let i = 0; i < holo.particles.length; i++) {
+        const p = holo.particles[i];
+        const disp =
+          Math.sin(p.theta * 3 + t * 2.4) *
+          Math.cos(p.phi * 4 - t * 1.8) *
+          (0.036 + effEnergy * 0.085);
+        const r = baseR * (0.94 + disp);
+        const x0 = p.bx * r;
+        const y0 = p.by * r;
+        const z0 = p.bz * r;
+
+        const x1 = x0 * cosY + z0 * sinY;
+        const z1 = -x0 * sinY + z0 * cosY;
+        const y2 = y0 * cosX - z1 * sinX;
+        const z2 = y0 * sinX + z1 * cosX;
+
+        const persp = 680 / (680 - z2);
+        const item = {
+          sx: cx + x1 * persp,
+          sy: cy + y2 * persp,
+          z2,
+          depth: (z2 / baseR + 1) * 0.5,
+          p,
+          persp,
+        };
+        projected[i] = item;
+        if (item.depth > 0.52 && i % 2 === 0) frontNodes.push(item);
+      }
+
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      const linkDistSq = (baseR * 0.27) * (baseR * 0.27);
+      ctx.lineWidth = 0.88;
+      for (let i = 0; i < frontNodes.length; i++) {
+        const a = frontNodes[i];
+        let links = 0;
+        for (let j = i + 1; j < frontNodes.length; j++) {
+          const b = frontNodes[j];
+          const dx = a.sx - b.sx;
+          const dy = a.sy - b.sy;
+          const d2 = dx * dx + dy * dy;
+          if (d2 < linkDistSq) {
+            const fade = (1 - d2 / linkDistSq) * Math.min(a.depth, b.depth);
+            ctx.strokeStyle = rgba(holo.cur.primary, fade * (0.28 + effEnergy * 0.26));
+            ctx.beginPath();
+            ctx.moveTo(a.sx, a.sy);
+            ctx.lineTo(b.sx, b.sy);
+            ctx.stroke();
+            links++;
+            if (links >= 3) break;
+          }
+        }
+      }
+
+      projected.sort((a, b) => a.z2 - b.z2);
+      for (let i = 0; i < projected.length; i++) {
+        const item = projected[i];
+        const alpha = 0.14 + item.depth * (0.76 + effEnergy * 0.12);
+        const rad = item.p.size * item.persp * (0.65 + item.depth * 0.65);
+        const col = item.p.isSpark ? holo.cur.spark : item.depth > 0.72 ? holo.cur.primary : holo.cur.secondary;
+
+        ctx.fillStyle = rgba(col, alpha * 0.36);
+        ctx.beginPath();
+        ctx.arc(item.sx, item.sy, rad * 2.5, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = item.depth > 0.82 ? rgba([255, 255, 255], alpha * 0.94) : rgba(col, alpha);
+        ctx.beginPath();
+        ctx.arc(item.sx, item.sy, rad, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+
+      // 8. Orbiting Live Task Satellites
+      if (holo.satellites.length > 0) {
+        ctx.save();
+        ctx.globalCompositeOperation = 'lighter';
+        const satOrbit = baseR * 1.58;
+        for (let i = 0; i < holo.satellites.length; i++) {
+          const sat = holo.satellites[i];
+          const a = t * 0.85 + (i / holo.satellites.length) * Math.PI * 2;
+          const sx = cx + Math.cos(a) * satOrbit;
+          const sy = cy + Math.sin(a) * satOrbit * 0.76;
+          const col = accentRGB(sat.accent);
+          ctx.strokeStyle = rgba(col, 0.44);
+          ctx.lineWidth = 2.2;
+          ctx.beginPath();
+          ctx.ellipse(cx, cy, satOrbit, satOrbit * 0.76, 0, a - 0.55, a);
+          ctx.stroke();
+
+          ctx.fillStyle = rgba(col, 0.34);
+          ctx.beginPath();
+          ctx.arc(sx, sy, 12, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.fillStyle = rgba([255, 255, 255], 0.95);
+          ctx.beginPath();
+          ctx.arc(sx, sy, 4.5, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
+      }
+
+      // 9. Expanding Holographic Shockwave Ripples
+      if (holo.shockwaves.length > 0) {
+        ctx.save();
+        ctx.globalCompositeOperation = 'lighter';
+        for (let i = holo.shockwaves.length - 1; i >= 0; i--) {
+          const sw = holo.shockwaves[i];
+          sw.age += dt;
+          if (sw.age >= sw.maxAge) {
+            holo.shockwaves.splice(i, 1);
+            continue;
+          }
+          const prog = sw.age / sw.maxAge;
+          const ease = 1 - Math.pow(1 - prog, 3);
+          const rr = baseR * (0.95 + ease * 1.18);
+          const alpha = (1 - prog) * 0.55 * sw.strength;
+          ctx.strokeStyle = rgba(sw.color || holo.cur.primary, alpha);
+          ctx.lineWidth = 2.4 * (1 - prog * 0.7);
+          ctx.beginPath();
+          ctx.arc(cx, cy, rr, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+
+      holo.raf = requestAnimationFrame(drawFrame);
+    }
+
+    function ensureAnimationLoop() {
+      if (!holo.raf && !document.hidden) {
+        holo.lastTs = 0;
+        holo.raf = requestAnimationFrame(drawFrame);
+      }
+    }
+
+    // =========================================================================
+    // DUAL-ENGINE CHINESE TTS WITH ECHO-SAFE MIC MUTE
+    // =========================================================================
+    function syncMicMute() {
+      if (!state.micWs || state.micWs.readyState !== WebSocket.OPEN) return;
+      const remoteActive = Boolean(state.live?.listening_phase);
+      const shouldMute = !state.micEnabled || state.speakingActive || remoteActive;
+      try {
+        state.micWs.send(JSON.stringify({ type: 'mute', muted: shouldMute }));
+      } catch {}
+    }
+
+    function schedulePostSpeechUnmute() {
+      clearTimeout(state.unmuteTimer);
+      state.unmuteTimer = setTimeout(() => {
+        syncMicMute();
+      }, 360);
+    }
+
+    function announceAccessible(text) {
+      const clean = String(text || '').trim();
+      if (!clean) return;
+      if (typeof document.ariaNotify === 'function') {
+        try { document.ariaNotify(clean); return; } catch {}
+      }
+      el.liveAnnouncer.textContent = '';
+      requestAnimationFrame(() => { el.liveAnnouncer.textContent = clean; });
+    }
+
+    let speechRunId = 0;
+    let speechControllers = [];
+
+    function stopSpeech() {
+      speechRunId += 1;
+      for (const ctrl of speechControllers) {
+        try { ctrl.abort(); } catch {}
+      }
+      speechControllers = [];
+      state.speakingActive = false;
+      try {
+        if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+      } catch {}
+      if (state.activeAudio) {
+        try {
+          state.activeAudio.onended = null;
+          state.activeAudio.onerror = null;
+          state.activeAudio.pause();
+        } catch {}
+        state.activeAudio = null;
+      }
+      if (state.activeAudioUrl) {
+        URL.revokeObjectURL(state.activeAudioUrl);
+        state.activeAudioUrl = '';
+      }
+      syncMicMute();
+      render();
+    }
+
+    function cleanAvatarTTSText(raw) {
+      return String(raw || '')
+        .replace(/```[\s\S]*?```/g, ' ')
+        .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+        .replace(/[`*_#~>|]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+    }
+
+    function splitAvatarTTSSentences(raw) {
+      const clean = cleanAvatarTTSText(raw);
+      if (!clean) return [];
+      const parts = clean.split(/(?<=[。！？!?；;…\n])/).map((s) => s.trim()).filter(Boolean);
+      const atomic = [];
+      for (const part of parts) {
+        if (part.length <= 96) {
+          atomic.push(part);
+          continue;
+        }
+        const subs = part.split(/(?<=[，,、：:])/).map((s) => s.trim()).filter(Boolean);
+        let buf = '';
+        for (const sub of subs) {
+          if (buf && buf.length + sub.length > 96) {
+            atomic.push(buf);
+            buf = sub;
+          } else {
+            buf += sub;
+          }
+          while (buf.length > 96) {
+            atomic.push(buf.slice(0, 96));
+            buf = buf.slice(96);
+          }
+        }
+        if (buf) atomic.push(buf);
+      }
+      const chunks = [];
+      for (const seg of atomic) {
+        if (!chunks.length) { chunks.push(seg); continue; }
+        const limit = chunks.length === 1 ? 48 : 110;
+        const prev = chunks[chunks.length - 1];
+        if (prev.length + seg.length <= limit) {
+          chunks[chunks.length - 1] = prev + seg;
+        } else {
+          chunks.push(seg);
+        }
+      }
+      return chunks.filter(Boolean);
+    }
+
+    function pickChineseBrowserVoice(pref) {
+      if (!('speechSynthesis' in window)) return null;
+      const voices = window.speechSynthesis.getVoices() || [];
+      const zh = voices.filter((v) => /^zh/i.test(v.lang || ''));
+      if (!zh.length) return null;
+      const matchers = pref === 'female'
+        ? [/Xiaoxiao/i, /Xiaoyi/i, /Huihui/i, /Yaoyao/i]
+        : [/Yunxi/i, /Yunyang/i, /Yunjian/i, /Kangkang/i];
+      for (const re of matchers) {
+        const hit = zh.find((v) => re.test(v.name || ''));
+        if (hit) return hit;
+      }
+      return zh[0];
+    }
+
+    function playAvatarAudioBlob(blob, token) {
+      return new Promise((resolve, reject) => {
+        if (token !== speechRunId) { resolve(); return; }
+        const url = URL.createObjectURL(blob);
+        state.activeAudioUrl = url;
+        const audio = new Audio(url);
+        state.activeAudio = audio;
+        const cleanup = () => {
+          if (state.activeAudio === audio) state.activeAudio = null;
+          if (state.activeAudioUrl === url) {
+            URL.revokeObjectURL(url);
+            state.activeAudioUrl = '';
+          }
+        };
+        audio.onended = () => { cleanup(); resolve(); };
+        audio.onerror = () => { cleanup(); reject(new Error('audio play error')); };
+        audio.play().catch((err) => { cleanup(); reject(err); });
+      });
+    }
+
+    function fallbackSpeakViaBrowser(clean, settings, token) {
+      const voice = pickChineseBrowserVoice(settings?.tts_voice || 'auto');
+      if (voice && 'speechSynthesis' in window) {
+        try {
+          const u = new SpeechSynthesisUtterance(clean);
+          u.lang = 'zh-CN';
+          u.voice = voice;
+          u.rate = Number(settings?.tts_rate || 1.05);
+          u.onend = () => {
+            if (token !== speechRunId) return;
+            state.speakingActive = false;
+            schedulePostSpeechUnmute();
+            render();
+          };
+          u.onerror = () => {
+            if (token !== speechRunId) return;
+            state.speakingActive = false;
+            schedulePostSpeechUnmute();
+            render();
+          };
+          window.speechSynthesis.speak(u);
+          return true;
+        } catch {}
+      }
+      return false;
+    }
+
+    async function speakViaBackendChunks(clean, settings, token) {
+      const chunks = splitAvatarTTSSentences(clean);
+      if (!chunks.length) {
+        if (token === speechRunId) {
+          state.speakingActive = false;
+          schedulePostSpeechUnmute();
+          render();
+        }
+        return;
+      }
+      const fetchChunk = async (idx) => {
+        const ctrl = new AbortController();
+        speechControllers.push(ctrl);
+        const resp = await fetch('/api/v1/audio/tts', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: ctrl.signal,
+          body: JSON.stringify({
+            text: chunks[idx],
+            voice: settings?.tts_voice || 'auto',
+            rate: Number(settings?.tts_rate || 1.05),
+          }),
+        });
+        if (!resp.ok) throw new Error('tts http ' + resp.status);
+        return resp.blob();
+      };
+
+      let nextPromise = fetchChunk(0);
+      let playedAny = false;
+      try {
+        for (let i = 0; i < chunks.length; i += 1) {
+          if (token !== speechRunId) return;
+          const curPromise = nextPromise || fetchChunk(i);
+          nextPromise = i + 1 < chunks.length ? fetchChunk(i + 1) : null;
+          if (nextPromise) nextPromise.catch(() => {});
+          const blob = await curPromise;
+          if (token !== speechRunId) return;
+          playedAny = true;
+          state.speakingActive = true;
+          syncMicMute();
+          render();
+          await playAvatarAudioBlob(blob, token);
+        }
+        if (token === speechRunId) {
+          state.speakingActive = false;
+          schedulePostSpeechUnmute();
+          render();
+        }
+      } catch {
+        if (token !== speechRunId) return;
+        if (!playedAny && fallbackSpeakViaBrowser(clean, settings, token)) {
+          return;
+        }
+        state.speakingActive = false;
+        schedulePostSpeechUnmute();
+        render();
+      }
+    }
+
+    function speakChinese(text, settings) {
+      const clean = cleanAvatarTTSText(text);
+      if (!clean) return;
+      stopSpeech();
+      const token = speechRunId;
+      state.speakingActive = true;
+      syncMicMute();
+      triggerShockwave(1.0);
+      render();
+      // Always prioritize backend neural TTS (cloud or local Kokoro) over WebView2 legacy SAPI5 speechSynthesis.
+      void speakViaBackendChunks(clean, settings, token);
+    }
+
+    if ('speechSynthesis' in window && typeof window.speechSynthesis.onvoiceschanged !== 'undefined') {
+      window.speechSynthesis.onvoiceschanged = () => { window.speechSynthesis.getVoices(); };
+    }
+
+    // =========================================================================
+    // HANDS-FREE OWNER-VOICEPRINT-GATED CONTINUOUS MIC STREAM
+    // =========================================================================
+    function downsampleFloat32ToPCM16(input, inRate, outRate) {
+      if (inRate === outRate) {
+        const out = new Int16Array(input.length);
+        for (let i = 0; i < input.length; i++) {
+          const s = Math.max(-1, Math.min(1, input[i]));
+          out[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+        }
+        return out.buffer;
+      }
+      const ratio = inRate / outRate;
+      const newLen = Math.max(1, Math.round(input.length / ratio));
+      const out = new Int16Array(newLen);
+      let offsetResult = 0;
+      let offsetBuffer = 0;
+      while (offsetResult < newLen) {
+        const nextOffsetBuffer = Math.min(input.length, Math.round((offsetResult + 1) * ratio));
+        let accum = 0;
+        let count = 0;
+        for (let i = offsetBuffer; i < nextOffsetBuffer; i++) {
+          accum += input[i];
+          count++;
+        }
+        const s = Math.max(-1, Math.min(1, count > 0 ? accum / count : 0));
+        out[offsetResult] = s < 0 ? s * 0x8000 : s * 0x7fff;
+        offsetResult++;
+        offsetBuffer = nextOffsetBuffer;
+      }
+      return out.buffer;
+    }
+
+    function stopBrowserMicCapture() {
+      if (state.browserProcessor) {
+        try { state.browserProcessor.disconnect(); } catch {}
+        state.browserProcessor = null;
+      }
+      if (state.browserAudioCtx) {
+        try { void state.browserAudioCtx.close(); } catch {}
+        state.browserAudioCtx = null;
+      }
+      if (state.browserStream) {
+        try { state.browserStream.getTracks().forEach((t) => t.stop()); } catch {}
+        state.browserStream = null;
+      }
+    }
+
+    function stopHandsFreeMic() {
+      clearTimeout(state.micReconnectTimer);
+      state.micReconnectTimer = null;
+      state.micSpeaking = false;
+      stopBrowserMicCapture();
+      if (state.micWs) {
+        const ws = state.micWs;
+        state.micWs = null;
+        try {
+          if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'stop' }));
+        } catch {}
+        try { ws.close(); } catch {}
+      }
+      render();
+    }
+
+    async function startBrowserMicFallback(host, ticket, params) {
+      if (document.hidden || !state.micEnabled) return;
+      if (!navigator.mediaDevices?.getUserMedia) return;
+      try {
+        const devices = await navigator.mediaDevices.enumerateDevices?.();
+        if (devices && devices.length > 0 && !devices.some((d) => d.kind === 'audioinput')) {
+          state.micAvailable = false;
+          render();
+          return;
+        }
+      } catch {}
+
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+            channelCount: 1,
+          },
+        });
+        if (document.hidden || !state.micEnabled) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+        state.browserStream = stream;
+        const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        state.browserAudioCtx = audioCtx;
+        const src = audioCtx.createMediaStreamSource(stream);
+        const proc = audioCtx.createScriptProcessor(4096, 1, 1);
+        const silentSink = audioCtx.createGain();
+        silentSink.gain.value = 0;
+        state.browserProcessor = proc;
+
+        params.set('capture', 'browser');
+        const wsUrl = `ws://${host}/api/v1/audio/local-stream?${params.toString()}${ticket ? `&token=${encodeURIComponent(ticket)}` : ''}`;
+        const ws = new WebSocket(wsUrl);
+        ws.binaryType = 'arraybuffer';
+        state.micWs = ws;
+
+        ws.onopen = () => {
+          state.micAvailable = true;
+          syncMicMute();
+          render();
+        };
+        ws.onmessage = handleMicWSMessage;
+        ws.onclose = () => {
+          stopBrowserMicCapture();
+          if (state.micWs === ws) state.micWs = null;
+          state.micSpeaking = false;
+          render();
+          if (!document.hidden && state.micEnabled) {
+            clearTimeout(state.micReconnectTimer);
+            state.micReconnectTimer = setTimeout(() => void startHandsFreeMic(), 4000);
+          }
+        };
+        ws.onerror = () => { try { ws.close(); } catch {} };
+
+        proc.onaudioprocess = (ev) => {
+          if (!state.micWs || state.micWs.readyState !== WebSocket.OPEN) return;
+          if (!state.micEnabled || state.speakingActive || Boolean(state.live?.listening_phase)) return;
+          const ch0 = ev.inputBuffer.getChannelData(0);
+          const pcmBuf = downsampleFloat32ToPCM16(ch0, audioCtx.sampleRate, 16000);
+          try { state.micWs.send(pcmBuf); } catch {}
+        };
+        src.connect(proc);
+        proc.connect(silentSink);
+        silentSink.connect(audioCtx.destination);
+      } catch {
+        stopBrowserMicCapture();
+        state.micAvailable = false;
+        render();
+      }
+    }
+
+    function handleMicWSMessage(ev) {
+      try {
+        const msg = JSON.parse(String(ev.data || ''));
+        switch (msg.type) {
+          case 'ready':
+            state.micAvailable = Boolean(msg.mic_available);
+            if (!msg.mic_available && msg.capture_mode === 'none') {
+              // No native WASAPI mic — try browser mic fallback cleanly if available, else stay in remote-ready mode
+              const prevWs = state.micWs;
+              state.micWs = null;
+              try { prevWs?.close(); } catch {}
+              void (async () => {
+                try {
+                  const host = await svc.BackendHost();
+                  if (!host || document.hidden || !state.micEnabled) return;
+                  const tRes = await apiJSON('/api/v1/auth/ws-ticket', 'POST', {});
+                  const params = buildConciergeMicParams();
+                  await startBrowserMicFallback(host, tRes?.ticket || '', params);
+                } catch {}
+              })();
+              return;
+            }
+            syncMicMute();
+            render();
+            break;
+
+          case 'level': {
+            const rms = Number(msg.rms || 0);
+            if (rms > 0.008) {
+              holo.liveAudioLevel = Math.min(1, Math.pow(rms * 6.5, 0.78));
+            }
+            break;
+          }
+
+          case 'speech_state':
+            state.micSpeaking = Boolean(msg.speaking);
+            if (state.micSpeaking) {
+              triggerShockwave(0.65);
+            }
+            render();
+            break;
+
+          case 'rejected':
+            // Non-owner voiceprint rejected cleanly: subtle cool dim ripple, zero dispatch!
+            state.micSpeaking = false;
+            triggerShockwave(0.42, [100, 116, 139]);
+            render();
+            break;
+
+          case 'utterance': {
+            state.micSpeaking = false;
+            const text = String(msg.text || '').trim();
+            if (!text) break;
+            triggerShockwave(1.3, [251, 191, 36]);
+            void dispatchVoiceUtterance(text);
+            break;
+          }
+        }
+      } catch {}
+    }
+
+    function buildConciergeMicParams() {
+      const cfg = state.live?.settings || {};
+      const params = new URLSearchParams();
+      params.set('mode', 'concierge');
+      params.set('capture', 'native');
+      params.set('gate', cfg.voiceprint_gate_enabled === false ? '0' : '1');
+      if (cfg.owner_voiceprint_id) params.set('owner_profile_id', cfg.owner_voiceprint_id);
+      const ownerName = cfg.owner_voiceprint_name || state.ownerName || '';
+      if (ownerName) params.set('owner_name', ownerName);
+      return params;
+    }
+
+    async function startHandsFreeMic() {
+      if (document.hidden || !state.micEnabled) return;
+      if (state.micWs && (state.micWs.readyState === WebSocket.OPEN || state.micWs.readyState === WebSocket.CONNECTING)) {
+        return;
+      }
+      try {
+        const host = await svc.BackendHost();
+        if (!host) return;
+        const ticketRes = await apiJSON('/api/v1/auth/ws-ticket', 'POST', {});
+        const ticket = ticketRes?.ticket || '';
+        const params = buildConciergeMicParams();
+        const wsUrl = `ws://${host}/api/v1/audio/local-stream?${params.toString()}${ticket ? `&token=${encodeURIComponent(ticket)}` : ''}`;
+        const ws = new WebSocket(wsUrl);
+        state.micWs = ws;
+        ws.onopen = () => { syncMicMute(); };
+        ws.onmessage = handleMicWSMessage;
+        ws.onclose = () => {
+          if (state.micWs === ws) state.micWs = null;
+          state.micSpeaking = false;
+          render();
+          if (!document.hidden && state.micEnabled && state.micAvailable) {
+            clearTimeout(state.micReconnectTimer);
+            state.micReconnectTimer = setTimeout(() => void startHandsFreeMic(), 3500);
+          }
+        };
+        ws.onerror = () => { try { ws.close(); } catch {} };
+      } catch {
+        if (!document.hidden && state.micEnabled) {
+          clearTimeout(state.micReconnectTimer);
+          state.micReconnectTimer = setTimeout(() => void startHandsFreeMic(), 5000);
+        }
+      }
+    }
+
+    // =========================================================================
+    // CONCIERGE API & LIVE STATE SYNC
+    // =========================================================================
+    async function apiJSON(path, method = 'GET', body = undefined) {
+      const init = { method, headers: {} };
+      if (body !== undefined) {
+        init.headers['Content-Type'] = 'application/json';
+        init.body = JSON.stringify(body);
+      }
+      const res = await fetch(path, init);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return res.json();
+    }
+
+    async function dispatchVoiceUtterance(text) {
+      try {
+        const res = await apiJSON('/api/v1/concierge/utterance', 'POST', {
+          text,
+          source: 'holo_voice',
+        });
+        if (res?.state) applyLiveState(res.state, true);
+      } catch {}
+    }
+
+    async function resolveDecision(decisionId, action) {
+      triggerShockwave(1.1);
+      try {
+        const res = await apiJSON('/api/v1/concierge/decisions/resolve', 'POST', {
+          decision_id: decisionId,
+          action,
+        });
+        if (res?.state) applyLiveState(res.state, true);
+      } catch {}
+    }
+
+    function applyLiveState(next, triggerSideEffects = true) {
+      if (!next) return;
+      const prevPhase = state.live?.listening_phase || '';
+      state.live = next;
+
+      // Immediate barge-in + auto-summon when Bluetooth Voice Remote starts recording at home
+      if (next.listening_phase === 'recording' && prevPhase !== 'recording') {
+        stopSpeech();
+        triggerShockwave(1.3);
+        if (next.settings?.route_remote_to_concierge !== false) {
+          void svc.Summon().catch(() => {});
+        }
+      }
+      syncMicMute();
+
+      if (triggerSideEffects) {
+        if (next.last_reply?.id && next.last_reply.id !== state.lastSpokenReplyId) {
+          state.lastSpokenReplyId = next.last_reply.id;
+          triggerShockwave(1.0);
+          if (next.last_reply.should_speak && !next.meeting_silent) {
+            speakChinese(next.last_reply.text, next.settings);
+          }
+          announceAccessible(next.last_reply.text);
+        }
+        const topBrief = (next.briefings || [])[0];
+        if (topBrief?.id && topBrief.id !== state.lastSpokenBriefId) {
+          state.lastSpokenBriefId = topBrief.id;
+          triggerShockwave(0.8);
+          if (topBrief.should_speak && !next.meeting_silent) {
+            speakChinese(topBrief.spoken_text || topBrief.summary, next.settings);
+          }
+        }
+      } else {
+        if (next.last_reply?.id && !state.lastSpokenReplyId) {
+          state.lastSpokenReplyId = next.last_reply.id;
+        }
+        const topBrief = (next.briefings || [])[0];
+        if (topBrief?.id && !state.lastSpokenBriefId) {
+          state.lastSpokenBriefId = topBrief.id;
+        }
+      }
+      render();
+    }
+
+    function render() {
+      const live = state.live;
+      const activeJobs = live?.active_jobs || [];
+      const decisions = live?.pending_decisions || [];
+
+      let visualState = 'idle';
+      if (live?.listening_phase || state.micSpeaking) {
+        visualState = 'listening';
+      } else if (state.speakingActive) {
+        visualState = 'speaking';
+      } else if (decisions.length > 0) {
+        visualState = 'approval';
+      } else if (live?.steward_busy || activeJobs.length > 0) {
+        visualState = 'working';
+      }
+
+      holo.targetKey = visualState;
+      el.stage.dataset.state = visualState;
+      holo.satellites = activeJobs.slice(0, 5).map((j) => ({
+        id: j.id,
+        accent: j.realm_accent || 'cobalt',
+      }));
+
+      el.micToggleBtn.classList.toggle('is-live', state.micEnabled);
+      el.micToggleBtn.classList.toggle('is-muted', !state.micEnabled);
+      el.micOnSvg.classList.toggle('hidden', !state.micEnabled);
+      el.micOffSvg.classList.toggle('hidden', state.micEnabled);
+
+      const topDecision = !live?.listening_phase && decisions.length > 0 ? decisions[0] : null;
+      state.pendingDecisionId = topDecision ? topDecision.id : '';
+      el.decisionOrbs.classList.toggle('hidden', !topDecision);
+    }
+
+    function dismissStage() {
+      stopHandsFreeMic();
+      void svc.Hide().catch(() => {});
+    }
+
+    // ---- Interactions ----
+    function revealGhostBriefly() {
+      el.stage.classList.add('show-ghost');
+      clearTimeout(state.ghostTimer);
+      state.ghostTimer = setTimeout(() => {
+        el.stage.classList.remove('show-ghost');
+      }, 2200);
+    }
+
+    resizeCanvas();
+    window.addEventListener('resize', resizeCanvas);
+    window.addEventListener('pointermove', (e) => {
+      holo.pointerX = (e.clientX / Math.max(1, window.innerWidth) - 0.5) * 2;
+      holo.pointerY = (e.clientY / Math.max(1, window.innerHeight) - 0.5) * 2;
+      revealGhostBriefly();
+    });
+
+    el.canvas.addEventListener('click', (e) => {
+      const cx = window.innerWidth * 0.5;
+      const cy = window.innerHeight * 0.5;
+      const hitR = Math.min(window.innerWidth, window.innerHeight) * 0.3;
+      if (Math.hypot(e.clientX - cx, e.clientY - cy) <= hitR) {
+        if (state.speakingActive) {
+          stopSpeech();
+        }
+        triggerShockwave(1.15);
+        if (!state.micEnabled) {
+          state.micEnabled = true;
+          void startHandsFreeMic();
+        }
+      }
+    });
+
+    el.canvas.addEventListener('dblclick', (e) => {
+      const cx = window.innerWidth * 0.5;
+      const cy = window.innerHeight * 0.5;
+      const hitR = Math.min(window.innerWidth, window.innerHeight) * 0.3;
+      if (Math.hypot(e.clientX - cx, e.clientY - cy) > hitR) {
+        dismissStage();
+      }
+    });
+
+    el.micToggleBtn.addEventListener('click', () => {
+      state.micEnabled = !state.micEnabled;
+      if (state.micEnabled) {
+        void startHandsFreeMic();
+      } else {
+        stopHandsFreeMic();
+      }
+      render();
+    });
+
+    el.hideAvatarBtn.addEventListener('click', dismissStage);
+
+    el.decApproveBtn.addEventListener('click', () => {
+      if (state.pendingDecisionId) void resolveDecision(state.pendingDecisionId, 'approve');
+    });
+    el.decRejectBtn.addEventListener('click', () => {
+      if (state.pendingDecisionId) void resolveDecision(state.pendingDecisionId, 'reject');
+    });
+
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') dismissStage();
+    });
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) {
+        stopHandsFreeMic();
+      } else {
+        resizeCanvas();
+        triggerShockwave(1.0);
+        ensureAnimationLoop();
+        if (state.micEnabled) void startHandsFreeMic();
+      }
+    });
+
+    // ---- Hydration + Live Authenticated WebSocket Stream ----
+    async function hydrate() {
+      try {
+        const [snap, overview] = await Promise.all([
+          apiJSON('/api/v1/concierge/state'),
+          apiJSON('/api/v1/noosphere/overview').catch(() => null),
+        ]);
+        if (overview?.identity?.owner_name) {
+          state.ownerName = overview.identity.owner_name;
+        }
+        applyLiveState(snap, false);
+        if (!document.hidden && state.micEnabled) {
+          void startHandsFreeMic();
+        }
+      } catch {}
+    }
+
+    async function connectWS() {
+      if (state.ws && (state.ws.readyState === WebSocket.OPEN || state.ws.readyState === WebSocket.CONNECTING)) {
+        return;
+      }
+      try {
+        const host = await svc.BackendHost();
+        if (!host) return;
+        const ticketRes = await apiJSON('/api/v1/auth/ws-ticket', 'POST', {});
+        const ticket = ticketRes?.ticket || '';
+        const wsUrl = `ws://${host}/ws/v1/events?after=0${ticket ? `&token=${encodeURIComponent(ticket)}` : ''}`;
+        const ws = new WebSocket(wsUrl);
+        state.ws = ws;
+        ws.onmessage = (ev) => {
+          try {
+            const env = JSON.parse(String(ev.data || ''));
+            if (env?.type === 'concierge.state' && env.data) {
+              applyLiveState(env.data, true);
+            } else if (env?.type === 'approval.created' || env?.type === 'approval.resolved') {
+              void hydrate();
+            }
+          } catch {}
+        };
+        ws.onclose = () => {
+          if (state.ws === ws) state.ws = null;
+          clearTimeout(state.wsReconnectTimer);
+          state.wsReconnectTimer = setTimeout(() => void connectWS(), 2500);
+        };
+        ws.onerror = () => { try { ws.close(); } catch {} };
+      } catch {
+        clearTimeout(state.wsReconnectTimer);
+        state.wsReconnectTimer = setTimeout(() => void connectWS(), 4000);
+      }
+    }
+
+    ensureAnimationLoop();
+    void hydrate();
+    void connectWS();
+    setInterval(() => {
+      if (!state.ws || state.ws.readyState !== WebSocket.OPEN) void hydrate();
+    }, 10000);
+  </script>
+</body>
+</html>
