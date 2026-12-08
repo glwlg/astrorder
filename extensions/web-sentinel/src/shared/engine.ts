@@ -552,3 +552,71 @@ export function renderClientTemplate(
     return vars[key] ?? ''
   })
 }
+
+function isOpenableHttpUrl(raw: string | undefined): boolean {
+  const s = (raw || '').trim()
+  if (!s || !/^https?:\/\//i.test(s) || s.includes('*')) return false
+  try {
+    new URL(s)
+    return true
+  } catch {
+    return false
+  }
+}
+
+function normalizePatternToOpenableUrl(pattern: string | undefined): string {
+  const s = (pattern || '').trim()
+  if (!s || s.startsWith('/')) return ''
+  if (isOpenableHttpUrl(s)) return s
+  if (/^https?:\/\//i.test(s) && s.includes('*')) {
+    const prefix = s.slice(0, s.indexOf('*')).trim()
+    if (isOpenableHttpUrl(prefix)) return prefix
+  }
+  return ''
+}
+
+function isXhrApiEndpointUrl(rule: WatchRule, url: string, apiUrl?: string): boolean {
+  if (rule.captureMode !== 'xhr') return false
+  const clean = url.trim()
+  if (!clean) return false
+  if (apiUrl && clean === apiUrl.trim()) return true
+  const xhrPat = (rule.xhrUrlPattern || '').trim()
+  if (xhrPat && xhrPat !== '*' && matchesUrlPattern(clean, xhrPat)) return true
+  return false
+}
+
+/**
+ * Resolves the human-browsable effective webpage URL for notifications, logs,
+ * and Astrorder links. For XHR/Fetch rules, strictly prefers the live webpage
+ * or configured effective page URL (`urlPattern` / non-API `targetUrl`) over
+ * the replayed JSON/GraphQL API endpoint URL.
+ */
+export function resolveRulePageUrl(
+  rule: WatchRule,
+  candidateUrl?: string,
+  apiUrl?: string,
+): string {
+  const liveOk = isOpenableHttpUrl(candidateUrl) && !isXhrApiEndpointUrl(rule, candidateUrl!, apiUrl)
+  if (liveOk) return candidateUrl!.trim()
+
+  const patternUrl = normalizePatternToOpenableUrl(rule.urlPattern)
+  const patternOk = Boolean(patternUrl) && !isXhrApiEndpointUrl(rule, patternUrl, apiUrl)
+  const targetOk = isOpenableHttpUrl(rule.targetUrl) && !isXhrApiEndpointUrl(rule, rule.targetUrl, apiUrl)
+
+  // If urlPattern uses a wildcard and targetUrl is a more specific matching page URL, prefer targetUrl
+  if (
+    targetOk &&
+    patternOk &&
+    (rule.urlPattern || '').includes('*') &&
+    matchesUrlPattern(rule.targetUrl, rule.urlPattern)
+  ) {
+    return rule.targetUrl.trim()
+  }
+  if (patternOk) return patternUrl
+  if (targetOk) return rule.targetUrl.trim()
+
+  // Last-resort fallback (e.g. pure GET JSON API rule with no effective page URL)
+  if (isOpenableHttpUrl(rule.targetUrl)) return rule.targetUrl.trim()
+  if (isOpenableHttpUrl(candidateUrl)) return candidateUrl!.trim()
+  return ''
+}

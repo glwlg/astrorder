@@ -37,7 +37,18 @@ const (
 
 	pendingWeChatTTL = 10 * time.Minute
 	pendingReplyTTL  = 20 * time.Minute
+
+	defaultMediaCoalesceWindow  = 5 * time.Second
+	defaultMediaCoalesceMaxHold = 15 * time.Second
+	maxMediaBatchAttachments    = 10
 )
+
+type pendingMediaBatch struct {
+	seq       uint64
+	msg       InboundMessage
+	startedAt time.Time
+	timer     *time.Timer
+}
 
 type persistedBridgeState struct {
 	Version        int                            `json:"version"`
@@ -113,11 +124,15 @@ type Service struct {
 	lastListKind      map[string]string
 	qrLogin           *QRLoginSession
 	qrCancel       context.CancelFunc
-	seenMsgIDs         map[string]time.Time
-	historyRetryDelays []time.Duration
-	eventUnsub         func()
-	closed         bool
-	wg             sync.WaitGroup
+	seenMsgIDs           map[string]time.Time
+	mediaBatches         map[string]*pendingMediaBatch
+	chatDispatchLocks    map[string]*sync.Mutex
+	mediaCoalesceWindow  time.Duration
+	mediaCoalesceMaxHold time.Duration
+	historyRetryDelays   []time.Duration
+	eventUnsub           func()
+	closed               bool
+	wg                   sync.WaitGroup
 }
 
 // NewService constructs the builtin IM Bridge plugin service.
@@ -154,9 +169,13 @@ func NewService(opts Options) *Service {
 		pendingReplies:    map[string]pendingReplyRoute{},
 		sessionSnapshots:  map[string][]SessionOption{},
 		approvalSnapshots: map[string][]approvalSnapshotItem{},
-		botSnapshots:      map[string][]BotInfo{},
-		lastListKind:      map[string]string{},
-		seenMsgIDs:        map[string]time.Time{},
+		botSnapshots:         map[string][]BotInfo{},
+		lastListKind:         map[string]string{},
+		seenMsgIDs:           map[string]time.Time{},
+		mediaBatches:         map[string]*pendingMediaBatch{},
+		chatDispatchLocks:    map[string]*sync.Mutex{},
+		mediaCoalesceWindow:  defaultMediaCoalesceWindow,
+		mediaCoalesceMaxHold: defaultMediaCoalesceMaxHold,
 	}
 
 	s.loadPersistedState(context.Background())
@@ -207,6 +226,12 @@ func (s *Service) Close(_ context.Context) error {
 	for ch, cancel := range s.chanCancels {
 		cancel()
 		delete(s.chanCancels, ch)
+	}
+	for k, batch := range s.mediaBatches {
+		if batch != nil && batch.timer != nil {
+			batch.timer.Stop()
+		}
+		delete(s.mediaBatches, k)
 	}
 	unsub := s.eventUnsub
 	s.eventUnsub = nil
@@ -1668,11 +1693,178 @@ func (s *Service) handleInboundMessage(ctx context.Context, msg InboundMessage) 
 		return
 	}
 
+	chatKey := targetKey(msg.Channel, msg.TargetID)
+
 	// Built-in slash commands.
 	if strings.HasPrefix(text, "/") {
 		if handled := s.handleSlashCommand(ctx, msg, text); handled {
 			return
 		}
+	}
+
+	// WeChat / IM protocols deliver image/file and its accompanying text as two
+	// separate messages. Buffer pure-attachment messages briefly per chat so
+	// back-to-back images + follow-up text merge into one cohesive multimodal
+	// turn instead of firing a bare image turn and colliding with the text.
+	if text == "" && len(msg.Attachments) > 0 {
+		sessionKey, pendingBotRef := s.resolveInboundTarget(msg.Channel, msg.TargetID)
+		if sessionKey != "" || pendingBotRef != "" {
+			flushed, buffered := s.stageMediaOnlyInbound(chatKey, msg)
+			if buffered {
+				return
+			}
+			msg = flushed
+		}
+	} else {
+		msg = s.mergePendingMediaBatch(chatKey, msg)
+	}
+
+	s.dispatchInboundMessage(ctx, msg)
+}
+
+func (s *Service) chatDispatchLock(chatKey string) *sync.Mutex {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.chatDispatchLocks == nil {
+		s.chatDispatchLocks = map[string]*sync.Mutex{}
+	}
+	mu, ok := s.chatDispatchLocks[chatKey]
+	if !ok {
+		mu = &sync.Mutex{}
+		s.chatDispatchLocks[chatKey] = mu
+	}
+	return mu
+}
+
+func (s *Service) stageMediaOnlyInbound(chatKey string, msg InboundMessage) (InboundMessage, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return InboundMessage{}, true
+	}
+	window := s.mediaCoalesceWindow
+	if window <= 0 {
+		return msg, false
+	}
+	maxHold := s.mediaCoalesceMaxHold
+	if maxHold < window {
+		maxHold = window
+	}
+	now := time.Now()
+	batch, exists := s.mediaBatches[chatKey]
+	if !exists || batch == nil {
+		copied := msg
+		copied.Attachments = append([]InboundAttachment(nil), msg.Attachments...)
+		batch = &pendingMediaBatch{
+			seq:       1,
+			msg:       copied,
+			startedAt: now,
+		}
+		s.mediaBatches[chatKey] = batch
+	} else {
+		if batch.timer != nil {
+			batch.timer.Stop()
+		}
+		batch.seq++
+		batch.msg.Attachments = append(batch.msg.Attachments, msg.Attachments...)
+		if strings.TrimSpace(msg.ContextToken) != "" {
+			batch.msg.ContextToken = msg.ContextToken
+		}
+		if strings.TrimSpace(msg.MessageID) != "" {
+			batch.msg.MessageID = msg.MessageID
+		}
+		if strings.TrimSpace(msg.SenderName) != "" {
+			batch.msg.SenderName = msg.SenderName
+		}
+		if strings.TrimSpace(msg.SenderID) != "" {
+			batch.msg.SenderID = msg.SenderID
+		}
+		if strings.TrimSpace(msg.ChatType) != "" {
+			batch.msg.ChatType = msg.ChatType
+		}
+	}
+
+	remaining := maxHold - now.Sub(batch.startedAt)
+	if len(batch.msg.Attachments) >= maxMediaBatchAttachments || remaining <= 0 {
+		flushed := batch.msg
+		delete(s.mediaBatches, chatKey)
+		return flushed, false
+	}
+	wait := window
+	if remaining < wait {
+		wait = remaining
+	}
+	expectedSeq := batch.seq
+	batch.timer = time.AfterFunc(wait, func() {
+		s.flushMediaBatch(chatKey, expectedSeq)
+	})
+	return InboundMessage{}, true
+}
+
+func (s *Service) mergePendingMediaBatch(chatKey string, msg InboundMessage) InboundMessage {
+	s.mu.Lock()
+	batch, ok := s.mediaBatches[chatKey]
+	if ok && batch != nil {
+		if batch.timer != nil {
+			batch.timer.Stop()
+		}
+		delete(s.mediaBatches, chatKey)
+	}
+	s.mu.Unlock()
+	if !ok || batch == nil || len(batch.msg.Attachments) == 0 {
+		return msg
+	}
+	merged := msg
+	combined := make([]InboundAttachment, 0, len(batch.msg.Attachments)+len(msg.Attachments))
+	combined = append(combined, batch.msg.Attachments...)
+	combined = append(combined, msg.Attachments...)
+	merged.Attachments = combined
+	if strings.TrimSpace(merged.ContextToken) == "" {
+		merged.ContextToken = batch.msg.ContextToken
+	}
+	return merged
+}
+
+func (s *Service) discardPendingMediaBatch(chatKey string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if batch, ok := s.mediaBatches[chatKey]; ok && batch != nil {
+		if batch.timer != nil {
+			batch.timer.Stop()
+		}
+		delete(s.mediaBatches, chatKey)
+	}
+}
+
+func (s *Service) flushMediaBatch(chatKey string, expectedSeq uint64) {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	batch, ok := s.mediaBatches[chatKey]
+	if !ok || batch == nil || batch.seq != expectedSeq {
+		s.mu.Unlock()
+		return
+	}
+	delete(s.mediaBatches, chatKey)
+	msg := batch.msg
+	s.wg.Add(1)
+	s.mu.Unlock()
+
+	defer s.wg.Done()
+	s.dispatchInboundMessage(s.parentCtx, msg)
+}
+
+func (s *Service) dispatchInboundMessage(ctx context.Context, msg InboundMessage) {
+	chatKey := targetKey(msg.Channel, msg.TargetID)
+	chatMu := s.chatDispatchLock(chatKey)
+	chatMu.Lock()
+	defer chatMu.Unlock()
+
+	text := strings.TrimSpace(msg.Text)
+	if text == "" && len(msg.Attachments) == 0 {
+		return
 	}
 
 	// Resolve routing: explicit binding (Bot or active session) -> default Bot -> legacy default session.
@@ -1753,6 +1945,7 @@ func (s *Service) handleInboundMessage(ctx context.Context, msg InboundMessage) 
 	}
 
 	cmdID := "im-" + randomHexBytes(8)
+	prevRoute, hadPrevRoute := s.snapshotPendingReply(sessionKey)
 	// Record reply route + pre-submit history baseline before submitting so fast
 	// completions still route back and stale historical replies are never echoed.
 	s.registerPendingReply(ctx, sessionKey, msg, cmdID, true)
@@ -1768,6 +1961,41 @@ func (s *Service) handleInboundMessage(ctx context.Context, msg InboundMessage) 
 	})
 	if err != nil {
 		s.clearPendingReplyIfMatch(sessionKey, cmdID)
+		if isTransientBusyOrLoadingSubmitError(ctx, err) {
+			queuedCmdID := "im-q-" + randomHexBytes(6)
+			s.registerPendingReply(ctx, sessionKey, msg, queuedCmdID, true)
+			_, qErr := s.options.SessionSubmit(ctx, map[string]any{
+				"id":             queuedCmdID,
+				"agent_id":       parts[0],
+				"session_id":     parts[1],
+				"action":         "enqueue",
+				"text":           submitText,
+				"attachment_ids": attachmentIDs,
+				"target_id":      nil,
+			})
+			if qErr == nil {
+				_ = s.replyToInbound(ctx, msg, "⏳ 当前会话正在加载/执行中，已自动将这条消息加入排队，上一条完成后会继续处理并回复。")
+				kind := "text"
+				if len(attachmentIDs) > 0 {
+					kind = "image"
+				}
+				s.appendLog(MessageLogEntry{
+					Direction:  "inbound",
+					Channel:    msg.Channel,
+					TargetID:   msg.TargetID,
+					Kind:       kind,
+					Summary:    "[自动排队] " + truncateRunes(submitText, 72),
+					SessionKey: sessionKey,
+					Status:     "ok",
+				})
+				return
+			}
+			s.clearPendingReplyIfMatch(sessionKey, queuedCmdID)
+			err = fmt.Errorf("%v（自动入队失败：%v）", err, qErr)
+		}
+		if hadPrevRoute {
+			s.restorePendingReplyIfEmpty(sessionKey, prevRoute)
+		}
 		_ = s.replyToInbound(ctx, msg, "投递到星序会话失败："+err.Error())
 		s.appendLog(MessageLogEntry{
 			Direction:  "inbound",
@@ -1795,6 +2023,29 @@ func (s *Service) handleInboundMessage(ctx context.Context, msg InboundMessage) 
 		SessionKey: sessionKey,
 		Status:     "ok",
 	})
+}
+
+func isTransientBusyOrLoadingSubmitError(ctx context.Context, err error) bool {
+	if err == nil || (ctx != nil && ctx.Err() != nil) {
+		return false
+	}
+	msg := strings.ToLower(strings.TrimSpace(err.Error()))
+	for _, needle := range []string{
+		"already being loaded",
+		"session is loading",
+		"already loading",
+		"queued send requires an idle session",
+		"attachments must be queued",
+		"session is busy",
+		"already running",
+		"turn in progress",
+		"first handoff delivery is unconfirmed",
+	} {
+		if strings.Contains(msg, needle) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Service) isSenderAllowedLocked(msg InboundMessage) bool {
@@ -2126,6 +2377,24 @@ func (s *Service) clearPendingReplyIfMatch(sessionKey, cmdID string) {
 	defer s.mu.Unlock()
 	if cur, ok := s.pendingReplies[sessionKey]; ok && (cmdID == "" || cur.CommandID == cmdID) {
 		delete(s.pendingReplies, sessionKey)
+	}
+}
+
+func (s *Service) snapshotPendingReply(sessionKey string) (pendingReplyRoute, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r, ok := s.pendingReplies[sessionKey]
+	if !ok || time.Since(r.CreatedAt) > pendingReplyTTL {
+		return pendingReplyRoute{}, false
+	}
+	return r, true
+}
+
+func (s *Service) restorePendingReplyIfEmpty(sessionKey string, route pendingReplyRoute) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, exists := s.pendingReplies[sessionKey]; !exists && time.Since(route.CreatedAt) <= pendingReplyTTL {
+		s.pendingReplies[sessionKey] = route
 	}
 }
 

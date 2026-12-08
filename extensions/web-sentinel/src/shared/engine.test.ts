@@ -10,6 +10,7 @@ import {
   looksLikeHtmlPayload,
   matchesUrlPattern,
   normalizeXhrValue,
+  resolveRulePageUrl,
 } from './engine'
 import { createEmptyRule } from './presets'
 import { DEFAULT_SETTINGS } from './storage'
@@ -421,5 +422,66 @@ describe('Web Sentinel Engine', () => {
     expect(r2.shouldTrigger).toBe(true)
     expect(r2.nextState.lastXhrRequest).toEqual(reqMeta)
     expect(r2.nextState.lastRefreshedAt).toBe(900)
+  })
+
+  it('resolves effective webpage URL instead of XHR API endpoint for notifications and logs', () => {
+    const apiUrl =
+      'http://10.10.10.32:8080/guolian-v8/service/ctp-affair/graphql?ctpAffairAffairCenterAffairSelectionInfoByConditionDataPost'
+    const portalUrl = 'http://10.10.10.32:8080/guolian-v8/main/portal'
+
+    // 1. Background SW replay passes API resp.url -> must resolve to rule.urlPattern (effective page URL)
+    const oaRule = createEmptyRule({
+      captureMode: 'xhr',
+      urlPattern: portalUrl,
+      targetUrl: '',
+      xhrUrlPattern: '/guolian-v8/service/ctp-affair/graphql',
+      xhrMethod: 'POST',
+    })
+    expect(resolveRulePageUrl(oaRule, apiUrl, apiUrl)).toBe(portalUrl)
+    expect(resolveRulePageUrl(oaRule, undefined, apiUrl)).toBe(portalUrl)
+
+    // 2. Even if targetUrl accidentally holds the API URL, urlPattern wins
+    const badTargetRule = createEmptyRule({
+      captureMode: 'xhr',
+      urlPattern: portalUrl,
+      targetUrl: apiUrl,
+      xhrUrlPattern: '/guolian-v8/service/ct',
+    })
+    expect(resolveRulePageUrl(badTargetRule, apiUrl, apiUrl)).toBe(portalUrl)
+
+    // 3. When live tab is open at a sub-route of portal, keep the live tab URL
+    const livePortalUrl = `${portalUrl}#/todo`
+    expect(resolveRulePageUrl(oaRule, livePortalUrl, apiUrl)).toBe(livePortalUrl)
+
+    // 4. Wildcard urlPattern prefers specific matching non-API targetUrl, or strips wildcard cleanly
+    const wildcardWithTarget = createEmptyRule({
+      captureMode: 'xhr',
+      urlPattern: 'http://10.10.10.32:8080/guolian-v8/main/*',
+      targetUrl: 'http://10.10.10.32:8080/guolian-v8/main/portal?tab=todo',
+      xhrUrlPattern: '/guolian-v8/service/ct',
+    })
+    expect(resolveRulePageUrl(wildcardWithTarget, apiUrl, apiUrl)).toBe(
+      'http://10.10.10.32:8080/guolian-v8/main/portal?tab=todo',
+    )
+
+    const wildcardNoTarget = createEmptyRule({
+      captureMode: 'xhr',
+      urlPattern: 'http://10.10.10.32:8080/guolian-v8/main/*',
+      targetUrl: '',
+      xhrUrlPattern: '/guolian-v8/service/ct',
+    })
+    expect(resolveRulePageUrl(wildcardNoTarget, apiUrl, apiUrl)).toBe('http://10.10.10.32:8080/guolian-v8/main/')
+
+    // 5. Pure direct GET JSON API rule with no webpage configured falls back to targetUrl
+    const pureApiRule = createEmptyRule({
+      captureMode: 'xhr',
+      urlPattern: '*',
+      targetUrl: 'https://api.example.com/status.json',
+      xhrUrlPattern: '/status.json',
+      xhrMethod: 'GET',
+    })
+    expect(resolveRulePageUrl(pureApiRule, undefined, 'https://api.example.com/status.json')).toBe(
+      'https://api.example.com/status.json',
+    )
   })
 })

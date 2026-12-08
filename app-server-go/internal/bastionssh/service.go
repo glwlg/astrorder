@@ -38,18 +38,24 @@ type pendingApproval struct {
 // Service manages active bastion SSH sessions, local PuTTY bridge handoffs,
 // WebSocket terminal streams, Agent command approvals, and audit logging.
 type Service struct {
-	options     Options
-	logger      *slog.Logger
-	bridgeToken string
-	tokenFile   string
-	logsDir     string
+	options       Options
+	logger        *slog.Logger
+	httpClient    *http.Client
+	bridgeToken   string
+	tokenFile     string
+	logsDir       string
+	decisionCache commandDecisionCache
 
-	mu          sync.RWMutex
-	config      Config
-	sessions    map[string]*SSHSession
-	approvals   map[string]*pendingApproval
-	audit       []AuditEntry
-	diagnostics []LaunchDiagnostic
+	mu                  sync.RWMutex
+	config              Config
+	sessions            map[string]*SSHSession
+	approvals           map[string]*pendingApproval
+	audit               []AuditEntry
+	diagnostics         []LaunchDiagnostic
+	activeChatAgentID   string
+	activeChatSessionID string
+	activeChatTitle     string
+	activeChatAt        time.Time
 }
 
 // NewService constructs a Bastion SSH service and writes the per-user loopback bridge token file.
@@ -58,12 +64,17 @@ func NewService(opts Options) *Service {
 	if logger == nil {
 		logger = slog.Default()
 	}
+	httpClient := opts.HTTPClient
+	if httpClient == nil {
+		httpClient = &http.Client{Timeout: decisionCallTimeout + 2*time.Second}
+	}
 	s := &Service{
-		options:   opts,
-		logger:    logger,
-		config:    Config{Policy: PolicyManual, DefaultTimeoutSec: 60},
-		sessions:  make(map[string]*SSHSession),
-		approvals: make(map[string]*pendingApproval),
+		options:    opts,
+		logger:     logger,
+		httpClient: httpClient,
+		config:     Config{Policy: PolicyManual, DefaultTimeoutSec: 60},
+		sessions:   make(map[string]*SSHSession),
+		approvals:  make(map[string]*pendingApproval),
 	}
 	s.loadConfig()
 	s.initBridgeToken()
@@ -268,9 +279,135 @@ func (s *Service) connect(ctx context.Context, cfg DialConfig) (*SSHSession, err
 	return DialSSHSession(ctx, cfg, onClose)
 }
 
+// SetActiveChatSession records the chat session currently focused in the user's UI
+// so newly bridged Xshell/SecureCRT/PuTTY sessions bind automatically to that session.
+func (s *Service) SetActiveChatSession(agentID, sessionID, title string) {
+	aid := strings.TrimSpace(agentID)
+	sid := strings.TrimSpace(sessionID)
+	stitle := strings.TrimSpace(title)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if sid == "" {
+		s.activeChatAgentID = ""
+		s.activeChatSessionID = ""
+		s.activeChatTitle = ""
+		s.activeChatAt = time.Time{}
+		return
+	}
+	s.activeChatAgentID = aid
+	s.activeChatSessionID = sid
+	s.activeChatTitle = stitle
+	s.activeChatAt = time.Now()
+}
+
+func (s *Service) lookupChatSessionTitle(ctx context.Context, agentID, sessionID string) string {
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" || s.options.Store == nil {
+		return ""
+	}
+	aid := strings.TrimSpace(agentID)
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	qctx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	defer cancel()
+	if aid != "" {
+		if row, err := s.options.Store.GetSession(qctx, aid, sid); err == nil && row != nil {
+			if rawTitle, ok := row["title"].(string); ok {
+				return strings.TrimSpace(rawTitle)
+			}
+		}
+	}
+	return ""
+}
+
+func (s *Service) resolveActiveChatSession(ctx context.Context) (agentID, sessionID, title string) {
+	const explicitFreshWindow = 5 * time.Minute
+
+	s.mu.RLock()
+	expAgent := s.activeChatAgentID
+	expSession := s.activeChatSessionID
+	expTitle := s.activeChatTitle
+	expAt := s.activeChatAt
+	s.mu.RUnlock()
+
+	if expSession != "" && !expAt.IsZero() && time.Since(expAt) > explicitFreshWindow {
+		expAgent, expSession, expTitle, expAt = "", "", "", time.Time{}
+	}
+
+	var viewAgent, viewSession, viewTitle string
+	var viewAt time.Time
+	if s.options.ActiveChatSession != nil {
+		viewAgent, viewSession, viewTitle, viewAt = s.options.ActiveChatSession()
+		viewAgent = strings.TrimSpace(viewAgent)
+		viewSession = strings.TrimSpace(viewSession)
+		viewTitle = strings.TrimSpace(viewTitle)
+	}
+
+	switch {
+	case viewSession != "" && expSession != "":
+		if viewAt.After(expAt) {
+			agentID, sessionID, title = viewAgent, viewSession, viewTitle
+		} else {
+			agentID, sessionID, title = expAgent, expSession, expTitle
+		}
+	case viewSession != "":
+		agentID, sessionID, title = viewAgent, viewSession, viewTitle
+	case expSession != "":
+		agentID, sessionID, title = expAgent, expSession, expTitle
+	}
+
+	if sessionID != "" && title == "" {
+		title = s.lookupChatSessionTitle(ctx, agentID, sessionID)
+	}
+	return agentID, sessionID, title
+}
+
+// BindSession binds or rebinds a bridged SSH session to a specific Astrorder chat session.
+func (s *Service) BindSession(ctx context.Context, bastionSessionID, agentID, sessionID, title string) (SessionSummary, error) {
+	sess := s.getSession(strings.TrimSpace(bastionSessionID))
+	if sess == nil {
+		return SessionSummary{}, errors.New("SSH 桥接终端会话不存在")
+	}
+	aid := strings.TrimSpace(agentID)
+	sid := strings.TrimSpace(sessionID)
+	stitle := strings.TrimSpace(title)
+	if sid != "" && stitle == "" {
+		stitle = s.lookupChatSessionTitle(ctx, aid, sid)
+	}
+	sess.BindChatSession(aid, sid, stitle)
+	summary := sess.Summary()
+	s.publishEvent("bastion.session.updated", map[string]any{
+		"session": summary,
+	})
+	return summary, nil
+}
+
+func matchesChatBinding(boundAgent, boundSess, chatAgent, chatSess string) bool {
+	cs := strings.TrimSpace(chatSess)
+	if cs == "" {
+		return true
+	}
+	bs := strings.TrimSpace(boundSess)
+	if bs == "" || bs != cs {
+		return false
+	}
+	ba := strings.TrimSpace(boundAgent)
+	ca := strings.TrimSpace(chatAgent)
+	if ba != "" && ca != "" && ba != ca {
+		return false
+	}
+	return true
+}
+
 // Handoff establishes a new bastion SSH session from a PuTTY bridge payload,
 // immediately discarding ephemeral credentials after dialing.
 func (s *Service) Handoff(ctx context.Context, cfg DialConfig) (SessionSummary, error) {
+	if strings.TrimSpace(cfg.BoundSessionID) == "" {
+		cfg.BoundAgentID, cfg.BoundSessionID, cfg.BoundSessionTitle = s.resolveActiveChatSession(ctx)
+	} else if strings.TrimSpace(cfg.BoundSessionTitle) == "" {
+		cfg.BoundSessionTitle = s.lookupChatSessionTitle(ctx, cfg.BoundAgentID, cfg.BoundSessionID)
+	}
 	diag := LaunchDiagnostic{
 		Host:          cfg.Host,
 		Port:          cfg.Port,
@@ -287,6 +424,9 @@ func (s *Service) Handoff(ctx context.Context, cfg DialConfig) (SessionSummary, 
 		diag.Error = err.Error()
 		s.recordDiagnostic(diag)
 		return SessionSummary{}, err
+	}
+	if strings.TrimSpace(cfg.BoundSessionID) != "" {
+		sess.BindChatSession(cfg.BoundAgentID, cfg.BoundSessionID, cfg.BoundSessionTitle)
 	}
 
 	s.mu.Lock()
@@ -335,6 +475,11 @@ func (s *Service) ServeBridge(w http.ResponseWriter, r *http.Request) {
 
 // RegisterClientSession creates a bridged session backed by an official Xshell / SecureCRT script.
 func (s *Service) RegisterClientSession(req ClientRegisterRequest) (SessionSummary, string, error) {
+	if strings.TrimSpace(req.BoundSessionID) == "" {
+		req.BoundAgentID, req.BoundSessionID, req.BoundSessionTitle = s.resolveActiveChatSession(context.Background())
+	} else if strings.TrimSpace(req.BoundSessionTitle) == "" {
+		req.BoundSessionTitle = s.lookupChatSessionTitle(context.Background(), req.BoundAgentID, req.BoundSessionID)
+	}
 	onClose := func(closedSess *SSHSession) {
 		s.publishEvent("bastion.session.closed", map[string]any{
 			"session": closedSess.Summary(),
@@ -345,14 +490,17 @@ func (s *Service) RegisterClientSession(req ClientRegisterRequest) (SessionSumma
 		logsDir = filepath.Join(s.options.DataDir, "bastion-ssh", "logs")
 	}
 	sess, err := NewClientRelaySession(ClientRelayConfig{
-		ClientType:      req.ClientType,
-		Title:           req.Title,
-		Host:            req.Host,
-		Username:        req.Username,
-		LogsDir:         logsDir,
-		InitialScreen:   req.InitialScreen,
-		InitialLiveLine: req.InitialLiveLine,
-		HeartbeatWindow: s.options.RelayHeartbeatWindow,
+		ClientType:        req.ClientType,
+		Title:             req.Title,
+		Host:              req.Host,
+		Username:          req.Username,
+		LogsDir:           logsDir,
+		InitialScreen:     req.InitialScreen,
+		InitialLiveLine:   req.InitialLiveLine,
+		HeartbeatWindow:   s.options.RelayHeartbeatWindow,
+		BoundAgentID:      req.BoundAgentID,
+		BoundSessionID:    req.BoundSessionID,
+		BoundSessionTitle: req.BoundSessionTitle,
 	}, onClose)
 	if err != nil {
 		return SessionSummary{}, "", err
@@ -411,6 +559,9 @@ func (s *Service) ServeClientBridge(w http.ResponseWriter, r *http.Request) {
 			req.Host = r.URL.Query().Get("host")
 			req.Username = r.URL.Query().Get("username")
 			req.InitialLiveLine = r.URL.Query().Get("line")
+			req.BoundAgentID = r.URL.Query().Get("chat_agent_id")
+			req.BoundSessionID = r.URL.Query().Get("chat_session_id")
+			req.BoundSessionTitle = r.URL.Query().Get("chat_session_title")
 			if len(raw) > 0 {
 				req.InitialScreen = string(raw)
 			}
@@ -701,6 +852,101 @@ func (s *Service) getSession(id string) *SSHSession {
 	return s.sessions[id]
 }
 
+// getSessionForChat resolves a bridged SSH session strictly within the caller chat session's scope.
+// Sessions bound to a different chat session are never returned or hijacked.
+func (s *Service) getSessionForChat(bastionID, chatAgentID, chatSessionID string) (*SSHSession, error) {
+	bid := strings.TrimSpace(bastionID)
+	ca := strings.TrimSpace(chatAgentID)
+	cs := strings.TrimSpace(chatSessionID)
+	if cs == "" {
+		sess := s.getSession(bid)
+		if sess == nil {
+			return nil, errors.New("当前没有在线的 SSH 桥接终端会话；请提示用户先在官方 Xshell / SecureCRT 登录目标主机并运行桥接脚本")
+		}
+		return sess, nil
+	}
+
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	if bid != "" {
+		sess := s.sessions[bid]
+		if sess == nil {
+			return nil, errors.New("未找到指定的 SSH 桥接终端会话")
+		}
+		bAgent, bSess, bTitle := sess.BoundChatSession()
+		if bSess != "" && !matchesChatBinding(bAgent, bSess, ca, cs) {
+			owner := bTitle
+			if owner == "" {
+				owner = bSess
+			}
+			return nil, fmt.Errorf("终端「%s」已绑定到其他会话（%s），当前会话无权操作；如需在本会话使用，请先在当前会话的「SSH 桥接 → 接入与策略」中转绑", sess.GetTitle(), owner)
+		}
+		return sess, nil
+	}
+
+	var bestBound *SSHSession
+	var bestBoundLA time.Time
+	var bestUnbound *SSHSession
+	var bestUnboundLA time.Time
+	otherConnected := 0
+
+	for _, sess := range s.sessions {
+		sess.mu.RLock()
+		closed := sess.closed
+		la := sess.lastActive
+		bAgent := sess.boundAgentID
+		bSess := sess.boundSessionID
+		sess.mu.RUnlock()
+		if closed {
+			continue
+		}
+		if matchesChatBinding(bAgent, bSess, ca, cs) {
+			if bestBound == nil || la.After(bestBoundLA) {
+				bestBound = sess
+				bestBoundLA = la
+			}
+		} else if bSess == "" {
+			if bestUnbound == nil || la.After(bestUnboundLA) {
+				bestUnbound = sess
+				bestUnboundLA = la
+			}
+		} else {
+			otherConnected++
+		}
+	}
+
+	if bestBound != nil {
+		return bestBound, nil
+	}
+	if bestUnbound != nil {
+		return bestUnbound, nil
+	}
+	if otherConnected > 0 {
+		return nil, fmt.Errorf("当前会话暂无已绑定的在线 SSH 桥接终端（其他会话有 %d 台在线终端；请在当前会话重新桥接，或在「SSH 桥接 → 接入与策略」中将其转绑到当前会话）", otherConnected)
+	}
+	return nil, errors.New("当前没有在线的 SSH 桥接终端会话；请提示用户先在官方 Xshell / SecureCRT 登录目标主机并运行桥接脚本")
+}
+
+// ListSessionsForChat returns sessions visible to a chat session (bound to it or unbound),
+// along with the count of connected sessions currently bound to other chat sessions.
+func (s *Service) ListSessionsForChat(chatAgentID, chatSessionID string) (visible []SessionSummary, otherConnected int) {
+	all := s.ListSessions()
+	cs := strings.TrimSpace(chatSessionID)
+	if cs == "" {
+		return all, 0
+	}
+	visible = make([]SessionSummary, 0, len(all))
+	for _, item := range all {
+		if matchesChatBinding(item.BoundAgentID, item.BoundSessionID, chatAgentID, cs) || item.BoundSessionID == "" {
+			visible = append(visible, item)
+		} else if item.State == "connected" {
+			otherConnected++
+		}
+	}
+	return visible, otherConnected
+}
+
 // ListSessions returns all connected sessions first, followed by recently closed sessions.
 func (s *Service) ListSessions() []SessionSummary {
 	s.mu.RLock()
@@ -853,11 +1099,18 @@ func (s *Service) ExecuteForUser(ctx context.Context, sessionID string, req Exec
 }
 
 // ExecuteForAgent runs a command requested by an Agent through bastion-ssh.exec,
-// enforcing the configured manual vs readonly_auto approval gate.
+// enforcing the configured manual vs readonly_auto approval gate (with Decision Model
+// read-only verification for multi-line/complex diagnostic scripts).
 func (s *Service) ExecuteForAgent(ctx context.Context, sessionID, command, callerAgent string, timeoutSec int) (*ExecResult, error) {
-	sess := s.getSession(sessionID)
-	if sess == nil {
-		return nil, errors.New("当前没有在线的 SSH 桥接终端会话；请提示用户先在官方 Xshell / SecureCRT 登录目标主机并运行桥接脚本")
+	return s.ExecuteForAgentInChat(ctx, sessionID, command, callerAgent, "", timeoutSec)
+}
+
+// ExecuteForAgentInChat runs a command requested by an Agent scoped strictly to the caller chat session,
+// binding any generated approval card to the owning chat session so unrelated sessions are never interrupted.
+func (s *Service) ExecuteForAgentInChat(ctx context.Context, sessionID, command, callerAgent, callerSessionID string, timeoutSec int) (*ExecResult, error) {
+	sess, err := s.getSessionForChat(sessionID, callerAgent, callerSessionID)
+	if err != nil {
+		return nil, err
 	}
 	risk, reason := ClassifyCommand(command)
 	s.mu.RLock()
@@ -865,21 +1118,91 @@ func (s *Service) ExecuteForAgent(ctx context.Context, sessionID, command, calle
 	defaultTimeout := s.config.DefaultTimeoutSec
 	s.mu.RUnlock()
 
+	autoAllowed := false
 	decisionTag := "auto_readonly"
-	if !(policy == PolicyReadOnlyAuto && risk == RiskReadOnly) {
+	auditDetail := reason
+
+	switch {
+	case policy == PolicyReadOnlyAuto && risk == RiskReadOnly:
+		autoAllowed = true
+		decisionTag = "auto_readonly"
+		auditDetail = reason
+
+	case policy == PolicyReadOnlyAuto && risk == RiskWrite:
+		// Stage 1.5: deterministic guardrails that the Decision Model must never bypass.
+		if blockRisk, blockReason, blocked := isHardBlockedForDecisionReadOnly(command); blocked {
+			risk = blockRisk
+			reason = blockReason
+			auditDetail = blockReason
+		} else {
+			// Stage 2: invoke Astrorder's Decision Model (System One) in fail-closed mode.
+			verdict, evalErr := s.evaluateCommandWithDecisionModel(ctx, CommandDecisionRequest{
+				Command:      command,
+				Host:         sess.Host,
+				SessionTitle: sess.GetTitle(),
+				StaticRisk:   risk,
+				StaticReason: reason,
+			})
+			switch {
+			case evalErr == nil && verdict.ReadOnly && verdict.Risk == RiskReadOnly:
+				risk = RiskReadOnly
+				if strings.TrimSpace(verdict.Reason) != "" {
+					reason = verdict.Reason
+				} else {
+					reason = "决策模型校验通过：纯只读诊断脚本"
+				}
+				autoAllowed = true
+				decisionTag = "auto_readonly_decision"
+				auditDetail = reason
+
+			case evalErr == nil:
+				if verdict.Risk == RiskDangerous {
+					risk = RiskDangerous
+				}
+				if strings.TrimSpace(verdict.Reason) != "" {
+					reason = verdict.Reason
+				} else {
+					reason = "决策模型判定非纯只读脚本，请人工审批确认"
+				}
+				auditDetail = reason
+
+			case errors.Is(evalErr, ErrDecisionModelUnconfigured):
+				reason = "未配置决策模型，复杂/多行命令已转人工审批（可在「设置 → AI 供应商 → 决策模型服务」中配置）"
+				auditDetail = reason
+
+			default:
+				s.logger.Warn("bastion-ssh decision model command evaluation failed; falling back to manual approval", "error", evalErr)
+				reason = "决策模型校验超时或不可用，已保守转人工审批"
+				auditDetail = reason
+			}
+		}
+	}
+
+	if !autoAllowed {
+		chatAgent, chatSession, chatTitle := sess.BoundChatSession()
+		if chatSession == "" && strings.TrimSpace(callerSessionID) != "" {
+			chatAgent = strings.TrimSpace(callerAgent)
+			chatSession = strings.TrimSpace(callerSessionID)
+			chatTitle = s.lookupChatSessionTitle(ctx, chatAgent, chatSession)
+		} else if chatSession != "" && chatTitle == "" {
+			chatTitle = s.lookupChatSessionTitle(ctx, chatAgent, chatSession)
+		}
 		approvalID := "bap_" + randomHex(5)
 		pa := &pendingApproval{
 			item: ApprovalItem{
-				ID:           approvalID,
-				SessionID:    sess.ID,
-				SessionTitle: sess.GetTitle(),
-				Host:         sess.Host,
-				Command:      command,
-				Risk:         risk,
-				Reason:       reason,
-				CallerAgent:  callerAgent,
-				Status:       "pending",
-				CreatedAt:    time.Now().UTC().Format(time.RFC3339),
+				ID:               approvalID,
+				SessionID:        sess.ID,
+				SessionTitle:     sess.GetTitle(),
+				Host:             sess.Host,
+				Command:          command,
+				Risk:             risk,
+				Reason:           reason,
+				CallerAgent:      callerAgent,
+				ChatAgentID:      chatAgent,
+				ChatSessionID:    chatSession,
+				ChatSessionTitle: chatTitle,
+				Status:           "pending",
+				CreatedAt:        time.Now().UTC().Format(time.RFC3339),
 			},
 			decision: make(chan bool, 1),
 		}
@@ -938,6 +1261,7 @@ func (s *Service) ExecuteForAgent(ctx context.Context, sessionID, command, calle
 			return nil, errors.New("用户已拒绝在远程终端执行该命令")
 		}
 		decisionTag = "approved"
+		auditDetail = reason
 	}
 
 	if timeoutSec <= 0 {
@@ -969,17 +1293,20 @@ func (s *Service) ExecuteForAgent(ctx context.Context, sessionID, command, calle
 		Decision:     decisionTag,
 		ExitCode:     rc,
 		DurationMS:   dur,
+		Detail:       auditDetail,
 	})
 	return &ExecResult{
-		RunID:      "brun_" + randomHex(5),
-		SessionID:  sess.ID,
-		OK:         !timedOut && (rc == 0 || rc < 0),
-		Command:    command,
-		Risk:       risk,
-		Output:     out,
-		ExitCode:   rc,
-		TimedOut:   timedOut,
-		DurationMS: dur,
+		RunID:          "brun_" + randomHex(5),
+		SessionID:      sess.ID,
+		OK:             !timedOut && (rc == 0 || rc < 0),
+		Command:        command,
+		Risk:           risk,
+		Decision:       decisionTag,
+		DecisionReason: auditDetail,
+		Output:         out,
+		ExitCode:       rc,
+		TimedOut:       timedOut,
+		DurationMS:     dur,
 	}, nil
 }
 
@@ -1057,19 +1384,25 @@ func (s *Service) StatusSnapshot() map[string]any {
 		// Preserve legacy explicit path in unit tests without downloader configured.
 		displayBridgePath = strings.TrimSpace(s.options.BridgeExePath)
 	}
+	statusCtx, statusCancel := context.WithTimeout(context.Background(), 1*time.Second)
+	decisionConfigured, decisionModel := s.DecisionModelStatus(statusCtx)
+	statusCancel()
+
 	return map[string]any{
-		"ok":                    true,
-		"bridge_exe_path":       displayBridgePath,
-		"bridge_exe_installed":  bridgeInstalled,
-		"bridge_exe_supported":  runtime.GOOS == "windows",
-		"xshell_script_path":    s.options.XshellScriptPath,
-		"securecrt_script_path": s.options.SecureCRTScriptPath,
-		"bridge_token_file":     s.tokenFile,
-		"config":                cfg,
-		"connected_count":       connectedCount,
-		"sessions":              sessions,
-		"pending_approvals":     s.ListPendingApprovals(),
-		"diagnostics":           diags,
+		"ok":                        true,
+		"bridge_exe_path":           displayBridgePath,
+		"bridge_exe_installed":      bridgeInstalled,
+		"bridge_exe_supported":      runtime.GOOS == "windows",
+		"xshell_script_path":        s.options.XshellScriptPath,
+		"securecrt_script_path":     s.options.SecureCRTScriptPath,
+		"bridge_token_file":         s.tokenFile,
+		"config":                    cfg,
+		"decision_model_configured": decisionConfigured,
+		"decision_model_name":       decisionModel,
+		"connected_count":           connectedCount,
+		"sessions":                  sessions,
+		"pending_approvals":         s.ListPendingApprovals(),
+		"diagnostics":               diags,
 	}
 }
 

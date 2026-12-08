@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"astrorder.dev/app-server/internal/auth"
 	"astrorder.dev/app-server/internal/store"
@@ -353,5 +354,105 @@ func TestGitLabPipelinesCommitEnrichmentAndCaching(t *testing.T) {
 	}
 	if det.Pipeline.CommitTitle != "feat(portal): 优化网关路由展示" || !strings.Contains(det.Pipeline.CommitMessage, "补充详细指标") {
 		t.Fatalf("expected detail pipeline to inherit commit info, got %+v", det.Pipeline)
+	}
+}
+
+func TestQueryPipelinesFallsBackToStaleCacheOnUpstream502(t *testing.T) {
+	var failUpstream atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if failUpstream.Load() {
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = w.Write([]byte(`bad gateway`))
+			return
+		}
+		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.EscapedPath(), "/projects/ops%2Fopscore/pipelines") {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`[{"id":701,"status":"success","ref":"master","sha":"deadbeef12345678","web_url":"http://gitlab.test/ops/opscore/-/pipelines/701"}]`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[]`))
+	}))
+	defer srv.Close()
+
+	st, err := store.Open(filepath.Join(t.TempDir(), "app.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	svc := NewService(Options{Store: st, Authorizer: allowBrowserAuth{}, HTTPClient: srv.Client()})
+	if _, err := svc.registry.Create(context.Background(), CreateInstanceRequest{
+		Name:      "Cache Test GitLab",
+		BaseURL:   srv.URL,
+		Token:     "glpat-stale-test",
+		IsDefault: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	target := QueryTarget{ProjectPath: "ops/opscore", Limit: 5}
+	first, err := svc.QueryPipelines(context.Background(), target)
+	if err != nil || first == nil || first.LatestPipeline == nil || first.LatestPipeline.ID != 701 {
+		t.Fatalf("first QueryPipelines failed: resp=%+v err=%v", first, err)
+	}
+
+	// Expire both freshUntil and staleUntil (leaving errorUntil active) and make upstream return 502.
+	failUpstream.Store(true)
+	key := pipelinesCacheKey(target)
+	svc.pipeCacheMu.Lock()
+	entry := svc.pipeCache[key]
+	entry.freshUntil = time.Now().Add(-2 * time.Minute)
+	entry.staleUntil = time.Now().Add(-1 * time.Minute)
+	svc.pipeCache[key] = entry
+	svc.pipeCacheMu.Unlock()
+
+	fallback, err := svc.QueryPipelines(context.Background(), target)
+	if err != nil || fallback == nil || fallback.LatestPipeline == nil || fallback.LatestPipeline.ID != 701 {
+		t.Fatalf("expected stale cache fallback on upstream 502, got resp=%+v err=%v", fallback, err)
+	}
+}
+
+func TestQueryPipelinesRetriesSingleTransient502OnColdCache(t *testing.T) {
+	var attempts atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.EscapedPath(), "/projects/ops%2Fopscore/pipelines") {
+			if attempts.Add(1) == 1 {
+				w.WriteHeader(http.StatusBadGateway)
+				_, _ = w.Write([]byte(`bad gateway`))
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`[{"id":808,"status":"success","ref":"master","sha":"cafebabe12345678","web_url":"http://gitlab.test/ops/opscore/-/pipelines/808"}]`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[]`))
+	}))
+	defer srv.Close()
+
+	st, err := store.Open(filepath.Join(t.TempDir(), "app.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	svc := NewService(Options{Store: st, Authorizer: allowBrowserAuth{}, HTTPClient: srv.Client()})
+	if _, err := svc.registry.Create(context.Background(), CreateInstanceRequest{
+		Name:      "Retry Test GitLab",
+		BaseURL:   srv.URL,
+		Token:     "glpat-retry-test",
+		IsDefault: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	resp, err := svc.QueryPipelines(context.Background(), QueryTarget{ProjectPath: "ops/opscore", Limit: 5})
+	if err != nil {
+		t.Fatalf("expected cold-cache transient 502 to recover on retry, got err=%v", err)
+	}
+	if resp == nil || resp.LatestPipeline == nil || resp.LatestPipeline.ID != 808 {
+		t.Fatalf("expected pipeline #808 after retry, got %+v", resp)
+	}
+	if attempts.Load() != 2 {
+		t.Fatalf("expected exactly 2 attempts, got %d", attempts.Load())
 	}
 }

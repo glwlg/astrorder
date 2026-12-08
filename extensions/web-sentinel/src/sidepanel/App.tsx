@@ -74,9 +74,9 @@ function fmtRelativeAgo(ts?: number, now = Date.now()): string {
 
 function getExtensionVersion(): string {
   try {
-    return chrome.runtime.getManifest().version || '2.1.4'
+    return chrome.runtime.getManifest().version || '2.1.5'
   } catch {
-    return '2.1.4'
+    return '2.1.5'
   }
 }
 

@@ -1991,3 +1991,214 @@ func TestBotBindingAndSlashNewSessionFlow(t *testing.T) {
 		t.Fatalf("expected DefaultBotID auto-bind & spawn for chat 999, got ok=%v binding=%+v", ok, b)
 	}
 }
+
+func TestWeChatMediaAndTextCoalesceAndAutoEnqueueFallback(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	st := openTestStore(t)
+	attDir := t.TempDir()
+
+	var mu sync.Mutex
+	var sentWeChatTexts []string
+	var submittedCmds []map[string]any
+	failNextSendAsLoading := false
+
+	wechatSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/ilink/bot/sendmessage":
+			var body struct {
+				Msg struct {
+					ItemList []struct {
+						TextItem *struct {
+							Text string `json:"text"`
+						} `json:"text_item"`
+					} `json:"item_list"`
+				} `json:"msg"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			for _, it := range body.Msg.ItemList {
+				if it.TextItem != nil && it.TextItem.Text != "" {
+					mu.Lock()
+					sentWeChatTexts = append(sentWeChatTexts, it.TextItem.Text)
+					mu.Unlock()
+				}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"ret": 0})
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{"ret": 0})
+		}
+	}))
+	defer wechatSrv.Close()
+
+	svc := NewService(Options{
+		Store:          st,
+		AttachmentsDir: attDir,
+		HTTPClient:     wechatSrv.Client(),
+		Context:        ctx,
+		SessionSubmit: func(_ context.Context, payload map[string]any) (map[string]any, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			copied := map[string]any{}
+			for k, v := range payload {
+				copied[k] = v
+			}
+			submittedCmds = append(submittedCmds, copied)
+			if failNextSendAsLoading && payload["action"] == "send" {
+				failNextSendAsLoading = false
+				return nil, fmt.Errorf("Native session binding unavailable: rpc error: code = FailedPrecondition desc = daemon command was rejected before a confirmed receipt: Session 71228969-f28f-42f7-b3de-6f5f57363c61 is already being loaded")
+			}
+			return map[string]any{"id": payload["id"]}, nil
+		},
+	})
+	svc.mu.Lock()
+	svc.mediaCoalesceWindow = 80 * time.Millisecond
+	svc.mediaCoalesceMaxHold = 250 * time.Millisecond
+	svc.mu.Unlock()
+	defer svc.Close(context.Background())
+
+	// Configure WeChat channel directly without starting background long-poll loop.
+	svc.mu.Lock()
+	svc.config.WeChat.Enabled = true
+	svc.config.WeChat.BaseURL = wechatSrv.URL
+	svc.config.WeChat.CDNBaseURL = wechatSrv.URL
+	svc.config.WeChat.BotID = "wx-bot"
+	svc.bindings[targetKey(ChannelWeChat, "wx-user-1")] = ChatBinding{
+		Key:        targetKey(ChannelWeChat, "wx-user-1"),
+		Channel:    ChannelWeChat,
+		TargetID:   "wx-user-1",
+		SessionKey: "ssh-antigravity-1::71228969-f28f-42f7-b3de-6f5f57363c61",
+	}
+	svc.mu.Unlock()
+	_ = svc.storage.SetSecrets(ctx, PluginID, map[string]string{secretKeyWeChatToken: "wx-tok"})
+
+	imgBytes, _ := EncodeQRPNG("https://example.com/stock", 128)
+
+	// 1. Image followed immediately by text -> merged into ONE multimodal SessionSubmit!
+	svc.handleInboundMessage(ctx, InboundMessage{
+		Channel:      ChannelWeChat,
+		TargetID:     "wx-user-1",
+		SenderID:     "wx-user-1",
+		MessageID:    "wx-img-1",
+		ContextToken: "ctx-img-1",
+		Attachments: []InboundAttachment{
+			{FileName: "shot1.png", MediaType: "image/png", Data: imgBytes},
+		},
+	})
+	mu.Lock()
+	if len(submittedCmds) != 0 {
+		t.Fatalf("expected image-only message to wait briefly for caption, got %d submits", len(submittedCmds))
+	}
+	mu.Unlock()
+
+	svc.handleInboundMessage(ctx, InboundMessage{
+		Channel:      ChannelWeChat,
+		TargetID:     "wx-user-1",
+		SenderID:     "wx-user-1",
+		MessageID:    "wx-txt-1",
+		ContextToken: "ctx-txt-1",
+		Text:         "这个自选推送有时候会在昨天的消息上继续更新，改成跨日强制发送新消息吧",
+	})
+
+	mu.Lock()
+	if len(submittedCmds) != 1 {
+		t.Fatalf("expected image+text to merge into 1 submit, got %d: %+v", len(submittedCmds), submittedCmds)
+	}
+	firstCmd := submittedCmds[0]
+	atts1, _ := firstCmd["attachment_ids"].([]any)
+	mu.Unlock()
+	if firstCmd["action"] != "send" || firstCmd["text"] != "这个自选推送有时候会在昨天的消息上继续更新，改成跨日强制发送新消息吧" || len(atts1) != 1 {
+		t.Fatalf("unexpected merged command: %+v", firstCmd)
+	}
+	svc.mu.Lock()
+	route1 := svc.pendingReplies["ssh-antigravity-1::71228969-f28f-42f7-b3de-6f5f57363c61"]
+	svc.mu.Unlock()
+	if route1.ContextToken != "ctx-txt-1" {
+		t.Fatalf("expected latest ContextToken ctx-txt-1, got %q", route1.ContextToken)
+	}
+
+	// 2. Two back-to-back images followed by text -> merged into ONE submit with 2 attachments!
+	svc.handleInboundMessage(ctx, InboundMessage{
+		Channel: ChannelWeChat, TargetID: "wx-user-1", SenderID: "wx-user-1", MessageID: "wx-img-2a", ContextToken: "ctx-2a",
+		Attachments: []InboundAttachment{{FileName: "a.png", MediaType: "image/png", Data: imgBytes}},
+	})
+	svc.handleInboundMessage(ctx, InboundMessage{
+		Channel: ChannelWeChat, TargetID: "wx-user-1", SenderID: "wx-user-1", MessageID: "wx-img-2b", ContextToken: "ctx-2b",
+		Attachments: []InboundAttachment{{FileName: "b.png", MediaType: "image/png", Data: imgBytes}},
+	})
+	svc.handleInboundMessage(ctx, InboundMessage{
+		Channel: ChannelWeChat, TargetID: "wx-user-1", SenderID: "wx-user-1", MessageID: "wx-txt-2", ContextToken: "ctx-2c",
+		Text: "对比一下这两张截图",
+	})
+
+	mu.Lock()
+	if len(submittedCmds) != 2 {
+		t.Fatalf("expected 2 total submits after multi-image merge, got %d", len(submittedCmds))
+	}
+	secondCmd := submittedCmds[1]
+	atts2, _ := secondCmd["attachment_ids"].([]any)
+	mu.Unlock()
+	if secondCmd["text"] != "对比一下这两张截图" || len(atts2) != 2 {
+		t.Fatalf("expected 2 merged attachments with text, got %+v", secondCmd)
+	}
+
+	// 3. Standalone image with NO follow-up text -> flushes automatically after coalesce window!
+	svc.handleInboundMessage(ctx, InboundMessage{
+		Channel: ChannelWeChat, TargetID: "wx-user-1", SenderID: "wx-user-1", MessageID: "wx-img-solo", ContextToken: "ctx-solo",
+		Attachments: []InboundAttachment{{FileName: "solo.png", MediaType: "image/png", Data: imgBytes}},
+	})
+	deadline := time.Now().Add(1 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		n := len(submittedCmds)
+		mu.Unlock()
+		if n >= 3 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	mu.Lock()
+	if len(submittedCmds) != 3 {
+		t.Fatalf("expected standalone image to flush after timeout, got %d submits", len(submittedCmds))
+	}
+	thirdCmd := submittedCmds[2]
+	atts3, _ := thirdCmd["attachment_ids"].([]any)
+	mu.Unlock()
+	if !strings.Contains(fmt.Sprint(thirdCmd["text"]), "图片/文件附件") || len(atts3) != 1 {
+		t.Fatalf("unexpected solo image submit: %+v", thirdCmd)
+	}
+
+	// 4. Follow-up message hitting "already being loaded" on send -> automatically falls back to enqueue!
+	mu.Lock()
+	failNextSendAsLoading = true
+	prevWeChatCount := len(sentWeChatTexts)
+	mu.Unlock()
+
+	svc.handleInboundMessage(ctx, InboundMessage{
+		Channel: ChannelWeChat, TargetID: "wx-user-1", SenderID: "wx-user-1", MessageID: "wx-txt-loading", ContextToken: "ctx-loading",
+		Text: "再帮我顺手加上单元测试",
+	})
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(submittedCmds) != 5 {
+		t.Fatalf("expected failed send + fallback enqueue (5 total submits), got %d: %+v", len(submittedCmds), submittedCmds)
+	}
+	failedSend := submittedCmds[3]
+	enqueuedCmd := submittedCmds[4]
+	if failedSend["action"] != "send" || enqueuedCmd["action"] != "enqueue" {
+		t.Fatalf("expected send -> enqueue fallback, got %v -> %v", failedSend["action"], enqueuedCmd["action"])
+	}
+	if enqueuedCmd["text"] != "再帮我顺手加上单元测试" {
+		t.Fatalf("unexpected enqueued text: %+v", enqueuedCmd)
+	}
+	if len(sentWeChatTexts) != prevWeChatCount+1 || !strings.Contains(sentWeChatTexts[len(sentWeChatTexts)-1], "加入排队") {
+		t.Fatalf("expected friendly queued ack in WeChat, got replies=%v", sentWeChatTexts)
+	}
+	svc.mu.Lock()
+	routeAfterQueue := svc.pendingReplies["ssh-antigravity-1::71228969-f28f-42f7-b3de-6f5f57363c61"]
+	svc.mu.Unlock()
+	if !strings.HasPrefix(routeAfterQueue.CommandID, "im-q-") {
+		t.Fatalf("expected pending reply route bound to queued command id, got %+v", routeAfterQueue)
+	}
+}

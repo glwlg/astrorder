@@ -25,9 +25,11 @@ const (
 	defaultSyncRemote       = "origin"
 	maxManagedNameLen       = 48
 	remoteGitExecScript     = `dir=$1; shift; GIT_TERMINAL_PROMPT=0 exec git -C "$dir" "$@"`
-	syncStatusCacheTTL      = 10 * time.Second
-	syncStatusFetchCacheTTL = 30 * time.Second
-	nonStrictFetchTimeout   = 8 * time.Second
+	syncStatusCacheTTL           = 15 * time.Second
+	syncStatusStaleTTL           = 2 * time.Minute
+	syncStatusFetchCacheTTL      = 30 * time.Second
+	syncStatusFetchStaleTTL      = 3 * time.Minute
+	nonStrictFetchTimeout        = 8 * time.Second
 )
 
 var (
@@ -591,6 +593,13 @@ func (h *Handler) execRepoGit(ctx context.Context, resolved targetfs.Resolved, r
 	if h.repoGitRunner != nil {
 		return h.repoGitRunner(ctx, resolved, repoDir, args...)
 	}
+	return h.execRepoGitDirect(ctx, resolved, repoDir, args...)
+}
+
+func (h *Handler) execRepoGitDirect(ctx context.Context, resolved targetfs.Resolved, repoDir string, args ...string) (targetfs.GitResult, error) {
+	if err := ctx.Err(); err != nil {
+		return targetfs.GitResult{}, err
+	}
 	if resolved.Kind == "" || resolved.Kind == "local" || resolved.ConnectionID == "" || resolved.ConnectionID == targetfs.LocalConnectionID {
 		cmd := exec.CommandContext(ctx, "git", args...)
 		cmd.Dir = repoDir
@@ -929,17 +938,20 @@ func (h *Handler) syncMainStatus(response http.ResponseWriter, request *http.Req
 	}
 	doFetch := query.Get("fetch") == "1" || query.Get("fetch") == "true"
 	bypassCache := query.Get("refresh") == "1" || query.Get("refresh") == "true"
-	ttl := syncStatusCacheTTL
+	freshTTL := syncStatusCacheTTL
+	staleTTL := syncStatusStaleTTL
 	if doFetch {
-		ttl = syncStatusFetchCacheTTL
+		freshTTL = syncStatusFetchCacheTTL
+		staleTTL = syncStatusFetchStaleTTL
 	}
 	cacheKey := "sync-status\x00" + resolved.ConnectionID + "\x00" + resolved.Workspace + "\x00" + remote + "\x00" + requestedBranch + "\x00" + strconv.FormatBool(doFetch)
 
-	payload, err := h.cachedSingleflight(
+	payload, err := h.cachedSingleflightSWR(
 		request.Context(),
 		resolved.ConnectionID,
 		cacheKey,
-		ttl,
+		freshTTL,
+		staleTTL,
 		bypassCache,
 		func(ctx context.Context) (any, error) {
 			listed, listErr := h.fetchWorktreeListWire(ctx, resolved)

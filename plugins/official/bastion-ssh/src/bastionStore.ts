@@ -21,6 +21,9 @@ export interface BastionSessionSummary {
   close_reason?: string
   tail_preview?: string
   busy?: boolean
+  bound_agent_id?: string
+  bound_session_id?: string
+  bound_session_title?: string
 }
 
 export interface BastionApprovalItem {
@@ -32,8 +35,19 @@ export interface BastionApprovalItem {
   risk: 'readonly' | 'write' | 'dangerous'
   reason: string
   caller_agent?: string
+  chat_agent_id?: string
+  chat_session_id?: string
+  chat_session_title?: string
   status: string
   created_at: string
+}
+
+export interface ChatSessionRef {
+  id?: string
+  agent_id?: string
+  title?: string
+  workspace?: string
+  connection_id?: string
 }
 
 export interface BastionLaunchDiagnostic {
@@ -57,6 +71,8 @@ export interface BastionStatusSnapshot {
   securecrt_script_path?: string
   bridge_token_file: string
   config: BastionConfig
+  decision_model_configured?: boolean
+  decision_model_name?: string
   connected_count: number
   sessions: BastionSessionSummary[]
   pending_approvals: BastionApprovalItem[]
@@ -69,6 +85,8 @@ export interface BastionExecResult {
   ok: boolean
   command: string
   risk: string
+  decision?: string
+  decision_reason?: string
   output: string
   exit_code: number
   timed_out?: boolean
@@ -89,16 +107,21 @@ export interface BastionStoreState {
   loading: boolean
   error: string | null
   activeSessionId: string
+  activeSessionByChat: Record<string, string>
   codeRuns: Record<string, CodeBlockRunState>
 }
 
 let pluginCtx: AstrorderPluginContext | null = null
+let lastReportedChatKey = ''
+let lastReportedChatTitle = ''
+let lastReportedChatAt = 0
 
 let state: BastionStoreState = {
   status: null,
   loading: false,
   error: null,
   activeSessionId: '',
+  activeSessionByChat: {},
   codeRuns: {},
 }
 
@@ -117,11 +140,15 @@ function emit() {
 export function setBastionPluginContext(ctx: AstrorderPluginContext | null) {
   pluginCtx = ctx
   if (!ctx) {
+    lastReportedChatKey = ''
+    lastReportedChatTitle = ''
+    lastReportedChatAt = 0
     state = {
       status: null,
       loading: false,
       error: null,
       activeSessionId: '',
+      activeSessionByChat: {},
       codeRuns: {},
     }
     emit()
@@ -130,6 +157,52 @@ export function setBastionPluginContext(ctx: AstrorderPluginContext | null) {
 
 export function getBastionPluginContext(): AstrorderPluginContext | null {
   return pluginCtx
+}
+
+export function getBastionStoreSnapshot(): BastionStoreState {
+  return state
+}
+
+export function chatScopeKey(chat?: ChatSessionRef | null): string {
+  const sid = chat?.id?.trim() || ''
+  if (!sid) return ''
+  const aid = chat?.agent_id?.trim() || ''
+  return `${aid}::${sid}`
+}
+
+export function sessionMatchesChat(
+  sess: Pick<BastionSessionSummary, 'bound_agent_id' | 'bound_session_id'>,
+  chat?: ChatSessionRef | null,
+): boolean {
+  const chatId = chat?.id?.trim() || ''
+  const boundId = sess.bound_session_id?.trim() || ''
+  if (!chatId || !boundId || boundId !== chatId) return false
+  const chatAgent = chat?.agent_id?.trim() || ''
+  const boundAgent = sess.bound_agent_id?.trim() || ''
+  if (chatAgent && boundAgent && chatAgent !== boundAgent) return false
+  return true
+}
+
+export function approvalMatchesChat(
+  item: Pick<BastionApprovalItem, 'chat_agent_id' | 'chat_session_id' | 'session_id'>,
+  chat?: ChatSessionRef | null,
+  sessions?: BastionSessionSummary[],
+): boolean {
+  const chatId = chat?.id?.trim() || ''
+  if (!chatId) return false
+  const approvalChatId = item.chat_session_id?.trim() || ''
+  if (approvalChatId) {
+    if (approvalChatId !== chatId) return false
+    const chatAgent = chat?.agent_id?.trim() || ''
+    const approvalAgent = item.chat_agent_id?.trim() || ''
+    if (chatAgent && approvalAgent && chatAgent !== approvalAgent) return false
+    return true
+  }
+  const boundSess = (sessions || []).find((s) => s.id === item.session_id)
+  if (boundSess?.bound_session_id) {
+    return sessionMatchesChat(boundSess, chat)
+  }
+  return false
 }
 
 export function useBastionStore(): BastionStoreState {
@@ -143,10 +216,71 @@ export function useBastionStore(): BastionStoreState {
   )
 }
 
-export function setActiveBastionSession(sessionId: string) {
+export function setActiveBastionSession(sessionId: string, chatScope?: string) {
+  const scope = chatScope?.trim() || ''
+  if (scope) {
+    if (state.activeSessionByChat[scope] === sessionId && state.activeSessionId === sessionId) return
+    state = {
+      ...state,
+      activeSessionId: sessionId,
+      activeSessionByChat: {
+        ...state.activeSessionByChat,
+        [scope]: sessionId,
+      },
+    }
+    emit()
+    return
+  }
   if (state.activeSessionId === sessionId) return
   state = { ...state, activeSessionId: sessionId }
   emit()
+}
+
+export async function reportActiveChatSession(chat?: ChatSessionRef | null): Promise<void> {
+  if (!pluginCtx || !chat?.id) return
+  const key = chatScopeKey(chat)
+  const title = chat.title?.trim() || ''
+  const now = Date.now()
+  if (key === lastReportedChatKey && title === lastReportedChatTitle && now - lastReportedChatAt < 15_000) {
+    return
+  }
+  lastReportedChatKey = key
+  lastReportedChatTitle = title
+  lastReportedChatAt = now
+  try {
+    await pluginCtx.api.fetchExt('/active-chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        agent_id: chat.agent_id || '',
+        session_id: chat.id,
+        session_title: title,
+      }),
+    })
+  } catch {
+    // non-fatal; backend also tracks view-lease
+  }
+}
+
+export async function bindBastionSession(
+  bastionSessionId: string,
+  chat?: ChatSessionRef | null,
+): Promise<void> {
+  if (!pluginCtx) return
+  await pluginCtx.api.fetchExt(`/sessions/${encodeURIComponent(bastionSessionId)}/bind`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      agent_id: chat?.agent_id || '',
+      session_id: chat?.id || '',
+      session_title: chat?.title || '',
+    }),
+  })
+  const scope = chatScopeKey(chat)
+  if (scope) {
+    setActiveBastionSession(bastionSessionId, scope)
+  }
+  await refreshBastionStatus()
 }
 
 export async function refreshBastionStatus(): Promise<BastionStatusSnapshot | null> {

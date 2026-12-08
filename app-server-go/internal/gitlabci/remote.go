@@ -7,6 +7,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"astrorder.dev/app-server/internal/targetfs"
 )
@@ -76,28 +77,55 @@ func (s *Service) DetectWorkspaceRepo(ctx context.Context, workspace, connection
 	if s.options.Resolver == nil || strings.TrimSpace(workspace) == "" {
 		return nil, nil
 	}
+	cleanWS := targetfs.CleanPath(workspace)
+	connID := strings.TrimSpace(connectionID)
+	sessID := strings.TrimSpace(sessionID)
+	cacheKey := cleanWS + "\x00" + connID + "\x00" + sessID
+	now := time.Now()
+
+	s.repoCacheMu.RLock()
+	cached, hasCached := s.repoCache[cacheKey]
+	s.repoCacheMu.RUnlock()
+	if hasCached && now.Before(cached.freshUntil) {
+		if cached.repo == nil {
+			return nil, nil
+		}
+		cp := *cached.repo
+		return &cp, nil
+	}
+
 	resolved, err := s.options.Resolver.Resolve(ctx, targetfs.ResolveRequest{
-		Workspace:    targetfs.CleanPath(workspace),
-		ConnectionID: strings.TrimSpace(connectionID),
-		SessionID:    strings.TrimSpace(sessionID),
+		Workspace:    cleanWS,
+		ConnectionID: connID,
+		SessionID:    sessID,
 	})
 	if err != nil {
+		if hasCached && now.Before(cached.staleUntil) {
+			if cached.repo == nil {
+				return nil, nil
+			}
+			cp := *cached.repo
+			return &cp, nil
+		}
 		return nil, err
 	}
 
 	posix := isPOSIXTarget(resolved.ConnectionID, resolved.Workspace)
 	gitDir, commonDir, err := resolveGitDirs(ctx, resolved.FileSystem, posix, resolved.Workspace)
 	if err != nil || gitDir == "" {
+		s.storeRepoCache(cacheKey, nil)
 		return nil, nil
 	}
 
 	// Read .git/config from commonDir (shared across worktrees)
 	configContent, ok := readSmallGitFile(ctx, resolved.FileSystem, joinPath(posix, commonDir, "config"))
 	if !ok {
+		s.storeRepoCache(cacheKey, nil)
 		return nil, nil
 	}
 	remotes := parseGitConfigRemotes(configContent)
 	if len(remotes) == 0 {
+		s.storeRepoCache(cacheKey, nil)
 		return nil, nil
 	}
 
@@ -121,6 +149,7 @@ func (s *Service) DetectWorkspaceRepo(ctx context.Context, workspace, connection
 		}
 	}
 	if projectPath == "" {
+		s.storeRepoCache(cacheKey, nil)
 		return nil, nil
 	}
 
@@ -134,7 +163,7 @@ func (s *Service) DetectWorkspaceRepo(ctx context.Context, workspace, connection
 		}
 	}
 
-	return &RepoInfo{
+	info := &RepoInfo{
 		Host:        host,
 		Port:        port,
 		ProjectPath: projectPath,
@@ -142,7 +171,36 @@ func (s *Service) DetectWorkspaceRepo(ctx context.Context, workspace, connection
 		HeadSHA:     sha,
 		RemoteName:  pickedName,
 		RemoteURL:   pickedURL,
-	}, nil
+	}
+	s.storeRepoCache(cacheKey, info)
+	cp := *info
+	return &cp, nil
+}
+
+func (s *Service) storeRepoCache(key string, repo *RepoInfo) {
+	now := time.Now()
+	var saved *RepoInfo
+	if repo != nil {
+		cp := *repo
+		saved = &cp
+	}
+	s.repoCacheMu.Lock()
+	if s.repoCache == nil {
+		s.repoCache = map[string]cachedRepoInfo{}
+	}
+	if len(s.repoCache) >= 128 {
+		for k, v := range s.repoCache {
+			if !now.Before(v.staleUntil) {
+				delete(s.repoCache, k)
+			}
+		}
+	}
+	s.repoCache[key] = cachedRepoInfo{
+		repo:       saved,
+		freshUntil: now.Add(repoCacheFreshTTL),
+		staleUntil: now.Add(repoCacheStaleTTL),
+	}
+	s.repoCacheMu.Unlock()
 }
 
 func resolveGitDirs(ctx context.Context, fs targetfs.FileSystem, posix bool, workspace string) (gitDir, commonDir string, err error) {

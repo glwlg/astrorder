@@ -41,6 +41,11 @@ var (
 	genericShellPromptRe = regexp.MustCompile(
 		`^(?:\([^)]+\)\s*)?(?:\[[^\]]+@[^\]]+\][#$>%]|[A-Za-z0-9._-]+@[A-Za-z0-9._-]+[^#$>%]*[#$>%]|(?:bash|sh|zsh|ash|dash)-[0-9.]+[#$]|(?:mysql|mariadb|sqlite|redis|postgres|psql)[^>#$]*[>#=])$`,
 	)
+	nonPOSIXPromptRe = regexp.MustCompile(
+		`(?i)(?:mysql|mariadb|sqlite|redis|postgres|psql|mongo|mongosh|python|ipython|irb|node|ftp|sftp|sqlplus)[^#$]*[>=]$|^(?:>>>|\.\.\.|In \[\d+\]:)`,
+	)
+	ps2SinglePrefixRe = regexp.MustCompile(`^(?:[A-Za-z0-9_.-]{0,16}>)\s*`)
+	ps2BurstPrefixRe  = regexp.MustCompile(`^(?:> )+`)
 )
 
 // StripANSI removes terminal CSI/OSC escape sequences and normalizes CRLF to LF.
@@ -162,45 +167,223 @@ func consumeWrappedPrefix(text, prefix string) (string, bool) {
 	return text[ti:], true
 }
 
-type activeCapture struct {
-	mu           sync.Mutex
-	buf          bytes.Buffer
-	prePrompt    string
-	cmd          string
-	relayMode    bool
-	matcher      *promptMatcher
-	dispatched   bool
-	sawCommit    bool
-	lastCommitAt time.Time
-	liveAtPrompt bool
-	livePromptAt time.Time
-	done         chan struct{}
-	once         sync.Once
-	output       string
-	matched      bool
+func shouldWrapCompoundShell(prePrompt, cmd string) bool {
+	if !strings.ContainsAny(cmd, "\r\n") {
+		return false
+	}
+	trimmedPre := strings.TrimSpace(StripANSI(prePrompt))
+	if trimmedPre == "" {
+		return true
+	}
+	if nonPOSIXPromptRe.MatchString(trimmedPre) {
+		return false
+	}
+	last := trimmedPre[len(trimmedPre)-1]
+	return last == '#' || last == '$' || last == '%'
 }
 
-func newActiveCapture(prePrompt, cmd string, relayMode bool) *activeCapture {
-	return &activeCapture{
-		prePrompt:  strings.TrimSpace(StripANSI(prePrompt)),
-		cmd:        cmd,
-		relayMode:  relayMode,
-		matcher:    newPromptMatcher(prePrompt),
-		dispatched: !relayMode,
-		done:       make(chan struct{}),
+func wrapCompoundShellCommand(cmd string) (wireCmd, normalizedBody string) {
+	body := strings.ReplaceAll(strings.TrimSpace(cmd), "\r\n", "\n")
+	body = strings.ReplaceAll(body, "\r", "\n")
+	trailingSlashes := 0
+	for i := len(body) - 1; i >= 0 && body[i] == '\\'; i-- {
+		trailingSlashes++
 	}
+	if trailingSlashes%2 == 1 {
+		return "{\n" + body + "\n\n}", body
+	}
+	return "{\n" + body + "\n}", body
+}
+
+func stripOptionalPS2(line string) (rest string, hadPS2 bool) {
+	if loc := ps2SinglePrefixRe.FindStringIndex(line); loc != nil {
+		return line[loc[1]:], true
+	}
+	return line, false
+}
+
+// stripCompoundEcho strips the echoed `{\n...\n}` compound shell wrapper (including
+// PS2 continuation prompts like `> ` / `cursh> `, terminal column soft-wraps, and
+// non-readline `/bin/sh` trailing `> > > ` bursts) and reports whether the closing
+// `}` echo line was found.
+func stripCompoundEcho(clean, prePrompt, originalBody string) (string, bool) {
+	s := strings.TrimLeft(clean, "\n")
+	if s == "" {
+		return "", false
+	}
+	work := s
+	trimmedPre := strings.TrimSpace(StripANSI(prePrompt))
+	if trimmedPre != "" && strings.HasPrefix(work, trimmedPre) {
+		work = strings.TrimLeft(work[len(trimmedPre):], " \t")
+	} else if nl := strings.IndexByte(work, '\n'); nl >= 0 {
+		firstLine := strings.TrimSpace(work[:nl])
+		if firstLine != "{" && strings.HasSuffix(firstLine, "{") {
+			prefix := strings.TrimSpace(strings.TrimSuffix(firstLine, "{"))
+			if newPromptMatcher(prePrompt).Matches(prefix) {
+				work = "{" + work[nl:]
+			}
+		}
+	}
+	if !strings.HasPrefix(work, "{") {
+		return "", false
+	}
+	afterOpen := strings.TrimLeft(work[1:], " \t")
+	if !strings.HasPrefix(afterOpen, "\n") {
+		return "", false
+	}
+	afterOpen = afterOpen[1:]
+
+	origLines := strings.Split(originalBody, "\n")
+
+	// Primary pass: match each original script line in order across PS2 prefixes and column soft-wraps.
+	cur := afterOpen
+	sawInlinePS2 := false
+	matchedAll := true
+	for _, origLine := range origLines {
+		trimmedLine := strings.TrimSpace(origLine)
+		if afterPS2, ok := stripOptionalPS2(cur); ok {
+			sawInlinePS2 = true
+			cur = afterPS2
+		}
+		cur = strings.TrimLeft(cur, " \t")
+		if trimmedLine == "" {
+			if strings.HasPrefix(cur, "\n") {
+				cur = cur[1:]
+			}
+			continue
+		}
+		after, ok := consumeWrappedPrefix(cur, trimmedLine)
+		if !ok {
+			matchedAll = false
+			break
+		}
+		after = strings.TrimLeft(after, " \t")
+		if strings.HasPrefix(after, "\n") {
+			after = after[1:]
+		}
+		cur = after
+	}
+
+	if matchedAll {
+		// Skip any extra blank line (e.g. from dangling line-continuation protection).
+		for {
+			probe := cur
+			if afterPS2, ok := stripOptionalPS2(probe); ok {
+				sawInlinePS2 = true
+				probe = afterPS2
+			}
+			probe = strings.TrimLeft(probe, " \t")
+			if strings.HasPrefix(probe, "\n") {
+				cur = probe[1:]
+				continue
+			}
+			cur = probe
+			break
+		}
+		if strings.HasPrefix(cur, "}") {
+			out := strings.TrimLeft(cur[1:], " \t")
+			if out == "" || strings.HasPrefix(out, "\n") {
+				out = strings.TrimPrefix(out, "\n")
+				if !sawInlinePS2 {
+					out = ps2BurstPrefixRe.ReplaceAllString(out, "")
+				}
+				return out, true
+			}
+		}
+	}
+
+	// Fallback pass: count inner closing-brace lines in originalBody and locate the outer `}` line.
+	innerBraces := 0
+	for _, line := range origLines {
+		if strings.TrimSpace(line) == "}" {
+			innerBraces++
+		}
+	}
+	targetBrace := innerBraces + 1
+	seenBraces := 0
+	fallbackPS2 := false
+	pos := 0
+	for pos <= len(afterOpen) {
+		nl := strings.IndexByte(afterOpen[pos:], '\n')
+		var line string
+		var nextPos int
+		if nl < 0 {
+			line = afterOpen[pos:]
+			nextPos = len(afterOpen)
+		} else {
+			line = afterOpen[pos : pos+nl]
+			nextPos = pos + nl + 1
+		}
+		stripped, hadPS2 := stripOptionalPS2(strings.TrimLeft(line, " \t"))
+		if hadPS2 {
+			fallbackPS2 = true
+		}
+		if strings.TrimSpace(stripped) == "}" {
+			seenBraces++
+			if seenBraces == targetBrace {
+				out := afterOpen[nextPos:]
+				if !fallbackPS2 {
+					out = ps2BurstPrefixRe.ReplaceAllString(out, "")
+				}
+				return out, true
+			}
+		}
+		if nl < 0 {
+			break
+		}
+		pos = nextPos
+	}
+	return "", false
+}
+
+type activeCapture struct {
+	mu              sync.Mutex
+	buf             bytes.Buffer
+	prePrompt       string
+	cmd             string
+	wrappedCompound bool
+	relayMode       bool
+	matcher         *promptMatcher
+	dispatched      bool
+	dispatchedAt    time.Time
+	sawCommit       bool
+	lastCommitAt    time.Time
+	liveAtPrompt    bool
+	livePromptAt    time.Time
+	done            chan struct{}
+	once            sync.Once
+	output          string
+	matched         bool
+}
+
+func newActiveCapture(prePrompt, cmd string, relayMode, wrappedCompound bool) *activeCapture {
+	now := time.Now()
+	c := &activeCapture{
+		prePrompt:       strings.TrimSpace(StripANSI(prePrompt)),
+		cmd:             cmd,
+		wrappedCompound: wrappedCompound,
+		relayMode:       relayMode,
+		matcher:         newPromptMatcher(prePrompt),
+		dispatched:      !relayMode,
+		done:            make(chan struct{}),
+	}
+	if !relayMode {
+		c.dispatchedAt = now
+	}
+	return c
 }
 
 func (c *activeCapture) markDispatched() {
 	c.mu.Lock()
 	c.dispatched = true
+	c.dispatchedAt = time.Now()
 	c.mu.Unlock()
 }
 
 func (c *activeCapture) feed(chunk []byte) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.matched {
+	if c.matched || (c.relayMode && !c.dispatched) {
 		return
 	}
 	if c.buf.Len() < maxCapturedBytes {
@@ -252,6 +435,15 @@ func (c *activeCapture) observeLiveLine(line string) {
 	}
 }
 
+func (c *activeCapture) stripCapturedEchoLocked(clean string) (string, bool) {
+	if c.wrappedCompound {
+		if body, ok := stripCompoundEcho(clean, c.prePrompt, c.cmd); ok {
+			return body, true
+		}
+	}
+	return stripEchoedCommand(clean, c.prePrompt, c.cmd), false
+}
+
 func (c *activeCapture) tryFinalize(quietWindow, promptStableWindow time.Duration) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -274,7 +466,13 @@ func (c *activeCapture) tryFinalize(quietWindow, promptStableWindow time.Duratio
 	} else if c.matcher.Matches(trimmedClean) {
 		clean = ""
 	}
-	body := stripEchoedCommand(clean, c.prePrompt, c.cmd)
+	body, compoundClosed := c.stripCapturedEchoLocked(clean)
+	// When we wrapped a multi-line script in `{ ... }`, avoid finalizing prematurely
+	// while the terminal is still echoing the script lines before `}` arrives (with a
+	// 2s fallback for stty -echo shells that never echo commands).
+	if c.wrappedCompound && !compoundClosed && !c.dispatchedAt.IsZero() && time.Since(c.dispatchedAt) < 2*time.Second {
+		return false
+	}
 	c.output = strings.Trim(body, "\n")
 	c.matched = true
 	c.once.Do(func() { close(c.done) })
@@ -285,7 +483,8 @@ func (c *activeCapture) partial() string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	clean := StripANSI(c.buf.String())
-	return strings.TrimSpace(stripEchoedCommand(clean, c.prePrompt, c.cmd))
+	body, _ := c.stripCapturedEchoLocked(clean)
+	return strings.TrimSpace(body)
 }
 
 // SSHSession wraps a live bastion SSH channel — either a direct SSH PTY or an official
@@ -320,23 +519,29 @@ type SSHSession struct {
 	liveLine    string // uncommitted active cursor line (e.g. shell prompt) synced from official client
 	subs        map[int]chan []byte
 	nextSubID   int
-	capture     *activeCapture
-	busy        bool
-	onClose     func(*SSHSession)
+	capture           *activeCapture
+	busy              bool
+	onClose           func(*SSHSession)
+	boundAgentID      string
+	boundSessionID    string
+	boundSessionTitle string
 
 	execMu sync.Mutex // serializes sentinel ExecCommand invocations on this PTY
 }
 
 // ClientRelayConfig configures a session backed by an official Xshell / SecureCRT client script.
 type ClientRelayConfig struct {
-	ClientType      string
-	Title           string
-	Host            string
-	Username        string
-	LogsDir         string
-	InitialScreen   string
-	InitialLiveLine string
-	HeartbeatWindow time.Duration
+	ClientType        string
+	Title             string
+	Host              string
+	Username          string
+	LogsDir           string
+	InitialScreen     string
+	InitialLiveLine   string
+	HeartbeatWindow   time.Duration
+	BoundAgentID      string
+	BoundSessionID    string
+	BoundSessionTitle string
 }
 
 // NewClientRelaySession creates a session bridged from an already-logged-in official terminal client
@@ -383,20 +588,23 @@ func NewClientRelaySession(cfg ClientRelayConfig, onClose func(*SSHSession)) (*S
 	}
 
 	s := &SSHSession{
-		ID:          id,
-		Title:       title,
-		Host:        host,
-		Port:        22,
-		Username:    username,
-		ClientType:  clientType,
-		ConnectedAt: now,
-		relayMode:   true,
-		logPath:     logPath,
-		stopCh:      make(chan struct{}),
-		lastActive:  now,
-		lastPoll:    now,
-		subs:        make(map[int]chan []byte),
-		onClose:     onClose,
+		ID:                id,
+		Title:             title,
+		Host:              host,
+		Port:              22,
+		Username:          username,
+		ClientType:        clientType,
+		ConnectedAt:       now,
+		relayMode:         true,
+		logPath:           logPath,
+		stopCh:            make(chan struct{}),
+		lastActive:        now,
+		lastPoll:          now,
+		subs:              make(map[int]chan []byte),
+		onClose:           onClose,
+		boundAgentID:      strings.TrimSpace(cfg.BoundAgentID),
+		boundSessionID:    strings.TrimSpace(cfg.BoundSessionID),
+		boundSessionTitle: strings.TrimSpace(cfg.BoundSessionTitle),
 	}
 
 	if initText := strings.TrimRight(cfg.InitialScreen, "\r\n"); initText != "" {
@@ -475,6 +683,33 @@ func (s *SSHSession) UpdateTitle(newTitle string) bool {
 	}
 	s.Title = trimmed
 	return true
+}
+
+// BindChatSession binds or rebinds this bridged terminal to a specific Astrorder chat session.
+func (s *SSHSession) BindChatSession(agentID, sessionID, title string) bool {
+	aid := strings.TrimSpace(agentID)
+	sid := strings.TrimSpace(sessionID)
+	stitle := strings.TrimSpace(title)
+	if sid == "" {
+		aid = ""
+		stitle = ""
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.boundAgentID == aid && s.boundSessionID == sid && s.boundSessionTitle == stitle {
+		return false
+	}
+	s.boundAgentID = aid
+	s.boundSessionID = sid
+	s.boundSessionTitle = stitle
+	return true
+}
+
+// BoundChatSession returns the Astrorder chat session this bridged terminal belongs to.
+func (s *SSHSession) BoundChatSession() (agentID, sessionID, title string) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.boundAgentID, s.boundSessionID, s.boundSessionTitle
 }
 
 // DrainPendingInput atomically drains any queued input bytes waiting for an official client script poll
@@ -939,19 +1174,22 @@ func DialSSHSession(ctx context.Context, cfg DialConfig, onClose func(*SSHSessio
 	}
 
 	s := &SSHSession{
-		ID:          "bs_" + randomHex(6),
-		Title:       title,
-		Host:        host,
-		Port:        port,
-		Username:    username,
-		ClientType:  ClientDirectSSH,
-		ConnectedAt: now,
-		lastActive:  now,
-		client:      client,
-		session:     sess,
-		stdin:       stdin,
-		subs:        make(map[int]chan []byte),
-		onClose:     onClose,
+		ID:                "bs_" + randomHex(6),
+		Title:             title,
+		Host:              host,
+		Port:              port,
+		Username:          username,
+		ClientType:        ClientDirectSSH,
+		ConnectedAt:       now,
+		lastActive:        now,
+		client:            client,
+		session:           sess,
+		stdin:             stdin,
+		subs:              make(map[int]chan []byte),
+		onClose:           onClose,
+		boundAgentID:      strings.TrimSpace(cfg.BoundAgentID),
+		boundSessionID:    strings.TrimSpace(cfg.BoundSessionID),
+		boundSessionTitle: strings.TrimSpace(cfg.BoundSessionTitle),
 	}
 
 	go s.pumpOutput(stdout)
@@ -1198,19 +1436,22 @@ func (s *SSHSession) Summary() SessionSummary {
 		tailLines = tailLines[len(tailLines)-4:]
 	}
 	return SessionSummary{
-		ID:           s.ID,
-		Title:        s.Title,
-		Host:         s.Host,
-		Port:         s.Port,
-		Username:     s.Username,
-		ClientType:   s.ClientType,
-		State:        state,
-		ConnectedAt:  s.ConnectedAt.Format(time.RFC3339),
-		LastActiveAt: s.lastActive.Format(time.RFC3339),
-		ClosedAt:     closedAt,
-		CloseReason:  s.closeReason,
-		TailPreview:  strings.Join(tailLines, "\n"),
-		Busy:         s.busy,
+		ID:                s.ID,
+		Title:             s.Title,
+		Host:              s.Host,
+		Port:              s.Port,
+		Username:          s.Username,
+		ClientType:        s.ClientType,
+		State:             state,
+		ConnectedAt:       s.ConnectedAt.Format(time.RFC3339),
+		LastActiveAt:      s.lastActive.Format(time.RFC3339),
+		ClosedAt:          closedAt,
+		CloseReason:       s.closeReason,
+		TailPreview:       strings.Join(tailLines, "\n"),
+		Busy:              s.busy,
+		BoundAgentID:      s.boundAgentID,
+		BoundSessionID:    s.boundSessionID,
+		BoundSessionTitle: s.boundSessionTitle,
 	}
 }
 
@@ -1242,7 +1483,13 @@ func (s *SSHSession) ExecCommand(ctx context.Context, cmd string, timeout time.D
 	if prePrompt == "" {
 		prePrompt = lastPromptLineFromRing(s.ring)
 	}
-	capRef := newActiveCapture(prePrompt, trimmed, s.relayMode)
+	wireCmd := trimmed
+	captureCmd := trimmed
+	wrappedCompound := shouldWrapCompoundShell(prePrompt, trimmed)
+	if wrappedCompound {
+		wireCmd, captureCmd = wrapCompoundShellCommand(trimmed)
+	}
+	capRef := newActiveCapture(prePrompt, captureCmd, s.relayMode, wrappedCompound)
 	s.capture = capRef
 	s.busy = true
 	s.mu.Unlock()
@@ -1256,15 +1503,15 @@ func (s *SSHSession) ExecCommand(ctx context.Context, cmd string, timeout time.D
 		s.mu.Unlock()
 	}()
 
-	if err := s.WriteInput([]byte(trimmed + "\n")); err != nil {
+	if err := s.WriteInput([]byte(wireCmd + "\n")); err != nil {
 		return "", -1, false, err
 	}
 
 	quietWindow := 220 * time.Millisecond
 	promptStableWindow := 120 * time.Millisecond
-	if strings.ContainsAny(trimmed, "\r\n") {
-		quietWindow = 450 * time.Millisecond
-		promptStableWindow = 200 * time.Millisecond
+	if wrappedCompound || strings.ContainsAny(trimmed, "\r\n") {
+		quietWindow = 500 * time.Millisecond
+		promptStableWindow = 250 * time.Millisecond
 	}
 
 	timer := time.NewTimer(timeout)

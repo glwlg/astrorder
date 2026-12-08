@@ -70,6 +70,9 @@ type Options struct {
 	EventPub             EventPublisher
 	WSAuthorizer         BrowserWSAuthorizer
 	IsEnabled            EnabledChecker
+	HTTPClient           *http.Client
+	CommandDecision      CommandDecisionEvaluator // optional override for tests
+	ActiveChatSession    func() (agentID, sessionID, title string, at time.Time)
 	Logger               *slog.Logger
 	ConnectSession       func(ctx context.Context, cfg DialConfig) (*SSHSession, error) // test hook
 }
@@ -89,9 +92,12 @@ type DialConfig struct {
 	Username      string   `json:"username"`
 	Password      string   `json:"password,omitempty"`
 	PrivateKeyPEM string   `json:"private_key_pem,omitempty"`
-	Title         string   `json:"title,omitempty"`
-	Protocol      string   `json:"protocol,omitempty"` // "ssh"
-	SanitizedArgs []string `json:"sanitized_args,omitempty"`
+	Title             string   `json:"title,omitempty"`
+	Protocol          string   `json:"protocol,omitempty"` // "ssh"
+	SanitizedArgs     []string `json:"sanitized_args,omitempty"`
+	BoundAgentID      string   `json:"bound_agent_id,omitempty"`
+	BoundSessionID    string   `json:"bound_session_id,omitempty"`
+	BoundSessionTitle string   `json:"bound_session_title,omitempty"`
 }
 
 // BridgeTokenFile is written with 0600 permissions under <DataDir>/bastion-ssh/bridge-token.json
@@ -115,19 +121,25 @@ type SessionSummary struct {
 	ConnectedAt  string `json:"connected_at"`
 	LastActiveAt string `json:"last_active_at"`
 	ClosedAt     string `json:"closed_at,omitempty"`
-	CloseReason  string `json:"close_reason,omitempty"`
-	TailPreview  string `json:"tail_preview,omitempty"`
-	Busy         bool   `json:"busy"`
+	CloseReason       string `json:"close_reason,omitempty"`
+	TailPreview       string `json:"tail_preview,omitempty"`
+	Busy              bool   `json:"busy"`
+	BoundAgentID      string `json:"bound_agent_id,omitempty"`
+	BoundSessionID    string `json:"bound_session_id,omitempty"`
+	BoundSessionTitle string `json:"bound_session_title,omitempty"`
 }
 
 // ClientRegisterRequest registers an already-logged-in official terminal client tab (Xshell / SecureCRT).
 type ClientRegisterRequest struct {
-	ClientType      string `json:"client_type"`
-	Title           string `json:"title"`
-	Host            string `json:"host,omitempty"`
-	Username        string `json:"username,omitempty"`
-	InitialScreen   string `json:"initial_screen,omitempty"`
-	InitialLiveLine string `json:"initial_live_line,omitempty"`
+	ClientType        string `json:"client_type"`
+	Title             string `json:"title"`
+	Host              string `json:"host,omitempty"`
+	Username          string `json:"username,omitempty"`
+	InitialScreen     string `json:"initial_screen,omitempty"`
+	InitialLiveLine   string `json:"initial_live_line,omitempty"`
+	BoundAgentID      string `json:"bound_agent_id,omitempty"`
+	BoundSessionID    string `json:"bound_session_id,omitempty"`
+	BoundSessionTitle string `json:"bound_session_title,omitempty"`
 }
 
 // ExecRequest requests running a command inside an active bastion PTY session.
@@ -140,16 +152,18 @@ type ExecRequest struct {
 
 // ExecResult reports captured output & exit status from a bastion command execution.
 type ExecResult struct {
-	RunID      string `json:"run_id"`
-	SessionID  string `json:"session_id"`
-	OK         bool   `json:"ok"`
-	Command    string `json:"command"`
-	Risk       string `json:"risk"`
-	Output     string `json:"output"`
-	ExitCode   int    `json:"exit_code"`
-	TimedOut   bool   `json:"timed_out,omitempty"`
-	Raw        bool   `json:"raw,omitempty"`
-	DurationMS int64  `json:"duration_ms"`
+	RunID          string `json:"run_id"`
+	SessionID      string `json:"session_id"`
+	OK             bool   `json:"ok"`
+	Command        string `json:"command"`
+	Risk           string `json:"risk"`
+	Decision       string `json:"decision,omitempty"`
+	DecisionReason string `json:"decision_reason,omitempty"`
+	Output         string `json:"output"`
+	ExitCode       int    `json:"exit_code"`
+	TimedOut       bool   `json:"timed_out,omitempty"`
+	Raw            bool   `json:"raw,omitempty"`
+	DurationMS     int64  `json:"duration_ms"`
 }
 
 // ApprovalItem represents a pending Agent bastion.exec command awaiting explicit user approval.
@@ -160,10 +174,13 @@ type ApprovalItem struct {
 	Host         string `json:"host"`
 	Command      string `json:"command"`
 	Risk         string `json:"risk"`
-	Reason       string `json:"reason"`
-	CallerAgent  string `json:"caller_agent,omitempty"`
-	Status       string `json:"status"` // "pending" | "approved" | "rejected" | "expired"
-	CreatedAt    string `json:"created_at"`
+	Reason           string `json:"reason"`
+	CallerAgent      string `json:"caller_agent,omitempty"`
+	ChatAgentID      string `json:"chat_agent_id,omitempty"`
+	ChatSessionID    string `json:"chat_session_id,omitempty"`
+	ChatSessionTitle string `json:"chat_session_title,omitempty"`
+	Status           string `json:"status"` // "pending" | "approved" | "rejected" | "expired"
+	CreatedAt        string `json:"created_at"`
 }
 
 // AuditEntry logs every user or Agent command executed through the bastion SSH plugin.
@@ -175,7 +192,7 @@ type AuditEntry struct {
 	Source       string `json:"source"` // "user" | "agent"
 	Command      string `json:"command"`
 	Risk         string `json:"risk"`
-	Decision     string `json:"decision"` // "executed" | "approved" | "auto_readonly" | "rejected" | "failed"
+	Decision     string `json:"decision"` // "executed" | "approved" | "auto_readonly" | "auto_readonly_decision" | "rejected" | "failed"
 	ExitCode     int    `json:"exit_code"`
 	DurationMS   int64  `json:"duration_ms"`
 	Detail       string `json:"detail,omitempty"`

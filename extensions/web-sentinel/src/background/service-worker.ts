@@ -25,6 +25,7 @@ import {
   matchesUrlPattern,
   normalizeXhrValue,
   redactSnapshot,
+  resolveRulePageUrl,
 } from '../shared/engine'
 import {
   fetchWithTimeout,
@@ -182,28 +183,57 @@ chrome.notifications.onClicked.addListener((notificationId) => {
   void (async () => {
     const key = NOTIF_URL_PREFIX + notificationId
     const res = await chrome.storage.local.get(key)
-    const targetUrl = typeof res[key] === 'string' ? res[key] : ''
+    const stored = res[key] as string | { url?: string; urlPattern?: string } | undefined
+    const targetUrl =
+      typeof stored === 'string'
+        ? stored
+        : stored && typeof stored === 'object' && typeof stored.url === 'string'
+          ? stored.url
+          : ''
+    const urlPattern =
+      stored && typeof stored === 'object' && typeof stored.urlPattern === 'string'
+        ? stored.urlPattern.trim()
+        : ''
     await chrome.storage.local.remove(key)
     await chrome.notifications.clear(notificationId)
 
-    if (!targetUrl) return
+    const cleanTarget = targetUrl.trim()
+    const targetPrefix = cleanTarget.split('#')[0]
     const tabs = await chrome.tabs.query({})
-    const existing = tabs.find((t) => t.url === targetUrl || (t.url && t.url.startsWith(targetUrl.split('#')[0])))
+    const existing = tabs.find((t) => {
+      if (!t.url || !/^https?:\/\//i.test(t.url)) return false
+      if (cleanTarget && (t.url === cleanTarget || (targetPrefix && t.url.startsWith(targetPrefix)))) {
+        return true
+      }
+      if (urlPattern && urlPattern !== '*' && matchesUrlPattern(t.url, urlPattern)) {
+        return true
+      }
+      return false
+    })
     if (existing && existing.id !== undefined) {
       await chrome.tabs.update(existing.id, { active: true })
       if (existing.windowId !== undefined) {
         await chrome.windows.update(existing.windowId, { focused: true })
       }
-    } else {
-      await chrome.tabs.create({ url: targetUrl, active: true })
+    } else if (/^https?:\/\//i.test(cleanTarget)) {
+      await chrome.tabs.create({ url: cleanTarget, active: true })
     }
   })()
 })
 
-async function showBrowserNotification(title: string, message: string, url?: string) {
+async function showBrowserNotification(
+  title: string,
+  message: string,
+  url?: string,
+  urlPattern?: string,
+) {
   const id = `ws_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`
-  if (url) {
-    await chrome.storage.local.set({ [NOTIF_URL_PREFIX + id]: url })
+  const cleanUrl = (url || '').trim()
+  const cleanPattern = (urlPattern || '').trim()
+  if (cleanUrl || cleanPattern) {
+    await chrome.storage.local.set({
+      [NOTIF_URL_PREFIX + id]: { url: cleanUrl, urlPattern: cleanPattern },
+    })
   }
   await chrome.notifications.create(id, {
     type: 'basic',
@@ -425,7 +455,12 @@ async function handleAuthExpired(
   }
 
   if (rule.actions.browserNotification.enabled) {
-    await showBrowserNotification(`登录态已过期 · ${rule.name}`, `${reason}（点击重新登录）`, pageUrl)
+    await showBrowserNotification(
+      `登录态已过期 · ${rule.name}`,
+      `${reason}（点击重新登录）`,
+      pageUrl,
+      rule.urlPattern,
+    )
     results.push({ channel: '浏览器通知', ok: true, detail: '已弹窗提醒' })
   }
 
@@ -455,12 +490,19 @@ async function processSnapshot(
     return { status: 'ignored', summary: '规则未启用或不存在', triggered: false }
   }
 
+  const effectivePageUrl =
+    resolveRulePageUrl(
+      rule,
+      rawSnapshot.pageUrl,
+      rawSnapshot.xhrRequest?.url || rawSnapshot.fields?.api_url,
+    ) || rawSnapshot.pageUrl
+
   if (rawSnapshot.authExpired) {
     if (rule.detectAuthExpiry) {
       await handleAuthExpired(
         rule,
         rawSnapshot.authReason || '检测到目标页面登录态已过期',
-        rawSnapshot.pageUrl,
+        effectivePageUrl,
         rawSnapshot.pageTitle,
         settings,
       )
@@ -469,7 +511,10 @@ async function processSnapshot(
   }
 
   const combinedRedacts = [...(settings.globalRedactPatterns || []), ...(rule.redactPatterns || [])]
-  const snapshot = redactSnapshot(rawSnapshot, combinedRedacts)
+  const snapshot: CapturedSnapshot = {
+    ...redactSnapshot(rawSnapshot, combinedRedacts),
+    pageUrl: effectivePageUrl,
+  }
   const now = Date.now()
   const outcome = evaluateSnapshot(rule, states[rule.id], snapshot, now)
 
@@ -619,10 +664,16 @@ async function dispatchRuleActions(
 
   if (rule.actions.browserNotification.enabled) {
     try {
+      const clickUrl = resolveRulePageUrl(
+        rule,
+        snapshot.pageUrl,
+        snapshot.xhrRequest?.url || snapshot.fields?.api_url,
+      )
       await showBrowserNotification(
         `星序哨兵 · ${rule.name}`,
         diff.summary || snapshot.text.slice(0, 140),
-        snapshot.pageUrl,
+        clickUrl || snapshot.pageUrl,
+        rule.urlPattern,
       )
       results.push({ channel: '浏览器通知', ok: true, detail: '已弹出桌面通知' })
     } catch (err) {
@@ -891,13 +942,16 @@ async function evaluateXhrPayload(
   pageTitle: string,
   liveTab: chrome.tabs.Tab | undefined,
   forceRun: boolean,
+  responseUrl?: string,
 ): Promise<{ handled: boolean; result?: { status: string; summary: string; triggered: boolean } }> {
+  const effectivePageUrl = resolveRulePageUrl(rule, pageUrl, reqMeta.url) || pageUrl
+
   if (status === 401 || status === 403) {
     const res = await processSnapshot(
       {
         ruleId: rule.id,
         source: 'scheduled',
-        pageUrl,
+        pageUrl: effectivePageUrl,
         pageTitle,
         text: `接口返回 HTTP ${status}`,
         items: [],
@@ -917,7 +971,7 @@ async function evaluateXhrPayload(
     if (rule.detectAuthExpiry && bodyText) {
       const authReason = isLikelyAuthRedirect(
         reqMeta.url,
-        pageUrl,
+        responseUrl || effectivePageUrl,
         '',
         bodyText.slice(0, 4000),
         rule.authRedirectPatterns,
@@ -927,7 +981,7 @@ async function evaluateXhrPayload(
           {
             ruleId: rule.id,
             source: 'scheduled',
-            pageUrl,
+            pageUrl: effectivePageUrl,
             pageTitle,
             text: '',
             items: [],
@@ -954,7 +1008,7 @@ async function evaluateXhrPayload(
       {
         ruleId: rule.id,
         source: 'scheduled',
-        pageUrl,
+        pageUrl: effectivePageUrl,
         pageTitle,
         text: normalized.text,
         items: normalized.items,
@@ -1011,7 +1065,7 @@ async function runXhrRulePatrol(
     }
   }
 
-  const pageUrl = liveTab?.url || rule.targetUrl || rule.urlPattern
+  const pageUrl = resolveRulePageUrl(rule, liveTab?.url, blueprint?.url) || liveTab?.url || rule.targetUrl || rule.urlPattern
   const pageTitle = liveTab?.title || rule.name
 
   // 2. Replay the exact recorded XHR request (works for POST GraphQL, custom headers, body & cookies!)
@@ -1072,10 +1126,11 @@ async function runXhrRulePatrol(
         { ...blueprint, capturedAt: Date.now() },
         resp.status,
         bodyText,
-        resp.url || pageUrl,
+        pageUrl,
         pageTitle,
         liveTab,
         forceRun,
+        resp.url,
       )
       if (evalRes.handled && evalRes.result) {
         return evalRes.result
@@ -1111,10 +1166,11 @@ async function runXhrRulePatrol(
         { url: targetUrl, method: 'GET', headers: {}, body: '', capturedAt: Date.now() },
         resp.status,
         bodyText,
-        resp.url || targetUrl,
+        pageUrl,
         rule.name,
         liveTab,
         forceRun,
+        resp.url || targetUrl,
       )
       if (evalRes.handled && evalRes.result) {
         return evalRes.result
@@ -1181,7 +1237,8 @@ async function runXhrRulePatrol(
     }
   }
 
-  if (!targetUrl || !/^https?:\/\//i.test(targetUrl)) {
+  const bgTabUrl = resolveRulePageUrl(rule, undefined, blueprint?.url) || targetUrl
+  if (!bgTabUrl || !/^https?:\/\//i.test(bgTabUrl)) {
     const skipMsg = lastAttemptError
       ? `后台接口回放失败（${lastAttemptError}），且未打开匹配网页或填写目标 URL`
       : '未打开匹配网页且未填写巡检目标 URL（打开目标页触发一次接口后即可自动录制回放）'
@@ -1201,17 +1258,17 @@ async function runXhrRulePatrol(
   let tempTabId: number | undefined
   const waiter = waitForRuleXhrSnapshot(rule.id, 18000)
   try {
-    const created = await chrome.tabs.create({ url: targetUrl, active: false })
+    const created = await chrome.tabs.create({ url: bgTabUrl, active: false })
     tempTabId = created.id
     if (tempTabId === undefined) throw new Error('无法创建后台巡检标签页')
     const captured = await waiter.promise
     if (captured) return captured
 
     const curTab = await chrome.tabs.get(tempTabId).catch(() => null)
-    const finalUrl = curTab?.url || targetUrl
+    const finalUrl = curTab?.url || bgTabUrl
     const finalTitle = curTab?.title || rule.name
     if (rule.detectAuthExpiry) {
-      const authReason = isLikelyAuthRedirect(targetUrl, finalUrl, finalTitle, '', rule.authRedirectPatterns)
+      const authReason = isLikelyAuthRedirect(bgTabUrl, finalUrl, finalTitle, '', rule.authRedirectPatterns)
       if (authReason) {
         return await processSnapshot(
           {

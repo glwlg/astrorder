@@ -646,6 +646,18 @@ func (s *Service) IngestEvent(ctx context.Context, req IngestEventRequest) (Even
 		record.Actions = append(record.Actions, outcome)
 	}
 
+	// 3b. Optional default Office Command Center auto-routing (silent triage for OA approval events)
+	if hubOutcome := s.maybeRouteToOfficeHub(ctx, req, record, triggeredSessionKey); hubOutcome != nil {
+		record.Actions = append(record.Actions, *hubOutcome)
+		if triggeredSessionKey == "" && hubOutcome.Status == "ok" && hubOutcome.SessionKey != "" {
+			triggeredSessionKey = hubOutcome.SessionKey
+			if parts := strings.SplitN(triggeredSessionKey, "::", 2); len(parts) == 2 {
+				triggeredAgentID = parts[0]
+				triggeredSessionID = parts[1]
+			}
+		}
+	}
+
 	// 4. Execute Dynamic Island / Desktop Notification action
 	if req.Actions.DynamicIsland != nil && req.Actions.DynamicIsland.Enabled {
 		outcome := s.executeDynamicIslandAction(ctx, req, record, triggeredAgentID, triggeredSessionID)
@@ -671,6 +683,7 @@ func (s *Service) IngestEvent(ctx context.Context, req IngestEventRequest) (Even
 		_ = s.options.EventPub.Publish(ctx, "web_sentinel.event", map[string]any{
 			"id":           record.ID,
 			"rule_name":    record.RuleName,
+			"title":        record.RuleName,
 			"source":       record.Source,
 			"summary":      record.Summary,
 			"auth_expired": record.AuthExpired,

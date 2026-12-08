@@ -1,13 +1,15 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Badge, Button, Group, Text } from '@mantine/core'
-import type { CodeBlockActionProps } from '@astrorder/sdk'
+import { useCurrentSession, type CodeBlockActionProps } from '@astrorder/sdk'
 import {
+  chatScopeKey,
   clearCodeBlockRun,
   getBastionPluginContext,
   interruptBastionSession,
   isDangerousShellCommand,
   resolveCodeBlockInstanceKey,
   runBastionCodeBlock,
+  sessionMatchesChat,
   setActiveBastionSession,
   useBastionStore,
 } from './bastionStore'
@@ -18,11 +20,17 @@ function stripCommonPromptPrefix(rawCode: string): string {
   return cleaned.join('\n').trim()
 }
 
-export function BastionCodeBlockHeader({ code }: CodeBlockActionProps) {
-  const { status, activeSessionId, codeRuns } = useBastionStore()
+export function BastionCodeBlockHeader({ code, session }: CodeBlockActionProps) {
+  const { status, activeSessionId, activeSessionByChat, codeRuns } = useBastionStore()
+  const currentSession = useCurrentSession()
+  const chatTarget = session || currentSession
+  const chatKey = useMemo(() => chatScopeKey(chatTarget), [chatTarget])
   const onlineSessions = useMemo(
-    () => (status?.sessions || []).filter((s) => s.state === 'connected'),
-    [status?.sessions],
+    () =>
+      chatTarget?.id
+        ? (status?.sessions || []).filter((s) => s.state === 'connected' && sessionMatchesChat(s, chatTarget))
+        : [],
+    [status?.sessions, chatTarget],
   )
 
   const [selectedId, setSelectedId] = useState('')
@@ -39,14 +47,15 @@ export function BastionCodeBlockHeader({ code }: CodeBlockActionProps) {
     }
   })
 
+  const scopedActiveId = (chatKey ? activeSessionByChat[chatKey] : '') || activeSessionId
   const targetSession = useMemo(() => {
     if (onlineSessions.length === 0) return null
     return (
       onlineSessions.find((s) => s.id === selectedId) ||
-      onlineSessions.find((s) => s.id === activeSessionId) ||
+      onlineSessions.find((s) => s.id === scopedActiveId) ||
       onlineSessions[0]
     )
-  }, [onlineSessions, selectedId, activeSessionId])
+  }, [onlineSessions, selectedId, scopedActiveId])
 
   useEffect(() => {
     const dlg = dialogRef.current
@@ -91,11 +100,15 @@ export function BastionCodeBlockHeader({ code }: CodeBlockActionProps) {
 
   const handleFillTerminal = (e: React.MouseEvent) => {
     e.stopPropagation()
-    setActiveBastionSession(targetSession.id)
+    setActiveBastionSession(targetSession.id, chatKey)
     getBastionPluginContext()?.api.openPluginPanel('bastion-terminal-panel', {
       title: 'SSH 桥接',
       mediaType: 'application/x-bastion-ssh',
       viewerId: 'bastion-ssh',
+      sessionId: chatTarget?.id,
+      agentId: chatTarget?.agent_id,
+      workspacePath: chatTarget?.workspace || undefined,
+      connectionId: chatTarget?.connection_id || undefined,
     })
     const key = blockKey || resolveCodeBlockInstanceKey(barRef.current) || `raw_${Date.now()}`
     void runBastionCodeBlock(key, targetSession.id, targetSession.title, commandToRun, {
@@ -225,11 +238,17 @@ export function BastionCodeBlockFooter({ session }: CodeBlockActionProps) {
   }
 
   const handleOpenTerminal = () => {
-    setActiveBastionSession(runState.sessionId)
-    getBastionPluginContext()?.api.openPluginPanel('bastion-terminal-panel', {
+    const ctx = getBastionPluginContext()
+    const targetChat = session || ctx?.api.getActiveSession()
+    setActiveBastionSession(runState.sessionId, chatScopeKey(targetChat))
+    ctx?.api.openPluginPanel('bastion-terminal-panel', {
       title: 'SSH 桥接',
       mediaType: 'application/x-bastion-ssh',
       viewerId: 'bastion-ssh',
+      sessionId: targetChat?.id,
+      agentId: targetChat?.agent_id,
+      workspacePath: targetChat?.workspace || undefined,
+      connectionId: targetChat?.connection_id || undefined,
     })
   }
 

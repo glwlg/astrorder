@@ -41,6 +41,11 @@ func (s *Service) handleSlashCommand(ctx context.Context, msg InboundMessage, ra
 		return true
 
 	case "/new", "/reset", "/clear":
+		if strings.TrimSpace(rest) != "" {
+			msg = s.mergePendingMediaBatch(chatKey, msg)
+		} else {
+			s.discardPendingMediaBatch(chatKey)
+		}
 		s.handleNewSessionCommand(ctx, msg, chatKey, rest)
 		return true
 
@@ -57,6 +62,7 @@ func (s *Service) handleSlashCommand(ctx context.Context, msg InboundMessage, ra
 		return true
 
 	case "/unbind":
+		s.discardPendingMediaBatch(chatKey)
 		s.DeleteBinding(chatKey)
 		s.mu.Lock()
 		delete(s.sessionSnapshots, chatKey)
@@ -84,10 +90,14 @@ func (s *Service) handleSlashCommand(ctx context.Context, msg InboundMessage, ra
 		return true
 
 	case "/stop":
+		s.discardPendingMediaBatch(chatKey)
 		s.handleStopCommand(ctx, msg)
 		return true
 
 	case "/queue", "/q":
+		if strings.TrimSpace(rest) != "" {
+			msg = s.mergePendingMediaBatch(chatKey, msg)
+		}
 		s.handleQueueCommand(ctx, msg, rest)
 		return true
 
@@ -112,6 +122,9 @@ func (s *Service) handleSlashCommand(ctx context.Context, msg InboundMessage, ra
 		return true
 
 	case "/bot":
+		if len(strings.SplitN(strings.TrimSpace(rest), " ", 2)) >= 2 {
+			msg = s.mergePendingMediaBatch(chatKey, msg)
+		}
 		s.handleBotDispatchCommand(ctx, msg, chatKey, rest)
 		return true
 
@@ -622,6 +635,12 @@ func (s *Service) handleQueueCommand(ctx context.Context, msg InboundMessage, te
 	if len(parts) != 2 {
 		return
 	}
+	attachmentIDs := make([]any, 0, len(msg.Attachments))
+	for _, att := range msg.Attachments {
+		if id, err := s.saveInboundAttachment(ctx, att); err == nil && id != "" {
+			attachmentIDs = append(attachmentIDs, id)
+		}
+	}
 	cmdID := "im-q-" + randomHexBytes(6)
 	s.registerPendingReply(ctx, bound, msg, cmdID, true)
 	_, err := s.options.SessionSubmit(ctx, map[string]any{
@@ -630,7 +649,7 @@ func (s *Service) handleQueueCommand(ctx context.Context, msg InboundMessage, te
 		"session_id":     parts[1],
 		"action":         "enqueue",
 		"text":           text,
-		"attachment_ids": []any{},
+		"attachment_ids": attachmentIDs,
 		"target_id":      nil,
 	})
 	if err != nil {
@@ -892,7 +911,13 @@ func (s *Service) handleBotDispatchCommand(ctx context.Context, msg InboundMessa
 		botRef = firstNonEmpty(frozen[idx-1].Slug, frozen[idx-1].ID, frozen[idx-1].Name)
 	}
 
-	res, err := s.spawnAndBindBotSession(ctx, msg, botRef, prompt, truncateRunes(prompt, 32), nil)
+	attIDs := make([]string, 0, len(msg.Attachments))
+	for _, att := range msg.Attachments {
+		if id, err := s.saveInboundAttachment(ctx, att); err == nil && id != "" {
+			attIDs = append(attIDs, id)
+		}
+	}
+	res, err := s.spawnAndBindBotSession(ctx, msg, botRef, prompt, truncateRunes(prompt, 32), attIDs)
 	if err != nil {
 		_ = s.replyToInbound(ctx, msg, "派单失败："+err.Error())
 		return

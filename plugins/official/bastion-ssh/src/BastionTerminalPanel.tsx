@@ -1,9 +1,13 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { Badge, Button, Group, Text, TextInput } from '@mantine/core'
+import { useCurrentSession, type ArtifactRef, type Session } from '@astrorder/sdk'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import '@xterm/xterm/css/xterm.css'
 import {
+  approvalMatchesChat,
+  bindBastionSession,
+  chatScopeKey,
   decideBastionApproval,
   disconnectBastionSession,
   downloadBastionPuttyBridge,
@@ -11,18 +15,25 @@ import {
   getBastionPluginContext,
   interruptBastionSession,
   refreshBastionStatus,
+  reportActiveChatSession,
+  sessionMatchesChat,
   setActiveBastionSession,
   updateBastionConfig,
   useBastionStore,
   type BastionSessionSummary,
+  type ChatSessionRef,
 } from './bastionStore'
 
 function BastionXtermCanvas({
   session,
+  chatSession,
   isActive,
+  showBindingBadge = false,
 }: {
   session: BastionSessionSummary
+  chatSession?: ChatSessionRef | null
   isActive: boolean
+  showBindingBadge?: boolean
 }) {
   const hostRef = useRef<HTMLDivElement>(null)
   const termRef = useRef<Terminal | null>(null)
@@ -147,8 +158,10 @@ function BastionXtermCanvas({
   const handleQuoteTail = async () => {
     const ctx = getBastionPluginContext()
     if (!ctx) return
-    const chatSession = ctx.api.getActiveSession()
-    if (!chatSession) {
+    const targetChat = chatSession?.id
+      ? { sessionId: chatSession.id, agentId: chatSession.agent_id || '' }
+      : ctx.api.getActiveSession()
+    if (!targetChat) {
       ctx.api.notify({ color: 'yellow', message: '请先在左侧打开一个对话会话，再回传终端输出' })
       return
     }
@@ -163,7 +176,7 @@ function BastionXtermCanvas({
       tail,
       '```',
     ].join('\n')
-    ctx.api.quoteToComposer(chatSession, snippet)
+    ctx.api.quoteToComposer(targetChat, snippet)
     ctx.api.notify({ color: 'teal', message: '已将终端最近输出填入对话输入框' })
   }
 
@@ -193,6 +206,13 @@ function BastionXtermCanvas({
                 : session.title
               : `${session.username}@${session.host}:${session.port}`}
           </span>
+          {showBindingBadge && (
+            <Badge size="xs" variant="outline" color={session.bound_session_id ? 'teal' : 'gray'}>
+              {session.bound_session_id
+                ? `绑定：${session.bound_session_title || session.bound_session_id}`
+                : '未绑定会话'}
+            </Badge>
+          )}
         </Group>
         <Group gap={6} wrap="nowrap">
           <Button
@@ -230,18 +250,61 @@ function BastionXtermCanvas({
   )
 }
 
-export function BastionTerminalPanel({ isActive = true }: { isActive?: boolean }) {
-  const { status, loading, error, activeSessionId } = useBastionStore()
+export function BastionTerminalPanel({
+  artifact,
+  session: propSession,
+  isActive = true,
+  isSettingsView = false,
+}: {
+  artifact?: ArtifactRef
+  session?: Session | null
+  isActive?: boolean
+  isSettingsView?: boolean
+}) {
+  const { status, loading, error, activeSessionId, activeSessionByChat } = useBastionStore()
+  const currentSession = useCurrentSession()
   const [showSetup, setShowSetup] = useState(false)
   const [copiedKey, setCopiedKey] = useState<string>('')
   const [fallbackDraft, setFallbackDraft] = useState('')
   const [savingCfg, setSavingCfg] = useState(false)
   const [downloadingBridge, setDownloadingBridge] = useState(false)
+  const [bindingId, setBindingId] = useState('')
   const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({})
+  const policyIdPrefix = useId()
+  const manualRadioId = `${policyIdPrefix}-manual`
+  const readonlyAutoRadioId = `${policyIdPrefix}-readonly-auto`
+  const decisionHintId = `${policyIdPrefix}-decision-hint`
+
+  const targetChat = useMemo<ChatSessionRef | null>(() => {
+    if (isSettingsView) return null
+    if (propSession?.id) return propSession
+    if (artifact?.sessionId) {
+      const ctx = getBastionPluginContext()
+      const known = ctx?.api
+        .getSessions()
+        .find((s) => s.id === artifact.sessionId && (!artifact.agentId || s.agent_id === artifact.agentId))
+      if (known) return known
+      return {
+        id: artifact.sessionId,
+        agent_id: artifact.agentId || '',
+        workspace: artifact.path,
+        connection_id: artifact.connectionId,
+      }
+    }
+    return currentSession || null
+  }, [isSettingsView, propSession, artifact?.sessionId, artifact?.agentId, artifact?.path, artifact?.connectionId, currentSession])
+
+  const chatKey = useMemo(() => chatScopeKey(targetChat), [targetChat])
 
   useEffect(() => {
     void refreshBastionStatus()
   }, [])
+
+  useEffect(() => {
+    if (isActive && !isSettingsView && targetChat?.id) {
+      void reportActiveChatSession(targetChat)
+    }
+  }, [isActive, isSettingsView, targetChat?.id, targetChat?.agent_id, targetChat?.title])
 
   useEffect(() => {
     if (status?.config?.fallback_putty_path !== undefined) {
@@ -249,9 +312,46 @@ export function BastionTerminalPanel({ isActive = true }: { isActive?: boolean }
     }
   }, [status?.config?.fallback_putty_path])
 
-  const sessions = status?.sessions || []
-  const onlineCount = status?.connected_count || 0
-  const pendingApprovals = status?.pending_approvals || []
+  const allSessions = status?.sessions || []
+  const sessions = useMemo(
+    () =>
+      isSettingsView
+        ? allSessions
+        : targetChat?.id
+          ? allSessions.filter((s) => sessionMatchesChat(s, targetChat))
+          : [],
+    [allSessions, isSettingsView, targetChat],
+  )
+  const unboundOnlineSessions = useMemo(
+    () =>
+      isSettingsView
+        ? []
+        : allSessions.filter((s) => !s.bound_session_id && s.state === 'connected'),
+    [allSessions, isSettingsView],
+  )
+  const otherBoundOnlineSessions = useMemo(
+    () =>
+      isSettingsView
+        ? []
+        : allSessions.filter(
+            (s) => Boolean(s.bound_session_id) && !sessionMatchesChat(s, targetChat) && s.state === 'connected',
+          ),
+    [allSessions, isSettingsView, targetChat],
+  )
+  const onlineCount = useMemo(
+    () => sessions.filter((s) => s.state === 'connected').length,
+    [sessions],
+  )
+  const allApprovals = status?.pending_approvals || []
+  const pendingApprovals = useMemo(
+    () =>
+      isSettingsView
+        ? allApprovals
+        : targetChat?.id
+          ? allApprovals.filter((a) => approvalMatchesChat(a, targetChat, allSessions))
+          : [],
+    [allApprovals, allSessions, isSettingsView, targetChat],
+  )
   const diagnostics = status?.diagnostics || []
   const xshellScriptPath = status?.xshell_script_path || ''
   const securecrtScriptPath = status?.securecrt_script_path || ''
@@ -259,11 +359,34 @@ export function BastionTerminalPanel({ isActive = true }: { isActive?: boolean }
   const bridgeInstalled = Boolean(status?.bridge_exe_installed && bridgePath)
   const bridgeSupported = status?.bridge_exe_supported !== false
   const policy = status?.config?.policy || 'manual'
+  const decisionModelConfigured = Boolean(status?.decision_model_configured)
+  const decisionModelName = status?.decision_model_name || ''
 
+  const selectedTerminalId = (chatKey ? activeSessionByChat[chatKey] : '') || activeSessionId
   const activeSession = useMemo(
-    () => sessions.find((s) => s.id === activeSessionId) || sessions[0] || null,
-    [sessions, activeSessionId],
+    () => sessions.find((s) => s.id === selectedTerminalId) || sessions[0] || null,
+    [sessions, selectedTerminalId],
   )
+
+  const handleBindToCurrentChat = async (sess: BastionSessionSummary) => {
+    if (!targetChat?.id) return
+    setBindingId(sess.id)
+    try {
+      await bindBastionSession(sess.id, targetChat)
+      setShowSetup(false)
+      getBastionPluginContext()?.api.notify({
+        color: 'teal',
+        message: `已将终端「${sess.title}」绑定到当前会话`,
+      })
+    } catch (err) {
+      getBastionPluginContext()?.api.notify({
+        color: 'red',
+        message: err instanceof Error ? err.message : '绑定终端失败',
+      })
+    } finally {
+      setBindingId('')
+    }
+  }
 
   useEffect(() => {
     if (activeSession?.id) {
@@ -304,8 +427,10 @@ export function BastionTerminalPanel({ isActive = true }: { isActive?: boolean }
         color: 'teal',
         message:
           nextPolicy === 'readonly_auto'
-            ? '已切换为「只读诊断自动放行，变更/高危仍强审批」'
-            : '已切换为「全命令手动批准（最安全）」',
+            ? decisionModelConfigured
+              ? '已切换为「只读自动放行（决策模型校验多行只读脚本，非只读/高危均需审批）」'
+              : '已切换为「只读自动放行」（未配置决策模型时仅静态单行白名单放行，其余转人工审批）'
+            : '已切换为「全命令手动审批（每条 Agent 命令均需确认）」',
       })
     } finally {
       setSavingCfg(false)
@@ -354,11 +479,32 @@ export function BastionTerminalPanel({ isActive = true }: { isActive?: boolean }
             SSH 桥接
           </Text>
           <Badge size="xs" variant="light" color={onlineCount > 0 ? 'teal' : 'gray'}>
-            {onlineCount > 0 ? `${onlineCount} 台在线` : '等待终端接入'}
+            {isSettingsView
+              ? onlineCount > 0
+                ? `${onlineCount} 台在线（全局）`
+                : '暂无在线终端'
+              : onlineCount > 0
+                ? `本会话 ${onlineCount} 台在线`
+                : '当前会话未桥接'}
           </Badge>
-          <Badge size="xs" variant="outline" color={policy === 'readonly_auto' ? 'blue' : 'gray'}>
-            {policy === 'readonly_auto' ? '只读自动放行' : '手动审批'}
-          </Badge>
+          <button
+            type="button"
+            className={`bastion-policy-pill${policy === 'readonly_auto' ? ' is-auto' : ''}`}
+            aria-pressed={policy === 'readonly_auto'}
+            disabled={savingCfg || !status}
+            title={
+              policy === 'readonly_auto'
+                ? '点击切换回全命令手动审批'
+                : '点击开启只读自动放行（多行只读脚本由决策模型校验，非只读仍需审批）'
+            }
+            onClick={() => void handlePolicyChange(policy === 'readonly_auto' ? 'manual' : 'readonly_auto')}
+          >
+            {policy === 'readonly_auto'
+              ? decisionModelConfigured
+                ? '只读自动放行 · 决策模型'
+                : '只读自动放行'
+              : '手动审批'}
+          </button>
         </div>
         <div className="bastion-topbar-actions">
           <Button
@@ -386,6 +532,33 @@ export function BastionTerminalPanel({ isActive = true }: { isActive?: boolean }
       {error && (
         <div style={{ padding: '8px 12px', fontSize: 12, color: '#dc2626' }}>
           加载状态失败：{error}
+        </div>
+      )}
+
+      {!isSettingsView && targetChat?.id && unboundOnlineSessions.length > 0 && (
+        <div className="bastion-unbound-banner">
+          <Text size="xs" fw={600} c="teal.8">
+            发现 {unboundOnlineSessions.length} 台未绑定会话的在线终端：
+          </Text>
+          <div className="bastion-other-list">
+            {unboundOnlineSessions.map((sess) => (
+              <div key={sess.id} className="bastion-other-item">
+                <Text size="xs" fw={500} truncate>
+                  {sess.title}
+                </Text>
+                <Button
+                  type="button"
+                  size="compact-xs"
+                  color="teal"
+                  variant="light"
+                  loading={bindingId === sess.id}
+                  onClick={() => void handleBindToCurrentChat(sess)}
+                >
+                  绑定到当前会话
+                </Button>
+              </div>
+            ))}
+          </div>
         </div>
       )}
 
@@ -483,33 +656,48 @@ export function BastionTerminalPanel({ isActive = true }: { isActive?: boolean }
                 在官方 Xshell 里点 <strong>工具 → 脚本 → 运行</strong> 选中上方 <code>astrorder-xshell-bridge.js</code>（强烈建议顺手在 Xshell 底部「快速命令栏」新建一颗 <strong>「连星序」</strong> 按钮指向该脚本，以后每次登录点一下即可；也可填进默认会话「登录脚本」自动挂载）。
               </li>
               <li>
-                Xshell 标签出现 <code>【星序】</code> 标记后，星序右侧终端立即实时接管——对话框中 Agent 给出的命令代码块右上角会自动出现 <strong>「执行」</strong> 按钮，执行结果可一键回传给 Agent。
+                Xshell 标签出现 <code>【星序】</code> 标记后，该终端自动<strong>绑定到当前激活的对话会话</strong>（不同会话互相隔离，审批也仅在所属会话内弹出），代码块右上角自动出现 <strong>「执行」</strong> 按钮。
               </li>
             </ol>
 
             <fieldset className="bastion-policy-fieldset" disabled={savingCfg}>
-              <legend>Agent 主动调用（bastion.exec）审批策略</legend>
+              <legend>Agent 主动执行（bastion-ssh.exec）审批策略</legend>
               <div className="bastion-policy-options">
-                <label className="bastion-policy-option">
+                <div className="bastion-policy-option">
                   <input
+                    id={manualRadioId}
                     type="radio"
                     name="bastion_policy"
                     value="manual"
                     checked={policy === 'manual'}
                     onChange={() => void handlePolicyChange('manual')}
                   />
-                  <span>手动批准（默认 · 每条 Agent 命令均需你点击批准）</span>
-                </label>
-                <label className="bastion-policy-option">
+                  <label htmlFor={manualRadioId}>
+                    手动审批（默认 · 每条 Agent 命令均需你点击批准）
+                  </label>
+                </div>
+                <div className="bastion-policy-option">
                   <input
+                    id={readonlyAutoRadioId}
                     type="radio"
                     name="bastion_policy"
                     value="readonly_auto"
                     checked={policy === 'readonly_auto'}
+                    aria-describedby={decisionHintId}
                     onChange={() => void handlePolicyChange('readonly_auto')}
                   />
-                  <span>只读诊断自动放行（df / ls / ps / kubectl get 等自动跑，写/高危仍强审批）</span>
-                </label>
+                  <label htmlFor={readonlyAutoRadioId}>
+                    只读自动放行（静态白名单秒放 + 决策模型校验多行只读脚本，非只读/高危均需人工审批确认）
+                  </label>
+                </div>
+              </div>
+              <div
+                id={decisionHintId}
+                className={`bastion-decision-hint${decisionModelConfigured ? ' is-ready' : ''}`}
+              >
+                {decisionModelConfigured
+                  ? `决策模型已就绪${decisionModelName ? `（${decisionModelName}）` : ''}：复杂或多行脚本将先由决策模型判定，仅确认纯只读才直接执行，非只读、不确定或超时一律转人工审批。`
+                  : '尚未配置决策模型：当前仅简单单行只读命令自动放行，多行脚本一律转人工审批（可在「设置 → AI 供应商 → 决策模型服务」中配置）。'}
               </div>
             </fieldset>
 
@@ -614,6 +802,37 @@ export function BastionTerminalPanel({ isActive = true }: { isActive?: boolean }
               </div>
             </details>
 
+            {!isSettingsView && targetChat?.id && otherBoundOnlineSessions.length > 0 && (
+              <div>
+                <Text size="xs" fw={600} c="dimmed" mb={4}>
+                  其他会话已桥接的在线终端（{otherBoundOnlineSessions.length} 台 · 默认隔离不串台）：
+                </Text>
+                <div className="bastion-other-list">
+                  {otherBoundOnlineSessions.map((sess) => (
+                    <div key={sess.id} className="bastion-other-item">
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <Text size="xs" fw={500} truncate>
+                          {sess.title}
+                        </Text>
+                        <Text size="xs" c="dimmed" truncate>
+                          当前归属：{sess.bound_session_title || sess.bound_session_id}
+                        </Text>
+                      </div>
+                      <Button
+                        type="button"
+                        size="compact-xs"
+                        variant="default"
+                        loading={bindingId === sess.id}
+                        onClick={() => void handleBindToCurrentChat(sess)}
+                      >
+                        转绑到此会话
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
             {diagnostics.length > 0 && (
               <div>
                 <Text size="xs" fw={600} c="dimmed">
@@ -653,7 +872,7 @@ export function BastionTerminalPanel({ isActive = true }: { isActive?: boolean }
                   id={`bastion-tab-${sess.id}`}
                   className="bastion-tab"
                   aria-selected={selected ? 'true' : 'false'}
-                  onClick={() => setActiveBastionSession(sess.id)}
+                  onClick={() => setActiveBastionSession(sess.id, chatKey)}
                 >
                   <span className={`bastion-tab-dot${sess.state === 'connected' ? ' is-online' : ''}`} aria-hidden="true" />
                   <span>{sess.title}</span>
@@ -674,14 +893,30 @@ export function BastionTerminalPanel({ isActive = true }: { isActive?: boolean }
       )}
 
       {activeSession ? (
-        <BastionXtermCanvas session={activeSession} isActive={isActive} />
+        <BastionXtermCanvas
+          session={activeSession}
+          chatSession={targetChat}
+          isActive={isActive}
+          showBindingBadge={isSettingsView}
+        />
       ) : (
         <div className="bastion-empty-stage">
           <Text size="sm" fw={600}>
-            尚未接入远程终端
+            {isSettingsView ? '尚未接入远程终端' : '当前会话尚未桥接远程终端'}
           </Text>
           <Text size="xs" c="dimmed" maw={380}>
-            先用<strong>官方原版 Xshell</strong> 登录目标主机，再运行上方 <code>astrorder-xshell-bridge.js</code>（或点 Xshell 快速命令栏一键按钮），星序就会实时同步并接管该终端。
+            {isSettingsView ? (
+              <>
+                先用<strong>官方原版 Xshell</strong> 登录目标主机，再运行上方 <code>astrorder-xshell-bridge.js</code>（或点 Xshell 快速命令栏一键按钮），星序就会实时同步并接管该终端。
+              </>
+            ) : (
+              <>
+                SSH 桥接按会话独立绑定：保持当前会话打开，在<strong>官方原版 Xshell</strong> 点击快速命令栏一键桥接按钮（<code>astrorder-xshell-bridge.js</code>）即可直接绑定到本会话。
+                {otherBoundOnlineSessions.length > 0
+                  ? `（其他会话另有 ${otherBoundOnlineSessions.length} 台在线终端，可在上方「接入与策略」中一键转绑到当前会话）`
+                  : ''}
+              </>
+            )}
           </Text>
         </div>
       )}

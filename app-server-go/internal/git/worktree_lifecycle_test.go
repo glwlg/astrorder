@@ -591,11 +591,7 @@ func TestSyncMainRollbackWhenStashPopFails(t *testing.T) {
 				return targetfs.GitResult{ExitCode: 1, Stderr: []byte("simulated pop conflict")}, nil
 			}
 		}
-		hSaved := h.repoGitRunner
-		h.repoGitRunner = nil
-		res, err := h.execRepoGit(ctx, resolved, repoDir, args...)
-		h.repoGitRunner = hSaved
-		return res, err
+		return h.execRepoGitDirect(ctx, resolved, repoDir, args...)
 	}
 
 	resp := gitCall(t, h, http.MethodPost, "/api/v1/git/worktrees/sync-main", strings.NewReader(
@@ -639,10 +635,7 @@ func TestSyncMainRollbackCompletesOnCanceledContextAndReportsActualHead(t *testi
 				cancel()
 				return targetfs.GitResult{}, context.Canceled
 			}
-			h.repoGitRunner = nil
-			res, err := h.execRepoGit(ctx, resolved, repoDir, args...)
-			h.repoGitRunner = runner
-			return res, err
+			return h.execRepoGitDirect(ctx, resolved, repoDir, args...)
 		}
 		h.repoGitRunner = runner
 
@@ -685,10 +678,7 @@ func TestSyncMainRollbackCompletesOnCanceledContextAndReportsActualHead(t *testi
 				cancel()
 				return targetfs.GitResult{}, context.Canceled
 			}
-			h.repoGitRunner = nil
-			res, err := h.execRepoGit(ctx, resolved, repoDir, args...)
-			h.repoGitRunner = runner
-			return res, err
+			return h.execRepoGitDirect(ctx, resolved, repoDir, args...)
 		}
 		h.repoGitRunner = runner
 
@@ -731,10 +721,7 @@ func TestSyncMainRollbackCompletesOnCanceledContextAndReportsActualHead(t *testi
 			if len(args) >= 2 && args[0] == "reset" && args[1] == "--hard" {
 				return targetfs.GitResult{ExitCode: 1, Stderr: []byte("simulated reset failure")}, nil
 			}
-			h.repoGitRunner = nil
-			res, err := h.execRepoGit(ctx, resolved, repoDir, args...)
-			h.repoGitRunner = runner
-			return res, err
+			return h.execRepoGitDirect(ctx, resolved, repoDir, args...)
 		}
 		h.repoGitRunner = runner
 

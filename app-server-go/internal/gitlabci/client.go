@@ -116,7 +116,44 @@ func newDefaultHTTPClients() (standard, insecure *http.Client) {
 	return standard, insecure
 }
 
+func isRetryableGitLabStatus(status int) bool {
+	return status == http.StatusBadGateway || status == http.StatusServiceUnavailable || status == http.StatusGatewayTimeout
+}
+
 func (s *Service) doGitLabJSON(ctx context.Context, inst Instance, method, apiPath string, query url.Values, out any) (int, error) {
+	maxAttempts := 1
+	if method == http.MethodGet {
+		maxAttempts = 2
+	}
+	var (
+		lastStatus int
+		lastErr    error
+	)
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		if attempt > 0 {
+			timer := time.NewTimer(200 * time.Millisecond)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return lastStatus, lastErr
+			case <-timer.C:
+			}
+		}
+		statusCode, err := s.doGitLabJSONOnce(ctx, inst, method, apiPath, query, out)
+		if err == nil {
+			return statusCode, nil
+		}
+		lastStatus = statusCode
+		lastErr = err
+		// Only retry transient transport failures or 502/503/504 gateway blips on idempotent GETs.
+		if ctx.Err() != nil || (statusCode != 0 && !isRetryableGitLabStatus(statusCode)) {
+			break
+		}
+	}
+	return lastStatus, lastErr
+}
+
+func (s *Service) doGitLabJSONOnce(ctx context.Context, inst Instance, method, apiPath string, query url.Values, out any) (int, error) {
 	fullURL := strings.TrimRight(inst.BaseURL, "/") + "/api/v4" + apiPath
 	if len(query) > 0 {
 		fullURL += "?" + query.Encode()

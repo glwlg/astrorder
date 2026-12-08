@@ -9,6 +9,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"astrorder.dev/app-server/internal/targetfs"
 )
@@ -313,86 +314,120 @@ func (h *Handler) enrichWithShadowClones(
 		markKnown(wt.Path)
 	}
 
-	var mainRemotes []string
-	mainRemotesLoaded := false
+	var (
+		mainRemotes     []string
+		mainRemotesOnce sync.Once
+	)
 	ensureMainRemotes := func() []string {
-		if !mainRemotesLoaded {
-			mainRemotesLoaded = true
+		mainRemotesOnce.Do(func() {
 			mainRemotes = readRepoRemotes(ctx, mainResolved.FileSystem, mainRoot)
-		}
+		})
 		return mainRemotes
 	}
 
+	type verifiedCandidate struct {
+		entry      targetfs.WorktreeEntryWire
+		linkedMain bool
+		ok         bool
+	}
+	toProbe := make([]string, 0, len(candidatePaths))
 	for _, cand := range candidatePaths {
 		if sameShadowPath(cand, mainRoot) {
 			continue
 		}
-		candResolved, err := h.options.Resolver.Resolve(ctx, targetfs.ResolveRequest{
-			Workspace:    cand,
-			SessionID:    sessionID,
-			ConnectionID: connectionID,
-		})
-		if err != nil || candResolved.FileSystem == nil {
-			targetfs.UnregisterShadowCheckout(mainResolved.ConnectionID, mainRoot, cand)
-			continue
-		}
-		res, gitErr := candResolved.FileSystem.ExecGit(ctx, targetfs.GitRequest{
-			Operation:       targetfs.GitWorktreeList,
-			Workspace:       cand,
-			IncludeStatuses: false,
-		})
-		if gitErr != nil || res.ExitCode != 0 || len(res.Stdout) == 0 {
-			targetfs.UnregisterShadowCheckout(mainResolved.ConnectionID, mainRoot, cand)
-			continue
-		}
-		var candWire targetfs.WorktreeListWire
-		if unmarshalErr := json.Unmarshal(res.Stdout, &candWire); unmarshalErr != nil || !candWire.IsGitRepo {
-			continue
-		}
-		candTop := normalizeShadowPath(candWire.Workspace)
-		if candTop == "" || sameShadowPath(candTop, mainRoot) {
-			continue
-		}
-		if markKnown(candTop) {
-			continue
-		}
+		toProbe = append(toProbe, cand)
+	}
+	results := make([]verifiedCandidate, len(toProbe))
+	if len(toProbe) > 0 {
+		const maxParallelProbes = 4
+		sem := make(chan struct{}, maxParallelProbes)
+		var wg sync.WaitGroup
+		for idx, cand := range toProbe {
+			wg.Add(1)
+			go func(i int, candPath string) {
+				defer wg.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
 
-		// Verify candidate belongs to the same repository as mainRoot.
-		isLinkedToMain := sameShadowPath(candWire.MainWorkspace, mainRoot)
-		isSameRepoClone := false
-		if !isLinkedToMain {
-			candRemotes := readRepoRemotes(ctx, candResolved.FileSystem, candTop)
-			isSameRepoClone = remotesMatchMainRepo(mainRoot, ensureMainRemotes(), candRemotes)
-		}
-		if !isLinkedToMain && !isSameRepoClone {
-			continue
-		}
-
-		branch := strings.TrimSpace(candWire.CurrentBranch)
-		head := ""
-		detached := false
-		for _, wt := range candWire.Worktrees {
-			if sameShadowPath(wt.Path, candTop) {
-				if wt.Branch != "" {
-					branch = wt.Branch
+				candResolved, err := h.options.Resolver.Resolve(ctx, targetfs.ResolveRequest{
+					Workspace:    candPath,
+					SessionID:    sessionID,
+					ConnectionID: connectionID,
+				})
+				if err != nil || candResolved.FileSystem == nil {
+					targetfs.UnregisterShadowCheckout(mainResolved.ConnectionID, mainRoot, candPath)
+					return
 				}
-				head = wt.Head
-				detached = wt.Detached
-				break
-			}
+				res, gitErr := candResolved.FileSystem.ExecGit(ctx, targetfs.GitRequest{
+					Operation:       targetfs.GitWorktreeList,
+					Workspace:       candPath,
+					IncludeStatuses: false,
+				})
+				if gitErr != nil || res.ExitCode != 0 || len(res.Stdout) == 0 {
+					targetfs.UnregisterShadowCheckout(mainResolved.ConnectionID, mainRoot, candPath)
+					return
+				}
+				var candWire targetfs.WorktreeListWire
+				if unmarshalErr := json.Unmarshal(res.Stdout, &candWire); unmarshalErr != nil || !candWire.IsGitRepo {
+					return
+				}
+				candTop := normalizeShadowPath(candWire.Workspace)
+				if candTop == "" || sameShadowPath(candTop, mainRoot) {
+					return
+				}
+
+				// Verify candidate belongs to the same repository as mainRoot.
+				isLinkedToMain := sameShadowPath(candWire.MainWorkspace, mainRoot)
+				isSameRepoClone := false
+				if !isLinkedToMain {
+					candRemotes := readRepoRemotes(ctx, candResolved.FileSystem, candTop)
+					isSameRepoClone = remotesMatchMainRepo(mainRoot, ensureMainRemotes(), candRemotes)
+				}
+				if !isLinkedToMain && !isSameRepoClone {
+					return
+				}
+
+				branch := strings.TrimSpace(candWire.CurrentBranch)
+				head := ""
+				detached := false
+				for _, wt := range candWire.Worktrees {
+					if sameShadowPath(wt.Path, candTop) {
+						if wt.Branch != "" {
+							branch = wt.Branch
+						}
+						head = wt.Head
+						detached = wt.Detached
+						break
+					}
+				}
+				results[i] = verifiedCandidate{
+					entry: targetfs.WorktreeEntryWire{
+						Path:     candTop,
+						Head:     head,
+						Branch:   branch,
+						Detached: detached,
+						IsMain:   false,
+						IsClone:  !isLinkedToMain,
+					},
+					linkedMain: isLinkedToMain,
+					ok:         true,
+				}
+			}(idx, cand)
 		}
-		entry := targetfs.WorktreeEntryWire{
-			Path:     candTop,
-			Head:     head,
-			Branch:   branch,
-			Detached: detached,
-			IsMain:   false,
-			IsClone:  !isLinkedToMain,
+		wg.Wait()
+	}
+
+	for _, r := range results {
+		if !r.ok {
+			continue
 		}
-		if !isLinkedToMain {
-			targetfs.RegisterShadowCheckout(mainResolved.ConnectionID, mainRoot, entry)
+		if markKnown(r.entry.Path) {
+			continue
 		}
-		out.Worktrees = append(out.Worktrees, entry)
+		if !r.linkedMain {
+			targetfs.RegisterShadowCheckout(mainResolved.ConnectionID, mainRoot, r.entry)
+		}
+		out.Worktrees = append(out.Worktrees, r.entry)
 	}
 
 	// Also surface any recently verified shadow checkouts for this repo so polling without

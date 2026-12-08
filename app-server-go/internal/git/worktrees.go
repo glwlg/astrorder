@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -35,11 +36,17 @@ func (h *Handler) listWorktrees(response http.ResponseWriter, request *http.Requ
 	bypassCache := query.Get("refresh") == "1" || query.Get("refresh") == "true"
 	candidatePaths := parseCandidatePathsQuery(query["candidate_path"], query.Get("candidate_paths"))
 	cacheKey := "worktrees\x00" + resolved.ConnectionID + "\x00" + resolved.Workspace + "\x00" + strconv.FormatBool(includeStatuses)
-	payload, err := h.cachedSingleflight(
+	if len(candidatePaths) > 0 {
+		sortedCandidates := append([]string(nil), candidatePaths...)
+		sort.Strings(sortedCandidates)
+		cacheKey += "\x00" + strings.Join(sortedCandidates, "\x01")
+	}
+	payload, err := h.cachedSingleflightSWR(
 		request.Context(),
 		resolved.ConnectionID,
 		cacheKey,
 		gitWorktreesCacheTTL,
+		gitWorktreesStaleTTL,
 		bypassCache,
 		func(ctx context.Context) (any, error) {
 			res, runErr := runGit(ctx, resolved, targetfs.GitRequest{
@@ -54,20 +61,14 @@ func (h *Handler) listWorktrees(response http.ResponseWriter, request *http.Requ
 			if unmarshalErr := json.Unmarshal(res.Stdout, &out); unmarshalErr != nil {
 				return nil, &targetfs.Error{Status: 502, Code: "invalid_worktree_list", Detail: "无法解析 Git Worktree 列表", Err: unmarshalErr}
 			}
+			if out.IsGitRepo {
+				h.enrichWithShadowClones(ctx, resolved, &out, candidatePaths, sessionID, connectionID)
+			}
 			return out, nil
 		},
 	)
 	if err != nil {
 		return err
-	}
-	var wire targetfs.WorktreeListWire
-	if unmarshalErr := json.Unmarshal(payload, &wire); unmarshalErr == nil && wire.IsGitRepo {
-		beforeLen := len(wire.Worktrees)
-		h.enrichWithShadowClones(request.Context(), resolved, &wire, candidatePaths, sessionID, connectionID)
-		if len(wire.Worktrees) != beforeLen {
-			writeJSON(response, http.StatusOK, wire)
-			return nil
-		}
 	}
 	writeRawJSON(response, http.StatusOK, payload)
 	return nil

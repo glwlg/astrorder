@@ -23,8 +23,10 @@ import (
 
 const (
 	maxJSONBody          = 1024 * 1024
-	gitStatusCacheTTL    = 2 * time.Second
-	gitWorktreesCacheTTL = 2 * time.Second
+	gitStatusCacheTTL    = 5 * time.Second
+	gitStatusStaleTTL    = 60 * time.Second
+	gitWorktreesCacheTTL = 15 * time.Second
+	gitWorktreesStaleTTL = 2 * time.Minute
 	gitFlightTimeout     = 30 * time.Second
 )
 
@@ -72,6 +74,7 @@ type cachedGitValue struct {
 	connectionID string
 	payload      []byte
 	expiresAt    time.Time
+	staleUntil   time.Time
 }
 
 type inflightGitCall struct {
@@ -108,7 +111,58 @@ func (h *Handler) cachedSingleflight(
 	bypassCache bool,
 	compute func(context.Context) (any, error),
 ) ([]byte, error) {
+	return h.cachedSingleflightSWR(ctx, connectionID, key, ttl, ttl, bypassCache, compute)
+}
+
+func (h *Handler) cachedSingleflightSWR(
+	ctx context.Context,
+	connectionID string,
+	key string,
+	freshTTL time.Duration,
+	staleTTL time.Duration,
+	bypassCache bool,
+	compute func(context.Context) (any, error),
+) ([]byte, error) {
+	if staleTTL < freshTTL {
+		staleTTL = freshTTL
+	}
 	now := time.Now()
+	startFlight := func(call *inflightGitCall) {
+		runCtx, cancel := context.WithTimeout(context.Background(), gitFlightTimeout)
+		defer cancel()
+
+		value, err := compute(runCtx)
+		var payload []byte
+		if err == nil {
+			payload, err = json.Marshal(value)
+		}
+
+		completedAt := time.Now()
+		h.cacheMu.Lock()
+		if h.inflight[key] == call {
+			delete(h.inflight, key)
+		}
+		if err == nil && staleTTL > 0 {
+			if len(h.cache) >= 128 {
+				for k, v := range h.cache {
+					if !completedAt.Before(v.staleUntil) {
+						delete(h.cache, k)
+					}
+				}
+			}
+			h.cache[key] = cachedGitValue{
+				connectionID: connectionID,
+				payload:      payload,
+				expiresAt:    completedAt.Add(freshTTL),
+				staleUntil:   completedAt.Add(staleTTL),
+			}
+		}
+		call.payload = payload
+		call.err = err
+		close(call.done)
+		h.cacheMu.Unlock()
+	}
+
 	h.cacheMu.Lock()
 	if h.cache == nil {
 		h.cache = make(map[string]cachedGitValue)
@@ -116,10 +170,20 @@ func (h *Handler) cachedSingleflight(
 	if h.inflight == nil {
 		h.inflight = make(map[string]*inflightGitCall)
 	}
-	if !bypassCache && ttl > 0 {
-		if entry, ok := h.cache[key]; ok && now.Before(entry.expiresAt) {
+	if !bypassCache && staleTTL > 0 {
+		if entry, ok := h.cache[key]; ok && now.Before(entry.staleUntil) {
 			payload := entry.payload
+			var bgCall *inflightGitCall
+			if !now.Before(entry.expiresAt) {
+				if _, running := h.inflight[key]; !running {
+					bgCall = &inflightGitCall{done: make(chan struct{})}
+					h.inflight[key] = bgCall
+				}
+			}
 			h.cacheMu.Unlock()
+			if bgCall != nil {
+				go startFlight(bgCall)
+			}
 			return payload, nil
 		}
 	}
@@ -136,38 +200,7 @@ func (h *Handler) cachedSingleflight(
 	h.inflight[key] = call
 	h.cacheMu.Unlock()
 
-	go func() {
-		runCtx, cancel := context.WithTimeout(context.Background(), gitFlightTimeout)
-		defer cancel()
-
-		value, err := compute(runCtx)
-		var payload []byte
-		if err == nil {
-			payload, err = json.Marshal(value)
-		}
-
-		h.cacheMu.Lock()
-		delete(h.inflight, key)
-		if err == nil && ttl > 0 {
-			if len(h.cache) >= 128 {
-				cutoff := time.Now()
-				for k, v := range h.cache {
-					if !cutoff.Before(v.expiresAt) {
-						delete(h.cache, k)
-					}
-				}
-			}
-			h.cache[key] = cachedGitValue{
-				connectionID: connectionID,
-				payload:      payload,
-				expiresAt:    time.Now().Add(ttl),
-			}
-		}
-		call.payload = payload
-		call.err = err
-		close(call.done)
-		h.cacheMu.Unlock()
-	}()
+	go startFlight(call)
 
 	select {
 	case <-call.done:
@@ -290,11 +323,12 @@ func (h *Handler) status(response http.ResponseWriter, request *http.Request) er
 	bypassCache := query.Get("refresh") == "1" || query.Get("refresh") == "true"
 	cacheKey := "status\x00" + resolved.ConnectionID + "\x00" + resolved.Workspace + "\x00" + baseBranch
 
-	payload, err := h.cachedSingleflight(
+	payload, err := h.cachedSingleflightSWR(
 		request.Context(),
 		resolved.ConnectionID,
 		cacheKey,
 		gitStatusCacheTTL,
+		gitStatusStaleTTL,
 		bypassCache,
 		func(ctx context.Context) (any, error) {
 			return computeGitStatus(ctx, resolved, baseBranch)

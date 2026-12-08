@@ -11,7 +11,37 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
+
+const (
+	repoCacheFreshTTL          = 15 * time.Second
+	repoCacheStaleTTL          = 3 * time.Minute
+	pipelinesCacheIdleFreshTTL = 10 * time.Second
+	pipelinesCacheLiveFreshTTL = 4 * time.Second
+	pipelinesCacheStaleTTL     = 5 * time.Minute
+	pipelinesCacheErrorTTL     = 30 * time.Minute
+	pipelinesRefreshTimeout    = 15 * time.Second
+)
+
+type cachedRepoInfo struct {
+	repo       *RepoInfo
+	freshUntil time.Time
+	staleUntil time.Time
+}
+
+type cachedPipelinesResponse struct {
+	resp       *PipelinesResponse
+	freshUntil time.Time
+	staleUntil time.Time
+	errorUntil time.Time
+}
+
+type pipelinesFlight struct {
+	done chan struct{}
+	resp *PipelinesResponse
+	err  error
+}
 
 // Service provides self-hosted & cloud GitLab CI integration over HTTP and Agent API.
 type Service struct {
@@ -21,6 +51,12 @@ type Service struct {
 	insecureClient *http.Client
 	commitCacheMu  sync.RWMutex
 	commitCache    map[string]commitMeta
+	repoCacheMu    sync.RWMutex
+	repoCache      map[string]cachedRepoInfo
+	pipeCacheMu    sync.Mutex
+	pipeCache      map[string]cachedPipelinesResponse
+	pipeFlights    map[string]*pipelinesFlight
+	pipeCacheEpoch uint64
 	watcher        *PipelineWatchManager
 }
 
@@ -32,6 +68,9 @@ func NewService(options Options) *Service {
 		defaultClient:  stdClient,
 		insecureClient: insecureClient,
 		commitCache:    map[string]commitMeta{},
+		repoCache:      map[string]cachedRepoInfo{},
+		pipeCache:      map[string]cachedPipelinesResponse{},
+		pipeFlights:    map[string]*pipelinesFlight{},
 	}
 	svc.watcher = NewPipelineWatchManager(svc, options.Context, options.SessionNotifier)
 	return svc
@@ -255,8 +294,41 @@ func (s *Service) ResolveTarget(ctx context.Context, target QueryTarget) (*Insta
 	return nil, nil, true, "当前工作区未检测到 Git 远程仓库地址", nil
 }
 
-// QueryPipelines returns recent GitLab CI pipelines and picks the best matching latest pipeline.
-func (s *Service) QueryPipelines(ctx context.Context, target QueryTarget) (*PipelinesResponse, error) {
+func (s *Service) invalidatePipelinesCache() {
+	s.pipeCacheMu.Lock()
+	s.pipeCache = map[string]cachedPipelinesResponse{}
+	s.pipeCacheEpoch++
+	s.pipeCacheMu.Unlock()
+}
+
+func pipelinesCacheKey(target QueryTarget) string {
+	limit := target.Limit
+	if limit <= 0 {
+		limit = 10
+	}
+	return strings.Join([]string{
+		strings.TrimSpace(target.Workspace),
+		strings.TrimSpace(target.ConnectionID),
+		strings.TrimSpace(target.SessionID),
+		strings.TrimSpace(target.InstanceID),
+		cleanProjectPath(target.ProjectPath),
+		strings.TrimSpace(target.Ref),
+		strings.TrimSpace(target.SHA),
+		strconv.Itoa(limit),
+	}, "\x00")
+}
+
+func isTransientPipelineError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, ErrInvalid) || errors.Is(err, ErrNotFound) || errors.Is(err, ErrConflict) {
+		return false
+	}
+	return true
+}
+
+func (s *Service) queryPipelinesUncached(ctx context.Context, target QueryTarget) (*PipelinesResponse, error) {
 	inst, repo, configured, reason, err := s.ResolveTarget(ctx, target)
 	if err != nil {
 		return nil, err
@@ -294,6 +366,110 @@ func (s *Service) QueryPipelines(ctx context.Context, target QueryTarget) (*Pipe
 		LatestPipeline: latest,
 		Pipelines:      pipelines,
 	}, nil
+}
+
+func (s *Service) runPipelinesFlight(cacheKey string, epoch uint64, target QueryTarget, flight *pipelinesFlight) {
+	runCtx, cancel := context.WithTimeout(context.Background(), pipelinesRefreshTimeout)
+	defer cancel()
+	resp, err := s.queryPipelinesUncached(runCtx, target)
+	completedAt := time.Now()
+
+	s.pipeCacheMu.Lock()
+	if err == nil && resp != nil && epoch == s.pipeCacheEpoch {
+		if s.pipeCache == nil {
+			s.pipeCache = map[string]cachedPipelinesResponse{}
+		}
+		if len(s.pipeCache) >= 64 {
+			for k, v := range s.pipeCache {
+				if !completedAt.Before(v.errorUntil) {
+					delete(s.pipeCache, k)
+				}
+			}
+		}
+		freshTTL := pipelinesCacheIdleFreshTTL
+		if resp.LatestPipeline != nil && isActivePipelineStatus(resp.LatestPipeline.Status) {
+			freshTTL = pipelinesCacheLiveFreshTTL
+		}
+		s.pipeCache[cacheKey] = cachedPipelinesResponse{
+			resp:       resp,
+			freshUntil: completedAt.Add(freshTTL),
+			staleUntil: completedAt.Add(pipelinesCacheStaleTTL),
+			errorUntil: completedAt.Add(pipelinesCacheErrorTTL),
+		}
+	}
+	flight.resp = resp
+	flight.err = err
+	if s.pipeFlights[cacheKey] == flight {
+		delete(s.pipeFlights, cacheKey)
+	}
+	close(flight.done)
+	s.pipeCacheMu.Unlock()
+}
+
+// QueryPipelines returns recent GitLab CI pipelines and picks the best matching latest pipeline.
+func (s *Service) QueryPipelines(ctx context.Context, target QueryTarget) (*PipelinesResponse, error) {
+	cacheKey := pipelinesCacheKey(target)
+	now := time.Now()
+
+	s.pipeCacheMu.Lock()
+	cached, hasCached := s.pipeCache[cacheKey]
+	if hasCached && cached.resp != nil && now.Before(cached.staleUntil) {
+		isFresh := now.Before(cached.freshUntil)
+		epoch := s.pipeCacheEpoch
+		var bgFlight *pipelinesFlight
+		if !isFresh {
+			if s.pipeFlights == nil {
+				s.pipeFlights = map[string]*pipelinesFlight{}
+			}
+			if _, running := s.pipeFlights[cacheKey]; !running {
+				bgFlight = &pipelinesFlight{done: make(chan struct{})}
+				s.pipeFlights[cacheKey] = bgFlight
+			}
+		}
+		resp := cached.resp
+		s.pipeCacheMu.Unlock()
+		if bgFlight != nil {
+			go s.runPipelinesFlight(cacheKey, epoch, target, bgFlight)
+		}
+		return resp, nil
+	}
+	if s.pipeFlights == nil {
+		s.pipeFlights = map[string]*pipelinesFlight{}
+	}
+	if existing, ok := s.pipeFlights[cacheKey]; ok {
+		s.pipeCacheMu.Unlock()
+		select {
+		case <-existing.done:
+			if existing.err != nil && hasCached && cached.resp != nil && now.Before(cached.errorUntil) && isTransientPipelineError(existing.err) {
+				return cached.resp, nil
+			}
+			return existing.resp, existing.err
+		case <-ctx.Done():
+			if hasCached && cached.resp != nil && now.Before(cached.errorUntil) {
+				return cached.resp, nil
+			}
+			return nil, ctx.Err()
+		}
+	}
+	flight := &pipelinesFlight{done: make(chan struct{})}
+	s.pipeFlights[cacheKey] = flight
+	epoch := s.pipeCacheEpoch
+	s.pipeCacheMu.Unlock()
+
+	go s.runPipelinesFlight(cacheKey, epoch, target, flight)
+
+	select {
+	case <-flight.done:
+		if flight.err != nil && hasCached && cached.resp != nil && now.Before(cached.errorUntil) && isTransientPipelineError(flight.err) {
+			return cached.resp, nil
+		}
+		return flight.resp, flight.err
+	case <-ctx.Done():
+		if hasCached && cached.resp != nil && now.Before(cached.errorUntil) {
+			return cached.resp, nil
+		}
+		return nil, ctx.Err()
+	}
 }
 
 // pickLatestPipeline selects the newest relevant pipeline from GitLab's newest-first list:
@@ -392,6 +568,7 @@ func (s *Service) handleCreateInstance(w http.ResponseWriter, r *http.Request) {
 		writeServiceError(w, err)
 		return
 	}
+	s.invalidatePipelinesCache()
 	writeJSON(w, http.StatusCreated, map[string]any{"instance": created.ToPublic()})
 }
 
@@ -406,6 +583,7 @@ func (s *Service) handleUpdateInstance(w http.ResponseWriter, r *http.Request, i
 		writeServiceError(w, err)
 		return
 	}
+	s.invalidatePipelinesCache()
 	writeJSON(w, http.StatusOK, map[string]any{"instance": updated.ToPublic()})
 }
 
@@ -415,6 +593,7 @@ func (s *Service) handleDeleteInstance(w http.ResponseWriter, r *http.Request, i
 		writeServiceError(w, err)
 		return
 	}
+	s.invalidatePipelinesCache()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted": removed.ID})
 }
 
@@ -547,6 +726,7 @@ func (s *Service) handlePipelineAction(w http.ResponseWriter, r *http.Request, p
 		writeServiceError(w, err)
 		return
 	}
+	s.invalidatePipelinesCache()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "pipeline": summary})
 }
 
@@ -591,6 +771,7 @@ func (s *Service) handleJobAction(w http.ResponseWriter, r *http.Request, jobID 
 		writeServiceError(w, err)
 		return
 	}
+	s.invalidatePipelinesCache()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "job": summary})
 }
 

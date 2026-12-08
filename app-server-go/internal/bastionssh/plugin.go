@@ -22,7 +22,7 @@ func (s *Service) Skills() []pluginhost.PluginSkillEntry {
 			PluginID:    PluginID,
 			Name:        "astrorder-bastion-ssh",
 			DisplayName: "SSH 桥接终端排障",
-			Description: "当用户已通过官方 Xshell / SecureCRT 桥接脚本（或 PuTTY 桥接）在星序中接入远程服务器 SSH 终端时，查询在线主机、读取终端输出，或在用户审批/只读白名单保护下直接执行运维排障命令。",
+			Description: "当用户已通过官方 Xshell / SecureCRT 桥接脚本（或 PuTTY 桥接）在星序中接入远程服务器 SSH 终端时，查询在线主机、读取终端输出，或在决策模型只读校验与人工审批护栏保护下直接执行运维排障命令与多行只读脚本。",
 			Content:     bastionSkillMD,
 		},
 	}
@@ -37,7 +37,7 @@ func (s *Service) Manifest() pluginhost.Manifest {
 		Name:           "SSH 桥接",
 		Version:        "1.0.0",
 		Category:       "development",
-		Description:    "将官方 Xshell / SecureCRT（及可选 PuTTY）中已登录的远程 SSH 终端实时桥接至星序侧边工作台：兼容直连、跳板机与各类单点登录环境，支持代码块纯净命令一键执行、结果回传 Agent、只读自动放行与高危命令强审批。",
+		Description:    "将官方 Xshell / SecureCRT（及可选 PuTTY）中已登录的远程 SSH 终端实时桥接至星序侧边工作台：兼容直连、跳板机与各类单点登录环境，支持代码块纯净命令一键执行、结果回传 Agent、决策模型智能校验多行只读脚本自动放行与非只读/高危命令强审批。",
 		Author:         "Astrorder",
 		Icon:           "xshell-bridge",
 		DefaultEnabled: &defaultEnabled,
@@ -84,7 +84,7 @@ func (s *Service) Manifest() pluginhost.Manifest {
 				{
 					ID:       "exec",
 					CLIAlias: []string{"bastion", "exec"},
-					Summary:  "Execute a shell command inside an active company bastion SSH terminal session and return ANSI-stripped output + exit_code. Strictly obeys the user's approval policy (manual approval card by default, or auto-allow for verified pure read-only diagnostics when readonly_auto is enabled; mutating/dangerous commands always require explicit human approval).",
+					Summary:  "Execute a shell command or diagnostic script inside an active company bastion SSH terminal session and return ANSI-stripped output + exit_code. Strictly obeys the user's approval policy: in readonly_auto mode, simple read-only commands execute immediately and multi-line/complex scripts are audited by Astrorder's Decision Model before auto-running; any mutating, dangerous, or uncertain command automatically pops up an interactive human approval card.",
 					InputSchema: map[string]any{
 						"command":     "required shell command to run inside the bastion terminal",
 						"session_id":  "optional bastion session_id from bastion.sessions (defaults to the most recently active connected session)",
@@ -113,6 +113,20 @@ func (s *Service) ServeExtension(w http.ResponseWriter, r *http.Request, subpath
 	switch {
 	case clean == "/status" && r.Method == http.MethodGet:
 		writeJSON(w, http.StatusOK, s.StatusSnapshot())
+		return
+
+	case clean == "/active-chat" && r.Method == http.MethodPost:
+		var body struct {
+			AgentID      string `json:"agent_id"`
+			SessionID    string `json:"session_id"`
+			SessionTitle string `json:"session_title"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&body); err != nil {
+			writeJSONError(w, http.StatusBadRequest, "活动会话参数无效")
+			return
+		}
+		s.SetActiveChatSession(body.AgentID, body.SessionID, body.SessionTitle)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 		return
 
 	case clean == "/bridge/download" && r.Method == http.MethodPost:
@@ -200,6 +214,24 @@ func (s *Service) ServeExtension(w http.ResponseWriter, r *http.Request, subpath
 			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 			return
 
+		case action == "bind" && r.Method == http.MethodPost:
+			var body struct {
+				AgentID      string `json:"agent_id"`
+				SessionID    string `json:"session_id"`
+				SessionTitle string `json:"session_title"`
+			}
+			if err := json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&body); err != nil {
+				writeJSONError(w, http.StatusBadRequest, "绑定会话参数无效")
+				return
+			}
+			summary, err := s.BindSession(r.Context(), sessionID, body.AgentID, body.SessionID, body.SessionTitle)
+			if err != nil {
+				writeJSONError(w, http.StatusNotFound, err.Error())
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "session": summary})
+			return
+
 		case action == "exec" && r.Method == http.MethodPost:
 			var req ExecRequest
 			if err := json.NewDecoder(io.LimitReader(r.Body, 128*1024)).Decode(&req); err != nil {
@@ -252,23 +284,44 @@ func (s *Service) ServeExtension(w http.ResponseWriter, r *http.Request, subpath
 
 // InvokeCapability executes Agent-invoked bastion-ssh.* capabilities.
 func (s *Service) InvokeCapability(ctx context.Context, capabilityID string, input map[string]any) (any, error) {
+	callerAgent, _ := input["caller_agent_id"].(string)
+	callerAgent = strings.TrimSpace(callerAgent)
+	if callerAgent == "" {
+		if fallbackAgent, ok := input["agent_id"].(string); ok {
+			callerAgent = strings.TrimSpace(fallbackAgent)
+		}
+	}
+	callerSessionID, _ := input["caller_session_id"].(string)
+	callerSessionID = strings.TrimSpace(callerSessionID)
+
+	rawSessionID, _ := input["session_id"].(string)
+	bastionSessionID := strings.TrimSpace(rawSessionID)
+	// agentapi/extensions.go auto-fills input["session_id"] with the caller chat UUID when omitted;
+	// treat that as "auto-select bound terminal for this chat session" rather than a bastion bs_* ID.
+	if callerSessionID != "" && bastionSessionID == callerSessionID {
+		bastionSessionID = ""
+	}
+
 	switch capabilityID {
 	case "list_sessions":
-		sessions := s.ListSessions()
+		sessions, otherConnected := s.ListSessionsForChat(callerAgent, callerSessionID)
 		connected := 0
 		for _, item := range sessions {
 			if item.State == "connected" {
 				connected++
 			}
 		}
-		return map[string]any{
+		res := map[string]any{
 			"ok":              true,
 			"connected_count": connected,
 			"sessions":        sessions,
-		}, nil
+		}
+		if otherConnected > 0 {
+			res["other_session_connected_count"] = otherConnected
+		}
+		return res, nil
 
 	case "read_output":
-		sessionID, _ := input["session_id"].(string)
 		lines := 40
 		switch v := input["lines"].(type) {
 		case float64:
@@ -283,9 +336,9 @@ func (s *Service) InvokeCapability(ctx context.Context, capabilityID string, inp
 		if lines > 200 {
 			lines = 200
 		}
-		sess := s.getSession(strings.TrimSpace(sessionID))
-		if sess == nil {
-			return nil, fmt.Errorf("当前没有在线的 SSH 桥接终端会话")
+		sess, err := s.getSessionForChat(bastionSessionID, callerAgent, callerSessionID)
+		if err != nil {
+			return nil, err
 		}
 		return map[string]any{
 			"ok":         true,
@@ -297,8 +350,6 @@ func (s *Service) InvokeCapability(ctx context.Context, capabilityID string, inp
 
 	case "exec":
 		command, _ := input["command"].(string)
-		sessionID, _ := input["session_id"].(string)
-		callerAgent, _ := input["agent_id"].(string)
 		timeoutSec := 0
 		switch v := input["timeout_sec"].(type) {
 		case float64:
@@ -306,20 +357,22 @@ func (s *Service) InvokeCapability(ctx context.Context, capabilityID string, inp
 		case int:
 			timeoutSec = v
 		}
-		res, err := s.ExecuteForAgent(ctx, strings.TrimSpace(sessionID), command, callerAgent, timeoutSec)
+		res, err := s.ExecuteForAgentInChat(ctx, bastionSessionID, command, callerAgent, callerSessionID, timeoutSec)
 		if err != nil {
 			return nil, err
 		}
 		return map[string]any{
-			"ok":          res.OK,
-			"run_id":      res.RunID,
-			"session_id":  res.SessionID,
-			"command":     res.Command,
-			"risk":        res.Risk,
-			"exit_code":   res.ExitCode,
-			"timed_out":   res.TimedOut,
-			"duration_ms": res.DurationMS,
-			"output":      res.Output,
+			"ok":              res.OK,
+			"run_id":          res.RunID,
+			"session_id":      res.SessionID,
+			"command":         res.Command,
+			"risk":            res.Risk,
+			"decision":        res.Decision,
+			"decision_reason": res.DecisionReason,
+			"exit_code":       res.ExitCode,
+			"timed_out":       res.TimedOut,
+			"duration_ms":     res.DurationMS,
+			"output":          res.Output,
 		}, nil
 
 	default:
