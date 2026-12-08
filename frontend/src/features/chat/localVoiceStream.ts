@@ -12,14 +12,25 @@ export interface LocalVoiceStreamCallbacks {
   onError: (message: string) => void
 }
 
-export function buildLocalVoiceStreamUrl(tokenOverride?: string | null): string {
+export function buildLocalVoiceStreamUrl(
+  tokenOverride?: string | null,
+  extraParams?: Record<string, string | number | boolean | undefined>,
+): string {
   const protocol = getWsProtocol()
   let token: string | null = tokenOverride ?? null
   if (tokenOverride === undefined) {
     try { token = localStorage.getItem('astrorder:token') } catch {}
   }
-  const query = token ? `?token=${encodeURIComponent(token)}` : ''
-  return `${protocol}//${getBackendWsHost()}/api/v1/audio/local-stream${query}`
+  const parts: string[] = []
+  if (token) parts.push(`token=${encodeURIComponent(token)}`)
+  if (extraParams) {
+    for (const [k, v] of Object.entries(extraParams)) {
+      if (v === undefined || v === '') continue
+      parts.push(`${encodeURIComponent(k)}=${encodeURIComponent(String(v))}`)
+    }
+  }
+  const qs = parts.length ? `?${parts.join('&')}` : ''
+  return `${protocol}//${getBackendWsHost()}/api/v1/audio/local-stream${qs}`
 }
 
 export function downsampleToPcm16(input: Float32Array, inputRate: number): Int16Array {

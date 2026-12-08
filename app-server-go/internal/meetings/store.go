@@ -6,17 +6,28 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"astrorder.dev/app-server/internal/aiprovider"
+	"astrorder.dev/app-server/internal/settingsapi"
+	"astrorder.dev/app-server/internal/store"
 )
 
 const (
 	PrefMeetingsRecords  = "meetings:records"
 	PrefMeetingsSettings = "meetings:settings"
 	maxStoredMeetings    = 200
+)
+
+var (
+	recordsMu sync.Mutex
+
+	ErrMeetingNotFound    = errors.New("未找到对应会议记录")
+	ErrActionItemNotFound = errors.New("未找到对应行动项")
 )
 
 func randomID(prefix string) string {
@@ -251,11 +262,11 @@ func (h *handler) saveSettings(ctx context.Context, incoming MeetingSettings) (M
 	return h.decoratePublicSettings(ctx, next), nil
 }
 
-func (h *handler) loadMeetings(ctx context.Context) ([]MeetingRecord, error) {
-	if h.store == nil {
+func loadMeetingsFromStore(ctx context.Context, st *store.Store) ([]MeetingRecord, error) {
+	if st == nil {
 		return []MeetingRecord{}, nil
 	}
-	pref, err := h.store.GetPreference(ctx, PrefMeetingsRecords)
+	pref, err := st.GetPreference(ctx, PrefMeetingsRecords)
 	if err != nil {
 		return nil, err
 	}
@@ -285,6 +296,9 @@ func (h *handler) loadMeetings(ctx context.Context) ([]MeetingRecord, error) {
 			list[i].ActionItems[j].MeetingTitle = list[i].Title
 			list[i].ActionItems[j].Status = normalizeStatus(list[i].ActionItems[j].Status)
 			list[i].ActionItems[j].Priority = normalizePriority(list[i].ActionItems[j].Priority)
+			if strings.TrimSpace(list[i].ActionItems[j].ProjectKey) == "" && strings.TrimSpace(list[i].ProjectKey) != "" {
+				list[i].ActionItems[j].ProjectKey = strings.TrimSpace(list[i].ProjectKey)
+			}
 		}
 	}
 	sort.Slice(list, func(i, j int) bool {
@@ -294,6 +308,37 @@ func (h *handler) loadMeetings(ctx context.Context) ([]MeetingRecord, error) {
 		return list[i].MeetingDate > list[j].MeetingDate
 	})
 	return list, nil
+}
+
+// ListMeetings returns all stored meeting records sorted newest-first.
+func ListMeetings(ctx context.Context, st *store.Store) ([]MeetingRecord, error) {
+	recordsMu.Lock()
+	defer recordsMu.Unlock()
+	return loadMeetingsFromStore(ctx, st)
+}
+
+// GetMeeting returns a single stored meeting record by ID.
+func GetMeeting(ctx context.Context, st *store.Store, id string) (MeetingRecord, error) {
+	cleanID := strings.TrimSpace(id)
+	if cleanID == "" {
+		return MeetingRecord{}, ErrMeetingNotFound
+	}
+	recordsMu.Lock()
+	defer recordsMu.Unlock()
+	list, err := loadMeetingsFromStore(ctx, st)
+	if err != nil {
+		return MeetingRecord{}, err
+	}
+	for _, m := range list {
+		if m.ID == cleanID {
+			return m, nil
+		}
+	}
+	return MeetingRecord{}, ErrMeetingNotFound
+}
+
+func (h *handler) loadMeetings(ctx context.Context) ([]MeetingRecord, error) {
+	return loadMeetingsFromStore(ctx, h.store)
 }
 
 func (h *handler) saveMeeting(ctx context.Context, rec MeetingRecord) (MeetingRecord, error) {
@@ -345,6 +390,9 @@ func (h *handler) saveMeeting(ctx context.Context, rec MeetingRecord) (MeetingRe
 			Timestamp:  strings.TrimSpace(seg.Timestamp),
 			Seconds:    seg.Seconds,
 			Speaker:    strings.TrimSpace(seg.Speaker),
+			ClusterID:  strings.TrimSpace(seg.ClusterID),
+			ProfileID:  strings.TrimSpace(seg.ProfileID),
+			Track:      strings.TrimSpace(seg.Track),
 			Text:       txt,
 			Kind:       kind,
 			Bookmarked: seg.Bookmarked,
@@ -367,23 +415,35 @@ func (h *handler) saveMeeting(ctx context.Context, rec MeetingRecord) (MeetingRe
 			created = now
 		}
 		cleanedItems = append(cleanedItems, MeetingActionItem{
-			ID:           id,
-			MeetingID:    rec.ID,
-			MeetingTitle: rec.Title,
-			Text:         text,
-			Owner:        strings.TrimSpace(it.Owner),
-			DueDate:      strings.TrimSpace(it.DueDate),
-			Priority:     normalizePriority(it.Priority),
-			Status:       normalizeStatus(it.Status),
-			CreatedAt:    created,
-			UpdatedAt:    now,
+			ID:               id,
+			MeetingID:        rec.ID,
+			MeetingTitle:     rec.Title,
+			Text:             text,
+			Owner:            strings.TrimSpace(it.Owner),
+			DueDate:          strings.TrimSpace(it.DueDate),
+			Priority:         normalizePriority(it.Priority),
+			Status:           normalizeStatus(it.Status),
+			ProjectKey:       strings.TrimSpace(it.ProjectKey),
+			Note:             strings.TrimSpace(it.Note),
+			LinkedSessionKey: strings.TrimSpace(it.LinkedSessionKey),
+			SourcePath:       strings.TrimSpace(it.SourcePath),
+			ReminderAt:       strings.TrimSpace(it.ReminderAt),
+			ReminderChannel:  strings.TrimSpace(it.ReminderChannel),
+			ReminderTarget:   strings.TrimSpace(it.ReminderTarget),
+			ReminderSentAt:   strings.TrimSpace(it.ReminderSentAt),
+			Recurrence:       strings.TrimSpace(it.Recurrence),
+			LastDecision:     strings.TrimSpace(it.LastDecision),
+			LastDecisionNote: strings.TrimSpace(it.LastDecisionNote),
+			LastDecisionAt:   strings.TrimSpace(it.LastDecisionAt),
+			CreatedAt:        created,
+			UpdatedAt:        now,
 		})
 	}
 	rec.ActionItems = cleanedItems
 
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	list, err := h.loadMeetings(ctx)
+	recordsMu.Lock()
+	defer recordsMu.Unlock()
+	list, err := loadMeetingsFromStore(ctx, h.store)
 	if err != nil {
 		return MeetingRecord{}, err
 	}
@@ -421,9 +481,9 @@ func (h *handler) deleteMeeting(ctx context.Context, id string) error {
 	if id == "" {
 		return errors.New("缺少会议记录 id")
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	list, err := h.loadMeetings(ctx)
+	recordsMu.Lock()
+	defer recordsMu.Unlock()
+	list, err := loadMeetingsFromStore(ctx, h.store)
 	if err != nil {
 		return err
 	}
@@ -436,8 +496,11 @@ func (h *handler) deleteMeeting(ctx context.Context, id string) error {
 	return h.store.SetPreference(ctx, PrefMeetingsRecords, next, true)
 }
 
-func (h *handler) listActionItems(ctx context.Context, statusFilter string) ([]MeetingActionItem, int, error) {
-	list, err := h.loadMeetings(ctx)
+// ListActionItems returns flattened meeting action items filtered by status ("all" | "open" | "done").
+func ListActionItems(ctx context.Context, st *store.Store, statusFilter string) ([]MeetingActionItem, int, error) {
+	recordsMu.Lock()
+	list, err := loadMeetingsFromStore(ctx, st)
+	recordsMu.Unlock()
 	if err != nil {
 		return nil, 0, err
 	}
@@ -446,19 +509,22 @@ func (h *handler) listActionItems(ctx context.Context, statusFilter string) ([]M
 	openCount := 0
 	for _, m := range list {
 		for _, it := range m.ActionItems {
-			st := normalizeStatus(it.Status)
-			if st == "open" {
+			stVal := normalizeStatus(it.Status)
+			if stVal == "open" {
 				openCount++
 			}
-			if filter == "open" && st != "open" {
+			if filter == "open" && stVal != "open" {
 				continue
 			}
-			if filter == "done" && st != "done" {
+			if filter == "done" && stVal != "done" {
 				continue
 			}
 			it.MeetingID = m.ID
 			it.MeetingTitle = m.Title
-			it.Status = st
+			it.Status = stVal
+			if strings.TrimSpace(it.ProjectKey) == "" && strings.TrimSpace(m.ProjectKey) != "" {
+				it.ProjectKey = strings.TrimSpace(m.ProjectKey)
+			}
 			items = append(items, it)
 		}
 	}
@@ -480,23 +546,45 @@ func (h *handler) listActionItems(ctx context.Context, statusFilter string) ([]M
 	return items, openCount, nil
 }
 
-func (h *handler) patchActionItem(ctx context.Context, req ActionItemPatchRequest) (MeetingActionItem, error) {
-	if h.store == nil {
-		return MeetingActionItem{}, errors.New("store unavailable")
+func (h *handler) listActionItems(ctx context.Context, statusFilter string) ([]MeetingActionItem, int, error) {
+	return ListActionItems(ctx, h.store, statusFilter)
+}
+
+// PatchActionItem updates a meeting action item by item_id (and optional meeting_id).
+func PatchActionItem(ctx context.Context, st *store.Store, req ActionItemPatchRequest) (MeetingActionItem, *MeetingActionItem, error) {
+	if st == nil {
+		return MeetingActionItem{}, nil, errors.New("store unavailable")
 	}
 	meetingID := strings.TrimSpace(req.MeetingID)
 	itemID := strings.TrimSpace(req.ItemID)
 	if itemID == "" {
-		return MeetingActionItem{}, errors.New("缺少行动项 item_id")
+		return MeetingActionItem{}, nil, errors.New("缺少行动项 item_id")
+	}
+	var normReminderAt string
+	if req.ReminderAt != nil {
+		var err error
+		normReminderAt, err = settingsapi.NormalizeTodoReminderAt(*req.ReminderAt)
+		if err != nil {
+			return MeetingActionItem{}, nil, err
+		}
+	}
+	var normRecurrence string
+	if req.Recurrence != nil {
+		var err error
+		normRecurrence, err = settingsapi.NormalizeTodoRecurrence(*req.Recurrence)
+		if err != nil {
+			return MeetingActionItem{}, nil, err
+		}
 	}
 
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	list, err := h.loadMeetings(ctx)
+	recordsMu.Lock()
+	defer recordsMu.Unlock()
+	list, err := loadMeetingsFromStore(ctx, st)
 	if err != nil {
-		return MeetingActionItem{}, err
+		return MeetingActionItem{}, nil, err
 	}
-	now := time.Now().UTC().Format(time.RFC3339)
+	nowTime := time.Now()
+	now := nowTime.UTC().Format(time.RFC3339)
 	for mi := range list {
 		if meetingID != "" && list[mi].ID != meetingID {
 			continue
@@ -506,6 +594,8 @@ func (h *handler) patchActionItem(ctx context.Context, req ActionItemPatchReques
 				continue
 			}
 			it := &list[mi].ActionItems[ai]
+			prevStatus := normalizeStatus(it.Status)
+			prevReminderAt := it.ReminderAt
 			if req.Status != nil {
 				it.Status = normalizeStatus(*req.Status)
 			}
@@ -521,16 +611,308 @@ func (h *handler) patchActionItem(ctx context.Context, req ActionItemPatchReques
 			if req.Priority != nil {
 				it.Priority = normalizePriority(*req.Priority)
 			}
+			if req.ProjectKey != nil {
+				it.ProjectKey = strings.TrimSpace(*req.ProjectKey)
+			}
+			if req.Note != nil {
+				it.Note = strings.TrimSpace(*req.Note)
+			}
+			if req.LinkedSessionKey != nil {
+				it.LinkedSessionKey = strings.TrimSpace(*req.LinkedSessionKey)
+			}
+			if req.SourcePath != nil {
+				it.SourcePath = strings.TrimSpace(*req.SourcePath)
+			}
+			if req.ReminderAt != nil {
+				it.ReminderAt = normReminderAt
+				if it.ReminderAt != prevReminderAt {
+					it.ReminderSentAt = ""
+				}
+			}
+			if req.ReminderChannel != nil {
+				it.ReminderChannel = strings.TrimSpace(*req.ReminderChannel)
+			}
+			if req.ReminderTarget != nil {
+				it.ReminderTarget = strings.TrimSpace(*req.ReminderTarget)
+			}
+			if req.Recurrence != nil {
+				it.Recurrence = normRecurrence
+			}
 			it.MeetingID = list[mi].ID
 			it.MeetingTitle = list[mi].Title
 			it.UpdatedAt = now
-			list[mi].UpdatedAt = now
 			updated := *it
-			if err := h.store.SetPreference(ctx, PrefMeetingsRecords, list, true); err != nil {
-				return MeetingActionItem{}, err
+
+			var nextItem *MeetingActionItem
+			if prevStatus == "open" && updated.Status == "done" && strings.TrimSpace(updated.Recurrence) != "" {
+				baseDate := updated.DueDate
+				if baseDate == "" {
+					baseDate = nowTime.Format("2006-01-02")
+				}
+				nextDue := settingsapi.ComputeNextRecurrenceDate(baseDate, updated.Recurrence, nowTime)
+				nextReminder := settingsapi.AdvanceReminderAt(updated.ReminderAt, baseDate, nextDue)
+				spawned := MeetingActionItem{
+					ID:               randomID("act"),
+					MeetingID:        list[mi].ID,
+					MeetingTitle:     list[mi].Title,
+					Text:             updated.Text,
+					Owner:            updated.Owner,
+					DueDate:          nextDue,
+					Priority:         updated.Priority,
+					Status:           "open",
+					ProjectKey:       updated.ProjectKey,
+					Note:             updated.Note,
+					LinkedSessionKey: updated.LinkedSessionKey,
+					SourcePath:       updated.SourcePath,
+					ReminderAt:       nextReminder,
+					ReminderChannel:  updated.ReminderChannel,
+					ReminderTarget:   updated.ReminderTarget,
+					Recurrence:       updated.Recurrence,
+					CreatedAt:        now,
+					UpdatedAt:        now,
+				}
+				list[mi].ActionItems = append([]MeetingActionItem{spawned}, list[mi].ActionItems...)
+				nextItem = &spawned
 			}
-			return updated, nil
+
+			list[mi].UpdatedAt = now
+			if err := st.SetPreference(ctx, PrefMeetingsRecords, list, true); err != nil {
+				return MeetingActionItem{}, nil, err
+			}
+			return updated, nextItem, nil
 		}
 	}
-	return MeetingActionItem{}, errors.New("未找到对应行动项")
+	return MeetingActionItem{}, nil, ErrActionItemNotFound
+}
+
+func (h *handler) patchActionItem(ctx context.Context, req ActionItemPatchRequest) (MeetingActionItem, *MeetingActionItem, error) {
+	return PatchActionItem(ctx, h.store, req)
+}
+
+// DeleteActionItem removes a meeting action item by item_id (and optional meeting_id).
+func DeleteActionItem(ctx context.Context, st *store.Store, meetingID, itemID string) error {
+	if st == nil {
+		return errors.New("store unavailable")
+	}
+	meetingID = strings.TrimSpace(meetingID)
+	itemID = strings.TrimSpace(itemID)
+	if itemID == "" {
+		return errors.New("缺少行动项 item_id")
+	}
+	recordsMu.Lock()
+	defer recordsMu.Unlock()
+	list, err := loadMeetingsFromStore(ctx, st)
+	if err != nil {
+		return err
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	for mi := range list {
+		if meetingID != "" && list[mi].ID != meetingID {
+			continue
+		}
+		for ai := range list[mi].ActionItems {
+			if list[mi].ActionItems[ai].ID != itemID {
+				continue
+			}
+			list[mi].ActionItems = append(list[mi].ActionItems[:ai], list[mi].ActionItems[ai+1:]...)
+			list[mi].UpdatedAt = now
+			return st.SetPreference(ctx, PrefMeetingsRecords, list, true)
+		}
+	}
+	return ErrActionItemNotFound
+}
+
+func (h *handler) deleteActionItem(ctx context.Context, meetingID, itemID string) error {
+	return DeleteActionItem(ctx, h.store, meetingID, itemID)
+}
+
+// FeedbackActionItem records a decision calibration on a meeting action item, updates its
+// local status/priority, persists to office:todo_feedbacks, and optionally pushes silently to the command hub.
+func FeedbackActionItem(
+	ctx context.Context,
+	st *store.Store,
+	req ActionItemFeedbackRequest,
+	source string,
+	sessionSubmit func(context.Context, map[string]any) (map[string]any, error),
+) (MeetingActionItem, settingsapi.TodoFeedbackRecord, string, string, error) {
+	if st == nil {
+		return MeetingActionItem{}, settingsapi.TodoFeedbackRecord{}, "", "", errors.New("store unavailable")
+	}
+	meetingID := strings.TrimSpace(req.MeetingID)
+	itemID := strings.TrimSpace(req.ItemID)
+	if itemID == "" {
+		return MeetingActionItem{}, settingsapi.TodoFeedbackRecord{}, "", "", errors.New("缺少行动项 item_id")
+	}
+	decision, label, ok := settingsapi.NormalizeTodoDecision(req.Decision)
+	if !ok {
+		return MeetingActionItem{}, settingsapi.TodoFeedbackRecord{}, "", "", settingsapi.ErrTodoInvalidDecision
+	}
+	reason := strings.TrimSpace(req.Reason)
+	if reason == "" {
+		reason = strings.TrimSpace(req.Note)
+	}
+	applyEffect := true
+	if req.ApplyTodoEffect != nil {
+		applyEffect = *req.ApplyTodoEffect
+	}
+	cleanSource := strings.TrimSpace(source)
+	if cleanSource == "" {
+		cleanSource = "meeting_ui"
+	}
+
+	recordsMu.Lock()
+	list, err := loadMeetingsFromStore(ctx, st)
+	if err != nil {
+		recordsMu.Unlock()
+		return MeetingActionItem{}, settingsapi.TodoFeedbackRecord{}, "", "", err
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	var updated MeetingActionItem
+	found := false
+	for mi := range list {
+		if meetingID != "" && list[mi].ID != meetingID {
+			continue
+		}
+		for ai := range list[mi].ActionItems {
+			if list[mi].ActionItems[ai].ID != itemID {
+				continue
+			}
+			it := &list[mi].ActionItems[ai]
+			it.LastDecision = decision
+			it.LastDecisionNote = reason
+			it.LastDecisionAt = now
+			it.UpdatedAt = now
+			if applyEffect {
+				switch decision {
+				case settingsapi.TodoDecisionFixInExecution:
+					it.Priority = "low"
+				case settingsapi.TodoDecisionOutOfScope:
+					it.Status = "done"
+				}
+			}
+			if reason != "" {
+				tag := fmt.Sprintf("[校准·%s] %s", label, reason)
+				if it.Note == "" {
+					it.Note = tag
+				} else if !strings.Contains(it.Note, tag) {
+					it.Note = it.Note + "\n" + tag
+				}
+			}
+			it.MeetingID = list[mi].ID
+			it.MeetingTitle = list[mi].Title
+			if strings.TrimSpace(it.ProjectKey) == "" && strings.TrimSpace(list[mi].ProjectKey) != "" {
+				it.ProjectKey = strings.TrimSpace(list[mi].ProjectKey)
+			}
+			updated = *it
+			list[mi].UpdatedAt = now
+			found = true
+			break
+		}
+		if found {
+			break
+		}
+	}
+	if !found {
+		recordsMu.Unlock()
+		return MeetingActionItem{}, settingsapi.TodoFeedbackRecord{}, "", "", ErrActionItemNotFound
+	}
+	if err := st.SetPreference(ctx, PrefMeetingsRecords, list, true); err != nil {
+		recordsMu.Unlock()
+		return MeetingActionItem{}, settingsapi.TodoFeedbackRecord{}, "", "", err
+	}
+	recordsMu.Unlock()
+
+	projectLabel := updated.ProjectKey
+	if projectLabel == "" && updated.MeetingTitle != "" {
+		projectLabel = "会议·" + updated.MeetingTitle
+	}
+	fb, notified, notifyErr, fbErr := settingsapi.RecordExternalTodoFeedback(ctx, st, settingsapi.ExternalFeedbackInput{
+		TodoID:           updated.ID,
+		TodoText:         updated.Text,
+		ProjectKey:       projectLabel,
+		LinkedSessionKey: updated.LinkedSessionKey,
+		SourcePath:       updated.SourcePath,
+		Decision:         decision,
+		Reason:           reason,
+		Source:           cleanSource,
+		NotifyHub:        req.NotifyHub,
+		TargetSessionKey: req.TargetSessionKey,
+	}, sessionSubmit)
+	if fbErr != nil {
+		return updated, settingsapi.TodoFeedbackRecord{}, "", "", fbErr
+	}
+	return updated, fb, notified, notifyErr, nil
+}
+
+func (h *handler) feedbackActionItem(ctx context.Context, req ActionItemFeedbackRequest) (MeetingActionItem, settingsapi.TodoFeedbackRecord, string, string, error) {
+	return FeedbackActionItem(ctx, h.store, req, "meeting_ui", h.sessionSubmit)
+}
+
+// ClaimDueActionItemReminders atomically claims due open meeting action item reminders
+// (marking reminder_sent_at for deduplication) so the shared reminder loop can push
+// in-app and IM Bridge notifications.
+func (h *handler) ClaimDueActionItemReminders(ctx context.Context, now time.Time) []settingsapi.OfficeTodoItem {
+	if h == nil || h.store == nil {
+		return nil
+	}
+	nowRFC3339 := now.UTC().Format(time.RFC3339)
+	recordsMu.Lock()
+	defer recordsMu.Unlock()
+	list, err := loadMeetingsFromStore(ctx, h.store)
+	if err != nil {
+		return nil
+	}
+	var due []settingsapi.OfficeTodoItem
+	changed := false
+	for mi := range list {
+		for ai := range list[mi].ActionItems {
+			it := &list[mi].ActionItems[ai]
+			if normalizeStatus(it.Status) != "open" || strings.TrimSpace(it.ReminderAt) == "" || strings.TrimSpace(it.ReminderSentAt) != "" {
+				continue
+			}
+			remindAt, parseErr := time.Parse(time.RFC3339Nano, strings.TrimSpace(it.ReminderAt))
+			if parseErr != nil {
+				remindAt, parseErr = time.Parse(time.RFC3339, strings.TrimSpace(it.ReminderAt))
+				if parseErr != nil {
+					continue
+				}
+			}
+			if !now.Before(remindAt) {
+				it.ReminderSentAt = nowRFC3339
+				it.UpdatedAt = nowRFC3339
+				list[mi].UpdatedAt = nowRFC3339
+				proj := strings.TrimSpace(it.ProjectKey)
+				if proj == "" {
+					proj = strings.TrimSpace(list[mi].ProjectKey)
+				}
+				if proj == "" && strings.TrimSpace(list[mi].Title) != "" {
+					proj = "会议·" + strings.TrimSpace(list[mi].Title)
+				}
+				due = append(due, settingsapi.OfficeTodoItem{
+					ID:               it.ID,
+					Text:             it.Text,
+					Status:           "open",
+					Priority:         normalizePriority(it.Priority),
+					DueDate:          it.DueDate,
+					Owner:            it.Owner,
+					ProjectKey:       proj,
+					Note:             it.Note,
+					LinkedSessionKey: it.LinkedSessionKey,
+					SourcePath:       it.SourcePath,
+					ReminderAt:       it.ReminderAt,
+					ReminderChannel:  it.ReminderChannel,
+					ReminderTarget:   it.ReminderTarget,
+					ReminderSentAt:   it.ReminderSentAt,
+					Recurrence:       it.Recurrence,
+				})
+				changed = true
+			}
+		}
+	}
+	if changed {
+		if err := h.store.SetPreference(ctx, PrefMeetingsRecords, list, true); err != nil {
+			return nil
+		}
+	}
+	return due
 }

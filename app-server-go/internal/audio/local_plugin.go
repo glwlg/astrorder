@@ -36,6 +36,8 @@ const (
 	DefaultCNGitHubProxy = "https://ghfast.top"
 	modelRepoSuffix      = "/netease-youdao/Confucius4-R2T2-GGUF/resolve/main/"
 	prefToolchainNetwork = "toolchain:network"
+	DefaultIdleTimeout   = 20 * time.Minute
+	maxServerLogBytes    = 5 * 1024 * 1024
 )
 
 type LocalR2T2Manager struct {
@@ -49,16 +51,21 @@ type LocalR2T2Manager struct {
 	httpClient     *http.Client
 	processFactory ProcessFactory
 	appCtx         context.Context
+	idleTimeout    time.Duration
 
 	mu            sync.RWMutex
 	inferenceMu   sync.Mutex
 	cancel        context.CancelFunc
 	workerRunning bool
+	workerDone    chan struct{}
 	workerWg      sync.WaitGroup
 	cmd           *exec.Cmd
 	processExit   chan struct{}
 	port          int
 	state         string // disabled, starting, installing, running, stopping, error
+	sleeping      bool
+	lastUsedAt    time.Time
+	activeOps     int
 	errText       string
 	progress      *float64
 	enabled       bool
@@ -102,6 +109,8 @@ func newLocalR2T2Manager(opts Options, appCtx context.Context) (*LocalR2T2Manage
 	modelPath := filepath.Join(modelDir, ModelName)
 	mmprojPath := filepath.Join(modelDir, MMProjName)
 
+	idleTimeout := resolveIdleTimeout(opts.IdleTimeout)
+
 	m := &LocalR2T2Manager{
 		store:          opts.Store,
 		resourceDir:    resourceDir,
@@ -113,6 +122,7 @@ func newLocalR2T2Manager(opts Options, appCtx context.Context) (*LocalR2T2Manage
 		httpClient:     opts.HTTPClient,
 		processFactory: opts.ProcessFactory,
 		appCtx:         appCtx,
+		idleTimeout:    idleTimeout,
 		state:          "disabled",
 	}
 
@@ -175,53 +185,76 @@ func (m *LocalR2T2Manager) Enable(wait bool, persist bool) error {
 		return errors.New("服务已关闭。")
 	}
 
-	m.mu.Lock()
-	if persist {
-		if err := m.persistEnabled(m.appCtx, true); err != nil {
-			m.mu.Unlock()
-			return fmt.Errorf("保存配置失败: %w", err)
+	persisted := false
+	for {
+		m.mu.Lock()
+		if persist && !persisted {
+			if err := m.persistEnabled(m.appCtx, true); err != nil {
+				m.mu.Unlock()
+				return fmt.Errorf("保存配置失败: %w", err)
+			}
+			persisted = true
 		}
-	}
-	m.enabled = true
+		m.enabled = true
 
-	if m.workerRunning {
+		if m.workerRunning {
+			if m.sleeping && m.workerDone != nil {
+				waitCh := m.workerDone
+				m.mu.Unlock()
+				select {
+				case <-waitCh:
+					continue
+				case <-m.appCtx.Done():
+					return errors.New("服务已关闭。")
+				}
+			}
+			m.mu.Unlock()
+			if wait {
+				return m.waitForRunning(180 * time.Second)
+			}
+			return nil
+		}
+
+		ctx, cancel := context.WithCancel(m.appCtx)
+		doneCh := make(chan struct{})
+		m.cancel = cancel
+		m.state = "starting"
+		m.sleeping = false
+		m.lastUsedAt = time.Now()
+		m.errText = ""
+		m.workerRunning = true
+		m.workerDone = doneCh
+		m.workerWg.Add(1)
 		m.mu.Unlock()
+
+		readyChan := make(chan error, 1)
+		go m.startWorker(ctx, readyChan, doneCh)
+
 		if wait {
-			return m.waitForRunning(180 * time.Second)
+			select {
+			case err := <-readyChan:
+				return err
+			case <-time.After(180 * time.Second):
+				return errors.New("本地语音模型启动超时。")
+			}
 		}
 		return nil
 	}
-
-	ctx, cancel := context.WithCancel(m.appCtx)
-	m.cancel = cancel
-	m.state = "starting"
-	m.errText = ""
-	m.workerRunning = true
-	m.workerWg.Add(1)
-	m.mu.Unlock()
-
-	readyChan := make(chan error, 1)
-	go m.startWorker(ctx, readyChan)
-
-	if wait {
-		select {
-		case err := <-readyChan:
-			return err
-		case <-time.After(180 * time.Second):
-			return errors.New("本地语音模型启动超时。")
-		}
-	}
-	return nil
 }
 
 func (m *LocalR2T2Manager) waitForRunning(timeout time.Duration) error {
+	return m.waitForRunningCtx(m.appCtx, timeout)
+}
+
+func (m *LocalR2T2Manager) waitForRunningCtx(ctx context.Context, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		m.mu.RLock()
 		st := m.state
+		sleeping := m.sleeping
 		errTxt := m.errText
 		m.mu.RUnlock()
-		if st == "running" {
+		if st == "running" && !sleeping {
 			return nil
 		}
 		if st == "error" {
@@ -230,9 +263,120 @@ func (m *LocalR2T2Manager) waitForRunning(timeout time.Duration) error {
 			}
 			return errors.New("本地语音模型启动失败。")
 		}
-		time.Sleep(200 * time.Millisecond)
+		if st == "disabled" {
+			return errors.New("R2T2 本地流式听写插件未运行。")
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(50 * time.Millisecond):
+		}
 	}
 	return errors.New("本地语音模型启动超时。")
+}
+
+// BeginActivity marks an active voice stream or transcription operation so llama-server
+// does not enter idle sleep mid-session. Call the returned release function when done.
+func (m *LocalR2T2Manager) BeginActivity() func() {
+	if m == nil {
+		return func() {}
+	}
+	m.mu.Lock()
+	m.activeOps++
+	m.lastUsedAt = time.Now()
+	m.mu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			m.mu.Lock()
+			if m.activeOps > 0 {
+				m.activeOps--
+			}
+			m.lastUsedAt = time.Now()
+			m.mu.Unlock()
+		})
+	}
+}
+
+// EnsureRunning guarantees the local llama-server is running, transparently waking it
+// if it was previously unloaded due to idle sleep.
+func (m *LocalR2T2Manager) EnsureRunning(ctx context.Context) error {
+	if m == nil {
+		return errors.New("R2T2 本地流式听写插件未运行。")
+	}
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if m.appCtx.Err() != nil {
+			return errors.New("服务已关闭。")
+		}
+
+		m.mu.Lock()
+		if m.state == "running" && !m.sleeping && m.port > 0 {
+			if m.processExit != nil {
+				select {
+				case <-m.processExit:
+					m.state = "error"
+					m.errText = "本地语音服务意外退出。"
+					m.cmd = nil
+					m.processExit = nil
+					m.port = 0
+					m.mu.Unlock()
+					return errors.New("R2T2 本地流式听写插件未运行。")
+				default:
+				}
+			}
+			m.lastUsedAt = time.Now()
+			m.mu.Unlock()
+			return nil
+		}
+		if !m.enabled {
+			m.mu.Unlock()
+			return errors.New("R2T2 本地流式听写插件未运行。")
+		}
+		if m.sleeping {
+			if m.workerRunning && m.workerDone != nil {
+				waitCh := m.workerDone
+				m.mu.Unlock()
+				select {
+				case <-waitCh:
+					continue
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}
+			wctx, cancel := context.WithCancel(m.appCtx)
+			doneCh := make(chan struct{})
+			m.cancel = cancel
+			m.state = "starting"
+			m.sleeping = false
+			m.lastUsedAt = time.Now()
+			m.errText = ""
+			m.workerRunning = true
+			m.workerDone = doneCh
+			m.workerWg.Add(1)
+			m.mu.Unlock()
+
+			readyChan := make(chan error, 1)
+			go m.startWorker(wctx, readyChan, doneCh)
+
+			select {
+			case err := <-readyChan:
+				return err
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(180 * time.Second):
+				return errors.New("本地语音模型启动超时。")
+			}
+		}
+		if m.workerRunning && (m.state == "starting" || m.state == "installing") {
+			m.mu.Unlock()
+			return m.waitForRunningCtx(ctx, 180*time.Second)
+		}
+		m.mu.Unlock()
+		return errors.New("R2T2 本地流式听写插件未运行。")
+	}
 }
 
 func (m *LocalR2T2Manager) Disable() error {
@@ -242,6 +386,7 @@ func (m *LocalR2T2Manager) Disable() error {
 		return fmt.Errorf("保存配置失败: %w", err)
 	}
 	m.enabled = false
+	m.sleeping = false
 	if m.cancel != nil {
 		m.cancel()
 	}
@@ -272,6 +417,7 @@ func (m *LocalR2T2Manager) Disable() error {
 
 func (m *LocalR2T2Manager) Close(ctx context.Context) error {
 	m.mu.Lock()
+	m.sleeping = false
 	if m.cancel != nil {
 		m.cancel()
 	}
@@ -368,6 +514,7 @@ func (m *LocalR2T2Manager) Status() map[string]any {
 		"name":      "R2T2 本地流式听写",
 		"enabled":   m.enabled,
 		"state":     m.state,
+		"sleeping":  m.sleeping,
 		"available": available,
 		"progress":  m.progress,
 		"error":     nil,
@@ -386,16 +533,47 @@ func fileExists(p string) bool {
 	return err == nil && !info.IsDir()
 }
 
-func (m *LocalR2T2Manager) startWorker(ctx context.Context, readyChan chan<- error) {
+func resolveIdleTimeout(opt time.Duration) time.Duration {
+	if opt < 0 {
+		return 0
+	}
+	if opt > 0 {
+		return opt
+	}
+	if raw := strings.TrimSpace(os.Getenv("ASTRORDER_R2T2_IDLE_TIMEOUT")); raw != "" {
+		switch strings.ToLower(raw) {
+		case "0", "off", "false", "disabled", "none":
+			return 0
+		}
+		if d, err := time.ParseDuration(raw); err == nil && d > 0 {
+			return d
+		}
+	}
+	return DefaultIdleTimeout
+}
+
+func openServerLog(logPath string) (*os.File, error) {
+	if info, err := os.Stat(logPath); err == nil && info.Size() >= maxServerLogBytes {
+		oldPath := logPath + ".old"
+		_ = os.Remove(oldPath)
+		_ = os.Rename(logPath, oldPath)
+	}
+	return os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+}
+
+func (m *LocalR2T2Manager) startWorker(ctx context.Context, readyChan chan<- error, doneCh chan struct{}) {
 	defer func() {
 		m.mu.Lock()
-		m.workerRunning = false
+		if m.workerDone == doneCh {
+			m.workerRunning = false
+			m.workerDone = nil
+		}
 		m.mu.Unlock()
+		close(doneCh)
 		m.workerWg.Done()
 	}()
 
-	err := m.ensureResources(ctx)
-	if err != nil {
+	setWorkerErr := func(err error) {
 		m.mu.Lock()
 		if !m.enabled || ctx.Err() != nil {
 			m.state = "disabled"
@@ -404,25 +582,27 @@ func (m *LocalR2T2Manager) startWorker(ctx context.Context, readyChan chan<- err
 			m.state = "error"
 			m.errText = err.Error()
 		}
+		m.sleeping = false
 		m.mu.Unlock()
 		readyChan <- err
+	}
+
+	err := m.ensureResources(ctx)
+	if err != nil {
+		setWorkerErr(err)
 		return
 	}
 
 	select {
 	case <-ctx.Done():
-		readyChan <- ctx.Err()
+		setWorkerErr(ctx.Err())
 		return
 	default:
 	}
 
 	port, err := findFreePort()
 	if err != nil {
-		m.mu.Lock()
-		m.state = "error"
-		m.errText = err.Error()
-		m.mu.Unlock()
-		readyChan <- err
+		setWorkerErr(err)
 		return
 	}
 
@@ -437,17 +617,14 @@ func (m *LocalR2T2Manager) startWorker(ctx context.Context, readyChan chan<- err
 		"--port", fmt.Sprintf("%d", port),
 		"--parallel", "1",
 		"--ctx-size", "4096",
+		"--cache-ram", "0",
 	}
 
 	var cmd *exec.Cmd
 	if m.processFactory != nil {
 		cmd, err = m.processFactory(ctx, m.serverPath, args...)
 		if err != nil {
-			m.mu.Lock()
-			m.state = "error"
-			m.errText = err.Error()
-			m.mu.Unlock()
-			readyChan <- err
+			setWorkerErr(err)
 			return
 		}
 	} else {
@@ -456,7 +633,7 @@ func (m *LocalR2T2Manager) startWorker(ctx context.Context, readyChan chan<- err
 		configurePlatformProcess(cmd)
 	}
 
-	logFile, _ := os.OpenFile(filepath.Join(m.resourceDir, "llama-server.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	logFile, _ := openServerLog(filepath.Join(m.resourceDir, "llama-server.log"))
 	if logFile != nil {
 		defer logFile.Close()
 		cmd.Stdout = logFile
@@ -465,21 +642,33 @@ func (m *LocalR2T2Manager) startWorker(ctx context.Context, readyChan chan<- err
 
 	releaseOwner, err := startPlatformProcess(cmd)
 	if err != nil {
-		m.mu.Lock()
-		m.state = "error"
-		m.errText = err.Error()
-		m.mu.Unlock()
-		readyChan <- err
+		setWorkerErr(err)
 		return
 	}
 
 	exitCh := make(chan struct{})
 
 	m.mu.Lock()
+	if !m.enabled || ctx.Err() != nil {
+		m.state = "disabled"
+		m.sleeping = false
+		m.errText = ""
+		m.mu.Unlock()
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
+		_ = cmd.Wait()
+		if releaseOwner != nil {
+			releaseOwner()
+		}
+		readyChan <- errors.New("启动已取消。")
+		return
+	}
 	m.cmd = cmd
 	m.processExit = exitCh
 	m.port = port
 	m.state = "starting"
+	m.sleeping = false
 	m.mu.Unlock()
 
 	// Wait for process exit in background monitor (only monitor calls cmd.Wait)
@@ -491,14 +680,13 @@ func (m *LocalR2T2Manager) startWorker(ctx context.Context, readyChan chan<- err
 		_ = cmd.Wait()
 
 		m.mu.Lock()
-		if m.state != "running" && m.state != "starting" {
-			// Already disabled or stopped, don't overwrite with error
-		} else if m.state == "running" {
-			m.state = "error"
-			m.errText = "本地语音服务意外退出。"
-		}
 		if m.cmd == cmd {
+			if m.state == "running" && !m.sleeping {
+				m.state = "error"
+				m.errText = "本地语音服务意外退出。"
+			}
 			m.cmd = nil
+			m.processExit = nil
 			m.port = 0
 		}
 		m.mu.Unlock()
@@ -507,37 +695,83 @@ func (m *LocalR2T2Manager) startWorker(ctx context.Context, readyChan chan<- err
 	// Wait until ready
 	err = m.waitUntilReady(ctx, port)
 	if err != nil {
-		m.mu.Lock()
-		if !m.enabled || ctx.Err() != nil {
-			m.state = "disabled"
-			m.errText = ""
-		} else {
-			m.state = "error"
-			m.errText = err.Error()
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
 		}
+		<-exitCh
+		setWorkerErr(err)
+		return
+	}
+
+	m.mu.Lock()
+	if !m.enabled || ctx.Err() != nil {
+		m.state = "disabled"
+		m.sleeping = false
+		m.errText = ""
 		m.mu.Unlock()
 		if cmd.Process != nil {
 			_ = cmd.Process.Kill()
 		}
 		<-exitCh
-		readyChan <- err
+		readyChan <- errors.New("启动已取消。")
 		return
 	}
-
-	m.mu.Lock()
 	m.state = "running"
+	m.sleeping = false
+	m.lastUsedAt = time.Now()
 	m.progress = nil
 	m.mu.Unlock()
 	readyChan <- nil
 
-	// Keep worker goroutine alive until process exits or context cancelled
-	select {
-	case <-exitCh:
-	case <-ctx.Done():
-		if cmd.Process != nil {
-			_ = cmd.Process.Kill()
+	var idleTicker *time.Ticker
+	var idleTickCh <-chan time.Time
+	if m.idleTimeout > 0 {
+		interval := m.idleTimeout / 4
+		if interval < 20*time.Millisecond {
+			interval = 20 * time.Millisecond
 		}
-		<-exitCh
+		if interval > 30*time.Second {
+			interval = 30 * time.Second
+		}
+		idleTicker = time.NewTicker(interval)
+		defer idleTicker.Stop()
+		idleTickCh = idleTicker.C
+	}
+
+	// Keep worker goroutine alive until process exits, context cancelled, or idle timeout triggers sleep.
+	for {
+		select {
+		case <-exitCh:
+			return
+		case <-ctx.Done():
+			if cmd.Process != nil {
+				_ = cmd.Process.Kill()
+			}
+			<-exitCh
+			return
+		case <-idleTickCh:
+			m.mu.Lock()
+			shouldSleep := m.enabled &&
+				m.state == "running" &&
+				!m.sleeping &&
+				m.activeOps == 0 &&
+				m.cmd == cmd &&
+				time.Since(m.lastUsedAt) >= m.idleTimeout
+			if shouldSleep {
+				m.sleeping = true
+				m.cmd = nil
+				m.processExit = nil
+				m.port = 0
+			}
+			m.mu.Unlock()
+			if shouldSleep {
+				if cmd.Process != nil {
+					_ = cmd.Process.Kill()
+				}
+				<-exitCh
+				return
+			}
+		}
 	}
 }
 
@@ -1022,14 +1256,14 @@ func findFreePort() (int, error) {
 	return listener.Addr().(*net.TCPAddr).Port, nil
 }
 
-// IsRunning reports whether the local R2T2 llama-server is currently running and ready.
+// IsRunning reports whether the local R2T2 llama-server is currently running or enabled in idle-sleep standby.
 func (m *LocalR2T2Manager) IsRunning() bool {
 	if m == nil {
 		return false
 	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	return m.state == "running" && m.port > 0
+	return m.state == "running" && (m.port > 0 || (m.enabled && m.sleeping))
 }
 
 // TranscribePCM converts raw 16kHz 16-bit mono PCM into WAV, calls llama.cpp server /v1/chat/completions, and removes <asr_text> prefix.
@@ -1041,15 +1275,22 @@ func (m *LocalR2T2Manager) TranscribePCM(ctx context.Context, pcm []byte) (strin
 	return m.TranscribeAudio(ctx, wavBytes, "wav")
 }
 
-// TranscribeAudio sends encoded audio bytes (e.g. "wav" or "mp3") to the running local R2T2 llama-server.
+// TranscribeAudio sends encoded audio bytes (e.g. "wav" or "mp3") to the local R2T2 llama-server,
+// transparently waking the process if it is in idle sleep.
 func (m *LocalR2T2Manager) TranscribeAudio(ctx context.Context, audioBytes []byte, format string) (string, error) {
-	m.mu.RLock()
-	if m.state != "running" || m.port == 0 {
-		m.mu.RUnlock()
-		return "", errors.New("R2T2 本地流式听写插件未运行。")
+	releaseActivity := m.BeginActivity()
+	defer releaseActivity()
+
+	if err := m.EnsureRunning(ctx); err != nil {
+		return "", err
 	}
+
+	m.mu.RLock()
 	port := m.port
 	m.mu.RUnlock()
+	if port == 0 {
+		return "", errors.New("R2T2 本地流式听写插件未运行。")
+	}
 
 	if len(audioBytes) == 0 {
 		return "", nil
@@ -1075,8 +1316,9 @@ func (m *LocalR2T2Manager) TranscribeAudio(ctx context.Context, audioBytes []byt
 				},
 			},
 		},
-		"temperature": 0,
-		"max_tokens":  512,
+		"temperature":  0,
+		"max_tokens":   512,
+		"cache_prompt": false,
 	}
 
 	jsonBytes, err := json.Marshal(payload)

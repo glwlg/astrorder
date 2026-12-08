@@ -9,10 +9,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"astrorder.dev/app-server/internal/aiprovider"
 	"astrorder.dev/app-server/internal/auth"
 	"astrorder.dev/app-server/internal/llmcompat"
+	"astrorder.dev/app-server/internal/settingsapi"
 	"astrorder.dev/app-server/internal/store"
 )
 
@@ -383,5 +385,164 @@ func TestLegacyCustomMeetingProviderPersistsWhenSwitchedToProviderMode(t *testin
 	}
 	if !found {
 		t.Fatalf("legacy meeting provider disappeared after switching meeting model: %+v", cfg.Providers)
+	}
+}
+
+func TestMeetingActionItemsTodoParity(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+
+	// Configure office:command_center so silent calibration push is exercised
+	if err := st.SetPreference(ctx, "office:command_center", map[string]any{
+		"session_key": "antigravity::hub-1",
+	}, true); err != nil {
+		t.Fatalf("set command center pref: %v", err)
+	}
+
+	var pushedPayloads []map[string]any
+	h := NewHandler(Options{
+		Store:      st,
+		Authorizer: allowAllAuth{},
+		SessionSubmit: func(_ context.Context, payload map[string]any) (map[string]any, error) {
+			pushedPayloads = append(pushedPayloads, payload)
+			return map[string]any{"ok": true}, nil
+		},
+	})
+
+	// 1. Save meeting with two action items
+	savePayload := MeetingRecord{
+		Title:       "合同技术条款审核职责与流程对齐",
+		MeetingDate: "2026-12-07",
+		ProjectKey:  "可信空间",
+		ActionItems: []MeetingActionItem{
+			{Text: "与天涯沟通项目实施中的技术关注点", Owner: "郭路伟", DueDate: "2026-12-04", Priority: "high", Status: "open"},
+			{Text: "查证内部/外部数据传输加密规定", Owner: "李四", DueDate: "2026-12-09", Priority: "medium", Status: "open"},
+		},
+	}
+	raw, _ := json.Marshal(savePayload)
+	recSave := httptest.NewRecorder()
+	h.ServeHTTP(recSave, httptest.NewRequest(http.MethodPost, BasePath, bytes.NewReader(raw)))
+	if recSave.Code != http.StatusOK {
+		t.Fatalf("save meeting failed: %d %s", recSave.Code, recSave.Body.String())
+	}
+	var saved MeetingRecord
+	if err := json.Unmarshal(recSave.Body.Bytes(), &saved); err != nil {
+		t.Fatalf("decode saved meeting: %v", err)
+	}
+	act1 := saved.ActionItems[0]
+	act2 := saved.ActionItems[1]
+
+	// 2. Patch action item 1 with note, reminder_at, recurrence, linked_session_key, source_path
+	patchBody := `{
+		"meeting_id":"` + saved.ID + `",
+		"item_id":"` + act1.ID + `",
+		"note":"重点把关验收环节边界",
+		"reminder_at":"2026-12-07T08:00:00Z",
+		"recurrence":"weekly:fri",
+		"linked_session_key":"antigravity::review-1",
+		"source_path":"/workspace/docs/contract.md"
+	}`
+	recPatch := httptest.NewRecorder()
+	h.ServeHTTP(recPatch, httptest.NewRequest(http.MethodPatch, BasePath+"/action-items", strings.NewReader(patchBody)))
+	if recPatch.Code != http.StatusOK {
+		t.Fatalf("patch action item failed: %d %s", recPatch.Code, recPatch.Body.String())
+	}
+	var patched MeetingActionItem
+	if err := json.Unmarshal(recPatch.Body.Bytes(), &patched); err != nil {
+		t.Fatalf("decode patched item: %v", err)
+	}
+	if patched.Note != "重点把关验收环节边界" || patched.Recurrence != "weekly:fri" || patched.LinkedSessionKey != "antigravity::review-1" || patched.SourcePath != "/workspace/docs/contract.md" {
+		t.Fatalf("unexpected patched action item: %+v", patched)
+	}
+
+	// 3. Due reminder claiming + deduplication
+	claimer := h.(interface {
+		ClaimDueActionItemReminders(ctx context.Context, now time.Time) []settingsapi.OfficeTodoItem
+	})
+	now := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+	due := claimer.ClaimDueActionItemReminders(ctx, now)
+	if len(due) != 1 || due[0].ID != act1.ID || due[0].ProjectKey != "可信空间" || due[0].Note != "重点把关验收环节边界" {
+		t.Fatalf("expected 1 due meeting reminder with inherited project_key & note, got %+v", due)
+	}
+	if dueAgain := claimer.ClaimDueActionItemReminders(ctx, now.Add(time.Minute)); len(dueAgain) != 0 {
+		t.Fatalf("expected deduplicated second reminder claim to return 0, got %+v", dueAgain)
+	}
+
+	// 4. Completing recurring action item spawns next_item automatically
+	doneBody := `{"meeting_id":"` + saved.ID + `","item_id":"` + act1.ID + `","status":"done"}`
+	recDone := httptest.NewRecorder()
+	h.ServeHTTP(recDone, httptest.NewRequest(http.MethodPatch, BasePath+"/action-items", strings.NewReader(doneBody)))
+	if recDone.Code != http.StatusOK {
+		t.Fatalf("complete recurring action item failed: %d %s", recDone.Code, recDone.Body.String())
+	}
+	var doneResp struct {
+		MeetingActionItem
+		NextItem *MeetingActionItem `json:"next_item"`
+	}
+	if err := json.Unmarshal(recDone.Body.Bytes(), &doneResp); err != nil {
+		t.Fatalf("decode done resp: %v", err)
+	}
+	if doneResp.Status != "done" || doneResp.NextItem == nil {
+		t.Fatalf("expected recurring completion to return next_item, got %+v", doneResp)
+	}
+	if doneResp.NextItem.Status != "open" || doneResp.NextItem.DueDate != "2026-12-11" || doneResp.NextItem.Note != "重点把关验收环节边界" {
+		t.Fatalf("unexpected spawned recurring next_item: %+v", doneResp.NextItem)
+	}
+
+	// 5. One-click decision calibration feedback on act2: fix_in_execution -> low priority + shared feedback log + silent push
+	fbBody := `{"meeting_id":"` + saved.ID + `","item_id":"` + act2.ID + `","decision":"fix_in_execution","reason":"落地联调时顺手核验"}`
+	recFB := httptest.NewRecorder()
+	h.ServeHTTP(recFB, httptest.NewRequest(http.MethodPost, BasePath+"/action-items/feedback", strings.NewReader(fbBody)))
+	if recFB.Code != http.StatusOK {
+		t.Fatalf("feedback action item failed: %d %s", recFB.Code, recFB.Body.String())
+	}
+	var fbResp struct {
+		OK              bool                           `json:"ok"`
+		Item            MeetingActionItem              `json:"item"`
+		Feedback        settingsapi.TodoFeedbackRecord `json:"feedback"`
+		NotifiedSession string                         `json:"notified_session"`
+	}
+	if err := json.Unmarshal(recFB.Body.Bytes(), &fbResp); err != nil {
+		t.Fatalf("decode feedback resp: %v", err)
+	}
+	if !fbResp.OK || fbResp.Item.Priority != "low" || fbResp.Item.LastDecision != "fix_in_execution" || fbResp.NotifiedSession != "antigravity::hub-1" {
+		t.Fatalf("unexpected feedback resp: %+v", fbResp)
+	}
+	if len(pushedPayloads) != 1 {
+		t.Fatalf("expected 1 silent command center push, got %d", len(pushedPayloads))
+	}
+
+	// 6. Calibration feedback out_of_scope -> marks done
+	fbBody2 := `{"meeting_id":"` + saved.ID + `","item_id":"` + act2.ID + `","decision":"out_of_scope","notify_hub":false}`
+	recFB2 := httptest.NewRecorder()
+	h.ServeHTTP(recFB2, httptest.NewRequest(http.MethodPost, BasePath+"/action-items/feedback", strings.NewReader(fbBody2)))
+	if recFB2.Code != http.StatusOK {
+		t.Fatalf("feedback out_of_scope failed: %d %s", recFB2.Code, recFB2.Body.String())
+	}
+	var fbResp2 struct {
+		Item MeetingActionItem `json:"item"`
+	}
+	_ = json.Unmarshal(recFB2.Body.Bytes(), &fbResp2)
+	if fbResp2.Item.Status != "done" {
+		t.Fatalf("expected out_of_scope to mark item done, got %+v", fbResp2.Item)
+	}
+
+	// 7. Delete action item
+	recDel := httptest.NewRecorder()
+	h.ServeHTTP(recDel, httptest.NewRequest(http.MethodDelete, BasePath+"/action-items?meeting_id="+saved.ID+"&item_id="+act2.ID, nil))
+	if recDel.Code != http.StatusOK {
+		t.Fatalf("delete action item failed: %d %s", recDel.Code, recDel.Body.String())
+	}
+
+	recList := httptest.NewRecorder()
+	h.ServeHTTP(recList, httptest.NewRequest(http.MethodGet, BasePath+"/action-items?status=all", nil))
+	var listResp struct {
+		Items     []MeetingActionItem `json:"items"`
+		OpenCount int                 `json:"open_count"`
+	}
+	_ = json.Unmarshal(recList.Body.Bytes(), &listResp)
+	// Remaining items: act1 (done) + spawned next_item (open); act2 deleted
+	if len(listResp.Items) != 2 || listResp.OpenCount != 1 {
+		t.Fatalf("expected 2 total items (1 open, 1 done) after delete, got %+v", listResp)
 	}
 }

@@ -1646,6 +1646,183 @@
   font-weight: 550;
 }
 
+.mtg-seg-speaker.is-me {
+  background: rgba(16, 185, 129, 0.14);
+  color: #047857;
+}
+
+.mtg-seg-speaker.tone-0 {
+  background: rgba(59, 130, 246, 0.12);
+  color: #1d4ed8;
+}
+
+.mtg-seg-speaker.tone-1 {
+  background: rgba(245, 158, 11, 0.14);
+  color: #b45309;
+}
+
+.mtg-seg-speaker.tone-2 {
+  background: rgba(139, 92, 246, 0.13);
+  color: #6d28d9;
+}
+
+.mtg-seg-speaker.tone-3 {
+  background: rgba(236, 72, 153, 0.12);
+  color: #be185d;
+}
+
+.mtg-seg-speaker.tone-4 {
+  background: rgba(20, 184, 166, 0.13);
+  color: #0f766e;
+}
+
+.mtg-seg-speaker.tone-5 {
+  background: rgba(249, 115, 22, 0.13);
+  color: #c2410c;
+}
+
+[data-mantine-color-scheme='dark'] .mtg-seg-speaker.is-me { color: #6ee7b7; }
+[data-mantine-color-scheme='dark'] .mtg-seg-speaker.tone-0 { color: #93c5fd; }
+[data-mantine-color-scheme='dark'] .mtg-seg-speaker.tone-1 { color: #fcd34d; }
+[data-mantine-color-scheme='dark'] .mtg-seg-speaker.tone-2 { color: #c4b5fd; }
+[data-mantine-color-scheme='dark'] .mtg-seg-speaker.tone-3 { color: #f9a8d4; }
+[data-mantine-color-scheme='dark'] .mtg-seg-speaker.tone-4 { color: #5eead4; }
+[data-mantine-color-scheme='dark'] .mtg-seg-speaker.tone-5 { color: #fdba74; }
+
+.mtg-vp-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.85;
+  margin-left: 1px;
+}
+
+.mtg-seg-speaker-editor {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 6px;
+  border-radius: 6px;
+  background: var(--mtg-rail);
+  border: 1px solid var(--mtg-hairline);
+}
+
+.mtg-seg-speaker-opt {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11px;
+  color: var(--mtg-muted);
+  cursor: pointer;
+  user-select: none;
+}
+
+.mtg-seg-speaker-save,
+.mtg-seg-speaker-cancel {
+  border: none;
+  border-radius: 4px;
+  padding: 2px 7px;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.mtg-seg-speaker-save {
+  background: var(--mtg-ink);
+  color: var(--mtg-paper);
+}
+
+.mtg-seg-speaker-cancel {
+  background: transparent;
+  color: var(--mtg-muted);
+}
+
+.mtg-cfg-hint-pill {
+  font-size: 11px;
+  color: var(--mtg-faint);
+}
+
+.mtg-vp-library {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.mtg-vp-library-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.mtg-vp-enroll-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.mtg-vp-enroll-input {
+  width: 98px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 5px;
+  border: 1px solid var(--mtg-hairline);
+  background: var(--mtg-paper);
+  color: var(--mtg-ink);
+  font-size: 11.5px;
+  outline: none;
+}
+
+.mtg-vp-profile-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.mtg-vp-profile-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: var(--mtg-rail);
+  border: 1px solid var(--mtg-hairline);
+  font-size: 11.5px;
+}
+
+.mtg-vp-profile-name {
+  color: var(--mtg-ink);
+  font-weight: 550;
+}
+
+.mtg-vp-profile-meta {
+  color: var(--mtg-faint);
+  font-size: 10.5px;
+}
+
+.mtg-vp-profile-del {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  background: transparent;
+  color: var(--mtg-faint);
+  padding: 1px;
+  cursor: pointer;
+}
+
+.mtg-vp-profile-del:hover {
+  color: var(--mtg-crimson);
+}
+
+.mtg-vp-empty {
+  font-size: 11.5px;
+  color: var(--mtg-faint);
+  line-height: 1.45;
+}
+
 .mtg-seg-speaker:hover {
   background: var(--mtg-rail-hover);
   color: var(--mtg-ink);

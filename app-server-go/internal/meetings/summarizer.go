@@ -192,6 +192,11 @@ func (h *handler) Summarize(ctx context.Context, req SummarizeRequest) (*Summari
 	if persona := officepersona.PromptSection(officepersona.Load(ctx, h.store)); persona != "" {
 		systemPrompt += "\n\n" + persona
 	}
+	if h.mindCapsule != nil {
+		if capsule := strings.TrimSpace(h.mindCapsule(ctx, "", title)); capsule != "" {
+			systemPrompt += "\n\n" + capsule
+		}
+	}
 
 	var userBuf strings.Builder
 	userBuf.WriteString(fmt.Sprintf("会议主题：%s\n", title))

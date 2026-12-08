@@ -1,17 +1,30 @@
 package meetings
 
-// MeetingActionItem represents a single follow-up action item extracted from a meeting.
+// MeetingActionItem represents a single follow-up action item extracted from a meeting,
+// aligned with personal OfficeTodoItem capabilities (notes, reminders, recurrence, links, calibration).
 type MeetingActionItem struct {
-	ID           string `json:"id"`
-	MeetingID    string `json:"meeting_id"`
-	MeetingTitle string `json:"meeting_title"`
-	Text         string `json:"text"`
-	Owner        string `json:"owner,omitempty"`
-	DueDate      string `json:"due_date,omitempty"`
-	Priority     string `json:"priority,omitempty"` // high | medium | low
-	Status       string `json:"status"`             // open | done
-	CreatedAt    string `json:"created_at,omitempty"`
-	UpdatedAt    string `json:"updated_at,omitempty"`
+	ID               string `json:"id"`
+	MeetingID        string `json:"meeting_id"`
+	MeetingTitle     string `json:"meeting_title"`
+	Text             string `json:"text"`
+	Owner            string `json:"owner,omitempty"`
+	DueDate          string `json:"due_date,omitempty"`
+	Priority         string `json:"priority,omitempty"` // high | medium | low
+	Status           string `json:"status"`             // open | done
+	ProjectKey       string `json:"project_key,omitempty"`
+	Note             string `json:"note,omitempty"`
+	LinkedSessionKey string `json:"linked_session_key,omitempty"`
+	SourcePath       string `json:"source_path,omitempty"`
+	ReminderAt       string `json:"reminder_at,omitempty"`
+	ReminderChannel  string `json:"reminder_channel,omitempty"`
+	ReminderTarget   string `json:"reminder_target,omitempty"`
+	ReminderSentAt   string `json:"reminder_sent_at,omitempty"`
+	Recurrence       string `json:"recurrence,omitempty"`
+	LastDecision     string `json:"last_decision,omitempty"`
+	LastDecisionNote string `json:"last_decision_note,omitempty"`
+	LastDecisionAt   string `json:"last_decision_at,omitempty"`
+	CreatedAt        string `json:"created_at,omitempty"`
+	UpdatedAt        string `json:"updated_at,omitempty"`
 }
 
 // MeetingTranscriptSegment represents one timestamped speech chunk or inline user note.
@@ -20,6 +33,9 @@ type MeetingTranscriptSegment struct {
 	Timestamp  string `json:"timestamp"`
 	Seconds    int    `json:"seconds"`
 	Speaker    string `json:"speaker,omitempty"`
+	ClusterID  string `json:"cluster_id,omitempty"`
+	ProfileID  string `json:"profile_id,omitempty"`
+	Track      string `json:"track,omitempty"`
 	Text       string `json:"text"`
 	Kind       string `json:"kind,omitempty"` // "speech" | "note"
 	Bookmarked bool   `json:"bookmarked,omitempty"`
@@ -125,11 +141,31 @@ type SummarizeResponse struct {
 
 // ActionItemPatchRequest updates a single action item inside a persisted meeting.
 type ActionItemPatchRequest struct {
-	MeetingID string  `json:"meeting_id"`
-	ItemID    string  `json:"item_id"`
-	Status    *string `json:"status,omitempty"`
-	Text      *string `json:"text,omitempty"`
-	Owner     *string `json:"owner,omitempty"`
-	DueDate   *string `json:"due_date,omitempty"`
-	Priority  *string `json:"priority,omitempty"`
+	MeetingID        string  `json:"meeting_id"`
+	ItemID           string  `json:"item_id"`
+	Status           *string `json:"status,omitempty"`
+	Text             *string `json:"text,omitempty"`
+	Owner            *string `json:"owner,omitempty"`
+	DueDate          *string `json:"due_date,omitempty"`
+	Priority         *string `json:"priority,omitempty"`
+	ProjectKey       *string `json:"project_key,omitempty"`
+	Note             *string `json:"note,omitempty"`
+	LinkedSessionKey *string `json:"linked_session_key,omitempty"`
+	SourcePath       *string `json:"source_path,omitempty"`
+	ReminderAt       *string `json:"reminder_at,omitempty"`
+	ReminderChannel  *string `json:"reminder_channel,omitempty"`
+	ReminderTarget   *string `json:"reminder_target,omitempty"`
+	Recurrence       *string `json:"recurrence,omitempty"`
+}
+
+// ActionItemFeedbackRequest records one-click decision calibration on a meeting action item.
+type ActionItemFeedbackRequest struct {
+	MeetingID        string `json:"meeting_id"`
+	ItemID           string `json:"item_id"`
+	Decision         string `json:"decision"`
+	Reason           string `json:"reason,omitempty"`
+	Note             string `json:"note,omitempty"`
+	ApplyTodoEffect  *bool  `json:"apply_todo_effect,omitempty"`
+	NotifyHub        *bool  `json:"notify_hub,omitempty"`
+	TargetSessionKey string `json:"target_session_key,omitempty"`
 }

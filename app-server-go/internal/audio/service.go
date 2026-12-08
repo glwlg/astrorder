@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 
 	"astrorder.dev/app-server/internal/auth"
 	"astrorder.dev/app-server/internal/store"
@@ -27,8 +28,23 @@ type Registration struct {
 func Registrations() []Registration {
 	return []Registration{
 		{Kind: "http", Method: http.MethodPost, Path: "/api/v1/audio/transcriptions", Auth: "browser", Owner: "go-app"},
+		{Kind: "http", Method: http.MethodPost, Path: "/api/v1/audio/transcribe-meeting", Auth: "browser", Owner: "go-app"},
+		{Kind: "http", Method: http.MethodPost, Path: "/api/v1/audio/tts", Auth: "browser", Owner: "go-app"},
+		{Kind: "http", Method: http.MethodGet, Path: "/api/v1/audio/tts-config", Auth: "browser", Owner: "go-app"},
+		{Kind: "http", Method: http.MethodPut, Path: "/api/v1/audio/tts-config", Auth: "browser", Owner: "go-app"},
+		{Kind: "http", Method: http.MethodGet, Path: "/api/v1/audio/tts-plugin", Auth: "browser", Owner: "go-app"},
+		{Kind: "http", Method: http.MethodPut, Path: "/api/v1/audio/tts-plugin", Auth: "browser", Owner: "go-app"},
 		{Kind: "http", Method: http.MethodGet, Path: "/api/v1/audio/local-plugin", Auth: "browser", Owner: "go-app"},
 		{Kind: "http", Method: http.MethodPut, Path: "/api/v1/audio/local-plugin", Auth: "browser", Owner: "go-app"},
+		{Kind: "http", Method: http.MethodGet, Path: "/api/v1/audio/ble-remote", Auth: "browser", Owner: "go-app"},
+		{Kind: "http", Method: http.MethodPut, Path: "/api/v1/audio/ble-remote", Auth: "browser", Owner: "go-app"},
+		{Kind: "http", Method: http.MethodPost, Path: "/api/v1/audio/ble-remote/trigger", Auth: "browser", Owner: "go-app"},
+		{Kind: "http", Method: http.MethodGet, Path: "/api/v1/audio/voiceprint-plugin", Auth: "browser", Owner: "go-app"},
+		{Kind: "http", Method: http.MethodPut, Path: "/api/v1/audio/voiceprint-plugin", Auth: "browser", Owner: "go-app"},
+		{Kind: "http", Method: http.MethodGet, Path: "/api/v1/audio/speaker-profiles", Auth: "browser", Owner: "go-app"},
+		{Kind: "http", Method: http.MethodPost, Path: "/api/v1/audio/speaker-profiles", Auth: "browser", Owner: "go-app"},
+		{Kind: "http", Method: http.MethodPatch, Path: "/api/v1/audio/speaker-profiles", Auth: "browser", Owner: "go-app"},
+		{Kind: "http", Method: http.MethodDelete, Path: "/api/v1/audio/speaker-profiles", Auth: "browser", Owner: "go-app"},
 		{Kind: "websocket", Method: http.MethodGet, Path: "/api/v1/audio/local-stream", Auth: "browser", Owner: "go-app"},
 	}
 }
@@ -37,10 +53,14 @@ func Registrations() []Registration {
 func Matches(method, path string) bool {
 	clean := strings.TrimRight(path, "/")
 	switch clean {
-	case "/api/v1/audio/transcriptions":
+	case "/api/v1/audio/transcriptions", "/api/v1/audio/transcribe-meeting", "/api/v1/audio/tts":
 		return method == http.MethodPost
-	case "/api/v1/audio/local-plugin":
+	case "/api/v1/audio/local-plugin", "/api/v1/audio/voiceprint-plugin", "/api/v1/audio/ble-remote", "/api/v1/audio/tts-config", "/api/v1/audio/tts-plugin":
 		return method == http.MethodGet || method == http.MethodPut
+	case "/api/v1/audio/ble-remote/trigger":
+		return method == http.MethodPost
+	case "/api/v1/audio/speaker-profiles":
+		return method == http.MethodGet || method == http.MethodPost || method == http.MethodPatch || method == http.MethodDelete
 	case "/api/v1/audio/local-stream":
 		return method == http.MethodGet || method == "WS"
 	default:
@@ -49,24 +69,41 @@ func Matches(method, path string) bool {
 }
 
 type Options struct {
-	Context        context.Context // Optional app lifetime context. Defaults to context.Background().
-	Store          *store.Store
-	Authorizer     *auth.Authenticator
-	Publisher      Publisher
-	ResourceDir    string
-	HTTPClient     *http.Client
-	ProcessFactory ProcessFactory
+	Context          context.Context // Optional app lifetime context. Defaults to context.Background().
+	Store            *store.Store
+	Authorizer       *auth.Authenticator
+	Publisher        Publisher
+	ResourceDir      string
+	VoiceprintDir    string
+	TTSDir           string
+	HTTPClient       *http.Client
+	ProcessFactory   ProcessFactory
+	VoiceprintLoader VoiceprintEngineLoader
+	TTSLoader        LocalTTSEngineLoader
+	IdleTimeout      time.Duration // Optional idle sleep timeout for llama-server (0 = DefaultIdleTimeout, <0 = disable).
 }
 
+// MeetingWhisperHook evaluates live transcribed meeting utterances against Noosphere redlines/open loops
+// and returns zero or more real-time tactical whispers to stream back to the meeting UI.
+type MeetingWhisperHook func(ctx context.Context, meetingID, speaker, text string, seconds int) []map[string]any
+
 type Service struct {
-	options         Options
-	authorizer      *auth.Authenticator
-	plugin          *LocalR2T2Manager
-	appCtx          context.Context
-	activeStreamsMu sync.Mutex
-	activeStreams   map[int]context.CancelFunc
-	nextStreamID    int
-	streamWg        sync.WaitGroup
+	options            Options
+	authorizer         *auth.Authenticator
+	plugin             *LocalR2T2Manager
+	voiceprint         *VoiceprintManager
+	localTTS           *LocalTTSManager
+	bleRemote          *BLERemoteVoiceManager
+	speakerProfiles    *SpeakerProfileStore
+	sessionCache       *SessionEmbeddingCache
+	ttsSynthesize      TTSSynthesizer
+	meetingWhisperHook MeetingWhisperHook
+	hookMu             sync.RWMutex
+	appCtx             context.Context
+	activeStreamsMu    sync.Mutex
+	activeStreams      map[int]context.CancelFunc
+	nextStreamID       int
+	streamWg           sync.WaitGroup
 }
 
 func NewService(options Options) (*Service, error) {
@@ -80,16 +117,34 @@ func NewService(options Options) (*Service, error) {
 		return nil, fmt.Errorf("init local r2t2 manager: %w", err)
 	}
 
+	vpManager := newVoiceprintManager(options, manager.resourceDir, appCtx)
+	ttsManager := newLocalTTSManager(options, manager.resourceDir, appCtx)
+	bleManager := newBLERemoteVoiceManager(options, manager, appCtx)
+
 	service := &Service{
-		options:       options,
-		authorizer:    options.Authorizer,
-		plugin:        manager,
-		appCtx:        appCtx,
-		activeStreams: make(map[int]context.CancelFunc),
+		options:         options,
+		authorizer:      options.Authorizer,
+		plugin:          manager,
+		voiceprint:      vpManager,
+		localTTS:        ttsManager,
+		bleRemote:       bleManager,
+		speakerProfiles: newSpeakerProfileStore(options.Store),
+		sessionCache:    newSessionEmbeddingCache(),
+		appCtx:          appCtx,
+		activeStreams:   make(map[int]context.CancelFunc),
 	}
 
 	// Restore startup state preserving user preference without implicit download
 	if err := service.plugin.Restore(appCtx); err != nil {
+		_ = err
+	}
+	if err := service.voiceprint.Restore(appCtx); err != nil {
+		_ = err
+	}
+	if err := service.localTTS.Restore(appCtx); err != nil {
+		_ = err
+	}
+	if err := service.bleRemote.Restore(appCtx); err != nil {
 		_ = err
 	}
 
@@ -102,6 +157,53 @@ func (s *Service) Matches(method, path string) bool {
 
 func (s *Service) Handler() http.Handler {
 	return s
+}
+
+// SetRemoteVoiceHook connects the BLE voice remote directly to the global
+// Noosphere Concierge control plane.
+func (s *Service) SetRemoteVoiceHook(fn func(state string, payload map[string]any) bool) {
+	if s == nil || s.bleRemote == nil {
+		return
+	}
+	s.bleRemote.SetRemoteVoiceHook(fn)
+}
+
+// SetMeetingWhisperHook connects the live meeting transcription stream to Noosphere's
+// <20ms Redline Co-Pilot Ear without creating a circular package dependency.
+func (s *Service) SetMeetingWhisperHook(fn MeetingWhisperHook) {
+	if s == nil {
+		return
+	}
+	s.hookMu.Lock()
+	defer s.hookMu.Unlock()
+	s.meetingWhisperHook = fn
+}
+
+func (s *Service) getMeetingWhisperHook() MeetingWhisperHook {
+	if s == nil {
+		return nil
+	}
+	s.hookMu.RLock()
+	defer s.hookMu.RUnlock()
+	return s.meetingWhisperHook
+}
+
+// SetBLERemoteRouteMode switches BLE voice remote routing ("concierge" | "auto" | "focused_input").
+func (s *Service) SetBLERemoteRouteMode(mode string) error {
+	if s == nil || s.bleRemote == nil {
+		return nil
+	}
+	return s.bleRemote.SetRouteMode(mode)
+}
+
+// HasActiveLocalStream reports whether a live streaming transcription (e.g. meeting recording) is active.
+func (s *Service) HasActiveLocalStream() bool {
+	if s == nil {
+		return false
+	}
+	s.activeStreamsMu.Lock()
+	defer s.activeStreamsMu.Unlock()
+	return len(s.activeStreams) > 0
 }
 
 func (s *Service) registerStream(cancel context.CancelFunc) (int, func()) {
@@ -144,7 +246,16 @@ func (s *Service) Close(ctx context.Context) error {
 		return ctx.Err()
 	}
 
-	// 3. Close plugin and join all plugin workers before returning
+	// 3. Close plugins and join all plugin workers before returning
+	if s.bleRemote != nil {
+		s.bleRemote.Close()
+	}
+	if s.voiceprint != nil {
+		s.voiceprint.Close()
+	}
+	if s.localTTS != nil {
+		s.localTTS.Close()
+	}
 	if s.plugin != nil {
 		return s.plugin.Close(ctx)
 	}
@@ -165,6 +276,40 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.handleTranscribe(w, r)
+	case "/api/v1/audio/transcribe-meeting":
+		if r.Method != http.MethodPost {
+			w.Header().Set("Allow", http.MethodPost)
+			writeJSONError(w, http.StatusMethodNotAllowed, "Method Not Allowed")
+			return
+		}
+		s.handleTranscribeMeeting(w, r)
+	case "/api/v1/audio/tts":
+		if r.Method != http.MethodPost {
+			w.Header().Set("Allow", http.MethodPost)
+			writeJSONError(w, http.StatusMethodNotAllowed, "Method Not Allowed")
+			return
+		}
+		s.handleTTS(w, r)
+	case "/api/v1/audio/tts-config":
+		switch r.Method {
+		case http.MethodGet:
+			s.handleTTSConfigGet(w, r)
+		case http.MethodPut:
+			s.handleTTSConfigPut(w, r)
+		default:
+			w.Header().Set("Allow", "GET, PUT")
+			writeJSONError(w, http.StatusMethodNotAllowed, "Method Not Allowed")
+		}
+	case "/api/v1/audio/tts-plugin":
+		switch r.Method {
+		case http.MethodGet:
+			s.handleTTSPluginGet(w, r)
+		case http.MethodPut:
+			s.handleTTSPluginPut(w, r)
+		default:
+			w.Header().Set("Allow", "GET, PUT")
+			writeJSONError(w, http.StatusMethodNotAllowed, "Method Not Allowed")
+		}
 	case "/api/v1/audio/local-plugin":
 		switch r.Method {
 		case http.MethodGet:
@@ -175,6 +320,35 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Allow", "GET, PUT")
 			writeJSONError(w, http.StatusMethodNotAllowed, "Method Not Allowed")
 		}
+	case "/api/v1/audio/ble-remote":
+		switch r.Method {
+		case http.MethodGet:
+			s.handleBLERemoteGet(w, r)
+		case http.MethodPut:
+			s.handleBLERemotePut(w, r)
+		default:
+			w.Header().Set("Allow", "GET, PUT")
+			writeJSONError(w, http.StatusMethodNotAllowed, "Method Not Allowed")
+		}
+	case "/api/v1/audio/ble-remote/trigger":
+		if r.Method != http.MethodPost {
+			w.Header().Set("Allow", http.MethodPost)
+			writeJSONError(w, http.StatusMethodNotAllowed, "Method Not Allowed")
+			return
+		}
+		s.handleBLERemoteTrigger(w, r)
+	case "/api/v1/audio/voiceprint-plugin":
+		switch r.Method {
+		case http.MethodGet:
+			s.handleVoiceprintPluginGet(w, r)
+		case http.MethodPut:
+			s.handleVoiceprintPluginPut(w, r)
+		default:
+			w.Header().Set("Allow", "GET, PUT")
+			writeJSONError(w, http.StatusMethodNotAllowed, "Method Not Allowed")
+		}
+	case "/api/v1/audio/speaker-profiles":
+		s.handleSpeakerProfiles(w, r)
 	case "/api/v1/audio/local-stream":
 		if r.Method != http.MethodGet {
 			w.Header().Set("Allow", http.MethodGet)
@@ -231,6 +405,81 @@ func (s *Service) handleLocalPluginPut(w http.ResponseWriter, r *http.Request) {
 	}
 	status := s.plugin.Status()
 	writeJSON(w, http.StatusOK, status)
+}
+
+func (s *Service) handleBLERemoteGet(w http.ResponseWriter, r *http.Request) {
+	if s.authorizer == nil {
+		writeJSONError(w, http.StatusServiceUnavailable, "Authentication is not configured")
+		return
+	}
+	if failure := s.authorizer.AuthorizeBrowser(r); failure != nil {
+		writeJSONError(w, failure.Status, failure.Detail)
+		return
+	}
+	writeJSON(w, http.StatusOK, s.bleRemote.Status())
+}
+
+type bleRemoteUpdateRequest struct {
+	Enabled    *bool   `json:"enabled"`
+	AutoSubmit *bool   `json:"auto_submit"`
+	Profile    *string `json:"profile"`
+	RouteMode  *string `json:"route_mode"`
+}
+
+func (s *Service) handleBLERemotePut(w http.ResponseWriter, r *http.Request) {
+	if s.authorizer == nil {
+		writeJSONError(w, http.StatusServiceUnavailable, "Authentication is not configured")
+		return
+	}
+	if failure := s.authorizer.AuthorizeBrowser(r); failure != nil {
+		writeJSONError(w, failure.Status, failure.Detail)
+		return
+	}
+	var req bleRemoteUpdateRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "Invalid request body")
+		return
+	}
+	enabled := s.bleRemote.Status().Enabled
+	if req.Enabled != nil {
+		enabled = *req.Enabled
+	}
+	if req.RouteMode != nil {
+		if err := s.bleRemote.SetRouteMode(*req.RouteMode); err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
+	if err := s.bleRemote.SetConfig(enabled, req.AutoSubmit, req.Profile); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, s.bleRemote.Status())
+}
+
+type bleRemoteTriggerRequest struct {
+	Action string `json:"action"`
+}
+
+func (s *Service) handleBLERemoteTrigger(w http.ResponseWriter, r *http.Request) {
+	if s.authorizer == nil {
+		writeJSONError(w, http.StatusServiceUnavailable, "Authentication is not configured")
+		return
+	}
+	if failure := s.authorizer.AuthorizeBrowser(r); failure != nil {
+		writeJSONError(w, failure.Status, failure.Detail)
+		return
+	}
+	var req bleRemoteTriggerRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "Invalid request body")
+		return
+	}
+	if err := s.bleRemote.Trigger(req.Action); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "status": s.bleRemote.Status()})
 }
 
 func writeJSON(w http.ResponseWriter, status int, value any) {

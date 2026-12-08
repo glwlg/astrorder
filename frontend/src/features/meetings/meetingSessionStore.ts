@@ -2,15 +2,84 @@ import { create } from 'zustand'
 import { notifications } from '@mantine/notifications'
 import {
   api,
+  resolveWsAuthToken,
   type LocalVoicePluginStatus,
   type MeetingActionItem,
   type MeetingRecord,
   type MeetingSettings,
   type MeetingTopic,
   type MeetingTranscriptSegment,
+  type NoosphereMeetingWhisper,
+  type SpeakerProfile,
+  type VoiceprintPluginStatus,
 } from '../../api/client'
+import { isDesktopEnvironment } from '../../desktop/adapter'
 import { buildLocalVoiceStreamUrl, downsampleToPcm16 } from '../chat/localVoiceStream'
 import { formatDurationClock, type AudioDeviceOption, type LiveRecordState } from './useMeetingLiveRecorder'
+
+export type MeetingCaptureMode = 'browser' | 'system' | 'dual'
+
+const MOBILE_CLIENT_UA_RE = /Android|iPhone|iPad|iPod|Mobile|HarmonyOS|MicroMessenger/i
+
+/**
+ * Host WASAPI loopback / native mic capture runs on the backend Windows PC, NOT on the client device.
+ * Only enable host native capture when the user is actually using Astrorder on that same local PC
+ * (desktop Wails shell or loopback browser). Mobile PWAs and remote browsers MUST capture their own
+ * device microphone via browser Web Audio (`mode=browser`) and stream PCM16 to the server.
+ */
+export function isLocalHostClientForAudio(): boolean {
+  if (typeof window === 'undefined') return false
+  if (isDesktopEnvironment()) return true
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : ''
+  if (MOBILE_CLIENT_UA_RE.test(ua)) return false
+  // iPadOS Safari reports "Macintosh" in UA with maxTouchPoints > 1
+  if (
+    typeof navigator !== 'undefined' &&
+    /Macintosh/i.test(ua) &&
+    Number(navigator.maxTouchPoints || 0) > 1
+  ) {
+    return false
+  }
+  const hostname = (window.location?.hostname || '').toLowerCase()
+  return (
+    hostname === 'localhost' ||
+    hostname === '127.0.0.1' ||
+    hostname === '::1' ||
+    hostname === '[::1]' ||
+    hostname === 'wails.localhost'
+  )
+}
+
+export function canUseHostSystemAudio(status: VoiceprintPluginStatus | null | undefined): boolean {
+  return Boolean(status?.system_audio_supported) && isLocalHostClientForAudio()
+}
+
+const CAPTURE_MODE_STORAGE_KEY = 'astrorder:meeting-capture-mode'
+
+function readStoredCaptureMode(): MeetingCaptureMode | null {
+  try {
+    const raw = localStorage.getItem(CAPTURE_MODE_STORAGE_KEY)
+    if (raw === 'browser' || raw === 'system' || raw === 'dual') return raw
+  } catch {}
+  return null
+}
+
+function writeStoredCaptureMode(mode: MeetingCaptureMode) {
+  try {
+    localStorage.setItem(CAPTURE_MODE_STORAGE_KEY, mode)
+  } catch {}
+}
+
+function rmsToWaveformBars(rms: number): number[] {
+  const level = Math.min(1, Math.max(0.14, rms * 6.5))
+  const bars: number[] = []
+  for (let i = 0; i < WAVE_BARS; i++) {
+    const centerWeight = 1 - Math.abs(i - (WAVE_BARS - 1) / 2) / ((WAVE_BARS - 1) / 2)
+    const jitter = 0.72 + ((i * 37 + Math.floor(rms * 1000)) % 28) / 100
+    bars.push(Math.min(1, Math.max(0.14, level * (0.55 + 0.55 * centerWeight) * jitter)))
+  }
+  return bars
+}
 
 export const MEETING_SETTINGS_SYNC_KEY = 'astrorder:meeting-settings:sync'
 export const AI_PROVIDERS_SYNC_KEY = 'astrorder:ai-providers:sync'
@@ -213,6 +282,8 @@ let autoSummarizeTimer: number | null = null
 let periodicSaveTimer: number | null = null
 let editSaveDebounceTimer: number | null = null
 let r2t2PollTimer: number | null = null
+let voiceprintPollTimer: number | null = null
+let serverVadActiveRuntime = false
 
 let elapsedRuntime = 0
 let segStartSecRuntime = 0
@@ -395,6 +466,23 @@ function syncR2t2Polling(status: LocalVoicePluginStatus | null) {
   }, 1500)
 }
 
+function clearVoiceprintPollTimer() {
+  if (voiceprintPollTimer !== null) {
+    window.clearInterval(voiceprintPollTimer)
+    voiceprintPollTimer = null
+  }
+}
+
+function syncVoiceprintPolling(status: VoiceprintPluginStatus | null) {
+  clearVoiceprintPollTimer()
+  if (typeof window === 'undefined' || !status || status.state !== 'installing') {
+    return
+  }
+  voiceprintPollTimer = window.setInterval(() => {
+    void useMeetingSessionStore.getState().refreshVoiceprintStatus()
+  }, 1500)
+}
+
 function buildCapsulePayload(state: MeetingSessionState): DesktopMeetingCapsuleState {
   return {
     active:
@@ -517,8 +605,11 @@ function startAutoSummarizeTimer() {
 }
 
 function sendCommitFrame(bookmarked = false) {
-  if (!socket || socket.readyState !== WebSocket.OPEN || committingRuntime) return
-  committingRuntime = true
+  if (!socket || socket.readyState !== WebSocket.OPEN) return
+  if (!serverVadActiveRuntime && committingRuntime) return
+  if (!serverVadActiveRuntime) {
+    committingRuntime = true
+  }
   const startSec = segStartSecRuntime
   const isBookmarked = bookmarked || pendingBookmarkRuntime
   pendingBookmarkRuntime = false
@@ -529,7 +620,7 @@ function sendCommitFrame(bookmarked = false) {
   liveTextRuntime = ''
   useMeetingSessionStore.setState({ liveText: '', liveStartSec: elapsedRuntime })
   pushNativeCapsuleUpdate(true)
-  socket.send(JSON.stringify({ type: 'commit' }))
+  socket.send(JSON.stringify({ type: 'commit', bookmarked: isBookmarked }))
 }
 
 function finalizeCompletedRecording(finalTextRaw: string) {
@@ -651,19 +742,43 @@ export interface MeetingSessionState {
   waveform: number[]
   devices: AudioDeviceOption[]
   selectedDeviceId: string
+  captureMode: MeetingCaptureMode
   r2t2Status: LocalVoicePluginStatus | null
   r2t2Loading: boolean
+  voiceprintStatus: VoiceprintPluginStatus | null
+  voiceprintLoading: boolean
+  speakerProfiles: SpeakerProfile[]
+  diarizationSessionId: string
+  activeVadEngine: string
 
   // Floating capsule state
   nativeCapsuleActive: boolean
   inAppCapsuleForced: boolean
 
+  // V4 Engine 1: Live Noosphere Redline Co-Pilot whispers
+  noosphereWhispers: NoosphereMeetingWhisper[]
+  dismissWhisper: (id: string) => void
+  clearWhispers: () => void
+
   // Actions
   loadInitial: () => Promise<void>
   refreshSettings: () => Promise<void>
   refreshR2t2Status: () => Promise<LocalVoicePluginStatus | null>
+  refreshVoiceprintStatus: () => Promise<VoiceprintPluginStatus | null>
+  toggleVoiceprint: (enabled: boolean) => Promise<VoiceprintPluginStatus>
+  refreshSpeakerProfiles: () => Promise<SpeakerProfile[]>
+  enrollSpeakerFromAudio: (name: string, file: File) => Promise<SpeakerProfile>
+  renameSpeakerProfile: (id: string, name: string) => Promise<SpeakerProfile>
+  deleteSpeakerProfile: (id: string) => Promise<void>
+  renameSpeakerInMeeting: (opts: {
+    segmentId: string
+    nextName: string
+    applyToAll: boolean
+    saveToVoiceprint: boolean
+  }) => Promise<void>
   refreshDevices: () => Promise<void>
   setSelectedDeviceId: (deviceId: string) => void
+  setCaptureMode: (mode: MeetingCaptureMode) => void
   toggleR2t2: (enabled: boolean) => Promise<LocalVoicePluginStatus>
   restartR2t2: () => Promise<LocalVoicePluginStatus>
 
@@ -749,15 +864,29 @@ function initialStateSnapshot() {
     waveform: ZERO_WAVE,
     devices: [] as AudioDeviceOption[],
     selectedDeviceId: 'default',
+    captureMode: (readStoredCaptureMode() || 'browser') as MeetingCaptureMode,
     r2t2Status: null as LocalVoicePluginStatus | null,
     r2t2Loading: false,
+    voiceprintStatus: null as VoiceprintPluginStatus | null,
+    voiceprintLoading: false,
+    speakerProfiles: [] as SpeakerProfile[],
+    diarizationSessionId: '',
+    activeVadEngine: '',
     nativeCapsuleActive: false,
     inAppCapsuleForced: false,
+    noosphereWhispers: [] as NoosphereMeetingWhisper[],
   }
 }
 
 export const useMeetingSessionStore = create<MeetingSessionState>((set, get) => ({
   ...initialStateSnapshot(),
+
+  dismissWhisper: (id: string) =>
+    set((prev) => ({
+      noosphereWhispers: prev.noosphereWhispers.filter((w) => w.id !== id),
+    })),
+
+  clearWhispers: () => set({ noosphereWhispers: [] }),
 
   loadInitial: async () => {
     ensureMeetingCapsuleActionListener()
@@ -777,6 +906,8 @@ export const useMeetingSessionStore = create<MeetingSessionState>((set, get) => 
       // handled per call
     }
     void get().refreshR2t2Status()
+    void get().refreshVoiceprintStatus()
+    void get().refreshSpeakerProfiles()
     void get().refreshDevices()
   },
 
@@ -800,6 +931,140 @@ export const useMeetingSessionStore = create<MeetingSessionState>((set, get) => 
     }
   },
 
+  refreshVoiceprintStatus: async () => {
+    if (typeof api.getVoiceprintPlugin !== 'function') return null
+    try {
+      const status = await api.getVoiceprintPlugin()
+      set(() => {
+        const hostCapable = canUseHostSystemAudio(status)
+        const stored = readStoredCaptureMode()
+        const nextMode: MeetingCaptureMode = hostCapable
+          ? (stored ?? 'dual')
+          : 'browser'
+        return { voiceprintStatus: status, captureMode: nextMode }
+      })
+      syncVoiceprintPolling(status)
+      return status
+    } catch {
+      return null
+    }
+  },
+
+  toggleVoiceprint: async (enabled) => {
+    set({ voiceprintLoading: true })
+    try {
+      const next = await api.setVoiceprintPlugin(enabled)
+      set({ voiceprintStatus: next })
+      syncVoiceprintPolling(next)
+      if (next.state === 'ready') {
+        void get().refreshSpeakerProfiles()
+      }
+      return next
+    } finally {
+      set({ voiceprintLoading: false })
+    }
+  },
+
+  refreshSpeakerProfiles: async () => {
+    if (typeof api.listSpeakerProfiles !== 'function') return []
+    try {
+      const res = await api.listSpeakerProfiles()
+      const items = res.items || []
+      set({ speakerProfiles: items })
+      return items
+    } catch {
+      return []
+    }
+  },
+
+  enrollSpeakerFromAudio: async (name, file) => {
+    const profile = await api.enrollSpeakerProfileFromAudio(name.trim(), file, file.name)
+    await get().refreshSpeakerProfiles()
+    void get().refreshVoiceprintStatus()
+    return profile
+  },
+
+  renameSpeakerProfile: async (id, name) => {
+    const updated = await api.renameSpeakerProfile(id, name.trim())
+    await get().refreshSpeakerProfiles()
+    return updated
+  },
+
+  deleteSpeakerProfile: async (id) => {
+    await api.deleteSpeakerProfile(id)
+    set((prev) => ({
+      speakerProfiles: prev.speakerProfiles.filter((p) => p.id !== id),
+    }))
+    void get().refreshVoiceprintStatus()
+  },
+
+  renameSpeakerInMeeting: async ({ segmentId, nextName, applyToAll, saveToVoiceprint }) => {
+    const trimmed = nextName.trim()
+    const cur = get()
+    const target = cur.segments.find((s) => s.id === segmentId)
+    if (!target) return
+
+    const matchCluster = target.cluster_id || ''
+    const matchOldSpeaker = (target.speaker || '').trim()
+
+    let enrolledProfileId = target.profile_id || ''
+    if (saveToVoiceprint && trimmed && cur.diarizationSessionId) {
+      try {
+        const saved = await api.enrollSpeakerProfileFromSession({
+          name: trimmed,
+          session_id: cur.diarizationSessionId,
+          cluster_id: matchCluster || undefined,
+          segment_id: target.id,
+        })
+        enrolledProfileId = saved.id
+        void get().refreshSpeakerProfiles()
+        void get().refreshVoiceprintStatus()
+        notifications.show({
+          color: 'teal',
+          message: `已记住「${saved.name}」的声纹，后续开会将自动识别`,
+        })
+      } catch (cause) {
+        notifications.show({
+          color: 'yellow',
+          message: cause instanceof Error ? cause.message : '声纹入库失败，已仅更新当前发言人名称',
+        })
+      }
+    }
+
+    set((prev) => {
+      const nextSegs = prev.segments.map((seg) => {
+        const isTarget = seg.id === segmentId
+        const sameGroup =
+          applyToAll &&
+          ((matchCluster && seg.cluster_id === matchCluster) ||
+            (!matchCluster && matchOldSpeaker && (seg.speaker || '').trim() === matchOldSpeaker))
+        if (!isTarget && !sameGroup) return seg
+        return {
+          ...seg,
+          speaker: trimmed,
+          profile_id: enrolledProfileId || seg.profile_id,
+        }
+      })
+
+      // Keep participants line synced with real speaker names (skip generic labels)
+      let nextParticipants = prev.participantsText
+      if (trimmed && !/^说话人\s*\d+$/.test(trimmed) && trimmed !== '我') {
+        const list = parseParticipants(prev.participantsText)
+        if (!list.includes(trimmed)) {
+          nextParticipants = [...list, trimmed].join('、')
+        }
+      }
+      return {
+        segments: nextSegs,
+        participantsText: nextParticipants,
+        rawTranscript: segmentsToTranscript(nextSegs, prev.liveText, prev.liveStartSec),
+      }
+    })
+    markDirty()
+    writeCrashDraftSnapshot()
+    scheduleDebouncedAutoSave()
+  },
+
   refreshDevices: async () => {
     if (typeof navigator === 'undefined' || !navigator.mediaDevices?.enumerateDevices) return
     try {
@@ -819,6 +1084,10 @@ export const useMeetingSessionStore = create<MeetingSessionState>((set, get) => 
   },
 
   setSelectedDeviceId: (deviceId) => set({ selectedDeviceId: deviceId }),
+  setCaptureMode: (mode) => {
+    writeStoredCaptureMode(mode)
+    set({ captureMode: mode })
+  },
 
   toggleR2t2: async (enabled) => {
     set({ r2t2Loading: true })
@@ -897,9 +1166,30 @@ export const useMeetingSessionStore = create<MeetingSessionState>((set, get) => 
     set({ recordState: 'starting', meetingCompleted: false })
 
     try {
-      if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
-        throw new Error('当前环境不支持麦克风录音')
+      const captureMode = get().captureMode
+      const useNativeCapture =
+        (captureMode === 'system' || captureMode === 'dual') &&
+        canUseHostSystemAudio(get().voiceprintStatus)
+
+      let nodeAnalyser: AnalyserNode | null = null
+      let nodeProcessor: ScriptProcessorNode | null = null
+      let ctx: AudioContext | null = null
+
+      // Create & unlock AudioContext synchronously inside the user tap gesture (before any await)
+      // so iOS Safari / Android Chrome PWAs never leave AudioContext suspended.
+      if (!useNativeCapture && typeof window !== 'undefined') {
+        const AudioCtx =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
+        if (AudioCtx) {
+          ctx = new AudioCtx()
+          audioCtx = ctx
+          if (typeof ctx.resume === 'function' && ctx.state === 'suspended') {
+            void ctx.resume().catch(() => {})
+          }
+        }
       }
+
       const status = await get().refreshR2t2Status()
       if (!status || status.state !== 'running') {
         throw new Error(
@@ -909,43 +1199,60 @@ export const useMeetingSessionStore = create<MeetingSessionState>((set, get) => 
         )
       }
 
-      const selectedDeviceId = get().selectedDeviceId
-      const audioConstraint: boolean | MediaTrackConstraints =
-        selectedDeviceId && selectedDeviceId !== 'default'
-          ? { deviceId: { ideal: selectedDeviceId }, echoCancellation: true, noiseSuppression: true }
-          : { echoCancellation: true, noiseSuppression: true }
+      if (!useNativeCapture) {
+        if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+          throw new Error('当前环境不支持麦克风录音')
+        }
+        const selectedDeviceId = get().selectedDeviceId
+        const audioConstraint: boolean | MediaTrackConstraints =
+          selectedDeviceId && selectedDeviceId !== 'default'
+            ? { deviceId: { ideal: selectedDeviceId }, echoCancellation: true, noiseSuppression: true }
+            : { echoCancellation: true, noiseSuppression: true }
 
-      const media = await navigator.mediaDevices.getUserMedia({ audio: audioConstraint })
-      mediaStream = media
-      void get().refreshDevices()
+        const media = await navigator.mediaDevices.getUserMedia({ audio: audioConstraint })
+        mediaStream = media
+        void get().refreshDevices()
 
-      const AudioCtx =
-        window.AudioContext ||
-        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
-      if (!AudioCtx || typeof WebSocket === 'undefined') {
+        const AudioCtx =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
+        if (!AudioCtx || typeof WebSocket === 'undefined') {
+          throw new Error('当前运行环境不支持实时音频流')
+        }
+        if (!ctx) {
+          ctx = new AudioCtx()
+          audioCtx = ctx
+        }
+        if (typeof ctx.resume === 'function' && ctx.state === 'suspended') {
+          await ctx.resume().catch(() => {})
+        }
+        const source = ctx.createMediaStreamSource(media)
+        nodeAnalyser = ctx.createAnalyser()
+        nodeAnalyser.fftSize = 64
+        nodeAnalyser.smoothingTimeConstant = 0.72
+
+        nodeProcessor = ctx.createScriptProcessor(4096, 1, 1)
+        processor = nodeProcessor
+        const mute = ctx.createGain()
+        mute.gain.value = 0
+
+        source.connect(nodeAnalyser)
+        source.connect(nodeProcessor)
+        nodeProcessor.connect(mute)
+        mute.connect(ctx.destination)
+      } else if (typeof WebSocket === 'undefined') {
         throw new Error('当前运行环境不支持实时音频流')
       }
 
-      const ws = new WebSocket(buildLocalVoiceStreamUrl())
+      const wsToken = await resolveWsAuthToken().catch(() => null)
+      const wsUrl = buildLocalVoiceStreamUrl(wsToken ?? undefined, {
+        diarize: 1,
+        mode: useNativeCapture ? captureMode : 'browser',
+        offset_sec: initialElapsedSeconds,
+      })
+      const ws = new WebSocket(wsUrl)
       ws.binaryType = 'arraybuffer'
       socket = ws
-
-      const ctx = new AudioCtx()
-      audioCtx = ctx
-      const source = ctx.createMediaStreamSource(media)
-      const nodeAnalyser = ctx.createAnalyser()
-      nodeAnalyser.fftSize = 64
-      nodeAnalyser.smoothingTimeConstant = 0.72
-
-      const nodeProcessor = ctx.createScriptProcessor(4096, 1, 1)
-      processor = nodeProcessor
-      const mute = ctx.createGain()
-      mute.gain.value = 0
-
-      source.connect(nodeAnalyser)
-      source.connect(nodeProcessor)
-      nodeProcessor.connect(mute)
-      mute.connect(ctx.destination)
 
       elapsedRuntime = initialElapsedSeconds
       segStartSecRuntime = initialElapsedSeconds
@@ -955,6 +1262,7 @@ export const useMeetingSessionStore = create<MeetingSessionState>((set, get) => 
       pendingBookmarkRuntime = false
       pendingCommitMeta = []
       committingRuntime = false
+      serverVadActiveRuntime = false
 
       set({
         elapsedSeconds: initialElapsedSeconds,
@@ -965,34 +1273,41 @@ export const useMeetingSessionStore = create<MeetingSessionState>((set, get) => 
 
       let ready = false
 
-      nodeProcessor.onaudioprocess = (event) => {
-        if (!ready || get().recordState !== 'recording' || ws.readyState !== WebSocket.OPEN) return
-        const channel = event.inputBuffer.getChannelData(0)
-        let sumSq = 0
-        for (let i = 0; i < channel.length; i += 4) {
-          const v = channel[i]
-          sumSq += v * v
-        }
-        const rms = Math.sqrt(sumSq / Math.max(1, channel.length / 4))
-        const frameMs = (channel.length / ctx.sampleRate) * 1000
-        if (rms < 0.015) {
-          silenceMsRuntime += frameMs
-        } else {
-          silenceMsRuntime = 0
-        }
-        segSpeechSecRuntime += frameMs / 1000
+      if (nodeProcessor && ctx) {
+        const capturedCtx = ctx
+        nodeProcessor.onaudioprocess = (event) => {
+          if (!ready || get().recordState !== 'recording' || ws.readyState !== WebSocket.OPEN) return
+          const channel = event.inputBuffer.getChannelData(0)
+          const pcm = downsampleToPcm16(channel, capturedCtx.sampleRate)
+          if (pcm.byteLength > 0) {
+            ws.send(pcm.buffer as ArrayBuffer)
+          }
 
-        const pcm = downsampleToPcm16(channel, ctx.sampleRate)
-        if (pcm.byteLength > 0) {
-          ws.send(pcm.buffer as ArrayBuffer)
-        }
+          // When server-side Silero/Adaptive VAD is active, backend owns utterance splitting.
+          // Retain legacy client-side RMS fallback only if connected to a simple non-VAD server/mock.
+          if (serverVadActiveRuntime) return
 
-        if (
-          !committingRuntime &&
-          liveTextRuntime.trim().length > 0 &&
-          ((silenceMsRuntime >= 1800 && segSpeechSecRuntime >= 6) || segSpeechSecRuntime >= 30)
-        ) {
-          sendCommitFrame(false)
+          let sumSq = 0
+          for (let i = 0; i < channel.length; i += 4) {
+            const v = channel[i]
+            sumSq += v * v
+          }
+          const rms = Math.sqrt(sumSq / Math.max(1, channel.length / 4))
+          const frameMs = (channel.length / capturedCtx.sampleRate) * 1000
+          if (rms < 0.015) {
+            silenceMsRuntime += frameMs
+          } else {
+            silenceMsRuntime = 0
+          }
+          segSpeechSecRuntime += frameMs / 1000
+
+          if (
+            !committingRuntime &&
+            liveTextRuntime.trim().length > 0 &&
+            ((silenceMsRuntime >= 1800 && segSpeechSecRuntime >= 6) || segSpeechSecRuntime >= 30)
+          ) {
+            sendCommitFrame(false)
+          }
         }
       }
 
@@ -1016,7 +1331,28 @@ export const useMeetingSessionStore = create<MeetingSessionState>((set, get) => 
           }
         }
         ws.onmessage = (event) => {
-          let msg: { type?: string; text?: string; message?: string }
+          let msg: {
+            type?: string
+            text?: string
+            message?: string
+            session_id?: string
+            vad_engine?: string
+            segment_id?: string
+            seconds?: number
+            speaker?: string
+            cluster_id?: string
+            profile_id?: string
+            track?: string
+            bookmarked?: boolean
+            rms?: number
+            whispers?: NoosphereMeetingWhisper[]
+            assignments?: Array<{
+              segment_id: string
+              cluster_id?: string
+              speaker?: string
+              profile_id?: string
+            }>
+          }
           try {
             msg = JSON.parse(String(event.data)) as typeof msg
           } catch {
@@ -1024,7 +1360,13 @@ export const useMeetingSessionStore = create<MeetingSessionState>((set, get) => 
           }
           if (msg.type === 'ready') {
             ready = true
-            set({ recordState: 'recording', meetingCompleted: false })
+            serverVadActiveRuntime = Boolean(msg.vad_engine || msg.session_id)
+            set({
+              recordState: 'recording',
+              meetingCompleted: false,
+              diarizationSessionId: msg.session_id || get().diarizationSessionId,
+              activeVadEngine: msg.vad_engine || '',
+            })
             startAutoSummarizeTimer()
             startPeriodicAutoSaveTimer()
             void showNativeCapsuleIfAvailable()
@@ -1037,52 +1379,115 @@ export const useMeetingSessionStore = create<MeetingSessionState>((set, get) => 
               }
             }, 1000)
 
-            const freqBins = new Uint8Array(nodeAnalyser.frequencyBinCount)
-            waveTimer = window.setInterval(() => {
-              if (get().recordState !== 'recording') {
-                set({ waveform: ZERO_WAVE })
-                return
-              }
-              nodeAnalyser.getByteFrequencyData(freqBins)
-              const bars: number[] = []
-              for (let i = 0; i < WAVE_BARS; i++) {
-                const idx = Math.min(freqBins.length - 1, Math.floor((i * freqBins.length) / WAVE_BARS))
-                const norm = Math.min(1, Math.max(0.14, freqBins[idx] / 210))
-                bars.push(norm)
-              }
-              set({ waveform: bars })
-              pushNativeCapsuleUpdate(false)
-            }, 65)
+            if (nodeAnalyser) {
+              const analyserRef = nodeAnalyser
+              const freqBins = new Uint8Array(analyserRef.frequencyBinCount)
+              waveTimer = window.setInterval(() => {
+                if (get().recordState !== 'recording') {
+                  set({ waveform: ZERO_WAVE })
+                  return
+                }
+                analyserRef.getByteFrequencyData(freqBins)
+                const bars: number[] = []
+                for (let i = 0; i < WAVE_BARS; i++) {
+                  const idx = Math.min(freqBins.length - 1, Math.floor((i * freqBins.length) / WAVE_BARS))
+                  const norm = Math.min(1, Math.max(0.14, freqBins[idx] / 210))
+                  bars.push(norm)
+                }
+                set({ waveform: bars })
+                pushNativeCapsuleUpdate(false)
+              }, 65)
+            }
 
             resolve()
+          } else if (msg.type === 'notice' && msg.message) {
+            notifications.show({ color: 'blue', message: msg.message })
+          } else if (msg.type === 'level' && typeof msg.rms === 'number') {
+            if (get().recordState === 'recording') {
+              set({ waveform: rmsToWaveformBars(msg.rms) })
+              pushNativeCapsuleUpdate(false)
+            }
           } else if (msg.type === 'transcript' && typeof msg.text === 'string') {
             liveTextRuntime = msg.text
-            set({ liveText: msg.text, liveStartSec: segStartSecRuntime })
+            set({
+              liveText: msg.text,
+              liveStartSec: typeof msg.seconds === 'number' ? msg.seconds : segStartSecRuntime,
+            })
             pushNativeCapsuleUpdate(true)
           } else if (msg.type === 'segment' && typeof msg.text === 'string') {
             committingRuntime = false
             const meta = pendingCommitMeta.shift() || {
-              seconds: segStartSecRuntime,
-              bookmarked: false,
+              seconds: typeof msg.seconds === 'number' ? msg.seconds : segStartSecRuntime,
+              bookmarked: Boolean(msg.bookmarked),
             }
             const trimmed = msg.text.trim()
             if (trimmed) {
+              const segSec = typeof msg.seconds === 'number' ? msg.seconds : meta.seconds
               const seg: MeetingTranscriptSegment = {
-                id: `seg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-                timestamp: formatDurationClock(meta.seconds),
-                seconds: meta.seconds,
+                id: msg.segment_id || `seg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                timestamp: formatDurationClock(segSec),
+                seconds: segSec,
+                speaker: msg.speaker?.trim() || undefined,
+                cluster_id: msg.cluster_id || undefined,
+                profile_id: msg.profile_id || undefined,
+                track: msg.track || undefined,
                 text: trimmed,
                 kind: 'speech',
-                bookmarked: meta.bookmarked,
+                bookmarked: Boolean(msg.bookmarked || meta.bookmarked),
               }
-              set((prev) => ({ segments: [...prev.segments, seg] }))
+              liveTextRuntime = ''
+              segStartSecRuntime = elapsedRuntime
+              set((prev) => ({
+                segments: [...prev.segments, seg],
+                liveText: '',
+                diarizationSessionId: msg.session_id || prev.diarizationSessionId,
+              }))
               markDirty()
               writeCrashDraftSnapshot()
-              // Auto-save on first segment immediately so record appears in history early
               if (!get().activeId) {
                 void get().persistCurrentMeeting(undefined, true)
               }
             }
+          } else if (msg.type === 'whisper' && Array.isArray(msg.whispers) && msg.whispers.length > 0) {
+            const incoming = msg.whispers
+            set((prev) => {
+              const existingIds = new Set(prev.noosphereWhispers.map((w) => w.id))
+              const fresh = incoming.filter((w) => w.id && !existingIds.has(w.id))
+              if (fresh.length === 0) return prev
+              return {
+                noosphereWhispers: [...fresh, ...prev.noosphereWhispers].slice(0, 20),
+              }
+            })
+            const redline = incoming.find((w) => w.kind === 'redline_alert')
+            if (redline) {
+              notifications.show({
+                color: 'orange',
+                title: `识海提示 · ${redline.headline}`,
+                message: redline.detail,
+                autoClose: 6000,
+              })
+            }
+          } else if (msg.type === 'speakers_refined' && Array.isArray(msg.assignments)) {
+            const byId = new Map(msg.assignments.map((a) => [a.segment_id, a]))
+            set((prev) => {
+              const nextSegs = prev.segments.map((seg) => {
+                const hit = byId.get(seg.id)
+                if (!hit) return seg
+                return {
+                  ...seg,
+                  speaker: hit.speaker || seg.speaker,
+                  cluster_id: hit.cluster_id || seg.cluster_id,
+                  profile_id: hit.profile_id || seg.profile_id,
+                }
+              })
+              return {
+                segments: nextSegs,
+                rawTranscript: segmentsToTranscript(nextSegs, prev.liveText, prev.liveStartSec),
+                diarizationSessionId: msg.session_id || prev.diarizationSessionId,
+              }
+            })
+            markDirty()
+            writeCrashDraftSnapshot()
           } else if (msg.type === 'done') {
             finalizeCompletedRecording(msg.text || liveTextRuntime || '')
           } else if (msg.type === 'error') {
@@ -1105,12 +1510,17 @@ export const useMeetingSessionStore = create<MeetingSessionState>((set, get) => 
       closeSocketRuntime()
       set({ recordState: 'idle', waveform: ZERO_WAVE })
       hideNativeCapsule()
+      const errName = cause instanceof DOMException ? cause.name : ''
       const msg =
-        cause instanceof DOMException && cause.name === 'NotAllowedError'
+        errName === 'NotAllowedError'
           ? '麦克风权限被拒绝，请在系统/浏览器设置中允许麦克风访问'
-          : cause instanceof Error
-            ? cause.message
-            : '无法启动实时录制'
+          : errName === 'NotFoundError' || errName === 'DevicesNotFoundError'
+            ? '未检测到可用的麦克风设备，请接入麦克风或切换为「仅系统声音」模式录制'
+            : errName === 'NotReadableError'
+              ? '麦克风正被其他程序占用或无法打开，请检查设备状态后重试'
+              : cause instanceof Error
+                ? cause.message
+                : '无法启动实时录制'
       notifications.show({ color: 'red', message: msg })
     }
   },
@@ -1131,6 +1541,9 @@ export const useMeetingSessionStore = create<MeetingSessionState>((set, get) => 
 
   resumeRecording: () => {
     if (get().recordState !== 'paused') return
+    if (audioCtx && typeof audioCtx.resume === 'function' && audioCtx.state === 'suspended') {
+      void audioCtx.resume().catch(() => {})
+    }
     segStartSecRuntime = elapsedRuntime
     segSpeechSecRuntime = 0
     silenceMsRuntime = 0
@@ -1471,25 +1884,53 @@ export const useMeetingSessionStore = create<MeetingSessionState>((set, get) => 
     }
     set({ transcribingFile: true })
     try {
-      const res = await api.transcribeAudioFile(file, file.name)
-      const text = (res.text || '').trim()
-      if (!text) {
-        notifications.show({ color: 'yellow', message: '未识别到有效语音内容' })
-        return
+      let importedSegs: MeetingTranscriptSegment[] = []
+      let sessionId = ''
+      let durationSec = 0
+
+      if (typeof api.transcribeMeetingAudio === 'function') {
+        try {
+          const diarized = await api.transcribeMeetingAudio(file, file.name)
+          if (Array.isArray(diarized.segments) && diarized.segments.length > 0) {
+            importedSegs = diarized.segments
+            sessionId = diarized.session_id || ''
+            durationSec = diarized.duration_seconds || 0
+          } else if (diarized.text?.trim()) {
+            importedSegs = transcriptToSegments(diarized.text.trim())
+            sessionId = diarized.session_id || ''
+          }
+        } catch {
+          // Fall back cleanly to legacy single-shot audio transcription (e.g. cloud Whisper or mock)
+        }
       }
-      const importedSegs = transcriptToSegments(text)
+
+      if (importedSegs.length === 0) {
+        const res = await api.transcribeAudioFile(file, file.name)
+        const text = (res.text || '').trim()
+        if (!text) {
+          notifications.show({ color: 'yellow', message: '未识别到有效语音内容' })
+          return
+        }
+        importedSegs = transcriptToSegments(text)
+      }
+
       const cur = get()
       const merged = [...cur.segments, ...importedSegs]
       const fullText = segmentsToTranscript(merged, '', 0)
       set({
         segments: merged,
         rawTranscript: fullText,
+        durationSeconds: durationSec || cur.durationSeconds,
+        diarizationSessionId: sessionId || cur.diarizationSessionId,
         meetingCompleted: true,
         title: cur.title.trim() ? cur.title : file.name.replace(/\.[^.]+$/, ''),
       })
       markDirty()
       await get().persistCurrentMeeting(undefined, true)
-      notifications.show({ color: 'teal', message: '录音转写完成并已自动保存，正在整体总结…' })
+      notifications.show({
+        color: 'teal',
+        message: `录音已切分 ${importedSegs.length} 段并完成转写，正在整体总结…`,
+      })
       await get().runSummarize({ incremental: false, autoSave: true, extraSegments: merged })
     } catch (cause) {
       notifications.show({ color: 'red', message: cause instanceof Error ? cause.message : '音频转写失败' })
@@ -1701,8 +2142,10 @@ export const useMeetingSessionStore = create<MeetingSessionState>((set, get) => 
     clearMediaRuntime()
     closeSocketRuntime()
     clearR2t2PollTimer()
+    clearVoiceprintPollTimer()
     clearEditDebounceTimer()
     clearCrashDraftSnapshot()
+    serverVadActiveRuntime = false
     elapsedRuntime = 0
     segStartSecRuntime = 0
     segSpeechSecRuntime = 0

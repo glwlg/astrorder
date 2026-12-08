@@ -1,7 +1,9 @@
 package meetings
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -10,6 +12,7 @@ import (
 	"time"
 
 	"astrorder.dev/app-server/internal/auth"
+	"astrorder.dev/app-server/internal/settingsapi"
 	"astrorder.dev/app-server/internal/store"
 )
 
@@ -23,18 +26,22 @@ type BrowserAuthorizer interface {
 }
 
 type Options struct {
-	Store      *store.Store
-	Authorizer BrowserAuthorizer
-	HTTPClient *http.Client
-	Logger     *slog.Logger
+	Store         *store.Store
+	Authorizer    BrowserAuthorizer
+	HTTPClient    *http.Client
+	SessionSubmit func(ctx context.Context, payload map[string]any) (map[string]any, error)
+	MindCapsule   func(ctx context.Context, projectKey, title string) string
+	Logger        *slog.Logger
 }
 
 type handler struct {
-	store      *store.Store
-	authorizer BrowserAuthorizer
-	httpClient *http.Client
-	logger     *slog.Logger
-	mu         sync.Mutex
+	store         *store.Store
+	authorizer    BrowserAuthorizer
+	httpClient    *http.Client
+	sessionSubmit func(ctx context.Context, payload map[string]any) (map[string]any, error)
+	mindCapsule   func(ctx context.Context, projectKey, title string) string
+	logger        *slog.Logger
+	mu            sync.Mutex
 }
 
 func NewHandler(options Options) http.Handler {
@@ -47,11 +54,18 @@ func NewHandler(options Options) http.Handler {
 		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
 	return &handler{
-		store:      options.Store,
-		authorizer: options.Authorizer,
-		httpClient: client,
-		logger:     logger,
+		store:         options.Store,
+		authorizer:    options.Authorizer,
+		httpClient:    client,
+		sessionSubmit: options.SessionSubmit,
+		mindCapsule:   options.MindCapsule,
+		logger:        logger,
 	}
+}
+
+// SetSessionSubmitter binds the command submitter used for silent calibration pushes.
+func (h *handler) SetSessionSubmitter(fn func(ctx context.Context, payload map[string]any) (map[string]any, error)) {
+	h.sessionSubmit = fn
 }
 
 // Matches reports whether this package owns the requested method and path.
@@ -62,7 +76,9 @@ func Matches(method, reqPath string) bool {
 	case BasePath + "/summarize":
 		return method == http.MethodPost
 	case BasePath + "/action-items":
-		return method == http.MethodGet || method == http.MethodPatch
+		return method == http.MethodGet || method == http.MethodPatch || method == http.MethodDelete
+	case BasePath + "/action-items/feedback":
+		return method == http.MethodPost
 	case BasePath + "/settings":
 		return method == http.MethodGet || method == http.MethodPut
 	case BasePath + "/settings/test":
@@ -102,9 +118,13 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			h.handleListActionItems(w, r)
 		case http.MethodPatch:
 			h.handlePatchActionItem(w, r)
+		case http.MethodDelete:
+			h.handleDeleteActionItem(w, r)
 		default:
 			writeJSONError(w, http.StatusMethodNotAllowed, "Method Not Allowed")
 		}
+	case BasePath + "/action-items/feedback":
+		h.handleFeedbackActionItem(w, r)
 	case BasePath + "/settings":
 		switch r.Method {
 		case http.MethodGet:
@@ -186,12 +206,68 @@ func (h *handler) handlePatchActionItem(w http.ResponseWriter, r *http.Request) 
 		writeJSONError(w, http.StatusBadRequest, "无效的行动项更新请求 JSON")
 		return
 	}
-	updated, err := h.patchActionItem(r.Context(), req)
+	updated, nextItem, err := h.patchActionItem(r.Context(), req)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if nextItem != nil {
+		writeJSON(w, http.StatusOK, struct {
+			MeetingActionItem
+			NextItem *MeetingActionItem `json:"next_item,omitempty"`
+		}{
+			MeetingActionItem: updated,
+			NextItem:          nextItem,
+		})
+		return
+	}
 	writeJSON(w, http.StatusOK, updated)
+}
+
+func (h *handler) handleDeleteActionItem(w http.ResponseWriter, r *http.Request) {
+	meetingID := strings.TrimSpace(r.URL.Query().Get("meeting_id"))
+	itemID := strings.TrimSpace(r.URL.Query().Get("item_id"))
+	if itemID == "" && r.Body != nil {
+		var body struct {
+			MeetingID string `json:"meeting_id"`
+			ItemID    string `json:"item_id"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err == nil {
+			if meetingID == "" {
+				meetingID = strings.TrimSpace(body.MeetingID)
+			}
+			itemID = strings.TrimSpace(body.ItemID)
+		}
+	}
+	if err := h.deleteActionItem(r.Context(), meetingID, itemID); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "item_id": itemID})
+}
+
+func (h *handler) handleFeedbackActionItem(w http.ResponseWriter, r *http.Request) {
+	var req ActionItemFeedbackRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "无效的校准反馈请求 JSON")
+		return
+	}
+	updated, fb, notified, notifyErr, err := h.feedbackActionItem(r.Context(), req)
+	if err != nil {
+		status := http.StatusBadRequest
+		if errors.Is(err, settingsapi.ErrTodoInvalidDecision) {
+			status = http.StatusUnprocessableEntity
+		}
+		writeJSONError(w, status, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":               true,
+		"feedback":         fb,
+		"item":             updated,
+		"notified_session": notified,
+		"notify_error":     notifyErr,
+	})
 }
 
 func (h *handler) handleGetSettings(w http.ResponseWriter, r *http.Request) {

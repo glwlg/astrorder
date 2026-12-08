@@ -16,6 +16,7 @@ import {
 import { learningApi, type LearningTopic, type LearningTopicStatus } from '../../../api/learning'
 import { LEARNING_OVERVIEW_QUERY_KEY, useLearningOverview } from '../../learning/useLearningRadar'
 import { hapticFeedback } from '../mobileGestures'
+import { sharedTTSPlayer } from '../../../utils/ttsPlayer'
 import { MobileLearningCard } from './MobileLearningCard'
 import { MobileLearningSheet, type MobileLearningSheetTab } from './MobileLearningSheet'
 import './mobileLearningFeed.css'
@@ -95,11 +96,7 @@ export function MobileLearningFeed({ onClose, onOpenSession }: MobileLearningFee
     : null
 
   const stopSpeech = useCallback(() => {
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      try {
-        window.speechSynthesis.cancel()
-      } catch {}
-    }
+    sharedTTSPlayer.stop()
     setSpeaking(false)
   }, [])
 
@@ -171,10 +168,6 @@ export function MobileLearningFeed({ onClose, onOpenSession }: MobileLearningFee
       return
     }
     if (!currentTopic) return
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
-      notifications.show({ color: 'yellow', message: '当前浏览器不支持语音朗读' })
-      return
-    }
     const text = [
       currentTopic.title,
       currentTopic.why_now,
@@ -182,18 +175,16 @@ export function MobileLearningFeed({ onClose, onOpenSession }: MobileLearningFee
     ]
       .filter(Boolean)
       .join('。')
-    try {
-      window.speechSynthesis.cancel()
-      const utter = new SpeechSynthesisUtterance(text)
-      utter.lang = 'zh-CN'
-      utter.rate = 1.05
-      utter.onend = () => setSpeaking(false)
-      utter.onerror = () => setSpeaking(false)
-      setSpeaking(true)
-      window.speechSynthesis.speak(utter)
-    } catch {
-      setSpeaking(false)
-    }
+    setSpeaking(true)
+    void sharedTTSPlayer.speak(text, {
+      voice: 'auto',
+      rate: 1.05,
+      fallbackToBrowser: true,
+      onError: () => {
+        notifications.show({ color: 'yellow', message: '语音朗读失败，请检查语音合成配置' })
+      },
+      onEnd: () => setSpeaking(false),
+    })
   }
 
   const handleBootstrapBot = async () => {

@@ -27,19 +27,32 @@ import {
   IconUser,
   IconX,
 } from '@tabler/icons-react'
-import type { MeetingActionItem, MeetingTranscriptSegment } from '../../api/client'
+import { api, type MeetingActionItem, type MeetingTranscriptSegment } from '../../api/client'
 import { MarkdownContent } from '../../components/MarkdownContent'
 import { useAstrorderStore } from '../../state/store'
 import { ExportMenu } from '../office/export/ExportMenu'
 import { MeetingModelConfigPopover } from './MeetingModelConfigPopover'
 import {
+  canUseHostSystemAudio,
   parseParticipants,
   readCrashDraftSnapshot,
   segmentsToPlainTranscript,
   segmentsToTranscript,
   useMeetingSessionStore,
+  type MeetingCaptureMode,
   type MeetingCrashDraft,
 } from './meetingSessionStore'
+
+function getSpeakerToneClass(seg: MeetingTranscriptSegment): string {
+  if (seg.track === 'mic' || seg.speaker === '我') return 'is-me'
+  const key = (seg.cluster_id || seg.speaker || '').trim()
+  if (!key) return ''
+  let hash = 0
+  for (let i = 0; i < key.length; i++) {
+    hash = (hash * 31 + key.charCodeAt(i)) >>> 0
+  }
+  return `tone-${hash % 6}`
+}
 import { formatDurationClock } from './useMeetingLiveRecorder'
 import './meetings.css'
 
@@ -94,13 +107,23 @@ export function MeetingsPage() {
   const waveform = useMeetingSessionStore((s) => s.waveform)
   const devices = useMeetingSessionStore((s) => s.devices)
   const selectedDeviceId = useMeetingSessionStore((s) => s.selectedDeviceId)
+  const captureMode = useMeetingSessionStore((s) => s.captureMode)
   const r2t2Status = useMeetingSessionStore((s) => s.r2t2Status)
   const r2t2Loading = useMeetingSessionStore((s) => s.r2t2Loading)
+  const voiceprintStatus = useMeetingSessionStore((s) => s.voiceprintStatus)
+  const voiceprintLoading = useMeetingSessionStore((s) => s.voiceprintLoading)
+  const speakerProfiles = useMeetingSessionStore((s) => s.speakerProfiles)
+  const diarizationSessionId = useMeetingSessionStore((s) => s.diarizationSessionId)
 
   const loadInitial = useMeetingSessionStore((s) => s.loadInitial)
   const setSelectedDeviceId = useMeetingSessionStore((s) => s.setSelectedDeviceId)
+  const setCaptureMode = useMeetingSessionStore((s) => s.setCaptureMode)
   const toggleR2t2 = useMeetingSessionStore((s) => s.toggleR2t2)
   const restartR2t2 = useMeetingSessionStore((s) => s.restartR2t2)
+  const toggleVoiceprint = useMeetingSessionStore((s) => s.toggleVoiceprint)
+  const enrollSpeakerFromAudio = useMeetingSessionStore((s) => s.enrollSpeakerFromAudio)
+  const deleteSpeakerProfile = useMeetingSessionStore((s) => s.deleteSpeakerProfile)
+  const renameSpeakerInMeeting = useMeetingSessionStore((s) => s.renameSpeakerInMeeting)
   const setTitle = useMeetingSessionStore((s) => s.setTitle)
   const setMeetingDate = useMeetingSessionStore((s) => s.setMeetingDate)
   const setParticipantsText = useMeetingSessionStore((s) => s.setParticipantsText)
@@ -130,6 +153,9 @@ export function MeetingsPage() {
   const removeActionItem = useMeetingSessionStore((s) => s.removeActionItem)
   const restoreCrashDraft = useMeetingSessionStore((s) => s.restoreCrashDraft)
   const dismissCrashDraft = useMeetingSessionStore((s) => s.dismissCrashDraft)
+  const noosphereWhispers = useMeetingSessionStore((s) => s.noosphereWhispers)
+  const dismissWhisper = useMeetingSessionStore((s) => s.dismissWhisper)
+  const clearWhispers = useMeetingSessionStore((s) => s.clearWhispers)
 
   // Local view-only UI state
   const [historyOpen, setHistoryOpen] = useState(false)
@@ -156,6 +182,8 @@ export function MeetingsPage() {
   const [editingSegText, setEditingSegText] = useState('')
   const [editingSpeakerSegId, setEditingSpeakerSegId] = useState<string | null>(null)
   const [editingSpeakerText, setEditingSpeakerText] = useState('')
+  const [editingSpeakerBatch, setEditingSpeakerBatch] = useState(true)
+  const [editingSpeakerSaveVp, setEditingSpeakerSaveVp] = useState(false)
   const [editingActionId, setEditingActionId] = useState<string | null>(null)
   const [editActionText, setEditActionText] = useState('')
   const [editActionOwner, setEditActionOwner] = useState('')
@@ -310,9 +338,13 @@ export function MeetingsPage() {
   }, [projects])
 
   const speakerSuggestions = useMemo(() => {
-    const base = ['我', ...parseParticipants(participantsText)]
+    const base = [
+      '我',
+      ...speakerProfiles.map((p) => p.name),
+      ...parseParticipants(participantsText),
+    ]
     return Array.from(new Set(base.filter(Boolean)))
-  }, [participantsText])
+  }, [participantsText, speakerProfiles])
 
   const exportMarkdown = useMemo(() => {
     const heading = `# ${title || `会议纪要 ${meetingDate}`}`
@@ -361,11 +393,21 @@ export function MeetingsPage() {
   const startEditSpeaker = (seg: MeetingTranscriptSegment) => {
     setEditingSpeakerSegId(seg.id)
     setEditingSpeakerText(seg.speaker || '')
+    setEditingSpeakerBatch(Boolean(seg.cluster_id || seg.speaker))
+    setEditingSpeakerSaveVp(false)
   }
 
   const commitEditSpeaker = (segId: string) => {
-    updateSegment(segId, { speaker: editingSpeakerText.trim() })
+    const nextName = editingSpeakerText.trim()
+    const applyToAll = editingSpeakerBatch
+    const saveToVoiceprint = editingSpeakerSaveVp
     setEditingSpeakerSegId(null)
+    void renameSpeakerInMeeting({
+      segmentId: segId,
+      nextName,
+      applyToAll,
+      saveToVoiceprint,
+    })
   }
 
   const startEditAction = (item: MeetingActionItem) => {
@@ -400,11 +442,16 @@ export function MeetingsPage() {
 
   const r2t2Running = r2t2Status?.state === 'running'
   const r2t2Starting = r2t2Status?.state === 'starting' || r2t2Status?.state === 'installing'
+  const vpReady = voiceprintStatus?.state === 'ready'
   const r2t2StatusText =
     recordState === 'recording'
-      ? '离线语音识别中'
+      ? vpReady
+        ? '离线识别 · 声纹分离中'
+        : '离线语音识别中'
       : r2t2Running
-        ? '本地语音转写已就绪'
+        ? vpReady
+          ? '本地语音已就绪 · 声纹已开启'
+          : '本地语音转写已就绪'
         : r2t2Starting
           ? '本地语音引擎加载中…'
           : '本地语音转写未启用'
@@ -697,23 +744,42 @@ export function MeetingsPage() {
                 </p>
 
                 <div className="mtg-launch-tools">
-                  <select
-                    className="mtg-mic-select"
-                    aria-label="选择麦克风"
-                    value={selectedDeviceId}
-                    onChange={(e) => setSelectedDeviceId(e.target.value)}
-                  >
-                    {devices.length === 0 ? (
-                      <option value="default">默认麦克风</option>
-                    ) : (
-                      devices.map((d) => (
-                        <option key={d.deviceId} value={d.deviceId}>
-                          {d.label}
-                        </option>
-                      ))
-                    )}
-                  </select>
-                  <span aria-hidden="true">·</span>
+                  {canUseHostSystemAudio(voiceprintStatus) && (
+                    <>
+                      <select
+                        className="mtg-mic-select"
+                        aria-label="选择采音模式"
+                        value={captureMode}
+                        onChange={(e) => setCaptureMode(e.target.value as MeetingCaptureMode)}
+                      >
+                        <option value="dual">双轨（我 + 系统声音）</option>
+                        <option value="system">仅系统声音（线上会议）</option>
+                        <option value="browser">仅麦克风（线下会议）</option>
+                      </select>
+                      <span aria-hidden="true">·</span>
+                    </>
+                  )}
+                  {(!canUseHostSystemAudio(voiceprintStatus) || captureMode === 'browser') && (
+                    <>
+                      <select
+                        className="mtg-mic-select"
+                        aria-label="选择麦克风"
+                        value={selectedDeviceId}
+                        onChange={(e) => setSelectedDeviceId(e.target.value)}
+                      >
+                        {devices.length === 0 ? (
+                          <option value="default">默认麦克风</option>
+                        ) : (
+                          devices.map((d) => (
+                            <option key={d.deviceId} value={d.deviceId}>
+                              {d.label}
+                            </option>
+                          ))
+                        )}
+                      </select>
+                      <span aria-hidden="true">·</span>
+                    </>
+                  )}
                   <button type="button" className="mtg-inline-link" onClick={() => fileInputRef.current?.click()}>
                     导入本地录音
                   </button>
@@ -795,34 +861,74 @@ export function MeetingsPage() {
                         <div className="mtg-seg-head-row">
                           {seg.kind === 'note' && <span className="mtg-seg-note-label">笔记</span>}
                           {isEditingSpeaker ? (
-                            <input
-                              type="text"
-                              list="mtg-speaker-suggestions"
-                              className="mtg-seg-speaker-input"
-                              placeholder="发言人…"
-                              aria-label="编辑发言人"
-                              autoFocus
-                              value={editingSpeakerText}
-                              onChange={(e) => setEditingSpeakerText(e.currentTarget.value)}
-                              onBlur={() => commitEditSpeaker(seg.id)}
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter') {
-                                  e.preventDefault()
-                                  commitEditSpeaker(seg.id)
-                                } else if (e.key === 'Escape') {
-                                  setEditingSpeakerSegId(null)
-                                }
-                              }}
-                            />
+                            <div className="mtg-seg-speaker-editor">
+                              <input
+                                type="text"
+                                list="mtg-speaker-suggestions"
+                                className="mtg-seg-speaker-input"
+                                placeholder="发言人姓名…"
+                                aria-label="编辑发言人"
+                                autoFocus
+                                value={editingSpeakerText}
+                                onChange={(e) => setEditingSpeakerText(e.currentTarget.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    e.preventDefault()
+                                    commitEditSpeaker(seg.id)
+                                  } else if (e.key === 'Escape') {
+                                    setEditingSpeakerSegId(null)
+                                  }
+                                }}
+                              />
+                              {(seg.cluster_id || seg.speaker) && (
+                                <label className="mtg-seg-speaker-opt">
+                                  <input
+                                    type="checkbox"
+                                    checked={editingSpeakerBatch}
+                                    onChange={(e) => setEditingSpeakerBatch(e.currentTarget.checked)}
+                                  />
+                                  <span>同步替换同发言人</span>
+                                </label>
+                              )}
+                              {diarizationSessionId && vpReady && seg.track !== 'mic' && (
+                                <label className="mtg-seg-speaker-opt" title="保存声纹特征到本地，下次开会自动认出">
+                                  <input
+                                    type="checkbox"
+                                    checked={editingSpeakerSaveVp}
+                                    onChange={(e) => setEditingSpeakerSaveVp(e.currentTarget.checked)}
+                                  />
+                                  <span>记住声纹</span>
+                                </label>
+                              )}
+                              <button
+                                type="button"
+                                className="mtg-seg-speaker-save"
+                                onClick={() => commitEditSpeaker(seg.id)}
+                              >
+                                确定
+                              </button>
+                              <button
+                                type="button"
+                                className="mtg-seg-speaker-cancel"
+                                onClick={() => setEditingSpeakerSegId(null)}
+                              >
+                                取消
+                              </button>
+                            </div>
                           ) : (
                             <button
                               type="button"
-                              className={`mtg-seg-speaker${seg.speaker ? ' has-speaker' : ''}`}
-                              title="点击标记或修改发言人"
+                              className={`mtg-seg-speaker${seg.speaker ? ` has-speaker ${getSpeakerToneClass(seg)}` : ''}${seg.profile_id ? ' is-verified-vp' : ''}`}
+                              title={
+                                seg.profile_id
+                                  ? '已匹配本地声纹库 · 点击可修改或批量替换'
+                                  : '点击标记发言人、批量替换或记住声纹'
+                              }
                               onClick={() => startEditSpeaker(seg)}
                             >
                               <IconUser size={10} />
                               <span>{seg.speaker || '标记发言人'}</span>
+                              {seg.profile_id && <span className="mtg-vp-dot" aria-label="声纹已识别" />}
                             </button>
                           )}
                         </div>
@@ -905,6 +1011,96 @@ export function MeetingsPage() {
                   }}
                 />
               </div>
+
+              {/* V4 Engine 1: Live Noosphere Redline Co-Pilot Ear */}
+              {noosphereWhispers.length > 0 && (
+                <div
+                  aria-label="识海实时提示"
+                  style={{
+                    borderTop: '1px solid var(--mtg-border, rgba(120,115,105,0.18))',
+                    padding: '10px 14px',
+                    background: 'color-mix(in srgb, #e0531f 6%, transparent)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 8,
+                    maxHeight: 220,
+                    overflowY: 'auto',
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 12, fontWeight: 700 }}>
+                    <span style={{ color: '#e0531f' }}>识海实时提示（{noosphereWhispers.length}）</span>
+                    <button
+                      type="button"
+                      style={{ all: 'unset', cursor: 'pointer', fontSize: 11.5, opacity: 0.7 }}
+                      onClick={clearWhispers}
+                    >
+                      清空
+                    </button>
+                  </div>
+                  {noosphereWhispers.slice(0, 4).map((w) => (
+                    <div
+                      key={w.id}
+                      style={{
+                        padding: '8px 10px',
+                        borderRadius: 10,
+                        border: `1px solid ${w.kind === 'redline_alert' ? 'rgba(224,83,31,0.42)' : 'rgba(59,130,246,0.28)'}`,
+                        background: 'var(--mantine-color-body, #fff)',
+                        fontSize: 12,
+                      }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', gap: 6, fontWeight: 650 }}>
+                        <span style={{ color: w.kind === 'redline_alert' ? '#e0531f' : 'inherit' }}>
+                          {w.headline}
+                        </span>
+                        <button
+                          type="button"
+                          aria-label="忽略提示"
+                          style={{ all: 'unset', cursor: 'pointer', opacity: 0.55 }}
+                          onClick={() => dismissWhisper(w.id)}
+                        >
+                          ×
+                        </button>
+                      </div>
+                      <div style={{ marginTop: 3, opacity: 0.85, lineHeight: 1.45 }}>{w.detail}</div>
+                      {w.kind === 'commitment_detected' && w.detected_commitment && (
+                        <div style={{ marginTop: 6, display: 'flex', gap: 6 }}>
+                          <button
+                            type="button"
+                            style={{
+                              fontSize: 11.5,
+                              padding: '3px 9px',
+                              borderRadius: 999,
+                              border: '1px solid #e0531f',
+                              background: '#e0531f',
+                              color: '#fff',
+                              cursor: 'pointer',
+                            }}
+                            onClick={() => {
+                              const commitmentText = w.detected_commitment!
+                              addActionItem(commitmentText, w.speaker || '', '')
+                              void api
+                                .captureNoosphereMemory({
+                                  realm_id: 'realm_work',
+                                  kind: 'commitment',
+                                  content: commitmentText,
+                                })
+                                .catch(() => {})
+                              dismissWhisper(w.id)
+                              notifications.show({
+                                color: 'teal',
+                                title: '已记录到会议行动项与识海承诺',
+                                message: commitmentText,
+                              })
+                            }}
+                          >
+                            记录为承诺
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
             </section>
 
             {/* Right 62%: Pure White Editorial Live AI Document */}
@@ -1445,10 +1641,16 @@ export function MeetingsPage() {
         settings={settings}
         r2t2Status={r2t2Status}
         r2t2Loading={r2t2Loading}
+        voiceprintStatus={voiceprintStatus}
+        voiceprintLoading={voiceprintLoading}
+        speakerProfiles={speakerProfiles}
         onClose={() => setConfigOpen(false)}
         onSaved={(next) => setSettings(next)}
         onToggleR2t2={toggleR2t2}
         onRestartR2t2={restartR2t2}
+        onToggleVoiceprint={toggleVoiceprint}
+        onEnrollSpeakerAudio={enrollSpeakerFromAudio}
+        onDeleteSpeakerProfile={deleteSpeakerProfile}
       />
 
       {/* 5. Session Picker Modal for Dispatching Action Item to AI Chat */}

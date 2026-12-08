@@ -1,11 +1,13 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { notifications } from '@mantine/notifications'
-import { IconCheck, IconLoader2, IconRefresh, IconX } from '@tabler/icons-react'
+import { IconCheck, IconLoader2, IconRefresh, IconTrash, IconUpload, IconX } from '@tabler/icons-react'
 import {
   api,
   type AiProvider,
   type LocalVoicePluginStatus,
   type MeetingSettings,
+  type SpeakerProfile,
+  type VoiceprintPluginStatus,
 } from '../../api/client'
 import { broadcastMeetingSettingsSync } from './meetingSessionStore'
 
@@ -14,10 +16,16 @@ export interface MeetingModelConfigPopoverProps {
   settings: MeetingSettings
   r2t2Status: LocalVoicePluginStatus | null
   r2t2Loading: boolean
+  voiceprintStatus?: VoiceprintPluginStatus | null
+  voiceprintLoading?: boolean
+  speakerProfiles?: SpeakerProfile[]
   onClose: () => void
   onSaved: (next: MeetingSettings) => void
   onToggleR2t2: (enabled: boolean) => Promise<LocalVoicePluginStatus | undefined>
   onRestartR2t2: () => Promise<LocalVoicePluginStatus | undefined>
+  onToggleVoiceprint?: (enabled: boolean) => Promise<VoiceprintPluginStatus | undefined>
+  onEnrollSpeakerAudio?: (name: string, file: File) => Promise<SpeakerProfile>
+  onDeleteSpeakerProfile?: (id: string) => Promise<void>
 }
 
 function providerOptionLabel(p: AiProvider): string {
@@ -37,14 +45,23 @@ export function MeetingModelConfigPopover({
   settings,
   r2t2Status,
   r2t2Loading,
+  voiceprintStatus = null,
+  voiceprintLoading = false,
+  speakerProfiles = [],
   onClose,
   onSaved,
   onToggleR2t2,
   onRestartR2t2,
+  onToggleVoiceprint,
+  onEnrollSpeakerAudio,
+  onDeleteSpeakerProfile,
 }: MeetingModelConfigPopoverProps) {
   const [providers, setProviders] = useState<AiProvider[]>([])
   const [providersLoading, setProvidersLoading] = useState(false)
   const [fetchingModels, setFetchingModels] = useState(false)
+  const [enrollName, setEnrollName] = useState('')
+  const [enrollingAudio, setEnrollingAudio] = useState(false)
+  const enrollFileRef = useRef<HTMLInputElement | null>(null)
 
   const [modelSource, setModelSource] = useState<'global' | 'provider'>(
     settings.model_source === 'provider' ? 'provider' : 'global',
@@ -458,6 +475,148 @@ export function MeetingModelConfigPopover({
             </button>
           </div>
         </div>
+
+        {onToggleVoiceprint && (
+          <>
+            <div className="mtg-cfg-divider" />
+            <div className="mtg-cfg-section">
+              <div className="mtg-cfg-head">
+                <span className="mtg-cfg-title-dot">
+                  <span
+                    className={`mtg-dot ${
+                      voiceprintStatus?.state === 'ready'
+                        ? 'is-green'
+                        : voiceprintStatus?.state === 'installing'
+                          ? 'is-amber'
+                          : voiceprintStatus?.state === 'error'
+                            ? 'is-red'
+                            : 'is-muted'
+                    }`}
+                  />
+                  <span>本地声纹与智能分段</span>
+                </span>
+                <span className="mtg-cfg-hint-pill">
+                  {voiceprintStatus?.state === 'ready'
+                    ? 'Silero VAD · CAM++'
+                    : voiceprintStatus?.state === 'installing'
+                      ? `下载中 ${Math.round((voiceprintStatus.progress || 0) * 100)}%`
+                      : '约 35 MB'}
+                </span>
+              </div>
+              <div className="mtg-cfg-r2t2-row">
+                <span className="mtg-cfg-r2t2-name">
+                  {voiceprintStatus?.state === 'ready'
+                    ? `声纹识别已就绪 · 已录入 ${speakerProfiles.length} 人`
+                    : voiceprintStatus?.state === 'installing'
+                      ? `正在下载声纹与 VAD 模型 (${Math.round((voiceprintStatus.progress || 0) * 100)}%)`
+                      : voiceprintStatus?.state === 'error'
+                        ? voiceprintStatus.error || '声纹引擎初始化失败'
+                        : '按人声停顿切句并区分不同发言人'}
+                </span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={Boolean(voiceprintStatus?.enabled)}
+                  aria-label="启用本地声纹识别引擎"
+                  disabled={voiceprintLoading || voiceprintStatus?.state === 'installing'}
+                  className={`mtg-toggle${voiceprintStatus?.enabled ? ' is-on' : ''}`}
+                  onClick={() => void onToggleVoiceprint(!voiceprintStatus?.enabled)}
+                >
+                  <span className="mtg-toggle-thumb" />
+                </button>
+              </div>
+
+              {voiceprintStatus?.state === 'ready' && (
+                <div className="mtg-vp-library">
+                  <div className="mtg-vp-library-head">
+                    <span className="mtg-cfg-sublabel">本地声纹库 ({speakerProfiles.length})</span>
+                    {onEnrollSpeakerAudio && (
+                      <div className="mtg-vp-enroll-inline">
+                        <input
+                          ref={enrollFileRef}
+                          type="file"
+                          accept=".wav,.mp3,.m4a,.webm,.ogg,audio/*"
+                          style={{ display: 'none' }}
+                          onChange={(e) => {
+                            const f = e.target.files?.[0]
+                            e.currentTarget.value = ''
+                            if (!f || !enrollName.trim()) return
+                            setEnrollingAudio(true)
+                            void onEnrollSpeakerAudio(enrollName.trim(), f)
+                              .then((saved) => {
+                                setEnrollName('')
+                                notifications.show({
+                                  color: 'teal',
+                                  message: `已录入「${saved.name}」的声纹样本`,
+                                })
+                              })
+                              .catch((err) => {
+                                notifications.show({
+                                  color: 'red',
+                                  message: err instanceof Error ? err.message : '声纹录入失败',
+                                })
+                              })
+                              .finally(() => setEnrollingAudio(false))
+                          }}
+                        />
+                        <input
+                          type="text"
+                          className="mtg-vp-enroll-input"
+                          placeholder="姓名（如 张三）"
+                          aria-label="声纹录入姓名"
+                          value={enrollName}
+                          onChange={(e) => setEnrollName(e.currentTarget.value)}
+                        />
+                        <button
+                          type="button"
+                          className="mtg-inline-link"
+                          disabled={enrollingAudio || !enrollName.trim()}
+                          title="上传 3~15 秒清晰人声样本录入本地声纹库"
+                          onClick={() => enrollFileRef.current?.click()}
+                        >
+                          <IconUpload size={11} />
+                          <span>{enrollingAudio ? '提取中…' : '上传样本'}</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                  {speakerProfiles.length > 0 ? (
+                    <div className="mtg-vp-profile-list">
+                      {speakerProfiles.map((prof) => (
+                        <div key={prof.id} className="mtg-vp-profile-chip">
+                          <span className="mtg-vp-profile-name">{prof.name}</span>
+                          <span className="mtg-vp-profile-meta">{prof.sample_count} 样本</span>
+                          {onDeleteSpeakerProfile && (
+                            <button
+                              type="button"
+                              className="mtg-vp-profile-del"
+                              aria-label={`删除声纹 ${prof.name}`}
+                              title="删除此声纹"
+                              onClick={() => {
+                                void onDeleteSpeakerProfile(prof.id).catch((err) => {
+                                  notifications.show({
+                                    color: 'red',
+                                    message: err instanceof Error ? err.message : '删除声纹失败',
+                                  })
+                                })
+                              }}
+                            >
+                              <IconTrash size={11} />
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="mtg-vp-empty">
+                      录制或导入录音后，点击段落上的「说话人」徽章即可一键批量改名并记住声纹。
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          </>
+        )}
 
         <div className="mtg-cfg-footer">
           <button type="button" className="mtg-ghost-btn" onClick={onClose}>

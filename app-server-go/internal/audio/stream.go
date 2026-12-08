@@ -3,8 +3,14 @@ package audio
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"log"
+	"math"
 	"net/http"
+	"strconv"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -15,7 +21,10 @@ const (
 )
 
 type wsControlMessage struct {
-	Type string `json:"type"`
+	Type       string `json:"type"`
+	Bookmarked bool   `json:"bookmarked,omitempty"`
+	Muted      bool   `json:"muted,omitempty"`
+	Enabled    *bool  `json:"enabled,omitempty"`
 }
 
 func (s *Service) handleLocalStream(w http.ResponseWriter, r *http.Request) {
@@ -36,9 +45,11 @@ func (s *Service) handleLocalStream(w http.ResponseWriter, r *http.Request) {
 	}
 	defer conn.CloseNow()
 
-	// Check if local plugin is running and verified healthy
-	status := s.plugin.Status()
-	if status["state"] != "running" || !s.plugin.IsHealthy(r.Context()) {
+	releaseActivity := s.plugin.BeginActivity()
+	defer releaseActivity()
+
+	// Ensure local plugin is running (waking transparently if idle-sleeping) and verified healthy
+	if err := s.plugin.EnsureRunning(r.Context()); err != nil || !s.plugin.IsHealthy(r.Context()) {
 		_ = writeWSJSON(conn, map[string]any{
 			"type":    "error",
 			"message": "R2T2 本地流式听写插件未运行。",
@@ -47,7 +58,32 @@ func (s *Service) handleLocalStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Send ready
+	mode := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("mode")))
+	if mode == "concierge" {
+		if !s.isNoosphereAvatarPluginEnabled(r.Context()) {
+			_ = writeWSJSON(conn, map[string]any{
+				"type":      "error",
+				"message":   "插件「识海化身」未启用，请先在功能与插件中开启。",
+				"plugin_id": "workspace-noosphere-avatar",
+			})
+			_ = conn.Close(websocket.StatusPolicyViolation, "Noosphere Avatar plugin disabled")
+			return
+		}
+		s.handleConciergeVoiceStream(conn, r)
+		return
+	}
+	diarize := r.URL.Query().Get("diarize") == "1" || strings.EqualFold(r.URL.Query().Get("diarize"), "true")
+	if diarize || mode == "system" || mode == "dual" {
+		s.handleDiarizedMeetingStream(conn, r, mode)
+		return
+	}
+
+	s.handleSimpleLocalStream(conn, r)
+}
+
+// handleSimpleLocalStream preserves the lightweight single-buffer real-time dictation
+// protocol used by chat voice input and existing WebSocket tests.
+func (s *Service) handleSimpleLocalStream(conn *websocket.Conn, r *http.Request) {
 	if err := writeWSJSON(conn, map[string]any{
 		"type":        "ready",
 		"sample_rate": 16000,
@@ -76,7 +112,6 @@ func (s *Service) handleLocalStream(w http.ResponseWriter, r *http.Request) {
 
 	inferDone := make(chan struct{})
 
-	// Independent inference worker
 	go func() {
 		defer close(inferDone)
 		lastInferenceSize := 0
@@ -88,7 +123,6 @@ func (s *Service) handleLocalStream(w http.ResponseWriter, r *http.Request) {
 			case <-changed:
 			}
 
-			// 1. Drain any committed segments first (seamless rolling meeting segmentation)
 			for {
 				pcmMu.Lock()
 				var commitBuf []byte
@@ -171,7 +205,6 @@ func (s *Service) handleLocalStream(w http.ResponseWriter, r *http.Request) {
 		<-inferDone
 	}()
 
-	// Read loop from WebSocket
 	for {
 		msgType, data, err := conn.Read(ctx)
 		if err != nil {
@@ -224,7 +257,6 @@ func (s *Service) handleLocalStream(w http.ResponseWriter, r *http.Request) {
 				stopping = true
 				pcmMu.Unlock()
 				signalChanged()
-				// Wait for infer worker to finish or socket to close
 				select {
 				case <-inferDone:
 				case <-ctx.Done():
@@ -233,6 +265,469 @@ func (s *Service) handleLocalStream(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+}
+
+type diarizedTrackMsg struct {
+	pcm        []byte
+	flush      bool
+	bookmarked bool
+}
+
+// handleDiarizedMeetingStream powers server-side Silero/Adaptive VAD segmentation,
+// real-time 3D-Speaker CAM++ voiceprint diarization, optional Windows WASAPI loopback +
+// mic dual-track capture, and post-meeting global AHC refinement.
+func (s *Service) handleDiarizedMeetingStream(conn *websocket.Conn, r *http.Request, mode string) {
+	if mode != "system" && mode != "dual" {
+		mode = "browser"
+	}
+	micSource := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("mic_source")))
+	offsetSec, _ := strconv.Atoi(strings.TrimSpace(r.URL.Query().Get("offset_sec")))
+	if offsetSec < 0 {
+		offsetSec = 0
+	}
+
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+
+	_, unregister := s.registerStream(cancel)
+	defer unregister()
+
+	var wsWriteMu sync.Mutex
+	sendJSON := func(v any) error {
+		wsWriteMu.Lock()
+		defer wsWriteMu.Unlock()
+		return writeWSJSON(conn, v)
+	}
+
+	profiles, _ := s.speakerProfiles.List(ctx)
+	diarizer := newMeetingDiarizer("", s.voiceprint, s.sessionCache, profiles)
+
+	vadCfg := VADConfig{
+		Threshold:          0.45,
+		MinSilenceDuration: 0.55,
+		MinSpeechDuration:  0.35,
+		MaxSpeechDuration:  15.0,
+		WindowSize:         vadFrameSize,
+	}
+
+	// Capture context is cancelled first on "stop" so VAD tracks flush cleanly before ctx ends.
+	captureCtx, cancelCapture := context.WithCancel(ctx)
+	defer cancelCapture()
+
+	var (
+		tracksMu       sync.Mutex
+		tracksWg       sync.WaitGroup
+		activeTracks   []chan diarizedTrackMsg
+		browserTrackCh chan diarizedTrackMsg
+		effectiveMode  = mode
+		notices        []string
+		usedNeuralVAD  bool
+		maxRMSBits     atomic.Uint64
+		sendLevels     = mode == "system" || mode == "dual"
+	)
+
+	recordRMS := func(pcm []byte) {
+		if !sendLevels || len(pcm) == 0 {
+			return
+		}
+		rms := ComputePCM16RMS(pcm)
+		for {
+			oldBits := maxRMSBits.Load()
+			if rms <= math.Float64frombits(oldBits) {
+				return
+			}
+			if maxRMSBits.CompareAndSwap(oldBits, math.Float64bits(rms)) {
+				return
+			}
+		}
+	}
+
+	spawnTrack := func(trackName string) chan diarizedTrackMsg {
+		vad, neural := s.voiceprint.NewVAD(vadCfg)
+		if neural {
+			usedNeuralVAD = true
+		}
+		ch := make(chan diarizedTrackMsg, 128)
+		tracksMu.Lock()
+		activeTracks = append(activeTracks, ch)
+		tracksMu.Unlock()
+
+		tracksWg.Add(1)
+		go func() {
+			defer tracksWg.Done()
+			defer vad.Close()
+
+			var (
+				preRollPCM    []byte
+				previewPCM    []byte
+				lastPreviewSz int
+				previewStart  int
+				startedAt     = time.Now()
+			)
+			const maxPreRollBytes = VADSampleRate * 2 * 4 / 10 // 0.4s pre-roll so interim preview includes first syllable
+
+			emitChunk := func(chunk SpeechChunk, bookmarked bool) {
+				if len(chunk.PCM16) < (VADSampleRate/4)*2 { // skip < 250ms blips
+					return
+				}
+				text, err := s.plugin.TranscribePCM(ctx, chunk.PCM16)
+				if err != nil {
+					if ctx.Err() == nil {
+						log.Printf("[meeting-stream] TranscribePCM track=%s bytes=%d err=%v", trackName, len(chunk.PCM16), err)
+					}
+					return
+				}
+				text = strings.TrimSpace(text)
+				if text == "" {
+					return
+				}
+				segSec := offsetSec + int(chunk.StartSeconds())
+				if segSec < offsetSec {
+					segSec = offsetSec + int(time.Since(startedAt).Seconds())
+				}
+				segID := randomAudioID("seg")
+				assign := diarizer.AssignUtterance(segID, trackName, float64(segSec), chunk.PCM16)
+				_ = sendJSON(map[string]any{
+					"type":       "segment",
+					"segment_id": segID,
+					"text":       text,
+					"seconds":    segSec,
+					"speaker":    assign.Speaker,
+					"cluster_id": assign.ClusterID,
+					"profile_id": assign.ProfileID,
+					"track":      trackName,
+					"session_id": diarizer.SessionID(),
+					"bookmarked": bookmarked,
+				})
+				if whisperHook := s.getMeetingWhisperHook(); whisperHook != nil {
+					go func(mID, spk, txt string, sec int, sID string) {
+						wCtx, wCancel := context.WithTimeout(ctx, 2*time.Second)
+						defer wCancel()
+						whispers := whisperHook(wCtx, mID, spk, txt, sec)
+						if len(whispers) > 0 {
+							_ = sendJSON(map[string]any{
+								"type":       "whisper",
+								"segment_id": sID,
+								"whispers":   whispers,
+							})
+						}
+					}(diarizer.SessionID(), assign.Speaker, text, segSec, segID)
+				}
+			}
+
+			for msg := range ch {
+				if msg.flush {
+					chunks := vad.Flush()
+					previewPCM = previewPCM[:0]
+					lastPreviewSz = 0
+					for i, ck := range chunks {
+						emitChunk(ck, msg.bookmarked && i == len(chunks)-1)
+					}
+					continue
+				}
+				if len(msg.pcm) == 0 {
+					continue
+				}
+				chunks := vad.AcceptPCM16(msg.pcm)
+				if len(chunks) > 0 {
+					previewPCM = previewPCM[:0]
+					lastPreviewSz = 0
+					for _, ck := range chunks {
+						emitChunk(ck, false)
+					}
+					continue
+				}
+				if vad.IsSpeech() {
+					if len(previewPCM) == 0 {
+						previewStart = offsetSec + int(time.Since(startedAt).Seconds())
+						if len(preRollPCM) > 0 {
+							previewPCM = append(previewPCM, preRollPCM...)
+							preRollPCM = preRollPCM[:0]
+						}
+					}
+					if len(previewPCM) < VADSampleRate*2*15 {
+						previewPCM = append(previewPCM, msg.pcm...)
+					}
+					if len(previewPCM)-lastPreviewSz >= VADSampleRate*2*9/10 { // ~0.9s cadence
+						snap := append([]byte(nil), previewPCM...)
+						lastPreviewSz = len(snap)
+						if t, err := s.plugin.TranscribePCM(ctx, snap); err == nil {
+							t = strings.TrimSpace(t)
+							if t != "" {
+								previewSpeaker := ""
+								if trackName == "mic" {
+									previewSpeaker = "我"
+								}
+								_ = sendJSON(map[string]any{
+									"type":    "transcript",
+									"text":    t,
+									"track":   trackName,
+									"speaker": previewSpeaker,
+									"seconds": previewStart,
+								})
+							}
+						}
+					}
+				} else {
+					if len(previewPCM) > 0 {
+						previewPCM = previewPCM[:0]
+						lastPreviewSz = 0
+					}
+					preRollPCM = append(preRollPCM, msg.pcm...)
+					if len(preRollPCM) > maxPreRollBytes {
+						preRollPCM = append(preRollPCM[:0], preRollPCM[len(preRollPCM)-maxPreRollBytes:]...)
+					}
+				}
+			}
+
+			// Final flush on channel close
+			for _, ck := range vad.Flush() {
+				emitChunk(ck, false)
+			}
+		}()
+
+		return ch
+	}
+
+	enqueuePCM := func(ch chan diarizedTrackMsg, pcm []byte) {
+		if ch == nil || len(pcm) == 0 {
+			return
+		}
+		cp := append([]byte(nil), pcm...)
+		select {
+		case ch <- diarizedTrackMsg{pcm: cp}:
+		default:
+		}
+	}
+
+	var captureDoneChans []<-chan error
+
+	switch mode {
+	case "system":
+		sysCh := spawnTrack("system")
+		doneCh, err := startWASAPICapture(captureCtx, true, func(pcm []byte) {
+			recordRMS(pcm)
+			enqueuePCM(sysCh, pcm)
+		})
+		if err != nil {
+			cancelCapture()
+			close(sysCh)
+			tracksWg.Wait()
+			_ = sendJSON(map[string]any{
+				"type":    "error",
+				"message": "无法开启系统声音采集：" + err.Error(),
+			})
+			_ = conn.Close(1013, "System Audio Unavailable")
+			return
+		}
+		captureDoneChans = append(captureDoneChans, doneCh)
+
+	case "dual":
+		sysCh := spawnTrack("system")
+		sysDone, err := startWASAPICapture(captureCtx, true, func(pcm []byte) {
+			recordRMS(pcm)
+			enqueuePCM(sysCh, pcm)
+		})
+		if err != nil {
+			cancelCapture()
+			close(sysCh)
+			tracksWg.Wait()
+			_ = sendJSON(map[string]any{
+				"type":    "error",
+				"message": "无法开启系统声音采集：" + err.Error(),
+			})
+			_ = conn.Close(1013, "System Audio Unavailable")
+			return
+		}
+		captureDoneChans = append(captureDoneChans, sysDone)
+
+		if micSource == "browser" {
+			browserTrackCh = spawnTrack("mic")
+		} else {
+			micCh := spawnTrack("mic")
+			micDone, micErr := startWASAPICapture(captureCtx, false, func(pcm []byte) {
+				recordRMS(pcm)
+				enqueuePCM(micCh, pcm)
+			})
+			if micErr != nil {
+				close(micCh)
+				// Remove closed micCh from activeTracks so stop doesn't double-close it
+				tracksMu.Lock()
+				for i, tc := range activeTracks {
+					if tc == micCh {
+						activeTracks = append(activeTracks[:i], activeTracks[i+1:]...)
+						break
+					}
+				}
+				tracksMu.Unlock()
+				effectiveMode = "system"
+				if errors.Is(micErr, ErrNoCaptureDevice) {
+					notices = append(notices, "未检测到可用麦克风，已自动以「仅系统声音」模式录制")
+				} else {
+					notices = append(notices, "本地麦克风暂不可用，已自动以「仅系统声音」模式录制")
+				}
+			} else {
+				captureDoneChans = append(captureDoneChans, micDone)
+			}
+		}
+
+	default:
+		// Single browser mic with server-side Silero/Adaptive VAD + CAM++ voiceprint diarization
+		browserTrackCh = spawnTrack("")
+	}
+
+	vadLabel := "adaptive"
+	if usedNeuralVAD {
+		vadLabel = "silero"
+	}
+	if err := sendJSON(map[string]any{
+		"type":             "ready",
+		"sample_rate":      16000,
+		"session_id":       diarizer.SessionID(),
+		"capture_mode":     effectiveMode,
+		"vad_engine":       vadLabel,
+		"voiceprint_ready": s.voiceprint != nil && s.voiceprint.IsReady(),
+	}); err != nil {
+		cancelCapture()
+		for _, ch := range activeTracks {
+			close(ch)
+		}
+		tracksWg.Wait()
+		return
+	}
+
+	for _, n := range notices {
+		_ = sendJSON(map[string]any{
+			"type":    "notice",
+			"message": n,
+		})
+	}
+
+	// Emit native capture waveform RMS levels at ~15 fps so UI waveform animates cleanly.
+	var levelDone chan struct{}
+	if sendLevels {
+		levelDone = make(chan struct{})
+		go func() {
+			defer close(levelDone)
+			ticker := time.NewTicker(68 * time.Millisecond)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-captureCtx.Done():
+					return
+				case <-ticker.C:
+					rms := math.Float64frombits(maxRMSBits.Swap(0))
+					_ = sendJSON(map[string]any{
+						"type": "level",
+						"rms":  rms,
+					})
+				}
+			}
+		}()
+	}
+
+	var closeTracksOnce sync.Once
+	stopCaptureAndWaitTracks := func() {
+		closeTracksOnce.Do(func() {
+			cancelCapture()
+			for _, d := range captureDoneChans {
+				<-d
+			}
+			if levelDone != nil {
+				<-levelDone
+			}
+			tracksMu.Lock()
+			tracks := append([]chan diarizedTrackMsg(nil), activeTracks...)
+			activeTracks = nil
+			tracksMu.Unlock()
+			for _, ch := range tracks {
+				close(ch)
+			}
+			tracksWg.Wait()
+		})
+	}
+
+	defer func() {
+		cancel()
+		stopCaptureAndWaitTracks()
+	}()
+
+	for {
+		msgType, data, err := conn.Read(ctx)
+		if err != nil {
+			cancel()
+			return
+		}
+
+		if msgType == websocket.MessageBinary {
+			if browserTrackCh != nil {
+				enqueuePCM(browserTrackCh, data)
+			}
+			continue
+		}
+
+		if msgType == websocket.MessageText {
+			var ctrl wsControlMessage
+			if err := json.Unmarshal(data, &ctrl); err != nil {
+				continue
+			}
+			switch ctrl.Type {
+			case "cancel":
+				cancel()
+				stopCaptureAndWaitTracks()
+				_ = sendJSON(map[string]any{"type": "cancelled"})
+				_ = conn.Close(websocket.StatusNormalClosure, "Cancelled")
+				return
+
+			case "commit":
+				tracksMu.Lock()
+				tracks := append([]chan diarizedTrackMsg(nil), activeTracks...)
+				tracksMu.Unlock()
+				for _, ch := range tracks {
+					select {
+					case ch <- diarizedTrackMsg{flush: true, bookmarked: ctrl.Bookmarked}:
+					default:
+					}
+				}
+
+			case "stop":
+				stopCaptureAndWaitTracks()
+				if refined := diarizer.RefineAll(); len(refined) > 0 {
+					_ = sendJSON(map[string]any{
+						"type":        "speakers_refined",
+						"session_id":  diarizer.SessionID(),
+						"assignments": refined,
+					})
+				}
+				_ = sendJSON(map[string]any{
+					"type":       "done",
+					"text":       "",
+					"session_id": diarizer.SessionID(),
+				})
+				_ = conn.Close(websocket.StatusNormalClosure, "Done")
+				return
+			}
+		}
+	}
+}
+
+func (s *Service) isNoosphereAvatarPluginEnabled(ctx context.Context) bool {
+	if s == nil || s.options.Store == nil {
+		return false
+	}
+	pref, err := s.options.Store.GetPreference(ctx, "plugins:enabled")
+	if err != nil || !pref.Exists {
+		return false
+	}
+	saved, ok := pref.Value.(map[string]any)
+	if !ok {
+		return false
+	}
+	if flag, exists := saved["workspace-noosphere"].(bool); exists && !flag {
+		return false
+	}
+	flag, exists := saved["workspace-noosphere-avatar"].(bool)
+	return exists && flag
 }
 
 func writeWSJSON(conn *websocket.Conn, v any) error {

@@ -166,7 +166,18 @@ export function useVoiceInput(scope: string, onText: (text: string, event: Voice
       if (!valid()) return
       dispose()
       setStatus('idle')
-      setError(err instanceof DOMException && err.name === 'NotAllowedError' ? '麦克风权限被拒绝，请在浏览器设置中允许录音。' : err instanceof Error ? err.message : '无法录音，请重试。')
+      const errName = err instanceof DOMException ? err.name : ''
+      const errMessage =
+        errName === 'NotAllowedError'
+          ? '麦克风权限被拒绝，请在浏览器或系统设置中允许录音。'
+          : errName === 'NotFoundError' || errName === 'DevicesNotFoundError'
+            ? '未检测到可用的麦克风设备，请检查麦克风连接或 Windows 声音输入设置。'
+            : errName === 'NotReadableError'
+              ? '麦克风正被其他应用占用或无法打开，请检查设备状态后重试。'
+              : err instanceof Error
+                ? err.message
+                : '无法录音，请重试。'
+      setError(errMessage)
     }
   }
   const stop = (options?: { submit?: boolean }) => {
@@ -178,4 +189,188 @@ export function useVoiceInput(scope: string, onText: (text: string, event: Voice
     else if (status === 'requesting') cancel()
   }
   return { status, error, transcript, start, stop, cancel, toggle: () => { if (active.current) stop(); else void start() } }
+}
+
+export interface RemoteVoiceEventDetail {
+  state?: 'disabled' | 'connected' | 'recording' | 'transcript' | 'transcribing' | 'done' | 'error'
+  session_id?: string
+  device?: string
+  mac?: string
+  text?: string
+  auto_submit?: boolean
+  route_mode?: 'concierge' | 'auto' | 'focused_input' | string
+  handled_by_concierge?: boolean
+  error?: string
+  audio_ms?: number
+}
+
+interface RemoteVoiceTarget {
+  id: number
+  isVisible: () => boolean
+  isFocused: () => boolean
+}
+
+let nextRemoteVoiceTargetId = 1
+let lastFocusedRemoteVoiceTargetId: number | null = null
+const remoteVoiceTargets = new Map<number, RemoteVoiceTarget>()
+
+function isPrimaryRemoteVoiceTarget(id: number): boolean {
+  const self = remoteVoiceTargets.get(id)
+  if (!self) return false
+  if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return false
+  // 1. Prefer whichever composer currently owns focus.
+  for (const t of remoteVoiceTargets.values()) {
+    if (t.isFocused()) return t.id === id
+  }
+  // 2. Next prefer the most recently focused visible composer.
+  if (lastFocusedRemoteVoiceTargetId !== null) {
+    const preferred = remoteVoiceTargets.get(lastFocusedRemoteVoiceTargetId)
+    if (preferred && preferred.isVisible()) return preferred.id === id
+  }
+  // 3. Otherwise fall back to the last mounted visible composer.
+  let chosen: number | null = null
+  for (const t of remoteVoiceTargets.values()) {
+    if (t.isVisible()) chosen = t.id
+  }
+  if (chosen !== null) return chosen === id
+  // 4. Fallback when layout rects are zero (e.g. jsdom unit tests): last registered target.
+  let lastId: number | null = null
+  for (const t of remoteVoiceTargets.values()) lastId = t.id
+  return lastId === id
+}
+
+export function useBLERemoteVoice(options: {
+  textareaRef: { current: HTMLTextAreaElement | null }
+  onText: (text: string, event: VoiceTranscriptEvent) => void
+  onAutoSubmit?: (text: string) => void
+}) {
+  const [status, setStatus] = useState<'idle' | 'recording' | 'transcribing'>('idle')
+  const [device, setDevice] = useState<string>('蓝牙语音遥控器')
+  const [error, setError] = useState<string | null>(null)
+  const optsRef = useRef(options)
+  optsRef.current = options
+  const prevTextRef = useRef('')
+  const activeSessionRef = useRef<string | null>(null)
+  const errorTimerRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    const id = nextRemoteVoiceTargetId++
+    const target: RemoteVoiceTarget = {
+      id,
+      isFocused: () => {
+        const el = optsRef.current.textareaRef.current
+        return Boolean(el && typeof document !== 'undefined' && document.activeElement === el)
+      },
+      isVisible: () => {
+        const el = optsRef.current.textareaRef.current
+        if (!el) return false
+        const rect = el.getBoundingClientRect()
+        return rect.width > 0 && rect.height > 0
+      },
+    }
+    remoteVoiceTargets.set(id, target)
+
+    const onFocusIn = () => {
+      const el = optsRef.current.textareaRef.current
+      if (el && typeof document !== 'undefined' && document.activeElement === el) {
+        lastFocusedRemoteVoiceTargetId = id
+      }
+    }
+    window.addEventListener('focusin', onFocusIn)
+
+    const clearErrorLater = () => {
+      if (errorTimerRef.current !== null) window.clearTimeout(errorTimerRef.current)
+      errorTimerRef.current = window.setTimeout(() => {
+        setError(null)
+        errorTimerRef.current = null
+      }, 6000)
+    }
+
+    const onRemoteVoice = (event: Event) => {
+      const detail = (event as CustomEvent<RemoteVoiceEventDetail>).detail
+      if (!detail || !detail.state) return
+      if (detail.handled_by_concierge === true || detail.route_mode === 'concierge') return
+
+      const sid = detail.session_id || null
+      const ownsActiveSession = activeSessionRef.current !== null && sid !== null && activeSessionRef.current === sid
+      if (!ownsActiveSession && !isPrimaryRemoteVoiceTarget(id)) {
+        return
+      }
+
+      if (detail.device) setDevice(detail.device)
+
+      switch (detail.state) {
+        case 'recording': {
+          activeSessionRef.current = sid || '__active__'
+          prevTextRef.current = ''
+          setError(null)
+          setStatus('recording')
+          break
+        }
+        case 'transcript': {
+          const nextText = (detail.text || '').trim()
+          if (!nextText) break
+          if (!activeSessionRef.current) activeSessionRef.current = sid || '__active__'
+          optsRef.current.onText(nextText, { kind: 'stream', previous: prevTextRef.current })
+          prevTextRef.current = nextText
+          setStatus('recording')
+          break
+        }
+        case 'transcribing': {
+          setStatus('transcribing')
+          break
+        }
+        case 'done': {
+          const finalText = (detail.text || '').trim()
+          const prev = prevTextRef.current
+          prevTextRef.current = ''
+          activeSessionRef.current = null
+          setStatus('idle')
+          if (finalText) {
+            if (detail.auto_submit && optsRef.current.onAutoSubmit) {
+              if (prev) {
+                optsRef.current.onText('', { kind: 'stream', previous: prev })
+              }
+              optsRef.current.onAutoSubmit(finalText)
+            } else {
+              optsRef.current.onText(finalText, { kind: 'stream', previous: prev })
+              requestAnimationFrame(() => optsRef.current.textareaRef.current?.focus())
+            }
+          }
+          break
+        }
+        case 'error': {
+          prevTextRef.current = ''
+          activeSessionRef.current = null
+          setStatus('idle')
+          if (detail.error) {
+            setError(detail.error)
+            clearErrorLater()
+          }
+          break
+        }
+        case 'disabled': {
+          prevTextRef.current = ''
+          activeSessionRef.current = null
+          setStatus('idle')
+          break
+        }
+      }
+    }
+
+    window.addEventListener('astrorder:remote-voice', onRemoteVoice)
+    return () => {
+      remoteVoiceTargets.delete(id)
+      if (lastFocusedRemoteVoiceTargetId === id) lastFocusedRemoteVoiceTargetId = null
+      window.removeEventListener('focusin', onFocusIn)
+      window.removeEventListener('astrorder:remote-voice', onRemoteVoice)
+      if (errorTimerRef.current !== null) window.clearTimeout(errorTimerRef.current)
+    }
+  }, [])
+
+  const stop = () => {
+    void api.triggerBLERemoteVoice('stop').catch(() => {})
+  }
+
+  return { status, device, error, stop }
 }
