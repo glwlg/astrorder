@@ -152,7 +152,7 @@ describe('Host Runtime Bridge (__ASTRORDER_PLUGIN_RUNTIME_V1__)', () => {
     ])
     expect(Object.keys(bridge.reactRouterDom).sort()).toHaveLength(12)
     expect(Object.keys(bridge.reactQuery).sort()).toHaveLength(12)
-    expect(Object.keys(bridge.workspaceBridge).sort()).toHaveLength(56)
+    expect(Object.keys(bridge.workspaceBridge).sort()).toHaveLength(58)
     expect('tablerIcons' in bridge).toBe(false)
 
     // Ensure zero undefined exports across every shared runtime namespace
@@ -710,6 +710,13 @@ describe('EsmPluginLoader lifecycle, rollback, hot-swap & serialization', () => 
     expect(result.current.cfgTheme).toBe('min')
     expect(ctx.api.getActiveSession()?.id).toBe('sess-9')
     expect(ctx.api.getSessions().map((s) => s.id)).toEqual(['sess-9'])
+
+    // Single-colon activeSessionKey (used by ChatPage / MobileWorkspace) also resolves cleanly
+    act(() => {
+      useSidecarStore.setState({ activeSessionKey: 'codex-1:sess-9' })
+    })
+    expect(ctx.api.getActiveSession()?.id).toBe('sess-9')
+    expect(result.current.session?.id).toBe('sess-9')
 
     // Reactive usePluginConfig updates live when pluginSettingsStore changes
     act(() => {

@@ -254,4 +254,22 @@ describe('MobileSessionDrawer', () => {
     fireEvent.click(screen.getByRole('button', { name: '项目操作 移动项目B' }))
     expect(screen.queryByRole('menuitem', { name: '复制项目路径' })).not.toBeInTheDocument()
   })
+
+  it('offers rename project in mobile project menu for non-unmarked groups', () => {
+    const onRenameProject = vi.fn()
+    const groupsWithUnmarked: ProjectGroup[] = [
+      groups[0],
+      { ...groups[1], key: 'unmarked:local', label: '未标记项目' },
+    ]
+    mount({ groups: groupsWithUnmarked, onRenameProject })
+
+    fireEvent.click(screen.getByRole('button', { name: '项目操作 移动项目A' }))
+    const renameItem = screen.getByRole('menuitem', { name: '重命名项目' })
+    expect(renameItem).toBeInTheDocument()
+    fireEvent.click(renameItem)
+    expect(onRenameProject).toHaveBeenCalledWith(groupsWithUnmarked[0])
+
+    fireEvent.click(screen.getByRole('button', { name: '项目操作 未标记项目' }))
+    expect(screen.queryByRole('menuitem', { name: '重命名项目' })).not.toBeInTheDocument()
+  })
 })

@@ -1,4 +1,4 @@
-import { useCallback, useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
 import { Badge, Button, Group, Menu, SimpleGrid, Stack, Text, Title, UnstyledButton } from '@mantine/core'
 import { notifications } from '@mantine/notifications'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
@@ -32,11 +32,20 @@ import { newCommandId, scopeKey } from '../../domain/semantics'
 import type { Agent, Approval, Command, Project, Session } from '../../domain/types'
 import { selectProjects, useAstrorderStore } from '../../state/store'
 import { formatTokens } from '../analytics/usageFormat'
-import { usePluginSettingsStore } from '../plugins/pluginSettingsStore'
 import { useShortcutStore } from '../shortcuts/shortcuts'
 import { useIsOfficeProfile } from '../office/appProfile'
 import { OfficeHomeDashboard } from '../office/OfficeHomeDashboard'
 import { openOnboardingWizard } from '../office/OnboardingWizard'
+import {
+  usePluginSettingsStore,
+  WORKSPACE_NOOSPHERE_AVATAR_PLUGIN_ID,
+  WORKSPACE_NOOSPHERE_PLUGIN_ID,
+} from '../plugins/pluginSettingsStore'
+import {
+  NOOSPHERE_HOME_BOUND_CACHE_KEY,
+  NOOSPHERE_HOME_MODE_KEY,
+  NoosphereUnifiedHome,
+} from './NoosphereUnifiedHome'
 import './welcomeDeck.css'
 
 const OFFICE_STARTER_PROMPTS = [
@@ -74,10 +83,115 @@ function shortAgentLabel(agent: Agent): string {
 
 export function WelcomeView(props: WelcomeViewProps) {
   const isOfficeProfile = useIsOfficeProfile()
-  if (isOfficeProfile) {
-    return <OfficeHomeDashboard {...props} />
+  const avatarPluginEnabled = usePluginSettingsStore(
+    (s) =>
+      s.isPluginEnabled(WORKSPACE_NOOSPHERE_PLUGIN_ID) &&
+      s.isPluginEnabled(WORKSPACE_NOOSPHERE_AVATAR_PLUGIN_ID),
+  )
+  const [classicMode, setClassicMode] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem(NOOSPHERE_HOME_MODE_KEY) === 'classic'
+    } catch {
+      return false
+    }
+  })
+  const cachedBound = useMemo(() => {
+    if (!avatarPluginEnabled) return false
+    try {
+      return window.localStorage.getItem(NOOSPHERE_HOME_BOUND_CACHE_KEY) === '1'
+    } catch {
+      return false
+    }
+  }, [avatarPluginEnabled])
+
+  const conciergeQuery = useQuery({
+    queryKey: ['astrorder', 'concierge', 'state'],
+    queryFn: async () => {
+      try {
+        return await api.getConciergeState()
+      } catch {
+        return null
+      }
+    },
+    enabled: avatarPluginEnabled,
+    staleTime: 15_000,
+    refetchOnWindowFocus: false,
+    retry: false,
+  })
+
+  useEffect(() => {
+    if (!avatarPluginEnabled || !conciergeQuery.data) return
+    try {
+      window.localStorage.setItem(
+        NOOSPHERE_HOME_BOUND_CACHE_KEY,
+        conciergeQuery.data.bound_mode ? '1' : '0',
+      )
+    } catch {
+      // Ignore storage errors in privacy-restricted environments.
+    }
+  }, [avatarPluginEnabled, conciergeQuery.data])
+
+  const switchToClassic = useCallback(() => {
+    setClassicMode(true)
+    try {
+      window.localStorage.setItem(NOOSPHERE_HOME_MODE_KEY, 'classic')
+    } catch {
+      // Ignore storage errors.
+    }
+  }, [])
+
+  const switchToNoosphere = useCallback(() => {
+    setClassicMode(false)
+    try {
+      window.localStorage.setItem(NOOSPHERE_HOME_MODE_KEY, 'noosphere')
+    } catch {
+      // Ignore storage errors.
+    }
+  }, [])
+
+  const isBound = avatarPluginEnabled && Boolean(conciergeQuery.data?.bound_mode)
+
+  if (avatarPluginEnabled && conciergeQuery.isLoading && cachedBound && !classicMode) {
+    return <div className="chat-workbench nuh-workbench" aria-busy="true" />
   }
-  return <DeveloperWelcomeView {...props} />
+
+  if (isBound && !classicMode && conciergeQuery.data) {
+    return (
+      <NoosphereUnifiedHome
+        sessions={props.sessions}
+        agents={props.agents}
+        concierge={conciergeQuery.data}
+        onSwitchToClassic={switchToClassic}
+      />
+    )
+  }
+
+  const returnPill = isBound ? (
+    <button
+      type="button"
+      className="nuh-return-pill"
+      onClick={switchToNoosphere}
+      data-testid="nuh-return-pill"
+    >
+      <img src="/ui-icons/noosphere.webp" alt="" width={18} height={18} style={{ borderRadius: 5 }} />
+      <span>识海</span>
+    </button>
+  ) : null
+
+  if (isOfficeProfile) {
+    return (
+      <>
+        {returnPill}
+        <OfficeHomeDashboard {...props} />
+      </>
+    )
+  }
+  return (
+    <>
+      {returnPill}
+      <DeveloperWelcomeView {...props} />
+    </>
+  )
 }
 
 function DeveloperWelcomeView({ sessions, agents, onNewSession }: WelcomeViewProps) {

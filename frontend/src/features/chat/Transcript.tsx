@@ -24,6 +24,11 @@ import { activityDuration, activityState, describeTool, extractToolArgs, FileCha
 import { ToolOutputBlock } from './ToolOutputBlock'
 import { isCompactionMessage, CompactionDivider } from './CompactionDivider'
 import { HandoffSummaryCard, shouldShowHandoffSummaryCard } from './HandoffSummaryCard'
+import {
+  extractNoosphereSyncReceipt,
+  NoosphereSyncReceiptStrip,
+  type NoosphereSyncReceiptSummary,
+} from './NoosphereSyncReceipt'
 import { ShinyText } from '../../components/animations/ShinyText'
 import { StarBorder } from '../../components/animations/StarBorder'
 import { GlareHover } from '../../components/animations/GlareHover'
@@ -273,6 +278,20 @@ const MessageItem = memo(function MessageItem({
       .map((attachment) => attachment.name)
     return names.length > 0 ? names : EMPTY_ATTACHMENT_NAMES
   }, [message.attachments])
+  const headerDecorators = useMemo(() => {
+    void extRegistryVersion
+    if (isActivity) return []
+    return extensionRegistry
+      .getActiveMessageDecorators('header')
+      .filter((dec) => !dec.match || dec.match(message, session))
+  }, [extRegistryVersion, isActivity, message, session])
+  const footerDecorators = useMemo(() => {
+    void extRegistryVersion
+    if (isActivity) return []
+    return extensionRegistry
+      .getActiveMessageDecorators('footer')
+      .filter((dec) => !dec.match || dec.match(message, session))
+  }, [extRegistryVersion, isActivity, message, session])
   const renderMarkdown = useCallback(
     (value: string) => (
       <MarkdownContent
@@ -524,18 +543,6 @@ const MessageItem = memo(function MessageItem({
       )}
     </span>
   )
-  const headerDecorators = useMemo(() => {
-    void extRegistryVersion
-    return extensionRegistry
-      .getActiveMessageDecorators('header')
-      .filter((dec) => !dec.match || dec.match(message, session))
-  }, [extRegistryVersion, message, session])
-  const footerDecorators = useMemo(() => {
-    void extRegistryVersion
-    return extensionRegistry
-      .getActiveMessageDecorators('footer')
-      .filter((dec) => !dec.match || dec.match(message, session))
-  }, [extRegistryVersion, message, session])
   return (
     <article
       className={`message-row message-${message.role} message-kind-${message.kind} ${isLatest ? 'is-latest-message' : ''}`}
@@ -752,6 +759,9 @@ export const Transcript = memo(function Transcript({
   onOpenCheckpoint,
   highlightMessageId,
   enableFind = false,
+  leadingContent,
+  trailingContent,
+  hideEmptyState = false,
 }: {
   messages: Message[]
   activityBreaks?: readonly string[]
@@ -779,6 +789,9 @@ export const Transcript = memo(function Transcript({
   onOpenCheckpoint?: (cp: SessionCheckpoint) => void
   highlightMessageId?: string | null
   enableFind?: boolean
+  leadingContent?: ReactNode
+  trailingContent?: ReactNode
+  hideEmptyState?: boolean
 }) {
   const _reducedMotion = useReducedMotion(undefined, { getInitialValueInEffect: false })
   void _reducedMotion
@@ -1087,6 +1100,30 @@ export const Transcript = memo(function Transcript({
     () => (hiddenRowCount > 0 ? visualRows.slice(hiddenRowCount) : visualRows),
     [hiddenRowCount, visualRows],
   )
+  const noosphereReceiptByMsgId = useMemo(() => {
+    const map = new Map<string, NoosphereSyncReceiptSummary>()
+    let turnTools: Message[] = []
+    for (const row of renderedRows) {
+      if (row.kind === 'pack') {
+        turnTools.push(...row.pack)
+        continue
+      }
+      if (row.kind === 'message') {
+        if (row.message.role === 'user') {
+          turnTools = []
+          continue
+        }
+        if (row.message.role === 'assistant' && row.isFinalReply && turnTools.length > 0) {
+          const receipt = extractNoosphereSyncReceipt(turnTools)
+          if (receipt) {
+            map.set(row.message.id, receipt)
+          }
+          turnTools = []
+        }
+      }
+    }
+    return map
+  }, [renderedRows])
   const renderedMessages = useMemo(() => {
     if (hiddenRowCount === 0) return visibleMessages
     const out: Message[] = []
@@ -1386,6 +1423,7 @@ export const Transcript = memo(function Transcript({
         aria-relevant="additions text"
       >
         <div className="transcript-inner" ref={setContentRef}>
+          {leadingContent}
           {showHandoffCard && stableSession && (
             <HandoffSummaryCard
               key={`handoff:${stableSession.agent_id}:${stableSession.id}`}
@@ -1437,7 +1475,7 @@ export const Transcript = memo(function Transcript({
           )}
           {loading && messages.length === 0 && <Text className="transcript-status" c="dimmed">正在读取会话记录…</Text>}
           {notice || (error && <InlineNotice className="transcript-error" title="暂时无法读取会话" alert actions={onRetry && <Button size="compact-xs" variant="default" onClick={onRetry} leftSection={<IconRefresh size={14} />}>重试</Button>}>{error}</InlineNotice>)}
-          {!loading && !error && messages.length === 0 && outbox.length === 0 && (
+          {!hideEmptyState && !loading && !error && messages.length === 0 && outbox.length === 0 && (
             <Stack className="transcript-empty" align="center" gap="xs">
               {isOfficeMode && !session?.handoff_context?.trim() ? (
                 <>
@@ -1552,6 +1590,9 @@ export const Transcript = memo(function Transcript({
                   onOpenCheckpoint={onOpenCheckpoint}
                   isOfficeMode={isOfficeMode}
                 />
+                {message.role === 'assistant' && noosphereReceiptByMsgId.has(message.id) && (
+                  <NoosphereSyncReceiptStrip receipt={noosphereReceiptByMsgId.get(message.id)!} />
+                )}
                 {row.isLatestTurnFinalReply &&
                   message.role === 'assistant' &&
                   !isAsyncQuestion(message) &&
@@ -1641,6 +1682,7 @@ export const Transcript = memo(function Transcript({
               </Stack>
             </section>
           )}
+          {trailingContent}
         </div>
       </div>
       <TurnMinimap

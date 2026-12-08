@@ -17,6 +17,8 @@ import {
   WORKSPACE_BACKUPS_PLUGIN_ID,
   WORKSPACE_GROUPS_PLUGIN_ID,
   WORKSPACE_MONITOR_PLUGIN_ID,
+  WORKSPACE_NOOSPHERE_AVATAR_PLUGIN_ID,
+  WORKSPACE_NOOSPHERE_PLUGIN_ID,
   XTERM_VIEWER_PLUGIN_ID,
 } from './builtinPlugins'
 import { usePluginSettingsStore } from './pluginSettingsStore'
@@ -153,6 +155,7 @@ describe('Plugin gating across Sidecar, SessionToolsMenu, and ModelGatewaySettin
         [WORKSPACE_ANALYTICS_GATEWAY_PLUGIN_ID]: false,
         [WORKSPACE_BACKUPS_PLUGIN_ID]: false,
         [WORKSPACE_AGENT_ACCOUNTS_PLUGIN_ID]: false,
+        [WORKSPACE_NOOSPHERE_PLUGIN_ID]: false,
         [COMMAND_COMPRESSION_PLUGIN_ID]: false,
       },
       hydrated: true,
@@ -171,6 +174,7 @@ describe('Plugin gating across Sidecar, SessionToolsMenu, and ModelGatewaySettin
 
     expect(screen.getByRole('link', { name: '会话' })).toBeInTheDocument()
     expect(screen.getByRole('link', { name: '待办' })).toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: '识海' })).toBeNull()
     expect(screen.queryByRole('link', { name: '群聊' })).toBeNull()
     expect(screen.queryByRole('link', { name: '矩阵' })).toBeNull()
     expect(screen.queryByRole('link', { name: '统计' })).toBeNull()
@@ -242,5 +246,18 @@ describe('Plugin gating across Sidecar, SessionToolsMenu, and ModelGatewaySettin
     await loader.syncLoadedPlugins([{ ...threePlugin, enabled: false }])
     expect(artifactViewerRegistry.isSupportedExtension('demo.glb')).toBe(false)
     expect(artifactViewerRegistry.findViewer(modelArtifact)).toBeNull()
+  })
+
+  it('defaults workspace-noosphere to enabled and workspace-noosphere-avatar to disabled', () => {
+    const store = usePluginSettingsStore.getState()
+    expect(store.isPluginEnabled(WORKSPACE_NOOSPHERE_PLUGIN_ID)).toBe(true)
+    expect(store.isPluginEnabled(WORKSPACE_NOOSPHERE_AVATAR_PLUGIN_ID)).toBe(false)
+
+    vi.spyOn(api, 'updatePluginSettings').mockResolvedValue({
+      enabled: { [WORKSPACE_NOOSPHERE_AVATAR_PLUGIN_ID]: true },
+      configs: {},
+    })
+    store.togglePlugin(WORKSPACE_NOOSPHERE_AVATAR_PLUGIN_ID)
+    expect(usePluginSettingsStore.getState().isPluginEnabled(WORKSPACE_NOOSPHERE_AVATAR_PLUGIN_ID)).toBe(true)
   })
 })

@@ -17,6 +17,7 @@ import type {
   OutboxStatus,
   Project,
   Session,
+  SessionReadMarker,
   Task,
 } from '../domain/types'
 
@@ -34,6 +35,8 @@ export interface AstrorderStore {
   tasks: Record<string, Task>
   approvals: Record<string, Approval>
   notifications: Record<string, EventNotification>
+  sessionReadMarkers: Record<string, SessionReadMarker>
+  hasServerReadMarkers: boolean
   botGroups: Record<string, BotGroup>
   botGroupRevision: number
   botGroupEventRevisions: Record<string, number>
@@ -51,6 +54,7 @@ export interface AstrorderStore {
   mergeCommands: (items: Command[]) => void
   mergeTasks: (items: Task[]) => void
   addNotification: (notification: EventNotification) => boolean
+  mergeSessionReadMarkers: (markers: Record<string, SessionReadMarker | string>) => void
   hydrateBotGroups: (items: BotGroup[], revisionAtRequest: number) => void
   addOutbox: (command: Command, status?: OutboxStatus) => void
   updateOutboxAttachments: (
@@ -84,7 +88,7 @@ markOutboxError: (
 
 const emptyDraft = (): DraftState => ({ text: '', attachments: [], sessionRefs: [] })
 const MAX_SEEN_EVENT_IDS = 1024
-const MAX_CACHED_MESSAGE_SESSIONS = 12
+const MAX_CACHED_MESSAGE_SESSIONS = 24
 const MAX_CACHED_TOTAL_MESSAGES = 2_400
 const MAX_CACHED_TOTAL_CHARS = 3_500_000
 const MAX_CACHED_TASKS = 800
@@ -492,6 +496,46 @@ function normalizeApproval(event: EventEnvelope): Approval | null {
   }
 }
 
+function normalizeReadMarker(value: unknown): SessionReadMarker | null {
+  if (typeof value === 'string') {
+    const noticeKey = value.trim()
+    return noticeKey ? { notice_key: noticeKey } : null
+  }
+  if (!value || typeof value !== 'object') return null
+  const record = value as Record<string, unknown>
+  const noticeKey = typeof record.notice_key === 'string' ? record.notice_key.trim() : ''
+  if (!noticeKey) return null
+  const rawCursor = typeof record.cursor === 'number' && Number.isFinite(record.cursor) && record.cursor > 0
+    ? Math.floor(record.cursor)
+    : 0
+  return rawCursor > 0 ? { notice_key: noticeKey, cursor: rawCursor } : { notice_key: noticeKey }
+}
+
+function mergeReadMarkerMaps(
+  current: Record<string, SessionReadMarker>,
+  incoming: Record<string, unknown> | undefined | null,
+): Record<string, SessionReadMarker> {
+  if (!incoming || typeof incoming !== 'object') return current
+  let next: Record<string, SessionReadMarker> | null = null
+  for (const [rawKey, rawVal] of Object.entries(incoming)) {
+    const key = rawKey.trim()
+    if (!key) continue
+    const marker = normalizeReadMarker(rawVal)
+    if (!marker) continue
+    const existing = (next || current)[key]
+    if (existing) {
+      const existingCursor = existing.cursor || 0
+      const incomingCursor = marker.cursor || 0
+      if (existingCursor > 0 && incomingCursor > 0 && incomingCursor < existingCursor) continue
+      if (existingCursor > 0 && incomingCursor === 0) continue
+      if (existingCursor === incomingCursor && existing.notice_key === marker.notice_key) continue
+    }
+    if (!next) next = { ...current }
+    next[key] = marker
+  }
+  return next || current
+}
+
 function reduceSingleEvent(state: AstrorderStore, event: EventEnvelope): {
   next: AstrorderStore
   changed: boolean
@@ -509,6 +553,21 @@ function reduceSingleEvent(state: AstrorderStore, event: EventEnvelope): {
 
   if (event.type === 'resync_required') {
     return { next: { ...state, ...base, resyncRequired: true }, changed: true, shouldPruneMessages: false }
+  }
+
+  if (event.type === 'session.read_markers') {
+    const incoming = event.data?.markers as Record<string, unknown> | undefined
+    const sessionReadMarkers = mergeReadMarkerMaps(state.sessionReadMarkers, incoming)
+    return {
+      next: {
+        ...state,
+        ...base,
+        sessionReadMarkers,
+        hasServerReadMarkers: true,
+      },
+      changed: true,
+      shouldPruneMessages: false,
+    }
   }
 
   if (event.type === 'bot_group.upsert') {
@@ -754,6 +813,8 @@ export const useAstrorderStore = create<AstrorderStore>((set) => ({
   tasks: {},
   approvals: {},
   notifications: {},
+  sessionReadMarkers: {},
+  hasServerReadMarkers: false,
   botGroups: {},
   botGroupRevision: 0,
   botGroupEventRevisions: {},
@@ -795,6 +856,10 @@ export const useAstrorderStore = create<AstrorderStore>((set) => ({
           ),
           ...state.notifications,
         },
+        sessionReadMarkers: payload.session_read_markers !== undefined
+          ? mergeReadMarkerMaps(payload.cursor >= state.cursor ? {} : state.sessionReadMarkers, payload.session_read_markers)
+          : state.sessionReadMarkers,
+        hasServerReadMarkers: state.hasServerReadMarkers || payload.session_read_markers !== undefined,
         commands: payload.cursor >= state.cursor && payload.commands ? {
           ...Object.fromEntries(Object.entries(state.commands).filter(([, command]) => command.action !== 'enqueue' || !['queued', 'received', 'accepted', 'running', 'unknown', 'failed'].includes(command.state))),
           ...Object.fromEntries(payload.commands.map(command => [commandKey(command), command])),
@@ -887,7 +952,27 @@ export const useAstrorderStore = create<AstrorderStore>((set) => ({
   }),
 
   addNotification: (notification) => {
-    if (notification.silent_in_app) return false
+    if (notification.silent_in_app) {
+      if (notification.kind === 'task_completed' && notification.agent_id && notification.session_id) {
+        set((state) => {
+          let changed = false
+          const next: Record<string, EventNotification> = {}
+          for (const [k, item] of Object.entries(state.notifications)) {
+            if (
+              item.kind === 'approval_pending' &&
+              item.agent_id === notification.agent_id &&
+              item.session_id === notification.session_id
+            ) {
+              changed = true
+              continue
+            }
+            next[k] = item
+          }
+          return changed ? { notifications: next } : state
+        })
+      }
+      return false
+    }
     let added = false
     set((state) => {
       if (state.notifications[notification.key]) return state
@@ -896,6 +981,18 @@ export const useAstrorderStore = create<AstrorderStore>((set) => ({
     })
     return added
   },
+
+  mergeSessionReadMarkers: (markers) =>
+    set((state) => {
+      const next = mergeReadMarkerMaps(state.sessionReadMarkers, markers)
+      if (next === state.sessionReadMarkers && state.hasServerReadMarkers) {
+        return state
+      }
+      return {
+        sessionReadMarkers: next,
+        hasServerReadMarkers: true,
+      }
+    }),
 
   addOutbox: (command, status = command.state) =>
     set((state) => ({
@@ -1080,6 +1177,8 @@ export const useAstrorderStore = create<AstrorderStore>((set) => ({
       tasks: {},
       approvals: {},
       notifications: {},
+      sessionReadMarkers: {},
+      hasServerReadMarkers: false,
       botGroups: {},
       botGroupRevision: 0,
       botGroupEventRevisions: {},

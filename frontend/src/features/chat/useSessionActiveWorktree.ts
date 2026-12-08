@@ -102,7 +102,12 @@ function worktreeSearchNeedles(normPath: string): string[] {
   return needles
 }
 
+const messageSearchTextCache = new WeakMap<Message, string>()
+const messageShadowCandidatesCache = new WeakMap<Message, string[]>()
+
 function extractMessageSearchText(msg: Message): string {
+  const cached = messageSearchTextCache.get(msg)
+  if (cached !== undefined) return cached
   const parts: string[] = []
   if (msg.text) parts.push(msg.text)
   if (msg.tool) {
@@ -113,7 +118,24 @@ function extractMessageSearchText(msg: Message): string {
     }
   }
   // Collapse JSON-escaped backslashes (`\\` -> `/`) so Windows paths inside tool JSON still match
-  return parts.join('\n').replace(/\\+/g, '/')
+  const text = parts.join('\n').replace(/\\+/g, '/')
+  messageSearchTextCache.set(msg, text)
+  return text
+}
+
+function extractMessageRawShadowCandidates(msg: Message): string[] {
+  const cached = messageShadowCandidatesCache.get(msg)
+  if (cached !== undefined) return cached
+  const haystack = extractMessageSearchText(msg)
+  if (!haystack) {
+    messageShadowCandidatesCache.set(msg, [])
+    return []
+  }
+  const found: string[] = []
+  const seen = new Set<string>()
+  extractCandidateShadowCheckoutPathsFromText(haystack, null, found, seen)
+  messageShadowCandidatesCache.set(msg, found)
+  return found
 }
 
 function shouldIgnoreTempLeaf(leaf: string, followedBySlash: boolean): boolean {
@@ -183,9 +205,14 @@ export function extractCandidateShadowCheckoutPaths(
 
   const start = Math.max(0, messages.length - MAX_SCANNED_MESSAGES)
   for (let i = messages.length - 1; i >= start && candidates.length < MAX_SHADOW_CANDIDATES; i -= 1) {
-    const haystack = extractMessageSearchText(messages[i])
-    if (!haystack) continue
-    extractCandidateShadowCheckoutPathsFromText(haystack, currentWorkspace, candidates, seen)
+    const rawCandidates = extractMessageRawShadowCandidates(messages[i])
+    for (const rawPath of rawCandidates) {
+      const norm = normalizeFsPath(rawPath)
+      if (!norm || sameWorktreePath(norm, currentWorkspace) || seen.has(norm)) continue
+      seen.add(norm)
+      candidates.push(rawPath)
+      if (candidates.length >= MAX_SHADOW_CANDIDATES) break
+    }
   }
 
   if (extraResolvedPaths?.length && candidates.length < MAX_SHADOW_CANDIDATES) {
@@ -673,10 +700,16 @@ export function useSessionActiveWorktree(params: {
     return queryEnabled ? getSessionResolvedPaths(sessionKey) : []
   }, [queryEnabled, resolvedHintsRevision, sessionKey])
 
-  const candidatePaths = useMemo(
-    () => (queryEnabled ? extractCandidateShadowCheckoutPaths(messages, session?.workspace, resolvedPathHints) : []),
-    [messages, queryEnabled, resolvedPathHints, session?.workspace],
-  )
+  const prevCandidatePathsRef = useRef<string[]>([])
+  const candidatePaths = useMemo(() => {
+    const next = queryEnabled ? extractCandidateShadowCheckoutPaths(messages, session?.workspace, resolvedPathHints) : []
+    const prev = prevCandidatePathsRef.current
+    if (prev.length === next.length && prev.every((item, idx) => item === next[idx])) {
+      return prev
+    }
+    prevCandidatePathsRef.current = next
+    return next
+  }, [messages, queryEnabled, resolvedPathHints, session?.workspace])
 
   const worktreesQuery = useGitWorktrees({
     workspace: session?.workspace,
@@ -687,7 +720,9 @@ export function useSessionActiveWorktree(params: {
     enabled: queryEnabled,
   })
 
-  // Refresh worktree list once whenever a recent message newly mentions a worktree / isolated checkout
+  // Refresh worktree list once whenever a NEW message in the SAME session mentions a worktree / isolated checkout.
+  // Seed the ref on session switch / initial history load without firing a duplicate refetch right after mount.
+  const lastWorktreeMentionSessionRef = useRef<string>('')
   const lastWorktreeMentionIdRef = useRef<string>('')
   const latestWorktreeMentionId = useMemo(() => {
     if (!queryEnabled || !messages.length) return ''
@@ -695,20 +730,30 @@ export function useSessionActiveWorktree(params: {
     const mentionRe = /worktree|工作树|隔离副本|隔离分支|git\s+clone/i
     for (let i = messages.length - 1; i >= start; i -= 1) {
       const m = messages[i]
-      if (mentionRe.test(m.text || '')) return m.id
-      if (m.tool && mentionRe.test(JSON.stringify(m.tool))) return m.id
+      if (mentionRe.test(extractMessageSearchText(m))) return m.id
     }
     return ''
   }, [messages, queryEnabled])
 
   useEffect(() => {
-    if (!queryEnabled || !latestWorktreeMentionId) return
+    if (!queryEnabled) return
+    if (lastWorktreeMentionSessionRef.current !== sessionKey) {
+      lastWorktreeMentionSessionRef.current = sessionKey
+      lastWorktreeMentionIdRef.current = latestWorktreeMentionId
+      return
+    }
+    if (!latestWorktreeMentionId) return
+    if (!lastWorktreeMentionIdRef.current) {
+      // Initial history hydration for this session: worktreesQuery is already fetching/fresh.
+      lastWorktreeMentionIdRef.current = latestWorktreeMentionId
+      return
+    }
     if (lastWorktreeMentionIdRef.current === latestWorktreeMentionId) return
     lastWorktreeMentionIdRef.current = latestWorktreeMentionId
     if (worktreesQuery.isSuccess) {
       void worktreesQuery.refetch()
     }
-  }, [latestWorktreeMentionId, queryEnabled, worktreesQuery])
+  }, [latestWorktreeMentionId, queryEnabled, sessionKey, worktreesQuery])
 
   const linkedWorktrees = useMemo(() => {
     const all = worktreesQuery.data?.worktrees || []

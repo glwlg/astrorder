@@ -49,6 +49,10 @@ export { MarkdownContent }
 import { MessageBody } from '@astrorder/workspace-bridge'
 export { MessageBody }
 `,
+  'components/SkeuoIcon': `
+import { SkeuoIcon, skeuoIconSrc } from '@astrorder/workspace-bridge'
+export { SkeuoIcon, skeuoIconSrc }
+`,
   'components/animations/ShinyText': `
 import { ShinyText } from '@astrorder/workspace-bridge'
 export { ShinyText }
@@ -69,6 +73,7 @@ export const {
   HardDrivesIcon,
   IdentificationCardIcon,
   MicrophoneIcon,
+  NoosphereIcon,
   NotebookIcon,
   SquaresFourIcon,
   UsersThreeIcon,
@@ -170,6 +175,8 @@ export const {
   broadcastMeetingSettingsSync,
   broadcastAiProvidersSync,
   DEFAULT_MEETING_SETTINGS,
+  isLocalHostClientForAudio,
+  canUseHostSystemAudio,
   todayDateString,
   parseParticipants,
   segmentsToTranscript,
@@ -205,6 +212,9 @@ export { ExportMenu }
 `,
   'features/plugins/pluginSettingsStore': `
 import { usePluginSettingsStore } from '@astrorder/workspace-bridge'
+export const SIDEBAR_INTEGRATIONS_PLUGIN_ID = 'sidebar-integrations'
+export const WORKSPACE_NOOSPHERE_PLUGIN_ID = 'workspace-noosphere'
+export const WORKSPACE_NOOSPHERE_AVATAR_PLUGIN_ID = 'workspace-noosphere-avatar'
 export { usePluginSettingsStore }
 `,
   'features/sidecar/sidecarStore': `

@@ -1,5 +1,5 @@
 import { lazy, Suspense, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type TouchEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { Button, Group, Menu, Modal, TextInput, useComputedColorScheme, useMantineColorScheme } from '@mantine/core'
+import { Button, Group, Menu, Modal, Text, TextInput, useComputedColorScheme, useMantineColorScheme } from '@mantine/core'
 import { MobileTaskNotices } from './MobileTaskNotices'
 import { notifications } from '@mantine/notifications'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
@@ -26,6 +26,7 @@ import {
   InfoIcon,
   MicrophoneIcon,
   MoonIcon,
+  NoosphereIcon,
   NotebookIcon,
   PlayActionIcon,
   PlugConnectedIcon,
@@ -140,6 +141,8 @@ import {
   WORKSPACE_GROUPS_PLUGIN_ID,
   WORKSPACE_LEARNING_RADAR_PLUGIN_ID,
   WORKSPACE_MEETINGS_PLUGIN_ID,
+  WORKSPACE_NOOSPHERE_AVATAR_PLUGIN_ID,
+  WORKSPACE_NOOSPHERE_PLUGIN_ID,
 } from '../plugins/builtinPlugins'
 import { usePluginSettingsStore } from '../plugins/pluginSettingsStore'
 import { registerBuiltinWorkspacePages } from '../extensions/builtinWorkspacePages'
@@ -201,6 +204,12 @@ const MobileSettingsWorkbench = lazy(() =>
 )
 const MobileIntegrationPage = lazy(() =>
   import('../integrations/IntegrationPage').then((mod) => ({ default: mod.IntegrationPage })),
+)
+const MobileNoospherePage = lazy(() =>
+  import('./noosphere/MobileNoospherePage').then((mod) => ({ default: mod.MobileNoospherePage })),
+)
+const MobileNoosphereUnifiedHome = lazy(() =>
+  import('../chat/NoosphereUnifiedHome').then((mod) => ({ default: mod.NoosphereUnifiedHome })),
 )
 
 function safeDecodeURIComponent(value: string): string {
@@ -298,6 +307,27 @@ export function MobileWorkspace() {
   const agents = useAstrorderStore(state => state.agents)
   const connection = useAstrorderStore(state => state.connection)
   const openState = useQuery({ queryKey: ['astrorder', 'open-sessions'], queryFn: api.getOpenSessions, staleTime: 10000, retry: false })
+  const noospherePluginEnabled = usePluginSettingsStore((s) => s.isPluginEnabled(WORKSPACE_NOOSPHERE_PLUGIN_ID))
+  const noosphereAvatarPluginEnabled = usePluginSettingsStore(
+    (s) =>
+      s.isPluginEnabled(WORKSPACE_NOOSPHERE_PLUGIN_ID) &&
+      s.isPluginEnabled(WORKSPACE_NOOSPHERE_AVATAR_PLUGIN_ID),
+  )
+  const conciergeQuery = useQuery({
+    queryKey: ['astrorder', 'concierge', 'state'],
+    queryFn: async () => {
+      try {
+        return await api.getConciergeState()
+      } catch {
+        return null
+      }
+    },
+    enabled: noosphereAvatarPluginEnabled,
+    staleTime: 15_000,
+    refetchOnWindowFocus: false,
+    retry: false,
+  })
+  const noosphereBound = noosphereAvatarPluginEnabled && Boolean(conciergeQuery.data?.bound_mode)
   const navigableSessions = useMemo(() => {
     const openKeys = new Set(openState.data?.items.map(s => scopeKey(s.agent_id, s.id)))
     const liveKeys = new Set((openState.data?.live || []).map(s => scopeKey(s.agent_id, s.id)))
@@ -343,6 +373,10 @@ export function MobileWorkspace() {
   const isMeetingsRoute = normalizedPath === '/meetings' || normalizedPath.startsWith('/meetings/')
   const isDigestRoute = normalizedPath === '/digest' || normalizedPath.startsWith('/digest/')
   const isInboxRoute = normalizedPath === '/inbox' || normalizedPath.startsWith('/inbox/')
+  const isNoosphereChatRoute = normalizedPath === '/noosphere/chat'
+  const isNoosphereRoute =
+    normalizedPath === '/noosphere' ||
+    (normalizedPath.startsWith('/noosphere/') && !isNoosphereChatRoute)
   const isBotsRoute = normalizedPath === '/bots' || normalizedPath.startsWith('/bots/')
   const isAnalyticsRoute = normalizedPath === '/analytics' || normalizedPath.startsWith('/analytics/')
   const isBackupsRoute = normalizedPath === '/backups' || normalizedPath.startsWith('/backups/')
@@ -357,6 +391,8 @@ export function MobileWorkspace() {
     isMeetingsRoute ||
     isDigestRoute ||
     isInboxRoute ||
+    isNoosphereRoute ||
+    isNoosphereChatRoute ||
     isBotsRoute ||
     isAnalyticsRoute ||
     isBackupsRoute ||
@@ -402,6 +438,7 @@ export function MobileWorkspace() {
       enabledPlugins,
     })
   }, [enabledPlugins, extensionRegistryVersion, isOfficeProfile])
+  const noospherePage = activeExtensionPages.find((page) => page.id === 'noosphere')
   const groupsPage = activeExtensionPages.find((page) => page.id === 'groups')
   const learningPage = activeExtensionPages.find((page) => page.id === 'learning')
   const analyticsPage = activeExtensionPages.find((page) => page.id === 'analytics')
@@ -450,7 +487,9 @@ export function MobileWorkspace() {
   )
   const standardWorkspaceRouteMeta = isGroupRoute
     ? { pluginId: WORKSPACE_GROUPS_PLUGIN_ID, page: groupsPage, hideInOfficeMode: true, label: '群聊', mode: 'groups' as const }
-    : isLearningRoute
+    : isNoosphereRoute && !noosphereAvatarPluginEnabled
+      ? { pluginId: WORKSPACE_NOOSPHERE_PLUGIN_ID, page: noospherePage, hideInOfficeMode: false, label: '识海', mode: 'noosphere' as const }
+      : isLearningRoute
       ? { pluginId: WORKSPACE_LEARNING_RADAR_PLUGIN_ID, page: learningPage, hideInOfficeMode: true, label: '成长雷达', mode: 'learning' as const }
       : isAnalyticsRoute
         ? { pluginId: WORKSPACE_ANALYTICS_GATEWAY_PLUGIN_ID, page: analyticsPage, hideInOfficeMode: true, label: '用量统计', mode: 'analytics' as const }
@@ -486,7 +525,7 @@ export function MobileWorkspace() {
       (isWorkspaceRouteEligibleEsm && !isWorkspaceRouteSettled)),
   )
   const STANDARD_MOBILE_PAGE_IDS = useMemo(
-    () => new Set(['groups', 'learning', 'analytics', 'backups', 'meetings', 'digest', 'monitor', 'agentAccounts']),
+    () => new Set(['noosphere', 'groups', 'learning', 'analytics', 'backups', 'meetings', 'digest', 'monitor', 'agentAccounts']),
     [],
   )
   const dynamicMobilePages = useMemo(
@@ -515,14 +554,25 @@ export function MobileWorkspace() {
   const effectiveMeetingsRoute = isMeetingsRoute && meetingsPluginEnabled
   const effectiveDigestRoute = isDigestRoute && digestPluginEnabled
   const effectiveInboxRoute = isInboxRoute
+  const effectiveNoosphereVoiceRoute = isNoosphereRoute && noosphereAvatarPluginEnabled
+  const effectiveNoospherePageRoute = isNoosphereRoute && !noosphereAvatarPluginEnabled && noospherePluginEnabled && Boolean(noospherePage)
+  const effectiveNoosphereRoute = effectiveNoosphereVoiceRoute || effectiveNoospherePageRoute
+  const effectiveNoosphereChatRoute = isNoosphereChatRoute && noosphereBound
   const effectivePluginsRoute = isPluginsRoute
   const effectiveSettingsRoute = isSettingsRoute
   const effectiveIntegrationRoute = isIntegrationRoute && showIntegrationsEntry
   const effectiveExtPageRoute = isExtPageRoute && Boolean(effectiveExtPage)
   const effectiveHomeRoute = isHomeRoute && isOfficeProfile
+  const isNoosphereUnifiedView = Boolean(
+    noosphereBound &&
+    conciergeQuery.data &&
+    (effectiveNoosphereChatRoute || (!isNonChatRoute && !selected && !isOfficeProfile)),
+  )
   const isOfficeHomeView = isOfficeProfile && (effectiveHomeRoute || (!isNonChatRoute && !selected))
   const isModuleRoute =
     effectiveInboxRoute ||
+    effectiveNoosphereRoute ||
+    effectiveNoosphereChatRoute ||
     effectiveMeetingsRoute ||
     effectiveDigestRoute ||
     effectiveBotsRoute ||
@@ -544,19 +594,23 @@ export function MobileWorkspace() {
     (isDigestRoute && !effectiveDigestRoute && !isWorkspacePagePending) ||
     (isIntegrationRoute && !effectiveIntegrationRoute) ||
     (isExtPageRoute && !effectiveExtPageRoute && !isExtPagePending) ||
-    (isHomeRoute && !effectiveHomeRoute)
-  const activeOfficePage: 'home' | 'chat' | 'inbox' | 'meetings' | 'digest' | null =
+    (isHomeRoute && !effectiveHomeRoute) ||
+    (isNoosphereRoute && !effectiveNoosphereRoute && !isWorkspacePagePending) ||
+    (isNoosphereChatRoute && !(noosphereAvatarPluginEnabled && conciergeQuery.isPending) && !noosphereBound)
+  const activeOfficePage: 'home' | 'chat' | 'noosphere' | 'inbox' | 'meetings' | 'digest' | null =
     isOfficeHomeView
       ? 'home'
-      : effectiveInboxRoute
-        ? 'inbox'
-        : effectiveMeetingsRoute
-          ? 'meetings'
-          : effectiveDigestRoute
-            ? 'digest'
-            : (!isNonChatRoute && selected)
-              ? 'chat'
-              : null
+      : effectiveNoosphereRoute
+        ? 'noosphere'
+        : effectiveInboxRoute
+          ? 'inbox'
+          : effectiveMeetingsRoute
+            ? 'meetings'
+            : effectiveDigestRoute
+              ? 'digest'
+              : (!isNonChatRoute && selected)
+                ? 'chat'
+                : null
   const { isUnread, markRead } = useSessionUnread(selected ? scopeKey(selected.agent_id, selected.id) : undefined)
   const { totalCount: inboxTotalCount, urgentCount: inboxUrgentCount } = useActionInbox(selected ? scopeKey(selected.agent_id, selected.id) : undefined)
   const [sheet, setSheet] = useState<'sessions' | 'apps' | 'inbox' | 'checkpoints' | 'status' | 'goal' | 'tasks' | 'task' | 'swarm' | 'schedules' | 'models' | 'connections' | 'accounts' | 'gateway' | 'blackboard' | 'browser' | 'kernels' | null>(() =>
@@ -700,12 +754,22 @@ export function MobileWorkspace() {
     const next = remembered || sessions[0]
     if (next) {
       navigate(mobileUrl(`/mobile/chat/${encodeURIComponent(next.id)}?agent_id=${encodeURIComponent(next.agent_id)}`), { replace: true })
+    } else if (noosphereBound) {
+      navigate(mobileUrl('/mobile/noosphere/chat'), { replace: true })
     } else if (isOfficeMode) {
       navigate(mobileUrl('/mobile/home'), { replace: true })
     } else {
       navigate(mobileUrl('/mobile'), { replace: true })
     }
-  }, [isOfficeMode, mobileUrl, navigate, sessions])
+  }, [isOfficeMode, mobileUrl, navigate, noosphereBound, sessions])
+  const exitNoosphereVoice = useCallback(() => {
+    setSheet(null)
+    if (noosphereBound) {
+      navigate(mobileUrl('/mobile/noosphere/chat'), { replace: true })
+      return
+    }
+    returnToChat()
+  }, [mobileUrl, navigate, noosphereBound, returnToChat])
   const openChatFromOfficeNav = () => {
     setSheet(null)
     if (!isNonChatRoute && selected) return
@@ -727,14 +791,19 @@ export function MobileWorkspace() {
       if (disconnectedRoute) navigate(mobileUrl('/mobile/home'), { replace: true })
       return
     }
+    if (noosphereAvatarPluginEnabled && conciergeQuery.isPending) return
+    if (noosphereBound) {
+      if (disconnectedRoute) navigate(mobileUrl('/mobile'), { replace: true })
+      return
+    }
     const next = sessions[0]
     if (next) navigate(mobileUrl(`/mobile/chat/${encodeURIComponent(next.id)}?agent_id=${encodeURIComponent(next.agent_id)}`), { replace: true })
     else if (disconnectedRoute) navigate(mobileUrl('/mobile'), { replace: true })
-  }, [isBlockedRoute, isOfficeMode, isNonChatRoute, routeId, disconnectedRoute, sessions, navigate, mobileUrl])
+  }, [isBlockedRoute, isOfficeMode, isNonChatRoute, routeId, disconnectedRoute, sessions, navigate, mobileUrl, noosphereAvatarPluginEnabled, conciergeQuery.isPending, noosphereBound])
   const resources = useSessionResources(selected, true)
   const sessionModel = useSessionModel(selected)
   const userIdle = useUserIdle()
-  const sessionUsage = useQuery({ queryKey: ['astrorder', 'session_usage', selected?.id, selected?.agent_id], queryFn: () => api.getSessionUsage(selected!.id, selected!.agent_id), enabled: Boolean(selected) && !isOfficeMode, retry: false, staleTime: 5000, refetchIntervalInBackground: false, refetchInterval: !userIdle && selected?.status === 'running' ? 3000 : false })
+  const sessionUsage = useQuery({ queryKey: ['astrorder', 'session_usage', selected?.id, selected?.agent_id], queryFn: () => api.getSessionUsage(selected!.id, selected!.agent_id), enabled: Boolean(selected) && !isOfficeMode, retry: false, staleTime: 10_000, refetchIntervalInBackground: false, refetchInterval: !userIdle && selected?.status === 'running' ? 8_000 : false })
   const readOnly = selected?.control_state === 'readonly' || sessionModel.data?.read_only === true
   const selectedAgent = selected ? agents[selected.agent_id] : undefined
   const isAntigravity = selectedAgent?.kind === 'antigravity' || selectedAgent?.kind === 'antigravity-ssh'
@@ -924,6 +993,9 @@ export function MobileWorkspace() {
   const [createOpened, setCreateOpened] = useState(false)
   const [addProjectOpened, setAddProjectOpened] = useState(false)
   const [createProject, setCreateProject] = useState<ProjectGroup | null>(null)
+  const [renameProjectTarget, setRenameProjectTarget] = useState<ProjectGroup | null>(null)
+  const [renameProjectName, setRenameProjectName] = useState('')
+  const [renameProjectLoading, setRenameProjectLoading] = useState(false)
   const [confirmation, setConfirmation] = useState<MobileConfirmation | null>(null)
   const [confirmationLoading, setConfirmationLoading] = useState(false)
   const [search, setSearch] = useState('')
@@ -1457,6 +1529,76 @@ export function MobileWorkspace() {
     setTaskSelection({ id: item.id, agent_id: item.agent_id, session_id: item.session_id })
     setSheet('task')
   }
+  const openRenameProject = (project: ProjectGroup) => {
+    setRenameProjectTarget(project)
+    setRenameProjectName(project.label || '')
+  }
+
+  const handleRenameProject = async () => {
+    if (!renameProjectTarget || !renameProjectName.trim() || renameProjectLoading) return
+    const trimmed = renameProjectName.trim()
+    setRenameProjectLoading(true)
+    try {
+      const target = renameProjectTarget
+      let projectId: string | undefined
+      let sourceId: string | undefined
+      if (target.key.startsWith('project:')) {
+        const parts = target.key.replace('project:', '').split('\u0000', 2)
+        sourceId = parts[0]
+        projectId = parts[1]
+      }
+      const sampleSession = target.sessions[0]
+      const ownerAgent = target.agentId ? agents[target.agentId] : undefined
+      const connectionId = sampleSession?.connection_id || ownerAgent?.connection_id || undefined
+      const res = await api.renameProject({
+        project_key: target.key,
+        project_id: projectId,
+        source_id: sourceId || sampleSession?.source_id || ownerAgent?.source_id || undefined,
+        connection_id: connectionId,
+        agent_id: target.agentId || sampleSession?.agent_id || undefined,
+        workspace: target.workspace || undefined,
+        name: trimmed,
+      })
+
+      const updatedProjects = res.projects && res.projects.length > 0 ? res.projects : (res.project ? [res.project] : [])
+      useAstrorderStore.setState((state) => {
+        const nextProjects = { ...state.projects }
+        for (const p of updatedProjects) {
+          if (p?.id) nextProjects[p.id] = p
+        }
+        const nextSessions = { ...state.sessions }
+        for (const s of target.sessions) {
+          const sKey = scopeKey(s.agent_id, s.id)
+          if (nextSessions[sKey]) {
+            nextSessions[sKey] = { ...nextSessions[sKey], project_name: trimmed }
+          }
+        }
+        return { projects: nextProjects, sessions: nextSessions }
+      })
+
+      const newKey = res.project?.id
+      if (newKey && newKey !== target.key) {
+        const hasOldPin = pinnedProjects.includes(target.key)
+        const hasOldOrder = order.includes(target.key)
+        const oldAppearance = appearance[target.key]
+        if (hasOldPin || hasOldOrder || oldAppearance) {
+          void updatePreferences((value) => ({
+            ...(hasOldPin ? { pinned_projects: value.pinned_projects.map((k) => (k === target.key ? newKey : k)) } : {}),
+            ...(hasOldOrder ? { project_order: value.project_order.map((k) => (k === target.key ? newKey : k)) } : {}),
+            ...(oldAppearance ? { appearance: { [target.key]: null, [newKey]: oldAppearance } } : {}),
+          }))
+        }
+      }
+
+      setRenameProjectTarget(null)
+      notify(`项目已重命名为“${trimmed}”`, 'teal')
+    } catch (e) {
+      notify(e instanceof Error ? e.message : '重命名项目失败', 'red')
+    } finally {
+      setRenameProjectLoading(false)
+    }
+  }
+
   const requestDeleteProject = (project: ProjectGroup, event?: { clientX: number; clientY: number }) => {
     setConfirmation({ kind: 'delete-project', project, coords: confirmationCoordinatesFromEvent(event) })
   }
@@ -1591,7 +1733,7 @@ export function MobileWorkspace() {
   }
   const handleWorkspaceTouchStart = (event: TouchEvent<HTMLDivElement>) => {
     const point = event.touches[0]
-    if (!point || sheet || workbenchOpened || effectiveLearningRoute) return
+    if (!point || sheet || workbenchOpened || effectiveLearningRoute || effectiveNoosphereRoute) return
     if (!startsAtSessionDrawerEdge(point.clientX)) { edgeTouch.current = null; return }
     edgeTouch.current = { x: point.clientX, y: point.clientY }
   }
@@ -1697,8 +1839,14 @@ export function MobileWorkspace() {
     ? { title: selectedGroup ? selectedGroup.name : '群聊', ariaLabel: selectedGroup ? `当前群聊 ${selectedGroup.name}，打开群聊列表` : '群聊列表', drawerTab: 'groups' as const }
     : isOfficeHomeView
       ? { title: '办公首页', ariaLabel: '办公首页，打开会话列表', drawerTab: 'sessions' as const }
-      : effectiveInboxRoute
-        ? { title: '待办', ariaLabel: '待办中心，打开会话列表', drawerTab: 'sessions' as const }
+      : isNoosphereUnifiedView
+        ? { title: conciergeQuery.data?.settings?.bound_project_name?.trim() || '识海', ariaLabel: '识海对话，打开会话列表', drawerTab: 'sessions' as const }
+      : effectiveNoosphereVoiceRoute
+        ? { title: '识海 · 化身', ariaLabel: '识海化身，打开会话列表', drawerTab: 'sessions' as const }
+        : effectiveNoospherePageRoute
+          ? { title: '识海', ariaLabel: '识海，打开会话列表', drawerTab: 'sessions' as const }
+        : effectiveInboxRoute
+          ? { title: '待办', ariaLabel: '待办中心，打开会话列表', drawerTab: 'sessions' as const }
         : effectiveMeetingsRoute
           ? { title: '会议', ariaLabel: '会议记录，打开会话列表', drawerTab: 'sessions' as const }
           : effectiveDigestRoute
@@ -1775,7 +1923,13 @@ export function MobileWorkspace() {
     ...(isOfficeProfile
       ? [{ id: 'home', label: '办公首页', icon: <HomeWorkspaceIcon size={22} />, active: isOfficeHomeView, onSelect: () => openModuleRoute('/mobile/home') }]
       : []),
-    { id: 'chat', label: '对话', icon: <ChatCircleDotsIcon size={22} />, active: !isNonChatRoute && !isOfficeHomeView, onSelect: returnToChat },
+    { id: 'chat', label: '对话', icon: <ChatCircleDotsIcon size={22} />, active: !isNonChatRoute && !isOfficeHomeView && !isNoosphereUnifiedView, onSelect: returnToChat },
+    ...(noosphereBound
+      ? [{ id: 'noosphere-chat', label: '识海对话', icon: <NoosphereIcon size={22} />, active: isNoosphereUnifiedView, onSelect: () => openModuleRoute('/mobile/noosphere/chat') }]
+      : []),
+    ...(noospherePluginEnabled && (noosphereAvatarPluginEnabled || Boolean(noospherePage))
+      ? [{ id: 'noosphere', label: noosphereAvatarPluginEnabled ? '识海 · 化身' : '识海', icon: <NoosphereIcon size={22} />, active: effectiveNoosphereRoute, onSelect: () => openModuleRoute('/mobile/noosphere') }]
+      : []),
     { id: 'inbox', label: '待办', icon: <TrayIcon size={22} />, active: effectiveInboxRoute, badge: inboxTotalCount, urgent: inboxUrgentCount > 0, onSelect: () => openModuleRoute('/mobile/inbox') },
     ...(meetingsPluginEnabled
       ? [{ id: 'meetings', label: '会议', icon: <MicrophoneIcon size={22} />, active: effectiveMeetingsRoute, onSelect: () => openModuleRoute('/mobile/meetings') }]
@@ -1826,11 +1980,16 @@ export function MobileWorkspace() {
     {addProjectOpened && <AddProjectModal opened={addProjectOpened} onClose={() => setAddProjectOpened(false)} agents={agents} />}
     {createOpened && <NewSessionDialog agents={agents} project={createProject} initialAgentId={agentFilter !== 'all' ? agentFilter : undefined} onClose={() => setCreateOpened(false)} onCreated={session => { setSearch(''); select(session) }} />}
     {showGroupsEntry && createGroupOpened && <CreateBotGroupDialog agents={agents} opened={createGroupOpened} onClose={() => setCreateGroupOpened(false)} onCreated={created => { upsertGroupInCache(created); setCreateGroupOpened(false); setGroupSearch(''); selectGroup(created) }} />}
-    {!effectiveLearningRoute && <header className="m-header"><div className="m-brand"><button className="m-session-nav" aria-label={effectiveGroupRoute ? '打开群聊列表' : '打开会话列表'} onClick={() => openDrawer()}>{effectiveGroupRoute ? <UsersThreeIcon size={22} /> : <ChatCircleDotsIcon size={22} />}</button>{pageHeaderMeta ? <button type="button" className="m-brand-home-btn is-project" onClick={() => openDrawer(pageHeaderMeta.drawerTab)} aria-label={pageHeaderMeta.ariaLabel} title={pageHeaderMeta.title}><strong>{pageHeaderMeta.title}</strong></button> : <button type="button" className={`m-brand-home-btn${headerProjectName ? ' is-project' : ''}`} onClick={() => openDrawer('sessions')} aria-label={headerProjectName ? `当前项目 ${headerProjectName}，打开会话列表` : '星序导航'} title={headerProjectName || undefined}>{headerProjectName ? <strong>{headerProjectName}</strong> : <><BrandMark className="m-brand-mark" size={24} alt="" /><strong>星序</strong></>}</button>}<span className={`m-dot ${connection === 'connected' ? 'online' : ''}`} aria-label={connection === 'connected' ? '已连接' : '连接中'} /></div><div className="m-header-actions">
+    {!effectiveLearningRoute && !effectiveNoosphereVoiceRoute && <header className="m-header"><div className="m-brand"><button className="m-session-nav" aria-label={effectiveGroupRoute ? '打开群聊列表' : '打开会话列表'} onClick={() => openDrawer()}>{effectiveGroupRoute ? <UsersThreeIcon size={22} /> : <ChatCircleDotsIcon size={22} />}</button>{pageHeaderMeta ? <button type="button" className="m-brand-home-btn is-project" onClick={() => openDrawer(pageHeaderMeta.drawerTab)} aria-label={pageHeaderMeta.ariaLabel} title={pageHeaderMeta.title}><strong>{pageHeaderMeta.title}</strong></button> : <button type="button" className={`m-brand-home-btn${headerProjectName ? ' is-project' : ''}`} onClick={() => openDrawer('sessions')} aria-label={headerProjectName ? `当前项目 ${headerProjectName}，打开会话列表` : '星序导航'} title={headerProjectName || undefined}>{headerProjectName ? <strong>{headerProjectName}</strong> : <><BrandMark className="m-brand-mark" size={24} alt="" /><strong>星序</strong></>}</button>}<span className={`m-dot ${connection === 'connected' ? 'online' : ''}`} aria-label={connection === 'connected' ? '已连接' : '连接中'} /></div><div className="m-header-actions">
       {isModuleRoute && (
         <button type="button" className="m-return-chat-btn" aria-label="返回对话" onClick={returnToChat}>
           <ChatCircleDotsIcon size={18} aria-hidden="true" />
           <span>对话</span>
+        </button>
+      )}
+      {!isModuleRoute && noosphereAvatarPluginEnabled && (
+        <button type="button" className="m-apps-trigger" aria-label="识海化身" title="打开识海 · 化身" onClick={() => openModuleRoute('/mobile/noosphere')}>
+          <NoosphereIcon size={21} />
         </button>
       )}
       <button type="button" className="m-apps-trigger" aria-label="工作台导航" onClick={() => setSheet('apps')}>
@@ -1871,7 +2030,7 @@ export function MobileWorkspace() {
         </Menu.Dropdown>
       </Menu>
     </div></header>}
-    {isOfficeProfile && !effectiveLearningRoute && (
+    {isOfficeProfile && !effectiveLearningRoute && !effectiveNoosphereVoiceRoute && (
       <nav className="m-office-nav" aria-label="办公导航">
         <button
           type="button"
@@ -1891,6 +2050,17 @@ export function MobileWorkspace() {
           <ChatCircleDotsIcon size={19} aria-hidden="true" />
           <span>对话</span>
         </button>
+        {noospherePluginEnabled && (noosphereAvatarPluginEnabled || Boolean(noospherePage)) && (
+          <button
+            type="button"
+            className={`m-office-nav-btn${activeOfficePage === 'noosphere' ? ' is-active' : ''}`}
+            aria-current={activeOfficePage === 'noosphere' ? 'page' : undefined}
+            onClick={() => openModuleRoute('/mobile/noosphere')}
+          >
+            <NoosphereIcon size={19} aria-hidden="true" />
+            <span>识海</span>
+          </button>
+        )}
         <button
           type="button"
           className={`m-office-nav-btn${activeOfficePage === 'inbox' ? ' is-active' : ''}`}
@@ -1942,6 +2112,30 @@ export function MobileWorkspace() {
             onGroupUpdated={upsertGroupInCache}
           />
         </PluginErrorBoundary>
+      </main>
+    ) : effectiveNoosphereVoiceRoute ? (
+      <main className="m-main m-module-page-main" style={{ padding: 0, overflow: 'hidden' }}>
+        <MobileNoospherePage onExit={exitNoosphereVoice} />
+      </main>
+    ) : effectiveNoospherePageRoute && noospherePage ? (
+      <main className="m-main m-office-page-main">
+        <div className="m-office-page-scroll">
+          <PluginErrorBoundary pluginId={noospherePage.pluginId} pluginName={noospherePage.title}>
+            <noospherePage.component pluginId={noospherePage.pluginId} pageId={noospherePage.id} surface="mobile" />
+          </PluginErrorBoundary>
+        </div>
+      </main>
+    ) : isNoosphereUnifiedView && conciergeQuery.data ? (
+      <main className="m-main m-module-page-main" style={{ padding: 0, overflow: 'hidden' }}>
+        <MobileNoosphereUnifiedHome
+          mobile
+          sessions={sessions}
+          agents={agents}
+          concierge={conciergeQuery.data}
+          onOpenVoice={() => openModuleRoute('/mobile/noosphere')}
+          onOpenSession={(session) => select(session)}
+          onNavigatePath={(path) => openModuleRoute(path)}
+        />
       </main>
     ) : effectiveInboxRoute ? (
       <main className="m-main m-office-page-main">
@@ -2309,7 +2503,7 @@ export function MobileWorkspace() {
         <button type="button" role="tab" aria-selected={drawerTab === 'groups'} aria-current={drawerTab === 'groups' ? 'page' : undefined} onClick={() => { setDrawerTab('groups'); void botGroupsQuery.refetch() }}><UsersThreeIcon size={18} /><span>群聊</span>{botGroupList.length > 0 && <small className="m-drawer-nav-count">{botGroupList.length}</small>}</button>
       </div>}
       {sheet === 'sessions' && (!showGroupsEntry || drawerTab === 'sessions') && filtersOpen && <><div className="m-drawer-filter-row"><AgentSessionFilter agents={agents} sessions={sessions} value={agentFilter} onChange={updateAgentFilter} /></div><nav className="m-filters">{[['all','全部'],['unread','未读'],['open','开放中'],['pinned','置顶'],['recent','24小时']].map(([id,label]) => <button className={filter === id ? 'active' : ''} key={id} onClick={() => setFilter(id)}>{label}</button>)}</nav></>}
-      {sheet === 'sessions' && (!showGroupsEntry || drawerTab === 'sessions') && <><div className="m-search-wrap"><input className="m-search" aria-label="搜索会话" placeholder="搜索会话或历史消息" value={search} onChange={e => setSearch(e.target.value)} />{search && <button aria-label="清空搜索" onClick={() => setSearch('')} style={{ position: 'absolute', right: 8, padding: 6, display: 'inline-flex', alignItems: 'center', color: 'var(--m-muted)' }}><IconX size={16} /></button>}</div><MobileSessionDrawer groups={groups} pins={pins} pinnedProjects={pinnedProjects} onPinProject={project => { void updatePreferences(value => ({ pinned_projects: value.pinned_projects.includes(project.key) ? value.pinned_projects.filter(key => key !== project.key) : [project.key, ...value.pinned_projects] })) }} selectedKey={key} appearance={appearance} onSelect={select} onCreate={project => { setCreateProject(project); setCreateOpened(true) }} onDeleteProject={requestDeleteProject} onDeleteSession={requestDeleteSession} onManageProjectDatabase={!isOfficeMode && hasDatabaseTool ? (project) => { setSheet(null); setDatabaseTarget(project) } : undefined} onCopyProjectPath={(project) => { const target = project.workspace?.trim(); if (target) void copy(target) }} onPin={s => { const sessionKey = scopeKey(s.agent_id, s.id); void updatePreferences(value => ({ session_pins: { [sessionKey]: !value.session_pins[sessionKey] } })) }} agents={agents} onHandoffSession={!isOfficeMode ? setHandoffTarget : undefined} onRenameSession={openRename} onCopySessionId={!isOfficeMode ? copySessionId : undefined} onForkSession={!isOfficeMode ? handleForkChatBranch : undefined} onForkWorktreeSession={!isOfficeMode && worktreePluginEnabled ? setForkWorktreeTarget : undefined} isSearching={Boolean(search.trim())} searchHits={searchHits} searchLoading={searchLoading} onSelectSearchHit={(hit) => { navigate(mobileUrl(`/mobile/chat/${encodeURIComponent(hit.session_id)}?agent_id=${encodeURIComponent(hit.agent_id)}&message_id=${encodeURIComponent(hit.id)}`), { replace: true }); setSheet(null) }} /></>}
+      {sheet === 'sessions' && (!showGroupsEntry || drawerTab === 'sessions') && <><div className="m-search-wrap"><input className="m-search" aria-label="搜索会话" placeholder="搜索会话或历史消息" value={search} onChange={e => setSearch(e.target.value)} />{search && <button aria-label="清空搜索" onClick={() => setSearch('')} style={{ position: 'absolute', right: 8, padding: 6, display: 'inline-flex', alignItems: 'center', color: 'var(--m-muted)' }}><IconX size={16} /></button>}</div><MobileSessionDrawer groups={groups} pins={pins} pinnedProjects={pinnedProjects} onPinProject={project => { void updatePreferences(value => ({ pinned_projects: value.pinned_projects.includes(project.key) ? value.pinned_projects.filter(key => key !== project.key) : [project.key, ...value.pinned_projects] })) }} selectedKey={key} appearance={appearance} onSelect={select} onCreate={project => { setCreateProject(project); setCreateOpened(true) }} onRenameProject={openRenameProject} onDeleteProject={requestDeleteProject} onDeleteSession={requestDeleteSession} onManageProjectDatabase={!isOfficeMode && hasDatabaseTool ? (project) => { setSheet(null); setDatabaseTarget(project) } : undefined} onCopyProjectPath={(project) => { const target = project.workspace?.trim(); if (target) void copy(target) }} onPin={s => { const sessionKey = scopeKey(s.agent_id, s.id); void updatePreferences(value => ({ session_pins: { [sessionKey]: !value.session_pins[sessionKey] } })) }} agents={agents} onHandoffSession={!isOfficeMode ? setHandoffTarget : undefined} onRenameSession={openRename} onCopySessionId={!isOfficeMode ? copySessionId : undefined} onForkSession={!isOfficeMode ? handleForkChatBranch : undefined} onForkWorktreeSession={!isOfficeMode && worktreePluginEnabled ? setForkWorktreeTarget : undefined} isSearching={Boolean(search.trim())} searchHits={searchHits} searchLoading={searchLoading} onSelectSearchHit={(hit) => { navigate(mobileUrl(`/mobile/chat/${encodeURIComponent(hit.session_id)}?agent_id=${encodeURIComponent(hit.agent_id)}&message_id=${encodeURIComponent(hit.id)}`), { replace: true }); setSheet(null) }} /></>}
       {sheet === 'sessions' && showGroupsEntry && drawerTab === 'groups' && <><div className="m-search-wrap"><input className="m-search" aria-label="搜索群聊" placeholder="搜索群聊" value={groupSearch} onChange={e => setGroupSearch(e.target.value)} />{groupSearch && <button aria-label="清空搜索" onClick={() => setGroupSearch('')} style={{ position: 'absolute', right: 8, padding: 6, display: 'inline-flex', alignItems: 'center', color: 'var(--m-muted)' }}><IconX size={16} /></button>}</div><MobileGroupDrawer groups={botGroupList} selectedGroupId={effectiveGroupRoute ? routeGroupId : ''} agents={agents} loading={botGroupsQuery.isLoading} search={groupSearch} onSelect={selectGroup} onCreate={() => setCreateGroupOpened(true)} onDeleteGroup={requestDeleteGroup} /></>}
       {sheet === 'inbox' && (
         <div className="m-sheet-body">
@@ -2419,6 +2613,40 @@ export function MobileWorkspace() {
         onOpenTransferred={(session) => select(session)}
       />
     )}
+    <Modal
+      opened={renameProjectTarget !== null}
+      onClose={() => { if (!renameProjectLoading) setRenameProjectTarget(null) }}
+      title="重命名项目"
+      centered
+      size="sm"
+    >
+      <form
+        onSubmit={(e) => {
+          e.preventDefault()
+          void handleRenameProject()
+        }}
+      >
+        <TextInput
+          label="项目名称"
+          description="仅修改星序中的显示名称，不会修改磁盘实际路径"
+          data-autofocus
+          value={renameProjectName}
+          onChange={(e) => setRenameProjectName(e.currentTarget.value)}
+          placeholder="输入新的项目名称"
+          disabled={renameProjectLoading}
+          mb="xs"
+        />
+        {renameProjectTarget?.workspace && (
+          <Text size="xs" c="dimmed" mb="md" style={{ wordBreak: 'break-all' }}>
+            实际路径：{renameProjectTarget.workspace}
+          </Text>
+        )}
+        <Group justify="flex-end" gap="xs">
+          <Button variant="default" disabled={renameProjectLoading} onClick={() => setRenameProjectTarget(null)}>取消</Button>
+          <Button type="submit" loading={renameProjectLoading} disabled={!renameProjectName.trim()}>保存</Button>
+        </Group>
+      </form>
+    </Modal>
     <Modal
       opened={renameSession !== null}
       onClose={() => setRenameSession(null)}

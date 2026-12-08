@@ -27,6 +27,27 @@ export function DesktopTitleBar() {
   const isMac = platform === 'darwin'
 
   const isSettingsWindow = location.pathname === '/settings' || location.pathname.startsWith('/settings/')
+  const isPopoutWindow = location.pathname === '/popout'
+  const queryPopoutTitle = isPopoutWindow
+    ? (new URLSearchParams(location.search).get('title') || '').trim()
+    : ''
+  const [popoutTitle, setPopoutTitle] = useState(queryPopoutTitle)
+
+  useEffect(() => {
+    setPopoutTitle(queryPopoutTitle)
+  }, [queryPopoutTitle])
+
+  useEffect(() => {
+    if (!isPopoutWindow) return
+    const onPopoutTitle = (event: Event) => {
+      const next = (event as CustomEvent<{ title?: unknown }>).detail?.title
+      if (typeof next === 'string') {
+        setPopoutTitle(next.trim())
+      }
+    }
+    window.addEventListener('astrorder:popout-title', onPopoutTitle)
+    return () => window.removeEventListener('astrorder:popout-title', onPopoutTitle)
+  }, [isPopoutWindow])
 
   const syncMaximized = useCallback(() => {
     if (!bridge?.isMaximized) return
@@ -116,8 +137,15 @@ export function DesktopTitleBar() {
           />
           <span className="desktop-titlebar-name">星序</span>
           <span className="desktop-titlebar-sep" aria-hidden="true" />
-          <span className="desktop-titlebar-tag">
-            {isSettingsWindow ? 'SETTINGS · 设置' : 'ASTRORDER'}
+          <span
+            className={`desktop-titlebar-tag${isPopoutWindow ? ' is-document' : ''}`}
+            title={isPopoutWindow ? popoutTitle || '独立窗口' : undefined}
+          >
+            {isSettingsWindow
+              ? 'SETTINGS · 设置'
+              : isPopoutWindow
+                ? popoutTitle || '独立窗口'
+                : 'ASTRORDER'}
           </span>
         </div>
       </div>
@@ -183,8 +211,8 @@ export function DesktopTitleBar() {
           type="button"
           className="desktop-titlebar-btn is-close"
           onClick={handleClose}
-          aria-label={isSettingsWindow ? '关闭设置窗口' : '关闭窗口'}
-          title={isSettingsWindow ? '关闭设置窗口' : '最小化到托盘'}
+          aria-label={isSettingsWindow ? '关闭设置窗口' : isPopoutWindow ? '关闭独立窗口' : '关闭窗口'}
+          title={isSettingsWindow ? '关闭设置窗口' : isPopoutWindow ? '关闭窗口' : '最小化到托盘'}
         >
           <svg viewBox="0 0 12 12" width="11" height="11" aria-hidden="true">
             <path

@@ -1,5 +1,7 @@
 import {
+  memo,
   useCallback,
+  useDeferredValue,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -7,6 +9,7 @@ import {
   useState,
   type PointerEvent as ReactPointerEvent,
 } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import {
   IconArrowUpRight,
   IconCoffee,
@@ -38,7 +41,7 @@ export interface AgentCollabStageProps {
   session: Session
   agent?: Agent
   agents: Record<string, Agent>
-  allSessions: readonly Session[]
+  allSessions?: readonly Session[]
   tasks: readonly Task[]
   messages: readonly Message[]
   swarm?: SessionSwarm | null
@@ -706,11 +709,17 @@ function collectOtherObstacles(
   return obstacles
 }
 
-export function AgentCollabStage({
+const EMPTY_COLLAB_SESSIONS: readonly Session[] = []
+
+function normalizeCollabWorkspace(raw?: string | null): string {
+  return (raw || '').trim().replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+}
+
+export const AgentCollabStage = memo(function AgentCollabStage({
   session,
   agent,
   agents,
-  allSessions,
+  allSessions: externalAllSessions,
   tasks,
   messages,
   swarm,
@@ -780,18 +789,49 @@ export function AgentCollabStage({
     }
   }, [])
 
+  // Subscribe only to sessions that can participate in this session's collab topology
+  // (self, parent/children, delegation/handoff peers, or active/same-workspace sessions),
+  // avoiding O(N) re-computation across 1000+ unrelated sessions on every store update.
+  const currentWorkspaceNorm = normalizeCollabWorkspace(session.workspace)
+  const relevantStoreSessions = useAstrorderStore(
+    useShallow((state): readonly Session[] => {
+      if (externalAllSessions !== undefined) return EMPTY_COLLAB_SESSIONS
+      const out: Session[] = []
+      const selfId = session.id
+      const parentId = session.parent_session_id
+      const handoffFromId = session.handoff_from_session_id
+      for (const s of Object.values(state.sessions)) {
+        if (
+          s.id === selfId ||
+          s.parent_session_id === selfId ||
+          (parentId && (s.id === parentId || s.parent_session_id === parentId)) ||
+          (handoffFromId && s.id === handoffFromId) ||
+          s.handoff_from_session_id === selfId ||
+          s.status === 'running' ||
+          s.status === 'waiting_approval' ||
+          (currentWorkspaceNorm !== '' && normalizeCollabWorkspace(s.workspace) === currentWorkspaceNorm)
+        ) {
+          out.push(s)
+        }
+      }
+      return out
+    }),
+  )
+  const effectiveSessions = externalAllSessions ?? relevantStoreSessions
+  const deferredMessages = useDeferredValue(messages)
+
   const model = useMemo(
     () =>
       buildAgentCollabModel({
         session,
         agent,
         agents,
-        allSessions,
+        allSessions: effectiveSessions,
         tasks,
-        messages,
+        messages: deferredMessages,
         swarm,
       }),
-    [agent, agents, allSessions, messages, session, swarm, tasks],
+    [agent, agents, deferredMessages, effectiveSessions, session, swarm, tasks],
   )
 
   // Only show subagents & peers that are ACTIVELY working or awaiting approval!
@@ -853,44 +893,61 @@ export function AgentCollabStage({
   }, [selectedId])
 
   const hasMinimap = messages.length >= 2
+  const stageGeomMeasuredRef = useRef(false)
+  stageGeomMeasuredRef.current = stageGeom.measured
 
-  // Measure real DOM whitespace (stage, transcript column, composer, minimap) synchronously before first paint
+  // Measure real DOM whitespace (stage, transcript column, composer, minimap).
+  // Only measure synchronously on the very first mount before first paint; on subsequent
+  // session switches or minimap toggles, defer into rAF so Chromium never performs a
+  // forced synchronous style/layout recalc right after React commits a new transcript.
   useLayoutEffect(() => {
     const el = stageRef.current
     if (!el || collapsed) return
 
+    let pendingRaf = 0
     const updateMeasurement = () => {
+      pendingRaf = 0
       const next = measureStageGeometry(el)
       if (!next) return
+      stageGeomMeasuredRef.current = true
       setStageGeom((prev) => (sameStageGeometry(prev, next) ? prev : next))
     }
+    const scheduleMeasurement = () => {
+      if (pendingRaf) return
+      pendingRaf = window.requestAnimationFrame(updateMeasurement)
+    }
 
-    updateMeasurement()
-    const rafFollowup = window.requestAnimationFrame(updateMeasurement)
-    window.addEventListener('resize', updateMeasurement)
+    let rafFollowup = 0
+    if (!stageGeomMeasuredRef.current) {
+      updateMeasurement()
+      rafFollowup = window.requestAnimationFrame(updateMeasurement)
+    } else {
+      scheduleMeasurement()
+    }
+    window.addEventListener('resize', scheduleMeasurement)
 
     if (typeof ResizeObserver === 'undefined') {
       return () => {
-        window.cancelAnimationFrame(rafFollowup)
-        window.removeEventListener('resize', updateMeasurement)
+        if (pendingRaf) window.cancelAnimationFrame(pendingRaf)
+        if (rafFollowup) window.cancelAnimationFrame(rafFollowup)
+        window.removeEventListener('resize', scheduleMeasurement)
       }
     }
 
-    const ro = new ResizeObserver(updateMeasurement)
+    const ro = new ResizeObserver(scheduleMeasurement)
     ro.observe(el)
     const host = el.parentElement
     if (host) {
-      const transcriptInner = host.querySelector<HTMLElement>('.transcript-inner')
       const composerCard = host.querySelector<HTMLElement>('.composer-card')
       const minimapRail = host.querySelector<HTMLElement>('.turn-minimap-rail')
-      if (transcriptInner) ro.observe(transcriptInner)
       if (composerCard) ro.observe(composerCard)
       if (minimapRail) ro.observe(minimapRail)
     }
 
     return () => {
-      window.cancelAnimationFrame(rafFollowup)
-      window.removeEventListener('resize', updateMeasurement)
+      if (pendingRaf) window.cancelAnimationFrame(pendingRaf)
+      if (rafFollowup) window.cancelAnimationFrame(rafFollowup)
+      window.removeEventListener('resize', scheduleMeasurement)
       ro.disconnect()
     }
   }, [collapsed, hasMinimap, session.id])
@@ -1922,4 +1979,4 @@ export function AgentCollabStage({
       )}
     </div>
   )
-}
+})

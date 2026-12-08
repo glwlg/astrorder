@@ -5,7 +5,7 @@ import '@mantine/notifications/styles.css'
 import { MantineProvider } from '@mantine/core'
 import { notifications } from '@mantine/notifications'
 import { DynamicIslandToastHost } from './components/DynamicIslandToastHost'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { QueryClient, QueryClientProvider, notifyManager } from '@tanstack/react-query'
 import { BrowserRouter } from 'react-router-dom'
 import App from './app/App.tsx'
 import { bootstrapBuiltinExtensions } from './features/extensions/bootstrapBuiltins'
@@ -172,6 +172,17 @@ if (import.meta.env.PROD && !isDesktopShell) {
   registerPwaUpdateTrigger(updateSW)
 }
 
+
+// Coalesce bursty TanStack Query observer notifications (e.g. 15+ queries resolving
+// within a few ms on session switch) into a single animation frame when visible,
+// preventing back-to-back synchronous React renders inside setTimeout(0) LoAF bursts.
+notifyManager.setScheduler((cb) => {
+  if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function' && document.visibilityState === 'visible') {
+    window.requestAnimationFrame(() => cb())
+    return
+  }
+  setTimeout(cb, 0)
+})
 
 const queryClient = new QueryClient({
   defaultOptions: {

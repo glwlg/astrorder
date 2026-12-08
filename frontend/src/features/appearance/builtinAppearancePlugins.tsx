@@ -36,6 +36,7 @@ import {
   IconMicrophone,
   IconMoon,
   IconPin,
+  IconPlanet,
   IconPlayerPlay,
   IconPlayerStop,
   IconPlug,
@@ -144,6 +145,11 @@ const MINIMAL_LINE_ICON_MAP: Record<SkeuoIconName, VectorIconComponent> = {
   pin: IconPin,
   target: IconTarget,
   briefcase: IconBriefcase,
+  noosphere: IconPlanet,
+  'star-person': IconIdBadge2,
+  'star-project': IconFolder,
+  'star-org': IconUsersGroup,
+  'star-asset': IconSparkles,
 }
 
 let builtinsRegistered = false

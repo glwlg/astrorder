@@ -42,7 +42,7 @@ import {
   IconTrash,
   IconX,
 } from '@tabler/icons-react'
-import { api, type BrowserEngine, type LocalVoicePluginStatus, type ToolchainItemStatus } from '../../api/client'
+import { api, type BLERemoteVoiceStatus, type BrowserEngine, type LocalVoicePluginStatus, type ToolchainItemStatus } from '../../api/client'
 import type { PluginView } from '../../api/extensions'
 import { IconPackPreviewIcon, type SkeuoIconName } from '../../components/SkeuoIcon'
 import { THEME_APPEARANCE_PLUGIN_ID } from '../../themeAccent'
@@ -73,11 +73,18 @@ import {
   BUILTIN_AGENT_PLUGINS,
   BUILTIN_SYSTEM_PLUGINS,
   VOICE_INPUT_PLUGIN_ID,
+  VOICE_TTS_PLUGIN_ID,
+  WORKSPACE_NOOSPHERE_AVATAR_PLUGIN_ID,
+  WORKSPACE_NOOSPHERE_PLUGIN_ID,
   type SystemPluginDescriptor,
 } from './builtinPlugins'
 import { PLUGIN_CATEGORIES, resolveViewerCategory, type PluginCategoryMeta, type PluginTabId } from './pluginCategories'
-import { usePluginSettingsStore } from './pluginSettingsStore'
+import {
+  DEFAULT_DISABLED_PLUGIN_IDS,
+  usePluginSettingsStore,
+} from './pluginSettingsStore'
 import { AgentEnginePluginCard, ToolchainRuntimeCard } from '../toolchain/ToolchainSectionCard'
+import { VoiceTTSPluginCard } from './VoiceTTSPluginCard'
 import { useIsOfficeProfile } from '../office/appProfile'
 import { useSettingsMode } from '../settings/settingsMode'
 import './PluginsPage.css'
@@ -89,7 +96,7 @@ const BASIC_PLUGIN_CATEGORIES = new Set<PluginCategory>([
   'diagram',
   'media',
 ])
-const BASIC_EXTRA_PLUGIN_IDS = new Set<string>([VOICE_INPUT_PLUGIN_ID])
+const BASIC_EXTRA_PLUGIN_IDS = new Set<string>([VOICE_INPUT_PLUGIN_ID, VOICE_TTS_PLUGIN_ID])
 const ADVANCED_ONLY_WORKSPACE_IDS = new Set<string>([
   'workspace-agent-accounts',
   'workspace-analytics-gateway',
@@ -102,6 +109,31 @@ const ADVANCED_ONLY_WORKSPACE_IDS = new Set<string>([
 const BROWSER_ENGINE_LABELS: Record<BrowserEngine, string> = {
   browser_use: 'Browser Use',
   jev_ultrafast: '决策模型极速引擎',
+}
+
+const NOOSPHERE_BOUND_CACHE_STORAGE_KEY = 'astrorder:noosphere-home:bound-cache'
+
+function runNoosphereToggleCleanup(pluginId: string, nextEnabled: boolean) {
+  if (
+    !nextEnabled &&
+    (pluginId === WORKSPACE_NOOSPHERE_PLUGIN_ID || pluginId === WORKSPACE_NOOSPHERE_AVATAR_PLUGIN_ID)
+  ) {
+    try {
+      window.localStorage.removeItem(NOOSPHERE_BOUND_CACHE_STORAGE_KEY)
+    } catch {
+      // ignore storage errors
+    }
+    try {
+      const desktopBridge = (
+        window as unknown as {
+          astrorderDesktop?: { hideNoosphereAvatar?: () => Promise<void> }
+        }
+      ).astrorderDesktop
+      void desktopBridge?.hideNoosphereAvatar?.().catch(() => {})
+    } catch {
+      // ignore desktop bridge errors
+    }
+  }
 }
 
 function NumberOptionControl({
@@ -273,8 +305,48 @@ function VoiceInputPluginCard() {
   const [expanded, setExpanded] = useState(false)
   const [status, setStatus] = useState<LocalVoicePluginStatus | null>(null)
   const [loading, setLoading] = useState(true)
+  const [bleStatus, setBleStatus] = useState<BLERemoteVoiceStatus | null>(null)
+  const [bleBusy, setBleBusy] = useState(false)
   const pollTimerRef = useRef<number | null>(null)
+  const blePollTimerRef = useRef<number | null>(null)
   const mountedRef = useRef(true)
+
+  const stopBlePolling = useCallback(() => {
+    if (blePollTimerRef.current !== null) {
+      window.clearInterval(blePollTimerRef.current)
+      blePollTimerRef.current = null
+    }
+  }, [])
+
+  const syncBlePolling = useCallback((next: BLERemoteVoiceStatus | null, refreshFn: () => Promise<void>) => {
+    const isHidden = typeof document !== 'undefined' && document.visibilityState === 'hidden'
+    if (!next?.supported || !next.enabled || isHidden) {
+      stopBlePolling()
+      return
+    }
+    // Standalone Settings window disables useEventStream(), so poll while enabled
+    // (faster when scanning/recording/transcribing, gentle when connected).
+    const intervalMs = next.state === 'connected' ? 4000 : 1200
+    stopBlePolling()
+    blePollTimerRef.current = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        stopBlePolling()
+        return
+      }
+      void refreshFn()
+    }, intervalMs)
+  }, [stopBlePolling])
+
+  const refreshBle = useCallback(async () => {
+    try {
+      const next = await api.getBLERemoteVoice()
+      if (!mountedRef.current) return
+      setBleStatus(next)
+      syncBlePolling(next, refreshBle)
+    } catch {
+      // Ignore on unsupported or transient error
+    }
+  }, [syncBlePolling])
 
   const stopPolling = useCallback(() => {
     if (pollTimerRef.current !== null) {
@@ -312,20 +384,48 @@ function VoiceInputPluginCard() {
   useEffect(() => {
     mountedRef.current = true
     void refresh()
+    void refreshBle()
     const onVisibilityChange = () => {
       if (document.visibilityState === 'hidden') {
         stopPolling()
+        stopBlePolling()
       } else {
         void refresh()
+        void refreshBle()
       }
     }
+    const onRemoteVoice = () => {
+      void refreshBle()
+    }
     document.addEventListener('visibilitychange', onVisibilityChange)
+    window.addEventListener('astrorder:remote-voice', onRemoteVoice)
     return () => {
       mountedRef.current = false
       stopPolling()
+      stopBlePolling()
       document.removeEventListener('visibilitychange', onVisibilityChange)
+      window.removeEventListener('astrorder:remote-voice', onRemoteVoice)
     }
-  }, [refresh, stopPolling])
+  }, [refresh, refreshBle, stopPolling, stopBlePolling])
+
+  const updateBleRemote = async (patch: { enabled?: boolean; auto_submit?: boolean; profile?: string }) => {
+    if (bleBusy) return
+    setBleBusy(true)
+    try {
+      const next = await api.setBLERemoteVoice(patch)
+      if (!mountedRef.current) return
+      setBleStatus(next)
+      syncBlePolling(next, refreshBle)
+    } catch (err) {
+      notifications.show({
+        color: 'red',
+        title: '蓝牙语音遥控器配置失败',
+        message: err instanceof Error ? err.message : '操作失败',
+      })
+    } finally {
+      if (mountedRef.current) setBleBusy(false)
+    }
+  }
 
   const toggleLocalRuntime = async () => {
     if (!status || loading) return
@@ -409,6 +509,33 @@ function VoiceInputPluginCard() {
         {isEnabled && isLocalR2T2 && status?.state === 'installing' && (
           <Progress value={(status.progress || 0) * 100} size="xs" mt={8} />
         )}
+        {isEnabled && bleStatus?.supported && (
+          <Group justify="space-between" align="center" gap="xs" mt={8} wrap="nowrap">
+            <Text size="xs" c={bleStatus.error ? 'red' : bleStatus.state === 'connected' || bleStatus.state === 'recording' ? 'teal' : 'dimmed'}>
+              蓝牙语音遥控器：
+              {bleStatus.error
+                ? bleStatus.error
+                : bleStatus.state === 'recording'
+                  ? `${bleStatus.device?.name || '遥控器'} 正在聆听…`
+                  : bleStatus.state === 'transcribing'
+                    ? `${bleStatus.device?.name || '遥控器'} 正在识别…`
+                    : bleStatus.state === 'connected'
+                      ? `已连接 · ${bleStatus.device?.name || '遥控器'}${bleStatus.protocol_version ? ` (ATVV v${bleStatus.protocol_version})` : ''}`
+                      : bleStatus.state === 'scanning'
+                        ? '正在搜索已配对遥控器…'
+                        : bleStatus.discovered_count > 0
+                          ? `已检测到 ${bleStatus.discovered_devices?.[0]?.name || '蓝牙遥控器'}（未启用）`
+                          : '未启用（需先在 Windows 蓝牙配对）'}
+            </Text>
+            <Switch
+              size="xs"
+              aria-label="启用蓝牙语音遥控器输入"
+              checked={Boolean(bleStatus.enabled)}
+              disabled={bleBusy}
+              onChange={(e) => { void updateBleRemote({ enabled: e.currentTarget.checked }) }}
+            />
+          </Group>
+        )}
       </div>
 
       <div>
@@ -421,7 +548,7 @@ function VoiceInputPluginCard() {
             rightSection={expanded ? <IconChevronUp size={13} /> : <IconChevronDown size={13} />}
             onClick={() => setExpanded(!expanded)}
           >
-            参数配置 (1)
+            参数配置 ({bleStatus?.supported ? 3 : 1})
           </Button>
           <Text size="xs" c="dimmed">
             {isEnabled ? '生效中' : '已停用'}
@@ -455,6 +582,52 @@ function VoiceInputPluginCard() {
               <Text size="11px" c="dimmed">
                 录音结束后将使用已配置的云端语音接口转写，不占用本机硬件资源。
               </Text>
+            )}
+            {bleStatus?.supported && (
+              <>
+                <div>
+                  <Text size="xs" fw={500} mb={2}>蓝牙语音遥控器型号</Text>
+                  <Text size="11px" c="dimmed" mb={4}>
+                    选择要对接的蓝牙语音遥控器适配方案（默认自动识别全部已支持的遥控器）
+                  </Text>
+                  <Select
+                    size="xs"
+                    allowDeselect={false}
+                    aria-label="蓝牙语音遥控器型号"
+                    disabled={bleBusy}
+                    value={bleStatus.profile || 'auto'}
+                    onChange={(val) => {
+                      if (val !== null) {
+                        void updateBleRemote({ profile: val })
+                      }
+                    }}
+                    data={
+                      bleStatus.available_profiles && bleStatus.available_profiles.length > 0
+                        ? bleStatus.available_profiles.map((opt) => ({ value: opt.id, label: opt.label }))
+                        : [
+                            { value: 'auto', label: '自动识别（全部兼容遥控器）' },
+                            { value: 'xiaomi-atvv', label: '小米蓝牙语音遥控器（ATVV）' },
+                            { value: 'generic-atvv', label: '通用 Android TV 语音遥控器（ATVV）' },
+                          ]
+                    }
+                  />
+                </div>
+                <Group justify="space-between" align="center" gap="xs" mt={4}>
+                  <div>
+                    <Text size="xs" fw={500}>遥控器说完自动发送</Text>
+                    <Text size="11px" c="dimmed">
+                      按住蓝牙语音遥控器的语音键说话，松手识别完成后直接发送给当前对话（关闭则仅填入输入框）
+                    </Text>
+                  </div>
+                  <Switch
+                    size="xs"
+                    aria-label="遥控器说完自动发送"
+                    checked={Boolean(bleStatus.auto_submit)}
+                    disabled={bleBusy}
+                    onChange={(e) => { void updateBleRemote({ auto_submit: e.currentTarget.checked }) }}
+                  />
+                </Group>
+              </>
             )}
           </Stack>
         </Collapse>
@@ -515,7 +688,11 @@ function SystemPluginCard({ descriptor }: { descriptor: SystemPluginDescriptor }
             aria-label={`启用 ${descriptor.title}`}
             size="sm"
             checked={isEnabled}
-            onChange={(e) => togglePlugin(descriptor.id, e.currentTarget.checked)}
+            onChange={(e) => {
+              const checked = e.currentTarget.checked
+              togglePlugin(descriptor.id, checked)
+              runNoosphereToggleCleanup(descriptor.id, checked)
+            }}
           />
         </div>
         <div className="plugins-tile-desc">{descriptor.description}</div>
@@ -1531,9 +1708,11 @@ function CategorySection({
 }) {
   if (entries.length === 0) return null
   const toggleable = entries.filter((entry) => entry.isToggleable)
-  const enabledCount = toggleable.filter((entry) =>
-    entry.isEnabled !== undefined ? entry.isEnabled : enabledPlugins[entry.id] !== false,
-  ).length
+  const enabledCount = toggleable.filter((entry) => {
+    if (entry.isEnabled !== undefined) return entry.isEnabled
+    const flag = enabledPlugins[entry.id]
+    return DEFAULT_DISABLED_PLUGIN_IDS.has(entry.id) ? flag === true : flag !== false
+  }).length
 
   return (
     <section className="plugins-category-section" aria-label={meta.label}>
@@ -1561,6 +1740,7 @@ export function PluginsPage() {
   const appearance = useAppearanceRegistry()
   const hydrate = usePluginSettingsStore((s) => s.hydrate)
   const enabledPlugins = usePluginSettingsStore((s) => s.enabledPlugins)
+  const isPluginEnabled = usePluginSettingsStore((s) => s.isPluginEnabled)
   const setPluginConfigPatch = usePluginSettingsStore((s) => s.setPluginConfigPatch)
   const extensionItems = useExtensionStore((s) => s.items)
   const esmStates = useExtensionStore((s) => s.esmStates)
@@ -1576,6 +1756,7 @@ export function PluginsPage() {
       ...BUILTIN_AGENT_PLUGINS.map((p) => p.id),
       ...BUILTIN_SYSTEM_PLUGINS.map((p) => p.id),
       VOICE_INPUT_PLUGIN_ID,
+      VOICE_TTS_PLUGIN_ID,
     ])
     const viewerOwnedIds = new Set<string>()
     for (const v of artifactViewerRegistry.getAllViewers()) {
@@ -1690,9 +1871,18 @@ export function PluginsPage() {
         })
         return
       }
+      runNoosphereToggleCleanup(plugin.id, nextEnabled)
+      const needsNoosphereHint =
+        nextEnabled &&
+        plugin.id === WORKSPACE_NOOSPHERE_AVATAR_PLUGIN_ID &&
+        !usePluginSettingsStore.getState().isPluginEnabled(WORKSPACE_NOOSPHERE_PLUGIN_ID)
       notifications.show({
-        color: 'teal',
-        message: nextEnabled ? `已启用扩展「${plugin.name}」` : `已停用扩展「${plugin.name}」`,
+        color: needsNoosphereHint ? 'yellow' : 'teal',
+        message: needsNoosphereHint
+          ? '已启用扩展「识海化身」；请同时保持「识海」插件开启以激活语音球与常驻管家'
+          : nextEnabled
+            ? `已启用扩展「${plugin.name}」`
+            : `已停用扩展「${plugin.name}」`,
       })
     } catch (err) {
       notifications.show({
@@ -1844,6 +2034,13 @@ export function PluginsPage() {
         searchText: '语音输入与听写 r2t2 本地流式 whisper 云端 语音 模型 录音 voice',
         isToggleable: true,
         render: () => <VoiceInputPluginCard />,
+      },
+      {
+        id: VOICE_TTS_PLUGIN_ID,
+        category: 'office',
+        searchText: '语音合成与播报 tts 文字转语音 kokoro qwen-tts 识海 朗读 离线 云端 音色 speech',
+        isToggleable: true,
+        render: () => <VoiceTTSPluginCard />,
       },
       ...viewers.map((viewer) => ({
         id: viewer.id,
@@ -2107,11 +2304,12 @@ export function PluginsPage() {
     ...BUILTIN_AGENT_PLUGINS.map((p) => p.id),
     ...BUILTIN_SYSTEM_PLUGINS.filter((p) => !managedExtensionIds.has(p.id)).map((p) => p.id),
     VOICE_INPUT_PLUGIN_ID,
+    VOICE_TTS_PLUGIN_ID,
     ...viewers.map((v) => v.id),
   ]
   const totalToggleableCount = builtinToggleableIds.length + managedExtensions.length
   const enabledCount =
-    builtinToggleableIds.filter((id) => enabledPlugins[id] !== false).length +
+    builtinToggleableIds.filter((id) => isPluginEnabled(id)).length +
     managedExtensions.filter((plugin) => plugin.enabled).length
 
   const handleRefreshAll = () => {

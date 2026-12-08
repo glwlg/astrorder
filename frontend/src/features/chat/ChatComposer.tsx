@@ -10,7 +10,7 @@ import { isDraftSendable, newCommandId, scopeKey } from '../../domain/semantics'
 import type { Agent, Command, CommandAction, DraftAttachment, DraftState, Message, Session, SessionRef, Task } from '../../domain/types'
 import { selectCommands, useAstrorderStore } from '../../state/store'
 import { submitBrowserCommand } from './commandActions'
-import { applyVoiceTranscript, useVoiceInput } from './useVoiceInput'
+import { applyVoiceTranscript, useBLERemoteVoice, useVoiceInput } from './useVoiceInput'
 import { SessionModelControl } from './SessionModelControl'
 import { ComposerSkillPicker, insertSkillIntoText, type PickerSkillItem } from './ComposerSkillPicker'
 import { GitStatusBar } from './GitStatusBar'
@@ -225,7 +225,7 @@ function localCommand(session: Session, id: string, action: CommandAction, text:
   }
 }
 
-export function ChatComposer({
+export const ChatComposer = memo(function ChatComposer({
   session,
   agent,
   tasks = [],
@@ -252,6 +252,27 @@ export function ChatComposer({
     ...current,
     text: applyVoiceTranscript(current.text, transcript, event),
   })))
+  const textareaRef = useRef<HTMLTextAreaElement>(null)
+  const submitDirectRef = useRef<((text: string, options?: { preserveDraft?: boolean }) => Promise<void>) | null>(null)
+  const canSendDirectRef = useRef(false)
+  const remoteVoice = useBLERemoteVoice({
+    textareaRef,
+    onText: (transcript, event) => updateDraft(current => ({
+      ...current,
+      text: applyVoiceTranscript(current.text, transcript, event),
+    })),
+    onAutoSubmit: (text) => {
+      if (canSendDirectRef.current && submitDirectRef.current) {
+        void submitDirectRef.current(text, { preserveDraft: true })
+        return
+      }
+      updateDraft((current) => ({
+        ...current,
+        text: current.text.trim() ? `${current.text.replace(/\s+$/, '')}\n${text}` : text,
+      }))
+      requestAnimationFrame(() => textareaRef.current?.focus())
+    },
+  })
   const submittingRef = useRef(false)
   const [error, setError] = useState<string | null>(null)
   const [submittedCommandId, setSubmittedCommandId] = useState<string | null>(null)
@@ -266,7 +287,6 @@ export function ChatComposer({
   }, [session.agent_id, session.id])
   const [commandIndex, setCommandIndex] = useState(0)
   const [dismissedMenuText, setDismissedMenuText] = useState<string | null>(null)
-  const textareaRef = useRef<HTMLTextAreaElement>(null)
   const quoteAttachRef = useRef<(files: File[]) => void>(() => {})
   useEffect(() => {
     const onQuote = (event: Event) => {
@@ -291,8 +311,6 @@ export function ChatComposer({
     window.addEventListener('astrorder:quote-to-composer', onQuote)
     return () => window.removeEventListener('astrorder:quote-to-composer', onQuote)
   }, [session.agent_id, session.id, updateDraft])
-  const submitDirectRef = useRef<((text: string, options?: { preserveDraft?: boolean }) => Promise<void>) | null>(null)
-  const canSendDirectRef = useRef(false)
   useEffect(() => {
     const onSendDirect = (event: Event) => {
       const detail = (event as CustomEvent<{ agentId?: string; sessionId?: string; text?: string }>).detail
@@ -337,9 +355,13 @@ export function ChatComposer({
     const el = cardRef.current
     if (!el) return
     let lastHeight = -1
-    const update = () => {
-      const rect = el.getBoundingClientRect()
-      const height = Math.ceil(rect.height || el.offsetHeight || 124)
+    let pendingRaf = 0
+    const commitHeight = (measuredHeight?: number) => {
+      const height = Math.ceil(
+        measuredHeight && measuredHeight > 0
+          ? measuredHeight
+          : el.getBoundingClientRect().height || el.offsetHeight || 124,
+      )
       if (height > 0 && height !== lastHeight) {
         lastHeight = height
         el.parentElement?.style.setProperty('--composer-height', `${height}px`)
@@ -347,16 +369,30 @@ export function ChatComposer({
         onHeightChange?.(height)
       }
     }
-    update()
+    const scheduleHeight = (measuredHeight?: number) => {
+      if (pendingRaf) window.cancelAnimationFrame(pendingRaf)
+      pendingRaf = window.requestAnimationFrame(() => {
+        pendingRaf = 0
+        commitHeight(measuredHeight)
+      })
+    }
+    commitHeight()
     if (typeof ResizeObserver !== 'undefined') {
-      const observer = new ResizeObserver(update)
+      const observer = new ResizeObserver((entries) => {
+        const entry = entries[entries.length - 1]
+        const borderSize = Array.isArray(entry?.borderBoxSize) ? entry.borderBoxSize[0]?.blockSize : undefined
+        const nextHeight = borderSize || entry?.contentRect?.height
+        scheduleHeight(nextHeight)
+      })
       observer.observe(el)
       return () => {
+        if (pendingRaf) window.cancelAnimationFrame(pendingRaf)
         observer.disconnect()
         el.parentElement?.style.removeProperty('--composer-height')
       }
     }
     return () => {
+      if (pendingRaf) window.cancelAnimationFrame(pendingRaf)
       el.parentElement?.style.removeProperty('--composer-height')
     }
   }, [draftKey, onHeightChange])
@@ -1142,6 +1178,44 @@ ${draft.text}` : entry.payload.text)
           />
         )}
         <Stack gap="xs">
+        {remoteVoice.status !== 'idle' && (
+          <Group
+            role="status"
+            gap="xs"
+            px={10}
+            py={4}
+            justify="space-between"
+            style={{
+              borderRadius: 999,
+              background: remoteVoice.status === 'recording' ? 'rgba(239, 68, 68, 0.12)' : 'rgba(99, 102, 241, 0.12)',
+              border: remoteVoice.status === 'recording' ? '1px solid rgba(239, 68, 68, 0.35)' : '1px solid rgba(99, 102, 241, 0.35)',
+            }}
+          >
+            <Group gap={6} wrap="nowrap">
+              <span
+                aria-hidden="true"
+                style={{
+                  width: 8,
+                  height: 8,
+                  borderRadius: '50%',
+                  background: remoteVoice.status === 'recording' ? '#ef4444' : '#6366f1',
+                  display: 'inline-block',
+                }}
+              />
+              <Text size="xs" fw={500}>
+                {remoteVoice.status === 'recording'
+                  ? `${remoteVoice.device} 正在聆听…`
+                  : `${remoteVoice.device} 正在识别语音…`}
+              </Text>
+            </Group>
+            {remoteVoice.status === 'recording' && (
+              <Button size="compact-xs" variant="subtle" color="red" onClick={remoteVoice.stop}>
+                停止
+              </Button>
+            )}
+          </Group>
+        )}
+        {remoteVoice.error && <Text size="xs" c="red" role="alert">{remoteVoice.error}</Text>}
         {queuePause && <Text size="xs" c="dimmed" role="status">{queuePause}</Text>}
         {recoveryDraft && <InlineNotice title="有一条发送结果待核对的消息" actions={<Button variant="subtle" size="compact-xs" onClick={() => void restoreUnsentDraft(session.agent_id, session.id, recoveryDraft).then(async detail => {
           await draftStorage.remove(`sending:${scopeKey(session.agent_id, session.id)}`)
@@ -1471,4 +1545,4 @@ ${draft.text}` : entry.payload.text)
       )}
     </>
   )
-}
+})

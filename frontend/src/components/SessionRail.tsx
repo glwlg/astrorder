@@ -167,6 +167,9 @@ export function SessionRail({
   const { pinned_projects: pinnedProjects, appearance: projectAppearance, session_pins: pinnedSessions, project_order: projectOrder } = preferences
   const [appearanceTarget, setAppearanceTarget] = useState<ProjectGroup | null>(null)
   const [databaseTarget, setDatabaseTarget] = useState<ProjectGroup | null>(null)
+  const [renameProjectTarget, setRenameProjectTarget] = useState<ProjectGroup | null>(null)
+  const [renameProjectName, setRenameProjectName] = useState('')
+  const [renameProjectLoading, setRenameProjectLoading] = useState(false)
   const dbxDirectExecEnabled = useDbxDirectExecEnabled()
   const projectDbBindings = useProjectDbStore((s) => s.bindings)
   const [railMenu, setRailMenu] = useState<{ kind: 'project' | 'session'; key: string } | null>(null)
@@ -421,6 +424,88 @@ export function SessionRail({
   const openRenameModal = (session: Session) => {
     setRenameTarget(session)
     setRenameTitle(session.title || '')
+  }
+
+  const openRenameProjectModal = (project: ProjectGroup) => {
+    setRenameProjectTarget(project)
+    setRenameProjectName(project.label || '')
+  }
+
+  const saveRenameProject = async () => {
+    if (!renameProjectTarget || renameProjectLoading) return
+    const trimmed = renameProjectName.trim()
+    if (!trimmed) return
+    setRenameProjectLoading(true)
+    try {
+      const target = renameProjectTarget
+      let projectId: string | undefined
+      let sourceId: string | undefined
+      if (target.key.startsWith('project:')) {
+        const parts = target.key.replace('project:', '').split('\u0000', 2)
+        sourceId = parts[0]
+        projectId = parts[1]
+      }
+      const sampleSession = target.sessions[0]
+      const ownerAgent = target.agentId ? agents[target.agentId] : undefined
+      const connectionId = sampleSession?.connection_id || ownerAgent?.connection_id || undefined
+      const res = await api.renameProject({
+        project_key: target.key,
+        project_id: projectId,
+        source_id: sourceId || sampleSession?.source_id || ownerAgent?.source_id || undefined,
+        connection_id: connectionId,
+        agent_id: target.agentId || sampleSession?.agent_id || undefined,
+        workspace: target.workspace || undefined,
+        name: trimmed,
+      })
+
+      const updatedProjects = res.projects && res.projects.length > 0 ? res.projects : (res.project ? [res.project] : [])
+      useAstrorderStore.setState((state) => {
+        const nextProjects = { ...state.projects }
+        for (const p of updatedProjects) {
+          if (p?.id) nextProjects[p.id] = p
+        }
+        const nextSessions = { ...state.sessions }
+        for (const s of target.sessions) {
+          const sKey = scopeKey(s.agent_id, s.id)
+          if (nextSessions[sKey]) {
+            nextSessions[sKey] = { ...nextSessions[sKey], project_name: trimmed }
+          }
+        }
+        return { projects: nextProjects, sessions: nextSessions }
+      })
+
+      const newKey = res.project?.id
+      if (newKey && newKey !== target.key) {
+        updateCollapsed((prev) => {
+          const oldColKey = `project:${target.key}`
+          if (!(oldColKey in prev)) return prev
+          const next = { ...prev, [`project:${newKey}`]: prev[oldColKey] }
+          delete next[oldColKey]
+          return next
+        })
+        const hasOldPin = pinnedProjects.includes(target.key)
+        const hasOldOrder = projectOrder.includes(target.key)
+        const oldAppearance = projectAppearance[target.key]
+        if (hasOldPin || hasOldOrder || oldAppearance) {
+          void updatePreferences((value) => ({
+            ...(hasOldPin ? { pinned_projects: value.pinned_projects.map((k) => (k === target.key ? newKey : k)) } : {}),
+            ...(hasOldOrder ? { project_order: value.project_order.map((k) => (k === target.key ? newKey : k)) } : {}),
+            ...(oldAppearance ? { appearance: { [target.key]: null, [newKey]: oldAppearance } } : {}),
+          }))
+        }
+      }
+
+      setRenameProjectTarget(null)
+      notifications.show({ color: 'teal', message: `已将项目重命名为「${trimmed}」` })
+    } catch (err) {
+      console.error('重命名项目失败', err)
+      notifications.show({
+        color: 'red',
+        message: err instanceof Error ? err.message : '重命名项目失败，请重试',
+      })
+    } finally {
+      setRenameProjectLoading(false)
+    }
   }
 
   const normalizeWorkspaceForCompare = (value?: string | null): string => {
@@ -1406,6 +1491,14 @@ export function SessionRail({
                       >
                         {isProjectPinned ? '取消置顶' : '置顶项目'}
                       </Menu.Item>
+                      {!project.key.startsWith('unmarked:') && (
+                        <Menu.Item
+                          leftSection={<IconEdit size={14} />}
+                          onClick={() => openRenameProjectModal(project)}
+                        >
+                          重命名项目
+                        </Menu.Item>
+                      )}
                       <Menu.Item
                         leftSection={<IconPalette size={14} />}
                         onClick={() => setAppearanceTarget(project)}
@@ -1681,6 +1774,47 @@ export function SessionRail({
         </>
       )}
       </div>
+
+      {/* 项目重命名模态弹窗（仅改星序显示名称，不改磁盘路径） */}
+      <Modal
+        opened={renameProjectTarget !== null}
+        onClose={() => { if (!renameProjectLoading) setRenameProjectTarget(null) }}
+        title="重命名项目"
+        centered
+        size="sm"
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault()
+            void saveRenameProject()
+          }}
+        >
+          <Stack gap="md">
+            <TextInput
+              label="项目名称"
+              description="仅修改星序中的显示名称，不会修改磁盘实际路径"
+              placeholder="输入新的项目名称"
+              value={renameProjectName}
+              onChange={(e) => setRenameProjectName(e.currentTarget.value)}
+              disabled={renameProjectLoading}
+              autoFocus
+            />
+            {renameProjectTarget?.workspace && (
+              <Text size="xs" c="dimmed" style={{ wordBreak: 'break-all' }}>
+                实际路径：{renameProjectTarget.workspace}
+              </Text>
+            )}
+            <Group justify="flex-end" gap="xs">
+              <Button variant="default" size="xs" disabled={renameProjectLoading} onClick={() => setRenameProjectTarget(null)}>
+                取消
+              </Button>
+              <Button type="submit" size="xs" loading={renameProjectLoading} disabled={!renameProjectName.trim()}>
+                保存
+              </Button>
+            </Group>
+          </Stack>
+        </form>
+      </Modal>
 
       {/* 会话重命名模态弹窗 */}
       <Modal

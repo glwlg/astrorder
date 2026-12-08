@@ -48,6 +48,7 @@ describe('Sidebar primary nav core ordering & drag reorder', () => {
       'chat',
       'bots',
       'inbox',
+      'noosphere',
       'monitor',
       'groups',
       'analytics',
@@ -80,7 +81,7 @@ describe('Sidebar primary nav core ordering & drag reorder', () => {
         (el) => el.getAttribute('aria-label'),
       )
 
-    expect(getPrimaryLabels()).toEqual(['会话', 'Bot', '待办', '矩阵', '群聊', '统计', '备份', '账号', '复盘', '会议', '成长'])
+    expect(getPrimaryLabels()).toEqual(['会话', 'Bot', '待办', '识海', '矩阵', '群聊', '统计', '备份', '账号', '复盘', '会议', '成长'])
 
     const digestLink = screen.getByRole('link', { name: '复盘' })
     const inboxLink = screen.getByRole('link', { name: '待办' })
@@ -102,12 +103,13 @@ describe('Sidebar primary nav core ordering & drag reorder', () => {
     fireEvent.drop(inboxLink, { dataTransfer: dt, clientY: 110 })
     fireEvent.dragEnd(digestLink)
 
-    expect(getPrimaryLabels()).toEqual(['会话', 'Bot', '复盘', '待办', '矩阵', '群聊', '统计', '备份', '账号', '会议', '成长'])
+    expect(getPrimaryLabels()).toEqual(['会话', 'Bot', '复盘', '待办', '识海', '矩阵', '群聊', '统计', '备份', '账号', '会议', '成长'])
     expect(JSON.parse(localStorage.getItem('astrorder:sidebar-primary-nav-order') || '[]')).toEqual([
       'chat',
       'bots',
       'digest',
       'inbox',
+      'noosphere',
       'monitor',
       'groups',
       'analytics',
@@ -125,7 +127,7 @@ describe('Sidebar primary nav core ordering & drag reorder', () => {
     fireEvent.dragOver(monitorLink, { dataTransfer: sessionDt })
     fireEvent.drop(monitorLink, { dataTransfer: sessionDt })
     expect(JSON.parse(localStorage.getItem('astrorder:monitor-sessions') || '[]')).toEqual(['codex::s-1'])
-    expect(getPrimaryLabels()).toEqual(['会话', 'Bot', '复盘', '待办', '矩阵', '群聊', '统计', '备份', '账号', '会议', '成长'])
+    expect(getPrimaryLabels()).toEqual(['会话', 'Bot', '复盘', '待办', '识海', '矩阵', '群聊', '统计', '备份', '账号', '会议', '成长'])
   })
 
   it('auto-collapses primary nav on short screens, shares scroll with integrations, and removes persistent notification rail button', () => {
@@ -146,7 +148,7 @@ describe('Sidebar primary nav core ordering & drag reorder', () => {
     const collapsedLabels = Array.from(container.querySelectorAll('.sidebar-primary-nav .sidebar-nav-link')).map(
       (el) => el.getAttribute('aria-label'),
     )
-    expect(collapsedLabels).toEqual(['会话', 'Bot', '待办', '矩阵', '会议'])
+    expect(collapsedLabels).toEqual(['会话', 'Bot', '待办', '识海', '会议'])
 
     // Primary nav and integrations share one scroll container
     const scrollBox = container.querySelector('.workspace-navigation-scroll')
@@ -158,12 +160,12 @@ describe('Sidebar primary nav core ordering & drag reorder', () => {
     const tools = container.querySelector('.workspace-navigation-tools')
     expect(tools?.textContent).not.toContain('通知')
 
-    // Clicking expand reveals all 11 primary nav items
+    // Clicking expand reveals all 12 primary nav items
     fireEvent.click(screen.getByRole('button', { name: /展开更多导航/ }))
     const expandedLabels = Array.from(container.querySelectorAll('.sidebar-primary-nav .sidebar-nav-link')).map(
       (el) => el.getAttribute('aria-label'),
     )
-    expect(expandedLabels).toHaveLength(11)
+    expect(expandedLabels).toHaveLength(12)
     expect(localStorage.getItem('astrorder:sidebar-primary-nav-fold')).toBe('expanded')
 
     // Clicking collapse folds them back
@@ -208,7 +210,7 @@ describe('Sidebar primary nav core ordering & drag reorder', () => {
     const primaryLabels = Array.from(document.querySelectorAll('.sidebar-primary-nav .sidebar-nav-link')).map(
       (el) => el.getAttribute('aria-label'),
     )
-    expect(primaryLabels).toEqual(['会话', 'Bot', '待办', '群聊', '备份', '复盘', '会议', '成长'])
+    expect(primaryLabels).toEqual(['会话', 'Bot', '待办', '识海', '群聊', '备份', '复盘', '会议', '成长'])
     expect(primaryLabels).not.toContain('矩阵')
     expect(primaryLabels).not.toContain('统计')
     expect(primaryLabels).not.toContain('账号')

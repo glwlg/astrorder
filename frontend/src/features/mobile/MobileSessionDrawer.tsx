@@ -29,11 +29,12 @@ import { hapticFeedback } from './mobileGestures'
 type SessionMenu = { session: Session; x: number; y: number }
 type ProjectMenu = { project: ProjectGroup; x: number; y: number }
 
-export function MobileSessionDrawer({ groups, pins, pinnedProjects, selectedKey, appearance, onSelect, onPin, onPinProject, onCreate, onDeleteProject, onDeleteSession, onManageProjectDatabase, onCopyProjectPath, agents, onHandoffSession, onRenameSession, onCopySessionId, onForkSession, onForkWorktreeSession, isSearching, searchHits, searchLoading, onSelectSearchHit }: {
+export function MobileSessionDrawer({ groups, pins, pinnedProjects, selectedKey, appearance, onSelect, onPin, onPinProject, onCreate, onRenameProject, onDeleteProject, onDeleteSession, onManageProjectDatabase, onCopyProjectPath, agents, onHandoffSession, onRenameSession, onCopySessionId, onForkSession, onForkWorktreeSession, isSearching, searchHits, searchLoading, onSelectSearchHit }: {
   groups: ProjectGroup[]; pins: Record<string, boolean>; selectedKey: string; appearance: ProjectAppearanceMap
   onSelect: (session: Session) => void; onPin: (session: Session) => void
   pinnedProjects: string[]; onPinProject: (project: ProjectGroup) => void
   onCreate?: (project: ProjectGroup) => void
+  onRenameProject?: (project: ProjectGroup) => void
   onDeleteProject?: (project: ProjectGroup, event?: { clientX: number; clientY: number }) => void
   onDeleteSession?: (session: Session, event?: { clientX: number; clientY: number }) => void
   onManageProjectDatabase?: (project: ProjectGroup) => void
@@ -355,6 +356,11 @@ export function MobileSessionDrawer({ groups, pins, pinnedProjects, selectedKey,
           {pinnedProjects.includes(projectMenu.project.key) ? '取消置顶项目' : '置顶项目'}
         </button>
         {onCreate && <button role="menuitem" onClick={() => { onCreate(projectMenu.project); setProjectMenu(null) }}><IconPlus size={17} />新建会话</button>}
+        {onRenameProject && !projectMenu.project.key.startsWith('unmarked:') && (
+          <button role="menuitem" onClick={() => { onRenameProject(projectMenu.project); setProjectMenu(null) }}>
+            <EditPencilIcon size={18} />重命名项目
+          </button>
+        )}
         {onCopyProjectPath && projectMenu.project.workspace?.trim() && (
           <button role="menuitem" onClick={() => { onCopyProjectPath(projectMenu.project); setProjectMenu(null) }}>
             <CopyDocsIcon size={18} />复制项目路径

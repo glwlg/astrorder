@@ -18,7 +18,7 @@ import { useShallow } from 'zustand/react/shallow'
 import { Navigate, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { ApiError, api } from '../../api/client'
 import { messageForkModeForAgent } from '../../domain/handoff'
-import { findSessionHandoff, newCommandId, scopeKey } from '../../domain/semantics'
+import { newCommandId, scopeKey } from '../../domain/semantics'
 import type { Approval, Command, Message, Session, Task } from '../../domain/types'
 import { ImageLightbox } from '../../components/ImageLightbox'
 import { SessionStatusLabel } from '../../components/Status'
@@ -143,41 +143,39 @@ export function ChatPage() {
   return <ChatPageBody key={routeKey} />
 }
 
+function WelcomeViewContainer({ agents }: { agents: Record<string, import('../../domain/types').Agent> }) {
+  const sessions = useAstrorderStore(useShallow(selectSessions))
+  return <WelcomeView sessions={sessions} agents={agents} />
+}
+
 function ChatPageBody() {
   const { sessionId } = useParams()
   const location = useLocation()
   const [searchParams] = useSearchParams()
   const queryClient = useQueryClient()
   const navigate = useNavigate()
-  const sessions = useAstrorderStore(useShallow(selectSessions))
-  const allSessionsMap = useAstrorderStore((state) => state.sessions)
-  const allSessions = useMemo(() => Object.values(allSessionsMap), [allSessionsMap])
   const agents = useAstrorderStore((state) => state.agents)
   const forceWelcome = Boolean((location.state as { welcome?: boolean } | null)?.welcome)
   const decodedSessionId = sessionId ? decodeURIComponent(sessionId) : undefined
   const requestedAgent = searchParams.get('agent_id')
-  const directHiddenSession = useAstrorderStore((state) =>
-    !forceWelcome && decodedSessionId && requestedAgent
-      ? (state.sessions[scopeKey(requestedAgent, decodedSessionId)] ?? null)
-      : null,
-  )
-  const selected = useMemo(() => {
-    const visible = resolveSession(sessions, decodedSessionId, requestedAgent, forceWelcome)
-    if (visible) return visible
-    // Allow direct navigation into hidden Swarm / subagent child sessions (`ephemeral: true`).
-    return directHiddenSession
-  }, [decodedSessionId, directHiddenSession, forceWelcome, requestedAgent, sessions])
-  const selectedHasLiveActivity = useAstrorderStore((state) => {
-    if (!selected) return false
-    const at = state.liveActivityAt[scopeKey(selected.agent_id, selected.id)]
-    if (typeof at !== 'number') return false
-    const age = Date.now() - at
-    return age >= 0 && age < 15_000
+  // O(1) lookup for the active session so background updates to 1000+ unrelated
+  // sessions do not re-render the entire ChatPageBody, Transcript, or ChatComposer.
+  const selected = useAstrorderStore((state): Session | null => {
+    if (!sessionId) {
+      if (forceWelcome) return null
+      const visible = selectSessions(state)
+      return visible.length === 1 ? visible[0] : null
+    }
+    if (requestedAgent && decodedSessionId) {
+      const direct = state.sessions[scopeKey(requestedAgent, decodedSessionId)]
+      if (direct) return direct
+    }
+    const visible = selectSessions(state)
+    return resolveSession(visible, decodedSessionId, requestedAgent, forceWelcome)
   })
-  void selectedHasLiveActivity
   const isOfficeMode = useIsOfficeExperience(selected)
 
-  const sessionUsage = useQuery({ queryKey: ['astrorder', 'session_usage', selected?.id, selected?.agent_id], queryFn: () => selected ? api.getSessionUsage(selected.id, selected.agent_id) : Promise.reject(), enabled: Boolean(selected), retry: false, staleTime: 0, refetchOnWindowFocus: false })
+  const sessionUsage = useQuery({ queryKey: ['astrorder', 'session_usage', selected?.id, selected?.agent_id], queryFn: () => selected ? api.getSessionUsage(selected.id, selected.agent_id) : Promise.reject(), enabled: Boolean(selected), retry: false, staleTime: 10_000, refetchOnWindowFocus: false })
 
   const [activeBotGroup, setActiveBotGroup] = useState<import('../../domain/types').BotGroup | null>(null)
   useEffect(() => {
@@ -199,7 +197,26 @@ function ChatPageBody() {
   const [forkWorktree, setForkWorktree] = useState(false)
   const [forkBranchName, setForkBranchName] = useState('')
   const [forkLoading, setForkLoading] = useState(false)
-  const handoffPeer = useMemo(() => findSessionHandoff(selected, sessions), [selected, sessions])
+  const handoffPeer = useAstrorderStore(
+    useShallow((state): { session: Session; direction: 'from' | 'to' } | null => {
+      if (!selected) return null
+      if (selected.handoff_from_agent_id && selected.handoff_from_session_id && selected.handoff_context?.trim()) {
+        const source = state.sessions[scopeKey(selected.handoff_from_agent_id, selected.handoff_from_session_id)]
+        if (source && !source.ephemeral) return { session: source, direction: 'from' }
+      }
+      for (const s of Object.values(state.sessions)) {
+        if (
+          !s.ephemeral &&
+          s.handoff_from_agent_id === selected.agent_id &&
+          s.handoff_from_session_id === selected.id &&
+          s.handoff_context?.trim()
+        ) {
+          return { session: s, direction: 'to' }
+        }
+      }
+      return null
+    }),
+  )
   const [detailsOpened, { open: openDetails, close: closeDetails }] = useDisclosure(false)
   const [detailsPinned, setDetailsPinned] = useState(false)
   const layoutRef = useRef<HTMLDivElement>(null)
@@ -368,6 +385,9 @@ function ChatPageBody() {
   const approvals = useAstrorderStore(useShallow((state) => selected ? selectApprovals(state, selected.agent_id, selected.id) : NO_APPROVALS))
   const tasks = useAstrorderStore(useShallow((state) => selected ? selectTasks(state, selected.agent_id, selected.id) : NO_TASKS))
   const selectedTask = tasks.find((task) => task.id === taskSelection?.id && task.agent_id === taskSelection.agent_id && task.session_id === taskSelection.session_id) ?? null
+  const selectedTaskTargetExists = useAstrorderStore((state) =>
+    selectedTask?.target_id ? Boolean(state.sessions[scopeKey(selectedTask.agent_id, selectedTask.target_id)]) : false,
+  )
   const agent = useMemo(() => {
     if (!selected) return undefined
     // 优先精确匹配
@@ -443,7 +463,7 @@ function ChatPageBody() {
 
   const handleStopTask = async (task: Task) => {
     if (!selected || !agent?.capabilities.includes('stop') || !task.target_id) return
-    const target = sessions.find(session => session.agent_id === task.agent_id && session.id === task.target_id)
+    const target = useAstrorderStore.getState().sessions[scopeKey(task.agent_id, task.target_id)]
     if (!target) return
     const id = newCommandId()
     const command: Command = { id, session_id: target.id, agent_id: target.agent_id, action: 'stop', state: 'received', text: '', attachments: [], created_at: new Date().toISOString(), error: null, target_id: target.id }
@@ -527,7 +547,7 @@ function ChatPageBody() {
   if (!selected) {
     return (
       <div className="route-page chat-page">
-        <WelcomeView sessions={sessions} agents={agents} />
+        <WelcomeViewContainer agents={agents} />
       </div>
     )
   }
@@ -801,7 +821,6 @@ function ChatPageBody() {
               session={activeWorktreeState.effectiveSession ?? selected}
               agent={agent}
               agents={agents}
-              allSessions={allSessions}
               tasks={tasks}
               messages={messages}
               swarm={sessionSwarm.data}
@@ -946,7 +965,7 @@ function ChatPageBody() {
         } : null}
       />
       <Drawer opened={taskDetailsOpened && selectedTask !== null} onClose={() => { closeTaskDetails(); setTaskSelection(null) }} title="任务详情" position={mobileTaskSheet ? 'bottom' : 'right'} size={mobileTaskSheet ? 'min(88vh, 620px)' : 'min(92vw, 520px)'}>
-        {selectedTask && <TaskDetails task={selectedTask} canStop={Boolean(agent?.capabilities.includes('stop') && sessions.some(session => session.agent_id === selectedTask.agent_id && session.id === selectedTask.target_id) && ['pending', 'running', 'waiting_approval'].includes(selectedTask.status))} onStop={(task) => void handleStopTask(task)} onOpenSession={(sid, aid) => { closeTaskDetails(); setTaskSelection(null); navigate(`/chat/${encodeURIComponent(sid)}?agent_id=${encodeURIComponent(aid)}`) }} onJumpToLatest={() => window.scrollTo({ top: document.body.scrollHeight, behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' })} onClose={() => { closeTaskDetails(); setTaskSelection(null) }} />}
+        {selectedTask && <TaskDetails task={selectedTask} canStop={Boolean(agent?.capabilities.includes('stop') && selectedTaskTargetExists && ['pending', 'running', 'waiting_approval'].includes(selectedTask.status))} onStop={(task) => void handleStopTask(task)} onOpenSession={(sid, aid) => { closeTaskDetails(); setTaskSelection(null); navigate(`/chat/${encodeURIComponent(sid)}?agent_id=${encodeURIComponent(aid)}`) }} onJumpToLatest={() => window.scrollTo({ top: document.body.scrollHeight, behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' })} onClose={() => { closeTaskDetails(); setTaskSelection(null) }} />}
       </Drawer>
       <Drawer
         opened={!isOfficeMode && sessionCheckpoints.pluginEnabled && checkpointsOpened && Boolean(selected)}

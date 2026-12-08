@@ -9,6 +9,7 @@ import {
   IconLayoutGrid,
   IconMicrophone,
   IconNotebook,
+  IconSparkles,
   IconUsers,
 } from '@tabler/icons-react'
 import {
@@ -17,6 +18,7 @@ import {
   HardDrivesIcon,
   IdentificationCardIcon,
   MicrophoneIcon,
+  NoosphereIcon,
   NotebookIcon,
   SquaresFourIcon,
   UsersThreeIcon,
@@ -30,6 +32,7 @@ import {
   WORKSPACE_LEARNING_RADAR_PLUGIN_ID,
   WORKSPACE_MEETINGS_PLUGIN_ID,
   WORKSPACE_MONITOR_PLUGIN_ID,
+  WORKSPACE_NOOSPHERE_PLUGIN_ID,
 } from '../plugins/builtinPlugins'
 import { extensionRegistry } from './extensionRegistry'
 import type {
@@ -79,13 +82,42 @@ function createTestAgentAccountsPage(): ExtensionPageComponent {
   }
 }
 
-// In production builds, all 8 workspace pages are delivered exclusively as
+// In production builds, all 9 workspace pages are delivered exclusively as
 // official hot-loaded ESM plugins (`plugins/official/workspace-*`). Guarding
 // the array with `import.meta.env.MODE === 'test'` guarantees Vite eliminates
-// all 8 page chunks from `frontend/dist` and `desktop-wails/assets/app`.
+// all 9 page chunks from `frontend/dist` and `desktop-wails/assets/app`.
 export const BUILTIN_WORKSPACE_PAGES: readonly ExtensionPageRegistration[] =
   import.meta.env.MODE === 'test'
     ? [
+  {
+    pluginId: WORKSPACE_NOOSPHERE_PLUGIN_ID,
+    id: 'noosphere',
+    title: '识海',
+    navLabel: '识海',
+    mobileLabel: '识海',
+    mobileHeaderTitle: '识海',
+    mobileHeaderAriaLabel: '识海，打开会话列表',
+    icon: NoosphereIcon,
+    mobileIcon: IconSparkles,
+    path: '/noosphere',
+    mobilePath: '/mobile/noosphere',
+    order: 30,
+    hideInOfficeMode: false,
+    hasSecondaryPanel: false,
+    showInSidebar: true,
+    showInMobileApps: true,
+    mobileLayout: 'office',
+    component: lazyPage(() => import('../noosphere/NoospherePage'), 'NoospherePage'),
+    command: {
+      id: 'route:noosphere',
+      title: '识海（个人认知中枢与脉络）',
+      subtitle: '/noosphere',
+      to: '/noosphere',
+      keywords: 'noosphere mind capsule 识海 脉络 图谱 星图 原则 记忆 推演 胶囊',
+      icon: IconSparkles,
+    },
+    source: 'builtin',
+  },
   {
     pluginId: WORKSPACE_MONITOR_PLUGIN_ID,
     id: 'monitor',

@@ -187,9 +187,9 @@ export function SessionRuntimeFacts({
     queryKey: ['astrorder', 'session_usage', session.id, session.agent_id],
     queryFn: () => api.getSessionUsage(session.id, session.agent_id),
     retry: false,
-    staleTime: 5000,
+    staleTime: 10_000,
     refetchIntervalInBackground: false,
-    refetchInterval: !userIdle && session.status === 'running' ? 3000 : false,
+    refetchInterval: !userIdle && session.status === 'running' ? 8_000 : false,
   })
   const modelRoute = model.data?.model ? `${model.data.provider ? `${model.data.provider}/` : ''}${model.data.model}` : ''
   const agyQuotaPaused = isDirectAntigravityModelRoute(modelRoute, agent?.kind)

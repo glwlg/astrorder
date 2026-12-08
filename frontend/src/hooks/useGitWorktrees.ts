@@ -64,6 +64,7 @@ export function useGitWorktrees(
     enabled,
     retry: false,
     staleTime: 60_000,
+    placeholderData: (previous) => previous,
     refetchIntervalInBackground: false,
   })
 }

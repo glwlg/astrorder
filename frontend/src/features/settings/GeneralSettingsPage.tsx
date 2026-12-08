@@ -4,7 +4,10 @@ import { notifications } from '@mantine/notifications'
 import { useNotificationPermissionControl } from '../../components/NotificationPermissionControl'
 import { AppearanceSettingsPage } from '../appearance/AppearanceSettingsPage'
 import { setAppProfile, useAppProfile, type AppProfile } from '../office/appProfile'
+import { OfficeCommandCenterCard } from '../office/OfficeCommandCenterCard'
+import { OfficeGovernanceCard } from '../office/OfficeGovernanceCard'
 import { OfficePersonaCard } from '../office/OfficePersonaCard'
+import { WorkspaceWatchCard } from '../office/WorkspaceWatchCard'
 import { openOnboardingWizard } from '../office/OnboardingWizard'
 import { AgentIdleReconnectSetting } from './AgentIdleReconnectSetting'
 
@@ -176,6 +179,12 @@ export function GeneralSettingsPage() {
       <AgentIdleReconnectSetting />
 
       <OfficePersonaCard />
+
+      <OfficeCommandCenterCard />
+
+      <WorkspaceWatchCard />
+
+      <OfficeGovernanceCard />
 
       <AppearanceSettingsPage embedded />
     </div>

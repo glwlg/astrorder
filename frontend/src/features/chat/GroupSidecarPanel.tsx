@@ -8,6 +8,7 @@ import { scopeKey } from "../../domain/semantics";
 import { useAstrorderStore } from "../../state/store";
 import { artifactViewerRegistry } from "../sidecar/registry";
 import { SidecarHeader } from "../sidecar/SidecarHeader";
+import { openSidecarTabInPopout } from "../sidecar/popoutWindow";
 import { groupSidecarKey, useSidecarStore } from "../sidecar/sidecarStore";
 import { SidecarBlackboardPanel } from "./SidecarBlackboardPanel";
 import { GroupFileSourceScope } from "./GroupFileSourceScope";
@@ -56,10 +57,34 @@ export function GroupSidecarPanel({ group }: { group: BotGroup }) {
     }
   };
 
+  const handlePopoutTab = async (tabId: string) => {
+    const target = tabs.find((tab) => tab.id === tabId);
+    if (!target) return;
+    const session = target.artifact ? sourceSession(target.artifact) : null;
+    const result = await openSidecarTabInPopout(target, {
+      session,
+      groupContext: { groupId: group.id, groupName: group.name },
+    });
+    if (result === "fallback") {
+      notifications.show({ color: "yellow", message: "未能弹出新窗口，请检查浏览器是否拦截了弹窗" });
+      return;
+    }
+    if (dirtyTabs[tabId]) {
+      notifications.show({ color: "blue", message: "已在新窗口打开，当前标签页保留未保存修改" });
+      return;
+    }
+    const closingLast = tabs.length <= 1;
+    store.closeTab(tabId);
+    if (closingLast) {
+      store.setIsOpen(false);
+    }
+  };
+
   return <GroupFileSourceScope groupId={group.id} revision={group.updated_at}>
   <aside className="group-sidecar" aria-label="群聊工作台">
     <SidecarHeader tabs={tabs} activeId={activeTabId} dirtyTabs={dirtyTabs}
       onSelect={store.setActiveTabId} onCloseTab={store.closeTab}
+      onPopoutTab={(tabId) => { void handlePopoutTab(tabId); }}
       onClose={() => store.setIsOpen(false)} closeLabel="收起群聊工作台" />
     <div className="group-sidecar-body">
       {!activeTab && <div className="group-sidecar-empty">

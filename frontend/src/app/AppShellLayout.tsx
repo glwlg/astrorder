@@ -113,21 +113,12 @@ export function AppShellLayout({ chatReturnPath }: { chatReturnPath: string }) {
     const pagePath = resolveExtensionPagePath(page)
     return location.pathname === pagePath || location.pathname.startsWith(`${pagePath}/`)
   })
-  const compactNavigation =
-    location.pathname.startsWith('/bots') ||
-    location.pathname.startsWith('/inbox') ||
-    location.pathname.startsWith('/digest') ||
-    location.pathname.startsWith('/meetings') ||
-    location.pathname.startsWith('/learning') ||
-    location.pathname.startsWith('/agent-accounts') ||
-    location.pathname.startsWith('/backups') ||
-    location.pathname.startsWith('/analytics') ||
-    location.pathname.startsWith('/integrations') ||
-    location.pathname.startsWith('/plugins') ||
-    location.pathname.startsWith('/ext-page/') ||
-    location.pathname.startsWith('/colab-compute') ||
-    location.pathname.startsWith('/im-bridge') ||
-    Boolean(activeExtensionPage && !activeExtensionPage.hasSecondaryPanel)
+  const isGroupChatRoute = location.pathname.startsWith('/chat/group-')
+  const isChatRoute =
+    location.pathname === '/' ||
+    location.pathname === '/chat' ||
+    (location.pathname.startsWith('/chat/') && !isGroupChatRoute)
+  const compactNavigation = !(isChatRoute || Boolean(activeExtensionPage?.hasSecondaryPanel))
 
   useEffect(() => {
     let lastHydratedAt = Date.now()

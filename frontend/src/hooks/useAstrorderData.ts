@@ -183,7 +183,7 @@ export function useSessionResources(
     queryFn: () => api.syncSession(session!.id, session!.agent_id),
     enabled: authenticated && Boolean(session) && (!skipIdleSync || sessionIsActive),
     retry: false,
-    staleTime: skipIdleSync ? 30_000 : 0,
+    staleTime: skipIdleSync ? 30_000 : 15_000,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
   })

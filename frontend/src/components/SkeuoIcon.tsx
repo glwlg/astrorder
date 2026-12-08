@@ -67,6 +67,11 @@ export type SkeuoIconName =
   | 'target'
   | 'briefcase'
   | 'xshell-bridge'
+  | 'noosphere'
+  | 'star-person'
+  | 'star-project'
+  | 'star-org'
+  | 'star-asset'
 
 export interface SkeuoIconProps {
   size?: number | string

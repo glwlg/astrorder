@@ -47,6 +47,7 @@ import {
   WORKSPACE_LEARNING_RADAR_PLUGIN_ID,
   WORKSPACE_MEETINGS_PLUGIN_ID,
   WORKSPACE_MONITOR_PLUGIN_ID,
+  WORKSPACE_NOOSPHERE_PLUGIN_ID,
 } from '../features/plugins/builtinPlugins'
 import { usePluginSettingsStore } from '../features/plugins/pluginSettingsStore'
 import { registerBuiltinWorkspacePages } from '../features/extensions/builtinWorkspacePages'
@@ -122,6 +123,7 @@ const CORE_NAV_ITEMS: SidebarNavItem[] = [
 // while keeping canonical nav IDs so hover cards (analytics usage, account quota), badges,
 // drag-to-monitor, duotone workbench icons, and saved nav order work identically to core tabs.
 const STANDARD_WORKSPACE_PAGE_BY_PLUGIN = new Map<string, string>([
+  [WORKSPACE_NOOSPHERE_PLUGIN_ID, 'noosphere'],
   [WORKSPACE_MONITOR_PLUGIN_ID, 'monitor'],
   [WORKSPACE_GROUPS_PLUGIN_ID, 'groups'],
   [WORKSPACE_ANALYTICS_GATEWAY_PLUGIN_ID, 'analytics'],
@@ -485,9 +487,6 @@ export function Sidebar({
   const isInbox = location.pathname.startsWith('/inbox')
   const isGroups = location.pathname.startsWith('/groups') || location.pathname.startsWith('/chat/group-')
   const isMonitorRoute = location.pathname.startsWith('/monitor')
-  const isIntegrations = location.pathname.startsWith('/integrations/')
-  const isPluginsRoute = location.pathname.startsWith('/plugins')
-  const isDynamicExtRoute = location.pathname.startsWith('/ext-page/')
   const matchesPathPrefix = (target: string) =>
     location.pathname === target || location.pathname.startsWith(`${target}/`)
   const activeExtensionPage = allRegisteredPages.find((page) => {
@@ -495,7 +494,11 @@ export function Sidebar({
     const pagePath = resolveExtensionPagePath(page)
     return matchesPathPrefix(pagePath)
   })
-  const isChat = !isBots && !isInbox && !isIntegrations && !isPluginsRoute && !isDynamicExtRoute && !activeExtensionPage
+  const isChat =
+    (location.pathname === '/' ||
+      location.pathname === '/chat' ||
+      (location.pathname.startsWith('/chat/') && !isGroups)) &&
+    !activeExtensionPage
   const isInChatSession = isChat && (
     (location.pathname.startsWith('/chat/') && !location.pathname.startsWith('/chat/group-')) ||
     Boolean(activeSessionKey)

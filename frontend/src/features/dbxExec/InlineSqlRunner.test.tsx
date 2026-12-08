@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
 import { MantineProvider } from '@mantine/core'
 import { notifications } from '@mantine/notifications'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
@@ -10,6 +12,7 @@ import { usePluginSettingsStore } from '../plugins/pluginSettingsStore'
 import * as databaseTool from '../sidecar/databaseTool'
 import { DBX_PLUGIN_ID, databaseToolRegistry } from '../sidecar/databaseTool'
 import { useProjectDbStore } from './projectDbStore'
+import { SqlBatchConfirmModal } from './SqlExecuteConfirmModal'
 import { useSqlFileStatusStore } from './sqlFileStatusStore'
 
 const sampleSession: Session = {
@@ -399,5 +402,74 @@ describe('Inline SQL execution in MarkdownContent', () => {
         expect.any(AbortSignal),
       )
     })
+  })
+
+  it('keeps large batch SQL confirmation lists uncrushed and supports expanding individual or all SQL previews', () => {
+    const prodTarget = {
+      id: 't-prod',
+      connection_id: 'conn-prod',
+      connection_name: '线上数据库',
+      database: 'opscore',
+      is_prod: true,
+      is_default: true,
+    }
+    const steps = Array.from({ length: 14 }, (_, idx) => ({
+      order: idx + 1,
+      runKey: `step-${idx + 1}`,
+      label: `${String(idx + 1).padStart(3, '0')}_indexes.sql`,
+      sourceKind: 'file' as const,
+      sourcePath: `backend/migrations/${String(idx + 1).padStart(3, '0')}_indexes.sql`,
+      sql: `-- Wave 1 migration ${idx + 1}\nCREATE INDEX CONCURRENTLY idx_${idx + 1} ON tbl_${idx + 1} (id);\nANALYZE tbl_${idx + 1};`,
+      classification: {
+        risk_level: 'destructive' as const,
+        statement_count: 2,
+        primary_verb: 'CREATE',
+        read_only_allowed: false,
+        warnings: ['包含 DDL 或权限变更语句（CREATE）'],
+      },
+    }))
+
+    render(
+      <MantineProvider>
+        <SqlBatchConfirmModal
+          request={{ target: prodTarget, steps }}
+          targets={[prodTarget]}
+          onChangeTarget={vi.fn()}
+          onCancel={vi.fn()}
+          onConfirm={vi.fn()}
+        />
+      </MantineProvider>,
+    )
+
+    // Summary stays compact instead of repeating all 14 filenames at the top of the modal.
+    expect(screen.getByText(/本次流水线包含 14 个写入\/DDL 步骤（含 #1 001_indexes\.sql/)).toBeInTheDocument()
+    expect(screen.queryAllByTestId('sql-batch-step-preview')).toHaveLength(0)
+
+    const toggleAllBtn = screen.getByRole('button', { name: '全部展开' })
+    expect(toggleAllBtn).toHaveAttribute('aria-expanded', 'false')
+
+    // Expanding step #1 shows both its warning and full SQL preview.
+    const step1Btn = screen.getByRole('button', { name: /#1.*001_indexes\.sql/ })
+    fireEvent.click(step1Btn)
+    expect(step1Btn).toHaveAttribute('aria-expanded', 'true')
+    const previews = screen.getAllByTestId('sql-batch-step-preview')
+    expect(previews).toHaveLength(1)
+    expect(previews[0]).toHaveTextContent(/CREATE INDEX CONCURRENTLY idx_1/)
+    expect(screen.getByText('包含 DDL 或权限变更语句（CREATE）')).toBeInTheDocument()
+    // Mixed state keeps "全部展开" with aria-expanded="false".
+    expect(screen.getByRole('button', { name: '全部展开' })).toHaveAttribute('aria-expanded', 'false')
+
+    // Clicking "全部展开" opens all 14 steps and flips to "全部收起" (aria-expanded="true").
+    fireEvent.click(screen.getByRole('button', { name: '全部展开' }))
+    expect(screen.getAllByTestId('sql-batch-step-preview')).toHaveLength(14)
+    const collapseAllBtn = screen.getByRole('button', { name: '全部收起' })
+    expect(collapseAllBtn).toHaveAttribute('aria-expanded', 'true')
+
+    fireEvent.click(collapseAllBtn)
+    expect(screen.queryAllByTestId('sql-batch-step-preview')).toHaveLength(0)
+
+    // Regression guard: step cards inside the flex scroll container must never shrink below intrinsic height.
+    const inlineSqlCss = readFileSync(path.resolve(process.cwd(), 'src/features/dbxExec/inlineSql.css'), 'utf8')
+    expect(inlineSqlCss).toMatch(/\.sql-batch-step-item\s*\{[^}]*flex:\s*0\s+0\s+auto;/s)
   })
 })

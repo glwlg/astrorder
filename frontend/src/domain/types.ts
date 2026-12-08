@@ -264,6 +264,7 @@ export interface CommandPayload {
   text: string;
   attachment_ids: string[];
   target_id: string | null;
+  disable_noosphere_capsule?: boolean;
 }
 
 export type TaskKind = "background" | "todo" | "subagent" | "tool";
@@ -307,8 +308,14 @@ export interface EventEnvelope {
   data: Record<string, unknown>;
 }
 
+export interface SessionReadMarker {
+  notice_key: string;
+  cursor?: number;
+}
+
 export interface BootstrapPayload {
   notifications?: EventNotification[];
+  session_read_markers?: Record<string, SessionReadMarker | string>;
   commands?: Command[];
   approvals?: Approval[];
   protocol_version: number;

@@ -390,10 +390,6 @@ function resolveActiveSessionFromStores(
   activeSessionKey: string | null,
   sessions: Record<string, Session>,
 ): Session | null {
-  if (activeSessionKey && sessions[activeSessionKey]) {
-    return sessions[activeSessionKey]
-  }
-
   if (typeof window !== 'undefined') {
     const match = window.location.pathname.match(/^\/(?:mobile\/)?chat\/([^/?#]+)/)
     if (match) {
@@ -410,6 +406,21 @@ function resolveActiveSessionFromStores(
       }
       const matched = Object.values(sessions).find((item) => item.id === sessionId)
       if (matched) return matched
+    }
+  }
+
+  if (activeSessionKey) {
+    if (sessions[activeSessionKey]) {
+      return sessions[activeSessionKey]
+    }
+    if (!activeSessionKey.startsWith('group:') && !activeSessionKey.includes('::')) {
+      const sep = activeSessionKey.indexOf(':')
+      if (sep > 0) {
+        const normalizedKey = `${activeSessionKey.slice(0, sep)}::${activeSessionKey.slice(sep + 1)}`
+        if (sessions[normalizedKey]) {
+          return sessions[normalizedKey]
+        }
+      }
     }
   }
 

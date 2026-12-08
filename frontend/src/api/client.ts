@@ -13,6 +13,7 @@ import type {
   RuntimePayload,
   Session,
   SessionHandoffContext,
+  SessionReadMarker,
   SessionSwarm,
   SessionSchedule,
   SessionScheduleInput,
@@ -589,12 +590,162 @@ export interface LocalVoicePluginStatus {
   name: string
   enabled: boolean
   state: 'disabled' | 'installing' | 'starting' | 'running' | 'stopping' | 'error'
+  sleeping?: boolean
   available: boolean
   progress: number | null
   error: string | null
   pid: number | null
   device: string
   model: string
+}
+
+export type TTSEngineMode = 'auto' | 'cloud' | 'local' | 'system'
+
+export interface TTSVoicePreset {
+  id: string
+  sid: number
+  name: string
+  gender: 'female' | 'male'
+  style: string
+}
+
+export interface LocalTTSPluginStatus {
+  id: string
+  name: string
+  model: string
+  model_id: string
+  enabled: boolean
+  state: 'disabled' | 'installing' | 'ready' | 'error'
+  available: boolean
+  supported: boolean
+  progress: number | null
+  error: string | null
+  num_speakers: number
+  sample_rate: number
+  download_mb: number
+}
+
+export interface TTSConfigResponse {
+  engine: TTSEngineMode
+  effective_engine: TTSEngineMode | 'none'
+  cloud_configured: boolean
+  cloud_provider_id?: string
+  cloud_provider_name?: string
+  cloud_base_url?: string
+  cloud_api_key_set: boolean
+  cloud_api_key_masked?: string
+  cloud_model?: string
+  cloud_voice?: string
+  cloud_male_voice?: string
+  cloud_female_voice?: string
+  cloud_language?: string
+  cloud_format?: string
+  local_male_sid: number
+  local_female_sid: number
+  default_voice: string
+  default_rate: number
+  local_plugin?: LocalTTSPluginStatus | null
+  local_voices: TTSVoicePreset[]
+  system_supported: boolean
+}
+
+export interface TTSConfigPatch {
+  engine?: TTSEngineMode
+  cloud_provider_id?: string
+  cloud_base_url?: string
+  cloud_api_key?: string
+  clear_cloud_api_key?: boolean
+  cloud_model?: string
+  cloud_voice?: string
+  cloud_male_voice?: string
+  cloud_female_voice?: string
+  cloud_language?: string
+  cloud_format?: string
+  local_male_sid?: number
+  local_female_sid?: number
+  default_voice?: string
+  default_rate?: number
+}
+
+export interface TTSSynthesizeRequest {
+  text: string
+  voice?: string
+  rate?: number
+  engine?: TTSEngineMode
+  model?: string
+  language?: string
+}
+
+export interface TTSSynthesizeResult {
+  blob: Blob
+  contentType: string
+  engine: string
+  elapsedMs: number
+}
+
+export interface ATVVDeviceInfo {
+  device_path: string
+  name: string
+  mac?: string
+  vid?: string
+  pid?: string
+  profile?: string
+  protocol?: string
+}
+
+export interface BLERemoteProfileOption {
+  id: string
+  label: string
+  protocol: string
+  description?: string
+}
+
+export interface BLERemoteVoiceStatus {
+  supported: boolean
+  enabled: boolean
+  auto_submit: boolean
+  profile?: string
+  available_profiles?: BLERemoteProfileOption[]
+  state: 'disabled' | 'scanning' | 'connected' | 'recording' | 'transcribing' | 'error'
+  device?: ATVVDeviceInfo | null
+  protocol_version?: string
+  interaction_model?: string
+  last_transcript?: string
+  error?: string
+  discovered_count: number
+  discovered_devices?: ATVVDeviceInfo[]
+}
+
+export interface VoiceprintPluginStatus {
+  id: string
+  name: string
+  enabled: boolean
+  state: 'disabled' | 'installing' | 'ready' | 'error'
+  available: boolean
+  progress: number | null
+  error: string | null
+  vad_model: string
+  model: string
+  profile_count: number
+  system_audio_supported: boolean
+}
+
+export interface SpeakerProfile {
+  id: string
+  name: string
+  sample_count: number
+  dim: number
+  created_at: string
+  updated_at: string
+}
+
+export interface MeetingTranscribeResponse {
+  session_id: string
+  text: string
+  duration_seconds: number
+  vad_engine: string
+  voiceprint_ready: boolean
+  segments: MeetingTranscriptSegment[]
 }
 
 export const api = {
@@ -608,6 +759,63 @@ export const api = {
   },
   getLocalVoicePlugin: () => request<LocalVoicePluginStatus>('/audio/local-plugin'),
   setLocalVoicePlugin: (enabled: boolean) => jsonRequest<LocalVoicePluginStatus>('/audio/local-plugin', { enabled }, 'PUT'),
+  getTTSConfig: () => request<TTSConfigResponse>('/audio/tts-config'),
+  updateTTSConfig: (patch: TTSConfigPatch) => jsonRequest<TTSConfigResponse>('/audio/tts-config', patch, 'PUT'),
+  getLocalTTSPlugin: () => request<LocalTTSPluginStatus>('/audio/tts-plugin'),
+  setLocalTTSPlugin: (enabled: boolean) => jsonRequest<LocalTTSPluginStatus>('/audio/tts-plugin', { enabled }, 'PUT'),
+  synthesizeTTS: async (payload: TTSSynthesizeRequest, signal?: AbortSignal): Promise<TTSSynthesizeResult> => {
+    const startedAt = typeof performance !== 'undefined' ? performance.now() : Date.now()
+    const response = await authenticatedApiFetch('/api/v1/audio/tts', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal,
+    })
+    if (!response.ok) {
+      let detail = `语音合成失败 (HTTP ${response.status})`
+      try {
+        const errBody = await response.json() as { detail?: string; error?: string }
+        if (errBody?.detail) detail = errBody.detail
+        else if (errBody?.error) detail = errBody.error
+      } catch {
+        // ignore parse error
+      }
+      throw new Error(detail)
+    }
+    const blob = await response.blob()
+    const endedAt = typeof performance !== 'undefined' ? performance.now() : Date.now()
+    return {
+      blob,
+      contentType: response.headers.get('Content-Type') || blob.type || 'audio/wav',
+      engine: response.headers.get('X-Astrorder-TTS-Engine') || '',
+      elapsedMs: Math.max(0, Math.round(endedAt - startedAt)),
+    }
+  },
+  getBLERemoteVoice: () => request<BLERemoteVoiceStatus>('/audio/ble-remote'),
+  setBLERemoteVoice: (payload: { enabled?: boolean; auto_submit?: boolean; profile?: string }) =>
+    jsonRequest<BLERemoteVoiceStatus>('/audio/ble-remote', payload, 'PUT'),
+  triggerBLERemoteVoice: (action: 'start' | 'stop') =>
+    jsonRequest<{ ok: boolean; status: BLERemoteVoiceStatus }>('/audio/ble-remote/trigger', { action }, 'POST'),
+  getVoiceprintPlugin: () => request<VoiceprintPluginStatus>('/audio/voiceprint-plugin'),
+  setVoiceprintPlugin: (enabled: boolean) => jsonRequest<VoiceprintPluginStatus>('/audio/voiceprint-plugin', { enabled }, 'PUT'),
+  listSpeakerProfiles: () => request<{ items: SpeakerProfile[] }>('/audio/speaker-profiles'),
+  enrollSpeakerProfileFromSession: (payload: {
+    name: string
+    session_id: string
+    cluster_id?: string
+    segment_id?: string
+  }) => jsonRequest<SpeakerProfile>('/audio/speaker-profiles', payload, 'POST'),
+  enrollSpeakerProfileFromAudio: async (name: string, file: File | Blob, fileName?: string): Promise<SpeakerProfile> => {
+    const resolvedName = fileName || (file instanceof File ? file.name : 'sample.wav')
+    const fd = new FormData()
+    fd.append('name', name)
+    fd.append('file', file, resolvedName)
+    return request<SpeakerProfile>('/audio/speaker-profiles', { method: 'POST', body: fd })
+  },
+  renameSpeakerProfile: (id: string, name: string) =>
+    jsonRequest<SpeakerProfile>('/audio/speaker-profiles', { id, name }, 'PATCH'),
+  deleteSpeakerProfile: (id: string) =>
+    request<{ ok: boolean; id: string }>(`/audio/speaker-profiles?id=${encodeURIComponent(id)}`, { method: 'DELETE' }),
   getRtk: (id: string, days: string) => request<RtkStatus>(`/rtk/${encodeURIComponent(id)}?days=${encodeURIComponent(days)}`),
   installRtk: (id: string) => request<RtkStatus>(`/rtk/${encodeURIComponent(id)}/install`, { method: 'POST' }),
   upgradeRtk: (id: string) => request<RtkStatus>(`/rtk/${encodeURIComponent(id)}/upgrade`, { method: 'POST' }),
@@ -651,6 +859,12 @@ export const api = {
   getPreferences: () => request<WorkspacePreferences>('/preferences'),
   importPreferences: (values: PreferencePatch) => jsonRequest<WorkspacePreferences>('/preferences/import', values),
   updatePreferences: (values: PreferencePatch) => jsonRequest<WorkspacePreferences>('/preferences', values, 'PATCH'),
+  getSessionReadMarkers: () => request<{ markers: Record<string, SessionReadMarker> }>('/sessions/read-markers'),
+  markSessionsRead: (markers: Record<string, SessionReadMarker>) =>
+    jsonRequest<{ markers: Record<string, SessionReadMarker>; updated: Record<string, SessionReadMarker> }>(
+      '/sessions/read-markers',
+      { markers },
+    ),
   getAgentSessionCLI: (agentId: string) => request<{ ready: boolean; message: string; home: string }>(`/capabilities/session-cli?agent_id=${encodeURIComponent(agentId)}`),
   configureAgentSessionCLI: (agentId: string) => jsonRequest<{ ready: boolean; message: string; home: string }>('/capabilities/session-cli', { agent_id: agentId }),
   getObservations: (agentId: string, sessionId?: string) => request<{ status: { installed?: boolean; trusted?: boolean; needs_review?: boolean; last_event_at?: number }; items: { id: string; event: string; label: string; observed_at: number; tool_name?: string }[] }>(`/agents/${encodeURIComponent(agentId)}/observations${sessionId ? '?session_id='+encodeURIComponent(sessionId) : ''}`),
@@ -875,7 +1089,7 @@ export const api = {
         version_error?: string
       }>
     }>('/agents/upgrade/targets'),
-  createSession: (payload: { agent_id: string; workspace?: string | null; title?: string | null; project_id?: string | null; project_name?: string | null; parent_session_id?: string | null; ephemeral?: boolean; blackboard_scope?: 'session' | 'swarm' | 'group'; blackboard_scope_id?: string | null; worktree?: import('../domain/types').SessionWorktreePayload | null }) =>
+  createSession: (payload: { agent_id: string; workspace?: string | null; title?: string | null; project_id?: string | null; project_name?: string | null; parent_session_id?: string | null; ephemeral?: boolean; blackboard_scope?: 'session' | 'swarm' | 'group'; blackboard_scope_id?: string | null; worktree?: import('../domain/types').SessionWorktreePayload | null; noosphere_disable_capsule?: boolean }) =>
     jsonRequest<Session>('/sessions', payload),
   forkSession: (sessionId: string, { worktree, branch_name, ...payload }: { agent_id: string; title?: string | null; worktree?: boolean; branch_name?: string | null; worktree_path?: string | null; worktree_base_ref?: string | null; worktree_layout?: 'sibling' | 'inside'; worktree_copy_files?: string[]; target_message_id?: string | null; turn_index?: number | null }) =>
     jsonRequest<Session>(`${sessionPath(sessionId)}/fork`, { ...payload, create_worktree: worktree, worktree_branch: branch_name }),
@@ -997,6 +1211,20 @@ export const api = {
       '/projects',
       payload,
     ),
+  renameProject: (payload: {
+    project_key?: string
+    project_id?: string
+    source_id?: string
+    connection_id?: string | null
+    agent_id?: string | null
+    workspace?: string | null
+    name: string
+  }) =>
+    jsonRequest<{
+      ok: boolean
+      project: import('../domain/types').Project
+      projects?: import('../domain/types').Project[]
+    }>('/projects/rename', payload),
   getSessionModels: (sessionId: string, agentId: string) => request<{ items: { provider: string; model: string; label: string }[] }>(`${sessionPath(sessionId)}/models?agent_id=${encodeURIComponent(agentId)}`),
   getAgentCommands: (sessionId: string, agentId: string) => request<{ items: AgentCommand[] }>(`${sessionPath(sessionId)}/agent-commands?agent_id=${encodeURIComponent(agentId)}`),
   getAgentMentions: (sessionId: string, agentId: string) => request<{ items: AgentMention[] }>(`${sessionPath(sessionId)}/agent-mentions?agent_id=${encodeURIComponent(agentId)}`),
@@ -1528,6 +1756,29 @@ export const api = {
     request<OfficePersonaProfile>('/office/profile'),
   saveOfficeProfile: (payload: OfficePersonaProfile) =>
     jsonRequest<OfficePersonaProfile>('/office/profile', payload, 'PUT'),
+  getOfficeRouting: () =>
+    request<OfficeCommandCenterSettings>('/office/routing'),
+  saveOfficeRouting: (payload: OfficeCommandCenterSettings) =>
+    jsonRequest<OfficeCommandCenterSettings>('/office/routing', payload, 'PUT'),
+  getOfficeGovernance: () =>
+    request<ProjectGovernanceConfig>('/office/governance'),
+  saveOfficeGovernance: (payload: ProjectGovernanceConfig) =>
+    jsonRequest<ProjectGovernanceConfig>('/office/governance', payload, 'PUT'),
+  listWorkspaceWatches: () =>
+    request<WorkspaceWatchListResponse>('/workspace-watches'),
+  addWorkspaceWatch: (payload: WorkspaceWatchCreateRequest) =>
+    jsonRequest<{ ok: boolean; item: WorkspaceWatchRule }>('/workspace-watches', payload, 'POST'),
+  updateWorkspaceWatch: (id: string, payload: WorkspaceWatchUpdateRequest) =>
+    jsonRequest<{ ok: boolean; item: WorkspaceWatchRule }>(
+      `/workspace-watches/${encodeURIComponent(id)}`,
+      payload,
+      'PATCH',
+    ),
+  deleteWorkspaceWatch: (id: string) =>
+    request<{ ok: boolean; deleted: boolean; item: WorkspaceWatchRule }>(
+      `/workspace-watches/${encodeURIComponent(id)}`,
+      { method: 'DELETE' },
+    ),
   listRecentOfficeDocs: (params?: { workspace?: string; limit?: number }) => {
     const q = new URLSearchParams()
     if (params?.workspace) q.set('workspace', params.workspace)
@@ -1546,9 +1797,39 @@ export const api = {
   createTodo: (payload: OfficeTodoCreateRequest) =>
     jsonRequest<OfficeTodoItem>('/todos', payload, 'POST'),
   patchTodo: (id: string, payload: OfficeTodoPatchRequest) =>
-    jsonRequest<OfficeTodoItem>(`/todos/${encodeURIComponent(id)}`, payload, 'PATCH'),
+    jsonRequest<OfficeTodoPatchResponse>(`/todos/${encodeURIComponent(id)}`, payload, 'PATCH'),
   deleteTodo: (id: string) =>
     request<{ ok: boolean; id: string }>(`/todos/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  submitTodoFeedback: (id: string, payload: TodoFeedbackSubmitRequest) =>
+    jsonRequest<TodoFeedbackSubmitResponse>(`/todos/${encodeURIComponent(id)}/feedback`, payload, 'POST'),
+  listTodoFeedbacks: (params?: { todo_id?: string; decision?: string; limit?: number }) => {
+    const q = new URLSearchParams()
+    if (params?.todo_id) q.set('todo_id', params.todo_id)
+    if (params?.decision) q.set('decision', params.decision)
+    if (params?.limit) q.set('limit', String(params.limit))
+    const suffix = q.toString() ? `?${q.toString()}` : ''
+    return request<{ items: TodoFeedbackRecord[]; total: number }>(`/todos/feedback${suffix}`)
+  },
+
+  transcribeMeetingAudio: async (file: File | Blob, fileName?: string): Promise<MeetingTranscribeResponse> => {
+    const resolvedName = fileName || (file instanceof File ? file.name : 'meeting.wav')
+    const ext = resolvedName.toLowerCase().split('.').pop() || ''
+    const extMimeMap: Record<string, string> = {
+      mp3: 'audio/mpeg',
+      m4a: 'audio/mp4',
+      mp4: 'audio/mp4',
+      wav: 'audio/wav',
+      webm: 'audio/webm',
+      ogg: 'audio/ogg',
+      flac: 'audio/flac',
+      aac: 'audio/aac',
+    }
+    const mime = file.type && file.type.startsWith('audio/') ? file.type : extMimeMap[ext] || 'audio/wav'
+    const normalized = file instanceof File && file.type === mime ? file : new File([file], resolvedName, { type: mime })
+    const form = new FormData()
+    form.append('file', normalized, resolvedName)
+    return request<MeetingTranscribeResponse>('/audio/transcribe-meeting', { method: 'POST', body: form })
+  },
 
   // 音频转写（会议录音 / 音频文件上传）
   transcribeAudioFile: async (file: File | Blob, fileName?: string): Promise<{ text: string }> => {
@@ -1599,13 +1880,317 @@ export const api = {
     return request<{ items: MeetingActionItem[]; open_count: number }>(`/meetings/action-items${suffix}`)
   },
   patchMeetingActionItem: (payload: MeetingActionItemPatchRequest) =>
-    jsonRequest<MeetingActionItem>('/meetings/action-items', payload, 'PATCH'),
+    jsonRequest<MeetingActionItemPatchResponse>('/meetings/action-items', payload, 'PATCH'),
+  deleteMeetingActionItem: (meetingId: string, itemId: string) => {
+    const q = new URLSearchParams()
+    if (meetingId) q.set('meeting_id', meetingId)
+    q.set('item_id', itemId)
+    return request<{ ok: boolean; item_id: string }>(`/meetings/action-items?${q.toString()}`, {
+      method: 'DELETE',
+    })
+  },
+  submitMeetingActionFeedback: (payload: MeetingActionItemFeedbackRequest) =>
+    jsonRequest<MeetingActionItemFeedbackResponse>('/meetings/action-items/feedback', payload, 'POST'),
   getMeetingSettings: () =>
     request<MeetingSettings>('/meetings/settings'),
   saveMeetingSettings: (payload: Partial<MeetingSettings>) =>
     jsonRequest<MeetingSettings>('/meetings/settings', payload, 'PUT'),
   testMeetingSettings: (payload?: Partial<MeetingSettings>) =>
     jsonRequest<MeetingSettingsTestResponse>('/meetings/settings/test', payload || {}, 'POST'),
+
+  // 识海 · Noosphere（个人数字灵魂与全域心智中枢）
+  getNoosphereOverview: (realmId?: string) => {
+    const q = new URLSearchParams()
+    if (realmId) q.set('realm_id', realmId)
+    const qs = q.toString()
+    return request<NoosphereOverviewResponse>(`/noosphere/overview${qs ? `?${qs}` : ''}`)
+  },
+  saveNoosphereIdentity: (payload: Partial<NoosphereIdentity>) =>
+    jsonRequest<{ ok: boolean; identity: NoosphereIdentity }>('/noosphere/identity', payload, 'PUT'),
+  upsertNoosphereRealm: (payload: Partial<NoosphereRealm> & { name: string }) =>
+    jsonRequest<{ ok: boolean; realm: NoosphereRealm }>('/noosphere/realms', payload, 'POST'),
+  upsertNoosphereEntity: (
+    payload: Partial<NoosphereEntity> & {
+      name: string
+      replace_linked_paths?: boolean
+      replace_attributes?: boolean
+    },
+  ) =>
+    jsonRequest<{ ok: boolean; entity: NoosphereEntity }>('/noosphere/entities', payload, 'POST'),
+  deleteNoosphereEntity: (id: string) =>
+    jsonRequest<{ ok: boolean; deleted_id: string }>(`/noosphere/entities?id=${encodeURIComponent(id)}`, {}, 'DELETE'),
+  upsertNoosphereRelation: (payload: Partial<NoosphereRelation> & { from_id: string; to_id: string; rel: string }) =>
+    jsonRequest<{ ok: boolean; relation: NoosphereRelation }>('/noosphere/relations', payload, 'POST'),
+  deleteNoosphereRelation: (id: string) =>
+    jsonRequest<{ ok: boolean; deleted_id: string }>(`/noosphere/relations?id=${encodeURIComponent(id)}`, {}, 'DELETE'),
+  captureNoosphereMemory: (payload: NoosphereCaptureRequest) =>
+    jsonRequest<{ ok: boolean; memory: NoosphereMemory }>('/noosphere/capture', payload, 'POST'),
+  deleteNoosphereMemory: (id: string) =>
+    jsonRequest<{ ok: boolean; deleted_id: string }>(`/noosphere/memories?id=${encodeURIComponent(id)}`, {}, 'DELETE'),
+  upsertNoospherePrinciple: (payload: Partial<NoospherePrinciple> & { title: string; statement: string }) =>
+    jsonRequest<{ ok: boolean; principle: NoospherePrinciple }>('/noosphere/principles', payload, 'POST'),
+  deleteNoospherePrinciple: (id: string) =>
+    jsonRequest<{ ok: boolean; deleted_id: string }>(`/noosphere/principles?id=${encodeURIComponent(id)}`, {}, 'DELETE'),
+  listNoosphereProposals: (realmId?: string, status = 'pending') => {
+    const q = new URLSearchParams()
+    if (realmId) q.set('realm_id', realmId)
+    if (status) q.set('status', status)
+    const qs = q.toString()
+    return request<{ ok: boolean; items: NoosphereProposal[]; total: number }>(`/noosphere/proposals${qs ? `?${qs}` : ''}`)
+  },
+  resolveNoosphereProposal: (id: string, action: 'accept' | 'dismiss', overrides?: Record<string, unknown>) =>
+    jsonRequest<{ ok: boolean; proposal: NoosphereProposal; committed?: unknown }>(
+      '/noosphere/proposals/resolve',
+      { id, action, overrides },
+      'POST',
+    ),
+  batchResolveNoosphereProposals: (payload: {
+    realm_id?: string
+    ids?: string[]
+    all_pending?: boolean
+    action: 'accept' | 'dismiss'
+  }) =>
+    jsonRequest<{ ok: boolean; action: string; resolved: number; skipped: number; failed_ids?: string[] }>(
+      '/noosphere/proposals/batch-resolve',
+      payload,
+      'POST',
+    ),
+  listNoosphereVoiceSamples: (realmId?: string, target?: string) => {
+    const q = new URLSearchParams()
+    if (realmId) q.set('realm_id', realmId)
+    if (target) q.set('target', target)
+    const qs = q.toString()
+    return request<{ ok: boolean; items: NoosphereVoiceSample[]; total: number }>(`/noosphere/style/samples${qs ? `?${qs}` : ''}`)
+  },
+  addNoosphereVoiceSample: (payload: {
+    realm_id?: string
+    target_entity_id?: string
+    target_name?: string
+    audience_role?: 'familiar' | 'leadership' | 'vendor' | 'team' | 'peer'
+    channel?: string
+    sample_text: string
+    note?: string
+  }) => jsonRequest<{ ok: boolean; sample: NoosphereVoiceSample }>('/noosphere/style/samples', payload, 'POST'),
+  deleteNoosphereVoiceSample: (id: string) =>
+    jsonRequest<{ ok: boolean; deleted_id: string }>(`/noosphere/style/samples/${encodeURIComponent(id)}`, {}, 'DELETE'),
+  assimilateNoosphere: (payload?: { realm_id?: string; since?: string; auto_commit?: boolean }) =>
+    jsonRequest<NoosphereAssimilateResponse>('/noosphere/assimilate', payload || {}, 'POST'),
+  getNoosphereSessionContext: (params?: { agent_id?: string; session_id?: string; project_name?: string; project_key?: string; workspace?: string }) => {
+    const q = new URLSearchParams()
+    if (params?.agent_id) q.set('agent_id', params.agent_id)
+    if (params?.session_id) q.set('session_id', params.session_id)
+    if (params?.project_name) q.set('project_name', params.project_name)
+    if (params?.project_key) q.set('project_key', params.project_key)
+    if (params?.workspace) q.set('workspace', params.workspace)
+    const qs = q.toString()
+    return request<NoosphereSessionContext>(`/noosphere/session-context${qs ? `?${qs}` : ''}`)
+  },
+  setNoosphereSessionContext: (payload: { agent_id: string; session_id: string; project_name?: string; project_key?: string; workspace?: string; disabled: boolean }) =>
+    jsonRequest<NoosphereSessionContext>('/noosphere/session-context', payload, 'POST'),
+  getNoosphereCapsule: (params?: { realm_id?: string; project?: string; q?: string; max_chars?: number }) => {
+    const q = new URLSearchParams()
+    if (params?.realm_id) q.set('realm_id', params.realm_id)
+    if (params?.project) q.set('project', params.project)
+    if (params?.q) q.set('q', params.q)
+    if (params?.max_chars) q.set('max_chars', String(params.max_chars))
+    const qs = q.toString()
+    return request<NoosphereCapsuleResponse>(`/noosphere/capsule${qs ? `?${qs}` : ''}`)
+  },
+  mirrorNoosphere: (payload: NoosphereMirrorRequest) =>
+    jsonRequest<NoosphereMirrorResponse>('/noosphere/mirror', payload, 'POST'),
+  exportNoosphereVault: (format: 'json' | 'markdown' = 'json') =>
+    request<{ ok: boolean; format: string; vault?: NoosphereVaultSnapshot; markdown?: string }>(
+      `/noosphere/vault/export?format=${format}`,
+    ),
+  importNoosphereVault: (vault: NoosphereVaultSnapshot, replace = false) =>
+    jsonRequest<{ ok: boolean; vault: NoosphereVaultSnapshot }>('/noosphere/vault/import', { vault, replace }, 'POST'),
+
+  // 识海 V3：承诺雷达、作战简报、OA/异常预审、夜间反刍、思维议会、决策日志与定时配置
+  getNoosphereLoops: (realmId?: string) =>
+    request<NoosphereOpenLoopsResponse>(`/noosphere/loops${realmId ? `?realm_id=${encodeURIComponent(realmId)}` : ''}`),
+  resolveNoosphereLoop: (payload: {
+    loop_id: string
+    realm_id?: string
+    action: 'close' | 'draft_nudge' | 'snooze' | 'delegate' | 'restore'
+    note?: string
+  }) =>
+    jsonRequest<NoosphereResolveLoopResponse>('/noosphere/loops/resolve', payload, 'POST'),
+  getNoosphereBriefings: (realmId?: string, limit = 8) => {
+    const q = new URLSearchParams()
+    if (realmId) q.set('realm_id', realmId)
+    q.set('limit', String(limit))
+    return request<{ ok: boolean; items: NoosphereBattleBriefing[]; total: number }>(`/noosphere/briefings?${q.toString()}`)
+  },
+  generateNoosphereBriefing: (payload: {
+    realm_id?: string
+    kind?: 'pre_meeting' | 'morning' | 'evening'
+    topic?: string
+    participants?: string[]
+    broadcast_avatar?: boolean
+    allow_external_llm?: boolean
+  }) => jsonRequest<{ ok: boolean; briefing: NoosphereBattleBriefing }>('/noosphere/briefings/generate', payload, 'POST'),
+  getNoospherePreFlight: (realmId?: string, status = 'pending') => {
+    const q = new URLSearchParams()
+    if (realmId) q.set('realm_id', realmId)
+    if (status) q.set('status', status)
+    return request<{ ok: boolean; items: NoospherePreFlightPack[]; total: number }>(`/noosphere/preflight?${q.toString()}`)
+  },
+  createNoospherePreFlight: (payload: {
+    realm_id?: string
+    source?: string
+    autonomy_level?: 'L2' | 'L3'
+    title: string
+    summary: string
+    project_name?: string
+    mode?: 'llm' | 'local'
+    provider_id?: string
+    model?: string
+    allow_external_llm?: boolean
+  }) => jsonRequest<{ ok: boolean; created: boolean; pack: NoospherePreFlightPack }>('/noosphere/preflight', payload, 'POST'),
+  actOnNoospherePreFlight: (id: string, payload: { action: 'approve' | 'reject' | 'dispatch_fix' | 'escalate_council' | 'dismiss'; note?: string }) =>
+    jsonRequest<{ ok: boolean; pack: NoospherePreFlightPack }>(`/noosphere/preflight/${encodeURIComponent(id)}/act`, payload, 'POST'),
+  reevaluateNoospherePreFlight: (
+    id: string,
+    payload?: { mode?: 'llm' | 'local'; provider_id?: string; model?: string; allow_external_llm?: boolean },
+  ) =>
+    jsonRequest<{ ok: boolean; pack: NoospherePreFlightPack }>(
+      `/noosphere/preflight/${encodeURIComponent(id)}/reevaluate`,
+      payload || {},
+      'POST',
+    ),
+  getNoosphereDreamRuns: (realmId?: string, limit = 6) => {
+    const q = new URLSearchParams()
+    if (realmId) q.set('realm_id', realmId)
+    q.set('limit', String(limit))
+    return request<{ ok: boolean; items: NoosphereDreamRun[]; total: number }>(`/noosphere/dream/runs?${q.toString()}`)
+  },
+  runNoosphereDream: (payload?: { realm_id?: string; trigger?: 'manual' | 'scheduled'; since?: string; warm_briefing?: boolean }) =>
+    jsonRequest<{ ok: boolean; run: NoosphereDreamRun }>('/noosphere/dream/run', payload || {}, 'POST'),
+  getNoosphereCouncilRuns: (realmId?: string, limit = 15) => {
+    const q = new URLSearchParams()
+    if (realmId) q.set('realm_id', realmId)
+    q.set('limit', String(limit))
+    return request<{ ok: boolean; items: NoosphereCouncilRun[]; total: number }>(`/noosphere/council/runs?${q.toString()}`)
+  },
+  deliberateNoosphereCouncil: (payload: {
+    realm_id?: string
+    prompt: string
+    mode?: 'llm' | 'local'
+    allow_external_llm?: boolean
+    preflight_id?: string
+  }) => jsonRequest<{ ok: boolean; run: NoosphereCouncilRun }>('/noosphere/council/deliberate', payload, 'POST'),
+  getNoosphereDecisions: (realmId?: string, status = '') => {
+    const q = new URLSearchParams()
+    if (realmId) q.set('realm_id', realmId)
+    if (status) q.set('status', status)
+    return request<NoosphereDecisionsResponse>(`/noosphere/decisions${q.toString() ? `?${q.toString()}` : ''}`)
+  },
+  createNoosphereDecision: (payload: {
+    realm_id?: string
+    title: string
+    verdict: string
+    stance_summary?: string
+    ready_script?: string
+    linked_principle_ids?: string[]
+    linked_entity_ids?: string[]
+    council_run_id?: string
+    review_days?: number
+  }) =>
+    jsonRequest<{ ok: boolean; decision: NoosphereDecisionRecord; stats: NoosphereDecisionCalibrationStats }>(
+      '/noosphere/decisions',
+      payload,
+      'POST',
+    ),
+  calibrateNoosphereDecision: (id: string, payload: { outcome: 'accurate' | 'partial' | 'regret'; lesson?: string }) =>
+    jsonRequest<{
+      ok: boolean
+      decision: NoosphereDecisionRecord
+      updated_principles: NoospherePrinciple[]
+      stats: NoosphereDecisionCalibrationStats
+    }>(`/noosphere/decisions/${encodeURIComponent(id)}/calibrate`, payload, 'POST'),
+  getNoosphereSchedule: () => request<{ ok: boolean; schedule: NoosphereScheduleConfig }>('/noosphere/schedule'),
+  updateNoosphereSchedule: (cfg: NoosphereScheduleConfig) =>
+    jsonRequest<{ ok: boolean; schedule: NoosphereScheduleConfig }>('/noosphere/schedule', cfg, 'PUT'),
+
+  // V4 100× Noosphere Engines
+  searchNoosphereGraphRAG: (payload: NoosphereGraphRAGRequest) =>
+    jsonRequest<NoosphereGraphRAGResponse>('/noosphere/graphrag', payload, 'POST'),
+  getNoosphereEntityPulse: (entityId: string) =>
+    request<{ ok: boolean; pulse: NoosphereEntityPulse }>(`/noosphere/entities/${encodeURIComponent(entityId)}/pulse`),
+  simulateNoosphereDomino: (payload: NoosphereDominoRequest) =>
+    jsonRequest<NoosphereDominoResponse>('/noosphere/domino', payload, 'POST'),
+  getNoosphereStandingOrders: (realmId?: string) =>
+    request<{ ok: boolean; orders: NoosphereStandingOrder[]; logs: NoosphereReflexRunLog[] }>(
+      `/noosphere/standing-orders${realmId ? `?realm_id=${encodeURIComponent(realmId)}` : ''}`,
+    ),
+  upsertNoosphereStandingOrder: (order: Partial<NoosphereStandingOrder>) =>
+    jsonRequest<{ ok: boolean; order: NoosphereStandingOrder }>('/noosphere/standing-orders', order, 'POST'),
+  deleteNoosphereStandingOrder: (orderId: string) =>
+    request<{ ok: boolean; deleted_id: string }>(`/noosphere/standing-orders/${encodeURIComponent(orderId)}`, {
+      method: 'DELETE',
+    }),
+  runNoosphereStandingOrder: (orderId: string) =>
+    jsonRequest<{ ok: boolean; log: NoosphereReflexRunLog }>(
+      `/noosphere/standing-orders/${encodeURIComponent(orderId)}/run`,
+      {},
+      'POST',
+    ),
+  getNoosphereStyleDNA: (realmId?: string) =>
+    request<{ ok: boolean; style_dna: NoosphereStyleDNAProfile }>(
+      `/noosphere/style-dna${realmId ? `?realm_id=${encodeURIComponent(realmId)}` : ''}`,
+    ),
+  draftNoosphereGhostwrite: (payload: NoosphereGhostwriteRequest) =>
+    jsonRequest<NoosphereGhostwriteResponse>('/noosphere/ghostwrite', payload, 'POST'),
+  getNoosphereSayDoGap: (realmId?: string, days = 14) => {
+    const q = new URLSearchParams()
+    if (realmId) q.set('realm_id', realmId)
+    q.set('days', String(days))
+    return request<NoosphereSayDoGapReport>(`/noosphere/say-do-gap?${q.toString()}`)
+  },
+  getNoosphereWarRoomMissions: (realmId?: string) =>
+    request<{ ok: boolean; missions: NoosphereWarRoomMission[] }>(
+      `/noosphere/warroom${realmId ? `?realm_id=${encodeURIComponent(realmId)}` : ''}`,
+    ),
+  launchNoosphereWarRoom: (payload: NoosphereLaunchWarRoomRequest) =>
+    jsonRequest<{ ok: boolean; mission: NoosphereWarRoomMission }>('/noosphere/warroom', payload, 'POST'),
+  getNoosphereMeetingWhispers: (meetingId?: string) =>
+    request<{ ok: boolean; whispers: NoosphereMeetingWhisper[] }>(
+      `/noosphere/meeting-copilot${meetingId ? `?meeting_id=${encodeURIComponent(meetingId)}` : ''}`,
+    ),
+  evaluateNoosphereMeetingUtterance: (payload: {
+    meeting_id?: string
+    realm_id?: string
+    speaker?: string
+    text: string
+    seconds?: number
+  }) => jsonRequest<NoosphereMeetingCoPilotResponse>('/noosphere/meeting-copilot', payload, 'POST'),
+
+  // 识海 · 化身（Jarvis 语音总调度与桌面悬浮化身控制面）
+  getConciergeState: () => request<ConciergeLiveState>('/concierge/state'),
+  getConciergeMobileState: (realmId?: string) =>
+    request<ConciergeMobileStateSnapshot>(`/concierge/mobile/state${realmId ? `?realm_id=${encodeURIComponent(realmId)}` : ''}`),
+  setConciergeMobileListening: (payload: { phase: 'recording' | 'transcribing' | 'idle'; text?: string }) =>
+    jsonRequest<{ ok: boolean; state: ConciergeLiveState }>('/concierge/mobile/listening', payload, 'POST'),
+  getConciergeTargets: () => request<ConciergeTargetsResponse>('/concierge/targets'),
+  getConciergeAgentsMD: () => request<ConciergeAgentsMDResponse>('/concierge/agents-md'),
+  saveConciergeAgentsMD: (payload: { mode?: '' | 'init' | 'append_noosphere'; content?: string }) =>
+    jsonRequest<ConciergeAgentsMDResponse>('/concierge/agents-md', payload, 'PUT'),
+  updateConciergeSettings: (patch: Partial<ConciergeSettings>) =>
+    jsonRequest<{ ok: boolean; settings: ConciergeSettings; state: ConciergeLiveState }>('/concierge/settings', patch, 'PUT'),
+  sendConciergeUtterance: (payload: { text: string; source?: string; realm_id?: string }) =>
+    jsonRequest<ConciergeUtteranceResponse>('/concierge/utterance', payload, 'POST'),
+  newConciergeSession: (payload?: { prompt?: string; source?: string }) =>
+    jsonRequest<ConciergeUtteranceResponse>('/concierge/session/new', payload || {}, 'POST'),
+  resolveConciergeDecision: (payload: { decision_id: string; action: 'approve' | 'reject' | 'todo'; note?: string }) =>
+    jsonRequest<{ ok: boolean; spoken_reply: string; should_speak: boolean; state: ConciergeLiveState }>(
+      '/concierge/decisions/resolve',
+      payload,
+      'POST',
+    ),
+  dismissConciergeBriefing: (id = '') =>
+    jsonRequest<{ ok: boolean; state: ConciergeLiveState }>('/concierge/briefings/dismiss', { id }, 'POST'),
+  clearConciergeJobs: () =>
+    jsonRequest<{ ok: boolean; state: ConciergeLiveState }>('/concierge/jobs/clear', {}, 'POST'),
 
   // 智能工作复盘 / 周报工作台
   collectDigest: (payload: DigestCollectRequest) =>
@@ -2357,6 +2942,14 @@ export interface OfficeSourcesSynthesizeResponse {
   message?: string
 }
 
+export interface OfficeCommandCenterSettings {
+  enabled: boolean
+  session_key: string
+  silent: boolean
+  oa_only: boolean
+  prompt_template?: string
+}
+
 export interface OfficeTodoItem {
   id: string
   text: string
@@ -2366,8 +2959,126 @@ export interface OfficeTodoItem {
   owner?: string
   project_key?: string
   note?: string
+  linked_session_key?: string
+  source_path?: string
+  reminder_at?: string
+  reminder_channel?: string
+  reminder_target?: string
+  reminder_sent_at?: string
+  recurrence?: string
+  last_decision?: TodoFeedbackDecision | string
+  last_decision_note?: string
+  last_decision_at?: string
   created_at?: string
   updated_at?: string
+}
+
+export type TodoFeedbackDecision = 'accepted' | 'fix_in_execution' | 'out_of_scope'
+
+export interface TodoFeedbackRecord {
+  id: string
+  todo_id: string
+  todo_text: string
+  project_key?: string
+  linked_session_key?: string
+  source_path?: string
+  decision: TodoFeedbackDecision | string
+  decision_label: string
+  reason?: string
+  source?: string
+  notified_session?: string
+  created_at: string
+}
+
+export interface TodoFeedbackSubmitRequest {
+  decision: TodoFeedbackDecision
+  reason?: string
+  note?: string
+  apply_todo_effect?: boolean
+  notify_hub?: boolean
+  target_session_key?: string
+}
+
+export interface TodoFeedbackSubmitResponse {
+  ok: boolean
+  feedback: TodoFeedbackRecord
+  item: OfficeTodoItem
+  notified_session?: string
+  notify_error?: string
+}
+
+export interface WorkspaceWatchRule {
+  id: string
+  name?: string
+  path: string
+  connection_id?: string
+  recursive: boolean
+  debounce_seconds: number
+  ignore_patterns?: string[]
+  target_session_key?: string
+  project_name?: string
+  enabled: boolean
+  created_at: string
+  updated_at: string
+  last_scan_at?: string
+  last_event_at?: string
+  last_error?: string
+}
+
+export interface WorkspaceWatchEvent {
+  id: string
+  rule_id: string
+  rule_name?: string
+  path: string
+  relative_path: string
+  event_type: 'created' | 'modified' | string
+  project_name?: string
+  sensitivity: 'high' | 'normal' | string
+  hit_sensitivity: boolean
+  matched_rules?: string[]
+  target_session_key?: string
+  delivered: boolean
+  error?: string
+  detected_at: string
+}
+
+export interface WorkspaceWatchListResponse {
+  items: WorkspaceWatchRule[]
+  total: number
+  default_session_key?: string
+  recent_events?: WorkspaceWatchEvent[]
+}
+
+export interface WorkspaceWatchCreateRequest {
+  path: string
+  name?: string
+  connection_id?: string
+  recursive?: boolean
+  debounce_seconds?: number
+  ignore_patterns?: string[]
+  target_session_key?: string
+  project_name?: string
+  enabled?: boolean
+}
+
+export interface WorkspaceWatchUpdateRequest {
+  name?: string
+  path?: string
+  connection_id?: string
+  recursive?: boolean
+  debounce_seconds?: number
+  ignore_patterns?: string[]
+  target_session_key?: string
+  project_name?: string
+  enabled?: boolean
+}
+
+export interface ProjectGovernanceConfig {
+  sensitivity_rules: string[]
+  project_sensitivity: Record<string, string>
+  project_shared_profiles: Record<string, string[]>
+  tag_shared_profiles: Record<string, string[]>
+  shared_profile_max_chars: number
 }
 
 export interface OfficeTodoCreateRequest {
@@ -2377,6 +3088,12 @@ export interface OfficeTodoCreateRequest {
   owner?: string
   project_key?: string
   note?: string
+  linked_session_key?: string
+  source_path?: string
+  reminder_at?: string
+  reminder_channel?: string
+  reminder_target?: string
+  recurrence?: string
 }
 
 export interface OfficeTodoPatchRequest {
@@ -2387,6 +3104,16 @@ export interface OfficeTodoPatchRequest {
   owner?: string
   project_key?: string
   note?: string
+  linked_session_key?: string
+  source_path?: string
+  reminder_at?: string
+  reminder_channel?: string
+  reminder_target?: string
+  recurrence?: string
+}
+
+export type OfficeTodoPatchResponse = OfficeTodoItem & {
+  next_item?: OfficeTodoItem
 }
 
 export interface MeetingActionItem {
@@ -2398,8 +3125,43 @@ export interface MeetingActionItem {
   due_date?: string
   priority?: 'high' | 'medium' | 'low' | string
   status: 'open' | 'done' | string
+  project_key?: string
+  note?: string
+  linked_session_key?: string
+  source_path?: string
+  reminder_at?: string
+  reminder_channel?: string
+  reminder_target?: string
+  reminder_sent_at?: string
+  recurrence?: string
+  last_decision?: TodoFeedbackDecision | string
+  last_decision_note?: string
+  last_decision_at?: string
   created_at?: string
   updated_at?: string
+}
+
+export type MeetingActionItemPatchResponse = MeetingActionItem & {
+  next_item?: MeetingActionItem
+}
+
+export interface MeetingActionItemFeedbackRequest {
+  meeting_id?: string
+  item_id: string
+  decision: TodoFeedbackDecision
+  reason?: string
+  note?: string
+  apply_todo_effect?: boolean
+  notify_hub?: boolean
+  target_session_key?: string
+}
+
+export interface MeetingActionItemFeedbackResponse {
+  ok: boolean
+  feedback: TodoFeedbackRecord
+  item: MeetingActionItem
+  notified_session?: string
+  notify_error?: string
 }
 
 export interface MeetingTranscriptSegment {
@@ -2407,6 +3169,9 @@ export interface MeetingTranscriptSegment {
   timestamp: string
   seconds: number
   speaker?: string
+  cluster_id?: string
+  profile_id?: string
+  track?: string
   text: string
   kind?: 'speech' | 'note' | string
   bookmarked?: boolean
@@ -2632,6 +3397,14 @@ export interface MeetingActionItemPatchRequest {
   owner?: string
   due_date?: string
   priority?: 'high' | 'medium' | 'low'
+  project_key?: string
+  note?: string
+  linked_session_key?: string
+  source_path?: string
+  reminder_at?: string
+  reminder_channel?: string
+  reminder_target?: string
+  recurrence?: string
 }
 
 export interface DigestCollectRequest {
@@ -3209,6 +3982,1022 @@ export interface InvokeBotResponse {
   operation_id?: string
   stage?: string
   message?: string
+}
+
+export interface NoosphereIdentity {
+  owner_name: string
+  tagline?: string
+  bio?: string
+  voice_style?: string
+  core_values?: string[]
+  primary_language?: string
+  created_at: string
+  updated_at: string
+}
+
+export interface NoosphereWorkspaceMount {
+  label: string
+  workspace: string
+  connection_id?: string
+  project_key?: string
+}
+
+export interface NoosphereRealm {
+  id: string
+  slug: string
+  name: string
+  subtitle?: string
+  description?: string
+  accent: 'cobalt' | 'orange' | 'teal' | 'mustard' | 'indigo' | 'slate' | string
+  isolation: 'strict' | 'shared' | string
+  project_tags?: string[]
+  project_names?: string[]
+  workspace_mounts?: NoosphereWorkspaceMount[]
+  auto_inject_capsule: boolean
+  auto_assimilate: boolean
+  sensitivity?: string
+  sort_order: number
+  archived?: boolean
+  created_at: string
+  updated_at: string
+}
+
+export interface NoosphereEntity {
+  id: string
+  realm_id: string
+  kind: string
+  name: string
+  aliases?: string[]
+  summary?: string
+  status?: string
+  importance: number
+  is_self?: boolean
+  attributes?: Record<string, unknown>
+  tags?: string[]
+  linked_project?: string
+  linked_session_keys?: string[]
+  linked_paths?: string[]
+  source_ref?: string
+  first_seen_at?: string
+  last_active_at?: string
+  created_at: string
+  updated_at: string
+}
+
+export interface NoosphereRelation {
+  id: string
+  realm_id: string
+  from_id: string
+  to_id: string
+  rel: string
+  label?: string
+  weight: number
+  note?: string
+  since?: string
+  until?: string
+  created_at: string
+  updated_at: string
+}
+
+export interface NoosphereProvenance {
+  source_type?: string
+  source_id?: string
+  source_title?: string
+  source_path?: string
+  quote?: string
+}
+
+export interface NoosphereMemory {
+  id: string
+  realm_id: string
+  kind: string
+  title: string
+  content: string
+  impact: 'high' | 'medium' | 'low' | string
+  status?: 'active' | 'superseded' | 'resolved' | string
+  supersedes_id?: string
+  superseded_by_id?: string
+  superseded_reason?: string
+  occurred_at: string
+  entity_ids?: string[]
+  tags?: string[]
+  provenance?: NoosphereProvenance
+  pinned?: boolean
+  created_at: string
+  updated_at: string
+}
+
+export interface NoospherePrinciple {
+  id: string
+  realm_id?: string
+  category: 'redline' | 'heuristic' | 'boundary' | 'voice' | 'value' | string
+  title: string
+  statement: string
+  rationale?: string
+  confidence: number
+  evidence_count: number
+  evidence_memory_ids?: string[]
+  tags?: string[]
+  active: boolean
+  created_at: string
+  updated_at: string
+}
+
+export interface NoosphereProposal {
+  id: string
+  realm_id: string
+  kind: 'entity' | 'relation' | 'memory' | 'principle' | string
+  status: 'pending' | 'accepted' | 'dismissed' | string
+  title: string
+  summary: string
+  confidence: number
+  dedupe_key?: string
+  payload?: Record<string, unknown>
+  provenance?: NoosphereProvenance
+  created_at: string
+  resolved_at?: string
+}
+
+export interface NoosphereLiveSessionLink {
+  key: string
+  agent_id: string
+  session_id: string
+  title: string
+  status: string
+  project_name?: string
+  updated_at: string
+}
+
+export interface NoosphereLiveTodoLink {
+  id: string
+  source: 'personal' | 'meeting'
+  meeting_id?: string
+  meeting_title?: string
+  text: string
+  priority: string
+  due_date?: string
+  owner?: string
+  project_key?: string
+  note?: string
+  linked_session_key?: string
+  source_path?: string
+  last_decision?: string
+}
+
+export interface NoosphereMeta {
+  last_assimilated_at?: string
+  last_auto_run_at?: string
+  last_imported_at?: string
+  last_dreamed_at?: string
+  last_morning_brief_at?: string
+  last_evening_brief_at?: string
+  total_confirmed: number
+  total_dismissed: number
+}
+
+export interface NoosphereOverviewStats {
+  realm_count: number
+  entity_count: number
+  relation_count: number
+  memory_count: number
+  principle_count: number
+  pending_proposals: number
+  live_session_count: number
+  open_todo_count: number
+  sync_score: number
+  realm_vitality?: Record<string, number>
+  real_calibration_rate?: number
+  calibrated_decisions?: number
+  due_decision_count?: number
+  pending_preflight_count?: number
+  open_loop_count?: number
+}
+
+export interface NoosphereOverviewResponse {
+  ok: boolean
+  active_realm_id: string
+  identity: NoosphereIdentity
+  meta: NoosphereMeta
+  realms: NoosphereRealm[]
+  entities: NoosphereEntity[]
+  relations: NoosphereRelation[]
+  memories: NoosphereMemory[]
+  principles: NoospherePrinciple[]
+  proposals: NoosphereProposal[]
+  live_sessions: NoosphereLiveSessionLink[]
+  live_todos: NoosphereLiveTodoLink[]
+  vault_checksum?: string
+  stats: NoosphereOverviewStats
+  generated_at: string
+}
+
+export interface NoosphereSessionContext {
+  ok: boolean
+  session_key?: string
+  status: 'pending' | 'injected' | 'disabled' | 'none'
+  matched: boolean
+  realm_id?: string
+  realm_name?: string
+  isolation?: string
+  auto_inject_capsule: boolean
+  disabled_by_user?: boolean
+  command_id?: string
+  char_count?: number
+  principle_count?: number
+  entity_count?: number
+  memory_count?: number
+  injected_at?: string
+}
+
+export interface NoosphereCapsuleResponse {
+  ok: boolean
+  realm_id?: string
+  realm_name?: string
+  isolation?: string
+  text: string
+  char_count: number
+  principle_count: number
+  entity_count: number
+  relation_count?: number
+  memory_count: number
+  section_chars?: Record<string, number>
+}
+
+export interface NoosphereAssimilateResponse {
+  ok: boolean
+  realm_id?: string
+  created_proposals: number
+  skipped_existing: number
+  scanned_feedbacks: number
+  scanned_meetings: number
+  scanned_sessions: number
+  proposals: NoosphereProposal[]
+  assimilated_at: string
+}
+
+export interface NoosphereMirrorRequest {
+  realm_id?: string
+  prompt: string
+  mode?: 'llm' | 'local'
+  save_as_memory?: boolean
+  allow_external_llm?: boolean
+}
+
+export interface NoosphereMirrorResponse {
+  ok: boolean
+  mode: 'llm' | 'local' | string
+  llm_configured: boolean
+  model?: string
+  realm_id?: string
+  realm_name?: string
+  answer: string
+  matched_principles: NoospherePrinciple[]
+  matched_entities: NoosphereEntity[]
+  matched_memories: NoosphereMemory[]
+  capsule_prompt: string
+  saved_memory?: NoosphereMemory
+  security_channel?: 'local_only' | 'masked_gateway' | 'external_unmasked' | string
+  security_blocked_external?: boolean
+  security_warning?: string
+}
+
+export interface NoosphereCaptureRequest {
+  realm_id?: string
+  kind?: string
+  title?: string
+  content: string
+  impact?: string
+  occurred_at?: string
+  tags?: string[]
+  entity_ids?: string[]
+  pinned?: boolean
+}
+
+export interface NoosphereVaultSnapshot {
+  schema: string
+  exported_at: string
+  checksum: string
+  identity: NoosphereIdentity
+  realms: NoosphereRealm[]
+  entities: NoosphereEntity[]
+  relations: NoosphereRelation[]
+  memories: NoosphereMemory[]
+  principles: NoospherePrinciple[]
+  meta: NoosphereMeta
+}
+
+export interface ConciergeSettings {
+  skin: 'orb' | 'bot' | string
+  voice_policy: 'remote_voice_only' | 'always' | 'muted' | string
+  tts_voice: 'male' | 'female' | string
+  tts_rate: number
+  l1_auto_execute: boolean
+  l2_auto_draft: boolean
+  l3_always_confirm: boolean
+  route_remote_to_concierge: boolean
+  avatar_enabled: boolean
+  voiceprint_gate_enabled?: boolean
+  owner_voiceprint_id?: string
+  owner_voiceprint_name?: string
+  bound_project_key?: string
+  bound_project_name?: string
+  bound_workspace?: string
+  bound_connection_id?: string
+  bound_agent_id?: string
+  bound_model?: string
+  bound_provider?: string
+  bound_effort?: string
+  steward_session_key?: string
+  steward_session_title?: string
+}
+
+export interface ConciergeTargetsResponse {
+  ok: boolean
+  projects: Array<{ key: string; name: string; workspace?: string; connection_id?: string; tags?: string[] }>
+  agents: Array<{ id: string; name: string; kind: string; connection_id?: string; status?: string }>
+}
+
+export interface ConciergeAgentsMDResponse {
+  ok: boolean
+  bound: boolean
+  workspace?: string
+  connection_id?: string
+  path?: string
+  exists: boolean
+  has_noosphere_section: boolean
+  content: string
+  recommended_section: string
+  default_template: string
+}
+
+export interface ConciergeJob {
+  id: string
+  title: string
+  prompt?: string
+  realm_id?: string
+  realm_name?: string
+  realm_accent?: string
+  target_kind: string
+  target_name?: string
+  agent_id?: string
+  session_id?: string
+  session_key?: string
+  watch_id?: string
+  bot_id?: string
+  autonomy_level: string
+  channel_tag?: string
+  status: 'running' | 'completed' | 'failed' | 'waiting_approval' | 'canceled' | string
+  brief_summary?: string
+  error?: string
+  created_at: string
+  updated_at: string
+  completed_at?: string
+}
+
+export interface ConciergeDecision {
+  id: string
+  source: 'agent_approval' | 'concierge_l3' | string
+  level: string
+  title: string
+  summary: string
+  detail?: string
+  realm_id?: string
+  realm_name?: string
+  agent_id?: string
+  session_id?: string
+  session_key?: string
+  approval_id?: string
+  created_at: string
+}
+
+export interface ConciergeBriefing {
+  id: string
+  kind: string
+  job_id?: string
+  realm_id?: string
+  realm_name?: string
+  realm_accent?: string
+  session_key?: string
+  title: string
+  summary: string
+  spoken_text?: string
+  should_speak: boolean
+  dismissed?: boolean
+  created_at: string
+}
+
+export interface ConciergeLiveState {
+  avatar_state: 'idle' | 'listening' | 'working' | 'approval' | 'briefing' | string
+  listening_text?: string
+  listening_phase?: string
+  last_user_text?: string
+  last_reply?: {
+    id: string
+    text: string
+    should_speak: boolean
+    source: string
+    actions_count: number
+    created_at: string
+  }
+  settings: ConciergeSettings
+  active_jobs: ConciergeJob[]
+  recent_jobs: ConciergeJob[]
+  pending_decisions: ConciergeDecision[]
+  briefings: ConciergeBriefing[]
+  counts: {
+    active_jobs: number
+    pending_decisions: number
+    unread_briefings: number
+  }
+  meeting_silent: boolean
+  bound_mode?: boolean
+  steward_busy?: boolean
+  steward_session_key?: string
+  steward_session_title?: string
+  updated_at: string
+}
+
+export interface ConciergeUtteranceResponse {
+  ok: boolean
+  spoken_reply: string
+  should_speak: boolean
+  dispatched_jobs?: ConciergeJob[]
+  pending_decisions?: ConciergeDecision[]
+  state: ConciergeLiveState
+}
+
+export interface NoosphereScheduleConfig {
+  dream_hour: number
+  dream_minute: number
+  morning_hour: number
+  morning_minute: number
+  evening_hour: number
+  evening_minute: number
+  enable_dreamer: boolean
+  enable_briefings: boolean
+  enable_sensory: boolean
+  im_bridge_enabled?: boolean
+  im_bridge_channel?: string
+  im_push_briefings?: boolean
+  im_push_l3?: boolean
+}
+
+export interface NoosphereOpenLoop {
+  id: string
+  realm_id: string
+  category: 'owed_to_me' | 'my_commitments' | 'stalled_loops' | 'delegated_loops'
+  tracking_mode?: 'active' | 'delegated'
+  title: string
+  counterparty?: string
+  due_date?: string
+  overdue_days?: number
+  stalled_days?: number
+  status_label: string
+  severity: 'high' | 'medium' | 'low'
+  source: 'meeting' | 'personal_todo' | 'memory' | 'entity'
+  source_id?: string
+  meeting_id?: string
+  meeting_title?: string
+  entity_id?: string
+  entity_name?: string
+  project_key?: string
+  context?: string
+  draft_nudge?: string
+  created_at?: string
+}
+
+export interface NoosphereEntityGravityAlert {
+  entity_id: string
+  entity_name: string
+  severity: 'overdue' | 'due_soon' | 'stalled'
+  badge_text: string
+  loop_id: string
+  overdue_days?: number
+}
+
+export interface NoosphereOpenLoopsResponse {
+  ok: boolean
+  realm_id: string
+  owed_to_me: NoosphereOpenLoop[]
+  my_commitments: NoosphereOpenLoop[]
+  stalled_loops: NoosphereOpenLoop[]
+  delegated_loops?: NoosphereOpenLoop[]
+  counts: {
+    owed_to_me: number
+    my_commitments: number
+    stalled_loops: number
+    delegated_loops?: number
+    total: number
+  }
+  entity_alerts: Record<string, NoosphereEntityGravityAlert>
+  generated_at: string
+}
+
+export interface NoosphereResolveLoopResponse {
+  ok: boolean
+  loop_id: string
+  action: string
+  draft_nudge?: string
+  closed?: boolean
+  loop?: NoosphereOpenLoop
+  message?: string
+}
+
+export interface NoosphereBriefingBullet {
+  label: string
+  detail: string
+  entity_id?: string
+  severity?: 'high' | 'medium' | 'normal'
+}
+
+export interface NoosphereBattleBriefing {
+  id: string
+  realm_id: string
+  realm_name?: string
+  kind: 'pre_meeting' | 'morning' | 'evening'
+  title: string
+  subtitle?: string
+  summary: string
+  topic?: string
+  participants?: string[]
+  key_people: NoosphereBriefingBullet[]
+  open_loops: NoosphereBriefingBullet[]
+  redlines: NoosphereBriefingBullet[]
+  opening_script?: string
+  recommended_actions: string[]
+  source?: 'auto' | 'session_published' | string
+  source_session_key?: string
+  security_channel?: string
+  generated_at: string
+  broadcasted?: boolean
+}
+
+export interface NoospherePreFlightPack {
+  id: string
+  realm_id: string
+  source: 'oa_sentinel' | 'session_approval' | 'gitlab_ci' | 'session_error' | 'manual' | string
+  autonomy_level: 'L2' | 'L3'
+  status: 'pending' | 'approved' | 'rejected' | 'dispatched' | 'escalated' | 'dismissed'
+  title: string
+  summary: string
+  triggered_redlines?: string[]
+  matched_principles?: string[]
+  matched_entity_ids?: string[]
+  matched_entity_names?: string[]
+  precedent_summary?: string
+  scope_relevance?: 'owned' | 'related' | 'out_of_scope' | string
+  confidence?: number
+  evaluation_mode?: 'llm' | 'local' | string
+  evaluation_model?: string
+  security_channel?: string
+  security_blocked_external?: boolean
+  recommendation: string
+  recommended_action: 'approve' | 'reject' | 'review' | 'dispatch_fix' | 'escalate_council' | 'dismiss' | string
+  draft_reason?: string
+  project_name?: string
+  workspace?: string
+  session_key?: string
+  approval_id?: string
+  approval_tool?: string
+  created_at: string
+  resolved_at?: string
+  resolution_note?: string
+}
+
+export interface NoosphereDreamRun {
+  id: string
+  realm_id: string
+  trigger: 'scheduled' | 'manual'
+  scanned_sessions: number
+  scanned_meetings: number
+  scanned_feedbacks: number
+  created_proposals: number
+  latent_relations_found: number
+  principle_conflicts_found: number
+  briefing_warmed: boolean
+  highlights: string[]
+  proposals: NoosphereProposal[]
+  ran_at: string
+}
+
+export interface NoosphereCouncilSeat {
+  role: 'guardian' | 'pragmatist' | 'devil_advocate'
+  title: string
+  stance: string
+  accent: 'orange' | 'cobalt' | 'amber'
+  points: string[]
+  cited_principles?: string[]
+  cited_entities?: string[]
+  risk_score?: number
+}
+
+export interface NoosphereCouncilMatrix {
+  verdict: string
+  alignment_score: number
+  checklist: string[]
+  ready_script: string
+  recommended_review_days: number
+  key_risks?: string[]
+}
+
+export interface NoosphereCouncilRun {
+  id: string
+  realm_id: string
+  realm_name?: string
+  prompt: string
+  mode: 'llm' | 'local'
+  model?: string
+  security_channel?: string
+  security_blocked_external?: boolean
+  security_warning?: string
+  duration_ms: number
+  seats: NoosphereCouncilSeat[]
+  matrix: NoosphereCouncilMatrix
+  matched_principles: NoospherePrinciple[]
+  matched_entities: NoosphereEntity[]
+  matched_memories: NoosphereMemory[]
+  decision_id?: string
+  created_at: string
+}
+
+export interface NoosphereConfidenceSnapshot {
+  timestamp: string
+  confidence: number
+  decision_id?: string
+  outcome?: string
+  delta?: number
+}
+
+export interface NoosphereDecisionRecord {
+  id: string
+  realm_id: string
+  title: string
+  verdict: string
+  stance_summary?: string
+  ready_script?: string
+  linked_principle_ids?: string[]
+  linked_principle_titles?: string[]
+  linked_entity_ids?: string[]
+  linked_entity_names?: string[]
+  council_run_id?: string
+  memory_id?: string
+  review_days: number
+  decided_at: string
+  review_due_at: string
+  outcome: 'pending' | 'accurate' | 'partial' | 'regret'
+  lesson?: string
+  calibrated_at?: string
+  confidence_deltas?: Record<string, number>
+}
+
+export interface NoospherePrincipleEvolution {
+  principle_id: string
+  title: string
+  category: string
+  current_confidence: number
+  initial_confidence: number
+  delta: number
+  verified_count: number
+  points: NoosphereConfidenceSnapshot[]
+}
+
+export interface NoosphereDecisionCalibrationStats {
+  total_decisions: number
+  calibrated_count: number
+  pending_due_count: number
+  accurate_count: number
+  partial_count: number
+  regret_count: number
+  accuracy_rate: number
+  has_real_calibration: boolean
+  evolution: NoospherePrincipleEvolution[]
+}
+
+export interface NoosphereDecisionsResponse {
+  ok: boolean
+  realm_id: string
+  items: NoosphereDecisionRecord[]
+  due: NoosphereDecisionRecord[]
+  stats: NoosphereDecisionCalibrationStats
+}
+
+export interface ConciergeMobileStateSnapshot {
+  ok: boolean
+  active_realm_id: string
+  realms: NoosphereRealm[]
+  state: ConciergeLiveState
+  preflight_packs: NoospherePreFlightPack[]
+  battle_briefs: NoosphereBattleBriefing[]
+  due_decisions: NoosphereDecisionRecord[]
+  top_loops: NoosphereOpenLoop[]
+  loop_counts: {
+    owed_to_me: number
+    my_commitments: number
+    stalled_loops: number
+    total: number
+  }
+  decision_stats: NoosphereDecisionCalibrationStats
+  generated_at: string
+}
+
+// ==================== V4 100× Noosphere Interfaces ====================
+
+export interface NoosphereGraphRAGRequest {
+  realm_id?: string
+  query: string
+  max_hops?: number
+  limit?: number
+}
+
+export interface NoosphereGraphRAGEntityHit {
+  entity: NoosphereEntity
+  score: number
+  hop: number
+  reasons?: string[]
+  via_names?: string[]
+}
+
+export interface NoosphereGraphRAGMemoryHit {
+  memory: NoosphereMemory
+  score: number
+  reason?: string
+}
+
+export interface NoosphereGraphRAGResponse {
+  ok: boolean
+  realm_id: string
+  query: string
+  tokens: string[]
+  entities: NoosphereGraphRAGEntityHit[]
+  memories: NoosphereGraphRAGMemoryHit[]
+  principles: NoospherePrinciple[]
+  decisions: NoosphereDecisionRecord[]
+  relations: NoosphereRelation[]
+  summary: string
+}
+
+export interface NoosphereEntityTimelineItem {
+  date: string
+  kind: 'decision' | 'memory' | 'meeting' | 'loop'
+  title: string
+  detail?: string
+  status?: string
+}
+
+export interface NoosphereEntityPulse {
+  entity_id: string
+  entity_name: string
+  entity_kind: string
+  reliability_score: number
+  has_reliability_evidence: boolean
+  temperature: 'hot' | 'warm' | 'cool' | 'silent'
+  days_since_last_touch: number
+  owed_to_me_count: number
+  overdue_count: number
+  i_owe_count: number
+  recent_meetings_count: number
+  related_decisions_count: number
+  related_sessions_count: number
+  risk_tag?: string
+  relationship_hint: string
+  timeline: NoosphereEntityTimelineItem[]
+  computed_at: string
+}
+
+export interface NoosphereDominoRequest {
+  entity_id: string
+  scenario?: string
+  realm_id?: string
+  max_hops?: number
+}
+
+export interface NoosphereDominoWaveNode {
+  entity_id: string
+  entity_name: string
+  entity_kind: string
+  hop: number
+  severity: 'critical' | 'high' | 'medium'
+  risk_score: number
+  path_labels: string[]
+  impact_reason: string
+  open_loops?: number
+}
+
+export interface NoosphereDominoResponse {
+  ok: boolean
+  source_entity_id: string
+  source_entity_name: string
+  scenario: string
+  blast_radius_count: number
+  impacted_entity_ids: string[]
+  impacted_edge_ids: string[]
+  waves: NoosphereDominoWaveNode[]
+  triggered_redlines: string[]
+  notify_people: string[]
+  mitigation_playbook: string[]
+  heads_up_script: string
+  simulated_at: string
+}
+
+export interface NoosphereStandingOrder {
+  id: string
+  realm_id: string
+  name: string
+  description: string
+  trigger_type: 'oa_sentinel' | 'gitlab_ci' | 'session_error' | 'loop_overdue' | 'schedule' | 'meeting_redline'
+  match_keywords?: string[]
+  overdue_min_days?: number
+  schedule_cron?: string
+  autonomy_level: 'L1' | 'L2' | 'L3'
+  action_kind: 'preflight_and_push_im' | 'draft_nudge' | 'dispatch_agent' | 'weekly_saydo_digest' | 'push_im_alert'
+  action_template?: string
+  push_im: boolean
+  im_channel?: string
+  enabled: boolean
+  built_in?: boolean
+  run_count: number
+  last_triggered_at?: string
+  last_outcome?: string
+  created_at: string
+  updated_at: string
+}
+
+export interface NoosphereReflexRunLog {
+  id: string
+  order_id: string
+  order_name: string
+  realm_id: string
+  trigger_type: string
+  trigger_summary: string
+  autonomy_level: string
+  action_kind: string
+  status: string
+  matched_redlines?: string[]
+  output_summary: string
+  im_pushed?: boolean
+  ran_at: string
+}
+
+export interface NoosphereAudienceToneProfile {
+  role: 'leadership' | 'vendor' | 'team' | 'peer'
+  label: string
+  summary: string
+  opening_hint: string
+  closing_hint: string
+  sample_count: number
+}
+
+export interface NoosphereVoiceSample {
+  id: string
+  realm_id: string
+  target_entity_id?: string
+  target_name?: string
+  audience_role: 'familiar' | 'leadership' | 'vendor' | 'team' | 'peer' | string
+  channel?: string
+  sample_text: string
+  note?: string
+  created_at: string
+}
+
+export interface NoosphereStyleDNAProfile {
+  realm_id: string
+  owner_name: string
+  core_style: string
+  avg_sentence_chars: number
+  signature_phrases: string[]
+  forbidden_cliches: string[]
+  sampled_utterances: number
+  sampled_decisions: number
+  voice_samples?: NoosphereVoiceSample[]
+  audience_profiles: NoosphereAudienceToneProfile[]
+  updated_at: string
+}
+
+export interface NoosphereGhostwriteRequest {
+  realm_id?: string
+  target_entity_id?: string
+  target_name?: string
+  audience_role?: 'auto' | 'familiar' | 'leadership' | 'vendor' | 'team' | 'peer'
+  intent: string
+  channel?: 'wechat' | 'dingtalk' | 'email' | 'meeting'
+  push_im?: boolean
+  allow_external_llm?: boolean
+}
+
+export interface NoosphereGhostwriteVariant {
+  tone: 'crisp' | 'diplomatic' | 'firm'
+  label: string
+  content: string
+}
+
+export interface NoosphereGhostwriteResponse {
+  ok: boolean
+  target_name?: string
+  inferred_role: string
+  role_label: string
+  context_signals: string[]
+  triggered_redlines?: string[]
+  matched_samples?: NoosphereVoiceSample[]
+  variants: NoosphereGhostwriteVariant[]
+  style_notes: string
+  im_pushed?: boolean
+  im_push_message?: string
+  security_channel?: string
+  generated_at: string
+}
+
+export interface NoosphereAttentionSlice {
+  category: string
+  label: string
+  count: number
+  percent: number
+  accent: 'cobalt' | 'orange' | 'mustard' | 'teal'
+}
+
+export interface NoosphereSayDoGapItem {
+  id: string
+  severity: 'high' | 'medium' | 'low'
+  principle_or_goal: string
+  actual_behavior: string
+  evidence_summary: string
+  recommended_reflex: string
+  suggested_order_name?: string
+  suggested_trigger_type?: NoosphereStandingOrder['trigger_type']
+}
+
+export interface NoosphereSayDoGapReport {
+  ok: boolean
+  realm_id: string
+  window_days: number
+  alignment_score: number
+  scanned_sessions: number
+  scanned_meetings: number
+  scanned_decisions: number
+  scanned_loops: number
+  attention_breakdown: NoosphereAttentionSlice[]
+  gaps: NoosphereSayDoGapItem[]
+  wins: string[]
+  executive_summary: string
+  generated_at: string
+}
+
+export interface NoosphereWarRoomTrack {
+  id: string
+  role: 'graphrag' | 'risk_domino' | 'agent_delegate' | 'executive_synthesis'
+  title: string
+  status: 'pending' | 'running' | 'completed' | 'failed'
+  summary?: string
+  session_key?: string
+  agent_id?: string
+  started_at?: string
+  completed_at?: string
+}
+
+export interface NoosphereWarRoomMission {
+  id: string
+  realm_id: string
+  objective: string
+  status: 'running' | 'synthesized' | 'failed'
+  tracks: NoosphereWarRoomTrack[]
+  executive_brief?: string
+  spoken_summary?: string
+  opening_script?: string
+  key_risks?: string[]
+  recommended_moves?: string[]
+  matched_entities?: string[]
+  triggered_redlines?: string[]
+  created_at: string
+  updated_at: string
+}
+
+export interface NoosphereLaunchWarRoomRequest {
+  realm_id?: string
+  objective: string
+  auto_dispatch?: boolean
+  broadcast_avatar?: boolean
+  push_im?: boolean
+}
+
+export interface NoosphereMeetingWhisper {
+  id: string
+  meeting_id?: string
+  realm_id: string
+  seconds: number
+  speaker?: string
+  kind: 'redline_alert' | 'commitment_detected' | 'speaker_dossier' | 'entity_context'
+  severity: 'high' | 'medium' | 'info'
+  headline: string
+  detail: string
+  matched_entities?: string[]
+  triggered_redlines?: string[]
+  detected_commitment?: string
+  reliability_score?: number
+  created_at: string
+}
+
+export interface NoosphereMeetingCoPilotResponse {
+  ok: boolean
+  whispers: NoosphereMeetingWhisper[]
 }
 
 export type ApiClient = typeof api

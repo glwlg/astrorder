@@ -181,7 +181,7 @@ export function useEventStream(
     };
     const messageInvalidator = createLeadingThrottler(1500);
     const usageInvalidator = createLeadingThrottler(2500);
-    const swarmInvalidator = createLeadingThrottler(3000);
+    const swarmInvalidator = createLeadingThrottler(6000);
     const invalidateSessionMessages = (agentId: string | null | undefined, sessionId: string | null | undefined) => {
       if (!agentId || !sessionId) return;
       const key = scopeKey(agentId, sessionId);
@@ -467,7 +467,7 @@ export function useEventStream(
           if (notification.kind === "task_completed" || notification.kind === "task_failed") {
             invalidateSessionMessages(notification.agent_id, notification.session_id);
           }
-          if (!notification.silent_in_app && store.addNotification(notification)) {
+          if (store.addNotification(notification)) {
             if (hasIslandNotificationHost()) {
               pushIslandNotification(notification);
             } else {
@@ -521,6 +521,15 @@ export function useEventStream(
         clientPerf.recordWsEvent(event.type, 1, Math.max(0, applyT1 - applyT0));
         if (event.type === "agent.connection_choice" && event.cursor > store.cursor) {
           void queryClient.invalidateQueries({ queryKey: ["astrorder", "bootstrap"] });
+        }
+        if (event.type === "session.read_markers") {
+          const markers = event.data.markers as Record<string, { notice_key?: string } | string> | undefined;
+          if (markers && typeof markers === "object") {
+            for (const marker of Object.values(markers)) {
+              const noticeKey = typeof marker === "string" ? marker : marker?.notice_key;
+              if (noticeKey) mantineNotifications.hide(noticeKey);
+            }
+          }
         }
         if (event.type === "resync_required") void refreshGroups();
         const nativeFrame = event.data.frame as { method?: string } | undefined;
@@ -699,6 +708,18 @@ export function useEventStream(
         }
         if (event.type === "todos.changed") {
           void queryClient.invalidateQueries({ queryKey: ["astrorder", "office-todos"] });
+          void queryClient.invalidateQueries({ queryKey: ["astrorder", "meeting-action-items"] });
+          void queryClient.invalidateQueries({ queryKey: ["astrorder", "noosphere"] });
+        }
+        if (event.type === "noosphere.changed") {
+          void queryClient.invalidateQueries({ queryKey: ["astrorder", "noosphere"] });
+          void queryClient.invalidateQueries({ queryKey: ["astrorder", "concierge", "mobile-state"] });
+        }
+        if (event.type === "concierge.state") {
+          void queryClient.invalidateQueries({ queryKey: ["astrorder", "concierge"] });
+        }
+        if (event.type === "plugin_settings.changed") {
+          void usePluginSettingsStore.getState().hydrate(true);
         }
         if (event.type === "web_sentinel.event") {
           window.dispatchEvent(new CustomEvent("astrorder:web-sentinel-event", { detail: event.data }));
@@ -822,6 +843,13 @@ export function useEventStream(
         if (event.type === "swarm.sos.event" && event.data) {
           window.dispatchEvent(
             new CustomEvent("astrorder:swarm-sos-changed", {
+              detail: event.data,
+            }),
+          );
+        }
+        if (event.type === "audio.remote_voice" && event.data) {
+          window.dispatchEvent(
+            new CustomEvent("astrorder:remote-voice", {
               detail: event.data,
             }),
           );

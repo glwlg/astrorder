@@ -46,7 +46,7 @@ function BatchStepSqlPreview({ sql }: { sql: string }) {
   }, [sql])
 
   return (
-    <div className="sql-batch-step-preview" role="region" aria-label="步骤 SQL 预览">
+    <div className="sql-batch-step-preview" data-testid="sql-batch-step-preview">
       <pre className="sql-confirm-code-pre">
         <code className="sql-confirm-code">
           {highlightedLines.map((lineNodes, idx) => (
@@ -103,9 +103,26 @@ export function SqlBatchConfirmModal({
     return defaultExpandWrites && !step.classification.read_only_allowed
   }
 
+  const expandedCount = request.steps.reduce((acc, step) => acc + (isStepExpanded(step) ? 1 : 0), 0)
+  const allExpanded = expandedCount === request.steps.length
+
   const toggleStep = (runKey: string, current: boolean) => {
     setExpandedOverrides((prev) => ({ ...prev, [runKey]: !current }))
   }
+
+  const toggleAllSteps = () => {
+    const nextExpanded = !allExpanded
+    const nextOverrides: Record<string, boolean> = {}
+    for (const step of request.steps) {
+      nextOverrides[step.runKey] = nextExpanded
+    }
+    setExpandedOverrides(nextOverrides)
+  }
+
+  const writeSummaryText =
+    writeSteps.length <= 4
+      ? `本次流水线包含 ${writeSteps.length} 个写入/DDL 步骤：${writeSteps.map((s) => `${s.order}. ${s.label}`).join('、')}`
+      : `本次流水线包含 ${writeSteps.length} 个写入/DDL 步骤（含 #${writeSteps[0].order} ${writeSteps[0].label}、#${writeSteps[1].order} ${writeSteps[1].label} 等），请展开下方步骤核对完整 SQL。`
 
   return (
     <Modal
@@ -131,9 +148,12 @@ export function SqlBatchConfirmModal({
       }
       centered
       size="min(960px, 92vw)"
-      classNames={{ content: 'sql-confirm-modal-content' }}
+      classNames={{
+        content: 'sql-confirm-modal-content sql-batch-confirm-modal-content',
+        body: 'sql-batch-confirm-modal-body',
+      }}
     >
-      <Stack gap="sm">
+      <div className="sql-batch-confirm-stack">
         {isProd && (
           <div className="sql-confirm-prod-banner" role="alert">
             <IconAlertTriangle size={16} style={{ flexShrink: 0 }} />
@@ -203,12 +223,25 @@ export function SqlBatchConfirmModal({
             px="sm"
             icon={<IconAlertTriangle size={15} />}
           >
-            <Text size="xs">
-              本次流水线包含 {writeSteps.length} 个写入/DDL 步骤：
-              {writeSteps.map((s) => `${s.order}. ${s.label}`).join('、')}
-            </Text>
+            <Text size="xs">{writeSummaryText}</Text>
           </Alert>
         )}
+
+        <div className="sql-batch-step-toolbar">
+          <Text size="xs" c="dimmed">
+            点击步骤展开核对完整 SQL（已展开 {expandedCount} / {request.steps.length}）
+          </Text>
+          <Button
+            type="button"
+            size="compact-xs"
+            variant="subtle"
+            color="gray"
+            aria-expanded={allExpanded}
+            onClick={toggleAllSteps}
+          >
+            {allExpanded ? '全部收起' : '全部展开'}
+          </Button>
+        </div>
 
         <div className="sql-batch-step-list" role="list" aria-label="待按序执行的 SQL 步骤">
           {request.steps.map((step) => {
@@ -217,7 +250,11 @@ export function SqlBatchConfirmModal({
             const expanded = isStepExpanded(step)
             const toneClass = isDestructive ? ' is-destructive' : isWrite ? ' is-write' : ' is-readonly'
             return (
-              <div key={step.runKey} className={`sql-batch-step-item${toneClass}`} role="listitem">
+              <div
+                key={step.runKey}
+                className={`sql-batch-step-item${toneClass}${expanded ? ' is-expanded' : ''}`}
+                role="listitem"
+              >
                 <button
                   type="button"
                   className="sql-batch-step-header"
@@ -225,7 +262,7 @@ export function SqlBatchConfirmModal({
                   aria-expanded={expanded}
                 >
                   <span className="sql-batch-step-left">
-                    {expanded ? <IconChevronDown size={13} /> : <IconChevronRight size={13} />}
+                    {expanded ? <IconChevronDown size={13} style={{ flexShrink: 0 }} /> : <IconChevronRight size={13} style={{ flexShrink: 0 }} />}
                     <span className="sql-batch-step-order">#{step.order}</span>
                     {step.sourceKind === 'file' ? (
                       <IconFileCode size={13} style={{ flexShrink: 0, color: 'var(--astr-muted)' }} />
@@ -249,7 +286,7 @@ export function SqlBatchConfirmModal({
                     </Badge>
                   </span>
                 </button>
-                {step.classification.warnings && step.classification.warnings.length > 0 && (
+                {expanded && step.classification.warnings && step.classification.warnings.length > 0 && (
                   <div className="sql-batch-step-warning">{step.classification.warnings.join('；')}</div>
                 )}
                 {expanded && <BatchStepSqlPreview sql={step.sql} />}
@@ -274,7 +311,7 @@ export function SqlBatchConfirmModal({
               : `确认按序执行 (${request.steps.length} 步)`}
           </Button>
         </Group>
-      </Stack>
+      </div>
     </Modal>
   )
 }

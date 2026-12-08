@@ -1,10 +1,11 @@
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { api } from '../api/client'
 import type { EventNotification } from '../domain/types'
 import { useExtensionStore } from '../features/extensions/extensionStore'
 import { IM_BINDINGS_CHANGED_EVENT, IM_BRIDGE_PLUGIN_ID, resetImShareCache } from '../features/imShare/channelShare'
 import { useAstrorderStore } from '../state/store'
-import { useSessionUnread } from './useSessionUnread'
+import { resetSessionUnreadSyncForTest, useSessionUnread } from './useSessionUnread'
 
 const session = { id: 's', agent_id: 'a', title: '旧会话', workspace: '/repo', status: 'idle' as const, updated_at: '2026-10-01T00:00:00Z' }
 const notice = (key: string, cursor: number): EventNotification => ({
@@ -14,8 +15,10 @@ const notice = (key: string, cursor: number): EventNotification => ({
 beforeEach(() => {
   localStorage.clear()
   resetImShareCache()
+  resetSessionUnreadSyncForTest()
   useExtensionStore.setState({ items: [] })
   useAstrorderStore.getState().resetRuntime()
+  vi.spyOn(api, 'markSessionsRead').mockResolvedValue({ markers: {}, updated: {} })
   vi.spyOn(document, 'hasFocus').mockReturnValue(true)
   vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
 })
@@ -118,4 +121,108 @@ it('automatically marks IM-channel-bound sessions as read and keeps prior notice
     useAstrorderStore.getState().addNotification(notice('n2', 3))
   })
   expect(result.current.isUnread('a::s')).toBe(true)
+})
+
+it('syncs markRead to server and reflects cross-device bootstrap and websocket read markers', async () => {
+  const markSpy = vi.mocked(api.markSessionsRead).mockImplementation(async (markers) => ({
+    markers,
+    updated: markers,
+  }))
+
+  // Device A reads n1 on desktop -> sends POST /sessions/read-markers.
+  act(() => {
+    useAstrorderStore.getState().hydrateBootstrap({
+      protocol_version: 1,
+      agents: [],
+      sessions: [session],
+      notifications: [notice('n1', 10)],
+      session_read_markers: {},
+      cursor: 10,
+    })
+  })
+  const desktop = renderHook(() => useSessionUnread())
+  expect(desktop.result.current.isUnread('a::s')).toBe(true)
+  act(() => desktop.result.current.markRead('a::s'))
+  expect(desktop.result.current.isUnread('a::s')).toBe(false)
+  await waitFor(() => {
+    expect(markSpy).toHaveBeenCalledWith({ 'a::s': { notice_key: 'n1', cursor: 10 } })
+  })
+  desktop.unmount()
+
+  // Device B (fresh mobile PWA with empty localStorage) loads bootstrap containing server read markers.
+  localStorage.clear()
+  resetSessionUnreadSyncForTest()
+  useAstrorderStore.getState().resetRuntime()
+  act(() => {
+    useAstrorderStore.getState().hydrateBootstrap({
+      protocol_version: 1,
+      agents: [],
+      sessions: [session],
+      notifications: [notice('n1', 10)],
+      session_read_markers: { 'a::s': { notice_key: 'n1', cursor: 10 } },
+      cursor: 10,
+    })
+  })
+  const mobile = renderHook(() => useSessionUnread())
+  expect(mobile.result.current.isUnread('a::s')).toBe(false)
+
+  // New reply n2 arrives -> unread on mobile until desktop reads it and server pushes session.read_markers.
+  act(() => {
+    useAstrorderStore.getState().addNotification(notice('n2', 20))
+  })
+  expect(mobile.result.current.isUnread('a::s')).toBe(true)
+
+  act(() => {
+    useAstrorderStore.getState().applyEvent({
+      id: 'ev-read-20',
+      cursor: 21,
+      type: 'session.read_markers',
+      agent_id: null,
+      session_id: null,
+      data: { markers: { 'a::s': { notice_key: 'n2', cursor: 20 } } },
+    })
+  })
+  expect(mobile.result.current.isUnread('a::s')).toBe(false)
+})
+
+it('migrates legacy localStorage read markers to server once bootstrap hydrates and retries after offline failure', async () => {
+  localStorage.setItem('astrorder:sessions-read-notice', JSON.stringify({ 'a::s': 'n1' }))
+  let shouldFail = true
+  const markSpy = vi.mocked(api.markSessionsRead).mockImplementation(async (markers) => {
+    if (shouldFail) throw new Error('offline')
+    return { markers, updated: markers }
+  })
+
+  const { result } = renderHook(() => useSessionUnread())
+  act(() => {
+    useAstrorderStore.getState().hydrateBootstrap({
+      protocol_version: 1,
+      agents: [],
+      sessions: [session],
+      notifications: [notice('n1', 15)],
+      session_read_markers: {},
+      cursor: 15,
+    })
+  })
+  expect(result.current.isUnread('a::s')).toBe(false)
+  await waitFor(() => {
+    expect(markSpy).toHaveBeenCalledWith({ 'a::s': { notice_key: 'n1', cursor: 15 } })
+  })
+
+  // Next reconnect bootstrap retries unconfirmed local marker automatically.
+  shouldFail = false
+  markSpy.mockClear()
+  act(() => {
+    useAstrorderStore.getState().hydrateBootstrap({
+      protocol_version: 1,
+      agents: [],
+      sessions: [session],
+      notifications: [notice('n1', 15)],
+      session_read_markers: {},
+      cursor: 16,
+    })
+  })
+  await waitFor(() => {
+    expect(markSpy).toHaveBeenCalledWith({ 'a::s': { notice_key: 'n1', cursor: 15 } })
+  })
 })

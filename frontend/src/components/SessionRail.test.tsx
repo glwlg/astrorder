@@ -688,4 +688,53 @@ describe('SessionRail local handoff', () => {
 
     view.unmount()
   })
+
+  it('renames a project display name via modal without changing its workspace path', async () => {
+    const emptyProject = projects[projects.length - 1]
+    const renameSpy = vi.spyOn(api, 'renameProject').mockResolvedValue({
+      ok: true,
+      project: {
+        ...emptyProject,
+        project_name: '星序重命名项目',
+      },
+    })
+
+    const view = render(
+      <MantineProvider>
+        <SessionRail sessions={sessions} agents={agents} projects={projects} onSelect={vi.fn()} />
+      </MantineProvider>,
+    )
+
+    const project = within(view.container).getByRole('button', { name: /空项目.*0 个会话/ })
+    fireEvent.contextMenu(project)
+
+    const renameItem = await screen.findByRole('menuitem', { name: '重命名项目' })
+    fireEvent.click(renameItem)
+
+    const input = await screen.findByLabelText('项目名称')
+    expect(input).toHaveValue('空项目')
+    expect(screen.getByText('仅修改星序中的显示名称，不会修改磁盘实际路径')).toBeInTheDocument()
+
+    fireEvent.change(input, { target: { value: '星序重命名项目' } })
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+
+    await waitFor(() =>
+      expect(renameSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          project_key: 'project:source-remote\u0000empty-project-id',
+          project_id: 'empty-project-id',
+          source_id: 'source-remote',
+          connection_id: 'ssh-wsl',
+          workspace: '/empty',
+          name: '星序重命名项目',
+        }),
+      ),
+    )
+    expect(useAstrorderStore.getState().projects[emptyProject.id]?.project_name).toBe('星序重命名项目')
+    expect(useAstrorderStore.getState().projects[emptyProject.id]?.workspace).toBe('/empty')
+
+    renameSpy.mockRestore()
+    view.unmount()
+    useAstrorderStore.getState().resetRuntime()
+  })
 })

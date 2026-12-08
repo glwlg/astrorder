@@ -6,6 +6,13 @@ import { appearanceRegistry } from '../appearance/appearanceRegistry'
 import { agentPluginIdForKind } from './agentEngineRegistry'
 
 export const SIDEBAR_INTEGRATIONS_PLUGIN_ID = 'sidebar-integrations'
+export const WORKSPACE_NOOSPHERE_PLUGIN_ID = 'workspace-noosphere'
+export const WORKSPACE_NOOSPHERE_AVATAR_PLUGIN_ID = 'workspace-noosphere-avatar'
+
+// Built-in / workspace plugins that default to OFF until explicitly enabled by the user.
+export const DEFAULT_DISABLED_PLUGIN_IDS = new Set<string>([
+  WORKSPACE_NOOSPHERE_AVATAR_PLUGIN_ID,
+])
 
 const LEGACY_STORAGE_KEY_ENABLED = 'astrorder:plugins:enabled'
 const LEGACY_STORAGE_KEY_CONFIG = 'astrorder:plugins:config'
@@ -117,7 +124,7 @@ export const usePluginSettingsStore = create<PluginSettingsState>((set, get) => 
 
   togglePlugin: (pluginId: string, enabled?: boolean) => {
     const prevEnabled = get().enabledPlugins
-    const nextVal = enabled !== undefined ? enabled : prevEnabled[pluginId] === false ? true : false
+    const nextVal = enabled !== undefined ? enabled : !get().isPluginEnabled(pluginId)
     const nextEnabled = { ...prevEnabled, [pluginId]: nextVal }
     set({ enabledPlugins: nextEnabled })
     writeQueue = writeQueue.then(async () => {
@@ -177,7 +184,10 @@ export const usePluginSettingsStore = create<PluginSettingsState>((set, get) => 
 
   isPluginEnabled: (pluginId: string) => {
     const val = get().enabledPlugins[pluginId]
-    // 默认均为开启状态 (true)
+    if (DEFAULT_DISABLED_PLUGIN_IDS.has(pluginId)) {
+      return val === true
+    }
+    // 其余内置插件默认均为开启状态 (true)
     return val !== false
   },
 

@@ -11,13 +11,22 @@ import {
   IconNotebook,
   IconPlugConnected,
   IconRobot,
+  IconSparkles,
   IconTerminal,
   IconUsers,
 } from '@tabler/icons-react'
 import type { PluginCategory, ViewerConfigOption } from '../sidecar/types'
-import { SIDEBAR_INTEGRATIONS_PLUGIN_ID } from './pluginSettingsStore'
+import {
+  SIDEBAR_INTEGRATIONS_PLUGIN_ID,
+  WORKSPACE_NOOSPHERE_AVATAR_PLUGIN_ID,
+  WORKSPACE_NOOSPHERE_PLUGIN_ID,
+} from './pluginSettingsStore'
 
-export { SIDEBAR_INTEGRATIONS_PLUGIN_ID }
+export {
+  SIDEBAR_INTEGRATIONS_PLUGIN_ID,
+  WORKSPACE_NOOSPHERE_PLUGIN_ID,
+  WORKSPACE_NOOSPHERE_AVATAR_PLUGIN_ID,
+}
 
 // 原生 Agent 引擎插件注册表（单一来源见 agentEngineRegistry.ts）
 export {
@@ -39,6 +48,7 @@ export {
 // 系统能力与工作流插件 ID
 export const COMMAND_COMPRESSION_PLUGIN_ID = 'command-compression'
 export const VOICE_INPUT_PLUGIN_ID = 'voice-input'
+export const VOICE_TTS_PLUGIN_ID = 'voice-tts'
 export const WORKFLOW_GIT_WORKTREE_PLUGIN_ID = 'workflow-git-worktree'
 export const CODE_CHECKPOINTS_PLUGIN_ID = 'code-checkpoints'
 export const DEFAULT_MAX_AUTO_CHECKPOINTS = 20
@@ -70,6 +80,7 @@ export interface SystemPluginDescriptor {
   category: PluginCategory
   icon: ComponentType<{ size?: number }>
   badgeLabel?: string
+  defaultEnabled?: boolean
   capabilitySlot?: string
   capabilityLabel?: string
   implementationName?: string
@@ -139,6 +150,27 @@ export const BUILTIN_SYSTEM_PLUGINS: SystemPluginDescriptor[] = [
     icon: IconGitBranch,
     badgeLabel: '开发工作流',
     searchKeywords: ['git', 'worktree', '工作树', '分支', '分叉', 'fork'],
+  },
+  {
+    id: WORKSPACE_NOOSPHERE_PLUGIN_ID,
+    title: '识海 · 个人认知中枢',
+    description: '领域隔离的个人识海脉络、决策原则、承诺追踪、话术推演与心智胶囊自动注入；默认开启，关闭后隐藏「识海」入口并停止后台记忆整理与预审巡检',
+    category: 'workspace',
+    icon: IconSparkles,
+    badgeLabel: '导航模块',
+    defaultEnabled: true,
+    routeAction: { to: '/noosphere', label: '打开识海' },
+    searchKeywords: ['noosphere', 'mind', 'capsule', '识海', '脉络', '图谱', '星图', '原则', '记忆', '推演', '胶囊'],
+  },
+  {
+    id: WORKSPACE_NOOSPHERE_AVATAR_PLUGIN_ID,
+    title: '识海化身 · 语音球与常驻管家',
+    description: '提供桌面全息悬浮语音球、移动端语音交互球、蓝牙遥控语音直达与常驻项目管家对话首页；依赖「识海」插件，开启条件较高（需本地语音/声纹模型或绑定常驻项目），默认关闭',
+    category: 'workspace',
+    icon: IconMicrophone,
+    badgeLabel: '进阶扩展 · 默认关闭',
+    defaultEnabled: false,
+    searchKeywords: ['noosphere', 'avatar', 'concierge', 'jarvis', 'voice', '识海化身', '语音球', '常驻化身', '管家', '声纹', '蓝牙'],
   },
   {
     id: WORKSPACE_COLLAB_STAGE_PLUGIN_ID,

@@ -320,7 +320,23 @@ export function ComposerSkillPicker({
     [session.agent_id, agent?.kind, session.connection_id, session.workspace],
   )
 
-  // Prefetch on active session so clicking 「技能」 opens instantly on AGY/WSL/SSH as well as Codex
+  const [prefetchReady, setPrefetchReady] = useState(false)
+  useEffect(() => {
+    if (!session.id || disabled) {
+      setPrefetchReady(false)
+      return
+    }
+    if (opened) {
+      setPrefetchReady(true)
+      return
+    }
+    setPrefetchReady(false)
+    const timer = window.setTimeout(() => setPrefetchReady(true), 220)
+    return () => window.clearTimeout(timer)
+  }, [disabled, opened, session.id])
+
+  // Prefetch shortly after session switch settles so clicking 「技能」 opens instantly
+  // without competing with transcript render during the initial switch frame.
   const skillsQuery = useQuery({
     queryKey,
     queryFn: () =>
@@ -330,8 +346,9 @@ export function ComposerSkillPicker({
         connection_id: session.connection_id,
         workspace: session.workspace,
       }),
-    enabled: Boolean(session.id) && !disabled,
-    staleTime: 60_000,
+    enabled: Boolean(session.id) && !disabled && (opened || prefetchReady),
+    staleTime: 5 * 60_000,
+    placeholderData: (previous) => previous,
     refetchOnWindowFocus: false,
     retry: false,
   })

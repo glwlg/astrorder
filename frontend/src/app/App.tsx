@@ -17,7 +17,10 @@ import { ChatPage } from '../features/chat/ChatPage'
 import { AstrorderLoader } from '../components/AnimatedStatus'
 import { ShinyText } from '../components/animations/ShinyText'
 import { useShortcutHandlers } from '../features/shortcuts/shortcuts'
-import { SIDEBAR_INTEGRATIONS_PLUGIN_ID } from '../features/plugins/builtinPlugins'
+import {
+  SIDEBAR_INTEGRATIONS_PLUGIN_ID,
+  WORKSPACE_NOOSPHERE_PLUGIN_ID,
+} from '../features/plugins/builtinPlugins'
 import { usePluginSettingsStore } from '../features/plugins/pluginSettingsStore'
 import { useAppProfile } from '../features/office/appProfile'
 import { registerBuiltinWorkspacePages } from '../features/extensions/builtinWorkspacePages'
@@ -26,6 +29,7 @@ import { useExtensionStore } from '../features/extensions/extensionStore'
 import { PluginErrorBoundary } from '../features/extensions/PluginErrorBoundary'
 import { resolveExtensionPagePath, type ExtensionPageRegistration } from '../features/extensions/types'
 import { clientPerf, PerfProfiler } from '../perf/clientPerf'
+import { subscribeCrossWindowComposerEvents } from '../features/chat/composerEvents'
 
 registerBuiltinWorkspacePages()
 
@@ -44,6 +48,7 @@ const IntegrationPage = lazyNamed(() => import('../features/integrations/Integra
 const QrAuthorizePage = lazyNamed(() => import('../features/auth/QrAuthorizePage'), 'QrAuthorizePage')
 const QrScanPage = lazyNamed(() => import('../features/auth/QrScanPage'), 'QrScanPage')
 const StandaloneSettingsPage = lazyNamed(() => import('../features/settings/SettingsWorkbench'), 'StandaloneSettingsPage')
+const SidecarPopoutPage = lazyNamed(() => import('../features/sidecar/SidecarPopoutPage'), 'SidecarPopoutPage')
 
 function RouteSuspenseFallback() {
   return (
@@ -256,6 +261,7 @@ function AuthenticatedApp() {
   const registryVersion = useExtensionRegistryVersion()
   const enabledPlugins = usePluginSettingsStore((s) => s.enabledPlugins)
   const integrationsEnabled = usePluginSettingsStore((s) => s.isPluginEnabled(SIDEBAR_INTEGRATIONS_PLUGIN_ID))
+  const noosphereEnabled = usePluginSettingsStore((s) => s.isPluginEnabled(WORKSPACE_NOOSPHERE_PLUGIN_ID))
   const appProfile = useAppProfile()
 
   const activePages = useMemo(() => {
@@ -280,16 +286,22 @@ function AuthenticatedApp() {
 
   const isStandaloneSettings =
     location.pathname === '/settings' || location.pathname.startsWith('/settings/')
+  const isStandalonePopout = location.pathname === '/popout'
+  const isStandaloneWindow = isStandaloneSettings || isStandalonePopout
   useShortcutHandlers(
-    isStandaloneSettings
+    isStandaloneWindow
       ? {}
       : {
           chat: () => navigate(chatReturnPath),
           ...(monitorPageActive ? { monitor: () => navigate('/monitor') } : {}),
         },
   )
-  useEventStream(Boolean(bootstrap.data) && !isStandaloneSettings, queryClient, navigate)
-  useServerOutboxSync(Boolean(bootstrap.data) && !isStandaloneSettings)
+  useEventStream(Boolean(bootstrap.data) && !isStandaloneWindow, queryClient, navigate)
+  useServerOutboxSync(Boolean(bootstrap.data) && !isStandaloneWindow)
+  useEffect(() => {
+    if (isStandaloneWindow) return
+    return subscribeCrossWindowComposerEvents()
+  }, [isStandaloneWindow])
   useEffect(() => {
     if (!bootstrap.data) return
     void useExtensionStore.getState().hydrate()
@@ -300,7 +312,7 @@ function AuthenticatedApp() {
     window.dispatchEvent(new CustomEvent('astrorder:auth-ready'))
   }, [isBootstrapped])
   useEffect(() => {
-    if (isStandaloneSettings) return
+    if (isStandaloneWindow) return
     const onNavigate = (event: Event) => {
       const to = (event as CustomEvent<{ to?: string }>).detail?.to
       if (typeof to === 'string' && to.startsWith('/') && !to.startsWith('//')) {
@@ -309,7 +321,7 @@ function AuthenticatedApp() {
     }
     window.addEventListener('astrorder:navigate', onNavigate)
     return () => window.removeEventListener('astrorder:navigate', onNavigate)
-  }, [isStandaloneSettings, navigate])
+  }, [isStandaloneWindow, navigate])
   useEffect(() => {
     clientPerf.setAuthenticated(true)
     return () => clientPerf.setAuthenticated(false)
@@ -325,6 +337,14 @@ function AuthenticatedApp() {
     return (
       <Suspense fallback={<RouteSuspenseFallback />}>
         <StandaloneSettingsPage />
+      </Suspense>
+    )
+  }
+
+  if (isStandalonePopout) {
+    return (
+      <Suspense fallback={<RouteSuspenseFallback />}>
+        <SidecarPopoutPage />
       </Suspense>
     )
   }
@@ -356,6 +376,7 @@ function AuthenticatedApp() {
         <Route path="chat/:sessionId" element={<ChatPage />} />
         <Route path="bots" element={<Suspense fallback={<RouteSuspenseFallback />}><BotsPage /></Suspense>} />
         <Route path="inbox" element={<Suspense fallback={<RouteSuspenseFallback />}><ActionInboxPage /></Suspense>} />
+        <Route path="cockpit" element={<Navigate to={noosphereEnabled ? '/noosphere' : '/chat'} replace />} />
         <Route path="swarm" element={<Navigate to="/chat" replace />} />
         <Route path="plugins" element={<Suspense fallback={<RouteSuspenseFallback />}><PluginsPage /></Suspense>} />
         <Route

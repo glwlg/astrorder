@@ -172,6 +172,7 @@ import { EmptyState } from '../../components/EmptyState'
 import { LazyDetails } from '../../components/LazyDetails'
 import { MarkdownContent } from '../../components/MarkdownContent'
 import { MessageBody } from '../../components/MessageBody'
+import { SkeuoIcon, skeuoIconSrc } from '../../components/SkeuoIcon'
 import { ShinyText } from '../../components/animations/ShinyText'
 import { useSpotlightSurface } from '../../components/animations/useSpotlightSurface'
 import {
@@ -424,6 +425,7 @@ const workspaceBridgeExports = Object.freeze({
   PackSummary,
   SessionModelControl,
   ShinyText,
+  SkeuoIcon,
   ToolLineIcon,
   accountPlatforms,
   agentKindLabel,
@@ -450,6 +452,7 @@ const workspaceBridgeExports = Object.freeze({
   selectMessages,
   selectSessions,
   sharedServerOutbox,
+  skeuoIconSrc,
   subscribeUserIdle,
   swarmTopology,
   useAstrorderStore,

@@ -450,23 +450,23 @@ describe('shared runtime store', () => {
 
   it('evicts oldest inactive session messages while preserving running and recent sessions', () => {
     const store = useAstrorderStore.getState()
-    const sessions = Array.from({ length: 16 }, (_, i) => ({
+    const sessions = Array.from({ length: 30 }, (_, i) => ({
       ...session,
       id: `sess-${i}`,
       status: i === 0 ? ('running' as const) : ('idle' as const),
     }))
     store.hydrateBootstrap({ protocol_version: 1, agents: [], sessions, cursor: 1 })
-    for (let i = 0; i < 16; i += 1) {
+    for (let i = 0; i < 30; i += 1) {
       store.mergeMessages(session.agent_id, `sess-${i}`, [
         { ...message(`m-${i}`, `msg ${i}`), session_id: `sess-${i}` },
       ])
     }
     const cachedKeys = Object.keys(useAstrorderStore.getState().messages)
-    expect(cachedKeys.length).toBeLessThanOrEqual(12)
+    expect(cachedKeys.length).toBeLessThanOrEqual(24)
     // Running session sess-0 is protected even though it was accessed earliest.
     expect(cachedKeys).toContain(`${session.agent_id}::sess-0`)
-    // Most recent session sess-15 is kept.
-    expect(cachedKeys).toContain(`${session.agent_id}::sess-15`)
+    // Most recent session sess-29 is kept.
+    expect(cachedKeys).toContain(`${session.agent_id}::sess-29`)
     // Earliest idle session sess-1 was evicted.
     expect(cachedKeys).not.toContain(`${session.agent_id}::sess-1`)
   })

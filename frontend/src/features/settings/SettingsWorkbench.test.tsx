@@ -19,7 +19,8 @@ vi.mock('../plugins/PluginsPage', () => ({ PluginsPage: () => <div>PLUGINS_TAB_P
 vi.mock('./PerfTelemetryPanel', () => ({ PerfTelemetryPanel: () => <div>PERF_TELEMETRY_TAB_PANEL</div> }))
 vi.mock('./AboutSettingsPage', () => ({ AboutSettingsPage: () => <div>ABOUT_TAB_PANEL</div> }))
 
-vi.mock('../plugins/pluginSettingsStore', () => {
+vi.mock('../plugins/pluginSettingsStore', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../plugins/pluginSettingsStore')>()
   const state = {
     hydrate: vi.fn().mockResolvedValue(undefined),
     isPluginEnabled: () => true,
@@ -27,8 +28,7 @@ vi.mock('../plugins/pluginSettingsStore', () => {
   const hook = (selector?: (s: typeof state) => unknown) => (selector ? selector(state) : state)
   hook.getState = () => state
   return {
-    SIDEBAR_INTEGRATIONS_PLUGIN_ID: 'sidebar-integrations',
-    COMMAND_COMPRESSION_PLUGIN_ID: 'command-compression',
+    ...actual,
     usePluginSettingsStore: hook,
   }
 })

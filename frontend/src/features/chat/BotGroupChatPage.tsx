@@ -46,7 +46,7 @@ import { GroupChatImageDraft } from "./GroupChatImages";
 import { clipboardFiles } from "./composerMedia";
 import { scopeKey } from "../../domain/semantics";
 import { GroupFileSourceScope } from "./GroupFileSourceScope";
-import { applyVoiceTranscript, useVoiceInput } from "./useVoiceInput";
+import { applyVoiceTranscript, useBLERemoteVoice, useVoiceInput } from "./useVoiceInput";
 import { MobileVoiceHold } from "../mobile/MobileVoiceHold";
 import { VOICE_INPUT_PLUGIN_ID } from "../plugins/builtinPlugins";
 import { usePluginSettingsStore } from "../plugins/pluginSettingsStore";
@@ -143,6 +143,15 @@ export function BotGroupChatPage({
     } else {
       setInput((current) => applyVoiceTranscript(current, transcript, event));
     }
+  });
+  const remoteVoice = useBLERemoteVoice({
+    textareaRef,
+    onText: (transcript, event) => {
+      setInput((current) => applyVoiceTranscript(current, transcript, event));
+    },
+    onAutoSubmit: (text) => {
+      void send(text);
+    },
   });
 
   useLayoutEffect(() => {
@@ -1003,6 +1012,25 @@ export function BotGroupChatPage({
           </Paper>
         )}
 
+          {remoteVoice.error && (
+            <Text size="xs" c="red" mb={4} role="alert">
+              {remoteVoice.error}
+            </Text>
+          )}
+          {remoteVoice.status !== "idle" && (
+            <Group justify="space-between" gap="xs" mb={6} role="status">
+              <Text size="xs" fw={500} c={remoteVoice.status === "recording" ? "red" : "indigo"}>
+                {remoteVoice.status === "recording"
+                  ? `● ${remoteVoice.device} 正在聆听…`
+                  : `${remoteVoice.device} 正在识别语音…`}
+              </Text>
+              {remoteVoice.status === "recording" && (
+                <Button size="compact-xs" variant="subtle" color="red" onClick={remoteVoice.stop}>
+                  停止
+                </Button>
+              )}
+            </Group>
+          )}
           <Textarea
             ref={textareaRef}
             aria-label="群聊消息"
