@@ -301,6 +301,160 @@ func (a *Adapter) ensureClient(ctx context.Context) (*acpClient, error) {
 	return c, nil
 }
 
+// isStaleWorkerBinaryError detects when a long-lived `agy acp --process-per-session`
+// router cannot spawn a new `--worker` because `agy` self-updated on disk and
+// /proc/self/exe now resolves to a renamed/deleted `.old` binary.
+func isStaleWorkerBinaryError(err error) bool {
+	if err == nil {
+		return false
+	}
+	lower := strings.ToLower(err.Error())
+	if strings.Contains(lower, "starting worker") {
+		for _, needle := range []string{
+			"no such file or directory",
+			"cannot find the file",
+			"cannot find the path",
+			"system cannot find",
+			"executable file not found",
+			"text file busy",
+			".old",
+			"(deleted)",
+		} {
+			if strings.Contains(lower, needle) {
+				return true
+			}
+		}
+	}
+	if strings.Contains(lower, "fork/exec") && (strings.Contains(lower, ".old") || strings.Contains(lower, "(deleted)")) {
+		return true
+	}
+	return false
+}
+
+func (a *Adapter) hasLiveSessionsForClientLocked(c *acpClient) bool {
+	if c == nil {
+		return false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, s := range a.sessions {
+		if s == nil {
+			continue
+		}
+		s.mu.Lock()
+		live := s.client == c && !s.closed && !s.control && !s.readonly && !s.deleteOnly
+		s.mu.Unlock()
+		if live {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *Adapter) clearDrainingClients() {
+	a.drainingMu.Lock()
+	a.drainingClients = nil
+	a.drainingMu.Unlock()
+}
+
+func (a *Adapter) listAllClientsLocked() []*acpClient {
+	a.drainingMu.Lock()
+	out := make([]*acpClient, 0, 1+len(a.drainingClients))
+	if a.client != nil {
+		out = append(out, a.client)
+	}
+	for dc := range a.drainingClients {
+		if dc != nil && dc != a.client {
+			out = append(out, dc)
+		}
+	}
+	a.drainingMu.Unlock()
+	return out
+}
+
+func (a *Adapter) takeAllClientsLocked() []*acpClient {
+	out := a.listAllClientsLocked()
+	a.client = nil
+	a.clearDrainingClients()
+	return out
+}
+
+// rotateStaleClient retires a stale `--process-per-session` router whose on-disk
+// binary was replaced by an agy self-update without killing already-running
+// sessions attached to it, then launches a fresh router on the updated binary.
+func (a *Adapter) rotateStaleClient(ctx context.Context, stale *acpClient) (*acpClient, error) {
+	if stale == nil {
+		return a.ensureClient(ctx)
+	}
+	var closeImmediately *acpClient
+	a.acpMu.Lock()
+	if a.client != nil && a.client != stale && !a.client.exited() {
+		fresh := a.client
+		a.acpMu.Unlock()
+		return fresh, nil
+	}
+	if a.client == stale {
+		a.client = nil
+		a.perSessionUnsupported = false
+		if !stale.exited() {
+			if a.hasLiveSessionsForClientLocked(stale) {
+				a.drainingMu.Lock()
+				if a.drainingClients == nil {
+					a.drainingClients = make(map[*acpClient]struct{})
+				}
+				a.drainingClients[stale] = struct{}{}
+				a.drainingMu.Unlock()
+			} else {
+				closeImmediately = stale
+			}
+		}
+	}
+	a.acpMu.Unlock()
+
+	if closeImmediately != nil {
+		go func(target *acpClient) {
+			cCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if err := target.closeIdle(cCtx); err != nil {
+				_ = target.forceClose()
+			}
+		}(closeImmediately)
+	}
+	return a.ensureClient(ctx)
+}
+
+func (a *Adapter) maybeReapDrainingClient(c *acpClient) {
+	if c == nil {
+		return
+	}
+	a.drainingMu.Lock()
+	_, draining := a.drainingClients[c]
+	a.drainingMu.Unlock()
+	if !draining {
+		return
+	}
+	if a.hasLiveSessionsForClientLocked(c) {
+		return
+	}
+	a.drainingMu.Lock()
+	if _, stillDraining := a.drainingClients[c]; !stillDraining {
+		a.drainingMu.Unlock()
+		return
+	}
+	delete(a.drainingClients, c)
+	a.drainingMu.Unlock()
+
+	if !c.exited() {
+		go func(target *acpClient) {
+			cCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if err := target.closeIdle(cCtx); err != nil {
+				_ = target.forceClose()
+			}
+		}(c)
+	}
+}
+
 func (a *Adapter) startACPClient(ctx context.Context, dir string) (*acpClient, error) {
 	return a.startACPClientWithOptions(ctx, dir, false)
 }

@@ -238,3 +238,25 @@ func TestMagpieNativeUsageSummary(t *testing.T) {
 		t.Fatal("invented measurement count")
 	}
 }
+
+func TestMagpieQuotaSnapshotSharedAcrossModels(t *testing.T) {
+	upstreamQuotaCalls := 0
+	h := magpieAnalyticsHandler(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/magpie/quotas" {
+			upstreamQuotaCalls++
+			_, _ = w.Write([]byte(`{"object":"list","data":[{"provider":"codex","name":"Codex","user":"u1","kind":"subscription","plan":"pro","windows":[{"name":"5 hours","used":30,"remaining":70}]},{"provider":"claude","name":"Claude","user":"u2","kind":"subscription","plan":"max","windows":[{"name":"5 hours","used":12,"remaining":88}]}]}`))
+			return
+		}
+		http.NotFound(w, r)
+	})
+
+	for _, model := range []string{"codex/gpt-5", "codex/gpt-5-mini", "claude/claude-sonnet-4-6"} {
+		w := analyticsRequest(t, h, "/api/v1/analytics/model-quota?model="+model)
+		if w.Code != http.StatusOK {
+			t.Fatalf("model=%s status=%d body=%s", model, w.Code, w.Body.String())
+		}
+	}
+	if upstreamQuotaCalls != 1 {
+		t.Fatalf("expected 1 shared upstream /v1/magpie/quotas call across 3 distinct models, got %d", upstreamQuotaCalls)
+	}
+}

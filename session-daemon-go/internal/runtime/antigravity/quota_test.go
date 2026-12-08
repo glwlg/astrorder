@@ -166,11 +166,11 @@ type mockQuotaSSHSession struct {
 	exit   ssh.ExitStatus
 }
 
-func (m *mockQuotaSSHSession) Stdin() io.WriteCloser        { return m.stdinW }
-func (m *mockQuotaSSHSession) Stdout() io.ReadCloser        { return m.stdout }
-func (m *mockQuotaSSHSession) Stderr() []byte               { return nil }
+func (m *mockQuotaSSHSession) Stdin() io.WriteCloser         { return m.stdinW }
+func (m *mockQuotaSSHSession) Stdout() io.ReadCloser         { return m.stdout }
+func (m *mockQuotaSSHSession) Stderr() []byte                { return nil }
 func (m *mockQuotaSSHSession) Wait() (ssh.ExitStatus, error) { return m.exit, nil }
-func (m *mockQuotaSSHSession) Close() error                 { return nil }
+func (m *mockQuotaSSHSession) Close() error                  { return nil }
 
 type nopWriteCloser struct{ io.Writer }
 

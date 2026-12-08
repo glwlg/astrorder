@@ -248,6 +248,7 @@ func (a *Adapter) moveConversationWorkspace(ctx context.Context, s *session, raw
 	delete(a.sessions, s.id)
 	delete(a.catalog, s.id)
 	a.mu.Unlock()
+	a.maybeReapDrainingClient(c)
 
 	result := a.result(s)
 	result.Payload["workspace"] = confirmedWS

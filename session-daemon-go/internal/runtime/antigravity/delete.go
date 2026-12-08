@@ -244,6 +244,7 @@ func (a *Adapter) deleteConversation(ctx context.Context, s *session) (core.Resu
 	delete(a.sessions, s.id)
 	delete(a.catalog, s.id)
 	a.mu.Unlock()
+	a.maybeReapDrainingClient(c)
 
 	result := a.result(s)
 	result.Payload["deleted"] = s.id

@@ -1,9 +1,13 @@
 package antigravity
 
 import (
+	"bufio"
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -279,5 +283,200 @@ done
 	want := []string{"models", "acp --process-per-session", "acp"}
 	if !reflect.DeepEqual(lines, want) {
 		t.Fatalf("invocations = %v, want %v", lines, want)
+	}
+}
+
+func TestIsStaleWorkerBinaryError(t *testing.T) {
+	positive := []string{
+		"Failed to start a Antigravity process for the session: starting worker: fork/exec /home/luwei/.local/bin/agy.1796454506289821638.old: no such file or directory",
+		"Antigravity ACP error (-32603): starting worker: fork/exec /usr/local/bin/agy (deleted): no such file or directory",
+		"starting worker: CreateProcess C:\\bin\\agy.old.exe: The system cannot find the file specified.",
+	}
+	for _, msg := range positive {
+		if !isStaleWorkerBinaryError(errors.New(msg)) {
+			t.Fatalf("expected stale worker binary match for %q", msg)
+		}
+	}
+	negative := []string{
+		"Authentication required",
+		"Antigravity ACP error (-32002): session not found",
+		"Antigravity workspace is outside allowlist",
+		"context deadline exceeded",
+	}
+	for _, msg := range negative {
+		if isStaleWorkerBinaryError(errors.New(msg)) {
+			t.Fatalf("unexpected stale worker binary match for %q", msg)
+		}
+	}
+}
+
+func serveMockStaleOnSelfUpdateACP(r io.Reader, w io.Writer, defaultSID string, staleAfterSelfUpdate *atomic.Bool, isStaleInstance bool) {
+	var writeMu sync.Mutex
+	sendJSON := func(v map[string]any) {
+		raw, _ := json.Marshal(v)
+		raw = append(raw, '\n')
+		writeMu.Lock()
+		_, _ = w.Write(raw)
+		writeMu.Unlock()
+	}
+
+	scan := bufio.NewScanner(r)
+	scan.Buffer(make([]byte, 65536), 4_000_000)
+	for scan.Scan() {
+		line := bytes.TrimSpace(scan.Bytes())
+		if len(line) == 0 {
+			continue
+		}
+		var msg map[string]any
+		if json.Unmarshal(line, &msg) != nil {
+			return
+		}
+		method := str(msg, "method")
+		rawID := msg["id"]
+		params, _ := msg["params"].(map[string]any)
+		switch method {
+		case "initialize":
+			sendJSON(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      rawID,
+				"result": map[string]any{
+					"protocolVersion": 1,
+					"agentCapabilities": map[string]any{
+						"sessionCapabilities": map[string]any{
+							"resume": map[string]any{},
+							"close":  map[string]any{},
+						},
+					},
+				},
+			})
+		case "session/new", "session/resume":
+			if isStaleInstance && staleAfterSelfUpdate.Load() {
+				sendJSON(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      rawID,
+					"error": map[string]any{
+						"code":    -32603,
+						"message": "Failed to start a Antigravity process for the session: starting worker: fork/exec /home/luwei/.local/bin/agy.1796454506289821638.old: no such file or directory",
+					},
+				})
+				continue
+			}
+			sid := str(params, "sessionId")
+			if sid == "" {
+				sid = defaultSID
+			}
+			sendJSON(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      rawID,
+				"result":  map[string]any{"sessionId": sid},
+			})
+		case "session/close":
+			sendJSON(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      rawID,
+				"result":  map[string]any{},
+			})
+		}
+	}
+}
+
+func TestStaleRouterAutoRotatesWithoutInterruptingExistingSessions(t *testing.T) {
+	const (
+		sessA = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+		sessB = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+		sessC = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+	)
+
+	var (
+		starts       atomic.Int32
+		selfUpdated  atomic.Bool
+		router1Done  = make(chan struct{})
+		router1Close sync.Once
+	)
+
+	starter := func(_ context.Context, spec sshtrans.CommandSpec) (SSHSession, error) {
+		n := starts.Add(1)
+		fake := newFakeAgySSHSession()
+		defaultID := sessA
+		if n >= 2 {
+			defaultID = sessC
+		}
+		go func() {
+			serveMockStaleOnSelfUpdateACP(fake.stdinR, fake.stdoutW, defaultID, &selfUpdated, n == 1)
+			fake.finishRemote(0)
+			if n == 1 {
+				router1Close.Do(func() { close(router1Done) })
+			}
+		}()
+		return fake, nil
+	}
+
+	helper := func(_ context.Context, payload map[string]any) (map[string]any, error) {
+		return map[string]any{"desktop_only": false, "active": false}, nil
+	}
+
+	ad := NewWithSSH(Config{
+		Executable:   "/home/luwei/.local/bin/agy",
+		Workspace:    "/",
+		Allowed:      []string{"/"},
+		ConnectionID: "ssh-selfupdate",
+	}, starter, helper)
+	defer ad.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	// 1. Open Session A on Router #1 before agy self-updates.
+	if _, err := ad.Create(ctx, core.Request{Fields: map[string]any{"cwd": "/work/proj-a"}}); err != nil {
+		t.Fatalf("Create sessA failed: %v", err)
+	}
+	if starts.Load() != 1 {
+		t.Fatalf("expected 1 router launch, got %d", starts.Load())
+	}
+
+	// 2. Simulate agy auto-updating on disk so Router #1 cannot fork new workers.
+	selfUpdated.Store(true)
+
+	// 3. Resuming forked/unattached Session B transparently rotates to Router #2
+	// without killing Router #1 (which still serves live Session A).
+	resB, err := ad.Spawn(ctx, core.Request{SessionID: sessB, Fields: map[string]any{"cwd": "/work/proj-b"}})
+	if err != nil {
+		t.Fatalf("Spawn sessB after self-update should transparently rotate router, got err: %v", err)
+	}
+	if resB.SessionID != sessB {
+		t.Fatalf("unexpected sessB id: %q", resB.SessionID)
+	}
+	if starts.Load() != 2 {
+		t.Fatalf("expected 2 router launches after rotation, got %d", starts.Load())
+	}
+	select {
+	case <-router1Done:
+		t.Fatal("Router #1 must stay alive while live Session A is still attached")
+	default:
+	}
+
+	// 4. Subsequent Create uses Router #2 directly without spawning a 3rd router.
+	resC, err := ad.Create(ctx, core.Request{Fields: map[string]any{"cwd": "/work/proj-c"}})
+	if err != nil || resC.SessionID != sessC {
+		t.Fatalf("Create sessC on fresh router failed: res=%+v err=%v", resC, err)
+	}
+	if starts.Load() != 2 {
+		t.Fatalf("expected Router #2 reused for sessC, got %d launches", starts.Load())
+	}
+
+	// 5. Closing the last session on Router #1 (Session A) automatically reaps draining Router #1
+	// while Session B and Session C on Router #2 remain healthy.
+	if _, err := ad.Command(ctx, core.Request{SessionID: sessA, Action: "session.close"}); err != nil {
+		t.Fatalf("session.close sessA failed: %v", err)
+	}
+	select {
+	case <-router1Done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("expected draining Router #1 to exit after its last live session closed")
+	}
+
+	// Router #2 must still cleanly close Session B.
+	if _, err := ad.Command(ctx, core.Request{SessionID: sessB, Action: "session.close"}); err != nil {
+		t.Fatalf("session.close sessB on Router #2 failed: %v", err)
 	}
 }

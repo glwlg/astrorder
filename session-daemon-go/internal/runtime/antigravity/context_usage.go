@@ -25,6 +25,95 @@ func readDefaultModelForHome(home string) string {
 	return strings.TrimSpace(str(cfg, "model"))
 }
 
+func normalizeEffortTag(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "low":
+		return "low"
+	case "medium":
+		return "medium"
+	case "high":
+		return "high"
+	case "xhigh", "x-high":
+		return "xhigh"
+	case "max":
+		return "max"
+	default:
+		return ""
+	}
+}
+
+// extractDisplayEffort parses a trailing effort qualifier such as "(XHigh)"
+// from an Antigravity display label like "Gemini 4 Neon (XHigh)".
+func extractDisplayEffort(display string) (base string, effort string) {
+	trimmed := strings.TrimSpace(display)
+	if !strings.HasSuffix(trimmed, ")") {
+		return trimmed, ""
+	}
+	openIdx := strings.LastIndexByte(trimmed, '(')
+	if openIdx <= 0 {
+		return trimmed, ""
+	}
+	if eff := normalizeEffortTag(trimmed[openIdx+1 : len(trimmed)-1]); eff != "" {
+		return strings.TrimSpace(trimmed[:openIdx]), eff
+	}
+	return trimmed, ""
+}
+
+// normalizeAntigravityDisplayModel converts human display labels carrying a
+// known effort qualifier (e.g. "Gemini 4 Neon (XHigh)") into canonical API
+// model slugs ("gemini-4-neon-xhigh") while leaving canonical IDs untouched.
+func normalizeAntigravityDisplayModel(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || !strings.ContainsAny(trimmed, " \t") {
+		return trimmed
+	}
+	base, eff := extractDisplayEffort(trimmed)
+	if eff == "" || base == "" {
+		return trimmed
+	}
+	for i := 0; i < len(base); i++ {
+		c := base[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == ' ' || c == '-' || c == '.' || c == '_') {
+			return trimmed
+		}
+	}
+	parts := strings.Fields(strings.ToLower(base))
+	if len(parts) == 0 {
+		return trimmed
+	}
+	slug := strings.Join(parts, "-")
+	if inferEffortFromModelID(slug, nil) != "" {
+		return slug
+	}
+	return slug + "-" + eff
+}
+
+// resolveGenMetadataModel reconciles gen_metadata fields (m3[28], cm[19], cm[21])
+// into a single canonical effort-qualified model ID whenever available.
+func resolveGenMetadataModel(m3Model, responseModel, displayModel string) string {
+	m3 := strings.TrimSpace(m3Model)
+	resp := strings.TrimSpace(responseModel)
+	disp := strings.TrimSpace(displayModel)
+
+	if m3 != "" && inferEffortFromModelID(m3, nil) != "" {
+		return m3
+	}
+	_, dispEffort := extractDisplayEffort(disp)
+	if resp != "" {
+		if inferEffortFromModelID(resp, nil) == "" && dispEffort != "" {
+			return resp + "-" + dispEffort
+		}
+		return resp
+	}
+	if m3 != "" {
+		if inferEffortFromModelID(m3, nil) == "" && dispEffort != "" {
+			return m3 + "-" + dispEffort
+		}
+		return m3
+	}
+	return normalizeAntigravityDisplayModel(disp)
+}
+
 func defaultContextWindowForModel(model string) int64 {
 	lower := strings.ToLower(strings.TrimSpace(model))
 	if strings.Contains(lower, "claude") || strings.Contains(lower, "gpt") || strings.Contains(lower, "sonnet") || strings.Contains(lower, "opus") {
@@ -90,7 +179,7 @@ func decodeModelUsageStats(b []byte) (usageStats, bool) {
 }
 
 func readNativeSessionUsage(ctx context.Context, home, sessionID string, readonly bool) (map[string]any, error) {
-	defaultModel := readDefaultModelForHome(home)
+	defaultModel := normalizeAntigravityDisplayModel(readDefaultModelForHome(home))
 	db, _, err := openConversationDBForHome(home, sessionID, readonly)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -111,6 +200,7 @@ func readNativeSessionUsage(ctx context.Context, home, sessionID string, readonl
 	var (
 		responseModel   string
 		displayModel    string
+		m3Model         string
 		lastInputTokens int64
 		maxWindow       int64
 	)
@@ -146,12 +236,10 @@ func readNativeSessionUsage(ctx context.Context, home, sessionID string, readonl
 					}
 				}
 			}
-			if responseModel == "" {
-				if meta3Raw := field(fields, 3); len(meta3Raw) > 0 {
-					if m3, _, e := wireFields(meta3Raw); e == nil {
-						if gm := strings.TrimSpace(string(field(m3, 28))); gm != "" {
-							responseModel = gm
-						}
+			if meta3Raw := field(fields, 3); len(meta3Raw) > 0 {
+				if m3, _, e := wireFields(meta3Raw); e == nil {
+					if gm := strings.TrimSpace(string(field(m3, 28))); gm != "" {
+						m3Model = gm
 					}
 				}
 			}
@@ -203,10 +291,7 @@ func readNativeSessionUsage(ctx context.Context, home, sessionID string, readonl
 		lastInputTokens = lastStepPrompt
 	}
 
-	model := responseModel
-	if model == "" {
-		model = displayModel
-	}
+	model := resolveGenMetadataModel(m3Model, responseModel, displayModel)
 	if model == "" {
 		model = defaultModel
 	}

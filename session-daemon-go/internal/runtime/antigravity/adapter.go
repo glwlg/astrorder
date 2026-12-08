@@ -33,8 +33,10 @@ type Config struct {
 type Adapter struct {
 	mu                    sync.Mutex
 	acpMu                 sync.Mutex
+	drainingMu            sync.Mutex
 	config                Config
 	client                *acpClient
+	drainingClients       map[*acpClient]struct{}
 	perSessionUnsupported bool
 	sessions              map[string]*session
 	earlyUpdates          map[string][]map[string]any
@@ -714,78 +716,104 @@ func (a *Adapter) openSession(ctx context.Context, id string, p map[string]any, 
 		return core.Result{}, err
 	}
 
-	var resp map[string]any
-	var sess *session
-	if id == "" {
-		resp, err = c.call(ctx, "session/new", map[string]any{
-			"cwd":        cwd,
-			"mcpServers": []any{},
-		})
-		if err != nil {
-			return core.Result{}, mapRPCErrorToPreDispatch(err)
+	openOnClient := func(targetClient *acpClient) (*session, map[string]any, error) {
+		var openResp map[string]any
+		var openErr error
+		var candidate *session
+		if id == "" {
+			openResp, openErr = targetClient.call(ctx, "session/new", map[string]any{
+				"cwd":        cwd,
+				"mcpServers": []any{},
+			})
+			if openErr != nil {
+				return nil, nil, openErr
+			}
+			sid := str(openResp, "sessionId")
+			if !validID(sid) {
+				return nil, nil, fmt.Errorf("Antigravity ACP did not confirm a valid session ID")
+			}
+			candidate = newSession(sid, cwd, targetClient)
+			return candidate, openResp, nil
 		}
-		sid := str(resp, "sessionId")
-		if !validID(sid) {
-			return core.Result{}, fmt.Errorf("Antigravity ACP did not confirm a valid session ID")
-		}
-		sess = newSession(sid, cwd, c)
-		a.ingestSessionResponse(sess, resp)
-	} else {
-		sess = newSession(id, cwd, c)
-		sess.isResumed = true
-		if c.hasResume || !c.hasLoad {
-			resp, err = c.call(ctx, "session/resume", map[string]any{
+
+		candidate = newSession(id, cwd, targetClient)
+		candidate.isResumed = true
+		if targetClient.hasResume || !targetClient.hasLoad {
+			openResp, openErr = targetClient.call(ctx, "session/resume", map[string]any{
 				"sessionId":  id,
 				"cwd":        cwd,
 				"mcpServers": []any{},
 			})
-			if err != nil && ctx.Err() == nil {
+			if openErr != nil && ctx.Err() == nil && !isStaleWorkerBinaryError(openErr) {
 				if fbCwd, fbErr := a.workspace(""); fbErr == nil && fbCwd != cwd {
-					if fbResp, retryErr := c.call(ctx, "session/resume", map[string]any{
+					if fbResp, retryErr := targetClient.call(ctx, "session/resume", map[string]any{
 						"sessionId":  id,
 						"cwd":        fbCwd,
 						"mcpServers": []any{},
 					}); retryErr == nil {
 						cwd = fbCwd
-						sess.cwd = fbCwd
-						resp = fbResp
-						err = nil
+						candidate.cwd = fbCwd
+						openResp = fbResp
+						openErr = nil
 					}
 				}
 			}
 		} else {
-			sess.mu.Lock()
-			sess.suppressReplay = true
-			sess.mu.Unlock()
+			candidate.mu.Lock()
+			candidate.suppressReplay = true
+			candidate.mu.Unlock()
 			a.mu.Lock()
-			a.sessions[id] = sess
+			a.sessions[id] = candidate
 			a.mu.Unlock()
-			resp, err = c.call(ctx, "session/load", map[string]any{
+			openResp, openErr = targetClient.call(ctx, "session/load", map[string]any{
 				"sessionId":  id,
 				"cwd":        cwd,
 				"mcpServers": []any{},
 			})
-			sess.mu.Lock()
-			sess.suppressReplay = false
-			sess.mu.Unlock()
+			candidate.mu.Lock()
+			candidate.suppressReplay = false
+			candidate.mu.Unlock()
 		}
-		if err != nil {
-			sess.stopWorker()
-			if previous != nil {
-				a.mu.Lock()
-				if a.sessions[id] == sess {
+		if openErr != nil {
+			candidate.stopWorker()
+			a.mu.Lock()
+			if a.sessions[id] == candidate {
+				if previous != nil {
 					a.sessions[id] = previous
+				} else {
+					delete(a.sessions, id)
 				}
-				a.mu.Unlock()
 			}
-			return core.Result{}, mapRPCErrorToPreDispatch(err)
+			a.mu.Unlock()
+			return nil, nil, openErr
 		}
-		if confirmedID := str(resp, "sessionId"); confirmedID != "" && confirmedID != id {
-			sess.stopWorker()
-			return core.Result{}, fmt.Errorf("Antigravity ACP resumed mismatched session ID")
+		if confirmedID := str(openResp, "sessionId"); confirmedID != "" && confirmedID != id {
+			candidate.stopWorker()
+			a.mu.Lock()
+			if a.sessions[id] == candidate {
+				if previous != nil {
+					a.sessions[id] = previous
+				} else {
+					delete(a.sessions, id)
+				}
+			}
+			a.mu.Unlock()
+			return nil, nil, fmt.Errorf("Antigravity ACP resumed mismatched session ID")
 		}
-		a.ingestSessionResponse(sess, resp)
+		return candidate, openResp, nil
 	}
+
+	sess, resp, err := openOnClient(c)
+	if err != nil && ctx.Err() == nil && c.perSession && isStaleWorkerBinaryError(err) {
+		if freshClient, rotErr := a.rotateStaleClient(ctx, c); rotErr == nil && freshClient != nil {
+			c = freshClient
+			sess, resp, err = openOnClient(c)
+		}
+	}
+	if err != nil {
+		return core.Result{}, mapRPCErrorToPreDispatch(err)
+	}
+	a.ingestSessionResponse(sess, resp)
 
 	cleanupNew := func() {
 		sess.stopWorker()
@@ -895,6 +923,9 @@ func (a *Adapter) handleClientExit(c *acpClient, reason string) {
 			a.failSession(s, reason)
 		}
 	}
+	a.drainingMu.Lock()
+	delete(a.drainingClients, c)
+	a.drainingMu.Unlock()
 }
 
 func (s *session) hasPendingAskQuestionLocked() bool {
@@ -1512,6 +1543,7 @@ func (a *Adapter) Command(ctx context.Context, r core.Request) (core.Result, err
 		a.mu.Lock()
 		delete(a.sessions, s.id)
 		a.mu.Unlock()
+		a.maybeReapDrainingClient(c)
 		result.Payload["closed"] = true
 		result.Payload["termination_confirmed"] = true
 		return result, nil
@@ -1547,16 +1579,17 @@ func (a *Adapter) Close() error {
 	}
 
 	a.acpMu.Lock()
-	c := a.client
-	a.client = nil
+	clients := a.takeAllClientsLocked()
 	a.acpMu.Unlock()
 
-	if c != nil {
-		err := c.forceClose()
+	var firstErr error
+	for _, c := range clients {
+		if err := c.forceClose(); err != nil && firstErr == nil {
+			firstErr = err
+		}
 		<-c.done
-		return err
 	}
-	return nil
+	return firstErr
 }
 
 func (a *Adapter) Shutdown(ctx context.Context) ([]string, error) {
@@ -1588,9 +1621,9 @@ func (a *Adapter) shutdown(ctx context.Context, force bool) ([]string, error) {
 	a.mu.Unlock()
 
 	a.acpMu.Lock()
-	c := a.client
+	clients := a.listAllClientsLocked()
 	if !force {
-		if c != nil {
+		for _, c := range clients {
 			c.mu.Lock()
 			stopping := c.stopRequested
 			c.mu.Unlock()
@@ -1600,22 +1633,27 @@ func (a *Adapter) shutdown(ctx context.Context, force bool) ([]string, error) {
 			}
 		}
 		a.client = nil
+		a.clearDrainingClients()
 		a.perSessionUnsupported = false
 	}
 	a.acpMu.Unlock()
 
-	if force && c != nil {
-		if err := c.stopActive(ctx); err != nil {
-			return nil, err
+	if force && len(clients) > 0 {
+		for _, c := range clients {
+			if err := c.stopActive(ctx); err != nil {
+				return nil, err
+			}
 		}
 		a.acpMu.Lock()
 		a.client = nil
+		a.clearDrainingClients()
 		a.perSessionUnsupported = false
 		a.acpMu.Unlock()
 	}
 	for _, s := range sessions {
 		s.mu.Lock()
 		s.closed = true
+		sc := s.client
 		isRealSession := !s.control && !s.readonly && !s.deleteOnly
 		wasActive := s.status != "idle" || s.command != "" || len(s.approvals) != 0
 		s.mu.Unlock()
@@ -1623,14 +1661,16 @@ func (a *Adapter) shutdown(ctx context.Context, force bool) ([]string, error) {
 		if force && isRealSession && wasActive {
 			a.failSession(s, "Antigravity was forcibly restarted")
 		}
-		if !force && isRealSession && c != nil && !c.exited() && c.hasClose {
-			_, _ = c.call(ctx, "session/close", map[string]any{"sessionId": s.id})
+		if !force && isRealSession && sc != nil && !sc.exited() && sc.hasClose {
+			_, _ = sc.call(ctx, "session/close", map[string]any{"sessionId": s.id})
 		}
 	}
 
-	if !force && c != nil {
-		if err := c.closeIdle(ctx); err != nil {
-			return nil, err
+	if !force && len(clients) > 0 {
+		for _, c := range clients {
+			if err := c.closeIdle(ctx); err != nil {
+				return nil, err
+			}
 		}
 	}
 

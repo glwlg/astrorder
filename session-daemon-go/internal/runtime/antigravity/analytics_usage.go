@@ -6,15 +6,21 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"math"
 	"net/url"
 	"os"
 	"path"
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
+
+	"google.golang.org/protobuf/encoding/protowire"
 )
+
+const usageCacheVersion = 2
 
 type convSlotBucket struct {
 	Slot15m    int64  `json:"s"`
@@ -28,11 +34,25 @@ type convSlotBucket struct {
 }
 
 type cachedConvEntry struct {
-	ModUnixNano int64            `json:"mt"`
-	Size        int64            `json:"sz"`
-	UpdatedUnix int64            `json:"ut"`
-	Model       string           `json:"model"`
-	Buckets     []convSlotBucket `json:"b"`
+	ModUnixNano int64  `json:"mt"`
+	Size        int64  `json:"sz"`
+	WalModNS    int64  `json:"wmt,omitempty"`
+	WalSize     int64  `json:"wsz,omitempty"`
+	UpdatedUnix int64  `json:"ut"`
+	Model       string `json:"model"`
+
+	// Incremental SQLite + transcript.jsonl watermarks (v2).
+	// Buckets holds the sealed immutable rollup for steps with idx < NextStepIdx.
+	// TailBuckets holds the live unsealed tail for steps with idx >= NextStepIdx.
+	NextStepIdx      int64            `json:"nsi,omitempty"`
+	NextGenIdx       int64            `json:"ngi,omitempty"`
+	CurrentGenModel  string           `json:"cgm,omitempty"`
+	LastPlannerModel string           `json:"lpm,omitempty"`
+	TranscriptOffset int64            `json:"toff,omitempty"`
+	TranscriptSize   int64            `json:"tsz,omitempty"`
+	TranscriptModNS  int64            `json:"tmt,omitempty"`
+	Buckets          []convSlotBucket `json:"b,omitempty"`
+	TailBuckets      []convSlotBucket `json:"tb,omitempty"`
 }
 
 type diskUsageCache struct {
@@ -94,50 +114,345 @@ func loadConversationSummariesMap(ctx context.Context, home string, posixPaths b
 	return out
 }
 
-func scanTranscriptStepModels(conversationsDir, id string) map[int]string {
-	tPath := filepath.Join(filepath.Dir(conversationsDir), "brain", id, ".system_generated", "logs", "transcript.jsonl")
-	st, err := os.Stat(tPath)
-	if err != nil || !st.Mode().IsRegular() || st.Size() <= 0 || st.Size() > 24*1024*1024 {
-		return nil
+// isTerminalStepStatus reports whether an Antigravity SQLite step status is final.
+// Known statuses: 3=DONE, 5=CLEARED/COMPACTED, 6=CANCELED, 7=ERROR, 12=REJECTED.
+// Non-terminal/in-flight statuses are 0=UNSPECIFIED, 1=PENDING, 2=RUNNING.
+func isTerminalStepStatus(status int) bool {
+	switch status {
+	case 3, 5, 6, 7, 12:
+		return true
+	default:
+		return false
 	}
+}
+
+func transcriptLogPath(conversationsDir, id string) string {
+	return filepath.Join(filepath.Dir(conversationsDir), "brain", id, ".system_generated", "logs", "transcript.jsonl")
+}
+
+func statOptionalFile(p string) (size int64, modNS int64) {
+	st, err := os.Stat(p)
+	if err != nil || !st.Mode().IsRegular() {
+		return 0, 0
+	}
+	return st.Size(), st.ModTime().UnixNano()
+}
+
+var (
+	stepIndexKeyBytes = []byte(`"step_index":`)
+	plannerTypeBytes  = []byte(`"PLANNER_RESPONSE"`)
+	modelKeyBytes     = []byte(`"model"`)
+	typePlannerExact  = []byte(`"type":"PLANNER_RESPONSE"`)
+	modelExactPrefix  = []byte(`"model":"`)
+	contentKeyBytes   = []byte(`"content"`)
+	thinkingKeyBytes  = []byte(`"thinking"`)
+	toolCallsKeyBytes = []byte(`"tool_calls"`)
+)
+
+// transcriptHeaderSlice limits prefix scanning to the JSON metadata header
+// before large text fields ("content", "thinking", "tool_calls") so tool output
+// containing literal strings like "PLANNER_RESPONSE" never causes false matches.
+func transcriptHeaderSlice(line []byte) []byte {
+	end := len(line)
+	if end > 512 {
+		end = 512
+	}
+	head := line[:end]
+	for _, stop := range [][]byte{contentKeyBytes, thinkingKeyBytes, toolCallsKeyBytes} {
+		if pos := bytes.Index(head, stop); pos >= 0 && pos < end {
+			end = pos
+			head = line[:end]
+		}
+	}
+	return head
+}
+
+func fastExtractIntField(buf, key []byte) (int64, bool) {
+	pos := bytes.Index(buf, key)
+	if pos < 0 {
+		return 0, false
+	}
+	i := pos + len(key)
+	for i < len(buf) && (buf[i] == ' ' || buf[i] == '\t') {
+		i++
+	}
+	if i >= len(buf) || buf[i] < '0' || buf[i] > '9' {
+		return 0, false
+	}
+	start := i
+	for i < len(buf) && buf[i] >= '0' && buf[i] <= '9' {
+		i++
+	}
+	val, err := strconv.ParseInt(string(buf[start:i]), 10, 64)
+	if err != nil {
+		return 0, false
+	}
+	return val, true
+}
+
+func fastExtractSimpleString(buf, keyPrefix []byte) (string, bool) {
+	pos := bytes.Index(buf, keyPrefix)
+	if pos < 0 {
+		return "", false
+	}
+	start := pos + len(keyPrefix)
+	for i := start; i < len(buf); i++ {
+		if buf[i] == '\\' {
+			return "", false
+		}
+		if buf[i] == '"' {
+			return strings.TrimSpace(string(buf[start:i])), true
+		}
+	}
+	return "", false
+}
+
+func parseTranscriptLineMeta(line []byte) (stepIdx int64, hasStepIdx bool, model string, isPlanner bool) {
+	head := transcriptHeaderSlice(line)
+	stepIdx, hasStepIdx = fastExtractIntField(head, stepIndexKeyBytes)
+	if bytes.Contains(head, typePlannerExact) {
+		if m, ok := fastExtractSimpleString(head, modelExactPrefix); ok {
+			if hasStepIdx {
+				return stepIdx, true, m, true
+			}
+		}
+	}
+
+	// Fallback for non-compact JSON or alternative key ordering (e.g. test fixtures).
+	if bytes.Contains(line, plannerTypeBytes) && bytes.Contains(line, modelKeyBytes) {
+		var entry struct {
+			StepIndex *int64 `json:"step_index"`
+			Type      string `json:"type"`
+			Model     string `json:"model"`
+		}
+		if json.Unmarshal(line, &entry) == nil && entry.StepIndex != nil && *entry.StepIndex >= 0 {
+			stepIdx = *entry.StepIndex
+			hasStepIdx = true
+			if entry.Type == "PLANNER_RESPONSE" {
+				return stepIdx, true, strings.TrimSpace(entry.Model), true
+			}
+			return stepIdx, true, "", false
+		}
+	}
+	return stepIdx, hasStepIdx, "", false
+}
+
+type transcriptScanResult struct {
+	modelsByStep map[int]string
+	sealedOffset int64
+	sealedModel  string
+	fileSize     int64
+	fileModNS    int64
+}
+
+// scanTranscriptStepModelsIncremental streams brain/<id>/.system_generated/logs/transcript.jsonl
+// starting from startOffset in O(1) memory with no file size cap. It advances sealedOffset
+// only across complete newline-terminated lines whose step_index < sealedBeforeStepIdx, so
+// huge conversations (>24MB, >100MB, ...) only ever read newly appended bytes on later updates.
+func scanTranscriptStepModelsIncremental(
+	conversationsDir, id string,
+	startOffset int64,
+	sealedBeforeStepIdx int64,
+	prevPlannerModel string,
+) transcriptScanResult {
+	tPath := transcriptLogPath(conversationsDir, id)
+	st, err := os.Stat(tPath)
+	if err != nil || !st.Mode().IsRegular() || st.Size() <= 0 {
+		return transcriptScanResult{sealedModel: prevPlannerModel}
+	}
+	tSize := st.Size()
+	tModNS := st.ModTime().UnixNano()
+
+	if startOffset < 0 || startOffset > tSize {
+		startOffset = 0
+		prevPlannerModel = ""
+	}
+	if startOffset == tSize {
+		return transcriptScanResult{
+			sealedOffset: startOffset,
+			sealedModel:  prevPlannerModel,
+			fileSize:     tSize,
+			fileModNS:    tModNS,
+		}
+	}
+
 	f, err := os.Open(tPath)
 	if err != nil {
-		return nil
+		return transcriptScanResult{
+			sealedOffset: startOffset,
+			sealedModel:  prevPlannerModel,
+			fileSize:     tSize,
+			fileModNS:    tModNS,
+		}
 	}
 	defer f.Close()
 
+	if startOffset > 0 {
+		if _, err := f.Seek(startOffset, io.SeekStart); err != nil {
+			return transcriptScanResult{
+				sealedOffset: startOffset,
+				sealedModel:  prevPlannerModel,
+				fileSize:     tSize,
+				fileModNS:    tModNS,
+			}
+		}
+	}
+
 	modelsByStep := map[int]string{}
+	curOffset := startOffset
+	sealedOffset := startOffset
+	sealedModel := prevPlannerModel
+	sawUnsealed := false
+
 	reader := bufio.NewReaderSize(f, 64*1024)
 	for {
 		line, readErr := reader.ReadBytes('\n')
-		if len(line) > 0 && bytes.Contains(line, []byte(`"PLANNER_RESPONSE"`)) && bytes.Contains(line, []byte(`"model"`)) {
-			var entry struct {
-				StepIndex int    `json:"step_index"`
-				Model     string `json:"model"`
+		if len(line) > 0 {
+			// Do not advance past an incomplete line currently being flushed at EOF.
+			if line[len(line)-1] != '\n' {
+				break
 			}
-			if json.Unmarshal(line, &entry) == nil && entry.StepIndex >= 0 {
-				if m := strings.TrimSpace(entry.Model); m != "" {
-					modelsByStep[entry.StepIndex] = m
+			curOffset += int64(len(line))
+			stepIdx, hasStepIdx, m, isPlanner := parseTranscriptLineMeta(line)
+			if isPlanner && hasStepIdx && m != "" {
+				modelsByStep[int(stepIdx)] = m
+			}
+			if hasStepIdx {
+				if stepIdx < sealedBeforeStepIdx && !sawUnsealed {
+					sealedOffset = curOffset
+					if isPlanner && m != "" {
+						sealedModel = m
+					}
+				} else if stepIdx >= sealedBeforeStepIdx {
+					sawUnsealed = true
 				}
+			} else if !sawUnsealed {
+				sealedOffset = curOffset
 			}
 		}
 		if readErr != nil {
-			if readErr == io.EOF {
-				break
-			}
 			break
 		}
 	}
+
 	if len(modelsByStep) == 0 {
-		return nil
+		modelsByStep = nil
 	}
-	return modelsByStep
+	return transcriptScanResult{
+		modelsByStep: modelsByStep,
+		sealedOffset: sealedOffset,
+		sealedModel:  sealedModel,
+		fileSize:     tSize,
+		fileModNS:    tModNS,
+	}
 }
 
-func scanConversationUsageEntry(ctx context.Context, dbPath, id, defaultModel string, modTime time.Time, fileSize int64) (cachedConvEntry, bool) {
+func scanTranscriptStepModels(conversationsDir, id string) map[int]string {
+	return scanTranscriptStepModelsIncremental(conversationsDir, id, 0, math.MaxInt64, "").modelsByStep
+}
+
+func resolveUsageStepModel(transcriptModel, genModel, latestGenModel, lastPlannerModel, defaultModel string) string {
+	if transcriptModel != "" {
+		return transcriptModel
+	}
+	candGen := genModel
+	if candGen == "" {
+		candGen = latestGenModel
+	}
+	// Context compaction (CHECKPOINT) steps carry SQLite usage stats without a
+	// PLANNER_RESPONSE entry in transcript.jsonl. If gen_metadata only has a bare
+	// base ID (e.g. "gemini-4-neon") while the active planner model is effort-qualified
+	// for the same base model ("gemini-4-neon-xhigh"), inherit the active effort suffix.
+	if lastPlannerModel != "" {
+		if candGen == "" {
+			return lastPlannerModel
+		}
+		if inferEffortFromModelID(candGen, nil) == "" &&
+			inferEffortFromModelID(lastPlannerModel, nil) != "" &&
+			strings.EqualFold(antigravityBaseModelID(lastPlannerModel), antigravityBaseModelID(candGen)) {
+			return lastPlannerModel
+		}
+	}
+	if candGen != "" {
+		return candGen
+	}
+	if normDef := normalizeAntigravityDisplayModel(defaultModel); normDef != "" {
+		return normDef
+	}
+	return "antigravity-default"
+}
+
+type slotAggKey struct {
+	slot15m int64
+	model   string
+}
+
+func bucketsToMap(buckets []convSlotBucket) map[slotAggKey]*convSlotBucket {
+	out := make(map[slotAggKey]*convSlotBucket, len(buckets))
+	for _, b := range buckets {
+		cp := b
+		sk := slotAggKey{slot15m: b.Slot15m, model: b.Model}
+		if existing := out[sk]; existing != nil {
+			existing.Calls += cp.Calls
+			existing.Input += cp.Input
+			existing.Output += cp.Output
+			existing.CacheRead += cp.CacheRead
+			existing.CacheWrite += cp.CacheWrite
+			existing.Reasoning += cp.Reasoning
+		} else {
+			out[sk] = &cp
+		}
+	}
+	return out
+}
+
+func mapToSortedBuckets(agg map[slotAggKey]*convSlotBucket) []convSlotBucket {
+	if len(agg) == 0 {
+		return nil
+	}
+	buckets := make([]convSlotBucket, 0, len(agg))
+	for _, b := range agg {
+		buckets = append(buckets, *b)
+	}
+	sort.Slice(buckets, func(i, j int) bool {
+		if buckets[i].Slot15m != buckets[j].Slot15m {
+			return buckets[i].Slot15m < buckets[j].Slot15m
+		}
+		return buckets[i].Model < buckets[j].Model
+	})
+	return buckets
+}
+
+func addUsageToBucketMap(agg map[slotAggKey]*convSlotBucket, slot int64, model string, stats usageStats) {
+	sk := slotAggKey{slot15m: slot, model: model}
+	b := agg[sk]
+	if b == nil {
+		b = &convSlotBucket{Slot15m: slot, Model: model}
+		agg[sk] = b
+	}
+	b.Calls++
+	b.Input += stats.input
+	b.Output += stats.output
+	b.CacheRead += stats.cacheRead
+	b.CacheWrite += stats.cacheWrite
+	b.Reasoning += stats.thinking
+}
+
+func scanConversationUsageEntryIncremental(
+	ctx context.Context,
+	dbPath, id, defaultModel string,
+	modTime time.Time,
+	fileSize int64,
+	walModNS, walSize int64,
+	prev cachedConvEntry,
+	hasPrev bool,
+) (cachedConvEntry, bool) {
+	normDefaultModel := normalizeAntigravityDisplayModel(defaultModel)
 	entry := cachedConvEntry{
 		ModUnixNano: modTime.UnixNano(),
 		Size:        fileSize,
+		WalModNS:    walModNS,
+		WalSize:     walSize,
 		UpdatedUnix: modTime.Unix(),
 	}
 	db, err := openNative(dbPath)
@@ -146,41 +461,75 @@ func scanConversationUsageEntry(ctx context.Context, dbPath, id, defaultModel st
 	}
 	defer db.Close()
 
+	// Verify whether previous incremental watermark is still valid against this DB.
+	incremental := hasPrev && prev.NextStepIdx > 0 && fileSize >= prev.Size
+	if incremental {
+		var maxStepIdx int64 = -1
+		if err := db.QueryRowContext(ctx, `SELECT COALESCE(MAX(idx), -1) FROM steps`).Scan(&maxStepIdx); err != nil || maxStepIdx+1 < prev.NextStepIdx {
+			incremental = false
+		}
+	}
+
+	startStepIdx := int64(0)
+	startGenIdx := int64(0)
+	startTranscriptOffset := int64(0)
+	prevPlannerModel := ""
+	currentGenModel := ""
+	var sealedAgg map[slotAggKey]*convSlotBucket
+	var maxStepUnix int64
+	var lastModel string
+
+	if incremental {
+		startStepIdx = prev.NextStepIdx
+		startGenIdx = prev.NextGenIdx
+		startTranscriptOffset = prev.TranscriptOffset
+		prevPlannerModel = prev.LastPlannerModel
+		currentGenModel = prev.CurrentGenModel
+		sealedAgg = bucketsToMap(prev.Buckets)
+		maxStepUnix = prev.UpdatedUnix
+		lastModel = prev.Model
+	} else {
+		sealedAgg = map[slotAggKey]*convSlotBucket{}
+	}
+
 	type idxModel struct {
-		idx   int
+		idx   int64
 		model string
 	}
 	var genModels []idxModel
-	var latestGenModel string
-	genRows, gErr := db.QueryContext(ctx, `SELECT idx, data FROM gen_metadata ORDER BY idx ASC`)
+	newNextGenIdx := startGenIdx
+	latestGenModel := currentGenModel
+	genRows, gErr := db.QueryContext(ctx, `SELECT idx, data FROM gen_metadata WHERE idx >= ? ORDER BY idx ASC`, startGenIdx)
 	if gErr == nil {
 		for genRows.Next() {
-			var idx int
+			var idx int64
 			var blob []byte
-			if genRows.Scan(&idx, &blob) != nil || len(blob) == 0 {
+			if genRows.Scan(&idx, &blob) != nil {
+				continue
+			}
+			if idx+1 > newNextGenIdx {
+				newNextGenIdx = idx + 1
+			}
+			if len(blob) == 0 {
 				continue
 			}
 			fields, _, e := wireFields(blob)
 			if e != nil {
 				continue
 			}
-			m := ""
+			var responseModel, displayModel, m3Model string
 			if cmRaw := field(fields, 1); len(cmRaw) > 0 {
 				if cm, _, ce := wireFields(cmRaw); ce == nil {
-					m = strings.TrimSpace(string(field(cm, 19)))
-					if m == "" {
-						m = strings.TrimSpace(string(field(cm, 21)))
-					}
+					responseModel = strings.TrimSpace(string(field(cm, 19)))
+					displayModel = strings.TrimSpace(string(field(cm, 21)))
 				}
 			}
-			if m == "" {
-				if meta3Raw := field(fields, 3); len(meta3Raw) > 0 {
-					if m3, _, me := wireFields(meta3Raw); me == nil {
-						m = strings.TrimSpace(string(field(m3, 28)))
-					}
+			if meta3Raw := field(fields, 3); len(meta3Raw) > 0 {
+				if m3, _, me := wireFields(meta3Raw); me == nil {
+					m3Model = strings.TrimSpace(string(field(m3, 28)))
 				}
 			}
-			if m != "" {
+			if m := resolveGenMetadataModel(m3Model, responseModel, displayModel); m != "" {
 				genModels = append(genModels, idxModel{idx: idx, model: m})
 				latestGenModel = m
 			}
@@ -188,28 +537,38 @@ func scanConversationUsageEntry(ctx context.Context, dbPath, id, defaultModel st
 		genRows.Close()
 	}
 
-	transcriptModels := scanTranscriptStepModels(filepath.Dir(dbPath), id)
-
-	type slotKey struct {
-		slot15m int64
-		model   string
+	type deltaStep struct {
+		idx      int64
+		stepUnix int64
+		stats    usageStats
+		genModel string
+		sealed   bool
 	}
-	agg := map[slotKey]*convSlotBucket{}
-	var maxStepUnix int64
-	var lastModel string
+	var deltaSteps []deltaStep
 
-	rows, qErr := db.QueryContext(ctx, `SELECT idx, metadata, CASE WHEN length(metadata) > 0 THEN NULL ELSE step_payload END FROM steps ORDER BY idx ASC`)
+	rows, qErr := db.QueryContext(
+		ctx,
+		`SELECT idx, status, metadata, CASE WHEN length(metadata) > 0 THEN NULL ELSE step_payload END FROM steps WHERE idx >= ? ORDER BY idx ASC`,
+		startStepIdx,
+	)
 	if qErr != nil {
 		return entry, false
 	}
 	defer rows.Close()
 
 	genCursor := 0
-	currentGenModel := ""
+	if incremental && len(genModels) > 0 {
+		// New incremental steps belong to the newly appended generation(s); advance to latest if idx space diverges.
+		currentGenModel = genModels[0].model
+	}
+	newNextStepIdx := startStepIdx
+	canSeal := true
+
 	for rows.Next() {
-		var idx int
+		var idx int64
+		var status int
 		var metaBlob, payloadBlob []byte
-		if rows.Scan(&idx, &metaBlob, &payloadBlob) != nil {
+		if rows.Scan(&idx, &status, &metaBlob, &payloadBlob) != nil {
 			continue
 		}
 		if len(metaBlob) == 0 && len(payloadBlob) > 0 {
@@ -217,15 +576,29 @@ func scanConversationUsageEntry(ctx context.Context, dbPath, id, defaultModel st
 				metaBlob = field(pf, 5)
 			}
 		}
-		if len(metaBlob) == 0 {
-			continue
+
+		var mf map[protowire.Number][][]byte
+		var hasUsage bool
+		var stats usageStats
+		if len(metaBlob) > 0 {
+			var e error
+			mf, _, e = wireFields(metaBlob)
+			if e == nil {
+				stats, hasUsage = decodeModelUsageStats(field(mf, 9))
+			}
 		}
-		mf, _, e := wireFields(metaBlob)
-		if e != nil {
-			continue
+
+		if canSeal {
+			if hasUsage || isTerminalStepStatus(status) {
+				if idx+1 > newNextStepIdx {
+					newNextStepIdx = idx + 1
+				}
+			} else {
+				canSeal = false
+			}
 		}
-		stats, ok := decodeModelUsageStats(field(mf, 9))
-		if !ok {
+
+		if !hasUsage {
 			continue
 		}
 
@@ -243,38 +616,54 @@ func scanConversationUsageEntry(ctx context.Context, dbPath, id, defaultModel st
 			currentGenModel = genModels[genCursor].model
 			genCursor++
 		}
+		stepGen := currentGenModel
+		if stepGen == "" {
+			stepGen = latestGenModel
+		}
+		deltaSteps = append(deltaSteps, deltaStep{
+			idx:      idx,
+			stepUnix: stepUnix,
+			stats:    stats,
+			genModel: stepGen,
+			sealed:   canSeal,
+		})
+	}
+	if err := rows.Err(); err != nil {
+		return entry, false
+	}
 
-		stepModel := ""
-		if transcriptModels != nil {
-			stepModel = transcriptModels[idx]
+	// Only stream newly appended bytes of transcript.jsonl starting at startTranscriptOffset.
+	tScan := scanTranscriptStepModelsIncremental(
+		filepath.Dir(dbPath),
+		id,
+		startTranscriptOffset,
+		newNextStepIdx,
+		prevPlannerModel,
+	)
+
+	tailAgg := map[slotAggKey]*convSlotBucket{}
+	activePlannerModel := prevPlannerModel
+	sealedPlannerModel := tScan.sealedModel
+	for _, ds := range deltaSteps {
+		tModel := ""
+		if tScan.modelsByStep != nil {
+			tModel = tScan.modelsByStep[int(ds.idx)]
 		}
-		if stepModel == "" {
-			stepModel = currentGenModel
+		if tModel != "" {
+			activePlannerModel = tModel
+			if ds.sealed {
+				sealedPlannerModel = tModel
+			}
 		}
-		if stepModel == "" {
-			stepModel = latestGenModel
-		}
-		if stepModel == "" {
-			stepModel = defaultModel
-		}
-		if stepModel == "" {
-			stepModel = "antigravity-default"
-		}
+		stepModel := resolveUsageStepModel(tModel, ds.genModel, latestGenModel, activePlannerModel, normDefaultModel)
 		lastModel = stepModel
 
-		slot := stepUnix / 900
-		sk := slotKey{slot15m: slot, model: stepModel}
-		b := agg[sk]
-		if b == nil {
-			b = &convSlotBucket{Slot15m: slot, Model: stepModel}
-			agg[sk] = b
+		slot := ds.stepUnix / 900
+		if ds.sealed {
+			addUsageToBucketMap(sealedAgg, slot, stepModel, ds.stats)
+		} else {
+			addUsageToBucketMap(tailAgg, slot, stepModel, ds.stats)
 		}
-		b.Calls++
-		b.Input += stats.input
-		b.Output += stats.output
-		b.CacheRead += stats.cacheRead
-		b.CacheWrite += stats.cacheWrite
-		b.Reasoning += stats.thinking
 	}
 
 	if maxStepUnix > entry.UpdatedUnix {
@@ -285,23 +674,35 @@ func scanConversationUsageEntry(ctx context.Context, dbPath, id, defaultModel st
 	} else if latestGenModel != "" {
 		entry.Model = latestGenModel
 	} else {
-		entry.Model = defaultModel
+		entry.Model = normDefaultModel
 	}
 
-	if len(agg) > 0 {
-		buckets := make([]convSlotBucket, 0, len(agg))
-		for _, b := range agg {
-			buckets = append(buckets, *b)
+	entry.NextStepIdx = newNextStepIdx
+	if canSeal {
+		entry.NextGenIdx = newNextGenIdx
+		if latestGenModel != "" {
+			entry.CurrentGenModel = latestGenModel
+		} else {
+			entry.CurrentGenModel = currentGenModel
 		}
-		sort.Slice(buckets, func(i, j int) bool {
-			if buckets[i].Slot15m != buckets[j].Slot15m {
-				return buckets[i].Slot15m < buckets[j].Slot15m
-			}
-			return buckets[i].Model < buckets[j].Model
-		})
-		entry.Buckets = buckets
+	} else {
+		entry.NextGenIdx = startGenIdx
+		if incremental {
+			entry.CurrentGenModel = prev.CurrentGenModel
+		}
 	}
+	entry.LastPlannerModel = sealedPlannerModel
+	entry.TranscriptOffset = tScan.sealedOffset
+	entry.TranscriptSize = tScan.fileSize
+	entry.TranscriptModNS = tScan.fileModNS
+	entry.Buckets = mapToSortedBuckets(sealedAgg)
+	entry.TailBuckets = mapToSortedBuckets(tailAgg)
 	return entry, true
+}
+
+func scanConversationUsageEntry(ctx context.Context, dbPath, id, defaultModel string, modTime time.Time, fileSize int64) (cachedConvEntry, bool) {
+	walSize, walModNS := statOptionalFile(dbPath + "-wal")
+	return scanConversationUsageEntryIncremental(ctx, dbPath, id, defaultModel, modTime, fileSize, walModNS, walSize, cachedConvEntry{}, false)
 }
 
 func collectConversationFiles(home string) map[string]struct {
@@ -347,17 +748,13 @@ func collectConversationFiles(home string) map[string]struct {
 }
 
 func readUsageSummaryWithCache(ctx context.Context, home string, sinceMs, untilMs int64, posixPaths bool, cache map[string]cachedConvEntry) (map[string]any, bool, error) {
-	defaultModel := readDefaultModelForHome(home)
+	defaultModel := normalizeAntigravityDisplayModel(readDefaultModelForHome(home))
 	catalogMeta := loadConversationSummariesMap(ctx, home, posixPaths)
 	convFiles := collectConversationFiles(home)
 
 	dirty := false
 	present := make(map[string]bool, len(convFiles))
 
-	type slotAggKey struct {
-		slot15m int64
-		model   string
-	}
 	globalSlots := map[slotAggKey]*convSlotBucket{}
 
 	type sessionSummary struct {
@@ -381,9 +778,30 @@ func readUsageSummaryWithCache(ctx context.Context, home string, sinceMs, untilM
 			return nil, dirty, ctx.Err()
 		}
 		present[id] = true
+		walSize, walModNS := statOptionalFile(cf.path + "-wal")
+		tSize, tModNS := statOptionalFile(transcriptLogPath(filepath.Dir(cf.path), id))
+
 		entry, hit := cache[id]
-		if !hit || entry.ModUnixNano != cf.info.ModTime().UnixNano() || entry.Size != cf.info.Size() {
-			scanned, ok := scanConversationUsageEntry(ctx, cf.path, id, defaultModel, cf.info.ModTime().UTC(), cf.info.Size())
+		dbUnchanged := hit &&
+			entry.ModUnixNano == cf.info.ModTime().UnixNano() &&
+			entry.Size == cf.info.Size() &&
+			entry.WalSize == walSize &&
+			entry.WalModNS == walModNS &&
+			entry.TranscriptSize == tSize &&
+			entry.TranscriptModNS == tModNS
+		if !dbUnchanged {
+			scanned, ok := scanConversationUsageEntryIncremental(
+				ctx,
+				cf.path,
+				id,
+				defaultModel,
+				cf.info.ModTime().UTC(),
+				cf.info.Size(),
+				walModNS,
+				walSize,
+				entry,
+				hit,
+			)
 			if !ok {
 				continue
 			}
@@ -391,57 +809,73 @@ func readUsageSummaryWithCache(ctx context.Context, home string, sinceMs, untilM
 			cache[id] = entry
 			dirty = true
 		}
-		if len(entry.Buckets) == 0 {
+		if len(entry.Buckets) == 0 && len(entry.TailBuckets) == 0 {
 			continue
+		}
+
+		var entryOverallMaxSlot int64
+		for _, b := range entry.Buckets {
+			if b.Slot15m > entryOverallMaxSlot {
+				entryOverallMaxSlot = b.Slot15m
+			}
+		}
+		for _, b := range entry.TailBuckets {
+			if b.Slot15m > entryOverallMaxSlot {
+				entryOverallMaxSlot = b.Slot15m
+			}
 		}
 
 		var sCalls, sIn, sOut, sCR, sCW, sReason int64
 		var sModel string
 		var sMaxSlot int64
-		for _, b := range entry.Buckets {
-			slotStartMs := b.Slot15m * 900 * 1000
-			slotEndMs := (b.Slot15m + 1) * 900 * 1000
-			if sinceMs > 0 && slotEndMs <= sinceMs {
-				continue
-			}
-			if untilMs > 0 && slotStartMs >= untilMs {
-				continue
-			}
-			tot := b.Input + b.Output + b.CacheRead + b.CacheWrite
-			if tot <= 0 && b.Calls <= 0 {
-				continue
-			}
+		consumeBuckets := func(list []convSlotBucket) {
+			for _, b := range list {
+				slotStartMs := b.Slot15m * 900 * 1000
+				slotEndMs := (b.Slot15m + 1) * 900 * 1000
+				if sinceMs > 0 && slotEndMs <= sinceMs {
+					continue
+				}
+				if untilMs > 0 && slotStartMs >= untilMs {
+					continue
+				}
+				tot := b.Input + b.Output + b.CacheRead + b.CacheWrite
+				if tot <= 0 && b.Calls <= 0 {
+					continue
+				}
 
-			sk := slotAggKey{slot15m: b.Slot15m, model: b.Model}
-			gb := globalSlots[sk]
-			if gb == nil {
-				gb = &convSlotBucket{Slot15m: b.Slot15m, Model: b.Model}
-				globalSlots[sk] = gb
-			}
-			gb.Calls += b.Calls
-			gb.Input += b.Input
-			gb.Output += b.Output
-			gb.CacheRead += b.CacheRead
-			gb.CacheWrite += b.CacheWrite
-			gb.Reasoning += b.Reasoning
+				sk := slotAggKey{slot15m: b.Slot15m, model: b.Model}
+				gb := globalSlots[sk]
+				if gb == nil {
+					gb = &convSlotBucket{Slot15m: b.Slot15m, Model: b.Model}
+					globalSlots[sk] = gb
+				}
+				gb.Calls += b.Calls
+				gb.Input += b.Input
+				gb.Output += b.Output
+				gb.CacheRead += b.CacheRead
+				gb.CacheWrite += b.CacheWrite
+				gb.Reasoning += b.Reasoning
 
-			sCalls += b.Calls
-			sIn += b.Input
-			sOut += b.Output
-			sCR += b.CacheRead
-			sCW += b.CacheWrite
-			sReason += b.Reasoning
-			if b.Slot15m >= sMaxSlot {
-				sMaxSlot = b.Slot15m
-				sModel = b.Model
+				sCalls += b.Calls
+				sIn += b.Input
+				sOut += b.Output
+				sCR += b.CacheRead
+				sCW += b.CacheWrite
+				sReason += b.Reasoning
+				if b.Slot15m >= sMaxSlot {
+					sMaxSlot = b.Slot15m
+					sModel = b.Model
+				}
 			}
 		}
+		consumeBuckets(entry.Buckets)
+		consumeBuckets(entry.TailBuckets)
 
 		sTot := sIn + sOut + sCR + sCW
 		if sTot <= 0 && sCalls <= 0 {
 			continue
 		}
-		if sModel == "" {
+		if entry.Model != "" && (sModel == "" || sMaxSlot == entryOverallMaxSlot) {
 			sModel = entry.Model
 		}
 		meta := catalogMeta[id]
@@ -535,11 +969,11 @@ func readUsageSummaryWithCache(ctx context.Context, home string, sinceMs, untilM
 
 func readHelperUsageSummary(ctx context.Context, home string, sinceMs, untilMs int64) (map[string]any, error) {
 	cacheDir := filepath.Join(home, ".cache", "astrorder")
-	cachePath := filepath.Join(cacheDir, "agy-usage-cache-v1.json")
-	dc := diskUsageCache{Version: 1, Entries: map[string]cachedConvEntry{}}
+	cachePath := filepath.Join(cacheDir, "agy-usage-cache-v2.json")
+	dc := diskUsageCache{Version: usageCacheVersion, Entries: map[string]cachedConvEntry{}}
 	if raw, err := os.ReadFile(cachePath); err == nil {
 		var loaded diskUsageCache
-		if json.Unmarshal(raw, &loaded) == nil && loaded.Version == 1 && loaded.Entries != nil {
+		if json.Unmarshal(raw, &loaded) == nil && loaded.Version == usageCacheVersion && loaded.Entries != nil {
 			dc.Entries = loaded.Entries
 		}
 	}
@@ -558,7 +992,9 @@ func readHelperUsageSummary(ctx context.Context, home string, sinceMs, untilMs i
 					cErr := tmpFile.Close()
 					if wErr == nil && cErr == nil {
 						_ = os.Chmod(tmpName, 0o600)
-						_ = os.Rename(tmpName, cachePath)
+						if os.Rename(tmpName, cachePath) == nil {
+							_ = os.Remove(filepath.Join(cacheDir, "agy-usage-cache-v1.json"))
+						}
 					} else {
 						_ = os.Remove(tmpName)
 					}

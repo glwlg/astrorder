@@ -57,6 +57,11 @@ func (h *Handler) invalidateAnalyticsCache() {
 	h.analyticsCache = nil
 	h.analyticsEpoch++
 	h.analyticsFlightMu.Unlock()
+
+	h.magpieQuotaMu.Lock()
+	h.magpieQuotaCache = nil
+	h.magpieModelsCache = nil
+	h.magpieQuotaMu.Unlock()
 }
 
 func (h *Handler) storeAnalyticsCacheLocked(cacheKey string, epoch uint64, status int, ct string, body []byte, completedAt time.Time) {

@@ -62,8 +62,31 @@ type Handler struct {
 	agyQuotaCache   map[string]cachedAgyQuotaSnapshot
 	agyQuotaFlights map[string]*agyQuotaSnapshotFlight
 
+	magpieQuotaMu      sync.Mutex
+	magpieQuotaCache   map[string]cachedMagpieQuotas
+	magpieQuotaFlights map[string]*magpieQuotaFlight
+	magpieModelsCache  map[string]cachedMagpieModels
+
 	bgCtx    context.Context
 	bgCancel context.CancelFunc
+}
+
+type cachedMagpieQuotas struct {
+	items      []magpieQuota
+	freshUntil time.Time
+	staleUntil time.Time
+}
+
+type magpieQuotaFlight struct {
+	done  chan struct{}
+	items []magpieQuota
+	err   error
+}
+
+type cachedMagpieModels struct {
+	items      []magpieCatalogModel
+	freshUntil time.Time
+	staleUntil time.Time
 }
 
 type cachedAgyQuotaSnapshot struct {
