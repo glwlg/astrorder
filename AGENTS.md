@@ -14,3 +14,8 @@
 - 大内核可以独立发布、重启，必须保持小内核及其托管进程持续运行；启停大内核必须通过已安装的 `astrorderctl.exe service app stop|start|restart|status --root <InstallDir>\server --state-dir %LOCALAPPDATA%\Astrorder`，禁止直接裸杀/裸起 `astrorder-app.exe`。
 - 发布已安装桌面客户端 `Astrorder.exe` 必须构建正式打包版（`node scripts/desktop-wails.mjs build-packaged` 或 `-X main.defaultPackaged=true`），禁止把开发版 `astrorder-desktop-dev.exe` 覆盖到安装目录；本机更新与验收优先使用带门禁的一键发布脚本 `node scripts/deploy-local.mjs [--frontend] [--desktop] [--app]`，并必须通过 `node scripts/verify-local-release.mjs` 全部 5 项门禁（Web Dist 完整性、正式版 `Astrorder.exe --check` 的 `packaged: true` 与 `%LOCALAPPDATA%\Astrorder`、桌面主窗口存活、`astrorderctl service app status` 健康态、小内核 PID 未变化）。
 - 同步 Web / PWA 前端静态资源到已安装目录必须通过完整性门禁（`astrorderctl sync` 或 `node scripts/verify-frontend-dist.mjs --mode browser <dist>`），核验 `index.html`、全部引用 `assets/*` 与 `sw-astrorder.js` 后原子替换，禁止直接拷贝未校验或桌面构建覆盖过的 `frontend/dist`。
+
+## 前端新页面壳层与滚动条约束
+
+- 所有挂载在 `AppShellLayout` 下的顶级页面根节点必须带有 `route-page` 类（且页面级测试需显式断言 `.route-page` 与滚动容器存在），并确保主滚动容器贴靠视口右缘（`width: 100%` 外层滚动、`max-width` 居中留在内层容器），同时设置 `scrollbar-width: thin` 与满足 WCAG 1.4.11（≥ 3:1 对比度）的 `scrollbar-color`（附 `@supports not (scrollbar-color: auto)` WebKit 回退）。
+- 非会话类页面默认使用 64px 紧凑导航栏（`AppShellLayout` 与 `Sidebar` 已统一按正向会话/二级面板路由判定，禁止再手写脆弱的路径排除表导致新页面被误塞 352px 会话侧栏或裁边）。
