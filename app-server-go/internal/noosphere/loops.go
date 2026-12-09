@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"astrorder.dev/app-server/internal/decision"
 	"astrorder.dev/app-server/internal/llmcompat"
 	"astrorder.dev/app-server/internal/meetings"
 	"astrorder.dev/app-server/internal/settingsapi"
@@ -404,6 +405,8 @@ func (r *Repository) ComputeOpenLoops(ctx context.Context, realmRef string) (Ope
 		})
 	}
 
+	owed, mine, delegated = r.refineOpenLoopsWithDecisionModel(ctx, &activeRealm, identity, owed, mine, delegated, memories, dispositions)
+
 	sortOpenLoops(owed)
 	sortOpenLoops(mine)
 	sortOpenLoops(stalled)
@@ -465,6 +468,166 @@ func (r *Repository) ComputeOpenLoops(ctx context.Context, realmRef string) (Ope
 		EntityAlerts: entityAlerts,
 		GeneratedAt:  r.nowRFC3339(),
 	}, nil
+}
+
+// refineOpenLoopsWithDecisionModel uses one cached batched Decision Model call to disambiguate
+// loop ownership (owed_to_me vs my_commitments vs delegated) and filter out loops clearly proven
+// closed/completed by recent Chronicle memories. Explicit manual user dispositions always take precedence.
+func (r *Repository) refineOpenLoopsWithDecisionModel(
+	ctx context.Context,
+	activeRealm *Realm,
+	identity Identity,
+	owed, mine, delegated []OpenLoop,
+	memories []Memory,
+	dispositions loopDispositionMap,
+) ([]OpenLoop, []OpenLoop, []OpenLoop) {
+	if r.store == nil || (len(owed) == 0 && len(mine) == 0) {
+		return owed, mine, delegated
+	}
+	candidates := make([]OpenLoop, 0, len(owed)+len(mine))
+	for _, lp := range owed {
+		if _, explicit := dispositions[lp.ID]; !explicit {
+			candidates = append(candidates, lp)
+		}
+	}
+	for _, lp := range mine {
+		if _, explicit := dispositions[lp.ID]; !explicit {
+			candidates = append(candidates, lp)
+		}
+	}
+	if len(candidates) == 0 {
+		return owed, mine, delegated
+	}
+	const maxBatch = 12
+	if len(candidates) > maxBatch {
+		candidates = candidates[:maxBatch]
+	}
+
+	recentMemItems := make([]map[string]any, 0, minInt(len(memories), 10))
+	var cacheSig strings.Builder
+	cacheSig.WriteString(fallbackOwnerName(identity))
+	for i, m := range memories {
+		if i >= 10 || isSupersededMemory(m) {
+			break
+		}
+		recentMemItems = append(recentMemItems, map[string]any{
+			"title":       m.Title,
+			"content":     trimRunes(m.Content, 120),
+			"occurred_at": m.OccurredAt,
+		})
+		cacheSig.WriteString("|m:")
+		cacheSig.WriteString(m.ID)
+	}
+
+	loopItems := make([]map[string]any, 0, len(candidates))
+	questions := make(map[string]any, len(candidates))
+	for i, lp := range candidates {
+		loopItems = append(loopItems, map[string]any{
+			"index":            i,
+			"title":            lp.Title,
+			"counterparty":     lp.Counterparty,
+			"context":          trimRunes(lp.Context, 120),
+			"current_category": lp.Category,
+			"due_date":         lp.DueDate,
+		})
+		cacheSig.WriteString("|l:")
+		cacheSig.WriteString(lp.ID)
+		cacheSig.WriteString(":")
+		cacheSig.WriteString(lp.Title)
+
+		questions[fmt.Sprintf("loop_%d", i)] = map[string]any{
+			"type": "choice",
+			"instructions": fmt.Sprintf(
+				"Classify open loop index %d (%q) for owner %q using state.loops[%d] and state.recent_memories. "+
+					"Choose 'already_closed' ONLY if state.recent_memories explicitly proves this specific item has already been completed, delivered, or canceled. "+
+					"Choose 'delegated' if the loop text/context clearly indicates it was handed off to someone else with low-touch oversight only.",
+				i, lp.Title, fallbackOwnerName(identity), i,
+			),
+			"criteria": map[string]string{
+				"owed_to_me":     "Waiting on another person/team to deliver, confirm, or reply to the owner.",
+				"my_commitments": "The owner personally owes this action, follow-up, or deliverable.",
+				"delegated":      "Delegated/handed off to someone else; owner only needs occasional milestone awareness.",
+				"already_closed": "Explicitly proven completed, delivered, or canceled in state.recent_memories.",
+			},
+		}
+	}
+
+	requireSafe := RealmRequiresSensitivityGuard(ctx, r.store, activeRealm, "")
+	evalRes, err := decision.Evaluate(ctx, r.store, decision.EvalRequest{
+		Feature: "noosphere.loops",
+		State: map[string]any{
+			"owner":           fallbackOwnerName(identity),
+			"loops":           loopItems,
+			"recent_memories": recentMemItems,
+		},
+		Questions:          questions,
+		CacheKey:           "loops:" + shortHash(cacheSig.String()),
+		CacheTTL:           5 * time.Minute,
+		Timeout:            9 * time.Second,
+		RequireSafeChannel: requireSafe,
+		HTTPClient:         r.getHTTPClient(),
+	})
+	if err != nil {
+		return owed, mine, delegated
+	}
+
+	reclassified := make(map[string]string, len(candidates))
+	for i, lp := range candidates {
+		ans := evalRes.Choice(fmt.Sprintf("loop_%d", i))
+		switch ans.Choice {
+		case "already_closed":
+			if !ans.HasConfidence || ans.Confidence >= 0.82 {
+				reclassified[lp.ID] = "already_closed"
+			}
+		case "owed_to_me", "my_commitments", "delegated":
+			if !ans.HasConfidence || ans.Confidence >= 0.76 {
+				reclassified[lp.ID] = ans.Choice
+			}
+		}
+	}
+	if len(reclassified) == 0 {
+		return owed, mine, delegated
+	}
+
+	nextOwed := make([]OpenLoop, 0, len(owed))
+	nextMine := make([]OpenLoop, 0, len(mine))
+	nextDelegated := append([]OpenLoop(nil), delegated...)
+	route := func(lp OpenLoop) {
+		target, changed := reclassified[lp.ID]
+		if !changed {
+			if lp.Category == "owed_to_me" {
+				nextOwed = append(nextOwed, lp)
+			} else {
+				nextMine = append(nextMine, lp)
+			}
+			return
+		}
+		switch target {
+		case "already_closed":
+			return
+		case "delegated":
+			lp.Category = "delegated_loops"
+			lp.TrackingMode = "delegated"
+			lp.Severity = "low"
+			if lp.StatusLabel == "" || lp.StatusLabel == "跟进中" {
+				lp.StatusLabel = "委派 · 节点知情"
+			}
+			nextDelegated = append(nextDelegated, lp)
+		case "owed_to_me":
+			lp.Category = "owed_to_me"
+			nextOwed = append(nextOwed, lp)
+		case "my_commitments":
+			lp.Category = "my_commitments"
+			nextMine = append(nextMine, lp)
+		}
+	}
+	for _, lp := range owed {
+		route(lp)
+	}
+	for _, lp := range mine {
+		route(lp)
+	}
+	return nextOwed, nextMine, nextDelegated
 }
 
 // ResolveOpenLoop either closes an open loop (syncing back to todo/meeting when applicable)
@@ -589,10 +752,12 @@ func (r *Repository) ResolveOpenLoop(ctx context.Context, httpClient *http.Clien
 				}
 			}
 		}
-		llmCfg := resolveDefaultHelperLLM(ctx, r.store)
-		safety := EvaluateLLMChannelSafety(ctx, r.store, rm, target.Title, llmCfg)
-		if llmCfg.IsConfigured() && (!safety.RequiresGuard || safety.SafeForSensitive) {
+		llmCfg, _, llmBlocked := ResolveSafeHelperLLM(ctx, r.store, rm, target.Title, "", "", false)
+		if isHelperModelCallable(llmCfg) && !llmBlocked {
 			client := httpClient
+			if client == nil {
+				client = r.getHTTPClient()
+			}
 			if client == nil {
 				client = &http.Client{Timeout: 25 * time.Second}
 			}

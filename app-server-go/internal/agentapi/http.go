@@ -310,6 +310,10 @@ func (h *Handler) invoke(ctx context.Context, capability string, payload map[str
 		return h.invokeMindRealmsList(ctx, payload)
 	case "mind.realms.upsert":
 		return h.invokeMindRealmsUpsert(ctx, payload)
+	case "mind.realms.projects":
+		return h.invokeMindRealmsProjects(ctx, payload)
+	case "mind.realms.migrate_session":
+		return h.invokeMindRealmsMigrateSession(ctx, payload)
 	case "mind.entities.list":
 		return h.invokeMindEntitiesList(ctx, payload)
 	case "mind.entities.get":
@@ -326,12 +330,20 @@ func (h *Handler) invoke(ctx context.Context, capability string, payload map[str
 		return h.invokeMindMemoriesList(ctx, payload)
 	case "mind.memories.add":
 		return h.invokeMindMemoriesAdd(ctx, payload)
+	case "mind.memories.delete":
+		return h.invokeMindMemoriesDelete(ctx, payload)
 	case "mind.principles.list":
 		return h.invokeMindPrinciplesList(ctx, payload)
 	case "mind.principles.upsert":
 		return h.invokeMindPrinciplesUpsert(ctx, payload)
+	case "mind.principles.delete":
+		return h.invokeMindPrinciplesDelete(ctx, payload)
+	case "mind.schedule":
+		return h.invokeMindSchedule(ctx, payload)
 	case "mind.proposals.list":
 		return h.invokeMindProposalsList(ctx, payload)
+	case "mind.proposals.create":
+		return h.invokeMindProposalsCreate(ctx, payload)
 	case "mind.proposals.resolve":
 		return h.invokeMindProposalsResolve(ctx, payload)
 	case "mind.proposals.batch_resolve":
@@ -358,6 +370,8 @@ func (h *Handler) invoke(ctx context.Context, capability string, payload map[str
 		return h.invokeMindDecisionsList(ctx, payload)
 	case "mind.decisions.log":
 		return h.invokeMindDecisionsLog(ctx, payload)
+	case "mind.decisions.calibrate":
+		return h.invokeMindDecisionsCalibrate(ctx, payload)
 	case "mind.preflight.list":
 		return h.invokeMindPreFlightList(ctx, payload)
 	case "mind.preflight.resolve":

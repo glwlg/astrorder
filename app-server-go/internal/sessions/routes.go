@@ -55,6 +55,7 @@ var allRoutes = []Registration{
 	{Method: http.MethodPost, Path: "/api/v1/sessions/{session_id}/schedules"},
 	{Method: http.MethodGet, Path: "/api/v1/schedules"},
 	{Method: http.MethodPost, Path: "/api/v1/schedules/preview"},
+	{Method: http.MethodPost, Path: "/api/v1/schedules/migrate"},
 	{Method: http.MethodPatch, Path: "/api/v1/schedules/{schedule_id}"},
 	{Method: http.MethodDelete, Path: "/api/v1/schedules/{schedule_id}"},
 	{Method: http.MethodPost, Path: "/api/v1/schedules/{schedule_id}/run"},
@@ -165,6 +166,10 @@ func parseRoute(method, path string) (string, parsedParams) {
 	case "/api/v1/schedules/preview":
 		if method == http.MethodPost {
 			return "preview_schedule", params
+		}
+	case "/api/v1/schedules/migrate":
+		if method == http.MethodPost {
+			return "migrate_schedules", params
 		}
 	}
 

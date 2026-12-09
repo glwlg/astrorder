@@ -3,7 +3,9 @@ package noosphere
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
+	"time"
 )
 
 func defaultStandingOrders(nowRFC string) []StandingOrder {
@@ -268,8 +270,18 @@ func (r *Repository) DeleteStandingOrder(ctx context.Context, id string) error {
 
 // ListReflexLogs returns recent autonomous reflex execution audit logs (newest first).
 func (r *Repository) ListReflexLogs(ctx context.Context, limit int) ([]ReflexRunLog, error) {
+	return r.ListReflexLogsByRealm(ctx, "", limit)
+}
+
+// ListReflexLogsByRealm returns recent autonomous reflex execution audit logs scoped to a single
+// Realm when realmRef is non-empty, preventing Work OA/CI audit trails from leaking into Life/Invest.
+func (r *Repository) ListReflexLogsByRealm(ctx context.Context, realmRef string, limit int) ([]ReflexRunLog, error) {
 	if limit <= 0 || limit > maxReflexLogs {
 		limit = 30
+	}
+	realmID := ""
+	if strings.TrimSpace(realmRef) != "" {
+		realmID = r.ResolveRealmID(ctx, realmRef)
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -279,6 +291,15 @@ func (r *Repository) ListReflexLogs(ctx context.Context, limit int) ([]ReflexRun
 	}
 	if logs == nil {
 		logs = []ReflexRunLog{}
+	}
+	if realmID != "" {
+		filtered := make([]ReflexRunLog, 0, len(logs))
+		for _, entry := range logs {
+			if entry.RealmID == realmID {
+				filtered = append(filtered, entry)
+			}
+		}
+		logs = filtered
 	}
 	if len(logs) > limit {
 		logs = logs[:limit]
@@ -603,4 +624,222 @@ func (r *Repository) executeStandingOrder(
 	r.recordOrderTriggered(ctx, ord.ID, entry.OutputSummary)
 	r.appendReflexLog(ctx, entry)
 	return entry
+}
+
+// EvaluateScheduledStandingOrders evaluates enabled Standing Orders with TriggerType "schedule"
+// or "loop_overdue" on the proactive clock tick, enforcing at-most-once-per-day cooldown per order.
+func (r *Repository) EvaluateScheduledStandingOrders(
+	ctx context.Context,
+	now time.Time,
+	imSender IMBridgeSender,
+	delegator WarRoomDelegator,
+) []ReflexRunLog {
+	if err := r.EnsureBootstrapped(ctx); err != nil {
+		return nil
+	}
+	r.mu.Lock()
+	all := r.loadStandingOrdersUnlocked(ctx)
+	r.mu.Unlock()
+
+	localNow := now.Local()
+	nowRFC := now.UTC().Format(time.RFC3339)
+	results := make([]ReflexRunLog, 0, 2)
+
+	for _, ord := range all {
+		if !ord.Enabled {
+			continue
+		}
+		// Cooldown: each scheduled / loop_overdue Standing Order fires at most once per calendar day.
+		if ord.LastTriggeredAt != "" && sameCalendarDay(ord.LastTriggeredAt, nowRFC) {
+			continue
+		}
+
+		switch ord.TriggerType {
+		case "schedule":
+			if !matchesStandingOrderSchedule(ord.ScheduleCron, localNow, 20) {
+				continue
+			}
+			entry := r.executeStandingOrder(ctx, ord, "定时自动规则触发 · "+ord.ScheduleCron, ord.Description, nil, imSender, delegator)
+			r.stampOrderTriggerTime(ctx, ord.ID, nowRFC)
+			results = append(results, entry)
+
+		case "loop_overdue":
+			loopsResp, err := r.ComputeOpenLoops(ctx, ord.RealmID)
+			if err != nil || len(loopsResp.OwedToMe) == 0 {
+				continue
+			}
+			minDays := ord.OverdueMinDays
+			if minDays <= 0 {
+				minDays = 1
+			}
+			var matched *OpenLoop
+			for i := range loopsResp.OwedToMe {
+				lp := loopsResp.OwedToMe[i]
+				if lp.OverdueDays < minDays {
+					continue
+				}
+				if len(ord.MatchKeywords) > 0 {
+					hay := strings.ToLower(lp.Title + " " + lp.Counterparty + " " + lp.Context)
+					hit := false
+					for _, kw := range ord.MatchKeywords {
+						if k := strings.ToLower(strings.TrimSpace(kw)); k != "" && strings.Contains(hay, k) {
+							hit = true
+							break
+						}
+					}
+					if !hit {
+						continue
+					}
+				}
+				cp := lp
+				matched = &cp
+				break
+			}
+			if matched == nil {
+				continue
+			}
+			title := fmt.Sprintf("逾期承诺触发：%s（逾期 %d 天）", trimRunes(matched.Title, 42), matched.OverdueDays)
+			entry := r.executeStandingOrder(ctx, ord, title, matched.Context, nil, imSender, delegator)
+			r.stampOrderTriggerTime(ctx, ord.ID, nowRFC)
+			results = append(results, entry)
+		}
+	}
+	return results
+}
+
+func (r *Repository) stampOrderTriggerTime(ctx context.Context, orderID, tsRFC string) {
+	if strings.TrimSpace(tsRFC) == "" {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	all := r.loadStandingOrdersUnlocked(ctx)
+	for i := range all {
+		if all[i].ID == orderID {
+			all[i].LastTriggeredAt = tsRFC
+			break
+		}
+	}
+	_ = r.saveStandingOrdersUnlocked(ctx, all)
+}
+
+// matchesStandingOrderSchedule evaluates human-readable schedule expressions such as
+// "FRI 16:00", "DAILY 09:00", "MON-FRI 09:30", "WEEKDAYS 08:45", "09:00", or 5-field cron "M H * * DOW".
+func matchesStandingOrderSchedule(expr string, localNow time.Time, windowMins int) bool {
+	s := strings.TrimSpace(expr)
+	if s == "" {
+		return false
+	}
+	if windowMins <= 0 {
+		windowMins = 20
+	}
+	fields := strings.Fields(strings.ToUpper(s))
+	if len(fields) == 0 {
+		return false
+	}
+
+	// 1. Standard 5-field cron: "M H DOM MON DOW"
+	if len(fields) == 5 {
+		minVal, errM := strconv.Atoi(fields[0])
+		hourVal, errH := strconv.Atoi(fields[1])
+		if errM != nil || errH != nil || hourVal < 0 || hourVal > 23 || minVal < 0 || minVal > 59 {
+			return false
+		}
+		if !matchesWeekdaySpec(fields[4], localNow.Weekday()) {
+			return false
+		}
+		return isWithinScheduleWindow(localNow, hourVal, minVal, windowMins)
+	}
+
+	// 2. Single HH:MM -> daily at HH:MM
+	if len(fields) == 1 {
+		h, m, ok := parseHourMinute(fields[0])
+		if !ok {
+			return false
+		}
+		return isWithinScheduleWindow(localNow, h, m, windowMins)
+	}
+
+	// 3. "<DAY_SPEC> <HH:MM>" (e.g. "FRI 16:00", "DAILY 09:00", "MON-FRI 09:30", "WEEKDAYS 08:45")
+	daySpec := fields[0]
+	timeSpec := fields[len(fields)-1]
+	h, m, ok := parseHourMinute(timeSpec)
+	if !ok {
+		return false
+	}
+	if !matchesWeekdaySpec(daySpec, localNow.Weekday()) {
+		return false
+	}
+	return isWithinScheduleWindow(localNow, h, m, windowMins)
+}
+
+func parseHourMinute(raw string) (int, int, bool) {
+	parts := strings.Split(strings.TrimSpace(raw), ":")
+	if len(parts) != 2 {
+		return 0, 0, false
+	}
+	h, err1 := strconv.Atoi(parts[0])
+	m, err2 := strconv.Atoi(parts[1])
+	if err1 != nil || err2 != nil || h < 0 || h > 23 || m < 0 || m > 59 {
+		return 0, 0, false
+	}
+	return h, m, true
+}
+
+func parseWeekdayToken(tok string) (time.Weekday, bool) {
+	switch strings.ToUpper(strings.TrimSpace(tok)) {
+	case "0", "7", "SUN", "SUNDAY":
+		return time.Sunday, true
+	case "1", "MON", "MONDAY":
+		return time.Monday, true
+	case "2", "TUE", "TUESDAY":
+		return time.Tuesday, true
+	case "3", "WED", "WEDNESDAY":
+		return time.Wednesday, true
+	case "4", "THU", "THURSDAY":
+		return time.Thursday, true
+	case "5", "FRI", "FRIDAY":
+		return time.Friday, true
+	case "6", "SAT", "SATURDAY":
+		return time.Saturday, true
+	default:
+		return time.Sunday, false
+	}
+}
+
+func matchesWeekdaySpec(spec string, day time.Weekday) bool {
+	s := strings.ToUpper(strings.TrimSpace(spec))
+	switch s {
+	case "", "*", "DAILY", "EVERYDAY", "ALL":
+		return true
+	case "WEEKDAYS", "WORKDAYS":
+		return day >= time.Monday && day <= time.Friday
+	case "WEEKEND", "WEEKENDS":
+		return day == time.Saturday || day == time.Sunday
+	}
+	for _, part := range strings.Split(s, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		if strings.Contains(part, "-") {
+			bounds := strings.SplitN(part, "-", 2)
+			startDay, ok1 := parseWeekdayToken(bounds[0])
+			endDay, ok2 := parseWeekdayToken(bounds[1])
+			if ok1 && ok2 {
+				if startDay <= endDay {
+					if day >= startDay && day <= endDay {
+						return true
+					}
+				} else if day >= startDay || day <= endDay {
+					return true
+				}
+			}
+			continue
+		}
+		if wd, ok := parseWeekdayToken(part); ok && wd == day {
+			return true
+		}
+	}
+	return false
 }

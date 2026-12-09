@@ -44,6 +44,7 @@ func (r *Repository) BatchUpsert(ctx context.Context, req BatchRequest) (BatchRe
 	if defaultRealm == "" {
 		defaultRealm = "realm_work"
 	}
+	resp.RealmID = defaultRealm
 
 	// Build lookup maps (symbolic ref / existing source_ref / entity ID / lowercase name -> native ID)
 	existingEntities, _ := r.ListEntities(ctx, "")
@@ -93,6 +94,11 @@ func (r *Repository) BatchUpsert(ctx context.Context, req BatchRequest) (BatchRe
 			continue
 		}
 		resp.EntitiesUpserted++
+		resp.Entities = append(resp.Entities, BatchEntitySummary{
+			ID:      saved.ID,
+			Name:    saved.Name,
+			RealmID: saved.RealmID,
+		})
 		lookup[saved.ID] = saved.ID
 		lookup[strings.ToLower(realmID+"|"+saved.Name)] = saved.ID
 		lookup[strings.ToLower(saved.Name)] = saved.ID
@@ -236,6 +242,9 @@ func (r *Repository) BatchUpsert(ctx context.Context, req BatchRequest) (BatchRe
 			SupersedesID:     supersedes,
 			SupersededReason: item.SupersededReason,
 			OccurredAt:       item.OccurredAt,
+			ScheduledDate:    item.ScheduledDate,
+			TimeRange:        item.TimeRange,
+			TimeBlocking:     item.TimeBlocking,
 			EntityIDs:        resolvedIDs,
 			Tags:             item.Tags,
 			Provenance:       prov,

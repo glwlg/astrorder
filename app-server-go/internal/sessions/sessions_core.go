@@ -2,6 +2,9 @@ package sessions
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -9,6 +12,7 @@ import (
 
 	"astrorder.dev/app-server/internal/connections"
 	"astrorder.dev/app-server/internal/noosphere"
+	"astrorder.dev/app-server/internal/store"
 	sessiondv1 "astrorder.dev/contracts/gen/go/astrorder/sessiond/v1"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -37,8 +41,11 @@ type createSessionPayload struct {
 	Provider        string           `json:"provider"`
 	Model           string           `json:"model"`
 	Effort                  string           `json:"effort"`
-	Worktree                *WorktreeOptions `json:"worktree,omitempty"`
-	NoosphereDisableCapsule bool             `json:"noosphere_disable_capsule,omitempty"`
+	Worktree                      *WorktreeOptions `json:"worktree,omitempty"`
+	NoosphereDisableCapsule       bool             `json:"noosphere_disable_capsule,omitempty"`
+	NoosphereRealmID              string           `json:"noosphere_realm_id,omitempty"`
+	MigrateSchedulesFromAgentID   string           `json:"migrate_schedules_from_agent_id,omitempty"`
+	MigrateSchedulesFromSessionID string           `json:"migrate_schedules_from_session_id,omitempty"`
 }
 
 func (h *Handler) handleCreateSession(w http.ResponseWriter, r *http.Request) {
@@ -287,14 +294,77 @@ func (h *Handler) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusInternalServerError, "Failed to persist session: "+err.Error())
 		return
 	}
+	effectiveNoosphereRealmID := ""
+	if rawRealm := strings.TrimSpace(payload.NoosphereRealmID); rawRealm != "" {
+		effectiveNoosphereRealmID = noosphere.NewRepository(h.store, nil).ResolveRealmID(ctx, rawRealm)
+	} else if noosphere.IsManagedNoosphereWorkspace(workspace) {
+		if rm, ok := noosphere.NewRepository(h.store, nil).ResolveRealmForProject(ctx, projectName, nil, workspace); ok && rm.ID != "" {
+			effectiveNoosphereRealmID = rm.ID
+		}
+	}
 	if !payload.Ephemeral && payload.NoosphereDisableCapsule {
 		_ = noosphere.SetSessionCapsuleDisabled(ctx, h.store, payload.AgentID, sessionID, true)
+	} else if !payload.Ephemeral && strings.TrimSpace(payload.NoosphereRealmID) != "" {
+		_ = noosphere.SetPendingSessionBootstrap(ctx, h.store, payload.AgentID, sessionID, payload.NoosphereRealmID)
+	} else if !payload.Ephemeral && !payload.NoosphereDisableCapsule && effectiveNoosphereRealmID != "" {
+		_ = noosphere.SetPendingSessionBootstrap(ctx, h.store, payload.AgentID, sessionID, effectiveNoosphereRealmID)
+	}
+	if !payload.Ephemeral {
+		fromAgentID := strings.TrimSpace(payload.MigrateSchedulesFromAgentID)
+		fromSessionID := strings.TrimSpace(payload.MigrateSchedulesFromSessionID)
+		if (fromAgentID == "" || fromSessionID == "") && effectiveNoosphereRealmID != "" {
+			fromAgentID, fromSessionID = resolveConciergeRealmSessionKey(ctx, h.store, effectiveNoosphereRealmID)
+		}
+		if fromAgentID != "" && fromSessionID != "" && (fromAgentID != payload.AgentID || fromSessionID != sessionID) {
+			if migrated, mErr := h.store.MigrateSessionSchedules(ctx, fromAgentID, fromSessionID, payload.AgentID, sessionID); mErr == nil && len(migrated) > 0 {
+				for _, item := range migrated {
+					h.publishScheduleUpsert(ctx, item)
+				}
+				h.wakeScheduler()
+				upserted["migrated_schedules_count"] = len(migrated)
+			}
+		}
+		if effectiveNoosphereRealmID != "" && noosphere.IsPluginEnabled(ctx, h.store) {
+			if sched, created, nErr := noosphere.EnsureRealmNightlySchedule(ctx, h.store, effectiveNoosphereRealmID, payload.AgentID, sessionID); nErr == nil && created && sched != nil {
+				h.publishScheduleUpsert(ctx, *sched)
+				h.wakeScheduler()
+			}
+		}
 	}
 	commitWorktree = true
 	h.composerTurns.RecordSessionCreated(ctx, payload.AgentID, sessionID)
 	h.notifyWorktreesChanged(ctx, prepared)
 	h.publishEvent(ctx, "session.upsert", upserted)
 	writeJSON(w, http.StatusOK, upserted)
+}
+
+func resolveConciergeRealmSessionKey(ctx context.Context, st *store.Store, realmID string) (string, string) {
+	if st == nil || strings.TrimSpace(realmID) == "" {
+		return "", ""
+	}
+	pref, err := st.GetPreference(ctx, "concierge:settings")
+	if err != nil || !pref.Exists || pref.Value == nil {
+		return "", ""
+	}
+	raw, err := json.Marshal(pref.Value)
+	if err != nil {
+		return "", ""
+	}
+	var cfg struct {
+		RealmSessionKeys map[string]string `json:"realm_session_keys"`
+	}
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		return "", ""
+	}
+	key := strings.TrimSpace(cfg.RealmSessionKeys[realmID])
+	if key == "" {
+		return "", ""
+	}
+	parts := strings.SplitN(key, "::", 2)
+	if len(parts) != 2 {
+		return "", ""
+	}
+	return strings.TrimSpace(parts[0]), strings.TrimSpace(parts[1])
 }
 
 func (h *Handler) handleUpdateSession(w http.ResponseWriter, r *http.Request, sessionID string) {
@@ -353,84 +423,13 @@ func (h *Handler) handleUpdateSession(w http.ResponseWriter, r *http.Request, se
 		updates["title"] = newTitle
 	}
 	if newWS := strings.TrimSpace(stringValue(payload, "workspace")); newWS != "" {
-		currentWS := strings.TrimSpace(stringValue(existing, "workspace"))
-		if !sameWorkspacePath(currentWS, newWS) {
-			agent, agentErr := h.store.GetAgent(ctx, agentID)
-			if agentErr != nil {
-				writeJSONError(w, http.StatusInternalServerError, "Agent storage is unavailable")
-				return
-			}
-			agentKind := stringValue(agent, "kind")
-			if supportsNativeWorkspaceMove(agentKind) {
-				if h.client == nil || h.client.Session == nil {
-					writeJSONError(w, http.StatusServiceUnavailable, "Daemon client is not configured")
-					return
-				}
-				currentStatus := stringValue(existing, "status")
-				if currentStatus == "running" || currentStatus == "waiting_approval" {
-					writeJSONError(w, http.StatusConflict, "请等待会话空闲后再移动到其他项目")
-					return
-				}
-				if agentKind == "antigravity" || agentKind == "antigravity-ssh" {
-					if err := h.ensureNativeBindingForDelete(ctx, existing); err != nil {
-						writeJSONError(w, http.StatusBadGateway, "无法建立原生会话连接："+err.Error())
-						return
-					}
-				} else {
-					if err := h.ensureNativeBinding(ctx, existing); err != nil {
-						writeJSONError(w, http.StatusBadGateway, "无法建立原生会话连接："+err.Error())
-						return
-					}
-				}
-				connID, _ := existing["connection_id"].(string)
-				nativeID := stringValue(existing, "source_session_id")
-				if nativeID == "" {
-					nativeID = sessionID
-				}
-				ref := buildSessionRef(agentID, nativeID, connID)
-				moveReq := &sessiondv1.MoveSessionWorkspaceRequest{
-					Meta:      newCommandMeta("", ""),
-					Session:   ref,
-					Workspace: newWS,
-				}
-				receipt, moveErr := h.client.Session.MoveSessionWorkspace(ctx, moveReq)
-				if moveErr != nil {
-					code := status.Code(moveErr)
-					switch code {
-					case codes.Unimplemented:
-						writeJSONError(w, http.StatusConflict, "当前运行的小内核尚未激活移动项目能力，请先通过系统托盘「小内核 → 更新小内核」完成更新后重试")
-					case codes.InvalidArgument, codes.FailedPrecondition:
-						writeJSONError(w, http.StatusConflict, status.Convert(moveErr).Message())
-					default:
-						writeJSONError(w, http.StatusBadGateway, "移动会话项目失败："+moveErr.Error())
-					}
-					return
-				}
-				if receiptErr := confirmedReceipt(receipt); receiptErr != nil {
-					writeJSONError(w, http.StatusConflict, receiptErr.Error())
-					return
-				}
-				canonicalWS := newWS
-				var nativePayload map[string]any
-				if parseNativeJSON(receipt.GetCompleted().GetNative(), &nativePayload) == nil {
-					if ws, ok := nativePayload["workspace"].(string); ok && strings.TrimSpace(ws) != "" {
-						canonicalWS = strings.TrimSpace(ws)
-					}
-				}
-				updates["workspace"] = canonicalWS
-				updates["control_state"] = "unbound"
-				updates["clear_worktree"] = true
-				projectID, projectName := h.matchCatalogProjectForWorkspace(ctx, connID, canonicalWS)
-				if projectID != "" {
-					updates["project_id"] = projectID
-					updates["project_name"] = projectName
-				} else {
-					updates["project_id"] = nil
-					updates["project_name"] = nil
-				}
-			} else {
-				updates["workspace"] = newWS
-			}
+		wsUpdates, statusCode, errMsg := h.prepareWorkspaceMoveUpdates(ctx, agentID, sessionID, existing, newWS)
+		if statusCode != 0 {
+			writeJSONError(w, statusCode, errMsg)
+			return
+		}
+		for k, v := range wsUpdates {
+			updates[k] = v
 		}
 	}
 	if len(updates) == 0 {
@@ -444,6 +443,116 @@ func (h *Handler) handleUpdateSession(w http.ResponseWriter, r *http.Request, se
 	}
 	h.publishEvent(ctx, "session.upsert", updated)
 	writeJSON(w, http.StatusOK, updated)
+}
+
+// MoveSessionToWorkspace natively migrates an existing session to targetWorkspace using the exact
+// same session-daemon MoveSessionWorkspace + store.UpdateSession + session.upsert pipeline as PATCH /api/v1/sessions/{id}.
+func (h *Handler) MoveSessionToWorkspace(ctx context.Context, agentID, sessionID, targetWorkspace string) (map[string]any, error) {
+	agentID = strings.TrimSpace(agentID)
+	sessionID = strings.TrimSpace(sessionID)
+	targetWorkspace = strings.TrimSpace(targetWorkspace)
+	if agentID == "" || sessionID == "" || targetWorkspace == "" {
+		return nil, errors.New("agent_id, session_id, and target workspace are required")
+	}
+	existing, err := h.store.GetSession(ctx, agentID, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	if existing == nil {
+		return nil, errors.New("Session was not found")
+	}
+	h.invalidateHistoryCache(agentID, sessionID)
+	updates, statusCode, errMsg := h.prepareWorkspaceMoveUpdates(ctx, agentID, sessionID, existing, targetWorkspace)
+	if statusCode != 0 {
+		return nil, fmt.Errorf("%s", errMsg)
+	}
+	if len(updates) == 0 {
+		return existing, nil
+	}
+	updated, err := h.store.UpdateSession(ctx, agentID, sessionID, updates)
+	if err != nil {
+		return nil, fmt.Errorf("failed to update session: %w", err)
+	}
+	h.publishEvent(ctx, "session.upsert", updated)
+	return updated, nil
+}
+
+func (h *Handler) prepareWorkspaceMoveUpdates(ctx context.Context, agentID, sessionID string, existing map[string]any, newWS string) (map[string]any, int, string) {
+	updates := make(map[string]any)
+	currentWS := strings.TrimSpace(stringValue(existing, "workspace"))
+	if sameWorkspacePath(currentWS, newWS) {
+		return updates, 0, ""
+	}
+	agent, agentErr := h.store.GetAgent(ctx, agentID)
+	if agentErr != nil {
+		return nil, http.StatusInternalServerError, "Agent storage is unavailable"
+	}
+	agentKind := stringValue(agent, "kind")
+	if supportsNativeWorkspaceMove(agentKind) {
+		if h.client == nil || h.client.Session == nil {
+			return nil, http.StatusServiceUnavailable, "Daemon client is not configured"
+		}
+		currentStatus := stringValue(existing, "status")
+		if currentStatus == "running" || currentStatus == "waiting_approval" {
+			return nil, http.StatusConflict, "请等待会话空闲后再移动到其他项目"
+		}
+		if agentKind == "antigravity" || agentKind == "antigravity-ssh" {
+			if err := h.ensureNativeBindingForDelete(ctx, existing); err != nil {
+				return nil, http.StatusBadGateway, "无法建立原生会话连接：" + err.Error()
+			}
+		} else {
+			if err := h.ensureNativeBinding(ctx, existing); err != nil {
+				return nil, http.StatusBadGateway, "无法建立原生会话连接：" + err.Error()
+			}
+		}
+		connID, _ := existing["connection_id"].(string)
+		nativeID := stringValue(existing, "source_session_id")
+		if nativeID == "" {
+			nativeID = sessionID
+		}
+		ref := buildSessionRef(agentID, nativeID, connID)
+		moveReq := &sessiondv1.MoveSessionWorkspaceRequest{
+			Meta:      newCommandMeta("", ""),
+			Session:   ref,
+			Workspace: newWS,
+		}
+		receipt, moveErr := h.client.Session.MoveSessionWorkspace(ctx, moveReq)
+		if moveErr != nil {
+			code := status.Code(moveErr)
+			switch code {
+			case codes.Unimplemented:
+				return nil, http.StatusConflict, "当前运行的小内核尚未激活移动项目能力，请先通过系统托盘「小内核 → 更新小内核」完成更新后重试"
+			case codes.InvalidArgument, codes.FailedPrecondition:
+				return nil, http.StatusConflict, status.Convert(moveErr).Message()
+			default:
+				return nil, http.StatusBadGateway, "移动会话项目失败：" + moveErr.Error()
+			}
+		}
+		if receiptErr := confirmedReceipt(receipt); receiptErr != nil {
+			return nil, http.StatusConflict, receiptErr.Error()
+		}
+		canonicalWS := newWS
+		var nativePayload map[string]any
+		if parseNativeJSON(receipt.GetCompleted().GetNative(), &nativePayload) == nil {
+			if ws, ok := nativePayload["workspace"].(string); ok && strings.TrimSpace(ws) != "" {
+				canonicalWS = strings.TrimSpace(ws)
+			}
+		}
+		updates["workspace"] = canonicalWS
+		updates["control_state"] = "unbound"
+		updates["clear_worktree"] = true
+		projectID, projectName := h.matchCatalogProjectForWorkspace(ctx, connID, canonicalWS)
+		if projectID != "" {
+			updates["project_id"] = projectID
+			updates["project_name"] = projectName
+		} else {
+			updates["project_id"] = nil
+			updates["project_name"] = nil
+		}
+	} else {
+		updates["workspace"] = newWS
+	}
+	return updates, 0, ""
 }
 
 func (h *Handler) handleDeleteSession(w http.ResponseWriter, r *http.Request, sessionID string) {

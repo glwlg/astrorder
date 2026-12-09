@@ -379,3 +379,71 @@ func (s *Store) DeleteSessionSchedule(ctx context.Context, id string) (bool, err
 	}
 	return affected > 0, nil
 }
+
+// MigrateSessionSchedules atomically moves schedules from (fromAgentID, fromSessionID)
+// to (toAgentID, toSessionID), skipping any source schedule whose normalized name already
+// exists on the destination session.
+func (s *Store) MigrateSessionSchedules(ctx context.Context, fromAgentID, fromSessionID, toAgentID, toSessionID string) ([]SessionSchedule, error) {
+	fromAgentID = strings.TrimSpace(fromAgentID)
+	fromSessionID = strings.TrimSpace(fromSessionID)
+	toAgentID = strings.TrimSpace(toAgentID)
+	toSessionID = strings.TrimSpace(toSessionID)
+	if s == nil || fromAgentID == "" || fromSessionID == "" || toAgentID == "" || toSessionID == "" ||
+		(fromAgentID == toAgentID && fromSessionID == toSessionID) {
+		return []SessionSchedule{}, nil
+	}
+
+	migrated := make([]SessionSchedule, 0)
+	err := s.WithTx(ctx, func(tx *sql.Tx) error {
+		srcRows, err := queryRows(ctx, tx, `SELECT * FROM session_schedules WHERE agent_id=? AND session_id=? ORDER BY created_at ASC, id ASC`, fromAgentID, fromSessionID)
+		if err != nil {
+			return err
+		}
+		if len(srcRows) == 0 {
+			return nil
+		}
+		dstRows, err := queryRows(ctx, tx, `SELECT name FROM session_schedules WHERE agent_id=? AND session_id=?`, toAgentID, toSessionID)
+		if err != nil {
+			return err
+		}
+		destNames := make(map[string]bool, len(dstRows))
+		for _, row := range dstRows {
+			if name, ok := row["name"].(string); ok {
+				destNames[strings.ToLower(strings.TrimSpace(name))] = true
+			}
+		}
+
+		now := nowDatabaseTime()
+		for _, row := range srcRows {
+			sched, decErr := decodeSessionScheduleRow(row)
+			if decErr != nil {
+				return decErr
+			}
+			normName := strings.ToLower(strings.TrimSpace(sched.Name))
+			if destNames[normName] {
+				continue
+			}
+			if _, execErr := tx.ExecContext(ctx, `UPDATE session_schedules SET agent_id=?, session_id=?, updated_at=? WHERE id=?`, toAgentID, toSessionID, now, sched.ID); execErr != nil {
+				return execErr
+			}
+			destNames[normName] = true
+
+			updatedRows, qErr := queryRows(ctx, tx, `SELECT * FROM session_schedules WHERE id=?`, sched.ID)
+			if qErr != nil {
+				return qErr
+			}
+			if len(updatedRows) > 0 {
+				updatedSched, uErr := decodeSessionScheduleRow(updatedRows[0])
+				if uErr != nil {
+					return uErr
+				}
+				migrated = append(migrated, updatedSched)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return migrated, nil
+}

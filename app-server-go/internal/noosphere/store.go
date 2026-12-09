@@ -16,6 +16,7 @@ import (
 
 	"astrorder.dev/app-server/internal/officepersona"
 	"astrorder.dev/app-server/internal/store"
+	"astrorder.dev/app-server/internal/targetfs"
 )
 
 var (
@@ -32,6 +33,8 @@ type Repository struct {
 	now        func() time.Time
 	msgReader  SessionMessageReader
 	httpClient *http.Client
+	resolver   *targetfs.Resolver
+	dataDir    string
 	mu         sync.Mutex
 }
 
@@ -61,6 +64,21 @@ func (r *Repository) getHTTPClient() *http.Client {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.httpClient
+}
+
+// SetWorkspaceRuntime configures the filesystem resolver and local Astrorder data directory
+// used to automatically provision and rebuild per-Realm managed workspaces and AGENTS.md files.
+func (r *Repository) SetWorkspaceRuntime(resolver *targetfs.Resolver, dataDir string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.resolver = resolver
+	r.dataDir = strings.TrimSpace(dataDir)
+}
+
+func (r *Repository) workspaceRuntime() (*targetfs.Resolver, string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.resolver, r.dataDir
 }
 
 func (r *Repository) nowRFC3339() string {
@@ -460,6 +478,12 @@ func (r *Repository) UpsertRealm(ctx context.Context, in Realm) (Realm, error) {
 		}
 		if in.SortOrder == 0 {
 			in.SortOrder = existing.SortOrder
+		}
+		if strings.TrimSpace(in.ManagedWorkspace) == "" {
+			in.ManagedWorkspace = existing.ManagedWorkspace
+		}
+		if strings.TrimSpace(in.ManagedConnectionID) == "" {
+			in.ManagedConnectionID = existing.ManagedConnectionID
 		}
 		in.CreatedAt = existing.CreatedAt
 		in.UpdatedAt = now
@@ -963,6 +987,56 @@ func (r *Repository) AddMemory(ctx context.Context, in Memory) (Memory, error) {
 	return r.addMemoryLocked(ctx, in)
 }
 
+func normalizeScheduledDate(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	for _, layout := range []string{
+		"2006-01-02",
+		time.RFC3339Nano,
+		time.RFC3339,
+		"2006-01-02 15:04:05",
+		"2006-01-02 15:04",
+		"2006/01/02",
+	} {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t.Format("2006-01-02")
+		}
+	}
+	if len(s) >= 10 {
+		cand := strings.ReplaceAll(s[:10], "/", "-")
+		if t, err := time.Parse("2006-01-02", cand); err == nil {
+			return t.Format("2006-01-02")
+		}
+	}
+	return ""
+}
+
+// realmDomainKind classifies a Realm into canonical domain personas: "work", "invest", "life", or "custom".
+func realmDomainKind(realm *Realm, realmID string) string {
+	id := strings.ToLower(strings.TrimSpace(realmID))
+	slug := ""
+	if realm != nil {
+		if id == "" {
+			id = strings.ToLower(strings.TrimSpace(realm.ID))
+		}
+		slug = strings.ToLower(strings.TrimSpace(realm.Slug))
+	}
+	switch {
+	case id == "realm_work" || slug == "work":
+		return "work"
+	case id == "realm_invest" || slug == "invest":
+		return "invest"
+	case id == "realm_life" || slug == "life":
+		return "life"
+	case id == "":
+		return "work"
+	default:
+		return "custom"
+	}
+}
+
 func (r *Repository) addMemoryLocked(ctx context.Context, in Memory) (Memory, error) {
 	in.Title = strings.TrimSpace(in.Title)
 	in.Content = strings.TrimSpace(in.Content)
@@ -983,8 +1057,18 @@ func (r *Repository) addMemoryLocked(ctx context.Context, in Memory) (Memory, er
 	now := r.nowRFC3339()
 	in.Kind = normalizeMemoryKind(in.Kind)
 	in.Impact = normalizeImpact(in.Impact)
-	if strings.TrimSpace(in.OccurredAt) == "" {
+	rawOccurred := strings.TrimSpace(in.OccurredAt)
+	if rawOccurred == "" {
 		in.OccurredAt = now
+	} else {
+		in.OccurredAt = rawOccurred
+	}
+	in.ScheduledDate = normalizeScheduledDate(in.ScheduledDate)
+	in.TimeRange = strings.TrimSpace(in.TimeRange)
+	if in.Kind == "event" && in.ScheduledDate == "" && rawOccurred != "" {
+		if norm := normalizeScheduledDate(rawOccurred); norm != "" {
+			in.ScheduledDate = norm
+		}
 	}
 	in.EntityIDs = cleanStrings(in.EntityIDs)
 	in.Tags = cleanStrings(in.Tags)
@@ -1030,6 +1114,18 @@ func (r *Repository) addMemoryLocked(ctx context.Context, in Memory) (Memory, er
 		}
 		if in.SupersededReason == "" {
 			in.SupersededReason = existing.SupersededReason
+		}
+		if in.SourceRef == "" {
+			in.SourceRef = existing.SourceRef
+		}
+		if in.Provenance == (Provenance{}) {
+			in.Provenance = existing.Provenance
+		}
+		if in.ScheduledDate == "" {
+			in.ScheduledDate = existing.ScheduledDate
+		}
+		if in.TimeRange == "" {
+			in.TimeRange = existing.TimeRange
 		}
 		list[idx] = in
 	} else {
@@ -1077,6 +1173,183 @@ func (r *Repository) addMemoryLocked(ctx context.Context, in Memory) (Memory, er
 		return Memory{}, err
 	}
 	return in, nil
+}
+
+// UpdateMemory cleanly updates an existing Chronicle memory by ID, preserving CreatedAt,
+// Provenance, and SourceRef while applying edits to title, content, kind, impact, pinned,
+// tags, entity_ids, scheduled_date, time_range, time_blocking, and realm_id.
+func (r *Repository) UpdateMemory(ctx context.Context, in Memory) (Memory, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	id := strings.TrimSpace(in.ID)
+	if id == "" {
+		return r.addMemoryLocked(ctx, in)
+	}
+	list, _, err := loadJSONPref[[]Memory](ctx, r.store, PrefMemories)
+	if err != nil {
+		return Memory{}, err
+	}
+	idx := -1
+	for i := range list {
+		if list[i].ID == id {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return Memory{}, ErrNotFound
+	}
+	existing := list[idx]
+	now := r.nowRFC3339()
+
+	if t := strings.TrimSpace(in.Title); t != "" {
+		existing.Title = t
+	}
+	if c := strings.TrimSpace(in.Content); c != "" {
+		existing.Content = c
+	}
+	if k := strings.TrimSpace(in.Kind); k != "" {
+		existing.Kind = normalizeMemoryKind(k)
+	}
+	if imp := strings.TrimSpace(in.Impact); imp != "" {
+		existing.Impact = normalizeImpact(imp)
+	}
+	if st := strings.TrimSpace(in.Status); st != "" {
+		existing.Status = normalizeMemoryStatus(st)
+	}
+	if rm := strings.TrimSpace(in.RealmID); rm != "" {
+		existing.RealmID = rm
+	}
+	if occ := strings.TrimSpace(in.OccurredAt); occ != "" {
+		existing.OccurredAt = occ
+	}
+	if in.Tags != nil {
+		existing.Tags = cleanStrings(in.Tags)
+	}
+	if in.EntityIDs != nil {
+		existing.EntityIDs = cleanStrings(in.EntityIDs)
+	}
+	existing.Pinned = in.Pinned
+	existing.TimeBlocking = in.TimeBlocking
+	existing.ScheduledDate = normalizeScheduledDate(in.ScheduledDate)
+	existing.TimeRange = strings.TrimSpace(in.TimeRange)
+	if existing.Kind == "event" && existing.ScheduledDate == "" && strings.TrimSpace(in.OccurredAt) != "" {
+		if norm := normalizeScheduledDate(in.OccurredAt); norm != "" {
+			existing.ScheduledDate = norm
+		}
+	}
+	existing.UpdatedAt = now
+	list[idx] = existing
+	if err := saveJSONPref(ctx, r.store, PrefMemories, list); err != nil {
+		return Memory{}, err
+	}
+	return existing, nil
+}
+
+// PatchMemory updates only the fields present in a PUT/PATCH JSON payload while preserving
+// CreatedAt and all omitted fields (and still allowing explicit false / empty-string clears).
+func (r *Repository) PatchMemory(ctx context.Context, id string, patch map[string]any) (Memory, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return Memory{}, fmt.Errorf("%w: id is required", ErrInvalidInput)
+	}
+	list, _, err := loadJSONPref[[]Memory](ctx, r.store, PrefMemories)
+	if err != nil {
+		return Memory{}, err
+	}
+	idx := -1
+	for i := range list {
+		if list[i].ID == id {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return Memory{}, ErrNotFound
+	}
+	existing := list[idx]
+	if raw, ok := patch["title"]; ok {
+		if s, ok := raw.(string); ok {
+			existing.Title = strings.TrimSpace(s)
+		}
+	}
+	if raw, ok := patch["content"]; ok {
+		if s, ok := raw.(string); ok {
+			existing.Content = strings.TrimSpace(s)
+		}
+	}
+	if existing.Title == "" && existing.Content == "" {
+		return Memory{}, fmt.Errorf("%w: title or content is required", ErrInvalidInput)
+	}
+	if raw, ok := patch["kind"]; ok {
+		if s, ok := raw.(string); ok && strings.TrimSpace(s) != "" {
+			existing.Kind = normalizeMemoryKind(s)
+		}
+	}
+	if raw, ok := patch["impact"]; ok {
+		if s, ok := raw.(string); ok && strings.TrimSpace(s) != "" {
+			existing.Impact = normalizeImpact(s)
+		}
+	}
+	if raw, ok := patch["status"]; ok {
+		if s, ok := raw.(string); ok && strings.TrimSpace(s) != "" {
+			existing.Status = normalizeMemoryStatus(s)
+		}
+	}
+	if raw, ok := patch["realm_id"]; ok {
+		if s, ok := raw.(string); ok && strings.TrimSpace(s) != "" {
+			existing.RealmID = strings.TrimSpace(s)
+		}
+	}
+	if raw, ok := patch["occurred_at"]; ok {
+		if s, ok := raw.(string); ok && strings.TrimSpace(s) != "" {
+			existing.OccurredAt = strings.TrimSpace(s)
+		}
+	}
+	if raw, ok := patch["pinned"]; ok {
+		if b, ok := raw.(bool); ok {
+			existing.Pinned = b
+		}
+	}
+	if raw, ok := patch["time_blocking"]; ok {
+		if b, ok := raw.(bool); ok {
+			existing.TimeBlocking = b
+		}
+	}
+	if raw, ok := patch["scheduled_date"]; ok {
+		if s, ok := raw.(string); ok {
+			existing.ScheduledDate = normalizeScheduledDate(s)
+		} else if raw == nil {
+			existing.ScheduledDate = ""
+		}
+	} else if existing.Kind == "event" && existing.ScheduledDate == "" {
+		if rawOcc, hasOcc := patch["occurred_at"]; hasOcc {
+			if s, ok := rawOcc.(string); ok && strings.TrimSpace(s) != "" {
+				existing.ScheduledDate = normalizeScheduledDate(s)
+			}
+		}
+	}
+	if raw, ok := patch["time_range"]; ok {
+		if s, ok := raw.(string); ok {
+			existing.TimeRange = strings.TrimSpace(s)
+		} else if raw == nil {
+			existing.TimeRange = ""
+		}
+	}
+	if _, ok := patch["tags"]; ok {
+		existing.Tags = stringsFromMap(patch, "tags")
+	}
+	if _, ok := patch["entity_ids"]; ok {
+		existing.EntityIDs = stringsFromMap(patch, "entity_ids")
+	}
+	existing.UpdatedAt = r.nowRFC3339()
+	list[idx] = existing
+	if err := saveJSONPref(ctx, r.store, PrefMemories, list); err != nil {
+		return Memory{}, err
+	}
+	return existing, nil
 }
 
 func normalizeMemoryStatus(s string) string {
@@ -1433,6 +1706,125 @@ func (r *Repository) ResolveProposal(ctx context.Context, id, action string, ove
 				return Proposal{}, nil, cErr
 			}
 			committed = saved
+		case "project_binding":
+			if err := r.ensureBootstrappedLocked(ctx); err != nil {
+				return Proposal{}, nil, err
+			}
+			projectKey := stringFromMap(mergedPayload, "project_key", "")
+			projectID := stringFromMap(mergedPayload, "project_id", "")
+			projectName := stringFromMap(mergedPayload, "project_name", "")
+			workspace := stringFromMap(mergedPayload, "workspace", "")
+			tag := stringFromMap(mergedPayload, "tag", "")
+
+			realms, _, rErr := loadJSONPref[[]Realm](ctx, r.store, PrefRealms)
+			if rErr != nil {
+				return Proposal{}, nil, rErr
+			}
+			realmIdx := -1
+			for i := range realms {
+				if realms[i].ID == prop.RealmID {
+					realmIdx = i
+					break
+				}
+			}
+			if tag == "" && realmIdx >= 0 {
+				tag = DefaultRealmProjectTag(realms[realmIdx])
+			}
+			tag = store.NormalizeProjectTag(tag)
+			if tag == "" {
+				return Proposal{}, nil, fmt.Errorf("%w: project_binding requires a tag", ErrInvalidInput)
+			}
+
+			projects, pErr := r.store.ListProjects(ctx)
+			if pErr != nil {
+				return Proposal{}, nil, pErr
+			}
+			wantNormWS := normalizeCleanPath(workspace)
+			bestScore := 0
+			var matchedRow map[string]any
+			for _, p := range projects {
+				pIDAttr := stringFromMap(p, "id", stringFromMap(p, "key", ""))
+				pProjID := stringFromMap(p, "project_id", "")
+				pName := stringFromMap(p, "project_name", stringFromMap(p, "name", ""))
+				pWS := stringFromMap(p, "workspace", "")
+				pNormWS := normalizeCleanPath(pWS)
+
+				score := 0
+				if projectKey != "" && (pIDAttr == projectKey || pProjID == projectKey) {
+					score += 120
+				}
+				if projectID != "" && (pProjID == projectID || pIDAttr == projectID) {
+					score += 110
+				}
+				if wantNormWS != "" && pNormWS != "" && pNormWS == wantNormWS {
+					score += 100
+				}
+				if projectName != "" && pName != "" && strings.EqualFold(pName, projectName) {
+					score += 80
+				}
+				if score > bestScore {
+					bestScore = score
+					matchedRow = p
+				}
+			}
+
+			var rowID, rowPID, rowSourceID, rowConnID, rowWS, resolvedName string
+			if matchedRow != nil {
+				rowID = stringFromMap(matchedRow, "id", stringFromMap(matchedRow, "key", ""))
+				rowPID = stringFromMap(matchedRow, "project_id", projectID)
+				rowSourceID = stringFromMap(matchedRow, "source_id", "")
+				rowConnID = stringFromMap(matchedRow, "connection_id", "")
+				rowWS = stringFromMap(matchedRow, "workspace", workspace)
+				resolvedName = stringFromMap(matchedRow, "project_name", stringFromMap(matchedRow, "name", projectName))
+			} else {
+				rowID = projectKey
+				if rowID == "" {
+					rowID = projectID
+				}
+				rowPID = projectID
+				rowWS = workspace
+				resolvedName = projectName
+			}
+			if rowID == "" && rowWS == "" {
+				return Proposal{}, nil, fmt.Errorf("%w: matching project not found for project_binding", ErrNotFound)
+			}
+			if resolvedName == "" {
+				resolvedName = rowID
+			}
+
+			tagsMap, officeReg, _ := r.store.ReadAllProjectTags(ctx)
+			existingTags, _ := store.ResolveProjectTags(tagsMap, officeReg, rowID, rowPID, rowSourceID, rowConnID, rowWS)
+			mergedTags := store.NormalizeProjectTags(append(existingTags, tag))
+			finalTags, _, _, setErr := r.store.SetProjectTags(ctx, rowID, rowPID, rowSourceID, rowConnID, rowWS, mergedTags)
+			if setErr != nil {
+				return Proposal{}, nil, setErr
+			}
+
+			if realmIdx >= 0 {
+				hasTag := false
+				for _, rt := range realms[realmIdx].ProjectTags {
+					if strings.EqualFold(strings.TrimSpace(rt), tag) {
+						hasTag = true
+						break
+					}
+				}
+				if !hasTag {
+					realms[realmIdx].ProjectTags = cleanStrings(append(realms[realmIdx].ProjectTags, tag))
+					realms[realmIdx].UpdatedAt = now
+					if err := saveJSONPref(ctx, r.store, PrefRealms, realms); err != nil {
+						return Proposal{}, nil, err
+					}
+				}
+			}
+
+			committed = map[string]any{
+				"realm_id":     prop.RealmID,
+				"project_key":  rowID,
+				"project_name": resolvedName,
+				"workspace":    rowWS,
+				"applied_tag":  tag,
+				"tags":         finalTags,
+			}
 		default: // memory
 			mem := Memory{
 				RealmID:    prop.RealmID,

@@ -143,10 +143,57 @@ func buildMindCommand() *commandDefinition {
 			return "mind.realms.upsert", payload, nil
 		},
 	}
+	realmsProjects := &commandDefinition{
+		name: "projects",
+		help: "List Astrorder projects matched and unmatched for a Noosphere Realm (excluding managed realm folders)",
+		options: []optionDefinition{
+			{name: "realm", flags: []string{"--realm", "-r"}, metavar: "REALM", kind: kindString, help: "Target realm ID, slug (work|invest|life), or name (default work)"},
+		},
+		capability: func(values map[string]any, _ Config) (string, map[string]any, error) {
+			payload := map[string]any{}
+			if v, ok := values["realm"].(string); ok && strings.TrimSpace(v) != "" {
+				payload["realm"] = strings.TrimSpace(v)
+			}
+			return "mind.realms.projects", payload, nil
+		},
+	}
+	realmsMigrateSession := &commandDefinition{
+		name: "migrate-session",
+		help: "Natively migrate an existing session into a Noosphere Realm's managed workspace, preserving schedules and optionally rewriting legacy workspace paths",
+		options: []optionDefinition{
+			{name: "realm", flags: []string{"--realm", "-r"}, metavar: "REALM", kind: kindString, required: true, help: "Target realm ID, slug, or name"},
+			{name: "agent_id", flags: []string{"--agent-id"}, metavar: "AGENT_ID", kind: kindString, required: true, help: "Agent ID owning the session"},
+			{name: "session_id", flags: []string{"--session-id"}, metavar: "SESSION_ID", kind: kindString, required: true, help: "Session ID to migrate"},
+			{name: "replace_old_workspace", flags: []string{"--replace-old-workspace"}, metavar: "OLD_WS", kind: kindString, help: "Optional legacy workspace path to replace inside bound schedule prompts"},
+			{name: "unbind_legacy_project", flags: []string{"--unbind-legacy-project"}, kind: kindBool, help: "Clear bound_project_key, set bound_project_name='识海', and point bound_workspace to work realm managed workspace"},
+			{name: "set_active", flags: []string{"--set-active"}, kind: kindBool, help: "Bind this session as the active sticky session for the Realm in concierge:settings"},
+			{name: "ensure_nightly", flags: []string{"--ensure-nightly"}, kind: kindBool, help: "Ensure the Realm's default nightly consolidation schedule exists on this session"},
+		},
+		capability: func(values map[string]any, _ Config) (string, map[string]any, error) {
+			payload := map[string]any{
+				"realm":      strings.TrimSpace(values["realm"].(string)),
+				"agent_id":   strings.TrimSpace(values["agent_id"].(string)),
+				"session_id": strings.TrimSpace(values["session_id"].(string)),
+			}
+			if v, ok := values["replace_old_workspace"].(string); ok && strings.TrimSpace(v) != "" {
+				payload["replace_old_workspace"] = strings.TrimSpace(v)
+			}
+			if b, ok := values["unbind_legacy_project"].(bool); ok && b {
+				payload["unbind_legacy_project"] = true
+			}
+			if b, ok := values["set_active"].(bool); ok && b {
+				payload["set_active"] = true
+			}
+			if b, ok := values["ensure_nightly"].(bool); ok && b {
+				payload["ensure_nightly"] = true
+			}
+			return "mind.realms.migrate_session", payload, nil
+		},
+	}
 	mindRealms := &commandDefinition{
 		name:     "realms",
-		help:     "Manage Noosphere life realms (list, upsert)",
-		children: []*commandDefinition{realmsList, realmsUpsert},
+		help:     "Manage Noosphere life realms (list, upsert, projects, migrate-session)",
+		children: []*commandDefinition{realmsList, realmsUpsert, realmsProjects, realmsMigrateSession},
 		capability: func(map[string]any, Config) (string, map[string]any, error) {
 			return "mind.realms.list", map[string]any{}, nil
 		},
@@ -176,7 +223,7 @@ func buildMindCommand() *commandDefinition {
 		options: []optionDefinition{
 			{name: "realm", flags: []string{"--realm", "-r"}, metavar: "REALM", kind: kindString, help: "Realm slug/ID"},
 			{name: "id", flags: []string{"--id"}, metavar: "ID", kind: kindString, help: "Entity ID"},
-			{name: "ref", flags: []string{"--ref"}, metavar: "REF", kind: kindString, help: "Symbolic source_ref (e.g. sys:kexin)"},
+			{name: "ref", flags: []string{"--ref"}, metavar: "REF", kind: kindString, help: "Symbolic source_ref (e.g. sys:core-api)"},
 			{name: "name", flags: []string{"--name", "-n"}, metavar: "NAME", kind: kindString, help: "Entity name or alias"},
 		},
 		capability: func(values map[string]any, _ Config) (string, map[string]any, error) {
@@ -197,7 +244,7 @@ func buildMindCommand() *commandDefinition {
 		help: "Create or idempotently update an entity in the Noosphere constellation (attributes shallow-merge by default)",
 		options: []optionDefinition{
 			{name: "id", flags: []string{"--id"}, metavar: "ID", kind: kindString, help: "Optional existing entity ID"},
-			{name: "ref", flags: []string{"--ref"}, metavar: "REF", kind: kindString, help: "Optional stable ref key for idempotent sync (e.g. person:glw)"},
+			{name: "ref", flags: []string{"--ref"}, metavar: "REF", kind: kindString, help: "Optional stable ref key for idempotent sync (e.g. person:owner)"},
 			{name: "realm", flags: []string{"--realm", "-r"}, metavar: "REALM", kind: kindString, help: "Realm slug/ID (default work)"},
 			{name: "kind", flags: []string{"--kind", "-k"}, metavar: "KIND", kind: kindString, help: "Entity kind: person|org|project|system|asset|goal|concept|place|habit"},
 			{name: "name", flags: []string{"--name"}, metavar: "NAME", kind: kindString, required: true, help: "Entity name"},
@@ -211,7 +258,7 @@ func buildMindCommand() *commandDefinition {
 			{name: "linked_paths", flags: []string{"--linked-paths", "--path"}, metavar: "PATH", kind: kindString, repeatable: true, help: "Linked doc/workspace path(s) (repeatable or comma-separated)"},
 			{name: "attr", flags: []string{"--attr"}, metavar: "K=V", kind: kindString, repeatable: true, help: "Shallow-merged attribute key=value (repeatable; use key=null to delete)"},
 			{name: "attr_json", flags: []string{"--attr-json"}, metavar: "JSON", kind: kindJSON, help: "Optional JSON object of attributes to shallow-merge"},
-			{name: "tone_profile", flags: []string{"--tone"}, metavar: "ROLE", kind: kindString, help: "Communication tone: familiar|team|leadership|vendor|peer"},
+			{name: "tone_profile", flags: []string{"--tone"}, metavar: "ROLE", kind: kindString, help: "Communication tone: family|friend|advisor|familiar|team|leadership|vendor|peer"},
 		},
 		capability: func(values map[string]any, _ Config) (string, map[string]any, error) {
 			payload := map[string]any{"name": strings.TrimSpace(values["name"].(string))}
@@ -342,7 +389,10 @@ func buildMindCommand() *commandDefinition {
 		{name: "title", flags: []string{"--title"}, metavar: "TITLE", kind: kindString, help: "Short memory headline"},
 		{name: "content", flags: []string{"--content", "--text"}, metavar: "TEXT", kind: kindString, required: true, help: "Memory body content"},
 		{name: "impact", flags: []string{"--impact"}, metavar: "LEVEL", kind: kindString, help: "high | medium | low"},
-		{name: "occurred_at", flags: []string{"--date", "--occurred-at"}, metavar: "DATE", kind: kindString, help: "YYYY-MM-DD or RFC3339"},
+		{name: "occurred_at", flags: []string{"--occurred-at"}, metavar: "TIME", kind: kindString, help: "Event occurrence timestamp (YYYY-MM-DD or RFC3339)"},
+		{name: "scheduled_date", flags: []string{"--scheduled-date", "--date"}, metavar: "YYYY-MM-DD", kind: kindString, help: "Explicit scheduled date (YYYY-MM-DD) for calendar/conflict tracking"},
+		{name: "time_range", flags: []string{"--time-range"}, metavar: "RANGE", kind: kindString, help: "Optional time window (e.g. '09:30-11:30' or '全天')"},
+		{name: "time_blocking", flags: []string{"--time-blocking"}, kind: kindBool, help: "Mark as a time-blocking commitment visible to cross-realm schedule conflict radar"},
 		{name: "tags", flags: []string{"--tags"}, metavar: "CSV", kind: kindString, help: "Comma-separated tags"},
 		{name: "source_ref", flags: []string{"--ref", "--source-ref"}, metavar: "REF", kind: kindString, help: "Stable source_ref for idempotent updates"},
 		{name: "entity_refs", flags: []string{"--entities", "--entity-refs"}, metavar: "CSV", kind: kindString, repeatable: true, help: "Linked entity IDs, refs, or names (repeatable or comma-separated)"},
@@ -353,10 +403,13 @@ func buildMindCommand() *commandDefinition {
 	}
 	memoriesAddCap := func(values map[string]any, _ Config) (string, map[string]any, error) {
 		payload := map[string]any{"content": strings.TrimSpace(values["content"].(string))}
-		for _, k := range []string{"realm", "kind", "title", "impact", "occurred_at", "source_ref", "supersedes_id", "superseded_reason", "status"} {
+		for _, k := range []string{"realm", "kind", "title", "impact", "occurred_at", "scheduled_date", "time_range", "source_ref", "supersedes_id", "superseded_reason", "status"} {
 			if v, ok := values[k].(string); ok && strings.TrimSpace(v) != "" {
 				payload[k] = strings.TrimSpace(v)
 			}
+		}
+		if tb, ok := values["time_blocking"].(bool); ok && tb {
+			payload["time_blocking"] = true
 		}
 		if v, ok := values["tags"].(string); ok && strings.TrimSpace(v) != "" {
 			payload["tags"] = splitCSV(v)
@@ -371,20 +424,30 @@ func buildMindCommand() *commandDefinition {
 	}
 	memoriesAdd := &commandDefinition{
 		name:       "add",
-		help:       "Record or idempotently update a memory, decision, insight, or correction into the Chronicle",
+		help:       "Record or idempotently update a memory, decision, schedule event, insight, or correction into the Chronicle",
 		options:    memoriesAddOptions,
 		capability: memoriesAddCap,
 	}
+	memoriesDelete := &commandDefinition{
+		name: "delete",
+		help: "Delete a Chronicle memory by ID",
+		options: []optionDefinition{
+			{name: "id", flags: []string{"--id"}, metavar: "MEM_ID", kind: kindString, required: true, help: "Memory ID to delete"},
+		},
+		capability: func(values map[string]any, _ Config) (string, map[string]any, error) {
+			return "mind.memories.delete", map[string]any{"id": strings.TrimSpace(values["id"].(string))}, nil
+		},
+	}
 	mindCapture := &commandDefinition{
 		name:       "capture",
-		help:       "Alias for `mind memories add`: record a decision, milestone, or fact correction (supports --ref, --entities, --supersedes)",
+		help:       "Alias for `mind memories add`: record a decision, event, milestone, or fact correction (supports --date, --time-range, --time-blocking, --ref, --entities, --supersedes)",
 		options:    memoriesAddOptions,
 		capability: memoriesAddCap,
 	}
 	mindMemories := &commandDefinition{
 		name:     "memories",
-		help:     "Read and record Chronicle memories (list, add)",
-		children: []*commandDefinition{memoriesList, memoriesAdd},
+		help:     "Read, record, and delete Chronicle memories (list, add, delete)",
+		children: []*commandDefinition{memoriesList, memoriesAdd, memoriesDelete},
 		capability: func(map[string]any, Config) (string, map[string]any, error) {
 			return "mind.memories.list", map[string]any{}, nil
 		},
@@ -442,13 +505,50 @@ func buildMindCommand() *commandDefinition {
 			return "mind.principles.upsert", payload, nil
 		},
 	}
+	principlesDelete := &commandDefinition{
+		name: "delete",
+		help: "Delete a Mind Codex principle by ID",
+		options: []optionDefinition{
+			{name: "id", flags: []string{"--id"}, metavar: "PRIN_ID", kind: kindString, required: true, help: "Principle ID to delete"},
+		},
+		capability: func(values map[string]any, _ Config) (string, map[string]any, error) {
+			return "mind.principles.delete", map[string]any{"id": strings.TrimSpace(values["id"].(string))}, nil
+		},
+	}
 	mindPrinciples := &commandDefinition{
 		name:     "principles",
-		help:     "Manage Mind Codex principles (list, upsert)",
-		children: []*commandDefinition{principlesList, principlesUpsert},
+		help:     "Manage Mind Codex principles (list, upsert, delete)",
+		children: []*commandDefinition{principlesList, principlesUpsert, principlesDelete},
 		capability: func(map[string]any, Config) (string, map[string]any, error) {
 			return "mind.principles.list", map[string]any{}, nil
 		},
+	}
+
+	scheduleOptions := []optionDefinition{
+		{name: "realm", flags: []string{"--realm", "-r"}, metavar: "REALM", kind: kindString, help: "Current realm slug/ID to exclude from peer schedule conflict scan"},
+		{name: "days", flags: []string{"--days"}, metavar: "DAYS", kind: kindInteger, help: "Forward lookahead window in days (default 14, max 90)"},
+	}
+	scheduleCap := func(values map[string]any, _ Config) (string, map[string]any, error) {
+		payload := map[string]any{}
+		if v, ok := values["realm"].(string); ok && strings.TrimSpace(v) != "" {
+			payload["realm"] = strings.TrimSpace(v)
+		}
+		if n, ok := values["days"].(int); ok && n > 0 {
+			payload["days"] = n
+		}
+		return "mind.schedule", payload, nil
+	}
+	mindSchedule := &commandDefinition{
+		name:       "schedule",
+		help:       "Check privacy-safe, title-and-date-only cross-realm schedule conflicts across peer Realms, todos, and meeting action items",
+		options:    scheduleOptions,
+		capability: scheduleCap,
+	}
+	mindConflicts := &commandDefinition{
+		name:       "conflicts",
+		help:       "Alias for `mind schedule`: check privacy-safe cross-realm schedule conflicts",
+		options:    scheduleOptions,
+		capability: scheduleCap,
 	}
 
 	proposalsList := &commandDefinition{
@@ -466,6 +566,45 @@ func buildMindCommand() *commandDefinition {
 				}
 			}
 			return "mind.proposals.list", payload, nil
+		},
+	}
+	proposalsCreate := &commandDefinition{
+		name: "create",
+		help: "Stage a clean deduplicated Soul Proposal (memory, relation, principle, entity, or project_binding) for user confirmation",
+		options: []optionDefinition{
+			{name: "realm", flags: []string{"--realm", "-r"}, metavar: "REALM", kind: kindString, help: "Target realm ID, slug, or name (default work)"},
+			{name: "kind", flags: []string{"--kind", "-k"}, metavar: "KIND", kind: kindString, required: true, help: "memory | relation | principle | entity | project_binding"},
+			{name: "title", flags: []string{"--title"}, metavar: "TITLE", kind: kindString, required: true, help: "Concise proposal title"},
+			{name: "summary", flags: []string{"--summary"}, metavar: "TEXT", kind: kindString, help: "Clean natural-language summary or rationale"},
+			{name: "confidence", flags: []string{"--confidence"}, metavar: "FLOAT", kind: kindString, help: "Optional confidence 0.1..1.0 (default 0.82)"},
+			{name: "dedupe_key", flags: []string{"--dedupe-key"}, metavar: "KEY", kind: kindString, help: "Optional deduplication key"},
+			{name: "memory_kind", flags: []string{"--memory-kind"}, metavar: "KIND", kind: kindString, help: "Memory kind when --kind memory (decision|event|insight|commitment|preference|milestone|note)"},
+			{name: "impact", flags: []string{"--impact"}, metavar: "LEVEL", kind: kindString, help: "Memory impact (high|medium|low)"},
+			{name: "project_key", flags: []string{"--project-key"}, metavar: "KEY", kind: kindString, help: "Project key/ID when --kind project_binding"},
+			{name: "project_name", flags: []string{"--project-name"}, metavar: "NAME", kind: kindString, help: "Project display name when --kind project_binding"},
+			{name: "workspace", flags: []string{"--workspace"}, metavar: "PATH", kind: kindString, help: "Project workspace path when --kind project_binding"},
+			{name: "tag", flags: []string{"--tag"}, metavar: "TAG", kind: kindString, help: "Project tag to apply when --kind project_binding"},
+			{name: "from_id", flags: []string{"--from-id"}, metavar: "ENTITY_ID", kind: kindString, help: "Source entity ID when --kind relation"},
+			{name: "to_id", flags: []string{"--to-id"}, metavar: "ENTITY_ID", kind: kindString, help: "Target entity ID when --kind relation"},
+			{name: "rel", flags: []string{"--rel"}, metavar: "REL", kind: kindString, help: "Relation predicate when --kind relation"},
+			{name: "label", flags: []string{"--label"}, metavar: "LABEL", kind: kindString, help: "Relation label when --kind relation"},
+		},
+		capability: func(values map[string]any, _ Config) (string, map[string]any, error) {
+			payload := map[string]any{
+				"kind":  strings.TrimSpace(values["kind"].(string)),
+				"title": strings.TrimSpace(values["title"].(string)),
+			}
+			for _, k := range []string{"realm", "summary", "dedupe_key", "memory_kind", "impact", "project_key", "project_name", "workspace", "tag", "from_id", "to_id", "rel", "label"} {
+				if v, ok := values[k].(string); ok && strings.TrimSpace(v) != "" {
+					payload[k] = strings.TrimSpace(v)
+				}
+			}
+			if rawConf, ok := values["confidence"].(string); ok && strings.TrimSpace(rawConf) != "" {
+				if f, err := strconv.ParseFloat(strings.TrimSpace(rawConf), 64); err == nil {
+					payload["confidence"] = f
+				}
+			}
+			return "mind.proposals.create", payload, nil
 		},
 	}
 	proposalsResolve := &commandDefinition{
@@ -508,8 +647,8 @@ func buildMindCommand() *commandDefinition {
 	}
 	mindProposals := &commandDefinition{
 		name:     "proposals",
-		help:     "Review distilled Soul Proposals (list, resolve)",
-		children: []*commandDefinition{proposalsList, proposalsResolve},
+		help:     "Review and stage distilled Soul Proposals (list, create, resolve)",
+		children: []*commandDefinition{proposalsList, proposalsCreate, proposalsResolve},
 		capability: func(map[string]any, Config) (string, map[string]any, error) {
 			return "mind.proposals.list", map[string]any{}, nil
 		},
@@ -790,10 +929,30 @@ func buildMindCommand() *commandDefinition {
 		},
 	}
 
+	mindDecisionsCalibrate := &commandDefinition{
+		name: "calibrate",
+		help: "Calibrate a formal decision outcome (accurate | partial | regret) and evolve linked principle confidence",
+		options: []optionDefinition{
+			{name: "id", flags: []string{"--id", "--decision-id"}, metavar: "DEC_ID", kind: kindString, required: true, help: "Decision ID to calibrate"},
+			{name: "outcome", flags: []string{"--outcome", "-o"}, metavar: "OUTCOME", kind: kindString, required: true, help: "accurate | partial | regret"},
+			{name: "lesson", flags: []string{"--lesson", "-l"}, metavar: "TEXT", kind: kindString, help: "Optional calibration lesson or reflection"},
+		},
+		capability: func(values map[string]any, _ Config) (string, map[string]any, error) {
+			payload := map[string]any{
+				"id":      strings.TrimSpace(values["id"].(string)),
+				"outcome": strings.TrimSpace(values["outcome"].(string)),
+			}
+			if v, ok := values["lesson"].(string); ok && strings.TrimSpace(v) != "" {
+				payload["lesson"] = strings.TrimSpace(v)
+			}
+			return "mind.decisions.calibrate", payload, nil
+		},
+	}
+
 	mindDecisions := &commandDefinition{
 		name:     "decisions",
-		help:     "Manage formal decision logs and calibration checkpoints (list, log)",
-		children: []*commandDefinition{mindDecisionsList, mindDecisionsLog},
+		help:     "Manage formal decision logs and calibration checkpoints (list, log, calibrate)",
+		children: []*commandDefinition{mindDecisionsList, mindDecisionsLog, mindDecisionsCalibrate},
 		capability: func(map[string]any, Config) (string, map[string]any, error) {
 			return "mind.decisions.list", map[string]any{}, nil
 		},
@@ -895,29 +1054,52 @@ func buildMindCommand() *commandDefinition {
 
 	mindPulse := &commandDefinition{
 		name: "pulse",
-		help: "Compute Living Entity Pulse (reliability, temperature, two-way leverage)",
+		help: "Compute Living Entity Pulse (reliability, temperature, two-way leverage) by ID, ref, or name",
 		options: []optionDefinition{
-			{name: "id", flags: []string{"--id", "--entity-id"}, metavar: "ENTITY_ID", kind: kindString, required: true, help: "Target entity ID"},
+			{name: "id", flags: []string{"--id", "--entity-id"}, metavar: "ENTITY_ID", kind: kindString, help: "Target entity ID"},
+			{name: "ref", flags: []string{"--ref"}, metavar: "REF", kind: kindString, help: "Target entity symbolic source_ref"},
+			{name: "name", flags: []string{"--name", "-n"}, metavar: "NAME", kind: kindString, help: "Target entity name or alias"},
+			{name: "realm", flags: []string{"--realm", "-r"}, metavar: "REALM", kind: kindString, help: "Realm slug/ID"},
 		},
 		capability: func(values map[string]any, _ Config) (string, map[string]any, error) {
-			return "mind.pulse", map[string]any{"entity_id": strings.TrimSpace(values["id"].(string))}, nil
+			payload := map[string]any{}
+			if v, ok := values["id"].(string); ok && strings.TrimSpace(v) != "" {
+				payload["entity_id"] = strings.TrimSpace(v)
+			}
+			for _, k := range []string{"ref", "name", "realm"} {
+				if v, ok := values[k].(string); ok && strings.TrimSpace(v) != "" {
+					payload[k] = strings.TrimSpace(v)
+				}
+			}
+			if payload["entity_id"] == nil && payload["ref"] == nil && payload["name"] == nil {
+				return "", nil, errors.New("one of --id, --ref, or --name is required")
+			}
+			return "mind.pulse", payload, nil
 		},
 	}
 
 	mindDomino := &commandDefinition{
 		name: "domino",
-		help: "Run 1~3 hop Star Map Domino Blast-Radius Risk Simulation",
+		help: "Run 1~3 hop Star Map Domino Blast-Radius Risk Simulation by ID, ref, or name",
 		options: []optionDefinition{
-			{name: "id", flags: []string{"--id", "--entity-id"}, metavar: "ENTITY_ID", kind: kindString, required: true, help: "Source entity ID"},
+			{name: "id", flags: []string{"--id", "--entity-id"}, metavar: "ENTITY_ID", kind: kindString, help: "Source entity ID"},
+			{name: "ref", flags: []string{"--ref"}, metavar: "REF", kind: kindString, help: "Source entity symbolic source_ref"},
+			{name: "name", flags: []string{"--name", "-n"}, metavar: "NAME", kind: kindString, help: "Source entity name or alias"},
 			{name: "scenario", flags: []string{"--scenario", "-s"}, metavar: "SCENARIO", kind: kindString, help: "Disruption scenario"},
 			{name: "realm", flags: []string{"--realm", "-r"}, metavar: "REALM", kind: kindString, help: "Realm slug/ID"},
 		},
 		capability: func(values map[string]any, _ Config) (string, map[string]any, error) {
-			payload := map[string]any{"entity_id": strings.TrimSpace(values["id"].(string))}
-			for _, k := range []string{"scenario", "realm"} {
+			payload := map[string]any{}
+			if v, ok := values["id"].(string); ok && strings.TrimSpace(v) != "" {
+				payload["entity_id"] = strings.TrimSpace(v)
+			}
+			for _, k := range []string{"ref", "name", "scenario", "realm"} {
 				if v, ok := values[k].(string); ok && strings.TrimSpace(v) != "" {
 					payload[k] = strings.TrimSpace(v)
 				}
+			}
+			if payload["entity_id"] == nil && payload["ref"] == nil && payload["name"] == nil {
+				return "", nil, errors.New("one of --id, --ref, or --name is required")
 			}
 			return "mind.domino", payload, nil
 		},
@@ -956,8 +1138,9 @@ func buildMindCommand() *commandDefinition {
 		options: []optionDefinition{
 			{name: "intent", flags: []string{"--intent", "-i"}, metavar: "INTENT", kind: kindString, required: true, help: "Core message intent"},
 			{name: "target", flags: []string{"--target", "-t"}, metavar: "NAME", kind: kindString, help: "Target person/org name"},
-			{name: "role", flags: []string{"--role"}, metavar: "ROLE", kind: kindString, help: "auto | familiar | leadership | vendor | team | peer"},
+			{name: "role", flags: []string{"--role"}, metavar: "ROLE", kind: kindString, help: "auto | family | friend | advisor | familiar | leadership | vendor | team | peer"},
 			{name: "realm", flags: []string{"--realm", "-r"}, metavar: "REALM", kind: kindString, help: "Realm slug/ID"},
+			{name: "allow_external_llm", flags: []string{"--allow-external-llm"}, kind: kindBool, help: "Explicitly allow unmasked external LLM polishing on sensitive realms"},
 		},
 		capability: func(values map[string]any, _ Config) (string, map[string]any, error) {
 			payload := map[string]any{"intent": strings.TrimSpace(values["intent"].(string))}
@@ -969,6 +1152,9 @@ func buildMindCommand() *commandDefinition {
 			}
 			if v, ok := values["realm"].(string); ok && strings.TrimSpace(v) != "" {
 				payload["realm"] = strings.TrimSpace(v)
+			}
+			if allow, ok := values["allow_external_llm"].(bool); ok && allow {
+				payload["allow_external_llm"] = true
 			}
 			return "mind.ghostwrite", payload, nil
 		},
@@ -996,8 +1182,8 @@ func buildMindCommand() *commandDefinition {
 		help: "Save a real verbatim owner message as a Style DNA reference sample",
 		options: []optionDefinition{
 			{name: "text", flags: []string{"--text", "--sample"}, metavar: "TEXT", kind: kindString, required: true, help: "Verbatim message text written by the owner"},
-			{name: "target", flags: []string{"--target", "-t"}, metavar: "NAME", kind: kindString, help: "Counterparty name (e.g. 万亚磊)"},
-			{name: "role", flags: []string{"--role"}, metavar: "ROLE", kind: kindString, help: "familiar | team | leadership | vendor | peer"},
+			{name: "target", flags: []string{"--target", "-t"}, metavar: "NAME", kind: kindString, help: "Counterparty name (e.g. 张工)"},
+			{name: "role", flags: []string{"--role"}, metavar: "ROLE", kind: kindString, help: "family | friend | advisor | familiar | team | leadership | vendor | peer"},
 			{name: "channel", flags: []string{"--channel"}, metavar: "CHAN", kind: kindString, help: "wechat | dingtalk | email"},
 			{name: "note", flags: []string{"--note"}, metavar: "TEXT", kind: kindString, help: "Optional style note"},
 			{name: "realm", flags: []string{"--realm", "-r"}, metavar: "REALM", kind: kindString, help: "Realm slug/ID"},
@@ -1092,7 +1278,7 @@ func buildMindCommand() *commandDefinition {
 
 	return &commandDefinition{
 		name: "mind",
-		help: "Operate Astrorder Noosphere / 识海 (overview, identity, realms, entities, relations, memories, capture, principles, proposals, batch, capsule, assimilate, mirror, loops, briefing, council, decisions, preflight, dream, graphrag, pulse, domino, reflex, ghostwrite, style, saydo, warroom, copilot)",
+		help: "Operate Astrorder Noosphere / 识海 (overview, identity, realms, entities, relations, memories, capture, principles, schedule, conflicts, proposals, batch, capsule, assimilate, mirror, loops, briefing, council, decisions, preflight, dream, graphrag, pulse, domino, reflex, ghostwrite, style, saydo, warroom, copilot)",
 		children: []*commandDefinition{
 			mindOverview,
 			mindIdentity,
@@ -1102,6 +1288,8 @@ func buildMindCommand() *commandDefinition {
 			mindMemories,
 			mindCapture,
 			mindPrinciples,
+			mindSchedule,
+			mindConflicts,
 			mindProposals,
 			mindBatch,
 			mindCapsule,

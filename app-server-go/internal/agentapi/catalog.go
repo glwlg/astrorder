@@ -98,7 +98,7 @@ var Capabilities = []Capability{
 			"agent_id":          "target agent id (optional when high-sensitivity auto-routes to an available codex agent)",
 			"title":             "optional session title",
 			"workspace":         "optional workspace path (defaults to resolved project workspace when project is provided)",
-			"project":           "optional project key, project_id, or project name (e.g. '可信空间', 'k8s') for sidebar grouping",
+			"project":           "optional project key, project_id, or project name (e.g. 'billing', 'k8s') for sidebar grouping",
 			"project_key":       "optional canonical project key alias for project",
 			"prompt":            "optional initial prompt text to send immediately after creation",
 			"attach_paths":      "optional array of file paths evaluated by high-sensitivity guardrail",
@@ -938,6 +938,28 @@ var ExtendedCapabilities = []Capability{
 		},
 	},
 	{
+		ID:      "mind.realms.projects",
+		Summary: "Inspect matched and unmatched Astrorder projects for a Noosphere Realm (excluding managed noosphere-realms/* directories) along with the Realm's default project tag.",
+		Input: map[string]any{
+			"realm":    "optional realm ID, slug, or name (default 'work')",
+			"realm_id": "optional alias for realm",
+		},
+	},
+	{
+		ID:      "mind.realms.migrate_session",
+		Summary: "Natively migrate an existing Astrorder session into a Noosphere Realm's managed workspace, preserving bound schedules, optionally rewriting old workspace paths in schedule prompts, provisioning the Realm's default nightly schedule, and updating Concierge active/unbound settings.",
+		Input: map[string]any{
+			"realm":                 "required target realm ID, slug, or name",
+			"realm_id":              "optional alias for realm",
+			"agent_id":              "required agent ID owning the session",
+			"session_id":            "required session ID to migrate",
+			"replace_old_workspace": "optional legacy workspace path to rewrite inside bound schedule prompts",
+			"unbind_legacy_project": "optional boolean to clear bound_project_key, set bound_project_name='识海', and point bound_workspace to the work realm managed workspace",
+			"set_active":            "optional boolean to bind this session as the Realm's active sticky session in concierge:settings",
+			"ensure_nightly":        "optional boolean to ensure the Realm's default nightly consolidation schedule exists on this session",
+		},
+	},
+	{
 		ID:      "mind.entities.list",
 		Summary: "List and search entities in the Noosphere constellation (people, orgs, projects, systems, assets, goals, concepts).",
 		Input: map[string]any{
@@ -952,7 +974,7 @@ var ExtendedCapabilities = []Capability{
 		Input: map[string]any{
 			"realm": "optional realm slug/ID",
 			"id":    "entity ID (or pass ref / name)",
-			"ref":   "symbolic source_ref (e.g. 'sys:kexin' or 'person:wyl')",
+			"ref":   "symbolic source_ref (e.g. 'sys:core-api' or 'person:alice')",
 			"name":  "entity name or alias",
 		},
 	},
@@ -961,7 +983,7 @@ var ExtendedCapabilities = []Capability{
 		Summary: "Create or idempotently update an entity in the Noosphere constellation.",
 		Input: map[string]any{
 			"id":                  "optional existing entity ID",
-			"ref":                 "optional stable source_ref for idempotent updates (e.g. 'person:glw')",
+			"ref":                 "optional stable source_ref for idempotent updates (e.g. 'person:owner')",
 			"realm":               "optional realm slug/ID (default 'work')",
 			"kind":                "entity kind: person | org | project | system | asset | goal | concept | place | habit",
 			"name":                "required entity name",
@@ -1018,17 +1040,28 @@ var ExtendedCapabilities = []Capability{
 	},
 	{
 		ID:      "mind.memories.add",
-		Summary: "Record a new memory, decision, insight, or milestone into the Noosphere Chronicle (auto-links mentioned entities).",
+		Summary: "Record a new memory, decision, insight, schedule event, or milestone into the Noosphere Chronicle (auto-links mentioned entities).",
 		Input: map[string]any{
-			"realm":       "optional realm slug/ID (default 'work')",
-			"kind":        "optional kind: decision | event | insight | commitment | preference | milestone | note",
-			"title":       "short headline",
-			"content":     "required body content",
-			"impact":      "optional impact: high | medium | low",
-			"occurred_at": "optional YYYY-MM-DD or RFC3339 timestamp",
-			"entity_ids":  "optional array of linked entity IDs",
-			"tags":        "optional array of tags",
-			"pinned":      "optional boolean to pin in capsule and chronicle",
+			"realm":          "optional realm slug/ID (default 'work')",
+			"kind":           "optional kind: decision | event | insight | commitment | preference | milestone | note",
+			"title":          "short headline",
+			"content":        "required body content",
+			"impact":         "optional impact: high | medium | low",
+			"occurred_at":    "optional YYYY-MM-DD or RFC3339 timestamp",
+			"scheduled_date": "optional YYYY-MM-DD explicit scheduled event date",
+			"time_range":     "optional time window label (e.g. '09:30-11:30' or '全天')",
+			"time_blocking":  "optional boolean marking a time-blocking schedule commitment visible on cross-realm schedule radar",
+			"entity_ids":     "optional array of linked entity IDs",
+			"entity_refs":    "optional array of linked entity refs or names",
+			"tags":           "optional array of tags",
+			"pinned":         "optional boolean to pin in capsule and chronicle",
+		},
+	},
+	{
+		ID:      "mind.memories.delete",
+		Summary: "Delete a Chronicle memory by ID.",
+		Input: map[string]any{
+			"id": "required memory ID to delete",
 		},
 	},
 	{
@@ -1055,11 +1088,49 @@ var ExtendedCapabilities = []Capability{
 		},
 	},
 	{
+		ID:      "mind.principles.delete",
+		Summary: "Delete a Mind Codex principle by ID.",
+		Input: map[string]any{
+			"id": "required principle ID to delete",
+		},
+	},
+	{
+		ID:      "mind.schedule",
+		Summary: "Check privacy-safe, title-and-date-only cross-realm schedule conflicts across peer Realms, Action Inbox todos, and meeting action items without leaking sensitive body content.",
+		Input: map[string]any{
+			"realm": "optional current realm slug/ID to exclude from peer conflict scan",
+			"days":  "optional forward lookahead window in days (default 14, max 90)",
+		},
+	},
+	{
 		ID:      "mind.proposals.list",
 		Summary: "List pending (or all) distilled Soul Proposals awaiting confirmation in the Noosphere inbox.",
 		Input: map[string]any{
 			"realm":  "optional realm slug/ID",
 			"status": "optional filter: pending (default) | accepted | dismissed | all",
+		},
+	},
+	{
+		ID:      "mind.proposals.create",
+		Summary: "Stage a clean, deduplicated Soul Proposal (memory, relation, principle, entity, or project_binding) in a Realm's confirmation inbox.",
+		Input: map[string]any{
+			"realm":        "optional realm ID, slug, or name (default 'work')",
+			"realm_id":     "optional alias for realm",
+			"kind":         "proposal kind: memory | relation | principle | entity | project_binding",
+			"title":        "required concise proposal title",
+			"summary":      "clean natural-language summary or rationale",
+			"confidence":   "optional 0.1..1.0 confidence score (default 0.82)",
+			"dedupe_key":   "optional idempotency key to prevent duplicate proposals",
+			"memory_kind":  "optional memory kind when kind='memory': decision|event|insight|commitment|preference|milestone|note",
+			"impact":       "optional impact when kind='memory': high|medium|low",
+			"project_key":  "optional project key/ID when kind='project_binding'",
+			"project_name": "optional project display name when kind='project_binding'",
+			"workspace":    "optional project workspace path when kind='project_binding'",
+			"tag":          "optional tag to apply when kind='project_binding'",
+			"from_id":      "optional source entity ID when kind='relation'",
+			"to_id":        "optional target entity ID when kind='relation'",
+			"rel":          "optional relation predicate when kind='relation'",
+			"label":        "optional relation label when kind='relation'",
 		},
 	},
 	{
@@ -1088,7 +1159,7 @@ var ExtendedCapabilities = []Capability{
 			"realm_id":   "optional default realm slug/ID for items omitting realm_id (default 'work')",
 			"identity":   "optional Identity object",
 			"realms":     "optional array of Realm objects",
-			"entities":   "optional array of BatchEntityInput objects (may include symbolic `ref` like 'person:glw')",
+			"entities":   "optional array of BatchEntityInput objects (may include symbolic `ref` like 'person:owner')",
 			"relations":  "optional array of BatchRelationInput objects (`from`/`to` resolve entity IDs, symbolic `ref`s, or names)",
 			"principles": "optional array of Principle objects",
 			"memories":   "optional array of BatchMemoryInput objects (`entity_refs` auto-resolve symbolic refs/names)",
@@ -1195,6 +1266,15 @@ var ExtendedCapabilities = []Capability{
 		},
 	},
 	{
+		ID:      "mind.decisions.calibrate",
+		Summary: "Calibrate a recorded decision outcome (accurate | partial | regret) and evolve linked Mind Codex principle confidence.",
+		Input: map[string]any{
+			"id":      "required decision ID",
+			"outcome": "required outcome: accurate | partial | regret",
+			"lesson":  "optional calibration lesson or reflection",
+		},
+	},
+	{
 		ID:      "mind.preflight.list",
 		Summary: "List autonomous OA/approval/CI Pre-Flight Decision Packs awaiting human-in-the-loop confirmation.",
 		Input: map[string]any{
@@ -1240,16 +1320,21 @@ var ExtendedCapabilities = []Capability{
 	},
 	{
 		ID:      "mind.pulse",
-		Summary: "Compute Living Entity Pulse (reliability score, interaction temperature, two-way leverage, and timeline) for a Star Map entity.",
+		Summary: "Compute Living Entity Pulse (reliability score, interaction temperature, two-way leverage, and timeline) for a Star Map entity (by ID, ref, or name, strictly isolated to its Realm).",
 		Input: map[string]any{
-			"entity_id": "target entity ID",
+			"realm":     "optional realm slug/ID",
+			"entity_id": "target entity ID (or pass ref / name)",
+			"ref":       "optional symbolic source_ref",
+			"name":      "optional entity name or alias",
 		},
 	},
 	{
 		ID:      "mind.domino",
-		Summary: "Run 1~3 hop Star Map Domino Blast-Radius Risk Simulation for a hypothetical entity disruption, returning impacted nodes, redlines, notify-early stakeholders, and a heads-up script.",
+		Summary: "Run 1~3 hop Star Map Domino Blast-Radius Risk Simulation for a hypothetical entity disruption, returning impacted nodes, genuinely matched redlines, notify-early stakeholders, and a realm-tailored heads-up script.",
 		Input: map[string]any{
-			"entity_id": "source entity ID",
+			"entity_id": "source entity ID (or pass ref / name)",
+			"ref":       "optional symbolic source_ref",
+			"name":      "optional entity name or alias",
 			"scenario":  "optional disruption scenario description",
 			"realm":     "optional realm slug/ID",
 		},
@@ -1270,14 +1355,15 @@ var ExtendedCapabilities = []Capability{
 	},
 	{
 		ID:      "mind.ghostwrite",
-		Summary: "Draft 3 zero-cliché owner-style communication variants calibrated to the Star Map counterparty's intimacy/role (familiar/leadership/vendor/team/peer), real owner voice samples, and active redlines.",
+		Summary: "Draft 3 zero-cliché owner-style communication variants calibrated to the Star Map counterparty's intimacy/role (family/friend/advisor/familiar/leadership/vendor/team/peer), real owner voice samples, and active redlines.",
 		Input: map[string]any{
-			"realm":            "optional realm slug/ID",
-			"target_entity_id": "optional target Star Map entity ID",
-			"target_name":      "optional target name",
-			"audience_role":    "optional: auto | familiar | leadership | vendor | team | peer",
-			"intent":           "core message intent to convey",
-			"channel":          "optional: wechat | dingtalk | email | meeting",
+			"realm":              "optional realm slug/ID",
+			"target_entity_id":   "optional target Star Map entity ID",
+			"target_name":        "optional target name",
+			"audience_role":      "optional: auto | family | friend | advisor | familiar | leadership | vendor | team | peer",
+			"intent":             "core message intent to convey",
+			"channel":            "optional: wechat | dingtalk | email | meeting",
+			"allow_external_llm": "optional boolean to explicitly allow unmasked external LLM polishing on sensitive realms",
 		},
 	},
 	{
@@ -1293,8 +1379,8 @@ var ExtendedCapabilities = []Capability{
 		Summary: "Save a verbatim real message written by the owner as a Style DNA reference sample (and calibrate the target person's tone_profile).",
 		Input: map[string]any{
 			"realm":         "optional realm slug/ID",
-			"target_name":   "optional counterparty name (e.g. 万亚磊)",
-			"audience_role": "optional: familiar | team | leadership | vendor | peer",
+			"target_name":   "optional counterparty name (e.g. '张工')",
+			"audience_role": "optional: family | friend | advisor | familiar | team | leadership | vendor | peer",
 			"channel":       "optional: wechat | dingtalk | email",
 			"sample_text":   "required verbatim owner message text",
 			"note":          "optional style note",
@@ -1334,7 +1420,7 @@ var ExtendedCapabilities = []Capability{
 	},
 }
 
-// AllCapabilities contains all 103 agent capabilities (standard and extended HTTP capabilities).
+// AllCapabilities contains all 135 agent capabilities (standard and extended HTTP capabilities).
 var AllCapabilities = append(append([]Capability{}, Capabilities...), ExtendedCapabilities...)
 
 // KnownPlugins lists the 13 built-in plugins for plugins.list and plugins.configure.

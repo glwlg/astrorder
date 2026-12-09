@@ -20,6 +20,8 @@ Caller identity binding (`agent_id`, `connection_id`, `profile_name`, `runtime`)
   - PowerShell: `$env:ASTRORDER_CALLER_CONFIG="{{CALLER_CONFIG_PATH_WIN}}"`
 - **Antigravity**: Uses runtime-provided `ANTIGRAVITY_CONVERSATION_ID` and resolves caller binding automatically via sibling `astrorder-caller.json`.
 
+**Sandbox note**: `astrorder-agent` reads its sibling `.token` credential file outside the project workspace and connects to the local/gateway Astrorder HTTP API. In sandboxed terminal runtimes (e.g. Antigravity Standard Sandbox Mode), the first sandboxed run may fail with `Missing Astrorder agent token (ASTRORDER_AGENT_TOKEN or .token)` or a network error because the sandbox hides `.token` and blocks network access—retry the exact command outside the sandbox (`BypassSandbox: true`) rather than treating it as unconfigured credentials or missing permissions.
+
 Session IDs come dynamically from the runtime. Do not read, print, set, forward, guess, or persist session-ID variables; let the CLI resolve and verify the caller. The four-field caller file is static identity configuration, not authentication. Never copy another Agent's identity or credentials. Missing configuration is an error; do not choose identity by recency, workspace, or the only active session.
 
 ## Session Lifecycle Commands
@@ -52,7 +54,7 @@ astrorder-agent sessions spawn --operation-id <UNIQUE_OP_ID> --agent-id <TARGET_
 Optional flags:
 - `--title "<TITLE>"`: Human-readable session title.
 - `--workspace "<PATH>"`: Working directory for target agent (defaults to resolved project workspace when `--project` is supplied).
-- `--project "<PROJECT_NAME_OR_KEY>"`: Bind the child session to a sidebar project group (e.g. `可信空间`, `数据管理系统`, `k8s`, or canonical `project_key`).
+- `--project "<PROJECT_NAME_OR_KEY>"`: Bind the child session to a sidebar project group (e.g. `billing`, `data-platform`, `k8s`, or canonical `project_key`).
 - `--prompt-file "<PATH>"`: Path to file containing long prompt.
 - `--model <MODEL>`, `--provider <PROVIDER>`, `--effort <EFFORT>`: Explicit model preferences when needed.
 - `--attach "<PATH>"` (repeatable/comma-separated): Optional file paths evaluated by the high-sensitivity masking-gateway guardrail.
@@ -187,13 +189,20 @@ Inspect recorded meeting minutes and manage meeting action items directly via th
   ```
 
 ### 8c. Noosphere / 识海 (`mind.*` — Native Personal Digital Consciousness, Constellation, Mind Codex & Chronicle)
-Operate Astrorder's native **Noosphere (`识海`)** directly as the single source of truth for the user's cross-realm identity, entity constellation, semantic relations, episodic Chronicle memories, Mind Codex principles, and Soul Proposals. Every Realm enforces strict isolation (e.g., `work` bound to business tag `公司`, `invest` bound to `stock`, `life` isolated privately) and automatically injects a compact **Mind Capsule** into matching delegated sessions and meeting summaries:
+Operate Astrorder's native **Noosphere (`识海`)** directly as the single source of truth for the user's cross-realm identity, entity constellation, semantic relations, episodic Chronicle memories, Mind Codex principles, and Soul Proposals. Every Realm enforces strict isolation (e.g., `work`, `invest`, `life`) and has its own managed workspace where native same-realm recall and live Turn-2+ cross-realm schedule conflict updates run automatically without leaking sensitive body text across Realms.
 
-- Inspect realms, identity, entities, principles, memories, and pending proposals:
+- Inspect realms, identity, and entities (always pass `--realm <CURRENT_REALM>` inside a realm workspace — NEVER run unscoped `mind overview` across realms when checking schedules):
   ```bash
-  astrorder-agent mind overview [--realm work|invest|life]
+  astrorder-agent mind overview --realm work|invest|life
   astrorder-agent mind realms list
   astrorder-agent mind realms upsert --slug <SLUG> --name "<NAME>" [--subtitle "<SUB>"] [--accent cobalt|orange|teal|mustard|indigo|slate] [--isolation strict|shared] [--project-tags "公司"] [--project-names "stock"]
+  astrorder-agent mind realms projects --realm <REALM>
+  astrorder-agent mind realms migrate-session --realm <REALM> --agent-id <AGENT_ID> --session-id <SESSION_ID> [--replace-old-workspace "<OLD_WS>"] [--unbind-legacy-project] [--set-active] [--ensure-nightly]
+  ```
+- **Privacy-Safe Cross-Realm Schedule Conflict Check** (title + date/time only from peer Realms, Action Inbox todos, and meeting action items — zero sensitive bodies):
+  ```bash
+  astrorder-agent mind schedule --realm <CURRENT_REALM> [--days 14]
+  astrorder-agent mind conflicts --realm <CURRENT_REALM> [--days 14]
   ```
 - Set owner digital-self identity & voice fingerprint:
   ```bash
@@ -203,30 +212,38 @@ Operate Astrorder's native **Noosphere (`识海`)** directly as the single sourc
   ```bash
   astrorder-agent mind entities list [--realm work] [--kind person|org|project|system|asset|goal|concept|place|habit] [--query "<KW>"]
   astrorder-agent mind entities get --realm work (--id <ID> | --ref "<REF>" | --name "<NAME>")
-  astrorder-agent mind entities upsert --realm work [--ref "sys:kexin"] --kind project --name "<NAME>" [--summary "<SUMMARY>"] [--status active|watch|blocked|done] [--importance 1-5] [--self] [--aliases "<A,B>"] [--tags "<T1,T2>"] [--project "<ASTRO_PROJ>"] [--linked-paths "<PATH>"] [--attr "k=v"] [--tone familiar|team|leadership|vendor|peer]
+  astrorder-agent mind entities upsert --realm work [--ref "sys:core-api"] --kind project --name "<NAME>" [--summary "<SUMMARY>"] [--status active|watch|blocked|done] [--importance 1-5] [--self] [--aliases "<A,B>"] [--tags "<T1,T2>"] [--project "<ASTRO_PROJ>"] [--linked-paths "<PATH>"] [--attr "k=v"] [--tone family|friend|advisor|familiar|team|leadership|vendor|peer]
   astrorder-agent mind entities delete --id <ENTITY_ID>
   astrorder-agent mind relations upsert --realm work --from "<ID_OR_REF_OR_NAME>" --to "<ID_OR_REF_OR_NAME>" --rel <PREDICATE> [--label "<ZH_LABEL>"] [--note "<NOTE>"] [--weight 1-5]
   astrorder-agent mind relations delete --id <REL_ID>
   ```
-- Read & write Mind Codex principles and Chronicle memories (`mind capture` is an alias for `mind memories add`; use `--supersedes <OLD_ID_OR_REF>` when correcting an outdated fact so old conclusions no longer resurface):
+- Read, write, and delete Mind Codex principles and Chronicle memories (`mind capture` is an alias for `mind memories add`; use `--date YYYY-MM-DD --time-range "..." --time-blocking` for calendar/conflict-aware events, and `--supersedes <OLD_ID_OR_REF>` when correcting an outdated fact):
   ```bash
   astrorder-agent mind principles list [--realm work] [--category redline|heuristic|boundary|voice|value]
   astrorder-agent mind principles upsert --realm work|universal --category redline|heuristic|boundary|voice|value --title "<TITLE>" --statement "<RULE>" [--rationale "<WHY>"] [--confidence 0.92]
+  astrorder-agent mind principles delete --id <PRIN_ID>
   astrorder-agent mind memories list [--realm work] [--kind decision|event|insight|commitment|preference|milestone|note] [--query "<KW>"] [--limit 50]
-  astrorder-agent mind capture --realm work --kind decision --title "<TITLE>" --content "<BODY>" [--ref "mem:..."] [--entities "sys:kexin,person:wyl"] [--supersedes "<OLD_ID_OR_REF>"] [--impact high|medium|low] [--date YYYY-MM-DD] [--tags "<T1,T2>"] [--pinned]
+  astrorder-agent mind capture --realm work --kind decision --title "<TITLE>" --content "<BODY>" [--ref "mem:..."] [--entities "sys:core-api,person:alice"] [--supersedes "<OLD_ID_OR_REF>"] [--impact high|medium|low] [--date YYYY-MM-DD] [--time-range "09:30-11:30"] [--time-blocking] [--tags "<T1,T2>"] [--pinned]
+  astrorder-agent mind memories delete --id <MEM_ID>
   ```
 - **Bulk / Atomic Sync (`mind batch`)**: Migrate or sync multiple entities, relations, principles, and memories idempotently via `--file <JSON_PATH>` or `--stdin`:
   ```bash
   astrorder-agent mind batch --file "<MIGRATION_PAYLOAD.json>"
   ```
-- Review proposals (single or batch), synthesize a section-budgeted Mind Capsule (automatically includes matched entities' `linked_paths`/key attributes and active `voice` rules), publish session briefings, calibrate tone with verbatim Voice Samples, manage loops & pre-flight packs, and run Graph-RAG / Ghostwriting / Domino analysis:
+- Review proposals (single or batch), synthesize a section-budgeted Mind Capsule, log & calibrate formal decisions, publish briefings, calibrate tone with verbatim Voice Samples, manage loops & pre-flight packs, and run Graph-RAG / Pulse / Ghostwriting / Domino analysis:
   ```bash
   astrorder-agent mind proposals list [--realm work] [--status pending|accepted|dismissed|all]
+  astrorder-agent mind proposals create --realm <REALM> --kind memory|relation|principle|entity|project_binding --title "<TITLE>" --summary "<SUMMARY>" [--confidence 0.85] [--dedupe-key "<KEY>"] [--memory-kind decision] [--impact high|medium|low] [--project-key "<ID>"] [--project-name "<NAME>"] [--workspace "<PATH>"] [--tag "<TAG>"] [--from-id "<ID>"] [--to-id "<ID>"] [--rel "<REL>"] [--label "<LABEL>"]
   astrorder-agent mind proposals resolve (--id <PROP_ID> | --ids "<ID1,ID2>" | --all-pending --realm work) --action accept|dismiss
   astrorder-agent mind capsule [--realm work] [--project "<PROJ>"] [--query "<TOPIC>"] [--max-chars 2200]
   astrorder-agent mind graphrag --query "<TOPIC>" [--realm work]
-  astrorder-agent mind style sample-add --realm work --target "<NAME>" --role familiar|team|leadership|vendor|peer --text "<VERBATIM_OWNER_MSG>"
-  astrorder-agent mind ghostwrite --realm work --target "<NAME>" --intent "<INTENT>" [--role auto|familiar|team|leadership|vendor|peer]
+  astrorder-agent mind pulse --realm work (--id <ENTITY_ID> | --ref "<REF>" | --name "<NAME>")
+  astrorder-agent mind domino --realm work (--id <ENTITY_ID> | --ref "<REF>" | --name "<NAME>") [--scenario "<SCENARIO>"]
+  astrorder-agent mind decisions list [--realm work] [--status pending|due|calibrated]
+  astrorder-agent mind decisions log --realm work --title "<TITLE>" --verdict "<VERDICT>" [--review-days 14]
+  astrorder-agent mind decisions calibrate --id <DEC_ID> --outcome accurate|partial|regret [--lesson "<LESSON>"]
+  astrorder-agent mind style sample-add --realm work --target "<NAME>" --role family|friend|advisor|familiar|team|leadership|vendor|peer --text "<VERBATIM_OWNER_MSG>"
+  astrorder-agent mind ghostwrite --realm work --target "<NAME>" --intent "<INTENT>" [--role auto|family|friend|advisor|familiar|team|leadership|vendor|peer] [--allow-external-llm]
   astrorder-agent mind loops [--realm work]
   astrorder-agent mind loops resolve --id <LOOP_ID> --action close|delegate|restore|snooze|draft_nudge
   astrorder-agent mind briefing publish --realm work --kind morning|evening|pre_meeting --title "<TITLE>" --summary "<BODY>" [--action-item "<ACT>"]

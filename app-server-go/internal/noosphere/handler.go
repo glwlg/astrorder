@@ -17,6 +17,7 @@ import (
 	"astrorder.dev/app-server/internal/meetings"
 	"astrorder.dev/app-server/internal/settingsapi"
 	"astrorder.dev/app-server/internal/store"
+	"astrorder.dev/app-server/internal/targetfs"
 )
 
 type Authorizer interface {
@@ -34,6 +35,8 @@ const (
 
 type Options struct {
 	Store                      *store.Store
+	Resolver                   *targetfs.Resolver
+	DataDir                    string
 	Authorizer                 Authorizer
 	Publisher                  EventPublisher
 	Subscriber                 EventSubscriber
@@ -56,6 +59,8 @@ type Handler struct {
 	onProactiveNotice ProactiveNoticeCallback
 	imSender          IMBridgeSender
 	warRoomDelegator  WarRoomDelegator
+	scheduleRunner    func(ctx context.Context, scheduleID string) (map[string]any, error)
+	sessionMover      func(ctx context.Context, agentID, sessionID, workspace string) (map[string]any, error)
 	httpClient        *http.Client
 	logger            *slog.Logger
 	isEnabledFn       func(context.Context) bool
@@ -78,6 +83,9 @@ func NewHandler(opts Options) *Handler {
 	}
 	if opts.HTTPClient != nil {
 		repo.SetHTTPClient(opts.HTTPClient)
+	}
+	if opts.Resolver != nil || strings.TrimSpace(opts.DataDir) != "" {
+		repo.SetWorkspaceRuntime(opts.Resolver, opts.DataDir)
 	}
 	interval := opts.AutoAssimilateInterval
 	if interval <= 0 {
@@ -162,6 +170,60 @@ func (h *Handler) getWarRoomDelegator() WarRoomDelegator {
 	return h.warRoomDelegator
 }
 
+// SetScheduleRunner wires sessions.Handler.TriggerScheduleNow so Noosphere endpoints can run a
+// Realm's nightly consolidation schedule immediately without creating a package import cycle.
+func (h *Handler) SetScheduleRunner(fn func(ctx context.Context, scheduleID string) (map[string]any, error)) {
+	if h == nil {
+		return
+	}
+	h.bgMu.Lock()
+	defer h.bgMu.Unlock()
+	h.scheduleRunner = fn
+}
+
+func (h *Handler) getScheduleRunner() func(ctx context.Context, scheduleID string) (map[string]any, error) {
+	if h == nil {
+		return nil
+	}
+	h.bgMu.Lock()
+	defer h.bgMu.Unlock()
+	return h.scheduleRunner
+}
+
+// SetSessionMover wires sessions.Handler.MoveSessionToWorkspace for native session workspace moves.
+func (h *Handler) SetSessionMover(fn func(ctx context.Context, agentID, sessionID, workspace string) (map[string]any, error)) {
+	if h == nil {
+		return
+	}
+	h.bgMu.Lock()
+	defer h.bgMu.Unlock()
+	h.sessionMover = fn
+}
+
+func (h *Handler) getSessionMover() func(ctx context.Context, agentID, sessionID, workspace string) (map[string]any, error) {
+	if h == nil {
+		return nil
+	}
+	h.bgMu.Lock()
+	defer h.bgMu.Unlock()
+	return h.sessionMover
+}
+
+func (h *Handler) publishSessionScheduleUpsert(ctx context.Context, sched store.SessionSchedule) {
+	if h == nil || h.publisher == nil {
+		return
+	}
+	raw, err := json.Marshal(sched)
+	if err != nil {
+		return
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return
+	}
+	_ = h.publisher.Publish(ctx, "session_schedule.upsert", payload)
+}
+
 // EvaluateMeetingWhisper runs the <20ms Live Meeting Redline Co-Pilot Ear on a streaming transcript segment,
 // emits live events, and evaluates any enabled meeting_redline Standing Orders.
 func (h *Handler) EvaluateMeetingWhisper(ctx context.Context, meetingID, speaker, text string, seconds int) []MeetingWhisper {
@@ -207,6 +269,29 @@ func (h *Handler) Start(ctx context.Context) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	// Auto-provision or rebuild managed per-Realm workspaces & AGENTS.md on startup (non-blocking).
+	go func() {
+		if !h.isPluginEnabled(ctx) {
+			return
+		}
+		ensCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
+		defer cancel()
+		if statuses, err := h.repo.EnsureAllRealmWorkspaces(ensCtx, "", ""); err != nil {
+			if h.logger != nil {
+				h.logger.Warn("noosphere startup managed workspace ensure failed", "error", err)
+			}
+		} else if h.logger != nil {
+			rebuilt := 0
+			for _, st := range statuses {
+				if st.CreatedWorkspace || st.CreatedAgentsMD {
+					rebuilt++
+				}
+			}
+			if rebuilt > 0 {
+				h.logger.Info("noosphere managed realm workspaces ensured", "total", len(statuses), "provisioned", rebuilt)
+			}
+		}
+	}()
 	h.bgMu.Lock()
 	if h.bgCancel != nil {
 		h.bgMu.Unlock()
@@ -419,8 +504,131 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				writeDomainErr(w, err)
 				return
 			}
+			// Auto-provision managed per-Realm directory & AGENTS.md for new/updated Realms.
+			if !saved.Archived {
+				if wsStatus, wsErr := h.repo.EnsureRealmWorkspace(r.Context(), saved.ID, "", "", false); wsErr == nil && wsStatus.Workspace != "" {
+					saved.ManagedWorkspace = wsStatus.Workspace
+					saved.ManagedConnectionID = wsStatus.ConnectionID
+				}
+			}
 			h.notifyChanged(r.Context(), "realm", saved.ID)
 			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "realm": saved})
+			return
+		}
+	case sub == "/workspaces/ensure":
+		if r.Method == http.MethodPost || r.Method == http.MethodPut {
+			var req struct {
+				ConnectionID  string `json:"connection_id,omitempty"`
+				HintWorkspace string `json:"hint_workspace,omitempty"`
+			}
+			_ = decodeBody(r, &req)
+			statuses, err := h.repo.EnsureAllRealmWorkspaces(r.Context(), req.ConnectionID, req.HintWorkspace)
+			if err != nil {
+				writeDomainErr(w, err)
+				return
+			}
+			h.notifyChanged(r.Context(), "realm_workspaces", "")
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "items": statuses})
+			return
+		}
+	case strings.HasPrefix(sub, "/realms/") && strings.HasSuffix(sub, "/workspace"):
+		if r.Method == http.MethodGet || r.Method == http.MethodPost {
+			realmRef := strings.TrimSuffix(strings.TrimPrefix(sub, "/realms/"), "/workspace")
+			connID := strings.TrimSpace(r.URL.Query().Get("connection_id"))
+			hintWS := strings.TrimSpace(r.URL.Query().Get("hint_workspace"))
+			st, err := h.repo.EnsureRealmWorkspace(r.Context(), realmRef, connID, hintWS, false)
+			if err != nil {
+				writeDomainErr(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "workspace": st})
+			return
+		}
+	case strings.HasPrefix(sub, "/realms/") && strings.HasSuffix(sub, "/agents-md"):
+		if r.Method == http.MethodPut || r.Method == http.MethodPost {
+			realmRef := strings.TrimSuffix(strings.TrimPrefix(sub, "/realms/"), "/agents-md")
+			var req struct {
+				Content       string `json:"content"`
+				Rebuild       bool   `json:"rebuild"`
+				ConnectionID  string `json:"connection_id,omitempty"`
+				HintWorkspace string `json:"hint_workspace,omitempty"`
+			}
+			if err := decodeBody(r, &req); err != nil {
+				writeErr(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			st, err := h.repo.SaveRealmAgentsMD(r.Context(), realmRef, req.ConnectionID, req.HintWorkspace, req.Content, req.Rebuild)
+			if err != nil {
+				writeDomainErr(w, err)
+				return
+			}
+			h.notifyChanged(r.Context(), "realm_agents_md", st.RealmID)
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "workspace": st})
+			return
+		}
+	case strings.HasPrefix(sub, "/realms/") && strings.HasSuffix(sub, "/nightly-schedule"):
+		if r.Method == http.MethodPost {
+			realmRef := strings.TrimSuffix(strings.TrimPrefix(sub, "/realms/"), "/nightly-schedule")
+			var req struct {
+				AgentID   string `json:"agent_id,omitempty"`
+				SessionID string `json:"session_id,omitempty"`
+				RunNow    bool   `json:"run_now,omitempty"`
+			}
+			_ = decodeBody(r, &req)
+			agentID := strings.TrimSpace(req.AgentID)
+			sessionID := strings.TrimSpace(req.SessionID)
+			resolvedRealmID := h.repo.ResolveRealmID(r.Context(), realmRef)
+			if (agentID == "" || sessionID == "") && h.store != nil && resolvedRealmID != "" {
+				var conciergeCfg struct {
+					StewardSessionKey string            `json:"steward_session_key"`
+					RealmSessionKeys  map[string]string `json:"realm_session_keys"`
+				}
+				if ok, _ := h.repo.readJSON(r.Context(), "concierge:settings", &conciergeCfg); ok {
+					key := strings.TrimSpace(conciergeCfg.RealmSessionKeys[resolvedRealmID])
+					if key == "" && resolvedRealmID == "realm_work" {
+						key = strings.TrimSpace(conciergeCfg.StewardSessionKey)
+					}
+					if parts := strings.SplitN(key, "::", 2); len(parts) == 2 {
+						if agentID == "" {
+							agentID = strings.TrimSpace(parts[0])
+						}
+						if sessionID == "" {
+							sessionID = strings.TrimSpace(parts[1])
+						}
+					}
+				}
+			}
+			if agentID == "" || sessionID == "" {
+				writeErr(w, http.StatusBadRequest, "agent_id and session_id are required")
+				return
+			}
+			sched, created, err := EnsureRealmNightlySchedule(r.Context(), h.store, realmRef, agentID, sessionID)
+			if err != nil {
+				writeDomainErr(w, err)
+				return
+			}
+			if created && sched != nil {
+				h.publishSessionScheduleUpsert(r.Context(), *sched)
+				h.notifyChanged(r.Context(), "schedule", resolvedRealmID)
+			}
+			resp := map[string]any{
+				"ok":       true,
+				"created":  created,
+				"schedule": sched,
+			}
+			if req.RunNow && sched != nil {
+				if runner := h.getScheduleRunner(); runner != nil {
+					runRes, runErr := runner(r.Context(), sched.ID)
+					if runErr != nil {
+						resp["triggered"] = false
+						resp["run_error"] = runErr.Error()
+					} else {
+						resp["triggered"] = true
+						resp["run"] = runRes
+					}
+				}
+			}
+			writeJSON(w, http.StatusOK, resp)
 			return
 		}
 	case sub == "/entities":
@@ -517,7 +725,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "items": items, "total": len(items)})
 			return
-		case http.MethodPost, http.MethodPut:
+		case http.MethodPost:
 			var req Memory
 			if err := decodeBody(r, &req); err != nil {
 				writeErr(w, http.StatusBadRequest, err.Error())
@@ -527,6 +735,41 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				req.RealmID = h.repo.ResolveRealmID(r.Context(), req.RealmID)
 			}
 			saved, err := h.repo.AddMemory(r.Context(), req)
+			if err != nil {
+				writeDomainErr(w, err)
+				return
+			}
+			h.notifyChanged(r.Context(), "memory", saved.RealmID)
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "memory": saved})
+			return
+		case http.MethodPut:
+			var raw map[string]any
+			if err := decodeBody(r, &raw); err != nil {
+				writeErr(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			if rm, ok := raw["realm_id"].(string); ok && strings.TrimSpace(rm) != "" {
+				raw["realm_id"] = h.repo.ResolveRealmID(r.Context(), rm)
+			}
+			id := strings.TrimSpace(stringFromMap(raw, "id", ""))
+			if id == "" {
+				id = strings.TrimSpace(r.URL.Query().Get("id"))
+			}
+			var (
+				saved Memory
+				err   error
+			)
+			if id != "" {
+				saved, err = h.repo.PatchMemory(r.Context(), id, raw)
+			} else {
+				var req Memory
+				encoded, _ := json.Marshal(raw)
+				if uErr := json.Unmarshal(encoded, &req); uErr != nil {
+					writeErr(w, http.StatusBadRequest, uErr.Error())
+					return
+				}
+				saved, err = h.repo.AddMemory(r.Context(), req)
+			}
 			if err != nil {
 				writeDomainErr(w, err)
 				return
@@ -737,6 +980,25 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			state := ResolveSessionCapsuleStatus(r.Context(), h.store, req.AgentID, req.SessionID, req.ProjectName, req.ProjectKey, req.Workspace)
 			writeJSON(w, http.StatusOK, state)
+			return
+		}
+	case sub == "/schedule-radar":
+		if r.Method == http.MethodGet {
+			realmID := h.repo.ResolveRealmID(r.Context(), r.URL.Query().Get("realm_id"))
+			days := 14
+			if raw := strings.TrimSpace(r.URL.Query().Get("days")); raw != "" {
+				if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+					days = n
+				}
+			}
+			items := h.repo.CollectCrossRealmScheduleHints(r.Context(), realmID, days)
+			writeJSON(w, http.StatusOK, ScheduleRadarResponse{
+				OK:          true,
+				RealmID:     realmID,
+				Days:        days,
+				Items:       nonNilSlice(items),
+				GeneratedAt: h.repo.nowRFC3339(),
+			})
 			return
 		}
 	case sub == "/capsule":
@@ -1111,6 +1373,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				writeErr(w, http.StatusInternalServerError, err.Error())
 				return
 			}
+			if synced, sErr := SyncRealmNightlyScheduleTimes(r.Context(), h.store, saved.DreamHour, saved.DreamMinute); sErr == nil {
+				for _, item := range synced {
+					h.publishSessionScheduleUpsert(r.Context(), item)
+				}
+			}
 			h.notifyChanged(r.Context(), "schedule", "")
 			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "schedule": saved})
 			return
@@ -1166,7 +1433,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				writeDomainErr(w, err)
 				return
 			}
-			logs, _ := h.repo.ListReflexLogs(r.Context(), 25)
+			logs, _ := h.repo.ListReflexLogsByRealm(r.Context(), realmRef, 25)
 			writeJSON(w, http.StatusOK, map[string]any{
 				"ok":     true,
 				"orders": nonNilSlice(orders),
@@ -1219,7 +1486,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					limit = n
 				}
 			}
-			logs, err := h.repo.ListReflexLogs(r.Context(), limit)
+			logs, err := h.repo.ListReflexLogsByRealm(r.Context(), r.URL.Query().Get("realm_id"), limit)
 			if err != nil {
 				writeDomainErr(w, err)
 				return
@@ -1434,21 +1701,23 @@ func (h *Handler) handleOverview(w http.ResponseWriter, r *http.Request) {
 	decStats, _ := h.repo.ComputeDecisionStats(ctx, activeRealmID)
 	pendingPacks, _ := h.repo.ListPreFlightPacks(ctx, activeRealmID, "pending")
 	loopsResp, _ := h.repo.ComputeOpenLoops(ctx, activeRealmID)
+	crossConflicts := h.repo.BuildCrossRealmScheduleHints(ctx, activeRealmID)
 
 	writeJSON(w, http.StatusOK, OverviewResponse{
-		OK:            true,
-		ActiveRealmID: activeRealmID,
-		Identity:      identity,
-		Meta:          meta,
-		Realms:        nonNilSlice(realms),
-		Entities:      nonNilSlice(entities),
-		Relations:     nonNilSlice(relations),
-		Memories:      nonNilSlice(memories),
-		Principles:    nonNilSlice(principles),
-		Proposals:     nonNilSlice(proposals),
-		LiveSessions:  nonNilSlice(liveSessions),
-		LiveTodos:     nonNilSlice(liveTodos),
-		VaultChecksum: checksum,
+		OK:                  true,
+		ActiveRealmID:       activeRealmID,
+		Identity:            identity,
+		Meta:                meta,
+		Realms:              nonNilSlice(realms),
+		Entities:            nonNilSlice(entities),
+		Relations:           nonNilSlice(relations),
+		Memories:            nonNilSlice(memories),
+		Principles:          nonNilSlice(principles),
+		Proposals:           nonNilSlice(proposals),
+		LiveSessions:        nonNilSlice(liveSessions),
+		LiveTodos:           nonNilSlice(liveTodos),
+		CrossRealmConflicts: nonNilSlice(crossConflicts),
+		VaultChecksum:       checksum,
 		Stats: OverviewStats{
 			RealmCount:            len(realms),
 			EntityCount:           len(entities),
@@ -1497,7 +1766,11 @@ func (h *Handler) collectLiveSignals(ctx context.Context, realms []Realm, active
 			}
 			projName, _ := s["project_name"].(string)
 			ws, _ := s["workspace"].(string)
-			if len(matchedSpecs) > 0 && !sessionMatchesRealmProjects(projName, ws, matchedSpecs) {
+			if activeRealmID != "" {
+				if len(matchedSpecs) == 0 || !sessionMatchesRealmProjects(projName, ws, matchedSpecs) {
+					continue
+				}
+			} else if len(matchedSpecs) > 0 && !sessionMatchesRealmProjects(projName, ws, matchedSpecs) {
 				continue
 			}
 			agentID, _ := s["agent_id"].(string)

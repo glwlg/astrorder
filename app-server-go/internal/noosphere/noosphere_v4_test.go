@@ -127,10 +127,10 @@ func TestV4_GraphRAG_EntityPulse_And_Domino(t *testing.T) {
 		t.Fatalf("unexpected pulse: %+v", pulse)
 	}
 
-	// Engine 6A: Domino Risk Simulation
+	// Engine 6A: Domino Risk Simulation (genuinely matching security redline, never fabricating unmatched redlines)
 	domino, err := repo.SimulateDomino(ctx, DominoRequest{
 		EntityID: vendor.ID,
-		Scenario: "二开交付延期两周",
+		Scenario: "二开交付延期两周，厂商申请跳过安全评审先上线演示",
 		RealmID:  "realm_work",
 		MaxHops:  3,
 	})
@@ -151,6 +151,18 @@ func TestV4_GraphRAG_EntityPulse_And_Domino(t *testing.T) {
 	}
 	if len(domino.TriggeredRedlines) == 0 || !strings.Contains(domino.HeadsUpScript, vendor.Name) {
 		t.Fatalf("expected redline + heads-up script, got %+v", domino)
+	}
+	dominoBenign, err := repo.SimulateDomino(ctx, DominoRequest{
+		EntityID: vendor.Name, // also verifies resolution by entity name
+		Scenario: "普通周报模板字体调整",
+		RealmID:  "realm_work",
+		MaxHops:  2,
+	})
+	if err != nil {
+		t.Fatalf("SimulateDomino by name: %v", err)
+	}
+	if len(dominoBenign.TriggeredRedlines) != 0 {
+		t.Fatalf("domino MUST NOT fabricate redlines for unrelated scenario, got %v", dominoBenign.TriggeredRedlines)
 	}
 }
 

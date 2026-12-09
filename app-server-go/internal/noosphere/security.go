@@ -3,11 +3,11 @@ package noosphere
 import (
 	"context"
 	"fmt"
-	"net"
-	"net/url"
 	"strings"
 
 	"astrorder.dev/app-server/internal/aiprovider"
+	"astrorder.dev/app-server/internal/browser"
+	"astrorder.dev/app-server/internal/decision"
 	"astrorder.dev/app-server/internal/llmcompat"
 	"astrorder.dev/app-server/internal/store"
 )
@@ -51,7 +51,7 @@ func RealmRequiresSensitivityGuard(ctx context.Context, st *store.Store, realm *
 // sending a sensitive Realm's Mind Capsule through it is safe or requires explicit user confirmation.
 func EvaluateLLMChannelSafety(ctx context.Context, st *store.Store, realm *Realm, prompt string, llmCfg aiprovider.ResolvedModel) ChannelSafety {
 	requiresGuard := RealmRequiresSensitivityGuard(ctx, st, realm, prompt)
-	if !llmCfg.IsConfigured() {
+	if !isHelperModelCallable(llmCfg) {
 		return ChannelSafety{
 			Channel:          "local_only",
 			RequiresGuard:    requiresGuard,
@@ -63,7 +63,13 @@ func EvaluateLLMChannelSafety(ctx context.Context, st *store.Store, realm *Realm
 	channel := "external_unmasked"
 	safe := false
 
-	if proto == llmcompat.ProtocolAgent {
+	if llmCfg.SensitiveSafe != nil {
+		// Explicit user toggle in Settings -> AI Providers always takes precedence.
+		if *llmCfg.SensitiveSafe {
+			channel = "masked_gateway"
+			safe = true
+		}
+	} else if proto == llmcompat.ProtocolAgent {
 		kind := strings.ToLower(strings.TrimSpace(llmCfg.AgentKind))
 		if kind == "" && st != nil && strings.TrimSpace(llmCfg.AgentID) != "" {
 			if agent, err := st.GetAgent(ctx, llmCfg.AgentID); err == nil && agent != nil {
@@ -75,11 +81,9 @@ func EvaluateLLMChannelSafety(ctx context.Context, st *store.Store, realm *Realm
 			channel = "masked_gateway"
 			safe = true
 		}
-	} else {
-		if isPrivateOrMaskedEndpoint(llmCfg.BaseURL, llmCfg.ProviderName) {
-			channel = "masked_gateway"
-			safe = true
-		}
+	} else if aiprovider.IsPrivateEndpoint(llmCfg.BaseURL) {
+		channel = "masked_gateway"
+		safe = true
 	}
 
 	out := ChannelSafety{
@@ -100,7 +104,7 @@ func EvaluateLLMChannelSafety(ctx context.Context, st *store.Store, realm *Realm
 			modelLabel = "当前外部辅助模型"
 		}
 		out.Warning = fmt.Sprintf(
-			"当前「%s」受敏感域脱敏策略保护，默认辅助模型「%s」不经过脱敏网关，已自动切换为本地识海推演。如需发往该外部模型，可点击「仍用外部模型推演」放行，或改用走脱敏网关的 Codex / 内网模型。",
+			"当前「%s」受敏感域脱敏策略保护，模型「%s」未勾选「敏感域可用（脱敏通道）」，已自动切换为本地识海推演。如该通道已走脱敏网关或内网，请前往「设置 → AI 供应商」勾选「敏感域可用」，或点击「仍用外部模型推演」本次放行。",
 			realmLabel, modelLabel,
 		)
 	}
@@ -108,11 +112,10 @@ func EvaluateLLMChannelSafety(ctx context.Context, st *store.Store, realm *Realm
 }
 
 // ResolveSafeHelperLLM resolves a helper LLM respecting sensitivity guardrails.
-// When the default helper model points to an unmasked external endpoint and the target Realm
-// requires sensitivity protection (and allowExternal is false), it automatically searches
-// configured enabled providers for a safe local/private/masked channel (preferring direct HTTP
-// local/masked endpoints before safe masked agent runtimes) so sensitive Realms still benefit
-// from AI reasoning without ever leaking to unmasked external providers.
+// When the default helper model is unconfigured or points to an unmasked external endpoint
+// and the target Realm requires sensitivity protection (and allowExternal is false), it
+// automatically searches configured enabled providers for a usable safe channel (preferring
+// direct HTTP local/private/masked endpoints before safe masked agent runtimes).
 func ResolveSafeHelperLLM(
 	ctx context.Context,
 	st *store.Store,
@@ -129,7 +132,7 @@ func ResolveSafeHelperLLM(
 			llmCfg = resolved
 		}
 	}
-	if !llmCfg.IsConfigured() && !explicitProvider {
+	if !isHelperModelCallable(llmCfg) && !explicitProvider {
 		llmCfg = resolveDefaultHelperLLM(ctx, st)
 		if m := strings.TrimSpace(modelOverride); m != "" {
 			llmCfg.Model = m
@@ -137,71 +140,79 @@ func ResolveSafeHelperLLM(
 	}
 
 	safety := EvaluateLLMChannelSafety(ctx, st, realm, prompt, llmCfg)
-	if !llmCfg.IsConfigured() {
-		return llmCfg, safety, false
-	}
-	if !safety.RequiresGuard || safety.SafeForSensitive || allowExternal {
+	if isHelperModelCallable(llmCfg) && (!safety.RequiresGuard || safety.SafeForSensitive || allowExternal) {
 		return llmCfg, safety, false
 	}
 
-	// Sensitive realm blocked default unmasked external endpoint: auto-discover any configured
-	// enabled safe/local/masked provider unless caller explicitly pinned an external provider.
+	// Auto-discover any configured enabled provider that satisfies this Realm's safety policy
+	// (handles both: no default selected yet, or default is an unmasked external model on a sensitive Realm).
 	if !explicitProvider && st != nil {
 		if cfg, err := aiprovider.LoadConfig(ctx, st); err == nil {
-			var safeAgent *aiprovider.ResolvedModel
-			var safeAgentSafety ChannelSafety
+			var fallbackCand *aiprovider.ResolvedModel
+			var fallbackSafety ChannelSafety
 			for _, p := range cfg.Providers {
-				if !p.Enabled || p.ID == llmCfg.ProviderID {
+				if !p.Enabled || (llmCfg.ProviderID != "" && p.ID == llmCfg.ProviderID) {
 					continue
 				}
 				cand, ok := aiprovider.Resolve(ctx, st, p.ID, modelOverride)
-				if !ok || !cand.IsConfigured() {
+				if !ok || !isHelperModelCallable(cand) {
 					continue
 				}
 				candSafety := EvaluateLLMChannelSafety(ctx, st, realm, prompt, cand)
-				if !candSafety.SafeForSensitive {
+				if candSafety.RequiresGuard && !candSafety.SafeForSensitive && !allowExternal {
 					continue
 				}
 				if llmcompat.NormalizeProtocol(cand.Protocol) != llmcompat.ProtocolAgent {
 					return cand, candSafety, false
 				}
-				if safeAgent == nil {
+				if fallbackCand == nil {
 					cCopy := cand
-					safeAgent = &cCopy
-					safeAgentSafety = candSafety
+					fallbackCand = &cCopy
+					fallbackSafety = candSafety
 				}
 			}
-			if safeAgent != nil {
-				return *safeAgent, safeAgentSafety, false
+			if fallbackCand != nil {
+				return *fallbackCand, fallbackSafety, false
 			}
 		}
 	}
 
-	return llmCfg, safety, true
+	blocked := isHelperModelCallable(llmCfg) && safety.RequiresGuard && !safety.SafeForSensitive && !allowExternal
+	return llmCfg, safety, blocked
 }
 
-func isPrivateOrMaskedEndpoint(rawURL, providerName string) bool {
-	lowerName := strings.ToLower(strings.TrimSpace(providerName))
-	if strings.Contains(lowerName, "脱敏") || strings.Contains(lowerName, "desensit") || strings.Contains(lowerName, "masked") {
+// ResolveSafeDecisionModel resolves Astrorder's configured System One / Jev decision model
+// via the shared internal/decision engine and enforces sensitive-realm channel guardrails.
+func ResolveSafeDecisionModel(
+	ctx context.Context,
+	st *store.Store,
+	realm *Realm,
+	prompt string,
+	allowExternal bool,
+) (browser.JevEndpoint, ChannelSafety, bool, bool) {
+	requiresGuard := RealmRequiresSensitivityGuard(ctx, st, realm, prompt)
+	info := decision.ResolveEndpoint(ctx, st, requiresGuard, allowExternal)
+	if !info.Configured {
+		return browser.JevEndpoint{}, ChannelSafety{Channel: info.Channel, RequiresGuard: requiresGuard, SafeForSensitive: true}, false, false
+	}
+	safety := ChannelSafety{
+		Channel:          info.Channel,
+		RequiresGuard:    requiresGuard,
+		SafeForSensitive: info.SafeForSensitive,
+	}
+	return info.Endpoint, safety, true, info.BlockedExternal
+}
+
+func isHelperModelCallable(m aiprovider.ResolvedModel) bool {
+	if m.IsConfigured() {
 		return true
 	}
-	raw := strings.TrimSpace(rawURL)
-	if raw == "" {
-		return false
-	}
-	u, err := url.Parse(raw)
-	if err != nil {
-		return false
-	}
-	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
-	if host == "" {
-		return false
-	}
-	if host == "localhost" || strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") || strings.HasSuffix(host, ".lan") {
+	// Local/intranet OpenAI-compatible servers (e.g. Ollama / vLLM / LM Studio) often accept empty API keys.
+	if llmcompat.NormalizeProtocol(m.Protocol) != llmcompat.ProtocolAgent &&
+		strings.TrimSpace(m.BaseURL) != "" &&
+		strings.TrimSpace(m.Model) != "" &&
+		(aiprovider.IsPrivateEndpoint(m.BaseURL) || (m.SensitiveSafe != nil && *m.SensitiveSafe)) {
 		return true
-	}
-	if ip := net.ParseIP(host); ip != nil {
-		return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast()
 	}
 	return false
 }

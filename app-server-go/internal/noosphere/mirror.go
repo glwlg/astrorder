@@ -60,27 +60,15 @@ func (r *Repository) Mirror(ctx context.Context, httpClient *http.Client, req Mi
 		owner, owner, owner, capsule.Text,
 	)
 
-	var llmCfg aiprovider.ResolvedModel
-	if strings.TrimSpace(req.ProviderID) != "" {
-		if resolved, ok := aiprovider.Resolve(ctx, r.store, req.ProviderID, req.Model); ok {
-			llmCfg = resolved
-		}
-	}
-	if !llmCfg.IsConfigured() {
-		llmCfg = resolveDefaultHelperLLM(ctx, r.store)
-		if m := strings.TrimSpace(req.Model); m != "" {
-			llmCfg.Model = m
-		}
-	}
-
 	wantLocal := strings.EqualFold(strings.TrimSpace(req.Mode), "local")
-	safety := EvaluateLLMChannelSafety(ctx, r.store, targetRealm, prompt, llmCfg)
-	blockedExternal := !wantLocal && llmCfg.IsConfigured() && safety.RequiresGuard && !safety.SafeForSensitive && !req.AllowExternalLLM
+	llmCfg, safety, blocked := ResolveSafeHelperLLM(ctx, r.store, targetRealm, prompt, req.ProviderID, req.Model, req.AllowExternalLLM)
+	blockedExternal := !wantLocal && blocked
+	callable := isHelperModelCallable(llmCfg)
 
 	resp := MirrorResponse{
 		OK:                      true,
 		Mode:                    "local",
-		LLMConfigured:           llmCfg.IsConfigured(),
+		LLMConfigured:           callable,
 		Model:                   llmCfg.Model,
 		RealmID:                 capsule.RealmID,
 		RealmName:               capsule.RealmName,
@@ -93,8 +81,11 @@ func (r *Repository) Mirror(ctx context.Context, httpClient *http.Client, req Mi
 		SecurityWarning:         safety.Warning,
 	}
 
-	if !wantLocal && llmCfg.IsConfigured() && !blockedExternal {
+	if !wantLocal && callable && !blockedExternal {
 		client := httpClient
+		if client == nil {
+			client = r.getHTTPClient()
+		}
 		if client == nil {
 			client = &http.Client{Timeout: 90 * time.Second}
 		}
@@ -203,6 +194,9 @@ func (r *Repository) Capture(ctx context.Context, req CaptureRequest) (Memory, e
 		SupersedesID:     supersedes,
 		SupersededReason: req.SupersededReason,
 		OccurredAt:       req.OccurredAt,
+		ScheduledDate:    req.ScheduledDate,
+		TimeRange:        req.TimeRange,
+		TimeBlocking:     req.TimeBlocking,
 		EntityIDs:        mergedEntities,
 		Tags:             req.Tags,
 		Pinned:           req.Pinned,

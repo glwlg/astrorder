@@ -72,7 +72,35 @@ func normalizeSettings(in Settings) Settings {
 	in.BoundEffort = strings.TrimSpace(in.BoundEffort)
 	in.StewardSessionKey = strings.TrimSpace(in.StewardSessionKey)
 	in.StewardSessionTitle = strings.TrimSpace(in.StewardSessionTitle)
+	in.ActiveRealmID = strings.TrimSpace(in.ActiveRealmID)
+	in.RealmSessionKeys = cloneStringMap(in.RealmSessionKeys)
+	in.RealmSessionTitles = cloneStringMap(in.RealmSessionTitles)
 	return in
+}
+
+func cloneStringMap(in map[string]string) map[string]string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		ck := strings.TrimSpace(k)
+		cv := strings.TrimSpace(v)
+		if ck != "" && cv != "" {
+			out[ck] = cv
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func cloneSettings(in Settings) Settings {
+	cp := in
+	cp.RealmSessionKeys = cloneStringMap(in.RealmSessionKeys)
+	cp.RealmSessionTitles = cloneStringMap(in.RealmSessionTitles)
+	return cp
 }
 
 func decodePref(ctx context.Context, st *store.Store, key string, dst any) bool {
@@ -288,13 +316,14 @@ func (s *Service) Snapshot(ctx context.Context) LiveState {
 		avatarState = AvatarStateBriefing
 	}
 
+	settingsCopy := cloneSettings(s.settings)
 	return LiveState{
 		AvatarState:         avatarState,
 		ListeningText:       listeningText,
 		ListeningPhase:      listeningPhase,
 		LastUserText:        s.lastUserText,
 		LastReply:           lastReplyCopy,
-		Settings:            s.settings,
+		Settings:            settingsCopy,
 		ActiveJobs:          activeJobs,
 		RecentJobs:          recentJobs,
 		PendingDecisions:    decisions,
@@ -305,10 +334,16 @@ func (s *Service) Snapshot(ctx context.Context) LiveState {
 			UnreadBriefings:  unreadBriefings,
 		},
 		MeetingSilent:       meetingSilent,
-		BoundMode:           s.settings.HasBoundSteward(),
+		BoundMode:           settingsCopy.HasBoundSteward(),
 		StewardBusy:         s.stewardBusy,
-		StewardSessionKey:   s.settings.StewardSessionKey,
-		StewardSessionTitle: s.settings.StewardSessionTitle,
+		StewardSessionKey:   settingsCopy.StewardSessionKey,
+		StewardSessionTitle: settingsCopy.StewardSessionTitle,
+		ActiveRealmID:       settingsCopy.ActiveRealmID,
+		RealmSessionKeys:    cloneStringMap(settingsCopy.RealmSessionKeys),
+		RealmSessionTitles:  cloneStringMap(settingsCopy.RealmSessionTitles),
+		LastRoutedRealmID:   s.lastRoutedRealmID,
+		LastRoutedRealmName: s.lastRoutedRealmName,
+		LastRoutingSource:   s.lastRoutingSource,
 		UpdatedAt:           s.nowRFC3339(),
 	}
 }
@@ -346,6 +381,41 @@ func (s *Service) publishState(ctx context.Context) {
 		pubCtx = context.Background()
 	}
 	_ = s.publisher.Publish(pubCtx, "concierge.state", payload)
+}
+
+func (s *Service) publishScheduleUpsert(ctx context.Context, item store.SessionSchedule) {
+	if s.publisher == nil {
+		return
+	}
+	raw, err := json.Marshal(item)
+	if err != nil {
+		return
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return
+	}
+	pubCtx := ctx
+	if pubCtx == nil || pubCtx.Err() != nil {
+		pubCtx = context.Background()
+	}
+	_ = s.publisher.Publish(pubCtx, "session_schedule.upsert", payload)
+}
+
+// ReloadSettings refreshes cached Concierge settings from SQLite after external updates
+// (such as mind.realms.migrate_session) and broadcasts the live state.
+func (s *Service) ReloadSettings(ctx context.Context) {
+	if s == nil || s.store == nil {
+		return
+	}
+	s.mu.Lock()
+	cfg := DefaultSettings()
+	if decodePref(ctx, s.store, PrefSettings, &cfg) {
+		s.settings = normalizeSettings(cfg)
+		s.loaded = true
+	}
+	s.mu.Unlock()
+	s.publishState(ctx)
 }
 
 func firstNonEmpty(vals ...string) string {

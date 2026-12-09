@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"astrorder.dev/app-server/internal/aiprovider"
+	"astrorder.dev/app-server/internal/decision"
 	"astrorder.dev/app-server/internal/llmcompat"
 	"astrorder.dev/app-server/internal/noosphere"
 	"astrorder.dev/app-server/internal/settingsapi"
@@ -73,6 +74,9 @@ type Service struct {
 	stewardBusy          bool
 	stewardWatchID       string
 	stewardPendingSource string
+	lastRoutedRealmID    string
+	lastRoutedRealmName  string
+	lastRoutingSource    string
 	wg                   sync.WaitGroup
 }
 
@@ -166,14 +170,14 @@ func (s *Service) GetSettings(ctx context.Context) Settings {
 	s.loadPersistentState(ctx)
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.settings
+	return cloneSettings(s.settings)
 }
 
 // UpdateSettings patches and persists concierge settings.
 func (s *Service) UpdateSettings(ctx context.Context, patch SettingsPatch) Settings {
 	s.loadPersistentState(ctx)
 	s.mu.Lock()
-	next := s.settings
+	next := cloneSettings(s.settings)
 	routeChanged := false
 	if patch.Skin != nil {
 		next.Skin = *patch.Skin
@@ -242,19 +246,64 @@ func (s *Service) UpdateSettings(ctx context.Context, patch SettingsPatch) Setti
 		// Re-binding project/workspace/agent rotates cleanly to a fresh persistent Steward session.
 		next.StewardSessionKey = ""
 		next.StewardSessionTitle = ""
+		next.RealmSessionKeys = nil
+		next.RealmSessionTitles = nil
 		s.stewardBusy = false
 		s.stewardWatchID = ""
 	}
+	if patch.RealmSessionKeys != nil {
+		next.RealmSessionKeys = cloneStringMap(patch.RealmSessionKeys)
+	}
+	if patch.RealmSessionTitles != nil {
+		next.RealmSessionTitles = cloneStringMap(patch.RealmSessionTitles)
+	}
+	if patch.ActiveRealmID != nil {
+		rid := cleanRealmHint(*patch.ActiveRealmID)
+		next.ActiveRealmID = rid
+		if patch.StewardSessionKey == nil && rid != "" && next.RealmSessionKeys != nil {
+			if mapped := strings.TrimSpace(next.RealmSessionKeys[rid]); mapped != "" {
+				next.StewardSessionKey = mapped
+				next.StewardSessionTitle = strings.TrimSpace(next.RealmSessionTitles[rid])
+			}
+		}
+	}
 	if patch.StewardSessionKey != nil {
-		next.StewardSessionKey = strings.TrimSpace(*patch.StewardSessionKey)
-		if next.StewardSessionKey == "" {
+		key := strings.TrimSpace(*patch.StewardSessionKey)
+		next.StewardSessionKey = key
+		if key == "" {
 			next.StewardSessionTitle = ""
 		}
 		s.stewardBusy = false
 		s.stewardWatchID = ""
+		if patch.RealmSessionRealmID != nil {
+			if targetRealm := cleanRealmHint(*patch.RealmSessionRealmID); targetRealm != "" {
+				if next.RealmSessionKeys == nil {
+					next.RealmSessionKeys = make(map[string]string)
+				}
+				if next.RealmSessionTitles == nil {
+					next.RealmSessionTitles = make(map[string]string)
+				}
+				if key == "" {
+					delete(next.RealmSessionKeys, targetRealm)
+					delete(next.RealmSessionTitles, targetRealm)
+				} else {
+					next.RealmSessionKeys[targetRealm] = key
+					next.ActiveRealmID = targetRealm
+				}
+			}
+		}
 	}
 	if patch.StewardSessionTitle != nil {
-		next.StewardSessionTitle = strings.TrimSpace(*patch.StewardSessionTitle)
+		title := strings.TrimSpace(*patch.StewardSessionTitle)
+		next.StewardSessionTitle = title
+		if patch.RealmSessionRealmID != nil {
+			if targetRealm := cleanRealmHint(*patch.RealmSessionRealmID); targetRealm != "" && title != "" {
+				if next.RealmSessionTitles == nil {
+					next.RealmSessionTitles = make(map[string]string)
+				}
+				next.RealmSessionTitles[targetRealm] = title
+			}
+		}
 	}
 	next = normalizeSettings(next)
 	s.settings = next
@@ -269,7 +318,7 @@ func (s *Service) UpdateSettings(ctx context.Context, patch SettingsPatch) Setti
 		}
 	}
 	s.publishState(ctx)
-	return next
+	return cloneSettings(next)
 }
 
 // HandleRemoteVoiceEvent is invoked directly from audio.BLERemoteVoiceManager
@@ -391,7 +440,7 @@ func (s *Service) HandleUtterance(ctx context.Context, req UtteranceRequest) (Ut
 		s.listeningTimer.Stop()
 		s.listeningTimer = nil
 	}
-	settings := s.settings
+	settings := cloneSettings(s.settings)
 	s.mu.Unlock()
 
 	shouldSpeak := s.shouldSpeakForSource(source, settings)
@@ -424,8 +473,8 @@ func (s *Service) HandleUtterance(ctx context.Context, req UtteranceRequest) (Ut
 	}
 
 	// Stage 1: Fast UI / voice control shortcuts & status briefing (0ms).
-	if forceNew, remainder, isNewSess := detectNewSessionCommand(text); isNewSess {
-		return s.NewStewardSession(ctx, remainder, source, forceNew)
+	if _, remainder, isNewSess := detectNewSessionCommand(text); isNewSess {
+		return s.NewStewardSessionForRealm(ctx, req.RealmID, remainder, source, false)
 	}
 	if reply, planned, handled := s.tryFastControlCommand(ctx, text); handled {
 		s.mu.RLock()
@@ -472,19 +521,30 @@ func (s *Service) HandleUtterance(ctx context.Context, req UtteranceRequest) (Ut
 				State:            s.Snapshot(ctx),
 			}, nil
 		}
-		return s.sendToBoundSteward(ctx, text, source, req.RealmID, false)
+		voiceMode := req.VoiceMode || isVoiceAutoRouteSource(source)
+		return s.sendToBoundSteward(ctx, text, source, req.RealmID, req.AutoRouteRealm, voiceMode, false)
 	}
 
 	// Stage 2: Multi-clause multi-realm planning & execution.
 	env := s.gatherWorldContext(ctx)
 	clauses := splitUtteranceClauses(text)
+	// For single-clause utterances in lightweight mode, invoke Decision Model intent routing
+	// when requested or on voice channels; multi-clause commands keep per-clause isolation.
+	var routed resolvedRealm
+	effectiveRealmHint := cleanRealmHint(req.RealmID)
+	if len(clauses) <= 1 {
+		routed = s.resolveStewardRealm(ctx, text, source, req.RealmID, req.AutoRouteRealm, settings)
+		if routed.Source == "decision_model" || routed.Source == "explicit" {
+			effectiveRealmHint = routed.ID
+		}
+	}
 	plannedActions := make([]PlannedAction, 0, len(clauses))
 	dispatched := make([]DispatchedJob, 0)
 	newDecisions := make([]PendingDecision, 0)
 	replyParts := make([]string, 0, len(clauses))
 
 	for _, clause := range clauses {
-		plan := s.planSingleClause(ctx, clause, req.RealmID, env, settings)
+		plan := s.planSingleClause(ctx, clause, effectiveRealmHint, env, settings)
 		plannedActions = append(plannedActions, plan)
 
 		switch plan.Kind {
@@ -590,13 +650,17 @@ func (s *Service) HandleUtterance(ctx context.Context, req UtteranceRequest) (Ut
 	s.recordReply(ctx, spokenReply, shouldSpeak, source, len(plannedActions))
 
 	return UtteranceResponse{
-		OK:               true,
-		SpokenReply:      spokenReply,
-		ShouldSpeak:      shouldSpeak,
-		Actions:          plannedActions,
-		DispatchedJobs:   dispatched,
-		PendingDecisions: newDecisions,
-		State:            s.Snapshot(ctx),
+		OK:                true,
+		SpokenReply:       spokenReply,
+		ShouldSpeak:       shouldSpeak,
+		RoutedRealmID:     routed.ID,
+		RoutedRealmName:   routed.Name,
+		RoutingSource:     routed.Source,
+		RoutingConfidence: routed.Confidence,
+		Actions:           plannedActions,
+		DispatchedJobs:    dispatched,
+		PendingDecisions:  newDecisions,
+		State:             s.Snapshot(ctx),
 	}, nil
 }
 
@@ -606,11 +670,20 @@ func (s *Service) OnWatchCompleted(ctx context.Context, watch WatchCompletion) {
 	s.loadPersistentState(ctx)
 	now := s.nowRFC3339()
 
-	// Check if this completion belongs to the bound persistent Steward session turn!
+	// Check if this completion belongs to the bound persistent Steward session turn (across any realm)!
 	s.mu.RLock()
+	matchesRealmSession := false
+	if watch.ChildKey != "" && len(s.settings.RealmSessionKeys) > 0 {
+		for _, k := range s.settings.RealmSessionKeys {
+			if k == watch.ChildKey {
+				matchesRealmSession = true
+				break
+			}
+		}
+	}
 	isSteward := watch.ParentKey == ParentKeySteward ||
 		(s.stewardWatchID != "" && watch.WatchID == s.stewardWatchID) ||
-		(s.settings.StewardSessionKey != "" && watch.ChildKey == s.settings.StewardSessionKey && s.stewardBusy)
+		(s.stewardBusy && ((s.settings.StewardSessionKey != "" && watch.ChildKey == s.settings.StewardSessionKey) || matchesRealmSession))
 	s.mu.RUnlock()
 	if isSteward {
 		s.handleStewardTurnCompleted(ctx, watch)
@@ -906,28 +979,64 @@ func (s *Service) ListTargets(ctx context.Context) TargetsResponse {
 	return resp
 }
 
-// NewStewardSession resets the sticky Steward session so the next turn (or optional prompt)
-// launches a fresh session in the bound project workspace.
+// NewStewardSession resets the active Realm's sticky Steward session so the next turn
+// (or optional prompt) launches a fresh session without disturbing other Realms' sessions.
 func (s *Service) NewStewardSession(ctx context.Context, openingPrompt string, source string, _ bool) (UtteranceResponse, error) {
+	return s.NewStewardSessionForRealm(ctx, "", openingPrompt, source, false)
+}
+
+// NewStewardSessionForRealm rotates the persistent Steward session for a specific Noosphere Realm
+// (or the currently active Realm when realmID is empty), preserving other Realms' ongoing sessions
+// unless resetAll is true.
+func (s *Service) NewStewardSessionForRealm(ctx context.Context, realmID string, openingPrompt string, source string, resetAll bool) (UtteranceResponse, error) {
 	s.loadPersistentState(ctx)
 	if strings.TrimSpace(source) == "" {
 		source = "text"
 	}
+	targetRealm := cleanRealmHint(realmID)
+	openingPrompt = strings.TrimSpace(openingPrompt)
+
 	s.mu.Lock()
-	s.settings.StewardSessionKey = ""
-	s.settings.StewardSessionTitle = ""
+	if resetAll {
+		s.settings.StewardSessionKey = ""
+		s.settings.StewardSessionTitle = ""
+		s.settings.RealmSessionKeys = nil
+		s.settings.RealmSessionTitles = nil
+	} else if openingPrompt == "" {
+		resetRealm := firstNonEmpty(targetRealm, s.settings.ActiveRealmID)
+		if resetRealm != "" {
+			if s.settings.RealmSessionKeys != nil {
+				delete(s.settings.RealmSessionKeys, resetRealm)
+			}
+			if s.settings.RealmSessionTitles != nil {
+				delete(s.settings.RealmSessionTitles, resetRealm)
+			}
+		}
+		if resetRealm == "" || resetRealm == s.settings.ActiveRealmID || len(s.settings.RealmSessionKeys) == 0 {
+			s.settings.StewardSessionKey = ""
+			s.settings.StewardSessionTitle = ""
+		}
+		targetRealm = resetRealm
+	}
 	s.stewardBusy = false
 	s.stewardWatchID = ""
-	settings := s.settings
+	settings := cloneSettings(s.settings)
 	s.persistLocked(ctx)
 	s.mu.Unlock()
 
-	openingPrompt = strings.TrimSpace(openingPrompt)
 	if openingPrompt != "" && settings.HasBoundSteward() && s.sendToSteward != nil {
-		return s.sendToBoundSteward(ctx, openingPrompt, source, "", true)
+		// Opening prompt with explicit realm honors it; otherwise auto-route via Decision Model!
+		voiceMode := isVoiceAutoRouteSource(source)
+		return s.sendToBoundSteward(ctx, openingPrompt, source, targetRealm, targetRealm == "", voiceMode, true)
 	}
 
+	realmName, _ := s.resolveRealmMeta(ctx, targetRealm)
 	reply := "已为你重置识海化身会话，下一句对话将开启全新会话。"
+	if resetAll {
+		reply = "已为你重置所有识海域的常驻会话，下一句对话将开启全新会话。"
+	} else if realmName != "" {
+		reply = fmt.Sprintf("已为你重置「%s」域识海会话（其他域对话不受影响），下一句将开启全新会话。", realmName)
+	}
 	if !settings.HasBoundSteward() {
 		reply = "已清空当前上下文；如需固定项目续聊，请点击化身面板绑定你的专属项目与执行体。"
 	}
@@ -935,79 +1044,386 @@ func (s *Service) NewStewardSession(ctx context.Context, openingPrompt string, s
 	s.recordReply(ctx, reply, shouldSpeak, source, 1)
 	s.publishState(ctx)
 	return UtteranceResponse{
-		OK:          true,
-		SpokenReply: reply,
-		ShouldSpeak: shouldSpeak,
+		OK:              true,
+		SpokenReply:     reply,
+		ShouldSpeak:     shouldSpeak,
+		RoutedRealmID:   targetRealm,
+		RoutedRealmName: realmName,
 		Actions: []PlannedAction{{
-			Kind:   "control_ui",
-			Level:  AutonomyL1,
-			Title:  "开启新会话",
-			Reason: "new_steward_session",
+			Kind:      "control_ui",
+			Level:     AutonomyL1,
+			Title:     "开启新会话",
+			RealmID:   targetRealm,
+			RealmName: realmName,
+			Reason:    "new_steward_session",
 		}},
 		State: s.Snapshot(ctx),
 	}, nil
 }
 
-func (s *Service) sendToBoundSteward(ctx context.Context, text, source, realmID string, forceNew bool) (UtteranceResponse, error) {
+type resolvedRealm struct {
+	ID         string
+	Name       string
+	Accent     string
+	Source     string // explicit | decision_model | heuristic | default
+	Confidence float64
+}
+
+func cleanRealmHint(raw string) string {
+	v := strings.TrimSpace(raw)
+	switch strings.ToLower(v) {
+	case "", "auto", "all", "panorama":
+		return ""
+	default:
+		return v
+	}
+}
+
+func isVoiceAutoRouteSource(source string) bool {
+	switch strings.ToLower(strings.TrimSpace(source)) {
+	case "ble_remote", "holo_voice", "voice_web":
+		return true
+	default:
+		return false
+	}
+}
+
+// resolveStewardRealm determines which Noosphere Realm conversation an utterance belongs to.
+//   - Desktop explicit selection (non-voice source with concrete realm_id and !autoRoute) is honored directly.
+//   - Voice dialogues (ble_remote / holo_voice / voice_web), autoRoute=true, or empty/auto realm_id
+//     invoke the unified Decision Model (System One / Jev, gated by sensitive_safe) to classify user intent
+//     across the user's dynamic Realms, gracefully falling back to local heuristic matching when offline.
+func (s *Service) resolveStewardRealm(ctx context.Context, text, source, hintRealmID string, autoRoute bool, settings Settings) resolvedRealm {
+	hint := cleanRealmHint(hintRealmID)
+	if s.noosphere == nil {
+		return resolvedRealm{
+			ID:     firstNonEmpty(hint, settings.ActiveRealmID),
+			Source: "default",
+		}
+	}
+	_ = s.noosphere.EnsureBootstrapped(ctx)
+	allRealms, err := s.noosphere.ListRealms(ctx)
+	if err != nil || len(allRealms) == 0 {
+		return resolvedRealm{
+			ID:     firstNonEmpty(hint, settings.ActiveRealmID),
+			Source: "default",
+		}
+	}
+
+	activeRealms := make([]noosphere.Realm, 0, len(allRealms))
+	for _, r := range allRealms {
+		if !r.Archived {
+			activeRealms = append(activeRealms, r)
+		}
+	}
+	if len(activeRealms) == 0 {
+		activeRealms = allRealms
+	}
+
+	findRealm := func(ref string) *noosphere.Realm {
+		ref = strings.TrimSpace(ref)
+		if ref == "" {
+			return nil
+		}
+		for i := range activeRealms {
+			if strings.EqualFold(activeRealms[i].ID, ref) || strings.EqualFold(activeRealms[i].Slug, ref) || strings.EqualFold(activeRealms[i].Name, ref) {
+				cp := activeRealms[i]
+				return &cp
+			}
+		}
+		return nil
+	}
+
+	// 1. Desktop explicit selection: honor directly without overriding.
+	if hint != "" && !autoRoute && !isVoiceAutoRouteSource(source) {
+		if r := findRealm(hint); r != nil {
+			return resolvedRealm{
+				ID:         r.ID,
+				Name:       r.Name,
+				Accent:     r.Accent,
+				Source:     "explicit",
+				Confidence: 1.0,
+			}
+		}
+	}
+
+	// Single realm: no routing ambiguity.
+	if len(activeRealms) == 1 {
+		r := activeRealms[0]
+		return resolvedRealm{
+			ID:         r.ID,
+			Name:       r.Name,
+			Accent:     r.Accent,
+			Source:     "default",
+			Confidence: 1.0,
+		}
+	}
+
+	// Determine sticky fallback realm (active realm -> hint -> first realm) for follow-up continuity.
+	fallbackRealm := findRealm(firstNonEmpty(hint, settings.ActiveRealmID))
+	if fallbackRealm == nil {
+		cp := activeRealms[0]
+		fallbackRealm = &cp
+	}
+
+	// 2. Decision Model intent routing (fast System One / Jev, strictly generic over user's Realms).
+	entities, _ := s.noosphere.ListEntities(ctx, "")
+	if s.store != nil && strings.TrimSpace(text) != "" {
+		entitiesByRealm := make(map[string][]string, len(activeRealms))
+		for _, ent := range entities {
+			if ent.Name == "" || ent.RealmID == "" {
+				continue
+			}
+			if len(entitiesByRealm[ent.RealmID]) < 6 {
+				entitiesByRealm[ent.RealmID] = append(entitiesByRealm[ent.RealmID], ent.Name)
+			}
+		}
+
+		criteria := make(map[string]string, len(activeRealms))
+		var realmLines []string
+		for _, r := range activeRealms {
+			var parts []string
+			parts = append(parts, r.Name)
+			if r.Description != "" {
+				parts = append(parts, trimRunes(r.Description, 72))
+			}
+			if len(r.ProjectNames) > 0 {
+				parts = append(parts, "关联项目:"+strings.Join(r.ProjectNames, "/"))
+			}
+			if len(r.ProjectTags) > 0 {
+				parts = append(parts, "标签:"+strings.Join(r.ProjectTags, "/"))
+			}
+			if ents := entitiesByRealm[r.ID]; len(ents) > 0 {
+				parts = append(parts, "常见实体:"+strings.Join(ents, "/"))
+			}
+			desc := strings.Join(parts, "；")
+			criteria[r.ID] = desc
+			realmLines = append(realmLines, fmt.Sprintf("- %s: %s", r.ID, desc))
+		}
+
+		res, evalErr := decision.Evaluate(ctx, s.store, decision.EvalRequest{
+			Feature: "concierge.realm_route",
+			State: map[string]any{
+				"active_realm_id":   fallbackRealm.ID,
+				"active_realm_name": fallbackRealm.Name,
+				"source":            source,
+				"available_realms":  realmLines,
+				"utterance":         trimRunes(text, 400),
+			},
+			Questions: map[string]any{
+				"target_realm": map[string]any{
+					"type":         "choice",
+					"instructions": "判断 state.utterance 最适合进入哪个识海域的专属对话会话。如果明显涉及某个领域的主题、项目、资产、人物或场景，请选择该域 ID；如果是对上一轮对话的简短追问、承接、指代（如'把刚才第二项转成待办'、'继续'、'展开讲讲'）或无明显领域特征，请选择当前活跃识海域（state.active_realm_id）。",
+					"criteria":     criteria,
+				},
+			},
+			CacheKey:           fmt.Sprintf("concierge:route:%s:%s", fallbackRealm.ID, strings.ToLower(trimRunes(text, 160))),
+			CacheTTL:           2 * time.Minute,
+			Timeout:            4 * time.Second,
+			RequireSafeChannel: true,
+			HTTPClient:         s.httpClient,
+		})
+		if evalErr == nil {
+			ans := res.Choice("target_realm")
+			if ans.Choice != "" && (!ans.HasConfidence || ans.Confidence >= 0.65) {
+				if picked := findRealm(ans.Choice); picked != nil {
+					conf := ans.Confidence
+					if !ans.HasConfidence {
+						conf = 0.8
+					}
+					return resolvedRealm{
+						ID:         picked.ID,
+						Name:       picked.Name,
+						Accent:     picked.Accent,
+						Source:     "decision_model",
+						Confidence: conf,
+					}
+				}
+			}
+		}
+	}
+
+	// 3. Deterministic heuristic fallback (preserves follow-up continuity on active realm).
+	matched := matchBestRealm(text, fallbackRealm.ID, worldContext{
+		Realms:   activeRealms,
+		Entities: entities,
+	})
+	if matched != nil {
+		return resolvedRealm{
+			ID:         matched.ID,
+			Name:       matched.Name,
+			Accent:     matched.Accent,
+			Source:     "heuristic",
+			Confidence: 0.6,
+		}
+	}
+	return resolvedRealm{
+		ID:         fallbackRealm.ID,
+		Name:       fallbackRealm.Name,
+		Accent:     fallbackRealm.Accent,
+		Source:     "default",
+		Confidence: 0.5,
+	}
+}
+
+func (s *Service) sendToBoundSteward(ctx context.Context, text, source, realmID string, autoRoute bool, voiceMode bool, forceNew bool) (UtteranceResponse, error) {
 	s.mu.RLock()
-	settings := s.settings
+	settings := cloneSettings(s.settings)
 	s.mu.RUnlock()
+
+	routed := s.resolveStewardRealm(ctx, text, source, realmID, autoRoute, settings)
+
+	// Look up the dedicated sticky session for the routed Realm (one conversation per Realm).
+	existingSessionKey := ""
+	if routed.ID != "" && settings.RealmSessionKeys != nil {
+		existingSessionKey = strings.TrimSpace(settings.RealmSessionKeys[routed.ID])
+	}
+	// Seamless one-time migration from legacy single StewardSessionKey when no realm map exists yet.
+	if existingSessionKey == "" && len(settings.RealmSessionKeys) == 0 && settings.StewardSessionKey != "" {
+		if settings.ActiveRealmID == "" || settings.ActiveRealmID == routed.ID {
+			existingSessionKey = settings.StewardSessionKey
+		}
+	}
+	prevKey := existingSessionKey
+
+	// Resolve (and auto-provision/rebuild if missing) this Realm's dedicated managed workspace
+	// so every Realm has its own isolated Agent directory and AGENTS.md without manual folder management.
+	effectiveWorkspace := settings.BoundWorkspace
+	effectiveProjectName := settings.BoundProjectName
+	effectiveProjectKey := settings.BoundProjectKey
+	if s.noosphere != nil && routed.ID != "" {
+		if wsStatus, wsErr := s.noosphere.EnsureRealmWorkspace(ctx, routed.ID, settings.BoundConnectionID, settings.BoundWorkspace, false); wsErr == nil && strings.TrimSpace(wsStatus.Workspace) != "" {
+			effectiveWorkspace = wsStatus.Workspace
+			effectiveProjectKey = ""
+			if routed.Name != "" {
+				effectiveProjectName = "识海 · " + routed.Name
+			}
+		}
+	}
 
 	res, err := s.sendToSteward(ctx, StewardTurnRequest{
 		OperationID:        randomID("stwd"),
-		ExistingSessionKey: settings.StewardSessionKey,
+		ExistingSessionKey: existingSessionKey,
 		ForceNewSession:    forceNew,
-		ProjectKey:         settings.BoundProjectKey,
-		ProjectName:        settings.BoundProjectName,
-		Workspace:          settings.BoundWorkspace,
+		ProjectKey:         effectiveProjectKey,
+		ProjectName:        effectiveProjectName,
+		Workspace:          effectiveWorkspace,
 		AgentID:            settings.BoundAgentID,
 		Model:              settings.BoundModel,
 		Provider:           settings.BoundProvider,
 		Effort:             settings.BoundEffort,
 		Prompt:             text,
-		RealmID:            realmID,
+		RealmID:            routed.ID,
+		VoiceMode:          voiceMode,
 	})
 	if err != nil {
 		fallback := fmt.Sprintf("连接绑定项目化身失败（%s），请检查执行体是否在线。", err.Error())
 		shouldSpeak := s.shouldSpeakForSource(source, settings)
 		s.recordReply(ctx, fallback, shouldSpeak, source, 0)
 		return UtteranceResponse{
-			OK:          false,
-			SpokenReply: fallback,
-			ShouldSpeak: shouldSpeak,
-			State:       s.Snapshot(ctx),
+			OK:                false,
+			SpokenReply:       fallback,
+			ShouldSpeak:       shouldSpeak,
+			RoutedRealmID:     routed.ID,
+			RoutedRealmName:   routed.Name,
+			RoutingSource:     routed.Source,
+			RoutingConfidence: routed.Confidence,
+			State:             s.Snapshot(ctx),
 		}, err
 	}
 
+	title := firstNonEmpty(res.SessionTitle, trimRunes(text, 24), "新会话")
 	s.mu.Lock()
 	s.settings.StewardSessionKey = res.SessionKey
-	s.settings.StewardSessionTitle = firstNonEmpty(res.SessionTitle, trimRunes(text, 24), "新会话")
+	s.settings.StewardSessionTitle = title
+	if routed.ID != "" {
+		if s.settings.RealmSessionKeys == nil {
+			s.settings.RealmSessionKeys = make(map[string]string)
+		}
+		if s.settings.RealmSessionTitles == nil {
+			s.settings.RealmSessionTitles = make(map[string]string)
+		}
+		s.settings.RealmSessionKeys[routed.ID] = res.SessionKey
+		s.settings.RealmSessionTitles[routed.ID] = title
+		s.settings.ActiveRealmID = routed.ID
+	}
+	s.lastRoutedRealmID = routed.ID
+	s.lastRoutedRealmName = routed.Name
+	s.lastRoutingSource = routed.Source
 	s.stewardBusy = true
 	s.stewardWatchID = res.WatchID
 	s.stewardPendingSource = source
 	s.persistLocked(ctx)
 	s.mu.Unlock()
 
+	if res.CreatedNew && s.store != nil && routed.ID != "" {
+		newAgentID := strings.TrimSpace(res.AgentID)
+		newSessionID := strings.TrimSpace(res.SessionID)
+		if (newAgentID == "" || newSessionID == "") && strings.Contains(res.SessionKey, "::") {
+			if parts := strings.SplitN(res.SessionKey, "::", 2); len(parts) == 2 {
+				if newAgentID == "" {
+					newAgentID = strings.TrimSpace(parts[0])
+				}
+				if newSessionID == "" {
+					newSessionID = strings.TrimSpace(parts[1])
+				}
+			}
+		}
+		if newAgentID != "" && newSessionID != "" {
+			if prevKey != "" && prevKey != res.SessionKey {
+				if parts := strings.SplitN(prevKey, "::", 2); len(parts) == 2 {
+					prevAgentID := strings.TrimSpace(parts[0])
+					prevSessionID := strings.TrimSpace(parts[1])
+					if prevAgentID != "" && prevSessionID != "" && (prevAgentID != newAgentID || prevSessionID != newSessionID) {
+						if migrated, mErr := s.store.MigrateSessionSchedules(ctx, prevAgentID, prevSessionID, newAgentID, newSessionID); mErr == nil {
+							for _, item := range migrated {
+								s.publishScheduleUpsert(ctx, item)
+							}
+						}
+					}
+				}
+			}
+			if sched, created, nErr := noosphere.EnsureRealmNightlySchedule(ctx, s.store, routed.ID, newAgentID, newSessionID); nErr == nil && created && sched != nil {
+				s.publishScheduleUpsert(ctx, *sched)
+			}
+		}
+	}
+
 	projLabel := firstNonEmpty(res.ProjectName, settings.BoundProjectName, settings.BoundProjectKey, "绑定项目")
-	ackText := fmt.Sprintf("已在「%s」常驻会话中继续处理，稍候为你汇报…", trimRunes(projLabel, 18))
-	if res.CreatedNew {
+	var ackText string
+	if routed.Name != "" {
+		if res.CreatedNew {
+			ackText = fmt.Sprintf("已路由至「%s」域并开启专属会话，正在思考回复…", trimRunes(routed.Name, 14))
+		} else {
+			ackText = fmt.Sprintf("已在「%s」域常驻会话中继续处理，稍候为你汇报…", trimRunes(routed.Name, 14))
+		}
+	} else if res.CreatedNew {
 		ackText = fmt.Sprintf("已为「%s」开启识海化身常驻会话，正在思考回复…", trimRunes(projLabel, 18))
+	} else {
+		ackText = fmt.Sprintf("已在「%s」常驻会话中继续处理，稍候为你汇报…", trimRunes(projLabel, 18))
 	}
 	// Stay silent on interim ack so TTS speaks the Steward Agent's real reply as soon as the turn finishes!
 	s.recordReply(ctx, ackText, false, source, 1)
 	s.publishState(ctx)
 
 	return UtteranceResponse{
-		OK:          true,
-		SpokenReply: ackText,
-		ShouldSpeak: false,
+		OK:                true,
+		SpokenReply:       ackText,
+		ShouldSpeak:       false,
+		RoutedRealmID:     routed.ID,
+		RoutedRealmName:   routed.Name,
+		RoutingSource:     routed.Source,
+		RoutingConfidence: routed.Confidence,
 		Actions: []PlannedAction{{
-			Kind:      "steward_turn",
-			Level:     AutonomyL1,
-			Title:     firstNonEmpty(res.SessionTitle, projLabel),
-			Project:   projLabel,
-			Workspace: res.Workspace,
-			Reason:    map[bool]string{true: "created_new_session", false: "continued_session"}[res.CreatedNew],
+			Kind:        "steward_turn",
+			Level:       AutonomyL1,
+			Title:       firstNonEmpty(res.SessionTitle, projLabel),
+			RealmID:     routed.ID,
+			RealmName:   routed.Name,
+			RealmAccent: routed.Accent,
+			Project:     projLabel,
+			Workspace:   res.Workspace,
+			Reason:      map[bool]string{true: "created_new_session", false: "continued_session"}[res.CreatedNew],
 		}},
 		State: s.Snapshot(ctx),
 	}, nil
@@ -1022,10 +1438,10 @@ func (s *Service) handleStewardTurnCompleted(ctx context.Context, watch WatchCom
 	s.stewardBusy = false
 	s.stewardWatchID = ""
 	s.stewardPendingSource = ""
-	settings := s.settings
+	settings := cloneSettings(s.settings)
 	s.mu.Unlock()
 
-	replyText := distillBriefSummary(watch.ReplySummary, 180)
+	replyText := distillSpokenReply(watch.ReplySummary, 420)
 	if replyText == "" {
 		if watch.State == "completed" {
 			replyText = "已完成处理，点击化身可查看完整对话。"
@@ -1811,13 +2227,21 @@ func (s *Service) answerFromNoosphere(ctx context.Context, query string, realmID
 
 func (s *Service) recordReply(ctx context.Context, text string, shouldSpeak bool, source string, actionsCount int) {
 	now := s.nowRFC3339()
+	desktopSpeak := shouldSpeak
+	mobileSpeak := false
+	if strings.EqualFold(strings.TrimSpace(source), "mobile_pwa") {
+		// Replies initiated from Mobile PWA must play on the phone, never hijack desktop PC speakers.
+		desktopSpeak = false
+		mobileSpeak = shouldSpeak
+	}
 	reply := &ReplySnapshot{
-		ID:           randomID("rep"),
-		Text:         text,
-		ShouldSpeak:  shouldSpeak,
-		Source:       source,
-		ActionsCount: actionsCount,
-		CreatedAt:    now,
+		ID:                randomID("rep"),
+		Text:              text,
+		ShouldSpeak:       desktopSpeak,
+		MobileShouldSpeak: mobileSpeak,
+		Source:            source,
+		ActionsCount:      actionsCount,
+		CreatedAt:         now,
 	}
 	s.mu.Lock()
 	s.lastReply = reply
@@ -1855,6 +2279,11 @@ func distillBriefSummary(raw string, maxRunes int) string {
 		if l == "" || strings.HasPrefix(l, "```") {
 			continue
 		}
+		l = strings.NewReplacer("**", "", "__", "", "`", "").Replace(l)
+		l = strings.TrimSpace(l)
+		if l == "" {
+			continue
+		}
 		picked = append(picked, l)
 		if len(picked) >= 2 {
 			break
@@ -1862,6 +2291,56 @@ func distillBriefSummary(raw string, maxRunes int) string {
 	}
 	joined := strings.Join(picked, " ")
 	return trimRunes(joined, maxRunes)
+}
+
+// distillSpokenReply cleans Markdown syntax from a Steward Agent reply while preserving
+// complete multi-line answers up to maxRunes (ending cleanly on sentence punctuation rather
+// than cutting off after 2 lines or right after a colon).
+func distillSpokenReply(raw string, maxRunes int) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	lines := strings.Split(s, "\n")
+	parts := make([]string, 0, len(lines))
+	inCodeBlock := false
+	replacer := strings.NewReplacer("**", "", "__", "", "`", "")
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "```") {
+			inCodeBlock = !inCodeBlock
+			continue
+		}
+		if inCodeBlock || trimmed == "" {
+			continue
+		}
+		l := strings.TrimSpace(strings.TrimLeft(trimmed, "#*-•> "))
+		l = strings.TrimSpace(replacer.Replace(l))
+		if l == "" {
+			continue
+		}
+		parts = append(parts, l)
+		if len(parts) >= 12 {
+			break
+		}
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	joined := strings.Join(parts, " ")
+	runes := []rune(joined)
+	if maxRunes <= 0 || len(runes) <= maxRunes {
+		return joined
+	}
+	// Prefer trimming cleanly at the last sentence boundary inside the budget.
+	cut := runes[:maxRunes]
+	for i := len(cut) - 1; i >= maxRunes/2; i-- {
+		switch cut[i] {
+		case '。', '！', '？', '!', '?', '；', ';':
+			return strings.TrimSpace(string(cut[:i+1]))
+		}
+	}
+	return strings.TrimSpace(string(cut)) + "…"
 }
 
 func containsAny(haystack string, needles ...string) bool {

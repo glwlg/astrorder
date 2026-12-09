@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+
+	"astrorder.dev/app-server/internal/noosphere"
 )
 
 // ConciergeDelegateRequest carries a background task delegated from the Noosphere Concierge control plane.
@@ -46,7 +48,10 @@ type StewardTurnRequest struct {
 	Effort             string
 	Prompt             string
 	RealmID            string
+	VoiceMode          bool
 }
+
+const voiceDialoguePromptPrefix = "[语音对话模式：用户当前正在与你进行语音交互，你的回复将直接通过语音朗读给用户听。请用自然口语直接回答核心结论与最多 2～3 个简明要点，控制在 180 字以内；禁止使用 Markdown 符号（如 **、#、代码块）、长编号清单或“直接选编号”等纯文字排版引导语。]\n\n"
 
 // StewardTurnResult reports which persistent Steward session received the turn and its reply watcher.
 type StewardTurnResult struct {
@@ -205,9 +210,13 @@ func (h *Handler) SendToStewardSession(ctx context.Context, req StewardTurnReque
 	if h == nil || h.options.Store == nil {
 		return StewardTurnResult{}, NewAgentApiError("unavailable", "store is not configured")
 	}
-	prompt := strings.TrimSpace(req.Prompt)
-	if prompt == "" {
+	rawPrompt := strings.TrimSpace(req.Prompt)
+	if rawPrompt == "" {
 		return StewardTurnResult{}, NewAgentApiError("invalid_input", "prompt is required")
+	}
+	outboundPrompt := rawPrompt
+	if req.VoiceMode {
+		outboundPrompt = voiceDialoguePromptPrefix + rawPrompt
 	}
 
 	// Path A: Continue the existing sticky Steward session when valid and matching bound agent.
@@ -216,38 +225,48 @@ func (h *Handler) SendToStewardSession(ctx context.Context, req StewardTurnReque
 		aid, sid := strings.TrimSpace(parts[0]), strings.TrimSpace(parts[1])
 		if aid != "" && sid != "" && (strings.TrimSpace(req.AgentID) == "" || strings.EqualFold(aid, strings.TrimSpace(req.AgentID))) {
 			if existing, err := h.options.Store.GetSession(ctx, aid, sid); err == nil && existing != nil {
-				var base childReplySnapshot
-				if h.sessionWatcher != nil {
-					_, _ = h.sessionWatcher.Cancel("concierge_steward", "", aid+"::"+sid)
-					base = h.sessionWatcher.inspectChildMessages(ctx, aid, sid)
-				}
-				if sendErr := h.Send(ctx, aid+"::"+sid, prompt); sendErr == nil {
-					title, _ := existing["title"].(string)
-					ws, _ := existing["workspace"].(string)
-					watchID := ""
+				// If this Realm now points to a dedicated managed Noosphere workspace and the prior
+				// sticky session lived in an older/different workspace, rotate cleanly to Path B.
+				existingWS, _ := existing["workspace"].(string)
+				workspaceMismatch := noosphere.IsManagedNoosphereWorkspace(req.Workspace) &&
+					!strings.EqualFold(
+						strings.TrimRight(strings.ReplaceAll(strings.TrimSpace(existingWS), "\\", "/"), "/"),
+						strings.TrimRight(strings.ReplaceAll(strings.TrimSpace(req.Workspace), "\\", "/"), "/"),
+					)
+				if !workspaceMismatch {
+					var base childReplySnapshot
 					if h.sessionWatcher != nil {
-						if w, _, wErr := h.sessionWatcher.Start(ctx, sessionWatchStartOpts{
-							ParentKey:              "concierge_steward",
-							ChildAgentID:           aid,
-							ChildSessionID:         sid,
-							ChildTitle:             title,
-							WaitForNewReplyOnly:    true,
-							BaselineAssistantCount: base.assistantCount,
-							BaselineAssistantID:    base.latestAssistantID,
-						}); wErr == nil {
-							watchID = w.ID
-						}
+						_, _ = h.sessionWatcher.Cancel("concierge_steward", "", aid+"::"+sid)
+						base = h.sessionWatcher.inspectChildMessages(ctx, aid, sid)
 					}
-					return StewardTurnResult{
-						AgentID:      aid,
-						SessionID:    sid,
-						SessionKey:   aid + "::" + sid,
-						SessionTitle: title,
-						WatchID:      watchID,
-						CreatedNew:   false,
-						Workspace:    ws,
-						ProjectName:  req.ProjectName,
-					}, nil
+					if sendErr := h.Send(ctx, aid+"::"+sid, outboundPrompt); sendErr == nil {
+						title, _ := existing["title"].(string)
+						ws, _ := existing["workspace"].(string)
+						watchID := ""
+						if h.sessionWatcher != nil {
+							if w, _, wErr := h.sessionWatcher.Start(ctx, sessionWatchStartOpts{
+								ParentKey:              "concierge_steward",
+								ChildAgentID:           aid,
+								ChildSessionID:         sid,
+								ChildTitle:             title,
+								WaitForNewReplyOnly:    true,
+								BaselineAssistantCount: base.assistantCount,
+								BaselineAssistantID:    base.latestAssistantID,
+							}); wErr == nil {
+								watchID = w.ID
+							}
+						}
+						return StewardTurnResult{
+							AgentID:      aid,
+							SessionID:    sid,
+							SessionKey:   aid + "::" + sid,
+							SessionTitle: title,
+							WatchID:      watchID,
+							CreatedNew:   false,
+							Workspace:    ws,
+							ProjectName:  req.ProjectName,
+						}, nil
+					}
 				}
 			}
 		}
@@ -277,9 +296,15 @@ func (h *Handler) SendToStewardSession(ctx context.Context, req StewardTurnReque
 	if projectRef == "" {
 		projectRef = strings.TrimSpace(req.ProjectKey)
 	}
-	_, resolvedProjName, workspace, _ := h.resolveSessionProject(ctx, projectRef, targetAgent, req.Workspace)
-	if workspace == "" {
+	var resolvedProjName, workspace string
+	if noosphere.IsManagedNoosphereWorkspace(req.Workspace) {
 		workspace = strings.TrimSpace(req.Workspace)
+		resolvedProjName = strings.TrimSpace(req.ProjectName)
+	} else {
+		_, resolvedProjName, workspace, _ = h.resolveSessionProject(ctx, projectRef, targetAgent, req.Workspace)
+		if workspace == "" {
+			workspace = strings.TrimSpace(req.Workspace)
+		}
 	}
 	if workspace == "" {
 		workspace = h.options.DefaultWorkspace
@@ -292,17 +317,21 @@ func (h *Handler) SendToStewardSession(ctx context.Context, req StewardTurnReque
 		projLabel = "常驻总控"
 	}
 
-	// Driven natively by <bound_workspace>/AGENTS.md loaded by the Agent runtime;
-	// pass the user's raw prompt verbatim with ZERO injected text!
-	// Use standard "New Session" sentinel so Astrorder/Agent runtime auto-titles naturally
-	// from the conversation topic instead of redundantly concatenating the project name.
+	// Driven by <bound_workspace>/AGENTS.md plus a one-time Noosphere Realm bootstrap
+	// injected on turn 1 of every newly created Steward session (never repeated on turn 2+);
+	// voice turns prepend a concise spoken-style hint while keeping text turns verbatim.
+	realmForBootstrap := strings.TrimSpace(req.RealmID)
+	if realmForBootstrap == "" {
+		realmForBootstrap = "auto"
+	}
 	spawnPayload := map[string]any{
-		"operation_id":  req.OperationID,
-		"agent_id":      agentID,
-		"title":         "New Session",
-		"workspace":     workspace,
-		"prompt":        prompt,
-		"approval_mode": "full_access",
+		"operation_id":       req.OperationID,
+		"agent_id":           agentID,
+		"title":              "New Session",
+		"workspace":          workspace,
+		"prompt":             outboundPrompt,
+		"approval_mode":      "full_access",
+		"noosphere_realm_id": realmForBootstrap,
 	}
 	if m := strings.TrimSpace(req.Model); m != "" {
 		spawnPayload["model"] = m
@@ -341,7 +370,7 @@ func (h *Handler) SendToStewardSession(ctx context.Context, req StewardTurnReque
 		}
 	}
 	if title == "" {
-		runes := []rune(strings.TrimSpace(prompt))
+		runes := []rune(strings.TrimSpace(rawPrompt))
 		if len(runes) > 20 {
 			title = string(runes[:20])
 		} else {

@@ -122,7 +122,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		var req NewSessionRequest
 		_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 16*1024)).Decode(&req)
-		res, err := h.svc.NewStewardSession(r.Context(), req.Prompt, req.Source, true)
+		res, err := h.svc.NewStewardSessionForRealm(r.Context(), req.RealmID, req.Prompt, req.Source, req.ResetAll)
 		if err != nil {
 			writeJSONError(w, http.StatusBadRequest, err.Error())
 			return

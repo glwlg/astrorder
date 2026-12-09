@@ -50,10 +50,12 @@ type Realm struct {
 	Description       string           `json:"description,omitempty"`
 	Accent            string           `json:"accent"`    // cobalt | orange | teal | mustard | indigo | slate
 	Isolation         string           `json:"isolation"` // strict | shared
-	ProjectTags       []string         `json:"project_tags,omitempty"`
-	ProjectNames      []string         `json:"project_names,omitempty"`
-	WorkspaceMounts   []WorkspaceMount `json:"workspace_mounts,omitempty"`
-	AutoInjectCapsule bool             `json:"auto_inject_capsule"`
+	ProjectTags         []string         `json:"project_tags,omitempty"`
+	ProjectNames        []string         `json:"project_names,omitempty"`
+	WorkspaceMounts     []WorkspaceMount `json:"workspace_mounts,omitempty"`
+	ManagedWorkspace    string           `json:"managed_workspace,omitempty"`
+	ManagedConnectionID string           `json:"managed_connection_id,omitempty"`
+	AutoInjectCapsule   bool             `json:"auto_inject_capsule"`
 	AutoAssimilate    bool             `json:"auto_assimilate"`
 	Sensitivity       string           `json:"sensitivity,omitempty"` // normal | high
 	SortOrder         int              `json:"sort_order"`
@@ -126,6 +128,9 @@ type Memory struct {
 	SupersededByID   string     `json:"superseded_by_id,omitempty"`
 	SupersededReason string     `json:"superseded_reason,omitempty"`
 	OccurredAt       string     `json:"occurred_at"`
+	ScheduledDate    string     `json:"scheduled_date,omitempty"`
+	TimeRange        string     `json:"time_range,omitempty"`
+	TimeBlocking     bool       `json:"time_blocking,omitempty"`
 	EntityIDs        []string   `json:"entity_ids,omitempty"`
 	Tags             []string   `json:"tags,omitempty"`
 	Provenance       Provenance `json:"provenance,omitempty"`
@@ -153,12 +158,12 @@ type Principle struct {
 	UpdatedAt         string   `json:"updated_at"`
 }
 
-// Proposal is a candidate entity, relation, memory, or principle distilled from live Astrorder signals,
+// Proposal is a candidate entity, relation, memory, principle, or project_binding distilled from live Astrorder signals,
 // awaiting 1-click user confirmation so the digital self grows cleanly without noise pollution.
 type Proposal struct {
 	ID         string         `json:"id"`
 	RealmID    string         `json:"realm_id"`
-	Kind       string         `json:"kind"`   // entity | relation | memory | principle
+	Kind       string         `json:"kind"`   // entity | relation | memory | principle | project_binding
 	Status     string         `json:"status"` // pending | accepted | dismissed
 	Title      string         `json:"title"`
 	Summary    string         `json:"summary"`
@@ -172,14 +177,17 @@ type Proposal struct {
 
 // Meta holds Noosphere engine telemetry like last assimilation and V3 proactive cycle timestamps.
 type Meta struct {
-	LastAssimilatedAt  string `json:"last_assimilated_at,omitempty"`
-	LastAutoRunAt      string `json:"last_auto_run_at,omitempty"`
-	LastImportedAt     string `json:"last_imported_at,omitempty"`
-	LastDreamedAt      string `json:"last_dreamed_at,omitempty"`
-	LastMorningBriefAt string `json:"last_morning_brief_at,omitempty"`
-	LastEveningBriefAt string `json:"last_evening_brief_at,omitempty"`
-	TotalConfirmed     int    `json:"total_confirmed"`
-	TotalDismissed     int    `json:"total_dismissed"`
+	LastAssimilatedAt       string            `json:"last_assimilated_at,omitempty"`
+	LastAutoRunAt           string            `json:"last_auto_run_at,omitempty"`
+	LastImportedAt          string            `json:"last_imported_at,omitempty"`
+	LastDreamedAt           string            `json:"last_dreamed_at,omitempty"`
+	LastMorningBriefAt      string            `json:"last_morning_brief_at,omitempty"`
+	LastEveningBriefAt      string            `json:"last_evening_brief_at,omitempty"`
+	RealmLastDreamedAt      map[string]string `json:"realm_last_dreamed_at,omitempty"`
+	RealmLastMorningBriefAt map[string]string `json:"realm_last_morning_brief_at,omitempty"`
+	RealmLastEveningBriefAt map[string]string `json:"realm_last_evening_brief_at,omitempty"`
+	TotalConfirmed          int               `json:"total_confirmed"`
+	TotalDismissed          int               `json:"total_dismissed"`
 }
 
 // LiveSessionLink is a lightweight projection of an active/recent Astrorder session associated with a Realm.
@@ -229,23 +237,48 @@ type OverviewStats struct {
 	OpenLoopCount         int                `json:"open_loop_count,omitempty"`
 }
 
+// CrossRealmScheduleHint carries a privacy-safe, title-and-date-only time conflict hint
+// from another Realm, Action Inbox, or Meeting Action Items so Life/Panoramic views can prevent
+// scheduling clashes without exposing sensitive body text across Realms.
+type CrossRealmScheduleHint struct {
+	Source        string `json:"source"` // "realm_memory" | "todo" | "meeting_action"
+	RealmID       string `json:"realm_id,omitempty"`
+	RealmName     string `json:"realm_name,omitempty"`
+	Accent        string `json:"accent,omitempty"`
+	Title         string `json:"title"`
+	DateLabel     string `json:"date_label,omitempty"`
+	ScheduledDate string `json:"scheduled_date,omitempty"`
+	TimeRange     string `json:"time_range,omitempty"`
+	Priority      string `json:"priority,omitempty"`
+}
+
+// ScheduleRadarResponse is returned by GET /api/v1/noosphere/schedule-radar and mind.schedule.
+type ScheduleRadarResponse struct {
+	OK          bool                     `json:"ok"`
+	RealmID     string                   `json:"realm_id"`
+	Days        int                      `json:"days"`
+	Items       []CrossRealmScheduleHint `json:"items"`
+	GeneratedAt string                   `json:"generated_at"`
+}
+
 // OverviewResponse is returned by GET /api/v1/noosphere/overview.
 type OverviewResponse struct {
-	OK            bool              `json:"ok"`
-	ActiveRealmID string            `json:"active_realm_id"` // "" means panoramic all-realms view
-	Identity      Identity          `json:"identity"`
-	Meta          Meta              `json:"meta"`
-	Realms        []Realm           `json:"realms"`
-	Entities      []Entity          `json:"entities"`
-	Relations     []Relation        `json:"relations"`
-	Memories      []Memory          `json:"memories"`
-	Principles    []Principle       `json:"principles"`
-	Proposals     []Proposal        `json:"proposals"`
-	LiveSessions  []LiveSessionLink `json:"live_sessions"`
-	LiveTodos     []LiveTodoLink    `json:"live_todos"`
-	VaultChecksum string            `json:"vault_checksum,omitempty"`
-	Stats         OverviewStats     `json:"stats"`
-	GeneratedAt   string            `json:"generated_at"`
+	OK                  bool                     `json:"ok"`
+	ActiveRealmID       string                   `json:"active_realm_id"` // "" means panoramic all-realms view
+	Identity            Identity                 `json:"identity"`
+	Meta                Meta                     `json:"meta"`
+	Realms              []Realm                  `json:"realms"`
+	Entities            []Entity                 `json:"entities"`
+	Relations           []Relation               `json:"relations"`
+	Memories            []Memory                 `json:"memories"`
+	Principles          []Principle              `json:"principles"`
+	Proposals           []Proposal               `json:"proposals"`
+	LiveSessions        []LiveSessionLink        `json:"live_sessions"`
+	LiveTodos           []LiveTodoLink           `json:"live_todos"`
+	CrossRealmConflicts []CrossRealmScheduleHint `json:"cross_realm_conflicts"`
+	VaultChecksum       string                   `json:"vault_checksum,omitempty"`
+	Stats               OverviewStats            `json:"stats"`
+	GeneratedAt         string                   `json:"generated_at"`
 }
 
 // MindCapsuleResponse is returned by GET /api/v1/noosphere/capsule and mind.capsule.
@@ -344,6 +377,9 @@ type CaptureRequest struct {
 	SupersedesRef    string   `json:"supersedes_ref,omitempty"`
 	SupersededReason string   `json:"superseded_reason,omitempty"`
 	OccurredAt       string   `json:"occurred_at,omitempty"`
+	ScheduledDate    string   `json:"scheduled_date,omitempty"`
+	TimeRange        string   `json:"time_range,omitempty"`
+	TimeBlocking     bool     `json:"time_blocking,omitempty"`
 	Tags             []string `json:"tags,omitempty"`
 	EntityIDs        []string `json:"entity_ids,omitempty"`
 	EntityRefs       []string `json:"entity_refs,omitempty"`
@@ -402,6 +438,9 @@ type BatchMemoryInput struct {
 	SupersedesRef    string     `json:"supersedes_ref,omitempty"`
 	SupersededReason string     `json:"superseded_reason,omitempty"`
 	OccurredAt       string     `json:"occurred_at,omitempty"`
+	ScheduledDate    string     `json:"scheduled_date,omitempty"`
+	TimeRange        string     `json:"time_range,omitempty"`
+	TimeBlocking     bool       `json:"time_blocking,omitempty"`
 	EntityIDs        []string   `json:"entity_ids,omitempty"`
 	EntityRefs       []string   `json:"entity_refs,omitempty"`
 	Tags             []string   `json:"tags,omitempty"`
@@ -458,15 +497,24 @@ type BatchRequest struct {
 	Memories       []BatchMemoryInput   `json:"memories,omitempty"`
 }
 
+// BatchEntitySummary provides concise entity attribution for chat sync receipts.
+type BatchEntitySummary struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	RealmID string `json:"realm_id"`
+}
+
 // BatchResponse summarizes what was upserted and returns the symbolic ref -> entity ID map.
 type BatchResponse struct {
-	OK                 bool              `json:"ok"`
-	IdentityUpdated    bool              `json:"identity_updated,omitempty"`
-	RealmsUpserted     int               `json:"realms_upserted"`
-	EntitiesUpserted   int               `json:"entities_upserted"`
-	RelationsUpserted  int               `json:"relations_upserted"`
-	PrinciplesUpserted int               `json:"principles_upserted"`
-	MemoriesUpserted   int               `json:"memories_upserted"`
-	RefMap             map[string]string `json:"ref_map,omitempty"`
-	Warnings           []string          `json:"warnings,omitempty"`
+	OK                 bool                 `json:"ok"`
+	RealmID            string               `json:"realm_id,omitempty"`
+	IdentityUpdated    bool                 `json:"identity_updated,omitempty"`
+	RealmsUpserted     int                  `json:"realms_upserted"`
+	EntitiesUpserted   int                  `json:"entities_upserted"`
+	RelationsUpserted  int                  `json:"relations_upserted"`
+	PrinciplesUpserted int                  `json:"principles_upserted"`
+	MemoriesUpserted   int                  `json:"memories_upserted"`
+	Entities           []BatchEntitySummary `json:"entities,omitempty"`
+	RefMap             map[string]string    `json:"ref_map,omitempty"`
+	Warnings           []string             `json:"warnings,omitempty"`
 }

@@ -216,6 +216,68 @@ func TestDreamerFiltersBroadRollCallAndWeakPersonPairs(t *testing.T) {
 	}
 }
 
+func TestDreamerAndAssimilateFilterPreFlightLogsAndCodingRecaps(t *testing.T) {
+	ctx := context.Background()
+	st := openTestNoosphereStore(t)
+	now := time.Date(2026, 12, 9, 3, 0, 0, 0, time.UTC)
+	repo := NewRepository(st, func() time.Time { return now })
+	if err := repo.EnsureBootstrapped(ctx); err != nil {
+		t.Fatalf("bootstrap: %v", err)
+	}
+
+	// 1. Coding delivery / git commit / SQL rollout recaps MUST be filtered out by extractSessionSignal
+	if _, ok := extractSessionSignal("OpsCore", "制作宣传视频", []map[string]any{
+		{"role": "user", "text": "提交代码并整理变更清单"},
+		{"role": "assistant", "text": "- **提交信息**：`feat(page-guide): 扩展六大核心模块使用说明按钮与模块级上传权限`\n- 后端模块权限与测试：[pageguide.go](file:///home/luwei/workspace/OpsCore/backend/pageguide.go)"},
+	}); ok {
+		t.Fatalf("expected git commit / file link recap to be filtered as coding delivery noise")
+	}
+	if _, ok := extractSessionSignal("", "统一监控", []map[string]any{
+		{"role": "user", "text": "整理上线步骤"},
+		{"role": "assistant", "text": "1. **在 CI 镜像滚动上线前，先在数据库管理工具中按顺序执行以下仓库内 SQL（不在 K8s 服务器执行）：**\n2. **上线同步**：\n3. **上线后使用**："},
+	}); ok {
+		t.Fatalf("expected CI/SQL rollout checklist to be filtered as coding delivery noise")
+	}
+
+	// 2. Empty project name MUST NEVER produce "[] 标题" and raw markdown links MUST be stripped
+	sig, ok := extractSessionSignal("", "季度架构决策", []map[string]any{
+		{"role": "user", "text": "拍板决定：新平台统一走脱敏网关，绝不直连外网模型"},
+		{"role": "assistant", "text": "已确认 **安全红线**：详见 [方案文档](file:///home/user/doc.md) 与 `核心边界` 原则。"},
+	})
+	if !ok {
+		t.Fatalf("expected real strategic decision to be kept")
+	}
+	if strings.HasPrefix(sig.Title, "[]") {
+		t.Fatalf("title must never have empty brackets: %q", sig.Title)
+	}
+	if strings.Contains(sig.Body, "**") || strings.Contains(sig.Body, "file:///") || strings.Contains(sig.Body, "`") {
+		t.Fatalf("body must strip raw markdown and file URIs, got: %q", sig.Body)
+	}
+
+	// 3. System / PreFlight audit memories MUST NOT produce bogus latent cross-entity relations
+	ePerson, _ := repo.UpsertEntity(ctx, Entity{RealmID: "realm_work", Kind: "person", Name: "工程师甲", Importance: 4})
+	eSystem, _ := repo.UpsertEntity(ctx, Entity{RealmID: "realm_work", Kind: "system", Name: "多引擎路由配置", Importance: 4})
+	for i := 0; i < 3; i++ {
+		_, _ = repo.AddMemory(ctx, Memory{
+			RealmID:    "realm_work",
+			Kind:       "decision",
+			Title:      "预审结论（批准放行）：网页哨兵 · 待审批接口监听",
+			Content:    "工程师甲 与 多引擎路由配置 在自动预审中命中规则",
+			EntityIDs:  []string{ePerson.ID, eSystem.ID},
+			Provenance: Provenance{SourceType: "preflight"},
+		})
+	}
+	run, err := repo.RunDreamCycle(ctx, nil, DreamRunRequest{RealmID: "realm_work", Trigger: "manual"})
+	if err != nil {
+		t.Fatalf("RunDreamCycle: %v", err)
+	}
+	for _, p := range run.Proposals {
+		if p.Kind == "relation" {
+			t.Fatalf("system/preflight audit memories must NOT generate latent relations, got: %+v", p)
+		}
+	}
+}
+
 func TestCapsuleHeaderBudgetKeepsFourCoreValuesIntact(t *testing.T) {
 	ctx := context.Background()
 	st := openTestNoosphereStore(t)

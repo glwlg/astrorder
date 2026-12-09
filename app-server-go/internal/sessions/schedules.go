@@ -528,20 +528,76 @@ func (h *Handler) handleDeleteSchedule(w http.ResponseWriter, r *http.Request, s
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": true, "id": existing.ID})
 }
 
-func (h *Handler) handleRunScheduleNow(w http.ResponseWriter, r *http.Request, scheduleID string) {
+var (
+	errScheduleNotFound = errors.New("Schedule was not found")
+	errScheduleBusy     = errors.New("Schedule is already dispatching")
+)
+
+type migrateSchedulesRequest struct {
+	FromAgentID   string `json:"from_agent_id"`
+	FromSessionID string `json:"from_session_id"`
+	ToAgentID     string `json:"to_agent_id"`
+	ToSessionID   string `json:"to_session_id"`
+}
+
+func (h *Handler) handleMigrateSchedules(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	existing, err := h.store.GetSessionSchedule(ctx, scheduleID)
+	var req migrateSchedulesRequest
+	if err := decodeJSON(r.Body, &req); err != nil {
+		writeJSONError(w, http.StatusUnprocessableEntity, "Invalid schedule migration payload")
+		return
+	}
+	fromAgent := strings.TrimSpace(req.FromAgentID)
+	fromSess := strings.TrimSpace(req.FromSessionID)
+	toAgent := strings.TrimSpace(req.ToAgentID)
+	toSess := strings.TrimSpace(req.ToSessionID)
+	if fromAgent == "" || fromSess == "" || toAgent == "" || toSess == "" {
+		writeJSONError(w, http.StatusUnprocessableEntity, "from_agent_id, from_session_id, to_agent_id, and to_session_id are required")
+		return
+	}
+	dest, err := h.store.GetSession(ctx, toAgent, toSess)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	if existing == nil {
-		writeJSONError(w, http.StatusNotFound, "Schedule was not found")
+	if dest == nil {
+		writeJSONError(w, http.StatusNotFound, "Destination session was not found")
 		return
 	}
-	if _, busy := h.scheduleBusy.LoadOrStore(scheduleID, struct{}{}); busy {
-		writeJSONError(w, http.StatusConflict, "Schedule is already dispatching")
+	items, err := h.store.MigrateSessionSchedules(ctx, fromAgent, fromSess, toAgent, toSess)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+	for _, item := range items {
+		h.publishScheduleUpsert(ctx, item)
+	}
+	if len(items) > 0 {
+		h.wakeScheduler()
+	}
+	enriched := h.enrichSchedules(ctx, items)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":       true,
+		"migrated": len(items),
+		"items":    enriched,
+	})
+}
+
+// TriggerScheduleNow dispatches an existing schedule immediately using the same execution path as POST /api/v1/schedules/{id}/run.
+func (h *Handler) TriggerScheduleNow(ctx context.Context, scheduleID string) (map[string]any, error) {
+	scheduleID = strings.TrimSpace(scheduleID)
+	if scheduleID == "" {
+		return nil, errScheduleNotFound
+	}
+	existing, err := h.store.GetSessionSchedule(ctx, scheduleID)
+	if err != nil {
+		return nil, err
+	}
+	if existing == nil {
+		return nil, errScheduleNotFound
+	}
+	if _, busy := h.scheduleBusy.LoadOrStore(scheduleID, struct{}{}); busy {
+		return nil, errScheduleBusy
 	}
 	defer h.scheduleBusy.Delete(scheduleID)
 
@@ -554,6 +610,22 @@ func (h *Handler) handleRunScheduleNow(w http.ResponseWriter, r *http.Request, s
 	}
 	if dispatchErr != nil {
 		resp["detail"] = dispatchErr.Error()
+	}
+	return resp, nil
+}
+
+func (h *Handler) handleRunScheduleNow(w http.ResponseWriter, r *http.Request, scheduleID string) {
+	resp, err := h.TriggerScheduleNow(r.Context(), scheduleID)
+	if err != nil {
+		switch {
+		case errors.Is(err, errScheduleNotFound):
+			writeJSONError(w, http.StatusNotFound, err.Error())
+		case errors.Is(err, errScheduleBusy):
+			writeJSONError(w, http.StatusConflict, err.Error())
+		default:
+			writeJSONError(w, http.StatusInternalServerError, err.Error())
+		}
+		return
 	}
 	writeJSON(w, http.StatusOK, resp)
 }

@@ -1,6 +1,7 @@
 package sessions
 
 import (
+	"astrorder.dev/app-server/internal/noosphere"
 	pb "astrorder.dev/contracts/gen/go/astrorder/sessiond/v1"
 	"context"
 	"encoding/json"
@@ -272,6 +273,44 @@ func (h *Handler) submitStored(ctx context.Context, command map[string]any) (map
 					input[0].GetText().Text = contextText + "\n\n<用户的新消息>\n" + input[0].GetText().Text
 				} else {
 					input = append([]*pb.InputPart{{Part: &pb.InputPart_Text{Text: &pb.TextInput{Text: text}}}}, input...)
+				}
+			}
+		}
+		// One-time Noosphere Realm bootstrap + Mind Capsule injection on turn 1 of newly created
+		// Noosphere sessions (claimed atomically here, never repeated on turn 2+, and never triggered
+		// on ordinary non-Noosphere sessions). On turn 2+ of already-bootstrapped managed Realm sessions,
+		// inject a compact <cross_realm_schedule_update> ONLY when the cross-realm schedule radar changed.
+		if !strings.HasPrefix(strings.TrimSpace(text), "/") {
+			if bootRealm, hasBoot := noosphere.ClaimPendingSessionBootstrap(ctx, h.store, aid, sid); hasBoot {
+				if bootText, capRes, ok := noosphere.BuildStewardSessionBootstrap(ctx, h.store, bootRealm, text, 1400); ok && bootText != "" {
+					turn1RadarHash := noosphere.ComputeCrossRealmScheduleHash(ctx, h.store, capRes.RealmID)
+					defer func() {
+						if !dispatched || err != nil && (status.Code(err) == codes.InvalidArgument || status.Code(err) == codes.NotFound || status.Code(err) == codes.FailedPrecondition || status.Code(err) == codes.PermissionDenied || status.Code(err) == codes.Unauthenticated || receipt != nil && receipt.GetRejected() != nil) {
+							_ = noosphere.RestorePendingSessionBootstrap(context.WithoutCancel(ctx), h.store, aid, sid, bootRealm)
+						} else if err == nil && confirmedReceipt(receipt) == nil && receipt.GetAccepted() {
+							_ = noosphere.MarkSessionCapsuleInjected(context.WithoutCancel(ctx), h.store, aid, sid, cid, capRes)
+							_ = noosphere.SaveSessionScheduleRadarHash(context.WithoutCancel(ctx), h.store, aid, sid, turn1RadarHash)
+						}
+					}()
+					if len(input) > 0 && input[0].GetText() != nil {
+						input[0].GetText().Text = bootText + "\n\n<用户的新消息>\n" + input[0].GetText().Text
+					} else {
+						input = append([]*pb.InputPart{{Part: &pb.InputPart_Text{Text: &pb.TextInput{Text: bootText + "\n\n<用户的新消息>\n" + text}}}}, input...)
+					}
+				}
+			} else {
+				prevRadarHash := noosphere.GetSessionScheduleRadarHash(ctx, h.store, aid, sid)
+				if deltaText, ok := noosphere.BuildCrossRealmScheduleDelta(ctx, h.store, aid, sid, text); ok && deltaText != "" {
+					defer func() {
+						if !dispatched || err != nil && (status.Code(err) == codes.InvalidArgument || status.Code(err) == codes.NotFound || status.Code(err) == codes.FailedPrecondition || status.Code(err) == codes.PermissionDenied || status.Code(err) == codes.Unauthenticated || receipt != nil && receipt.GetRejected() != nil) {
+							_ = noosphere.SaveSessionScheduleRadarHash(context.WithoutCancel(ctx), h.store, aid, sid, prevRadarHash)
+						}
+					}()
+					if len(input) > 0 && input[0].GetText() != nil {
+						input[0].GetText().Text = deltaText + "\n\n<用户的新消息>\n" + input[0].GetText().Text
+					} else {
+						input = append([]*pb.InputPart{{Part: &pb.InputPart_Text{Text: &pb.TextInput{Text: deltaText + "\n\n<用户的新消息>\n" + text}}}}, input...)
+					}
 				}
 			}
 		}

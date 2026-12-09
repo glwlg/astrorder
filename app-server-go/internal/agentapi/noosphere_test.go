@@ -205,3 +205,143 @@ func TestNormalizeEffortForSupportedAndNewMindCapabilities(t *testing.T) {
 		t.Fatalf("mind.briefing.publish failed: %v", err)
 	}
 }
+
+func TestAgentMindScheduleDeleteCalibrateBatchAndReflexIsolation(t *testing.T) {
+	ctx := context.Background()
+	h, st, _ := setupDelegationTestEnv(t)
+	defer st.Close()
+	h.options.Authorizer = &mockTestAuthorizer{}
+
+	var pushedIM []string
+	h.SetNoosphereBridges(nil, func(_ context.Context, _ string, text string) (string, error) {
+		pushedIM = append(pushedIM, text)
+		return "wechat:ok", nil
+	}, nil)
+
+	// 1. mind.batch returns enriched RealmID and Entities summary
+	batchRaw, err := h.Invoke(ctx, "mind.batch", map[string]any{
+		"realm_id": "work",
+		"entities": []any{
+			map[string]any{"ref": "sys:core-api", "kind": "system", "name": "核心网关", "importance": 5},
+			map[string]any{"ref": "person:alice", "kind": "person", "name": "林工", "importance": 4},
+		},
+		"relations": []any{
+			map[string]any{"from": "person:alice", "to": "sys:core-api", "rel": "owns", "label": "负责人"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("mind.batch failed: %v", err)
+	}
+	batchResp, ok := batchRaw.(noosphere.BatchResponse)
+	if !ok {
+		t.Fatalf("expected BatchResponse, got %T", batchRaw)
+	}
+	if batchResp.RealmID != "realm_work" || len(batchResp.Entities) != 2 {
+		t.Fatalf("expected enriched RealmID=realm_work & 2 Entities, got %+v", batchResp)
+	}
+
+	// 2. Capture time-blocking work event & verify privacy-safe mind.schedule from life realm
+	addMemRaw, err := h.Invoke(ctx, "mind.memories.add", map[string]any{
+		"realm":          "work",
+		"kind":           "event",
+		"title":          "周日机房演练值守",
+		"content":        "内部堡垒机 10.12.34.56 凭证不可跨区",
+		"scheduled_date": "2026-12-13",
+		"time_range":     "09:00-12:00",
+		"time_blocking":  true,
+	})
+	if err != nil {
+		t.Fatalf("mind.memories.add failed: %v", err)
+	}
+	savedMem := addMemRaw.(map[string]any)["memory"].(noosphere.Memory)
+	if savedMem.ScheduledDate != "2026-12-13" || savedMem.TimeRange != "09:00-12:00" || !savedMem.TimeBlocking {
+		t.Fatalf("expected structured schedule fields persisted, got %+v", savedMem)
+	}
+
+	schedRaw, err := h.Invoke(ctx, "mind.schedule", map[string]any{"realm": "life", "days": 14})
+	if err != nil {
+		t.Fatalf("mind.schedule failed: %v", err)
+	}
+	schedResp := schedRaw.(noosphere.ScheduleRadarResponse)
+	if !schedResp.OK || schedResp.RealmID != "realm_life" || len(schedResp.Items) == 0 {
+		t.Fatalf("unexpected mind.schedule response: %+v", schedResp)
+	}
+	rawSched, _ := json.Marshal(schedResp)
+	if !strings.Contains(string(rawSched), "周日机房演练值守") || !strings.Contains(string(rawSched), "2026-12-13") {
+		t.Fatalf("mind.schedule missing work event title/date: %s", string(rawSched))
+	}
+	if strings.Contains(string(rawSched), "10.12.34.56") {
+		t.Fatalf("mind.schedule leaked sensitive body: %s", string(rawSched))
+	}
+
+	// 3. mind.pulse & mind.domino by ref/name
+	if _, err := h.Invoke(ctx, "mind.pulse", map[string]any{"realm": "work", "name": "林工"}); err != nil {
+		t.Fatalf("mind.pulse by name failed: %v", err)
+	}
+	if _, err := h.Invoke(ctx, "mind.domino", map[string]any{"realm": "work", "ref": "sys:core-api", "scenario": "核心网关升级延迟"}); err != nil {
+		t.Fatalf("mind.domino by ref failed: %v", err)
+	}
+
+	// 4. mind.memories.delete & mind.principles.delete
+	if _, err := h.Invoke(ctx, "mind.memories.delete", map[string]any{"id": savedMem.ID}); err != nil {
+		t.Fatalf("mind.memories.delete failed: %v", err)
+	}
+	prinRaw, err := h.Invoke(ctx, "mind.principles.upsert", map[string]any{
+		"realm": "work", "category": "heuristic", "title": "临时原则", "statement": "测试删除能力",
+	})
+	if err != nil {
+		t.Fatalf("mind.principles.upsert failed: %v", err)
+	}
+	savedPrin := prinRaw.(map[string]any)["principle"].(noosphere.Principle)
+	if _, err := h.Invoke(ctx, "mind.principles.delete", map[string]any{"id": savedPrin.ID}); err != nil {
+		t.Fatalf("mind.principles.delete failed: %v", err)
+	}
+
+	// 5. mind.decisions.log -> mind.decisions.calibrate
+	decRaw, err := h.Invoke(ctx, "mind.decisions.log", map[string]any{
+		"realm": "work", "title": "先做灰发再切全量", "verdict": "先 10% 灰度观察 24 小时", "review_days": 7,
+	})
+	if err != nil {
+		t.Fatalf("mind.decisions.log failed: %v", err)
+	}
+	savedDec := decRaw.(map[string]any)["decision"].(noosphere.DecisionRecord)
+	calRaw, err := h.Invoke(ctx, "mind.decisions.calibrate", map[string]any{
+		"id": savedDec.ID, "outcome": "accurate", "lesson": "灰度提前拦住一个配置回归",
+	})
+	if err != nil {
+		t.Fatalf("mind.decisions.calibrate failed: %v", err)
+	}
+	calDec := calRaw.(map[string]any)["decision"].(noosphere.DecisionRecord)
+	if calDec.Outcome != "accurate" || calDec.CalibratedAt == "" {
+		t.Fatalf("unexpected calibrated decision: %+v", calDec)
+	}
+
+	// 6. mind.reflex.run uses wired IM sender & mind.reflex.list isolates reflex logs by realm
+	ordersRaw, err := h.Invoke(ctx, "mind.reflex.list", map[string]any{"realm": "work"})
+	if err != nil {
+		t.Fatalf("mind.reflex.list work failed: %v", err)
+	}
+	workOrders := ordersRaw.(map[string]any)["orders"].([]noosphere.StandingOrder)
+	if len(workOrders) == 0 {
+		t.Fatalf("expected built-in work standing orders")
+	}
+	if _, err := h.Invoke(ctx, "mind.reflex.run", map[string]any{"order_id": workOrders[0].ID}); err != nil {
+		t.Fatalf("mind.reflex.run failed: %v", err)
+	}
+	lifeReflexRaw, err := h.Invoke(ctx, "mind.reflex.list", map[string]any{"realm": "life"})
+	if err != nil {
+		t.Fatalf("mind.reflex.list life failed: %v", err)
+	}
+	lifeLogs := lifeReflexRaw.(map[string]any)["logs"].([]noosphere.ReflexRunLog)
+	for _, lg := range lifeLogs {
+		if lg.RealmID == "realm_work" {
+			t.Fatalf("mind.reflex.list(life) leaked work reflex log: %+v", lg)
+		}
+	}
+	workReflexRaw, _ := h.Invoke(ctx, "mind.reflex.list", map[string]any{"realm": "work"})
+	workLogs := workReflexRaw.(map[string]any)["logs"].([]noosphere.ReflexRunLog)
+	if len(workLogs) == 0 {
+		t.Fatalf("expected work reflex log after mind.reflex.run")
+	}
+	_ = pushedIM
+}

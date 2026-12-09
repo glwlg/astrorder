@@ -74,9 +74,14 @@ type Options struct {
 	SecretBroker     SecretBroker
 	Extensions       ExtensionDispatcher
 	DefaultWorkspace string
-	FileResolver     blackboard.FileResolver
-	RemoteExecutable RemoteExecutableResolver
-	NoosphereRepo    *noosphere.Repository
+	FileResolver       blackboard.FileResolver
+	RemoteExecutable   RemoteExecutableResolver
+	NoosphereRepo              *noosphere.Repository
+	HTTPClient                 *http.Client
+	NoosphereIMSender          noosphere.IMBridgeSender
+	NoosphereDelegator         noosphere.WarRoomDelegator
+	SessionMover               func(ctx context.Context, agentID, sessionID, targetWorkspace string) (map[string]any, error)
+	OnConciergeSettingsUpdated func(ctx context.Context)
 }
 
 // AgentApiError represents structured Agent API errors.
@@ -100,9 +105,14 @@ type Handler struct {
 	blackboard        *blackboard.Service
 	swarm             *swarm.Service
 	sessionWatcher    *SessionWatchManager
-	noosphereMu       sync.Mutex
-	noosphere         *noosphere.Repository
-	pendingProfilesMu sync.Mutex
+	noosphereMu                sync.Mutex
+	noosphere                  *noosphere.Repository
+	noosphereHTTP              *http.Client
+	noosphereIM                noosphere.IMBridgeSender
+	noosphereDelegate          noosphere.WarRoomDelegator
+	sessionMover               func(ctx context.Context, agentID, sessionID, targetWorkspace string) (map[string]any, error)
+	onConciergeSettingsUpdated func(ctx context.Context)
+	pendingProfilesMu          sync.Mutex
 	pendingProfiles   map[string]pendingSharedProfile
 }
 
@@ -113,8 +123,13 @@ func NewHandler(options Options) (http.Handler, error) {
 	}
 
 	h := &Handler{
-		options:   options,
-		noosphere: options.NoosphereRepo,
+		options:                    options,
+		noosphere:                  options.NoosphereRepo,
+		noosphereHTTP:              options.HTTPClient,
+		noosphereIM:                options.NoosphereIMSender,
+		noosphereDelegate:          options.NoosphereDelegator,
+		sessionMover:               options.SessionMover,
+		onConciergeSettingsUpdated: options.OnConciergeSettingsUpdated,
 	}
 
 	h.blackboard = blackboard.NewService(options.Store, options.Publisher).WithFileResolver(options.FileResolver)
@@ -133,6 +148,69 @@ func (h *Handler) SetNoosphereRepository(repo *noosphere.Repository) {
 	h.noosphereMu.Lock()
 	h.noosphere = repo
 	h.noosphereMu.Unlock()
+}
+
+// SetNoosphereBridges wires the live HTTP client, IM Bridge sender, and War Room delegator
+// so CLI/Agent API calls to mind.reflex.run, mind.warroom, mind.ghostwrite, etc. have live bridges.
+func (h *Handler) SetNoosphereBridges(
+	httpClient *http.Client,
+	imSender noosphere.IMBridgeSender,
+	delegator noosphere.WarRoomDelegator,
+) {
+	if h == nil {
+		return
+	}
+	h.noosphereMu.Lock()
+	if httpClient != nil {
+		h.noosphereHTTP = httpClient
+	}
+	if imSender != nil {
+		h.noosphereIM = imSender
+	}
+	if delegator != nil {
+		h.noosphereDelegate = delegator
+	}
+	h.noosphereMu.Unlock()
+}
+
+// SetSessionMover wires sessions.Handler.MoveSessionToWorkspace so mind.realms.migrate_session
+// can natively migrate an existing session into a Realm's managed workspace.
+func (h *Handler) SetSessionMover(fn func(ctx context.Context, agentID, sessionID, targetWorkspace string) (map[string]any, error)) {
+	if h == nil {
+		return
+	}
+	h.noosphereMu.Lock()
+	h.sessionMover = fn
+	h.noosphereMu.Unlock()
+}
+
+func (h *Handler) getSessionMover() func(ctx context.Context, agentID, sessionID, targetWorkspace string) (map[string]any, error) {
+	if h == nil {
+		return nil
+	}
+	h.noosphereMu.Lock()
+	defer h.noosphereMu.Unlock()
+	return h.sessionMover
+}
+
+// SetOnConciergeSettingsUpdated wires concierge.Service.ReloadSettings so updates to
+// concierge:settings from Agent API capabilities immediately sync live memory & SSE state.
+func (h *Handler) SetOnConciergeSettingsUpdated(fn func(ctx context.Context)) {
+	if h == nil {
+		return
+	}
+	h.noosphereMu.Lock()
+	h.onConciergeSettingsUpdated = fn
+	h.noosphereMu.Unlock()
+}
+
+func (h *Handler) getOnConciergeSettingsUpdated() func(ctx context.Context) {
+	if h == nil {
+		return nil
+	}
+	h.noosphereMu.Lock()
+	defer h.noosphereMu.Unlock()
+	return h.onConciergeSettingsUpdated
 }
 
 // SetWorkspaceWatchCallbacks binds the live WorkspaceWatch service callbacks after construction.

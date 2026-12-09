@@ -145,6 +145,34 @@ func (r *Repository) ResolveRealmForProject(ctx context.Context, projectName str
 		}
 	}
 
+	// Pass 0: Managed Noosphere Realm workspace match (exact, subdir, or managed folder slug)
+	if normWS != "" {
+		for _, rm := range realms {
+			if rm.Archived {
+				continue
+			}
+			mw := normalizeCleanPath(rm.ManagedWorkspace)
+			if mw != "" && (normWS == mw || strings.HasPrefix(normWS, mw+"/")) {
+				return rm, true
+			}
+		}
+		if IsManagedNoosphereWorkspace(normWS) {
+			if idx := strings.Index(strings.ToLower(normWS), "/"+ManagedRealmsDirName+"/"); idx >= 0 {
+				rest := normWS[idx+len("/"+ManagedRealmsDirName+"/"):]
+				slugSeg := strings.TrimSpace(strings.Split(rest, "/")[0])
+				if slugSeg != "" {
+					for _, rm := range realms {
+						if rm.Archived {
+							continue
+						}
+						if strings.EqualFold(SafeRealmFolderSlug(rm), slugSeg) {
+							return rm, true
+						}
+					}
+				}
+			}
+		}
+	}
 	// Pass 1: Explicit workspace mount match
 	if normWS != "" {
 		for _, rm := range realms {

@@ -90,7 +90,7 @@ func (r *Repository) RunDreamCycle(ctx context.Context, httpClient *http.Client,
 	proposals = append(proposals, assimRes.Proposals...)
 	highlights := make([]string, 0, 6)
 	if assimRes.CreatedProposals > 0 {
-		highlights = append(highlights, fmt.Sprintf("增量同化提炼 %d 条高信噪比候选提案", assimRes.CreatedProposals))
+		highlights = append(highlights, fmt.Sprintf("同步提炼 %d 条待确认记忆", assimRes.CreatedProposals))
 	}
 
 	// Step 2: Latent Cross-Entity Relation Discovery
@@ -116,11 +116,11 @@ func (r *Repository) RunDreamCycle(ctx context.Context, httpClient *http.Client,
 	}
 	pairCounts := map[string]*pairStat{}
 	for _, m := range memories {
-		if isSupersededMemory(m) {
+		if isSupersededMemory(m) || isSystemAuditMemory(m) {
 			continue
 		}
 		ids := cleanStrings(m.EntityIDs)
-		if len(ids) < 2 {
+		if len(ids) == 0 {
 			ids = matchMentionedEntityIDs(m.Title+" "+m.Content, entities)
 		}
 		nonSelf := make([]string, 0, len(ids))
@@ -136,9 +136,9 @@ func (r *Repository) RunDreamCycle(ctx context.Context, httpClient *http.Client,
 			seenInMem[id] = true
 			nonSelf = append(nonSelf, id)
 		}
-		// Skip broad roll-call / methodology / all-hands memories mentioning >4 entities so we
-		// never explode C(N,2) generic person-to-person edges from a single summary note.
-		if len(nonSelf) < 2 || len(nonSelf) > 4 {
+		// Require focused memories mentioning 2..3 entities so broad notes or grab-bag logs
+		// never explode unrelated pairwise links.
+		if len(nonSelf) < 2 || len(nonSelf) > 3 {
 			continue
 		}
 		isFocused := len(nonSelf) <= 3
@@ -174,7 +174,7 @@ func (r *Repository) RunDreamCycle(ctx context.Context, httpClient *http.Client,
 			}
 			continue
 		}
-		if st.count >= 2 {
+		if st.focusedCount >= 2 {
 			rankedPairs = append(rankedPairs, st)
 		}
 	}
@@ -321,9 +321,37 @@ func (r *Repository) RunDreamCycle(ctx context.Context, httpClient *http.Client,
 	_ = r.saveDreamRun(ctx, run)
 	meta, _ := r.GetMeta(ctx)
 	meta.LastDreamedAt = run.RanAt
+	if meta.RealmLastDreamedAt == nil {
+		meta.RealmLastDreamedAt = map[string]string{}
+	}
+	meta.RealmLastDreamedAt[realmID] = run.RanAt
 	_ = r.SaveMeta(ctx, meta)
 
 	return run, nil
+}
+
+func isSystemAuditMemory(m Memory) bool {
+	src := strings.ToLower(strings.TrimSpace(m.Provenance.SourceType))
+	switch src {
+	case "preflight", "auto_preflight", "briefing", "nightly_dreamer", "reflex", "system", "decision_calibration", "warroom":
+		return true
+	}
+	title := strings.TrimSpace(m.Title)
+	for _, kw := range []string{
+		"预审结论", "审批预审", "晨间简报", "晚间简报", "会前简报", "夜间整理", "复盘简报",
+		"待审批接口监听", "网页哨兵", "OA 审批",
+	} {
+		if strings.Contains(title, kw) {
+			return true
+		}
+	}
+	for _, tag := range m.Tags {
+		t := strings.TrimSpace(tag)
+		if t == "预审" || t == "简报" || t == "自动规则" || t == "哨兵" {
+			return true
+		}
+	}
+	return false
 }
 
 func unorderedPairKey(a, b string) string {

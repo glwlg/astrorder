@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"astrorder.dev/app-server/internal/connections"
+	"astrorder.dev/app-server/internal/noosphere"
 	sessiondv1 "astrorder.dev/contracts/gen/go/astrorder/sessiond/v1"
 )
 
@@ -271,6 +272,12 @@ func (h *Handler) SpawnForBot(ctx context.Context, input map[string]any) (map[st
 		_ = h.options.Publisher.Publish(ctx, "session.upsert", canonical)
 	}
 
+	noosphereRealmID, _ := input["noosphere_realm_id"].(string)
+	noosphereRealmID = strings.TrimSpace(noosphereRealmID)
+	if noosphereRealmID != "" && h.options.CommandSubmit != nil {
+		_ = noosphere.SetPendingSessionBootstrap(ctx, h.options.Store, agentID, sid, noosphereRealmID)
+	}
+
 	var sendReceiptMap map[string]any
 	if h.options.CommandSubmit != nil {
 		b := make([]byte, 8)
@@ -308,12 +315,19 @@ func (h *Handler) SpawnForBot(ctx context.Context, input map[string]any) (map[st
 		}
 		sendReceiptMap = cmdRes
 	} else {
+		outbound := prompt
+		if noosphereRealmID != "" {
+			if bootText, capRes, ok := noosphere.BuildStewardSessionBootstrap(ctx, h.options.Store, noosphereRealmID, prompt, 1400); ok && bootText != "" {
+				outbound = bootText + "\n\n<用户的新消息>\n" + prompt
+				_ = noosphere.MarkSessionCapsuleInjected(ctx, h.options.Store, agentID, sid, "", capRes)
+			}
+		}
 		sendOp := opID + "-send"
 		sendRes, sendErr := h.options.Client.Session.Send(ctx, &sessiondv1.SendRequest{
 			Meta:    newCommandMeta(sendOp, sendOp),
 			Session: buildSessionRef(agentID, sid, connID),
 			Input: []*sessiondv1.InputPart{
-				{Part: &sessiondv1.InputPart_Text{Text: &sessiondv1.TextInput{Text: prompt}}},
+				{Part: &sessiondv1.InputPart_Text{Text: &sessiondv1.TextInput{Text: outbound}}},
 			},
 		})
 		if sendErr != nil {

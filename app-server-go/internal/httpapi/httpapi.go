@@ -1227,8 +1227,14 @@ func NewHandlerChecked(options Options) (http.Handler, error) {
 	if historyReader != nil {
 		nooMsgReader = noosphere.SessionMessageReader(historyReader)
 	}
+	nooDataDir := ""
+	if options.Config.DatabasePath != "" {
+		nooDataDir = filepath.Dir(options.Config.DatabasePath)
+	}
 	noosphereHandler := noosphere.NewHandler(noosphere.Options{
 		Store:         options.Store,
+		Resolver:      resolver,
+		DataDir:       nooDataDir,
 		Authorizer:    authenticator,
 		Publisher:     eventHub,
 		Subscriber:    eventHub,
@@ -1240,6 +1246,21 @@ func NewHandlerChecked(options Options) (http.Handler, error) {
 	})
 	if setter, ok := agentHandler.(interface{ SetNoosphereRepository(*noosphere.Repository) }); ok {
 		setter.SetNoosphereRepository(noosphereHandler.Repository())
+	}
+	if runner, ok := sessionHandler.(interface {
+		TriggerScheduleNow(context.Context, string) (map[string]any, error)
+	}); ok {
+		noosphereHandler.SetScheduleRunner(runner.TriggerScheduleNow)
+	}
+	if mover, ok := sessionHandler.(interface {
+		MoveSessionToWorkspace(context.Context, string, string, string) (map[string]any, error)
+	}); ok {
+		noosphereHandler.SetSessionMover(mover.MoveSessionToWorkspace)
+		if agentMover, ok := agentHandler.(interface {
+			SetSessionMover(func(context.Context, string, string, string) (map[string]any, error))
+		}); ok {
+			agentMover.SetSessionMover(mover.MoveSessionToWorkspace)
+		}
 	}
 	if options.Context != nil && options.Store != nil {
 		noosphereHandler.Start(options.Context)
@@ -1342,7 +1363,7 @@ func NewHandlerChecked(options Options) (http.Handler, error) {
 	var isMeetingSilent func() bool
 	var onRouteModeChange func(string)
 	if options.AudioService != nil {
-		isMeetingSilent = options.AudioService.HasActiveLocalStream
+		isMeetingSilent = options.AudioService.HasActiveMeetingStream
 		onRouteModeChange = func(mode string) {
 			_ = options.AudioService.SetBLERemoteRouteMode(mode)
 		}
@@ -1365,6 +1386,7 @@ func NewHandlerChecked(options Options) (http.Handler, error) {
 				Effort:             req.Effort,
 				Prompt:             req.Prompt,
 				RealmID:            req.RealmID,
+				VoiceMode:          req.VoiceMode,
 			})
 			if err != nil {
 				return concierge.StewardTurnResult{}, err
@@ -1403,8 +1425,9 @@ func NewHandlerChecked(options Options) (http.Handler, error) {
 		}
 		conciergeHandler.Service().PushProactiveNotice(ctx, kind, title, summary, detail, pack)
 	})
+	var nooIMSender noosphere.IMBridgeSender
 	if imBridgeSvc != nil {
-		noosphereHandler.SetIMBridgeSender(func(ctx context.Context, channel, text string) (string, error) {
+		nooIMSender = func(ctx context.Context, channel, text string) (string, error) {
 			res, err := imBridgeSvc.Send(ctx, imbridge.SendRequest{
 				Channel:     channel,
 				Kind:        imbridge.SendKindText,
@@ -1421,10 +1444,12 @@ func NewHandlerChecked(options Options) (http.Handler, error) {
 				return fmt.Sprintf("已送达 %d 个通道", len(res.Deliveries)), nil
 			}
 			return "已发送", nil
-		})
+		}
+		noosphereHandler.SetIMBridgeSender(nooIMSender)
 	}
+	var nooWarRoomDelegator noosphere.WarRoomDelegator
 	if conciergeDelegate != nil {
-		noosphereHandler.SetWarRoomDelegator(func(ctx context.Context, title, prompt, realmID string) (string, string, error) {
+		nooWarRoomDelegator = func(ctx context.Context, title, prompt, realmID string) (string, string, error) {
 			res, err := conciergeDelegate(ctx, concierge.DelegateRequest{
 				Title:   title,
 				Prompt:  prompt,
@@ -1434,7 +1459,18 @@ func NewHandlerChecked(options Options) (http.Handler, error) {
 				return "", "", err
 			}
 			return res.SessionKey, res.AgentID, nil
-		})
+		}
+		noosphereHandler.SetWarRoomDelegator(nooWarRoomDelegator)
+	}
+	if bridgeSetter, ok := agentHandler.(interface {
+		SetNoosphereBridges(*http.Client, noosphere.IMBridgeSender, noosphere.WarRoomDelegator)
+	}); ok {
+		bridgeSetter.SetNoosphereBridges(nil, nooIMSender, nooWarRoomDelegator)
+	}
+	if reloadSetter, ok := agentHandler.(interface {
+		SetOnConciergeSettingsUpdated(func(context.Context))
+	}); ok {
+		reloadSetter.SetOnConciergeSettingsUpdated(conciergeHandler.Service().ReloadSettings)
 	}
 	if binder, ok := agentHandler.(interface {
 		SetOnConciergeWatchCompleted(func(context.Context, agentapi.SessionWatch))

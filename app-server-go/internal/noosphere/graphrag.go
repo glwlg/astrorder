@@ -10,8 +10,20 @@ import (
 	"unicode"
 )
 
-// tokenizeHybrid extracts both ASCII words and CJK bigrams/trigrams so Chinese queries
-// match reliably even without exact full-phrase substring overlap.
+var chineseSearchStopwords = map[string]struct{}{
+	"我们": {}, "一个": {}, "可以": {}, "问题": {}, "需要": {},
+	"目前": {}, "进行": {}, "相关": {}, "已经": {}, "这个": {},
+	"那个": {}, "还是": {}, "如果": {}, "因为": {}, "所以": {},
+	"情况": {}, "东西": {}, "方面": {},
+}
+
+func isChineseStopword(tok string) bool {
+	_, ok := chineseSearchStopwords[tok]
+	return ok
+}
+
+// tokenizeHybrid extracts both ASCII words and CJK bigrams/trigrams (excluding common Chinese
+// stopwords) so Chinese queries match reliably without noisy false positives.
 func tokenizeHybrid(text string) []string {
 	clean := strings.TrimSpace(strings.ToLower(text))
 	if clean == "" {
@@ -22,6 +34,9 @@ func tokenizeHybrid(text string) []string {
 	add := func(tok string) {
 		tok = strings.TrimSpace(tok)
 		if tok == "" || len([]rune(tok)) < 2 {
+			return
+		}
+		if isChineseStopword(tok) {
 			return
 		}
 		if _, ok := seen[tok]; ok {
@@ -79,11 +94,16 @@ func scoreTextHybrid(haystack string, queryLower string, tokens []string) float6
 	}
 	lower := strings.ToLower(haystack)
 	score := 0.0
-	if queryLower != "" && len([]rune(queryLower)) >= 2 && strings.Contains(lower, queryLower) {
+	if queryLower != "" && len([]rune(queryLower)) >= 2 && !isChineseStopword(queryLower) && strings.Contains(lower, queryLower) {
 		score += 4.5
 	}
 	matched := 0
+	validTokens := 0
 	for _, tok := range tokens {
+		if isChineseStopword(tok) {
+			continue
+		}
+		validTokens++
 		if strings.Contains(lower, tok) {
 			matched++
 			w := 1.0
@@ -93,14 +113,14 @@ func scoreTextHybrid(haystack string, queryLower string, tokens []string) float6
 			score += w
 		}
 	}
-	if len(tokens) > 0 && matched > 0 {
-		coverage := float64(matched) / float64(len(tokens))
+	if validTokens > 0 && matched > 0 {
+		coverage := float64(matched) / float64(validTokens)
 		score += coverage * 2.5
 	}
 	return score
 }
 
-// HybridSearch executes Engine 4: Temporal Causal Graph-RAG over Star Map Entities,
+// HybridSearch executes Engine 4: Temporal Causal Graph-RAG over Star Map Entities (including IsSelf),
 // weighted 1~2 hop Relations, time-decayed Memories, Principles, and formal Decisions.
 func (r *Repository) HybridSearch(ctx context.Context, req GraphRAGRequest) (GraphRAGResponse, error) {
 	if err := r.EnsureBootstrapped(ctx); err != nil {
@@ -159,7 +179,7 @@ func (r *Repository) HybridSearch(ctx context.Context, req GraphRAGRequest) (Gra
 		adj[rel.ToID] = append(adj[rel.ToID], adjEdge{rel: rel, otherID: rel.FromID})
 	}
 
-	// Step 1: Direct lexical + alias + tag + summary scoring (Hop 0)
+	// Step 1: Direct lexical + alias + tag + summary + attribute scoring (Hop 0, including IsSelf)
 	type accumHit struct {
 		entity   Entity
 		score    float64
@@ -170,9 +190,6 @@ func (r *Repository) HybridSearch(ctx context.Context, req GraphRAGRequest) (Gra
 	hits := make(map[string]*accumHit)
 
 	for _, e := range entities {
-		if e.IsSelf {
-			continue
-		}
 		score := 0.0
 		reasons := make([]string, 0, 3)
 		nameLower := strings.ToLower(e.Name)
@@ -215,6 +232,7 @@ func (r *Repository) HybridSearch(ctx context.Context, req GraphRAGRequest) (Gra
 	}
 
 	// Step 2: Weighted 1~2 hop graph diffusion so semantically adjacent nodes surface
+	// (avoid diffusing through IsSelf at hop >= 1 to prevent hub explosion across unrelated nodes)
 	frontier := make([]string, 0, len(hits))
 	for id := range hits {
 		frontier = append(frontier, id)
@@ -232,7 +250,10 @@ func (r *Repository) HybridSearch(ctx context.Context, req GraphRAGRequest) (Gra
 			}
 			for _, edge := range adj[srcID] {
 				neighbor, ok := entByID[edge.otherID]
-				if !ok || neighbor.IsSelf {
+				if !ok {
+					continue
+				}
+				if neighbor.IsSelf && hop >= 1 {
 					continue
 				}
 				wFactor := 0.7 + float64(maxInt(1, edge.rel.Weight))*0.12
@@ -413,23 +434,42 @@ func (r *Repository) HybridSearch(ctx context.Context, req GraphRAGRequest) (Gra
 }
 
 // ComputeEntityPulse builds a living reliability, temperature, and two-way leverage dossier
-// for a specific Star Map entity by fusing OpenLoops, Decisions, Memories, Meetings, and Live Sessions.
-func (r *Repository) ComputeEntityPulse(ctx context.Context, entityID string) (EntityPulse, error) {
+// for a specific Star Map entity (accepting ID, source_ref, name, or alias) strictly isolated to its Realm.
+func (r *Repository) ComputeEntityPulse(ctx context.Context, entityQuery string) (EntityPulse, error) {
+	return r.ComputeEntityPulseInRealm(ctx, "", entityQuery)
+}
+
+// ComputeEntityPulseInRealm computes EntityPulse scoped to an optional Realm hint when resolving by name/ref,
+// and strictly isolates Decisions and Live Sessions to target.RealmID so cross-realm signals never leak.
+func (r *Repository) ComputeEntityPulseInRealm(ctx context.Context, realmRef, entityQuery string) (EntityPulse, error) {
 	if err := r.EnsureBootstrapped(ctx); err != nil {
 		return EntityPulse{}, err
 	}
-	allEntities, _ := r.ListEntities(ctx, "")
-	var target *Entity
-	for i := range allEntities {
-		if allEntities[i].ID == entityID {
-			cp := allEntities[i]
-			target = &cp
-			break
+	realmHint := r.ResolveRealmID(ctx, realmRef)
+	candidates, _ := r.ListEntities(ctx, realmHint)
+	found, ok := resolveEntityByRefOrName(candidates, entityQuery)
+	if !ok && realmHint == "" {
+		allEntities, _ := r.ListEntities(ctx, "")
+		found, ok = resolveEntityByRefOrName(allEntities, entityQuery)
+	}
+	if !ok {
+		return EntityPulse{}, fmt.Errorf("%w: 未找到星体：%s", ErrNotFound, entityQuery)
+	}
+	target := &found
+
+	var targetRealm *Realm
+	var matchedSpecs []matchedProjectSpec
+	if realms, err := r.ListRealms(ctx); err == nil {
+		for i := range realms {
+			if realms[i].ID == target.RealmID {
+				cp := realms[i]
+				targetRealm = &cp
+				matchedSpecs = r.findMatchedProjects(ctx, cp)
+				break
+			}
 		}
 	}
-	if target == nil {
-		return EntityPulse{}, fmt.Errorf("未找到星体：%s", entityID)
-	}
+	domain := realmDomainKind(targetRealm, target.RealmID)
 
 	loopsResp, _ := r.ComputeOpenLoops(ctx, target.RealmID)
 	memories, _ := r.ListMemories(ctx, target.RealmID, 200)
@@ -483,7 +523,7 @@ func (r *Repository) ComputeEntityPulse(ctx context.Context, entityID string) (E
 	}
 	recordTouch(target.UpdatedAt)
 
-	// 1. Open Loops (two-way leverage & reliability penalties)
+	// 1. Open Loops (already scoped to target.RealmID)
 	allLoops := make([]OpenLoop, 0, len(loopsResp.OwedToMe)+len(loopsResp.MyCommitments)+len(loopsResp.StalledLoops))
 	allLoops = append(allLoops, loopsResp.OwedToMe...)
 	allLoops = append(allLoops, loopsResp.MyCommitments...)
@@ -517,10 +557,13 @@ func (r *Repository) ComputeEntityPulse(ctx context.Context, entityID string) (E
 		})
 	}
 
-	// 2. Formal Decisions
+	// 2. Formal Decisions (STRICTLY filtered by target.RealmID!)
 	accurateDecs := 0
 	regretDecs := 0
 	for _, d := range decisions {
+		if target.RealmID != "" && d.RealmID != "" && d.RealmID != target.RealmID {
+			continue
+		}
 		hit := false
 		for _, eid := range d.LinkedEntityIDs {
 			if eid == target.ID {
@@ -547,8 +590,11 @@ func (r *Repository) ComputeEntityPulse(ctx context.Context, entityID string) (E
 		})
 	}
 
-	// 3. Memories & Meetings
+	// 3. Memories & Meetings (already scoped to target.RealmID)
 	for _, m := range memories {
+		if isSupersededMemory(m) {
+			continue
+		}
 		hit := false
 		for _, eid := range m.EntityIDs {
 			if eid == target.ID {
@@ -572,15 +618,40 @@ func (r *Repository) ComputeEntityPulse(ctx context.Context, entityID string) (E
 		})
 	}
 
-	// 4. Live Sessions
+	// 4. Live Sessions (STRICTLY scoped to target realm's workspaces/tags to prevent cross-realm leakage)
 	projLower := strings.ToLower(strings.TrimSpace(target.LinkedProject))
 	for _, s := range rawSessions {
 		if eph, _ := s["ephemeral"].(bool); eph {
 			continue
 		}
 		projName, _ := s["project_name"].(string)
+		wsPath, _ := s["workspace"].(string)
 		title, _ := s["title"].(string)
 		updatedAt, _ := s["updated_at"].(string)
+
+		if targetRealm != nil {
+			if domain != "work" {
+				if !sessionMatchesRealmProjects(projName, wsPath, matchedSpecs) {
+					continue
+				}
+			} else {
+				if IsManagedNoosphereWorkspace(wsPath) && !sessionMatchesRealmProjects(projName, wsPath, matchedSpecs) {
+					continue
+				}
+				if r.store != nil {
+					resolvedProj := ResolveProjectContextFromStore(ctx, r.store, projName, "", wsPath)
+					if otherRm, ok := r.ResolveRealmForProject(ctx, resolvedProj.ProjectName, resolvedProj.Tags, wsPath); ok && otherRm.ID != targetRealm.ID {
+						continue
+					}
+					if len(matchedSpecs) > 0 && !sessionMatchesRealmProjects(projName, wsPath, matchedSpecs) {
+						if projLower == "" || strings.ToLower(strings.TrimSpace(projName)) != projLower {
+							continue
+						}
+					}
+				}
+			}
+		}
+
 		if (projLower != "" && strings.ToLower(strings.TrimSpace(projName)) == projLower) || matchesText(title+" "+projName) {
 			pulse.RelatedSessionsCount++
 			recordTouch(updatedAt)
@@ -629,26 +700,8 @@ func (r *Repository) ComputeEntityPulse(ctx context.Context, entityID string) (E
 		pulse.DaysSinceLastTouch = 30
 	}
 
-	// Risk tag & relationship guidance
-	switch {
-	case pulse.OverdueCount >= 2 || target.Status == "blocked":
-		pulse.RiskTag = "高逾期风险"
-		pulse.RelationshipHint = fmt.Sprintf("当前存在 %d 项逾期/卡点，建议明确交付底线时间并要求阶段产物。", maxInt(1, pulse.OverdueCount))
-	case pulse.OverdueCount == 1:
-		pulse.RiskTag = "需跟进履约"
-		pulse.RelationshipHint = "有 1 项待交付承诺已逾期，建议直接发温和催办口径锁定节点。"
-	case pulse.IOweCount > 0:
-		pulse.RiskTag = "我方待反馈"
-		pulse.RelationshipHint = fmt.Sprintf("我方尚有 %d 项未闭环承诺，建议优先给出明确结论或预期。", pulse.IOweCount)
-	case pulse.Temperature == "hot":
-		pulse.RiskTag = "高频活跃"
-		pulse.RelationshipHint = "近期协作节奏紧密，重点守住既定里程碑与安全红线。"
-	case pulse.Temperature == "silent" && target.Importance >= 4:
-		pulse.RiskTag = "核心节点沉默"
-		pulse.RelationshipHint = fmt.Sprintf("已 %d 天未见互动记录，若仍在关键路径上建议主动对齐一次状态。", pulse.DaysSinceLastTouch)
-	default:
-		pulse.RelationshipHint = "关系推进平稳，保持常规节律追踪。"
-	}
+	// Realm-aware Risk tag & relationship guidance
+	pulse.RiskTag, pulse.RelationshipHint = buildEntityPulseGuidance(domain, target, pulse)
 
 	sort.SliceStable(pulse.Timeline, func(i, j int) bool {
 		return pulse.Timeline[i].Date > pulse.Timeline[j].Date
@@ -658,6 +711,54 @@ func (r *Repository) ComputeEntityPulse(ctx context.Context, entityID string) (E
 	}
 
 	return pulse, nil
+}
+
+func buildEntityPulseGuidance(domain string, target *Entity, pulse EntityPulse) (string, string) {
+	switch domain {
+	case "life":
+		switch {
+		case pulse.IOweCount > 0:
+			return "待兑现约定", fmt.Sprintf("还有 %d 项个人约定待安排，找个轻松的时段尽快兑现吧。", pulse.IOweCount)
+		case pulse.OverdueCount > 0 || target.Status == "blocked":
+			return "需留意安排", fmt.Sprintf("有 %d 项相关生活事项临近或滞后，顺手确认一下时间安排。", maxInt(1, pulse.OverdueCount))
+		case pulse.Temperature == "hot":
+			return "近期常联系", "最近互动很频繁，保持轻松自在的相处节奏就好。"
+		case pulse.Temperature == "silent" && target.Importance >= 4:
+			return "好久没联系", fmt.Sprintf("已有 %d 天没有新的互动记录了，方便时可以发句消息问候一下。", pulse.DaysSinceLastTouch)
+		default:
+			return "", "相处节奏自然平稳，按日常心意保持联系即可。"
+		}
+
+	case "invest":
+		switch {
+		case pulse.OverdueCount > 0 || target.Status == "blocked":
+			return "风控关注", fmt.Sprintf("关联存在 %d 项风险或待复盘事项，请核对止损位与逻辑假设。", maxInt(1, pulse.OverdueCount))
+		case pulse.IOweCount > 0:
+			return "待复盘跟踪", fmt.Sprintf("有 %d 项既定复盘观察项待核验，收盘后抽空更新结论。", pulse.IOweCount)
+		case pulse.Temperature == "hot":
+			return "高频跟踪", "近期关注度较高，注意区分有效基本面信号与盘面噪音。"
+		case pulse.Temperature == "silent" && target.Importance >= 4:
+			return "长期静默观察", fmt.Sprintf("已 %d 天未更新跟踪记录，若仍在核心观察池建议做一次定期检视。", pulse.DaysSinceLastTouch)
+		default:
+			return "", "标的/主题运行在常规观察节奏内，按既定纪律跟踪。"
+		}
+
+	default: // work & custom
+		switch {
+		case pulse.OverdueCount >= 2 || target.Status == "blocked":
+			return "高逾期风险", fmt.Sprintf("当前存在 %d 项逾期/卡点，建议明确交付底线时间并要求阶段产物。", maxInt(1, pulse.OverdueCount))
+		case pulse.OverdueCount == 1:
+			return "需跟进履约", "有 1 项待交付承诺已逾期，建议直接发温和催办口径锁定节点。"
+		case pulse.IOweCount > 0:
+			return "我方待反馈", fmt.Sprintf("我方尚有 %d 项未闭环承诺，建议优先给出明确结论或预期。", pulse.IOweCount)
+		case pulse.Temperature == "hot":
+			return "高频活跃", "近期协作节奏紧密，重点守住既定里程碑与安全红线。"
+		case pulse.Temperature == "silent" && target.Importance >= 4:
+			return "核心节点沉默", fmt.Sprintf("已 %d 天未见互动记录，若仍在关键路径上建议主动对齐一次状态。", pulse.DaysSinceLastTouch)
+		default:
+			return "", "关系推进平稳，保持常规节律追踪。"
+		}
+	}
 }
 
 func datePrefix(ts, fallback string) string {

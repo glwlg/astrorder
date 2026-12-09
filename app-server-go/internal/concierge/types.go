@@ -127,6 +127,7 @@ type StewardTurnRequest struct {
 	Effort             string
 	Prompt             string
 	RealmID            string
+	VoiceMode          bool
 }
 
 // StewardTurnResult reports the persistent Steward session key and active reply watcher.
@@ -179,8 +180,11 @@ type Settings struct {
 	BoundModel             string  `json:"bound_model,omitempty"`
 	BoundProvider          string  `json:"bound_provider,omitempty"`
 	BoundEffort            string  `json:"bound_effort,omitempty"`
-	StewardSessionKey      string  `json:"steward_session_key,omitempty"`
-	StewardSessionTitle    string  `json:"steward_session_title,omitempty"`
+	StewardSessionKey      string            `json:"steward_session_key,omitempty"`
+	StewardSessionTitle    string            `json:"steward_session_title,omitempty"`
+	ActiveRealmID          string            `json:"active_realm_id,omitempty"`
+	RealmSessionKeys       map[string]string `json:"realm_session_keys,omitempty"`
+	RealmSessionTitles     map[string]string `json:"realm_session_titles,omitempty"`
 }
 
 // HasBoundSteward reports whether the Avatar is bound to a dedicated Project/Agent persistent session.
@@ -283,12 +287,13 @@ type BriefingNotice struct {
 
 // ReplySnapshot records the most recent direct response from the Steward.
 type ReplySnapshot struct {
-	ID           string `json:"id"`
-	Text         string `json:"text"`
-	ShouldSpeak  bool   `json:"should_speak"`
-	Source       string `json:"source"` // ble_remote | text | voice_web | system
-	ActionsCount int    `json:"actions_count"`
-	CreatedAt    string `json:"created_at"`
+	ID                string `json:"id"`
+	Text              string `json:"text"`
+	ShouldSpeak       bool   `json:"should_speak"`
+	MobileShouldSpeak bool   `json:"mobile_should_speak,omitempty"`
+	Source            string `json:"source"` // ble_remote | text | voice_web | holo_voice | mobile_pwa | system
+	ActionsCount      int    `json:"actions_count"`
+	CreatedAt         string `json:"created_at"`
 }
 
 // LiveCounts summarizes badge counts for the Avatar & main UI.
@@ -316,25 +321,37 @@ type LiveState struct {
 	StewardBusy         bool              `json:"steward_busy"`
 	StewardSessionKey   string            `json:"steward_session_key,omitempty"`
 	StewardSessionTitle string            `json:"steward_session_title,omitempty"`
+	ActiveRealmID       string            `json:"active_realm_id,omitempty"`
+	RealmSessionKeys    map[string]string `json:"realm_session_keys,omitempty"`
+	RealmSessionTitles  map[string]string `json:"realm_session_titles,omitempty"`
+	LastRoutedRealmID   string            `json:"last_routed_realm_id,omitempty"`
+	LastRoutedRealmName string            `json:"last_routed_realm_name,omitempty"`
+	LastRoutingSource   string            `json:"last_routing_source,omitempty"`
 	UpdatedAt           string            `json:"updated_at"`
 }
 
 // UtteranceRequest is sent to POST /api/v1/concierge/utterance.
 type UtteranceRequest struct {
-	Text    string `json:"text"`
-	Source  string `json:"source,omitempty"` // ble_remote | text | voice_web
-	RealmID string `json:"realm_id,omitempty"`
+	Text           string `json:"text"`
+	Source         string `json:"source,omitempty"` // ble_remote | text | voice_web | holo_voice | mobile_pwa
+	RealmID        string `json:"realm_id,omitempty"`
+	AutoRouteRealm bool   `json:"auto_route_realm,omitempty"`
+	VoiceMode      bool   `json:"voice_mode,omitempty"`
 }
 
 // UtteranceResponse is returned by POST /api/v1/concierge/utterance.
 type UtteranceResponse struct {
-	OK               bool              `json:"ok"`
-	SpokenReply      string            `json:"spoken_reply"`
-	ShouldSpeak      bool              `json:"should_speak"`
-	Actions          []PlannedAction   `json:"actions"`
-	DispatchedJobs   []DispatchedJob   `json:"dispatched_jobs,omitempty"`
-	PendingDecisions []PendingDecision `json:"pending_decisions,omitempty"`
-	State            LiveState         `json:"state"`
+	OK                bool              `json:"ok"`
+	SpokenReply       string            `json:"spoken_reply"`
+	ShouldSpeak       bool              `json:"should_speak"`
+	RoutedRealmID     string            `json:"routed_realm_id,omitempty"`
+	RoutedRealmName   string            `json:"routed_realm_name,omitempty"`
+	RoutingSource     string            `json:"routing_source,omitempty"` // decision_model | explicit | heuristic | default
+	RoutingConfidence float64           `json:"routing_confidence,omitempty"`
+	Actions           []PlannedAction   `json:"actions"`
+	DispatchedJobs    []DispatchedJob   `json:"dispatched_jobs,omitempty"`
+	PendingDecisions  []PendingDecision `json:"pending_decisions,omitempty"`
+	State             LiveState         `json:"state"`
 }
 
 // SettingsPatch updates subset fields on Settings.
@@ -358,8 +375,12 @@ type SettingsPatch struct {
 	BoundModel             *string  `json:"bound_model,omitempty"`
 	BoundProvider          *string  `json:"bound_provider,omitempty"`
 	BoundEffort            *string  `json:"bound_effort,omitempty"`
-	StewardSessionKey      *string  `json:"steward_session_key,omitempty"`
-	StewardSessionTitle    *string  `json:"steward_session_title,omitempty"`
+	StewardSessionKey      *string           `json:"steward_session_key,omitempty"`
+	StewardSessionTitle    *string           `json:"steward_session_title,omitempty"`
+	ActiveRealmID          *string           `json:"active_realm_id,omitempty"`
+	RealmSessionRealmID    *string           `json:"realm_session_realm_id,omitempty"`
+	RealmSessionKeys       map[string]string `json:"realm_session_keys,omitempty"`
+	RealmSessionTitles     map[string]string `json:"realm_session_titles,omitempty"`
 }
 
 // TargetProjectOption describes a bindable Astrorder project for the persistent Steward Avatar.
@@ -389,8 +410,10 @@ type TargetsResponse struct {
 
 // NewSessionRequest rotates the persistent Steward session (and optionally sends an opening prompt).
 type NewSessionRequest struct {
-	Prompt string `json:"prompt,omitempty"`
-	Source string `json:"source,omitempty"`
+	Prompt   string `json:"prompt,omitempty"`
+	Source   string `json:"source,omitempty"`
+	RealmID  string `json:"realm_id,omitempty"`
+	ResetAll bool   `json:"reset_all,omitempty"`
 }
 
 // DecisionResolveRequest approves, rejects, or defers-to-todo a pending decision.

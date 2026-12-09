@@ -241,6 +241,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.handleListAllSchedules(w, r)
 	case "preview_schedule":
 		h.handlePreviewSchedule(w, r)
+	case "migrate_schedules":
+		h.handleMigrateSchedules(w, r)
 	case "list_session_schedules":
 		h.handleListSessionSchedules(w, r, params.SessionID)
 	case "create_session_schedule":

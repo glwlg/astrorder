@@ -181,16 +181,25 @@ func (r *Repository) PublishBattleBriefing(ctx context.Context, req PublishBrief
 	_ = r.updateMetaLocked(ctx, func(m *Meta) {
 		if kind == "evening" {
 			m.LastEveningBriefAt = now
+			if m.RealmLastEveningBriefAt == nil {
+				m.RealmLastEveningBriefAt = map[string]string{}
+			}
+			m.RealmLastEveningBriefAt[realmID] = now
 		} else if kind == "morning" {
 			m.LastMorningBriefAt = now
+			if m.RealmLastMorningBriefAt == nil {
+				m.RealmLastMorningBriefAt = map[string]string{}
+			}
+			m.RealmLastMorningBriefAt[realmID] = now
 		}
 	})
 	r.mu.Unlock()
 	return item, nil
 }
 
-// GenerateBattleBriefing builds a Pre-Meeting 30-Second Dossier or Morning/Evening Battle Briefing
-// grounded in the Realm's 1-hop diffused Noosphere, Commitment Radar, PreFlight Packs, and Due Decisions.
+// GenerateBattleBriefing builds a realm-tailored Pre-Meeting Dossier or Morning/Evening Briefing
+// grounded in the Realm's 1-hop diffused Noosphere, Commitment Radar, PreFlight Packs, Due Decisions,
+// and privacy-safe cross-realm schedule conflict radar.
 func (r *Repository) GenerateBattleBriefing(ctx context.Context, httpClient *http.Client, req GenerateBriefingRequest) (BattleBriefing, error) {
 	if err := r.EnsureBootstrapped(ctx); err != nil {
 		return BattleBriefing{}, err
@@ -214,7 +223,8 @@ func (r *Repository) GenerateBattleBriefing(ctx context.Context, httpClient *htt
 	if realms, err := r.ListRealms(ctx); err == nil {
 		for i := range realms {
 			if realms[i].ID == realmID {
-				targetRealm = &realms[i]
+				cp := realms[i]
+				targetRealm = &cp
 				break
 			}
 		}
@@ -223,6 +233,7 @@ func (r *Repository) GenerateBattleBriefing(ctx context.Context, httpClient *htt
 	if targetRealm != nil && targetRealm.Name != "" {
 		realmName = targetRealm.Name
 	}
+	domain := realmDomainKind(targetRealm, realmID)
 
 	identity, _ := r.GetIdentity(ctx)
 	query := strings.TrimSpace(req.Topic + " " + strings.Join(req.Participants, " "))
@@ -236,8 +247,9 @@ func (r *Repository) GenerateBattleBriefing(ctx context.Context, httpClient *htt
 	packs, _ := r.ListPreFlightPacks(ctx, realmID, "pending")
 	dueDecisions, _ := r.ListDecisions(ctx, realmID, "due")
 	dreamRuns, _ := r.ListDreamRuns(ctx, realmID, 1)
+	scheduleHints := r.CollectCrossRealmScheduleHints(ctx, realmID, 7)
 
-	// 1. Key People
+	// 1. Key People / Core Entities
 	keyPeople := make([]BriefingBullet, 0, 4)
 	seenPeople := map[string]bool{}
 	for _, pName := range cleanStrings(req.Participants) {
@@ -248,7 +260,7 @@ func (r *Repository) GenerateBattleBriefing(ctx context.Context, httpClient *htt
 					seenPeople[e.ID] = true
 					keyPeople = append(keyPeople, BriefingBullet{
 						Label:    e.Name,
-						Detail:   fallbackString(trimRunes(e.Summary, 64), "核心干系人"),
+						Detail:   fallbackString(trimRunes(e.Summary, 64), "关联人物"),
 						EntityID: e.ID,
 						Severity: "normal",
 					})
@@ -262,9 +274,15 @@ func (r *Repository) GenerateBattleBriefing(ctx context.Context, httpClient *htt
 		}
 		if e.Kind == "person" && !e.IsSelf && !seenPeople[e.ID] {
 			seenPeople[e.ID] = true
+			fallbackDetail := "关联人物"
+			if domain == "life" {
+				fallbackDetail = "重要亲友"
+			} else if domain == "invest" {
+				fallbackDetail = "关注人物"
+			}
 			keyPeople = append(keyPeople, BriefingBullet{
 				Label:    e.Name,
-				Detail:   fallbackString(trimRunes(e.Summary, 64), "关联人物"),
+				Detail:   fallbackString(trimRunes(e.Summary, 64), fallbackDetail),
 				EntityID: e.ID,
 				Severity: "normal",
 			})
@@ -325,90 +343,255 @@ func (r *Repository) GenerateBattleBriefing(ctx context.Context, httpClient *htt
 		}
 	}
 
-	// 4. Title, Summary, Actions & Opening Script
+	// 4. Realm-aware Title, Summary, Actions & Opening Script
 	now := r.now()
+	ownerName := fallbackOwnerName(identity)
 	var title, subtitle, summary, openingScript string
-	actions := make([]string, 0, 4)
+	actions := make([]string, 0, 5)
 
-	switch kind {
-	case "pre_meeting":
-		topicLabel := strings.TrimSpace(req.Topic)
-		if topicLabel == "" {
-			topicLabel = realmName + "专项对齐会"
-		}
-		title = "会前简报 · " + trimRunes(topicLabel, 28)
-		subtitle = fmt.Sprintf("%s域 · %d 位关键人物 · %d 条核心红线", realmName, len(keyPeople), len(redlineBullets))
-		summary = buildPreMeetingSummary(topicLabel, keyPeople, openLoopBullets, redlineBullets)
-		openingScript = buildPreMeetingScript(identity, topicLabel, openLoopBullets, redlineBullets)
-		if len(openLoopBullets) > 0 {
-			actions = append(actions, "开场先核对未闭环项："+openLoopBullets[0].Detail)
-		}
-		if len(redlineBullets) > 0 {
-			actions = append(actions, "守住核心底线："+redlineBullets[0].Label)
-		}
-		actions = append(actions, "会末明确责任人与交付日期，会后自动记录到识海承诺追踪")
+	scheduleHeadline := ""
+	if len(scheduleHints) > 0 {
+		h0 := scheduleHints[0]
+		scheduleHeadline = fmt.Sprintf("「%s」（%s）", trimRunes(h0.Title, 26), fallbackString(h0.DateLabel, h0.RealmName))
+	}
 
-	case "evening":
-		title = fmt.Sprintf("晚间复盘简报 · %s", now.Format("01-02"))
-		subtitle = fmt.Sprintf("%s域 · 待跟进 %d · 待审 %d · 待回访 %d", realmName, loopsResp.Counts["total"], len(packs), len(dueDecisions))
-		summary = fmt.Sprintf("今日%s域共有 %d 项待跟进承诺、%d 项待审事项、%d 项到期回访决策。建议确认关键事项，其余交由 03:00 夜间整理自动归档。",
-			realmName, loopsResp.Counts["total"], len(packs), len(dueDecisions))
-		if len(packs) > 0 {
-			actions = append(actions, fmt.Sprintf("优先处理 %d 项待审事项（首项：%s）", len(packs), trimRunes(packs[0].Title, 28)))
-		}
-		if len(dueDecisions) > 0 {
-			actions = append(actions, fmt.Sprintf("完成「%s」决策回访", trimRunes(dueDecisions[0].Title, 24)))
-		}
-		if len(loopsResp.OwedToMe) > 0 {
-			actions = append(actions, "明早跟进逾期项："+loopsResp.OwedToMe[0].Title)
+	switch domain {
+	case "invest":
+		switch kind {
+		case "pre_meeting":
+			topicLabel := fallbackString(strings.TrimSpace(req.Topic), realmName+"专题复盘")
+			title = "专题复盘 · " + trimRunes(topicLabel, 28)
+			subtitle = fmt.Sprintf("%s域 · %d 条风控原则 · %d 项待跟踪事项", realmName, len(redlineBullets), len(openLoopBullets))
+			summary = fmt.Sprintf("围绕「%s」已整理投资域相关原则与近期复盘记录。", topicLabel)
+			if len(redlineBullets) > 0 {
+				summary += "核心风控线：" + redlineBullets[0].Label + "。"
+				actions = append(actions, "复核风控底线："+redlineBullets[0].Label)
+			}
+			if len(dueDecisions) > 0 {
+				actions = append(actions, "完成到期策略回访："+trimRunes(dueDecisions[0].Title, 28))
+			}
+			actions = append(actions, "核对仓位上限、证伪条件与止损预案后再做决策记录")
+		case "evening":
+			title = fmt.Sprintf("晚间投资复盘 · %s", now.Format("01-02"))
+			subtitle = fmt.Sprintf("%s域 · 待回访策略 %d · 待跟进 %d", realmName, len(dueDecisions), loopsResp.Counts["total"])
+			summary = fmt.Sprintf("今日投资域共有 %d 项待跟进事项、%d 项到期策略回访。建议冷静对照风控纪律做收盘复盘，避免受短期盘面情绪干扰。",
+				loopsResp.Counts["total"], len(dueDecisions))
+			if len(dueDecisions) > 0 {
+				actions = append(actions, fmt.Sprintf("回访策略结果：%s", trimRunes(dueDecisions[0].Title, 28)))
+			}
+			if len(redlineBullets) > 0 {
+				actions = append(actions, fmt.Sprintf("自查风控纪律：%s", redlineBullets[0].Label))
+			}
+			if scheduleHeadline != "" {
+				actions = append(actions, "留意近期跨域日程："+scheduleHeadline)
+			}
+			if len(actions) == 0 {
+				actions = append(actions, "记录今日盘面观察与纪律执行情况，保持平稳节奏")
+			}
+		default: // morning
+			title = fmt.Sprintf("晨间投资简报 · %s", now.Format("01-02"))
+			dreamNote := "夜间整理待命"
+			if len(dreamRuns) > 0 {
+				dreamNote = fmt.Sprintf("昨晚整理提炼 %d 条新线索", dreamRuns[0].CreatedProposals)
+			}
+			subtitle = fmt.Sprintf("%s域 · %s · 待回访策略 %d", realmName, dreamNote, len(dueDecisions))
+			summary = fmt.Sprintf("早安，%s。今日投资域有 %d 项到期策略回访、%d 条有效风控原则在岗。",
+				ownerName, len(dueDecisions), len(redlineBullets))
+			if scheduleHeadline != "" {
+				summary += "另提醒近期日程：" + scheduleHeadline + "。"
+			}
+			if len(dueDecisions) > 0 {
+				actions = append(actions, fmt.Sprintf("策略回访：%s", trimRunes(dueDecisions[0].Title, 28)))
+			}
+			if len(redlineBullets) > 0 {
+				actions = append(actions, fmt.Sprintf("盘前重温红线：%s", redlineBullets[0].Label))
+			}
+			if scheduleHeadline != "" {
+				actions = append(actions, "防时间冲突："+scheduleHeadline)
+			}
+			if len(actions) == 0 {
+				actions = append(actions, "保持既定仓位纪律，聚焦高确定性研究而非盘中噪音")
+			}
 		}
 
-	default: // morning
-		title = fmt.Sprintf("晨间简报 · %s", now.Format("01-02"))
-		dreamNote := "夜间整理待命"
-		if len(dreamRuns) > 0 {
-			dreamNote = fmt.Sprintf("昨晚整理提炼 %d 条新提案", dreamRuns[0].CreatedProposals)
+	case "life":
+		switch kind {
+		case "pre_meeting":
+			topicLabel := fallbackString(strings.TrimSpace(req.Topic), realmName+"事项准备")
+			title = "生活清单 · " + trimRunes(topicLabel, 28)
+			subtitle = fmt.Sprintf("%s域 · %d 位关联亲友 · %d 项日程提醒", realmName, len(keyPeople), len(scheduleHints))
+			summary = fmt.Sprintf("围绕「%s」已为你整理生活域偏好、关联亲友与近期日程提醒。", topicLabel)
+			if scheduleHeadline != "" {
+				summary += "需注意近期时间安排：" + scheduleHeadline + "。"
+				actions = append(actions, "避开冲突日程："+scheduleHeadline)
+			}
+			if len(redlineBullets) > 0 {
+				actions = append(actions, "留意个人习惯/边界："+redlineBullets[0].Label)
+			}
+			if len(actions) == 0 {
+				actions = append(actions, "按轻松舒适的节奏推进，提前和相关亲友通个气")
+			}
+		case "evening":
+			title = fmt.Sprintf("晚间生活小记 · %s", now.Format("01-02"))
+			subtitle = fmt.Sprintf("%s域 · 近期日程 %d · 待办事项 %d", realmName, len(scheduleHints), loopsResp.Counts["total"])
+			summary = fmt.Sprintf("今晚放松收尾吧，%s。生活域当前有 %d 项个人待跟进事项，未来 7 天共监测到 %d 条跨域日程与待办提醒。",
+				ownerName, loopsResp.Counts["total"], len(scheduleHints))
+			if scheduleHeadline != "" {
+				summary += "最近一项是" + scheduleHeadline + "。"
+				actions = append(actions, "提前确认日程："+scheduleHeadline)
+			}
+			if len(loopsResp.MyCommitments) > 0 {
+				actions = append(actions, "记得安排："+trimRunes(loopsResp.MyCommitments[0].Title, 32))
+			}
+			if len(actions) == 0 {
+				actions = append(actions, "早点休息，明天保持好状态")
+			}
+		default: // morning
+			title = fmt.Sprintf("早安生活简报 · %s", now.Format("01-02"))
+			subtitle = fmt.Sprintf("%s域 · 近期防冲突日程 %d · 个人事项 %d", realmName, len(scheduleHints), loopsResp.Counts["total"])
+			summary = fmt.Sprintf("早安，%s。生活域今日共有 %d 项个人事项和 %d 条近 7 天跨域日程提醒。",
+				ownerName, loopsResp.Counts["total"], len(scheduleHints))
+			if scheduleHeadline != "" {
+				summary += "近期重点时间节点：" + scheduleHeadline + "，安排个人活动时注意错开。"
+				actions = append(actions, "留意跨域时间安排："+scheduleHeadline)
+			}
+			if len(loopsResp.MyCommitments) > 0 {
+				actions = append(actions, "今日个人小事："+trimRunes(loopsResp.MyCommitments[0].Title, 32))
+			}
+			if len(actions) == 0 {
+				actions = append(actions, "今天日程清爽，照顾好作息与饮食节奏")
+			}
 		}
-		subtitle = fmt.Sprintf("%s域 · %s · 逾期/待追 %d", realmName, dreamNote, len(loopsResp.OwedToMe))
-		summary = fmt.Sprintf("早安，%s。今日%s域有 %d 项待审事项、%d 项对方待交付承诺、%d 项到期决策回访。建议优先跟进逾期项并核对关键边界。",
-			fallbackOwnerName(identity), realmName, len(packs), len(loopsResp.OwedToMe), len(dueDecisions))
-		if len(packs) > 0 {
-			actions = append(actions, fmt.Sprintf("优先处理：%s（%s）", trimRunes(packs[0].Title, 28), packs[0].Recommendation))
-		}
-		if len(loopsResp.OwedToMe) > 0 {
-			actions = append(actions, fmt.Sprintf("一键催办：%s（%s）", loopsResp.OwedToMe[0].Title, loopsResp.OwedToMe[0].StatusLabel))
-		}
-		if len(dueDecisions) > 0 {
-			actions = append(actions, fmt.Sprintf("决策回访：%s", trimRunes(dueDecisions[0].Title, 28)))
-		}
-		if len(actions) == 0 {
-			actions = append(actions, "今日节奏平稳，聚焦主线推进与关键交付验收")
+
+	default: // work & custom
+		switch kind {
+		case "pre_meeting":
+			topicLabel := strings.TrimSpace(req.Topic)
+			if topicLabel == "" {
+				if domain == "work" {
+					topicLabel = realmName + "专项对齐会"
+				} else {
+					topicLabel = realmName + "专题讨论"
+				}
+			}
+			title = "会前简报 · " + trimRunes(topicLabel, 28)
+			subtitle = fmt.Sprintf("%s域 · %d 位关键人物 · %d 条核心红线", realmName, len(keyPeople), len(redlineBullets))
+			summary = buildPreMeetingSummary(topicLabel, keyPeople, openLoopBullets, redlineBullets)
+			openingScript = buildPreMeetingScript(identity, topicLabel, openLoopBullets, redlineBullets)
+			if len(openLoopBullets) > 0 {
+				actions = append(actions, "开场先核对未闭环项："+openLoopBullets[0].Detail)
+			}
+			if len(redlineBullets) > 0 {
+				actions = append(actions, "守住核心底线："+redlineBullets[0].Label)
+			}
+			if scheduleHeadline != "" {
+				actions = append(actions, "留意跨域日程边界："+scheduleHeadline)
+			}
+			actions = append(actions, "会末明确责任人与交付日期，会后自动记录到识海承诺追踪")
+
+		case "evening":
+			title = fmt.Sprintf("晚间复盘简报 · %s", now.Format("01-02"))
+			subtitle = fmt.Sprintf("%s域 · 待跟进 %d · 待审 %d · 待回访 %d", realmName, loopsResp.Counts["total"], len(packs), len(dueDecisions))
+			summary = fmt.Sprintf("今日%s域共有 %d 项待跟进承诺、%d 项待审事项、%d 项到期回访决策。建议确认关键事项，其余交由 03:00 夜间整理自动归档。",
+				realmName, loopsResp.Counts["total"], len(packs), len(dueDecisions))
+			if scheduleHeadline != "" {
+				summary += "另提醒近期日程：" + scheduleHeadline + "。"
+			}
+			if len(packs) > 0 {
+				actions = append(actions, fmt.Sprintf("优先处理 %d 项待审事项（首项：%s）", len(packs), trimRunes(packs[0].Title, 28)))
+			}
+			if len(dueDecisions) > 0 {
+				actions = append(actions, fmt.Sprintf("完成「%s」决策回访", trimRunes(dueDecisions[0].Title, 24)))
+			}
+			if len(loopsResp.OwedToMe) > 0 {
+				actions = append(actions, "明早跟进逾期项："+loopsResp.OwedToMe[0].Title)
+			}
+			if scheduleHeadline != "" {
+				actions = append(actions, "核对跨域时间冲突："+scheduleHeadline)
+			}
+
+		default: // morning
+			title = fmt.Sprintf("晨间简报 · %s", now.Format("01-02"))
+			dreamNote := "夜间整理待命"
+			if len(dreamRuns) > 0 {
+				dreamNote = fmt.Sprintf("昨晚整理提炼 %d 条新提案", dreamRuns[0].CreatedProposals)
+			}
+			subtitle = fmt.Sprintf("%s域 · %s · 逾期/待追 %d", realmName, dreamNote, len(loopsResp.OwedToMe))
+			summary = fmt.Sprintf("早安，%s。今日%s域有 %d 项待审事项、%d 项对方待交付承诺、%d 项到期决策回访。建议优先跟进逾期项并核对关键边界。",
+				ownerName, realmName, len(packs), len(loopsResp.OwedToMe), len(dueDecisions))
+			if scheduleHeadline != "" {
+				summary += "近期跨域日程提醒：" + scheduleHeadline + "。"
+			}
+			if len(packs) > 0 {
+				actions = append(actions, fmt.Sprintf("优先处理：%s（%s）", trimRunes(packs[0].Title, 28), packs[0].Recommendation))
+			}
+			if len(loopsResp.OwedToMe) > 0 {
+				actions = append(actions, fmt.Sprintf("跟进逾期项：%s（%s）", loopsResp.OwedToMe[0].Title, loopsResp.OwedToMe[0].StatusLabel))
+			}
+			if len(dueDecisions) > 0 {
+				actions = append(actions, fmt.Sprintf("决策回访：%s", trimRunes(dueDecisions[0].Title, 28)))
+			}
+			if scheduleHeadline != "" {
+				actions = append(actions, "留意跨域日程："+scheduleHeadline)
+			}
+			if len(actions) == 0 {
+				actions = append(actions, "今日节奏平稳，聚焦主线推进与关键交付验收")
+			}
 		}
 	}
 
-	// Optional safe LLM polish for pre_meeting opening script (strictly respects sensitivity guardrail)
-	llmCfg := resolveDefaultHelperLLM(ctx, r.store)
-	safety := EvaluateLLMChannelSafety(ctx, r.store, targetRealm, query, llmCfg)
-	if kind == "pre_meeting" && llmCfg.IsConfigured() && (!safety.RequiresGuard || safety.SafeForSensitive || req.AllowExternalLLM) {
+	// Safe helper LLM polish via ResolveSafeHelperLLM (works for verified safe/local/masked models across ALL realms).
+	llmCfg, safety, llmBlocked := ResolveSafeHelperLLM(ctx, r.store, targetRealm, query, "", "", req.AllowExternalLLM)
+	if isHelperModelCallable(llmCfg) && !llmBlocked {
 		client := httpClient
+		if client == nil {
+			client = r.getHTTPClient()
+		}
 		if client == nil {
 			client = &http.Client{Timeout: 25 * time.Second}
 		}
-		callCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-		res, callErr := llmcompat.CompleteChat(callCtx, client, llmCfg.ToChatRequest(260, []llmcompat.ChatMessage{
-			{
-				Role: "system",
-				Content: fmt.Sprintf("你是%s的会前参谋。结合下方识海脉络，用 2 句话写一段适合会议开场直接定调的话术（风格：%s）。仅输出话术正文。",
-					fallbackOwnerName(identity), fallbackString(identity.VoiceStyle, "务实果断、边界清晰")),
-			},
-			{
-				Role:    "user",
-				Content: fmt.Sprintf("会议主题：%s\n现状概要：%s\n%s", req.Topic, summary, trimRunes(capsule.Text, 1200)),
-			},
-		}))
-		cancel()
-		if callErr == nil && res.Status < 400 && strings.TrimSpace(res.Content) != "" {
-			openingScript = strings.TrimSpace(res.Content)
+		radarBlock := formatScheduleHintLines(scheduleHints, 260)
+		if kind == "pre_meeting" && domain == "work" {
+			callCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+			res, callErr := llmcompat.CompleteChat(callCtx, client, llmCfg.ToChatRequest(260, []llmcompat.ChatMessage{
+				{
+					Role: "system",
+					Content: fmt.Sprintf("你是%s的会前参谋。结合下方识海脉络，用 2 句话写一段适合会议开场直接定调的话术（风格：%s）。仅输出话术正文。",
+						ownerName, fallbackString(identity.VoiceStyle, "务实果断、边界清晰")),
+				},
+				{
+					Role:    "user",
+					Content: fmt.Sprintf("会议主题：%s\n现状概要：%s\n%s", req.Topic, summary, trimRunes(capsule.Text, 1200)),
+				},
+			}))
+			cancel()
+			if callErr == nil && res.Status < 400 && strings.TrimSpace(res.Content) != "" {
+				openingScript = strings.TrimSpace(res.Content)
+			}
+		} else {
+			toneGuide := "简洁务实、结论先行"
+			switch domain {
+			case "life":
+				toneGuide = "温暖自然、像贴心生活伙伴，绝不使用“催办”“对齐会”“预审”等职场管理黑话"
+			case "invest":
+				toneGuide = "冷静理性、聚焦仓位与风控纪律，绝不使用“催办”“对齐会”等职场管理黑话"
+			}
+			callCtx, cancel := context.WithTimeout(ctx, 18*time.Second)
+			res, callErr := llmcompat.CompleteChat(callCtx, client, llmCfg.ToChatRequest(240, []llmcompat.ChatMessage{
+				{
+					Role: "system",
+					Content: fmt.Sprintf("你是%s在「%s」域的个人简报助手。请基于提供的真实摘要、识海脉络和跨域日程提醒，润色出一段 2~3 句精炼自然的简报正文（语气：%s）。禁止编造事实或泄露敏感正文，只输出正文。",
+						ownerName, realmName, toneGuide),
+				},
+				{
+					Role:    "user",
+					Content: fmt.Sprintf("简报类型：%s\n草稿摘要：%s\n建议动作：%s\n跨域日程提醒：%s\n%s", kind, summary, strings.Join(actions, "；"), fallbackString(radarBlock, "无"), trimRunes(capsule.Text, 900)),
+				},
+			}))
+			cancel()
+			if callErr == nil && res.Status < 400 && strings.TrimSpace(res.Content) != "" {
+				summary = strings.TrimSpace(res.Content)
+			}
 		}
 	}
 
@@ -437,8 +620,16 @@ func (r *Repository) GenerateBattleBriefing(ctx context.Context, httpClient *htt
 		meta, _ := r.GetMeta(ctx)
 		if kind == "morning" {
 			meta.LastMorningBriefAt = brief.GeneratedAt
+			if meta.RealmLastMorningBriefAt == nil {
+				meta.RealmLastMorningBriefAt = map[string]string{}
+			}
+			meta.RealmLastMorningBriefAt[realmID] = brief.GeneratedAt
 		} else {
 			meta.LastEveningBriefAt = brief.GeneratedAt
+			if meta.RealmLastEveningBriefAt == nil {
+				meta.RealmLastEveningBriefAt = map[string]string{}
+			}
+			meta.RealmLastEveningBriefAt[realmID] = brief.GeneratedAt
 		}
 		_ = r.SaveMeta(ctx, meta)
 	}

@@ -217,6 +217,7 @@ type PreFlightPack struct {
 	Confidence              float64  `json:"confidence,omitempty"`      // 0..1 AI assessment confidence
 	EvaluationMode          string   `json:"evaluation_mode,omitempty"` // llm | local
 	EvaluationModel         string   `json:"evaluation_model,omitempty"`
+	EvaluationNote          string   `json:"evaluation_note,omitempty"` // clear reason when falling back to local mode or guiding model setup
 	SecurityChannel         string   `json:"security_channel,omitempty"`
 	SecurityBlockedExternal bool     `json:"security_blocked_external,omitempty"`
 	Recommendation          string   `json:"recommendation"`
