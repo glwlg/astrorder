@@ -1,6 +1,6 @@
 import { defineAstrorderPlugin, type AstrorderPluginContext } from '@astrorder/sdk'
 
-const BOUND_CACHE_KEY = 'astrorder:noosphere-home:bound-cache'
+const BOUND_CACHE_KEY = 'astrorder:noosphere-home-bound'
 
 function notifyAvatarStateChanged(enabled: boolean): void {
   if (typeof window === 'undefined') return

@@ -2,6 +2,7 @@ import { Modal } from '@mantine/core'
 import { notifications } from '@mantine/notifications'
 import {
   IconCopy,
+  IconFileText,
   IconPlus,
   IconSparkles,
 } from '@tabler/icons-react'
@@ -11,6 +12,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import {
   api,
+  type NoosphereCaptureRequest,
   type NoosphereCapsuleResponse,
   type NoosphereCouncilRun,
   type NoosphereDominoResponse,
@@ -22,6 +24,7 @@ import {
   type NoosphereMirrorResponse,
   type NoosphereOpenLoop,
   type NoospherePreFlightPack,
+  type NoosphereRealm,
   type NoosphereScheduleConfig,
   type NoosphereStandingOrder,
   type NoosphereVaultSnapshot,
@@ -32,10 +35,18 @@ import {
   WORKSPACE_NOOSPHERE_PLUGIN_ID,
 } from '../plugins/pluginSettingsStore'
 import { CodexChronicleSpace } from './CodexChronicleSpace'
-import { CouncilSpace } from './CouncilSpace'
+import { CouncilSpace, type CouncilSubMode } from './CouncilSpace'
 import { OrreryConstellation } from './OrreryConstellation'
 import { PulseSpace } from './PulseSpace'
+import { RealmAgentsModal } from './RealmAgentsModal'
 import { realmAccentColor } from './constellationLayout'
+import {
+  ALL_ENTITY_KINDS,
+  conciergeJobStatusLabel,
+  getFirstWritableRealmId,
+  getRealmBlueprint,
+  resolveRealmKind,
+} from './realmBlueprint'
 import { sharedTTSPlayer } from '../../utils/ttsPlayer'
 import './noosphere.css'
 
@@ -67,23 +78,68 @@ export function NoospherePage() {
   const idPrefix = useId()
 
   const initialTab = searchParams.get('tab')
+  const initialEntityParam = searchParams.get('entity')
+  const initialMemoryParam = searchParams.get('memory')
+  const initialPrincipleParam = searchParams.get('principle')
+  const initialDecisionParam = searchParams.get('decision')
   const initialSpace: NoosphereSpace =
     initialTab === 'council' || initialTab === 'constellation' || initialTab === 'codex' || initialTab === 'pulse'
       ? initialTab
-      : 'pulse'
-  const [activeRealmId, setActiveRealmId] = useState<string>('realm_work')
+      : initialEntityParam
+        ? 'constellation'
+        : initialMemoryParam || initialPrincipleParam
+          ? 'codex'
+          : initialDecisionParam
+            ? 'council'
+            : 'pulse'
+  const initialRealmParam = searchParams.get('realm') ?? searchParams.get('realm_id')
+  const [activeRealmId, setActiveRealmId] = useState<string>(
+    initialRealmParam !== null ? initialRealmParam : 'realm_work',
+  )
   const [activeSpace, setActiveSpace] = useState<NoosphereSpace>(initialSpace)
-  const [selectedEntityId, setSelectedEntityId] = useState<string | null>(searchParams.get('entity'))
+  const [selectedEntityId, setSelectedEntityId] = useState<string | null>(initialEntityParam)
+  const [focusedMemoryId, setFocusedMemoryId] = useState<string | null>(initialMemoryParam)
+  const [focusedPrincipleId, setFocusedPrincipleId] = useState<string | null>(initialPrincipleParam)
+  const [focusedDecisionId, setFocusedDecisionId] = useState<string | null>(initialDecisionParam)
+  const [requestedCouncilSubMode, setRequestedCouncilSubMode] = useState<CouncilSubMode | null>(
+    initialDecisionParam && initialTab !== 'constellation' ? 'decisions' : null,
+  )
+  const resolvedDeepLinkEntityRef = useRef<string>('')
 
   useEffect(() => {
     const tab = searchParams.get('tab')
     if (tab === 'council' || tab === 'constellation' || tab === 'codex' || tab === 'pulse') {
       setActiveSpace(tab)
     }
+    const realmParam = searchParams.get('realm') ?? searchParams.get('realm_id')
+    if (realmParam !== null) {
+      setActiveRealmId(realmParam)
+    }
     const entityParam = searchParams.get('entity')
     if (entityParam) {
       setSelectedEntityId(entityParam)
       if (!tab) setActiveSpace('constellation')
+    }
+    const memoryParam = searchParams.get('memory')
+    if (memoryParam) {
+      setFocusedMemoryId(memoryParam)
+      if (!tab) setActiveSpace('codex')
+    }
+    const principleParam = searchParams.get('principle')
+    if (principleParam) {
+      setFocusedPrincipleId(principleParam)
+      if (!tab) setActiveSpace('codex')
+    }
+    const decisionParam = searchParams.get('decision')
+    if (decisionParam) {
+      setFocusedDecisionId(decisionParam)
+      if (tab === 'constellation') {
+        setSelectedEntityId(null)
+        setDecisionDrawerOpen(true)
+      } else {
+        setRequestedCouncilSubMode('decisions')
+        if (!tab) setActiveSpace('council')
+      }
     }
   }, [searchParams])
   const [mirrorPrompt, setMirrorPrompt] = useState('')
@@ -120,10 +176,12 @@ export function NoospherePage() {
   const [pfTitle, setPfTitle] = useState('')
   const [pfSummary, setPfSummary] = useState('')
   const [pfSource, setPfSource] = useState<'oa_sentinel' | 'gitlab_ci' | 'manual'>('oa_sentinel')
+  const [pfRealmId, setPfRealmId] = useState('realm_work')
   const [decisionModalOpen, setDecisionModalOpen] = useState(false)
   const [decTitle, setDecTitle] = useState('')
   const [decVerdict, setDecVerdict] = useState('')
   const [decReviewDays, setDecReviewDays] = useState(14)
+  const [decRealmId, setDecRealmId] = useState('realm_work')
 
   // Modals
   const [realmModalOpen, setRealmModalOpen] = useState(false)
@@ -138,6 +196,8 @@ export function NoospherePage() {
   const [editingEntity, setEditingEntity] = useState<NoosphereEntity | null>(null)
   const [entName, setEntName] = useState('')
   const [entKind, setEntKind] = useState('project')
+  const [entRealmId, setEntRealmId] = useState('realm_work')
+  const [entAliases, setEntAliases] = useState('')
   const [entSummary, setEntSummary] = useState('')
   const [entImportance, setEntImportance] = useState(4)
   const [entStatus, setEntStatus] = useState('active')
@@ -161,8 +221,8 @@ export function NoospherePage() {
   const [desktopAvatarOpen, setDesktopAvatarOpen] = useState<boolean | null>(null)
   const [bindProjectKey, setBindProjectKey] = useState('')
   const [bindAgentId, setBindAgentId] = useState('')
-  const [agentsMDOpen, setAgentsMDOpen] = useState(false)
-  const [agentsMDDraft, setAgentsMDDraft] = useState('')
+  const [realmAgentsModalOpen, setRealmAgentsModalOpen] = useState(false)
+  const [realmAgentsInitialId, setRealmAgentsInitialId] = useState<string | undefined>(undefined)
 
   const avatarPluginEnabled = usePluginSettingsStore(
     (s) =>
@@ -221,32 +281,21 @@ export function NoospherePage() {
   })
   const [ttsPreviewing, setTtsPreviewing] = useState(false)
 
-  const conciergeAgentsMDQuery = useQuery({
-    queryKey: ['astrorder', 'concierge', 'agents-md', conciergeQuery.data?.settings?.bound_workspace || ''],
-    queryFn: () => api.getConciergeAgentsMD(),
-    enabled: avatarPluginEnabled && avatarModalOpen && Boolean(conciergeQuery.data?.bound_mode),
-    staleTime: 10_000,
-  })
-
-  const saveAgentsMDMutation = useMutation({
-    mutationFn: (payload: { mode?: '' | 'init' | 'append_noosphere'; content?: string }) =>
-      api.saveConciergeAgentsMD(payload),
-    onSuccess: (res) => {
-      queryClient.setQueryData(
-        ['astrorder', 'concierge', 'agents-md', conciergeQuery.data?.settings?.bound_workspace || ''],
-        res,
-      )
-      setAgentsMDDraft(res.content || '')
-      notifications.show({
-        title: 'AGENTS.md 已保存',
-        message: `Agent 平台将自动加载 ${res.path || 'AGENTS.md'} 驱动识海化身`,
-        color: 'teal',
-      })
-    },
-    onError: (err: Error) => {
-      notifications.show({ title: '保存 AGENTS.md 失败', message: err.message, color: 'red' })
-    },
-  })
+  const handleSwitchRealm = useCallback((nextRealmId: string) => {
+    setActiveRealmId(nextRealmId)
+    setSelectedEntityId(null)
+    setMirrorResult(null)
+    setMirrorPrompt('')
+    setActiveCouncilRun(null)
+    setCouncilPrompt('')
+    setGhostwriteResult(null)
+    setDominoResult(null)
+    setGraphRAGResult(null)
+    setDecisionDrawerOpen(false)
+    setFocusedMemoryId(null)
+    setFocusedPrincipleId(null)
+    setFocusedDecisionId(null)
+  }, [])
 
   useEffect(() => {
     const cfg = conciergeQuery.data?.settings
@@ -280,12 +329,17 @@ export function NoospherePage() {
       queryClient.setQueryData(['astrorder', 'concierge', 'state'], res.state)
     },
     onError: (err: Error) => {
-      notifications.show({ title: '更新化身配置失败', message: err.message, color: 'red' })
+      notifications.show({ title: '更新识海助手配置失败', message: err.message, color: 'red' })
     },
   })
 
   const newConciergeSessionMutation = useMutation({
-    mutationFn: (prompt?: string) => api.newConciergeSession({ prompt: prompt || '', source: 'text' }),
+    mutationFn: (prompt?: string) =>
+      api.newConciergeSession({
+        prompt: prompt || '',
+        source: 'text',
+        realm_id: activeRealmId || undefined,
+      }),
     onSuccess: (res) => {
       queryClient.setQueryData(['astrorder', 'concierge', 'state'], res.state)
       notifications.show({ title: '已开启新会话', message: res.spoken_reply, color: 'teal' })
@@ -301,7 +355,7 @@ export function NoospherePage() {
     onSuccess: (res) => {
       setConciergeCommand('')
       queryClient.setQueryData(['astrorder', 'concierge', 'state'], res.state)
-      notifications.show({ title: '识海化身已响应', message: res.spoken_reply, color: 'teal' })
+      notifications.show({ title: '识海助手已响应', message: res.spoken_reply, color: 'teal' })
     },
     onError: (err: Error) => {
       notifications.show({ title: '指令派发失败', message: err.message, color: 'red' })
@@ -339,6 +393,33 @@ export function NoospherePage() {
     staleTime: 8_000,
   })
 
+  const realms = useMemo(() => overviewQuery.data?.realms || [], [overviewQuery.data?.realms])
+  const activeRealmObj = useMemo(
+    () => (activeRealmId ? realms.find((r) => r.id === activeRealmId) || null : null),
+    [activeRealmId, realms],
+  )
+  const activeRealmKind = useMemo(
+    () => resolveRealmKind(activeRealmObj, activeRealmId),
+    [activeRealmId, activeRealmObj],
+  )
+  const activeBlueprint = useMemo(
+    () => getRealmBlueprint(activeRealmKind, activeRealmObj?.name),
+    [activeRealmKind, activeRealmObj?.name],
+  )
+  const defaultWriteRealmId = useMemo(
+    () => getFirstWritableRealmId(realms, activeRealmId),
+    [activeRealmId, realms],
+  )
+
+  const scheduleRadarQuery = useQuery({
+    queryKey: ['astrorder', 'noosphere', 'schedule-radar', activeRealmId],
+    queryFn: () =>
+      typeof api.getNoosphereScheduleRadar === 'function'
+        ? api.getNoosphereScheduleRadar(activeRealmId || undefined, 14)
+        : Promise.resolve({ ok: true, days: 14, items: [], generated_at: '' }),
+    staleTime: 20_000,
+  })
+
   const loopsQuery = useQuery({
     queryKey: ['astrorder', 'noosphere', 'loops', activeRealmId],
     queryFn: () => api.getNoosphereLoops(activeRealmId || undefined),
@@ -351,9 +432,13 @@ export function NoospherePage() {
     staleTime: 20_000,
   })
 
+  const isWorkRealm = activeRealmKind === 'work'
+  const isWorkOrPanoramic = activeRealmKind === 'work' || activeRealmKind === 'panoramic'
+
   const preflightQuery = useQuery({
     queryKey: ['astrorder', 'noosphere', 'preflight', activeRealmId],
     queryFn: () => api.getNoospherePreFlight(activeRealmId || undefined, 'pending'),
+    enabled: isWorkRealm,
     staleTime: 10_000,
   })
 
@@ -385,6 +470,7 @@ export function NoospherePage() {
   const standingOrdersQuery = useQuery({
     queryKey: ['astrorder', 'noosphere', 'standing-orders', activeRealmId],
     queryFn: () => api.getNoosphereStandingOrders(activeRealmId || undefined),
+    enabled: isWorkRealm,
     staleTime: 20_000,
   })
 
@@ -397,6 +483,7 @@ export function NoospherePage() {
   const sayDoGapQuery = useQuery({
     queryKey: ['astrorder', 'noosphere', 'saydo', activeRealmId],
     queryFn: () => api.getNoosphereSayDoGap(activeRealmId || undefined, 14),
+    enabled: isWorkRealm,
     staleTime: 60_000,
   })
 
@@ -409,13 +496,41 @@ export function NoospherePage() {
   const entityPulseQuery = useQuery({
     queryKey: ['astrorder', 'noosphere', 'entity-pulse', selectedEntityId || ''],
     queryFn: () => api.getNoosphereEntityPulse(selectedEntityId!),
-    enabled: Boolean(selectedEntityId),
+    enabled: Boolean(
+      selectedEntityId &&
+        selectedEntityId !== '__noosphere_self_anchor__' &&
+        isWorkOrPanoramic,
+    ),
     staleTime: 15_000,
   })
 
+  // Auto-resolve target entity's true Realm when navigated via ?entity=<id> without explicit realm param
+  useEffect(() => {
+    const ov = overviewQuery.data
+    if (!selectedEntityId || selectedEntityId === '__noosphere_self_anchor__' || !ov || !activeRealmId) return
+    if (ov.entities.some((e) => e.id === selectedEntityId)) return
+    const lookupKey = `${activeRealmId}:${selectedEntityId}`
+    if (resolvedDeepLinkEntityRef.current === lookupKey) return
+    resolvedDeepLinkEntityRef.current = lookupKey
+    let cancelled = false
+    void api
+      .getNoosphereOverview()
+      .then((panoramic) => {
+        if (cancelled) return
+        const hit = panoramic.entities.find((e) => e.id === selectedEntityId)
+        if (hit && hit.realm_id && hit.realm_id !== activeRealmId) {
+          setActiveRealmId(hit.realm_id)
+        }
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [activeRealmId, overviewQuery.data, selectedEntityId])
+
   const launchWarRoomMutation = useMutation({
     mutationFn: (req: NoosphereLaunchWarRoomRequest) =>
-      api.launchNoosphereWarRoom({ ...req, realm_id: req.realm_id || activeRealmId || 'realm_work' }),
+      api.launchNoosphereWarRoom({ ...req, realm_id: req.realm_id || activeRealmId || defaultWriteRealmId }),
     onSuccess: (res) => {
       void queryClient.invalidateQueries({ queryKey: ['astrorder', 'noosphere', 'warroom'] })
       notifications.show({
@@ -431,7 +546,7 @@ export function NoospherePage() {
 
   const upsertStandingOrderMutation = useMutation({
     mutationFn: (order: Partial<NoosphereStandingOrder>) =>
-      api.upsertNoosphereStandingOrder({ ...order, realm_id: order.realm_id || activeRealmId || 'realm_work' }),
+      api.upsertNoosphereStandingOrder({ ...order, realm_id: order.realm_id || activeRealmId || defaultWriteRealmId }),
     onSuccess: (res) => {
       void queryClient.invalidateQueries({ queryKey: ['astrorder', 'noosphere', 'standing-orders'] })
       notifications.show({
@@ -484,7 +599,7 @@ export function NoospherePage() {
       setGhostwriteResult(res)
       notifications.show({
         title: `草稿已生成（${res.role_label}）`,
-        message: res.im_pushed ? '3 版草稿已同步推送 IM' : '3 版草稿已就绪',
+        message: res.im_pushed ? '3 版草稿已同步消息推送' : '3 版草稿已就绪',
         color: 'teal',
       })
     },
@@ -582,15 +697,15 @@ export function NoospherePage() {
   // Mutations
   const assimilateMutation = useMutation({
     mutationFn: () =>
-      api.assimilateNoosphere({ realm_id: activeRealmId || 'realm_work', since: '14d' }),
+      api.assimilateNoosphere({ realm_id: activeRealmId || defaultWriteRealmId, since: '14d' }),
     onSuccess: (res) => {
       invalidateNoosphere()
       notifications.show({
         title: '记忆同步完成',
         message:
           res.created_proposals > 0
-            ? `已从会议、待办与会话中提取 ${res.created_proposals} 条新提案`
-            : `已扫描 ${res.scanned_meetings} 场会议 / ${res.scanned_feedbacks} 条校准 / ${res.scanned_sessions} 个会话，暂无新增提案`,
+            ? `已从会议、待办与会话中提取 ${res.created_proposals} 条待确认记忆`
+            : `已扫描 ${res.scanned_meetings} 场会议 / ${res.scanned_feedbacks} 条校准 / ${res.scanned_sessions} 个会话，暂无新增待确认记忆`,
         color: 'teal',
       })
     },
@@ -602,11 +717,26 @@ export function NoospherePage() {
   const resolveProposalMutation = useMutation({
     mutationFn: (vars: { id: string; action: 'accept' | 'dismiss'; overrides?: Record<string, unknown> }) =>
       api.resolveNoosphereProposal(vars.id, vars.action, vars.overrides),
-    onSuccess: (_, vars) => {
+    onSuccess: (res, vars) => {
+      const proposalKind =
+        res?.proposal?.kind ||
+        overviewQuery.data?.proposals?.find((item) => item.id === vars.id)?.kind
+      const isProjectBindingAccept =
+        vars.action === 'accept' && proposalKind === 'project_binding'
       invalidateNoosphere()
+      if (isProjectBindingAccept) {
+        void queryClient.invalidateQueries({ queryKey: ['astrorder', 'projects'] })
+        void queryClient.invalidateQueries({ queryKey: ['astrorder', 'noosphere'] })
+        notifications.show({
+          title: '已确认项目归属',
+          message: '已确认项目归属并自动打上标签，后续夜间整理将自动关注该项目会话',
+          color: 'teal',
+        })
+        return
+      }
       notifications.show({
-        title: vars.action === 'accept' ? '已写入识海' : '已忽略提案',
-        message: vars.action === 'accept' ? '记录已归档' : '该提案已移出队列',
+        title: vars.action === 'accept' ? '已收入识海' : '已略过',
+        message: vars.action === 'accept' ? '记录已归档' : '该待确认记忆已移出队列',
         color: vars.action === 'accept' ? 'orange' : 'gray',
       })
     },
@@ -633,16 +763,50 @@ export function NoospherePage() {
   })
 
   const captureMutation = useMutation({
-    mutationFn: (vars: { content: string; kind?: string }) =>
+    mutationFn: (vars: {
+      content: string
+      kind?: string
+      realmId?: string
+      scheduled_date?: string
+      time_range?: string
+      time_blocking?: boolean
+    }) =>
       api.captureNoosphereMemory({
-        realm_id: activeRealmId || 'realm_work',
+        realm_id: vars.realmId || activeRealmId || defaultWriteRealmId,
         kind: vars.kind || 'note',
         content: vars.content,
+        scheduled_date: vars.scheduled_date || undefined,
+        time_range: vars.time_range || undefined,
+        time_blocking: vars.time_blocking,
       }),
     onSuccess: (res) => {
       invalidateNoosphere()
       setMirrorPrompt('')
       notifications.show({ title: '已记录到时间轴', message: res.memory.title, color: 'teal' })
+    },
+  })
+
+  const updateMemoryMutation = useMutation({
+    mutationFn: (payload: NoosphereCaptureRequest & { id: string }) =>
+      api.updateNoosphereMemory(payload),
+    onSuccess: () => {
+      invalidateNoosphere()
+      notifications.show({ title: '记忆已更新', message: '', color: 'teal' })
+    },
+    onError: (err: Error) => {
+      notifications.show({ title: '更新记忆失败', message: err.message, color: 'red' })
+    },
+  })
+
+  const saveRealmInlineMutation = useMutation({
+    mutationFn: (payload: Partial<NoosphereRealm> & { name: string }) =>
+      api.upsertNoosphereRealm(payload),
+    onSuccess: (res) => {
+      invalidateNoosphere()
+      notifications.show({ title: '领域信息已更新', message: `「${res.realm.name}」已保存`, color: 'teal' })
+    },
+    onError: (err: Error) => {
+      notifications.show({ title: '保存领域失败', message: err.message, color: 'red' })
     },
   })
 
@@ -667,7 +831,7 @@ export function NoospherePage() {
       }),
     onSuccess: (res) => {
       invalidateNoosphere()
-      setActiveRealmId(res.realm.id)
+      handleSwitchRealm(res.realm.id)
       setRealmModalOpen(false)
       setRealmName('')
       setRealmSlug('')
@@ -722,9 +886,13 @@ export function NoospherePage() {
     mutationFn: () =>
       api.upsertNoosphereEntity({
         id: editingEntity?.id,
-        realm_id: editingEntity?.realm_id || activeRealmId || 'realm_work',
+        realm_id: entRealmId || editingEntity?.realm_id || activeRealmId || defaultWriteRealmId,
         name: entName.trim(),
         kind: entKind,
+        aliases: entAliases
+          .split(/[,，]/)
+          .map((s) => s.trim())
+          .filter(Boolean),
         summary: entSummary.trim(),
         importance: entImportance,
         status: entStatus,
@@ -738,7 +906,7 @@ export function NoospherePage() {
         replace_linked_paths: true,
         replace_attributes: true,
         tags: entTags
-          .split(',')
+          .split(/[,，]/)
           .map((s) => s.trim())
           .filter(Boolean),
       }),
@@ -759,15 +927,17 @@ export function NoospherePage() {
   })
 
   const addRelationMutation = useMutation({
-    mutationFn: (vars: { fromId: string; toId: string; rel: string; label: string; note: string }) =>
-      api.upsertNoosphereRelation({
-        realm_id: activeRealmId || 'realm_work',
+    mutationFn: (vars: { fromId: string; toId: string; rel: string; label: string; note: string }) => {
+      const fromEnt = overviewQuery.data?.entities.find((e) => e.id === vars.fromId)
+      return api.upsertNoosphereRelation({
+        realm_id: activeRealmId || fromEnt?.realm_id || defaultWriteRealmId,
         from_id: vars.fromId,
         to_id: vars.toId,
         rel: vars.rel,
         label: vars.label,
         note: vars.note,
-      }),
+      })
+    },
     onSuccess: () => invalidateNoosphere(),
   })
 
@@ -785,7 +955,8 @@ export function NoospherePage() {
       statement: string
       rationale?: string
       confidence?: number
-    }) => api.upsertNoospherePrinciple({ ...payload, active: true }),
+      active?: boolean
+    }) => api.upsertNoospherePrinciple({ ...payload, active: payload.active ?? true }),
     onSuccess: () => {
       invalidateNoosphere()
       notifications.show({ title: '原则已更新', message: '将在后续上下文注入与推演中生效', color: 'teal' })
@@ -823,17 +994,53 @@ export function NoospherePage() {
 
   // V3 Proactive / Council / Decision Mutations
   const dreamMutation = useMutation({
-    mutationFn: () =>
-      api.runNoosphereDream({
-        realm_id: activeRealmId || 'realm_work',
+    mutationFn: async (): Promise<
+      | { mode: 'flagship'; res: Awaited<ReturnType<typeof api.ensureNoosphereRealmNightlySchedule>> }
+      | { mode: 'fallback'; res: Awaited<ReturnType<typeof api.runNoosphereDream>> }
+    > => {
+      if (activeRealmId && typeof api.ensureNoosphereRealmNightlySchedule === 'function') {
+        const rawKey = (
+          conciergeQuery.data?.realm_session_keys?.[activeRealmId] ||
+          conciergeQuery.data?.settings?.realm_session_keys?.[activeRealmId] ||
+          ''
+        ).trim()
+        const sepIdx = rawKey.indexOf('::')
+        const agentId = sepIdx > 0 ? rawKey.slice(0, sepIdx).trim() : ''
+        const sessionId = sepIdx > 0 ? rawKey.slice(sepIdx + 2).trim() : ''
+        if (agentId && sessionId) {
+          try {
+            const res = await api.ensureNoosphereRealmNightlySchedule(activeRealmId, {
+              agent_id: agentId,
+              session_id: sessionId,
+              run_now: true,
+            })
+            return { mode: 'flagship', res }
+          } catch {
+            // Fall back cleanly to runNoosphereDream when flagship trigger fails
+          }
+        }
+      }
+      const res = await api.runNoosphereDream({
+        realm_id: activeRealmId || defaultWriteRealmId,
         trigger: 'manual',
         warm_briefing: true,
-      }),
-    onSuccess: (res) => {
+      })
+      return { mode: 'fallback', res }
+    },
+    onSuccess: (outcome) => {
       invalidateNoosphere()
+      if (outcome.mode === 'flagship') {
+        void queryClient.invalidateQueries({ queryKey: ['astrorder', 'session-schedules'] })
+        notifications.show({
+          title: '已启动深度夜间整理',
+          message: '已交由本域识海会话执行深度整理，完成后将呈现在待确认列表',
+          color: 'teal',
+        })
+        return
+      }
       notifications.show({
         title: '夜间整理完成',
-        message: res.run.highlights?.[0] || `新增 ${res.run.created_proposals} 条待确认提案`,
+        message: outcome.res.run.highlights?.[0] || `新增 ${outcome.res.run.created_proposals} 条待确认记忆`,
         color: 'teal',
       })
     },
@@ -845,7 +1052,7 @@ export function NoospherePage() {
   const briefingMutation = useMutation({
     mutationFn: (vars: { kind: 'pre_meeting' | 'morning' | 'evening'; topic?: string; broadcast?: boolean }) =>
       api.generateNoosphereBriefing({
-        realm_id: activeRealmId || 'realm_work',
+        realm_id: activeRealmId || defaultWriteRealmId,
         kind: vars.kind,
         topic: vars.topic,
         broadcast_avatar: vars.broadcast,
@@ -853,7 +1060,7 @@ export function NoospherePage() {
     onSuccess: (res, vars) => {
       invalidateNoosphere()
       notifications.show({
-        title: vars.broadcast ? '已推送至桌面化身与移动端' : '简报已生成',
+        title: vars.broadcast ? '已推送至桌面语音与移动端' : '简报已生成',
         message: res.briefing.title,
         color: 'teal',
       })
@@ -866,7 +1073,7 @@ export function NoospherePage() {
   const createPreFlightMutation = useMutation({
     mutationFn: () =>
       api.createNoospherePreFlight({
-        realm_id: activeRealmId || 'realm_work',
+        realm_id: activeRealmId || pfRealmId || defaultWriteRealmId,
         source: pfSource,
         title: pfTitle.trim(),
         summary: pfSummary.trim(),
@@ -879,8 +1086,13 @@ export function NoospherePage() {
       const isHighRiskReject =
         res.pack.recommended_action === 'reject' && (res.pack.triggered_redlines?.length || 0) > 0
       notifications.show({
-        title: res.pack.evaluation_mode === 'llm' ? 'AI 语义预审已生成' : '预审摘要已生成（本地模式）',
-        message: res.pack.recommendation,
+        title:
+          res.pack.evaluation_mode === 'decision_model'
+            ? '决策模型预审已生成'
+            : res.pack.evaluation_mode === 'llm'
+              ? 'AI 语义预审已生成'
+              : '预审摘要已生成（本地模式）',
+        message: res.pack.evaluation_mode === 'local' && res.pack.evaluation_note ? res.pack.evaluation_note : res.pack.recommendation,
         color: isHighRiskReject ? 'orange' : res.pack.recommended_action === 'approve' ? 'teal' : 'blue',
       })
     },
@@ -889,7 +1101,7 @@ export function NoospherePage() {
   const councilMutation = useMutation({
     mutationFn: (vars: { prompt: string; mode?: 'llm' | 'local'; allowExternalLLM?: boolean }) =>
       api.deliberateNoosphereCouncil({
-        realm_id: activeRealmId || 'realm_work',
+        realm_id: activeRealmId || defaultWriteRealmId,
         prompt: vars.prompt,
         mode: vars.mode,
         allow_external_llm: vars.allowExternalLLM,
@@ -953,15 +1165,15 @@ export function NoospherePage() {
   const batchResolveProposalsMutation = useMutation({
     mutationFn: (action: 'accept' | 'dismiss') =>
       api.batchResolveNoosphereProposals({
-        realm_id: activeRealmId || 'realm_work',
+        realm_id: activeRealmId || defaultWriteRealmId,
         all_pending: true,
         action,
       }),
     onSuccess: (res) => {
       invalidateNoosphere()
       notifications.show({
-        title: res.action === 'accept' ? '已批量采纳提案' : '已批量驳回提案',
-        message: `共处理 ${res.resolved} 条待确认提案`,
+        title: res.action === 'accept' ? '已全部收入识海' : '已全部略过',
+        message: `共处理 ${res.resolved} 条待确认记忆`,
         color: 'teal',
       })
     },
@@ -973,7 +1185,7 @@ export function NoospherePage() {
   const addVoiceSampleMutation = useMutation({
     mutationFn: (payload: Parameters<typeof api.addNoosphereVoiceSample>[0]) =>
       api.addNoosphereVoiceSample({
-        realm_id: activeRealmId || 'realm_work',
+        realm_id: activeRealmId || defaultWriteRealmId,
         ...payload,
       }),
     onSuccess: (res) => {
@@ -1050,7 +1262,7 @@ export function NoospherePage() {
           realm_id: pack.realm_id || activeRealmId || 'realm_work',
         })
         invalidateNoosphere()
-        notifications.show({ title: '已交由化身派发修复', message: pack.title, color: 'teal' })
+        notifications.show({ title: '已交由识海助手派发修复', message: pack.title, color: 'teal' })
         return
       }
       await api.actOnNoospherePreFlight(pack.id, {
@@ -1088,8 +1300,13 @@ export function NoospherePage() {
       const isHighRiskReject =
         res.pack.recommended_action === 'reject' && (res.pack.triggered_redlines?.length || 0) > 0
       notifications.show({
-        title: res.pack.evaluation_mode === 'llm' ? '已完成 AI 重新预审' : '已按本地模式刷新预审',
-        message: res.pack.recommendation,
+        title:
+          res.pack.evaluation_mode === 'decision_model'
+            ? '已完成决策模型预审'
+            : res.pack.evaluation_mode === 'llm'
+              ? '已完成 AI 重新预审'
+              : '已按本地模式刷新预审',
+        message: res.pack.evaluation_mode === 'local' && res.pack.evaluation_note ? res.pack.evaluation_note : res.pack.recommendation,
         color: isHighRiskReject ? 'orange' : res.pack.recommended_action === 'approve' ? 'teal' : 'blue',
       })
     } catch (err) {
@@ -1124,7 +1341,9 @@ export function NoospherePage() {
   const openNewEntityModal = () => {
     setEditingEntity(null)
     setEntName('')
-    setEntKind('project')
+    setEntKind(activeBlueprint.defaultEntityKind)
+    setEntRealmId(defaultWriteRealmId)
+    setEntAliases('')
     setEntSummary('')
     setEntImportance(4)
     setEntStatus('active')
@@ -1140,6 +1359,8 @@ export function NoospherePage() {
     setEditingEntity(ent)
     setEntName(ent.name)
     setEntKind(ent.kind)
+    setEntRealmId(ent.realm_id || defaultWriteRealmId)
+    setEntAliases((ent.aliases || []).join(', '))
     setEntSummary(ent.summary || '')
     setEntImportance(ent.importance || 3)
     setEntStatus(ent.status || 'active')
@@ -1149,6 +1370,21 @@ export function NoospherePage() {
     setEntAttrs(serializeEntityAttrs(ent.attributes))
     setEntIsSelf(Boolean(ent.is_self))
     setEntityModalOpen(true)
+  }
+
+  const openNewDecisionModal = () => {
+    setDecRealmId(defaultWriteRealmId)
+    setDecTitle('')
+    setDecVerdict('')
+    setDecReviewDays(14)
+    setDecisionModalOpen(true)
+  }
+
+  const openNewPreFlightModal = () => {
+    setPfRealmId(defaultWriteRealmId)
+    setPfTitle('')
+    setPfSummary('')
+    setPreflightModalOpen(true)
   }
 
   const openEditIdentityModal = () => {
@@ -1239,13 +1475,12 @@ export function NoospherePage() {
   }
 
   const overview = overviewQuery.data
-  const pendingPreFlightCount = preflightQuery.data?.items?.length || 0
+  const pendingPreFlightCount = isWorkRealm ? (preflightQuery.data?.items?.length || 0) : 0
   const dueDecisionCount = decisionsQuery.data?.due?.length || 0
   const pendingCount = (overview?.stats.pending_proposals || 0) + pendingPreFlightCount
   const sched = scheduleQuery.data?.schedule || scheduleDraft
   const dreamTimeLabel = `${String(sched.dream_hour).padStart(2, '0')}:${String(sched.dream_minute).padStart(2, '0')}`
-
-  const realms = useMemo(() => overview?.realms || [], [overview?.realms])
+  const activeRealms = useMemo(() => realms.filter((r) => !r.archived), [realms])
 
   return (
     <div className="route-page noo-page">
@@ -1328,11 +1563,11 @@ export function NoospherePage() {
               type="button"
               className="noo-util-btn"
               onClick={() => setAvatarModalOpen(true)}
-              title="配置识海化身绑定的常驻项目、语音播报与声纹门禁"
+              title="配置识海助手绑定的常驻项目、语音播报与声纹门禁"
             >
               <span className="noo-pulse-dot" />
               <SkeuoIcon name="bot" size={16} />
-              识海化身
+              识海语音
             </button>
           )}
           <button
@@ -1340,20 +1575,11 @@ export function NoospherePage() {
             className="noo-util-btn"
             disabled={assimilateMutation.isPending}
             onClick={() => assimilateMutation.mutate()}
-            title="从近期会议、待办与会话中提取新记忆提案"
+            title="从近期会议、待办与会话中提取待确认记忆"
           >
             <span className={`noo-pulse-dot${assimilateMutation.isPending ? ' is-syncing' : ''}`} />
             <SkeuoIcon name="refresh" size={15} />
             {assimilateMutation.isPending ? '同步中…' : '同步记忆'}
-          </button>
-          <button
-            type="button"
-            className="noo-util-btn"
-            onClick={() => selectSpace('codex')}
-            title="查看决策原则与识海档案"
-          >
-            <SkeuoIcon name="backups" size={16} />
-            识海档案
           </button>
         </div>
       </header>
@@ -1365,10 +1591,7 @@ export function NoospherePage() {
             type="button"
             className={`noo-realm-pill${activeRealmId === '' ? ' is-active' : ''}`}
             data-accent="panoramic"
-            onClick={() => {
-              setActiveRealmId('')
-              setSelectedEntityId(null)
-            }}
+            onClick={() => handleSwitchRealm('')}
           >
             全景
           </button>
@@ -1378,10 +1601,7 @@ export function NoospherePage() {
               type="button"
               className={`noo-realm-pill${activeRealmId === rm.id ? ' is-active' : ''}`}
               data-accent={rm.accent}
-              onClick={() => {
-                setActiveRealmId(rm.id)
-                setSelectedEntityId(null)
-              }}
+              onClick={() => handleSwitchRealm(rm.id)}
             >
               <span className="noo-realm-dot" style={{ background: realmAccentColor(rm.accent) }} />
               {rm.name}
@@ -1396,6 +1616,21 @@ export function NoospherePage() {
           >
             <IconPlus size={14} />
           </button>
+          {realms.length > 0 && (
+            <button
+              type="button"
+              className="noo-realm-pill"
+              title="告诉识海在当前领域如何理解你、如何回应与守住边界"
+              onClick={() => {
+                setRealmAgentsInitialId(activeRealmId || realms[0]?.id)
+                setRealmAgentsModalOpen(true)
+              }}
+              data-testid="noo-open-realm-agents-btn"
+            >
+              <IconFileText size={13} />
+              <span>{activeRealmId ? '本域指引' : '识海指引'}</span>
+            </button>
+          )}
         </div>
 
         {avatarPluginEnabled && (
@@ -1403,15 +1638,15 @@ export function NoospherePage() {
             type="button"
             className={`noo-steward-chip${conciergeQuery.data?.bound_mode ? ' is-bound' : ''}`}
             onClick={() => setAvatarModalOpen(true)}
-            title="点击配置识海化身绑定的常驻项目与执行体"
+            title="点击配置识海助手绑定的常驻项目与执行体"
           >
             <span
               className="noo-realm-dot"
               style={{ background: conciergeQuery.data?.bound_mode ? 'var(--noo-cobalt)' : 'var(--noo-ink-soft)' }}
             />
             {conciergeQuery.data?.bound_mode
-              ? `常驻化身：${conciergeQuery.data.settings.bound_project_name || conciergeQuery.data.settings.bound_project_key || '已绑定'}${conciergeQuery.data.steward_session_key ? ' · 续聊中' : ''}`
-              : '绑定化身常驻项目 →'}
+              ? `识海助手：${conciergeQuery.data.settings.bound_project_name || conciergeQuery.data.settings.bound_project_key || '已绑定'}${conciergeQuery.data.steward_session_key ? ' · 续聊中' : ''}`
+              : '绑定识海助手项目 →'}
           </button>
         )}
       </div>
@@ -1436,11 +1671,14 @@ export function NoospherePage() {
             <PulseSpace
               overview={overview}
               avatarPluginEnabled={avatarPluginEnabled}
+              dreamTimeLabel={dreamTimeLabel}
+              scheduleRadarItems={scheduleRadarQuery.data?.items}
               loopsData={loopsQuery.data}
               briefings={briefingsQuery.data?.items || []}
               preflightPacks={preflightQuery.data?.items || []}
               dreamRuns={dreamRunsQuery.data?.items || []}
               decisionStats={decisionsQuery.data?.stats}
+              decisionsData={decisionsQuery.data}
               mirrorPrompt={mirrorPrompt}
               onMirrorPromptChange={setMirrorPrompt}
               mirrorResult={mirrorResult}
@@ -1454,7 +1692,18 @@ export function NoospherePage() {
               onRunMirror={(prompt, save, allowExternal) =>
                 mirrorMutation.mutate({ prompt, saveAsMemory: save, allowExternalLLM: allowExternal })
               }
-              onCaptureThought={(content) => captureMutation.mutate({ content, kind: 'note' })}
+              onCaptureThought={(content, kind, opts) =>
+                captureMutation.mutate({
+                  content,
+                  kind: kind || 'note',
+                  realmId: opts?.realmId,
+                  scheduled_date: opts?.scheduled_date,
+                  time_range: opts?.time_range,
+                  time_blocking: opts?.time_blocking,
+                })
+              }
+              onUpdateMemory={(payload) => updateMemoryMutation.mutate(payload)}
+              onSelectRealm={handleSwitchRealm}
               onResolveProposal={(id, action, overrides) =>
                 resolveProposalMutation.mutate({ id, action, overrides })
               }
@@ -1468,15 +1717,15 @@ export function NoospherePage() {
               }
               onActPreFlight={(pack, action) => void handleActPreFlight(pack, action)}
               onReevaluatePreFlight={(pack) => void handleReevaluatePreFlight(pack)}
-              onOpenNewPreFlight={() => setPreflightModalOpen(true)}
+              onOpenNewPreFlight={openNewPreFlightModal}
               onOpenCouncil={(prefill) => {
                 if (prefill?.trim()) setCouncilPrompt(prefill.trim())
+                setRequestedCouncilSubMode('council')
                 selectSpace('council')
               }}
               onOpenDecisionDrawer={() => {
-                setSelectedEntityId(null)
-                setDecisionDrawerOpen(true)
-                selectSpace('constellation')
+                setRequestedCouncilSubMode('decisions')
+                selectSpace('council')
               }}
               onOpenSession={handleOpenSession}
               onJumpToConstellation={(entityId) => {
@@ -1503,7 +1752,7 @@ export function NoospherePage() {
             />
           </div>
 
-          {/* Panel 2: 议会 · Council of Minds */}
+          {/* Panel 2: 推演 · Council of Minds */}
           <div
             ref={(el) => {
               panelRefs.current.council = el
@@ -1516,6 +1765,7 @@ export function NoospherePage() {
             <CouncilSpace
               overview={overview}
               activeRealmId={activeRealmId}
+              avatarPluginEnabled={avatarPluginEnabled}
               prompt={councilPrompt}
               onPromptChange={setCouncilPrompt}
               currentRun={activeCouncilRun}
@@ -1532,11 +1782,15 @@ export function NoospherePage() {
                   allowExternalLLM: opts?.allowExternalLLM,
                 })
               }
-              mirrorResult={mirrorResult}
-              mirrorLoading={mirrorMutation.isPending}
-              onRunMirror={(prompt, save, allowExternal) =>
-                mirrorMutation.mutate({ prompt, saveAsMemory: save, allowExternalLLM: allowExternal })
+              decisionsData={decisionsQuery.data}
+              calibratingDecision={calibrateDecisionMutation.isPending}
+              focusedDecisionId={focusedDecisionId}
+              requestedSubMode={requestedCouncilSubMode}
+              onConsumedRequestedSubMode={() => setRequestedCouncilSubMode(null)}
+              onCalibrateDecision={(id, outcome, lesson) =>
+                calibrateDecisionMutation.mutate({ id, outcome, lesson })
               }
+              onCreateDecision={(payload) => createDecisionMutation.mutate(payload)}
               styleDNA={styleDNAQuery.data?.style_dna}
               ghostwriteResult={ghostwriteResult}
               ghostwriteLoading={ghostwriteMutation.isPending}
@@ -1547,7 +1801,7 @@ export function NoospherePage() {
               decisionLoading={createDecisionMutation.isPending}
               onCommitDecision={(run, days) =>
                 createDecisionMutation.mutate({
-                  realm_id: run.realm_id || activeRealmId || 'realm_work',
+                  realm_id: run.realm_id || activeRealmId || defaultWriteRealmId,
                   title: run.prompt.slice(0, 48),
                   verdict: run.matrix.verdict,
                   stance_summary: run.seats.map((s) => `${s.title}:${s.stance}`).join(' / '),
@@ -1558,7 +1812,7 @@ export function NoospherePage() {
                   review_days: days,
                 })
               }
-              onCopyScript={(script) => handleCopyText(script, '建议口径')}
+              onCopyScript={(script, label) => handleCopyText(script, label || activeBlueprint.councilConclusionLabel)}
               onDispatchToSteward={(run) => {
                 const msg = `我已就「${run.prompt.slice(0, 36)}」确定方案：${run.matrix.verdict}。请帮我落待办并跟进这些要点：${run.matrix.checklist.join('；')}`
                 sendConciergeMutation.mutate(msg)
@@ -1566,7 +1820,7 @@ export function NoospherePage() {
             />
           </div>
 
-          {/* Panel 3: 星图 · Constellation + Gravity Radar + Decision Journal */}
+          {/* Panel 3: 脉络 · Constellation + Decision Journal */}
           <div
             ref={(el) => {
               panelRefs.current.constellation = el
@@ -1582,17 +1836,20 @@ export function NoospherePage() {
               memories={overview.memories}
               realms={overview.realms}
               liveSessions={overview.live_sessions}
+              ownerIdentity={overview.identity}
               activeRealmId={activeRealmId}
               selectedEntityId={selectedEntityId}
               entityAlerts={loopsQuery.data?.entity_alerts}
               decisionsData={decisionsQuery.data}
               decisionDrawerOpen={decisionDrawerOpen ?? dueDecisionCount > 0}
+              focusedDecisionId={focusedDecisionId}
               onToggleDecisionDrawer={setDecisionDrawerOpen}
+              onOpenIdentity={() => selectSpace('codex')}
               calibratingDecision={calibrateDecisionMutation.isPending}
               onCalibrateDecision={(id, outcome, lesson) =>
                 calibrateDecisionMutation.mutate({ id, outcome, lesson })
               }
-              onOpenNewDecision={() => setDecisionModalOpen(true)}
+              onOpenNewDecision={openNewDecisionModal}
               onSelectEntity={setSelectedEntityId}
               onOpenNewEntity={openNewEntityModal}
               onEditEntity={openEditEntityModal}
@@ -1605,8 +1862,8 @@ export function NoospherePage() {
               onMirrorAboutEntity={(ent) => {
                 const prompt = `围绕「${ent.name}」，结合我的识海原则和历史记忆，帮我梳理当前最关键的判断与下一步建议。`
                 setCouncilPrompt(prompt)
+                setRequestedCouncilSubMode('council')
                 selectSpace('council')
-                councilMutation.mutate({ prompt })
               }}
               selectedEntityPulse={entityPulseQuery.data?.pulse || null}
               dominoResult={dominoResult}
@@ -1624,7 +1881,7 @@ export function NoospherePage() {
             />
           </div>
 
-          {/* Panel 3: 法典 · Mind Codex & Chronicle */}
+          {/* Panel 4: 准则 · Mind Codex & Chronicle */}
           <div
             ref={(el) => {
               panelRefs.current.codex = el
@@ -1636,12 +1893,35 @@ export function NoospherePage() {
           >
             <CodexChronicleSpace
               overview={overview}
+              focusedMemoryId={focusedMemoryId}
+              focusedPrincipleId={focusedPrincipleId}
               onEditIdentity={openEditIdentityModal}
               onPreviewCapsule={handlePreviewCapsule}
               onAddPrinciple={(payload) => upsertPrincipleMutation.mutate(payload)}
+              onTogglePrincipleActive={(p, active) =>
+                upsertPrincipleMutation.mutate({
+                  id: p.id,
+                  realm_id: p.realm_id || 'universal',
+                  category: p.category,
+                  title: p.title,
+                  statement: p.statement,
+                  rationale: p.rationale,
+                  confidence: p.confidence,
+                  active,
+                })
+              }
               onDeletePrinciple={(id) => deletePrincipleMutation.mutate(id)}
-              onQuickCapture={(content, kind) => captureMutation.mutate({ content, kind })}
+              onQuickCapture={(content, kind, realmId) =>
+                captureMutation.mutate({ content, kind, realmId })
+              }
+              onUpdateMemory={(payload) => updateMemoryMutation.mutate(payload)}
               onDeleteMemory={(id) => deleteMemoryMutation.mutate(id)}
+              onSaveRealm={(payload) => saveRealmInlineMutation.mutate(payload)}
+              onOpenNewRealm={() => setRealmModalOpen(true)}
+              onOpenRealmAgents={(realmId) => {
+                setRealmAgentsInitialId(realmId)
+                setRealmAgentsModalOpen(true)
+              }}
               onExportVaultJSON={handleExportVaultJSON}
               onExportBiographyMD={handleExportBiographyMD}
               onImportVaultFile={handleImportVaultFile}
@@ -1652,6 +1932,20 @@ export function NoospherePage() {
             />
           </div>
         </div>
+      )}
+
+      {realmAgentsModalOpen && realms.length > 0 && (
+        <RealmAgentsModal
+          opened={realmAgentsModalOpen}
+          realms={realms}
+          initialRealmId={realmAgentsInitialId || activeRealmId || realms[0]?.id}
+          connectionId={conciergeQuery.data?.settings?.bound_connection_id || undefined}
+          hintWorkspace={conciergeQuery.data?.settings?.bound_workspace || undefined}
+          onClose={() => setRealmAgentsModalOpen(false)}
+          onUpdated={() => {
+            void queryClient.invalidateQueries({ queryKey: ['astrorder', 'noosphere'] })
+          }}
+        />
       )}
 
       {/* Modal: New Realm */}
@@ -1672,7 +1966,7 @@ export function NoospherePage() {
         </div>
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
           <div className="noo-field">
-            <label>英文标识（供 CLI 使用）</label>
+            <label>领域简码（选填）</label>
             <input
               className="noo-input"
               placeholder="例如：create / health"
@@ -1713,7 +2007,7 @@ export function NoospherePage() {
           <label>绑定项目名（逗号分隔）</label>
           <input
             className="noo-input"
-            placeholder="例如：stock, game"
+            placeholder="例如：alpha-app, portfolio"
             value={realmProjectNames}
             onChange={(e) => setRealmProjectNames(e.target.value)}
           />
@@ -1745,31 +2039,54 @@ export function NoospherePage() {
             <label>名称</label>
             <input
               className="noo-input"
-              placeholder="人物 / 项目 / 系统 / 标的 / 目标"
+              placeholder="人物 / 地点 / 项目 / 标的 / 目标"
               value={entName}
               onChange={(e) => setEntName(e.target.value)}
             />
           </div>
           <div className="noo-field">
             <label>类型</label>
-            <select className="noo-select" value={entKind} onChange={(e) => setEntKind(e.target.value)}>
-              <option value="person">人物</option>
-              <option value="org">组织</option>
-              <option value="project">项目</option>
-              <option value="system">系统</option>
-              <option value="asset">资产 / 标的</option>
-              <option value="goal">长期目标</option>
-              <option value="habit">节律习惯</option>
-              <option value="concept">概念</option>
+            <select className="noo-select" aria-label="节点类型" value={entKind} onChange={(e) => setEntKind(e.target.value)}>
+              {ALL_ENTITY_KINDS.map((k) => (
+                <option key={k.value} value={k.value}>
+                  {k.label}
+                </option>
+              ))}
             </select>
           </div>
+        </div>
+        {(!activeRealmId || Boolean(editingEntity)) && activeRealms.length > 0 && (
+          <div className="noo-field">
+            <label>归属领域</label>
+            <select
+              className="noo-select"
+              aria-label="节点归属领域"
+              value={entRealmId}
+              onChange={(e) => setEntRealmId(e.target.value)}
+            >
+              {activeRealms.map((rm) => (
+                <option key={rm.id} value={rm.id}>
+                  {rm.name}域
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+        <div className="noo-field">
+          <label>别名（可选，逗号分隔）</label>
+          <input
+            className="noo-input"
+            placeholder="例如：常用简称、英文名或外号"
+            value={entAliases}
+            onChange={(e) => setEntAliases(e.target.value)}
+          />
         </div>
         <div className="noo-field">
           <label>画像概述</label>
           <textarea
             className="noo-mirror-textarea"
             style={{ minHeight: 72 }}
-            placeholder="简洁描述 ta 的角色、核心目标或当前关注点"
+            placeholder="简洁描述其角色、核心目标或当前关注点"
             value={entSummary}
             onChange={(e) => setEntSummary(e.target.value)}
           />
@@ -1805,7 +2122,7 @@ export function NoospherePage() {
             <label>关联星序项目名（可选）</label>
             <input
               className="noo-input"
-              placeholder="例如：可信空间 / stock"
+              placeholder="例如：核心平台 / 个人站点"
               value={entProject}
               onChange={(e) => setEntProject(e.target.value)}
             />
@@ -1814,7 +2131,7 @@ export function NoospherePage() {
             <label>标签（逗号分隔）</label>
             <input
               className="noo-input"
-              placeholder="例如：核心班子, 建设期"
+              placeholder="例如：核心主线, 长期关注"
               value={entTags}
               onChange={(e) => setEntTags(e.target.value)}
             />
@@ -1825,7 +2142,7 @@ export function NoospherePage() {
           <textarea
             className="noo-mirror-textarea"
             style={{ minHeight: 62, fontFamily: 'var(--astr-session-mono-font, monospace)', fontSize: 12 }}
-            placeholder={'P:\\OneDrive\\工作资料\\项目目录\n/home/luwei/workspace/repo'}
+            placeholder={'~/Documents/projects/alpha\nhttps://example.com/docs'}
             value={entPaths}
             onChange={(e) => setEntPaths(e.target.value)}
           />
@@ -1835,7 +2152,7 @@ export function NoospherePage() {
           <textarea
             className="noo-mirror-textarea"
             style={{ minHeight: 62, fontSize: 12 }}
-            placeholder={'承建厂商: 滴普科技\n运行状态: 在产二开'}
+            placeholder={'负责方向: 核心研发\n当前阶段: 方案推进中'}
             value={entAttrs}
             onChange={(e) => setEntAttrs(e.target.value)}
           />
@@ -1874,7 +2191,7 @@ export function NoospherePage() {
           <label>角色定位</label>
           <input
             className="noo-input"
-            placeholder="例如：中后台架构小组长"
+            placeholder="例如：产品研发负责人 / 独立开发者"
             value={idTagline}
             onChange={(e) => setIdTagline(e.target.value)}
           />
@@ -1883,7 +2200,7 @@ export function NoospherePage() {
           <label>表达风格</label>
           <input
             className="noo-input"
-            placeholder="例如：结论先行、务实直接、重架构与安全"
+            placeholder="例如：结论先行、简洁务实、条理清晰"
             value={idVoice}
             onChange={(e) => setIdVoice(e.target.value)}
           />
@@ -1892,7 +2209,7 @@ export function NoospherePage() {
           <label>核心关注点（逗号分隔）</label>
           <input
             className="noo-input"
-            placeholder="结论先行，重架构与安全，务实推进"
+            placeholder="例如：长期主义，稳健推进，清晰沟通"
             value={idValues}
             onChange={(e) => setIdValues(e.target.value)}
           />
@@ -1957,11 +2274,11 @@ export function NoospherePage() {
         </div>
       </Modal>
 
-      {/* Modal: Noosphere Avatar Settings */}
+      {/* Modal: Noosphere Voice & Assistant Settings */}
       <Modal
         opened={avatarPluginEnabled && avatarModalOpen}
         onClose={() => setAvatarModalOpen(false)}
-        title="识海化身设置"
+        title="识海语音与助手设置"
         size="lg"
         centered
       >
@@ -2017,7 +2334,7 @@ export function NoospherePage() {
                 )}
               </div>
 
-              {/* Persistent Bound Project & Agent (Special Sticky-Session Steward Bot) */}
+              {/* Persistent Bound Project & Agent (Sticky-Session Steward) */}
               <div
                 style={{
                   padding: '12px 14px',
@@ -2035,18 +2352,21 @@ export function NoospherePage() {
                       绑定专属项目与执行体（常驻续聊模式）
                     </div>
                     <div style={{ fontSize: 11.5, color: 'var(--noo-ink-muted)', marginTop: 2 }}>
-                      绑定后类似专属 Bot，由工作区内的 <code>AGENTS.md</code> 原生驱动（不向消息硬塞隐藏文本），且每次语音/文字对话都在<strong>同一会话续聊</strong>，直接说「开启新会话」或点下方按钮才轮转新会话。
+                      绑定后自动读取当前领域的识海指引，且每次语音或文字对话都在<strong>同一会话续聊</strong>，直接说「开启新会话」或点右侧按钮才开启新对话。
                     </div>
                   </div>
                   {cState?.bound_mode && (
                     <div style={{ display: 'flex', gap: 6 }}>
-                      {cState.steward_session_key && (
+                      {((activeRealmId && cState.realm_session_keys?.[activeRealmId]) || cState.steward_session_key) && (
                         <button
                           type="button"
                           className="noo-btn"
                           onClick={() => {
+                            const key =
+                              (activeRealmId && cState.realm_session_keys?.[activeRealmId]) ||
+                              cState.steward_session_key!
                             setAvatarModalOpen(false)
-                            handleOpenSession(cState.steward_session_key!)
+                            handleOpenSession(key)
                           }}
                         >
                           查看常驻对话
@@ -2067,12 +2387,14 @@ export function NoospherePage() {
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr auto', gap: 8, alignItems: 'center' }}>
                   <select
                     className="noo-select"
-                    aria-label="绑定化身项目"
+                    aria-label="绑定识海助手项目"
                     value={bindProjectKey}
                     onChange={(e) => setBindProjectKey(e.target.value)}
                   >
                     <option value="">不绑定（使用轻量识海调度）</option>
-                    {(conciergeTargetsQuery.data?.projects || []).map((p) => (
+                    {(conciergeTargetsQuery.data?.projects || [])
+                      .filter((p) => !/(^|\/)noosphere-realms(\/|$)/i.test((p.workspace || '').trim().replaceAll('\\', '/')))
+                      .map((p) => (
                       <option key={p.key} value={p.key}>
                         {p.workspace ? `${p.name} (${p.workspace})` : p.name}
                       </option>
@@ -2080,7 +2402,7 @@ export function NoospherePage() {
                   </select>
                   <select
                     className="noo-select"
-                    aria-label="绑定化身执行体"
+                    aria-label="绑定识海助手执行体"
                     value={bindAgentId}
                     onChange={(e) => setBindAgentId(e.target.value)}
                   >
@@ -2107,11 +2429,10 @@ export function NoospherePage() {
                         },
                         {
                           onSuccess: () => {
-                            void queryClient.invalidateQueries({ queryKey: ['astrorder', 'concierge', 'agents-md'] })
                             notifications.show({
-                              title: bindProjectKey ? '已绑定常驻化身项目' : '已切回轻量识海模式',
+                              title: bindProjectKey ? '已绑定识海助手项目' : '已切回轻量识海模式',
                               message: bindProjectKey
-                                ? `后续与化身对话将由「${proj?.name || bindProjectKey}」的 AGENTS.md 驱动并在常驻会话中续聊`
+                                ? `后续对话将遵循「${proj?.name || bindProjectKey}」的识海指引并在常驻会话中续聊`
                                 : '已解绑常驻项目',
                               color: 'teal',
                             })
@@ -2124,7 +2445,7 @@ export function NoospherePage() {
                   </button>
                 </div>
 
-                {cState?.bound_mode && (
+                {realms.length > 0 && (
                   <div
                     style={{
                       display: 'flex',
@@ -2138,62 +2459,63 @@ export function NoospherePage() {
                     }}
                   >
                     <div style={{ color: 'var(--noo-ink-muted)' }}>
-                      工作区 <code>AGENTS.md</code>：
-                      {conciergeAgentsMDQuery.isLoading ? (
-                        '检查中…'
-                      ) : conciergeAgentsMDQuery.data?.exists ? (
-                        conciergeAgentsMDQuery.data.has_noosphere_section ? (
-                          <strong style={{ color: 'var(--noo-teal)' }}>已就绪（含识海调用约定）</strong>
-                        ) : (
-                          <strong style={{ color: 'var(--noo-cobalt)' }}>已存在（可按需追加识海调用章节）</strong>
-                        )
-                      ) : (
-                        <strong style={{ color: 'var(--noo-orange)' }}>尚未创建</strong>
-                      )}
+                      识海指引：统一管理各领域的理解偏好、回应风格与边界约定。
                     </div>
-                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                      {conciergeAgentsMDQuery.data?.exists && !conciergeAgentsMDQuery.data.has_noosphere_section && (
-                        <button
-                          type="button"
-                          className="noo-btn"
-                          disabled={saveAgentsMDMutation.isPending}
-                          onClick={() => saveAgentsMDMutation.mutate({ mode: 'append_noosphere' })}
-                        >
-                          追加识海调用指引
-                        </button>
-                      )}
-                      {!conciergeAgentsMDQuery.data?.exists && conciergeAgentsMDQuery.data?.bound && (
-                        <button
-                          type="button"
-                          className="noo-btn"
-                          disabled={saveAgentsMDMutation.isPending}
-                          onClick={() => saveAgentsMDMutation.mutate({ mode: 'init' })}
-                        >
-                          生成默认 AGENTS.md
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        className="noo-btn"
-                        disabled={!conciergeAgentsMDQuery.data?.bound}
-                        onClick={() => {
-                          const doc = conciergeAgentsMDQuery.data
-                          setAgentsMDDraft(doc?.exists ? doc.content : doc?.default_template || '')
-                          setAgentsMDOpen(true)
-                        }}
-                      >
-                        查看 / 编辑 AGENTS.md
-                      </button>
-                    </div>
+                    <button
+                      type="button"
+                      className="noo-btn"
+                      onClick={() => {
+                        setAvatarModalOpen(false)
+                        setRealmAgentsInitialId(activeRealmId || realms[0]?.id)
+                        setRealmAgentsModalOpen(true)
+                      }}
+                    >
+                      <IconFileText size={14} />
+                      管理识海指引
+                    </button>
                   </div>
                 )}
 
-                {cState?.steward_session_key && (
-                  <div style={{ fontSize: 11.5, color: 'var(--noo-ink-muted)' }}>
-                    当前常驻会话：<code>{cState.steward_session_title || cState.steward_session_key}</code>
-                    {cState.steward_busy ? '（正在思考回复…）' : '（续聊就绪）'}
-                  </div>
-                )}
+                {(() => {
+                  const activeRealmSessKey =
+                    (activeRealmId && cState?.realm_session_keys?.[activeRealmId]) || cState?.steward_session_key
+                  const activeRealmSessTitle =
+                    (activeRealmId && cState?.realm_session_titles?.[activeRealmId]) || cState?.steward_session_title
+                  const realmEntries = Object.entries(cState?.realm_session_keys || {}).filter(([, k]) => Boolean(k))
+                  if (!activeRealmSessKey && realmEntries.length === 0) return null
+                  return (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 11.5, color: 'var(--noo-ink-muted)' }}>
+                      {activeRealmSessKey && (
+                        <div>
+                          当前域常驻会话：<code>{activeRealmSessTitle || activeRealmSessKey}</code>
+                          {cState?.steward_busy ? '（正在思考回复…）' : '（续聊就绪）'}
+                        </div>
+                      )}
+                      {realmEntries.length > 0 && (
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+                          <span>各域专属会话：</span>
+                          {realmEntries.map(([rid, sessKey]) => {
+                            const rLabel = realms.find((r) => r.id === rid)?.name || rid
+                            return (
+                              <button
+                                key={rid}
+                                type="button"
+                                className="noo-btn"
+                                style={{ height: 26, padding: '0 8px', fontSize: 11 }}
+                                onClick={() => {
+                                  setAvatarModalOpen(false)
+                                  handleOpenSession(sessKey)
+                                }}
+                              >
+                                {rLabel} · 进入对话
+                              </button>
+                            )
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )
+                })()}
               </div>
 
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
@@ -2230,12 +2552,12 @@ export function NoospherePage() {
                 }}
               >
                 <div style={{ fontSize: 12, color: 'var(--noo-ink-muted)', flex: '1 1 200px' }}>
-                  <strong style={{ color: 'var(--noo-ink)' }}>语音合成引擎</strong>：
+                  <strong style={{ color: 'var(--noo-ink)' }}>语音播报引擎</strong>：
                   {ttsConfigQuery.data?.effective_engine === 'cloud'
-                    ? `云端神经语音（${ttsConfigQuery.data.cloud_model || 'tts-1'}${ttsConfigQuery.data.cloud_voice ? ` · ${ttsConfigQuery.data.cloud_voice}` : ''}）`
+                    ? `云端神经语音（${ttsConfigQuery.data.cloud_model || '默认模型'}${ttsConfigQuery.data.cloud_voice ? ` · ${ttsConfigQuery.data.cloud_voice}` : ''}）`
                     : ttsConfigQuery.data?.effective_engine === 'local'
                       ? `本机离线神经语音（${ttsConfigQuery.data.local_plugin?.model || 'Kokoro v1.1-zh'}）`
-                      : '系统兜底语音（建议在插件管理启用本机 Kokoro 或配置云端 TTS）'}
+                      : '系统兜底语音（建议在插件管理启用本机离线语音或配置云端语音播报）'}
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                   <select
@@ -2277,7 +2599,7 @@ export function NoospherePage() {
                         return
                       }
                       setTtsPreviewing(true)
-                      void sharedTTSPlayer.speak('你好，我是星序识海化身，当前语音清晰自然。', {
+                      void sharedTTSPlayer.speak('你好，我是星序识海助手，当前语音清晰自然。', {
                         voice: cfg?.tts_voice || 'auto',
                         rate: Number(cfg?.tts_rate || 1.05),
                         fallbackToBrowser: false,
@@ -2308,7 +2630,7 @@ export function NoospherePage() {
                     checked={cfg?.l1_auto_execute ?? true}
                     onChange={(e) => updateConciergeMutation.mutate({ l1_auto_execute: e.target.checked })}
                   />
-                  L1 自动代办（巡检/待办/记忆）
+                  自动处理常规事项（巡检/待办/记忆）
                 </label>
                 <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
                   <input
@@ -2316,7 +2638,7 @@ export function NoospherePage() {
                     checked={cfg?.l2_auto_draft ?? true}
                     onChange={(e) => updateConciergeMutation.mutate({ l2_auto_draft: e.target.checked })}
                   />
-                  L2 自动拟稿（分析与草拟）
+                  草拟待审（自动分析与起草）
                 </label>
                 <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
                   <input
@@ -2324,7 +2646,7 @@ export function NoospherePage() {
                     checked={cfg?.route_remote_to_concierge ?? true}
                     onChange={(e) => updateConciergeMutation.mutate({ route_remote_to_concierge: e.target.checked })}
                   />
-                  蓝牙语音遥控器直连化身
+                  蓝牙语音遥控器直连识海助手
                 </label>
                 <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
                   <input
@@ -2392,7 +2714,7 @@ export function NoospherePage() {
                   style={{ flex: 1 }}
                   value={conciergeCommand}
                   onChange={(e) => setConciergeCommand(e.target.value)}
-                  placeholder="直接向识海化身下达指令（支持跨工作/投资域一句话多任务分发）…"
+                  placeholder="直接向识海助手下达指令（支持跨领域一句话多任务分发）…"
                 />
                 <button
                   type="submit"
@@ -2405,7 +2727,7 @@ export function NoospherePage() {
 
               {cState?.last_reply?.text && (
                 <div style={{ padding: '10px 12px', borderRadius: 10, background: 'var(--noo-surface-alt)', fontSize: 13 }}>
-                  <div style={{ fontSize: 11.5, color: 'var(--noo-ink-muted)', marginBottom: 4 }}>最新化身回应</div>
+                  <div style={{ fontSize: 11.5, color: 'var(--noo-ink-muted)', marginBottom: 4 }}>最新助手回应</div>
                   <div>{cState.last_reply.text}</div>
                 </div>
               )}
@@ -2457,7 +2779,7 @@ export function NoospherePage() {
 
               <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                 <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--noo-ink-muted)' }}>
-                  后台派发运转（运行中 {cState?.counts.active_jobs ?? 0} / 近期 {cState?.recent_jobs.length ?? 0}）
+                  后台派发运转（执行中 {cState?.counts.active_jobs ?? 0} / 近期 {cState?.recent_jobs.length ?? 0}）
                 </div>
                 {[...(cState?.active_jobs || []), ...(cState?.recent_jobs || []).slice(0, 5)].map((job) => (
                   <button
@@ -2478,7 +2800,7 @@ export function NoospherePage() {
                       {job.channel_tag ? ` · ${job.channel_tag}` : ''}
                       {job.brief_summary ? ` — ${job.brief_summary}` : ''}
                     </span>
-                    <span style={{ fontSize: 11.5, opacity: 0.8 }}>{job.status}</span>
+                    <span style={{ fontSize: 11.5, opacity: 0.8 }}>{conciergeJobStatusLabel(job.status)}</span>
                   </button>
                 ))}
               </div>
@@ -2487,57 +2809,6 @@ export function NoospherePage() {
         })()}
       </Modal>
 
-      {/* Modal: View / Edit Bound Steward Workspace AGENTS.md */}
-      <Modal
-        opened={agentsMDOpen}
-        onClose={() => setAgentsMDOpen(false)}
-        title={`化身规则 · ${conciergeAgentsMDQuery.data?.path || 'AGENTS.md'}`}
-        size="xl"
-        centered
-      >
-        <div style={{ fontSize: 12.5, color: 'var(--noo-ink-muted)', marginBottom: 10 }}>
-          Agent 会自动加载工作区根目录的 <code>AGENTS.md</code> 驱动识海化身。
-        </div>
-        <textarea
-          className="noo-input"
-          rows={18}
-          style={{ fontFamily: 'ui-monospace, Consolas, monospace', fontSize: 12.5, lineHeight: 1.55 }}
-          value={agentsMDDraft}
-          onChange={(e) => setAgentsMDDraft(e.target.value)}
-        />
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginTop: 12 }}>
-          <button
-            type="button"
-            className="noo-btn"
-            onClick={() => {
-              const sec = conciergeAgentsMDQuery.data?.recommended_section || ''
-              if (sec && !agentsMDDraft.includes('astrorder-agent mind')) {
-                setAgentsMDDraft((cur) => (cur.trim() ? `${cur.trimEnd()}\n\n---\n\n${sec}\n` : `${sec}\n`))
-              }
-            }}
-          >
-            插入识海调用指引片段
-          </button>
-          <div style={{ display: 'flex', gap: 8 }}>
-            <button type="button" className="noo-btn" onClick={() => setAgentsMDOpen(false)}>
-              取消
-            </button>
-            <button
-              type="button"
-              className="noo-btn noo-btn-primary"
-              disabled={saveAgentsMDMutation.isPending}
-              onClick={() => {
-                saveAgentsMDMutation.mutate(
-                  { content: agentsMDDraft },
-                  { onSuccess: () => setAgentsMDOpen(false) },
-                )
-              }}
-            >
-              {saveAgentsMDMutation.isPending ? '保存中…' : '保存 AGENTS.md'}
-            </button>
-          </div>
-        </div>
-      </Modal>
       {/* Modal: Schedule & Push Config */}
       <Modal
         opened={scheduleModalOpen}
@@ -2595,6 +2866,7 @@ export function NoospherePage() {
                   min={0}
                   max={23}
                   className="noo-input"
+                  aria-label="晨间简报小时"
                   value={scheduleDraft.morning_hour}
                   onChange={(e) => setScheduleDraft({ ...scheduleDraft, morning_hour: Number(e.target.value) })}
                 />
@@ -2603,6 +2875,7 @@ export function NoospherePage() {
                   min={0}
                   max={59}
                   className="noo-input"
+                  aria-label="晨间简报分钟"
                   value={scheduleDraft.morning_minute}
                   onChange={(e) => setScheduleDraft({ ...scheduleDraft, morning_minute: Number(e.target.value) })}
                 />
@@ -2616,6 +2889,7 @@ export function NoospherePage() {
                   min={0}
                   max={23}
                   className="noo-input"
+                  aria-label="日终复盘小时"
                   value={scheduleDraft.evening_hour}
                   onChange={(e) => setScheduleDraft({ ...scheduleDraft, evening_hour: Number(e.target.value) })}
                 />
@@ -2624,6 +2898,7 @@ export function NoospherePage() {
                   min={0}
                   max={59}
                   className="noo-input"
+                  aria-label="日终复盘分钟"
                   value={scheduleDraft.evening_minute}
                   onChange={(e) => setScheduleDraft({ ...scheduleDraft, evening_minute: Number(e.target.value) })}
                 />
@@ -2639,7 +2914,7 @@ export function NoospherePage() {
               onChange={(e) => setScheduleDraft({ ...scheduleDraft, enable_sensory: e.target.checked })}
               style={{ marginRight: 6 }}
             />
-            启用自动预审（网页哨兵 OA 待审 / GitLab CI 失败 / 会话异常）
+            启用自动预审（审批预审 / 构建异常排查 / 会话异常）
           </label>
         </div>
         <div className="noo-field" style={{ borderTop: '1px solid var(--noo-hairline-soft)', paddingTop: 12 }}>
@@ -2652,18 +2927,18 @@ export function NoospherePage() {
               style={{ marginRight: 6 }}
               {...({ switch: '' } as Record<string, unknown>)}
             />
-            启用 IM 主动推送（简报与高危红线提醒推送至微信/钉钉）
+            启用消息推送（简报与高危红线提醒推送至微信/钉钉）
           </label>
           {scheduleDraft.im_bridge_enabled && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 10, paddingLeft: 6 }}>
               <select
                 className="noo-select"
-                aria-label="IM 推送通道"
+                aria-label="消息推送通道"
                 value={scheduleDraft.im_bridge_channel || ''}
                 onChange={(e) => setScheduleDraft({ ...scheduleDraft, im_bridge_channel: e.target.value })}
               >
                 <option value="">自动路由已连接通道（推荐）</option>
-                <option value="wechat">仅微信（iLink Bot）</option>
+                <option value="wechat">仅微信</option>
                 <option value="dingtalk">仅钉钉</option>
                 <option value="telegram">仅 Telegram</option>
               </select>
@@ -2710,6 +2985,23 @@ export function NoospherePage() {
         title="提交事项预审"
         centered
       >
+        {!activeRealmId && activeRealms.length > 0 && (
+          <div className="noo-field">
+            <label>归属领域</label>
+            <select
+              className="noo-select"
+              aria-label="预审归属领域"
+              value={pfRealmId}
+              onChange={(e) => setPfRealmId(e.target.value)}
+            >
+              {activeRealms.map((rm) => (
+                <option key={rm.id} value={rm.id}>
+                  {rm.name}域
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
         <div className="noo-field">
           <label>来源类型</label>
           <select
@@ -2717,8 +3009,8 @@ export function NoospherePage() {
             value={pfSource}
             onChange={(e) => setPfSource(e.target.value as 'oa_sentinel' | 'gitlab_ci' | 'manual')}
           >
-            <option value="oa_sentinel">OA 审批（识海语义预审）</option>
-            <option value="gitlab_ci">GitLab CI / 构建异常（自动诊断）</option>
+            <option value="oa_sentinel">审批预审（识海语义比对）</option>
+            <option value="gitlab_ci">构建异常排查（自动诊断）</option>
             <option value="manual">通用事项预审</option>
           </select>
         </div>
@@ -2726,13 +3018,13 @@ export function NoospherePage() {
           <label>事项标题</label>
           <input
             className="noo-input"
-            placeholder="例如：OA 审批 · 外部云盘接口放行申请"
+            placeholder="例如：审批申请 · 外部接口临时放行"
             value={pfTitle}
             onChange={(e) => setPfTitle(e.target.value)}
           />
         </div>
         <div className="noo-field">
-          <label>关键内容 / Diff 摘要</label>
+          <label>关键内容 / 变更摘要</label>
           <textarea
             className="noo-textarea"
             rows={3}
@@ -2763,11 +3055,28 @@ export function NoospherePage() {
         title="记录决策并设置回访"
         centered
       >
+        {!activeRealmId && activeRealms.length > 0 && (
+          <div className="noo-field">
+            <label>归属领域</label>
+            <select
+              className="noo-select"
+              aria-label="决策归属领域"
+              value={decRealmId}
+              onChange={(e) => setDecRealmId(e.target.value)}
+            >
+              {activeRealms.map((rm) => (
+                <option key={rm.id} value={rm.id}>
+                  {rm.name}域
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
         <div className="noo-field">
           <label>决策标题</label>
           <input
             className="noo-input"
-            placeholder="例如：可信空间首期采用双专线物理隔离"
+            placeholder={activeBlueprint.decisionTitlePlaceholder}
             value={decTitle}
             onChange={(e) => setDecTitle(e.target.value)}
           />
@@ -2804,7 +3113,7 @@ export function NoospherePage() {
             disabled={!decTitle.trim() || !decVerdict.trim() || createDecisionMutation.isPending}
             onClick={() =>
               createDecisionMutation.mutate({
-                realm_id: activeRealmId || 'realm_work',
+                realm_id: activeRealmId || decRealmId || defaultWriteRealmId,
                 title: decTitle.trim(),
                 verdict: decVerdict.trim(),
                 review_days: decReviewDays,

@@ -751,9 +751,9 @@ export function ConstellationCosmosCanvas(props: Constellation3DStageProps) {
           ctx.stroke()
         }
 
-        const pipR = 6.5
-        const px = item.sx + rad * 0.85 + 2.5
-        const py = item.sy - rad * 0.85 - 2.5
+        const pipR = 8
+        const px = item.sx + rad * 0.85 + 3
+        const py = item.sy - rad * 0.85 - 3
         ctx.fillStyle = isOverdue ? '#df5f26' : '#ca8a04'
         ctx.beginPath()
         ctx.arc(px, py, pipR, 0, Math.PI * 2)
@@ -763,10 +763,10 @@ export function ConstellationCosmosCanvas(props: Constellation3DStageProps) {
         ctx.stroke()
         const pipTxt =
           item.alert.overdue_days && item.alert.overdue_days > 0
-            ? `${Math.min(item.alert.overdue_days, 99)}d`
+            ? `${Math.min(item.alert.overdue_days, 99)}天`
             : '!'
         ctx.fillStyle = '#ffffff'
-        ctx.font = '700 8px system-ui, -apple-system, sans-serif'
+        ctx.font = '700 7.5px system-ui, -apple-system, sans-serif'
         ctx.textAlign = 'center'
         ctx.textBaseline = 'middle'
         ctx.fillText(pipTxt, px, py + 0.5)
@@ -867,7 +867,7 @@ export function ConstellationCosmosCanvas(props: Constellation3DStageProps) {
       ctx.fillStyle = halo
       ctx.fillRect(0, 0, w, h)
 
-      // Soft panoramic domain washes (in multi-realm Panoramic mode)
+      // Soft panoramic domain washes & subtle realm nebula titles (in multi-realm Panoramic mode)
       if (!p.activeRealmId && p.realms.length > 1) {
         p.realms.forEach((rm, rIdx) => {
           const sectorAng = (rIdx / Math.max(1, p.realms.length)) * Math.PI * 2 - Math.PI / 4
@@ -886,6 +886,14 @@ export function ConstellationCosmosCanvas(props: Constellation3DStageProps) {
           ctx!.beginPath()
           ctx!.arc(centerPt.sx, centerPt.sy, nebR, 0, Math.PI * 2)
           ctx!.fill()
+
+          ctx!.save()
+          ctx!.font = '600 11px system-ui, -apple-system, sans-serif'
+          ctx!.textAlign = 'center'
+          ctx!.textBaseline = 'middle'
+          ctx!.fillStyle = `rgba(${rr}, ${rg}, ${rb}, ${isDark ? 0.62 : 0.58})`
+          ctx!.fillText(`${rm.name}域`, centerPt.sx, centerPt.sy - Math.min(nebR * 0.52, 92))
+          ctx!.restore()
         })
       }
 

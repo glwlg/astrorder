@@ -117,7 +117,7 @@ describe('MobileNoospherePage (Full-Screen Holographic Sphere PWA)', () => {
 
     // Open optional slide-up utility sheet -> approve/reject L3 pack & view radar
     fireEvent.click(screen.getByRole('button', { name: '打开识海面板' }))
-    expect(await screen.findByText(/L3 · OA 外部接口放行/)).toBeInTheDocument()
+    expect(await screen.findByText(/需拍板 · OA 外部接口放行/)).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '退回' }))
     await waitFor(() => {
       expect(actSpy).toHaveBeenCalledWith('pfp_1', expect.objectContaining({ action: 'reject' }))
@@ -275,13 +275,18 @@ describe('MobileNoospherePage (Full-Screen Holographic Sphere PWA)', () => {
         expect(screen.getByRole('button', { name: '暂停麦克风收音' })).toBeInTheDocument()
       })
 
-      // Server utterance dispatches command to concierge
+      // Server utterance dispatches command to concierge with automatic Decision Model realm routing
       createdSockets[0].onmessage?.({
         data: JSON.stringify({ type: 'utterance', text: '帮我看看今天的待办', owner_verified: true }),
       })
       await waitFor(() => {
         expect(sendSpy).toHaveBeenCalledWith(
-          expect.objectContaining({ text: '帮我看看今天的待办', source: 'mobile_pwa' }),
+          expect.objectContaining({
+            text: '帮我看看今天的待办',
+            source: 'mobile_pwa',
+            auto_route_realm: true,
+            voice_mode: true,
+          }),
         )
       })
 
@@ -318,6 +323,151 @@ describe('MobileNoospherePage (Full-Screen Holographic Sphere PWA)', () => {
       ;(window as unknown as { AudioContext: unknown }).AudioContext = origAudioCtx
       ;(window as unknown as { WebSocket: unknown }).WebSocket = origWS
       vi.stubGlobal('fetch', origFetch)
+    }
+  })
+
+  it('speaks async Steward replies arriving via state refresh without summoning Desktop Avatar', async () => {
+    const mobileListeningSpy = vi.spyOn(api, 'setConciergeMobileListening')
+    const ttsSpy = vi.spyOn(api, 'synthesizeTTS').mockResolvedValue({
+      blob: new Blob([new Uint8Array([1, 2, 3])], { type: 'audio/mpeg' }),
+      contentType: 'audio/mpeg',
+      engine: 'backend',
+      elapsedMs: 12,
+    })
+
+    const baseState = {
+      ok: true,
+      active_realm_id: 'realm_life',
+      realms: [],
+      preflight_packs: [],
+      battle_briefs: [],
+      due_decisions: [],
+      top_loops: [],
+      loop_counts: { owed_to_me: 0, my_commitments: 0, stalled_loops: 0, total: 0 },
+      decision_stats: {
+        total_decisions: 0,
+        calibrated_count: 0,
+        pending_due_count: 0,
+        accurate_count: 0,
+        partial_count: 0,
+        regret_count: 0,
+        accuracy_rate: 0,
+        has_real_calibration: false,
+        evolution: [],
+      },
+      generated_at: '2026-12-08T10:15:00Z',
+    }
+    const baseConcierge = {
+      avatar_state: 'idle',
+      bound_mode: true,
+      steward_busy: false,
+      settings: {
+        skin: 'orb',
+        voice_policy: 'remote_voice_only',
+        tts_voice: 'male',
+        tts_rate: 1.05,
+        l1_auto_execute: true,
+        l2_auto_draft: true,
+        l3_always_confirm: true,
+        route_remote_to_concierge: true,
+        avatar_enabled: true,
+        voiceprint_gate_enabled: true,
+      },
+      active_jobs: [],
+      recent_jobs: [],
+      pending_decisions: [],
+      briefings: [],
+      counts: { active_jobs: 0, pending_decisions: 0, unread_briefings: 0 },
+      meeting_silent: false,
+      updated_at: '2026-12-08T10:15:00Z',
+    }
+
+    let stateCall = 0
+    vi.spyOn(api, 'getConciergeMobileState').mockImplementation(async () => {
+      stateCall += 1
+      if (stateCall === 1) {
+        return {
+          ...baseState,
+          state: {
+            ...baseConcierge,
+            last_reply: {
+              id: 'rep_old',
+              text: '旧的历史回复不应重复播报',
+              should_speak: false,
+              mobile_should_speak: true,
+              source: 'mobile_pwa',
+              actions_count: 1,
+              created_at: '2026-12-08T09:00:00Z',
+            },
+          },
+        }
+      }
+      return {
+        ...baseState,
+        state: {
+          ...baseConcierge,
+          last_reply: {
+            id: 'rep_async_new',
+            text: '直接拍板推荐：番茄肥牛配热米饭。',
+            should_speak: false,
+            mobile_should_speak: true,
+            source: 'mobile_pwa',
+            actions_count: 1,
+            created_at: '2026-12-08T10:16:00Z',
+          },
+        },
+      }
+    })
+
+    // Mock Audio.play so ChunkedTTSPlayer completes cleanly in jsdom
+    const origAudio = window.Audio
+    class MockAudio {
+      onended: (() => void) | null = null
+      onerror: (() => void) | null = null
+      setAttribute() {}
+      pause() {}
+      play() {
+        queueMicrotask(() => this.onended?.())
+        return Promise.resolve()
+      }
+    }
+    ;(window as unknown as { Audio: unknown }).Audio = MockAudio
+
+    try {
+      const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+      render(
+        <QueryClientProvider client={qc}>
+          <MantineProvider>
+            <MobileNoospherePage />
+          </MantineProvider>
+        </QueryClientProvider>,
+      )
+
+      // Initial hydration must complete and NOT replay old reply
+      await waitFor(() => {
+        const cached = qc.getQueryData<{ state?: { last_reply?: { id?: string } } }>([
+          'astrorder',
+          'concierge',
+          'mobile-state',
+          'realm_work',
+        ])
+        expect(cached?.state?.last_reply?.id).toBe('rep_old')
+      })
+      expect(ttsSpy).not.toHaveBeenCalled()
+
+      // Simulate SSE invalidation delivering the completed async Steward reply
+      await qc.invalidateQueries({ queryKey: ['astrorder', 'concierge'] })
+
+      await waitFor(() => {
+        expect(ttsSpy).toHaveBeenCalledWith(
+          expect.objectContaining({ text: '直接拍板推荐：番茄肥牛配热米饭。' }),
+          expect.anything(),
+        )
+      })
+      // Mobile voice must never summon Desktop Avatar via /mobile/listening
+      expect(mobileListeningSpy).not.toHaveBeenCalled()
+    } finally {
+      ;(window as unknown as { Audio: unknown }).Audio = origAudio
     }
   })
 })

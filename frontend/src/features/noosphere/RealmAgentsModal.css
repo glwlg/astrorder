@@ -1,0 +1,350 @@
+/* Native <dialog> for viewing/editing a Noosphere Realm's managed AGENTS.md */
+
+dialog.realm-agents-dialog {
+  margin: auto;
+  padding: 0;
+  width: min(760px, calc(100vw - 32px));
+  max-width: min(760px, calc(100vw - 32px));
+  max-height: min(86dvh, 760px);
+  border: 1px solid color-mix(in oklab, var(--astr-border) 88%, transparent);
+  border-radius: 16px;
+  background: var(--astr-surface);
+  color: var(--astr-text);
+  box-shadow: 0 24px 64px color-mix(in oklab, #000 28%, transparent);
+  overflow: hidden;
+}
+
+dialog.realm-agents-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+dialog.realm-agents-dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog.realm-agents-dialog::backdrop {
+  background: color-mix(in oklab, #0f141d 48%, transparent);
+  backdrop-filter: blur(4px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+.ram-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 20px 12px;
+  border-bottom: 1px solid color-mix(in oklab, var(--astr-border) 72%, transparent);
+}
+
+.ram-header-main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.ram-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 650;
+  line-height: 1.3;
+  letter-spacing: -0.015em;
+  color: var(--astr-text);
+}
+
+.ram-subtitle {
+  margin: 0;
+  font-size: 12px;
+  color: var(--astr-text-muted);
+  line-height: 1.4;
+}
+
+.ram-close-btn {
+  flex: 0 0 auto;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--astr-text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.ram-close-btn:hover {
+  background: var(--astr-surface-muted);
+  color: var(--astr-text);
+}
+
+.ram-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 20px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.ram-realm-tabs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ram-realm-tab {
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in oklab, var(--astr-border) 84%, transparent);
+  background: var(--astr-surface-muted);
+  color: var(--astr-text-muted);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.ram-realm-tab:hover {
+  color: var(--astr-text);
+}
+
+.ram-realm-tab.is-active {
+  background: var(--astr-text);
+  border-color: var(--astr-text);
+  color: var(--astr-surface);
+}
+
+.ram-meta-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: color-mix(in oklab, var(--astr-surface-muted) 80%, var(--astr-surface));
+  border: 1px solid color-mix(in oklab, var(--astr-border) 74%, transparent);
+  font-size: 12px;
+}
+
+.ram-meta-path {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  overflow: hidden;
+}
+
+.ram-badge {
+  flex: 0 0 auto;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: color-mix(in oklab, var(--astr-accent, #2563eb) 14%, transparent);
+  color: var(--astr-accent, #2563eb);
+}
+
+.ram-path-code {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11.5px;
+  color: var(--astr-text-muted);
+}
+
+.ram-editor-field {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ram-editor-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--astr-text-muted);
+}
+
+.ram-editor-label {
+  font-weight: 600;
+  color: var(--astr-text);
+}
+
+.ram-textarea {
+  width: 100%;
+  min-height: 300px;
+  flex: 1 1 auto;
+  resize: vertical;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in oklab, var(--astr-border) 90%, transparent);
+  background: var(--astr-surface);
+  color: var(--astr-text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 13px;
+  line-height: 1.6;
+  tab-size: 2;
+  scrollbar-width: thin;
+  scrollbar-color: #7c8594 transparent;
+}
+
+.ram-textarea:focus {
+  outline: 2px solid color-mix(in oklab, var(--astr-accent, #2563eb) 55%, transparent);
+  outline-offset: -1px;
+}
+
+.ram-error {
+  padding: 8px 11px;
+  border-radius: 8px;
+  background: color-mix(in oklab, #dc2626 12%, transparent);
+  color: #dc2626;
+  font-size: 12px;
+}
+
+.ram-footer {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 20px 16px;
+  border-top: 1px solid color-mix(in oklab, var(--astr-border) 72%, transparent);
+  background: color-mix(in oklab, var(--astr-surface) 96%, var(--astr-surface-muted));
+}
+
+/* Reserved space for unsaved-changes notice so buttons never shift under the pointer */
+.ram-dirty-notice {
+  margin: 0;
+  min-height: 18px;
+  font-size: 12px;
+  color: #b45309;
+  visibility: hidden;
+}
+
+.ram-dirty-notice.is-visible {
+  visibility: visible;
+}
+
+[data-mantine-color-scheme='dark'] .ram-dirty-notice {
+  color: #fbbf24;
+}
+
+[data-mantine-color-scheme='dark'] .ram-error {
+  color: #fca5a5;
+}
+
+.ram-footer-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.ram-footer-left,
+.ram-footer-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ram-btn {
+  height: 34px;
+  padding: 0 13px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in oklab, var(--astr-border) 88%, transparent);
+  background: var(--astr-surface);
+  color: var(--astr-text);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ram-btn:hover:not(:disabled) {
+  background: var(--astr-surface-muted);
+}
+
+.ram-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.ram-btn-primary {
+  background: var(--astr-text);
+  border-color: var(--astr-text);
+  color: var(--astr-surface);
+}
+
+.ram-btn-primary:hover:not(:disabled) {
+  background: color-mix(in oklab, var(--astr-text) 86%, var(--astr-surface));
+}
+
+.ram-btn-danger {
+  border-color: color-mix(in oklab, #dc2626 55%, var(--astr-border));
+  color: #dc2626;
+}
+
+.ram-btn-danger:hover:not(:disabled) {
+  background: color-mix(in oklab, #dc2626 10%, transparent);
+}
+
+.ram-btn-ghost-sm {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in oklab, var(--astr-border) 80%, transparent);
+  background: var(--astr-surface);
+  color: var(--astr-text-muted);
+  font-size: 11px;
+  cursor: pointer;
+  flex: 0 0 auto;
+}
+
+.ram-btn-ghost-sm:hover {
+  color: var(--astr-text);
+}
+
+.ram-btn:focus-visible,
+.ram-realm-tab:focus-visible,
+.ram-close-btn:focus-visible,
+.ram-btn-ghost-sm:focus-visible {
+  outline: 2px solid var(--astr-accent, #4070cf);
+  outline-offset: 2px;
+}
+
+@media (max-width: 640px) {
+  dialog.realm-agents-dialog {
+    width: calc(100vw - 16px);
+    max-width: calc(100vw - 16px);
+    max-height: 92dvh;
+    border-radius: 14px;
+  }
+
+  .ram-header,
+  .ram-body,
+  .ram-footer {
+    padding-left: 14px;
+    padding-right: 14px;
+  }
+
+  .ram-textarea {
+    min-height: 220px;
+    font-size: 16px;
+  }
+}

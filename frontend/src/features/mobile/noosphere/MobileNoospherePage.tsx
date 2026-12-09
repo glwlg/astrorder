@@ -1,5 +1,7 @@
 import { notifications } from '@mantine/notifications'
 import {
+  IconArrowLeft,
+  IconArrowUpRight,
   IconCheck,
   IconLayoutGrid,
   IconMicrophone,
@@ -12,12 +14,15 @@ import {
 } from '@tabler/icons-react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { useInRouterContext, useNavigate } from 'react-router-dom'
 import {
   api,
   resolveWsAuthToken,
+  type ConciergeLiveState,
   type NoosphereOpenLoop,
   type NoospherePreFlightPack,
 } from '../../../api/client'
+import { realmAccentColor } from '../../noosphere/constellationLayout'
 import { buildLocalVoiceStreamUrl } from '../../chat/localVoiceStream'
 import { ChunkedTTSPlayer } from '../../../utils/ttsPlayer'
 import { HolographicCoreCanvas, type HoloCoreMood } from './HolographicCoreCanvas'
@@ -38,20 +43,6 @@ function readBearerHeaders(): Record<string, string> {
     // ignore storage errors
   }
   return headers
-}
-
-function sendIdleKeepalive() {
-  try {
-    void fetch('/api/v1/concierge/mobile/listening', {
-      method: 'POST',
-      headers: readBearerHeaders(),
-      credentials: 'same-origin',
-      body: JSON.stringify({ phase: 'idle' }),
-      keepalive: true,
-    }).catch(() => {})
-  } catch {
-    // ignore best-effort cleanup
-  }
 }
 
 function downsampleFloat32ToPCM16(input: Float32Array, inRate: number, outRate: number): ArrayBuffer {
@@ -92,15 +83,48 @@ function computeFloat32RMS(buf: Float32Array): number {
   return Math.sqrt(sum / Math.max(1, buf.length))
 }
 
-export interface MobileNoospherePageProps {
-  onExit?: () => void
+function VoiceRouterNavigateBridge({ onBind }: { onBind: (fn: (to: string) => void) => void }) {
+  const navigate = useNavigate()
+  useEffect(() => {
+    onBind((to: string) => navigate(to, { replace: true }))
+  }, [navigate, onBind])
+  return null
 }
 
-export function MobileNoospherePage({ onExit }: MobileNoospherePageProps = {}) {
+export interface MobileNoospherePageProps {
+  onExit?: () => void
+  onOpenNoosphere?: (path: string) => void
+}
+
+export function MobileNoospherePage({ onExit, onOpenNoosphere }: MobileNoospherePageProps = {}) {
   const queryClient = useQueryClient()
-  const [realmId] = useState('realm_work')
+  const inRouter = useInRouterContext()
+  const navRef = useRef<((to: string) => void) | null>(null)
+  const bindNavigate = useCallback((fn: (to: string) => void) => {
+    navRef.current = fn
+  }, [])
+  const [realmId, setRealmId] = useState<string>(() => {
+    if (typeof window !== 'undefined') {
+      const urlRealm = new URLSearchParams(window.location.search).get('realm')?.trim()
+      if (urlRealm) return urlRealm
+      try {
+        const saved = window.localStorage.getItem('astrorder:noosphere-home-realm')?.trim()
+        if (saved) return saved
+      } catch {
+        // ignore storage errors
+      }
+    }
+    const cachedConcierge = queryClient.getQueryData<ConciergeLiveState>(['astrorder', 'concierge', 'state'])
+    if (cachedConcierge?.active_realm_id?.trim()) {
+      return cachedConcierge.active_realm_id.trim()
+    }
+    return 'realm_work'
+  })
+  const [realmLocked, setRealmLocked] = useState<boolean>(false)
+  const [awaitingReply, setAwaitingReply] = useState(false)
   const [micState, setMicState] = useState<MicState>('idle')
   const [isSpeakingIn, setIsSpeakingIn] = useState(false)
+  const [isSynthesizingTTS, setIsSynthesizingTTS] = useState(false)
   const [isSpeakingOut, setIsSpeakingOut] = useState(false)
   const [pulseSeq, setPulseSeq] = useState(0)
   const [sheetOpen, setSheetOpen] = useState(false)
@@ -126,7 +150,8 @@ export function MobileNoospherePage({ onExit }: MobileNoospherePageProps = {}) {
   const unmuteTimerRef = useRef<number | null>(null)
   const mutedRef = useRef(false)
   const speakingOutRef = useRef(false)
-  const pushedListeningRef = useRef(false)
+  const hasHydratedReplyRef = useRef(false)
+  const lastSpokenReplyIdRef = useRef<string>('')
   const mountedRef = useRef(true)
   const holdRef = useRef<{
     active: boolean
@@ -155,8 +180,11 @@ export function MobileNoospherePage({ onExit }: MobileNoospherePageProps = {}) {
   const mobileStateQuery = useQuery({
     queryKey: ['astrorder', 'concierge', 'mobile-state', realmId],
     queryFn: () => api.getConciergeMobileState(realmId),
-    staleTime: 6_000,
-    refetchInterval: 20_000,
+    staleTime: 2_000,
+    refetchInterval: (q) => {
+      const busy = Boolean(q.state.data?.state?.steward_busy)
+      return awaitingReply || busy ? 1_500 : 12_000
+    },
   })
 
   const settingsRef = useRef(mobileStateQuery.data?.state?.settings)
@@ -195,6 +223,7 @@ export function MobileNoospherePage({ onExit }: MobileNoospherePageProps = {}) {
 
   const stopTTS = useCallback(() => {
     speakingOutRef.current = false
+    setIsSynthesizingTTS(false)
     setIsSpeakingOut(false)
     ttsPlayerRef.current?.stop()
     syncServerMute()
@@ -208,18 +237,37 @@ export function MobileNoospherePage({ onExit }: MobileNoospherePageProps = {}) {
       if (cfg?.voice_policy === 'muted') return
 
       stopTTS()
+      // Keep mic muted & orb in "working" gyroscope while synthesizing; only morph to
+      // "speaking" cymatic bloom inside onStart at the exact moment audio begins playing!
       speakingOutRef.current = true
-      setIsSpeakingOut(true)
+      setIsSynthesizingTTS(true)
       syncServerMute()
-      triggerPulse()
 
       await ttsPlayerRef.current?.speak(clean, {
         voice: cfg?.tts_voice || 'auto',
         rate: Number(cfg?.tts_rate || 1.05),
         fallbackToBrowser: true,
+        audioContext: audioCtxRef.current,
+        onStart: () => {
+          if (!mountedRef.current) return
+          setIsSynthesizingTTS(false)
+          setIsSpeakingOut(true)
+          triggerPulse()
+        },
+        onError: () => {
+          if (!mountedRef.current) return
+          setIsSynthesizingTTS(false)
+          notifications.show({
+            color: 'cyan',
+            autoClose: 6000,
+            title: '识海回应（点按球体解锁语音）',
+            message: clean,
+          })
+        },
         onEnd: () => {
           if (!mountedRef.current) return
           speakingOutRef.current = false
+          setIsSynthesizingTTS(false)
           setIsSpeakingOut(false)
           schedulePostTTSUnmute()
         },
@@ -229,30 +277,100 @@ export function MobileNoospherePage({ onExit }: MobileNoospherePageProps = {}) {
   )
 
   const sendUtteranceMutation = useMutation({
-    mutationFn: (text: string) =>
-      api.sendConciergeUtterance({ text, source: 'mobile_pwa', realm_id: realmId }),
+    mutationFn: (payload: string | { text: string; autoRoute?: boolean; voiceMode?: boolean }) => {
+      const text = typeof payload === 'string' ? payload : payload.text
+      const autoRoute = typeof payload === 'string' ? false : Boolean(payload.autoRoute)
+      const voiceMode = typeof payload === 'string' ? false : Boolean(payload.voiceMode)
+      return api.sendConciergeUtterance({
+        text,
+        source: 'mobile_pwa',
+        realm_id: autoRoute ? undefined : realmId,
+        auto_route_realm: autoRoute || undefined,
+        voice_mode: voiceMode || undefined,
+      })
+    },
     onSuccess: (res) => {
       setTextDraft('')
+      if (res.routed_realm_id && res.routed_realm_id !== realmId) {
+        setRealmId(res.routed_realm_id)
+      }
+      if (res.routing_source === 'decision_model' && res.routed_realm_name) {
+        notifications.show({
+          color: 'teal',
+          autoClose: 2200,
+          message: `已切至「${res.routed_realm_name}」`,
+        })
+      }
+      const interimReplyId = res.state?.last_reply?.id
+      if (interimReplyId) {
+        // Record interim ack ID so the async Steward reply watcher only speaks the real answer!
+        hasHydratedReplyRef.current = true
+        lastSpokenReplyIdRef.current = interimReplyId
+      }
       invalidateAll()
       if (res.spoken_reply && res.should_speak !== false) {
+        setAwaitingReply(false)
         void speakReply(res.spoken_reply)
+      } else {
+        // Bound Steward turn runs asynchronously; fast-poll + SSE will speak the real reply as soon as it lands.
+        setAwaitingReply(true)
       }
     },
     onError: (err: Error) => {
       notifications.show({ title: '发送失败', message: err.message, color: 'red' })
     },
   })
-  const sendUtteranceRef = useRef(sendUtteranceMutation.mutate)
-  sendUtteranceRef.current = sendUtteranceMutation.mutate
+  const sendVoiceUtteranceRef = useRef((text: string) =>
+    sendUtteranceMutation.mutate({ text, autoRoute: !realmLocked, voiceMode: true }),
+  )
+  sendVoiceUtteranceRef.current = (text: string) =>
+    sendUtteranceMutation.mutate({ text, autoRoute: !realmLocked, voiceMode: true })
 
   const newSessionMutation = useMutation({
-    mutationFn: () => api.newConciergeSession({ source: 'mobile_pwa' }),
+    mutationFn: () => api.newConciergeSession({ source: 'mobile_pwa', realm_id: realmId }),
     onSuccess: (res) => {
+      if (res.state?.last_reply?.id) {
+        lastSpokenReplyIdRef.current = res.state.last_reply.id
+      }
+      setAwaitingReply(false)
       invalidateAll()
       triggerPulse()
       if (res.spoken_reply) void speakReply(res.spoken_reply)
     },
   })
+
+  // Watch asynchronous Steward completion replies arriving via SSE / fast-poll and speak them on the phone!
+  useEffect(() => {
+    if (!mobileStateQuery.isSuccess) return
+    const st = mobileStateQuery.data?.state
+    const reply = st?.last_reply
+    // On first hydration, baseline the existing reply ID without replaying old history.
+    if (!hasHydratedReplyRef.current) {
+      hasHydratedReplyRef.current = true
+      lastSpokenReplyIdRef.current = reply?.id || ''
+      return
+    }
+    if (!reply?.id || reply.id === lastSpokenReplyIdRef.current) return
+    lastSpokenReplyIdRef.current = reply.id
+
+    const shouldSpeakOnMobile =
+      reply.source === 'mobile_pwa'
+        ? Boolean(reply.mobile_should_speak ?? reply.should_speak)
+        : Boolean(reply.should_speak)
+    if (shouldSpeakOnMobile && !st?.meeting_silent && reply.text?.trim()) {
+      setAwaitingReply(false)
+      void speakReply(reply.text)
+    } else if (!st?.steward_busy) {
+      setAwaitingReply(false)
+    }
+  }, [mobileStateQuery.isSuccess, mobileStateQuery.data?.state, speakReply])
+
+  // Safety guard so fast polling never runs indefinitely if a Steward turn times out silently.
+  useEffect(() => {
+    if (!awaitingReply) return
+    const timer = window.setTimeout(() => setAwaitingReply(false), 90_000)
+    return () => window.clearTimeout(timer)
+  }, [awaitingReply])
 
   const actPreFlightMutation = useMutation({
     mutationFn: async (vars: {
@@ -264,13 +382,20 @@ export function MobileNoospherePage({ onExit }: MobileNoospherePageProps = {}) {
         await api.sendConciergeUtterance({
           text: `请立即处理预审异常「${vars.pack.title}」：${vars.pack.recommendation}`,
           source: 'mobile_pwa',
-          realm_id: realmId,
+          realm_id: vars.pack.realm_id || realmId,
         })
       }
     },
     onSuccess: () => {
       invalidateAll()
       triggerPulse()
+    },
+    onError: (err: Error) => {
+      notifications.show({
+        title: '预审操作失败',
+        message: err.message || '请稍后重试',
+        color: 'red',
+      })
     },
   })
 
@@ -291,6 +416,12 @@ export function MobileNoospherePage({ onExit }: MobileNoospherePageProps = {}) {
         }
         notifications.show({ title: '已复制催办话术', message: res.draft_nudge, color: 'teal' })
       }
+    } catch (err) {
+      notifications.show({
+        title: '承诺处理失败',
+        message: err instanceof Error ? err.message : '请稍后重试',
+        color: 'red',
+      })
     } finally {
       setResolvingLoopId(null)
     }
@@ -335,10 +466,6 @@ export function MobileNoospherePage({ onExit }: MobileNoospherePageProps = {}) {
 
   const stopLiveMic = useCallback(() => {
     setIsSpeakingIn(false)
-    if (pushedListeningRef.current) {
-      pushedListeningRef.current = false
-      void api.setConciergeMobileListening({ phase: 'idle' }).catch(() => {})
-    }
     teardownAudioNodes()
     if (wsRef.current) {
       const ws = wsRef.current
@@ -478,29 +605,16 @@ export function MobileNoospherePage({ onExit }: MobileNoospherePageProps = {}) {
             setIsSpeakingIn(speaking)
             if (speaking) {
               triggerPulse()
-              pushedListeningRef.current = true
-              void api.setConciergeMobileListening({ phase: 'recording' }).catch(() => {})
-            } else if (pushedListeningRef.current) {
-              pushedListeningRef.current = false
-              void api.setConciergeMobileListening({ phase: 'idle' }).catch(() => {})
             }
           } else if (msg.type === 'utterance') {
             setIsSpeakingIn(false)
-            if (pushedListeningRef.current) {
-              pushedListeningRef.current = false
-              void api.setConciergeMobileListening({ phase: 'idle' }).catch(() => {})
-            }
             const text = String(msg.text || '').trim()
             if (text) {
               triggerPulse()
-              sendUtteranceRef.current(text)
+              sendVoiceUtteranceRef.current(text)
             }
           } else if (msg.type === 'rejected') {
             setIsSpeakingIn(false)
-            if (pushedListeningRef.current) {
-              pushedListeningRef.current = false
-              void api.setConciergeMobileListening({ phase: 'idle' }).catch(() => {})
-            }
             const score = Number(msg.score || 0)
             const reason = String(msg.reason || 'voiceprint_mismatch')
             const canEnroll = Boolean(msg.can_enroll)
@@ -534,10 +648,6 @@ export function MobileNoospherePage({ onExit }: MobileNoospherePageProps = {}) {
           teardownAudioNodes()
         }
         setIsSpeakingIn(false)
-        if (pushedListeningRef.current) {
-          pushedListeningRef.current = false
-          void api.setConciergeMobileListening({ phase: 'idle' }).catch(() => {})
-        }
         if (mountedRef.current && !mutedRef.current && !serverErrored) {
           setMicState('idle')
         }
@@ -595,6 +705,7 @@ export function MobileNoospherePage({ onExit }: MobileNoospherePageProps = {}) {
     void startLiveMic()
 
     const resumeAudioOnGesture = () => {
+      ttsPlayerRef.current?.unlock()
       if (audioCtxRef.current?.state === 'suspended') {
         void audioCtxRef.current.resume().catch(() => {})
       }
@@ -608,10 +719,6 @@ export function MobileNoospherePage({ onExit }: MobileNoospherePageProps = {}) {
       }
     }
     const onPageHide = () => {
-      if (pushedListeningRef.current) {
-        pushedListeningRef.current = false
-        sendIdleKeepalive()
-      }
       stopLiveMic()
       stopTTS()
     }
@@ -659,6 +766,7 @@ export function MobileNoospherePage({ onExit }: MobileNoospherePageProps = {}) {
 
   const handleSphereTap = useCallback(() => {
     triggerPulse()
+    ttsPlayerRef.current?.unlock()
     if (audioCtxRef.current?.state === 'suspended') {
       void audioCtxRef.current.resume().catch(() => {})
     }
@@ -675,6 +783,7 @@ export function MobileNoospherePage({ onExit }: MobileNoospherePageProps = {}) {
     (e: React.PointerEvent<HTMLButtonElement>) => {
       if (e.button !== 0 && e.pointerType === 'mouse') return
       cancelExitHold()
+      ttsPlayerRef.current?.unlock()
       if (audioCtxRef.current?.state === 'suspended') {
         void audioCtxRef.current.resume().catch(() => {})
       }
@@ -779,16 +888,57 @@ export function MobileNoospherePage({ onExit }: MobileNoospherePageProps = {}) {
 
   const data = mobileStateQuery.data
   const state = data?.state
+  const realms = (data?.realms || []).filter((r) => !r.archived)
   const packs = data?.preflight_packs || []
   const briefs = data?.battle_briefs || []
+  const dueDecisions = data?.due_decisions || []
   const topLoops = data?.top_loops || []
   const activeJobs = state?.active_jobs || []
+
+  const openFullNoosphere = useCallback(
+    (extraParams?: Record<string, string>) => {
+      mutedRef.current = true
+      stopLiveMic()
+      stopTTS()
+      const params = new URLSearchParams(extraParams || {})
+      if (!params.has('realm') && realmId) params.set('realm', realmId)
+      const qs = params.toString()
+      const targetPath = `/mobile/noosphere${qs ? `?${qs}` : ''}`
+      if (onOpenNoosphere) {
+        onOpenNoosphere(targetPath)
+        return
+      }
+      if (navRef.current) {
+        navRef.current(targetPath)
+      } else if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('astrorder:navigate', { detail: { to: targetPath } }))
+      }
+    },
+    [onOpenNoosphere, realmId, stopLiveMic, stopTTS],
+  )
+
+  const handleSelectRealm = useCallback(
+    (nextRealmId: string, lockRealm: boolean) => {
+      setRealmId(nextRealmId)
+      setRealmLocked(lockRealm)
+      try {
+        window.localStorage.setItem('astrorder:noosphere-home-realm', nextRealmId)
+      } catch {
+        // ignore storage errors
+      }
+      if (nextRealmId && typeof api.updateConciergeSettings === 'function') {
+        void api.updateConciergeSettings({ active_realm_id: nextRealmId }).catch(() => {})
+      }
+      triggerPulse()
+    },
+    [triggerPulse],
+  )
 
   const sphereMood: HoloCoreMood = isSpeakingIn
     ? 'listening'
     : isSpeakingOut
       ? 'speaking'
-      : sendUtteranceMutation.isPending || state?.steward_busy
+      : sendUtteranceMutation.isPending || awaitingReply || isSynthesizingTTS || state?.steward_busy
         ? 'working'
         : packs.length > 0
           ? 'approval'
@@ -798,12 +948,68 @@ export function MobileNoospherePage({ onExit }: MobileNoospherePageProps = {}) {
 
   const micLive = micState === 'live' || micState === 'starting'
 
+  const renderRealmSwitcher = realms.length > 0 && (
+    <div className="mnoo-realm-switcher" role="group" aria-label="选择识海域">
+      <button
+        type="button"
+        className={`mnoo-realm-pill${!realmLocked ? ' is-active' : ''}`}
+        aria-pressed={!realmLocked}
+        onClick={() => setRealmLocked(false)}
+      >
+        自动
+      </button>
+      {realms.map((rm) => {
+        const isCurrent = realmId === rm.id
+        const isSelected = realmLocked && isCurrent
+        return (
+          <button
+            key={rm.id}
+            type="button"
+            className={`mnoo-realm-pill${isSelected ? ' is-active' : isCurrent ? ' is-current' : ''}`}
+            aria-pressed={isSelected}
+            onClick={() => handleSelectRealm(rm.id, true)}
+          >
+            <span
+              className="mnoo-realm-dot"
+              style={{ background: realmAccentColor(rm.accent) }}
+              aria-hidden="true"
+            />
+            <span>{rm.name}</span>
+          </button>
+        )
+      })}
+    </div>
+  )
+
   return (
     <div
       className={`mnoo-holo-screen is-${sphereMood}`}
       data-mobile-noosphere="true"
       onContextMenu={(e) => e.preventDefault()}
     >
+      {/* Accessible Top Bar: Visible Exit, Compact Realm Switcher, Full Noosphere Link */}
+      {inRouter && <VoiceRouterNavigateBridge onBind={bindNavigate} />}
+      <div className="mnoo-top-bar" role="navigation" aria-label="识海语音导航">
+        <button
+          type="button"
+          className="mnoo-top-btn"
+          aria-label="返回"
+          onClick={triggerExitFullscreen}
+        >
+          <IconArrowLeft size={16} aria-hidden="true" />
+          <span>返回</span>
+        </button>
+        {renderRealmSwitcher}
+        <button
+          type="button"
+          className="mnoo-top-btn"
+          aria-label="打开完整识海"
+          onClick={() => openFullNoosphere()}
+        >
+          <span>完整识海</span>
+          <IconArrowUpRight size={14} aria-hidden="true" />
+        </button>
+      </div>
       {/* Pure Full-Screen 60fps 3D Holographic Sphere — Tap to Wake/Interrupt, Long-Press (650ms) to Exit */}
       <button
         type="button"
@@ -877,7 +1083,7 @@ export function MobileNoospherePage({ onExit }: MobileNoospherePageProps = {}) {
           onClick={() => setSheetOpen((v) => !v)}
         >
           <IconLayoutGrid size={20} />
-          {(packs.length > 0 || Boolean(lastRejected?.canEnroll)) && (
+          {(packs.length > 0 || dueDecisions.length > 0 || Boolean(lastRejected?.canEnroll)) && (
             <span className="mnoo-orb-badge" aria-hidden="true" />
           )}
         </button>
@@ -931,6 +1137,11 @@ export function MobileNoospherePage({ onExit }: MobileNoospherePageProps = {}) {
             </div>
 
             <div className="mnoo-sheet-body">
+              {realms.length > 0 && (
+                <div className="mnoo-sheet-realm-row">
+                  {renderRealmSwitcher}
+                </div>
+              )}
               {lastRejected?.canEnroll && (
                 <article className="mnoo-dark-card is-amber">
                   <div className="mnoo-dark-title">
@@ -988,7 +1199,7 @@ export function MobileNoospherePage({ onExit }: MobileNoospherePageProps = {}) {
                         className={`mnoo-dark-card ${isHighRiskReject ? 'is-amber' : ''}`}
                       >
                         <div className="mnoo-dark-title">
-                          {pack.autonomy_level} · {pack.title}
+                          {pack.autonomy_level === 'L3' ? '需拍板' : '建议复核'} · {pack.title}
                         </div>
                         <div className="mnoo-dark-sub">
                           {pack.triggered_redlines?.[0]
@@ -1028,6 +1239,29 @@ export function MobileNoospherePage({ onExit }: MobileNoospherePageProps = {}) {
                     )
                   })}
 
+                  {dueDecisions.slice(0, 3).map((dec) => (
+                    <article key={dec.id} className="mnoo-dark-card is-amber">
+                      <div className="mnoo-dark-title">待复盘决策 · {dec.title}</div>
+                      <div className="mnoo-dark-sub">{dec.verdict}</div>
+                      <div className="mnoo-dark-actions">
+                        <button
+                          type="button"
+                          className="mnoo-dark-btn is-primary"
+                          onClick={() =>
+                            openFullNoosphere({
+                              tab: 'council',
+                              decision: dec.id,
+                              realm: dec.realm_id || realmId,
+                            })
+                          }
+                        >
+                          <span>前往复盘</span>
+                          <IconArrowUpRight size={14} aria-hidden="true" />
+                        </button>
+                      </div>
+                    </article>
+                  ))}
+
                   {briefs.slice(0, 1).map((b) => (
                     <article key={b.id} className="mnoo-dark-card">
                       <div className="mnoo-dark-title">{b.title}</div>
@@ -1050,7 +1284,13 @@ export function MobileNoospherePage({ onExit }: MobileNoospherePageProps = {}) {
                     className="mnoo-dark-form"
                     onSubmit={(e) => {
                       e.preventDefault()
-                      if (textDraft.trim()) sendUtteranceMutation.mutate(textDraft.trim())
+                      ttsPlayerRef.current?.unlock()
+                      if (textDraft.trim()) {
+                        sendUtteranceMutation.mutate({
+                          text: textDraft.trim(),
+                          autoRoute: !realmLocked,
+                        })
+                      }
                     }}
                   >
                     <input

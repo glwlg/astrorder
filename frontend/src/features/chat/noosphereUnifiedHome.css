@@ -1,5 +1,29 @@
 /* Noosphere Unified Chat Home — Dieter Rams / Braun ET66 Minimalist Precision */
 
+@property --nuh-fade-start {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+
+@property --nuh-fade-end {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+
+@keyframes nuh-reveal-fade-start {
+  to {
+    --nuh-fade-start: var(--nuh-fade-size);
+  }
+}
+
+@keyframes nuh-hide-fade-end {
+  from {
+    --nuh-fade-end: var(--nuh-fade-size);
+  }
+}
+
 .nuh-workbench {
   display: flex;
   flex-direction: column;
@@ -9,33 +33,34 @@
   min-width: 0;
   background: var(--astr-surface);
   overflow: hidden;
+  container: workbench / inline-size;
 }
 
 .nuh-header {
   flex: 0 0 auto;
-  height: 50px;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
   min-height: 50px;
-  padding: 0 20px;
+  padding: 6px 16px;
+  box-sizing: border-box;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 10px;
+  overflow: hidden;
   border-bottom: 1px solid color-mix(in oklab, var(--astr-border) 78%, transparent);
   background: color-mix(in oklab, var(--astr-surface) 94%, var(--astr-surface-muted));
   user-select: none;
 }
 
-.nuh-workbench.is-mobile .nuh-header {
-  height: 44px;
-  min-height: 44px;
-  padding: 0 12px;
-}
-
 .nuh-header-left {
+  flex: 1 1 0;
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 8px;
   min-width: 0;
+  overflow: hidden;
 }
 
 .nuh-brand-icon {
@@ -53,6 +78,112 @@
   letter-spacing: -0.015em;
   color: var(--astr-text);
   line-height: 1.2;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.nuh-realm-tabs {
+  flex: 0 1 auto;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px;
+  margin-left: 2px;
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--astr-surface-muted) 88%, var(--astr-surface));
+  border: 1px solid color-mix(in oklab, var(--astr-border) 78%, transparent);
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scroll-snap-type: inline proximity;
+  scroll-padding-inline: 24px;
+  scrollbar-width: none;
+  --nuh-fade-size: 24px;
+  transition: --nuh-fade-start 160ms ease, --nuh-fade-end 160ms ease;
+}
+
+@supports (mask: linear-gradient(black, black) no-clip subtract) {
+  .nuh-realm-tabs {
+    mask:
+      linear-gradient(black, black) no-clip subtract,
+      linear-gradient(to right, black, transparent) 0 0 / var(--nuh-fade-start) 100% no-repeat no-clip,
+      linear-gradient(to right, transparent, black) 100% 0 / var(--nuh-fade-end) 100% no-repeat no-clip;
+  }
+}
+
+@supports (animation-timeline: scroll()) {
+  .nuh-realm-tabs {
+    animation: nuh-reveal-fade-start linear both, nuh-hide-fade-end linear both;
+    animation-timeline: scroll(self inline);
+    animation-range: 0 var(--nuh-fade-size), calc(100% - var(--nuh-fade-size)) 100%;
+  }
+}
+
+.nuh-realm-tabs.more-start {
+  --nuh-fade-start: var(--nuh-fade-size);
+}
+
+.nuh-realm-tabs.more-end {
+  --nuh-fade-end: var(--nuh-fade-size);
+}
+
+.nuh-realm-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.nuh-realm-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 11px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--astr-text-muted);
+  font-size: 12px;
+  font-weight: 560;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  flex: none;
+  scroll-snap-align: start;
+  transition: background-color 120ms ease, color 120ms ease, box-shadow 120ms ease;
+}
+
+.nuh-realm-tab:hover {
+  color: var(--astr-text);
+}
+
+.nuh-realm-tab[aria-selected='true'] {
+  background: var(--astr-surface);
+  color: var(--astr-text);
+  box-shadow: 0 1px 2px color-mix(in oklab, #000 9%, transparent);
+}
+
+.nuh-realm-tab[aria-selected='true']::after {
+  content: '';
+  position: absolute;
+  inset: auto 10px 2px;
+  border-block-end: 2px solid var(--astr-indigo, #4f6bff);
+  border-radius: 999px;
+  pointer-events: none;
+}
+
+.nuh-realm-tab:focus-visible {
+  outline: 2px solid var(--astr-indigo, #4f6bff);
+  outline-offset: 1px;
+}
+
+.nuh-realm-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--astr-indigo, #4f6bff);
+  flex-shrink: 0;
 }
 
 .nuh-busy-dot {
@@ -75,10 +206,154 @@
 }
 
 .nuh-header-actions {
+  flex: 0 0 auto;
+  flex-shrink: 0;
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   min-width: 0;
+}
+
+.nuh-header-actions-lead,
+.nuh-header-actions-tail {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.nuh-session-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+  padding-inline: 4px;
+  border-inline: 1px solid color-mix(in oklab, var(--astr-border) 72%, transparent);
+}
+
+.nuh-menu-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--astr-green, #3f7d58) 16%, transparent);
+  color: var(--astr-green, #3f7d58);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Mobile: single compact header row (Realm tabs + icon actions) so .m-header + .nuh-header stay max 2 crisp rows */
+.nuh-workbench.is-mobile .nuh-header {
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  min-height: 40px;
+  padding: 5px 10px;
+}
+
+.nuh-workbench.is-mobile .nuh-header-left {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  gap: 0;
+}
+
+.nuh-workbench.is-mobile .nuh-realm-tabs {
+  width: 100%;
+  margin-left: 0;
+  padding: 2px;
+  gap: 2px;
+  border-radius: 10px;
+}
+
+.nuh-workbench.is-mobile .nuh-realm-tab {
+  flex: none;
+  height: 28px;
+  padding: 0 10px;
+  font-size: 12.5px;
+  border-radius: 8px;
+}
+
+.nuh-workbench.is-mobile .nuh-realm-tab[aria-selected='true']::after {
+  inset: auto 10px 2px;
+}
+
+.nuh-workbench.is-mobile .nuh-header-actions {
+  flex: 0 0 auto;
+  gap: 4px;
+}
+
+.nuh-workbench.is-mobile .nuh-header-actions-lead {
+  flex: 0 0 auto;
+  gap: 4px;
+}
+
+.nuh-workbench.is-mobile .nuh-header-actions-tail {
+  flex: 0 0 auto;
+  gap: 3px;
+}
+
+.nuh-icon-btn.is-active {
+  border-color: color-mix(in oklab, var(--astr-indigo, #4f6bff) 55%, var(--astr-border));
+  background: color-mix(in oklab, var(--astr-indigo, #4f6bff) 12%, var(--astr-surface));
+  color: var(--astr-indigo, #4f6bff);
+}
+
+@container workbench (max-width: 960px) {
+  .nuh-workbench:not(.is-mobile) .nuh-header {
+    padding: 6px 12px;
+    gap: 8px;
+  }
+
+  .nuh-workbench:not(.is-mobile) .nuh-agent-label {
+    max-width: 82px;
+  }
+
+  .nuh-workbench:not(.is-mobile) .nuh-pill-btn {
+    padding: 0 8px;
+    gap: 5px;
+  }
+}
+
+@container workbench (max-width: 720px) {
+  .nuh-workbench:not(.is-mobile) .nuh-header {
+    flex-wrap: wrap;
+    overflow: visible;
+    padding: 8px 12px;
+    gap: 8px;
+  }
+
+  .nuh-workbench:not(.is-mobile) .nuh-header-left {
+    flex: 1 1 100%;
+  }
+
+  .nuh-workbench:not(.is-mobile) .nuh-header-actions {
+    flex: 1 1 100%;
+    justify-content: space-between;
+  }
+}
+
+@media (max-width: 860px) {
+  .nuh-workbench:not(.is-mobile) .nuh-header {
+    flex-wrap: wrap;
+    overflow: visible;
+    padding: 8px 14px;
+    gap: 8px;
+  }
+
+  .nuh-workbench:not(.is-mobile) .nuh-header-left {
+    flex: 1 1 100%;
+  }
+
+  .nuh-workbench:not(.is-mobile) .nuh-header-actions {
+    flex: 1 1 100%;
+    justify-content: space-between;
+  }
 }
 
 .nuh-pill-btn {
@@ -108,6 +383,8 @@
 .nuh-icon-btn:focus-visible,
 .nuh-older-btn:focus-visible,
 .nuh-divider-open-btn:focus-visible,
+.nuh-divider-delete-btn:focus-visible,
+.nuh-divider-confirm-btn:focus-visible,
 .nuh-divider-cancel-btn:focus-visible {
   outline: 2px solid var(--astr-indigo, #4f6bff);
   outline-offset: 2px;
@@ -170,8 +447,30 @@
 .nuh-workbench > .chat-layout {
   flex: 1 1 0;
   min-height: 0;
+  min-width: 0;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
+}
+
+.nuh-workbench > .chat-layout.has-details {
+  grid-template-columns: minmax(0, 1fr) 44%;
+}
+
+.nuh-workbench .sidecar-drawer {
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+}
+
+.nuh-workbench:not(.is-mobile) .workspace-changes-panel {
+  inset-block-start: 54px;
+}
+
+.nuh-workbench.is-mobile .workspace-changes-panel {
+  inset-block-start: 46px;
+  inset-inline: 8px;
+  width: auto;
+  height: min(72dvh, calc(100% - 64px));
 }
 
 .nuh-workbench .chat-column {
@@ -291,6 +590,13 @@
   white-space: nowrap;
 }
 
+.nuh-divider-realm {
+  font-weight: 600;
+  color: var(--astr-text);
+  padding-right: 4px;
+  border-right: 1px solid color-mix(in oklab, var(--astr-border) 78%, transparent);
+}
+
 .nuh-session-divider.is-pending .nuh-divider-chip {
   border-color: color-mix(in oklab, var(--astr-indigo, #4f6bff) 42%, var(--astr-border));
   background: color-mix(in oklab, var(--astr-indigo, #4f6bff) 9%, var(--astr-surface));
@@ -307,6 +613,7 @@
 }
 
 .nuh-divider-open-btn,
+.nuh-divider-delete-btn,
 .nuh-divider-cancel-btn {
   display: inline-flex;
   align-items: center;
@@ -323,13 +630,17 @@
   transition: opacity 120ms ease, color 120ms ease, background-color 120ms ease;
 }
 
-.nuh-divider-open-btn {
+.nuh-divider-open-btn,
+.nuh-divider-delete-btn {
   opacity: 0;
 }
 
 .nuh-session-divider:hover .nuh-divider-open-btn,
+.nuh-session-divider:hover .nuh-divider-delete-btn,
 .nuh-divider-open-btn:focus-visible,
-.nuh-workbench.is-mobile .nuh-divider-open-btn {
+.nuh-divider-delete-btn:focus-visible,
+.nuh-workbench.is-mobile .nuh-divider-open-btn,
+.nuh-workbench.is-mobile .nuh-divider-delete-btn {
   opacity: 1;
 }
 
@@ -337,6 +648,39 @@
 .nuh-divider-cancel-btn:hover {
   color: var(--astr-text);
   background: color-mix(in oklab, var(--astr-text) 9%, transparent);
+}
+
+.nuh-divider-delete-btn:hover {
+  color: #dc2626;
+  background: color-mix(in oklab, #dc2626 12%, transparent);
+}
+
+.nuh-divider-confirm-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-left: 2px;
+}
+
+.nuh-divider-confirm-btn {
+  border: 0;
+  border-radius: 999px;
+  padding: 2px 7px;
+  background: #dc2626;
+  color: #fff;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.3;
+  cursor: pointer;
+}
+
+.nuh-divider-confirm-btn:hover {
+  background: #b91c1c;
+}
+
+.nuh-divider-confirm-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 
 /* Historical segment container */
@@ -688,4 +1032,220 @@
 .nuh-proposal-bar-close:hover {
   background: color-mix(in oklab, var(--astr-border) 45%, transparent);
   color: var(--astr-text);
+}
+
+.nuh-proposal-bar-btn.is-danger {
+  background: color-mix(in oklab, #d93829 12%, var(--astr-surface));
+  border-color: color-mix(in oklab, #d93829 48%, var(--astr-border));
+  color: #c22e20;
+  font-weight: 600;
+}
+
+:root[data-mantine-color-scheme='dark'] .nuh-proposal-bar-btn.is-danger {
+  color: #ff8e83;
+}
+
+.nuh-proposal-bar-btn:focus-visible,
+.nuh-proposal-bar-close:focus-visible,
+.nuh-glance-pulse:focus-visible,
+.nuh-glance-conflict:focus-visible,
+.nuh-glance-link:focus-visible,
+.nuh-empty-starter-chip:focus-visible,
+.nuh-fresh-realm-select:focus-visible {
+  outline: 2px solid var(--astr-indigo, #4f6bff);
+  outline-offset: 2px;
+}
+
+/* Slim 32px Realm Glance Strip */
+.nuh-glance-strip {
+  flex: 0 0 auto;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  height: 32px;
+  max-height: 34px;
+  padding: 0 16px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border-bottom: 1px solid color-mix(in oklab, var(--astr-border) 62%, transparent);
+  background: color-mix(in oklab, var(--astr-surface-muted) 42%, var(--astr-surface));
+  font-size: 11.5px;
+  color: var(--astr-muted);
+  overflow-x: auto;
+  scrollbar-width: none;
+  user-select: none;
+}
+
+.nuh-glance-strip::-webkit-scrollbar {
+  display: none;
+}
+
+.nuh-workbench.is-mobile .nuh-glance-strip {
+  height: 30px;
+  padding: 0 10px;
+  margin-bottom: 2px;
+  border-radius: 9px;
+  border: 1px solid color-mix(in oklab, var(--astr-border) 64%, transparent);
+}
+
+.nuh-glance-pulse {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--astr-muted);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 120ms ease, background-color 120ms ease;
+}
+
+.nuh-glance-pulse:hover {
+  color: var(--astr-text);
+  background: color-mix(in oklab, var(--astr-border) 38%, transparent);
+}
+
+.nuh-glance-conflict {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in oklab, #d97706 42%, var(--astr-border));
+  background: color-mix(in oklab, #f59e0b 12%, var(--astr-surface));
+  color: #b45309;
+  font-size: 11.5px;
+  font-weight: 550;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+
+.nuh-glance-conflict:hover {
+  border-color: color-mix(in oklab, #d97706 68%, var(--astr-border));
+  background: color-mix(in oklab, #f59e0b 18%, var(--astr-surface));
+}
+
+:root[data-mantine-color-scheme='dark'] .nuh-glance-conflict {
+  color: #fbbf24;
+}
+
+.nuh-conflict-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.nuh-conflict-title {
+  font-size: 12.5px;
+  font-weight: 550;
+  color: var(--astr-text);
+  line-height: 1.35;
+}
+
+.nuh-conflict-meta {
+  font-size: 11px;
+  color: var(--astr-muted);
+}
+
+.nuh-glance-links {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.nuh-glance-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--astr-muted);
+  font-size: 11.5px;
+  font-weight: 520;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 120ms ease, background-color 120ms ease;
+}
+
+.nuh-glance-link:hover {
+  color: var(--astr-indigo, #4f6bff);
+  background: color-mix(in oklab, var(--astr-indigo, #4f6bff) 9%, transparent);
+}
+
+/* Historical message wrapper with sync receipt */
+.nuh-hist-msg-wrap {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+}
+
+/* Realm-tailored calm starter chips inside empty canvas */
+.nuh-empty-starters {
+  margin-top: 10px;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  max-width: 560px;
+}
+
+.nuh-empty-starter-chip {
+  min-height: 30px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in oklab, var(--astr-border) 88%, transparent);
+  background: var(--astr-surface);
+  color: var(--astr-text);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease;
+}
+
+.nuh-empty-starter-chip:hover {
+  border-color: color-mix(in oklab, var(--astr-indigo, #4f6bff) 52%, var(--astr-border));
+  background: color-mix(in oklab, var(--astr-indigo, #4f6bff) 7%, var(--astr-surface));
+  color: var(--astr-indigo, #4f6bff);
+}
+
+/* Explicit target realm selector in fresh composer when on 「全部」 */
+.nuh-fresh-realm-picker {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 26px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in oklab, var(--astr-border) 90%, transparent);
+  background: color-mix(in oklab, var(--astr-surface-muted) 60%, var(--astr-surface));
+  font-size: 11.5px;
+  color: var(--astr-text);
+}
+
+.nuh-fresh-realm-prefix {
+  color: var(--astr-muted);
+  white-space: nowrap;
+}
+
+.nuh-fresh-realm-select {
+  border: 0;
+  background: transparent;
+  color: var(--astr-text);
+  font-size: 11.5px;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+  padding-right: 2px;
 }

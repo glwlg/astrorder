@@ -20,7 +20,7 @@ import {
   IconTrash,
   IconX,
 } from '@tabler/icons-react'
-import { useMemo, useRef, useState, type CSSProperties } from 'react'
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import {
   ConstellationCosmosCanvas,
   holoNodePalette,
@@ -32,6 +32,7 @@ import type {
   NoosphereEntityGravityAlert,
   NoosphereEntityPulse,
   NoosphereGraphRAGResponse,
+  NoosphereIdentity,
   NoosphereLiveSessionLink,
   NoosphereMemory,
   NoosphereRealm,
@@ -44,6 +45,7 @@ import {
   entityKindLabel,
   getSpotlightSet,
 } from './constellationLayout'
+import { getRealmBlueprint, resolveRealmKind } from './realmBlueprint'
 
 function HoloOrbBadge({
   entity,
@@ -76,18 +78,24 @@ function HoloOrbBadge({
   )
 }
 
+export const VIRTUAL_SELF_ENTITY_ID = '__noosphere_self_anchor__'
+const VIRTUAL_ORBIT_REL_PREFIX = '__self_orbit__:'
+
 interface OrreryConstellationProps {
   entities: NoosphereEntity[]
   relations: NoosphereRelation[]
   memories: NoosphereMemory[]
   realms: NoosphereRealm[]
   liveSessions: NoosphereLiveSessionLink[]
+  ownerIdentity?: NoosphereIdentity
   activeRealmId: string
   selectedEntityId: string | null
   entityAlerts?: Record<string, NoosphereEntityGravityAlert>
   decisionsData?: NoosphereDecisionsResponse
   decisionDrawerOpen?: boolean
+  focusedDecisionId?: string | null
   onToggleDecisionDrawer?: (open: boolean) => void
+  onOpenIdentity?: () => void
   calibratingDecision?: boolean
   onCalibrateDecision?: (id: string, outcome: 'accurate' | 'partial' | 'regret', lesson: string) => void
   onOpenNewDecision?: () => void
@@ -113,15 +121,6 @@ interface OrreryConstellationProps {
   onOpenPath?: (path: string) => void
 }
 
-const KIND_FILTERS: Array<{ key: string; label: string; dot?: string }> = [
-  { key: 'all', label: '全部' },
-  { key: 'person', label: '人物', dot: '#0284c7' },
-  { key: 'project', label: '项目', dot: '#d97706' },
-  { key: 'system', label: '系统', dot: '#4f46e5' },
-  { key: 'org', label: '组织', dot: '#0d9488' },
-  { key: 'asset', label: '资产/目标', dot: '#7c3aed' },
-]
-
 const STATUS_META: Record<string, { label: string; cls: string }> = {
   active: { label: '活跃', cls: 'is-teal' },
   watch: { label: '关注', cls: 'is-mustard' },
@@ -130,18 +129,28 @@ const STATUS_META: Record<string, { label: string; cls: string }> = {
   archived: { label: '归档', cls: '' },
 }
 
+const TIMELINE_KIND_LABEL: Record<string, string> = {
+  decision: '决策',
+  memory: '记忆',
+  meeting: '会议',
+  loop: '承诺',
+}
+
 export function OrreryConstellation({
   entities,
   relations,
   memories,
   realms,
   liveSessions,
+  ownerIdentity,
   activeRealmId,
   selectedEntityId,
   entityAlerts,
   decisionsData,
   decisionDrawerOpen = false,
+  focusedDecisionId = null,
   onToggleDecisionDrawer,
+  onOpenIdentity,
   calibratingDecision = false,
   onCalibrateDecision,
   onOpenNewDecision,
@@ -197,20 +206,113 @@ export function OrreryConstellation({
   const [relTargetId, setRelTargetId] = useState('')
   const [relLabel, setRelLabel] = useState('')
   const [relNote, setRelNote] = useState('')
+  const [confirmDeleteEntityId, setConfirmDeleteEntityId] = useState<string | null>(null)
+  const [confirmDeleteRelId, setConfirmDeleteRelId] = useState<string | null>(null)
 
   const shellRef = useRef<HTMLDivElement | null>(null)
+
+  useEffect(() => {
+    setKindFilter('all')
+    setSearch('')
+    setSubgraphHops(0)
+    setShowAddRel(false)
+    setConfirmDeleteEntityId(null)
+    setConfirmDeleteRelId(null)
+    setDominoScenario('')
+  }, [activeRealmId])
+
+  useEffect(() => {
+    setConfirmDeleteEntityId(null)
+    setConfirmDeleteRelId(null)
+  }, [selectedEntityId])
 
   const ragEntitySet = useMemo(
     () => new Set((graphRAGResult?.entities || []).map((h) => h.entity.id)),
     [graphRAGResult],
   )
 
+  const activeRealmObj = realms.find((r) => r.id === activeRealmId)
+  const realmKind = useMemo(
+    () => resolveRealmKind(activeRealmObj, activeRealmId),
+    [activeRealmId, activeRealmObj],
+  )
+  const blueprint = useMemo(
+    () => getRealmBlueprint(realmKind, activeRealmObj?.name),
+    [activeRealmObj?.name, realmKind],
+  )
+  const isWorkOrPanoramic = realmKind === 'work' || realmKind === 'panoramic'
+
+  // Unified Self Sun Anchor ("One Self, Multiple Realms"):
+  // Every Realm orbits the same central owner star. When a non-work Realm (e.g. Life/Invest)
+  // has entities but no realm-local `is_self` record, anchor the owner's central star cleanly
+  // and connect unlinked stars via subtle orbital tethers so nothing floats disconnected.
+  const { effectiveEntities, effectiveRelations } = useMemo(() => {
+    const hasRealSelf = entities.some((e) => e.is_self)
+    const ownerName = (ownerIdentity?.owner_name || '').trim()
+    if (hasRealSelf || !ownerName || entities.length === 0) {
+      return { effectiveEntities: entities, effectiveRelations: relations }
+    }
+    const virtualSelf: NoosphereEntity = {
+      id: VIRTUAL_SELF_ENTITY_ID,
+      realm_id: activeRealmId || entities[0]?.realm_id || 'realm_life',
+      kind: 'person',
+      name: ownerName,
+      summary: activeRealmObj?.subtitle || '识海圆心 · 本人',
+      status: 'active',
+      importance: 5,
+      is_self: true,
+      created_at: ownerIdentity?.created_at || '',
+      updated_at: ownerIdentity?.updated_at || '',
+    }
+    const synthesizedRels: NoosphereRelation[] = []
+    for (const ent of entities) {
+      const label =
+        ent.kind === 'place'
+          ? '关联地点'
+          : ent.kind === 'person'
+            ? '重要人际'
+            : ent.kind === 'asset'
+              ? '关注标的'
+              : '本域关联'
+      synthesizedRels.push({
+        id: `${VIRTUAL_ORBIT_REL_PREFIX}${ent.id}`,
+        realm_id: ent.realm_id,
+        from_id: VIRTUAL_SELF_ENTITY_ID,
+        to_id: ent.id,
+        rel: 'focus',
+        label,
+        weight: 2,
+        created_at: ent.created_at,
+        updated_at: ent.updated_at,
+      })
+    }
+    return {
+      effectiveEntities: [virtualSelf, ...entities],
+      effectiveRelations: [...relations, ...synthesizedRels],
+    }
+  }, [activeRealmId, activeRealmObj?.subtitle, entities, ownerIdentity?.created_at, ownerIdentity?.owner_name, ownerIdentity?.updated_at, relations])
+
+  // Scope commitment gravity alerts strictly to entities currently visible in this Realm
+  const scopedEntityAlerts = useMemo(() => {
+    if (!entityAlerts) return undefined
+    const idSet = new Set(effectiveEntities.map((e) => e.id))
+    const next: Record<string, NoosphereEntityGravityAlert> = {}
+    for (const [id, alert] of Object.entries(entityAlerts)) {
+      if (idSet.has(id)) next[id] = alert
+    }
+    return next
+  }, [effectiveEntities, entityAlerts])
+  const scopedAlertCount = scopedEntityAlerts ? Object.keys(scopedEntityAlerts).length : 0
+
   const filteredEntities = useMemo(() => {
     const q = search.trim().toLowerCase()
-    return entities.filter((e) => {
+    const activeFilterObj = blueprint.constellationFilters.find((f) => f.key === kindFilter)
+    return effectiveEntities.filter((e) => {
+      if (ragEntitySet.size > 0 && ragEntitySet.has(e.id)) return true
+      if (e.is_self && kindFilter === 'all' && !q) return true
       if (kindFilter !== 'all') {
-        if (kindFilter === 'asset') {
-          if (e.kind !== 'asset' && e.kind !== 'goal' && e.kind !== 'habit') return false
+        if (activeFilterObj?.matchKinds) {
+          if (!activeFilterObj.matchKinds.includes(e.kind)) return false
         } else if (e.kind !== kindFilter) {
           return false
         }
@@ -226,7 +328,7 @@ export function OrreryConstellation({
       }
       return true
     })
-  }, [entities, kindFilter, search])
+  }, [blueprint.constellationFilters, effectiveEntities, kindFilter, ragEntitySet, search])
 
   const effectiveSubgraphHops: 0 | 1 | 2 = selectedEntityId ? subgraphHops : 0
 
@@ -235,7 +337,7 @@ export function OrreryConstellation({
       const sub = computeSubgraphOrreryLayout(
         selectedEntityId,
         filteredEntities,
-        relations,
+        effectiveRelations,
         realms,
         effectiveSubgraphHops,
       )
@@ -245,7 +347,7 @@ export function OrreryConstellation({
       layout: computeOrreryLayout(filteredEntities, realms, activeRealmId),
       subgraphEdgeIds: null as Set<string> | null,
     }
-  }, [activeRealmId, effectiveSubgraphHops, filteredEntities, realms, relations, selectedEntityId])
+  }, [activeRealmId, effectiveRelations, effectiveSubgraphHops, filteredEntities, realms, selectedEntityId])
 
   const visibleStarIds = useMemo(
     () => new Set(layout.stars.map((s) => s.entity.id)),
@@ -254,13 +356,13 @@ export function OrreryConstellation({
 
   const visibleRelations = useMemo(
     () =>
-      relations.filter(
+      effectiveRelations.filter(
         (r) =>
           visibleStarIds.has(r.from_id) &&
           visibleStarIds.has(r.to_id) &&
           (!subgraphEdgeIds || subgraphEdgeIds.has(r.id)),
       ),
-    [relations, visibleStarIds, subgraphEdgeIds],
+    [effectiveRelations, visibleStarIds, subgraphEdgeIds],
   )
 
   const focusEntityId = selectedEntityId || hoveredEntityId
@@ -271,9 +373,10 @@ export function OrreryConstellation({
   )
 
   const selectedEntity = useMemo(
-    () => entities.find((e) => e.id === selectedEntityId) || null,
-    [entities, selectedEntityId],
+    () => effectiveEntities.find((e) => e.id === selectedEntityId) || null,
+    [effectiveEntities, selectedEntityId],
   )
+  const isSelectedVirtualSelf = selectedEntity?.id === VIRTUAL_SELF_ENTITY_ID
 
   const selectedLinkedPaths = useMemo(
     () => (selectedEntity?.linked_paths || []).map((p) => p.trim()).filter(Boolean),
@@ -315,8 +418,8 @@ export function OrreryConstellation({
 
   const selectedRelations = useMemo(() => {
     if (!selectedEntity) return []
-    const entityMap = new Map(entities.map((e) => [e.id, e]))
-    return relations
+    const entityMap = new Map(effectiveEntities.map((e) => [e.id, e]))
+    return effectiveRelations
       .filter((r) => r.from_id === selectedEntity.id || r.to_id === selectedEntity.id)
       .map((r) => {
         const outgoing = r.from_id === selectedEntity.id
@@ -324,7 +427,7 @@ export function OrreryConstellation({
         return { relation: r, other, outgoing }
       })
       .filter((item) => Boolean(item.other))
-  }, [entities, relations, selectedEntity])
+  }, [effectiveEntities, effectiveRelations, selectedEntity])
 
   const selectedMemories = useMemo(() => {
     if (!selectedEntity) return []
@@ -360,17 +463,16 @@ export function OrreryConstellation({
     setResetNonce((n) => n + 1)
   }
 
-  const activeRealmObj = realms.find((r) => r.id === activeRealmId)
   const hoveredEntity = useMemo(
-    () => (hoveredEntityId ? entities.find((e) => e.id === hoveredEntityId) || null : null),
-    [entities, hoveredEntityId],
+    () => (hoveredEntityId ? effectiveEntities.find((e) => e.id === hoveredEntityId) || null : null),
+    [effectiveEntities, hoveredEntityId],
   )
   const hoveredAlert =
-    radarEnabled && hoveredEntityId && entityAlerts?.[hoveredEntityId]
-      ? entityAlerts[hoveredEntityId]
+    radarEnabled && hoveredEntityId && scopedEntityAlerts?.[hoveredEntityId]
+      ? scopedEntityAlerts[hoveredEntityId]
       : null
   const selectedAlert =
-    selectedEntity && entityAlerts?.[selectedEntity.id] ? entityAlerts[selectedEntity.id] : null
+    selectedEntity && scopedEntityAlerts?.[selectedEntity.id] ? scopedEntityAlerts[selectedEntity.id] : null
 
   const relationDegreeById = useMemo(() => {
     const deg = new Map<string, number>()
@@ -381,8 +483,13 @@ export function OrreryConstellation({
     return deg
   }, [visibleRelations])
 
+  const showDecisionDrawer = Boolean(
+    !selectedEntity && decisionDrawerOpen && onCalibrateDecision && onOpenNewDecision,
+  )
+  const hasDrawerOpen = Boolean(selectedEntity || showDecisionDrawer)
+
   return (
-    <div ref={shellRef} className="noo-constellation-shell is-atlas">
+    <div ref={shellRef} className={`noo-constellation-shell is-atlas${hasDrawerOpen ? ' has-drawer' : ''}`}>
       {/* Unified Theme-Matched 3D Spherical Constellation Engine */}
       <ConstellationCosmosCanvas
         hostRef={shellRef}
@@ -396,7 +503,7 @@ export function OrreryConstellation({
         spotlightEdgeIds={spotlight.edgeIds}
         effectiveSubgraphHops={effectiveSubgraphHops}
         radarEnabled={radarEnabled}
-        entityAlerts={entityAlerts}
+        entityAlerts={scopedEntityAlerts}
         dominoResult={dominoResult}
         dominoEntitySet={dominoEntitySet}
         dominoEdgeSet={dominoEdgeSet}
@@ -433,17 +540,19 @@ export function OrreryConstellation({
               : '拖拽平移 · 滚轮缩放 · 点击节点查看详情'}
         </span>
         <div className="noo-hud-pills">
-          <button
-            type="button"
-            className={`noo-hud-pill${radarEnabled ? ' is-orange' : ''}`}
-            onClick={() => setRadarEnabled((v) => !v)}
-          >
-            <IconTargetArrow size={14} />
-            承诺高亮 {radarEnabled ? '● 开启' : '○ 关闭'}
-            {entityAlerts && Object.keys(entityAlerts).length > 0 && (
-              <span className="noo-hud-pill-count">{Object.keys(entityAlerts).length}</span>
-            )}
-          </button>
+          {(isWorkOrPanoramic || scopedAlertCount > 0) && (
+            <button
+              type="button"
+              className={`noo-hud-pill${radarEnabled ? ' is-orange' : ''}`}
+              onClick={() => setRadarEnabled((v) => !v)}
+            >
+              <IconTargetArrow size={14} />
+              承诺高亮 {radarEnabled ? '● 开启' : '○ 关闭'}
+              {scopedAlertCount > 0 && (
+                <span className="noo-hud-pill-count">{scopedAlertCount}</span>
+              )}
+            </button>
+          )}
           <button
             type="button"
             className={`noo-hud-pill${mode3D ? ' is-cobalt' : ''}`}
@@ -489,7 +598,7 @@ export function OrreryConstellation({
       </div>
 
       {/* Floating Hover Node Telemetry Card (Non-Blocking Precision Readout) */}
-      {hoveredEntity && !selectedEntity && (
+      {hoveredEntity && !selectedEntity && !showDecisionDrawer && (
         <div className="noo-star-telemetry" aria-hidden="true">
           <div className="noo-star-telemetry-head">
             <HoloOrbBadge entity={hoveredEntity} size={16} />
@@ -525,7 +634,7 @@ export function OrreryConstellation({
             识海脉络暂无节点
           </div>
           <div style={{ fontSize: 13, color: 'var(--noo-ink-muted)', maxWidth: 420, textAlign: 'center' }}>
-            手动添加第一个节点，或通过 <code>astrorder-agent mind batch</code> 批量导入。
+            手动添加第一个节点，或在识海对话中自然聊起人物、地点与关注事项，系统会自动为你沉淀。
           </div>
           <button
             type="button"
@@ -539,9 +648,36 @@ export function OrreryConstellation({
         </div>
       )}
 
+      {/* Empty Filtered State (when entities exist, but filters hide all) */}
+      {entities.length > 0 && filteredEntities.length === 0 && (
+        <div
+          className="noo-constellation-empty-filter"
+          role="status"
+          data-testid="noo-constellation-empty-filter"
+        >
+          <div style={{ fontSize: 14.5, fontWeight: 650, color: 'var(--noo-ink)' }}>
+            当前筛选暂无匹配节点
+          </div>
+          <div style={{ fontSize: 12.5, color: 'var(--noo-ink-muted)' }}>
+            可切换类型标签或清空搜索关键词查看完整脉络。
+          </div>
+          <button
+            type="button"
+            className="noo-btn noo-btn-primary noo-btn-sm"
+            onClick={() => {
+              setKindFilter('all')
+              setSearch('')
+              onClearGraphRAG?.()
+            }}
+          >
+            重置筛选
+          </button>
+        </div>
+      )}
+
       {/* Floating Bottom-Left Glass Filter & Zoom Dock */}
       <div className="noo-constellation-dock" role="toolbar" aria-label="脉络筛选与缩放">
-        {KIND_FILTERS.map((f) => (
+        {blueprint.constellationFilters.map((f) => (
           <button
             key={f.key}
             type="button"
@@ -735,10 +871,12 @@ export function OrreryConstellation({
       )}
 
       {/* Right Decision Journal & Evolution Drawer (when no entity dossier is open) */}
-      {!selectedEntity && decisionDrawerOpen && onCalibrateDecision && onOpenNewDecision && (
+      {showDecisionDrawer && onCalibrateDecision && onOpenNewDecision && (
         <DecisionJournalDrawer
           data={decisionsData}
           calibrating={calibratingDecision}
+          realmKind={realmKind}
+          focusedDecisionId={focusedDecisionId}
           onCalibrate={onCalibrateDecision}
           onOpenNewDecision={onOpenNewDecision}
           onClose={() => onToggleDecisionDrawer?.(false)}
@@ -767,22 +905,37 @@ export function OrreryConstellation({
               </div>
             </div>
             <div style={{ display: 'flex', gap: 4 }}>
-              <button
-                type="button"
-                className="noo-btn noo-btn-ghost"
-                aria-label="编辑节点"
-                onClick={() => onEditEntity(selectedEntity)}
-              >
-                <IconEdit size={15} />
-              </button>
-              <button
-                type="button"
-                className="noo-btn noo-btn-ghost"
-                aria-label="删除节点"
-                onClick={() => onDeleteEntity(selectedEntity.id)}
-              >
-                <IconTrash size={15} />
-              </button>
+              {isSelectedVirtualSelf ? (
+                onOpenIdentity && (
+                  <button
+                    type="button"
+                    className="noo-btn noo-btn-ghost"
+                    aria-label="编辑识海档案"
+                    onClick={onOpenIdentity}
+                  >
+                    <IconEdit size={15} />
+                  </button>
+                )
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    className="noo-btn noo-btn-ghost"
+                    aria-label="编辑节点"
+                    onClick={() => onEditEntity(selectedEntity)}
+                  >
+                    <IconEdit size={15} />
+                  </button>
+                  <button
+                    type="button"
+                    className={`noo-btn noo-btn-ghost${confirmDeleteEntityId === selectedEntity.id ? ' is-danger' : ''}`}
+                    aria-label="删除节点"
+                    onClick={() => setConfirmDeleteEntityId((cur) => (cur === selectedEntity.id ? null : selectedEntity.id))}
+                  >
+                    <IconTrash size={15} />
+                  </button>
+                </>
+              )}
               <button
                 type="button"
                 className="noo-btn noo-btn-ghost"
@@ -795,6 +948,31 @@ export function OrreryConstellation({
           </div>
 
           <div className="noo-dossier-body">
+            {confirmDeleteEntityId === selectedEntity.id && (
+              <div className="noo-inline-confirm-bar" role="alert">
+                <span>确认删除「{selectedEntity.name}」及其关联连线？</span>
+                <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
+                  <button
+                    type="button"
+                    className="noo-btn noo-btn-danger noo-btn-xs"
+                    onClick={() => {
+                      setConfirmDeleteEntityId(null)
+                      onDeleteEntity(selectedEntity.id)
+                    }}
+                  >
+                    确认删除
+                  </button>
+                  <button
+                    type="button"
+                    className="noo-btn noo-btn-ghost noo-btn-xs"
+                    onClick={() => setConfirmDeleteEntityId(null)}
+                  >
+                    取消
+                  </button>
+                </div>
+              </div>
+            )}
+
             {/* Collaboration & Reliability Overview */}
             {selectedEntityPulse && selectedEntityPulse.entity_id === selectedEntity.id && (
               <div className="noo-v4-pulse-box">
@@ -834,6 +1012,18 @@ export function OrreryConstellation({
                   </div>
                 </div>
                 <div className="noo-v4-pulse-hint">{selectedEntityPulse.relationship_hint}</div>
+                {selectedEntityPulse.timeline && selectedEntityPulse.timeline.length > 0 && (
+                  <div className="noo-pulse-mini-timeline">
+                    <div className="noo-v4-mini-head" style={{ marginTop: 8 }}>近期互动轨迹</div>
+                    {selectedEntityPulse.timeline.slice(0, 4).map((item, idx) => (
+                      <div key={`${item.date}-${idx}`} className="noo-pulse-tl-row">
+                        <span className="noo-muted-xs">{item.date.slice(5, 10)}</span>
+                        <span className="noo-mini-tag">{TIMELINE_KIND_LABEL[item.kind] || item.kind}</span>
+                        <span className="noo-pulse-tl-title">{item.title}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
 
@@ -858,8 +1048,13 @@ export function OrreryConstellation({
             <div>
               <div className="noo-dossier-sec-label">概述</div>
               <p className="noo-dossier-text">
-                {selectedEntity.summary || '暂无详细概述，点击右上角编辑或交由 Agent 持续完善。'}
+                {selectedEntity.summary || '暂无详细概述，点击右上角编辑或在日常对话中持续完善。'}
               </p>
+              {selectedEntity.aliases && selectedEntity.aliases.length > 0 && (
+                <div style={{ fontSize: 12, color: 'var(--noo-ink-muted)', marginTop: 6 }}>
+                  别名：{selectedEntity.aliases.join(' / ')}
+                </div>
+              )}
               {selectedEntity.tags && selectedEntity.tags.length > 0 && (
                 <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 10 }}>
                   {selectedEntity.tags.map((t) => (
@@ -871,7 +1066,7 @@ export function OrreryConstellation({
               )}
             </div>
 
-            {/* Linked Paths (OneDrive / Docs / Git Repos / URLs) */}
+            {/* Linked Paths (Local Folders / Docs / Code Repos / URLs) */}
             {selectedLinkedPaths.length > 0 && (
               <div data-testid="noo-dossier-linked-paths">
                 <div className="noo-dossier-sec-label">关联路径 ({selectedLinkedPaths.length})</div>
@@ -954,14 +1149,16 @@ export function OrreryConstellation({
             <div>
               <div className="noo-dossier-sec-label">
                 <span>关联主体 ({selectedRelations.length})</span>
-                <button
-                  type="button"
-                  className="noo-btn noo-btn-ghost"
-                  onClick={() => setShowAddRel((v) => !v)}
-                >
-                  <IconLink size={12} />
-                  {showAddRel ? '收起' : '添加连线'}
-                </button>
+                {!isSelectedVirtualSelf && (
+                  <button
+                    type="button"
+                    className="noo-btn noo-btn-ghost"
+                    onClick={() => setShowAddRel((v) => !v)}
+                  >
+                    <IconLink size={12} />
+                    {showAddRel ? '收起' : '添加连线'}
+                  </button>
+                )}
               </div>
               {showAddRel && (
                 <div
@@ -994,16 +1191,28 @@ export function OrreryConstellation({
                     <label>关系标签</label>
                     <input
                       className="noo-input"
-                      placeholder="例如：主责 PM / 安全联防 / 业务拍板"
+                      placeholder={blueprint.relationLabelPlaceholder}
                       value={relLabel}
                       onChange={(e) => setRelLabel(e.target.value)}
                     />
+                    <div className="noo-quick-prompts" style={{ marginTop: 6 }}>
+                      {blueprint.relationSuggestions.map((sug) => (
+                        <button
+                          key={sug}
+                          type="button"
+                          className="noo-chip-btn"
+                          onClick={() => setRelLabel(sug)}
+                        >
+                          {sug}
+                        </button>
+                      ))}
+                    </div>
                   </div>
                   <div className="noo-field">
                     <label>备注（可选）</label>
                     <input
                       className="noo-input"
-                      placeholder="补充协作语境"
+                      placeholder={blueprint.relationNotePlaceholder}
                       value={relNote}
                       onChange={(e) => setRelNote(e.target.value)}
                     />
@@ -1029,32 +1238,39 @@ export function OrreryConstellation({
                 <div style={{ fontSize: 12, color: 'var(--noo-ink-soft)' }}>暂无语义连线</div>
               ) : (
                 <div className="noo-rel-chips">
-                  {selectedRelations.map(({ relation, other }) => (
-                    <div key={relation.id} className="noo-rel-chip">
-                      <button
-                        type="button"
-                        style={{
-                          all: 'unset',
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: 5,
-                          cursor: 'pointer',
-                        }}
-                        onClick={() => other && onSelectEntity(other.id)}
-                      >
-                        <span>{other?.name}</span>
-                        <span className="noo-rel-chip-tag">· {relation.label || relation.rel}</span>
-                      </button>
-                      <button
-                        type="button"
-                        aria-label="删除关系"
-                        style={{ all: 'unset', cursor: 'pointer', color: 'var(--noo-ink-soft)', marginLeft: 2 }}
-                        onClick={() => onDeleteRelation(relation.id)}
-                      >
-                        <IconX size={11} />
-                      </button>
-                    </div>
-                  ))}
+                  {selectedRelations.map(({ relation, other }) => {
+                    const pendingDel = confirmDeleteRelId === relation.id
+                    return (
+                      <div key={relation.id} className={`noo-rel-chip${pendingDel ? ' is-confirming' : ''}`}>
+                        <button
+                          type="button"
+                          className="noo-rel-chip-main"
+                          onClick={() => other && onSelectEntity(other.id)}
+                        >
+                          <span>{other?.name}</span>
+                          <span className="noo-rel-chip-tag">· {relation.label || relation.rel}</span>
+                        </button>
+                        {!relation.id.startsWith(VIRTUAL_ORBIT_REL_PREFIX) && (
+                          <button
+                            type="button"
+                            className={`noo-rel-chip-del${pendingDel ? ' is-danger' : ''}`}
+                            aria-label={pendingDel ? `确认删除与 ${other?.name} 的关系` : '删除关系'}
+                            title={pendingDel ? '再次点击确认删除' : '删除关系'}
+                            onClick={() => {
+                              if (pendingDel) {
+                                setConfirmDeleteRelId(null)
+                                onDeleteRelation(relation.id)
+                              } else {
+                                setConfirmDeleteRelId(relation.id)
+                              }
+                            }}
+                          >
+                            {pendingDel ? '删?' : <IconX size={11} />}
+                          </button>
+                        )}
+                      </div>
+                    )
+                  })}
                 </div>
               )}
             </div>
@@ -1116,13 +1332,13 @@ export function OrreryConstellation({
           </div>
 
           <div className="noo-dossier-foot" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            {onSimulateDomino && !selectedEntity.is_self && (
+            {onSimulateDomino && blueprint.showDomino && !selectedEntity.is_self && (
               <div style={{ display: 'flex', gap: 6 }}>
                 <input
                   type="text"
                   className="noo-input"
                   style={{ flex: 1, fontSize: 12, padding: '6px 10px' }}
-                  placeholder="推演假设（默认：延期或违约影响）"
+                  placeholder={blueprint.dominoPlaceholder}
                   value={dominoScenario}
                   onChange={(e) => setDominoScenario(e.target.value)}
                 />

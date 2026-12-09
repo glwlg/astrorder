@@ -14,7 +14,7 @@
   --noo-hairline-soft: rgba(116, 108, 92, 0.14);
   --noo-ink: #181a1f;
   --noo-ink-muted: #5a606c;
-  --noo-ink-soft: #8a8f9a;
+  --noo-ink-soft: #5c6370;
   --noo-orange: #df5f26;
   --noo-orange-soft: rgba(223, 95, 38, 0.11);
   --noo-cobalt: #4070cf;
@@ -46,7 +46,7 @@
   --noo-hairline-soft: rgba(255, 255, 255, 0.055);
   --noo-ink: #f0ede6;
   --noo-ink-muted: #9da3b0;
-  --noo-ink-soft: #6f7685;
+  --noo-ink-soft: #9aa2b2;
   --noo-orange: #ec6d35;
   --noo-orange-soft: rgba(236, 109, 53, 0.16);
   --noo-cobalt: #5c8ce8;
@@ -417,8 +417,8 @@
   min-height: 0;
   overflow: hidden;
   display: grid;
-  grid-template-columns: 1fr;
-  grid-template-rows: 1fr;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
 }
 
 .noo-tabpanel {
@@ -428,6 +428,9 @@
 }
 
 .noo-tabpanel:not([hidden]) {
+  position: absolute;
+  inset: 0;
+  width: 100%;
   height: 100%;
   overflow: hidden;
   z-index: 1;
@@ -740,7 +743,7 @@
   gap: 2px;
 }
 
-.noo-stat-cell + .noo-stat-cell::before {
+.noo-editorial-stats .noo-stat-cell + .noo-stat-cell::before {
   content: '';
   position: absolute;
   left: 0;
@@ -2080,6 +2083,7 @@
 .noo-calib-gauge-card,
 .noo-radar-card,
 .noo-briefing-card,
+.noo-life-schedule-card,
 .noo-preflight-card,
 .noo-dream-card,
 .noo-quick-mirror-card,
@@ -2278,6 +2282,7 @@
   align-items: center;
   gap: 22px;
   padding: 4px 0 2px;
+  min-width: 0;
 }
 
 .noo-gauge-ring-wrap {
@@ -2687,6 +2692,26 @@
   color: var(--noo-ink-soft);
 }
 
+.noo-pf-config-btn {
+  display: inline-flex;
+  align-items: center;
+  height: 21px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 500;
+  background: var(--noo-surface-elevated);
+  border: 1px dashed var(--noo-hairline);
+  color: var(--noo-cobalt);
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.noo-pf-config-btn:hover {
+  background: var(--noo-cobalt-soft);
+  border-color: var(--noo-cobalt);
+}
+
 .noo-pf-reeval-btn {
   display: inline-flex;
   align-items: center;
@@ -2790,6 +2815,11 @@
   padding-left: 14px;
 }
 
+.noo-preflight-actions .noo-btn-ghost {
+  border-color: var(--noo-hairline);
+  background: var(--noo-surface-elevated);
+}
+
 .noo-preflight-sub-links {
   display: flex;
   align-items: center;
@@ -2818,6 +2848,7 @@
 .noo-proposal-main {
   flex: 1;
   min-width: 0;
+  overflow: hidden;
 }
 
 .noo-proposal-title-line {
@@ -2825,19 +2856,47 @@
   align-items: center;
   gap: 7px;
   margin-bottom: 3px;
+  min-width: 0;
+  flex-wrap: wrap;
 }
 
 .noo-proposal-title {
   font-size: 13.5px;
   font-weight: 650;
   color: var(--noo-ink);
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .noo-proposal-summary {
   font-size: 12.5px;
   color: var(--noo-ink-muted);
-  line-height: 1.45;
+  line-height: 1.5;
   margin-bottom: 3px;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.noo-proposal-binding-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 4px 0 5px;
+}
+
+.noo-mini-tag.is-cobalt {
+  background: var(--noo-cobalt-soft);
+  border-color: rgba(59, 111, 216, 0.25);
+  color: var(--noo-cobalt);
+  font-weight: 550;
+}
+
+.noo-mini-tag.is-teal {
+  background: var(--noo-teal-soft);
+  border-color: rgba(47, 143, 114, 0.25);
+  color: var(--noo-teal);
+  font-weight: 550;
 }
 
 .noo-proposal-btns {
@@ -3113,7 +3172,7 @@
   border-radius: 6px;
 }
 
-/* 《本尊拍板矩阵》 */
+/* 决策综合建议卡 */
 .noo-matrix-header {
   display: flex;
   align-items: center;
@@ -4106,10 +4165,10 @@
 
 .noo-v4-floating-card {
   position: absolute;
-  top: 16px;
-  left: 16px;
-  width: min(360px, calc(100% - 32px));
-  max-height: calc(100% - 96px);
+  top: 132px;
+  left: 24px;
+  width: min(360px, calc(100% - 48px));
+  max-height: calc(100% - 216px);
   overflow-y: auto;
   padding: 16px 18px;
   border-radius: 14px;
@@ -4289,6 +4348,14 @@
   box-shadow: 0 4px 12px -2px rgba(223, 95, 38, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.28);
 }
 
+.noo-realm-pill.is-active[data-accent='teal'] {
+  box-shadow: 0 4px 12px -2px rgba(87, 133, 118, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.28);
+}
+
+.noo-realm-pill.is-active[data-accent='mustard'] {
+  box-shadow: 0 4px 12px -2px rgba(192, 144, 56, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.28);
+}
+
 .noo-space-scroll,
 .noo-scroll-panel {
   scrollbar-gutter: stable;
@@ -4370,13 +4437,17 @@
   background: linear-gradient(180deg, var(--noo-ink) 25%, var(--noo-ink-muted) 100%);
   -webkit-background-clip: text;
   background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
 }
 
 .noo-gauge-realm-row {
   display: grid;
-  grid-template-columns: minmax(64px, auto) 1fr auto;
+  grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
   gap: 10px;
+  width: 100%;
+  min-width: 0;
 }
 
 .noo-gauge-bar-track {
@@ -4451,7 +4522,6 @@
 .noo-quick-prompts {
   display: flex;
   flex-wrap: wrap;
-  flex-wrap: balance;
   gap: 6px;
   min-inline-size: 0;
 }
@@ -4578,18 +4648,171 @@
   grid-template-columns: minmax(0, 1.04fr) minmax(0, 1fr);
   gap: 18px;
   align-items: stretch;
+  min-width: 0;
 }
 
 .noo-pulse-hero-bento > .noo-card {
   display: flex;
   flex-direction: column;
   justify-content: space-between;
+  min-width: 0;
+  overflow: hidden;
+}
+
+/* Balanced symmetric 2x2 grid for Life / Invest / Custom / Panoramic views */
+.noo-pulse-v3-grid[data-realm-mode='life'],
+.noo-pulse-v3-grid[data-realm-mode='invest'],
+.noo-pulse-v3-grid[data-realm-mode='custom'],
+.noo-pulse-v3-grid[data-realm-mode='panoramic'] {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.noo-pulse-v3-grid[data-realm-mode='life'] .noo-pulse-hero-bento,
+.noo-pulse-v3-grid[data-realm-mode='invest'] .noo-pulse-hero-bento,
+.noo-pulse-v3-grid[data-realm-mode='custom'] .noo-pulse-hero-bento,
+.noo-pulse-v3-grid[data-realm-mode='panoramic'] .noo-pulse-hero-bento {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
 @media (max-width: 1020px) {
+  .noo-pulse-v3-grid[data-realm-mode='life'],
+  .noo-pulse-v3-grid[data-realm-mode='invest'],
+  .noo-pulse-v3-grid[data-realm-mode='custom'],
+  .noo-pulse-v3-grid[data-realm-mode='panoramic'],
+  .noo-pulse-v3-grid[data-realm-mode='life'] .noo-pulse-hero-bento,
+  .noo-pulse-v3-grid[data-realm-mode='invest'] .noo-pulse-hero-bento,
+  .noo-pulse-v3-grid[data-realm-mode='custom'] .noo-pulse-hero-bento,
+  .noo-pulse-v3-grid[data-realm-mode='panoramic'] .noo-pulse-hero-bento,
   .noo-pulse-hero-bento {
     grid-template-columns: 1fr;
   }
+}
+
+.noo-life-quiet-foot {
+  margin-top: 14px;
+  padding-top: 10px;
+  border-top: 1px solid var(--noo-hairline-soft);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--noo-ink-muted);
+}
+
+/* Life & Panoramic calm schedule + read-only cross-realm conflict radar */
+.noo-life-mem-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin-top: 10px;
+}
+
+.noo-life-mem-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  background: color-mix(in oklab, var(--noo-surface-alt, #f6f4ef) 70%, transparent);
+  border: 1px solid var(--noo-hairline-soft);
+  font-size: 13px;
+}
+
+.noo-life-mem-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.noo-life-mem-title {
+  flex: 1;
+  min-width: 0;
+  color: var(--noo-ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.noo-cross-radar-box {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 11px;
+  background: color-mix(in oklab, var(--noo-cobalt, #2f55d4) 5%, var(--noo-surface));
+  border: 1px solid color-mix(in oklab, var(--noo-cobalt, #2f55d4) 16%, var(--noo-hairline));
+}
+
+.noo-cross-radar-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--noo-ink);
+  flex-wrap: wrap;
+}
+
+.noo-cross-radar-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.noo-cross-radar-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+
+.noo-cross-radar-realm {
+  flex-shrink: 0;
+  font-weight: 600;
+  color: var(--noo-ink-soft);
+  font-size: 11.5px;
+}
+
+.noo-cross-radar-title {
+  flex: 1;
+  min-width: 0;
+  color: var(--noo-ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.noo-cross-radar-date {
+  flex-shrink: 0;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--noo-ink-soft);
+}
+
+.noo-panoramic-shortcuts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.noo-panoramic-shortcut-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--noo-hairline);
+  background: var(--noo-surface);
+  color: var(--noo-ink);
+  font-size: 12px;
+  cursor: pointer;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+
+.noo-panoramic-shortcut-btn:hover {
+  border-color: color-mix(in oklab, var(--noo-cobalt, #2f55d4) 45%, var(--noo-hairline));
+  background: color-mix(in oklab, var(--noo-cobalt, #2f55d4) 5%, var(--noo-surface));
 }
 
 /* ==========================================================================
@@ -4597,10 +4820,13 @@
  * ========================================================================== */
 
 .noo-constellation-shell.is-atlas {
-  content-visibility: auto;
-  contain-intrinsic-size: auto none auto 720px;
+  contain-intrinsic-size: none auto 720px;
   background: var(--noo-canvas);
   color: var(--noo-ink);
+}
+
+.noo-tabpanel[hidden] .noo-constellation-shell.is-atlas {
+  content-visibility: auto;
 }
 
 .noo-cosmos-canvas {
@@ -4725,6 +4951,12 @@
   backdrop-filter: blur(20px) saturate(160%);
   box-shadow: 0 10px 30px rgba(24, 22, 18, 0.08), var(--noo-card-highlight);
   z-index: 7;
+}
+
+.noo-constellation-shell.is-atlas.has-drawer .noo-constellation-dock {
+  left: 24px;
+  transform: none;
+  max-width: calc(100% - 436px);
 }
 
 .noo-constellation-shell.is-atlas .noo-constellation-dock::-webkit-scrollbar {
@@ -4878,4 +5110,517 @@
 .noo-chronicle-entry.is-superseded .noo-chronicle-title {
   text-decoration: line-through;
   text-decoration-color: var(--noo-ink-soft);
+}
+
+/* ==========================================================================
+ * V6 POLISH: ACCESSIBILITY FOCUS RINGS, 2-CLICK CONFIRM, CODEX FILTERS & PANEL
+ * ========================================================================== */
+
+.noo-page button:focus-visible,
+.noo-page a:focus-visible,
+.noo-page summary:focus-visible,
+.noo-page select:focus-visible {
+  outline: 2px solid var(--noo-cobalt);
+  outline-offset: 2px;
+}
+
+.noo-icon-btn {
+  min-width: 26px;
+  min-height: 26px;
+}
+
+.noo-icon-btn.is-pinned {
+  color: var(--noo-orange);
+}
+
+.noo-btn-danger {
+  border-color: color-mix(in srgb, var(--noo-orange) 55%, var(--noo-hairline));
+  background: var(--noo-orange-soft);
+  color: var(--noo-orange);
+  font-weight: 600;
+}
+
+.noo-btn-danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--noo-orange) 20%, transparent);
+}
+
+.noo-chip-btn.is-selected {
+  border-color: var(--noo-cobalt);
+  background: var(--noo-cobalt-soft);
+  color: var(--noo-cobalt);
+  font-weight: 600;
+}
+
+/* Accessible Relation Chips (replaces bare all:unset) */
+.noo-rel-chip.is-confirming {
+  border-color: var(--noo-orange);
+  background: var(--noo-orange-soft);
+}
+
+.noo-rel-chip-main {
+  appearance: none;
+  border: none;
+  background: transparent;
+  padding: 2px 2px;
+  margin: 0;
+  font: inherit;
+  color: inherit;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  border-radius: 999px;
+}
+
+.noo-rel-chip-del {
+  appearance: none;
+  border: none;
+  background: transparent;
+  padding: 0 4px;
+  margin-left: 2px;
+  min-width: 24px;
+  min-height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  cursor: pointer;
+  color: var(--noo-ink-soft);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.noo-rel-chip-del:hover {
+  color: var(--noo-ink);
+  background: var(--noo-surface-subtle);
+}
+
+.noo-rel-chip-del.is-danger {
+  color: var(--noo-orange);
+  background: var(--noo-orange-soft);
+}
+
+.noo-inline-confirm-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--noo-orange) 42%, var(--noo-hairline));
+  background: var(--noo-orange-soft);
+  color: var(--noo-ink);
+  font-size: 12px;
+}
+
+.noo-constellation-empty-filter {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 20px 26px;
+  border-radius: 16px;
+  border: 1px solid var(--noo-hairline);
+  background: color-mix(in srgb, var(--noo-surface-elevated) 92%, transparent);
+  backdrop-filter: blur(14px);
+  box-shadow: var(--noo-shadow-float);
+  text-align: center;
+  z-index: 8;
+}
+
+/* Entity Pulse Timeline */
+.noo-pulse-mini-timeline {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--noo-hairline);
+}
+
+.noo-pulse-tl-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--noo-ink);
+}
+
+.noo-pulse-tl-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Life / Custom schedule capture controls */
+.noo-life-schedule-opts {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--noo-ink-muted);
+}
+
+.noo-life-date-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.noo-life-date-input {
+  width: auto;
+  height: 28px;
+  padding: 0 8px;
+  font-size: 12px;
+}
+
+.noo-brief-switcher {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+/* Codex Search, Filter, Realm Management & Collapsible Technical Details */
+.noo-codex-filter-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.noo-codex-search {
+  width: 100%;
+  height: 32px;
+  font-size: 12.5px;
+}
+
+.noo-codex-filter-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.noo-codex-inline-form {
+  padding: 14px;
+  border-radius: 12px;
+  border: 1px solid var(--noo-hairline);
+  background: var(--noo-surface-subtle);
+  margin-bottom: 16px;
+}
+
+.noo-capture-select {
+  border: none;
+  background: transparent;
+  color: var(--noo-ink-muted);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.noo-principle-row.is-inactive {
+  opacity: 0.6;
+}
+
+.is-deeplink-focus {
+  box-shadow: 0 0 0 2px var(--noo-cobalt);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--noo-cobalt-soft) 55%, transparent);
+}
+
+.noo-realm-manage-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.noo-realm-manage-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--noo-hairline-soft);
+  background: var(--noo-surface-subtle);
+}
+
+.noo-realm-manage-main {
+  min-width: 0;
+  flex: 1;
+}
+
+.noo-realm-manage-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--noo-ink);
+  flex-wrap: wrap;
+}
+
+.noo-vault-details {
+  margin-top: 8px;
+}
+
+.noo-vault-summary {
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--noo-ink-muted);
+  user-select: none;
+  list-style-position: inside;
+}
+
+.noo-vault-summary:hover {
+  color: var(--noo-ink);
+}
+
+.noo-vault-details-body {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+/* Council Decision Review Full Panel & Clickable Decision Rows */
+.noo-decision-panel {
+  padding: 0;
+  overflow: hidden;
+}
+
+.noo-decision-panel-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
+  gap: 16px;
+  padding: 16px 18px 20px;
+  align-items: start;
+}
+
+@media (max-width: 960px) {
+  .noo-decision-panel-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.noo-decision-col-main {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.noo-decision-calib-card.is-inspected {
+  border-left-color: var(--noo-cobalt);
+}
+
+.noo-decision-detail-verdict,
+.noo-decision-detail-lesson,
+.noo-decision-detail-meta {
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--noo-ink);
+  padding: 6px 9px;
+  border-radius: 8px;
+  background: var(--noo-surface-subtle);
+}
+
+.noo-decision-row.is-clickable {
+  width: 100%;
+  text-align: left;
+  cursor: pointer;
+  background: var(--noo-surface);
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.noo-decision-row.is-clickable:hover {
+  border-color: var(--noo-cobalt);
+  background: var(--noo-surface-elevated);
+}
+
+.noo-decision-row.is-selected {
+  border-color: var(--noo-cobalt);
+  background: color-mix(in srgb, var(--noo-cobalt-soft) 50%, var(--noo-surface-elevated));
+}
+
+/* ==========================================================================
+ * MOBILE VIEWPORT ADAPTATION (iPhone / Narrow PWA — Full Height + Zero Clip)
+ * ========================================================================== */
+.m-office-page-scroll .noo-panels-host {
+  flex: 1 1 auto;
+  min-height: 60vh;
+}
+
+@media (max-width: 768px) {
+  .noo-page.route-page {
+    height: 100%;
+    min-height: 0;
+  }
+
+  .noo-topbar {
+    flex-direction: column;
+    align-items: stretch;
+    flex-wrap: nowrap;
+    gap: 6px;
+    min-height: auto;
+    padding: 6px 12px 8px;
+    overflow: visible;
+  }
+
+  .noo-topbar-left {
+    width: 100%;
+    gap: 0;
+    justify-content: space-between;
+  }
+
+  .noo-brand,
+  .noo-topbar-divider,
+  .noo-steward-chip {
+    display: none;
+  }
+
+  .noo-tablist {
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 2px;
+  }
+
+  .noo-tab {
+    justify-content: center;
+    padding: 7px 4px;
+    font-size: 14px;
+    white-space: nowrap;
+  }
+
+  .noo-topbar-right {
+    width: 100%;
+    flex-wrap: nowrap;
+    justify-content: flex-start;
+    overflow-x: auto;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+    gap: 6px;
+    padding-bottom: 1px;
+  }
+
+  .noo-topbar-right::-webkit-scrollbar,
+  .noo-realm-bar::-webkit-scrollbar,
+  .noo-hud-pills::-webkit-scrollbar,
+  .noo-constellation-dock::-webkit-scrollbar {
+    display: none;
+  }
+
+  .noo-util-btn {
+    flex: none;
+    height: 30px;
+    padding: 0 10px;
+    font-size: 12px;
+    white-space: nowrap;
+  }
+
+  .noo-realm-strip {
+    padding: 6px 12px;
+    min-height: 40px;
+    flex-wrap: nowrap;
+    overflow: hidden;
+  }
+
+  .noo-realm-bar {
+    width: 100%;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+    gap: 6px;
+  }
+
+  .noo-realm-pill {
+    flex: none;
+    white-space: nowrap;
+    height: 30px;
+    padding: 0 11px;
+    font-size: 12.5px;
+  }
+
+  .noo-space-scroll,
+  .noo-scroll-panel {
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .noo-space-inner {
+    padding: 14px 12px calc(32px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .noo-calib-gauge-card,
+  .noo-radar-card,
+  .noo-briefing-card,
+  .noo-life-schedule-card,
+  .noo-preflight-card,
+  .noo-dream-card,
+  .noo-v4-card {
+    padding: 16px;
+  }
+
+  .noo-constellation-shell.is-atlas .noo-constellation-hud {
+    top: 10px;
+    left: 10px;
+    right: 10px;
+    max-width: none;
+  }
+
+  .noo-hud-pills {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+    padding-bottom: 2px;
+  }
+
+  .noo-hud-pill {
+    flex: none;
+    white-space: nowrap;
+  }
+
+  .noo-constellation-shell.is-atlas .noo-constellation-dock,
+  .noo-constellation-shell.is-atlas.has-drawer .noo-constellation-dock {
+    left: 8px;
+    right: 8px;
+    bottom: max(10px, env(safe-area-inset-bottom, 10px));
+    transform: none;
+    max-width: none;
+    width: auto;
+    overflow-x: auto;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .noo-dossier-drawer,
+  .noo-decision-drawer {
+    left: 8px;
+    right: 8px;
+    top: auto;
+    bottom: max(8px, env(safe-area-inset-bottom, 8px));
+    width: auto;
+    max-width: none;
+    max-height: 68vh;
+    border-radius: 18px;
+  }
+
+  .noo-v4-floating-card {
+    left: 10px;
+    right: 10px;
+    top: 118px;
+    width: auto;
+    max-width: none;
+  }
 }

@@ -5,26 +5,36 @@ import {
   IconFeather,
   IconGavel,
   IconPlus,
+  IconScale,
   IconSend,
   IconShieldLock,
-  IconSparkles,
   IconTrash,
 } from '@tabler/icons-react'
-import { useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { SkeuoIcon, type SkeuoIconName } from '../../components/SkeuoIcon'
 import type {
   NoosphereCouncilRun,
+  NoosphereDecisionsResponse,
   NoosphereGhostwriteRequest,
   NoosphereGhostwriteResponse,
   NoosphereMirrorResponse,
   NoosphereOverviewResponse,
   NoosphereStyleDNAProfile,
 } from '../../api/client'
-import { MarkdownContent } from '../../components/MarkdownContent'
+import { DecisionJournalDrawer } from './DecisionJournalDrawer'
+import {
+  audienceRoleLabel,
+  getFirstWritableRealmId,
+  getRealmBlueprint,
+  resolveRealmKind,
+} from './realmBlueprint'
+
+export type CouncilSubMode = 'council' | 'ghostwrite' | 'decisions'
 
 interface CouncilSpaceProps {
   overview: NoosphereOverviewResponse
   activeRealmId: string
+  avatarPluginEnabled?: boolean
   prompt: string
   onPromptChange: (val: string) => void
   currentRun: NoosphereCouncilRun | null
@@ -32,16 +42,32 @@ interface CouncilSpaceProps {
   onSelectRun: (run: NoosphereCouncilRun) => void
   councilLoading: boolean
   onDeliberate: (opts?: { mode?: 'llm' | 'local'; allowExternalLLM?: boolean }) => void
-  // Quick Mirror sub-mode
-  mirrorResult: NoosphereMirrorResponse | null
-  mirrorLoading: boolean
-  onRunMirror: (prompt: string, saveAsMemory?: boolean, allowExternalLLM?: boolean) => void
-  // V4 Engine 5: Counterparty-Aware Style DNA Ghostwriting
+  // Optional compatibility props
+  mirrorResult?: NoosphereMirrorResponse | null
+  mirrorLoading?: boolean
+  onRunMirror?: (prompt: string, saveAsMemory?: boolean, allowExternalLLM?: boolean) => void
+  // Decision Journal (3rd first-class sub-mode)
+  decisionsData?: NoosphereDecisionsResponse
+  calibratingDecision?: boolean
+  focusedDecisionId?: string | null
+  requestedSubMode?: CouncilSubMode | null
+  onConsumedRequestedSubMode?: () => void
+  onCalibrateDecision?: (id: string, outcome: 'accurate' | 'partial' | 'regret', lesson: string) => void
+  onCreateDecision?: (payload: {
+    realm_id?: string
+    title: string
+    verdict: string
+    linked_principle_ids?: string[]
+    linked_entity_ids?: string[]
+    review_days?: number
+  }) => void
+  // Counterparty-Aware Style DNA Ghostwriting
   styleDNA?: NoosphereStyleDNAProfile
   ghostwriteResult?: NoosphereGhostwriteResponse | null
   ghostwriteLoading?: boolean
   onDraftGhostwrite?: (req: NoosphereGhostwriteRequest) => void
   onAddVoiceSample?: (payload: {
+    realm_id?: string
     target_entity_id?: string
     target_name?: string
     audience_role?: 'familiar' | 'leadership' | 'vendor' | 'team' | 'peer'
@@ -51,10 +77,10 @@ interface CouncilSpaceProps {
   }) => void
   addingVoiceSample?: boolean
   onDeleteVoiceSample?: (id: string) => void
-  // Action hooks from 《本尊拍板矩阵》
+  // Action hooks for synthesized decision card
   decisionLoading: boolean
   onCommitDecision: (run: NoosphereCouncilRun, reviewDays: number) => void
-  onCopyScript: (script: string) => void
+  onCopyScript: (script: string, label?: string) => void
   onDispatchToSteward: (run: NoosphereCouncilRun) => void
 }
 
@@ -64,9 +90,12 @@ const SEAT_SKEUO_ICON: Record<string, SkeuoIconName> = {
   devil_advocate: 'target',
 }
 
+const DEFAULT_WORK_SEAT_TITLES = new Set(['边界审查', '务实推进', '风险挑战'])
+
 export function CouncilSpace({
   overview,
   activeRealmId,
+  avatarPluginEnabled = false,
   prompt,
   onPromptChange,
   currentRun,
@@ -74,9 +103,13 @@ export function CouncilSpace({
   onSelectRun,
   councilLoading,
   onDeliberate,
-  mirrorResult,
-  mirrorLoading,
-  onRunMirror,
+  decisionsData,
+  calibratingDecision = false,
+  focusedDecisionId = null,
+  requestedSubMode = null,
+  onConsumedRequestedSubMode,
+  onCalibrateDecision,
+  onCreateDecision,
   styleDNA,
   ghostwriteResult,
   ghostwriteLoading = false,
@@ -89,33 +122,94 @@ export function CouncilSpace({
   onCopyScript,
   onDispatchToSteward,
 }: CouncilSpaceProps) {
-  const [subMode, setSubMode] = useState<'council' | 'mirror' | 'ghostwrite'>('council')
+  const activeRealm = useMemo(
+    () => (activeRealmId ? overview.realms.find((r) => r.id === activeRealmId) || null : null),
+    [activeRealmId, overview.realms],
+  )
+  const realmKind = useMemo(
+    () => resolveRealmKind(activeRealm, activeRealmId),
+    [activeRealm, activeRealmId],
+  )
+  const blueprint = useMemo(
+    () => getRealmBlueprint(realmKind, activeRealm?.name),
+    [activeRealm?.name, realmKind],
+  )
+  const defaultWriteRealmId = useMemo(
+    () => getFirstWritableRealmId(overview.realms, activeRealmId),
+    [activeRealmId, overview.realms],
+  )
+
+  const [subMode, setSubMode] = useState<CouncilSubMode>(requestedSubMode || 'council')
   const [reviewDays, setReviewDays] = useState<number>(14)
+
+  // Ghostwrite form state (strictly isolated from Voice Sample form!)
   const [gwEntityId, setGwEntityId] = useState('')
   const [gwTargetName, setGwTargetName] = useState('')
   const [gwRole, setGwRole] = useState<'auto' | 'familiar' | 'leadership' | 'vendor' | 'team' | 'peer'>('auto')
   const [gwChannel, setGwChannel] = useState<'wechat' | 'dingtalk' | 'email' | 'meeting'>('wechat')
   const [gwIntent, setGwIntent] = useState('')
+  const [gwRealmId, setGwRealmId] = useState(defaultWriteRealmId)
+
+  // Voice Sample form state (strictly separate variables!)
   const [showSampleForm, setShowSampleForm] = useState(false)
+  const [sampleEntityId, setSampleEntityId] = useState('')
+  const [sampleTargetName, setSampleTargetName] = useState('')
   const [sampleText, setSampleText] = useState('')
   const [sampleRole, setSampleRole] = useState<'familiar' | 'team' | 'leadership' | 'vendor' | 'peer'>('familiar')
+  const [sampleChannel, setSampleChannel] = useState<'wechat' | 'dingtalk' | 'email' | 'meeting'>('wechat')
+  const [showAllSamples, setShowAllSamples] = useState(false)
+  const [confirmDeleteSampleId, setConfirmDeleteSampleId] = useState<string | null>(null)
 
-  const activeRealm = overview.realms.find((r) => r.id === activeRealmId)
+  // Inline Decision Creation form inside Decisions sub-mode
+  const [showNewDecisionForm, setShowNewDecisionForm] = useState(false)
+  const [newDecTitle, setNewDecTitle] = useState('')
+  const [newDecVerdict, setNewDecVerdict] = useState('')
+  const [newDecReviewDays, setNewDecReviewDays] = useState(14)
+  const [newDecRealmId, setNewDecRealmId] = useState(defaultWriteRealmId)
+  const [newDecPrincipleIds, setNewDecPrincipleIds] = useState<string[]>([])
+  const [newDecEntityIds, setNewDecEntityIds] = useState<string[]>([])
+
+  useEffect(() => {
+    if (requestedSubMode) {
+      setSubMode(requestedSubMode)
+      onConsumedRequestedSubMode?.()
+    }
+  }, [onConsumedRequestedSubMode, requestedSubMode])
+
+  useEffect(() => {
+    setGwEntityId('')
+    setGwTargetName('')
+    setGwRole('auto')
+    setGwChannel(blueprint.ghostwriteChannels[0]?.value || 'wechat')
+    setGwIntent('')
+    setGwRealmId(defaultWriteRealmId)
+    setSampleEntityId('')
+    setSampleTargetName('')
+    setSampleText('')
+    setSampleRole(blueprint.ghostwriteSampleRoles[0]?.value || 'familiar')
+    setSampleChannel(blueprint.ghostwriteChannels[0]?.value || 'wechat')
+    setConfirmDeleteSampleId(null)
+    setNewDecRealmId(defaultWriteRealmId)
+    setNewDecPrincipleIds([])
+    setNewDecEntityIds([])
+  }, [activeRealmId, blueprint.ghostwriteChannels, blueprint.ghostwriteSampleRoles, defaultWriteRealmId])
+
   const displayRun = currentRun || historyRuns[0] || null
-
-  const quickDilemmas = [
-    '可信数据空间试点是否接受厂商先上线演示、后补安全审计的折中方案？',
-    '面对跨部门临时插队需求，如何在守住核心里程碑的同时稳妥回应？',
-    '这个季度的系统改造是先做最小可用闭环，还是先推全量架构升级？',
-  ]
+  const dueCount = decisionsData?.due?.length || 0
+  const allSamples = styleDNA?.voice_samples || []
+  const visibleSamples = showAllSamples ? allSamples : allSamples.slice(0, 4)
+  const activeRealms = useMemo(() => overview.realms.filter((r) => !r.archived), [overview.realms])
 
   const alignment = displayRun?.matrix?.alignment_score ?? 90
   const tickCount = 36
   const filledTicks = Math.round((alignment / 100) * tickCount)
 
+  const toggleIdInList = (list: string[], id: string) =>
+    list.includes(id) ? list.filter((x) => x !== id) : [...list, id]
+
   return (
     <div className="noo-space-scroll">
-      <div className="noo-space-inner noo-council-wrap">
+      <div className="noo-space-inner noo-council-wrap" data-realm-kind={realmKind}>
         {/* Header Row */}
         <div className="noo-council-head">
           <div>
@@ -124,10 +218,10 @@ export function CouncilSpace({
               决策推演
             </h2>
             <p className="noo-section-sub">
-              结合个人底线、识海脉络与历史先例，从多立场推演并沉淀可执行结论。
+              结合个人原则、识海脉络与历史复盘，从多视角审视并沉淀可执行结论。
             </p>
           </div>
-          <div className="noo-council-mode-switch" role="tablist" aria-label="推演与拟稿模式切换">
+          <div className="noo-council-mode-switch" role="tablist" aria-label="推演、拟稿与回访模式切换">
             <button
               type="button"
               role="tab"
@@ -141,16 +235,6 @@ export function CouncilSpace({
             <button
               type="button"
               role="tab"
-              aria-selected={subMode === 'mirror'}
-              className={`noo-mode-pill${subMode === 'mirror' ? ' is-active' : ''}`}
-              onClick={() => setSubMode('mirror')}
-            >
-              <SkeuoIcon name="sparkle" size={16} />
-              快速推演
-            </button>
-            <button
-              type="button"
-              role="tab"
               aria-selected={subMode === 'ghostwrite'}
               className={`noo-mode-pill${subMode === 'ghostwrite' ? ' is-active' : ''}`}
               onClick={() => setSubMode('ghostwrite')}
@@ -158,105 +242,92 @@ export function CouncilSpace({
               <SkeuoIcon name="edit" size={16} />
               按对象拟稿
             </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={subMode === 'decisions'}
+              className={`noo-mode-pill${subMode === 'decisions' ? ' is-active' : ''}`}
+              onClick={() => setSubMode('decisions')}
+            >
+              <IconScale size={15} />
+              <span>决策回访</span>
+              {dueCount > 0 && <span className="noo-tab-badge is-amber">{dueCount}</span>}
+            </button>
           </div>
         </div>
 
-        {/* Question Bar Card (Council & Mirror modes) */}
-        {subMode !== 'ghostwrite' && (
-        <section className="noo-card noo-council-prompt-card" aria-label="议题输入">
-          <div className="noo-council-prompt-top">
-            <div className="noo-council-prompt-label">议题</div>
-            <div className="noo-council-meta-pills">
-              <span className="noo-badge is-cobalt">
-                {activeRealm ? `${activeRealm.name}域` : '全域视角'}
-              </span>
-              {activeRealm?.isolation === 'strict' && (
-                <span className="noo-badge">
-                  <IconShieldLock size={11} />
-                  严格隔离 · 脱敏护栏
+        {/* Question Bar Card (Council mode) */}
+        {subMode === 'council' && (
+          <section className="noo-card noo-council-prompt-card" aria-label="议题输入">
+            <div className="noo-council-prompt-top">
+              <div className="noo-council-prompt-label">议题</div>
+              <div className="noo-council-meta-pills">
+                <span className="noo-badge is-cobalt">
+                  {activeRealm ? `${activeRealm.name}域` : '全域视角'}
                 </span>
-              )}
-              {displayRun && subMode === 'council' && (
-                <span className="noo-badge">
-                  耗时 {(displayRun.duration_ms / 1000).toFixed(1)}s ·{' '}
-                  {displayRun.mode === 'llm' ? '模型推演' : '本地推演'}
-                </span>
-              )}
+                {activeRealm?.isolation === 'strict' && (
+                  <span className="noo-badge">
+                    <IconShieldLock size={11} />
+                    严格隔离 · 脱敏护栏
+                  </span>
+                )}
+                {displayRun && (
+                  <span className="noo-badge">
+                    耗时 {(displayRun.duration_ms / 1000).toFixed(1)}s ·{' '}
+                    {displayRun.mode === 'llm' ? '模型推演' : '本地推演'}
+                  </span>
+                )}
+              </div>
             </div>
-          </div>
-          <textarea
-            className="noo-textarea noo-council-textarea"
-            rows={2}
-            placeholder="输入待决策事项、方案取舍或对外口径…（Ctrl+Enter 立即推演）"
-            value={prompt}
-            onChange={(e) => onPromptChange(e.target.value)}
-            onKeyDown={(e) => {
-              if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && prompt.trim()) {
-                e.preventDefault()
-                if (subMode === 'council') onDeliberate()
-                else onRunMirror(prompt.trim(), false)
-              }
-            }}
-          />
-          <div className="noo-council-prompt-foot">
-            <div className="noo-quick-prompts">
-              {quickDilemmas.slice(0, 2).map((q) => (
+            <textarea
+              className="noo-textarea noo-council-textarea"
+              rows={2}
+              aria-label="推演议题"
+              placeholder={blueprint.councilPlaceholder}
+              value={prompt}
+              onChange={(e) => onPromptChange(e.target.value)}
+              onKeyDown={(e) => {
+                if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && prompt.trim()) {
+                  e.preventDefault()
+                  onDeliberate()
+                }
+              }}
+            />
+            <div className="noo-council-prompt-foot">
+              <div className="noo-quick-prompts">
+                {blueprint.councilQuickPrompts.slice(0, 2).map((q) => (
+                  <button
+                    key={q}
+                    type="button"
+                    className="noo-chip-btn"
+                    onClick={() => onPromptChange(q)}
+                  >
+                    {q.length > 26 ? `${q.slice(0, 26)}…` : q}
+                  </button>
+                ))}
+              </div>
+              <div className="noo-council-actions">
                 <button
-                  key={q}
                   type="button"
-                  className="noo-chip-btn"
-                  onClick={() => onPromptChange(q)}
+                  className="noo-btn noo-btn-ghost"
+                  disabled={councilLoading || !prompt.trim()}
+                  onClick={() => onDeliberate({ mode: 'local' })}
+                  title="不经外部模型，仅用本地识海图谱推演"
                 >
-                  {q.slice(0, 24)}…
+                  仅本地推演
                 </button>
-              ))}
+                <button
+                  type="button"
+                  className="noo-btn noo-btn-primary"
+                  disabled={councilLoading || !prompt.trim()}
+                  onClick={() => onDeliberate()}
+                >
+                  <IconGavel size={15} />
+                  {councilLoading ? '推演中…' : '开始推演'}
+                </button>
+              </div>
             </div>
-            <div className="noo-council-actions">
-              {subMode === 'council' ? (
-                <>
-                  <button
-                    type="button"
-                    className="noo-btn noo-btn-ghost"
-                    disabled={councilLoading || !prompt.trim()}
-                    onClick={() => onDeliberate({ mode: 'local' })}
-                    title="不经外部模型，仅用本地识海图谱推演"
-                  >
-                    仅本地推演
-                  </button>
-                  <button
-                    type="button"
-                    className="noo-btn noo-btn-primary"
-                    disabled={councilLoading || !prompt.trim()}
-                    onClick={() => onDeliberate()}
-                  >
-                    <IconGavel size={15} />
-                    {councilLoading ? '推演中…' : '开始推演'}
-                  </button>
-                </>
-              ) : (
-                <>
-                  <button
-                    type="button"
-                    className="noo-btn noo-btn-ghost"
-                    disabled={mirrorLoading || !prompt.trim()}
-                    onClick={() => onRunMirror(prompt.trim(), true)}
-                  >
-                    推演并记录
-                  </button>
-                  <button
-                    type="button"
-                    className="noo-btn noo-btn-primary"
-                    disabled={mirrorLoading || !prompt.trim()}
-                    onClick={() => onRunMirror(prompt.trim(), false)}
-                  >
-                    <IconSparkles size={15} />
-                    {mirrorLoading ? '推演中…' : '按原则推演'}
-                  </button>
-                </>
-              )}
-            </div>
-          </div>
-        </section>
+          </section>
         )}
 
         {/* Counterparty-Aware Drafting */}
@@ -267,10 +338,10 @@ export function CouncilSpace({
                 <IconFeather size={16} style={{ color: 'var(--noo-orange)' }} />
                 <h3 className="noo-card-title">按对象拟稿</h3>
               </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                 {styleDNA && (
                   <span className="noo-muted-xs">
-                    已采样 {styleDNA.sampled_utterances} 条发言 · {styleDNA.voice_samples?.length || 0} 条原话范本 · 均句 {styleDNA.avg_sentence_chars} 字
+                    已采样 {styleDNA.sampled_utterances} 条发言 · {allSamples.length} 条原话范本 · 均句 {styleDNA.avg_sentence_chars} 字
                   </span>
                 )}
                 {onAddVoiceSample && (
@@ -287,13 +358,14 @@ export function CouncilSpace({
             </div>
 
             {showSampleForm && onAddVoiceSample && (
-              <div className="noo-voice-sample-form">
+              <div className="noo-voice-sample-form" data-testid="voice-sample-form">
                 <div className="noo-v4-order-grid">
                   <input
                     className="noo-input"
-                    placeholder="发给谁（可选，如：万亚磊）"
-                    value={gwTargetName}
-                    onChange={(e) => setGwTargetName(e.target.value)}
+                    aria-label="范本对象称呼"
+                    placeholder={blueprint.ghostwriteSampleTargetPlaceholder}
+                    value={sampleTargetName}
+                    onChange={(e) => setSampleTargetName(e.target.value)}
                   />
                   <select
                     className="noo-select"
@@ -301,17 +373,52 @@ export function CouncilSpace({
                     value={sampleRole}
                     onChange={(e) => setSampleRole(e.target.value as typeof sampleRole)}
                   >
-                    <option value="familiar">熟人 / 口语直给</option>
-                    <option value="team">团队内部 / 执行伙伴</option>
-                    <option value="peer">跨组平级协同</option>
-                    <option value="leadership">对上级 / 决策层</option>
-                    <option value="vendor">对厂商 / 外部合作方</option>
+                    {blueprint.ghostwriteSampleRoles.map((r) => (
+                      <option key={r.value} value={r.value}>
+                        {r.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="noo-v4-order-grid">
+                  <select
+                    className="noo-select"
+                    aria-label="范本关联对象"
+                    value={sampleEntityId}
+                    onChange={(e) => {
+                      const id = e.target.value
+                      setSampleEntityId(id)
+                      const hit = overview.entities.find((ent) => ent.id === id)
+                      if (hit) setSampleTargetName(hit.name)
+                    }}
+                  >
+                    <option value="">不绑定特定节点（按档位复用）</option>
+                    {overview.entities
+                      .filter((e) => !e.is_self && (e.kind === 'person' || e.kind === 'org'))
+                      .map((e) => (
+                        <option key={e.id} value={e.id}>
+                          {e.name}
+                        </option>
+                      ))}
+                  </select>
+                  <select
+                    className="noo-select"
+                    aria-label="范本渠道"
+                    value={sampleChannel}
+                    onChange={(e) => setSampleChannel(e.target.value as typeof sampleChannel)}
+                  >
+                    {blueprint.ghostwriteChannels.map((ch) => (
+                      <option key={ch.value} value={ch.value}>
+                        {ch.label}
+                      </option>
+                    ))}
                   </select>
                 </div>
                 <textarea
                   className="noo-textarea"
                   rows={2}
-                  placeholder="贴一条你真实发过的微信/钉钉原话，识海会自动学习你的口吻并校准该对象的亲疏档位…"
+                  aria-label="原话范本内容"
+                  placeholder={blueprint.ghostwriteSamplePlaceholder}
                   value={sampleText}
                   onChange={(e) => setSampleText(e.target.value)}
                 />
@@ -322,13 +429,16 @@ export function CouncilSpace({
                     disabled={addingVoiceSample || !sampleText.trim()}
                     onClick={() => {
                       onAddVoiceSample({
-                        target_entity_id: gwEntityId || undefined,
-                        target_name: gwTargetName.trim() || undefined,
+                        realm_id: activeRealmId || gwRealmId,
+                        target_entity_id: sampleEntityId || undefined,
+                        target_name: sampleTargetName.trim() || undefined,
                         audience_role: sampleRole,
-                        channel: gwChannel,
+                        channel: sampleChannel,
                         sample_text: sampleText.trim(),
                       })
                       setSampleText('')
+                      setSampleEntityId('')
+                      setSampleTargetName('')
                       setShowSampleForm(false)
                     }}
                   >
@@ -338,24 +448,63 @@ export function CouncilSpace({
               </div>
             )}
 
-            {styleDNA && styleDNA.voice_samples && styleDNA.voice_samples.length > 0 && (
+            {allSamples.length > 0 && (
               <div className="noo-voice-samples-strip">
-                {styleDNA.voice_samples.slice(0, 3).map((s) => (
-                  <div key={s.id} className="noo-voice-sample-chip">
-                    <span className="noo-mini-tag">{s.target_name || s.audience_role}</span>
-                    <span className="noo-voice-sample-text">{s.sample_text}</span>
-                    {onDeleteVoiceSample && (
-                      <button
-                        type="button"
-                        className="noo-icon-btn"
-                        aria-label="删除原话范本"
-                        onClick={() => onDeleteVoiceSample(s.id)}
-                      >
-                        <IconTrash size={11} />
-                      </button>
-                    )}
-                  </div>
-                ))}
+                {visibleSamples.map((s) => {
+                  const confirming = confirmDeleteSampleId === s.id
+                  return (
+                    <div key={s.id} className="noo-voice-sample-chip">
+                      <span className="noo-mini-tag">
+                        {s.target_name || audienceRoleLabel(s.audience_role, realmKind)}
+                      </span>
+                      <span className="noo-voice-sample-text">{s.sample_text}</span>
+                      {onDeleteVoiceSample && (
+                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+                          {confirming ? (
+                            <>
+                              <button
+                                type="button"
+                                className="noo-btn noo-btn-danger noo-btn-xs"
+                                onClick={() => {
+                                  setConfirmDeleteSampleId(null)
+                                  onDeleteVoiceSample(s.id)
+                                }}
+                              >
+                                确认删除
+                              </button>
+                              <button
+                                type="button"
+                                className="noo-btn noo-btn-ghost noo-btn-xs"
+                                onClick={() => setConfirmDeleteSampleId(null)}
+                              >
+                                取消
+                              </button>
+                            </>
+                          ) : (
+                            <button
+                              type="button"
+                              className="noo-icon-btn"
+                              aria-label="删除原话范本"
+                              onClick={() => setConfirmDeleteSampleId(s.id)}
+                            >
+                              <IconTrash size={12} />
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )
+                })}
+                {allSamples.length > 4 && (
+                  <button
+                    type="button"
+                    className="noo-link-btn"
+                    style={{ alignSelf: 'flex-start' }}
+                    onClick={() => setShowAllSamples((v) => !v)}
+                  >
+                    {showAllSamples ? '收起部分范本' : `查看全部 ${allSamples.length} 条原话范本`}
+                  </button>
+                )}
               </div>
             )}
 
@@ -366,16 +515,18 @@ export function CouncilSpace({
                   {styleDNA.signature_phrases.slice(0, 5).map((ph) => (
                     <span key={ph} className="noo-mini-tag">常用表达：{ph}</span>
                   ))}
-                  <span className="noo-mini-tag is-warn">
-                    过滤套话：{styleDNA.forbidden_cliches.slice(0, 4).join(' / ')}
-                  </span>
+                  {styleDNA.forbidden_cliches.length > 0 && (
+                    <span className="noo-mini-tag is-warn">
+                      过滤套话：{styleDNA.forbidden_cliches.slice(0, 4).join(' / ')}
+                    </span>
+                  )}
                 </div>
               </div>
             )}
 
             <div className="noo-v4-gw-grid">
               <div className="noo-field">
-                <label>发给谁（自动关联识海人物/厂商与未闭环承诺）</label>
+                <label>发给谁（自动关联识海人物与历史语境）</label>
                 <select
                   className="noo-select"
                   value={gwEntityId}
@@ -391,7 +542,7 @@ export function CouncilSpace({
                     .filter((e) => !e.is_self && (e.kind === 'person' || e.kind === 'org'))
                     .map((e) => (
                       <option key={e.id} value={e.id}>
-                        {e.name}（{e.kind === 'org' ? '厂商/组织' : '人物'}）
+                        {e.name}（{e.kind === 'org' ? '组织/机构' : '人物'}）
                       </option>
                     ))}
                 </select>
@@ -400,47 +551,65 @@ export function CouncilSpace({
                 <label>对象称呼（可微调）</label>
                 <input
                   className="noo-input"
-                  placeholder="例如：刘总 / 滴普项目经理"
+                  placeholder={blueprint.ghostwriteTargetPlaceholder}
                   value={gwTargetName}
                   onChange={(e) => setGwTargetName(e.target.value)}
                 />
               </div>
               <div className="noo-field">
-                <label>对方角色（默认按识海自动识别）</label>
+                <label>对象关系（默认自动识别）</label>
                 <select
                   className="noo-select"
                   value={gwRole}
                   onChange={(e) => setGwRole(e.target.value as typeof gwRole)}
                 >
-                  <option value="auto">自动识别</option>
-                  <option value="familiar">熟人 / 口语直给</option>
-                  <option value="leadership">对上级 / 决策层</option>
-                  <option value="vendor">对厂商 / 外部合作方</option>
-                  <option value="team">对团队 / 执行伙伴</option>
-                  <option value="peer">对跨部门平级协同</option>
+                  {blueprint.ghostwriteRoles.map((r) => (
+                    <option key={r.value} value={r.value}>
+                      {r.label}
+                    </option>
+                  ))}
                 </select>
               </div>
               <div className="noo-field">
-                <label>发送渠道</label>
+                <label>沟通渠道</label>
                 <select
                   className="noo-select"
                   value={gwChannel}
                   onChange={(e) => setGwChannel(e.target.value as typeof gwChannel)}
                 >
-                  <option value="wechat">微信消息</option>
-                  <option value="dingtalk">钉钉消息</option>
-                  <option value="email">正式邮件</option>
-                  <option value="meeting">会议口头发言</option>
+                  {blueprint.ghostwriteChannels.map((ch) => (
+                    <option key={ch.value} value={ch.value}>
+                      {ch.label}
+                    </option>
+                  ))}
                 </select>
               </div>
             </div>
+
+            {!activeRealmId && activeRealms.length > 0 && (
+              <div className="noo-field" style={{ maxWidth: 260 }}>
+                <label>归属领域</label>
+                <select
+                  className="noo-select"
+                  aria-label="拟稿归属领域"
+                  value={gwRealmId}
+                  onChange={(e) => setGwRealmId(e.target.value)}
+                >
+                  {activeRealms.map((rm) => (
+                    <option key={rm.id} value={rm.id}>
+                      {rm.name}域
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
 
             <div className="noo-field">
               <label>核心意图（一句大白话就行）</label>
               <textarea
                 className="noo-textarea"
                 rows={2}
-                placeholder="例如：催滴普科技这周五前把数据管理二开测试报告交上来，否则验收节点顺延"
+                placeholder={blueprint.ghostwriteIntentPlaceholder}
                 value={gwIntent}
                 onChange={(e) => setGwIntent(e.target.value)}
               />
@@ -453,7 +622,7 @@ export function CouncilSpace({
                 disabled={ghostwriteLoading || !gwIntent.trim() || !onDraftGhostwrite}
                 onClick={() =>
                   onDraftGhostwrite?.({
-                    realm_id: activeRealmId || 'realm_work',
+                    realm_id: activeRealmId || gwRealmId,
                     target_entity_id: gwEntityId || undefined,
                     target_name: gwTargetName.trim() || undefined,
                     audience_role: gwRole,
@@ -464,7 +633,7 @@ export function CouncilSpace({
                 }
               >
                 <IconBrandTelegram size={14} />
-                生成并推送微信/钉钉
+                生成并消息推送
               </button>
               <button
                 type="button"
@@ -472,7 +641,7 @@ export function CouncilSpace({
                 disabled={ghostwriteLoading || !gwIntent.trim() || !onDraftGhostwrite}
                 onClick={() =>
                   onDraftGhostwrite?.({
-                    realm_id: activeRealmId || 'realm_work',
+                    realm_id: activeRealmId || gwRealmId,
                     target_entity_id: gwEntityId || undefined,
                     target_name: gwTargetName.trim() || undefined,
                     audience_role: gwRole,
@@ -489,12 +658,14 @@ export function CouncilSpace({
             {ghostwriteResult && (
               <div className="noo-v4-gw-output">
                 <div className="noo-v4-gw-signals">
-                  <span className="noo-badge is-cobalt">{ghostwriteResult.role_label}</span>
+                  <span className="noo-badge is-cobalt">
+                    {ghostwriteResult.role_label || audienceRoleLabel(ghostwriteResult.inferred_role, realmKind)}
+                  </span>
                   {ghostwriteResult.context_signals.map((sig, i) => (
                     <span key={i} className="noo-mini-tag">{sig}</span>
                   ))}
                   {ghostwriteResult.im_pushed && (
-                    <span className="noo-badge is-teal">已推送 IM</span>
+                    <span className="noo-badge is-teal">已消息推送</span>
                   )}
                 </div>
 
@@ -502,7 +673,9 @@ export function CouncilSpace({
                   <div className="noo-voice-samples-strip" style={{ marginTop: 8 }}>
                     {ghostwriteResult.matched_samples.map((s) => (
                       <div key={s.id} className="noo-voice-sample-chip">
-                        <span className="noo-mini-tag">参考原话 · {s.target_name || s.audience_role}</span>
+                        <span className="noo-mini-tag">
+                          参考原话 · {s.target_name || audienceRoleLabel(s.audience_role, realmKind)}
+                        </span>
                         <span className="noo-voice-sample-text">{s.sample_text}</span>
                       </div>
                     ))}
@@ -517,7 +690,7 @@ export function CouncilSpace({
                         <button
                           type="button"
                           className="noo-btn noo-btn-ghost noo-btn-xs"
-                          onClick={() => onCopyScript(v.content)}
+                          onClick={() => onCopyScript(v.content, v.label)}
                         >
                           <IconCopy size={12} />
                           复制
@@ -530,6 +703,163 @@ export function CouncilSpace({
               </div>
             )}
           </section>
+        )}
+
+        {/* Decision Review & Journal Sub-Mode */}
+        {subMode === 'decisions' && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+            {showNewDecisionForm && onCreateDecision && (
+              <section className="noo-card noo-v4-card" aria-label="新增决策记录">
+                <div className="noo-card-head-row">
+                  <h3 className="noo-card-title">记录新决策并设回访</h3>
+                  <button
+                    type="button"
+                    className="noo-btn noo-btn-ghost noo-btn-xs"
+                    onClick={() => setShowNewDecisionForm(false)}
+                  >
+                    收起
+                  </button>
+                </div>
+                {!activeRealmId && activeRealms.length > 0 && (
+                  <div className="noo-field" style={{ maxWidth: 260 }}>
+                    <label>归属领域</label>
+                    <select
+                      className="noo-select"
+                      aria-label="决策归属领域"
+                      value={newDecRealmId}
+                      onChange={(e) => setNewDecRealmId(e.target.value)}
+                    >
+                      {activeRealms.map((rm) => (
+                        <option key={rm.id} value={rm.id}>
+                          {rm.name}域
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+                <div className="noo-field">
+                  <label>决策标题</label>
+                  <input
+                    className="noo-input"
+                    placeholder={blueprint.decisionTitlePlaceholder}
+                    value={newDecTitle}
+                    onChange={(e) => setNewDecTitle(e.target.value)}
+                  />
+                </div>
+                <div className="noo-field">
+                  <label>结论与依据</label>
+                  <textarea
+                    className="noo-textarea"
+                    rows={2}
+                    placeholder="写清核心判断与前提条件，方便到期回访复盘…"
+                    value={newDecVerdict}
+                    onChange={(e) => setNewDecVerdict(e.target.value)}
+                  />
+                </div>
+                <div className="noo-field">
+                  <label>回访周期</label>
+                  <div className="noo-review-days-picker" role="group" aria-label="回访周期">
+                    {[7, 14, 30].map((d) => (
+                      <button
+                        key={d}
+                        type="button"
+                        className={`noo-day-pill${newDecReviewDays === d ? ' is-active' : ''}`}
+                        onClick={() => setNewDecReviewDays(d)}
+                      >
+                        {d}天
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                {overview.principles.length > 0 && (
+                  <div className="noo-field">
+                    <label>关联原则（可选，回访时将自动校准其权重）</label>
+                    <div className="noo-quick-prompts">
+                      {overview.principles.slice(0, 8).map((p) => {
+                        const selected = newDecPrincipleIds.includes(p.id)
+                        return (
+                          <button
+                            key={p.id}
+                            type="button"
+                            className={`noo-chip-btn${selected ? ' is-selected' : ''}`}
+                            aria-pressed={selected}
+                            onClick={() => setNewDecPrincipleIds((cur) => toggleIdInList(cur, p.id))}
+                          >
+                            {selected ? '✓ ' : ''}{p.title}
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </div>
+                )}
+                {overview.entities.filter((e) => !e.is_self).length > 0 && (
+                  <div className="noo-field">
+                    <label>关联节点（可选）</label>
+                    <div className="noo-quick-prompts">
+                      {overview.entities
+                        .filter((e) => !e.is_self)
+                        .slice(0, 10)
+                        .map((e) => {
+                          const selected = newDecEntityIds.includes(e.id)
+                          return (
+                            <button
+                              key={e.id}
+                              type="button"
+                              className={`noo-chip-btn${selected ? ' is-selected' : ''}`}
+                              aria-pressed={selected}
+                              onClick={() => setNewDecEntityIds((cur) => toggleIdInList(cur, e.id))}
+                            >
+                              {selected ? '✓ ' : ''}{e.name}
+                            </button>
+                          )
+                        })}
+                    </div>
+                  </div>
+                )}
+                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                  <button
+                    type="button"
+                    className="noo-btn noo-btn-ghost noo-btn-sm"
+                    onClick={() => setShowNewDecisionForm(false)}
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    className="noo-btn noo-btn-primary noo-btn-sm"
+                    disabled={decisionLoading || !newDecTitle.trim() || !newDecVerdict.trim()}
+                    onClick={() => {
+                      onCreateDecision({
+                        realm_id: activeRealmId || newDecRealmId,
+                        title: newDecTitle.trim(),
+                        verdict: newDecVerdict.trim(),
+                        linked_principle_ids: newDecPrincipleIds,
+                        linked_entity_ids: newDecEntityIds,
+                        review_days: newDecReviewDays,
+                      })
+                      setNewDecTitle('')
+                      setNewDecVerdict('')
+                      setNewDecPrincipleIds([])
+                      setNewDecEntityIds([])
+                      setShowNewDecisionForm(false)
+                    }}
+                  >
+                    {decisionLoading ? '保存中…' : '保存并设回访'}
+                  </button>
+                </div>
+              </section>
+            )}
+
+            <DecisionJournalDrawer
+              variant="panel"
+              data={decisionsData}
+              calibrating={calibratingDecision}
+              realmKind={realmKind}
+              focusedDecisionId={focusedDecisionId}
+              onCalibrate={(id, outcome, lesson) => onCalibrateDecision?.(id, outcome, lesson)}
+              onOpenNewDecision={() => setShowNewDecisionForm((v) => !v)}
+            />
+          </div>
         )}
 
         {/* Council Mode Output */}
@@ -554,6 +884,12 @@ export function CouncilSpace({
             <div className="noo-council-seats-grid" role="region" aria-label="多视角分析">
               {displayRun.seats.map((seat) => {
                 const iconName = SEAT_SKEUO_ICON[seat.role] || 'approval-strict'
+                const seatTitle =
+                  realmKind === 'work'
+                    ? seat.title
+                    : !seat.title || DEFAULT_WORK_SEAT_TITLES.has(seat.title)
+                      ? blueprint.councilSeatTitles[seat.role] || seat.title
+                      : seat.title
                 return (
                   <article
                     key={seat.role}
@@ -562,7 +898,7 @@ export function CouncilSpace({
                     <div className="noo-seat-head">
                       <div className="noo-seat-title-wrap">
                         <SkeuoIcon name={iconName} size={24} style={{ flexShrink: 0 }} />
-                        <h3 className="noo-seat-title">{seat.title}</h3>
+                        <h3 className="noo-seat-title">{seatTitle}</h3>
                       </div>
                       <span className={`noo-stance-pill is-${seat.accent}`}>{seat.stance}</span>
                     </div>
@@ -654,10 +990,10 @@ export function CouncilSpace({
                   </ul>
                 </div>
 
-                {/* Right: Ready-to-Send Script + Formal Decision Commit */}
+                {/* Right: Ready-to-Use Conclusion + Formal Decision Commit */}
                 <div className="noo-matrix-right">
                   <div className="noo-script-box">
-                    <div className="noo-script-label">建议口径</div>
+                    <div className="noo-script-label">{blueprint.councilConclusionLabel}</div>
                     <p className="noo-script-text">{displayRun.matrix.ready_script}</p>
                   </div>
 
@@ -688,19 +1024,21 @@ export function CouncilSpace({
                     <button
                       type="button"
                       className="noo-btn noo-btn-ghost"
-                      onClick={() => onCopyScript(displayRun.matrix.ready_script)}
+                      onClick={() => onCopyScript(displayRun.matrix.ready_script, blueprint.councilConclusionLabel)}
                     >
                       <IconCopy size={14} />
-                      复制口径
+                      {blueprint.councilCopyLabel}
                     </button>
-                    <button
-                      type="button"
-                      className="noo-btn noo-btn-cobalt-outline"
-                      onClick={() => onDispatchToSteward(displayRun)}
-                    >
-                      <IconSend size={14} />
-                      交由化身跟进
-                    </button>
+                    {avatarPluginEnabled && (
+                      <button
+                        type="button"
+                        className="noo-btn noo-btn-cobalt-outline"
+                        onClick={() => onDispatchToSteward(displayRun)}
+                      >
+                        <IconSend size={14} />
+                        交由识海跟进
+                      </button>
+                    )}
                   </div>
                 </div>
               </div>
@@ -712,28 +1050,8 @@ export function CouncilSpace({
         {subMode === 'council' && !displayRun && (
           <div className="noo-card noo-empty-council">
             <IconGavel size={28} stroke={1.6} />
-            <div>输入待定议题，从底线、务实推进与反方质疑三个视角展开分析。</div>
+            <div>{blueprint.councilEmptyHint}</div>
           </div>
-        )}
-
-        {/* Quick Mirror Mode Output */}
-        {subMode === 'mirror' && mirrorResult && (
-          <section className="noo-card noo-mirror-output-card">
-            {mirrorResult.security_blocked_external && mirrorResult.security_warning && (
-              <div className="noo-guard-banner" style={{ marginBottom: 12 }}>
-                <IconShieldLock size={15} />
-                <span style={{ flex: 1 }}>{mirrorResult.security_warning}</span>
-                <button
-                  type="button"
-                  className="noo-btn noo-btn-ghost noo-btn-sm"
-                  onClick={() => onRunMirror(prompt.trim(), false, true)}
-                >
-                  仍用外部模型
-                </button>
-              </div>
-            )}
-            <MarkdownContent value={mirrorResult.answer} />
-          </section>
         )}
 
         {/* Recent Deliberation History */}
