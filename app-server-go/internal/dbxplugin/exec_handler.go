@@ -310,11 +310,27 @@ func (h *handler) handleExecuteQuery(w http.ResponseWriter, r *http.Request) {
 
 	// Server-side safety enforcement:
 	// Pure read-only queries execute directly (including on PROD); any transaction control,
-	// write/DML, DDL, locking SELECT, or unrecognized SQL MUST be confirmed.
+	// write/DML, DDL, locking SELECT, unrecognized SQL, or Decision-Model-flagged high-risk
+	// semantic query MUST be confirmed. Static classification is never downgraded (fail-closed).
+	if classification.ReadOnlyAllowed && !req.Confirmed {
+		classification = AuditSQLWithDecisionModel(
+			r.Context(),
+			h.store,
+			h.httpClient,
+			req.SQL,
+			classification,
+			effectiveIsProd,
+			effectiveDB,
+		)
+	}
 	requiresConfirmation := !classification.ReadOnlyAllowed
 	if requiresConfirmation && !req.Confirmed {
+		detail := "该 SQL 包含事务控制、写入或 DDL 语句，需要二次确认后才能执行"
+		if classification.SemanticRisk == "high_risk" {
+			detail = "决策模型安全复核发现该查询存在高风险语义（副作用函数、敏感凭据访问或生产无限制扫描），需要二次确认后才能执行"
+		}
 		writeJSON(w, http.StatusPreconditionRequired, map[string]any{
-			"detail":                "该 SQL 包含事务控制、写入或 DDL 语句，需要二次确认后才能执行",
+			"detail":                detail,
 			"confirmation_required": true,
 			"is_prod":               effectiveIsProd,
 			"connection_name":       conn.Name,

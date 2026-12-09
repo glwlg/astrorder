@@ -230,9 +230,9 @@ func (r *Resolver) Resolve(ctx context.Context, request ResolveRequest) (Resolve
 	}
 	var optionalRoots []string
 	if sshUser == "root" {
-		optionalRoots = append(optionalRoots, "/root/.gemini")
+		optionalRoots = append(optionalRoots, "/root/.gemini", "/root/.astrorder")
 	} else if sshUser != "" {
-		optionalRoots = append(optionalRoots, "/home/"+sshUser+"/.gemini")
+		optionalRoots = append(optionalRoots, "/home/"+sshUser+"/.gemini", "/home/"+sshUser+"/.astrorder")
 	}
 	if sessionWorkspace != "" {
 		optionalRoots = append(optionalRoots, sessionWorkspace)

@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"astrorder.dev/app-server/internal/browser"
+	"astrorder.dev/app-server/internal/decision"
 )
 
 func (h *handler) testJev(w http.ResponseWriter, r *http.Request) {
@@ -40,4 +41,11 @@ func (h *handler) testJev(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{"ok": true, "details": map[string]any{"ok": true, "component": answer["choice"], "confidence": answer["confidence"], "probabilities": answer["probabilities"], "usage": result["usage"]}})
+}
+
+func (h *handler) jevStats(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, 200, map[string]any{
+		"ok":    true,
+		"stats": decision.DefaultEngine.Stats(),
+	})
 }

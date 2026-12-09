@@ -1700,6 +1700,11 @@ func (s *Service) handleInboundMessage(ctx context.Context, msg InboundMessage) 
 		if handled := s.handleSlashCommand(ctx, msg, text); handled {
 			return
 		}
+	} else if len(msg.Attachments) == 0 {
+		// Fast Decision Model natural-language control router for short plain-text IM commands.
+		if handled := s.tryNaturalLanguageCommand(ctx, msg, text); handled {
+			return
+		}
 	}
 
 	// WeChat / IM protocols deliver image/file and its accompanying text as two

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   Autocomplete,
   Button,
+  Checkbox,
   Group,
   PasswordInput,
   SegmentedControl,
@@ -20,6 +21,7 @@ import {
   IconPlus,
   IconRefresh,
   IconServer,
+  IconShieldCheck,
   IconSparkles,
   IconTrash,
   IconX,
@@ -138,7 +140,22 @@ interface EditorState {
   maskedManagementKey: string
   models: string[]
   enabled: boolean
+  sensitiveSafe: boolean
+  sensitiveSafeTouched: boolean
   testModel: string
+}
+
+function isLikelyPrivateUrl(rawUrl: string): boolean {
+  try {
+    const host = new URL(rawUrl.trim()).hostname.toLowerCase()
+    if (!host) return false
+    if (host === 'localhost' || host === '127.0.0.1' || host === '::1') return true
+    if (host.endsWith('.local') || host.endsWith('.internal') || host.endsWith('.lan')) return true
+    if (/^10\./.test(host) || /^192\.168\./.test(host) || /^172\.(1[6-9]|2\d|3[01])\./.test(host)) return true
+    return false
+  } catch {
+    return false
+  }
 }
 
 function emptyEditor(): EditorState {
@@ -156,6 +173,8 @@ function emptyEditor(): EditorState {
     maskedManagementKey: '',
     models: [],
     enabled: true,
+    sensitiveSafe: false,
+    sensitiveSafeTouched: false,
     testModel: '',
   }
 }
@@ -178,6 +197,8 @@ function editorFromProvider(p: AiProvider): EditorState {
     maskedManagementKey: p.masked_management_key || '',
     models: Array.isArray(p.models) ? [...p.models] : [],
     enabled: p.enabled,
+    sensitiveSafe: Boolean(p.sensitive_safe),
+    sensitiveSafeTouched: true,
     testModel: p.models?.[0] || '',
   }
 }
@@ -226,6 +247,7 @@ export function AiProvidersSettingsSection() {
   const [selectedAgentId, setSelectedAgentId] = useState('')
   const [agentModels, setAgentModels] = useState<string[]>([])
   const [agentModel, setAgentModel] = useState('')
+  const [agentSensitiveSafe, setAgentSensitiveSafe] = useState(false)
   const [fetchingAgentModels, setFetchingAgentModels] = useState(false)
   const [savingAgentDefault, setSavingAgentDefault] = useState(false)
   const [testingAgentDefault, setTestingAgentDefault] = useState(false)
@@ -384,6 +406,12 @@ export function AiProvidersSettingsSection() {
     const savedAgentProv = config.providers.find(
       (p) => p.protocol === 'agent' && p.agent_id === effectiveSelectedAgent.id,
     )
+    if (savedAgentProv) {
+      setAgentSensitiveSafe(Boolean(savedAgentProv.sensitive_safe))
+    } else {
+      const k = (effectiveSelectedAgent.kind || '').toLowerCase()
+      setAgentSensitiveSafe(k === 'codex' || k === 'codex-ssh')
+    }
     if (savedAgentProv?.models?.length) {
       setAgentModels(savedAgentProv.models)
     }
@@ -403,6 +431,7 @@ export function AiProvidersSettingsSection() {
         agent_kind: effectiveSelectedAgent.kind,
         models: mergedModels,
         enabled: true,
+        sensitive_safe: agentSensitiveSafe,
         set_as_default: true,
         default_model: chosenModel || mergedModels[0] || '',
       })
@@ -582,6 +611,7 @@ export function AiProvidersSettingsSection() {
         management_url: provider.management_url || '',
         models: provider.models,
         enabled,
+        sensitive_safe: Boolean(provider.sensitive_safe),
       })
       applyConfig(res.config)
       broadcastAiProvidersSync()
@@ -589,6 +619,43 @@ export function AiProvidersSettingsSection() {
       notifications.show({
         color: 'red',
         message: error instanceof Error ? error.message : '更新供应商状态失败',
+      })
+    } finally {
+      setTogglingRowId(null)
+    }
+  }
+
+  const handleToggleRowSensitiveSafe = async (provider: AiProvider, sensitiveSafe: boolean) => {
+    setTogglingRowId(provider.id)
+    try {
+      const res = await api.saveAiProvider({
+        id: provider.id,
+        name: provider.name,
+        protocol: provider.protocol,
+        vendor: provider.vendor || '',
+        base_url: provider.base_url,
+        agent_id: provider.agent_id,
+        agent_kind: provider.agent_kind,
+        management_url: provider.management_url || '',
+        models: provider.models,
+        enabled: provider.enabled,
+        sensitive_safe: sensitiveSafe,
+      })
+      applyConfig(res.config)
+      broadcastAiProvidersSync()
+      if (editorMode === 'edit' && editor.id === provider.id) {
+        setEditor((prev) => ({ ...prev, sensitiveSafe, sensitiveSafeTouched: true }))
+      }
+      notifications.show({
+        color: 'teal',
+        message: sensitiveSafe
+          ? `已将「${provider.name}」标记为脱敏 / 敏感域可用`
+          : `已取消「${provider.name}」的敏感域可用标记`,
+      })
+    } catch (error: unknown) {
+      notifications.show({
+        color: 'red',
+        message: error instanceof Error ? error.message : '更新脱敏通道设置失败',
       })
     } finally {
       setTogglingRowId(null)
@@ -741,6 +808,7 @@ export function AiProvidersSettingsSection() {
           : {}),
         models: editor.models,
         enabled: editor.enabled,
+        sensitive_safe: editor.sensitiveSafe,
         set_as_default: config.providers.length === 0,
         default_model: editor.testModel || editor.models[0] || undefined,
       })
@@ -889,6 +957,15 @@ export function AiProvidersSettingsSection() {
                     }
                   />
                 </Group>
+                <div className="st-sensitive-toggle-box">
+                  <Checkbox
+                    size="xs"
+                    checked={agentSensitiveSafe}
+                    onChange={(e) => setAgentSensitiveSafe(e.currentTarget.checked)}
+                    label="允许用于敏感域（该 Agent 已走脱敏网关或内网通道）"
+                    description="勾选后，识海「工作域」等敏感域的语义预审与推演可直接调用该 Agent 通道。"
+                  />
+                </div>
                 <Group justify="flex-end" mt={2}>
                   <Button
                     variant="default"
@@ -1157,7 +1234,11 @@ export function AiProvidersSettingsSection() {
                   value={editor.baseUrl}
                   onChange={(e) => {
                     const val = e.currentTarget.value
-                    setEditor((prev) => ({ ...prev, baseUrl: val }))
+                    setEditor((prev) => ({
+                      ...prev,
+                      baseUrl: val,
+                      sensitiveSafe: prev.sensitiveSafeTouched ? prev.sensitiveSafe : isLikelyPrivateUrl(val),
+                    }))
                   }}
                 />
               </Group>
@@ -1209,6 +1290,23 @@ export function AiProvidersSettingsSection() {
                   }}
                 />
               )}
+
+              <div className="st-sensitive-toggle-box">
+                <Checkbox
+                  size="xs"
+                  checked={editor.sensitiveSafe}
+                  onChange={(e) => {
+                    const checked = e.currentTarget.checked
+                    setEditor((prev) => ({
+                      ...prev,
+                      sensitiveSafe: checked,
+                      sensitiveSafeTouched: true,
+                    }))
+                  }}
+                  label="允许用于敏感域（脱敏网关 / 内网安全通道）"
+                  description="勾选后，识海「工作域」等敏感域的语义预审、推演与简报可直接调用该供应商；未勾选则敏感域自动跳过，防止敏感信息外发。"
+                />
+              </div>
 
               {/* Models Directory Fetch & Manage */}
               <div className="st-models-panel">
@@ -1367,6 +1465,12 @@ export function AiProvidersSettingsSection() {
                       {vendorLabel && (
                         <span className="st-provider-tag is-vendor">{vendorLabel}</span>
                       )}
+                      {provider.sensitive_safe && (
+                        <span className="st-provider-tag is-safe" title="已勾选允许用于工作域等敏感域（脱敏/内网通道）">
+                          <IconShieldCheck size={11} style={{ marginRight: 3 }} />
+                          敏感域可用
+                        </span>
+                      )}
                       {isDefault && <span className="st-provider-tag is-default">默认</span>}
                     </div>
                     <div className="st-provider-row-meta">
@@ -1399,6 +1503,21 @@ export function AiProvidersSettingsSection() {
                   </div>
 
                   <div className="st-provider-row-actions">
+                    <button
+                      type="button"
+                      className={`st-row-action-btn${provider.sensitive_safe ? ' is-safe-active' : ''}`}
+                      disabled={togglingRowId === provider.id}
+                      title={
+                        provider.sensitive_safe
+                          ? '当前已允许用于敏感域（脱敏/内网通道），点击取消'
+                          : '点击勾选为脱敏/内网通道，允许用于识海敏感域'
+                      }
+                      aria-pressed={Boolean(provider.sensitive_safe)}
+                      onClick={() => void handleToggleRowSensitiveSafe(provider, !provider.sensitive_safe)}
+                    >
+                      <IconShieldCheck size={13} />
+                      <span>{provider.sensitive_safe ? '脱敏通道' : '设为脱敏'}</span>
+                    </button>
                     <button
                       type="button"
                       className="st-row-action-btn"

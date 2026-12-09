@@ -88,6 +88,7 @@ var paths = map[string][]string{
 	"/api/v1/services/jev/quick-confirm": {http.MethodPost},
 	"/api/v1/services/jev/models":        {http.MethodGet},
 	"/api/v1/services/jev/config":        {http.MethodGet, http.MethodPost},
+	"/api/v1/services/jev/stats":         {http.MethodGet},
 	"/api/v1/services/browser/config": {http.MethodGet, http.MethodPost},
 	"/api/v1/plugins/settings":        {http.MethodGet, http.MethodPut},
 	"/api/v1/office/routing":          {http.MethodGet, http.MethodPut},
@@ -185,6 +186,8 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	case "/api/v1/services/jev/test":
 		h.testJev(w, r)
+	case "/api/v1/services/jev/stats":
+		h.jevStats(w, r)
 	case "/api/v1/services/jev/quick-confirm":
 		h.jevQuickConfirm(w, r)
 	case "/api/v1/services/browser/config":

@@ -27,8 +27,8 @@ export function ModelGatewaySettingsPage() {
         <Title order={2}>AI 供应商</Title>
         <Text c="dimmed" size="sm">
           {showAdvancedCards
-            ? '统一管理 Agent 免 Key 直连、多个 AI 供应商（兼容 OpenAI、兼容 Gemini 及 Magpie / OpenCodeX 网关）与决策模型等扩展引擎'
-            : '可直接对接已接入的 AI 助手引擎（免 API Key）或添加多个 AI 供应商，供复盘周报、文档精修、自动标题与会议纪要共同复用'}
+            ? '统一管理 Agent 免 Key 直连、多个 AI 供应商（兼容 OpenAI、兼容 Gemini 及 Magpie / OpenCodeX 网关）与决策模型等扩展引擎，供识海语义预审、复盘周报、会议纪要与自动标题复用'
+            : '可直接对接已接入的 AI 助手引擎（免 API Key）或添加多个 AI 供应商，供识海语义预审、复盘周报、文档精修、自动标题与会议纪要共同复用'}
         </Text>
       </div>
 

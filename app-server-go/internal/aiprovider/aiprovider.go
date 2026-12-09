@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/url"
 	"sort"
 	"strings"
@@ -44,6 +45,7 @@ type Provider struct {
 	AgentKind       string            `json:"agent_kind,omitempty"`       // Target Agent kind (codex/antigravity/hermes/grok)
 	Models          []string          `json:"models,omitempty"`           // Cached fetched/custom model IDs
 	Enabled         bool              `json:"enabled"`                    // Selectable across features
+	SensitiveSafe   *bool             `json:"sensitive_safe,omitempty"`   // Explicit user opt-in/out for sensitive realms (desensitized/intranet channel)
 	ManagementURL   string            `json:"management_url,omitempty"`   // Magpie / OpenCodeX extra API
 	ManagementKey   string            `json:"management_key,omitempty"`   // Magpie management key (secret)
 	StatisticsURL   string            `json:"statistics_url,omitempty"`   // Optional gateway stats page URL
@@ -63,6 +65,7 @@ type PublicProvider struct {
 	AgentKind           string            `json:"agent_kind,omitempty"`
 	Models              []string          `json:"models"`
 	Enabled             bool              `json:"enabled"`
+	SensitiveSafe       bool              `json:"sensitive_safe"`
 	ManagementURL       string            `json:"management_url,omitempty"`
 	ManagementKeySet    bool              `json:"management_key_set,omitempty"`
 	MaskedManagementKey string            `json:"masked_management_key,omitempty"`
@@ -102,6 +105,7 @@ type ProviderPatch struct {
 	AgentKind          string            `json:"agent_kind,omitempty"`
 	Models             []string          `json:"models,omitempty"`
 	Enabled            *bool             `json:"enabled,omitempty"`
+	SensitiveSafe      *bool             `json:"sensitive_safe,omitempty"`
 	ManagementURL      string            `json:"management_url,omitempty"`
 	ManagementKey      *string           `json:"management_key,omitempty"`
 	ClearManagementKey bool              `json:"clear_management_key,omitempty"`
@@ -113,16 +117,54 @@ type ProviderPatch struct {
 
 // ResolvedModel holds everything needed to invoke an LLM completion.
 type ResolvedModel struct {
-	ProviderID   string
-	ProviderName string
-	Protocol     string
-	Vendor       string
-	BaseURL      string
-	APIKey       string
-	AgentID      string
-	AgentKind    string
-	Model        string
-	Reasoning    string
+	ProviderID    string
+	ProviderName  string
+	Protocol      string
+	Vendor        string
+	BaseURL       string
+	APIKey        string
+	AgentID       string
+	AgentKind     string
+	Model         string
+	Reasoning     string
+	SensitiveSafe *bool
+}
+
+// IsPrivateEndpoint reports whether rawURL points to a loopback, private-LAN, or local-domain host.
+func IsPrivateEndpoint(rawURL string) bool {
+	raw := strings.TrimSpace(rawURL)
+	if raw == "" {
+		return false
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	if host == "" {
+		return false
+	}
+	if host == "localhost" || strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") || strings.HasSuffix(host, ".lan") {
+		return true
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast()
+	}
+	return false
+}
+
+// IsSensitiveSafe reports whether this provider is approved for sensitive realms (desensitized/intranet).
+// Explicit user selection (*SensitiveSafe) always takes precedence; legacy unset providers default
+// conservatively to private/local endpoints or codex agents.
+func (p Provider) IsSensitiveSafe() bool {
+	if p.SensitiveSafe != nil {
+		return *p.SensitiveSafe
+	}
+	if llmcompat.NormalizeProtocol(p.Protocol) == llmcompat.ProtocolAgent {
+		kind := strings.ToLower(strings.TrimSpace(p.AgentKind))
+		return kind == "codex" || kind == "codex-ssh"
+	}
+	return IsPrivateEndpoint(p.BaseURL)
 }
 
 // IsConfigured reports whether this resolved model can execute completions (either via
@@ -289,6 +331,11 @@ func normalizeConfig(cfg Config) Config {
 				overrides[strings.TrimSpace(k)] = strings.TrimRight(strings.TrimSpace(v), "/")
 			}
 		}
+		var sensitiveSafeCopy *bool
+		if p.SensitiveSafe != nil {
+			v := *p.SensitiveSafe
+			sensitiveSafeCopy = &v
+		}
 		out.Providers = append(out.Providers, Provider{
 			ID:              id,
 			Name:            name,
@@ -300,6 +347,7 @@ func normalizeConfig(cfg Config) Config {
 			AgentKind:       strings.TrimSpace(p.AgentKind),
 			Models:          models,
 			Enabled:         p.Enabled,
+			SensitiveSafe:   sensitiveSafeCopy,
 			ManagementURL:   strings.TrimRight(strings.TrimSpace(p.ManagementURL), "/"),
 			ManagementKey:   strings.TrimSpace(p.ManagementKey),
 			StatisticsURL:   strings.TrimSpace(p.StatisticsURL),
@@ -364,6 +412,7 @@ func (c Config) ToPublic() PublicConfig {
 			AgentKind:           p.AgentKind,
 			Models:              models,
 			Enabled:             p.Enabled,
+			SensitiveSafe:       p.IsSensitiveSafe(),
 			ManagementURL:       p.ManagementURL,
 			ManagementKeySet:    p.ManagementKey != "",
 			MaskedManagementKey: MaskSecret(p.ManagementKey),
@@ -883,6 +932,10 @@ func UpsertProvider(ctx context.Context, st *store.Store, patch ProviderPatch) (
 		if patch.Enabled != nil {
 			next.Enabled = *patch.Enabled
 		}
+		if patch.SensitiveSafe != nil {
+			v := *patch.SensitiveSafe
+			next.SensitiveSafe = &v
+		}
 		if patch.ClearAPIKey || proto == llmcompat.ProtocolAgent {
 			next.APIKey = ""
 		} else if patch.APIKey != nil && strings.TrimSpace(*patch.APIKey) != "" {
@@ -911,6 +964,11 @@ func UpsertProvider(ctx context.Context, st *store.Store, patch ProviderPatch) (
 		if vendor == VendorMagpie && patch.ManagementKey != nil {
 			mgmtKey = strings.TrimSpace(*patch.ManagementKey)
 		}
+		var sensitiveSafe *bool
+		if patch.SensitiveSafe != nil {
+			v := *patch.SensitiveSafe
+			sensitiveSafe = &v
+		}
 		next = Provider{
 			ID:              randomID("prv"),
 			Name:            name,
@@ -922,6 +980,7 @@ func UpsertProvider(ctx context.Context, st *store.Store, patch ProviderPatch) (
 			AgentKind:       agentKind,
 			Models:          cleanModels(patch.Models),
 			Enabled:         enabled,
+			SensitiveSafe:   sensitiveSafe,
 			ManagementURL:   mgmtURL,
 			ManagementKey:   mgmtKey,
 			StatisticsURL:   strings.TrimSpace(patch.StatisticsURL),
@@ -1106,17 +1165,23 @@ func resolveFromConfig(cfg Config, providerID, modelOverride string) (ResolvedMo
 		if model == "" && len(p.Models) > 0 {
 			model = p.Models[0]
 		}
+		var sensitiveSafeCopy *bool
+		if p.SensitiveSafe != nil {
+			v := *p.SensitiveSafe
+			sensitiveSafeCopy = &v
+		}
 		return ResolvedModel{
-			ProviderID:   p.ID,
-			ProviderName: p.Name,
-			Protocol:     p.Protocol,
-			Vendor:       p.Vendor,
-			BaseURL:      p.BaseURL,
-			APIKey:       p.APIKey,
-			AgentID:      p.AgentID,
-			AgentKind:    p.AgentKind,
-			Model:        model,
-			Reasoning:    NormalizeReasoning(cfg.DefaultReasoning),
+			ProviderID:    p.ID,
+			ProviderName:  p.Name,
+			Protocol:      p.Protocol,
+			Vendor:        p.Vendor,
+			BaseURL:       p.BaseURL,
+			APIKey:        p.APIKey,
+			AgentID:       p.AgentID,
+			AgentKind:     p.AgentKind,
+			Model:         model,
+			Reasoning:     NormalizeReasoning(cfg.DefaultReasoning),
+			SensitiveSafe: sensitiveSafeCopy,
 		}, true
 	}
 	return ResolvedModel{}, false
