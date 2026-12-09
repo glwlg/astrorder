@@ -34,18 +34,89 @@ type TTSVoicePreset struct {
 	Style  string `json:"style"`
 }
 
-// CuratedLocalTTSVoices returns curated Mandarin Chinese voices from kokoro-int8-multi-lang-v1_1.
+// CuratedLocalTTSVoices returns all 100 Mandarin Chinese voices from kokoro-multi-lang-v1_1
+// (55 female zf_* + 45 male zm_*), placing auditioned warm/gentle voices first while strictly
+// matching the embedded ONNX metadata `id2speaker` table (103 speakers total).
 func CuratedLocalTTSVoices() []TTSVoicePreset {
-	return []TTSVoicePreset{
-		{ID: "kokoro:3", SID: 3, Name: "温润女声 (zf_001)", Gender: "female", Style: "自然清晰 · 推荐女声"},
+	curated := []TTSVoicePreset{
+		// Top auditioned gentle & warm female voices
+		{ID: "kokoro:15", SID: 15, Name: "温婉治愈女声 (zf_022)", Gender: "female", Style: "柔和轻暖 · 温柔推荐"},
+		{ID: "kokoro:31", SID: 31, Name: "轻柔慢语女声 (zf_048)", Gender: "female", Style: "舒缓细腻 · 温柔推荐"},
+		{ID: "kokoro:5", SID: 5, Name: "甜柔软暖女声 (zf_003)", Gender: "female", Style: "软暖不刺耳 · 温柔推荐"},
+		{ID: "kokoro:7", SID: 7, Name: "轻甜温柔女声 (zf_005)", Gender: "female", Style: "软糯亲切 · 温柔推荐"},
+		{ID: "kokoro:8", SID: 8, Name: "舒缓温润女声 (zf_006)", Gender: "female", Style: "温和沉静 · 温柔推荐"},
+		{ID: "kokoro:56", SID: 56, Name: "温柔知性女声 (zf_094)", Gender: "female", Style: "自然松弛"},
+		// Classic curated female voices
+		{ID: "kokoro:3", SID: 3, Name: "温润女声 (zf_001)", Gender: "female", Style: "自然清晰"},
 		{ID: "kokoro:4", SID: 4, Name: "清亮女声 (zf_002)", Gender: "female", Style: "明快利落"},
 		{ID: "kokoro:10", SID: 10, Name: "知性女声 (zf_008)", Gender: "female", Style: "沉静稳重"},
-		{ID: "kokoro:20", SID: 20, Name: "柔和女声 (zf_018)", Gender: "female", Style: "亲切舒缓"},
+		{ID: "kokoro:12", SID: 12, Name: "柔和女声 (zf_018)", Gender: "female", Style: "亲切舒缓"},
+		{ID: "kokoro:20", SID: 20, Name: "明朗女声 (zf_028)", Gender: "female", Style: "清脆自然"},
+		// Curated male voices
 		{ID: "kokoro:58", SID: 58, Name: "沉稳男声 (zm_009)", Gender: "male", Style: "自然清晰 · 推荐男声"},
 		{ID: "kokoro:59", SID: 59, Name: "播报男声 (zm_010)", Gender: "male", Style: "标准端庄"},
 		{ID: "kokoro:64", SID: 64, Name: "磁性男声 (zm_015)", Gender: "male", Style: "低沉厚实"},
-		{ID: "kokoro:69", SID: 69, Name: "亲和男声 (zm_020)", Gender: "male", Style: "轻松对话"},
+		{ID: "kokoro:66", SID: 66, Name: "亲和男声 (zm_020)", Gender: "male", Style: "轻松对话"},
+		{ID: "kokoro:69", SID: 69, Name: "清爽男声 (zm_030)", Gender: "male", Style: "干练明朗"},
 	}
+
+	// Exact id2speaker table embedded in kokoro-multi-lang-v1_1/model.onnx (SID 3..102).
+	allChineseSpeakers := []struct {
+		sid    int
+		code   string
+		gender string
+	}{
+		{3, "zf_001", "female"}, {4, "zf_002", "female"}, {5, "zf_003", "female"}, {6, "zf_004", "female"},
+		{7, "zf_005", "female"}, {8, "zf_006", "female"}, {9, "zf_007", "female"}, {10, "zf_008", "female"},
+		{11, "zf_017", "female"}, {12, "zf_018", "female"}, {13, "zf_019", "female"}, {14, "zf_021", "female"},
+		{15, "zf_022", "female"}, {16, "zf_023", "female"}, {17, "zf_024", "female"}, {18, "zf_026", "female"},
+		{19, "zf_027", "female"}, {20, "zf_028", "female"}, {21, "zf_032", "female"}, {22, "zf_036", "female"},
+		{23, "zf_038", "female"}, {24, "zf_039", "female"}, {25, "zf_040", "female"}, {26, "zf_042", "female"},
+		{27, "zf_043", "female"}, {28, "zf_044", "female"}, {29, "zf_046", "female"}, {30, "zf_047", "female"},
+		{31, "zf_048", "female"}, {32, "zf_049", "female"}, {33, "zf_051", "female"}, {34, "zf_059", "female"},
+		{35, "zf_060", "female"}, {36, "zf_067", "female"}, {37, "zf_070", "female"}, {38, "zf_071", "female"},
+		{39, "zf_072", "female"}, {40, "zf_073", "female"}, {41, "zf_074", "female"}, {42, "zf_075", "female"},
+		{43, "zf_076", "female"}, {44, "zf_077", "female"}, {45, "zf_078", "female"}, {46, "zf_079", "female"},
+		{47, "zf_083", "female"}, {48, "zf_084", "female"}, {49, "zf_085", "female"}, {50, "zf_086", "female"},
+		{51, "zf_087", "female"}, {52, "zf_088", "female"}, {53, "zf_090", "female"}, {54, "zf_092", "female"},
+		{55, "zf_093", "female"}, {56, "zf_094", "female"}, {57, "zf_099", "female"},
+		{58, "zm_009", "male"}, {59, "zm_010", "male"}, {60, "zm_011", "male"}, {61, "zm_012", "male"},
+		{62, "zm_013", "male"}, {63, "zm_014", "male"}, {64, "zm_015", "male"}, {65, "zm_016", "male"},
+		{66, "zm_020", "male"}, {67, "zm_025", "male"}, {68, "zm_029", "male"}, {69, "zm_030", "male"},
+		{70, "zm_031", "male"}, {71, "zm_033", "male"}, {72, "zm_034", "male"}, {73, "zm_035", "male"},
+		{74, "zm_037", "male"}, {75, "zm_041", "male"}, {76, "zm_045", "male"}, {77, "zm_050", "male"},
+		{78, "zm_052", "male"}, {79, "zm_053", "male"}, {80, "zm_054", "male"}, {81, "zm_055", "male"},
+		{82, "zm_056", "male"}, {83, "zm_057", "male"}, {84, "zm_058", "male"}, {85, "zm_061", "male"},
+		{86, "zm_062", "male"}, {87, "zm_063", "male"}, {88, "zm_064", "male"}, {89, "zm_065", "male"},
+		{90, "zm_066", "male"}, {91, "zm_068", "male"}, {92, "zm_069", "male"}, {93, "zm_080", "male"},
+		{94, "zm_081", "male"}, {95, "zm_082", "male"}, {96, "zm_089", "male"}, {97, "zm_091", "male"},
+		{98, "zm_095", "male"}, {99, "zm_096", "male"}, {100, "zm_097", "male"}, {101, "zm_098", "male"},
+		{102, "zm_100", "male"},
+	}
+
+	seen := make(map[int]bool, len(curated))
+	for _, v := range curated {
+		seen[v.SID] = true
+	}
+	out := make([]TTSVoicePreset, 0, len(allChineseSpeakers))
+	out = append(out, curated...)
+	for _, sp := range allChineseSpeakers {
+		if seen[sp.sid] {
+			continue
+		}
+		label := "更多女声"
+		if sp.gender == "male" {
+			label = "更多男声"
+		}
+		out = append(out, TTSVoicePreset{
+			ID:     "kokoro:" + strconv.Itoa(sp.sid),
+			SID:    sp.sid,
+			Name:   label + " (" + sp.code + ")",
+			Gender: sp.gender,
+			Style:  "Kokoro 中文音色 #" + strconv.Itoa(sp.sid),
+		})
+	}
+	return out
 }
 
 // TTSConfig is the durable configuration persisted in workspace_preferences.

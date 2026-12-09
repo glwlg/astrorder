@@ -289,7 +289,7 @@ func (s *Service) handleDiarizedMeetingStream(conn *websocket.Conn, r *http.Requ
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 
-	_, unregister := s.registerStream(cancel)
+	_, unregister := s.registerMeetingStream(cancel)
 	defer unregister()
 
 	var wsWriteMu sync.Mutex

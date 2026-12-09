@@ -100,10 +100,11 @@ type Service struct {
 	meetingWhisperHook MeetingWhisperHook
 	hookMu             sync.RWMutex
 	appCtx             context.Context
-	activeStreamsMu    sync.Mutex
-	activeStreams      map[int]context.CancelFunc
-	nextStreamID       int
-	streamWg           sync.WaitGroup
+	activeStreamsMu      sync.Mutex
+	activeStreams        map[int]context.CancelFunc
+	activeMeetingStreams int
+	nextStreamID         int
+	streamWg             sync.WaitGroup
 }
 
 func NewService(options Options) (*Service, error) {
@@ -196,7 +197,7 @@ func (s *Service) SetBLERemoteRouteMode(mode string) error {
 	return s.bleRemote.SetRouteMode(mode)
 }
 
-// HasActiveLocalStream reports whether a live streaming transcription (e.g. meeting recording) is active.
+// HasActiveLocalStream reports whether any live streaming transcription is active.
 func (s *Service) HasActiveLocalStream() bool {
 	if s == nil {
 		return false
@@ -206,19 +207,47 @@ func (s *Service) HasActiveLocalStream() bool {
 	return len(s.activeStreams) > 0
 }
 
+// HasActiveMeetingStream reports whether an actual meeting recording/diarization stream is active
+// (excluding Concierge voice-orb streams so talking to the Avatar never silences its own replies).
+func (s *Service) HasActiveMeetingStream() bool {
+	if s == nil {
+		return false
+	}
+	s.activeStreamsMu.Lock()
+	defer s.activeStreamsMu.Unlock()
+	return s.activeMeetingStreams > 0
+}
+
 func (s *Service) registerStream(cancel context.CancelFunc) (int, func()) {
+	return s.registerStreamWithKind(cancel, false)
+}
+
+func (s *Service) registerMeetingStream(cancel context.CancelFunc) (int, func()) {
+	return s.registerStreamWithKind(cancel, true)
+}
+
+func (s *Service) registerStreamWithKind(cancel context.CancelFunc, isMeeting bool) (int, func()) {
 	s.activeStreamsMu.Lock()
 	s.nextStreamID++
 	id := s.nextStreamID
 	s.activeStreams[id] = cancel
+	if isMeeting {
+		s.activeMeetingStreams++
+	}
 	s.streamWg.Add(1)
 	s.activeStreamsMu.Unlock()
 
+	var once sync.Once
 	return id, func() {
-		s.activeStreamsMu.Lock()
-		delete(s.activeStreams, id)
-		s.activeStreamsMu.Unlock()
-		s.streamWg.Done()
+		once.Do(func() {
+			s.activeStreamsMu.Lock()
+			delete(s.activeStreams, id)
+			if isMeeting && s.activeMeetingStreams > 0 {
+				s.activeMeetingStreams--
+			}
+			s.activeStreamsMu.Unlock()
+			s.streamWg.Done()
+		})
 	}
 }
 

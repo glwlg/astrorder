@@ -13,8 +13,9 @@ import (
 )
 
 const (
-	ttsMaxRunes   = 2000
-	ttsMaxTimeout = 30 * time.Second
+	ttsMaxRunes         = 2000
+	ttsMaxTimeout       = 30 * time.Second
+	ttsAutoCloudTimeout = 15 * time.Second
 )
 
 var (
@@ -85,7 +86,7 @@ func (s *Service) synthesizeRouted(
 	cfg TTSConfig,
 	text string,
 	req TTSRequest,
-) (audioBytes []byte, contentType string, usedEngine string, err error) {
+) (audioBytes []byte, contentType string, usedEngine string, usedVoice string, err error) {
 	rate := req.Rate
 	if rate <= 0 || math.IsNaN(rate) || math.IsInf(rate, 0) {
 		rate = cfg.DefaultRate
@@ -94,8 +95,9 @@ func (s *Service) synthesizeRouted(
 
 	// Honor explicit unit-test hook when configured and no explicit engine override forces cloud/local.
 	if s.ttsSynthesize != nil && strings.TrimSpace(req.Engine) == "" && cfg.Engine == TTSEngineAuto && !s.resolveCloudTTS(ctx, cfg).IsConfigured() && (s.localTTS == nil || !s.localTTS.IsReady()) {
-		wav, synthErr := s.ttsSynthesize(ctx, text, normalizeTTSVoice(req.Voice), rate)
-		return wav, "audio/wav", TTSEngineSystem, synthErr
+		sysV := normalizeTTSVoice(req.Voice)
+		wav, synthErr := s.ttsSynthesize(ctx, text, sysV, rate)
+		return wav, "audio/wav", TTSEngineSystem, "system:" + sysV, synthErr
 	}
 
 	engine := cfg.Engine
@@ -104,19 +106,32 @@ func (s *Service) synthesizeRouted(
 		engine = normalizeTTSEngine(explicitEngine)
 	}
 
-	tryCloud := func() ([]byte, string, error) {
+	localReady := s.localTTS != nil && s.localTTS.IsReady()
+	sysReady := s.ttsSynthesize != nil || isSystemTTSSupported()
+
+	tryCloud := func() ([]byte, string, string, error) {
 		creds := s.resolveCloudTTS(ctx, cfg)
-		return synthesizeCloudTTS(ctx, s.options.HTTPClient, creds, text, req.Voice, cfg.DefaultVoice, rate, req.Model, req.Language)
+		cloudCtx := ctx
+		var cloudCancel context.CancelFunc
+		// In auto mode with a fast local/system fallback available, cap cloud TTS wait so an
+		// overloaded or unreachable cloud server falls back cleanly instead of hanging 30s.
+		if explicitEngine == "" && engine == TTSEngineAuto && (localReady || sysReady) {
+			cloudCtx, cloudCancel = context.WithTimeout(ctx, ttsAutoCloudTimeout)
+			defer cloudCancel()
+		}
+		resolvedVoice := resolveCloudVoice(req.Voice, creds, cfg.DefaultVoice)
+		b, ct, e := synthesizeCloudTTS(cloudCtx, s.options.HTTPClient, creds, text, req.Voice, cfg.DefaultVoice, rate, req.Model, req.Language)
+		return b, ct, resolvedVoice, e
 	}
-	tryLocal := func() ([]byte, string, error) {
-		if s.localTTS == nil || !s.localTTS.IsReady() {
-			return nil, "", ErrLocalTTSNotReady
+	tryLocal := func() ([]byte, string, string, error) {
+		if !localReady {
+			return nil, "", "", ErrLocalTTSNotReady
 		}
 		sid := resolveLocalSpeakerID(req.Voice, cfg)
 		wav, lErr := s.localTTS.SynthesizeWAV(ctx, text, sid, rate)
-		return wav, "audio/wav", lErr
+		return wav, "audio/wav", fmt.Sprintf("kokoro:%d", sid), lErr
 	}
-	trySystem := func() ([]byte, string, error) {
+	trySystem := func() ([]byte, string, string, error) {
 		synth := s.ttsSynthesize
 		if synth == nil {
 			synth = synthesizeSystemTTS
@@ -125,34 +140,33 @@ func (s *Service) synthesizeRouted(
 		if strings.TrimSpace(sysVoice) == "" || strings.EqualFold(strings.TrimSpace(sysVoice), "auto") {
 			sysVoice = cfg.DefaultVoice
 		}
-		wav, sErr := synth(ctx, text, normalizeTTSVoice(sysVoice), rate)
-		return wav, "audio/wav", sErr
+		normV := normalizeTTSVoice(sysVoice)
+		wav, sErr := synth(ctx, text, normV, rate)
+		return wav, "audio/wav", "system:" + normV, sErr
 	}
 
 	// If caller explicitly requests a specific engine (e.g. Settings preview button), do not silently mask errors.
 	if explicitEngine != "" && engine != TTSEngineAuto {
 		switch engine {
 		case TTSEngineCloud:
-			b, ct, e := tryCloud()
-			return b, ct, TTSEngineCloud, e
+			b, ct, v, e := tryCloud()
+			return b, ct, TTSEngineCloud, v, e
 		case TTSEngineLocal:
-			b, ct, e := tryLocal()
-			return b, ct, TTSEngineLocal, e
+			b, ct, v, e := tryLocal()
+			return b, ct, TTSEngineLocal, v, e
 		case TTSEngineSystem:
-			b, ct, e := trySystem()
-			return b, ct, TTSEngineSystem, e
+			b, ct, v, e := trySystem()
+			return b, ct, TTSEngineSystem, v, e
 		}
 	}
 
 	// Build prioritized fallback chain based on configured engine mode.
 	type candidate struct {
 		name string
-		run  func() ([]byte, string, error)
+		run  func() ([]byte, string, string, error)
 		ok   bool
 	}
 	cloudCreds := s.resolveCloudTTS(ctx, cfg)
-	localReady := s.localTTS != nil && s.localTTS.IsReady()
-	sysReady := s.ttsSynthesize != nil || isSystemTTSSupported()
 
 	var chain []candidate
 	switch engine {
@@ -185,16 +199,16 @@ func (s *Service) synthesizeRouted(
 		if !c.ok {
 			continue
 		}
-		b, ct, e := c.run()
+		b, ct, v, e := c.run()
 		if e == nil && len(b) > 0 {
-			return b, ct, c.name, nil
+			return b, ct, c.name, v, nil
 		}
 		lastErr = e
 	}
 	if lastErr != nil {
-		return nil, "", "", lastErr
+		return nil, "", "", "", lastErr
 	}
-	return nil, "", "", errTTSUnsupported
+	return nil, "", "", "", errTTSUnsupported
 }
 
 func (s *Service) handleTTS(w http.ResponseWriter, r *http.Request) {
@@ -221,7 +235,7 @@ func (s *Service) handleTTS(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), ttsMaxTimeout)
 	defer cancel()
 
-	audioBytes, contentType, usedEngine, err := s.synthesizeRouted(ctx, cfg, cleanText, req)
+	audioBytes, contentType, usedEngine, usedVoice, err := s.synthesizeRouted(ctx, cfg, cleanText, req)
 	if err != nil {
 		if errors.Is(err, errTTSUnsupported) {
 			writeJSONError(w, http.StatusNotImplemented, err.Error())
@@ -245,6 +259,9 @@ func (s *Service) handleTTS(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if usedEngine != "" {
 		w.Header().Set("X-Astrorder-TTS-Engine", usedEngine)
+	}
+	if usedVoice != "" {
+		w.Header().Set("X-Astrorder-TTS-Voice", usedVoice)
 	}
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(audioBytes)

@@ -214,9 +214,9 @@ func loadNativeTTSEngine(runtimeDir, modelDir string) (LocalTTSEngine, error) {
 		*item.dst = p
 	}
 
-	modelFile := filepath.Join(modelDir, "model.int8.onnx")
+	modelFile := filepath.Join(modelDir, "model.onnx")
 	if !fileExists(modelFile) {
-		modelFile = filepath.Join(modelDir, "model.onnx")
+		modelFile = filepath.Join(modelDir, "model.int8.onnx")
 	}
 	voicesFile := filepath.Join(modelDir, "voices.bin")
 	tokensFile := filepath.Join(modelDir, "tokens.txt")

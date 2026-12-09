@@ -372,3 +372,132 @@ func TestTTSLocalPluginAndFallbackChain(t *testing.T) {
 		t.Fatalf("expected explicit cloud error surfaced, got code=%d body=%s", expRec.Code, expRec.Body.String())
 	}
 }
+
+func TestCuratedVoicesAndDefaultGenderResolution(t *testing.T) {
+	voices := CuratedLocalTTSVoices()
+	if len(voices) != 100 {
+		t.Fatalf("expected all 100 Mandarin Kokoro voices (55 female + 45 male), got %d", len(voices))
+	}
+	bySID := make(map[int]string, len(voices))
+	for _, v := range voices {
+		if _, dup := bySID[v.SID]; dup {
+			t.Fatalf("duplicate SID %d in CuratedLocalTTSVoices", v.SID)
+		}
+		bySID[v.SID] = v.Name
+	}
+	want := map[int]string{
+		3:   "zf_001",
+		4:   "zf_002",
+		5:   "zf_003",
+		7:   "zf_005",
+		8:   "zf_006",
+		10:  "zf_008",
+		12:  "zf_018",
+		15:  "zf_022",
+		20:  "zf_028",
+		31:  "zf_048",
+		56:  "zf_094",
+		58:  "zm_009",
+		59:  "zm_010",
+		64:  "zm_015",
+		66:  "zm_020",
+		69:  "zm_030",
+		102: "zm_100",
+	}
+	for sid, token := range want {
+		name, ok := bySID[sid]
+		if !ok || !strings.Contains(name, token) {
+			t.Fatalf("expected sid=%d to match %q, got %q (ok=%v)", sid, token, name, ok)
+		}
+	}
+
+	cfg := TTSConfig{LocalFemaleSID: 12, LocalMaleSID: 66, DefaultVoice: "male"}
+	if got := resolveLocalSpeakerID("auto", cfg); got != 66 {
+		t.Fatalf("expected auto with DefaultVoice=male to resolve sid=66, got %d", got)
+	}
+	if got := resolveLocalSpeakerID("female", cfg); got != 12 {
+		t.Fatalf("expected female to resolve sid=12, got %d", got)
+	}
+	if got := resolveLocalSpeakerID("kokoro:58", cfg); got != 58 {
+		t.Fatalf("expected explicit kokoro:58 to resolve sid=58, got %d", got)
+	}
+}
+
+func TestEncodeFloat32SamplesToWAV_DSPCleansDCAndPeaks(t *testing.T) {
+	const sr = 24000
+	const n = 4800 // 200ms clip
+	samples := make([]float32, n)
+	for i := 0; i < n; i++ {
+		// Sine wave + severe +0.03 DC offset (matching raw Kokoro output)
+		phase := 2.0 * 3.141592653589793 * 220.0 * float64(i) / float64(sr)
+		samples[i] = float32(0.03 + 0.25*float64(sinApprox(phase)))
+	}
+	wav := encodeFloat32SamplesToWAV(samples, sr)
+	if len(wav) != 44+n*2 {
+		t.Fatalf("unexpected wav length: %d", len(wav))
+	}
+	pcm := make([]int16, n)
+	var sum float64
+	var maxAbs int
+	for i := 0; i < n; i++ {
+		v := int16(binary.LittleEndian.Uint16(wav[44+i*2 : 44+i*2+2]))
+		pcm[i] = v
+		sum += float64(v) / 32768.0
+		if a := int(v); a < 0 {
+			if -a > maxAbs {
+				maxAbs = -a
+			}
+		} else if a > maxAbs {
+			maxAbs = a
+		}
+	}
+	meanDC := sum / float64(n)
+	if meanDC > 0.003 || meanDC < -0.003 {
+		t.Fatalf("expected DC offset removed (<0.003), got %.5f", meanDC)
+	}
+	if pcm[0] != 0 || pcm[n-1] != 0 {
+		t.Fatalf("expected clickless zero endpoints, got first=%d last=%d", pcm[0], pcm[n-1])
+	}
+	if maxAbs >= 32760 {
+		t.Fatalf("expected zero clipping headroom, got maxAbs=%d", maxAbs)
+	}
+}
+
+func sinApprox(x float64) float64 {
+	// Reduce to [-pi, pi]
+	const twoPi = 6.283185307179586
+	const pi = 3.141592653589793
+	for x > pi {
+		x -= twoPi
+	}
+	for x < -pi {
+		x += twoPi
+	}
+	x2 := x * x
+	return x * (1 - x2/6 + (x2*x2)/120 - (x2*x2*x2)/5040)
+}
+
+func TestLocalTTSManagerPrefersFP32WithLegacyFallback(t *testing.T) {
+	ttsDir := t.TempDir()
+	legacyDir := filepath.Join(ttsDir, "models", LegacyLocalTTSModelDirName)
+	fp32Dir := filepath.Join(ttsDir, "models", LocalTTSModelDirName)
+	_ = os.MkdirAll(legacyDir, 0o755)
+	for _, f := range []string{"model.int8.onnx", "voices.bin", "tokens.txt"} {
+		_ = os.WriteFile(filepath.Join(legacyDir, f), []byte("stub"), 0o644)
+	}
+
+	mgr := newLocalTTSManager(Options{TTSDir: ttsDir}, "", context.Background())
+	dir, isFP32, ok := mgr.resolveActiveModelDir()
+	if !ok || isFP32 || dir != legacyDir {
+		t.Fatalf("expected legacy INT8 fallback, got dir=%q isFP32=%v ok=%v", dir, isFP32, ok)
+	}
+
+	_ = os.MkdirAll(fp32Dir, 0o755)
+	for _, f := range []string{"model.onnx", "voices.bin", "tokens.txt"} {
+		_ = os.WriteFile(filepath.Join(fp32Dir, f), []byte("stub"), 0o644)
+	}
+	dir, isFP32, ok = mgr.resolveActiveModelDir()
+	if !ok || !isFP32 || dir != fp32Dir {
+		t.Fatalf("expected FP32 model preferred once installed, got dir=%q isFP32=%v ok=%v", dir, isFP32, ok)
+	}
+}

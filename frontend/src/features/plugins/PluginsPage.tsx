@@ -111,27 +111,38 @@ const BROWSER_ENGINE_LABELS: Record<BrowserEngine, string> = {
   jev_ultrafast: '决策模型极速引擎',
 }
 
-const NOOSPHERE_BOUND_CACHE_STORAGE_KEY = 'astrorder:noosphere-home:bound-cache'
+const NOOSPHERE_BOUND_CACHE_STORAGE_KEY = 'astrorder:noosphere-home-bound'
 
 function runNoosphereToggleCleanup(pluginId: string, nextEnabled: boolean) {
   if (
-    !nextEnabled &&
-    (pluginId === WORKSPACE_NOOSPHERE_PLUGIN_ID || pluginId === WORKSPACE_NOOSPHERE_AVATAR_PLUGIN_ID)
+    pluginId === WORKSPACE_NOOSPHERE_PLUGIN_ID ||
+    pluginId === WORKSPACE_NOOSPHERE_AVATAR_PLUGIN_ID
   ) {
-    try {
-      window.localStorage.removeItem(NOOSPHERE_BOUND_CACHE_STORAGE_KEY)
-    } catch {
-      // ignore storage errors
+    if (!nextEnabled) {
+      try {
+        window.localStorage.removeItem(NOOSPHERE_BOUND_CACHE_STORAGE_KEY)
+      } catch {
+        // ignore storage errors
+      }
+      try {
+        const desktopBridge = (
+          window as unknown as {
+            astrorderDesktop?: { hideNoosphereAvatar?: () => Promise<void> }
+          }
+        ).astrorderDesktop
+        void desktopBridge?.hideNoosphereAvatar?.().catch(() => {})
+      } catch {
+        // ignore desktop bridge errors
+      }
     }
     try {
-      const desktopBridge = (
-        window as unknown as {
-          astrorderDesktop?: { hideNoosphereAvatar?: () => Promise<void> }
-        }
-      ).astrorderDesktop
-      void desktopBridge?.hideNoosphereAvatar?.().catch(() => {})
+      window.dispatchEvent(
+        new CustomEvent('astrorder:noosphere-avatar-plugin-changed', {
+          detail: { enabled: nextEnabled },
+        }),
+      )
     } catch {
-      // ignore desktop bridge errors
+      // ignore event errors
     }
   }
 }

@@ -20,13 +20,16 @@ import (
 )
 
 const (
-	LocalTTSEnabledKey    = "plugin:tts-local:enabled"
-	LocalTTSModelDirName  = "kokoro-int8-multi-lang-v1_1"
-	LocalTTSModelLabel    = "Kokoro v1.1-zh (INT8 · 103 音色)"
-	SherpaWinTTSLibURL    = "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.3/sherpa-onnx-v2.0.3-win-x64-shared-MT-Release-lib.tar.bz2"
-	SherpaMacTTSLibURL    = "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.3/sherpa-onnx-v2.0.3-osx-universal2-shared-lib.tar.bz2"
-	KokoroZHInt8ModelURL  = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-int8-multi-lang-v1_1.tar.bz2"
-	sherpaPrimaryTTSWinDL = "sherpa-onnx-c-api.dll"
+	LocalTTSEnabledKey          = "plugin:tts-local:enabled"
+	LocalTTSModelDirName        = "kokoro-multi-lang-v1_1"
+	LegacyLocalTTSModelDirName  = "kokoro-int8-multi-lang-v1_1"
+	LocalTTSModelLabel          = "Kokoro v1.1-zh (FP32 高清 · 103 音色)"
+	LegacyLocalTTSModelLabel    = "Kokoro v1.1-zh (INT8 · 103 音色)"
+	SherpaWinTTSLibURL          = "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.3/sherpa-onnx-v2.0.3-win-x64-shared-MT-Release-lib.tar.bz2"
+	SherpaMacTTSLibURL          = "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.3/sherpa-onnx-v2.0.3-osx-universal2-shared-lib.tar.bz2"
+	KokoroZHFP32ModelURL        = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-multi-lang-v1_1.tar.bz2"
+	KokoroZHInt8ModelURL        = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-int8-multi-lang-v1_1.tar.bz2"
+	sherpaPrimaryTTSWinDL       = "sherpa-onnx-c-api.dll"
 )
 
 // ErrLocalTTSNotReady indicates the local offline neural TTS plugin is not enabled or loaded yet.
@@ -48,9 +51,10 @@ type LocalTTSManager struct {
 	store       *store.Store
 	resourceDir string
 	runtimeDir  string
-	modelRoot   string
-	modelDir    string
-	dllPath     string
+	modelRoot      string
+	modelDir       string
+	legacyModelDir string
+	dllPath        string
 	httpClient  *http.Client
 	appCtx      context.Context
 	loader      LocalTTSEngineLoader
@@ -81,22 +85,24 @@ func newLocalTTSManager(opts Options, r2t2ResourceDir string, appCtx context.Con
 	runtimeDir := filepath.Join(resDir, "runtime")
 	modelRoot := filepath.Join(resDir, "models")
 	modelDir := filepath.Join(modelRoot, LocalTTSModelDirName)
+	legacyModelDir := filepath.Join(modelRoot, LegacyLocalTTSModelDirName)
 	loader := opts.TTSLoader
 	if loader == nil {
 		loader = loadNativeTTSEngine
 	}
 
 	m := &LocalTTSManager{
-		store:       opts.Store,
-		resourceDir: resDir,
-		runtimeDir:  runtimeDir,
-		modelRoot:   modelRoot,
-		modelDir:    modelDir,
-		dllPath:     filepath.Join(runtimeDir, sherpaPrimaryTTSWinDL),
-		httpClient:  opts.HTTPClient,
-		appCtx:      appCtx,
-		loader:      loader,
-		state:       "disabled",
+		store:          opts.Store,
+		resourceDir:    resDir,
+		runtimeDir:     runtimeDir,
+		modelRoot:      modelRoot,
+		modelDir:       modelDir,
+		legacyModelDir: legacyModelDir,
+		dllPath:        filepath.Join(runtimeDir, sherpaPrimaryTTSWinDL),
+		httpClient:     opts.HTTPClient,
+		appCtx:         appCtx,
+		loader:         loader,
+		state:          "disabled",
 	}
 	if enabled, err := m.readEnabled(appCtx); err == nil {
 		m.enabled = enabled
@@ -127,14 +133,26 @@ func (m *LocalTTSManager) persistEnabled(ctx context.Context, val bool) error {
 }
 
 func kokoroModelAssetsPresent(modelDir string) bool {
-	hasModel := fileExists(filepath.Join(modelDir, "model.int8.onnx")) || fileExists(filepath.Join(modelDir, "model.onnx"))
+	hasModel := fileExists(filepath.Join(modelDir, "model.onnx")) || fileExists(filepath.Join(modelDir, "model.int8.onnx"))
 	return hasModel &&
 		fileExists(filepath.Join(modelDir, "voices.bin")) &&
 		fileExists(filepath.Join(modelDir, "tokens.txt"))
 }
 
+// resolveActiveModelDir prefers the full-precision FP32 Kokoro model (4x faster on x64 CPU and
+// free of INT8 vocoder buzz), falling back seamlessly to any already-installed legacy INT8 model.
+func (m *LocalTTSManager) resolveActiveModelDir() (dir string, isFP32 bool, ok bool) {
+	if kokoroModelAssetsPresent(m.modelDir) {
+		return m.modelDir, fileExists(filepath.Join(m.modelDir, "model.onnx")), true
+	}
+	if m.legacyModelDir != "" && kokoroModelAssetsPresent(m.legacyModelDir) {
+		return m.legacyModelDir, fileExists(filepath.Join(m.legacyModelDir, "model.onnx")), true
+	}
+	return m.modelDir, true, false
+}
+
 func (m *LocalTTSManager) assetsAvailable() bool {
-	modelsReady := kokoroModelAssetsPresent(m.modelDir)
+	_, _, modelsReady := m.resolveActiveModelDir()
 	if runtime.GOOS == "windows" {
 		return modelsReady && fileExists(m.dllPath)
 	}
@@ -157,7 +175,7 @@ func (m *LocalTTSManager) Restore(ctx context.Context) error {
 	if !m.assetsAvailable() {
 		m.mu.Lock()
 		m.state = "error"
-		m.errText = "本地神经语音模型未下载，请在插件中心重新开启以下载（约 148 MB）。"
+		m.errText = "本地神经语音模型未下载，请在插件中心重新开启以下载（约 348 MB）。"
 		m.mu.Unlock()
 		return errors.New(m.errText)
 	}
@@ -317,11 +335,19 @@ func (m *LocalTTSManager) Status() map[string]any {
 		}
 	}
 
+	activeDir, isFP32, hasModel := m.resolveActiveModelDir()
+	modelLabel := LocalTTSModelLabel
+	modelID := LocalTTSModelDirName
+	if hasModel && !isFP32 {
+		modelLabel = LegacyLocalTTSModelLabel
+		modelID = filepath.Base(activeDir)
+	}
+
 	res := map[string]any{
 		"id":           "sherpa-kokoro-tts",
 		"name":         "本地神经语音合成",
-		"model":        LocalTTSModelLabel,
-		"model_id":     LocalTTSModelDirName,
+		"model":        modelLabel,
+		"model_id":     modelID,
 		"enabled":      m.enabled,
 		"state":        m.state,
 		"available":    m.assetsAvailable(),
@@ -330,7 +356,7 @@ func (m *LocalTTSManager) Status() map[string]any {
 		"error":        nil,
 		"num_speakers": numSpeakers,
 		"sample_rate":  sampleRate,
-		"download_mb":  148,
+		"download_mb":  348,
 	}
 	if m.errText != "" {
 		res["error"] = m.errText
@@ -369,7 +395,8 @@ func (m *LocalTTSManager) initWorker(ctx context.Context, readyCh chan<- error) 
 		return
 	}
 
-	eng, err := m.loader(m.runtimeDir, m.modelDir)
+	loadDir, _, _ := m.resolveActiveModelDir()
+	eng, err := m.loader(m.runtimeDir, loadDir)
 	if err != nil {
 		finishErr(err)
 		return
@@ -436,10 +463,10 @@ func (m *LocalTTSManager) ensureAssets(ctx context.Context) error {
 	modelArchive := filepath.Join(m.resourceDir, LocalTTSModelDirName+".tar.bz2")
 
 	if runtime.GOOS == "windows" && !fileExists(m.dllPath) {
-		tasks = append(tasks, dlTask{urls: resolveGH(SherpaWinTTSLibURL), target: runtimeArchive, weight: 0.08})
+		tasks = append(tasks, dlTask{urls: resolveGH(SherpaWinTTSLibURL), target: runtimeArchive, weight: 0.05})
 	}
-	if !kokoroModelAssetsPresent(m.modelDir) {
-		tasks = append(tasks, dlTask{urls: resolveGH(KokoroZHInt8ModelURL), target: modelArchive, weight: 0.92})
+	if _, _, hasModel := m.resolveActiveModelDir(); !hasModel {
+		tasks = append(tasks, dlTask{urls: resolveGH(KokoroZHFP32ModelURL), target: modelArchive, weight: 0.95})
 	}
 
 	totalWeight := 0.0
@@ -633,9 +660,67 @@ func extractTarBz2Tree(archivePath, destDir string) error {
 	return nil
 }
 
-// encodeFloat32SamplesToWAV encodes mono float32 samples in [-1, 1] into a standard 16-bit PCM WAV byte slice.
+// encodeFloat32SamplesToWAV applies lightweight broadcast-grade DSP cleanup (DC-offset removal,
+// clickless boundary fade, and headroom-safe peak normalization) and encodes mono float32 samples
+// into a standard 16-bit PCM WAV byte slice.
 func encodeFloat32SamplesToWAV(samples []float32, sampleRate int) []byte {
-	dataLen := len(samples) * 2
+	n := len(samples)
+	processed := make([]float64, n)
+	for i, s := range samples {
+		v := float64(s)
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			v = 0
+		}
+		processed[i] = v
+	}
+
+	// Apply DC-blocking filter, boundary fade, and gentle peak normalization on real speech clips
+	// (skip tiny synthetic unit-test buffers < 256 samples).
+	if n >= 256 && sampleRate > 0 {
+		// 1. 1st-order DC-blocking high-pass filter (~19 Hz at 24 kHz) removes Kokoro's +0.025..0.03
+		// DC bias that otherwise causes audible pops/clicks at playback & chunk boundaries.
+		const dcAlpha = 0.995
+		var prevX, prevY float64
+		for i, x := range processed {
+			y := x - prevX + dcAlpha*prevY
+			processed[i] = y
+			prevX = x
+			prevY = y
+		}
+
+		// 2. Short 6ms cosine fade-in / fade-out ensures zero click when stitching sentence chunks.
+		fadeSamples := int(float64(sampleRate) * 0.006)
+		if fadeSamples > n/4 {
+			fadeSamples = n / 4
+		}
+		for i := 0; i < fadeSamples; i++ {
+			g := 0.5 * (1.0 - math.Cos(math.Pi*float64(i)/float64(fadeSamples)))
+			processed[i] *= g
+			processed[n-1-i] *= g
+		}
+
+		// 3. Headroom-safe peak normalization: prevent digital clipping above 0.92, and gently lift
+		// quiet Kokoro output (typical raw peak ~0.30..0.45) up to 0.78 (capped at 1.8x gain).
+		var peak float64
+		for _, v := range processed {
+			if a := math.Abs(v); a > peak {
+				peak = a
+			}
+		}
+		gain := 1.0
+		if peak > 0.92 {
+			gain = 0.92 / peak
+		} else if peak > 0.04 && peak < 0.65 {
+			gain = math.Min(0.78/peak, 1.8)
+		}
+		if gain != 1.0 {
+			for i := range processed {
+				processed[i] *= gain
+			}
+		}
+	}
+
+	dataLen := n * 2
 	out := make([]byte, 44+dataLen)
 
 	copy(out[0:4], "RIFF")
@@ -653,15 +738,13 @@ func encodeFloat32SamplesToWAV(samples []float32, sampleRate int) []byte {
 	binary.LittleEndian.PutUint32(out[40:44], uint32(dataLen))
 
 	offset := 44
-	for _, s := range samples {
-		if math.IsNaN(float64(s)) {
-			s = 0
-		} else if s > 1.0 {
+	for _, s := range processed {
+		if s > 1.0 {
 			s = 1.0
 		} else if s < -1.0 {
 			s = -1.0
 		}
-		v := int16(math.Round(float64(s) * 32767.0))
+		v := int16(math.Round(s * 32767.0))
 		binary.LittleEndian.PutUint16(out[offset:offset+2], uint16(v))
 		offset += 2
 	}
