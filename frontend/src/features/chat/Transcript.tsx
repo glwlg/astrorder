@@ -3,12 +3,16 @@ import { AsyncUserInputCard, isAsyncQuestion, hasLaterNativeInput } from '../../
 import { ArtifactReviewCard } from '../../components/ArtifactReviewCard'
 import { QuickConfirmBar } from '../../components/QuickConfirmBar'
 import { collectTurnArtifactReviews, type ArtifactReviewItem } from '../../domain/artifactReview'
-import { IconArrowDown, IconPaperclip, IconRefresh, IconTool, IconVectorTriangle } from '@tabler/icons-react'
+import { IconArrowDown, IconBookmarkPlus, IconPaperclip, IconRefresh, IconTool, IconVectorTriangle } from '@tabler/icons-react'
 import { ActionIcon, Anchor, Button, Group, Menu, Paper, Stack, Text, Tooltip } from '@mantine/core'
+import { notifications } from '@mantine/notifications'
+import { QueryClientContext } from '@tanstack/react-query'
 import { IconCheck, IconChecks, IconCopy, IconEdit, IconGitFork, IconHistory, IconPencil, IconShieldCheck, IconSparkles, IconX } from '@tabler/icons-react'
-import type { SessionCheckpoint } from '../../api/client'
+import { useInRouterContext, useNavigate } from 'react-router-dom'
+import { api, type SessionCheckpoint } from '../../api/client'
 import { mapCheckpointsToMessages } from '../../domain/turnCheckpoints'
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { usePluginSettingsStore, WORKSPACE_NOOSPHERE_PLUGIN_ID } from '../plugins/pluginSettingsStore'
 import { TurnMinimap } from './TurnMinimap'
 import { InlineNotice } from '../../components/InlineNotice'
 import type { Approval, Attachment, Message, OutboxEntry, Session } from '../../domain/types'
@@ -215,6 +219,205 @@ export const AttachmentList = memo(function AttachmentList({
   )
 })
 
+const DEFAULT_CAPTURE_REALMS: Array<{ id: string; name: string }> = [
+  { id: 'realm_work', name: '工作' },
+  { id: 'realm_invest', name: '个人投资' },
+  { id: 'realm_life', name: '生活' },
+]
+
+const QUICK_CAPTURE_KINDS = [
+  { value: 'preference', label: '偏好' },
+  { value: 'decision', label: '决定' },
+  { value: 'schedule', label: '日程' },
+  { value: 'insight', label: '笔记' },
+] as const
+
+function deriveQuickCaptureTitle(raw: string): string {
+  const firstLine =
+    raw
+      .split(/\r?\n/)
+      .map((line) =>
+        line
+          .trim()
+          .replace(/^#+\s*/, '')
+          .replace(/^>\s*/, '')
+          .replace(/^[-*•]\s*/, '')
+          .replace(/^\d+[.)]\s*/, '')
+          .replace(/[*_`~]+/g, '')
+          .trim(),
+      )
+      .find(Boolean) || ''
+  if (!firstLine) return '对话摘录'
+  return firstLine.length > 48 ? `${firstLine.slice(0, 48)}…` : firstLine
+}
+
+function RouterNavigateBridge({ onBind }: { onBind: (fn: (to: string) => void) => void }) {
+  const navigate = useNavigate()
+  useEffect(() => {
+    onBind((to: string) => navigate(to))
+  }, [navigate, onBind])
+  return null
+}
+
+function QuickNoosphereCaptureBar({
+  messageText,
+  onClose,
+}: {
+  messageText: string
+  onClose: () => void
+}) {
+  const queryClient = useContext(QueryClientContext)
+  const inRouter = useInRouterContext()
+  const navRef = useRef<((to: string) => void) | null>(null)
+  const handleBindNav = useCallback((fn: (to: string) => void) => {
+    navRef.current = fn
+  }, [])
+
+  const [realms, setRealms] = useState<Array<{ id: string; name: string }>>(DEFAULT_CAPTURE_REALMS)
+  const [realmId, setRealmId] = useState<string>(() => {
+    try {
+      const saved = window.localStorage.getItem('astrorder:noosphere-home-realm')
+      if (saved && saved.trim()) return saved.trim()
+    } catch {
+      // ignore storage errors
+    }
+    return 'realm_work'
+  })
+  const [kind, setKind] = useState<string>('insight')
+  const [title, setTitle] = useState<string>(() => deriveQuickCaptureTitle(messageText))
+  const [saving, setSaving] = useState(false)
+
+  useEffect(() => {
+    let active = true
+    if (typeof api.getNoosphereOverview !== 'function') return
+    void api
+      .getNoosphereOverview()
+      .then((res) => {
+        if (!active) return
+        const list = (res?.realms || [])
+          .filter((r) => !r.archived)
+          .map((r) => ({ id: r.id, name: r.name }))
+        if (list.length > 0) {
+          setRealms(list)
+          setRealmId((cur) => (list.some((r) => r.id === cur) ? cur : list[0].id))
+        }
+      })
+      .catch(() => {})
+    return () => {
+      active = false
+    }
+  }, [])
+
+  const jumpToCodex = useCallback((memoryId: string, savedRealmId: string) => {
+    const isMobilePath = typeof window !== 'undefined' && window.location.pathname.startsWith('/mobile')
+    const base = isMobilePath ? '/mobile/noosphere' : '/noosphere'
+    const params = new URLSearchParams({ tab: 'codex', memory: memoryId })
+    if (savedRealmId) params.set('realm', savedRealmId)
+    const target = `${base}?${params.toString()}`
+    if (navRef.current) {
+      navRef.current(target)
+    } else if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('astrorder:navigate', { detail: { to: target } }))
+    }
+  }, [])
+
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault()
+    if (saving || typeof api.captureNoosphereMemory !== 'function') return
+    const cleanTitle = title.trim() || deriveQuickCaptureTitle(messageText)
+    setSaving(true)
+    try {
+      const res = await api.captureNoosphereMemory({
+        realm_id: realmId || 'realm_work',
+        kind,
+        title: cleanTitle,
+        content: messageText.trim().slice(0, 4000),
+        ...(kind === 'schedule' ? { time_blocking: true } : {}),
+      })
+      if (queryClient) {
+        void queryClient.invalidateQueries({ queryKey: ['astrorder', 'noosphere'] })
+      }
+      const realmLabel = realms.find((r) => r.id === (res?.memory?.realm_id || realmId))?.name || '识海'
+      const savedId = res?.memory?.id || ''
+      const savedRealm = res?.memory?.realm_id || realmId
+      notifications.show({
+        color: 'teal',
+        autoClose: 5000,
+        title: `已记入「${realmLabel}」识海`,
+        message: savedId ? `${cleanTitle}（点击前往准则查看）` : cleanTitle,
+        style: savedId ? { cursor: 'pointer' } : undefined,
+        onClick: savedId ? () => jumpToCodex(savedId, savedRealm) : undefined,
+      })
+      onClose()
+    } catch (err) {
+      notifications.show({
+        color: 'red',
+        message: err instanceof Error ? err.message : '记入识海失败，请稍后重试',
+      })
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <form
+      className="noo-quick-capture-bar"
+      data-testid="noosphere-quick-capture-bar"
+      onSubmit={(e) => void handleSubmit(e)}
+      onKeyDown={(e) => {
+        if (e.key === 'Escape') {
+          e.preventDefault()
+          onClose()
+        }
+      }}
+    >
+      {inRouter && <RouterNavigateBridge onBind={handleBindNav} />}
+      <select
+        className="noo-quick-capture-select"
+        aria-label="目标识海域"
+        value={realmId}
+        onChange={(e) => setRealmId(e.currentTarget.value)}
+        disabled={saving}
+      >
+        {realms.map((rm) => (
+          <option key={rm.id} value={rm.id}>
+            {rm.name}
+          </option>
+        ))}
+      </select>
+      <select
+        className="noo-quick-capture-select"
+        aria-label="记忆类型"
+        value={kind}
+        onChange={(e) => setKind(e.currentTarget.value)}
+        disabled={saving}
+      >
+        {QUICK_CAPTURE_KINDS.map((opt) => (
+          <option key={opt.value} value={opt.value}>
+            {opt.label}
+          </option>
+        ))}
+      </select>
+      <input
+        type="text"
+        className="noo-quick-capture-input"
+        aria-label="记忆标题"
+        value={title}
+        onChange={(e) => setTitle(e.currentTarget.value)}
+        placeholder="输入简短标题…"
+        disabled={saving}
+        autoFocus
+      />
+      <button type="submit" className="noo-quick-capture-btn is-primary" disabled={saving}>
+        {saving ? '保存中…' : '保存'}
+      </button>
+      <button type="button" className="noo-quick-capture-btn" onClick={onClose} disabled={saving}>
+        取消
+      </button>
+    </form>
+  )
+}
+
 function messageLabel(message: Message): string {
   if (message.kind === 'thinking') return '思考'
   if (message.kind === 'tool' || message.role === 'tool') return message.tool?.name ? `工具 · ${String(message.tool.name)}` : '工具活动'
@@ -271,6 +474,8 @@ const MessageItem = memo(function MessageItem({
     message.text.startsWith('/review')
   )
   const [copied, setCopied] = useState(false)
+  const [captureOpen, setCaptureOpen] = useState(false)
+  const noosphereEnabled = usePluginSettingsStore((s) => s.isPluginEnabled(WORKSPACE_NOOSPHERE_PLUGIN_ID))
   const imageAttachmentNames = useMemo(() => {
     if (message.attachments.length === 0) return EMPTY_ATTACHMENT_NAMES
     const names = message.attachments
@@ -392,6 +597,21 @@ const MessageItem = memo(function MessageItem({
             {copied ? <IconCheck size={13} color="var(--astr-teal, #12b886)" /> : <IconCopy size={13} />}
           </ActionIcon>
         </Tooltip>}
+        {noosphereEnabled && message.text && message.text.trim() && (
+          <Tooltip label="记入识海" position="top" withArrow>
+            <ActionIcon
+              variant="subtle"
+              size="xs"
+              color={captureOpen ? 'indigo' : 'gray'}
+              onClick={() => setCaptureOpen((v) => !v)}
+              aria-label="记入识海"
+              aria-pressed={captureOpen}
+              className="message-action-btn"
+            >
+              <IconBookmarkPlus size={13} />
+            </ActionIcon>
+          </Tooltip>
+        )}
         {!isUser && message.text && message.text.trim().length >= 32 && (
           <Tooltip label="在富文档写作台中继续编辑并导出 Word / PPT" position="top" withArrow>
             <ActionIcon
@@ -619,6 +839,12 @@ const MessageItem = memo(function MessageItem({
         {inlineMeta && metadata}
       </Paper>
       {!inlineMeta && metadata}
+      {captureOpen && message.text && (
+        <QuickNoosphereCaptureBar
+          messageText={message.text}
+          onClose={() => setCaptureOpen(false)}
+        />
+      )}
     </article>
   )
 })
@@ -1103,7 +1329,7 @@ export const Transcript = memo(function Transcript({
   const noosphereReceiptByMsgId = useMemo(() => {
     const map = new Map<string, NoosphereSyncReceiptSummary>()
     let turnTools: Message[] = []
-    for (const row of renderedRows) {
+    for (const row of visualRows) {
       if (row.kind === 'pack') {
         turnTools.push(...row.pack)
         continue
@@ -1123,7 +1349,7 @@ export const Transcript = memo(function Transcript({
       }
     }
     return map
-  }, [renderedRows])
+  }, [visualRows])
   const renderedMessages = useMemo(() => {
     if (hiddenRowCount === 0) return visibleMessages
     const out: Message[] = []

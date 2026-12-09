@@ -23,6 +23,11 @@ import { describeTool, extractToolArgs, FileChangeDiffBlock, fileChangeDiffs, fo
 import { ToolOutputBlock } from '../chat/ToolOutputBlock'
 import { isCompactionMessage, CompactionDivider } from '../chat/CompactionDivider'
 import { HandoffSummaryCard, shouldShowHandoffSummaryCard } from '../chat/HandoffSummaryCard'
+import {
+  extractNoosphereSyncReceipt,
+  NoosphereSyncReceiptStrip,
+  type NoosphereSyncReceiptSummary,
+} from '../chat/NoosphereSyncReceipt'
 import type { ImSharePayload } from '../imShare/channelShare'
 
 export interface MessageActionAnchor {
@@ -169,6 +174,41 @@ export function MobileTranscript({ session, messages, activityBreaks, commands =
     () => mapCheckpointsToMessages(rows, checkpoints ?? []),
     [rows, checkpoints],
   )
+  const noosphereReceiptByMsgId = useMemo(() => {
+    const map = new Map<string, NoosphereSyncReceiptSummary>()
+    let turnTools: Message[] = []
+    for (let i = 0; i < rows.length; i += 1) {
+      const m = rows[i]
+      if (isCompactionMessage(m)) continue
+      if (activity(m)) {
+        const pack = packs.get(i)
+        if (pack) turnTools.push(...pack)
+        continue
+      }
+      if (m.role === 'user') {
+        turnTools = []
+        continue
+      }
+      if (m.role === 'assistant' && turnTools.length > 0) {
+        let hasLaterAssistantInTurn = false
+        for (let j = i + 1; j < rows.length; j += 1) {
+          const later = rows[j]
+          if (isCompactionMessage(later) || activity(later)) continue
+          if (later.role === 'user') break
+          if (later.role === 'assistant') {
+            hasLaterAssistantInTurn = true
+            break
+          }
+        }
+        if (!hasLaterAssistantInTurn) {
+          const receipt = extractNoosphereSyncReceipt(turnTools)
+          if (receipt) map.set(m.id, receipt)
+          turnTools = []
+        }
+      }
+    }
+    return map
+  }, [packs, rows])
   useEffect(() => {
     highlightScrolledRef.current = null
     highlightLoadAttemptsRef.current = 0
@@ -398,6 +438,9 @@ export function MobileTranscript({ session, messages, activityBreaks, commands =
             )
           })()}
         </article>
+        {m.role === 'assistant' && noosphereReceiptByMsgId.has(m.id) && (
+          <NoosphereSyncReceiptStrip receipt={noosphereReceiptByMsgId.get(m.id)!} />
+        )}
         {msgArtifacts?.map((entry) => (
           <div key={`m-artifact:${entry.artifact.messageId}:${entry.artifact.path || entry.artifact.sourceIndex}`} className="m-artifact-entry">
             <ArtifactReviewCard

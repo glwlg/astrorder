@@ -284,4 +284,71 @@ describe('buildActionInboxItems', () => {
 
     expect(items).toEqual([])
   })
+
+  it('excludes all Noosphere managed-workspace and bound steward sessions from Action Inbox', () => {
+    const lifeChat = makeSession({
+      id: 's-life-dinner',
+      title: '今晚吃什么',
+      workspace: '/home/fixture/.astrorder/noosphere-realms/life',
+      status: 'idle',
+    })
+    const legacyBoundChat = makeSession({
+      id: 's-work-legacy',
+      title: '识海',
+      workspace: '/home/fixture/workspace/glgc/pm',
+      status: 'idle',
+    })
+    const ordinaryCodeChat = makeSession({
+      id: 's-code',
+      title: '修复登录鉴权',
+      workspace: '/home/fixture/workspace/astrorder',
+      status: 'idle',
+    })
+
+    const notices: Record<string, EventNotification> = {
+      'n-1': {
+        key: 'n-1',
+        agent_id: 'agent-1',
+        session_id: 's-life-dinner',
+        kind: 'task_completed',
+        title: '会话已完成',
+        message: '今晚吃什么 · 会话已完成',
+        created_at: '2026-12-08T13:45:00Z',
+        cursor: 31,
+      },
+      'n-2': {
+        key: 'n-2',
+        agent_id: 'agent-1',
+        session_id: 's-work-legacy',
+        kind: 'task_completed',
+        title: '会话已完成',
+        message: '识海 · 会话已完成',
+        created_at: '2026-12-08T13:44:00Z',
+        cursor: 30,
+      },
+      'n-3': {
+        key: 'n-3',
+        agent_id: 'agent-1',
+        session_id: 's-code',
+        kind: 'task_completed',
+        title: '会话已完成',
+        message: '修复登录鉴权 · 会话已完成',
+        created_at: '2026-12-08T13:43:00Z',
+        cursor: 29,
+      },
+    }
+
+    const items = buildActionInboxItems({
+      sessions: [lifeChat, legacyBoundChat, ordinaryCodeChat],
+      agents: { 'agent-1': readyAgent },
+      approvals: {},
+      messages: {},
+      notifications: notices,
+      isUnread: () => true,
+      excludedSessionKeys: new Set([scopeKey('agent-1', 's-work-legacy')]),
+      excludedWorkspaces: new Set(['/home/fixture/workspace/glgc/pm']),
+    })
+
+    expect(items.map((i) => i.sessionId)).toEqual(['s-code'])
+  })
 })

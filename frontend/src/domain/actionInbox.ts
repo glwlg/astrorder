@@ -5,7 +5,12 @@ import {
   sameAsyncQuestion,
 } from '../components/AsyncUserInputCard'
 import { isUserInput } from '../components/UserInputCard'
-import { displaySessionTitle, isHiddenRailSession, sessionActivityStatus } from '../components/sessionRailModel'
+import {
+  displaySessionTitle,
+  isHiddenRailSession,
+  isManagedNoosphereWorkspace,
+  sessionActivityStatus,
+} from '../components/sessionRailModel'
 import {
   collectTurnArtifactReviews,
   isArtifactFeedbackPending,
@@ -45,6 +50,40 @@ export interface BuildActionInboxInput {
   commands?: Record<string, Command>
   notifications: Record<string, EventNotification>
   isUnread: (sessionKey: string) => boolean
+  excludedSessionKeys?: ReadonlySet<string>
+  excludedWorkspaces?: ReadonlySet<string>
+}
+
+function normalizeInboxWorkspace(raw?: string | null): string {
+  if (!raw) return ''
+  let normalized = raw.trim().replace(/\\/g, '/')
+  if (normalized.length > 1) normalized = normalized.replace(/\/+$/, '')
+  if (/^[A-Z]:\//.test(normalized)) {
+    normalized = normalized[0].toLowerCase() + normalized.slice(1)
+  }
+  return normalized
+}
+
+function isNoosphereExcludedSession(
+  key: string,
+  session: Session | undefined,
+  excludedKeys?: ReadonlySet<string>,
+  excludedWorkspaces?: ReadonlySet<string>,
+): boolean {
+  if (excludedKeys?.has(key)) return true
+  const ws = session?.worktree_root_workspace || session?.workspace
+  if (isManagedNoosphereWorkspace(ws)) return true
+  if (excludedWorkspaces && excludedWorkspaces.size > 0 && ws) {
+    const normWs = normalizeInboxWorkspace(ws)
+    if (normWs) {
+      for (const excluded of excludedWorkspaces) {
+        if (excluded && (normWs === excluded || normWs.startsWith(`${excluded}/`))) {
+          return true
+        }
+      }
+    }
+  }
+  return false
 }
 
 function compactText(raw: string | null | undefined, maxLen = 140): string {
@@ -121,11 +160,27 @@ function hasLaterAgentProgress(rows: Message[], index: number): boolean {
 }
 
 export function buildActionInboxItems(input: BuildActionInboxInput): ActionInboxItem[] {
-  const { sessions, agents, approvals, messages, commands = {}, notifications, isUnread } = input
+  const {
+    sessions,
+    agents,
+    approvals,
+    messages,
+    commands = {},
+    notifications,
+    isUnread,
+    excludedSessionKeys,
+    excludedWorkspaces,
+  } = input
   const sessionMap = new Map<string, Session>()
   for (const session of sessions) {
     sessionMap.set(scopeKey(session.agent_id, session.id), session)
   }
+  const normalizedExcludedWorkspaces =
+    excludedWorkspaces && excludedWorkspaces.size > 0
+      ? new Set([...excludedWorkspaces].map((w) => normalizeInboxWorkspace(w)).filter(Boolean))
+      : undefined
+  const isExcluded = (key: string, session?: Session) =>
+    isNoosphereExcludedSession(key, session ?? sessionMap.get(key), excludedSessionKeys, normalizedExcludedWorkspaces)
   const commandsBySession = new Map<string, Command[]>()
   for (const cmd of Object.values(commands)) {
     const key = scopeKey(cmd.agent_id, cmd.session_id)
@@ -145,6 +200,7 @@ export function buildActionInboxItems(input: BuildActionInboxInput): ActionInbox
     if (approval.state !== 'pending' || !approval.agent_id || !approval.session_id) continue
     const key = scopeKey(approval.agent_id, approval.session_id)
     const session = sessionMap.get(key)
+    if (isExcluded(key, session)) continue
     const agent = agents[approval.agent_id]
     const question = isUserInput(approval)
     coveredAnySessions.add(key)
@@ -176,6 +232,7 @@ export function buildActionInboxItems(input: BuildActionInboxInput): ActionInbox
   for (const session of sessions) {
     if (session.status !== 'waiting_approval') continue
     const key = scopeKey(session.agent_id, session.id)
+    if (isExcluded(key, session)) continue
     if (coveredApprovalSessions.has(key) || coveredQuestionSessions.has(key)) continue
     coveredApprovalSessions.add(key)
     coveredAnySessions.add(key)
@@ -202,6 +259,7 @@ export function buildActionInboxItems(input: BuildActionInboxInput): ActionInbox
   for (const [key, bag] of Object.entries(messages)) {
     if (coveredQuestionSessions.has(key)) continue
     const session = sessionMap.get(key)
+    if (isExcluded(key, session)) continue
     if (session?.status === 'running') continue
     const rows = sortedSessionMessages(bag)
     const sessionCommands = commandsBySession.get(key) || []
@@ -243,6 +301,7 @@ export function buildActionInboxItems(input: BuildActionInboxInput): ActionInbox
   for (const [key, bag] of Object.entries(messages)) {
     if (coveredQuestionSessions.has(key) || coveredApprovalSessions.has(key)) continue
     const session = sessionMap.get(key)
+    if (isExcluded(key, session)) continue
     if (session?.status === 'running' || session?.control_state === 'readonly') continue
     const rows = sortedSessionMessages(bag)
     const sessionCommands = commandsBySession.get(key) || []
@@ -284,6 +343,7 @@ export function buildActionInboxItems(input: BuildActionInboxInput): ActionInbox
   for (const session of sessions) {
     if (isHiddenRailSession(session)) continue
     const key = scopeKey(session.agent_id, session.id)
+    if (isExcluded(key, session)) continue
     if (coveredAnySessions.has(key)) continue
     const activity = sessionActivityStatus(session)
     if (activity === 'running' || activity === 'waiting_approval') continue
@@ -312,6 +372,7 @@ export function buildActionInboxItems(input: BuildActionInboxInput): ActionInbox
   for (const session of sessions) {
     if (isHiddenRailSession(session)) continue
     const key = scopeKey(session.agent_id, session.id)
+    if (isExcluded(key, session)) continue
     if (coveredAnySessions.has(key)) continue
     const activity = sessionActivityStatus(session)
     if (activity === 'running' || activity === 'waiting_approval') continue

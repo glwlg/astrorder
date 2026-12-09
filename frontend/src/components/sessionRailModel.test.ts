@@ -274,6 +274,42 @@ describe('session rail hygiene', () => {
     ])).toEqual(['keep'])
   })
 
+  it('hides managed noosphere-realms workspaces and catalog projects from the regular project rail', () => {
+    const groups = buildProjectGroups(
+      [
+        railSession({ id: 'normal-code', title: '主仓库开发', workspace: '/home/fixture/workspace/astrorder' }),
+        railSession({ id: 'realm-work', title: '工作域日常', workspace: '/home/fixture/.astrorder/noosphere-realms/work' }),
+        railSession({ id: 'realm-life', title: '生活域安排', workspace: '/home/fixture/.astrorder/noosphere-realms/life' }),
+        railSession({ id: 'realm-win', title: 'Windows 投资域', workspace: 'C:\\Users\\fixture\\AppData\\Local\\Astrorder\\noosphere-realms\\invest' }),
+      ],
+      {},
+      [
+        {
+          id: 'p-code',
+          project_id: 'p-code',
+          project_name: 'astrorder',
+          source_id: 'local-codex',
+          agent_id: 'local-codex',
+          workspace: '/home/fixture/workspace/astrorder',
+          session_count: 1,
+          updated_at: '2026-12-08T10:00:00Z',
+        },
+        {
+          id: 'p-realm-work',
+          project_id: 'p-realm-work',
+          project_name: 'work',
+          source_id: 'local-codex',
+          agent_id: 'local-codex',
+          workspace: '/home/fixture/.astrorder/noosphere-realms/work',
+          session_count: 2,
+          updated_at: '2026-12-08T10:00:00Z',
+        },
+      ],
+    )
+    expect(groups.map((g) => g.label)).toEqual(['astrorder'])
+    expect(groups.flatMap((g) => g.sessions).map((s) => s.id)).toEqual(['normal-code'])
+  })
+
   it('keeps approval-assessment and review-subagent sessions discoverable', () => {
     expect(railIds([
       railSession({ id: 'ordinary', title: 'The following is the Codex agent history' }),

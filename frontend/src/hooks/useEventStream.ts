@@ -416,7 +416,7 @@ export function useEventStream(
         lastFullResumeAt = now;
         lastWakeResumeAt = now;
         void refreshGroups();
-        for (const resource of ["bootstrap", "messages", "commands", "tasks", "session_usage", "session-swarm", "session-schedules", "checkpoints", "learning"]) {
+        for (const resource of ["bootstrap", "messages", "commands", "tasks", "session_usage", "session-swarm", "session-schedules", "checkpoints", "learning", "noosphere", "concierge"]) {
           void queryClient.invalidateQueries({ queryKey: ["astrorder", resource] });
         }
       },

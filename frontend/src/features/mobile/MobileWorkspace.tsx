@@ -374,9 +374,11 @@ export function MobileWorkspace() {
   const isDigestRoute = normalizedPath === '/digest' || normalizedPath.startsWith('/digest/')
   const isInboxRoute = normalizedPath === '/inbox' || normalizedPath.startsWith('/inbox/')
   const isNoosphereChatRoute = normalizedPath === '/noosphere/chat'
+  const isNoosphereVoiceRoute =
+    normalizedPath === '/noosphere/voice' || normalizedPath.startsWith('/noosphere/voice/')
   const isNoosphereRoute =
     normalizedPath === '/noosphere' ||
-    (normalizedPath.startsWith('/noosphere/') && !isNoosphereChatRoute)
+    (normalizedPath.startsWith('/noosphere/') && !isNoosphereChatRoute && !isNoosphereVoiceRoute)
   const isBotsRoute = normalizedPath === '/bots' || normalizedPath.startsWith('/bots/')
   const isAnalyticsRoute = normalizedPath === '/analytics' || normalizedPath.startsWith('/analytics/')
   const isBackupsRoute = normalizedPath === '/backups' || normalizedPath.startsWith('/backups/')
@@ -392,6 +394,7 @@ export function MobileWorkspace() {
     isDigestRoute ||
     isInboxRoute ||
     isNoosphereRoute ||
+    isNoosphereVoiceRoute ||
     isNoosphereChatRoute ||
     isBotsRoute ||
     isAnalyticsRoute ||
@@ -487,7 +490,7 @@ export function MobileWorkspace() {
   )
   const standardWorkspaceRouteMeta = isGroupRoute
     ? { pluginId: WORKSPACE_GROUPS_PLUGIN_ID, page: groupsPage, hideInOfficeMode: true, label: '群聊', mode: 'groups' as const }
-    : isNoosphereRoute && !noosphereAvatarPluginEnabled
+    : isNoosphereRoute
       ? { pluginId: WORKSPACE_NOOSPHERE_PLUGIN_ID, page: noospherePage, hideInOfficeMode: false, label: '识海', mode: 'noosphere' as const }
       : isLearningRoute
       ? { pluginId: WORKSPACE_LEARNING_RADAR_PLUGIN_ID, page: learningPage, hideInOfficeMode: true, label: '成长雷达', mode: 'learning' as const }
@@ -554,8 +557,8 @@ export function MobileWorkspace() {
   const effectiveMeetingsRoute = isMeetingsRoute && meetingsPluginEnabled
   const effectiveDigestRoute = isDigestRoute && digestPluginEnabled
   const effectiveInboxRoute = isInboxRoute
-  const effectiveNoosphereVoiceRoute = isNoosphereRoute && noosphereAvatarPluginEnabled
-  const effectiveNoospherePageRoute = isNoosphereRoute && !noosphereAvatarPluginEnabled && noospherePluginEnabled && Boolean(noospherePage)
+  const effectiveNoosphereVoiceRoute = isNoosphereVoiceRoute && noosphereAvatarPluginEnabled
+  const effectiveNoospherePageRoute = isNoosphereRoute && noospherePluginEnabled && Boolean(noospherePage)
   const effectiveNoosphereRoute = effectiveNoosphereVoiceRoute || effectiveNoospherePageRoute
   const effectiveNoosphereChatRoute = isNoosphereChatRoute && noosphereBound
   const effectivePluginsRoute = isPluginsRoute
@@ -595,7 +598,8 @@ export function MobileWorkspace() {
     (isIntegrationRoute && !effectiveIntegrationRoute) ||
     (isExtPageRoute && !effectiveExtPageRoute && !isExtPagePending) ||
     (isHomeRoute && !effectiveHomeRoute) ||
-    (isNoosphereRoute && !effectiveNoosphereRoute && !isWorkspacePagePending) ||
+    (isNoosphereRoute && !effectiveNoospherePageRoute && !isWorkspacePagePending) ||
+    (isNoosphereVoiceRoute && !effectiveNoosphereVoiceRoute) ||
     (isNoosphereChatRoute && !(noosphereAvatarPluginEnabled && conciergeQuery.isPending) && !noosphereBound)
   const activeOfficePage: 'home' | 'chat' | 'noosphere' | 'inbox' | 'meetings' | 'digest' | null =
     isOfficeHomeView
@@ -764,12 +768,16 @@ export function MobileWorkspace() {
   }, [isOfficeMode, mobileUrl, navigate, noosphereBound, sessions])
   const exitNoosphereVoice = useCallback(() => {
     setSheet(null)
+    if (route.get('from') === 'desktop') {
+      navigate('/chat', { replace: true })
+      return
+    }
     if (noosphereBound) {
       navigate(mobileUrl('/mobile/noosphere/chat'), { replace: true })
       return
     }
     returnToChat()
-  }, [mobileUrl, navigate, noosphereBound, returnToChat])
+  }, [mobileUrl, navigate, noosphereBound, returnToChat, route])
   const openChatFromOfficeNav = () => {
     setSheet(null)
     if (!isNonChatRoute && selected) return
@@ -1840,9 +1848,9 @@ export function MobileWorkspace() {
     : isOfficeHomeView
       ? { title: '办公首页', ariaLabel: '办公首页，打开会话列表', drawerTab: 'sessions' as const }
       : isNoosphereUnifiedView
-        ? { title: conciergeQuery.data?.settings?.bound_project_name?.trim() || '识海', ariaLabel: '识海对话，打开会话列表', drawerTab: 'sessions' as const }
+        ? { title: '识海', ariaLabel: '识海对话，打开会话列表', drawerTab: 'sessions' as const }
       : effectiveNoosphereVoiceRoute
-        ? { title: '识海 · 化身', ariaLabel: '识海化身，打开会话列表', drawerTab: 'sessions' as const }
+        ? { title: '识海语音', ariaLabel: '识海语音，打开会话列表', drawerTab: 'sessions' as const }
         : effectiveNoospherePageRoute
           ? { title: '识海', ariaLabel: '识海，打开会话列表', drawerTab: 'sessions' as const }
         : effectiveInboxRoute
@@ -1927,8 +1935,11 @@ export function MobileWorkspace() {
     ...(noosphereBound
       ? [{ id: 'noosphere-chat', label: '识海对话', icon: <NoosphereIcon size={22} />, active: isNoosphereUnifiedView, onSelect: () => openModuleRoute('/mobile/noosphere/chat') }]
       : []),
-    ...(noospherePluginEnabled && (noosphereAvatarPluginEnabled || Boolean(noospherePage))
-      ? [{ id: 'noosphere', label: noosphereAvatarPluginEnabled ? '识海 · 化身' : '识海', icon: <NoosphereIcon size={22} />, active: effectiveNoosphereRoute, onSelect: () => openModuleRoute('/mobile/noosphere') }]
+    ...(noospherePluginEnabled && Boolean(noospherePage)
+      ? [{ id: 'noosphere', label: '识海', icon: <NoosphereIcon size={22} />, active: effectiveNoospherePageRoute, onSelect: () => openModuleRoute('/mobile/noosphere') }]
+      : []),
+    ...(noosphereAvatarPluginEnabled
+      ? [{ id: 'noosphere-voice', label: '识海语音', icon: <MicrophoneIcon size={22} />, active: effectiveNoosphereVoiceRoute, onSelect: () => openModuleRoute('/mobile/noosphere/voice') }]
       : []),
     { id: 'inbox', label: '待办', icon: <TrayIcon size={22} />, active: effectiveInboxRoute, badge: inboxTotalCount, urgent: inboxUrgentCount > 0, onSelect: () => openModuleRoute('/mobile/inbox') },
     ...(meetingsPluginEnabled
@@ -1987,8 +1998,8 @@ export function MobileWorkspace() {
           <span>对话</span>
         </button>
       )}
-      {!isModuleRoute && noosphereAvatarPluginEnabled && (
-        <button type="button" className="m-apps-trigger" aria-label="识海化身" title="打开识海 · 化身" onClick={() => openModuleRoute('/mobile/noosphere')}>
+      {!isModuleRoute && !isNoosphereUnifiedView && noosphereAvatarPluginEnabled && (
+        <button type="button" className="m-apps-trigger" aria-label="识海语音" title="打开识海语音" onClick={() => openModuleRoute('/mobile/noosphere/voice')}>
           <NoosphereIcon size={21} />
         </button>
       )}
@@ -2004,9 +2015,9 @@ export function MobileWorkspace() {
       {!isModuleRoute && showGroupsEntry && (effectiveGroupRoute
         ? <button aria-label="对话" onClick={() => openDrawer('sessions')}><ChatCircleDotsIcon size={21} /></button>
         : <button aria-label="群聊" onClick={() => openDrawer('groups')}><UsersThreeIcon size={21} /></button>)}
-      {effectiveGroupRoute
+      {!isNoosphereUnifiedView && (effectiveGroupRoute
         ? <button aria-label="新建群聊" onClick={() => setCreateGroupOpened(true)}><IconPlus size={21} /></button>
-        : <button aria-label="新建会话" onClick={() => { setCreateProject(resolveCurrentProject()); setCreateOpened(true) }}><IconPlus size={21} /></button>}
+        : <button aria-label="新建会话" onClick={() => { setCreateProject(resolveCurrentProject()); setCreateOpened(true) }}><IconPlus size={21} /></button>)}
       <Menu position="bottom-end" width={220} withinPortal hideDetached={false}>
         <Menu.Target><button aria-label="应用设置"><IconDotsVertical size={21} /></button></Menu.Target>
         <Menu.Dropdown>
@@ -2115,15 +2126,22 @@ export function MobileWorkspace() {
       </main>
     ) : effectiveNoosphereVoiceRoute ? (
       <main className="m-main m-module-page-main" style={{ padding: 0, overflow: 'hidden' }}>
-        <MobileNoospherePage onExit={exitNoosphereVoice} />
+        <MobileNoospherePage
+          onExit={exitNoosphereVoice}
+          onOpenNoosphere={(targetPath) => {
+            if (route.get('from') === 'desktop') {
+              navigate(targetPath.replace(/^\/mobile/, ''), { replace: true })
+              return
+            }
+            openModuleRoute(targetPath)
+          }}
+        />
       </main>
     ) : effectiveNoospherePageRoute && noospherePage ? (
-      <main className="m-main m-office-page-main">
-        <div className="m-office-page-scroll">
-          <PluginErrorBoundary pluginId={noospherePage.pluginId} pluginName={noospherePage.title}>
-            <noospherePage.component pluginId={noospherePage.pluginId} pageId={noospherePage.id} surface="mobile" />
-          </PluginErrorBoundary>
-        </div>
+      <main className="m-main m-module-page-main m-noosphere-page-main" style={{ padding: 0, overflow: 'hidden' }}>
+        <PluginErrorBoundary pluginId={noospherePage.pluginId} pluginName={noospherePage.title}>
+          <noospherePage.component pluginId={noospherePage.pluginId} pageId={noospherePage.id} surface="mobile" />
+        </PluginErrorBoundary>
       </main>
     ) : isNoosphereUnifiedView && conciergeQuery.data ? (
       <main className="m-main m-module-page-main" style={{ padding: 0, overflow: 'hidden' }}>
@@ -2132,7 +2150,11 @@ export function MobileWorkspace() {
           sessions={sessions}
           agents={agents}
           concierge={conciergeQuery.data}
-          onOpenVoice={() => openModuleRoute('/mobile/noosphere')}
+          onOpenVoice={(targetRealm) =>
+            openModuleRoute(
+              targetRealm ? `/mobile/noosphere/voice?realm=${encodeURIComponent(targetRealm)}` : '/mobile/noosphere/voice',
+            )
+          }
           onOpenSession={(session) => select(session)}
           onNavigatePath={(path) => openModuleRoute(path)}
         />

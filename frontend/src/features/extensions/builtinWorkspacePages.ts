@@ -113,7 +113,7 @@ export const BUILTIN_WORKSPACE_PAGES: readonly ExtensionPageRegistration[] =
       title: '识海（个人认知中枢与脉络）',
       subtitle: '/noosphere',
       to: '/noosphere',
-      keywords: 'noosphere mind capsule 识海 脉络 图谱 星图 原则 记忆 推演 胶囊',
+      keywords: 'noosphere mind 识海 脉络 图谱 星图 准则 原则 记忆 推演',
       icon: IconSparkles,
     },
     source: 'builtin',

@@ -13,7 +13,10 @@ import {
 import type { Message, SessionSchedule } from '../../domain/types'
 import { buildActionInboxItems, countUrgentInboxItems, type ActionInboxItem } from '../../domain/actionInbox'
 import { useSessionUnread } from '../../hooks/useSessionUnread'
-import { WORKSPACE_MEETINGS_PLUGIN_ID } from '../plugins/builtinPlugins'
+import {
+  WORKSPACE_MEETINGS_PLUGIN_ID,
+  WORKSPACE_NOOSPHERE_AVATAR_PLUGIN_ID,
+} from '../plugins/builtinPlugins'
 import { usePluginSettingsStore } from '../plugins/pluginSettingsStore'
 import { selectSessions, useAstrorderStore } from '../../state/store'
 
@@ -71,6 +74,7 @@ export function useActionInbox(activeSessionKey?: string): {
   const commands = useAstrorderStore((state) => state.commands)
   const notifications = useAstrorderStore((state) => state.notifications)
   const meetingsEnabled = usePluginSettingsStore((s) => s.isPluginEnabled(WORKSPACE_MEETINGS_PLUGIN_ID))
+  const noosphereAvatarEnabled = usePluginSettingsStore((s) => s.isPluginEnabled(WORKSPACE_NOOSPHERE_AVATAR_PLUGIN_ID))
   const { isUnread, markRead } = useSessionUnread(activeSessionKey)
 
   useEffect(() => {
@@ -130,13 +134,51 @@ export function useActionInbox(activeSessionKey?: string): {
           return { items: [] }
         }
       },
-      enabled: hasQueryClient,
+      enabled: hasQueryClient && noosphereAvatarEnabled,
       staleTime: 60_000,
       refetchOnWindowFocus: false,
       retry: false,
     },
     queryClient,
   )
+
+  const conciergeQuery = useQuery(
+    {
+      queryKey: ['astrorder', 'concierge', 'state'],
+      queryFn: async () => {
+        if (typeof api.getConciergeState !== 'function') return null
+        try {
+          return await api.getConciergeState()
+        } catch {
+          return null
+        }
+      },
+      enabled: hasQueryClient && noosphereAvatarEnabled,
+      staleTime: 60_000,
+      refetchOnWindowFocus: false,
+      retry: false,
+    },
+    queryClient,
+  )
+
+  const { excludedSessionKeys, excludedWorkspaces } = useMemo(() => {
+    const keys = new Set<string>()
+    const workspaces = new Set<string>()
+    const c = conciergeQuery.data
+    if (c) {
+      const stewardKey = (c.steward_session_key || c.settings?.steward_session_key || '').trim()
+      if (stewardKey) keys.add(stewardKey)
+      for (const k of Object.values(c.realm_session_keys || {})) {
+        if (k?.trim()) keys.add(k.trim())
+      }
+      for (const k of Object.values(c.settings?.realm_session_keys || {})) {
+        if (k?.trim()) keys.add(k.trim())
+      }
+      const boundWs = (c.settings?.bound_workspace || '').trim()
+      if (boundWs) workspaces.add(boundWs)
+    }
+    return { excludedSessionKeys: keys, excludedWorkspaces: workspaces }
+  }, [conciergeQuery.data])
 
   const allMeetingActions = useMemo(
     () => (meetingsEnabled ? meetingActionsQuery.data?.items || [] : []),
@@ -166,8 +208,10 @@ export function useActionInbox(activeSessionKey?: string): {
         commands,
         notifications,
         isUnread,
+        excludedSessionKeys,
+        excludedWorkspaces,
       }),
-    [sessions, agents, approvals, messages, commands, notifications, isUnread],
+    [sessions, agents, approvals, messages, commands, notifications, isUnread, excludedSessionKeys, excludedWorkspaces],
   )
 
   const urgentCount = useMemo(() => {

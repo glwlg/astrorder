@@ -2990,6 +2990,23 @@ a { color: inherit; }
 .session-rail-tools .session-search { flex: 1 1 0; width: 0; min-width: 0; }
 .session-rail-tools button { flex-shrink: 0; }
 @media (max-width: 760px) { .agent-connection-select, .agent-kind-select { height: 44px; } .agent-connection-select { font-size: 16px; } }
+/* Prevent iOS Safari / Mobile PWA auto-zoom when tapping <16px inputs/selects (e.g. Mantine size="xs" controls). */
+@media (max-width: 760px), (pointer: coarse) {
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+  select,
+  textarea,
+  .mantine-Input-input,
+  .mantine-Select-input,
+  .mantine-NativeSelect-input,
+  .mantine-PasswordInput-innerInput {
+    font-size: max(1rem, 1em) !important;
+  }
+  .mantine-Input-input,
+  .mantine-Select-input,
+  .mantine-NativeSelect-input {
+    min-height: 40px;
+  }
+}
 .settings-modal .route-page { height: auto; min-height: 0; max-width: none !important; margin: 0 !important; padding: 0 !important; }
 .settings-modal .mantine-Modal-content {
   width: 90vw !important;
@@ -3353,7 +3370,7 @@ a { color: inherit; }
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  height: 22px;
+  min-height: 24px;
   padding: 0 7px;
   border-radius: 6px;
   border: 1px solid transparent;
@@ -3368,6 +3385,14 @@ a { color: inherit; }
 .noo-chat-receipt-btn:hover {
   background: color-mix(in oklab, var(--astr-border) 42%, transparent);
   color: var(--astr-text);
+}
+
+.noo-chat-receipt-btn:focus-visible,
+.noo-chat-receipt-pill:focus-visible,
+.noo-chat-receipt-note.is-link:focus-visible,
+.noo-chat-receipt-more:focus-visible {
+  outline: 2px solid var(--astr-indigo, #3858e9);
+  outline-offset: 1px;
 }
 
 .noo-chat-receipt-btn.is-link {
@@ -3389,8 +3414,8 @@ a { color: inherit; }
 }
 
 .noo-chat-receipt-pill {
-  height: 22px;
-  padding: 0 8px;
+  min-height: 24px;
+  padding: 0 9px;
   border-radius: 999px;
   border: 1px solid color-mix(in oklab, var(--astr-border) 86%, transparent);
   background: var(--astr-surface, #ffffff);
@@ -3409,7 +3434,108 @@ a { color: inherit; }
 .noo-chat-receipt-notes {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  align-items: center;
+  gap: 6px 10px;
   color: var(--astr-muted);
   font-size: 11.5px;
+}
+
+.noo-chat-receipt-note.is-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-height: 24px;
+  padding: 0 7px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in oklab, var(--astr-border) 72%, transparent);
+  background: var(--astr-surface, #ffffff);
+  color: var(--astr-text);
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: border-color 120ms ease, color 120ms ease;
+}
+
+.noo-chat-receipt-note.is-link:hover {
+  border-color: var(--astr-indigo, #3858e9);
+  color: var(--astr-indigo, #3858e9);
+}
+
+.noo-chat-receipt-more {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px dashed color-mix(in oklab, var(--astr-border) 90%, transparent);
+  background: transparent;
+  color: var(--astr-muted);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.noo-chat-receipt-more:hover {
+  color: var(--astr-text);
+  border-color: var(--astr-indigo, #3858e9);
+}
+
+/* Inline one-click Quick Capture bar inside Transcript messages */
+.noo-quick-capture-bar {
+  margin-top: 6px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in oklab, var(--astr-indigo, #4f6bff) 32%, var(--astr-border));
+  background: color-mix(in oklab, var(--astr-surface-muted, #f6f4ef) 70%, var(--astr-surface, #ffffff));
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-width: min(100%, 720px);
+}
+
+.noo-quick-capture-select,
+.noo-quick-capture-input {
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid color-mix(in oklab, var(--astr-border) 92%, transparent);
+  background: var(--astr-surface, #ffffff);
+  color: var(--astr-text);
+  font-size: 12px;
+  font-family: inherit;
+}
+
+.noo-quick-capture-input {
+  flex: 1 1 180px;
+  min-width: 140px;
+}
+
+.noo-quick-capture-select:focus-visible,
+.noo-quick-capture-input:focus-visible,
+.noo-quick-capture-btn:focus-visible {
+  outline: 2px solid var(--astr-indigo, #4f6bff);
+  outline-offset: 1px;
+}
+
+.noo-quick-capture-btn {
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 1px solid color-mix(in oklab, var(--astr-border) 88%, transparent);
+  background: var(--astr-surface, #ffffff);
+  color: var(--astr-text);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.noo-quick-capture-btn.is-primary {
+  background: var(--astr-indigo, #4f6bff);
+  border-color: var(--astr-indigo, #4f6bff);
+  color: #ffffff;
+}
+
+.noo-quick-capture-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }

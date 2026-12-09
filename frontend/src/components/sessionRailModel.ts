@@ -129,6 +129,12 @@ type SessionDecorations = Session & {
   pinned?: boolean
 }
 
+export function isManagedNoosphereWorkspace(workspace: string | null | undefined): boolean {
+  if (!workspace) return false
+  const normalized = workspace.trim().replaceAll('\\', '/')
+  return /(^|\/)noosphere-realms(\/|$)/i.test(normalized)
+}
+
 function workspaceKey(value: string | null | undefined): string | null {
   if (!value) return null
   const windows = /^[a-zA-Z]:[\\/]/.test(value) || value.startsWith('\\\\') || value.startsWith('//')
@@ -256,6 +262,7 @@ export function buildProjectGroups(
   const projectAliases = new Map<string, string>()
 
   for (const catalogProject of projects) {
+    if (isManagedNoosphereWorkspace(catalogProject.workspace)) continue
     const source = sourceKey(catalogProject.source_id, catalogProject.connection_id, catalogProject.agent_id, agents)
     const key = `project:${source}\u0000${catalogProject.project_id}`
     const catalogWs = workspaceKey(catalogProject.workspace)
@@ -289,9 +296,11 @@ export function buildProjectGroups(
 
   for (const session of sessions) {
     if (!sessionMatches(session, query, filter)) continue
+    const effectiveProjectWorkspace = session.worktree_root_workspace || session.workspace
+    if (isManagedNoosphereWorkspace(effectiveProjectWorkspace)) continue
     const source = sourceKey(session.source_id, session.connection_id, session.agent_id, agents)
     const pid = session.project_id
-    const ws = workspaceKey(session.worktree_root_workspace || session.workspace)
+    const ws = workspaceKey(effectiveProjectWorkspace)
     const location = connectionScope(source, session.connection_id, agents[session.agent_id])
     const pname = (session.project_name || '').trim().toLowerCase()
 
@@ -313,7 +322,6 @@ export function buildProjectGroups(
       if (groups.has(homeKey)) key = homeKey
     }
 
-    const effectiveProjectWorkspace = session.worktree_root_workspace || session.workspace
     const project = groups.get(key) || {
       key,
       label: session.project_name || effectiveProjectWorkspace || '未标记项目',

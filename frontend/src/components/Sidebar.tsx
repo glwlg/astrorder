@@ -47,8 +47,10 @@ import {
   WORKSPACE_LEARNING_RADAR_PLUGIN_ID,
   WORKSPACE_MEETINGS_PLUGIN_ID,
   WORKSPACE_MONITOR_PLUGIN_ID,
+  WORKSPACE_NOOSPHERE_AVATAR_PLUGIN_ID,
   WORKSPACE_NOOSPHERE_PLUGIN_ID,
 } from '../features/plugins/builtinPlugins'
+import { NOOSPHERE_HOME_BOUND_CACHE_KEY } from '../features/chat/NoosphereUnifiedHome'
 import { usePluginSettingsStore } from '../features/plugins/pluginSettingsStore'
 import { registerBuiltinWorkspacePages } from '../features/extensions/builtinWorkspacePages'
 import { extensionRegistry, useExtensionRegistryVersion } from '../features/extensions/extensionRegistry'
@@ -350,6 +352,18 @@ export function Sidebar({
   const configuredNavOrder = usePluginSettingsStore((s) => s.pluginConfigs[SIDEBAR_PRIMARY_NAV_CONFIG_KEY]?.order)
   const setPluginConfig = usePluginSettingsStore((s) => s.setPluginConfig)
   const integrationsPluginEnabled = usePluginSettingsStore((s) => s.isPluginEnabled(SIDEBAR_INTEGRATIONS_PLUGIN_ID))
+  const noosphereEnabled = usePluginSettingsStore((s) => s.isPluginEnabled(WORKSPACE_NOOSPHERE_PLUGIN_ID))
+  const noosphereAvatarEnabled = usePluginSettingsStore(
+    (s) =>
+      s.isPluginEnabled(WORKSPACE_NOOSPHERE_PLUGIN_ID) &&
+      s.isPluginEnabled(WORKSPACE_NOOSPHERE_AVATAR_PLUGIN_ID),
+  )
+  const [noosphereAvatarTick, setNoosphereAvatarTick] = useState(0)
+  useEffect(() => {
+    const onChanged = () => setNoosphereAvatarTick((n) => n + 1)
+    window.addEventListener('astrorder:noosphere-avatar-plugin-changed', onChanged)
+    return () => window.removeEventListener('astrorder:noosphere-avatar-plugin-changed', onChanged)
+  }, [])
   const appProfile = useAppProfile()
   const isOfficeProfile = appProfile === 'office'
 
@@ -482,6 +496,60 @@ export function Sidebar({
     refetchOnWindowFocus: false,
     retry: false,
   })
+  const noospherePulse = useQuery({
+    queryKey: ['astrorder', 'noosphere', 'sidebar-pulse'],
+    queryFn: async () => {
+      if (typeof api.getNoosphereOverview !== 'function') return null
+      try {
+        const ov = await api.getNoosphereOverview()
+        const pendingProposals =
+          ov?.stats?.pending_proposals ??
+          (ov?.proposals || []).filter((p) => p.status === 'pending').length
+        const pendingPreflight = ov?.stats?.pending_preflight_count ?? 0
+        const dueDecisions = ov?.stats?.due_decision_count ?? 0
+        return { pendingProposals, pendingPreflight, dueDecisions }
+      } catch {
+        return null
+      }
+    },
+    enabled: !onNavigate && noosphereEnabled,
+    staleTime: 60_000,
+    refetchInterval: userIdle ? false : 120_000,
+    refetchIntervalInBackground: false,
+    refetchOnWindowFocus: false,
+    retry: false,
+  })
+  const noosphereAlertCount =
+    (noospherePulse.data?.pendingProposals || 0) +
+    (noospherePulse.data?.pendingPreflight || 0) +
+    (noospherePulse.data?.dueDecisions || 0)
+  const noosphereUrgent = (noospherePulse.data?.pendingPreflight || 0) > 0
+
+  const conciergeStateQuery = useQuery({
+    queryKey: ['astrorder', 'concierge', 'state'],
+    queryFn: async () => {
+      if (typeof api.getConciergeState !== 'function') return null
+      try {
+        return await api.getConciergeState()
+      } catch {
+        return null
+      }
+    },
+    enabled: !onNavigate && noosphereAvatarEnabled,
+    staleTime: 60_000,
+    refetchOnWindowFocus: false,
+    retry: false,
+  })
+  const isNoosphereHomeBound = useMemo(() => {
+    void noosphereAvatarTick
+    if (!noosphereAvatarEnabled) return false
+    if (conciergeStateQuery.data) return Boolean(conciergeStateQuery.data.bound_mode)
+    try {
+      return window.localStorage.getItem(NOOSPHERE_HOME_BOUND_CACHE_KEY) === '1'
+    } catch {
+      return false
+    }
+  }, [conciergeStateQuery.data, noosphereAvatarEnabled, noosphereAvatarTick])
 
   const isBots = location.pathname.startsWith('/bots')
   const isInbox = location.pathname.startsWith('/inbox')
@@ -669,6 +737,13 @@ export function Sidebar({
                     {inboxTotalCount > 99 ? '99+' : inboxTotalCount}
                   </span>
                 </div>
+              ) : id === 'noosphere' && noosphereAlertCount > 0 ? (
+                <div key={to} className="sidebar-inbox-nav-wrap">
+                  <Tooltip label={`识海（${noosphereAlertCount} 项待确认或提醒）`} position="right" withArrow openDelay={200}>{link}</Tooltip>
+                  <span className={`sidebar-inbox-badge${noosphereUrgent ? ' is-urgent' : ''}`} aria-hidden="true">
+                    {noosphereAlertCount > 99 ? '99+' : noosphereAlertCount}
+                  </span>
+                </div>
               ) : id === 'meetings' && meetingRecording ? (
                 <div key={to} className="sidebar-inbox-nav-wrap">
                   <Tooltip label="会议（实时录制中）" position="right" withArrow openDelay={200}>{link}</Tooltip>
@@ -689,7 +764,7 @@ export function Sidebar({
               ) : id === 'agentAccounts' ? (
                 <SessionAccountsHoverCard key={to} link={link} session={activeSession} agent={activeAgent} />
               ) : (
-                <Tooltip key={to} label={id === 'chat' && isInChatSession ? '回到欢迎页' : label} position="right" withArrow openDelay={200}>{link}</Tooltip>
+                <Tooltip key={to} label={id === 'chat' && isInChatSession ? (isNoosphereHomeBound ? '回到识海对话' : '回到欢迎页') : label} position="right" withArrow openDelay={200}>{link}</Tooltip>
               )
             })}
             {canFoldPrimaryNav && (

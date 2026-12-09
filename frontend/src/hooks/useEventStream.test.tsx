@@ -496,7 +496,9 @@ describe('event stream notifications', () => {
       expect(invalidate).toHaveBeenCalledWith({ queryKey: ['astrorder', 'bootstrap'] })
       expect(invalidate).toHaveBeenCalledWith({ queryKey: ['astrorder', 'messages'] })
       expect(invalidate).toHaveBeenCalledWith({ queryKey: ['astrorder', 'learning'] })
-      expect(invalidate).toHaveBeenCalledTimes(9)
+      expect(invalidate).toHaveBeenCalledWith({ queryKey: ['astrorder', 'noosphere'] })
+      expect(invalidate).toHaveBeenCalledWith({ queryKey: ['astrorder', 'concierge'] })
+      expect(invalidate).toHaveBeenCalledTimes(11)
     } finally {
       view.unmount()
       vi.restoreAllMocks()

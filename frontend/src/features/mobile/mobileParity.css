@@ -486,9 +486,12 @@ body:has(.mobile-workspace) :is(.mantine-Modal-content, .mantine-Modal-header) {
   -webkit-overflow-scrolling: touch;
 }
 
-.mobile-workspace .m-integration-page-main > .route-page {
+.mobile-workspace .m-integration-page-main > .route-page,
+.mobile-workspace .m-noosphere-page-main > .route-page {
   padding: 0;
-  padding-bottom: env(safe-area-inset-bottom, 0px);
+  padding-bottom: 0;
+  height: 100%;
+  overflow: hidden;
 }
 
 .mobile-workspace .m-office-page-scroll {
