@@ -3,6 +3,7 @@ package antigravity
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -80,9 +81,10 @@ func (a *Adapter) fetchModelsUncached(ctx context.Context) ([]map[string]any, er
 			return nil, err
 		}
 		sess, err := a.sshStarter(ctx, ssh.CommandSpec{
-			Executable: a.config.Executable,
-			Args:       args,
-			Dir:        dir,
+			Environment: a.agySSHEnv(),
+			Executable:  a.config.Executable,
+			Args:        args,
+			Dir:         dir,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("Antigravity remote model discovery failed: %w", err)
@@ -103,7 +105,7 @@ func (a *Adapter) fetchModelsUncached(ctx context.Context) ([]map[string]any, er
 		return parseModelsOutput(string(outBytes))
 	}
 	cmd := exec.Command(a.config.Executable, args...)
-	cmd.Env = process.NativeEnvironment(a.config.Environment)
+	cmd.Env = agyLocalEnv(a.config.Environment)
 	cmd.Dir = a.config.Workspace
 	var out bytes.Buffer
 	cmd.Stdout = &out
@@ -155,11 +157,14 @@ func listSessionsForHome(ctx context.Context, home, agentID, connectionID string
 		pRows.Close()
 	}
 
+	hasStatusCol := cols["status"]
 	query := fmt.Sprintf(
-		`SELECT conversation_id,title,last_modified_time,workspace_uris,not_fully_idle,killed,%s,%s,%s FROM conversation_summaries WHERE killed=0 ORDER BY last_modified_time DESC`,
+		`SELECT conversation_id,title,last_modified_time,workspace_uris,not_fully_idle,killed,%s,%s,%s,%s,%s FROM conversation_summaries WHERE killed=0 ORDER BY last_modified_time DESC`,
 		colExpr("parent_conversation_id", `""`),
 		colExpr("nesting_depth", `0`),
 		colExpr("agent_name", `""`),
+		colExpr("status", `""`),
+		colExpr("raw_summary", `NULL`),
 	)
 	rows, err := db.QueryContext(ctx, query)
 	if err != nil {
@@ -169,9 +174,11 @@ func listSessionsForHome(ctx context.Context, home, agentID, connectionID string
 	items := []map[string]any{}
 	for rows.Next() {
 		var id, title, stamp, uris, parentID, agentName string
+		var runStatus sql.NullString
+		var rawSummary []byte
 		var active, killed bool
 		var nestingDepth int
-		if err = rows.Scan(&id, &title, &stamp, &uris, &active, &killed, &parentID, &nestingDepth, &agentName); err != nil {
+		if err = rows.Scan(&id, &title, &stamp, &uris, &active, &killed, &parentID, &nestingDepth, &agentName, &runStatus, &rawSummary); err != nil {
 			return nil, err
 		}
 		if !validID(id) {
@@ -187,7 +194,12 @@ func listSessionsForHome(ctx context.Context, home, agentID, connectionID string
 			title = "@" + agentName
 		}
 		status := "idle"
-		if active {
+		if hasStatusCol {
+			_, hasSubagents := parseSummaryActivityFields(rawSummary)
+			if isCascadeRunStatusActive(runStatus.String) || hasSubagents {
+				status = "running"
+			}
+		} else if active {
 			status = "running"
 		}
 		workspace := ""

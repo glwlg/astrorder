@@ -107,43 +107,239 @@ func inspectResumeForHome(ctx context.Context, home, id string, exitedOwner bool
 	return false, validateResumeStateForHome(ctx, home, id, exitedOwner)
 }
 
-func validateResumeStateForHome(ctx context.Context, home, id string, exitedOwner bool) error {
+// staleIdleBgTaskCutoff bounds how long a silent, non-daemon background
+// run_command in the current turn keeps an otherwise CASCADE_RUN_STATUS_IDLE
+// session (with no running subagents) in "running" state when no log output
+// or ACP activity arrives (e.g. a detached GUI app like cloudmusic.exe that
+// inherited stdout/stderr without IsDaemon=true).
+var staleIdleBgTaskCutoff = 3 * time.Minute
+
+type conversationActivity struct {
+	Known               bool
+	Killed              bool
+	NotFullyIdle        bool
+	RunStatus           string
+	HasStatusColumn     bool
+	BackgroundTaskCount int
+	HasRunningSubagents bool
+	LastUserStepIndex   int
+	// BusyForLifecycle is true when an external/running turn should prevent
+	// resume, deletion, workspace move, or appear as "running" in list.
+	BusyForLifecycle bool
+	// ActiveForReactive is true when monitorReactiveCompletion should keep the
+	// current turn running waiting for completion or reactive wakeup.
+	ActiveForReactive bool
+}
+
+func isCascadeRunStatusActive(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return false
+	}
+	switch trimmed {
+	case "CASCADE_RUN_STATUS_IDLE", "CASCADE_RUN_STATUS_UNSPECIFIED":
+		return false
+	default:
+		return true
+	}
+}
+
+func parseSummaryActivityFields(rawSummary []byte) (bgTaskCount int, hasRunningSubagents bool) {
+	if len(rawSummary) == 0 {
+		return 0, false
+	}
+	_, nums, err := wireFields(rawSummary)
+	if err != nil {
+		return 0, false
+	}
+	return int(nums[29]), nums[30] != 0
+}
+
+func isDaemonStepPayload(payload []byte) bool {
+	if len(payload) == 0 {
+		return false
+	}
+	return bytes.Contains(payload, []byte(`"IsDaemon":true`)) ||
+		bytes.Contains(payload, []byte(`"IsDaemon": true`)) ||
+		bytes.Contains(payload, []byte(`"is_daemon":true`)) ||
+		bytes.Contains(payload, []byte(`"is_daemon": true`))
+}
+
+func extractTaskDetailsInfo(taskDetails []byte) (logPath string, startedAt time.Time) {
+	if len(taskDetails) == 0 {
+		return "", time.Time{}
+	}
+	d, _, err := wireFields(taskDetails)
+	if err != nil {
+		return "", time.Time{}
+	}
+	if rawURI := strings.TrimSpace(string(field(d, 2))); rawURI != "" {
+		if u, uErr := url.Parse(rawURI); uErr == nil && u.Scheme == "file" && u.Path != "" {
+			p := u.Path
+			if runtime.GOOS == "windows" {
+				p = filepath.FromSlash(strings.TrimPrefix(p, "/"))
+			}
+			logPath = p
+		}
+	}
+	if tsRaw := field(d, 8); len(tsRaw) > 0 {
+		if _, tsNums, tsErr := wireFields(tsRaw); tsErr == nil && tsNums[1] > 1_000_000_000 {
+			startedAt = time.Unix(int64(tsNums[1]), int64(tsNums[2]))
+		}
+	}
+	return logPath, startedAt
+}
+
+// hasActiveCurrentTurnBackgroundTask checks <conversation_id>.db for any
+// running (status=2) non-daemon background task spawned in the current turn
+// (idx >= lastUserStepIndex) that has not gone silently stale.
+func hasActiveCurrentTurnBackgroundTask(ctx context.Context, home, id string, lastUserStepIndex int, staleCutoff time.Duration) (bool, bool) {
+	if !validID(id) || strings.TrimSpace(home) == "" {
+		return false, false
+	}
+	convPath := filepath.Join(home, ".gemini", "antigravity-cli", "conversations", id+".db")
+	db, err := openNative(convPath)
+	if err != nil {
+		return false, false
+	}
+	defer db.Close()
+
+	rows, err := db.QueryContext(ctx, `SELECT idx, step_payload, task_details FROM steps WHERE status = 2 AND task_details IS NOT NULL AND length(task_details) > 0`)
+	if err != nil {
+		return false, false
+	}
+	defer rows.Close()
+
+	now := time.Now()
+	for rows.Next() {
+		var idx int
+		var payload, taskDetails []byte
+		if scanErr := rows.Scan(&idx, &payload, &taskDetails); scanErr != nil {
+			continue
+		}
+		if lastUserStepIndex > 0 && idx < lastUserStepIndex {
+			continue
+		}
+		if isDaemonStepPayload(payload) {
+			continue
+		}
+		if staleCutoff > 0 {
+			logPath, startedAt := extractTaskDetailsInfo(taskDetails)
+			lastActivity := startedAt
+			if logPath != "" {
+				if st, stErr := os.Stat(logPath); stErr == nil && st.ModTime().After(lastActivity) {
+					lastActivity = st.ModTime()
+				}
+			}
+			if !lastActivity.IsZero() && now.Sub(lastActivity) > staleCutoff {
+				continue
+			}
+		}
+		return true, true
+	}
+	return false, true
+}
+
+func inspectConversationActivityDB(ctx context.Context, db *sql.DB, home, id string) (conversationActivity, error) {
+	cols := tableColumns(ctx, db, "conversation_summaries")
+	colExpr := func(name, fallback string) string {
+		if cols[name] {
+			return name
+		}
+		return fallback
+	}
+	query := fmt.Sprintf(
+		`SELECT not_fully_idle, killed, %s, %s, %s FROM conversation_summaries WHERE conversation_id=?`,
+		colExpr("status", `""`),
+		colExpr("raw_summary", `NULL`),
+		colExpr("last_user_input_step_index", `0`),
+	)
+	var notFullyIdle, killed bool
+	var runStatus sql.NullString
+	var rawSummary []byte
+	var lastUserStep sql.NullInt64
+	if err := db.QueryRowContext(ctx, query, id).Scan(&notFullyIdle, &killed, &runStatus, &rawSummary, &lastUserStep); err != nil {
+		return conversationActivity{}, err
+	}
+
+	act := conversationActivity{
+		Known:             true,
+		Killed:            killed,
+		NotFullyIdle:      notFullyIdle,
+		RunStatus:         strings.TrimSpace(runStatus.String),
+		HasStatusColumn:   cols["status"],
+		LastUserStepIndex: int(lastUserStep.Int64),
+	}
+	if killed {
+		return act, nil
+	}
+	if !act.HasStatusColumn {
+		act.BusyForLifecycle = notFullyIdle
+		act.ActiveForReactive = notFullyIdle
+		return act, nil
+	}
+
+	cascadeRunning := isCascadeRunStatusActive(act.RunStatus)
+	bgCount, hasSubagents := parseSummaryActivityFields(rawSummary)
+	act.BackgroundTaskCount = bgCount
+	act.HasRunningSubagents = hasSubagents
+	act.BusyForLifecycle = cascadeRunning || hasSubagents
+
+	if cascadeRunning || hasSubagents {
+		act.ActiveForReactive = true
+		return act, nil
+	}
+	if !notFullyIdle {
+		return act, nil
+	}
+	// status == CASCADE_RUN_STATUS_IDLE, no running subagents, yet not_fully_idle=1
+	// (typically background_task_count > 0). Only treat as actively running if the
+	// conversation DB confirms a fresh, non-daemon background task in the current turn.
+	if hasBg, dbKnown := hasActiveCurrentTurnBackgroundTask(ctx, home, id, act.LastUserStepIndex, staleIdleBgTaskCutoff); dbKnown {
+		act.ActiveForReactive = hasBg
+		return act, nil
+	}
+	act.ActiveForReactive = bgCount > 0
+	return act, nil
+}
+
+func inspectConversationActivityForHome(ctx context.Context, home, id string) (conversationActivity, error) {
+	if !validID(id) || strings.TrimSpace(home) == "" {
+		return conversationActivity{}, fmt.Errorf("invalid Antigravity conversation ID")
+	}
 	db, err := openNative(filepath.Join(home, ".gemini", "antigravity-cli", "conversation_summaries.db"))
+	if err != nil {
+		return conversationActivity{}, err
+	}
+	defer db.Close()
+	return inspectConversationActivityDB(ctx, db, home, id)
+}
+
+func validateResumeStateForHome(ctx context.Context, home, id string, exitedOwner bool) error {
+	act, err := inspectConversationActivityForHome(ctx, home, id)
 	if err != nil {
 		return err
 	}
-	defer db.Close()
-	var active, killed bool
-	if err = db.QueryRowContext(ctx, `SELECT not_fully_idle,killed FROM conversation_summaries WHERE conversation_id=?`, id).Scan(&active, &killed); err != nil {
-		return err
-	}
-	// agy leaves not_fully_idle set after an abrupt transport exit. Ignore it
-	// only for our own reaped owner, never for an externally active session.
-	if active && !exitedOwner || killed {
+	// agy leaves not_fully_idle set after an abrupt transport exit or lingering
+	// background tasks from earlier turns. Only block resume on genuinely active
+	// external cascades/subagents (never on idle conversations with stale bg tasks).
+	if act.BusyForLifecycle && !exitedOwner || act.Killed {
 		return fmt.Errorf("Antigravity native conversation is active or unavailable")
 	}
 	return nil
 }
 
 func isConversationNotFullyIdleForHome(ctx context.Context, home, id string) (bool, bool) {
-	if !validID(id) || strings.TrimSpace(home) == "" {
-		return false, false
-	}
-	db, err := openNative(filepath.Join(home, ".gemini", "antigravity-cli", "conversation_summaries.db"))
+	act, err := inspectConversationActivityForHome(ctx, home, id)
 	if err != nil {
 		return false, false
 	}
-	defer db.Close()
-	var active, killed bool
-	if err = db.QueryRowContext(ctx, `SELECT not_fully_idle,killed FROM conversation_summaries WHERE conversation_id=?`, id).Scan(&active, &killed); err != nil {
-		return false, false
-	}
-	return active && !killed, true
+	return act.ActiveForReactive, act.Known
 }
 
-func (a *Adapter) isConversationStillActive(ctx context.Context, id string) bool {
+func (a *Adapter) inspectConversationActivity(ctx context.Context, id string) conversationActivity {
 	if !validID(id) {
-		return false
+		return conversationActivity{}
 	}
 	if a.remoteHelper != nil {
 		res, err := a.remoteHelper(ctx, map[string]any{
@@ -152,12 +348,29 @@ func (a *Adapter) isConversationStillActive(ctx context.Context, id string) bool
 			"conversation_id": id,
 		})
 		if err != nil {
-			return false
+			return conversationActivity{}
 		}
-		return res["active"] == true
+		bgCount, _ := intVal(res["background_task_count"])
+		return conversationActivity{
+			Known:               res["known"] == true,
+			Killed:              res["killed"] == true,
+			NotFullyIdle:        res["not_fully_idle"] == true,
+			RunStatus:           strings.TrimSpace(str(res, "run_status")),
+			HasStatusColumn:     res["has_status"] == true,
+			BackgroundTaskCount: bgCount,
+			HasRunningSubagents: res["has_running_subagents"] == true,
+			ActiveForReactive:   res["active"] == true,
+		}
 	}
-	active, _ := isConversationNotFullyIdleForHome(ctx, a.config.Home, id)
-	return active
+	act, err := inspectConversationActivityForHome(ctx, a.config.Home, id)
+	if err != nil {
+		return conversationActivity{}
+	}
+	return act
+}
+
+func (a *Adapter) isConversationStillActive(ctx context.Context, id string) bool {
+	return a.inspectConversationActivity(ctx, id).ActiveForReactive
 }
 
 func (a *Adapter) readSessionHistory(ctx context.Context, id, before string, limit int, readonly bool) ([]map[string]any, any, error) {

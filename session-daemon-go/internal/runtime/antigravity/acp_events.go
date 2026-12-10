@@ -817,6 +817,9 @@ func (a *Adapter) handleToolCallUpdate(s *session, update map[string]any) {
 		if st.rawError == "" && st.rawOutput != "" {
 			st.rawError = st.rawOutput
 		}
+		if isStaleWorkerBinaryText(st.rawError) || isStaleWorkerBinaryText(st.rawOutput) {
+			s.staleBinary = true
+		}
 	}
 
 	rawInputCopy := make(map[string]any, len(st.rawInput))
@@ -834,7 +837,14 @@ func (a *Adapter) handleToolCallUpdate(s *session, update map[string]any) {
 	rawOut := st.rawOutput
 	rawErr := st.rawError
 	alreadyEmittedQuestion := st.questionEmitted
+	var staleClientToMark *acpClient
+	if normStatus == "error" && s.staleBinary {
+		staleClientToMark = s.client
+	}
 	s.mu.Unlock()
+	if staleClientToMark != nil {
+		staleClientToMark.markStaleBinary()
+	}
 
 	normalizedTool, messageText := normalizeAntigravityTool(itemID, toolName, normStatus, rawInputCopy, rawOut, rawErr, extraCopy, nil)
 	if exitCode, ok := intVal(extraCopy["exit_code"]); ok {

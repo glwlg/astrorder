@@ -224,9 +224,10 @@ func (a *Adapter) fetchUsageCLI(ctx context.Context) ([]map[string]any, string, 
 			return nil, "", err
 		}
 		sess, err := a.sshStarter(ctx, ssh.CommandSpec{
-			Executable: a.config.Executable,
-			Args:       args,
-			Dir:        dir,
+			Environment: a.agySSHEnv(),
+			Executable:  a.config.Executable,
+			Args:        args,
+			Dir:         dir,
 		})
 		if err != nil {
 			return nil, "", fmt.Errorf("Antigravity remote /usage failed: %w", err)
@@ -251,7 +252,7 @@ func (a *Adapter) fetchUsageCLI(ctx context.Context) ([]map[string]any, string, 
 		return nil, "", fmt.Errorf("Antigravity executable is not configured")
 	}
 	cmd := exec.Command(a.config.Executable, args...)
-	cmd.Env = process.NativeEnvironment(a.config.Environment)
+	cmd.Env = agyLocalEnv(a.config.Environment)
 	if strings.TrimSpace(a.config.Workspace) != "" {
 		cmd.Dir = a.config.Workspace
 	}

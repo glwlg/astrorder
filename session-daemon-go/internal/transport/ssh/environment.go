@@ -10,6 +10,7 @@ import (
 var providerKeys = map[string]bool{
 	"OPENCODEX_API_AUTH_TOKEN": true, "MAGPIE_API_KEY": true,
 	"STARSHIP_SESSION_KEY": true, "GROK45_API_KEY": true, "EMBED__API_KEY": true,
+	"AGY_CLI_DISABLE_AUTO_UPDATE": true,
 }
 
 func environmentKeys(env map[string]string) ([]string, error) {

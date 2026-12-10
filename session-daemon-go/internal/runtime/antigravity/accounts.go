@@ -213,6 +213,7 @@ func readIsolatedAgyQuota(ctx context.Context, home, executable string, token []
 	}
 	args = append(args,
 		"--tmpfs", "/tmp", "--clearenv", "--setenv", "HOME", sandboxHome, "--setenv", "PATH", "/usr/bin:/bin",
+		"--setenv", agyDisableAutoUpdateEnv, "true",
 		"--chdir", sandboxHome, "--", agy)
 	cmd := exec.CommandContext(ctx, bwrap, append(slices.Clone(args), "-p", "/usage", "--output-format", "json")...)
 	cmd.WaitDelay = 2 * time.Second

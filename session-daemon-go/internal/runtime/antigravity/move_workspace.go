@@ -99,8 +99,7 @@ func moveWorkspaceForHome(ctx context.Context, home, sessionID, workspace string
 	}
 	defer db.Close()
 
-	var active, killed bool
-	err = db.QueryRowContext(ctx, "SELECT not_fully_idle, killed FROM conversation_summaries WHERE conversation_id=?", sessionID).Scan(&active, &killed)
+	act, err := inspectConversationActivityDB(ctx, db, home, sessionID)
 	if err == sql.ErrNoRows {
 		if isDesktopOnlyConversation(home, sessionID) {
 			return "", "", &RemoteHelperError{Message: "Antigravity workspace move requires an idle owned CLI conversation", BeforeDispatch: true}
@@ -110,10 +109,10 @@ func moveWorkspaceForHome(ctx context.Context, home, sessionID, workspace string
 	if err != nil {
 		return "", "", fmt.Errorf("Antigravity native workspace move is unconfirmed; reconcile before retry")
 	}
-	if killed {
+	if act.Killed {
 		return "", "", &RemoteHelperError{Message: "Antigravity conversation has already been deleted", BeforeDispatch: true}
 	}
-	if !allowJustClosed && active {
+	if !allowJustClosed && act.BusyForLifecycle {
 		return "", "", &RemoteHelperError{Message: "Antigravity workspace move requires an idle CLI conversation", BeforeDispatch: true}
 	}
 

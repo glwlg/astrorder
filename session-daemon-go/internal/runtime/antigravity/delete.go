@@ -109,8 +109,7 @@ func deleteConversationForHome(ctx context.Context, home, sessionID string, allo
 	}
 
 	if !allowJustClosed {
-		var active bool
-		if scanErr := db.QueryRowContext(ctx, "SELECT not_fully_idle FROM conversation_summaries WHERE conversation_id=?", sessionID).Scan(&active); scanErr == nil && active {
+		if act, actErr := inspectConversationActivityDB(ctx, db, home, sessionID); actErr == nil && act.BusyForLifecycle {
 			return &RemoteHelperError{Message: "Antigravity deletion requires an idle owned CLI conversation", BeforeDispatch: true}
 		}
 	}

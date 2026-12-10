@@ -54,8 +54,12 @@ type Adapter struct {
 	modelsMu              sync.Mutex
 	modelsCache           []map[string]any
 	modelsCachedAt        time.Time
-	usageCacheMu          sync.Mutex
-	usageCache            map[string]cachedConvEntry
+	usageCacheMu           sync.Mutex
+	usageCache             map[string]cachedConvEntry
+	binaryProbeMu          sync.Mutex
+	binaryProbeVal         string
+	binaryProbeAt          time.Time
+	binaryProbeUnsupported bool
 }
 
 type session struct {
@@ -67,6 +71,8 @@ type session struct {
 	readonly           bool
 	deleteOnly         bool
 	deletePending      bool
+	staleBinary        bool
+	rotating           bool
 	promptRunning      bool
 	activePrompts      int
 	promptSeq          uint64
@@ -715,6 +721,11 @@ func (a *Adapter) openSession(ctx context.Context, id string, p map[string]any, 
 	if err != nil {
 		return core.Result{}, err
 	}
+	if a.isClientBinaryStale(ctx, c) {
+		if freshClient, rotErr := a.rotateStaleClient(ctx, c); rotErr == nil && freshClient != nil {
+			c = freshClient
+		}
+	}
 
 	openOnClient := func(targetClient *acpClient) (*session, map[string]any, error) {
 		var openResp map[string]any
@@ -903,6 +914,124 @@ func (a *Adapter) openSession(ctx context.Context, id string, p map[string]any, 
 	return a.result(sess), nil
 }
 
+// rotateIdleSession transparently moves an idle already-attached session off a stale
+// agy binary (after an on-disk agy upgrade or a `.old` tool exec error) onto a fresh
+// agy ACP client without losing conversation history or disturbing other active turns.
+func (a *Adapter) rotateIdleSession(ctx context.Context, s *session, stale *acpClient) error {
+	if s == nil || stale == nil {
+		return nil
+	}
+	s.mu.Lock()
+	if s.closed || s.deletePending || s.rotating || s.client != stale ||
+		s.status != "idle" || s.promptRunning || s.activePrompts > 0 || s.hasPendingAskQuestionLocked() {
+		s.mu.Unlock()
+		return nil
+	}
+	s.rotating = true
+	sid := s.id
+	cwd := s.cwd
+	prevModel := s.model
+	prevEffort := s.effort
+	prevMode := s.mode
+	s.mu.Unlock()
+
+	cleared := false
+	defer func() {
+		if !cleared {
+			s.mu.Lock()
+			s.rotating = false
+			s.mu.Unlock()
+		}
+	}()
+
+	if stale.hasClose && !stale.exited() {
+		closeCtx, closeCancel := context.WithTimeout(ctx, 2*time.Second)
+		_, _ = stale.call(closeCtx, "session/close", map[string]any{"sessionId": sid})
+		closeCancel()
+	}
+
+	freshClient, err := a.rotateStaleClient(ctx, stale)
+	if err != nil {
+		return err
+	}
+
+	var openResp map[string]any
+	var openErr error
+	if freshClient.hasResume || !freshClient.hasLoad {
+		openResp, openErr = freshClient.call(ctx, "session/resume", map[string]any{
+			"sessionId":  sid,
+			"cwd":        cwd,
+			"mcpServers": []any{},
+		})
+		if openErr != nil && ctx.Err() == nil && !isStaleWorkerBinaryError(openErr) {
+			if fbCwd, fbErr := a.workspace(""); fbErr == nil && fbCwd != cwd {
+				if fbResp, retryErr := freshClient.call(ctx, "session/resume", map[string]any{
+					"sessionId":  sid,
+					"cwd":        fbCwd,
+					"mcpServers": []any{},
+				}); retryErr == nil {
+					cwd = fbCwd
+					openResp = fbResp
+					openErr = nil
+				}
+			}
+		}
+	} else {
+		s.mu.Lock()
+		s.suppressReplay = true
+		s.mu.Unlock()
+		openResp, openErr = freshClient.call(ctx, "session/load", map[string]any{
+			"sessionId":  sid,
+			"cwd":        cwd,
+			"mcpServers": []any{},
+		})
+		s.mu.Lock()
+		s.suppressReplay = false
+		s.mu.Unlock()
+	}
+	if openErr != nil {
+		return openErr
+	}
+	if confirmedID := str(openResp, "sessionId"); confirmedID != "" && confirmedID != sid {
+		return fmt.Errorf("Antigravity ACP resumed mismatched session ID during stale-binary rotation")
+	}
+
+	a.ingestSessionResponse(s, openResp)
+
+	if prevModel != "" && !isInternalWorkerModel(prevModel) {
+		_ = a.applyModelOnOpen(ctx, s, freshClient, prevModel)
+	}
+	if prevEffort != "" {
+		_ = a.applyEffortOnOpen(ctx, s, freshClient, prevEffort)
+	}
+	if prevMode != "" {
+		_ = a.applyModeOnOpen(ctx, s, freshClient, prevMode)
+	}
+
+	s.mu.Lock()
+	if s.closed {
+		s.rotating = false
+		cleared = true
+		s.mu.Unlock()
+		if freshClient.hasClose && !freshClient.exited() {
+			cCtx, cCancel := context.WithTimeout(context.Background(), 2*time.Second)
+			_, _ = freshClient.call(cCtx, "session/close", map[string]any{"sessionId": sid})
+			cCancel()
+		}
+		return fmt.Errorf("Antigravity session closed during stale-binary rotation")
+	}
+	s.cwd = cwd
+	s.client = freshClient
+	s.staleBinary = false
+	s.isResumed = true
+	s.rotating = false
+	cleared = true
+	s.mu.Unlock()
+
+	a.maybeReapDrainingClient(stale)
+	return nil
+}
+
 func wUnwrap(err error) error { return err }
 
 func (a *Adapter) handleClientExit(c *acpClient, reason string) {
@@ -917,9 +1046,9 @@ func (a *Adapter) handleClientExit(c *acpClient, reason string) {
 
 	for _, s := range affected {
 		s.mu.Lock()
-		wasClosed := s.closed
+		skip := s.closed || s.rotating || s.client != c
 		s.mu.Unlock()
-		if !wasClosed {
+		if !skip {
 			a.failSession(s, reason)
 		}
 	}
@@ -937,16 +1066,40 @@ func (s *session) hasPendingAskQuestionLocked() bool {
 	return false
 }
 
+func isDaemonToolInput(rawInput map[string]any) bool {
+	if rawInput == nil {
+		return false
+	}
+	if v, ok := rawInput["IsDaemon"].(bool); ok && v {
+		return true
+	}
+	if v, ok := rawInput["is_daemon"].(bool); ok && v {
+		return true
+	}
+	return false
+}
+
 func (s *session) hasBackgroundToolOutputLocked() bool {
 	for _, st := range s.toolItems {
 		if st == nil {
 			continue
 		}
+		if isDaemonToolInput(st.rawInput) {
+			continue
+		}
 		if strings.Contains(st.rawOutput, "Tool is running as a background task") {
 			return true
 		}
-		if (st.name == "schedule" || st.name == "invoke_subagent" || st.name == "run_workflow" || st.name == "swarm") && st.acpStatus != "failed" && st.acpStatus != "error" && st.acpStatus != "cancelled" {
+		if st.acpStatus == "failed" || st.acpStatus == "error" || st.acpStatus == "cancelled" {
+			continue
+		}
+		switch st.name {
+		case "schedule", "invoke_subagent", "run_workflow":
 			return true
+		case "swarm":
+			if action := strings.ToLower(strings.TrimSpace(str(st.rawInput, "action"))); action == "" || action == "add" {
+				return true
+			}
 		}
 	}
 	return false
@@ -1002,11 +1155,89 @@ func (a *Adapter) failSession(s *session, reason string) {
 	_ = a.emitOwner(s, "error", reason)
 }
 
+var (
+	stuckPromptCheckInterval = 5 * time.Second
+	stuckPromptSilenceGrace  = 10 * time.Second
+	stuckPromptIdlePolls     = 2
+)
+
 func (a *Adapter) runPrompt(s *session, c *acpClient, seq uint64, commandID string, blocks []map[string]any) {
-	resp, err := c.call(context.Background(), "session/prompt", map[string]any{
-		"sessionId": s.id,
-		"prompt":    blocks,
-	})
+	promptStartedAt := time.Now()
+	promptCtx, promptCancel := context.WithCancel(context.Background())
+	defer promptCancel()
+
+	callDone := make(chan acpCallResult, 1)
+	go func() {
+		r, e := c.call(promptCtx, "session/prompt", map[string]any{
+			"sessionId": s.id,
+			"prompt":    blocks,
+		})
+		callDone <- acpCallResult{result: r, err: e}
+	}()
+
+	var resp map[string]any
+	var err error
+	settledByWatchdog := false
+
+	checkInterval := stuckPromptCheckInterval
+	if checkInterval <= 0 {
+		checkInterval = 5 * time.Second
+	}
+	ticker := time.NewTicker(checkInterval)
+	defer ticker.Stop()
+
+	consecutiveIdle := 0
+waitLoop:
+	for {
+		select {
+		case res := <-callDone:
+			resp, err = res.result, res.err
+			break waitLoop
+		case <-ticker.C:
+			s.mu.Lock()
+			if s.closed || s.client != c || c.exited() {
+				s.mu.Unlock()
+				promptCancel()
+				<-callDone
+				return
+			}
+			sid := s.id
+			lastUpd := s.lastUpdateAt
+			hasPendingAppr := len(s.approvals) > 0
+			hasPendingAsk := s.hasPendingAskQuestionLocked()
+			s.mu.Unlock()
+
+			if hasPendingAppr || hasPendingAsk || lastUpd.IsZero() || !lastUpd.After(promptStartedAt) || time.Since(lastUpd) < stuckPromptSilenceGrace {
+				consecutiveIdle = 0
+				continue
+			}
+
+			checkCtx, checkCancel := context.WithTimeout(context.Background(), 2*time.Second)
+			act := a.inspectConversationActivity(checkCtx, sid)
+			checkCancel()
+
+			if act.Known && act.HasStatusColumn && !act.Killed && act.RunStatus == "CASCADE_RUN_STATUS_IDLE" && !act.HasRunningSubagents && !act.ActiveForReactive {
+				consecutiveIdle++
+				if consecutiveIdle >= stuckPromptIdlePolls {
+					s.mu.Lock()
+					stillQuiet := !s.closed && s.client == c && len(s.approvals) == 0 && !s.hasPendingAskQuestionLocked() &&
+						!s.lastUpdateAt.IsZero() && s.lastUpdateAt.After(promptStartedAt) && time.Since(s.lastUpdateAt) >= stuckPromptSilenceGrace
+					s.mu.Unlock()
+					if stillQuiet {
+						settledByWatchdog = true
+						promptCancel()
+						<-callDone
+						resp = map[string]any{"stopReason": "end_turn"}
+						err = nil
+						break waitLoop
+					}
+					consecutiveIdle = 0
+				}
+			} else {
+				consecutiveIdle = 0
+			}
+		}
+	}
 
 	s.enqueue(func() {
 		s.mu.Lock()
@@ -1037,6 +1268,12 @@ func (a *Adapter) runPrompt(s *session, c *acpClient, seq uint64, commandID stri
 				nextStatus = "idle"
 				cmdState = "failed"
 				cmdErr = rpcErr.Message
+			} else if isStaleWorkerBinaryError(err) {
+				s.staleBinary = true
+				c.markStaleBinary()
+				nextStatus = "idle"
+				cmdState = "failed"
+				cmdErr = err.Error()
 			} else {
 				nextStatus = "error"
 				cmdState = "failed"
@@ -1085,10 +1322,16 @@ func (a *Adapter) runPrompt(s *session, c *acpClient, seq uint64, commandID stri
 				"native_id":  appr.rawID,
 			}, "")
 		}
-		_ = a.emitUsage(s, resp)
+		if settledByWatchdog {
+			uCtx, uCancel := context.WithTimeout(context.Background(), 4*time.Second)
+			a.emitSessionUsageSnapshot(uCtx, s)
+			uCancel()
+		} else {
+			_ = a.emitUsage(s, resp)
+		}
 
 		stillActive := false
-		if err == nil && cmdState == "completed" && !awaitingInput {
+		if !settledByWatchdog && err == nil && cmdState == "completed" && !awaitingInput {
 			checkCtx, checkCancel := context.WithTimeout(context.Background(), 2*time.Second)
 			stillActive = a.isConversationStillActive(checkCtx, sid) || hasBgTool
 			checkCancel()
@@ -1431,10 +1674,25 @@ func (a *Adapter) Command(ctx context.Context, r core.Request) (core.Result, err
 			steerOnly, _ = p["guidance_only"].(bool)
 		}
 
+		if !steerOnly {
+			s.mu.Lock()
+			checkClient := s.client
+			canRotate := !s.closed && !s.deletePending && !s.rotating &&
+				s.status == "idle" && !s.promptRunning && s.activePrompts == 0 &&
+				!s.hasPendingAskQuestionLocked() && checkClient != nil && !checkClient.exited()
+			markedStale := s.staleBinary
+			s.mu.Unlock()
+			if canRotate && (markedStale || a.isClientBinaryStale(ctx, checkClient)) {
+				if rotErr := a.rotateIdleSession(ctx, s, checkClient); rotErr != nil {
+					return core.Result{}, mapRPCErrorToPreDispatch(rotErr)
+				}
+			}
+		}
+
 		s.mu.Lock()
 		c := s.client
 		allowImages := c == nil || c.promptImage
-		if s.closed || s.deletePending || c == nil || c.exited() {
+		if s.closed || s.deletePending || s.rotating || c == nil || c.exited() {
 			s.mu.Unlock()
 			return core.Result{}, core.RejectBeforeDispatch("Antigravity conversation is not idle")
 		}

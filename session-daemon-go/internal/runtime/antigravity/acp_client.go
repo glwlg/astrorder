@@ -94,13 +94,14 @@ type acpCallResult struct {
 type acpClient struct {
 	adapter *Adapter
 
-	cmd        *exec.Cmd
-	owner      *process.CommandOwner
-	ssh        SSHSession
-	stderr     *cappedBuffer
-	perSession bool
-	stdin      io.WriteCloser
-	done       chan struct{}
+	cmd               *exec.Cmd
+	owner             *process.CommandOwner
+	ssh               SSHSession
+	stderr            *cappedBuffer
+	perSession        bool
+	binaryFingerprint string
+	stdin             io.WriteCloser
+	done              chan struct{}
 
 	writeMu sync.Mutex
 
@@ -109,6 +110,7 @@ type acpClient struct {
 	pending       map[string]chan acpCallResult
 	closed        bool
 	stopRequested bool
+	staleBinary   bool
 	failedReason  string
 	exitConfirmed bool
 	exitErr       error
@@ -302,33 +304,32 @@ func (a *Adapter) ensureClient(ctx context.Context) (*acpClient, error) {
 }
 
 // isStaleWorkerBinaryError detects when a long-lived `agy acp --process-per-session`
-// router cannot spawn a new `--worker` because `agy` self-updated on disk and
+// router or worker cannot exec itself because `agy` self-updated on disk and
 // /proc/self/exe now resolves to a renamed/deleted `.old` binary.
 func isStaleWorkerBinaryError(err error) bool {
 	if err == nil {
 		return false
 	}
-	lower := strings.ToLower(err.Error())
-	if strings.Contains(lower, "starting worker") {
-		for _, needle := range []string{
-			"no such file or directory",
-			"cannot find the file",
-			"cannot find the path",
-			"system cannot find",
-			"executable file not found",
-			"text file busy",
-			".old",
-			"(deleted)",
-		} {
-			if strings.Contains(lower, needle) {
-				return true
-			}
-		}
+	return isStaleWorkerBinaryText(err.Error())
+}
+
+func (c *acpClient) markStaleBinary() {
+	if c == nil {
+		return
 	}
-	if strings.Contains(lower, "fork/exec") && (strings.Contains(lower, ".old") || strings.Contains(lower, "(deleted)")) {
-		return true
+	c.mu.Lock()
+	c.staleBinary = true
+	c.mu.Unlock()
+}
+
+func (c *acpClient) isBinaryStale() bool {
+	if c == nil {
+		return false
 	}
-	return false
+	c.mu.Lock()
+	stale := c.staleBinary
+	c.mu.Unlock()
+	return stale
 }
 
 func (a *Adapter) hasLiveSessionsForClientLocked(c *acpClient) bool {
@@ -461,19 +462,22 @@ func (a *Adapter) startACPClient(ctx context.Context, dir string) (*acpClient, e
 
 func (a *Adapter) startACPClientWithOptions(ctx context.Context, dir string, perSession bool) (*acpClient, error) {
 	args := buildACPStartArgs(a.config.Arguments, perSession)
+	binaryFP := a.probeBinaryFingerprint(ctx, true)
 	c := &acpClient{
-		adapter:    a,
-		perSession: perSession,
-		done:       make(chan struct{}),
-		pending:    make(map[string]chan acpCallResult),
+		adapter:           a,
+		perSession:        perSession,
+		binaryFingerprint: binaryFP,
+		done:              make(chan struct{}),
+		pending:           make(map[string]chan acpCallResult),
 	}
 
 	var stdout io.ReadCloser
 	if a.sshStarter != nil {
 		sshSess, err := a.sshStarter(context.WithoutCancel(ctx), ssh.CommandSpec{
-			Executable: a.config.Executable,
-			Args:       args,
-			Dir:        dir,
+			Environment: a.agySSHEnv(),
+			Executable:  a.config.Executable,
+			Args:        args,
+			Dir:         dir,
 		})
 		if err != nil {
 			return nil, &acpStartError{cause: err, launched: false}
@@ -486,7 +490,7 @@ func (a *Adapter) startACPClientWithOptions(ctx context.Context, dir string, per
 		if dir != "" {
 			cmd.Dir = dir
 		}
-		cmd.Env = process.NativeEnvironment(a.config.Environment)
+		cmd.Env = agyLocalEnv(a.config.Environment)
 		stdin, err := cmd.StdinPipe()
 		if err != nil {
 			return nil, &acpStartError{cause: err, launched: false}

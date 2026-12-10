@@ -105,8 +105,20 @@ func ExecuteHelper(ctx context.Context, req map[string]any) (map[string]any, err
 		if !validID(id) {
 			return nil, &RemoteHelperError{Message: "invalid Antigravity conversation ID", BeforeDispatch: true}
 		}
-		active, known := isConversationNotFullyIdleForHome(ctx, home, id)
-		return map[string]any{"active": active, "known": known}, nil
+		act, err := inspectConversationActivityForHome(ctx, home, id)
+		if err != nil {
+			return map[string]any{"active": false, "known": false}, nil
+		}
+		return map[string]any{
+			"active":                act.ActiveForReactive,
+			"known":                 act.Known,
+			"killed":                act.Killed,
+			"has_status":            act.HasStatusColumn,
+			"run_status":            act.RunStatus,
+			"not_fully_idle":        act.NotFullyIdle,
+			"background_task_count": act.BackgroundTaskCount,
+			"has_running_subagents": act.HasRunningSubagents,
+		}, nil
 
 	case "history_page":
 		id := str(req, "conversation_id")
@@ -203,6 +215,11 @@ func ExecuteHelper(ctx context.Context, req map[string]any) (map[string]any, err
 		sinceMs, _ := int64FromAny(req["since_ms"])
 		untilMs, _ := int64FromAny(req["until_ms"])
 		return readHelperUsageSummary(ctx, home, sinceMs, untilMs)
+
+	case "binary_fingerprint":
+		return map[string]any{
+			"fingerprint": localBinaryFingerprint(str(req, "executable")),
+		}, nil
 
 	default:
 		return nil, &RemoteHelperError{Message: fmt.Sprintf("unsupported Antigravity helper action %q", action), BeforeDispatch: true}
