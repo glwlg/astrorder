@@ -1,5 +1,15 @@
 import { extractArrayCandidates, inspectJsonForMonitor } from '../shared/api_replay'
 import {
+  AUTH_EXPIRED_ERROR,
+  checkActionAuthExpired,
+  extractXhrItemRecords,
+  formatCompositeListRows,
+  normalizeMultilineDetailText,
+  renderApiReplaySpec,
+  resolveExecutableSteps,
+  validatePreFlightSelectors,
+} from '../shared/drilldown'
+import {
   extractJsonPath,
   matchesUrlPattern,
   normalizeXhrValue,
@@ -12,6 +22,7 @@ import {
 } from '../shared/scrape'
 import { getRules } from '../shared/storage'
 import type {
+  CapturedItemRecord,
   CaptureRect,
   CapturedSnapshot,
   CapturedXhrEntry,
@@ -24,8 +35,18 @@ import type {
   ScrapeExtractType,
   ScrapeField,
   ScrapeTask,
+  SentinelActionTemplate,
   WatchRule,
 } from '../shared/types'
+import {
+  collectActionDocs,
+  createNetActivityTracker,
+  findActionDialogs,
+  isElementVisibleForAction,
+  pickPreferredElement,
+  verifyPostActionOutcome,
+  type NetActivityMessage,
+} from './action-verify'
 
 const PICKER_HOST_ID = 'astrorder-web-sentinel-picker-host'
 const TOAST_HOST_ID = 'astrorder-web-sentinel-toast-host'
@@ -158,6 +179,15 @@ function cleanElementText(el: Element | null | undefined): string {
   return raw.replace(/\s+/g, ' ').trim()
 }
 
+function extractBlockPreservingText(el: Element | null | undefined): string {
+  if (!el) return ''
+  const htmlEl = el as HTMLElement
+  const raw = typeof htmlEl.innerText === 'string' && htmlEl.innerText.trim()
+    ? htmlEl.innerText
+    : el.textContent || ''
+  return normalizeMultilineDetailText(raw, 2000)
+}
+
 function extractElementLines(el: Element | null | undefined): string[] {
   if (!el) return []
   const raw = (el as HTMLElement).innerText ?? el.textContent ?? ''
@@ -214,7 +244,7 @@ function snapToRepeatingRow(el: Element): Element {
   let bestFallback: Element | null = null
 
   for (let depth = 0; cur && cur !== document.body && cur !== document.documentElement && depth < 8; depth++) {
-    const parent = cur.parentElement
+    const parent: HTMLElement | null = cur.parentElement
     if (!parent || parent === document.documentElement) break
 
     const curRect = cur.getBoundingClientRect()
@@ -574,26 +604,81 @@ function extractForRule(rule: WatchRule, source: 'dom' | 'scheduled'): CapturedS
   const fields: Record<string, string> = {}
   if (rule.captureMode === 'list') {
     const items: string[] = []
-    for (const node of nodes.slice(0, 100)) {
+    const itemRecords: CapturedItemRecord[] = []
+    const autoHeaders =
+      (!rule.fields || rule.fields.length === 0) && nodes.length > 0
+        ? findTableHeadersForRow(nodes[0]).map((th, idx) => cleanElementText(th) || `列${idx + 1}`)
+        : []
+
+    const extractRowHref = (node: Element, rowFields: Record<string, string>): string => {
+      for (const val of Object.values(rowFields)) {
+        if (/^https?:\/\//i.test(val)) return val
+      }
+      const anchor =
+        node.tagName.toLowerCase() === 'a' && node.getAttribute('href')
+          ? node
+          : Array.from(node.querySelectorAll('a[href]')).find((a) => {
+              const raw = (a.getAttribute('href') || '').trim()
+              return raw && !raw.startsWith('#') && !/^javascript:/i.test(raw)
+            })
+      const rawHref = anchor?.getAttribute('href') || ''
+      if (!rawHref) return ''
+      const resolved = normalizeWebUrl(rawHref, window.location.href)
+      return /^https?:\/\//i.test(resolved) ? resolved : ''
+    }
+
+    nodes.slice(0, 100).forEach((node, rowIdx) => {
+      const rowFields: Record<string, string> = {}
+      let rowStr = ''
+      let rowTitle = ''
       if (rule.fields && rule.fields.length > 0) {
         const parts: string[] = []
         for (const f of rule.fields) {
           const target = f.selector.trim() ? node.querySelector(f.selector.trim()) : node
-          const val = f.attr
+          let val = f.attr
             ? (target?.getAttribute(f.attr) || '').trim()
             : cleanElementText(target)
+          if (f.attr === 'href' && val) {
+            val = normalizeWebUrl(val, window.location.href)
+          }
           if (val) {
+            rowFields[f.name] = val
             parts.push(`${f.name}: ${val}`)
             if (!fields[f.name]) fields[f.name] = val
+            if (!rowTitle && f.attr !== 'href') rowTitle = val
           }
         }
-        const rowStr = parts.join(' | ') || cleanElementText(node)
-        if (rowStr) items.push(rowStr.slice(0, 260))
+        rowStr = parts.join(' | ') || cleanElementText(node)
       } else {
-        const rowStr = cleanElementText(node)
-        if (rowStr) items.push(rowStr.slice(0, 260))
+        rowStr = cleanElementText(node)
+        const cells = Array.from(node.querySelectorAll(':scope > td'))
+        if (cells.length >= 2) {
+          cells.forEach((cell, cIdx) => {
+            const cText = cleanElementText(cell)
+            if (cText) {
+              rowFields[autoHeaders[cIdx] || `列${cIdx + 1}`] = cText
+            }
+          })
+        }
+        const firstAnchor = node.querySelector('a[href]')
+        const anchorText = cleanElementText(firstAnchor)
+        if (anchorText && anchorText.length >= 3) {
+          rowTitle = anchorText
+        }
       }
-    }
+      const clipped = rowStr.slice(0, 260)
+      if (clipped) {
+        items.push(clipped)
+        const detailUrl = extractRowHref(node, rowFields)
+        itemRecords.push({
+          text: clipped,
+          title: (rowTitle || clipped).slice(0, 180),
+          ...(detailUrl ? { detailUrl } : {}),
+          fields: rowFields,
+          rowIndex: rowIdx,
+        })
+      }
+    })
     return {
       ruleId: rule.id,
       source,
@@ -601,6 +686,7 @@ function extractForRule(rule: WatchRule, source: 'dom' | 'scheduled'): CapturedS
       pageTitle: document.title || window.location.href,
       text: items.join('\n'),
       items,
+      itemRecords,
       fields,
       matchedCount: nodes.length,
       captureRect: computeCaptureRect(nodes),
@@ -687,6 +773,60 @@ function findRowAncestor(el: Element, rowSel: string): Element | null {
 function findClickableElement(el: Element): Element {
   const clickable = el.closest('button, a, [role="button"], li, input[type="button"], input[type="submit"]')
   return clickable || el
+}
+
+function isInputLikeElement(el: Element | null): boolean {
+  if (!el) return false
+  const tag = el.tagName.toLowerCase()
+  if (tag === 'textarea' || tag === 'select') return true
+  if (tag === 'input') {
+    const t = (el.getAttribute('type') || 'text').toLowerCase()
+    return !['button', 'submit', 'reset', 'image', 'hidden', 'checkbox', 'radio', 'file'].includes(t)
+  }
+  return Boolean((el as HTMLElement).isContentEditable)
+}
+
+function findInputElement(el: Element): Element {
+  if (isInputLikeElement(el)) return el
+  const closest = el.closest('textarea, input, select, [contenteditable="true"]')
+  if (closest && isInputLikeElement(closest)) return closest
+  const inner = el.querySelector(
+    'textarea, input:not([type="hidden"]):not([type="button"]):not([type="submit"]):not([type="checkbox"]):not([type="radio"]), select, [contenteditable="true"]',
+  )
+  if (inner && isInputLikeElement(inner)) return inner
+  return el
+}
+
+function guessActionLabel(el: Element, purpose: PickPurpose): string {
+  if (purpose === 'watch_action_input') {
+    const id = el.getAttribute('id')
+    if (id) {
+      try {
+        const lbl = document.querySelector(`label[for="${escapeCss(id)}"]`)
+        const txt = cleanElementText(lbl)
+        if (txt && txt.length <= 24) return txt
+      } catch {
+        // ignore invalid id selector
+      }
+    }
+    const parentLabel = cleanElementText(el.closest('label'))
+    if (parentLabel && parentLabel.length <= 24) return parentLabel
+    return (
+      el.getAttribute('aria-label') ||
+      el.getAttribute('placeholder') ||
+      el.getAttribute('name') ||
+      '处理意见'
+    )
+      .trim()
+      .slice(0, 24)
+  }
+  const text = cleanElementText(el)
+  if (text && text.length <= 24) return text
+  const val = (el as HTMLInputElement).value
+  if (typeof val === 'string' && val.trim() && val.trim().length <= 24) return val.trim()
+  const attr = (el.getAttribute('aria-label') || el.getAttribute('title') || '').trim()
+  if (attr && attr.length <= 24) return attr
+  return purpose === 'watch_action_confirm' ? '确认' : '执行操作'
 }
 
 function guessFieldMeta(el: Element, fallbackIdx = 1): { name: string; extractType: ScrapeExtractType } {
@@ -1031,9 +1171,16 @@ function startVisualPicker(options: {
   const purpose: PickPurpose = options.purpose || 'rule'
   const rowSelector = (options.rowSelector || '').trim()
   let listMode =
-    purpose === 'scrape_row'
+    purpose === 'scrape_row' || purpose === 'watch_detail_list_row'
       ? true
-      : purpose === 'scrape_next' || purpose === 'scrape_detail_field' || purpose === 'scrape_detail_click'
+      : purpose === 'scrape_next' ||
+          purpose === 'scrape_detail_field' ||
+          purpose === 'scrape_detail_click' ||
+          purpose === 'watch_detail_field' ||
+          purpose === 'watch_detail_list_subfield' ||
+          purpose === 'watch_action_button' ||
+          purpose === 'watch_action_input' ||
+          purpose === 'watch_action_confirm'
         ? false
         : Boolean(options.listMode)
   let currentEl: Element | null = null
@@ -1308,6 +1455,30 @@ function startVisualPicker(options: {
       modeTag.textContent = '星序下钻 · 行内点击位置'
       modeTag.className = 'tag'
       dockToggleListBtn.style.display = 'none'
+    } else if (purpose === 'watch_detail_field') {
+      modeTag.textContent = '哨兵分型 · 详情提取字段'
+      modeTag.className = 'tag list'
+      dockToggleListBtn.style.display = 'none'
+    } else if (purpose === 'watch_detail_list_row') {
+      modeTag.textContent = '哨兵分型 · 列表行容器'
+      modeTag.className = 'tag list'
+      dockToggleListBtn.style.display = 'none'
+    } else if (purpose === 'watch_detail_list_subfield') {
+      modeTag.textContent = rowSelector ? '哨兵分型 · 行内子项' : '哨兵分型 · 列表子项'
+      modeTag.className = 'tag list'
+      dockToggleListBtn.style.display = 'none'
+    } else if (purpose === 'watch_action_button') {
+      modeTag.textContent = '哨兵动作 · 页面操作按钮'
+      modeTag.className = 'tag'
+      dockToggleListBtn.style.display = 'none'
+    } else if (purpose === 'watch_action_input') {
+      modeTag.textContent = '哨兵动作 · 意见输入框'
+      modeTag.className = 'tag list'
+      dockToggleListBtn.style.display = 'none'
+    } else if (purpose === 'watch_action_confirm') {
+      modeTag.textContent = '哨兵动作 · 二次确认按钮'
+      modeTag.className = 'tag'
+      dockToggleListBtn.style.display = 'none'
     } else {
       modeTag.textContent = listMode ? '星序哨兵 · 列表多行模式' : '星序哨兵 · 单元素模式'
       modeTag.className = listMode ? 'tag list' : 'tag'
@@ -1329,7 +1500,12 @@ function startVisualPicker(options: {
       return
     }
 
-    const displayEl = purpose === 'scrape_next' ? findClickableElement(currentEl) : currentEl
+    const displayEl =
+      purpose === 'scrape_next' || purpose === 'watch_action_button' || purpose === 'watch_action_confirm'
+        ? findClickableElement(currentEl)
+        : purpose === 'watch_action_input'
+          ? findInputElement(currentEl)
+          : currentEl
     const rect = displayEl.getBoundingClientRect()
     box.style.display = 'block'
     box.style.left = `${rect.left}px`
@@ -1339,7 +1515,7 @@ function startVisualPicker(options: {
     positionDock(rect)
 
     // Field column picker inside an existing row selector: highlight the whole column!
-    if (purpose === 'scrape_field' && rowSelector) {
+    if ((purpose === 'scrape_field' || purpose === 'watch_detail_list_subfield') && rowSelector) {
       const rowAncestor = findRowAncestor(displayEl, rowSelector)
       if (rowAncestor) {
         const relSel = buildRelativeSelector(rowAncestor, displayEl)
@@ -1384,10 +1560,22 @@ function startVisualPicker(options: {
         ? isElementDisabled(displayEl)
           ? '注意：该按钮当前处于禁用状态'
           : '已锁定翻页按钮'
-        : listMode && effectiveListTarget !== displayEl
-          ? `自动识别到 ${matched.length} 条列表行`
-          : `当前匹配 ${matched.length} 项`
-    previewEl.textContent = cleanElementText(displayEl).slice(0, 120) || '(无文本内容)'
+        : purpose === 'watch_action_button' || purpose === 'watch_action_confirm'
+          ? isElementDisabled(displayEl)
+            ? '注意：该按钮当前处于禁用状态'
+            : `已锁定按钮（匹配 ${matched.length} 项）`
+          : purpose === 'watch_action_input'
+            ? isInputLikeElement(displayEl)
+              ? '已识别为原生输入框/文本域'
+              : '提示：未识别为 input/textarea，可用 ↑/↓ 微调'
+            : listMode && effectiveListTarget !== displayEl
+              ? `自动识别到 ${matched.length} 条列表行`
+              : `当前匹配 ${matched.length} 项`
+    previewEl.textContent =
+      cleanElementText(displayEl).slice(0, 120) ||
+      displayEl.getAttribute('placeholder') ||
+      displayEl.getAttribute('aria-label') ||
+      '(无文本内容)'
 
     if (listMode && matched.length > 1) {
       for (const node of matched.slice(0, 20)) {
@@ -1430,7 +1618,12 @@ function startVisualPicker(options: {
   const confirmCurrentSelection = () => {
     if (!currentEl) return
 
-    const pickedEl = purpose === 'scrape_next' ? findClickableElement(currentEl) : currentEl
+    const pickedEl =
+      purpose === 'scrape_next' || purpose === 'watch_action_button' || purpose === 'watch_action_confirm'
+        ? findClickableElement(currentEl)
+        : purpose === 'watch_action_input'
+          ? findInputElement(currentEl)
+          : currentEl
     const selector = buildSelector(pickedEl, false)
     let itemSelector = buildSelector(pickedEl, true)
     if (listMode && queryDeep(itemSelector).length <= 1) {
@@ -1442,7 +1635,12 @@ function startVisualPicker(options: {
 
     let relativeSelector: string | undefined
     let matched: Element[] = []
-    if ((purpose === 'scrape_field' || purpose === 'scrape_detail_click') && rowSelector) {
+    if (
+      (purpose === 'scrape_field' ||
+        purpose === 'scrape_detail_click' ||
+        purpose === 'watch_detail_list_subfield') &&
+      rowSelector
+    ) {
       const rowAncestor = findRowAncestor(pickedEl, rowSelector)
       if (rowAncestor) {
         relativeSelector = buildRelativeSelector(rowAncestor, pickedEl)
@@ -1465,6 +1663,12 @@ function startVisualPicker(options: {
       .map((n) => cleanElementText(n).slice(0, 140))
       .filter(Boolean)
     const guessed = guessFieldMeta(pickedEl)
+    const isInputEl = isInputLikeElement(pickedEl)
+    const inputPlaceholder = (pickedEl.getAttribute('placeholder') || '').trim() || undefined
+    const suggestedName =
+      purpose === 'watch_action_button' || purpose === 'watch_action_input' || purpose === 'watch_action_confirm'
+        ? guessActionLabel(pickedEl, purpose)
+        : guessed.name
     let detectedFields: Array<{ name: string; selector: string; extractType: ScrapeExtractType }> | undefined
     if (purpose === 'scrape_row') {
       const tableCols = detectTableRowFields(pickedEl)
@@ -1476,8 +1680,10 @@ function startVisualPicker(options: {
       selector,
       itemSelector,
       relativeSelector,
-      suggestedName: guessed.name,
+      suggestedName,
       suggestedExtractType: guessed.extractType,
+      isInputElement: isInputEl,
+      inputPlaceholder,
       detectedFields: detectedFields && detectedFields.length > 0 ? detectedFields : undefined,
       isListMode: listMode && matched.length >= 2,
       matchedCount: matched.length,
@@ -1496,14 +1702,28 @@ function startVisualPicker(options: {
           ? `已锁定整行（${matched.length} 行），自动识别 ${detectedFields.length} 列字段`
           : `已锁定列表行（匹配 ${matched.length} 行）`
         : purpose === 'scrape_field'
-          ? `已添加采集字段「${guessed.name}」（匹配 ${matched.length} 项）`
+          ? `已添加采集字段「${suggestedName}」（匹配 ${matched.length} 项）`
           : purpose === 'scrape_detail_field'
-            ? `已添加详情页下钻字段「${guessed.name}」`
+            ? `已添加详情页下钻字段「${suggestedName}」`
             : purpose === 'scrape_detail_click'
               ? '已锁定行内详情点击位置'
               : purpose === 'scrape_next'
                 ? '已锁定「下一页」翻页按钮'
-                : `已圈选元素（匹配 ${matched.length} 项），请在侧边栏保存规则`
+                : purpose === 'watch_detail_field'
+                  ? `已选取分型详情字段「${suggestedName}」`
+                  : purpose === 'watch_detail_list_row'
+                    ? `已锁定列表行容器（命中 ${matched.length} 行），可继续点选行内子项`
+                    : purpose === 'watch_detail_list_subfield'
+                      ? `已添加行内子项「${suggestedName}」（命中 ${matched.length} 项）`
+                      : purpose === 'watch_action_button'
+                    ? `已选取页面操作按钮「${suggestedName}」`
+                    : purpose === 'watch_action_input'
+                      ? isInputEl
+                        ? `已选取输入框「${suggestedName}」`
+                        : '已选取输入区域（非原生 input/textarea，请核对）'
+                      : purpose === 'watch_action_confirm'
+                        ? `已选取二次确认按钮「${suggestedName}」`
+                        : `已圈选元素（匹配 ${matched.length} 项），请在侧边栏保存规则`
     showToast(toastMsg)
     void chrome.runtime.sendMessage({ type: 'SENTINEL_PICK_RESULT', payload: result }).catch(() => {})
   }
@@ -1577,7 +1797,9 @@ function startVisualPicker(options: {
     const rawTarget = deepElementFromPoint(e.clientX, e.clientY)
     if (!rawTarget) return
     const target =
-      purpose === 'scrape_row' || (purpose === 'rule' && listMode)
+      purpose === 'scrape_row' ||
+      purpose === 'watch_detail_list_row' ||
+      (purpose === 'rule' && listMode)
         ? snapToRepeatingRow(rawTarget)
         : rawTarget
     if (target === currentEl) return
@@ -1599,7 +1821,9 @@ function startVisualPicker(options: {
 
     const rawTarget = deepElementFromPoint(e.clientX, e.clientY)
     const clickedTarget = rawTarget
-      ? purpose === 'scrape_row' || (purpose === 'rule' && listMode)
+      ? purpose === 'scrape_row' ||
+        purpose === 'watch_detail_list_row' ||
+        (purpose === 'rule' && listMode)
         ? snapToRepeatingRow(rawTarget)
         : rawTarget
       : currentEl
@@ -2535,10 +2759,22 @@ function previewHighlightSelectors(itemSelector: string, nextSelector?: string, 
   }, 4500)
 }
 
-// Listen for MAIN-world XHR / Fetch JSON tap, iframe XHR mirror AND API Replay responses
-window.addEventListener('message', (event: MessageEvent) => {
+const netActivityTracker = createNetActivityTracker()
+
+// Listen for MAIN-world XHR / Fetch JSON tap, network activity tracker, iframe XHR mirror AND API Replay responses
+const handleWindowMessage = (event: MessageEvent) => {
   const data = event.data as Record<string, unknown> | null
   if (!data || typeof data !== 'object') return
+
+  if (data.__astrorderSentinelNetActivity === 1) {
+    const sameOriginSource =
+      event.source === window ||
+      (Boolean(event.origin) && event.origin === window.location.origin)
+    if (sameOriginSource) {
+      netActivityTracker.record(data as NetActivityMessage)
+    }
+    return
+  }
 
   if (window.self === window.top && data.__astrorderSentinelIframeXhr === 1 && data.entry && typeof data.entry === 'object') {
     const iframeEntry = data.entry as CapturedXhrEntry
@@ -2639,6 +2875,7 @@ window.addEventListener('message', (event: MessageEvent) => {
       const parsed: unknown = JSON.parse(msg.bodyText)
       const extracted = extractJsonPath(parsed, rule.xhrJsonPath)
       const normalized = normalizeXhrValue(extracted, rule.xhrItemField)
+      const itemRecords = extractXhrItemRecords(extracted, rule.xhrItemField, window.location.href)
       const snap: CapturedSnapshot = {
         ruleId: rule.id,
         source: 'xhr',
@@ -2646,6 +2883,7 @@ window.addEventListener('message', (event: MessageEvent) => {
         pageTitle: document.title || window.location.href,
         text: normalized.text,
         items: normalized.items,
+        ...(itemRecords.length > 0 ? { itemRecords } : {}),
         fields: { api_url: msg.url },
         matchedCount: normalized.items.length || (normalized.text ? 1 : 0),
         xhrRequest: recordedXhr,
@@ -2655,7 +2893,8 @@ window.addEventListener('message', (event: MessageEvent) => {
       // Ignore non-JSON payloads
     }
   }
-})
+}
+window.addEventListener('message', handleWindowMessage)
 
 // ============================================================================
 // Two-Stage Detail Drill-Down: Smart Body Extractor + OA Modal/Row Click Engine
@@ -2686,27 +2925,31 @@ function isElementVisibleOnScreen(el: Element | null): boolean {
   return true
 }
 
-function findVisibleDialogs(): Element[] {
+function findVisibleDialogs(extraDoc?: Document | null): Element[] {
   const found: Element[] = []
   const seen = new Set<Element>()
-  for (const sel of DIALOG_SELECTORS) {
-    for (const el of Array.from(document.querySelectorAll(sel))) {
-      if (el.id === PICKER_HOST_ID || el.id === TOAST_HOST_ID || el.id === PREVIEW_HOST_ID) continue
-      if (seen.has(el) || !isElementVisibleOnScreen(el)) continue
-      seen.add(el)
-      found.push(el)
+  const docs: Document[] = [document]
+  if (extraDoc && extraDoc !== document) docs.push(extraDoc)
+  for (const doc of docs) {
+    for (const sel of DIALOG_SELECTORS) {
+      for (const el of Array.from(doc.querySelectorAll(sel))) {
+        if (el.id === PICKER_HOST_ID || el.id === TOAST_HOST_ID || el.id === PREVIEW_HOST_ID) continue
+        if (seen.has(el) || !isElementVisibleOnScreen(el)) continue
+        seen.add(el)
+        found.push(el)
+      }
     }
   }
   return found
 }
 
-function extractSmartDetailFromScope(scopeEl?: Element | null): string {
+function extractSmartDetailFromDocument(doc: Document, scopeEl?: Element | null): string {
   const root =
     scopeEl ||
-    document.querySelector(
+    doc.querySelector(
       'main, article, [role="main"], .ant-drawer-body, .ant-modal-body, .el-drawer__body, .el-dialog__body, .detail, .p-parameter, .product-intro, #detail',
     ) ||
-    document.body
+    doc.body
   if (!root) return ''
 
   const lines: string[] = []
@@ -2771,6 +3014,73 @@ function extractSmartDetailFromScope(scopeEl?: Element | null): string {
   return lines.join('\n').slice(0, 2400)
 }
 
+function extractSmartDetailFromScope(scopeEl?: Element | null): string {
+  const topText = extractSmartDetailFromDocument(scopeEl?.ownerDocument || document, scopeEl)
+  if (scopeEl || topText.length >= 120) return topText
+
+  // Same-origin iframe fallback (very common in OA detail forms where form body lives in an iframe)
+  const parts: string[] = topText ? [topText] : []
+  const walkFrames = (doc: Document, depth: number) => {
+    if (depth > 2) return
+    for (const frame of Array.from(doc.querySelectorAll('iframe'))) {
+      try {
+        const subDoc = frame.contentDocument
+        if (!subDoc) continue
+        const subText = extractSmartDetailFromDocument(subDoc, null)
+        if (subText && subText.length >= 20) {
+          parts.push(subText)
+        }
+        walkFrames(subDoc, depth + 1)
+      } catch {
+        // Cross-origin iframe; handled by service worker allFrames scan
+      }
+    }
+  }
+  walkFrames(document, 1)
+  return parts.join('\n').slice(0, 2400)
+}
+
+function extractListCompositeField(field: ScrapeField, scopeEl?: Element | null): string {
+  const rowSel = (field.selector || '').trim()
+  if (!rowSel) return ''
+  const scopedRows = scopeEl ? queryDeep(rowSel, scopeEl) : []
+  const rawRows = scopedRows.length > 0 ? scopedRows : queryDeepWithFrames(rowSel)
+  const limit = Math.max(1, Math.min(100, field.maxItems || 30))
+  const rows = rawRows.slice(0, limit)
+  if (rows.length === 0) return ''
+
+  const subFields = Array.isArray(field.subFields) ? field.subFields : []
+  if (subFields.length === 0) {
+    return formatCompositeListRows(
+      rows.map((row) => [cleanElementText(row)]),
+      ' ',
+      limit,
+    )
+  }
+
+  const matrix = rows.map((row) =>
+    subFields.map((sf) => {
+      const subSel = (sf.selector || '').trim()
+      const subTarget = subSel ? queryDeep(subSel, row)[0] || row.querySelector(subSel) : row
+      if (!subTarget) return ''
+      if (sf.extractType === 'href') {
+        const a =
+          subTarget.tagName.toLowerCase() === 'a'
+            ? subTarget
+            : subTarget.querySelector('a') || subTarget.closest('a')
+        const raw = a?.getAttribute('href') || subTarget.getAttribute('data-href') || ''
+        return normalizeWebUrl(raw, subTarget.ownerDocument?.URL || window.location.href)
+      }
+      if (sf.extractType === 'attr') {
+        const attr = (sf.attrName || '').trim()
+        return attr ? (subTarget.getAttribute(attr) || '').trim() : cleanElementText(subTarget)
+      }
+      return cleanElementText(subTarget)
+    }),
+  )
+  return formatCompositeListRows(matrix, field.joiner || ' · ', limit)
+}
+
 function extractDetailFieldsNow(
   fields: ScrapeField[],
   autoExtractBody: boolean,
@@ -2780,17 +3090,26 @@ function extractDetailFieldsNow(
   const searchRoot = scopeEl || document
   for (const f of fields || []) {
     const name = (f.name || '').trim() || f.selector || '详情字段'
+    if (f.extractType === 'list') {
+      values[name] = extractListCompositeField(f, scopeEl)
+      continue
+    }
     let target: Element | null = null
     if (f.selector?.trim()) {
+      const sel = f.selector.trim()
       target =
-        (scopeEl ? scopeEl.querySelector(f.selector.trim()) : null) ||
-        queryDeep(f.selector.trim())[0] ||
+        (scopeEl ? queryDeep(sel, scopeEl)[0] : null) ||
+        queryDeepWithFrames(sel)[0] ||
         null
     } else {
       target = scopeEl || document.body
     }
     if (target) {
-      values[name] = extractFieldValue(target, { ...f, selector: '' })
+      if (!f.extractType || f.extractType === 'text') {
+        values[name] = extractBlockPreservingText(target)
+      } else {
+        values[name] = extractFieldValue(target, { ...f, selector: '' })
+      }
     }
   }
   if (autoExtractBody || !fields || fields.length === 0) {
@@ -2798,6 +3117,237 @@ function extractDetailFieldsNow(
     if (body) values['详情正文'] = body
   }
   return values
+}
+
+function hasExtractedDetailContent(
+  values: Record<string, string>,
+  fields: ScrapeField[],
+  autoExtractBody: boolean,
+): boolean {
+  const configured = (fields || []).filter((f) => Boolean(f.selector?.trim()))
+  if (configured.length > 0) {
+    return configured.some((f) => {
+      const name = (f.name || '').trim() || f.selector || '详情字段'
+      return Boolean((values[name] || '').trim())
+    })
+  }
+  if (autoExtractBody) {
+    return (values['详情正文'] || '').trim().length >= 40
+  }
+  return Object.values(values).some((v) => v.trim().length > 0)
+}
+
+async function waitForDetailFieldsReady(
+  fields: ScrapeField[],
+  autoExtractBody: boolean,
+  scopeEl?: Element | null,
+  waitForFieldsMs = 0,
+): Promise<Record<string, string>> {
+  let values = extractDetailFieldsNow(fields, autoExtractBody, scopeEl)
+  const maxWait = Math.max(0, Math.min(12_000, waitForFieldsMs || 0))
+  if (maxWait <= 0 || hasExtractedDetailContent(values, fields, autoExtractBody)) {
+    return values
+  }
+  const configuredCount = (fields || []).filter((f) => Boolean(f.selector?.trim())).length
+  const deadline = Date.now() + maxWait
+  while (Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 300))
+    values = extractDetailFieldsNow(fields, autoExtractBody, scopeEl)
+    if (hasExtractedDetailContent(values, fields, autoExtractBody)) {
+      if (configuredCount > 1) {
+        await new Promise((r) => setTimeout(r, 250))
+        values = extractDetailFieldsNow(fields, autoExtractBody, scopeEl)
+      }
+      return values
+    }
+  }
+  return values
+}
+
+const MATCH_TEXT_CANDIDATE_SELECTOR =
+  'a, [role="link"], [role="button"], button, [class*="title"], [class*="subject"], [class*="name"], span, div, li, tr, td, p'
+
+function normalizeMatchText(raw: string | null | undefined): string {
+  return (raw || '').replace(/\s+/g, ' ').trim()
+}
+
+function collectSearchRootsWithFrames(
+  rootDoc: Document = document,
+  depth = 0,
+  out: Array<Document | ShadowRoot> = [],
+): Array<Document | ShadowRoot> {
+  out.push(rootDoc)
+  const walkShadows = (root: Document | ShadowRoot) => {
+    try {
+      const all = root.querySelectorAll('*')
+      for (const el of all) {
+        if (
+          el.id === PICKER_HOST_ID ||
+          el.id === TOAST_HOST_ID ||
+          el.id === PREVIEW_HOST_ID ||
+          el.id === INSPECT_HOST_ID
+        ) {
+          continue
+        }
+        if (el.shadowRoot) {
+          out.push(el.shadowRoot)
+          walkShadows(el.shadowRoot)
+        }
+      }
+    } catch {
+      // ignore shadow traversal errors
+    }
+  }
+  walkShadows(rootDoc)
+  if (depth < 3) {
+    for (const frame of Array.from(rootDoc.querySelectorAll('iframe'))) {
+      try {
+        const subDoc = frame.contentDocument
+        if (subDoc) collectSearchRootsWithFrames(subDoc, depth + 1, out)
+      } catch {
+        // Cross-origin iframe; handled by service worker allFrames click
+      }
+    }
+  }
+  return out
+}
+
+function isElementVisibleInOwnDoc(el: Element): boolean {
+  if (
+    el.closest(
+      `#${PICKER_HOST_ID}, #${TOAST_HOST_ID}, #${PREVIEW_HOST_ID}, #${INSPECT_HOST_ID}`,
+    )
+  ) {
+    return false
+  }
+  const r = el.getBoundingClientRect()
+  if (r.width <= 0.5 || r.height <= 0.5) return false
+  try {
+    const view = el.ownerDocument?.defaultView || window
+    const cs = view.getComputedStyle(el)
+    if (cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) === 0) return false
+  } catch {
+    // ignore style lookup errors
+  }
+  return true
+}
+
+function getDomDepth(el: Element): number {
+  let d = 0
+  let cur: Element | null = el
+  while (cur && d < 64) {
+    d++
+    cur = cur.parentElement
+  }
+  return d
+}
+
+function isInteractiveCandidate(el: Element): boolean {
+  const tag = el.tagName.toLowerCase()
+  if (tag === 'a' || tag === 'button') return true
+  const role = (el.getAttribute('role') || '').toLowerCase()
+  if (role === 'link' || role === 'button') return true
+  if (el.hasAttribute('onclick')) return true
+  try {
+    const view = el.ownerDocument?.defaultView || window
+    if (view.getComputedStyle(el).cursor === 'pointer') return true
+  } catch {
+    // ignore
+  }
+  return false
+}
+
+function findElementBySingleNeedle(needle: string, roots: Array<Document | ShadowRoot>): Element | null {
+  const needleNorm = normalizeMatchText(needle)
+  if (!needleNorm) return null
+  const needleLower = needleNorm.toLowerCase()
+
+  type MatchCandidate = {
+    el: Element
+    tier: number
+    textLen: number
+    interactive: boolean
+    depth: number
+  }
+  const candidates: MatchCandidate[] = []
+  const seen = new Set<Element>()
+
+  for (const root of roots) {
+    let nodes: NodeListOf<Element>
+    try {
+      nodes = root.querySelectorAll(MATCH_TEXT_CANDIDATE_SELECTOR)
+    } catch {
+      continue
+    }
+    for (const el of nodes) {
+      if (seen.has(el)) continue
+      seen.add(el)
+      if (!isElementVisibleInOwnDoc(el)) continue
+
+      const titleAttr = normalizeMatchText(el.getAttribute('title'))
+      const rawText = normalizeMatchText(el.textContent)
+      if (!titleAttr && !rawText) continue
+      if (rawText.length > 4000 && !titleAttr) continue
+
+      const titleLower = titleAttr.toLowerCase()
+      const textLower = rawText.toLowerCase()
+
+      let tier = 0
+      if (
+        (titleAttr && (titleAttr === needleNorm || titleLower === needleLower)) ||
+        (rawText && (rawText === needleNorm || textLower === needleLower))
+      ) {
+        tier = 1
+      } else {
+        const strippedText = rawText.replace(/(?:\.\.\.|…)+$/, '').trim()
+        const strippedLower = strippedText.toLowerCase()
+        const titleContains = Boolean(titleAttr && titleLower.includes(needleLower))
+        const textContains = Boolean(rawText && textLower.includes(needleLower))
+        const ellipsisPrefixMatch =
+          strippedText.length >= 12 &&
+          (needleNorm.startsWith(strippedText) || needleLower.startsWith(strippedLower))
+        if (titleContains || textContains || ellipsisPrefixMatch) {
+          tier = 2
+        }
+      }
+
+      if (tier > 0) {
+        candidates.push({
+          el,
+          tier,
+          textLen: rawText.length || titleAttr.length,
+          interactive: isInteractiveCandidate(el),
+          depth: getDomDepth(el),
+        })
+      }
+    }
+  }
+
+  if (candidates.length === 0) return null
+  candidates.sort((a, b) => {
+    if (a.tier !== b.tier) return a.tier - b.tier
+    if (a.textLen !== b.textLen) return a.textLen - b.textLen
+    if (a.interactive !== b.interactive) return a.interactive ? -1 : 1
+    return b.depth - a.depth
+  })
+  return candidates[0].el
+}
+
+function findElementByMatchText(rawMatchText: string): Element | null {
+  const full = normalizeMatchText(rawMatchText)
+  if (!full) return null
+  const roots = collectSearchRootsWithFrames(document)
+  const direct = findElementBySingleNeedle(full, roots)
+  if (direct) return direct
+
+  // Composite XHR item text fallback (e.g. "费用报销单 · 张三" -> try primary title segment "费用报销单")
+  if (full.includes(' · ')) {
+    const primarySegment = normalizeMatchText(full.split(' · ')[0])
+    if (primarySegment.length >= 4 && primarySegment !== full) {
+      return findElementBySingleNeedle(primarySegment, roots)
+    }
+  }
+  return null
 }
 
 async function closeDetailOverlay(dialog: Element | null, closeSelector?: string): Promise<void> {
@@ -2811,7 +3361,7 @@ async function closeDetailOverlay(dialog: Element | null, closeSelector?: string
     }
   }
   if (closeSelector?.trim()) {
-    const custom = queryDeep(closeSelector.trim())[0]
+    const custom = queryDeepWithFrames(closeSelector.trim())[0]
     if (tryClick(custom)) {
       await new Promise((r) => setTimeout(r, 320))
       return
@@ -2827,25 +3377,29 @@ async function closeDetailOverlay(dialog: Element | null, closeSelector?: string
     '.close-btn',
     '.modal-close',
   ]
+  const doc = dialog?.ownerDocument || document
   for (const sel of closeProbes) {
-    const btn = (dialog ? dialog.querySelector(sel) : null) || document.querySelector(sel)
+    const btn = (dialog ? dialog.querySelector(sel) : null) || doc.querySelector(sel)
     if (tryClick(btn)) {
       await new Promise((r) => setTimeout(r, 350))
       return
     }
   }
-  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }))
+  doc.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }))
   await new Promise((r) => setTimeout(r, 350))
 }
 
 async function clickRowForDetail(params: {
   itemSelector: string
   rowIndex: number
+  matchText?: string
   clickTargetSelector?: string
   closeModalSelector?: string
   fields: ScrapeField[]
   autoExtractBody: boolean
+  stayOpen?: boolean
   waitMs: number
+  waitForSelectorMs?: number
 }): Promise<{
   ok: boolean
   outcome: 'modal' | 'navigated' | 'none'
@@ -2853,22 +3407,78 @@ async function clickRowForDetail(params: {
   values?: Record<string, string>
   error?: string
 }> {
-  const rows = params.itemSelector.trim() ? queryDeep(params.itemSelector.trim()) : []
-  const row = rows[params.rowIndex]
-  if (!row) {
-    return { ok: false, outcome: 'none', error: `未找到第 ${params.rowIndex + 1} 行` }
+  const itemSel = (params.itemSelector || '').trim()
+  const matchText = normalizeMatchText(params.matchText)
+
+  const locateTarget = (): { el: Element; viaMatchText: boolean } | null => {
+    if (itemSel) {
+      const rows = queryDeepWithFrames(itemSel)
+      const row = rows[params.rowIndex]
+      if (row) return { el: row, viaMatchText: false }
+    }
+    if (matchText) {
+      const matched = findElementByMatchText(matchText)
+      if (matched) return { el: matched, viaMatchText: true }
+    }
+    return null
   }
 
-  const beforeUrl = window.location.href
-  const beforeDialogs = new Set(findVisibleDialogs())
+  let located = locateTarget()
+  const maxLocateWait = Math.max(0, Math.min(10_000, params.waitForSelectorMs || 0))
+  if (!located && maxLocateWait > 0) {
+    const locateDeadline = Date.now() + maxLocateWait
+    while (Date.now() < locateDeadline && !located) {
+      await new Promise((r) => setTimeout(r, 250))
+      located = locateTarget()
+    }
+  }
 
-  let clickEl: Element = row
-  if (params.clickTargetSelector?.trim()) {
-    clickEl = row.querySelector(params.clickTargetSelector.trim()) || row
+  if (!located) {
+    return {
+      ok: false,
+      outcome: 'none',
+      error: matchText
+        ? `未在当前页面找到标题匹配「${matchText.slice(0, 40)}」的列表项`
+        : `未找到第 ${params.rowIndex + 1} 行`,
+    }
+  }
+
+  const matchedDoc = located.el.ownerDocument || document
+  const beforeUrl = window.location.href
+  const beforeFrameUrl = (() => {
+    try {
+      return matchedDoc.defaultView?.location?.href || beforeUrl
+    } catch {
+      return beforeUrl
+    }
+  })()
+  const beforeDialogs = new Set(findVisibleDialogs(matchedDoc))
+
+  let clickEl: Element = located.el
+  const clickTargetSel = (params.clickTargetSelector || '').trim()
+  if (located.viaMatchText) {
+    if (clickTargetSel) {
+      const rowContainer = located.el.closest('li, tr, [role="listitem"], [class*="item"], [class*="row"]')
+      clickEl =
+        (rowContainer ? rowContainer.querySelector(clickTargetSel) : null) ||
+        located.el.querySelector(clickTargetSel) ||
+        located.el
+    } else {
+      const clickableAncestor = located.el.closest('a, button, [role="button"], [role="link"], [onclick]')
+      if (
+        clickableAncestor &&
+        clickableAncestor !== matchedDoc.body &&
+        clickableAncestor !== matchedDoc.documentElement
+      ) {
+        clickEl = clickableAncestor
+      }
+    }
+  } else if (clickTargetSel) {
+    clickEl = located.el.querySelector(clickTargetSel) || located.el
   } else {
     clickEl =
-      row.querySelector('a, button, [role="button"], [class*="title"], [class*="name"], td:first-child') ||
-      row
+      located.el.querySelector('a, button, [role="button"], [class*="title"], [class*="name"], td:first-child') ||
+      located.el
   }
 
   try {
@@ -2884,12 +3494,27 @@ async function clickRowForDetail(params: {
     if (window.location.href !== beforeUrl) {
       return { ok: true, outcome: 'navigated', newUrl: window.location.href }
     }
-    const nowDialogs = findVisibleDialogs()
+    try {
+      const curFrameUrl = matchedDoc.defaultView?.location?.href || beforeFrameUrl
+      if (curFrameUrl !== beforeFrameUrl) {
+        return { ok: true, outcome: 'navigated', newUrl: curFrameUrl }
+      }
+    } catch {
+      // ignore
+    }
+    const nowDialogs = findVisibleDialogs(matchedDoc)
     const newDialog = nowDialogs.find((d) => !beforeDialogs.has(d))
     if (newDialog) {
-      await new Promise((r) => setTimeout(r, 650))
-      const values = extractDetailFieldsNow(params.fields, params.autoExtractBody, newDialog)
-      await closeDetailOverlay(newDialog, params.closeModalSelector)
+      const modalWait = Math.min(3500, Math.max(800, params.waitMs || 2200))
+      const values = await waitForDetailFieldsReady(
+        params.fields,
+        params.autoExtractBody,
+        newDialog,
+        modalWait,
+      )
+      if (!params.stayOpen) {
+        await closeDetailOverlay(newDialog, params.closeModalSelector)
+      }
       return { ok: true, outcome: 'modal', values }
     }
   }
@@ -2900,8 +3525,325 @@ async function clickRowForDetail(params: {
   return { ok: true, outcome: 'none' }
 }
 
+// ============================================================================
+// Safe Remote Action Executor (Auth Check + Pre-Flight Verification + Execution)
+// ============================================================================
+
+function queryDeepWithFrames(selector: string, rootDoc: Document = document, depth = 0): Element[] {
+  const direct = queryDeep(selector, rootDoc)
+  if ((direct.length > 0 && direct.some((el) => isElementVisibleForAction(el))) || depth >= 3) {
+    return direct
+  }
+  const combined: Element[] = [...direct]
+  const iframes = Array.from(rootDoc.querySelectorAll('iframe'))
+  for (const frame of iframes) {
+    try {
+      const subDoc = frame.contentDocument
+      if (!subDoc) continue
+      const found = queryDeepWithFrames(selector, subDoc, depth + 1)
+      if (found.length > 0) {
+        combined.push(...found)
+        if (found.some((el) => isElementVisibleForAction(el))) {
+          return combined
+        }
+      }
+    } catch {
+      // Cross-origin iframe; ignore safely
+    }
+  }
+  return combined
+}
+
+function setNativeInputValue(el: Element, value: string): boolean {
+  const view = el.ownerDocument?.defaultView || window
+  const htmlEl = el as HTMLElement
+  try {
+    htmlEl.focus()
+  } catch {
+    // ignore focus issues
+  }
+
+  const tag = el.tagName.toLowerCase()
+  if (tag === 'textarea') {
+    const desc = Object.getOwnPropertyDescriptor(view.HTMLTextAreaElement.prototype, 'value')
+    if (desc?.set) desc.set.call(el, value)
+    else (el as HTMLTextAreaElement).value = value
+  } else if (tag === 'input') {
+    const desc = Object.getOwnPropertyDescriptor(view.HTMLInputElement.prototype, 'value')
+    if (desc?.set) desc.set.call(el, value)
+    else (el as HTMLInputElement).value = value
+  } else if (tag === 'select') {
+    const desc = Object.getOwnPropertyDescriptor(view.HTMLSelectElement.prototype, 'value')
+    if (desc?.set) desc.set.call(el, value)
+    else (el as HTMLSelectElement).value = value
+  } else if (htmlEl.isContentEditable) {
+    htmlEl.textContent = value
+  } else {
+    return false
+  }
+
+  try {
+    const inputEv = new view.InputEvent('input', {
+      bubbles: true,
+      cancelable: true,
+      data: value,
+      inputType: 'insertText',
+    })
+    el.dispatchEvent(inputEv)
+  } catch {
+    el.dispatchEvent(new Event('input', { bubbles: true, cancelable: true }))
+  }
+  el.dispatchEvent(new Event('change', { bubbles: true, cancelable: true }))
+  return true
+}
+
+function buildPageAuthCue(): string {
+  const hasVisiblePassword = Array.from(document.querySelectorAll('input[type="password"]')).some((inp) => {
+    const r = inp.getBoundingClientRect()
+    return r.width > 16 && r.height > 10
+  })
+  const textSample = (document.body?.innerText || '').slice(0, 2000)
+  return hasVisiblePassword ? `<input type="password"> ${textSample}` : textSample
+}
+
+async function waitForSelectorOptional(
+  selector: string,
+  timeoutMs = 1500,
+  preferEnabled = false,
+): Promise<Element | null> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    const hit = pickPreferredElement(queryDeepWithFrames(selector), { preferEnabled })
+    if (hit) return hit
+    await new Promise((r) => setTimeout(r, 150))
+  }
+  return pickPreferredElement(queryDeepWithFrames(selector), { preferEnabled })
+}
+
+async function executeActionOnPage(params: {
+  requestedUrl: string
+  authRedirectPatterns?: string
+  action: SentinelActionTemplate
+  userInput: string
+  itemId?: string
+  itemTitle?: string
+  detailUrl?: string
+  waitForSelectorsMs?: number
+}): Promise<{
+  ok: boolean
+  detail?: string
+  page_url: string
+  error_code?: string
+  missing_selector?: string
+  status?: number
+  response_snippet?: string
+  error?: string
+}> {
+  const currentUrl = window.location.href
+
+  // 1. Verify login state FIRST before touching or clicking anything!
+  const authReason = checkActionAuthExpired(
+    params.requestedUrl,
+    currentUrl,
+    document.title || '',
+    buildPageAuthCue(),
+    params.authRedirectPatterns,
+  )
+  if (authReason) {
+    return {
+      ok: false,
+      error_code: 'auth_expired',
+      page_url: currentUrl,
+      error: AUTH_EXPIRED_ERROR,
+    }
+  }
+
+  const { action, userInput } = params
+
+  // 2. Same-origin credentialed API replay inside target page MAIN world
+  if (action.kind === 'api_replay') {
+    if (!action.api_replay?.url?.trim()) {
+      return {
+        ok: false,
+        error_code: 'invalid_action',
+        page_url: currentUrl,
+        error: '接口回放动作缺少目标 URL',
+      }
+    }
+    const vars: Record<string, string> = {
+      user_input: userInput,
+      item_id: params.itemId || '',
+      item_title: params.itemTitle || '',
+      detail_url: params.detailUrl || currentUrl,
+    }
+    const req = renderApiReplaySpec(action.api_replay, vars)
+    const rep = await replayApiFetchViaMainWorld(req)
+    if (rep.status === 401 || rep.status === 403) {
+      return {
+        ok: false,
+        error_code: 'auth_expired',
+        status: rep.status,
+        page_url: window.location.href,
+        error: AUTH_EXPIRED_ERROR,
+      }
+    }
+    if (!rep.ok) {
+      return {
+        ok: false,
+        error_code: 'api_replay_failed',
+        status: rep.status,
+        response_snippet: (rep.text || '').slice(0, 400),
+        page_url: window.location.href,
+        error: rep.error || `接口回放执行失败（HTTP ${rep.status}）`,
+      }
+    }
+    return {
+      ok: true,
+      detail: `已执行接口回放「${action.label || req.method}」（HTTP ${rep.status}）`,
+      page_url: window.location.href,
+    }
+  }
+
+  // 3. DOM Steps: Pre-flight verify EVERY non-optional step selector BEFORE clicking anything!
+  // Poll up to waitForSelectorsMs (default 4500ms) every 250ms so async SPA forms finish rendering.
+  const steps = resolveExecutableSteps(action, userInput)
+  const maxWaitMs = Math.max(0, Math.min(10_000, params.waitForSelectorsMs ?? 4500))
+  let preflight = validatePreFlightSelectors(steps, (sel) => queryDeepWithFrames(sel).length > 0)
+  if (!preflight.ok && maxWaitMs > 0) {
+    const deadline = Date.now() + maxWaitMs
+    while (Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 250))
+      const authRetry = checkActionAuthExpired(
+        params.requestedUrl,
+        window.location.href,
+        document.title || '',
+        buildPageAuthCue(),
+        params.authRedirectPatterns,
+      )
+      if (authRetry) {
+        return {
+          ok: false,
+          error_code: 'auth_expired',
+          page_url: window.location.href,
+          error: AUTH_EXPIRED_ERROR,
+        }
+      }
+      preflight = validatePreFlightSelectors(steps, (sel) => queryDeepWithFrames(sel).length > 0)
+      if (preflight.ok) break
+    }
+  }
+
+  if (!preflight.ok) {
+    return {
+      ok: false,
+      error_code: preflight.error_code,
+      missing_selector: preflight.missing_selector,
+      page_url: window.location.href,
+      error: preflight.error,
+    }
+  }
+
+  // 4. Execute steps in strict sequence and verify real post-action outcome
+  const actionStartedAt = Date.now()
+  const beforeUrl = window.location.href
+  const beforeDialogs = new Set(findActionDialogs(collectActionDocs(document)))
+  let lastClickedEl: Element | null = null
+  let hadClickStep = false
+  let executedCount = 0
+  for (const step of steps) {
+    if (step.type === 'wait') {
+      const ms = Math.max(0, Math.min(15_000, Number(step.ms) || 300))
+      await new Promise((r) => setTimeout(r, ms))
+      executedCount++
+      continue
+    }
+
+    const sel = (step.selector || '').trim()
+    if (!sel) continue
+
+    if (step.type === 'fill') {
+      const el =
+        pickPreferredElement(queryDeepWithFrames(sel)) ||
+        (step.optional ? await waitForSelectorOptional(sel, 800) : null)
+      if (!el) {
+        if (step.optional) continue
+        return {
+          ok: false,
+          error_code: 'selector_not_found',
+          missing_selector: sel,
+          page_url: window.location.href,
+          error: '未找到页面操作按钮（选择器已变化）',
+        }
+      }
+      const val =
+        step.value_from === 'static'
+          ? (step.static_value ?? '')
+          : userInput !== ''
+            ? userInput
+            : action.default_input || step.static_value || ''
+      try {
+        el.scrollIntoView({ behavior: 'instant', block: 'center' })
+      } catch {
+        // ignore
+      }
+      setNativeInputValue(el, val)
+      executedCount++
+      await new Promise((r) => setTimeout(r, 120))
+      continue
+    }
+
+    if (step.type === 'click') {
+      const el =
+        pickPreferredElement(queryDeepWithFrames(sel), { preferEnabled: true }) ||
+        (step.optional ? await waitForSelectorOptional(sel, 1500, true) : null)
+      if (!el) {
+        if (step.optional) continue
+        return {
+          ok: false,
+          error_code: 'selector_not_found',
+          missing_selector: sel,
+          page_url: window.location.href,
+          error: '未找到页面操作按钮（选择器已变化）',
+        }
+      }
+      if (isElementDisabled(el)) {
+        if (step.optional) continue
+        return {
+          ok: false,
+          error_code: 'element_disabled',
+          missing_selector: sel,
+          page_url: window.location.href,
+          error: '目标操作按钮当前处于禁用状态',
+        }
+      }
+      try {
+        el.scrollIntoView({ behavior: 'instant', block: 'center' })
+      } catch {
+        // ignore
+      }
+      ;(el as HTMLElement).click()
+      lastClickedEl = el
+      hadClickStep = true
+      executedCount++
+      await new Promise((r) => setTimeout(r, 140))
+    }
+  }
+
+  // 5. Wait & verify real post-action outcome (network mutations, toasts, confirm modals, URL change, button state)
+  return await verifyPostActionOutcome({
+    label: action.label || '页面操作',
+    actionStartedAt,
+    beforeUrl,
+    beforeDialogs,
+    lastClickedEl,
+    hadClickStep,
+    executedCount,
+    tracker: netActivityTracker,
+  })
+}
+
 // Cleanly tear down any older injected instance before binding listeners (prevents duplicate listeners on re-inject)
-const SENTINEL_CONTENT_VERSION = 6
+const SENTINEL_CONTENT_VERSION = 10
 const sentinelWin = window as unknown as { __ASTRORDER_SENTINEL_TEARDOWN__?: () => void }
 if (typeof sentinelWin.__ASTRORDER_SENTINEL_TEARDOWN__ === 'function') {
   try {
@@ -3188,34 +4130,89 @@ const handleRuntimeMessage: Parameters<typeof chrome.runtime.onMessage.addListen
   }
 
   if (message.type === 'SENTINEL_EXTRACT_DETAIL_FIELDS') {
-    if (window.self !== window.top) return false
-    const fields = Array.isArray(message.fields) ? (message.fields as ScrapeField[]) : []
-    const autoExtractBody = Boolean(message.autoExtractBody)
-    const visibleDialogs = findVisibleDialogs()
-    const scopeEl = visibleDialogs.length > 0 ? visibleDialogs[visibleDialogs.length - 1] : null
-    const values = extractDetailFieldsNow(fields, autoExtractBody, scopeEl)
-    sendResponse({ ok: true, values, title: document.title || '', url: window.location.href })
-    return false
+    if (window.self !== window.top && !message.allowSubframe) return false
+    void (async () => {
+      try {
+        const fields = Array.isArray(message.fields) ? (message.fields as ScrapeField[]) : []
+        const autoExtractBody = Boolean(message.autoExtractBody)
+        const waitForFieldsMs = Number(message.waitForFieldsMs || 0)
+        const visibleDialogs = findVisibleDialogs()
+        const scopeEl = visibleDialogs.length > 0 ? visibleDialogs[visibleDialogs.length - 1] : null
+        const values = await waitForDetailFieldsReady(fields, autoExtractBody, scopeEl, waitForFieldsMs)
+        sendResponse({ ok: true, values, title: document.title || '', url: window.location.href })
+      } catch (err) {
+        sendResponse({
+          ok: false,
+          values: {},
+          title: document.title || '',
+          url: window.location.href,
+          error: err instanceof Error ? err.message : String(err),
+        })
+      }
+    })()
+    return true
   }
 
   if (message.type === 'SENTINEL_CLICK_ROW_FOR_DETAIL') {
-    if (window.self !== window.top) return false
+    if (window.self !== window.top && !message.allowSubframe) return false
     void (async () => {
       try {
         const res = await clickRowForDetail({
           itemSelector: String(message.itemSelector || ''),
           rowIndex: Number(message.rowIndex || 0),
+          matchText: typeof message.matchText === 'string' ? message.matchText : '',
           clickTargetSelector: typeof message.clickTargetSelector === 'string' ? message.clickTargetSelector : '',
           closeModalSelector: typeof message.closeModalSelector === 'string' ? message.closeModalSelector : '',
           fields: Array.isArray(message.fields) ? (message.fields as ScrapeField[]) : [],
           autoExtractBody: Boolean(message.autoExtractBody),
+          stayOpen: Boolean(message.stayOpen),
           waitMs: Number(message.waitMs || 2000),
+          waitForSelectorMs: Number(message.waitForSelectorMs || 0),
         })
         sendResponse(res)
       } catch (err) {
         sendResponse({
           ok: false,
           outcome: 'none',
+          error: err instanceof Error ? err.message : String(err),
+        })
+      }
+    })()
+    return true
+  }
+
+  if (message.type === 'SENTINEL_EXECUTE_ACTION') {
+    if (window.self !== window.top && !message.allowSubframe) return false
+    void (async () => {
+      try {
+        const action = message.action as SentinelActionTemplate | undefined
+        if (!action) {
+          sendResponse({
+            ok: false,
+            error_code: 'invalid_action',
+            page_url: window.location.href,
+            error: '缺少动作配置',
+          })
+          return
+        }
+        const res = await executeActionOnPage({
+          requestedUrl: typeof message.requestedUrl === 'string' ? message.requestedUrl : '',
+          authRedirectPatterns:
+            typeof message.authRedirectPatterns === 'string' ? message.authRedirectPatterns : undefined,
+          action,
+          userInput: typeof message.userInput === 'string' ? message.userInput : '',
+          itemId: typeof message.itemId === 'string' ? message.itemId : undefined,
+          itemTitle: typeof message.itemTitle === 'string' ? message.itemTitle : undefined,
+          detailUrl: typeof message.detailUrl === 'string' ? message.detailUrl : undefined,
+          waitForSelectorsMs:
+            typeof message.waitForSelectorsMs === 'number' ? message.waitForSelectorsMs : undefined,
+        })
+        sendResponse(res)
+      } catch (err) {
+        sendResponse({
+          ok: false,
+          error_code: 'execution_error',
+          page_url: window.location.href,
           error: err instanceof Error ? err.message : String(err),
         })
       }
@@ -3250,11 +4247,13 @@ chrome.runtime.onMessage.addListener(handleRuntimeMessage)
 chrome.storage.onChanged.addListener(handleStorageChanged)
 sentinelWin.__ASTRORDER_SENTINEL_TEARDOWN__ = () => {
   try {
+    window.removeEventListener('message', handleWindowMessage)
     chrome.runtime.onMessage.removeListener(handleRuntimeMessage)
     chrome.storage.onChanged.removeListener(handleStorageChanged)
   } catch {
     // ignore
   }
+  netActivityTracker.reset()
   if (mutationTimer) {
     window.clearTimeout(mutationTimer)
     mutationTimer = 0

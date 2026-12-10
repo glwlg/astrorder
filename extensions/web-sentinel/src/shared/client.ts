@@ -6,9 +6,11 @@ import type {
   AstrorderTargets,
   EventDiffPayload,
   ExtensionSettings,
+  IngestItemPayload,
   PageSniffResult,
   RemoteCommand,
   SeriesIngestResponse,
+  WatchRuleCatalogEntry,
   WebhookActionConfig,
 } from './types'
 
@@ -81,6 +83,10 @@ export interface BridgeIngestPayload {
   matched_count?: number
   diff?: EventDiffPayload
   fields?: Record<string, string>
+  items?: IngestItemPayload[]
+  detail_refresh?: boolean
+  removed_item_ids?: string[]
+  removed_item_titles?: string[]
   raw_text?: string
   screenshot_base64?: string
   data_file_name?: string
@@ -141,6 +147,22 @@ export async function sendEventToAstrorder(
     body: JSON.stringify(payload),
   })
   return readJsonResponse(resp)
+}
+
+export async function syncRuleCatalog(
+  settings: ExtensionSettings,
+  rules: WatchRuleCatalogEntry[],
+): Promise<{ ok: boolean; count?: number }> {
+  const base = normalizeBaseUrl(settings.serverUrl)
+  if (!base || !settings.pairingToken.trim()) {
+    return { ok: false }
+  }
+  const resp = await fetch(`${base}/api/v1/web-sentinel/bridge/catalog`, {
+    method: 'POST',
+    headers: bridgeHeaders(settings.pairingToken),
+    body: JSON.stringify({ rules }),
+  })
+  return readJsonResponse<{ ok: boolean; count?: number }>(resp)
 }
 
 export async function sendCustomWebhook(
@@ -337,12 +359,19 @@ export async function pollRemoteCommands(
   if (!base || !settings.pairingToken.trim()) {
     return { ok: false, commands: [] }
   }
-  const resp = await fetch(`${base}/api/v1/web-sentinel/bridge/commands/poll`, {
-    method: 'POST',
-    headers: bridgeHeaders(settings.pairingToken),
-    body: JSON.stringify({ tabs, wait_sec: waitSec }),
-  })
-  return readJsonResponse<{ ok: boolean; commands: RemoteCommand[] }>(resp)
+  const ctrl = new AbortController()
+  const timer = setTimeout(() => ctrl.abort(), Math.max(10_000, (waitSec + 10) * 1000))
+  try {
+    const resp = await fetch(`${base}/api/v1/web-sentinel/bridge/commands/poll`, {
+      method: 'POST',
+      headers: bridgeHeaders(settings.pairingToken),
+      body: JSON.stringify({ tabs, wait_sec: waitSec }),
+      signal: ctrl.signal,
+    })
+    return await readJsonResponse<{ ok: boolean; commands: RemoteCommand[] }>(resp)
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 export async function postRemoteCommandResult(

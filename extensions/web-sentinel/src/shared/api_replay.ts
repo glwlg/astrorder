@@ -191,8 +191,9 @@ export function detectPaginationParam(
     }
   }
 
-  if (!best) return null
-  const { rank: _rank, ...result } = best
+  const found = best as (DetectedPaginationParam & { rank: number }) | null
+  if (!found) return null
+  const { rank: _rank, ...result } = found
   return result
 }
 

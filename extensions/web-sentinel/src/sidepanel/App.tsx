@@ -74,9 +74,9 @@ function fmtRelativeAgo(ts?: number, now = Date.now()): string {
 
 function getExtensionVersion(): string {
   try {
-    return chrome.runtime.getManifest().version || '2.1.5'
+    return chrome.runtime.getManifest().version || '2.3.1'
   } catch {
-    return '2.1.5'
+    return '2.3.1'
   }
 }
 
@@ -220,6 +220,30 @@ export function App() {
                     ? '已锁定行内点击触发位置'
                     : '已锁定「下一页」翻页按钮'
           flash('ok', msg)
+        } else if (
+          picked.purpose === 'watch_detail_field' ||
+          picked.purpose === 'watch_detail_list_row' ||
+          picked.purpose === 'watch_detail_list_subfield' ||
+          picked.purpose === 'watch_action_button' ||
+          picked.purpose === 'watch_action_input' ||
+          picked.purpose === 'watch_action_confirm'
+        ) {
+          setTab('rules')
+          const msg =
+            picked.purpose === 'watch_detail_field'
+              ? `已选取分型详情字段「${picked.suggestedName || '详情字段'}」`
+              : picked.purpose === 'watch_detail_list_row'
+                ? `已锁定列表行容器（命中 ${picked.matchedCount} 行），请继续点选行内子项`
+                : picked.purpose === 'watch_detail_list_subfield'
+                  ? `已添加行内子项「${picked.suggestedName || '子项'}」（命中 ${picked.matchedCount} 项）`
+                  : picked.purpose === 'watch_action_button'
+                ? `已选取页面操作按钮「${picked.suggestedName || '操作'}」`
+                : picked.purpose === 'watch_action_input'
+                  ? picked.isInputElement
+                    ? `已选取意见输入框「${picked.suggestedName || '输入框'}」`
+                    : '已选取输入区域（非原生 input/textarea，请核对选择器）'
+                  : `已选取二次确认按钮「${picked.suggestedName || '确认'}」`
+          flash('ok', msg)
         } else {
           setTab('rules')
           setAutoOpenXhrOnEdit(false)
@@ -325,25 +349,42 @@ export function App() {
               ? '请在列表页的任意一行里单击要模拟点击进入详情的位置（如标题文字）'
               : opts.purpose === 'scrape_row'
                 ? '请在左侧网页单击锁定任意一行，可点贴边绿条扩缩层级（双击直接确认）'
-                : '在左侧网页单击锁定目标元素（移动鼠标不再跑偏），双击直接确认；键盘 ↑/↓/L/空格 已直通生效'
+                : opts.purpose === 'watch_detail_field'
+                  ? '请在已打开的详情页单击锁定要提取的字段（双击直接确认）'
+                  : opts.purpose === 'watch_detail_list_row'
+                    ? '请在详情页单击任意一条流转记录外框，系统会自动匹配所有同类行（可按 ↑/↓ 微调）'
+                    : opts.purpose === 'watch_detail_list_subfield'
+                      ? '请在刚才锁定的任意一行内单击人名、操作或时间等子元素，系统会同步匹配每一行'
+                      : opts.purpose === 'watch_action_button'
+                    ? '请在已打开的详情页单击锁定要执行的操作按钮（如 同意 / 驳回）'
+                    : opts.purpose === 'watch_action_input'
+                      ? '请在已打开的详情页单击锁定意见输入框或文本域（双击直接确认）'
+                      : opts.purpose === 'watch_action_confirm'
+                        ? '请在弹窗中单击锁定二次确认按钮（将作为可选确认步骤追加）'
+                        : '在左侧网页单击锁定目标元素（移动鼠标不再跑偏），双击直接确认；键盘 ↑/↓/L/空格 已直通生效'
     try {
-      await chrome.tabs.sendMessage(activeTab.id, msgPayload)
-      setPickerTabId(activeTab.id)
-      setPickerPurpose(opts.purpose)
-      flash('info', hintText)
-    } catch {
       try {
+        const ping = (await chrome.tabs.sendMessage(activeTab.id, { type: 'SENTINEL_PING' }, { frameId: 0 })) as
+          | { ok?: boolean; version?: number }
+          | undefined
+        if (!ping?.ok || (ping.version || 0) < 10) {
+          await chrome.scripting.executeScript({
+            target: { tabId: activeTab.id, allFrames: true },
+            files: ['content/content.js'],
+          })
+        }
+      } catch {
         await chrome.scripting.executeScript({
           target: { tabId: activeTab.id, allFrames: true },
           files: ['content/content.js'],
         })
-        await chrome.tabs.sendMessage(activeTab.id, msgPayload)
-        setPickerTabId(activeTab.id)
-        setPickerPurpose(opts.purpose)
-        flash('info', hintText)
-      } catch (err) {
-        flash('err', `无法在该页面启动圈选器：${err instanceof Error ? err.message : String(err)}`)
       }
+      await chrome.tabs.sendMessage(activeTab.id, msgPayload)
+      setPickerTabId(activeTab.id)
+      setPickerPurpose(opts.purpose)
+      flash('info', hintText)
+    } catch (err) {
+      flash('err', `无法在该页面启动圈选器：${err instanceof Error ? err.message : String(err)}`)
     }
   }
 
@@ -425,20 +466,24 @@ export function App() {
         ignoreQuietHours,
       })) as {
         ok?: boolean
-        summary?: { checkedRules: number; skippedQuietRules: number; errorRules: number }
+        summary?: { checkedRules: number; skippedQuietRules: number; errorRules: number; busy?: boolean }
         health?: PatrolHealth
         error?: string
       }
       if (resp?.health) setPatrolHealth(resp.health)
       if (resp?.ok) {
-        const checked = resp.summary?.checkedRules ?? 0
-        const errs = resp.summary?.errorRules ?? 0
-        if (checked === 0) {
-          flash('info', '当前没有已开启的定时巡检规则')
-        } else if (errs > 0) {
-          flash('err', `全量巡检完成：已检 ${checked} 条，异常 ${errs} 条（详见下方规则卡片）`)
+        if (resp.summary?.busy) {
+          flash('info', '后台巡检正在进行中，请稍候片刻')
         } else {
-          flash('ok', `全量巡检完成：已检测 ${checked} 条定时规则，全部正常`)
+          const checked = resp.summary?.checkedRules ?? 0
+          const errs = resp.summary?.errorRules ?? 0
+          if (checked === 0) {
+            flash('info', '当前没有已开启的定时巡检规则')
+          } else if (errs > 0) {
+            flash('err', `全量巡检完成：已检 ${checked} 条，异常 ${errs} 条（详见下方规则卡片）`)
+          } else {
+            flash('ok', `全量巡检完成：已检测 ${checked} 条定时规则，全部正常`)
+          }
         }
       } else {
         flash('err', resp?.error || '手动触发巡检失败')
@@ -1000,6 +1045,8 @@ export function App() {
                         ? 'DOM Diff'
                         : 'DOM 元素'
                   const condLabel = CONDITION_LABELS[rule.conditionType] || rule.conditionType
+                  const subtypeCount = rule.drilldownProfiles?.length || 0
+                  const subtypePart = subtypeCount > 0 ? ` · ${subtypeCount}分型` : ''
                   const schedulePart = rule.scheduleEnabled ? ` · 每${rule.scheduleIntervalMin}分巡检` : ''
                   const rightMeta = rule.autoRefreshEnabled
                     ? `${rule.autoRefreshIntervalMin || 10}分刷新`
@@ -1038,6 +1085,7 @@ export function App() {
                       <div className="sp-rule-strip">
                         <span className="sp-rule-strip-left">
                           <strong>{modeTag}</strong> · {condLabel}
+                          {subtypePart}
                           {schedulePart}
                         </span>
                         <span className={`sp-rule-strip-right${rule.autoRefreshEnabled ? ' is-amber' : ''}`}>

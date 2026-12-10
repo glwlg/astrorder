@@ -26,6 +26,7 @@ import (
 	"astrorder.dev/app-server/internal/imbridge"
 	"astrorder.dev/app-server/internal/pluginhost"
 	"astrorder.dev/app-server/internal/settingsapi"
+	"github.com/coder/websocket"
 )
 
 var templateTokenRe = regexp.MustCompile(`\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}`)
@@ -42,12 +43,17 @@ type Service struct {
 	tokenHash         string
 	tokenMeta         tokenMeta
 	events            []EventRecord
+	catalog           []WatchRuleCatalogEntry
+	catalogUpdatedAt  string
 	series            map[string]TrackedItem
-	pendingCmds       []RemoteCommand
-	cmdWaiters        map[string]*pendingCommandWaiter
-	pollWaiters       []chan struct{}
-	lastExtensionSeen time.Time
-	extensionTabs     []BrowserTabSummary
+	pendingCmds        []RemoteCommand
+	cmdWaiters         map[string]*pendingCommandWaiter
+	pollWaiters        []chan struct{}
+	wsClients          map[*wsBridgeClient]struct{}
+	wsSeq              uint64
+	lastWSDisconnected time.Time
+	lastExtensionSeen  time.Time
+	extensionTabs      []BrowserTabSummary
 }
 
 // NewService constructs the builtin Web Sentinel service.
@@ -63,8 +69,10 @@ func NewService(opts Options) *Service {
 		logger:        logger,
 		pluginEnabled: true,
 		events:        []EventRecord{},
+		catalog:       []WatchRuleCatalogEntry{},
 		series:        map[string]TrackedItem{},
 		cmdWaiters:    map[string]*pendingCommandWaiter{},
+		wsClients:     map[*wsBridgeClient]struct{}{},
 	}
 	ctx := context.Background()
 	if enabled, err := st.IsEnabled(ctx, PluginID, true); err == nil {
@@ -80,6 +88,9 @@ func (s *Service) OnEnabledChanged(_ context.Context, enabled bool) {
 	s.mu.Lock()
 	s.pluginEnabled = enabled
 	s.mu.Unlock()
+	if !enabled {
+		s.closeAllWSClients(websocket.StatusNormalClosure, "plugin disabled")
+	}
 }
 
 func (s *Service) isEnabled() bool {
@@ -102,6 +113,12 @@ func (s *Service) loadPersisted(ctx context.Context) {
 					}
 					s.events = list
 				}
+			}
+		}
+		if raw, ok := kv[kvCatalogKey]; ok && raw != nil {
+			if rules, updatedAt, parsed := decodePersistedCatalog(raw); parsed {
+				s.catalog = rules
+				s.catalogUpdatedAt = updatedAt
 			}
 		}
 		if raw, ok := kv[kvTokenMetaKey]; ok && raw != nil {
@@ -215,6 +232,7 @@ func (s *Service) RotateToken(ctx context.Context) (string, tokenMeta, error) {
 	s.tokenHash = digest
 	s.tokenMeta = meta
 	s.mu.Unlock()
+	s.closeAllWSClients(wsCloseUnauthorized, "token rotated")
 	return token, meta, nil
 }
 
@@ -231,6 +249,7 @@ func (s *Service) RevokeToken(ctx context.Context) error {
 	s.tokenHash = ""
 	s.tokenMeta = tokenMeta{}
 	s.mu.Unlock()
+	s.closeAllWSClients(wsCloseUnauthorized, "token revoked")
 	return nil
 }
 
@@ -285,8 +304,8 @@ func (s *Service) Overview(ctx context.Context) Overview {
 
 	distDir := s.resolveExtensionDistDir()
 	zipReady := distDir != ""
-	extOnline, extLastSeen, extTabs := s.ExtensionStatus()
 	s.mu.Lock()
+	extOnline, extTransport, extLastSeen, extTabs := s.extensionStatusLocked()
 	seriesCount := len(s.series)
 	s.mu.Unlock()
 
@@ -307,6 +326,7 @@ func (s *Service) Overview(ctx context.Context) Overview {
 		ExtensionUnpackedPath: distDir,
 		ExtensionZipReady:     zipReady,
 		ExtensionOnline:       extOnline,
+		ExtensionTransport:    extTransport,
 		ExtensionLastSeen:     extLastSeen,
 		ExtensionTabs:         extTabs,
 		TrackedSeriesCount:    seriesCount,
@@ -335,6 +355,336 @@ func (s *Service) ClearEvents(ctx context.Context) {
 	s.events = []EventRecord{}
 	s.persistEventsLocked(ctx)
 	s.mu.Unlock()
+}
+
+// SaveRuleCatalog validates, normalizes, and persists the synced watch-rule & drilldown catalog in KV (`catalog_v1`).
+func (s *Service) SaveRuleCatalog(ctx context.Context, rules []WatchRuleCatalogEntry) error {
+	if !s.isEnabled() {
+		return ErrDisabled
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	normalized := normalizeCatalogEntries(rules, now)
+	payload := persistedCatalog{
+		Rules:     normalized,
+		UpdatedAt: now,
+	}
+	if s.storage != nil {
+		if _, err := s.storage.SetKV(ctx, PluginID, map[string]any{kvCatalogKey: payload}, false); err != nil {
+			return err
+		}
+	}
+	s.mu.Lock()
+	s.catalog = cloneCatalogEntries(normalized)
+	s.catalogUpdatedAt = now
+	s.mu.Unlock()
+	return nil
+}
+
+// ListRuleCatalog returns the synced watch-rule & drilldown catalog.
+// If the catalog KV has not been populated yet, it gracefully synthesizes fallback entries
+// from recent persisted `events_v1` unique rule_id/rule_name pairs so existing users
+// immediately see active rules before the browser extension sends its first catalog sync.
+func (s *Service) ListRuleCatalog(ctx context.Context) []WatchRuleCatalogEntry {
+	s.mu.Lock()
+	hasSynced := len(s.catalog) > 0 || s.catalogUpdatedAt != ""
+	if hasSynced {
+		out := cloneCatalogEntries(s.catalog)
+		s.mu.Unlock()
+		return out
+	}
+	eventsCopy := append([]EventRecord(nil), s.events...)
+	s.mu.Unlock()
+
+	// Double-check KV in case catalog_v1 or events_v1 was written out-of-band.
+	if s.storage != nil {
+		if kv, err := s.storage.GetKV(ctx, PluginID); err == nil && kv != nil {
+			if raw, ok := kv[kvCatalogKey]; ok && raw != nil {
+				if rules, updatedAt, parsed := decodePersistedCatalog(raw); parsed && (len(rules) > 0 || updatedAt != "") {
+					s.mu.Lock()
+					s.catalog = cloneCatalogEntries(rules)
+					s.catalogUpdatedAt = updatedAt
+					s.mu.Unlock()
+					return cloneCatalogEntries(rules)
+				}
+			}
+			if len(eventsCopy) == 0 {
+				if raw, ok := kv[kvEventsKey]; ok && raw != nil {
+					if encoded, err := json.Marshal(raw); err == nil {
+						var list []EventRecord
+						if json.Unmarshal(encoded, &list) == nil {
+							eventsCopy = list
+						}
+					}
+				}
+			}
+		}
+	}
+
+	return synthesizeCatalogFromEvents(eventsCopy)
+}
+
+func (s *Service) catalogLastUpdatedAt() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.catalogUpdatedAt
+}
+
+func decodePersistedCatalog(raw any) ([]WatchRuleCatalogEntry, string, bool) {
+	encoded, err := json.Marshal(raw)
+	if err != nil {
+		return nil, "", false
+	}
+	var env persistedCatalog
+	if json.Unmarshal(encoded, &env) == nil && (len(env.Rules) > 0 || strings.TrimSpace(env.UpdatedAt) != "") {
+		updatedAt := strings.TrimSpace(env.UpdatedAt)
+		return normalizeCatalogEntries(env.Rules, updatedAt), updatedAt, true
+	}
+	var bare []WatchRuleCatalogEntry
+	if json.Unmarshal(encoded, &bare) == nil && len(bare) > 0 {
+		return normalizeCatalogEntries(bare, ""), "", true
+	}
+	return nil, "", false
+}
+
+func synthesizeCatalogFromEvents(events []EventRecord) []WatchRuleCatalogEntry {
+	out := make([]WatchRuleCatalogEntry, 0)
+	if len(events) == 0 {
+		return out
+	}
+	seenID := map[string]int{}
+	seenName := map[string]int{}
+
+	for _, ev := range events {
+		rid := strings.TrimSpace(ev.RuleID)
+		rname := strings.TrimSpace(ev.RuleName)
+		if rid == "" && rname == "" {
+			continue
+		}
+
+		existingIdx := -1
+		if rid != "" {
+			if idx, ok := seenID[strings.ToLower(rid)]; ok {
+				existingIdx = idx
+			}
+		} else if rname != "" {
+			if idx, ok := seenName[strings.ToLower(rname)]; ok {
+				existingIdx = idx
+			}
+		}
+
+		if existingIdx >= 0 {
+			if out[existingIdx].TargetURL == "" && strings.TrimSpace(ev.PageURL) != "" {
+				out[existingIdx].TargetURL = strings.TrimSpace(ev.PageURL)
+			}
+			continue
+		}
+
+		entryID := nonEmpty(rid, rname)
+		entryName := nonEmpty(rname, rid)
+		captureMode := "dom"
+		if strings.EqualFold(strings.TrimSpace(ev.Source), "xhr") {
+			captureMode = "xhr"
+		} else if len(ev.Items) > 0 || len(ev.Diff.AddedItems) > 0 {
+			captureMode = "list"
+		}
+
+		entry := WatchRuleCatalogEntry{
+			ID:          entryID,
+			Name:        entryName,
+			Enabled:     true,
+			TargetURL:   strings.TrimSpace(ev.PageURL),
+			CaptureMode: captureMode,
+			UpdatedAt:   strings.TrimSpace(ev.Timestamp),
+		}
+		if len(ev.Items) > 0 {
+			seenSub := map[string]bool{}
+			for _, it := range ev.Items {
+				sid := strings.TrimSpace(it.SubtypeID)
+				sname := strings.TrimSpace(it.SubtypeName)
+				if sid == "" && sname == "" {
+					continue
+				}
+				key := strings.ToLower(nonEmpty(sid, sname))
+				if seenSub[key] {
+					continue
+				}
+				seenSub[key] = true
+				entry.Subtypes = append(entry.Subtypes, WatchDrilldownProfile{
+					ID:      nonEmpty(sid, sname),
+					Name:    nonEmpty(sname, sid),
+					Actions: cloneActionTemplates(it.Actions),
+				})
+			}
+		}
+
+		idx := len(out)
+		out = append(out, entry)
+		seenID[strings.ToLower(entryID)] = idx
+		if rname != "" {
+			seenName[strings.ToLower(rname)] = idx
+		}
+	}
+	return out
+}
+
+func normalizeCatalogEntries(rules []WatchRuleCatalogEntry, fallbackUpdatedAt string) []WatchRuleCatalogEntry {
+	cleaned := make([]WatchRuleCatalogEntry, 0, len(rules))
+	seen := map[string]int{}
+	for _, r := range rules {
+		id := strings.TrimSpace(r.ID)
+		name := strings.TrimSpace(r.Name)
+		if id == "" && name == "" {
+			continue
+		}
+		if id == "" {
+			id = name
+		}
+		if name == "" {
+			name = id
+		}
+		entry := WatchRuleCatalogEntry{
+			ID:                   id,
+			Name:                 name,
+			Enabled:              r.Enabled,
+			URLPattern:           strings.TrimSpace(r.URLPattern),
+			TargetURL:            strings.TrimSpace(r.TargetURL),
+			CaptureMode:          strings.TrimSpace(r.CaptureMode),
+			AuthRedirectPatterns: strings.TrimSpace(r.AuthRedirectPatterns),
+			Subtypes:             cloneDrilldownProfiles(r.Subtypes),
+			UpdatedAt:            nonEmpty(strings.TrimSpace(r.UpdatedAt), fallbackUpdatedAt),
+		}
+		key := strings.ToLower(id)
+		if idx, exists := seen[key]; exists {
+			cleaned[idx] = entry
+		} else {
+			seen[key] = len(cleaned)
+			cleaned = append(cleaned, entry)
+		}
+	}
+	return cleaned
+}
+
+func cloneCatalogEntries(in []WatchRuleCatalogEntry) []WatchRuleCatalogEntry {
+	out := make([]WatchRuleCatalogEntry, 0, len(in))
+	for _, r := range in {
+		cp := r
+		cp.Subtypes = cloneDrilldownProfiles(r.Subtypes)
+		out = append(out, cp)
+	}
+	return out
+}
+
+func cloneDrilldownProfiles(in []WatchDrilldownProfile) []WatchDrilldownProfile {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]WatchDrilldownProfile, 0, len(in))
+	for _, p := range in {
+		cp := WatchDrilldownProfile{
+			ID:                  strings.TrimSpace(p.ID),
+			Name:                strings.TrimSpace(p.Name),
+			MatchURLPattern:     strings.TrimSpace(p.MatchURLPattern),
+			MatchKeyword:        strings.TrimSpace(p.MatchKeyword),
+			MatchField:          strings.TrimSpace(p.MatchField),
+			MatchFieldPattern:   strings.TrimSpace(p.MatchFieldPattern),
+			DetailMode:          strings.TrimSpace(p.DetailMode),
+			LinkField:           strings.TrimSpace(p.LinkField),
+			ClickTargetSelector: strings.TrimSpace(p.ClickTargetSelector),
+			AutoExtractBody:     p.AutoExtractBody,
+			Actions:             cloneActionTemplates(p.Actions),
+		}
+		if len(p.Fields) > 0 {
+			cp.Fields = make([]DrilldownFieldSpec, len(p.Fields))
+			for i, f := range p.Fields {
+				cp.Fields[i] = DrilldownFieldSpec{
+					Name:        strings.TrimSpace(f.Name),
+					Selector:    strings.TrimSpace(f.Selector),
+					ExtractType: strings.TrimSpace(f.ExtractType),
+					AttrName:    strings.TrimSpace(f.AttrName),
+				}
+			}
+		}
+		out = append(out, cp)
+	}
+	return out
+}
+
+func cloneActionTemplates(in []SentinelActionTemplate) []SentinelActionTemplate {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]SentinelActionTemplate, 0, len(in))
+	for _, a := range in {
+		cp := SentinelActionTemplate{
+			ID:               strings.TrimSpace(a.ID),
+			Label:            strings.TrimSpace(a.Label),
+			Kind:             strings.TrimSpace(a.Kind),
+			Style:            strings.TrimSpace(a.Style),
+			HighRisk:         a.HighRisk,
+			SupportsInput:    a.SupportsInput,
+			RequiresInput:    a.RequiresInput,
+			InputSelector:    strings.TrimSpace(a.InputSelector),
+			DefaultInput:     a.DefaultInput,
+			InputPlaceholder: strings.TrimSpace(a.InputPlaceholder),
+		}
+		if len(a.Steps) > 0 {
+			cp.Steps = make([]ActionStep, len(a.Steps))
+			for i, st := range a.Steps {
+				cp.Steps[i] = ActionStep{
+					Type:        strings.TrimSpace(st.Type),
+					Selector:    strings.TrimSpace(st.Selector),
+					ValueFrom:   strings.TrimSpace(st.ValueFrom),
+					StaticValue: st.StaticValue,
+					MS:          st.MS,
+					Optional:    st.Optional,
+				}
+			}
+		}
+		if a.APIReplay != nil {
+			replay := &ActionAPIReplay{
+				URL:          strings.TrimSpace(a.APIReplay.URL),
+				Method:       strings.TrimSpace(a.APIReplay.Method),
+				BodyTemplate: a.APIReplay.BodyTemplate,
+			}
+			if len(a.APIReplay.Headers) > 0 {
+				replay.Headers = make(map[string]string, len(a.APIReplay.Headers))
+				for k, v := range a.APIReplay.Headers {
+					replay.Headers[k] = v
+				}
+			}
+			cp.APIReplay = replay
+		}
+		out = append(out, cp)
+	}
+	return out
+}
+
+func cloneIngestItemDetail(it IngestItemDetail) IngestItemDetail {
+	cp := it
+	if len(it.DetailFields) > 0 {
+		cp.DetailFields = make(map[string]string, len(it.DetailFields))
+		for k, v := range it.DetailFields {
+			cp.DetailFields[k] = v
+		}
+	}
+	cp.Actions = cloneActionTemplates(it.Actions)
+	return cp
+}
+
+func cleanStringSlice(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(in))
+	for _, s := range in {
+		if trimmed := strings.TrimSpace(s); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // ListTargets returns available Agents, Sessions, Bots, and IM Channels for the browser extension UI.
@@ -484,6 +834,15 @@ func buildEventSummary(req IngestEventRequest) string {
 		}
 		return fmt.Sprintf("新增 %d 项：%s 等", len(req.Diff.AddedItems), truncateRunes(preview, 60))
 	}
+	if len(req.Items) > 0 {
+		preview := nonEmpty(req.Items[0].Title, req.Items[0].Summary)
+		if preview != "" {
+			if len(req.Items) == 1 {
+				return fmt.Sprintf("新增 1 项：%s", truncateRunes(preview, 80))
+			}
+			return fmt.Sprintf("新增 %d 项：%s 等", len(req.Items), truncateRunes(preview, 60))
+		}
+	}
 	if req.Diff.NumericBefore != nil && req.Diff.NumericAfter != nil {
 		return fmt.Sprintf("数值由 %g 变为 %g", *req.Diff.NumericBefore, *req.Diff.NumericAfter)
 	}
@@ -569,31 +928,45 @@ func (s *Service) IngestEvent(ctx context.Context, req IngestEventRequest) (Even
 		Summary:     summary,
 		Diff:        req.Diff,
 		Fields:      req.Fields,
-		ScrapeRows:  req.ScrapeRows,
-		ScrapePages: req.ScrapePages,
-		AuthExpired: req.AuthExpired || req.Source == "auth_expired",
+		ScrapeRows:    req.ScrapeRows,
+		ScrapePages:   req.ScrapePages,
+		DetailRefresh: req.DetailRefresh,
+		AuthExpired:   req.AuthExpired || req.Source == "auth_expired",
 		Actions:     []ActionOutcome{},
 		Timestamp:   req.Timestamp,
 	}
 
 	// 1. Optional screenshot persistence into Astrorder attachments
-	if rawShot := strings.TrimSpace(req.ScreenshotBase64); rawShot != "" && s.options.AttachmentSaver != nil {
-		if imgBytes, mediaType, err := decodeBase64Image(rawShot); err == nil && len(imgBytes) > 0 {
-			ext := ".png"
-			if mediaType == "image/jpeg" {
-				ext = ".jpg"
-			} else if mediaType == "image/webp" {
-				ext = ".webp"
-			}
-			fileName := fmt.Sprintf("web-sentinel-%s%s", record.ID, ext)
-			if saved, saveErr := s.options.AttachmentSaver(ctx, fileName, mediaType, imgBytes); saveErr == nil && saved != nil {
-				record.AttachmentID = stringField(saved, "id")
-				record.ScreenshotURL = stringField(saved, "url")
-			} else if saveErr != nil {
-				s.logger.Warn("web-sentinel failed to save screenshot attachment", "error", saveErr)
-			}
-		}
+	if attID, shotURL := s.saveBase64Screenshot(ctx, req.ScreenshotBase64, fmt.Sprintf("web-sentinel-%s", record.ID)); attID != "" || shotURL != "" {
+		record.AttachmentID = attID
+		record.ScreenshotURL = shotURL
 	}
+
+	// 1a. Process granular per-item drilldown details & persist optional per-item screenshots
+	if len(req.Items) > 0 {
+		cleanItems := make([]IngestItemDetail, 0, len(req.Items))
+		for idx, it := range req.Items {
+			clean := cloneIngestItemDetail(it)
+			clean.ItemID = strings.TrimSpace(clean.ItemID)
+			clean.Title = strings.TrimSpace(clean.Title)
+			clean.Summary = strings.TrimSpace(clean.Summary)
+			clean.DetailURL = strings.TrimSpace(clean.DetailURL)
+			clean.SubtypeID = strings.TrimSpace(clean.SubtypeID)
+			clean.SubtypeName = strings.TrimSpace(clean.SubtypeName)
+			clean.DetailBody = strings.TrimSpace(clean.DetailBody)
+			clean.ScreenshotURL = strings.TrimSpace(clean.ScreenshotURL)
+			if rawShot := strings.TrimSpace(it.ScreenshotBase64); rawShot != "" {
+				if _, shotURL := s.saveBase64Screenshot(ctx, rawShot, fmt.Sprintf("web-sentinel-%s-item-%d", record.ID, idx+1)); shotURL != "" {
+					clean.ScreenshotURL = shotURL
+				}
+			}
+			clean.ScreenshotBase64 = ""
+			cleanItems = append(cleanItems, clean)
+		}
+		record.Items = cleanItems
+	}
+	removedItemIDs := cleanStringSlice(req.RemovedItemIDs)
+	removedItemTitles := cleanStringSlice(req.RemovedItemTitles)
 
 	// 1b. Optional scraped structured dataset attachment (JSON / CSV / Markdown)
 	if rawData := req.DataFileContent; strings.TrimSpace(rawData) != "" && s.options.AttachmentSaver != nil {
@@ -647,13 +1020,15 @@ func (s *Service) IngestEvent(ctx context.Context, req IngestEventRequest) (Even
 	}
 
 	// 3b. Optional default Office Command Center auto-routing (silent triage for OA approval events)
-	if hubOutcome := s.maybeRouteToOfficeHub(ctx, req, record, triggeredSessionKey); hubOutcome != nil {
-		record.Actions = append(record.Actions, *hubOutcome)
-		if triggeredSessionKey == "" && hubOutcome.Status == "ok" && hubOutcome.SessionKey != "" {
-			triggeredSessionKey = hubOutcome.SessionKey
-			if parts := strings.SplitN(triggeredSessionKey, "::", 2); len(parts) == 2 {
-				triggeredAgentID = parts[0]
-				triggeredSessionID = parts[1]
+	if !req.DetailRefresh {
+		if hubOutcome := s.maybeRouteToOfficeHub(ctx, req, record, triggeredSessionKey); hubOutcome != nil {
+			record.Actions = append(record.Actions, *hubOutcome)
+			if triggeredSessionKey == "" && hubOutcome.Status == "ok" && hubOutcome.SessionKey != "" {
+				triggeredSessionKey = hubOutcome.SessionKey
+				if parts := strings.SplitN(triggeredSessionKey, "::", 2); len(parts) == 2 {
+					triggeredAgentID = parts[0]
+					triggeredSessionID = parts[1]
+				}
 			}
 		}
 	}
@@ -680,18 +1055,74 @@ func (s *Service) IngestEvent(ctx context.Context, req IngestEventRequest) (Even
 	s.mu.Unlock()
 
 	if s.options.EventPub != nil {
+		itemsForEvent := record.Items
+		if itemsForEvent == nil {
+			itemsForEvent = []IngestItemDetail{}
+		}
+		fieldsForEvent := record.Fields
+		if fieldsForEvent == nil {
+			fieldsForEvent = map[string]string{}
+		}
+		if removedItemIDs == nil {
+			removedItemIDs = []string{}
+		}
+		if removedItemTitles == nil {
+			removedItemTitles = []string{}
+		}
 		_ = s.options.EventPub.Publish(ctx, "web_sentinel.event", map[string]any{
-			"id":           record.ID,
-			"rule_name":    record.RuleName,
-			"title":        record.RuleName,
-			"source":       record.Source,
-			"summary":      record.Summary,
-			"auth_expired": record.AuthExpired,
-			"timestamp":    record.Timestamp,
+			"id":                  record.ID,
+			"event_id":            record.ID,
+			"rule_id":             record.RuleID,
+			"rule_name":           record.RuleName,
+			"title":               record.RuleName,
+			"source":              record.Source,
+			"page_url":            record.PageURL,
+			"page_title":          record.PageTitle,
+			"summary":             record.Summary,
+			"diff":                record.Diff,
+			"fields":              fieldsForEvent,
+			"items":               itemsForEvent,
+			"detail_refresh":      record.DetailRefresh,
+			"removed_item_ids":    removedItemIDs,
+			"removed_item_titles": removedItemTitles,
+			"auth_expired":        record.AuthExpired,
+			"screenshot_url":      record.ScreenshotURL,
+			"timestamp":           record.Timestamp,
 		})
 	}
 
 	return record, nil
+}
+
+func (s *Service) saveBase64Screenshot(ctx context.Context, rawShot, namePrefix string) (string, string) {
+	trimmed := strings.TrimSpace(rawShot)
+	if trimmed == "" || s.options.AttachmentSaver == nil {
+		return "", ""
+	}
+	imgBytes, mediaType, err := decodeBase64Image(trimmed)
+	if err != nil || len(imgBytes) == 0 {
+		if err != nil {
+			s.logger.Warn("web-sentinel failed to decode screenshot", "prefix", namePrefix, "error", err)
+		}
+		return "", ""
+	}
+	ext := ".png"
+	switch mediaType {
+	case "image/jpeg":
+		ext = ".jpg"
+	case "image/webp":
+		ext = ".webp"
+	}
+	fileName := namePrefix + ext
+	saved, saveErr := s.options.AttachmentSaver(ctx, fileName, mediaType, imgBytes)
+	if saveErr != nil {
+		s.logger.Warn("web-sentinel failed to save screenshot attachment", "file", fileName, "error", saveErr)
+		return "", ""
+	}
+	if saved == nil {
+		return "", ""
+	}
+	return stringField(saved, "id"), stringField(saved, "url")
 }
 
 func (s *Service) executeAgentAction(ctx context.Context, req IngestEventRequest, rec EventRecord) ActionOutcome {

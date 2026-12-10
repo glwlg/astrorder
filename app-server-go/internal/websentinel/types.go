@@ -16,6 +16,7 @@ const (
 	BridgePrefix = "/api/v1/web-sentinel/bridge"
 
 	kvEventsKey         = "events_v1"
+	kvCatalogKey        = "catalog_v1"
 	kvTokenMetaKey      = "token_meta_v1"
 	secretPairingToken  = "pairing_token_v1"
 	secretPairingHash   = "pairing_token_hash_v1"
@@ -179,28 +180,141 @@ type ActionSpec struct {
 	IM            *IMActionSpec            `json:"im,omitempty"`
 }
 
+// ActionStep describes a single DOM automation step inside a SentinelActionTemplate.
+type ActionStep struct {
+	Type        string `json:"type"` // fill | click | wait
+	Selector    string `json:"selector,omitempty"`
+	ValueFrom   string `json:"value_from,omitempty"` // user_input | static
+	StaticValue string `json:"static_value,omitempty"`
+	MS          int    `json:"ms,omitempty"`
+	Optional    bool   `json:"optional,omitempty"`
+}
+
+// ActionAPIReplay describes an authenticated API replay action executed from the extension context.
+type ActionAPIReplay struct {
+	URL          string            `json:"url"`
+	Method       string            `json:"method,omitempty"`
+	Headers      map[string]string `json:"headers,omitempty"`
+	BodyTemplate string            `json:"body_template,omitempty"`
+}
+
+// SentinelActionTemplate defines an executable remote action bound to a drilldown subtype or event item.
+type SentinelActionTemplate struct {
+	ID               string           `json:"id"`
+	Label            string           `json:"label"`
+	Kind             string           `json:"kind,omitempty"` // dom_steps | api_replay
+	Style            string           `json:"style,omitempty"`
+	HighRisk         bool             `json:"high_risk,omitempty"`
+	SupportsInput    bool             `json:"supports_input,omitempty"`
+	RequiresInput    bool             `json:"requires_input,omitempty"`
+	InputSelector    string           `json:"input_selector,omitempty"`
+	DefaultInput     string           `json:"default_input,omitempty"`
+	InputPlaceholder string           `json:"input_placeholder,omitempty"`
+	Steps            []ActionStep     `json:"steps,omitempty"`
+	APIReplay        *ActionAPIReplay `json:"api_replay,omitempty"`
+}
+
+// DrilldownSubFieldSpec defines one relative sub-element inside a composite list detail field.
+type DrilldownSubFieldSpec struct {
+	Name        string `json:"name"`
+	Selector    string `json:"selector"`
+	ExtractType string `json:"extract_type,omitempty"`
+	AttrName    string `json:"attr_name,omitempty"`
+}
+
+// DrilldownFieldSpec defines a single structured field extracted from a detail page.
+type DrilldownFieldSpec struct {
+	Name        string                  `json:"name"`
+	Selector    string                  `json:"selector"`
+	ExtractType string                  `json:"extract_type,omitempty"`
+	AttrName    string                  `json:"attr_name,omitempty"`
+	SubFields   []DrilldownSubFieldSpec `json:"sub_fields,omitempty"`
+	Joiner      string                  `json:"joiner,omitempty"`
+	MaxItems    int                     `json:"max_items,omitempty"`
+}
+
+// WatchDrilldownProfile describes a multi-type detail drilldown & action profile under a watch rule.
+type WatchDrilldownProfile struct {
+	ID                    string                   `json:"id"`
+	Name                  string                   `json:"name"`
+	MatchURLPattern       string                   `json:"match_url_pattern,omitempty"`
+	MatchKeyword          string                   `json:"match_keyword,omitempty"`
+	MatchField            string                   `json:"match_field,omitempty"`
+	MatchFieldPattern     string                   `json:"match_field_pattern,omitempty"`
+	DetailMode            string                   `json:"detail_mode,omitempty"`
+	LinkField             string                   `json:"link_field,omitempty"`
+	ClickTargetSelector   string                   `json:"click_target_selector,omitempty"`
+	AutoExtractBody       bool                     `json:"auto_extract_body,omitempty"`
+	RefreshPendingDetails bool                     `json:"refresh_pending_details,omitempty"`
+	RefreshIntervalMin    int                      `json:"refresh_interval_min,omitempty"`
+	Fields                []DrilldownFieldSpec     `json:"fields,omitempty"`
+	Actions               []SentinelActionTemplate `json:"actions,omitempty"`
+}
+
+// WatchRuleCatalogEntry represents a watch rule and its drilldown subtype catalog synced from the extension.
+type WatchRuleCatalogEntry struct {
+	ID                   string                  `json:"id"`
+	Name                 string                  `json:"name"`
+	Enabled              bool                    `json:"enabled"`
+	URLPattern           string                  `json:"url_pattern,omitempty"`
+	TargetURL            string                  `json:"target_url,omitempty"`
+	CaptureMode          string                  `json:"capture_mode,omitempty"`
+	AuthRedirectPatterns string                  `json:"auth_redirect_patterns,omitempty"`
+	Subtypes             []WatchDrilldownProfile `json:"subtypes,omitempty"`
+	UpdatedAt            string                  `json:"updated_at,omitempty"`
+}
+
+// SyncCatalogRequest is submitted by the Chrome/Edge extension to POST /api/v1/web-sentinel/bridge/catalog.
+type SyncCatalogRequest struct {
+	Rules []WatchRuleCatalogEntry `json:"rules"`
+}
+
+type persistedCatalog struct {
+	Rules     []WatchRuleCatalogEntry `json:"rules"`
+	UpdatedAt string                  `json:"updated_at"`
+}
+
+// IngestItemDetail describes granular per-item drilldown details captured for a list/workflow event.
+type IngestItemDetail struct {
+	ItemID           string                   `json:"item_id,omitempty"`
+	Title            string                   `json:"title,omitempty"`
+	Summary          string                   `json:"summary,omitempty"`
+	DetailURL        string                   `json:"detail_url,omitempty"`
+	SubtypeID        string                   `json:"subtype_id,omitempty"`
+	SubtypeName      string                   `json:"subtype_name,omitempty"`
+	DetailFields     map[string]string        `json:"detail_fields,omitempty"`
+	DetailBody       string                   `json:"detail_body,omitempty"`
+	ScreenshotBase64 string                   `json:"screenshot_base64,omitempty"`
+	ScreenshotURL    string                   `json:"screenshot_url,omitempty"`
+	Actions          []SentinelActionTemplate `json:"actions,omitempty"`
+}
+
 // IngestEventRequest is submitted by the Chrome/Edge extension to POST /api/v1/web-sentinel/bridge/events.
 type IngestEventRequest struct {
-	RuleID           string            `json:"rule_id,omitempty"`
-	RuleName         string            `json:"rule_name,omitempty"`
-	Source           string            `json:"source,omitempty"` // dom | xhr | scheduled | clip | auth_expired | test
-	PageURL          string            `json:"page_url,omitempty"`
-	PageTitle        string            `json:"page_title,omitempty"`
-	Selector         string            `json:"selector,omitempty"`
-	MatchedCount     int               `json:"matched_count,omitempty"`
-	Diff             EventDiff         `json:"diff,omitempty"`
-	Fields           map[string]string `json:"fields,omitempty"`
-	RawText          string            `json:"raw_text,omitempty"`
-	ScreenshotBase64 string            `json:"screenshot_base64,omitempty"`
-	DataFileName     string            `json:"data_file_name,omitempty"`
-	DataFileType     string            `json:"data_file_type,omitempty"`
-	DataFileContent  string            `json:"data_file_content,omitempty"`
-	ScrapeRows       int               `json:"scrape_rows,omitempty"`
-	ScrapePages      int               `json:"scrape_pages,omitempty"`
-	AuthExpired      bool              `json:"auth_expired,omitempty"`
-	Fingerprint      string            `json:"fingerprint,omitempty"`
-	Timestamp        string            `json:"timestamp,omitempty"`
-	Actions          ActionSpec        `json:"actions,omitempty"`
+	RuleID            string             `json:"rule_id,omitempty"`
+	RuleName          string             `json:"rule_name,omitempty"`
+	Source            string             `json:"source,omitempty"` // dom | xhr | scheduled | clip | auth_expired | test
+	PageURL           string             `json:"page_url,omitempty"`
+	PageTitle         string             `json:"page_title,omitempty"`
+	Selector          string             `json:"selector,omitempty"`
+	MatchedCount      int                `json:"matched_count,omitempty"`
+	Diff              EventDiff          `json:"diff,omitempty"`
+	Fields            map[string]string  `json:"fields,omitempty"`
+	Items             []IngestItemDetail `json:"items,omitempty"`
+	DetailRefresh     bool               `json:"detail_refresh,omitempty"`
+	RemovedItemIDs    []string           `json:"removed_item_ids,omitempty"`
+	RemovedItemTitles []string           `json:"removed_item_titles,omitempty"`
+	RawText           string             `json:"raw_text,omitempty"`
+	ScreenshotBase64  string             `json:"screenshot_base64,omitempty"`
+	DataFileName      string             `json:"data_file_name,omitempty"`
+	DataFileType      string             `json:"data_file_type,omitempty"`
+	DataFileContent   string             `json:"data_file_content,omitempty"`
+	ScrapeRows        int                `json:"scrape_rows,omitempty"`
+	ScrapePages       int                `json:"scrape_pages,omitempty"`
+	AuthExpired       bool               `json:"auth_expired,omitempty"`
+	Fingerprint       string             `json:"fingerprint,omitempty"`
+	Timestamp         string             `json:"timestamp,omitempty"`
+	Actions           ActionSpec         `json:"actions,omitempty"`
 }
 
 // ActionOutcome records the execution result of one requested downstream action.
@@ -216,25 +330,27 @@ type ActionOutcome struct {
 
 // EventRecord is a persisted capture/trigger record shown in Astrorder's Web Sentinel timeline.
 type EventRecord struct {
-	ID            string            `json:"id"`
-	RuleID        string            `json:"rule_id,omitempty"`
-	RuleName      string            `json:"rule_name"`
-	Source        string            `json:"source"`
-	PageURL       string            `json:"page_url,omitempty"`
-	PageTitle     string            `json:"page_title,omitempty"`
-	Summary       string            `json:"summary"`
-	Diff          EventDiff         `json:"diff,omitempty"`
-	Fields        map[string]string `json:"fields,omitempty"`
-	AuthExpired   bool              `json:"auth_expired,omitempty"`
-	AttachmentID  string            `json:"attachment_id,omitempty"`
-	ScreenshotURL string            `json:"screenshot_url,omitempty"`
-	DataFileID    string            `json:"data_file_id,omitempty"`
-	DataFileName  string            `json:"data_file_name,omitempty"`
-	DataFileURL   string            `json:"data_file_url,omitempty"`
-	ScrapeRows    int               `json:"scrape_rows,omitempty"`
-	ScrapePages   int               `json:"scrape_pages,omitempty"`
-	Actions       []ActionOutcome   `json:"actions,omitempty"`
-	Timestamp     string            `json:"timestamp"`
+	ID            string             `json:"id"`
+	RuleID        string             `json:"rule_id,omitempty"`
+	RuleName      string             `json:"rule_name"`
+	Source        string             `json:"source"`
+	PageURL       string             `json:"page_url,omitempty"`
+	PageTitle     string             `json:"page_title,omitempty"`
+	Summary       string             `json:"summary"`
+	Diff          EventDiff          `json:"diff,omitempty"`
+	Fields        map[string]string  `json:"fields,omitempty"`
+	Items         []IngestItemDetail `json:"items,omitempty"`
+	DetailRefresh bool               `json:"detail_refresh,omitempty"`
+	AuthExpired   bool               `json:"auth_expired,omitempty"`
+	AttachmentID  string             `json:"attachment_id,omitempty"`
+	ScreenshotURL string             `json:"screenshot_url,omitempty"`
+	DataFileID    string             `json:"data_file_id,omitempty"`
+	DataFileName  string             `json:"data_file_name,omitempty"`
+	DataFileURL   string             `json:"data_file_url,omitempty"`
+	ScrapeRows    int                `json:"scrape_rows,omitempty"`
+	ScrapePages   int                `json:"scrape_pages,omitempty"`
+	Actions       []ActionOutcome    `json:"actions,omitempty"`
+	Timestamp     string             `json:"timestamp"`
 }
 
 // Stats aggregates recent Web Sentinel activity metrics.
@@ -258,6 +374,7 @@ type Overview struct {
 	ExtensionUnpackedPath string              `json:"extension_unpacked_path,omitempty"`
 	ExtensionZipReady     bool                `json:"extension_zip_ready"`
 	ExtensionOnline       bool                `json:"extension_online"`
+	ExtensionTransport    string              `json:"extension_transport,omitempty"`
 	ExtensionLastSeen     string              `json:"extension_last_seen,omitempty"`
 	ExtensionTabs         []BrowserTabSummary `json:"extension_tabs,omitempty"`
 	TrackedSeriesCount    int                 `json:"tracked_series_count"`

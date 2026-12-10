@@ -33,18 +33,65 @@ function r(e, r, i) {
 	}
 	return "";
 }
+// extensions/web-sentinel/src/shared/drilldown.ts
+function i(e, t = 2e3) {
+	let n = (e || "").replace(/\r\n?/g, "\n").split("\n").map((e) => e.replace(/[ \t\f\v\u00a0]+/g, " ").trim()).filter((e, t, n) => e.length > 0 || t > 0 && n[t - 1].length > 0).join("\n").replace(/\n{3,}/g, "\n\n").trim();
+	return t > 0 && n.length > t ? n.slice(0, t).trimEnd() : n;
+}
+function a(e, t = " · ", n = 30) {
+	let r = t === "" ? " " : t, i = Math.max(1, Math.min(100, Number(n) || 30)), a = [];
+	for (let t of e || []) {
+		if (a.length >= i) break;
+		let e = (t || []).map((e) => String(e ?? "").replace(/\s+/g, " ").trim()).filter(Boolean);
+		e.length > 0 && a.push(e.join(r));
+	}
+	return a.join("\n").slice(0, 2e3).trimEnd();
+}
 // extensions/web-sentinel/src/offscreen/offscreen.ts
-function i(e) {
+function o(e) {
 	return e ? (e.textContent || "").replace(/\s+/g, " ").trim() : "";
 }
-function a(t, a, o) {
-	let s = (o.selector || "").trim(), c = s ? t.querySelector(s) : t.body;
-	if (!c) return "";
-	switch (o.extractType) {
-		case "price": return e(i(c));
-		case "href": return n((c.tagName === "A" ? c : c.querySelector("a[href]"))?.getAttribute("href") || c.getAttribute("href") || "", a);
+var s = /* @__PURE__ */ new Set(/* @__PURE__ */ "ADDRESS.ARTICLE.ASIDE.BLOCKQUOTE.DD.DIV.DL.DT.FIELDSET.FIGCAPTION.FIGURE.FOOTER.FORM.H1.H2.H3.H4.H5.H6.HEADER.HR.LI.MAIN.NAV.OL.P.PRE.SECTION.TABLE.TR.UL".split("."));
+function c(e) {
+	if (!e) return "";
+	let t = [], n = (e) => {
+		if (e.nodeType === Node.TEXT_NODE) {
+			t.push(e.textContent || "");
+			return;
+		}
+		if (e.nodeType !== Node.ELEMENT_NODE) return;
+		let r = e, i = r.tagName.toUpperCase();
+		if (i === "SCRIPT" || i === "STYLE" || i === "NOSCRIPT" || i === "SVG") return;
+		if (i === "BR") {
+			t.push("\n");
+			return;
+		}
+		let a = s.has(i);
+		a && t.push("\n"), (i === "TD" || i === "TH") && t.push(" ");
+		for (let e of Array.from(r.childNodes)) n(e);
+		a && t.push("\n");
+	};
+	return n(e), i(t.join(""), 2e3);
+}
+function l(t, i, s) {
+	let l = (s.selector || "").trim();
+	if (s.extractType === "list") {
+		if (!l) return "";
+		let e = Math.max(1, Math.min(100, s.maxItems || 30)), r = Array.from(t.querySelectorAll(l)).slice(0, e);
+		if (r.length === 0) return "";
+		let c = Array.isArray(s.subFields) ? s.subFields : [];
+		return c.length === 0 ? a(r.map((e) => [o(e)]), " ", e) : a(r.map((e) => c.map((t) => {
+			let r = (t.selector || "").trim(), a = r ? e.querySelector(r) : e;
+			return a ? t.extractType === "href" ? n((a.tagName === "A" ? a : a.querySelector("a[href]"))?.getAttribute("href") || a.getAttribute("href") || "", i) : t.extractType === "attr" && t.attrName ? (a.getAttribute(t.attrName) || "").trim() : o(a) : "";
+		})), s.joiner || " · ", e);
+	}
+	let u = l ? t.querySelector(l) : t.body;
+	if (!u) return "";
+	switch (s.extractType) {
+		case "price": return e(o(u));
+		case "href": return n((u.tagName === "A" ? u : u.querySelector("a[href]"))?.getAttribute("href") || u.getAttribute("href") || "", i);
 		case "src": {
-			let e = (c.tagName === "IMG" ? c : c.querySelector("img")) || c;
+			let e = (u.tagName === "IMG" ? u : u.querySelector("img")) || u;
 			return r([
 				e.getAttribute("data-lazy-img"),
 				e.getAttribute("data-src"),
@@ -52,59 +99,59 @@ function a(t, a, o) {
 				e.getAttribute("data-ks-lazyload"),
 				e.getAttribute("data-img"),
 				e.getAttribute("src")
-			], e.getAttribute("srcset") || e.getAttribute("data-srcset"), a);
+			], e.getAttribute("srcset") || e.getAttribute("data-srcset"), i);
 		}
-		case "attr": return o.attrName ? (c.getAttribute(o.attrName) || "").trim() : i(c);
-		case "html": return (c.innerHTML || "").trim().slice(0, 600);
-		default: return i(c).slice(0, 600);
+		case "attr": return s.attrName ? (u.getAttribute(s.attrName) || "").trim() : o(u);
+		case "html": return (u.innerHTML || "").trim().slice(0, 1e3);
+		default: return c(u);
 	}
 }
-function o(e) {
+function u(e) {
 	let t = e.body ? e.body.cloneNode(!0) : null;
 	if (!t) return "";
 	for (let e of Array.from(t.querySelectorAll("script, style, noscript, svg, iframe, nav, header, footer, [aria-hidden=\"true\"]"))) e.remove();
-	let n = t.querySelector("main, article, [role=\"main\"], .detail, .content, #content, #detail, .product-intro, .p-parameter") || t, r = [], a = /* @__PURE__ */ new Set(), o = (e) => {
+	let n = t.querySelector("main, article, [role=\"main\"], .detail, .content, #content, #detail, .product-intro, .p-parameter") || t, r = [], i = /* @__PURE__ */ new Set(), a = (e) => {
 		let t = e.replace(/\s+/g, " ").trim();
-		!t || t.length < 2 || a.has(t) || (a.add(t), r.push(t));
+		!t || t.length < 2 || i.has(t) || (i.add(t), r.push(t));
 	};
 	for (let e of Array.from(n.querySelectorAll("tr")).slice(0, 60)) {
-		let t = Array.from(e.querySelectorAll("th, td")).map((e) => i(e)).filter(Boolean);
-		t.length >= 2 && t.length <= 6 && o(t.join("："));
+		let t = Array.from(e.querySelectorAll("th, td")).map((e) => o(e)).filter(Boolean);
+		t.length >= 2 && t.length <= 6 && a(t.join("："));
 	}
 	for (let e of Array.from(n.querySelectorAll("dl")).slice(0, 30)) {
 		let t = Array.from(e.querySelectorAll("dt")), n = Array.from(e.querySelectorAll("dd"));
 		for (let e = 0; e < Math.min(t.length, n.length); e++) {
-			let r = i(t[e]), a = i(n[e]);
-			r && a && o(`${r}：${a}`);
+			let r = o(t[e]), i = o(n[e]);
+			r && i && a(`${r}：${i}`);
 		}
 	}
 	let s = (n.textContent || "").split(/\r?\n/).map((e) => e.replace(/\s+/g, " ").trim()).filter((e) => e.length >= 3);
 	for (let e of s) {
 		if (r.join("\n").length >= 2200) break;
-		o(e);
+		a(e);
 	}
 	return r.join("\n").slice(0, 2400);
 }
-chrome.runtime.onMessage.addListener((e, t, n) => {
+chrome.runtime.onMessage.addListener((e, t, r) => {
 	if (!e || typeof e != "object") return !1;
 	if (e.type === "OFFSCREEN_PARSE_SCRAPE_FIELDS") {
 		try {
-			let t = new DOMParser().parseFromString(e.html || "", "text/html"), r = {};
-			for (let n of e.fields || []) {
-				let i = (n.name || "").trim() || n.selector || "详情字段";
-				r[i] = a(t, e.baseUrl || "", n);
+			let t = new DOMParser().parseFromString(e.html || "", "text/html"), n = {};
+			for (let r of e.fields || []) {
+				let i = (r.name || "").trim() || r.selector || "详情字段";
+				n[i] = l(t, e.baseUrl || "", r);
 			}
 			if (e.autoExtractBody || !e.fields || e.fields.length === 0) {
-				let e = o(t);
-				e && (r.详情正文 = e);
+				let e = u(t);
+				e && (n.详情正文 = e);
 			}
-			n({
+			r({
 				ok: !0,
 				title: (t.title || "").trim(),
-				values: r
+				values: n
 			});
 		} catch (e) {
-			n({
+			r({
 				ok: !1,
 				error: e instanceof Error ? e.message : String(e)
 			});
@@ -113,55 +160,73 @@ chrome.runtime.onMessage.addListener((e, t, n) => {
 	}
 	if (e.type !== "OFFSCREEN_PARSE_HTML") return !1;
 	try {
-		let t = new DOMParser().parseFromString(e.html || "", "text/html"), r = (t.title || "").trim(), a = e.captureMode === "list" ? (e.itemSelector || e.selector || "").trim() : (e.selector || "").trim();
-		if (!a) return n({
+		let t = new DOMParser().parseFromString(e.html || "", "text/html"), i = (t.title || "").trim(), a = e.captureMode === "list" ? (e.itemSelector || e.selector || "").trim() : (e.selector || "").trim();
+		if (!a) return r({
 			ok: !0,
-			title: r,
+			title: i,
 			text: "",
 			items: [],
 			fields: {},
 			matchedCount: 0
 		}), !1;
-		let o = Array.from(t.querySelectorAll(a)), s = {};
+		let s = Array.from(t.querySelectorAll(a)), c = {};
 		if (e.captureMode === "list") {
-			let t = [];
-			for (let n of o.slice(0, 100)) if (e.fields && e.fields.length > 0) {
-				let r = [];
-				for (let t of e.fields) {
-					let e = t.selector.trim() ? n.querySelector(t.selector.trim()) : n, a = t.attr ? (e?.getAttribute(t.attr) || "").trim() : i(e);
-					a && (r.push(`${t.name}: ${a}`), s[t.name] || (s[t.name] = a));
+			let t = [], a = [], l = (e.baseUrl || "").trim(), u = (e, t) => {
+				for (let e of Object.values(t)) if (/^https?:\/\//i.test(e)) return e;
+				let r = (e.tagName === "A" && e.getAttribute("href") ? e : Array.from(e.querySelectorAll("a[href]")).find((e) => {
+					let t = (e.getAttribute("href") || "").trim();
+					return t && !t.startsWith("#") && !/^javascript:/i.test(t);
+				}))?.getAttribute("href") || "";
+				return r ? l ? n(r, l) : /^https?:\/\//i.test(r) ? r : "" : "";
+			};
+			return s.slice(0, 100).forEach((r, i) => {
+				let s = {}, d = "", f = "";
+				if (e.fields && e.fields.length > 0) {
+					let t = [];
+					for (let i of e.fields) {
+						let e = i.selector.trim() ? r.querySelector(i.selector.trim()) : r, a = i.attr ? (e?.getAttribute(i.attr) || "").trim() : o(e);
+						i.attr === "href" && a && l && (a = n(a, l)), a && (s[i.name] = a, t.push(`${i.name}: ${a}`), c[i.name] || (c[i.name] = a), f ||= a);
+					}
+					d = t.join(" | ") || o(r);
+				} else d = o(r);
+				let p = d.slice(0, 260);
+				if (p) {
+					t.push(p);
+					let e = u(r, s);
+					a.push({
+						text: p,
+						title: (f || p).slice(0, 180),
+						...e ? { detailUrl: e } : {},
+						fields: s,
+						rowIndex: i
+					});
 				}
-				let a = r.join(" | ") || i(n);
-				a && t.push(a.slice(0, 260));
-			} else {
-				let e = i(n);
-				e && t.push(e.slice(0, 260));
-			}
-			return n({
+			}), r({
 				ok: !0,
-				title: r,
+				title: i,
 				text: t.join("\n"),
 				items: t,
-				fields: s,
-				matchedCount: o.length
+				itemRecords: a,
+				fields: c,
+				matchedCount: s.length
 			}), !1;
 		}
-		let c = o[0];
-		if (c && e.fields && e.fields.length > 0) for (let t of e.fields) {
-			let e = t.selector.trim() ? c.querySelector(t.selector.trim()) : c, n = t.attr ? (e?.getAttribute(t.attr) || "").trim() : i(e);
-			n && (s[t.name] = n);
+		let l = s[0];
+		if (l && e.fields && e.fields.length > 0) for (let t of e.fields) {
+			let e = t.selector.trim() ? l.querySelector(t.selector.trim()) : l, n = t.attr ? (e?.getAttribute(t.attr) || "").trim() : o(e);
+			n && (c[t.name] = n);
 		}
-		let l = c ? (c.textContent || "").split(/\r?\n/).map((e) => e.replace(/\s+/g, " ").trim()).filter(Boolean) : [], u = l.length > 1 ? l.join("\n") : i(c);
-		n({
+		let u = l ? (l.textContent || "").split(/\r?\n/).map((e) => e.replace(/\s+/g, " ").trim()).filter(Boolean) : [], d = u.length > 1 ? u.join("\n") : o(l);
+		r({
 			ok: !0,
-			title: r,
-			text: u,
-			items: l.length > 0 ? l : u ? [u] : [],
-			fields: s,
-			matchedCount: o.length
+			title: i,
+			text: d,
+			items: u.length > 0 ? u : d ? [d] : [],
+			fields: c,
+			matchedCount: s.length
 		});
 	} catch (e) {
-		n({
+		r({
 			ok: !1,
 			error: e instanceof Error ? e.message : String(e)
 		});

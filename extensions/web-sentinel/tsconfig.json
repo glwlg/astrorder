@@ -10,8 +10,12 @@
     "skipLibCheck": true,
     "types": ["chrome"],
     "typeRoots": [
-      "../../frontend/node_modules/@types"
-    ]
+      "../../frontend/node_modules/@types",
+      "./src/types"
+    ],
+    "paths": {
+      "vitest": ["../../frontend/node_modules/vitest"]
+    }
   },
   "include": ["src"]
 }

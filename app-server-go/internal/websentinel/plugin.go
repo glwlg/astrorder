@@ -165,6 +165,22 @@ func (s *Service) Manifest() pluginhost.Manifest {
 						"query": "optional keyword filter on item title or shop",
 					},
 				},
+				{
+					ID:       "execute_action",
+					CLIAlias: []string{"sentinel", "act"},
+					Summary:  "Execute a configured remote action template (DOM steps or API replay) on a monitored webpage via the connected Chrome/Edge Web Sentinel extension and return the verification result and screenshot.",
+					InputSchema: map[string]any{
+						"rule_id":                "optional watch rule ID",
+						"subtype_id":             "optional drilldown subtype profile ID",
+						"item_id":                "optional target item ID",
+						"item_title":             "optional target item title",
+						"detail_url":             "target item detail URL to open/act upon",
+						"auth_redirect_patterns": "optional auth-expiry URL redirect patterns",
+						"action":                 "SentinelActionTemplate object (id, label, kind, steps or api_replay)",
+						"user_input":             "optional user input / comment text for fill steps",
+						"timeout_sec":            "optional timeout in seconds (default 45)",
+					},
+				},
 			},
 		},
 	}
@@ -267,6 +283,31 @@ func (s *Service) InvokeCapability(ctx context.Context, capID string, payload ma
 			"items": filtered,
 		}, nil
 
+	case "execute_action":
+		var req RemoteActionRequest
+		if payload != nil {
+			if raw, err := json.Marshal(payload); err == nil {
+				_ = json.Unmarshal(raw, &req)
+			}
+			if rawSec, ok := payload["timeout_sec"]; ok {
+				switch v := rawSec.(type) {
+				case float64:
+					if v > 0 {
+						req.Timeout = time.Duration(v * float64(time.Second))
+					}
+				case int:
+					if v > 0 {
+						req.Timeout = time.Duration(v) * time.Second
+					}
+				case string:
+					if parsed, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && parsed > 0 {
+						req.Timeout = time.Duration(parsed) * time.Second
+					}
+				}
+			}
+		}
+		return s.ExecuteRemoteAction(ctx, req)
+
 	default:
 		return nil, fmt.Errorf("unknown capability: %s", capID)
 	}
@@ -278,6 +319,17 @@ func (s *Service) ServeExtension(w http.ResponseWriter, r *http.Request, subpath
 	switch {
 	case clean == "/overview" && r.Method == http.MethodGet:
 		writeJSON(w, http.StatusOK, s.Overview(r.Context()))
+		return
+
+	case clean == "/catalog" && r.Method == http.MethodGet:
+		online, _, _ := s.ExtensionStatus()
+		rules := s.ListRuleCatalog(r.Context())
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":               true,
+			"rules":            rules,
+			"extension_online": online,
+			"updated_at":       s.catalogLastUpdatedAt(),
+		})
 		return
 
 	case clean == "/token/ensure" && r.Method == http.MethodPost:
@@ -515,14 +567,19 @@ func (s *Service) ServeBridge(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	subpath := strings.TrimPrefix(r.URL.Path, BridgePrefix)
+	clean := "/" + strings.Trim(strings.TrimSpace(subpath), "/")
+
+	if clean == "/ws" && r.Method == http.MethodGet {
+		s.serveBridgeWS(w, r)
+		return
+	}
+
 	token := extractBridgeToken(r)
 	if !s.VerifyToken(token) {
 		writeJSONError(w, http.StatusUnauthorized, "配对 Token 无效或已失效，请在星序「网页哨兵」页面复制最新 Token")
 		return
 	}
-
-	subpath := strings.TrimPrefix(r.URL.Path, BridgePrefix)
-	clean := "/" + strings.Trim(strings.TrimSpace(subpath), "/")
 
 	switch {
 	case clean == "/ping" && r.Method == http.MethodGet:
@@ -538,6 +595,31 @@ func (s *Service) ServeBridge(w http.ResponseWriter, r *http.Request) {
 	case clean == "/targets" && r.Method == http.MethodGet:
 		s.RecordExtensionHeartbeat(nil)
 		writeJSON(w, http.StatusOK, s.ListTargets(r.Context()))
+		return
+
+	case clean == "/catalog" && r.Method == http.MethodPost:
+		s.RecordExtensionHeartbeat(nil)
+		var req SyncCatalogRequest
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4<<20)).Decode(&req); err != nil {
+			writeJSONError(w, http.StatusBadRequest, "无效的 JSON 请求体")
+			return
+		}
+		if err := s.SaveRuleCatalog(r.Context(), req.Rules); err != nil {
+			status := http.StatusInternalServerError
+			if errors.Is(err, ErrDisabled) {
+				status = http.StatusServiceUnavailable
+			} else if errors.Is(err, ErrInvalid) {
+				status = http.StatusBadRequest
+			}
+			writeJSONError(w, status, err.Error())
+			return
+		}
+		saved := s.ListRuleCatalog(r.Context())
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":         true,
+			"count":      len(saved),
+			"updated_at": s.catalogLastUpdatedAt(),
+		})
 		return
 
 	case clean == "/ai/plan" && r.Method == http.MethodPost:

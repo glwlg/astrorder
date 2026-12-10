@@ -44,6 +44,10 @@
 
   const MAX_BODY_CHARS = 512 * 1024
   const MAX_REQ_BODY_CHARS = 32 * 1024
+  const MAX_ACTIVITY_SNIPPET_CHARS = 600
+  const MUTATION_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
+  const FRAME_ACTIVITY_PREFIX = Math.random().toString(36).slice(2, 6)
+  let activitySeq = 0
   const FORBIDDEN_HEADERS = new Set([
     'host',
     'origin',
@@ -97,6 +101,49 @@
     return ''
   }
 
+  function emitActivity(
+    phase: 'start' | 'end',
+    method: string,
+    url: string,
+    status = 0,
+    ok = false,
+    snippet = '',
+    reqId = '',
+  ) {
+    const payload = {
+      __astrorderSentinelNetActivity: 1,
+      phase,
+      method: (method || 'GET').toUpperCase(),
+      url: url || '',
+      status,
+      ok,
+      snippet: snippet ? snippet.slice(0, MAX_ACTIVITY_SNIPPET_CHARS) : '',
+      ...(reqId ? { reqId } : {}),
+    }
+    try {
+      window.postMessage(payload, '*')
+    } catch {
+      // Ignore postMessage failures in sandboxed frames
+    }
+    try {
+      if (window.top && window.top !== window && window.top.location?.origin === window.location.origin) {
+        window.top.postMessage(payload, '*')
+      }
+    } catch {
+      // Cross-origin top frame: ignore safely
+    }
+  }
+
+  function resolveAbsoluteUrl(rawUrl: string): string {
+    if (!rawUrl) return ''
+    if (/^https?:\/\//i.test(rawUrl)) return rawUrl
+    try {
+      return new URL(rawUrl, window.location.href).href
+    } catch {
+      return rawUrl
+    }
+  }
+
   function emit(
     url: string,
     method: string,
@@ -142,44 +189,91 @@
           : input instanceof URL
             ? input.href
             : input?.url || ''
-      const method =
+      const method = (
         init?.method ||
         (typeof input === 'object' && input && 'method' in input ? input.method : 'GET') ||
         'GET'
+      ).toUpperCase()
+      const resolvedReqUrl = resolveAbsoluteUrl(reqUrl)
       const reqHeaders = extractHeadersFromInit(
         init?.headers || (typeof input === 'object' && input && 'headers' in input ? input.headers : undefined),
       )
       const reqBody = stringifyReqBody(init?.body)
+      const reqId = `f_${FRAME_ACTIVITY_PREFIX}_${++activitySeq}`
+      emitActivity('start', method, resolvedReqUrl, 0, false, '', reqId)
 
-      const response = await origFetch.apply(this, [input, init])
+      let response: Response
       try {
-        let finalUrl = response.url || reqUrl
-        if (finalUrl && !/^https?:\/\//i.test(finalUrl)) {
-          try {
-            finalUrl = new URL(finalUrl, window.location.href).href
-          } catch {
-            // keep raw
-          }
-        }
+        response = await origFetch.apply(this, [input, init])
+      } catch (err) {
+        emitActivity(
+          'end',
+          method,
+          resolvedReqUrl,
+          0,
+          false,
+          err instanceof Error ? err.message : '',
+          reqId,
+        )
+        throw err
+      }
+
+      let endEmitted = false
+      const emitEndOnce = (finalUrl: string, status: number, ok: boolean, snippet: string) => {
+        if (endEmitted) return
+        endEmitted = true
+        emitActivity('end', method, finalUrl, status, ok, snippet, reqId)
+      }
+
+      try {
+        const finalUrl = resolveAbsoluteUrl(response.url || reqUrl)
         const status = response.status
-        const contentType = response.headers.get('content-type')
+        const respOk = typeof response.ok === 'boolean' ? response.ok : status >= 200 && status < 400
+        const contentType = response.headers?.get?.('content-type') ?? null
+        const ctLower = (contentType || '').toLowerCase()
+        const isMutation = MUTATION_METHODS.has(method)
+        const shouldReadForActivity =
+          (isMutation || !respOk) &&
+          !ctLower.includes('event-stream') &&
+          !ctLower.includes('octet-stream')
+        const shouldEmitJson = !(status === 401 || status === 403) && looksJson(contentType)
+
         if (status === 401 || status === 403) {
           emit(finalUrl, method, status, '', reqHeaders, reqBody)
-        } else if (looksJson(contentType)) {
-          const clone = response.clone()
-          void (async () => {
-            try {
-              const text = await clone.text()
-              if (looksJson(contentType, text)) {
-                emit(finalUrl, method, status, text, reqHeaders, reqBody)
-              }
-            } catch {
-              // Ignore body read failures
+        }
+
+        if (shouldReadForActivity || shouldEmitJson) {
+          let clone: Response | null = null
+          try {
+            clone = typeof response.clone === 'function' ? response.clone() : null
+          } catch {
+            clone = null
+          }
+          if (clone) {
+            if (!shouldReadForActivity) {
+              emitEndOnce(finalUrl, status, respOk, '')
             }
-          })()
+            void (async () => {
+              let text = ''
+              try {
+                text = await clone.text()
+                if (shouldEmitJson && looksJson(contentType, text)) {
+                  emit(finalUrl, method, status, text, reqHeaders, reqBody)
+                }
+              } catch {
+                // Ignore body read failures
+              } finally {
+                emitEndOnce(finalUrl, status, respOk, text)
+              }
+            })()
+          } else {
+            emitEndOnce(finalUrl, status, respOk, '')
+          }
+        } else {
+          emitEndOnce(finalUrl, status, respOk, '')
         }
       } catch {
-        // Never break host page fetch
+        emitEndOnce(resolvedReqUrl, response.status || 0, Boolean(response.ok), '')
       }
       return response
     }
@@ -223,47 +317,75 @@
   }
 
   XMLHttpRequest.prototype.send = function (body?: Document | XMLHttpRequestBodyInit | null) {
+    const reqId = `x_${FRAME_ACTIVITY_PREFIX}_${++activitySeq}`
+    let startMethod = 'GET'
+    let startUrl = ''
     try {
       const meta = metaMap.get(this)
       if (meta) {
         meta.body = stringifyReqBody(body)
+        startMethod = meta.method
+        startUrl = meta.url
       }
     } catch {
       // ignore
     }
+    let endEmitted = false
+    const emitXhrEndOnce = (method: string, finalUrl: string, status: number, ok: boolean, snippet: string) => {
+      if (endEmitted) return
+      endEmitted = true
+      emitActivity('end', method, finalUrl, status, ok, snippet, reqId)
+    }
+    emitActivity('start', startMethod, startUrl, 0, false, '', reqId)
     this.addEventListener(
       'loadend',
       function () {
+        let finalMethod = startMethod
+        let finalUrl = startUrl
+        let status = 0
+        let ok = false
+        let snippet = ''
         try {
           const meta = metaMap.get(this)
-          if (!meta) return
-          const finalUrl = this.responseURL || meta.url
-          const status = this.status
-          const safeHeaders = sanitizeHeaders(meta.headers)
-          if (status === 401 || status === 403) {
-            emit(finalUrl, meta.method, status, '', safeHeaders, meta.body)
-            return
-          }
-          if (this.responseType !== '' && this.responseType !== 'text' && this.responseType !== 'json') {
-            return
-          }
-          const ct = this.getResponseHeader('content-type')
-          const rawText =
-            this.responseType === 'json'
+          finalMethod = meta?.method || startMethod
+          finalUrl = this.responseURL || meta?.url || startUrl
+          status = this.status
+          ok = status >= 200 && status < 400
+          const safeHeaders = meta ? sanitizeHeaders(meta.headers) : {}
+          const readableType =
+            this.responseType === '' || this.responseType === 'text' || this.responseType === 'json'
+          const rawText = readableType
+            ? this.responseType === 'json'
               ? JSON.stringify(this.response ?? null)
               : typeof this.responseText === 'string'
                 ? this.responseText
                 : ''
-          if (rawText && looksJson(ct, rawText)) {
-            emit(finalUrl, meta.method, status, rawText, safeHeaders, meta.body)
+            : ''
+          snippet = rawText
+          if (meta) {
+            if (status === 401 || status === 403) {
+              emit(finalUrl, meta.method, status, '', safeHeaders, meta.body)
+            } else if (readableType) {
+              const ct = this.getResponseHeader('content-type')
+              if (rawText && looksJson(ct, rawText)) {
+                emit(finalUrl, meta.method, status, rawText, safeHeaders, meta.body)
+              }
+            }
           }
         } catch {
           // Never break host XHR
+        } finally {
+          emitXhrEndOnce(finalMethod, finalUrl, status, ok, snippet)
         }
       },
       { once: true },
     )
-    return origSend.call(this, body)
+    try {
+      return origSend.call(this, body)
+    } catch (err) {
+      emitXhrEndOnce(startMethod, startUrl, 0, false, err instanceof Error ? err.message : '')
+      throw err
+    }
   }
 
   // 3. On-demand API Replay Executor (runs inside MAIN world with authentic cookies & origin)
@@ -320,3 +442,5 @@
     })()
   })
 })()
+
+export {}

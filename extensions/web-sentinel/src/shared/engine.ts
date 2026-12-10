@@ -68,10 +68,25 @@ export function redactSnapshot(
   for (const [k, v] of Object.entries(snapshot.fields || {})) {
     redactedFields[k] = applyRedaction(v, patterns)
   }
+  const redactedRecords = snapshot.itemRecords
+    ? snapshot.itemRecords.map((rec) => {
+        const cleanRecFields: Record<string, string> = {}
+        for (const [k, v] of Object.entries(rec.fields || {})) {
+          cleanRecFields[k] = applyRedaction(v, patterns)
+        }
+        return {
+          ...rec,
+          text: applyRedaction(rec.text, patterns),
+          title: applyRedaction(rec.title, patterns),
+          fields: cleanRecFields,
+        }
+      })
+    : undefined
   return {
     ...snapshot,
     text: applyRedaction(snapshot.text, patterns),
     items: (snapshot.items || []).map((item) => applyRedaction(item, patterns)),
+    ...(redactedRecords ? { itemRecords: redactedRecords } : {}),
     fields: redactedFields,
   }
 }

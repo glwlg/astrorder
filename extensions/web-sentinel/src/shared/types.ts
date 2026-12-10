@@ -112,14 +112,186 @@ export interface WatchRule {
   detectAuthExpiry: boolean
   authRedirectPatterns: string
   actions: RuleActions
+  drilldownProfiles?: WatchDrilldownProfile[]
   createdAt: string
   updatedAt: string
+}
+
+export type SentinelActionStepType = 'fill' | 'click' | 'wait'
+
+export interface SentinelActionStep {
+  type: SentinelActionStepType
+  selector?: string
+  value_from?: 'user_input' | 'static'
+  static_value?: string
+  ms?: number
+  optional?: boolean
+}
+
+export interface SentinelApiReplaySpec {
+  url: string
+  method: string
+  headers?: Record<string, string>
+  body_template?: string
+}
+
+export type SentinelActionKind = 'dom_steps' | 'api_replay'
+export type SentinelActionStyle = 'primary' | 'danger' | 'default'
+
+export interface SentinelActionTemplate {
+  id: string
+  label: string
+  kind: SentinelActionKind
+  style: SentinelActionStyle
+  high_risk: boolean
+  supports_input: boolean
+  requires_input: boolean
+  input_selector: string
+  default_input: string
+  input_placeholder: string
+  steps: SentinelActionStep[]
+  api_replay?: SentinelApiReplaySpec
+}
+
+export interface WatchDrilldownSubField {
+  id?: string
+  name: string
+  selector: string
+  extractType?: 'text' | 'href' | 'attr'
+  attrName?: string
+}
+
+export interface WatchDrilldownField {
+  id?: string
+  name: string
+  selector: string
+  extractType: ScrapeExtractType
+  attrName?: string
+  subFields?: WatchDrilldownSubField[]
+  joiner?: string
+  maxItems?: number
+}
+
+export interface WatchDrilldownProfile {
+  id: string
+  name: string
+  matchUrlPattern: string
+  matchKeyword: string
+  matchField: string
+  matchFieldPattern: string
+  detailMode: 'tab' | 'fetch' | 'click_row'
+  linkField: string
+  detailUrlTemplate?: string
+  clickTargetSelector: string
+  autoExtractBody: boolean
+  captureScreenshot?: boolean
+  refreshPendingDetails?: boolean
+  refreshIntervalMin?: number
+  fields: WatchDrilldownField[]
+  actions: SentinelActionTemplate[]
+}
+
+export interface WatchRuleCatalogSubField {
+  name: string
+  selector: string
+  extract_type?: 'text' | 'href' | 'attr'
+  attr_name?: string
+}
+
+export interface WatchRuleCatalogField {
+  name: string
+  selector: string
+  extract_type: ScrapeExtractType
+  attr_name: string
+  sub_fields?: WatchRuleCatalogSubField[]
+  joiner?: string
+  max_items?: number
+}
+
+export interface WatchRuleCatalogSubtype {
+  id: string
+  name: string
+  match_url_pattern: string
+  match_keyword: string
+  match_field: string
+  match_field_pattern: string
+  detail_mode: 'tab' | 'fetch' | 'click_row'
+  link_field: string
+  detail_url_template?: string
+  click_target_selector: string
+  auto_extract_body: boolean
+  refresh_pending_details?: boolean
+  refresh_interval_min?: number
+  fields: WatchRuleCatalogField[]
+  actions: SentinelActionTemplate[]
+}
+
+export interface WatchRuleCatalogEntry {
+  id: string
+  name: string
+  enabled: boolean
+  url_pattern: string
+  target_url: string
+  capture_mode: CaptureMode
+  auth_redirect_patterns: string
+  subtypes: WatchRuleCatalogSubtype[]
+  updated_at: string
+}
+
+export interface CapturedItemRecord {
+  text: string
+  title: string
+  detailUrl?: string
+  fields: Record<string, string>
+  rowIndex?: number
+}
+
+export interface RuleItemMeta {
+  itemId: string
+  title: string
+  detailUrl?: string
+  detailHash?: string
+  detailRefreshedAt?: number
+}
+
+export interface IngestItemPayload {
+  item_id: string
+  title: string
+  summary: string
+  detail_url: string
+  subtype_id: string
+  subtype_name: string
+  detail_fields: Record<string, string>
+  detail_body: string
+  screenshot_base64?: string
+  actions: SentinelActionTemplate[]
+}
+
+export interface ExecuteActionPayload {
+  rule_id?: string
+  subtype_id?: string
+  item_id?: string
+  item_title?: string
+  detail_url?: string
+  action: SentinelActionTemplate
+  user_input?: string
+  auth_redirect_patterns?: string
+}
+
+export interface RefreshDetailPayload {
+  rule_id?: string
+  subtype_id?: string
+  item_id?: string
+  item_title?: string
+  detail_url?: string
+  auth_redirect_patterns?: string
 }
 
 export interface RuleState {
   lastText?: string
   lastItems?: string[]
   lastNonEmptyItems?: string[]
+  lastItemMeta?: Record<string, RuleItemMeta>
   emptySinceAt?: number
   lastNumber?: number | null
   lastFingerprint?: string
@@ -210,6 +382,7 @@ export interface CapturedSnapshot {
   pageTitle: string
   text: string
   items: string[]
+  itemRecords?: CapturedItemRecord[]
   fields: Record<string, string>
   matchedCount: number
   captureRect?: CaptureRect
@@ -225,6 +398,12 @@ export type PickPurpose =
   | 'scrape_next'
   | 'scrape_detail_field'
   | 'scrape_detail_click'
+  | 'watch_detail_field'
+  | 'watch_detail_list_row'
+  | 'watch_detail_list_subfield'
+  | 'watch_action_button'
+  | 'watch_action_input'
+  | 'watch_action_confirm'
 
 export interface PickedElementResult {
   purpose?: PickPurpose
@@ -233,6 +412,8 @@ export interface PickedElementResult {
   relativeSelector?: string
   suggestedName?: string
   suggestedExtractType?: ScrapeExtractType
+  isInputElement?: boolean
+  inputPlaceholder?: string
   detectedFields?: Array<{ name: string; selector: string; extractType: ScrapeExtractType }>
   isListMode: boolean
   matchedCount: number
@@ -246,7 +427,7 @@ export interface PickedElementResult {
 }
 
 export type ScrapeMode = 'list' | 'single'
-export type ScrapeExtractType = 'text' | 'price' | 'href' | 'src' | 'attr' | 'html'
+export type ScrapeExtractType = 'text' | 'price' | 'href' | 'src' | 'attr' | 'html' | 'list'
 export type PaginationMode = 'none' | 'click_next' | 'scroll_load' | 'all_matching_tabs' | 'api_replay'
 export type ScrapeDeliverFormat = 'markdown' | 'json' | 'csv'
 
@@ -256,6 +437,9 @@ export interface ScrapeField {
   selector: string
   extractType: ScrapeExtractType
   attrName?: string
+  subFields?: WatchDrilldownSubField[]
+  joiner?: string
+  maxItems?: number
 }
 
 export interface RecordedApiCall {
@@ -478,9 +662,10 @@ export interface SeriesIngestResponse {
 
 export interface RemoteCommand {
   id: string
-  action: 'list_tabs' | 'sniff_page' | 'run_scrape'
+  action: 'list_tabs' | 'sniff_page' | 'run_scrape' | 'execute_action'
   payload?: Record<string, unknown>
   created_at: string
+  expires_at?: string
 }
 
 export interface ScrapeProgress {

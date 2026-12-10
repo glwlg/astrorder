@@ -1,4 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import {
+  createEmptyActionStep,
+  createEmptyActionTemplate,
+  createEmptyDrilldownField,
+  createEmptyDrilldownProfile,
+  createEmptyDrilldownSubField,
+} from '../shared/drilldown'
 import type {
   AstrorderTargets,
   CaptureMode,
@@ -6,9 +13,16 @@ import type {
   PatrolMode,
   PickedElementResult,
   PickedXhrSelection,
+  PickPurpose,
   RecordedXhrRequest,
+  WatchDrilldownProfile,
   WatchRule,
 } from '../shared/types'
+import {
+  DrilldownProfilesEditor,
+  type DrilldownPickTarget,
+  type DrilldownTestResult,
+} from './DrilldownProfilesEditor'
 import { ArrowLeftIcon, BroadcastIcon, CrosshairIcon, ListIcon, PlusIcon, SearchIcon } from './icons'
 import { PICKED_XHR_STORAGE_KEY } from './XhrPickerWindow'
 
@@ -18,7 +32,9 @@ interface RuleEditorProps {
   targets: AstrorderTargets | null
   pickedElement: PickedElementResult | null
   onClearPicked: () => void
-  onStartPicker: (listMode: boolean) => void
+  onStartPicker: (
+    optsOrListMode: boolean | { listMode?: boolean; purpose?: PickPurpose; rowSelector?: string },
+  ) => void
   onSave: (rule: WatchRule) => Promise<void>
   onCancel: () => void
 }
@@ -39,7 +55,9 @@ export function RuleEditor({
   const [previewInfo, setPreviewInfo] = useState<string | null>(null)
   const [testingSelector, setTestingSelector] = useState(false)
   const [inspectHint, setInspectHint] = useState<{ key: string; ok: boolean; text: string } | null>(null)
+  const [drillPickNotice, setDrillPickNotice] = useState<string | null>(null)
   const [seededXhrNotice, setSeededXhrNotice] = useState<string | null>(null)
+  const pendingDrillPickRef = useRef<DrilldownPickTarget | null>(null)
   const pendingSeedXhrRef = useRef<RecordedXhrRequest | null>(null)
   const xhrPickerWinIdRef = useRef<number | null>(null)
   const lastConsumedXhrPickAtRef = useRef<number>(0)
@@ -108,7 +126,7 @@ export function RuleEditor({
         const ping = (await chrome.tabs.sendMessage(activeTab.id, { type: 'SENTINEL_PING' }, { frameId: 0 })) as
           | { ok?: boolean; version?: number }
           | undefined
-        if (!ping?.ok || (ping.version || 0) < 3) {
+        if (!ping?.ok || (ping.version || 0) < 10) {
           await chrome.scripting.executeScript({
             target: { tabId: activeTab.id, allFrames: true },
             files: ['content/content.js'],
@@ -172,6 +190,234 @@ export function RuleEditor({
 
   useEffect(() => {
     if (!pickedElement) return
+    const purpose = pickedElement.purpose
+
+    if (
+      purpose === 'watch_detail_field' ||
+      purpose === 'watch_detail_list_row' ||
+      purpose === 'watch_detail_list_subfield' ||
+      purpose === 'watch_action_button' ||
+      purpose === 'watch_action_input' ||
+      purpose === 'watch_action_confirm'
+    ) {
+      const target = pendingDrillPickRef.current
+      pendingDrillPickRef.current = null
+
+      let notice = ''
+      setRule((prev) => {
+        const currentProfiles: WatchDrilldownProfile[] =
+          prev.drilldownProfiles && prev.drilldownProfiles.length > 0
+            ? [...prev.drilldownProfiles]
+            : [createEmptyDrilldownProfile({ name: '默认详情分型' })]
+
+        let targetIdx = target?.profileId
+          ? currentProfiles.findIndex((p) => p.id === target.profileId)
+          : 0
+        if (targetIdx < 0) targetIdx = 0
+
+        const profile = { ...currentProfiles[targetIdx] }
+
+        if (purpose === 'watch_detail_field') {
+          const nextIdx = profile.fields.length + 1
+          const rawName = (pickedElement.suggestedName || '').trim() || `详情字段${nextIdx}`
+          const uniqueName = profile.fields.some((f) => f.name === rawName)
+            ? `${rawName}${nextIdx}`
+            : rawName
+          profile.fields = [
+            ...profile.fields,
+            createEmptyDrilldownField({
+              name: uniqueName,
+              selector: pickedElement.selector,
+              extractType: pickedElement.suggestedExtractType || 'text',
+            }),
+          ]
+          notice = `已添加分型「${profile.name}」的详情字段「${uniqueName}」`
+        } else if (purpose === 'watch_detail_list_row') {
+          const rowSel = (pickedElement.itemSelector || pickedElement.selector || '').trim()
+          const targetFieldIdx = target?.fieldId
+            ? profile.fields.findIndex((f, idx) => (f.id || `idx_${idx}`) === target.fieldId)
+            : -1
+          if (targetFieldIdx >= 0) {
+            const existing = profile.fields[targetFieldIdx]
+            profile.fields = profile.fields.map((f, idx) =>
+              idx === targetFieldIdx
+                ? {
+                    ...f,
+                    extractType: 'list',
+                    selector: rowSel,
+                    joiner: f.joiner || ' · ',
+                    maxItems: f.maxItems || 30,
+                  }
+                : f,
+            )
+            notice = `已更新列表字段「${existing.name || `字段${targetFieldIdx + 1}`}」的行容器（命中 ${pickedElement.matchedCount} 行），请继续点选行内子项`
+          } else {
+            const nextIdx = profile.fields.length + 1
+            const rawName = `列表组合${nextIdx}`
+            profile.fields = [
+              ...profile.fields,
+              createEmptyDrilldownField({
+                name: rawName,
+                selector: rowSel,
+                extractType: 'list',
+                joiner: ' · ',
+                maxItems: 30,
+                subFields: [],
+              }),
+            ]
+            notice = `已新增列表组合字段「${rawName}」（命中 ${pickedElement.matchedCount} 行），请点「点选子项」勾选每行要拼接的人名/操作等`
+          }
+        } else if (purpose === 'watch_detail_list_subfield') {
+          let targetFieldIdx = target?.fieldId
+            ? profile.fields.findIndex((f, idx) => (f.id || `idx_${idx}`) === target.fieldId)
+            : -1
+          if (targetFieldIdx < 0) {
+            targetFieldIdx = profile.fields.findIndex((f) => f.extractType === 'list')
+          }
+          if (targetFieldIdx >= 0) {
+            const existing = profile.fields[targetFieldIdx]
+            const prevSubs = existing.subFields || []
+            const nextSubIdx = prevSubs.length + 1
+            const rawName = (pickedElement.suggestedName || '').trim() || `子项${nextSubIdx}`
+            const uniqueName = prevSubs.some((sf) => sf.name === rawName)
+              ? `${rawName}${nextSubIdx}`
+              : rawName
+            const relSel = (pickedElement.relativeSelector || pickedElement.selector || '').trim()
+            const subType: 'text' | 'href' | 'attr' =
+              pickedElement.suggestedExtractType === 'href' ? 'href' : 'text'
+            profile.fields = profile.fields.map((f, idx) =>
+              idx === targetFieldIdx
+                ? {
+                    ...f,
+                    subFields: [
+                      ...prevSubs,
+                      createEmptyDrilldownSubField({
+                        name: uniqueName,
+                        selector: relSel,
+                        extractType: subType,
+                      }),
+                    ],
+                  }
+                : f,
+            )
+            notice = `已为「${existing.name || '列表组合'}」添加行内子项「${uniqueName}」（命中 ${pickedElement.matchedCount} 项）`
+          }
+        } else if (purpose === 'watch_action_button') {
+          const suggestedLabel = (pickedElement.suggestedName || '').trim() || '执行操作'
+          const actIdx = target?.actionId
+            ? profile.actions.findIndex((a) => a.id === target.actionId)
+            : -1
+          if (actIdx >= 0) {
+            const existing = profile.actions[actIdx]
+            const steps = [...existing.steps]
+            const clickIdx = steps.findIndex((s) => s.type === 'click' && !s.optional)
+            if (clickIdx >= 0) {
+              steps[clickIdx] = { ...steps[clickIdx], selector: pickedElement.selector }
+            } else {
+              steps.push(createEmptyActionStep({ type: 'click', selector: pickedElement.selector, optional: false }))
+            }
+            profile.actions = profile.actions.map((a, i) =>
+              i === actIdx
+                ? { ...a, label: a.label.trim() ? a.label : suggestedLabel, steps }
+                : a,
+            )
+            notice = `已更新动作「${existing.label || suggestedLabel}」的主操作按钮选择器`
+          } else {
+            const looksDanger = /驳回|拒绝|退回|删除|撤回|作废/.test(suggestedLabel)
+            const looksHighRisk = /驳回|拒绝|删除|打款|付款|转账|作废/.test(suggestedLabel)
+            const created = createEmptyActionTemplate({
+              label: suggestedLabel,
+              style: looksDanger ? 'danger' : 'primary',
+              high_risk: looksHighRisk,
+              steps: [
+                createEmptyActionStep({
+                  type: 'click',
+                  selector: pickedElement.selector,
+                  optional: false,
+                }),
+              ],
+            })
+            profile.actions = [...profile.actions, created]
+            notice = `已为分型「${profile.name}」新建动作「${suggestedLabel}」`
+          }
+        } else if (purpose === 'watch_action_input') {
+          const actions = [...profile.actions]
+          let actIdx = target?.actionId
+            ? actions.findIndex((a) => a.id === target.actionId)
+            : actions.length - 1
+          if (actIdx < 0) {
+            actions.push(createEmptyActionTemplate({ label: '审批处理' }))
+            actIdx = actions.length - 1
+          }
+          const existing = actions[actIdx]
+          const steps = [...existing.steps]
+          const fillIdx = steps.findIndex((s) => s.type === 'fill')
+          if (fillIdx >= 0) {
+            steps[fillIdx] = {
+              ...steps[fillIdx],
+              selector: pickedElement.selector,
+              value_from: 'user_input',
+            }
+          } else {
+            steps.unshift(
+              createEmptyActionStep({
+                type: 'fill',
+                selector: pickedElement.selector,
+                value_from: 'user_input',
+                optional: !existing.requires_input,
+              }),
+            )
+          }
+          actions[actIdx] = {
+            ...existing,
+            supports_input: true,
+            input_selector: pickedElement.selector,
+            input_placeholder: existing.input_placeholder || pickedElement.inputPlaceholder || '',
+            steps,
+          }
+          profile.actions = actions
+          notice = pickedElement.isInputElement
+            ? `已绑定输入框选择器到动作「${existing.label || '操作'}」（已识别原生输入控件）`
+            : `已填入选择器到动作「${existing.label || '操作'}」（提示：所选节点非原生 input/textarea，请核对）`
+        } else if (purpose === 'watch_action_confirm') {
+          const actions = [...profile.actions]
+          let actIdx = target?.actionId
+            ? actions.findIndex((a) => a.id === target.actionId)
+            : actions.length - 1
+          if (actIdx < 0) {
+            actions.push(createEmptyActionTemplate({ label: '确认操作' }))
+            actIdx = actions.length - 1
+          }
+          const existing = actions[actIdx]
+          const steps = [...existing.steps]
+          if (steps.length > 0 && steps[steps.length - 1].type !== 'wait') {
+            steps.push(createEmptyActionStep({ type: 'wait', ms: 400, selector: undefined, optional: false }))
+          }
+          steps.push(
+            createEmptyActionStep({
+              type: 'click',
+              selector: pickedElement.selector,
+              optional: true,
+            }),
+          )
+          actions[actIdx] = { ...existing, steps }
+          profile.actions = actions
+          notice = `已为动作「${existing.label || '操作'}」追加二次确认按钮「${pickedElement.suggestedName || '确认'}」（可选弹窗步骤）`
+        }
+
+        currentProfiles[targetIdx] = profile
+        return { ...prev, drilldownProfiles: currentProfiles }
+      })
+
+      if (notice) setDrillPickNotice(notice)
+      onClearPicked()
+      return
+    }
+
+    if (purpose && purpose !== 'rule') {
+      return
+    }
+
     setRule((prev) => {
       const nextMode: CaptureMode = pickedElement.isListMode ? 'list' : 'dom'
       let nextCond = prev.conditionType
@@ -266,11 +512,21 @@ export function RuleEditor({
         .map((s) => s.trim())
         .filter(Boolean)
       const cleanedFields = rule.fields.filter((f) => f.name.trim())
+      const cleanedProfiles = (rule.drilldownProfiles || []).map((p) => ({
+        ...p,
+        name: p.name.trim() || '默认分型',
+        detailUrlTemplate: (p.detailUrlTemplate || '').trim(),
+        fields: (p.fields || []).filter((f) => f.name.trim() || f.selector.trim()),
+        actions: (p.actions || []).filter(
+          (a) => a.label.trim() || a.steps.length > 0 || Boolean(a.api_replay?.url?.trim()),
+        ),
+      }))
       const savedRule: WatchRule = {
         ...rule,
         name: rule.name.trim() || '未命名监控规则',
         redactPatterns: cleanedRedacts,
         fields: cleanedFields,
+        drilldownProfiles: cleanedProfiles,
       }
       await onSave(savedRule)
       if (pendingSeedXhrRef.current) {
@@ -894,6 +1150,41 @@ export function RuleEditor({
           />
         </div>
       </div>
+
+      {/* Multi-Type Portal Drilldown Profiles & Declared Executable Actions */}
+      <DrilldownProfilesEditor
+        profiles={rule.drilldownProfiles || []}
+        pickNotice={drillPickNotice}
+        onChange={(nextProfiles) => update('drilldownProfiles', nextProfiles)}
+        onRequestPick={(target) => {
+          pendingDrillPickRef.current = target
+          setDrillPickNotice(null)
+          onStartPicker({
+            listMode: target.purpose === 'watch_detail_list_row',
+            purpose: target.purpose,
+            rowSelector: target.rowSelector,
+          })
+        }}
+        onTestDrilldown={async (profileId) => {
+          const resp = (await chrome.runtime.sendMessage({
+            type: 'SENTINEL_TEST_DRILLDOWN',
+            rule,
+            profileId,
+          })) as DrilldownTestResult | undefined
+          return (
+            resp || {
+              ok: false,
+              error: '后台服务未返回测试结果，请重载扩展后重试',
+            }
+          )
+        }}
+        inspect={{
+          inspectHint,
+          onInspect: (params, source) => void sendRuleInspect(params, source),
+          onLeave: handleRuleInspectLeave,
+          onBlur: handleRuleInspectBlur,
+        }}
+      />
 
       {/* Trigger Actions */}
       <div className="sp-card">

@@ -2139,3 +2139,177 @@ body,
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* ============================================================================
+ * MULTI-TYPE DRILLDOWN PROFILES & ACTIONS ACCORDION (Native <details>)
+ * ========================================================================== */
+
+.sp-drilldown-section {
+  padding: 0;
+  gap: 0;
+}
+
+.sp-drilldown-disclosure {
+  width: 100%;
+}
+
+.sp-drilldown-summary,
+.sp-profile-summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.sp-drilldown-summary::-webkit-details-marker,
+.sp-profile-summary::-webkit-details-marker {
+  display: none;
+}
+
+.sp-drilldown-summary {
+  padding: 11px;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.sp-drilldown-summary::before,
+.sp-profile-summary::before {
+  content: '';
+  inline-size: 7px;
+  block-size: 7px;
+  flex-shrink: 0;
+  border-inline-end: 1.8px solid currentColor;
+  border-block-end: 1.8px solid currentColor;
+  transform: rotate(-45deg);
+  margin-inline-end: 2px;
+  color: var(--muted);
+}
+
+.sp-drilldown-disclosure[open] > .sp-drilldown-summary::before,
+.sp-profile-card[open] > .sp-profile-summary::before {
+  transform: rotate(45deg);
+  color: var(--orange);
+}
+
+.sp-drilldown-disclosure::details-content,
+.sp-profile-card::details-content {
+  interpolate-size: allow-keywords;
+  overflow: clip;
+  contain: layout;
+}
+
+.sp-drilldown-disclosure:not([open])::details-content,
+.sp-profile-card:not([open])::details-content {
+  block-size: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .sp-drilldown-summary::before,
+  .sp-profile-summary::before {
+    transition: transform 0.18s ease, color 0.18s ease;
+  }
+
+  .sp-drilldown-disclosure::details-content,
+  .sp-profile-card::details-content {
+    transition: block-size 0.22s ease, content-visibility 0.22s ease, display 0.22s ease;
+    transition-behavior: allow-discrete;
+  }
+}
+
+.sp-drilldown-summary-title {
+  flex: 1;
+  min-width: 0;
+}
+
+.sp-drilldown-body {
+  padding: 0 11px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  border-top: 1px solid var(--border-subtle);
+  padding-top: 9px;
+}
+
+.sp-profile-card {
+  background: var(--well);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.sp-profile-summary {
+  padding: 8px 10px;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.sp-profile-summary-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sp-profile-summary-meta {
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.sp-profile-body {
+  padding: 8px 10px 10px;
+  border-top: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sp-drill-subbox {
+  background: var(--surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: 5px;
+  padding: 8px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.sp-drill-subhead {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--muted);
+}
+
+.sp-drill-action-card {
+  background: var(--well);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.sp-drill-steps-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 4px;
+  border-top: 1px dashed var(--border);
+}
+
+.sp-drill-step-row {
+  background: var(--surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: 4px;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}

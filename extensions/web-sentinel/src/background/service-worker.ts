@@ -13,9 +13,33 @@ import {
   requestAIPlan,
   sendCustomWebhook,
   sendEventToAstrorder,
+  syncRuleCatalog,
   type BridgeIngestPayload,
 } from '../shared/client'
 import {
+  AUTH_EXPIRED_ERROR,
+  buildItemMetaMap,
+  buildRuleCatalog,
+  checkActionAuthExpired,
+  clampRefreshIntervalMin,
+  cleanFallbackListFields,
+  computeDetailContentHash,
+  computeStableItemId,
+  createEmptyDrilldownProfile,
+  extractXhrItemRecords,
+  interpolateDetailUrlTemplate,
+  isPortalListUrl,
+  matchDrilldownProfile,
+  MAX_DRILLDOWN_ITEMS_PER_TICK,
+  MAX_PENDING_DETAIL_REFRESH_PER_TICK,
+  parseExecuteActionPayload,
+  resolveItemDetailUrl,
+  resolveRemovedItems,
+  serializeActionTemplate,
+} from '../shared/drilldown'
+import {
+  applyRedaction,
+  DEFAULT_AUTH_REDIRECT_PATTERNS,
   evaluateSnapshot,
   extractJsonPath,
   getQuietHoursReason,
@@ -36,6 +60,7 @@ import {
   shouldTriggerWatchdogPatrol,
   withTimeout,
 } from '../shared/patrol'
+import { createEmptyRule } from '../shared/presets'
 import {
   buildScrapeDeliveryPayload,
   collectColumns,
@@ -65,28 +90,65 @@ import {
   upsertScrapeTask,
 } from '../shared/storage'
 import type {
+  CapturedItemRecord,
   CaptureRect,
   CapturedSnapshot,
   EventDiffPayload,
   EventLogEntry,
   ExtensionSettings,
+  IngestItemPayload,
   PageSniffResult,
+  PatrolHealth,
   RecordedXhrRequest,
+  RefreshDetailPayload,
   RemoteCommand,
+  RuleItemMeta,
   ScrapeCheckpoint,
   ScrapeField,
   ScrapeResult,
   ScrapeTask,
+  SentinelActionTemplate,
+  WatchDrilldownProfile,
   WatchRule,
 } from '../shared/types'
+import {
+  SentinelWsBridge,
+  type WsProgressReporter,
+  type WsResultSender,
+} from './ws-bridge'
 
 const PATROL_ALARM_NAME = 'web-sentinel-patrol'
+const REMOTE_BRIDGE_ALARM_NAME = 'web-sentinel-remote-bridge'
 const NOTIF_URL_PREFIX = 'ws_notif_url_'
 const MENU_ROOT = 'ws-root'
 const MENU_CLIP_AGENT = 'ws-clip-agent'
 const MENU_CLIP_TODO = 'ws-clip-todo'
 const MENU_CLIP_IM = 'ws-clip-im'
 const MENU_PICK_NEW = 'ws-pick-new'
+
+function getExtensionManifestVersion(): string {
+  try {
+    return chrome.runtime.getManifest().version || '2.3.1'
+  } catch {
+    return '2.3.1'
+  }
+}
+
+const wsBridge = new SentinelWsBridge({
+  getSettings,
+  getTabs: () => collectOpenTabSummaries(),
+  getCatalogRules: async () => buildRuleCatalog(await getRules()),
+  getVersion: getExtensionManifestVersion,
+  onCommand: async (cmd, reportProgress, sendResult) => {
+    const settings = await getSettings()
+    await executeRemoteCommand(settings, cmd, { reportProgress, sendResult })
+  },
+  postResultFallback: (settings, cmdId, result) => postRemoteCommandResult(settings, cmdId, result),
+  syncCatalogFallback: (settings, rules) => syncRuleCatalog(settings, rules),
+  onHttpFallback: () => {
+    void ensureHttpPollFallback()
+  },
+})
 
 // ============================================================================
 // Setup: Side Panel, Context Menus & 1-Min Patrol Alarm
@@ -116,6 +178,28 @@ async function ensurePatrolAlarm(forceRecreate = false): Promise<number | undefi
   }
 }
 
+async function ensureRemoteBridgeAlarm(): Promise<void> {
+  try {
+    const existing = await chrome.alarms.get(REMOTE_BRIDGE_ALARM_NAME)
+    if (!existing) {
+      await chrome.alarms.create(REMOTE_BRIDGE_ALARM_NAME, {
+        delayInMinutes: 0.5,
+        periodInMinutes: 0.5,
+      })
+    }
+  } catch {
+    // Ignore on older Chromium versions where periodInMinutes < 1 may be rejected; retry with 1 min
+    try {
+      await chrome.alarms.create(REMOTE_BRIDGE_ALARM_NAME, {
+        delayInMinutes: 1,
+        periodInMinutes: 1,
+      })
+    } catch {
+      // Ignore
+    }
+  }
+}
+
 async function ensureExtensionSetup() {
   try {
     await chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true })
@@ -124,6 +208,7 @@ async function ensureExtensionSetup() {
   }
 
   await ensurePatrolAlarm()
+  await ensureRemoteBridgeAlarm()
 
   try {
     await chrome.contextMenus.removeAll()
@@ -162,11 +247,21 @@ async function ensureExtensionSetup() {
 }
 
 chrome.runtime.onInstalled.addListener(() => {
-  void ensureExtensionSetup().then(() => runPatrolCycle('startup'))
+  void (async () => {
+    await ensureExtensionSetup()
+    void wsBridge.ensureConnected({ force: true })
+    void syncCatalogToAstrorder()
+    await runPatrolCycle('startup')
+  })()
 })
 
 chrome.runtime.onStartup.addListener(() => {
-  void ensureExtensionSetup().then(() => runPatrolCycle('startup'))
+  void (async () => {
+    await ensureExtensionSetup()
+    void wsBridge.ensureConnected({ force: true })
+    void syncCatalogToAstrorder()
+    await runPatrolCycle('startup')
+  })()
 })
 
 chrome.action.onClicked.addListener((tab) => {
@@ -343,7 +438,15 @@ async function parseDetailHtmlOffscreen(
 async function parseHtmlOffscreen(
   html: string,
   rule: WatchRule,
-): Promise<{ title: string; text: string; items: string[]; fields: Record<string, string>; matchedCount: number }> {
+  baseUrl = '',
+): Promise<{
+  title: string
+  text: string
+  items: string[]
+  itemRecords?: CapturedItemRecord[]
+  fields: Record<string, string>
+  matchedCount: number
+}> {
   const offscreenUrl = chrome.runtime.getURL('offscreen/offscreen.html')
   const contexts = await chrome.runtime.getContexts({
     contextTypes: [chrome.runtime.ContextType.OFFSCREEN_DOCUMENT],
@@ -359,6 +462,7 @@ async function parseHtmlOffscreen(
   const resp = (await chrome.runtime.sendMessage({
     type: 'OFFSCREEN_PARSE_HTML',
     html,
+    baseUrl,
     captureMode: rule.captureMode === 'list' ? 'list' : 'dom',
     selector: rule.selector,
     itemSelector: rule.itemSelector,
@@ -368,6 +472,7 @@ async function parseHtmlOffscreen(
     title?: string
     text?: string
     items?: string[]
+    itemRecords?: CapturedItemRecord[]
     fields?: Record<string, string>
     matchedCount?: number
     error?: string
@@ -379,10 +484,50 @@ async function parseHtmlOffscreen(
     title: resp.title || '',
     text: resp.text || '',
     items: resp.items || [],
+    itemRecords: resp.itemRecords,
     fields: resp.fields || {},
     matchedCount: resp.matchedCount || 0,
   }
 }
+
+// ============================================================================
+// Rule & Subtype Catalog Sync (POST /api/v1/web-sentinel/bridge/catalog)
+// ============================================================================
+
+let catalogSyncInFlight = false
+let catalogSyncPending = false
+
+async function syncCatalogToAstrorder(): Promise<void> {
+  if (catalogSyncInFlight) {
+    catalogSyncPending = true
+    return
+  }
+  catalogSyncInFlight = true
+  try {
+    do {
+      catalogSyncPending = false
+      const [settings, rules] = await Promise.all([getSettings(), getRules()])
+      if (!settings.serverUrl?.trim() || !settings.pairingToken?.trim()) {
+        break
+      }
+      await wsBridge.syncCatalog(buildRuleCatalog(rules), settings)
+    } while (catalogSyncPending)
+  } catch {
+    // Back off quietly when Astrorder backend is offline or unreachable
+  } finally {
+    catalogSyncInFlight = false
+  }
+}
+
+chrome.storage.onChanged.addListener((changes, areaName) => {
+  if (areaName !== 'local') return
+  if (changes.ws_settings_v1) {
+    void wsBridge.handleSettingsChanged()
+  }
+  if (changes.ws_rules_v1 || changes.ws_settings_v1) {
+    void syncCatalogToAstrorder()
+  }
+})
 
 // ============================================================================
 // Snapshot Processing & Multi-Channel Action Dispatch
@@ -479,6 +624,948 @@ async function handleAuthExpired(
   await setUnreadBadge((await getUnreadBadge()) + 1)
 }
 
+function isRealHttpUrl(url: string | undefined): boolean {
+  return Boolean(url && /^https?:\/\//i.test(url.trim()))
+}
+
+/**
+ * Waits for a newly opened or navigated tab to settle on a real http(s) URL with
+ * status === 'complete'. Safely handles tabs already complete when checked, ignores
+ * intermediate `about:blank` / empty URLs, and re-waits when client-side SSO redirects
+ * trigger additional navigation hops.
+ */
+async function waitForNavigatedTabReady(
+  tabId: number,
+  timeoutMs = 15000,
+): Promise<chrome.tabs.Tab | null> {
+  const deadline = Date.now() + Math.max(2000, timeoutMs)
+
+  const waitForCompleteOnce = async (remainingMs: number): Promise<chrome.tabs.Tab | null> => {
+    const initial = await chrome.tabs.get(tabId).catch(() => null)
+    if (!initial) return null
+    if (initial.status === 'complete' && isRealHttpUrl(initial.url)) {
+      return initial
+    }
+    if (remainingMs <= 0) return initial
+    return await new Promise<chrome.tabs.Tab | null>((resolve) => {
+      let settled = false
+      const finish = (tab: chrome.tabs.Tab | null) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        chrome.tabs.onUpdated.removeListener(onUpdated)
+        chrome.tabs.onRemoved.removeListener(onRemoved)
+        resolve(tab)
+      }
+      const onUpdated = (updatedId: number, _info: chrome.tabs.TabChangeInfo, tab: chrome.tabs.Tab) => {
+        if (updatedId !== tabId) return
+        if (tab.status === 'complete' && isRealHttpUrl(tab.url)) {
+          finish(tab)
+        }
+      }
+      const onRemoved = (removedId: number) => {
+        if (removedId === tabId) finish(null)
+      }
+      const timer = setTimeout(() => {
+        void chrome.tabs.get(tabId).then(finish, () => finish(null))
+      }, remainingMs)
+      chrome.tabs.onUpdated.addListener(onUpdated)
+      chrome.tabs.onRemoved.addListener(onRemoved)
+      void chrome.tabs.get(tabId).then(
+        (cur) => {
+          if (cur && cur.status === 'complete' && isRealHttpUrl(cur.url)) {
+            finish(cur)
+          }
+        },
+        () => finish(null),
+      )
+    })
+  }
+
+  let lastTab: chrome.tabs.Tab | null = null
+  for (let round = 0; round < 4; round++) {
+    const remaining = deadline - Date.now()
+    if (remaining <= 0) break
+    const tab = await waitForCompleteOnce(remaining)
+    if (!tab) return null
+    lastTab = tab
+    const urlAtComplete = tab.url || ''
+
+    const settleMs = Math.min(1200, Math.max(0, deadline - Date.now()))
+    if (settleMs > 0) {
+      await new Promise((r) => setTimeout(r, settleMs))
+    }
+    const afterSettle = await chrome.tabs.get(tabId).catch(() => null)
+    if (!afterSettle) return null
+    lastTab = afterSettle
+    if (
+      afterSettle.status === 'complete' &&
+      isRealHttpUrl(afterSettle.url) &&
+      afterSettle.url === urlAtComplete
+    ) {
+      return afterSettle
+    }
+  }
+  return lastTab
+}
+
+async function getTabFrameIds(tabId: number): Promise<number[]> {
+  try {
+    const results = await chrome.scripting.executeScript({
+      target: { tabId, allFrames: true },
+      func: () => window.location.href,
+    })
+    const ids = results
+      .map((r) => r.frameId)
+      .filter((id): id is number => typeof id === 'number')
+    if (ids.length > 0) {
+      const unique = Array.from(new Set(ids))
+      unique.sort((a, b) => (a === 0 ? -1 : b === 0 ? 1 : a - b))
+      return unique
+    }
+  } catch {
+    // Restricted or closed tab
+  }
+  return [0]
+}
+
+async function sendFrameMessageSafe<T>(
+  tabId: number,
+  frameId: number,
+  message: unknown,
+  timeoutMs = 8000,
+): Promise<T | undefined> {
+  try {
+    return (await withTimeout(
+      chrome.tabs.sendMessage(tabId, message, { frameId }),
+      timeoutMs,
+      '页面帧通信',
+    )) as T
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err)
+    if (/receiving end does not exist|could not establish connection|message port closed/i.test(msg)) {
+      await chrome.scripting
+        .executeScript({
+          target: { tabId, frameIds: [frameId] },
+          files: ['content/content.js'],
+        })
+        .catch(() => {})
+      return (await withTimeout(
+        chrome.tabs.sendMessage(tabId, message, { frameId }),
+        timeoutMs,
+        '页面帧通信',
+      )) as T
+    }
+    throw err
+  }
+}
+
+async function extractDetailAcrossAllFrames(
+  tabId: number,
+  scrapeFields: ScrapeField[],
+  autoExtractBody: boolean,
+  waitForFieldsMs = 4500,
+): Promise<{ values: Record<string, string>; url: string }> {
+  await ensureContentScriptOnTab(tabId).catch(() => {})
+  const topResp = await sendFrameMessageSafe<{ ok?: boolean; values?: Record<string, string>; url?: string }>(
+    tabId,
+    0,
+    {
+      type: 'SENTINEL_EXTRACT_DETAIL_FIELDS',
+      fields: scrapeFields,
+      autoExtractBody,
+      waitForFieldsMs,
+    },
+    Math.max(8000, waitForFieldsMs + 4000),
+  ).catch(() => undefined)
+
+  const merged: Record<string, string> = { ...(topResp?.values || {}) }
+  const topUrl = topResp?.url || ''
+
+  const missingFields = scrapeFields.filter((f) => {
+    if (!f.selector?.trim()) return false
+    const name = (f.name || '').trim() || f.selector || '详情字段'
+    return !(merged[name] || '').trim()
+  })
+  const needBody = autoExtractBody && (merged['详情正文'] || '').trim().length < 40
+
+  if (missingFields.length > 0 || needBody) {
+    const frameIds = (await getTabFrameIds(tabId)).filter((id) => id !== 0)
+    for (const frameId of frameIds) {
+      const subResp = await sendFrameMessageSafe<{ ok?: boolean; values?: Record<string, string> }>(
+        tabId,
+        frameId,
+        {
+          type: 'SENTINEL_EXTRACT_DETAIL_FIELDS',
+          fields: missingFields,
+          autoExtractBody: needBody,
+          waitForFieldsMs: 2200,
+          allowSubframe: true,
+        },
+        6500,
+      ).catch(() => undefined)
+      if (!subResp?.ok || !subResp.values) continue
+      for (const [k, v] of Object.entries(subResp.values)) {
+        const val = (v || '').trim()
+        if (!val) continue
+        if (k === '详情正文') {
+          if ((merged['详情正文'] || '').trim().length < val.length) {
+            merged['详情正文'] = val
+          }
+        } else if (!(merged[k] || '').trim()) {
+          merged[k] = val
+        }
+      }
+      const stillMissing = missingFields.some((f) => {
+        const name = (f.name || '').trim() || f.selector || '详情字段'
+        return !(merged[name] || '').trim()
+      })
+      const stillNeedBody = needBody && (merged['详情正文'] || '').trim().length < 40
+      if (!stillMissing && !stillNeedBody) break
+    }
+  }
+
+  return { values: merged, url: topUrl }
+}
+
+interface ClickRowMessagePayload {
+  itemSelector: string
+  rowIndex: number
+  matchText?: string
+  clickTargetSelector?: string
+  closeModalSelector?: string
+  fields: ScrapeField[]
+  autoExtractBody: boolean
+  stayOpen?: boolean
+  waitMs: number
+  waitForSelectorMs?: number
+}
+
+interface ClickRowOutcome {
+  ok?: boolean
+  outcome?: 'modal' | 'navigated' | 'none'
+  newUrl?: string
+  values?: Record<string, string>
+  error?: string
+}
+
+async function clickRowAcrossFrames(
+  tabId: number,
+  payload: ClickRowMessagePayload,
+): Promise<{ clickRes?: ClickRowOutcome; channelClosedForNav: boolean }> {
+  await ensureContentScriptOnTab(tabId).catch(() => {})
+  let clickRes: ClickRowOutcome | undefined
+  try {
+    clickRes = await sendFrameMessageSafe<ClickRowOutcome>(
+      tabId,
+      0,
+      {
+        type: 'SENTINEL_CLICK_ROW_FOR_DETAIL',
+        ...payload,
+      },
+      Math.max(8000, (payload.waitMs || 2200) + (payload.waitForSelectorMs || 0) + 4000),
+    )
+  } catch {
+    return { clickRes: undefined, channelClosedForNav: true }
+  }
+
+  if (clickRes?.ok) {
+    return { clickRes, channelClosedForNav: false }
+  }
+
+  // Fallback for cross-origin iframes (e.g. OA portal embedding a cross-origin todo list iframe)
+  const subFrameIds = (await getTabFrameIds(tabId)).filter((id) => id !== 0)
+  for (const frameId of subFrameIds) {
+    try {
+      const subRes = await sendFrameMessageSafe<ClickRowOutcome>(
+        tabId,
+        frameId,
+        {
+          type: 'SENTINEL_CLICK_ROW_FOR_DETAIL',
+          ...payload,
+          waitForSelectorMs: Math.min(1200, payload.waitForSelectorMs || 0),
+          allowSubframe: true,
+        },
+        Math.max(7000, (payload.waitMs || 2200) + 3500),
+      )
+      if (subRes?.ok) {
+        return { clickRes: subRes, channelClosedForNav: false }
+      }
+      if (subRes?.error && !clickRes?.error) {
+        clickRes = subRes
+      }
+    } catch {
+      return { clickRes: undefined, channelClosedForNav: true }
+    }
+  }
+
+  return { clickRes, channelClosedForNav: false }
+}
+
+interface ExecuteActionFrameResult {
+  ok?: boolean
+  detail?: string
+  page_url?: string
+  error_code?: string
+  missing_selector?: string
+  status?: number
+  response_snippet?: string
+  error?: string
+}
+
+async function executeActionAcrossFrames(
+  tabId: number,
+  params: {
+    requestedUrl: string
+    authRedirectPatterns: string
+    action: SentinelActionTemplate
+    userInput: string
+    itemId?: string
+    itemTitle?: string
+    detailUrl?: string
+  },
+  onDispatched?: () => void,
+): Promise<ExecuteActionFrameResult | undefined> {
+  await ensureContentScriptOnTab(tabId).catch(() => {})
+
+  if (params.action.kind === 'api_replay') {
+    onDispatched?.()
+    return await sendFrameMessageSafe<ExecuteActionFrameResult>(
+      tabId,
+      0,
+      {
+        type: 'SENTINEL_EXECUTE_ACTION',
+        ...params,
+      },
+      30_000,
+    )
+  }
+
+  const initialFrameIds = await getTabFrameIds(tabId)
+  if (initialFrameIds.length <= 1) {
+    onDispatched?.()
+    return await sendFrameMessageSafe<ExecuteActionFrameResult>(
+      tabId,
+      0,
+      {
+        type: 'SENTINEL_EXECUTE_ACTION',
+        ...params,
+        waitForSelectorsMs: 4500,
+      },
+      30_000,
+    )
+  }
+
+  // Multi-frame OA detail page (may include cross-origin form/action iframes):
+  // Try frame 0 briefly first, then poll across all frames up to 4500ms total.
+  const deadline = Date.now() + 4500
+  let lastResult: ExecuteActionFrameResult | undefined
+
+  onDispatched?.()
+  const firstRes = await sendFrameMessageSafe<ExecuteActionFrameResult>(
+    tabId,
+    0,
+    {
+      type: 'SENTINEL_EXECUTE_ACTION',
+      ...params,
+      waitForSelectorsMs: 1200,
+    },
+    20_000,
+  ).catch(() => undefined)
+  if (firstRes && (firstRes.ok || firstRes.error_code !== 'selector_not_found')) {
+    return firstRes
+  }
+  if (firstRes) {
+    lastResult = firstRes
+  } else {
+    const alive = await chrome.tabs.get(tabId).catch(() => null)
+    if (!alive) return undefined
+  }
+
+  while (true) {
+    const alive = await chrome.tabs.get(tabId).catch(() => null)
+    if (!alive) return undefined
+    const frameIds = await getTabFrameIds(tabId)
+    for (const frameId of frameIds) {
+      const res = await sendFrameMessageSafe<ExecuteActionFrameResult>(
+        tabId,
+        frameId,
+        {
+          type: 'SENTINEL_EXECUTE_ACTION',
+          ...params,
+          waitForSelectorsMs: 0,
+          allowSubframe: frameId !== 0,
+        },
+        20_000,
+      ).catch(() => undefined)
+      if (!res) {
+        const stillAlive = await chrome.tabs.get(tabId).catch(() => null)
+        if (!stillAlive) return undefined
+        continue
+      }
+      if (res.ok || res.error_code !== 'selector_not_found') {
+        return res
+      }
+      if (frameId === 0 || !lastResult) {
+        lastResult = res
+      }
+    }
+    if (Date.now() >= deadline) break
+    await new Promise((r) => setTimeout(r, 350))
+  }
+
+  return lastResult
+}
+
+async function extractSingleProfileDetail(
+  rule: WatchRule,
+  profile: WatchDrilldownProfile,
+  detailUrl: string,
+  record: CapturedItemRecord | undefined,
+  senderTab: chrome.tabs.Tab | undefined,
+  itemText = '',
+): Promise<{
+  detailUrl: string
+  detailFields: Record<string, string>
+  detailBody: string
+  screenshotBase64: string
+  diagnostic?: string
+}> {
+  const scrapeFields: ScrapeField[] = (profile.fields || []).map((f, idx) => ({
+    id: f.id || `wdf_${idx}`,
+    name: f.name,
+    selector: f.selector,
+    extractType: f.extractType || 'text',
+    attrName: f.attrName,
+    ...(f.subFields ? { subFields: f.subFields } : {}),
+    ...(f.joiner !== undefined ? { joiner: f.joiner } : {}),
+    ...(f.maxItems ? { maxItems: f.maxItems } : {}),
+  }))
+  const autoExtractBody = Boolean(profile.autoExtractBody || scrapeFields.length === 0)
+
+  const splitExtracted = (values: Record<string, string>): { fields: Record<string, string>; body: string } => {
+    let body = ''
+    const out: Record<string, string> = {}
+    for (const [k, v] of Object.entries(values || {})) {
+      if (!v) continue
+      if (k === '详情正文') {
+        body = v
+      } else {
+        out[k] = v
+      }
+    }
+    return { fields: out, body }
+  }
+
+  // Mode 1: Fast cookie-authenticated fetch + offscreen DOMParser
+  if (profile.detailMode === 'fetch' && isRealHttpUrl(detailUrl)) {
+    try {
+      const resp = await fetchWithTimeout(
+        detailUrl,
+        { method: 'GET', credentials: 'include', redirect: 'follow' },
+        9000,
+      )
+      if (resp.ok) {
+        const html = await resp.text()
+        const finalUrl = resp.url || detailUrl
+        const authIssue = rule.detectAuthExpiry
+          ? isLikelyAuthRedirect(detailUrl, finalUrl, '', html.slice(0, 4000), rule.authRedirectPatterns)
+          : null
+        if (!authIssue) {
+          const extracted = await parseDetailHtmlOffscreen(html, finalUrl, scrapeFields, autoExtractBody)
+          const parsed = splitExtracted(extracted)
+          return {
+            detailUrl: finalUrl,
+            detailFields: parsed.fields,
+            detailBody: parsed.body,
+            screenshotBase64: '',
+          }
+        }
+        return {
+          detailUrl: finalUrl,
+          detailFields: {},
+          detailBody: '',
+          screenshotBase64: '',
+          diagnostic: authIssue,
+        }
+      }
+    } catch (err) {
+      return {
+        detailUrl,
+        detailFields: {},
+        detailBody: '',
+        screenshotBase64: '',
+        diagnostic: err instanceof Error ? err.message : '详情页 Fetch 失败',
+      }
+    }
+    return { detailUrl, detailFields: {}, detailBody: '', screenshotBase64: '' }
+  }
+
+  // Mode 2: Click-row / Click-by-Title-Text drilldown on the live portal tab
+  // Runs explicitly for click_row mode OR automatically whenever an XHR/list item lacks a static detailUrl!
+  if (profile.detailMode === 'click_row' || !isRealHttpUrl(detailUrl)) {
+    let portalTab: chrome.tabs.Tab | undefined
+    if (senderTab?.id !== undefined) {
+      const liveSender = await chrome.tabs.get(senderTab.id).catch(() => null)
+      if (liveSender?.id !== undefined) portalTab = liveSender
+    }
+    if (!portalTab) {
+      const openTabs = await chrome.tabs.query({})
+      portalTab = findMatchingOpenTabs(rule, openTabs)[0]
+    }
+    if (!portalTab?.id) {
+      return {
+        detailUrl,
+        detailFields: {},
+        detailBody: '',
+        screenshotBase64: '',
+        diagnostic: '未找到已打开的门户列表标签页，且条目无详情 URL，无法自动点击下钻',
+      }
+    }
+
+    const tabId = portalTab.id
+    if (portalTab.discarded) {
+      await reloadTabAndWait(tabId, 14_000).catch(() => {})
+      await new Promise((r) => setTimeout(r, 1500))
+    }
+
+    const matchText = (record?.title || itemText || record?.text || '').trim()
+    let openedTabId: number | undefined
+    let resolveOpenedTab: ((id: number) => void) | null = null
+    const openedTabPromise = new Promise<number>((resolve) => {
+      resolveOpenedTab = resolve
+    })
+    const onTabCreated = (createdTab: chrome.tabs.Tab) => {
+      if (createdTab.id !== undefined && createdTab.id !== tabId && openedTabId === undefined) {
+        openedTabId = createdTab.id
+        resolveOpenedTab?.(createdTab.id)
+      }
+    }
+    chrome.tabs.onCreated.addListener(onTabCreated)
+
+    let clickRes: ClickRowOutcome | undefined
+    let channelClosedForNav = false
+    try {
+      const res = await clickRowAcrossFrames(tabId, {
+        itemSelector: rule.itemSelector || '',
+        rowIndex: record?.rowIndex ?? 0,
+        matchText,
+        clickTargetSelector: profile.clickTargetSelector || '',
+        fields: scrapeFields,
+        autoExtractBody,
+        waitMs: 2600,
+        waitForSelectorMs: 1800,
+      })
+      clickRes = res.clickRes
+      channelClosedForNav = res.channelClosedForNav
+    } finally {
+      // Wait up to 2500ms if click succeeded with outcome === 'none' in case window.open fires asynchronously after SSO API
+      if (openedTabId === undefined && !channelClosedForNav && clickRes?.ok !== false && clickRes?.outcome === 'none') {
+        await Promise.race([
+          openedTabPromise,
+          new Promise<void>((r) => setTimeout(r, 2500)),
+        ])
+      }
+      chrome.tabs.onCreated.removeListener(onTabCreated)
+    }
+
+    try {
+      if (clickRes?.outcome === 'modal' && clickRes.values) {
+        const parsed = splitExtracted(clickRes.values)
+        return {
+          detailUrl: detailUrl || portalTab.url || '',
+          detailFields: parsed.fields,
+          detailBody: parsed.body,
+          screenshotBase64: '',
+        }
+      }
+      if (openedTabId !== undefined) {
+        try {
+          const readyTab = await waitForNavigatedTabReady(openedTabId, 15_000)
+          const finalUrl = readyTab?.url || detailUrl
+          const authIssue = rule.detectAuthExpiry
+            ? isLikelyAuthRedirect('', finalUrl, readyTab?.title || '', '', rule.authRedirectPatterns)
+            : null
+          if (authIssue) {
+            return {
+              detailUrl: finalUrl,
+              detailFields: {},
+              detailBody: '',
+              screenshotBase64: '',
+              diagnostic: authIssue,
+            }
+          }
+          const extracted = await extractDetailAcrossAllFrames(openedTabId, scrapeFields, autoExtractBody, 4500)
+          const parsed = splitExtracted(extracted.values)
+          let shot = ''
+          if (profile.captureScreenshot && readyTab?.active) {
+            shot = await tryCaptureVisibleScreenshot(readyTab.windowId)
+          }
+          return {
+            detailUrl: isRealHttpUrl(readyTab?.url) ? readyTab!.url! : extracted.url || detailUrl,
+            detailFields: parsed.fields,
+            detailBody: parsed.body,
+            screenshotBase64: shot,
+          }
+        } finally {
+          await chrome.tabs.remove(openedTabId).catch(() => {})
+        }
+      }
+      if (clickRes?.outcome === 'navigated' || channelClosedForNav) {
+        try {
+          const readyTab = await waitForNavigatedTabReady(tabId, 15_000)
+          const extracted = await extractDetailAcrossAllFrames(tabId, scrapeFields, autoExtractBody, 4500)
+          const parsed = splitExtracted(extracted.values)
+          return {
+            detailUrl: readyTab?.url || extracted.url || clickRes?.newUrl || detailUrl,
+            detailFields: parsed.fields,
+            detailBody: parsed.body,
+            screenshotBase64: '',
+          }
+        } finally {
+          await chrome.tabs.goBack(tabId).catch(() => {})
+          await new Promise((r) => setTimeout(r, 900))
+        }
+      }
+      return {
+        detailUrl,
+        detailFields: {},
+        detailBody: '',
+        screenshotBase64: '',
+        diagnostic:
+          clickRes?.error ||
+          (matchText
+            ? `已尝试在门户页点击「${matchText.slice(0, 36)}」，但未检测到新标签页、页面跳转或详情弹窗`
+            : '点击列表行后未检测到详情页打开'),
+      }
+    } catch (err) {
+      return {
+        detailUrl,
+        detailFields: {},
+        detailBody: '',
+        screenshotBase64: '',
+        diagnostic: err instanceof Error ? err.message : '门户点击下钻异常',
+      }
+    }
+  }
+
+  // Mode 3: Quiet background tab drilldown (default, works for SPA / JS-rendered detail pages)
+  if (isRealHttpUrl(detailUrl)) {
+    let tempTabId: number | undefined
+    try {
+      const created = await chrome.tabs.create({ url: detailUrl, active: false })
+      tempTabId = created.id
+      if (tempTabId !== undefined) {
+        const readyTab = await waitForNavigatedTabReady(tempTabId, 15_000)
+        const finalUrl = readyTab?.url || detailUrl
+        const authIssue = rule.detectAuthExpiry
+          ? isLikelyAuthRedirect(detailUrl, finalUrl, readyTab?.title || '', '', rule.authRedirectPatterns)
+          : null
+        if (!authIssue) {
+          const extracted = await extractDetailAcrossAllFrames(tempTabId, scrapeFields, autoExtractBody, 4500)
+          const parsed = splitExtracted(extracted.values)
+          let shot = ''
+          if (profile.captureScreenshot && readyTab?.active) {
+            shot = await tryCaptureVisibleScreenshot(readyTab.windowId)
+          }
+          return {
+            detailUrl: isRealHttpUrl(readyTab?.url) ? readyTab!.url! : extracted.url || finalUrl,
+            detailFields: parsed.fields,
+            detailBody: parsed.body,
+            screenshotBase64: shot,
+          }
+        }
+        return {
+          detailUrl: finalUrl,
+          detailFields: {},
+          detailBody: '',
+          screenshotBase64: '',
+          diagnostic: authIssue,
+        }
+      }
+    } catch (err) {
+      return {
+        detailUrl,
+        detailFields: {},
+        detailBody: '',
+        screenshotBase64: '',
+        diagnostic: err instanceof Error ? err.message : '后台标签页下钻异常',
+      }
+    } finally {
+      if (tempTabId !== undefined) {
+        await chrome.tabs.remove(tempTabId).catch(() => {})
+      }
+    }
+  }
+
+  return { detailUrl, detailFields: {}, detailBody: '', screenshotBase64: '' }
+}
+
+async function drilldownAddedItems(
+  rule: WatchRule,
+  snapshot: CapturedSnapshot,
+  addedItems: string[],
+  itemMetaMap: Record<string, RuleItemMeta>,
+  combinedRedacts: string[],
+  senderTab?: chrome.tabs.Tab,
+): Promise<IngestItemPayload[]> {
+  if (!addedItems || addedItems.length === 0) return []
+  const capped = addedItems.slice(0, MAX_DRILLDOWN_ITEMS_PER_TICK)
+  const recordByText = new Map<string, CapturedItemRecord>()
+  for (const rec of snapshot.itemRecords || []) {
+    const k = (rec.text || '').trim()
+    if (k && !recordByText.has(k)) recordByText.set(k, rec)
+  }
+
+  const deadline = Date.now() + 45_000
+  const results: IngestItemPayload[] = []
+
+  for (const rawText of capped) {
+    const itemText = (rawText || '').trim()
+    if (!itemText) continue
+    const record = recordByText.get(itemText)
+    const meta = itemMetaMap[itemText]
+    const itemId =
+      meta?.itemId ||
+      computeStableItemId(rule.id, {
+        text: itemText,
+        detailUrl: record?.detailUrl,
+        fields: record?.fields,
+      })
+
+    const matched = matchDrilldownProfile(rule.drilldownProfiles, {
+      itemText,
+      title: record?.title || meta?.title,
+      detailUrl: record?.detailUrl || meta?.detailUrl,
+      fields: record?.fields,
+      pageUrl: snapshot.pageUrl,
+    })
+
+    let finalDetailUrl = matched?.resolvedDetailUrl || record?.detailUrl || meta?.detailUrl || ''
+    let drilledFields: Record<string, string> = {}
+    let detailBody = ''
+    let itemShot = ''
+
+    if (matched?.profile && Date.now() < deadline) {
+      const drilled = await extractSingleProfileDetail(
+        rule,
+        matched.profile,
+        finalDetailUrl,
+        record,
+        senderTab,
+        itemText,
+      )
+      if (drilled.detailUrl) finalDetailUrl = drilled.detailUrl
+      drilledFields = drilled.detailFields
+      detailBody = drilled.detailBody
+      itemShot = drilled.screenshotBase64
+    }
+
+    const mergedFields = cleanFallbackListFields(record?.fields, drilledFields)
+    const cleanFields: Record<string, string> = {}
+    for (const [k, v] of Object.entries(mergedFields)) {
+      cleanFields[k] = applyRedaction(v, combinedRedacts)
+    }
+    const cleanTitle = applyRedaction(record?.title || meta?.title || itemText, combinedRedacts).slice(0, 180)
+    const cleanBody = applyRedaction(detailBody, combinedRedacts)
+    const cleanSummary = applyRedaction(
+      itemText.length > 0 ? itemText : cleanBody.slice(0, 180) || cleanTitle,
+      combinedRedacts,
+    ).slice(0, 260)
+
+    const actions = matched?.profile
+      ? matched.profile.actions
+          .filter((a) => a.label?.trim() || a.steps?.length > 0 || a.api_replay?.url?.trim())
+          .map((a) =>
+            serializeActionTemplate(a as unknown as Partial<SentinelActionTemplate> & Record<string, unknown>),
+          )
+      : []
+
+    results.push({
+      item_id: itemId,
+      title: cleanTitle,
+      summary: cleanSummary,
+      detail_url: finalDetailUrl,
+      subtype_id: matched?.profile?.id || '',
+      subtype_name: matched?.profile?.name || '',
+      detail_fields: cleanFields,
+      detail_body: cleanBody,
+      ...(itemShot ? { screenshot_base64: itemShot } : {}),
+      actions,
+    })
+  }
+
+  return results
+}
+
+async function refreshDuePendingDetails(
+  rule: WatchRule,
+  snapshot: CapturedSnapshot,
+  itemMetaMap: Record<string, RuleItemMeta>,
+  excludeItemTexts: Set<string>,
+  combinedRedacts: string[],
+  senderTab: chrome.tabs.Tab | undefined,
+  now: number,
+  settings: ExtensionSettings,
+): Promise<{ refreshedCount: number; updatedMeta: Record<string, RuleItemMeta>; metaChanged: boolean }> {
+  const updatedMeta: Record<string, RuleItemMeta> = { ...itemMetaMap }
+  if (
+    !settings.pairingToken.trim() ||
+    !rule.drilldownProfiles?.some((p) => p.refreshPendingDetails) ||
+    !snapshot.items ||
+    snapshot.items.length === 0
+  ) {
+    return { refreshedCount: 0, updatedMeta, metaChanged: false }
+  }
+
+  const recordByText = new Map<string, CapturedItemRecord>()
+  for (const rec of snapshot.itemRecords || []) {
+    const k = (rec.text || '').trim()
+    if (k && !recordByText.has(k)) recordByText.set(k, rec)
+  }
+
+  type DueCandidate = {
+    itemText: string
+    itemId: string
+    meta: RuleItemMeta | undefined
+    record: CapturedItemRecord | undefined
+    profile: WatchDrilldownProfile
+    detailUrl: string
+    lastRefreshedAt: number
+  }
+  const candidates: DueCandidate[] = []
+
+  for (const rawText of snapshot.items.slice(0, 80)) {
+    const itemText = (rawText || '').trim()
+    if (!itemText || excludeItemTexts.has(itemText)) continue
+    const record = recordByText.get(itemText)
+    const meta = updatedMeta[itemText]
+    const matched = matchDrilldownProfile(rule.drilldownProfiles, {
+      itemText,
+      title: record?.title || meta?.title,
+      detailUrl: record?.detailUrl || meta?.detailUrl,
+      fields: record?.fields,
+      pageUrl: snapshot.pageUrl,
+    })
+    if (!matched?.profile?.refreshPendingDetails) continue
+
+    const intervalMs = clampRefreshIntervalMin(matched.profile.refreshIntervalMin) * 60_000
+    const lastRefreshedAt = meta?.detailRefreshedAt || 0
+    if (lastRefreshedAt > 0 && now - lastRefreshedAt < intervalMs) continue
+
+    const itemId =
+      meta?.itemId ||
+      computeStableItemId(rule.id, {
+        text: itemText,
+        detailUrl: record?.detailUrl || meta?.detailUrl,
+        fields: record?.fields,
+      })
+    const detailUrl = matched.resolvedDetailUrl || record?.detailUrl || meta?.detailUrl || ''
+    candidates.push({
+      itemText,
+      itemId,
+      meta,
+      record,
+      profile: matched.profile,
+      detailUrl,
+      lastRefreshedAt,
+    })
+  }
+
+  if (candidates.length === 0) {
+    return { refreshedCount: 0, updatedMeta, metaChanged: false }
+  }
+
+  candidates.sort((a, b) => a.lastRefreshedAt - b.lastRefreshedAt)
+  const batch = candidates.slice(0, MAX_PENDING_DETAIL_REFRESH_PER_TICK)
+  const deadline = Date.now() + 35_000
+  const changedItems: IngestItemPayload[] = []
+  let metaChanged = false
+
+  for (const cand of batch) {
+    if (Date.now() >= deadline) break
+    const drilled = await extractSingleProfileDetail(
+      rule,
+      cand.profile,
+      cand.detailUrl,
+      cand.record,
+      senderTab,
+      cand.itemText,
+    )
+    const finalDetailUrl = drilled.detailUrl || cand.detailUrl
+    const hasDrilledData =
+      Object.keys(drilled.detailFields || {}).length > 0 || Boolean((drilled.detailBody || '').trim())
+    const mergedFields = cleanFallbackListFields(cand.record?.fields, drilled.detailFields)
+    const cleanFields: Record<string, string> = {}
+    for (const [k, v] of Object.entries(mergedFields)) {
+      cleanFields[k] = applyRedaction(v, combinedRedacts)
+    }
+    const cleanBody = applyRedaction(drilled.detailBody || '', combinedRedacts)
+    const newHash = hasDrilledData ? computeDetailContentHash(cleanFields, cleanBody) : ''
+    const prevHash = cand.meta?.detailHash || ''
+
+    updatedMeta[cand.itemText] = {
+      itemId: cand.itemId,
+      title: (cand.record?.title || cand.meta?.title || cand.itemText).slice(0, 180),
+      ...(isRealHttpUrl(finalDetailUrl) ? { detailUrl: finalDetailUrl } : cand.meta?.detailUrl ? { detailUrl: cand.meta.detailUrl } : {}),
+      ...(newHash ? { detailHash: newHash } : prevHash ? { detailHash: prevHash } : {}),
+      detailRefreshedAt: now,
+    }
+    metaChanged = true
+
+    if (hasDrilledData && newHash && newHash !== prevHash) {
+      const cleanTitle = applyRedaction(cand.record?.title || cand.meta?.title || cand.itemText, combinedRedacts).slice(
+        0,
+        180,
+      )
+      const cleanSummary = applyRedaction(
+        cand.itemText.length > 0 ? cand.itemText : cleanBody.slice(0, 180) || cleanTitle,
+        combinedRedacts,
+      ).slice(0, 260)
+      const actions = cand.profile.actions
+        .filter((a) => a.label?.trim() || a.steps?.length > 0 || a.api_replay?.url?.trim())
+        .map((a) =>
+          serializeActionTemplate(a as unknown as Partial<SentinelActionTemplate> & Record<string, unknown>),
+        )
+      changedItems.push({
+        item_id: cand.itemId,
+        title: cleanTitle,
+        summary: cleanSummary,
+        detail_url: finalDetailUrl,
+        subtype_id: cand.profile.id,
+        subtype_name: cand.profile.name,
+        detail_fields: cleanFields,
+        detail_body: cleanBody,
+        ...(drilled.screenshotBase64 ? { screenshot_base64: drilled.screenshotBase64 } : {}),
+        actions,
+      })
+    }
+  }
+
+  if (metaChanged) {
+    await patchRuleState(rule.id, { lastItemMeta: updatedMeta }).catch(() => {})
+  }
+
+  if (changedItems.length > 0) {
+    await sendEventToAstrorder(settings, {
+      rule_id: rule.id,
+      rule_name: rule.name,
+      source: snapshot.source,
+      page_url: snapshot.pageUrl,
+      page_title: snapshot.pageTitle,
+      selector: rule.captureMode === 'list' ? rule.itemSelector : rule.selector,
+      matched_count: snapshot.matchedCount,
+      fields: snapshot.fields,
+      items: changedItems,
+      detail_refresh: true,
+      timestamp: new Date(now).toISOString(),
+      actions: {},
+    }).catch(() => {})
+  }
+
+  return { refreshedCount: changedItems.length, updatedMeta, metaChanged }
+}
+
 async function processSnapshot(
   rawSnapshot: CapturedSnapshot,
   senderTab?: chrome.tabs.Tab,
@@ -516,11 +1603,75 @@ async function processSnapshot(
     pageUrl: effectivePageUrl,
   }
   const now = Date.now()
-  const outcome = evaluateSnapshot(rule, states[rule.id], snapshot, now)
+  const prevState = states[rule.id]
+  const outcome = evaluateSnapshot(rule, prevState, snapshot, now)
 
-  await updateRuleState(rule.id, outcome.nextState)
+  const isTransientEmpty =
+    !outcome.shouldTrigger && !outcome.isBaseline && outcome.nextState.emptySinceAt !== undefined
+  const nextItemMeta = isTransientEmpty
+    ? prevState?.lastItemMeta || {}
+    : buildItemMetaMap(
+        rule.id,
+        outcome.nextState.lastItems || [],
+        snapshot.itemRecords,
+        prevState?.lastItemMeta,
+      )
+
+  await updateRuleState(rule.id, {
+    ...outcome.nextState,
+    lastItemMeta: nextItemMeta,
+  })
+
+  const removedResolved =
+    !isTransientEmpty && !outcome.isBaseline && (outcome.diff.removed_items?.length || 0) > 0
+      ? resolveRemovedItems(rule.id, outcome.diff.removed_items, prevState?.lastItemMeta)
+      : { removed_item_ids: [], removed_item_titles: [] }
 
   if (!outcome.shouldTrigger) {
+    // Auto-reconciliation: when tracked items disappear from the monitored list (even on list_added rules),
+    // notify Astrorder quietly with removed_item_ids/titles and empty actions so Noosphere closes handled cards.
+    if (removedResolved.removed_item_ids.length > 0 && settings.pairingToken.trim()) {
+      await sendEventToAstrorder(settings, {
+        rule_id: rule.id,
+        rule_name: rule.name,
+        source: snapshot.source,
+        page_url: snapshot.pageUrl,
+        page_title: snapshot.pageTitle,
+        selector: rule.captureMode === 'list' ? rule.itemSelector : rule.selector,
+        matched_count: snapshot.matchedCount,
+        diff: outcome.diff,
+        fields: snapshot.fields,
+        items: [],
+        removed_item_ids: removedResolved.removed_item_ids,
+        removed_item_titles: removedResolved.removed_item_titles,
+        fingerprint: outcome.fingerprint,
+        timestamp: new Date(now).toISOString(),
+        actions: {},
+      }).catch(() => {})
+    }
+    if (
+      !isTransientEmpty &&
+      !outcome.isBaseline &&
+      (!rule.respectQuietHours || !isWithinQuietHours(new Date(now), settings))
+    ) {
+      const refreshed = await refreshDuePendingDetails(
+        rule,
+        snapshot,
+        nextItemMeta,
+        new Set<string>(),
+        combinedRedacts,
+        senderTab,
+        now,
+        settings,
+      ).catch(() => ({ refreshedCount: 0, updatedMeta: nextItemMeta, metaChanged: false }))
+      if (refreshed.refreshedCount > 0) {
+        return {
+          status: 'refreshed',
+          summary: `已刷新 ${refreshed.refreshedCount} 条待办最新详情并同步识海重审`,
+          triggered: false,
+        }
+      }
+    }
     return {
       status: outcome.isBaseline ? 'baseline' : 'unchanged',
       summary: outcome.reason,
@@ -532,6 +1683,57 @@ async function processSnapshot(
     return { status: 'quiet_hours', summary: '免打扰时段内跳过推送', triggered: false }
   }
 
+  // Per-item granular drilldown for newly added items (capped at MAX_DRILLDOWN_ITEMS_PER_TICK)
+  const ingestedItems =
+    outcome.diff.added_items && outcome.diff.added_items.length > 0
+      ? await drilldownAddedItems(
+          rule,
+          snapshot,
+          outcome.diff.added_items,
+          nextItemMeta,
+          combinedRedacts,
+          senderTab,
+        )
+      : []
+
+  // Persist newly discovered real detail_url + detailHash + detailRefreshedAt into lastItemMeta
+  let effectiveMetaMap: Record<string, RuleItemMeta> = { ...nextItemMeta }
+  if (ingestedItems.length > 0) {
+    let metaUpdated = false
+    for (const ing of ingestedItems) {
+      const detailHash = computeDetailContentHash(ing.detail_fields, ing.detail_body)
+      for (const [key, m] of Object.entries(effectiveMetaMap)) {
+        if (m.itemId === ing.item_id) {
+          effectiveMetaMap[key] = {
+            ...m,
+            ...(isRealHttpUrl(ing.detail_url) && !m.detailUrl ? { detailUrl: ing.detail_url } : {}),
+            ...(detailHash ? { detailHash } : {}),
+            detailRefreshedAt: now,
+          }
+          metaUpdated = true
+        }
+      }
+    }
+    if (metaUpdated) {
+      await patchRuleState(rule.id, { lastItemMeta: effectiveMetaMap }).catch(() => {})
+    }
+  }
+
+  // Also refresh any other still-pending items whose refresh interval is due
+  if (!isTransientEmpty && !outcome.isBaseline && rule.drilldownProfiles?.some((p) => p.refreshPendingDetails)) {
+    const excludeSet = new Set((outcome.diff.added_items || []).map((s) => (s || '').trim()).filter(Boolean))
+    await refreshDuePendingDetails(
+      rule,
+      snapshot,
+      effectiveMetaMap,
+      excludeSet,
+      combinedRedacts,
+      senderTab,
+      now,
+      settings,
+    ).catch(() => {})
+  }
+
   // Capture screenshot if any downstream action wants one and sender tab is active
   let screenshotBase64 = ''
   const wantsShot =
@@ -541,7 +1743,16 @@ async function processSnapshot(
     screenshotBase64 = await tryCaptureVisibleScreenshot(senderTab.windowId, snapshot.captureRect)
   }
 
-  const results = await dispatchRuleActions(rule, snapshot, outcome.diff, outcome.fingerprint, screenshotBase64, settings)
+  const results = await dispatchRuleActions(
+    rule,
+    snapshot,
+    outcome.diff,
+    outcome.fingerprint,
+    screenshotBase64,
+    settings,
+    ingestedItems,
+    removedResolved,
+  )
   const nowIso = new Date(now).toISOString()
 
   const logEntry: EventLogEntry = {
@@ -570,6 +1781,11 @@ async function dispatchRuleActions(
   fingerprint: string,
   screenshotBase64: string,
   settings: ExtensionSettings,
+  ingestedItems: IngestItemPayload[] = [],
+  removedResolved: { removed_item_ids: string[]; removed_item_titles: string[] } = {
+    removed_item_ids: [],
+    removed_item_titles: [],
+  },
 ): Promise<Array<{ channel: string; ok: boolean; detail: string }>> {
   const results: Array<{ channel: string; ok: boolean; detail: string }> = []
   const nowIso = new Date().toISOString()
@@ -579,8 +1795,9 @@ async function dispatchRuleActions(
     rule.actions.astrorderTodo.enabled ||
     rule.actions.astrorderDynamicIsland.enabled ||
     rule.actions.astrorderIM.enabled
+  const shouldPostAstrorder = needsAstrorder || Boolean(settings.pairingToken.trim())
 
-  if (needsAstrorder) {
+  if (shouldPostAstrorder) {
     const payload: BridgeIngestPayload = {
       rule_id: rule.id,
       rule_name: rule.name,
@@ -591,6 +1808,13 @@ async function dispatchRuleActions(
       matched_count: snapshot.matchedCount,
       diff,
       fields: snapshot.fields,
+      ...(ingestedItems.length > 0 ? { items: ingestedItems } : {}),
+      ...(removedResolved.removed_item_ids.length > 0
+        ? {
+            removed_item_ids: removedResolved.removed_item_ids,
+            removed_item_titles: removedResolved.removed_item_titles,
+          }
+        : {}),
       raw_text: snapshot.text.slice(0, 4000),
       screenshot_base64: screenshotBase64 || undefined,
       fingerprint,
@@ -651,14 +1875,20 @@ async function dispatchRuleActions(
           })
         }
       } else {
-        results.push({ channel: '星序桥接', ok: true, detail: '已送达星序' })
+        results.push({
+          channel: '星序桥接',
+          ok: true,
+          detail: ingestedItems.length > 0 ? `已送达星序（${ingestedItems.length} 项）` : '已送达星序',
+        })
       }
     } catch (err) {
-      results.push({
-        channel: '星序桥接',
-        ok: false,
-        detail: err instanceof Error ? err.message : String(err),
-      })
+      if (needsAstrorder) {
+        results.push({
+          channel: '星序桥接',
+          ok: false,
+          detail: err instanceof Error ? err.message : String(err),
+        })
+      }
     }
   }
 
@@ -1004,6 +2234,7 @@ async function evaluateXhrPayload(
     const json: unknown = JSON.parse(bodyText)
     const extracted = extractJsonPath(json, rule.xhrJsonPath)
     const normalized = normalizeXhrValue(extracted, rule.xhrItemField)
+    const itemRecords = extractXhrItemRecords(extracted, rule.xhrItemField, effectivePageUrl)
     const res = await processSnapshot(
       {
         ruleId: rule.id,
@@ -1012,6 +2243,7 @@ async function evaluateXhrPayload(
         pageTitle,
         text: normalized.text,
         items: normalized.items,
+        ...(itemRecords.length > 0 ? { itemRecords } : {}),
         fields: { api_url: reqMeta.url },
         matchedCount: normalized.items.length || (normalized.text ? 1 : 0),
         xhrRequest: reqMeta,
@@ -1437,7 +2669,7 @@ async function runSingleRulePatrol(
         }
       }
 
-      const parsed = await parseHtmlOffscreen(bodyText, rule)
+      const parsed = await parseHtmlOffscreen(bodyText, rule, resp.url || targetUrl)
       if (rule.detectAuthExpiry) {
         const titleAuth = isLikelyAuthRedirect(
           targetUrl,
@@ -1473,6 +2705,7 @@ async function runSingleRulePatrol(
           pageTitle: parsed.title || rule.name,
           text: parsed.text,
           items: parsed.items,
+          ...(parsed.itemRecords ? { itemRecords: parsed.itemRecords } : {}),
           fields: parsed.fields,
           matchedCount: parsed.matchedCount,
         },
@@ -1571,23 +2804,30 @@ async function runSingleRulePatrol(
   }
 }
 
-let patrolCycleInFlight = false
+const PATROL_MEM_LOCK_STALE_MS = 120_000
+let patrolCycleStartedAt = 0
 let lastWatchdogCheckAt = 0
 
 async function runPatrolCycle(
   source: 'alarm' | 'watchdog' | 'manual' | 'startup',
   options?: { forceAll?: boolean; ignoreQuietHours?: boolean },
-): Promise<{ checkedRules: number; skippedQuietRules: number; errorRules: number }> {
+): Promise<{ checkedRules: number; skippedQuietRules: number; errorRules: number; busy?: boolean }> {
   const now = Date.now()
-  if (patrolCycleInFlight) {
-    return { checkedRules: 0, skippedQuietRules: 0, errorRules: 0 }
+  const breakLock = source === 'manual' || Boolean(options?.forceAll)
+  const memLockActive =
+    patrolCycleStartedAt > 0 &&
+    now - patrolCycleStartedAt >= 0 &&
+    now - patrolCycleStartedAt < PATROL_MEM_LOCK_STALE_MS
+  if (!breakLock && memLockActive) {
+    return { checkedRules: 0, skippedQuietRules: 0, errorRules: 0, busy: true }
   }
   const prevHealth = await getPatrolHealth().catch((): PatrolHealth => ({}))
-  if (!options?.forceAll && isPatrolLockActive(prevHealth.inProgressSince, now)) {
-    return { checkedRules: 0, skippedQuietRules: 0, errorRules: 0 }
+  if (!breakLock && isPatrolLockActive(prevHealth.inProgressSince, now)) {
+    return { checkedRules: 0, skippedQuietRules: 0, errorRules: 0, busy: true }
   }
 
-  patrolCycleInFlight = true
+  const cycleToken = Math.max(now, patrolCycleStartedAt + 1)
+  patrolCycleStartedAt = cycleToken
   let checkedRules = 0
   let skippedQuietRules = 0
   let errorRules = 0
@@ -1602,7 +2842,8 @@ async function runPatrolCycle(
       ...(nextAlarmAt ? { nextAlarmAt } : {}),
     })
 
-    void ensureRemoteCommandPoller()
+    void wsBridge.ensureConnected()
+    void syncCatalogToAstrorder()
 
     const [rules, states, settings, openTabs, focusedWin] = await Promise.all([
       getRules(),
@@ -1614,55 +2855,65 @@ async function runPatrolCycle(
     const nowDate = new Date(now)
     const quietActive = !options?.ignoreQuietHours && isWithinQuietHours(nowDate, settings)
 
-    // Keep all watched tabs protected from Chrome/Edge Memory Saver auto-discarding
-    await protectWatchedTabsFromDiscard(rules, openTabs)
-
-    // Pass 1: Periodic page auto-refresh (anti-freeze for OA / SPA tabs; runs independently of scheduleEnabled!)
+    // Pass 1: Protect watched tabs from discard + periodic page auto-refresh (hard-capped at 25s so it can never hang runPatrolCycle!)
     const reloadedTabIds = new Set<number>()
     const refreshedNonScheduledRules: Array<{ rule: WatchRule; tab: chrome.tabs.Tab }> = []
-    const reloadPromises: Array<Promise<void>> = []
-    for (const rule of rules) {
-      if (!rule.enabled || !rule.autoRefreshEnabled) continue
-      if (rule.respectQuietHours && quietActive) continue
-      const refreshMs = Math.max(1, rule.autoRefreshIntervalMin || 10) * 60 * 1000
-      const lastRefreshed = states[rule.id]?.lastRefreshedAt || 0
-      if (!options?.forceAll && now - lastRefreshed < refreshMs - 10_000) continue
+    try {
+      await withTimeout(
+        (async () => {
+          // Keep all watched tabs protected from Chrome/Edge Memory Saver auto-discarding
+          await protectWatchedTabsFromDiscard(rules, openTabs)
 
-      const matchingTabs = findMatchingOpenTabs(rule, openTabs)
-      if (matchingTabs.length === 0) continue
+          const reloadPromises: Array<Promise<void>> = []
+          for (const rule of rules) {
+            if (!rule.enabled || !rule.autoRefreshEnabled) continue
+            if (rule.respectQuietHours && quietActive) continue
+            const refreshMs = Math.max(1, rule.autoRefreshIntervalMin || 10) * 60 * 1000
+            const lastRefreshed = states[rule.id]?.lastRefreshedAt || 0
+            if (!options?.forceAll && now - lastRefreshed < refreshMs - 10_000) continue
 
-      let refreshedAny = false
-      let firstRefreshedTab: chrome.tabs.Tab | undefined
-      for (const tab of matchingTabs) {
-        if (tab.id === undefined) continue
-        if (
-          !options?.forceAll &&
-          rule.autoRefreshSkipActiveTab &&
-          tab.active &&
-          focusedWin?.focused &&
-          focusedWin.id === tab.windowId
-        ) {
-          continue
-        }
-        if (!reloadedTabIds.has(tab.id)) {
-          reloadedTabIds.add(tab.id)
-          reloadPromises.push(reloadTabAndWait(tab.id, 15000).catch(() => {}))
-        }
-        if (!firstRefreshedTab) firstRefreshedTab = tab
-        refreshedAny = true
-      }
-      if (refreshedAny) {
-        await recordRuleRefreshed(rule.id, now)
-        if (!rule.scheduleEnabled && firstRefreshedTab && (rule.captureMode === 'dom' || rule.captureMode === 'list')) {
-          refreshedNonScheduledRules.push({ rule, tab: firstRefreshedTab })
-        }
-      }
-    }
+            const matchingTabs = findMatchingOpenTabs(rule, openTabs)
+            if (matchingTabs.length === 0) continue
 
-    // Wait for silently reloaded tabs to finish loading + SPA hydration before reading them
-    if (reloadPromises.length > 0) {
-      await Promise.allSettled(reloadPromises)
-      await new Promise((r) => setTimeout(r, 3000))
+            let refreshedAny = false
+            let firstRefreshedTab: chrome.tabs.Tab | undefined
+            for (const tab of matchingTabs) {
+              if (tab.id === undefined) continue
+              if (
+                !options?.forceAll &&
+                rule.autoRefreshSkipActiveTab &&
+                tab.active &&
+                focusedWin?.focused &&
+                focusedWin.id === tab.windowId
+              ) {
+                continue
+              }
+              if (!reloadedTabIds.has(tab.id)) {
+                reloadedTabIds.add(tab.id)
+                reloadPromises.push(reloadTabAndWait(tab.id, 15000).catch(() => {}))
+              }
+              if (!firstRefreshedTab) firstRefreshedTab = tab
+              refreshedAny = true
+            }
+            if (refreshedAny) {
+              await recordRuleRefreshed(rule.id, now)
+              if (!rule.scheduleEnabled && firstRefreshedTab && (rule.captureMode === 'dom' || rule.captureMode === 'list')) {
+                refreshedNonScheduledRules.push({ rule, tab: firstRefreshedTab })
+              }
+            }
+          }
+
+          // Wait for silently reloaded tabs to finish loading + SPA hydration before reading them
+          if (reloadPromises.length > 0) {
+            await Promise.allSettled(reloadPromises)
+            await new Promise((r) => setTimeout(r, 3000))
+          }
+        })(),
+        25_000,
+        '巡检刷新阶段',
+      )
+    } catch (pass1Err) {
+      lastErrorMessage = pass1Err instanceof Error ? pass1Err.message : String(pass1Err)
     }
 
     // Proactively extract DOM/list snapshots for refreshed rules that don't have scheduleEnabled on
@@ -1698,9 +2949,10 @@ async function runPatrolCycle(
       }
       checkedRules++
       try {
+        const patrolTimeoutMs = (rule.drilldownProfiles?.length || 0) > 0 ? 60_000 : 45_000
         const res = await withTimeout(
           runSingleRulePatrol(rule, Boolean(options?.forceAll)),
-          45_000,
+          patrolTimeoutMs,
           `规则「${rule.name}」巡检`,
         )
         if (res.status === 'error' || res.status === 'empty') {
@@ -1724,7 +2976,9 @@ async function runPatrolCycle(
     lastErrorMessage = err instanceof Error ? err.message : String(err)
     return { checkedRules, skippedQuietRules, errorRules }
   } finally {
-    patrolCycleInFlight = false
+    if (patrolCycleStartedAt === cycleToken) {
+      patrolCycleStartedAt = 0
+    }
     const freshAlarm = await chrome.alarms.get(PATROL_ALARM_NAME).catch(() => undefined)
     await patchPatrolHealth({
       lastCompletedAt: Date.now(),
@@ -1753,16 +3007,23 @@ function kickWatchdogIfStale() {
 }
 
 chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === REMOTE_BRIDGE_ALARM_NAME) {
+    void wsBridge.ensureConnected({ force: true })
+    return
+  }
   if (alarm.name !== PATROL_ALARM_NAME) return
+  void wsBridge.ensureConnected()
   void runPatrolCycle('alarm')
 })
 
 chrome.windows.onFocusChanged.addListener((windowId) => {
   if (windowId === chrome.windows.WINDOW_ID_NONE) return
+  void wsBridge.ensureConnected()
   kickWatchdogIfStale()
 })
 
 chrome.tabs.onActivated.addListener(() => {
+  void wsBridge.ensureConnected()
   kickWatchdogIfStale()
 })
 
@@ -1914,15 +3175,23 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
 // Multi-Page Auto-Pagination Structured Scraper ("数据采集")
 // ============================================================================
 
+const REQUIRED_CONTENT_SCRIPT_VERSION = 9
+
 async function ensureContentScriptOnTab(tabId: number): Promise<void> {
   try {
-    await chrome.tabs.sendMessage(tabId, { type: 'SENTINEL_STOP_PICKER' })
+    const ping = (await chrome.tabs.sendMessage(tabId, { type: 'SENTINEL_PING' }, { frameId: 0 })) as
+      | { ok?: boolean; version?: number }
+      | undefined
+    if (ping?.ok && (ping.version || 0) >= REQUIRED_CONTENT_SCRIPT_VERSION) {
+      return
+    }
   } catch {
-    await chrome.scripting.executeScript({
-      target: { tabId, allFrames: true },
-      files: ['content/content.js'],
-    })
+    // Content script not injected or outdated
   }
+  await chrome.scripting.executeScript({
+    target: { tabId, allFrames: true },
+    files: ['content/content.js'],
+  })
 }
 
 async function deliverScrapeResultToAgent(
@@ -2844,18 +4113,312 @@ async function resolveRemoteTargetTab(tabIdRaw: unknown): Promise<chrome.tabs.Ta
   return all.find((t) => t.id !== undefined && t.url && /^https?:\/\//i.test(t.url))
 }
 
-async function executeRemoteCommand(settings: ExtensionSettings, cmd: RemoteCommand): Promise<void> {
+type DrilldownActionTabResult =
+  | {
+      ok: true
+      targetTabId: number
+      targetTabWindowId?: number
+      createdTempTab: boolean
+      tempPortalTabId?: number
+      openedModal: boolean
+      navigatedBack: boolean
+    }
+  | {
+      ok: false
+      error_code: string
+      error: string
+      page_url?: string
+      tempPortalTabId?: number
+    }
+
+async function drilldownTabFromPortalForAction(
+  rule: WatchRule,
+  profile: WatchDrilldownProfile | undefined,
+  itemTitle: string,
+  openTabs: chrome.tabs.Tab[],
+  authPatterns: string,
+  reportProgress?: WsProgressReporter,
+): Promise<DrilldownActionTabResult> {
+  let portalTab = findMatchingOpenTabs(rule, openTabs)[0]
+  let tempPortalTabId: number | undefined
+
+  if (portalTab?.id !== undefined) {
+    if (portalTab.discarded) {
+      await reloadTabAndWait(portalTab.id, 14_000).catch(() => {})
+      await new Promise((r) => setTimeout(r, 1200))
+      portalTab = (await chrome.tabs.get(portalTab.id).catch(() => portalTab)) || portalTab
+    }
+  } else if (rule.targetUrl && isRealHttpUrl(rule.targetUrl)) {
+    const created = await chrome.tabs.create({ url: rule.targetUrl, active: false })
+    if (created.id !== undefined) {
+      tempPortalTabId = created.id
+      const readyPortal = await waitForNavigatedTabReady(created.id, 16_000)
+      portalTab = readyPortal || created
+    }
+  }
+
+  if (!portalTab?.id) {
+    return {
+      ok: false,
+      error_code: 'target_tab_not_found',
+      error: '未找到已打开的门户标签页，且规则未配置可用的目标 URL',
+    }
+  }
+
+  const portalTabId = portalTab.id
+  const portalInfo = await chrome.tabs.get(portalTabId).catch(() => portalTab)
+  const portalUrl = portalInfo?.url || rule.targetUrl || ''
+  const portalAuthReason = checkActionAuthExpired(
+    rule.targetUrl || '',
+    portalUrl,
+    portalInfo?.title || '',
+    '',
+    authPatterns,
+  )
+  if (portalAuthReason) {
+    return {
+      ok: false,
+      error_code: 'auth_expired',
+      error: AUTH_EXPIRED_ERROR,
+      page_url: portalUrl,
+      tempPortalTabId,
+    }
+  }
+
+  const cleanTitle = (itemTitle || '').trim()
+  if (!cleanTitle) {
+    return {
+      ok: false,
+      error_code: 'drilldown_failed',
+      error: '缺少待办条目标题，无法在门户页自动定位下钻',
+      page_url: portalUrl,
+      tempPortalTabId,
+    }
+  }
+
+  let openedTabId: number | undefined
+  let resolveOpenedTab: ((id: number) => void) | null = null
+  const openedTabPromise = new Promise<number>((resolve) => {
+    resolveOpenedTab = resolve
+  })
+  const onTabCreated = (createdTab: chrome.tabs.Tab) => {
+    if (createdTab.id !== undefined && createdTab.id !== portalTabId && openedTabId === undefined) {
+      openedTabId = createdTab.id
+      resolveOpenedTab?.(createdTab.id)
+    }
+  }
+  chrome.tabs.onCreated.addListener(onTabCreated)
+
+  let clickRes: ClickRowOutcome | undefined
+  let channelClosedForNav = false
+  try {
+    const res = await clickRowAcrossFrames(portalTabId, {
+      itemSelector: '',
+      rowIndex: 0,
+      matchText: cleanTitle,
+      clickTargetSelector: profile?.clickTargetSelector || '',
+      fields: [],
+      autoExtractBody: false,
+      stayOpen: true,
+      waitMs: 3000,
+      waitForSelectorMs: tempPortalTabId !== undefined ? 4500 : 2000,
+    })
+    clickRes = res.clickRes
+    channelClosedForNav = res.channelClosedForNav
+  } finally {
+    if (openedTabId === undefined && !channelClosedForNav && clickRes?.ok !== false && clickRes?.outcome === 'none') {
+      await Promise.race([
+        openedTabPromise,
+        new Promise<void>((r) => setTimeout(r, 2500)),
+      ])
+    }
+    chrome.tabs.onCreated.removeListener(onTabCreated)
+  }
+
+  if (openedTabId !== undefined) {
+    reportProgress?.('opening_detail', '正在打开详情页并等待加载…')
+    const readyDetailTab = await waitForNavigatedTabReady(openedTabId, 16_000)
+    return {
+      ok: true,
+      targetTabId: openedTabId,
+      targetTabWindowId: readyDetailTab?.windowId,
+      createdTempTab: true,
+      tempPortalTabId,
+      openedModal: false,
+      navigatedBack: false,
+    }
+  }
+
+  if (clickRes?.outcome === 'modal') {
+    reportProgress?.('opening_detail', '正在打开详情页并等待加载…')
+    return {
+      ok: true,
+      targetTabId: portalTabId,
+      targetTabWindowId: portalInfo?.windowId,
+      createdTempTab: tempPortalTabId !== undefined,
+      openedModal: true,
+      navigatedBack: false,
+    }
+  }
+
+  if (clickRes?.outcome === 'navigated' || channelClosedForNav) {
+    reportProgress?.('opening_detail', '正在打开详情页并等待加载…')
+    const readyNavTab = await waitForNavigatedTabReady(portalTabId, 16_000)
+    return {
+      ok: true,
+      targetTabId: portalTabId,
+      targetTabWindowId: readyNavTab?.windowId ?? portalInfo?.windowId,
+      createdTempTab: tempPortalTabId !== undefined,
+      openedModal: false,
+      navigatedBack: tempPortalTabId === undefined,
+    }
+  }
+
+  return {
+    ok: false,
+    error_code: 'drilldown_failed',
+    error:
+      clickRes?.error ||
+      `未能在门户页通过标题「${cleanTitle.slice(0, 36)}」打开对应详情页（条目可能已处理或不在当前页）`,
+    page_url: portalUrl,
+    tempPortalTabId,
+  }
+}
+
+async function runActionOnTab(
+  tabId: number,
+  requestedUrl: string,
+  authPatterns: string,
+  action: SentinelActionTemplate,
+  effectiveInput: string,
+  itemId: string | undefined,
+  itemTitle: string | undefined,
+  detailUrl: string,
+  reportProgress?: WsProgressReporter,
+): Promise<{
+  curUrl: string
+  authExpired: boolean
+  execRes?: ExecuteActionFrameResult
+}> {
+  reportProgress?.('verifying_page', '正在校验登录态与页面操作按钮…')
+  const curTab = await chrome.tabs.get(tabId).catch(() => null)
+  if (!curTab) {
+    return {
+      curUrl: detailUrl || '',
+      authExpired: false,
+      execRes: {
+        ok: false,
+        error_code: 'target_tab_not_found',
+        page_url: detailUrl || '',
+        error: '目标详情页标签页已关闭',
+      },
+    }
+  }
+  const curUrl = curTab.url || detailUrl || ''
+  const curTitle = curTab.title || ''
+  const tabAuthReason = checkActionAuthExpired(requestedUrl, curUrl, curTitle, '', authPatterns)
+  if (tabAuthReason) {
+    return { curUrl, authExpired: true }
+  }
+
+  const buildSelfClosedSuccess = (): ExecuteActionFrameResult => ({
+    ok: true,
+    detail: `已完成「${action.label || '操作'}」（目标详情页提交后已自动关闭）`,
+    page_url: curUrl,
+  })
+
+  let actionDispatched = false
+  let tabClosedAfterDispatch = false
+  const onTabRemoved = (removedId: number) => {
+    if (removedId === tabId && actionDispatched) {
+      tabClosedAfterDispatch = true
+    }
+  }
+  chrome.tabs.onRemoved.addListener(onTabRemoved)
+
+  try {
+    reportProgress?.('executing_action', `正在执行「${action.label || '操作'}」…`)
+    const execRes = await executeActionAcrossFrames(
+      tabId,
+      {
+        requestedUrl,
+        authRedirectPatterns: authPatterns,
+        action,
+        userInput: effectiveInput,
+        itemId,
+        itemTitle,
+        detailUrl,
+      },
+      () => {
+        actionDispatched = true
+      },
+    )
+    if (!execRes && actionDispatched) {
+      if (tabClosedAfterDispatch) {
+        return { curUrl, authExpired: false, execRes: buildSelfClosedSuccess() }
+      }
+      const stillAlive = await chrome.tabs.get(tabId).catch(() => null)
+      if (!stillAlive) {
+        return { curUrl, authExpired: false, execRes: buildSelfClosedSuccess() }
+      }
+    }
+    return { curUrl, authExpired: false, execRes }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err)
+    const isTabOrChannelClosed =
+      tabClosedAfterDispatch ||
+      /no tab with id|message channel closed|message port closed|receiving end does not exist|tab was closed|could not establish connection/i.test(
+        msg,
+      )
+    if (actionDispatched && isTabOrChannelClosed) {
+      if (!tabClosedAfterDispatch) {
+        await new Promise((r) => setTimeout(r, 150))
+      }
+      const stillAlive = tabClosedAfterDispatch ? null : await chrome.tabs.get(tabId).catch(() => null)
+      if (tabClosedAfterDispatch || !stillAlive) {
+        return { curUrl, authExpired: false, execRes: buildSelfClosedSuccess() }
+      }
+    }
+    throw err
+  } finally {
+    chrome.tabs.onRemoved.removeListener(onTabRemoved)
+  }
+}
+
+async function executeRemoteCommand(
+  settings: ExtensionSettings,
+  cmd: RemoteCommand,
+  callbacks?: {
+    reportProgress?: WsProgressReporter
+    sendResult?: WsResultSender
+  },
+): Promise<void> {
+  const reportProgress: WsProgressReporter = (step, message) => {
+    try {
+      callbacks?.reportProgress?.(step, message)
+    } catch {
+      // ignore progress reporting errors
+    }
+  }
+  const sendResult: WsResultSender = async (result) => {
+    if (callbacks?.sendResult) {
+      await callbacks.sendResult(result)
+      return
+    }
+    await postRemoteCommandResult(settings, cmd.id, result)
+  }
+
   try {
     if (cmd.action === 'list_tabs') {
       const tabs = await collectOpenTabSummaries()
-      await postRemoteCommandResult(settings, cmd.id, { ok: true, data: { tabs } })
+      await sendResult({ ok: true, data: { tabs } })
       return
     }
 
     if (cmd.action === 'sniff_page') {
       const tab = await resolveRemoteTargetTab(cmd.payload?.tab_id)
       if (!tab?.id) {
-        await postRemoteCommandResult(settings, cmd.id, { ok: false, error: '未找到可嗅探的 http/https 标签页' })
+        await sendResult({ ok: false, error: '未找到可嗅探的 http/https 标签页' })
         return
       }
       await ensureContentScriptOnTab(tab.id)
@@ -2865,10 +4428,10 @@ async function executeRemoteCommand(settings: ExtensionSettings, cmd: RemoteComm
         error?: string
       } | undefined
       if (!resp?.ok || !resp.sniff) {
-        await postRemoteCommandResult(settings, cmd.id, { ok: false, error: resp?.error || '页面嗅探失败' })
+        await sendResult({ ok: false, error: resp?.error || '页面嗅探失败' })
         return
       }
-      await postRemoteCommandResult(settings, cmd.id, {
+      await sendResult({
         ok: true,
         data: {
           tab_id: tab.id,
@@ -2889,7 +4452,7 @@ async function executeRemoteCommand(settings: ExtensionSettings, cmd: RemoteComm
     if (cmd.action === 'run_scrape') {
       const tab = await resolveRemoteTargetTab(cmd.payload?.tab_id)
       if (!tab?.id || !tab.url) {
-        await postRemoteCommandResult(settings, cmd.id, { ok: false, error: '未找到可采集的 http/https 标签页' })
+        await sendResult({ ok: false, error: '未找到可采集的 http/https 标签页' })
         return
       }
       await ensureContentScriptOnTab(tab.id)
@@ -2899,7 +4462,7 @@ async function executeRemoteCommand(settings: ExtensionSettings, cmd: RemoteComm
       } | undefined
       const sniff = sniffResp?.sniff
       if (!sniff) {
-        await postRemoteCommandResult(settings, cmd.id, { ok: false, error: '无法嗅探目标页面结构' })
+        await sendResult({ ok: false, error: '无法嗅探目标页面结构' })
         return
       }
 
@@ -2951,7 +4514,7 @@ async function executeRemoteCommand(settings: ExtensionSettings, cmd: RemoteComm
 
       const result = await runScrapeTask(task, false, { targetTabId: tab.id })
       if (!result) {
-        await postRemoteCommandResult(settings, cmd.id, { ok: false, error: '远程采集未返回结果' })
+        await sendResult({ ok: false, error: '远程采集未返回结果' })
         return
       }
 
@@ -2991,7 +4554,7 @@ async function executeRemoteCommand(settings: ExtensionSettings, cmd: RemoteComm
         }
       }
 
-      await postRemoteCommandResult(settings, cmd.id, {
+      await sendResult({
         ok: true,
         data: {
           task_name: task.name,
@@ -3010,36 +4573,486 @@ async function executeRemoteCommand(settings: ExtensionSettings, cmd: RemoteComm
       return
     }
 
-    await postRemoteCommandResult(settings, cmd.id, { ok: false, error: `未知远程指令: ${cmd.action}` })
+    if (cmd.action === 'execute_action') {
+      const parsed = parseExecuteActionPayload(cmd.payload)
+      if (!parsed.ok) {
+        await sendResult({
+          ok: false,
+          data: { error_code: parsed.error_code },
+          error: parsed.error,
+        })
+        return
+      }
+
+      const { payload: actPayload, effectiveInput } = parsed
+      const rules = await getRules()
+      const matchedRule = actPayload.rule_id ? rules.find((r) => r.id === actPayload.rule_id) : undefined
+      const matchedProfile =
+        matchedRule?.drilldownProfiles?.find((p) => p.id === actPayload.subtype_id) ||
+        matchedRule?.drilldownProfiles?.[0]
+      const authPatterns =
+        actPayload.auth_redirect_patterns || matchedRule?.authRedirectPatterns || DEFAULT_AUTH_REDIRECT_PATTERNS
+      const detailUrl = (actPayload.detail_url || '').trim()
+      const itemTitle = (actPayload.item_title || '').trim()
+
+      const openTabs = await chrome.tabs.query({})
+      const hasDirectDetailUrl = isRealHttpUrl(detailUrl) && !isPortalListUrl(detailUrl, matchedRule)
+
+      const finishSuccess = async (
+        tabId: number,
+        windowId: number | undefined,
+        execRes: ExecuteActionFrameResult,
+        fallbackUrl: string,
+      ) => {
+        reportProgress('capturing_receipt', '操作已触发，正在确认结果与截取回执…')
+        await new Promise((r) => setTimeout(r, 1000))
+        const postTab = await chrome.tabs.get(tabId).catch(() => null)
+        let screenshotBase64 = ''
+        if (postTab?.active) {
+          screenshotBase64 = await tryCaptureVisibleScreenshot(postTab.windowId ?? windowId)
+        }
+        await sendResult({
+          ok: true,
+          data: {
+            detail: execRes.detail || `已完成「${actPayload.action.label || '操作'}」`,
+            page_url: postTab?.url || execRes.page_url || fallbackUrl,
+            ...(screenshotBase64 ? { screenshot_base64: screenshotBase64 } : {}),
+          },
+        })
+      }
+
+      const finishExecFailure = async (execRes: ExecuteActionFrameResult | undefined, fallbackUrl: string) => {
+        await sendResult({
+          ok: false,
+          data: {
+            error_code: execRes?.error_code || 'execution_error',
+            ...(execRes?.missing_selector ? { missing_selector: execRes.missing_selector } : {}),
+            ...(execRes?.status ? { status: execRes.status } : {}),
+            ...(execRes?.response_snippet ? { response_snippet: execRes.response_snippet } : {}),
+            page_url: execRes?.page_url || fallbackUrl,
+          },
+          error: execRes?.error || '页面操作执行失败',
+        })
+      }
+
+      let needPortalDrilldown = !hasDirectDetailUrl
+
+      // Step 1: Direct detail URL path when detailUrl is genuinely a detail page (not the portal list URL)
+      if (hasDirectDetailUrl) {
+        reportProgress('opening_detail', '正在打开详情页并等待加载…')
+        let targetTabId: number | undefined
+        let targetTabWindowId: number | undefined
+        let createdTempTab = false
+        try {
+          const normalizedTarget = detailUrl.replace(/\/+$/, '')
+          const existing = openTabs.find((t) => {
+            if (t.id === undefined || !t.url) return false
+            return t.url === detailUrl || t.url.replace(/\/+$/, '') === normalizedTarget
+          })
+          if (existing?.id !== undefined) {
+            targetTabId = existing.id
+            targetTabWindowId = existing.windowId
+            if (existing.discarded) {
+              await reloadTabAndWait(targetTabId, 14_000).catch(() => {})
+              await new Promise((r) => setTimeout(r, 1200))
+            }
+          } else {
+            const created = await chrome.tabs.create({ url: detailUrl, active: false })
+            targetTabId = created.id
+            targetTabWindowId = created.windowId
+            createdTempTab = true
+            if (targetTabId !== undefined) {
+              await waitForNavigatedTabReady(targetTabId, 16_000)
+            }
+          }
+
+          if (targetTabId === undefined) {
+            await sendResult({
+              ok: false,
+              data: { error_code: 'target_tab_not_found' },
+              error: '无法打开目标详情页标签页',
+            })
+            return
+          }
+
+          const run = await runActionOnTab(
+            targetTabId,
+            detailUrl,
+            authPatterns,
+            actPayload.action,
+            effectiveInput,
+            actPayload.item_id,
+            itemTitle || undefined,
+            detailUrl,
+            reportProgress,
+          )
+          if (run.authExpired) {
+            await sendResult({
+              ok: false,
+              data: { error_code: 'auth_expired', page_url: run.curUrl },
+              error: AUTH_EXPIRED_ERROR,
+            })
+            return
+          }
+          if (run.execRes?.ok) {
+            await finishSuccess(targetTabId, targetTabWindowId, run.execRes, run.curUrl)
+            return
+          }
+          // If direct URL yielded selector_not_found AND we have a rule + item_title, fall back to portal click drilldown!
+          if (run.execRes?.error_code === 'selector_not_found' && matchedRule && itemTitle) {
+            needPortalDrilldown = true
+          } else {
+            await finishExecFailure(run.execRes, run.curUrl)
+            return
+          }
+        } finally {
+          if (createdTempTab && targetTabId !== undefined) {
+            await chrome.tabs.remove(targetTabId).catch(() => {})
+          }
+        }
+      }
+
+      // Step 2: Portal click-by-title-text drilldown (for XHR/OA portals with no static detail URL or portal URL fallback)
+      if (needPortalDrilldown && matchedRule && itemTitle) {
+        reportProgress('locating_portal', '正在门户页面定位条目…')
+        let drilled: DrilldownActionTabResult | undefined
+        try {
+          drilled = await drilldownTabFromPortalForAction(
+            matchedRule,
+            matchedProfile,
+            itemTitle,
+            openTabs,
+            authPatterns,
+            reportProgress,
+          )
+          if (!drilled.ok) {
+            await sendResult({
+              ok: false,
+              data: {
+                error_code: drilled.error_code,
+                ...(drilled.page_url ? { page_url: drilled.page_url } : {}),
+              },
+              error: drilled.error,
+            })
+            return
+          }
+
+          const run = await runActionOnTab(
+            drilled.targetTabId,
+            '',
+            authPatterns,
+            actPayload.action,
+            effectiveInput,
+            actPayload.item_id,
+            itemTitle,
+            detailUrl,
+            reportProgress,
+          )
+          if (run.authExpired) {
+            await sendResult({
+              ok: false,
+              data: { error_code: 'auth_expired', page_url: run.curUrl },
+              error: AUTH_EXPIRED_ERROR,
+            })
+            return
+          }
+          if (!run.execRes?.ok) {
+            await finishExecFailure(run.execRes, run.curUrl)
+            return
+          }
+          await finishSuccess(drilled.targetTabId, drilled.targetTabWindowId, run.execRes, run.curUrl)
+          return
+        } finally {
+          if (drilled?.ok) {
+            if (drilled.createdTempTab) {
+              await chrome.tabs.remove(drilled.targetTabId).catch(() => {})
+            } else if (drilled.navigatedBack) {
+              await chrome.tabs.goBack(drilled.targetTabId).catch(() => {})
+            }
+            if (drilled.tempPortalTabId !== undefined && drilled.tempPortalTabId !== drilled.targetTabId) {
+              await chrome.tabs.remove(drilled.tempPortalTabId).catch(() => {})
+            }
+          } else if (drilled?.tempPortalTabId !== undefined) {
+            await chrome.tabs.remove(drilled.tempPortalTabId).catch(() => {})
+          }
+        }
+      }
+
+      // Step 3: Fallback when rule or item_title is absent (e.g. direct rule-tab action without item title)
+      reportProgress('locating_portal', '正在门户页面定位条目…')
+      let fallbackTabId: number | undefined
+      let fallbackWindowId: number | undefined
+      let createdFallbackTab = false
+      const requestedUrl = detailUrl || matchedRule?.targetUrl || matchedRule?.urlPattern || ''
+      try {
+        const ruleTab = matchedRule ? findMatchingOpenTabs(matchedRule, openTabs)[0] : undefined
+        if (ruleTab?.id !== undefined) {
+          fallbackTabId = ruleTab.id
+          fallbackWindowId = ruleTab.windowId
+          if (ruleTab.discarded) {
+            await reloadTabAndWait(fallbackTabId, 14_000).catch(() => {})
+            await new Promise((r) => setTimeout(r, 1200))
+          }
+        } else if (matchedRule?.targetUrl && isRealHttpUrl(matchedRule.targetUrl)) {
+          reportProgress('opening_detail', '正在打开详情页并等待加载…')
+          const created = await chrome.tabs.create({ url: matchedRule.targetUrl, active: false })
+          fallbackTabId = created.id
+          fallbackWindowId = created.windowId
+          createdFallbackTab = true
+          if (fallbackTabId !== undefined) {
+            await waitForNavigatedTabReady(fallbackTabId, 16_000)
+          }
+        }
+
+        if (fallbackTabId === undefined) {
+          await sendResult({
+            ok: false,
+            data: { error_code: 'target_tab_not_found' },
+            error: '未找到目标详情页或匹配的已打开规则标签页',
+          })
+          return
+        }
+
+        const run = await runActionOnTab(
+          fallbackTabId,
+          requestedUrl,
+          authPatterns,
+          actPayload.action,
+          effectiveInput,
+          actPayload.item_id,
+          itemTitle || undefined,
+          detailUrl,
+          reportProgress,
+        )
+        if (run.authExpired) {
+          await sendResult({
+            ok: false,
+            data: { error_code: 'auth_expired', page_url: run.curUrl },
+            error: AUTH_EXPIRED_ERROR,
+          })
+          return
+        }
+        if (!run.execRes?.ok) {
+          await finishExecFailure(run.execRes, run.curUrl)
+          return
+        }
+        await finishSuccess(fallbackTabId, fallbackWindowId, run.execRes, run.curUrl)
+      } finally {
+        if (createdFallbackTab && fallbackTabId !== undefined) {
+          await chrome.tabs.remove(fallbackTabId).catch(() => {})
+        }
+      }
+      return
+    }
+
+    if (cmd.action === 'refresh_detail') {
+      const raw = (cmd.payload || {}) as RefreshDetailPayload
+      const ruleId = String(raw.rule_id || '').trim()
+      const subtypeId = String(raw.subtype_id || '').trim()
+      const itemId = String(raw.item_id || '').trim()
+      const itemTitle = String(raw.item_title || '').trim()
+      let detailUrl = String(raw.detail_url || '').trim()
+      const [rules, states, settings, openTabs] = await Promise.all([
+        getRules(),
+        getRuleStates(),
+        getSettings(),
+        chrome.tabs.query({}),
+      ])
+
+      const matchedRule =
+        (ruleId ? rules.find((r) => r.id === ruleId) : undefined) ||
+        (detailUrl ? rules.find((r) => r.urlPattern && matchesUrlPattern(detailUrl, r.urlPattern)) : undefined)
+      const ruleState = matchedRule ? states[matchedRule.id] : undefined
+
+      // Recover persisted detailUrl from lastItemMeta if payload lacks a specific detail URL
+      let matchedMetaKey = ''
+      if (ruleState?.lastItemMeta) {
+        for (const [key, meta] of Object.entries(ruleState.lastItemMeta)) {
+          if ((itemId && meta.itemId === itemId) || (itemTitle && (meta.title === itemTitle || key === itemTitle))) {
+            matchedMetaKey = key
+            if ((!isRealHttpUrl(detailUrl) || (matchedRule && isPortalListUrl(detailUrl, matchedRule))) && meta.detailUrl) {
+              detailUrl = meta.detailUrl
+            }
+            break
+          }
+        }
+      }
+
+      const explicitProfile =
+        subtypeId && matchedRule?.drilldownProfiles
+          ? matchedRule.drilldownProfiles.find((p) => p.id === subtypeId)
+          : undefined
+      const matchedFromTitle =
+        !explicitProfile && matchedRule?.drilldownProfiles?.length
+          ? matchDrilldownProfile(matchedRule.drilldownProfiles, {
+              itemText: itemTitle || matchedMetaKey,
+              title: itemTitle,
+              detailUrl,
+              pageUrl: matchedRule.targetUrl || matchedRule.urlPattern || detailUrl,
+            })?.profile
+          : undefined
+      const effectiveProfile: WatchDrilldownProfile =
+        explicitProfile ||
+        matchedFromTitle ||
+        matchedRule?.drilldownProfiles?.[0] ||
+        createEmptyDrilldownProfile({
+          name: '实时详情刷新',
+          detailMode: isRealHttpUrl(detailUrl) ? 'tab' : 'click_row',
+          autoExtractBody: true,
+        })
+
+      const effectiveRule: WatchRule =
+        matchedRule ||
+        createEmptyRule({
+          id: ruleId || 'adhoc_refresh',
+          name: '实时详情刷新',
+          urlPattern: detailUrl,
+          targetUrl: detailUrl,
+          selector: 'body',
+          detectAuthExpiry: true,
+          authRedirectPatterns: String(raw.auth_redirect_patterns || DEFAULT_AUTH_REDIRECT_PATTERNS),
+          drilldownProfiles: [effectiveProfile],
+        })
+
+      reportProgress('opening_detail', '正在重新抓取最新详情页字段…')
+      let senderTab: chrome.tabs.Tab | undefined
+      let tempPortalTabId: number | undefined
+      const needsPortalTab = effectiveProfile.detailMode === 'click_row' || !isRealHttpUrl(detailUrl)
+      if (needsPortalTab && matchedRule) {
+        senderTab = findMatchingOpenTabs(matchedRule, openTabs)[0]
+        if (!senderTab && matchedRule.targetUrl && isRealHttpUrl(matchedRule.targetUrl)) {
+          reportProgress('locating_portal', '正在后台打开门户列表定位条目…')
+          const created = await chrome.tabs.create({ url: matchedRule.targetUrl, active: false })
+          tempPortalTabId = created.id
+          if (tempPortalTabId !== undefined) {
+            senderTab = (await waitForNavigatedTabReady(tempPortalTabId, 15_000)) || created
+          }
+        }
+      }
+
+      try {
+        const syntheticRecord: CapturedItemRecord | undefined =
+          itemTitle || matchedMetaKey
+            ? {
+                text: matchedMetaKey || itemTitle,
+                title: itemTitle || matchedMetaKey,
+                ...(isRealHttpUrl(detailUrl) ? { detailUrl } : {}),
+                fields: {},
+              }
+            : undefined
+
+        const drilled = await extractSingleProfileDetail(
+          effectiveRule,
+          effectiveProfile,
+          detailUrl,
+          syntheticRecord,
+          senderTab,
+          itemTitle || matchedMetaKey,
+        )
+
+        const combinedRedacts = [...(settings.globalRedactPatterns || []), ...(effectiveRule.redactPatterns || [])]
+        const cleanFields: Record<string, string> = {}
+        for (const [k, v] of Object.entries(drilled.detailFields || {})) {
+          const val = applyRedaction(v, combinedRedacts)
+          if (val) cleanFields[k] = val
+        }
+        const cleanBody = applyRedaction(drilled.detailBody || '', combinedRedacts)
+        const finalDetailUrl = drilled.detailUrl || detailUrl
+        const hasData = Object.keys(cleanFields).length > 0 || cleanBody.length > 0
+
+        if (!hasData && drilled.diagnostic) {
+          const isAuthErr = /登录|auth|sso/i.test(drilled.diagnostic)
+          await sendResult({
+            ok: false,
+            data: {
+              error_code: isAuthErr ? 'auth_expired' : 'detail_extract_failed',
+              detail_url: finalDetailUrl,
+            },
+            error: drilled.diagnostic,
+          })
+          return
+        }
+
+        const refreshedAt = new Date().toISOString()
+        if (matchedRule && matchedMetaKey && ruleState?.lastItemMeta?.[matchedMetaKey]) {
+          const nextHash = computeDetailContentHash(cleanFields, cleanBody)
+          const updatedMeta: Record<string, RuleItemMeta> = {
+            ...ruleState.lastItemMeta,
+            [matchedMetaKey]: {
+              ...ruleState.lastItemMeta[matchedMetaKey],
+              ...(isRealHttpUrl(finalDetailUrl) ? { detailUrl: finalDetailUrl } : {}),
+              ...(nextHash ? { detailHash: nextHash } : {}),
+              detailRefreshedAt: Date.now(),
+            },
+          }
+          await patchRuleState(matchedRule.id, { lastItemMeta: updatedMeta }).catch(() => {})
+        }
+
+        await sendResult({
+          ok: true,
+          data: {
+            detail_url: finalDetailUrl,
+            detail_fields: cleanFields,
+            detail_body: cleanBody,
+            ...(drilled.screenshotBase64 ? { screenshot_base64: drilled.screenshotBase64 } : {}),
+            subtype_id: effectiveProfile.id,
+            subtype_name: effectiveProfile.name,
+            refreshed_at: refreshedAt,
+          },
+        })
+      } finally {
+        if (tempPortalTabId !== undefined) {
+          await chrome.tabs.remove(tempPortalTabId).catch(() => {})
+        }
+      }
+      return
+    }
+
+    await sendResult({ ok: false, error: `未知远程指令: ${cmd.action}` })
   } catch (err) {
-    await postRemoteCommandResult(settings, cmd.id, {
+    await sendResult({
       ok: false,
       error: err instanceof Error ? err.message : String(err),
     }).catch(() => {})
   }
 }
 
-async function ensureRemoteCommandPoller(): Promise<void> {
-  if (remotePollRunning) return
+async function ensureHttpPollFallback(): Promise<void> {
+  if (remotePollRunning || wsBridge.isConnected() || wsBridge.isAuthPaused()) return
   remotePollRunning = true
   try {
-    // Poll up to 4 long-poll cycles (~50s) per SW wake; alarm re-triggers continuously
-    for (let round = 0; round < 4; round++) {
+    let consecutiveErrors = 0
+    // Fallback HTTP long-poll ONLY used when persistent WebSocket fails to upgrade 3x in a row
+    // (e.g. restrictive corporate proxy stripping WS); stops immediately once WS reconnects.
+    for (let round = 0; round < 10; round++) {
+      if (wsBridge.isConnected() || wsBridge.isAuthPaused()) {
+        break
+      }
       const settings = await getSettings()
       if (!settings.serverUrl?.trim() || !settings.pairingToken?.trim()) {
         break
       }
       try {
         const tabs = await collectOpenTabSummaries()
-        const res = await pollRemoteCommands(settings, tabs, 12)
+        const res = await pollRemoteCommands(settings, tabs, 14)
+        consecutiveErrors = 0
         if (res.commands && res.commands.length > 0) {
           for (const cmd of res.commands) {
-            await executeRemoteCommand(settings, cmd)
+            if (cmd.expires_at) {
+              const expMs = Date.parse(cmd.expires_at)
+              if (Number.isFinite(expMs) && Date.now() > expMs) {
+                continue
+              }
+            }
+            void executeRemoteCommand(settings, cmd)
           }
         }
       } catch {
-        // Back off quietly when Astrorder backend isn't reachable
-        break
+        consecutiveErrors += 1
+        if (consecutiveErrors >= 4) {
+          break
+        }
+        await new Promise((r) => setTimeout(r, Math.min(8_000, 1200 * consecutiveErrors)))
       }
     }
   } finally {
@@ -3050,6 +5063,7 @@ async function ensureRemoteCommandPoller(): Promise<void> {
 // Keep newly loaded watched tabs exempt from Chrome/Edge Memory Saver discarding
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   if (changeInfo.status !== 'complete' || !tab.url || !/^https?:\/\//i.test(tab.url)) return
+  void wsBridge.ensureConnected()
   if (tab.autoDiscardable === false) return
   void (async () => {
     const rules = await getRules()
@@ -3059,9 +5073,11 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   })()
 })
 
-// Kick patrol alarm & remote bridge poller whenever SW starts up
+// Kick patrol alarm, keepalive bridge alarm, rule catalog sync & persistent WS bridge whenever SW starts up
 void ensurePatrolAlarm()
-void ensureRemoteCommandPoller()
+void ensureRemoteBridgeAlarm()
+void wsBridge.ensureConnected({ force: true })
+void syncCatalogToAstrorder()
 
 // ============================================================================
 // Runtime Message Router (Content Scripts <-> Side Panel <-> Service Worker)
@@ -3101,6 +5117,205 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         sendResponse({ ok: true })
       } catch (err) {
         sendResponse({ ok: false, error: err instanceof Error ? err.message : String(err) })
+      }
+    })()
+    return true
+  }
+
+  if (message.type === 'SENTINEL_TEST_DRILLDOWN') {
+    void (async () => {
+      try {
+        const rule = message.rule as WatchRule | undefined
+        const profileId = String(message.profileId || '').trim()
+        if (!rule) {
+          sendResponse({ ok: false, error: '缺少规则配置' })
+          return
+        }
+        const profile = (rule.drilldownProfiles || []).find((p) => p.id === profileId)
+        if (!profile) {
+          sendResponse({ ok: false, error: '未找到对应的详情分型配置' })
+          return
+        }
+
+        const [openTabs, states] = await Promise.all([chrome.tabs.query({}), getRuleStates()])
+        const portalTab = findMatchingOpenTabs(rule, openTabs)[0]
+        const ruleState = states[rule.id]
+        const basePageUrl = portalTab?.url || rule.targetUrl || rule.urlPattern || ''
+
+        let candidateRecords: CapturedItemRecord[] = []
+        let candidateItems: string[] = []
+
+        // 1. Prefer live extraction from the open portal tab (so unsaved rules & fresh XHR records work!)
+        if (rule.captureMode === 'xhr') {
+          let blueprint: RecordedXhrRequest | null = ruleState?.lastXhrRequest || null
+          if (portalTab?.id !== undefined) {
+            try {
+              const xhrResp = await sendTabMessageSafe<{ ok?: boolean; request?: RecordedXhrRequest | null }>(
+                portalTab.id,
+                {
+                  type: 'SENTINEL_GET_MATCHING_XHR',
+                  ruleId: rule.id,
+                  xhrUrlPattern: rule.xhrUrlPattern,
+                  xhrMethod: rule.xhrMethod,
+                },
+                { timeoutMs: 5000, retryInject: true },
+              )
+              if (xhrResp?.ok && xhrResp.request && (!blueprint || xhrResp.request.capturedAt >= blueprint.capturedAt)) {
+                blueprint = xhrResp.request
+              }
+            } catch {
+              // ignore
+            }
+          }
+          if (blueprint) {
+            let bodyText = ''
+            if (portalTab?.id !== undefined) {
+              try {
+                const rep = await sendTabMessageSafe<{ ok?: boolean; status?: number; text?: string }>(
+                  portalTab.id,
+                  {
+                    type: 'SENTINEL_API_REPLAY_FETCH',
+                    url: blueprint.url,
+                    method: blueprint.method || 'GET',
+                    headers: blueprint.headers || {},
+                    body: blueprint.method && blueprint.method !== 'GET' ? blueprint.body : undefined,
+                  },
+                  { timeoutMs: 10_000, retryInject: true },
+                )
+                if (rep?.ok && rep.text) bodyText = rep.text
+              } catch {
+                // fallback to SW fetch
+              }
+            }
+            if (!bodyText) {
+              try {
+                const method = (blueprint.method || 'GET').toUpperCase()
+                const init: RequestInit = {
+                  method,
+                  credentials: 'include',
+                  redirect: 'follow',
+                  headers: blueprint.headers || {},
+                }
+                if (method !== 'GET' && method !== 'HEAD' && blueprint.body !== undefined) {
+                  init.body = blueprint.body
+                }
+                const resp = await fetchWithTimeout(blueprint.url, init, 10_000)
+                if (resp.ok) bodyText = await resp.text()
+              } catch {
+                // ignore
+              }
+            }
+            if (bodyText && !looksLikeHtmlPayload(bodyText)) {
+              try {
+                const parsedJson: unknown = JSON.parse(bodyText)
+                const extracted = extractJsonPath(parsedJson, rule.xhrJsonPath)
+                const normalized = normalizeXhrValue(extracted, rule.xhrItemField)
+                candidateItems = normalized.items
+                candidateRecords = extractXhrItemRecords(extracted, rule.xhrItemField, basePageUrl)
+              } catch {
+                // ignore JSON parse issues
+              }
+            }
+          }
+        } else if (portalTab?.id !== undefined) {
+          try {
+            const snapResp = await sendTabMessageSafe<{ ok?: boolean; snapshot?: CapturedSnapshot }>(
+              portalTab.id,
+              { type: 'SENTINEL_EXTRACT_RULE', rule },
+              { timeoutMs: 6000, retryInject: true },
+            )
+            if (snapResp?.ok && snapResp.snapshot) {
+              candidateItems = snapResp.snapshot.items || []
+              candidateRecords = snapResp.snapshot.itemRecords || []
+            }
+          } catch {
+            // ignore
+          }
+        }
+
+        // 2. Fallback to persisted rule state items/meta
+        if (candidateItems.length === 0 && ruleState?.lastItems && ruleState.lastItems.length > 0) {
+          candidateItems = ruleState.lastItems
+        }
+
+        // Pick first item matching this profile, else first available item
+        let chosenRecord: CapturedItemRecord | undefined
+        let chosenItemText = ''
+        let chosenMeta: RuleItemMeta | undefined
+
+        if (candidateRecords.length > 0) {
+          const matchedRec = candidateRecords.find((rec) =>
+            Boolean(
+              matchDrilldownProfile([profile], {
+                itemText: rec.text,
+                title: rec.title,
+                detailUrl: rec.detailUrl,
+                fields: rec.fields,
+                pageUrl: basePageUrl,
+              }),
+            ),
+          )
+          chosenRecord = matchedRec || candidateRecords[0]
+          chosenItemText = chosenRecord.text
+          chosenMeta = ruleState?.lastItemMeta?.[chosenItemText]
+        } else if (candidateItems.length > 0) {
+          chosenItemText = candidateItems[0]
+          chosenMeta = ruleState?.lastItemMeta?.[chosenItemText]
+        }
+
+        const itemTitle = (chosenRecord?.title || chosenMeta?.title || chosenItemText).trim()
+        const resolvedDirectUrl = resolveItemDetailUrl(
+          { detailUrl: chosenRecord?.detailUrl || chosenMeta?.detailUrl, fields: chosenRecord?.fields || {} },
+          profile.linkField,
+          basePageUrl,
+        )
+        const resolvedUrl =
+          resolvedDirectUrl ||
+          interpolateDetailUrlTemplate(profile.detailUrlTemplate, {
+            itemText: chosenItemText,
+            title: itemTitle,
+            fields: chosenRecord?.fields,
+            pageUrl: basePageUrl,
+          })
+
+        if (!itemTitle && !resolvedUrl) {
+          sendResponse({
+            ok: false,
+            error: '未获取到可测试的列表条目，请先打开目标门户页（必要时刷新页面或点击一次“立即检测”）后再试',
+          })
+          return
+        }
+
+        const drilled = await extractSingleProfileDetail(
+          rule,
+          profile,
+          resolvedUrl,
+          chosenRecord,
+          portalTab,
+          chosenItemText,
+        )
+        const finalUrl = drilled.detailUrl || resolvedUrl
+        const extractedFieldCount = Object.keys(drilled.detailFields || {}).length
+        const hasExtracted = extractedFieldCount > 0 || Boolean((drilled.detailBody || '').trim())
+        const ok = hasExtracted || (isRealHttpUrl(finalUrl) && !drilled.diagnostic)
+
+        sendResponse({
+          ok,
+          itemTitle,
+          detailUrl: finalUrl,
+          detailFields: drilled.detailFields || {},
+          detailBody: drilled.detailBody || '',
+          error:
+            drilled.diagnostic ||
+            (!ok
+              ? '已触发下钻，但未提取到详情字段或正文（请核对详情页字段选择器、URL 模板或确保门户页保持打开）'
+              : undefined),
+        })
+      } catch (err) {
+        sendResponse({
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        })
       }
     })()
     return true
@@ -3225,7 +5440,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   if (message.type === 'SENTINEL_PING_REMOTE_BRIDGE') {
     void ensurePatrolAlarm()
-    void ensureRemoteCommandPoller()
+    void wsBridge.ensureConnected({ force: true })
+    void syncCatalogToAstrorder()
     sendResponse({ ok: true })
     return false
   }
