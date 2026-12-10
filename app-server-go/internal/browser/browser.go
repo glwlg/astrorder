@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"time"
 )
 
 // Registration is the endpoint descriptor for browser routes.
@@ -23,6 +24,7 @@ type Registration struct {
 func Registrations() []Registration {
 	return []Registration{
 		{Kind: "http", Method: http.MethodGet, Path: "/api/v1/browser/screenshot", Auth: "browser", Owner: "go-app"},
+		{Kind: "http", Method: http.MethodPost, Path: "/api/v1/browser/visual-check", Auth: "browser", Owner: "go-app"},
 		{Kind: "http", Method: http.MethodPost, Path: "/api/v1/browser/navigate", Auth: "browser", Owner: "go-app"},
 		{Kind: "http", Method: http.MethodPost, Path: "/api/v1/browser/interact", Auth: "browser", Owner: "go-app"},
 		{Kind: "http", Method: http.MethodPost, Path: "/api/v1/browser/design", Auth: "browser", Owner: "go-app"},
@@ -48,6 +50,7 @@ func Matches(method, path string) bool {
 	case "/api/v1/browser/navigate",
 		"/api/v1/browser/interact",
 		"/api/v1/browser/design",
+		"/api/v1/browser/visual-check",
 		"/api/v1/browser/tabs/select",
 		"/api/v1/browser/tabs/new",
 		"/api/v1/browser/tabs/close",
@@ -113,7 +116,23 @@ func (h *Handler) RunTask(ctx context.Context, input map[string]any) (map[string
 
 // CaptureScreenshot implements agentapi.BrowserManager interface.
 func (h *Handler) CaptureScreenshot(ctx context.Context, sessionKey string, requireOwner bool, targetID string) (*Snapshot, error) {
-	return h.manager.CaptureScreenshot(ctx, sessionKey, requireOwner, targetID)
+	snap, err := h.manager.CaptureScreenshot(ctx, sessionKey, requireOwner, targetID)
+	if err != nil {
+		return nil, err
+	}
+	h.attachSnapshotVisualGuard(ctx, snap, "")
+	return snap, nil
+}
+
+func (h *Handler) attachSnapshotVisualGuard(ctx context.Context, snap *Snapshot, expectedGoal string) {
+	if h.options.VisualGuard == nil || snap == nil || strings.TrimSpace(snap.Screenshot) == "" {
+		return
+	}
+	guardCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	if verdict, err := h.options.VisualGuard(guardCtx, snap.Screenshot, snap.MimeType, snap.URL, snap.Title, expectedGoal); err == nil && verdict != nil {
+		snap.VisualGuard = verdict
+	}
 }
 
 // CallCDP implements agentapi.BrowserManager interface.
@@ -141,6 +160,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch path {
 	case "/api/v1/browser/screenshot":
 		err = h.handleScreenshot(w, r)
+	case "/api/v1/browser/visual-check":
+		err = h.handleVisualCheck(w, r)
 	case "/api/v1/browser/navigate":
 		err = h.handleNavigate(w, r)
 	case "/api/v1/browser/interact":
@@ -226,8 +247,62 @@ func (h *Handler) handleScreenshot(w http.ResponseWriter, r *http.Request) error
 	if snap == nil {
 		return &httpError{status: http.StatusNotFound, message: "该会话还没有浏览器画面"}
 	}
+	if q.Get("visual_guard") == "true" {
+		h.attachSnapshotVisualGuard(r.Context(), snap, q.Get("expected_goal"))
+	}
 
 	writeJSON(w, http.StatusOK, snap)
+	return nil
+}
+
+func (h *Handler) handleVisualCheck(w http.ResponseWriter, r *http.Request) error {
+	var payload struct {
+		AgentID      string   `json:"agent_id"`
+		SessionID    string   `json:"session_id"`
+		SessionKey   string   `json:"session_key"`
+		TargetID     string   `json:"target_id"`
+		ImagePaths   []string `json:"image_paths"`
+		Images       []string `json:"images"`
+		Context      string   `json:"context"`
+		ViewportHint string   `json:"viewport_hint"`
+		ExpectedGoal string   `json:"expected_goal"`
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<20))
+	dec.UseNumber()
+	if err := dec.Decode(&payload); err != nil {
+		return &httpError{status: http.StatusUnprocessableEntity, message: "Invalid visual-check payload"}
+	}
+	sessionKey := strings.TrimSpace(payload.SessionKey)
+	if sessionKey == "" && payload.AgentID != "" && payload.SessionID != "" {
+		if err := h.verifySession(r.Context(), payload.AgentID, payload.SessionID); err != nil {
+			return err
+		}
+		sessionKey = payload.AgentID + "::" + payload.SessionID
+	}
+
+	invokeInput := map[string]any{
+		"context":       payload.Context,
+		"viewport_hint": payload.ViewportHint,
+		"expected_goal": payload.ExpectedGoal,
+	}
+	if sessionKey != "" {
+		invokeInput["session_key"] = sessionKey
+	}
+	if payload.TargetID != "" {
+		invokeInput["target_id"] = payload.TargetID
+	}
+	if len(payload.ImagePaths) > 0 {
+		invokeInput["image_paths"] = payload.ImagePaths
+	}
+	if len(payload.Images) > 0 {
+		invokeInput["images"] = payload.Images
+	}
+
+	res, err := h.Invoke(r.Context(), "browser.visual_check", invokeInput)
+	if err != nil {
+		return &httpError{status: http.StatusBadRequest, message: err.Error()}
+	}
+	writeJSON(w, http.StatusOK, res)
 	return nil
 }
 
@@ -554,6 +629,13 @@ func (h *Handler) Invoke(ctx context.Context, capability string, input map[strin
 				},
 			})
 		}
+		if res.Screenshot != "" && h.options.VisualGuard != nil {
+			guardCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+			if verdict, gErr := h.options.VisualGuard(guardCtx, res.Screenshot, res.MimeType, res.URL, res.Title, goal); gErr == nil && verdict != nil {
+				res.VisualGuard = verdict
+			}
+			cancel()
+		}
 		return res, nil
 
 	case "browser.screenshot":
@@ -565,7 +647,15 @@ func (h *Handler) Invoke(ctx context.Context, capability string, input map[strin
 		if err != nil {
 			return nil, err
 		}
+		skipGuard, _ := input["skip_visual_guard"].(bool)
+		if !skipGuard {
+			goal, _ := input["expected_goal"].(string)
+			h.attachSnapshotVisualGuard(ctx, snap, goal)
+		}
 		return snap, nil
+
+	case "browser.visual_check":
+		return h.invokeVisualCheck(ctx, input)
 
 	case "browser.cdp":
 		method, _ := input["method"].(string)
@@ -618,6 +708,133 @@ func (h *Handler) resolveSessionKey(ctx context.Context, input map[string]any) (
 		}
 	}
 	return "", errors.New("browser capability requires session_key because the calling session is ambiguous")
+}
+
+func (h *Handler) invokeVisualCheck(ctx context.Context, input map[string]any) (any, error) {
+	if h.options.VisualCheck == nil {
+		return nil, errors.New("visual check evaluator is not configured")
+	}
+	images := make([]VisualCheckImage, 0, 4)
+	for _, p := range extractStringList(input["image_paths"]) {
+		images = append(images, VisualCheckImage{FilePath: p, Label: p})
+	}
+	if single, _ := input["image_path"].(string); strings.TrimSpace(single) != "" {
+		images = append([]VisualCheckImage{{FilePath: strings.TrimSpace(single), Label: strings.TrimSpace(single)}}, images...)
+	}
+	for i, raw := range extractStringList(input["images"]) {
+		images = append(images, VisualCheckImage{DataURI: raw, Label: fmt.Sprintf("image_%d", i+1)})
+	}
+
+	var snap *Snapshot
+	sessionKey := ""
+	if len(images) == 0 {
+		var err error
+		sessionKey, err = h.resolveSessionKey(ctx, input)
+		if err != nil {
+			return nil, err
+		}
+		targetID, _ := input["target_id"].(string)
+		snap, err = h.manager.CaptureScreenshot(ctx, sessionKey, false, targetID)
+		if err != nil {
+			return nil, err
+		}
+		if snap == nil || strings.TrimSpace(snap.Screenshot) == "" {
+			return nil, errors.New("browser screenshot is empty")
+		}
+		images = append(images, VisualCheckImage{
+			DataURI:   snap.Screenshot,
+			MediaType: snap.MimeType,
+			Label:     snap.URL,
+		})
+	}
+
+	contextHint, _ := input["context"].(string)
+	viewportHint, _ := input["viewport_hint"].(string)
+	expectedGoal, _ := input["expected_goal"].(string)
+
+	verdict, err := h.options.VisualCheck(ctx, images, contextHint, viewportHint)
+	if err != nil {
+		if errors.Is(err, ErrVisualCheckUnavailable) || errors.Is(err, ErrVisualCheckBlockedExternal) {
+			reason := "decision_model_unconfigured"
+			msg := "未配置多模态决策模型，已跳过自动视觉评分；请调用方 Agent 直接通过 browser screenshot --output <路径.png> 保存并自行核验页面截图（无需网关或决策模型）。"
+			if errors.Is(err, ErrVisualCheckBlockedExternal) {
+				reason = "external_channel_blocked"
+				msg = "当前决策模型通道受脱敏安全策略限制，已跳过自动视觉评分；请调用方 Agent 直接通过 browser screenshot --output <路径.png> 自行核验页面截图。"
+			}
+			out := map[string]any{
+				"ok":          true,
+				"skipped":     true,
+				"skip_reason": reason,
+				"message":     msg,
+				"image_count": len(images),
+			}
+			if snap != nil {
+				out["url"] = snap.URL
+				out["title"] = snap.Title
+				out["session_key"] = snap.SessionKey
+			} else if sessionKey != "" {
+				out["session_key"] = sessionKey
+			}
+			return out, nil
+		}
+		return nil, err
+	}
+
+	out := map[string]any{
+		"ok":           true,
+		"visual_check": verdict,
+		"image_count":  len(images),
+	}
+	if snap != nil {
+		out["url"] = snap.URL
+		out["title"] = snap.Title
+		out["session_key"] = snap.SessionKey
+		if h.options.VisualGuard != nil {
+			guardCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+			if gv, gErr := h.options.VisualGuard(guardCtx, snap.Screenshot, snap.MimeType, snap.URL, snap.Title, expectedGoal); gErr == nil && gv != nil {
+				out["visual_guard"] = gv
+			}
+			cancel()
+		}
+	} else if sessionKey != "" {
+		out["session_key"] = sessionKey
+	}
+	return out, nil
+}
+
+func extractStringList(raw any) []string {
+	if raw == nil {
+		return nil
+	}
+	switch v := raw.(type) {
+	case []string:
+		out := make([]string, 0, len(v))
+		for _, item := range v {
+			if s := strings.TrimSpace(item); s != "" {
+				out = append(out, s)
+			}
+		}
+		return out
+	case []any:
+		out := make([]string, 0, len(v))
+		for _, item := range v {
+			if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
+				out = append(out, strings.TrimSpace(s))
+			}
+		}
+		return out
+	case string:
+		parts := strings.Split(v, ",")
+		out := make([]string, 0, len(parts))
+		for _, item := range parts {
+			if s := strings.TrimSpace(item); s != "" {
+				out = append(out, s)
+			}
+		}
+		return out
+	default:
+		return nil
+	}
 }
 
 type httpError struct {

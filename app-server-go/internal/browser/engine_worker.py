@@ -178,7 +178,7 @@ async def browser_use():
     async with httpx.AsyncClient(transport=CompatTransport(), follow_redirects=True) as http:
         llm = ChatOpenAI(
             model=llm_config["model"],
-            api_key=llm_config["api_key"],
+            api_key=llm_config["api_key"] or "local",
             base_url=base_url,
             http_client=http,
             reasoning_effort=None if llm_config["reasoning"] == "none" else llm_config["reasoning"],

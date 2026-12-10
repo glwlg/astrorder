@@ -51,7 +51,7 @@ Example `input.json`:
 ```
 
 ### 3. Run Autonomous Browser Task (`browser.run`)
-Run a bounded browsing task in this session's visible tab using the configured browser engine:
+Run a bounded browsing task in this session's visible tab using the configured browser sub-engine (requires an OpenAI-compatible HTTP model such as DeepSeek/Qwen/OpenAI/local Ollama for `browser_use`, or a decision model for `jev_ultrafast`; does **not** support Agent key-less direct-connect):
 ```bash
 astrorder-agent invoke browser.run --input-file "<PATH_TO_INPUT.json>"
 ```
@@ -66,7 +66,7 @@ Example `input.json`:
 ```
 
 ### 4. Capture Screenshot (`browser.screenshot`)
-Capture the current visible tab viewport as an image:
+Capture the current visible tab viewport as an image (automatically attaches multimodal `visual_guard` blocker verdict when a decision model is configured):
 ```bash
 astrorder-agent invoke browser.screenshot --input-file "<PATH_TO_INPUT.json>"
 ```
@@ -75,8 +75,17 @@ Example `input.json`:
 {}
 ```
 
+### 5. UI Visual Self-Check Gate (`browser.visual_check`)
+Before delivering frontend/UI changes, run multimodal visual regression QA (checks layout overlap/crushing, text clipping, dark/light contrast, and blank/error renders) on the active tab or 1–4 screenshot files:
+```bash
+astrorder-agent browser visual-check --context "Batch SQL confirm modal" --viewport "desktop 1440x900 light"
+astrorder-agent browser visual-check --image /tmp/before.png,/tmp/after.png --context "Dark mode contrast check"
+```
+
 ## Best Practices
+- `browser eval`, `browser.cdp`, and `browser.screenshot` work directly with **zero extra model API key or gateway required**.
 - Prefer `browser eval --script-file <path>` for DOM querying and data extraction.
-- For complex navigation and form workflows, use `browser.run`.
-- Verify visual outcomes using `browser.screenshot`.
+- For complex navigation and form workflows, you may try `browser.run`; if `browser.run` fails because no OpenAI-compatible HTTP model is configured (e.g., the user uses Agent key-less direct-connect), **automatically fall back to `browser eval`, `browser.cdp`, and `browser.screenshot`** to drive the page directly instead of stopping to ask the user for a gateway or API key.
+- Verify visual outcomes using `browser.screenshot` and run `browser.visual_check` before handoff when changing layouts or themes; if `browser.visual_check` returns `skipped: true` (no decision model configured), simply inspect the screenshot yourself via `browser screenshot --output <path.png>` without asking the user to configure a gateway or decision model.
+- Respect `visual_guard.requires_human_handoff`: if CAPTCHA, login wall, or UAC is detected, pause and ask the user to intervene.
 - Respect user authorization; never print passwords, tokens, or security codes.

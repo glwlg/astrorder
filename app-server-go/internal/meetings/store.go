@@ -442,9 +442,9 @@ func (h *handler) saveMeeting(ctx context.Context, rec MeetingRecord) (MeetingRe
 	rec.ActionItems = cleanedItems
 
 	recordsMu.Lock()
-	defer recordsMu.Unlock()
 	list, err := loadMeetingsFromStore(ctx, h.store)
 	if err != nil {
+		recordsMu.Unlock()
 		return MeetingRecord{}, err
 	}
 	replaced := false
@@ -468,7 +468,35 @@ func (h *handler) saveMeeting(ctx context.Context, rec MeetingRecord) (MeetingRe
 		list = list[:maxStoredMeetings]
 	}
 	if err := h.store.SetPreference(ctx, PrefMeetingsRecords, list, true); err != nil {
+		recordsMu.Unlock()
 		return MeetingRecord{}, err
+	}
+	recordsMu.Unlock()
+
+	if h.eventPub != nil && (!replaced || rec.Summary != "" || rec.MinutesMarkdown != "" || len(rec.ActionItems) > 0) {
+		evSummary := rec.Summary
+		if evSummary == "" {
+			evSummary = rec.MinutesMarkdown
+		}
+		if runes := []rune(evSummary); len(runes) > 300 {
+			evSummary = string(runes[:300])
+		}
+		baseCtx := ctx
+		if baseCtx == nil {
+			baseCtx = context.Background()
+		}
+		pubCtx, pubCancel := context.WithTimeout(baseCtx, 2*time.Second)
+		_ = h.eventPub.Publish(pubCtx, "meeting.completed", map[string]any{
+			"meeting_id":         rec.ID,
+			"id":                 rec.ID,
+			"title":              rec.Title,
+			"summary":            evSummary,
+			"project_key":        rec.ProjectKey,
+			"workspace":          rec.Workspace,
+			"action":             "completed",
+			"action_items_count": len(rec.ActionItems),
+		})
+		pubCancel()
 	}
 	return rec, nil
 }

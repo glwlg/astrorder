@@ -15,9 +15,11 @@ import (
 )
 
 type jevPatch struct {
-	Mode   *string         `json:"mode"`
-	Model  *string         `json:"model"`
-	APIKey json.RawMessage `json:"api_key"`
+	Mode        *string         `json:"mode"`
+	Model       *string         `json:"model"`
+	CustomURL   *string         `json:"custom_url"`
+	CustomModel *string         `json:"custom_model"`
+	APIKey      json.RawMessage `json:"api_key"`
 }
 
 func (patch jevPatch) apply(config browser.JevConfig) (browser.JevConfig, *string, error) {
@@ -26,6 +28,20 @@ func (patch jevPatch) apply(config browser.JevConfig) (browser.JevConfig, *strin
 	}
 	if patch.Model != nil {
 		config.Model = strings.TrimSpace(*patch.Model)
+	}
+	if patch.CustomURL != nil {
+		cleanURL := strings.TrimSpace(*patch.CustomURL)
+		if cleanURL == browser.DefaultJevURL {
+			cleanURL = ""
+		}
+		config.CustomURL = cleanURL
+	}
+	if patch.CustomModel != nil {
+		cleanModel := strings.TrimSpace(*patch.CustomModel)
+		if cleanModel == browser.DefaultJevModel {
+			cleanModel = ""
+		}
+		config.CustomModel = cleanModel
 	}
 	if err := config.Validate(); err != nil {
 		return config, nil, err
@@ -65,10 +81,29 @@ func (h *handler) jevView(ctx context.Context) (map[string]any, error) {
 	case key != "":
 		masked = "已配置"
 	}
+	effectiveURL := strings.TrimSpace(config.CustomURL)
+	if effectiveURL == "" {
+		effectiveURL = browser.DefaultJevURL
+	}
+	effectiveModel := strings.TrimSpace(config.CustomModel)
+	if effectiveModel == "" {
+		effectiveModel = browser.DefaultJevModel
+	}
 	_, resolveErr := browser.ResolveJevConfig(ctx, h.Store, config, nil)
 	return map[string]any{
-		"mode": config.Mode, "model": config.Model, "configured": resolveErr == nil, "masked_key": masked,
-		"gateway_type": gateway.GatewayType, "gateway_url": gateway.InferenceURL, "gateway_configured": gateway.APIKey != "",
+		"mode":               config.Mode,
+		"model":              config.Model,
+		"custom_url":         config.CustomURL,
+		"custom_model":       config.CustomModel,
+		"default_url":        browser.DefaultJevURL,
+		"default_model":      browser.DefaultJevModel,
+		"effective_url":      effectiveURL,
+		"effective_model":    effectiveModel,
+		"configured":         resolveErr == nil,
+		"masked_key":         masked,
+		"gateway_type":       gateway.GatewayType,
+		"gateway_url":        gateway.InferenceURL,
+		"gateway_configured": gateway.APIKey != "",
 	}, nil
 }
 

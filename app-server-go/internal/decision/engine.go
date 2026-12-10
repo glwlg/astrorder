@@ -54,6 +54,7 @@ type EndpointInfo struct {
 type EvalRequest struct {
 	Feature            string
 	State              any
+	Images             []ImageInput
 	Questions          map[string]any
 	CacheKey           string
 	CacheTTL           time.Duration
@@ -78,6 +79,7 @@ type EvalResult struct {
 // FeatureStats tracks per-feature decision model telemetry.
 type FeatureStats struct {
 	Calls           int64 `json:"calls"`
+	ImageCalls      int64 `json:"image_calls,omitempty"`
 	Successes       int64 `json:"successes"`
 	CacheHits       int64 `json:"cache_hits"`
 	Errors          int64 `json:"errors"`
@@ -89,6 +91,7 @@ type FeatureStats struct {
 // StatsSnapshot summarizes engine-wide and per-feature telemetry.
 type StatsSnapshot struct {
 	TotalCalls      int64                   `json:"total_calls"`
+	TotalImageCalls int64                   `json:"total_image_calls,omitempty"`
 	TotalSuccesses  int64                   `json:"total_successes"`
 	TotalCacheHits  int64                   `json:"total_cache_hits"`
 	TotalErrors     int64                   `json:"total_errors"`
@@ -147,7 +150,7 @@ func ResolveEndpoint(ctx context.Context, st *store.Store, requireSafe, allowExt
 		return EndpointInfo{Channel: "local_only"}
 	}
 	endpoint, err := browser.ResolveJevConfig(ctx, st, cfg, nil)
-	if err != nil || strings.TrimSpace(endpoint.URL) == "" || strings.TrimSpace(endpoint.APIKey) == "" {
+	if err != nil || strings.TrimSpace(endpoint.URL) == "" || (strings.TrimSpace(endpoint.APIKey) == "" && !aiprovider.IsPrivateEndpoint(endpoint.URL)) {
 		return EndpointInfo{Channel: "local_only"}
 	}
 
@@ -219,11 +222,30 @@ func (e *Engine) Evaluate(ctx context.Context, st *store.Store, req EvalRequest)
 		}, errors.New("decision: questions are required")
 	}
 
+	preparedImages, imgErr := PrepareImages(req.Images)
+	if imgErr != nil {
+		return EvalResult{
+			Model:      info.Endpoint.Model,
+			Channel:    info.Channel,
+			Configured: true,
+		}, imgErr
+	}
+	hasImages := len(preparedImages) > 0
+	imageURIs := make([]string, 0, len(preparedImages))
+	imageHashes := make([]string, 0, len(preparedImages))
+	for _, img := range preparedImages {
+		imageURIs = append(imageURIs, img.DataURI)
+		imageHashes = append(imageHashes, img.SHA16)
+	}
+
 	fullCacheKey := ""
 	if ck := strings.TrimSpace(req.CacheKey); ck != "" {
+		if len(imageHashes) > 0 {
+			ck += "|img:" + strings.Join(imageHashes, ",")
+		}
 		fullCacheKey = info.Endpoint.URL + "\x00" + info.Endpoint.Model + "\x00" + feature + "\x00" + ck
 		if cached, ok := e.getCached(fullCacheKey); ok {
-			e.recordCacheHit(feature)
+			e.recordCacheHit(feature, hasImages)
 			return EvalResult{
 				Answers:    cloneChoiceAnswers(cached.answers),
 				RawAnswers: cached.rawAnswers,
@@ -254,13 +276,13 @@ func (e *Engine) Evaluate(ctx context.Context, st *store.Store, req EvalRequest)
 	}
 
 	start := e.now()
-	rawResp, err := planner.InvokeJevHTTP(callCtx, req.State, req.Questions)
+	rawResp, err := planner.InvokeJevHTTPWithImages(callCtx, req.State, imageURIs, req.Questions)
 	latencyMs := e.now().Sub(start).Milliseconds()
 	if latencyMs < 0 {
 		latencyMs = 0
 	}
 	if err != nil {
-		e.recordError(feature, latencyMs)
+		e.recordError(feature, hasImages, latencyMs)
 		return EvalResult{
 			Model:      info.Endpoint.Model,
 			Channel:    info.Channel,
@@ -271,7 +293,7 @@ func (e *Engine) Evaluate(ctx context.Context, st *store.Store, req EvalRequest)
 
 	rawAnswers, _ := rawResp["answers"].(map[string]any)
 	if len(rawAnswers) == 0 {
-		e.recordError(feature, latencyMs)
+		e.recordError(feature, hasImages, latencyMs)
 		return EvalResult{
 			Model:      info.Endpoint.Model,
 			Channel:    info.Channel,
@@ -286,7 +308,7 @@ func (e *Engine) Evaluate(ctx context.Context, st *store.Store, req EvalRequest)
 		parsed[key] = extractChoiceAnswer(ansMap)
 	}
 
-	e.recordSuccess(feature, latencyMs)
+	e.recordSuccess(feature, hasImages, latencyMs)
 	if fullCacheKey != "" {
 		ttl := req.CacheTTL
 		if ttl <= 0 {
@@ -344,6 +366,7 @@ func (e *Engine) Stats() StatsSnapshot {
 		}
 		snap.ByFeature[feat] = cp
 		snap.TotalCalls += cp.Calls
+		snap.TotalImageCalls += cp.ImageCalls
 		snap.TotalSuccesses += cp.Successes
 		snap.TotalCacheHits += cp.CacheHits
 		snap.TotalErrors += cp.Errors
@@ -374,29 +397,38 @@ func (e *Engine) recordBlocked(feature string) {
 	st.BlockedExternal++
 }
 
-func (e *Engine) recordCacheHit(feature string) {
+func (e *Engine) recordCacheHit(feature string, hasImages bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	st := e.featureLocked(feature)
 	st.Calls++
+	if hasImages {
+		st.ImageCalls++
+	}
 	st.CacheHits++
 	st.Successes++
 }
 
-func (e *Engine) recordSuccess(feature string, latencyMs int64) {
+func (e *Engine) recordSuccess(feature string, hasImages bool, latencyMs int64) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	st := e.featureLocked(feature)
 	st.Calls++
+	if hasImages {
+		st.ImageCalls++
+	}
 	st.Successes++
 	st.TotalLatencyMs += latencyMs
 }
 
-func (e *Engine) recordError(feature string, latencyMs int64) {
+func (e *Engine) recordError(feature string, hasImages bool, latencyMs int64) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	st := e.featureLocked(feature)
 	st.Calls++
+	if hasImages {
+		st.ImageCalls++
+	}
 	st.Errors++
 	st.TotalLatencyMs += latencyMs
 }

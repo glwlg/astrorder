@@ -75,21 +75,28 @@ type PublicProvider struct {
 
 // Config is the complete AI providers configuration stored in workspace_preferences.
 type Config struct {
-	Providers         []Provider `json:"providers"`
-	DefaultProviderID string     `json:"default_provider_id"`
-	DefaultModel      string     `json:"default_model"`
-	DefaultReasoning  string     `json:"default_reasoning"` // "none" | "low" | "medium" | "high"
+	Providers           []Provider `json:"providers"`
+	DefaultProviderID   string     `json:"default_provider_id"`
+	DefaultModel        string     `json:"default_model"`
+	DefaultReasoning    string     `json:"default_reasoning"` // "none" | "low" | "medium" | "high"
+	EmbeddingProviderID string     `json:"embedding_provider_id,omitempty"`
+	EmbeddingModel      string     `json:"embedding_model,omitempty"`
 }
 
 // PublicConfig is the secret-masked response for GET /api/v1/services/providers.
 type PublicConfig struct {
-	Providers             []PublicProvider `json:"providers"`
-	DefaultProviderID     string           `json:"default_provider_id"`
-	DefaultModel          string           `json:"default_model"`
-	DefaultReasoning      string           `json:"default_reasoning"`
-	EffectiveConfigured   bool             `json:"effective_configured"`
-	EffectiveModel        string           `json:"effective_model,omitempty"`
-	EffectiveProviderName string           `json:"effective_provider_name,omitempty"`
+	Providers                      []PublicProvider `json:"providers"`
+	DefaultProviderID              string           `json:"default_provider_id"`
+	DefaultModel                   string           `json:"default_model"`
+	DefaultReasoning               string           `json:"default_reasoning"`
+	EffectiveConfigured            bool             `json:"effective_configured"`
+	EffectiveModel                 string           `json:"effective_model,omitempty"`
+	EffectiveProviderName          string           `json:"effective_provider_name,omitempty"`
+	EmbeddingProviderID            string           `json:"embedding_provider_id,omitempty"`
+	EmbeddingModel                 string           `json:"embedding_model,omitempty"`
+	EffectiveEmbeddingConfigured   bool             `json:"effective_embedding_configured"`
+	EffectiveEmbeddingModel        string           `json:"effective_embedding_model,omitempty"`
+	EffectiveEmbeddingProviderName string           `json:"effective_embedding_provider_name,omitempty"`
 }
 
 // ProviderPatch is accepted when creating or updating a provider.
@@ -187,6 +194,17 @@ func (r ResolvedModel) ToChatRequest(maxTokens int, messages []llmcompat.ChatMes
 		Reasoning: strings.TrimSpace(r.Reasoning),
 		MaxTokens: maxTokens,
 		Messages:  messages,
+	}
+}
+
+// ToEmbeddingRequest converts a ResolvedModel into a protocol-neutral llmcompat.EmbeddingRequest.
+func (r ResolvedModel) ToEmbeddingRequest(inputs []string) llmcompat.EmbeddingRequest {
+	return llmcompat.EmbeddingRequest{
+		Protocol: llmcompat.NormalizeProtocol(r.Protocol),
+		BaseURL:  strings.TrimRight(strings.TrimSpace(r.BaseURL), "/"),
+		APIKey:   strings.TrimSpace(r.APIKey),
+		Model:    strings.TrimSpace(r.Model),
+		Inputs:   inputs,
 	}
 }
 
@@ -305,10 +323,12 @@ func inferProtocolFromURL(baseURL string) string {
 
 func normalizeConfig(cfg Config) Config {
 	out := Config{
-		Providers:         make([]Provider, 0, len(cfg.Providers)),
-		DefaultProviderID: strings.TrimSpace(cfg.DefaultProviderID),
-		DefaultModel:      strings.TrimSpace(cfg.DefaultModel),
-		DefaultReasoning:  NormalizeReasoning(cfg.DefaultReasoning),
+		Providers:           make([]Provider, 0, len(cfg.Providers)),
+		DefaultProviderID:   strings.TrimSpace(cfg.DefaultProviderID),
+		DefaultModel:        strings.TrimSpace(cfg.DefaultModel),
+		DefaultReasoning:    NormalizeReasoning(cfg.DefaultReasoning),
+		EmbeddingProviderID: strings.TrimSpace(cfg.EmbeddingProviderID),
+		EmbeddingModel:      strings.TrimSpace(cfg.EmbeddingModel),
 	}
 	seenIDs := make(map[string]bool, len(cfg.Providers))
 	for _, p := range cfg.Providers {
@@ -384,16 +404,32 @@ func normalizeConfig(cfg Config) Config {
 			}
 		}
 	}
+
+	if out.EmbeddingProviderID != "" {
+		embExists := false
+		for _, p := range out.Providers {
+			if p.ID == out.EmbeddingProviderID {
+				embExists = true
+				break
+			}
+		}
+		if !embExists {
+			out.EmbeddingProviderID = ""
+			out.EmbeddingModel = ""
+		}
+	}
 	return out
 }
 
 // ToPublic converts a full Config to a secret-free PublicConfig.
 func (c Config) ToPublic() PublicConfig {
 	pub := PublicConfig{
-		Providers:         make([]PublicProvider, 0, len(c.Providers)),
-		DefaultProviderID: c.DefaultProviderID,
-		DefaultModel:      c.DefaultModel,
-		DefaultReasoning:  NormalizeReasoning(c.DefaultReasoning),
+		Providers:           make([]PublicProvider, 0, len(c.Providers)),
+		DefaultProviderID:   c.DefaultProviderID,
+		DefaultModel:        c.DefaultModel,
+		DefaultReasoning:    NormalizeReasoning(c.DefaultReasoning),
+		EmbeddingProviderID: c.EmbeddingProviderID,
+		EmbeddingModel:      c.EmbeddingModel,
 	}
 	for _, p := range c.Providers {
 		models := p.Models
@@ -431,6 +467,11 @@ func (c Config) ToPublic() PublicConfig {
 				pub.EffectiveConfigured = p.Enabled && p.BaseURL != "" && p.APIKey != "" && pub.EffectiveModel != ""
 			}
 		}
+	}
+	if emb, ok := resolveEmbeddingFromConfig(c); ok {
+		pub.EffectiveEmbeddingConfigured = true
+		pub.EffectiveEmbeddingModel = emb.Model
+		pub.EffectiveEmbeddingProviderName = emb.ProviderName
 	}
 	return pub
 }
@@ -1039,6 +1080,55 @@ func DeleteProvider(ctx context.Context, st *store.Store, id string) (Config, er
 		cfg.DefaultProviderID = ""
 		cfg.DefaultModel = ""
 	}
+	if cfg.EmbeddingProviderID == id {
+		cfg.EmbeddingProviderID = ""
+		cfg.EmbeddingModel = ""
+	}
+	return SaveConfig(ctx, st, cfg)
+}
+
+// SetEmbeddingDefault updates (or clears when both providerID and model are empty)
+// the explicit default embedding provider and model used for semantic vector search.
+func SetEmbeddingDefault(ctx context.Context, st *store.Store, providerID, model string) (Config, error) {
+	cfg, err := LoadConfig(ctx, st)
+	if err != nil {
+		return Config{}, err
+	}
+	pid := strings.TrimSpace(providerID)
+	m := strings.TrimSpace(model)
+	if pid == "" && m == "" {
+		cfg.EmbeddingProviderID = ""
+		cfg.EmbeddingModel = ""
+		return SaveConfig(ctx, st, cfg)
+	}
+	if pid == "" {
+		if cfg.EmbeddingProviderID == "" {
+			return Config{}, errors.New("请先选择向量模型供应商")
+		}
+		pid = cfg.EmbeddingProviderID
+	}
+	idx := -1
+	for i := range cfg.Providers {
+		if cfg.Providers[i].ID == pid {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return Config{}, errors.New("指定的向量模型供应商不存在")
+	}
+	if llmcompat.NormalizeProtocol(cfg.Providers[idx].Protocol) == llmcompat.ProtocolAgent {
+		return Config{}, errors.New("Agent 直连供应商不支持 Embedding 向量接口")
+	}
+	if m == "" {
+		m = DetectEmbeddingModel(cfg.Providers[idx].Models)
+	}
+	if m == "" {
+		return Config{}, errors.New("请填写或选择向量模型名称")
+	}
+	cfg.Providers[idx].Models = cleanModels(append(cfg.Providers[idx].Models, m))
+	cfg.EmbeddingProviderID = pid
+	cfg.EmbeddingModel = m
 	return SaveConfig(ctx, st, cfg)
 }
 
@@ -1153,6 +1243,133 @@ func Resolve(ctx context.Context, st *store.Store, providerID, modelOverride str
 	return resolveFromConfig(cfg, strings.TrimSpace(providerID), strings.TrimSpace(modelOverride))
 }
 
+// ResolveEmbedding resolves the active embedding provider and model.
+// Priority:
+//  1. Explicit EmbeddingProviderID + EmbeddingModel when the provider exists, is enabled, and uses an HTTP protocol.
+//  2. Automatic detection from enabled HTTP providers (prioritizing VendorMagpie first):
+//     exact "group/eb" first, then models matching embed / embedding / bge / /eb / qwen*emb.
+func ResolveEmbedding(ctx context.Context, st *store.Store) (ResolvedModel, bool) {
+	if st == nil {
+		return ResolvedModel{}, false
+	}
+	cfg, err := LoadConfig(ctx, st)
+	if err != nil {
+		return ResolvedModel{}, false
+	}
+	return resolveEmbeddingFromConfig(cfg)
+}
+
+// DetectEmbeddingModel chooses the best embedding model ID from a provider's model list,
+// prioritizing exact "group/eb" before generic embedding model patterns.
+func DetectEmbeddingModel(models []string) string {
+	for _, raw := range models {
+		m := strings.TrimSpace(raw)
+		if strings.EqualFold(m, "group/eb") {
+			return m
+		}
+	}
+	for _, raw := range models {
+		m := strings.TrimSpace(raw)
+		if isEmbeddingModelName(m) {
+			return m
+		}
+	}
+	return ""
+}
+
+func isEmbeddingModelName(model string) bool {
+	lower := strings.ToLower(strings.TrimSpace(model))
+	if lower == "" {
+		return false
+	}
+	if strings.Contains(lower, "embed") || strings.Contains(lower, "bge") || strings.HasSuffix(lower, "/eb") || lower == "eb" {
+		return true
+	}
+	if strings.Contains(lower, "qwen") && strings.Contains(lower, "emb") {
+		return true
+	}
+	return false
+}
+
+func canRunEmbedding(p Provider) bool {
+	if !p.Enabled {
+		return false
+	}
+	if llmcompat.NormalizeProtocol(p.Protocol) == llmcompat.ProtocolAgent {
+		return false
+	}
+	return strings.TrimSpace(p.BaseURL) != "" && strings.TrimSpace(p.APIKey) != ""
+}
+
+func buildResolvedModel(cfg Config, p Provider, model string) ResolvedModel {
+	var sensitiveSafeCopy *bool
+	if p.SensitiveSafe != nil {
+		v := *p.SensitiveSafe
+		sensitiveSafeCopy = &v
+	}
+	return ResolvedModel{
+		ProviderID:    p.ID,
+		ProviderName:  p.Name,
+		Protocol:      p.Protocol,
+		Vendor:        p.Vendor,
+		BaseURL:       p.BaseURL,
+		APIKey:        p.APIKey,
+		AgentID:       p.AgentID,
+		AgentKind:     p.AgentKind,
+		Model:         strings.TrimSpace(model),
+		Reasoning:     NormalizeReasoning(cfg.DefaultReasoning),
+		SensitiveSafe: sensitiveSafeCopy,
+	}
+}
+
+func resolveEmbeddingFromConfig(cfg Config) (ResolvedModel, bool) {
+	explicitID := strings.TrimSpace(cfg.EmbeddingProviderID)
+	explicitModel := strings.TrimSpace(cfg.EmbeddingModel)
+	if explicitID != "" && explicitModel != "" {
+		for _, p := range cfg.Providers {
+			if p.ID == explicitID {
+				if canRunEmbedding(p) {
+					return buildResolvedModel(cfg, p, explicitModel), true
+				}
+				break
+			}
+		}
+	}
+
+	var magpieProviders []Provider
+	var otherProviders []Provider
+	for _, p := range cfg.Providers {
+		if !canRunEmbedding(p) {
+			continue
+		}
+		if p.Vendor == VendorMagpie {
+			magpieProviders = append(magpieProviders, p)
+		} else {
+			otherProviders = append(otherProviders, p)
+		}
+	}
+
+	for _, tier := range [][]Provider{magpieProviders, otherProviders} {
+		for _, p := range tier {
+			for _, raw := range p.Models {
+				m := strings.TrimSpace(raw)
+				if strings.EqualFold(m, "group/eb") {
+					return buildResolvedModel(cfg, p, m), true
+				}
+			}
+		}
+		for _, p := range tier {
+			for _, raw := range p.Models {
+				m := strings.TrimSpace(raw)
+				if isEmbeddingModelName(m) {
+					return buildResolvedModel(cfg, p, m), true
+				}
+			}
+		}
+	}
+	return ResolvedModel{}, false
+}
+
 func resolveFromConfig(cfg Config, providerID, modelOverride string) (ResolvedModel, bool) {
 	for _, p := range cfg.Providers {
 		if p.ID != providerID {
@@ -1165,24 +1382,7 @@ func resolveFromConfig(cfg Config, providerID, modelOverride string) (ResolvedMo
 		if model == "" && len(p.Models) > 0 {
 			model = p.Models[0]
 		}
-		var sensitiveSafeCopy *bool
-		if p.SensitiveSafe != nil {
-			v := *p.SensitiveSafe
-			sensitiveSafeCopy = &v
-		}
-		return ResolvedModel{
-			ProviderID:    p.ID,
-			ProviderName:  p.Name,
-			Protocol:      p.Protocol,
-			Vendor:        p.Vendor,
-			BaseURL:       p.BaseURL,
-			APIKey:        p.APIKey,
-			AgentID:       p.AgentID,
-			AgentKind:     p.AgentKind,
-			Model:         model,
-			Reasoning:     NormalizeReasoning(cfg.DefaultReasoning),
-			SensitiveSafe: sensitiveSafeCopy,
-		}, true
+		return buildResolvedModel(cfg, p, model), true
 	}
 	return ResolvedModel{}, false
 }

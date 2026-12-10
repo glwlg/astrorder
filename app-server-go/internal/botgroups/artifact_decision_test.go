@@ -73,3 +73,47 @@ func TestSystemOneClassifiesNativeChangesAndDeliveryInOneConstrainedBatch(t *tes
 		t.Fatal("missing decision treated as deliverable")
 	}
 }
+
+func TestBotGroupsDecidersFallbackWhenJevUnconfigured(t *testing.T) {
+	t.Setenv("JEV_API_KEY", "")
+	t.Setenv("TYPESAFE_API_KEY", "")
+	ctx := context.Background()
+	st, err := store.Open(filepath.Join(t.TempDir(), "no-jev.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	decider := &systemOneDecider{store: st}
+	dec, err := decider.Decide(ctx, DecisionInput{
+		Candidates: []DecisionCandidate{
+			{MemberID: "m1", Name: "Codex", Busy: false, Unread: []DecisionMessage{{Text: "帮我查一下"}}},
+			{MemberID: "m2", Name: "BusyBot", Busy: true, Unread: []DecisionMessage{{Text: "待处理"}}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Decide without Jev should fall back cleanly, got: %v", err)
+	}
+	if !dec.Send["m1"] || dec.Send["m2"] || dec.Complete {
+		t.Fatalf("unexpected fallback decision: %+v", dec)
+	}
+
+	doneDec, err := decider.Decide(ctx, DecisionInput{})
+	if err != nil || !doneDec.Complete {
+		t.Fatalf("expected empty candidates to complete round, got dec=%+v err=%v", doneDec, err)
+	}
+
+	artDecider := &systemOneArtifactDecider{store: st}
+	delivered, err := artDecider.ClassifyArtifacts(ctx, ArtifactInput{
+		Candidates: []ArtifactCandidate{
+			{File: artifacts.File{ID: "written", Path: "/task/out.md"}, Operations: []NativeFileOperation{{ID: "op-write", Kind: "fileChange", Path: "/task/out.md"}}},
+			{File: artifacts.File{ID: "cmd-only", Path: "/task/tmp.txt"}, Operations: []NativeFileOperation{{ID: "op-cmd", Kind: "command", Path: "/task/tmp.txt"}}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("ClassifyArtifacts without Jev should fall back cleanly, got: %v", err)
+	}
+	if delivered["written"] != "op-write" || delivered["cmd-only"] != "" {
+		t.Fatalf("unexpected fallback artifacts: %+v", delivered)
+	}
+}

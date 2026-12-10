@@ -265,3 +265,110 @@ func TestAIProvidersCRUDModelsFetchAndTest(t *testing.T) {
 		t.Fatalf("delete provider failed: %d %s", del.Code, del.Body.String())
 	}
 }
+
+func TestAIProvidersEmbeddingConfigAndTestEndpoint(t *testing.T) {
+	var gotProbeInput string
+	var gotModel string
+	upstream := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path != "/v1/embeddings" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		var req struct {
+			Model string   `json:"model"`
+			Input []string `json:"input"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		gotModel = req.Model
+		if len(req.Input) > 0 {
+			gotProbeInput = req.Input[0]
+		}
+		if req.Model == "bad/model" {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"message":"model not found"}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"model":"` + req.Model + `","data":[{"index":0,"embedding":[0.6,0.8,0,0]}]}`))
+	})
+	srv := httptest.NewServer(upstream)
+	defer srv.Close()
+
+	st, err := store.Open(filepath.Join(t.TempDir(), "providers-embed.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	h := NewHandler(Options{Store: st, HTTPClient: srv.Client()})
+
+	if !Matches(http.MethodPut, "/api/v1/services/providers/embedding") ||
+		!Matches(http.MethodPost, "/api/v1/services/providers/embedding") ||
+		!Matches(http.MethodPost, "/api/v1/services/providers/test-embedding") {
+		t.Fatalf("embedding provider routes not matched")
+	}
+
+	// Create Magpie provider with group/eb
+	create := call(h, http.MethodPost, "/api/v1/services/providers", `{
+		"name":"公司 Magpie",
+		"protocol":"openai",
+		"vendor":"magpie",
+		"base_url":"`+srv.URL+`/v1",
+		"api_key":"sk-magpie-secret-1234",
+		"models":["guolian-llm","group/eb"]
+	}`)
+	if create.Code != 200 {
+		t.Fatalf("create magpie provider failed: %d %s", create.Code, create.Body.String())
+	}
+	var created struct {
+		Provider struct {
+			ID string `json:"id"`
+		} `json:"provider"`
+		Config struct {
+			EffectiveEmbeddingConfigured   bool   `json:"effective_embedding_configured"`
+			EffectiveEmbeddingModel        string `json:"effective_embedding_model"`
+			EffectiveEmbeddingProviderName string `json:"effective_embedding_provider_name"`
+		} `json:"config"`
+	}
+	if err := json.Unmarshal(create.Body.Bytes(), &created); err != nil || created.Provider.ID == "" {
+		t.Fatalf("decode create response: %s", create.Body.String())
+	}
+	if !created.Config.EffectiveEmbeddingConfigured || created.Config.EffectiveEmbeddingModel != "group/eb" || created.Config.EffectiveEmbeddingProviderName != "公司 Magpie" {
+		t.Fatalf("expected auto-detected effective embedding in PublicConfig: %+v", created.Config)
+	}
+
+	// Test embedding with omitted provider_id/model -> falls back to ResolveEmbedding (Magpie + group/eb)
+	probe := call(h, http.MethodPost, "/api/v1/services/providers/test-embedding", `{}`)
+	if probe.Code != 200 {
+		t.Fatalf("test-embedding failed: %d %s", probe.Code, probe.Body.String())
+	}
+	var probeResp struct {
+		OK           bool   `json:"ok"`
+		ProviderID   string `json:"provider_id"`
+		ProviderName string `json:"provider_name"`
+		Model        string `json:"model"`
+		Dims         int    `json:"dims"`
+		LatencyMS    int64  `json:"latency_ms"`
+		Error        string `json:"error"`
+	}
+	if err := json.Unmarshal(probe.Body.Bytes(), &probeResp); err != nil {
+		t.Fatalf("decode probe response: %v body=%s", err, probe.Body.String())
+	}
+	if !probeResp.OK || probeResp.ProviderID != created.Provider.ID || probeResp.ProviderName != "公司 Magpie" || probeResp.Model != "group/eb" || probeResp.Dims != 4 || probeResp.Error != "" {
+		t.Fatalf("unexpected probe response: %+v", probeResp)
+	}
+	if gotModel != "group/eb" || gotProbeInput != "星序识海向量连通性检测" {
+		t.Fatalf("unexpected upstream request: model=%q input=%q", gotModel, gotProbeInput)
+	}
+
+	// Explicit PUT /api/v1/services/providers/embedding
+	setEmb := call(h, http.MethodPut, "/api/v1/services/providers/embedding", `{"provider_id":"`+created.Provider.ID+`","model":"custom/embed-v2"}`)
+	if setEmb.Code != 200 || !strings.Contains(setEmb.Body.String(), `"embedding_model":"custom/embed-v2"`) || !strings.Contains(setEmb.Body.String(), `"effective_embedding_model":"custom/embed-v2"`) {
+		t.Fatalf("PUT embedding default failed: %d %s", setEmb.Code, setEmb.Body.String())
+	}
+
+	// Test upstream error returns ok=false with sanitized error message
+	badProbe := call(h, http.MethodPost, "/api/v1/services/providers/test-embedding", `{"provider_id":"`+created.Provider.ID+`","model":"bad/model"}`)
+	if badProbe.Code != 200 || !strings.Contains(badProbe.Body.String(), `"ok":false`) || !strings.Contains(badProbe.Body.String(), "model not found") {
+		t.Fatalf("expected structured failure on bad model: %d %s", badProbe.Code, badProbe.Body.String())
+	}
+}

@@ -5,6 +5,7 @@ package browser
 
 import (
 	"context"
+	"errors"
 	"net/http"
 
 	"astrorder.dev/app-server/internal/auth"
@@ -38,13 +39,38 @@ type Publisher interface {
 	Publish(context.Context, string, map[string]any) error
 }
 
+// VisualGuardFunc runs a multimodal screen state-guard evaluation on a captured screenshot.
+type VisualGuardFunc func(ctx context.Context, imageBase64, mimeType, pageURL, title, expectedGoal string) (any, error)
+
+// VisualCheckImage holds one screenshot input submitted to VisualCheckFunc.
+type VisualCheckImage struct {
+	DataURI   string
+	MediaType string
+	FilePath  string
+	Label     string
+}
+
+// VisualCheckFunc runs a multimodal UI visual regression QA check on 1..4 screenshots.
+type VisualCheckFunc func(ctx context.Context, images []VisualCheckImage, contextHint, viewportHint string) (any, error)
+
+var (
+	// ErrVisualCheckUnavailable signals that no multimodal decision model is configured
+	// for browser.visual_check so the caller can gracefully inspect screenshots itself.
+	ErrVisualCheckUnavailable = errors.New("visual check decision model unconfigured")
+	// ErrVisualCheckBlockedExternal signals that the configured visual decision channel
+	// is blocked by sensitive-channel policy.
+	ErrVisualCheckBlockedExternal = errors.New("visual check external channel blocked")
+)
+
 // Options configure the browser handler and manager.
 type Options struct {
-	Store      *store.Store
-	Authorizer BrowserAuthorizer
-	Publisher  Publisher
-	CDPURL     string // Optional override for DevTools base URL, e.g. "http://127.0.0.1:9337"
-	NoAutoExec bool   // If true, never launch browser binary automatically
+	Store       *store.Store
+	Authorizer  BrowserAuthorizer
+	Publisher   Publisher
+	CDPURL      string // Optional override for DevTools base URL, e.g. "http://127.0.0.1:9337"
+	NoAutoExec  bool   // If true, never launch browser binary automatically
+	VisualGuard VisualGuardFunc
+	VisualCheck VisualCheckFunc
 }
 
 // Tab represents an open tab in the browser.
@@ -75,6 +101,7 @@ type Snapshot struct {
 	ActiveTargetID string  `json:"active_target_id,omitempty"`
 	Tabs           []Tab   `json:"tabs"`
 	ErrorCount     int     `json:"error_count"`
+	VisualGuard    any     `json:"visual_guard,omitempty"`
 }
 
 // LogEntry represents a console/network/error log.

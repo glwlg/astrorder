@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"astrorder.dev/app-server/internal/auth"
+	"astrorder.dev/app-server/internal/decision"
 	"astrorder.dev/app-server/internal/settingsapi"
 	"astrorder.dev/app-server/internal/store"
 )
@@ -25,10 +26,16 @@ type BrowserAuthorizer interface {
 	AuthorizeBrowser(*http.Request) *auth.Error
 }
 
+// EventPublisher publishes meeting completion events into Astrorder's EventHub.
+type EventPublisher interface {
+	Publish(ctx context.Context, eventType string, data map[string]any) error
+}
+
 type Options struct {
 	Store         *store.Store
 	Authorizer    BrowserAuthorizer
 	HTTPClient    *http.Client
+	EventPub      EventPublisher
 	SessionSubmit func(ctx context.Context, payload map[string]any) (map[string]any, error)
 	MindCapsule   func(ctx context.Context, projectKey, title string) string
 	Logger        *slog.Logger
@@ -38,6 +45,7 @@ type handler struct {
 	store         *store.Store
 	authorizer    BrowserAuthorizer
 	httpClient    *http.Client
+	eventPub      EventPublisher
 	sessionSubmit func(ctx context.Context, payload map[string]any) (map[string]any, error)
 	mindCapsule   func(ctx context.Context, projectKey, title string) string
 	logger        *slog.Logger
@@ -57,6 +65,7 @@ func NewHandler(options Options) http.Handler {
 		store:         options.Store,
 		authorizer:    options.Authorizer,
 		httpClient:    client,
+		eventPub:      options.EventPub,
 		sessionSubmit: options.SessionSubmit,
 		mindCapsule:   options.MindCapsule,
 		logger:        logger,
@@ -74,6 +83,8 @@ func Matches(method, reqPath string) bool {
 	case BasePath:
 		return method == http.MethodGet || method == http.MethodPost || method == http.MethodDelete
 	case BasePath + "/summarize":
+		return method == http.MethodPost
+	case BasePath + "/triage":
 		return method == http.MethodPost
 	case BasePath + "/action-items":
 		return method == http.MethodGet || method == http.MethodPatch || method == http.MethodDelete
@@ -112,6 +123,8 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	case BasePath + "/summarize":
 		h.handleSummarize(w, r)
+	case BasePath + "/triage":
+		h.handleTriage(w, r)
 	case BasePath + "/action-items":
 		switch r.Method {
 		case http.MethodGet:
@@ -185,6 +198,34 @@ func (h *handler) handleSummarize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+func (h *handler) handleTriage(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Title               string `json:"title"`
+		PreviousSummary     string `json:"previous_summary"`
+		NewTranscript       string `json:"new_transcript"`
+		ExistingActionCount int    `json:"existing_action_count"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxJSONReqBytes)).Decode(&req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "无效的会议分诊请求 JSON")
+		return
+	}
+	verdict, err := decision.EvaluateMeetingActionGate(r.Context(), h.store, decision.MeetingGateRequest{
+		Title:               req.Title,
+		PreviousSummary:     req.PreviousSummary,
+		NewTranscript:       req.NewTranscript,
+		ExistingActionCount: req.ExistingActionCount,
+		HTTPClient:          h.httpClient,
+	})
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":     true,
+		"triage": verdict,
+	})
 }
 
 func (h *handler) handleListActionItems(w http.ResponseWriter, r *http.Request) {

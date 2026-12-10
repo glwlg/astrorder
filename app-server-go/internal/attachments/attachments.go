@@ -17,9 +17,11 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"unicode"
 
 	"astrorder.dev/app-server/internal/auth"
+	"astrorder.dev/app-server/internal/store"
 )
 
 const defaultMaxSize = 10 * 1024 * 1024
@@ -35,6 +37,8 @@ type Registration struct {
 func Registrations() []Registration {
 	return []Registration{
 		{Kind: "http", Method: http.MethodPost, Path: "/api/v1/attachments", Auth: "browser", Owner: "go-app"},
+		{Kind: "http", Method: http.MethodGet, Path: "/api/v1/attachments/tags", Auth: "browser", Owner: "go-app"},
+		{Kind: "http", Method: http.MethodGet, Path: "/api/v1/attachments/{attachment_id}/tags", Auth: "browser", Owner: "go-app"},
 		{Kind: "http", Method: http.MethodGet, Path: "/api/v1/attachments/{attachment_id}", Auth: "browser", Owner: "go-app"},
 	}
 }
@@ -53,21 +57,28 @@ type Publisher interface {
 }
 
 type Options struct {
-	Authorizer   BrowserAuthorizer
-	Store        Store
-	Publisher    Publisher
-	Root         string
-	MaxSize      int64
-	AllowedTypes []string
+	Authorizer    BrowserAuthorizer
+	Store         Store
+	DecisionStore *store.Store
+	HTTPClient    *http.Client
+	Publisher     Publisher
+	Root          string
+	MaxSize       int64
+	AllowedTypes  []string
 }
 
 type Handler struct {
-	authorizer BrowserAuthorizer
-	store      Store
-	publisher  Publisher
-	root       string
-	maxSize    int64
-	allowed    map[string]bool
+	authorizer    BrowserAuthorizer
+	store         Store
+	decisionStore *store.Store
+	httpClient    *http.Client
+	publisher     Publisher
+	root          string
+	maxSize       int64
+	allowed       map[string]bool
+	tagsMu        sync.RWMutex
+	tags          map[string]AttachmentTagRecord
+	triageSem     chan struct{}
 }
 
 func NewHandler(options Options) (http.Handler, error) {
@@ -98,7 +109,20 @@ func NewHandler(options Options) (http.Handler, error) {
 	if len(allowed) == 0 {
 		return nil, errors.New("at least one attachment content type is required")
 	}
-	return &Handler{authorizer: options.Authorizer, store: options.Store, publisher: options.Publisher, root: root, maxSize: maximum, allowed: allowed}, nil
+	h := &Handler{
+		authorizer:    options.Authorizer,
+		store:         options.Store,
+		decisionStore: options.DecisionStore,
+		httpClient:    options.HTTPClient,
+		publisher:     options.Publisher,
+		root:          root,
+		maxSize:       maximum,
+		allowed:       allowed,
+		tags:          make(map[string]AttachmentTagRecord, 32),
+		triageSem:     make(chan struct{}, maxConcurrentTriage),
+	}
+	h.loadTagIndex()
+	return h, nil
 }
 
 func (h *Handler) ServeHTTP(response http.ResponseWriter, request *http.Request) {
@@ -118,13 +142,24 @@ func (h *Handler) ServeHTTP(response http.ResponseWriter, request *http.Request)
 	switch {
 	case request.Method == http.MethodPost && request.URL.Path == "/api/v1/attachments":
 		err = h.upload(response, request)
+	case request.Method == http.MethodGet && request.URL.Path == "/api/v1/attachments/tags":
+		err = h.handleListTags(response, request)
 	case request.Method == http.MethodGet && strings.HasPrefix(request.URL.Path, "/api/v1/attachments/"):
-		id := strings.TrimPrefix(request.URL.Path, "/api/v1/attachments/")
-		if id == "" || strings.Contains(id, "/") {
-			writeError(response, http.StatusNotFound, "Not Found")
-			return
+		sub := strings.TrimPrefix(request.URL.Path, "/api/v1/attachments/")
+		if strings.HasSuffix(sub, "/tags") {
+			id := strings.TrimSuffix(sub, "/tags")
+			if id == "" || strings.Contains(id, "/") {
+				writeError(response, http.StatusNotFound, "Not Found")
+				return
+			}
+			err = h.handleGetTag(response, request, id)
+		} else {
+			if sub == "" || strings.Contains(sub, "/") {
+				writeError(response, http.StatusNotFound, "Not Found")
+				return
+			}
+			err = h.download(response, request, sub)
 		}
-		err = h.download(response, request, id)
 	default:
 		writeError(response, http.StatusNotFound, "Not Found")
 		return
@@ -271,6 +306,7 @@ func (h *Handler) upload(response http.ResponseWriter, request *http.Request) er
 			return &Error{Status: 500, Detail: "Attachment event could not be published", Err: err}
 		}
 	}
+	h.scheduleImageTriage(id, fileName, mediaType, target)
 	public := map[string]any{
 		"id": id, "name": fileName, "media_type": mediaType,
 		"url": "/api/v1/attachments/" + id,
@@ -355,6 +391,7 @@ func (h *Handler) SaveBytes(ctx context.Context, rawName, rawMediaType string, d
 	if h.publisher != nil {
 		_ = h.publisher.Publish(ctx, "attachment.created", map[string]any{"id": id, "name": fileName, "size": size})
 	}
+	h.scheduleImageTriage(id, fileName, mediaType, target)
 	return map[string]any{
 		"id":         id,
 		"name":       fileName,

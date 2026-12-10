@@ -135,3 +135,77 @@ func TestJevRejectsInvalidGatewayModeWithoutOfficialFallback(t *testing.T) {
 		t.Fatal(w.Code)
 	}
 }
+
+func TestJevStandaloneCustomURLAndModelAndPrivateNoAuth(t *testing.T) {
+	h := newHandler(t, nil).(*handler)
+	var seenURLs, seenModels, seenAuths []string
+	h.HTTPClient = &http.Client{Transport: jevTransport(func(r *http.Request) (*http.Response, error) {
+		var body struct {
+			Model string `json:"model"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		seenURLs = append(seenURLs, r.URL.String())
+		seenModels = append(seenModels, body.Model)
+		seenAuths = append(seenAuths, r.Header.Get("Authorization"))
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"answers":{"recommended_component":{"choice":"StatusCard","confidence":0.95}}}`))}, nil
+	})}
+
+	// 1. Reject malformed standalone URLs without persisting anything.
+	for _, bad := range []string{
+		`{"mode":"official","custom_url":"ftp://bad.test/v1/systemone"}`,
+		`{"mode":"official","custom_url":"not-a-url"}`,
+		`{"mode":"official","custom_url":"https://user:pass@bad.test/v1/systemone"}`,
+	} {
+		if w := call(h, "POST", "/api/v1/services/jev/config", bad); w.Code != 422 {
+			t.Fatalf("expected 422 for %s, got %d %s", bad, w.Code, w.Body.String())
+		}
+	}
+
+	// 2. Test unsaved custom standalone URL + model + key without mutating stored config.
+	if w := call(h, "POST", "/api/v1/services/jev/test", `{"mode":"official","custom_url":"https://decider.example.com/v1/systemone","custom_model":"org/decider-v2","api_key":"custom-key"}`); w.Code != 200 {
+		t.Fatalf("draft standalone test failed: %d %s", w.Code, w.Body.String())
+	}
+	cfgAfterDraft, _ := browser.GetJevConfig(context.Background(), h.Store)
+	if cfgAfterDraft.CustomURL != "" || cfgAfterDraft.CustomModel != "" {
+		t.Fatalf("draft test persisted custom standalone settings: %+v", cfgAfterDraft)
+	}
+
+	// 3. Save custom standalone URL + model + key, verify GET view and live /test.
+	w := call(h, "POST", "/api/v1/services/jev/config", `{"mode":"official","custom_url":"https://decider.example.com/v1/systemone","custom_model":"org/decider-v2","api_key":"custom-key"}`)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"custom_url":"https://decider.example.com/v1/systemone"`) || !strings.Contains(w.Body.String(), `"custom_model":"org/decider-v2"`) || !strings.Contains(w.Body.String(), `"configured":true`) {
+		t.Fatalf("save custom standalone failed: %d %s", w.Code, w.Body.String())
+	}
+	if w := call(h, "POST", "/api/v1/services/jev/test", `{}`); w.Code != 200 {
+		t.Fatalf("saved custom standalone test failed: %d %s", w.Code, w.Body.String())
+	}
+
+	// 4. Local/intranet custom standalone URL works without API key (no Authorization header sent).
+	w = call(h, "POST", "/api/v1/services/jev/config", `{"mode":"official","custom_url":"http://127.0.0.1:9000/v1/systemone","custom_model":"local-decider","api_key":null}`)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"configured":true`) {
+		t.Fatalf("save local no-auth standalone failed: %d %s", w.Code, w.Body.String())
+	}
+	if w := call(h, "POST", "/api/v1/services/jev/test", `{}`); w.Code != 200 {
+		t.Fatalf("local no-auth standalone test failed: %d %s", w.Code, w.Body.String())
+	}
+
+	// 5. Resetting custom_url to default clears custom_url and requires API key again for official public endpoint.
+	w = call(h, "POST", "/api/v1/services/jev/config", `{"mode":"official","custom_url":"","custom_model":""}`)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"effective_url":"https://api.typesafe.ai/v1/systemone"`) || !strings.Contains(w.Body.String(), `"configured":false`) {
+		t.Fatalf("reset to official default failed: %d %s", w.Code, w.Body.String())
+	}
+
+	wantURLs := []string{
+		"https://decider.example.com/v1/systemone",
+		"https://decider.example.com/v1/systemone",
+		"http://127.0.0.1:9000/v1/systemone",
+	}
+	wantModels := []string{"org/decider-v2", "org/decider-v2", "local-decider"}
+	wantAuths := []string{"Bearer custom-key", "Bearer custom-key", ""}
+	for i := range wantURLs {
+		if seenURLs[i] != wantURLs[i] || seenModels[i] != wantModels[i] || seenAuths[i] != wantAuths[i] {
+			t.Fatalf("call %d mismatch: url=%q model=%q auth=%q", i, seenURLs[i], seenModels[i], seenAuths[i])
+		}
+	}
+}

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"astrorder.dev/app-server/internal/aiprovider"
+	"astrorder.dev/app-server/internal/decision"
 	"astrorder.dev/app-server/internal/llmcompat"
 	"astrorder.dev/app-server/internal/officepersona"
 )
@@ -166,6 +167,41 @@ func (h *handler) Summarize(ctx context.Context, req SummarizeRequest) (*Summari
 
 	isIncremental := req.Incremental && (strings.TrimSpace(req.PreviousSummary) != "" || len(req.PreviousTopics) > 0 || len(req.PreviousActionItems) > 0)
 
+	// Fast decision-model gate for live incremental summaries: skip expensive main LLM calls
+	// when the new transcript chunk is only greetings, mic checks, or small talk.
+	var triageVerdict *decision.MeetingGateVerdict
+	if isIncremental && !req.Force && newChunk != "" && extra == "" && h.store != nil && !strings.EqualFold(strings.TrimSpace(req.Mode), "prompt_only") {
+		gateCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
+		v, gErr := decision.EvaluateMeetingActionGate(gateCtx, h.store, decision.MeetingGateRequest{
+			Title:               title,
+			PreviousSummary:     req.PreviousSummary,
+			NewTranscript:       newChunk,
+			ExistingActionCount: len(req.PreviousActionItems),
+			HTTPClient:          h.httpClient,
+		})
+		cancel()
+		if gErr == nil && v != nil {
+			triageVerdict = v
+			if v.ShouldSkipIncrementalSummary {
+				return &SummarizeResponse{
+					OK:            true,
+					Mode:          "llm",
+					LLMConfigured: llmCfg.IsConfigured(),
+					Model:         llmCfg.Model,
+					Title:         title,
+					Summary:       req.PreviousSummary,
+					Topics:        req.PreviousTopics,
+					Decisions:     req.PreviousDecisions,
+					Risks:         req.PreviousRisks,
+					ActionItems:   req.PreviousActionItems,
+					Message:       "最新转写片段为寒暄或无实质新增内容，已跳过本轮增量总结以节省模型调用。",
+					SkippedNoop:   true,
+					Triage:        v,
+				}, nil
+			}
+		}
+	}
+
 	modeRule := "当前为【完整终稿整体总结】：请基于完整转写原文通盘统筹整理最终版会议纪要，按主题归类合并相近或碎片化讨论，给出准确简洁的会议标题与核心结论，严禁使用“新增发言”“新增片段”“截至目前”“转写仍不完整”等增量过渡措辞。"
 	if isIncremental {
 		modeRule = "当前为【实时增量更新】：会议仍在进行中，请在保留既有有效结论与行动项的基础上融合最新发言，去重并合并同一议题，保持结构简洁稳定。"
@@ -299,6 +335,7 @@ func (h *handler) Summarize(ctx context.Context, req SummarizeRequest) (*Summari
 		ActionItems:     parsed.ActionItems,
 		MinutesMarkdown: parsed.MinutesMarkdown,
 		AssembledPrompt: assembled,
+		Triage:          triageVerdict,
 	}, nil
 }
 

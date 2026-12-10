@@ -12,19 +12,23 @@ import (
 	"strings"
 	"time"
 
+	"astrorder.dev/app-server/internal/aiprovider"
 	"astrorder.dev/app-server/internal/store"
 )
 
 const (
-	defaultJevURL = "https://api.typesafe.ai/v1/systemone"
+	DefaultJevURL   = "https://api.typesafe.ai/v1/systemone"
+	DefaultJevModel = "jev-latest"
+	defaultJevURL   = DefaultJevURL
 )
 
-// LLMConfig holds model gateway configuration from store.
+// LLMConfig holds resolved model configuration for browser engines.
 type LLMConfig struct {
 	BaseURL   string `json:"base_url"`
 	APIKey    string `json:"api_key"`
 	Model     string `json:"model"`
 	Reasoning string `json:"reasoning"`
+	Protocol  string `json:"protocol,omitempty"`
 }
 
 // GetJevKey retrieves the configured System One API key from store or env.
@@ -46,35 +50,16 @@ func GetJevKey(ctx context.Context, st *store.Store) string {
 	return ""
 }
 
-// GetLLMConfig retrieves LLM configuration from store.
+// GetLLMConfig retrieves the default LLM configuration via aiprovider (with legacy services:llm fallback).
 func GetLLMConfig(ctx context.Context, st *store.Store) LLMConfig {
-	cfg := LLMConfig{
-		BaseURL:   "https://api.deepseek.com/v1",
-		APIKey:    "",
-		Model:     "deepseek-chat",
-		Reasoning: "low",
+	resolved := aiprovider.ResolveDefault(ctx, st)
+	return LLMConfig{
+		BaseURL:   strings.TrimSpace(resolved.BaseURL),
+		APIKey:    strings.TrimSpace(resolved.APIKey),
+		Model:     strings.TrimSpace(resolved.Model),
+		Reasoning: strings.TrimSpace(resolved.Reasoning),
+		Protocol:  strings.TrimSpace(resolved.Protocol),
 	}
-	if st == nil {
-		return cfg
-	}
-	pref, err := st.GetPreference(ctx, "services:llm")
-	if err == nil && pref.Exists {
-		if m, ok := pref.Value.(map[string]any); ok {
-			if v, ok := m["base_url"].(string); ok && strings.TrimSpace(v) != "" {
-				cfg.BaseURL = strings.TrimSpace(v)
-			}
-			if v, ok := m["api_key"].(string); ok {
-				cfg.APIKey = strings.TrimSpace(v)
-			}
-			if v, ok := m["model"].(string); ok && strings.TrimSpace(v) != "" {
-				cfg.Model = strings.TrimSpace(v)
-			}
-			if v, ok := m["reasoning"].(string); ok && strings.TrimSpace(v) != "" {
-				cfg.Reasoning = strings.TrimSpace(v)
-			}
-		}
-	}
-	return cfg
 }
 
 // BrowserTaskRequest contains options for running a browser task.
@@ -105,6 +90,7 @@ type BrowserTaskResult struct {
 	SessionKey         string           `json:"session_key"`
 	Screenshot         string           `json:"screenshot,omitempty"`
 	MimeType           string           `json:"mime_type,omitempty"`
+	VisualGuard        any              `json:"visual_guard,omitempty"`
 }
 
 // JevPlanner invokes the System One endpoint for service operations.
@@ -115,10 +101,24 @@ type JevPlanner struct {
 	JevModel string
 }
 
-// InvokeJevHTTP makes the HTTP call to the System One endpoint.
+// InvokeJevHTTP makes the HTTP call to the System One endpoint (text-only state).
 func (p *JevPlanner) InvokeJevHTTP(ctx context.Context, state any, questions map[string]any) (map[string]any, error) {
-	if p.JevKey == "" {
-		return nil, errors.New("System One API Key 未配置，请在设置中配置 System One API Key。")
+	return p.InvokeJevHTTPWithImages(ctx, state, nil, questions)
+}
+
+// InvokeJevHTTPWithImages makes a multimodal HTTP call to the System One endpoint.
+// Each entry in images must be a data URI ("data:image/<fmt>;base64,...") or URL
+// accepted by the configured System One / Magpie gateway.
+func (p *JevPlanner) InvokeJevHTTPWithImages(ctx context.Context, state any, images []string, questions map[string]any) (map[string]any, error) {
+	endpoint, model := strings.TrimSpace(p.JevURL), strings.TrimSpace(p.JevModel)
+	if endpoint == "" {
+		endpoint = DefaultJevURL
+	}
+	if model == "" {
+		model = DefaultJevModel
+	}
+	if strings.TrimSpace(p.JevKey) == "" && !aiprovider.IsPrivateEndpoint(endpoint) {
+		return nil, errors.New("决策模型 API Key 未配置，请在设置中配置独立决策模型 API Key。")
 	}
 
 	client := p.Client
@@ -128,18 +128,21 @@ func (p *JevPlanner) InvokeJevHTTP(ctx context.Context, state any, questions map
 	// A gateway redirect must never forward its credential to another endpoint.
 	requestClient := *client
 	requestClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	endpoint, model := p.JevURL, p.JevModel
-	if endpoint == "" {
-		endpoint = defaultJevURL
-	}
-	if model == "" {
-		model = "jev-latest"
+
+	cleanImages := make([]string, 0, len(images))
+	for _, img := range images {
+		if trimmed := strings.TrimSpace(img); trimmed != "" {
+			cleanImages = append(cleanImages, trimmed)
+		}
 	}
 
 	payload := map[string]any{
 		"model":     model,
 		"state":     state,
 		"questions": questions,
+	}
+	if len(cleanImages) > 0 {
+		payload["images"] = cleanImages
 	}
 	data, err := json.Marshal(payload)
 	if err != nil {
@@ -150,8 +153,13 @@ func (p *JevPlanner) InvokeJevHTTP(ctx context.Context, state any, questions map
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+p.JevKey)
+	if key := strings.TrimSpace(p.JevKey); key != "" {
+		req.Header.Set("Authorization", "Bearer "+key)
+	}
 	req.Header.Set("Content-Type", "application/json")
+	if len(cleanImages) > 0 {
+		req.Header.Set("TypeSafe-Danger-Zone-Images", "true")
+	}
 
 	resp, err := requestClient.Do(req)
 	if err != nil {

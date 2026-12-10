@@ -46,9 +46,13 @@ astrorder-agent ext call desktop-control snapshot --param use_vision=true --para
 # Capture clean or annotated screenshot (saved automatically to a local file path!)
 astrorder-agent ext call desktop-control screenshot
 astrorder-agent ext call desktop-control screenshot --param use_annotation=true -o /tmp/desktop.png
+
+# Run multimodal UI visual QA self-check on a screenshot file or fresh desktop capture
+astrorder-agent ext call desktop-control visual_check --param context="Settings modal layout check"
+astrorder-agent ext call desktop-control visual_check --param image_path=/tmp/desktop.png --param viewport_hint="desktop 1440x900 light"
 ```
 
-**Viewing Screenshots**: Whenever `screenshot` or `snapshot --param use_vision=true` returns images, `astrorder-agent` automatically writes each image to disk and replaces base64 data with `images[i].saved_path`. Inspect the image with your file-reading/vision tool on `saved_path`.
+**Viewing Screenshots & Visual Guard**: Whenever `screenshot` or `snapshot --param use_vision=true` returns images, `astrorder-agent` automatically writes each image to disk and replaces base64 data with `images[i].saved_path`. When a multimodal decision model is configured, Astrorder also attaches `visual_guard` (`blocker`, `page_state`, `requires_human_handoff`, `summary`) so you immediately detect CAPTCHAs, login walls, UAC dialogs, or crash screens before clicking blindly. Use `visual_check` to catch crushed rows, text clipping, or broken dark-mode contrast before handoff; if `visual_check` returns `skipped: true` (no decision model configured), simply inspect the returned screenshot image yourself without asking the user to configure a gateway or decision model.
 
 ## Interaction Commands (Requires `interactive` Mode)
 
@@ -82,7 +86,23 @@ astrorder-agent ext call desktop-control wait --param condition=text_exists --pa
 # Read or write clipboard
 astrorder-agent ext call desktop-control clipboard --param mode=get
 astrorder-agent ext call desktop-control clipboard --param mode=set --param text="copied text"
+
+# Control Astrorder Desktop Holographic Avatar display mode (safe even in read_only mode!)
+# Modes:
+#   - fullscreen : Full-screen translucent holographic stage (immersive pure voice chat)
+#   - mini       : Compact floating corner mini-orb (unobtrusive companion during music/browsing/work)
+#   - hidden     : Completely invisible window while keeping hands-free voice mic & TTS active (ideal when opening video sites or games!)
+#   - status     : Query current display mode & corner
+astrorder-agent ext call desktop-control avatar_display --param mode=mini --param corner=bottom_right --param reason="后台播放音乐，保持角落轻陪伴"
+astrorder-agent ext call desktop-control avatar_display --param mode=hidden --param reason="打开视频网站观看视频，完全隐藏画面并保持语音待命"
+astrorder-agent ext call desktop-control avatar_display --param mode=fullscreen --param reason="回到全屏语音交流"
+astrorder-agent ext call desktop-control avatar_display --param mode=status
 ```
+
+## Avatar Display Etiquette (Voice Mode)
+
+- While running `snapshot` / `screenshot` / `click` / `type`, Astrorder automatically keeps the holographic overlay yielded continuously across the entire voice turn so it never flickers or obscures captures.
+- **Choose the right post-action form intentionally**: if the user asks to open a video site (e.g. Bilibili / YouTube) or read/browse content on screen, proactively call `avatar_display --param mode=hidden` (or `mode=mini`) so the full-screen sphere does NOT pop back over their video when your turn completes. Voice capture and TTS replies remain 100% live in both `mini` and `hidden` modes.
 
 ## Safety Guidelines
 

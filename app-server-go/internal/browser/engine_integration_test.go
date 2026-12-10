@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"astrorder.dev/app-server/internal/aiprovider"
 	"astrorder.dev/app-server/internal/modelgateway"
 	"astrorder.dev/app-server/internal/store"
 )
@@ -279,11 +280,13 @@ func TestRealUpstreamBrowserEngines(t *testing.T) {
 			if err := st.SetPreference(ctx, BrowserEnginePreference, "browser_use", true); err != nil {
 				t.Fatal(err)
 			}
-			if err := st.SetPreference(ctx, "services:llm", map[string]any{
+			llmCfg := map[string]string{
 				"base_url": model.URL + "/v1", "api_key": "test-key", "model": "gpt-5.1-mini", "reasoning": "low",
-			}, true); err != nil {
+			}
+			if err := st.SetPreference(ctx, "services:llm", llmCfg, true); err != nil {
 				t.Fatal(err)
 			}
+			_ = aiprovider.SyncFromLegacyLLM(ctx, st, llmCfg)
 			result, err := m.RunExternalBrowserTask(ctx, BrowserTaskRequest{
 				URL: page.URL, SessionKey: "agent::own", Goal: "Wait for the page", MaxSteps: 2,
 			}, st)
@@ -316,11 +319,13 @@ func TestRealUpstreamBrowserEngines(t *testing.T) {
 			if err := st.SetPreference(ctx, BrowserEnginePreference, "browser_use", true); err != nil {
 				t.Fatal(err)
 			}
-			if err := st.SetPreference(ctx, "services:llm", map[string]any{
+			llmCfg := map[string]string{
 				"base_url": slow.URL + "/v1", "api_key": "test-key", "model": "gpt-5.1-mini", "reasoning": "low",
-			}, true); err != nil {
+			}
+			if err := st.SetPreference(ctx, "services:llm", llmCfg, true); err != nil {
 				t.Fatal(err)
 			}
+			_ = aiprovider.SyncFromLegacyLLM(ctx, st, llmCfg)
 			taskCtx, taskCancel := context.WithCancel(ctx)
 			done := make(chan error, 1)
 			go func() {

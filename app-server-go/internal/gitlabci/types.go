@@ -45,6 +45,11 @@ func (f SessionNotifierFunc) Send(ctx context.Context, sessionKey, text string) 
 	return f(ctx, sessionKey, text)
 }
 
+// EventPublisher publishes real-time CI lifecycle events into Astrorder's EventHub.
+type EventPublisher interface {
+	Publish(ctx context.Context, eventType string, data map[string]any) error
+}
+
 // Options configures the GitLab CI integration service.
 type Options struct {
 	Store           *store.Store
@@ -52,6 +57,7 @@ type Options struct {
 	Resolver        *targetfs.Resolver
 	HTTPClient      *http.Client
 	SessionNotifier SessionNotifier
+	EventPub        EventPublisher
 	Context         context.Context
 }
 

@@ -99,10 +99,19 @@ Inspect parent-child session hierarchy and swarm execution graph:
 astrorder-agent sessions tree [--key <ROOT_KEY>]
 ```
 
-### 6. Interrupt or Delete Session
+### 6. Interrupt, Handoff, Archive or Delete Session
 - Interrupt a running turn:
   ```bash
   astrorder-agent sessions stop --key <KEY>
+  ```
+- Hand off an idle session to a fresh session (same agent by default, migrating bound schedules and archiving the source session by default):
+  ```bash
+  astrorder-agent sessions handoff --key <KEY> [--target-agent-id <TARGET_AGENT>] [--provider <PROVIDER>] [--model <MODEL>] [--effort <EFFORT>] [--operation-id <OP_ID>] [--no-archive] [--no-migrate-schedules]
+  ```
+- Archive / unarchive idle sessions (closes live worker RAM while preserving history and token stats):
+  ```bash
+  astrorder-agent sessions archive --key <KEY> [--key <KEY2> ...]
+  astrorder-agent sessions unarchive --key <KEY> [--key <KEY2> ...]
   ```
 - Clean up runtime resources:
   ```bash
@@ -188,9 +197,22 @@ Inspect recorded meeting minutes and manage meeting action items directly via th
   astrorder-agent meetings action-items delete --id <ITEM_ID> [--meeting-id <MEETING_ID>]
   ```
 
-### 8c. Noosphere / 识海 (`mind.*` — Native Personal Digital Consciousness, Constellation, Mind Codex & Chronicle)
-Operate Astrorder's native **Noosphere (`识海`)** directly as the single source of truth for the user's cross-realm identity, entity constellation, semantic relations, episodic Chronicle memories, Mind Codex principles, and Soul Proposals. Every Realm enforces strict isolation (e.g., `work`, `invest`, `life`) and has its own managed workspace where native same-realm recall and live Turn-2+ cross-realm schedule conflict updates run automatically without leaking sensitive body text across Realms.
+### 8c. Noosphere / 识海 (`mind.*` — Native Personal Digital Consciousness, Constellation, Mind Codex, Chronicle & L2 Knowledge Vault)
+Operate Astrorder's native **Noosphere (`识海`)** directly as the single source of truth for both **L1 Cognitive Memory** (cross-realm identity, entity constellation, semantic relations, episodic Chronicle memories, Mind Codex principles, and Soul Proposals) and the **L2 Knowledge Vault** (reusable troubleshooting patterns, engineering experiences, technical guides, and project rules). Every Realm enforces strict isolation (e.g., `work`, `invest`, `life`).
 
+- **On-Demand Hybrid Recall & L2 Knowledge Vault (`mind recall` / `mind learn` — Zero Automatic Injection into Normal Sessions)**:
+  Normal coding sessions never receive automatic Noosphere injection. Before troubleshooting a recurring issue, checking historical decisions, or verifying project conventions, invoke `mind recall` **on demand**:
+  1. Call `mind recall --query "<Q>"` first — it fuses Vector Semantics + SQLite FTS5 BM25 + 1~2 hop Graph Diffusion and returns compact **L0 summaries** with `verified_at` freshness dates (automatically scoped to the caller's Realm/project when `--realm`/`--project` are omitted, excluding `stale`/`superseded` items by default).
+  2. Always inspect `verified_at` / `updated_at` freshness on returned hits, then drill into the full Markdown body ONLY when relevant via `mind knowledge get --id <ID>` (or `--topic <TOPIC>`).
+  3. After solving a non-trivial bug, discovering a reusable pattern, or locking in a durable project rule, distill it into L2 using `mind learn --topic "<SHORT_KEY>" ...`. Re-using the same `--topic` updates in-place and refreshes `verified_at` to prevent duplicate sprawl. **NEVER** dump raw chat logs, full session transcripts, or one-off task chatter into L2.
+  ```bash
+  astrorder-agent mind recall --query "<Q>" [--realm work|invest|life] [--project "<PROJ>"] [--layer all|l1|l2] [--detail l0|l1|full] [--limit 8] [--include-stale]
+  astrorder-agent mind learn --topic "<SHORT_KEY>" --title "<TITLE>" --summary "<L0_SUMMARY>" --body "<DISTILLED_MD>" [--body-file "<PATH>"] [--kind experience|pattern|guide|project_rule|reference] [--realm work|invest|life|universal] [--project "<PROJ>"] [--tags "a,b"] [--supersedes "<OLD_ID_OR_TOPIC>"]
+  astrorder-agent mind knowledge list [--realm work] [--project "<PROJ>"] [--kind experience|pattern|guide|project_rule|reference] [--status active|stale|superseded|all] [--query "<KW>"] [--limit 50]
+  astrorder-agent mind knowledge get (--id <KNOW_ID> | --topic "<TOPIC_KEY>")
+  astrorder-agent mind knowledge status --id <KNOW_ID> [--status active|stale|superseded] [--verify]
+  astrorder-agent mind knowledge delete --id <KNOW_ID>
+  ```
 - Inspect realms, identity, and entities (always pass `--realm <CURRENT_REALM>` inside a realm workspace — NEVER run unscoped `mind overview` across realms when checking schedules):
   ```bash
   astrorder-agent mind overview --realm work|invest|life

@@ -60,6 +60,21 @@ func (d *systemOneArtifactDecider) ClassifyArtifacts(ctx context.Context, input 
 	}
 	endpoint, err := browser.ResolveJevConfig(ctx, d.store, config, nil)
 	if err != nil {
+		if errors.Is(err, browser.ErrJevUnconfigured) {
+			// Deterministic fallback when no decision model is configured:
+			// accept files backed by an explicit native fileChange write record,
+			// leaving uncertain command-only candidates as references without erroring.
+			delivered := map[string]string{}
+			for _, candidate := range input.Candidates {
+				for _, op := range candidate.Operations {
+					if op.Kind == "fileChange" && op.ID != "" {
+						delivered[candidate.File.ID] = op.ID
+						break
+					}
+				}
+			}
+			return delivered, nil
+		}
 		return nil, fmt.Errorf("System One 产物核验不可用：%w", err)
 	}
 	client := d.client

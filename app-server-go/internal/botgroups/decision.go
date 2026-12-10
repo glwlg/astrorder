@@ -68,6 +68,9 @@ func (d *systemOneDecider) Decide(ctx context.Context, input DecisionInput) (Dec
 	}
 	endpoint, err := browser.ResolveJevConfig(ctx, d.store, config, nil)
 	if err != nil {
+		if errors.Is(err, browser.ErrJevUnconfigured) {
+			return directDispatchFallback(input), nil
+		}
 		return Decision{}, fmt.Errorf("System One 不可用：%w", err)
 	}
 	questions := make(map[string]any, len(input.Candidates)+1)
@@ -113,4 +116,27 @@ func (d *systemOneDecider) Decide(ctx context.Context, input DecisionInput) (Dec
 	}
 	decision.Complete = choice == "complete"
 	return decision, nil
+}
+
+// directDispatchFallback provides deterministic coordination when no System One
+// decision model is configured: immediately dispatch unread messages to idle
+// addressed members and mark the round complete once no candidates remain active.
+func directDispatchFallback(input DecisionInput) Decision {
+	decision := Decision{Send: make(map[string]bool, len(input.Candidates))}
+	anyBusy := false
+	anySend := false
+	for _, candidate := range input.Candidates {
+		if candidate.Busy {
+			anyBusy = true
+			decision.Send[candidate.MemberID] = false
+			continue
+		}
+		shouldSend := len(candidate.Unread) > 0
+		decision.Send[candidate.MemberID] = shouldSend
+		if shouldSend {
+			anySend = true
+		}
+	}
+	decision.Complete = !anyBusy && !anySend
+	return decision
 }

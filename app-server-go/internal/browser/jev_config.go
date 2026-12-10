@@ -7,23 +7,54 @@ import (
 	"net/url"
 	"strings"
 
+	"astrorder.dev/app-server/internal/aiprovider"
 	"astrorder.dev/app-server/internal/modelgateway"
 	"astrorder.dev/app-server/internal/store"
 )
 
 const JevConfigPreference = "services:jev"
 
+// ErrJevUnconfigured indicates no System One / Jev decision model credentials
+// are configured (distinct from a configured endpoint failing at runtime).
+var ErrJevUnconfigured = errors.New("请配置独立决策模型 API Key")
+
+type jevUnconfiguredError struct {
+	msg string
+}
+
+func (e jevUnconfiguredError) Error() string { return e.msg }
+func (e jevUnconfiguredError) Unwrap() error { return ErrJevUnconfigured }
+
 type JevConfig struct {
-	Mode  string `json:"mode"`
-	Model string `json:"model"`
+	Mode        string `json:"mode"`
+	Model       string `json:"model"`
+	CustomURL   string `json:"custom_url,omitempty"`
+	CustomModel string `json:"custom_model,omitempty"`
+}
+
+// ValidateStandaloneURL verifies a user-provided standalone System One endpoint URL.
+// Empty string is valid and resolves to DefaultJevURL.
+func ValidateStandaloneURL(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", nil
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Host == "" || parsed.User != nil || parsed.Fragment != "" {
+		return "", errors.New("独立决策模型接口 URL 无效，请填写 http:// 或 https:// 开头的完整地址")
+	}
+	return parsed.String(), nil
 }
 
 func (c JevConfig) Validate() error {
 	if c.Mode != "official" && c.Mode != "gateway" {
-		return errors.New("请选择通过 LLM 网关或 System One 官方")
+		return errors.New("请选择通过 LLM 网关或独立决策模型")
 	}
 	if c.Mode == "gateway" && strings.TrimSpace(c.Model) == "" {
 		return errors.New("请选择 System One 模型")
+	}
+	if _, err := ValidateStandaloneURL(c.CustomURL); err != nil {
+		return err
 	}
 	return nil
 }
@@ -58,14 +89,26 @@ func ResolveJevConfig(ctx context.Context, st *store.Store, config JevConfig, of
 		return JevEndpoint{}, err
 	}
 	if config.Mode == "official" {
+		endpointURL, err := ValidateStandaloneURL(config.CustomURL)
+		if err != nil {
+			return JevEndpoint{}, err
+		}
+		isCustomPrivate := endpointURL != "" && aiprovider.IsPrivateEndpoint(endpointURL)
+		if endpointURL == "" {
+			endpointURL = DefaultJevURL
+		}
+		model := strings.TrimSpace(config.CustomModel)
+		if model == "" {
+			model = DefaultJevModel
+		}
 		key := GetJevKey(ctx, st)
 		if officialKey != nil {
 			key = strings.TrimSpace(*officialKey)
 		}
-		if key == "" {
-			return JevEndpoint{}, errors.New("请配置 System One 官方 API Key")
+		if key == "" && !isCustomPrivate {
+			return JevEndpoint{}, ErrJevUnconfigured
 		}
-		return JevEndpoint{URL: defaultJevURL, APIKey: key, Model: "jev-latest"}, nil
+		return JevEndpoint{URL: endpointURL, APIKey: key, Model: model}, nil
 	}
 	if st == nil {
 		return JevEndpoint{}, errors.New("LLM 网关配置不可用")
@@ -75,7 +118,7 @@ func ResolveJevConfig(ctx context.Context, st *store.Store, config JevConfig, of
 		return JevEndpoint{}, err
 	}
 	if gateway.APIKey == "" {
-		return JevEndpoint{}, errors.New("请先在 LLM 网关中保存网关密钥")
+		return JevEndpoint{}, jevUnconfiguredError{msg: "请先在 LLM 网关中保存网关密钥"}
 	}
 	base, err := url.Parse(strings.TrimRight(gateway.InferenceURL, "/"))
 	if err != nil || (base.Scheme != "https" && base.Scheme != "http") || base.Host == "" || base.User != nil || base.RawQuery != "" || base.Fragment != "" {

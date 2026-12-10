@@ -802,6 +802,7 @@ func (m *PipelineWatchManager) finalizeTerminal(ctx context.Context, entry *watc
 	entry.cancel = nil
 
 	projectPath := entry.record.ProjectPath
+	workspace := entry.record.Workspace
 	headSHA := entry.headSHA
 	branch := entry.branch
 	notifyOnSuccess := entry.record.NotifyOnSuccess
@@ -865,6 +866,47 @@ func (m *PipelineWatchManager) finalizeTerminal(ctx context.Context, entry *watc
 		} else {
 			notified = true
 		}
+	}
+
+	if status == "failed" && m.service != nil && m.service.options.EventPub != nil {
+		jobName := ""
+		stageName := ""
+		if len(failedJobs) > 0 {
+			jobName = failedJobs[0].Name
+			stageName = failedJobs[0].Stage
+		}
+		projName := projectPath
+		if idx := strings.LastIndex(projName, "/"); idx >= 0 && idx+1 < len(projName) {
+			projName = projName[idx+1:]
+		}
+		summaryText := strings.TrimSpace(summary.CommitTitle)
+		if jobName != "" {
+			if summaryText != "" {
+				summaryText = fmt.Sprintf("失败作业 %s (%s) · %s", jobName, stageName, summaryText)
+			} else {
+				summaryText = fmt.Sprintf("失败作业 %s (%s)", jobName, stageName)
+			}
+		}
+		if summaryText == "" {
+			summaryText = fmt.Sprintf("分支 %s 流水线 #%d 运行失败", summary.Ref, summary.ID)
+		}
+		pubCtx, pubCancel := context.WithTimeout(finalCtx, 2*time.Second)
+		_ = m.service.options.EventPub.Publish(pubCtx, "gitlab.pipeline.failed", map[string]any{
+			"pipeline_id":      strconv.FormatInt(summary.ID, 10),
+			"project_path":     projectPath,
+			"project_name":     projName,
+			"project_id":       projectPath,
+			"ref":              summary.Ref,
+			"sha":              summary.SHA,
+			"web_url":          summary.WebURL,
+			"workspace":        workspace,
+			"stage":            stageName,
+			"job_name":         jobName,
+			"failed_job_count": len(failedJobs),
+			"title":            fmt.Sprintf("GitLab CI 失败 · %s (%s)", projName, summary.Ref),
+			"summary":          summaryText,
+		})
+		pubCancel()
 	}
 
 	m.mu.Lock()

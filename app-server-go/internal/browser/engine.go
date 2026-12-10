@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 
+	"astrorder.dev/app-server/internal/aiprovider"
+	"astrorder.dev/app-server/internal/llmcompat"
 	"astrorder.dev/app-server/internal/store"
 )
 
@@ -140,6 +142,23 @@ func runEngine(ctx context.Context, payload engineRequest) (engineResult, error)
 	return result, nil
 }
 
+func validateBrowserUseLLM(llm LLMConfig) error {
+	proto := llmcompat.NormalizeProtocol(llm.Protocol)
+	switch proto {
+	case llmcompat.ProtocolAgent:
+		return errors.New("当前默认通用模型为「Agent 免 Key 直连」，Browser Use 子引擎仅支持 OpenAI 兼容 HTTP API；无需网关或额外配置，调用方 Agent 可直接改用 browser eval / browser.cdp 与 browser.screenshot 完成浏览器操作，或在「AI 供应商」中配置任意 OpenAI 兼容模型（如 DeepSeek/Qwen/本地 Ollama）后使用 browser.run")
+	case llmcompat.ProtocolGemini:
+		return errors.New("当前默认通用模型为 Gemini 原生协议，Browser Use 子引擎仅支持 OpenAI 兼容 HTTP API；调用方 Agent 可直接改用 browser eval / browser.cdp 与 browser.screenshot 完成浏览器操作，或在「AI 供应商」中将默认通用模型切换为 OpenAI 兼容模型")
+	}
+	baseURL := strings.TrimSpace(llm.BaseURL)
+	model := strings.TrimSpace(llm.Model)
+	apiKey := strings.TrimSpace(llm.APIKey)
+	if baseURL == "" || model == "" || (apiKey == "" && !aiprovider.IsPrivateEndpoint(baseURL)) {
+		return errors.New("未配置可用于 Browser Use 的 OpenAI 兼容默认通用模型（无需网关，DeepSeek/Qwen/OpenAI 或本地 Ollama 均可）；调用方 Agent 可直接改用 browser eval / browser.cdp 与 browser.screenshot 完成浏览器操作")
+	}
+	return nil
+}
+
 func (m *SessionManager) RunExternalBrowserTask(ctx context.Context, req BrowserTaskRequest, st *store.Store) (*BrowserTaskResult, error) {
 	parsed, err := url.Parse(req.URL)
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
@@ -159,8 +178,10 @@ func (m *SessionManager) RunExternalBrowserTask(ctx context.Context, req Browser
 		return nil, err
 	}
 	llm := GetLLMConfig(ctx, st)
-	if engine == "browser_use" && (llm.APIKey == "" || llm.Model == "" || llm.BaseURL == "") {
-		return nil, errors.New("请先配置普通模型服务")
+	if engine == "browser_use" {
+		if err := validateBrowserUseLLM(llm); err != nil {
+			return nil, err
+		}
 	}
 	payload := engineRequest{
 		Engine: engine, URL: req.URL, Goal: req.Goal, Inputs: req.Inputs,

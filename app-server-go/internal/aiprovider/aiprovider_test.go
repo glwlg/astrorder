@@ -203,3 +203,108 @@ func TestAgentBackedProviderWithoutAPIKey(t *testing.T) {
 		t.Fatalf("expected deduplication by AgentID, got id=%s len=%d", saved2.ID, len(cfg2.Providers))
 	}
 }
+
+func TestEmbeddingResolutionExplicitAutoDetectAndDeleteCleanup(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+
+	// 1. Standard OpenAI provider with text-embedding-3-small + Agent provider (must be ignored for embedding)
+	oaiKey := "sk-openai-1234567890"
+	_, oai, err := UpsertProvider(ctx, st, ProviderPatch{
+		Name:     "OpenAI",
+		Protocol: llmcompat.ProtocolOpenAI,
+		BaseURL:  "https://api.openai.com/v1",
+		APIKey:   &oaiKey,
+		Models:   []string{"gpt-4.1-mini", "text-embedding-3-small"},
+	})
+	if err != nil {
+		t.Fatalf("upsert openai: %v", err)
+	}
+	_, agentPrv, err := UpsertProvider(ctx, st, ProviderPatch{
+		Name:      "Codex",
+		Protocol:  llmcompat.ProtocolAgent,
+		AgentID:   "codex-local",
+		AgentKind: "codex",
+		Models:    []string{"group/eb"},
+	})
+	if err != nil {
+		t.Fatalf("upsert agent: %v", err)
+	}
+
+	// Auto-detect picks OpenAI text-embedding-3-small (skipping agent provider even if it lists group/eb)
+	emb, ok := ResolveEmbedding(ctx, st)
+	if !ok || emb.ProviderID != oai.ID || emb.Model != "text-embedding-3-small" {
+		t.Fatalf("expected OpenAI auto-detected embedding, got ok=%v emb=%+v", ok, emb)
+	}
+
+	// 2. Adding Magpie with group/eb takes priority over OpenAI even when Magpie also lists bge-m3
+	mpKey := "sk-magpie-1234567890"
+	safe := true
+	cfg, mp, err := UpsertProvider(ctx, st, ProviderPatch{
+		Name:          "公司 Magpie",
+		Protocol:      llmcompat.ProtocolOpenAI,
+		Vendor:        VendorMagpie,
+		BaseURL:       "http://192.168.1.100:3425/v1",
+		APIKey:        &mpKey,
+		Models:        []string{"guolian-llm", "bge-m3", "group/eb"},
+		SensitiveSafe: &safe,
+	})
+	if err != nil {
+		t.Fatalf("upsert magpie: %v", err)
+	}
+	emb, ok = ResolveEmbedding(ctx, st)
+	if !ok || emb.ProviderID != mp.ID || emb.Model != "group/eb" || emb.SensitiveSafe == nil || !*emb.SensitiveSafe {
+		t.Fatalf("expected Magpie group/eb priority with SensitiveSafe preserved, got ok=%v emb=%+v", ok, emb)
+	}
+	pub := cfg.ToPublic()
+	if !pub.EffectiveEmbeddingConfigured || pub.EffectiveEmbeddingModel != "group/eb" || pub.EffectiveEmbeddingProviderName != "公司 Magpie" {
+		t.Fatalf("unexpected PublicConfig effective embedding fields: %+v", pub)
+	}
+
+	// 3. Explicit override wins over auto-detection and adds custom model onto provider
+	cfg, err = SetEmbeddingDefault(ctx, st, oai.ID, "text-embedding-3-large")
+	if err != nil {
+		t.Fatalf("SetEmbeddingDefault failed: %v", err)
+	}
+	if cfg.EmbeddingProviderID != oai.ID || cfg.EmbeddingModel != "text-embedding-3-large" {
+		t.Fatalf("unexpected explicit embedding config: %+v", cfg)
+	}
+	emb, ok = ResolveEmbedding(ctx, st)
+	if !ok || emb.ProviderID != oai.ID || emb.Model != "text-embedding-3-large" {
+		t.Fatalf("expected explicit override to win, got ok=%v emb=%+v", ok, emb)
+	}
+
+	// Agent provider must be rejected for SetEmbeddingDefault
+	if _, err := SetEmbeddingDefault(ctx, st, agentPrv.ID, "group/eb"); err == nil {
+		t.Fatal("expected error when setting agent provider as embedding default")
+	}
+
+	// 4. Clearing explicit override falls back cleanly to Magpie auto-detect
+	cfg, err = SetEmbeddingDefault(ctx, st, "", "")
+	if err != nil {
+		t.Fatalf("clear SetEmbeddingDefault failed: %v", err)
+	}
+	if cfg.EmbeddingProviderID != "" || cfg.EmbeddingModel != "" {
+		t.Fatalf("expected cleared explicit embedding fields, got %+v", cfg)
+	}
+	emb, ok = ResolveEmbedding(ctx, st)
+	if !ok || emb.ProviderID != mp.ID || emb.Model != "group/eb" {
+		t.Fatalf("expected fallback to Magpie group/eb after clear, got ok=%v emb=%+v", ok, emb)
+	}
+
+	// 5. Deleting explicitly selected embedding provider clears EmbeddingProviderID & EmbeddingModel
+	if _, err := SetEmbeddingDefault(ctx, st, mp.ID, "group/eb"); err != nil {
+		t.Fatalf("set magpie embedding default: %v", err)
+	}
+	afterDel, err := DeleteProvider(ctx, st, mp.ID)
+	if err != nil {
+		t.Fatalf("DeleteProvider magpie: %v", err)
+	}
+	if afterDel.EmbeddingProviderID != "" || afterDel.EmbeddingModel != "" {
+		t.Fatalf("expected DeleteProvider to clear embedding selection, got %+v", afterDel)
+	}
+	emb, ok = ResolveEmbedding(ctx, st)
+	if !ok || emb.ProviderID != oai.ID || emb.Model != "text-embedding-3-small" {
+		t.Fatalf("expected fallback to remaining OpenAI embedding after deleting Magpie, got ok=%v emb=%+v", ok, emb)
+	}
+}

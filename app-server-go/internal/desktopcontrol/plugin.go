@@ -12,7 +12,9 @@ import (
 	"strings"
 	"time"
 
+	"astrorder.dev/app-server/internal/decision"
 	"astrorder.dev/app-server/internal/pluginhost"
+	"astrorder.dev/app-server/internal/store"
 )
 
 //go:embed SKILL.md
@@ -38,14 +40,31 @@ type Options struct {
 	// Driver optionally injects a custom Driver (e.g. fake driver in unit tests).
 	// When nil, the platform default driver is selected (Windows-MCP on Windows, stub on other OSes).
 	Driver Driver
-	Logger *slog.Logger
+	// Store enables multimodal visual state-guard and visual_check via the configured System One decision model.
+	Store *store.Store
+	// EventPublisher optionally broadcasts transient desktop_control.overlay_yield events
+	// so full-screen always-on-top overlays (e.g. Noosphere Avatar) auto-hide during control.
+	EventPublisher EventPublisher
+	// ShouldYield optionally gates overlay yield (e.g. only when Noosphere Avatar plugin is enabled).
+	ShouldYield func(ctx context.Context) bool
+	// IsStewardBusy reports whether a Steward voice turn is currently running so multi-step
+	// desktop control holds yield cleanly across Agent thinking pauses without flickering.
+	IsStewardBusy func() bool
+	// ControlAvatarDisplay handles the "avatar_display" capability (fullscreen | mini | hidden | status).
+	ControlAvatarDisplay func(ctx context.Context, mode, corner string, keepVoice *bool, reason string) (map[string]any, error)
+	HTTPClient           *http.Client
+	Logger               *slog.Logger
 }
 
 // Service implements Astrorder's platform-abstracted Desktop Control builtin plugin.
 type Service struct {
-	readConfigFn func(ctx context.Context) (map[string]any, error)
-	driver       Driver
-	logger       *slog.Logger
+	readConfigFn         func(ctx context.Context) (map[string]any, error)
+	driver               Driver
+	store                *store.Store
+	overlayYield         *overlayYieldCoordinator
+	controlAvatarDisplay func(ctx context.Context, mode, corner string, keepVoice *bool, reason string) (map[string]any, error)
+	httpClient           *http.Client
+	logger               *slog.Logger
 }
 
 // NewService creates a new Desktop Control plugin service.
@@ -55,8 +74,14 @@ func NewService(opts Options) *Service {
 		logger = slog.Default()
 	}
 	svc := &Service{
-		readConfigFn: opts.ReadConfig,
-		logger:       logger,
+		readConfigFn:         opts.ReadConfig,
+		store:                opts.Store,
+		controlAvatarDisplay: opts.ControlAvatarDisplay,
+		httpClient:           opts.HTTPClient,
+		logger:               logger,
+	}
+	if opts.EventPublisher != nil {
+		svc.overlayYield = newOverlayYieldCoordinator(opts.EventPublisher, opts.ShouldYield, opts.IsStewardBusy, overlayYieldConfig{})
 	}
 	if opts.Driver != nil {
 		svc.driver = opts.Driver
@@ -64,6 +89,31 @@ func NewService(opts Options) *Service {
 		svc.driver = newPlatformDriver(svc.EffectiveConfig)
 	}
 	return svc
+}
+
+// SetAvatarDisplayController wires late-initialized concierge display control & steward busy hooks.
+func (s *Service) SetAvatarDisplayController(
+	controlFn func(ctx context.Context, mode, corner string, keepVoice *bool, reason string) (map[string]any, error),
+	isStewardBusy func() bool,
+) {
+	if s == nil {
+		return
+	}
+	s.controlAvatarDisplay = controlFn
+	if s.overlayYield != nil && isStewardBusy != nil {
+		s.overlayYield.mu.Lock()
+		s.overlayYield.isStewardBusy = isStewardBusy
+		s.overlayYield.mu.Unlock()
+	}
+}
+
+// NotifyExplicitOverlayMode cancels pending temporary yield auto-restore when the Agent
+// or user explicitly chose the avatar's display mode ("fullscreen", "mini", or "hidden").
+func (s *Service) NotifyExplicitOverlayMode(mode string) {
+	if s == nil || s.overlayYield == nil {
+		return
+	}
+	s.overlayYield.NotifyExplicitOverlayMode(mode)
 }
 
 // EffectiveConfig returns the normalized plugin Config from persisted KV values.
@@ -195,12 +245,26 @@ func (s *Service) Manifest() pluginhost.Manifest {
 				},
 				{
 					ID:      "screenshot",
-					Summary: "Capture host desktop screenshot image (materialized to local file path by astrorder-agent).",
+					Summary: "Capture host desktop screenshot image (materialized to local file path by astrorder-agent) with automatic multimodal visual_guard blocker detection when a decision model is configured.",
 					InputSchema: map[string]any{
 						"use_annotation":        "optional bool (default false): annotate UI elements",
 						"display":               "optional display index list (e.g. [0] or '0,1')",
 						"width_reference_line":  "optional int reference grid columns",
 						"height_reference_line": "optional int reference grid rows",
+						"expected_goal":         "optional string: describe the expected goal so visual_guard checks whether it is achieved",
+						"skip_visual_guard":     "optional bool (default false): skip multimodal screen guard evaluation",
+					},
+				},
+				{
+					ID:      "visual_check",
+					Summary: "Run multimodal UI visual regression QA (layout overlap/crushing, text clipping, contrast/theme, blank render) and screen-blocker guard on provided screenshot path(s) or a fresh desktop screenshot.",
+					InputSchema: map[string]any{
+						"image_path":     "optional local screenshot path to inspect instead of capturing the live desktop",
+						"image_paths":    "optional list of 1..4 local screenshot paths to inspect together",
+						"context":        "optional description of the UI view or change being verified",
+						"viewport_hint":  "optional viewport/theme hint (e.g. 'desktop 1440x900 light')",
+						"display":        "optional display index list when capturing live desktop",
+						"use_annotation": "optional bool (default false) when capturing live desktop",
 					},
 				},
 				{
@@ -288,6 +352,16 @@ func (s *Service) Manifest() pluginhost.Manifest {
 						"text": "required text when mode='set'",
 					},
 				},
+				{
+					ID:      "avatar_display",
+					Summary: "Switch Astrorder desktop holographic avatar between fullscreen, corner mini orb, or completely hidden (with voice mic & TTS kept active), or query status.",
+					InputSchema: map[string]any{
+						"mode":       "fullscreen | mini | hidden | status",
+						"corner":     "optional corner for mini mode: bottom_right | bottom_left | top_right | top_left",
+						"keep_voice": "optional bool (default true): keep hands-free voice mic & TTS active while hidden",
+						"reason":     "optional brief reason (e.g. watching video, background music)",
+					},
+				},
 			},
 		},
 	}
@@ -321,10 +395,13 @@ func (s *Service) InvokeCapability(ctx context.Context, capID string, payload ma
 	if action == "status" {
 		return s.buildStatus(ctx), nil
 	}
+	if action == "avatar_display" {
+		return s.invokeAvatarDisplay(ctx, payload)
+	}
 
 	// Validate action name before checking mode so typos surface clearly.
 	switch action {
-	case "displays", "snapshot", "screenshot", "app", "click", "type", "scroll", "move", "shortcut", "wait", "clipboard":
+	case "displays", "snapshot", "screenshot", "visual_check", "app", "click", "type", "scroll", "move", "shortcut", "wait", "clipboard":
 	default:
 		return nil, fmt.Errorf("%w: %q", ErrUnknownAction, capID)
 	}
@@ -340,7 +417,234 @@ func (s *Service) InvokeCapability(ctx context.Context, capID string, payload ma
 		}
 	}
 
-	return s.driver.Invoke(ctx, action, payload)
+	if requiresOverlayYield(action, payload) && s.overlayYield != nil {
+		releaseYield := s.overlayYield.Acquire(ctx, action)
+		defer releaseYield()
+	}
+
+	if action == "visual_check" {
+		return s.invokeVisualCheck(ctx, payload)
+	}
+
+	res, err := s.driver.Invoke(ctx, action, payload)
+	if err != nil {
+		return nil, err
+	}
+	if (action == "screenshot" || action == "snapshot") && res != nil && len(res.Images) > 0 && s.store != nil && !payloadBool(payload, "skip_visual_guard") {
+		s.attachVisualGuard(ctx, res, payloadString(payload, "expected_goal", "goal"))
+	}
+	return res, nil
+}
+
+func (s *Service) attachVisualGuard(ctx context.Context, res *CallResult, expectedGoal string) {
+	if s.store == nil || res == nil || len(res.Images) == 0 {
+		return
+	}
+	first := res.Images[0]
+	if strings.TrimSpace(first.DataBase64) == "" {
+		return
+	}
+	guardCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	verdict, err := decision.EvaluateScreenGuard(guardCtx, s.store, decision.ScreenGuardRequest{
+		Source: "desktop",
+		Image: decision.ImageInput{
+			MediaType: first.MimeType,
+			DataURI:   first.DataBase64,
+		},
+		ExpectedGoal: expectedGoal,
+		HTTPClient:   s.httpClient,
+	})
+	if err != nil {
+		return
+	}
+	res.VisualGuard = verdict
+}
+
+func (s *Service) invokeAvatarDisplay(ctx context.Context, payload map[string]any) (any, error) {
+	if s.controlAvatarDisplay == nil {
+		return nil, errors.New("noosphere avatar display controller is not configured")
+	}
+	mode := payloadString(payload, "mode", "state")
+	corner := payloadString(payload, "corner", "position")
+	reason := payloadString(payload, "reason", "note")
+	var keepVoice *bool
+	if raw, ok := payload["keep_voice"]; ok && raw != nil {
+		b := payloadBool(payload, "keep_voice")
+		keepVoice = &b
+	}
+	res, err := s.controlAvatarDisplay(ctx, mode, corner, keepVoice, reason)
+	if err != nil {
+		return nil, err
+	}
+	// If Agent explicitly hid or shrank the avatar right before a subsequent desktop capture,
+	// give Windows DWM a brief settle moment so the window finishes updating cleanly.
+	lowerMode := strings.ToLower(strings.TrimSpace(mode))
+	if lowerMode == "hidden" || lowerMode == "hide" || lowerMode == "mini" || lowerMode == "compact" {
+		timer := time.NewTimer(160 * time.Millisecond)
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			timer.Stop()
+		}
+	}
+	return res, nil
+}
+
+func (s *Service) invokeVisualCheck(ctx context.Context, payload map[string]any) (any, error) {
+	if s.store == nil {
+		return nil, errors.New("decision model store is not configured")
+	}
+	paths := extractStringSlice(payload, "image_paths")
+	if single := payloadString(payload, "image_path", "path"); single != "" {
+		paths = append([]string{single}, paths...)
+	}
+
+	inputs := make([]decision.ImageInput, 0, 4)
+	labels := make([]string, 0, 4)
+	var captured *CallResult
+
+	if len(paths) > 0 {
+		for _, p := range paths {
+			inputs = append(inputs, decision.ImageInput{FilePath: p})
+			labels = append(labels, p)
+		}
+	} else {
+		shotPayload := map[string]any{}
+		if v, ok := payload["display"]; ok {
+			shotPayload["display"] = v
+		}
+		if v, ok := payload["use_annotation"]; ok {
+			shotPayload["use_annotation"] = v
+		}
+		res, err := s.driver.Invoke(ctx, "screenshot", shotPayload)
+		if err != nil {
+			return nil, err
+		}
+		captured = res
+		for i, img := range res.Images {
+			if strings.TrimSpace(img.DataBase64) == "" {
+				continue
+			}
+			inputs = append(inputs, decision.ImageInput{
+				MediaType: img.MimeType,
+				DataURI:   img.DataBase64,
+			})
+			labels = append(labels, fmt.Sprintf("desktop_capture_%d", i+1))
+		}
+	}
+	if len(inputs) == 0 {
+		return nil, fmt.Errorf("%w: no screenshot image available for visual_check", ErrInvalidInput)
+	}
+
+	uiVerdict, err := decision.EvaluateUIVisualHealth(ctx, s.store, decision.UIVisualCheckRequest{
+		Images:       inputs,
+		Labels:       labels,
+		Context:      payloadString(payload, "context", "description"),
+		ViewportHint: payloadString(payload, "viewport_hint", "viewport"),
+		HTTPClient:   s.httpClient,
+	})
+	if err != nil {
+		if errors.Is(err, decision.ErrUnconfigured) || errors.Is(err, decision.ErrBlockedExternal) {
+			reason := "decision_model_unconfigured"
+			msg := "未配置多模态决策模型，已跳过自动视觉评分；请调用方 Agent 直接查看本次返回的截图自行核验桌面界面效果（无需网关或决策模型）。"
+			if errors.Is(err, decision.ErrBlockedExternal) {
+				reason = "external_channel_blocked"
+				msg = "当前决策模型通道受脱敏安全策略限制，已跳过自动视觉评分；请调用方 Agent 直接查看本次返回的截图自行核验桌面界面效果。"
+			}
+			out := map[string]any{
+				"ok":          true,
+				"action":      "visual_check",
+				"skipped":     true,
+				"skip_reason": reason,
+				"message":     msg,
+			}
+			if captured != nil {
+				out["platform"] = captured.Platform
+				out["backend"] = captured.Backend
+				out["images"] = captured.Images
+			}
+			return out, nil
+		}
+		return nil, err
+	}
+
+	guardVerdict, _ := decision.EvaluateScreenGuard(ctx, s.store, decision.ScreenGuardRequest{
+		Source:       "desktop",
+		Image:        inputs[0],
+		ExpectedGoal: payloadString(payload, "expected_goal", "goal"),
+		HTTPClient:   s.httpClient,
+	})
+
+	out := map[string]any{
+		"ok":           uiVerdict.Passed,
+		"action":       "visual_check",
+		"visual_check": uiVerdict,
+	}
+	if guardVerdict != nil {
+		out["visual_guard"] = guardVerdict
+	}
+	if captured != nil {
+		out["platform"] = captured.Platform
+		out["backend"] = captured.Backend
+		out["images"] = captured.Images
+	}
+	return out, nil
+}
+
+func payloadBool(payload map[string]any, keys ...string) bool {
+	for _, k := range keys {
+		raw, ok := payload[k]
+		if !ok || raw == nil {
+			continue
+		}
+		switch v := raw.(type) {
+		case bool:
+			return v
+		case string:
+			s := strings.ToLower(strings.TrimSpace(v))
+			if s == "true" || s == "1" || s == "yes" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func extractStringSlice(payload map[string]any, key string) []string {
+	raw, ok := payload[key]
+	if !ok || raw == nil {
+		return nil
+	}
+	switch v := raw.(type) {
+	case []string:
+		out := make([]string, 0, len(v))
+		for _, item := range v {
+			if s := strings.TrimSpace(item); s != "" {
+				out = append(out, s)
+			}
+		}
+		return out
+	case []any:
+		out := make([]string, 0, len(v))
+		for _, item := range v {
+			if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
+				out = append(out, strings.TrimSpace(s))
+			}
+		}
+		return out
+	case string:
+		parts := strings.Split(v, ",")
+		out := make([]string, 0, len(parts))
+		for _, p := range parts {
+			if s := strings.TrimSpace(p); s != "" {
+				out = append(out, s)
+			}
+		}
+		return out
+	default:
+		return nil
+	}
 }
 
 // CollectSignals returns no signals for the desktop-control plugin.
@@ -357,8 +661,20 @@ func (s *Service) OnEnabledChanged(ctx context.Context, enabled bool) {
 	}
 }
 
+// ReleaseOverlayYieldNow immediately restores any yielded full-screen overlay when
+// no desktop-control call is currently in flight (e.g. right after a voice turn finishes).
+func (s *Service) ReleaseOverlayYieldNow(ctx context.Context, reason string) bool {
+	if s == nil || s.overlayYield == nil {
+		return false
+	}
+	return s.overlayYield.ReleaseNow(ctx, reason)
+}
+
 // Close releases the underlying desktop driver process on server shutdown.
 func (s *Service) Close(ctx context.Context) error {
+	if s.overlayYield != nil {
+		s.overlayYield.Close(ctx)
+	}
 	return s.driver.Close(ctx)
 }
 

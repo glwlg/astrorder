@@ -13,8 +13,10 @@ import (
 	"testing"
 	"time"
 
+	"astrorder.dev/app-server/internal/aiprovider"
 	"astrorder.dev/app-server/internal/auth"
 	"astrorder.dev/app-server/internal/config"
+	"astrorder.dev/app-server/internal/llmcompat"
 	"astrorder.dev/app-server/internal/store"
 	"github.com/coder/websocket"
 )
@@ -316,8 +318,8 @@ func (p *fakePublisher) Publish(ctx context.Context, name string, data map[strin
 
 func TestBrowserRegistrationContract(t *testing.T) {
 	registrations := Registrations()
-	if len(registrations) != 12 {
-		t.Fatalf("expected 12 browser registrations, got %d", len(registrations))
+	if len(registrations) != 13 {
+		t.Fatalf("expected 13 browser registrations, got %d", len(registrations))
 	}
 
 	foundScreenshot := false
@@ -741,4 +743,92 @@ func TestProxyBrowserStripsHeadersAndInjectsBase(t *testing.T) {
 	if !strings.Contains(body, "<base href=") {
 		t.Fatalf("<base href> was not injected into HTML: %s", body)
 	}
+}
+
+func TestBrowserUseLLMValidationAndAIProviderResolution(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("agent direct-connect gives actionable fallback message", func(t *testing.T) {
+		st, err := store.Open(filepath.Join(t.TempDir(), "agent.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = st.Close() })
+		_, err = aiprovider.SaveConfig(ctx, st, aiprovider.Config{
+			DefaultProviderID: "prv_agent",
+			DefaultModel:      "gpt-6-luna",
+			Providers: []aiprovider.Provider{{
+				ID:        "prv_agent",
+				Name:      "Codex (免 Key 直连)",
+				Protocol:  llmcompat.ProtocolAgent,
+				AgentID:   "local-codex",
+				AgentKind: "codex",
+				Models:    []string{"gpt-6-luna"},
+				Enabled:   true,
+			}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		llm := GetLLMConfig(ctx, st)
+		if llm.Protocol != llmcompat.ProtocolAgent {
+			t.Fatalf("expected protocol agent, got %#v", llm)
+		}
+		err = validateBrowserUseLLM(llm)
+		if err == nil || !strings.Contains(err.Error(), "Agent 免 Key 直连") || !strings.Contains(err.Error(), "browser.cdp") {
+			t.Fatalf("unexpected error for agent direct-connect: %v", err)
+		}
+	})
+
+	t.Run("gemini protocol explains openai compatibility requirement", func(t *testing.T) {
+		err := validateBrowserUseLLM(LLMConfig{
+			Protocol: llmcompat.ProtocolGemini,
+			BaseURL:  "https://generativelanguage.googleapis.com/v1beta",
+			APIKey:   "gem-key",
+			Model:    "gemini-2.5-flash",
+		})
+		if err == nil || !strings.Contains(err.Error(), "Gemini") || !strings.Contains(err.Error(), "browser.cdp") {
+			t.Fatalf("unexpected error for gemini protocol: %v", err)
+		}
+	})
+
+	t.Run("private local endpoint without api key is allowed", func(t *testing.T) {
+		st, err := store.Open(filepath.Join(t.TempDir(), "ollama.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = st.Close() })
+		_, err = aiprovider.SaveConfig(ctx, st, aiprovider.Config{
+			DefaultProviderID: "prv_ollama",
+			DefaultModel:      "qwen2.5:14b",
+			Providers: []aiprovider.Provider{{
+				ID:       "prv_ollama",
+				Name:     "Local Ollama",
+				Protocol: llmcompat.ProtocolOpenAI,
+				BaseURL:  "http://127.0.0.1:11434/v1",
+				Models:   []string{"qwen2.5:14b"},
+				Enabled:  true,
+			}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		llm := GetLLMConfig(ctx, st)
+		if err := validateBrowserUseLLM(llm); err != nil {
+			t.Fatalf("expected local ollama endpoint without API key to pass, got: %v", err)
+		}
+	})
+
+	t.Run("public endpoint without api key fails with cdp guidance", func(t *testing.T) {
+		st, err := store.Open(filepath.Join(t.TempDir(), "empty.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = st.Close() })
+		llm := GetLLMConfig(ctx, st)
+		err = validateBrowserUseLLM(llm)
+		if err == nil || !strings.Contains(err.Error(), "browser.cdp") || !strings.Contains(err.Error(), "无需网关") {
+			t.Fatalf("unexpected error for unconfigured public endpoint: %v", err)
+		}
+	})
 }

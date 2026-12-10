@@ -1,5 +1,7 @@
 package meetings
 
+import "astrorder.dev/app-server/internal/decision"
+
 // MeetingActionItem represents a single follow-up action item extracted from a meeting,
 // aligned with personal OfficeTodoItem capabilities (notes, reminders, recurrence, links, calibration).
 type MeetingActionItem struct {
@@ -120,23 +122,26 @@ type SummarizeRequest struct {
 	PreviousDecisions   []string            `json:"previous_decisions,omitempty"`
 	PreviousRisks       []string            `json:"previous_risks,omitempty"`
 	PreviousActionItems []MeetingActionItem `json:"previous_action_items,omitempty"`
+	Force               bool                `json:"force,omitempty"`
 }
 
 // SummarizeResponse is returned by POST /api/v1/meetings/summarize.
 type SummarizeResponse struct {
-	OK              bool                `json:"ok"`
-	Mode            string              `json:"mode"` // "llm" | "prompt_only"
-	LLMConfigured   bool                `json:"llm_configured"`
-	Model           string              `json:"model,omitempty"`
-	Title           string              `json:"title"`
-	Summary         string              `json:"summary"`
-	Topics          []MeetingTopic      `json:"topics"`
-	Decisions       []string            `json:"decisions"`
-	Risks           []string            `json:"risks"`
-	ActionItems     []MeetingActionItem `json:"action_items"`
-	MinutesMarkdown string              `json:"minutes_markdown"`
-	AssembledPrompt string              `json:"assembled_prompt"`
-	Message         string              `json:"message,omitempty"`
+	OK              bool                         `json:"ok"`
+	Mode            string                       `json:"mode"` // "llm" | "prompt_only"
+	LLMConfigured   bool                         `json:"llm_configured"`
+	Model           string                       `json:"model,omitempty"`
+	Title           string                       `json:"title"`
+	Summary         string                       `json:"summary"`
+	Topics          []MeetingTopic               `json:"topics"`
+	Decisions       []string                     `json:"decisions"`
+	Risks           []string                     `json:"risks"`
+	ActionItems     []MeetingActionItem          `json:"action_items"`
+	MinutesMarkdown string                       `json:"minutes_markdown"`
+	AssembledPrompt string                       `json:"assembled_prompt"`
+	Message         string                       `json:"message,omitempty"`
+	SkippedNoop     bool                         `json:"skipped_noop,omitempty"`
+	Triage          *decision.MeetingGateVerdict `json:"triage,omitempty"`
 }
 
 // ActionItemPatchRequest updates a single action item inside a persisted meeting.

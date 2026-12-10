@@ -52,7 +52,7 @@ func (p *eventRecorder) Publish(_ context.Context, name string, _ map[string]any
 
 func TestRegistrationsExposeAttachmentRoutes(t *testing.T) {
 	registrations := Registrations()
-	if len(registrations) != 2 || registrations[0].Path != "/api/v1/attachments" || registrations[1].Path != "/api/v1/attachments/{attachment_id}" {
+	if len(registrations) != 4 || registrations[0].Path != "/api/v1/attachments" || registrations[1].Path != "/api/v1/attachments/tags" || registrations[2].Path != "/api/v1/attachments/{attachment_id}/tags" || registrations[3].Path != "/api/v1/attachments/{attachment_id}" {
 		t.Fatalf("registrations=%#v", registrations)
 	}
 	for _, registration := range registrations {

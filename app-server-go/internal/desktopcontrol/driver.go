@@ -8,6 +8,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"astrorder.dev/app-server/internal/decision"
 )
 
 const (
@@ -116,12 +118,13 @@ type ImageBlock struct {
 
 // CallResult is the normalized OS-neutral payload returned by Driver.Invoke.
 type CallResult struct {
-	Platform string       `json:"platform"`
-	Backend  string       `json:"backend"`
-	Action   string       `json:"action"`
-	Text     string       `json:"text,omitempty"`
-	Images   []ImageBlock `json:"images,omitempty"`
-	IsError  bool         `json:"is_error,omitempty"`
+	Platform    string                       `json:"platform"`
+	Backend     string                       `json:"backend"`
+	Action      string                       `json:"action"`
+	Text        string                       `json:"text,omitempty"`
+	Images      []ImageBlock                 `json:"images,omitempty"`
+	VisualGuard *decision.ScreenGuardVerdict `json:"visual_guard,omitempty"`
+	IsError     bool                         `json:"is_error,omitempty"`
 }
 
 // Driver abstracts OS-specific desktop automation backends behind a single cross-platform contract.
@@ -140,7 +143,7 @@ type Driver interface {
 // rejected when the plugin is configured in read_only mode.
 func IsMutatingAction(action string, payload map[string]any) bool {
 	switch strings.ToLower(strings.TrimSpace(action)) {
-	case "status", "displays", "snapshot", "screenshot", "wait":
+	case "status", "displays", "snapshot", "screenshot", "visual_check", "wait":
 		return false
 	case "clipboard":
 		mode := strings.ToLower(strings.TrimSpace(payloadString(payload, "mode")))

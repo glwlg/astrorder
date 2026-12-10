@@ -23,6 +23,7 @@ import (
 	"sync"
 	"time"
 
+	"astrorder.dev/app-server/internal/decision"
 	"astrorder.dev/app-server/internal/pluginhost"
 	"astrorder.dev/app-server/internal/store"
 	"astrorder.dev/app-server/internal/targetfs"
@@ -1707,6 +1708,30 @@ func (s *Service) handleInboundMessage(ctx context.Context, msg InboundMessage) 
 		}
 	}
 
+	// Publish inbound text signal to EventHub so Noosphere Sensory Nerve can route mounted IM channels.
+	if s.options.EventPub != nil && text != "" {
+		baseCtx := ctx
+		if baseCtx == nil {
+			baseCtx = context.Background()
+		}
+		pubCtx, pubCancel := context.WithTimeout(baseCtx, 2*time.Second)
+		_ = s.options.EventPub.Publish(pubCtx, "im.inbound.message", map[string]any{
+			"channel":      msg.Channel,
+			"channel_name": channelDisplayName(msg.Channel),
+			"target":       msg.TargetID,
+			"chat_id":      msg.TargetID,
+			"chat_key":     chatKey,
+			"chat_type":    firstNonEmpty(msg.ChatType, "direct"),
+			"sender":       firstNonEmpty(msg.SenderName, msg.SenderID, msg.TargetID),
+			"sender_name":  msg.SenderName,
+			"sender_id":    msg.SenderID,
+			"text":         text,
+			"message_id":   msg.MessageID,
+			"timestamp":    nowISO(),
+		})
+		pubCancel()
+	}
+
 	// WeChat / IM protocols deliver image/file and its accompanying text as two
 	// separate messages. Buffer pure-attachment messages briefly per chat so
 	// back-to-back images + follow-up text merge into one cohesive multimodal
@@ -1874,18 +1899,34 @@ func (s *Service) dispatchInboundMessage(ctx context.Context, msg InboundMessage
 
 	// Resolve routing: explicit binding (Bot or active session) -> default Bot -> legacy default session.
 	sessionKey, pendingBotRef := s.resolveInboundTarget(msg.Channel, msg.TargetID)
+	var imageTriage *decision.ImageTriageVerdict
 	if sessionKey == "" && pendingBotRef == "" {
-		reply := s.buildUnboundHelpText(ctx, msg)
-		_ = s.replyToInbound(ctx, msg, reply)
-		s.appendLog(MessageLogEntry{
-			Direction: "inbound",
-			Channel:   msg.Channel,
-			TargetID:  msg.TargetID,
-			Kind:      "command",
-			Summary:   truncateRunes(text, 80) + "（未绑定 Bot 或会话，已下发列表）",
-			Status:    "ok",
-		})
-		return
+		imageTriage = s.triageInboundImages(ctx, msg, true)
+		if imageTriage != nil && imageTriage.SuggestedBotID != "" && imageTriage.SuggestedBotConfidence >= imImageAutoRouteConfidence && s.options.BotDispatcher != nil {
+			// High-confidence multimodal Bot match: auto-dispatch cleanly!
+			pendingBotRef = imageTriage.SuggestedBotID
+		} else {
+			reply := s.buildUnboundHelpText(ctx, msg)
+			if header := formatUnboundImageTriageHeader(imageTriage); header != "" {
+				reply = header + "\n\n" + reply
+			}
+			_ = s.replyToInbound(ctx, msg, reply)
+			summary := truncateRunes(text, 80) + "（未绑定 Bot 或会话，已下发列表）"
+			if imageTriage != nil {
+				summary = fmt.Sprintf("[图片:%s] %s", imageTriage.CategoryLabel, summary)
+			}
+			s.appendLog(MessageLogEntry{
+				Direction: "inbound",
+				Channel:   msg.Channel,
+				TargetID:  msg.TargetID,
+				Kind:      "command",
+				Summary:   summary,
+				Status:    "ok",
+			})
+			return
+		}
+	} else if len(msg.Attachments) > 0 {
+		imageTriage = s.triageInboundImages(ctx, msg, false)
 	}
 
 	// Save any inbound images/files as real Astrorder attachments.
@@ -1901,10 +1942,18 @@ func (s *Service) dispatchInboundMessage(ctx context.Context, msg InboundMessage
 
 	submitText := text
 	if submitText == "" && len(attachmentIDs) > 0 {
-		submitText = fmt.Sprintf("（来自 %s 的图片/文件附件）", channelDisplayName(msg.Channel))
+		if imageTriage != nil && imageTriage.CategoryLabel != "" {
+			submitText = fmt.Sprintf("（来自 %s 的图片附件 · 视觉分类：%s）", channelDisplayName(msg.Channel), imageTriage.CategoryLabel)
+		} else {
+			submitText = fmt.Sprintf("（来自 %s 的图片/文件附件）", channelDisplayName(msg.Channel))
+		}
+	}
+	if imageTriage != nil && imageTriage.HasClearSecret {
+		submitText = "[星序视觉安全提示：附带图片疑似包含明文密钥/令牌/密码，分析与回复时请务必脱敏]\n" + submitText
+		_ = s.replyToInbound(ctx, msg, "⚠️ 敏感图片提醒：检测到附带图片疑似包含明文密钥、令牌或密码，已提示会话注意脱敏处理。")
 	}
 
-	// Bot-bound chat with no active session yet (freshly bound or right after /new) -> spawn clean session!
+	// Bot-bound chat with no active session yet (freshly bound, right after /new, or multimodal auto-routed) -> spawn clean session!
 	if sessionKey == "" && pendingBotRef != "" {
 		res, err := s.spawnAndBindBotSession(ctx, msg, pendingBotRef, submitText, truncateRunes(submitText, 32), attachmentStrIDs)
 		if err != nil {
@@ -1921,17 +1970,25 @@ func (s *Service) dispatchInboundMessage(ctx context.Context, msg InboundMessage
 			return
 		}
 		botLabel := firstNonEmpty(res.BotName, pendingBotRef)
-		_ = s.replyToInbound(ctx, msg, fmt.Sprintf("🆕 已为「%s」开启新会话并开始执行，完成后将自动回复。", botLabel))
+		if imageTriage != nil && imageTriage.SuggestedBotID != "" && imageTriage.SuggestedBotConfidence >= imImageAutoRouteConfidence {
+			_ = s.replyToInbound(ctx, msg, fmt.Sprintf("📷 已识别图片类型【%s】，自动派单给「%s」开启新会话处理，完成后将自动回复。", imageTriage.CategoryLabel, botLabel))
+		} else {
+			_ = s.replyToInbound(ctx, msg, fmt.Sprintf("🆕 已为「%s」开启新会话并开始执行，完成后将自动回复。", botLabel))
+		}
 		kind := "text"
 		if len(attachmentStrIDs) > 0 {
 			kind = "image"
+		}
+		summaryPrefix := fmt.Sprintf("[新建 %s]", botLabel)
+		if imageTriage != nil && imageTriage.CategoryLabel != "" {
+			summaryPrefix = fmt.Sprintf("[新建 %s · %s]", botLabel, imageTriage.CategoryLabel)
 		}
 		s.appendLog(MessageLogEntry{
 			Direction:  "inbound",
 			Channel:    msg.Channel,
 			TargetID:   msg.TargetID,
 			Kind:       kind,
-			Summary:    fmt.Sprintf("[新建 %s] %s", botLabel, truncateRunes(submitText, 64)),
+			Summary:    fmt.Sprintf("%s %s", summaryPrefix, truncateRunes(submitText, 64)),
 			SessionKey: res.SessionKey,
 			Status:     "ok",
 		})
@@ -2557,7 +2614,39 @@ func (s *Service) handleNotificationEvent(ctx context.Context, ev *store.Event) 
 		return
 	}
 	sessionTitle := firstNonEmpty(s.lookupSessionTitle(ctx, sKey), sessionID)
-	body := fmt.Sprintf("【星序提醒】%s\n会话：%s\n%s", firstNonEmpty(title, kind), sessionTitle, strings.TrimSpace(message))
+	headerTag := "【星序提醒】"
+	patrolAlert, _ := data["patrol_alert"].(bool)
+	if s.options.Store != nil && kind != "approval_pending" && !patrolAlert {
+		gateCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		verdict, gErr := decision.EvaluateNotificationUrgency(gateCtx, s.options.Store, decision.NotificationGateRequest{
+			Kind:         kind,
+			Source:       source,
+			Title:        title,
+			SessionTitle: sessionTitle,
+			Message:      message,
+			HTTPClient:   s.options.HTTPClient,
+		})
+		cancel()
+		if gErr == nil && verdict != nil {
+			if verdict.ShouldDrop {
+				s.appendLog(MessageLogEntry{
+					Direction:  "outbound",
+					Channel:    strings.Join(channels, ","),
+					Kind:       "notification",
+					Summary:    "[降噪跳过] " + truncateRunes(firstNonEmpty(title, message), 72),
+					SessionKey: sKey,
+					Status:     "suppressed",
+				})
+				return
+			}
+			if verdict.IsUrgent {
+				headerTag = "🚨【紧急告警】"
+			}
+		}
+	} else if patrolAlert {
+		headerTag = "🚨【巡检异常】"
+	}
+	body := fmt.Sprintf("%s%s\n会话：%s\n%s", headerTag, firstNonEmpty(title, kind), sessionTitle, strings.TrimSpace(message))
 	for _, ch := range channels {
 		_, _ = s.Send(ctx, SendRequest{
 			Channel:     ch,
