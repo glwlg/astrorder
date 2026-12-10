@@ -547,19 +547,23 @@ func TestAssimilateLifeKeywordsAndNoteDefaultKind(t *testing.T) {
 		return nil, nil
 	})
 
+	// Raw session transcripts are never scraped by Go Assimilate (delegated exclusively to Flagship Agent).
 	resp, err := repo.Assimilate(ctx, AssimilateRequest{RealmID: "realm_life", Since: "7d"})
 	if err != nil {
 		t.Fatalf("Assimilate realm_life: %v", err)
 	}
-	if resp.CreatedProposals == 0 {
-		t.Fatalf("expected Life keywords (过敏/忌口/常住) to distill at least 1 proposal, got %+v", resp)
+	if resp.CreatedProposals != 0 {
+		t.Fatalf("expected Go Assimilate to create 0 raw-session fragment proposals, got %+v", resp)
 	}
-	for _, prop := range resp.Proposals {
-		if prop.Kind == "memory" {
-			memKind, _ := prop.Payload["kind"].(string)
-			if memKind == "event" || memKind == "fact" {
-				t.Fatalf("ordinary non-schedule session signal must not default to event/fact, got %q in %+v", memKind, prop)
-			}
-		}
+	// Verify helper keyword classification still defaults ordinary non-schedule life preferences to note/insight (never event/fact).
+	sig, worthy := extractSessionSignal("", "饮食偏好与常住地记录", []map[string]any{
+		{"role": "user", "text": "顺便记一下我对芒果和花生过敏，平时饮食有忌口，而且长期常住杭州西湖区。"},
+		{"role": "assistant", "text": "好的，已记住你的饮食忌口与常住城市。"},
+	})
+	if !worthy {
+		t.Fatalf("expected extractSessionSignal to recognize life preference keywords")
+	}
+	if sig.Kind == "event" || sig.Kind == "fact" {
+		t.Fatalf("ordinary non-schedule signal must not default to event/fact, got %q", sig.Kind)
 	}
 }

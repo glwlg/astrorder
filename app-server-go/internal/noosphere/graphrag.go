@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"astrorder.dev/app-server/internal/llmcompat"
 )
 
 var chineseSearchStopwords = map[string]struct{}{
@@ -157,6 +159,68 @@ func (r *Repository) HybridSearch(ctx context.Context, req GraphRAGRequest) (Gra
 	principles, _ := r.ListPrinciples(ctx, realmID, true)
 	decisions := r.loadAllDecisions(ctx)
 
+	// Best-effort FTS5 BM25 + Vector Cosine boost signals (graceful fallback if unconfigured/blocked)
+	l1Allowed := map[string]bool{"entity": true, "memory": true, "principle": true}
+	ftsEntityBoost := map[string]float64{}
+	ftsMemoryBoost := map[string]float64{}
+	ftsPrincipleBoost := map[string]float64{}
+	if ftsRows, ok := r.searchFTS5Ranked(ctx, query, realmID, l1Allowed, 60); ok {
+		for idx, row := range ftsRows {
+			boost := 3.0 / (1.0 + float64(idx)*0.25)
+			switch row.itemType {
+			case "entity":
+				if ftsEntityBoost[row.itemID] == 0 {
+					ftsEntityBoost[row.itemID] = boost
+				}
+			case "memory":
+				if ftsMemoryBoost[row.itemID] == 0 {
+					ftsMemoryBoost[row.itemID] = boost
+				}
+			case "principle":
+				if ftsPrincipleBoost[row.itemID] == 0 {
+					ftsPrincipleBoost[row.itemID] = boost
+				}
+			}
+		}
+	}
+
+	vecEntityBoost := map[string]float64{}
+	vecMemoryBoost := map[string]float64{}
+	vecPrincipleBoost := map[string]float64{}
+	var targetRealm *Realm
+	if realmID != "" {
+		realmMap := r.loadRealmMap(ctx)
+		targetRealm = realmMap[realmID]
+	}
+	if qVec, embCfg, safety, ok := r.queryEmbeddingVector(ctx, targetRealm, query); ok && r.store != nil && r.store.DB() != nil {
+		if rows, err := loadEmbeddingsForModel(ctx, r.store.DB(), embCfg.Model, realmID, l1Allowed); err == nil {
+			var realmMap map[string]*Realm
+			if realmID == "" && !safety.SafeForSensitive {
+				realmMap = r.loadRealmMap(ctx)
+			}
+			for _, row := range rows {
+				if realmID == "" && !safety.SafeForSensitive && row.realmID != "" {
+					if RealmRequiresSensitivityGuard(ctx, r.store, realmMap[row.realmID], "") {
+						continue
+					}
+				}
+				sim := float64(llmcompat.DotProduct(qVec, row.vector))
+				if sim < recallMinCosine {
+					continue
+				}
+				boost := sim * 5.0
+				switch row.itemType {
+				case "entity":
+					vecEntityBoost[row.itemID] = boost
+				case "memory":
+					vecMemoryBoost[row.itemID] = boost
+				case "principle":
+					vecPrincipleBoost[row.itemID] = boost
+				}
+			}
+		}
+	}
+
 	entByID := make(map[string]Entity, len(entities))
 	for _, e := range entities {
 		entByID[e.ID] = e
@@ -218,6 +282,16 @@ func (r *Repository) HybridSearch(ctx context.Context, req GraphRAGRequest) (Gra
 			score += s * 1.15
 			if len(reasons) == 0 {
 				reasons = append(reasons, "语义与标签命中")
+			}
+		}
+		if vb := vecEntityBoost[e.ID]; vb > 0 {
+			score += vb
+			reasons = append(reasons, "向量语义命中")
+		}
+		if fb := ftsEntityBoost[e.ID]; fb > 0 {
+			score += fb * 0.65
+			if len(reasons) == 0 {
+				reasons = append(reasons, "全文 BM25 命中")
 			}
 		}
 		if score > 1.2 {
@@ -330,6 +404,18 @@ func (r *Repository) HybridSearch(ctx context.Context, req GraphRAGRequest) (Gra
 		if sc > 0 {
 			reason = "语义命中"
 		}
+		if vb := vecMemoryBoost[m.ID]; vb > 0 {
+			sc += vb
+			if reason == "" {
+				reason = "向量语义命中"
+			}
+		}
+		if fb := ftsMemoryBoost[m.ID]; fb > 0 {
+			sc += fb * 0.65
+			if reason == "" {
+				reason = "全文 BM25 命中"
+			}
+		}
 		for _, eid := range m.EntityIDs {
 			if es, ok := matchedEntMap[eid]; ok {
 				sc += math.Min(4.0, es*0.45)
@@ -383,6 +469,12 @@ func (r *Repository) HybridSearch(ctx context.Context, req GraphRAGRequest) (Gra
 			continue
 		}
 		sc := scoreTextHybrid(p.Title+" "+p.Statement, queryLower, tokens)
+		if vb := vecPrincipleBoost[p.ID]; vb > 0 {
+			sc += vb
+		}
+		if fb := ftsPrincipleBoost[p.ID]; fb > 0 {
+			sc += fb * 0.65
+		}
 		if p.Category == "redline" {
 			sc += 1.4
 		}
@@ -622,6 +714,9 @@ func (r *Repository) ComputeEntityPulseInRealm(ctx context.Context, realmRef, en
 	projLower := strings.ToLower(strings.TrimSpace(target.LinkedProject))
 	for _, s := range rawSessions {
 		if eph, _ := s["ephemeral"].(bool); eph {
+			continue
+		}
+		if arch, _ := s["archived"].(bool); arch {
 			continue
 		}
 		projName, _ := s["project_name"].(string)

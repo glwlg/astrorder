@@ -23,7 +23,6 @@ function artifactsForTarget(target = 'windows-amd64', { includeExtraHelpers = fa
     base.push(
       `astrorder-helper${ext}`,
       `astrorder-model-helper${ext}`,
-      `astrorder-memory-helper${ext}`,
     )
   }
   if (includeLinuxHelpers) {

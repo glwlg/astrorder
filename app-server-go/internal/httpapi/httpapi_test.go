@@ -22,7 +22,6 @@ import (
 	"astrorder.dev/app-server/internal/application"
 	"astrorder.dev/app-server/internal/auth"
 	"astrorder.dev/app-server/internal/config"
-	"astrorder.dev/app-server/internal/memory"
 	"astrorder.dev/app-server/internal/store"
 )
 
@@ -489,95 +488,6 @@ func TestAccessLoggingDoesNotRecordQueryCredentials(t *testing.T) {
 	}
 }
 
-// TestMemoryUpstreamIntegration exercises memory config, search, and health routes against a local httptest upstream.
-func TestMemoryUpstreamIntegration(t *testing.T) {
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		switch r.URL.Path {
-		case "/health":
-			_ = json.NewEncoder(w).Encode(map[string]any{"status": "ok", "service": "openviking"})
-		case "/api/v1/search/search":
-			_ = json.NewEncoder(w).Encode(map[string]any{"result": map[string]any{"memories": []any{}}})
-		default:
-			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte(`{}`))
-		}
-	}))
-	defer upstream.Close()
-
-	tempDir := t.TempDir()
-	st, err := store.Open(filepath.Join(tempDir, "mem.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
-
-	cfgFile := filepath.Join(tempDir, "ovcli.conf")
-	memConfigService, err := memory.NewConfigService(memory.ConfigServiceOptions{
-		Preferences:  st,
-		FallbackPath: cfgFile,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	targetResolver := &application.AppTargetResolver{Store: st}
-	syncer, err := memory.NewSyncer(memory.SyncerOptions{
-		Resolver: targetResolver,
-		FS:       application.DispatchingTargetFS{},
-		Runner:   application.DispatchingRunner{},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	clientFactory := memory.NewClientFactory(memConfigService, memory.OpenVikingClientOptions{})
-	memSvc, err := memory.NewService(memory.ServiceOptions{
-		Config:  memConfigService,
-		Client:  clientFactory,
-		Targets: targetResolver,
-		Syncer:  syncer,
-		Authorize: func(r *http.Request) error {
-			return nil
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	cfg := testConfig()
-	handler := NewHandler(Options{
-		Config:        cfg,
-		Store:         st,
-		MemoryService: memSvc,
-	})
-
-	authHeader := map[string]string{
-		"Authorization": "Bearer browser-secret",
-		"Origin":        "http://testserver",
-		"Content-Type":  "application/json",
-	}
-
-	// 1. Post config with upstream URL
-	postCfgBody := fmt.Sprintf(`{"url":%q}`, upstream.URL)
-	cfgResp := request(t, handler, http.MethodPost, "/api/v1/memory/config", strings.NewReader(postCfgBody), authHeader)
-	if cfgResp.Code != http.StatusOK {
-		t.Fatalf("memory post config failed: %d %s", cfgResp.Code, cfgResp.Body.String())
-	}
-
-	// 2. Query health against upstream
-	healthResp := request(t, handler, http.MethodGet, "/api/v1/memory/health", nil, authHeader)
-	if healthResp.Code != http.StatusOK || !strings.Contains(healthResp.Body.String(), "ok") {
-		t.Fatalf("memory health failed: %d %s", healthResp.Code, healthResp.Body.String())
-	}
-
-	// 3. Search memories against upstream
-	searchResp := request(t, handler, http.MethodPost, "/api/v1/memory/search", strings.NewReader(`{"query":"needle","limit":5}`), authHeader)
-	if searchResp.Code != http.StatusOK {
-		t.Fatalf("memory search failed: %d %s", searchResp.Code, searchResp.Body.String())
-	}
-}
-
 func TestDynamicOriginLookupIsInjected(t *testing.T) {
 	lookup := auth.OriginLookupFunc(func(context.Context) (auth.OriginPreferences, error) {
 		return auth.OriginPreferences{AllowedOrigins: []string{"https://dynamic.example"}}, nil
@@ -710,49 +620,10 @@ func TestProductDomainIntegration(t *testing.T) {
 		t.Fatalf("expected files.changed event, got: %s", string(msg))
 	}
 
-	// 8. Memory health endpoint (/api/v1/memory/health)
-	memConfigService, err := memory.NewConfigService(memory.ConfigServiceOptions{
-		Preferences:  st,
-		FallbackPath: filepath.Join(tempDir, "missing-ov.json"),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	targetResolver := &application.AppTargetResolver{Store: st}
-	syncer, err := memory.NewSyncer(memory.SyncerOptions{
-		Resolver: targetResolver,
-		FS:       memory.LocalTargetFS{},
-		Runner:   application.LocalRunner{},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	memSvc, err := memory.NewService(memory.ServiceOptions{
-		Config:    memConfigService,
-		Client:    memory.NewClientFactory(memConfigService, memory.OpenVikingClientOptions{}),
-		Targets:   targetResolver,
-		Syncer:    syncer,
-		Authorize: func(r *http.Request) error { return nil },
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	handlerWithMem := NewHandler(Options{
-		Config:        cfg,
-		Store:         st,
-		MemoryService: memSvc,
-	})
-
-	memHealthResp := request(t, handlerWithMem, http.MethodGet, "/api/v1/memory/health", nil, authHeader)
-	if memHealthResp.Code == http.StatusNotFound {
-		t.Fatalf("memory health route was not mounted: %d %s", memHealthResp.Code, memHealthResp.Body.String())
-	}
-
-	// 9. Memory route authentication verification
-	memUnauthResp := request(t, handlerWithMem, http.MethodGet, "/api/v1/memory/health", nil, nil)
-	if memUnauthResp.Code != http.StatusUnauthorized {
-		t.Fatalf("expected 401 unauthorized for unauthenticated memory request, got %d", memUnauthResp.Code)
+	// 8. Retired OpenViking /api/v1/memory/* routes return 404 Not Found
+	retiredMemResp := request(t, handler, http.MethodGet, "/api/v1/memory/health", nil, authHeader)
+	if retiredMemResp.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for retired /api/v1/memory/health route, got %d: %s", retiredMemResp.Code, retiredMemResp.Body.String())
 	}
 }
 

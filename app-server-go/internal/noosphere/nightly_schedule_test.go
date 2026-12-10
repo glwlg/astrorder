@@ -285,10 +285,149 @@ func TestAssimilateSkipsManagedWorkspaceAndRealmSessionKeys(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Assimilate: %v", err)
 	}
-	if resp.ScannedSessions != 1 {
-		t.Fatalf("expected exactly 1 ordinary session scanned (managed + realm_session_keys skipped), got %d", resp.ScannedSessions)
+	// Raw session transcripts (whether managed or regular) must NOT be scraped by Go heuristics;
+	// full-context distillation is performed exclusively by the Realm's Flagship Agent nightly schedule.
+	if resp.ScannedSessions != 0 || len(resp.Proposals) != 0 {
+		t.Fatalf("expected Go Assimilate to leave raw session distillation to Flagship Agent, got scanned=%d proposals=%+v", resp.ScannedSessions, resp.Proposals)
 	}
-	if len(resp.Proposals) != 1 || resp.Proposals[0].Provenance.SourceID != "a1::s-ordinary" {
-		t.Fatalf("expected only s-ordinary to produce a proposal, got %+v", resp.Proposals)
+}
+
+func TestCleanupLegacySessionSnippetProposalsAndNightlyPromptRefresh(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(filepath.Join(t.TempDir(), "app.db"))
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	defer st.Close()
+
+	repo := NewRepository(st, nil)
+	if err := repo.EnsureBootstrapped(ctx); err != nil {
+		t.Fatalf("EnsureBootstrapped: %v", err)
+	}
+
+	// 1. Enqueue one legacy Go-scraped raw session fragment and two genuine proposals.
+	legacyProp, _, err := repo.EnqueueProposal(ctx, Proposal{
+		RealmID:    "realm_work",
+		Kind:       "memory",
+		Title:      "[k8s] Tempo与VM备份空间及过期机制排查",
+		Summary:    "关键指令：确认，请按上述方案执行。\n结论要点：最硬的红线是 K8s Master 的 etcd...",
+		Confidence: 0.82,
+		DedupeKey:  "sess:legacy123",
+		Payload:    map[string]any{"tags": []string{"会话影子学习", "k8s"}},
+		Provenance: Provenance{SourceType: "session", SourceID: "agy::s1"},
+	})
+	if err != nil {
+		t.Fatalf("enqueue legacy: %v", err)
+	}
+	flagshipProp, _, err := repo.EnqueueProposal(ctx, Proposal{
+		RealmID:    "realm_work",
+		Kind:       "memory",
+		Title:      "K8s Master etcd 存储选型红线",
+		Summary:    "国联 K8s 生产集群采购评估结论：Master 节点 etcd 必须使用独立低延迟 SSD（fsync < 10ms），严禁与日志盘共享机械盘导致选主抖动；外置 20 TiB 存储允许混闪或按性能指标验收以控制成本。",
+		Confidence: 0.91,
+		DedupeKey:  "flagship:etcd-rule",
+		Provenance: Provenance{SourceType: "nightly_agent", SourceTitle: "K8s 存储选型"},
+	})
+	if err != nil {
+		t.Fatalf("enqueue flagship: %v", err)
+	}
+	bindingProp, _, err := repo.EnqueueProposal(ctx, Proposal{
+		RealmID:    "realm_work",
+		Kind:       "project_binding",
+		Title:      "建议将项目「k8s」归入工作域",
+		Summary:    "近 7 天包含集群架构决策",
+		Confidence: 0.9,
+		DedupeKey:  "proj_bind:k8s",
+		Provenance: Provenance{SourceType: "agent"},
+	})
+	if err != nil {
+		t.Fatalf("enqueue binding: %v", err)
+	}
+
+	dismissed, err := repo.CleanupLegacySessionSnippetProposals(ctx)
+	if err != nil {
+		t.Fatalf("CleanupLegacySessionSnippetProposals: %v", err)
+	}
+	if dismissed != 1 {
+		t.Fatalf("expected exactly 1 legacy snippet proposal dismissed, got %d", dismissed)
+	}
+	pending, err := repo.ListProposals(ctx, "realm_work", "pending")
+	if err != nil {
+		t.Fatalf("ListProposals: %v", err)
+	}
+	if len(pending) != 2 {
+		t.Fatalf("expected 2 genuine pending proposals remaining, got %d: %+v", len(pending), pending)
+	}
+	for _, p := range pending {
+		if p.ID == legacyProp.ID {
+			t.Fatalf("legacy snippet proposal %s should have been dismissed", legacyProp.ID)
+		}
+	}
+	foundFlagship, foundBinding := false, false
+	for _, p := range pending {
+		if p.ID == flagshipProp.ID {
+			foundFlagship = true
+		}
+		if p.ID == bindingProp.ID {
+			foundBinding = true
+		}
+	}
+	if !foundFlagship || !foundBinding {
+		t.Fatalf("expected flagship and project_binding proposals preserved, got %+v", pending)
+	}
+
+	// 2. Old system-generated nightly prompt auto-upgrades, while custom user prompt stays untouched.
+	workOld, err := st.CreateSessionSchedule(ctx, store.SessionSchedule{
+		AgentID:      "agy",
+		SessionID:    "sess-work",
+		Name:         "识海 · 工作夜间整理",
+		Prompt:       "请执行「工作」域（realm_id: realm_work）的夜间整理与高价值记忆沉淀任务。\n旧版提示词",
+		Enabled:      true,
+		ScheduleKind: "daily",
+		DailyTime:    "03:00",
+		Timezone:     "Asia/Shanghai",
+		LastRunAt:    "2026-12-09T19:00:00Z",
+	})
+	if err != nil {
+		t.Fatalf("create work schedule: %v", err)
+	}
+	lifeCustom, err := st.CreateSessionSchedule(ctx, store.SessionSchedule{
+		AgentID:      "agy",
+		SessionID:    "sess-life",
+		Name:         "识海 · 生活夜间整理",
+		Prompt:       "用户自定义的生活复盘指令，请不要覆盖",
+		Enabled:      true,
+		ScheduleKind: "daily",
+		DailyTime:    "03:00",
+		Timezone:     "Asia/Shanghai",
+	})
+	if err != nil {
+		t.Fatalf("create life custom schedule: %v", err)
+	}
+
+	refreshed, err := RefreshRealmNightlySchedulePrompts(ctx, st)
+	if err != nil {
+		t.Fatalf("RefreshRealmNightlySchedulePrompts: %v", err)
+	}
+	if refreshed != 1 {
+		t.Fatalf("expected exactly 1 system nightly prompt refreshed, got %d", refreshed)
+	}
+	allScheds, _ := st.ListSessionSchedules(ctx, "", "")
+	for _, sc := range allScheds {
+		if sc.ID == workOld.ID {
+			if !strings.Contains(sc.Prompt, "独立知识点硬标准") || !strings.Contains(sc.Prompt, "严禁照搬对话碎片") {
+				t.Fatalf("expected upgraded knowledge-point prompt on work schedule, got: %s", sc.Prompt)
+			}
+		}
+		if sc.ID == lifeCustom.ID {
+			if sc.Prompt != "用户自定义的生活复盘指令，请不要覆盖" {
+				t.Fatalf("custom user nightly prompt must not be overwritten, got: %s", sc.Prompt)
+			}
+		}
+	}
+
+	status := GetRealmNightlyScheduleStatus(ctx, st, "realm_work")
+	if status == nil || !status.Enabled || status.ScheduleID != workOld.ID || !strings.HasPrefix(status.LastRunAt, "2026-12-09T19:00:00") {
+		t.Fatalf("unexpected GetRealmNightlyScheduleStatus: %+v", status)
 	}
 }

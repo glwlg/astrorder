@@ -40,6 +40,13 @@ func sessionWire(row map[string]any) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
+	result["archived"], err = boolValue(result["archived"], false)
+	if err != nil {
+		return nil, err
+	}
+	if result["archived_at"] == "" {
+		result["archived_at"] = nil
+	}
 	if result["source_id"] == nil || result["source_id"] == "" {
 		result["source_id"] = result["agent_id"]
 	}

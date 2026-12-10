@@ -49,8 +49,8 @@ func TestFrozenRoutesHaveGoDispatch(t *testing.T) {
 			for _, match := range []func(string, string) bool{sessions.Matches, agentapi.Matches, botgroups.Matches, browser.Matches, audio.Matches, modelgateway.Matches, capabilities.Matches, settingsapi.Matches, connections.Matches} {
 				covered = covered || match(method, p)
 			}
-			covered = covered || isFilesRoute(p) || isGitRoute(p) || isAttachmentsRoute(p) || isMemoryRoute(p) || p == "/api/v1/preferences" || p == "/api/v1/preferences/import"
-			if (method == "POST" && p == "/api/v1/tools/jev-filter") || strings.HasPrefix(p, "/api/v1/review-relay/") {
+			covered = covered || isFilesRoute(p) || isGitRoute(p) || isAttachmentsRoute(p) || p == "/api/v1/preferences" || p == "/api/v1/preferences/import"
+			if (method == "POST" && p == "/api/v1/tools/jev-filter") || strings.HasPrefix(p, "/api/v1/review-relay/") || strings.HasPrefix(p, "/api/v1/memory/") {
 				if covered {
 					t.Errorf("removed route is still registered: %s %s", method, p)
 				}

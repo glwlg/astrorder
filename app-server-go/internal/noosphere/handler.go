@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -200,6 +201,46 @@ func (h *Handler) SetSessionMover(fn func(ctx context.Context, agentID, sessionI
 	h.sessionMover = fn
 }
 
+// RegisterConnector registers a domain-agnostic ToolConnector on the Noosphere Handler/Repository.
+func (h *Handler) RegisterConnector(c ToolConnector) {
+	if h == nil || h.repo == nil {
+		return
+	}
+	h.repo.RegisterConnector(c)
+}
+
+// GetConnector returns a registered ToolConnector by ID.
+func (h *Handler) GetConnector(id string) (ToolConnector, bool) {
+	if h == nil || h.repo == nil {
+		return nil, false
+	}
+	return h.repo.GetConnector(id)
+}
+
+// ListConnectors returns info and mountable resources for all registered ToolConnectors.
+func (h *Handler) ListConnectors(ctx context.Context) []ConnectorInfo {
+	if h == nil || h.repo == nil {
+		return []ConnectorInfo{}
+	}
+	return h.repo.ListConnectors(ctx)
+}
+
+// SetFlagshipEvaluator wires the flagship-tier evaluation callback (e.g., Realm flagship Agent).
+func (h *Handler) SetFlagshipEvaluator(fn FlagshipEvaluator) {
+	if h == nil || h.repo == nil {
+		return
+	}
+	h.repo.SetFlagshipEvaluator(fn)
+}
+
+// EnsureDefaultMountsMigrated runs one-time idempotent migration from legacy OA rules/packs to ToolMounts.
+func (h *Handler) EnsureDefaultMountsMigrated(ctx context.Context) ([]ToolMount, error) {
+	if h == nil || h.repo == nil {
+		return nil, nil
+	}
+	return h.repo.EnsureDefaultMountsMigrated(ctx)
+}
+
 func (h *Handler) getSessionMover() func(ctx context.Context, agentID, sessionID, workspace string) (map[string]any, error) {
 	if h == nil {
 		return nil
@@ -276,6 +317,9 @@ func (h *Handler) Start(ctx context.Context) {
 		}
 		ensCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
 		defer cancel()
+		if err := h.repo.ensureSQLMigrated(ensCtx); err != nil && h.logger != nil {
+			h.logger.Warn("noosphere startup sqlite migration failed", "error", err)
+		}
 		if statuses, err := h.repo.EnsureAllRealmWorkspaces(ensCtx, "", ""); err != nil {
 			if h.logger != nil {
 				h.logger.Warn("noosphere startup managed workspace ensure failed", "error", err)
@@ -291,6 +335,26 @@ func (h *Handler) Start(ctx context.Context) {
 				h.logger.Info("noosphere managed realm workspaces ensured", "total", len(statuses), "provisioned", rebuilt)
 			}
 		}
+		if h.repo.ConnectorCount() > 0 {
+			if migrated, mErr := h.repo.EnsureDefaultMountsMigrated(ensCtx); mErr != nil && h.logger != nil {
+				h.logger.Warn("noosphere default tool mounts migration failed", "error", mErr)
+			} else if len(migrated) > 0 && h.logger != nil {
+				h.logger.Info("noosphere migrated default tool mounts", "count", len(migrated))
+			}
+		}
+		if dismissed, cErr := h.repo.CleanupLegacySessionSnippetProposals(ensCtx); cErr != nil && h.logger != nil {
+			h.logger.Warn("noosphere legacy snippet proposal cleanup failed", "error", cErr)
+		} else if dismissed > 0 {
+			h.notifyChanged(ensCtx, "proposals", "")
+			if h.logger != nil {
+				h.logger.Info("noosphere dismissed legacy heuristic session snippet proposals", "count", dismissed)
+			}
+		}
+		if refreshed, rErr := RefreshRealmNightlySchedulePrompts(ensCtx, h.store); rErr != nil && h.logger != nil {
+			h.logger.Warn("noosphere nightly schedule prompt refresh failed", "error", rErr)
+		} else if refreshed > 0 && h.logger != nil {
+			h.logger.Info("noosphere refreshed realm nightly consolidation prompts", "count", refreshed)
+		}
 	}()
 	h.bgMu.Lock()
 	if h.bgCancel != nil {
@@ -303,8 +367,11 @@ func (h *Handler) Start(ctx context.Context) {
 	h.bgDone = done
 	h.bgMu.Unlock()
 
+	h.repo.StartEmbeddingIndexer(runCtx)
+
 	go func() {
 		defer close(done)
+		defer h.repo.StopEmbeddingIndexer()
 		var wg sync.WaitGroup
 		wg.Add(2)
 		go func() {
@@ -339,6 +406,9 @@ func (h *Handler) Close(ctx context.Context) error {
 	h.bgMu.Unlock()
 	if cancel != nil {
 		cancel()
+	}
+	if h.repo != nil {
+		h.repo.StopEmbeddingIndexer()
 	}
 	if done == nil {
 		return nil
@@ -1179,13 +1249,142 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "dismissed": dismissed})
 			return
 		}
-	case sub == "/preflight":
+	case sub == "/connectors":
+		if r.Method == http.MethodGet {
+			items := h.ListConnectors(r.Context())
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "items": nonNilSlice(items), "total": len(items)})
+			return
+		}
+	case sub == "/mounts":
 		switch r.Method {
 		case http.MethodGet:
-			items, err := h.repo.ListPreFlightPacks(r.Context(), r.URL.Query().Get("realm_id"), r.URL.Query().Get("status"))
+			realmRef := strings.TrimSpace(r.URL.Query().Get("realm"))
+			if realmRef == "" {
+				realmRef = strings.TrimSpace(r.URL.Query().Get("realm_id"))
+			}
+			items, err := h.repo.ListToolMounts(r.Context(), realmRef)
 			if err != nil {
 				writeDomainErr(w, err)
 				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "items": nonNilSlice(items), "total": len(items)})
+			return
+		case http.MethodPost, http.MethodPut:
+			var rawReq struct {
+				ID                 string  `json:"id,omitempty"`
+				RealmID            string  `json:"realm_id,omitempty"`
+				Realm              string  `json:"realm,omitempty"`
+				ConnectorID        string  `json:"connector_id"`
+				ConnectorName      string  `json:"connector_name,omitempty"`
+				ResourceID         string  `json:"resource_id,omitempty"`
+				ResourceName       string  `json:"resource_name,omitempty"`
+				SubtypeID          string  `json:"subtype_id,omitempty"`
+				SubtypeName        string  `json:"subtype_name,omitempty"`
+				Enabled            *bool   `json:"enabled,omitempty"`
+				ReasoningTier      string  `json:"reasoning_tier,omitempty"`
+				EscalateToFlagship *bool   `json:"escalate_to_flagship,omitempty"`
+				AutonomyMode       string  `json:"autonomy_mode,omitempty"`
+				AutoMinConfidence  float64 `json:"auto_min_confidence,omitempty"`
+				NotifyIM           bool    `json:"notify_im,omitempty"`
+				IMChannel          string  `json:"im_channel,omitempty"`
+				PlaybookHint       string  `json:"playbook_hint,omitempty"`
+			}
+			if err := decodeBody(r, &rawReq); err != nil {
+				writeErr(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			realmRef := strings.TrimSpace(rawReq.RealmID)
+			if realmRef == "" {
+				realmRef = strings.TrimSpace(rawReq.Realm)
+			}
+			enabled := true
+			if rawReq.Enabled != nil {
+				enabled = *rawReq.Enabled
+			}
+			tier := strings.ToLower(strings.TrimSpace(rawReq.ReasoningTier))
+			if tier == "" {
+				tier = "fast"
+			}
+			escalate := tier == "fast"
+			if rawReq.EscalateToFlagship != nil {
+				escalate = *rawReq.EscalateToFlagship
+			}
+			saved, err := h.repo.UpsertToolMount(r.Context(), ToolMount{
+				ID:                 rawReq.ID,
+				RealmID:            realmRef,
+				ConnectorID:        rawReq.ConnectorID,
+				ConnectorName:      rawReq.ConnectorName,
+				ResourceID:         rawReq.ResourceID,
+				ResourceName:       rawReq.ResourceName,
+				SubtypeID:          rawReq.SubtypeID,
+				SubtypeName:        rawReq.SubtypeName,
+				Enabled:            enabled,
+				ReasoningTier:      tier,
+				EscalateToFlagship: escalate,
+				AutonomyMode:       rawReq.AutonomyMode,
+				AutoMinConfidence:  rawReq.AutoMinConfidence,
+				NotifyIM:           rawReq.NotifyIM,
+				IMChannel:          rawReq.IMChannel,
+				PlaybookHint:       rawReq.PlaybookHint,
+			})
+			if err != nil {
+				writeDomainErr(w, err)
+				return
+			}
+			h.notifyChanged(r.Context(), "mount", saved.RealmID)
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "mount": saved})
+			return
+		case http.MethodDelete:
+			mountID := strings.TrimSpace(r.URL.Query().Get("id"))
+			if err := h.repo.DeleteToolMount(r.Context(), mountID); err != nil {
+				writeDomainErr(w, err)
+				return
+			}
+			h.notifyChanged(r.Context(), "mount", "")
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted_id": mountID})
+			return
+		}
+	case strings.HasPrefix(sub, "/mounts/"):
+		if r.Method == http.MethodDelete {
+			mountID := strings.TrimPrefix(sub, "/mounts/")
+			if err := h.repo.DeleteToolMount(r.Context(), mountID); err != nil {
+				writeDomainErr(w, err)
+				return
+			}
+			h.notifyChanged(r.Context(), "mount", "")
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted_id": mountID})
+			return
+		}
+	case sub == "/decision-cases":
+		if r.Method == http.MethodGet {
+			realmRef := strings.TrimSpace(r.URL.Query().Get("realm"))
+			if realmRef == "" {
+				realmRef = strings.TrimSpace(r.URL.Query().Get("realm_id"))
+			}
+			mountID := strings.TrimSpace(r.URL.Query().Get("mount_id"))
+			limit, _ := strconv.Atoi(strings.TrimSpace(r.URL.Query().Get("limit")))
+			items, err := h.repo.ListDecisionCases(r.Context(), realmRef, mountID, limit)
+			if err != nil {
+				writeDomainErr(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "items": nonNilSlice(items), "total": len(items)})
+			return
+		}
+	case sub == "/preflight":
+		switch r.Method {
+		case http.MethodGet:
+			realmRef := strings.TrimSpace(r.URL.Query().Get("realm"))
+			if realmRef == "" {
+				realmRef = strings.TrimSpace(r.URL.Query().Get("realm_id"))
+			}
+			items, err := h.repo.ListPreFlightPacks(r.Context(), realmRef, r.URL.Query().Get("status"))
+			if err != nil {
+				writeDomainErr(w, err)
+				return
+			}
+			if limit, lErr := strconv.Atoi(strings.TrimSpace(r.URL.Query().Get("limit"))); lErr == nil && limit > 0 && len(items) > limit {
+				items = items[:limit]
 			}
 			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "items": nonNilSlice(items), "total": len(items)})
 			return
@@ -1217,13 +1416,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				writeErr(w, http.StatusBadRequest, err.Error())
 				return
 			}
-			updated, err := h.repo.ActOnPreFlightPack(r.Context(), packID, req)
+			updated, execOK, err := h.repo.ActOnTicket(r.Context(), packID, req)
 			if err != nil {
 				writeDomainErr(w, err)
 				return
 			}
 			h.notifyChanged(r.Context(), "preflight", updated.RealmID)
-			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "pack": updated})
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "execution_ok": execOK, "pack": updated})
 			return
 		}
 	case strings.HasPrefix(sub, "/preflight/") && strings.HasSuffix(sub, "/reevaluate"):
@@ -1246,12 +1445,21 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if limit <= 0 {
 				limit = 8
 			}
-			runs, err := h.repo.ListDreamRuns(r.Context(), r.URL.Query().Get("realm_id"), limit)
+			realmRef := r.URL.Query().Get("realm_id")
+			runs, err := h.repo.ListDreamRuns(r.Context(), realmRef, limit)
 			if err != nil {
 				writeDomainErr(w, err)
 				return
 			}
-			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "items": nonNilSlice(runs), "total": len(runs)})
+			payload := map[string]any{
+				"ok":    true,
+				"items": nonNilSlice(runs),
+				"total": len(runs),
+			}
+			if schedStatus := GetRealmNightlyScheduleStatus(r.Context(), h.store, realmRef); schedStatus != nil {
+				payload["nightly_schedule"] = schedStatus
+			}
+			writeJSON(w, http.StatusOK, payload)
 			return
 		}
 	case sub == "/dream/run":
@@ -1380,6 +1588,152 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			h.notifyChanged(r.Context(), "schedule", "")
 			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "schedule": saved})
+			return
+		}
+	// ==================== Unified Memory Recall, L2 Knowledge Vault & Embeddings ====================
+	case sub == "/recall":
+		if r.Method == http.MethodPost {
+			var req RecallRequest
+			if err := decodeBody(r, &req); err != nil {
+				writeErr(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			resp, err := h.repo.Recall(r.Context(), req)
+			if err != nil {
+				writeDomainErr(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, resp)
+			return
+		}
+	case sub == "/knowledge":
+		switch r.Method {
+		case http.MethodGet:
+			q := r.URL.Query()
+			realmRef := strings.TrimSpace(q.Get("realm_id"))
+			if realmRef == "" {
+				realmRef = strings.TrimSpace(q.Get("realm"))
+			}
+			projectKey := strings.TrimSpace(q.Get("project_key"))
+			if projectKey == "" {
+				projectKey = strings.TrimSpace(q.Get("project"))
+			}
+			queryStr := strings.TrimSpace(q.Get("q"))
+			if queryStr == "" {
+				queryStr = strings.TrimSpace(q.Get("query"))
+			}
+			limit, _ := strconv.Atoi(strings.TrimSpace(q.Get("limit")))
+			if limit <= 0 {
+				limit = 100
+			}
+			items, err := h.repo.ListKnowledge(r.Context(), KnowledgeFilter{
+				RealmID:    realmRef,
+				ProjectKey: projectKey,
+				Kind:       strings.TrimSpace(q.Get("kind")),
+				Status:     strings.TrimSpace(q.Get("status")),
+				Query:      queryStr,
+				Limit:      limit,
+			})
+			if err != nil {
+				writeDomainErr(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "items": nonNilSlice(items), "total": len(items)})
+			return
+		case http.MethodPost:
+			var req KnowledgeItem
+			if err := decodeBody(r, &req); err != nil {
+				writeErr(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			saved, err := h.repo.UpsertKnowledge(r.Context(), req)
+			if err != nil {
+				writeDomainErr(w, err)
+				return
+			}
+			h.notifyChanged(r.Context(), "knowledge", saved.RealmID)
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "item": saved})
+			return
+		}
+	case strings.HasPrefix(sub, "/knowledge/") && strings.HasSuffix(sub, "/status"):
+		if r.Method == http.MethodPost {
+			rawID := strings.TrimSuffix(strings.TrimPrefix(sub, "/knowledge/"), "/status")
+			if unesc, err := url.PathUnescape(rawID); err == nil {
+				rawID = unesc
+			}
+			var req struct {
+				Status string `json:"status,omitempty"`
+				Verify bool   `json:"verify,omitempty"`
+			}
+			if err := decodeBody(r, &req); err != nil {
+				writeErr(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			saved, err := h.repo.SetKnowledgeStatus(r.Context(), rawID, req.Status, req.Verify)
+			if err != nil {
+				writeDomainErr(w, err)
+				return
+			}
+			h.notifyChanged(r.Context(), "knowledge", saved.RealmID)
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "item": saved})
+			return
+		}
+	case strings.HasPrefix(sub, "/knowledge/"):
+		rawID := strings.TrimPrefix(sub, "/knowledge/")
+		if unesc, err := url.PathUnescape(rawID); err == nil {
+			rawID = unesc
+		}
+		switch r.Method {
+		case http.MethodGet:
+			item, err := h.repo.GetKnowledge(r.Context(), rawID)
+			if err != nil {
+				writeDomainErr(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "item": item})
+			return
+		case http.MethodPut, http.MethodPatch:
+			var req KnowledgeItem
+			if err := decodeBody(r, &req); err != nil {
+				writeErr(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			req.ID = strings.TrimSpace(rawID)
+			saved, err := h.repo.UpsertKnowledge(r.Context(), req)
+			if err != nil {
+				writeDomainErr(w, err)
+				return
+			}
+			h.notifyChanged(r.Context(), "knowledge", saved.RealmID)
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "item": saved})
+			return
+		case http.MethodDelete:
+			if err := h.repo.DeleteKnowledge(r.Context(), rawID); err != nil {
+				writeDomainErr(w, err)
+				return
+			}
+			h.notifyChanged(r.Context(), "knowledge", "")
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted_id": rawID})
+			return
+		}
+	case sub == "/embeddings/status":
+		if r.Method == http.MethodGet {
+			writeJSON(w, http.StatusOK, h.repo.GetEmbeddingIndexStatus(r.Context()))
+			return
+		}
+	case sub == "/embeddings/reindex":
+		if r.Method == http.MethodPost {
+			var req struct {
+				Force   bool   `json:"force,omitempty"`
+				RealmID string `json:"realm_id,omitempty"`
+			}
+			_ = decodeBody(r, &req)
+			res, err := h.repo.ReindexEmbeddings(r.Context(), req.Force, req.RealmID)
+			if err != nil {
+				writeDomainErr(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, res)
 			return
 		}
 	// ==================== V4 100x Noosphere Engine Routes ====================
@@ -1699,7 +2053,25 @@ func (h *Handler) handleOverview(w http.ResponseWriter, r *http.Request) {
 	}
 
 	decStats, _ := h.repo.ComputeDecisionStats(ctx, activeRealmID)
-	pendingPacks, _ := h.repo.ListPreFlightPacks(ctx, activeRealmID, "pending")
+	allPacks, _ := h.repo.ListPreFlightPacks(ctx, activeRealmID, "all")
+	pendingCount := 0
+	overviewPacks := make([]PreFlightPack, 0, minInt(len(allPacks), 40))
+	for _, p := range allPacks {
+		if strings.EqualFold(p.Status, "pending") {
+			pendingCount++
+			overviewPacks = append(overviewPacks, p)
+		}
+	}
+	for _, p := range allPacks {
+		if len(overviewPacks) >= 40 {
+			break
+		}
+		if !strings.EqualFold(p.Status, "pending") {
+			overviewPacks = append(overviewPacks, p)
+		}
+	}
+	mounts, _ := h.repo.ListToolMounts(ctx, activeRealmID)
+	connectorsCount := h.repo.ConnectorCount()
 	loopsResp, _ := h.repo.ComputeOpenLoops(ctx, activeRealmID)
 	crossConflicts := h.repo.BuildCrossRealmScheduleHints(ctx, activeRealmID)
 
@@ -1717,6 +2089,9 @@ func (h *Handler) handleOverview(w http.ResponseWriter, r *http.Request) {
 		LiveSessions:        nonNilSlice(liveSessions),
 		LiveTodos:           nonNilSlice(liveTodos),
 		CrossRealmConflicts: nonNilSlice(crossConflicts),
+		Mounts:              nonNilSlice(mounts),
+		ConnectorsCount:     connectorsCount,
+		PreFlightPacks:      nonNilSlice(overviewPacks),
 		VaultChecksum:       checksum,
 		Stats: OverviewStats{
 			RealmCount:            len(realms),
@@ -1732,7 +2107,7 @@ func (h *Handler) handleOverview(w http.ResponseWriter, r *http.Request) {
 			RealCalibrationRate:   decStats.AccuracyRate,
 			CalibratedDecisions:   decStats.CalibratedCount,
 			DueDecisionCount:      decStats.PendingDueCount,
-			PendingPreFlightCount: len(pendingPacks),
+			PendingPreFlightCount: pendingCount,
 			OpenLoopCount:         loopsResp.Counts["total"],
 		},
 		GeneratedAt: h.repo.nowRFC3339(),
@@ -1762,6 +2137,9 @@ func (h *Handler) collectLiveSignals(ctx context.Context, realms []Realm, active
 	if sessions, err := h.store.ListSessions(ctx, ""); err == nil {
 		for _, s := range sessions {
 			if eph, _ := s["ephemeral"].(bool); eph {
+				continue
+			}
+			if arch, _ := s["archived"].(bool); arch {
 				continue
 			}
 			projName, _ := s["project_name"].(string)

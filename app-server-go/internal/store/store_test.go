@@ -116,8 +116,24 @@ func TestFixtureUpgradePreservesEveryTableAndValue(t *testing.T) {
 		t.Fatalf("fresh schema metadata differs from Python fixture\nfixture=%#v\nfresh=%#v", fixtureMetadata, freshMetadata)
 	}
 	after := rawSnapshotFromDB(t, st.DB())
-	if !reflect.DeepEqual(after, before) {
-		t.Fatalf("fixture rows changed during upgrade\nbefore=%#v\nafter=%#v", before, after)
+	expected := make(map[string][][]any, len(before))
+	for table, rows := range before {
+		if table == "sessions" {
+			migratedRows := make([][]any, len(rows))
+			for i, row := range rows {
+				extended := make([]any, len(row)+2)
+				copy(extended, row)
+				extended[len(row)] = int64(0)
+				extended[len(row)+1] = nil
+				migratedRows[i] = extended
+			}
+			expected[table] = migratedRows
+			continue
+		}
+		expected[table] = rows
+	}
+	if !reflect.DeepEqual(after, expected) {
+		t.Fatalf("fixture rows changed during upgrade\nexpected=%#v\nafter=%#v", expected, after)
 	}
 
 	session, err := st.GetSession(ctx, "fixture-agent-a", "same-native-session")
@@ -500,14 +516,28 @@ func TestApplyFrameIsRegisteredAtomicContiguousAndReopenSafe(t *testing.T) {
 
 func assertCanonicalSchema(ctx context.Context, t *testing.T, st *Store) error {
 	t.Helper()
-	wantTables := []string{"agent_connection_choices", "agent_invocation_usage", "agents", "attachments", "backup_jobs", "backup_versions", "commands", "connection_history", "daemon_checkpoints", "delegation_edges", "delegation_operations", "draft_shelves", "events", "messages", "projects", "review_relay_bindings", "review_relay_runs", "session_checkpoints", "session_schedules", "session_worktrees", "sessions", "ssh_connections", "tasks", "token_metrics", "workspace_preferences"}
+	wantTables := []string{
+		"agent_connection_choices", "agent_invocation_usage", "agents", "attachments",
+		"backup_jobs", "backup_versions", "commands", "connection_history",
+		"daemon_checkpoints", "delegation_edges", "delegation_operations", "draft_shelves",
+		"events", "messages",
+		"noosphere_embeddings", "noosphere_entities", "noosphere_fts", "noosphere_knowledge",
+		"noosphere_memories", "noosphere_principles", "noosphere_relations",
+		"projects", "review_relay_bindings", "review_relay_runs",
+		"session_checkpoints", "session_notifications", "session_schedules", "session_worktrees",
+		"sessions", "ssh_connections", "tasks", "token_metrics", "workspace_preferences",
+	}
 	rows, err := st.QueryRows(ctx, "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
 	if err != nil {
 		return err
 	}
-	gotTables := make([]string, len(rows))
+	gotTables := make([]string, 0, len(rows))
 	for i := range rows {
-		gotTables[i] = rows[i]["name"].(string)
+		name := rows[i]["name"].(string)
+		if isVirtualShadowTable(name) {
+			continue
+		}
+		gotTables = append(gotTables, name)
 	}
 	if !reflect.DeepEqual(gotTables, wantTables) {
 		return fmt.Errorf("tables=%v want %v", gotTables, wantTables)
@@ -517,8 +547,15 @@ func assertCanonicalSchema(ctx context.Context, t *testing.T, st *Store) error {
 		"ix_agents_connection_id", "ix_agents_source_id", "ix_backup_jobs_next_run_at", "ix_backup_versions_job_id", "ix_commands_action_scope", "ix_commands_agent_id", "ix_commands_scope_row", "ix_commands_session_id",
 		"ix_connection_history_connection_id", "ix_delegation_edges_parent", "ix_delegation_operations_caller",
 		"ix_events_agent_id", "ix_events_session_id", "ix_messages_agent_id",
-		"ix_messages_session_id", "ix_projects_agent_id", "ix_projects_connection_id", "ix_projects_source_id",
-		"ix_review_relay_runs_source_agent_id", "ix_review_relay_runs_source_session_id", "ix_session_checkpoints_session", "ix_session_schedules_due", "ix_session_schedules_session", "ix_session_worktrees_root", "ix_sessions_agent_id",
+		"ix_messages_session_id",
+		"ix_noosphere_embeddings_model", "ix_noosphere_embeddings_scope",
+		"ix_noosphere_entities_realm", "ix_noosphere_entities_source_ref",
+		"ix_noosphere_knowledge_scope", "ix_noosphere_knowledge_topic",
+		"ix_noosphere_memories_realm_status", "ix_noosphere_memories_scheduled", "ix_noosphere_memories_source_ref",
+		"ix_noosphere_principles_realm",
+		"ix_noosphere_relations_from", "ix_noosphere_relations_to",
+		"ix_projects_agent_id", "ix_projects_connection_id", "ix_projects_source_id",
+		"ix_review_relay_runs_source_agent_id", "ix_review_relay_runs_source_session_id", "ix_session_checkpoints_session", "ix_session_notifications_scope", "ix_session_schedules_due", "ix_session_schedules_session", "ix_session_worktrees_root", "ix_sessions_agent_id",
 		"ix_sessions_connection_id", "ix_sessions_handoff_from_agent_id", "ix_sessions_handoff_from_session_id",
 		"ix_sessions_project_id", "ix_sessions_source_id", "ix_sessions_source_session_id", "ix_tasks_agent_id",
 		"ix_tasks_scope_status_updated", "ix_tasks_session_id", "ix_tasks_status", "ix_token_metrics_agent_id", "ix_token_metrics_date", "ix_token_metrics_model",
@@ -582,6 +619,9 @@ func rawSnapshotFromDB(t *testing.T, db *sql.DB) map[string][][]any {
 	_ = tableRows.Close()
 	result := make(map[string][][]any, len(tables))
 	for _, table := range tables {
+		if isVirtualShadowTable(table) {
+			continue
+		}
 		rows, err := db.Query(`SELECT * FROM "` + strings.ReplaceAll(table, `"`, `""`) + `" ORDER BY rowid`)
 		if err != nil {
 			t.Fatal(err)
@@ -661,6 +701,15 @@ func ids(rows []map[string]any) string {
 		result[i] = rows[i]["id"].(string)
 	}
 	return strings.Join(result, ",")
+}
+
+func isVirtualShadowTable(name string) bool {
+	for _, vt := range virtualTables {
+		if strings.HasPrefix(name, vt.Name+"_") {
+			return true
+		}
+	}
+	return false
 }
 
 func containsIDs(rows []map[string]any, wanted ...string) bool {

@@ -59,7 +59,6 @@ import (
 	"astrorder.dev/app-server/internal/lifecycle"
 	"astrorder.dev/app-server/internal/llmcompat"
 	"astrorder.dev/app-server/internal/meetings"
-	"astrorder.dev/app-server/internal/memory"
 	"astrorder.dev/app-server/internal/modelgateway"
 	"astrorder.dev/app-server/internal/notifications"
 	"astrorder.dev/app-server/internal/office"
@@ -147,7 +146,6 @@ type Options struct {
 	Resolver         *targetfs.Resolver
 	RemoteExecutable connections.RemoteExecutableResolver
 	EventHub         *application.EventHub
-	MemoryService    *memory.Service
 	BotGroups        *botgroups.Service
 	AudioService     *audio.Service
 	BrowserHandler   http.Handler
@@ -173,7 +171,8 @@ type Options struct {
 	Digest           http.Handler
 	Meetings         http.Handler
 	Telemetry        http.Handler
-	DynamicOrigins     auth.DynamicOriginLookup
+	Authorizer       *auth.Authenticator
+	DynamicOrigins   auth.DynamicOriginLookup
 	DesktopShutdown    func()
 	EnsureHelper         func(ctx context.Context, platform, binaryName string) (string, error)
 	EnsureBastionPutty   func(ctx context.Context, destPath string) (string, error)
@@ -200,7 +199,6 @@ type api struct {
 	files           http.Handler
 	git             http.Handler
 	attachments     http.Handler
-	memory          http.Handler
 	terminal        http.Handler
 	connector       http.Handler
 	botGroups       http.Handler
@@ -295,7 +293,10 @@ func NewHandlerChecked(options Options) (http.Handler, error) {
 		dynamicOrigins = &StoreOriginLookup{Store: options.Store}
 	}
 
-	authenticator := auth.New(options.Config, dynamicOrigins)
+	authenticator := options.Authorizer
+	if authenticator == nil {
+		authenticator = auth.New(options.Config, dynamicOrigins)
+	}
 
 	resolver := options.Resolver
 	if resolver == nil {
@@ -352,12 +353,13 @@ func NewHandlerChecked(options Options) (http.Handler, error) {
 	}
 	if options.Store != nil && options.Config.AttachmentsDir != "" {
 		h, err := attachments.NewHandler(attachments.Options{
-			Authorizer:   authenticator,
-			Store:        options.Store,
-			Publisher:    eventHub,
-			Root:         options.Config.AttachmentsDir,
-			AllowedTypes: allowedAttachmentTypes,
-			MaxSize:      maxAttachmentSize,
+			Authorizer:    authenticator,
+			Store:         options.Store,
+			DecisionStore: options.Store,
+			Publisher:     eventHub,
+			Root:          options.Config.AttachmentsDir,
+			AllowedTypes:  allowedAttachmentTypes,
+			MaxSize:       maxAttachmentSize,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("configure attachments handler: %w", err)
@@ -365,10 +367,6 @@ func NewHandlerChecked(options Options) (http.Handler, error) {
 		attachHandler = h
 	}
 
-	var memHandler http.Handler
-	if options.MemoryService != nil {
-		memHandler = options.MemoryService.Handler()
-	}
 	sessionHandler := options.Sessions
 	agentHandler := options.AgentAPI
 	if eventHub != nil {
@@ -561,6 +559,7 @@ func NewHandlerChecked(options Options) (http.Handler, error) {
 		meetingsHandler = meetings.NewHandler(meetings.Options{
 			Store:         options.Store,
 			Authorizer:    authenticator,
+			EventPub:      eventHub,
 			SessionSubmit: mtgSubmit,
 			MindCapsule: func(ctx context.Context, projectKey, title string) string {
 				if strings.TrimSpace(projectKey) == "" {
@@ -872,6 +871,7 @@ func NewHandlerChecked(options Options) (http.Handler, error) {
 			Store:      options.Store,
 			Authorizer: authenticator,
 			Resolver:   resolver,
+			EventPub:   eventHub,
 			Context:    options.Context,
 		})
 		if n, ok := agentHandler.(gitlabci.SessionNotifier); ok {
@@ -891,6 +891,7 @@ func NewHandlerChecked(options Options) (http.Handler, error) {
 		}
 	}
 
+	var desktopControlSvc *desktopcontrol.Service
 	var webSentinelSvc *websentinel.Service
 	var bastionSSHSvc *bastionssh.Service
 	if pluginMgr != nil {
@@ -902,8 +903,14 @@ func NewHandlerChecked(options Options) (http.Handler, error) {
 				}
 				return cfgView.Values, nil
 			},
+			Store:          options.Store,
+			EventPublisher: eventHub,
+			ShouldYield: func(ctx context.Context) bool {
+				return pluginGate.IsNoosphereAvatarEnabled(ctx)
+			},
 			Logger: logger,
 		})
+		desktopControlSvc = desktopSvc
 		if regErr := pluginMgr.RegisterBuiltin(desktopSvc); regErr != nil {
 			logger.Warn("failed to register desktop-control builtin plugin", "error", regErr)
 		}
@@ -1262,8 +1269,26 @@ func NewHandlerChecked(options Options) (http.Handler, error) {
 			agentMover.SetSessionMover(mover.MoveSessionToWorkspace)
 		}
 	}
-	if options.Context != nil && options.Store != nil {
-		noosphereHandler.Start(options.Context)
+	if archiver, ok := sessionHandler.(interface {
+		ArchiveSession(context.Context, string, string) (map[string]any, bool, error)
+		UnarchiveSession(context.Context, string, string) (map[string]any, error)
+	}); ok {
+		if agentArchiver, ok := agentHandler.(interface {
+			SetSessionArchiver(func(context.Context, string, string) (map[string]any, bool, error))
+			SetSessionUnarchiver(func(context.Context, string, string) (map[string]any, error))
+		}); ok {
+			agentArchiver.SetSessionArchiver(archiver.ArchiveSession)
+			agentArchiver.SetSessionUnarchiver(archiver.UnarchiveSession)
+		}
+	}
+	if handoffer, ok := sessionHandler.(interface {
+		HandoffSession(context.Context, map[string]any) (map[string]any, error)
+	}); ok {
+		if agentHandoffer, ok := agentHandler.(interface {
+			SetSessionHandoff(func(context.Context, map[string]any) (map[string]any, error))
+		}); ok {
+			agentHandoffer.SetSessionHandoff(handoffer.HandoffSession)
+		}
 	}
 
 	var conciergeDelegate concierge.SessionDelegator
@@ -1373,7 +1398,7 @@ func NewHandlerChecked(options Options) (http.Handler, error) {
 		SendToStewardSession(context.Context, agentapi.StewardTurnRequest) (agentapi.StewardTurnResult, error)
 	}); ok {
 		conciergeSteward = func(ctx context.Context, req concierge.StewardTurnRequest) (concierge.StewardTurnResult, error) {
-			res, err := steward.SendToStewardSession(ctx, agentapi.StewardTurnRequest{
+			res, err := steward.SendToStewardSession(sessions.WithComposerOrigin(ctx), agentapi.StewardTurnRequest{
 				OperationID:        req.OperationID,
 				ExistingSessionKey: req.ExistingSessionKey,
 				ForceNewSession:    req.ForceNewSession,
@@ -1472,6 +1497,55 @@ func NewHandlerChecked(options Options) (http.Handler, error) {
 	}); ok {
 		reloadSetter.SetOnConciergeSettingsUpdated(conciergeHandler.Service().ReloadSettings)
 	}
+	registerNoosphereConnectors(noosphereHandler, noosphereConnectorDeps{
+		Store:             options.Store,
+		NoosphereRepo:     noosphereHandler.Repository(),
+		PluginGate:        pluginGate,
+		WebSentinel:       webSentinelSvc,
+		IMBridge:          imBridgeSvc,
+		BastionSSH:        bastionSSHSvc,
+		WorkspaceWatch:    workspaceWatchSvc,
+		GitLab:            gitlabHandler,
+		Learning:          learningHandler,
+		Meetings:          meetingsHandler,
+		ConciergeDelegate: conciergeDelegate,
+		EventPub:          eventHub,
+		Logger:            logger,
+	})
+	noosphereHandler.SetFlagshipEvaluator(newNoosphereFlagshipEvaluator(options.Store, noosphereHandler.Repository(), nil, logger))
+	if options.Context != nil && options.Store != nil {
+		noosphereHandler.Start(options.Context)
+	}
+	if desktopControlSvc != nil && conciergeHandler != nil && conciergeHandler.Service() != nil {
+		conciergeSvc := conciergeHandler.Service()
+		conciergeSvc.SetOnAvatarDisplayChange(func(mode string) {
+			desktopControlSvc.NotifyExplicitOverlayMode(mode)
+		})
+		desktopControlSvc.SetAvatarDisplayController(
+			func(ctx context.Context, mode, corner string, keepVoice *bool, reason string) (map[string]any, error) {
+				st, err := conciergeSvc.SetAvatarDisplayMode(ctx, concierge.AvatarDisplayRequest{
+					Mode:      mode,
+					Corner:    corner,
+					KeepVoice: keepVoice,
+					Reason:    reason,
+					Source:    "agent",
+				})
+				if err != nil {
+					return nil, err
+				}
+				return map[string]any{
+					"ok":         true,
+					"mode":       st.Mode,
+					"corner":     st.Corner,
+					"keep_voice": st.KeepVoice,
+					"reason":     st.Reason,
+					"seq":        st.Seq,
+					"updated_at": st.UpdatedAt,
+				}, nil
+			},
+			conciergeSvc.IsStewardBusy,
+		)
+	}
 	if binder, ok := agentHandler.(interface {
 		SetOnConciergeWatchCompleted(func(context.Context, agentapi.SessionWatch))
 	}); ok {
@@ -1486,6 +1560,35 @@ func NewHandlerChecked(options Options) (http.Handler, error) {
 				ChildTitle:     rec.ChildTitle,
 				FinalStatus:    rec.FinalStatus,
 				ReplySummary:   rec.ReplySummary,
+			})
+			if desktopControlSvc != nil && rec.ParentKey == concierge.ParentKeySteward {
+				desktopControlSvc.ReleaseOverlayYieldNow(ctx, "turn_completed")
+			}
+		})
+	}
+	if binder, ok := agentHandler.(interface {
+		SetOnConciergeWatchProgress(func(context.Context, agentapi.SessionWatchActivity))
+	}); ok {
+		binder.SetOnConciergeWatchProgress(func(ctx context.Context, act agentapi.SessionWatchActivity) {
+			conciergeHandler.Service().OnWatchProgress(ctx, concierge.WatchActivity{
+				TurnID:         act.TurnID,
+				WatchID:        act.WatchID,
+				ParentKey:      act.ParentKey,
+				ChildKey:       act.ChildKey,
+				ChildAgentID:   act.ChildAgentID,
+				ChildSessionID: act.ChildSessionID,
+				ActivityID:     act.ActivityID,
+				Kind:           act.Kind,
+				ToolName:       act.ToolName,
+				Status:         act.Status,
+				Title:          act.Title,
+				Summary:        act.Summary,
+				Command:        act.Command,
+				Path:           act.Path,
+				Query:          act.Query,
+				URL:            act.URL,
+				SubagentRole:   act.SubagentRole,
+				Timestamp:      act.Timestamp,
 			})
 		})
 	}
@@ -1525,7 +1628,6 @@ func NewHandlerChecked(options Options) (http.Handler, error) {
 		files:           filesHandler,
 		git:             gitHandler,
 		attachments:     attachHandler,
-		memory:          memHandler,
 		botGroups:       options.BotGroups,
 		browser:         options.BrowserHandler,
 		modelGateway:    options.ModelGateway,
@@ -1928,16 +2030,6 @@ func (a *api) ServeHTTP(response http.ResponseWriter, request *http.Request) {
 		return
 	}
 
-	// Memory
-	if a.memory != nil && isMemoryRoute(request.URL.Path) {
-		if failure := a.auth.AuthorizeBrowser(request); failure != nil {
-			writeAuthError(response, failure)
-			return
-		}
-		a.memory.ServeHTTP(response, request)
-		return
-	}
-
 	if isReservedPath(request.URL.Path) {
 		writeJSONError(response, http.StatusNotFound, "Not Found")
 		return
@@ -2102,33 +2194,18 @@ func isGitRoute(p string) bool {
 }
 
 func isAttachmentsRoute(p string) bool {
-	if p == "/api/v1/attachments" {
+	if p == "/api/v1/attachments" || p == "/api/v1/attachments/tags" {
 		return true
 	}
 	if strings.HasPrefix(p, "/api/v1/attachments/") {
 		sub := strings.TrimPrefix(p, "/api/v1/attachments/")
+		if strings.HasSuffix(sub, "/tags") {
+			id := strings.TrimSuffix(sub, "/tags")
+			return id != "" && !strings.Contains(id, "/")
+		}
 		return sub != "" && !strings.Contains(sub, "/")
 	}
 	return false
-}
-
-func isMemoryRoute(p string) bool {
-	switch p {
-	case "/api/v1/memory/config",
-		"/api/v1/memory/health",
-		"/api/v1/memory/ls",
-		"/api/v1/memory/tree",
-		"/api/v1/memory/content",
-		"/api/v1/memory/search",
-		"/api/v1/memory/targets",
-		"/api/v1/memory/apply":
-		return true
-	default:
-		if strings.HasPrefix(p, "/api/v1/memory/targets/") && strings.HasSuffix(p, "/status") {
-			return true
-		}
-		return false
-	}
 }
 
 func decodeHasTrailingValue(decoder *json.Decoder) bool {

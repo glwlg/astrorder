@@ -127,24 +127,6 @@ func (r *Repository) assimilateWithClient(ctx context.Context, httpClient *http.
 		}
 	}
 
-	// Read concierge steward & per-realm session keys without importing concierge package (avoid import cycle)
-	var stewardSessionKey string
-	realmSessionKeys := map[string]bool{}
-	if r.store != nil {
-		var conciergeCfg struct {
-			StewardSessionKey string            `json:"steward_session_key"`
-			RealmSessionKeys  map[string]string `json:"realm_session_keys"`
-		}
-		if ok, _ := r.readJSON(ctx, "concierge:settings", &conciergeCfg); ok {
-			stewardSessionKey = strings.TrimSpace(conciergeCfg.StewardSessionKey)
-			for _, key := range conciergeCfg.RealmSessionKeys {
-				if trimmed := strings.TrimSpace(key); trimmed != "" {
-					realmSessionKeys[trimmed] = true
-				}
-			}
-		}
-	}
-
 	resp := AssimilateResponse{
 		OK:            true,
 		RealmID:       realmID,
@@ -358,134 +340,80 @@ func (r *Repository) assimilateWithClient(ctx context.Context, httpClient *http.
 		}
 	}
 
-	// 3. Ingest Recent Active Sessions belonging to this Realm's projects (with noise filtering & signal distillation)
-	if r.store != nil {
-		matchedProjects := r.findMatchedProjects(ctx, activeRealm)
-		if len(matchedProjects) > 0 {
-			// Check once whether a sensitivity-safe helper LLM is available for optional distillation
-			llmCfg, _, llmBlocked := ResolveSafeHelperLLM(ctx, r.store, &activeRealm, "", "", "", false)
-			canUseLLM := isHelperModelCallable(llmCfg) && !llmBlocked
-			llmCallsUsed := 0
-			decisionCallsUsed := 0
-			allActiveRealms, _ := r.ListRealms(ctx)
-
-			sessions, _ := r.store.ListSessions(ctx, "")
-			for _, sess := range sessions {
-				if resp.CreatedProposals >= limit {
-					break
-				}
-				if eph, _ := sess["ephemeral"].(bool); eph {
-					continue
-				}
-				projName, _ := sess["project_name"].(string)
-				ws, _ := sess["workspace"].(string)
-				if IsManagedNoosphereWorkspace(ws) {
-					continue
-				}
-				resolvedProj, matched := matchRealmProjectName(projName, ws, matchedProjects)
-				if !matched {
-					continue
-				}
-				projName = resolvedProj
-				updatedRaw, _ := sess["updated_at"].(string)
-				if t, ok := parseAnyTimestamp(updatedRaw); ok && t.Before(sinceTime) {
-					continue
-				}
-				title, _ := sess["title"].(string)
-				title = strings.TrimSpace(title)
-				if title == "" || strings.HasPrefix(title, "@") || strings.EqualFold(title, "New Session") {
-					continue
-				}
-				agentID, _ := sess["agent_id"].(string)
-				sessID, _ := sess["id"].(string)
-				sessKey := agentID + "::" + sessID
-				if (stewardSessionKey != "" && sessKey == stewardSessionKey) || realmSessionKeys[sessKey] || isNoosphereAvatarSessionTitle(title) {
-					continue
-				}
-				resp.ScannedSessions++
-
-				var msgs []map[string]any
-				if r.msgReader != nil {
-					msgs, _ = r.msgReader(ctx, agentID, sessID, 30)
-				}
-
-				distilled, worthy := extractSessionSignal(projName, title, msgs)
-				if !worthy {
-					continue
-				}
-
-				// Fast Decision Model signal gate (sensitivity-guarded, cached): filters noise,
-				// refines memory kind, and routes unmistakable cross-realm signals.
-				dateBucket := updatedRaw[:minInt(len(updatedRaw), 10)]
-				targetRealmID := realmID
-				extraTags := []string{}
-				if decisionCallsUsed < 12 {
-					decisionCallsUsed++
-					if keep, refinedKind, routedRealm, principleHint, decided := r.screenSessionSignalWithDecisionModel(
-						ctx, &activeRealm, allActiveRealms, projName, title, distilled, sessKey, dateBucket,
-					); decided {
-						if !keep {
-							continue
-						}
-						if refinedKind != "" {
-							distilled.Kind = refinedKind
-						}
-						if routedRealm != "" {
-							targetRealmID = routedRealm
-						}
-						if principleHint {
-							extraTags = append(extraTags, "原则候选")
-						}
-					}
-				}
-
-				// Optional safe helper LLM refinement (capped at 3 calls per sweep to keep latency & cost tiny)
-				if canUseLLM && llmCallsUsed < 3 && (distilled.BestUser != "" || distilled.BestAssistant != "") {
-					llmCallsUsed++
-					if refined, keep, ok := refineSessionSignalWithLLM(ctx, httpClient, llmCfg, activeRealm.Name, projName, title, distilled); ok {
-						if !keep {
-							continue
-						}
-						distilled = refined
-					}
-				}
-
-				// Content-aware dedupe key so re-running assimilation on an unchanged session never duplicates
-				dedupe := "sess:" + shortHash(sessKey+"|"+dateBucket+"|"+trimRunes(distilled.Title, 40))
-				linkedIDs := matchMentionedEntityIDs(distilled.Title+" "+projName+" "+distilled.Body, existingEntities)
-				tags := append([]string{"会话影子学习", projName}, extraTags...)
-				enqueue(Proposal{
-					RealmID:    targetRealmID,
-					Kind:       "memory",
-					Title:      distilled.Title,
-					Summary:    trimRunes(distilled.Body, 220),
-					Confidence: distilled.Confidence,
-					DedupeKey:  dedupe,
-					Payload: map[string]any{
-						"kind":        distilled.Kind,
-						"title":       distilled.Title,
-						"content":     distilled.Body,
-						"impact":      distilled.Impact,
-						"occurred_at": updatedRaw,
-						"entity_ids":  linkedIDs,
-						"tags":        cleanStrings(tags),
-					},
-					Provenance: Provenance{
-						SourceType:  "session",
-						SourceID:    sessKey,
-						SourceTitle: title,
-						Quote:       trimRunes(distilled.BestUser, 120),
-					},
-				})
-			}
-		}
-	}
+	// 3. Raw multi-turn session conversations are intentionally NOT scraped here with Go
+	// regex/keyword slicing ("关键指令：... / 结论要点：..."), because out-of-context message
+	// snippets are not reusable knowledge points. Full-context session distillation is owned
+	// exclusively by each Realm's Flagship Agent nightly consolidation schedule
+	// (`EnsureRealmNightlySchedule` / `BuildRealmNightlyPrompt`).
 
 	r.mu.Lock()
 	_ = r.updateMetaLocked(ctx, func(m *Meta) { m.LastAssimilatedAt = resp.AssimilatedAt })
 	r.mu.Unlock()
 
 	return resp, nil
+}
+
+func isLegacySessionSnippetProposal(p Proposal) bool {
+	if !strings.EqualFold(strings.TrimSpace(p.Status), "pending") {
+		return false
+	}
+	if !strings.EqualFold(strings.TrimSpace(p.Provenance.SourceType), "session") {
+		return false
+	}
+	summary := strings.TrimSpace(p.Summary)
+	if strings.Contains(summary, "关键指令：") || strings.Contains(summary, "结论要点：") {
+		return true
+	}
+	if payloadTags, ok := p.Payload["tags"]; ok && payloadTags != nil {
+		switch tv := payloadTags.(type) {
+		case []string:
+			for _, t := range tv {
+				if strings.TrimSpace(t) == "会话影子学习" {
+					return true
+				}
+			}
+		case []any:
+			for _, item := range tv {
+				if s, ok := item.(string); ok && strings.TrimSpace(s) == "会话影子学习" {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// CleanupLegacySessionSnippetProposals dismisses stale pending proposals that were produced
+// by the retired Go heuristic session-fragment scraper ("关键指令：... / 结论要点：..." /
+// "会话影子学习"), leaving genuine flagship-agent, meeting, todo-feedback, and project-binding
+// proposals completely untouched.
+func (r *Repository) CleanupLegacySessionSnippetProposals(ctx context.Context) (int, error) {
+	if r == nil || r.store == nil {
+		return 0, nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	list, _, err := loadJSONPref[[]Proposal](ctx, r.store, PrefProposals)
+	if err != nil {
+		return 0, err
+	}
+	now := r.nowRFC3339()
+	dismissed := 0
+	for i := range list {
+		if isLegacySessionSnippetProposal(list[i]) {
+			list[i].Status = "dismissed"
+			list[i].ResolvedAt = now
+			dismissed++
+		}
+	}
+	if dismissed == 0 {
+		return 0, nil
+	}
+	if err := saveJSONPref(ctx, r.store, PrefProposals, list); err != nil {
+		return 0, err
+	}
+	return dismissed, nil
 }
 
 // AssimilateAutoRealms incrementally assimilates all non-archived Realms where AutoAssimilate is true.

@@ -257,6 +257,31 @@ func (r *Repository) BatchUpsert(ctx context.Context, req BatchRequest) (BatchRe
 		resp.MemoriesUpserted++
 	}
 
+	// 7. Optional L2 Knowledge items
+	// Preserve universal cross-realm items (realm_id == "") unless req.DefaultRealmID was explicitly provided.
+	explicitDefaultRealm := ""
+	if rawDef := strings.TrimSpace(req.DefaultRealmID); rawDef != "" && !strings.EqualFold(rawDef, "universal") {
+		explicitDefaultRealm = defaultRealm
+	}
+	for _, item := range req.Knowledge {
+		if strings.TrimSpace(item.Title) == "" && strings.TrimSpace(item.Body) == "" && strings.TrimSpace(item.L0Summary) == "" {
+			continue
+		}
+		rawRealm := strings.TrimSpace(item.RealmID)
+		if strings.EqualFold(rawRealm, "universal") {
+			item.RealmID = ""
+		} else if rawRealm != "" {
+			item.RealmID = r.ResolveRealmID(ctx, rawRealm)
+		} else {
+			item.RealmID = explicitDefaultRealm
+		}
+		if _, err := r.UpsertKnowledge(ctx, item); err != nil {
+			resp.Warnings = append(resp.Warnings, fmt.Sprintf("knowledge %q: %v", item.Title, err))
+			continue
+		}
+		resp.KnowledgeUpserted++
+	}
+
 	return resp, nil
 }
 

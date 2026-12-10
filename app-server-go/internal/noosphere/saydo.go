@@ -98,6 +98,9 @@ func (r *Repository) ComputeSayDoGap(ctx context.Context, realmRef string, windo
 				if eph, _ := s["ephemeral"].(bool); eph {
 					continue
 				}
+				if arch, _ := s["archived"].(bool); arch {
+					continue
+				}
 				updatedRaw, _ := s["updated_at"].(string)
 				if ts, ok := parseAnyTimestamp(updatedRaw); ok && ts.Before(cutoff) {
 					continue

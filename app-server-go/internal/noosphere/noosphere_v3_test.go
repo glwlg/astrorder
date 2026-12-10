@@ -151,6 +151,24 @@ func TestV3SensoryEventBusAndPreFlightPacks(t *testing.T) {
 		}
 	})
 
+	// Mount web_sentinel and gitlab_ci onto realm_work (zero hardcoded sniffing in sensory.go)
+	if _, err := repo.UpsertToolMount(ctx, ToolMount{
+		RealmID:     "realm_work",
+		ConnectorID: "web_sentinel",
+		ResourceID:  "*",
+		Enabled:     true,
+	}); err != nil {
+		t.Fatalf("mount web_sentinel: %v", err)
+	}
+	if _, err := repo.UpsertToolMount(ctx, ToolMount{
+		RealmID:     "realm_work",
+		ConnectorID: "gitlab_ci",
+		ResourceID:  "*",
+		Enabled:     true,
+	}); err != nil {
+		t.Fatalf("mount gitlab_ci: %v", err)
+	}
+
 	// 1. Web Sentinel OA approval in offline mode (no LLM configured) -> restrained neutral L3 review (NEVER auto-reject)
 	oaPack, created := h.HandleSensoryEvent(ctx, &store.Event{
 		ID:   "ev-oa-1",

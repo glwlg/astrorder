@@ -33,11 +33,11 @@ import (
 	"astrorder.dev/app-server/internal/config"
 	"astrorder.dev/app-server/internal/connections"
 	"astrorder.dev/app-server/internal/daemonclient"
+	"astrorder.dev/app-server/internal/decision"
 	"astrorder.dev/app-server/internal/envtarget"
 	"astrorder.dev/app-server/internal/httpapi"
 	"astrorder.dev/app-server/internal/kernelcontrol"
 	"astrorder.dev/app-server/internal/lifecycle"
-	"astrorder.dev/app-server/internal/memory"
 	"astrorder.dev/app-server/internal/modelgateway"
 	"astrorder.dev/app-server/internal/notifications"
 	"astrorder.dev/app-server/internal/projection"
@@ -318,49 +318,8 @@ func runServer(ctx context.Context, cfg config.Config, ready io.Writer, logger *
 	portNumber, _ := strconv.Atoi(listenPort)
 
 	var eventHub *application.EventHub
-	var memoryService *memory.Service
 	if st != nil {
 		eventHub = application.NewEventHub(st)
-
-		homeDir, err := os.UserHomeDir()
-		if err != nil || homeDir == "" {
-			return fmt.Errorf("resolve user home directory: %w", err)
-		}
-		fallbackConfig := filepath.Join(homeDir, ".openviking", "ovcli.conf")
-		memConfigService, memErr := memory.NewConfigService(memory.ConfigServiceOptions{
-			Preferences:  st,
-			FallbackPath: fallbackConfig,
-		})
-		if memErr != nil {
-			return fmt.Errorf("initialize memory config service: %w", memErr)
-		}
-
-		memoryEnv := application.MemoryEnvironment{Resolver: &envtarget.Resolver{Store: st, Remote: targetfs.NewResolver(targetfs.ResolverOptions{Store: st, HelperAssetsDir: bundledHelperAssetsDir()})}}
-		targetResolver := memoryEnv
-		syncer, syncerErr := memory.NewSyncer(memory.SyncerOptions{
-			Resolver: targetResolver,
-			FS:       memoryEnv,
-			Runner:   memoryEnv,
-		})
-		if syncerErr != nil {
-			return fmt.Errorf("initialize memory syncer: %w", syncerErr)
-		}
-
-		clientFactory := memory.NewClientFactory(memConfigService, memory.OpenVikingClientOptions{})
-		memSvc, svcErr := memory.NewService(memory.ServiceOptions{
-			Config:  memConfigService,
-			Client:  clientFactory,
-			Targets: targetResolver,
-			Syncer:  syncer,
-			Authorize: func(r *http.Request) error {
-				// Checked by httpapi authenticator inside memory handler
-				return nil
-			},
-		})
-		if svcErr != nil {
-			return fmt.Errorf("initialize memory service: %w", svcErr)
-		}
-		memoryService = memSvc
 	}
 
 	// Build daemon-independent services so Settings, Toolchain, Onboarding,
@@ -387,7 +346,53 @@ func runServer(ctx context.Context, cfg config.Config, ready io.Writer, logger *
 		defer notificationService.Close()
 		notificationHandler = notificationService
 
-		browserHandler, err = browser.NewHandler(browser.Options{Store: st, Authorizer: authorizer, Publisher: eventHub})
+		browserHandler, err = browser.NewHandler(browser.Options{
+			Store:      st,
+			Authorizer: authorizer,
+			Publisher:  eventHub,
+			VisualGuard: func(ctx context.Context, imageBase64, mimeType, pageURL, title, expectedGoal string) (any, error) {
+				return decision.EvaluateScreenGuard(ctx, st, decision.ScreenGuardRequest{
+					Source: "browser",
+					Image: decision.ImageInput{
+						MediaType: mimeType,
+						DataURI:   imageBase64,
+					},
+					PageURL:      pageURL,
+					Title:        title,
+					ExpectedGoal: expectedGoal,
+				})
+			},
+			VisualCheck: func(ctx context.Context, images []browser.VisualCheckImage, contextHint, viewportHint string) (any, error) {
+				inputs := make([]decision.ImageInput, 0, len(images))
+				labels := make([]string, 0, len(images))
+				for _, img := range images {
+					inputs = append(inputs, decision.ImageInput{
+						MediaType: img.MediaType,
+						DataURI:   img.DataURI,
+						FilePath:  img.FilePath,
+					})
+					if img.Label != "" {
+						labels = append(labels, img.Label)
+					}
+				}
+				verdict, evalErr := decision.EvaluateUIVisualHealth(ctx, st, decision.UIVisualCheckRequest{
+					Images:       inputs,
+					Labels:       labels,
+					Context:      contextHint,
+					ViewportHint: viewportHint,
+				})
+				if evalErr != nil {
+					if errors.Is(evalErr, decision.ErrUnconfigured) {
+						return nil, browser.ErrVisualCheckUnavailable
+					}
+					if errors.Is(evalErr, decision.ErrBlockedExternal) {
+						return nil, browser.ErrVisualCheckBlockedExternal
+					}
+					return nil, evalErr
+				}
+				return verdict, nil
+			},
+		})
 		if err != nil {
 			return fmt.Errorf("configure browser: %w", err)
 		}
@@ -494,10 +499,10 @@ func runServer(ctx context.Context, cfg config.Config, ready io.Writer, logger *
 			OfficialPluginsDir: officialPluginsDir,
 			HostBaseURL:        "http://" + hostAddr,
 			Store:              st,
+			Authorizer:         authorizer,
 			DaemonClient:       client,
 			RemoteExecutable:   remoteExecutable,
 			EventHub:           eventHub,
-			MemoryService:      memoryService,
 			BotGroups:          groupService,
 			AudioService:       audioService,
 			BrowserHandler:     browserHandler,

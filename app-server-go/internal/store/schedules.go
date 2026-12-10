@@ -249,15 +249,20 @@ func (s *Store) ListSessionSchedules(ctx context.Context, agentID, sessionID str
 	return items, nil
 }
 
-// ListDueSessionSchedules returns enabled schedules whose next_run_at <= nowUTC.
+// ListDueSessionSchedules returns enabled schedules whose next_run_at <= nowUTC
+// and whose owning session is not archived.
 func (s *Store) ListDueSessionSchedules(ctx context.Context, nowUTC time.Time) ([]SessionSchedule, error) {
 	cutoff, err := databaseTime(nowUTC.UTC())
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.QueryRows(ctx, `SELECT * FROM session_schedules
-WHERE enabled=1 AND next_run_at IS NOT NULL AND next_run_at != '' AND next_run_at <= ?
-ORDER BY next_run_at ASC, id ASC`, cutoff)
+	rows, err := s.QueryRows(ctx, `SELECT sc.* FROM session_schedules sc
+LEFT JOIN sessions s ON s.agent_id = sc.agent_id AND s.id = sc.session_id
+WHERE sc.enabled=1
+  AND sc.next_run_at IS NOT NULL AND sc.next_run_at != ''
+  AND sc.next_run_at <= ?
+  AND COALESCE(s.archived, 0) = 0
+ORDER BY sc.next_run_at ASC, sc.id ASC`, cutoff)
 	if err != nil {
 		return nil, err
 	}
@@ -446,4 +451,50 @@ func (s *Store) MigrateSessionSchedules(ctx context.Context, fromAgentID, fromSe
 		return nil, err
 	}
 	return migrated, nil
+}
+
+// PauseArchivedSessionSchedules disables all currently enabled schedules bound to
+// (agentID, sessionID) with pause_reason='session_archived' and clears next_run_at.
+func (s *Store) PauseArchivedSessionSchedules(ctx context.Context, agentID, sessionID string) ([]SessionSchedule, error) {
+	agentID = strings.TrimSpace(agentID)
+	sessionID = strings.TrimSpace(sessionID)
+	if s == nil || agentID == "" || sessionID == "" {
+		return []SessionSchedule{}, nil
+	}
+	paused := make([]SessionSchedule, 0)
+	err := s.WithTx(ctx, func(tx *sql.Tx) error {
+		rows, err := queryRows(ctx, tx, `SELECT id FROM session_schedules WHERE agent_id=? AND session_id=? AND enabled=1 ORDER BY created_at ASC, id ASC`, agentID, sessionID)
+		if err != nil {
+			return err
+		}
+		if len(rows) == 0 {
+			return nil
+		}
+		now := nowDatabaseTime()
+		for _, row := range rows {
+			id, _ := row["id"].(string)
+			if strings.TrimSpace(id) == "" {
+				continue
+			}
+			if _, execErr := tx.ExecContext(ctx, `UPDATE session_schedules SET enabled=0, next_run_at=NULL, pause_reason='session_archived', updated_at=? WHERE id=?`, now, id); execErr != nil {
+				return execErr
+			}
+			updatedRows, qErr := queryRows(ctx, tx, `SELECT * FROM session_schedules WHERE id=?`, id)
+			if qErr != nil {
+				return qErr
+			}
+			if len(updatedRows) > 0 {
+				decoded, decErr := decodeSessionScheduleRow(updatedRows[0])
+				if decErr != nil {
+					return decErr
+				}
+				paused = append(paused, decoded)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return paused, nil
 }

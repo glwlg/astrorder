@@ -134,8 +134,8 @@ func TestAssimilateNoiseFiltersAndArchivedMeetingDedupe(t *testing.T) {
 	}
 
 	joined := strings.Join(titles, " | ")
-	if !strings.Contains(joined, "数管二开验收评审") {
-		t.Fatalf("expected genuine decision session to be assimilated, got proposals: %v", titles)
+	if strings.Contains(joined, "数管二开验收评审") {
+		t.Fatalf("raw session transcripts must NOT be scraped into fragment proposals by Go Assimilate; got proposals: %v", titles)
 	}
 	if !strings.Contains(joined, "可信空间专线评审会") {
 		t.Fatalf("expected fresh meeting to be assimilated, got proposals: %v", titles)

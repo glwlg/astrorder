@@ -3,22 +3,19 @@ package noosphere
 const (
 	BasePath = "/api/v1/noosphere"
 
-	PrefIdentity   = "noosphere:identity"
-	PrefRealms     = "noosphere:realms"
-	PrefEntities   = "noosphere:entities"
-	PrefRelations  = "noosphere:relations"
-	PrefMemories   = "noosphere:memories"
-	PrefPrinciples = "noosphere:principles"
-	PrefProposals  = "noosphere:proposals"
-	PrefMeta       = "noosphere:meta"
+	PrefIdentity      = "noosphere:identity"
+	PrefRealms        = "noosphere:realms"
+	PrefEntities      = "noosphere:entities"
+	PrefRelations     = "noosphere:relations"
+	PrefMemories      = "noosphere:memories"
+	PrefPrinciples    = "noosphere:principles"
+	PrefProposals     = "noosphere:proposals"
+	PrefMeta          = "noosphere:meta"
+	PrefSQLMigratedV1 = "noosphere:sql_migrated_v1"
 
-	VaultSchemaVersion = "astrorder.noosphere.v1"
+	VaultSchemaVersion = "astrorder.noosphere.v2"
 
-	maxEntities   = 2000
-	maxRelations  = 4000
-	maxMemories   = 3000
-	maxPrinciples = 500
-	maxProposals  = 300
+	maxProposals = 300
 )
 
 // Identity captures the owner's enduring digital-self profile, voice, and worldview.
@@ -276,6 +273,9 @@ type OverviewResponse struct {
 	LiveSessions        []LiveSessionLink        `json:"live_sessions"`
 	LiveTodos           []LiveTodoLink           `json:"live_todos"`
 	CrossRealmConflicts []CrossRealmScheduleHint `json:"cross_realm_conflicts"`
+	Mounts              []ToolMount              `json:"mounts"`
+	ConnectorsCount     int                      `json:"connectors_count"`
+	PreFlightPacks      []PreFlightPack          `json:"preflight_packs"`
 	VaultChecksum       string                   `json:"vault_checksum,omitempty"`
 	Stats               OverviewStats            `json:"stats"`
 	GeneratedAt         string                   `json:"generated_at"`
@@ -302,16 +302,17 @@ type MindCapsuleResponse struct {
 
 // VaultSnapshot is the portable, model-agnostic "Soul Capsule" export/import format.
 type VaultSnapshot struct {
-	Schema      string      `json:"schema"`
-	ExportedAt  string      `json:"exported_at"`
-	Checksum    string      `json:"checksum"`
-	Identity    Identity    `json:"identity"`
-	Realms      []Realm     `json:"realms"`
-	Entities    []Entity    `json:"entities"`
-	Relations   []Relation  `json:"relations"`
-	Memories    []Memory    `json:"memories"`
-	Principles  []Principle `json:"principles"`
-	Meta        Meta        `json:"meta"`
+	Schema     string          `json:"schema"`
+	ExportedAt string          `json:"exported_at"`
+	Checksum   string          `json:"checksum"`
+	Identity   Identity        `json:"identity"`
+	Realms     []Realm         `json:"realms"`
+	Entities   []Entity        `json:"entities"`
+	Relations  []Relation      `json:"relations"`
+	Memories   []Memory        `json:"memories"`
+	Principles []Principle     `json:"principles"`
+	Knowledge  []KnowledgeItem `json:"knowledge,omitempty"`
+	Meta       Meta            `json:"meta"`
 }
 
 // AssimilateRequest configures a sensory assimilation sweep.
@@ -486,7 +487,7 @@ type BatchResolveProposalsResponse struct {
 }
 
 // BatchRequest lets an Agent atomically & idempotently migrate or sync identity, realms,
-// entities, relations, principles, and memories in a single call.
+// entities, relations, principles, memories, and L2 knowledge in a single call.
 type BatchRequest struct {
 	DefaultRealmID string               `json:"realm_id,omitempty"`
 	Identity       *Identity            `json:"identity,omitempty"`
@@ -495,6 +496,7 @@ type BatchRequest struct {
 	Relations      []BatchRelationInput `json:"relations,omitempty"`
 	Principles     []Principle          `json:"principles,omitempty"`
 	Memories       []BatchMemoryInput   `json:"memories,omitempty"`
+	Knowledge      []KnowledgeItem      `json:"knowledge,omitempty"`
 }
 
 // BatchEntitySummary provides concise entity attribution for chat sync receipts.
@@ -514,7 +516,112 @@ type BatchResponse struct {
 	RelationsUpserted  int                  `json:"relations_upserted"`
 	PrinciplesUpserted int                  `json:"principles_upserted"`
 	MemoriesUpserted   int                  `json:"memories_upserted"`
+	KnowledgeUpserted  int                  `json:"knowledge_upserted,omitempty"`
 	Entities           []BatchEntitySummary `json:"entities,omitempty"`
 	RefMap             map[string]string    `json:"ref_map,omitempty"`
 	Warnings           []string             `json:"warnings,omitempty"`
+}
+
+// KnowledgeItem represents an L2 Engineering Experience, Troubleshooting Pattern, Technical Guide,
+// Project Rule, or Reference entry stored in SQLite (`noosphere_knowledge`).
+// L2 Knowledge is strictly on-demand (NEVER auto-injected into Mind Capsules or normal sessions).
+type KnowledgeItem struct {
+	ID             string     `json:"id"`
+	RealmID        string     `json:"realm_id"`
+	ProjectKey     string     `json:"project_key,omitempty"`
+	TopicKey       string     `json:"topic_key,omitempty"`
+	Kind           string     `json:"kind"` // experience | pattern | guide | project_rule | reference
+	Title          string     `json:"title"`
+	L0Summary      string     `json:"l0_summary"`
+	L1Overview     string     `json:"l1_overview,omitempty"`
+	Body           string     `json:"body"`
+	Tags           []string   `json:"tags,omitempty"`
+	Status         string     `json:"status"` // active | stale | superseded
+	SupersedesID   string     `json:"supersedes_id,omitempty"`
+	SupersededByID string     `json:"superseded_by_id,omitempty"`
+	SourceRef      string     `json:"source_ref,omitempty"`
+	Provenance     Provenance `json:"provenance,omitempty"`
+	VerifiedAt     string     `json:"verified_at"`
+	CreatedAt      string     `json:"created_at"`
+	UpdatedAt      string     `json:"updated_at"`
+}
+
+// KnowledgeFilter scopes listing queries against the L2 Knowledge Vault.
+type KnowledgeFilter struct {
+	RealmID    string `json:"realm_id,omitempty"`
+	ProjectKey string `json:"project_key,omitempty"`
+	Kind       string `json:"kind,omitempty"`
+	Status     string `json:"status,omitempty"` // active | stale | superseded | all | ""
+	Query      string `json:"query,omitempty"`
+	Limit      int    `json:"limit,omitempty"`
+}
+
+// RecallRequest configures a unified RRF hybrid recall across L1 cognitive memory and L2 Knowledge.
+type RecallRequest struct {
+	Query        string `json:"query"`
+	RealmID      string `json:"realm_id,omitempty"`
+	ProjectKey   string `json:"project_key,omitempty"`
+	Workspace    string `json:"workspace,omitempty"`
+	Layer        string `json:"layer,omitempty"`         // all (default) | l1 | l2
+	Detail       string `json:"detail,omitempty"`        // l0 (default) | l1 | full
+	IncludeStale bool   `json:"include_stale,omitempty"` // default false
+	Limit        int    `json:"limit,omitempty"`         // default 8
+}
+
+// RecallHit is one progressively-detailed ranked hit from unified RRF Hybrid Recall.
+type RecallHit struct {
+	ID           string   `json:"id"`
+	ItemType     string   `json:"item_type"` // entity | memory | principle | knowledge
+	Layer        string   `json:"layer"`     // l1 | l2
+	Kind         string   `json:"kind"`
+	RealmID      string   `json:"realm_id"`
+	ProjectKey   string   `json:"project_key,omitempty"`
+	TopicKey     string   `json:"topic_key,omitempty"`
+	Title        string   `json:"title"`
+	L0Summary    string   `json:"l0_summary"`
+	L1Overview   string   `json:"l1_overview,omitempty"`
+	Body         string   `json:"body,omitempty"`
+	Tags         []string `json:"tags,omitempty"`
+	Status       string   `json:"status"`
+	VerifiedAt   string   `json:"verified_at,omitempty"`
+	UpdatedAt    string   `json:"updated_at"`
+	Score        float64  `json:"score"`
+	MatchReasons []string `json:"match_reasons,omitempty"`
+}
+
+// RecallResponse is returned by POST /api/v1/noosphere/recall and mind.recall.
+type RecallResponse struct {
+	OK             bool        `json:"ok"`
+	Query          string      `json:"query"`
+	RealmID        string      `json:"realm_id"`
+	ProjectKey     string      `json:"project_key"`
+	Mode           string      `json:"mode"` // hybrid_vector_fts_graph | fts_graph | vector_graph | empty_query
+	EmbeddingModel string      `json:"embedding_model"`
+	Hits           []RecallHit `json:"hits"`
+	Summary        string      `json:"summary"`
+}
+
+// EmbeddingIndexStatus reports coverage and model metadata for the SQLite vector index.
+type EmbeddingIndexStatus struct {
+	OK            bool           `json:"ok"`
+	Configured    bool           `json:"configured"`
+	ProviderName  string         `json:"provider_name,omitempty"`
+	Model         string         `json:"model,omitempty"`
+	Dims          int            `json:"dims,omitempty"`
+	IndexedTotal  int            `json:"indexed_total"`
+	ExpectedTotal int            `json:"expected_total"`
+	ByType        map[string]int `json:"by_type,omitempty"`
+	Reindexing    bool           `json:"reindexing"`
+	LastError     string         `json:"last_error,omitempty"`
+}
+
+// EmbeddingReindexResult summarizes a synchronous or forced vector reindex sweep.
+type EmbeddingReindexResult struct {
+	OK      bool                 `json:"ok"`
+	Indexed int                  `json:"indexed"`
+	Skipped int                  `json:"skipped"`
+	Failed  int                  `json:"failed"`
+	Model   string               `json:"model"`
+	Dims    int                  `json:"dims"`
+	Status  EmbeddingIndexStatus `json:"status"`
 }

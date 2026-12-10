@@ -244,6 +244,27 @@ func (s *Service) IngestFromAgent(ctx context.Context, req IngestRequest) (*Inge
 		"merged_topics_count":   resp.MergedTopicsCount,
 		"notify_dynamic_island": cfg.NotifyDynamicIsland,
 	})
+	for _, topic := range resp.Topics {
+		score := 80
+		switch strings.ToLower(strings.TrimSpace(topic.Priority)) {
+		case "high":
+			score = 92
+		case "low":
+			score = 65
+		}
+		s.publishEvent(ctx, "learning.item.scored", map[string]any{
+			"item_id":      topic.ID,
+			"topic_id":     topic.ID,
+			"id":           topic.ID,
+			"title":        topic.Title,
+			"summary":      topic.WhyNow,
+			"category":     topic.Category,
+			"priority":     topic.Priority,
+			"score":        score,
+			"project_name": topic.ProjectName,
+			"workspace":    topic.Workspace,
+		})
+	}
 	return &resp, nil
 }
 

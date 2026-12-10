@@ -21,6 +21,11 @@ type tableDefinition struct {
 	Columns []columnDefinition
 }
 
+type virtualTableDefinition struct {
+	Name   string
+	Create string
+}
+
 var tables = []tableDefinition{
 	{Name: "agent_invocation_usage", Create: `CREATE TABLE agent_invocation_usage (
 	row_id INTEGER NOT NULL,
@@ -95,6 +100,8 @@ PRIMARY KEY (scope)
 	handoff_context TEXT,
 	handoff_context_consumed BOOLEAN DEFAULT '0' NOT NULL,
 	updated_at DATETIME NOT NULL,
+	archived INTEGER NOT NULL DEFAULT 0,
+	archived_at TEXT,
 	PRIMARY KEY (row_id),
 	CONSTRAINT uq_sessions_agent_id UNIQUE (agent_id, id)
 )`, Columns: []columnDefinition{
@@ -116,6 +123,8 @@ PRIMARY KEY (scope)
 		{Name: "handoff_from_session_id", Definition: "VARCHAR(256)"},
 		{Name: "handoff_context", Definition: "TEXT"},
 		{Name: "handoff_context_consumed", Definition: "BOOLEAN NOT NULL DEFAULT 0"},
+		{Name: "archived", Definition: "INTEGER NOT NULL DEFAULT 0"},
+		{Name: "archived_at", Definition: "TEXT"},
 	}},
 	{Name: "projects", Create: `CREATE TABLE projects (
 	id VARCHAR(512) NOT NULL,
@@ -433,6 +442,140 @@ PRIMARY KEY (scope)
 	updated_at DATETIME NOT NULL,
 	PRIMARY KEY (agent_id, session_id)
 )`},
+	{Name: "session_notifications", Create: `CREATE TABLE session_notifications (
+	cursor INTEGER NOT NULL,
+	event_id VARCHAR(256) NOT NULL,
+	agent_id VARCHAR(256) NOT NULL,
+	session_id VARCHAR(256) NOT NULL,
+	data JSON NOT NULL,
+	created_at DATETIME NOT NULL,
+	PRIMARY KEY (cursor)
+)`},
+	{Name: "noosphere_entities", Create: `CREATE TABLE noosphere_entities (
+	id VARCHAR(64) NOT NULL,
+	realm_id VARCHAR(64) NOT NULL,
+	kind VARCHAR(32) NOT NULL,
+	name TEXT NOT NULL,
+	aliases_json JSON NOT NULL,
+	summary TEXT NOT NULL DEFAULT '',
+	status VARCHAR(32) NOT NULL DEFAULT 'active',
+	importance INTEGER NOT NULL DEFAULT 3,
+	is_self INTEGER NOT NULL DEFAULT 0,
+	attributes_json JSON NOT NULL,
+	tags_json JSON NOT NULL,
+	linked_project VARCHAR(256) NOT NULL DEFAULT '',
+	linked_session_keys_json JSON NOT NULL,
+	linked_paths_json JSON NOT NULL,
+	source_ref TEXT NOT NULL DEFAULT '',
+	first_seen_at TEXT NOT NULL DEFAULT '',
+	last_active_at TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL,
+	updated_at TEXT NOT NULL,
+	PRIMARY KEY (id)
+)`},
+	{Name: "noosphere_relations", Create: `CREATE TABLE noosphere_relations (
+	id VARCHAR(64) NOT NULL,
+	realm_id VARCHAR(64) NOT NULL,
+	from_id VARCHAR(64) NOT NULL,
+	to_id VARCHAR(64) NOT NULL,
+	rel VARCHAR(64) NOT NULL,
+	label TEXT NOT NULL DEFAULT '',
+	weight INTEGER NOT NULL DEFAULT 3,
+	note TEXT NOT NULL DEFAULT '',
+	since TEXT NOT NULL DEFAULT '',
+	until TEXT NOT NULL DEFAULT '',
+	source_ref TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL,
+	updated_at TEXT NOT NULL,
+	PRIMARY KEY (id)
+)`},
+	{Name: "noosphere_memories", Create: `CREATE TABLE noosphere_memories (
+	id VARCHAR(64) NOT NULL,
+	realm_id VARCHAR(64) NOT NULL,
+	kind VARCHAR(32) NOT NULL,
+	title TEXT NOT NULL,
+	content TEXT NOT NULL,
+	impact VARCHAR(16) NOT NULL DEFAULT 'medium',
+	status VARCHAR(32) NOT NULL DEFAULT 'active',
+	supersedes_id VARCHAR(64) NOT NULL DEFAULT '',
+	superseded_by_id VARCHAR(64) NOT NULL DEFAULT '',
+	superseded_reason TEXT NOT NULL DEFAULT '',
+	occurred_at TEXT NOT NULL,
+	scheduled_date VARCHAR(32) NOT NULL DEFAULT '',
+	time_range VARCHAR(64) NOT NULL DEFAULT '',
+	time_blocking INTEGER NOT NULL DEFAULT 0,
+	entity_ids_json JSON NOT NULL,
+	tags_json JSON NOT NULL,
+	provenance_json JSON NOT NULL,
+	pinned INTEGER NOT NULL DEFAULT 0,
+	source_ref TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL,
+	updated_at TEXT NOT NULL,
+	PRIMARY KEY (id)
+)`},
+	{Name: "noosphere_principles", Create: `CREATE TABLE noosphere_principles (
+	id VARCHAR(64) NOT NULL,
+	realm_id VARCHAR(64) NOT NULL DEFAULT '',
+	category VARCHAR(32) NOT NULL,
+	title TEXT NOT NULL,
+	statement TEXT NOT NULL,
+	rationale TEXT NOT NULL DEFAULT '',
+	confidence REAL NOT NULL DEFAULT 0.7,
+	evidence_count INTEGER NOT NULL DEFAULT 1,
+	evidence_memory_ids_json JSON NOT NULL,
+	tags_json JSON NOT NULL,
+	active INTEGER NOT NULL DEFAULT 1,
+	source_ref TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL,
+	updated_at TEXT NOT NULL,
+	PRIMARY KEY (id)
+)`},
+	{Name: "noosphere_knowledge", Create: `CREATE TABLE noosphere_knowledge (
+	id VARCHAR(64) NOT NULL,
+	realm_id VARCHAR(64) NOT NULL DEFAULT '',
+	project_key VARCHAR(256) NOT NULL DEFAULT '',
+	topic_key VARCHAR(256) NOT NULL DEFAULT '',
+	kind VARCHAR(32) NOT NULL DEFAULT 'experience',
+	title TEXT NOT NULL,
+	l0_summary TEXT NOT NULL,
+	l1_overview TEXT NOT NULL DEFAULT '',
+	body TEXT NOT NULL,
+	tags_json JSON NOT NULL,
+	status VARCHAR(32) NOT NULL DEFAULT 'active',
+	supersedes_id VARCHAR(64) NOT NULL DEFAULT '',
+	superseded_by_id VARCHAR(64) NOT NULL DEFAULT '',
+	source_ref TEXT NOT NULL DEFAULT '',
+	provenance_json JSON NOT NULL,
+	verified_at TEXT NOT NULL,
+	created_at TEXT NOT NULL,
+	updated_at TEXT NOT NULL,
+	PRIMARY KEY (id)
+)`},
+	{Name: "noosphere_embeddings", Create: `CREATE TABLE noosphere_embeddings (
+	item_type VARCHAR(32) NOT NULL,
+	item_id VARCHAR(64) NOT NULL,
+	realm_id VARCHAR(64) NOT NULL DEFAULT '',
+	project_key VARCHAR(256) NOT NULL DEFAULT '',
+	model VARCHAR(160) NOT NULL,
+	content_hash VARCHAR(64) NOT NULL,
+	dims INTEGER NOT NULL,
+	vector BLOB NOT NULL,
+	updated_at TEXT NOT NULL,
+	PRIMARY KEY (item_type, item_id)
+)`},
+}
+
+var virtualTables = []virtualTableDefinition{
+	{Name: "noosphere_fts", Create: `CREATE VIRTUAL TABLE IF NOT EXISTS noosphere_fts USING fts5(
+	item_type UNINDEXED,
+	item_id UNINDEXED,
+	realm_id UNINDEXED,
+	project_key UNINDEXED,
+	title,
+	summary,
+	search_tokens,
+	tokenize='unicode61'
+)`},
 }
 
 var indices = []string{
@@ -452,6 +595,18 @@ var indices = []string{
 	"CREATE INDEX IF NOT EXISTS ix_events_session_id ON events (session_id)",
 	"CREATE INDEX IF NOT EXISTS ix_messages_agent_id ON messages (agent_id)",
 	"CREATE INDEX IF NOT EXISTS ix_messages_session_id ON messages (session_id)",
+	"CREATE INDEX IF NOT EXISTS ix_noosphere_embeddings_model ON noosphere_embeddings (model, item_type)",
+	"CREATE INDEX IF NOT EXISTS ix_noosphere_embeddings_scope ON noosphere_embeddings (realm_id, project_key, item_type)",
+	"CREATE INDEX IF NOT EXISTS ix_noosphere_entities_realm ON noosphere_entities (realm_id, kind, importance)",
+	"CREATE INDEX IF NOT EXISTS ix_noosphere_entities_source_ref ON noosphere_entities (realm_id, source_ref)",
+	"CREATE INDEX IF NOT EXISTS ix_noosphere_knowledge_scope ON noosphere_knowledge (realm_id, project_key, status, updated_at)",
+	"CREATE INDEX IF NOT EXISTS ix_noosphere_knowledge_topic ON noosphere_knowledge (realm_id, project_key, topic_key)",
+	"CREATE INDEX IF NOT EXISTS ix_noosphere_memories_realm_status ON noosphere_memories (realm_id, status, occurred_at)",
+	"CREATE INDEX IF NOT EXISTS ix_noosphere_memories_scheduled ON noosphere_memories (scheduled_date)",
+	"CREATE INDEX IF NOT EXISTS ix_noosphere_memories_source_ref ON noosphere_memories (realm_id, source_ref)",
+	"CREATE INDEX IF NOT EXISTS ix_noosphere_principles_realm ON noosphere_principles (realm_id, active, category)",
+	"CREATE INDEX IF NOT EXISTS ix_noosphere_relations_from ON noosphere_relations (realm_id, from_id)",
+	"CREATE INDEX IF NOT EXISTS ix_noosphere_relations_to ON noosphere_relations (realm_id, to_id)",
 	"CREATE INDEX IF NOT EXISTS ix_projects_agent_id ON projects (agent_id)",
 	"CREATE INDEX IF NOT EXISTS ix_projects_connection_id ON projects (connection_id)",
 	"CREATE INDEX IF NOT EXISTS ix_projects_source_id ON projects (source_id)",
@@ -460,6 +615,7 @@ var indices = []string{
 	"CREATE INDEX IF NOT EXISTS ix_session_schedules_due ON session_schedules (enabled, next_run_at)",
 	"CREATE INDEX IF NOT EXISTS ix_session_schedules_session ON session_schedules (agent_id, session_id)",
 	"CREATE INDEX IF NOT EXISTS ix_session_checkpoints_session ON session_checkpoints (agent_id, session_id, turn_number, created_at)",
+	"CREATE INDEX IF NOT EXISTS ix_session_notifications_scope ON session_notifications (agent_id, session_id, cursor)",
 	"CREATE INDEX IF NOT EXISTS ix_session_worktrees_root ON session_worktrees (root_workspace)",
 	"CREATE INDEX IF NOT EXISTS ix_sessions_agent_id ON sessions (agent_id)",
 	"CREATE INDEX IF NOT EXISTS ix_sessions_connection_id ON sessions (connection_id)",
@@ -525,6 +681,11 @@ func migrateSchema(ctx context.Context, db *sql.DB) error {
 	for _, statement := range indices {
 		if _, err := tx.ExecContext(ctx, statement); err != nil {
 			return fmt.Errorf("create index: %w", err)
+		}
+	}
+	for _, vtable := range virtualTables {
+		if _, err := tx.ExecContext(ctx, vtable.Create); err != nil {
+			return fmt.Errorf("create virtual table %s: %w", vtable.Name, err)
 		}
 	}
 	if _, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", CurrentSchemaVersion)); err != nil {
@@ -597,6 +758,19 @@ func validateSchema(ctx context.Context, db *sql.DB) error {
 		}
 		if !reflect.DeepEqual(actual, expected) {
 			return fmt.Errorf("schema validation: index %s definition mismatch", name)
+		}
+	}
+	for _, vtable := range virtualTables {
+		actualSQL, err := virtualTableSQL(ctx, db, vtable.Name)
+		if err != nil {
+			return err
+		}
+		expectedSQL, err := expectedVirtualTableSQL(vtable)
+		if err != nil {
+			return err
+		}
+		if normalizeCanonicalSQL(actualSQL) != normalizeCanonicalSQL(expectedSQL) {
+			return fmt.Errorf("schema validation: virtual table %s definition mismatch", vtable.Name)
 		}
 	}
 	return nil
@@ -786,6 +960,41 @@ func expectedIndexShape(statement string) (indexDefinitionShape, error) {
 	return indexDefinitionShape{Columns: columns}, nil
 }
 
+func virtualTableSQL(ctx context.Context, db queryer, name string) (string, error) {
+	rows, err := db.QueryContext(ctx, "SELECT sql FROM sqlite_master WHERE type='table' AND name=?", name)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return "", err
+		}
+		return "", fmt.Errorf("schema validation: missing virtual table %s", name)
+	}
+	var sqlText sql.NullString
+	if err := rows.Scan(&sqlText); err != nil {
+		return "", err
+	}
+	return sqlText.String, nil
+}
+
+func expectedVirtualTableSQL(vtable virtualTableDefinition) (string, error) {
+	db, err := sql.Open("sqlite", "file::memory:?mode=memory")
+	if err != nil {
+		return "", err
+	}
+	defer db.Close()
+	if _, err := db.Exec(vtable.Create); err != nil {
+		return "", fmt.Errorf("build expected virtual table %s: %w", vtable.Name, err)
+	}
+	return virtualTableSQL(context.Background(), db, vtable.Name)
+}
+
+func normalizeCanonicalSQL(statement string) string {
+	return strings.Join(strings.Fields(statement), " ")
+}
+
 func schemaVersion(ctx context.Context, db interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }) (int, error) {
@@ -844,6 +1053,9 @@ func applyBackfills(ctx context.Context, tx *sql.Tx) error {
 		"UPDATE sessions SET title = substr(title, 1, 512) WHERE length(title) > 512",
 		"UPDATE sessions SET ephemeral = 1 WHERE title = '[侧边聊天]' AND ephemeral = 0",
 		"UPDATE ssh_connections SET profile_name = 'default' WHERE profile_name IS NULL OR profile_name = ''",
+		`INSERT OR IGNORE INTO session_notifications(cursor,event_id,agent_id,session_id,data,created_at)
+SELECT cursor,event_id,agent_id,session_id,data,created_at FROM events
+WHERE type='notification.created' AND agent_id IS NOT NULL AND session_id IS NOT NULL AND coalesce(json_extract(data,'$.silent_in_app'),0)=0`,
 	}
 	for _, statement := range statements {
 		if _, err := tx.ExecContext(ctx, statement); err != nil {

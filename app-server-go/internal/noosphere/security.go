@@ -111,6 +111,59 @@ func EvaluateLLMChannelSafety(ctx context.Context, st *store.Store, realm *Realm
 	return out
 }
 
+// EvaluateEmbeddingChannelSafety inspects the resolved Embedding model/provider to determine whether
+// vectorizing text from the target Realm is safe or must be skipped to prevent sensitive data leakage.
+// Company Magpie gateways, private/LAN endpoints, and providers explicitly marked SensitiveSafe=true
+// are safe for all realms; unmasked external providers skip sensitive/work realms and degrade cleanly
+// to local FTS5 + Graph recall.
+func EvaluateEmbeddingChannelSafety(ctx context.Context, st *store.Store, realm *Realm, text string, embCfg aiprovider.ResolvedModel) ChannelSafety {
+	requiresGuard := RealmRequiresSensitivityGuard(ctx, st, realm, text)
+	proto := llmcompat.NormalizeProtocol(embCfg.Protocol)
+	if proto == llmcompat.ProtocolAgent || strings.TrimSpace(embCfg.BaseURL) == "" || strings.TrimSpace(embCfg.Model) == "" {
+		return ChannelSafety{
+			Channel:          "local_only",
+			RequiresGuard:    requiresGuard,
+			SafeForSensitive: true,
+		}
+	}
+
+	channel := "external_unmasked"
+	safe := false
+	if embCfg.SensitiveSafe != nil {
+		if *embCfg.SensitiveSafe {
+			channel = "masked_gateway"
+			safe = true
+		}
+	} else if strings.EqualFold(strings.TrimSpace(embCfg.Vendor), aiprovider.VendorMagpie) || aiprovider.IsPrivateEndpoint(embCfg.BaseURL) {
+		channel = "masked_gateway"
+		safe = true
+	}
+
+	out := ChannelSafety{
+		Channel:          channel,
+		RequiresGuard:    requiresGuard,
+		SafeForSensitive: safe,
+	}
+	if requiresGuard && !safe {
+		realmLabel := "敏感域"
+		if realm != nil && strings.TrimSpace(realm.Name) != "" {
+			realmLabel = realm.Name + "域"
+		}
+		modelLabel := strings.TrimSpace(embCfg.ProviderName)
+		if modelLabel == "" {
+			modelLabel = strings.TrimSpace(embCfg.Model)
+		}
+		if modelLabel == "" {
+			modelLabel = "当前外部向量模型"
+		}
+		out.Warning = fmt.Sprintf(
+			"当前「%s」受敏感域脱敏策略保护，向量通道「%s」未标记为脱敏/内网安全通道，已跳过外部向量请求并降级为本地 FTS5 + 图谱检索。",
+			realmLabel, modelLabel,
+		)
+	}
+	return out
+}
+
 // ResolveSafeHelperLLM resolves a helper LLM respecting sensitivity guardrails.
 // When the default helper model is unconfigured or points to an unmasked external endpoint
 // and the target Realm requires sensitivity protection (and allowExternal is false), it

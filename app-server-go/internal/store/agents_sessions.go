@@ -284,6 +284,10 @@ func (s *Store) UpsertSession(ctx context.Context, payload map[string]any) (map[
 	if err != nil {
 		return nil, err
 	}
+	archived, err := boolValue(payload["archived"], false)
+	if err != nil {
+		return nil, err
+	}
 	worktreeManaged, err := boolValue(payload["worktree_managed"], false)
 	if err != nil {
 		return nil, err
@@ -315,8 +319,8 @@ func (s *Store) UpsertSession(ctx context.Context, payload map[string]any) (map[
 (id,agent_id,title,workspace,status,source_id,connection_id,source_session_id,project_id,project_name,
 history_state,native_kind,ephemeral,control_state,runtime_owner,selected_model_provider,selected_model,
 selected_reasoning_effort,selected_approval_mode,handoff_from_agent_id,handoff_from_session_id,handoff_context,
-handoff_context_consumed,updated_at)
-VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+handoff_context_consumed,updated_at,archived,archived_at)
+VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 				id, agentID, title, nullablePayload(payload, "workspace"), status, sourceID,
 				nullablePayload(payload, "connection_id"), sourceSessionID, nullablePayload(payload, "project_id"),
 				nullablePayload(payload, "project_name"), historyState, nullablePayload(payload, "native_kind"),
@@ -324,7 +328,7 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 				nullablePayload(payload, "selected_model"), nullablePayload(payload, "selected_reasoning_effort"),
 				nullablePayload(payload, "selected_approval_mode"), nullablePayload(payload, "handoff_from_agent_id"),
 				nullablePayload(payload, "handoff_from_session_id"), nullablePayload(payload, "handoff_context"),
-				false, updatedAt)
+				false, updatedAt, archived, nullablePayload(payload, "archived_at"))
 			if execErr != nil {
 				return execErr
 			}
@@ -402,6 +406,30 @@ func (s *Store) UpdateSession(ctx context.Context, agentID, sessionID string, up
 		sets = append(sets, "ephemeral=?")
 		args = append(args, flag)
 	}
+	if value, ok := updates["archived"]; ok {
+		flag, err := boolValue(value, false)
+		if err != nil {
+			return nil, errors.New("archived must be a boolean")
+		}
+		archivedInt := 0
+		if flag {
+			archivedInt = 1
+		}
+		sets = append(sets, "archived=?")
+		args = append(args, archivedInt)
+	}
+	if value, ok := updates["archived_at"]; ok {
+		if value == nil || value == "" {
+			sets = append(sets, "archived_at=NULL")
+		} else {
+			text, ok := value.(string)
+			if !ok {
+				return nil, errors.New("archived_at must be a string or nil")
+			}
+			sets = append(sets, "archived_at=?")
+			args = append(args, strings.TrimSpace(text))
+		}
+	}
 	if value, ok := updates["runtime_owner"]; ok {
 		encoded, err := encodeJSON(value)
 		if err != nil {
@@ -453,7 +481,7 @@ func (s *Store) DeleteSession(ctx context.Context, agentID, sessionID string) (b
 
 // DeleteSessionTx shares exact session cleanup with checkpointed event projection.
 func DeleteSessionTx(ctx context.Context, tx *sql.Tx, agentID, sessionID string) (bool, error) {
-	for _, table := range []string{"messages", "commands", "tasks", "session_schedules", "session_worktrees"} {
+	for _, table := range []string{"messages", "commands", "tasks", "session_schedules", "session_worktrees", "session_notifications"} {
 		if _, err := tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE agent_id=? AND session_id=?", agentID, sessionID); err != nil {
 			return false, err
 		}

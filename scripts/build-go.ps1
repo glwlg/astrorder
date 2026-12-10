@@ -163,11 +163,9 @@ try {
     if ($bundleExtraHelpers) {
         Invoke-Native 'Build astrorder-helper.exe' $appDir $go @('build', '-trimpath', '-ldflags', $helperLdflags, '-o', (Join-Path $partialDir 'astrorder-helper.exe'), './cmd/astrorder-helper')
         Invoke-Native 'Build astrorder-model-helper.exe' $daemonDir $go @('build', '-trimpath', '-ldflags', $helperLdflags, '-o', (Join-Path $partialDir 'astrorder-model-helper.exe'), './cmd/astrorder-model-helper')
-        Invoke-Native 'Build astrorder-memory-helper.exe' $appDir $go @('build', '-trimpath', '-ldflags', $helperLdflags, '-o', (Join-Path $partialDir 'astrorder-memory-helper.exe'), './cmd/astrorder-memory-helper')
         $artifactNames += @(
             'astrorder-helper.exe',
-            'astrorder-model-helper.exe',
-            'astrorder-memory-helper.exe'
+            'astrorder-model-helper.exe'
         )
     }
 

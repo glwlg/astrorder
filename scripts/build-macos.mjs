@@ -232,7 +232,6 @@ async function main() {
   const macOptionalBins = [
     'astrorder-helper',
     'astrorder-model-helper',
-    'astrorder-memory-helper',
   ]
   const macInstalledBins = [
     ...macCoreBins,

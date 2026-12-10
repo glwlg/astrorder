@@ -198,60 +198,109 @@ type GenerateBriefingRequest struct {
 	AllowExternalLLM bool     `json:"allow_external_llm,omitempty"`
 }
 
-// PreFlightPack represents an autonomous pre-computed decision package for OA approvals,
-// L3 agent approvals, GitLab CI failures, or critical session anomalies.
+// PreFlightPack represents an autonomous pre-computed decision package / generic Decision Ticket
+// for mounted tools (Web Sentinel, GitLab CI, IM Bridge, Bastion SSH, Todos, Meetings, etc.)
+// as well as legacy OA approvals, L3 agent approvals, and critical session anomalies.
 type PreFlightPack struct {
-	ID                      string   `json:"id"`
-	RealmID                 string   `json:"realm_id"`
-	Source                  string   `json:"source"`         // oa_sentinel | session_approval | gitlab_ci | session_error | manual
-	AutonomyLevel           string   `json:"autonomy_level"` // L2 | L3
-	Status                  string   `json:"status"`         // pending | approved | rejected | dispatched | escalated | dismissed
-	Title                   string   `json:"title"`
-	Summary                 string   `json:"summary"`
-	TriggeredRedlines       []string `json:"triggered_redlines,omitempty"`
-	MatchedPrinciples       []string `json:"matched_principles,omitempty"` // non-redline boundary/heuristic principles relevant to this item
-	MatchedEntityIDs        []string `json:"matched_entity_ids,omitempty"`
-	MatchedEntityNames      []string `json:"matched_entity_names,omitempty"`
-	PrecedentSummary        string   `json:"precedent_summary,omitempty"`
-	ScopeRelevance          string   `json:"scope_relevance,omitempty"` // owned | related | out_of_scope
-	Confidence              float64  `json:"confidence,omitempty"`      // 0..1 AI assessment confidence
-	EvaluationMode          string   `json:"evaluation_mode,omitempty"` // llm | local
-	EvaluationModel         string   `json:"evaluation_model,omitempty"`
-	EvaluationNote          string   `json:"evaluation_note,omitempty"` // clear reason when falling back to local mode or guiding model setup
-	SecurityChannel         string   `json:"security_channel,omitempty"`
-	SecurityBlockedExternal bool     `json:"security_blocked_external,omitempty"`
-	Recommendation          string   `json:"recommendation"`
-	RecommendedAction       string   `json:"recommended_action"` // approve | reject | review | dispatch_fix | escalate_council | dismiss
-	DraftReason             string   `json:"draft_reason,omitempty"`
-	ProjectName             string   `json:"project_name,omitempty"`
-	Workspace               string   `json:"workspace,omitempty"`
-	SessionKey              string   `json:"session_key,omitempty"`
-	ApprovalID              string   `json:"approval_id,omitempty"`
-	ApprovalTool            string   `json:"approval_tool,omitempty"`
-	SourceEventID           string   `json:"source_event_id,omitempty"`
-	DedupeKey               string   `json:"dedupe_key,omitempty"`
-	CreatedAt               string   `json:"created_at"`
-	ResolvedAt              string   `json:"resolved_at,omitempty"`
-	ResolutionNote          string   `json:"resolution_note,omitempty"`
+	ID                      string               `json:"id"`
+	RealmID                 string               `json:"realm_id"`
+	Source                  string               `json:"source"`         // oa_sentinel | web_sentinel | session_approval | gitlab_ci | im_bridge | bastion_ssh | todos | meetings | learning_radar | workspace_watch | session_error | manual
+	AutonomyLevel           string               `json:"autonomy_level"` // L2 | L3
+	Status                  string               `json:"status"`         // pending | approved | rejected | dispatched | escalated | dismissed | resolved | auto_reconciled
+	Title                   string               `json:"title"`
+	Summary                 string               `json:"summary"`
+	TriggeredRedlines       []string             `json:"triggered_redlines,omitempty"`
+	MatchedPrinciples       []string             `json:"matched_principles,omitempty"` // non-redline boundary/heuristic principles relevant to this item
+	MatchedEntityIDs        []string             `json:"matched_entity_ids,omitempty"`
+	MatchedEntityNames      []string             `json:"matched_entity_names,omitempty"`
+	PrecedentSummary        string               `json:"precedent_summary,omitempty"`
+	ScopeRelevance          string               `json:"scope_relevance,omitempty"` // owned | related | out_of_scope
+	Confidence              float64              `json:"confidence,omitempty"`      // 0..1 AI assessment confidence
+	EvaluationMode          string               `json:"evaluation_mode,omitempty"` // decision_model | flagship | llm | local
+	EvaluationModel         string               `json:"evaluation_model,omitempty"`
+	EvaluationNote          string               `json:"evaluation_note,omitempty"` // clear reason when falling back to local mode or guiding model setup
+	SecurityChannel         string               `json:"security_channel,omitempty"`
+	SecurityBlockedExternal bool                 `json:"security_blocked_external,omitempty"`
+	Recommendation          string               `json:"recommendation"`
+	RecommendedAction       string               `json:"recommended_action"` // approve | reject | review | dispatch_fix | escalate_council | dismiss
+	DraftReason             string               `json:"draft_reason,omitempty"`
+	ProjectName             string               `json:"project_name,omitempty"`
+	Workspace               string               `json:"workspace,omitempty"`
+	SessionKey              string               `json:"session_key,omitempty"`
+	ApprovalID              string               `json:"approval_id,omitempty"`
+	ApprovalTool            string               `json:"approval_tool,omitempty"`
+	SourceEventID           string               `json:"source_event_id,omitempty"`
+	DedupeKey               string               `json:"dedupe_key,omitempty"`
+	CreatedAt               string               `json:"created_at"`
+	ResolvedAt              string               `json:"resolved_at,omitempty"`
+	ResolutionNote          string               `json:"resolution_note,omitempty"`
+
+	// Generic Tool Connector & Decision Ticket fields
+	MountID                string               `json:"mount_id,omitempty"`
+	ConnectorID            string               `json:"connector_id,omitempty"`
+	ConnectorName          string               `json:"connector_name,omitempty"`
+	ResourceID             string               `json:"resource_id,omitempty"`
+	ResourceName           string               `json:"resource_name,omitempty"`
+	SubtypeID              string               `json:"subtype_id,omitempty"`
+	SubtypeName            string               `json:"subtype_name,omitempty"`
+	SourceURL              string               `json:"source_url,omitempty"`
+	ItemID                 string               `json:"item_id,omitempty"`
+	DetailFields           map[string]string    `json:"detail_fields,omitempty"`
+	DetailBody             string               `json:"detail_body,omitempty"`
+	DetailRefreshedAt      string               `json:"detail_refreshed_at,omitempty"`
+	DetailRefreshNote      string               `json:"detail_refresh_note,omitempty"`
+	ScreenshotURL          string               `json:"screenshot_url,omitempty"`
+	Options                []DecisionOptionSpec `json:"options,omitempty"`
+	RecommendedOptionID    string               `json:"recommended_option_id,omitempty"`
+	RecommendedOptionLabel string               `json:"recommended_option_label,omitempty"`
+	ReasoningTier          string               `json:"reasoning_tier,omitempty"` // fast | flagship | escalated | local
+	DraftInput             string               `json:"draft_input,omitempty"`
+	AgreementStats         *AgreementStats      `json:"agreement_stats,omitempty"`
+	ChosenOptionID         string               `json:"chosen_option_id,omitempty"`
+	ChosenOptionLabel      string               `json:"chosen_option_label,omitempty"`
+	UserInput              string               `json:"user_input,omitempty"`
+	UserReason             string               `json:"user_reason,omitempty"`
+	AgreedWithBrain        *bool                `json:"agreed_with_brain,omitempty"`
+	AutoExecuted           bool                 `json:"auto_executed,omitempty"`
+	ExecutionStatus        string               `json:"execution_status,omitempty"` // "" | pending | running | succeeded | failed | skipped
+	ExecutionDetail        string               `json:"execution_detail,omitempty"`
+	ExecutionError         string               `json:"execution_error,omitempty"`
+	ExecutionErrorCode     string               `json:"execution_error_code,omitempty"`
+	ExecutionScreenshotURL string               `json:"execution_screenshot_url,omitempty"`
 }
 
-// CreatePreFlightRequest manually or programmatically submits a pre-flight item for Noosphere evaluation.
+// CreatePreFlightRequest manually or programmatically submits a pre-flight item / decision ticket for Noosphere evaluation.
 type CreatePreFlightRequest struct {
-	RealmID          string `json:"realm_id,omitempty"`
-	Source           string `json:"source,omitempty"`
-	AutonomyLevel    string `json:"autonomy_level,omitempty"`
-	Title            string `json:"title"`
-	Summary          string `json:"summary"`
-	ProjectName      string `json:"project_name,omitempty"`
-	Workspace        string `json:"workspace,omitempty"`
-	SessionKey       string `json:"session_key,omitempty"`
-	ApprovalID       string `json:"approval_id,omitempty"`
-	ApprovalTool     string `json:"approval_tool,omitempty"`
-	DedupeKey        string `json:"dedupe_key,omitempty"`
-	Mode             string `json:"mode,omitempty"` // "" (auto llm->local) | llm | local
-	ProviderID       string `json:"provider_id,omitempty"`
-	Model            string `json:"model,omitempty"`
-	AllowExternalLLM bool   `json:"allow_external_llm,omitempty"`
+	RealmID          string               `json:"realm_id,omitempty"`
+	Source           string               `json:"source,omitempty"`
+	AutonomyLevel    string               `json:"autonomy_level,omitempty"`
+	Title            string               `json:"title"`
+	Summary          string               `json:"summary"`
+	ProjectName      string               `json:"project_name,omitempty"`
+	Workspace        string               `json:"workspace,omitempty"`
+	SessionKey       string               `json:"session_key,omitempty"`
+	ApprovalID       string               `json:"approval_id,omitempty"`
+	ApprovalTool     string               `json:"approval_tool,omitempty"`
+	SourceEventID    string               `json:"source_event_id,omitempty"`
+	DedupeKey        string               `json:"dedupe_key,omitempty"`
+	Mode             string               `json:"mode,omitempty"` // "" (auto llm->local) | llm | local
+	ProviderID       string               `json:"provider_id,omitempty"`
+	Model            string               `json:"model,omitempty"`
+	AllowExternalLLM bool                 `json:"allow_external_llm,omitempty"`
+	MountID          string               `json:"mount_id,omitempty"`
+	ConnectorID      string               `json:"connector_id,omitempty"`
+	ConnectorName    string               `json:"connector_name,omitempty"`
+	ResourceID       string               `json:"resource_id,omitempty"`
+	ResourceName     string               `json:"resource_name,omitempty"`
+	SubtypeID        string               `json:"subtype_id,omitempty"`
+	SubtypeName      string               `json:"subtype_name,omitempty"`
+	SourceURL        string               `json:"source_url,omitempty"`
+	ItemID           string               `json:"item_id,omitempty"`
+	DetailFields     map[string]string    `json:"detail_fields,omitempty"`
+	DetailBody       string               `json:"detail_body,omitempty"`
+	DetailRefresh    bool                 `json:"detail_refresh,omitempty"`
+	ScreenshotURL    string               `json:"screenshot_url,omitempty"`
+	Options          []DecisionOptionSpec `json:"options,omitempty"`
 }
 
 // ReevaluatePreFlightRequest optionally configures model selection when re-running PreFlight evaluation.
@@ -260,12 +309,17 @@ type ReevaluatePreFlightRequest struct {
 	ProviderID       string `json:"provider_id,omitempty"`
 	Model            string `json:"model,omitempty"`
 	AllowExternalLLM bool   `json:"allow_external_llm,omitempty"`
+	RefreshDetail    bool   `json:"refresh_detail,omitempty"`
 }
 
-// PreFlightActionRequest executes a human-in-the-loop resolution on a PreFlightPack.
+// PreFlightActionRequest executes a human-in-the-loop resolution (and optional real connector action) on a PreFlightPack.
 type PreFlightActionRequest struct {
-	Action string `json:"action"` // approve | reject | dispatch_fix | escalate_council | dismiss
-	Note   string `json:"note,omitempty"`
+	Action     string `json:"action,omitempty"`      // legacy: approve | reject | dispatch_fix | escalate_council | dismiss
+	Note       string `json:"note,omitempty"`        // legacy note
+	OptionID   string `json:"option_id,omitempty"`   // dynamic option ID matching pack.Options
+	UserInput  string `json:"user_input,omitempty"`  // input text forwarded to external tool action
+	UserReason string `json:"user_reason,omitempty"` // owner's rationale/correction for Brain learning
+	RetryOnly  bool   `json:"retry_only,omitempty"`  // retry previously failed external execution
 }
 
 // DreamRunSummary records the outcome of a Nightly Consolidation / Dreaming cycle.

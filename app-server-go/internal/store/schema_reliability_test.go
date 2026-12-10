@@ -64,6 +64,24 @@ func TestValidateSchemaRejectsStructuralDrift(t *testing.T) {
 				return statement
 			},
 		},
+		{
+			name: "missing virtual fts table",
+			mutate: func(kind, name, statement string) string {
+				if kind == "virtual_table" && name == "noosphere_fts" {
+					return ""
+				}
+				return statement
+			},
+		},
+		{
+			name: "drifted virtual fts table definition",
+			mutate: func(kind, name, statement string) string {
+				if kind == "virtual_table" && name == "noosphere_fts" {
+					return strings.Replace(statement, "tokenize='unicode61'", "tokenize='ascii'", 1)
+				}
+				return statement
+			},
+		},
 	}
 
 	for _, mutation := range mutations {
@@ -205,17 +223,135 @@ func createSchemaFixture(t *testing.T, path string, mutate func(kind, name, stat
 	defer db.Close()
 	for _, table := range tables {
 		statement := mutate("table", table.Name, table.Create)
+		if strings.TrimSpace(statement) == "" {
+			continue
+		}
 		if _, err := db.Exec(statement); err != nil {
 			t.Fatalf("create %s: %v", table.Name, err)
 		}
 	}
 	for _, statement := range indices {
 		name := strings.Fields(statement)[5]
-		if _, err := db.Exec(mutate("index", name, statement)); err != nil {
+		mutated := mutate("index", name, statement)
+		if strings.TrimSpace(mutated) == "" {
+			continue
+		}
+		if _, err := db.Exec(mutated); err != nil {
 			t.Fatalf("create %s: %v", name, err)
+		}
+	}
+	for _, vtable := range virtualTables {
+		statement := mutate("virtual_table", vtable.Name, vtable.Create)
+		if strings.TrimSpace(statement) == "" {
+			continue
+		}
+		if _, err := db.Exec(statement); err != nil {
+			t.Fatalf("create %s: %v", vtable.Name, err)
 		}
 	}
 	if _, err := db.Exec(fmt.Sprintf("PRAGMA user_version = %d", CurrentSchemaVersion)); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestUpgradeV12ToV13CreatesNoosphereTablesAndFTS5BM25(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "v12-upgrade.sqlite3")
+
+	// Build a v12 fixture without any noosphere_* tables, indexes, or FTS5 virtual table.
+	createSchemaFixture(t, path, func(kind, name, statement string) string {
+		if strings.HasPrefix(name, "noosphere_") || strings.HasPrefix(name, "ix_noosphere_") {
+			return ""
+		}
+		return statement
+	})
+
+	raw, err := sql.Open("sqlite", sqliteDSN(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`PRAGMA user_version = 12`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`INSERT INTO workspace_preferences("key", value) VALUES ('noosphere:entities', '[{"id":"ent_1","name":"星序"}]')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Validate-only must reject v12 database before migration.
+	if st, err := OpenWithOptions(path, Options{SchemaMode: SchemaValidateOnly}); err == nil {
+		_ = st.Close()
+		t.Fatal("validate-only accepted v12 database")
+	}
+
+	// Open migrates v12 -> v13 cleanly while preserving existing preferences.
+	st, err := Open(path)
+	if err != nil {
+		t.Fatalf("upgrade v12 -> v13 failed: %v", err)
+	}
+	defer st.Close()
+
+	pref, err := st.GetPreference(ctx, "noosphere:entities")
+	if err != nil || !pref.Exists {
+		t.Fatalf("existing preference lost during v12->v13 upgrade: pref=%+v err=%v", pref, err)
+	}
+
+	// Validate-only must now accept the migrated v13 database.
+	validated, err := OpenWithOptions(path, Options{SchemaMode: SchemaValidateOnly})
+	if err != nil {
+		t.Fatalf("validate-only rejected upgraded v13 database: %v", err)
+	}
+	_ = validated.Close()
+
+	// Exercise modernc.org/sqlite FTS5 + BM25 on space-delimited CJK bigram tokens and ASCII identifiers.
+	inserts := []struct {
+		itemType   string
+		itemID     string
+		realmID    string
+		projectKey string
+		title      string
+		summary    string
+		tokens     string
+	}{
+		{
+			itemType:   "knowledge",
+			itemID:     "kn_1",
+			realmID:    "realm_work",
+			projectKey: "astrorder",
+			title:      "识海脱敏通道与专线网关排障",
+			summary:    "Magpie 内网脱敏网关配置与故障排查指南",
+			tokens:     "识海 海脱 脱敏 敏通 通道 道与 与专 专线 线网 网关 关排 排障 magpie group/eb",
+		},
+		{
+			itemType:   "knowledge",
+			itemID:     "kn_2",
+			realmID:    "realm_work",
+			projectKey: "astrorder",
+			title:      "前端滚动条无障碍对比度规范",
+			summary:    "WCAG 1.4.11 滚动条颜色与布局约束",
+			tokens:     "前端 端滚 滚动 动条 条无 无障 障碍 碍对 对比 比度 度规 规范 wcag scrollbar",
+		},
+	}
+	for _, row := range inserts {
+		if _, err := st.DB().ExecContext(ctx,
+			`INSERT INTO noosphere_fts (item_type, item_id, realm_id, project_key, title, summary, search_tokens) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			row.itemType, row.itemID, row.realmID, row.projectKey, row.title, row.summary, row.tokens,
+		); err != nil {
+			t.Fatalf("insert into noosphere_fts: %v", err)
+		}
+	}
+
+	var matchedID string
+	var score float64
+	if err := st.DB().QueryRowContext(ctx,
+		`SELECT item_id, bm25(noosphere_fts) FROM noosphere_fts WHERE noosphere_fts MATCH ? AND realm_id = ? ORDER BY bm25(noosphere_fts) ASC LIMIT 1`,
+		"脱敏 专线", "realm_work",
+	).Scan(&matchedID, &score); err != nil {
+		t.Fatalf("FTS5 BM25 CJK query failed: %v", err)
+	}
+	if matchedID != "kn_1" {
+		t.Fatalf("expected kn_1 for CJK BM25 match, got %q (score=%v)", matchedID, score)
 	}
 }

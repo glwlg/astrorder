@@ -306,8 +306,9 @@ func insertEventTx(ctx context.Context, tx *sql.Tx, event Event, retention int64
 	if event.SessionID != "" {
 		sessionID = event.SessionID
 	}
+	nowDB := nowDatabaseTime()
 	result, err := tx.ExecContext(ctx, "INSERT INTO events(event_id,type,agent_id,session_id,data,created_at) VALUES(?,?,?,?,?,?)",
-		event.ID, event.Type, agentID, sessionID, data, nowDatabaseTime())
+		event.ID, event.Type, agentID, sessionID, data, nowDB)
 	if err != nil {
 		return nil, err
 	}
@@ -316,6 +317,23 @@ func insertEventTx(ctx context.Context, tx *sql.Tx, event Event, retention int64
 		return nil, err
 	}
 	event.Cursor = cursor
+	if event.Type == "notification.created" && event.AgentID != "" && event.SessionID != "" {
+		silent, _ := boolValue(event.Data["silent_in_app"], false)
+		if !silent {
+			if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO session_notifications(cursor,event_id,agent_id,session_id,data,created_at) VALUES(?,?,?,?,?,?)`,
+				cursor, event.ID, event.AgentID, event.SessionID, data, nowDB); err != nil {
+				return nil, err
+			}
+			// Keep the latest 8 non-silent notices per session so events-table rolling
+			// retention (1000 rows) never erases unread indicators while keeping storage bounded.
+			if _, err := tx.ExecContext(ctx, `DELETE FROM session_notifications
+WHERE agent_id=? AND session_id=? AND cursor NOT IN (
+	SELECT cursor FROM session_notifications WHERE agent_id=? AND session_id=? ORDER BY cursor DESC LIMIT 8
+)`, event.AgentID, event.SessionID, event.AgentID, event.SessionID); err != nil {
+				return nil, err
+			}
+		}
+	}
 	cutoff := cursor - retention + 1
 	if retention > 0 && cutoff > 1 {
 		if _, err := tx.ExecContext(ctx, "DELETE FROM events WHERE cursor<?", cutoff); err != nil {

@@ -218,11 +218,9 @@ artifact_list=(
 if [[ "$bundle_extra_helpers" == "1" ]]; then
   run_clean "Build astrorder-helper${exe_ext} (${target})" "$app_dir" "GOOS=${target_goos}" "GOARCH=${target_goarch}" "CGO_ENABLED=0" "$go_bin" build -trimpath -ldflags "$helper_ldflags" -o "$partial_native/astrorder-helper${exe_ext}" ./cmd/astrorder-helper
   run_clean "Build astrorder-model-helper${exe_ext} (${target})" "$daemon_dir" "GOOS=${target_goos}" "GOARCH=${target_goarch}" "CGO_ENABLED=0" "$go_bin" build -trimpath -ldflags "$helper_ldflags" -o "$partial_native/astrorder-model-helper${exe_ext}" ./cmd/astrorder-model-helper
-  run_clean "Build astrorder-memory-helper${exe_ext} (${target})" "$app_dir" "GOOS=${target_goos}" "GOARCH=${target_goarch}" "CGO_ENABLED=0" "$go_bin" build -trimpath -ldflags "$helper_ldflags" -o "$partial_native/astrorder-memory-helper${exe_ext}" ./cmd/astrorder-memory-helper
   artifact_list+=(
     "astrorder-helper${exe_ext}"
     "astrorder-model-helper${exe_ext}"
-    "astrorder-memory-helper${exe_ext}"
   )
 fi
 

@@ -258,15 +258,15 @@ func TestAssimilateAutoRealmsAndSessionNoiseFiltering(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AssimilateAutoRealms: %v", err)
 	}
-	if created != 1 {
-		t.Fatalf("expected exactly 1 distilled decision proposal (noise filtered out), got %d (realms=%v)", created, realms)
+	// Raw multi-turn sessions must NEVER be scraped into out-of-context Go heuristic
+	// ("关键指令：.../结论要点：...") proposals; full-context distillation belongs strictly
+	// to each Realm's Flagship Agent nightly consolidation schedule.
+	if created != 0 {
+		t.Fatalf("expected 0 raw-session heuristic proposals, got %d (realms=%v)", created, realms)
 	}
 	props, err := repo.ListProposals(ctx, "realm_work", "pending")
-	if err != nil || len(props) != 1 {
-		t.Fatalf("expected 1 pending proposal in realm_work, got %d err=%v", len(props), err)
-	}
-	if !strings.Contains(props[0].Summary, "管理端绝不外露") || strings.Contains(props[0].Summary, "好的谢谢") {
-		t.Fatalf("unexpected distilled summary: %q", props[0].Summary)
+	if err != nil || len(props) != 0 {
+		t.Fatalf("expected 0 pending raw-session proposals in realm_work, got %d err=%v", len(props), err)
 	}
 	meta, _ := repo.GetMeta(ctx)
 	if meta.LastAutoRunAt == "" || meta.LastAssimilatedAt == "" {

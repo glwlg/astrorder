@@ -1,0 +1,368 @@
+package noosphere
+
+import (
+	"context"
+	"sort"
+	"strings"
+)
+
+const (
+	PrefDecisionCases         = "noosphere:decision_cases"
+	maxDecisionCases          = 500
+	defaultAutoReadyMinStreak = 8
+	defaultAutoReadyMinRate   = 0.90
+)
+
+// DecisionCase records a structured real-world decision outcome (human or guarded auto-exec)
+// for instant few-shot learning, override correction, agreement tracking, and nightly principle distillation.
+type DecisionCase struct {
+	ID               string            `json:"id"`
+	RealmID          string            `json:"realm_id"`
+	MountID          string            `json:"mount_id,omitempty"`
+	ConnectorID      string            `json:"connector_id,omitempty"`
+	ConnectorName    string            `json:"connector_name,omitempty"`
+	ResourceID       string            `json:"resource_id,omitempty"`
+	ResourceName     string            `json:"resource_name,omitempty"`
+	SubtypeID        string            `json:"subtype_id,omitempty"`
+	SubtypeName      string            `json:"subtype_name,omitempty"`
+	TicketID         string            `json:"ticket_id,omitempty"`
+	ItemID           string            `json:"item_id,omitempty"`
+	ItemTitle        string            `json:"item_title"`
+	ItemSummary      string            `json:"item_summary,omitempty"`
+	DetailFields     map[string]string `json:"detail_fields,omitempty"`
+	BrainOptionID    string            `json:"brain_option_id,omitempty"`
+	BrainOptionLabel string            `json:"brain_option_label,omitempty"`
+	BrainConfidence  float64           `json:"brain_confidence,omitempty"`
+	BrainReason      string            `json:"brain_reason,omitempty"`
+	UserOptionID     string            `json:"user_option_id"`
+	UserOptionLabel  string            `json:"user_option_label,omitempty"`
+	UserInput        string            `json:"user_input,omitempty"`
+	UserReason       string            `json:"user_reason,omitempty"`
+	Agreed           bool              `json:"agreed"`
+	AutoExecuted     bool              `json:"auto_executed,omitempty"`
+	CreatedAt        string            `json:"created_at"`
+}
+
+// AgreementStats summarizes human-vs-brain alignment for a mount or (mount, subtype) slice.
+type AgreementStats struct {
+	Total             int     `json:"total"`
+	Agreed            int     `json:"agreed"`
+	Overridden        int     `json:"overridden"`
+	AgreementRate     float64 `json:"agreement_rate"`     // 0..1
+	ConsecutiveAgreed int     `json:"consecutive_agreed"` // most recent unbroken streak of agreed cases
+	ReadyForAuto      bool    `json:"ready_for_auto"`     // ConsecutiveAgreed >= 8 && AgreementRate >= 0.90
+	LastDecidedAt     string  `json:"last_decided_at,omitempty"`
+}
+
+func (r *Repository) loadAllDecisionCases(ctx context.Context) []DecisionCase {
+	var all []DecisionCase
+	if r != nil && r.store != nil {
+		_, _ = r.readJSON(ctx, PrefDecisionCases, &all)
+	}
+	if all == nil {
+		return []DecisionCase{}
+	}
+	return all
+}
+
+func (r *Repository) saveAllDecisionCases(ctx context.Context, items []DecisionCase) error {
+	if r == nil || r.store == nil {
+		return nil
+	}
+	if len(items) > maxDecisionCases {
+		items = items[:maxDecisionCases]
+	}
+	return r.writeJSON(ctx, PrefDecisionCases, items)
+}
+
+// RecordDecisionCase prepends a new DecisionCase (capped at 500 most recent).
+func (r *Repository) RecordDecisionCase(ctx context.Context, in DecisionCase) (DecisionCase, error) {
+	if err := r.EnsureBootstrapped(ctx); err != nil {
+		return DecisionCase{}, err
+	}
+	in.ID = strings.TrimSpace(in.ID)
+	if in.ID == "" {
+		in.ID = randomID("dcase")
+	}
+	in.RealmID = r.ResolveRealmID(ctx, in.RealmID)
+	if in.RealmID == "" {
+		in.RealmID = "realm_work"
+	}
+	in.MountID = strings.TrimSpace(in.MountID)
+	in.ConnectorID = strings.TrimSpace(in.ConnectorID)
+	in.ConnectorName = strings.TrimSpace(in.ConnectorName)
+	in.ResourceID = strings.TrimSpace(in.ResourceID)
+	in.ResourceName = strings.TrimSpace(in.ResourceName)
+	in.SubtypeID = strings.TrimSpace(in.SubtypeID)
+	in.SubtypeName = strings.TrimSpace(in.SubtypeName)
+	in.TicketID = strings.TrimSpace(in.TicketID)
+	in.ItemID = strings.TrimSpace(in.ItemID)
+	in.ItemTitle = trimRunes(strings.TrimSpace(in.ItemTitle), 140)
+	in.ItemSummary = trimRunes(strings.TrimSpace(in.ItemSummary), 400)
+	in.BrainOptionID = strings.TrimSpace(in.BrainOptionID)
+	in.BrainOptionLabel = strings.TrimSpace(in.BrainOptionLabel)
+	in.BrainConfidence = clampFloat(in.BrainConfidence, 0, 1)
+	in.BrainReason = trimRunes(strings.TrimSpace(in.BrainReason), 240)
+	in.UserOptionID = strings.TrimSpace(in.UserOptionID)
+	in.UserOptionLabel = strings.TrimSpace(in.UserOptionLabel)
+	in.UserInput = trimRunes(strings.TrimSpace(in.UserInput), 300)
+	in.UserReason = trimRunes(strings.TrimSpace(in.UserReason), 360)
+	if strings.TrimSpace(in.CreatedAt) == "" {
+		in.CreatedAt = r.nowRFC3339()
+	}
+	if len(in.DetailFields) > 0 {
+		cleanFields := make(map[string]string, len(in.DetailFields))
+		for k, v := range in.DetailFields {
+			ck := strings.TrimSpace(k)
+			cv := strings.TrimSpace(v)
+			if ck != "" && cv != "" {
+				cleanFields[ck] = trimRunes(cv, 200)
+			}
+		}
+		in.DetailFields = cleanFields
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	all := r.loadAllDecisionCases(ctx)
+	next := append([]DecisionCase{in}, all...)
+	if err := r.saveAllDecisionCases(ctx, next); err != nil {
+		return DecisionCase{}, err
+	}
+	return in, nil
+}
+
+// ListDecisionCases returns stored decision cases filtered by optional realm and mount_id (newest first).
+func (r *Repository) ListDecisionCases(ctx context.Context, realmRef, mountID string, limit int) ([]DecisionCase, error) {
+	if err := r.EnsureBootstrapped(ctx); err != nil {
+		return nil, err
+	}
+	realmID := r.ResolveRealmID(ctx, realmRef)
+	mountID = strings.TrimSpace(mountID)
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > maxDecisionCases {
+		limit = maxDecisionCases
+	}
+
+	r.mu.Lock()
+	all := r.loadAllDecisionCases(ctx)
+	r.mu.Unlock()
+
+	out := make([]DecisionCase, 0, minInt(len(all), limit))
+	for _, c := range all {
+		if realmID != "" && c.RealmID != "" && c.RealmID != realmID {
+			continue
+		}
+		if mountID != "" && c.MountID != mountID {
+			continue
+		}
+		out = append(out, c)
+		if len(out) >= limit {
+			break
+		}
+	}
+	return out, nil
+}
+
+// RetrieveRelevantCases retrieves the most instructive past DecisionCases for evaluating an incoming ticket.
+// Human override corrections (!Agreed with non-empty UserReason) and exact (connector, resource, subtype)
+// matches are heavily prioritized so the very next ticket immediately adapts to the owner's corrections.
+func (r *Repository) RetrieveRelevantCases(
+	ctx context.Context,
+	realmID, connectorID, resourceID, subtypeID, queryText string,
+	limit int,
+) []DecisionCase {
+	if limit <= 0 {
+		limit = 8
+	}
+	resolvedRealm := r.ResolveRealmID(ctx, realmID)
+	connectorID = strings.TrimSpace(connectorID)
+	resourceID = strings.TrimSpace(resourceID)
+	subtypeID = strings.TrimSpace(subtypeID)
+	qLower := strings.ToLower(strings.TrimSpace(queryText))
+	qTokens := extractCaseSearchTokens(qLower)
+
+	r.mu.Lock()
+	all := r.loadAllDecisionCases(ctx)
+	r.mu.Unlock()
+
+	type scored struct {
+		c     DecisionCase
+		score int
+		idx   int
+	}
+	cands := make([]scored, 0, len(all))
+	for i, c := range all {
+		// Enforce strict Realm isolation
+		if resolvedRealm != "" && c.RealmID != "" && c.RealmID != resolvedRealm {
+			continue
+		}
+		score := 0
+		sameConn := connectorID != "" && strings.EqualFold(c.ConnectorID, connectorID)
+		sameRes := resourceID != "" && strings.EqualFold(c.ResourceID, resourceID)
+		sameSub := subtypeID != "" && strings.EqualFold(c.SubtypeID, subtypeID)
+
+		if sameConn {
+			score += 12
+		}
+		if sameRes {
+			score += 15
+		}
+		if sameSub {
+			score += 20
+		}
+
+		// Strongly prioritize human-override correction cases, especially with explicit UserReason
+		if !c.Agreed {
+			score += 25
+			if strings.TrimSpace(c.UserReason) != "" {
+				score += 22
+			}
+		}
+
+		// Lexical overlap against title, summary, detail_fields, and user_reason
+		if len(qTokens) > 0 {
+			var hay strings.Builder
+			hay.WriteString(strings.ToLower(c.ItemTitle))
+			hay.WriteByte(' ')
+			hay.WriteString(strings.ToLower(c.ItemSummary))
+			hay.WriteByte(' ')
+			hay.WriteString(strings.ToLower(c.UserReason))
+			for _, v := range c.DetailFields {
+				hay.WriteByte(' ')
+				hay.WriteString(strings.ToLower(v))
+			}
+			hayStr := hay.String()
+			lexHits := 0
+			for _, tok := range qTokens {
+				if strings.Contains(hayStr, tok) {
+					lexHits++
+					if lexHits >= 8 {
+						break
+					}
+				}
+			}
+			score += lexHits * 2
+		}
+
+		// Keep cases that have at least connector match, lexical match, or human correction in same realm
+		if score == 0 && connectorID != "" {
+			continue
+		}
+		cands = append(cands, scored{c: c, score: score, idx: i})
+	}
+
+	sort.SliceStable(cands, func(i, j int) bool {
+		if cands[i].score != cands[j].score {
+			return cands[i].score > cands[j].score
+		}
+		return cands[i].idx < cands[j].idx // newer first
+	})
+
+	if len(cands) > limit {
+		cands = cands[:limit]
+	}
+	out := make([]DecisionCase, 0, len(cands))
+	for _, s := range cands {
+		out = append(out, s.c)
+	}
+	return out
+}
+
+func extractCaseSearchTokens(lower string) []string {
+	if lower == "" {
+		return nil
+	}
+	seen := map[string]bool{}
+	tokens := make([]string, 0, 24)
+	// ASCII words >= 3 chars
+	for _, field := range strings.FieldsFunc(lower, func(r rune) bool {
+		return !((r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_' || r == '-' || r >= 0x4e00 && r <= 0x9fff)
+	}) {
+		runes := []rune(field)
+		if len(runes) == 0 {
+			continue
+		}
+		// Check if ASCII-ish word
+		if runes[0] < 0x4e00 {
+			if len(runes) >= 3 && !seen[field] {
+				seen[field] = true
+				tokens = append(tokens, field)
+			}
+			continue
+		}
+		// CJK bigrams
+		for i := 0; i < len(runes)-1; i++ {
+			bg := string(runes[i : i+2])
+			if preFlightStopBigrams[bg] || seen[bg] {
+				continue
+			}
+			seen[bg] = true
+			tokens = append(tokens, bg)
+			if len(tokens) >= 24 {
+				return tokens
+			}
+		}
+	}
+	return tokens
+}
+
+// ComputeAgreementStats calculates human-vs-brain alignment metrics for a mount (and optional subtype).
+func ComputeAgreementStats(cases []DecisionCase, mountID, subtypeID string) AgreementStats {
+	return ComputeAgreementStatsWithMinStreak(cases, mountID, subtypeID, defaultAutoReadyMinStreak)
+}
+
+// ComputeAgreementStatsWithMinStreak calculates agreement metrics using a configurable minimum
+// consecutive agreement streak for ReadyForAuto (default 8, with AgreementRate >= 0.90).
+func ComputeAgreementStatsWithMinStreak(cases []DecisionCase, mountID, subtypeID string, minStreak int) AgreementStats {
+	if minStreak <= 0 {
+		minStreak = defaultAutoReadyMinStreak
+	}
+	mountID = strings.TrimSpace(mountID)
+	subtypeID = strings.TrimSpace(subtypeID)
+
+	matched := make([]DecisionCase, 0, len(cases))
+	for _, c := range cases {
+		if mountID != "" && c.MountID != mountID {
+			continue
+		}
+		if subtypeID != "" && !strings.EqualFold(strings.TrimSpace(c.SubtypeID), subtypeID) {
+			continue
+		}
+		matched = append(matched, c)
+	}
+	if len(matched) == 0 {
+		return AgreementStats{}
+	}
+
+	// Sort newest-first by CreatedAt while preserving original order on equal timestamps
+	// (stored cases are already newest-first).
+	sort.SliceStable(matched, func(i, j int) bool {
+		if matched[i].CreatedAt != matched[j].CreatedAt {
+			return matched[i].CreatedAt > matched[j].CreatedAt
+		}
+		return false
+	})
+
+	stats := AgreementStats{
+		Total:         len(matched),
+		LastDecidedAt: matched[0].CreatedAt,
+	}
+	streakBroken := false
+	for _, c := range matched {
+		if c.Agreed {
+			stats.Agreed++
+			if !streakBroken {
+				stats.ConsecutiveAgreed++
+			}
+		} else {
+			stats.Overridden++
+			streakBroken = true
+		}
+	}
+	stats.AgreementRate = float64(stats.Agreed) / float64(stats.Total)
+	stats.ReadyForAuto = stats.ConsecutiveAgreed >= minStreak && stats.AgreementRate >= defaultAutoReadyMinRate
+	return stats
+}

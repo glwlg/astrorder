@@ -28,6 +28,17 @@ func TestWebSentinelRuleNamePreFlightAndReconcile(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// Mount the Web Sentinel rule explicitly onto realm_work
+	if _, err := repo.UpsertToolMount(ctx, ToolMount{
+		RealmID:      "realm_work",
+		ConnectorID:  "web_sentinel",
+		ResourceID:   "rule_oa_1",
+		ResourceName: "OA待审批监控",
+		Enabled:      true,
+	}); err != nil {
+		t.Fatalf("mount web_sentinel rule: %v", err)
+	}
+
 	// Real websentinel payload uses `rule_name` and `source` (no `title` or `kind`)
 	pack, created := h.HandleSensoryEvent(ctx, &store.Event{
 		ID:   "ev_oa_1",

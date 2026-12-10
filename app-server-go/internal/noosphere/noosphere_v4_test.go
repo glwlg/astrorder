@@ -198,6 +198,16 @@ func TestV4_StandingOrders_IMPush_And_SayDoGap(t *testing.T) {
 		t.Fatalf("expected IM pushed say-do digest, got %+v", logEntry)
 	}
 
+	// Mount web_sentinel on realm_work so sensory routing triggers Standing Orders
+	if _, err := repo.UpsertToolMount(ctx, ToolMount{
+		RealmID:     "realm_work",
+		ConnectorID: "web_sentinel",
+		ResourceID:  "*",
+		Enabled:     true,
+	}); err != nil {
+		t.Fatalf("mount web_sentinel: %v", err)
+	}
+
 	// Trigger OA Sentinel event through Handler -> must fire order_oa_redline_guard + push IM
 	ev := &store.Event{
 		ID:   "ev_oa_1",

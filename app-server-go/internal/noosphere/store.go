@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -29,23 +30,106 @@ type SessionMessageReader func(ctx context.Context, agentID, sessionID string, l
 
 // Repository manages all native Noosphere state in Astrorder's local SQLite store.
 type Repository struct {
-	store      *store.Store
-	now        func() time.Time
-	msgReader  SessionMessageReader
-	httpClient *http.Client
-	resolver   *targetfs.Resolver
-	dataDir    string
-	mu         sync.Mutex
+	store             *store.Store
+	now               func() time.Time
+	msgReader         SessionMessageReader
+	httpClient        *http.Client
+	resolver          *targetfs.Resolver
+	dataDir           string
+	connectors        *ConnectorRegistry
+	flagshipEvaluator FlagshipEvaluator
+	embedder          *EmbeddingIndexer
+	sqlMigrated       bool
+	mu                sync.Mutex
 }
 
 func NewRepository(st *store.Store, nowFn func() time.Time) *Repository {
 	if nowFn == nil {
 		nowFn = time.Now
 	}
-	return &Repository{
-		store: st,
-		now:   nowFn,
+	repo := &Repository{
+		store:      st,
+		now:        nowFn,
+		connectors: NewConnectorRegistry(),
 	}
+	repo.embedder = newEmbeddingIndexer(repo)
+	return repo
+}
+
+// RegisterConnector registers a live ToolConnector on this Repository.
+func (r *Repository) RegisterConnector(c ToolConnector) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	if r.connectors == nil {
+		r.connectors = NewConnectorRegistry()
+	}
+	reg := r.connectors
+	r.mu.Unlock()
+	reg.Register(c)
+}
+
+// GetConnector returns a registered ToolConnector by ID.
+func (r *Repository) GetConnector(id string) (ToolConnector, bool) {
+	if r == nil {
+		return nil, false
+	}
+	r.mu.Lock()
+	reg := r.connectors
+	r.mu.Unlock()
+	if reg == nil {
+		return nil, false
+	}
+	return reg.Get(id)
+}
+
+// ListConnectors returns info and mountable resources for all registered ToolConnectors.
+func (r *Repository) ListConnectors(ctx context.Context) []ConnectorInfo {
+	if r == nil {
+		return []ConnectorInfo{}
+	}
+	r.mu.Lock()
+	reg := r.connectors
+	r.mu.Unlock()
+	if reg == nil {
+		return []ConnectorInfo{}
+	}
+	return reg.List(ctx)
+}
+
+// ConnectorCount returns the number of registered ToolConnectors.
+func (r *Repository) ConnectorCount() int {
+	if r == nil {
+		return 0
+	}
+	r.mu.Lock()
+	reg := r.connectors
+	r.mu.Unlock()
+	if reg == nil {
+		return 0
+	}
+	return reg.Count()
+}
+
+// SetFlagshipEvaluator wires the flagship-tier reasoning callback used when a mount requests
+// flagship reasoning or triggers automatic low-confidence/redline/unseen-subtype escalation.
+func (r *Repository) SetFlagshipEvaluator(fn FlagshipEvaluator) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.flagshipEvaluator = fn
+}
+
+func (r *Repository) getFlagshipEvaluator() FlagshipEvaluator {
+	if r == nil {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.flagshipEvaluator
 }
 
 func (r *Repository) SetMessageReader(fn SessionMessageReader) {
@@ -525,32 +609,38 @@ func (r *Repository) ResolveRealmID(ctx context.Context, realmRef string) string
 	return ref
 }
 
+func (r *Repository) resolveRealmIDLocked(ctx context.Context, realmRef string) string {
+	ref := strings.TrimSpace(realmRef)
+	if ref == "" || strings.EqualFold(ref, "all") || strings.EqualFold(ref, "panoramic") || strings.EqualFold(ref, "universal") {
+		return ""
+	}
+	if err := r.ensureBootstrappedLocked(ctx); err != nil {
+		return ref
+	}
+	realms, _, err := loadJSONPref[[]Realm](ctx, r.store, PrefRealms)
+	if err != nil {
+		return ref
+	}
+	for _, rm := range realms {
+		if rm.ID == ref || strings.EqualFold(rm.Slug, ref) || strings.EqualFold(rm.Name, ref) {
+			return rm.ID
+		}
+	}
+	return ref
+}
+
 // --- Entities ---
 
 func (r *Repository) ListEntities(ctx context.Context, realmID string) ([]Entity, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	list, _, err := loadJSONPref[[]Entity](ctx, r.store, PrefEntities)
-	if err != nil {
+	if r.store == nil || r.store.DB() == nil {
+		return []Entity{}, nil
+	}
+	if err := r.ensureSQLMigratedLocked(ctx); err != nil {
 		return nil, err
 	}
-	out := make([]Entity, 0, len(list))
-	for _, e := range list {
-		if realmID != "" && e.RealmID != realmID {
-			continue
-		}
-		out = append(out, e)
-	}
-	sort.SliceStable(out, func(i, j int) bool {
-		if out[i].IsSelf != out[j].IsSelf {
-			return out[i].IsSelf
-		}
-		if out[i].Importance != out[j].Importance {
-			return out[i].Importance > out[j].Importance
-		}
-		return out[i].UpdatedAt > out[j].UpdatedAt
-	})
-	return out, nil
+	return sqlListEntities(ctx, r.store.DB(), realmID)
 }
 
 func (r *Repository) UpsertEntity(ctx context.Context, in Entity) (Entity, error) {
@@ -563,16 +653,18 @@ func (r *Repository) upsertEntityLocked(ctx context.Context, in Entity) (Entity,
 	if err := r.ensureBootstrappedLocked(ctx); err != nil {
 		return Entity{}, err
 	}
+	if err := r.ensureSQLMigratedLocked(ctx); err != nil {
+		return Entity{}, err
+	}
+	if r.store == nil || r.store.DB() == nil {
+		return Entity{}, errors.New("store unavailable")
+	}
 	name := strings.TrimSpace(in.Name)
 	if name == "" {
 		return Entity{}, fmt.Errorf("%w: entity name is required", ErrInvalidInput)
 	}
 	if strings.TrimSpace(in.RealmID) == "" {
 		in.RealmID = "realm_work"
-	}
-	list, _, err := loadJSONPref[[]Entity](ctx, r.store, PrefEntities)
-	if err != nil {
-		return Entity{}, err
 	}
 	now := r.nowRFC3339()
 	in.Name = name
@@ -594,85 +686,83 @@ func (r *Repository) upsertEntityLocked(ctx context.Context, in Entity) (Entity,
 	in.LinkedPaths = cleanStrings(in.LinkedPaths)
 	in.SourceRef = strings.TrimSpace(in.SourceRef)
 
-	idx := -1
-	for i := range list {
-		if in.ID != "" && list[i].ID == in.ID {
-			idx = i
-			break
+	err := r.store.WithTx(ctx, func(tx *sql.Tx) error {
+		existing, err := sqlFindEntityForUpsert(ctx, tx, in)
+		if err != nil {
+			return err
 		}
-		if in.SourceRef != "" && list[i].RealmID == in.RealmID && list[i].SourceRef == in.SourceRef {
-			idx = i
-			break
-		}
-		if in.ID == "" && list[i].RealmID == in.RealmID && strings.EqualFold(list[i].Name, in.Name) && list[i].Kind == in.Kind {
-			idx = i
-			break
-		}
-	}
-	if idx >= 0 {
-		existing := list[idx]
-		in.ID = existing.ID
-		if in.CreatedAt == "" {
-			in.CreatedAt = existing.CreatedAt
-		}
-		if in.FirstSeenAt == "" {
-			in.FirstSeenAt = existing.FirstSeenAt
-		}
-		if in.SourceRef == "" {
-			in.SourceRef = existing.SourceRef
-		}
-		if in.Summary == "" {
-			in.Summary = existing.Summary
-		}
-		if !replaceAttrs && len(existing.Attributes) > 0 {
-			if len(in.Attributes) == 0 {
-				in.Attributes = existing.Attributes
-			} else {
-				merged := make(map[string]any, len(existing.Attributes)+len(in.Attributes))
-				for k, v := range existing.Attributes {
-					merged[k] = v
-				}
-				for k, v := range in.Attributes {
-					if v == nil {
-						delete(merged, k)
-					} else {
+		if existing != nil {
+			in.ID = existing.ID
+			if in.CreatedAt == "" {
+				in.CreatedAt = existing.CreatedAt
+			}
+			if in.FirstSeenAt == "" {
+				in.FirstSeenAt = existing.FirstSeenAt
+			}
+			if in.SourceRef == "" {
+				in.SourceRef = existing.SourceRef
+			}
+			if in.Summary == "" {
+				in.Summary = existing.Summary
+			}
+			if !replaceAttrs && len(existing.Attributes) > 0 {
+				if len(in.Attributes) == 0 {
+					in.Attributes = existing.Attributes
+				} else {
+					merged := make(map[string]any, len(existing.Attributes)+len(in.Attributes))
+					for k, v := range existing.Attributes {
 						merged[k] = v
 					}
+					for k, v := range in.Attributes {
+						if v == nil {
+							delete(merged, k)
+						} else {
+							merged[k] = v
+						}
+					}
+					in.Attributes = merged
 				}
-				in.Attributes = merged
 			}
-		}
-		in.Aliases = cleanStrings(append(existing.Aliases, in.Aliases...))
-		in.Tags = cleanStrings(append(existing.Tags, in.Tags...))
-		in.LinkedSessionKeys = cleanStrings(append(existing.LinkedSessionKeys, in.LinkedSessionKeys...))
-		if !replacePaths {
-			in.LinkedPaths = cleanStrings(append(existing.LinkedPaths, in.LinkedPaths...))
-		}
-		if in.LinkedProject == "" {
-			in.LinkedProject = existing.LinkedProject
-		}
-		in.LastActiveAt = now
-		in.UpdatedAt = now
-		list[idx] = in
-	} else {
-		if in.ID == "" {
-			in.ID = randomID("ent")
-		}
-		if in.FirstSeenAt == "" {
-			in.FirstSeenAt = now
-		}
-		if in.LastActiveAt == "" {
+			in.Aliases = cleanStrings(append(existing.Aliases, in.Aliases...))
+			in.Tags = cleanStrings(append(existing.Tags, in.Tags...))
+			in.LinkedSessionKeys = cleanStrings(append(existing.LinkedSessionKeys, in.LinkedSessionKeys...))
+			if !replacePaths {
+				in.LinkedPaths = cleanStrings(append(existing.LinkedPaths, in.LinkedPaths...))
+			}
+			if in.LinkedProject == "" {
+				in.LinkedProject = existing.LinkedProject
+			}
 			in.LastActiveAt = now
+			in.UpdatedAt = now
+		} else {
+			if in.ID == "" {
+				in.ID = randomID("ent")
+			}
+			if in.FirstSeenAt == "" {
+				in.FirstSeenAt = now
+			}
+			if in.LastActiveAt == "" {
+				in.LastActiveAt = now
+			}
+			in.CreatedAt = now
+			in.UpdatedAt = now
 		}
-		in.CreatedAt = now
-		in.UpdatedAt = now
-		list = append(list, in)
-		if len(list) > maxEntities {
-			list = list[len(list)-maxEntities:]
+		if err := sqlUpsertEntityTx(ctx, tx, in, false); err != nil {
+			return err
 		}
-	}
-	if err := saveJSONPref(ctx, r.store, PrefEntities, list); err != nil {
+		if err := syncEntityFTSTx(ctx, tx, in); err != nil {
+			return err
+		}
+		if in.Status == "archived" {
+			_ = deleteEmbeddingRowTx(ctx, tx, "entity", in.ID)
+		}
+		return nil
+	})
+	if err != nil {
 		return Entity{}, err
+	}
+	if in.Status != "archived" {
+		r.enqueueEmbedItem("entity", in.ID)
 	}
 	return in, nil
 }
@@ -684,35 +774,24 @@ func (r *Repository) DeleteEntity(ctx context.Context, id string) error {
 	if id == "" {
 		return fmt.Errorf("%w: id is required", ErrInvalidInput)
 	}
-	list, _, err := loadJSONPref[[]Entity](ctx, r.store, PrefEntities)
+	if r.store == nil || r.store.DB() == nil {
+		return ErrNotFound
+	}
+	if err := r.ensureSQLMigratedLocked(ctx); err != nil {
+		return err
+	}
+	var deleted bool
+	err := r.store.WithTx(ctx, func(tx *sql.Tx) error {
+		var dErr error
+		deleted, dErr = sqlDeleteEntityTx(ctx, tx, id)
+		return dErr
+	})
 	if err != nil {
 		return err
 	}
-	found := false
-	next := make([]Entity, 0, len(list))
-	for _, e := range list {
-		if e.ID == id {
-			found = true
-			continue
-		}
-		next = append(next, e)
-	}
-	if !found {
+	if !deleted {
 		return ErrNotFound
 	}
-	if err := saveJSONPref(ctx, r.store, PrefEntities, next); err != nil {
-		return err
-	}
-	// Clean dangling relations referencing the deleted entity.
-	rels, _, _ := loadJSONPref[[]Relation](ctx, r.store, PrefRelations)
-	cleanRels := make([]Relation, 0, len(rels))
-	for _, rel := range rels {
-		if rel.FromID == id || rel.ToID == id {
-			continue
-		}
-		cleanRels = append(cleanRels, rel)
-	}
-	_ = saveJSONPref(ctx, r.store, PrefRelations, cleanRels)
 	return nil
 }
 
@@ -835,18 +914,13 @@ func (r *Repository) GetEntityDetail(ctx context.Context, realmRef, query string
 func (r *Repository) ListRelations(ctx context.Context, realmID string) ([]Relation, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	list, _, err := loadJSONPref[[]Relation](ctx, r.store, PrefRelations)
-	if err != nil {
+	if r.store == nil || r.store.DB() == nil {
+		return []Relation{}, nil
+	}
+	if err := r.ensureSQLMigratedLocked(ctx); err != nil {
 		return nil, err
 	}
-	out := make([]Relation, 0, len(list))
-	for _, rel := range list {
-		if realmID != "" && rel.RealmID != realmID {
-			continue
-		}
-		out = append(out, rel)
-	}
-	return out, nil
+	return sqlListRelations(ctx, r.store.DB(), realmID)
 }
 
 func (r *Repository) UpsertRelation(ctx context.Context, in Relation) (Relation, error) {
@@ -856,6 +930,12 @@ func (r *Repository) UpsertRelation(ctx context.Context, in Relation) (Relation,
 }
 
 func (r *Repository) upsertRelationLocked(ctx context.Context, in Relation) (Relation, error) {
+	if err := r.ensureSQLMigratedLocked(ctx); err != nil {
+		return Relation{}, err
+	}
+	if r.store == nil || r.store.DB() == nil {
+		return Relation{}, errors.New("store unavailable")
+	}
 	in.FromID = strings.TrimSpace(in.FromID)
 	in.ToID = strings.TrimSpace(in.ToID)
 	in.Rel = strings.TrimSpace(in.Rel)
@@ -878,50 +958,32 @@ func (r *Repository) upsertRelationLocked(ctx context.Context, in Relation) (Rel
 	in.Until = strings.TrimSpace(in.Until)
 	in.SourceRef = strings.TrimSpace(in.SourceRef)
 
-	list, _, err := loadJSONPref[[]Relation](ctx, r.store, PrefRelations)
-	if err != nil {
-		return Relation{}, err
-	}
 	now := r.nowRFC3339()
-	idx := -1
-	for i := range list {
-		if in.ID != "" && list[i].ID == in.ID {
-			idx = i
-			break
+	err := r.store.WithTx(ctx, func(tx *sql.Tx) error {
+		existing, err := sqlFindRelationForUpsert(ctx, tx, in)
+		if err != nil {
+			return err
 		}
-		if in.SourceRef != "" && list[i].RealmID == in.RealmID && list[i].SourceRef == in.SourceRef {
-			idx = i
-			break
+		if existing != nil {
+			in.ID = existing.ID
+			in.CreatedAt = existing.CreatedAt
+			if in.Note == "" {
+				in.Note = existing.Note
+			}
+			if in.Label == "" {
+				in.Label = existing.Label
+			}
+			in.UpdatedAt = now
+		} else {
+			if in.ID == "" {
+				in.ID = randomID("rel")
+			}
+			in.CreatedAt = now
+			in.UpdatedAt = now
 		}
-		if list[i].RealmID == in.RealmID && list[i].FromID == in.FromID && list[i].ToID == in.ToID && list[i].Rel == in.Rel {
-			idx = i
-			break
-		}
-	}
-	if idx >= 0 {
-		existing := list[idx]
-		in.ID = existing.ID
-		in.CreatedAt = existing.CreatedAt
-		if in.Note == "" {
-			in.Note = existing.Note
-		}
-		if in.Label == "" {
-			in.Label = existing.Label
-		}
-		in.UpdatedAt = now
-		list[idx] = in
-	} else {
-		if in.ID == "" {
-			in.ID = randomID("rel")
-		}
-		in.CreatedAt = now
-		in.UpdatedAt = now
-		list = append(list, in)
-		if len(list) > maxRelations {
-			list = list[len(list)-maxRelations:]
-		}
-	}
-	if err := saveJSONPref(ctx, r.store, PrefRelations, list); err != nil {
+		return sqlUpsertRelationTx(ctx, tx, in, false)
+	})
+	if err != nil {
 		return Relation{}, err
 	}
 	return in, nil
@@ -931,23 +993,25 @@ func (r *Repository) DeleteRelation(ctx context.Context, id string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	id = strings.TrimSpace(id)
-	list, _, err := loadJSONPref[[]Relation](ctx, r.store, PrefRelations)
+	if r.store == nil || r.store.DB() == nil {
+		return ErrNotFound
+	}
+	if err := r.ensureSQLMigratedLocked(ctx); err != nil {
+		return err
+	}
+	var deleted bool
+	err := r.store.WithTx(ctx, func(tx *sql.Tx) error {
+		var dErr error
+		deleted, dErr = sqlDeleteRelationTx(ctx, tx, id)
+		return dErr
+	})
 	if err != nil {
 		return err
 	}
-	found := false
-	next := make([]Relation, 0, len(list))
-	for _, rel := range list {
-		if rel.ID == id {
-			found = true
-			continue
-		}
-		next = append(next, rel)
-	}
-	if !found {
+	if !deleted {
 		return ErrNotFound
 	}
-	return saveJSONPref(ctx, r.store, PrefRelations, next)
+	return nil
 }
 
 // --- Memories (Chronicle) ---
@@ -955,30 +1019,13 @@ func (r *Repository) DeleteRelation(ctx context.Context, id string) error {
 func (r *Repository) ListMemories(ctx context.Context, realmID string, limit int) ([]Memory, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	list, _, err := loadJSONPref[[]Memory](ctx, r.store, PrefMemories)
-	if err != nil {
+	if r.store == nil || r.store.DB() == nil {
+		return []Memory{}, nil
+	}
+	if err := r.ensureSQLMigratedLocked(ctx); err != nil {
 		return nil, err
 	}
-	out := make([]Memory, 0, len(list))
-	for _, m := range list {
-		if realmID != "" && m.RealmID != realmID {
-			continue
-		}
-		out = append(out, m)
-	}
-	sort.SliceStable(out, func(i, j int) bool {
-		if out[i].Pinned != out[j].Pinned {
-			return out[i].Pinned
-		}
-		if out[i].OccurredAt != out[j].OccurredAt {
-			return out[i].OccurredAt > out[j].OccurredAt
-		}
-		return out[i].CreatedAt > out[j].CreatedAt
-	})
-	if limit > 0 && len(out) > limit {
-		out = out[:limit]
-	}
-	return out, nil
+	return sqlListMemories(ctx, r.store.DB(), realmID, limit)
 }
 
 func (r *Repository) AddMemory(ctx context.Context, in Memory) (Memory, error) {
@@ -1038,6 +1085,12 @@ func realmDomainKind(realm *Realm, realmID string) string {
 }
 
 func (r *Repository) addMemoryLocked(ctx context.Context, in Memory) (Memory, error) {
+	if err := r.ensureSQLMigratedLocked(ctx); err != nil {
+		return Memory{}, err
+	}
+	if r.store == nil || r.store.DB() == nil {
+		return Memory{}, errors.New("store unavailable")
+	}
 	in.Title = strings.TrimSpace(in.Title)
 	in.Content = strings.TrimSpace(in.Content)
 	if in.Title == "" && in.Content == "" {
@@ -1077,100 +1130,96 @@ func (r *Repository) addMemoryLocked(ctx context.Context, in Memory) (Memory, er
 	in.SupersededReason = strings.TrimSpace(in.SupersededReason)
 	explicitStatus := strings.ToLower(strings.TrimSpace(in.Status))
 
-	list, _, err := loadJSONPref[[]Memory](ctx, r.store, PrefMemories)
+	err := r.store.WithTx(ctx, func(tx *sql.Tx) error {
+		existing, err := sqlFindMemoryForUpsert(ctx, tx, in)
+		if err != nil {
+			return err
+		}
+		if existing != nil {
+			in.ID = existing.ID
+			in.CreatedAt = existing.CreatedAt
+			in.UpdatedAt = now
+			in.EntityIDs = cleanStrings(append(existing.EntityIDs, in.EntityIDs...))
+			in.Tags = cleanStrings(append(existing.Tags, in.Tags...))
+			if explicitStatus != "" {
+				in.Status = normalizeMemoryStatus(explicitStatus)
+			} else if existing.Status != "" {
+				in.Status = existing.Status
+			} else {
+				in.Status = "active"
+			}
+			if in.SupersedesID == "" {
+				in.SupersedesID = existing.SupersedesID
+			}
+			if in.SupersededByID == "" {
+				in.SupersededByID = existing.SupersededByID
+			}
+			if in.SupersededReason == "" {
+				in.SupersededReason = existing.SupersededReason
+			}
+			if in.SourceRef == "" {
+				in.SourceRef = existing.SourceRef
+			}
+			if in.Provenance == (Provenance{}) {
+				in.Provenance = existing.Provenance
+			}
+			if in.ScheduledDate == "" {
+				in.ScheduledDate = existing.ScheduledDate
+			}
+			if in.TimeRange == "" {
+				in.TimeRange = existing.TimeRange
+			}
+		} else {
+			if in.ID == "" {
+				in.ID = randomID("mem")
+			}
+			in.Status = normalizeMemoryStatus(explicitStatus)
+			in.CreatedAt = now
+			in.UpdatedAt = now
+		}
+
+		if in.SupersedesID != "" {
+			oldMem, err := sqlFindMemoryForSupersede(ctx, tx, in.RealmID, in.SupersedesID, in.ID)
+			if err != nil {
+				return err
+			}
+			if oldMem != nil {
+				oldMem.Status = "superseded"
+				oldMem.SupersededByID = in.ID
+				oldMem.Pinned = false
+				if in.SupersededReason != "" {
+					oldMem.SupersededReason = in.SupersededReason
+				} else if oldMem.SupersededReason == "" {
+					oldMem.SupersededReason = "已由新记忆纠偏替代"
+				}
+				oldMem.UpdatedAt = now
+				in.SupersedesID = oldMem.ID
+				if err := sqlUpsertMemoryTx(ctx, tx, *oldMem, false); err != nil {
+					return err
+				}
+				if err := syncMemoryFTSTx(ctx, tx, *oldMem); err != nil {
+					return err
+				}
+				_ = deleteEmbeddingRowTx(ctx, tx, "memory", oldMem.ID)
+			}
+		}
+
+		if err := sqlUpsertMemoryTx(ctx, tx, in, false); err != nil {
+			return err
+		}
+		if err := syncMemoryFTSTx(ctx, tx, in); err != nil {
+			return err
+		}
+		if isSupersededMemory(in) {
+			_ = deleteEmbeddingRowTx(ctx, tx, "memory", in.ID)
+		}
+		return nil
+	})
 	if err != nil {
 		return Memory{}, err
 	}
-	idx := -1
-	for i := range list {
-		if in.ID != "" && list[i].ID == in.ID {
-			idx = i
-			break
-		}
-		if in.SourceRef != "" && list[i].RealmID == in.RealmID && list[i].SourceRef == in.SourceRef {
-			idx = i
-			break
-		}
-	}
-	if idx >= 0 {
-		existing := list[idx]
-		in.ID = existing.ID
-		in.CreatedAt = existing.CreatedAt
-		in.UpdatedAt = now
-		in.EntityIDs = cleanStrings(append(existing.EntityIDs, in.EntityIDs...))
-		in.Tags = cleanStrings(append(existing.Tags, in.Tags...))
-		if explicitStatus != "" {
-			in.Status = normalizeMemoryStatus(explicitStatus)
-		} else if existing.Status != "" {
-			in.Status = existing.Status
-		} else {
-			in.Status = "active"
-		}
-		if in.SupersedesID == "" {
-			in.SupersedesID = existing.SupersedesID
-		}
-		if in.SupersededByID == "" {
-			in.SupersededByID = existing.SupersededByID
-		}
-		if in.SupersededReason == "" {
-			in.SupersededReason = existing.SupersededReason
-		}
-		if in.SourceRef == "" {
-			in.SourceRef = existing.SourceRef
-		}
-		if in.Provenance == (Provenance{}) {
-			in.Provenance = existing.Provenance
-		}
-		if in.ScheduledDate == "" {
-			in.ScheduledDate = existing.ScheduledDate
-		}
-		if in.TimeRange == "" {
-			in.TimeRange = existing.TimeRange
-		}
-		list[idx] = in
-	} else {
-		if in.ID == "" {
-			in.ID = randomID("mem")
-		}
-		in.Status = normalizeMemoryStatus(explicitStatus)
-		in.CreatedAt = now
-		in.UpdatedAt = now
-		list = append([]Memory{in}, list...)
-		if len(list) > maxMemories {
-			list = list[:maxMemories]
-		}
-	}
-
-	if in.SupersedesID != "" {
-		want := in.SupersedesID
-		for i := range list {
-			if list[i].ID == in.ID {
-				continue
-			}
-			if list[i].ID == want || (list[i].SourceRef != "" && list[i].RealmID == in.RealmID && strings.EqualFold(list[i].SourceRef, want)) {
-				list[i].Status = "superseded"
-				list[i].SupersededByID = in.ID
-				list[i].Pinned = false
-				if in.SupersededReason != "" {
-					list[i].SupersededReason = in.SupersededReason
-				} else if list[i].SupersededReason == "" {
-					list[i].SupersededReason = "已由新记忆纠偏替代"
-				}
-				list[i].UpdatedAt = now
-				in.SupersedesID = list[i].ID
-				for j := range list {
-					if list[j].ID == in.ID {
-						list[j].SupersedesID = in.SupersedesID
-						break
-					}
-				}
-				break
-			}
-		}
-	}
-
-	if err := saveJSONPref(ctx, r.store, PrefMemories, list); err != nil {
-		return Memory{}, err
+	if !isSupersededMemory(in) {
+		r.enqueueEmbedItem("memory", in.ID)
 	}
 	return in, nil
 }
@@ -1185,65 +1234,80 @@ func (r *Repository) UpdateMemory(ctx context.Context, in Memory) (Memory, error
 	if id == "" {
 		return r.addMemoryLocked(ctx, in)
 	}
-	list, _, err := loadJSONPref[[]Memory](ctx, r.store, PrefMemories)
+	if r.store == nil || r.store.DB() == nil {
+		return Memory{}, ErrNotFound
+	}
+	if err := r.ensureSQLMigratedLocked(ctx); err != nil {
+		return Memory{}, err
+	}
+	var updated Memory
+	err := r.store.WithTx(ctx, func(tx *sql.Tx) error {
+		existingPtr, err := sqlGetMemoryByID(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if existingPtr == nil {
+			return ErrNotFound
+		}
+		existing := *existingPtr
+		now := r.nowRFC3339()
+
+		if t := strings.TrimSpace(in.Title); t != "" {
+			existing.Title = t
+		}
+		if c := strings.TrimSpace(in.Content); c != "" {
+			existing.Content = c
+		}
+		if k := strings.TrimSpace(in.Kind); k != "" {
+			existing.Kind = normalizeMemoryKind(k)
+		}
+		if imp := strings.TrimSpace(in.Impact); imp != "" {
+			existing.Impact = normalizeImpact(imp)
+		}
+		if st := strings.TrimSpace(in.Status); st != "" {
+			existing.Status = normalizeMemoryStatus(st)
+		}
+		if rm := strings.TrimSpace(in.RealmID); rm != "" {
+			existing.RealmID = rm
+		}
+		if occ := strings.TrimSpace(in.OccurredAt); occ != "" {
+			existing.OccurredAt = occ
+		}
+		if in.Tags != nil {
+			existing.Tags = cleanStrings(in.Tags)
+		}
+		if in.EntityIDs != nil {
+			existing.EntityIDs = cleanStrings(in.EntityIDs)
+		}
+		existing.Pinned = in.Pinned
+		existing.TimeBlocking = in.TimeBlocking
+		existing.ScheduledDate = normalizeScheduledDate(in.ScheduledDate)
+		existing.TimeRange = strings.TrimSpace(in.TimeRange)
+		if existing.Kind == "event" && existing.ScheduledDate == "" && strings.TrimSpace(in.OccurredAt) != "" {
+			if norm := normalizeScheduledDate(in.OccurredAt); norm != "" {
+				existing.ScheduledDate = norm
+			}
+		}
+		existing.UpdatedAt = now
+		if err := sqlUpsertMemoryTx(ctx, tx, existing, false); err != nil {
+			return err
+		}
+		if err := syncMemoryFTSTx(ctx, tx, existing); err != nil {
+			return err
+		}
+		if isSupersededMemory(existing) {
+			_ = deleteEmbeddingRowTx(ctx, tx, "memory", existing.ID)
+		}
+		updated = existing
+		return nil
+	})
 	if err != nil {
 		return Memory{}, err
 	}
-	idx := -1
-	for i := range list {
-		if list[i].ID == id {
-			idx = i
-			break
-		}
+	if !isSupersededMemory(updated) {
+		r.enqueueEmbedItem("memory", updated.ID)
 	}
-	if idx < 0 {
-		return Memory{}, ErrNotFound
-	}
-	existing := list[idx]
-	now := r.nowRFC3339()
-
-	if t := strings.TrimSpace(in.Title); t != "" {
-		existing.Title = t
-	}
-	if c := strings.TrimSpace(in.Content); c != "" {
-		existing.Content = c
-	}
-	if k := strings.TrimSpace(in.Kind); k != "" {
-		existing.Kind = normalizeMemoryKind(k)
-	}
-	if imp := strings.TrimSpace(in.Impact); imp != "" {
-		existing.Impact = normalizeImpact(imp)
-	}
-	if st := strings.TrimSpace(in.Status); st != "" {
-		existing.Status = normalizeMemoryStatus(st)
-	}
-	if rm := strings.TrimSpace(in.RealmID); rm != "" {
-		existing.RealmID = rm
-	}
-	if occ := strings.TrimSpace(in.OccurredAt); occ != "" {
-		existing.OccurredAt = occ
-	}
-	if in.Tags != nil {
-		existing.Tags = cleanStrings(in.Tags)
-	}
-	if in.EntityIDs != nil {
-		existing.EntityIDs = cleanStrings(in.EntityIDs)
-	}
-	existing.Pinned = in.Pinned
-	existing.TimeBlocking = in.TimeBlocking
-	existing.ScheduledDate = normalizeScheduledDate(in.ScheduledDate)
-	existing.TimeRange = strings.TrimSpace(in.TimeRange)
-	if existing.Kind == "event" && existing.ScheduledDate == "" && strings.TrimSpace(in.OccurredAt) != "" {
-		if norm := normalizeScheduledDate(in.OccurredAt); norm != "" {
-			existing.ScheduledDate = norm
-		}
-	}
-	existing.UpdatedAt = now
-	list[idx] = existing
-	if err := saveJSONPref(ctx, r.store, PrefMemories, list); err != nil {
-		return Memory{}, err
-	}
-	return existing, nil
+	return updated, nil
 }
 
 // PatchMemory updates only the fields present in a PUT/PATCH JSON payload while preserving
@@ -1255,101 +1319,116 @@ func (r *Repository) PatchMemory(ctx context.Context, id string, patch map[strin
 	if id == "" {
 		return Memory{}, fmt.Errorf("%w: id is required", ErrInvalidInput)
 	}
-	list, _, err := loadJSONPref[[]Memory](ctx, r.store, PrefMemories)
+	if r.store == nil || r.store.DB() == nil {
+		return Memory{}, ErrNotFound
+	}
+	if err := r.ensureSQLMigratedLocked(ctx); err != nil {
+		return Memory{}, err
+	}
+	var updated Memory
+	err := r.store.WithTx(ctx, func(tx *sql.Tx) error {
+		existingPtr, err := sqlGetMemoryByID(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if existingPtr == nil {
+			return ErrNotFound
+		}
+		existing := *existingPtr
+		if raw, ok := patch["title"]; ok {
+			if s, ok := raw.(string); ok {
+				existing.Title = strings.TrimSpace(s)
+			}
+		}
+		if raw, ok := patch["content"]; ok {
+			if s, ok := raw.(string); ok {
+				existing.Content = strings.TrimSpace(s)
+			}
+		}
+		if existing.Title == "" && existing.Content == "" {
+			return fmt.Errorf("%w: title or content is required", ErrInvalidInput)
+		}
+		if raw, ok := patch["kind"]; ok {
+			if s, ok := raw.(string); ok && strings.TrimSpace(s) != "" {
+				existing.Kind = normalizeMemoryKind(s)
+			}
+		}
+		if raw, ok := patch["impact"]; ok {
+			if s, ok := raw.(string); ok && strings.TrimSpace(s) != "" {
+				existing.Impact = normalizeImpact(s)
+			}
+		}
+		if raw, ok := patch["status"]; ok {
+			if s, ok := raw.(string); ok && strings.TrimSpace(s) != "" {
+				existing.Status = normalizeMemoryStatus(s)
+			}
+		}
+		if raw, ok := patch["realm_id"]; ok {
+			if s, ok := raw.(string); ok && strings.TrimSpace(s) != "" {
+				existing.RealmID = strings.TrimSpace(s)
+			}
+		}
+		if raw, ok := patch["occurred_at"]; ok {
+			if s, ok := raw.(string); ok && strings.TrimSpace(s) != "" {
+				existing.OccurredAt = strings.TrimSpace(s)
+			}
+		}
+		if raw, ok := patch["pinned"]; ok {
+			if b, ok := raw.(bool); ok {
+				existing.Pinned = b
+			}
+		}
+		if raw, ok := patch["time_blocking"]; ok {
+			if b, ok := raw.(bool); ok {
+				existing.TimeBlocking = b
+			}
+		}
+		if raw, ok := patch["scheduled_date"]; ok {
+			if s, ok := raw.(string); ok {
+				existing.ScheduledDate = normalizeScheduledDate(s)
+			} else if raw == nil {
+				existing.ScheduledDate = ""
+			}
+		} else if existing.Kind == "event" && existing.ScheduledDate == "" {
+			if rawOcc, hasOcc := patch["occurred_at"]; hasOcc {
+				if s, ok := rawOcc.(string); ok && strings.TrimSpace(s) != "" {
+					existing.ScheduledDate = normalizeScheduledDate(s)
+				}
+			}
+		}
+		if raw, ok := patch["time_range"]; ok {
+			if s, ok := raw.(string); ok {
+				existing.TimeRange = strings.TrimSpace(s)
+			} else if raw == nil {
+				existing.TimeRange = ""
+			}
+		}
+		if _, ok := patch["tags"]; ok {
+			existing.Tags = stringsFromMap(patch, "tags")
+		}
+		if _, ok := patch["entity_ids"]; ok {
+			existing.EntityIDs = stringsFromMap(patch, "entity_ids")
+		}
+		existing.UpdatedAt = r.nowRFC3339()
+		if err := sqlUpsertMemoryTx(ctx, tx, existing, false); err != nil {
+			return err
+		}
+		if err := syncMemoryFTSTx(ctx, tx, existing); err != nil {
+			return err
+		}
+		if isSupersededMemory(existing) {
+			_ = deleteEmbeddingRowTx(ctx, tx, "memory", existing.ID)
+		}
+		updated = existing
+		return nil
+	})
 	if err != nil {
 		return Memory{}, err
 	}
-	idx := -1
-	for i := range list {
-		if list[i].ID == id {
-			idx = i
-			break
-		}
+	if !isSupersededMemory(updated) {
+		r.enqueueEmbedItem("memory", updated.ID)
 	}
-	if idx < 0 {
-		return Memory{}, ErrNotFound
-	}
-	existing := list[idx]
-	if raw, ok := patch["title"]; ok {
-		if s, ok := raw.(string); ok {
-			existing.Title = strings.TrimSpace(s)
-		}
-	}
-	if raw, ok := patch["content"]; ok {
-		if s, ok := raw.(string); ok {
-			existing.Content = strings.TrimSpace(s)
-		}
-	}
-	if existing.Title == "" && existing.Content == "" {
-		return Memory{}, fmt.Errorf("%w: title or content is required", ErrInvalidInput)
-	}
-	if raw, ok := patch["kind"]; ok {
-		if s, ok := raw.(string); ok && strings.TrimSpace(s) != "" {
-			existing.Kind = normalizeMemoryKind(s)
-		}
-	}
-	if raw, ok := patch["impact"]; ok {
-		if s, ok := raw.(string); ok && strings.TrimSpace(s) != "" {
-			existing.Impact = normalizeImpact(s)
-		}
-	}
-	if raw, ok := patch["status"]; ok {
-		if s, ok := raw.(string); ok && strings.TrimSpace(s) != "" {
-			existing.Status = normalizeMemoryStatus(s)
-		}
-	}
-	if raw, ok := patch["realm_id"]; ok {
-		if s, ok := raw.(string); ok && strings.TrimSpace(s) != "" {
-			existing.RealmID = strings.TrimSpace(s)
-		}
-	}
-	if raw, ok := patch["occurred_at"]; ok {
-		if s, ok := raw.(string); ok && strings.TrimSpace(s) != "" {
-			existing.OccurredAt = strings.TrimSpace(s)
-		}
-	}
-	if raw, ok := patch["pinned"]; ok {
-		if b, ok := raw.(bool); ok {
-			existing.Pinned = b
-		}
-	}
-	if raw, ok := patch["time_blocking"]; ok {
-		if b, ok := raw.(bool); ok {
-			existing.TimeBlocking = b
-		}
-	}
-	if raw, ok := patch["scheduled_date"]; ok {
-		if s, ok := raw.(string); ok {
-			existing.ScheduledDate = normalizeScheduledDate(s)
-		} else if raw == nil {
-			existing.ScheduledDate = ""
-		}
-	} else if existing.Kind == "event" && existing.ScheduledDate == "" {
-		if rawOcc, hasOcc := patch["occurred_at"]; hasOcc {
-			if s, ok := rawOcc.(string); ok && strings.TrimSpace(s) != "" {
-				existing.ScheduledDate = normalizeScheduledDate(s)
-			}
-		}
-	}
-	if raw, ok := patch["time_range"]; ok {
-		if s, ok := raw.(string); ok {
-			existing.TimeRange = strings.TrimSpace(s)
-		} else if raw == nil {
-			existing.TimeRange = ""
-		}
-	}
-	if _, ok := patch["tags"]; ok {
-		existing.Tags = stringsFromMap(patch, "tags")
-	}
-	if _, ok := patch["entity_ids"]; ok {
-		existing.EntityIDs = stringsFromMap(patch, "entity_ids")
-	}
-	existing.UpdatedAt = r.nowRFC3339()
-	list[idx] = existing
-	if err := saveJSONPref(ctx, r.store, PrefMemories, list); err != nil {
-		return Memory{}, err
-	}
-	return existing, nil
+	return updated, nil
 }
 
 func normalizeMemoryStatus(s string) string {
@@ -1369,23 +1448,25 @@ func (r *Repository) DeleteMemory(ctx context.Context, id string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	id = strings.TrimSpace(id)
-	list, _, err := loadJSONPref[[]Memory](ctx, r.store, PrefMemories)
+	if r.store == nil || r.store.DB() == nil {
+		return ErrNotFound
+	}
+	if err := r.ensureSQLMigratedLocked(ctx); err != nil {
+		return err
+	}
+	var deleted bool
+	err := r.store.WithTx(ctx, func(tx *sql.Tx) error {
+		var dErr error
+		deleted, dErr = sqlDeleteMemoryTx(ctx, tx, id)
+		return dErr
+	})
 	if err != nil {
 		return err
 	}
-	found := false
-	next := make([]Memory, 0, len(list))
-	for _, m := range list {
-		if m.ID == id {
-			found = true
-			continue
-		}
-		next = append(next, m)
-	}
-	if !found {
+	if !deleted {
 		return ErrNotFound
 	}
-	return saveJSONPref(ctx, r.store, PrefMemories, next)
+	return nil
 }
 
 // --- Principles (Mind Codex) ---
@@ -1393,38 +1474,13 @@ func (r *Repository) DeleteMemory(ctx context.Context, id string) error {
 func (r *Repository) ListPrinciples(ctx context.Context, realmID string, includeUniversal bool) ([]Principle, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	list, _, err := loadJSONPref[[]Principle](ctx, r.store, PrefPrinciples)
-	if err != nil {
+	if r.store == nil || r.store.DB() == nil {
+		return []Principle{}, nil
+	}
+	if err := r.ensureSQLMigratedLocked(ctx); err != nil {
 		return nil, err
 	}
-	out := make([]Principle, 0, len(list))
-	for _, p := range list {
-		if realmID != "" {
-			if p.RealmID == "" && includeUniversal {
-				out = append(out, p)
-				continue
-			}
-			if p.RealmID != realmID {
-				continue
-			}
-		}
-		out = append(out, p)
-	}
-	catRank := map[string]int{"redline": 0, "heuristic": 1, "boundary": 2, "value": 3, "voice": 4}
-	sort.SliceStable(out, func(i, j int) bool {
-		if out[i].Active != out[j].Active {
-			return out[i].Active
-		}
-		ri, rj := catRank[out[i].Category], catRank[out[j].Category]
-		if ri != rj {
-			return ri < rj
-		}
-		if out[i].Confidence != out[j].Confidence {
-			return out[i].Confidence > out[j].Confidence
-		}
-		return out[i].UpdatedAt > out[j].UpdatedAt
-	})
-	return out, nil
+	return sqlListPrinciples(ctx, r.store.DB(), realmID, includeUniversal)
 }
 
 func (r *Repository) UpsertPrinciple(ctx context.Context, in Principle) (Principle, error) {
@@ -1434,6 +1490,12 @@ func (r *Repository) UpsertPrinciple(ctx context.Context, in Principle) (Princip
 }
 
 func (r *Repository) upsertPrincipleLocked(ctx context.Context, in Principle) (Principle, error) {
+	if err := r.ensureSQLMigratedLocked(ctx); err != nil {
+		return Principle{}, err
+	}
+	if r.store == nil || r.store.DB() == nil {
+		return Principle{}, errors.New("store unavailable")
+	}
 	in.Title = strings.TrimSpace(in.Title)
 	in.Statement = strings.TrimSpace(in.Statement)
 	if in.Title == "" && in.Statement == "" {
@@ -1464,50 +1526,44 @@ func (r *Repository) upsertPrincipleLocked(ctx context.Context, in Principle) (P
 	in.Tags = cleanStrings(in.Tags)
 	in.SourceRef = strings.TrimSpace(in.SourceRef)
 
-	list, _, err := loadJSONPref[[]Principle](ctx, r.store, PrefPrinciples)
+	now := r.nowRFC3339()
+	err := r.store.WithTx(ctx, func(tx *sql.Tx) error {
+		existing, err := sqlFindPrincipleForUpsert(ctx, tx, in)
+		if err != nil {
+			return err
+		}
+		if existing != nil {
+			in.ID = existing.ID
+			in.CreatedAt = existing.CreatedAt
+			if in.EvidenceCount < existing.EvidenceCount {
+				in.EvidenceCount = existing.EvidenceCount
+			}
+			in.EvidenceMemoryIDs = cleanStrings(append(existing.EvidenceMemoryIDs, in.EvidenceMemoryIDs...))
+			in.Tags = cleanStrings(append(existing.Tags, in.Tags...))
+			in.UpdatedAt = now
+		} else {
+			if in.ID == "" {
+				in.ID = randomID("pri")
+			}
+			in.CreatedAt = now
+			in.UpdatedAt = now
+		}
+		if err := sqlUpsertPrincipleTx(ctx, tx, in, false); err != nil {
+			return err
+		}
+		if err := syncPrincipleFTSTx(ctx, tx, in); err != nil {
+			return err
+		}
+		if !in.Active {
+			_ = deleteEmbeddingRowTx(ctx, tx, "principle", in.ID)
+		}
+		return nil
+	})
 	if err != nil {
 		return Principle{}, err
 	}
-	now := r.nowRFC3339()
-	idx := -1
-	for i := range list {
-		if in.ID != "" && list[i].ID == in.ID {
-			idx = i
-			break
-		}
-		if in.SourceRef != "" && list[i].RealmID == in.RealmID && list[i].SourceRef == in.SourceRef {
-			idx = i
-			break
-		}
-		if in.ID == "" && list[i].RealmID == in.RealmID && strings.EqualFold(list[i].Title, in.Title) {
-			idx = i
-			break
-		}
-	}
-	if idx >= 0 {
-		existing := list[idx]
-		in.ID = existing.ID
-		in.CreatedAt = existing.CreatedAt
-		if in.EvidenceCount < existing.EvidenceCount {
-			in.EvidenceCount = existing.EvidenceCount
-		}
-		in.EvidenceMemoryIDs = cleanStrings(append(existing.EvidenceMemoryIDs, in.EvidenceMemoryIDs...))
-		in.Tags = cleanStrings(append(existing.Tags, in.Tags...))
-		in.UpdatedAt = now
-		list[idx] = in
-	} else {
-		if in.ID == "" {
-			in.ID = randomID("pri")
-		}
-		in.CreatedAt = now
-		in.UpdatedAt = now
-		list = append(list, in)
-		if len(list) > maxPrinciples {
-			list = list[len(list)-maxPrinciples:]
-		}
-	}
-	if err := saveJSONPref(ctx, r.store, PrefPrinciples, list); err != nil {
-		return Principle{}, err
+	if in.Active {
+		r.enqueueEmbedItem("principle", in.ID)
 	}
 	return in, nil
 }
@@ -1516,23 +1572,25 @@ func (r *Repository) DeletePrinciple(ctx context.Context, id string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	id = strings.TrimSpace(id)
-	list, _, err := loadJSONPref[[]Principle](ctx, r.store, PrefPrinciples)
+	if r.store == nil || r.store.DB() == nil {
+		return ErrNotFound
+	}
+	if err := r.ensureSQLMigratedLocked(ctx); err != nil {
+		return err
+	}
+	var deleted bool
+	err := r.store.WithTx(ctx, func(tx *sql.Tx) error {
+		var dErr error
+		deleted, dErr = sqlDeletePrincipleTx(ctx, tx, id)
+		return dErr
+	})
 	if err != nil {
 		return err
 	}
-	found := false
-	next := make([]Principle, 0, len(list))
-	for _, p := range list {
-		if p.ID == id {
-			found = true
-			continue
-		}
-		next = append(next, p)
-	}
-	if !found {
+	if !deleted {
 		return ErrNotFound
 	}
-	return saveJSONPref(ctx, r.store, PrefPrinciples, next)
+	return nil
 }
 
 // --- Proposals (Soul Proposal Inbox) ---
@@ -1907,13 +1965,27 @@ func (r *Repository) ExportVault(ctx context.Context) (VaultSnapshot, error) {
 	if err := r.ensureBootstrappedLocked(ctx); err != nil {
 		return VaultSnapshot{}, err
 	}
+	if err := r.ensureSQLMigratedLocked(ctx); err != nil {
+		return VaultSnapshot{}, err
+	}
 	id, _, _ := loadJSONPref[Identity](ctx, r.store, PrefIdentity)
 	realms, _, _ := loadJSONPref[[]Realm](ctx, r.store, PrefRealms)
-	entities, _, _ := loadJSONPref[[]Entity](ctx, r.store, PrefEntities)
-	relations, _, _ := loadJSONPref[[]Relation](ctx, r.store, PrefRelations)
-	memories, _, _ := loadJSONPref[[]Memory](ctx, r.store, PrefMemories)
-	principles, _, _ := loadJSONPref[[]Principle](ctx, r.store, PrefPrinciples)
 	meta, _, _ := loadJSONPref[Meta](ctx, r.store, PrefMeta)
+
+	var (
+		entities   []Entity
+		relations  []Relation
+		memories   []Memory
+		principles []Principle
+		knowledge  []KnowledgeItem
+	)
+	if r.store != nil && r.store.DB() != nil {
+		entities, _ = sqlListEntities(ctx, r.store.DB(), "")
+		relations, _ = sqlListRelations(ctx, r.store.DB(), "")
+		memories, _ = sqlListMemories(ctx, r.store.DB(), "", 0)
+		principles, _ = sqlListPrinciples(ctx, r.store.DB(), "", true)
+		knowledge, _ = sqlListKnowledge(ctx, r.store.DB(), KnowledgeFilter{Status: "all", Limit: 0})
+	}
 
 	snap := VaultSnapshot{
 		Schema:     VaultSchemaVersion,
@@ -1924,15 +1996,17 @@ func (r *Repository) ExportVault(ctx context.Context) (VaultSnapshot, error) {
 		Relations:  nonNilSlice(relations),
 		Memories:   nonNilSlice(memories),
 		Principles: nonNilSlice(principles),
+		Knowledge:  nonNilSlice(knowledge),
 		Meta:       meta,
 	}
 	payloadBytes, _ := json.Marshal(struct {
-		Identity   Identity    `json:"identity"`
-		Realms     []Realm     `json:"realms"`
-		Entities   []Entity    `json:"entities"`
-		Relations  []Relation  `json:"relations"`
-		Memories   []Memory    `json:"memories"`
-		Principles []Principle `json:"principles"`
+		Identity   Identity        `json:"identity"`
+		Realms     []Realm         `json:"realms"`
+		Entities   []Entity        `json:"entities"`
+		Relations  []Relation      `json:"relations"`
+		Memories   []Memory        `json:"memories"`
+		Principles []Principle     `json:"principles"`
+		Knowledge  []KnowledgeItem `json:"knowledge,omitempty"`
 	}{
 		Identity:   snap.Identity,
 		Realms:     snap.Realms,
@@ -1940,6 +2014,7 @@ func (r *Repository) ExportVault(ctx context.Context) (VaultSnapshot, error) {
 		Relations:  snap.Relations,
 		Memories:   snap.Memories,
 		Principles: snap.Principles,
+		Knowledge:  snap.Knowledge,
 	})
 	sum := sha256.Sum256(payloadBytes)
 	snap.Checksum = hex.EncodeToString(sum[:])
@@ -2018,6 +2093,9 @@ func (r *Repository) ImportVault(ctx context.Context, snap VaultSnapshot, replac
 	if snap.Schema != "" && !strings.HasPrefix(snap.Schema, "astrorder.noosphere.") {
 		return VaultSnapshot{}, fmt.Errorf("%w: unsupported vault schema %q", ErrInvalidInput, snap.Schema)
 	}
+	if r.store == nil || r.store.DB() == nil {
+		return VaultSnapshot{}, errors.New("store unavailable")
+	}
 	if replace {
 		if err := saveJSONPref(ctx, r.store, PrefIdentity, snap.Identity); err != nil {
 			return VaultSnapshot{}, err
@@ -2025,20 +2103,152 @@ func (r *Repository) ImportVault(ctx context.Context, snap VaultSnapshot, replac
 		if err := saveJSONPref(ctx, r.store, PrefRealms, nonNilSlice(snap.Realms)); err != nil {
 			return VaultSnapshot{}, err
 		}
-		if err := saveJSONPref(ctx, r.store, PrefEntities, nonNilSlice(snap.Entities)); err != nil {
+		now := r.nowRFC3339()
+		if err := r.store.WithTx(ctx, func(tx *sql.Tx) error {
+			for _, tbl := range []string{
+				"noosphere_entities",
+				"noosphere_relations",
+				"noosphere_memories",
+				"noosphere_principles",
+				"noosphere_knowledge",
+				"noosphere_fts",
+				"noosphere_embeddings",
+			} {
+				if _, err := tx.ExecContext(ctx, `DELETE FROM `+tbl); err != nil {
+					return err
+				}
+			}
+			for _, e := range snap.Entities {
+				if strings.TrimSpace(e.ID) == "" {
+					e.ID = randomID("ent")
+				}
+				if strings.TrimSpace(e.RealmID) == "" {
+					e.RealmID = "realm_work"
+				}
+				e.Kind = normalizeEntityKind(e.Kind)
+				e.Status = normalizeEntityStatus(e.Status)
+				if e.Importance <= 0 {
+					e.Importance = 3
+				}
+				if e.CreatedAt == "" {
+					e.CreatedAt = now
+				}
+				if e.UpdatedAt == "" {
+					e.UpdatedAt = e.CreatedAt
+				}
+				if err := sqlUpsertEntityTx(ctx, tx, e, false); err != nil {
+					return err
+				}
+				if err := syncEntityFTSTx(ctx, tx, e); err != nil {
+					return err
+				}
+			}
+			for _, rel := range snap.Relations {
+				if strings.TrimSpace(rel.ID) == "" {
+					rel.ID = randomID("rel")
+				}
+				if strings.TrimSpace(rel.RealmID) == "" {
+					rel.RealmID = "realm_work"
+				}
+				if rel.Weight <= 0 {
+					rel.Weight = 3
+				}
+				if rel.CreatedAt == "" {
+					rel.CreatedAt = now
+				}
+				if rel.UpdatedAt == "" {
+					rel.UpdatedAt = rel.CreatedAt
+				}
+				if err := sqlUpsertRelationTx(ctx, tx, rel, false); err != nil {
+					return err
+				}
+			}
+			for _, m := range snap.Memories {
+				if strings.TrimSpace(m.ID) == "" {
+					m.ID = randomID("mem")
+				}
+				if strings.TrimSpace(m.RealmID) == "" {
+					m.RealmID = "realm_work"
+				}
+				m.Kind = normalizeMemoryKind(m.Kind)
+				m.Impact = normalizeImpact(m.Impact)
+				m.Status = normalizeMemoryStatus(m.Status)
+				if m.CreatedAt == "" {
+					m.CreatedAt = now
+				}
+				if m.UpdatedAt == "" {
+					m.UpdatedAt = m.CreatedAt
+				}
+				if m.OccurredAt == "" {
+					m.OccurredAt = m.CreatedAt
+				}
+				if err := sqlUpsertMemoryTx(ctx, tx, m, false); err != nil {
+					return err
+				}
+				if err := syncMemoryFTSTx(ctx, tx, m); err != nil {
+					return err
+				}
+			}
+			for _, p := range snap.Principles {
+				if strings.TrimSpace(p.ID) == "" {
+					p.ID = randomID("pri")
+				}
+				p.Category = normalizePrincipleCategory(p.Category)
+				if p.Confidence <= 0 {
+					p.Confidence = 0.85
+				}
+				if p.EvidenceCount <= 0 {
+					p.EvidenceCount = 1
+				}
+				if p.CreatedAt == "" {
+					p.CreatedAt = now
+				}
+				if p.UpdatedAt == "" {
+					p.UpdatedAt = p.CreatedAt
+				}
+				if err := sqlUpsertPrincipleTx(ctx, tx, p, false); err != nil {
+					return err
+				}
+				if err := syncPrincipleFTSTx(ctx, tx, p); err != nil {
+					return err
+				}
+			}
+			for _, k := range snap.Knowledge {
+				if strings.TrimSpace(k.ID) == "" {
+					k.ID = randomID("know")
+				}
+				k.Kind = normalizeKnowledgeKind(k.Kind)
+				k.Status = normalizeKnowledgeStatus(k.Status)
+				if k.CreatedAt == "" {
+					k.CreatedAt = now
+				}
+				if k.UpdatedAt == "" {
+					k.UpdatedAt = k.CreatedAt
+				}
+				if k.VerifiedAt == "" {
+					k.VerifiedAt = k.UpdatedAt
+				}
+				if err := sqlUpsertKnowledgeTx(ctx, tx, k, false); err != nil {
+					return err
+				}
+				if err := syncKnowledgeFTSTx(ctx, tx, k); err != nil {
+					return err
+				}
+			}
+			_, err := tx.ExecContext(ctx,
+				`INSERT INTO workspace_preferences("key", value) VALUES(?, 'true') ON CONFLICT("key") DO UPDATE SET value = excluded.value`,
+				PrefSQLMigratedV1,
+			)
+			return err
+		}); err != nil {
 			return VaultSnapshot{}, err
 		}
-		if err := saveJSONPref(ctx, r.store, PrefRelations, nonNilSlice(snap.Relations)); err != nil {
-			return VaultSnapshot{}, err
-		}
-		if err := saveJSONPref(ctx, r.store, PrefMemories, nonNilSlice(snap.Memories)); err != nil {
-			return VaultSnapshot{}, err
-		}
-		if err := saveJSONPref(ctx, r.store, PrefPrinciples, nonNilSlice(snap.Principles)); err != nil {
-			return VaultSnapshot{}, err
-		}
+		r.sqlMigrated = true
 	} else {
 		if err := r.ensureBootstrappedLocked(ctx); err != nil {
+			return VaultSnapshot{}, err
+		}
+		if err := r.ensureSQLMigratedLocked(ctx); err != nil {
 			return VaultSnapshot{}, err
 		}
 		if strings.TrimSpace(snap.Identity.OwnerName) != "" {
@@ -2068,6 +2278,9 @@ func (r *Repository) ImportVault(ctx context.Context, snap VaultSnapshot, replac
 		}
 		for _, pri := range snap.Principles {
 			_, _ = r.upsertPrincipleLocked(ctx, pri)
+		}
+		for _, know := range snap.Knowledge {
+			_, _ = r.upsertKnowledgeLocked(ctx, know)
 		}
 	}
 	_ = r.updateMetaLocked(ctx, func(m *Meta) { m.LastImportedAt = r.nowRFC3339() })

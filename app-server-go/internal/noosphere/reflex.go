@@ -422,8 +422,11 @@ func (r *Repository) EvaluateStandingOrdersForEvent(
 			continue
 		}
 		if ord.TriggerType != triggerType {
-			// Also let gitlab_ci order catch session_error when configured with keywords or fallback
-			if !(ord.TriggerType == "gitlab_ci" && triggerType == "session_error" && strings.Contains(haystack, "ci")) {
+			// Also let gitlab_ci order catch session_error when configured with keywords or fallback,
+			// and let legacy oa_sentinel standing orders match mounted web_sentinel connector signals.
+			isCISession := ord.TriggerType == "gitlab_ci" && triggerType == "session_error" && strings.Contains(haystack, "ci")
+			isWebSentinel := ord.TriggerType == "oa_sentinel" && (triggerType == "web_sentinel" || (pack != nil && pack.ConnectorID == "web_sentinel"))
+			if !isCISession && !isWebSentinel {
 				continue
 			}
 		}
