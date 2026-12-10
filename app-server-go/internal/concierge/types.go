@@ -3,6 +3,7 @@ package concierge
 import (
 	"context"
 	"net/http"
+	"time"
 
 	"astrorder.dev/app-server/internal/auth"
 )
@@ -27,6 +28,15 @@ const (
 	AvatarStateWorking   = "working"
 	AvatarStateApproval  = "approval"
 	AvatarStateBriefing  = "briefing"
+
+	AvatarDisplayFullscreen = "fullscreen" // 全屏沉浸态
+	AvatarDisplayMini       = "mini"       // 角落迷你球态（无全屏暗底，不抢焦点）
+	AvatarDisplayHidden     = "hidden"     // 完全隐藏态（画面不可见，语音收音与 TTS 播报保持待命）
+
+	AvatarCornerBottomRight = "bottom_right"
+	AvatarCornerBottomLeft  = "bottom_left"
+	AvatarCornerTopRight    = "top_right"
+	AvatarCornerTopLeft     = "top_left"
 
 	AutonomyL1 = "L1"
 	AutonomyL2 = "L2"
@@ -156,6 +166,28 @@ type WatchCompletion struct {
 	ChildTitle     string
 	FinalStatus    string
 	ReplySummary   string
+}
+
+// WatchActivity mirrors agentapi.SessionWatchActivity for live voice-mode progress narration.
+type WatchActivity struct {
+	TurnID         string    `json:"turn_id,omitempty"`
+	WatchID        string    `json:"watch_id"`
+	ParentKey      string    `json:"parent_key"`
+	ChildKey       string    `json:"child_key"`
+	ChildAgentID   string    `json:"child_agent_id"`
+	ChildSessionID string    `json:"child_session_id"`
+	ActivityID     string    `json:"activity_id,omitempty"`
+	Kind           string    `json:"kind"` // tool | command | subagent | thinking | approval
+	ToolName       string    `json:"tool_name,omitempty"`
+	Status         string    `json:"status,omitempty"`
+	Title          string    `json:"title,omitempty"`
+	Summary        string    `json:"summary,omitempty"`
+	Command        string    `json:"command,omitempty"`
+	Path           string    `json:"path,omitempty"`
+	Query          string    `json:"query,omitempty"`
+	URL            string    `json:"url,omitempty"`
+	SubagentRole   string    `json:"subagent_role,omitempty"`
+	Timestamp      time.Time `json:"timestamp"`
 }
 
 // Settings configures the Noosphere Avatar & Concierge behavior.
@@ -296,6 +328,20 @@ type ReplySnapshot struct {
 	CreatedAt         string `json:"created_at"`
 }
 
+// ProgressCueSnapshot carries a transient voice-mode progress cue emitted during a long Steward turn.
+type ProgressCueSnapshot struct {
+	ID                string `json:"id"`
+	TurnID            string `json:"turn_id,omitempty"`
+	WatchID           string `json:"watch_id,omitempty"`
+	Seq               int    `json:"seq"`
+	Stage             string `json:"stage"`
+	Text              string `json:"text"`
+	ShouldSpeak       bool   `json:"should_speak"`
+	MobileShouldSpeak bool   `json:"mobile_should_speak,omitempty"`
+	Source            string `json:"source"`
+	CreatedAt         string `json:"created_at"`
+}
+
 // LiveCounts summarizes badge counts for the Avatar & main UI.
 type LiveCounts struct {
 	ActiveJobs       int `json:"active_jobs"`
@@ -303,14 +349,38 @@ type LiveCounts struct {
 	UnreadBriefings  int `json:"unread_briefings"`
 }
 
+// AvatarDisplayRequest switches the desktop holographic avatar among its three display modes:
+// "fullscreen" (full-screen stage), "mini" (compact corner floating orb), or "hidden" (invisible with voice standby).
+type AvatarDisplayRequest struct {
+	Mode      string `json:"mode"`                 // fullscreen | mini | hidden | status
+	Corner    string `json:"corner,omitempty"`     // bottom_right | bottom_left | top_right | top_left
+	KeepVoice *bool  `json:"keep_voice,omitempty"` // default true so voice mic & TTS stay live even while hidden
+	Reason    string `json:"reason,omitempty"`
+	Source    string `json:"source,omitempty"` // agent | user | voice_shortcut
+}
+
+// AvatarDisplayState describes the current desktop holographic avatar display mode.
+type AvatarDisplayState struct {
+	Mode      string `json:"mode"`
+	Corner    string `json:"corner"`
+	KeepVoice bool   `json:"keep_voice"`
+	Reason    string `json:"reason,omitempty"`
+	Source    string `json:"source,omitempty"`
+	Seq       uint64 `json:"seq"`
+	UpdatedAt string `json:"updated_at"`
+}
+
 // LiveState is the full snapshot pushed over SSE (`concierge.state`) and returned by GET /api/v1/concierge/state.
 type LiveState struct {
-	AvatarState      string            `json:"avatar_state"` // idle | listening | working | approval | briefing
+	AvatarState       string            `json:"avatar_state"`                  // idle | listening | working | approval | briefing
+	AvatarDisplayMode string            `json:"avatar_display_mode,omitempty"` // fullscreen | mini | hidden
+	AvatarMiniCorner  string            `json:"avatar_mini_corner,omitempty"`  // bottom_right | bottom_left | top_right | top_left
 	ListeningText    string            `json:"listening_text,omitempty"`
 	ListeningPhase   string            `json:"listening_phase,omitempty"` // recording | transcribing | processing
-	LastUserText     string            `json:"last_user_text,omitempty"`
-	LastReply        *ReplySnapshot    `json:"last_reply,omitempty"`
-	Settings         Settings          `json:"settings"`
+	LastUserText     string               `json:"last_user_text,omitempty"`
+	LastReply        *ReplySnapshot       `json:"last_reply,omitempty"`
+	ProgressCue      *ProgressCueSnapshot `json:"progress_cue,omitempty"`
+	Settings         Settings             `json:"settings"`
 	ActiveJobs       []DispatchedJob   `json:"active_jobs"`
 	RecentJobs       []DispatchedJob   `json:"recent_jobs"`
 	PendingDecisions []PendingDecision `json:"pending_decisions"`
@@ -410,10 +480,11 @@ type TargetsResponse struct {
 
 // NewSessionRequest rotates the persistent Steward session (and optionally sends an opening prompt).
 type NewSessionRequest struct {
-	Prompt   string `json:"prompt,omitempty"`
-	Source   string `json:"source,omitempty"`
-	RealmID  string `json:"realm_id,omitempty"`
-	ResetAll bool   `json:"reset_all,omitempty"`
+	Prompt    string `json:"prompt,omitempty"`
+	Source    string `json:"source,omitempty"`
+	RealmID   string `json:"realm_id,omitempty"`
+	ResetAll  bool   `json:"reset_all,omitempty"`
+	VoiceMode bool   `json:"voice_mode,omitempty"`
 }
 
 // DecisionResolveRequest approves, rejects, or defers-to-todo a pending decision.

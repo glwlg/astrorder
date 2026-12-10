@@ -194,6 +194,12 @@ func (h *Handler) invoke(ctx context.Context, capability string, payload map[str
 		return h.invokeSessionsCreate(ctx, payload)
 	case "sessions.delete":
 		return h.invokeSessionsDelete(ctx, payload)
+	case "sessions.archive":
+		return h.invokeSessionsArchive(ctx, payload)
+	case "sessions.unarchive":
+		return h.invokeSessionsUnarchive(ctx, payload)
+	case "sessions.handoff":
+		return h.invokeSessionsHandoff(ctx, payload)
 	case "sessions.tree":
 		return h.invokeSessionsTree(ctx, payload)
 	case "sessions.send":
@@ -230,6 +236,8 @@ func (h *Handler) invoke(ctx context.Context, capability string, payload map[str
 		return h.invokeBrowserRun(ctx, payload)
 	case "browser.screenshot":
 		return h.invokeBrowserScreenshot(ctx, payload)
+	case "browser.visual_check":
+		return h.invokeBrowserVisualCheck(ctx, payload)
 	case "browser.cdp":
 		return h.invokeBrowserCDP(ctx, payload)
 	case "blackboard.get":
@@ -378,6 +386,10 @@ func (h *Handler) invoke(ctx context.Context, capability string, payload map[str
 		return h.invokeMindPreFlightResolve(ctx, payload)
 	case "mind.preflight.reconcile":
 		return h.invokeMindPreFlightReconcile(ctx, payload)
+	case "mind.cases.list":
+		return h.invokeMindCasesList(ctx, payload)
+	case "mind.mounts.list":
+		return h.invokeMindMountsList(ctx, payload)
 	case "mind.dream":
 		return h.invokeMindDream(ctx, payload)
 	case "mind.graphrag":
@@ -404,6 +416,18 @@ func (h *Handler) invoke(ctx context.Context, capability string, payload map[str
 		return h.invokeMindWarRoom(ctx, payload)
 	case "mind.copilot":
 		return h.invokeMindCoPilot(ctx, payload)
+	case "mind.recall":
+		return h.invokeMindRecall(ctx, payload)
+	case "mind.knowledge.list":
+		return h.invokeMindKnowledgeList(ctx, payload)
+	case "mind.knowledge.get":
+		return h.invokeMindKnowledgeGet(ctx, payload)
+	case "mind.knowledge.upsert":
+		return h.invokeMindKnowledgeUpsert(ctx, payload)
+	case "mind.knowledge.status":
+		return h.invokeMindKnowledgeStatus(ctx, payload)
+	case "mind.knowledge.delete":
+		return h.invokeMindKnowledgeDelete(ctx, payload)
 	case "workspace.watch.list":
 		return h.invokeWorkspaceWatchList(ctx, payload)
 	case "workspace.watch.add":

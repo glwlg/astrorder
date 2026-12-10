@@ -21,6 +21,10 @@ func sessionUpsertEvent(agentID, sessionID string, row map[string]any) store.Eve
 	if stamp, err := store.WireTime(data["updated_at"]); err == nil {
 		data["updated_at"] = stamp
 	}
+	data["archived"] = boolFromRow(data["archived"])
+	if data["archived_at"] == "" {
+		data["archived_at"] = nil
+	}
 	return store.Event{
 		ID:        fmt.Sprintf("sess-%s-%d", sessionID, time.Now().UnixNano()),
 		Type:      "session.upsert",

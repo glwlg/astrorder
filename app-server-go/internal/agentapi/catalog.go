@@ -119,6 +119,42 @@ var Capabilities = []Capability{
 		},
 	},
 	{
+		ID:      "sessions.archive",
+		Summary: "Archive one or more idle sessions, closing any live runtime worker to free memory while preserving native history and token analytics.",
+		Input: map[string]any{
+			"key":        "session key to archive (agent_id::session_id)",
+			"keys":       "optional list of session keys for batch archiving",
+			"agent_id":   "optional agent id if key is omitted",
+			"session_id": "optional session id if key is omitted",
+		},
+	},
+	{
+		ID:      "sessions.unarchive",
+		Summary: "Restore one or more archived sessions back to the active list.",
+		Input: map[string]any{
+			"key":        "session key to unarchive (agent_id::session_id)",
+			"keys":       "optional list of session keys for batch unarchiving",
+			"agent_id":   "optional agent id if key is omitted",
+			"session_id": "optional session id if key is omitted",
+		},
+	},
+	{
+		ID:      "sessions.handoff",
+		Summary: "Create a fresh handoff session carrying context from an idle source session (same or peer agent in the same environment), optionally migrating schedules and archiving the source session.",
+		Input: map[string]any{
+			"key":               "source session key to hand off (agent_id::session_id)",
+			"agent_id":          "optional source agent id if key is omitted",
+			"session_id":        "optional source session id if key is omitted",
+			"target_agent_id":   "optional target agent id in the same environment (defaults to source agent)",
+			"provider":          "optional model provider (defaults to source session or target agent preference)",
+			"model":             "optional model name (defaults to source session or target agent preference)",
+			"effort":            "optional reasoning effort for non-antigravity targets",
+			"operation_id":      "optional idempotent operation id (auto-generated if omitted)",
+			"archive_source":    "optional boolean to auto-archive source session after handoff (default true)",
+			"migrate_schedules": "optional boolean to migrate bound schedules to the new session before archiving (default true)",
+		},
+	},
+	{
 		ID:      "sessions.tree",
 		Summary: "Query session hierarchy and satellite DAG topology starting from a root session key, or list all mission swarm trees.",
 		Input: map[string]any{
@@ -193,9 +229,23 @@ var Capabilities = []Capability{
 	},
 	{
 		ID:      "browser.screenshot",
-		Summary: "Capture this Astrorder session's browser tab and return it as an image.",
+		Summary: "Capture this Astrorder session's browser tab and return it as an image (with automatic multimodal visual_guard blocker detection when configured).",
 		Input: map[string]any{
-			"session_key": "calling Astrorder session key (agent_id::session_id)",
+			"session_key":       "calling Astrorder session key (agent_id::session_id)",
+			"expected_goal":     "optional description of expected visual outcome",
+			"skip_visual_guard": "optional boolean; skip visual state-guard evaluation",
+		},
+	},
+	{
+		ID:      "browser.visual_check",
+		Summary: "Run multimodal UI visual regression QA (layout overlap/crushing, text clipping, dark/light contrast, blank render) on the active browser tab or 1..4 screenshot paths.",
+		Input: map[string]any{
+			"session_key":   "calling Astrorder session key (required when inspecting the live browser tab)",
+			"image_paths":   "optional list of 1..4 local screenshot file paths to inspect",
+			"image_path":    "optional single local screenshot file path to inspect",
+			"context":       "optional description of the page, component, or change being verified",
+			"viewport_hint": "optional viewport/theme hint (e.g. 'desktop 1440x900 dark' or 'mobile 390x844')",
+			"expected_goal": "optional expected visual outcome for screen-guard verification",
 		},
 	},
 	{
@@ -1302,6 +1352,22 @@ var ExtendedCapabilities = []Capability{
 		},
 	},
 	{
+		ID:      "mind.cases.list",
+		Summary: "List structured DecisionCases (brain suggestions vs human decisions & override reasons) for mounted tool tickets.",
+		Input: map[string]any{
+			"realm":    "optional realm slug/ID",
+			"mount_id": "optional tool mount ID filter",
+			"limit":    "optional max items to return (default 50)",
+		},
+	},
+	{
+		ID:      "mind.mounts.list",
+		Summary: "List Noosphere ToolMounts binding live Astrorder connectors/resources to Realms along with agreement stats.",
+		Input: map[string]any{
+			"realm": "optional realm slug/ID",
+		},
+	},
+	{
 		ID:      "mind.dream",
 		Summary: "Run the Nightly Consolidation / Dreaming cycle to distill proposals, discover latent relations, and detect principle drift.",
 		Input: map[string]any{
@@ -1418,9 +1484,77 @@ var ExtendedCapabilities = []Capability{
 			"text":       "spoken utterance text",
 		},
 	},
+	{
+		ID:      "mind.recall",
+		Summary: "On-demand unified RRF hybrid recall (Vector + SQLite FTS5 BM25 + 1~2 hop Graph Diffusion + freshness) across L1 cognitive memory and L2 Knowledge Vault with strict Realm isolation. Returns compact L0 summaries and verified_at dates by default.",
+		Input: map[string]any{
+			"query":         "required natural-language or keyword search query",
+			"realm":         "optional realm ID, slug (work|invest|life), or name; auto-inferred from caller workspace/project when omitted",
+			"project":       "optional project key/name to boost matching project L2 rules & guides",
+			"workspace":     "optional workspace path used to infer Realm & project scope",
+			"layer":         "optional: all (default) | l1 | l2",
+			"detail":        "optional: l0 (default, omits full body) | l1 | full",
+			"include_stale": "optional boolean (default false) to include stale/superseded items",
+			"limit":         "optional max hits (default 8, max 30)",
+		},
+	},
+	{
+		ID:      "mind.knowledge.list",
+		Summary: "List L2 Knowledge Vault entries (experiences, troubleshooting patterns, guides, project rules, references) with optional Realm, project, kind, status, and keyword filters.",
+		Input: map[string]any{
+			"realm":   "optional realm slug/ID",
+			"project": "optional project_key filter",
+			"kind":    "optional: experience | pattern | guide | project_rule | reference",
+			"status":  "optional: active | stale | superseded | all",
+			"query":   "optional keyword filter",
+			"limit":   "optional limit (default 100)",
+		},
+	},
+	{
+		ID:      "mind.knowledge.get",
+		Summary: "Read the full L2 Knowledge entry (including complete Markdown body and verified_at) by ID or topic_key after finding a candidate via mind.recall.",
+		Input: map[string]any{
+			"id":    "knowledge item ID (know_...) or pass topic",
+			"topic": "optional topic_key lookup fallback",
+		},
+	},
+	{
+		ID:      "mind.knowledge.upsert",
+		Summary: "Create or idempotently update an L2 Knowledge entry (distilled troubleshooting pattern, engineering experience, guide, or project rule). Matching (realm_id, project_key, topic_key) updates in-place and refreshes verified_at to prevent stale duplicates.",
+		Input: map[string]any{
+			"id":            "optional existing knowledge ID",
+			"realm":         "optional realm slug/ID (or universal); auto-inferred from caller workspace/project when omitted",
+			"project":       "optional project_key (empty for cross-project realm knowledge)",
+			"topic":         "stable short topic_key for in-place overwrite updates (e.g. k8s-oom-triage)",
+			"kind":          "experience (default) | pattern | guide | project_rule | reference",
+			"title":         "concise descriptive title",
+			"summary":       "crisp <=120 char L0 summary shown in mind.recall",
+			"overview":      "optional <=500 char L1 bullet overview",
+			"body":          "distilled Markdown knowledge body (never raw chat logs)",
+			"tags":          "optional string list or comma-separated tags",
+			"supersedes_id": "optional old knowledge ID or topic_key to mark superseded",
+			"source_ref":    "optional idempotent source_ref key",
+		},
+	},
+	{
+		ID:      "mind.knowledge.status",
+		Summary: "Update an L2 Knowledge entry's lifecycle status (active | stale | superseded) and/or refresh its verified_at timestamp.",
+		Input: map[string]any{
+			"id":     "required knowledge item ID or topic_key",
+			"status": "optional: active | stale | superseded",
+			"verify": "optional boolean to refresh verified_at to now",
+		},
+	},
+	{
+		ID:      "mind.knowledge.delete",
+		Summary: "Delete an L2 Knowledge entry by ID along with its FTS5 and embedding index entries.",
+		Input: map[string]any{
+			"id": "required knowledge item ID",
+		},
+	},
 }
 
-// AllCapabilities contains all 135 agent capabilities (standard and extended HTTP capabilities).
+// AllCapabilities contains all 147 agent capabilities (standard and extended HTTP capabilities).
 var AllCapabilities = append(append([]Capability{}, Capabilities...), ExtendedCapabilities...)
 
 // KnownPlugins lists the 13 built-in plugins for plugins.list and plugins.configure.

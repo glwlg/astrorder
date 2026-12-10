@@ -41,6 +41,9 @@ func (h *Handler) RecoverDisconnectedSessions(ctx context.Context, connectionID,
 			return err
 		}
 		for _, row := range rows {
+			if archived, _ := row["archived"].(bool); archived {
+				continue
+			}
 			pref, prefErr := h.store.GetPreference(ctx, sleepPreferenceKey(aid, stringValue(row, "id")))
 			if prefErr != nil {
 				return prefErr
@@ -60,7 +63,7 @@ func (h *Handler) RecoverDisconnectedSessions(ctx context.Context, connectionID,
 			if err != nil {
 				return err
 			}
-			if row == nil || stringValue(row, "status") != "error" || stringValue(row, "control_state") != "owned" || normalizeConnectionID(stringValue(row, "connection_id")) != normalizeConnectionID(connectionID) {
+			if row == nil || row["archived"] == true || stringValue(row, "status") != "error" || stringValue(row, "control_state") != "owned" || normalizeConnectionID(stringValue(row, "connection_id")) != normalizeConnectionID(connectionID) {
 				continue
 			}
 			sessionCtx, cancel := context.WithTimeout(ctx, 15*time.Second)

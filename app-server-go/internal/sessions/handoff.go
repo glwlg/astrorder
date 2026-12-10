@@ -2,8 +2,10 @@ package sessions
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,12 +29,14 @@ const handoffSummaryPrompt = `请为接手这个会话的另一个 Agent 生成�
 const handoffRefPrefix = "native-handoff-v1:"
 
 type handoffRequest struct {
-	OperationID   string `json:"operation_id"`
-	SourceAgentID string `json:"source_agent_id"`
-	TargetAgentID string `json:"target_agent_id"`
-	Provider      string `json:"provider"`
-	Model         string `json:"model"`
-	Effort        string `json:"effort"`
+	OperationID      string `json:"operation_id"`
+	SourceAgentID    string `json:"source_agent_id"`
+	TargetAgentID    string `json:"target_agent_id"`
+	Provider         string `json:"provider"`
+	Model            string `json:"model"`
+	Effort           string `json:"effort"`
+	ArchiveSource    bool   `json:"archive_source,omitempty"`
+	MigrateSchedules bool   `json:"migrate_schedules,omitempty"`
 }
 
 type handoffReference struct {
@@ -67,6 +71,185 @@ func (h *Handler) handleHandoff(w http.ResponseWriter, r *http.Request, sid stri
 
 func (h *Handler) handleCancelHandoff(w http.ResponseWriter, r *http.Request, id string) {
 	writeJSON(w, 200, map[string]any{"cancelled": h.bgTasks.cancel("handoff:" + id)})
+}
+
+func randomHandoffOperationID() string {
+	var raw [8]byte
+	if _, err := rand.Read(raw[:]); err == nil {
+		return "agent-handoff-" + hex.EncodeToString(raw[:])
+	}
+	return fmt.Sprintf("agent-handoff-%d", time.Now().UnixNano())
+}
+
+// HandoffSession performs a native same-environment session handoff for
+// internal/Agent API callers, filling sensible defaults for same-agent target,
+// model policy, schedule migration (default true), and source archival
+// (default true).
+func (h *Handler) HandoffSession(ctx context.Context, input map[string]any) (map[string]any, error) {
+	sourceAgentID := strings.TrimSpace(stringValue(input, "source_agent_id"))
+	if sourceAgentID == "" {
+		sourceAgentID = strings.TrimSpace(stringValue(input, "agent_id"))
+	}
+	sourceSessionID := strings.TrimSpace(stringValue(input, "source_session_id"))
+	if sourceSessionID == "" {
+		sourceSessionID = strings.TrimSpace(stringValue(input, "session_id"))
+	}
+	if sourceAgentID == "" || sourceSessionID == "" {
+		return nil, commandFailure(http.StatusUnprocessableEntity, "source_agent_id and source_session_id are required")
+	}
+
+	targetAgentID := strings.TrimSpace(stringValue(input, "target_agent_id"))
+	if targetAgentID == "" {
+		targetAgentID = sourceAgentID
+	}
+
+	archiveSource := true
+	if raw, ok := input["archive_source"]; ok && raw != nil {
+		if b, ok := raw.(bool); ok {
+			archiveSource = b
+		}
+	}
+	migrateSchedules := true
+	if raw, ok := input["migrate_schedules"]; ok && raw != nil {
+		if b, ok := raw.(bool); ok {
+			migrateSchedules = b
+		}
+	}
+
+	operationID := strings.TrimSpace(stringValue(input, "operation_id"))
+	if operationID == "" {
+		operationID = randomHandoffOperationID()
+	}
+
+	provider := strings.TrimSpace(stringValue(input, "provider"))
+	model := strings.TrimSpace(stringValue(input, "model"))
+	effort := strings.TrimSpace(stringValue(input, "effort"))
+
+	source, err := h.store.GetSession(ctx, sourceAgentID, sourceSessionID)
+	if err != nil {
+		return nil, err
+	}
+	if source == nil {
+		return nil, commandFailure(http.StatusNotFound, "Source session was not found")
+	}
+	targetAgent, err := h.store.GetAgent(ctx, targetAgentID)
+	if err != nil {
+		return nil, err
+	}
+	if targetAgent == nil {
+		return nil, commandFailure(http.StatusNotFound, "Agent was not found")
+	}
+	targetKind := stringValue(targetAgent, "kind")
+	if targetKind == "antigravity-ssh" {
+		targetKind = "antigravity"
+	}
+
+	// Fill omitted model policy from source session metadata when handing off to
+	// the same agent/kind, falling back to the target agent's remembered choice
+	// or live runtime model readback for non-Antigravity agents.
+	if targetAgentID == sourceAgentID {
+		if provider == "" {
+			provider = strings.TrimSpace(stringValue(source, "selected_model_provider"))
+		}
+		if model == "" {
+			cand := strings.TrimSpace(stringValue(source, "selected_model"))
+			if targetKind != "antigravity" || !isAntigravityInternalWorkerModel(cand) {
+				model = cand
+			}
+		}
+		if effort == "" {
+			effort = strings.TrimSpace(stringValue(source, "selected_reasoning_effort"))
+		}
+	}
+
+	if provider == "" || model == "" || (targetKind != "antigravity" && effort == "") {
+		if remembered, ok := h.getAgentLastModelChoice(ctx, targetAgentID); ok {
+			if provider == "" {
+				provider = strings.TrimSpace(remembered.Provider)
+			}
+			if model == "" && (targetKind != "antigravity" || !isAntigravityInternalWorkerModel(remembered.Model)) {
+				model = strings.TrimSpace(remembered.Model)
+			}
+			if targetKind != "antigravity" && effort == "" {
+				effort = strings.TrimSpace(remembered.Effort)
+			}
+		}
+	}
+
+	if targetKind == "antigravity" {
+		provider = "antigravity"
+		effort = ""
+	} else {
+		if (provider == "" || model == "" || effort == "") && targetAgentID == sourceAgentID && h.client != nil && h.client.Runtime != nil {
+			if bindErr := h.ensureNativeBinding(ctx, source); bindErr == nil {
+				nativeID := stringValue(source, "source_session_id")
+				if nativeID == "" {
+					nativeID = sourceSessionID
+				}
+				sourceRef := buildSessionRef(sourceAgentID, nativeID, normalizeConnectionID(stringValue(source, "connection_id")))
+				if liveModel, readErr := h.client.Runtime.ReadModel(ctx, &pb.ReadModelRequest{Session: sourceRef}); readErr == nil && liveModel != nil {
+					if provider == "" {
+						provider = strings.TrimSpace(liveModel.GetProvider())
+					}
+					if model == "" {
+						model = strings.TrimSpace(liveModel.GetModel())
+					}
+					if effort == "" {
+						effort = strings.TrimSpace(liveModel.GetEffort())
+					}
+				}
+			}
+		}
+		if effort == "" {
+			effort = "medium"
+		}
+	}
+
+	if provider == "" || model == "" {
+		return nil, commandFailure(http.StatusUnprocessableEntity, "provider and model could not be inferred; please specify --provider and --model")
+	}
+
+	req := handoffRequest{
+		OperationID:      operationID,
+		SourceAgentID:    sourceAgentID,
+		TargetAgentID:    targetAgentID,
+		Provider:         provider,
+		Model:            model,
+		Effort:           effort,
+		ArchiveSource:    archiveSource,
+		MigrateSchedules: migrateSchedules,
+	}
+	row, err := h.handoff(ctx, sourceSessionID, req)
+	if err != nil {
+		return nil, err
+	}
+
+	targetID := strings.TrimSpace(stringValue(row, "id"))
+	migratedCount := 0
+	if n, ok := row["migrated_schedules_count"].(int); ok {
+		migratedCount = n
+	}
+	archivedSource := false
+	if srcAfter, getErr := h.store.GetSession(ctx, sourceAgentID, sourceSessionID); getErr == nil && srcAfter != nil {
+		archivedSource, _ = srcAfter["archived"].(bool)
+	}
+
+	return map[string]any{
+		"ok":                       true,
+		"operation_id":             operationID,
+		"source_agent_id":          sourceAgentID,
+		"source_session_id":        sourceSessionID,
+		"source_key":               sourceAgentID + "::" + sourceSessionID,
+		"target_agent_id":          targetAgentID,
+		"target_session_id":        targetID,
+		"target_key":               targetAgentID + "::" + targetID,
+		"provider":                 provider,
+		"model":                    model,
+		"effort":                   effort,
+		"archived_source":          archivedSource,
+		"migrated_schedules_count": migratedCount,
+		"session":                  row,
+	}, nil
 }
 
 func (h *Handler) handleGetHandoffContext(w http.ResponseWriter, r *http.Request, sid string) {
@@ -199,8 +382,8 @@ func (h *Handler) handoff(ctx context.Context, sid string, req handoffRequest) (
 		return nil, commandFailure(422, "Target Agent does not support handoff model selection")
 	}
 	connection := normalizeConnectionID(stringValue(sourceAgent, "connection_id"))
-	if kind == targetKind || normalizeConnectionID(stringValue(targetAgent, "connection_id")) != connection || normalizeConnectionID(stringValue(source, "connection_id")) != connection {
-		return nil, commandFailure(422, "Handoff requires different Agent kinds in the same environment")
+	if normalizeConnectionID(stringValue(targetAgent, "connection_id")) != connection || normalizeConnectionID(stringValue(source, "connection_id")) != connection {
+		return nil, commandFailure(422, "Handoff requires Agents in the same environment")
 	}
 	if sourceAgent["status"] != "ready" || targetAgent["status"] != "ready" {
 		return nil, commandFailure(409, "Both Agents must be ready")
@@ -230,12 +413,15 @@ func (h *Handler) handoff(ctx context.Context, sid string, req handoffRequest) (
 	if err = h.handoffIdle(ctx, sourceAgent, sourceRef); err != nil {
 		return nil, err
 	}
-	model, err := h.client.Runtime.ReadModel(ctx, &pb.ReadModelRequest{Session: sourceRef})
-	if err != nil {
-		return nil, commandFailure(503, "Source model readback unavailable")
-	}
-	if model.GetProvider() == "" || model.GetModel() == "" || (kind != "antigravity" && model.GetEffort() == "") {
-		return nil, commandFailure(503, "Source model policy is incomplete")
+	var model *pb.ModelState
+	if kind != "antigravity" {
+		model, err = h.client.Runtime.ReadModel(ctx, &pb.ReadModelRequest{Session: sourceRef})
+		if err != nil {
+			return nil, commandFailure(503, "Source model readback unavailable")
+		}
+		if model.GetProvider() == "" || model.GetModel() == "" || model.GetEffort() == "" {
+			return nil, commandFailure(503, "Source model policy is incomplete")
+		}
 	}
 	taskCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
@@ -385,7 +571,37 @@ func (h *Handler) handoff(ctx context.Context, sid string, req handoffRequest) (
 	if err = save(); err != nil {
 		return nil, err
 	}
+	h.composerTurns.RecordSessionCreated(taskCtx, req.TargetAgentID, targetID)
 	h.publishEvent(taskCtx, "session.upsert", row)
+	// Migrate schedules BEFORE archiving source so enabled schedules move cleanly
+	// to the new active session without getting paused by source archival.
+	if req.MigrateSchedules {
+		migCtx, cancelMig := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		migrated, migErr := h.migrateSessionSchedulesToActiveTarget(migCtx, req.SourceAgentID, sid, req.TargetAgentID, targetID)
+		cancelMig()
+		if migErr != nil {
+			slog.Warn("handoff schedule migration failed",
+				"source_agent_id", req.SourceAgentID,
+				"source_session_id", sid,
+				"target_agent_id", req.TargetAgentID,
+				"target_session_id", targetID,
+				"error", migErr,
+			)
+		} else if len(migrated) > 0 && row != nil {
+			row["migrated_schedules_count"] = len(migrated)
+		}
+	}
+	if req.ArchiveSource {
+		archiveCtx, cancelArchive := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+		if _, _, archErr := h.archiveSession(archiveCtx, req.SourceAgentID, sid); archErr != nil {
+			slog.Warn("handoff source auto-archive failed",
+				"source_agent_id", req.SourceAgentID,
+				"source_session_id", sid,
+				"error", archErr,
+			)
+		}
+		cancelArchive()
+	}
 	return row, nil
 }
 

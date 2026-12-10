@@ -345,3 +345,121 @@ func TestAgentMindScheduleDeleteCalibrateBatchAndReflexIsolation(t *testing.T) {
 	}
 	_ = pushedIM
 }
+
+func TestAgentMindRecallAndKnowledgeLifecycle(t *testing.T) {
+	ctx := context.Background()
+	handler, st, _ := setupDelegationTestEnv(t)
+	defer st.Close()
+
+	pub := &recordingTodoPublisher{}
+	handler.options.Publisher = pub
+	handler.options.Authorizer = &mockTestAuthorizer{}
+
+	// Seed a company-tagged project ("公司" -> realm_work) and a caller agent + session inside that workspace.
+	if _, _, _, err := st.SetProjectTags(ctx, "project:local\x00astrorder", "astrorder", "local", "", "/ws/astrorder", []string{"公司"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.UpsertProject(ctx, map[string]any{
+		"id": "project:local\x00astrorder", "source_id": "local", "project_id": "astrorder",
+		"project_name": "astrorder", "workspace": "/ws/astrorder", "session_count": 1, "updated_at": "2026-12-10T00:00:00Z",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.UpsertAgent(ctx, map[string]any{
+		"id": "codex-local", "kind": "codex", "name": "Codex", "status": "ready",
+		"connection_id": "local", "profile_name": "default", "capabilities": []string{"chat"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.UpsertSession(ctx, map[string]any{
+		"id": "sess-work-1", "agent_id": "codex-local", "title": "Astrorder Dev",
+		"workspace": "/ws/astrorder", "project_id": "astrorder", "project_name": "astrorder",
+		"status": "idle", "updated_at": "2026-12-10T00:00:00Z",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	callerObj := map[string]any{
+		"agent_id":      "codex-local",
+		"connection_id": "local",
+		"profile_name":  "default",
+		"runtime":       "codex",
+		"session_id":    "sess-work-1",
+	}
+
+	// 1. Upsert L2 knowledge omitting realm & project -> auto-inferred from caller session to realm_work + astrorder!
+	upRaw, err := handler.Invoke(ctx, "mind.knowledge.upsert", map[string]any{
+		"caller":  callerObj,
+		"topic":   "fts5-bm25-cjk",
+		"kind":    "project_rule",
+		"title":   "星序 FTS5 混合分词规范",
+		"summary": "中文检索写入 search_tokens 并用双引号转义查询词",
+		"body":    "完整星序 FTS5 实施细节。",
+		"tags":    []string{"sqlite", "fts5"},
+	})
+	if err != nil {
+		t.Fatalf("mind.knowledge.upsert failed: %v", err)
+	}
+	upItem := upRaw.(map[string]any)["item"].(noosphere.KnowledgeItem)
+	if upItem.RealmID != "realm_work" || upItem.ProjectKey != "astrorder" {
+		t.Fatalf("expected auto-inferred realm_work + astrorder, got realm=%q project=%q", upItem.RealmID, upItem.ProjectKey)
+	}
+
+	// Seed an isolated invest realm L2 entry with overlapping keywords to ensure strict isolation.
+	if _, err := handler.Invoke(ctx, "mind.knowledge.upsert", map[string]any{
+		"realm":   "invest",
+		"project": "stock",
+		"topic":   "invest-fts5-note",
+		"title":   "个人投资 FTS5 私密笔记",
+		"summary": "不应在工作域召回中泄露",
+		"body":    "投资域内部笔记",
+	}); err != nil {
+		t.Fatalf("mind.knowledge.upsert invest failed: %v", err)
+	}
+
+	// 2. mind.recall omitting realm & project -> auto-infers caller workspace/project, returns L0 summary only, zero invest leakage!
+	recRaw, err := handler.Invoke(ctx, "mind.recall", map[string]any{
+		"caller": callerObj,
+		"query":  "FTS5 混合分词",
+	})
+	if err != nil {
+		t.Fatalf("mind.recall failed: %v", err)
+	}
+	rec := recRaw.(noosphere.RecallResponse)
+	if rec.RealmID != "realm_work" || rec.ProjectKey != "astrorder" {
+		t.Fatalf("expected recall auto-inferred realm_work + astrorder, got realm=%q project=%q", rec.RealmID, rec.ProjectKey)
+	}
+	if len(rec.Hits) != 1 || rec.Hits[0].ID != upItem.ID || rec.Hits[0].Body != "" {
+		t.Fatalf("unexpected recall hits: %+v", rec.Hits)
+	}
+
+	// 3. mind.knowledge.get fetches full body by topic_key
+	getRaw, err := handler.Invoke(ctx, "mind.knowledge.get", map[string]any{"topic": "fts5-bm25-cjk"})
+	if err != nil {
+		t.Fatalf("mind.knowledge.get failed: %v", err)
+	}
+	gotItem := getRaw.(map[string]any)["item"].(noosphere.KnowledgeItem)
+	if !strings.Contains(gotItem.Body, "完整星序 FTS5 实施细节") {
+		t.Fatalf("expected full body in mind.knowledge.get, got %+v", gotItem)
+	}
+
+	// 4. mind.knowledge.list + status + delete
+	listRaw, err := handler.Invoke(ctx, "mind.knowledge.list", map[string]any{"realm": "work", "project": "astrorder"})
+	if err != nil {
+		t.Fatalf("mind.knowledge.list failed: %v", err)
+	}
+	if listRaw.(map[string]any)["total"].(int) != 1 {
+		t.Fatalf("expected total=1 in mind.knowledge.list, got %+v", listRaw)
+	}
+
+	stRaw, err := handler.Invoke(ctx, "mind.knowledge.status", map[string]any{"id": upItem.ID, "status": "stale", "verify": true})
+	if err != nil {
+		t.Fatalf("mind.knowledge.status failed: %v", err)
+	}
+	if stRaw.(map[string]any)["item"].(noosphere.KnowledgeItem).Status != "stale" {
+		t.Fatalf("expected stale status, got %+v", stRaw)
+	}
+
+	if _, err := handler.Invoke(ctx, "mind.knowledge.delete", map[string]any{"id": upItem.ID}); err != nil {
+		t.Fatalf("mind.knowledge.delete failed: %v", err)
+	}
+}

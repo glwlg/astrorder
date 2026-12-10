@@ -20,10 +20,15 @@ const (
 
 type composerOriginCtxKey struct{}
 
-// withComposerOrigin marks a request context as originating directly from a
-// user typing/submitting in an Astrorder UI composer (HTTP /api/v1/commands).
-func withComposerOrigin(ctx context.Context) context.Context {
+// WithComposerOrigin marks a request context as originating directly from a
+// user submitting in an Astrorder UI composer (HTTP /api/v1/commands or
+// user-initiated Noosphere/Concierge Steward utterances).
+func WithComposerOrigin(ctx context.Context) context.Context {
 	return context.WithValue(ctx, composerOriginCtxKey{}, true)
+}
+
+func withComposerOrigin(ctx context.Context) context.Context {
+	return WithComposerOrigin(ctx)
 }
 
 func isComposerOrigin(ctx context.Context) bool {
@@ -252,20 +257,23 @@ func (t *composerTurnTracker) RecordAutomatedCommand(_ context.Context, agentID,
 }
 
 // OnQueuedCommandDispatched restores composer-turn ownership when an automatic
-// queue drainer dispatches a command that the user originally enqueued from a composer.
+// queue drainer dispatches a command that the user originally enqueued from a
+// composer, and marks automated ownership when draining a non-composer enqueue.
 func (t *composerTurnTracker) OnQueuedCommandDispatched(_ context.Context, agentID, sessionID, commandID string) {
 	if t == nil || strings.TrimSpace(agentID) == "" || strings.TrimSpace(sessionID) == "" {
 		return
 	}
 	key := composerSessionKey(agentID, sessionID)
 	t.mu.Lock()
-	st, ok := t.states[key]
-	if !ok || st == nil || !containsString(st.ComposerCommandIDs, strings.TrimSpace(commandID)) {
-		t.mu.Unlock()
-		return
+	st := t.getOrCreateLocked(key)
+	if containsString(st.ComposerCommandIDs, strings.TrimSpace(commandID)) {
+		st.LastOrigin = "composer"
+		st.ActiveComposerTurn = true
+	} else {
+		st.LastOrigin = "automated"
+		st.ActiveComposerTurn = false
+		st.LastAllowedTurnID = ""
 	}
-	st.LastOrigin = "composer"
-	st.ActiveComposerTurn = true
 	st.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 	snap := t.snapshotLocked()
 	t.mu.Unlock()

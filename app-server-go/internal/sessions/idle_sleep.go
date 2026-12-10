@@ -8,8 +8,22 @@ import (
 	"time"
 )
 
-// RunIdleSleep is deliberately limited to Codex, whose transport has a native
-// work check. Other runtimes remain loaded until equivalent checks exist.
+// idleSleepThreshold returns the continuous idle duration after which a live
+// owned runtime worker may be safely closed to reclaim memory.
+func idleSleepThreshold(agentKind string) (time.Duration, bool) {
+	switch agentKind {
+	case "codex":
+		return 10 * time.Minute, true
+	case "antigravity", "antigravity-ssh":
+		return 15 * time.Minute, true
+	default:
+		return 0, false
+	}
+}
+
+// RunIdleSleep periodically reclaims idle Codex (10m) and Antigravity (15m)
+// workers when the session has no active commands, active tasks, pending
+// approvals, or active UI view leases.
 func (h *Handler) RunIdleSleep(ctx context.Context) {
 	ticker := time.NewTicker(30 * time.Second)
 	defer ticker.Stop()
@@ -60,8 +74,22 @@ func (h *Handler) reclaimIdle(ctx context.Context, now time.Time, since map[stri
 	if err != nil {
 		return err
 	}
+	approvals, err := h.store.PendingApprovals(ctx)
+	if err != nil {
+		return err
+	}
 	blocked := map[string]bool{}
-	for _, list := range [][]map[string]any{commands, tasks} {
+	for _, row := range commands {
+		action := stringValue(row, "action")
+		state := stringValue(row, "state")
+		// Historical stop/approve/cancel receipts stay "accepted" after acknowledgement
+		// and do not represent an in-flight turn.
+		if state == "accepted" && (action == "stop" || action == "approve" || action == "cancel") {
+			continue
+		}
+		blocked[stringValue(row, "agent_id")+"::"+stringValue(row, "session_id")] = true
+	}
+	for _, list := range [][]map[string]any{tasks, approvals} {
 		for _, row := range list {
 			blocked[stringValue(row, "agent_id")+"::"+stringValue(row, "session_id")] = true
 		}
@@ -72,12 +100,14 @@ func (h *Handler) reclaimIdle(ctx context.Context, now time.Time, since map[stri
 	}
 	seen := map[string]bool{}
 	for _, s := range live.Sessions {
-		if s == nil || s.Session == nil {
+		if s == nil || s.Session == nil || isControlSessionID(s.Session.SessionId) {
 			continue
 		}
 		aid := s.Session.GetAgentId()
 		a := byID[aid]
-		if stringValue(a, "kind") != "codex" {
+		kind := stringValue(a, "kind")
+		threshold, supported := idleSleepThreshold(kind)
+		if !supported {
 			continue
 		}
 		row := matchLiveOwnedSession(rows, a, s)
@@ -96,7 +126,7 @@ func (h *Handler) reclaimIdle(ctx context.Context, now time.Time, since map[stri
 			since[key] = now
 			continue
 		}
-		if now.Sub(start) < 10*time.Minute {
+		if now.Sub(start) < threshold {
 			continue
 		}
 		value, _ := nativeAttachLocks.LoadOrStore("handoff-send\x00"+aid+"\x00"+sid, &sync.Mutex{})
@@ -126,7 +156,7 @@ func (h *Handler) reclaimIdle(ctx context.Context, now time.Time, since map[stri
 		lock.Unlock()
 		delete(since, key)
 		if closeErr == nil && confirmedReceipt(receipt) == nil {
-			slog.Info("idle session suspended", "agent_id", aid, "session_id", sid)
+			slog.Info("idle session suspended", "agent_id", aid, "session_id", sid, "kind", kind)
 		}
 	}
 	for key := range since {

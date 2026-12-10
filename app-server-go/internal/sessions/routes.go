@@ -32,6 +32,8 @@ var allRoutes = []Registration{
 	{Method: http.MethodPost, Path: "/api/v1/sessions/handoff-curate"},
 	{Method: http.MethodPatch, Path: "/api/v1/sessions/{session_id}"},
 	{Method: http.MethodDelete, Path: "/api/v1/sessions/{session_id}"},
+	{Method: http.MethodPost, Path: "/api/v1/sessions/{session_id}/archive"},
+	{Method: http.MethodPost, Path: "/api/v1/sessions/{session_id}/unarchive"},
 	{Method: http.MethodPost, Path: "/api/v1/sessions/{session_id}/sync"},
 	{Method: http.MethodPost, Path: "/api/v1/sessions/{session_id}/fork"},
 	{Method: http.MethodPost, Path: "/api/v1/sessions/{session_id}/context-branch"},
@@ -189,6 +191,14 @@ func parseRoute(method, path string) (string, parsedParams) {
 			params.SessionID = parts[0]
 			action := parts[1]
 			switch action {
+			case "archive":
+				if method == http.MethodPost {
+					return "archive_session", params
+				}
+			case "unarchive":
+				if method == http.MethodPost {
+					return "unarchive_session", params
+				}
 			case "user-input":
 				if method == http.MethodPost {
 					return "respond_user_input", params

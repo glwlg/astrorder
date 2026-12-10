@@ -26,6 +26,8 @@ const (
 	SessionWatchStateCanceled  = "canceled"
 
 	defaultSessionWatchPollInterval       = 3 * time.Second
+	defaultSessionWatchSettledUsageQuiet  = 2500 * time.Millisecond
+	defaultSessionWatchSettledSilentQuiet = 8 * time.Second
 	defaultSessionWatchTimeout            = 30 * time.Minute
 	maxSessionWatchTimeout                = 2 * time.Hour
 	minSessionWatchTimeout                = 5 * time.Second
@@ -55,11 +57,36 @@ type SessionWatch struct {
 	ExpiresAt      string `json:"expires_at,omitempty"`
 }
 
+// SessionWatchActivity describes a live tool, command, subagent, thinking, or approval
+// event observed on a watched child session when progress emission is enabled.
+type SessionWatchActivity struct {
+	TurnID         string    `json:"turn_id,omitempty"`
+	WatchID        string    `json:"watch_id"`
+	ParentKey      string    `json:"parent_key"`
+	ChildKey       string    `json:"child_key"`
+	ChildAgentID   string    `json:"child_agent_id"`
+	ChildSessionID string    `json:"child_session_id"`
+	ActivityID     string    `json:"activity_id,omitempty"`
+	Kind           string    `json:"kind"` // tool | command | subagent | thinking | approval
+	ToolName       string    `json:"tool_name,omitempty"`
+	Status         string    `json:"status,omitempty"`
+	Title          string    `json:"title,omitempty"`
+	Summary        string    `json:"summary,omitempty"`
+	Command        string    `json:"command,omitempty"`
+	Path           string    `json:"path,omitempty"`
+	Query          string    `json:"query,omitempty"`
+	URL            string    `json:"url,omitempty"`
+	SubagentRole   string    `json:"subagent_role,omitempty"`
+	Timestamp      time.Time `json:"timestamp"`
+}
+
 type sessionWatchStartOpts struct {
 	ParentKey              string
 	ChildAgentID           string
 	ChildSessionID         string
 	ChildTitle             string
+	TurnID                 string
+	EmitProgress           bool
 	Timeout                time.Duration
 	WaitForNewReplyOnly    bool // true for delegate (don't treat pre-dispatch empty idle as done)
 	AllowImmediateIfDone   bool // true when watching an already-idle child with a final assistant reply
@@ -74,6 +101,10 @@ type sessionWatchEntry struct {
 	startedAt              time.Time
 	expiresAt              time.Time
 	completedAt            time.Time
+	turnID                 string
+	emitProgress           bool
+	seenActivities         map[string]bool
+	sawThinkingProgress    bool
 	waitForNewReplyOnly    bool
 	allowImmediateIfDone   bool
 	baselineAssistantCount int
@@ -88,6 +119,11 @@ type sessionWatchEntry struct {
 	observedAssistantID    string
 	observedAssistantText  string
 	observedAssistantCount int
+	activeToolIDs          map[string]bool
+	hasPendingApproval     bool
+	lastAssistantTextAt    time.Time
+	lastActivityAt         time.Time
+	sawPostReplyUsage      bool
 	recovered              bool
 }
 
@@ -114,10 +150,13 @@ type SessionWatchManager struct {
 	watches              map[string]*sessionWatchEntry
 	dedupe               map[string]string
 	pollInterval         time.Duration
+	settledUsageQuiet    time.Duration
+	settledSilentQuiet   time.Duration
 	maxConcurrent        int
 	completedRetention   time.Duration
 	maxCompletedRetained int
 	onCompleted          func(ctx context.Context, rec SessionWatch)
+	onProgress           func(ctx context.Context, act SessionWatchActivity)
 	closed               bool
 	wg                   sync.WaitGroup
 }
@@ -129,6 +168,16 @@ func (m *SessionWatchManager) SetOnCompleted(fn func(ctx context.Context, rec Se
 	}
 	m.mu.Lock()
 	m.onCompleted = fn
+	m.mu.Unlock()
+}
+
+// SetOnProgress installs a callback notified when a progress-enabled watch observes live activity.
+func (m *SessionWatchManager) SetOnProgress(fn func(ctx context.Context, act SessionWatchActivity)) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.onProgress = fn
 	m.mu.Unlock()
 }
 
@@ -385,6 +434,9 @@ func (m *SessionWatchManager) Start(ctx context.Context, opts sessionWatchStartO
 		cancel:                 cancel,
 		startedAt:              now,
 		expiresAt:              expiresAt,
+		turnID:                 strings.TrimSpace(opts.TurnID),
+		emitProgress:           opts.EmitProgress,
+		seenActivities:         map[string]bool{},
 		waitForNewReplyOnly:    opts.WaitForNewReplyOnly,
 		allowImmediateIfDone:   opts.AllowImmediateIfDone,
 		baselineAssistantCount: opts.BaselineAssistantCount,
@@ -557,6 +609,9 @@ func (m *SessionWatchManager) runWatch(ctx context.Context, entry *sessionWatchE
 			if ev == nil || !m.eventTargetsChild(ev, entry.record.ChildAgentID, entry.record.ChildSessionID) {
 				continue
 			}
+			if entry.emitProgress {
+				m.emitWatchProgress(ctx, entry, ev)
+			}
 			if m.observeEvent(entry, ev) {
 				if m.checkEntry(ctx, entry) {
 					return
@@ -577,6 +632,12 @@ func (m *SessionWatchManager) eventTargetsChild(ev *store.Event, childAgentID, c
 	data := ev.Data
 	aid, _ := data["agent_id"].(string)
 	sid, _ := data["session_id"].(string)
+	if aid == "" {
+		aid = ev.AgentID
+	}
+	if sid == "" {
+		sid = ev.SessionID
+	}
 	if sid == "" {
 		if id, ok := data["id"].(string); ok && (ev.Type == "session.upsert" || ev.Type == "session.delete") {
 			sid = id
@@ -597,8 +658,365 @@ func (m *SessionWatchManager) eventTargetsChild(ev *store.Event, childAgentID, c
 	return aid == "" || aid == childAgentID
 }
 
+func (m *SessionWatchManager) emitWatchProgress(ctx context.Context, entry *sessionWatchEntry, ev *store.Event) {
+	m.mu.Lock()
+	cb := m.onProgress
+	m.mu.Unlock()
+	if cb == nil {
+		return
+	}
+
+	act, ok := extractWatchActivity(ev)
+	if !ok {
+		return
+	}
+	act.TurnID = entry.turnID
+	act.WatchID = entry.record.ID
+	act.ParentKey = entry.record.ParentKey
+	act.ChildKey = entry.record.ChildKey
+	act.ChildAgentID = entry.record.ChildAgentID
+	act.ChildSessionID = entry.record.ChildSessionID
+	if act.Timestamp.IsZero() {
+		act.Timestamp = time.Now().UTC()
+	}
+
+	if act.Kind == "thinking" {
+		if entry.sawThinkingProgress {
+			return
+		}
+		entry.sawThinkingProgress = true
+		cb(ctx, act)
+		return
+	}
+
+	act.ActivityID = normalizeWatchActivityID(act.ActivityID)
+	hasDetail := act.Command != "" || act.Path != "" || act.Query != "" || act.Summary != "" || act.URL != ""
+	if act.ActivityID != "" {
+		if entry.seenActivities == nil {
+			entry.seenActivities = map[string]bool{}
+		}
+		key := act.ActivityID
+		if act.Kind == "approval" {
+			key = "approval:" + key
+		}
+		if prevHadDetail, seen := entry.seenActivities[key]; seen {
+			if prevHadDetail || !hasDetail {
+				return
+			}
+			entry.seenActivities[key] = true
+		} else {
+			entry.seenActivities[key] = hasDetail
+		}
+	}
+
+	cb(ctx, act)
+}
+
+func normalizeWatchActivityID(raw string) string {
+	id := strings.TrimSpace(raw)
+	for _, prefix := range []string{"agy:tool:", "hermes:tool:", "grok:tool:", "hermes-tool-"} {
+		if strings.HasPrefix(id, prefix) {
+			return strings.TrimSpace(strings.TrimPrefix(id, prefix))
+		}
+	}
+	return id
+}
+
+func isTerminalWatchActivityStatus(status string) bool {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "completed", "complete", "succeeded", "success", "done", "failed", "errored", "error", "cancelled", "canceled", "interrupted", "declined", "rejected", "shutdown":
+		return true
+	default:
+		return false
+	}
+}
+
+func watchStr(m map[string]any, keys ...string) string {
+	if m == nil {
+		return ""
+	}
+	for _, k := range keys {
+		if v, ok := m[k].(string); ok && strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
+
+func parseWatchArgsMap(raw any) map[string]any {
+	switch v := raw.(type) {
+	case map[string]any:
+		return v
+	case string:
+		trimmed := strings.TrimSpace(v)
+		if trimmed == "" || !strings.HasPrefix(trimmed, "{") {
+			return nil
+		}
+		var out map[string]any
+		if json.Unmarshal([]byte(trimmed), &out) == nil {
+			return out
+		}
+	}
+	return nil
+}
+
+func extractWatchCommandValue(raw any) string {
+	switch v := raw.(type) {
+	case string:
+		return strings.TrimSpace(v)
+	case []string:
+		parts := make([]string, 0, len(v))
+		for _, item := range v {
+			if s := strings.TrimSpace(item); s != "" {
+				parts = append(parts, s)
+			}
+		}
+		return strings.Join(parts, " ")
+	case []any:
+		parts := make([]string, 0, len(v))
+		for _, item := range v {
+			if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
+				parts = append(parts, strings.TrimSpace(s))
+			}
+		}
+		return strings.Join(parts, " ")
+	}
+	return ""
+}
+
+func extractWatchPathFromSlice(raw any) string {
+	list, ok := raw.([]any)
+	if !ok {
+		return ""
+	}
+	for _, item := range list {
+		if m, ok := item.(map[string]any); ok {
+			if p := watchStr(m, "path", "Path", "file", "file_path", "TargetFile"); p != "" {
+				return p
+			}
+		} else if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
+			return strings.TrimSpace(s)
+		}
+	}
+	return ""
+}
+
+func populateWatchActivityFromArgs(act *SessionWatchActivity, args map[string]any) {
+	if args == nil || act == nil {
+		return
+	}
+	if act.Command == "" {
+		act.Command = nonEmptyWatch(
+			extractWatchCommandValue(args["command"]),
+			extractWatchCommandValue(args["CommandLine"]),
+			extractWatchCommandValue(args["cmd"]),
+		)
+	}
+	if act.Summary == "" {
+		act.Summary = watchStr(args, "summary", "toolSummary", "Summary", "Description", "description")
+	}
+	if act.Path == "" {
+		act.Path = watchStr(args, "path", "Path", "TargetFile", "AbsolutePath", "DirectoryPath", "file_path", "target_file")
+	}
+	if act.Query == "" {
+		act.Query = watchStr(args, "query", "pattern", "Query", "Pattern")
+	}
+	if act.URL == "" {
+		act.URL = watchStr(args, "url", "Url", "Uri", "uri")
+	}
+	if act.SubagentRole == "" {
+		act.SubagentRole = watchStr(args, "Role", "role", "subagent_role")
+	}
+}
+
+func inferWatchToolActivityKind(toolName string, act SessionWatchActivity) string {
+	lower := strings.ToLower(strings.TrimSpace(toolName))
+	if act.SubagentRole != "" || strings.Contains(lower, "subagent") || lower == "spawnagent" || lower == "spawn_agent" {
+		return "subagent"
+	}
+	if act.Command != "" || lower == "run_command" || lower == "commandexecution" || lower == "command_execution" || lower == "bash" || lower == "shell" || lower == "exec_command" || lower == "terminal" {
+		return "command"
+	}
+	return "tool"
+}
+
+func extractWatchActivity(ev *store.Event) (SessionWatchActivity, bool) {
+	if ev == nil || ev.Data == nil {
+		return SessionWatchActivity{}, false
+	}
+	data := ev.Data
+
+	switch ev.Type {
+	case "message.upsert", "message.delta":
+		role := strings.ToLower(watchStr(data, "role"))
+		kind := strings.ToLower(watchStr(data, "kind"))
+		if ev.Type == "message.upsert" && (role == "tool" || kind == "tool") {
+			toolMap := parseWatchArgsMap(data["tool"])
+			status := nonEmptyWatch(watchStr(toolMap, "status"), watchStr(data, "status"))
+			if isTerminalWatchActivityStatus(status) {
+				return SessionWatchActivity{}, false
+			}
+			act := SessionWatchActivity{
+				ActivityID: nonEmptyWatch(
+					watchStr(toolMap, "id", "call_id", "tool_call_id"),
+					watchStr(data, "id"),
+				),
+				ToolName: nonEmptyWatch(watchStr(toolMap, "name", "tool"), watchStr(data, "tool_name")),
+				Status:   nonEmptyWatch(status, "running"),
+				Title:    nonEmptyWatch(watchStr(toolMap, "title", "name"), watchStr(data, "title")),
+				Summary:  watchStr(toolMap, "summary", "Summary", "Description", "description"),
+			}
+			if toolMap != nil {
+				populateWatchActivityFromArgs(&act, parseWatchArgsMap(toolMap["arguments"]))
+				populateWatchActivityFromArgs(&act, parseWatchArgsMap(toolMap["input"]))
+				if act.Path == "" {
+					act.Path = extractWatchPathFromSlice(toolMap["locations"])
+				}
+			}
+			populateWatchActivityFromArgs(&act, parseWatchArgsMap(data["arguments"]))
+			populateWatchActivityFromArgs(&act, parseWatchArgsMap(data["input"]))
+			act.Kind = inferWatchToolActivityKind(act.ToolName, act)
+			return act, true
+		}
+
+		thinking := watchStr(data, "thinking")
+		if kind == "thinking" || (thinking != "" && extractWatchMessageText(data) == "") {
+			return SessionWatchActivity{
+				ActivityID: watchStr(data, "id"),
+				Kind:       "thinking",
+				Status:     "running",
+				Summary:    thinking,
+			}, true
+		}
+		return SessionWatchActivity{}, false
+
+	case "task.live", "task.upsert":
+		taskKind := strings.ToLower(watchStr(data, "kind"))
+		if taskKind != "tool" && taskKind != "subagent" {
+			return SessionWatchActivity{}, false
+		}
+		progress := parseWatchArgsMap(data["progress"])
+		// Antigravity emits rich message.upsert (role="tool") with full toolSummary/arguments
+		// milliseconds before its stripped task.live twin (which carries a different ID and no summary).
+		// Skip the stripped task twin so it never overwrites the rich Chinese toolSummary!
+		if taskKind == "tool" && strings.EqualFold(watchStr(progress, "source"), "antigravity") {
+			return SessionWatchActivity{}, false
+		}
+		status := watchStr(data, "status")
+		nativeStatus := watchStr(progress, "native_status")
+		if isTerminalWatchActivityStatus(status) || (status == "" && isTerminalWatchActivityStatus(nativeStatus)) {
+			return SessionWatchActivity{}, false
+		}
+
+		act := SessionWatchActivity{
+			ActivityID: nonEmptyWatch(watchStr(progress, "tool_call_id"), watchStr(data, "id")),
+			ToolName:   nonEmptyWatch(watchStr(progress, "tool", "name"), watchStr(data, "tool_name")),
+			Status:     nonEmptyWatch(status, nativeStatus, "running"),
+			Title:      watchStr(data, "title"),
+			Summary:    watchStr(progress, "summary", "Summary", "Description", "description"),
+			Command:    extractWatchCommandValue(data["command"]),
+			SubagentRole: watchStr(progress, "subagent_role", "role", "Role", "agent_path"),
+		}
+		if progress != nil {
+			populateWatchActivityFromArgs(&act, parseWatchArgsMap(progress["arguments"]))
+			populateWatchActivityFromArgs(&act, parseWatchArgsMap(progress["input"]))
+			if act.Path == "" {
+				act.Path = nonEmptyWatch(
+					extractWatchPathFromSlice(progress["changes"]),
+					extractWatchPathFromSlice(progress["locations"]),
+				)
+			}
+		}
+		if act.ToolName == "" && taskKind == "tool" {
+			act.ToolName = act.Title
+		}
+		if taskKind == "subagent" {
+			act.Kind = "subagent"
+		} else {
+			act.Kind = inferWatchToolActivityKind(act.ToolName, act)
+		}
+		return act, true
+
+	case "codex.notification":
+		frame, _ := data["frame"].(map[string]any)
+		if frame == nil {
+			frame = data
+		}
+		if watchStr(frame, "method") != "item/started" {
+			return SessionWatchActivity{}, false
+		}
+		params, _ := frame["params"].(map[string]any)
+		item, _ := params["item"].(map[string]any)
+		if item == nil {
+			return SessionWatchActivity{}, false
+		}
+		itemType := watchStr(item, "type")
+		switch itemType {
+		case "commandExecution", "mcpToolCall", "webSearch", "fileChange":
+		default:
+			return SessionWatchActivity{}, false
+		}
+		status := watchStr(item, "status")
+		if isTerminalWatchActivityStatus(status) {
+			return SessionWatchActivity{}, false
+		}
+		act := SessionWatchActivity{
+			ActivityID: watchStr(item, "id"),
+			Status:     nonEmptyWatch(status, "running"),
+			Command:    extractWatchCommandValue(item["command"]),
+			Query:      watchStr(item, "query"),
+		}
+		populateWatchActivityFromArgs(&act, parseWatchArgsMap(item["arguments"]))
+		populateWatchActivityFromArgs(&act, parseWatchArgsMap(item["input"]))
+		switch itemType {
+		case "commandExecution":
+			act.Kind = "command"
+			act.ToolName = "commandExecution"
+			act.Title = nonEmptyWatch(watchStr(item, "title"), "commandExecution")
+		case "mcpToolCall":
+			act.Kind = "tool"
+			act.ToolName = nonEmptyWatch(watchStr(item, "tool", "name"), "mcpToolCall")
+			act.Title = nonEmptyWatch(watchStr(item, "tool", "title"), "mcpToolCall")
+		case "webSearch":
+			act.Kind = "tool"
+			act.ToolName = "webSearch"
+			act.Title = nonEmptyWatch(act.Query, "webSearch")
+		case "fileChange":
+			act.Kind = "tool"
+			act.ToolName = "fileChange"
+			act.Title = "fileChange"
+			if act.Path == "" {
+				act.Path = nonEmptyWatch(watchStr(item, "path"), extractWatchPathFromSlice(item["changes"]))
+			}
+		}
+		return act, true
+
+	case "approval.upsert":
+		if !strings.EqualFold(watchStr(data, "state"), "pending") {
+			return SessionWatchActivity{}, false
+		}
+		toolCall := parseWatchArgsMap(data["tool_call"])
+		if toolCall == nil {
+			toolCall = parseWatchArgsMap(data["toolCall"])
+		}
+		act := SessionWatchActivity{
+			ActivityID: nonEmptyWatch(watchStr(data, "id"), watchStr(data, "target_id")),
+			Kind:       "approval",
+			Status:     "pending",
+			ToolName:   nonEmptyWatch(watchStr(data, "tool_name"), watchStr(toolCall, "name")),
+			Title:      nonEmptyWatch(watchStr(data, "title"), watchStr(toolCall, "title"), watchStr(data, "tool_name"), watchStr(data, "command")),
+			Summary:    nonEmptyWatch(watchStr(data, "summary"), watchStr(data, "reason"), watchStr(data, "detail"), watchStr(data, "command")),
+			Command:    extractWatchCommandValue(data["command"]),
+		}
+		return act, true
+	}
+
+	return SessionWatchActivity{}, false
+}
+
 func (m *SessionWatchManager) observeEvent(entry *sessionWatchEntry, ev *store.Event) bool {
 	data := ev.Data
+	now := time.Now().UTC()
 	switch ev.Type {
 	case "session.delete":
 		return true
@@ -614,19 +1032,90 @@ func (m *SessionWatchManager) observeEvent(entry *sessionWatchEntry, ev *store.E
 		}
 		return false
 	case "message.upsert":
+		entry.lastActivityAt = now
 		role, _ := data["role"].(string)
+		kind, _ := data["kind"].(string)
 		if role != "" {
 			entry.observedLastRole = role
+		}
+		if strings.EqualFold(role, "tool") || strings.EqualFold(kind, "tool") {
+			toolMap := parseWatchArgsMap(data["tool"])
+			toolID := normalizeWatchActivityID(nonEmptyWatch(
+				watchStr(toolMap, "id", "call_id", "tool_call_id"),
+				watchStr(data, "id"),
+			))
+			toolStatus := nonEmptyWatch(watchStr(toolMap, "status"), watchStr(data, "status"))
+			if toolID != "" {
+				if entry.activeToolIDs == nil {
+					entry.activeToolIDs = map[string]bool{}
+				}
+				if isTerminalWatchActivityStatus(toolStatus) {
+					delete(entry.activeToolIDs, toolID)
+				} else {
+					entry.activeToolIDs[toolID] = true
+					entry.sawPostReplyUsage = false
+				}
+			}
+			return false
 		}
 		if role == "assistant" {
 			if txt := extractWatchMessageText(data); txt != "" {
 				id, _ := data["id"].(string)
+				changed := txt != entry.observedAssistantText || id != entry.observedAssistantID
 				if id == "" || id != entry.observedAssistantID {
 					entry.observedAssistantCount++
 				}
 				entry.observedAssistantID = id
 				entry.observedAssistantText = txt
+				if changed && (id == "" || id != entry.baselineAssistantID) {
+					entry.lastAssistantTextAt = now
+					entry.sawPostReplyUsage = false
+				}
 			}
+			return true
+		}
+		return false
+	case "message.delta":
+		entry.lastActivityAt = now
+		return false
+	case "task.live", "task.upsert":
+		taskKind := strings.ToLower(watchStr(data, "kind"))
+		if taskKind == "tool" || taskKind == "subagent" {
+			progress := parseWatchArgsMap(data["progress"])
+			// For Antigravity tools, track active state from message.upsert(role="tool") above
+			// so live message IDs and agy:tool:call_* IDs never drift out of sync.
+			if !(taskKind == "tool" && strings.EqualFold(watchStr(progress, "source"), "antigravity")) {
+				entry.lastActivityAt = now
+				tid := normalizeWatchActivityID(nonEmptyWatch(watchStr(progress, "tool_call_id"), watchStr(data, "id")))
+				st := nonEmptyWatch(watchStr(data, "status"), watchStr(progress, "native_status"))
+				if tid != "" {
+					if entry.activeToolIDs == nil {
+						entry.activeToolIDs = map[string]bool{}
+					}
+					if isTerminalWatchActivityStatus(st) {
+						delete(entry.activeToolIDs, tid)
+					} else {
+						entry.activeToolIDs[tid] = true
+						entry.sawPostReplyUsage = false
+					}
+				}
+			}
+		}
+		return false
+	case "approval.upsert":
+		entry.lastActivityAt = now
+		entry.hasPendingApproval = strings.EqualFold(watchStr(data, "state"), "pending")
+		if entry.hasPendingApproval {
+			entry.sawPostReplyUsage = false
+		}
+		return false
+	case "token.usage":
+		// Antigravity runPrompt emits post-turn token.usage right after session/prompt returns,
+		// even when an unrelated background GUI app (e.g. launched desktop app) keeps
+		// sessions.status="running" via reactiveWaiting.
+		if !entry.lastAssistantTextAt.IsZero() && entry.observedLastRole == "assistant" &&
+			len(entry.activeToolIDs) == 0 && !entry.hasPendingApproval {
+			entry.sawPostReplyUsage = true
 			return true
 		}
 		return false
@@ -832,6 +1321,39 @@ func (m *SessionWatchManager) checkEntry(ctx context.Context, entry *sessionWatc
 	}
 
 	if status != "idle" {
+		// In Concierge Steward voice turns, an unrelated lingering background process
+		// (e.g. a desktop app launched earlier via run_command) can keep Antigravity's
+		// session status in "running" (reactiveWaiting) even after the Agent's prompt RPC
+		// returned its final reply + token.usage. Once a fresh assistant reply has settled
+		// quietly with zero active tools and zero pending approvals, complete the watch so
+		// the final spoken reply plays promptly instead of hanging!
+		if entry.record.ParentKey == "concierge_steward" &&
+			entry.observedAssistantText != "" &&
+			entry.observedLastRole == "assistant" &&
+			len(entry.activeToolIDs) == 0 &&
+			!entry.hasPendingApproval &&
+			!entry.lastAssistantTextAt.IsZero() {
+			hasNewObserved := entry.observedAssistantCount > 0 &&
+				(entry.observedAssistantID == "" || entry.observedAssistantID != entry.baselineAssistantID)
+			if hasNewObserved {
+				now := time.Now().UTC()
+				usageQuiet := m.settledUsageQuiet
+				if usageQuiet <= 0 {
+					usageQuiet = defaultSessionWatchSettledUsageQuiet
+				}
+				silentQuiet := m.settledSilentQuiet
+				if silentQuiet <= 0 {
+					silentQuiet = defaultSessionWatchSettledSilentQuiet
+				}
+				sinceReply := now.Sub(entry.lastAssistantTextAt)
+				sinceAct := now.Sub(entry.lastActivityAt)
+				if (entry.sawPostReplyUsage && sinceReply >= usageQuiet && sinceAct >= usageQuiet) ||
+					(sinceReply >= silentQuiet && sinceAct >= silentQuiet) {
+					m.finalizeAndNotify(entry, SessionWatchStateCompleted, "idle", entry.observedAssistantText)
+					return true
+				}
+			}
+		}
 		return false
 	}
 

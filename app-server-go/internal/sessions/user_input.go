@@ -83,5 +83,6 @@ func (h *Handler) handleUserInput(w http.ResponseWriter, r *http.Request, sid st
 		writeJSONError(w, 502, "Question response was not accepted; do not resubmit with a new identifier")
 		return
 	}
+	h.composerTurns.RecordComposerCommand(ctx, body.AgentID, sid, body.ID)
 	writeJSON(w, 200, map[string]any{"accepted": true, "request_id": body.RequestID})
 }

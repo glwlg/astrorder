@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"astrorder.dev/app-server/internal/decision"
 	"astrorder.dev/app-server/internal/store"
 )
 
@@ -33,6 +34,7 @@ type scheduleWire struct {
 	store.SessionSchedule
 	SessionTitle        string `json:"session_title,omitempty"`
 	SessionStatus       string `json:"session_status,omitempty"`
+	SessionArchived     bool   `json:"session_archived,omitempty"`
 	SessionApprovalMode string `json:"session_approval_mode,omitempty"`
 	AgentName           string `json:"agent_name,omitempty"`
 	AgentKind           string `json:"agent_kind,omitempty"`
@@ -127,6 +129,7 @@ func (h *Handler) enrichSchedules(ctx context.Context, items []store.SessionSche
 		if sess != nil {
 			w.SessionTitle = stringValue(sess, "title")
 			w.SessionStatus = stringValue(sess, "status")
+			w.SessionArchived, _ = sess["archived"].(bool)
 			w.SessionApprovalMode = stringValue(sess, "selected_approval_mode")
 		}
 		out = append(out, w)
@@ -164,6 +167,10 @@ func (h *Handler) handleListSessionSchedules(w http.ResponseWriter, r *http.Requ
 	}
 	if session == nil {
 		writeJSONError(w, http.StatusNotFound, "Session was not found")
+		return
+	}
+	if archived, _ := session["archived"].(bool); archived {
+		writeJSONError(w, http.StatusConflict, "已归档会话不能创建定时任务，请先取消归档")
 		return
 	}
 	items, err := h.store.ListSessionSchedules(ctx, aid, sid)
@@ -262,6 +269,10 @@ func (h *Handler) handleCreateSessionSchedule(w http.ResponseWriter, r *http.Req
 	}
 	if session == nil {
 		writeJSONError(w, http.StatusNotFound, "Session was not found")
+		return
+	}
+	if archived, _ := session["archived"].(bool); archived {
+		writeJSONError(w, http.StatusConflict, "已归档会话不能创建定时任务，请先取消归档")
 		return
 	}
 	prompt := strings.TrimSpace(req.Prompt)
@@ -470,6 +481,20 @@ func (h *Handler) handleUpdateSchedule(w http.ResponseWriter, r *http.Request, s
 	updated.MisfirePolicy = spec.MisfirePolicy
 	updated.MisfireGraceSec = spec.MisfireGraceSec
 
+	if updated.Enabled {
+		sess, sErr := h.store.GetSession(ctx, existing.AgentID, existing.SessionID)
+		if sErr != nil {
+			writeJSONError(w, http.StatusInternalServerError, sErr.Error())
+			return
+		}
+		if sess != nil {
+			if archived, _ := sess["archived"].(bool); archived {
+				writeJSONError(w, http.StatusConflict, "已归档会话不能启用定时任务，请先取消归档")
+				return
+			}
+		}
+	}
+
 	if !updated.Enabled {
 		updated.NextRunAt = ""
 	} else if timingChanged || enabledChanged || strings.TrimSpace(updated.NextRunAt) == "" {
@@ -529,8 +554,9 @@ func (h *Handler) handleDeleteSchedule(w http.ResponseWriter, r *http.Request, s
 }
 
 var (
-	errScheduleNotFound = errors.New("Schedule was not found")
-	errScheduleBusy     = errors.New("Schedule is already dispatching")
+	errScheduleNotFound        = errors.New("Schedule was not found")
+	errScheduleBusy            = errors.New("Schedule is already dispatching")
+	errScheduleSessionArchived = errors.New("已归档会话不能执行定时任务，请先取消归档")
 )
 
 type migrateSchedulesRequest struct {
@@ -564,16 +590,14 @@ func (h *Handler) handleMigrateSchedules(w http.ResponseWriter, r *http.Request)
 		writeJSONError(w, http.StatusNotFound, "Destination session was not found")
 		return
 	}
-	items, err := h.store.MigrateSessionSchedules(ctx, fromAgent, fromSess, toAgent, toSess)
+	if archived, _ := dest["archived"].(bool); archived {
+		writeJSONError(w, http.StatusConflict, "不能将定时任务迁移到已归档会话")
+		return
+	}
+	items, err := h.migrateSessionSchedulesToActiveTarget(ctx, fromAgent, fromSess, toAgent, toSess)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
-	}
-	for _, item := range items {
-		h.publishScheduleUpsert(ctx, item)
-	}
-	if len(items) > 0 {
-		h.wakeScheduler()
 	}
 	enriched := h.enrichSchedules(ctx, items)
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -581,6 +605,35 @@ func (h *Handler) handleMigrateSchedules(w http.ResponseWriter, r *http.Request)
 		"migrated": len(items),
 		"items":    enriched,
 	})
+}
+
+// migrateSessionSchedulesToActiveTarget moves schedules from source to target,
+// restores schedules that were only paused because the source session was
+// archived (when their next run is valid on the active target), publishes
+// upsert events, and wakes the scheduler.
+func (h *Handler) migrateSessionSchedulesToActiveTarget(ctx context.Context, fromAgent, fromSess, toAgent, toSess string) ([]store.SessionSchedule, error) {
+	items, err := h.store.MigrateSessionSchedules(ctx, fromAgent, fromSess, toAgent, toSess)
+	if err != nil || len(items) == 0 {
+		return items, err
+	}
+	nowUTC := time.Now().UTC()
+	for i := range items {
+		item := items[i]
+		if !item.Enabled && item.PauseReason == "session_archived" {
+			spec := scheduleSpecFromStore(item)
+			if next, ok, nextErr := NextScheduleRun(spec, nowUTC); nextErr == nil && ok {
+				item.Enabled = true
+				item.PauseReason = ""
+				item.NextRunAt = next.UTC().Format(time.RFC3339)
+				if saved, saveErr := h.store.UpdateSessionSchedule(ctx, item); saveErr == nil && saved != nil {
+					items[i] = *saved
+				}
+			}
+		}
+		h.publishScheduleUpsert(ctx, items[i])
+	}
+	h.wakeScheduler()
+	return items, nil
 }
 
 // TriggerScheduleNow dispatches an existing schedule immediately using the same execution path as POST /api/v1/schedules/{id}/run.
@@ -602,6 +655,9 @@ func (h *Handler) TriggerScheduleNow(ctx context.Context, scheduleID string) (ma
 	defer h.scheduleBusy.Delete(scheduleID)
 
 	updated, outcome, cmdID, dispatchErr := h.dispatchSchedulePrompt(ctx, *existing, time.Now().UTC(), true)
+	if errors.Is(dispatchErr, errScheduleSessionArchived) {
+		return nil, errScheduleSessionArchived
+	}
 	enriched := h.enrichSchedules(ctx, []store.SessionSchedule{updated})
 	resp := map[string]any{
 		"schedule":   enriched[0],
@@ -620,7 +676,7 @@ func (h *Handler) handleRunScheduleNow(w http.ResponseWriter, r *http.Request, s
 		switch {
 		case errors.Is(err, errScheduleNotFound):
 			writeJSONError(w, http.StatusNotFound, err.Error())
-		case errors.Is(err, errScheduleBusy):
+		case errors.Is(err, errScheduleBusy), errors.Is(err, errScheduleSessionArchived):
 			writeJSONError(w, http.StatusConflict, err.Error())
 		default:
 			writeJSONError(w, http.StatusInternalServerError, err.Error())
@@ -808,6 +864,15 @@ func (h *Handler) dispatchSchedulePrompt(ctx context.Context, sched store.Sessio
 		updated.LastError = "Session no longer exists"
 		notFoundErr := fmt.Errorf("session not found")
 		return recordDispatchPatrolAlert(notFoundErr), "failed", "", notFoundErr
+	}
+	if archived, _ := session["archived"].(bool); archived {
+		updated.Enabled = false
+		updated.NextRunAt = ""
+		updated.PauseReason = "session_archived"
+		updated.LastRunAt = nowUTC.Format(time.RFC3339)
+		updated.LastStatus = "skipped_archived"
+		updated.LastError = errScheduleSessionArchived.Error()
+		return saveAndPublish(), "skipped_archived", "", errScheduleSessionArchived
 	}
 
 	agent, err := h.store.GetAgent(ctx, sched.AgentID)
@@ -1119,6 +1184,39 @@ func (h *Handler) RecordPatrolCompletion(ctx context.Context, scheduleID, output
 		return store.SessionSchedule{}, PatrolCompletionResult{}, fmt.Errorf("schedule %q not found", scheduleID)
 	}
 	status, summary := ClassifyPatrolResult(output, runErr, existing.AlertKeywords)
+	if h.store != nil && runErr == nil && strings.TrimSpace(output) != "" {
+		gateCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+		verdict, dErr := decision.EvaluatePatrolOutcome(gateCtx, h.store, decision.PatrolDecisionRequest{
+			ScheduleName:    existing.Name,
+			Prompt:          existing.Prompt,
+			Output:          output,
+			HeuristicStatus: status,
+			AlertKeywords:   existing.AlertKeywords,
+		})
+		cancel()
+		if dErr == nil && verdict != nil {
+			highConf := verdict.SeverityConfidence == 0 || verdict.SeverityConfidence >= 0.85
+			if status == patrolStatusAlert &&
+				(verdict.Severity == "normal_silent" || verdict.Severity == "transient_flake") &&
+				!verdict.ShouldNotify && highConf {
+				status = patrolStatusOK
+				okLine := firstMeaningfulLine(output)
+				if okLine == "" {
+					okLine = "语义复核正常"
+				}
+				summary = compactPatrolText("语义复核正常（已抑制误报）："+okLine, maxPatrolSummaryRunes)
+			} else if status == patrolStatusOK &&
+				(verdict.Severity == "needs_human_attention" || verdict.Severity == "critical_incident") &&
+				verdict.ShouldNotify && highConf {
+				status = patrolStatusAlert
+				alertLine := firstMeaningfulLine(output)
+				if alertLine == "" {
+					alertLine = output
+				}
+				summary = compactPatrolText("语义巡检发现异常："+alertLine, maxPatrolSummaryRunes)
+			}
+		}
+	}
 	saved, err := h.store.UpdateSessionSchedulePatrolResult(ctx, existing.ID, status, summary)
 	if err != nil {
 		return store.SessionSchedule{}, PatrolCompletionResult{}, err

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -21,6 +22,7 @@ import (
 )
 
 type mockPublisher struct {
+	mu     sync.Mutex
 	events []struct {
 		eventType string
 		data      map[string]any
@@ -28,6 +30,8 @@ type mockPublisher struct {
 }
 
 func (m *mockPublisher) Publish(ctx context.Context, eventType string, data map[string]any) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	m.events = append(m.events, struct {
 		eventType string
 		data      map[string]any
@@ -395,8 +399,8 @@ func TestMCPIsolationAndRejection(t *testing.T) {
 	if tools := Tools(); len(tools) != 0 {
 		t.Fatalf("expected no MCP tools, got %d", len(tools))
 	}
-	if len(AllCapabilities) != 135 {
-		t.Fatalf("expected 135 HTTP capabilities, got %d", len(AllCapabilities))
+	if len(AllCapabilities) != 147 {
+		t.Fatalf("expected 147 HTTP capabilities, got %d", len(AllCapabilities))
 	}
 
 	// 2. Calling sessions.delegate over MCP tools/call must be rejected

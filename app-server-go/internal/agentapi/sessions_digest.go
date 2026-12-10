@@ -504,9 +504,12 @@ func (h *Handler) invokeSessionsDigest(ctx context.Context, payload map[string]a
 		}
 	}
 
-	// Assign non-ephemeral sessions within the time window to their matching project (or synthesize implicit workspace project)
+	// Assign non-ephemeral, non-archived sessions within the time window to their matching project (or synthesize implicit workspace project)
 	for _, sess := range sessions {
 		if eph, _ := sess["ephemeral"].(bool); eph {
+			continue
+		}
+		if archived, _ := sess["archived"].(bool); archived {
 			continue
 		}
 		updTime := parseSessionTimestamp(sess["updated_at"])

@@ -22,6 +22,7 @@ type agentScheduleWire struct {
 	store.SessionSchedule
 	SessionTitle        string `json:"session_title,omitempty"`
 	SessionStatus       string `json:"session_status,omitempty"`
+	SessionArchived     bool   `json:"session_archived,omitempty"`
 	SessionApprovalMode string `json:"session_approval_mode,omitempty"`
 	AgentName           string `json:"agent_name,omitempty"`
 	AgentKind           string `json:"agent_kind,omitempty"`
@@ -82,6 +83,7 @@ func (h *Handler) enrichAgentSchedules(ctx context.Context, items []store.Sessio
 			if status, ok := sess["status"].(string); ok {
 				w.SessionStatus = status
 			}
+			w.SessionArchived, _ = sess["archived"].(bool)
 			if mode, ok := sess["selected_approval_mode"].(string); ok {
 				w.SessionApprovalMode = mode
 			}
@@ -134,6 +136,9 @@ func (h *Handler) invokeSchedulesCreate(ctx context.Context, payload map[string]
 	}
 	if session == nil {
 		return nil, NewAgentApiError("not_found", "Caller session was not found")
+	}
+	if archived, _ := session["archived"].(bool); archived {
+		return nil, NewAgentApiError("session_archived", "已归档会话不能创建定时任务，请先取消归档")
 	}
 
 	prompt := strings.TrimSpace(payloadString(payload, "prompt"))
@@ -261,6 +266,15 @@ func (h *Handler) invokeSchedulesUpdate(ctx context.Context, payload map[string]
 		}
 		updated.Enabled = b
 		if updated.Enabled {
+			sess, sErr := h.options.Store.GetSession(ctx, aid, sid)
+			if sErr != nil {
+				return nil, fmt.Errorf("load caller session: %w", sErr)
+			}
+			if sess != nil {
+				if archived, _ := sess["archived"].(bool); archived {
+					return nil, NewAgentApiError("session_archived", "已归档会话不能启用定时任务，请先取消归档")
+				}
+			}
 			updated.ConsecutiveFailures = 0
 			updated.PauseReason = ""
 		}

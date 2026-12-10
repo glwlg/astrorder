@@ -297,6 +297,12 @@ func (s *Service) Snapshot(ctx context.Context) LiveState {
 		lastReplyCopy = &cp
 	}
 
+	var progressCueCopy *ProgressCueSnapshot
+	if s.stewardBusy && s.progressCue != nil {
+		cp := *s.progressCue
+		progressCueCopy = &cp
+	}
+
 	listeningPhase := s.listeningPhase
 	listeningText := s.listeningText
 	if listeningPhase != "" && !s.listeningUpdatedAt.IsZero() && s.now().Sub(s.listeningUpdatedAt) > 15*time.Second {
@@ -317,12 +323,23 @@ func (s *Service) Snapshot(ctx context.Context) LiveState {
 	}
 
 	settingsCopy := cloneSettings(s.settings)
+	displayMode := s.avatarDisplayMode
+	if displayMode == "" {
+		displayMode = AvatarDisplayFullscreen
+	}
+	miniCorner := s.avatarMiniCorner
+	if miniCorner == "" {
+		miniCorner = AvatarCornerBottomRight
+	}
 	return LiveState{
 		AvatarState:         avatarState,
+		AvatarDisplayMode:   displayMode,
+		AvatarMiniCorner:    miniCorner,
 		ListeningText:       listeningText,
 		ListeningPhase:      listeningPhase,
 		LastUserText:        s.lastUserText,
 		LastReply:           lastReplyCopy,
+		ProgressCue:         progressCueCopy,
 		Settings:            settingsCopy,
 		ActiveJobs:          activeJobs,
 		RecentJobs:          recentJobs,

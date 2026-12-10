@@ -489,3 +489,74 @@ func TestAgentsMDReadAppendAndPreserveExisting(t *testing.T) {
 		t.Fatalf("expected both preserved user rules and noosphere guidance, got:\n%s", appended.Content)
 	}
 }
+
+func TestAvatarDisplayModeAndVoiceShortcuts(t *testing.T) {
+	st := openTestStore(t)
+	pub := &capturePublisher{}
+	ctx := context.Background()
+
+	svc := NewService(Options{
+		Store:     st,
+		Publisher: pub,
+	})
+	var hookModes []string
+	svc.SetOnAvatarDisplayChange(func(mode string) {
+		hookModes = append(hookModes, mode)
+	})
+
+	// 1. Direct Agent call to mini mode in bottom_left corner
+	stMini, err := svc.SetAvatarDisplayMode(ctx, AvatarDisplayRequest{
+		Mode:   "mini",
+		Corner: "bottom_left",
+		Reason: "music playback",
+		Source: "agent",
+	})
+	if err != nil {
+		t.Fatalf("SetAvatarDisplayMode mini failed: %v", err)
+	}
+	if stMini.Mode != AvatarDisplayMini || stMini.Corner != AvatarCornerBottomLeft || !stMini.KeepVoice || stMini.Seq != 1 {
+		t.Fatalf("unexpected mini state: %+v", stMini)
+	}
+
+	// 2. Status query returns current state without incrementing seq
+	stQuery, err := svc.SetAvatarDisplayMode(ctx, AvatarDisplayRequest{Mode: "status"})
+	if err != nil || stQuery.Mode != AvatarDisplayMini || stQuery.Seq != 1 {
+		t.Fatalf("unexpected status query: %+v err=%v", stQuery, err)
+	}
+
+	// 3. Invalid mode returns explicit error
+	if _, err := svc.SetAvatarDisplayMode(ctx, AvatarDisplayRequest{Mode: "bogus"}); err == nil {
+		t.Fatalf("expected error for invalid avatar display mode")
+	}
+
+	// 4. Voice shortcuts switch between hidden, mini, and fullscreen with 0ms local reply
+	resHide, err := svc.HandleUtterance(ctx, UtteranceRequest{Text: "把化身藏起来", Source: "holo_voice", VoiceMode: true})
+	if err != nil || !resHide.ShouldSpeak || resHide.State.AvatarDisplayMode != AvatarDisplayHidden {
+		t.Fatalf("expected hidden shortcut reply, got %+v err=%v", resHide, err)
+	}
+	resFull, err := svc.HandleUtterance(ctx, UtteranceRequest{Text: "回到全屏", Source: "holo_voice", VoiceMode: true})
+	if err != nil || !resFull.ShouldSpeak || resFull.State.AvatarDisplayMode != AvatarDisplayFullscreen {
+		t.Fatalf("expected fullscreen shortcut reply, got %+v err=%v", resFull, err)
+	}
+	resMini, err := svc.HandleUtterance(ctx, UtteranceRequest{Text: "缩到角落", Source: "holo_voice", VoiceMode: true})
+	if err != nil || !resMini.ShouldSpeak || resMini.State.AvatarDisplayMode != AvatarDisplayMini {
+		t.Fatalf("expected mini shortcut reply, got %+v err=%v", resMini, err)
+	}
+
+	if len(hookModes) != 4 || hookModes[0] != AvatarDisplayMini || hookModes[1] != AvatarDisplayHidden || hookModes[2] != AvatarDisplayFullscreen || hookModes[3] != AvatarDisplayMini {
+		t.Fatalf("unexpected hook mode sequence: %v", hookModes)
+	}
+
+	// Verify transient concierge.avatar_display events were emitted.
+	pub.mu.Lock()
+	defer pub.mu.Unlock()
+	displayEvents := 0
+	for _, evType := range pub.events {
+		if evType == "concierge.avatar_display" {
+			displayEvents++
+		}
+	}
+	if displayEvents != 4 {
+		t.Fatalf("expected 4 concierge.avatar_display events, got %d", displayEvents)
+	}
+}

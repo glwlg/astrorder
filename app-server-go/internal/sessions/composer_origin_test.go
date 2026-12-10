@@ -67,4 +67,23 @@ func TestComposerTurnTrackerLifecycleAndRestartRecovery(t *testing.T) {
 	if !restarted.AllowCompletionInApp("codex", "queue-sess", "native-turn-queued", "codex.notification") {
 		t.Fatalf("expected auto-drained composer queued command to remain allowed")
 	}
+
+	// 7. Exported WithComposerOrigin tags contexts (e.g. Noosphere Steward turns) as composer-originated.
+	if isComposerOrigin(ctx) {
+		t.Fatalf("expected bare context not to be composer origin")
+	}
+	if !isComposerOrigin(WithComposerOrigin(ctx)) {
+		t.Fatalf("expected WithComposerOrigin context to be composer origin")
+	}
+
+	// 8. Dispatching a non-composer automated queued command flips ownership to automated
+	//    at dispatch time without silencing an earlier composer turn before it completes.
+	restarted.RecordComposerCommand(ctx, "codex", "mix-sess", "cmd-ui-active")
+	if !restarted.AllowCompletionInApp("codex", "mix-sess", "native-turn-ui", "codex.notification") {
+		t.Fatalf("expected active composer turn to complete before automated queued command runs")
+	}
+	restarted.OnQueuedCommandDispatched(ctx, "codex", "mix-sess", "sched-queued-1")
+	if restarted.AllowCompletionInApp("codex", "mix-sess", "native-turn-sched", "codex.notification") {
+		t.Fatalf("expected dispatched automated queued command to be silenced")
+	}
 }

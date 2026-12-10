@@ -17,8 +17,8 @@ import (
 // invoke path for every non-session capability. The MCP tool surface is
 // retired; HTTP catalog/invoke remain the supported automation surface.
 func TestEveryNonSessionCapabilityThroughHTTPInvoke(t *testing.T) {
-	if len(AllCapabilities) != 135 {
-		t.Fatalf("expected 135 HTTP capabilities, got %d", len(AllCapabilities))
+	if len(AllCapabilities) != 147 {
+		t.Fatalf("expected 147 HTTP capabilities, got %d", len(AllCapabilities))
 	}
 	st, err := store.Open(filepath.Join(t.TempDir(), "app.db"))
 	if err != nil {
@@ -76,6 +76,7 @@ func TestEveryNonSessionCapabilityThroughHTTPInvoke(t *testing.T) {
 		"monitor.layout.set":          {"columns": 2},
 		"browser.run":                 {"session_key": "a::s", "url": "http://example.invalid", "goal": "fixture", "max_steps": 1},
 		"browser.screenshot":          {"session_key": "a::s"},
+		"browser.visual_check":        {"session_key": "a::s", "context": "audit"},
 		"browser.cdp":                 {"session_key": "a::s", "method": "Runtime.evaluate", "params": map[string]any{"expression": "1"}},
 		"blackboard.set":              {"namespace": "audit", "key": "facts", "value": map[string]any{"fixture": true}},
 		"blackboard.get":              {"namespace": "audit", "key": "facts"},
@@ -121,9 +122,9 @@ func TestEveryNonSessionCapabilityThroughHTTPInvoke(t *testing.T) {
 	}
 	call(t, "swarm.sos.resolve", inputs["swarm.sos.resolve"])
 	seen["swarm.sos.resolve"] = true
-	if len(seen) != 34 {
-		t.Fatalf("tested %d of 34 non-session capabilities", len(seen))
+	if len(seen) != 35 {
+		t.Fatalf("tested %d of 35 non-session capabilities", len(seen))
 	}
-	t.Logf("HTTP invoke coverage: %d/%d", len(seen), 34)
+	t.Logf("HTTP invoke coverage: %d/%d", len(seen), 35)
 }
 func strptr(s string) *string { return &s }

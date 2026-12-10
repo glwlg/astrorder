@@ -135,6 +135,11 @@ func (h *Handler) queueNeedsConfirmation(ctx context.Context, aid, sid string, r
 	}
 	endpoint, err := browser.ResolveJevConfig(ctx, h.store, config, nil)
 	if err != nil {
+		if errors.Is(err, browser.ErrJevUnconfigured) {
+			// No decision model configured (e.g., ordinary user with only a logged-in Agent):
+			// do not stall queued follow-up messages; native pending approvals still gate above.
+			return false, nil
+		}
 		return fail(fmt.Errorf("System One 不可用：%w", err))
 	}
 	planner := browser.JevPlanner{JevKey: endpoint.APIKey, JevURL: endpoint.URL, JevModel: endpoint.Model}

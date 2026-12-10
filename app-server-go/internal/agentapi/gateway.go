@@ -81,6 +81,9 @@ type Options struct {
 	NoosphereIMSender          noosphere.IMBridgeSender
 	NoosphereDelegator         noosphere.WarRoomDelegator
 	SessionMover               func(ctx context.Context, agentID, sessionID, targetWorkspace string) (map[string]any, error)
+	SessionArchiver            func(ctx context.Context, agentID, sessionID string) (map[string]any, bool, error)
+	SessionUnarchiver          func(ctx context.Context, agentID, sessionID string) (map[string]any, error)
+	SessionHandoff             func(ctx context.Context, input map[string]any) (map[string]any, error)
 	OnConciergeSettingsUpdated func(ctx context.Context)
 }
 
@@ -225,6 +228,18 @@ func (h *Handler) SetWorkspaceWatchCallbacks(
 	h.options.WatchList = listFn
 	h.options.WatchAdd = addFn
 	h.options.WatchRemove = removeFn
+}
+
+func (h *Handler) SetSessionArchiver(fn func(ctx context.Context, agentID, sessionID string) (map[string]any, bool, error)) {
+	h.options.SessionArchiver = fn
+}
+
+func (h *Handler) SetSessionUnarchiver(fn func(ctx context.Context, agentID, sessionID string) (map[string]any, error)) {
+	h.options.SessionUnarchiver = fn
+}
+
+func (h *Handler) SetSessionHandoff(fn func(ctx context.Context, input map[string]any) (map[string]any, error)) {
+	h.options.SessionHandoff = fn
 }
 
 // Matches returns true if method and path match the Agent API gateway routes.

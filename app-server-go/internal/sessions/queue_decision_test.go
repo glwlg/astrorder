@@ -161,7 +161,6 @@ func TestQueueJevErrorsAndPendingApprovalDoNotSend(t *testing.T) {
 		response  string
 		notice    string
 	}{
-		{"missing configuration", false, "", "请配置 System One"},
 		{"invalid decision", true, `{"answers":{"queue_confirmation":{"choice":"maybe"}}}`, "无效"},
 		{"invalid json", true, `not json`, "System One 判断失败"},
 	} {
@@ -176,6 +175,25 @@ func TestQueueJevErrorsAndPendingApprovalDoNotSend(t *testing.T) {
 			}
 		})
 	}
+	t.Run("unconfigured decision model dispatches automatically", func(t *testing.T) {
+		f := newQueueFixture(t, false)
+		f.dispatch(t)
+		row := f.command(t, "next")
+		if f.sendCalls.Load() != 1 || row["state"] == "queued" || f.jevCalls.Load() != 0 {
+			t.Fatalf("unconfigured decision model stalled queued message: %+v sends=%d jev=%d", row, f.sendCalls.Load(), f.jevCalls.Load())
+		}
+	})
+	t.Run("unconfigured decision model still respects native approval", func(t *testing.T) {
+		f := newQueueFixture(t, false)
+		_, err := f.st.AppendEvent(context.Background(), store.Event{ID: "approval-no-jev", Type: "approval.upsert", AgentID: "a", SessionID: "s", Data: map[string]any{"id": "approval-no-jev", "state": "pending"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.dispatch(t)
+		if f.sendCalls.Load() != 0 || !strings.Contains(stringValue(f.command(t, "next"), "error"), "等待处理") {
+			t.Fatal("pending native approval was bypassed when decision model is unconfigured")
+		}
+	})
 	t.Run("native approval", func(t *testing.T) {
 		f := newQueueFixture(t, true)
 		_, err := f.st.AppendEvent(context.Background(), store.Event{ID: "approval", Type: "approval.upsert", AgentID: "a", SessionID: "s", Data: map[string]any{"id": "approval", "state": "pending"}})

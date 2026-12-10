@@ -17,6 +17,7 @@ import (
 
 	"astrorder.dev/app-server/internal/blackboard"
 	"astrorder.dev/app-server/internal/connections"
+	"astrorder.dev/app-server/internal/decision"
 	"astrorder.dev/app-server/internal/sessions"
 	sessiondv1 "astrorder.dev/contracts/gen/go/astrorder/sessiond/v1"
 	"google.golang.org/grpc/codes"
@@ -227,6 +228,7 @@ func publicSession(session map[string]any) map[string]any {
 
 	title, _ := session["title"].(string)
 	ephemeral, _ := session["ephemeral"].(bool)
+	archived, _ := session["archived"].(bool)
 
 	return map[string]any{
 		"key":                           sessionKey(session),
@@ -243,6 +245,8 @@ func publicSession(session map[string]any) map[string]any {
 		"delegation_parent_session_id":  session["delegation_parent_session_id"],
 		"delegation_parent_session_key": delegationParentKey,
 		"ephemeral":                     ephemeral,
+		"archived":                      archived,
+		"archived_at":                   session["archived_at"],
 	}
 }
 
@@ -390,8 +394,24 @@ func (h *Handler) invokeSessionsList(ctx context.Context, payload map[string]any
 		return nil, err
 	}
 
+	includeArchived := false
+	if rawInc, ok := payload["include_archived"]; ok && rawInc != nil {
+		switch v := rawInc.(type) {
+		case bool:
+			includeArchived = v
+		case string:
+			low := strings.ToLower(strings.TrimSpace(v))
+			includeArchived = low == "true" || low == "1"
+		}
+	}
+
 	var filtered []map[string]any
 	for _, r := range rows {
+		if !includeArchived {
+			if arch, _ := r["archived"].(bool); arch {
+				continue
+			}
+		}
 		if ephemeralFilter != nil {
 			eph, _ := r["ephemeral"].(bool)
 			if eph != *ephemeralFilter {
@@ -1629,6 +1649,236 @@ func (h *Handler) invokeSessionsDelete(ctx context.Context, payload map[string]a
 	}, nil
 }
 
+func parseBatchSessionTargets(payload map[string]any) ([][2]string, error) {
+	var targets [][2]string
+	if rawKeys, ok := payload["keys"].([]any); ok {
+		for _, k := range rawKeys {
+			if str, ok := k.(string); ok && strings.Contains(str, "::") {
+				parts := strings.SplitN(str, "::", 2)
+				aid, sid := strings.TrimSpace(parts[0]), strings.TrimSpace(parts[1])
+				if aid != "" && sid != "" {
+					targets = append(targets, [2]string{aid, sid})
+				}
+			}
+		}
+	} else if rawKeysStr, ok := payload["keys"].([]string); ok {
+		for _, str := range rawKeysStr {
+			if strings.Contains(str, "::") {
+				parts := strings.SplitN(str, "::", 2)
+				aid, sid := strings.TrimSpace(parts[0]), strings.TrimSpace(parts[1])
+				if aid != "" && sid != "" {
+					targets = append(targets, [2]string{aid, sid})
+				}
+			}
+		}
+	} else if payload["key"] != nil || (payload["agent_id"] != nil && payload["session_id"] != nil) {
+		aid, sid, err := parseSessionKey(payload)
+		if err != nil {
+			return nil, err
+		}
+		targets = append(targets, [2]string{aid, sid})
+	} else {
+		return nil, NewAgentApiError("invalid_input", "key, keys, or agent_id+session_id is required")
+	}
+	if len(targets) == 0 {
+		return nil, NewAgentApiError("invalid_input", "at least one valid session key (agent_id::session_id) is required")
+	}
+	return targets, nil
+}
+
+func (h *Handler) invokeSessionsArchive(ctx context.Context, payload map[string]any) (any, error) {
+	targets, err := parseBatchSessionTargets(payload)
+	if err != nil {
+		return nil, err
+	}
+
+	var archived []map[string]any
+	var failed []map[string]any
+
+	for _, target := range targets {
+		aid, sid := target[0], target[1]
+		var updated map[string]any
+		var workerClosed bool
+		var aErr error
+
+		if h.options.SessionArchiver != nil {
+			updated, workerClosed, aErr = h.options.SessionArchiver(ctx, aid, sid)
+		} else {
+			existing, getErr := h.options.Store.GetSession(ctx, aid, sid)
+			if getErr != nil {
+				aErr = getErr
+			} else if existing == nil {
+				aErr = errors.New("not_found")
+			} else if st, _ := existing["status"].(string); st == "running" || st == "waiting_approval" {
+				aErr = errors.New("请先等待会话结束或停止后再归档")
+			} else {
+				if h.options.Client != nil && h.options.Client.Session != nil {
+					if cs, _ := existing["control_state"].(string); cs == "owned" {
+						nativeID, _ := existing["source_session_id"].(string)
+						if nativeID == "" {
+							nativeID = sid
+						}
+						connID, _ := existing["connection_id"].(string)
+						closeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+						receipt, closeErr := h.options.Client.Session.CloseSession(closeCtx, &sessiondv1.CloseSessionRequest{
+							Meta:    newCommandMeta("", ""),
+							Session: buildSessionRef(aid, nativeID, connID),
+						})
+						cancel()
+						if closeErr == nil && receipt != nil && receipt.OperationState == sessiondv1.OperationState_OPERATION_STATE_COMPLETED {
+							workerClosed = true
+						}
+					}
+				}
+				updated, aErr = h.options.Store.UpdateSession(ctx, aid, sid, map[string]any{
+					"archived":    true,
+					"archived_at": time.Now().UTC().Format(time.RFC3339Nano),
+				})
+				if aErr == nil && updated != nil {
+					if paused, pErr := h.options.Store.PauseArchivedSessionSchedules(ctx, aid, sid); pErr == nil {
+						for _, sched := range paused {
+							h.publishAgentScheduleUpsert(ctx, sched)
+						}
+					}
+					if h.options.Publisher != nil {
+						_ = h.options.Publisher.Publish(ctx, "session.upsert", updated)
+					}
+				}
+			}
+		}
+
+		if aErr != nil {
+			failed = append(failed, map[string]any{"agent_id": aid, "session_id": sid, "key": aid + "::" + sid, "error": aErr.Error()})
+			continue
+		}
+		archived = append(archived, map[string]any{
+			"agent_id":      aid,
+			"session_id":    sid,
+			"key":           aid + "::" + sid,
+			"title":         updated["title"],
+			"worker_closed": workerClosed,
+			"archived_at":   updated["archived_at"],
+		})
+	}
+
+	return map[string]any{
+		"ok":       len(failed) == 0,
+		"archived": archived,
+		"failed":   failed,
+		"count":    len(archived),
+	}, nil
+}
+
+func (h *Handler) invokeSessionsUnarchive(ctx context.Context, payload map[string]any) (any, error) {
+	targets, err := parseBatchSessionTargets(payload)
+	if err != nil {
+		return nil, err
+	}
+
+	var unarchived []map[string]any
+	var failed []map[string]any
+
+	for _, target := range targets {
+		aid, sid := target[0], target[1]
+		var updated map[string]any
+		var uErr error
+
+		if h.options.SessionUnarchiver != nil {
+			updated, uErr = h.options.SessionUnarchiver(ctx, aid, sid)
+		} else {
+			existing, getErr := h.options.Store.GetSession(ctx, aid, sid)
+			if getErr != nil {
+				uErr = getErr
+			} else if existing == nil {
+				uErr = errors.New("not_found")
+			} else {
+				updated, uErr = h.options.Store.UpdateSession(ctx, aid, sid, map[string]any{
+					"archived":    false,
+					"archived_at": nil,
+				})
+				if uErr == nil && updated != nil && h.options.Publisher != nil {
+					_ = h.options.Publisher.Publish(ctx, "session.upsert", updated)
+				}
+			}
+		}
+
+		if uErr != nil {
+			failed = append(failed, map[string]any{"agent_id": aid, "session_id": sid, "key": aid + "::" + sid, "error": uErr.Error()})
+			continue
+		}
+		unarchived = append(unarchived, map[string]any{
+			"agent_id":   aid,
+			"session_id": sid,
+			"key":        aid + "::" + sid,
+			"title":      updated["title"],
+		})
+	}
+
+	return map[string]any{
+		"ok":         len(failed) == 0,
+		"unarchived": unarchived,
+		"failed":     failed,
+		"count":      len(unarchived),
+	}, nil
+}
+
+func (h *Handler) invokeSessionsHandoff(ctx context.Context, payload map[string]any) (any, error) {
+	if h.options.SessionHandoff == nil {
+		return nil, NewAgentApiError("handoff_unavailable", "session handoff handler is not configured")
+	}
+	var aid, sid string
+	if rawKey, ok := payload["key"].(string); ok && strings.TrimSpace(rawKey) != "" {
+		trimmed := strings.TrimSpace(rawKey)
+		if !strings.Contains(trimmed, "::") {
+			return nil, NewAgentApiError("invalid_input", "key must be in agent_id::session_id format")
+		}
+		parts := strings.SplitN(trimmed, "::", 2)
+		aid, sid = strings.TrimSpace(parts[0]), strings.TrimSpace(parts[1])
+		if aid == "" || sid == "" {
+			return nil, NewAgentApiError("invalid_input", "key must be in agent_id::session_id format")
+		}
+	} else {
+		if v, ok := payload["source_agent_id"].(string); ok && strings.TrimSpace(v) != "" {
+			aid = strings.TrimSpace(v)
+		} else if v, ok := payload["agent_id"].(string); ok {
+			aid = strings.TrimSpace(v)
+		}
+		if v, ok := payload["source_session_id"].(string); ok && strings.TrimSpace(v) != "" {
+			sid = strings.TrimSpace(v)
+		} else if v, ok := payload["session_id"].(string); ok {
+			sid = strings.TrimSpace(v)
+		}
+	}
+	if aid == "" || sid == "" {
+		return nil, NewAgentApiError("invalid_input", "key (agent_id::session_id) or agent_id+session_id is required")
+	}
+
+	req := map[string]any{
+		"source_agent_id":   aid,
+		"source_session_id": sid,
+	}
+	for _, field := range []string{"target_agent_id", "provider", "model", "effort", "operation_id"} {
+		if v, ok := payload[field].(string); ok && strings.TrimSpace(v) != "" {
+			req[field] = strings.TrimSpace(v)
+		}
+	}
+	for _, field := range []string{"archive_source", "migrate_schedules"} {
+		if raw, exists := payload[field]; exists && raw != nil {
+			b, ok := raw.(bool)
+			if !ok {
+				return nil, NewAgentApiError("invalid_input", fmt.Sprintf("%s must be a boolean", field))
+			}
+			req[field] = b
+		}
+	}
+
+	res, err := h.options.SessionHandoff(ctx, req)
+	if err != nil {
+		return nil, NewAgentApiError("handoff_failed", err.Error())
+	}
+	return res, nil
+}
+
 func (h *Handler) invokeSessionsTree(ctx context.Context, payload map[string]any) (any, error) {
 	rootKey, _ := payload["key"].(string)
 
@@ -2568,6 +2818,115 @@ func (h *Handler) invokeBrowserScreenshot(ctx context.Context, payload map[strin
 	}
 
 	return snap, nil
+}
+
+func (h *Handler) invokeBrowserVisualCheck(ctx context.Context, payload map[string]any) (any, error) {
+	if h.options.BrowserInvoke != nil {
+		return h.options.BrowserInvoke(ctx, "browser.visual_check", payload)
+	}
+	if h.options.Store == nil {
+		return nil, NewAgentApiError("browser_visual_check_failed", "Store is not configured for decision model evaluation")
+	}
+
+	inputs := make([]decision.ImageInput, 0, 4)
+	labels := make([]string, 0, 4)
+	if rawSingle, _ := payload["image_path"].(string); strings.TrimSpace(rawSingle) != "" {
+		p := strings.TrimSpace(rawSingle)
+		inputs = append(inputs, decision.ImageInput{FilePath: p})
+		labels = append(labels, p)
+	}
+	if rawList, ok := payload["image_paths"]; ok && rawList != nil {
+		switch v := rawList.(type) {
+		case []string:
+			for _, item := range v {
+				if p := strings.TrimSpace(item); p != "" {
+					inputs = append(inputs, decision.ImageInput{FilePath: p})
+					labels = append(labels, p)
+				}
+			}
+		case []any:
+			for _, item := range v {
+				if p, ok := item.(string); ok && strings.TrimSpace(p) != "" {
+					inputs = append(inputs, decision.ImageInput{FilePath: strings.TrimSpace(p)})
+					labels = append(labels, strings.TrimSpace(p))
+				}
+			}
+		case string:
+			for _, item := range strings.Split(v, ",") {
+				if p := strings.TrimSpace(item); p != "" {
+					inputs = append(inputs, decision.ImageInput{FilePath: p})
+					labels = append(labels, p)
+				}
+			}
+		}
+	}
+
+	var snapURL, snapTitle, sessionKey string
+	if len(inputs) == 0 {
+		var err error
+		sessionKey, err = h.resolveBrowserSessionKey(ctx, payload)
+		if err != nil {
+			return nil, err
+		}
+		if h.options.BrowserManager == nil {
+			return nil, NewAgentApiError("browser_visual_check_failed", "Browser manager is not configured")
+		}
+		snap, err := h.options.BrowserManager.CaptureScreenshot(ctx, sessionKey, false, "")
+		if err != nil {
+			return nil, NewAgentApiError("browser_visual_check_failed", err.Error())
+		}
+		if snap == nil || strings.TrimSpace(snap.Screenshot) == "" {
+			return nil, NewAgentApiError("browser_visual_check_failed", "Captured browser screenshot is empty")
+		}
+		snapURL = snap.URL
+		snapTitle = snap.Title
+		inputs = append(inputs, decision.ImageInput{
+			MediaType: snap.MimeType,
+			DataURI:   snap.Screenshot,
+		})
+		labels = append(labels, snap.URL)
+	}
+
+	contextHint, _ := payload["context"].(string)
+	viewportHint, _ := payload["viewport_hint"].(string)
+	expectedGoal, _ := payload["expected_goal"].(string)
+
+	uiVerdict, err := decision.EvaluateUIVisualHealth(ctx, h.options.Store, decision.UIVisualCheckRequest{
+		Images:       inputs,
+		Labels:       labels,
+		Context:      contextHint,
+		ViewportHint: viewportHint,
+	})
+	if err != nil {
+		return nil, NewAgentApiError("browser_visual_check_failed", err.Error())
+	}
+
+	guardVerdict, _ := decision.EvaluateScreenGuard(ctx, h.options.Store, decision.ScreenGuardRequest{
+		Source:       "browser",
+		Image:        inputs[0],
+		PageURL:      snapURL,
+		Title:        snapTitle,
+		ExpectedGoal: expectedGoal,
+	})
+
+	res := map[string]any{
+		"ok":           uiVerdict.Passed,
+		"visual_check": uiVerdict,
+		"image_count":  len(inputs),
+	}
+	if guardVerdict != nil {
+		res["visual_guard"] = guardVerdict
+	}
+	if snapURL != "" {
+		res["url"] = snapURL
+	}
+	if snapTitle != "" {
+		res["title"] = snapTitle
+	}
+	if sessionKey != "" {
+		res["session_key"] = sessionKey
+	}
+	return res, nil
 }
 
 func (h *Handler) invokeBrowserCDP(ctx context.Context, payload map[string]any) (any, error) {

@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -657,5 +658,172 @@ func TestCompletionInAppAllowlistSilencesNonComposerButKeepsErrorsAndApprovals(t
 	}
 	if !foundUserDone {
 		t.Fatalf("Latest() must retain composer-initiated completion notice: %+v", latest)
+	}
+}
+
+func TestLatestNoticesSurviveEventsRollingRetentionPruningAndExcludeArchived(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.OpenWithOptions(filepath.Join(t.TempDir(), "retention.db"), store.Options{
+		SchemaMode:     store.SchemaMigrate,
+		EventRetention: 5,
+	})
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	if _, err := st.UpsertAgent(ctx, map[string]any{"id": "agy", "kind": "antigravity-ssh", "name": "AGY", "status": "ready"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.UpsertSession(ctx, map[string]any{
+		"id": "s-user", "agent_id": "agy", "title": "普通用户会话", "status": "idle",
+		"updated_at": time.Now().UTC().Format(time.RFC3339Nano),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.UpsertSession(ctx, map[string]any{
+		"id": "s-noosphere", "agent_id": "agy", "title": "识海 · 工作", "workspace": "/home/luwei/.astrorder/noosphere-realms/work",
+		"status": "idle", "updated_at": time.Now().UTC().Format(time.RFC3339Nano),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	userNotice, err := st.AppendEvent(ctx, store.Event{
+		ID: "notice-user-1", Type: EventType, AgentID: "agy", SessionID: "s-user",
+		Data: map[string]any{"key": "notice-user-1", "kind": "task_completed", "origin": "composer", "agent_id": "agy", "session_id": "s-user", "title": "会话已完成"},
+	})
+	if err != nil || userNotice == nil {
+		t.Fatalf("append user notice: %v", err)
+	}
+	realmNotice, err := st.AppendEvent(ctx, store.Event{
+		ID: "notice-realm-1", Type: EventType, AgentID: "agy", SessionID: "s-noosphere",
+		Data: map[string]any{"key": "notice-realm-1", "kind": "task_completed", "origin": "composer", "agent_id": "agy", "session_id": "s-noosphere", "title": "会话已完成"},
+	})
+	if err != nil || realmNotice == nil {
+		t.Fatalf("append realm notice: %v", err)
+	}
+
+	// Emit a silent scheduled-patrol notice on s-user plus 20 noisy events so
+	// the events table (retention=5) completely purges both notification.created rows.
+	if _, err := st.AppendEvent(ctx, store.Event{
+		ID: "notice-user-silent", Type: EventType, AgentID: "agy", SessionID: "s-user",
+		Data: map[string]any{"key": "notice-user-silent", "kind": "task_completed", "origin": "non_composer", "silent_in_app": true, "agent_id": "agy", "session_id": "s-user"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var lastCursor int64
+	for i := 0; i < 20; i++ {
+		ev, aErr := st.AppendEvent(ctx, store.Event{
+			ID:        fmt.Sprintf("noise-%d", i),
+			Type:      "session.upsert",
+			AgentID:   "agy",
+			SessionID: "s-user",
+			Data:      map[string]any{"id": "s-user", "agent_id": "agy", "status": "idle"},
+		})
+		if aErr != nil {
+			t.Fatal(aErr)
+		}
+		lastCursor = ev.Cursor
+	}
+
+	// Confirm the raw events table actually pruned the original notification rows.
+	rawRows, err := st.QueryRows(ctx, `SELECT count(*) AS cnt FROM events WHERE type=?`, EventType)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cnt, _ := rawRows[0]["cnt"].(int64); cnt != 0 {
+		t.Fatalf("expected events table to have pruned old notification.created rows, got cnt=%d", cnt)
+	}
+
+	// Latest() MUST still return both non-silent notices (ordinary + Noosphere realm).
+	SetCompletionInAppAllowlist(func(agentID, sessionID, turnID, source string) bool { return true })
+	defer SetCompletionInAppAllowlist(nil)
+
+	latest, err := Latest(ctx, st, lastCursor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := map[string]int64{}
+	for _, row := range latest {
+		key, _ := row["key"].(string)
+		cursor, _ := row["cursor"].(int64)
+		found[key] = cursor
+	}
+	if found["notice-user-1"] != userNotice.Cursor {
+		t.Fatalf("expected ordinary user notice to survive events pruning, got %+v", found)
+	}
+	if found["notice-realm-1"] != realmNotice.Cursor {
+		t.Fatalf("expected Noosphere realm notice to survive events pruning, got %+v", found)
+	}
+
+	// Archiving s-user excludes it from Latest() while keeping s-noosphere intact.
+	if _, err := st.UpdateSession(ctx, "agy", "s-user", map[string]any{"archived": true, "archived_at": time.Now().UTC().Format(time.RFC3339Nano)}); err != nil {
+		t.Fatal(err)
+	}
+	latestAfterArchive, err := Latest(ctx, st, lastCursor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(latestAfterArchive) != 1 || latestAfterArchive[0]["key"] != "notice-realm-1" {
+		t.Fatalf("expected archived session to be excluded from Latest(), got %+v", latestAfterArchive)
+	}
+}
+
+func TestAntigravityStaleHistoricalAcceptedCommandDoesNotBlockCompletionNotice(t *testing.T) {
+	ctx := context.Background()
+	st := testStore(t)
+	if _, err := st.UpsertAgent(ctx, map[string]any{"id": "agy", "kind": "antigravity-ssh", "name": "AGY SSH", "status": "ready"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.UpsertSession(ctx, map[string]any{
+		"id": "s-zombie", "agent_id": "agy", "title": "功能迭代", "status": "running",
+		"updated_at": time.Now().UTC().Format(time.RFC3339Nano),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Seed an orphaned historical "send" command stuck in "accepted" from weeks ago.
+	if _, _, err := st.CreateCommand(ctx, map[string]any{
+		"id": "cmd-zombie-old", "agent_id": "agy", "session_id": "s-zombie", "action": "send", "text": "旧任务",
+	}, "accepted"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.DB().ExecContext(ctx, `UPDATE commands SET created_at='2026-11-23 12:23:03', updated_at='2026-11-23 12:23:03' WHERE id='cmd-zombie-old'`); err != nil {
+		t.Fatal(err)
+	}
+
+	// Today's new user command completes cleanly.
+	if _, _, err := st.CreateCommand(ctx, map[string]any{
+		"id": "cmd-today-done", "agent_id": "agy", "session_id": "s-zombie", "action": "send", "text": "新任务",
+	}, "completed"); err != nil {
+		t.Fatal(err)
+	}
+
+	notices, err := Events(ctx, st.DB(), []store.Event{{
+		ID: "ev-today-done", Type: "command.upsert", AgentID: "agy", SessionID: "s-zombie",
+		Data: map[string]any{"id": "cmd-today-done", "action": "send", "state": "completed"},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(notices) != 1 || notices[0].Data["kind"] != "task_completed" || notices[0].Data["turn_id"] != "cmd-today-done" {
+		t.Fatalf("stale historical accepted command must not block newer completion notice, got %+v", notices)
+	}
+
+	// Today's failed command must also alert even with the 17-day-old zombie row present.
+	if _, _, err := st.CreateCommand(ctx, map[string]any{
+		"id": "cmd-today-fail", "agent_id": "agy", "session_id": "s-zombie", "action": "send", "text": "失败任务",
+	}, "failed"); err != nil {
+		t.Fatal(err)
+	}
+	failNotices, err := Events(ctx, st.DB(), []store.Event{{
+		ID: "ev-today-fail", Type: "command.upsert", AgentID: "agy", SessionID: "s-zombie",
+		Data: map[string]any{"id": "cmd-today-fail", "action": "send", "state": "failed"},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(failNotices) != 1 || failNotices[0].Data["kind"] != "task_failed" {
+		t.Fatalf("stale historical accepted command must not block newer failure notice, got %+v", failNotices)
 	}
 }

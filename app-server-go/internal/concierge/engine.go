@@ -71,6 +71,16 @@ type Service struct {
 	listeningTimer       *time.Timer
 	lastUserText         string
 	lastReply            *ReplySnapshot
+	progressCue          *ProgressCueSnapshot
+	voiceProgress        *voiceProgressTracker
+	voiceProgressTimings VoiceProgressTimings
+	avatarDisplayMode    string
+	avatarMiniCorner     string
+	avatarDisplaySeq     uint64
+	avatarDisplayReason  string
+	avatarDisplaySource  string
+	avatarDisplayAt      string
+	onAvatarDisplayFn    func(mode string)
 	stewardBusy          bool
 	stewardWatchID       string
 	stewardPendingSource string
@@ -126,6 +136,7 @@ func (s *Service) Close(ctx context.Context) error {
 		s.listeningTimer.Stop()
 		s.listeningTimer = nil
 	}
+	s.stopVoiceProgressLocked()
 	s.mu.Unlock()
 	done := make(chan struct{})
 	go func() {
@@ -152,7 +163,11 @@ func (s *Service) isMeetingSilent() bool {
 }
 
 func (s *Service) shouldSpeakForSource(source string, settings Settings) bool {
-	if s.isMeetingSilent() {
+	return shouldSpeakForSourceWithMeeting(source, settings, s.isMeetingSilent())
+}
+
+func shouldSpeakForSourceWithMeeting(source string, settings Settings, meetingSilent bool) bool {
+	if meetingSilent {
 		return false
 	}
 	switch settings.VoicePolicy {
@@ -163,6 +178,156 @@ func (s *Service) shouldSpeakForSource(source string, settings Settings) bool {
 	default: // remote_voice_only
 		return source == "ble_remote" || source == "voice_web" || source == "holo_voice" || source == "mobile_pwa"
 	}
+}
+
+// IsStewardBusy reports whether a bound persistent Steward turn is currently running.
+func (s *Service) IsStewardBusy() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.stewardBusy
+}
+
+// SetOnAvatarDisplayChange registers a hook notified whenever the avatar display mode
+// is explicitly changed (used by desktop-control overlay yield to respect Agent intent).
+func (s *Service) SetOnAvatarDisplayChange(fn func(mode string)) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.onAvatarDisplayFn = fn
+	s.mu.Unlock()
+}
+
+func normalizeAvatarDisplayMode(raw string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "fullscreen", "full", "stage", "expand", "max":
+		return AvatarDisplayFullscreen, true
+	case "mini", "compact", "corner", "small", "orb":
+		return AvatarDisplayMini, true
+	case "hidden", "hide", "invisible", "off", "none":
+		return AvatarDisplayHidden, true
+	default:
+		return "", false
+	}
+}
+
+func normalizeAvatarCorner(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "bottom_left", "bottom-left", "bl", "left":
+		return AvatarCornerBottomLeft
+	case "top_right", "top-right", "tr":
+		return AvatarCornerTopRight
+	case "top_left", "top-left", "tl":
+		return AvatarCornerTopLeft
+	default:
+		return AvatarCornerBottomRight
+	}
+}
+
+// AvatarDisplayStatus returns the current desktop holographic avatar display mode.
+func (s *Service) AvatarDisplayStatus() AvatarDisplayState {
+	if s == nil {
+		return AvatarDisplayState{Mode: AvatarDisplayFullscreen, Corner: AvatarCornerBottomRight, KeepVoice: true}
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	mode := s.avatarDisplayMode
+	if mode == "" {
+		mode = AvatarDisplayFullscreen
+	}
+	corner := s.avatarMiniCorner
+	if corner == "" {
+		corner = AvatarCornerBottomRight
+	}
+	return AvatarDisplayState{
+		Mode:      mode,
+		Corner:    corner,
+		KeepVoice: true,
+		Reason:    s.avatarDisplayReason,
+		Source:    s.avatarDisplaySource,
+		Seq:       s.avatarDisplaySeq,
+		UpdatedAt: s.avatarDisplayAt,
+	}
+}
+
+// SetAvatarDisplayMode switches the desktop holographic avatar between "fullscreen",
+// "mini" (floating corner orb), and "hidden" (completely hidden with continuous voice standby),
+// broadcasting a transient "concierge.avatar_display" command to desktop clients.
+func (s *Service) SetAvatarDisplayMode(ctx context.Context, req AvatarDisplayRequest) (AvatarDisplayState, error) {
+	if s == nil {
+		return AvatarDisplayState{}, fmt.Errorf("concierge service unavailable")
+	}
+	rawMode := strings.ToLower(strings.TrimSpace(req.Mode))
+	if rawMode == "" || rawMode == "status" || rawMode == "get" {
+		return s.AvatarDisplayStatus(), nil
+	}
+	mode, ok := normalizeAvatarDisplayMode(rawMode)
+	if !ok {
+		return AvatarDisplayState{}, fmt.Errorf("invalid avatar display mode %q (want fullscreen, mini, or hidden)", req.Mode)
+	}
+	keepVoice := true
+	if req.KeepVoice != nil {
+		keepVoice = *req.KeepVoice
+	}
+	source := strings.TrimSpace(req.Source)
+	if source == "" {
+		source = "agent"
+	}
+	reason := strings.TrimSpace(req.Reason)
+	nowStr := s.nowRFC3339()
+
+	s.mu.Lock()
+	s.avatarDisplayMode = mode
+	if strings.TrimSpace(req.Corner) != "" {
+		s.avatarMiniCorner = normalizeAvatarCorner(req.Corner)
+	} else if s.avatarMiniCorner == "" {
+		s.avatarMiniCorner = AvatarCornerBottomRight
+	}
+	corner := s.avatarMiniCorner
+	s.avatarDisplaySeq++
+	seq := s.avatarDisplaySeq
+	s.avatarDisplayReason = reason
+	s.avatarDisplaySource = source
+	s.avatarDisplayAt = nowStr
+	hook := s.onAvatarDisplayFn
+	s.mu.Unlock()
+
+	if hook != nil {
+		hook(mode)
+	}
+
+	res := AvatarDisplayState{
+		Mode:      mode,
+		Corner:    corner,
+		KeepVoice: keepVoice,
+		Reason:    reason,
+		Source:    source,
+		Seq:       seq,
+		UpdatedAt: nowStr,
+	}
+	if s.publisher != nil {
+		pubCtx := ctx
+		if pubCtx == nil || pubCtx.Err() != nil {
+			pubCtx = s.appCtx
+		}
+		if pubCtx == nil || pubCtx.Err() != nil {
+			pubCtx = context.Background()
+		}
+		_ = s.publisher.Publish(pubCtx, "concierge.avatar_display", map[string]any{
+			"mode":       res.Mode,
+			"corner":     res.Corner,
+			"keep_voice": res.KeepVoice,
+			"reason":     res.Reason,
+			"source":     res.Source,
+			"seq":        res.Seq,
+			"updated_at": res.UpdatedAt,
+		})
+	}
+	s.publishState(ctx)
+	return res, nil
 }
 
 // GetSettings returns the current normalized concierge settings.
@@ -250,6 +415,7 @@ func (s *Service) UpdateSettings(ctx context.Context, patch SettingsPatch) Setti
 		next.RealmSessionTitles = nil
 		s.stewardBusy = false
 		s.stewardWatchID = ""
+		s.stopVoiceProgressLocked()
 	}
 	if patch.RealmSessionKeys != nil {
 		next.RealmSessionKeys = cloneStringMap(patch.RealmSessionKeys)
@@ -275,6 +441,7 @@ func (s *Service) UpdateSettings(ctx context.Context, patch SettingsPatch) Setti
 		}
 		s.stewardBusy = false
 		s.stewardWatchID = ""
+		s.stopVoiceProgressLocked()
 		if patch.RealmSessionRealmID != nil {
 			if targetRealm := cleanRealmHint(*patch.RealmSessionRealmID); targetRealm != "" {
 				if next.RealmSessionKeys == nil {
@@ -474,7 +641,8 @@ func (s *Service) HandleUtterance(ctx context.Context, req UtteranceRequest) (Ut
 
 	// Stage 1: Fast UI / voice control shortcuts & status briefing (0ms).
 	if _, remainder, isNewSess := detectNewSessionCommand(text); isNewSess {
-		return s.NewStewardSessionForRealm(ctx, req.RealmID, remainder, source, false)
+		voiceMode := req.VoiceMode || isVoiceAutoRouteSource(source)
+		return s.newStewardSessionForRealm(ctx, req.RealmID, remainder, source, false, voiceMode)
 	}
 	if reply, planned, handled := s.tryFastControlCommand(ctx, text); handled {
 		s.mu.RLock()
@@ -989,6 +1157,10 @@ func (s *Service) NewStewardSession(ctx context.Context, openingPrompt string, s
 // (or the currently active Realm when realmID is empty), preserving other Realms' ongoing sessions
 // unless resetAll is true.
 func (s *Service) NewStewardSessionForRealm(ctx context.Context, realmID string, openingPrompt string, source string, resetAll bool) (UtteranceResponse, error) {
+	return s.newStewardSessionForRealm(ctx, realmID, openingPrompt, source, resetAll, isVoiceAutoRouteSource(source))
+}
+
+func (s *Service) newStewardSessionForRealm(ctx context.Context, realmID string, openingPrompt string, source string, resetAll bool, voiceMode bool) (UtteranceResponse, error) {
 	s.loadPersistentState(ctx)
 	if strings.TrimSpace(source) == "" {
 		source = "text"
@@ -1020,13 +1192,13 @@ func (s *Service) NewStewardSessionForRealm(ctx context.Context, realmID string,
 	}
 	s.stewardBusy = false
 	s.stewardWatchID = ""
+	s.stopVoiceProgressLocked()
 	settings := cloneSettings(s.settings)
 	s.persistLocked(ctx)
 	s.mu.Unlock()
 
 	if openingPrompt != "" && settings.HasBoundSteward() && s.sendToSteward != nil {
 		// Opening prompt with explicit realm honors it; otherwise auto-route via Decision Model!
-		voiceMode := isVoiceAutoRouteSource(source)
 		return s.sendToBoundSteward(ctx, openingPrompt, source, targetRealm, targetRealm == "", voiceMode, true)
 	}
 
@@ -1301,8 +1473,15 @@ func (s *Service) sendToBoundSteward(ctx context.Context, text, source, realmID 
 		}
 	}
 
+	opID := randomID("stwd")
+	if voiceMode && s.shouldSpeakForSource(source, settings) {
+		s.startVoiceProgressTracker(opID, text, source, settings)
+	} else {
+		s.stopVoiceProgress()
+	}
+
 	res, err := s.sendToSteward(ctx, StewardTurnRequest{
-		OperationID:        randomID("stwd"),
+		OperationID:        opID,
 		ExistingSessionKey: existingSessionKey,
 		ForceNewSession:    forceNew,
 		ProjectKey:         effectiveProjectKey,
@@ -1317,6 +1496,7 @@ func (s *Service) sendToBoundSteward(ctx context.Context, text, source, realmID 
 		VoiceMode:          voiceMode,
 	})
 	if err != nil {
+		s.stopVoiceProgress()
 		fallback := fmt.Sprintf("连接绑定项目化身失败（%s），请检查执行体是否在线。", err.Error())
 		shouldSpeak := s.shouldSpeakForSource(source, settings)
 		s.recordReply(ctx, fallback, shouldSpeak, source, 0)
@@ -1353,6 +1533,10 @@ func (s *Service) sendToBoundSteward(ctx context.Context, text, source, realmID 
 	s.stewardBusy = true
 	s.stewardWatchID = res.WatchID
 	s.stewardPendingSource = source
+	if s.voiceProgress != nil && s.voiceProgress.turnID == opID {
+		s.voiceProgress.watchID = res.WatchID
+		s.voiceProgress.childKey = res.SessionKey
+	}
 	s.persistLocked(ctx)
 	s.mu.Unlock()
 
@@ -1431,6 +1615,7 @@ func (s *Service) sendToBoundSteward(ctx context.Context, text, source, realmID 
 
 func (s *Service) handleStewardTurnCompleted(ctx context.Context, watch WatchCompletion) {
 	s.mu.Lock()
+	s.stopVoiceProgressLocked()
 	pendingSource := s.stewardPendingSource
 	if pendingSource == "" {
 		pendingSource = "text"
@@ -1602,6 +1787,30 @@ func (s *Service) tryFastControlCommand(ctx context.Context, text string) (strin
 		return "", PlannedAction{}, false
 	}
 
+	if containsAny(lower, "缩小化身", "迷你化身", "缩到角落", "切到迷你", "迷你模式", "角落模式", "变小圆球", "变成小圆球") {
+		_, _ = s.SetAvatarDisplayMode(ctx, AvatarDisplayRequest{
+			Mode:   AvatarDisplayMini,
+			Source: "voice_shortcut",
+			Reason: "user voice shortcut",
+		})
+		return "好的，已缩到屏幕角落，语音继续待命。", PlannedAction{Kind: "control_ui", Level: AutonomyL1, Title: "切换角落迷你化身", Reason: "avatar_mini"}, true
+	}
+	if containsAny(lower, "全屏化身", "放大化身", "展开化身", "切回全屏", "全屏语音球", "回到全屏") {
+		_, _ = s.SetAvatarDisplayMode(ctx, AvatarDisplayRequest{
+			Mode:   AvatarDisplayFullscreen,
+			Source: "voice_shortcut",
+			Reason: "user voice shortcut",
+		})
+		return "好的，已恢复全屏全息化身。", PlannedAction{Kind: "control_ui", Level: AutonomyL1, Title: "恢复全屏化身", Reason: "avatar_fullscreen"}, true
+	}
+	if containsAny(lower, "隐藏化身", "藏起化身", "把化身藏起来", "收起化身", "先藏起来") {
+		_, _ = s.SetAvatarDisplayMode(ctx, AvatarDisplayRequest{
+			Mode:   AvatarDisplayHidden,
+			Source: "voice_shortcut",
+			Reason: "user voice shortcut",
+		})
+		return "好的，我先藏起来不挡画面，随时叫我都听得到。", PlannedAction{Kind: "control_ui", Level: AutonomyL1, Title: "隐藏化身保持语音待命", Reason: "avatar_hidden"}, true
+	}
 	if containsAny(lower, "切换星核", "换成星核", "用星核", "星核皮肤", "切回星核") {
 		skin := SkinOrb
 		s.UpdateSettings(ctx, SettingsPatch{Skin: &skin})

@@ -1336,6 +1336,11 @@ func (h *Handler) invokeMindPreFlightList(ctx context.Context, payload map[strin
 	if err != nil {
 		return nil, mapNoosphereErr(err)
 	}
+	if rawLimit, ok := payload["limit"]; ok && rawLimit != nil {
+		if n, valid := parseLooseInt(rawLimit); valid && n > 0 && len(items) > n {
+			items = items[:n]
+		}
+	}
 	return map[string]any{"ok": true, "items": items, "total": len(items)}, nil
 }
 
@@ -1345,17 +1350,76 @@ func (h *Handler) invokeMindPreFlightResolve(ctx context.Context, payload map[st
 	if id == "" {
 		return nil, NewAgentApiError("invalid_input", "id is required")
 	}
-	action := payloadString(payload, "action")
-	note := payloadString(payload, "note")
-	updated, err := repo.ActOnPreFlightPack(ctx, id, noosphere.PreFlightActionRequest{
-		Action: action,
-		Note:   note,
-	})
+	req := noosphere.PreFlightActionRequest{
+		Action:     payloadString(payload, "action"),
+		Note:       payloadString(payload, "note"),
+		OptionID:   payloadString(payload, "option_id"),
+		UserInput:  payloadString(payload, "user_input"),
+		UserReason: payloadString(payload, "user_reason"),
+	}
+	if retry, ok := payload["retry_only"].(bool); ok {
+		req.RetryOnly = retry
+	}
+	updated, execOK, err := repo.ActOnTicket(ctx, id, req)
 	if err != nil {
 		return nil, mapNoosphereErr(err)
 	}
 	h.publishNoosphereChanged(ctx, "preflight", updated.RealmID)
-	return map[string]any{"ok": true, "pack": updated}, nil
+	return map[string]any{"ok": true, "execution_ok": execOK, "pack": updated}, nil
+}
+
+func (h *Handler) invokeMindCasesList(ctx context.Context, payload map[string]any) (any, error) {
+	repo := h.noosphereRepo()
+	realmRef := payloadString(payload, "realm_id")
+	if realmRef == "" {
+		realmRef = payloadString(payload, "realm")
+	}
+	mountID := payloadString(payload, "mount_id")
+	limit := 50
+	if rawLimit, ok := payload["limit"]; ok && rawLimit != nil {
+		if n, valid := parseLooseInt(rawLimit); valid && n > 0 {
+			limit = n
+		}
+	}
+	items, err := repo.ListDecisionCases(ctx, realmRef, mountID, limit)
+	if err != nil {
+		return nil, mapNoosphereErr(err)
+	}
+	overridden := 0
+	agreed := 0
+	for _, c := range items {
+		if c.Agreed {
+			agreed++
+		} else {
+			overridden++
+		}
+	}
+	return map[string]any{
+		"ok":         true,
+		"realm_id":   repo.ResolveRealmID(ctx, realmRef),
+		"items":      items,
+		"total":      len(items),
+		"agreed":     agreed,
+		"overridden": overridden,
+	}, nil
+}
+
+func (h *Handler) invokeMindMountsList(ctx context.Context, payload map[string]any) (any, error) {
+	repo := h.noosphereRepo()
+	realmRef := payloadString(payload, "realm_id")
+	if realmRef == "" {
+		realmRef = payloadString(payload, "realm")
+	}
+	items, err := repo.ListToolMounts(ctx, realmRef)
+	if err != nil {
+		return nil, mapNoosphereErr(err)
+	}
+	return map[string]any{
+		"ok":       true,
+		"realm_id": repo.ResolveRealmID(ctx, realmRef),
+		"items":    items,
+		"total":    len(items),
+	}, nil
 }
 
 func (h *Handler) invokeMindPreFlightReconcile(ctx context.Context, payload map[string]any) (any, error) {
@@ -1616,4 +1680,203 @@ func (h *Handler) invokeMindCoPilot(ctx context.Context, payload map[string]any)
 		req.RealmID = payloadString(payload, "realm")
 	}
 	return repo.EvaluateMeetingUtterance(ctx, req)
+}
+
+func (h *Handler) callerSessionContext(ctx context.Context, payload map[string]any) (workspace, projectName, projectID string) {
+	if h == nil || h.options.Store == nil {
+		return "", "", ""
+	}
+	agentID := payloadString(payload, "caller_agent_id")
+	sessionID := payloadString(payload, "caller_session_id")
+	if agentID == "" || sessionID == "" {
+		return "", "", ""
+	}
+	sess, err := h.options.Store.GetSession(ctx, agentID, sessionID)
+	if err != nil || sess == nil {
+		return "", "", ""
+	}
+	ws, _ := sess["workspace"].(string)
+	pName, _ := sess["project_name"].(string)
+	pID, _ := sess["project_id"].(string)
+	return strings.TrimSpace(ws), strings.TrimSpace(pName), strings.TrimSpace(pID)
+}
+
+func (h *Handler) invokeMindRecall(ctx context.Context, payload map[string]any) (any, error) {
+	repo := h.noosphereRepo()
+	var req noosphere.RecallRequest
+	if err := decodeIntoStruct(payload, &req); err != nil {
+		return nil, NewAgentApiError("invalid_input", err.Error())
+	}
+	if req.Query == "" {
+		req.Query = firstNonEmptyMindStr(payloadString(payload, "q"), payloadString(payload, "text"))
+	}
+	if req.RealmID == "" {
+		req.RealmID = payloadString(payload, "realm")
+	}
+	if req.ProjectKey == "" {
+		req.ProjectKey = payloadString(payload, "project")
+	}
+	if rawLim, ok := payload["limit"]; ok && rawLim != nil {
+		if n, valid := parseLooseInt(rawLim); valid && n > 0 {
+			req.Limit = n
+		}
+	}
+	if strings.TrimSpace(req.Query) == "" {
+		return nil, NewAgentApiError("invalid_input", "query is required")
+	}
+
+	// Auto-infer caller workspace & project when caller omitted both realm and project/workspace.
+	if req.RealmID == "" && req.ProjectKey == "" && req.Workspace == "" {
+		ws, pName, pID := h.callerSessionContext(ctx, payload)
+		if ws != "" {
+			req.Workspace = ws
+		}
+		if pName != "" {
+			req.ProjectKey = pName
+		} else if pID != "" {
+			req.ProjectKey = pID
+		}
+	}
+
+	resp, err := repo.Recall(ctx, req)
+	if err != nil {
+		return nil, mapNoosphereErr(err)
+	}
+	return resp, nil
+}
+
+func (h *Handler) invokeMindKnowledgeList(ctx context.Context, payload map[string]any) (any, error) {
+	repo := h.noosphereRepo()
+	filter := noosphere.KnowledgeFilter{
+		RealmID:    firstNonEmptyMindStr(payloadString(payload, "realm_id"), payloadString(payload, "realm")),
+		ProjectKey: firstNonEmptyMindStr(payloadString(payload, "project_key"), payloadString(payload, "project")),
+		Kind:       payloadString(payload, "kind"),
+		Status:     payloadString(payload, "status"),
+		Query:      firstNonEmptyMindStr(payloadString(payload, "query"), payloadString(payload, "q")),
+	}
+	if rawLim, ok := payload["limit"]; ok && rawLim != nil {
+		if n, valid := parseLooseInt(rawLim); valid && n > 0 {
+			filter.Limit = n
+		}
+	}
+	items, err := repo.ListKnowledge(ctx, filter)
+	if err != nil {
+		return nil, mapNoosphereErr(err)
+	}
+	return map[string]any{"ok": true, "items": items, "total": len(items)}, nil
+}
+
+func (h *Handler) invokeMindKnowledgeGet(ctx context.Context, payload map[string]any) (any, error) {
+	repo := h.noosphereRepo()
+	key := firstNonEmptyMindStr(
+		payloadString(payload, "id"),
+		payloadString(payload, "topic_key"),
+		payloadString(payload, "topic"),
+	)
+	if key == "" {
+		return nil, NewAgentApiError("invalid_input", "id or topic is required")
+	}
+	item, err := repo.GetKnowledge(ctx, key)
+	if err != nil {
+		return nil, mapNoosphereErr(err)
+	}
+	return map[string]any{"ok": true, "item": item}, nil
+}
+
+func (h *Handler) invokeMindKnowledgeUpsert(ctx context.Context, payload map[string]any) (any, error) {
+	repo := h.noosphereRepo()
+	var req noosphere.KnowledgeItem
+	if err := decodeIntoStruct(payload, &req); err != nil {
+		return nil, NewAgentApiError("invalid_input", err.Error())
+	}
+	explicitRealm := firstNonEmptyMindStr(payloadString(payload, "realm_id"), payloadString(payload, "realm"))
+	explicitProject := firstNonEmptyMindStr(payloadString(payload, "project_key"), payloadString(payload, "project"))
+	req.RealmID = explicitRealm
+	req.ProjectKey = explicitProject
+	if req.TopicKey == "" {
+		req.TopicKey = payloadString(payload, "topic")
+	}
+	if req.L0Summary == "" {
+		req.L0Summary = payloadString(payload, "summary")
+	}
+	if req.L1Overview == "" {
+		req.L1Overview = payloadString(payload, "overview")
+	}
+	if req.Body == "" {
+		req.Body = payloadString(payload, "content")
+	}
+	if req.SupersedesID == "" {
+		req.SupersedesID = payloadString(payload, "supersedes")
+	}
+	if rawTags, ok := payload["tags"]; ok && rawTags != nil {
+		if tags, tErr := parseStringListValue(rawTags, "tags"); tErr == nil {
+			req.Tags = tags
+		}
+	}
+
+	// Infer Realm (and ProjectKey if both were omitted) from verified caller session or project context.
+	if explicitRealm == "" && h.options.Store != nil {
+		ws, pName, pID := h.callerSessionContext(ctx, payload)
+		if explicitProject != "" {
+			projCtx := noosphere.ResolveProjectContextFromStore(ctx, h.options.Store, explicitProject, explicitProject, ws)
+			if rm, ok := repo.ResolveRealmForProject(ctx, projCtx.ProjectName, projCtx.Tags, projCtx.Workspace); ok {
+				req.RealmID = rm.ID
+			}
+		} else if ws != "" || pName != "" || pID != "" {
+			projCtx := noosphere.ResolveProjectContextFromStore(ctx, h.options.Store, pName, pID, ws)
+			if rm, ok := repo.ResolveRealmForProject(ctx, projCtx.ProjectName, projCtx.Tags, projCtx.Workspace); ok {
+				req.RealmID = rm.ID
+			}
+			if req.ProjectKey == "" {
+				if projCtx.ProjectName != "" {
+					req.ProjectKey = projCtx.ProjectName
+				} else if pName != "" {
+					req.ProjectKey = pName
+				}
+			}
+		}
+	}
+	if req.Provenance.SourceType == "" {
+		req.Provenance.SourceType = "agent"
+	}
+
+	saved, err := repo.UpsertKnowledge(ctx, req)
+	if err != nil {
+		return nil, mapNoosphereErr(err)
+	}
+	h.publishNoosphereChanged(ctx, "knowledge", saved.RealmID)
+	return map[string]any{"ok": true, "item": saved}, nil
+}
+
+func (h *Handler) invokeMindKnowledgeStatus(ctx context.Context, payload map[string]any) (any, error) {
+	repo := h.noosphereRepo()
+	id := firstNonEmptyMindStr(
+		payloadString(payload, "id"),
+		payloadString(payload, "topic_key"),
+		payloadString(payload, "topic"),
+	)
+	if id == "" {
+		return nil, NewAgentApiError("invalid_input", "id or topic is required")
+	}
+	status := payloadString(payload, "status")
+	verify, _ := payload["verify"].(bool)
+	saved, err := repo.SetKnowledgeStatus(ctx, id, status, verify)
+	if err != nil {
+		return nil, mapNoosphereErr(err)
+	}
+	h.publishNoosphereChanged(ctx, "knowledge", saved.RealmID)
+	return map[string]any{"ok": true, "item": saved}, nil
+}
+
+func (h *Handler) invokeMindKnowledgeDelete(ctx context.Context, payload map[string]any) (any, error) {
+	repo := h.noosphereRepo()
+	id := payloadString(payload, "id")
+	if id == "" {
+		return nil, NewAgentApiError("invalid_input", "id is required")
+	}
+	if err := repo.DeleteKnowledge(ctx, id); err != nil {
+		return nil, mapNoosphereErr(err)
+	}
+	h.publishNoosphereChanged(ctx, "knowledge", "")
+	return map[string]any{"ok": true, "deleted_id": id}, nil
 }

@@ -16,6 +16,7 @@ func Matches(method, path string) bool {
 		return method == http.MethodGet || method == http.MethodPut || method == http.MethodPatch
 	case BasePath + "/utterance",
 		BasePath + "/session/new",
+		BasePath + "/avatar/display",
 		BasePath + "/decisions/resolve",
 		BasePath + "/briefings/dismiss",
 		BasePath + "/jobs/clear",
@@ -122,7 +123,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		var req NewSessionRequest
 		_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 16*1024)).Decode(&req)
-		res, err := h.svc.NewStewardSessionForRealm(r.Context(), req.RealmID, req.Prompt, req.Source, req.ResetAll)
+		voiceMode := req.VoiceMode || isVoiceAutoRouteSource(req.Source)
+		res, err := h.svc.newStewardSessionForRealm(r.Context(), req.RealmID, req.Prompt, req.Source, req.ResetAll, voiceMode)
 		if err != nil {
 			writeJSONError(w, http.StatusBadRequest, err.Error())
 			return
@@ -165,6 +167,30 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, http.StatusOK, res)
+
+	case BasePath + "/avatar/display":
+		if r.Method != http.MethodPost {
+			writeMethodNotAllowed(w, http.MethodPost)
+			return
+		}
+		var req AvatarDisplayRequest
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8*1024)).Decode(&req); err != nil {
+			writeJSONError(w, http.StatusBadRequest, "Invalid avatar display payload")
+			return
+		}
+		if strings.TrimSpace(req.Source) == "" {
+			req.Source = "user"
+		}
+		res, err := h.svc.SetAvatarDisplayMode(r.Context(), req)
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":      true,
+			"display": res,
+			"state":   h.svc.Snapshot(r.Context()),
+		})
 
 	case BasePath + "/decisions/resolve":
 		if r.Method != http.MethodPost {

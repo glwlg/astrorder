@@ -88,12 +88,14 @@ type queryer interface {
 }
 
 // Latest supplies unread identities without treating session metadata as messages.
+// It reads from the durable session_notifications table so rolling events-table
+// retention (1000 rows) never erases unread indicators for idle sessions.
 func Latest(ctx context.Context, st *store.Store, through int64) ([]map[string]any, error) {
-	rows, err := st.QueryRows(ctx, `SELECT e.cursor,e.data FROM events e JOIN (
-		SELECT agent_id,session_id,max(cursor) AS cursor FROM events
-		WHERE type=? AND cursor<=? AND coalesce(json_extract(data,'$.silent_in_app'),0)=0 GROUP BY agent_id,session_id
-	) latest ON latest.cursor=e.cursor JOIN sessions s ON s.agent_id=e.agent_id AND s.id=e.session_id
-	WHERE s.ephemeral=0`, EventType, through)
+	rows, err := st.QueryRows(ctx, `SELECT n.cursor,n.data FROM session_notifications n JOIN (
+		SELECT agent_id,session_id,max(cursor) AS cursor FROM session_notifications
+		WHERE cursor<=? AND coalesce(json_extract(data,'$.silent_in_app'),0)=0 GROUP BY agent_id,session_id
+	) latest ON latest.cursor=n.cursor JOIN sessions s ON s.agent_id=n.agent_id AND s.id=n.session_id
+	WHERE s.ephemeral=0 AND s.archived=0`, through)
 	if err != nil {
 		return nil, err
 	}
@@ -286,8 +288,10 @@ func Events(ctx context.Context, db queryer, events []store.Event) ([]store.Even
 			// When steering a running Antigravity turn, agy resolves the prior prompt
 			// immediately on handoff while the steering command is still active
 			// (received/accepted/running). Suppress intermediate handoff receipts until
-			// no other send/enqueue command remains in flight for this session.
-			otherActive, err := hasOtherActiveTurnCommand(ctx, db, event.AgentID, event.SessionID, turn)
+			// no newer in-flight send/enqueue command remains for this session, without
+			// letting stale historic commands permanently silence future completions.
+			cmdState := text(data, "state")
+			otherActive, err := hasOtherActiveTurnCommand(ctx, db, event.AgentID, event.SessionID, turn, cmdState, status)
 			if err != nil {
 				return nil, err
 			}
@@ -345,12 +349,63 @@ func Events(ctx context.Context, db queryer, events []store.Event) ([]store.Even
 	return notices, nil
 }
 
-func hasOtherActiveTurnCommand(ctx context.Context, db queryer, agentID, sessionID, excludeID string) (bool, error) {
+func hasOtherActiveTurnCommand(ctx context.Context, db queryer, agentID, sessionID, excludeID, cmdState, sessionStatus string) (bool, error) {
+	var curRowID int64
+	var curUpdatedAt string
+	rowErr := db.QueryRowContext(ctx, `SELECT row_id, updated_at FROM commands
+		WHERE agent_id=? AND session_id=? AND id=?`,
+		agentID, sessionID, excludeID).Scan(&curRowID, &curUpdatedAt)
+	if rowErr != nil && rowErr != sql.ErrNoRows {
+		return false, rowErr
+	}
+
 	var count int
+	if rowErr == nil {
+		if cmdState == "completed" {
+			// A steer handoff always creates the steering command AFTER the completing
+			// command (row_id > curRowID). Older orphaned commands stuck in accepted
+			// from earlier turns/days must never suppress newer turn completions.
+			err := db.QueryRowContext(ctx, `SELECT count(*) FROM commands
+				WHERE agent_id=? AND session_id=? AND id<>? AND row_id>?
+					AND action IN ('send','enqueue')
+					AND state IN ('received','accepted','running')`,
+				agentID, sessionID, excludeID, curRowID).Scan(&count)
+			if err != nil {
+				return false, err
+			}
+			return count > 0, nil
+		}
+		// For failed/cancelled steer attempts, also suppress if the original turn
+		// (row_id < curRowID) is genuinely still active right now (recently updated
+		// and session not idle), while ignoring ancient orphaned commands.
+		if sessionStatus == "idle" {
+			err := db.QueryRowContext(ctx, `SELECT count(*) FROM commands
+				WHERE agent_id=? AND session_id=? AND id<>? AND row_id>?
+					AND action IN ('send','enqueue')
+					AND state IN ('received','accepted','running')`,
+				agentID, sessionID, excludeID, curRowID).Scan(&count)
+			if err != nil {
+				return false, err
+			}
+			return count > 0, nil
+		}
+		err := db.QueryRowContext(ctx, `SELECT count(*) FROM commands
+			WHERE agent_id=? AND session_id=? AND id<>?
+				AND action IN ('send','enqueue')
+				AND state IN ('received','accepted','running')
+				AND (row_id>? OR datetime(updated_at)>=datetime(?, '-2 hours'))`,
+			agentID, sessionID, excludeID, curRowID, curUpdatedAt).Scan(&count)
+		if err != nil {
+			return false, err
+		}
+		return count > 0, nil
+	}
+
 	err := db.QueryRowContext(ctx, `SELECT count(*) FROM commands
 		WHERE agent_id=? AND session_id=? AND id<>?
 			AND action IN ('send','enqueue')
-			AND state IN ('received','accepted','running')`,
+			AND state IN ('received','accepted','running')
+			AND datetime(updated_at)>=datetime('now', '-2 hours')`,
 		agentID, sessionID, excludeID).Scan(&count)
 	if err != nil {
 		return false, err

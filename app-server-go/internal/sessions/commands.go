@@ -127,10 +127,22 @@ func (h *Handler) Submit(ctx context.Context, payload map[string]any) (map[strin
 	}
 	h.invalidateHistoryCache(aid, sid)
 	if action == "send" || action == "enqueue" {
+		if archived, _ := session["archived"].(bool); archived {
+			if unarchived, uErr := h.store.UpdateSession(ctx, aid, sid, map[string]any{
+				"archived":    false,
+				"archived_at": nil,
+			}); uErr == nil && unarchived != nil {
+				session = unarchived
+				h.publishEvent(ctx, "session.upsert", unarchived)
+			}
+		}
 		cid := stringValue(stored, "id")
 		if isComposerOrigin(ctx) {
 			h.composerTurns.RecordComposerCommand(ctx, aid, sid, cid)
-		} else {
+		} else if action == "send" {
+			// Automated enqueues defer flipping LastOrigin until OnQueuedCommandDispatched
+			// so queueing a scheduled patrol while a user composer turn is running cannot
+			// silence the user's in-flight completion notice.
 			h.composerTurns.RecordAutomatedCommand(ctx, aid, sid, cid)
 		}
 	}

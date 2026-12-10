@@ -1515,6 +1515,10 @@ WHERE agent_id=? AND id=?`, title, workspace, status, sourceID, nullablePayload(
 	}
 	rows[0]["ephemeral"] = boolFromRow(rows[0]["ephemeral"])
 	rows[0]["handoff_context_consumed"] = boolFromRow(rows[0]["handoff_context_consumed"])
+	rows[0]["archived"] = boolFromRow(rows[0]["archived"])
+	if rows[0]["archived_at"] == "" {
+		rows[0]["archived_at"] = nil
+	}
 	return rows[0], nil
 }
 

@@ -370,6 +370,94 @@ func buildCommands() *commandDefinition {
 		},
 	}
 
+	buildBatchSessionPayload := func(values map[string]any) map[string]any {
+		payload := map[string]any{}
+		if keys, ok := values["key"].([]string); ok && len(keys) > 0 {
+			var flat []string
+			for _, item := range keys {
+				if trimmed := strings.TrimSpace(item); trimmed != "" {
+					flat = append(flat, trimmed)
+				}
+			}
+			if len(flat) == 1 {
+				payload["key"] = flat[0]
+			} else if len(flat) > 1 {
+				payload["keys"] = flat
+			}
+		}
+		for _, name := range []string{"agent_id", "session_id"} {
+			if value, ok := values[name].(string); ok && strings.TrimSpace(value) != "" {
+				payload[name] = strings.TrimSpace(value)
+			}
+		}
+		return payload
+	}
+
+	sessionsArchive := &commandDefinition{
+		name: "archive",
+		help: "Archive one or more idle sessions (closes worker RAM while preserving history and token stats)",
+		options: []optionDefinition{
+			{name: "key", flags: []string{"--key"}, metavar: "KEY", kind: kindString, repeatable: true, help: "Session key to archive (repeatable)"},
+			{name: "agent_id", flags: []string{"--agent-id"}, metavar: "AGENT_ID", kind: kindString, help: "Agent ID"},
+			{name: "session_id", flags: []string{"--session-id"}, metavar: "SESSION_ID", kind: kindString, help: "Session ID"},
+		},
+		capability: func(values map[string]any, _ Config) (string, map[string]any, error) {
+			return "sessions.archive", buildBatchSessionPayload(values), nil
+		},
+	}
+
+	sessionsUnarchive := &commandDefinition{
+		name: "unarchive",
+		help: "Restore one or more archived sessions back to the active list",
+		options: []optionDefinition{
+			{name: "key", flags: []string{"--key"}, metavar: "KEY", kind: kindString, repeatable: true, help: "Session key to unarchive (repeatable)"},
+			{name: "agent_id", flags: []string{"--agent-id"}, metavar: "AGENT_ID", kind: kindString, help: "Agent ID"},
+			{name: "session_id", flags: []string{"--session-id"}, metavar: "SESSION_ID", kind: kindString, help: "Session ID"},
+		},
+		capability: func(values map[string]any, _ Config) (string, map[string]any, error) {
+			return "sessions.unarchive", buildBatchSessionPayload(values), nil
+		},
+	}
+
+	sessionsHandoff := &commandDefinition{
+		name: "handoff",
+		help: "Create a fresh handoff session carrying context from an idle source session, optionally migrating schedules and archiving the source",
+		options: []optionDefinition{
+			{name: "key", flags: []string{"--key"}, metavar: "KEY", kind: kindString, help: "Source session key (agent_id::session_id)"},
+			{name: "agent_id", flags: []string{"--agent-id"}, metavar: "AGENT_ID", kind: kindString, help: "Source agent ID if --key is omitted"},
+			{name: "session_id", flags: []string{"--session-id"}, metavar: "SESSION_ID", kind: kindString, help: "Source session ID if --key is omitted"},
+			{name: "target_agent_id", flags: []string{"--target-agent-id"}, metavar: "TARGET_AGENT_ID", kind: kindString, help: "Target agent ID in the same environment (defaults to source agent)"},
+			{name: "provider", flags: []string{"--provider"}, metavar: "PROVIDER", kind: kindString, help: "Optional model provider override"},
+			{name: "model", flags: []string{"--model"}, metavar: "MODEL", kind: kindString, help: "Optional model override"},
+			{name: "effort", flags: []string{"--effort"}, metavar: "EFFORT", kind: kindString, help: "Optional reasoning effort override for non-Antigravity targets"},
+			{name: "operation_id", flags: []string{"--operation-id"}, metavar: "OP_ID", kind: kindString, help: "Optional idempotent operation ID"},
+			{name: "no_archive", flags: []string{"--no-archive"}, kind: kindBool, help: "Keep source session active instead of auto-archiving after handoff"},
+			{name: "no_migrate_schedules", flags: []string{"--no-migrate-schedules"}, kind: kindBool, help: "Do not migrate bound schedules from the source session"},
+		},
+		capability: func(values map[string]any, _ Config) (string, map[string]any, error) {
+			payload := map[string]any{}
+			for _, name := range []string{"key", "agent_id", "session_id", "target_agent_id", "provider", "model", "effort", "operation_id"} {
+				if value, ok := values[name].(string); ok && strings.TrimSpace(value) != "" {
+					payload[name] = strings.TrimSpace(value)
+				}
+			}
+			if _, hasKey := payload["key"]; !hasKey {
+				_, hasAgent := payload["agent_id"]
+				_, hasSess := payload["session_id"]
+				if !hasAgent || !hasSess {
+					return "", nil, errors.New("--key or both --agent-id and --session-id are required")
+				}
+			}
+			if noArch, _ := values["no_archive"].(bool); noArch {
+				payload["archive_source"] = false
+			}
+			if noMig, _ := values["no_migrate_schedules"].(bool); noMig {
+				payload["migrate_schedules"] = false
+			}
+			return "sessions.handoff", payload, nil
+		},
+	}
+
 	sessionsTree := &commandDefinition{
 		name: "tree",
 		help: "Query session hierarchy and satellite DAG topology",
@@ -505,6 +593,9 @@ func buildCommands() *commandDefinition {
 			sessionsSend,
 			sessionsStop,
 			sessionsDelete,
+			sessionsArchive,
+			sessionsUnarchive,
+			sessionsHandoff,
 			sessionsTree,
 			sessionsWatch,
 			sessionsUnwatch,
@@ -650,12 +741,55 @@ func buildCommands() *commandDefinition {
 		},
 	}
 
+	browserVisualCheck := &commandDefinition{
+		name: "visual-check",
+		help: "Run multimodal UI visual regression QA on the active browser tab or local screenshot file(s)",
+		options: []optionDefinition{
+			{name: "image", flags: []string{"--image", "--image-path", "-i"}, metavar: "PATH", kind: kindString, help: "Optional local screenshot file path (comma-separated for up to 4 files)"},
+			{name: "context", flags: []string{"--context", "-c"}, metavar: "CONTEXT", kind: kindString, help: "Description of the page or UI change being verified"},
+			{name: "viewport", flags: []string{"--viewport", "--viewport-hint"}, metavar: "VIEWPORT", kind: kindString, help: "Optional viewport/theme hint (e.g. 'desktop 1440x900 dark')"},
+			{name: "goal", flags: []string{"--goal", "--expected-goal"}, metavar: "GOAL", kind: kindString, help: "Optional expected visual goal to check"},
+			{name: "session_key", flags: []string{"--session-key", "--key"}, metavar: "SESSION_KEY", kind: kindString, help: "Session key (default from caller)"},
+		},
+		capability: func(values map[string]any, _ Config) (string, map[string]any, error) {
+			payload := map[string]any{}
+			if img, ok := values["image"].(string); ok && strings.TrimSpace(img) != "" {
+				parts := strings.Split(img, ",")
+				paths := make([]string, 0, len(parts))
+				for _, p := range parts {
+					if trimmed := strings.TrimSpace(p); trimmed != "" {
+						paths = append(paths, trimmed)
+					}
+				}
+				if len(paths) == 1 {
+					payload["image_path"] = paths[0]
+				} else if len(paths) > 1 {
+					payload["image_paths"] = paths
+				}
+			}
+			if ctxText, ok := values["context"].(string); ok && strings.TrimSpace(ctxText) != "" {
+				payload["context"] = strings.TrimSpace(ctxText)
+			}
+			if vp, ok := values["viewport"].(string); ok && strings.TrimSpace(vp) != "" {
+				payload["viewport_hint"] = strings.TrimSpace(vp)
+			}
+			if g, ok := values["goal"].(string); ok && strings.TrimSpace(g) != "" {
+				payload["expected_goal"] = strings.TrimSpace(g)
+			}
+			if sKey, ok := values["session_key"].(string); ok && sKey != "" {
+				payload["session_key"] = sKey
+			}
+			return "browser.visual_check", payload, nil
+		},
+	}
+
 	browser := &commandDefinition{
 		name: "browser",
 		help: "Control browser",
 		children: []*commandDefinition{
 			browserEval,
 			browserScreenshot,
+			browserVisualCheck,
 		},
 	}
 
@@ -2557,6 +2691,8 @@ func invoke(ctx context.Context, capability string, payload map[string]any, envL
 		timeout = defaultRequestTimeout
 		if capability == "browser.run" {
 			timeout = browserRequestTimeout
+		} else if capability == "sessions.handoff" {
+			timeout = 11 * time.Minute
 		} else if strings.HasPrefix(capability, "ext.desktop-control.") {
 			timeout = 120 * time.Second
 		} else if strings.HasPrefix(capability, "ext.colab-compute.") {

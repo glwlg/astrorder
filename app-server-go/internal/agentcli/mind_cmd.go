@@ -1017,6 +1017,80 @@ func buildMindCommand() *commandDefinition {
 		},
 	}
 
+	mindCasesList := &commandDefinition{
+		name: "list",
+		help: "List structured DecisionCases (brain suggestions vs owner choices and override reasons)",
+		options: []optionDefinition{
+			{name: "realm", flags: []string{"--realm", "-r"}, metavar: "REALM", kind: kindString, help: "Realm slug/ID"},
+			{name: "mount_id", flags: []string{"--mount-id"}, metavar: "MOUNT_ID", kind: kindString, help: "Optional tool mount ID filter"},
+			{name: "limit", flags: []string{"--limit"}, metavar: "N", kind: kindInteger, help: "Max decision cases to return (default 50)"},
+		},
+		capability: func(values map[string]any, _ Config) (string, map[string]any, error) {
+			payload := map[string]any{}
+			for _, k := range []string{"realm", "mount_id"} {
+				if v, ok := values[k].(string); ok && strings.TrimSpace(v) != "" {
+					payload[k] = strings.TrimSpace(v)
+				}
+			}
+			if n, ok := values["limit"].(int); ok && n > 0 {
+				payload["limit"] = n
+			}
+			return "mind.cases.list", payload, nil
+		},
+	}
+	mindCases := &commandDefinition{
+		name:     "cases",
+		help:     "Inspect structured DecisionCases & human override corrections (list)",
+		children: []*commandDefinition{mindCasesList},
+		options: []optionDefinition{
+			{name: "realm", flags: []string{"--realm", "-r"}, metavar: "REALM", kind: kindString, help: "Realm slug/ID"},
+			{name: "mount_id", flags: []string{"--mount-id"}, metavar: "MOUNT_ID", kind: kindString, help: "Optional tool mount ID filter"},
+			{name: "limit", flags: []string{"--limit"}, metavar: "N", kind: kindInteger, help: "Max decision cases to return"},
+		},
+		capability: func(values map[string]any, _ Config) (string, map[string]any, error) {
+			payload := map[string]any{}
+			for _, k := range []string{"realm", "mount_id"} {
+				if v, ok := values[k].(string); ok && strings.TrimSpace(v) != "" {
+					payload[k] = strings.TrimSpace(v)
+				}
+			}
+			if n, ok := values["limit"].(int); ok && n > 0 {
+				payload["limit"] = n
+			}
+			return "mind.cases.list", payload, nil
+		},
+	}
+
+	mindMountsList := &commandDefinition{
+		name: "list",
+		help: "List Noosphere ToolMounts binding live Astrorder connectors/resources to Realms",
+		options: []optionDefinition{
+			{name: "realm", flags: []string{"--realm", "-r"}, metavar: "REALM", kind: kindString, help: "Realm slug/ID"},
+		},
+		capability: func(values map[string]any, _ Config) (string, map[string]any, error) {
+			payload := map[string]any{}
+			if v, ok := values["realm"].(string); ok && strings.TrimSpace(v) != "" {
+				payload["realm"] = strings.TrimSpace(v)
+			}
+			return "mind.mounts.list", payload, nil
+		},
+	}
+	mindMounts := &commandDefinition{
+		name:     "mounts",
+		help:     "Inspect Noosphere ToolMounts and per-mount agreement stats (list)",
+		children: []*commandDefinition{mindMountsList},
+		options: []optionDefinition{
+			{name: "realm", flags: []string{"--realm", "-r"}, metavar: "REALM", kind: kindString, help: "Realm slug/ID"},
+		},
+		capability: func(values map[string]any, _ Config) (string, map[string]any, error) {
+			payload := map[string]any{}
+			if v, ok := values["realm"].(string); ok && strings.TrimSpace(v) != "" {
+				payload["realm"] = strings.TrimSpace(v)
+			}
+			return "mind.mounts.list", payload, nil
+		},
+	}
+
 	mindDream := &commandDefinition{
 		name: "dream",
 		help: "Run the Nightly Consolidation / Dreaming cycle immediately",
@@ -1276,10 +1350,197 @@ func buildMindCommand() *commandDefinition {
 		},
 	}
 
+	mindRecall := &commandDefinition{
+		name: "recall",
+		help: "On-demand unified RRF hybrid recall (Vector + FTS5 BM25 + Graph Diffusion) across L1 cognitive memory and L2 Knowledge Vault",
+		options: []optionDefinition{
+			{name: "query", flags: []string{"--query", "-q"}, metavar: "QUERY", kind: kindString, required: true, help: "Natural language or keyword query"},
+			{name: "realm", flags: []string{"--realm", "-r"}, metavar: "REALM", kind: kindString, help: "Optional realm ID, slug (work|invest|life), or name"},
+			{name: "project", flags: []string{"--project", "-p"}, metavar: "PROJECT", kind: kindString, help: "Optional project key/name to boost matching project L2 knowledge"},
+			{name: "workspace", flags: []string{"--workspace", "-w"}, metavar: "PATH", kind: kindString, help: "Optional workspace path used to infer Realm & project scope"},
+			{name: "layer", flags: []string{"--layer"}, metavar: "LAYER", kind: kindString, help: "Layer filter: all (default) | l1 | l2"},
+			{name: "detail", flags: []string{"--detail"}, metavar: "DETAIL", kind: kindString, help: "Detail level: l0 (default, compact summary) | l1 | full"},
+			{name: "limit", flags: []string{"--limit", "-n"}, metavar: "N", kind: kindInteger, help: "Max recall hits (default 8)"},
+			{name: "include_stale", flags: []string{"--include-stale"}, kind: kindBool, help: "Include stale/superseded items in recall results"},
+		},
+		capability: func(values map[string]any, _ Config) (string, map[string]any, error) {
+			payload := map[string]any{"query": strings.TrimSpace(values["query"].(string))}
+			for _, k := range []string{"realm", "project", "workspace", "layer", "detail"} {
+				if v, ok := values[k].(string); ok && strings.TrimSpace(v) != "" {
+					payload[k] = strings.TrimSpace(v)
+				}
+			}
+			if n, ok := values["limit"].(int); ok && n > 0 {
+				payload["limit"] = n
+			}
+			if b, ok := values["include_stale"].(bool); ok && b {
+				payload["include_stale"] = true
+			}
+			return "mind.recall", payload, nil
+		},
+	}
+
+	buildKnowledgeUpsertOptions := func(requireTopic bool) []optionDefinition {
+		return []optionDefinition{
+			{name: "id", flags: []string{"--id"}, metavar: "ID", kind: kindString, help: "Optional existing knowledge ID (know_...)"},
+			{name: "topic", flags: []string{"--topic", "--topic-key"}, metavar: "TOPIC_KEY", kind: kindString, required: requireTopic, help: "Stable topic key for in-place overwrite (e.g. k8s-oom-triage)"},
+			{name: "title", flags: []string{"--title"}, metavar: "TITLE", kind: kindString, required: true, help: "Concise knowledge title"},
+			{name: "summary", flags: []string{"--summary", "--l0"}, metavar: "L0", kind: kindString, help: "Crisp <=120 char L0 summary shown in mind recall"},
+			{name: "overview", flags: []string{"--overview", "--l1"}, metavar: "L1", kind: kindString, help: "Optional <=500 char L1 overview bullets"},
+			{name: "body", flags: []string{"--body", "--content"}, metavar: "CONTENT", kind: kindString, help: "Distilled Markdown knowledge body (never raw chat logs)"},
+			{name: "body_file", flags: []string{"--body-file"}, metavar: "PATH", kind: kindString, help: "Read knowledge body from UTF-8 Markdown file"},
+			{name: "kind", flags: []string{"--kind", "-k"}, metavar: "KIND", kind: kindString, help: "Kind: experience (default) | pattern | guide | project_rule | reference"},
+			{name: "realm", flags: []string{"--realm", "-r"}, metavar: "REALM", kind: kindString, help: "Optional realm slug/ID (or universal)"},
+			{name: "project", flags: []string{"--project", "-p"}, metavar: "PROJECT", kind: kindString, help: "Optional project key (empty for cross-project knowledge)"},
+			{name: "tags", flags: []string{"--tags"}, metavar: "CSV", kind: kindString, help: "Comma-separated tags"},
+			{name: "supersedes", flags: []string{"--supersedes"}, metavar: "ID_OR_TOPIC", kind: kindString, help: "Optional old knowledge ID or topic_key to mark superseded"},
+			{name: "source_ref", flags: []string{"--source-ref", "--ref"}, metavar: "REF", kind: kindString, help: "Optional idempotent source_ref"},
+		}
+	}
+	knowledgeUpsertHandler := func(values map[string]any, _ Config) (string, map[string]any, error) {
+		payload := map[string]any{
+			"title": strings.TrimSpace(values["title"].(string)),
+		}
+		for _, k := range []string{"id", "topic", "summary", "overview", "kind", "realm", "project", "supersedes", "source_ref"} {
+			if v, ok := values[k].(string); ok && strings.TrimSpace(v) != "" {
+				if k == "supersedes" {
+					payload["supersedes_id"] = strings.TrimSpace(v)
+				} else {
+					payload[k] = strings.TrimSpace(v)
+				}
+			}
+		}
+		bodyText := ""
+		if v, ok := values["body"].(string); ok && strings.TrimSpace(v) != "" {
+			bodyText = strings.TrimSpace(v)
+		}
+		if path, ok := values["body_file"].(string); ok && strings.TrimSpace(path) != "" {
+			raw, err := os.ReadFile(strings.TrimSpace(path))
+			if err != nil {
+				return "", nil, fmt.Errorf("read --body-file: %w", err)
+			}
+			bodyText = strings.TrimSpace(strings.TrimPrefix(string(raw), "\ufeff"))
+		}
+		if bodyText != "" {
+			payload["body"] = bodyText
+		}
+		if v, ok := values["tags"].(string); ok && strings.TrimSpace(v) != "" {
+			payload["tags"] = splitCSV(v)
+		}
+		return "mind.knowledge.upsert", payload, nil
+	}
+
+	mindLearn := &commandDefinition{
+		name:       "learn",
+		help:       "Distill and upsert a reusable troubleshooting pattern, engineering experience, guide, or project rule into L2 Knowledge Vault (updates in-place by --topic)",
+		options:    buildKnowledgeUpsertOptions(true),
+		capability: knowledgeUpsertHandler,
+	}
+
+	knowledgeList := &commandDefinition{
+		name: "list",
+		help: "List L2 Knowledge Vault entries with optional Realm, project, kind, status, and keyword filters",
+		options: []optionDefinition{
+			{name: "realm", flags: []string{"--realm", "-r"}, metavar: "REALM", kind: kindString, help: "Realm slug/ID"},
+			{name: "project", flags: []string{"--project", "-p"}, metavar: "PROJECT", kind: kindString, help: "Project key filter"},
+			{name: "kind", flags: []string{"--kind", "-k"}, metavar: "KIND", kind: kindString, help: "Kind: experience | pattern | guide | project_rule | reference"},
+			{name: "status", flags: []string{"--status"}, metavar: "STATUS", kind: kindString, help: "Status: active | stale | superseded | all"},
+			{name: "query", flags: []string{"--query", "-q"}, metavar: "QUERY", kind: kindString, help: "Keyword filter"},
+			{name: "limit", flags: []string{"--limit", "-n"}, metavar: "N", kind: kindInteger, help: "Max items (default 100)"},
+		},
+		capability: func(values map[string]any, _ Config) (string, map[string]any, error) {
+			payload := map[string]any{}
+			for _, k := range []string{"realm", "project", "kind", "status", "query"} {
+				if v, ok := values[k].(string); ok && strings.TrimSpace(v) != "" {
+					payload[k] = strings.TrimSpace(v)
+				}
+			}
+			if n, ok := values["limit"].(int); ok && n > 0 {
+				payload["limit"] = n
+			}
+			return "mind.knowledge.list", payload, nil
+		},
+	}
+
+	knowledgeGet := &commandDefinition{
+		name: "get",
+		help: "Read full L2 Knowledge Markdown body and verified_at timestamp by ID or topic_key",
+		options: []optionDefinition{
+			{name: "id", flags: []string{"--id"}, metavar: "ID", kind: kindString, help: "Knowledge item ID (know_...)"},
+			{name: "topic", flags: []string{"--topic", "--topic-key"}, metavar: "TOPIC_KEY", kind: kindString, help: "Knowledge topic_key"},
+		},
+		capability: func(values map[string]any, _ Config) (string, map[string]any, error) {
+			payload := map[string]any{}
+			if v, ok := values["id"].(string); ok && strings.TrimSpace(v) != "" {
+				payload["id"] = strings.TrimSpace(v)
+			}
+			if v, ok := values["topic"].(string); ok && strings.TrimSpace(v) != "" {
+				payload["topic"] = strings.TrimSpace(v)
+			}
+			if len(payload) == 0 {
+				return "", nil, errors.New("either --id or --topic is required")
+			}
+			return "mind.knowledge.get", payload, nil
+		},
+	}
+
+	knowledgeUpsert := &commandDefinition{
+		name:       "upsert",
+		help:       "Create or update an L2 Knowledge entry by ID, source_ref, or topic_key",
+		options:    buildKnowledgeUpsertOptions(false),
+		capability: knowledgeUpsertHandler,
+	}
+
+	knowledgeStatus := &commandDefinition{
+		name: "status",
+		help: "Update an L2 Knowledge entry's status (active|stale|superseded) and/or refresh verified_at",
+		options: []optionDefinition{
+			{name: "id", flags: []string{"--id"}, metavar: "ID", kind: kindString, required: true, help: "Knowledge item ID or topic_key"},
+			{name: "status", flags: []string{"--status"}, metavar: "STATUS", kind: kindString, help: "New status: active | stale | superseded"},
+			{name: "verify", flags: []string{"--verify"}, kind: kindBool, help: "Refresh verified_at timestamp to now"},
+		},
+		capability: func(values map[string]any, _ Config) (string, map[string]any, error) {
+			payload := map[string]any{"id": strings.TrimSpace(values["id"].(string))}
+			if v, ok := values["status"].(string); ok && strings.TrimSpace(v) != "" {
+				payload["status"] = strings.TrimSpace(v)
+			}
+			if b, ok := values["verify"].(bool); ok && b {
+				payload["verify"] = true
+			}
+			if payload["status"] == nil && payload["verify"] == nil {
+				return "", nil, errors.New("at least one of --status or --verify is required")
+			}
+			return "mind.knowledge.status", payload, nil
+		},
+	}
+
+	knowledgeDelete := &commandDefinition{
+		name: "delete",
+		help: "Delete an L2 Knowledge entry by ID",
+		options: []optionDefinition{
+			{name: "id", flags: []string{"--id"}, metavar: "ID", kind: kindString, required: true, help: "Knowledge item ID"},
+		},
+		capability: func(values map[string]any, _ Config) (string, map[string]any, error) {
+			return "mind.knowledge.delete", map[string]any{"id": strings.TrimSpace(values["id"].(string))}, nil
+		},
+	}
+
+	mindKnowledge := &commandDefinition{
+		name:     "knowledge",
+		help:     "Manage L2 Knowledge Vault (list, get, upsert, status, delete)",
+		children: []*commandDefinition{knowledgeList, knowledgeGet, knowledgeUpsert, knowledgeStatus, knowledgeDelete},
+		capability: func(map[string]any, Config) (string, map[string]any, error) {
+			return "mind.knowledge.list", map[string]any{}, nil
+		},
+	}
+
 	return &commandDefinition{
 		name: "mind",
-		help: "Operate Astrorder Noosphere / 识海 (overview, identity, realms, entities, relations, memories, capture, principles, schedule, conflicts, proposals, batch, capsule, assimilate, mirror, loops, briefing, council, decisions, preflight, dream, graphrag, pulse, domino, reflex, ghostwrite, style, saydo, warroom, copilot)",
+		help: "Operate Astrorder Noosphere / 识海 (recall, learn, knowledge, overview, identity, realms, entities, relations, memories, capture, principles, schedule, conflicts, proposals, batch, capsule, assimilate, mirror, loops, briefing, council, decisions, preflight, cases, mounts, dream, graphrag, pulse, domino, reflex, ghostwrite, style, saydo, warroom, copilot)",
 		children: []*commandDefinition{
+			mindRecall,
+			mindLearn,
+			mindKnowledge,
 			mindOverview,
 			mindIdentity,
 			mindRealms,
@@ -1300,6 +1561,8 @@ func buildMindCommand() *commandDefinition {
 			mindCouncil,
 			mindDecisions,
 			mindPreFlight,
+			mindCases,
+			mindMounts,
 			mindDream,
 			mindGraphRAG,
 			mindPulse,

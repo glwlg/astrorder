@@ -215,6 +215,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.handleUpdateSession(w, r, params.SessionID)
 	case "delete_session":
 		h.handleDeleteSession(w, r, params.SessionID)
+	case "archive_session":
+		h.handleArchiveSession(w, r, params.SessionID)
+	case "unarchive_session":
+		h.handleUnarchiveSession(w, r, params.SessionID)
 	case "batch_delete_sessions":
 		h.handleBatchDeleteSessions(w, r)
 	case "create_project":
