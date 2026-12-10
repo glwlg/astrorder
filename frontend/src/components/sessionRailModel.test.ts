@@ -383,4 +383,20 @@ describe('session rail hygiene', () => {
     expect(live['local-codex::s-bg']).toBeUndefined()
     expect(sessionActivityStatus(idleSession)).toBe('running')
   })
+
+  it('excludes archived sessions by default and exposes them only under archived filter', () => {
+    const active = railSession({ id: 'active-1', title: '活跃会话' })
+    const archived = railSession({
+      id: 'archived-1',
+      title: '归档大对话',
+      archived: true,
+      archived_at: '2026-12-09T10:00:00Z',
+    })
+    const activeGroups = buildProjectGroups([active, archived], {}, [], '', 'all')
+    expect(activeGroups.flatMap((g) => g.sessions).map((s) => s.id)).toEqual(['active-1'])
+
+    const archivedGroups = buildProjectGroups([active, archived], {}, [], '', 'archived')
+    expect(archivedGroups.flatMap((g) => g.sessions).map((s) => s.id)).toEqual(['archived-1'])
+    expect(archivedGroups[0]?.sessionCount).toBe(1)
+  })
 })

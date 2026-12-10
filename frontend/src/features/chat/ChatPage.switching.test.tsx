@@ -425,3 +425,53 @@ it('mounts or completely hides AgentCollabStage based on workspace-collab-stage 
     window.matchMedia = originalMatchMedia
   }
 })
+
+it('shows archived session banner in ChatPage and unarchives on one-click action', async () => {
+  useAstrorderStore.getState().resetRuntime()
+  const archivedSession = {
+    id: 'arch-s1',
+    agent_id: 'codex',
+    title: '归档历史会话',
+    workspace: null,
+    status: 'idle' as const,
+    updated_at: '2026-12-09T10:00:00Z',
+    archived: true,
+    archived_at: '2026-12-09T10:05:00Z',
+  }
+  useAstrorderStore.getState().hydrateBootstrap({
+    protocol_version: 1,
+    cursor: 1,
+    agents: [{ id: 'codex', name: 'Codex', kind: 'codex', status: 'ready', capabilities: ['chat'], limitation: null }],
+    sessions: [archivedSession],
+  })
+  vi.spyOn(api, 'syncSession').mockResolvedValue({ cursor: 1 } as never)
+  vi.spyOn(api, 'getMessages').mockResolvedValue({ items: [], next_cursor: null })
+  vi.spyOn(api, 'getCommands').mockResolvedValue({ items: [] })
+  vi.spyOn(api, 'getTasks').mockResolvedValue({ items: [] })
+  vi.spyOn(api, 'getSessionModel').mockResolvedValue({ model: 'model', provider: 'provider' })
+  vi.spyOn(api, 'listSessionSchedules').mockResolvedValue({ items: [] })
+  const unarchiveSpy = vi.spyOn(api, 'unarchiveSession').mockResolvedValue({
+    ok: true,
+    session: { ...archivedSession, archived: false, archived_at: null },
+  })
+
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  render(
+    <MantineProvider>
+      <QueryClientProvider client={client}>
+        <MemoryRouter initialEntries={['/chat/arch-s1?agent_id=codex']}>
+          <Routes>
+            <Route path="/chat/:sessionId" element={<ChatPage />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>
+    </MantineProvider>,
+  )
+
+  const banner = await screen.findByTestId('chat-archived-banner')
+  expect(banner).toHaveTextContent('此会话已归档，后台内存已释放（Token 统计完整保留）')
+  fireEvent.click(screen.getByRole('button', { name: '取消归档' }))
+  await waitFor(() => expect(unarchiveSpy).toHaveBeenCalledWith('arch-s1', 'codex'))
+  await waitFor(() => expect(screen.queryByTestId('chat-archived-banner')).toBeNull())
+  client.clear()
+})

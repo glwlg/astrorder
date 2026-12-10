@@ -19,12 +19,13 @@ import {
   api,
   resolveWsAuthToken,
   type ConciergeLiveState,
+  type ConciergeProgressCue,
   type NoosphereOpenLoop,
   type NoospherePreFlightPack,
 } from '../../../api/client'
 import { realmAccentColor } from '../../noosphere/constellationLayout'
 import { buildLocalVoiceStreamUrl } from '../../chat/localVoiceStream'
-import { ChunkedTTSPlayer } from '../../../utils/ttsPlayer'
+import { ChunkedTTSPlayer, splitTTSSentences } from '../../../utils/ttsPlayer'
 import { HolographicCoreCanvas, type HoloCoreMood } from './HolographicCoreCanvas'
 import './mobileNoosphere.css'
 
@@ -33,6 +34,7 @@ type SheetTab = 'cards' | 'radar'
 
 const EXIT_HOLD_DELAY_MS = 120
 const EXIT_HOLD_DURATION_MS = 650
+const PROGRESS_CUE_MAX_AGE_MS = 12_000
 
 function readBearerHeaders(): Record<string, string> {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' }
@@ -122,6 +124,8 @@ export function MobileNoospherePage({ onExit, onOpenNoosphere }: MobileNoosphere
   })
   const [realmLocked, setRealmLocked] = useState<boolean>(false)
   const [awaitingReply, setAwaitingReply] = useState(false)
+  const [progressTick, setProgressTick] = useState(0)
+  const [liveProgressText, setLiveProgressText] = useState('')
   const [micState, setMicState] = useState<MicState>('idle')
   const [isSpeakingIn, setIsSpeakingIn] = useState(false)
   const [isSynthesizingTTS, setIsSynthesizingTTS] = useState(false)
@@ -150,8 +154,14 @@ export function MobileNoospherePage({ onExit, onOpenNoosphere }: MobileNoosphere
   const unmuteTimerRef = useRef<number | null>(null)
   const mutedRef = useRef(false)
   const speakingOutRef = useRef(false)
+  const finalSpeakPendingRef = useRef(false)
+  const finalSpeakSeqRef = useRef(0)
   const hasHydratedReplyRef = useRef(false)
   const lastSpokenReplyIdRef = useRef<string>('')
+  const lastSpokenProgressIdRef = useRef<string>('')
+  const awaitingReplyRef = useRef(false)
+  awaitingReplyRef.current = awaitingReply
+  const sendingUtteranceRef = useRef(false)
   const mountedRef = useRef(true)
   const holdRef = useRef<{
     active: boolean
@@ -189,6 +199,10 @@ export function MobileNoospherePage({ onExit, onOpenNoosphere }: MobileNoosphere
 
   const settingsRef = useRef(mobileStateQuery.data?.state?.settings)
   settingsRef.current = mobileStateQuery.data?.state?.settings
+  const stewardBusyRef = useRef(false)
+  stewardBusyRef.current = Boolean(mobileStateQuery.data?.state?.steward_busy)
+  const meetingSilentRef = useRef(false)
+  meetingSilentRef.current = Boolean(mobileStateQuery.data?.state?.meeting_silent)
 
   useEffect(() => {
     const cfg = mobileStateQuery.data?.state?.settings
@@ -222,12 +236,57 @@ export function MobileNoospherePage({ onExit, onOpenNoosphere }: MobileNoosphere
   }, [syncServerMute])
 
   const stopTTS = useCallback(() => {
+    if (unmuteTimerRef.current) {
+      window.clearTimeout(unmuteTimerRef.current)
+      unmuteTimerRef.current = null
+    }
+    finalSpeakSeqRef.current += 1
+    finalSpeakPendingRef.current = false
     speakingOutRef.current = false
     setIsSynthesizingTTS(false)
     setIsSpeakingOut(false)
     ttsPlayerRef.current?.stop()
     syncServerMute()
   }, [syncServerMute])
+
+  const speakProgress = useCallback(
+    async (text: string) => {
+      const clean = text.trim()
+      if (!clean || splitTTSSentences(clean).length === 0) return
+      const cfg = settingsRef.current
+      if (cfg?.voice_policy === 'muted' || meetingSilentRef.current) return
+      if (finalSpeakPendingRef.current) return
+
+      if (unmuteTimerRef.current) {
+        window.clearTimeout(unmuteTimerRef.current)
+        unmuteTimerRef.current = null
+      }
+      speakingOutRef.current = true
+      syncServerMute()
+
+      await ttsPlayerRef.current?.speak(clean, {
+        voice: cfg?.tts_voice || 'auto',
+        rate: Number(cfg?.tts_rate || 1.05),
+        fallbackToBrowser: true,
+        audioContext: audioCtxRef.current,
+        priority: 'progress',
+        onStart: () => {
+          if (!mountedRef.current || finalSpeakPendingRef.current) return
+          speakingOutRef.current = true
+          syncServerMute()
+          setIsSpeakingOut(true)
+          triggerPulse()
+        },
+        onEnd: () => {
+          if (!mountedRef.current || finalSpeakPendingRef.current) return
+          speakingOutRef.current = false
+          setIsSpeakingOut(false)
+          schedulePostTTSUnmute()
+        },
+      })
+    },
+    [schedulePostTTSUnmute, syncServerMute, triggerPulse],
+  )
 
   const speakReply = useCallback(
     async (text: string) => {
@@ -236,9 +295,15 @@ export function MobileNoospherePage({ onExit, onOpenNoosphere }: MobileNoosphere
       const cfg = settingsRef.current
       if (cfg?.voice_policy === 'muted') return
 
-      stopTTS()
-      // Keep mic muted & orb in "working" gyroscope while synthesizing; only morph to
-      // "speaking" cymatic bloom inside onStart at the exact moment audio begins playing!
+      if (unmuteTimerRef.current) {
+        window.clearTimeout(unmuteTimerRef.current)
+        unmuteTimerRef.current = null
+      }
+      const replySeq = ++finalSpeakSeqRef.current
+      finalSpeakPendingRef.current = true
+      // Keep mic muted continuously across any seamless progress -> final handoff;
+      // do not call stopTTS() unconditionally so ChunkedTTSPlayer can finish a short
+      // active progress cue smoothly while prefetching final chunk 0 in parallel.
       speakingOutRef.current = true
       setIsSynthesizingTTS(true)
       syncServerMute()
@@ -248,14 +313,17 @@ export function MobileNoospherePage({ onExit, onOpenNoosphere }: MobileNoosphere
         rate: Number(cfg?.tts_rate || 1.05),
         fallbackToBrowser: true,
         audioContext: audioCtxRef.current,
+        priority: 'final',
         onStart: () => {
-          if (!mountedRef.current) return
+          if (!mountedRef.current || replySeq !== finalSpeakSeqRef.current) return
+          speakingOutRef.current = true
+          syncServerMute()
           setIsSynthesizingTTS(false)
           setIsSpeakingOut(true)
           triggerPulse()
         },
         onError: () => {
-          if (!mountedRef.current) return
+          if (!mountedRef.current || replySeq !== finalSpeakSeqRef.current) return
           setIsSynthesizingTTS(false)
           notifications.show({
             color: 'cyan',
@@ -265,7 +333,8 @@ export function MobileNoospherePage({ onExit, onOpenNoosphere }: MobileNoosphere
           })
         },
         onEnd: () => {
-          if (!mountedRef.current) return
+          if (!mountedRef.current || replySeq !== finalSpeakSeqRef.current) return
+          finalSpeakPendingRef.current = false
           speakingOutRef.current = false
           setIsSynthesizingTTS(false)
           setIsSpeakingOut(false)
@@ -273,8 +342,58 @@ export function MobileNoospherePage({ onExit, onOpenNoosphere }: MobileNoosphere
         },
       })
     },
-    [schedulePostTTSUnmute, stopTTS, syncServerMute, triggerPulse],
+    [schedulePostTTSUnmute, syncServerMute, triggerPulse],
   )
+
+  const handleProgressCue = useCallback(
+    (rawCue: ConciergeProgressCue | null | undefined) => {
+      if (!rawCue || typeof rawCue !== 'object') return
+      const cueId = String(rawCue.id || '').trim()
+      const cueText = String(rawCue.text || '').trim()
+      if (!cueId || !cueText) return
+      if (cueId === lastSpokenProgressIdRef.current) return
+
+      if (rawCue.created_at) {
+        const createdMs = Date.parse(rawCue.created_at)
+        if (Number.isFinite(createdMs) && Date.now() - createdMs > PROGRESS_CUE_MAX_AGE_MS) {
+          return
+        }
+      }
+
+      if (!awaitingReplyRef.current && !stewardBusyRef.current && !sendingUtteranceRef.current) {
+        return
+      }
+
+      lastSpokenProgressIdRef.current = cueId
+      if (awaitingReplyRef.current) {
+        setProgressTick((n) => n + 1)
+      }
+      setLiveProgressText(cueText)
+
+      const cfg = settingsRef.current
+      if (cfg?.voice_policy === 'muted' || meetingSilentRef.current) return
+
+      const shouldSpeakOnMobile =
+        rawCue.source === 'mobile_pwa'
+          ? Boolean(rawCue.mobile_should_speak ?? rawCue.should_speak)
+          : Boolean(rawCue.should_speak)
+      if (!shouldSpeakOnMobile) return
+
+      void speakProgress(cueText)
+    },
+    [speakProgress],
+  )
+
+  useEffect(() => {
+    const onConciergeProgress = (ev: Event) => {
+      const detail = (ev as CustomEvent<ConciergeProgressCue | undefined>).detail
+      handleProgressCue(detail)
+    }
+    window.addEventListener('astrorder:concierge-progress', onConciergeProgress)
+    return () => {
+      window.removeEventListener('astrorder:concierge-progress', onConciergeProgress)
+    }
+  }, [handleProgressCue])
 
   const sendUtteranceMutation = useMutation({
     mutationFn: (payload: string | { text: string; autoRoute?: boolean; voiceMode?: boolean }) => {
@@ -289,8 +408,13 @@ export function MobileNoospherePage({ onExit, onOpenNoosphere }: MobileNoosphere
         voice_mode: voiceMode || undefined,
       })
     },
+    onMutate: () => {
+      sendingUtteranceRef.current = true
+    },
     onSuccess: (res) => {
+      sendingUtteranceRef.current = false
       setTextDraft('')
+      setLiveProgressText('')
       if (res.routed_realm_id && res.routed_realm_id !== realmId) {
         setRealmId(res.routed_realm_id)
       }
@@ -317,6 +441,7 @@ export function MobileNoospherePage({ onExit, onOpenNoosphere }: MobileNoosphere
       }
     },
     onError: (err: Error) => {
+      sendingUtteranceRef.current = false
       notifications.show({ title: '发送失败', message: err.message, color: 'red' })
     },
   })
@@ -333,6 +458,7 @@ export function MobileNoospherePage({ onExit, onOpenNoosphere }: MobileNoosphere
         lastSpokenReplyIdRef.current = res.state.last_reply.id
       }
       setAwaitingReply(false)
+      setLiveProgressText('')
       invalidateAll()
       triggerPulse()
       if (res.spoken_reply) void speakReply(res.spoken_reply)
@@ -348,29 +474,43 @@ export function MobileNoospherePage({ onExit, onOpenNoosphere }: MobileNoosphere
     if (!hasHydratedReplyRef.current) {
       hasHydratedReplyRef.current = true
       lastSpokenReplyIdRef.current = reply?.id || ''
+      if (st?.progress_cue) {
+        handleProgressCue(st.progress_cue)
+      }
       return
     }
-    if (!reply?.id || reply.id === lastSpokenReplyIdRef.current) return
-    lastSpokenReplyIdRef.current = reply.id
+    if (reply?.id && reply.id !== lastSpokenReplyIdRef.current) {
+      lastSpokenReplyIdRef.current = reply.id
+      setLiveProgressText('')
 
-    const shouldSpeakOnMobile =
-      reply.source === 'mobile_pwa'
-        ? Boolean(reply.mobile_should_speak ?? reply.should_speak)
-        : Boolean(reply.should_speak)
-    if (shouldSpeakOnMobile && !st?.meeting_silent && reply.text?.trim()) {
-      setAwaitingReply(false)
-      void speakReply(reply.text)
-    } else if (!st?.steward_busy) {
-      setAwaitingReply(false)
+      const shouldSpeakOnMobile =
+        reply.source === 'mobile_pwa'
+          ? Boolean(reply.mobile_should_speak ?? reply.should_speak)
+          : Boolean(reply.should_speak)
+      if (shouldSpeakOnMobile && !st?.meeting_silent && reply.text?.trim()) {
+        setAwaitingReply(false)
+        void speakReply(reply.text)
+      } else if (!st?.steward_busy) {
+        setAwaitingReply(false)
+      }
+      return
     }
-  }, [mobileStateQuery.isSuccess, mobileStateQuery.data?.state, speakReply])
+    if (st?.progress_cue) {
+      handleProgressCue(st.progress_cue)
+    } else if (!st?.steward_busy && !awaitingReplyRef.current) {
+      setLiveProgressText('')
+    }
+  }, [mobileStateQuery.isSuccess, mobileStateQuery.data?.state, handleProgressCue, speakReply])
 
   // Safety guard so fast polling never runs indefinitely if a Steward turn times out silently.
   useEffect(() => {
     if (!awaitingReply) return
-    const timer = window.setTimeout(() => setAwaitingReply(false), 90_000)
+    const timer = window.setTimeout(() => {
+      setAwaitingReply(false)
+      setLiveProgressText('')
+    }, 90_000)
     return () => window.clearTimeout(timer)
-  }, [awaitingReply])
+  }, [awaitingReply, progressTick])
 
   const actPreFlightMutation = useMutation({
     mutationFn: async (vars: {
@@ -987,6 +1127,9 @@ export function MobileNoospherePage({ onExit, onOpenNoosphere }: MobileNoosphere
       data-mobile-noosphere="true"
       onContextMenu={(e) => e.preventDefault()}
     >
+      <div className="mnoo-sr-only sr-only" role="status" aria-live="polite" aria-atomic="true">
+        {liveProgressText}
+      </div>
       {/* Accessible Top Bar: Visible Exit, Compact Realm Switcher, Full Noosphere Link */}
       {inRouter && <VoiceRouterNavigateBridge onBind={bindNavigate} />}
       <div className="mnoo-top-bar" role="navigation" aria-label="识海语音导航">

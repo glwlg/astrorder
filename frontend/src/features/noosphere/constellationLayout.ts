@@ -160,15 +160,19 @@ export function memoryKindLabel(kind: string): string {
 export function provenanceLabel(sourceType?: string, fallback?: string): string {
   switch (sourceType) {
     case 'meeting':
-      return '会议记录'
+      return '会议纪要'
     case 'todo_feedback':
       return '待办校准'
     case 'session':
-      return '会话提取'
+      return '会话提炼'
     case 'mirror':
       return '快速推演'
+    case 'nightly_agent':
+      return '识海深度梳理'
+    case 'nightly_dreamer':
+      return '图谱关联发现'
     case 'agent':
-      return 'Agent 记录'
+      return '识海会话梳理'
     case 'manual':
       return '手动记录'
     default:

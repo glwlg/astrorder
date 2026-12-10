@@ -142,6 +142,7 @@ function renderPulse(
     proposals?: NoosphereProposal[]
     briefings?: NoosphereBattleBriefing[]
     dreamTimeLabel?: string
+    nightlySchedule?: React.ComponentProps<typeof PulseSpace>['nightlySchedule']
   } = {},
 ) {
   const overview = makeOverview(activeRealmId)
@@ -157,6 +158,7 @@ function renderPulse(
         briefings={overrides.briefings || []}
         preflightPacks={[]}
         dreamRuns={[]}
+        nightlySchedule={overrides.nightlySchedule}
         mirrorPrompt=""
         onMirrorPromptChange={vi.fn()}
         mirrorResult={null}
@@ -242,6 +244,9 @@ describe('PulseSpace realm-adaptive layout', () => {
     expect(container.textContent).toContain('每日 04:30')
     expect(container.textContent).not.toContain('本页保持纯净')
     expect(container.textContent).not.toMatch(/会前简报|OA 待审批|GitLab CI|待审事项|承诺追踪|自动规则|精力复盘|核查代码与日志|待对方交付/)
+    // Unified Tool Mount Center & Decision Log are available in Life realm without office clutter
+    expect(screen.getByTestId('tool-mount-center')).toBeInTheDocument()
+    expect(screen.getByTestId('pulse-decision-log-card')).toBeInTheDocument()
   })
 
   it('renders custom realm with custom mode copy instead of forcing Life copy', () => {
@@ -318,8 +323,8 @@ describe('PulseSpace realm-adaptive layout', () => {
     expect(screen.getByText('会前简报')).toBeInTheDocument()
     expect(screen.getByText('承诺追踪')).toBeInTheDocument()
     expect(screen.getByTestId('pulse-schedule-radar-card')).toBeInTheDocument()
-    expect(screen.getByText('自动规则 (0/0)')).toBeInTheDocument()
-    expect(screen.getByRole('heading', { name: /待审事项/ })).toBeInTheDocument()
+    expect(screen.getByText('工具挂载中心 (0/0)')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: /决策记录与一致率/ })).toBeInTheDocument()
     expect(screen.getByRole('heading', { name: /精力复盘/ })).toBeInTheDocument()
 
     cleanup()
@@ -485,5 +490,40 @@ describe('PulseSpace realm-adaptive layout', () => {
     fireEvent.click(acceptBtn)
     expect(resolveSpy).toHaveBeenCalledTimes(1)
     expect(resolveSpy).toHaveBeenCalledWith('prop_bind_astrorder', 'accept', undefined)
+  })
+
+  it('shows flagship nightly schedule status and deep-consolidation provenance instead of legacy snippet counts', () => {
+    renderPulse('realm_work', {
+      nightlySchedule: {
+        exists: true,
+        enabled: true,
+        realm_id: 'realm_work',
+        realm_name: '工作',
+        daily_time: '03:00',
+        last_run_at: '2026-12-09T19:00:00Z',
+      },
+      proposals: [
+        {
+          id: 'prop_etcd_rule',
+          realm_id: 'realm_work',
+          kind: 'memory',
+          status: 'pending',
+          title: 'K8s Master etcd 存储选型红线',
+          summary:
+            '国联 K8s 集群采购结论：Master 节点 etcd 必须使用独立低延迟 SSD（fsync < 10ms），严禁与日志盘共享机械盘导致选主抖动。',
+          confidence: 0.92,
+          payload: {},
+          provenance: {
+            source_type: 'nightly_agent',
+            source_title: 'K8s 集群存储架构评审',
+          },
+          created_at: '2026-12-10T03:02:00Z',
+        },
+      ],
+    })
+
+    expect(screen.getByText(/上次深度整理/)).toBeInTheDocument()
+    expect(screen.getByText(/由工作域识海会话提炼独立知识点/)).toBeInTheDocument()
+    expect(screen.getByText(/来源：识海深度梳理（K8s 集群存储架构评审）/)).toBeInTheDocument()
   })
 })

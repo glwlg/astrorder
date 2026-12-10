@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type TouchEvent as ReactTouchEvent } from 'react'
 import { createPortal } from 'react-dom'
-import { IconChevronDown, IconChevronRight, IconDotsVertical, IconPlus } from '@tabler/icons-react'
+import { IconArchive, IconArchiveOff, IconChevronDown, IconChevronRight, IconDotsVertical, IconPlus } from '@tabler/icons-react'
 import {
   CopyDocsIcon,
   DatabaseIcon,
@@ -29,14 +29,16 @@ import { hapticFeedback } from './mobileGestures'
 type SessionMenu = { session: Session; x: number; y: number }
 type ProjectMenu = { project: ProjectGroup; x: number; y: number }
 
-export function MobileSessionDrawer({ groups, pins, pinnedProjects, selectedKey, appearance, onSelect, onPin, onPinProject, onCreate, onRenameProject, onDeleteProject, onDeleteSession, onManageProjectDatabase, onCopyProjectPath, agents, onHandoffSession, onRenameSession, onCopySessionId, onForkSession, onForkWorktreeSession, isSearching, searchHits, searchLoading, onSelectSearchHit }: {
-  groups: ProjectGroup[]; pins: Record<string, boolean>; selectedKey: string; appearance: ProjectAppearanceMap
+export function MobileSessionDrawer({ groups, archivedSessions = [], pins, pinnedProjects, selectedKey, appearance, onSelect, onPin, onPinProject, onCreate, onRenameProject, onDeleteProject, onDeleteSession, onArchiveSession, onUnarchiveSession, onManageProjectDatabase, onCopyProjectPath, agents, onHandoffSession, onRenameSession, onCopySessionId, onForkSession, onForkWorktreeSession, isSearching, searchHits, searchLoading, onSelectSearchHit }: {
+  groups: ProjectGroup[]; archivedSessions?: Session[]; pins: Record<string, boolean>; selectedKey: string; appearance: ProjectAppearanceMap
   onSelect: (session: Session) => void; onPin: (session: Session) => void
   pinnedProjects: string[]; onPinProject: (project: ProjectGroup) => void
   onCreate?: (project: ProjectGroup) => void
   onRenameProject?: (project: ProjectGroup) => void
   onDeleteProject?: (project: ProjectGroup, event?: { clientX: number; clientY: number }) => void
   onDeleteSession?: (session: Session, event?: { clientX: number; clientY: number }) => void
+  onArchiveSession?: (session: Session) => void
+  onUnarchiveSession?: (session: Session) => void
   onManageProjectDatabase?: (project: ProjectGroup) => void
   onCopyProjectPath?: (project: ProjectGroup) => void
   agents?: Record<string, Agent>
@@ -60,6 +62,7 @@ export function MobileSessionDrawer({ groups, pins, pinnedProjects, selectedKey,
   const { isUnread } = useSessionUnread()
   const [expanded, setExpanded] = useState<Record<string, boolean>>({})
   const [pinnedExpanded, setPinnedExpanded] = useState(false)
+  const [archivedExpanded, setArchivedExpanded] = useState(false)
   const [sessionMenu, setSessionMenu] = useState<SessionMenu | null>(null)
   const [projectMenu, setProjectMenu] = useState<ProjectMenu | null>(null)
   const suppressSelect = useRef(false)
@@ -275,6 +278,29 @@ export function MobileSessionDrawer({ groups, pins, pinnedProjects, selectedKey,
         </div>}
       </section>
     })}
+    {archivedSessions.length > 0 && (
+      <section className="m-archived-sessions" aria-label="已归档会话">
+        <div className="m-project">
+          <button
+            type="button"
+            className="m-project-toggle"
+            aria-expanded={archivedExpanded || Boolean(isSearching)}
+            aria-label={`已归档 (${archivedSessions.length})`}
+            onClick={() => setArchivedExpanded((prev) => !prev)}
+          >
+            {archivedExpanded || isSearching ? <IconChevronDown size={15} /> : <IconChevronRight size={15} />}
+            <IconArchive size={15} aria-hidden="true" />
+            <b>已归档</b>
+            <span>{archivedSessions.length}</span>
+          </button>
+        </div>
+        {(archivedExpanded || isSearching) && (
+          <div className="m-project-sessions">
+            {archivedSessions.map(row)}
+          </div>
+        )}
+      </section>
+    )}
     {isSearching && (searchLoading || (searchHits && searchHits.length > 0)) && (
       <section className="m-msg-search-section" aria-label="历史消息命中">
         <div className="m-msg-search-head">
@@ -340,7 +366,17 @@ export function MobileSessionDrawer({ groups, pins, pinnedProjects, selectedKey,
               setSessionMenu(null)
             }}
           >
-            <HandoffTransferIcon size={18} />转交
+            <HandoffTransferIcon size={18} />交接
+          </button>
+        )}
+        {sessionMenu.session.archived && onUnarchiveSession && (
+          <button role="menuitem" onClick={() => { onUnarchiveSession(sessionMenu.session); setSessionMenu(null) }}>
+            <IconArchiveOff size={18} />取消归档
+          </button>
+        )}
+        {!sessionMenu.session.archived && onArchiveSession && sessionActivityStatus(sessionMenu.session, commands) !== 'running' && sessionActivityStatus(sessionMenu.session, commands) !== 'waiting_approval' && (
+          <button role="menuitem" onClick={() => { onArchiveSession(sessionMenu.session); setSessionMenu(null) }}>
+            <IconArchive size={18} />归档
           </button>
         )}
         {onDeleteSession && <button role="menuitem" onClick={() => { onDeleteSession(sessionMenu.session, { clientX: sessionMenu.x, clientY: sessionMenu.y }); setSessionMenu(null) }}>

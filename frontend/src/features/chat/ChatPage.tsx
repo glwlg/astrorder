@@ -1,4 +1,4 @@
-import { IconGitFork } from '@tabler/icons-react'
+import { IconArchive, IconArchiveOff, IconGitFork } from '@tabler/icons-react'
 import {
   ClockCounterClockwiseIcon,
   GitBranchIcon,
@@ -197,6 +197,27 @@ function ChatPageBody() {
   const [forkWorktree, setForkWorktree] = useState(false)
   const [forkBranchName, setForkBranchName] = useState('')
   const [forkLoading, setForkLoading] = useState(false)
+  const [unarchiving, setUnarchiving] = useState(false)
+
+  const handleUnarchiveSelected = useCallback(async () => {
+    if (!selected || unarchiving) return
+    setUnarchiving(true)
+    try {
+      const res = await api.unarchiveSession(selected.id, selected.agent_id)
+      const nextSession: Session = res?.session
+        ? { ...selected, ...res.session, archived: false, archived_at: null }
+        : { ...selected, archived: false, archived_at: null }
+      useAstrorderStore.getState().upsertSession(nextSession)
+      notifications.show({ color: 'teal', message: '已取消归档' })
+    } catch (err) {
+      notifications.show({
+        color: 'red',
+        message: err instanceof Error ? err.message : '取消归档失败，请重试',
+      })
+    } finally {
+      setUnarchiving(false)
+    }
+  }, [selected, unarchiving])
   const handoffPeer = useAstrorderStore(
     useShallow((state): { session: Session; direction: 'from' | 'to' } | null => {
       if (!selected) return null
@@ -745,6 +766,28 @@ function ChatPageBody() {
         }}
       >
         <section className="chat-column">
+          {selected.archived && (
+            <div className="chat-archived-banner" role="status" data-testid="chat-archived-banner">
+              <Group justify="space-between" align="center" gap="sm" wrap="nowrap">
+                <Group gap={8} wrap="nowrap" style={{ minWidth: 0 }}>
+                  <IconArchive size={15} style={{ flexShrink: 0, opacity: 0.8 }} aria-hidden="true" />
+                  <Text size="xs" c="dimmed">
+                    此会话已归档，后台内存已释放（Token 统计完整保留）
+                  </Text>
+                </Group>
+                <Button
+                  size="compact-xs"
+                  variant="light"
+                  color="gray"
+                  leftSection={<IconArchiveOff size={13} />}
+                  loading={unarchiving}
+                  onClick={() => void handleUnarchiveSelected()}
+                >
+                  取消归档
+                </Button>
+              </Group>
+            </div>
+          )}
           {!isOfficeMode && (
             <SessionRuntimeBar key={scopeKey(selected.agent_id, selected.id)} commands={commands} tasks={runtimeTasks} backgroundError={background.error} onTaskOpen={(task) => { setTaskSelection({ id: task.id, agent_id: task.agent_id, session_id: task.session_id }); openTaskDetails() }} />
           )}

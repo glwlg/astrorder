@@ -100,7 +100,7 @@ describe('Plugin gating across Sidecar, SessionToolsMenu, and ModelGatewaySettin
     expect(screen.queryByRole('button', { name: '更多会话工具' })).toBeNull()
   })
 
-  it('gates OpenViking, BrowserEngine, and UsageGateway cards in ModelGatewaySettingsPage by plugin state', async () => {
+  it('gates BrowserEngine and UsageGateway cards in ModelGatewaySettingsPage by plugin state', async () => {
     vi.spyOn(api, 'getAiProviders').mockResolvedValue({
       providers: [],
       default_provider_id: '',
@@ -121,7 +121,6 @@ describe('Plugin gating across Sidecar, SessionToolsMenu, and ModelGatewaySettin
     usePluginSettingsStore.setState({
       enabledPlugins: {
         [WORKSPACE_ANALYTICS_GATEWAY_PLUGIN_ID]: false,
-        [MEMORY_VIEWER_PLUGIN_ID]: false,
         [BROWSER_VIEWER_PLUGIN_ID]: false,
       },
       hydrated: true,
@@ -140,10 +139,89 @@ describe('Plugin gating across Sidecar, SessionToolsMenu, and ModelGatewaySettin
 
     expect(screen.getByRole('heading', { name: 'AI 供应商' })).toBeInTheDocument()
     expect(screen.getByText('默认通用模型')).toBeInTheDocument()
+    expect(screen.getByText('语义检索向量模型（Embedding）')).toBeInTheDocument()
     expect(screen.getByText('决策模型服务')).toBeInTheDocument()
     expect(screen.queryByText('LLM 网关与模型同步')).toBeNull()
     expect(screen.queryByText('OpenViking 记忆与知识库网关')).toBeNull()
     expect(screen.queryByText('浏览器自动任务')).toBeNull()
+  })
+
+  it('saves and tests Embedding model config in AiProvidersSettingsSection', async () => {
+    const baseCfg = {
+      providers: [
+        {
+          id: 'prov_magpie',
+          name: 'Magpie 网关',
+          protocol: 'openai' as const,
+          vendor: 'magpie',
+          base_url: 'https://magpie.internal/v1',
+          api_key_set: true,
+          masked_key: 'sk-****1234',
+          models: ['gpt-4.1', 'group/eb'],
+          enabled: true,
+          sensitive_safe: true,
+        },
+      ],
+      default_provider_id: 'prov_magpie',
+      default_model: 'gpt-4.1',
+      default_reasoning: 'low',
+      effective_configured: true,
+      effective_model: 'gpt-4.1',
+      effective_provider_name: 'Magpie 网关',
+      embedding_provider_id: 'prov_magpie',
+      embedding_model: 'group/eb',
+      effective_embedding_configured: true,
+      effective_embedding_model: 'group/eb',
+      effective_embedding_provider_name: 'Magpie 网关',
+    }
+    vi.spyOn(api, 'getAiProviders').mockResolvedValue(baseCfg)
+    vi.spyOn(api, 'getSystemOneConfig').mockResolvedValue({
+      mode: 'official',
+      model: '',
+      configured: false,
+      masked_key: '',
+      gateway_configured: false,
+      gateway_type: 'opencodex',
+      gateway_url: '',
+    })
+    const saveEmbedSpy = vi.spyOn(api, 'setEmbeddingAiProvider').mockResolvedValue(baseCfg)
+    const testEmbedSpy = vi.spyOn(api, 'testEmbeddingAiProvider').mockResolvedValue({
+      ok: true,
+      provider_id: 'prov_magpie',
+      provider_name: 'Magpie 网关',
+      model: 'group/eb',
+      dims: 1024,
+      latency_ms: 48,
+    })
+
+    usePluginSettingsStore.setState({
+      enabledPlugins: {
+        [WORKSPACE_ANALYTICS_GATEWAY_PLUGIN_ID]: false,
+        [BROWSER_VIEWER_PLUGIN_ID]: false,
+      },
+      hydrated: true,
+    })
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <MantineProvider>
+            <ModelGatewaySettingsPage />
+          </MantineProvider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+
+    expect(await screen.findByText('Magpie 网关 · group/eb')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '测试向量' }))
+    expect(await screen.findByText(/连通正常 · group\/eb · 1024 维 · 48ms/)).toBeInTheDocument()
+    expect(testEmbedSpy).toHaveBeenCalledWith({ provider_id: 'prov_magpie', model: 'group/eb' })
+
+    fireEvent.click(screen.getByRole('button', { name: '保存向量设置' }))
+    await vi.waitFor(() => {
+      expect(saveEmbedSpy).toHaveBeenCalledWith({ provider_id: 'prov_magpie', model: 'group/eb' })
+    })
   })
 
   it('hides disabled workspace nav modules, command-compression settings tab, and stops todayUsage polling in Sidebar', async () => {

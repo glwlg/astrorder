@@ -351,4 +351,117 @@ describe('buildActionInboxItems', () => {
 
     expect(items.map((i) => i.sessionId)).toEqual(['s-code'])
   })
+
+  it('never lets broad or ordinary excludedWorkspaces silence non-Noosphere sessions', () => {
+    const ordinaryCodeChat = makeSession({
+      id: 's-code',
+      title: '修复登录鉴权',
+      workspace: '/home/fixture/workspace/astrorder',
+      status: 'idle',
+    })
+    const siblingInBoundRepo = makeSession({
+      id: 's-pm-normal',
+      title: '普通项目开发会话',
+      workspace: '/home/fixture/workspace/glgc/pm',
+      status: 'idle',
+    })
+    const realmSession = makeSession({
+      id: 's-realm-work',
+      title: '工作域日常',
+      workspace: '/home/fixture/.astrorder/noosphere-realms/work',
+      status: 'idle',
+    })
+
+    const makeNotice = (id: string, cursor: number): EventNotification => ({
+      key: `n-${id}`,
+      agent_id: 'agent-1',
+      session_id: id,
+      kind: 'task_completed',
+      title: '会话已完成',
+      message: `${id} · 会话已完成`,
+      created_at: `2026-12-09T10:0${cursor}:00Z`,
+      cursor,
+    })
+
+    const items = buildActionInboxItems({
+      sessions: [ordinaryCodeChat, siblingInBoundRepo, realmSession],
+      agents: { 'agent-1': readyAgent },
+      approvals: {},
+      messages: {},
+      notifications: {
+        'n-s-code': makeNotice('s-code', 1),
+        'n-s-pm-normal': makeNotice('s-pm-normal', 2),
+        'n-s-realm-work': makeNotice('s-realm-work', 3),
+      },
+      isUnread: () => true,
+      excludedWorkspaces: new Set(['/', '/home/fixture', '/home/fixture/workspace/glgc/pm']),
+    })
+
+    expect(items.map((i) => i.sessionId)).toEqual(['s-pm-normal', 's-code'])
+  })
+
+  it('excludes archived sessions from all Action Inbox categories', () => {
+    const archivedApproval = makeSession({
+      id: 's-arch-app',
+      title: '归档待审批',
+      status: 'waiting_approval',
+      archived: true,
+      archived_at: '2026-12-09T11:00:00Z',
+    })
+    const archivedReady = makeSession({
+      id: 's-arch-ready',
+      title: '归档已完成',
+      status: 'idle',
+      archived: true,
+      archived_at: '2026-12-09T11:00:00Z',
+    })
+    const activeReady = makeSession({
+      id: 's-active-ready',
+      title: '活跃已完成',
+      status: 'idle',
+    })
+
+    const items = buildActionInboxItems({
+      sessions: [archivedApproval, archivedReady, activeReady],
+      agents: { 'agent-1': readyAgent },
+      approvals: {
+        'ap-arch': {
+          id: 'ap-arch',
+          agent_id: 'agent-1',
+          session_id: 's-arch-app',
+          title: '旧审批',
+          detail: 'cmd',
+          state: 'pending',
+          target_id: 'ap-arch',
+          data: {},
+        },
+      },
+      messages: {},
+      notifications: {
+        'n-arch': {
+          key: 'n-arch',
+          agent_id: 'agent-1',
+          session_id: 's-arch-ready',
+          kind: 'task_completed',
+          title: '会话已完成',
+          message: '归档已完成 · 会话已完成',
+          created_at: '2026-12-09T10:00:00Z',
+          cursor: 10,
+        },
+        'n-active': {
+          key: 'n-active',
+          agent_id: 'agent-1',
+          session_id: 's-active-ready',
+          kind: 'task_completed',
+          title: '会话已完成',
+          message: '活跃已完成 · 会话已完成',
+          created_at: '2026-12-09T10:01:00Z',
+          cursor: 11,
+        },
+      },
+      isUnread: () => true,
+    })
+
+    expect(items.map((i) => i.sessionId)).toEqual(['s-active-ready'])
+  })
 })

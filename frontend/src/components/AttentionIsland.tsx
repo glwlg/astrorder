@@ -8,10 +8,12 @@ import {
   IconArrowRight,
   IconBolt,
   IconCheck,
+  IconChecks,
   IconChevronDown,
   IconChevronUp,
   IconInfoCircle,
   IconLayoutGrid,
+  IconMessageCircle,
   IconMessageQuestion,
   IconUsers,
   IconX,
@@ -40,8 +42,14 @@ import { notificationPath } from '../domain/notifications'
 import { newCommandId, scopeKey } from '../domain/semantics'
 import type { Approval, Command, EventNotification, Session } from '../domain/types'
 import { selectSessions, useAstrorderStore } from '../state/store'
+import { useSessionUnread } from '../hooks/useSessionUnread'
 import { AgentBrandIcon } from './AgentBrandIcon'
-import { displaySessionTitle, selectLiveActivityStatuses } from './sessionRailModel'
+import {
+  displaySessionTitle,
+  isHiddenRailSession,
+  isManagedNoosphereWorkspace,
+  selectLiveActivityStatuses,
+} from './sessionRailModel'
 import { isUserInput } from './UserInputCard'
 import { WORKSPACE_MONITOR_PLUGIN_ID } from '../features/plugins/builtinPlugins'
 import { usePluginSettingsStore } from '../features/plugins/pluginSettingsStore'
@@ -61,6 +69,32 @@ const ISLAND_SPRING = {
 
 interface AttentionIslandProps {
   activeSessionKey?: string
+}
+
+const REALM_SLUG_LABELS: Record<string, string> = {
+  work: '工作',
+  life: '生活',
+  invest: '投资',
+  study: '学习',
+  health: '健康',
+}
+
+function unreadSessionSubtitle(session: Session): string {
+  const ws = (session.worktree_root_workspace || session.workspace || '').trim()
+  if (isManagedNoosphereWorkspace(ws)) {
+    const normalized = ws.replaceAll('\\', '/')
+    const match = normalized.match(/(?:^|\/)noosphere-realms\/([^/]+)/i)
+    const slug = (match?.[1] || '').trim().toLowerCase()
+    const realmLabel = slug ? (REALM_SLUG_LABELS[slug] || match?.[1]) : ''
+    return realmLabel ? `识海 · ${realmLabel}` : '识海'
+  }
+  const project = (session.project_name || '').trim()
+  if (project) return project
+  if (ws) {
+    const base = ws.replaceAll('\\', '/').replace(/\/+$/, '').split('/').filter(Boolean).pop()
+    if (base) return base
+  }
+  return ''
 }
 
 function approvalSummary(approval: Approval): string {
@@ -277,6 +311,9 @@ export function AttentionIsland({ activeSessionKey }: AttentionIslandProps) {
   const isOfficeProfile = useIsOfficeProfile()
   const monitorPluginEnabled = usePluginSettingsStore((s) => s.isPluginEnabled(WORKSPACE_MONITOR_PLUGIN_ID))
   const canOpenMatrix = monitorPluginEnabled && !isOfficeProfile
+  const { isUnread, markRead, markAllRead, latestNotices } = useSessionUnread(
+    isChatSessionRoute ? activeSessionKey : undefined,
+  )
 
   const sessionMap = useMemo(() => {
     const map = new Map<string, Session>()
@@ -314,6 +351,7 @@ export function AttentionIsland({ activeSessionKey }: AttentionIslandProps) {
   const runningSessions = useMemo(() => {
     if (isMonitorRoute) return []
     return sessions.filter((session) => {
+      if (session.archived) return false
       const key = scopeKey(session.agent_id, session.id)
       if (isChatSessionRoute && activeSessionKey && key === activeSessionKey) return false
       if (session.status === 'running') return true
@@ -327,22 +365,81 @@ export function AttentionIsland({ activeSessionKey }: AttentionIslandProps) {
     return Object.values(botGroups).filter(groupHasActiveTask)
   }, [botGroups, isGroupsRoute])
 
+  // Unread non-archived sessions (including Noosphere realm sessions) not already shown in attention/running lists
+  const unreadSessions = useMemo(() => {
+    const excludedKeys = new Set<string>()
+    for (const approval of pendingApprovals) {
+      if (approval.agent_id && approval.session_id) {
+        excludedKeys.add(scopeKey(approval.agent_id, approval.session_id))
+      }
+    }
+    for (const s of waitingSessions) {
+      excludedKeys.add(scopeKey(s.agent_id, s.id))
+    }
+    for (const s of runningSessions) {
+      excludedKeys.add(scopeKey(s.agent_id, s.id))
+    }
+    const list = sessions.filter((session) => {
+      if (session.archived || isHiddenRailSession(session)) return false
+      const key = scopeKey(session.agent_id, session.id)
+      if (isChatSessionRoute && activeSessionKey && key === activeSessionKey) return false
+      if (excludedKeys.has(key)) return false
+      if (session.status === 'running' || session.status === 'waiting_approval') return false
+      const liveStatus = liveStatuses[key]
+      if (liveStatus === 'running' || liveStatus === 'waiting_approval') return false
+      return isUnread(key)
+    })
+    list.sort((a, b) => {
+      const noticeA = latestNotices[scopeKey(a.agent_id, a.id)]
+      const noticeB = latestNotices[scopeKey(b.agent_id, b.id)]
+      const cursorDiff = (noticeB?.cursor || 0) - (noticeA?.cursor || 0)
+      if (cursorDiff !== 0) return cursorDiff
+      const tsA = noticeA?.created_at || a.updated_at || ''
+      const tsB = noticeB?.created_at || b.updated_at || ''
+      return tsA < tsB ? 1 : tsA > tsB ? -1 : 0
+    })
+    return list
+  }, [
+    activeSessionKey,
+    isChatSessionRoute,
+    isUnread,
+    latestNotices,
+    liveStatuses,
+    pendingApprovals,
+    runningSessions,
+    sessions,
+    waitingSessions,
+  ])
+
   const attentionCount = pendingApprovals.length + waitingSessions.length
   const activityCount = runningSessions.length + activeGroups.length
+  const unreadCount = unreadSessions.length
   const hasAttention = attentionCount > 0
   const hasActivity = activityCount > 0
+  const hasUnread = unreadCount > 0
 
-  const activitySignature = useMemo(() => {
-    if (!hasActivity) return ''
+  const passiveSignature = useMemo(() => {
+    if (!hasActivity && !hasUnread) return ''
     return [
-      ...runningSessions.map((s) => scopeKey(s.agent_id, s.id)).sort(),
+      ...runningSessions.map((s) => `run:${scopeKey(s.agent_id, s.id)}`).sort(),
       ...activeGroups.map((g) => `group:${g.id}`).sort(),
+      ...unreadSessions
+        .map((s) => {
+          const k = scopeKey(s.agent_id, s.id)
+          const n = latestNotices[k]
+          return `unread:${k}:${n?.key || ''}:${n?.cursor || 0}`
+        })
+        .sort(),
     ].join('|')
-  }, [activeGroups, hasActivity, runningSessions])
+  }, [activeGroups, hasActivity, hasUnread, latestNotices, runningSessions, unreadSessions])
 
   const hasToast = Boolean(activeToast)
   const hasNotice = Boolean(activeNotice)
-  const isVisible = hasToast || hasNotice || hasAttention || (hasActivity && dismissedSignature !== activitySignature)
+  const isVisible =
+    hasToast ||
+    hasNotice ||
+    hasAttention ||
+    ((hasActivity || hasUnread) && dismissedSignature !== passiveSignature)
 
   // Close expanded tray on Escape or outside click
   useEffect(() => {
@@ -370,6 +467,33 @@ export function AttentionIsland({ activeSessionKey }: AttentionIslandProps) {
     },
     [navigate],
   )
+
+  const openUnreadSession = useCallback(
+    (session: Session) => {
+      const key = scopeKey(session.agent_id, session.id)
+      markRead(key)
+      dismissIslandNotificationsForSession(session.agent_id, session.id)
+      setExpanded(false)
+      const notice = latestNotices[key]
+      if (notice?.target_path) {
+        navigate(notificationPath(notice, false))
+        return
+      }
+      navigate(`/chat/${encodeURIComponent(session.id)}?agent_id=${encodeURIComponent(session.agent_id)}`)
+    },
+    [latestNotices, markRead, navigate],
+  )
+
+  const handleMarkAllUnreadRead = useCallback(() => {
+    const keys = unreadSessions.map((s) => scopeKey(s.agent_id, s.id))
+    markAllRead(keys)
+    for (const s of unreadSessions) {
+      dismissIslandNotificationsForSession(s.agent_id, s.id)
+    }
+    if (!hasAttention && !hasActivity) {
+      setExpanded(false)
+    }
+  }, [hasActivity, hasAttention, markAllRead, unreadSessions])
 
   const handleDecision = useCallback(
     async (approval: Approval, action: 'approve' | 'cancel') => {
@@ -458,10 +582,13 @@ export function AttentionIsland({ activeSessionKey }: AttentionIslandProps) {
   const primaryWaitingSession = !primaryApproval ? waitingSessions[0] || null : null
   const primaryRunning = runningSessions[0] || null
   const primaryGroup = !primaryRunning ? activeGroups[0] || null : null
+  const primaryUnread = !primaryApproval && !primaryWaitingSession && !primaryRunning && !primaryGroup
+    ? unreadSessions[0] || null
+    : null
 
   const primarySession = primaryApproval
     ? sessionMap.get(scopeKey(primaryApproval.agent_id || '', primaryApproval.session_id || ''))
-    : primaryWaitingSession || primaryRunning || null
+    : primaryWaitingSession || primaryRunning || primaryUnread || null
   const primaryAgent = primaryApproval?.agent_id
     ? agents[primaryApproval.agent_id]
     : primarySession
@@ -504,8 +631,10 @@ export function AttentionIsland({ activeSessionKey }: AttentionIslandProps) {
         : 'notice-success'
     : null
 
-  const tone = hasToast ? toastToneClass : (noticeTone ?? (hasAttention ? 'attention' : 'running'))
-  const hasTrayContent = hasAttention || hasActivity
+  const tone = hasToast
+    ? toastToneClass
+    : (noticeTone ?? (hasAttention ? 'attention' : hasActivity ? 'running' : 'unread'))
+  const hasTrayContent = hasAttention || hasActivity || hasUnread
 
   // Determine physical size tier: compact pill (36px) -> compact toast (48px) -> tall rich capsule (62px+) -> unified expanded tray
   const sizeTierClass = expanded && hasTrayContent
@@ -750,7 +879,15 @@ export function AttentionIsland({ activeSessionKey }: AttentionIslandProps) {
                   className="attention-island-trigger"
                   onClick={() => setExpanded((v) => !v)}
                   aria-expanded={expanded}
-                  aria-label={hasAttention ? `展开待处理审批，共 ${attentionCount} 项` : `展开运行中会话，共 ${activityCount} 项`}
+                  aria-label={
+                    hasAttention
+                      ? `展开待处理审批，共 ${attentionCount} 项`
+                      : hasActivity && hasUnread
+                        ? `展开运行中与未读会话，${activityCount} 项运行中，${unreadCount} 个未读`
+                        : hasActivity
+                          ? `展开运行中会话，共 ${activityCount} 项`
+                          : `展开未读回复，共 ${unreadCount} 个会话`
+                  }
                 >
                   {hasAttention ? (
                     <span className="attention-island-notice-badge is-lg is-notice-attention" aria-hidden="true">
@@ -765,6 +902,8 @@ export function AttentionIsland({ activeSessionKey }: AttentionIslandProps) {
                         </span>
                       ) : primaryGroup ? (
                         <IconUsers size={14} className="attention-island-icon-run" aria-hidden="true" />
+                      ) : primaryUnread ? (
+                        <IconMessageCircle size={14} className="attention-island-icon-unread" aria-hidden="true" />
                       ) : (
                         <IconBolt size={14} className="attention-island-icon-run" aria-hidden="true" />
                       )}
@@ -798,24 +937,43 @@ export function AttentionIsland({ activeSessionKey }: AttentionIslandProps) {
                             ? `${runningSessions.length} 个会话运行中`
                             : displaySessionTitle(primaryRunning)}
                         </strong>
-                        {runningSessions.length === 1 && (
+                        {hasUnread ? (
+                          <>
+                            <span className="attention-island-sep" aria-hidden="true">·</span>
+                            <span className="attention-island-detail is-unread-summary">
+                              {runningSessions.length === 1 ? `运行中 · ${unreadCount} 未读` : `${unreadCount} 未读`}
+                            </span>
+                          </>
+                        ) : runningSessions.length === 1 ? (
                           <>
                             <span className="attention-island-sep" aria-hidden="true">·</span>
                             <span className="attention-island-detail">正在执行</span>
                           </>
-                        )}
+                        ) : null}
                       </>
                     ) : primaryGroup ? (
                       <>
                         <strong className="attention-island-title">{primaryGroup.name || '群聊协作'}</strong>
                         <span className="attention-island-sep" aria-hidden="true">·</span>
-                        <span className="attention-island-detail">接力进行中</span>
+                        <span className="attention-island-detail">
+                          {hasUnread ? `接力进行中 · ${unreadCount} 未读` : '接力进行中'}
+                        </span>
                       </>
+                    ) : primaryUnread ? (
+                      unreadCount > 1 ? (
+                        <strong className="attention-island-title">{unreadCount} 个未读回复</strong>
+                      ) : (
+                        <>
+                          <strong className="attention-island-title">{displaySessionTitle(primaryUnread)}</strong>
+                          <span className="attention-island-sep" aria-hidden="true">·</span>
+                          <span className="attention-island-detail">有新回复</span>
+                        </>
+                      )
                     ) : null}
                   </span>
 
-                  {(attentionCount > 1 || (hasAttention && hasActivity)) && (
-                    <span className="attention-island-count">{attentionCount + (hasAttention ? 0 : activityCount)}</span>
+                  {(attentionCount > 1 || (hasAttention && (hasActivity || hasUnread))) && (
+                    <span className="attention-island-count">{attentionCount}</span>
                   )}
 
                   <span className="attention-island-chevron" aria-hidden="true">
@@ -883,7 +1041,7 @@ export function AttentionIsland({ activeSessionKey }: AttentionIslandProps) {
                         aria-label="暂时收起状态提示"
                         onClick={() => {
                           setExpanded(false)
-                          setDismissedSignature(activitySignature)
+                          setDismissedSignature(passiveSignature)
                         }}
                       >
                         <IconX size={12} />
@@ -1073,6 +1231,55 @@ export function AttentionIsland({ activeSessionKey }: AttentionIslandProps) {
                               <span className="attention-running-pill">接力中</span>
                             </UnstyledButton>
                           ))}
+                        </Stack>
+                      </div>
+                    )}
+
+                    {unreadSessions.length > 0 && (
+                      <div className="attention-tray-section" data-testid="attention-unread-section">
+                        <Group justify="space-between" mb={6}>
+                          <Group gap={6} wrap="nowrap">
+                            <Text size="xs" fw={700} c="dimmed">未读回复</Text>
+                            <Badge size="xs" variant="light" color="blue">{unreadSessions.length}</Badge>
+                          </Group>
+                          <Button
+                            size="compact-xs"
+                            variant="subtle"
+                            color="gray"
+                            leftSection={<IconChecks size={12} />}
+                            onClick={handleMarkAllUnreadRead}
+                          >
+                            全部已读
+                          </Button>
+                        </Group>
+                        <Stack gap={4}>
+                          {unreadSessions.map((session) => {
+                            const key = scopeKey(session.agent_id, session.id)
+                            const subtitle = unreadSessionSubtitle(session)
+                            const notice = latestNotices[key]
+                            const isErrorNotice = notice?.kind === 'task_failed'
+                            return (
+                              <UnstyledButton
+                                key={key}
+                                className="attention-tray-row"
+                                onClick={() => openUnreadSession(session)}
+                              >
+                                <Group gap={8} wrap="nowrap" style={{ minWidth: 0, flex: 1 }}>
+                                  <AgentBrandIcon kind={agents[session.agent_id]?.kind} size={14} />
+                                  <span className="attention-tray-row-copy">
+                                    <Text size="xs" fw={600} truncate>{displaySessionTitle(session)}</Text>
+                                    {subtitle && (
+                                      <Text size="11px" c="dimmed" truncate>{subtitle}</Text>
+                                    )}
+                                  </span>
+                                </Group>
+                                <span className={`attention-unread-pill${isErrorNotice ? ' is-error' : ''}`}>
+                                  <span className="attention-unread-pill-dot" aria-hidden="true" />
+                                  {isErrorNotice ? '异常' : '未读'}
+                                </span>
+                              </UnstyledButton>
+                            )
+                          })}
                         </Stack>
                       </div>
                     )}

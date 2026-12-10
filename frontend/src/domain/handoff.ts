@@ -18,10 +18,15 @@ export function sessionHandoffTargets(session: Session, agents: Record<string, A
   if (!source || !['codex', 'hermes', 'antigravity'].includes(sourceKind)) return []
   const environment = source.connection_id || null
   if ((session.connection_id || null) !== environment) return []
-  return Object.values(agents).filter(agent =>
-    ['codex', 'hermes', 'grok', 'antigravity'].includes(canonicalKind(agent.kind)) &&
-    canonicalKind(agent.kind) !== sourceKind &&
-    (agent.connection_id || null) === environment &&
-    agent.status === 'ready',
-  )
+  return Object.values(agents)
+    .filter(agent =>
+      ['codex', 'hermes', 'grok', 'antigravity'].includes(canonicalKind(agent.kind)) &&
+      (agent.connection_id || null) === environment &&
+      agent.status === 'ready',
+    )
+    .sort((a, b) => {
+      if (a.id === session.agent_id && b.id !== session.agent_id) return -1
+      if (b.id === session.agent_id && a.id !== session.agent_id) return 1
+      return a.name.localeCompare(b.name)
+    })
 }

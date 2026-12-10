@@ -27,6 +27,8 @@ import {
   type ConciergeLiveState,
   type NoosphereCrossRealmScheduleHint,
   type NoosphereOverviewResponse,
+  type NoospherePreFlightActRequest,
+  type NoospherePreFlightPack,
   type NoosphereRealm,
 } from '../../api/client'
 import { AgentBrandIcon, agentKindLabel } from '../../components/AgentBrandIcon'
@@ -55,6 +57,7 @@ import { useSessionResources } from '../../hooks/useAstrorderData'
 import { notifySessionSubmitted } from '../../hooks/useSessionOrder'
 import { useSessionSchedules } from '../../hooks/useSessionSchedules'
 import { isAntigravityAgent, useSessionSwarm } from '../../hooks/useSessionSwarm'
+import { useSessionUnread } from '../../hooks/useSessionUnread'
 import {
   selectApprovals,
   selectCommands,
@@ -70,8 +73,10 @@ import { openSidecarTabInPopout, resolvePopoutWindowTitle } from '../sidecar/pop
 import { useViewerRegistryVersion } from '../sidecar/registry'
 import { SidecarArtifactPane, SidecarHost, saveSidecarFileContent } from '../sidecar/SidecarHost'
 import { useSidecarStore, type SidecarTab } from '../sidecar/sidecarStore'
+import { DecisionCard } from '../noosphere/DecisionCard'
 import { RealmAgentsModal } from '../noosphere/RealmAgentsModal'
 import { realmAccentColor } from '../noosphere/constellationLayout'
+import { useDecisionLiveProgress } from '../noosphere/useDecisionLiveProgress'
 import { ChatComposer } from './ChatComposer'
 import { submitBrowserCommand } from './commandActions'
 import { clipboardFiles } from './composerMedia'
@@ -82,7 +87,7 @@ import {
   NoosphereSyncReceiptStrip,
   type NoosphereSyncReceiptSummary,
 } from './NoosphereSyncReceipt'
-import { AttachmentList, Transcript } from './Transcript'
+import { AttachmentList, Transcript, type TranscriptInterleavedItem } from './Transcript'
 import { WorkspaceChangesPanel } from './WorkspaceChangesPanel'
 import './noosphereUnifiedHome.css'
 
@@ -900,6 +905,9 @@ export function NoosphereUnifiedHome({
     session?: Session
     dirty: boolean
   } | null>(null)
+  const [actingDecisionId, setActingDecisionId] = useState<string | null>(null)
+  const [decisionErrors, setDecisionErrors] = useState<Record<string, string>>({})
+  const [highlightedDecisionId, setHighlightedDecisionId] = useState<string | null>(null)
 
   const sidecarOpen = useSidecarStore((state) => state.isOpen)
   const setSidecarOpen = useSidecarStore((state) => state.setIsOpen)
@@ -1015,6 +1023,21 @@ export function NoosphereUnifiedHome({
     staleTime: 60_000,
     refetchOnWindowFocus: false,
   })
+  const preflightQuery = useQuery({
+    queryKey: ['astrorder', 'noosphere', 'preflight', selectedRealmId || 'all'],
+    queryFn: async () => {
+      if (typeof api.listNoospherePreFlights !== 'function') {
+        return { ok: true, items: [] as NoospherePreFlightPack[], pending_count: 0 }
+      }
+      try {
+        return await api.listNoospherePreFlights(selectedRealmId || undefined, 'all', 40)
+      } catch {
+        return { ok: true, items: [] as NoospherePreFlightPack[], pending_count: 0 }
+      }
+    },
+    staleTime: 10_000,
+    refetchOnWindowFocus: false,
+  })
   useEffect(() => {
     if (selectedRealmId && availableRealms.length > 0 && !availableRealms.some((r) => r.id === selectedRealmId)) {
       setSelectedRealmId('')
@@ -1126,6 +1149,23 @@ export function NoosphereUnifiedHome({
     }
     return visibleSessions[visibleSessions.length - 1]
   }, [realmSessionKeys, selectedRealmId, visibleSessions])
+
+  const activeTailKey = activeTailSession ? scopeKey(activeTailSession.agent_id, activeTailSession.id) : undefined
+  const { isUnread: isSessionUnread } = useSessionUnread(activeTailKey)
+
+  const unreadRealmIds = useMemo(() => {
+    const set = new Set<string>()
+    for (const s of orderedSessions) {
+      if (s.archived) continue
+      const key = scopeKey(s.agent_id, s.id)
+      const st = sessionActivityStatus(s)
+      if (st === 'running' || st === 'waiting_approval') continue
+      if (!isSessionUnread(key)) continue
+      const matched = matchSessionToRealm(s, availableRealms, realmSessionKeys, legacyBoundWorkHint)
+      if (matched) set.add(matched.id)
+    }
+    return set
+  }, [availableRealms, isSessionUnread, legacyBoundWorkHint, orderedSessions, realmSessionKeys])
 
   const historicalSessions = useMemo(() => {
     if (!activeTailSession || visibleSessions.length <= 1) return []
@@ -1360,12 +1400,17 @@ export function NoosphereUnifiedHome({
   )
 
   const buildNoospherePath = useCallback(
-    (tab?: 'pulse' | 'constellation' | 'codex' | 'council', explicitRealm?: string) => {
+    (tab?: 'pulse' | 'constellation' | 'codex' | 'council', explicitRealm?: string, extraParams?: Record<string, string>) => {
       const base = mobile ? '/mobile/noosphere' : '/noosphere'
       const params = new URLSearchParams()
       if (tab) params.set('tab', tab)
       const targetRealm = explicitRealm !== undefined ? explicitRealm : selectedRealmId
       if (targetRealm) params.set('realm', targetRealm)
+      if (extraParams) {
+        for (const [k, v] of Object.entries(extraParams)) {
+          if (v) params.set(k, v)
+        }
+      }
       const qs = params.toString()
       return qs ? `${base}?${qs}` : base
     },
@@ -1746,8 +1791,169 @@ export function NoosphereUnifiedHome({
     void resources.commands.refetch()
   }, [resources.commands, resources.messages])
 
+  const visibleDecisionPacks = useMemo(() => {
+    const raw = preflightQuery.data?.items ?? []
+    if (raw.length === 0) return [] as NoospherePreFlightPack[]
+    const active: NoospherePreFlightPack[] = []
+    const settled: NoospherePreFlightPack[] = []
+    for (const pack of raw) {
+      if (pack.status === 'pending' || pack.execution_status === 'failed') {
+        active.push(pack)
+      } else {
+        settled.push(pack)
+      }
+    }
+    const recentSettled = [...settled]
+      .sort((a, b) => Date.parse(b.created_at || '') - Date.parse(a.created_at || ''))
+      .slice(0, 6)
+    return [...active, ...recentSettled].sort((a, b) => {
+      const ta = Date.parse(a.created_at || '') || 0
+      const tb = Date.parse(b.created_at || '') || 0
+      if (ta !== tb) return ta - tb
+      return a.id.localeCompare(b.id)
+    })
+  }, [preflightQuery.data?.items])
+
+  const pendingDecisionPacks = useMemo(
+    () => visibleDecisionPacks.filter((p) => p.status === 'pending'),
+    [visibleDecisionPacks],
+  )
+
+  const {
+    getLiveProgress: getDecisionLiveProgress,
+    clearLiveProgress: clearDecisionLiveProgress,
+  } = useDecisionLiveProgress(visibleDecisionPacks)
+
+  const handleActDecisionPack = useCallback(
+    async (pack: NoospherePreFlightPack, req: NoospherePreFlightActRequest) => {
+      if (actingDecisionId === pack.id) return
+      setActingDecisionId(pack.id)
+      clearDecisionLiveProgress(pack)
+      setDecisionErrors((prev) => {
+        if (!(pack.id in prev)) return prev
+        const next = { ...prev }
+        delete next[pack.id]
+        return next
+      })
+      try {
+        const res = await api.actOnNoospherePreFlight(pack.id, req)
+        const updatedPack = res.pack
+        const queryKey = ['astrorder', 'noosphere', 'preflight', selectedRealmId || 'all']
+        queryClient.setQueryData<{ ok: boolean; items: NoospherePreFlightPack[]; pending_count?: number } | undefined>(
+          queryKey,
+          (prev) => {
+            if (!prev) return prev
+            const nextItems = prev.items.map((item) => (item.id === updatedPack.id ? updatedPack : item))
+            return {
+              ...prev,
+              items: nextItems,
+              pending_count: nextItems.filter((i) => i.status === 'pending').length,
+            }
+          },
+        )
+        void queryClient.invalidateQueries({ queryKey: ['astrorder', 'noosphere'] })
+        if (res.execution_ok === false) {
+          const msg = updatedPack.execution_error || '外部工具返回执行失败，可点击重试或前往原页手动处理'
+          setDecisionErrors((prev) => ({ ...prev, [pack.id]: msg }))
+          notifications.show({ color: 'orange', title: '执行未完成', message: msg })
+        } else {
+          notifications.show({
+            color: 'teal',
+            title: updatedPack.chosen_option_label ? `已执行：${updatedPack.chosen_option_label}` : '已处理决策卡',
+            message: updatedPack.title,
+          })
+        }
+      } catch (err) {
+        const msg = errorText(err)
+        setDecisionErrors((prev) => ({ ...prev, [pack.id]: msg }))
+        notifications.show({ color: 'red', title: '操作失败', message: msg })
+      } finally {
+        setActingDecisionId(null)
+        clearDecisionLiveProgress(pack)
+      }
+    },
+    [actingDecisionId, clearDecisionLiveProgress, queryClient, selectedRealmId],
+  )
+
+  const handleReevaluateDecisionPack = useCallback(
+    async (pack: NoospherePreFlightPack, opts?: { refresh_detail?: boolean }) => {
+      if (actingDecisionId === pack.id || typeof api.reevaluateNoospherePreFlight !== 'function') return
+      setActingDecisionId(pack.id)
+      try {
+        const res = await api.reevaluateNoospherePreFlight(
+          pack.id,
+          opts?.refresh_detail ? { refresh_detail: true } : undefined,
+        )
+        const updatedPack = res.pack
+        const queryKey = ['astrorder', 'noosphere', 'preflight', selectedRealmId || 'all']
+        queryClient.setQueryData<{ ok: boolean; items: NoospherePreFlightPack[]; pending_count?: number } | undefined>(
+          queryKey,
+          (prev) =>
+            prev
+              ? { ...prev, items: prev.items.map((item) => (item.id === updatedPack.id ? updatedPack : item)) }
+              : prev,
+        )
+        void queryClient.invalidateQueries({ queryKey: ['astrorder', 'noosphere'] })
+        if (opts?.refresh_detail && updatedPack.detail_refresh_note) {
+          notifications.show({
+            color: 'yellow',
+            title: '已基于已有详情重审',
+            message: updatedPack.detail_refresh_note,
+          })
+        } else {
+          notifications.show({
+            color: 'teal',
+            title: opts?.refresh_detail ? '已刷新最新详情并重审' : '已完成重新研判',
+            message: updatedPack.recommendation,
+          })
+        }
+      } catch (err) {
+        notifications.show({
+          color: 'red',
+          title: opts?.refresh_detail ? '刷新详情失败' : '重新研判失败',
+          message: errorText(err),
+        })
+      } finally {
+        setActingDecisionId(null)
+        clearDecisionLiveProgress(pack)
+      }
+    },
+    [actingDecisionId, clearDecisionLiveProgress, queryClient, selectedRealmId],
+  )
+
+  const handleOpenMountFromCard = useCallback(
+    (pack: NoospherePreFlightPack) => {
+      navigateRoute(
+        buildNoospherePath(
+          'pulse',
+          pack.realm_id || selectedRealmId,
+          pack.mount_id ? { mount: pack.mount_id } : undefined,
+        ),
+      )
+    },
+    [buildNoospherePath, navigateRoute, selectedRealmId],
+  )
+
+  const handleScrollToNewestPending = useCallback(() => {
+    const newest = pendingDecisionPacks[pendingDecisionPacks.length - 1]
+    if (!newest) return
+    const escapedId =
+      typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+        ? CSS.escape(newest.id)
+        : newest.id.replace(/"/g, '\\"')
+    const targetEl = document.querySelector<HTMLElement>(`[data-decision-card-id="${escapedId}"]`)
+    if (targetEl) {
+      targetEl.scrollIntoView?.({ behavior: 'smooth', block: 'center' })
+      setHighlightedDecisionId(newest.id)
+      window.setTimeout(() => {
+        setHighlightedDecisionId((curr) => (curr === newest.id ? null : curr))
+      }, 2400)
+    }
+  }, [pendingDecisionPacks])
+
   const showEmptyCanvas =
     historicalSessions.length === 0 &&
+    visibleDecisionPacks.length === 0 &&
     !pendingNewSession &&
     (!activeTailSession ||
       (!resources.messages.isLoading && tailMessages.length === 0 && tailOutbox.length === 0))
@@ -1781,6 +1987,19 @@ export function NoosphereUnifiedHome({
       >
         <span>{`${memoryPulseCount} 记忆 · ${principlePulseCount} 准则`}</span>
       </button>
+
+      {pendingDecisionPacks.length > 0 && (
+        <button
+          type="button"
+          className="nuh-glance-pending"
+          data-testid="nuh-glance-pending-decisions-pill"
+          onClick={handleScrollToNewestPending}
+          title="定位至最新待判断决策卡"
+        >
+          <span className="nuh-glance-pending-dot" aria-hidden="true" />
+          <span>待我判断 ({pendingDecisionPacks.length})</span>
+        </button>
+      )}
 
       {crossRealmConflicts.length > 0 && (
         <Menu withinPortal hideDetached={false} position="bottom-start" offset={6} radius="md" shadow="md" width={280}>
@@ -1842,10 +2061,166 @@ export function NoosphereUnifiedHome({
     </div>
   )
 
+  const handleAskDecisionInChat = useCallback(
+    (pack: NoospherePreFlightPack) => {
+      const sourceTag = [pack.connector_name, pack.resource_name, pack.subtype_name]
+        .filter(Boolean)
+        .join(' · ')
+      const fieldsSummary = pack.detail_fields
+        ? Object.entries(pack.detail_fields)
+            .slice(0, 6)
+            .map(([k, v]) => `${k}：${v}`)
+            .join('；')
+        : ''
+      const prompt = [
+        `请结合当前领域原则，帮我分析一下这条待判断事项：`,
+        `【${pack.title}】${sourceTag ? `（来源：${sourceTag}）` : ''}`,
+        pack.summary ? `摘要：${pack.summary}` : '',
+        fieldsSummary ? `单据字段：${fieldsSummary}` : '',
+        pack.recommended_option_label || pack.recommendation
+          ? `识海当前建议：${pack.recommended_option_label || pack.recommendation}`
+          : '',
+        `这条有哪些关键风险点或我需要留意的细节？`,
+      ]
+        .filter(Boolean)
+        .join('\n')
+
+      const targetRealmId = selectedRealmId || pack.realm_id || ''
+      if (!selectedRealmId && targetRealmId && activeTailSession) {
+        const tailRealm = matchSessionToRealm(
+          activeTailSession,
+          availableRealms,
+          realmSessionKeys,
+          legacyBoundWorkHint,
+        )
+        if (tailRealm?.id && tailRealm.id !== targetRealmId) {
+          pendingTriageRef.current = { realmId: targetRealmId, prompt }
+          setSelectedRealmId(targetRealmId)
+          setTriageDispatchTick((n) => n + 1)
+          return
+        }
+      }
+
+      window.dispatchEvent(
+        new CustomEvent('astrorder:quote-to-composer', {
+          detail: {
+            agentId: activeTailSession?.agent_id,
+            sessionId: activeTailSession?.id,
+            text: prompt,
+            freshMode: isFreshContextMode,
+          },
+        }),
+      )
+    },
+    [
+      activeTailSession,
+      availableRealms,
+      isFreshContextMode,
+      legacyBoundWorkHint,
+      realmSessionKeys,
+      selectedRealmId,
+    ],
+  )
+
+  const renderInlineDecisionCard = useCallback(
+    (pack: NoospherePreFlightPack) => (
+      <div className="nuh-inline-decision-wrap" key={`nuh-dc-${pack.id}`}>
+        <DecisionCard
+          pack={pack}
+          variant="chat"
+          busy={actingDecisionId === pack.id}
+          highlighted={highlightedDecisionId === pack.id}
+          inlineError={decisionErrors[pack.id] || null}
+          liveProgress={getDecisionLiveProgress(pack)}
+          onAct={handleActDecisionPack}
+          onReevaluate={handleReevaluateDecisionPack}
+          onAskInChat={handleAskDecisionInChat}
+          onOpenMountSettings={handleOpenMountFromCard}
+          onOpenModelSettings={() =>
+            window.dispatchEvent(new CustomEvent('astrorder:open-settings', { detail: { tab: 'models' } }))
+          }
+          onPreviewImage={handleImageClick}
+        />
+      </div>
+    ),
+    [
+      actingDecisionId,
+      decisionErrors,
+      getDecisionLiveProgress,
+      handleActDecisionPack,
+      handleAskDecisionInChat,
+      handleImageClick,
+      handleOpenMountFromCard,
+      handleReevaluateDecisionPack,
+      highlightedDecisionId,
+    ],
+  )
+
+  const { leadingDecisionPacks, tailInterleavedDecisions } = useMemo(() => {
+    if (visibleDecisionPacks.length === 0) {
+      return {
+        leadingDecisionPacks: [] as NoospherePreFlightPack[],
+        tailInterleavedDecisions: [] as TranscriptInterleavedItem[],
+      }
+    }
+    if (!activeTailSession) {
+      return {
+        leadingDecisionPacks: visibleDecisionPacks,
+        tailInterleavedDecisions: [] as TranscriptInterleavedItem[],
+      }
+    }
+    const firstTailMsgMs = tailMessages.length > 0 ? Date.parse(tailMessages[0].created_at || '') : 0
+    const tailStartMs =
+      Number.isFinite(firstTailMsgMs) && firstTailMsgMs > 0
+        ? firstTailMsgMs
+        : historicalSessions.length > 0
+          ? sessionTimeMs(activeTailSession)
+          : 0
+
+    const beforeTail: NoospherePreFlightPack[] = []
+    const inTail: TranscriptInterleavedItem[] = []
+    for (const pack of visibleDecisionPacks) {
+      const packMs = Date.parse(pack.created_at || '') || 0
+      if (tailStartMs > 0 && packMs > 0 && packMs < tailStartMs && historicalSessions.length > 0) {
+        beforeTail.push(pack)
+      } else {
+        inTail.push({
+          id: pack.id,
+          createdAt: pack.created_at,
+          render: () => renderInlineDecisionCard(pack),
+        })
+      }
+    }
+    return { leadingDecisionPacks: beforeTail, tailInterleavedDecisions: inTail }
+  }, [
+    activeTailSession,
+    historicalSessions.length,
+    renderInlineDecisionCard,
+    tailMessages,
+    visibleDecisionPacks,
+  ])
+
   const leadingContent = useMemo(() => {
     const showTailDivider =
       Boolean(activeTailSession) &&
       (historicalSessions.length > 0 || tailMessages.length > 0 || tailOutbox.length > 0)
+
+    type LeadingTimelineEntry =
+      | { kind: 'session'; ms: number; session: Session }
+      | { kind: 'decision'; ms: number; pack: NoospherePreFlightPack }
+
+    const interleavedLeading: LeadingTimelineEntry[] = [
+      ...historicalSessions.map((sess) => ({
+        kind: 'session' as const,
+        ms: sessionTimeMs(sess),
+        session: sess,
+      })),
+      ...leadingDecisionPacks.map((pack) => ({
+        kind: 'decision' as const,
+        ms: Date.parse(pack.created_at || '') || 0,
+        pack,
+      })),
+    ].sort((a, b) => a.ms - b.ms)
 
     return (
       <>
@@ -1861,19 +2236,27 @@ export function NoosphereUnifiedHome({
             </button>
           </div>
         )}
-        {historicalSessions.map((sess) => (
-          <HistoricalSessionSegment
-            key={scopeKey(sess.agent_id, sess.id)}
-            session={sess}
-            agent={agents[sess.agent_id]}
-            realm={!selectedRealmId ? matchSessionToRealm(sess, availableRealms, realmSessionKeys, legacyBoundWorkHint) : null}
-            onOpenSession={openSessionRoute}
-            onDeleteSession={handleDeleteNoosphereSession}
-            deletingSessionKey={deletingSessionKey}
-            onImageClick={handleImageClick}
-            onGalleryClick={handleGalleryClick}
-          />
-        ))}
+        {interleavedLeading.map((entry) =>
+          entry.kind === 'decision' ? (
+            renderInlineDecisionCard(entry.pack)
+          ) : (
+            <HistoricalSessionSegment
+              key={scopeKey(entry.session.agent_id, entry.session.id)}
+              session={entry.session}
+              agent={agents[entry.session.agent_id]}
+              realm={
+                !selectedRealmId
+                  ? matchSessionToRealm(entry.session, availableRealms, realmSessionKeys, legacyBoundWorkHint)
+                  : null
+              }
+              onOpenSession={openSessionRoute}
+              onDeleteSession={handleDeleteNoosphereSession}
+              deletingSessionKey={deletingSessionKey}
+              onImageClick={handleImageClick}
+              onGalleryClick={handleGalleryClick}
+            />
+          ),
+        )}
         {showTailDivider && activeTailSession && (
           <SessionHairlineDivider
             session={activeTailSession}
@@ -1919,11 +2302,13 @@ export function NoosphereUnifiedHome({
     handlePickStarterPrompt,
     hiddenSessionCount,
     historicalSessions,
+    leadingDecisionPacks,
     legacyBoundWorkHint,
     mobile,
     openSessionRoute,
     realmSessionKeys,
     renderGlanceStrip,
+    renderInlineDecisionCard,
     selectedRealm,
     selectedRealmId,
     showEmptyCanvas,
@@ -2176,13 +2561,14 @@ export function NoosphereUnifiedHome({
       {availableRealms.map((realm) => {
         const isActive = selectedRealmId === realm.id
         const hasSession = realmHasSessions.has(realm.id)
+        const hasUnread = !isActive && unreadRealmIds.has(realm.id)
         return (
           <button
             key={realm.id}
             type="button"
             role="tab"
             aria-selected={isActive}
-            className={`nuh-realm-tab${isActive ? ' is-active' : ''}`}
+            className={`nuh-realm-tab${isActive ? ' is-active' : ''}${hasUnread ? ' is-unread' : ''}`}
             onClick={(e) => handleSelectRealm(realm.id, e.currentTarget)}
             data-testid={`nuh-realm-tab-${realm.id}`}
           >
@@ -2194,6 +2580,13 @@ export function NoosphereUnifiedHome({
               />
             )}
             <span>{realm.name}</span>
+            {hasUnread && (
+              <span
+                className="status-dot status-unread nuh-realm-unread-dot"
+                role="img"
+                aria-label="有未读回复"
+              />
+            )}
           </button>
         )
       })}
@@ -2484,6 +2877,7 @@ export function NoosphereUnifiedHome({
               enableFind={!mobile}
               leadingContent={leadingContent}
               trailingContent={trailingContent}
+              interleavedItems={tailInterleavedDecisions}
               hideEmptyState
             />
           ) : (

@@ -1,25 +1,41 @@
 import {
+  IconArchive,
+  IconArchiveOff,
   IconBook,
+  IconBook2,
   IconCalendar,
   IconCheck,
+  IconChevronDown,
+  IconChevronUp,
+  IconClockCheck,
   IconCopy,
+  IconCpu,
   IconDownload,
   IconEdit,
   IconFileText,
   IconPin,
   IconPinnedOff,
   IconPlus,
+  IconRefresh,
   IconSend,
   IconShieldCheck,
   IconSparkles,
   IconTrash,
   IconUpload,
 } from '@tabler/icons-react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { SkeuoIcon } from '../../components/SkeuoIcon'
+
+const LazyMarkdownContent = lazy(() =>
+  import('../../components/MarkdownContent').then((m) => ({ default: m.MarkdownContent })),
+)
 import type {
   NoosphereCaptureRequest,
+  NoosphereEmbeddingStatus,
   NoosphereIdentity,
+  NoosphereKnowledgeItem,
+  NoosphereKnowledgeKind,
+  NoosphereKnowledgeUpsertRequest,
   NoosphereMemory,
   NoosphereOverviewResponse,
   NoospherePrinciple,
@@ -65,10 +81,34 @@ interface CodexChronicleSpaceProps {
   onExportBiographyMD: () => void
   onImportVaultFile: (file: File) => void
   onCopyChecksum: (checksum: string) => void
+  knowledgeItems?: NoosphereKnowledgeItem[]
+  knowledgeLoading?: boolean
+  onSaveKnowledge?: (payload: NoosphereKnowledgeUpsertRequest) => void
+  onVerifyKnowledge?: (item: NoosphereKnowledgeItem) => void
+  onToggleKnowledgeStatus?: (item: NoosphereKnowledgeItem, nextStatus: 'active' | 'stale') => void
+  onDeleteKnowledge?: (id: string) => void
+  embeddingStatus?: NoosphereEmbeddingStatus | null
+  reindexingEmbeddings?: boolean
+  onReindexEmbeddings?: () => void
 }
 
 const PRINCIPLE_CATEGORY_KEYS = ['all', 'redline', 'heuristic', 'boundary', 'voice', 'value'] as const
 const MEMORY_KIND_KEYS = ['all', 'decision', 'insight', 'event', 'milestone', 'commitment', 'preference', 'note'] as const
+const KNOWLEDGE_KIND_KEYS = ['all', 'experience', 'pattern', 'guide', 'project_rule', 'reference'] as const
+
+const KNOWLEDGE_KIND_META: Record<string, { label: string; color: string }> = {
+  experience: { label: '排障经验', color: 'var(--noo-orange)' },
+  pattern: { label: '复用模式', color: 'var(--noo-cobalt)' },
+  guide: { label: '操作指南', color: 'var(--noo-teal)' },
+  project_rule: { label: '项目规范', color: '#6366f1' },
+  reference: { label: '技术参考', color: 'var(--noo-ink-muted)' },
+}
+
+function formatShortDate(raw?: string): string {
+  if (!raw) return '未核验'
+  const clean = raw.trim()
+  return clean.length >= 10 ? clean.slice(0, 10) : clean
+}
 
 function SemiConfidenceDial({ value, color }: { value: number; color: string }) {
   const pct = Math.max(0, Math.min(100, Math.round(value * 100)))
@@ -128,6 +168,15 @@ export function CodexChronicleSpace({
   onExportBiographyMD,
   onImportVaultFile,
   onCopyChecksum,
+  knowledgeItems = [],
+  knowledgeLoading = false,
+  onSaveKnowledge,
+  onVerifyKnowledge,
+  onToggleKnowledgeStatus,
+  onDeleteKnowledge,
+  embeddingStatus = null,
+  reindexingEmbeddings = false,
+  onReindexEmbeddings,
 }: CodexChronicleSpaceProps) {
   const realmKind = useMemo(() => resolveRealmKindFromOverview(overview), [overview])
   const activeRealm = useMemo(
@@ -179,6 +228,26 @@ export function CodexChronicleSpace({
   const [rmAccent, setRmAccent] = useState('cobalt')
   const [rmDesc, setRmDesc] = useState('')
 
+  // Sub-view switcher & L2 Knowledge library state
+  const [codexView, setCodexView] = useState<'all' | 'core' | 'knowledge'>('all')
+  const [knSearch, setKnSearch] = useState('')
+  const [knKindFilter, setKnKindFilter] = useState<string>('all')
+  const [knProjectFilter, setKnProjectFilter] = useState<string>('all')
+  const [showStaleKnowledge, setShowStaleKnowledge] = useState(false)
+  const [expandedKnowledgeId, setExpandedKnowledgeId] = useState<string | null>(null)
+  const [showKnowledgeForm, setShowKnowledgeForm] = useState(false)
+  const [editingKnowledge, setEditingKnowledge] = useState<NoosphereKnowledgeItem | null>(null)
+  const [knKind, setKnKind] = useState<NoosphereKnowledgeKind>('experience')
+  const [knRealmId, setKnRealmId] = useState<string>(defaultWriteRealmId)
+  const [knProjectKey, setKnProjectKey] = useState('')
+  const [knTopicKey, setKnTopicKey] = useState('')
+  const [knTitle, setKnTitle] = useState('')
+  const [knSummary, setKnSummary] = useState('')
+  const [knOverview, setKnOverview] = useState('')
+  const [knBody, setKnBody] = useState('')
+  const [knTags, setKnTags] = useState('')
+  const [confirmDeleteKnowledgeId, setConfirmDeleteKnowledgeId] = useState<string | null>(null)
+
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const principleRowRefs = useRef<Record<string, HTMLDivElement | null>>({})
   const memoryRowRefs = useRef<Record<string, HTMLElement | null>>({})
@@ -186,8 +255,10 @@ export function CodexChronicleSpace({
   useEffect(() => {
     setCaptureRealmId(defaultWriteRealmId)
     setPrScope(defaultWriteRealmId)
+    setKnRealmId(overview.active_realm_id || defaultWriteRealmId)
     setConfirmDeletePrincipleId(null)
     setConfirmDeleteMemoryId(null)
+    setConfirmDeleteKnowledgeId(null)
     setEditingMemoryId(null)
   }, [defaultWriteRealmId, overview.active_realm_id])
 
@@ -369,10 +440,185 @@ export function CodexChronicleSpace({
   const checksum = overview.vault_checksum || '0000000000000000'
   const isPanoramic = !overview.active_realm_id
 
+  const knowledgeProjects = useMemo(() => {
+    const set = new Set<string>()
+    for (const item of knowledgeItems) {
+      if (item.project_key?.trim()) set.add(item.project_key.trim())
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b))
+  }, [knowledgeItems])
+
+  const staleKnowledgeCount = useMemo(
+    () => knowledgeItems.filter((item) => item.status !== 'active').length,
+    [knowledgeItems],
+  )
+
+  const filteredKnowledge = useMemo(() => {
+    const q = knSearch.trim().toLowerCase()
+    return knowledgeItems.filter((item) => {
+      if (!showStaleKnowledge && item.status !== 'active') return false
+      if (knKindFilter !== 'all' && item.kind !== knKindFilter) return false
+      if (knProjectFilter !== 'all') {
+        if (knProjectFilter === '__general__') {
+          if (item.project_key?.trim()) return false
+        } else if ((item.project_key || '').trim() !== knProjectFilter) {
+          return false
+        }
+      }
+      if (q) {
+        const hay = `${item.title} ${item.l0_summary} ${item.l1_overview || ''} ${item.body} ${item.project_key || ''} ${item.topic_key || ''} ${(item.tags || []).join(' ')}`.toLowerCase()
+        if (!hay.includes(q)) return false
+      }
+      return true
+    })
+  }, [knKindFilter, knProjectFilter, knSearch, knowledgeItems, showStaleKnowledge])
+
+  const openNewKnowledge = () => {
+    setEditingKnowledge(null)
+    setKnKind('experience')
+    setKnRealmId(overview.active_realm_id || defaultWriteRealmId)
+    setKnProjectKey('')
+    setKnTopicKey('')
+    setKnTitle('')
+    setKnSummary('')
+    setKnOverview('')
+    setKnBody('')
+    setKnTags('')
+    setShowKnowledgeForm(true)
+  }
+
+  const openEditKnowledge = (item: NoosphereKnowledgeItem) => {
+    setEditingKnowledge(item)
+    setKnKind((item.kind as NoosphereKnowledgeKind) || 'experience')
+    setKnRealmId(item.realm_id || '')
+    setKnProjectKey(item.project_key || '')
+    setKnTopicKey(item.topic_key || '')
+    setKnTitle(item.title)
+    setKnSummary(item.l0_summary)
+    setKnOverview(item.l1_overview || '')
+    setKnBody(item.body)
+    setKnTags((item.tags || []).join(', '))
+    setShowKnowledgeForm(true)
+  }
+
+  const submitKnowledge = () => {
+    if (!onSaveKnowledge || !knTitle.trim() || !knSummary.trim() || !knBody.trim()) return
+    const tags = knTags
+      .split(/[,，\s]+/)
+      .map((s) => s.trim())
+      .filter(Boolean)
+    onSaveKnowledge({
+      id: editingKnowledge?.id,
+      realm_id: knRealmId,
+      project_key: knProjectKey.trim() || undefined,
+      topic_key: knTopicKey.trim() || undefined,
+      kind: knKind,
+      title: knTitle.trim(),
+      l0_summary: knSummary.trim(),
+      l1_overview: knOverview.trim() || undefined,
+      body: knBody.trim(),
+      tags,
+      status: editingKnowledge?.status || 'active',
+    })
+    setShowKnowledgeForm(false)
+    setEditingKnowledge(null)
+  }
+
+  const isReindexingNow = Boolean(reindexingEmbeddings || embeddingStatus?.reindexing)
+  const activeKnowledgeCount = useMemo(
+    () => knowledgeItems.filter((i) => i.status === 'active').length,
+    [knowledgeItems],
+  )
+
   return (
     <div className="noo-scroll-panel">
       <div className="noo-panel-inner">
         <div className="noo-codex-grid-wrap">
+          {/* Top Compact Toolbar: Sub-view Switcher + Embedding Index Status Pill */}
+          <div className="noo-codex-toolbar" aria-label="准则空间视图与向量索引状态">
+            <div className="noo-codex-view-pills" role="group" aria-label="准则视图切换">
+              <button
+                type="button"
+                className={`noo-chip-btn${codexView === 'all' ? ' is-selected' : ''}`}
+                aria-pressed={codexView === 'all'}
+                onClick={() => setCodexView('all')}
+              >
+                全览
+              </button>
+              <button
+                type="button"
+                className={`noo-chip-btn${codexView === 'core' ? ' is-selected' : ''}`}
+                aria-pressed={codexView === 'core'}
+                onClick={() => setCodexView('core')}
+              >
+                原则与记忆 (L1)
+              </button>
+              <button
+                type="button"
+                className={`noo-chip-btn${codexView === 'knowledge' ? ' is-selected' : ''}`}
+                aria-pressed={codexView === 'knowledge'}
+                onClick={() => setCodexView('knowledge')}
+              >
+                经验库 (L2 · {activeKnowledgeCount})
+              </button>
+            </div>
+
+            <div className="noo-embed-bar" data-testid="noosphere-embedding-status-bar">
+              <span
+                className={`noo-embed-dot${
+                  isReindexingNow
+                    ? ' is-busy'
+                    : embeddingStatus?.configured && !embeddingStatus?.last_error
+                      ? ' is-ok'
+                      : embeddingStatus?.last_error
+                        ? ' is-err'
+                        : ''
+                }`}
+                aria-hidden="true"
+              />
+              <IconCpu size={14} className="noo-embed-icon" aria-hidden="true" />
+              <span className="noo-embed-text">
+                {embeddingStatus?.configured ? (
+                  <>
+                    向量索引 · <strong>{embeddingStatus.model || '已配置'}</strong> ·{' '}
+                    {embeddingStatus.indexed_total}/{embeddingStatus.expected_total}
+                    {embeddingStatus.dims ? ` (${embeddingStatus.dims}维)` : ''}
+                  </>
+                ) : (
+                  <>向量索引 · 未配置</>
+                )}
+              </span>
+              {embeddingStatus?.last_error && (
+                <span className="noo-embed-err" title={embeddingStatus.last_error}>
+                  异常
+                </span>
+              )}
+              {!embeddingStatus?.configured && (
+                <button
+                  type="button"
+                  className="noo-link-btn"
+                  onClick={() =>
+                    window.dispatchEvent(new CustomEvent('astrorder:open-settings', { detail: { tab: 'models' } }))
+                  }
+                >
+                  去配置
+                </button>
+              )}
+              {onReindexEmbeddings && (
+                <button
+                  type="button"
+                  className="noo-btn noo-btn-ghost noo-btn-xs"
+                  disabled={isReindexingNow || !embeddingStatus?.configured}
+                  onClick={onReindexEmbeddings}
+                >
+                  <IconRefresh size={12} className={isReindexingNow ? 'astrorder-spin' : ''} />
+                  {isReindexingNow ? '索引中…' : '重建索引'}
+                </button>
+              )}
+            </div>
+          </div>
+
+          {codexView !== 'knowledge' && (
           <div className="noo-codex-grid">
             {/* Left Column: Principles & Profile */}
             <section className="noo-card noo-panel-card" aria-label="决策原则">
@@ -1200,6 +1446,423 @@ export function CodexChronicleSpace({
               </section>
             </div>
           </div>
+          )}
+
+          {/* L2 Experience & Knowledge Library Section */}
+          {codexView !== 'core' && (
+            <section
+              className="noo-card noo-panel-card noo-knowledge-section"
+              aria-label="经验库 (L2)"
+              data-testid="codex-knowledge-section"
+            >
+              <div className="noo-section-head">
+                <div>
+                  <h2 className="noo-section-title">
+                    <IconBook2 size={20} color="var(--noo-cobalt)" />
+                    经验库 (L2)
+                    <span className="noo-prov-pill" style={{ marginLeft: 8 }}>
+                      {activeKnowledgeCount} 条有效
+                    </span>
+                  </h2>
+                  <p className="noo-section-sub">
+                    按项目与主题沉淀的排障经验、复用模式、操作指南与项目规范，支持语义按需召回与定期核验防过期。
+                  </p>
+                </div>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                  {staleKnowledgeCount > 0 && (
+                    <button
+                      type="button"
+                      className="noo-btn noo-btn-ghost noo-btn-xs"
+                      onClick={() => setShowStaleKnowledge((v) => !v)}
+                    >
+                      {showStaleKnowledge ? '隐藏已过期' : `含已过期 (${staleKnowledgeCount})`}
+                    </button>
+                  )}
+                  {onSaveKnowledge && (
+                    <button type="button" className="noo-btn noo-btn-sm" onClick={openNewKnowledge}>
+                      <IconPlus size={14} />
+                      新增经验
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Search, Kind Chips & Project Filter */}
+              <div className="noo-codex-filter-bar">
+                <div className="noo-knowledge-search-row">
+                  <input
+                    type="search"
+                    className="noo-input noo-codex-search"
+                    aria-label="搜索经验库"
+                    placeholder="搜索经验标题、摘要、项目标识、主题键或正文…"
+                    value={knSearch}
+                    onChange={(e) => setKnSearch(e.target.value)}
+                  />
+                  {knowledgeProjects.length > 0 && (
+                    <select
+                      className="noo-select noo-knowledge-proj-select"
+                      aria-label="按项目筛选经验"
+                      value={knProjectFilter}
+                      onChange={(e) => setKnProjectFilter(e.target.value)}
+                    >
+                      <option value="all">全部项目</option>
+                      <option value="__general__">跨项目通用</option>
+                      {knowledgeProjects.map((proj) => (
+                        <option key={proj} value={proj}>
+                          {proj}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
+                <div className="noo-codex-filter-chips" role="group" aria-label="按经验类型筛选">
+                  {KNOWLEDGE_KIND_KEYS.map((k) => (
+                    <button
+                      key={k}
+                      type="button"
+                      className={`noo-chip-btn${knKindFilter === k ? ' is-selected' : ''}`}
+                      aria-pressed={knKindFilter === k}
+                      onClick={() => setKnKindFilter(k)}
+                    >
+                      {k === 'all' ? '全部' : KNOWLEDGE_KIND_META[k]?.label || k}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Inline Create / Edit L2 Knowledge Form */}
+              {showKnowledgeForm && (
+                <div className="noo-codex-inline-form" data-testid="codex-knowledge-form">
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                    <div className="noo-field">
+                      <label htmlFor="noo-kn-kind">经验类型</label>
+                      <select
+                        id="noo-kn-kind"
+                        className="noo-select"
+                        aria-label="经验类型"
+                        value={knKind}
+                        onChange={(e) => setKnKind(e.target.value as NoosphereKnowledgeKind)}
+                      >
+                        <option value="experience">排障经验</option>
+                        <option value="pattern">复用模式</option>
+                        <option value="guide">操作指南</option>
+                        <option value="project_rule">项目规范</option>
+                        <option value="reference">技术参考</option>
+                      </select>
+                    </div>
+                    <div className="noo-field">
+                      <label htmlFor="noo-kn-realm">经验归属领域</label>
+                      <select
+                        id="noo-kn-realm"
+                        className="noo-select"
+                        aria-label="经验归属领域"
+                        value={knRealmId}
+                        onChange={(e) => setKnRealmId(e.target.value)}
+                      >
+                        <option value="">全域通用</option>
+                        {activeRealms.map((rm) => (
+                          <option key={rm.id} value={rm.id}>
+                            仅限 {rm.name}域
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                    <div className="noo-field">
+                      <label htmlFor="noo-kn-project">项目标识（可选）</label>
+                      <input
+                        id="noo-kn-project"
+                        className="noo-input"
+                        placeholder="留空为跨项目通用，例如 astrorder"
+                        value={knProjectKey}
+                        onChange={(e) => setKnProjectKey(e.target.value)}
+                      />
+                    </div>
+                    <div className="noo-field">
+                      <label htmlFor="noo-kn-topic">主题键（可选，同键自动覆盖）</label>
+                      <input
+                        id="noo-kn-topic"
+                        className="noo-input"
+                        placeholder="短横线标识，例如 sqlite-fts5-cjk"
+                        value={knTopicKey}
+                        onChange={(e) => setKnTopicKey(e.target.value)}
+                      />
+                    </div>
+                  </div>
+                  <div className="noo-field">
+                    <label htmlFor="noo-kn-title">经验标题</label>
+                    <input
+                      id="noo-kn-title"
+                      className="noo-input"
+                      placeholder="清晰概括问题、规范或结论"
+                      value={knTitle}
+                      onChange={(e) => setKnTitle(e.target.value)}
+                    />
+                  </div>
+                  <div className="noo-field">
+                    <label htmlFor="noo-kn-summary">一句话摘要 (L0)</label>
+                    <input
+                      id="noo-kn-summary"
+                      className="noo-input"
+                      placeholder="≤120 字精炼摘要，召回时优先展示"
+                      value={knSummary}
+                      onChange={(e) => setKnSummary(e.target.value)}
+                    />
+                  </div>
+                  <div className="noo-field">
+                    <label htmlFor="noo-kn-overview">要点概览 (L1，可选)</label>
+                    <textarea
+                      id="noo-kn-overview"
+                      className="noo-textarea"
+                      rows={2}
+                      placeholder="可选：3~5 条核心要点"
+                      value={knOverview}
+                      onChange={(e) => setKnOverview(e.target.value)}
+                    />
+                  </div>
+                  <div className="noo-field">
+                    <label htmlFor="noo-kn-body">详细正文 (Markdown)</label>
+                    <textarea
+                      id="noo-kn-body"
+                      className="noo-mirror-textarea"
+                      style={{ minHeight: 96 }}
+                      placeholder="记录完整根因、方案、边界条件与验证步骤…"
+                      value={knBody}
+                      onChange={(e) => setKnBody(e.target.value)}
+                    />
+                  </div>
+                  <div className="noo-field">
+                    <label htmlFor="noo-kn-tags">标签（可选，逗号分隔）</label>
+                    <input
+                      id="noo-kn-tags"
+                      className="noo-input"
+                      placeholder="例如：release, sqlite, go"
+                      value={knTags}
+                      onChange={(e) => setKnTags(e.target.value)}
+                    />
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                    <button
+                      type="button"
+                      className="noo-btn noo-btn-sm"
+                      onClick={() => {
+                        setShowKnowledgeForm(false)
+                        setEditingKnowledge(null)
+                      }}
+                    >
+                      取消
+                    </button>
+                    <button
+                      type="button"
+                      className="noo-btn noo-btn-sm noo-btn-primary"
+                      disabled={!knTitle.trim() || !knSummary.trim() || !knBody.trim()}
+                      onClick={submitKnowledge}
+                    >
+                      保存经验
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Knowledge List */}
+              {knowledgeLoading ? (
+                <div className="noo-empty-calm">正在加载经验库…</div>
+              ) : knowledgeItems.length === 0 ? (
+                <div className="noo-empty-calm">
+                  当前领域暂无 L2 经验条目。点击右上角「新增经验」，将重要排障结论与项目规范沉淀于此。
+                </div>
+              ) : filteredKnowledge.length === 0 ? (
+                <div className="noo-empty-calm">
+                  <span>未找到匹配的经验条目。</span>
+                  <button
+                    type="button"
+                    className="noo-link-btn"
+                    style={{ marginLeft: 8 }}
+                    onClick={() => {
+                      setKnSearch('')
+                      setKnKindFilter('all')
+                      setKnProjectFilter('all')
+                      setShowStaleKnowledge(true)
+                    }}
+                  >
+                    清空筛选
+                  </button>
+                </div>
+              ) : (
+                <div className="noo-knowledge-list">
+                  {filteredKnowledge.map((item) => {
+                    const kindMeta = KNOWLEDGE_KIND_META[item.kind] || {
+                      label: item.kind,
+                      color: 'var(--noo-ink-muted)',
+                    }
+                    const itemRealm = item.realm_id ? realmById.get(item.realm_id) : null
+                    const isExpanded = expandedKnowledgeId === item.id
+                    const confirmingDel = confirmDeleteKnowledgeId === item.id
+                    return (
+                      <article
+                        key={item.id}
+                        className={`noo-knowledge-row${item.status !== 'active' ? ' is-stale' : ''}`}
+                      >
+                        <div className="noo-knowledge-row-head">
+                          <div className="noo-knowledge-row-meta">
+                            <span className="noo-knowledge-kind">
+                              <span className="noo-realm-dot" style={{ background: kindMeta.color }} />
+                              <span>{kindMeta.label}</span>
+                            </span>
+                            {item.project_key && (
+                              <span className="noo-prov-pill">{item.project_key}</span>
+                            )}
+                            {item.topic_key && (
+                              <span className="noo-prov-pill">#{item.topic_key}</span>
+                            )}
+                            {!item.realm_id ? (
+                              <span className="noo-prov-pill">全域</span>
+                            ) : isPanoramic && itemRealm ? (
+                              <span className="noo-prov-pill">{itemRealm.name}</span>
+                            ) : null}
+                            {item.status === 'stale' && (
+                              <span className="noo-badge is-orange">已过期</span>
+                            )}
+                            {item.status === 'superseded' && (
+                              <span className="noo-prov-pill">已替代</span>
+                            )}
+                            <span className="noo-muted-xs">
+                              核验 {formatShortDate(item.verified_at || item.updated_at)}
+                            </span>
+                          </div>
+
+                          <div className="noo-knowledge-row-actions">
+                            <button
+                              type="button"
+                              className="noo-btn noo-btn-ghost noo-btn-xs"
+                              onClick={() =>
+                                setExpandedKnowledgeId((prev) => (prev === item.id ? null : item.id))
+                              }
+                            >
+                              {isExpanded ? <IconChevronUp size={12} /> : <IconChevronDown size={12} />}
+                              {isExpanded ? '收起' : '全文'}
+                            </button>
+                            {onVerifyKnowledge && (
+                              <button
+                                type="button"
+                                className="noo-btn noo-btn-ghost noo-btn-xs"
+                                title="刷新核验日期，确认该经验仍有效"
+                                onClick={() => onVerifyKnowledge(item)}
+                              >
+                                <IconClockCheck size={12} />
+                                核验
+                              </button>
+                            )}
+                            {onToggleKnowledgeStatus && item.status !== 'superseded' && (
+                              <button
+                                type="button"
+                                className="noo-btn noo-btn-ghost noo-btn-xs"
+                                onClick={() =>
+                                  onToggleKnowledgeStatus(
+                                    item,
+                                    item.status === 'active' ? 'stale' : 'active',
+                                  )
+                                }
+                              >
+                                {item.status === 'active' ? (
+                                  <>
+                                    <IconArchive size={12} />
+                                    标过期
+                                  </>
+                                ) : (
+                                  <>
+                                    <IconArchiveOff size={12} />
+                                    恢复
+                                  </>
+                                )}
+                              </button>
+                            )}
+                            {onSaveKnowledge && (
+                              <button
+                                type="button"
+                                className="noo-icon-btn"
+                                aria-label="编辑经验"
+                                onClick={() => openEditKnowledge(item)}
+                              >
+                                <IconEdit size={13} />
+                              </button>
+                            )}
+                            {onDeleteKnowledge &&
+                              (confirmingDel ? (
+                                <>
+                                  <button
+                                    type="button"
+                                    className="noo-btn noo-btn-danger noo-btn-xs"
+                                    onClick={() => {
+                                      setConfirmDeleteKnowledgeId(null)
+                                      onDeleteKnowledge(item.id)
+                                    }}
+                                  >
+                                    确认删
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="noo-btn noo-btn-ghost noo-btn-xs"
+                                    onClick={() => setConfirmDeleteKnowledgeId(null)}
+                                  >
+                                    取消
+                                  </button>
+                                </>
+                              ) : (
+                                <button
+                                  type="button"
+                                  className="noo-icon-btn"
+                                  aria-label="删除经验"
+                                  onClick={() => setConfirmDeleteKnowledgeId(item.id)}
+                                >
+                                  <IconTrash size={13} />
+                                </button>
+                              ))}
+                          </div>
+                        </div>
+
+                        <div className="noo-knowledge-title">{item.title}</div>
+                        <div className="noo-knowledge-summary">{item.l0_summary}</div>
+
+                        {item.tags && item.tags.length > 0 && (
+                          <div className="noo-knowledge-tags">
+                            {item.tags.map((tag) => (
+                              <span key={tag} className="noo-prov-pill">
+                                {tag}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+
+                        {isExpanded && (
+                          <div className="noo-knowledge-body-preview">
+                            {item.l1_overview && (
+                              <div className="noo-knowledge-l1-box">
+                                <div className="noo-muted-xs" style={{ marginBottom: 4, fontWeight: 600 }}>
+                                  L1 要点概览
+                                </div>
+                                <div style={{ whiteSpace: 'pre-wrap', fontSize: 12.5 }}>{item.l1_overview}</div>
+                              </div>
+                            )}
+                            <Suspense
+                              fallback={
+                                <div className="noo-muted-xs" style={{ whiteSpace: 'pre-wrap' }}>
+                                  {item.body}
+                                </div>
+                              }
+                            >
+                              <LazyMarkdownContent value={item.body} />
+                            </Suspense>
+                          </div>
+                        )}
+                      </article>
+                    )
+                  })}
+                </div>
+              )}
+            </section>
+          )}
         </div>
       </div>
     </div>

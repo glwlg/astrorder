@@ -2,7 +2,7 @@ import type { Agent, Command, Project, Session, SessionStatus, Task } from '../d
 import { isEphemeralSession, scopeKey } from '../domain/semantics'
 import { LIVE_ACTIVITY_MS, useAstrorderStore, type AstrorderStore } from '../state/store'
 
-export type RailFilter = 'all' | 'running' | 'unread' | 'pinned' | 'recent'
+export type RailFilter = 'all' | 'running' | 'unread' | 'pinned' | 'recent' | 'archived'
 
 export { LIVE_ACTIVITY_MS }
 
@@ -226,21 +226,37 @@ export function resolveSessionDisplayTitle(
   return raw || sessionId || '未命名'
 }
 
-export function isHiddenRailSession(session: Session): boolean {
+export function isPermanentlyHiddenRailSession(session: Session): boolean {
   if (session.native_kind === 'smoke') return true
   if (isEphemeralSession(session)) return true
-  if ((session as Session & { archived?: boolean }).archived === true) return true
   if (isScheduledSession(session)) return true
   const title = session.title || ''
   if (/native connector smoke/i.test(title) || title.includes('冒烟测试')) return true
   return false
 }
 
+export function isHiddenRailSession(session: Session): boolean {
+  if (session.archived === true) return true
+  return isPermanentlyHiddenRailSession(session)
+}
+
+export function isArchivedRailSession(session: Session): boolean {
+  if (session.archived !== true) return false
+  if (isPermanentlyHiddenRailSession(session)) return false
+  if (isManagedNoosphereWorkspace(session.worktree_root_workspace || session.workspace)) return false
+  return true
+}
+
 function sessionMatches(session: Session, query: string, filter: RailFilter): boolean {
-  if (isHiddenRailSession(session)) return false
+  if (filter === 'archived') {
+    if (session.archived !== true || isPermanentlyHiddenRailSession(session)) return false
+  } else {
+    if (isHiddenRailSession(session)) return false
+  }
   const decorated = session as SessionDecorations
   const searchable = `${session.title} ${displaySessionTitle(session)} ${session.workspace || ''} ${session.project_name || ''}`.toLocaleLowerCase()
   if (query && !searchable.includes(query)) return false
+  if (filter === 'archived') return true
   if (filter === 'running') return sessionActivityStatus(session) === 'running'
   if (filter === 'unread') return decorated.unread === true
   if (filter === 'pinned') return decorated.pinned === true
@@ -351,6 +367,7 @@ export function buildProjectGroups(
     .map((project) => ({
       ...project,
       sessions: project.sessions,
+      sessionCount: filter === 'all' ? project.sessionCount : project.sessions.length,
     }))
     .sort((a, b) => a.label.localeCompare(b.label, 'zh-CN', { sensitivity: 'base', numeric: true }) || a.key.localeCompare(b.key))
 }

@@ -1,4 +1,6 @@
 import {
+  IconArchive,
+  IconArchiveOff,
   IconBriefcase,
   IconChecklist,
   IconCheck,
@@ -78,7 +80,14 @@ import { ConfirmPopover } from './ConfirmPopover'
 import { confirmationCoordinatesFromEvent, type ConfirmationCoordinates } from './confirmationPosition'
 import { AgentKindBadge } from './SessionRuntimeFacts'
 import { agentKindLabel } from './AgentBrandIcon'
-import { buildProjectGroups, displaySessionTitle, selectLiveActivityStatuses, type ProjectGroup, type RailFilter } from './sessionRailModel'
+import {
+  buildProjectGroups,
+  displaySessionTitle,
+  isArchivedRailSession,
+  selectLiveActivityStatuses,
+  type ProjectGroup,
+  type RailFilter,
+} from './sessionRailModel'
 import { api } from '../api/client'
 import './sessionPins.css'
 const COLLAPSED_PROJECTS_STORAGE_KEY = 'astrorder:collapsed-projects'
@@ -215,6 +224,77 @@ export function SessionRail({
   const [handoffTarget, setHandoffTarget] = useState<Session | null>(null)
   const [forkWorktreeTarget, setForkWorktreeTarget] = useState<Session | null>(null)
   const [forkLoading, setForkLoading] = useState(false)
+  const [archivingKey, setArchivingKey] = useState<string | null>(null)
+  const [archivedSectionExpanded, setArchivedSectionExpanded] = useState(false)
+
+  const handleArchiveSession = async (session: Session) => {
+    const key = scopeKey(session.agent_id, session.id)
+    if (archivingKey === key) return
+    setArchivingKey(key)
+    try {
+      const res = await api.archiveSession(session.id, session.agent_id)
+      const nextSession: Session = res?.session
+        ? { ...session, ...res.session, archived: true }
+        : { ...session, archived: true, archived_at: new Date().toISOString() }
+      useAstrorderStore.getState().upsertSession(nextSession)
+      notifications.show({ color: 'teal', message: '已归档并释放内存，Token 统计保留' })
+    } catch (err) {
+      notifications.show({
+        color: 'red',
+        message: err instanceof Error ? err.message : '归档会话失败，请重试',
+      })
+    } finally {
+      setArchivingKey((cur) => (cur === key ? null : cur))
+    }
+  }
+
+  const handleUnarchiveSession = async (session: Session) => {
+    const key = scopeKey(session.agent_id, session.id)
+    if (archivingKey === key) return
+    setArchivingKey(key)
+    try {
+      const res = await api.unarchiveSession(session.id, session.agent_id)
+      const nextSession: Session = res?.session
+        ? { ...session, ...res.session, archived: false, archived_at: null }
+        : { ...session, archived: false, archived_at: null }
+      useAstrorderStore.getState().upsertSession(nextSession)
+      notifications.show({ color: 'teal', message: '已取消归档' })
+    } catch (err) {
+      notifications.show({
+        color: 'red',
+        message: err instanceof Error ? err.message : '取消归档失败，请重试',
+      })
+    } finally {
+      setArchivingKey((cur) => (cur === key ? null : cur))
+    }
+  }
+
+  const archiveMenuItem = (session: Session) => {
+    const key = scopeKey(session.agent_id, session.id)
+    const busy = archivingKey === key
+    if (session.archived) {
+      return (
+        <Menu.Item
+          leftSection={<IconArchiveOff size={14} />}
+          disabled={busy}
+          onClick={() => void handleUnarchiveSession(session)}
+        >
+          取消归档
+        </Menu.Item>
+      )
+    }
+    const status = activityStatusFor(session)
+    if (status === 'running' || status === 'waiting_approval') return null
+    return (
+      <Menu.Item
+        leftSection={<IconArchive size={14} />}
+        disabled={busy}
+        onClick={() => void handleArchiveSession(session)}
+      >
+        归档
+      </Menu.Item>
+    )
+  }
 
   const handleForkChatBranch = async (session: Session) => {
     if (forkLoading) return
@@ -287,24 +367,27 @@ export function SessionRail({
     const kind = agents[session.agent_id]?.kind
     const officeSess = isSessionOffice(session)
     if (kind === 'antigravity' || kind === 'antigravity-ssh') {
-      return (
-        <>
+      if (officeSess) {
+        return (
           <Menu.Item
             leftSection={<IconGitFork size={14} />}
             onClick={() => void handleContextBranch(session)}
           >
-            {officeSess ? '基于摘要新建续写对话' : '基于摘要新建交接会话'}
+            续写新对话
           </Menu.Item>
-          {!officeSess && worktreeEnabled && session.workspace && (
-            <Menu.Item
-              leftSection={<IconGitBranch size={14} />}
-              onClick={() => setForkWorktreeTarget(session)}
-            >
-              在新工作树中新建交接会话
-            </Menu.Item>
-          )}
-        </>
-      )
+        )
+      }
+      if (worktreeEnabled && session.workspace) {
+        return (
+          <Menu.Item
+            leftSection={<IconGitBranch size={14} />}
+            onClick={() => setForkWorktreeTarget(session)}
+          >
+            新工作树交接
+          </Menu.Item>
+        )
+      }
+      return null
     }
     if (kind === 'grok') return null
     if (officeSess) {
@@ -371,10 +454,27 @@ export function SessionRail({
     const status = activityStatusFor(session)
     return {
       ...session,
-      pinned: pinnedSessions[key] === true,
-      unread: status !== 'running' && status !== 'waiting_approval' && isUnread(key),
+      pinned: !session.archived && pinnedSessions[key] === true,
+      unread: !session.archived && status !== 'running' && status !== 'waiting_approval' && isUnread(key),
     }
   }), [sessions, pinnedSessions, activityStatusFor, isUnread])
+
+  const archivedSessions = useMemo(() => {
+    const trimmedFilter = filter.trim().toLocaleLowerCase()
+    return sessions.filter((session) => {
+      if (!isArchivedRailSession(session)) return false
+      if (!matchesAgent(session, agents, agentFilter)) return false
+      if (!trimmedFilter) return true
+      const searchable = `${session.title} ${displaySessionTitle(session)} ${session.workspace || ''} ${session.project_name || ''}`.toLocaleLowerCase()
+      return searchable.includes(trimmedFilter)
+    })
+  }, [agentFilter, agents, filter, sessions])
+
+  const activeSessionIsArchived = useMemo(
+    () => Boolean(activeSessionKey && archivedSessions.some((s) => scopeKey(s.agent_id, s.id) === activeSessionKey)),
+    [activeSessionKey, archivedSessions],
+  )
+  const showArchivedFooterOpen = archivedSectionExpanded || activeSessionIsArchived
 
   const [draggedProject, setDraggedProject] = useState<string | null>(null)
   const allGroups = useMemo(() => buildProjectGroups(decoratedSessions, agents, projects), [decoratedSessions, agents, projects])
@@ -795,17 +895,17 @@ export function SessionRail({
   const handoffItems = (session: Session) => {
     if (isSessionOffice(session)) return null
     const source = agents[session.agent_id]
-    if (!source || !['codex', 'hermes'].includes(source.kind)) return null
+    if (!source || !['codex', 'hermes', 'antigravity', 'antigravity-ssh'].includes(source.kind)) return null
     const available = handoffTargets(session).length > 0
     return <>
       <Menu.Divider />
       <Menu.Item
         leftSection={<IconTransfer size={14} />}
         disabled={session.status !== 'idle' || !available}
-        title={!available ? '同一环境暂无可用的目标 Agent' : session.status !== 'idle' ? '会话空闲后可转交' : undefined}
+        title={!available ? '同一环境暂无可用的目标 Agent' : session.status !== 'idle' ? '会话空闲后可交接' : undefined}
         onClick={() => setHandoffTarget(session)}
       >
-        转交
+        交接
       </Menu.Item>
     </>
   }
@@ -1102,10 +1202,33 @@ export function SessionRail({
           setBatchMode(prev => !prev)
           setSelectedSessionKeys(new Set())
         }}>{batchMode ? '退出批量管理' : '批量管理会话'}</Menu.Item>
+        {(archivedSessions.length > 0 || statusFilter === 'archived') && (
+          <Menu.Item
+            leftSection={statusFilter === 'archived' ? <IconArchiveOff size={17} /> : <IconArchive size={17} />}
+            onClick={() => setStatusFilter(statusFilter === 'archived' ? 'all' : 'archived')}
+          >
+            {statusFilter === 'archived' ? '返回活跃会话' : `查看已归档 (${archivedSessions.length})`}
+          </Menu.Item>
+        )}
         <Menu.Item leftSection={<IconPlus size={17} />} onClick={() => setAddProjectOpened(true)}>{isOfficeProfile ? '新建办公空间' : '新增项目'}</Menu.Item>
         </Menu.Dropdown>
       </Menu>
       </SessionQuickFilters>
+      {statusFilter === 'archived' && (
+        <div className="session-archived-filter-banner">
+          <span className="session-archived-filter-label">
+            <IconArchive size={13} aria-hidden="true" />
+            已归档会话 ({archivedSessions.length})
+          </span>
+          <button
+            type="button"
+            className="session-archived-filter-exit"
+            onClick={() => setStatusFilter('all')}
+          >
+            返回活跃
+          </button>
+        </div>
+      )}
       {addProjectOpened && (
         <AddProjectModal
           opened={addProjectOpened}
@@ -1171,11 +1294,15 @@ export function SessionRail({
       <div className="session-rail-list">
       {groups.length === 0 ? (
         <Text className="rail-empty" size="sm" c="dimmed">
-          {filter || statusFilter !== 'all' ? '没有符合条件的项目或会话' : '尚无会话'}
+          {statusFilter === 'archived'
+            ? '暂无已归档会话'
+            : filter || statusFilter !== 'all'
+              ? '没有符合条件的项目或会话'
+              : '尚无会话'}
         </Text>
       ) : (
         <>
-        {groups.some(project => project.sessions.some(s => pinnedSessions[scopeKey(s.agent_id, s.id)])) && <section className="session-pinned-section" aria-label="置顶会话">
+        {statusFilter !== 'archived' && groups.some(project => project.sessions.some(s => pinnedSessions[scopeKey(s.agent_id, s.id)])) && <section className="session-pinned-section" aria-label="置顶会话">
           <div className="session-pinned-heading">置顶</div>
           <>
           {groups.flatMap(project => project.sessions).filter(s => pinnedSessions[scopeKey(s.agent_id, s.id)]).map(session => {
@@ -1271,6 +1398,7 @@ export function SessionRail({
                     {!isSessionOffice(session) && <Menu.Item leftSection={<IconCopy size={14} />} onClick={() => copySessionId(session)}>复制 ID</Menu.Item>}
                     {forkMenuItems(session)}
                     {handoffItems(session)}
+                    {archiveMenuItem(session)}
                     <Menu.Item color="red" leftSection={<IconTrash size={14} />} onClick={(event) => requestDeleteSession(session, event)}>删除会话</Menu.Item>
                   </Menu.Dropdown></Menu>
                 </div>}
@@ -1719,6 +1847,7 @@ export function SessionRail({
                               )}
                               {forkMenuItems(session)}
                               {handoffItems(session)}
+                              {archiveMenuItem(session)}
                               <Menu.Divider />
                               <Menu.Item
                                 color="red"
@@ -1772,6 +1901,86 @@ export function SessionRail({
           )
         })()}
         </>
+      )}
+      {statusFilter !== 'archived' && archivedSessions.length > 0 && (
+        <section className="session-archived-section" aria-label="已归档会话">
+          <button
+            type="button"
+            className="session-archived-toggle"
+            aria-expanded={showArchivedFooterOpen}
+            onClick={() => setArchivedSectionExpanded((prev) => !prev)}
+          >
+            <IconArchive size={14} aria-hidden="true" />
+            <span className="session-archived-toggle-label">已归档 ({archivedSessions.length})</span>
+            {showArchivedFooterOpen ? <IconChevronUp size={13} aria-hidden="true" /> : <IconChevronDown size={13} aria-hidden="true" />}
+          </button>
+          <Collapse expanded={showArchivedFooterOpen}>
+            <Stack className="session-archived-list" gap={2}>
+              {archivedSessions.map((session) => {
+                const key = scopeKey(session.agent_id, session.id)
+                const isActive = key === activeSessionKey
+                return (
+                  <div
+                    key={key}
+                    className="session-row-wrapper is-archived"
+                    onContextMenu={(event) => { if (!batchMode) openRailMenu(event, 'session', key) }}
+                  >
+                    <UnstyledButton
+                      className={`session-row is-archived ${isActive ? 'is-active' : ''}`}
+                      onClick={() => onSelect(session)}
+                      aria-current={isActive ? 'page' : undefined}
+                    >
+                      <span className="session-row-glyph"><AgentKindBadge agent={agents[session.agent_id]} iconOnly /></span>
+                      <span className="session-row-title" title={displaySessionTitle(session)}>
+                        {displaySessionTitle(session)}
+                      </span>
+                      <SessionRowMeta status="idle" updatedAt={session.archived_at || session.updated_at} unread={false} />
+                    </UnstyledButton>
+                    {!batchMode && (
+                      <div className="session-row-actions">
+                        <Menu
+                          position="bottom-end"
+                          shadow="md"
+                          width={168}
+                          withinPortal
+                          opened={railMenu?.kind === 'session' && railMenu.key === key}
+                          onChange={(opened) => updateRailMenu(opened, 'session', key)}
+                        >
+                          <Menu.Target>
+                            <button
+                              type="button"
+                              className="session-action-btn"
+                              onClick={(e) => e.stopPropagation()}
+                              aria-label="更多操作"
+                            >
+                              <IconDotsVertical size={14} />
+                            </button>
+                          </Menu.Target>
+                          <Menu.Dropdown onClick={(e) => e.stopPropagation()}>
+                            {archiveMenuItem(session)}
+                            {!isSessionOffice(session) && (
+                              <Menu.Item leftSection={<IconCopy size={14} />} onClick={() => copySessionId(session)}>
+                                复制 ID
+                              </Menu.Item>
+                            )}
+                            <Menu.Divider />
+                            <Menu.Item
+                              color="red"
+                              leftSection={<IconTrash size={14} />}
+                              onClick={(event) => requestDeleteSession(session, event)}
+                            >
+                              删除会话
+                            </Menu.Item>
+                          </Menu.Dropdown>
+                        </Menu>
+                      </div>
+                    )}
+                  </div>
+                )
+              })}
+            </Stack>
+          </Collapse>
+        </section>
       )}
       </div>
 
@@ -1976,7 +2185,7 @@ export function SessionRail({
           useAstrorderStore.setState((state) => ({
             sessions: { ...state.sessions, [scopeKey(created.agent_id, created.id)]: created },
           }))
-          notifications.show({ color: 'teal', message: `已转交给 ${agentKindLabel(target.kind)}` })
+          notifications.show({ color: 'teal', message: `已交接给 ${agentKindLabel(target.kind)}` })
         }}
         onOpenTransferred={onSelect}
       />}      <ConfirmPopover

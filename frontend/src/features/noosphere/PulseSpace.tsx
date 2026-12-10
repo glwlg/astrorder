@@ -2,7 +2,6 @@ import {
   IconArrowRight,
   IconBolt,
   IconBookmark,
-  IconBrandTelegram,
   IconCheck,
   IconCopy,
   IconEdit,
@@ -16,17 +15,16 @@ import {
   IconRefresh,
   IconRocket,
   IconScale,
-  IconSend,
   IconShieldLock,
-  IconTrash,
   IconVolume,
   IconX,
 } from '@tabler/icons-react'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { SkeuoIcon } from '../../components/SkeuoIcon'
 import type {
   NoosphereBattleBriefing,
   NoosphereCaptureRequest,
+  NoosphereConnectorInfo,
   NoosphereCrossRealmScheduleHint,
   NoosphereDecisionCalibrationStats,
   NoosphereDecisionsResponse,
@@ -34,20 +32,25 @@ import type {
   NoosphereLaunchWarRoomRequest,
   NoosphereMemory,
   NoosphereMirrorResponse,
+  NoosphereNightlyScheduleStatus,
   NoosphereOpenLoop,
   NoosphereOpenLoopsResponse,
   NoosphereOverviewResponse,
+  NoospherePreFlightActRequest,
   NoospherePreFlightPack,
   NoosphereProposal,
   NoosphereReflexRunLog,
   NoosphereSayDoGapReport,
   NoosphereStandingOrder,
+  NoosphereToolMount,
   NoosphereWarRoomMission,
 } from '../../api/client'
 import { MarkdownContent } from '../../components/MarkdownContent'
+import { DecisionCard } from './DecisionCard'
+import { ToolMountCenter } from './ToolMountCenter'
+import type { DecisionLiveProgress } from './useDecisionLiveProgress'
 import { provenanceLabel, realmAccentColor } from './constellationLayout'
 import {
-  autonomyLevelLabel,
   getFirstWritableRealmId,
   getRealmBlueprint,
   resolveRealmKind,
@@ -64,6 +67,7 @@ interface PulseSpaceProps {
   briefings: NoosphereBattleBriefing[]
   preflightPacks: NoospherePreFlightPack[]
   dreamRuns: NoosphereDreamRun[]
+  nightlySchedule?: NoosphereNightlyScheduleStatus
   decisionStats?: NoosphereDecisionCalibrationStats
   decisionsData?: NoosphereDecisionsResponse
   // Loading flags
@@ -96,16 +100,30 @@ interface PulseSpaceProps {
     action: 'close' | 'draft_nudge' | 'delegate' | 'restore',
   ) => Promise<string | undefined>
   onGenerateBriefing: (kind: 'pre_meeting' | 'morning' | 'evening', topic?: string, broadcast?: boolean) => void
-  onActPreFlight: (pack: NoospherePreFlightPack, action: 'approve' | 'reject' | 'dispatch_fix' | 'escalate_council' | 'dismiss') => void
-  onReevaluatePreFlight?: (pack: NoospherePreFlightPack) => void
+  onActPreFlight: (pack: NoospherePreFlightPack, req: NoospherePreFlightActRequest) => void | Promise<unknown>
+  preflightErrors?: Record<string, string>
+  preflightLiveProgress?: Record<string, DecisionLiveProgress>
+  resolvePreFlightLiveProgress?: (pack: NoospherePreFlightPack) => DecisionLiveProgress | null
+  onReevaluatePreFlight?: (pack: NoospherePreFlightPack, opts?: { refresh_detail?: boolean }) => void
   onOpenNewPreFlight: () => void
+  onPreviewImage?: (url: string) => void
   onOpenCouncil: (prefillPrompt?: string) => void
   onOpenDecisionDrawer: () => void
   onOpenSession: (sessionKey: string) => void
   onJumpToConstellation: (entityId?: string) => void
   onStartSessionWithCapsule: (capsulePrompt: string) => void
   onCopyText: (text: string, label: string) => void
-  // V4 Engines (War Room, Standing Orders, Say-Do Gap)
+  // Tool Mount Center (all realms)
+  toolMounts?: NoosphereToolMount[]
+  connectors?: NoosphereConnectorInfo[]
+  connectorsLoading?: boolean
+  savingMountId?: string | null
+  deletingMountId?: string | null
+  initialHighlightMountId?: string | null
+  onOpenMountAddPanel?: () => void
+  onUpsertToolMount?: (payload: Partial<NoosphereToolMount> & { connector_id: string }) => void | Promise<unknown>
+  onDeleteToolMount?: (mountId: string) => void | Promise<unknown>
+  // V4 Engines (War Room, Say-Do Gap, legacy optional props)
   warRoomMissions?: NoosphereWarRoomMission[]
   warRoomLoading?: boolean
   onLaunchWarRoom?: (req: NoosphereLaunchWarRoomRequest) => void
@@ -146,6 +164,7 @@ export function PulseSpace({
   briefings,
   preflightPacks,
   dreamRuns,
+  nightlySchedule,
   decisionStats,
   decisionsData,
   mirrorPrompt,
@@ -168,28 +187,37 @@ export function PulseSpace({
   onResolveLoop,
   onGenerateBriefing,
   onActPreFlight,
+  preflightErrors = {},
+  preflightLiveProgress = {},
+  resolvePreFlightLiveProgress,
   onReevaluatePreFlight,
   onOpenNewPreFlight,
+  onPreviewImage,
   onOpenCouncil,
   onOpenDecisionDrawer,
   onJumpToConstellation,
   onStartSessionWithCapsule,
   onCopyText,
   onOpenSession,
+  toolMounts,
+  connectors = [],
+  connectorsLoading = false,
+  savingMountId = null,
+  deletingMountId = null,
+  initialHighlightMountId = null,
+  onOpenMountAddPanel,
+  onUpsertToolMount,
+  onDeleteToolMount,
   warRoomMissions = [],
   warRoomLoading = false,
   onLaunchWarRoom,
-  standingOrders = [],
-  reflexLogs = [],
-  reflexRunningId = null,
-  onToggleStandingOrder,
-  onRunStandingOrder,
   onCreateStandingOrder,
-  onDeleteStandingOrder,
   sayDoGap,
   sayDoLoading = false,
   onRefreshSayDoGap,
 }: PulseSpaceProps) {
+  const pulseIdPrefix = useId()
+  const mountSectionRef = useRef<HTMLDivElement>(null)
   const realmMode = useMemo(() => resolvePulseRealmMode(overview), [overview])
   const activeRealm = useMemo(
     () => (overview.active_realm_id ? overview.realms.find((r) => r.id === overview.active_realm_id) || null : null),
@@ -228,21 +256,24 @@ export function PulseSpace({
   const [editSummary, setEditSummary] = useState('')
   const [confirmBatchDismiss, setConfirmBatchDismiss] = useState(false)
 
-  // V4 local states
+  // V4 & Decision Log local states
   const [warObjective, setWarObjective] = useState('')
   const [warDispatch, setWarDispatch] = useState(false)
   const [warPushIM, setWarPushIM] = useState(false)
-  const [showNewOrder, setShowNewOrder] = useState(false)
-  const [newOrderName, setNewOrderName] = useState('')
-  const [newOrderTrigger, setNewOrderTrigger] = useState<NoosphereStandingOrder['trigger_type']>('oa_sentinel')
-  const [newOrderAction, setNewOrderAction] = useState<NoosphereStandingOrder['action_kind']>('preflight_and_push_im')
-  const [newOrderPushIM, setNewOrderPushIM] = useState(true)
-  const [confirmDeleteOrderId, setConfirmDeleteOrderId] = useState<string | null>(null)
+  const [decisionFilter, setDecisionFilter] = useState<'pending' | 'all'>('pending')
+  const [highlightMountId, setHighlightMountId] = useState<string | null>(initialHighlightMountId)
+
+  useEffect(() => {
+    if (initialHighlightMountId) {
+      setHighlightMountId(initialHighlightMountId)
+      const timer = window.setTimeout(() => setHighlightMountId(null), 3200)
+      return () => window.clearTimeout(timer)
+    }
+  }, [initialHighlightMountId])
 
   useEffect(() => {
     setSelectedBriefIndex(0)
     setConfirmBatchDismiss(false)
-    setConfirmDeleteOrderId(null)
     setExpandLifeMemories(false)
     setEditingLifeMemId(null)
     setPanoramicCaptureRealmId(defaultWriteRealmId)
@@ -301,10 +332,51 @@ export function PulseSpace({
   const safeBriefIndex = selectedBriefIndex < briefings.length ? selectedBriefIndex : 0
   const activeBrief = briefings[safeBriefIndex] || null
   const latestDream = dreamRuns[0] || null
-  const pendingPacks = preflightPacks.filter((p) => p.status === 'pending')
+  const resolvedMounts = useMemo(
+    () => toolMounts ?? overview.mounts ?? [],
+    [overview.mounts, toolMounts],
+  )
+  const pendingPacks = useMemo(
+    () => preflightPacks.filter((p) => p.status === 'pending'),
+    [preflightPacks],
+  )
+  const visibleDecisionPacks = useMemo(
+    () => (decisionFilter === 'pending' ? pendingPacks : preflightPacks),
+    [decisionFilter, pendingPacks, preflightPacks],
+  )
+  const overallAgreementSummary = useMemo(() => {
+    let total = 0
+    let agreed = 0
+    for (const m of resolvedMounts) {
+      if (m.stats && m.stats.total > 0) {
+        total += m.stats.total
+        agreed += m.stats.agreed
+      }
+    }
+    if (total === 0) {
+      for (const p of preflightPacks) {
+        if (typeof p.agreed_with_brain === 'boolean') {
+          total += 1
+          if (p.agreed_with_brain) agreed += 1
+        }
+      }
+    }
+    return total > 0 ? { total, agreed, rate: Math.round((agreed / total) * 100) } : null
+  }, [preflightPacks, resolvedMounts])
+
   const hasLocalFallbackPack = pendingPacks.some((p) => p.evaluation_mode === 'local')
   const openModelSettings = () => {
     window.dispatchEvent(new CustomEvent('astrorder:open-settings', { detail: { tab: 'models' } }))
+  }
+
+  const handleJumpToMountCenter = (pack: NoospherePreFlightPack) => {
+    if (pack.mount_id) {
+      setHighlightMountId(pack.mount_id)
+      window.setTimeout(() => {
+        setHighlightMountId((curr) => (curr === pack.mount_id ? null : curr))
+      }, 3200)
+    }
+    mountSectionRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'center' })
   }
 
   const quickPrompts = useMemo(() => {
@@ -1242,199 +1314,53 @@ export function PulseSpace({
 
       {/* 2. Cross-realm schedule conflict radar */}
       {scheduleRadarCard}
-
-      {/* 3. Automation Rules */}
-      <section className="noo-card noo-v4-card" aria-label="自动规则">
-        <div className="noo-card-head-row">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <SkeuoIcon name="lightning" size={22} />
-            <h3 className="noo-card-title">自动规则 ({standingOrders.filter((o) => o.enabled).length}/{standingOrders.length})</h3>
-          </div>
-          <button
-            type="button"
-            className="noo-btn noo-btn-ghost noo-btn-xs"
-            onClick={() => setShowNewOrder((v) => !v)}
-          >
-            <IconPlus size={13} />
-            {showNewOrder ? '收起' : '新建规则'}
-          </button>
-        </div>
-
-        {showNewOrder && onCreateStandingOrder && (
-          <div className="noo-v4-new-order-form">
-            <input
-              type="text"
-              className="noo-input"
-              placeholder="规则名称（如：高危外网变更微信告警）"
-              value={newOrderName}
-              onChange={(e) => setNewOrderName(e.target.value)}
-            />
-            <div className="noo-v4-order-grid">
-              <select
-                className="noo-select"
-                aria-label="触发条件"
-                value={newOrderTrigger}
-                onChange={(e) => setNewOrderTrigger(e.target.value as NoosphereStandingOrder['trigger_type'])}
-              >
-                <option value="oa_sentinel">待审批事项触发</option>
-                <option value="gitlab_ci">构建异常触发</option>
-                <option value="session_error">后台会话执行异常</option>
-                <option value="loop_overdue">对外承诺逾期</option>
-                <option value="meeting_redline">会议命中底线</option>
-                <option value="schedule">定时巡检</option>
-              </select>
-              <select
-                className="noo-select"
-                aria-label="自动动作"
-                value={newOrderAction}
-                onChange={(e) => setNewOrderAction(e.target.value as NoosphereStandingOrder['action_kind'])}
-              >
-                <option value="preflight_and_push_im">红线预审并消息推送</option>
-                <option value="dispatch_agent">拉起助手排查</option>
-                <option value="draft_nudge">自动起草催办</option>
-                <option value="weekly_saydo_digest">生成精力复盘周报</option>
-                <option value="push_im_alert">即时消息推送提醒</option>
-              </select>
-            </div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-              <label className="noo-switch-label">
-                <input
-                  type="checkbox"
-                  className="noo-switch-input"
-                  checked={newOrderPushIM}
-                  onChange={(e) => setNewOrderPushIM(e.target.checked)}
-                  {...({ switch: '' } as Record<string, unknown>)}
-                />
-                触发后推送微信 / 钉钉
-              </label>
-              <button
-                type="button"
-                className="noo-btn noo-btn-primary noo-btn-xs"
-                disabled={!newOrderName.trim()}
-                onClick={() => {
-                  onCreateStandingOrder({
-                    name: newOrderName.trim(),
-                    trigger_type: newOrderTrigger,
-                    action_kind: newOrderAction,
-                    autonomy_level: newOrderTrigger === 'oa_sentinel' ? 'L3' : 'L2',
-                    push_im: newOrderPushIM,
-                    enabled: true,
-                  })
-                  setNewOrderName('')
-                  setShowNewOrder(false)
-                }}
-              >
-                保存启用
-              </button>
-            </div>
-          </div>
-        )}
-
-        <div className="noo-v4-orders-list">
-          {standingOrders.map((ord) => {
-            const confirmingDel = confirmDeleteOrderId === ord.id
-            return (
-              <div key={ord.id} className={`noo-v4-order-item${ord.enabled ? '' : ' is-disabled'}`}>
-                <div className="noo-v4-order-main">
-                  <div className="noo-v4-order-title-row">
-                    <span className={`noo-badge ${ord.autonomy_level === 'L3' ? 'is-orange' : 'is-cobalt'}`}>
-                      {autonomyLevelLabel(ord.autonomy_level)}
-                    </span>
-                    <span className="noo-v4-order-name">{ord.name}</span>
-                    {ord.push_im && (
-                      <span className="noo-mini-tag" title="触发时推送微信/钉钉消息">
-                        <IconBrandTelegram size={11} /> 消息推送
-                      </span>
-                    )}
-                  </div>
-                  <div className="noo-v4-order-desc">{ord.last_outcome || ord.description}</div>
-                </div>
-                <div className="noo-v4-order-ctrls">
-                  <button
-                    type="button"
-                    className="noo-pill-btn is-outline"
-                    disabled={reflexRunningId === ord.id || !onRunStandingOrder}
-                    onClick={() => onRunStandingOrder?.(ord.id)}
-                  >
-                    {reflexRunningId === ord.id ? '执行中…' : '立即运行'}
-                  </button>
-                  <input
-                    type="checkbox"
-                    aria-label={`启用自动规则 ${ord.name}`}
-                    className="noo-switch-input"
-                    checked={ord.enabled}
-                    onChange={(e) => onToggleStandingOrder?.(ord, e.target.checked)}
-                    {...({ switch: '' } as Record<string, unknown>)}
-                  />
-                  {!ord.built_in && onDeleteStandingOrder && (
-                    confirmingDel ? (
-                      <>
-                        <button
-                          type="button"
-                          className="noo-btn noo-btn-danger noo-btn-xs"
-                          onClick={() => {
-                            setConfirmDeleteOrderId(null)
-                            onDeleteStandingOrder(ord.id)
-                          }}
-                        >
-                          确认删
-                        </button>
-                        <button
-                          type="button"
-                          className="noo-btn noo-btn-ghost noo-btn-xs"
-                          onClick={() => setConfirmDeleteOrderId(null)}
-                        >
-                          取消
-                        </button>
-                      </>
-                    ) : (
-                      <button
-                        type="button"
-                        className="noo-icon-btn"
-                        aria-label={`删除规则 ${ord.name}`}
-                        onClick={() => setConfirmDeleteOrderId(ord.id)}
-                      >
-                        <IconTrash size={13} />
-                      </button>
-                    )
-                  )}
-                </div>
-              </div>
-            )
-          })}
-        </div>
-
-        {reflexLogs.length > 0 && (
-          <div className="noo-v4-reflex-logs">
-            <div className="noo-v4-mini-head">最近执行记录</div>
-            {reflexLogs.slice(0, 3).map((lg) => (
-              <div key={lg.id} className="noo-v4-log-row">
-                <span className="noo-v4-log-name">{lg.order_name}</span>
-                <span className="noo-v4-log-out">{lg.output_summary}</span>
-              </div>
-            ))}
-          </div>
-        )}
-      </section>
     </>
   )
 
-  const workPreflightCard = (
-    <section className="noo-card noo-preflight-card" aria-label="待审事项">
+  const toolMountCenterCard = (
+    <div ref={mountSectionRef}>
+      <ToolMountCenter
+        realmId={overview.active_realm_id || ''}
+        realmName={activeRealm?.name}
+        realms={overview.realms}
+        mounts={resolvedMounts}
+        connectors={connectors}
+        connectorsLoading={connectorsLoading}
+        savingMountId={savingMountId}
+        deletingMountId={deletingMountId}
+        highlightMountId={highlightMountId}
+        onOpenAddPanel={onOpenMountAddPanel}
+        onUpsertMount={(payload) => onUpsertToolMount?.(payload)}
+        onDeleteMount={(mountId) => onDeleteToolMount?.(mountId)}
+      />
+    </div>
+  )
+
+  const decisionLogCard = (
+    <section
+      className="noo-card noo-decision-log-card"
+      aria-label="决策记录与一致率"
+      data-testid="pulse-decision-log-card"
+    >
       <div className="noo-card-head-row">
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
           <SkeuoIcon name="approval-strict" size={22} />
           <h2 className="noo-card-title">
-            待审事项 ({pendingPacks.length})
+            决策记录与一致率
           </h2>
+          {overallAgreementSummary && (
+            <span className="noo-badge is-teal">
+              一致率 {overallAgreementSummary.rate}% · {overallAgreementSummary.agreed}/{overallAgreementSummary.total}
+            </span>
+          )}
         </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
           {hasLocalFallbackPack && (
             <button
               type="button"
               className="noo-btn noo-btn-ghost noo-btn-xs"
               onClick={openModelSettings}
-              title="前往「设置 → AI 供应商」配置可用于识海语义预审的模型"
+              title="前往「设置 → AI 供应商」配置可用于识海语义研判的模型"
             >
               配置模型
             </button>
@@ -1443,293 +1369,127 @@ export function PulseSpace({
             type="button"
             className="noo-btn noo-btn-ghost noo-btn-xs"
             onClick={onOpenNewPreFlight}
-            title="提交一条待审批事项或构建异常进行预审"
+            title="手动提交一条事项进行识海研判"
           >
-            <IconPlus size={13} />
-            提交预审
+            <IconPlus size={13} aria-hidden="true" />
+            新建研判
           </button>
         </div>
       </div>
 
-      {pendingPacks.length === 0 ? (
+      <div
+        className="noo-decision-filter-tabs"
+        role="tablist"
+        aria-label="筛选决策记录"
+      >
+        <button
+          id={`${pulseIdPrefix}-df-pending`}
+          type="button"
+          role="tab"
+          aria-selected={decisionFilter === 'pending'}
+          className="noo-decision-filter-tab"
+          onClick={() => setDecisionFilter('pending')}
+        >
+          待我判断 <span>{pendingPacks.length}</span>
+        </button>
+        <button
+          id={`${pulseIdPrefix}-df-all`}
+          type="button"
+          role="tab"
+          aria-selected={decisionFilter === 'all'}
+          className="noo-decision-filter-tab"
+          onClick={() => setDecisionFilter('all')}
+        >
+          全部记录 <span>{preflightPacks.length}</span>
+        </button>
+      </div>
+
+      {visibleDecisionPacks.length === 0 ? (
         <div className="noo-preflight-calm">
           <SkeuoIcon name="approval-auto" size={24} style={{ flexShrink: 0 }} />
           <div>
-            <div style={{ fontWeight: 600, fontSize: 13.5 }}>暂无待审事项</div>
+            <div style={{ fontWeight: 600, fontSize: 13.5 }}>
+              {decisionFilter === 'pending' ? '当前暂无待判断事项' : '暂无决策记录'}
+            </div>
             <div className="noo-muted-xs" style={{ marginTop: 2 }}>
-              审批预审、构建异常排查或任务异常经自动比对后，将在此生成预审摘要。
+              {decisionFilter === 'pending' && preflightPacks.length > 0 ? (
+                <>
+                  已有 {preflightPacks.length} 条历史处理记录，可切换至「全部记录」查看一致率与回执。
+                </>
+              ) : (
+                '在「工具挂载中心」挂载外部工具后，识海研判生成的决策卡会同步呈现在对话流与此处。'
+              )}
             </div>
           </div>
         </div>
       ) : (
         <div className="noo-preflight-list">
-          {pendingPacks.map((pack) => {
-            const busy = preflightActingId === pack.id
-            const redlines = pack.triggered_redlines || []
-            const matchedPrinciples = pack.matched_principles || []
-            const isHighRiskReject = pack.recommended_action === 'reject' && redlines.length > 0
-            const tone: 'danger' | 'approve' | 'dispatch' | 'dismiss' | 'review' = isHighRiskReject
-              ? 'danger'
-              : pack.recommended_action === 'approve'
-                ? 'approve'
-                : pack.recommended_action === 'dispatch_fix'
-                  ? 'dispatch'
-                  : pack.recommended_action === 'dismiss'
-                    ? 'dismiss'
-                    : 'review'
-            const statusLabel =
-              tone === 'danger'
-                ? '红线风险 · 建议退回'
-                : tone === 'approve'
-                  ? pack.scope_relevance === 'out_of_scope'
-                    ? '非主责 · 建议放行'
-                    : '合规 · 建议放行'
-                  : tone === 'dispatch'
-                    ? '异常诊断 · 可派发'
-                    : tone === 'dismiss'
-                      ? pack.scope_relevance === 'out_of_scope'
-                        ? '非主责 · 可忽略'
-                        : '低优先 · 可忽略'
-                      : pack.evaluation_mode === 'local'
-                        ? '本地待确认'
-                        : '待我确认'
-            const scopeLabel =
-              pack.scope_relevance === 'owned'
-                ? '本人主责'
-                : pack.scope_relevance === 'related'
-                  ? '关联协同'
-                  : pack.scope_relevance === 'out_of_scope' && tone !== 'approve' && tone !== 'dismiss'
-                    ? '非主责范围'
-                    : ''
-            const evalMetaLabel =
-              pack.evaluation_mode === 'decision_model'
-                ? '决策模型预审'
-                : pack.evaluation_mode === 'llm'
-                  ? 'AI 语义预审'
-                  : pack.evaluation_mode === 'local'
-                    ? '本地回退'
-                    : ''
-            const evalMetaTitle =
-              pack.evaluation_mode === 'decision_model' || pack.evaluation_mode === 'llm'
-                ? `${pack.evaluation_mode === 'decision_model' ? '决策模型' : '模型'}：${pack.evaluation_model || '默认安全模型'}${typeof pack.confidence === 'number' && pack.confidence > 0 ? ` · 置信度 ${Math.round(pack.confidence * 100)}%` : ''}`
-                : pack.evaluation_note ||
-                  (pack.security_blocked_external
-                    ? '敏感域已拦截未勾选脱敏通道的外部模型；请前往「设置 → AI 供应商」为脱敏网关、内网模型勾选「敏感域可用」'
-                    : '尚未配置可用模型；请点击前往「设置 → AI 供应商」配置模型并勾选「敏感域可用（脱敏通道）」')
-
-            return (
-              <article
-                key={pack.id}
-                className={`noo-preflight-item is-${tone}`}
-              >
-                <div className="noo-preflight-body">
-                  <div className="noo-preflight-meta-row">
-                    <span className={`noo-level-pill is-${tone}`}>
-                      {statusLabel}
-                    </span>
-                    {scopeLabel && (
-                      <span className="noo-pf-meta-chip">{scopeLabel}</span>
-                    )}
-                    {evalMetaLabel &&
-                      (pack.evaluation_mode === 'local' ? (
-                        <button
-                          type="button"
-                          className="noo-pf-config-btn"
-                          title={evalMetaTitle}
-                          onClick={openModelSettings}
-                        >
-                          本地回退 · 去「设置 → AI 供应商」配置
-                        </button>
-                      ) : (
-                        <span className="noo-pf-meta-chip is-muted" title={evalMetaTitle}>
-                          {evalMetaLabel}
-                        </span>
-                      ))}
-                    {onReevaluatePreFlight && (
-                      <button
-                        type="button"
-                        className="noo-pf-reeval-btn"
-                        disabled={busy}
-                        title="使用当前识海准则与模型重新预审"
-                        aria-label={`重新预审 ${pack.title}`}
-                        onClick={() => onReevaluatePreFlight(pack)}
-                      >
-                        <IconRefresh size={12} />
-                        重审
-                      </button>
-                    )}
-                  </div>
-                  <div className="noo-preflight-title">{pack.title}</div>
-                  <div className="noo-preflight-summary">{pack.summary}</div>
-                  <div className="noo-preflight-tags">
-                    {redlines.slice(0, 2).map((rl) => (
-                      <span key={rl} className="noo-pf-tag is-redline">
-                        触发红线：{rl}
-                      </span>
-                    ))}
-                    {matchedPrinciples.slice(0, 2).map((mp) => (
-                      <span key={mp} className="noo-pf-tag is-principle">
-                        参考准则：{mp}
-                      </span>
-                    ))}
-                    <span className={`noo-pf-tag is-rec is-rec-${tone}`}>
-                      识海建议：{pack.recommendation}
-                    </span>
-                  </div>
-                  {pack.precedent_summary && (
-                    <div className="noo-preflight-precedent">{pack.precedent_summary}</div>
-                  )}
-                </div>
-
-                <div className="noo-preflight-actions">
-                  {tone === 'danger' ? (
-                    <>
-                      <button
-                        type="button"
-                        className="noo-btn noo-btn-primary noo-btn-sm"
-                        disabled={busy}
-                        onClick={() => onActPreFlight(pack, 'reject')}
-                      >
-                        一键退回并附理由
-                      </button>
-                      <button
-                        type="button"
-                        className="noo-btn noo-btn-ghost noo-btn-sm"
-                        disabled={busy}
-                        onClick={() => onActPreFlight(pack, 'escalate_council')}
-                      >
-                        转入推演
-                      </button>
-                      <button
-                        type="button"
-                        className="noo-link-btn"
-                        disabled={busy}
-                        onClick={() => onActPreFlight(pack, 'approve')}
-                      >
-                        仍批准放行
-                      </button>
-                    </>
-                  ) : tone === 'dispatch' ? (
-                    <>
-                      <button
-                        type="button"
-                        className="noo-btn noo-btn-cobalt noo-btn-sm"
-                        disabled={busy}
-                        onClick={() => onActPreFlight(pack, 'dispatch_fix')}
-                      >
-                        <IconSend size={13} />
-                        派发修复
-                      </button>
-                      <button
-                        type="button"
-                        className="noo-btn noo-btn-ghost noo-btn-sm"
-                        disabled={busy}
-                        onClick={() => onActPreFlight(pack, 'dismiss')}
-                      >
-                        忽略
-                      </button>
-                    </>
-                  ) : tone === 'approve' ? (
-                    <>
-                      <button
-                        type="button"
-                        className="noo-btn noo-btn-teal noo-btn-sm"
-                        disabled={busy}
-                        onClick={() => onActPreFlight(pack, 'approve')}
-                      >
-                        <IconCheck size={13} />
-                        {pack.scope_relevance === 'out_of_scope' ? '轻量放行' : '确认放行'}
-                      </button>
-                      <button
-                        type="button"
-                        className="noo-btn noo-btn-ghost noo-btn-sm"
-                        disabled={busy}
-                        onClick={() => onActPreFlight(pack, 'escalate_council')}
-                      >
-                        转入推演
-                      </button>
-                      <button
-                        type="button"
-                        className="noo-link-btn"
-                        disabled={busy}
-                        onClick={() => onActPreFlight(pack, 'dismiss')}
-                      >
-                        忽略
-                      </button>
-                    </>
-                  ) : tone === 'dismiss' ? (
-                    <>
-                      <button
-                        type="button"
-                        className="noo-btn noo-btn-ghost noo-btn-sm"
-                        disabled={busy}
-                        onClick={() => onActPreFlight(pack, 'dismiss')}
-                      >
-                        忽略移出
-                      </button>
-                      <button
-                        type="button"
-                        className="noo-link-btn"
-                        disabled={busy}
-                        onClick={() => onActPreFlight(pack, 'approve')}
-                      >
-                        确认放行
-                      </button>
-                      <button
-                        type="button"
-                        className="noo-link-btn"
-                        disabled={busy}
-                        onClick={() => onActPreFlight(pack, 'escalate_council')}
-                      >
-                        转入推演
-                      </button>
-                    </>
-                  ) : (
-                    <>
-                      <button
-                        type="button"
-                        className="noo-btn noo-btn-cobalt-outline noo-btn-sm"
-                        disabled={busy}
-                        onClick={() => onActPreFlight(pack, 'escalate_council')}
-                      >
-                        转入推演
-                      </button>
-                      <button
-                        type="button"
-                        className="noo-btn noo-btn-ghost noo-btn-sm"
-                        disabled={busy}
-                        onClick={() => onActPreFlight(pack, 'approve')}
-                      >
-                        确认放行
-                      </button>
-                      <div className="noo-preflight-sub-links">
-                        <button
-                          type="button"
-                          className="noo-link-btn"
-                          disabled={busy}
-                          onClick={() => onActPreFlight(pack, 'dismiss')}
-                        >
-                          忽略
-                        </button>
-                        <button
-                          type="button"
-                          className="noo-link-btn"
-                          disabled={busy}
-                          onClick={() => onActPreFlight(pack, 'reject')}
-                        >
-                          退回
-                        </button>
-                      </div>
-                    </>
-                  )}
-                </div>
-              </article>
-            )
-          })}
+          {visibleDecisionPacks.map((pack) => (
+            <DecisionCard
+              key={pack.id}
+              pack={pack}
+              variant="panel"
+              busy={preflightActingId === pack.id}
+              inlineError={preflightErrors[pack.id] || null}
+              liveProgress={
+                resolvePreFlightLiveProgress
+                  ? resolvePreFlightLiveProgress(pack)
+                  : preflightLiveProgress[pack.id] || null
+              }
+              onAct={onActPreFlight}
+              onReevaluate={onReevaluatePreFlight}
+              onOpenMountSettings={handleJumpToMountCenter}
+              onOpenModelSettings={openModelSettings}
+              onPreviewImage={onPreviewImage}
+            />
+          ))}
         </div>
       )}
     </section>
   )
+
+  const formatNightlyTimestamp = (raw?: string): string => {
+    if (!raw) return ''
+    const dt = new Date(raw)
+    if (Number.isNaN(dt.getTime())) {
+      return raw.slice(5, 16).replace('T', ' ')
+    }
+    const pad = (n: number) => String(n).padStart(2, '0')
+    return `${pad(dt.getMonth() + 1)}-${pad(dt.getDate())} ${pad(dt.getHours())}:${pad(dt.getMinutes())}`
+  }
+
+  const nightlySubtitle = (() => {
+    const schedTime = nightlySchedule?.daily_time || dreamTimeLabel
+    const realmScopeLabel =
+      realmMode === 'life'
+        ? '生活域'
+        : realmMode === 'invest'
+          ? '投资域'
+          : realmMode === 'custom'
+            ? `${activeRealm?.name || '本域'}`
+            : nightlySchedule?.realm_name
+              ? `${nightlySchedule.realm_name}域`
+              : '各域'
+    if (nightlySchedule?.enabled) {
+      if (nightlySchedule.last_run_at) {
+        return `上次深度整理 ${formatNightlyTimestamp(nightlySchedule.last_run_at)} · 由${realmScopeLabel}识海会话提炼独立知识点（每日 ${schedTime}）`
+      }
+      return `每日 ${schedTime} 由${realmScopeLabel}识海会话通读上下文提炼自包含知识点`
+    }
+    if (latestDream && latestDream.scanned_sessions === 0) {
+      return `上次整理 ${formatNightlyTimestamp(latestDream.ran_at)} · 校验 ${latestDream.scanned_meetings} 会议 / 发现 ${latestDream.latent_relations_found} 条新关联`
+    }
+    if (realmMode === 'life') {
+      return `每日 ${schedTime} 由生活域识海会话深度提炼偏好、纪念日与自包含生活知识点`
+    }
+    if (realmMode === 'invest') {
+      return `每日 ${schedTime} 由投资域识海会话深度提炼复盘结论、标的脉络与纪律原则`
+    }
+    if (realmMode === 'custom') {
+      return `每日 ${schedTime} 由「${activeRealm?.name || '本域'}」识海会话通读上下文提炼独立知识点`
+    }
+    return `每日 ${schedTime} 由各域识海会话通读完整上下文提炼独立知识点与原则校准`
+  })()
 
   const nightlyCard = (
     <section className="noo-card noo-dream-card" aria-label="夜间整理与待确认记忆">
@@ -1748,17 +1508,7 @@ export function PulseSpace({
             </h2>
           </div>
           <div className="noo-muted-xs" style={{ marginTop: 3 }}>
-            {latestDream
-              ? realmMode === 'work' || realmMode === 'panoramic'
-                ? `上次整理 ${latestDream.ran_at.slice(5, 16).replace('T', ' ')} · 扫描 ${latestDream.scanned_sessions} 会话 / ${latestDream.scanned_meetings} 会议 · 发现 ${latestDream.latent_relations_found} 条新关联`
-                : `上次整理 ${latestDream.ran_at.slice(5, 16).replace('T', ' ')} · 扫描 ${latestDream.scanned_sessions} 对话 · 发现 ${latestDream.latent_relations_found} 条新线索`
-              : realmMode === 'life'
-                ? `每日 ${dreamTimeLabel} 仅整理本域对话沉淀的偏好、纪念日与生活线索`
-                : realmMode === 'invest'
-                  ? `每日 ${dreamTimeLabel} 仅整理投资域复盘记录、标的脉络与纪律校准线索`
-                  : realmMode === 'custom'
-                    ? `每日 ${dreamTimeLabel} 自动整理「${activeRealm?.name || '本域'}」对话沉淀的新线索与关联`
-                    : `每日 ${dreamTimeLabel} 自动归并去重、补充图谱关联与校验原则冲突`}
+            {nightlySubtitle}
           </div>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
@@ -1822,7 +1572,7 @@ export function PulseSpace({
 
       {overview.proposals.length === 0 ? (
         <div className="noo-calm-inline">
-          暂无待确认记忆。定期整理或同步记忆发现的新线索会显示于此。
+          暂无待确认知识点。本域识海会话会在每日定时整理时，通读完整上下文提炼独立结论与原则呈现在此。
         </div>
       ) : (
         <div className="noo-proposal-stream">
@@ -1905,8 +1655,12 @@ export function PulseSpace({
                         </div>
                       )}
                       <div className="noo-muted-xs">
-                        来源：{provenanceLabel(p.provenance?.source_type)} · 置信度{' '}
-                        {Math.round((p.confidence || 0.8) * 100)}%
+                        来源：{provenanceLabel(p.provenance?.source_type)}
+                        {p.provenance?.source_title &&
+                        p.provenance.source_title.trim() !== p.title.trim()
+                          ? `（${p.provenance.source_title.trim().slice(0, 36)}）`
+                          : ''}{' '}
+                        · 置信度 {Math.round((p.confidence || 0.8) * 100)}%
                       </div>
                     </div>
                     <div className="noo-proposal-btns">
@@ -2319,9 +2073,12 @@ export function PulseSpace({
 
         {realmMode === 'work' && (
           <>
-            <div className="noo-pulse-col-left">{workLeftCards}</div>
+            <div className="noo-pulse-col-left">
+              {workLeftCards}
+              {toolMountCenterCard}
+            </div>
             <div className="noo-pulse-col-right">
-              {workPreflightCard}
+              {decisionLogCard}
               {nightlyCard}
               {quickMirrorCard}
               {topicAnalysisCard}
@@ -2335,8 +2092,12 @@ export function PulseSpace({
             <div className="noo-pulse-col-left">
               {quickMirrorCard}
               {scheduleRadarCard}
+              {toolMountCenterCard}
             </div>
-            <div className="noo-pulse-col-right">{nightlyCard}</div>
+            <div className="noo-pulse-col-right">
+              {decisionLogCard}
+              {nightlyCard}
+            </div>
           </>
         )}
 
@@ -2345,8 +2106,10 @@ export function PulseSpace({
             <div className="noo-pulse-col-left">
               {quickMirrorCard}
               {topicAnalysisCard}
+              {toolMountCenterCard}
             </div>
             <div className="noo-pulse-col-right">
+              {decisionLogCard}
               {investFocusCard}
               {scheduleRadarCard}
               {nightlyCard}
@@ -2356,8 +2119,14 @@ export function PulseSpace({
 
         {realmMode === 'panoramic' && (
           <>
-            <div className="noo-pulse-col-left">{quickMirrorCard}</div>
-            <div className="noo-pulse-col-right">{nightlyCard}</div>
+            <div className="noo-pulse-col-left">
+              {quickMirrorCard}
+              {toolMountCenterCard}
+            </div>
+            <div className="noo-pulse-col-right">
+              {decisionLogCard}
+              {nightlyCard}
+            </div>
           </>
         )}
       </div>

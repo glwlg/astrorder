@@ -61,6 +61,7 @@ export function expandSystemMentions(text: string, sessionKey?: string): string 
       '【星序 · 浏览器自动执行指令】',
       '加载 astrorder-browser 技能，使用技能目录内的 astrorder-agent CLI：invoke browser.run --input-file <任务.json> 完成浏览器任务。',
       '需要检查 DOM、控制台、网络、性能或调试页面时，使用 invoke browser.cdp --input-file <请求.json>；复杂多行 JavaScript 使用 browser eval --script-file <脚本.js>。',
+      '若 browser.run 提示未配置 OpenAI 兼容 HTTP 模型（例如仅配置了「Agent 免 Key 直连」），直接自动改用 browser eval、browser.cdp 与 browser.screenshot 完成页面操作，无需停下要求用户配置网关或 API Key。',
       sessionKey?.startsWith('group::') || sessionKey?.startsWith('swarm::')
         ? `浏览器操作归属当前共享作用域“${sessionKey}”；在任务和 CDP 请求 JSON 中显式传入 session_key，browser eval / screenshot 使用 --session-key 指定该作用域。`
         : sessionKey ? `浏览器操作归属当前会话“${sessionKey}”，CLI 从运行时精确身份自动绑定 session_key。` : '浏览器 session_key 由 CLI 从运行时精确身份自动绑定，不猜测其他活跃会话。',

@@ -605,4 +605,104 @@ describe('event stream notifications', () => {
     expect(Object.keys(useAstrorderStore.getState().notifications)).toHaveLength(0)
     view.unmount()
   })
+
+  it('forwards web_sentinel.command_progress SSE events to astrorder:web-sentinel-command-progress window event', () => {
+    let options: { onEvent: (event: EventEnvelope) => void } | undefined
+    mocks.connectEventStream.mockImplementation((next) => { options = next; return vi.fn() })
+    const client = new QueryClient()
+    const view = render(<StreamHarness client={client} />)
+
+    const received: unknown[] = []
+    const onProgress = (ev: Event) => {
+      received.push((ev as CustomEvent).detail)
+    }
+    window.addEventListener('astrorder:web-sentinel-command-progress', onProgress)
+
+    try {
+      act(() => {
+        options?.onEvent({
+          id: 'ev-ws-prog-1',
+          cursor: 0,
+          type: 'web_sentinel.command_progress',
+          agent_id: '',
+          session_id: '',
+          data: {
+            command_id: 'wsc_42',
+            ticket_id: 'pf_1',
+            item_id: 'item_1',
+            rule_id: 'rule_1',
+            step: 'opening_detail',
+            message: '正在打开详情页并等待加载…',
+          },
+        })
+      })
+
+      expect(received).toEqual([
+        {
+          command_id: 'wsc_42',
+          ticket_id: 'pf_1',
+          item_id: 'item_1',
+          rule_id: 'rule_1',
+          step: 'opening_detail',
+          message: '正在打开详情页并等待加载…',
+        },
+      ])
+    } finally {
+      window.removeEventListener('astrorder:web-sentinel-command-progress', onProgress)
+      view.unmount()
+    }
+  })
+
+  it('forwards concierge.progress events to astrorder:concierge-progress window event', () => {
+    let options: { onEvent: (event: EventEnvelope) => void } | undefined
+    mocks.connectEventStream.mockImplementation((next) => { options = next; return vi.fn() })
+    const client = new QueryClient()
+    const view = render(<StreamHarness client={client} />)
+
+    const received: unknown[] = []
+    const onConciergeProgress = (ev: Event) => {
+      received.push((ev as CustomEvent).detail)
+    }
+    window.addEventListener('astrorder:concierge-progress', onConciergeProgress)
+
+    try {
+      act(() => {
+        options?.onEvent({
+          id: 'ev-concierge-prog-1',
+          cursor: 0,
+          type: 'concierge.progress',
+          agent_id: '',
+          session_id: '',
+          data: {
+            id: 'prog_99',
+            turn_id: 'turn_99',
+            seq: 1,
+            stage: 'tool_search',
+            text: '正在为你检索待办事项。',
+            should_speak: false,
+            mobile_should_speak: true,
+            source: 'mobile_pwa',
+            created_at: '2026-12-09T10:40:00Z',
+          },
+        })
+      })
+
+      expect(received).toEqual([
+        {
+          id: 'prog_99',
+          turn_id: 'turn_99',
+          seq: 1,
+          stage: 'tool_search',
+          text: '正在为你检索待办事项。',
+          should_speak: false,
+          mobile_should_speak: true,
+          source: 'mobile_pwa',
+          created_at: '2026-12-09T10:40:00Z',
+        },
+      ])
+    } finally {
+      window.removeEventListener('astrorder:concierge-progress', onConciergeProgress)
+      view.unmount()
+    }
+  })
 })

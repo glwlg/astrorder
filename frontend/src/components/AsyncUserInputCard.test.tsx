@@ -133,3 +133,27 @@ it('renders Antigravity multi-select questions and closes answered native questi
  expect(screen.getByText('此问题已回答。')).toBeInTheDocument()
  expect(screen.queryByRole('button', { name: '发送回答' })).not.toBeInTheDocument()
 })
+it('displays the user submitted answer on answered single-question and multi-question cards', () => {
+ render(<AsyncUserInputCard message={{ ...message, answered: true }} commands={[command]} />)
+ expect(screen.getByText('回答已接收。')).toBeInTheDocument()
+ expect(screen.getByText('我的回答')).toBeInTheDocument()
+ expect(screen.getByText('时间旅行')).toBeInTheDocument()
+
+ cleanup()
+ const multiMsg: Message = {
+  ...message,
+  id: 'call-multi',
+  answered: true,
+  questions: [{ title: '问题 1：目标范围？' }, { title: '问题 2：发布节奏？' }],
+ }
+ const multiCmd: Command = {
+  ...command,
+  id: 'async-answer:call-multi',
+  target_id: 'call-multi',
+  text: '问题 1：目标范围？\n全部打穿\n分两步验收\n\n问题 2：发布节奏？\n仅本地先发布',
+ }
+ render(<AsyncUserInputCard message={multiMsg} commands={[multiCmd]} />)
+ expect(screen.getAllByText('我的回答')).toHaveLength(2)
+ expect(screen.getByText(/全部打穿[\s\S]*分两步验收/)).toBeInTheDocument()
+ expect(screen.getByText('仅本地先发布')).toBeInTheDocument()
+})

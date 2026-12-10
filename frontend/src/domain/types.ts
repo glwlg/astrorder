@@ -59,6 +59,8 @@ export interface Session {
   history_state?: string;
   control_state?: string;
   selected_approval_mode?: string | null;
+  selected_model?: string | null;
+  selected_reasoning_effort?: string | null;
   handoff_from_agent_id?: string | null;
   handoff_from_session_id?: string | null;
   handoff_context?: string | null;
@@ -71,6 +73,8 @@ export interface Session {
   worktree_root_workspace?: string | null;
   worktree_branch?: string | null;
   worktree_managed?: boolean;
+  archived?: boolean;
+  archived_at?: string | null;
 }
 
 export interface GitWorktreeEntry {
@@ -655,6 +659,7 @@ export interface SessionSchedule {
   updated_at: string;
   session_title?: string;
   session_status?: string;
+  session_archived?: boolean;
   session_approval_mode?: string;
   agent_name?: string;
   agent_kind?: string;

@@ -14,19 +14,23 @@ import {
   api,
   type NoosphereCaptureRequest,
   type NoosphereCapsuleResponse,
+  type NoosphereConnectorInfo,
   type NoosphereCouncilRun,
   type NoosphereDominoResponse,
   type NoosphereEntity,
   type NoosphereGhostwriteRequest,
   type NoosphereGhostwriteResponse,
   type NoosphereGraphRAGResponse,
+  type NoosphereKnowledgeItem,
+  type NoosphereKnowledgeUpsertRequest,
   type NoosphereLaunchWarRoomRequest,
   type NoosphereMirrorResponse,
   type NoosphereOpenLoop,
+  type NoospherePreFlightActRequest,
   type NoospherePreFlightPack,
   type NoosphereRealm,
   type NoosphereScheduleConfig,
-  type NoosphereStandingOrder,
+  type NoosphereToolMount,
   type NoosphereVaultSnapshot,
 } from '../../api/client'
 import {
@@ -39,6 +43,7 @@ import { CouncilSpace, type CouncilSubMode } from './CouncilSpace'
 import { OrreryConstellation } from './OrreryConstellation'
 import { PulseSpace } from './PulseSpace'
 import { RealmAgentsModal } from './RealmAgentsModal'
+import { useDecisionLiveProgress } from './useDecisionLiveProgress'
 import { realmAccentColor } from './constellationLayout'
 import {
   ALL_ENTITY_KINDS,
@@ -82,6 +87,7 @@ export function NoospherePage() {
   const initialMemoryParam = searchParams.get('memory')
   const initialPrincipleParam = searchParams.get('principle')
   const initialDecisionParam = searchParams.get('decision')
+  const initialMountParam = searchParams.get('mount')
   const initialSpace: NoosphereSpace =
     initialTab === 'council' || initialTab === 'constellation' || initialTab === 'codex' || initialTab === 'pulse'
       ? initialTab
@@ -101,6 +107,7 @@ export function NoospherePage() {
   const [focusedMemoryId, setFocusedMemoryId] = useState<string | null>(initialMemoryParam)
   const [focusedPrincipleId, setFocusedPrincipleId] = useState<string | null>(initialPrincipleParam)
   const [focusedDecisionId, setFocusedDecisionId] = useState<string | null>(initialDecisionParam)
+  const [focusedMountId, setFocusedMountId] = useState<string | null>(initialMountParam)
   const [requestedCouncilSubMode, setRequestedCouncilSubMode] = useState<CouncilSubMode | null>(
     initialDecisionParam && initialTab !== 'constellation' ? 'decisions' : null,
   )
@@ -141,6 +148,11 @@ export function NoospherePage() {
         if (!tab) setActiveSpace('council')
       }
     }
+    const mountParam = searchParams.get('mount')
+    if (mountParam) {
+      setFocusedMountId(mountParam)
+      if (!tab) setActiveSpace('pulse')
+    }
   }, [searchParams])
   const [mirrorPrompt, setMirrorPrompt] = useState('')
   const [mirrorResult, setMirrorResult] = useState<NoosphereMirrorResponse | null>(null)
@@ -151,6 +163,11 @@ export function NoospherePage() {
   const [decisionDrawerOpen, setDecisionDrawerOpen] = useState<boolean | null>(null)
   const [loopResolvingId, setLoopResolvingId] = useState<string | null>(null)
   const [preflightActingId, setPreflightActingId] = useState<string | null>(null)
+  const [preflightErrors, setPreflightErrors] = useState<Record<string, string>>({})
+  const [connectorsRequested, setConnectorsRequested] = useState(false)
+  const [savingMountId, setSavingMountId] = useState<string | null>(null)
+  const [deletingMountId, setDeletingMountId] = useState<string | null>(null)
+  const [lightboxImage, setLightboxImage] = useState<string | null>(null)
   const [scheduleModalOpen, setScheduleModalOpen] = useState(false)
   const [scheduleDraft, setScheduleDraft] = useState<NoosphereScheduleConfig>({
     dream_hour: 3,
@@ -171,7 +188,6 @@ export function NoospherePage() {
   const [ghostwriteResult, setGhostwriteResult] = useState<NoosphereGhostwriteResponse | null>(null)
   const [dominoResult, setDominoResult] = useState<NoosphereDominoResponse | null>(null)
   const [graphRAGResult, setGraphRAGResult] = useState<NoosphereGraphRAGResponse | null>(null)
-  const [reflexRunningId, setReflexRunningId] = useState<string | null>(null)
   const [preflightModalOpen, setPreflightModalOpen] = useState(false)
   const [pfTitle, setPfTitle] = useState('')
   const [pfSummary, setPfSummary] = useState('')
@@ -436,10 +452,57 @@ export function NoospherePage() {
   const isWorkOrPanoramic = activeRealmKind === 'work' || activeRealmKind === 'panoramic'
 
   const preflightQuery = useQuery({
-    queryKey: ['astrorder', 'noosphere', 'preflight', activeRealmId],
-    queryFn: () => api.getNoospherePreFlight(activeRealmId || undefined, 'pending'),
-    enabled: isWorkRealm,
+    queryKey: ['astrorder', 'noosphere', 'preflight', activeRealmId || 'all'],
+    queryFn: async () => {
+      try {
+        return await api.getNoospherePreFlight(activeRealmId || undefined, 'all', 40)
+      } catch {
+        return { ok: true, items: [] as NoospherePreFlightPack[], total: 0 }
+      }
+    },
     staleTime: 10_000,
+  })
+
+  const preflightItems = useMemo(
+    () => preflightQuery.data?.items || overviewQuery.data?.preflight_packs || [],
+    [overviewQuery.data?.preflight_packs, preflightQuery.data?.items],
+  )
+  const {
+    liveProgressByTicketId: preflightLiveProgress,
+    getLiveProgress: getPreFlightLiveProgress,
+    clearLiveProgress: clearPreFlightLiveProgress,
+  } = useDecisionLiveProgress(preflightItems)
+
+  const mountsQuery = useQuery({
+    queryKey: ['astrorder', 'noosphere', 'mounts', activeRealmId || 'all'],
+    queryFn: async () => {
+      if (typeof api.listNoosphereToolMounts !== 'function') {
+        return { ok: true, items: [] as NoosphereToolMount[], total: 0 }
+      }
+      try {
+        return await api.listNoosphereToolMounts(activeRealmId || undefined)
+      } catch {
+        return { ok: true, items: [] as NoosphereToolMount[], total: 0 }
+      }
+    },
+    staleTime: 15_000,
+  })
+
+  const connectorsQuery = useQuery({
+    queryKey: ['astrorder', 'noosphere', 'connectors'],
+    queryFn: async () => {
+      if (typeof api.getNoosphereConnectors !== 'function') {
+        return { ok: true, connectors: [] as NoosphereConnectorInfo[], items: [] as NoosphereConnectorInfo[], total: 0 }
+      }
+      try {
+        return await api.getNoosphereConnectors()
+      } catch {
+        return { ok: true, connectors: [] as NoosphereConnectorInfo[], items: [] as NoosphereConnectorInfo[], total: 0 }
+      }
+    },
+    enabled: connectorsRequested,
+    staleTime: 30_000,
+    retry: false,
   })
 
   const dreamRunsQuery = useQuery({
@@ -466,14 +529,7 @@ export function NoospherePage() {
     staleTime: 60_000,
   })
 
-  // V4 100× Engine Queries & Mutations
-  const standingOrdersQuery = useQuery({
-    queryKey: ['astrorder', 'noosphere', 'standing-orders', activeRealmId],
-    queryFn: () => api.getNoosphereStandingOrders(activeRealmId || undefined),
-    enabled: isWorkRealm,
-    staleTime: 20_000,
-  })
-
+  // V4 Engine Queries & Tool Mount Mutations
   const warRoomQuery = useQuery({
     queryKey: ['astrorder', 'noosphere', 'warroom', activeRealmId],
     queryFn: () => api.getNoosphereWarRoomMissions(activeRealmId || undefined),
@@ -491,6 +547,43 @@ export function NoospherePage() {
     queryKey: ['astrorder', 'noosphere', 'style-dna', activeRealmId],
     queryFn: () => api.getNoosphereStyleDNA(activeRealmId || undefined),
     staleTime: 60_000,
+  })
+
+  const knowledgeQuery = useQuery({
+    queryKey: ['astrorder', 'noosphere', 'knowledge', activeRealmId || 'all'],
+    queryFn: async () => {
+      if (typeof api.listNoosphereKnowledge !== 'function') {
+        return { ok: true, items: [] as NoosphereKnowledgeItem[], total: 0 }
+      }
+      try {
+        return await api.listNoosphereKnowledge({
+          realm_id: activeRealmId || undefined,
+          limit: 200,
+        })
+      } catch {
+        return { ok: true, items: [] as NoosphereKnowledgeItem[], total: 0 }
+      }
+    },
+    enabled: activeSpace === 'codex',
+    staleTime: 15_000,
+    retry: false,
+  })
+
+  const embeddingStatusQuery = useQuery({
+    queryKey: ['astrorder', 'noosphere', 'embeddings', 'status'],
+    queryFn: async () => {
+      if (typeof api.getNoosphereEmbeddingStatus !== 'function') {
+        return null
+      }
+      try {
+        return await api.getNoosphereEmbeddingStatus()
+      } catch {
+        return null
+      }
+    },
+    enabled: activeSpace === 'codex',
+    staleTime: 20_000,
+    retry: false,
   })
 
   const entityPulseQuery = useQuery({
@@ -544,52 +637,51 @@ export function NoospherePage() {
     },
   })
 
-  const upsertStandingOrderMutation = useMutation({
-    mutationFn: (order: Partial<NoosphereStandingOrder>) =>
-      api.upsertNoosphereStandingOrder({ ...order, realm_id: order.realm_id || activeRealmId || defaultWriteRealmId }),
+  const upsertToolMountMutation = useMutation({
+    mutationFn: async (payload: Partial<NoosphereToolMount> & { connector_id: string }) => {
+      if (payload.id) setSavingMountId(payload.id)
+      try {
+        return await api.upsertNoosphereToolMount({
+          ...payload,
+          realm_id: payload.realm_id || activeRealmId || defaultWriteRealmId,
+        })
+      } finally {
+        setSavingMountId(null)
+      }
+    },
     onSuccess: (res) => {
-      void queryClient.invalidateQueries({ queryKey: ['astrorder', 'noosphere', 'standing-orders'] })
+      void queryClient.invalidateQueries({ queryKey: ['astrorder', 'noosphere', 'mounts'] })
+      void queryClient.invalidateQueries({ queryKey: ['astrorder', 'noosphere'] })
+      const label = [res.mount.connector_name || res.mount.connector_id, res.mount.resource_name]
+        .filter(Boolean)
+        .join(' · ')
       notifications.show({
-        title: '自动规则已更新',
-        message: `${res.order.name}（${res.order.enabled ? '已启用' : '已暂停'}）`,
+        title: '工具挂载已保存',
+        message: `${label}（${res.mount.enabled ? '已启用' : '已暂停'}）`,
         color: 'teal',
       })
     },
     onError: (err: Error) => {
-      notifications.show({ title: '保存自动规则失败', message: err.message, color: 'red' })
+      notifications.show({ title: '保存工具挂载失败', message: err.message, color: 'red' })
     },
   })
 
-  const deleteStandingOrderMutation = useMutation({
-    mutationFn: (orderId: string) => api.deleteNoosphereStandingOrder(orderId),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ['astrorder', 'noosphere', 'standing-orders'] })
-      notifications.show({ title: '自动规则已删除', message: '', color: 'gray' })
-    },
-    onError: (err: Error) => {
-      notifications.show({ title: '删除自动规则失败', message: err.message, color: 'red' })
-    },
-  })
-
-  const runStandingOrderMutation = useMutation({
-    mutationFn: async (orderId: string) => {
-      setReflexRunningId(orderId)
+  const deleteToolMountMutation = useMutation({
+    mutationFn: async (mountId: string) => {
+      setDeletingMountId(mountId)
       try {
-        return await api.runNoosphereStandingOrder(orderId)
+        return await api.deleteNoosphereToolMount(mountId)
       } finally {
-        setReflexRunningId(null)
+        setDeletingMountId(null)
       }
     },
-    onSuccess: (res) => {
-      void queryClient.invalidateQueries({ queryKey: ['astrorder', 'noosphere', 'standing-orders'] })
-      notifications.show({
-        title: `规则已执行 · ${res.log.order_name}`,
-        message: res.log.output_summary,
-        color: res.log.im_pushed ? 'teal' : 'blue',
-      })
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['astrorder', 'noosphere', 'mounts'] })
+      void queryClient.invalidateQueries({ queryKey: ['astrorder', 'noosphere'] })
+      notifications.show({ title: '已移除工具挂载', message: '', color: 'gray' })
     },
     onError: (err: Error) => {
-      notifications.show({ title: '执行自动规则失败', message: err.message, color: 'red' })
+      notifications.show({ title: '移除工具挂载失败', message: err.message, color: 'red' })
     },
   })
 
@@ -810,6 +902,77 @@ export function NoospherePage() {
     },
   })
 
+  const saveKnowledgeMutation = useMutation({
+    mutationFn: (payload: NoosphereKnowledgeUpsertRequest) =>
+      payload.id
+        ? api.updateNoosphereKnowledge(payload.id, payload)
+        : api.upsertNoosphereKnowledge(payload),
+    onSuccess: (res) => {
+      void queryClient.invalidateQueries({ queryKey: ['astrorder', 'noosphere', 'knowledge'] })
+      void queryClient.invalidateQueries({ queryKey: ['astrorder', 'noosphere', 'embeddings'] })
+      notifications.show({
+        title: '经验条目已保存',
+        message: res.item.title,
+        color: 'teal',
+      })
+    },
+    onError: (err: Error) => {
+      notifications.show({ title: '保存经验失败', message: err.message, color: 'red' })
+    },
+  })
+
+  const setKnowledgeStatusMutation = useMutation({
+    mutationFn: (vars: { id: string; status?: 'active' | 'stale' | 'superseded'; verify?: boolean }) =>
+      api.setNoosphereKnowledgeStatus(vars.id, { status: vars.status, verify: vars.verify }),
+    onSuccess: (_res, vars) => {
+      void queryClient.invalidateQueries({ queryKey: ['astrorder', 'noosphere', 'knowledge'] })
+      notifications.show({
+        title: vars.verify
+          ? '核验日期已刷新'
+          : vars.status === 'stale'
+            ? '已标为过期'
+            : '已恢复有效',
+        message: '',
+        color: vars.status === 'stale' ? 'yellow' : 'teal',
+      })
+    },
+    onError: (err: Error) => {
+      notifications.show({ title: '更新经验状态失败', message: err.message, color: 'red' })
+    },
+  })
+
+  const deleteKnowledgeMutation = useMutation({
+    mutationFn: (id: string) => api.deleteNoosphereKnowledge(id),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['astrorder', 'noosphere', 'knowledge'] })
+      void queryClient.invalidateQueries({ queryKey: ['astrorder', 'noosphere', 'embeddings'] })
+      notifications.show({ title: '已删除经验条目', message: '', color: 'gray' })
+    },
+    onError: (err: Error) => {
+      notifications.show({ title: '删除经验失败', message: err.message, color: 'red' })
+    },
+  })
+
+  const reindexEmbeddingsMutation = useMutation({
+    mutationFn: () =>
+      api.reindexNoosphereEmbeddings({ realm_id: activeRealmId || undefined }),
+    onSuccess: (res) => {
+      if (res.status) {
+        queryClient.setQueryData(['astrorder', 'noosphere', 'embeddings', 'status'], res.status)
+      } else {
+        void queryClient.invalidateQueries({ queryKey: ['astrorder', 'noosphere', 'embeddings'] })
+      }
+      notifications.show({
+        title: '向量索引重建完成',
+        message: `新增/更新 ${res.indexed} 条，跳过 ${res.skipped} 条${res.failed > 0 ? `，失败 ${res.failed} 条` : ''}`,
+        color: res.failed > 0 ? 'yellow' : 'teal',
+      })
+    },
+    onError: (err: Error) => {
+      notifications.show({ title: '重建向量索引失败', message: err.message, color: 'red' })
+    },
+  })
+
   const upsertRealmMutation = useMutation({
     mutationFn: () =>
       api.upsertNoosphereRealm({
@@ -998,30 +1161,29 @@ export function NoospherePage() {
       | { mode: 'flagship'; res: Awaited<ReturnType<typeof api.ensureNoosphereRealmNightlySchedule>> }
       | { mode: 'fallback'; res: Awaited<ReturnType<typeof api.runNoosphereDream>> }
     > => {
-      if (activeRealmId && typeof api.ensureNoosphereRealmNightlySchedule === 'function') {
+      const targetRealmId = activeRealmId || defaultWriteRealmId
+      if (targetRealmId && typeof api.ensureNoosphereRealmNightlySchedule === 'function') {
         const rawKey = (
-          conciergeQuery.data?.realm_session_keys?.[activeRealmId] ||
-          conciergeQuery.data?.settings?.realm_session_keys?.[activeRealmId] ||
+          conciergeQuery.data?.realm_session_keys?.[targetRealmId] ||
+          conciergeQuery.data?.settings?.realm_session_keys?.[targetRealmId] ||
+          (targetRealmId === 'realm_work' ? conciergeQuery.data?.steward_session_key : '') ||
           ''
         ).trim()
         const sepIdx = rawKey.indexOf('::')
         const agentId = sepIdx > 0 ? rawKey.slice(0, sepIdx).trim() : ''
         const sessionId = sepIdx > 0 ? rawKey.slice(sepIdx + 2).trim() : ''
-        if (agentId && sessionId) {
-          try {
-            const res = await api.ensureNoosphereRealmNightlySchedule(activeRealmId, {
-              agent_id: agentId,
-              session_id: sessionId,
-              run_now: true,
-            })
-            return { mode: 'flagship', res }
-          } catch {
-            // Fall back cleanly to runNoosphereDream when flagship trigger fails
-          }
+        try {
+          const res = await api.ensureNoosphereRealmNightlySchedule(targetRealmId, {
+            ...(agentId && sessionId ? { agent_id: agentId, session_id: sessionId } : {}),
+            run_now: true,
+          })
+          return { mode: 'flagship', res }
+        } catch {
+          // Fall back cleanly to structured meeting/graph dream cycle if no flagship session exists yet
         }
       }
       const res = await api.runNoosphereDream({
-        realm_id: activeRealmId || defaultWriteRealmId,
+        realm_id: targetRealmId,
         trigger: 'manual',
         warm_briefing: true,
       })
@@ -1241,12 +1403,19 @@ export function NoospherePage() {
 
   const handleActPreFlight = async (
     pack: NoospherePreFlightPack,
-    action: 'approve' | 'reject' | 'dispatch_fix' | 'escalate_council' | 'dismiss',
+    req: NoospherePreFlightActRequest,
   ) => {
     setPreflightActingId(pack.id)
+    clearPreFlightLiveProgress(pack)
+    setPreflightErrors((prev) => {
+      if (!(pack.id in prev)) return prev
+      const next = { ...prev }
+      delete next[pack.id]
+      return next
+    })
     try {
-      if (action === 'escalate_council') {
-        await api.actOnNoospherePreFlight(pack.id, { action: 'escalate_council' })
+      if (req.action === 'escalate_council') {
+        await api.actOnNoospherePreFlight(pack.id, { action: 'escalate_council', user_reason: req.user_reason })
         invalidateNoosphere()
         const q = `请围绕「${pack.title}」进行三席辩论：${pack.summary}`
         setCouncilPrompt(q)
@@ -1254,8 +1423,8 @@ export function NoospherePage() {
         councilMutation.mutate({ prompt: q })
         return
       }
-      if (action === 'dispatch_fix') {
-        await api.actOnNoospherePreFlight(pack.id, { action: 'dispatch_fix' })
+      if (req.action === 'dispatch_fix') {
+        await api.actOnNoospherePreFlight(pack.id, { action: 'dispatch_fix', user_reason: req.user_reason })
         void api.sendConciergeUtterance({
           text: pack.draft_reason || `帮我派发排查并修复：${pack.title}（${pack.summary}）`,
           source: 'text',
@@ -1265,54 +1434,84 @@ export function NoospherePage() {
         notifications.show({ title: '已交由识海助手派发修复', message: pack.title, color: 'teal' })
         return
       }
-      await api.actOnNoospherePreFlight(pack.id, {
-        action,
-        note: action === 'reject' || action === 'approve' ? pack.draft_reason || undefined : undefined,
-      })
-      if (action === 'reject' && pack.draft_reason) {
+      const res = await api.actOnNoospherePreFlight(pack.id, req)
+      if (req.action === 'reject' && pack.draft_reason && !req.option_id) {
         void navigator.clipboard?.writeText(pack.draft_reason)
       }
       invalidateNoosphere()
+      if (res.execution_ok === false) {
+        const msg = res.pack.execution_error || '外部工具返回执行失败，可点击重试或前往原页手动处理'
+        setPreflightErrors((prev) => ({ ...prev, [pack.id]: msg }))
+        notifications.show({ title: '执行未完成', message: msg, color: 'orange' })
+        return
+      }
+      const chosenLabel = res.pack.chosen_option_label
       notifications.show({
-        title:
-          action === 'reject'
+        title: chosenLabel
+          ? `已执行：${chosenLabel}`
+          : req.action === 'reject'
             ? pack.draft_reason
               ? '已退回并复制理由草稿'
               : '已记录退回'
-            : action === 'approve'
+            : req.action === 'approve'
               ? '已确认放行'
-              : '已移出队列',
+              : '已处理',
         message: pack.title,
-        color: action === 'reject' ? 'orange' : 'teal',
+        color: req.action === 'reject' ? 'orange' : 'teal',
       })
     } catch (err) {
-      notifications.show({ title: '预审操作失败', message: String(err), color: 'red' })
+      const msg = String(err)
+      setPreflightErrors((prev) => ({ ...prev, [pack.id]: msg }))
+      notifications.show({ title: '决策执行失败', message: msg, color: 'red' })
     } finally {
       setPreflightActingId(null)
+      clearPreFlightLiveProgress(pack)
     }
   }
 
-  const handleReevaluatePreFlight = async (pack: NoospherePreFlightPack) => {
+  const handleReevaluatePreFlight = async (
+    pack: NoospherePreFlightPack,
+    opts?: { refresh_detail?: boolean },
+  ) => {
     setPreflightActingId(pack.id)
     try {
-      const res = await api.reevaluateNoospherePreFlight(pack.id)
+      const res = opts?.refresh_detail
+        ? await api.reevaluateNoospherePreFlight(pack.id, { refresh_detail: true })
+        : await api.reevaluateNoospherePreFlight(pack.id)
       invalidateNoosphere()
       const isHighRiskReject =
         res.pack.recommended_action === 'reject' && (res.pack.triggered_redlines?.length || 0) > 0
-      notifications.show({
-        title:
-          res.pack.evaluation_mode === 'decision_model'
-            ? '已完成决策模型预审'
-            : res.pack.evaluation_mode === 'llm'
-              ? '已完成 AI 重新预审'
-              : '已按本地模式刷新预审',
-        message: res.pack.evaluation_mode === 'local' && res.pack.evaluation_note ? res.pack.evaluation_note : res.pack.recommendation,
-        color: isHighRiskReject ? 'orange' : res.pack.recommended_action === 'approve' ? 'teal' : 'blue',
-      })
+      if (opts?.refresh_detail && res.pack.detail_refresh_note) {
+        notifications.show({
+          title: '已基于已有详情重审',
+          message: res.pack.detail_refresh_note,
+          color: 'yellow',
+        })
+      } else {
+        notifications.show({
+          title: opts?.refresh_detail
+            ? '已刷新最新详情并重审'
+            : res.pack.evaluation_mode === 'decision_model'
+              ? '已完成决策模型预审'
+              : res.pack.evaluation_mode === 'llm'
+                ? '已完成 AI 重新预审'
+                : '已按本地模式刷新预审',
+          message:
+            res.pack.evaluation_mode === 'local' && res.pack.evaluation_note
+              ? res.pack.evaluation_note
+              : res.pack.recommendation,
+          color: isHighRiskReject ? 'orange' : res.pack.recommended_action === 'approve' ? 'teal' : 'blue',
+        })
+      }
     } catch (err) {
-      notifications.show({ title: '重新预审失败', message: String(err), color: 'red' })
+      notifications.show({
+        title: opts?.refresh_detail ? '刷新详情失败' : '重新预审失败',
+        message: String(err),
+        color: 'red',
+      })
     } finally {
       setPreflightActingId(null)
+      clearPreFlightLiveProgress(pack)
     }
   }
 
@@ -1475,9 +1674,16 @@ export function NoospherePage() {
   }
 
   const overview = overviewQuery.data
-  const pendingPreFlightCount = isWorkRealm ? (preflightQuery.data?.items?.length || 0) : 0
+  const pendingPreFlightCount = activeRealmId
+    ? preflightItems.filter((p) => p.status === 'pending').length
+    : 0
   const dueDecisionCount = decisionsQuery.data?.due?.length || 0
   const pendingCount = (overview?.stats.pending_proposals || 0) + pendingPreFlightCount
+  const resolvedToolMounts = useMemo(() => {
+    const fromApi = mountsQuery.data?.items
+    if (fromApi && fromApi.length > 0) return fromApi
+    return overview?.mounts || fromApi || []
+  }, [mountsQuery.data?.items, overview?.mounts])
   const sched = scheduleQuery.data?.schedule || scheduleDraft
   const dreamTimeLabel = `${String(sched.dream_hour).padStart(2, '0')}:${String(sched.dream_minute).padStart(2, '0')}`
   const activeRealms = useMemo(() => realms.filter((r) => !r.archived), [realms])
@@ -1675,8 +1881,12 @@ export function NoospherePage() {
               scheduleRadarItems={scheduleRadarQuery.data?.items}
               loopsData={loopsQuery.data}
               briefings={briefingsQuery.data?.items || []}
-              preflightPacks={preflightQuery.data?.items || []}
+              preflightPacks={preflightItems}
+              preflightErrors={preflightErrors}
+              preflightLiveProgress={preflightLiveProgress}
+              resolvePreFlightLiveProgress={getPreFlightLiveProgress}
               dreamRuns={dreamRunsQuery.data?.items || []}
+              nightlySchedule={dreamRunsQuery.data?.nightly_schedule}
               decisionStats={decisionsQuery.data?.stats}
               decisionsData={decisionsQuery.data}
               mirrorPrompt={mirrorPrompt}
@@ -1715,9 +1925,10 @@ export function NoospherePage() {
               onGenerateBriefing={(kind, topic, broadcast) =>
                 briefingMutation.mutate({ kind, topic, broadcast })
               }
-              onActPreFlight={(pack, action) => void handleActPreFlight(pack, action)}
-              onReevaluatePreFlight={(pack) => void handleReevaluatePreFlight(pack)}
+              onActPreFlight={(pack, req) => handleActPreFlight(pack, req)}
+              onReevaluatePreFlight={(pack, opts) => void handleReevaluatePreFlight(pack, opts)}
               onOpenNewPreFlight={openNewPreFlightModal}
+              onPreviewImage={(url) => setLightboxImage(url)}
               onOpenCouncil={(prefill) => {
                 if (prefill?.trim()) setCouncilPrompt(prefill.trim())
                 setRequestedCouncilSubMode('council')
@@ -1734,18 +1945,18 @@ export function NoospherePage() {
               }}
               onStartSessionWithCapsule={handleStartSessionWithCapsule}
               onCopyText={handleCopyText}
+              toolMounts={resolvedToolMounts}
+              connectors={connectorsQuery.data?.connectors || []}
+              connectorsLoading={connectorsQuery.isFetching}
+              savingMountId={savingMountId}
+              deletingMountId={deletingMountId}
+              initialHighlightMountId={focusedMountId}
+              onOpenMountAddPanel={() => setConnectorsRequested(true)}
+              onUpsertToolMount={(payload) => upsertToolMountMutation.mutateAsync(payload)}
+              onDeleteToolMount={(mountId) => deleteToolMountMutation.mutateAsync(mountId)}
               warRoomMissions={warRoomQuery.data?.missions || []}
               warRoomLoading={launchWarRoomMutation.isPending}
               onLaunchWarRoom={(req) => launchWarRoomMutation.mutate(req)}
-              standingOrders={standingOrdersQuery.data?.orders || []}
-              reflexLogs={standingOrdersQuery.data?.logs || []}
-              reflexRunningId={reflexRunningId}
-              onToggleStandingOrder={(ord, enabled) =>
-                upsertStandingOrderMutation.mutate({ ...ord, enabled })
-              }
-              onRunStandingOrder={(orderId) => runStandingOrderMutation.mutate(orderId)}
-              onCreateStandingOrder={(ord) => upsertStandingOrderMutation.mutate(ord)}
-              onDeleteStandingOrder={(orderId) => deleteStandingOrderMutation.mutate(orderId)}
               sayDoGap={sayDoGapQuery.data}
               sayDoLoading={sayDoGapQuery.isFetching}
               onRefreshSayDoGap={() => void sayDoGapQuery.refetch()}
@@ -1929,10 +2140,56 @@ export function NoospherePage() {
                 void navigator.clipboard?.writeText(cs)
                 notifications.show({ title: '校验摘要已复制', message: cs, color: 'teal' })
               }}
+              knowledgeItems={knowledgeQuery.data?.items || []}
+              knowledgeLoading={knowledgeQuery.isLoading}
+              onSaveKnowledge={(payload) => saveKnowledgeMutation.mutate(payload)}
+              onVerifyKnowledge={(item) =>
+                setKnowledgeStatusMutation.mutate({ id: item.id, verify: true })
+              }
+              onToggleKnowledgeStatus={(item, nextStatus) =>
+                setKnowledgeStatusMutation.mutate({ id: item.id, status: nextStatus })
+              }
+              onDeleteKnowledge={(id) => deleteKnowledgeMutation.mutate(id)}
+              embeddingStatus={embeddingStatusQuery.data || null}
+              reindexingEmbeddings={reindexEmbeddingsMutation.isPending}
+              onReindexEmbeddings={() => reindexEmbeddingsMutation.mutate()}
             />
           </div>
         </div>
       )}
+
+      <Modal
+        opened={Boolean(lightboxImage)}
+        onClose={() => setLightboxImage(null)}
+        title="回执截图"
+        size="xl"
+        centered
+      >
+        {lightboxImage && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 12, alignItems: 'center' }}>
+            <img
+              src={lightboxImage}
+              alt="回执截图"
+              style={{
+                maxWidth: '100%',
+                maxHeight: '76vh',
+                objectFit: 'contain',
+                borderRadius: 10,
+                border: '1px solid rgba(15, 23, 42, 0.12)',
+              }}
+            />
+            <a
+              href={lightboxImage}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="noo-link-btn"
+              style={{ alignSelf: 'flex-end', fontSize: 12 }}
+            >
+              在新窗口打开原图 ↗
+            </a>
+          </div>
+        )}
+      </Modal>
 
       {realmAgentsModalOpen && realms.length > 0 && (
         <RealmAgentsModal

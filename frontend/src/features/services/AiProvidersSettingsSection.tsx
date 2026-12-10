@@ -13,6 +13,7 @@ import {
 } from '@mantine/core'
 import { notifications } from '@mantine/notifications'
 import {
+  IconBrain,
   IconCheck,
   IconCpu,
   IconEdit,
@@ -243,6 +244,13 @@ export function AiProvidersSettingsSection() {
   const [savingDefault, setSavingDefault] = useState(false)
   const [testingDefault, setTestingDefault] = useState(false)
 
+  // Semantic retrieval embedding model bar state
+  const [embeddingProviderId, setEmbeddingProviderId] = useState('')
+  const [embeddingModel, setEmbeddingModel] = useState('')
+  const [savingEmbedding, setSavingEmbedding] = useState(false)
+  const [testingEmbedding, setTestingEmbedding] = useState(false)
+  const [embeddingTestFeedback, setEmbeddingTestFeedback] = useState<{ ok: boolean; text: string } | null>(null)
+
   // Agent-backed (keyless) universal model bar state
   const [selectedAgentId, setSelectedAgentId] = useState('')
   const [agentModels, setAgentModels] = useState<string[]>([])
@@ -287,6 +295,8 @@ export function AiProvidersSettingsSection() {
     setDefaultProviderId(next.default_provider_id || '')
     setDefaultModel(next.default_model || '')
     setDefaultReasoning(next.default_reasoning || 'low')
+    setEmbeddingProviderId(next.embedding_provider_id || '')
+    setEmbeddingModel(next.embedding_model || '')
     const defProv = next.providers.find((p) => p.id === next.default_provider_id)
     if (defProv?.protocol === 'agent') {
       setUniversalSource('agent')
@@ -364,6 +374,41 @@ export function AiProvidersSettingsSection() {
     const models = selectedDefaultProvider?.models || []
     return Array.from(new Set(models.filter(Boolean)))
   }, [selectedDefaultProvider])
+
+  const selectedEmbeddingProvider = useMemo(
+    () => enabledHttpProviders.find((p) => p.id === embeddingProviderId) || null,
+    [enabledHttpProviders, embeddingProviderId],
+  )
+
+  const embeddingProviderSelectData = useMemo(
+    () =>
+      enabledHttpProviders.map((p) => {
+        const suffix = p.vendor ? vendorBadgeLabel(p.vendor) : protocolBadgeLabel(p.protocol)
+        return {
+          value: p.id,
+          label: `${p.name}（${suffix}）`,
+        }
+      }),
+    [enabledHttpProviders],
+  )
+
+  const embeddingModelOptions = useMemo(() => {
+    const models = selectedEmbeddingProvider?.models || []
+    const isEmbedLike = (m: string) => {
+      const lower = m.toLowerCase()
+      return (
+        lower === 'group/eb' ||
+        lower.endsWith('/eb') ||
+        lower.includes('embed') ||
+        lower.includes('bge') ||
+        lower.includes('gte')
+      )
+    }
+    const embedFirst = models.filter(isEmbedLike)
+    const rest = models.filter((m) => !isEmbedLike(m))
+    const suggested = selectedEmbeddingProvider?.vendor === 'magpie' ? ['group/eb'] : []
+    return Array.from(new Set([...suggested, ...embedFirst, ...rest].filter(Boolean)))
+  }, [selectedEmbeddingProvider])
 
   const effectiveSelectedAgent = useMemo(
     () => availableAgents.find((a) => a.id === selectedAgentId) || availableAgents[0] || null,
@@ -560,6 +605,75 @@ export function AiProvidersSettingsSection() {
       })
     } finally {
       setTestingDefault(false)
+    }
+  }
+
+  const handleSaveEmbedding = async (clearOverride = false) => {
+    const nextProviderId = clearOverride ? '' : embeddingProviderId
+    const nextModel = clearOverride ? '' : embeddingModel.trim()
+    if (!clearOverride && (!nextProviderId || !nextModel)) return
+    setSavingEmbedding(true)
+    setEmbeddingTestFeedback(null)
+    try {
+      const updated = await api.setEmbeddingAiProvider({
+        provider_id: nextProviderId,
+        model: nextModel,
+      })
+      applyConfig(updated)
+      broadcastAiProvidersSync()
+      notifications.show({
+        color: 'teal',
+        message: clearOverride
+          ? '已恢复自动识别向量模型'
+          : `向量模型已保存（${nextModel}）`,
+        icon: <IconCheck size={16} />,
+      })
+    } catch (error: unknown) {
+      notifications.show({
+        color: 'red',
+        message: error instanceof Error ? error.message : '保存向量模型失败',
+      })
+    } finally {
+      setSavingEmbedding(false)
+    }
+  }
+
+  const handleTestEmbedding = async () => {
+    const useExplicit = Boolean(embeddingProviderId && embeddingModel.trim())
+    if (!useExplicit && !config.effective_embedding_configured) return
+    setTestingEmbedding(true)
+    setEmbeddingTestFeedback(null)
+    try {
+      const res = await api.testEmbeddingAiProvider(
+        useExplicit
+          ? { provider_id: embeddingProviderId, model: embeddingModel.trim() }
+          : {},
+      )
+      if (!res.ok) {
+        const errMsg = res.error || '向量连通性测试失败'
+        setEmbeddingTestFeedback({ ok: false, text: errMsg })
+        notifications.show({ color: 'red', title: '向量测试失败', message: errMsg })
+        return
+      }
+      const dimsLabel = typeof res.dims === 'number' && res.dims > 0 ? `${res.dims} 维` : ''
+      const latencyLabel = typeof res.latency_ms === 'number' ? `${res.latency_ms}ms` : ''
+      const summary = [res.model || embeddingModel.trim(), dimsLabel, latencyLabel].filter(Boolean).join(' · ')
+      setEmbeddingTestFeedback({ ok: true, text: `连通正常 · ${summary}` })
+      notifications.show({
+        color: 'teal',
+        title: '向量模型连通正常',
+        message: summary,
+      })
+    } catch (error: unknown) {
+      const errMsg = error instanceof Error ? error.message : '调用向量接口失败'
+      setEmbeddingTestFeedback({ ok: false, text: errMsg })
+      notifications.show({
+        color: 'red',
+        title: '向量测试失败',
+        message: errMsg,
+      })
+    } finally {
+      setTestingEmbedding(false)
     }
   }
 
@@ -1083,6 +1197,146 @@ export function AiProvidersSettingsSection() {
         </Stack>
       </section>
 
+      {/* Section 1.5: Semantic Retrieval Embedding Model */}
+      <section className="st-section-block" aria-label="语义检索向量模型（Embedding）">
+        <div className="st-section-header">
+          <div>
+            <div className="st-section-title-row">
+              <IconBrain size={17} stroke={1.7} />
+              <span>语义检索向量模型（Embedding）</span>
+            </div>
+            <div className="st-section-subtitle">
+              用于识海 L1/L2 语义召回与向量索引；未显式指定时自动优先识别 Magpie 网关中的 group/eb
+            </div>
+          </div>
+          <span className="st-status-pill">
+            <span className={`st-status-dot${config.effective_embedding_configured ? ' is-ok' : ''}`} />
+            <span>
+              {config.effective_embedding_configured
+                ? `${config.effective_embedding_provider_name || '已配置'}${config.effective_embedding_model ? ` · ${config.effective_embedding_model}` : ''}`
+                : '未配置'}
+            </span>
+          </span>
+        </div>
+
+        {enabledHttpProviders.length === 0 ? (
+          <div className="st-inline-notice" style={{ marginBottom: 0 }}>
+            <span>
+              {loading
+                ? '正在读取供应商配置…'
+                : '添加兼容 OpenAI / Gemini 的 HTTP 供应商（如 Magpie 网关）后，即可配置识海语义检索向量模型。'}
+            </span>
+          </div>
+        ) : (
+          <Stack gap="sm">
+            <Group align="flex-end" wrap="nowrap">
+              <Select
+                label="向量供应商"
+                aria-label="语义检索向量供应商"
+                style={{ flex: 1.25, minWidth: 0 }}
+                placeholder={
+                  config.effective_embedding_configured
+                    ? `自动识别（${config.effective_embedding_provider_name || '已匹配'}）`
+                    : '选择 HTTP 供应商（如 Magpie）'
+                }
+                value={embeddingProviderId || null}
+                data={embeddingProviderSelectData}
+                clearable
+                onChange={(val) => {
+                  const nextId = val || ''
+                  setEmbeddingProviderId(nextId)
+                  setEmbeddingTestFeedback(null)
+                  if (!nextId) {
+                    setEmbeddingModel('')
+                    return
+                  }
+                  const nextProv = enabledHttpProviders.find((p) => p.id === nextId)
+                  if (nextProv) {
+                    const preferred =
+                      nextProv.models.find((m) => m.toLowerCase() === 'group/eb') ||
+                      nextProv.models.find((m) => /embed|bge|\/eb$/i.test(m)) ||
+                      (nextProv.vendor === 'magpie' ? 'group/eb' : '')
+                    if (preferred && !embeddingModel.trim()) {
+                      setEmbeddingModel(preferred)
+                    }
+                  }
+                }}
+              />
+              <Autocomplete
+                label="向量模型"
+                aria-label="语义检索向量模型"
+                style={{ flex: 1.15, minWidth: 0 }}
+                placeholder={config.effective_embedding_model || '例如：group/eb 或 text-embedding-3-small'}
+                value={embeddingModel}
+                data={embeddingModelOptions}
+                onChange={(val) => {
+                  setEmbeddingModel(val)
+                  setEmbeddingTestFeedback(null)
+                }}
+                rightSection={
+                  selectedEmbeddingProvider ? (
+                    <button
+                      type="button"
+                      className="st-inline-icon-btn"
+                      title="拉取该供应商最新模型列表"
+                      aria-label="刷新向量供应商模型列表"
+                      disabled={fetchingRowId === selectedEmbeddingProvider.id}
+                      onClick={() => void handleFetchModelsForRow(selectedEmbeddingProvider)}
+                    >
+                      {fetchingRowId === selectedEmbeddingProvider.id ? (
+                        <IconLoader2 size={13} className="astrorder-spin" />
+                      ) : (
+                        <IconRefresh size={13} />
+                      )}
+                    </button>
+                  ) : undefined
+                }
+              />
+            </Group>
+            <Group justify="space-between" align="center" mt={2} wrap="wrap" gap="xs">
+              <div style={{ minWidth: 0 }}>
+                {embeddingTestFeedback && (
+                  <span className={`st-test-feedback ${embeddingTestFeedback.ok ? 'is-ok' : 'is-err'}`}>
+                    {embeddingTestFeedback.ok ? <IconCheck size={13} /> : <IconX size={13} />}
+                    <span>{embeddingTestFeedback.text}</span>
+                  </span>
+                )}
+              </div>
+              <Group gap="xs">
+                {Boolean(config.embedding_provider_id || config.embedding_model) && (
+                  <Button
+                    variant="subtle"
+                    color="gray"
+                    size="xs"
+                    loading={savingEmbedding}
+                    onClick={() => void handleSaveEmbedding(true)}
+                  >
+                    恢复自动
+                  </Button>
+                )}
+                <Button
+                  variant="default"
+                  size="xs"
+                  disabled={!(embeddingProviderId && embeddingModel.trim()) && !config.effective_embedding_configured}
+                  loading={testingEmbedding}
+                  onClick={() => void handleTestEmbedding()}
+                >
+                  测试向量
+                </Button>
+                <Button
+                  size="xs"
+                  disabled={!embeddingProviderId || !embeddingModel.trim()}
+                  loading={savingEmbedding}
+                  onClick={() => void handleSaveEmbedding(false)}
+                >
+                  保存向量设置
+                </Button>
+              </Group>
+            </Group>
+          </Stack>
+        )}
+      </section>
+
       {/* Section 2: Configured AI Providers Directory */}
       <section className="st-section-block" aria-label="AI 供应商列表">
         <div className="st-section-header">
@@ -1472,6 +1726,9 @@ export function AiProvidersSettingsSection() {
                         </span>
                       )}
                       {isDefault && <span className="st-provider-tag is-default">默认</span>}
+                      {provider.id === config.embedding_provider_id && (
+                        <span className="st-provider-tag">向量</span>
+                      )}
                     </div>
                     <div className="st-provider-row-meta">
                       <span>

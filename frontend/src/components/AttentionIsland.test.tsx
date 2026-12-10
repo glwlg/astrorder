@@ -4,9 +4,10 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, useLocation } from 'react-router-dom'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from '../api/client'
 import { clearIslandNotifications, hasIslandNotificationHost, pushIslandNotification } from '../domain/islandNotifications'
+import { resetSessionUnreadSyncForTest } from '../hooks/useSessionUnread'
 import { useAstrorderStore } from '../state/store'
 import { AttentionIsland } from './AttentionIsland'
 import { DynamicIslandToastHost } from './DynamicIslandToastHost'
@@ -31,10 +32,18 @@ function renderIsland(initialEntry = '/chat/active-session?agent_id=codex', acti
 }
 
 describe('AttentionIsland', () => {
+  beforeEach(() => {
+    localStorage.clear()
+    resetSessionUnreadSyncForTest()
+    vi.spyOn(api, 'markSessionsRead').mockResolvedValue({ markers: {}, updated: {} })
+  })
+
   afterEach(() => {
     cleanup()
     clearIslandNotifications()
     notifications.clean()
+    localStorage.clear()
+    resetSessionUnreadSyncForTest()
     vi.restoreAllMocks()
     useAstrorderStore.getState().resetRuntime()
   })
@@ -332,5 +341,127 @@ describe('AttentionIsland', () => {
 
     expect(screen.getByText('已重命名会话')).toBeInTheDocument()
     expect(screen.queryByText('UI/UX Review Of Astrorder')).not.toBeInTheDocument()
+  })
+
+  it('shows unread-only Dynamic Island pill, lists unread sessions including Noosphere realms, navigates and marks read on click', async () => {
+    useAstrorderStore.getState().hydrateBootstrap({
+      protocol_version: 1,
+      cursor: 20,
+      agents: [{ id: 'codex', name: 'Codex', kind: 'codex', status: 'ready', capabilities: ['chat'], limitation: null }],
+      sessions: [
+        { id: 'active-session', agent_id: 'codex', title: '当前会话', workspace: '/repo', status: 'idle', updated_at: '2026-12-09T08:00:00Z' },
+        { id: 'unread-code', agent_id: 'codex', title: '接口性能调优', workspace: '/repo/astrorder', project_name: 'astrorder', status: 'idle', updated_at: '2026-12-09T08:05:00Z' },
+        { id: 'unread-realm', agent_id: 'codex', title: '工作域日常', workspace: '/home/luwei/.astrorder/noosphere-realms/work', status: 'idle', updated_at: '2026-12-09T08:06:00Z' },
+        { id: 'archived-unread', agent_id: 'codex', title: '已归档旧会话', workspace: '/repo', status: 'idle', updated_at: '2026-12-09T08:07:00Z', archived: true },
+      ],
+      notifications: [
+        {
+          key: 'n-code',
+          cursor: 18,
+          kind: 'task_completed',
+          title: '会话已完成',
+          message: '接口性能调优 · 会话已完成',
+          agent_id: 'codex',
+          session_id: 'unread-code',
+          created_at: '2026-12-09T08:05:00Z',
+        },
+        {
+          key: 'n-realm',
+          cursor: 19,
+          kind: 'task_completed',
+          title: '会话已完成',
+          message: '工作域日常 · 会话已完成',
+          agent_id: 'codex',
+          session_id: 'unread-realm',
+          created_at: '2026-12-09T08:06:00Z',
+        },
+        {
+          key: 'n-archived',
+          cursor: 20,
+          kind: 'task_completed',
+          title: '会话已完成',
+          message: '已归档旧会话 · 会话已完成',
+          agent_id: 'codex',
+          session_id: 'archived-unread',
+          created_at: '2026-12-09T08:07:00Z',
+        },
+      ],
+      session_read_markers: {},
+    })
+
+    const { container } = renderIsland()
+    expect(container.querySelector('.attention-island.is-unread')).not.toBeNull()
+    expect(screen.getByText('2 个未读回复')).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: /展开未读回复/ }))
+    const unreadSection = screen.getByTestId('attention-unread-section')
+    expect(within(unreadSection).getByText('工作域日常')).toBeInTheDocument()
+    expect(within(unreadSection).getByText('识海 · 工作')).toBeInTheDocument()
+    expect(within(unreadSection).getByText('接口性能调优')).toBeInTheDocument()
+    expect(within(unreadSection).queryByText('已归档旧会话')).not.toBeInTheDocument()
+
+    await userEvent.click(within(unreadSection).getByText('工作域日常'))
+    expect(screen.getByTestId('island-loc')).toHaveTextContent('/chat/unread-realm?agent_id=codex')
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: '跨会话实时动态' })).not.toBeInTheDocument()
+    })
+    // Only 1 unread left -> pill shows single unread title + 有新回复
+    expect(screen.getByText('接口性能调优')).toBeInTheDocument()
+    expect(screen.getByText('有新回复')).toBeInTheDocument()
+  })
+
+  it('combines running + unread in pill, supports mark-all-read, and resurfaces on new unread after dismiss', async () => {
+    useAstrorderStore.getState().hydrateBootstrap({
+      protocol_version: 1,
+      cursor: 30,
+      agents: [{ id: 'codex', name: 'Codex', kind: 'codex', status: 'ready', capabilities: ['chat'], limitation: null }],
+      sessions: [
+        { id: 'active-session', agent_id: 'codex', title: '当前会话', workspace: '/repo', status: 'idle', updated_at: '2026-12-09T08:00:00Z' },
+        { id: 'bg-1', agent_id: 'codex', title: '后台构建', workspace: '/repo', status: 'running', updated_at: '2026-12-09T08:05:00Z' },
+        { id: 'unread-1', agent_id: 'codex', title: '需求评审', workspace: '/repo', status: 'idle', updated_at: '2026-12-09T08:06:00Z' },
+      ],
+      notifications: [
+        {
+          key: 'n-u1',
+          cursor: 30,
+          kind: 'task_completed',
+          title: '会话已完成',
+          message: '需求评审 · 会话已完成',
+          agent_id: 'codex',
+          session_id: 'unread-1',
+          created_at: '2026-12-09T08:06:00Z',
+        },
+      ],
+      session_read_markers: {},
+    })
+
+    renderIsland()
+    expect(screen.getByText('后台构建')).toBeInTheDocument()
+    expect(screen.getByText('运行中 · 1 未读')).toBeInTheDocument()
+
+    // Dismiss current batch -> island hides
+    await userEvent.click(screen.getByRole('button', { name: '暂时收起状态提示' }))
+    expect(screen.queryByText('后台构建')).not.toBeInTheDocument()
+
+    // New unread reply arrives -> island automatically resurfaces
+    act(() => {
+      useAstrorderStore.getState().addNotification({
+        key: 'n-u2',
+        cursor: 31,
+        kind: 'task_completed',
+        title: '会话已完成',
+        message: '需求评审 · 新回复',
+        agent_id: 'codex',
+        session_id: 'unread-1',
+        created_at: '2026-12-09T08:08:00Z',
+      })
+    })
+    expect(screen.getByText('运行中 · 1 未读')).toBeInTheDocument()
+
+    // Expand and click 全部已读
+    await userEvent.click(screen.getByRole('button', { name: /展开运行中与未读会话/ }))
+    await userEvent.click(screen.getByRole('button', { name: '全部已读' }))
+    expect(screen.queryByTestId('attention-unread-section')).not.toBeInTheDocument()
+    expect(screen.getByText('正在执行')).toBeInTheDocument()
   })
 })

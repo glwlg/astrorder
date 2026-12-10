@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react'
-import { IconMessageQuestion } from '@tabler/icons-react'
+import { IconCheck, IconMessageQuestion } from '@tabler/icons-react'
 import type { Approval } from '../domain/types'
 import { api } from '../api/client'
 
@@ -16,6 +16,8 @@ export function UserInputCard({ approval }: { approval: Approval }) {
  const [choices, setChoices] = useState<Record<string, string>>({})
  const [busy, setBusy] = useState(false)
  const [sent, setSent] = useState(false)
+ const [submittedSummary, setSubmittedSummary] = useState<Record<string, string>>({})
+ const [skipped, setSkipped] = useState(false)
  const [error, setError] = useState('')
  const submission = useRef<{ id: string; answers: Record<string, { answers: string[] }> } | null>(null)
  const valid = questions.length > 0 && questions.every(q => (choices[q.id] === '__other' || !q.options?.length ? values[q.id]?.trim() : choices[q.id]))
@@ -30,13 +32,31 @@ export function UserInputCard({ approval }: { approval: Approval }) {
   try {
    const response = await api.respondUserInput(approval.session_id, { ...submission.current, agent_id: approval.agent_id, request_id: approval.id })
    if (!response.accepted) throw new Error('回答尚未确认')
-   setSent(true); setValues({}); setChoices({})
+   const nextSummary: Record<string, string> = {}
+   if (!skip && submission.current) {
+    for (const q of questions) {
+     const raw = submission.current.answers[q.id]?.answers?.join('；')?.trim() || ''
+     if (raw) nextSummary[q.id] = q.isSecret ? '••••••' : raw
+    }
+   }
+   setSubmittedSummary(nextSummary); setSkipped(skip); setSent(true); setValues({}); setChoices({})
   } catch (cause) { setError(cause instanceof Error ? cause.message : '回答发送失败') }
   finally { setBusy(false) }
  }
  return <section className="user-input-card" aria-label="会话内询问">
   <div className="user-input-heading"><IconMessageQuestion size={16} aria-hidden /><span>Codex 等待你的回答</span></div>
-  {sent ? <p className="user-input-status" role="status">回答已发送，等待 Codex 继续。</p> : <form onSubmit={event => { event.preventDefault(); void submit(false) }}>
+  {sent ? <>
+   <p className="user-input-status" role="status">{skipped ? '已跳过回答，等待 Codex 继续。' : '回答已发送，等待 Codex 继续。'}</p>
+   {!skipped && questions.length > 0 && <div className="user-input-qa-list">
+    {questions.map(q => <div className="user-input-qa-item" key={q.id}>
+     <p className="user-input-summary">{q.question}</p>
+     {submittedSummary[q.id] && <div className="user-input-answer" aria-label="我的回答">
+      <span className="user-input-answer-badge"><IconCheck size={12} aria-hidden /><span>我的回答</span></span>
+      <p className="user-input-answer-text">{submittedSummary[q.id]}</p>
+     </div>}
+    </div>)}
+   </div>}
+  </> : <form onSubmit={event => { event.preventDefault(); void submit(false) }}>
    {questions.map(q => <fieldset className="user-input-field" key={q.id} disabled={busy || Boolean(submission.current)}>
     <legend>{q.question}</legend>
     <div className="user-input-options">{q.options?.map(option => <label className="user-input-option" key={option.label}>

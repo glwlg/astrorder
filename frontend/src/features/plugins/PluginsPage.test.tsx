@@ -521,7 +521,7 @@ describe('PluginsPage Component', () => {
     expect(screen.getByText('当前实现: Draw.io (官方)')).toBeInTheDocument()
     expect(screen.queryByText('数据库管理工具')).toBeNull()
 
-    // Search filters plugins across categories (including implementation names like rtk / openviking)
+    // Search filters plugins across categories (including implementation names like rtk / noosphere)
     fireEvent.click(screen.getByRole('tab', { name: /全部/ }))
     fireEvent.change(screen.getByRole('textbox', { name: '搜索插件' }), { target: { value: 'rtk' } })
     expect(screen.getByText('命令输出压缩')).toBeInTheDocument()

@@ -718,11 +718,19 @@ export function useEventStream(
         if (event.type === "concierge.state") {
           void queryClient.invalidateQueries({ queryKey: ["astrorder", "concierge"] });
         }
+        if (event.type === "concierge.progress") {
+          window.dispatchEvent(new CustomEvent("astrorder:concierge-progress", { detail: event.data }));
+        }
         if (event.type === "plugin_settings.changed") {
           void usePluginSettingsStore.getState().hydrate(true);
         }
         if (event.type === "web_sentinel.event") {
           window.dispatchEvent(new CustomEvent("astrorder:web-sentinel-event", { detail: event.data }));
+        }
+        if (event.type === "web_sentinel.command_progress") {
+          window.dispatchEvent(
+            new CustomEvent("astrorder:web-sentinel-command-progress", { detail: event.data }),
+          );
         }
         if (event.type === "sidecar.plugin.control" && event.data) {
           const sidecar = useSidecarStore.getState();

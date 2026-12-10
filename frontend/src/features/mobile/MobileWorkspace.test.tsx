@@ -1029,10 +1029,10 @@ describe('independent mobile composer', () => {
     })
     mount()
     fireEvent.click(screen.getByRole('button', { name: '会话操作' }))
-    const handoffItem = await screen.findByRole('menuitem', { name: '转交' })
+    const handoffItem = await screen.findByRole('menuitem', { name: '交接' })
     expect(handoffItem).toBeInTheDocument()
     fireEvent.click(handoffItem)
-    expect(await screen.findByRole('dialog', { name: '转交会话' })).toBeInTheDocument()
+    expect(await screen.findByRole('dialog', { name: '交接会话' })).toBeInTheDocument()
   })
 
   it('opens rename modal and updates session title', async () => {

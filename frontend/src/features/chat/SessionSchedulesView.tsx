@@ -104,6 +104,7 @@ const STATUS_META: Record<string, { label: string; tone: 'ok' | 'warn' | 'err' |
   skipped_busy: { label: '正忙跳过', tone: 'warn' },
   skipped_offline: { label: '离线跳过', tone: 'warn' },
   skipped_misfire: { label: '超时跳过', tone: 'warn' },
+  skipped_archived: { label: '已归档跳过', tone: 'muted' },
   failed: { label: '发送失败', tone: 'err' },
   paused_circuit_breaker: { label: '连续失败已暂停', tone: 'err' },
 }
@@ -687,12 +688,16 @@ export function SessionSchedulesView({
     )
   }
 
+  const isSessionArchived = Boolean(session.archived)
+
   return (
     <div className={`sched-panel${compact ? ' is-compact' : ''}`}>
       <div className="sched-toolbar">
         <button
           type="button"
           className="swarm-primary-btn"
+          disabled={isSessionArchived}
+          title={isSessionArchived ? '已归档会话不能新建定时任务，请先取消归档' : undefined}
           onClick={() => setForm(emptyForm())}
         >
           <IconPlus size={14} />
@@ -708,7 +713,13 @@ export function SessionSchedulesView({
         </button>
       </div>
 
-      {showApprovalHint && schedules.some((s) => s.enabled) && (
+      {isSessionArchived && (
+        <div className="sched-approval-tip">
+          当前会话已归档，定时任务已暂停且不会执行；如需恢复请先取消归档。
+        </div>
+      )}
+
+      {!isSessionArchived && showApprovalHint && schedules.some((s) => s.enabled) && (
         <div className="sched-approval-tip">
           当前审批模式需手动确认，定时触发若需自动执行工具建议切换为自动审批。
         </div>
@@ -731,10 +742,11 @@ export function SessionSchedulesView({
           <button
             type="button"
             className="swarm-primary-btn"
+            disabled={isSessionArchived}
             onClick={() => setForm(emptyForm())}
           >
             <IconPlus size={14} />
-            <span>新建第一个定时任务</span>
+            <span>{isSessionArchived ? '已归档会话不可新建定时任务' : '新建第一个定时任务'}</span>
           </button>
         </div>
       ) : (
@@ -771,7 +783,7 @@ export function SessionSchedulesView({
                     size="xs"
                     color="violet"
                     checked={item.enabled}
-                    disabled={isBusy}
+                    disabled={isBusy || (!item.enabled && (isSessionArchived || Boolean(item.session_archived)))}
                     aria-label={`${item.enabled ? '暂停' : '启用'}定时任务 ${item.name}`}
                     onChange={(e) => void handleToggle(item, e.currentTarget.checked)}
                   />
@@ -806,6 +818,9 @@ export function SessionSchedulesView({
                   )}
                   {!item.enabled && item.pause_reason === 'completed' && (
                     <span className="swarm-meta-chip">已完成</span>
+                  )}
+                  {!item.enabled && item.pause_reason === 'session_archived' && (
+                    <span className="swarm-meta-chip">已归档暂停</span>
                   )}
                   <span className="swarm-meta-chip">
                     {item.when_busy === 'queue' ? '忙时排队' : '忙时跳过'}
@@ -871,12 +886,12 @@ export function SessionSchedulesView({
                       )}
                     </div>
                     <div className="sched-card-actions">
-                      <Tooltip label="立即发一次">
+                      <Tooltip label={isSessionArchived || item.session_archived ? '已归档会话不能执行定时任务' : '立即发一次'}>
                         <button
                           type="button"
                           className="swarm-icon-link"
                           aria-label={`立即发送 ${item.name}`}
-                          disabled={isBusy}
+                          disabled={isBusy || isSessionArchived || Boolean(item.session_archived)}
                           onClick={() => void handleRunNow(item)}
                         >
                           <IconPlayerPlay size={14} />
@@ -973,6 +988,12 @@ export function SessionSchedulesView({
                             {isPatrolAlert ? '异常' : isPatrolOk ? '正常' : '巡检模式'}
                           </span>
                         )}
+                        {item.session_archived && (
+                          <span className="swarm-meta-chip">已归档</span>
+                        )}
+                        {!item.enabled && item.pause_reason === 'session_archived' && (
+                          <span className="swarm-meta-chip">已归档暂停</span>
+                        )}
                         {statusInfo && (
                           <span className={`sched-status-pill is-${statusInfo.tone}`}>
                             {statusInfo.label}
@@ -994,7 +1015,7 @@ export function SessionSchedulesView({
                         size="xs"
                         color="violet"
                         checked={item.enabled}
-                        disabled={busyId === item.id}
+                        disabled={busyId === item.id || (!item.enabled && Boolean(item.session_archived))}
                         aria-label={`切换 ${item.name}`}
                         onChange={(e) => void handleToggle(item, e.currentTarget.checked)}
                       />

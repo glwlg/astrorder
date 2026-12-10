@@ -378,8 +378,8 @@ describe('SessionRail local handoff', () => {
 	   const view = render(<MantineProvider><SessionRail sessions={[{ ...sessions[1], status: 'idle' }]} agents={{ ...agents, 'remote-codex': remoteCodex, 'other-host': otherHost }} onSelect={vi.fn()} /></MantineProvider>)
 	   const row = view.container.querySelector('.session-row-wrapper')!
 	   fireEvent.click(row.querySelector('button[aria-label="更多操作"]')!)
-	   fireEvent.click(await screen.findByRole('menuitem', { name: '转交' }))
-	   expect(await screen.findByRole('dialog', { name: '转交会话' })).toBeInTheDocument()
+	   fireEvent.click(await screen.findByRole('menuitem', { name: '交接' }))
+	   expect(await screen.findByRole('dialog', { name: '交接会话' })).toBeInTheDocument()
 	   fireEvent.click(screen.getByLabelText('目标 Agent'))
 	   const dropdown = await waitFor(() => {
 	     const el = document.querySelector('.astr-branded-select-dropdown') as HTMLElement | null
@@ -387,7 +387,10 @@ describe('SessionRail local handoff', () => {
 	     return el
 	   })
 	   const options = within(dropdown).getAllByRole('menuitem')
-	   expect(options.map(option => option.textContent?.trim())).toEqual(['Codex · 本机 Codex · ssh-wsl'])
+	   expect(options.map(option => option.textContent?.trim())).toEqual([
+	     'Hermes · WSL 开发 · ssh-wsl（当前 · 新开会话）',
+	     'Codex · 本机 Codex · ssh-wsl',
+	   ])
 	   view.unmount()
 	 })
 
@@ -414,22 +417,24 @@ describe('SessionRail local handoff', () => {
 
     const row = view.container.querySelector('.session-row-title[title="本机会话"]')!.closest('.session-row-wrapper')!
     fireEvent.click(row.querySelector('button[aria-label="更多操作"]')!)
-    fireEvent.click(await screen.findByRole('menuitem', { name: '转交' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: '交接' }))
 
-    expect(await screen.findByRole('dialog', { name: '转交会话' })).toBeInTheDocument()
+    expect(await screen.findByRole('dialog', { name: '交接会话' })).toBeInTheDocument()
+    fireEvent.click(screen.getByLabelText('目标 Agent'))
+    fireEvent.click(await screen.findByRole('menuitem', { name: /Codex · 本机 Codex/ }))
     await waitFor(() => expect(models).toHaveBeenCalledWith('codex-existing', 'codex'))
     await waitFor(() => expect(screen.getByLabelText('模型')).not.toBeDisabled())
     fireEvent.click(screen.getByLabelText('模型'))
     fireEvent.click(await screen.findByRole('menuitem', { name: /GPT-6/ }))
     fireEvent.click(screen.getByLabelText('思考程度'))
     fireEvent.click(await screen.findByRole('menuitem', { name: '高' }))
-    fireEvent.click(screen.getByRole('button', { name: '转交' }))
+    fireEvent.click(screen.getByRole('button', { name: '交接' }))
 
     await waitFor(() => expect(handoff).toHaveBeenCalledWith('local-1', 'local', 'codex', expect.any(String), {
-      provider: 'openai', model: 'gpt-6', effort: 'high',
+      provider: 'openai', model: 'gpt-6', effort: 'high', archive_source: true, migrate_schedules: false,
     }))
-    expect(screen.queryByRole('dialog', { name: '转交会话' })).not.toBeInTheDocument()
-    expect(Object.values(useBackgroundTasks.getState().tasks)[0]).toMatchObject({ status: 'running', title: '转交会话' })
+    expect(screen.queryByRole('dialog', { name: '交接会话' })).not.toBeInTheDocument()
+    expect(Object.values(useBackgroundTasks.getState().tasks)[0]).toMatchObject({ status: 'running', title: '交接会话' })
     await act(async () => finishHandoff(target))
     const task = Object.values(useBackgroundTasks.getState().tasks)[0]
     expect(task).toMatchObject({ status: 'completed' })
@@ -488,18 +493,20 @@ describe('SessionRail local handoff', () => {
 
     const row = view.container.querySelector('.session-row-title[title="Codex 工作"]')!.closest('.session-row-wrapper')!
     fireEvent.click(row.querySelector('button[aria-label="更多操作"]')!)
-    fireEvent.click(await screen.findByRole('menuitem', { name: '转交' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: '交接' }))
 
-    expect(await screen.findByRole('dialog', { name: '转交会话' })).toBeInTheDocument()
+    expect(await screen.findByRole('dialog', { name: '交接会话' })).toBeInTheDocument()
+    fireEvent.click(screen.getByLabelText('目标 Agent'))
+    fireEvent.click(await screen.findByRole('menuitem', { name: /WSL AGY/ }))
     await waitFor(() => expect(models).toHaveBeenCalledWith('__probe__', 'remote-agy'))
     expect(screen.queryByLabelText('思考程度')).not.toBeInTheDocument()
     await waitFor(() => expect(screen.getByLabelText('模型')).not.toBeDisabled())
     fireEvent.click(screen.getByLabelText('模型'))
     fireEvent.click(await screen.findByRole('menuitem', { name: /Gemini 4 Carbon \(Medium\)/ }))
-    fireEvent.click(screen.getByRole('button', { name: '转交' }))
+    fireEvent.click(screen.getByRole('button', { name: '交接' }))
 
     await waitFor(() => expect(handoff).toHaveBeenCalledWith('codex-1', 'remote-codex', 'remote-agy', expect.any(String), {
-      provider: 'antigravity', model: 'gemini-4-carbon-medium', effort: '',
+      provider: 'antigravity', model: 'gemini-4-carbon-medium', effort: '', archive_source: true, migrate_schedules: false,
     }))
 
     models.mockRestore()
@@ -512,24 +519,22 @@ describe('SessionRail local handoff', () => {
     useAstrorderStore.getState().resetRuntime()
   })
 
-  it('hides unsupported native fork actions on Antigravity ACP sessions and offers context-branch handoff instead', async () => {
+  it('hides unsupported native fork actions on Antigravity ACP sessions and opens unified handoff dialog instead', async () => {
+    vi.spyOn(api, 'listSessionSchedules').mockResolvedValue({ items: [] })
+    vi.spyOn(api, 'getSessionModels').mockResolvedValue({
+      items: [{ provider: 'antigravity', model: 'gemini-4-neon-xhigh', label: 'Gemini 4 Neon (XHigh)' }],
+    })
     const onSelect = vi.fn()
-    const created: Session = { ...sessions[0], id: 'agy-branch-1', title: 'Session 1 (交接分支)', handoff_context: '摘要' }
-    const branchSpy = vi.spyOn(api, 'branchSessionWithContext').mockResolvedValue(created)
     const agyAgents = { ...agents, [sessions[0].agent_id]: { ...agents[sessions[0].agent_id], kind: 'antigravity' as const } }
     const view = render(<MantineProvider><SessionRail sessions={[sessions[0]]} agents={agyAgents} onSelect={onSelect} /></MantineProvider>)
     fireEvent.click(view.container.querySelector('.session-row-wrapper button[aria-label="更多操作"]')!)
-    const contextBranchItem = await screen.findByRole('menuitem', { name: '基于摘要新建交接会话' })
-    const menu = contextBranchItem.closest('[role="menu"]') as HTMLElement
+    const handoffItem = await screen.findByRole('menuitem', { name: '交接' })
+    const menu = handoffItem.closest('[role="menu"]') as HTMLElement
     expect(within(menu).getByRole('menuitem', { name: '重命名', hidden: true })).toBeInTheDocument()
     expect(within(menu).queryByRole('menuitem', { name: '创建聊天分支', hidden: true })).not.toBeInTheDocument()
     expect(within(menu).queryByRole('menuitem', { name: '在新工作树中创建聊天分支', hidden: true })).not.toBeInTheDocument()
-    fireEvent.click(contextBranchItem)
-    await waitFor(() => {
-      expect(branchSpy).toHaveBeenCalledWith(sessions[0].id, { agent_id: sessions[0].agent_id })
-      expect(onSelect).toHaveBeenCalledWith(created)
-    })
-    branchSpy.mockRestore()
+    fireEvent.click(handoffItem)
+    expect(await screen.findByRole('dialog', { name: '交接会话' })).toBeInTheDocument()
     view.unmount()
   })
 
@@ -734,6 +739,65 @@ describe('SessionRail local handoff', () => {
     expect(useAstrorderStore.getState().projects[emptyProject.id]?.workspace).toBe('/empty')
 
     renameSpy.mockRestore()
+    view.unmount()
+    useAstrorderStore.getState().resetRuntime()
+  })
+
+  it('archives idle sessions, hides archive action while running, and supports unarchiving from archived footer', async () => {
+    const idleSession: Session = { ...sessions[0], id: 'idle-arch', title: '可归档会话', status: 'idle' }
+    const runningSession: Session = { ...sessions[0], id: 'run-arch', title: '运行中会话', status: 'running' }
+    const archivedSession: Session = {
+      ...sessions[0],
+      id: 'done-arch',
+      title: '历史归档会话',
+      status: 'idle',
+      archived: true,
+      archived_at: '2026-12-09T10:00:00Z',
+    }
+    const archiveSpy = vi.spyOn(api, 'archiveSession').mockResolvedValue({
+      ok: true,
+      session: { ...idleSession, archived: true, archived_at: '2026-12-09T11:00:00Z' },
+      worker_closed: true,
+    })
+    const unarchiveSpy = vi.spyOn(api, 'unarchiveSession').mockResolvedValue({
+      ok: true,
+      session: { ...archivedSession, archived: false, archived_at: null },
+    })
+
+    const view = render(
+      <MantineProvider>
+        <SessionRail sessions={[idleSession, runningSession, archivedSession]} agents={agents} projects={projects} onSelect={vi.fn()} />
+      </MantineProvider>,
+    )
+
+    // Archived session is hidden from active project group and shown under collapsible 已归档 (1)
+    expect(view.container.querySelector('.session-project-sessions .session-row-title[title="历史归档会话"]')).toBeNull()
+    const archivedToggle = screen.getByRole('button', { name: '已归档 (1)' })
+    expect(archivedToggle).toHaveAttribute('aria-expanded', 'false')
+
+    // Idle session menu has 归档
+    const idleRow = view.container.querySelector('.session-row-title[title="可归档会话"]')!.closest('.session-row-wrapper')!
+    fireEvent.click(idleRow.querySelector('button[aria-label="更多操作"]')!)
+    fireEvent.click(await screen.findByRole('menuitem', { name: '归档' }))
+    await waitFor(() => expect(archiveSpy).toHaveBeenCalledWith('idle-arch', idleSession.agent_id))
+    expect(useAstrorderStore.getState().sessions[scopeKey(idleSession.agent_id, 'idle-arch')]?.archived).toBe(true)
+
+    // Running session menu omits 归档
+    const runningRow = view.container.querySelector('.session-row-title[title="运行中会话"]')!.closest('.session-row-wrapper')!
+    fireEvent.click(runningRow.querySelector('button[aria-label="更多操作"]')!)
+    expect(await screen.findByRole('menuitem', { name: '重命名' })).toBeInTheDocument()
+    expect(screen.queryByRole('menuitem', { name: '归档' })).not.toBeInTheDocument()
+
+    // Expand 已归档 (1) and unarchive 历史归档会话
+    fireEvent.click(archivedToggle)
+    const archivedRow = view.container.querySelector('.session-archived-list .session-row-title[title="历史归档会话"]')!.closest('.session-row-wrapper')!
+    fireEvent.click(archivedRow.querySelector('button[aria-label="更多操作"]')!)
+    fireEvent.click(await screen.findByRole('menuitem', { name: '取消归档' }))
+    await waitFor(() => expect(unarchiveSpy).toHaveBeenCalledWith('done-arch', archivedSession.agent_id))
+    expect(useAstrorderStore.getState().sessions[scopeKey(archivedSession.agent_id, 'done-arch')]?.archived).toBe(false)
+
+    archiveSpy.mockRestore()
+    unarchiveSpy.mockRestore()
     view.unmount()
     useAstrorderStore.getState().resetRuntime()
   })

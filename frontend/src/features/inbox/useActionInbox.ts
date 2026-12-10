@@ -12,6 +12,7 @@ import {
 } from '../../api/client'
 import type { Message, SessionSchedule } from '../../domain/types'
 import { buildActionInboxItems, countUrgentInboxItems, type ActionInboxItem } from '../../domain/actionInbox'
+import { isManagedNoosphereWorkspace } from '../../components/sessionRailModel'
 import { useSessionUnread } from '../../hooks/useSessionUnread'
 import {
   WORKSPACE_MEETINGS_PLUGIN_ID,
@@ -134,7 +135,7 @@ export function useActionInbox(activeSessionKey?: string): {
           return { items: [] }
         }
       },
-      enabled: hasQueryClient && noosphereAvatarEnabled,
+      enabled: hasQueryClient,
       staleTime: 60_000,
       refetchOnWindowFocus: false,
       retry: false,
@@ -174,8 +175,13 @@ export function useActionInbox(activeSessionKey?: string): {
       for (const k of Object.values(c.settings?.realm_session_keys || {})) {
         if (k?.trim()) keys.add(k.trim())
       }
+      // Only exclude genuine managed Noosphere realm workspaces (`.../noosphere-realms/<slug>`).
+      // Ordinary user workspaces (e.g. `/`, `/home/user`, or a project repo) must NOT be added
+      // to excludedWorkspaces, otherwise prefix matching silences non-Noosphere sessions in Action Inbox.
       const boundWs = (c.settings?.bound_workspace || '').trim()
-      if (boundWs) workspaces.add(boundWs)
+      if (boundWs && isManagedNoosphereWorkspace(boundWs)) {
+        workspaces.add(boundWs)
+      }
     }
     return { excludedSessionKeys: keys, excludedWorkspaces: workspaces }
   }, [conciergeQuery.data])
@@ -196,7 +202,10 @@ export function useActionInbox(activeSessionKey?: string): {
   const todos = useMemo(() => todosQuery.data?.items || [], [todosQuery.data?.items])
   const openTodos = useMemo(() => todos.filter((t) => t.status !== 'done'), [todos])
   const doneTodos = useMemo(() => todos.filter((t) => t.status === 'done'), [todos])
-  const schedules = useMemo(() => schedulesQuery.data?.items || [], [schedulesQuery.data?.items])
+  const schedules = useMemo(
+    () => (schedulesQuery.data?.items || []).filter((s) => !s.session_archived),
+    [schedulesQuery.data?.items],
+  )
 
   const items = useMemo(
     () =>

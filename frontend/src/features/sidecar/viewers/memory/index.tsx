@@ -5,21 +5,22 @@ import { SidecarMemoryPanel } from '../../SidecarMemoryPanel'
 
 export const memoryViewer: ArtifactViewer = {
   id: 'memory-viewer',
-  title: '知识记忆',
-  description: '跨 Agent 共享的项目级持久记忆与知识库，支持查看知识树与一键下发多环境 Hooks',
-  version: '0.1.0',
+  title: '识海知识与记忆',
+  description: '原生识海 L1 认知记忆与 L2 经验规范库，支持向量与关键词混合按需召回、经验沉淀与核验刷新',
+  version: '0.2.0',
   category: 'workspace',
   capabilitySlot: 'knowledge-memory',
-  capabilityLabel: '知识记忆',
+  capabilityLabel: '识海知识与记忆',
   providerConfigKey: 'provider',
-  badgeLabel: '[记忆]',
+  badgeLabel: '[识海]',
   tabColor: 'var(--astr-indigo, #6366f1)',
   icon: IconBrain,
-  extensions: ['.viking', '.ov.md'],
+  extensions: ['.noosphere.md'],
   supports: (artifact: ArtifactRef): number => {
     if (
-      artifact.mediaType === 'application/x-openviking-memory' ||
-      artifact.id.startsWith('memory:viking')
+      artifact.mediaType === 'application/x-noosphere-memory' ||
+      artifact.id.startsWith('memory:noosphere') ||
+      artifact.id.startsWith('memory:')
     ) {
       return 100
     }
@@ -30,26 +31,26 @@ export const memoryViewer: ArtifactViewer = {
     {
       key: 'provider',
       label: '工具实现',
-      description: '选择跨 Agent 知识库与长期记忆的底层实现，可按需替换或停用',
+      description: '选择跨 Agent 知识库与长期记忆的底层实现，当前由星序原生识海（Noosphere）提供',
       type: 'select',
-      options: [{ label: 'OpenViking', value: 'openviking' }],
-      defaultValue: 'openviking',
+      options: [{ label: '识海 (Noosphere)', value: 'noosphere' }],
+      defaultValue: 'noosphere',
     },
   ],
-  settingsAction: { tab: 'models', label: '配置记忆服务' },
+  settingsAction: { tab: 'models', label: '配置向量模型' },
   component: MemoryViewerComponent,
   documentation: {
-    summary: '提供星序的跨 Agent 项目级持久记忆与知识库能力（当前内置 OpenViking 虚拟文件系统实现）。',
+    summary: '由星序原生识海（Noosphere）统一提供跨 Agent 的 L1 认知记忆与 L2 项目经验规范库，按需召回、零普通会话自动注入。',
     sections: [
       {
-        title: '虚拟文件系统 (viking://)',
-        content: '提供按项目（projects/）、全局用户偏好（user/）和资源（resources/）分类的树状知识与记忆查看能力。',
+        title: '混合语义召回与 L2 经验治理',
+        content: '融合向量余弦、FTS5 全文检索与星图扩散，默认按当前项目与领域返回精炼 L0 摘要与核验日期，并支持在侧边栏快速沉淀经验与刷新核验状态。',
       },
     ],
   },
 }
 
-function MemoryViewerComponent({ isActive }: ViewerContext) {
+function MemoryViewerComponent({ isActive, session }: ViewerContext) {
   if (!isActive) return null
-  return <SidecarMemoryPanel />
+  return <SidecarMemoryPanel session={session} />
 }

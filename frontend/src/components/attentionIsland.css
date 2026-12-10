@@ -229,6 +229,10 @@ html.has-custom-titlebar .attention-island-shell:not(.is-compact-toast):not(.is-
     0 0 0 1px color-mix(in oklab, var(--astr-indigo) 12%, transparent);
 }
 
+.attention-island-shell.is-unread {
+  border-color: color-mix(in oklab, #60a5fa 44%, var(--astr-border));
+}
+
 /* Elastic spring pulse when content updates (transform only — never opacity) */
 @media (prefers-reduced-motion: no-preference) {
   .attention-island-shell.is-pop-odd {
@@ -449,6 +453,21 @@ html.has-custom-titlebar .attention-island-shell:not(.is-compact-toast):not(.is-
   }
 }
 
+.attention-island-dot.is-unread {
+  background: #60a5fa;
+  box-shadow: 0 0 0 3px color-mix(in oklab, #60a5fa 26%, transparent);
+}
+
+.attention-island-icon-unread {
+  color: #60a5fa;
+  flex: none;
+}
+
+.attention-island-detail.is-unread-summary {
+  color: #93c5fd;
+  font-weight: 550;
+}
+
 .attention-island-brand {
   display: inline-flex;
   align-items: center;
@@ -571,7 +590,23 @@ html.has-custom-titlebar .attention-island-shell:not(.is-compact-toast):not(.is-
   border-top: 1px solid color-mix(in oklab, var(--astr-border) 75%, transparent);
   max-height: min(400px, calc(100dvh - 140px));
   overflow-y: auto;
+  overscroll-behavior: contain;
   width: 100%;
+  scrollbar-width: thin;
+  scrollbar-color: #7b808c transparent;
+}
+
+@supports not (scrollbar-color: auto) {
+  .attention-island-tray::-webkit-scrollbar {
+    width: 6px;
+  }
+  .attention-island-tray::-webkit-scrollbar-thumb {
+    background: #7b808c;
+    border-radius: 999px;
+  }
+  .attention-island-tray::-webkit-scrollbar-track {
+    background: transparent;
+  }
 }
 
 .attention-tray-section + .attention-tray-section {
@@ -631,6 +666,44 @@ html.has-custom-titlebar .attention-island-shell:not(.is-compact-toast):not(.is-
   background: color-mix(in oklab, var(--astr-indigo) 12%, transparent);
   padding: 2px 7px;
   border-radius: 999px;
+}
+
+.attention-tray-row-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.attention-unread-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #93c5fd;
+  background: color-mix(in oklab, #60a5fa 15%, transparent);
+  padding: 2px 7px;
+  border-radius: 999px;
+}
+
+.attention-unread-pill-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #60a5fa;
+  flex: none;
+}
+
+.attention-unread-pill.is-error {
+  color: #fca5a5;
+  background: color-mix(in oklab, var(--astr-red) 16%, transparent);
+}
+
+.attention-unread-pill.is-error .attention-unread-pill-dot {
+  background: var(--astr-red);
 }
 
 @keyframes attention-island-spring-pop-odd {

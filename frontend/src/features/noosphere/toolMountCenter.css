@@ -1,0 +1,367 @@
+/* ==========================================================================
+ * Centralized Per-Realm Tool Mount Center (Braun ET66 Precision)
+ * ========================================================================== */
+
+.noo-tmc-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 18px 20px;
+}
+
+.noo-tmc-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.noo-tmc-item-host {
+  container-type: inline-size;
+  width: 100%;
+}
+
+.noo-tmc-item {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 13px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--noo-hairline);
+  background: var(--noo-surface-subtle);
+  transition: border-color 140ms ease, box-shadow 160ms ease, opacity 140ms ease;
+}
+
+.noo-tmc-item.is-disabled {
+  opacity: 0.66;
+}
+
+.noo-tmc-item.is-highlighted {
+  border-color: var(--noo-orange);
+  box-shadow: 0 0 0 2px var(--noo-orange-soft);
+}
+
+.noo-tmc-item-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.noo-tmc-item-id {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  flex: 1 1 200px;
+}
+
+.noo-tmc-item-title-col {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.noo-tmc-item-title-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.noo-tmc-item-name {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--noo-ink);
+  overflow-wrap: anywhere;
+}
+
+.noo-tmc-sub-pill {
+  display: inline-flex;
+  align-items: center;
+  min-height: 19px;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px solid var(--noo-hairline);
+  background: var(--noo-surface-elevated);
+  color: var(--noo-ink-muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.noo-tmc-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+/* Live Agreement Stats Strip */
+.noo-tmc-stats-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  padding: 7px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--noo-hairline-soft);
+  background: var(--noo-surface-elevated);
+  font-size: 12px;
+  color: var(--noo-ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.noo-tmc-auto-invite {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 24px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--noo-teal) 45%, var(--noo-hairline));
+  background: var(--noo-teal-soft);
+  color: var(--noo-teal);
+  font-size: 11.5px;
+  font-weight: 650;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.noo-tmc-auto-invite:hover:not(:disabled) {
+  border-color: var(--noo-teal);
+  filter: brightness(0.97);
+}
+
+.noo-tmc-subtype-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+/* Inline Controls Grid (modern-web-guidance: size-aware-styling) */
+.noo-tmc-controls {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px 12px;
+  align-items: end;
+}
+
+@media (min-width: 640px) {
+  .noo-tmc-controls {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@supports (container-type: inline-size) {
+  @media (min-width: 640px) {
+    .noo-tmc-controls {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+  @container (min-width: 420px) {
+    .noo-tmc-controls {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+}
+
+.noo-tmc-ctrl-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.noo-tmc-ctrl-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--noo-ink-soft);
+}
+
+.noo-tmc-select {
+  width: 100%;
+  min-height: 32px;
+  padding: 0 9px;
+  border-radius: 8px;
+  border: 1px solid var(--noo-hairline);
+  background: var(--noo-surface-elevated);
+  color: var(--noo-ink);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.noo-tmc-footer-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  padding-top: 2px;
+}
+
+.noo-tmc-slider-field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 200px;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--noo-ink-muted);
+}
+
+.noo-tmc-range {
+  flex: 1 1 100px;
+  min-width: 84px;
+  accent-color: var(--noo-orange);
+  cursor: pointer;
+}
+
+.noo-tmc-range-val {
+  font-weight: 700;
+  color: var(--noo-ink);
+  font-variant-numeric: tabular-nums;
+  min-width: 34px;
+  text-align: end;
+}
+
+/* Add New Mount Inline Panel */
+.noo-tmc-add-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--noo-cobalt) 32%, var(--noo-hairline));
+  background: var(--noo-surface-elevated);
+}
+
+.noo-tmc-form-heading {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--noo-ink);
+}
+
+.noo-tmc-connector-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
+  gap: 8px;
+}
+
+.noo-tmc-connector-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 9px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--noo-hairline);
+  background: var(--noo-surface-subtle);
+  color: var(--noo-ink);
+  text-align: start;
+  cursor: pointer;
+  transition: border-color 130ms ease, background-color 130ms ease, box-shadow 130ms ease;
+}
+
+.noo-tmc-connector-btn:hover {
+  border-color: var(--noo-cobalt);
+  background: var(--noo-surface);
+}
+
+.noo-tmc-connector-btn[aria-pressed='true'] {
+  border-color: var(--noo-cobalt);
+  background: color-mix(in srgb, var(--noo-cobalt-soft) 55%, var(--noo-surface-elevated));
+  box-shadow: 0 0 0 1px var(--noo-cobalt);
+}
+
+.noo-tmc-connector-btn.is-unavailable {
+  opacity: 0.72;
+}
+
+.noo-tmc-connector-top {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.noo-tmc-connector-name-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 700;
+  min-width: 0;
+}
+
+.noo-tmc-avail-pill {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.noo-tmc-avail-pill.is-ready {
+  background: var(--noo-teal-soft);
+  color: var(--noo-teal);
+}
+
+.noo-tmc-avail-pill.is-off {
+  background: var(--noo-surface-alt);
+  color: var(--noo-ink-soft);
+}
+
+.noo-tmc-connector-desc {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--noo-ink-muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.noo-tmc-unavail-note {
+  font-size: 11.5px;
+  color: var(--noo-orange);
+  padding: 6px 9px;
+  border-radius: 8px;
+  background: var(--noo-orange-soft);
+}
+
+.noo-tmc-form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 10px;
+}
+
+.noo-tmc-form-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding-top: 4px;
+  border-top: 1px solid var(--noo-hairline-soft);
+}
+
+.noo-tmc-hint-note {
+  font-size: 11.5px;
+  color: var(--noo-ink-soft);
+}
+
+@media (pointer: coarse), (max-width: 768px) {
+  .noo-tmc-card {
+    padding: 15px 14px;
+  }
+
+  .noo-tmc-select {
+    font-size: max(1rem, 1em);
+    min-height: 44px;
+  }
+}

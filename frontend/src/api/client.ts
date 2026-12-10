@@ -88,6 +88,12 @@ export interface GatewayProfile {
 export interface SystemOneConfig {
   mode: 'gateway' | 'official'
   model: string
+  custom_url?: string
+  custom_model?: string
+  default_url?: string
+  default_model?: string
+  effective_url?: string
+  effective_model?: string
   configured: boolean
   masked_key: string
   gateway_type: string
@@ -98,6 +104,8 @@ export type BrowserEngine = 'browser_use' | 'jev_ultrafast'
 export interface SystemOneConfigPatch {
   mode?: SystemOneConfig['mode']
   model?: string
+  custom_url?: string
+  custom_model?: string
   api_key?: string | null
 }
 export interface SystemOneTestDetails {
@@ -1102,8 +1110,8 @@ export const api = {
     jsonRequest<Session>(`${sessionPath(sessionId)}/fork`, { ...payload, create_worktree: worktree, worktree_branch: branch_name }),
   branchSessionWithContext: (sessionId: string, payload: { agent_id: string; title?: string | null; target_message_id?: string | null; create_worktree?: boolean; worktree_branch?: string | null; worktree_path?: string | null; worktree_base_ref?: string | null; worktree_layout?: 'sibling' | 'inside'; worktree_copy_files?: string[]; worktree?: import('../domain/types').SessionWorktreePayload | null }) =>
     jsonRequest<Session>(`${sessionPath(sessionId)}/context-branch`, payload),
-  handoffSession: (sessionId: string, sourceAgentId: string, targetAgentId: string, operationId: string, selection: { provider: string; model: string; effort: string }) =>
-    jsonRequest<Session>(`${sessionPath(sessionId)}/handoff`, { operation_id: operationId, source_agent_id: sourceAgentId, target_agent_id: targetAgentId, ...selection }),
+  handoffSession: (sessionId: string, sourceAgentId: string, targetAgentId: string, operationId: string, selection: { provider: string; model: string; effort: string; archive_source?: boolean; migrate_schedules?: boolean }) =>
+    jsonRequest<Session & { migrated_schedules_count?: number }>(`${sessionPath(sessionId)}/handoff`, { operation_id: operationId, source_agent_id: sourceAgentId, target_agent_id: targetAgentId, ...selection }),
   getSessionHandoffContext: (sessionId: string, agentId: string) =>
     request<SessionHandoffContext>(`${sessionPath(sessionId)}/handoff-context?agent_id=${encodeURIComponent(agentId)}`),
   cancelHandoff: async (operationId: string) => {
@@ -1112,6 +1120,16 @@ export const api = {
   },
   updateSession: (sessionId: string, payload: { agent_id: string; title?: string | null; workspace?: string | null; status?: string | null }) =>
     jsonRequest<Session>(sessionPath(sessionId), payload, 'PATCH'),
+  archiveSession: (sessionId: string, agentId: string) =>
+    jsonRequest<{ ok: boolean; session: Session; worker_closed?: boolean }>(
+      `${sessionPath(sessionId)}/archive?agent_id=${encodeURIComponent(agentId)}`,
+      { agent_id: agentId },
+    ),
+  unarchiveSession: (sessionId: string, agentId: string) =>
+    jsonRequest<{ ok: boolean; session: Session }>(
+      `${sessionPath(sessionId)}/unarchive?agent_id=${encodeURIComponent(agentId)}`,
+      { agent_id: agentId },
+    ),
   deleteSession: (sessionId: string, agentId: string, options?: { remove_worktree?: boolean; delete_worktree_branch?: boolean; force_remove_worktree?: boolean }) => {
     const params = new URLSearchParams({ agent_id: agentId })
     if (options?.remove_worktree) params.set('remove_worktree', '1')
@@ -1269,6 +1287,10 @@ export const api = {
     request<AiProvidersConfig>(`/services/providers/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   setDefaultAiProvider: (payload: { provider_id: string; model: string; reasoning?: string }) =>
     jsonRequest<AiProvidersConfig>('/services/providers/default', payload, 'PUT'),
+  setEmbeddingAiProvider: (payload: { provider_id: string; model: string }) =>
+    jsonRequest<AiProvidersConfig>('/services/providers/embedding', payload, 'PUT'),
+  testEmbeddingAiProvider: (payload?: { provider_id?: string; model?: string }) =>
+    jsonRequest<AiProviderTestEmbeddingResponse>('/services/providers/test-embedding', payload || {}, 'POST'),
   fetchAiProviderModels: (payload: { provider_id?: string; protocol?: AiProviderProtocol; base_url?: string; api_key?: string; agent_id?: string }) =>
     jsonRequest<AiProviderModelsResponse>('/services/providers/models', payload),
   testAiProvider: (payload: { provider_id?: string; protocol?: AiProviderProtocol; base_url?: string; api_key?: string; agent_id?: string; model?: string; reasoning?: string }) =>
@@ -1364,18 +1386,6 @@ export const api = {
   startModelSync: (targets: Array<{ target_id: string; agents: string[] }>) => jsonRequest<{ id: string; status: string }>('/model-sync/jobs', { targets }),
   getModelSyncJobs: () => request<{ items: Array<{ id: string; status: 'running' | 'success' | 'failed' | 'cancelled'; error?: string; targets: Array<{ target_id: string; status: string; changed?: string[]; reload_pending?: boolean; error?: string }> | null }> }>('/model-sync/jobs'),
   cancelModelSync: (id: string) => request<{ cancelled: boolean }>(`/model-sync/jobs/${encodeURIComponent(id)}/cancel`, { method: 'POST' }),
-
-  // OpenViking 记忆与知识库相关接口
-  getMemoryConfig: () => request<{ url: string; masked_key: string }>('/memory/config'),
-  updateMemoryConfig: (payload: { url: string; api_key?: string }) => jsonRequest<{ url: string; masked_key: string }>('/memory/config', payload, 'POST'),
-  getMemoryHealth: () => request<{ healthy: boolean; status: string; version?: string }>('/memory/health'),
-  getMemoryTree: (uri = 'viking://') => request<{ uri: string; items: Array<{ uri: string; size: number; isDir: boolean; modTime: string; rel_path?: string; abstract?: string }> }>(`/memory/tree?uri=${encodeURIComponent(uri)}`),
-  getMemoryLs: (uri = 'viking://') => request<{ uri: string; items: Array<{ uri: string; size: number; isDir: boolean; modTime: string; rel_path?: string; abstract?: string }> }>(`/memory/ls?uri=${encodeURIComponent(uri)}`),
-  getMemoryContent: (uri: string) => request<{ uri: string; content: string }>(`/memory/content?uri=${encodeURIComponent(uri)}`),
-  searchMemory: (payload: { query: string; scope?: string; limit?: number }) => jsonRequest<{ items: Array<{ uri: string; score: number; abstract?: string; level?: number; context_type?: string }> }>('/memory/search', payload, 'POST'),
-  getMemoryTargets: () => request<{ items: Array<{ id: string; kind: 'local' | 'wsl' | 'ssh'; name: string; state?: string; agents: string[] }> }>('/memory/targets'),
-  getMemoryTargetStatus: (targetId: string) => request<{ target_id: string; ovcli_status: string; hooks_enabled: boolean; plugin_installed?: boolean; target_url: string; hermes_status?: string; hermes_endpoint?: string; raw_output?: string }>(`/memory/targets/${encodeURIComponent(targetId)}/status`),
-  applyMemoryConfig: (targetIds: string[]) => jsonRequest<{ items: Array<{ target_id: string; success: boolean; detail: string }> }>('/memory/apply', { target_ids: targetIds }, 'POST'),
 
   // Skills 管理相关
   getSkillsTargets: () => request<{ targets: Array<{ id: string; kind: 'local' | 'wsl' | 'ssh'; name: string; skills_count: number; skills: Array<{ name: string; path?: string; scope?: string; agents?: string[]; source?: string; sourceUrl?: string }> }> }>('/skills/targets'),
@@ -1942,7 +1952,7 @@ export const api = {
     ),
   ensureNoosphereRealmNightlySchedule: (
     realmId: string,
-    payload: { agent_id: string; session_id: string; run_now?: boolean },
+    payload: { agent_id?: string; session_id?: string; run_now?: boolean },
   ) =>
     jsonRequest<{ ok: boolean; created: boolean; schedule: SessionSchedule; run_result?: unknown }>(
       `/noosphere/realms/${encodeURIComponent(realmId)}/nightly-schedule`,
@@ -2078,11 +2088,23 @@ export const api = {
     broadcast_avatar?: boolean
     allow_external_llm?: boolean
   }) => jsonRequest<{ ok: boolean; briefing: NoosphereBattleBriefing }>('/noosphere/briefings/generate', payload, 'POST'),
-  getNoospherePreFlight: (realmId?: string, status = 'pending') => {
+  getNoospherePreFlight: (realmId?: string, status = 'pending', limit?: number) => {
     const q = new URLSearchParams()
     if (realmId) q.set('realm_id', realmId)
     if (status) q.set('status', status)
-    return request<{ ok: boolean; items: NoospherePreFlightPack[]; total: number }>(`/noosphere/preflight?${q.toString()}`)
+    if (typeof limit === 'number' && limit > 0) q.set('limit', String(limit))
+    return request<{ ok: boolean; items: NoospherePreFlightPack[]; total: number; pending_count?: number }>(
+      `/noosphere/preflight?${q.toString()}`,
+    )
+  },
+  listNoospherePreFlights: (realmId?: string, status = 'all', limit = 40) => {
+    const q = new URLSearchParams()
+    if (realmId) q.set('realm', realmId)
+    if (status) q.set('status', status)
+    if (limit > 0) q.set('limit', String(limit))
+    return request<{ ok: boolean; items: NoospherePreFlightPack[]; total?: number; pending_count?: number }>(
+      `/noosphere/preflight?${q.toString()}`,
+    )
   },
   createNoospherePreFlight: (payload: {
     realm_id?: string
@@ -2096,11 +2118,61 @@ export const api = {
     model?: string
     allow_external_llm?: boolean
   }) => jsonRequest<{ ok: boolean; created: boolean; pack: NoospherePreFlightPack }>('/noosphere/preflight', payload, 'POST'),
-  actOnNoospherePreFlight: (id: string, payload: { action: 'approve' | 'reject' | 'dispatch_fix' | 'escalate_council' | 'dismiss'; note?: string }) =>
-    jsonRequest<{ ok: boolean; pack: NoospherePreFlightPack }>(`/noosphere/preflight/${encodeURIComponent(id)}/act`, payload, 'POST'),
+  actOnNoospherePreFlight: (id: string, payload: NoospherePreFlightActRequest) =>
+    jsonRequest<{ ok: boolean; execution_ok?: boolean; pack: NoospherePreFlightPack }>(
+      `/noosphere/preflight/${encodeURIComponent(id)}/act`,
+      payload,
+      'POST',
+    ),
+  getNoosphereConnectors: async () => {
+    const res = await request<{
+      ok: boolean
+      connectors?: NoosphereConnectorInfo[]
+      items?: NoosphereConnectorInfo[]
+      total?: number
+    }>('/noosphere/connectors')
+    const list = res.connectors ?? res.items ?? []
+    return {
+      ok: res.ok,
+      connectors: list,
+      items: list,
+      total: res.total ?? list.length,
+    }
+  },
+  listNoosphereToolMounts: (realmId?: string) => {
+    const q = new URLSearchParams()
+    if (realmId) q.set('realm', realmId)
+    const qs = q.toString()
+    return request<{ ok: boolean; items: NoosphereToolMount[]; total?: number }>(
+      `/noosphere/mounts${qs ? `?${qs}` : ''}`,
+    )
+  },
+  upsertNoosphereToolMount: (payload: Partial<NoosphereToolMount> & { connector_id: string }) =>
+    jsonRequest<{ ok: boolean; mount: NoosphereToolMount }>('/noosphere/mounts', payload, 'POST'),
+  deleteNoosphereToolMount: (id: string) =>
+    jsonRequest<{ ok: boolean; deleted_id: string }>(`/noosphere/mounts/${encodeURIComponent(id)}`, {}, 'DELETE'),
+  listNoosphereDecisionCases: (params?: { realmId?: string; mountId?: string; limit?: number }) => {
+    const q = new URLSearchParams()
+    if (params?.realmId) q.set('realm', params.realmId)
+    if (params?.mountId) q.set('mount_id', params.mountId)
+    if (params?.limit && params.limit > 0) q.set('limit', String(params.limit))
+    const qs = q.toString()
+    return request<{
+      ok: boolean
+      items: NoosphereDecisionCase[]
+      total?: number
+      stats_by_mount?: Record<string, NoosphereAgreementStats>
+    }>(`/noosphere/decision-cases${qs ? `?${qs}` : ''}`)
+  },
   reevaluateNoospherePreFlight: (
     id: string,
-    payload?: { mode?: 'llm' | 'local'; provider_id?: string; model?: string; allow_external_llm?: boolean },
+    payload?: {
+      mode?: 'llm' | 'local'
+      provider_id?: string
+      model?: string
+      allow_external_llm?: boolean
+      refresh_detail?: boolean
+    },
   ) =>
     jsonRequest<{ ok: boolean; pack: NoospherePreFlightPack }>(
       `/noosphere/preflight/${encodeURIComponent(id)}/reevaluate`,
@@ -2111,7 +2183,12 @@ export const api = {
     const q = new URLSearchParams()
     if (realmId) q.set('realm_id', realmId)
     q.set('limit', String(limit))
-    return request<{ ok: boolean; items: NoosphereDreamRun[]; total: number }>(`/noosphere/dream/runs?${q.toString()}`)
+    return request<{
+      ok: boolean
+      items: NoosphereDreamRun[]
+      total: number
+      nightly_schedule?: NoosphereNightlyScheduleStatus
+    }>(`/noosphere/dream/runs?${q.toString()}`)
   },
   runNoosphereDream: (payload?: { realm_id?: string; trigger?: 'manual' | 'scheduled'; since?: string; warm_briefing?: boolean }) =>
     jsonRequest<{ ok: boolean; run: NoosphereDreamRun }>('/noosphere/dream/run', payload || {}, 'POST'),
@@ -2213,6 +2290,60 @@ export const api = {
     text: string
     seconds?: number
   }) => jsonRequest<NoosphereMeetingCoPilotResponse>('/noosphere/meeting-copilot', payload, 'POST'),
+
+  // 识海 · L2 经验知识库、统一混合召回与向量索引
+  listNoosphereKnowledge: (params?: {
+    realm_id?: string
+    project_key?: string
+    kind?: string
+    status?: string
+    q?: string
+    limit?: number
+  }) => {
+    const q = new URLSearchParams()
+    if (params?.realm_id) q.set('realm_id', params.realm_id)
+    if (params?.project_key) q.set('project_key', params.project_key)
+    if (params?.kind) q.set('kind', params.kind)
+    if (params?.status) q.set('status', params.status)
+    if (params?.q) q.set('q', params.q)
+    if (typeof params?.limit === 'number' && params.limit > 0) q.set('limit', String(params.limit))
+    const qs = q.toString()
+    return request<{ ok: boolean; items: NoosphereKnowledgeItem[]; total: number }>(
+      `/noosphere/knowledge${qs ? `?${qs}` : ''}`,
+    )
+  },
+  getNoosphereKnowledge: (id: string) =>
+    request<{ ok: boolean; item: NoosphereKnowledgeItem }>(
+      `/noosphere/knowledge/${encodeURIComponent(id)}`,
+    ),
+  upsertNoosphereKnowledge: (payload: NoosphereKnowledgeUpsertRequest) =>
+    jsonRequest<{ ok: boolean; item: NoosphereKnowledgeItem }>('/noosphere/knowledge', payload, 'POST'),
+  updateNoosphereKnowledge: (id: string, payload: Partial<NoosphereKnowledgeUpsertRequest>) =>
+    jsonRequest<{ ok: boolean; item: NoosphereKnowledgeItem }>(
+      `/noosphere/knowledge/${encodeURIComponent(id)}`,
+      payload,
+      'PUT',
+    ),
+  setNoosphereKnowledgeStatus: (
+    id: string,
+    payload: { status?: 'active' | 'stale' | 'superseded'; verify?: boolean },
+  ) =>
+    jsonRequest<{ ok: boolean; item: NoosphereKnowledgeItem }>(
+      `/noosphere/knowledge/${encodeURIComponent(id)}/status`,
+      payload,
+      'POST',
+    ),
+  deleteNoosphereKnowledge: (id: string) =>
+    request<{ ok: boolean; deleted_id: string }>(
+      `/noosphere/knowledge/${encodeURIComponent(id)}`,
+      { method: 'DELETE' },
+    ),
+  noosphereRecall: (payload: NoosphereRecallRequest) =>
+    jsonRequest<NoosphereRecallResponse>('/noosphere/recall', payload, 'POST'),
+  getNoosphereEmbeddingStatus: () =>
+    request<NoosphereEmbeddingStatus>('/noosphere/embeddings/status'),
+  reindexNoosphereEmbeddings: (payload?: { force?: boolean; realm_id?: string }) =>
+    jsonRequest<NoosphereEmbeddingReindexResponse>('/noosphere/embeddings/reindex', payload || {}, 'POST'),
 
   // 识海 · 化身（Jarvis 语音总调度与桌面悬浮化身控制面）
   getConciergeState: () => request<ConciergeLiveState>('/concierge/state'),
@@ -3297,6 +3428,21 @@ export interface AiProvidersConfig {
   effective_configured: boolean
   effective_model?: string
   effective_provider_name?: string
+  embedding_provider_id?: string
+  embedding_model?: string
+  effective_embedding_configured?: boolean
+  effective_embedding_model?: string
+  effective_embedding_provider_name?: string
+}
+
+export interface AiProviderTestEmbeddingResponse {
+  ok: boolean
+  provider_id?: string
+  provider_name?: string
+  model?: string
+  dims?: number
+  latency_ms: number
+  error?: string
 }
 
 export interface AiProviderPatch {
@@ -4291,6 +4437,9 @@ export interface NoosphereOverviewResponse {
   live_sessions: NoosphereLiveSessionLink[]
   live_todos: NoosphereLiveTodoLink[]
   cross_realm_conflicts?: NoosphereCrossRealmScheduleHint[]
+  mounts?: NoosphereToolMount[]
+  connectors_count?: number
+  preflight_packs?: NoospherePreFlightPack[]
   vault_checksum?: string
   stats: NoosphereOverviewStats
   generated_at: string
@@ -4498,6 +4647,19 @@ export interface ConciergeBriefing {
   created_at: string
 }
 
+export interface ConciergeProgressCue {
+  id: string
+  turn_id?: string
+  watch_id?: string
+  seq: number
+  stage: string
+  text: string
+  should_speak: boolean
+  mobile_should_speak?: boolean
+  source: string
+  created_at: string
+}
+
 export interface ConciergeLiveState {
   avatar_state: 'idle' | 'listening' | 'working' | 'approval' | 'briefing' | string
   listening_text?: string
@@ -4512,6 +4674,7 @@ export interface ConciergeLiveState {
     actions_count: number
     created_at: string
   }
+  progress_cue?: ConciergeProgressCue | null
   settings: ConciergeSettings
   active_jobs: ConciergeJob[]
   recent_jobs: ConciergeJob[]
@@ -4655,12 +4818,120 @@ export interface NoosphereBattleBriefing {
   broadcasted?: boolean
 }
 
+export interface NoosphereDecisionOptionSpec {
+  id: string
+  label: string
+  style?: 'primary' | 'danger' | 'secondary' | 'ghost' | string
+  high_risk?: boolean
+  requires_input?: boolean
+  supports_input?: boolean
+  default_input?: string
+  input_placeholder?: string
+  no_external_exec?: boolean
+  exec_payload?: Record<string, unknown>
+}
+
+export interface NoosphereConnectorSubtype {
+  id: string
+  name: string
+  actions?: NoosphereDecisionOptionSpec[]
+}
+
+export interface NoosphereConnectorResource {
+  id: string
+  name: string
+  description?: string
+  kind?: string
+  subtypes?: NoosphereConnectorSubtype[]
+  meta?: Record<string, unknown>
+}
+
+export interface NoosphereConnectorInfo {
+  id: string
+  name: string
+  description?: string
+  icon?: string
+  available: boolean
+  unavailable_reason?: string
+  resources: NoosphereConnectorResource[]
+}
+
+export interface NoosphereAgreementStats {
+  total: number
+  agreed: number
+  overridden: number
+  agreement_rate: number
+  consecutive_agreed: number
+  ready_for_auto: boolean
+  last_decided_at?: string
+}
+
+export interface NoosphereToolMount {
+  id: string
+  realm_id: string
+  connector_id: string
+  connector_name?: string
+  resource_id: string
+  resource_name?: string
+  subtype_id?: string
+  subtype_name?: string
+  enabled: boolean
+  reasoning_tier: 'fast' | 'flagship' | string
+  escalate_to_flagship: boolean
+  autonomy_mode: 'manual' | 'auto_high_confidence' | string
+  auto_min_confidence: number
+  notify_im: boolean
+  im_channel?: string
+  playbook_hint?: string
+  stats?: NoosphereAgreementStats
+  subtype_stats?: Record<string, NoosphereAgreementStats>
+  created_at?: string
+  updated_at?: string
+}
+
+export interface NoosphereDecisionCase {
+  id: string
+  realm_id: string
+  mount_id?: string
+  connector_id?: string
+  connector_name?: string
+  resource_id?: string
+  resource_name?: string
+  subtype_id?: string
+  subtype_name?: string
+  ticket_id?: string
+  item_id?: string
+  item_title: string
+  item_summary?: string
+  detail_fields?: Record<string, string>
+  brain_option_id?: string
+  brain_option_label?: string
+  brain_confidence?: number
+  brain_reason?: string
+  user_option_id: string
+  user_option_label?: string
+  user_input?: string
+  user_reason?: string
+  agreed: boolean
+  auto_executed?: boolean
+  created_at: string
+}
+
+export interface NoospherePreFlightActRequest {
+  option_id?: string
+  user_input?: string
+  user_reason?: string
+  action?: 'approve' | 'reject' | 'dispatch_fix' | 'escalate_council' | 'dismiss' | string
+  note?: string
+  retry_only?: boolean
+}
+
 export interface NoospherePreFlightPack {
   id: string
   realm_id: string
-  source: 'oa_sentinel' | 'session_approval' | 'gitlab_ci' | 'session_error' | 'manual' | string
+  source: 'oa_sentinel' | 'web_sentinel' | 'session_approval' | 'gitlab_ci' | 'im_bridge' | 'bastion_ssh' | 'todos' | 'meetings' | 'learning_radar' | 'workspace_watch' | 'session_error' | 'manual' | string
   autonomy_level: 'L2' | 'L3'
-  status: 'pending' | 'approved' | 'rejected' | 'dispatched' | 'escalated' | 'dismissed'
+  status: 'pending' | 'approved' | 'rejected' | 'dispatched' | 'escalated' | 'dismissed' | 'resolved' | 'auto_reconciled' | string
   title: string
   summary: string
   triggered_redlines?: string[]
@@ -4670,7 +4941,7 @@ export interface NoospherePreFlightPack {
   precedent_summary?: string
   scope_relevance?: 'owned' | 'related' | 'out_of_scope' | string
   confidence?: number
-  evaluation_mode?: 'decision_model' | 'llm' | 'local' | string
+  evaluation_mode?: 'decision_model' | 'flagship' | 'llm' | 'local' | string
   evaluation_model?: string
   evaluation_note?: string
   security_channel?: string
@@ -4686,6 +4957,55 @@ export interface NoospherePreFlightPack {
   created_at: string
   resolved_at?: string
   resolution_note?: string
+  // Generic Tool Connector & Decision Ticket fields
+  mount_id?: string
+  connector_id?: string
+  connector_name?: string
+  resource_id?: string
+  resource_name?: string
+  subtype_id?: string
+  subtype_name?: string
+  source_url?: string
+  item_id?: string
+  detail_fields?: Record<string, string>
+  detail_body?: string
+  detail_refreshed_at?: string
+  detail_refresh_note?: string
+  screenshot_url?: string
+  options?: NoosphereDecisionOptionSpec[]
+  recommended_option_id?: string
+  recommended_option_label?: string
+  reasoning_tier?: 'fast' | 'flagship' | 'escalated' | 'local' | string
+  draft_input?: string
+  agreement_stats?: NoosphereAgreementStats
+  chosen_option_id?: string
+  chosen_option_label?: string
+  user_input?: string
+  user_reason?: string
+  agreed_with_brain?: boolean
+  auto_executed?: boolean
+  execution_status?: '' | 'pending' | 'running' | 'succeeded' | 'failed' | 'skipped' | string
+  execution_detail?: string
+  execution_error?: string
+  execution_error_code?: string
+  execution_screenshot_url?: string
+}
+
+export interface NoosphereNightlyScheduleStatus {
+  exists: boolean
+  enabled: boolean
+  schedule_id?: string
+  name?: string
+  realm_id?: string
+  realm_name?: string
+  agent_id?: string
+  session_id?: string
+  session_key?: string
+  daily_time?: string
+  timezone?: string
+  last_run_at?: string
+  next_run_at?: string
+  last_status?: string
 }
 
 export interface NoosphereDreamRun {
@@ -5122,6 +5442,116 @@ export interface NoosphereMeetingWhisper {
 export interface NoosphereMeetingCoPilotResponse {
   ok: boolean
   whispers: NoosphereMeetingWhisper[]
+}
+
+export type NoosphereKnowledgeKind =
+  | 'experience'
+  | 'pattern'
+  | 'guide'
+  | 'project_rule'
+  | 'reference'
+
+export type NoosphereKnowledgeStatus = 'active' | 'stale' | 'superseded'
+
+export interface NoosphereKnowledgeItem {
+  id: string
+  realm_id: string
+  project_key?: string
+  topic_key?: string
+  kind: NoosphereKnowledgeKind | string
+  title: string
+  l0_summary: string
+  l1_overview?: string
+  body: string
+  tags?: string[]
+  status: NoosphereKnowledgeStatus | string
+  supersedes_id?: string
+  superseded_by_id?: string
+  source_ref?: string
+  verified_at: string
+  created_at: string
+  updated_at: string
+}
+
+export interface NoosphereKnowledgeUpsertRequest {
+  id?: string
+  realm_id?: string
+  project_key?: string
+  topic_key?: string
+  kind?: NoosphereKnowledgeKind | string
+  title: string
+  l0_summary: string
+  l1_overview?: string
+  body: string
+  tags?: string[]
+  status?: NoosphereKnowledgeStatus | string
+  supersedes_id?: string
+  source_ref?: string
+}
+
+export interface NoosphereRecallRequest {
+  query: string
+  realm_id?: string
+  project_key?: string
+  workspace?: string
+  layer?: 'all' | 'l1' | 'l2'
+  detail?: 'l0' | 'l1' | 'full'
+  include_stale?: boolean
+  limit?: number
+}
+
+export interface NoosphereRecallHit {
+  id: string
+  item_type: 'entity' | 'memory' | 'principle' | 'knowledge' | string
+  layer: 'l1' | 'l2' | string
+  kind: string
+  realm_id: string
+  project_key?: string
+  topic_key?: string
+  title: string
+  l0_summary: string
+  l1_overview?: string
+  body?: string
+  tags?: string[]
+  status: string
+  verified_at?: string
+  updated_at: string
+  score: number
+  match_reasons?: string[]
+}
+
+export interface NoosphereRecallResponse {
+  ok: boolean
+  query: string
+  realm_id?: string
+  project_key?: string
+  mode: string
+  embedding_model?: string
+  hits: NoosphereRecallHit[]
+  summary?: string
+}
+
+export interface NoosphereEmbeddingStatus {
+  ok: boolean
+  configured: boolean
+  provider_name?: string
+  model?: string
+  dims?: number
+  indexed_total: number
+  expected_total: number
+  by_type?: Record<string, number>
+  reindexing: boolean
+  last_error?: string
+}
+
+export interface NoosphereEmbeddingReindexResponse {
+  ok: boolean
+  indexed: number
+  skipped: number
+  failed: number
+  model?: string
+  dims?: number
+  status?: NoosphereEmbeddingStatus
 }
 
 export type ApiClient = typeof api

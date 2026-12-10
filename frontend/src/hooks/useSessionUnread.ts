@@ -1,9 +1,18 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import { api } from '../api/client'
 import { scopeKey } from '../domain/semantics'
 import type { EventNotification, SessionReadMarker } from '../domain/types'
 import { useImBoundSessionKeys } from '../features/imShare/channelShare'
-import { useAstrorderStore } from '../state/store'
+import { useAstrorderStore, type AstrorderStore } from '../state/store'
+
+function selectArchivedSessionKeys(state: AstrorderStore): string[] {
+  const keys: string[] = []
+  for (const [key, session] of Object.entries(state.sessions)) {
+    if (session?.archived === true) keys.push(key)
+  }
+  return keys
+}
 
 const READ_KEY = 'astrorder:sessions-read-notice'
 const READ_EVENT = 'astrorder:session-read'
@@ -111,13 +120,15 @@ export function useSessionUnread(activeKey?: string) {
   const notices = useAstrorderStore(state => state.notifications)
   const serverReadMarkers = useAstrorderStore(state => state.sessionReadMarkers)
   const hasServerReadMarkers = useAstrorderStore(state => state.hasServerReadMarkers)
+  const archivedKeyList = useAstrorderStore(useShallow(selectArchivedSessionKeys))
+  const archivedKeys = useMemo(() => new Set(archivedKeyList), [archivedKeyList])
   const [read, setRead] = useState(readLocalMarkers)
 
   const { latest, latestCursor } = useMemo(() => {
     const result: Record<string, EventNotification> = {}
     let maxCursor = 0
     for (const notice of Object.values(notices)) {
-      if (notice.group_id) continue
+      if (notice.silent_in_app || notice.group_id) continue
       const cursor = notice.cursor || 0
       if (cursor > maxCursor) maxCursor = cursor
       const key = scopeKey(notice.agent_id, notice.session_id)
@@ -250,14 +261,35 @@ export function useSessionUnread(activeKey?: string) {
     }
   }, [activeKey, markRead])
 
+  const markAllRead = useCallback((keys: readonly string[]) => {
+    if (keys.length === 0) return
+    const currentLocal = readLocalMarkers()
+    const currentServerMap = useAstrorderStore.getState().sessionReadMarkers
+    const toMark: Record<string, SessionReadMarker> = {}
+    for (const key of keys) {
+      const notice = latest[key]
+      if (!notice) continue
+      const alreadyLocal = currentLocal[key] === notice.key
+      const alreadyServer = isNoticeRead(notice, undefined, currentServerMap[key])
+      if (alreadyLocal && alreadyServer) continue
+      toMark[key] = notice.cursor && notice.cursor > 0
+        ? { notice_key: notice.key, cursor: notice.cursor }
+        : { notice_key: notice.key }
+    }
+    if (Object.keys(toMark).length > 0) {
+      commitReadMarkers(toMark)
+    }
+  }, [latest, commitReadMarkers])
+
   const isUnread = useCallback(
     (key: string) => {
+      if (archivedKeys.has(key)) return false
       const notice = latest[key]
       if (!notice || boundSessionKeys.has(key)) return false
       return !isNoticeRead(notice, read[key], serverReadMarkers[key])
     },
-    [latest, read, serverReadMarkers, boundSessionKeys],
+    [archivedKeys, latest, read, serverReadMarkers, boundSessionKeys],
   )
 
-  return { isUnread, markRead }
+  return { isUnread, markRead, markAllRead, latestNotices: latest }
 }

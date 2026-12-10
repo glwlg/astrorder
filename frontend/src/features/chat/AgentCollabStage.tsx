@@ -12,6 +12,7 @@ import {
 import { useShallow } from 'zustand/react/shallow'
 import {
   IconArrowUpRight,
+  IconChevronLeft,
   IconCoffee,
   IconDeviceGamepad2,
   IconEyeOff,
@@ -778,6 +779,57 @@ export const AgentCollabStage = memo(function AgentCollabStage({
   const banterTimerRef = useRef<number | null>(null)
   const treatSeqRef = useRef(0)
 
+  const [dockExpanded, setDockExpanded] = useState(false)
+  const dockCollapseTimerRef = useRef<number | null>(null)
+  const dockRef = useRef<HTMLDivElement | null>(null)
+
+  const handleDockMouseEnter = useCallback(() => {
+    if (dockCollapseTimerRef.current) {
+      window.clearTimeout(dockCollapseTimerRef.current)
+      dockCollapseTimerRef.current = null
+    }
+    setDockExpanded(true)
+  }, [])
+
+  const handleDockMouseLeave = useCallback(() => {
+    if (dockCollapseTimerRef.current) {
+      window.clearTimeout(dockCollapseTimerRef.current)
+    }
+    dockCollapseTimerRef.current = window.setTimeout(() => {
+      dockCollapseTimerRef.current = null
+      setDockExpanded(false)
+    }, 260)
+  }, [])
+
+  const handleDockStatusToggle = useCallback(() => {
+    if (dockCollapseTimerRef.current) {
+      window.clearTimeout(dockCollapseTimerRef.current)
+      dockCollapseTimerRef.current = null
+    }
+    setDockExpanded((prev) => !prev)
+  }, [])
+
+  useEffect(() => {
+    if (!dockExpanded) return
+    const handlePointerDownOutside = (event: PointerEvent) => {
+      const target = event.target as Node | null
+      if (dockRef.current && target && !dockRef.current.contains(target)) {
+        setDockExpanded(false)
+      }
+    }
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setDockExpanded(false)
+      }
+    }
+    window.addEventListener('pointerdown', handlePointerDownOutside)
+    window.addEventListener('keydown', handleKeyDown)
+    return () => {
+      window.removeEventListener('pointerdown', handlePointerDownOutside)
+      window.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [dockExpanded])
+
   useEffect(() => {
     return () => {
       if (pokeTimerRef.current) window.clearTimeout(pokeTimerRef.current)
@@ -786,6 +838,7 @@ export const AgentCollabStage = memo(function AgentCollabStage({
       if (coffeeTimerRef.current) window.clearTimeout(coffeeTimerRef.current)
       if (treatTimerRef.current) window.clearTimeout(treatTimerRef.current)
       if (banterTimerRef.current) window.clearTimeout(banterTimerRef.current)
+      if (dockCollapseTimerRef.current) window.clearTimeout(dockCollapseTimerRef.current)
     }
   }, [])
 
@@ -1881,81 +1934,100 @@ export const AgentCollabStage = memo(function AgentCollabStage({
         </div>
       )}
 
-      {/* Featherweight floating micro-dock in bottom-right corner */}
-      <div className="acs-micro-dock" role="toolbar" aria-label="工位小剧场控制">
-        <span className="acs-dock-status" title="当前活跃在场的小机器人数量">
+      {/* Featherweight auto-collapsing floating micro-dock in bottom-right corner */}
+      <div
+        ref={dockRef}
+        className="acs-micro-dock"
+        role="toolbar"
+        aria-label="工位小剧场控制"
+        data-expanded={dockExpanded ? 'true' : 'false'}
+        onMouseEnter={handleDockMouseEnter}
+        onMouseLeave={handleDockMouseLeave}
+      >
+        <div className="acs-dock-actions">
+          <div className="acs-dock-actions-inner">
+            <button
+              type="button"
+              className="acs-dock-btn"
+              onClick={handleDropTreat}
+              aria-label="投喂咖啡"
+              title="投喂点心/咖啡，召唤小机器人跑过来抢食"
+            >
+              <IconCoffee size={14} aria-hidden="true" />
+              <span>投喂</span>
+            </button>
+            {onOpenMultiReview ? (
+              <button
+                type="button"
+                className="acs-dock-btn"
+                onClick={onOpenMultiReview}
+                aria-label="摇人干活"
+                title="摇人干活 / 多模型评审"
+              >
+                <IconSparkles size={14} aria-hidden="true" />
+                <span>摇人</span>
+              </button>
+            ) : onOpenSwarmPanel ? (
+              <button
+                type="button"
+                className="acs-dock-btn"
+                onClick={onOpenSwarmPanel}
+                aria-label="看蜂群"
+                title="查看 Swarm 蜂群面板"
+              >
+                <IconSparkles size={14} aria-hidden="true" />
+                <span>蜂群</span>
+              </button>
+            ) : null}
+            {swarmSupported && onRefreshSwarm && (
+              <button
+                type="button"
+                className="acs-icon-btn"
+                data-spinning={swarmFetching}
+                onClick={onRefreshSwarm}
+                aria-label="刷新工位状态"
+                title="刷新工位状态"
+              >
+                <IconRefresh size={13} aria-hidden="true" />
+              </button>
+            )}
+            <button
+              type="button"
+              className="acs-icon-btn"
+              onClick={handleTogglePaused}
+              aria-label={roamPaused ? '继续散步' : '暂停散步'}
+              title={roamPaused ? '继续让小机器人自由走动' : '暂停小机器人走动'}
+            >
+              {roamPaused ? (
+                <IconPlayerPlay size={13} aria-hidden="true" />
+              ) : (
+                <IconPlayerPause size={13} aria-hidden="true" />
+              )}
+            </button>
+            <button
+              type="button"
+              className="acs-icon-btn"
+              onClick={onToggleCollapsed}
+              aria-label="收起工位小剧场"
+              title="收起工位小剧场"
+            >
+              <IconEyeOff size={13} aria-hidden="true" />
+            </button>
+            <span className="acs-dock-sep" aria-hidden="true" />
+          </div>
+        </div>
+        <button
+          type="button"
+          className="acs-dock-status"
+          aria-expanded={dockExpanded}
+          onClick={handleDockStatusToggle}
+          title="移入鼠标展开工位小剧场菜单"
+        >
+          <IconChevronLeft className="acs-dock-chevron" size={12} aria-hidden="true" />
           <span className="acs-led" data-state={ledState} aria-hidden="true" />
           <span className={`acs-dock-label${totalLiveWorking > 0 ? ' is-live' : ''}`}>
             {totalLiveWorking > 0 ? `${totalLiveWorking} 干活中` : '小憩中'}
           </span>
-        </span>
-        <span className="acs-dock-sep" aria-hidden="true" />
-        <button
-          type="button"
-          className="acs-dock-btn"
-          onClick={handleDropTreat}
-          aria-label="投喂咖啡"
-          title="投喂点心/咖啡，召唤小机器人跑过来抢食"
-        >
-          <IconCoffee size={14} aria-hidden="true" />
-          <span>投喂</span>
-        </button>
-        {onOpenMultiReview ? (
-          <button
-            type="button"
-            className="acs-dock-btn"
-            onClick={onOpenMultiReview}
-            aria-label="摇人干活"
-            title="摇人干活 / 多模型评审"
-          >
-            <IconSparkles size={14} aria-hidden="true" />
-            <span>摇人</span>
-          </button>
-        ) : onOpenSwarmPanel ? (
-          <button
-            type="button"
-            className="acs-dock-btn"
-            onClick={onOpenSwarmPanel}
-            aria-label="看蜂群"
-            title="查看 Swarm 蜂群面板"
-          >
-            <IconSparkles size={14} aria-hidden="true" />
-            <span>蜂群</span>
-          </button>
-        ) : null}
-        {swarmSupported && onRefreshSwarm && (
-          <button
-            type="button"
-            className="acs-icon-btn"
-            data-spinning={swarmFetching}
-            onClick={onRefreshSwarm}
-            aria-label="刷新工位状态"
-            title="刷新工位状态"
-          >
-            <IconRefresh size={13} aria-hidden="true" />
-          </button>
-        )}
-        <button
-          type="button"
-          className="acs-icon-btn"
-          onClick={handleTogglePaused}
-          aria-label={roamPaused ? '继续散步' : '暂停散步'}
-          title={roamPaused ? '继续让小机器人自由走动' : '暂停小机器人走动'}
-        >
-          {roamPaused ? (
-            <IconPlayerPlay size={13} aria-hidden="true" />
-          ) : (
-            <IconPlayerPause size={13} aria-hidden="true" />
-          )}
-        </button>
-        <button
-          type="button"
-          className="acs-icon-btn"
-          onClick={onToggleCollapsed}
-          aria-label="收起工位小剧场"
-          title="收起工位小剧场"
-        >
-          <IconEyeOff size={13} aria-hidden="true" />
         </button>
       </div>
 

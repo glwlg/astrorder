@@ -186,6 +186,17 @@
   flex-shrink: 0;
 }
 
+.nuh-realm-tab.is-unread {
+  color: var(--astr-text);
+  font-weight: 650;
+}
+
+.nuh-realm-unread-dot {
+  width: 6px;
+  height: 6px;
+  flex-shrink: 0;
+}
+
 .nuh-busy-dot {
   width: 6px;
   height: 6px;
@@ -1048,6 +1059,7 @@
 .nuh-proposal-bar-btn:focus-visible,
 .nuh-proposal-bar-close:focus-visible,
 .nuh-glance-pulse:focus-visible,
+.nuh-glance-pending:focus-visible,
 .nuh-glance-conflict:focus-visible,
 .nuh-glance-link:focus-visible,
 .nuh-empty-starter-chip:focus-visible,
@@ -1248,4 +1260,53 @@
   font-family: inherit;
   cursor: pointer;
   padding-right: 2px;
+}
+
+/* Pending Decisions Glance Counter Pill & Inline Chat Decision Cards */
+.nuh-glance-pending {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in oklab, #df5f26 42%, var(--astr-border));
+  background: color-mix(in oklab, #df5f26 12%, var(--astr-surface));
+  color: #c24b18;
+  font-size: 11.5px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+
+.nuh-glance-pending:hover {
+  border-color: color-mix(in oklab, #df5f26 70%, var(--astr-border));
+  background: color-mix(in oklab, #df5f26 18%, var(--astr-surface));
+}
+
+:root[data-mantine-color-scheme='dark'] .nuh-glance-pending {
+  color: #ff9c75;
+}
+
+.nuh-glance-pending-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex-shrink: 0;
+}
+
+.nuh-inline-decision-wrap,
+.transcript-interleaved-entry {
+  width: 100%;
+  max-width: min(100%, 780px);
+  margin: 4px 0;
+}
+
+.nuh-workbench.is-mobile .nuh-inline-decision-wrap,
+.nuh-workbench.is-mobile .transcript-interleaved-entry {
+  max-width: 100%;
+  margin: 2px 0;
 }

@@ -2,12 +2,10 @@ import { Divider, Stack, Text, Title } from '@mantine/core'
 import { IconChevronRight, IconInfoCircle } from '@tabler/icons-react'
 import { AiProvidersSettingsSection } from './AiProvidersSettingsSection'
 import { UsageGatewaySettingsCard } from './UsageGatewaySettingsCard'
-import { OpenVikingSettingsCard } from './OpenVikingSettingsCard'
 import { SystemOneSettingsCard } from './JevSettingsCard'
 import { BrowserEngineSettingsCard } from './BrowserEngineSettingsCard'
 import {
   BROWSER_VIEWER_PLUGIN_ID,
-  MEMORY_VIEWER_PLUGIN_ID,
   WORKSPACE_ANALYTICS_GATEWAY_PLUGIN_ID,
 } from '../plugins/builtinPlugins'
 import { usePluginSettingsStore } from '../plugins/pluginSettingsStore'
@@ -15,7 +13,6 @@ import { useSettingsMode } from '../settings/settingsMode'
 
 export function ModelGatewaySettingsPage() {
   const analyticsGatewayEnabled = usePluginSettingsStore((s) => s.isPluginEnabled(WORKSPACE_ANALYTICS_GATEWAY_PLUGIN_ID))
-  const memoryEnabled = usePluginSettingsStore((s) => s.isPluginEnabled(MEMORY_VIEWER_PLUGIN_ID))
   const browserEnabled = usePluginSettingsStore((s) => s.isPluginEnabled(BROWSER_VIEWER_PLUGIN_ID))
   const { mode, setMode, officeLocked, managedByWorkbench } = useSettingsMode()
 
@@ -45,7 +42,6 @@ export function ModelGatewaySettingsPage() {
             labelPosition="left"
           />
           {analyticsGatewayEnabled && <UsageGatewaySettingsCard />}
-          {memoryEnabled && <OpenVikingSettingsCard />}
           {browserEnabled && <BrowserEngineSettingsCard />}
           <SystemOneSettingsCard />
         </Stack>
@@ -56,7 +52,7 @@ export function ModelGatewaySettingsPage() {
             <span>
               {officeLocked
                 ? '办公模式下已精简底层 Agent 网关与运维引擎配置，切回研发模式可查看全部选项'
-                : 'Agent 模型下发同步、知识记忆、决策模型与浏览器引擎属于高级配置'}
+                : 'Agent 模型下发同步、决策模型与浏览器引擎属于高级配置'}
             </span>
           </span>
           {!officeLocked && (

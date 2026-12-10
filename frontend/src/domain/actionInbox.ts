@@ -177,10 +177,18 @@ export function buildActionInboxItems(input: BuildActionInboxInput): ActionInbox
   }
   const normalizedExcludedWorkspaces =
     excludedWorkspaces && excludedWorkspaces.size > 0
-      ? new Set([...excludedWorkspaces].map((w) => normalizeInboxWorkspace(w)).filter(Boolean))
+      ? new Set(
+          [...excludedWorkspaces]
+            .filter((w) => isManagedNoosphereWorkspace(w))
+            .map((w) => normalizeInboxWorkspace(w))
+            .filter(Boolean),
+        )
       : undefined
-  const isExcluded = (key: string, session?: Session) =>
-    isNoosphereExcludedSession(key, session ?? sessionMap.get(key), excludedSessionKeys, normalizedExcludedWorkspaces)
+  const isExcluded = (key: string, session?: Session) => {
+    const target = session ?? sessionMap.get(key)
+    if (target?.archived === true) return true
+    return isNoosphereExcludedSession(key, target, excludedSessionKeys, normalizedExcludedWorkspaces)
+  }
   const commandsBySession = new Map<string, Command[]>()
   for (const cmd of Object.values(commands)) {
     const key = scopeKey(cmd.agent_id, cmd.session_id)

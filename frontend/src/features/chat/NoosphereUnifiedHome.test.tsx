@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { api, type ConciergeLiveState } from '../../api/client'
+import { api, type ConciergeLiveState, type NoospherePreFlightPack } from '../../api/client'
 import type { Agent, Message, Session, SessionSchedule } from '../../domain/types'
 import { selectMessages, useAstrorderStore } from '../../state/store'
 import {
@@ -1256,5 +1256,273 @@ describe('NoosphereUnifiedHome', () => {
     await waitFor(() => expect(container.querySelector('#workspace-changes-panel')).not.toBeNull())
     expect(container.querySelector('#workspace-changes-panel')?.textContent).toContain('工作域 · 夜间整理')
     expect(ensureSpy).not.toHaveBeenCalled()
+  })
+
+  it('embeds interactive DecisionCards chronologically in chat stream, handles action + execution failure retry, and supports 在对话中追问', async () => {
+    const realms = [
+      { id: 'realm_work', slug: 'work', name: '工作', accent: 'cobalt' },
+    ]
+    const pendingPack = {
+      id: 'pf_chat_1',
+      realm_id: 'realm_work',
+      source: 'web_sentinel',
+      connector_id: 'web_sentinel',
+      connector_name: '网页哨兵',
+      resource_id: 'rule_oa',
+      resource_name: '门户待办',
+      subtype_id: 'oa_leave',
+      subtype_name: 'OA 审批单',
+      source_url: 'https://oa.internal/item/42',
+      autonomy_level: 'L3' as const,
+      status: 'pending' as const,
+      title: '测试环境例行发布单 #42',
+      summary: '应用例行补丁升级，无公网暴露变更',
+      detail_fields: { 申请人: '王晨', 变更级别: '低风险' },
+      recommendation: '符合常规发布准则，建议直接同意',
+      recommended_action: 'approve',
+      recommended_option_id: 'approve',
+      recommended_option_label: '同意审批',
+      reasoning_tier: 'fast' as const,
+      confidence: 0.94,
+      draft_input: '同意按窗口期发布',
+      options: [
+        { id: 'approve', label: '同意审批', style: 'primary', supports_input: true, default_input: '同意' },
+        { id: 'reject', label: '退回修改', style: 'danger', high_risk: true, requires_input: true },
+      ],
+      agreement_stats: {
+        total: 15,
+        agreed: 14,
+        overridden: 1,
+        agreement_rate: 0.933,
+        consecutive_agreed: 9,
+        ready_for_auto: true,
+      },
+      created_at: '2026-12-08T01:10:00Z',
+    }
+    let currentPack: NoospherePreFlightPack = pendingPack
+    vi.spyOn(api, 'getNoosphereOverview').mockResolvedValue({ ok: true, realms } as never)
+    vi.spyOn(api, 'listNoospherePreFlights').mockImplementation(async () => ({
+      ok: true,
+      items: [currentPack],
+      pending_count: currentPack.status === 'pending' ? 1 : 0,
+    }))
+
+    const actSpy = vi
+      .spyOn(api, 'actOnNoospherePreFlight')
+      .mockImplementationOnce(async () => {
+        currentPack = {
+          ...pendingPack,
+          status: 'pending',
+          execution_status: 'failed',
+          execution_error: '哨兵标签页未登录，请重试',
+        }
+        return {
+          ok: true,
+          execution_ok: false,
+          pack: currentPack,
+        }
+      })
+      .mockImplementationOnce(async () => {
+        currentPack = {
+          ...pendingPack,
+          status: 'resolved',
+          chosen_option_id: 'approve',
+          chosen_option_label: '同意审批',
+          agreed_with_brain: true,
+          execution_status: 'succeeded',
+          execution_detail: '已在 OA 页面点击同意并提交',
+          resolved_at: '2026-12-08T01:11:00Z',
+        }
+        return {
+          ok: true,
+          execution_ok: true,
+          pack: currentPack,
+        }
+      })
+
+    const quotedEvents: Array<{ text?: string }> = []
+    const onQuote = (ev: Event) => {
+      quotedEvents.push((ev as CustomEvent<{ text?: string }>).detail || {})
+    }
+    window.addEventListener('astrorder:quote-to-composer', onQuote)
+
+    const realmConcierge: ConciergeLiveState = {
+      ...boundConcierge,
+      active_realm_id: 'realm_work',
+      realm_session_keys: { realm_work: 'agy-wsl::s-tail-agy' },
+      settings: {
+        ...boundConcierge.settings,
+        active_realm_id: 'realm_work',
+        realm_session_keys: { realm_work: 'agy-wsl::s-tail-agy' },
+      },
+    }
+
+    wrap(
+      <NoosphereUnifiedHome
+        sessions={[sessionTailAgy]}
+        agents={agents}
+        concierge={realmConcierge}
+      />,
+    )
+
+    // Top glance strip shows pending counter pill and card renders inline in chat
+    const pendingPill = await screen.findByTestId('nuh-glance-pending-decisions-pill')
+    expect(pendingPill).toHaveTextContent('待我判断 (1)')
+    expect(await screen.findByTestId('decision-card-pf_chat_1')).toBeInTheDocument()
+    expect(screen.getByText('网页哨兵 · 门户待办 / OA 审批单')).toBeInTheDocument()
+    expect(screen.getByText(/一致率 93% · 14\/15/)).toBeInTheDocument()
+
+    // Clicking 「在对话中追问」 injects ticket context into the chat composer
+    fireEvent.click(screen.getByRole('button', { name: '在对话中追问' }))
+    expect(quotedEvents).toHaveLength(1)
+    expect(quotedEvents[0].text).toContain('测试环境例行发布单 #42')
+    expect(quotedEvents[0].text).toContain('申请人：王晨')
+    window.removeEventListener('astrorder:quote-to-composer', onQuote)
+
+    // First click triggers backend failure -> inline error strip + 一键重试 button appear
+    fireEvent.click(screen.getByRole('button', { name: /同意审批/ }))
+    await waitFor(() => {
+      expect(actSpy).toHaveBeenCalledWith('pf_chat_1', {
+        option_id: 'approve',
+        user_input: '同意按窗口期发布',
+        user_reason: undefined,
+      })
+    })
+    expect(await screen.findByText(/执行未完成：哨兵标签页未登录，请重试/)).toBeInTheDocument()
+
+    // Retry succeeds -> card transitions cleanly to resolved receipt
+    fireEvent.click(screen.getByRole('button', { name: '一键重试' }))
+    await waitFor(() => {
+      expect(actSpy).toHaveBeenCalledWith('pf_chat_1', { retry_only: true })
+    })
+    expect(await screen.findByTestId('decision-card-receipt-pf_chat_1')).toHaveTextContent('与识海一致')
+    expect(screen.getByTestId('decision-card-receipt-pf_chat_1')).toHaveTextContent('已在 OA 页面点击同意并提交')
+  })
+
+  it('streams live web_sentinel.command_progress updates onto the executing DecisionCard and clears on settle', async () => {
+    const pendingPack: NoospherePreFlightPack = {
+      id: 'pf_live_1',
+      realm_id: 'realm_work',
+      source: 'web_sentinel',
+      connector_id: 'web_sentinel',
+      connector_name: '网页哨兵',
+      resource_id: 'rule_portal_live',
+      resource_name: '门户待办',
+      item_id: 'item_oa_88',
+      autonomy_level: 'L3',
+      status: 'pending',
+      title: '内网灰度发布审批单 #88',
+      summary: '申请灰度发布服务，影响范围仅限内网。',
+      recommendation: '建议同意放行',
+      recommended_action: 'approve',
+      recommended_option_id: 'approve',
+      recommended_option_label: '同意审批',
+      options: [
+        {
+          id: 'approve',
+          label: '同意审批',
+          style: 'primary',
+          supports_input: true,
+          default_input: '同意',
+        },
+      ],
+      created_at: '2026-12-09T08:05:00Z',
+    }
+
+    vi.spyOn(api, 'listNoospherePreFlights').mockResolvedValue({
+      ok: true,
+      items: [pendingPack],
+      pending_count: 1,
+    })
+
+    let resolveAct: ((value: { ok: boolean; pack: NoospherePreFlightPack; execution_ok?: boolean }) => void) | null = null
+    vi.spyOn(api, 'actOnNoospherePreFlight').mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveAct = resolve
+        }),
+    )
+
+    const realmConcierge: ConciergeLiveState = {
+      ...boundConcierge,
+      active_realm_id: 'realm_work',
+      realm_session_keys: { realm_work: 'agy-wsl::s-tail-agy' },
+      settings: {
+        ...boundConcierge.settings,
+        active_realm_id: 'realm_work',
+        realm_session_keys: { realm_work: 'agy-wsl::s-tail-agy' },
+      },
+    }
+
+    wrap(
+      <NoosphereUnifiedHome
+        sessions={[sessionTailAgy]}
+        agents={agents}
+        concierge={realmConcierge}
+      />,
+    )
+
+    expect(await screen.findByTestId('decision-card-pf_live_1')).toBeInTheDocument()
+
+    // Click action -> immediately shows fallback dispatching status before first SSE progress frame
+    fireEvent.click(screen.getByRole('button', { name: /同意审批/ }))
+    expect(await screen.findByTestId('decision-card-progress-pf_live_1')).toHaveTextContent(
+      '正在下发指令至浏览器哨兵…',
+    )
+
+    // SSE progress event matching by ticket_id updates live status bar
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent('astrorder:web-sentinel-command-progress', {
+          detail: {
+            command_id: 'wsc_1',
+            ticket_id: 'pf_live_1',
+            item_id: 'item_oa_88',
+            rule_id: 'rule_portal_live',
+            step: 'opening_detail',
+            message: '正在打开详情页并等待加载…',
+          },
+        }),
+      )
+    })
+    expect(screen.getByTestId('decision-card-progress-pf_live_1')).toHaveTextContent(
+      '正在打开详情页并等待加载…',
+    )
+
+    // Fallback matching by item_id when ticket_id is omitted
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent('astrorder:web-sentinel-command-progress', {
+          detail: {
+            command_id: 'wsc_1',
+            item_id: 'item_oa_88',
+            rule_id: 'rule_portal_live',
+            step: 'executing_action',
+            message: '正在执行「同意审批」…',
+          },
+        }),
+      )
+    })
+    expect(screen.getByTestId('decision-card-progress-pf_live_1')).toHaveTextContent(
+      '正在执行「同意审批」…',
+    )
+
+    // Settling the action clears live progress and shows resolved receipt
+    await act(async () => {
+      resolveAct?.({
+        ok: true,
+        execution_ok: true,
+        pack: {
+          ...pendingPack,
+          status: 'resolved',
+          chosen_option_id: 'approve',
+          chosen_option_label: '同意审批',
+          execution_status: 'succeeded',
+          execution_detail: '已同意提交',
+        },
+      })
+    })
+    expect(await screen.findByTestId('decision-card-receipt-pf_live_1')).toBeInTheDocument()
+    expect(screen.queryByTestId('decision-card-progress-pf_live_1')).not.toBeInTheDocument()
   })
 })

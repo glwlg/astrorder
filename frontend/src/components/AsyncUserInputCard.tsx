@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react'
-import { IconMessageQuestion } from '@tabler/icons-react'
+import { IconCheck, IconMessageQuestion } from '@tabler/icons-react'
 import { api } from '../api/client'
 import type { Command, CommandPayload, Message } from '../domain/types'
 import { useAstrorderStore } from '../state/store'
@@ -84,8 +84,45 @@ export function hasLaterNativeInput(messages: Message[], index: number): boolean
  return messages.slice(index + 1).some(m => m.agent_id === question.agent_id && m.session_id === question.session_id && m.role === 'user' && !m.id.startsWith('optimistic-') && Boolean(m.text.trim() || m.attachments.length))
 }
 
+export function parseAsyncAnswers(
+ questions: readonly { title: string; options?: string[] | null; multi_select?: boolean }[],
+ rawText: string | null | undefined,
+): { perQuestion: (string | null)[]; fallback: string | null } {
+ const trimmed = (rawText || '').trim()
+ if (!trimmed) return { perQuestion: questions.map(() => null), fallback: null }
+ if (questions.length <= 1) {
+  const title = questions[0]?.title.trim()
+  if (title && trimmed.startsWith(`${title}\n`)) {
+   const body = trimmed.slice(title.length + 1).trim()
+   if (body) return { perQuestion: [body], fallback: null }
+  }
+  return { perQuestion: [trimmed], fallback: null }
+ }
+ const positions: { idx: number; start: number; bodyStart: number }[] = []
+ let cursor = 0
+ for (let i = 0; i < questions.length; i++) {
+  const title = questions[i].title.trim()
+  if (!title) continue
+  const token = `${title}\n`
+  const found = trimmed.indexOf(token, cursor)
+  if (found < 0) return { perQuestion: questions.map(() => null), fallback: trimmed }
+  positions.push({ idx: i, start: found, bodyStart: found + token.length })
+  cursor = found + token.length
+ }
+ if (positions.length !== questions.length) {
+  return { perQuestion: questions.map(() => null), fallback: trimmed }
+ }
+ const perQuestion: (string | null)[] = questions.map(() => null)
+ for (let i = 0; i < positions.length; i++) {
+  const end = i + 1 < positions.length ? positions[i + 1].start : trimmed.length
+  const ans = trimmed.slice(positions[i].bodyStart, end).trim()
+  perQuestion[positions[i].idx] = ans || null
+ }
+ return { perQuestion, fallback: null }
+}
+
 /** Async questions accept ordinary user input; they have no pending RPC ID. */
-export function AsyncUserInputCard({ message, commands = [], continued = false, readOnly = false }: { message: Message; commands?: Command[]; continued?: boolean; readOnly?: boolean }) {
+export function AsyncUserInputCard({ message, commands = [], messages = [], continued = false, readOnly = false }: { message: Message; commands?: Command[]; messages?: readonly Message[]; continued?: boolean; readOnly?: boolean }) {
  const questions = message.questions || []
  const agentKind = useAstrorderStore(state => state.agents[message.agent_id]?.kind)
  const senderLabel = agentKind ? agentKindLabel(agentKind) : 'Codex'
@@ -100,12 +137,13 @@ export function AsyncUserInputCard({ message, commands = [], continued = false, 
   c.agent_id === message.agent_id &&
   c.session_id === message.session_id &&
   c.action === 'send' &&
-  (c.target_id === message.id || c.id === `async-answer:${message.id}` || commandMatchesAsyncQuestion(c, message)) &&
+  (c.target_id === message.id || c.id === `async-answer:${message.id}` || commandMatchesAsyncQuestion(c, message, messages)) &&
   c.state !== 'failed' &&
   c.state !== 'cancelled',
  )
  const sent = Boolean(saved && ['accepted', 'running', 'completed'].includes(saved.state))
  const isClosed = continued || Boolean(message.answered)
+ const parsedAnswers = parseAsyncAnswers(questions, sent ? (saved?.text || submission.current?.text) : null)
  const uncertain = Boolean(submission.current || saved && !['failed', 'cancelled'].includes(saved.state))
  const answerAt = (index: number): string => {
   const q = questions[index]
@@ -152,7 +190,22 @@ export function AsyncUserInputCard({ message, commands = [], continued = false, 
  }
  return <section className="user-input-card" aria-label="会话内异步询问">
   <div className="user-input-heading"><IconMessageQuestion size={16} aria-hidden /><span>{senderLabel} 向你提问</span></div>
-  {isClosed || sent ? <><p className="user-input-status" role="status">{sent ? '回答已接收。' : message.answered ? '此问题已回答。' : '已有后续输入，此问题已结束。'}</p>{questions.map((q, i) => <p className="user-input-summary" key={i}>{q.title}</p>)}</> : <form onSubmit={e => { e.preventDefault(); void submit() }}>
+  {isClosed || sent ? <>
+   <p className="user-input-status" role="status">{sent ? '回答已接收。' : message.answered ? '此问题已回答。' : '已有后续输入，此问题已结束。'}</p>
+   <div className="user-input-qa-list">
+    {questions.map((q, i) => <div className="user-input-qa-item" key={i}>
+     <p className="user-input-summary">{q.title}</p>
+     {parsedAnswers.perQuestion[i] && <div className="user-input-answer" aria-label="我的回答">
+      <span className="user-input-answer-badge"><IconCheck size={12} aria-hidden /><span>我的回答</span></span>
+      <p className="user-input-answer-text">{parsedAnswers.perQuestion[i]}</p>
+     </div>}
+    </div>)}
+    {parsedAnswers.fallback && <div className="user-input-answer" aria-label="我的回答">
+     <span className="user-input-answer-badge"><IconCheck size={12} aria-hidden /><span>我的回答</span></span>
+     <p className="user-input-answer-text">{parsedAnswers.fallback}</p>
+    </div>}
+   </div>
+  </> : <form onSubmit={e => { e.preventDefault(); void submit() }}>
    {questions.map((q, i) => <fieldset className="user-input-field" key={i} disabled={busy || uncertain || readOnly}>
     <legend>{q.title}</legend>
     <div className="user-input-options">{q.options?.map(option => <label className="user-input-option" key={option}>{q.multi_select

@@ -38,7 +38,6 @@ import {
   IconServer,
   IconShieldLock,
   IconShoppingCart,
-  IconSparkles,
   IconTrash,
   IconX,
 } from '@tabler/icons-react'
@@ -175,7 +174,7 @@ export function CapabilitiesSettingsCard() {
   const [selectedAgent, setSelectedAgent] = useState<string>('all')
 
   // 技能来源与安装状态过滤
-  const [skillCategory, setSkillCategory] = useState<'all' | 'astrorder' | 'proprietary' | 'community' | 'memory'>('all')
+  const [skillCategory, setSkillCategory] = useState<'all' | 'astrorder' | 'proprietary' | 'community'>('all')
   const [installFilter, setInstallFilter] = useState<'all' | 'installed' | 'partial' | 'uninstalled'>('all')
   const [skillSearch, setSkillSearch] = useState('')
   const [selectedSkill, setSelectedSkill] = useState<SkillItem | null>(null)
@@ -848,16 +847,9 @@ export function CapabilitiesSettingsCard() {
       ),
     [allSkills],
   )
-  const memorySkills = useMemo(
-    () =>
-      allSkills.filter(
-        (s) => !isOfficialSkill(s) && (s.path?.includes('openviking') || s.name.includes('context') || s.name.includes('viking')),
-      ),
-    [allSkills],
-  )
   const communitySkills = useMemo(
-    () => allSkills.filter((s) => !isOfficialSkill(s) && !proprietarySkills.includes(s) && !memorySkills.includes(s)),
-    [allSkills, memorySkills, proprietarySkills],
+    () => allSkills.filter((s) => !isOfficialSkill(s) && !proprietarySkills.includes(s)),
+    [allSkills, proprietarySkills],
   )
 
   const categoryFilteredSkills = useMemo(() => {
@@ -865,10 +857,9 @@ export function CapabilitiesSettingsCard() {
       if (skillCategory === 'astrorder' && !isOfficialSkill(sk)) return false
       if (skillCategory === 'proprietary' && !proprietarySkills.includes(sk)) return false
       if (skillCategory === 'community' && !communitySkills.includes(sk)) return false
-      if (skillCategory === 'memory' && !memorySkills.includes(sk)) return false
       return true
     })
-  }, [allSkills, communitySkills, memorySkills, proprietarySkills, skillCategory])
+  }, [allSkills, communitySkills, proprietarySkills, skillCategory])
 
   // 先按 Agent 视点收敛作用域：选中具体 Agent 时保留该 Agent 已装技能 + 星序官方技能（便于一眼看出官方技能是否已装）
   const agentScopedSkills = useMemo(() => {
@@ -1201,14 +1192,6 @@ export function CapabilitiesSettingsCard() {
               >
                 <span>社区开源</span>
                 <span className="cap-filter-count">{communitySkills.length}</span>
-              </button>
-              <button
-                type="button"
-                className={`filter-item-btn ${skillCategory === 'memory' ? 'active' : ''}`}
-                onClick={() => setSkillCategory('memory')}
-              >
-                <Group gap={6}><IconSparkles size={14} color="var(--cap-cyan)" /><span>OpenViking</span></Group>
-                <span className="cap-filter-count">{memorySkills.length}</span>
               </button>
             </div>
 

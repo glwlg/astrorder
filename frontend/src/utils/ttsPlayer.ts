@@ -76,6 +76,8 @@ export function splitTTSSentences(raw: string): string[] {
   return chunks.filter(Boolean)
 }
 
+export type TTSPriority = 'progress' | 'final'
+
 export interface TTSSpeakOptions {
   voice?: string
   rate?: number
@@ -84,6 +86,8 @@ export interface TTSSpeakOptions {
   language?: string
   fallbackToBrowser?: boolean
   audioContext?: AudioContext | null
+  priority?: TTSPriority
+  maxProgressGraceMs?: number
   onStart?: (info: { engine: string; elapsedMs: number; totalChunks: number }) => void
   onEnd?: () => void
   onError?: (err: Error) => void
@@ -113,6 +117,17 @@ export class ChunkedTTSPlayer {
   private audioCtx: AudioContext | null = null
   private activeUrl = ''
   private controllers: AbortController[] = []
+  private activePriority: TTSPriority | null = null
+  private activeStarted = false
+  private activeDonePromise: Promise<void> | null = null
+  private activeDoneResolve: (() => void) | null = null
+  private activePlaybackResolve: (() => void) | null = null
+  private suppressActiveEndCallback = false
+  private handoffToken = 0
+  private pendingFinalHandoff = false
+  private pendingFinalControllers: AbortController[] = []
+  private handoffTimer: ReturnType<typeof setTimeout> | null = null
+  private handoffWakeResolve: (() => void) | null = null
 
   /**
    * Unlocks audio playback on iOS Safari / Mobile PWA during a user gesture (pointerdown/tap):
@@ -183,8 +198,34 @@ export class ChunkedTTSPlayer {
     }
   }
 
-  stop(): void {
+  private cancelPendingHandoff(): void {
+    this.handoffToken += 1
+    this.pendingFinalHandoff = false
+    if (this.handoffTimer !== null) {
+      clearTimeout(this.handoffTimer)
+      this.handoffTimer = null
+    }
+    for (const ctrl of this.pendingFinalControllers) {
+      try {
+        ctrl.abort()
+      } catch {
+        // ignore
+      }
+    }
+    this.pendingFinalControllers = []
+    const wake = this.handoffWakeResolve
+    this.handoffWakeResolve = null
+    wake?.()
+  }
+
+  private stopPlaybackOnly(): void {
     this.runId += 1
+    this.activePriority = null
+    this.activeStarted = false
+    this.suppressActiveEndCallback = false
+    const resolveDone = this.activeDoneResolve
+    this.activeDoneResolve = null
+    this.activeDonePromise = null
     for (const ctrl of this.controllers) {
       try {
         ctrl.abort()
@@ -228,6 +269,40 @@ export class ChunkedTTSPlayer {
         // ignore
       }
     }
+    const wakePlayback = this.activePlaybackResolve
+    this.activePlaybackResolve = null
+    wakePlayback?.()
+    resolveDone?.()
+  }
+
+  stop(): void {
+    this.cancelPendingHandoff()
+    this.stopPlaybackOnly()
+  }
+
+  private beginActiveRun(priority: TTSPriority): number {
+    this.activePriority = priority
+    this.activeStarted = false
+    this.suppressActiveEndCallback = false
+    this.activeDonePromise = new Promise<void>((resolve) => {
+      this.activeDoneResolve = resolve
+    })
+    return this.runId
+  }
+
+  private completeActiveRun(token: number, onEnd?: () => void): void {
+    if (token !== this.runId) return
+    const shouldNotifyEnd = !this.suppressActiveEndCallback
+    const resolveDone = this.activeDoneResolve
+    this.activePriority = null
+    this.activeStarted = false
+    this.suppressActiveEndCallback = false
+    this.activeDoneResolve = null
+    this.activeDonePromise = null
+    resolveDone?.()
+    if (shouldNotifyEnd) {
+      onEnd?.()
+    }
   }
 
   private async playViaAudioContext(
@@ -262,7 +337,8 @@ export class ChunkedTTSPlayer {
       src.buffer = decoded
       src.connect(ctx.destination)
       this.activeSource = src
-      src.onended = () => {
+      const settle = () => {
+        if (this.activePlaybackResolve === settle) this.activePlaybackResolve = null
         if (this.activeSource === src) this.activeSource = null
         try {
           src.disconnect()
@@ -271,6 +347,8 @@ export class ChunkedTTSPlayer {
         }
         resolve()
       }
+      this.activePlaybackResolve = settle
+      src.onended = settle
       onPlaying?.()
       src.start(0)
     })
@@ -309,11 +387,15 @@ export class ChunkedTTSPlayer {
           this.activeUrl = ''
         }
       }
-      audio.onended = () => {
+      const settle = () => {
+        if (this.activePlaybackResolve === settle) this.activePlaybackResolve = null
         cleanup()
         resolve()
       }
+      this.activePlaybackResolve = settle
+      audio.onended = settle
       audio.onerror = () => {
+        if (this.activePlaybackResolve === settle) this.activePlaybackResolve = null
         cleanup()
         reject(new Error('音频播放失败'))
       }
@@ -325,6 +407,7 @@ export class ChunkedTTSPlayer {
           }
         })
         .catch((err) => {
+          if (this.activePlaybackResolve === settle) this.activePlaybackResolve = null
           cleanup()
           reject(err instanceof Error ? err : new Error(String(err)))
         })
@@ -368,35 +451,45 @@ export class ChunkedTTSPlayer {
       utter.lang = 'zh-CN'
       utter.rate = rate
       utter.onend = () => {
-        if (token === this.runId) opts.onEnd?.()
+        this.completeActiveRun(token, opts.onEnd)
       }
       utter.onerror = () => {
-        if (token === this.runId) opts.onEnd?.()
+        this.completeActiveRun(token, opts.onEnd)
       }
+      this.activeStarted = true
       opts.onStart?.({ engine: 'browser', elapsedMs: 0, totalChunks: 1 })
       window.speechSynthesis.speak(utter)
       return true
     } catch {
+      this.activeStarted = false
       return false
     }
   }
 
   async speak(text: string, opts: TTSSpeakOptions = {}): Promise<void> {
-    this.stop()
+    const priority: TTSPriority = opts.priority === 'progress' ? 'progress' : 'final'
     const chunks = splitTTSSentences(text)
-    if (chunks.length === 0) {
+
+    if (priority === 'progress') {
+      if (chunks.length === 0) return
+      // Never interrupt or delay a real final reply or an in-flight final handoff.
+      if (this.activePriority === 'final' || this.pendingFinalHandoff) return
+      // Never chop another progress cue that is already playing audio.
+      if (this.activePriority === 'progress' && this.activeStarted) return
+      this.stopPlaybackOnly()
+    } else if (chunks.length === 0) {
+      this.stop()
       opts.onEnd?.()
       return
     }
-    const token = this.runId
-    const rate = typeof opts.rate === 'number' && Number.isFinite(opts.rate) && opts.rate > 0 ? opts.rate : 1.05
 
-    const fetchChunk = (idx: number) => {
+    const rate = typeof opts.rate === 'number' && Number.isFinite(opts.rate) && opts.rate > 0 ? opts.rate : 1.05
+    const synthesizeChunk = (chunkText: string, bucket: AbortController[]) => {
       const ctrl = new AbortController()
-      this.controllers.push(ctrl)
-      return api.synthesizeTTS(
+      bucket.push(ctrl)
+      const promise = api.synthesizeTTS(
         {
-          text: chunks[idx],
+          text: chunkText,
           voice: opts.voice,
           rate,
           engine: opts.engine,
@@ -405,14 +498,97 @@ export class ChunkedTTSPlayer {
         },
         ctrl.signal,
       )
+      return { ctrl, promise }
     }
 
-    let nextPromise: ReturnType<typeof fetchChunk> | null = fetchChunk(0)
+    let prefetchedChunk0: ReturnType<typeof api.synthesizeTTS> | null = null
+
+    if (priority === 'final') {
+      if (this.activePriority === 'progress' && this.activeStarted) {
+        // Seamless Progress -> Final Handoff:
+        // Let the short progress cue finish within maxProgressGraceMs while prefetching
+        // chunk 0 of the final reply in parallel so there is zero chop and minimal gap.
+        this.cancelPendingHandoff()
+        const myHandoffToken = ++this.handoffToken
+        this.pendingFinalHandoff = true
+        this.suppressActiveEndCallback = true
+        const progressDone = this.activeDonePromise
+        const progressRunId = this.runId
+        const graceMs =
+          typeof opts.maxProgressGraceMs === 'number' &&
+          Number.isFinite(opts.maxProgressGraceMs) &&
+          opts.maxProgressGraceMs >= 0
+            ? opts.maxProgressGraceMs
+            : 2000
+
+        const prefetched = synthesizeChunk(chunks[0], this.pendingFinalControllers)
+        prefetched.promise.catch(() => {})
+
+        let finishedNaturally = false
+        if (progressDone && graceMs > 0) {
+          finishedNaturally = await new Promise<boolean>((resolve) => {
+            let settled = false
+            const done = (natural: boolean) => {
+              if (settled) return
+              settled = true
+              if (this.handoffTimer !== null) {
+                clearTimeout(this.handoffTimer)
+                this.handoffTimer = null
+              }
+              this.handoffWakeResolve = null
+              resolve(natural)
+            }
+            this.handoffWakeResolve = () => done(false)
+            this.handoffTimer = setTimeout(() => done(false), graceMs)
+            void progressDone.then(() => {
+              done(myHandoffToken === this.handoffToken && this.runId === progressRunId)
+            })
+          })
+        }
+
+        if (myHandoffToken !== this.handoffToken) return
+
+        if (finishedNaturally) {
+          await new Promise<void>((resolve) => {
+            let settled = false
+            const done = () => {
+              if (settled) return
+              settled = true
+              if (this.handoffTimer !== null) {
+                clearTimeout(this.handoffTimer)
+                this.handoffTimer = null
+              }
+              this.handoffWakeResolve = null
+              resolve()
+            }
+            this.handoffWakeResolve = done
+            this.handoffTimer = setTimeout(done, 120)
+          })
+          if (myHandoffToken !== this.handoffToken) return
+        }
+
+        this.stopPlaybackOnly()
+        this.pendingFinalControllers = this.pendingFinalControllers.filter((c) => c !== prefetched.ctrl)
+        this.pendingFinalHandoff = false
+        this.controllers.push(prefetched.ctrl)
+        prefetchedChunk0 = prefetched.promise
+      } else {
+        // Idle, unstarted progress synthesis, or interrupting an older final reply: stop immediately.
+        this.stop()
+      }
+    }
+
+    const token = this.beginActiveRun(priority)
+    const fetchChunk = (idx: number) => synthesizeChunk(chunks[idx], this.controllers).promise
+
+    let nextPromise: ReturnType<typeof api.synthesizeTTS> | null = prefetchedChunk0 || fetchChunk(0)
     let started = false
 
     try {
       for (let i = 0; i < chunks.length; i += 1) {
         if (token !== this.runId) return
+        if (priority === 'progress' && i > 0 && this.pendingFinalHandoff) break
+
         const currentPromise = nextPromise || fetchChunk(i)
         nextPromise = null
 
@@ -422,7 +598,7 @@ export class ChunkedTTSPlayer {
         if (token !== this.runId) return
 
         // Now that chunk i is ready to play (taking several seconds), prefetch chunk i+1 in the background.
-        if (i + 1 < chunks.length) {
+        if (i + 1 < chunks.length && !(priority === 'progress' && this.pendingFinalHandoff)) {
           nextPromise = fetchChunk(i + 1)
           nextPromise.catch(() => {})
         }
@@ -430,6 +606,7 @@ export class ChunkedTTSPlayer {
         await this.playBlob(result.blob, token, opts.audioContext, () => {
           if (!started && token === this.runId) {
             started = true
+            this.activeStarted = true
             opts.onStart?.({
               engine: result.engine || 'backend',
               elapsedMs: result.elapsedMs,
@@ -438,9 +615,7 @@ export class ChunkedTTSPlayer {
           }
         })
       }
-      if (token === this.runId) {
-        opts.onEnd?.()
-      }
+      this.completeActiveRun(token, opts.onEnd)
     } catch (err) {
       if (token !== this.runId) return
       const error = err instanceof Error ? err : new Error(String(err))
@@ -449,7 +624,7 @@ export class ChunkedTTSPlayer {
         if (ok) return
       }
       opts.onError?.(error)
-      opts.onEnd?.()
+      this.completeActiveRun(token, opts.onEnd)
     }
   }
 }

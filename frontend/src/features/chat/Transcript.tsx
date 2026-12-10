@@ -457,7 +457,7 @@ const MessageItem = memo(function MessageItem({
   forkActionLabel?: string
   hasAssistantReplied?: boolean
   isAgentAccepted?: boolean
-  asyncInput?: { commands: import('../../domain/types').Command[]; continued: boolean; readOnly: boolean }
+  asyncInput?: { commands: import('../../domain/types').Command[]; messages?: readonly Message[]; continued: boolean; readOnly: boolean }
   showAuthorMark?: boolean
   authorLabel?: string
   checkpoint?: SessionCheckpoint
@@ -958,6 +958,12 @@ type VisualRow =
       continuedNativeInput: boolean
     }
 
+export interface TranscriptInterleavedItem {
+  id: string
+  createdAt: string
+  render: () => ReactNode
+}
+
 export const Transcript = memo(function Transcript({
   messages,
   activityBreaks,
@@ -987,6 +993,7 @@ export const Transcript = memo(function Transcript({
   enableFind = false,
   leadingContent,
   trailingContent,
+  interleavedItems,
   hideEmptyState = false,
 }: {
   messages: Message[]
@@ -1017,6 +1024,7 @@ export const Transcript = memo(function Transcript({
   enableFind?: boolean
   leadingContent?: ReactNode
   trailingContent?: ReactNode
+  interleavedItems?: TranscriptInterleavedItem[]
   hideEmptyState?: boolean
 }) {
   const _reducedMotion = useReducedMotion(undefined, { getInitialValueInEffect: false })
@@ -1385,7 +1393,17 @@ export const Transcript = memo(function Transcript({
   const lastToolSig = lastMessage?.tool
     ? `${lastMessage.tool.status ?? ''}:${typeof lastMessage.tool.output === 'string' ? lastMessage.tool.output.length : 0}`
     : ''
-  const contentVersion = `${visibleMessages.length}:${visualRows.length}:${lastMessage?.id ?? ''}:${lastMessage?.text.length ?? 0}:${lastToolSig}:${isWaiting ? 1 : 0}|${outbox.map((item) => `${item.command.id}:${item.status}`).join(',')}|${approvals.map((item) => item.id).join(',')}|${composerHeight ?? 0}|${hiddenRowCount}`
+  const sortedInterleaved = useMemo(() => {
+    if (!interleavedItems || interleavedItems.length === 0) return [] as Array<{ item: TranscriptInterleavedItem; ms: number }>
+    return interleavedItems
+      .map((item) => {
+        const parsed = Date.parse(item.createdAt || '')
+        return { item, ms: Number.isFinite(parsed) && parsed > 0 ? parsed : Number.MAX_SAFE_INTEGER }
+      })
+      .sort((a, b) => a.ms - b.ms)
+  }, [interleavedItems])
+
+  const contentVersion = `${visibleMessages.length}:${visualRows.length}:${lastMessage?.id ?? ''}:${lastMessage?.text.length ?? 0}:${lastToolSig}:${isWaiting ? 1 : 0}|${outbox.map((item) => `${item.command.id}:${item.status}`).join(',')}|${approvals.map((item) => item.id).join(',')}|${sortedInterleaved.map((entry) => entry.item.id).join(',')}|${composerHeight ?? 0}|${hiddenRowCount}`
   const {
     setContainerRef,
     setContentRef,
@@ -1745,108 +1763,150 @@ export const Transcript = memo(function Transcript({
               )}
             </Stack>
           )}
-          {renderedRows.map((row) => {
-            if (row.kind === 'compaction') {
-              return (
-                <div key={`compaction-${row.id}`}>
-                  <CompactionDivider message={row.message} />
-                </div>
-              )
+          {(() => {
+            let interleaveIdx = 0
+            const nodes: ReactNode[] = []
+            const flushInterleavedBefore = (rowMs: number) => {
+              if (!Number.isFinite(rowMs) || rowMs <= 0) return
+              while (interleaveIdx < sortedInterleaved.length && sortedInterleaved[interleaveIdx].ms <= rowMs) {
+                const entry = sortedInterleaved[interleaveIdx]
+                interleaveIdx += 1
+                nodes.push(
+                  <div key={`interleaved-${entry.item.id}`} className="transcript-interleaved-entry">
+                    {entry.item.render()}
+                  </div>,
+                )
+              }
             }
-            if (row.kind === 'pack') {
-              const packActiveMsgId = findOpen && activeFindHit?.packId === row.id ? activeFindHit.messageId : null
-              return (
-                <ActivityPackSection
-                  key={`activity-pack-${row.id}`}
-                  id={row.id}
-                  pack={row.pack}
-                  isRunning={row.shouldOpen}
-                  definitivelyEnded={row.definitivelyEnded}
-                  isDeferred={row.isDeferred && !packActiveMsgId}
-                  onImageClick={onImageClick}
-                  onGalleryClick={onGalleryClick}
-                  session={stableSession}
-                  activeFindMessageId={packActiveMsgId}
-                />
-              )
-            }
-            if (row.kind === 'artifact') {
-              return (
-                <div
-                  key={row.id}
-                  className={`transcript-artifact-entry${row.isDeferred ? ' is-deferred-turn' : ''}`}
-                >
-                  <ArtifactReviewCard
-                    artifact={row.artifact}
+
+            for (const row of renderedRows) {
+              const rowCreatedAt =
+                row.kind === 'compaction' || row.kind === 'message'
+                  ? row.message.created_at
+                  : row.kind === 'pack'
+                    ? row.pack[0]?.created_at
+                    : row.turnEndAt
+              if (sortedInterleaved.length > 0 && rowCreatedAt) {
+                flushInterleavedBefore(Date.parse(rowCreatedAt))
+              }
+
+              if (row.kind === 'compaction') {
+                nodes.push(
+                  <div key={`compaction-${row.id}`}>
+                    <CompactionDivider message={row.message} />
+                  </div>,
+                )
+                continue
+              }
+              if (row.kind === 'pack') {
+                const packActiveMsgId = findOpen && activeFindHit?.packId === row.id ? activeFindHit.messageId : null
+                nodes.push(
+                  <ActivityPackSection
+                    key={`activity-pack-${row.id}`}
+                    id={row.id}
+                    pack={row.pack}
+                    isRunning={row.shouldOpen}
+                    definitivelyEnded={row.definitivelyEnded}
+                    isDeferred={row.isDeferred && !packActiveMsgId}
+                    onImageClick={onImageClick}
+                    onGalleryClick={onGalleryClick}
                     session={stableSession}
-                    commands={commands}
-                    continued={row.continued}
-                    turnRunning={row.turnRunning}
-                    turnEndAt={row.turnEndAt}
-                    readOnly={stableSession?.control_state === 'readonly'}
-                  />
-                </div>
-              )
-            }
-            const { message, idx } = row
-            const isFindActiveMsg = Boolean(findOpen && activeFindHit?.messageId === message.id)
-            return (
-              <div className={`transcript-message-entry${row.isDeferred && !isFindActiveMsg ? ' is-deferred-turn' : ''}${activeHighlightId === message.id ? ' is-search-highlight' : ''}${isFindActiveMsg ? ' is-find-active' : ''}`} data-turn-id={message.id} key={message.id}>
-                {row.dateDivider && (
-                  <div className="transcript-date-divider">
-                    <span>{row.dateDivider}</span>
-                  </div>
-                )}
-                <MessageItem
-                  message={message}
-                  onImageClick={onImageClick}
-                  onGalleryClick={onGalleryClick}
-                  session={stableSession}
-                  isLatest={row.isLatest}
-                  inlineMeta={message.role === 'assistant' && !row.isFinalReply}
-                  showAuthorMark={row.showAuthorMark}
-                  authorLabel={authorLabel}
-                  onEdit={message.id === lastUserMessageId ? onEditLastUserMessage : undefined}
-                  onFork={onForkAtMessage && row.isFinalReply ? getForkCallback(message, idx) : undefined}
-                  forkActionLabel={forkActionLabel}
-                  hasAssistantReplied={row.hasAssistantReplied}
-                  isAgentAccepted={row.isAgentAccepted}
-                  asyncInput={isAsyncQuestion(message) ? { commands, continued: row.continuedNativeInput, readOnly: stableSession?.control_state === 'readonly' } : undefined}
-                  checkpoint={checkpointByMsgId.get(message.id)}
-                  onOpenCheckpoint={onOpenCheckpoint}
-                  isOfficeMode={isOfficeMode}
-                />
-                {message.role === 'assistant' && noosphereReceiptByMsgId.has(message.id) && (
-                  <NoosphereSyncReceiptStrip receipt={noosphereReceiptByMsgId.get(message.id)!} />
-                )}
-                {row.isLatestTurnFinalReply &&
-                  message.role === 'assistant' &&
-                  !isAsyncQuestion(message) &&
-                  !hasPendingArtifactFeedback &&
-                  approvals.length === 0 &&
-                  !hasSubmittingSendOutbox &&
-                  !isWaiting &&
-                  (!busy ||
-                    commands.some(
-                      (c) =>
-                        c.agent_id === stableSession?.agent_id &&
-                        c.session_id === stableSession?.id &&
-                        (c.id === `quick-confirm:${message.id}` || c.target_id === message.id) &&
-                        c.state !== 'failed' &&
-                        c.state !== 'cancelled',
-                    )) && (
-                    <QuickConfirmBar
-                      messageId={message.id}
-                      messageText={message.text}
+                    activeFindMessageId={packActiveMsgId}
+                  />,
+                )
+                continue
+              }
+              if (row.kind === 'artifact') {
+                nodes.push(
+                  <div
+                    key={row.id}
+                    className={`transcript-artifact-entry${row.isDeferred ? ' is-deferred-turn' : ''}`}
+                  >
+                    <ArtifactReviewCard
+                      artifact={row.artifact}
                       session={stableSession}
                       commands={commands}
-                      turnRunning={busy}
+                      continued={row.continued}
+                      turnRunning={row.turnRunning}
+                      turnEndAt={row.turnEndAt}
                       readOnly={stableSession?.control_state === 'readonly'}
                     />
+                  </div>,
+                )
+                continue
+              }
+              const { message, idx } = row
+              const isFindActiveMsg = Boolean(findOpen && activeFindHit?.messageId === message.id)
+              nodes.push(
+                <div className={`transcript-message-entry${row.isDeferred && !isFindActiveMsg ? ' is-deferred-turn' : ''}${activeHighlightId === message.id ? ' is-search-highlight' : ''}${isFindActiveMsg ? ' is-find-active' : ''}`} data-turn-id={message.id} key={message.id}>
+                  {row.dateDivider && (
+                    <div className="transcript-date-divider">
+                      <span>{row.dateDivider}</span>
+                    </div>
                   )}
-              </div>
-            )
-          })}
+                  <MessageItem
+                    message={message}
+                    onImageClick={onImageClick}
+                    onGalleryClick={onGalleryClick}
+                    session={stableSession}
+                    isLatest={row.isLatest}
+                    inlineMeta={message.role === 'assistant' && !row.isFinalReply}
+                    showAuthorMark={row.showAuthorMark}
+                    authorLabel={authorLabel}
+                    onEdit={message.id === lastUserMessageId ? onEditLastUserMessage : undefined}
+                    onFork={onForkAtMessage && row.isFinalReply ? getForkCallback(message, idx) : undefined}
+                    forkActionLabel={forkActionLabel}
+                    hasAssistantReplied={row.hasAssistantReplied}
+                    isAgentAccepted={row.isAgentAccepted}
+                    asyncInput={isAsyncQuestion(message) ? { commands, messages, continued: row.continuedNativeInput, readOnly: stableSession?.control_state === 'readonly' } : undefined}
+                    checkpoint={checkpointByMsgId.get(message.id)}
+                    onOpenCheckpoint={onOpenCheckpoint}
+                    isOfficeMode={isOfficeMode}
+                  />
+                  {message.role === 'assistant' && noosphereReceiptByMsgId.has(message.id) && (
+                    <NoosphereSyncReceiptStrip receipt={noosphereReceiptByMsgId.get(message.id)!} />
+                  )}
+                  {row.isLatestTurnFinalReply &&
+                    message.role === 'assistant' &&
+                    !isAsyncQuestion(message) &&
+                    !hasPendingArtifactFeedback &&
+                    approvals.length === 0 &&
+                    !hasSubmittingSendOutbox &&
+                    !isWaiting &&
+                    (!busy ||
+                      commands.some(
+                        (c) =>
+                          c.agent_id === stableSession?.agent_id &&
+                          c.session_id === stableSession?.id &&
+                          (c.id === `quick-confirm:${message.id}` || c.target_id === message.id) &&
+                          c.state !== 'failed' &&
+                          c.state !== 'cancelled',
+                      )) && (
+                      <QuickConfirmBar
+                        messageId={message.id}
+                        messageText={message.text}
+                        session={stableSession}
+                        commands={commands}
+                        turnRunning={busy}
+                        readOnly={stableSession?.control_state === 'readonly'}
+                      />
+                    )}
+                </div>,
+              )
+            }
+
+            while (interleaveIdx < sortedInterleaved.length) {
+              const entry = sortedInterleaved[interleaveIdx]
+              interleaveIdx += 1
+              nodes.push(
+                <div key={`interleaved-${entry.item.id}`} className="transcript-interleaved-entry">
+                  {entry.item.render()}
+                </div>,
+              )
+            }
+
+            return nodes
+          })()}
           {isWaiting && (
             <motion.div
               key="waiting-response-indicator"

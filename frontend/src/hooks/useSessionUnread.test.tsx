@@ -226,3 +226,61 @@ it('migrates legacy localStorage read markers to server once bootstrap hydrates 
     expect(markSpy).toHaveBeenCalledWith({ 'a::s': { notice_key: 'n1', cursor: 15 } })
   })
 })
+
+it('preserves unread state for Noosphere realm sessions, suppresses unread for archived sessions, and supports markAllRead', async () => {
+  const markSpy = vi.mocked(api.markSessionsRead).mockImplementation(async (markers) => ({
+    markers,
+    updated: markers,
+  }))
+  act(() => {
+    useAstrorderStore.getState().hydrateBootstrap({
+      protocol_version: 1,
+      agents: [],
+      sessions: [
+        session,
+        {
+          id: 'realm-s',
+          agent_id: 'a',
+          title: '工作域日常',
+          workspace: '/home/fixture/.astrorder/noosphere-realms/work',
+          status: 'idle',
+          updated_at: '2026-12-09T09:00:00Z',
+        },
+        {
+          id: 'archived-s',
+          agent_id: 'a',
+          title: '已归档会话',
+          workspace: '/repo',
+          status: 'idle',
+          updated_at: '2026-12-09T08:00:00Z',
+          archived: true,
+          archived_at: '2026-12-09T09:30:00Z',
+        },
+      ],
+      notifications: [
+        notice('n-normal', 10),
+        { ...notice('n-realm', 11), session_id: 'realm-s' },
+        { ...notice('n-archived', 12), session_id: 'archived-s' },
+      ],
+      session_read_markers: {},
+      cursor: 12,
+    })
+  })
+
+  const { result } = renderHook(() => useSessionUnread())
+  expect(result.current.isUnread('a::s')).toBe(true)
+  expect(result.current.isUnread('a::realm-s')).toBe(true)
+  expect(result.current.isUnread('a::archived-s')).toBe(false)
+
+  act(() => {
+    result.current.markAllRead(['a::s', 'a::realm-s'])
+  })
+  expect(result.current.isUnread('a::s')).toBe(false)
+  expect(result.current.isUnread('a::realm-s')).toBe(false)
+  await waitFor(() => {
+    expect(markSpy).toHaveBeenCalledWith({
+      'a::s': { notice_key: 'n-normal', cursor: 10 },
+      'a::realm-s': { notice_key: 'n-realm', cursor: 11 },
+    })
+  })
+})

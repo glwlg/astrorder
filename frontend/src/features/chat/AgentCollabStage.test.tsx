@@ -651,4 +651,51 @@ describe('AgentCollabStage (Frameless Roaming Companions)', () => {
       }
     }
   })
+
+  it('auto-collapses the micro-dock menu by default, expands on hover, and re-collapses when pointer leaves', async () => {
+    const current = makeSession({
+      id: 'dock-hover-main',
+      agent_id: 'local-codex',
+      title: 'Codex 主控',
+      status: 'running',
+    })
+
+    renderWithProviders(
+      <AgentCollabStage
+        session={current}
+        agent={agents['local-codex']}
+        agents={agents}
+        allSessions={[current]}
+        tasks={[]}
+        messages={[]}
+        collapsed={false}
+        onToggleCollapsed={vi.fn()}
+        onOpenSession={vi.fn()}
+        onOpenMultiReview={vi.fn()}
+      />,
+    )
+
+    const dock = screen.getByRole('toolbar', { name: '工位小剧场控制' })
+    expect(dock).toHaveAttribute('data-expanded', 'false')
+
+    // Hovering expands immediately
+    fireEvent.mouseEnter(dock)
+    expect(dock).toHaveAttribute('data-expanded', 'true')
+
+    // Leaving schedules auto-collapse after a brief grace delay
+    fireEvent.mouseLeave(dock)
+    await waitFor(
+      () => {
+        expect(dock).toHaveAttribute('data-expanded', 'false')
+      },
+      { timeout: 1000 },
+    )
+
+    // Clicking the status capsule toggles expanded state for touch devices, and Escape collapses it
+    const statusBtn = screen.getByRole('button', { name: /1 干活中/ })
+    fireEvent.click(statusBtn)
+    expect(dock).toHaveAttribute('data-expanded', 'true')
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(dock).toHaveAttribute('data-expanded', 'false')
+  })
 })

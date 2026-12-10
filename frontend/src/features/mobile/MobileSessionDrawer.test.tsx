@@ -187,7 +187,7 @@ describe('MobileSessionDrawer', () => {
     mount({ agents, onHandoffSession })
 
     fireEvent.click(screen.getByRole('button', { name: '会话操作 会话 1' }))
-    const handoffItem = screen.getByRole('menuitem', { name: '转交' })
+    const handoffItem = screen.getByRole('menuitem', { name: '交接' })
     expect(handoffItem).toBeInTheDocument()
     fireEvent.click(handoffItem)
     expect(onHandoffSession).toHaveBeenCalledWith(groups[0].sessions[0])

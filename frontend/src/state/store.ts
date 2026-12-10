@@ -76,6 +76,7 @@ markOutboxError: (
   applyMessageDeltas: (events: EventEnvelope[]) => void
   setDraft: (agentId: string, sessionId: string, draft: DraftState) => void
   setDraftText: (agentId: string, sessionId: string, text: string) => void
+  upsertSession: (session: Session) => void
   updateSession: (agentId: string, sessionId: string, patch: Partial<Session>) => void
   commitOptimisticSend: (params: {
     command: Command
@@ -1114,6 +1115,14 @@ export const useAstrorderStore = create<AstrorderStore>((set) => ({
       const current = state.drafts[key] || emptyDraft()
       return { drafts: { ...state.drafts, [key]: { ...current, text } } }
     }),
+  upsertSession: (session) =>
+    set((state) => {
+      const key = scopeKey(session.agent_id, session.id)
+      const prev = state.sessions[key]
+      const merged = prev ? { ...prev, ...session } : session
+      return { sessions: { ...state.sessions, [key]: merged } }
+    }),
+
   updateSession: (agentId, sessionId, patch) =>
     set((state) => {
       const key = scopeKey(agentId, sessionId)
@@ -1151,10 +1160,14 @@ export const useAstrorderStore = create<AstrorderStore>((set) => ({
       if (clearDraft) {
         patch.drafts = { ...state.drafts, [key]: emptyDraft() }
       }
-      if (markRunning && state.sessions[key]) {
+      if ((markRunning || state.sessions[key]?.archived) && state.sessions[key]) {
         patch.sessions = {
           ...state.sessions,
-          [key]: { ...state.sessions[key], status: 'running' },
+          [key]: {
+            ...state.sessions[key],
+            ...(markRunning ? { status: 'running' as const } : {}),
+            ...(state.sessions[key].archived ? { archived: false, archived_at: null } : {}),
+          },
         }
       }
       return patch

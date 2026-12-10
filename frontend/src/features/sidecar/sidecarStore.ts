@@ -1039,18 +1039,18 @@ export const useSidecarStore = create<SidecarState>()(persist((set, get) => ({
   },
 
   openMemory: (sessionId?: string) => {
-    const tabId = 'memory:viking'
+    const tabId = 'memory:noosphere'
     const popoutHandler = get().popoutHandler
     if (popoutHandler) {
       popoutHandler({
         id: tabId,
         type: 'artifact',
-        title: '知识记忆',
+        title: '识海知识与记忆',
         artifact: {
           id: tabId,
-          name: '知识记忆',
+          name: '识海知识与记忆',
           kind: 'workspace_file',
-          mediaType: 'application/x-openviking-memory',
+          mediaType: 'application/x-noosphere-memory',
           readUrl: '',
           writable: false,
           sessionId: sessionId || 'global',
@@ -1071,9 +1071,9 @@ export const useSidecarStore = create<SidecarState>()(persist((set, get) => ({
     } else {
       const memArtifact: ArtifactRef = {
         id: tabId,
-        name: '知识记忆',
+        name: '识海知识与记忆',
         kind: 'workspace_file',
-        mediaType: 'application/x-openviking-memory',
+        mediaType: 'application/x-noosphere-memory',
         readUrl: '',
         writable: false,
         sessionId: sessionId || 'global',
@@ -1082,7 +1082,7 @@ export const useSidecarStore = create<SidecarState>()(persist((set, get) => ({
       const newTab: SidecarTab = {
         id: tabId,
         type: 'artifact',
-        title: '知识记忆',
+        title: '识海知识与记忆',
         artifact: memArtifact,
         viewerId: 'memory-viewer',
         closable: true,

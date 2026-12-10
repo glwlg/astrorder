@@ -2,7 +2,8 @@ import { MantineProvider } from '@mantine/core'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { api } from '../../../api/client'
+import { api, type ConciergeProgressCue } from '../../../api/client'
+import { ChunkedTTSPlayer } from '../../../utils/ttsPlayer'
 import { MobileNoospherePage } from './MobileNoospherePage'
 
 afterEach(() => {
@@ -469,5 +470,314 @@ describe('MobileNoospherePage (Full-Screen Holographic Sphere PWA)', () => {
     } finally {
       ;(window as unknown as { Audio: unknown }).Audio = origAudio
     }
+  })
+
+  it('speaks concierge progress cues with priority=progress, deduplicates IDs, updates sr-only status, and hands off smoothly to final reply', async () => {
+    const speakSpy = vi.spyOn(ChunkedTTSPlayer.prototype, 'speak').mockImplementation(async (_text, opts) => {
+      opts?.onStart?.({ engine: 'local', elapsedMs: 10, totalChunks: 1 })
+      return undefined
+    })
+    const stopSpy = vi.spyOn(ChunkedTTSPlayer.prototype, 'stop').mockImplementation(() => {})
+
+    const makeMobileResp = (overrides?: Partial<Awaited<ReturnType<typeof api.getConciergeMobileState>>['state']>) => ({
+      ok: true,
+      active_realm_id: 'realm_work',
+      realms: [],
+      preflight_packs: [],
+      battle_briefs: [],
+      due_decisions: [],
+      top_loops: [],
+      loop_counts: { owed_to_me: 0, my_commitments: 0, stalled_loops: 0, total: 0 },
+      decision_stats: {
+        total_decisions: 0,
+        calibrated_count: 0,
+        pending_due_count: 0,
+        accurate_count: 0,
+        partial_count: 0,
+        regret_count: 0,
+        accuracy_rate: 0,
+        has_real_calibration: false,
+        evolution: [],
+      },
+      generated_at: new Date().toISOString(),
+      state: {
+        avatar_state: 'working',
+        bound_mode: true,
+        steward_busy: true,
+        last_reply: {
+          id: 'rep_prev',
+          text: '历史回复',
+          should_speak: false,
+          mobile_should_speak: true,
+          source: 'mobile_pwa',
+          actions_count: 0,
+          created_at: '2026-12-08T09:00:00Z',
+        },
+        settings: {
+          skin: 'orb',
+          voice_policy: 'remote_voice_only',
+          tts_voice: 'male',
+          tts_rate: 1.05,
+          l1_auto_execute: true,
+          l2_auto_draft: true,
+          l3_always_confirm: true,
+          route_remote_to_concierge: true,
+          avatar_enabled: true,
+          voiceprint_gate_enabled: true,
+        },
+        active_jobs: [],
+        recent_jobs: [],
+        pending_decisions: [],
+        briefings: [],
+        counts: { active_jobs: 0, pending_decisions: 0, unread_briefings: 0 },
+        meeting_silent: false,
+        updated_at: new Date().toISOString(),
+        ...overrides,
+      },
+    })
+
+    let stateCall = 0
+    vi.spyOn(api, 'getConciergeMobileState').mockImplementation(async () => {
+      stateCall += 1
+      if (stateCall === 1) return makeMobileResp({ steward_busy: true })
+      return makeMobileResp({
+        avatar_state: 'idle',
+        steward_busy: false,
+        progress_cue: null,
+        last_reply: {
+          id: 'rep_final_1',
+          text: '今天上午十点有架构评审会。',
+          should_speak: false,
+          mobile_should_speak: true,
+          source: 'mobile_pwa',
+          actions_count: 1,
+          created_at: new Date().toISOString(),
+        },
+      })
+    })
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={qc}>
+        <MantineProvider>
+          <MobileNoospherePage />
+        </MantineProvider>
+      </QueryClientProvider>,
+    )
+
+    await waitFor(() => {
+      const cached = qc.getQueryData<{ state?: { steward_busy?: boolean } }>([
+        'astrorder',
+        'concierge',
+        'mobile-state',
+        'realm_work',
+      ])
+      expect(cached?.state?.steward_busy).toBe(true)
+    })
+
+    const nowIso = new Date().toISOString()
+    const cue: ConciergeProgressCue = {
+      id: 'prog_1',
+      turn_id: 'turn_1',
+      seq: 1,
+      stage: 'tool_search',
+      text: '正在帮你查今天的日历和待办。',
+      should_speak: false,
+      mobile_should_speak: true,
+      source: 'mobile_pwa',
+      created_at: nowIso,
+    }
+
+    // First progress event speaks with priority: 'progress' and updates sr-only aria-live region
+    window.dispatchEvent(new CustomEvent('astrorder:concierge-progress', { detail: cue }))
+    await waitFor(() => {
+      expect(speakSpy).toHaveBeenCalledWith(
+        '正在帮你查今天的日历和待办。',
+        expect.objectContaining({ priority: 'progress' }),
+      )
+    })
+    const liveStatus = screen.getByRole('status')
+    expect(liveStatus).toHaveClass('sr-only')
+    expect(liveStatus).toHaveAttribute('aria-live', 'polite')
+    expect(liveStatus).toHaveTextContent('正在帮你查今天的日历和待办。')
+
+    // Duplicate progress cue ID must be ignored
+    window.dispatchEvent(new CustomEvent('astrorder:concierge-progress', { detail: cue }))
+    expect(speakSpy).toHaveBeenCalledTimes(1)
+
+    // Stale progress cue (>12s old) must be ignored
+    const staleCue: ConciergeProgressCue = {
+      ...cue,
+      id: 'prog_stale',
+      text: '过期的播报不应触发。',
+      created_at: new Date(Date.now() - 20_000).toISOString(),
+    }
+    window.dispatchEvent(new CustomEvent('astrorder:concierge-progress', { detail: staleCue }))
+    expect(speakSpy).toHaveBeenCalledTimes(1)
+
+    // Final reply arrives -> hands off with priority: 'final' WITHOUT calling stop() beforehand
+    stopSpy.mockClear()
+    await qc.invalidateQueries({ queryKey: ['astrorder', 'concierge'] })
+
+    await waitFor(() => {
+      expect(speakSpy).toHaveBeenCalledWith(
+        '今天上午十点有架构评审会。',
+        expect.objectContaining({ priority: 'final' }),
+      )
+    })
+    expect(stopSpy).not.toHaveBeenCalled()
+    expect(screen.getByRole('status')).toHaveTextContent('')
+  })
+
+  it('suppresses progress TTS when muted, meeting_silent, or idle, and supports state.progress_cue fallback', async () => {
+    const speakSpy = vi.spyOn(ChunkedTTSPlayer.prototype, 'speak').mockResolvedValue(undefined)
+
+    const buildResp = (opts: {
+      voice_policy?: string
+      meeting_silent?: boolean
+      steward_busy?: boolean
+      progress_cue?: ConciergeProgressCue | null
+    }) => ({
+      ok: true,
+      active_realm_id: 'realm_work',
+      realms: [],
+      preflight_packs: [],
+      battle_briefs: [],
+      due_decisions: [],
+      top_loops: [],
+      loop_counts: { owed_to_me: 0, my_commitments: 0, stalled_loops: 0, total: 0 },
+      decision_stats: {
+        total_decisions: 0,
+        calibrated_count: 0,
+        pending_due_count: 0,
+        accurate_count: 0,
+        partial_count: 0,
+        regret_count: 0,
+        accuracy_rate: 0,
+        has_real_calibration: false,
+        evolution: [],
+      },
+      generated_at: new Date().toISOString(),
+      state: {
+        avatar_state: opts.steward_busy ? 'working' : 'idle',
+        bound_mode: true,
+        steward_busy: Boolean(opts.steward_busy),
+        progress_cue: opts.progress_cue ?? null,
+        settings: {
+          skin: 'orb',
+          voice_policy: opts.voice_policy ?? 'remote_voice_only',
+          tts_voice: 'male',
+          tts_rate: 1.05,
+          l1_auto_execute: true,
+          l2_auto_draft: true,
+          l3_always_confirm: true,
+          route_remote_to_concierge: true,
+          avatar_enabled: true,
+          voiceprint_gate_enabled: true,
+        },
+        active_jobs: [],
+        recent_jobs: [],
+        pending_decisions: [],
+        briefings: [],
+        counts: { active_jobs: 0, pending_decisions: 0, unread_briefings: 0 },
+        meeting_silent: Boolean(opts.meeting_silent),
+        updated_at: new Date().toISOString(),
+      },
+    })
+
+    // 1. Muted or meeting_silent must NOT speak progress cues
+    const stateSpy = vi.spyOn(api, 'getConciergeMobileState').mockResolvedValue(
+      buildResp({ voice_policy: 'muted', steward_busy: true }),
+    )
+    const qc1 = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={qc1}>
+        <MantineProvider>
+          <MobileNoospherePage />
+        </MantineProvider>
+      </QueryClientProvider>,
+    )
+    await waitFor(() => {
+      const cached = qc1.getQueryData<{ state?: { steward_busy?: boolean } }>([
+        'astrorder',
+        'concierge',
+        'mobile-state',
+        'realm_work',
+      ])
+      expect(cached?.state?.steward_busy).toBe(true)
+    })
+
+    window.dispatchEvent(
+      new CustomEvent('astrorder:concierge-progress', {
+        detail: {
+          id: 'prog_muted',
+          seq: 1,
+          stage: 'working',
+          text: '静音时不播报。',
+          should_speak: true,
+          mobile_should_speak: true,
+          source: 'mobile_pwa',
+          created_at: new Date().toISOString(),
+        },
+      }),
+    )
+    expect(speakSpy).not.toHaveBeenCalled()
+
+    // Switch to meeting_silent = true (unmuted) -> still suppressed
+    stateSpy.mockResolvedValue(buildResp({ voice_policy: 'remote_voice_only', meeting_silent: true, steward_busy: true }))
+    await qc1.invalidateQueries({ queryKey: ['astrorder', 'concierge'] })
+    await waitFor(() => {
+      const cached = qc1.getQueryData<{ state?: { meeting_silent?: boolean } }>([
+        'astrorder',
+        'concierge',
+        'mobile-state',
+        'realm_work',
+      ])
+      expect(cached?.state?.meeting_silent).toBe(true)
+    })
+    window.dispatchEvent(
+      new CustomEvent('astrorder:concierge-progress', {
+        detail: {
+          id: 'prog_meeting',
+          seq: 2,
+          stage: 'working',
+          text: '会议静音时不播报。',
+          should_speak: true,
+          mobile_should_speak: true,
+          source: 'mobile_pwa',
+          created_at: new Date().toISOString(),
+        },
+      }),
+    )
+    expect(speakSpy).not.toHaveBeenCalled()
+
+    // 2. Fallback via state.progress_cue speaks when busy and unmuted, then deduplicates against WS
+    const fallbackCue: ConciergeProgressCue = {
+      id: 'prog_fallback',
+      seq: 3,
+      stage: 'working',
+      text: '正在汇总分析结果。',
+      should_speak: false,
+      mobile_should_speak: true,
+      source: 'mobile_pwa',
+      created_at: new Date().toISOString(),
+    }
+    stateSpy.mockResolvedValue(
+      buildResp({
+        voice_policy: 'remote_voice_only',
+        meeting_silent: false,
+        steward_busy: true,
+        progress_cue: fallbackCue,
+      }),
+    )
+    await qc1.invalidateQueries({ queryKey: ['astrorder', 'concierge'] })
+    await waitFor(() => {
+      expect(speakSpy).toHaveBeenCalledWith(
+        '正在汇总分析结果。',
+        expect.objectContaining({ priority: 'progress' }),
+      )
+    })
+    window.dispatchEvent(new CustomEvent('astrorder:concierge-progress', { detail: fallbackCue }))
+    expect(speakSpy).toHaveBeenCalledTimes(1)
   })
 })

@@ -46,7 +46,7 @@ import {
   UsersThreeIcon,
   WebSentinelIcon,
 } from '../../components/workbenchIcons'
-import { IconCheck, IconDotsVertical, IconLoader2, IconPlayerStop, IconPlus, IconSend, IconX } from '@tabler/icons-react'
+import { IconArchive, IconArchiveOff, IconCheck, IconDotsVertical, IconLoader2, IconPlayerStop, IconPlus, IconSend, IconX } from '@tabler/icons-react'
 import { Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { useShallow } from 'zustand/react/shallow'
 import { useReducedMotion } from '@mantine/hooks'
@@ -70,7 +70,7 @@ import { formatNextRunChip, useSessionSchedules } from '../../hooks/useSessionSc
 import { useSessionCheckpoints } from '../../hooks/useSessionCheckpoints'
 import type { MessageSearchHit, SessionCheckpoint } from '../../api/client'
 import { useSessionOrder, notifySessionSubmitted } from '../../hooks/useSessionOrder'
-import { buildProjectGroups, displaySessionTitle } from '../../components/sessionRailModel'
+import { buildProjectGroups, displaySessionTitle, isArchivedRailSession } from '../../components/sessionRailModel'
 import type { ProjectGroup } from '../../components/sessionRailModel'
 import { NewSessionDialog } from '../../components/NewSessionDialog'
 import { AddProjectModal } from '../../components/AddProjectModal'
@@ -1161,11 +1161,38 @@ export function MobileWorkspace() {
     notify('已复制会话 ID', 'teal')
   }
 
+  const handleArchiveSession = async (s: Session) => {
+    try {
+      const res = await api.archiveSession(s.id, s.agent_id)
+      const nextSession: Session = res?.session
+        ? { ...s, ...res.session, archived: true }
+        : { ...s, archived: true, archived_at: new Date().toISOString() }
+      useAstrorderStore.getState().upsertSession(nextSession)
+      notify('已归档并释放内存，Token 统计保留', 'teal')
+    } catch (e) {
+      notify(e instanceof Error ? e.message : '归档会话失败', 'red')
+    }
+  }
+
+  const handleUnarchiveSession = async (s: Session) => {
+    try {
+      const res = await api.unarchiveSession(s.id, s.agent_id)
+      const nextSession: Session = res?.session
+        ? { ...s, ...res.session, archived: false, archived_at: null }
+        : { ...s, archived: false, archived_at: null }
+      useAstrorderStore.getState().upsertSession(nextSession)
+      notify('已取消归档', 'teal')
+    } catch (e) {
+      notify(e instanceof Error ? e.message : '取消归档失败', 'red')
+    }
+  }
+
   const { preferences, updatePreferences, removeProjectPreferences } = useWorkspacePreferences()
   const { session_pins: pins, appearance, project_order: order, pinned_projects: pinnedProjects } = preferences
   const allGroups = useMemo(() => buildProjectGroups(sessions, agents, projects), [sessions, agents, projects])
   const stableOrder = useMemo(() => reconcileProjectOrder(order, allGroups.map(p => p.key)), [order, allGroups])
   const visible = navigableSessions.filter(s => {
+    if (s.archived) return false
     if (!matchesAgent(s, agents, agentFilter)) return false
     if (filter === 'pinned' && !pins[scopeKey(s.agent_id, s.id)]) return false
     if (filter === 'open' && !isSessionOpen(s)) return false
@@ -1173,6 +1200,16 @@ export function MobileWorkspace() {
     if (filter === 'unread') return isUnread(scopeKey(s.agent_id, s.id))
     return true
   })
+  const archivedMobileSessions = useMemo(() => {
+    const q = search.trim().toLowerCase()
+    return navigableSessions.filter((s) => {
+      if (!isArchivedRailSession(s)) return false
+      if (!matchesAgent(s, agents, agentFilter)) return false
+      if (!q) return true
+      const searchable = `${s.title} ${displaySessionTitle(s)} ${s.workspace || ''} ${s.project_name || ''}`.toLowerCase()
+      return searchable.includes(q)
+    })
+  }, [agentFilter, agents, navigableSessions, search])
   const grouped = buildProjectGroups(visible, agents, projects, search.trim().toLowerCase()).filter(project => (filter === 'all' && agentFilter === 'all') || project.sessions.length > 0)
   const groups = useMemo(() => {
     const pinnedSet = new Set(pinnedProjects)
@@ -2305,7 +2342,7 @@ export function MobileWorkspace() {
                 disabled={selected.status !== 'idle'}
                 onClick={() => setHandoffTarget(selected)}
               >
-                转交
+                交接
               </Menu.Item>
             )}
             <Menu.Label>内容区斜滑切换开放会话</Menu.Label>
@@ -2314,6 +2351,27 @@ export function MobileWorkspace() {
           </Menu.Dropdown>
         </Menu>
       </div>
+      {selected.archived && (
+        <div className="chat-archived-banner" role="status" data-testid="mobile-archived-banner">
+          <Group justify="space-between" align="center" gap="xs" wrap="nowrap">
+            <Group gap={6} wrap="nowrap" style={{ minWidth: 0 }}>
+              <IconArchive size={14} style={{ flexShrink: 0, opacity: 0.8 }} aria-hidden="true" />
+              <Text size="xs" c="dimmed" truncate>
+                此会话已归档，后台内存已释放（Token 统计完整保留）
+              </Text>
+            </Group>
+            <Button
+              size="compact-xs"
+              variant="light"
+              color="gray"
+              leftSection={<IconArchiveOff size={12} />}
+              onClick={() => void handleUnarchiveSession(selected)}
+            >
+              取消归档
+            </Button>
+          </Group>
+        </div>
+      )}
       {!isOfficeMode && goal && <button className={`m-goal-summary is-${goal.tone}`} aria-label="目标管理" title={goalSupported ? '管理原生目标' : '查看原生目标'} onClick={() => setSheet('goal')}><TargetGoalIcon size={16} /><span>{`${goal.label} · ${goal.title}`}</span></button>}
       {!isOfficeMode && !!visibleTasks.length && <button className="m-task-summary" aria-label="任务与子代理" onClick={() => setSheet('tasks')}>任务与子代理 · {activeTasks.length} 项活动 / {visibleTasks.length} 项记录</button>}
       {!isOfficeMode && activeWorktreeState.activeWorktree && (
@@ -2525,7 +2583,7 @@ export function MobileWorkspace() {
         <button type="button" role="tab" aria-selected={drawerTab === 'groups'} aria-current={drawerTab === 'groups' ? 'page' : undefined} onClick={() => { setDrawerTab('groups'); void botGroupsQuery.refetch() }}><UsersThreeIcon size={18} /><span>群聊</span>{botGroupList.length > 0 && <small className="m-drawer-nav-count">{botGroupList.length}</small>}</button>
       </div>}
       {sheet === 'sessions' && (!showGroupsEntry || drawerTab === 'sessions') && filtersOpen && <><div className="m-drawer-filter-row"><AgentSessionFilter agents={agents} sessions={sessions} value={agentFilter} onChange={updateAgentFilter} /></div><nav className="m-filters">{[['all','全部'],['unread','未读'],['open','开放中'],['pinned','置顶'],['recent','24小时']].map(([id,label]) => <button className={filter === id ? 'active' : ''} key={id} onClick={() => setFilter(id)}>{label}</button>)}</nav></>}
-      {sheet === 'sessions' && (!showGroupsEntry || drawerTab === 'sessions') && <><div className="m-search-wrap"><input className="m-search" aria-label="搜索会话" placeholder="搜索会话或历史消息" value={search} onChange={e => setSearch(e.target.value)} />{search && <button aria-label="清空搜索" onClick={() => setSearch('')} style={{ position: 'absolute', right: 8, padding: 6, display: 'inline-flex', alignItems: 'center', color: 'var(--m-muted)' }}><IconX size={16} /></button>}</div><MobileSessionDrawer groups={groups} pins={pins} pinnedProjects={pinnedProjects} onPinProject={project => { void updatePreferences(value => ({ pinned_projects: value.pinned_projects.includes(project.key) ? value.pinned_projects.filter(key => key !== project.key) : [project.key, ...value.pinned_projects] })) }} selectedKey={key} appearance={appearance} onSelect={select} onCreate={project => { setCreateProject(project); setCreateOpened(true) }} onRenameProject={openRenameProject} onDeleteProject={requestDeleteProject} onDeleteSession={requestDeleteSession} onManageProjectDatabase={!isOfficeMode && hasDatabaseTool ? (project) => { setSheet(null); setDatabaseTarget(project) } : undefined} onCopyProjectPath={(project) => { const target = project.workspace?.trim(); if (target) void copy(target) }} onPin={s => { const sessionKey = scopeKey(s.agent_id, s.id); void updatePreferences(value => ({ session_pins: { [sessionKey]: !value.session_pins[sessionKey] } })) }} agents={agents} onHandoffSession={!isOfficeMode ? setHandoffTarget : undefined} onRenameSession={openRename} onCopySessionId={!isOfficeMode ? copySessionId : undefined} onForkSession={!isOfficeMode ? handleForkChatBranch : undefined} onForkWorktreeSession={!isOfficeMode && worktreePluginEnabled ? setForkWorktreeTarget : undefined} isSearching={Boolean(search.trim())} searchHits={searchHits} searchLoading={searchLoading} onSelectSearchHit={(hit) => { navigate(mobileUrl(`/mobile/chat/${encodeURIComponent(hit.session_id)}?agent_id=${encodeURIComponent(hit.agent_id)}&message_id=${encodeURIComponent(hit.id)}`), { replace: true }); setSheet(null) }} /></>}
+      {sheet === 'sessions' && (!showGroupsEntry || drawerTab === 'sessions') && <><div className="m-search-wrap"><input className="m-search" aria-label="搜索会话" placeholder="搜索会话或历史消息" value={search} onChange={e => setSearch(e.target.value)} />{search && <button aria-label="清空搜索" onClick={() => setSearch('')} style={{ position: 'absolute', right: 8, padding: 6, display: 'inline-flex', alignItems: 'center', color: 'var(--m-muted)' }}><IconX size={16} /></button>}</div><MobileSessionDrawer groups={groups} archivedSessions={archivedMobileSessions} pins={pins} pinnedProjects={pinnedProjects} onPinProject={project => { void updatePreferences(value => ({ pinned_projects: value.pinned_projects.includes(project.key) ? value.pinned_projects.filter(key => key !== project.key) : [project.key, ...value.pinned_projects] })) }} selectedKey={key} appearance={appearance} onSelect={select} onCreate={project => { setCreateProject(project); setCreateOpened(true) }} onRenameProject={openRenameProject} onDeleteProject={requestDeleteProject} onDeleteSession={requestDeleteSession} onArchiveSession={(s) => void handleArchiveSession(s)} onUnarchiveSession={(s) => void handleUnarchiveSession(s)} onManageProjectDatabase={!isOfficeMode && hasDatabaseTool ? (project) => { setSheet(null); setDatabaseTarget(project) } : undefined} onCopyProjectPath={(project) => { const target = project.workspace?.trim(); if (target) void copy(target) }} onPin={s => { const sessionKey = scopeKey(s.agent_id, s.id); void updatePreferences(value => ({ session_pins: { [sessionKey]: !value.session_pins[sessionKey] } })) }} agents={agents} onHandoffSession={!isOfficeMode ? setHandoffTarget : undefined} onRenameSession={openRename} onCopySessionId={!isOfficeMode ? copySessionId : undefined} onForkSession={!isOfficeMode ? handleForkChatBranch : undefined} onForkWorktreeSession={!isOfficeMode && worktreePluginEnabled ? setForkWorktreeTarget : undefined} isSearching={Boolean(search.trim())} searchHits={searchHits} searchLoading={searchLoading} onSelectSearchHit={(hit) => { navigate(mobileUrl(`/mobile/chat/${encodeURIComponent(hit.session_id)}?agent_id=${encodeURIComponent(hit.agent_id)}&message_id=${encodeURIComponent(hit.id)}`), { replace: true }); setSheet(null) }} /></>}
       {sheet === 'sessions' && showGroupsEntry && drawerTab === 'groups' && <><div className="m-search-wrap"><input className="m-search" aria-label="搜索群聊" placeholder="搜索群聊" value={groupSearch} onChange={e => setGroupSearch(e.target.value)} />{groupSearch && <button aria-label="清空搜索" onClick={() => setGroupSearch('')} style={{ position: 'absolute', right: 8, padding: 6, display: 'inline-flex', alignItems: 'center', color: 'var(--m-muted)' }}><IconX size={16} /></button>}</div><MobileGroupDrawer groups={botGroupList} selectedGroupId={effectiveGroupRoute ? routeGroupId : ''} agents={agents} loading={botGroupsQuery.isLoading} search={groupSearch} onSelect={selectGroup} onCreate={() => setCreateGroupOpened(true)} onDeleteGroup={requestDeleteGroup} /></>}
       {sheet === 'inbox' && (
         <div className="m-sheet-body">
@@ -2630,7 +2688,7 @@ export function MobileWorkspace() {
           useAstrorderStore.setState((state) => ({
             sessions: { ...state.sessions, [scopeKey(created.agent_id, created.id)]: created },
           }))
-          notifications.show({ color: 'teal', message: `已转交给 ${agentKindLabel(target.kind)}` })
+          notifications.show({ color: 'teal', message: `已交接给 ${agentKindLabel(target.kind)}` })
         }}
         onOpenTransferred={(session) => select(session)}
       />

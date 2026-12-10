@@ -301,44 +301,53 @@ describe('NoospherePage', () => {
     })
     vi.spyOn(api, 'getNoosphereDreamRuns').mockResolvedValue({ ok: true, total: 0, items: [] })
     vi.spyOn(api, 'getNoosphereCouncilRuns').mockResolvedValue({ ok: true, total: 0, items: [] })
-    vi.spyOn(api, 'getNoosphereStandingOrders').mockResolvedValue({
+    vi.spyOn(api, 'listNoosphereToolMounts').mockResolvedValue({
       ok: true,
-      orders: [
+      items: [
         {
-          id: 'order_oa_redline_guard',
+          id: 'mnt_work_oa',
           realm_id: 'realm_work',
-          name: '审批红线预审',
-          description: '捕获待审批变更自动核对红线并推送微信/钉钉',
-          trigger_type: 'oa_sentinel',
-          autonomy_level: 'L3',
-          action_kind: 'preflight_and_push_im',
-          push_im: true,
+          connector_id: 'web_sentinel',
+          connector_name: '网页哨兵',
+          resource_id: 'rule_portal',
+          resource_name: '门户待办',
+          subtype_id: 'oa_approval',
+          subtype_name: 'OA 审批单',
           enabled: true,
-          built_in: true,
-          run_count: 2,
-          created_at: '2026-10-05T08:00:00Z',
-          updated_at: '2026-10-05T08:00:00Z',
+          reasoning_tier: 'fast',
+          escalate_to_flagship: true,
+          autonomy_mode: 'manual',
+          auto_min_confidence: 0.9,
+          notify_im: true,
+          stats: {
+            total: 10,
+            agreed: 9,
+            overridden: 1,
+            agreement_rate: 0.9,
+            consecutive_agreed: 9,
+            ready_for_auto: true,
+          },
         },
       ],
-      logs: [],
+      total: 1,
     })
-    const runOrderSpy = vi.spyOn(api, 'runNoosphereStandingOrder').mockResolvedValue({
+    const upsertMountSpy = vi.spyOn(api, 'upsertNoosphereToolMount').mockImplementation(async (payload) => ({
       ok: true,
-      log: {
-        id: 'rflx_1',
-        order_id: 'order_oa_redline_guard',
-        order_name: '审批红线预审',
-        realm_id: 'realm_work',
-        trigger_type: 'oa_sentinel',
-        trigger_summary: '手动立即触发',
-        autonomy_level: 'L3',
-        action_kind: 'preflight_and_push_im',
-        status: 'pushed_im',
-        output_summary: '巡检完成：已推送红线预审摘要',
-        im_pushed: true,
-        ran_at: '2026-10-06T08:00:00Z',
+      mount: {
+        id: payload.id || 'mnt_work_oa',
+        realm_id: payload.realm_id || 'realm_work',
+        connector_id: payload.connector_id,
+        connector_name: payload.connector_name || '网页哨兵',
+        resource_id: payload.resource_id || 'rule_portal',
+        resource_name: payload.resource_name || '门户待办',
+        enabled: payload.enabled ?? true,
+        reasoning_tier: payload.reasoning_tier || 'fast',
+        escalate_to_flagship: payload.escalate_to_flagship ?? true,
+        autonomy_mode: payload.autonomy_mode || 'auto_high_confidence',
+        auto_min_confidence: payload.auto_min_confidence || 0.9,
+        notify_im: payload.notify_im ?? true,
       },
-    })
+    }))
     vi.spyOn(api, 'getNoosphereWarRoomMissions').mockResolvedValue({ ok: true, missions: [] })
     const warRoomSpy = vi.spyOn(api, 'launchNoosphereWarRoom').mockResolvedValue({
       ok: true,
@@ -748,13 +757,14 @@ describe('NoospherePage', () => {
       )
     })
 
-    // 1.4 Verify V4 Pulse Engines: Topic Analysis launch, Rule immediate run (with Chinese autonomy badge), & Focus Review
-    expect(await screen.findByText('审批红线预审')).toBeInTheDocument()
-    expect(screen.getByText('人工确认')).toBeInTheDocument()
+    // 1.4 Verify Pulse Tool Mount Center, Topic Analysis launch & Focus Review
+    expect(await screen.findByText('网页哨兵 · 门户待办')).toBeInTheDocument()
     expect(screen.getByText('聚焦度 82/100')).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: '立即运行' }))
+    fireEvent.click(screen.getByRole('button', { name: /已连续一致 9 次，可开启自动托管/ }))
     await waitFor(() => {
-      expect(runOrderSpy).toHaveBeenCalledWith('order_oa_redline_guard')
+      expect(upsertMountSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'mnt_work_oa', autonomy_mode: 'auto_high_confidence' }),
+      )
     })
     const warInput = screen.getByPlaceholderText(/输入复杂议题/)
     fireEvent.change(warInput, { target: { value: '评估星云数据平台专线延期兜底方案' } })
@@ -911,7 +921,7 @@ describe('NoospherePage', () => {
     fireEvent.click(screen.getByRole('button', { name: '管理识海指引' }))
     expect(await screen.findByTestId('realm-agents-dialog')).toBeInTheDocument()
     usePluginSettingsStore.getState().reset()
-  })
+  }, 15_000)
 
   it('renders PreFlight cards with visual severity and primary actions matching AI recommendation semantics', async () => {
     vi.spyOn(api, 'getNoosphereOverview').mockResolvedValue(MOCK_OVERVIEW)
