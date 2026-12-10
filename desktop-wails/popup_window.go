@@ -153,11 +153,13 @@ func (s *ShellService) OpenPopupWindow(key, rawPath, title string, width, height
 	applyPlatformMainWindowOptions(&opts)
 	win := s.app.Window.NewWithOptions(opts)
 	bindWindowStateEvents(win)
+	bindWindowDisplayEvents(s, win, minPopupWidth, minPopupHeight)
 	s.popupWindows[winKey] = win
 	s.popupMu.Unlock()
 
 	win.RegisterHook(events.Common.WindowClosing, func(_ *application.WindowEvent) {
 		s.removePopupWindow(win)
+		unregisterStandardWindow(win)
 		if s.webAI != nil {
 			s.webAI.hideForHost(win)
 		}

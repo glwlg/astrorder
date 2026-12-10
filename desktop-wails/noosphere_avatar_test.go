@@ -103,3 +103,107 @@ func TestShouldAutoShowAvatarRespectsOptInPluginGate(t *testing.T) {
 		t.Fatalf("expected enabled avatar plugin with avatar_enabled=true to return true")
 	}
 }
+
+func TestNoosphereAvatarDesktopYieldLifecycle(t *testing.T) {
+	visible := true
+	hideCalls := 0
+	restoreCalls := 0
+
+	svc := &NoosphereAvatarService{
+		testIsVisibleFn: func() bool { return visible },
+		testHideFn: func() {
+			visible = false
+			hideCalls++
+		},
+		testRestoreFn: func() {
+			visible = true
+			restoreCalls++
+		},
+	}
+
+	// 1. Visible avatar hides once on BeginDesktopYield and ignores duplicate renewals without re-hiding.
+	if !svc.beginDesktopYield(1, 10000) {
+		t.Fatalf("expected beginDesktopYield=true when avatar is visible")
+	}
+	if visible || hideCalls != 1 {
+		t.Fatalf("expected visible=false and hideCalls=1, got visible=%v hideCalls=%d", visible, hideCalls)
+	}
+	if !svc.beginDesktopYield(2, 10000) {
+		t.Fatalf("expected renewal beginDesktopYield=true")
+	}
+	if hideCalls != 1 {
+		t.Fatalf("expected no duplicate hide on lease renewal, got hideCalls=%d", hideCalls)
+	}
+
+	// Stale out-of-order end seq=1 is ignored while seq=2 is active.
+	if svc.endDesktopYield(1) {
+		t.Fatalf("expected stale endDesktopYield(1) to be ignored")
+	}
+	if visible || restoreCalls != 0 {
+		t.Fatalf("expected avatar to remain hidden after stale end seq")
+	}
+
+	// Matching/newer end seq=3 restores the avatar cleanly.
+	if !svc.endDesktopYield(3) {
+		t.Fatalf("expected endDesktopYield(3)=true")
+	}
+	if !visible || restoreCalls != 1 {
+		t.Fatalf("expected visible=true and restoreCalls=1, got visible=%v restoreCalls=%d", visible, restoreCalls)
+	}
+
+	// 2. Already-hidden avatar must NOT enter yield or pop open when desktop-control ends.
+	visible = false
+	if svc.beginDesktopYield(4, 10000) {
+		t.Fatalf("expected beginDesktopYield=false when avatar is already hidden")
+	}
+	if svc.endDesktopYield(5) {
+		t.Fatalf("expected endDesktopYield=false when avatar was hidden beforehand")
+	}
+	if visible || restoreCalls != 1 {
+		t.Fatalf("expected already-hidden avatar to stay hidden, got visible=%v restoreCalls=%d", visible, restoreCalls)
+	}
+
+	// 3. Explicit user hide during yield cancels auto-restore.
+	visible = true
+	if !svc.beginDesktopYield(6, 10000) {
+		t.Fatalf("expected beginDesktopYield(6)=true")
+	}
+	svc.hide()
+	if svc.endDesktopYield(7) {
+		t.Fatalf("expected explicit user hide to prevent later auto-restore")
+	}
+	if visible || restoreCalls != 1 {
+		t.Fatalf("expected dismissed avatar to remain hidden, got visible=%v restoreCalls=%d", visible, restoreCalls)
+	}
+
+	// 4. Explicit SetDisplayMode("hidden") during yield cancels auto-restore, and mini corner bounds resolve cleanly.
+	var appliedMode, appliedCorner string
+	svc.testApplyModeFn = func(mode, corner string) {
+		appliedMode, appliedCorner = mode, corner
+		visible = mode != avatarDisplayHidden
+	}
+	visible = true
+	svc.displayMode = avatarDisplayFullscreen
+	if !svc.beginDesktopYield(8, 10000) {
+		t.Fatalf("expected beginDesktopYield(8)=true")
+	}
+	if got := svc.setDisplayMode("hidden", ""); got != avatarDisplayHidden || appliedMode != avatarDisplayHidden {
+		t.Fatalf("expected setDisplayMode(hidden), got %q/%q", got, appliedMode)
+	}
+	if svc.endDesktopYield(9) {
+		t.Fatalf("expected explicit hidden mode to supersede yield restore")
+	}
+	if got := svc.setDisplayMode("mini", "bottom_left"); got != avatarDisplayMini || appliedCorner != avatarCornerBottomLeft {
+		t.Fatalf("expected mini bottom_left, got mode=%q corner=%q", got, appliedCorner)
+	}
+
+	wa := application.Rect{X: 0, Y: 0, Width: 1920, Height: 1040}
+	xBR, yBR, wBR, hBR := resolveMiniCornerBounds(wa, "bottom_right")
+	if wBR != avatarMiniWindowSize || hBR != avatarMiniWindowSize || xBR != 1920-avatarMiniWindowSize-avatarMiniEdgeMargin || yBR != 1040-avatarMiniWindowSize-avatarMiniEdgeMargin {
+		t.Fatalf("unexpected bottom_right mini bounds: (%d,%d %dx%d)", xBR, yBR, wBR, hBR)
+	}
+	xTL, yTL, _, _ := resolveMiniCornerBounds(wa, "top_left")
+	if xTL != avatarMiniEdgeMargin || yTL != avatarMiniEdgeMargin {
+		t.Fatalf("unexpected top_left mini bounds: (%d,%d)", xTL, yTL)
+	}
+}

@@ -105,6 +105,7 @@ func main() {
 	service.webAI = &WebAIViewPool{shell: service}
 	var quitting atomic.Bool
 	service.quitting = &quitting
+	setDisplayChangeHandler(service.scheduleDisplayAdapt)
 	windowsOptions, err := desktopWindowsOptions(filepath.Join(cfg.StateDir, "webview2"))
 	if err != nil {
 		log.Fatal(err)
@@ -171,6 +172,14 @@ func main() {
 	applyPlatformMainWindowOptions(&mainWindowOpts)
 	service.window = app.Window.NewWithOptions(mainWindowOpts)
 	bindWindowStateEvents(service.window)
+	bindWindowDisplayEvents(service, service.window, 960, 640)
+	service.window.OnWindowEvent(events.Common.WindowShow, func(_ *application.WindowEvent) {
+		registerSessionNotificationsPlatform(service.window)
+	})
+	app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(_ *application.ApplicationEvent) {
+		registerSessionNotificationsPlatform(service.window)
+		scheduleWindowRevealAdapt(service.window)
+	})
 
 	service.window.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
 		if !quitting.Load() {

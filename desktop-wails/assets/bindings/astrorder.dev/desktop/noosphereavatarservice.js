@@ -26,11 +26,34 @@ export function BackendHost() {
 }
 
 /**
+ * BeginDesktopYield temporarily hides the visible holographic avatar window while Agent
+ * desktop-control is capturing or interacting with the desktop. Returns true when an
+ * active visible avatar was hidden (and will later auto-restore); returns false when the
+ * avatar was already hidden.
+ * @param {number} seq
+ * @param {number} leaseMs
+ * @returns {$CancellablePromise<boolean>}
+ */
+export function BeginDesktopYield(seq, leaseMs) {
+    return $Call.ByName("main.NoosphereAvatarService.BeginDesktopYield", seq, leaseMs);
+}
+
+/**
  * BeginDrag returns the window's current position and dock side so JS pointer drag tracks 1:1.
  * @returns {$CancellablePromise<$models.AvatarPosition>}
  */
 export function BeginDrag() {
     return $Call.ByName("main.NoosphereAvatarService.BeginDrag");
+}
+
+/**
+ * EndDesktopYield smoothly restores the holographic avatar if it was temporarily hidden
+ * by BeginDesktopYield, preserving the foreground desktop app's keyboard focus.
+ * @param {number} seq
+ * @returns {$CancellablePromise<boolean>}
+ */
+export function EndDesktopYield(seq) {
+    return $Call.ByName("main.NoosphereAvatarService.EndDesktopYield", seq);
 }
 
 /**
@@ -69,6 +92,17 @@ export function MoveTo(x, y) {
 }
 
 /**
+ * SetDisplayMode switches the desktop holographic avatar window between its three
+ * supported visual modes: "fullscreen", "mini" (floating corner orb), and "hidden".
+ * @param {string} mode
+ * @param {string} corner
+ * @returns {$CancellablePromise<string>}
+ */
+export function SetDisplayMode(mode, corner) {
+    return $Call.ByName("main.NoosphereAvatarService.SetDisplayMode", mode, corner);
+}
+
+/**
  * SetMode keeps the full-screen holographic stage fitted to the active display when in
  * stage mode, or preserves legacy dynamic overlay resizing if explicitly requested.
  * @param {string} mode
@@ -89,6 +123,8 @@ export function SnapToEdge() {
 
 /**
  * Summon reveals the full-screen centered holographic avatar (used when Bluetooth voice remote wakes it).
+ * While temporarily yielded for desktop-control, Summon avoids flashing the full-screen overlay over
+ * an in-flight screenshot/click (voice capture & TTS continue unobstructed in the background).
  * @returns {$CancellablePromise<void>}
  */
 export function Summon() {

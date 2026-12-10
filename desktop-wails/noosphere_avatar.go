@@ -20,11 +20,22 @@ const (
 	avatarModeDecision = "decision"
 	avatarModeDrawer   = "drawer"
 
-	avatarDockRight     = "right"
-	avatarDockLeft      = "left"
-	avatarEdgeGap       = 6
-	avatarSnapThreshold = 72
-	avatarVertSnapGap   = 36
+	avatarDockRight      = "right"
+	avatarDockLeft       = "left"
+	avatarEdgeGap        = 6
+	avatarSnapThreshold  = 72
+	avatarVertSnapGap    = 36
+	avatarMiniWindowSize = 136
+	avatarMiniEdgeMargin = 20
+
+	avatarDisplayFullscreen = "fullscreen"
+	avatarDisplayMini       = "mini"
+	avatarDisplayHidden     = "hidden"
+
+	avatarCornerBottomRight = "bottom_right"
+	avatarCornerBottomLeft  = "bottom_left"
+	avatarCornerTopRight    = "top_right"
+	avatarCornerTopLeft     = "top_left"
 )
 
 type avatarWindowSize struct {
@@ -159,6 +170,58 @@ func computeSnapToEdge(curX, curY, curW, curH int, workArea application.Rect) (i
 	return targetX, targetY, dockSide, snapped
 }
 
+func normalizeAvatarDisplayMode(mode string) string {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "mini", "compact", "corner", "small":
+		return avatarDisplayMini
+	case "hidden", "hide", "off", "none":
+		return avatarDisplayHidden
+	default:
+		return avatarDisplayFullscreen
+	}
+}
+
+func normalizeAvatarCorner(corner string) string {
+	switch strings.ToLower(strings.TrimSpace(corner)) {
+	case "bottom_left", "bottom-left", "bl", "left":
+		return avatarCornerBottomLeft
+	case "top_right", "top-right", "tr":
+		return avatarCornerTopRight
+	case "top_left", "top-left", "tl":
+		return avatarCornerTopLeft
+	default:
+		return avatarCornerBottomRight
+	}
+}
+
+func resolveMiniCornerBounds(workArea application.Rect, corner string) (int, int, int, int) {
+	sz := avatarMiniWindowSize
+	if workArea.Width <= 0 || workArea.Height <= 0 {
+		return 1280, 720, sz, sz
+	}
+	margin := avatarMiniEdgeMargin
+	minX := workArea.X + margin
+	maxX := workArea.X + workArea.Width - sz - margin
+	if maxX < minX {
+		maxX = minX
+	}
+	minY := workArea.Y + margin
+	maxY := workArea.Y + workArea.Height - sz - margin
+	if maxY < minY {
+		maxY = minY
+	}
+	switch normalizeAvatarCorner(corner) {
+	case avatarCornerBottomLeft:
+		return minX, maxY, sz, sz
+	case avatarCornerTopRight:
+		return maxX, minY, sz, sz
+	case avatarCornerTopLeft:
+		return minX, minY, sz, sz
+	default:
+		return maxX, maxY, sz, sz
+	}
+}
+
 // NoosphereAvatarService manages the frameless, transparent, always-on-top desktop
 // Noosphere Avatar ("Jarvis") overlay window.
 type NoosphereAvatarService struct {
@@ -170,6 +233,23 @@ type NoosphereAvatarService struct {
 	snapped    bool
 	curSize    avatarWindowSize
 	positioned bool
+
+	// Explicit 3-state display mode ("fullscreen" | "mini" | "hidden") & corner preference.
+	displayMode string
+	miniCorner  string
+
+	// Temporary auto-yield state while Agent desktop-control inspects or interacts with the desktop.
+	yieldedForDesktop     bool
+	wasVisibleBeforeYield bool
+	modeBeforeYield       string
+	yieldSeq              uint64
+	yieldSafetyTimer      *time.Timer
+
+	// Optional test hooks overriding real window actions in unit tests.
+	testIsVisibleFn    func() bool
+	testHideFn         func()
+	testRestoreFn      func()
+	testApplyModeFn    func(mode, corner string)
 }
 
 func (a *NoosphereAvatarService) authorize(ctx context.Context) error {
@@ -263,8 +343,7 @@ func (a *NoosphereAvatarService) fitFullScreenLocked(win *application.WebviewWin
 		return
 	}
 	bounds := a.resolveFullScreenBoundsLocked()
-	win.SetPosition(bounds.X, bounds.Y)
-	win.SetSize(bounds.Width, bounds.Height)
+	win.SetBounds(bounds)
 	a.curSize = avatarWindowSize{Width: bounds.Width, Height: bounds.Height}
 	a.mode = avatarModeStage
 	a.positioned = true
@@ -279,9 +358,234 @@ func (a *NoosphereAvatarService) prewarm() error {
 	return err
 }
 
+func (a *NoosphereAvatarService) stopYieldTimerLocked() {
+	if a.yieldSafetyTimer != nil {
+		a.yieldSafetyTimer.Stop()
+		a.yieldSafetyTimer = nil
+	}
+}
+
+func (a *NoosphereAvatarService) clearYieldLocked() {
+	a.stopYieldTimerLocked()
+	a.yieldedForDesktop = false
+	a.wasVisibleBeforeYield = false
+	a.modeBeforeYield = ""
+}
+
+func (a *NoosphereAvatarService) fitMiniLocked(win *application.WebviewWindow, corner string) {
+	if win == nil {
+		return
+	}
+	normCorner := normalizeAvatarCorner(corner)
+	workArea := a.resolveWorkAreaLocked()
+	if workArea.Width <= 0 || workArea.Height <= 0 {
+		workArea = a.resolveFullScreenBoundsLocked()
+	}
+	x, y, w, h := resolveMiniCornerBounds(workArea, normCorner)
+	win.SetBounds(application.Rect{X: x, Y: y, Width: w, Height: h})
+	a.curSize = avatarWindowSize{Width: w, Height: h}
+	a.mode = avatarModeCompact
+	a.miniCorner = normCorner
+	if normCorner == avatarCornerBottomLeft || normCorner == avatarCornerTopLeft {
+		a.dockSide = avatarDockLeft
+	} else {
+		a.dockSide = avatarDockRight
+	}
+	a.snapped = true
+	a.positioned = true
+}
+
+func (a *NoosphereAvatarService) windowVisibleLocked() bool {
+	if a.testIsVisibleFn != nil {
+		return a.testIsVisibleFn()
+	}
+	return a.window != nil && a.window.IsVisible()
+}
+
+func (a *NoosphereAvatarService) hideWindowLocked() {
+	if a.testHideFn != nil {
+		a.testHideFn()
+		return
+	}
+	if a.window != nil {
+		a.window.Hide()
+	}
+}
+
+func (a *NoosphereAvatarService) restoreWindowFromYieldLocked(targetMode string) {
+	if a.testRestoreFn != nil {
+		a.testRestoreFn()
+		return
+	}
+	if a.window == nil {
+		return
+	}
+	if a.shell != nil {
+		refreshScreensPlatform(a.shell.app)
+	}
+	if normalizeAvatarDisplayMode(targetMode) == avatarDisplayMini {
+		a.fitMiniLocked(a.window, a.miniCorner)
+		showAvatarWithoutStealingFocus(a.window)
+		nudgeWebView2BoundsIfDirty(a.window)
+		return
+	}
+	a.fitFullScreenLocked(a.window)
+	showAvatarWithoutStealingFocus(a.window)
+	nudgeWebView2BoundsIfDirty(a.window)
+}
+
+func (a *NoosphereAvatarService) setDisplayMode(mode, corner string) string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	normMode := normalizeAvatarDisplayMode(mode)
+	if strings.TrimSpace(corner) != "" {
+		a.miniCorner = normalizeAvatarCorner(corner)
+	} else if a.miniCorner == "" {
+		a.miniCorner = avatarCornerBottomRight
+	}
+	a.displayMode = normMode
+	// Explicit display mode choice supersedes any temporary desktop-control yield.
+	a.clearYieldLocked()
+
+	if a.testApplyModeFn != nil {
+		a.testApplyModeFn(normMode, a.miniCorner)
+		return normMode
+	}
+	if normMode == avatarDisplayHidden {
+		a.hideWindowLocked()
+		return normMode
+	}
+	if a.shell != nil {
+		refreshScreensPlatform(a.shell.app)
+	}
+	win, err := a.ensureWindowLocked()
+	if err != nil || win == nil {
+		return normMode
+	}
+	if normMode == avatarDisplayMini {
+		a.fitMiniLocked(win, a.miniCorner)
+		showAvatarWithoutStealingFocus(win)
+		nudgeWebView2BoundsIfDirty(win)
+		return normMode
+	}
+	a.fitFullScreenLocked(win)
+	showAvatarWithoutStealingFocus(win)
+	nudgeWebView2BoundsIfDirty(win)
+	return normMode
+}
+
+// SetDisplayMode switches the desktop holographic avatar window between its three
+// supported visual modes: "fullscreen", "mini" (floating corner orb), and "hidden".
+func (a *NoosphereAvatarService) SetDisplayMode(ctx context.Context, mode string, corner string) (string, error) {
+	if err := a.authorize(ctx); err != nil {
+		return "", err
+	}
+	return a.setDisplayMode(mode, corner), nil
+}
+
+func (a *NoosphereAvatarService) beginDesktopYield(seq uint64, leaseMs int) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	if seq > 0 && seq < a.yieldSeq {
+		return a.yieldedForDesktop && a.wasVisibleBeforeYield
+	}
+	if seq > a.yieldSeq {
+		a.yieldSeq = seq
+	}
+
+	if !a.yieldedForDesktop {
+		visibleNow := a.windowVisibleLocked()
+		if !visibleNow || a.displayMode == avatarDisplayHidden {
+			// Avatar is already hidden; do not enter yield or later pop it up unexpectedly.
+			return false
+		}
+		a.yieldedForDesktop = true
+		a.wasVisibleBeforeYield = true
+		if a.displayMode == "" {
+			a.modeBeforeYield = avatarDisplayFullscreen
+		} else {
+			a.modeBeforeYield = a.displayMode
+		}
+		a.hideWindowLocked()
+	}
+
+	// Arm/refresh safety auto-restore timer so a dropped backend or WS never leaves the avatar stuck hidden.
+	safetyMs := leaseMs
+	if safetyMs <= 0 {
+		safetyMs = 45000
+	}
+	if safetyMs < 2000 {
+		safetyMs = 2000
+	}
+	if safetyMs > 90000 {
+		safetyMs = 90000
+	}
+	safetyDur := time.Duration(safetyMs+5000) * time.Millisecond
+	expectedSeq := a.yieldSeq
+	a.stopYieldTimerLocked()
+	a.yieldSafetyTimer = time.AfterFunc(safetyDur, func() {
+		a.endDesktopYield(expectedSeq)
+	})
+	return true
+}
+
+func (a *NoosphereAvatarService) endDesktopYield(seq uint64) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	if seq > 0 && seq < a.yieldSeq {
+		return false
+	}
+	if seq > a.yieldSeq {
+		a.yieldSeq = seq
+	}
+	if !a.yieldedForDesktop {
+		a.stopYieldTimerLocked()
+		return false
+	}
+	shouldRestore := a.wasVisibleBeforeYield && a.displayMode != avatarDisplayHidden
+	restoreMode := a.modeBeforeYield
+	if restoreMode == "" {
+		restoreMode = a.displayMode
+	}
+	a.clearYieldLocked()
+	if shouldRestore {
+		a.restoreWindowFromYieldLocked(restoreMode)
+		return true
+	}
+	return false
+}
+
+// BeginDesktopYield temporarily hides the visible holographic avatar window while Agent
+// desktop-control is capturing or interacting with the desktop. Returns true when an
+// active visible avatar was hidden (and will later auto-restore); returns false when the
+// avatar was already hidden.
+func (a *NoosphereAvatarService) BeginDesktopYield(ctx context.Context, seq uint64, leaseMs int) (bool, error) {
+	if err := a.authorize(ctx); err != nil {
+		return false, err
+	}
+	return a.beginDesktopYield(seq, leaseMs), nil
+}
+
+// EndDesktopYield smoothly restores the holographic avatar if it was temporarily hidden
+// by BeginDesktopYield, preserving the foreground desktop app's keyboard focus.
+func (a *NoosphereAvatarService) EndDesktopYield(ctx context.Context, seq uint64) (bool, error) {
+	if err := a.authorize(ctx); err != nil {
+		return false, err
+	}
+	return a.endDesktopYield(seq), nil
+}
+
 func (a *NoosphereAvatarService) show() error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.clearYieldLocked()
+	a.displayMode = avatarDisplayFullscreen
+	if a.shell != nil {
+		refreshScreensPlatform(a.shell.app)
+	}
 	win, err := a.ensureWindowLocked()
 	if err != nil {
 		return err
@@ -290,20 +594,65 @@ func (a *NoosphereAvatarService) show() error {
 	win.SetAlwaysOnTop(true)
 	win.Show()
 	win.Focus()
+	nudgeWebView2BoundsIfDirty(win)
 	return nil
 }
 
+func (a *NoosphereAvatarService) onDisplayChanged() {
+	a.mu.Lock()
+	win := a.window
+	if win == nil {
+		a.mu.Unlock()
+		return
+	}
+	switch {
+	case a.displayMode == avatarDisplayMini:
+		a.fitMiniLocked(win, a.miniCorner)
+	case a.displayMode == avatarDisplayFullscreen || a.displayMode == "" || a.mode == avatarModeStage:
+		a.fitFullScreenLocked(win)
+	default:
+		curX, curY := win.Position()
+		curW, curH := a.curSize.Width, a.curSize.Height
+		if curW <= 0 || curH <= 0 {
+			curW, curH = win.Size()
+		}
+		workArea := toWindowRect(a.resolveWorkAreaLocked())
+		if nx, ny, changed := clampFloatingWindowPos(curX, curY, curW, curH, workArea, avatarEdgeGap); changed {
+			win.SetPosition(nx, ny)
+		}
+	}
+	visible := a.windowVisibleLocked()
+	a.mu.Unlock()
+	if visible {
+		nudgeWebView2Bounds(win)
+	} else {
+		markWindowDisplayDirty(win)
+	}
+}
+
 // Summon reveals the full-screen centered holographic avatar (used when Bluetooth voice remote wakes it).
+// While temporarily yielded for desktop-control, Summon avoids flashing the full-screen overlay over
+// an in-flight screenshot/click (voice capture & TTS continue unobstructed in the background).
 func (a *NoosphereAvatarService) Summon(ctx context.Context) error {
 	if err := a.authorize(ctx); err != nil {
 		return err
 	}
+	a.mu.Lock()
+	if a.yieldedForDesktop {
+		// Ensure avatar restores cleanly as soon as desktop-control yields back.
+		a.wasVisibleBeforeYield = true
+		a.mu.Unlock()
+		return nil
+	}
+	a.mu.Unlock()
 	return a.show()
 }
 
 func (a *NoosphereAvatarService) hide() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.clearYieldLocked()
+	a.displayMode = avatarDisplayHidden
 	if a.window != nil {
 		a.window.Hide()
 	}
@@ -312,7 +661,7 @@ func (a *NoosphereAvatarService) hide() {
 func (a *NoosphereAvatarService) isVisible() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.window != nil && a.window.IsVisible()
+	return a.windowVisibleLocked()
 }
 
 func (a *NoosphereAvatarService) toggle() (bool, error) {

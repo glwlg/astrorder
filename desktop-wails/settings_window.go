@@ -82,6 +82,7 @@ func (s *ShellService) OpenSettings(tab string) error {
 		applyPlatformMainWindowOptions(&opts)
 		win = s.app.Window.NewWithOptions(opts)
 		bindWindowStateEvents(win)
+		bindWindowDisplayEvents(s, win, 960, 620)
 		win.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
 			if s.quitting == nil || !s.quitting.Load() {
 				win.Hide()
@@ -114,6 +115,7 @@ func revealWindow(win *application.WebviewWindow) {
 		win.Restore()
 	}
 	win.Show().Focus()
+	scheduleWindowRevealAdapt(win)
 }
 
 func (s *ShellService) FocusMain(path string) error {

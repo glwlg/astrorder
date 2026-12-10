@@ -113,11 +113,7 @@ func (c *MeetingCapsuleService) ensureWindowLocked() (*application.WebviewWindow
 	return win, nil
 }
 
-func (c *MeetingCapsuleService) positionWindowLocked(win *application.WebviewWindow) {
-	if c.positioned || win == nil {
-		return
-	}
-	c.positioned = true
+func (c *MeetingCapsuleService) resolveWorkAreaLocked() application.Rect {
 	var screen *application.Screen
 	if c.shell != nil && c.shell.window != nil {
 		if s, err := c.shell.window.GetScreen(); err == nil && s != nil {
@@ -127,13 +123,55 @@ func (c *MeetingCapsuleService) positionWindowLocked(win *application.WebviewWin
 	if screen == nil && c.shell != nil && c.shell.app != nil && c.shell.app.Screen != nil {
 		screen = c.shell.app.Screen.GetPrimary()
 	}
-	if screen != nil && screen.WorkArea.Width > meetingCapsuleWidth+24 {
-		x := screen.WorkArea.X + screen.WorkArea.Width - meetingCapsuleWidth - 28
-		y := screen.WorkArea.Y + 24
+	if screen != nil {
+		return screen.WorkArea
+	}
+	return application.Rect{}
+}
+
+func (c *MeetingCapsuleService) positionWindowLocked(win *application.WebviewWindow) {
+	if win == nil {
+		return
+	}
+	workArea := c.resolveWorkAreaLocked()
+	if c.positioned {
+		curX, curY := win.Position()
+		if nx, ny, changed := clampFloatingWindowPos(curX, curY, meetingCapsuleWidth, meetingCapsuleHeight, toWindowRect(workArea), 16); changed {
+			win.SetPosition(nx, ny)
+		}
+		return
+	}
+	c.positioned = true
+	if workArea.Width > meetingCapsuleWidth+24 {
+		x := workArea.X + workArea.Width - meetingCapsuleWidth - 28
+		y := workArea.Y + 24
 		win.SetPosition(x, y)
 		return
 	}
 	win.SetPosition(80, 32)
+}
+
+func (c *MeetingCapsuleService) onDisplayChanged() {
+	c.mu.Lock()
+	win := c.window
+	if win == nil {
+		c.mu.Unlock()
+		return
+	}
+	if c.positioned {
+		curX, curY := win.Position()
+		workArea := toWindowRect(c.resolveWorkAreaLocked())
+		if nx, ny, changed := clampFloatingWindowPos(curX, curY, meetingCapsuleWidth, meetingCapsuleHeight, workArea, 16); changed {
+			win.SetPosition(nx, ny)
+		}
+	}
+	visible := win.IsVisible()
+	c.mu.Unlock()
+	if visible {
+		nudgeWebView2Bounds(win)
+	} else {
+		markWindowDisplayDirty(win)
+	}
 }
 
 func (c *MeetingCapsuleService) pushStateLocked() {
@@ -157,9 +195,13 @@ func (c *MeetingCapsuleService) show(state MeetingCapsuleState) error {
 	if err != nil {
 		return err
 	}
+	if c.shell != nil {
+		refreshScreensPlatform(c.shell.app)
+	}
 	c.positionWindowLocked(win)
 	win.SetAlwaysOnTop(true)
 	win.Show()
+	nudgeWebView2BoundsIfDirty(win)
 	c.pushStateLocked()
 	return nil
 }

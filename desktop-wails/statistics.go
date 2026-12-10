@@ -168,3 +168,14 @@ func (s *StatisticsView) hide() {
 		s.hasLastBounds = false
 	}
 }
+
+func (s *StatisticsView) invalidateBounds() {
+	s.mu.Lock()
+	s.hasLastBounds = false
+	win := s.window
+	visible := s.visible
+	s.mu.Unlock()
+	if visible && win != nil {
+		nudgeWebView2Bounds(win)
+	}
+}

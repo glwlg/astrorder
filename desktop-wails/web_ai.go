@@ -292,6 +292,24 @@ func (p *WebAIViewPool) hide(slot string) {
 	}
 }
 
+func (p *WebAIViewPool) invalidateBounds() {
+	p.mu.Lock()
+	var visibleWins []*application.WebviewWindow
+	for _, inst := range p.views {
+		if inst == nil {
+			continue
+		}
+		inst.hasLastBounds = false
+		if inst.visible && inst.window != nil {
+			visibleWins = append(visibleWins, inst.window)
+		}
+	}
+	p.mu.Unlock()
+	for _, win := range visibleWins {
+		nudgeWebView2Bounds(win)
+	}
+}
+
 func (p *WebAIViewPool) setZoom(slot string, factor float64) error {
 	cleanSlot, err := validateWebAISlot(slot)
 	if err != nil {

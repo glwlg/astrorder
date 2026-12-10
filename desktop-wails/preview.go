@@ -77,10 +77,33 @@ func (p *PreviewService) open(payload PreviewPayload) error {
 		p.window = p.shell.app.Window.NewWithOptions(application.WebviewWindowOptions{Name: "preview", Title: "图片预览", Width: 1100, Height: 760, URL: "/image-preview.html", Hidden: true, Frameless: true, DisableResize: true, BackgroundColour: application.NewRGB(12, 13, 16), Windows: application.WindowsWindow{HiddenOnTaskbar: true}})
 		p.window.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) { e.Cancel(); go p.close() })
 	}
+	if p.shell != nil {
+		refreshScreensPlatform(p.shell.app)
+	}
 	p.window.SetBounds(p.shell.window.Bounds())
 	p.window.Show().Focus()
+	nudgeWebView2BoundsIfDirty(p.window)
 	p.window.ExecJS("window.dispatchEvent(new Event('preview-update'))")
 	return nil
+}
+
+func (p *PreviewService) onDisplayChanged() {
+	p.mu.Lock()
+	win := p.window
+	var mainWin *application.WebviewWindow
+	if p.shell != nil {
+		mainWin = p.shell.window
+	}
+	p.mu.Unlock()
+	if win == nil || mainWin == nil {
+		return
+	}
+	win.SetBounds(mainWin.Bounds())
+	if win.IsVisible() {
+		nudgeWebView2Bounds(win)
+	} else {
+		markWindowDisplayDirty(win)
+	}
 }
 func (p *PreviewService) close() {
 	p.mu.Lock()

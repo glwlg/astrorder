@@ -33,6 +33,9 @@ func desktopWindowsOptions(userDataPath string) (application.WindowsOptions, err
 			"--enable-gpu-rasterization",
 		},
 		WndProcInterceptor: func(hwnd uintptr, msg uint32, wParam, lParam uintptr) (uintptr, bool) {
+			if reason, ok := isDisplayAdaptTriggerMessage(msg, wParam); ok {
+				notifyDisplayChange(reason)
+			}
 			if msg == w32.WM_SETICON && wParam == w32.ICON_BIG && lParam != 0 {
 				w32.SendMessage(hwnd, w32.WM_SETICON, w32.ICON_SMALL, small)
 			}

@@ -69,9 +69,12 @@ type ShellService struct {
 	noosphereAvatar *NoosphereAvatarService
 	statistics      *StatisticsView
 	webAI          *WebAIViewPool
-	opMu           sync.Mutex
-	isPackaged     bool
-	refreshTray    func()
+	opMu               sync.Mutex
+	displayMu          sync.Mutex
+	displayTimerFast   *time.Timer
+	displayTimerSettle *time.Timer
+	isPackaged         bool
+	refreshTray        func()
 }
 
 func (s *ShellService) Info() ShellInfo {
