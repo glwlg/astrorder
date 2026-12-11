@@ -3318,6 +3318,8 @@ export interface MeetingActionItem {
   due_date?: string
   priority?: 'high' | 'medium' | 'low' | string
   status: 'open' | 'done' | string
+  ownership?: 'mine' | 'owed_to_me' | 'others' | string
+  track_in_inbox?: boolean
   project_key?: string
   note?: string
   linked_session_key?: string
@@ -3393,6 +3395,7 @@ export interface MeetingRecord {
   risks?: string[]
   action_items: MeetingActionItem[]
   model?: string
+  completed?: boolean
   created_at?: string
   updated_at?: string
 }
@@ -3597,6 +3600,8 @@ export interface MeetingSummarizeResponse {
   minutes_markdown: string
   assembled_prompt: string
   message?: string
+  skipped_noop?: boolean
+  retry_needed?: boolean
 }
 
 export interface MeetingActionItemPatchRequest {
@@ -3607,6 +3612,8 @@ export interface MeetingActionItemPatchRequest {
   owner?: string
   due_date?: string
   priority?: 'high' | 'medium' | 'low'
+  ownership?: 'mine' | 'owed_to_me' | 'others'
+  track_in_inbox?: boolean
   project_key?: string
   note?: string
   linked_session_key?: string

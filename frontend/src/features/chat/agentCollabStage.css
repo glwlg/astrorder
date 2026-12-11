@@ -1,5 +1,5 @@
-/* Frameless Floating Mini-Bot Playground ("工位小剧场")
- * Blender 5.1 Cycles transparent Animated WebP figurines roaming freely over the open chat canvas
+/* Frameless Floating Live2D Companion Playground ("工位小剧场")
+ * Multi-character 60fps Live2D companions roaming freely over the open chat canvas
  * with zero enclosing sidebar boxes, click-through whitespace, physics spring bounces, and WCAG controls.
  */
 
@@ -306,23 +306,32 @@
   border-bottom-color: color-mix(in oklab, var(--astr-braun-orange) 58%, var(--astr-border));
 }
 
-/* 3D Blender Animated WebP Figurine + Grounded Contact Shadow */
+/* Generous showcase sizing for all articulated Live2D companions so eye-tracking, blinking,
+ * wing beats, ear twitches, tail wagging, hair sway, mouth lip-sync & arm gestures read clearly. */
 .acs-bot-figure {
   position: relative;
   display: grid;
   place-items: center;
-  width: 90px;
-  height: 90px;
+  width: 126px;
+  height: 126px;
 }
 
 .acs-actor.is-boss .acs-bot-figure {
-  width: 106px;
-  height: 106px;
+  width: 144px;
+  height: 144px;
 }
 
 .acs-actor.is-peer .acs-bot-figure {
-  width: 78px;
-  height: 78px;
+  width: 112px;
+  height: 112px;
+}
+
+.acs-actor .acs-bubble {
+  margin-bottom: -2px;
+}
+
+.acs-actor .acs-nameplate {
+  margin-top: -2px;
 }
 
 .acs-floor-shadow {
@@ -393,16 +402,7 @@
     animation: acs-shadow-step 520ms ease-in-out infinite;
   }
 
-  /* Gentle idle breathing when paused */
-  .acs-roam-anchor[data-moving='false'] .acs-bot-gait {
-    animation: acs-idle-breathe 3.6s ease-in-out infinite;
-  }
-
-  /* Excited bounce when awaiting approval */
-  .acs-actor[data-state='approval'] .acs-bot-gait {
-    animation: acs-approval-hop 1.2s ease-in-out infinite;
-  }
-
+  /* Articulated Live2D skeletons drive idle breathing & approval bounce internally with planted feet */
   /* Physics-based poke hop, spin trick, and drop landing */
   .acs-actor[data-poked='true'] .acs-bot-gait {
     animation: acs-bot-poke-jump 480ms ease-out;
@@ -567,7 +567,7 @@
   left: 0;
   z-index: 20;
   pointer-events: auto;
-  width: 244px;
+  width: 248px;
   display: flex;
   flex-direction: column;
   gap: 7px;
@@ -676,6 +676,53 @@
 .acs-pill-btn.is-primary {
   color: var(--astr-braun-orange);
   border-color: color-mix(in oklab, var(--astr-braun-orange) 44%, var(--astr-key-border));
+}
+
+/* Compact 1-click Live2D character skin selector strip inside floating mini-card */
+.acs-skin-strip {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  padding-top: 5px;
+  border-top: 1px solid color-mix(in oklab, var(--astr-border) 72%, transparent);
+}
+
+.acs-skin-chip {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 2.5px 6px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in oklab, var(--astr-key-border) 88%, transparent);
+  background: color-mix(in oklab, var(--astr-surface-muted) 72%, var(--astr-surface));
+  color: var(--astr-muted);
+  font-size: 10.5px;
+  font-weight: 650;
+  line-height: 1.3;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 130ms ease, border-color 130ms ease, color 130ms ease, transform 120ms ease;
+}
+
+.acs-skin-chip:hover {
+  color: var(--astr-text);
+  border-color: color-mix(in oklab, var(--astr-braun-orange) 42%, var(--astr-key-border));
+  background: var(--astr-key-face-hover);
+}
+
+.acs-skin-chip.is-active {
+  color: var(--astr-braun-orange);
+  border-color: color-mix(in oklab, var(--astr-braun-orange) 58%, var(--astr-key-border));
+  background: color-mix(in oklab, var(--astr-braun-orange) 12%, var(--astr-surface));
+}
+
+.acs-skin-chip:active {
+  transform: translateY(1px) scale(0.96);
+}
+
+.acs-skin-chip:focus-visible {
+  outline: 2px solid var(--astr-accent);
+  outline-offset: 2px;
 }
 
 /* Featherweight Auto-Collapsing Floating Micro-Dock (Bottom-Right Corner) */

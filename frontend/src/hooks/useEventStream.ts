@@ -314,9 +314,15 @@ export function useEventStream(
           }
         }
         if (event.type === "task.upsert" && event.agent_id && event.session_id) {
+          const kind = typeof event.data.kind === "string" ? event.data.kind : "";
+          const title = typeof event.data.title === "string" ? event.data.title : "";
           const progress = event.data.progress as Record<string, unknown> | undefined;
           const tool = typeof progress?.tool === "string" ? progress.tool : "";
-          if (progress?.source === "antigravity" && ["swarm", "invoke_subagent", "send_message"].includes(tool)) {
+          if (
+            kind === "subagent" ||
+            (progress?.source === "hermes" && title === "delegate_task") ||
+            (progress?.source === "antigravity" && ["swarm", "invoke_subagent", "send_message"].includes(tool))
+          ) {
             swarmTargets.set(scopeKey(event.agent_id, event.session_id), {
               agentId: event.agent_id,
               sessionId: event.session_id,
@@ -656,9 +662,15 @@ export function useEventStream(
           }
         }
         if (event.type === "task.upsert" && event.agent_id && event.session_id) {
+          const kind = typeof event.data.kind === "string" ? event.data.kind : "";
+          const title = typeof event.data.title === "string" ? event.data.title : "";
           const progress = event.data.progress as Record<string, unknown> | undefined;
           const tool = typeof progress?.tool === "string" ? progress.tool : "";
-          if (progress?.source === "antigravity" && ["swarm", "invoke_subagent", "send_message"].includes(tool)) {
+          if (
+            kind === "subagent" ||
+            (progress?.source === "hermes" && title === "delegate_task") ||
+            (progress?.source === "antigravity" && ["swarm", "invoke_subagent", "send_message"].includes(tool))
+          ) {
             invalidateSessionSwarm(event.agent_id, event.session_id);
           }
         }

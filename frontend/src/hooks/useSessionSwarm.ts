@@ -7,6 +7,14 @@ export function isAntigravityAgent(agent?: Pick<Agent, 'kind'> | null): boolean 
   return agent?.kind === 'antigravity' || agent?.kind === 'antigravity-ssh'
 }
 
+export function isHermesAgent(agent?: Pick<Agent, 'kind'> | null): boolean {
+  return agent?.kind === 'hermes'
+}
+
+export function supportsSessionSwarm(agent?: Pick<Agent, 'kind'> | null): boolean {
+  return isAntigravityAgent(agent) || isHermesAgent(agent)
+}
+
 // Fast referential preservation for polled swarm snapshots so unchanged 20-30KB
 // payloads keep the previous object reference and avoid re-rendering ChatPage.
 export function preserveUnchangedSwarmData(
@@ -94,7 +102,7 @@ export function useSessionSwarm(
   agent: Pick<Agent, 'kind'> | null | undefined,
   panelOpen = false,
 ) {
-  const supported = Boolean(session && isAntigravityAgent(agent))
+  const supported = Boolean(session && supportsSessionSwarm(agent))
   const idle = useUserIdle()
   return useQuery({
     queryKey: ['astrorder', 'session-swarm', session?.agent_id, session?.id],
@@ -129,7 +137,7 @@ export function useSessionSwarmMemberPreview(
   memberConversationId: string | null | undefined,
   enabled = true,
 ) {
-  const active = Boolean(enabled && session && isAntigravityAgent(agent) && memberConversationId)
+  const active = Boolean(enabled && session && supportsSessionSwarm(agent) && memberConversationId)
   const idle = useUserIdle()
   return useQuery({
     queryKey: ['astrorder', 'session-swarm-member', session?.agent_id, session?.id, memberConversationId],

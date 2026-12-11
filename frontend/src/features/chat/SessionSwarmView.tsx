@@ -18,7 +18,7 @@ import type {
   SessionSwarmMember,
   SessionSwarmMemberState,
 } from '../../domain/types'
-import { useSessionSwarmMemberPreview } from '../../hooks/useSessionSwarm'
+import { isHermesAgent, useSessionSwarmMemberPreview } from '../../hooks/useSessionSwarm'
 import { useAstrorderStore } from '../../state/store'
 import './workspaceChanges.css'
 
@@ -178,10 +178,14 @@ export function SessionSwarmView({
     Boolean(selectedMember?.conversation_id),
   )
 
+  const isHermes = isHermesAgent(agent)
+  const isSubagentView = isHermes || swarm?.kind === 'subagents'
+
   const canStopMember = Boolean(
     selectedMember &&
       selectedMember.state === 'working' &&
       selectedMember.conversation_id &&
+      !selectedMember.conversation_id.startsWith('subagent:') &&
       agent?.capabilities.includes('stop'),
   )
 
@@ -245,7 +249,7 @@ export function SessionSwarmView({
     return (
       <div className={`swarm-panel${compact ? ' is-compact' : ''}`}>
         <p className="workbench-empty" role="status">
-          正在读取 Antigravity Swarm 状态…
+          {isHermes ? '正在读取 Hermes 子代理状态…' : '正在读取 Antigravity Swarm 状态…'}
         </p>
       </div>
     )
@@ -255,7 +259,7 @@ export function SessionSwarmView({
     return (
       <div className={`swarm-panel${compact ? ' is-compact' : ''}`}>
         <div className="swarm-empty-card" role="alert">
-          <p className="swarm-empty-title">无法读取 Swarm 状态</p>
+          <p className="swarm-empty-title">{isHermes ? '无法读取子代理状态' : '无法读取 Swarm 状态'}</p>
           <p className="swarm-empty-desc">
             {error instanceof Error ? error.message : '请稍后刷新重试。'}
           </p>
@@ -291,9 +295,19 @@ export function SessionSwarmView({
       <div className={`swarm-panel${compact ? ' is-compact' : ''}`}>
         <div className="swarm-empty-card">
           <IconUsersGroup size={22} className="swarm-empty-icon" />
-          <p className="swarm-empty-title">当前会话尚未启动 Swarm 团队</p>
+          <p className="swarm-empty-title">
+            {isHermes ? '当前会话尚未启动子代理' : '当前会话尚未启动 Swarm 团队'}
+          </p>
           <p className="swarm-empty-desc">
-            在 Antigravity 对话中通过 <code>/swarm</code>、<code>/teamwork</code> 或子代理委派组建团队后，这里会实时展示成员名册、模型分工与共享消息板。
+            {isHermes ? (
+              <>
+                在 Hermes 对话中通过 <code>delegate_task</code> 委派子代理后，这里会实时展示子代理状态、模型分工与委派动态。
+              </>
+            ) : (
+              <>
+                在 Antigravity 对话中通过 <code>/swarm</code>、<code>/teamwork</code> 或子代理委派组建团队后，这里会实时展示成员名册、模型分工与共享消息板。
+              </>
+            )}
           </p>
           <button type="button" className="swarm-pill-btn" onClick={onRefresh} disabled={fetching}>
             <IconRefresh size={13} />
@@ -308,6 +322,11 @@ export function SessionSwarmView({
   if (selectedMember) {
     const previewMessages = previewQuery.data?.member_messages || []
     const isCurrentSession = selectedMember.conversation_id === session.id
+    const canEnterSelected = Boolean(
+      selectedMember.conversation_id &&
+        !selectedMember.conversation_id.startsWith('subagent:') &&
+        !isCurrentSession,
+    )
     return (
       <div className={`swarm-panel swarm-detail-view${compact ? ' is-compact' : ''}`}>
         <div className="swarm-detail-nav">
@@ -320,10 +339,10 @@ export function SessionSwarmView({
             }}
           >
             <IconArrowLeft size={14} />
-            <span>返回团队</span>
+            <span>{isSubagentView ? '返回列表' : '返回团队'}</span>
           </button>
           <div className="swarm-detail-actions">
-            {selectedMember.conversation_id && !isCurrentSession && (
+            {canEnterSelected && (
               <button
                 type="button"
                 className="swarm-primary-btn"
@@ -517,15 +536,18 @@ export function SessionSwarmView({
           onClick={() => setInnerTab('board')}
         >
           <IconMessage2 size={13} />
-          <span>共享消息板 {board.length}</span>
+          <span>{isSubagentView ? '委派动态' : '共享消息板'} {board.length}</span>
         </button>
       </div>
 
       {innerTab === 'roster' ? (
-        <div className="swarm-member-list" aria-label="Swarm 成员名册">
+        <div className="swarm-member-list" aria-label={isSubagentView ? '子代理列表' : 'Swarm 成员名册'}>
           {members.map((member, idx) => {
             const key = memberKey(member, idx)
             const isCurrent = member.conversation_id === session.id
+            const canEnterMember = Boolean(
+              member.conversation_id && !member.conversation_id.startsWith('subagent:') && !isCurrent,
+            )
             const snippet = member.last_message || member.brief || member.title || ''
             return (
               <div
@@ -568,7 +590,7 @@ export function SessionSwarmView({
                   )}
                   {snippet && <p className="swarm-member-snippet">{snippet}</p>}
                 </button>
-                {member.conversation_id && !isCurrent && (
+                {canEnterMember && (
                   <button
                     type="button"
                     className="swarm-member-jump"

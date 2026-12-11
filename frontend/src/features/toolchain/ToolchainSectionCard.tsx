@@ -116,11 +116,11 @@ export function AgentEnginePluginCard({
 
   return (
     <>
-      <Card withBorder radius="md" p="md" style={{ background: 'var(--astr-surface)', height: '100%' }}>
-        <Stack gap="sm" justify="space-between" h="100%">
-          <div>
-            <Group justify="space-between" align="flex-start" wrap="nowrap">
-              <Group gap="sm" wrap="nowrap" align="flex-start">
+      <Card withBorder radius="md" p="md" style={{ background: 'var(--astr-surface)', height: '100%', minInlineSize: 0 }}>
+        <Stack gap="sm" justify="space-between" h="100%" style={{ minInlineSize: 0 }}>
+          <div style={{ minInlineSize: 0 }}>
+            <Group justify="space-between" align="flex-start" wrap="nowrap" gap="sm" style={{ minInlineSize: 0 }}>
+              <Group gap="sm" wrap="nowrap" align="flex-start" style={{ flex: '1 1 auto', minInlineSize: 0 }}>
                 <div
                   style={{
                     padding: 8,
@@ -131,12 +131,13 @@ export function AgentEnginePluginCard({
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'center',
+                    flexShrink: 0,
                     opacity: isEnabled ? 1 : 0.65,
                   }}
                 >
                   <AgentBrandIcon kind={descriptor.kind} size={24} />
                 </div>
-                <div style={{ minWidth: 0 }}>
+                <div style={{ flex: '1 1 auto', minInlineSize: 0 }}>
                   <Group gap={6} wrap="wrap">
                     <Text fw={600} size="sm">
                       {descriptor.title}
@@ -179,6 +180,7 @@ export function AgentEnginePluginCard({
                 aria-label={`启用或禁用 ${descriptor.title}`}
                 size="sm"
                 color="indigo"
+                style={{ flexShrink: 0 }}
                 checked={isEnabled}
                 onChange={(e) => handleToggle(e.currentTarget.checked)}
               />
@@ -371,10 +373,10 @@ export function ToolchainRuntimeCard({ onReportUpdated }: ToolchainRuntimeCardPr
 
   return (
     <>
-      <Card withBorder radius="md" p="md" style={{ background: 'var(--astr-surface)', gridColumn: '1 / -1' }}>
-        <Stack gap="sm">
-          <Group justify="space-between" align="flex-start" wrap="wrap" gap="sm">
-            <Group gap="sm" wrap="nowrap" align="flex-start">
+      <Card withBorder radius="md" p="md" style={{ background: 'var(--astr-surface)', gridColumn: '1 / -1', minInlineSize: 0 }}>
+        <Stack gap="sm" style={{ minInlineSize: 0 }}>
+          <Group justify="space-between" align="flex-start" wrap="wrap" gap="sm" style={{ minInlineSize: 0 }}>
+            <Group gap="sm" wrap="nowrap" align="flex-start" style={{ flex: '1 1 320px', minInlineSize: 0 }}>
               <div
                 style={{
                   padding: 8,
@@ -382,11 +384,12 @@ export function ToolchainRuntimeCard({ onReportUpdated }: ToolchainRuntimeCardPr
                   background: 'color-mix(in oklab, var(--astr-accent) 12%, transparent)',
                   color: 'var(--astr-indigo)',
                   display: 'flex',
+                  flexShrink: 0,
                 }}
               >
                 <IconTool size={24} />
               </div>
-              <div>
+              <div style={{ flex: '1 1 auto', minInlineSize: 0 }}>
                 <Group gap="xs" wrap="wrap">
                   <Text fw={600} size="sm">
                     常用开发工具链辅助安装
@@ -482,10 +485,10 @@ export function ToolchainRuntimeCard({ onReportUpdated }: ToolchainRuntimeCardPr
                 p="sm"
                 withBorder
                 radius="md"
-                style={{ background: 'var(--astr-surface-muted)' }}
+                style={{ background: 'var(--astr-surface-muted)', minInlineSize: 0 }}
               >
-                <Group justify="space-between" align="flex-start" wrap="nowrap" gap="xs">
-                  <div style={{ minWidth: 0 }}>
+                <Group justify="space-between" align="flex-start" wrap="nowrap" gap="xs" style={{ minInlineSize: 0 }}>
+                  <div style={{ flex: '1 1 auto', minInlineSize: 0 }}>
                     <Group gap={6} wrap="wrap">
                       <Text size="xs" fw={700}>
                         {tool.name}

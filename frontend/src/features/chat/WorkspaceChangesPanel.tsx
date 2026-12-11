@@ -1,6 +1,6 @@
 import { useEffect } from 'react'
 import type { Agent, Message, Session, SessionSchedule, SessionSwarm } from '../../domain/types'
-import { isAntigravityAgent } from '../../hooks/useSessionSwarm'
+import { isHermesAgent, supportsSessionSwarm } from '../../hooks/useSessionSwarm'
 import { useIsOfficeExperience } from '../office/appProfile'
 import { WorkspaceChangesContent } from './WorkspaceChangesContent'
 
@@ -34,7 +34,8 @@ export function WorkspaceChangesPanel({
   onClose: () => void
 }) {
   const isOfficeMode = useIsOfficeExperience(session)
-  const showSwarm = !isOfficeMode && isAntigravityAgent(agent)
+  const showSwarm = !isOfficeMode && supportsSessionSwarm(agent)
+  const isHermes = isHermesAgent(agent)
   useEffect(() => {
     const closeOnEscape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented) return
@@ -50,7 +51,7 @@ export function WorkspaceChangesPanel({
     <aside
       id="workspace-changes-panel"
       className="workspace-changes-panel"
-      aria-label={showSwarm ? 'Swarm、定时与产物' : '定时与产物'}
+      aria-label={showSwarm ? (isHermes ? '子代理、定时与产物' : 'Swarm、定时与产物') : '定时与产物'}
     >
       <WorkspaceChangesContent
         key={`${session.agent_id}:${session.id}`}

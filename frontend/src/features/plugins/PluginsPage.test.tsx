@@ -875,4 +875,44 @@ describe('PluginsPage Component', () => {
       vi.useRealTimers()
     }
   })
+
+  it('constrains long executable paths in AgentEnginePluginCard so the toggle switch cannot overflow', async () => {
+    vi.spyOn(api, 'getLocalVoicePlugin').mockResolvedValue(disabledStatus)
+    vi.spyOn(api, 'getPluginSettings').mockResolvedValue({ enabled: {}, configs: {} })
+    vi.spyOn(api, 'getBrowserEngine').mockResolvedValue({ engine: 'browser_use' })
+    vi.spyOn(extensionsApi, 'listExtensions').mockResolvedValue({ items: [] })
+    vi.spyOn(api, 'getToolchainStatus').mockResolvedValue({
+      environment_id: 'local',
+      target_kind: 'local',
+      target_name: '本机',
+      checked_at: '2026-12-11T00:00:00Z',
+      os: 'windows',
+      arch: 'amd64',
+      items: [
+        {
+          id: 'hermes',
+          kind: 'agent',
+          name: 'Hermes Agent',
+          description: '',
+          installed: false,
+          readiness: 'missing',
+          executable: 'C:\\Users\\luwei\\AppData\\Local\\hermes\\bin\\hermes.exe',
+          recipes: [],
+        },
+      ],
+    })
+
+    render(<MantineProvider><PluginsPage /></MantineProvider>)
+
+    const pathEl = await screen.findByText('路径：C:\\Users\\luwei\\AppData\\Local\\hermes\\bin\\hermes.exe')
+    const textCol = pathEl.parentElement as HTMLElement
+    const innerGroup = textCol.parentElement as HTMLElement
+    const switchInput = screen.getByRole('switch', { name: '启用或禁用 Hermes Agent' })
+    const switchRoot = switchInput.closest('.mantine-Switch-root') as HTMLElement
+
+    expect(textCol.style.minInlineSize).toMatch(/^0(px)?$/)
+    expect(innerGroup.style.minInlineSize).toMatch(/^0(px)?$/)
+    expect(innerGroup.style.flex).toContain('1')
+    expect(switchRoot.style.flexShrink).toBe('0')
+  })
 })

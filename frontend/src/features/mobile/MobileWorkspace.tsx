@@ -2316,7 +2316,7 @@ export function MobileWorkspace() {
           <Menu.Dropdown>
             <Menu.Item disabled={readOnly} leftSection={<PlayActionIcon size={18} />} onClick={() => void send('继续')}>继续</Menu.Item>
             {!isOfficeMode && <Menu.Item leftSection={<InfoIcon size={18} />} onClick={() => setSheet('status')}>运行状态</Menu.Item>}
-            {!isOfficeMode && isAntigravity && <Menu.Item leftSection={<UsersThreeIcon size={18} />} onClick={() => setSheet('swarm')}>Swarm 团队</Menu.Item>}
+            {!isOfficeMode && (isAntigravity || selectedAgent?.kind === 'hermes') && <Menu.Item leftSection={<UsersThreeIcon size={18} />} onClick={() => setSheet('swarm')}>{selectedAgent?.kind === 'hermes' ? '子代理' : 'Swarm 团队'}</Menu.Item>}
             <Menu.Item leftSection={<ClockScheduleIcon size={18} />} onClick={() => setSheet('schedules')}>定时任务{enabledSchedules.length > 0 ? ` (${enabledSchedules.length})` : ''}</Menu.Item>
             {!isOfficeMode && <Menu.Item leftSection={<TasksListIcon size={18} />} onClick={() => setSheet('tasks')}>任务与子代理</Menu.Item>}
             {!isOfficeMode && goal && <Menu.Item leftSection={<TargetGoalIcon size={18} />} onClick={() => setSheet('goal')}>目标管理</Menu.Item>}

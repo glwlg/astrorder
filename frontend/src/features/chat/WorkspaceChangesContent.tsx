@@ -10,7 +10,7 @@ import type {
   SessionSwarm,
 } from '../../domain/types'
 import type { ArtifactRef } from '../../domain/artifact'
-import { isAntigravityAgent } from '../../hooks/useSessionSwarm'
+import { isHermesAgent, supportsSessionSwarm } from '../../hooks/useSessionSwarm'
 import { artifactViewerRegistry } from '../sidecar/registry'
 import { useSidecarStore } from '../sidecar/sidecarStore'
 import { SessionSchedulesView } from './SessionSchedulesView'
@@ -66,7 +66,8 @@ export function WorkspaceChangesContent({
   onClose: () => void
 }) {
   const isOfficeMode = useIsOfficeExperience(session)
-  const showSwarm = !isOfficeMode && isAntigravityAgent(agent)
+  const isHermes = isHermesAgent(agent)
+  const showSwarm = !isOfficeMode && supportsSessionSwarm(agent)
   const showSchedules = true
   const [userPickedSection, setUserPickedSection] = useState(false)
   const [section, setSection] = useState<PanelSection>(() => {
@@ -127,9 +128,12 @@ export function WorkspaceChangesContent({
     (!showSwarm && section === 'swarm') || (!showSchedules && section === 'schedules')
       ? 'outputs'
       : section
+  const swarmLabel = isHermes ? '子代理' : 'Swarm'
   const headingTitle =
     effectiveSection === 'swarm'
-      ? 'Swarm 团队'
+      ? isHermes || swarm?.kind === 'subagents'
+        ? '子代理'
+        : 'Swarm 团队'
       : effectiveSection === 'schedules'
         ? '定时任务'
         : '产物'
@@ -142,7 +146,7 @@ export function WorkspaceChangesContent({
 
   const tabOptions = showSwarm
     ? [
-        { value: 'swarm', label: `Swarm ${swarmCount}` },
+        { value: 'swarm', label: `${swarmLabel} ${swarmCount}` },
         { value: 'schedules', label: `定时 ${scheduleCount}` },
         { value: 'outputs', label: `产物 ${outputs.length}` },
       ]
@@ -157,10 +161,10 @@ export function WorkspaceChangesContent({
         <h3>{headingTitle}</h3>
         <span className="workbench-count">{headingCount}</span>
         {showSwarm && effectiveSection === 'swarm' && onRefreshSwarm && (
-          <Tooltip label="刷新 Swarm">
+          <Tooltip label={isHermes ? '刷新子代理' : '刷新 Swarm'}>
             <ActionIcon
               variant="subtle"
-              aria-label="刷新 Swarm"
+              aria-label={isHermes ? '刷新子代理' : '刷新 Swarm'}
               loading={swarmFetching}
               onClick={onRefreshSwarm}
             >

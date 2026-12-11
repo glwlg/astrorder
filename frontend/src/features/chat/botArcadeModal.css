@@ -149,6 +149,18 @@
   object-fit: contain;
 }
 
+.bot-arcade-avatar.is-live2d {
+  width: 36px;
+  height: 36px;
+  overflow: hidden;
+  padding: 0;
+}
+
+.bot-arcade-avatar.is-live2d img {
+  width: 100%;
+  height: 100%;
+}
+
 .bot-arcade-meta {
   display: flex;
   flex-direction: column;

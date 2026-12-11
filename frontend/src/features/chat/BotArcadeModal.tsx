@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { IconArrowBackUp, IconPin, IconPinnedOff, IconRefresh, IconX } from '@tabler/icons-react'
 import type { CollabState } from '../../domain/agentCollabModel'
 import type { RobotModelKind } from './AgentCollabStage'
+import { Live2DMascotRig } from './Live2DMascotRig'
 import {
   ARCADE_GAMES,
   C4_COLS,
@@ -526,7 +527,6 @@ export function BotArcadeModal({
     [gameId],
   )
   const currentScore = scores[gameId]
-  const spriteUrl = `/studio-robots/${modelKind}/${reactionToSprite(reaction)}.webp`
   const banterText = pickLine(reaction, lineSeed)
 
   const turnPillText =
@@ -595,8 +595,14 @@ export function BotArcadeModal({
       <dialog ref={dialogRef} className="bot-arcade-dialog" aria-labelledby={titleId}>
         <header className="bot-arcade-head">
           <div className="bot-arcade-opponent">
-            <div className="bot-arcade-avatar">
-              <img src={spriteUrl} alt={botName} draggable={false} />
+            <div className="bot-arcade-avatar is-live2d">
+              <Live2DMascotRig
+                characterId={modelKind}
+                spriteState={reactionToSprite(reaction)}
+                bubbleText={banterText}
+                framing="bust"
+                impulseKey={lineSeed}
+              />
             </div>
             <div className="bot-arcade-meta">
               <div className="bot-arcade-title-row">

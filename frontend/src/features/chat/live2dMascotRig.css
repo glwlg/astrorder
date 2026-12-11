@@ -1,0 +1,245 @@
+/* Multi-Character Articulated 60fps Live2D Puppet Rig
+ * Built from Nano Banana 3 pixel-registered transparent RGBA WebP organs.
+ * Strictly compositor-only individual transform properties + 2.5D head perspective + per-character sclera masks & measured bone pivots.
+ */
+
+.l2d-rig {
+  --l2d-spring-pop: linear(
+    0,
+    0.42 14%,
+    1.08 38%,
+    0.96 64%,
+    1.02 82%,
+    1
+  );
+
+  position: relative;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  user-select: none;
+  overflow: visible;
+  filter: drop-shadow(0 5px 9px rgb(24 23 19 / 14%));
+}
+
+:root[data-mantine-color-scheme='dark'] .l2d-rig {
+  filter: drop-shadow(0 6px 13px rgb(0 0 0 / 46%));
+}
+
+.l2d-viewport {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  translate: 0 0;
+  scale: 1.06;
+}
+
+/* Compact bust framing for BotArcadeModal header avatar: zooms crisply onto expressive face */
+.l2d-rig.is-bust {
+  overflow: hidden;
+  border-radius: 8px;
+  filter: none;
+}
+
+.l2d-rig.is-bust .l2d-viewport {
+  overflow: hidden;
+  transform-origin: var(--l2d-bust-origin, 50% 25%);
+  translate: 0 var(--l2d-bust-y, 25%);
+  scale: var(--l2d-bust-scale, 2.08);
+}
+
+.l2d-layer {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+  pointer-events: none;
+  user-select: none;
+  /* Identity base transforms prevent unexpected stacking-context shifts during live animation */
+  translate: 0 0;
+  rotate: 0deg;
+  scale: 1;
+}
+
+/* Bone 0: Tail sits cleanly behind legs, skirt, and upper body */
+.l2d-tail {
+  z-index: 0;
+  transform-origin: var(--l2d-tail-origin, 55% 65%);
+}
+
+/* Bone 1: Planted legs & sneakers */
+.l2d-legs {
+  z-index: 1;
+}
+
+/* Bone 2: Cloth-sway pleated skirt pivoting at waist */
+.l2d-skirt {
+  z-index: 2;
+  transform-origin: var(--l2d-skirt-origin, 50% 58%);
+}
+
+/* Bone 3: Waist-pivoted upper body carrying wings, hair, arms, jacket & 2.5D head */
+.l2d-upper-body {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  transform-origin: var(--l2d-waist-origin, 50% 58%);
+  translate: 0 0;
+  rotate: 0deg;
+  scale: 1;
+  will-change: transform;
+}
+
+/* Articulated left/right wings behind back hair & torso */
+.l2d-wing-l {
+  z-index: 1;
+  transform-origin: var(--l2d-wing-l-origin, 40% 45%);
+}
+
+.l2d-wing-r {
+  z-index: 1;
+  transform-origin: var(--l2d-wing-r-origin, 60% 45%);
+}
+
+/* Continuous flowing back hair curtain (Ikaros Stella) or independent twin-tails (Stella Classic) */
+.l2d-back-hair {
+  z-index: 2;
+  transform-origin: var(--l2d-back-hair-origin, 50% 36%);
+}
+
+.l2d-back-hair-l {
+  z-index: 2;
+  transform-origin: var(--l2d-hair-l-origin, 37% 38.8%);
+}
+
+.l2d-back-hair-r {
+  z-index: 2;
+  transform-origin: var(--l2d-hair-r-origin, 62.9% 38.8%);
+}
+
+/* Independent left/right arms */
+.l2d-arm-l {
+  z-index: 3;
+  transform-origin: var(--l2d-arm-l-origin, 43% 45%);
+}
+
+.l2d-arm-r {
+  z-index: 3;
+  transform-origin: var(--l2d-arm-r-origin, 57% 45%);
+}
+
+.l2d-jacket {
+  z-index: 4;
+  transform-origin: var(--l2d-jacket-origin, 50% 58%);
+}
+
+/* 2.5D perspective head group pivoting cleanly on measured character neck peg */
+.l2d-head-group {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  transform-origin: var(--l2d-neck-origin, 50% 38.5%);
+  translate: 0 0;
+  rotate: 0deg;
+  scale: 1;
+  will-change: transform;
+}
+
+/* Head secondary bones tucked behind skull base: Braun antenna (Stella Classic) & animal ears (Kuro / Mochi) */
+.l2d-antenna {
+  z-index: 1;
+  transform-origin: var(--l2d-antenna-origin, 67.3% 24.6%);
+}
+
+.l2d-ear-l {
+  z-index: 1;
+  transform-origin: var(--l2d-ear-l-origin, 39% 18%);
+}
+
+.l2d-ear-r {
+  z-index: 1;
+  transform-origin: var(--l2d-ear-r-origin, 61% 18%);
+}
+
+.l2d-head-base {
+  z-index: 2;
+}
+
+/* Per-character exact white sclera clip mask keeps high-travel irises strictly beneath upper/lower eyelashes */
+.l2d-iris-clip {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  opacity: 0;
+  -webkit-mask-size: 100% 100%;
+  mask-size: 100% 100%;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  -webkit-mask-position: center;
+  mask-position: center;
+  transition: opacity 45ms ease-out;
+}
+
+.l2d-iris-clip.is-visible {
+  opacity: 1;
+}
+
+.l2d-iris-img {
+  will-change: transform;
+}
+
+/* Eye-only expression patches (blink, starry approval, joyful ^ ^) */
+.l2d-eye-patch {
+  z-index: 4;
+  opacity: 0;
+  transition: opacity 55ms ease-out;
+}
+
+.l2d-eye-patch.is-visible {
+  opacity: 1;
+}
+
+/* Independent mouth lip-sync patch */
+.l2d-mouth-closed {
+  z-index: 5;
+  opacity: 1;
+  transition: opacity 60ms ease-out;
+}
+
+/* Translucent VFX overlays (holographic keyboard console & celebratory starlight aura) */
+.l2d-vfx {
+  z-index: 6;
+  opacity: 0;
+  scale: 0.9;
+  transform-origin: 50% 56%;
+  transition:
+    opacity 180ms ease-out,
+    scale 320ms ease-out;
+}
+
+.l2d-vfx-happy {
+  z-index: 7;
+  transform-origin: 50% 32%;
+}
+
+.l2d-vfx.is-visible {
+  opacity: 1;
+  scale: 1;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .l2d-vfx {
+    transition:
+      opacity 180ms ease-out,
+      scale 340ms var(--l2d-spring-pop);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .l2d-vfx {
+    transition: opacity 160ms ease-out;
+  }
+}

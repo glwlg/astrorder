@@ -62,12 +62,18 @@ describe('ApprovalModeControl', () => {
     expect(getSpy).not.toHaveBeenCalled()
   })
 
-  it('does not present a cached mode as confirmed when the native read fails', async () => {
+  it('does not present a cached mode as confirmed when the native read fails and allows click-to-retry', async () => {
     localStorage.setItem(`astrorder_approval_mode:${testSession.agent_id}:${testSession.id}`, 'full_access')
-    vi.spyOn(api, 'getSessionApprovalMode').mockRejectedValue(new Error('native unavailable'))
+    const getSpy = vi.spyOn(api, 'getSessionApprovalMode')
+      .mockRejectedValueOnce(new Error('native unavailable'))
+      .mockResolvedValueOnce({ mode: 'auto' })
     renderControl()
-    expect(await screen.findByRole('button', { name: '审批模式读取失败' })).toBeDisabled()
+    const retryBtn = await screen.findByRole('button', { name: '审批模式读取失败，点击重试' })
+    expect(retryBtn).toBeEnabled()
     expect(screen.queryByText('完全访问')).not.toBeInTheDocument()
+    fireEvent.click(retryBtn)
+    expect(await screen.findByRole('button', { name: /当前审批模式：帮我批准/ })).toBeInTheDocument()
+    expect(getSpy).toHaveBeenCalledTimes(2)
   })
 
   it('keeps the confirmed mode when a change fails', async () => {

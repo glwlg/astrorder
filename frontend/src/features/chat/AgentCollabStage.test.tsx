@@ -6,6 +6,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Agent, Session, SessionSwarm, Task } from '../../domain/types'
 import { AgentCollabStage, resolveActorOverlaps, type ActorRectSlot } from './AgentCollabStage'
+import { ALL_LIVE2D_CHARACTER_IDS, LIVE2D_CHARACTER_SPECS } from './Live2DMascotRig'
 
 function renderWithProviders(ui: React.ReactElement) {
   const queryClient = new QueryClient({
@@ -148,21 +149,22 @@ describe('AgentCollabStage (Frameless Roaming Companions)', () => {
     expect(screen.queryByRole('button', { name: /已下班子代理/ })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /AGY 摸鱼邻居/ })).not.toBeInTheDocument()
 
-    // Active boss + running Hermes + running subagent task + running peer = 4 roaming bots
+    // Active boss + running Hermes + running subagent task + running peer = 4 roaming Live2D companions
     expect(container.querySelectorAll('button.acs-actor')).toHaveLength(4)
+    expect(container.querySelectorAll('img.acs-bot-sprite')).toHaveLength(0)
     expect(screen.getByText('串门')).toBeInTheDocument()
     expect(screen.queryByText('隔壁')).not.toBeInTheDocument()
-    const spriteSrcs = Array.from(container.querySelectorAll<HTMLImageElement>('img.acs-bot-sprite')).map(
-      (img) => img.getAttribute('src'),
+    const live2dKinds = Array.from(container.querySelectorAll<HTMLElement>('.l2d-rig')).map(
+      (rig) => rig.getAttribute('data-live2d'),
     )
-    expect(spriteSrcs).toContain('/studio-robots/codex/working.webp')
-    expect(spriteSrcs).toContain('/studio-robots/hermes/working.webp')
-    expect(spriteSrcs).toContain('/studio-robots/antigravity/working.webp')
+    expect(live2dKinds).toContain('kuro')
+    expect(live2dKinds).toContain('sora')
+    expect(live2dKinds).toContain('stella')
 
-    // Poke Hermes -> happy.webp + anchored floating mini-card
+    // Poke Hermes -> happy Live2D reaction + anchored floating mini-card
     const hermesBtn = screen.getByRole('button', { name: /Hermes 侦察员/ })
     fireEvent.click(hermesBtn)
-    expect(hermesBtn.querySelector('img.acs-bot-sprite')?.getAttribute('src')).toBe('/studio-robots/hermes/happy.webp')
+    expect(hermesBtn.querySelector('.l2d-rig')?.getAttribute('data-state')).toBe('happy')
     expect(screen.getByRole('region', { name: '小伙伴小名片' })).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: '去它工位' }))
@@ -181,13 +183,14 @@ describe('AgentCollabStage (Frameless Roaming Companions)', () => {
     fireEvent.doubleClick(hermesBtn)
     expect(hermesBtn.getAttribute('data-spinning')).toBe('true')
 
-    // Drop treat spawns floating snack and switches EVERY visible bot to happy.webp
+    // Drop treat spawns floating snack and switches EVERY visible Live2D companion to happy state
     fireEvent.click(screen.getByRole('button', { name: '投喂咖啡' }))
     expect(container.querySelector('.acs-dropped-treat')).not.toBeNull()
-    const happySrcs = Array.from(container.querySelectorAll<HTMLImageElement>('img.acs-bot-sprite')).map(
-      (img) => img.getAttribute('src'),
+    const happyStates = Array.from(container.querySelectorAll<HTMLElement>('.l2d-rig')).map(
+      (rig) => rig.getAttribute('data-state'),
     )
-    expect(happySrcs.every((src) => src?.endsWith('/happy.webp'))).toBe(true)
+    expect(happyStates).toHaveLength(4)
+    expect(happyStates.every((st) => st === 'happy')).toBe(true)
 
     fireEvent.click(screen.getByRole('button', { name: '摇人干活' }))
     expect(onOpenMultiReview).toHaveBeenCalledTimes(1)
@@ -380,16 +383,17 @@ describe('AgentCollabStage (Frameless Roaming Companions)', () => {
     expect(actorEls).toHaveLength(5)
     const kinds = actorEls.map((el) => el.getAttribute('data-model-kind'))
     expect(new Set(kinds).size).toBe(5)
-    expect(kinds[0]).toBe('antigravity')
-    expect(kinds).toContain('studio')
-    expect(kinds).toContain('radar')
-    expect(kinds).toContain('scout')
+    expect(kinds[0]).toBe('stella')
+    expect(kinds).toContain('stella_classic')
+    expect(kinds).toContain('kuro')
+    expect(kinds).toContain('sora')
+    expect(kinds).toContain('mochi')
 
-    // Click boss -> click 换造型 -> model kind advances and persists
+    // Click boss -> click 换造型 -> model kind advances to next Live2D character and persists
     fireEvent.click(actorEls[0])
     const cycleBtn = screen.getByRole('button', { name: '换造型' })
     fireEvent.click(cycleBtn)
-    expect(actorEls[0].getAttribute('data-model-kind')).toBe('codex')
+    expect(actorEls[0].getAttribute('data-model-kind')).toBe('kuro')
   })
 
   it('spawns bots and dropped treats strictly inside measured open whitespace rather than over chat text', () => {
@@ -641,14 +645,196 @@ describe('AgentCollabStage (Frameless Roaming Companions)', () => {
     expect(container.querySelector('.bot-arcade-dock')).toBeNull()
   })
 
-  it('ships all 10 studio robot character WebP sets across all 4 animation states', () => {
+  it('ships all 5 Live2D character organ sets on disk, keeps default offline fallback, and retires legacy Blender directories', () => {
     const robotsRoot = path.resolve(__dirname, '../../../public/studio-robots')
-    const models = ['antigravity', 'codex', 'hermes', 'default', 'scout', 'studio', 'engineer', 'radar', 'scholar', 'catbot']
     const states = ['working', 'idle', 'approval', 'happy']
-    for (const model of models) {
+
+    // Desktop offline fallback directory remains intact
+    for (const state of states) {
+      expect(existsSync(path.join(robotsRoot, 'default', `${state}.webp`)), `default/${state}.webp missing`).toBe(true)
+    }
+
+    // All 5 Live2D characters ship their 4 state previews + every organ WebP declared in LIVE2D_CHARACTER_SPECS
+    for (const id of ALL_LIVE2D_CHARACTER_IDS) {
       for (const state of states) {
-        expect(existsSync(path.join(robotsRoot, model, `${state}.webp`)), `${model}/${state}.webp missing`).toBe(true)
+        expect(existsSync(path.join(robotsRoot, id, `${state}.webp`)), `${id}/${state}.webp missing`).toBe(true)
       }
+      const spec = LIVE2D_CHARACTER_SPECS[id]
+      for (const [layerKey, url] of Object.entries(spec.layers)) {
+        if (!url) continue
+        expect(url.startsWith(`/studio-robots/${id}/layer_`), `invalid layer URL ${url}`).toBe(true)
+        const fileName = url.slice(`/studio-robots/${id}/`.length)
+        expect(existsSync(path.join(robotsRoot, id, fileName)), `${id}/${fileName} (${layerKey}) missing`).toBe(true)
+      }
+    }
+
+    // Legacy retired Blender 3D robot directories are removed
+    for (const legacy of ['antigravity', 'codex', 'hermes', 'scout', 'studio', 'engineer', 'radar', 'scholar', 'catbot']) {
+      expect(existsSync(path.join(robotsRoot, legacy)), `retired Blender dir ${legacy} should be removed`).toBe(false)
+    }
+  })
+
+  it('switches across all 5 Live2D characters via one-click skin strip, renders specialized bones, and shows Live2D bust in arcade', () => {
+    const boss = makeSession({
+      id: 'stella-boss',
+      agent_id: 'local-agy',
+      title: '星序主控',
+      status: 'running',
+    })
+
+    const { container } = renderWithProviders(
+      <AgentCollabStage
+        session={boss}
+        agent={agents['local-agy']}
+        agents={agents}
+        allSessions={[boss]}
+        tasks={[]}
+        messages={[]}
+        collapsed={false}
+        onToggleCollapsed={vi.fn()}
+        onOpenSession={vi.fn()}
+      />,
+    )
+
+    // Antigravity boss defaults directly to Ikaros-inspired Stella ('stella') with wings & flowing back hair
+    const actorBtn = screen.getByRole('button', { name: /星序主控/ })
+    expect(actorBtn.getAttribute('data-model-kind')).toBe('stella')
+    let rig = actorBtn.querySelector<HTMLElement>('.l2d-rig[data-live2d="stella"]')
+    expect(rig).not.toBeNull()
+    expect(rig?.querySelector('.l2d-legs')).not.toBeNull()
+    expect(rig?.querySelector('.l2d-jacket')).not.toBeNull()
+    expect(rig?.querySelector('.l2d-wing-l')).not.toBeNull()
+    expect(rig?.querySelector('.l2d-wing-r')).not.toBeNull()
+    expect(rig?.querySelector('.l2d-back-hair')).not.toBeNull()
+    expect(rig?.querySelector('.l2d-arm-l')).not.toBeNull()
+    expect(rig?.querySelector('.l2d-arm-r')).not.toBeNull()
+    expect(rig?.querySelector('.l2d-iris-clip .l2d-iris-img')).not.toBeNull()
+    expect(rig?.querySelector('.l2d-mouth-closed')).not.toBeNull()
+
+    // Open mini-card and switch to preserved Classic Stella skin (暖白) -> antenna + twin-tails + skirt
+    fireEvent.click(actorBtn)
+    fireEvent.click(screen.getByRole('button', { name: '暖白' }))
+    expect(actorBtn.getAttribute('data-model-kind')).toBe('stella_classic')
+    rig = actorBtn.querySelector<HTMLElement>('.l2d-rig[data-live2d="stella_classic"]')
+    expect(rig?.querySelector('.l2d-antenna')).not.toBeNull()
+    expect(rig?.querySelector('.l2d-back-hair-l')).not.toBeNull()
+    expect(rig?.querySelector('.l2d-back-hair-r')).not.toBeNull()
+    expect(rig?.querySelector('.l2d-skirt')).not.toBeNull()
+
+    // Switch to Kuro (小墨) -> cat ears + wagging tail + skirt
+    fireEvent.click(screen.getByRole('button', { name: '小墨' }))
+    expect(actorBtn.getAttribute('data-model-kind')).toBe('kuro')
+    rig = actorBtn.querySelector<HTMLElement>('.l2d-rig[data-live2d="kuro"]')
+    expect(rig?.querySelector('.l2d-ear-l')).not.toBeNull()
+    expect(rig?.querySelector('.l2d-ear-r')).not.toBeNull()
+    expect(rig?.querySelector('.l2d-tail')).not.toBeNull()
+    expect(rig?.querySelector('.l2d-skirt')).not.toBeNull()
+
+    // Switch to Mochi (柴宝) -> Shiba ears + wagging tail + sparkle celebration
+    fireEvent.click(screen.getByRole('button', { name: '柴宝' }))
+    expect(actorBtn.getAttribute('data-model-kind')).toBe('mochi')
+    rig = actorBtn.querySelector<HTMLElement>('.l2d-rig[data-live2d="mochi"]')
+    expect(rig?.querySelector('.l2d-ear-l')).not.toBeNull()
+    expect(rig?.querySelector('.l2d-ear-r')).not.toBeNull()
+    expect(rig?.querySelector('.l2d-tail')).not.toBeNull()
+    expect(rig?.getAttribute('data-state')).toBe('happy')
+    expect(rig?.getAttribute('data-face')).toBe('happy')
+    expect(rig?.querySelector('.l2d-vfx-happy.is-visible')).not.toBeNull()
+
+    // Pause roaming propagates cleanly to the Live2D rig (WCAG 2.2.2)
+    fireEvent.click(screen.getByRole('button', { name: '暂停散步' }))
+    expect(rig?.getAttribute('data-paused')).toBe('true')
+
+    // Opening BotArcadeModal renders the active Live2D character as a live bust avatar
+    fireEvent.click(screen.getByRole('button', { name: /来一盘/ }))
+    const arcadeBust = container.querySelector('.bot-arcade-avatar.is-live2d .l2d-rig.is-bust[data-live2d="mochi"]')
+    expect(arcadeBust).not.toBeNull()
+  })
+
+  it('keeps Live2D cursor eye/head tracking, wing flapping, and hover wave active even when OS reports prefers-reduced-motion: reduce', () => {
+    const origMatchMedia = window.matchMedia
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: query.includes('prefers-reduced-motion: reduce'),
+      media: query,
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }))
+
+    const rafCallbacks: FrameRequestCallback[] = []
+    const origRaf = window.requestAnimationFrame
+    const origCancelRaf = window.cancelAnimationFrame
+    window.requestAnimationFrame = vi.fn((cb: FrameRequestCallback) => {
+      rafCallbacks.push(cb)
+      return rafCallbacks.length
+    })
+    window.cancelAnimationFrame = vi.fn()
+
+    try {
+      const boss = makeSession({
+        id: 'stella-reduced',
+        agent_id: 'local-agy',
+        title: '星序追视测试',
+        status: 'idle',
+      })
+
+      const { container } = renderWithProviders(
+        <AgentCollabStage
+          session={boss}
+          agent={agents['local-agy']}
+          agents={agents}
+          allSessions={[boss]}
+          tasks={[]}
+          messages={[]}
+          collapsed={false}
+          onToggleCollapsed={vi.fn()}
+          onOpenSession={vi.fn()}
+        />,
+      )
+
+      const rig = container.querySelector<HTMLElement>('.l2d-rig[data-live2d="stella"]')
+      expect(rig).not.toBeNull()
+      vi.spyOn(rig!, 'getBoundingClientRect').mockReturnValue({
+        left: 400,
+        top: 200,
+        width: 144,
+        height: 144,
+        right: 544,
+        bottom: 344,
+        x: 400,
+        y: 200,
+        toJSON: () => ({}),
+      } as DOMRect)
+
+      // Move pointer cleanly to the right & near Stella -> should drive iris, 2.5D head turn, wings, hair & hover wave
+      fireEvent.mouseMove(window, { clientX: 560, clientY: 220 })
+      const t0 = performance.now()
+      for (let step = 1; step <= 18; step += 1) {
+        const batch = rafCallbacks.splice(0, rafCallbacks.length)
+        for (const cb of batch) cb(t0 + step * 24)
+      }
+
+      const iris = rig!.querySelector<HTMLElement>('.l2d-iris-img')
+      const head = rig!.querySelector<HTMLElement>('.l2d-head-group')
+      const armR = rig!.querySelector<HTMLElement>('.l2d-arm-r')
+      const wingL = rig!.querySelector<HTMLElement>('.l2d-wing-l')
+      const wingR = rig!.querySelector<HTMLElement>('.l2d-wing-r')
+      const backHair = rig!.querySelector<HTMLElement>('.l2d-back-hair')
+
+      expect(iris?.style.translate).not.toBe('')
+      expect(iris?.style.translate).not.toBe('0% 0%')
+      expect(head?.style.transform).toContain('rotateY(')
+      expect(armR?.style.rotate).not.toBe('0deg')
+      expect(wingL?.style.rotate).not.toBe('0deg')
+      expect(wingR?.style.rotate).not.toBe('0deg')
+      expect(backHair?.style.rotate).not.toBe('0deg')
+    } finally {
+      window.matchMedia = origMatchMedia
+      window.requestAnimationFrame = origRaf
+      window.cancelAnimationFrame = origCancelRaf
     }
   })
 

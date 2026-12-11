@@ -68,7 +68,7 @@ export function ApprovalModeControl({
   const isOfficeMode = useIsOfficeExperience(session)
   const queryClient = useQueryClient()
   const [opened, setOpened] = useState(false)
-  const { data, isError } = useQuery({
+  const { data, isError, isFetching, refetch } = useQuery({
     queryKey: ['astrorder', 'approval-mode', session.agent_id, session.id],
     queryFn: async () => {
       const res = await api.getSessionApprovalMode(session.id, session.agent_id)
@@ -109,7 +109,10 @@ export function ApprovalModeControl({
 
   if (!supported) return null
   if (!currentMode || isError) {
-    const label = isError ? '审批模式读取失败' : '正在读取审批模式'
+    const canRetry = isError && !isFetching && !disabled
+    const label = isError
+      ? (isFetching ? '正在重新读取审批模式' : '审批模式读取失败，点击重试')
+      : '正在读取审批模式'
     if (iconOnly) {
       const FallbackIcon = isError ? ApprovalFullIcon : ApprovalAutoIcon
       return (
@@ -117,15 +120,26 @@ export function ApprovalModeControl({
           <button
             type="button"
             className="approval-mode-capsule is-icon-only"
-            disabled
+            disabled={!canRetry}
             aria-label={label}
+            onClick={canRetry ? () => { void refetch() } : undefined}
           >
             <FallbackIcon size={19} className="approval-mode-capsule-icon" aria-hidden="true" />
           </button>
         </Tooltip>
       )
     }
-    return <button type="button" className="approval-mode-capsule" disabled aria-label={label}>{label}</button>
+    return (
+      <button
+        type="button"
+        className="approval-mode-capsule"
+        disabled={!canRetry}
+        aria-label={label}
+        onClick={canRetry ? () => { void refetch() } : undefined}
+      >
+        {label}
+      </button>
+    )
   }
 
   const ActiveIcon = activeItem.icon

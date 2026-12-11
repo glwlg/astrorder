@@ -36,6 +36,13 @@ import { scopeKey } from '../../domain/semantics'
 import type { Agent, AgentKind, Message, Session, SessionSwarm, Task } from '../../domain/types'
 import { useAstrorderStore } from '../../state/store'
 import { BotArcadeModal } from './BotArcadeModal'
+import {
+  ALL_LIVE2D_CHARACTER_IDS,
+  LIVE2D_CHARACTER_SPECS,
+  Live2DMascotRig,
+  getLive2DCharacterLayerUrls,
+  type Live2DCharacterId,
+} from './Live2DMascotRig'
 import './agentCollabStage.css'
 
 export interface AgentCollabStageProps {
@@ -59,17 +66,7 @@ export interface AgentCollabStageProps {
   onOpenMultiReview?: () => void
 }
 
-export type RobotModelKind =
-  | 'antigravity'
-  | 'codex'
-  | 'hermes'
-  | 'default'
-  | 'scout'
-  | 'studio'
-  | 'engineer'
-  | 'radar'
-  | 'scholar'
-  | 'catbot'
+export type RobotModelKind = Live2DCharacterId
 type RobotSpriteState = 'working' | 'idle' | 'approval' | 'happy'
 type ActorVariant = 'boss' | 'worker' | 'peer'
 type BubbleTone = 'working' | 'approval' | 'cheer' | 'idle' | 'chat'
@@ -123,43 +120,16 @@ interface ActiveBanter {
   listenerLine: string
 }
 
-const ALL_ROBOT_MODELS: readonly RobotModelKind[] = [
-  'antigravity',
-  'codex',
-  'hermes',
-  'default',
-  'scout',
-  'studio',
-  'engineer',
-  'radar',
-  'scholar',
-  'catbot',
-]
+const ALL_ROBOT_MODELS: readonly RobotModelKind[] = ALL_LIVE2D_CHARACTER_IDS
 
-const VARIANT_POOL: readonly RobotModelKind[] = [
-  'catbot',
-  'scout',
-  'studio',
-  'engineer',
-  'radar',
-  'scholar',
-  'default',
-  'codex',
-  'hermes',
-  'antigravity',
-]
+const VARIANT_POOL: readonly RobotModelKind[] = ALL_LIVE2D_CHARACTER_IDS
 
 const ROBOT_MODEL_LABELS: Record<RobotModelKind, string> = {
-  antigravity: '暖白星序',
-  codex: '炭黑极客',
-  hermes: '陶金飞翼',
-  default: '银灰复古',
-  scout: '雾绿侦察',
-  studio: '珊瑚画师',
-  engineer: '赭黄工匠',
-  radar: '钢蓝监听',
-  scholar: '燕麦学者',
-  catbot: '瓷白猫耳',
+  stella: LIVE2D_CHARACTER_SPECS.stella.label,
+  kuro: LIVE2D_CHARACTER_SPECS.kuro.label,
+  sora: LIVE2D_CHARACTER_SPECS.sora.label,
+  mochi: LIVE2D_CHARACTER_SPECS.mochi.label,
+  stella_classic: LIVE2D_CHARACTER_SPECS.stella_classic.label,
 }
 
 const SKIN_OVERRIDE_STORAGE_KEY = 'astrorder:collab-stage-skins'
@@ -254,19 +224,16 @@ function isActivelyWorkingState(state: CollabState): boolean {
 function preferredRoleRobotKind(unit: CollabUnit): RobotModelKind | null {
   const hint = `${unit.role} ${unit.name}`
   if (/image|design|ui|art|css|stitch|video|blender|3d|生图|设计|美工|视频|剧场|画/i.test(hint)) {
-    return 'studio'
-  }
-  if (/monitor|watch|guard|ci|ops|deploy|alert|巡检|监控|部署|值守/i.test(hint)) {
-    return 'radar'
+    return 'stella_classic'
   }
   if (/research|explore|search|scout|investigat|调研|检索|分析|侦察/i.test(hint)) {
-    return 'scout'
+    return 'sora'
   }
   if (/review|audit|doc|plan|write|digest|meeting|审查|文档|复盘|写作|会议/i.test(hint)) {
-    return 'scholar'
+    return 'mochi'
   }
-  if (/build|test|code|fix|debug|dev|backend|frontend|runner|编译|测试|开发|工程|单测/i.test(hint)) {
-    return 'engineer'
+  if (/build|test|code|fix|debug|dev|backend|frontend|runner|monitor|watch|guard|ci|ops|deploy|alert|编译|测试|开发|工程|单测|巡检|监控|部署|值守/i.test(hint)) {
+    return 'kuro'
   }
   return null
 }
@@ -281,10 +248,10 @@ function hashIndex(seed: string, length: number): number {
 
 function resolveRobotModelKind(agentKind?: string): RobotModelKind {
   const k = (agentKind || '').toLowerCase()
-  if (k === 'antigravity' || k === 'antigravity-ssh' || k.includes('agy')) return 'antigravity'
-  if (k === 'codex') return 'codex'
-  if (k === 'hermes') return 'hermes'
-  return 'default'
+  if (k === 'antigravity' || k === 'antigravity-ssh' || k.includes('agy')) return 'stella'
+  if (k === 'codex') return 'kuro'
+  if (k === 'hermes') return 'sora'
+  return 'mochi'
 }
 
 function assignRoomRobotModels(
@@ -312,7 +279,7 @@ function assignRoomRobotModels(
   for (const unit of units) {
     if (assigned[unit.id]) continue
     const base = resolveRobotModelKind(unit.agentKind)
-    if (base !== 'default' && !used.has(base)) {
+    if (unit.agentKind && !used.has(base)) {
       assigned[unit.id] = base
       used.add(base)
       continue
@@ -358,10 +325,6 @@ function resolveRobotSpriteState(
   if (state === 'approval') return 'approval'
   if (state === 'working') return 'working'
   return 'idle'
-}
-
-function robotSpriteUrl(kind: RobotModelKind, spriteState: RobotSpriteState): string {
-  return `/studio-robots/${kind}/${spriteState}.webp`
 }
 
 function actorBoxSize(variant: ActorVariant): { w: number; h: number } {
@@ -1017,8 +980,10 @@ export const AgentCollabStage = memo(function AgentCollabStage({
   useEffect(() => {
     if (collapsed || typeof Image === 'undefined') return
     for (const kind of visibleKindsKey.split(',').filter(Boolean) as RobotModelKind[]) {
-      const preload = new Image()
-      preload.src = robotSpriteUrl(kind, 'happy')
+      for (const src of getLive2DCharacterLayerUrls(kind)) {
+        const preload = new Image()
+        preload.src = src
+      }
     }
   }, [collapsed, visibleKindsKey])
 
@@ -1549,10 +1514,7 @@ export const AgentCollabStage = memo(function AgentCollabStage({
     [stageGeom],
   )
 
-  function handleCycleSkin(unit: CollabUnit) {
-    const current = roomModels[unit.id] || resolveRobotModelKind(unit.agentKind)
-    const idx = ALL_ROBOT_MODELS.indexOf(current)
-    const next = ALL_ROBOT_MODELS[(idx + 1) % ALL_ROBOT_MODELS.length]
+  function handleSelectSkin(unit: CollabUnit, next: RobotModelKind) {
     setSkinOverrides((prev) => {
       const updated = { ...prev, [unit.id]: next }
       writeStoredSkins(updated)
@@ -1563,6 +1525,13 @@ export const AgentCollabStage = memo(function AgentCollabStage({
     pokeTimerRef.current = window.setTimeout(() => {
       setPokedId((curr) => (curr === unit.id ? null : curr))
     }, 1200)
+  }
+
+  function handleCycleSkin(unit: CollabUnit) {
+    const current = roomModels[unit.id] || resolveRobotModelKind(unit.agentKind)
+    const idx = ALL_ROBOT_MODELS.indexOf(current)
+    const next = ALL_ROBOT_MODELS[(idx + 1) % ALL_ROBOT_MODELS.length]
+    handleSelectSkin(unit, next)
   }
 
   function handleDropTreat() {
@@ -1720,8 +1689,8 @@ export const AgentCollabStage = memo(function AgentCollabStage({
     if (!selectedEntry) return null
     const body = bodiesRef.current.get(selectedEntry.unit.id)
     const { w: boxW, h: boxH } = actorBoxSize(selectedEntry.variant)
-    const cardW = 244
-    const cardH = 128
+    const cardW = 248
+    const cardH = 158
     const bx = body ? body.x : stageGeom.rightLimit - boxW
     const by = body ? body.y : 120
     const preferRight = body?.zoneSide === 'left' && bx + boxW + 12 + cardW <= stageGeom.w - 14
@@ -1759,7 +1728,7 @@ export const AgentCollabStage = memo(function AgentCollabStage({
         </div>
       )}
 
-      {/* Frameless freely-roaming 3D Blender mini-bots */}
+      {/* Frameless freely-roaming Live2D companions */}
       {stageRoster.map(({ unit, variant }, idx) => {
         const isPoked = pokedId === unit.id
         const isSpinning = spinningId === unit.id
@@ -1770,7 +1739,6 @@ export const AgentCollabStage = memo(function AgentCollabStage({
         const bubble = pickActorBubble(unit)
         const modelKind = roomModels[unit.id] || resolveRobotModelKind(unit.agentKind)
         const spriteState = resolveRobotSpriteState(unit.state, excited)
-        const spriteSrc = robotSpriteUrl(modelKind, spriteState)
 
         const { w: boxW, h: boxH } = actorBoxSize(variant)
         const body = bodiesRef.current.get(unit.id)
@@ -1821,15 +1789,17 @@ export const AgentCollabStage = memo(function AgentCollabStage({
               <div className="acs-bot-figure">
                 <span className="acs-floor-shadow" aria-hidden="true" />
                 <div className="acs-bot-gait">
-                  <img
-                    className="acs-bot-sprite"
-                    src={spriteSrc}
-                    alt=""
-                    aria-hidden="true"
-                    width={256}
-                    height={256}
-                    decoding="async"
-                    draggable={false}
+                  <Live2DMascotRig
+                    characterId={modelKind}
+                    spriteState={spriteState}
+                    bubbleText={bubble.text}
+                    paused={roamPaused}
+                    impulseKey={
+                      (pokeCounts[unit.id] || 0) +
+                      (isSpinning ? 100 : 0) +
+                      (isLanded ? 200 : 0) +
+                      coffeeWave * 10
+                    }
                   />
                 </div>
                 {unit.state === 'working' && !excited && (
@@ -1930,6 +1900,26 @@ export const AgentCollabStage = memo(function AgentCollabStage({
               <IconPalette size={13} aria-hidden="true" />
               <span>换造型</span>
             </button>
+          </div>
+          <div className="acs-skin-strip" role="group" aria-label="选择 Live2D 形象">
+            {ALL_ROBOT_MODELS.map((skinId) => {
+              const currentSkin =
+                roomModels[selectedUnit.id] || resolveRobotModelKind(selectedUnit.agentKind)
+              const spec = LIVE2D_CHARACTER_SPECS[skinId]
+              const active = currentSkin === skinId
+              return (
+                <button
+                  key={skinId}
+                  type="button"
+                  className={`acs-skin-chip${active ? ' is-active' : ''}`}
+                  aria-pressed={active}
+                  title={spec.label}
+                  onClick={() => handleSelectSkin(selectedUnit, skinId)}
+                >
+                  {spec.shortLabel}
+                </button>
+              )
+            })}
           </div>
         </div>
       )}

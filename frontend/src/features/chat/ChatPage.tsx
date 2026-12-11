@@ -28,7 +28,7 @@ import { AgentKindBadge } from '../../components/SessionRuntimeFacts'
 import { agentKindLabel } from '../../components/AgentBrandIcon'
 import { isDisconnectedSessionRoute, selectApprovals, selectCommands, selectOutbox, selectSessions, selectTasks, useAstrorderStore } from '../../state/store'
 import { useSessionResources } from '../../hooks/useAstrorderData'
-import { isAntigravityAgent, useSessionSwarm } from '../../hooks/useSessionSwarm'
+import { isHermesAgent, supportsSessionSwarm, useSessionSwarm } from '../../hooks/useSessionSwarm'
 import { useSessionSchedules } from '../../hooks/useSessionSchedules'
 import { useSessionCheckpoints } from '../../hooks/useSessionCheckpoints'
 import { ChatComposer } from './ChatComposer'
@@ -429,7 +429,8 @@ function ChatPageBody() {
     () => (sessionSchedules.data || []).filter((item) => item.enabled).length,
     [sessionSchedules.data],
   )
-  const showSwarmPanel = !isOfficeMode && isAntigravityAgent(agent)
+  const showSwarmPanel = !isOfficeMode && supportsSessionSwarm(agent)
+  const swarmPanelTerm = isHermesAgent(agent) ? '子代理' : 'Swarm'
   const sessionExportMarkdown = useMemo(() => {
     if (!isOfficeMode || messages.length === 0) return ''
     const title = selected?.title?.trim() || '办公对话记录'
@@ -695,10 +696,10 @@ function ChatPageBody() {
                         : '定时任务 · 文档与产物'
                       : showSwarmPanel
                         ? sessionSwarm.data?.active
-                          ? 'Swarm 运行中 · 定时 · 产物'
+                          ? `${swarmPanelTerm}运行中 · 定时 · 产物`
                           : enabledScheduleCount > 0
-                            ? `Swarm · ${enabledScheduleCount} 个定时运行中 · 产物`
-                            : 'Swarm · 定时 · 产物'
+                            ? `${swarmPanelTerm} · ${enabledScheduleCount} 个定时运行中 · 产物`
+                            : `${swarmPanelTerm} · 定时 · 产物`
                         : enabledScheduleCount > 0
                           ? `${enabledScheduleCount} 个定时运行中 · 产物`
                           : '定时 · 产物'
@@ -711,10 +712,10 @@ function ChatPageBody() {
                     aria-label={
                       changesOpened
                         ? showSwarmPanel
-                          ? '收起 Swarm、定时与产物悬浮面板'
+                          ? `收起 ${swarmPanelTerm}、定时与产物悬浮面板`
                           : '收起定时与产物悬浮面板'
                         : showSwarmPanel
-                          ? '打开 Swarm、定时与产物悬浮面板'
+                          ? `打开 ${swarmPanelTerm}、定时与产物悬浮面板`
                           : '打开定时与产物悬浮面板'
                     }
                     aria-expanded={changesOpened}
