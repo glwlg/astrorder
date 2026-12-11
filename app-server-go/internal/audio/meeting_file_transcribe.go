@@ -117,10 +117,10 @@ func (s *Service) transcribeMeetingPCM16(ctx context.Context, pcm16 []byte) (Mee
 	durationSec := len(pcm16) / (VADSampleRate * 2)
 
 	vadCfg := VADConfig{
-		Threshold:          0.45,
-		MinSilenceDuration: 0.50,
+		Threshold:          0.48,
+		MinSilenceDuration: 0.35,
 		MinSpeechDuration:  0.35,
-		MaxSpeechDuration:  15.0,
+		MaxSpeechDuration:  8.0,
 		WindowSize:         vadFrameSize,
 	}
 	vad, neural := s.voiceprint.NewVAD(vadCfg)
@@ -167,32 +167,34 @@ func (s *Service) transcribeMeetingPCM16(ctx context.Context, pcm16 []byte) (Mee
 	segments := make([]DiarizedMeetingSegment, 0, len(chunks))
 	segIndex := make(map[string]int, len(chunks))
 
-	for _, ck := range chunks {
-		if ctx.Err() != nil {
-			return MeetingTranscribeResponse{}, ctx.Err()
+	for _, rawChunk := range chunks {
+		for _, ck := range diarizer.SplitChunkBySpeakerChange(rawChunk) {
+			if ctx.Err() != nil {
+				return MeetingTranscribeResponse{}, ctx.Err()
+			}
+			text, err := s.plugin.TranscribePCM(ctx, ck.PCM16)
+			if err != nil {
+				return MeetingTranscribeResponse{}, err
+			}
+			text = strings.TrimSpace(text)
+			if text == "" {
+				continue
+			}
+			sec := int(ck.StartSeconds())
+			segID := randomAudioID("seg")
+			assign := diarizer.AssignUtterance(segID, "", ck.StartSeconds(), ck.PCM16)
+			segIndex[segID] = len(segments)
+			segments = append(segments, DiarizedMeetingSegment{
+				ID:        segID,
+				Timestamp: formatMeetingClock(sec),
+				Seconds:   sec,
+				Speaker:   assign.Speaker,
+				ClusterID: assign.ClusterID,
+				ProfileID: assign.ProfileID,
+				Text:      text,
+				Kind:      "speech",
+			})
 		}
-		text, err := s.plugin.TranscribePCM(ctx, ck.PCM16)
-		if err != nil {
-			return MeetingTranscribeResponse{}, err
-		}
-		text = strings.TrimSpace(text)
-		if text == "" {
-			continue
-		}
-		sec := int(ck.StartSeconds())
-		segID := randomAudioID("seg")
-		assign := diarizer.AssignUtterance(segID, "", ck.StartSeconds(), ck.PCM16)
-		segIndex[segID] = len(segments)
-		segments = append(segments, DiarizedMeetingSegment{
-			ID:        segID,
-			Timestamp: formatMeetingClock(sec),
-			Seconds:   sec,
-			Speaker:   assign.Speaker,
-			ClusterID: assign.ClusterID,
-			ProfileID: assign.ProfileID,
-			Text:      text,
-			Kind:      "speech",
-		})
 	}
 
 	// Stage 2: Global AHC voiceprint refinement across all utterances.
@@ -309,9 +311,15 @@ func (s *Service) handleSpeakerProfiles(w http.ResponseWriter, r *http.Request) 
 		}
 		profile, err := s.speakerProfiles.UpsertByName(r.Context(), req.Name, emb, sampleCount)
 		if err != nil {
+			var collisionErr *SpeakerProfileCollisionError
+			if errors.As(err, &collisionErr) {
+				writeJSONError(w, http.StatusConflict, err.Error())
+				return
+			}
 			writeJSONError(w, http.StatusBadRequest, err.Error())
 			return
 		}
+		s.notifySpeakerProfilesUpdated(r.Context(), req.SessionID, req.ClusterID, req.SegmentID, profile.Name, profile.ID)
 		writeJSON(w, http.StatusOK, profile)
 
 	case http.MethodPatch:
@@ -328,6 +336,7 @@ func (s *Service) handleSpeakerProfiles(w http.ResponseWriter, r *http.Request) 
 			writeJSONError(w, http.StatusBadRequest, err.Error())
 			return
 		}
+		s.notifySpeakerProfilesUpdated(r.Context(), "", "", "", updated.Name, updated.ID)
 		writeJSON(w, http.StatusOK, updated)
 
 	case http.MethodDelete:
@@ -336,6 +345,7 @@ func (s *Service) handleSpeakerProfiles(w http.ResponseWriter, r *http.Request) 
 			writeJSONError(w, http.StatusBadRequest, err.Error())
 			return
 		}
+		s.notifySpeakerProfilesUpdated(r.Context(), "", "", "", "", "")
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id})
 
 	default:
@@ -431,9 +441,15 @@ func (s *Service) handleEnrollSpeakerFromAudio(w http.ResponseWriter, r *http.Re
 
 	profile, err := s.speakerProfiles.UpsertByName(r.Context(), name, emb, 1)
 	if err != nil {
+		var collisionErr *SpeakerProfileCollisionError
+		if errors.As(err, &collisionErr) {
+			writeJSONError(w, http.StatusConflict, err.Error())
+			return
+		}
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	s.notifySpeakerProfilesUpdated(r.Context(), "", "", "", profile.Name, profile.ID)
 	writeJSON(w, http.StatusOK, profile)
 }
 

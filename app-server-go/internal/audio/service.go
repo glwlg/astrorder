@@ -100,11 +100,16 @@ type Service struct {
 	meetingWhisperHook MeetingWhisperHook
 	hookMu             sync.RWMutex
 	appCtx             context.Context
-	activeStreamsMu      sync.Mutex
-	activeStreams        map[int]context.CancelFunc
-	activeMeetingStreams int
-	nextStreamID         int
-	streamWg             sync.WaitGroup
+	activeStreamsMu             sync.Mutex
+	activeStreams               map[int]context.CancelFunc
+	activeMeetingStreams        int
+	activeConciergeNativeID     int
+	activeConciergeNativeCancel context.CancelFunc
+	activeConciergeNativeDone   chan struct{}
+	nextStreamID                int
+	streamWg                    sync.WaitGroup
+	activeDiarizersMu    sync.RWMutex
+	activeDiarizers      map[string]*MeetingDiarizer
 }
 
 func NewService(options Options) (*Service, error) {
@@ -133,6 +138,7 @@ func NewService(options Options) (*Service, error) {
 		sessionCache:    newSessionEmbeddingCache(),
 		appCtx:          appCtx,
 		activeStreams:   make(map[int]context.CancelFunc),
+		activeDiarizers: make(map[string]*MeetingDiarizer),
 	}
 
 	// Restore startup state preserving user preference without implicit download
@@ -231,11 +237,17 @@ func (s *Service) registerStreamWithKind(cancel context.CancelFunc, isMeeting bo
 	s.nextStreamID++
 	id := s.nextStreamID
 	s.activeStreams[id] = cancel
+	var preemptConciergeCancel context.CancelFunc
 	if isMeeting {
 		s.activeMeetingStreams++
+		preemptConciergeCancel = s.activeConciergeNativeCancel
 	}
 	s.streamWg.Add(1)
 	s.activeStreamsMu.Unlock()
+
+	if preemptConciergeCancel != nil {
+		preemptConciergeCancel()
+	}
 
 	var once sync.Once
 	return id, func() {
@@ -248,6 +260,104 @@ func (s *Service) registerStreamWithKind(cancel context.CancelFunc, isMeeting bo
 			s.activeStreamsMu.Unlock()
 			s.streamWg.Done()
 		})
+	}
+}
+
+// claimNativeConciergeStream enforces single-slot ownership for native WASAPI
+// concierge microphone capture: any prior/orphaned native concierge stream is
+// cancelled and awaited before the new stream acquires the OS microphone.
+func (s *Service) claimNativeConciergeStream(ctx context.Context, cancel context.CancelFunc) func() {
+	s.activeStreamsMu.Lock()
+	prevCancel := s.activeConciergeNativeCancel
+	prevDone := s.activeConciergeNativeDone
+	s.nextStreamID++
+	myID := s.nextStreamID
+	myDone := make(chan struct{})
+	s.activeConciergeNativeID = myID
+	s.activeConciergeNativeCancel = cancel
+	s.activeConciergeNativeDone = myDone
+	s.activeStreamsMu.Unlock()
+
+	if prevCancel != nil {
+		prevCancel()
+	}
+	if prevDone != nil {
+		select {
+		case <-prevDone:
+		case <-time.After(2 * time.Second):
+		case <-ctx.Done():
+		}
+	}
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			s.activeStreamsMu.Lock()
+			if s.activeConciergeNativeID == myID {
+				s.activeConciergeNativeID = 0
+				s.activeConciergeNativeCancel = nil
+				s.activeConciergeNativeDone = nil
+			}
+			s.activeStreamsMu.Unlock()
+			close(myDone)
+		})
+	}
+}
+
+func (s *Service) registerDiarizer(d *MeetingDiarizer) func() {
+	if s == nil || d == nil || d.SessionID() == "" {
+		return func() {}
+	}
+	sid := d.SessionID()
+	s.activeDiarizersMu.Lock()
+	if s.activeDiarizers == nil {
+		s.activeDiarizers = make(map[string]*MeetingDiarizer)
+	}
+	s.activeDiarizers[sid] = d
+	s.activeDiarizersMu.Unlock()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			s.activeDiarizersMu.Lock()
+			if cur, ok := s.activeDiarizers[sid]; ok && cur == d {
+				delete(s.activeDiarizers, sid)
+			}
+			s.activeDiarizersMu.Unlock()
+		})
+	}
+}
+
+func (s *Service) notifySpeakerProfilesUpdated(ctx context.Context, targetSessionID, targetClusterID, targetSegmentID, targetName, targetProfileID string) {
+	if s == nil || s.speakerProfiles == nil {
+		return
+	}
+	profiles, err := s.speakerProfiles.List(ctx)
+	if err != nil {
+		return
+	}
+
+	s.activeDiarizersMu.RLock()
+	active := make([]*MeetingDiarizer, 0, len(s.activeDiarizers))
+	var targetDiarizer *MeetingDiarizer
+	cleanTargetSession := strings.TrimSpace(targetSessionID)
+	for sid, d := range s.activeDiarizers {
+		active = append(active, d)
+		if cleanTargetSession != "" && sid == cleanTargetSession {
+			targetDiarizer = d
+		}
+	}
+	s.activeDiarizersMu.RUnlock()
+
+	for _, d := range active {
+		d.ReloadProfiles(profiles)
+	}
+	if targetDiarizer != nil && strings.TrimSpace(targetName) != "" {
+		if strings.TrimSpace(targetClusterID) != "" {
+			targetDiarizer.RenameCluster(targetClusterID, targetName, targetProfileID)
+		} else if strings.TrimSpace(targetSegmentID) != "" {
+			targetDiarizer.ReassignSegment(targetSegmentID, targetName, targetProfileID)
+		}
 	}
 }
 

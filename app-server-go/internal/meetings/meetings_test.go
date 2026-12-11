@@ -546,3 +546,391 @@ func TestMeetingActionItemsTodoParity(t *testing.T) {
 		t.Fatalf("expected 2 total items (1 open, 1 done) after delete, got %+v", listResp)
 	}
 }
+
+type captureMeetingEventPub struct {
+	events []struct {
+		typ  string
+		data map[string]any
+	}
+}
+
+func (c *captureMeetingEventPub) Publish(_ context.Context, eventType string, data map[string]any) error {
+	c.events = append(c.events, struct {
+		typ  string
+		data map[string]any
+	}{typ: eventType, data: data})
+	return nil
+}
+
+func TestSaveMeetingPublishesCompletedEventOnlyAfterFinalization(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "meetings_lifecycle.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	pub := &captureMeetingEventPub{}
+	h := NewHandler(Options{
+		Store:      st,
+		Authorizer: allowAllAuth{},
+		EventPub:   pub,
+	})
+
+	postMeeting := func(rec MeetingRecord) MeetingRecord {
+		t.Helper()
+		b, _ := json.Marshal(rec)
+		rr := httptest.NewRecorder()
+		h.ServeHTTP(rr, httptest.NewRequest(http.MethodPost, BasePath, strings.NewReader(string(b))))
+		if rr.Code != http.StatusOK {
+			t.Fatalf("POST /api/v1/meetings status=%d body=%s", rr.Code, rr.Body.String())
+		}
+		var out MeetingRecord
+		if err := json.Unmarshal(rr.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+
+	inProgress := false
+	finalized := true
+
+	// 1. Recording just started -> initial auto-save with empty summary MUST NOT fire meeting.completed
+	draft := postMeeting(MeetingRecord{
+		Title:     "会议纪要 2026-12-10",
+		Completed: &inProgress,
+	})
+	if len(pub.events) != 0 {
+		t.Fatalf("expected 0 events on initial live recording save, got %+v", pub.events)
+	}
+
+	// 2. Mid-meeting incremental summary while still recording (completed=false) MUST NOT fire meeting.completed
+	_ = postMeeting(MeetingRecord{
+		ID:        draft.ID,
+		Title:     "数据治理对接会",
+		Summary:   "进行中的增量摘要",
+		Completed: &inProgress,
+	})
+	if len(pub.events) != 0 {
+		t.Fatalf("expected 0 events on mid-meeting incremental save, got %+v", pub.events)
+	}
+
+	// 3. Empty meeting with omitted Completed MUST NOT fire meeting.completed
+	_ = postMeeting(MeetingRecord{
+		Title: "空标题草稿",
+	})
+	if len(pub.events) != 0 {
+		t.Fatalf("expected 0 events on empty draft without summary, got %+v", pub.events)
+	}
+
+	// 4. Meeting ends and final summary completes -> MUST publish exactly ONE rich meeting.completed event
+	_ = postMeeting(MeetingRecord{
+		ID:              draft.ID,
+		Title:           "数据治理对接会",
+		MeetingDate:     "2026-12-10",
+		DurationSeconds: 1800,
+		Participants:    []string{"马总", "张辉"},
+		Summary:         "明确子企业派单与费用归属原则",
+		MinutesMarkdown: "## 核心结论\n谁派单谁买单。",
+		Decisions:       []string{"子企业工作单统一走治理审批"},
+		ActionItems: []MeetingActionItem{
+			{Text: "输出派单规范初稿", Owner: "张辉", DueDate: "2026-12-12"},
+		},
+		Completed: &finalized,
+	})
+	if len(pub.events) != 1 || pub.events[0].typ != "meeting.completed" {
+		t.Fatalf("expected exactly 1 meeting.completed event on finalization, got %+v", pub.events)
+	}
+	evData := pub.events[0].data
+	if evData["title"] != "数据治理对接会" || evData["decisions"] == "" || evData["action_items_summary"] == "" || evData["minutes_markdown"] == "" {
+		t.Fatalf("expected rich completed meeting payload, got %+v", evData)
+	}
+
+	// 5. Follow-up edit on already-completed meeting MUST NOT re-fire duplicate meeting.completed
+	_ = postMeeting(MeetingRecord{
+		ID:        draft.ID,
+		Title:     "数据治理对接会（修订）",
+		Summary:   "明确子企业派单与费用归属原则",
+		Completed: &finalized,
+	})
+	if len(pub.events) != 1 {
+		t.Fatalf("expected no duplicate meeting.completed event on follow-up edit, got %d", len(pub.events))
+	}
+}
+
+func TestIncrementalSummarizeMonotonicallyPreservesEarlierTopicsAndActionItems(t *testing.T) {
+	st := openTestStore(t)
+	mockLLM := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		// Simulate an LLM that only summarizes the latest 41:07 chunk and drops earlier 00:15 / 12:30 items!
+		_, _ = w.Write([]byte(`{
+			"model": "guolian-llm-max",
+			"choices": [{
+				"message": {
+					"content": "{\"title\":\"期货合并项目分期推进\",\"summary\":\"围绕分期推进与元数据归集达成共识。\",\"topics\":[{\"timestamp\":\"41:07\",\"title\":\"元数据修改条目确认\",\"detail\":\"明确具体修改条目及理由。\"}],\"decisions\":[\"补充二四年可信文件\"],\"risks\":[\"字段归集粒度仍偏粗\"],\"action_items\":[{\"text\":\"整理修改清单\",\"owner\":\"于丹丽\",\"priority\":\"high\"}]}"
+				}
+			}]
+		}`))
+	}))
+	defer mockLLM.Close()
+
+	h := NewHandler(Options{Store: st, Authorizer: allowAllAuth{}, HTTPClient: mockLLM.Client()}).(*handler)
+	_, err := h.saveSettings(context.Background(), MeetingSettings{
+		ModelSource: "custom",
+		BaseURL:     mockLLM.URL + "/v1",
+		APIKey:      "sk-test",
+		Model:       "guolian-llm-max",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	resp, err := h.Summarize(context.Background(), SummarizeRequest{
+		Title:           "期货合并项目分期推进",
+		MeetingDate:     "2026-12-10",
+		Incremental:     true,
+		Force:           true,
+		PreviousSummary: "前期梳理了分期节奏与治理范围。",
+		PreviousTopics: []MeetingTopic{
+			{Timestamp: "00:15", Title: "分期推进节奏", Detail: "确定一期先整合核心交易台账。"},
+			{Timestamp: "12:30", Title: "组织与职责分工", Detail: "明确数据治理牵头部门。"},
+		},
+		PreviousDecisions: []string{"一期先整合核心交易台账"},
+		PreviousRisks:     []string{"历史系统接口文档不完整"},
+		PreviousActionItems: []MeetingActionItem{
+			{ID: "act_early", Text: "梳理核心接口清单", Owner: "张辉", Status: "open"},
+		},
+		NewTranscript: "[41:07] 于丹丽：需要明确原具体哪一条要修改。",
+	})
+	if err != nil {
+		t.Fatalf("Summarize: %v", err)
+	}
+	if len(resp.Topics) != 3 {
+		t.Fatalf("expected all 3 chronological topics preserved (00:15, 12:30, 41:07), got %+v", resp.Topics)
+	}
+	if resp.Topics[0].Timestamp != "00:15" || resp.Topics[1].Timestamp != "12:30" || resp.Topics[2].Timestamp != "41:07" {
+		t.Fatalf("expected topics in chronological order, got %+v", resp.Topics)
+	}
+	if len(resp.Decisions) != 2 || len(resp.Risks) != 2 || len(resp.ActionItems) != 2 {
+		t.Fatalf("expected monotonic merge of decisions/risks/actions, got d=%v r=%v a=%+v", resp.Decisions, resp.Risks, resp.ActionItems)
+	}
+	if resp.ActionItems[0].ID != "act_early" {
+		t.Fatalf("expected early action item preserved with ID act_early, got %+v", resp.ActionItems)
+	}
+	if !strings.Contains(resp.MinutesMarkdown, "00:15") || !strings.Contains(resp.MinutesMarkdown, "41:07") {
+		t.Fatalf("expected re-rendered markdown to contain both 00:15 and 41:07, got:\n%s", resp.MinutesMarkdown)
+	}
+}
+
+func TestSummarizeTruncatedHalfJSONNeverLeaksOrWipesHistory(t *testing.T) {
+	st := openTestStore(t)
+	var nextPayload string
+	callCount := 0
+	mockLLM := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		callCount++
+		w.Header().Set("Content-Type", "application/json")
+		body := nextPayload
+		if nextPayload == "__RETRY_ONCE__" {
+			if callCount == 1 {
+				body = `{"title":"截断到一半`
+			} else {
+				body = `{"title":"完整终稿标题","summary":"覆盖从头到尾的完整纪要。","topics":[{"timestamp":"00:10","title":"开场议题","detail":"梳理背景"},{"timestamp":"41:07","title":"收尾议题","detail":"明确条目"}],"decisions":["按计划推进"],"risks":[],"action_items":[]}`
+			}
+		}
+		raw, _ := json.Marshal(map[string]any{
+			"model": "guolian-llm-max",
+			"choices": []map[string]any{
+				{"message": map[string]string{"content": body}},
+			},
+		})
+		_, _ = w.Write(raw)
+	}))
+	defer mockLLM.Close()
+
+	h := NewHandler(Options{Store: st, Authorizer: allowAllAuth{}, HTTPClient: mockLLM.Client()}).(*handler)
+	_, _ = h.saveSettings(context.Background(), MeetingSettings{
+		ModelSource: "custom",
+		BaseURL:     mockLLM.URL + "/v1",
+		APIKey:      "sk-test",
+		Model:       "guolian-llm-max",
+	})
+
+	prevTopics := []MeetingTopic{{Timestamp: "00:15", Title: "历史核心议题", Detail: "不可被截断清空"}}
+
+	// Case A: Salvageable truncated JSON during incremental tick -> salvages valid 41:07 topic + preserves 00:15 + ZERO raw JSON!
+	nextPayload = `{"title":"期货合并会","summary":"继续讨论元数据细节。","topics":[{"timestamp":"41:07","title":"元数据确认","detail":"明确修改条目"},{"timestamp":"42:10","title":"被截断的议题","detail":"输出到一半被max_tokens切`
+	respA, err := h.Summarize(context.Background(), SummarizeRequest{
+		Title:           "期货合并会",
+		Incremental:     true,
+		Force:           true,
+		PreviousSummary: "前期概要。",
+		PreviousTopics:  prevTopics,
+		NewTranscript:   "[41:07] 明确修改条目。",
+	})
+	if err != nil {
+		t.Fatalf("Case A failed: %v", err)
+	}
+	if strings.Contains(respA.Summary, "{") || strings.Contains(respA.MinutesMarkdown, `{"title"`) {
+		t.Fatalf("Case A leaked raw JSON into output: summary=%q md=%q", respA.Summary, respA.MinutesMarkdown)
+	}
+	if len(respA.Topics) != 2 || respA.Topics[0].Timestamp != "00:15" || respA.Topics[1].Timestamp != "41:07" {
+		t.Fatalf("Case A expected 00:15 + salvaged 41:07, got %+v", respA.Topics)
+	}
+
+	// Case B: Completely unparseable half-JSON during incremental tick -> preserves ALL prior history + RetryNeeded=true!
+	nextPayload = `{"title":"截断到一`
+	respB, err := h.Summarize(context.Background(), SummarizeRequest{
+		Title:           "期货合并会",
+		Incremental:     true,
+		Force:           true,
+		PreviousSummary: "前期概要。",
+		PreviousTopics:  prevTopics,
+		NewTranscript:   "[43:00] 新发言。",
+	})
+	if err != nil {
+		t.Fatalf("Case B failed: %v", err)
+	}
+	if !respB.SkippedNoop || !respB.RetryNeeded {
+		t.Fatalf("Case B expected SkippedNoop=true and RetryNeeded=true, got %+v", respB)
+	}
+	if respB.Summary != "前期概要。" || len(respB.Topics) != 1 || respB.Topics[0].Timestamp != "00:15" {
+		t.Fatalf("Case B must preserve prior summary/topics intact, got %+v", respB)
+	}
+	if strings.Contains(respB.MinutesMarkdown, `{"title"`) {
+		t.Fatalf("Case B leaked raw JSON into markdown: %q", respB.MinutesMarkdown)
+	}
+
+	// Case C: Full final summary truncated on 1st call -> automatically retries with higher token budget and succeeds!
+	callCount = 0
+	nextPayload = "__RETRY_ONCE__"
+	respC, err := h.Summarize(context.Background(), SummarizeRequest{
+		Title:       "会议纪要 2026-12-10",
+		Incremental: false,
+		Transcript:  "[00:10] 开场\n[41:07] 收尾",
+	})
+	if err != nil {
+		t.Fatalf("Case C retry failed: %v", err)
+	}
+	if callCount != 2 || respC.Title != "完整终稿标题" || len(respC.Topics) != 2 {
+		t.Fatalf("Case C expected 2 calls and complete final summary, got calls=%d resp=%+v", callCount, respC)
+	}
+}
+
+func TestActionItemOwnershipFilteringAndInboxGating(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	if err := st.SetPreference(ctx, "noosphere:identity", map[string]any{
+		"owner_name": "郭路伟",
+		"tagline":    "中后台架构小组长",
+		"bio":        "负责技术架构与建设期项目技术方案把关",
+	}, true); err != nil {
+		t.Fatal(err)
+	}
+
+	mockLLM := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"model": "guolian-llm-max",
+			"choices": [{
+				"message": {
+					"content": "{\"title\":\"四方数据治理会\",\"summary\":\"各方对齐调研与方案节奏。\",\"topics\":[{\"timestamp\":\"00:10\",\"title\":\"调研安排\",\"detail\":\"确定四家子企业调研分工\"}],\"decisions\":[],\"risks\":[],\"action_items\":[{\"text\":\"编写四家调研的整体运营方案，下周一提交于总审核\",\"owner\":\"王向东\",\"priority\":\"high\",\"ownership\":\"mine\"},{\"text\":\"与营销部门沟通调研行程安排\",\"owner\":\"\",\"priority\":\"medium\",\"ownership\":\"\"},{\"text\":\"把技术方案发给郭老师评估\",\"owner\":\"\",\"priority\":\"high\",\"ownership\":\"\"},{\"text\":\"复核可信数据空间安全架构\",\"owner\":\"郭路伟\",\"priority\":\"high\",\"ownership\":\"mine\"}]}"
+				}
+			}]
+		}`))
+	}))
+	defer mockLLM.Close()
+
+	h := NewHandler(Options{Store: st, Authorizer: allowAllAuth{}, HTTPClient: mockLLM.Client()}).(*handler)
+	_, _ = h.saveSettings(ctx, MeetingSettings{
+		ModelSource: "custom",
+		BaseURL:     mockLLM.URL + "/v1",
+		APIKey:      "sk-test",
+		Model:       "guolian-llm-max",
+	})
+
+	sumResp, err := h.Summarize(ctx, SummarizeRequest{
+		Title:      "四方数据治理会",
+		Transcript: "[00:10] 王向东负责编写方案提交于总；把技术方案发给郭老师评估；郭路伟复核安全架构。",
+	})
+	if err != nil {
+		t.Fatalf("Summarize: %v", err)
+	}
+	if len(sumResp.ActionItems) != 4 {
+		t.Fatalf("expected all 4 items kept in meeting minutes, got %d", len(sumResp.ActionItems))
+	}
+	byText := map[string]MeetingActionItem{}
+	for _, it := range sumResp.ActionItems {
+		byText[it.Text] = it
+	}
+	if it := byText["编写四家调研的整体运营方案，下周一提交于总审核"]; it.Ownership != "others" || it.TrackInInbox == nil || *it.TrackInInbox {
+		t.Fatalf("expected third-party 王向东->于总 item classified as others/untracked, got %+v", it)
+	}
+	if it := byText["与营销部门沟通调研行程安排"]; it.Ownership != "others" || it.TrackInInbox == nil || *it.TrackInInbox {
+		t.Fatalf("expected unowned chatter item classified as others/untracked, got %+v", it)
+	}
+	if it := byText["把技术方案发给郭老师评估"]; it.Ownership != "owed_to_me" || it.TrackInInbox == nil || !*it.TrackInInbox {
+		t.Fatalf("expected delivery-to-self item classified as owed_to_me/tracked, got %+v", it)
+	}
+	if it := byText["复核可信数据空间安全架构"]; it.Ownership != "mine" || it.TrackInInbox == nil || !*it.TrackInInbox {
+		t.Fatalf("expected self-owned item classified as mine/tracked, got %+v", it)
+	}
+
+	// 1. While recording is in progress (completed=false), ZERO items surface into ListActionItems!
+	recording := false
+	savedLive, err := h.saveMeeting(ctx, MeetingRecord{
+		Title:       sumResp.Title,
+		Summary:     sumResp.Summary,
+		ActionItems: sumResp.ActionItems,
+		Completed:   &recording,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	liveItems, liveOpen, err := ListActionItems(ctx, st, "open")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(liveItems) != 0 || liveOpen != 0 {
+		t.Fatalf("in-progress meeting MUST NOT surface any items to inbox, got %+v", liveItems)
+	}
+
+	// 2. Once completed=true, ONLY the 2 relevant items (mine + owed_to_me) surface; 2 others stay archive-only!
+	done := true
+	savedDone, err := h.saveMeeting(ctx, MeetingRecord{
+		ID:          savedLive.ID,
+		Title:       sumResp.Title,
+		Summary:     sumResp.Summary,
+		ActionItems: sumResp.ActionItems,
+		Completed:   &done,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inboxItems, inboxOpen, err := ListActionItems(ctx, st, "open")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(inboxItems) != 2 || inboxOpen != 2 {
+		t.Fatalf("expected only 2 tracked items (mine + owed_to_me) in inbox, got %d: %+v", len(inboxItems), inboxItems)
+	}
+
+	// 3. One-click promote an archive-only item via PatchActionItem(track_in_inbox=true) -> immediately enters inbox!
+	var otherID string
+	for _, it := range savedDone.ActionItems {
+		if it.Ownership == "others" {
+			otherID = it.ID
+			break
+		}
+	}
+	promote := true
+	if _, _, err := PatchActionItem(ctx, st, ActionItemPatchRequest{
+		MeetingID:    savedDone.ID,
+		ItemID:       otherID,
+		TrackInInbox: &promote,
+	}); err != nil {
+		t.Fatalf("PatchActionItem promote: %v", err)
+	}
+	afterPromote, _, _ := ListActionItems(ctx, st, "open")
+	if len(afterPromote) != 3 {
+		t.Fatalf("expected 3 items in inbox after promoting 1 archive-only item, got %d", len(afterPromote))
+	}
+}

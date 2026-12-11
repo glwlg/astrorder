@@ -1,8 +1,10 @@
 package audio
 
 import (
+	"archive/tar"
 	"archive/zip"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"net/http"
 	"net/http/httptest"
@@ -84,7 +86,7 @@ func TestResolveR2T2MirrorURLs(t *testing.T) {
 		t.Fatalf("expected custom HF_ENDPOINT first, got %v", modelEnv)
 	}
 	rtEnv := resolveRuntimeURLs(cfgEnv)
-	if len(rtEnv) < 2 || rtEnv[0] != "https://gh.corp.internal/ggml-org/llama.cpp/releases/download/b10950/llama-b10950-bin-win-vulkan-x64.zip" {
+	if len(rtEnv) < 2 || rtEnv[0] != "https://gh.corp.internal/ggml-org/llama.cpp/releases/download/b13146/llama-b13146-bin-win-vulkan-x64.zip" {
 		t.Fatalf("expected origin-style GITHUB_MIRROR first, got %v", rtEnv)
 	}
 
@@ -283,4 +285,136 @@ func TestR2T2DownloadClientRejectsInvalidProxyAndFallsBackToEnvProxy(t *testing.
 	if got, err := os.ReadFile(target); err != nil || string(got) != "via-env-proxy" {
 		t.Fatalf("unexpected downloaded data: err=%v data=%q", err, string(got))
 	}
+}
+
+func TestExtractRuntimeArchiveTarGz(t *testing.T) {
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	payload := []byte("fake-macos-llama-server")
+	if err := tw.WriteHeader(&tar.Header{
+		Name:     "llama-b13146/llama-server",
+		Mode:     0o755,
+		Size:     int64(len(payload)),
+		Typeflag: tar.TypeReg,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write(payload); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	archivePath := filepath.Join(t.TempDir(), "llama-runtime.archive")
+	if err := os.WriteFile(archivePath, buf.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dest := filepath.Join(t.TempDir(), "runtime")
+	if err := extractRuntimeArchive(archivePath, dest); err != nil {
+		t.Fatalf("extractRuntimeArchive tar.gz failed: %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(dest, "llama-server"))
+	if err != nil || string(got) != string(payload) {
+		t.Fatalf("extracted llama-server mismatch: err=%v got=%q", err, string(got))
+	}
+}
+
+func TestR2T2AutoUpgradesLegacyRuntimeAndFallsBackWhenOffline(t *testing.T) {
+	t.Setenv("ASTRORDER_HF_ENDPOINT", "")
+	t.Setenv("ASTRORDER_GITHUB_MIRROR", "")
+	t.Setenv("GH_PROXY", "")
+	t.Setenv("ASTRORDER_MIRROR", "")
+	t.Setenv("ASTRORDER_PROXY_URL", "")
+	t.Setenv("ASTRORDER_R2T2_MODEL_BASE", "")
+
+	exeName := "llama-server"
+	if runtime.GOOS == "windows" {
+		exeName = "llama-server.exe"
+	}
+
+	// 1. Existing runtime without version marker upgrades in place without redownloading models.
+	var zipBuf bytes.Buffer
+	zw := zip.NewWriter(&zipBuf)
+	fw, err := zw.Create(exeName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = fw.Write([]byte("llama-new-" + RuntimeVersion))
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	var runtimeHits int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		runtimeHits++
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(zipBuf.Bytes())
+	}))
+	defer srv.Close()
+	t.Setenv("ASTRORDER_R2T2_RUNTIME_URL", srv.URL+"/llama.zip")
+
+	resDir := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(resDir, "runtime"), 0o755)
+	_ = os.MkdirAll(filepath.Join(resDir, "models"), 0o755)
+	_ = os.WriteFile(filepath.Join(resDir, "runtime", exeName), []byte("llama-old-b10950"), 0o755)
+	_ = os.WriteFile(filepath.Join(resDir, "models", ModelName), []byte("existing-model"), 0o644)
+	_ = os.WriteFile(filepath.Join(resDir, "models", MMProjName), []byte("existing-mmproj"), 0o644)
+
+	mgr, err := newLocalR2T2Manager(Options{ResourceDir: resDir}, context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.ensureResources(context.Background()); err != nil {
+		t.Fatalf("ensureResources upgrade failed: %v", err)
+	}
+	if runtimeHits != 1 {
+		t.Fatalf("expected 1 runtime download, got %d", runtimeHits)
+	}
+	if got, err := os.ReadFile(mgr.serverPath); err != nil || string(got) != "llama-new-"+RuntimeVersion {
+		t.Fatalf("runtime not upgraded: err=%v got=%q", err, string(got))
+	}
+	if !mgr.runtimeVersionMatches() {
+		t.Fatalf("expected runtime version marker %s to be written", RuntimeVersion)
+	}
+	// Second call hits fast-path (no network).
+	if err := mgr.ensureResources(context.Background()); err != nil {
+		t.Fatalf("second ensureResources failed: %v", err)
+	}
+	if runtimeHits != 1 {
+		t.Fatalf("expected fast-path with no second download, got %d", runtimeHits)
+	}
+
+	// 2. When offline / every candidate fails, keep existing legacy runtime usable (no real network).
+	offlineDir := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(offlineDir, "runtime"), 0o755)
+	_ = os.MkdirAll(filepath.Join(offlineDir, "models"), 0o755)
+	_ = os.WriteFile(filepath.Join(offlineDir, "runtime", exeName), []byte("llama-old-working"), 0o755)
+	_ = os.WriteFile(filepath.Join(offlineDir, "models", ModelName), []byte("existing-model"), 0o644)
+	_ = os.WriteFile(filepath.Join(offlineDir, "models", MMProjName), []byte("existing-mmproj"), 0o644)
+
+	offlineClient := &http.Client{Transport: offlineRoundTripper{}}
+	offlineMgr, err := newLocalR2T2Manager(Options{ResourceDir: offlineDir, HTTPClient: offlineClient}, context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := offlineMgr.ensureResources(context.Background()); err != nil {
+		t.Fatalf("offline upgrade should fall back to existing runtime, got: %v", err)
+	}
+	if got, err := os.ReadFile(offlineMgr.serverPath); err != nil || string(got) != "llama-old-working" {
+		t.Fatalf("existing runtime was lost on offline fallback: err=%v got=%q", err, string(got))
+	}
+}
+
+type offlineRoundTripper struct{}
+
+func (offlineRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) {
+	return &http.Response{
+		StatusCode: http.StatusServiceUnavailable,
+		Body:       http.NoBody,
+		Request:    r,
+	}, nil
 }

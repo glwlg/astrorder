@@ -114,3 +114,41 @@ func TestVerifyOwnerVoiceprintGate(t *testing.T) {
 	// Sanity check unused context import is not needed
 	_ = context.Background()
 }
+
+func TestClaimNativeConciergeStreamEvictsPreviousAndMeetingPreempts(t *testing.T) {
+	svc := &Service{
+		activeStreams: make(map[int]context.CancelFunc),
+	}
+
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	release1 := svc.claimNativeConciergeStream(ctx1, cancel1)
+	done1 := make(chan struct{})
+	go func() {
+		<-ctx1.Done()
+		time.Sleep(25 * time.Millisecond)
+		release1()
+		close(done1)
+	}()
+
+	// Claiming a second native concierge stream must cancel the first and wait
+	// until the first has released its native WASAPI capture slot.
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	release2 := svc.claimNativeConciergeStream(ctx2, cancel2)
+	select {
+	case <-done1:
+	default:
+		t.Fatal("expected second native concierge claim to wait for first stream release")
+	}
+	if ctx1.Err() == nil {
+		t.Fatal("expected first native concierge stream context to be cancelled")
+	}
+
+	// Starting a meeting stream must immediately preempt the active native concierge mic.
+	_, cancelMeeting := context.WithCancel(context.Background())
+	_, unregisterMeeting := svc.registerMeetingStream(cancelMeeting)
+	if ctx2.Err() == nil {
+		t.Fatal("expected meeting stream registration to cancel active native concierge stream")
+	}
+	release2()
+	unregisterMeeting()
+}

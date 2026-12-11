@@ -25,6 +25,11 @@ type wsControlMessage struct {
 	Bookmarked bool   `json:"bookmarked,omitempty"`
 	Muted      bool   `json:"muted,omitempty"`
 	Enabled    *bool  `json:"enabled,omitempty"`
+	ClusterID  string `json:"cluster_id,omitempty"`
+	SegmentID  string `json:"segment_id,omitempty"`
+	Speaker    string `json:"speaker,omitempty"`
+	ProfileID  string `json:"profile_id,omitempty"`
+	ApplyToAll bool   `json:"apply_to_all,omitempty"`
 }
 
 func (s *Service) handleLocalStream(w http.ResponseWriter, r *http.Request) {
@@ -301,12 +306,14 @@ func (s *Service) handleDiarizedMeetingStream(conn *websocket.Conn, r *http.Requ
 
 	profiles, _ := s.speakerProfiles.List(ctx)
 	diarizer := newMeetingDiarizer("", s.voiceprint, s.sessionCache, profiles)
+	unregisterDiarizer := s.registerDiarizer(diarizer)
+	defer unregisterDiarizer()
 
 	vadCfg := VADConfig{
-		Threshold:          0.45,
-		MinSilenceDuration: 0.55,
-		MinSpeechDuration:  0.35,
-		MaxSpeechDuration:  15.0,
+		Threshold:          0.48,
+		MinSilenceDuration: 0.35,
+		MinSpeechDuration:  0.25,
+		MaxSpeechDuration:  8.0,
 		WindowSize:         vadFrameSize,
 	}
 
@@ -347,7 +354,7 @@ func (s *Service) handleDiarizedMeetingStream(conn *websocket.Conn, r *http.Requ
 		if neural {
 			usedNeuralVAD = true
 		}
-		ch := make(chan diarizedTrackMsg, 128)
+		ch := make(chan diarizedTrackMsg, 512)
 		tracksMu.Lock()
 		activeTracks = append(activeTracks, ch)
 		tracksMu.Unlock()
@@ -357,71 +364,121 @@ func (s *Service) handleDiarizedMeetingStream(conn *websocket.Conn, r *http.Requ
 			defer tracksWg.Done()
 			defer vad.Close()
 
+			type queuedSpeechChunk struct {
+				chunk      SpeechChunk
+				bookmarked bool
+			}
+
 			var (
-				preRollPCM    []byte
-				previewPCM    []byte
-				lastPreviewSz int
-				previewStart  int
-				startedAt     = time.Now()
+				preRollPCM        []byte
+				previewPCM        []byte
+				previewBytesSince int
+				previewStart      int
+				startedAt         = time.Now()
+				emitCh            = make(chan queuedSpeechChunk, 64)
+				emitWg            sync.WaitGroup
+				previewWg         sync.WaitGroup
+				emitInFlight      atomic.Int32
+				previewInFlight   atomic.Bool
+				previewGen        atomic.Uint64
 			)
-			const maxPreRollBytes = VADSampleRate * 2 * 4 / 10 // 0.4s pre-roll so interim preview includes first syllable
+			const (
+				maxPreRollBytes    = VADSampleRate * 2 * 4 / 10 // 0.4s pre-roll so interim preview includes first syllable
+				maxPreviewBytes    = VADSampleRate * 2 * 10     // rolling 10s preview window (never freezes)
+				previewCadenceByte = VADSampleRate * 2 * 11 / 10
+			)
 
 			emitChunk := func(chunk SpeechChunk, bookmarked bool) {
 				if len(chunk.PCM16) < (VADSampleRate/4)*2 { // skip < 250ms blips
 					return
 				}
-				text, err := s.plugin.TranscribePCM(ctx, chunk.PCM16)
-				if err != nil {
-					if ctx.Err() == nil {
-						log.Printf("[meeting-stream] TranscribePCM track=%s bytes=%d err=%v", trackName, len(chunk.PCM16), err)
+				subChunks := diarizer.SplitChunkBySpeakerChange(chunk)
+				for subIdx, sub := range subChunks {
+					if len(sub.PCM16) < (VADSampleRate/4)*2 {
+						continue
 					}
-					return
-				}
-				text = strings.TrimSpace(text)
-				if text == "" {
-					return
-				}
-				segSec := offsetSec + int(chunk.StartSeconds())
-				if segSec < offsetSec {
-					segSec = offsetSec + int(time.Since(startedAt).Seconds())
-				}
-				segID := randomAudioID("seg")
-				assign := diarizer.AssignUtterance(segID, trackName, float64(segSec), chunk.PCM16)
-				_ = sendJSON(map[string]any{
-					"type":       "segment",
-					"segment_id": segID,
-					"text":       text,
-					"seconds":    segSec,
-					"speaker":    assign.Speaker,
-					"cluster_id": assign.ClusterID,
-					"profile_id": assign.ProfileID,
-					"track":      trackName,
-					"session_id": diarizer.SessionID(),
-					"bookmarked": bookmarked,
-				})
-				if whisperHook := s.getMeetingWhisperHook(); whisperHook != nil {
-					go func(mID, spk, txt string, sec int, sID string) {
-						wCtx, wCancel := context.WithTimeout(ctx, 2*time.Second)
-						defer wCancel()
-						whispers := whisperHook(wCtx, mID, spk, txt, sec)
-						if len(whispers) > 0 {
-							_ = sendJSON(map[string]any{
-								"type":       "whisper",
-								"segment_id": sID,
-								"whispers":   whispers,
-							})
+					text, err := s.plugin.TranscribePCM(ctx, sub.PCM16)
+					if err != nil {
+						if ctx.Err() == nil {
+							log.Printf("[meeting-stream] TranscribePCM track=%s bytes=%d err=%v", trackName, len(sub.PCM16), err)
 						}
-					}(diarizer.SessionID(), assign.Speaker, text, segSec, segID)
+						continue
+					}
+					text = strings.TrimSpace(text)
+					if text == "" {
+						continue
+					}
+					segSec := offsetSec + int(sub.StartSeconds())
+					if segSec < offsetSec {
+						segSec = offsetSec + int(time.Since(startedAt).Seconds())
+					}
+					segID := randomAudioID("seg")
+					assign := diarizer.AssignUtterance(segID, trackName, float64(segSec), sub.PCM16)
+					log.Printf(
+						"[meeting-stream] session=%s seg=%s track=%s dur=%.2fs sub=%d/%d cid=%s spk=%s pid=%s prof_sim=%.3f clus_sim=%.3f",
+						diarizer.SessionID(), segID, trackName, assign.DurSec, subIdx+1, len(subChunks),
+						assign.ClusterID, assign.Speaker, assign.ProfileID, assign.BestProfileSim, assign.BestClusterSim,
+					)
+					segBookmarked := bookmarked && subIdx == len(subChunks)-1
+					_ = sendJSON(map[string]any{
+						"type":       "segment",
+						"segment_id": segID,
+						"text":       text,
+						"seconds":    segSec,
+						"speaker":    assign.Speaker,
+						"cluster_id": assign.ClusterID,
+						"profile_id": assign.ProfileID,
+						"track":      trackName,
+						"session_id": diarizer.SessionID(),
+						"bookmarked": segBookmarked,
+					})
+					if whisperHook := s.getMeetingWhisperHook(); whisperHook != nil {
+						go func(mID, spk, txt string, sec int, sID string) {
+							wCtx, wCancel := context.WithTimeout(ctx, 2*time.Second)
+							defer wCancel()
+							whispers := whisperHook(wCtx, mID, spk, txt, sec)
+							if len(whispers) > 0 {
+								_ = sendJSON(map[string]any{
+									"type":       "whisper",
+									"segment_id": sID,
+									"whispers":   whispers,
+								})
+							}
+						}(diarizer.SessionID(), assign.Speaker, text, segSec, segID)
+					}
+				}
+			}
+
+			// Dedicated ordered ASR/diarization worker so slow inference NEVER blocks
+			// real-time PCM ingestion or drops incoming microphone/WASAPI frames.
+			emitWg.Add(1)
+			go func() {
+				defer emitWg.Done()
+				for item := range emitCh {
+					emitInFlight.Add(1)
+					emitChunk(item.chunk, item.bookmarked)
+					emitInFlight.Add(-1)
+				}
+			}()
+
+			enqueueEmit := func(ck SpeechChunk, bookmarked bool) {
+				if len(ck.PCM16) < (VADSampleRate/4)*2 {
+					return
+				}
+				select {
+				case emitCh <- queuedSpeechChunk{chunk: ck, bookmarked: bookmarked}:
+				case <-ctx.Done():
 				}
 			}
 
 			for msg := range ch {
 				if msg.flush {
 					chunks := vad.Flush()
+					previewGen.Add(1)
 					previewPCM = previewPCM[:0]
-					lastPreviewSz = 0
+					previewBytesSince = 0
 					for i, ck := range chunks {
-						emitChunk(ck, msg.bookmarked && i == len(chunks)-1)
+						enqueueEmit(ck, msg.bookmarked && i == len(chunks)-1)
 					}
 					continue
 				}
@@ -430,10 +487,11 @@ func (s *Service) handleDiarizedMeetingStream(conn *websocket.Conn, r *http.Requ
 				}
 				chunks := vad.AcceptPCM16(msg.pcm)
 				if len(chunks) > 0 {
+					previewGen.Add(1)
 					previewPCM = previewPCM[:0]
-					lastPreviewSz = 0
+					previewBytesSince = 0
 					for _, ck := range chunks {
-						emitChunk(ck, false)
+						enqueueEmit(ck, false)
 					}
 					continue
 				}
@@ -445,33 +503,48 @@ func (s *Service) handleDiarizedMeetingStream(conn *websocket.Conn, r *http.Requ
 							preRollPCM = preRollPCM[:0]
 						}
 					}
-					if len(previewPCM) < VADSampleRate*2*15 {
-						previewPCM = append(previewPCM, msg.pcm...)
+					previewPCM = append(previewPCM, msg.pcm...)
+					if len(previewPCM) > maxPreviewBytes {
+						previewPCM = append(previewPCM[:0], previewPCM[len(previewPCM)-maxPreviewBytes:]...)
 					}
-					if len(previewPCM)-lastPreviewSz >= VADSampleRate*2*9/10 { // ~0.9s cadence
+					previewBytesSince += len(msg.pcm)
+					if previewBytesSince >= previewCadenceByte && emitInFlight.Load() == 0 && len(emitCh) == 0 && previewInFlight.CompareAndSwap(false, true) {
 						snap := append([]byte(nil), previewPCM...)
-						lastPreviewSz = len(snap)
-						if t, err := s.plugin.TranscribePCM(ctx, snap); err == nil {
-							t = strings.TrimSpace(t)
-							if t != "" {
-								previewSpeaker := ""
-								if trackName == "mic" {
-									previewSpeaker = "我"
-								}
-								_ = sendJSON(map[string]any{
-									"type":    "transcript",
-									"text":    t,
-									"track":   trackName,
-									"speaker": previewSpeaker,
-									"seconds": previewStart,
-								})
+						gen := previewGen.Load()
+						pStart := previewStart
+						previewBytesSince = 0
+						previewWg.Add(1)
+						go func() {
+							defer previewWg.Done()
+							defer previewInFlight.Store(false)
+							pCtx, pCancel := context.WithTimeout(ctx, 4*time.Second)
+							defer pCancel()
+							t, err := s.plugin.TranscribePCM(pCtx, snap)
+							if err != nil || previewGen.Load() != gen {
+								return
 							}
-						}
+							t = strings.TrimSpace(t)
+							if t == "" {
+								return
+							}
+							previewSpeaker := ""
+							if trackName == "mic" && diarizer.IsSystemTrackActive() {
+								previewSpeaker = "我"
+							}
+							_ = sendJSON(map[string]any{
+								"type":    "transcript",
+								"text":    t,
+								"track":   trackName,
+								"speaker": previewSpeaker,
+								"seconds": pStart,
+							})
+						}()
 					}
 				} else {
 					if len(previewPCM) > 0 {
+						previewGen.Add(1)
 						previewPCM = previewPCM[:0]
-						lastPreviewSz = 0
+						previewBytesSince = 0
 					}
 					preRollPCM = append(preRollPCM, msg.pcm...)
 					if len(preRollPCM) > maxPreRollBytes {
@@ -480,10 +553,14 @@ func (s *Service) handleDiarizedMeetingStream(conn *websocket.Conn, r *http.Requ
 				}
 			}
 
-			// Final flush on channel close
+			// Final flush on channel close, then wait for all queued ASR chunks before returning
+			previewGen.Add(1)
 			for _, ck := range vad.Flush() {
-				emitChunk(ck, false)
+				enqueueEmit(ck, false)
 			}
+			close(emitCh)
+			emitWg.Wait()
+			previewWg.Wait()
 		}()
 
 		return ch
@@ -617,10 +694,13 @@ func (s *Service) handleDiarizedMeetingStream(conn *websocket.Conn, r *http.Requ
 					return
 				case <-ticker.C:
 					rms := math.Float64frombits(maxRMSBits.Swap(0))
-					_ = sendJSON(map[string]any{
+					if err := sendJSON(map[string]any{
 						"type": "level",
 						"rms":  rms,
-					})
+					}); err != nil {
+						cancel()
+						return
+					}
 				}
 			}
 		}()
@@ -687,6 +767,16 @@ func (s *Service) handleDiarizedMeetingStream(conn *websocket.Conn, r *http.Requ
 					select {
 					case ch <- diarizedTrackMsg{flush: true, bookmarked: ctrl.Bookmarked}:
 					default:
+					}
+				}
+
+			case "rename_cluster":
+				name := strings.TrimSpace(ctrl.Speaker)
+				if name != "" {
+					if ctrl.ApplyToAll && strings.TrimSpace(ctrl.ClusterID) != "" {
+						diarizer.RenameCluster(ctrl.ClusterID, name, ctrl.ProfileID)
+					} else if strings.TrimSpace(ctrl.SegmentID) != "" {
+						diarizer.ReassignSegment(ctrl.SegmentID, name, ctrl.ProfileID)
 					}
 				}
 

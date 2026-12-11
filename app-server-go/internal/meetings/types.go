@@ -13,6 +13,8 @@ type MeetingActionItem struct {
 	DueDate          string `json:"due_date,omitempty"`
 	Priority         string `json:"priority,omitempty"` // high | medium | low
 	Status           string `json:"status"`             // open | done
+	Ownership        string `json:"ownership,omitempty"`      // mine | owed_to_me | others
+	TrackInInbox     *bool  `json:"track_in_inbox,omitempty"` // false = archive in meeting minutes only, do not push into personal Action Inbox / Open Loops
 	ProjectKey       string `json:"project_key,omitempty"`
 	Note             string `json:"note,omitempty"`
 	LinkedSessionKey string `json:"linked_session_key,omitempty"`
@@ -69,6 +71,7 @@ type MeetingRecord struct {
 	Risks           []string                   `json:"risks,omitempty"`
 	ActionItems     []MeetingActionItem        `json:"action_items"`
 	Model           string                     `json:"model,omitempty"`
+	Completed       *bool                      `json:"completed,omitempty"`
 	CreatedAt       string                     `json:"created_at,omitempty"`
 	UpdatedAt       string                     `json:"updated_at,omitempty"`
 }
@@ -141,6 +144,7 @@ type SummarizeResponse struct {
 	AssembledPrompt string                       `json:"assembled_prompt"`
 	Message         string                       `json:"message,omitempty"`
 	SkippedNoop     bool                         `json:"skipped_noop,omitempty"`
+	RetryNeeded     bool                         `json:"retry_needed,omitempty"`
 	Triage          *decision.MeetingGateVerdict `json:"triage,omitempty"`
 }
 
@@ -153,6 +157,8 @@ type ActionItemPatchRequest struct {
 	Owner            *string `json:"owner,omitempty"`
 	DueDate          *string `json:"due_date,omitempty"`
 	Priority         *string `json:"priority,omitempty"`
+	Ownership        *string `json:"ownership,omitempty"`
+	TrackInInbox     *bool   `json:"track_in_inbox,omitempty"`
 	ProjectKey       *string `json:"project_key,omitempty"`
 	Note             *string `json:"note,omitempty"`
 	LinkedSessionKey *string `json:"linked_session_key,omitempty"`

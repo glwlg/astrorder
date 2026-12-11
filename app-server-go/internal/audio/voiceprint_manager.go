@@ -258,7 +258,8 @@ func (m *VoiceprintManager) IsReady() bool {
 }
 
 // NewVAD returns a neural Silero VAD session if loaded, or transparently falls back
-// to AdaptiveVAD so speech segmentation always works cleanly.
+// to AdaptiveVAD so speech segmentation always works cleanly. Both are wrapped in
+// boundedVADSession so continuous monologues never stall or overflow VAD buffers.
 func (m *VoiceprintManager) NewVAD(cfg VADConfig) (VADSession, bool) {
 	if m != nil {
 		m.mu.RLock()
@@ -267,11 +268,11 @@ func (m *VoiceprintManager) NewVAD(cfg VADConfig) (VADSession, bool) {
 		m.mu.RUnlock()
 		if ready && eng != nil {
 			if vad, err := eng.NewVAD(cfg); err == nil && vad != nil {
-				return vad, true
+				return NewBoundedVAD(vad, cfg), true
 			}
 		}
 	}
-	return NewAdaptiveVAD(cfg), false
+	return NewBoundedVAD(NewAdaptiveVAD(cfg), cfg), false
 }
 
 // ExtractEmbedding extracts an L2-normalized speaker embedding vector from 16kHz mono PCM16.

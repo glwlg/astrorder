@@ -282,7 +282,10 @@ func startWASAPICapture(ctx context.Context, loopback bool, onPCM func(pcm16 []b
 			close(done)
 			return
 		}
-		defer syscall.SyscallN(comVTableProc(audioClient, 11), audioClient) // Stop
+		defer func() {
+			syscall.SyscallN(comVTableProc(audioClient, 11), audioClient) // Stop
+			log.Printf("[wasapi] capture stopped loopback=%v", loopback)
+		}()
 
 		started <- nil
 

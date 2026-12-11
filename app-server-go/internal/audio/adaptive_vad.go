@@ -62,6 +62,176 @@ type VADSession interface {
 	Close()
 }
 
+const (
+	boundedVADStepBytes         = VADSampleRate * 2 / 10 // 100ms granularity for soft breath-cut & hard ceiling
+	boundedVADExtraHardSeconds  = 5.0                    // hard ceiling = MaxSpeechDuration + 5s (e.g. 8s soft -> 13s hard)
+	boundedVADBreathRMSRatio    = 0.42                   // dip below 42% of running speech RMS triggers clean breath cut
+	boundedVADBreathRMSAbsolute = 0.015                  // absolute quiet dip threshold for soft cut
+)
+
+// boundedVADSession wraps any VADSession (including native sherpa-onnx Silero VAD,
+// whose internal max_speech_duration only raises threshold to 0.90 instead of hard-splitting)
+// to guarantee that continuous monologues are cleanly cut at natural breath dips within
+// [MaxSpeechDuration, MaxSpeechDuration+5s] and never stall or overflow buffers for minutes.
+type boundedVADSession struct {
+	inner           VADSession
+	softMaxSamples  int64
+	hardMaxSamples  int64
+	totalFedSamples int64
+	speechStartSamp int64
+	speechSamples   int64
+	speechRMSAvg    float64
+	speechRMSCount  int
+	lastEmittedEnd  int64
+}
+
+func NewBoundedVAD(inner VADSession, cfg VADConfig) VADSession {
+	if inner == nil {
+		return nil
+	}
+	norm := normalizeVADConfig(cfg)
+	if norm.MaxSpeechDuration <= 0 {
+		return inner
+	}
+	softSamples := int64(math.Round(float64(norm.MaxSpeechDuration) * VADSampleRate))
+	hardSamples := int64(math.Round((float64(norm.MaxSpeechDuration) + boundedVADExtraHardSeconds) * VADSampleRate))
+	if softSamples <= 0 {
+		return inner
+	}
+	return &boundedVADSession{
+		inner:           inner,
+		softMaxSamples:  softSamples,
+		hardMaxSamples:  hardSamples,
+		speechStartSamp: -1,
+	}
+}
+
+func (b *boundedVADSession) resetSpeechTracking() {
+	b.speechStartSamp = -1
+	b.speechSamples = 0
+	b.speechRMSAvg = 0
+	b.speechRMSCount = 0
+}
+
+func (b *boundedVADSession) normalizeChunkTimestamps(chunks []SpeechChunk) []SpeechChunk {
+	if len(chunks) == 0 {
+		return chunks
+	}
+	// Compute total sample length of returned chunks so fallback rebasing stays exact.
+	var totalOut int64
+	for _, ck := range chunks {
+		totalOut += int64(len(ck.PCM16) / 2)
+	}
+	cursor := b.totalFedSamples - totalOut
+	if cursor < b.lastEmittedEnd {
+		cursor = b.lastEmittedEnd
+	}
+	if cursor < 0 {
+		cursor = 0
+	}
+	for i := range chunks {
+		n := int64(len(chunks[i].PCM16) / 2)
+		start := chunks[i].StartSample
+		// Rebase if underlying VAD reset its sample clock on Flush() or drifted backward/ahead.
+		if start < b.lastEmittedEnd || start > b.totalFedSamples {
+			if i == 0 && b.speechStartSamp >= b.lastEmittedEnd && b.speechStartSamp <= b.totalFedSamples {
+				start = b.speechStartSamp
+			} else {
+				start = cursor
+			}
+		}
+		if start < b.lastEmittedEnd {
+			start = b.lastEmittedEnd
+		}
+		chunks[i].StartSample = start
+		cursor = start + n
+		b.lastEmittedEnd = cursor
+	}
+	return chunks
+}
+
+func (b *boundedVADSession) AcceptPCM16(pcm []byte) []SpeechChunk {
+	if len(pcm) < 2 {
+		return nil
+	}
+	var out []SpeechChunk
+	for off := 0; off < len(pcm); off += boundedVADStepBytes {
+		end := off + boundedVADStepBytes
+		if end > len(pcm) {
+			end = len(pcm)
+		}
+		// Keep 16-bit sample alignment
+		if (end-off)%2 != 0 {
+			end--
+		}
+		if end <= off {
+			break
+		}
+		sub := pcm[off:end]
+		nSamples := int64(len(sub) / 2)
+
+		cks := b.inner.AcceptPCM16(sub)
+		b.totalFedSamples += nSamples
+		if len(cks) > 0 {
+			out = append(out, b.normalizeChunkTimestamps(cks)...)
+			b.resetSpeechTracking()
+			continue
+		}
+
+		if b.inner.IsSpeech() {
+			if b.speechStartSamp < 0 {
+				b.speechStartSamp = b.totalFedSamples - nSamples
+				if b.speechStartSamp < b.lastEmittedEnd {
+					b.speechStartSamp = b.lastEmittedEnd
+				}
+			}
+			b.speechSamples += nSamples
+			rms := ComputePCM16RMS(sub)
+			if b.speechSamples < b.softMaxSamples {
+				b.speechRMSCount++
+				b.speechRMSAvg += (rms - b.speechRMSAvg) / float64(b.speechRMSCount)
+			}
+
+			shouldForceCut := false
+			if b.speechSamples >= b.hardMaxSamples {
+				shouldForceCut = true
+			} else if b.speechSamples >= b.softMaxSamples {
+				if rms <= boundedVADBreathRMSAbsolute || (b.speechRMSCount >= 10 && b.speechRMSAvg > 0 && rms <= b.speechRMSAvg*boundedVADBreathRMSRatio) {
+					shouldForceCut = true
+				}
+			}
+
+			if shouldForceCut {
+				flushed := b.inner.Flush()
+				if len(flushed) > 0 {
+					out = append(out, b.normalizeChunkTimestamps(flushed)...)
+				}
+				b.resetSpeechTracking()
+			}
+		} else {
+			b.resetSpeechTracking()
+		}
+	}
+	return out
+}
+
+func (b *boundedVADSession) Flush() []SpeechChunk {
+	flushed := b.inner.Flush()
+	if len(flushed) > 0 {
+		flushed = b.normalizeChunkTimestamps(flushed)
+	}
+	b.resetSpeechTracking()
+	return flushed
+}
+
+func (b *boundedVADSession) IsSpeech() bool {
+	return b.inner.IsSpeech()
+}
+
+func (b *boundedVADSession) Close() {
+	b.inner.Close()
+}
+
 // PCM16ToFloat32 converts little-endian 16-bit signed PCM bytes into [-1, 1] float32 samples.
 func PCM16ToFloat32(pcm []byte) []float32 {
 	n := len(pcm) / 2

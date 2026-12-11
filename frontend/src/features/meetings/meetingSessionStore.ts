@@ -293,6 +293,8 @@ let liveTextRuntime = ''
 let pendingBookmarkRuntime = false
 let pendingCommitMeta: Array<{ seconds: number; bookmarked: boolean }> = []
 let committingRuntime = false
+let clusterRenameOverrides = new Map<string, { speaker: string; profileId?: string }>()
+let manualSegmentRenames = new Map<string, { speaker: string; profileId?: string }>()
 
 let lastSummarizedChars = 0
 let lastSummarizedSegCount = 0
@@ -666,8 +668,9 @@ function finalizeCompletedRecording(finalTextRaw: string) {
     const hasTranscript =
       segmentsToTranscript(store.segments, '', store.durationSeconds).trim().length > 0
     // 1. Immediately persist raw transcript & segments BEFORE running final LLM call
+    // Mark completed=false when final summary is about to run so Noosphere waits for the full minutes.
     if (hasTranscript || store.segments.length > 0 || store.activeId) {
-      await store.persistCurrentMeeting(undefined, true)
+      await store.persistCurrentMeeting({ completed: !hasTranscript }, true)
     }
     // 2. Always perform a final full-meeting summary (never dropped if incremental summary is in flight)
     if (hasTranscript) {
@@ -815,6 +818,7 @@ export interface MeetingSessionState {
   toggleBookmarkSegment: (segId: string) => void
   updateSegment: (segId: string, patch: { text?: string; speaker?: string }) => void
   toggleActionDone: (item: MeetingActionItem) => Promise<void>
+  toggleActionTrackInInbox: (item: MeetingActionItem) => Promise<void>
   updateActionItem: (
     item: MeetingActionItem,
     patch: { text?: string; owner?: string; due_date?: string; priority?: string },
@@ -1008,12 +1012,14 @@ export const useMeetingSessionStore = create<MeetingSessionState>((set, get) => 
     const matchOldSpeaker = (target.speaker || '').trim()
 
     let enrolledProfileId = target.profile_id || ''
+    const enrollClusterId =
+      applyToAll && matchCluster && matchCluster !== 'track:mic' ? matchCluster : undefined
     if (saveToVoiceprint && trimmed && cur.diarizationSessionId) {
       try {
         const saved = await api.enrollSpeakerProfileFromSession({
           name: trimmed,
           session_id: cur.diarizationSessionId,
-          cluster_id: matchCluster || undefined,
+          cluster_id: enrollClusterId,
           segment_id: target.id,
         })
         enrolledProfileId = saved.id
@@ -1021,13 +1027,38 @@ export const useMeetingSessionStore = create<MeetingSessionState>((set, get) => 
         void get().refreshVoiceprintStatus()
         notifications.show({
           color: 'teal',
-          message: `已记住「${saved.name}」的声纹，后续开会将自动识别`,
+          message: `已记住「${saved.name}」的声纹，本次及后续开会将自动识别`,
         })
       } catch (cause) {
         notifications.show({
           color: 'yellow',
           message: cause instanceof Error ? cause.message : '声纹入库失败，已仅更新当前发言人名称',
         })
+      }
+    }
+
+    if (trimmed) {
+      if (applyToAll && matchCluster) {
+        clusterRenameOverrides.set(matchCluster, {
+          speaker: trimmed,
+          profileId: enrolledProfileId || undefined,
+        })
+      }
+      if (socket && socket.readyState === WebSocket.OPEN) {
+        try {
+          socket.send(
+            JSON.stringify({
+              type: 'rename_cluster',
+              cluster_id: matchCluster || undefined,
+              segment_id: target.id,
+              speaker: trimmed,
+              profile_id: enrolledProfileId || undefined,
+              apply_to_all: applyToAll,
+            }),
+          )
+        } catch {
+          // ignore transient socket state
+        }
       }
     }
 
@@ -1039,9 +1070,22 @@ export const useMeetingSessionStore = create<MeetingSessionState>((set, get) => 
           ((matchCluster && seg.cluster_id === matchCluster) ||
             (!matchCluster && matchOldSpeaker && (seg.speaker || '').trim() === matchOldSpeaker))
         if (!isTarget && !sameGroup) return seg
+        if (trimmed) {
+          manualSegmentRenames.set(seg.id, {
+            speaker: trimmed,
+            profileId: enrolledProfileId || seg.profile_id || undefined,
+          })
+        }
+        const nextClusterId =
+          !applyToAll && isTarget && trimmed
+            ? enrolledProfileId
+              ? `profile:${enrolledProfileId}`
+              : `manual:${seg.id}`
+            : seg.cluster_id
         return {
           ...seg,
           speaker: trimmed,
+          cluster_id: nextClusterId,
           profile_id: enrolledProfileId || seg.profile_id,
         }
       })
@@ -1204,10 +1248,22 @@ export const useMeetingSessionStore = create<MeetingSessionState>((set, get) => 
           throw new Error('当前环境不支持麦克风录音')
         }
         const selectedDeviceId = get().selectedDeviceId
+        // Keep raw acoustic timbre in single-mic conference capture: browser AEC/AGC/NS
+        // warps far-field vocal formants (hurting CAM++ speaker separation) and pumps
+        // room noise floor between words (keeping Silero VAD stuck open).
         const audioConstraint: boolean | MediaTrackConstraints =
           selectedDeviceId && selectedDeviceId !== 'default'
-            ? { deviceId: { ideal: selectedDeviceId }, echoCancellation: true, noiseSuppression: true }
-            : { echoCancellation: true, noiseSuppression: true }
+            ? {
+                deviceId: { ideal: selectedDeviceId },
+                echoCancellation: false,
+                autoGainControl: false,
+                noiseSuppression: false,
+              }
+            : {
+                echoCancellation: false,
+                autoGainControl: false,
+                noiseSuppression: false,
+              }
 
         const media = await navigator.mediaDevices.getUserMedia({ audio: audioConstraint })
         mediaStream = media
@@ -1263,6 +1319,8 @@ export const useMeetingSessionStore = create<MeetingSessionState>((set, get) => 
       pendingCommitMeta = []
       committingRuntime = false
       serverVadActiveRuntime = false
+      clusterRenameOverrides = new Map()
+      manualSegmentRenames = new Map()
 
       set({
         elapsedSeconds: initialElapsedSeconds,
@@ -1423,13 +1481,23 @@ export const useMeetingSessionStore = create<MeetingSessionState>((set, get) => 
             const trimmed = msg.text.trim()
             if (trimmed) {
               const segSec = typeof msg.seconds === 'number' ? msg.seconds : meta.seconds
+              const cid = msg.cluster_id || undefined
+              let resolvedSpeaker = msg.speaker?.trim() || undefined
+              let resolvedProfileId = msg.profile_id || undefined
+              if (cid) {
+                const override = clusterRenameOverrides.get(cid)
+                if (override && (!resolvedProfileId || resolvedProfileId === override.profileId)) {
+                  resolvedSpeaker = override.speaker
+                  resolvedProfileId = override.profileId || resolvedProfileId
+                }
+              }
               const seg: MeetingTranscriptSegment = {
                 id: msg.segment_id || `seg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
                 timestamp: formatDurationClock(segSec),
                 seconds: segSec,
-                speaker: msg.speaker?.trim() || undefined,
-                cluster_id: msg.cluster_id || undefined,
-                profile_id: msg.profile_id || undefined,
+                speaker: resolvedSpeaker,
+                cluster_id: cid,
+                profile_id: resolvedProfileId,
                 track: msg.track || undefined,
                 text: trimmed,
                 kind: 'speech',
@@ -1471,12 +1539,31 @@ export const useMeetingSessionStore = create<MeetingSessionState>((set, get) => 
             const byId = new Map(msg.assignments.map((a) => [a.segment_id, a]))
             set((prev) => {
               const nextSegs = prev.segments.map((seg) => {
+                const manual = manualSegmentRenames.get(seg.id)
                 const hit = byId.get(seg.id)
+                if (manual) {
+                  return {
+                    ...seg,
+                    speaker: manual.speaker,
+                    profile_id: manual.profileId || hit?.profile_id || seg.profile_id,
+                    cluster_id: manual.profileId ? `profile:${manual.profileId}` : hit?.cluster_id || seg.cluster_id,
+                  }
+                }
                 if (!hit) return seg
+                const nextCid = hit.cluster_id || seg.cluster_id
+                const clusterOverride = nextCid ? clusterRenameOverrides.get(nextCid) : undefined
+                if (clusterOverride && (!hit.profile_id || hit.profile_id === clusterOverride.profileId)) {
+                  return {
+                    ...seg,
+                    speaker: clusterOverride.speaker,
+                    cluster_id: nextCid,
+                    profile_id: clusterOverride.profileId || hit.profile_id || seg.profile_id,
+                  }
+                }
                 return {
                   ...seg,
                   speaker: hit.speaker || seg.speaker,
-                  cluster_id: hit.cluster_id || seg.cluster_id,
+                  cluster_id: nextCid,
                   profile_id: hit.profile_id || seg.profile_id,
                 }
               })
@@ -1607,6 +1694,10 @@ export const useMeetingSessionStore = create<MeetingSessionState>((set, get) => 
 
       set({ saving: true, autoSaveState: 'saving' })
       try {
+        const resolvedCompleted =
+          overrides?.completed !== undefined
+            ? overrides.completed
+            : cur.meetingCompleted && !cur.finalizingSummary && cur.recordState === 'idle'
         const saved = await api.saveMeeting({
           id: (overrides?.id ?? cur.activeId) || undefined,
           title: finalTitle,
@@ -1624,6 +1715,7 @@ export const useMeetingSessionStore = create<MeetingSessionState>((set, get) => 
           risks: overrides?.risks ?? cur.risks,
           action_items: overrides?.action_items ?? cur.actionItems,
           model: overrides?.model ?? cur.modelName,
+          completed: resolvedCompleted,
         })
         savedVersion = Math.max(savedVersion, versionAtStart)
         lastSavedTranscriptChars = fullTranscript.trim().length
@@ -1718,21 +1810,52 @@ export const useMeetingSessionStore = create<MeetingSessionState>((set, get) => 
         previous_action_items: cur.actionItems,
       })
       const latestAfter = get()
+      if (resp.skipped_noop) {
+        if (!resp.retry_needed) {
+          lastSummarizedChars = fullTranscript.length
+          lastSummarizedSegCount = segs.length
+        }
+        set({
+          rawTranscript: fullTranscript,
+          lastSyncedAt: formatDurationClock(latestAfter.durationSeconds),
+        })
+        return
+      }
       lastSummarizedChars = fullTranscript.length
       lastSummarizedSegCount = segs.length
       const nextTitle =
         isAutoGeneratedTitle(latestAfter.title, latestAfter.meetingDate) && resp.title
           ? resp.title
           : latestAfter.title
+      const nextSummary = resp.summary?.trim() ? resp.summary : latestAfter.summary
+      const nextTopics =
+        isIncremental && (!resp.topics || resp.topics.length === 0) && latestAfter.topics.length > 0
+          ? latestAfter.topics
+          : resp.topics || []
+      const nextDecisions =
+        isIncremental && (!resp.decisions || resp.decisions.length === 0) && latestAfter.decisions.length > 0
+          ? latestAfter.decisions
+          : resp.decisions || []
+      const nextRisks =
+        isIncremental && (!resp.risks || resp.risks.length === 0) && latestAfter.risks.length > 0
+          ? latestAfter.risks
+          : resp.risks || []
+      const nextActionItems =
+        isIncremental && (!resp.action_items || resp.action_items.length === 0) && latestAfter.actionItems.length > 0
+          ? latestAfter.actionItems
+          : resp.action_items || []
+      const nextMinutes = resp.minutes_markdown?.trim()
+        ? resp.minutes_markdown
+        : latestAfter.minutesMarkdown
       set({
         title: nextTitle,
         rawTranscript: fullTranscript,
-        summary: resp.summary || '',
-        topics: resp.topics || [],
-        decisions: resp.decisions || [],
-        risks: resp.risks || [],
-        actionItems: resp.action_items || [],
-        minutesMarkdown: resp.minutes_markdown || '',
+        summary: nextSummary,
+        topics: nextTopics,
+        decisions: nextDecisions,
+        risks: nextRisks,
+        actionItems: nextActionItems,
+        minutesMarkdown: nextMinutes,
         modelName: resp.model || latestAfter.modelName,
         lastSyncedAt: formatDurationClock(latestAfter.durationSeconds),
       })
@@ -1744,13 +1867,14 @@ export const useMeetingSessionStore = create<MeetingSessionState>((set, get) => 
             title: nextTitle,
             segments: segs,
             transcript: fullTranscript,
-            summary: resp.summary || '',
-            topics: resp.topics || [],
-            decisions: resp.decisions || [],
-            risks: resp.risks || [],
-            action_items: resp.action_items || [],
-            minutes_markdown: resp.minutes_markdown || '',
+            summary: nextSummary,
+            topics: nextTopics,
+            decisions: nextDecisions,
+            risks: nextRisks,
+            action_items: nextActionItems,
+            minutes_markdown: nextMinutes,
             model: resp.model || latestAfter.modelName,
+            completed: isFinalFull ? true : latestAfter.meetingCompleted && latestAfter.recordState === 'idle',
           },
           true,
         )
@@ -1792,6 +1916,8 @@ export const useMeetingSessionStore = create<MeetingSessionState>((set, get) => 
     lastSavedTranscriptChars = 0
     dirtyVersion = 0
     savedVersion = 0
+    clusterRenameOverrides = new Map()
+    manualSegmentRenames = new Map()
     set({
       activeId: '',
       title: '',
@@ -1838,6 +1964,8 @@ export const useMeetingSessionStore = create<MeetingSessionState>((set, get) => 
     lastSavedTranscriptChars = fullText.trim().length
     dirtyVersion = 0
     savedVersion = 0
+    clusterRenameOverrides = new Map()
+    manualSegmentRenames = new Map()
     set({
       activeId: rec.id,
       title: rec.title,
@@ -1926,12 +2054,12 @@ export const useMeetingSessionStore = create<MeetingSessionState>((set, get) => 
         title: cur.title.trim() ? cur.title : file.name.replace(/\.[^.]+$/, ''),
       })
       markDirty()
-      await get().persistCurrentMeeting(undefined, true)
+      await get().persistCurrentMeeting({ completed: false }, true)
       notifications.show({
         color: 'teal',
         message: `录音已切分 ${importedSegs.length} 段并完成转写，正在整体总结…`,
       })
-      await get().runSummarize({ incremental: false, autoSave: true, extraSegments: merged })
+      await get().runSummarize({ incremental: false, autoSave: true, isFinalFull: true, extraSegments: merged })
     } catch (cause) {
       notifications.show({ color: 'red', message: cause instanceof Error ? cause.message : '音频转写失败' })
     } finally {
@@ -1965,8 +2093,8 @@ export const useMeetingSessionStore = create<MeetingSessionState>((set, get) => 
     const imported = transcriptToSegments(txt)
     set({ segments: imported, rawTranscript: txt, meetingCompleted: true })
     markDirty()
-    await get().persistCurrentMeeting(undefined, true)
-    await get().runSummarize({ incremental: false, autoSave: true, extraSegments: imported })
+    await get().persistCurrentMeeting({ completed: false }, true)
+    await get().runSummarize({ incremental: false, autoSave: true, isFinalFull: true, extraSegments: imported })
   },
 
   toggleBookmarkSegment: (segId) => {
@@ -2011,6 +2139,45 @@ export const useMeetingSessionStore = create<MeetingSessionState>((set, get) => 
                   ...m,
                   action_items: m.action_items.map((a) =>
                     a.id === item.id ? { ...a, status: nextStatus } : a,
+                  ),
+                }
+              : m,
+          ),
+        }))
+        notifyMeetingsChanged()
+      } catch {
+        scheduleDebouncedAutoSave()
+      }
+    } else {
+      scheduleDebouncedAutoSave()
+    }
+  },
+
+  toggleActionTrackInInbox: async (item) => {
+    const currentlyTracked = item.track_in_inbox !== false && item.ownership !== 'others'
+    const nextTrack = !currentlyTracked
+    const nextOwnership: 'mine' | 'others' = nextTrack ? 'mine' : 'others'
+    const activeId = get().activeId
+    set((prev) => ({
+      actionItems: prev.actionItems.map((a) =>
+        a.id === item.id ? { ...a, track_in_inbox: nextTrack, ownership: nextOwnership } : a,
+      ),
+    }))
+    if (activeId && item.id) {
+      try {
+        await api.patchMeetingActionItem({
+          meeting_id: activeId,
+          item_id: item.id,
+          track_in_inbox: nextTrack,
+          ownership: nextOwnership,
+        })
+        set((prev) => ({
+          savedMeetings: prev.savedMeetings.map((m) =>
+            m.id === activeId
+              ? {
+                  ...m,
+                  action_items: m.action_items.map((a) =>
+                    a.id === item.id ? { ...a, track_in_inbox: nextTrack, ownership: nextOwnership } : a,
                   ),
                 }
               : m,
@@ -2090,6 +2257,8 @@ export const useMeetingSessionStore = create<MeetingSessionState>((set, get) => 
           due_date: dueDate.trim(),
           priority: 'medium',
           status: 'open',
+          ownership: 'mine',
+          track_in_inbox: true,
         },
       ],
     }))
@@ -2154,6 +2323,8 @@ export const useMeetingSessionStore = create<MeetingSessionState>((set, get) => 
     pendingBookmarkRuntime = false
     pendingCommitMeta = []
     committingRuntime = false
+    clusterRenameOverrides = new Map()
+    manualSegmentRenames = new Map()
     lastSummarizedChars = 0
     lastSummarizedSegCount = 0
     summarizingLock = false

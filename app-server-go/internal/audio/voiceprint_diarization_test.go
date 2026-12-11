@@ -383,3 +383,448 @@ func TestDiarizationProfilesClusteringAndMeetingAPIs(t *testing.T) {
 		t.Fatalf("delete profile failed: %d %s", delRec.Code, delRec.Body.String())
 	}
 }
+
+func TestLiveStreamMidMeetingEnrollAndRenameHotReload(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "vp_live.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	mockEng := &mockVoiceprintEngine{}
+	callIdx := 0
+	mockLlama := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/health":
+			w.WriteHeader(http.StatusOK)
+		case "/v1/chat/completions":
+			callIdx++
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []map[string]any{
+					{"message": map[string]string{"content": "<asr_text>实时发言段落"}},
+				},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer mockLlama.Close()
+
+	svc, err := NewService(Options{
+		Authorizer:    testAuthenticator(),
+		Store:         st,
+		ResourceDir:   t.TempDir(),
+		VoiceprintDir: t.TempDir(),
+		HTTPClient:    mockLlama.Client(),
+		VoiceprintLoader: func(string, string, string) (VoiceprintEngine, error) {
+			return mockEng, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	t.Cleanup(func() { _ = svc.Close(context.Background()) })
+
+	svc.voiceprint.mu.Lock()
+	svc.voiceprint.enabled = true
+	svc.voiceprint.state = "ready"
+	svc.voiceprint.engine = mockEng
+	svc.voiceprint.mu.Unlock()
+
+	port := mockLlama.Listener.Addr().(*net.TCPAddr).Port
+	svc.plugin.mu.Lock()
+	svc.plugin.enabled = true
+	svc.plugin.state = "running"
+	svc.plugin.port = port
+	svc.plugin.mu.Unlock()
+
+	httpSrv := httptest.NewServer(svc.Handler())
+	defer httpSrv.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(httpSrv.URL, "http") + "/api/v1/audio/local-stream?token=test-secret&diarize=1"
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+
+	conn, _, err := websocket.Dial(ctx, wsURL, nil)
+	if err != nil {
+		t.Fatalf("websocket.Dial: %v", err)
+	}
+	defer conn.CloseNow()
+
+	_, readyRaw, err := conn.Read(ctx)
+	if err != nil {
+		t.Fatalf("read ready: %v", err)
+	}
+	var readyMsg map[string]any
+	_ = json.Unmarshal(readyRaw, &readyMsg)
+	sessionID, _ := readyMsg["session_id"].(string)
+	if sessionID == "" {
+		t.Fatalf("missing session_id in ready: %+v", readyMsg)
+	}
+
+	streamTone := func(freqHz float64) map[string]any {
+		pcm := append(synthSilencePCM16(0.25), synthSinePCM16(freqHz, 1.0, 0.4)...)
+		pcm = append(pcm, synthSilencePCM16(0.6)...)
+		for off := 0; off < len(pcm); off += 4096 {
+			end := off + 4096
+			if end > len(pcm) {
+				end = len(pcm)
+			}
+			if err := conn.Write(ctx, websocket.MessageBinary, pcm[off:end]); err != nil {
+				t.Fatalf("write binary: %v", err)
+			}
+		}
+		for {
+			_, raw, err := conn.Read(ctx)
+			if err != nil {
+				t.Fatalf("read segment: %v", err)
+			}
+			var m map[string]any
+			_ = json.Unmarshal(raw, &m)
+			if m["type"] == "segment" {
+				return m
+			}
+		}
+	}
+
+	// 1. Unknown Speaker A (600Hz) -> arrives as 说话人 1 / spk_1
+	seg1 := streamTone(600)
+	if seg1["speaker"] != "说话人 1" || seg1["cluster_id"] != "spk_1" {
+		t.Fatalf("expected seg1 to be 说话人 1 / spk_1, got %+v", seg1)
+	}
+
+	// 2. Mid-meeting enroll spk_1 as "马总" via HTTP API (while WS stays open!)
+	{
+		payload := `{"name":"马总","session_id":"` + sessionID + `","cluster_id":"spk_1","segment_id":"` + seg1["segment_id"].(string) + `"}`
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/audio/speaker-profiles", strings.NewReader(payload))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer test-secret")
+		rec := httptest.NewRecorder()
+		svc.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("mid-meeting enroll expected 200, got %d: %s", rec.Code, rec.Body.String())
+		}
+	}
+
+	// 3. Immediately stream Speaker A again on the SAME open WS -> MUST be recognized as "马总"!
+	seg2 := streamTone(600)
+	if seg2["speaker"] != "马总" || seg2["profile_id"] == "" {
+		t.Fatalf("expected hot-reloaded seg2 recognized as 马总 with profile_id, got %+v", seg2)
+	}
+
+	// 4. Stream Speaker B (1400Hz) -> arrives as 说话人 2 / spk_2
+	seg3 := streamTone(1400)
+	if seg3["speaker"] != "说话人 2" || seg3["cluster_id"] != "spk_2" {
+		t.Fatalf("expected seg3 to be 说话人 2 / spk_2, got %+v", seg3)
+	}
+
+	// 5. Rename spk_2 to "张辉" over WS control message WITHOUT enrolling to voiceprint DB
+	renameMsg := `{"type":"rename_cluster","cluster_id":"spk_2","segment_id":"` + seg3["segment_id"].(string) + `","speaker":"张辉","apply_to_all":true}`
+	if err := conn.Write(ctx, websocket.MessageText, []byte(renameMsg)); err != nil {
+		t.Fatalf("write rename_cluster: %v", err)
+	}
+
+	// 6. Stream Speaker B again -> MUST immediately carry "张辉"!
+	seg4 := streamTone(1400)
+	if seg4["speaker"] != "张辉" {
+		t.Fatalf("expected renamed cluster seg4 to be 张辉, got %+v", seg4)
+	}
+
+	// 7. Stop recording -> RefineAll MUST preserve both "马总" and "张辉"!
+	if err := conn.Write(ctx, websocket.MessageText, []byte(`{"type":"stop"}`)); err != nil {
+		t.Fatalf("write stop: %v", err)
+	}
+	var refinedAssignments []SpeakerRefinement
+	for {
+		_, raw, err := conn.Read(ctx)
+		if err != nil {
+			t.Fatalf("read stop drain: %v", err)
+		}
+		var m struct {
+			Type        string              `json:"type"`
+			Assignments []SpeakerRefinement `json:"assignments"`
+		}
+		_ = json.Unmarshal(raw, &m)
+		if m.Type == "speakers_refined" {
+			refinedAssignments = m.Assignments
+		} else if m.Type == "done" {
+			break
+		}
+	}
+	bySeg := make(map[string]SpeakerRefinement, len(refinedAssignments))
+	for _, a := range refinedAssignments {
+		bySeg[a.SegmentID] = a
+	}
+	if bySeg[seg1["segment_id"].(string)].Speaker != "马总" || bySeg[seg2["segment_id"].(string)].Speaker != "马总" {
+		t.Fatalf("expected refined seg1/seg2 to stay 马总, got %+v", refinedAssignments)
+	}
+	if bySeg[seg3["segment_id"].(string)].Speaker != "张辉" || bySeg[seg4["segment_id"].(string)].Speaker != "张辉" {
+		t.Fatalf("expected refined seg3/seg4 to stay 张辉, got %+v", refinedAssignments)
+	}
+}
+
+func TestVoiceprintCollisionGuardAndCoherenceLookup(t *testing.T) {
+	ctx := context.Background()
+	ps := newSpeakerProfileStore(nil)
+	embA := L2Normalize([]float32{0.92, 0.25, 0.10, 0, 0, 0, 0, 0})
+	embNearA := L2Normalize([]float32{0.91, 0.27, 0.11, 0.02, 0, 0, 0, 0})
+	embB := L2Normalize([]float32{0, 0, 0, 0.90, 0.30, 0.12, 0, 0})
+
+	if _, err := ps.UpsertByName(ctx, "马总", embA, 3); err != nil {
+		t.Fatalf("enroll 马总: %v", err)
+	}
+	// Updating the SAME speaker name must succeed.
+	if _, err := ps.UpsertByName(ctx, "马总", embNearA, 2); err != nil {
+		t.Fatalf("re-enroll same name 马总 should succeed: %v", err)
+	}
+	// Enrolling a DIFFERENT name with virtually identical embedding MUST be blocked!
+	if _, err := ps.UpsertByName(ctx, "张辉", embNearA, 5); err == nil {
+		t.Fatalf("expected collision error when enrolling 张辉 with 马总's embedding")
+	}
+	// Distinct speaker B succeeds cleanly.
+	if _, err := ps.UpsertByName(ctx, "张辉", embB, 2); err != nil {
+		t.Fatalf("enroll distinct 张辉: %v", err)
+	}
+
+	// Verify SessionEmbeddingCache.Lookup refuses dirty cluster centroid when segment diverges.
+	cache := newSessionEmbeddingCache()
+	cache.PutCluster("dsess_1", "spk_1", embA, 10)
+	cache.PutSegment("dsess_1", "seg_mixed_b", embB)
+	gotEmb, gotCount, ok := cache.Lookup("dsess_1", "spk_1", "seg_mixed_b")
+	if !ok {
+		t.Fatalf("expected lookup hit")
+	}
+	if gotCount != 1 || CosineSimilarity(gotEmb, embB) < 0.99 {
+		t.Fatalf("expected incoherent segment lookup to fall back to pure segment embedding, got count=%d simB=%.3f", gotCount, CosineSimilarity(gotEmb, embB))
+	}
+}
+
+func TestSpeakerChangeDetectionSplitsBackToBackUtterance(t *testing.T) {
+	vp := &VoiceprintManager{
+		enabled: true,
+		state:   "ready",
+		engine:  &mockVoiceprintEngine{},
+	}
+	diarizer := newMeetingDiarizer("dsess_scd", vp, nil, nil)
+
+	// 1. Back-to-back 2 speakers with ZERO silence (3.0s 200Hz + 3.0s 600Hz = 6.0s)
+	mixedPCM := append(synthSinePCM16(200, 3.0, 0.4), synthSinePCM16(600, 3.0, 0.4)...)
+	parts := diarizer.SplitChunkBySpeakerChange(SpeechChunk{StartSample: 0, PCM16: mixedPCM})
+	if len(parts) != 2 {
+		t.Fatalf("expected back-to-back 2-speaker chunk to split into 2 parts, got %d", len(parts))
+	}
+	a1 := diarizer.AssignUtterance("s1", "", parts[0].StartSeconds(), parts[0].PCM16)
+	a2 := diarizer.AssignUtterance("s2", "", parts[1].StartSeconds(), parts[1].PCM16)
+	if a1.ClusterID == a2.ClusterID {
+		t.Fatalf("expected split sub-chunks to yield distinct speakers, got %+v and %+v", a1, a2)
+	}
+
+	// 2. Single-speaker 6.0s chunk must NOT falsely split
+	singlePCM := synthSinePCM16(200, 6.0, 0.4)
+	sameParts := diarizer.SplitChunkBySpeakerChange(SpeechChunk{StartSample: 0, PCM16: singlePCM})
+	if len(sameParts) != 1 {
+		t.Fatalf("expected single-speaker 6s chunk to remain 1 chunk, got %d", len(sameParts))
+	}
+}
+
+func TestDualModeMicDiarizationOfflineAndHybrid(t *testing.T) {
+	vp := &VoiceprintManager{
+		enabled: true,
+		state:   "ready",
+		engine:  &mockVoiceprintEngine{},
+	}
+
+	// Case A: Offline conference room on default dual mode (system track never active).
+	// Mic track MUST run multi-speaker clustering instead of labeling everyone "我".
+	offline := newMeetingDiarizer("dsess_offline", vp, nil, nil)
+	off1 := offline.AssignUtterance("o1", "mic", 0, synthSinePCM16(200, 2.0, 0.4))
+	off2 := offline.AssignUtterance("o2", "mic", 3, synthSinePCM16(600, 2.0, 0.4))
+	if off1.Speaker == "我" || off2.Speaker == "我" {
+		t.Fatalf("offline dual-mode mic should NOT hardcode 我: got %+v, %+v", off1, off2)
+	}
+	if off1.ClusterID == off2.ClusterID {
+		t.Fatalf("offline dual-mode mic should separate distinct speakers: got %+v, %+v", off1, off2)
+	}
+
+	// Case B: Hybrid online call (system track active + enrolled profile + co-located second speaker on mic).
+	zhangEmb, _ := vp.ExtractEmbedding(synthSinePCM16(1400, 1.5, 0.4))
+	hybrid := newMeetingDiarizer("dsess_hybrid", vp, nil, []SpeakerProfile{
+		{ID: "vp_zhang", Name: "张总", Embedding: zhangEmb, SampleCount: 3},
+	})
+	_ = hybrid.AssignUtterance("sys1", "system", 0, synthSinePCM16(600, 2.0, 0.4))
+	me1 := hybrid.AssignUtterance("m1", "mic", 3, synthSinePCM16(200, 2.0, 0.4))
+	if me1.Speaker != "我" || me1.ClusterID != "track:mic" {
+		t.Fatalf("primary local mic speaker during active system call should be 我, got %+v", me1)
+	}
+	colleague := hybrid.AssignUtterance("m2", "mic", 6, synthSinePCM16(600, 2.0, 0.4))
+	if colleague.Speaker == "我" {
+		t.Fatalf("divergent co-located mic speaker should NOT be mislabeled as 我, got %+v", colleague)
+	}
+	knownOnMic := hybrid.AssignUtterance("m3", "mic", 9, synthSinePCM16(1400, 2.0, 0.4))
+	if knownOnMic.Speaker != "张总" || knownOnMic.ProfileID != "vp_zhang" {
+		t.Fatalf("enrolled speaker speaking into mic should match 张总, got %+v", knownOnMic)
+	}
+}
+
+type fixedSequenceVoiceprintEngine struct {
+	embs [][]float32
+	idx  int
+}
+
+func (f *fixedSequenceVoiceprintEngine) NewVAD(opts VADConfig) (VADSession, error) {
+	return NewAdaptiveVAD(opts), nil
+}
+func (f *fixedSequenceVoiceprintEngine) EmbeddingDim() int { return 8 }
+func (f *fixedSequenceVoiceprintEngine) Close()            {}
+func (f *fixedSequenceVoiceprintEngine) ExtractEmbedding([]byte) ([]float32, error) {
+	emb := f.embs[f.idx%len(f.embs)]
+	f.idx++
+	return L2Normalize(emb), nil
+}
+
+func TestAntiBlackHoleOnlineClusteringPreventsDrift(t *testing.T) {
+	// Construct vectors with controlled cosines:
+	// v0 = [1, 0, ...] (Speaker A)
+	// vBorder = [0.60, 0.80, ...] (cos(v0, vBorder) = 0.60 -> between 0.58 and 0.64: assigns to spk_1 WITHOUT drifting centroid!)
+	// vB = [0.50, 0.866, ...] (cos(v0, vB) = 0.50 < 0.58 -> MUST create spk_2 instead of getting sucked into spk_1!)
+	eng := &fixedSequenceVoiceprintEngine{
+		embs: [][]float32{
+			{1.0, 0.0, 0, 0, 0, 0, 0, 0},
+			{0.60, 0.80, 0, 0, 0, 0, 0, 0},
+			{0.50, 0.866, 0, 0, 0, 0, 0, 0},
+		},
+	}
+	vp := &VoiceprintManager{enabled: true, state: "ready", engine: eng}
+	diarizer := newMeetingDiarizer("dsess_bh", vp, nil, nil)
+	pcm := synthSinePCM16(200, 2.0, 0.4)
+
+	a0 := diarizer.AssignUtterance("b0", "", 0, pcm)
+	a1 := diarizer.AssignUtterance("b1", "", 3, pcm)
+	a2 := diarizer.AssignUtterance("b2", "", 6, pcm)
+
+	if a0.ClusterID != "spk_1" || a1.ClusterID != "spk_1" {
+		t.Fatalf("expected b0/b1 in spk_1, got %+v, %+v", a0, a1)
+	}
+	if a2.ClusterID != "spk_2" {
+		t.Fatalf("expected b2 (cos=0.50 to pure v0) to form spk_2 without black-hole drift, got %+v", a2)
+	}
+}
+
+// stickyVADMock simulates sherpa-onnx Silero VAD staying continuously triggered during
+// a long monologue (never emitting from AcceptPCM16) and resetting its internal start clock on Flush.
+type stickyVADMock struct {
+	buf       []byte
+	inSpeech  bool
+	flushCnt  int
+}
+
+func (m *stickyVADMock) AcceptPCM16(pcm []byte) []SpeechChunk {
+	m.buf = append(m.buf, pcm...)
+	m.inSpeech = true
+	return nil
+}
+
+func (m *stickyVADMock) Flush() []SpeechChunk {
+	m.flushCnt++
+	if len(m.buf) == 0 {
+		m.inSpeech = false
+		return nil
+	}
+	out := []SpeechChunk{{StartSample: 0, PCM16: append([]byte(nil), m.buf...)}}
+	m.buf = m.buf[:0]
+	m.inSpeech = false
+	return out
+}
+
+func (m *stickyVADMock) IsSpeech() bool { return m.inSpeech }
+func (m *stickyVADMock) Close()         {}
+
+func TestBoundedVADCutsContinuousMonologueAndRebasesTimestamps(t *testing.T) {
+	// Subtest A: 30s nonstop monologue with zero silence -> MUST hard-cut around 13s intervals
+	// instead of stalling for minutes, with strictly monotonic timestamps even when inner Flush resets StartSample=0.
+	sticky := &stickyVADMock{}
+	vad := NewBoundedVAD(sticky, VADConfig{MaxSpeechDuration: 8.0})
+	defer vad.Close()
+
+	var emitted []SpeechChunk
+	stream30s := synthSinePCM16(300, 30.0, 0.4)
+	for off := 0; off < len(stream30s); off += 3200 {
+		end := off + 3200
+		if end > len(stream30s) {
+			end = len(stream30s)
+		}
+		emitted = append(emitted, vad.AcceptPCM16(stream30s[off:end])...)
+	}
+	if len(emitted) < 2 {
+		t.Fatalf("expected >=2 mid-stream bounded chunks during 30s monologue before final flush, got %d", len(emitted))
+	}
+	emitted = append(emitted, vad.Flush()...)
+
+	var totalDur float64
+	prevStart := -1.0
+	for i, ck := range emitted {
+		dur := ck.DurationSeconds()
+		start := ck.StartSeconds()
+		if dur > 14.0 {
+			t.Fatalf("chunk %d exceeded hard ceiling: %.2fs", i, dur)
+		}
+		if start <= prevStart && i > 0 {
+			t.Fatalf("chunk %d timestamp not monotonic: prev=%.2fs cur=%.2fs", i, prevStart, start)
+		}
+		prevStart = start
+		totalDur += dur
+	}
+	if totalDur < 29.5 || totalDur > 30.5 {
+		t.Fatalf("expected ~30s total audio preserved across bounded cuts, got %.2fs", totalDur)
+	}
+	if emitted[1].StartSeconds() < 12.0 || emitted[1].StartSeconds() > 14.0 {
+		t.Fatalf("expected 2nd chunk timestamp rebased around ~13s, got %.2fs", emitted[1].StartSeconds())
+	}
+
+	// Subtest B: Soft natural breath dip at 9.4s -> cuts cleanly inside [8.0s, 10.5s]
+	stickyB := &stickyVADMock{}
+	vadB := NewBoundedVAD(stickyB, VADConfig{MaxSpeechDuration: 8.0})
+	defer vadB.Close()
+
+	var audioB []byte
+	audioB = append(audioB, synthSinePCM16(300, 9.4, 0.4)...)
+	audioB = append(audioB, synthSinePCM16(300, 0.2, 0.02)...) // brief breath dip
+	audioB = append(audioB, synthSinePCM16(300, 3.0, 0.4)...)
+
+	var softEmitted []SpeechChunk
+	for off := 0; off < len(audioB); off += 3200 {
+		end := off + 3200
+		if end > len(audioB) {
+			end = len(audioB)
+		}
+		softEmitted = append(softEmitted, vadB.AcceptPCM16(audioB[off:end])...)
+	}
+	if len(softEmitted) != 1 {
+		t.Fatalf("expected 1 soft breath-dip cut before final flush, got %d", len(softEmitted))
+	}
+	if d := softEmitted[0].DurationSeconds(); d < 9.0 || d > 10.2 {
+		t.Fatalf("expected soft cut around 9.5s breath dip, got %.2fs", d)
+	}
+}
+
+func TestSplitOverlongSingleSpeakerChunkCapsMonologueDuration(t *testing.T) {
+	vp := &VoiceprintManager{enabled: true, state: "ready", engine: &mockVoiceprintEngine{}}
+	diarizer := newMeetingDiarizer("dsess_long", vp, nil, nil)
+
+	pcm35s := synthSinePCM16(200, 35.0, 0.4)
+	parts := diarizer.SplitChunkBySpeakerChange(SpeechChunk{StartSample: 0, PCM16: pcm35s})
+	if len(parts) < 3 {
+		t.Fatalf("expected 35s monologue split into >=3 bounded chunks, got %d", len(parts))
+	}
+	var total int
+	for i, p := range parts {
+		if p.DurationSeconds() > maxSubChunkSeconds+0.5 {
+			t.Fatalf("part %d exceeded maxSubChunkSeconds: %.2fs", i, p.DurationSeconds())
+		}
+		total += len(p.PCM16)
+	}
+	if total != len(pcm35s) {
+		t.Fatalf("expected zero lost PCM bytes across splits: got %d want %d", total, len(pcm35s))
+	}
+}

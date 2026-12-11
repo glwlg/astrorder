@@ -148,6 +148,7 @@ export function MeetingsPage() {
   const toggleBookmarkSegment = useMeetingSessionStore((s) => s.toggleBookmarkSegment)
   const updateSegment = useMeetingSessionStore((s) => s.updateSegment)
   const toggleActionDone = useMeetingSessionStore((s) => s.toggleActionDone)
+  const toggleActionTrackInInbox = useMeetingSessionStore((s) => s.toggleActionTrackInInbox)
   const updateActionItem = useMeetingSessionStore((s) => s.updateActionItem)
   const addActionItem = useMeetingSessionStore((s) => s.addActionItem)
   const removeActionItem = useMeetingSessionStore((s) => s.removeActionItem)
@@ -1367,8 +1368,18 @@ export function MeetingsPage() {
                                 </div>
                               )
                             }
+                            const isTracked =
+                              item.track_in_inbox !== false && item.ownership !== 'others'
+                            const trackLabel = !isTracked
+                              ? '+ 加入待办'
+                              : item.ownership === 'owed_to_me'
+                                ? '需我盯办'
+                                : '我的待办'
                             return (
-                              <div key={item.id} className={`mtg-action-item${done ? ' is-done' : ''}`}>
+                              <div
+                                key={item.id}
+                                className={`mtg-action-item${done ? ' is-done' : ''}${!isTracked ? ' is-archive-only' : ''}`}
+                              >
                                 <button
                                   type="button"
                                   className={`mtg-check-circle${done ? ' is-checked' : ''}`}
@@ -1378,6 +1389,18 @@ export function MeetingsPage() {
                                   {done && <IconCheck size={11} stroke={2.8} />}
                                 </button>
                                 <span className="mtg-action-text">{item.text}</span>
+                                <button
+                                  type="button"
+                                  className={`mtg-track-pill${isTracked ? ' is-tracked' : ' is-muted'}`}
+                                  title={
+                                    isTracked
+                                      ? '已同步到个人待办与承诺追踪，点击改为仅留存纪要'
+                                      : '其他方事项（仅留存纪要，未入个人待办），点击加入我的待办'
+                                  }
+                                  onClick={() => void toggleActionTrackInInbox(item)}
+                                >
+                                  {trackLabel}
+                                </button>
                                 {item.priority === 'high' && (
                                   <span className="mtg-priority-pill is-high">高</span>
                                 )}

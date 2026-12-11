@@ -228,6 +228,15 @@ func (s *Service) handleConciergeVoiceStream(conn *websocket.Conn, r *http.Reque
 	_, unregister := s.registerStream(cancel)
 	defer unregister()
 
+	var releaseNativeSlot func()
+	if capture == "native" {
+		releaseNativeSlot = s.claimNativeConciergeStream(ctx, cancel)
+		defer releaseNativeSlot()
+		if ctx.Err() != nil {
+			return
+		}
+	}
+
 	var wsWriteMu sync.Mutex
 	sendJSON := func(v any) error {
 		wsWriteMu.Lock()
@@ -363,10 +372,13 @@ func (s *Service) handleConciergeVoiceStream(conn *websocket.Conn, r *http.Reque
 				} else {
 					maxRMSBits.Store(0)
 				}
-				_ = sendJSON(map[string]any{
+				if err := sendJSON(map[string]any{
 					"type": "level",
 					"rms":  rms,
-				})
+				}); err != nil {
+					cancel()
+					return
+				}
 			}
 		}
 	}()

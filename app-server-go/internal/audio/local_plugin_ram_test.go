@@ -83,6 +83,9 @@ func prepareFakeR2T2Resources(t *testing.T, resDir string) {
 	if err := os.WriteFile(filepath.Join(resDir, "runtime", exe), []byte("fake-exe"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(resDir, "runtime", runtimeVersionFile), []byte(RuntimeVersion), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(resDir, "models", ModelName), []byte("fake-model"), 0o644); err != nil {
 		t.Fatal(err)
 	}

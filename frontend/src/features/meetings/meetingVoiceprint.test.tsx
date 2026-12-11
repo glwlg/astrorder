@@ -249,6 +249,75 @@ describe('Meetings voiceprint diarization, dual-track capture, batch rename & pr
     await waitFor(() => {
       expect(screen.getAllByText('李经理').length).toBe(2)
     })
+
+    // Live rename_cluster control message was pushed to the active WS
+    const renameFrames = ws.sent
+      .filter((x): x is string => typeof x === 'string')
+      .map((x) => JSON.parse(x) as Record<string, unknown>)
+      .filter((m) => m.type === 'rename_cluster')
+    expect(renameFrames.length).toBe(1)
+    expect(renameFrames[0]).toMatchObject({
+      type: 'rename_cluster',
+      cluster_id: 'spk_1',
+      segment_id: 'seg_1',
+      speaker: '李经理',
+      profile_id: 'vp_li',
+      apply_to_all: true,
+    })
+
+    // Subsequent incoming segment with cluster_id=spk_1 immediately remaps to "李经理"
+    await act(async () => {
+      ws.emit({
+        type: 'segment',
+        segment_id: 'seg_4',
+        seconds: 24,
+        speaker: '说话人 1',
+        cluster_id: 'spk_1',
+        track: 'system',
+        session_id: 'dsess_live_1',
+        text: '下一句继续确认发布清单',
+      })
+    })
+    await waitFor(() => {
+      expect(screen.getAllByText('李经理').length).toBe(3)
+    })
+
+    // Post-meeting speakers_refined must NOT clobber manually renamed "李经理" back to "说话人 1"
+    await act(async () => {
+      ws.emit({
+        type: 'speakers_refined',
+        session_id: 'dsess_live_1',
+        assignments: [
+          { segment_id: 'seg_1', cluster_id: 'spk_1', speaker: '说话人 1' },
+          { segment_id: 'seg_3', cluster_id: 'spk_1', speaker: '说话人 1' },
+          { segment_id: 'seg_4', cluster_id: 'spk_1', speaker: '说话人 1' },
+        ],
+      })
+    })
+    await waitFor(() => {
+      expect(screen.getAllByText('李经理').length).toBe(3)
+    })
+
+    // Single-segment rename (applyToAll=false) with saveToVoiceprint MUST NOT pass cluster_id
+    // (preventing mixed cluster centroid pollution in the voiceprint DB).
+    enrollSpy.mockClear()
+    await act(async () => {
+      await useMeetingSessionStore.getState().renameSpeakerInMeeting({
+        segmentId: 'seg_4',
+        nextName: '王总监',
+        applyToAll: false,
+        saveToVoiceprint: true,
+      })
+    })
+    expect(enrollSpy).toHaveBeenCalledWith({
+      name: '王总监',
+      session_id: 'dsess_live_1',
+      cluster_id: undefined,
+      segment_id: 'seg_4',
+    })
+    const latestSeg4 = useMeetingSessionStore.getState().segments.find((s) => s.id === 'seg_4')
+    expect(latestSeg4?.speaker).toBe('王总监')
+    expect(latestSeg4?.cluster_id).toBe('profile:vp_li')
   })
 
   it('forces browser microphone capture and unlocks AudioContext on mobile PWA even when host reports system_audio_supported', async () => {
@@ -331,6 +400,13 @@ describe('Meetings voiceprint diarization, dual-track capture, batch rename & pr
       fireEvent.click(screen.getByLabelText('开始实时录制'))
       await waitFor(() => expect(FakeDiarizedWS.instances.length).toBe(1))
       expect(getUserMediaSpy).toHaveBeenCalledTimes(1)
+      expect(getUserMediaSpy).toHaveBeenCalledWith({
+        audio: {
+          echoCancellation: false,
+          autoGainControl: false,
+          noiseSuppression: false,
+        },
+      })
       expect(resumeSpy).toHaveBeenCalled()
       expect(FakeDiarizedWS.instances[0].url).toContain('mode=browser')
       expect(FakeDiarizedWS.instances[0].url).toContain('diarize=1')

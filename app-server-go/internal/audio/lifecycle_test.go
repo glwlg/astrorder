@@ -119,6 +119,7 @@ func TestLocalPluginDownloadAndProcessLifecycle(t *testing.T) {
 		exe = "llama-server.exe"
 	}
 	_ = os.WriteFile(filepath.Join(resDir, "runtime", exe), []byte("exe"), 0o755)
+	_ = os.WriteFile(filepath.Join(resDir, "runtime", runtimeVersionFile), []byte(RuntimeVersion), 0o644)
 	_ = os.WriteFile(filepath.Join(resDir, "models", ModelName), []byte("model"), 0o644)
 	_ = os.WriteFile(filepath.Join(resDir, "models", MMProjName), []byte("mmproj"), 0o644)
 

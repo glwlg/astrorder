@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sort"
 	"strings"
 	"sync"
@@ -15,11 +16,31 @@ import (
 )
 
 const (
-	PrefSpeakerProfiles   = "meetings:speaker_profiles"
-	maxSpeakerProfiles    = 128
-	maxCachedSessions     = 24
-	sessionCacheTTL       = 4 * time.Hour
+	PrefSpeakerProfiles              = "meetings:speaker_profiles"
+	maxSpeakerProfiles               = 128
+	maxCachedSessions                = 24
+	sessionCacheTTL                  = 4 * time.Hour
+	defaultProfileCollisionThreshold = 0.85
+	defaultClusterEnrollCoherence    = 0.65
+	defaultMicClusterEnrollCoherence = 0.72
+	maxProfileMergeIncomingWeight    = 5
+	maxProfileMergeExistingWeight    = 20
 )
+
+// SpeakerProfileCollisionError signals that an embedding being enrolled under one
+// speaker name is virtually identical to a different already-enrolled speaker profile.
+type SpeakerProfileCollisionError struct {
+	ExistingName string
+	Similarity   float64
+}
+
+func (e *SpeakerProfileCollisionError) Error() string {
+	return fmt.Sprintf(
+		"该声纹与已录入的「%s」高度相似（%.0f%%），疑似多人混叠或同一人，为避免声纹库互相抵消已阻止入库；请取消“应用到全部同说话人”并选取纯净单人片段重试。",
+		e.ExistingName,
+		e.Similarity*100,
+	)
+}
 
 // SpeakerProfile stores one locally enrolled person's voiceprint centroid.
 type SpeakerProfile struct {
@@ -162,12 +183,27 @@ func (s *SpeakerProfileStore) UpsertByName(ctx context.Context, name string, emb
 	if err != nil {
 		return SpeakerProfileSummary{}, err
 	}
+
+	// Guard against enrolling a polluted/mixed centroid that duplicates a different
+	// already-enrolled speaker (which would cause top-2 margin ties to cancel both out).
+	for _, existing := range profiles {
+		if strings.EqualFold(strings.TrimSpace(existing.Name), cleanName) || len(existing.Embedding) != len(normEmb) {
+			continue
+		}
+		if sim := CosineSimilarity(normEmb, existing.Embedding); sim >= defaultProfileCollisionThreshold {
+			return SpeakerProfileSummary{}, &SpeakerProfileCollisionError{
+				ExistingName: existing.Name,
+				Similarity:   sim,
+			}
+		}
+	}
+
 	now := time.Now().UTC().Format(time.RFC3339)
 
 	for i := range profiles {
 		if strings.EqualFold(strings.TrimSpace(profiles[i].Name), cleanName) && len(profiles[i].Embedding) == len(normEmb) {
-			oldW := float32(profiles[i].SampleCount)
-			newW := float32(sampleCount)
+			oldW := float32(minInt(profiles[i].SampleCount, maxProfileMergeExistingWeight))
+			newW := float32(minInt(sampleCount, maxProfileMergeIncomingWeight))
 			merged := make([]float32, len(normEmb))
 			for j := range normEmb {
 				merged[j] = profiles[i].Embedding[j]*oldW + normEmb[j]*newW
@@ -356,15 +392,45 @@ func (c *SessionEmbeddingCache) Lookup(sessionID, clusterID, segmentID string) (
 	if !ok {
 		return nil, 0, false
 	}
+	clusterID = strings.TrimSpace(clusterID)
+	segmentID = strings.TrimSpace(segmentID)
+
+	var (
+		clusterEntry cachedEmbeddingEntry
+		hasCluster   bool
+		segEmb       []float32
+		hasSeg       bool
+	)
 	if clusterID != "" {
 		if entry, ok := sess.ClusterEmbeddings[clusterID]; ok && len(entry.Embedding) > 0 {
-			return append([]float32(nil), entry.Embedding...), entry.SampleCount, true
+			clusterEntry = entry
+			hasCluster = true
 		}
 	}
 	if segmentID != "" {
 		if emb, ok := sess.SegmentEmbeddings[segmentID]; ok && len(emb) > 0 {
-			return append([]float32(nil), emb...), 1, true
+			segEmb = emb
+			hasSeg = true
 		}
+	}
+
+	if hasCluster {
+		// If the caller also provided a specific segment, verify that the segment is actually
+		// coherent with the cluster centroid; otherwise prefer the pure single-segment embedding
+		// so a mis-clustered / mixed cluster centroid cannot poison the voiceprint library.
+		if hasSeg && clusterEntry.SampleCount > 1 {
+			minCoherence := defaultClusterEnrollCoherence
+			if clusterID == "track:mic" {
+				minCoherence = defaultMicClusterEnrollCoherence
+			}
+			if CosineSimilarity(segEmb, clusterEntry.Embedding) < minCoherence {
+				return append([]float32(nil), segEmb...), 1, true
+			}
+		}
+		return append([]float32(nil), clusterEntry.Embedding...), clusterEntry.SampleCount, true
+	}
+	if hasSeg {
+		return append([]float32(nil), segEmb...), 1, true
 	}
 	return nil, 0, false
 }
@@ -407,6 +473,13 @@ func (c *SessionEmbeddingCache) pruneLocked() {
 
 func maxInt(a, b int) int {
 	if a > b {
+		return a
+	}
+	return b
+}
+
+func minInt(a, b int) int {
+	if a < b {
 		return a
 	}
 	return b

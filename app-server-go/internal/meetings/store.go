@@ -54,6 +54,30 @@ func normalizeStatus(raw string) string {
 	return "open"
 }
 
+func normalizeOwnership(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "mine", "self", "me":
+		return "mine"
+	case "owed_to_me", "owed", "waiting":
+		return "owed_to_me"
+	case "others", "other", "not_mine", "out_of_scope", "archive_only":
+		return "others"
+	default:
+		return ""
+	}
+}
+
+func boolPtr(v bool) *bool {
+	return &v
+}
+
+func isActionItemTrackedInInbox(it MeetingActionItem) bool {
+	if it.TrackInInbox != nil {
+		return *it.TrackInInbox
+	}
+	return !strings.EqualFold(strings.TrimSpace(it.Ownership), "others")
+}
+
 func cleanStringList(items []string) []string {
 	out := make([]string, 0, len(items))
 	seen := make(map[string]bool, len(items))
@@ -414,6 +438,11 @@ func (h *handler) saveMeeting(ctx context.Context, rec MeetingRecord) (MeetingRe
 		if created == "" {
 			created = now
 		}
+		ownership := normalizeOwnership(it.Ownership)
+		trackInInbox := it.TrackInInbox
+		if trackInInbox == nil && ownership == "others" {
+			trackInInbox = boolPtr(false)
+		}
 		cleanedItems = append(cleanedItems, MeetingActionItem{
 			ID:               id,
 			MeetingID:        rec.ID,
@@ -423,6 +452,8 @@ func (h *handler) saveMeeting(ctx context.Context, rec MeetingRecord) (MeetingRe
 			DueDate:          strings.TrimSpace(it.DueDate),
 			Priority:         normalizePriority(it.Priority),
 			Status:           normalizeStatus(it.Status),
+			Ownership:        ownership,
+			TrackInInbox:     trackInInbox,
 			ProjectKey:       strings.TrimSpace(it.ProjectKey),
 			Note:             strings.TrimSpace(it.Note),
 			LinkedSessionKey: strings.TrimSpace(it.LinkedSessionKey),
@@ -448,10 +479,19 @@ func (h *handler) saveMeeting(ctx context.Context, rec MeetingRecord) (MeetingRe
 		return MeetingRecord{}, err
 	}
 	replaced := false
+	wasCompleted := false
 	for i := range list {
 		if list[i].ID == rec.ID {
 			if list[i].CreatedAt != "" {
 				rec.CreatedAt = list[i].CreatedAt
+			}
+			if list[i].Completed != nil && *list[i].Completed {
+				wasCompleted = true
+			}
+			// Preserve completed=true once finalized unless caller explicitly overrides it.
+			if rec.Completed == nil && wasCompleted {
+				done := true
+				rec.Completed = &done
 			}
 			list[i] = rec
 			replaced = true
@@ -473,13 +513,37 @@ func (h *handler) saveMeeting(ctx context.Context, rec MeetingRecord) (MeetingRe
 	}
 	recordsMu.Unlock()
 
-	if h.eventPub != nil && (!replaced || rec.Summary != "" || rec.MinutesMarkdown != "" || len(rec.ActionItems) > 0) {
+	hasSubstantiveMinutes := rec.Summary != "" || rec.MinutesMarkdown != "" || len(rec.ActionItems) > 0 || len(rec.Decisions) > 0
+	isCompleted := hasSubstantiveMinutes
+	if rec.Completed != nil {
+		isCompleted = *rec.Completed
+	}
+	if h.eventPub != nil && isCompleted && hasSubstantiveMinutes && !wasCompleted {
 		evSummary := rec.Summary
 		if evSummary == "" {
 			evSummary = rec.MinutesMarkdown
 		}
-		if runes := []rune(evSummary); len(runes) > 300 {
-			evSummary = string(runes[:300])
+		if runes := []rune(evSummary); len(runes) > 600 {
+			evSummary = string(runes[:600])
+		}
+		minutesBody := rec.MinutesMarkdown
+		if runes := []rune(minutesBody); len(runes) > 2000 {
+			minutesBody = string(runes[:2000])
+		}
+		actionLines := make([]string, 0, len(rec.ActionItems))
+		for _, item := range rec.ActionItems {
+			line := item.Text
+			meta := make([]string, 0, 2)
+			if item.Owner != "" {
+				meta = append(meta, "负责人："+item.Owner)
+			}
+			if item.DueDate != "" {
+				meta = append(meta, "截止："+item.DueDate)
+			}
+			if len(meta) > 0 {
+				line += "（" + strings.Join(meta, "，") + "）"
+			}
+			actionLines = append(actionLines, line)
 		}
 		baseCtx := ctx
 		if baseCtx == nil {
@@ -487,14 +551,21 @@ func (h *handler) saveMeeting(ctx context.Context, rec MeetingRecord) (MeetingRe
 		}
 		pubCtx, pubCancel := context.WithTimeout(baseCtx, 2*time.Second)
 		_ = h.eventPub.Publish(pubCtx, "meeting.completed", map[string]any{
-			"meeting_id":         rec.ID,
-			"id":                 rec.ID,
-			"title":              rec.Title,
-			"summary":            evSummary,
-			"project_key":        rec.ProjectKey,
-			"workspace":          rec.Workspace,
-			"action":             "completed",
-			"action_items_count": len(rec.ActionItems),
+			"meeting_id":           rec.ID,
+			"id":                   rec.ID,
+			"title":                rec.Title,
+			"summary":              evSummary,
+			"minutes_markdown":     minutesBody,
+			"meeting_date":         rec.MeetingDate,
+			"duration_seconds":     rec.DurationSeconds,
+			"participants":         strings.Join(rec.Participants, "、"),
+			"decisions":            strings.Join(rec.Decisions, "\n"),
+			"risks":                strings.Join(rec.Risks, "\n"),
+			"action_items_summary": strings.Join(actionLines, "\n"),
+			"project_key":          rec.ProjectKey,
+			"workspace":            rec.Workspace,
+			"action":               "completed",
+			"action_items_count":   len(rec.ActionItems),
 		})
 		pubCancel()
 	}
@@ -536,7 +607,15 @@ func ListActionItems(ctx context.Context, st *store.Store, statusFilter string) 
 	items := make([]MeetingActionItem, 0)
 	openCount := 0
 	for _, m := range list {
+		// Never flood personal Action Inbox or Open Loops with action items from a live
+		// recording that is still in progress; wait until the meeting finishes.
+		if m.Completed != nil && !*m.Completed {
+			continue
+		}
 		for _, it := range m.ActionItems {
+			if !isActionItemTrackedInInbox(it) {
+				continue
+			}
 			stVal := normalizeStatus(it.Status)
 			if stVal == "open" {
 				openCount++
@@ -639,6 +718,18 @@ func PatchActionItem(ctx context.Context, st *store.Store, req ActionItemPatchRe
 			if req.Priority != nil {
 				it.Priority = normalizePriority(*req.Priority)
 			}
+			if req.Ownership != nil {
+				it.Ownership = normalizeOwnership(*req.Ownership)
+			}
+			if req.TrackInInbox != nil {
+				v := *req.TrackInInbox
+				it.TrackInInbox = &v
+				if v && it.Ownership == "others" {
+					it.Ownership = "mine"
+				} else if !v && it.Ownership == "" {
+					it.Ownership = "others"
+				}
+			}
 			if req.ProjectKey != nil {
 				it.ProjectKey = strings.TrimSpace(*req.ProjectKey)
 			}
@@ -688,6 +779,8 @@ func PatchActionItem(ctx context.Context, st *store.Store, req ActionItemPatchRe
 					DueDate:          nextDue,
 					Priority:         updated.Priority,
 					Status:           "open",
+					Ownership:        updated.Ownership,
+					TrackInInbox:     updated.TrackInInbox,
 					ProjectKey:       updated.ProjectKey,
 					Note:             updated.Note,
 					LinkedSessionKey: updated.LinkedSessionKey,

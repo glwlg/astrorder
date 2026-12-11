@@ -1,8 +1,10 @@
 package audio
 
 import (
+	"archive/tar"
 	"archive/zip"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/base64"
 	"encoding/binary"
@@ -29,9 +31,11 @@ const (
 	MMProjName           = "mmproj-Confucius4-R2T2-Q8_0.gguf"
 	EnabledKey           = "plugin:r2t2:enabled"
 	ModelBase            = "https://huggingface.co/netease-youdao/Confucius4-R2T2-GGUF/resolve/main/"
-	RuntimeURL           = "https://github.com/ggml-org/llama.cpp/releases/download/b10950/llama-b10950-bin-win-vulkan-x64.zip"
-	DarwinArm64Runtime   = "https://github.com/ggml-org/llama.cpp/releases/download/b10950/llama-b10950-bin-macos-arm64.zip"
-	DarwinAmd64Runtime   = "https://github.com/ggml-org/llama.cpp/releases/download/b10950/llama-b10950-bin-macos-x64.zip"
+	RuntimeVersion       = "b13146"
+	runtimeVersionFile   = ".runtime-version"
+	RuntimeURL           = "https://github.com/ggml-org/llama.cpp/releases/download/" + RuntimeVersion + "/llama-" + RuntimeVersion + "-bin-win-vulkan-x64.zip"
+	DarwinArm64Runtime   = "https://github.com/ggml-org/llama.cpp/releases/download/" + RuntimeVersion + "/llama-" + RuntimeVersion + "-bin-macos-arm64.tar.gz"
+	DarwinAmd64Runtime   = "https://github.com/ggml-org/llama.cpp/releases/download/" + RuntimeVersion + "/llama-" + RuntimeVersion + "-bin-macos-x64.tar.gz"
 	DefaultCNHFMirror    = "https://hf-mirror.com"
 	DefaultCNGitHubProxy = "https://ghfast.top"
 	modelRepoSuffix      = "/netease-youdao/Confucius4-R2T2-GGUF/resolve/main/"
@@ -1045,8 +1049,17 @@ func (m *LocalR2T2Manager) buildDownloadClient(cfg downloadNetworkConfig) (*http
 	}, nil
 }
 
+func (m *LocalR2T2Manager) runtimeVersionMatches() bool {
+	raw, err := os.ReadFile(filepath.Join(m.runtimeDir, runtimeVersionFile))
+	return err == nil && strings.TrimSpace(string(raw)) == RuntimeVersion
+}
+
 func (m *LocalR2T2Manager) ensureResources(ctx context.Context) error {
-	if fileExists(m.serverPath) && fileExists(m.modelPath) && fileExists(m.mmprojPath) {
+	haveServer := fileExists(m.serverPath)
+	needRuntime := !haveServer || !m.runtimeVersionMatches()
+	needModel := !fileExists(m.modelPath)
+	needMMProj := !fileExists(m.mmprojPath)
+	if !needRuntime && !needModel && !needMMProj {
 		return nil
 	}
 
@@ -1062,36 +1075,48 @@ func (m *LocalR2T2Manager) ensureResources(ctx context.Context) error {
 	netCfg := m.resolveDownloadNetworkConfig(ctx)
 	dlClient, err := m.buildDownloadClient(netCfg)
 	if err != nil {
+		if haveServer && !needModel && !needMMProj {
+			return nil
+		}
 		return err
 	}
 
 	type dlTask struct {
-		urls   []string
-		target string
+		urls      []string
+		target    string
+		isRuntime bool
 	}
 	var downloads []dlTask
 	runtimeZip := filepath.Join(m.resourceDir, "llama-vulkan.zip")
 
-	if !fileExists(m.serverPath) {
-		downloads = append(downloads, dlTask{urls: resolveRuntimeURLs(netCfg), target: runtimeZip})
+	if needRuntime {
+		downloads = append(downloads, dlTask{urls: resolveRuntimeURLs(netCfg), target: runtimeZip, isRuntime: true})
 	}
-	if !fileExists(m.modelPath) {
+	if needModel {
 		downloads = append(downloads, dlTask{urls: resolveModelURLs(netCfg, ModelName), target: m.modelPath})
 	}
-	if !fileExists(m.mmprojPath) {
+	if needMMProj {
 		downloads = append(downloads, dlTask{urls: resolveModelURLs(netCfg, MMProjName), target: m.mmprojPath})
 	}
 
 	total := len(downloads)
+	runtimeDownloaded := false
 	for i, t := range downloads {
 		if err := m.downloadFileFromCandidates(ctx, dlClient, t.urls, t.target, i, total); err != nil {
+			// Best-effort upgrade: if an older runtime binary is already usable, keep it when offline/unreachable.
+			if t.isRuntime && haveServer {
+				continue
+			}
 			return err
+		}
+		if t.isRuntime {
+			runtimeDownloaded = true
 		}
 	}
 
-	if fileExists(runtimeZip) && !fileExists(m.serverPath) {
-		if err := unzip(runtimeZip, m.runtimeDir); err != nil {
-			return fmt.Errorf("unzip runtime: %w", err)
+	if runtimeDownloaded && fileExists(runtimeZip) {
+		if err := m.installRuntimeArchive(runtimeZip, haveServer); err != nil && !haveServer {
+			return err
 		}
 		_ = os.Remove(runtimeZip)
 	}
@@ -1100,6 +1125,53 @@ func (m *LocalR2T2Manager) ensureResources(ctx context.Context) error {
 		return errors.New("本地语音插件资源不完整。")
 	}
 
+	return nil
+}
+
+func (m *LocalR2T2Manager) installRuntimeArchive(archivePath string, hasExisting bool) error {
+	stageDir, err := os.MkdirTemp(m.resourceDir, "runtime-new-*")
+	if err != nil {
+		return fmt.Errorf("create runtime staging dir: %w", err)
+	}
+	defer os.RemoveAll(stageDir)
+
+	if err := extractRuntimeArchive(archivePath, stageDir); err != nil {
+		return fmt.Errorf("extract runtime: %w", err)
+	}
+	exeName := filepath.Base(m.serverPath)
+	if !fileExists(filepath.Join(stageDir, exeName)) {
+		return fmt.Errorf("extracted runtime missing %s", exeName)
+	}
+	if err := os.WriteFile(filepath.Join(stageDir, runtimeVersionFile), []byte(RuntimeVersion+"\n"), 0o644); err != nil {
+		return fmt.Errorf("write runtime version marker: %w", err)
+	}
+
+	backupDir := filepath.Join(m.resourceDir, "runtime.prev")
+	_ = os.RemoveAll(backupDir)
+	movedOld := false
+	if _, statErr := os.Stat(m.runtimeDir); statErr == nil {
+		if err := os.Rename(m.runtimeDir, backupDir); err != nil {
+			if hasExisting {
+				return fmt.Errorf("swap existing runtime: %w", err)
+			}
+			// Fallback to in-place extraction on first install if empty dir could not be renamed.
+			if err := extractRuntimeArchive(archivePath, m.runtimeDir); err != nil {
+				return fmt.Errorf("extract runtime: %w", err)
+			}
+			_ = os.WriteFile(filepath.Join(m.runtimeDir, runtimeVersionFile), []byte(RuntimeVersion+"\n"), 0o644)
+			return nil
+		}
+		movedOld = true
+	}
+	if err := os.Rename(stageDir, m.runtimeDir); err != nil {
+		if movedOld {
+			_ = os.Rename(backupDir, m.runtimeDir)
+		}
+		return fmt.Errorf("activate new runtime: %w", err)
+	}
+	if movedOld {
+		_ = os.RemoveAll(backupDir)
+	}
 	return nil
 }
 
@@ -1206,6 +1278,98 @@ func (m *LocalR2T2Manager) downloadFile(ctx context.Context, client *http.Client
 		return err
 	}
 	completed = true
+	return nil
+}
+
+func extractRuntimeArchive(src, dest string) error {
+	f, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	var magic [2]byte
+	n, _ := io.ReadFull(f, magic[:])
+	_ = f.Close()
+	if n == 2 && magic[0] == 0x1f && magic[1] == 0x8b {
+		return untarGzFlattened(src, dest)
+	}
+	return unzip(src, dest)
+}
+
+func untarGzFlattened(src, dest string) error {
+	f, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		return err
+	}
+	defer gz.Close()
+
+	cleanDest := filepath.Clean(dest)
+	tr := tar.NewReader(gz)
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		// llama.cpp macOS tarballs wrap binaries under a top-level folder (e.g. llama-b13146/).
+		name := strings.TrimPrefix(filepath.ToSlash(hdr.Name), "./")
+		parts := strings.Split(name, "/")
+		if len(parts) > 1 && parts[0] != "" {
+			name = strings.Join(parts[1:], "/")
+		}
+		if name == "" || name == "." {
+			continue
+		}
+		fpath := filepath.Join(cleanDest, filepath.FromSlash(name))
+		if !strings.HasPrefix(fpath, cleanDest+string(os.PathSeparator)) {
+			return fmt.Errorf("illegal file path: %s", fpath)
+		}
+		switch hdr.Typeflag {
+		case tar.TypeDir:
+			if err := os.MkdirAll(fpath, 0o755); err != nil {
+				return err
+			}
+		case tar.TypeReg, tar.TypeRegA:
+			if err := os.MkdirAll(filepath.Dir(fpath), 0o755); err != nil {
+				return err
+			}
+			mode := os.FileMode(hdr.Mode) & 0o777
+			if mode == 0 {
+				mode = 0o644
+			}
+			outFile, err := os.OpenFile(fpath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, mode)
+			if err != nil {
+				return err
+			}
+			_, copyErr := io.Copy(outFile, tr)
+			closeErr := outFile.Close()
+			if copyErr != nil {
+				return copyErr
+			}
+			if closeErr != nil {
+				return closeErr
+			}
+		case tar.TypeSymlink:
+			if filepath.IsAbs(hdr.Linkname) {
+				continue
+			}
+			linkTarget := filepath.Clean(filepath.Join(filepath.Dir(fpath), hdr.Linkname))
+			if !strings.HasPrefix(linkTarget, cleanDest+string(os.PathSeparator)) {
+				continue
+			}
+			_ = os.MkdirAll(filepath.Dir(fpath), 0o755)
+			_ = os.Remove(fpath)
+			if err := os.Symlink(hdr.Linkname, fpath); err != nil {
+				return err
+			}
+		}
+	}
 	return nil
 }
 
