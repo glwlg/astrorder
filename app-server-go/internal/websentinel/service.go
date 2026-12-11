@@ -45,6 +45,7 @@ type Service struct {
 	events            []EventRecord
 	catalog           []WatchRuleCatalogEntry
 	catalogUpdatedAt  string
+	syncConfig        *SyncedConfig
 	series            map[string]TrackedItem
 	pendingCmds        []RemoteCommand
 	cmdWaiters         map[string]*pendingCommandWaiter
@@ -119,6 +120,11 @@ func (s *Service) loadPersisted(ctx context.Context) {
 			if rules, updatedAt, parsed := decodePersistedCatalog(raw); parsed {
 				s.catalog = rules
 				s.catalogUpdatedAt = updatedAt
+			}
+		}
+		if raw, ok := kv[kvSyncConfigKey]; ok && raw != nil {
+			if cfg, parsed := decodePersistedSyncConfig(raw); parsed {
+				s.syncConfig = cfg
 			}
 		}
 		if raw, ok := kv[kvTokenMetaKey]; ok && raw != nil {
@@ -427,6 +433,145 @@ func (s *Service) catalogLastUpdatedAt() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.catalogUpdatedAt
+}
+
+// GetSyncedConfig returns the stored portable extension config snapshot (or nil if never synced).
+func (s *Service) GetSyncedConfig(ctx context.Context) *SyncedConfig {
+	s.mu.Lock()
+	if s.syncConfig != nil {
+		out := cloneSyncedConfig(s.syncConfig)
+		s.mu.Unlock()
+		return out
+	}
+	s.mu.Unlock()
+
+	if s.storage != nil {
+		if kv, err := s.storage.GetKV(ctx, PluginID); err == nil && kv != nil {
+			if raw, ok := kv[kvSyncConfigKey]; ok && raw != nil {
+				if cfg, parsed := decodePersistedSyncConfig(raw); parsed {
+					s.mu.Lock()
+					s.syncConfig = cloneSyncedConfig(cfg)
+					s.mu.Unlock()
+					return cloneSyncedConfig(cfg)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// SaveSyncedConfig validates, strips pairing/connection keys, checks base_revision (unless Force),
+// and persists the portable extension config in plugin KV (`sync_config_v1`).
+func (s *Service) SaveSyncedConfig(ctx context.Context, req SaveSyncedConfigRequest) (*SyncedConfig, error) {
+	if !s.isEnabled() {
+		return nil, ErrDisabled
+	}
+	rules, err := normalizeJSONArray(req.Rules)
+	if err != nil {
+		return nil, fmt.Errorf("%w: rules must be a JSON array", ErrInvalid)
+	}
+	scrapeTasks, err := normalizeJSONArray(req.ScrapeTasks)
+	if err != nil {
+		return nil, fmt.Errorf("%w: scrape_tasks must be a JSON array", ErrInvalid)
+	}
+	settings := sanitizeSyncedSettings(req.Settings)
+
+	// ponytail: s.mu spans SQLite SetKV so base_revision CAS is atomic across concurrent sync requests;
+	// split into a dedicated syncMu if config sync ever competes with high-rate event ingestion.
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	var currentRev int64
+	if s.syncConfig != nil {
+		currentRev = s.syncConfig.Revision
+	}
+	if !req.Force && currentRev > 0 && req.BaseRevision != currentRev {
+		return cloneSyncedConfig(s.syncConfig), ErrConfigConflict
+	}
+
+	next := &SyncedConfig{
+		Revision:    currentRev + 1,
+		UpdatedAt:   time.Now().UTC().Format(time.RFC3339),
+		Settings:    settings,
+		Rules:       rules,
+		ScrapeTasks: scrapeTasks,
+	}
+	if s.storage != nil {
+		if _, err := s.storage.SetKV(ctx, PluginID, map[string]any{kvSyncConfigKey: next}, false); err != nil {
+			return nil, err
+		}
+	}
+	s.syncConfig = cloneSyncedConfig(next)
+	return cloneSyncedConfig(next), nil
+}
+
+func sanitizeSyncedSettings(in map[string]any) map[string]any {
+	out := map[string]any{}
+	if len(in) == 0 {
+		return out
+	}
+	if encoded, err := json.Marshal(in); err == nil {
+		_ = json.Unmarshal(encoded, &out)
+	}
+	for k := range out {
+		switch strings.ToLower(strings.TrimSpace(k)) {
+		case "serverurl", "server_url", "pairingtoken", "pairing_token":
+			delete(out, k)
+		}
+	}
+	return out
+}
+
+func normalizeJSONArray(raw json.RawMessage) (json.RawMessage, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return json.RawMessage("[]"), nil
+	}
+	if trimmed[0] != '[' || !json.Valid(trimmed) {
+		return nil, ErrInvalid
+	}
+	var compacted bytes.Buffer
+	if err := json.Compact(&compacted, trimmed); err != nil {
+		return nil, ErrInvalid
+	}
+	return json.RawMessage(compacted.Bytes()), nil
+}
+
+func decodePersistedSyncConfig(raw any) (*SyncedConfig, bool) {
+	encoded, err := json.Marshal(raw)
+	if err != nil {
+		return nil, false
+	}
+	var cfg SyncedConfig
+	if json.Unmarshal(encoded, &cfg) != nil || cfg.Revision <= 0 {
+		return nil, false
+	}
+	rules, err := normalizeJSONArray(cfg.Rules)
+	if err != nil {
+		rules = json.RawMessage("[]")
+	}
+	tasks, err := normalizeJSONArray(cfg.ScrapeTasks)
+	if err != nil {
+		tasks = json.RawMessage("[]")
+	}
+	cfg.Settings = sanitizeSyncedSettings(cfg.Settings)
+	cfg.Rules = rules
+	cfg.ScrapeTasks = tasks
+	cfg.UpdatedAt = strings.TrimSpace(cfg.UpdatedAt)
+	return &cfg, true
+}
+
+func cloneSyncedConfig(cfg *SyncedConfig) *SyncedConfig {
+	if cfg == nil {
+		return nil
+	}
+	return &SyncedConfig{
+		Revision:    cfg.Revision,
+		UpdatedAt:   cfg.UpdatedAt,
+		Settings:    sanitizeSyncedSettings(cfg.Settings),
+		Rules:       append(json.RawMessage(nil), cfg.Rules...),
+		ScrapeTasks: append(json.RawMessage(nil), cfg.ScrapeTasks...),
+	}
 }
 
 func decodePersistedCatalog(raw any) ([]WatchRuleCatalogEntry, string, bool) {

@@ -473,7 +473,7 @@ export function XhrPickerWindow() {
       try {
         const tid = await resolveTabId()
         if (!tid) {
-          setError('未找到可抓包的网页标签页（请先打开目标 OA / 业务网页）')
+          setError('未找到可抓包的网页标签页（请先打开目标业务网页）')
           setEntries([])
           return
         }

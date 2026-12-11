@@ -7,6 +7,7 @@ import {
   DEFAULT_SETTINGS,
   deleteRule,
   getCachedTargets,
+  getConfigSyncMeta,
   getLogs,
   getPatrolHealth,
   getRules,
@@ -17,8 +18,10 @@ import {
   saveSettings,
   upsertRule,
 } from '../shared/storage'
+import type { ConfigSyncOutcome } from '../shared/config_sync'
 import type {
   AstrorderTargets,
+  ConfigSyncMeta,
   EventLogEntry,
   ExtensionSettings,
   PageSniffResult,
@@ -126,6 +129,8 @@ export function App() {
   // Settings form helpers
   const [globalRedactText, setGlobalRedactText] = useState('')
   const [testingConn, setTestingConn] = useState(false)
+  const [syncMeta, setSyncMeta] = useState<ConfigSyncMeta | null>(null)
+  const [syncingConfig, setSyncingConfig] = useState(false)
   const importInputRef = useRef<HTMLInputElement>(null)
 
   const flash = useCallback((kind: 'info' | 'ok' | 'err', text: string) => {
@@ -133,13 +138,14 @@ export function App() {
   }, [])
 
   const hydrateAll = useCallback(async () => {
-    const [s, r, st, ph, l, cachedT] = await Promise.all([
+    const [s, r, st, ph, l, cachedT, sm] = await Promise.all([
       getSettings(),
       getRules(),
       getRuleStates(),
       getPatrolHealth(),
       getLogs(),
       getCachedTargets(),
+      getConfigSyncMeta(),
     ])
     setSettings(s)
     setGlobalRedactText((s.globalRedactPatterns || []).join('\n'))
@@ -152,6 +158,7 @@ export function App() {
     setPatrolHealth(ph)
     setLogs(l)
     if (cachedT) setTargets(cachedT)
+    setSyncMeta(sm)
 
     if (s.pairingToken.trim()) {
       try {
@@ -188,10 +195,19 @@ export function App() {
     const onStorageChange = (changes: Record<string, chrome.storage.StorageChange>, area: string) => {
       if (area !== 'local') return
       if (changes.ws_settings_v1) {
-        setSettings({
+        const nextS: ExtensionSettings = {
           ...DEFAULT_SETTINGS,
           ...((changes.ws_settings_v1.newValue as Partial<ExtensionSettings>) || {}),
-        })
+        }
+        setSettings(nextS)
+        setGlobalRedactText((nextS.globalRedactPatterns || []).join('\n'))
+        setClipSessionKey((prev) => prev || nextS.defaultClipSessionKey || '')
+        setClipAgentId((prev) => prev || nextS.defaultClipAgentId || '')
+        setClipBot((prev) => prev || nextS.defaultClipBot || '')
+        setClipIMChannel((prev) => prev || nextS.defaultClipIMChannel || '')
+      }
+      if (changes.ws_config_sync_meta_v1) {
+        setSyncMeta((changes.ws_config_sync_meta_v1.newValue as ConfigSyncMeta) || null)
       }
       if (changes.ws_rules_v1) setRules((changes.ws_rules_v1.newValue as WatchRule[]) || [])
       if (changes.ws_rule_states_v1) setStates((changes.ws_rule_states_v1.newValue as Record<string, RuleState>) || {})
@@ -577,6 +593,48 @@ export function App() {
     }
   }
 
+  const formatSyncSummary = (outcome?: ConfigSyncOutcome): string => {
+    if (!outcome) return ''
+    switch (outcome.status) {
+      case 'pulled':
+        return `，已从星序恢复 ${outcome.rulesCount} 条规则与 ${outcome.scrapeTasksCount} 个采集任务（v${outcome.revision}）`
+      case 'pushed':
+        return `，配置已上传星序（v${outcome.revision}）`
+      case 'merged':
+        return `，已合并双端配置并同步（v${outcome.revision}）`
+      case 'up_to_date':
+        return outcome.revision > 0 ? `，配置已是最新（v${outcome.revision}）` : ''
+      default:
+        return ''
+    }
+  }
+
+  const triggerConfigSync = async (mode: 'auto' | 'pull') => {
+    setSyncingConfig(true)
+    try {
+      const resp = (await chrome.runtime.sendMessage({
+        type: 'SENTINEL_SYNC_CONFIG',
+        mode,
+      })) as { ok?: boolean; outcome?: ConfigSyncOutcome; error?: string } | undefined
+      if (!resp?.ok || !resp.outcome) {
+        flash('err', `同步配置失败：${resp?.error || '未知错误'}`)
+        return
+      }
+      const o = resp.outcome
+      if (o.status === 'skipped') {
+        flash('info', '请先填写星序服务地址与配对 Token')
+      } else if (o.status === 'idle') {
+        flash('info', mode === 'pull' ? '星序暂未保存过哨兵配置' : '当前为默认空配置，暂无需上传')
+      } else {
+        flash('ok', `配置同步完成${formatSyncSummary(o)}`)
+      }
+    } catch (err) {
+      flash('err', `同步配置失败：${err instanceof Error ? err.message : String(err)}`)
+    } finally {
+      setSyncingConfig(false)
+    }
+  }
+
   // Settings save & test
   const handleSaveAndTest = async () => {
     setTestingConn(true)
@@ -603,9 +661,21 @@ export function App() {
       setTargets(freshTargets)
       await saveCachedTargets(freshTargets)
       setConnected(true)
+      let syncNote = ''
+      try {
+        const syncResp = (await chrome.runtime.sendMessage({
+          type: 'SENTINEL_SYNC_CONFIG',
+          mode: 'auto',
+        })) as { ok?: boolean; outcome?: ConfigSyncOutcome } | undefined
+        if (syncResp?.ok) {
+          syncNote = formatSyncSummary(syncResp.outcome)
+        }
+      } catch {
+        // Non-fatal: connection succeeded; background sync will retry
+      }
       flash(
         'ok',
-        `已连通星序！同步到 ${freshTargets.agents.length} 个 Agent、${freshTargets.sessions.length} 个会话、${freshTargets.bots.length} 个 Bot`,
+        `已连通星序！同步到 ${freshTargets.agents.length} 个 Agent、${freshTargets.sessions.length} 个会话、${freshTargets.bots.length} 个 Bot${syncNote}`,
       )
     } catch (err) {
       setConnected(false)
@@ -616,7 +686,7 @@ export function App() {
   }
 
   const handleAIPlanMonitor = async () => {
-    const goal = monitorAiGoal.trim() || '监控当前页面的待审批列表或主要列表，有新增条目时立即提醒我'
+    const goal = monitorAiGoal.trim() || '监控当前页面的核心列表或待处理列表，有新增条目时立即提醒我'
     setMonitorAiBusy(true)
     try {
       const activeTab = await getActiveTab()
@@ -885,7 +955,7 @@ export function App() {
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' && !monitorAiBusy) void handleAIPlanMonitor()
                     }}
-                    placeholder="说一句话，AI 帮配监控或审批提醒…"
+                    placeholder="说一句话，AI 帮配网页监控或变更提醒…"
                   />
                   <span className="sp-input-kbd">↵ 回车</span>
                 </div>
@@ -1024,7 +1094,7 @@ export function App() {
               {rules.length === 0 ? (
                 <div className="sp-card">
                   <p className="sp-muted" style={{ textAlign: 'center', padding: '10px 4px' }}>
-                    还没有监控规则。打开目标 OA 或业务页面，点上方「圈选网页」「宽屏抓包」或选用下方场景模板即可 10 秒建好。
+                    还没有监控规则。打开目标网页，点上方「圈选网页」「宽屏抓包」或选用下方场景模板即可 10 秒建好。
                   </p>
                 </div>
               ) : (
@@ -1167,7 +1237,7 @@ export function App() {
               <details className="sp-preset-disclosure" open={rules.length === 0}>
                 <summary>
                   <span>场景快速模板（{RULE_PRESETS.length}）</span>
-                  <span style={{ fontSize: 12, color: 'var(--muted)' }}>OA · 价格 · 接口</span>
+                  <span style={{ fontSize: 12, color: 'var(--muted)' }}>列表 · 价格 · 接口</span>
                 </summary>
                 <div className="sp-preset-grid">
                   {RULE_PRESETS.map((preset) => (
@@ -1293,7 +1363,7 @@ export function App() {
               </button>
             </div>
             <p className="sp-muted">
-              将当前浏览的审批单、报错页或网页选区，连同可见画面截图一键送到星序 Agent、待我决策或微信/钉钉/Telegram。
+              将当前浏览的详情页、报错页或网页选区，连同可见画面截图一键送到星序 Agent、待我决策或微信/钉钉/Telegram。
             </p>
 
             <div className="sp-field">
@@ -1302,7 +1372,7 @@ export function App() {
                 className="sp-input"
                 value={clipNote}
                 onChange={(e) => setClipNote(e.target.value)}
-                placeholder="例如：帮我核对这张报销单有没有异常金额"
+                placeholder="例如：帮我总结当前页面的关键信息与异常点"
               />
             </div>
 
@@ -1449,6 +1519,32 @@ export function App() {
                   <span className="sp-pill">IM: {targets.im_channels.filter((c) => c.ready).length} 在线</span>
                 </div>
               )}
+
+              <div className="sp-divider" />
+              <div className="sp-row-between">
+                <span className="sp-muted">
+                  配置同步（不含连接配对与日志）：
+                  {syncMeta?.revision ? `v${syncMeta.revision} · ${fmtTime(syncMeta.syncedAt)}` : '尚未同步'}
+                </span>
+              </div>
+              <div className="sp-row">
+                <button
+                  type="button"
+                  className="sp-btn"
+                  disabled={syncingConfig || !settings.pairingToken.trim()}
+                  onClick={() => void triggerConfigSync('auto')}
+                >
+                  {syncingConfig ? '同步中…' : '立即同步'}
+                </button>
+                <button
+                  type="button"
+                  className="sp-btn"
+                  disabled={syncingConfig || !settings.pairingToken.trim()}
+                  onClick={() => void triggerConfigSync('pull')}
+                >
+                  从星序拉取覆盖
+                </button>
+              </div>
             </div>
 
             <div className="sp-card">

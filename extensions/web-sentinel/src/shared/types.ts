@@ -172,6 +172,16 @@ export interface WatchDrilldownField {
   maxItems?: number
 }
 
+export interface WatchDetailUrlResolveStep {
+  url: string
+  method?: 'GET' | 'POST'
+  headers?: Record<string, string>
+  body?: string
+  extractPath: string
+  saveAs?: string
+  parseQueryParams?: boolean
+}
+
 export interface WatchDrilldownProfile {
   id: string
   name: string
@@ -182,6 +192,7 @@ export interface WatchDrilldownProfile {
   detailMode: 'tab' | 'fetch' | 'click_row'
   linkField: string
   detailUrlTemplate?: string
+  detailUrlResolveSteps?: WatchDetailUrlResolveStep[]
   clickTargetSelector: string
   autoExtractBody: boolean
   captureScreenshot?: boolean
@@ -250,6 +261,7 @@ export interface RuleItemMeta {
   itemId: string
   title: string
   detailUrl?: string
+  sourceFields?: Record<string, string>
   detailHash?: string
   detailFieldCount?: number
   detailFieldKeys?: string[]
@@ -335,6 +347,27 @@ export interface ExtensionSettings {
   defaultClipAgentId: string
   defaultClipBot: string
   defaultClipIMChannel: string
+}
+
+export type SyncedExtensionSettings = Omit<ExtensionSettings, 'serverUrl' | 'pairingToken'>
+
+export interface SyncedConfigSnapshot {
+  settings: SyncedExtensionSettings
+  rules: WatchRule[]
+  scrape_tasks: ScrapeTask[]
+}
+
+export interface RemoteSyncedConfig extends SyncedConfigSnapshot {
+  revision: number
+  updated_at: string
+}
+
+export interface ConfigSyncMeta {
+  serverKey: string
+  revision: number
+  syncedAt?: string
+  lastHash?: string
+  lastError?: string
 }
 
 export interface EventDiffPayload {

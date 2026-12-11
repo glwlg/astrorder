@@ -15,6 +15,7 @@ import type {
   SentinelActionStepType,
   SentinelActionStyle,
   SentinelActionTemplate,
+  WatchDetailUrlResolveStep,
   WatchDrilldownField,
   WatchDrilldownProfile,
   WatchDrilldownSubField,
@@ -136,7 +137,53 @@ export function DrilldownProfilesEditor({
 }: DrilldownProfilesEditorProps) {
   const [testingProfileId, setTestingProfileId] = useState<string | null>(null)
   const [testResults, setTestResults] = useState<Record<string, DrilldownTestResult>>({})
+  const [rawJsonStepProfiles, setRawJsonStepProfiles] = useState<Record<string, boolean>>({})
+  const [rawJsonStepErrors, setRawJsonStepErrors] = useState<Record<string, string>>({})
   const totalActions = profiles.reduce((acc, p) => acc + (p.actions?.length || 0), 0)
+
+  const addResolveStep = (profileId: string) => {
+    updateProfile(profileId, (p) => {
+      const prev = p.detailUrlResolveSteps || []
+      const nextStep: WatchDetailUrlResolveStep = {
+        url: '',
+        method: prev.length === 0 ? 'GET' : 'POST',
+        extractPath: '',
+        ...(prev.length === 0 ? { saveAs: 'step1', parseQueryParams: true } : {}),
+      }
+      return { ...p, detailUrlResolveSteps: [...prev, nextStep] }
+    })
+  }
+
+  const updateResolveStep = (
+    profileId: string,
+    stepIdx: number,
+    patch: Partial<WatchDetailUrlResolveStep>,
+  ) => {
+    updateProfile(profileId, (p) => {
+      const steps = (p.detailUrlResolveSteps || []).map((s, idx) =>
+        idx === stepIdx ? { ...s, ...patch } : s,
+      )
+      return { ...p, detailUrlResolveSteps: steps }
+    })
+  }
+
+  const removeResolveStep = (profileId: string, stepIdx: number) => {
+    updateProfile(profileId, (p) => {
+      const steps = (p.detailUrlResolveSteps || []).filter((_, idx) => idx !== stepIdx)
+      return { ...p, detailUrlResolveSteps: steps.length > 0 ? steps : undefined }
+    })
+  }
+
+  const moveResolveStep = (profileId: string, stepIdx: number, delta: -1 | 1) => {
+    updateProfile(profileId, (p) => {
+      const steps = [...(p.detailUrlResolveSteps || [])]
+      const targetIdx = stepIdx + delta
+      if (targetIdx < 0 || targetIdx >= steps.length) return p
+      const [moved] = steps.splice(stepIdx, 1)
+      steps.splice(targetIdx, 0, moved)
+      return { ...p, detailUrlResolveSteps: steps }
+    })
+  }
 
   const handleTestDrilldown = async (profileId: string) => {
     if (!onTestDrilldown || testingProfileId) return
@@ -379,7 +426,7 @@ export function DrilldownProfilesEditor({
                           onChange={(e) =>
                             updateProfile(profile.id, (p) => ({ ...p, name: e.target.value }))
                           }
-                          placeholder="例如：费用报销 / IT工单"
+                          placeholder="例如：变更单 / 客服工单 / 商品详情"
                         />
                       </div>
                       <div className="sp-field">
@@ -413,7 +460,7 @@ export function DrilldownProfilesEditor({
                             onChange={(e) =>
                               updateProfile(profile.id, (p) => ({ ...p, matchUrlPattern: e.target.value }))
                             }
-                            placeholder="如 */finance/* 或 /oa\/claim/"
+                            placeholder="如 */orders/* 或 /detail\/view/"
                           />
                         </div>
                         <div className="sp-field">
@@ -424,7 +471,7 @@ export function DrilldownProfilesEditor({
                             onChange={(e) =>
                               updateProfile(profile.id, (p) => ({ ...p, matchKeyword: e.target.value }))
                             }
-                            placeholder="如 报销|差旅|付款"
+                            placeholder="如 变更|工单|订单"
                           />
                         </div>
                       </div>
@@ -437,7 +484,7 @@ export function DrilldownProfilesEditor({
                             onChange={(e) =>
                               updateProfile(profile.id, (p) => ({ ...p, matchField: e.target.value }))
                             }
-                            placeholder="如 system / type"
+                            placeholder="如 category / type"
                           />
                         </div>
                         <div className="sp-field">
@@ -451,7 +498,7 @@ export function DrilldownProfilesEditor({
                                 matchFieldPattern: e.target.value,
                               }))
                             }
-                            placeholder="如 财务|ITSM"
+                            placeholder="如 high|pending"
                           />
                         </div>
                       </div>
@@ -464,7 +511,7 @@ export function DrilldownProfilesEditor({
                             onChange={(e) =>
                               updateProfile(profile.id, (p) => ({ ...p, linkField: e.target.value }))
                             }
-                            placeholder="如 pcUrl / detailUrl"
+                            placeholder="如 detailUrl / itemLink"
                           />
                         </div>
                         {profile.detailMode === 'click_row' && (
@@ -495,8 +542,257 @@ export function DrilldownProfilesEditor({
                               detailUrlTemplate: e.target.value,
                             }))
                           }
-                          placeholder="如 http://oa.xxx/detail?id={{id}}；留空则在门户页按标题自动点击下钻"
+                          placeholder="如 https://app.example.com/detail?id={{id}}；留空则在来源列表页按标题自动点击下钻"
                         />
+                      </div>
+
+                      {/* Visual Multi-Step API Jump URL Resolver */}
+                      <div
+                        className="sp-field"
+                        style={{
+                          marginTop: 6,
+                          padding: 8,
+                          border: '1px solid var(--border)',
+                          borderRadius: 8,
+                          background: 'var(--bg-subtle, rgba(0,0,0,0.02))',
+                        }}
+                      >
+                        <div className="sp-row-between" style={{ gap: 6, flexWrap: 'wrap' }}>
+                          <span className="sp-label" style={{ margin: 0, fontWeight: 600 }}>
+                            多步 API 跳转解析
+                            {profile.detailUrlResolveSteps?.length
+                              ? ` · ${profile.detailUrlResolveSteps.length} 步`
+                              : '（可选）'}
+                          </span>
+                          <div className="sp-row" style={{ gap: 4 }}>
+                            <button
+                              type="button"
+                              className="sp-flat-act"
+                              onClick={() =>
+                                setRawJsonStepProfiles((prev) => ({
+                                  ...prev,
+                                  [profile.id]: !prev[profile.id],
+                                }))
+                              }
+                            >
+                              {rawJsonStepProfiles[profile.id] ? '可视化视图' : 'JSON 视图'}
+                            </button>
+                            <button
+                              type="button"
+                              className="sp-flat-act is-primary"
+                              onClick={() => {
+                                setRawJsonStepProfiles((prev) => ({ ...prev, [profile.id]: false }))
+                                addResolveStep(profile.id)
+                              }}
+                            >
+                              <PlusIcon size={11} /> 添加步骤
+                            </button>
+                          </div>
+                        </div>
+
+                        {Boolean(profile.detailUrlResolveSteps?.length) && (
+                          <div
+                            style={{
+                              display: 'flex',
+                              flexWrap: 'wrap',
+                              alignItems: 'center',
+                              gap: 4,
+                              marginTop: 6,
+                              fontSize: 11,
+                              color: 'var(--muted)',
+                            }}
+                          >
+                            <span className="sp-badge">{'{{id}}'}</span>
+                            {(profile.detailUrlResolveSteps || []).map((st, idx) => (
+                              <span key={idx} style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                                <span>→</span>
+                                <span className="sp-badge">
+                                  #{idx + 1} {(st.method || (st.body ? 'POST' : 'GET')).toUpperCase()}
+                                  {st.saveAs ? ` → ${st.saveAs}` : ''}
+                                </span>
+                              </span>
+                            ))}
+                            <span>→</span>
+                            <span className="sp-badge">目标详情 URL</span>
+                          </div>
+                        )}
+
+                        {rawJsonStepProfiles[profile.id] ? (
+                          <div style={{ marginTop: 6 }}>
+                            <textarea
+                              className="sp-input sp-mono"
+                              rows={6}
+                              defaultValue={
+                                profile.detailUrlResolveSteps?.length
+                                  ? JSON.stringify(profile.detailUrlResolveSteps, null, 2)
+                                  : ''
+                              }
+                              key={`${profile.id}_${JSON.stringify(profile.detailUrlResolveSteps || [])}`}
+                              onBlur={(e) => {
+                                const raw = e.target.value.trim()
+                                if (!raw) {
+                                  setRawJsonStepErrors((prev) => ({ ...prev, [profile.id]: '' }))
+                                  updateProfile(profile.id, (p) => ({ ...p, detailUrlResolveSteps: undefined }))
+                                  return
+                                }
+                                try {
+                                  const parsed = JSON.parse(raw)
+                                  if (!Array.isArray(parsed)) {
+                                    setRawJsonStepErrors((prev) => ({ ...prev, [profile.id]: '需为 JSON 数组' }))
+                                    return
+                                  }
+                                  setRawJsonStepErrors((prev) => ({ ...prev, [profile.id]: '' }))
+                                  updateProfile(profile.id, (p) => ({ ...p, detailUrlResolveSteps: parsed }))
+                                } catch {
+                                  setRawJsonStepErrors((prev) => ({ ...prev, [profile.id]: 'JSON 格式无效，未覆盖原配置' }))
+                                }
+                              }}
+                              placeholder='[{"url":"https://api.example.com/item/{{id}}","method":"GET","extractPath":"data.jumpUrl","saveAs":"jumpUrl"}]'
+                            />
+                            {rawJsonStepErrors[profile.id] && (
+                              <div className="sp-inspect-hint is-err">{rawJsonStepErrors[profile.id]}</div>
+                            )}
+                          </div>
+                        ) : (profile.detailUrlResolveSteps || []).length === 0 ? (
+                          <p className="sp-muted" style={{ margin: '6px 0 0', fontSize: 11 }}>
+                            适用于目标详情链接需先调接口换取一次性跳转地址 / 临时登录票据的站点，自动复用当前站点会话头与 Cookie。
+                          </p>
+                        ) : (
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 6 }}>
+                            {(profile.detailUrlResolveSteps || []).map((step, sIdx, arr) => {
+                              const method = (step.method || (step.body ? 'POST' : 'GET')).toUpperCase() as 'GET' | 'POST'
+                              const isLast = sIdx === arr.length - 1
+                              const saveKey = (step.saveAs || '').trim()
+                              return (
+                                <div key={sIdx} className="sp-scrape-field-row" style={{ padding: 8, gap: 6 }}>
+                                  <div className="sp-row-between" style={{ gap: 6 }}>
+                                    <div className="sp-row" style={{ gap: 6, alignItems: 'center' }}>
+                                      <span className="sp-badge">步骤 {sIdx + 1}</span>
+                                      <select
+                                        className="sp-select"
+                                        style={{ width: 78, padding: '2px 6px' }}
+                                        value={method}
+                                        onChange={(e) =>
+                                          updateResolveStep(profile.id, sIdx, {
+                                            method: e.target.value as 'GET' | 'POST',
+                                          })
+                                        }
+                                      >
+                                        <option value="GET">GET</option>
+                                        <option value="POST">POST</option>
+                                      </select>
+                                      {isLast && (
+                                        <span style={{ fontSize: 11, color: 'var(--muted)' }}>
+                                          输出最终详情 URL
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div className="sp-row" style={{ gap: 2 }}>
+                                      <button
+                                        type="button"
+                                        className="sp-icon-btn"
+                                        title="上移"
+                                        disabled={sIdx === 0}
+                                        onClick={() => moveResolveStep(profile.id, sIdx, -1)}
+                                      >
+                                        ↑
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="sp-icon-btn"
+                                        title="下移"
+                                        disabled={isLast}
+                                        onClick={() => moveResolveStep(profile.id, sIdx, 1)}
+                                      >
+                                        ↓
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="sp-icon-btn"
+                                        title="删除步骤"
+                                        onClick={() => removeResolveStep(profile.id, sIdx)}
+                                      >
+                                        <TrashIcon size={12} />
+                                      </button>
+                                    </div>
+                                  </div>
+
+                                  <div className="sp-field">
+                                    <label className="sp-label">请求 URL（支持 {'{{字段名}}'} 或上一步变量）</label>
+                                    <input
+                                      className="sp-input sp-mono"
+                                      value={step.url}
+                                      onChange={(e) =>
+                                        updateResolveStep(profile.id, sIdx, { url: e.target.value })
+                                      }
+                                      placeholder="如 https://api.example.com/item/get-url/{{id}}"
+                                    />
+                                  </div>
+
+                                  <div className="sp-field-grid">
+                                    <div className="sp-field">
+                                      <label className="sp-label">JSON 提取路径</label>
+                                      <input
+                                        className="sp-input sp-mono"
+                                        value={step.extractPath}
+                                        onChange={(e) =>
+                                          updateResolveStep(profile.id, sIdx, { extractPath: e.target.value })
+                                        }
+                                        placeholder="如 data.content.url"
+                                      />
+                                    </div>
+                                    <div className="sp-field">
+                                      <label className="sp-label">存为变量（最后一步可留空）</label>
+                                      <input
+                                        className="sp-input sp-mono"
+                                        value={step.saveAs || ''}
+                                        onChange={(e) =>
+                                          updateResolveStep(profile.id, sIdx, {
+                                            saveAs: e.target.value || undefined,
+                                          })
+                                        }
+                                        placeholder={isLast ? '留空直接作为详情 URL' : '如 jumpUrl'}
+                                      />
+                                    </div>
+                                  </div>
+
+                                  {saveKey && (
+                                    <label className="sp-check" style={{ fontSize: 11 }}>
+                                      <input
+                                        type="checkbox"
+                                        checked={step.parseQueryParams !== false}
+                                        onChange={(e) =>
+                                          updateResolveStep(profile.id, sIdx, {
+                                            parseQueryParams: e.target.checked,
+                                          })
+                                        }
+                                      />
+                                      <span>
+                                        自动拆分 URL 查询参数（下一步可用 {`{{${saveKey}}}`}
+                                        {step.parseQueryParams !== false ? ` 与 {{${saveKey}.参数名}}` : ''}）
+                                      </span>
+                                    </label>
+                                  )}
+
+                                  {method === 'POST' && (
+                                    <div className="sp-field">
+                                      <label className="sp-label">POST 请求体模板（JSON，自动转义变量）</label>
+                                      <textarea
+                                        className="sp-input sp-mono"
+                                        rows={3}
+                                        value={step.body || ''}
+                                        onChange={(e) =>
+                                          updateResolveStep(profile.id, sIdx, { body: e.target.value })
+                                        }
+                                        placeholder='{"id":"{{id}}","target":"{{jumpUrl.target}}"}'
+                                      />
+                                    </div>
+                                  )}
+                                </div>
+                              )
+                            })}
+                          </div>
+                        )}
                       </div>
                     </div>
 
@@ -582,7 +878,7 @@ export function DrilldownProfilesEditor({
                               }))
                             }
                           />
-                          <span>定期重抓待办详情（追踪流转意见/进度变化）</span>
+                          <span>定期重抓条目详情（追踪详情字段与进度变化）</span>
                         </label>
                         {profile.refreshPendingDetails && (
                           <span className="sp-row" style={{ gap: 4, fontSize: 12, alignItems: 'center' }}>
@@ -618,7 +914,7 @@ export function DrilldownProfilesEditor({
                                 style={{ flex: 1 }}
                                 value={field.name}
                                 onChange={(e) => updateField(profile.id, fIdx, { name: e.target.value })}
-                                placeholder={isListField ? '字段名（如 流转意见）' : '字段名（如 金额/申请人）'}
+                                placeholder={isListField ? '字段名（如 处理记录）' : '字段名（如 金额/发起人）'}
                               />
                               <select
                                 className="sp-select"
@@ -1021,7 +1317,7 @@ export function DrilldownProfilesEditor({
                               <>
                                 <div className="sp-field-grid">
                                   <div className="sp-field">
-                                    <label className="sp-label">默认意见</label>
+                                    <label className="sp-label">默认输入内容</label>
                                     <input
                                       className="sp-input"
                                       value={act.default_input}
@@ -1031,7 +1327,7 @@ export function DrilldownProfilesEditor({
                                           default_input: e.target.value,
                                         }))
                                       }
-                                      placeholder="如 同意"
+                                      placeholder="如 已确认"
                                     />
                                   </div>
                                   <div className="sp-field">
@@ -1045,14 +1341,14 @@ export function DrilldownProfilesEditor({
                                           input_placeholder: e.target.value,
                                         }))
                                       }
-                                      placeholder="请输入审批意见…"
+                                      placeholder="请输入备注或处理说明…"
                                     />
                                   </div>
                                 </div>
                                 {act.kind === 'dom_steps' && (
                                   <div className="sp-field">
                                     <div className="sp-row-between">
-                                      <label className="sp-label">意见输入框 CSS 选择器</label>
+                                      <label className="sp-label">文本输入框 CSS 选择器</label>
                                       <button
                                         type="button"
                                         className="sp-flat-act is-primary"

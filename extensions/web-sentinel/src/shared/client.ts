@@ -9,7 +9,9 @@ import type {
   IngestItemPayload,
   PageSniffResult,
   RemoteCommand,
+  RemoteSyncedConfig,
   SeriesIngestResponse,
+  SyncedConfigSnapshot,
   WatchRuleCatalogEntry,
   WebhookActionConfig,
 } from './types'
@@ -390,4 +392,53 @@ export async function postRemoteCommandResult(
     headers: bridgeHeaders(settings.pairingToken),
     body: JSON.stringify(result),
   })
+}
+
+export async function fetchSyncedConfig(
+  settings: ExtensionSettings,
+): Promise<{ ok: boolean; exists: boolean; config: RemoteSyncedConfig | null }> {
+  const base = normalizeBaseUrl(settings.serverUrl)
+  if (!base || !settings.pairingToken.trim()) {
+    throw new Error('请先配置星序服务地址与配对 Token')
+  }
+  const resp = await fetch(`${base}/api/v1/web-sentinel/bridge/config`, {
+    method: 'GET',
+    headers: bridgeHeaders(settings.pairingToken),
+  })
+  return readJsonResponse<{ ok: boolean; exists: boolean; config: RemoteSyncedConfig | null }>(resp)
+}
+
+export type PushSyncedConfigResult =
+  | { ok: true; conflict: false; config: RemoteSyncedConfig }
+  | { ok: false; conflict: true; config: RemoteSyncedConfig | null; detail?: string }
+
+export async function pushSyncedConfig(
+  settings: ExtensionSettings,
+  payload: SyncedConfigSnapshot & { base_revision: number; force?: boolean },
+): Promise<PushSyncedConfigResult> {
+  const base = normalizeBaseUrl(settings.serverUrl)
+  if (!base || !settings.pairingToken.trim()) {
+    throw new Error('请先配置星序服务地址与配对 Token')
+  }
+  const resp = await fetch(`${base}/api/v1/web-sentinel/bridge/config`, {
+    method: 'POST',
+    headers: bridgeHeaders(settings.pairingToken),
+    body: JSON.stringify(payload),
+  })
+  if (resp.status === 409) {
+    let parsed: { detail?: string; config?: RemoteSyncedConfig | null } = {}
+    try {
+      parsed = (await resp.json()) as { detail?: string; config?: RemoteSyncedConfig | null }
+    } catch {
+      // ignore malformed conflict payload
+    }
+    return {
+      ok: false,
+      conflict: true,
+      config: parsed.config ?? null,
+      detail: parsed.detail,
+    }
+  }
+  const data = await readJsonResponse<{ ok: boolean; config: RemoteSyncedConfig }>(resp)
+  return { ok: true, conflict: false, config: data.config }
 }

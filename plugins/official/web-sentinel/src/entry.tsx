@@ -28,9 +28,9 @@ export function activate(ctx: AstrorderPluginContext): void {
     command: {
       id: 'route:web-sentinel',
       title: '网页哨兵',
-      subtitle: '/web-sentinel · Chrome/Edge 网页元素变更监控、OA 审批捕获与 Agent 触发',
+      subtitle: '/web-sentinel · Chrome/Edge 网页元素变更监控、接口列表捕获与 Agent 触发',
       to: '/web-sentinel',
-      keywords: 'web sentinel 网页 哨兵 插件 chrome edge oa 审批 监控 变更 webhook',
+      keywords: 'web sentinel 网页 哨兵 插件 chrome edge 监控 变更 列表 接口 webhook',
       icon: SentinelRadarIcon,
     },
   })

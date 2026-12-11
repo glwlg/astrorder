@@ -6,6 +6,7 @@ import {
 } from './idb'
 import type {
   AstrorderTargets,
+  ConfigSyncMeta,
   EventLogEntry,
   ExtensionSettings,
   PatrolHealth,
@@ -14,6 +15,7 @@ import type {
   ScrapeProgress,
   ScrapeResult,
   ScrapeTask,
+  SyncedConfigSnapshot,
   WatchRule,
 } from './types'
 
@@ -29,6 +31,7 @@ const KEY_SCRAPE_PROGRESS = 'ws_scrape_progress_v1'
 const KEY_SCRAPE_LAST_RESULT = 'ws_scrape_last_result_v1'
 const KEY_SCRAPE_CHECKPOINT_META = 'ws_scrape_checkpoint_meta_v1'
 const KEY_SCRAPE_CANCEL = 'ws_scrape_cancel_v1'
+const KEY_CONFIG_SYNC_META = 'ws_config_sync_meta_v1'
 const MAX_LOGS = 150
 
 export const DEFAULT_SETTINGS: ExtensionSettings = {
@@ -289,4 +292,47 @@ export async function isScrapeCancelled(): Promise<boolean> {
 
 export async function setScrapeCancelled(flag: boolean): Promise<void> {
   await chrome.storage.local.set({ [KEY_SCRAPE_CANCEL]: flag })
+}
+
+// ============================================================================
+// Config Sync Storage
+// ============================================================================
+
+export async function getConfigSyncMeta(): Promise<ConfigSyncMeta | null> {
+  const res = await chrome.storage.local.get(KEY_CONFIG_SYNC_META)
+  const raw = res[KEY_CONFIG_SYNC_META] as ConfigSyncMeta | undefined
+  if (!raw || typeof raw !== 'object') return null
+  return raw
+}
+
+export async function saveConfigSyncMeta(meta: ConfigSyncMeta): Promise<void> {
+  await chrome.storage.local.set({ [KEY_CONFIG_SYNC_META]: meta })
+}
+
+/**
+ * Atomically writes synced portable config + sync metadata to chrome.storage.local
+ * while strictly preserving the local browser's serverUrl and pairingToken.
+ */
+export async function applySyncedConfigToLocal(
+  snapshot: SyncedConfigSnapshot,
+  meta: ConfigSyncMeta,
+): Promise<ExtensionSettings> {
+  const current = await getSettings()
+  const { serverUrl: _u, pairingToken: _t, ...portable } = {
+    ...DEFAULT_SETTINGS,
+    ...(snapshot.settings || {}),
+  } as ExtensionSettings
+  const mergedSettings: ExtensionSettings = {
+    ...DEFAULT_SETTINGS,
+    ...portable,
+    serverUrl: current.serverUrl,
+    pairingToken: current.pairingToken,
+  }
+  await chrome.storage.local.set({
+    [KEY_CONFIG_SYNC_META]: meta,
+    [KEY_SETTINGS]: mergedSettings,
+    [KEY_RULES]: Array.isArray(snapshot.rules) ? snapshot.rules : [],
+    [KEY_SCRAPE_TASKS]: Array.isArray(snapshot.scrape_tasks) ? snapshot.scrape_tasks : [],
+  })
+  return mergedSettings
 }

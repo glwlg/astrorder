@@ -346,7 +346,7 @@ export function RuleEditor({
             ? actions.findIndex((a) => a.id === target.actionId)
             : actions.length - 1
           if (actIdx < 0) {
-            actions.push(createEmptyActionTemplate({ label: '审批处理' }))
+            actions.push(createEmptyActionTemplate({ label: '快捷操作' }))
             actIdx = actions.length - 1
           }
           const existing = actions[actIdx]
@@ -667,7 +667,7 @@ export function RuleEditor({
               style={{ flex: 1 }}
               onClick={() => onStartPicker(true)}
             >
-              <ListIcon size={12} /> 圈选审批列表
+              <ListIcon size={12} /> 圈选条目列表
             </button>
           </div>
           <button type="button" className="sp-btn orange-soft sm full" onClick={() => void handleOpenXhrPicker()}>
@@ -681,7 +681,7 @@ export function RuleEditor({
             className="sp-input"
             value={rule.name}
             onChange={(e) => update('name', e.target.value)}
-            placeholder="例如：公司 OA 待审批列表"
+            placeholder="例如：目标站点列表新增监控"
             required
           />
         </div>
@@ -692,7 +692,7 @@ export function RuleEditor({
             className="sp-input sp-mono"
             value={rule.urlPattern}
             onChange={(e) => update('urlPattern', e.target.value)}
-            placeholder="例如：https://oa.company.com/todo*"
+            placeholder="例如：https://app.example.com/list*"
           />
         </div>
 
@@ -716,7 +716,7 @@ export function RuleEditor({
               value={rule.conditionType}
               onChange={(e) => update('conditionType', e.target.value as ConditionType)}
             >
-              <option value="list_added">列表新增条目（OA 推荐）</option>
+              <option value="list_added">列表新增条目（列表监控推荐）</option>
               <option value="number_increased">数字增大（红点角标推荐）</option>
               <option value="any_change">任意内容变更</option>
               <option value="number_gt">数值大于阈值</option>
@@ -732,10 +732,10 @@ export function RuleEditor({
           <div className="sp-field">
             <label className="sp-label">条件阈值 / 关键词 / 正则</label>
             <input
-              className="sp-input sp-mono"
+              className="sp-input"
               value={rule.conditionValue}
               onChange={(e) => update('conditionValue', e.target.value)}
-              placeholder="例如：0 或 报销|审批|紧急"
+              placeholder="例如：0 或 紧急|异常|提醒"
             />
           </div>
         )}
@@ -1003,7 +1003,7 @@ export function RuleEditor({
             checked={rule.scheduleEnabled}
             onChange={(e) => update('scheduleEnabled', e.target.checked)}
           />
-          <span>开启后台定时巡检（关闭 OA 网页也能自动检查）</span>
+          <span>开启后台定时巡检（关闭目标网页也能自动检查）</span>
         </label>
 
         {rule.scheduleEnabled && (
@@ -1014,7 +1014,7 @@ export function RuleEditor({
                 className="sp-input sp-mono"
                 value={rule.targetUrl}
                 onChange={(e) => update('targetUrl', e.target.value)}
-                placeholder="https://oa.company.com/workflow/todo"
+                placeholder="https://app.example.com/list"
               />
             </div>
             <div className="sp-field-grid">
@@ -1053,7 +1053,7 @@ export function RuleEditor({
             checked={Boolean(rule.autoRefreshEnabled)}
             onChange={(e) => update('autoRefreshEnabled', e.target.checked)}
           />
-          <span>开启定时刷新页面（防止 OA / SPA 页面假死收不到变更）</span>
+          <span>开启定时刷新页面（防止长驻 / SPA 页面假死收不到变更）</span>
         </label>
 
         {rule.autoRefreshEnabled && (

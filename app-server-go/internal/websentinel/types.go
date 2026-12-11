@@ -2,6 +2,7 @@ package websentinel
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 
@@ -17,6 +18,7 @@ const (
 
 	kvEventsKey         = "events_v1"
 	kvCatalogKey        = "catalog_v1"
+	kvSyncConfigKey     = "sync_config_v1"
 	kvTokenMetaKey      = "token_meta_v1"
 	secretPairingToken  = "pairing_token_v1"
 	secretPairingHash   = "pairing_token_hash_v1"
@@ -26,9 +28,10 @@ const (
 )
 
 var (
-	ErrDisabled     = errors.New("web-sentinel plugin is disabled")
-	ErrUnauthorized = errors.New("invalid web-sentinel pairing token")
-	ErrInvalid      = errors.New("invalid web-sentinel request")
+	ErrDisabled       = errors.New("web-sentinel plugin is disabled")
+	ErrUnauthorized   = errors.New("invalid web-sentinel pairing token")
+	ErrInvalid        = errors.New("invalid web-sentinel request")
+	ErrConfigConflict = errors.New("web-sentinel synced config revision conflict")
 )
 
 // SessionSubmitter submits a message with optional attachments to an existing Astrorder session.
@@ -436,4 +439,24 @@ type TargetsResponse struct {
 type tokenMeta struct {
 	Preview   string `json:"preview"`
 	CreatedAt string `json:"created_at"`
+}
+
+// SyncedConfig stores the browser extension's portable configuration snapshot
+// (preferences excluding pairing/connection fields, full watch rules, and scrape tasks).
+// Rules and ScrapeTasks stay opaque JSON arrays so new extension fields round-trip losslessly.
+type SyncedConfig struct {
+	Revision    int64           `json:"revision"`
+	UpdatedAt   string          `json:"updated_at"`
+	Settings    map[string]any  `json:"settings"`
+	Rules       json.RawMessage `json:"rules"`
+	ScrapeTasks json.RawMessage `json:"scrape_tasks"`
+}
+
+// SaveSyncedConfigRequest is submitted by the extension to POST /api/v1/web-sentinel/bridge/config.
+type SaveSyncedConfigRequest struct {
+	BaseRevision int64           `json:"base_revision"`
+	Force        bool            `json:"force,omitempty"`
+	Settings     map[string]any  `json:"settings"`
+	Rules        json.RawMessage `json:"rules"`
+	ScrapeTasks  json.RawMessage `json:"scrape_tasks"`
 }

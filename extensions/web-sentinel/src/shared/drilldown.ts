@@ -360,9 +360,10 @@ export function isLikelyIntermediateRedirectUrl(url: string | undefined): boolea
     const u = new URL(clean)
     const pathAndQuery = `${u.pathname}${u.search}`.toLowerCase()
     if (
-      /(?:^|\/)(?:sso|cas|oauth|authorize|redirect|jump|transfer|dispatch|openurl|logincheck|ticket|ssologin)(?:\/|\?|$|\.)/i.test(
+      /(?:^|\/)(?:sso|cas|oauth|authorize|redirect|jump|transfer|dispatch|openurl|logincheck|oalogin|ticket|ssologin)(?:\/|\?|$|\.)/i.test(
         pathAndQuery,
-      )
+      ) ||
+      /\/transit\/agent(?:\/|\?|$)/i.test(pathAndQuery)
     ) {
       return true
     }
@@ -383,13 +384,42 @@ export interface TabCreationGuardContext {
   targetTabId: number
   targetWindowId?: number
   targetTabIndex?: number
+  targetUrl?: string
   hasPendingManagedCreate?: boolean
+}
+
+function extractUrlHostname(raw: string | undefined): string {
+  const clean = (raw || '').trim()
+  if (!clean || !/^https?:\/\//i.test(clean)) return ''
+  try {
+    return new URL(clean).hostname.toLowerCase()
+  } catch {
+    return ''
+  }
+}
+
+export function isSameHostUrl(urlA: string | undefined, urlB: string | undefined): boolean {
+  const hostA = extractUrlHostname(urlA)
+  const hostB = extractUrlHostname(urlB)
+  return Boolean(hostA && hostB && hostA === hostB)
+}
+
+function isInternalBrowserUrl(initUrl: string): boolean {
+  return (
+    initUrl.startsWith('chrome://') ||
+    initUrl.startsWith('chrome-extension://') ||
+    initUrl.startsWith('edge://') ||
+    initUrl.startsWith('brave://') ||
+    initUrl.startsWith('devtools://') ||
+    initUrl.startsWith('about:newtab')
+  )
 }
 
 /**
  * Verifies that a newly created browser tab actually belongs to a click/open
  * triggered from `targetTabId`, preventing unrelated user tabs or concurrent
- * extension tabs from being hijacked as a drilldown detail tab.
+ * extension tabs from being hijacked as a drilldown detail tab while still
+ * allowing Edge/Chrome `noopener` end-of-strip tabs and OA popup windows.
  */
 export function isTabCreatedByTarget(
   createdTab: {
@@ -407,29 +437,61 @@ export function isTabCreatedByTarget(
     return createdTab.openerTabId === ctx.targetTabId
   }
   if (ctx.hasPendingManagedCreate) return false
-  if (
-    ctx.targetWindowId !== undefined &&
-    createdTab.windowId !== undefined &&
-    createdTab.windowId !== ctx.targetWindowId
-  ) {
-    return false
-  }
+
   const initUrl = (createdTab.pendingUrl || createdTab.url || '').trim().toLowerCase()
-  if (
-    initUrl.startsWith('chrome://') ||
-    initUrl.startsWith('chrome-extension://') ||
-    initUrl.startsWith('edge://') ||
-    initUrl.startsWith('brave://') ||
-    initUrl.startsWith('devtools://') ||
-    initUrl.startsWith('about:newtab')
-  ) {
+  if (isInternalBrowserUrl(initUrl)) {
     return false
   }
-  // Genuine rel="noopener" window.open / target="_blank" inserts right after targetTab
-  if (ctx.targetTabIndex !== undefined && createdTab.index !== undefined) {
-    return createdTab.index === ctx.targetTabIndex + 1
+
+  const isBlankInitial = initUrl === '' || initUrl === 'about:blank'
+  const sameHost = isSameHostUrl(ctx.targetUrl, initUrl)
+  const sameWindow =
+    ctx.targetWindowId === undefined ||
+    createdTab.windowId === undefined ||
+    createdTab.windowId === ctx.targetWindowId
+
+  if (sameWindow) {
+    // Adjacent insertion (standard rel="noopener" next-to-current)
+    if (ctx.targetTabIndex !== undefined && createdTab.index !== undefined && createdTab.index === ctx.targetTabIndex + 1) {
+      return true
+    }
+    // Edge Vertical Tabs / tab groups / background tabs often append `noopener` or blank `window.open` at strip end
+    if (isBlankInitial || sameHost) {
+      return true
+    }
+    return false
   }
-  return false
+
+  // Popup window opened via `window.open(url, '_blank', 'width=...,height=...')` (different windowId, no openerTabId)
+  return isBlankInitial || sameHost
+}
+
+/**
+ * Edge/Chromium sometimes assigns `openerTabId` to the window's active tab instead of
+ * the background portal tab when an inactive tab executes `window.open('', '_blank')`.
+ * Watch such same-window blank/same-host tabs via `tabs.onUpdated` and only claim them
+ * once their URL actually lands on the target host (never hijacking unrelated user tabs).
+ */
+export function shouldWatchPendingCreatedTab(
+  createdTab: {
+    id?: number
+    openerTabId?: number
+    windowId?: number
+    pendingUrl?: string
+    url?: string
+  },
+  ctx: TabCreationGuardContext,
+): boolean {
+  if (createdTab.id === undefined || createdTab.id === ctx.targetTabId) return false
+  if (ctx.hasPendingManagedCreate) return false
+  const sameWindow =
+    ctx.targetWindowId === undefined ||
+    createdTab.windowId === undefined ||
+    createdTab.windowId === ctx.targetWindowId
+  if (!sameWindow) return false
+  const initUrl = (createdTab.pendingUrl || createdTab.url || '').trim().toLowerCase()
+  if (isInternalBrowserUrl(initUrl)) return false
+  return initUrl === '' || initUrl === 'about:blank' || isSameHostUrl(ctx.targetUrl, initUrl)
 }
 
 export function validateExtractedDetailResult(params: {
@@ -446,7 +508,7 @@ export function validateExtractedDetailResult(params: {
     return {
       valid: false,
       diagnostic:
-        params.portalDiagnostic || '打开的页面仍停留在门户列表页，未成功跳转到详情页',
+        params.portalDiagnostic || '打开的页面仍停留在来源列表页，未成功跳转到详情页',
     }
   }
   if (params.configuredFieldCount > 0 && matchedFieldCount === 0) {
@@ -462,6 +524,35 @@ export function validateExtractedDetailResult(params: {
     }
   }
   return { valid: true }
+}
+
+const PRIORITY_SOURCE_FIELD_KEYS = [
+  'id',
+  'affairId',
+  'objectId',
+  'requestId',
+  'requestid',
+  'taskId',
+  'workItemId',
+  'billCode',
+  'appName',
+]
+
+export function compactSourceFields(fields?: Record<string, string>): Record<string, string> | undefined {
+  if (!fields) return undefined
+  const out: Record<string, string> = {}
+  const keys = Object.keys(fields)
+  const ordered = [
+    ...PRIORITY_SOURCE_FIELD_KEYS.filter((k) => Object.prototype.hasOwnProperty.call(fields, k)),
+    ...keys.filter((k) => !PRIORITY_SOURCE_FIELD_KEYS.includes(k)),
+  ]
+  for (const k of ordered) {
+    if (Object.keys(out).length >= 16) break
+    const v = String(fields[k] ?? '').trim()
+    if (!v || v.length > 240) continue
+    out[k] = v
+  }
+  return Object.keys(out).length > 0 ? out : undefined
 }
 
 export function buildItemMetaMap(
@@ -485,18 +576,20 @@ export function buildItemMetaMap(
     const rec = recordMap.get(text)
     const existing = prevMeta?.[text]
     const detailUrl = rec?.detailUrl || existing?.detailUrl
+    const sourceFields = compactSourceFields(rec?.fields) || existing?.sourceFields
     const title = (rec?.title || existing?.title || text).trim().slice(0, 180)
     const itemId =
       existing?.itemId ||
       computeStableItemId(ruleId, {
         text,
         detailUrl,
-        fields: rec?.fields,
+        fields: rec?.fields || sourceFields,
       })
     next[text] = {
       itemId,
       title,
       ...(detailUrl ? { detailUrl } : {}),
+      ...(sourceFields ? { sourceFields } : {}),
       ...(existing?.detailHash ? { detailHash: existing.detailHash } : {}),
       ...(existing?.detailFieldCount !== undefined ? { detailFieldCount: existing.detailFieldCount } : {}),
       ...(existing?.detailFieldKeys?.length ? { detailFieldKeys: existing.detailFieldKeys } : {}),
@@ -791,6 +884,50 @@ export function interpolateDetailUrlTemplate(
     }
   }
   return ''
+}
+
+export function interpolateStepTemplate(
+  template: string | undefined,
+  vars: Record<string, string>,
+  jsonEscape = false,
+): string {
+  const raw = (template || '').trim()
+  if (!raw) return ''
+  let missing = false
+  const out = raw.replace(/\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}/g, (_, key: string) => {
+    const val = lookupFieldCaseInsensitive(vars, key.trim())
+    if (!val) {
+      missing = true
+      return ''
+    }
+    return jsonEscape ? JSON.stringify(val).slice(1, -1) : val
+  })
+  return missing ? '' : out
+}
+
+export function extractStepVarsFromValue(
+  saveAs: string | undefined,
+  rawVal: string,
+  parseQueryParams = true,
+): Record<string, string> {
+  const out: Record<string, string> = {}
+  const key = (saveAs || '').trim()
+  const val = (rawVal || '').trim()
+  if (!key || !val) return out
+  out[key] = val
+  if (parseQueryParams && val.includes('?')) {
+    try {
+      const parsed = new URL(val, 'http://sentinel.local')
+      parsed.searchParams.forEach((paramVal, paramKey) => {
+        if (paramKey && paramVal) {
+          out[`${key}.${paramKey}`] = paramVal
+        }
+      })
+    } catch {
+      // ignore non-URL values
+    }
+  }
+  return out
 }
 
 export function matchDrilldownProfile(

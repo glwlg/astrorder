@@ -332,6 +332,15 @@ func (s *Service) ServeExtension(w http.ResponseWriter, r *http.Request, subpath
 		})
 		return
 
+	case clean == "/config" && r.Method == http.MethodGet:
+		cfg := s.GetSyncedConfig(r.Context())
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":     true,
+			"exists": cfg != nil,
+			"config": cfg,
+		})
+		return
+
 	case clean == "/token/ensure" && r.Method == http.MethodPost:
 		token, meta, err := s.EnsureToken(r.Context())
 		if err != nil {
@@ -619,6 +628,48 @@ func (s *Service) ServeBridge(w http.ResponseWriter, r *http.Request) {
 			"ok":         true,
 			"count":      len(saved),
 			"updated_at": s.catalogLastUpdatedAt(),
+		})
+		return
+
+	case clean == "/config" && r.Method == http.MethodGet:
+		s.RecordExtensionHeartbeat(nil)
+		cfg := s.GetSyncedConfig(r.Context())
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":     true,
+			"exists": cfg != nil,
+			"config": cfg,
+		})
+		return
+
+	case clean == "/config" && r.Method == http.MethodPost:
+		s.RecordExtensionHeartbeat(nil)
+		var req SaveSyncedConfigRequest
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4<<20)).Decode(&req); err != nil {
+			writeJSONError(w, http.StatusBadRequest, "无效的 JSON 请求体")
+			return
+		}
+		saved, err := s.SaveSyncedConfig(r.Context(), req)
+		if err != nil {
+			if errors.Is(err, ErrConfigConflict) {
+				writeJSON(w, http.StatusConflict, map[string]any{
+					"detail":   "星序端已有更新的配置版本，请先同步合并",
+					"conflict": true,
+					"config":   saved,
+				})
+				return
+			}
+			status := http.StatusInternalServerError
+			if errors.Is(err, ErrDisabled) {
+				status = http.StatusServiceUnavailable
+			} else if errors.Is(err, ErrInvalid) {
+				status = http.StatusBadRequest
+			}
+			writeJSONError(w, status, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":     true,
+			"config": saved,
 		})
 		return
 

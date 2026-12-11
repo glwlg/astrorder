@@ -9,12 +9,12 @@ description: 管理、查询并遥控 Chrome/Edge 星序网页哨兵扩展：读
 
 ## 可用 Agent 能力
 
-- `astrorder-agent ext call web-sentinel status`：查看网页哨兵状态、浏览器扩展在线态与统计。
-- `astrorder-agent ext call web-sentinel recent_events --json '{"limit":20}'`：查看近期网页变更、OA 审批 Diff、登录过期告警与采集记录。
-- `astrorder-agent ext call web-sentinel list_tabs`：列出用户当前浏览器打开的标签页，便于确认目标页面。
-- `astrorder-agent ext call web-sentinel sniff_tab --json '{"tab_id":123}'`：远程嗅探用户当前网页中的表格、电商商品网格、翻页按钮与已录制 JSON API（省略 `tab_id` 默认当前活动页）。
-- `astrorder-agent ext call web-sentinel remote_scrape --json '{"goal":"抓取前5页商品标题、价格、销量和店铺","max_pages":5,"auto_clean":true,"track_price":true}'`：直接遥控用户的浏览器插件执行 AI 自动配置并翻页采集，拿回结构化数据行！
-- `astrorder-agent ext call web-sentinel price_history --json '{"query":"关键词"}'`：查询历史价格/指标时序追踪数据与跌破史低记录。
+- `aoa ext call web-sentinel status`：查看网页哨兵状态、浏览器扩展在线态与统计。
+- `aoa ext call web-sentinel recent_events --json '{"limit":20}'`：查看近期网页变更、OA 审批 Diff、登录过期告警与采集记录。
+- `aoa ext call web-sentinel list_tabs`：列出用户当前浏览器打开的标签页，便于确认目标页面。
+- `aoa ext call web-sentinel sniff_tab --json '{"tab_id":123}'`：远程嗅探用户当前网页中的表格、电商商品网格、翻页按钮与已录制 JSON API（省略 `tab_id` 默认当前活动页）。
+- `aoa ext call web-sentinel remote_scrape --json '{"goal":"抓取前5页商品标题、价格、销量和店铺","max_pages":5,"auto_clean":true,"track_price":true}'`：直接遥控用户的浏览器插件执行 AI 自动配置并翻页采集，拿回结构化数据行！
+- `aoa ext call web-sentinel price_history --json '{"query":"关键词"}'`：查询历史价格/指标时序追踪数据与跌破史低记录。
 
 ## 使用规范
 

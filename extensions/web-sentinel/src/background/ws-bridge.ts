@@ -77,6 +77,7 @@ export interface SentinelWsBridgeOptions {
     settings: ExtensionSettings,
     rules: WatchRuleCatalogEntry[],
   ) => Promise<unknown>
+  onConnected?: () => void
   onHttpFallback?: () => void
   WebSocketCtor?: WsBridgeSocketCtor
   timers?: Partial<WsBridgeTimers>
@@ -467,6 +468,11 @@ export class SentinelWsBridge {
         this.authPausedKey = null
         this.clearPongWatchdog()
         this.sendCatalogOnWelcome(socket)
+        try {
+          this.options.onConnected?.()
+        } catch {
+          // ignore onConnected callback errors
+        }
         return
       }
 

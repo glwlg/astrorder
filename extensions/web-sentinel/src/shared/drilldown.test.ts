@@ -17,13 +17,16 @@ import {
   createEmptyDrilldownSubField,
   evaluateRefreshedDetailCandidate,
   extractPopulatedFieldKeys,
+  extractStepVarsFromValue,
   extractXhrItemRecords,
   FAILED_DETAIL_RETRY_MS,
   formatCompositeListRows,
   interpolateDetailUrlTemplate,
+  interpolateStepTemplate,
   isDirectDetailUrl,
   isLikelyIntermediateRedirectUrl,
   isPortalListUrl,
+  isSameHostUrl,
   isTabCreatedByTarget,
   matchDrilldownProfile,
   normalizeMultilineDetailText,
@@ -33,6 +36,7 @@ import {
   resolveItemDetailUrl,
   resolveRemovedItems,
   SELECTOR_NOT_FOUND_ERROR,
+  shouldWatchPendingCreatedTab,
   validateExtractedDetailResult,
   validatePreFlightSelectors,
 } from './drilldown'
@@ -983,8 +987,14 @@ describe('Web Sentinel Multi-Type Drilldown, Catalog & Safe Action Execution', (
       ),
     ).toBe(false)
 
-    // 3. Tab creation guard must reject unrelated user tabs, extension-created background tabs, and browser internal pages
-    const ctx = { targetTabId: 100, targetWindowId: 1, targetTabIndex: 2, hasPendingManagedCreate: false }
+    // 3. Tab creation guard must allow same-host/blank Edge noopener & popup tabs while rejecting unrelated hosts/internal tabs
+    const ctx = {
+      targetTabId: 100,
+      targetWindowId: 1,
+      targetTabIndex: 2,
+      targetUrl: 'http://10.10.10.32:8080/guolian-v8/main/portal',
+      hasPendingManagedCreate: false,
+    }
     expect(isTabCreatedByTarget({ id: 201, openerTabId: 100, windowId: 1, index: 8 }, ctx)).toBe(true)
     expect(isTabCreatedByTarget({ id: 202, openerTabId: 500, windowId: 1, index: 3 }, ctx)).toBe(false)
     expect(
@@ -994,12 +1004,50 @@ describe('Web Sentinel Multi-Type Drilldown, Catalog & Safe Action Execution', (
       ),
     ).toBe(false)
     expect(isTabCreatedByTarget({ id: 204, windowId: 1, index: 3, pendingUrl: 'chrome://newtab/' }, ctx)).toBe(false)
+    expect(isTabCreatedByTarget({ id: 2041, windowId: 1, index: 9, pendingUrl: 'edge://newtab/' }, ctx)).toBe(false)
     expect(
       isTabCreatedByTarget({ id: 205, windowId: 1, index: 3, pendingUrl: 'http://10.10.10.32:48080/spa' }, ctx),
     ).toBe(true)
+    // Edge end-of-strip noopener tab & popup window targeting same OA host or initial about:blank must be accepted
+    expect(
+      isTabCreatedByTarget({ id: 2051, windowId: 1, index: 9, pendingUrl: 'http://10.10.10.32:48080/spa' }, ctx),
+    ).toBe(true)
+    expect(isTabCreatedByTarget({ id: 2052, windowId: 1, index: 9, pendingUrl: '' }, ctx)).toBe(true)
+    expect(
+      isTabCreatedByTarget({ id: 2053, windowId: 2, index: 0, pendingUrl: 'http://10.10.10.32:48080/spa' }, ctx),
+    ).toBe(true)
+    // Unrelated external host tab opened at non-adjacent index or different window stays rejected
     expect(
       isTabCreatedByTarget({ id: 206, windowId: 1, index: 9, pendingUrl: 'http://10.20.8.100:31110/ops-mg/' }, ctx),
     ).toBe(false)
+    expect(
+      isTabCreatedByTarget({ id: 207, windowId: 2, index: 0, pendingUrl: 'http://10.20.8.100:31110/ops-mg/' }, ctx),
+    ).toBe(false)
+    // Edge quirk: background portal tab (idx=0) opens blank window.open('', '_blank') at idx=9 with active tab's openerTabId
+    expect(
+      shouldWatchPendingCreatedTab(
+        { id: 208, openerTabId: 500, windowId: 1, pendingUrl: '' },
+        ctx,
+      ),
+    ).toBe(true)
+    expect(
+      shouldWatchPendingCreatedTab(
+        { id: 209, openerTabId: 500, windowId: 1, pendingUrl: 'http://10.20.8.100:31110/ops-mg/' },
+        ctx,
+      ),
+    ).toBe(false)
+    expect(
+      shouldWatchPendingCreatedTab(
+        { id: 210, openerTabId: 500, windowId: 1, pendingUrl: 'edge://newtab/' },
+        ctx,
+      ),
+    ).toBe(false)
+    expect(
+      isSameHostUrl(
+        'http://10.10.10.32:8080/guolian-v8/main/portal',
+        'http://10.10.10.32:48080/spa/workflow/static4form/index.html?#/main/workflow/req?requestid=598001',
+      ),
+    ).toBe(true)
 
     // 4. Profiles with configured CSS fields must reject pages that match 0 fields (prevents portal/ops-mg body pollution)
     expect(
@@ -1029,6 +1077,59 @@ describe('Web Sentinel Multi-Type Drilldown, Catalog & Safe Action Execution', (
         configuredFieldCount: 2,
         rule,
       }).valid,
+    ).toBe(true)
+  })
+
+  it('chains multi-step portal API jump URL resolution and preserves sourceFields across ticks', () => {
+    const meta1 = buildItemMetaMap(
+      'rule_oa',
+      ['系统（网络）变更-强超-2026-12-11'],
+      [
+        {
+          text: '系统（网络）变更-强超-2026-12-11',
+          title: '系统（网络）变更-强超-2026-12-11',
+          fields: {
+            id: '4903487959245689479',
+            objectId: '5487824711103021100',
+            appName: 'CipBasePlugin-3965312220515755579',
+          },
+        },
+      ],
+    )
+    expect(meta1['系统（网络）变更-强超-2026-12-11']?.sourceFields?.id).toBe('4903487959245689479')
+    const meta2 = buildItemMetaMap('rule_oa', ['系统（网络）变更-强超-2026-12-11'], undefined, meta1)
+    expect(meta2['系统（网络）变更-强超-2026-12-11']?.sourceFields?.id).toBe('4903487959245689479')
+
+    const vars: Record<string, string> = { ...(meta2['系统（网络）变更-强超-2026-12-11']?.sourceFields || {}) }
+    expect(
+      interpolateStepTemplate(
+        'http://10.10.10.32:8080/guolian-v8/service/ctp-affair/affair-center/get-url-and-read/{{id}}',
+        vars,
+      ),
+    ).toBe('http://10.10.10.32:8080/guolian-v8/service/ctp-affair/affair-center/get-url-and-read/4903487959245689479')
+
+    const webUrl =
+      '/cip-connector/transit/agent?title=%E7%B3%BB%E7%BB%9F&openType=NEWWINDOW&ownerCapabilityId=-5614263207950179993&todoFullUrl=http%3A%2F%2F10.10.10.32%3A48080%2Fmsdev%2FOAlogin.jsp%3Fmsgurl%3D%252Fspa%252Fworkflow%252Fstatic4form%252Findex.html%253F%2523%252Fmain%252Fworkflow%252Freq%253Frequestid%253D597014&&affairId=4903487959245689479&id='
+    Object.assign(vars, extractStepVarsFromValue('webUrl', webUrl, true))
+    expect(vars['webUrl.affairId']).toBe('4903487959245689479')
+    expect(vars['webUrl.ownerCapabilityId']).toBe('-5614263207950179993')
+    expect(vars['webUrl.todoFullUrl']).toBe(
+      'http://10.10.10.32:48080/msdev/OAlogin.jsp?msgurl=%2Fspa%2Fworkflow%2Fstatic4form%2Findex.html%3F%23%2Fmain%2Fworkflow%2Freq%3Frequestid%3D597014',
+    )
+
+    const bodyTmpl =
+      '{"query":"query graphqlLoader ($params0: cipConnectorPlugRedirectUrlAffairWebPostInputBody) { \\n  data0: cipConnectorPlugRedirectUrlAffairWebPost(body: $params0) { code data { content } message status } }","variables":{"params0":{"affairId":"{{webUrl.affairId}}","capabilityId":"{{webUrl.ownerCapabilityId}}","todoFullUrl":"{{webUrl.todoFullUrl}}"}}}'
+    const parsedBody = JSON.parse(interpolateStepTemplate(bodyTmpl, vars, true))
+    expect(parsedBody.variables.params0).toEqual({
+      affairId: '4903487959245689479',
+      capabilityId: '-5614263207950179993',
+      todoFullUrl:
+        'http://10.10.10.32:48080/msdev/OAlogin.jsp?msgurl=%2Fspa%2Fworkflow%2Fstatic4form%2Findex.html%3F%23%2Fmain%2Fworkflow%2Freq%3Frequestid%3D597014',
+    })
+    expect(
+      isLikelyIntermediateRedirectUrl(
+        'http://10.10.10.32:48080/msdev/OAlogin.jsp?msgurl=%2Fspa%2Fworkflow%2Fstatic4form%2Findex.html%3F%23%2Fmain%2Fworkflow%2Freq%3Frequestid%3D597014&ticket=4279af52-4cfc-4448-b872-78ac68aa9e6a',
+      ),
     ).toBe(true)
   })
 })

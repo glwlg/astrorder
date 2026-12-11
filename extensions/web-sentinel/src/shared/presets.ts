@@ -12,7 +12,7 @@ export function createDefaultActions(): RuleActions {
       bot: '',
       sessionTitle: '[哨兵] {{rule.name}}',
       promptTemplate:
-        '【网页哨兵 · {{rule.name}}】\n页面：{{page.title}}\n链接：{{page.url}}\n摘要：{{diff.summary}}\n\n新增条目：\n{{diff.added}}\n\n请帮我梳理审批要点、潜在风险并给出处理建议。',
+        '【网页哨兵 · {{rule.name}}】\n页面：{{page.title}}\n链接：{{page.url}}\n摘要：{{diff.summary}}\n\n新增条目：\n{{diff.added}}\n\n请帮我梳理核心变化、潜在风险并给出处理建议。',
       attachScreenshot: true,
     },
     astrorderTodo: {
@@ -101,17 +101,17 @@ export interface RulePreset {
 export const RULE_PRESETS: RulePreset[] = [
   {
     id: 'oa-approval-list',
-    badge: 'OA 推荐',
-    title: 'OA 待审批列表新增',
-    description: '监控待办列表每一行，出现新审批单时提取 diff，写入待我决策 + 灵动岛 + 微信提醒',
+    badge: '列表推荐',
+    title: '列表新增条目监控',
+    description: '监控目标列表每一行，出现新增条目时提取 Diff，写入待我决策、灵动岛或消息推送',
     build: (activeUrl) => {
       const actions = createDefaultActions()
       actions.astrorderTodo.enabled = true
       actions.astrorderDynamicIsland.enabled = true
       actions.astrorderIM.enabled = true
       return createEmptyRule({
-        name: '公司 OA 待审批新增',
-        urlPattern: activeUrl || '*oa*',
+        name: '列表新增监控',
+        urlPattern: activeUrl || '',
         targetUrl: activeUrl || '',
         captureMode: 'list',
         conditionType: 'list_added',
@@ -125,14 +125,14 @@ export const RULE_PRESETS: RulePreset[] = [
   {
     id: 'badge-counter-up',
     badge: '角标红点',
-    title: '审批数字 / 角标增大',
-    description: '圈选菜单栏「待我审批 (3)」数字角标，只要数字变大就立即告警',
+    title: '数字 / 角标增大监控',
+    description: '圈选菜单栏未读数或数量角标，只要数字变大就立即告警',
     build: (activeUrl) => {
       const actions = createDefaultActions()
       actions.astrorderTodo.enabled = true
       actions.astrorderDynamicIsland.enabled = true
       return createEmptyRule({
-        name: 'OA 待审批角标提醒',
+        name: '数字角标变更提醒',
         urlPattern: activeUrl || '',
         targetUrl: activeUrl || '',
         captureMode: 'dom',
@@ -148,20 +148,20 @@ export const RULE_PRESETS: RulePreset[] = [
     id: 'spa-xhr-json',
     badge: 'SPA 接口',
     title: 'XHR / Fetch 接口 JSON 监控',
-    description: '绕过复杂前端渲染，直接旁路监听页面接口 JSON 字段（如 data.list 或 data.todoCount）',
+    description: '绕过复杂前端渲染，直接旁路监听页面接口 JSON 字段（如 data.list 或 data.total）',
     build: (activeUrl) => {
       const actions = createDefaultActions()
       actions.astrorderTodo.enabled = true
       actions.astrorderDynamicIsland.enabled = true
       return createEmptyRule({
-        name: 'SPA 待审批接口监听',
+        name: 'SPA 接口列表监听',
         urlPattern: activeUrl || '',
         targetUrl: activeUrl || '',
         captureMode: 'xhr',
-        xhrUrlPattern: '/api/*todo*',
+        xhrUrlPattern: '/api/*list*',
         xhrMethod: 'ANY',
         xhrJsonPath: 'data.list',
-        xhrItemField: 'title,applicant',
+        xhrItemField: 'title,owner',
         conditionType: 'list_added',
         actions,
       })
@@ -171,7 +171,7 @@ export const RULE_PRESETS: RulePreset[] = [
     id: 'keyword-alert',
     badge: '告警/监控',
     title: '页面异常关键词触发 Agent',
-    description: '页面出现 ERROR / 失败 / 异常 / 紧急审批等关键词时自动唤醒 Agent 分析排查',
+    description: '页面出现 ERROR / 失败 / 异常 / 紧急等关键词时自动唤醒 Agent 分析排查',
     build: (activeUrl) => {
       const actions = createDefaultActions()
       actions.astrorderAgent.enabled = true

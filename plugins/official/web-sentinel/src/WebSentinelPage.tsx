@@ -319,13 +319,13 @@ export function WebSentinelPage({ ctx, api, embedded }: Props) {
     setBusy('test')
     try {
       await api.sendTestEvent({
-        rule_name: 'OA 待审批测试提醒',
+        rule_name: '网页变更测试提醒',
         create_todo: testCreateTodo,
         push_im: testPushIM,
       })
       await load(true)
       setTab('events')
-      ctx.ui.notify('已发送模拟 OA 审批事件，请查看灵动岛与捕获记录', 'success')
+      ctx.ui.notify('已发送模拟网页变更事件，请查看灵动岛与捕获记录', 'success')
     } catch (err) {
       ctx.ui.notify(`测试触发失败：${err instanceof Error ? err.message : String(err)}`, 'error')
     } finally {
@@ -563,7 +563,7 @@ export function WebSentinelPage({ ctx, api, embedded }: Props) {
                 </span>
               </div>
               <p className="ws-subtitle">
-                可视化监控 OA 待审批与接口 JSON 变动 · AI 一句话多页采集与详情钻取 · 商品价格史低追踪
+                可视化监控网页元素与接口 JSON 变动 · AI 一句话多页采集与详情钻取 · 数值与价格趋势追踪
               </p>
             </div>
           </div>
@@ -754,7 +754,7 @@ export function WebSentinelPage({ ctx, api, embedded }: Props) {
                       </span>
                     </div>
                     <p className="ws-step-body">
-                      在 OA 或电商页展开哨兵侧边栏，一键圈选列表、宽屏抓接口或 AI 配采集。
+                      在目标业务页展开哨兵侧边栏，一键圈选列表、宽屏抓接口或 AI 配采集。
                     </p>
                   </div>
                 </div>
@@ -1034,7 +1034,7 @@ export function WebSentinelPage({ ctx, api, embedded }: Props) {
                   onClick={() => void handleSendTest()}
                 >
                   <BoltIcon size={14} />
-                  {busy === 'test' ? '正在发送测试事件…' : '发送模拟审批变动测试包'}
+                  {busy === 'test' ? '正在发送测试事件…' : '发送模拟变更测试包'}
                 </button>
               </section>
 
@@ -1136,7 +1136,7 @@ export function WebSentinelPage({ ctx, api, embedded }: Props) {
               <div className="ws-empty-well">
                 <p>
                   {events.length === 0
-                    ? '暂无捕获记录。可在「接入与配置」发送模拟测试，或在浏览器扩展中圈选公司 OA 待审批列表。'
+                    ? '暂无捕获记录。可在「接入与配置」发送模拟测试，或在浏览器扩展中圈选目标网页列表或接口。'
                     : '当前筛选条件下暂无捕获记录。'}
                 </p>
               </div>

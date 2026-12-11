@@ -3265,7 +3265,7 @@ function collectSearchRootsWithFrames(
   return out
 }
 
-function isElementVisibleInOwnDoc(el: Element): boolean {
+function isElementVisibleInOwnDoc(el: Element, allowZeroRect = false): boolean {
   if (
     el.closest(
       `#${PICKER_HOST_ID}, #${TOAST_HOST_ID}, #${PREVIEW_HOST_ID}, #${INSPECT_HOST_ID}`,
@@ -3273,14 +3273,16 @@ function isElementVisibleInOwnDoc(el: Element): boolean {
   ) {
     return false
   }
-  const r = el.getBoundingClientRect()
-  if (r.width <= 0.5 || r.height <= 0.5) return false
   try {
     const view = el.ownerDocument?.defaultView || window
     const cs = view.getComputedStyle(el)
     if (cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) === 0) return false
   } catch {
     // ignore style lookup errors
+  }
+  if (!allowZeroRect) {
+    const r = el.getBoundingClientRect()
+    if (r.width <= 0.5 || r.height <= 0.5) return false
   }
   return true
 }
@@ -3310,7 +3312,11 @@ function isInteractiveCandidate(el: Element): boolean {
   return false
 }
 
-function findElementBySingleNeedle(needle: string, roots: Array<Document | ShadowRoot>): Element | null {
+function findElementBySingleNeedle(
+  needle: string,
+  roots: Array<Document | ShadowRoot>,
+  allowZeroRect = false,
+): Element | null {
   const needleNorm = normalizeMatchText(needle)
   if (!needleNorm) return null
   const needleLower = needleNorm.toLowerCase()
@@ -3335,9 +3341,11 @@ function findElementBySingleNeedle(needle: string, roots: Array<Document | Shado
     for (const el of nodes) {
       if (seen.has(el)) continue
       seen.add(el)
-      if (!isElementVisibleInOwnDoc(el)) continue
+      if (!isElementVisibleInOwnDoc(el, allowZeroRect)) continue
 
-      const titleAttr = normalizeMatchText(el.getAttribute('title'))
+      const titleAttr = normalizeMatchText(
+        el.getAttribute('title') || el.getAttribute('data-title') || el.getAttribute('aria-label'),
+      )
       const rawText = normalizeMatchText(el.textContent)
       if (!titleAttr && !rawText) continue
       if (rawText.length > 4000 && !titleAttr) continue
@@ -3400,14 +3408,25 @@ function findElementByMatchText(rawMatchText: string): Element | null {
   const full = normalizeMatchText(rawMatchText)
   if (!full) return null
   const roots = collectSearchRootsWithFrames(document)
-  const direct = findElementBySingleNeedle(full, roots)
+  const direct = findElementBySingleNeedle(full, roots, false)
   if (direct) return direct
 
   // Composite XHR item text fallback (e.g. "费用报销单 · 张三" -> try primary title segment "费用报销单")
   if (full.includes(' · ')) {
     const primarySegment = normalizeMatchText(full.split(' · ')[0])
     if (primarySegment.length >= 4 && primarySegment !== full) {
-      return findElementBySingleNeedle(primarySegment, roots)
+      const segHit = findElementBySingleNeedle(primarySegment, roots, false)
+      if (segHit) return segHit
+    }
+  }
+
+  // Background-throttled tabs can render DOM nodes before layout assigns non-zero rects
+  const zeroRectHit = findElementBySingleNeedle(full, roots, true)
+  if (zeroRectHit) return zeroRectHit
+  if (full.includes(' · ')) {
+    const primarySegment = normalizeMatchText(full.split(' · ')[0])
+    if (primarySegment.length >= 4 && primarySegment !== full) {
+      return findElementBySingleNeedle(primarySegment, roots, true)
     }
   }
   return null
@@ -3516,12 +3535,14 @@ async function clickRowForDetail(params: {
   }
 
   if (!located) {
+    const pagePath = `${window.location.pathname}${window.location.hash}`.slice(0, 64)
+    const bodyLen = (document.body?.innerText || '').trim().length
     return {
       ok: false,
       outcome: 'none',
       error: matchText
-        ? `未在当前页面找到标题匹配「${matchText.slice(0, 40)}」的列表项`
-        : `未找到第 ${params.rowIndex + 1} 行`,
+        ? `未在当前页面找到标题匹配「${matchText.slice(0, 40)}」的列表项 (path=${pagePath}, txt=${bodyLen})`
+        : `未找到第 ${params.rowIndex + 1} 行 (path=${pagePath}, txt=${bodyLen})`,
     }
   }
 

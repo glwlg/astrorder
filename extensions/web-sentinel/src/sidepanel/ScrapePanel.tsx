@@ -1050,7 +1050,7 @@ export function ScrapePanel({
                 void handleAIPlanScrape()
               }
             }}
-            placeholder="例如：抓取前 5 页工单列表与每条详情，提取单号、发起人与审批状态…"
+            placeholder="例如：抓取前 5 页列表与每条详情，提取编号、标题、状态与更新时间…"
           />
           <div className="sp-row">
             <button
@@ -1139,7 +1139,7 @@ export function ScrapePanel({
                 className="sp-input"
                 value={editing.name}
                 onChange={(e) => setEditing({ ...editing, name: e.target.value })}
-                placeholder="例如：京东显卡价格采集 / OA 审批台账"
+                placeholder="例如：商品价格采集 / 工单台账采集"
               />
             </div>
 
@@ -1612,7 +1612,7 @@ export function ScrapePanel({
             {/* Step 3.5: Two-Stage Detail Page Drill-Down */}
             <details className="sp-action-box" open={Boolean(editing.detailEnrich?.enabled)}>
               <summary style={{ fontSize: 13, fontWeight: 700, cursor: 'pointer' }}>
-                二级详情页自动钻取（列表 → 进详情页抓字段 / 正文，支持 OA 抽屉与电商）
+                二级详情页自动钻取（列表 → 进详情页抓字段 / 正文，支持弹窗抽屉与独立详情页）
               </summary>
               <label className="sp-check" style={{ marginTop: 6 }}>
                 <input
@@ -1635,7 +1635,7 @@ export function ScrapePanel({
                     >
                       <option value="tab">静默后台标签页按链接下钻（电商/动态网页推荐）</option>
                       <option value="fetch">高速后台 Fetch 按链接下钻（免开页，速度最快）</option>
-                      <option value="click_row">🖱️ 模拟点击列表行下钻（专为无 href 链接的 OA 抽屉/弹窗/JS 新页）</option>
+                      <option value="click_row">🖱️ 模拟点击列表行下钻（适用于无 href 链接的抽屉/弹窗/JS 新页）</option>
                     </select>
                   </div>
 
@@ -1808,7 +1808,7 @@ export function ScrapePanel({
                     </div>
                   </div>
                   <p className="sp-muted">
-                    先在浏览器里打开任意一条详情页（或点开 OA 抽屉），再点「🎯 去详情页点选字段」单击锁定即可零代码配好；不配字段也能靠上方自动正文提取！
+                    先在浏览器里打开任意一条详情页（或展开详情抽屉），再点「🎯 去详情页点选字段」单击锁定即可零代码配好；不配字段也能靠上方自动正文提取！
                   </p>
 
                   {(editing.detailEnrich.fields || []).map((df, dIdx) => {
