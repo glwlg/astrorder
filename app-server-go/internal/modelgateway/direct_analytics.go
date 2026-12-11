@@ -25,6 +25,7 @@ type directAgentDescriptor struct {
 	ConnectionID   string
 	ConnectionName string
 	TargetID       string
+	ProfileName    string
 }
 
 type directServerOption struct {
@@ -297,6 +298,7 @@ func (h *Handler) listSessionUsageAgents(ctx context.Context, cfg GatewayConfig,
 			ConnectionID:   connID,
 			ConnectionName: cName,
 			TargetID:       tid,
+			ProfileName:    strings.TrimSpace(strField(row, "profile_name")),
 		})
 	}
 
@@ -464,12 +466,24 @@ func (h *Handler) collectSessionUsage(ctx context.Context, cfg GatewayConfig, pe
 
 	var agyAgents []directAgentDescriptor
 	seenAgyTarget := map[string]bool{}
+	var hermesAgents []directAgentDescriptor
+	seenHermesTarget := map[string]bool{}
 	var otherAgents []directAgentDescriptor
 	for _, d := range agents {
 		if d.Kind == "antigravity" {
 			if !seenAgyTarget[d.TargetID] {
 				seenAgyTarget[d.TargetID] = true
 				agyAgents = append(agyAgents, d)
+			}
+		} else if d.Kind == "hermes" {
+			prof := strings.TrimSpace(d.ProfileName)
+			if prof == "" {
+				prof = "default"
+			}
+			hKey := d.TargetID + ":" + prof
+			if !seenHermesTarget[hKey] {
+				seenHermesTarget[hKey] = true
+				hermesAgents = append(hermesAgents, d)
 			}
 		} else {
 			otherAgents = append(otherAgents, d)
@@ -478,6 +492,29 @@ func (h *Handler) collectSessionUsage(ctx context.Context, cfg GatewayConfig, pe
 
 	var mu sync.Mutex
 	var wg sync.WaitGroup
+	var hermesFallback []directAgentDescriptor
+
+	gatewayHostPrefix := ""
+	if directOnly {
+		gatewayHostPrefix = normalizeGatewayURLHostPrefix(cfg.InferenceURL)
+	}
+
+	// 1b. Collect Hermes native state.db usage (session_model_usage / sessions) across local & SSH targets.
+	for _, desc := range hermesAgents {
+		desc := desc
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			payload, qErr := h.queryNativeHermesUsage(ctx, desc, sinceMs, untilMs)
+			mu.Lock()
+			defer mu.Unlock()
+			if qErr == nil && payload != nil && payload.Found {
+				h.recordNativeHermesUsageRows(ctx, agg, desc, payload.Rows, directOnly, gatewayHostPrefix)
+			} else {
+				hermesFallback = append(hermesFallback, desc)
+			}
+		}()
+	}
 
 	// 1. Collect Antigravity native step-level usage across local & SSH targets.
 	if h.client != nil && h.client.Runtime != nil {
@@ -608,6 +645,9 @@ func (h *Handler) collectSessionUsage(ctx context.Context, cfg GatewayConfig, pe
 		}
 	}
 
+	wg.Wait()
+	otherAgents = append(otherAgents, hermesFallback...)
+
 	// 2. Collect token_metrics for non-Antigravity agents (direct-only filters out gateway providers).
 	if len(otherAgents) > 0 {
 		byAgent := map[string]directAgentDescriptor{}
@@ -696,7 +736,16 @@ func (h *Handler) collectSessionUsage(ctx context.Context, cfg GatewayConfig, pe
 				}
 
 				desc := byAgent[aid]
-				uncachedIn := dIn - dCache
+				// Reconcile cached vs uncached input across providers:
+				// - Hermes stores uncached input in input_tokens and full total (input+cache+output) in total_tokens.
+				// - Codex/others include cached_tokens inside input_tokens.
+				if dCache == 0 && dTot > dIn+dOut {
+					dCache = dTot - dIn - dOut
+				}
+				uncachedIn := dIn
+				if dCache > 0 && dIn >= dCache && ((dTot > 0 && dIn+dCache+dOut > dTot+64) || dTot == 0) {
+					uncachedIn = dIn - dCache
+				}
 				if uncachedIn < 0 {
 					uncachedIn = 0
 				}
@@ -772,8 +821,6 @@ func (h *Handler) collectSessionUsage(ctx context.Context, cfg GatewayConfig, pe
 			mu.Unlock()
 		}
 	}
-
-	wg.Wait()
 
 	sort.Slice(agg.Sessions, func(i, j int) bool {
 		if agg.Sessions[i].TotalTokens != agg.Sessions[j].TotalTokens {

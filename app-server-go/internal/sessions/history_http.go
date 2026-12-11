@@ -289,14 +289,10 @@ func (h *Handler) handleListMessages(w http.ResponseWriter, r *http.Request, sid
 			}
 		}
 	}
-	items := []map[string]any{}
-	for _, native := range page.Items {
-		var item map[string]any
-		if err := parseNativeJSON(native, &item); err != nil {
-			writeJSONError(w, 502, "Invalid native history item")
-			return
-		}
-		items = append(items, projectHistoryItem(item, aid, sid, nativeID, source, kind)...)
+	items, projErr := projectNativeHistoryPage(page.Items, aid, sid, nativeID, source, kind, true)
+	if projErr != nil {
+		writeJSONError(w, 502, "Invalid native history item")
+		return
 	}
 	if kind == "antigravity" || kind == "antigravity-ssh" {
 		h.enrichAntigravityCommandAttachments(ctx, aid, sid, items, before == "" && page.NextCursor == nil)
@@ -382,13 +378,9 @@ func (h *Handler) triggerHistoryBackgroundRefresh(aid, sid, before string, limit
 		if source == "" {
 			source = aid
 		}
-		items := []map[string]any{}
-		for _, native := range page.Items {
-			var item map[string]any
-			if err := parseNativeJSON(native, &item); err != nil {
-				return
-			}
-			items = append(items, projectHistoryItem(item, aid, sid, nativeID, source, kind)...)
+		items, projErr := projectNativeHistoryPage(page.Items, aid, sid, nativeID, source, kind, true)
+		if projErr != nil {
+			return
 		}
 		if kind == "antigravity" || kind == "antigravity-ssh" {
 			h.enrichAntigravityCommandAttachments(ctx, aid, sid, items, before == "" && page.NextCursor == nil)
@@ -466,15 +458,113 @@ func (h *Handler) ReadRecentMessages(ctx context.Context, aid, sid string, limit
 	if source == "" {
 		source = aid
 	}
-	items := make([]map[string]any, 0, len(page.Items))
-	for _, native := range page.Items {
+	items, _ := projectNativeHistoryPage(page.Items, aid, sid, nativeID, source, kind, false)
+	return items, nil
+}
+
+func projectNativeHistoryPage(pageItems []*pb.NativeJson, aid, sid, nativeID, source, kind string, strict bool) ([]map[string]any, error) {
+	rawItems := make([]map[string]any, 0, len(pageItems))
+	for _, native := range pageItems {
 		var item map[string]any
-		if parseNativeJSON(native, &item) != nil {
+		if err := parseNativeJSON(native, &item); err != nil {
+			if strict {
+				return nil, err
+			}
 			continue
 		}
+		rawItems = append(rawItems, item)
+	}
+	if kind == "hermes" || kind == "hermes-ssh" {
+		backfillHermesHistoryToolArgs(rawItems)
+	}
+	items := make([]map[string]any, 0, len(rawItems))
+	for _, item := range rawItems {
 		items = append(items, projectHistoryItem(item, aid, sid, nativeID, source, kind)...)
 	}
 	return items, nil
+}
+
+// Hermes state.db stores tool_calls arguments on the preceding assistant row while
+// the role="tool" result row carries only tool_call_id + tool_name + content.
+func backfillHermesHistoryToolArgs(rawItems []map[string]any) {
+	type callSpec struct {
+		name string
+		args map[string]any
+	}
+	byCallID := map[string]callSpec{}
+	for _, item := range rawItems {
+		rawTC := item["tool_calls"]
+		if rawTC == nil {
+			continue
+		}
+		var calls []any
+		switch v := rawTC.(type) {
+		case []any:
+			calls = v
+		case string:
+			trimmed := strings.TrimSpace(v)
+			if strings.HasPrefix(trimmed, "[") {
+				dec := json.NewDecoder(strings.NewReader(trimmed))
+				dec.UseNumber()
+				_ = dec.Decode(&calls)
+			}
+		}
+		for _, elem := range calls {
+			m, ok := elem.(map[string]any)
+			if !ok {
+				continue
+			}
+			callID := stringValue(m, "id")
+			if callID == "" {
+				callID = stringValue(m, "call_id")
+			}
+			if callID == "" {
+				continue
+			}
+			fn, _ := m["function"].(map[string]any)
+			name := stringValue(fn, "name")
+			if name == "" {
+				name = stringValue(m, "name")
+			}
+			var rawArgs any = m["arguments"]
+			if fn != nil && fn["arguments"] != nil {
+				rawArgs = fn["arguments"]
+			}
+			var parsedArgs map[string]any
+			switch a := rawArgs.(type) {
+			case map[string]any:
+				parsedArgs = a
+			case string:
+				trimmed := strings.TrimSpace(a)
+				if strings.HasPrefix(trimmed, "{") {
+					dec := json.NewDecoder(strings.NewReader(trimmed))
+					dec.UseNumber()
+					_ = dec.Decode(&parsedArgs)
+				}
+			}
+			byCallID[callID] = callSpec{name: name, args: parsedArgs}
+		}
+	}
+	if len(byCallID) == 0 {
+		return
+	}
+	for _, item := range rawItems {
+		if stringValue(item, "role") != "tool" {
+			continue
+		}
+		callID := stringValue(item, "tool_call_id")
+		spec, ok := byCallID[callID]
+		if !ok {
+			continue
+		}
+		if item["tool_name"] == nil && item["name"] == nil && spec.name != "" {
+			item["tool_name"] = spec.name
+		}
+		existingArgs, hasMap := item["args"].(map[string]any)
+		if (!hasMap || len(existingArgs) == 0) && len(spec.args) > 0 {
+			item["args"] = spec.args
+		}
+	}
 }
 func historyText(value any) string {
 	if text, ok := value.(string); ok {

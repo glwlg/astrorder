@@ -151,12 +151,20 @@ func (a *Adapter) startProcess(ctx context.Context) error {
 			}
 		}()
 
-		if err := waitGatewayReady(ctx, readyCh, processDone); err != nil {
+		// Transport-owned startup watchdog: a single caller cancelling or hitting its own
+		// request deadline must not kill the shared SSH transport for sibling requests.
+		go func() {
+			timer := time.NewTimer(20 * time.Second)
+			defer timer.Stop()
 			select {
 			case <-readyCh:
-			default:
+			case <-processDone:
+			case <-timer.C:
 				_ = sess.Close()
 			}
+		}()
+
+		if err := waitGatewayReady(ctx, readyCh, processDone); err != nil {
 			return err
 		}
 		return nil

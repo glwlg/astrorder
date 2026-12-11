@@ -42,6 +42,7 @@ var (
 		"astrorder-model-helper": true,
 		"astrorder-helper":       true,
 		"astrorder-agent":        true,
+		"aoa":                    true,
 		"SHA256SUMS":             true,
 	}
 

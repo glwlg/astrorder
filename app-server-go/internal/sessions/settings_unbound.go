@@ -123,6 +123,9 @@ func (h *Handler) unboundSettings(ctx context.Context, w http.ResponseWriter, r 
 			return nil, false
 		case "models":
 			return attachProbe()
+		case "agent-commands":
+			writeJSON(w, http.StatusOK, map[string]any{"items": []any{}, "supported": true, "read_only": false})
+			return nil, true
 		case "agent-mentions":
 			writeJSON(w, http.StatusOK, map[string]any{"items": []any{}})
 			return nil, true

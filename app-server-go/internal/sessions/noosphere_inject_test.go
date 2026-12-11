@@ -159,7 +159,7 @@ func TestNoosphereSessionInjectsBootstrapOnceOnFirstTurnOnly(t *testing.T) {
 		"<noosphere_session_bootstrap>",
 		"realm_life",
 		"BypassSandbox: true",
-		"astrorder-agent mind capture --realm realm_life",
+		"aoa mind capture --realm realm_life",
 		"用户常住于示例城市",
 		"明天天气怎么样？",
 	} {

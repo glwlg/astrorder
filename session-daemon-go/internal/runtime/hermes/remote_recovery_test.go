@@ -330,6 +330,50 @@ func TestHermesRemoteSSHRefusesReconnectBeforeConfirmedExit(t *testing.T) {
 	}
 }
 
+func TestHermesRemoteSSHDoesNotKillBootingTransportOnCallerCancel(t *testing.T) {
+	workspace := "/home/luwei/workspace/glwlg/astrorder"
+	releaseReady := make(chan struct{})
+	var starts atomic.Int32
+
+	starter := func(ctx context.Context, spec ssh.CommandSpec) (SSHSession, error) {
+		starts.Add(1)
+		ms := newMockRemoteSession()
+		go func() {
+			<-releaseReady
+			simulateCanonicalHermesGateway(ms, workspace, false)
+		}()
+		return ms, nil
+	}
+
+	child := NewWithCanonicalSSHStarter(Config{
+		Executable:   "hermes",
+		Workspace:    workspace,
+		Allowed:      []string{"/"},
+		AgentID:      "ssh-hermes-wsl",
+		ConnectionID: "ssh-wsl",
+	}, starter)
+	defer child.Close()
+
+	caller1Ctx, cancel1 := context.WithTimeout(context.Background(), 80*time.Millisecond)
+	defer cancel1()
+	req := core.Request{SessionID: "probe-hermes-wsl", Fields: map[string]any{"params": map[string]any{"runtime_control": true}}}
+	if _, err := child.Spawn(caller1Ctx, req); err == nil {
+		t.Fatal("expected caller 1 to time out before gateway ready")
+	}
+
+	// Gateway becomes ready right after caller 1 gave up: shared SSH transport must still be alive.
+	close(releaseReady)
+	caller2Ctx, cancel2 := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel2()
+	res, err := child.Spawn(caller2Ctx, req)
+	if err != nil || res.Status != "idle" {
+		t.Fatalf("caller 2 failed after caller 1 cancelled: res=%+v err=%v", res, err)
+	}
+	if starts.Load() != 1 {
+		t.Fatalf("expected 1 shared SSH transport start, got %d", starts.Load())
+	}
+}
+
 func TestHermesCoalescesMessageDeltasAndFiltersUnhandledBroadcasts(t *testing.T) {
 	const totalChunks = 500
 

@@ -1164,9 +1164,38 @@ func projectHermesStreamTx(ctx context.Context, tx *sql.Tx, streamID string, pay
 		if usage["context_used"] == nil {
 			return nil, nil
 		}
+		asInt := func(v any) int64 {
+			switch n := v.(type) {
+			case json.Number:
+				i, _ := n.Int64()
+				return i
+			case int64:
+				return n
+			case int:
+				return int64(n)
+			case float64:
+				return int64(n)
+			default:
+				return 0
+			}
+		}
+		inTok := asInt(usage["input"])
+		outTok := asInt(usage["output"])
+		promptTok := asInt(usage["prompt"])
+		totalTok := asInt(usage["total"])
+		cacheTok := asInt(usage["cache_read"])
+		if cacheTok == 0 {
+			cacheTok = asInt(usage["cache_read_tokens"])
+		}
+		// Hermes _get_usage reports uncached input in "input" and full prompt (input+cache) in "prompt".
+		if cacheTok == 0 && promptTok > inTok {
+			cacheTok = promptTok - inTok
+		} else if cacheTok == 0 && totalTok > inTok+outTok {
+			cacheTok = totalTok - inTok - outTok
+		}
 		return projectTokenMetricsTx(ctx, tx, sid, agentID, map[string]any{
-			"agent_id": agentID, "session_id": sid, "model": usage["model"],
-			"input_tokens": usage["input"], "output_tokens": usage["output"], "cached_tokens": usage["cache_read"],
+			"agent_id": agentID, "session_id": sid, "model": usage["model"], "provider": "hermes",
+			"input_tokens": usage["input"], "output_tokens": usage["output"], "cached_tokens": cacheTok,
 			"reasoning_tokens": usage["reasoning"], "total_tokens": usage["total"],
 			"context_window": usage["context_max"], "last_input_tokens": usage["context_used"],
 		})
@@ -1187,12 +1216,29 @@ func projectHermesStreamTx(ctx context.Context, tx *sql.Tx, streamID string, pay
 				text, _ = data["summary"].(string)
 			}
 		}
-		message := map[string]any{"id": "hermes-tool-" + toolID, "session_id": sid, "role": "tool", "kind": "tool", "text": text, "attachments": []any{}, "command_id": payload["command_id"], "tool": map[string]any{"name": data["name"], "arguments": data["args"], "status": state}}
+		argsCopy := map[string]any{}
+		if rawArgs, ok := data["args"].(map[string]any); ok {
+			for k, v := range rawArgs {
+				argsCopy[k] = v
+			}
+		}
+		if imgPath, _ := data["image_path"].(string); strings.TrimSpace(imgPath) != "" {
+			if _, hasURL := argsCopy["image_url"]; !hasURL {
+				if _, hasPath := argsCopy["image_path"]; !hasPath {
+					argsCopy["image_path"] = strings.TrimSpace(imgPath)
+				}
+			}
+		}
+		var argsValue any = data["args"]
+		if len(argsCopy) > 0 {
+			argsValue = argsCopy
+		}
+		message := map[string]any{"id": "hermes-tool-" + toolID, "session_id": sid, "role": "tool", "kind": "tool", "text": text, "attachments": []any{}, "command_id": payload["command_id"], "tool": map[string]any{"name": data["name"], "arguments": argsValue, "status": state}}
 		messageEvents, err := projectConnectorEventTx(ctx, tx, streamID, agentID, map[string]any{"type": "message.upsert", "data": message})
 		if err != nil {
 			return nil, err
 		}
-		taskEvents, err := projectTaskUpsertTx(ctx, tx, sid, agentID, map[string]any{"id": "hermes:tool:" + toolID, "kind": "tool", "title": data["name"], "status": state, "progress": map[string]any{"source": "hermes", "arguments": data["args"], "output": text}, "logs": []any{}})
+		taskEvents, err := projectTaskUpsertTx(ctx, tx, sid, agentID, map[string]any{"id": "hermes:tool:" + toolID, "kind": "tool", "title": data["name"], "status": state, "progress": map[string]any{"source": "hermes", "arguments": argsValue, "output": text}, "logs": []any{}})
 		return append(messageEvents, taskEvents...), err
 	}
 
@@ -2630,9 +2676,14 @@ func projectTokenMetricsTx(ctx context.Context, tx *sql.Tx, streamID, agentID st
 (agent_id,session_id,model,provider,date,input_tokens,output_tokens,cached_tokens,reasoning_tokens,total_tokens,context_window,last_input_tokens,updated_at)
 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
 ON CONFLICT(agent_id,session_id,model,date) DO UPDATE SET
-input_tokens=excluded.input_tokens,output_tokens=excluded.output_tokens,cached_tokens=excluded.cached_tokens,
-reasoning_tokens=excluded.reasoning_tokens,total_tokens=excluded.total_tokens,context_window=excluded.context_window,
-last_input_tokens=excluded.last_input_tokens,updated_at=excluded.updated_at`,
+input_tokens=CASE WHEN excluded.total_tokens >= token_metrics.total_tokens THEN excluded.input_tokens ELSE token_metrics.input_tokens END,
+output_tokens=CASE WHEN excluded.total_tokens >= token_metrics.total_tokens THEN excluded.output_tokens ELSE token_metrics.output_tokens END,
+cached_tokens=CASE WHEN excluded.total_tokens >= token_metrics.total_tokens THEN excluded.cached_tokens ELSE token_metrics.cached_tokens END,
+reasoning_tokens=CASE WHEN excluded.total_tokens >= token_metrics.total_tokens THEN excluded.reasoning_tokens ELSE token_metrics.reasoning_tokens END,
+total_tokens=MAX(token_metrics.total_tokens, excluded.total_tokens),
+context_window=CASE WHEN excluded.context_window > 0 THEN excluded.context_window ELSE token_metrics.context_window END,
+last_input_tokens=CASE WHEN excluded.last_input_tokens > 0 THEN excluded.last_input_tokens ELSE token_metrics.last_input_tokens END,
+updated_at=excluded.updated_at`,
 			aid, sid, model, payload["provider"], date, inputTokens, outputTokens, cachedTokens, reasoningTokens, totalTokens, contextWindow, lastInputTokens, nowStr)
 		if err != nil {
 			return nil, fmt.Errorf("upsert token metrics: %w", err)

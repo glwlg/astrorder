@@ -74,6 +74,14 @@ func TestUnboundHermesApprovalModeUsesControlProbeWithoutResumingSession(t *test
 	if len(attachedControlIDs) != 1 || readApprovalSessionID != attachedControlIDs[0] {
 		t.Fatalf("expected probe control approval read, attached=%v read=%q", attachedControlIDs, readApprovalSessionID)
 	}
+
+	cmdReq := httptest.NewRequest(http.MethodGet, "/api/v1/sessions/local-abc/agent-commands?agent_id=ssh-hermes-1", nil)
+	cmdReq.Header.Set("Authorization", "Bearer browser-sec")
+	cmdW := httptest.NewRecorder()
+	h.ServeHTTP(cmdW, cmdReq)
+	if cmdW.Code != http.StatusOK {
+		t.Fatalf("expected 200 for unbound hermes agent-commands, got %d: %s", cmdW.Code, cmdW.Body.String())
+	}
 }
 
 func TestBootstrapIncludesStopCapabilityForHermes(t *testing.T) {
