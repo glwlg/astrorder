@@ -83,7 +83,7 @@ func newOverlayYieldCoordinator(pub EventPublisher, shouldYield func(ctx context
 // requires full-screen overlays to temporarily yield.
 func requiresOverlayYield(action string, payload map[string]any) bool {
 	switch strings.ToLower(strings.TrimSpace(action)) {
-	case "snapshot", "screenshot", "app", "click", "type", "scroll", "move", "shortcut":
+	case "snapshot", "screenshot", "app", "click", "type", "scroll", "move", "shortcut", "multi_select", "multi_edit":
 		return true
 	case "visual_check":
 		// Only live-capture visual checks touch the desktop screen; offline image_path(s) checks do not.

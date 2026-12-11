@@ -239,16 +239,18 @@ func (s *Service) Manifest() pluginhost.Manifest {
 						"use_ui_tree":           "optional bool (default true): include interactive/scrollable UI tree text",
 						"use_dom":               "optional bool (default false): extract browser DOM elements when focused on a browser",
 						"display":               "optional display index list (e.g. [0] or '0,1')",
+						"region":                "optional [left,top,right,bottom] rectangle in virtual-desktop pixels (takes precedence over display; saves tokens)",
 						"width_reference_line":  "optional int reference grid columns",
 						"height_reference_line": "optional int reference grid rows",
 					},
 				},
 				{
 					ID:      "screenshot",
-					Summary: "Capture host desktop screenshot image (materialized to local file path by astrorder-agent) with automatic multimodal visual_guard blocker detection when a decision model is configured.",
+					Summary: "Capture host desktop screenshot image (materialized to local file path by aoa) with automatic multimodal visual_guard blocker detection when a decision model is configured.",
 					InputSchema: map[string]any{
 						"use_annotation":        "optional bool (default false): annotate UI elements",
 						"display":               "optional display index list (e.g. [0] or '0,1')",
+						"region":                "optional [left,top,right,bottom] rectangle in virtual-desktop pixels (takes precedence over display; saves tokens)",
 						"width_reference_line":  "optional int reference grid columns",
 						"height_reference_line": "optional int reference grid rows",
 						"expected_goal":         "optional string: describe the expected goal so visual_guard checks whether it is achieved",
@@ -333,15 +335,32 @@ func (s *Service) Manifest() pluginhost.Manifest {
 				},
 				{
 					ID:      "wait",
-					Summary: "Pause for a fixed duration (seconds) or wait until a UI condition is met (text_exists, active_window, element_exists, element_enabled, focused_element).",
+					Summary: "Pause for a fixed duration (seconds, fractional allowed) or wait until a UI condition is met (text_exists, active_window, element_exists, element_enabled, focused_element).",
 					InputSchema: map[string]any{
-						"duration":    "integer wait duration in seconds (when condition is omitted)",
+						"duration":    "wait duration in seconds (supports decimals e.g. 0.5; used when condition is omitted)",
 						"condition":   "optional UI wait condition: text_exists | active_window | element_exists | element_enabled | focused_element",
 						"text":        "optional text or element name to match for condition",
 						"window_name": "optional window title for active_window condition",
 						"timeout":     "optional max wait seconds for condition (default 10)",
 						"interval":    "optional poll interval seconds (default 0.25)",
 						"use_dom":     "optional bool: search browser DOM for condition",
+					},
+				},
+				{
+					ID:      "multi_select",
+					Summary: "Select multiple UI items (files, folders, checkboxes) in a single call by snapshot labels or coordinates.",
+					InputSchema: map[string]any{
+						"labels":     "optional list of integer labels from snapshot (e.g. [3,5,7] or '3,5,7')",
+						"locs":       "optional list of [x,y] coordinates (e.g. [[100,200],[100,240]])",
+						"press_ctrl": "optional bool (default true): hold Ctrl while selecting",
+					},
+				},
+				{
+					ID:      "multi_edit",
+					Summary: "Fill multiple input fields in a single call using [[label, text], ...] or [[x, y, text], ...].",
+					InputSchema: map[string]any{
+						"labels": "optional array of [label, text] pairs from snapshot (e.g. [[12,\"Alice\"],[14,\"alice@example.com\"]])",
+						"locs":   "optional array of [x, y, text] triples",
 					},
 				},
 				{
@@ -401,7 +420,7 @@ func (s *Service) InvokeCapability(ctx context.Context, capID string, payload ma
 
 	// Validate action name before checking mode so typos surface clearly.
 	switch action {
-	case "displays", "snapshot", "screenshot", "visual_check", "app", "click", "type", "scroll", "move", "shortcut", "wait", "clipboard":
+	case "displays", "snapshot", "screenshot", "visual_check", "app", "click", "type", "scroll", "move", "shortcut", "wait", "clipboard", "multi_select", "multi_edit":
 	default:
 		return nil, fmt.Errorf("%w: %q", ErrUnknownAction, capID)
 	}

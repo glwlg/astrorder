@@ -152,7 +152,7 @@ func IsMutatingAction(action string, payload map[string]any) bool {
 	case "clipboard":
 		mode := strings.ToLower(strings.TrimSpace(payloadString(payload, "mode")))
 		return mode == "set"
-	case "app", "click", "type", "scroll", "move", "shortcut":
+	case "app", "click", "type", "scroll", "move", "shortcut", "multi_select", "multi_edit":
 		return true
 	default:
 		return true
@@ -401,4 +401,42 @@ func coerceIntPair(raw any) ([]int, error) {
 		return nil, fmt.Errorf("%w: expected 2-element integer coordinates [x, y], got %v", ErrInvalidInput, raw)
 	}
 	return nums, nil
+}
+
+func coerceIntQuad(raw any) ([]int, error) {
+	nums, ok := coerceIntSlice(raw)
+	if !ok || len(nums) != 4 {
+		return nil, fmt.Errorf("%w: expected 4-element integer region [left, top, right, bottom], got %v", ErrInvalidInput, raw)
+	}
+	if nums[2] <= nums[0] || nums[3] <= nums[1] {
+		return nil, fmt.Errorf("%w: region requires right > left and bottom > top, got %v", ErrInvalidInput, nums)
+	}
+	return nums, nil
+}
+
+func coerceJSONArray(raw any, field string) ([]any, error) {
+	switch v := raw.(type) {
+	case []any:
+		return v, nil
+	case string:
+		trimmed := strings.TrimSpace(v)
+		if trimmed == "" {
+			return nil, nil
+		}
+		var parsed []any
+		if err := json.Unmarshal([]byte(trimmed), &parsed); err != nil {
+			return nil, fmt.Errorf("%w: %s must be a JSON array: %v", ErrInvalidInput, field, err)
+		}
+		return parsed, nil
+	default:
+		b, err := json.Marshal(v)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %s must be an array", ErrInvalidInput, field)
+		}
+		var parsed []any
+		if err := json.Unmarshal(b, &parsed); err != nil {
+			return nil, fmt.Errorf("%w: %s must be an array", ErrInvalidInput, field)
+		}
+		return parsed, nil
+	}
 }

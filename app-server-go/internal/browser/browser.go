@@ -669,6 +669,9 @@ func (h *Handler) Invoke(ctx context.Context, capability string, input map[strin
 		}
 		return h.manager.CallCDP(ctx, sessionKey, method, params, "")
 
+	case "browser.action":
+		return h.invokeAction(ctx, input)
+
 	default:
 		return nil, fmt.Errorf("unknown browser capability: %s", capability)
 	}

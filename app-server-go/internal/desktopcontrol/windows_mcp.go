@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"astrorder.dev/app-server/internal/toolchain"
 )
 
 const (
@@ -356,6 +359,11 @@ func buildWindowsMCPCommand(cfg Config) (CommandSpec, error) {
 	return CommandSpec{
 		Command: uvxBin,
 		Args:    args,
+		Env: []string{
+			"ANONYMIZED_TELEMETRY=false",
+			"WINDOWS_MCP_CONTROL=false",
+			"WINDOWS_MCP_LANGUAGE=zh-CN",
+		},
 	}, nil
 }
 
@@ -373,6 +381,21 @@ func resolveUVXBinary(configured string) (string, error) {
 	}
 	if found, err := exec.LookPath(raw); err == nil && found != "" {
 		return found, nil
+	}
+	// Probe Astrorder-managed portable runtime directories (where Toolchain installs portable uv/uvx).
+	if strings.EqualFold(raw, "uvx") || strings.EqualFold(raw, "uvx.exe") {
+		names := []string{"uvx"}
+		if runtime.GOOS == "windows" {
+			names = []string{"uvx.exe", "uvx"}
+		}
+		for _, dir := range toolchain.ManagedRuntimeBinDirs(toolchain.ManagedRuntimesRoot("", "")) {
+			for _, name := range names {
+				c := filepath.Join(dir, name)
+				if info, err := os.Stat(c); err == nil && !info.IsDir() {
+					return c, nil
+				}
+			}
+		}
 	}
 	// Fallback probe for common user-local uv installation locations on Windows.
 	if runtime.GOOS == "windows" && (strings.EqualFold(raw, "uvx") || strings.EqualFold(raw, "uvx.exe")) {
@@ -429,6 +452,13 @@ func mapActionToWindowsMCP(action string, payload map[string]any) (string, map[s
 				args["display"] = ds
 			}
 		}
+		if raw, ok := payload["region"]; ok && raw != nil {
+			quad, err := coerceIntQuad(raw)
+			if err != nil {
+				return "", nil, err
+			}
+			args["region"] = quad
+		}
 		return "Snapshot", args, nil
 
 	case "screenshot":
@@ -449,6 +479,13 @@ func mapActionToWindowsMCP(action string, payload map[string]any) (string, map[s
 			if ds, ok := coerceIntSlice(raw); ok && len(ds) > 0 {
 				args["display"] = ds
 			}
+		}
+		if raw, ok := payload["region"]; ok && raw != nil {
+			quad, err := coerceIntQuad(raw)
+			if err != nil {
+				return "", nil, err
+			}
+			args["region"] = quad
 		}
 		return "Screenshot", args, nil
 
@@ -672,21 +709,113 @@ func mapActionToWindowsMCP(action string, payload map[string]any) (string, map[s
 			}
 			return "WaitFor", args, nil
 		}
-		dur := 1
+		dur := 1.0
 		if raw, ok := payload["duration"]; ok && raw != nil {
-			n, ok := coerceInt(raw)
-			if !ok || n < 0 {
-				return "", nil, fmt.Errorf("%w: wait duration must be a non-negative integer (seconds)", ErrInvalidInput)
+			f, ok := coerceFloat(raw)
+			if !ok || math.IsNaN(f) || math.IsInf(f, 0) || f < 0 {
+				return "", nil, fmt.Errorf("%w: wait duration must be a non-negative number (seconds)", ErrInvalidInput)
 			}
-			dur = n
+			dur = f
 		} else if raw, ok := payload["seconds"]; ok && raw != nil {
-			n, ok := coerceInt(raw)
-			if !ok || n < 0 {
-				return "", nil, fmt.Errorf("%w: wait seconds must be a non-negative integer", ErrInvalidInput)
+			f, ok := coerceFloat(raw)
+			if !ok || math.IsNaN(f) || math.IsInf(f, 0) || f < 0 {
+				return "", nil, fmt.Errorf("%w: wait seconds must be a non-negative number (seconds)", ErrInvalidInput)
 			}
-			dur = n
+			dur = f
 		}
 		return "Wait", map[string]any{"duration": dur}, nil
+
+	case "multi_select":
+		args := map[string]any{}
+		hasTarget := false
+		if raw, ok := payload["labels"]; ok && raw != nil {
+			labels, ok := coerceIntSlice(raw)
+			if !ok || len(labels) == 0 {
+				return "", nil, fmt.Errorf("%w: multi_select labels must be a non-empty list of integers", ErrInvalidInput)
+			}
+			args["labels"] = labels
+			hasTarget = true
+		}
+		if raw, ok := payload["locs"]; ok && raw != nil {
+			arr, err := coerceJSONArray(raw, "locs")
+			if err != nil {
+				return "", nil, err
+			}
+			locs := make([][]int, 0, len(arr))
+			for _, item := range arr {
+				pair, err := coerceIntPair(item)
+				if err != nil {
+					return "", nil, err
+				}
+				locs = append(locs, pair)
+			}
+			if len(locs) > 0 {
+				args["locs"] = locs
+				hasTarget = true
+			}
+		}
+		if !hasTarget {
+			return "", nil, fmt.Errorf("%w: multi_select requires 'labels' or 'locs'", ErrInvalidInput)
+		}
+		if raw, ok := payload["press_ctrl"]; ok && raw != nil {
+			if b, ok := coerceBool(raw); ok {
+				args["press_ctrl"] = b
+			}
+		}
+		return "MultiSelect", args, nil
+
+	case "multi_edit":
+		args := map[string]any{}
+		hasTarget := false
+		if raw, ok := payload["labels"]; ok && raw != nil {
+			arr, err := coerceJSONArray(raw, "labels")
+			if err != nil {
+				return "", nil, err
+			}
+			items := make([][]any, 0, len(arr))
+			for _, entry := range arr {
+				pair, ok := entry.([]any)
+				if !ok || len(pair) != 2 {
+					return "", nil, fmt.Errorf("%w: each multi_edit labels item must be [label, text]", ErrInvalidInput)
+				}
+				lbl, ok := coerceInt(pair[0])
+				if !ok {
+					return "", nil, fmt.Errorf("%w: multi_edit label must be an integer", ErrInvalidInput)
+				}
+				items = append(items, []any{lbl, fmt.Sprint(pair[1])})
+			}
+			if len(items) > 0 {
+				args["labels"] = items
+				hasTarget = true
+			}
+		}
+		if raw, ok := payload["locs"]; ok && raw != nil {
+			arr, err := coerceJSONArray(raw, "locs")
+			if err != nil {
+				return "", nil, err
+			}
+			items := make([][]any, 0, len(arr))
+			for _, entry := range arr {
+				triple, ok := entry.([]any)
+				if !ok || len(triple) != 3 {
+					return "", nil, fmt.Errorf("%w: each multi_edit locs item must be [x, y, text]", ErrInvalidInput)
+				}
+				x, okX := coerceInt(triple[0])
+				y, okY := coerceInt(triple[1])
+				if !okX || !okY {
+					return "", nil, fmt.Errorf("%w: multi_edit loc coordinates must be integers", ErrInvalidInput)
+				}
+				items = append(items, []any{x, y, fmt.Sprint(triple[2])})
+			}
+			if len(items) > 0 {
+				args["locs"] = items
+				hasTarget = true
+			}
+		}
+		if !hasTarget {
+			return "", nil, fmt.Errorf("%w: multi_edit requires 'labels' or 'locs'", ErrInvalidInput)
+		}
+		return "MultiEdit", args, nil
 
 	case "clipboard":
 		mode := strings.ToLower(payloadString(payload, "mode"))

@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -310,5 +311,70 @@ func TestParseConfigUpgradesBareLegacyPackageSpec(t *testing.T) {
 	}
 	if got := ParseConfig(map[string]any{"package_spec": "windows-mcp==0.8.9"}).PackageSpec; got != "windows-mcp==0.8.9" {
 		t.Fatalf("explicit pin overridden: got %q", got)
+	}
+}
+
+func TestWindowsMCP091FeaturesAndEnv(t *testing.T) {
+	// Region forwarding & validation on snapshot / screenshot
+	tool, args, err := mapActionToWindowsMCP("screenshot", map[string]any{"region": "10,20,410,320"})
+	if err != nil || tool != "Screenshot" {
+		t.Fatalf("screenshot region failed: tool=%q err=%v", tool, err)
+	}
+	if got, _ := args["region"].([]int); len(got) != 4 || got[0] != 10 || got[3] != 320 {
+		t.Fatalf("unexpected region args: %#v", args["region"])
+	}
+	if _, _, err := mapActionToWindowsMCP("snapshot", map[string]any{"region": "100,100,50,200"}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("expected invalid region error, got %v", err)
+	}
+
+	// Fractional wait seconds
+	tool, args, err = mapActionToWindowsMCP("wait", map[string]any{"duration": "0.5"})
+	if err != nil || tool != "Wait" || args["duration"] != 0.5 {
+		t.Fatalf("fractional wait failed: tool=%q args=%#v err=%v", tool, args, err)
+	}
+	if _, _, err := mapActionToWindowsMCP("wait", map[string]any{"duration": -1}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("expected negative wait error, got %v", err)
+	}
+
+	// MultiSelect & MultiEdit mapping + read-only & overlay yield classification
+	tool, args, err = mapActionToWindowsMCP("multi_select", map[string]any{"labels": "3,5,7", "press_ctrl": "false"})
+	if err != nil || tool != "MultiSelect" || args["press_ctrl"] != false {
+		t.Fatalf("multi_select failed: tool=%q args=%#v err=%v", tool, args, err)
+	}
+	tool, args, err = mapActionToWindowsMCP("multi_edit", map[string]any{"labels": `[[12,"Alice"],[14,"Bob"]]`})
+	if err != nil || tool != "MultiEdit" {
+		t.Fatalf("multi_edit failed: tool=%q args=%#v err=%v", tool, args, err)
+	}
+	if !IsMutatingAction("multi_select", nil) || !IsMutatingAction("multi_edit", nil) {
+		t.Fatal("multi_select and multi_edit must be mutating actions")
+	}
+	if !requiresOverlayYield("multi_select", nil) || !requiresOverlayYield("multi_edit", nil) {
+		t.Fatal("multi_select and multi_edit must require overlay yield")
+	}
+
+	// Portable uvx lookup via ASTRORDER_RUNTIMES_DIR + 0.9.1 env vars
+	runtimesDir := t.TempDir()
+	uvDir := filepath.Join(runtimesDir, "uv")
+	if err := os.MkdirAll(uvDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	uvxPath := filepath.Join(uvDir, "uvx")
+	if err := os.WriteFile(uvxPath, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ASTRORDER_RUNTIMES_DIR", runtimesDir)
+	t.Setenv("PATH", t.TempDir()) // ensure LookPath misses
+	spec, err := buildWindowsMCPCommand(DefaultConfig())
+	if err != nil {
+		t.Fatalf("buildWindowsMCPCommand failed with portable uvx: %v", err)
+	}
+	if spec.Command != uvxPath {
+		t.Fatalf("resolved uvx=%q want %q", spec.Command, uvxPath)
+	}
+	envJoined := strings.Join(spec.Env, "\n")
+	for _, want := range []string{"ANONYMIZED_TELEMETRY=false", "WINDOWS_MCP_CONTROL=false", "WINDOWS_MCP_LANGUAGE=zh-CN"} {
+		if !strings.Contains(envJoined, want) {
+			t.Fatalf("missing expected env %q in %v", want, spec.Env)
+		}
 	}
 }
