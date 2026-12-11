@@ -173,7 +173,7 @@ func (d *Daemon) controlOnce(parent context.Context, request map[string]any) map
 					// A restarted App has already consumed the original hello.
 					// Reannounce a confirmed live Hermes control transport.
 					if previouslyOwned && result.Payload["runtime_control"] == true && result.Status == "idle" && (kind == "hermes" || kind == "ssh") {
-						agent := map[string]any{"id": result.Payload["agent_id"], "kind": "hermes", "name": "Hermes", "status": "ready", "capabilities": []string{"chat", "events", "attachments", "approvals"}, "control_state": "owned"}
+						agent := map[string]any{"id": result.Payload["agent_id"], "kind": "hermes", "name": "Hermes", "status": "ready", "capabilities": []string{"chat", "events", "attachments", "approvals", "stop"}, "control_state": "owned"}
 						for _, key := range []string{"name", "runtime_id", "source_id", "profile_name", "connection_id"} {
 							if value, ok := result.Payload[key]; ok {
 								agent[key] = value

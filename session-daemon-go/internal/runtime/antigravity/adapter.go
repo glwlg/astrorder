@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	core "astrorder.dev/session-daemon/internal/runtime"
@@ -76,6 +77,9 @@ type session struct {
 	promptRunning      bool
 	activePrompts      int
 	promptSeq          uint64
+	askReleaseSeq      uint64
+	askReleasing       bool
+	promptWaitCh       chan struct{}
 	inFlightCommands   map[uint64]string
 	reactiveWaiting    bool
 	reactiveMonitorGen uint64
@@ -1059,11 +1063,27 @@ func (a *Adapter) handleClientExit(c *acpClient, reason string) {
 
 func (s *session) hasPendingAskQuestionLocked() bool {
 	for _, st := range s.toolItems {
-		if st != nil && st.name == "ask_question" && st.acpStatus == "pending" {
+		if st != nil && st.name == "ask_question" && st.acpStatus == "pending" && !st.autoReleased {
 			return true
 		}
 	}
 	return false
+}
+
+func (s *session) hasPendingReactiveAskLocked() bool {
+	for _, st := range s.toolItems {
+		if st != nil && st.name == "ask_question" && st.acpStatus == "pending" && st.reactiveAsk && !st.autoReleased {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *session) notifyPromptIdleLocked() {
+	if s.promptWaitCh != nil {
+		close(s.promptWaitCh)
+		s.promptWaitCh = nil
+	}
 }
 
 func isDaemonToolInput(rawInput map[string]any) bool {
@@ -1112,6 +1132,9 @@ func (a *Adapter) failSession(s *session, reason string) {
 	s.activePrompts = 0
 	s.reactiveWaiting = false
 	s.cancelRequested = false
+	s.askReleaseSeq = 0
+	s.askReleasing = false
+	s.notifyPromptIdleLocked()
 	s.reactiveMonitorGen++
 	command := s.command
 	s.command = ""
@@ -1156,10 +1179,138 @@ func (a *Adapter) failSession(s *session, reason string) {
 }
 
 var (
-	stuckPromptCheckInterval = 5 * time.Second
-	stuckPromptSilenceGrace  = 10 * time.Second
-	stuckPromptIdlePolls     = 2
+	stuckPromptCheckInterval         = 5 * time.Second
+	stuckPromptSilenceGrace          = 10 * time.Second
+	stuckPromptIdlePolls             = 2
+	askQuestionPendingReleaseGraceNS atomic.Int64
+	askQuestionReleaseWaitTimeoutNS  atomic.Int64
 )
+
+func init() {
+	askQuestionPendingReleaseGraceNS.Store(int64(1200 * time.Millisecond))
+	askQuestionReleaseWaitTimeoutNS.Store(int64(3 * time.Second))
+}
+
+func getAskQuestionPendingReleaseGrace() time.Duration {
+	if ns := askQuestionPendingReleaseGraceNS.Load(); ns > 0 {
+		return time.Duration(ns)
+	}
+	return 1200 * time.Millisecond
+}
+
+func getAskQuestionReleaseWaitTimeout() time.Duration {
+	if ns := askQuestionReleaseWaitTimeoutNS.Load(); ns > 0 {
+		return time.Duration(ns)
+	}
+	return 3 * time.Second
+}
+
+func (a *Adapter) scheduleAskQuestionRelease(s *session, c *acpClient, promptSeq uint64, toolCallID string, reactive bool) {
+	grace := getAskQuestionPendingReleaseGrace()
+	timer := time.NewTimer(grace)
+	defer timer.Stop()
+
+	select {
+	case <-timer.C:
+	case <-s.eventStop:
+		return
+	}
+
+	if reactive {
+		s.mu.Lock()
+		if s.closed || s.client != c || c == nil || c.exited() || s.promptRunning || s.activePrompts > 0 || s.status != "idle" {
+			s.mu.Unlock()
+			return
+		}
+		cur := s.toolItems[toolCallID]
+		if cur == nil || cur.name != "ask_question" || cur.acpStatus != "pending" || cur.autoReleased {
+			s.mu.Unlock()
+			return
+		}
+		sid := s.id
+		s.mu.Unlock()
+
+		checkCtx, checkCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		act := a.inspectConversationActivity(checkCtx, sid)
+		checkCancel()
+		if !act.Known || !act.HasStatusColumn || act.RunStatus != "CASCADE_RUN_STATUS_RUNNING" {
+			return
+		}
+
+		s.mu.Lock()
+		if s.closed || s.client != c || c.exited() || s.promptRunning || s.activePrompts > 0 || s.status != "idle" {
+			s.mu.Unlock()
+			return
+		}
+		cur = s.toolItems[toolCallID]
+		if cur == nil || cur.name != "ask_question" || cur.acpStatus != "pending" || cur.autoReleased {
+			s.mu.Unlock()
+			return
+		}
+		cur.autoReleased = true
+		s.mu.Unlock()
+		_ = c.notify("session/cancel", map[string]any{"sessionId": sid})
+		return
+	}
+
+	s.mu.Lock()
+	if s.closed || s.client != c || c == nil || c.exited() ||
+		!s.promptRunning || s.activePrompts == 0 || s.promptSeq != promptSeq || s.cancelRequested {
+		s.mu.Unlock()
+		return
+	}
+	cur := s.toolItems[toolCallID]
+	if cur == nil || cur.name != "ask_question" || cur.acpStatus != "pending" || cur.autoReleased {
+		s.mu.Unlock()
+		return
+	}
+	cur.autoReleased = true
+	s.askReleaseSeq = promptSeq
+	s.askReleasing = true
+	sid := s.id
+	s.mu.Unlock()
+
+	if err := c.notify("session/cancel", map[string]any{"sessionId": sid}); err != nil {
+		s.mu.Lock()
+		if s.askReleaseSeq == promptSeq {
+			s.askReleaseSeq = 0
+		}
+		s.askReleasing = false
+		s.notifyPromptIdleLocked()
+		s.mu.Unlock()
+	}
+}
+
+func (a *Adapter) waitForAskReleaseIdle(ctx context.Context, s *session, timeout time.Duration) bool {
+	if timeout <= 0 {
+		timeout = 3 * time.Second
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	for {
+		s.mu.Lock()
+		if s.closed || s.client == nil || s.client.exited() ||
+			(!s.askReleasing && s.activePrompts == 0 && !s.promptRunning && s.status != "running") {
+			s.mu.Unlock()
+			return true
+		}
+		ch := s.promptWaitCh
+		if ch == nil {
+			ch = make(chan struct{})
+			s.promptWaitCh = ch
+		}
+		s.mu.Unlock()
+		select {
+		case <-ch:
+		case <-timer.C:
+			return false
+		case <-ctx.Done():
+			return false
+		case <-s.eventStop:
+			return false
+		}
+	}
+}
 
 func (a *Adapter) runPrompt(s *session, c *acpClient, seq uint64, commandID string, blocks []map[string]any) {
 	promptStartedAt := time.Now()
@@ -1196,6 +1347,11 @@ waitLoop:
 		case <-ticker.C:
 			s.mu.Lock()
 			if s.closed || s.client != c || c.exited() {
+				if s.askReleaseSeq == seq {
+					s.askReleaseSeq = 0
+					s.askReleasing = false
+					s.notifyPromptIdleLocked()
+				}
 				s.mu.Unlock()
 				promptCancel()
 				<-callDone
@@ -1242,14 +1398,38 @@ waitLoop:
 	s.enqueue(func() {
 		s.mu.Lock()
 		if s.closed || s.client != c {
+			if s.askReleaseSeq == seq {
+				s.askReleaseSeq = 0
+				s.askReleasing = false
+				s.notifyPromptIdleLocked()
+			}
 			s.mu.Unlock()
 			return
 		}
 		// If handleClientExit already marked error on transport EOF, do not overwrite with idle.
 		if c.exited() && err != nil {
+			if s.askReleaseSeq == seq {
+				s.askReleaseSeq = 0
+				s.askReleasing = false
+				s.notifyPromptIdleLocked()
+			}
 			s.mu.Unlock()
 			return
 		}
+
+		releaseOwned := s.askReleaseSeq == seq
+		autoReleasedAsk := releaseOwned && !s.cancelRequested
+		if releaseOwned {
+			s.askReleaseSeq = 0
+		}
+		defer func() {
+			if releaseOwned {
+				s.mu.Lock()
+				s.askReleasing = false
+				s.notifyPromptIdleLocked()
+				s.mu.Unlock()
+			}
+		}()
 
 		delete(s.inFlightCommands, seq)
 		if s.activePrompts > 0 {
@@ -1265,9 +1445,16 @@ waitLoop:
 		if err != nil {
 			var rpcErr *acpRPCError
 			if asACPRPCError(err, &rpcErr) && strings.Contains(strings.ToLower(rpcErr.Message), "cancel") {
-				nextStatus = "idle"
-				cmdState = "failed"
-				cmdErr = rpcErr.Message
+				if autoReleasedAsk {
+					err = nil
+					nextStatus = "idle"
+					cmdState = "completed"
+					cmdErr = nil
+				} else {
+					nextStatus = "idle"
+					cmdState = "failed"
+					cmdErr = rpcErr.Message
+				}
 			} else if isStaleWorkerBinaryError(err) {
 				s.staleBinary = true
 				c.markStaleBinary()
@@ -1280,9 +1467,15 @@ waitLoop:
 				cmdErr = err.Error()
 			}
 		} else if stopReason == "cancelled" || stopReason == "canceled" || (!stillInFlight && s.cancelRequested) {
-			nextStatus = "idle"
-			cmdState = "failed"
-			cmdErr = "cancelled"
+			if autoReleasedAsk {
+				nextStatus = "idle"
+				cmdState = "completed"
+				cmdErr = nil
+			} else {
+				nextStatus = "idle"
+				cmdState = "failed"
+				cmdErr = "cancelled"
+			}
 		}
 
 		if stillInFlight {
@@ -1301,7 +1494,7 @@ waitLoop:
 			return
 		}
 
-		awaitingInput := err == nil && cmdState == "completed" && s.hasPendingAskQuestionLocked()
+		awaitingInput := err == nil && cmdState == "completed" && (s.hasPendingAskQuestionLocked() || autoReleasedAsk)
 		hasBgTool := err == nil && cmdState == "completed" && !awaitingInput && s.hasBackgroundToolOutputLocked()
 
 		s.activeMsgID = ""
@@ -1355,7 +1548,7 @@ waitLoop:
 			}
 			return
 		}
-		if s.hasPendingAskQuestionLocked() {
+		if s.hasPendingAskQuestionLocked() || (autoReleasedAsk && err == nil && cmdState == "completed") {
 			awaitingInput = true
 			stillActive = false
 		}
@@ -1674,6 +1867,77 @@ func (a *Adapter) Command(ctx context.Context, r core.Request) (core.Result, err
 			steerOnly, _ = p["guidance_only"].(bool)
 		}
 
+		if !steerOnly && !idleOnly {
+			s.mu.Lock()
+			releaseClient := s.client
+			canCheckRelease := !s.closed && !s.deletePending && !s.rotating && releaseClient != nil && !releaseClient.exited()
+			needCancel := false
+			needWait := false
+			needReactiveCheck := false
+			releaseSeq := uint64(0)
+			if canCheckRelease && (s.promptRunning || s.activePrompts > 0 || s.askReleasing) {
+				if s.hasPendingAskQuestionLocked() && !s.cancelRequested {
+					for _, st := range s.toolItems {
+						if st != nil && st.name == "ask_question" && st.acpStatus == "pending" && !st.autoReleased {
+							st.autoReleased = true
+						}
+					}
+					if s.askReleaseSeq == 0 {
+						s.askReleaseSeq = s.promptSeq
+					}
+					releaseSeq = s.askReleaseSeq
+					s.askReleasing = true
+					needCancel = true
+					needWait = true
+				} else if s.askReleasing || s.askReleaseSeq != 0 {
+					needWait = true
+				}
+			} else if canCheckRelease && s.status == "idle" && !s.promptRunning && s.activePrompts == 0 && s.hasPendingReactiveAskLocked() {
+				needReactiveCheck = true
+			}
+			s.mu.Unlock()
+			if needCancel {
+				if err := releaseClient.notify("session/cancel", map[string]any{"sessionId": s.id}); err != nil {
+					s.mu.Lock()
+					if s.askReleaseSeq == releaseSeq {
+						s.askReleaseSeq = 0
+					}
+					s.askReleasing = false
+					s.notifyPromptIdleLocked()
+					s.mu.Unlock()
+					needWait = false
+				}
+			}
+			if needWait {
+				a.waitForAskReleaseIdle(ctx, s, getAskQuestionReleaseWaitTimeout())
+			}
+			if needReactiveCheck {
+				checkCtx, checkCancel := context.WithTimeout(ctx, 2*time.Second)
+				act := a.inspectConversationActivity(checkCtx, s.id)
+				checkCancel()
+				if act.Known && act.HasStatusColumn && act.RunStatus == "CASCADE_RUN_STATUS_RUNNING" {
+					s.mu.Lock()
+					cancelReactive := !s.closed && s.client == releaseClient && !releaseClient.exited() &&
+						s.status == "idle" && !s.promptRunning && s.activePrompts == 0 && s.hasPendingReactiveAskLocked()
+					if cancelReactive {
+						for _, st := range s.toolItems {
+							if st != nil && st.name == "ask_question" && st.acpStatus == "pending" && st.reactiveAsk && !st.autoReleased {
+								st.autoReleased = true
+							}
+						}
+					}
+					s.mu.Unlock()
+					if cancelReactive {
+						_ = releaseClient.notify("session/cancel", map[string]any{"sessionId": s.id})
+						select {
+						case <-time.After(50 * time.Millisecond):
+						case <-ctx.Done():
+						}
+					}
+				}
+			}
+		}
+
 		if !steerOnly {
 			s.mu.Lock()
 			checkClient := s.client
@@ -1782,6 +2046,9 @@ func (a *Adapter) Command(ctx context.Context, r core.Request) (core.Result, err
 			return core.Result{}, core.RejectBeforeDispatch("Antigravity active or ambiguous session cannot close")
 		}
 		s.closed = true
+		s.askReleaseSeq = 0
+		s.askReleasing = false
+		s.notifyPromptIdleLocked()
 		c := s.client
 		isRealSession := !s.control && !s.readonly && !s.deleteOnly
 		s.mu.Unlock()
@@ -1832,6 +2099,9 @@ func (a *Adapter) Close() error {
 	for _, s := range sessions {
 		s.mu.Lock()
 		s.closed = true
+		s.askReleaseSeq = 0
+		s.askReleasing = false
+		s.notifyPromptIdleLocked()
 		s.mu.Unlock()
 		s.stopWorker()
 	}

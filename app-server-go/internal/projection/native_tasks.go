@@ -134,6 +134,26 @@ func projectHermesSubagentTx(ctx context.Context, tx *sql.Tx, sid, aid, phase st
 			progress[k] = v
 		}
 	}
+	if phase == "subagent.tool" {
+		if toolName, _ := data["tool_name"].(string); strings.TrimSpace(toolName) != "" {
+			preview, _ := data["tool_preview"].(string)
+			if preview == "" {
+				preview, _ = data["text"].(string)
+			}
+			var history []any
+			if prevHist, ok := progress["tool_history"].([]any); ok {
+				history = append(history, prevHist...)
+			}
+			history = append(history, map[string]any{
+				"tool":    strings.TrimSpace(toolName),
+				"preview": strings.TrimSpace(preview),
+			})
+			if len(history) > 12 {
+				history = history[len(history)-12:]
+			}
+			progress["tool_history"] = history
+		}
+	}
 	progress["source"], progress["blocking"] = "hermes", false
 	status, _ := data["status"].(string)
 	if status == "" {
@@ -142,6 +162,11 @@ func projectHermesSubagentTx(ctx context.Context, tx *sql.Tx, sid, aid, phase st
 			status = "pending"
 		case "subagent.start":
 			status = "running"
+		case "subagent.progress", "subagent.tool", "subagent.thinking":
+			status, _ = progress["native_status"].(string)
+			if status == "" || status == "pending" {
+				status = "running"
+			}
 		case "subagent.complete":
 			status = "completed"
 		default:

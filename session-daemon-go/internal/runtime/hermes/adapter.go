@@ -33,6 +33,7 @@ type Config struct {
 type SessionState struct {
 	SessionID    string
 	CommandID    string
+	StreamID     string
 	SubmissionID string
 	AdmissionID  string
 	completions  map[string]map[string]any
@@ -79,10 +80,12 @@ type Adapter struct {
 	pendingApprovals map[string]*approvalRecord
 }
 
+const eventQueueCapacity = 2048
+
 func New(config Config) *Adapter {
 	return &Adapter{
 		config:     config,
-		eventQueue: make(chan *rpcMessage, 128), eventStop: make(chan struct{}), eventDone: make(chan struct{}),
+		eventQueue: make(chan *rpcMessage, eventQueueCapacity), eventStop: make(chan struct{}), eventDone: make(chan struct{}),
 		sessions:         make(map[string]*SessionState),
 		handleToSession:  make(map[string]string),
 		pending:          make(map[string]pendingRequest),
@@ -164,7 +167,15 @@ func (a *Adapter) ensureHandle(ctx context.Context, session *SessionState) (stri
 			if prompts, ok := res["prompts"].([]any); ok && len(prompts) > 0 {
 				session.Status = "waiting_approval"
 			}
+		} else if session.Status == "error" {
+			session.Status = "idle"
 		}
+	} else if session.Status == "error" {
+		session.Status = "idle"
+	}
+	if session.Metadata != nil {
+		delete(session.Metadata, "transport_error")
+		delete(session.Metadata, "last_error")
 	}
 	a.handleToSession[h] = session.SessionID
 	a.mu.Unlock()
@@ -330,11 +341,13 @@ func (a *Adapter) Spawn(ctx context.Context, req core.Request) (core.Result, err
 	a.mu.Unlock()
 
 	if _, err := a.ensureHandle(ctx, state); err != nil {
-		a.mu.Lock()
-		if a.sessions[req.SessionID] == state {
-			delete(a.sessions, req.SessionID)
+		if !exists {
+			a.mu.Lock()
+			if a.sessions[req.SessionID] == state {
+				delete(a.sessions, req.SessionID)
+			}
+			a.mu.Unlock()
 		}
-		a.mu.Unlock()
 		return core.Result{}, err
 	}
 
@@ -342,11 +355,13 @@ func (a *Adapter) Spawn(ctx context.Context, req core.Request) (core.Result, err
 	currentStatus := state.Status
 	a.mu.RUnlock()
 	if err := a.publishLocalOwner(req.SessionID, currentStatus); err != nil {
-		a.mu.Lock()
-		if a.sessions[req.SessionID] == state {
-			delete(a.sessions, req.SessionID)
+		if !exists {
+			a.mu.Lock()
+			if a.sessions[req.SessionID] == state {
+				delete(a.sessions, req.SessionID)
+			}
+			a.mu.Unlock()
 		}
-		a.mu.Unlock()
 		return core.Result{}, err
 	}
 
@@ -468,7 +483,11 @@ func (a *Adapter) Command(ctx context.Context, req core.Request) (result core.Re
 	case "session.approve", "session.approval.respond":
 		return a.handleApprove(ctx, session, req)
 	case "session.processes":
-		result, err := a.rpc(ctx, "process.list", map[string]any{"session_id": session.Handle})
+		handle, err := a.ensureHandle(ctx, session)
+		if err != nil {
+			return core.Result{}, err
+		}
+		result, err := a.rpc(ctx, "process.list", map[string]any{"session_id": handle})
 		return core.Result{SessionID: session.SessionID, Payload: result}, err
 	case "session.history_page":
 		return a.handleHistoryPage(ctx, session, req)
@@ -482,20 +501,20 @@ func (a *Adapter) handleSend(ctx context.Context, session *SessionState, req cor
 	params, _ := req.Fields["params"].(map[string]any)
 	if params["idle_only"] == true && (session.Status != "idle" || session.sending) {
 		a.mu.Unlock()
-		return core.Result{}, fmt.Errorf("queued send requires an idle session")
+		return core.Result{}, core.RejectBeforeDispatch("queued send requires an idle session")
 	}
 	if session.sending || session.Status == "waiting_approval" {
 		a.mu.Unlock()
-		return core.Result{}, fmt.Errorf("Hermes session already has an active command")
+		return core.Result{}, core.RejectBeforeDispatch("Hermes session already has an active command")
 	}
-	steering := session.Status == "running" && session.CommandID != "" && session.Handle != ""
+	steering := session.Status == "running" && session.Handle != "" && (session.CommandID != "" || a.canonical)
 	if params["guidance_only"] == true && !steering {
 		a.mu.Unlock()
-		return core.Result{}, fmt.Errorf("Hermes guidance requires an owned running command")
+		return core.Result{}, core.RejectBeforeDispatch("Hermes guidance requires an owned running command")
 	}
 	if session.Status == "running" && !steering {
 		a.mu.Unlock()
-		return core.Result{}, fmt.Errorf("Hermes active command ownership is unconfirmed")
+		return core.Result{}, core.RejectBeforeDispatch("Hermes active command ownership is unconfirmed")
 	}
 	session.sending = true
 	a.mu.Unlock()
@@ -511,10 +530,10 @@ func (a *Adapter) handleSend(ctx context.Context, session *SessionState, req cor
 	}
 
 	if text == "" && len(attachments) == 0 {
-		return core.Result{}, fmt.Errorf("hermes command text or attachments are required")
+		return core.Result{}, core.RejectBeforeDispatch("hermes command text or attachments are required")
 	}
 	if err := validateAttachments(attachments); err != nil {
-		return core.Result{}, err
+		return core.Result{}, core.RejectBeforeDispatch(err.Error())
 	}
 	if steering {
 		if len(attachments) != 0 {
@@ -522,12 +541,16 @@ func (a *Adapter) handleSend(ctx context.Context, session *SessionState, req cor
 		}
 		a.mu.RLock()
 		handle := session.Handle
+		canonical := a.canonical
 		a.mu.RUnlock()
 		response, err := a.rpc(ctx, "session.steer", map[string]any{"session_id": handle, "text": text})
 		if err != nil {
 			return core.Result{}, err
 		}
 		if response["status"] != "queued" {
+			if canonical && response["delivered"] == false {
+				return core.Result{}, core.RejectBeforeDispatch("Hermes did not accept the follow-up")
+			}
 			return core.Result{}, fmt.Errorf("Hermes did not accept the follow-up")
 		}
 		a.mu.RLock()
@@ -720,14 +743,20 @@ func (a *Adapter) resolveSlash(ctx context.Context, handle, command string, visi
 func (a *Adapter) handleInterrupt(ctx context.Context, session *SessionState) (core.Result, error) {
 	a.mu.RLock()
 	ownedHandle := session.Handle
+	canonical := a.canonical
 	a.mu.RUnlock()
+	if canonical && ownedHandle == "" {
+		if h, err := a.ensureHandle(ctx, session); err == nil {
+			ownedHandle = h
+		}
+	}
+	var matchHandle string
 	activeRes, err := a.rpc(ctx, "session.active_list", map[string]any{})
 	if err != nil {
-		return core.Result{}, fmt.Errorf("failed to list active sessions: %w", err)
-	}
-
-	var matchHandle string
-	if rows, ok := activeRes["sessions"].([]any); ok {
+		if !canonical || ownedHandle == "" {
+			return core.Result{}, fmt.Errorf("failed to list active sessions: %w", err)
+		}
+	} else if rows, ok := activeRes["sessions"].([]any); ok {
 		for _, rowAny := range rows {
 			if row, ok := rowAny.(map[string]any); ok {
 				if row["session_key"] == session.SessionID || (ownedHandle != "" && row["id"] == ownedHandle) {
@@ -754,7 +783,14 @@ func (a *Adapter) handleInterrupt(ctx context.Context, session *SessionState) (c
 
 	a.mu.Lock()
 	session.Status = "idle"
+	session.StreamID = ""
 	a.mu.Unlock()
+	if a.config.Emit != nil {
+		if err := a.config.Emit(session.SessionID, "session.idle", map[string]any{"agent_id": a.config.AgentID, "session_id": session.SessionID}, "idle"); err != nil {
+			a.failCloseSession(session.SessionID, err)
+			return core.Result{}, err
+		}
+	}
 
 	return core.Result{
 		SessionID: session.SessionID,
@@ -1097,15 +1133,19 @@ var hermesApprovalReverse = map[string]string{
 }
 
 func (a *Adapter) handleApprovalRead(ctx context.Context, session *SessionState) (core.Result, error) {
-	handle, err := a.ensureHandle(ctx, session)
-	if err != nil {
-		return core.Result{}, err
+	a.mu.RLock()
+	isControl := session.Metadata != nil && session.Metadata["runtime_control"] == true
+	a.mu.RUnlock()
+	params := map[string]any{"key": "approvals.mode"}
+	if !isControl {
+		handle, err := a.ensureHandle(ctx, session)
+		if err != nil {
+			return core.Result{}, err
+		}
+		params["session_id"] = handle
 	}
 
-	res, err := a.rpc(ctx, "config.get", map[string]any{
-		"session_id": handle,
-		"key":        "approvals.mode",
-	})
+	res, err := a.rpc(ctx, "config.get", params)
 	if err != nil {
 		return core.Result{}, err
 	}

@@ -196,7 +196,11 @@ func listSessionsForHome(ctx context.Context, home, agentID, connectionID string
 		status := "idle"
 		if hasStatusCol {
 			_, hasSubagents := parseSummaryActivityFields(rawSummary)
-			if isCascadeRunStatusActive(runStatus.String) || hasSubagents {
+			cascadeRunning := isCascadeRunStatusActive(runStatus.String)
+			if cascadeRunning && !hasSubagents && isStaleRunningConversation(ctx, home, id) {
+				cascadeRunning = false
+			}
+			if cascadeRunning || hasSubagents {
 				status = "running"
 			}
 		} else if active {

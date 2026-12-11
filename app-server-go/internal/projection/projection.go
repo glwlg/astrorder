@@ -1206,12 +1206,16 @@ func projectHermesStreamTx(ctx context.Context, tx *sql.Tx, streamID string, pay
 		msgID, _ = payload["id"].(string)
 	}
 	commandID, _ := payload["command_id"].(string)
-	if msgID == "" && commandID != "" {
-		msgID = "hermes-stream-" + commandID
+	corrID := commandID
+	if corrID == "" {
+		corrID, _ = payload["stream_id"].(string)
+	}
+	if msgID == "" && corrID != "" {
+		msgID = "hermes-stream-" + corrID
 	}
 
 	if msgID != "" && delta != "" && agentID != "" && sid != "" {
-		events = append(events, liveMessageEvent(agentID, sid, msgID, "assistant", "message", delta, commandID, true))
+		events = append(events, liveMessageEvent(agentID, sid, msgID, "assistant", "message", delta, corrID, true))
 	}
 
 	events = append(events, store.Event{
@@ -2146,12 +2150,14 @@ func projectHermesCommandCompleteTx(ctx context.Context, tx *sql.Tx, streamID st
 
 	var events []store.Event
 	commandID, _ := payload["command_id"].(string)
-	if commandID != "" && agentID != "" && sid != "" {
+	if agentID != "" && sid != "" {
 		messageEvents, err := projectHermesFinalMessageTx(ctx, tx, agentID, sid, payload)
 		if err != nil {
 			return nil, err
 		}
 		events = append(events, messageEvents...)
+	}
+	if commandID != "" && agentID != "" && sid != "" {
 		res, execErr := tx.ExecContext(ctx, `UPDATE commands SET state='completed',error=NULL,updated_at=datetime('now')
 WHERE agent_id=? AND session_id=? AND id=? AND state NOT IN ('completed','failed','cancelled')`,
 			agentID, sid, commandID)

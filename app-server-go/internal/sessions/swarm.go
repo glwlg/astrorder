@@ -86,6 +86,10 @@ func (h *Handler) handleGetSessionSwarm(w http.ResponseWriter, r *http.Request, 
 	}
 
 	kind := stringValue(agent, "kind")
+	if kind == "hermes" {
+		h.handleGetHermesSessionSwarm(w, r, aid, sid, agent, row)
+		return
+	}
 	if kind != "antigravity" && kind != "antigravity-ssh" {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"supported":              false,

@@ -240,6 +240,61 @@ func hasActiveCurrentTurnBackgroundTask(ctx context.Context, home, id string, la
 	return false, true
 }
 
+var staleRunningSummaryGrace = 15 * time.Second
+
+// isStaleRunningConversation reports whether <conversation_id>.db proves that a
+// CASCADE_RUN_STATUS_RUNNING summary row is stale (for example after an agy acp
+// worker exited during a small-kernel restart, cancelled/finished every step,
+// and closed the WAL without flushing CASCADE_RUN_STATUS_IDLE back to
+// conversation_summaries.db).
+//
+// It only returns true when all of the following hold:
+//  1. <id>.db exists on disk;
+//  2. <id>.db-wal is either absent or 0 bytes (note: read-only SQLite readers
+//     opening a WAL DB can leave a 0-byte -wal and 32KB -shm behind, whereas an
+//     active writer holds non-empty uncheckpointed frames in -wal);
+//  3. <id>.db has recorded steps and ZERO non-terminal steps (every step is in
+//     terminal status 3=DONE, 6=CANCELED, 7=ERROR, or 12=REJECTED);
+//  4. either the latest step is CANCELED (status=6, which never continues
+//     running), or <id>.db has not been modified within staleRunningSummaryGrace.
+func isStaleRunningConversation(ctx context.Context, home, id string) bool {
+	if !validID(id) || strings.TrimSpace(home) == "" {
+		return false
+	}
+	convPath := filepath.Join(home, ".gemini", "antigravity-cli", "conversations", id+".db")
+	dbInfo, err := os.Stat(convPath)
+	if err != nil {
+		return false
+	}
+	if walInfo, walErr := os.Stat(convPath + "-wal"); walErr == nil && walInfo.Size() > 0 {
+		return false
+	}
+	db, err := openNative(convPath)
+	if err != nil {
+		return false
+	}
+	defer db.Close()
+
+	var totalSteps, activeSteps, lastStatus int
+	err = db.QueryRowContext(
+		ctx,
+		`SELECT COUNT(*),
+		        COALESCE(SUM(CASE WHEN status NOT IN (3, 6, 7, 12) THEN 1 ELSE 0 END), 0),
+		        COALESCE((SELECT status FROM steps ORDER BY idx DESC LIMIT 1), 0)
+		 FROM steps`,
+	).Scan(&totalSteps, &activeSteps, &lastStatus)
+	if err != nil {
+		return false
+	}
+	if totalSteps == 0 || activeSteps > 0 {
+		return false
+	}
+	if lastStatus == 6 {
+		return true
+	}
+	return staleRunningSummaryGrace <= 0 || time.Since(dbInfo.ModTime()) >= staleRunningSummaryGrace
+}
+
 func inspectConversationActivityDB(ctx context.Context, db *sql.DB, home, id string) (conversationActivity, error) {
 	cols := tableColumns(ctx, db, "conversation_summaries")
 	colExpr := func(name, fallback string) string {
@@ -281,6 +336,9 @@ func inspectConversationActivityDB(ctx context.Context, db *sql.DB, home, id str
 
 	cascadeRunning := isCascadeRunStatusActive(act.RunStatus)
 	bgCount, hasSubagents := parseSummaryActivityFields(rawSummary)
+	if cascadeRunning && !hasSubagents && isStaleRunningConversation(ctx, home, id) {
+		cascadeRunning = false
+	}
 	act.BackgroundTaskCount = bgCount
 	act.HasRunningSubagents = hasSubagents
 	act.BusyForLifecycle = cascadeRunning || hasSubagents
@@ -599,7 +657,7 @@ func decodeStep(id string, idx, kind, state int, b, metadata []byte) (map[string
 		}
 
 		t, text := normalizeAntigravityTool(fmt.Sprint(item["id"]), name, status, input, rawOutput, rawError, extraArgs, bgTask)
-		if name == "ask_question" && status != "error" {
+		if name == "ask_question" && (status != "error" || (state == 6 && rawError == "")) {
 			tArgs, _ := t["arguments"].(map[string]any)
 			if questions, summaryText := extractAntigravityQuestions(tArgs); len(questions) > 0 {
 				item["role"] = "assistant"
@@ -645,6 +703,7 @@ func readHistory(ctx context.Context, dir, id, before string, limit int) ([]map[
 	defer rows.Close()
 	items := []map[string]any{}
 	userByIdx := map[int]map[string]any{}
+	sawLaterUser := false
 	var next any
 	for rows.Next() {
 		var idx, kind, state, format int
@@ -668,6 +727,9 @@ func readHistory(ctx context.Context, dir, id, before string, limit int) ([]map[
 		}
 		if kind == 14 {
 			userByIdx[idx] = item
+			sawLaterUser = true
+		} else if sawLaterUser && item["delivery"] == "async" && item["answered"] == false {
+			item["answered"] = true
 		}
 		items = append(items, item)
 	}

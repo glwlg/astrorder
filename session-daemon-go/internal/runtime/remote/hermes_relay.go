@@ -17,7 +17,7 @@ async def relay():
     async with connect(url, subprotocols=protocols, open_timeout=10, max_size=32*1024*1024, proxy=None) as ws:
         if ws.subprotocol != 'hermes-gateway-v1':
             raise RuntimeError('Hermes owner protocol mismatch')
-        reader = asyncio.StreamReader()
+        reader = asyncio.StreamReader(limit=32*1024*1024)
         protocol = asyncio.StreamReaderProtocol(reader)
         pipe, _ = await asyncio.get_running_loop().connect_read_pipe(lambda: protocol, sys.stdin.buffer)
         sys.stdout.write(json.dumps({'jsonrpc':'2.0','method':'event','params':{'type':'gateway.ready','payload':{}}})+'\n')

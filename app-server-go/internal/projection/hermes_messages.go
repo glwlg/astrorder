@@ -17,6 +17,10 @@ func projectHermesFinalMessageTx(ctx context.Context, tx *sql.Tx, aid, sid strin
 		return nil, nil
 	}
 	commandID, _ := payload["command_id"].(string)
+	corrID := commandID
+	if corrID == "" {
+		corrID, _ = payload["stream_id"].(string)
+	}
 	receipt, _ := payload["persisted_turn"].(map[string]any)
 	identity := receipt["final_assistant_row_id"]
 	if identity == nil {
@@ -40,7 +44,7 @@ func projectHermesFinalMessageTx(ctx context.Context, tx *sql.Tx, aid, sid strin
 	sum := sha256.Sum256([]byte(source + "\x00" + nativeID + "\x00" + fmt.Sprint(identity)))
 	id := "history-message-" + hex.EncodeToString(sum[:])[:48]
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	event := liveMessageEvent(aid, sid, id, "assistant", "message", text, commandID, false)
+	event := liveMessageEvent(aid, sid, id, "assistant", "message", text, corrID, false)
 	event.Data["created_at"] = now
 	return []store.Event{event}, nil
 }

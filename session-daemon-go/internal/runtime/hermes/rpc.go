@@ -6,9 +6,11 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"os/exec"
 	"strings"
 	"sync/atomic"
@@ -54,9 +56,32 @@ func (a *Adapter) startProcess(ctx context.Context) error {
 		return err
 	}
 	a.mu.Lock()
-	if a.closed || a.failed {
+	if a.closed {
 		a.mu.Unlock()
 		return fmt.Errorf("hermes adapter is closed")
+	}
+	if a.failed {
+		if a.sshStarter != nil && a.exitedForReattachLocked() {
+			oldSess := a.resetExitedSSHTransportLocked()
+			agentID := a.config.AgentID
+			a.mu.Unlock()
+			if oldSess != nil {
+				_ = oldSess.Close()
+			}
+			log.Printf("hermes: resetting exited remote SSH transport for reconnect agent=%s", agentID)
+			a.mu.Lock()
+			if a.closed {
+				a.mu.Unlock()
+				return fmt.Errorf("hermes adapter is closed")
+			}
+			if a.failed {
+				a.mu.Unlock()
+				return fmt.Errorf("hermes adapter is closed")
+			}
+		} else {
+			a.mu.Unlock()
+			return fmt.Errorf("hermes adapter is closed")
+		}
 	}
 	if a.canonicalSocket != nil {
 		ready, done := a.readyCh, a.processDone
@@ -83,30 +108,58 @@ func (a *Adapter) startProcess(ctx context.Context) error {
 		// Close retires the owned transport independently of this request.
 		sess, err := a.sshStarter(context.WithoutCancel(ctx), spec)
 		if err != nil {
+			if len(a.sessions) > 0 {
+				a.restoreExitedSSHTransportLocked()
+			}
 			a.mu.Unlock()
 			return fmt.Errorf("failed to start remote hermes over ssh: %w", err)
 		}
+		readyCh := make(chan struct{})
+		processDone := make(chan struct{})
+		eventQueue := a.eventQueue
+		eventStop := a.eventStop
+		eventDone := a.eventDone
 		a.sshSession = sess
 		a.stdin = sess.Stdin()
 		a.stdout = sess.Stdout()
-		a.readyCh = make(chan struct{})
-		a.processDone = make(chan struct{})
+		a.readyCh = readyCh
+		a.processDone = processDone
 		a.mu.Unlock()
 
-		go a.readStdout(sess.Stdout())
+		go a.readStdoutSession(sess.Stdout(), sess, eventQueue, eventStop, eventDone)
 		go func() {
-			_, _ = sess.Wait()
-			a.mu.Lock()
-			select {
-			case <-a.processDone:
-			default:
-				close(a.processDone)
+			status, waitErr := sess.Wait()
+			stderr := strings.TrimSpace(string(sess.Stderr()))
+			if len(stderr) > 300 {
+				stderr = stderr[len(stderr)-300:]
 			}
-			a.failed = true
+			a.mu.Lock()
+			if a.sshSession == sess {
+				a.failed = true
+				if stderr != "" {
+					a.stderrBuf = stderr
+				}
+			}
+			select {
+			case <-processDone:
+			default:
+				close(processDone)
+			}
 			a.mu.Unlock()
+			if waitErr != nil || status.ExitCode != 0 {
+				log.Printf("hermes: remote SSH transport exited agent=%s confirmed=%v code=%d err=%v stderr=%q", a.config.AgentID, status.ConfirmedRemoteExit, status.ExitCode, waitErr, stderr)
+			}
 		}()
 
-		return waitGatewayReady(ctx, a.readyCh, a.processDone)
+		if err := waitGatewayReady(ctx, readyCh, processDone); err != nil {
+			select {
+			case <-readyCh:
+			default:
+				_ = sess.Close()
+			}
+			return err
+		}
+		return nil
 	}
 
 	if a.config.Executable == "" {
@@ -259,12 +312,21 @@ func (a *Adapter) waitProcess(cmd *exec.Cmd) {
 }
 
 func (a *Adapter) readStdout(r io.Reader) {
+	a.mu.RLock()
+	queue, stop, done := a.eventQueue, a.eventStop, a.eventDone
+	a.mu.RUnlock()
+	a.readStdoutSession(r, nil, queue, stop, done)
+}
+
+func (a *Adapter) readStdoutSession(r io.Reader, sshSess SSHSession, queue chan *rpcMessage, stop, done chan struct{}) {
 	transportErr := fmt.Errorf("native Hermes stdout closed")
-	defer func() { a.failTransport(transportErr) }()
-	a.eventOnce.Do(func() { go a.dispatchEvents() })
+	defer func() { a.failTransportForSession(sshSess, transportErr) }()
+	a.mu.Lock()
+	a.eventOnce.Do(func() { go a.dispatchEvents(queue, stop, done) })
+	a.mu.Unlock()
 	scanner := bufio.NewScanner(r)
 	buf := make([]byte, 64*1024)
-	scanner.Buffer(buf, 4*1024*1024)
+	scanner.Buffer(buf, 32*1024*1024)
 
 	for scanner.Scan() {
 		line := scanner.Bytes()
@@ -296,7 +358,10 @@ func (a *Adapter) readStdout(r io.Reader) {
 
 		// 2. Event notification: method == "event"
 		if msg.Method == "event" && msg.Params != nil {
-			if !a.queueEvent(&msg) {
+			if !isHandledGatewayEvent(msg.Params) {
+				continue
+			}
+			if !a.queueEventTo(&msg, queue, stop) {
 				return
 			}
 			continue
@@ -304,7 +369,7 @@ func (a *Adapter) readStdout(r io.Reader) {
 
 		// 3. Server-initiated request (e.g. approval, clarify)
 		if msg.Method != "" && msg.ID != nil {
-			if !a.queueEvent(&msg) {
+			if !a.queueEventTo(&msg, queue, stop) {
 				return
 			}
 			continue
@@ -312,6 +377,9 @@ func (a *Adapter) readStdout(r io.Reader) {
 	}
 	if err := scanner.Err(); err != nil {
 		transportErr = fmt.Errorf("native Hermes stdout read failed: %w", err)
+		if sshSess != nil {
+			go func() { _ = sshSess.Close() }()
+		}
 	}
 }
 
@@ -351,6 +419,7 @@ func (a *Adapter) handleGatewayEvent(params map[string]any) {
 				return
 			}
 			s.Status = "running"
+			s.StreamID = ""
 			a.mu.Unlock()
 			if a.config.Emit != nil {
 				if err := a.config.Emit(id, "session.active", map[string]any{"agent_id": a.config.AgentID, "session_id": id}, "running"); err != nil {
@@ -450,25 +519,48 @@ func (a *Adapter) handleGatewayEvent(params map[string]any) {
 		}
 	case "message.delta":
 		sid, _ := params["session_id"].(string)
-		a.mu.RLock()
+		data, _ := params["payload"].(map[string]any)
+		delta, _ := data["text"].(string)
+		if delta == "" {
+			return
+		}
+		a.mu.Lock()
 		durableID := a.handleToSession[sid]
 		if durableID == "" {
 			durableID = sid
 		}
 		session := a.sessions[durableID]
 		if session == nil {
-			a.mu.RUnlock()
+			a.mu.Unlock()
 			return
 		}
 		commandID, currentStatus := session.CommandID, session.Status
-		a.mu.RUnlock()
-		data, _ := params["payload"].(map[string]any)
-		delta, _ := data["text"].(string)
-		if delta == "" || commandID == "" {
+		streamID := ""
+		if commandID == "" && a.canonical {
+			if session.StreamID == "" {
+				if admission, _ := data["admission_id"].(string); admission != "" {
+					session.StreamID = "live-" + admission
+				} else if admission, _ := params["admission_id"].(string); admission != "" {
+					session.StreamID = "live-" + admission
+				} else {
+					session.StreamID = "live-" + rand.Text()
+				}
+			}
+			streamID = session.StreamID
+		}
+		a.mu.Unlock()
+		if commandID == "" && streamID == "" {
 			return
 		}
 		if a.config.Emit != nil {
-			if err := a.config.Emit(durableID, "hermes.stream", map[string]any{"agent_id": a.config.AgentID, "session_id": durableID, "command_id": commandID, "delta": delta}, currentStatus); err != nil {
+			payload := map[string]any{"agent_id": a.config.AgentID, "session_id": durableID, "delta": delta}
+			if commandID != "" {
+				payload["command_id"] = commandID
+			} else {
+				payload["id"] = "hermes-stream-" + streamID
+				payload["stream_id"] = streamID
+			}
+			if err := a.config.Emit(durableID, "hermes.stream", payload, currentStatus); err != nil {
 				a.failCloseSession(durableID, err)
 			}
 		}
@@ -507,10 +599,13 @@ func (a *Adapter) handleGatewayEvent(params map[string]any) {
 			}
 		}
 		commandID := ""
+		streamID := ""
 		if matches {
 			session.Status = "idle"
 			commandID = session.CommandID
+			streamID = session.StreamID
 			session.CommandID = ""
+			session.StreamID = ""
 			session.SubmissionID = ""
 			session.AdmissionID = ""
 		}
@@ -539,6 +634,8 @@ func (a *Adapter) handleGatewayEvent(params map[string]any) {
 			delete(payload, "command_id")
 			if commandID != "" {
 				payload["command_id"] = commandID
+			} else if streamID != "" {
+				payload["stream_id"] = streamID
 			}
 			if err := emit(durableID, "hermes.command_complete", payload, currentStatus); err != nil {
 				a.failCloseSession(durableID, err)
@@ -684,6 +781,7 @@ func (a *Adapter) rpc(ctx context.Context, method string, params map[string]any)
 		a.mu.Unlock()
 		return nil, fmt.Errorf("hermes runtime is closed")
 	}
+	processDone := a.processDone
 	a.pending[idStr] = pendingRequest{ch: ch}
 	a.mu.Unlock()
 
@@ -723,7 +821,7 @@ func (a *Adapter) rpc(ctx context.Context, method string, params map[string]any)
 		a.mu.Unlock()
 		return nil, ctx.Err()
 
-	case <-a.processDone:
+	case <-processDone:
 		a.mu.Lock()
 		delete(a.pending, idStr)
 		a.mu.Unlock()

@@ -80,8 +80,10 @@ func (h *Handler) unboundSettings(ctx context.Context, w http.ResponseWriter, r 
 	kind := stringValue(agent, "kind")
 	if kind == "antigravity-ssh" {
 		kind = "antigravity"
+	} else if kind == "ssh" {
+		kind = "hermes"
 	}
-	if kind != "codex" && kind != "antigravity" {
+	if kind != "codex" && kind != "antigravity" && kind != "hermes" {
 		return nil, false
 	}
 	target, err := h.resolveRuntimeTarget(ctx, agent)
@@ -89,6 +91,61 @@ func (h *Handler) unboundSettings(ctx context.Context, w http.ResponseWriter, r 
 		return nil, false
 	}
 	suffix := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
+	if kind == "hermes" {
+		attachProbe := func() (*pb.SessionRef, bool) {
+			if h.client == nil || h.client.Session == nil {
+				return nil, false
+			}
+			conn := stringValue(row, "connection_id")
+			label := conn
+			if label == "" {
+				label = "local"
+			}
+			ref := buildSessionRef(aid, fmt.Sprintf("probe-hermes-%s", label), conn)
+			receipt, err := h.client.Session.AttachSession(ctx, &pb.AttachSessionRequest{Session: ref, Target: target, RuntimeControl: true})
+			if err != nil || receipt == nil || !receipt.Attached || receipt.Session == nil || receipt.Session.SessionId != ref.SessionId || receipt.Session.GetConnectionId() != conn {
+				return nil, false
+			}
+			return ref, true
+		}
+		switch suffix {
+		case "approval-mode":
+			if probeRef, ok := attachProbe(); ok && h.client.Runtime != nil {
+				if resp, rErr := h.client.Runtime.ReadApprovalMode(ctx, &pb.ReadApprovalModeRequest{Session: probeRef}); rErr == nil && resp != nil && resp.Mode != "" {
+					writeJSON(w, http.StatusOK, map[string]any{"mode": resp.Mode})
+					return nil, true
+				}
+			}
+			if mode := stringValue(row, "selected_approval_mode"); mode != "" {
+				writeJSON(w, http.StatusOK, map[string]any{"mode": mode})
+				return nil, true
+			}
+			return nil, false
+		case "models":
+			return attachProbe()
+		case "agent-mentions":
+			writeJSON(w, http.StatusOK, map[string]any{"items": []any{}})
+			return nil, true
+		case "model":
+			sid := stringValue(row, "id")
+			if saved, _ := h.store.GetSessionModelBinding(ctx, aid, sid); saved != nil {
+				if m := stringValue(saved, "model"); m != "" {
+					result := map[string]any{"model": m}
+					if p := stringValue(saved, "provider"); p != "" {
+						result["provider"] = p
+					}
+					if eff := stringValue(saved, "effort"); eff != "" {
+						result["effort"] = eff
+					}
+					writeJSON(w, http.StatusOK, result)
+					return nil, true
+				}
+			}
+			return nil, false
+		default:
+			return nil, false
+		}
+	}
 	if kind == "antigravity" {
 		readonly := stringValue(row, "control_state") == "readonly"
 		switch suffix {

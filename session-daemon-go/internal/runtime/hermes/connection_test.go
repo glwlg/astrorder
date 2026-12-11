@@ -63,11 +63,16 @@ func TestRuntimeControlConnectDoesNotResumeConversation(t *testing.T) {
 				t.Fatal("native readiness was not projected")
 			}
 			approvalCap := false
+			stopCap := false
 			for _, capability := range hello["capabilities"].([]string) {
 				approvalCap = approvalCap || capability == "approvals"
+				stopCap = stopCap || capability == "stop"
 			}
 			if !approvalCap {
 				t.Fatal("Hermes approval response capability missing")
+			}
+			if !stopCap {
+				t.Fatal("Hermes stop capability missing")
 			}
 			if hello["name"] != cfg.AgentName || r.Payload["name"] != cfg.AgentName {
 				t.Fatalf("connection name lost: hello=%v result=%v", hello["name"], r.Payload["name"])

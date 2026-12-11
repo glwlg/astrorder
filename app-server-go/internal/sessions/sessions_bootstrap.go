@@ -43,7 +43,7 @@ func (h *Handler) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 			return false
 		}
 		if kind == "hermes" {
-			for _, c := range []string{"history", "approvals", "launch", "delete", "queue"} {
+			for _, c := range []string{"history", "approvals", "launch", "delete", "queue", "stop"} {
 				if !hasCap(c) {
 					caps = append(caps, c)
 				}

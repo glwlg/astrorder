@@ -25,16 +25,19 @@ type pendingApproval struct {
 }
 
 type acpToolState struct {
-	itemID          string
-	name            string
-	title           string
-	kind            string
-	acpStatus       string
-	rawInput        map[string]any
-	extraArgs       map[string]any
-	rawOutput       string
-	rawError        string
-	questionEmitted bool
+	itemID           string
+	name             string
+	title            string
+	kind             string
+	acpStatus        string
+	rawInput         map[string]any
+	extraArgs        map[string]any
+	rawOutput        string
+	rawError         string
+	questionEmitted  bool
+	releaseScheduled bool
+	reactiveAsk      bool
+	autoReleased     bool
 }
 
 func parseDataImageURL(raw string) (mimeType, b64Data string, ok bool) {
@@ -457,6 +460,9 @@ func (a *Adapter) markLiveActivity(s *session, kind string, update map[string]an
 			if toolID := firstNonEmptyStr(update, "toolCallId", "id"); toolID != "" && s.toolItems != nil {
 				if existing := s.toolItems[toolID]; existing != nil && existing.name != "" {
 					uName = existing.name
+					if existing.name == "ask_question" && existing.autoReleased {
+						skipWake = true
+					}
 				}
 			}
 			if uName == "ask_question" && (uStatus == "pending" || uStatus == "completed" || uStatus == "done") {
@@ -837,6 +843,7 @@ func (a *Adapter) handleToolCallUpdate(s *session, update map[string]any) {
 	rawOut := st.rawOutput
 	rawErr := st.rawError
 	alreadyEmittedQuestion := st.questionEmitted
+	autoReleasedAsk := st.autoReleased
 	var staleClientToMark *acpClient
 	if normStatus == "error" && s.staleBinary {
 		staleClientToMark = s.client
@@ -844,6 +851,12 @@ func (a *Adapter) handleToolCallUpdate(s *session, update map[string]any) {
 	s.mu.Unlock()
 	if staleClientToMark != nil {
 		staleClientToMark.markStaleBinary()
+	}
+
+	if toolName == "ask_question" && autoReleasedAsk && normStatus != "completed" {
+		// Suppress synthetic in_progress/failed notifications produced when we
+		// auto-cancel a stuck agy 1.5.x ask_question prompt to unblock answering.
+		return
 	}
 
 	normalizedTool, messageText := normalizeAntigravityTool(itemID, toolName, normStatus, rawInputCopy, rawOut, rawErr, extraCopy, nil)
@@ -862,9 +875,27 @@ func (a *Adapter) handleToolCallUpdate(s *session, update map[string]any) {
 		if acpStatus == "pending" && len(questions) > 0 {
 			var reactiveCmdID string
 			var finishReactiveForQuestion bool
+			var scheduleRelease bool
+			var releaseSeq uint64
+			var releaseClient *acpClient
+			var releaseReactive bool
 			s.mu.Lock()
 			if cur := s.toolItems[toolCallID]; cur != nil {
 				cur.questionEmitted = true
+				if !cur.autoReleased && !cur.releaseScheduled && !s.closed && s.client != nil && !s.client.exited() {
+					if s.promptRunning && s.activePrompts > 0 {
+						cur.releaseScheduled = true
+						scheduleRelease = true
+						releaseSeq = s.promptSeq
+						releaseClient = s.client
+					} else if s.reactiveWaiting && !s.promptRunning {
+						cur.releaseScheduled = true
+						cur.reactiveAsk = true
+						scheduleRelease = true
+						releaseReactive = true
+						releaseClient = s.client
+					}
+				}
 			}
 			if s.reactiveWaiting && !s.promptRunning {
 				s.reactiveWaiting = false
@@ -911,6 +942,9 @@ func (a *Adapter) handleToolCallUpdate(s *session, update map[string]any) {
 				}
 				_ = a.announce(s)
 				_ = a.emitOwner(s, "idle", "")
+			}
+			if scheduleRelease {
+				go a.scheduleAskQuestionRelease(s, releaseClient, releaseSeq, toolCallID, releaseReactive)
 			}
 			return
 		}

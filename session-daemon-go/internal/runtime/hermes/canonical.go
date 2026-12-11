@@ -24,7 +24,8 @@ func (a *Adapter) canonicalRequest(ctx context.Context, method string, params ma
 		delete(p, "lazy")
 	case "session.create":
 		if p["source"] == "local" {
-			p["source"] = "cli"
+			// "cli" injects a plain-text/no-Markdown hint; Astrorder renders Markdown.
+			p["source"] = "tui"
 		}
 		delete(p, "lazy")
 		// Canonical title is a resume-or-create identity, not a display label.

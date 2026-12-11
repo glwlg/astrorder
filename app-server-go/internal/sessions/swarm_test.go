@@ -345,3 +345,126 @@ func TestHandleGetSessionSwarmAntigravityAndNonAntigravity(t *testing.T) {
 	}
 	t.Fatal("expected SWR background refresh after updated_at tick to update cached swarm payload")
 }
+
+func TestHandleGetSessionSwarmHermesSubagentsAndPreview(t *testing.T) {
+	parentSID := "hermes-parent-1"
+	childSID := "20261211_110000_child1"
+	rt := &swarmQueryMockRuntime{
+		resp: map[string]any{
+			"result": map[string]any{
+				"session_id": parentSID,
+				"info": map[string]any{
+					"title": "Hermes 主会话",
+					"model": "google/gemini-4-neon",
+				},
+				"messages": []any{
+					map[string]any{
+						"id":        "m-dispatch",
+						"role":      "tool",
+						"tool_name": "delegate_task",
+						"content":   `{"status":"dispatched","mode":"background","count":1,"delegation_id":"deleg_hist1","goals":["审查历史代码变更"],"subagent_ids":["sa-hist-1"]}`,
+						"timestamp": float64(1787885907),
+					},
+					map[string]any{
+						"id":        "m-complete",
+						"role":      "user",
+						"content":   "[ASYNC DELEGATION BATCH COMPLETE — deleg_hist1]\nRole: leaf   Model: gpt-5.6-sol   Total duration: 12.3s\n\n--- ✓ TASK 1/1: 审查历史代码变更\nPASS — 未发现 blocker 问题。",
+						"timestamp": float64(1787886000),
+					},
+				},
+			},
+		},
+	}
+
+	h, st, _, cleanup := setupTestServerWithCustomRuntime(t, &mockDaemonServer{}, rt)
+	defer cleanup()
+	ctx := context.Background()
+
+	_, _ = st.UpsertAgent(ctx, map[string]any{"id": "local-hermes-default", "kind": "hermes", "name": "Hermes", "status": "ready"})
+	_, _ = st.UpsertSession(ctx, map[string]any{
+		"id":             parentSID,
+		"agent_id":       "local-hermes-default",
+		"title":          "Hermes 主会话",
+		"status":         "running",
+		"control_state":  "owned",
+		"selected_model": "google/gemini-4-neon",
+		"updated_at":     "2026-12-11T03:00:00Z",
+	})
+	// Seed one live subagent task (running) with child_session_id and tool_history
+	_, err := st.UpsertTask(ctx, map[string]any{
+		"id":         "hermes:subagent:sa-live-1",
+		"session_id": parentSID,
+		"agent_id":   "local-hermes-default",
+		"kind":       "subagent",
+		"title":      "并行排查前端单测",
+		"status":     "running",
+		"target_id":  childSID,
+		"progress": map[string]any{
+			"source":           "hermes",
+			"subagent_id":      "sa-live-1",
+			"child_session_id": childSID,
+			"goal":             "并行排查前端单测",
+			"model":            "gpt-5.6-sol",
+			"tool_name":        "terminal",
+			"tool_preview":     "npx vitest run",
+			"tool_history": []any{
+				map[string]any{"tool": "read_file", "preview": "WorkspaceChangesPanel.tsx"},
+				map[string]any{"tool": "terminal", "preview": "npx vitest run"},
+			},
+		},
+		"logs":       []any{},
+		"created_at": "2026-12-11T03:00:00Z",
+		"updated_at": "2026-12-11T03:00:00Z",
+	})
+	if err != nil {
+		t.Fatalf("UpsertTask failed: %v", err)
+	}
+
+	// 1. Roster query merges live running task + historical completed delegation
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/sessions/"+parentSID+"/swarm?agent_id=local-hermes-default", nil)
+	req.Header.Set("Authorization", "Bearer browser-sec")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload["supported"] != true || payload["available"] != true || payload["active"] != true || payload["kind"] != "subagents" {
+		t.Fatalf("unexpected hermes swarm envelope: %+v", payload)
+	}
+	members, _ := payload["members"].([]any)
+	if len(members) != 3 {
+		t.Fatalf("expected 3 members (coordinator + live subagent + historical subagent), got %d: %+v", len(members), members)
+	}
+	// Check both subagents exist with expected states
+	byConv := map[string]map[string]any{}
+	for _, raw := range members {
+		m := raw.(map[string]any)
+		byConv[stringValue(m, "conversation_id")] = m
+	}
+	if byConv[childSID]["state"] != "working" || byConv[childSID]["model"] != "gpt-5.6-sol" {
+		t.Fatalf("expected live child working with model gpt-5.6-sol, got %+v", byConv[childSID])
+	}
+	histMember := byConv["subagent:sa-hist-1"]
+	if histMember == nil || histMember["state"] != "stopped" || histMember["model"] != "gpt-5.6-sol" {
+		t.Fatalf("expected completed historical delegation subagent:sa-hist-1 stopped, got %+v", histMember)
+	}
+
+	// 2. Preview query for synthetic subagent ID synthesizes messages cleanly without failing
+	prevReq := httptest.NewRequest(http.MethodGet, "/api/v1/sessions/"+parentSID+"/swarm?agent_id=local-hermes-default&member_conversation_id=subagent:sa-hist-1&member_limit=10", nil)
+	prevReq.Header.Set("Authorization", "Bearer browser-sec")
+	prevRec := httptest.NewRecorder()
+	h.ServeHTTP(prevRec, prevReq)
+	if prevRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on preview, got %d: %s", prevRec.Code, prevRec.Body.String())
+	}
+	var prevPayload map[string]any
+	_ = json.Unmarshal(prevRec.Body.Bytes(), &prevPayload)
+	msgs, _ := prevPayload["member_messages"].([]any)
+	if len(msgs) < 2 {
+		t.Fatalf("expected synthesized goal + summary preview messages, got %+v", msgs)
+	}
+}

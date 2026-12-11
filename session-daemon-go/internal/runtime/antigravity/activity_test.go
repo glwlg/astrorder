@@ -433,3 +433,59 @@ func TestRunPromptWatchdogSettlesStuckPromptWithStaleEarlierBgTask(t *testing.T)
 		t.Fatalf("expected cmd-stuck command.upsert state=completed after watchdog settle, events=%#v", events)
 	}
 }
+
+func TestStaleRunningSummaryAfterWorkerExitIsResumable(t *testing.T) {
+	home := t.TempDir()
+	ctx := context.Background()
+
+	// 1. Stale CASCADE_RUN_STATUS_RUNNING after small-kernel restart:
+	// all steps in <id>.db are terminal (3=DONE, 6=CANCELED) and no -wal/-shm exists.
+	const staleSID = "091c95ec-e5be-4cec-aa4a-7277b6d6d292"
+	setupRealSchemaAntigravityDB(t, home, staleSID, "CASCADE_RUN_STATUS_RUNNING", 1, 11, encodeRawSummaryFields(0, false))
+	writeConversationStepRow(t, home, staleSID, 33, 3, []byte(`{}`), nil)
+	writeConversationStepRow(t, home, staleSID, 34, 6, []byte(`{}`), nil)
+
+	if err := validateResumeStateForHome(ctx, home, staleSID, false); err != nil {
+		t.Fatalf("expected stale CASCADE_RUN_STATUS_RUNNING with all terminal steps & no WAL to be resumable, got %v", err)
+	}
+	if active, known := isConversationNotFullyIdleForHome(ctx, home, staleSID); !known || active {
+		t.Fatalf("expected stale running conversation to report inactive, got active=%v known=%v", active, known)
+	}
+	items, err := listSessionsForHome(ctx, home, "local-antigravity", "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || str(items[0], "status") != "idle" {
+		t.Fatalf("expected stale running conversation to list as idle, got %#v", items)
+	}
+
+	// 1b. Read-only SQLite readers can leave behind a 0-byte -wal and 32KB -shm;
+	// stale cancelled conversation must still remain resumable.
+	walPath := filepath.Join(home, ".gemini", "antigravity-cli", "conversations", staleSID+".db-wal")
+	shmPath := filepath.Join(home, ".gemini", "antigravity-cli", "conversations", staleSID+".db-shm")
+	if err := os.WriteFile(walPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(shmPath, make([]byte, 32768), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateResumeStateForHome(ctx, home, staleSID, false); err != nil {
+		t.Fatalf("expected stale cancelled conversation with 0-byte -wal and -shm to remain resumable, got %v", err)
+	}
+
+	// 2. If a non-empty -wal sidecar exists (live agy writer has active frames), stay busy/protected.
+	if err := os.WriteFile(walPath, []byte("wal"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateResumeStateForHome(ctx, home, staleSID, false); err == nil {
+		t.Fatal("expected conversation with non-empty -wal file to remain protected from external resume")
+	}
+	_ = os.Remove(walPath)
+	_ = os.Remove(shmPath)
+
+	// 3. If any step is still non-terminal (status=2 RUNNING), stay busy/protected.
+	writeConversationStepRow(t, home, staleSID, 35, 2, []byte(`{}`), nil)
+	if err := validateResumeStateForHome(ctx, home, staleSID, false); err == nil {
+		t.Fatal("expected conversation with active status=2 step to remain protected from resume")
+	}
+}

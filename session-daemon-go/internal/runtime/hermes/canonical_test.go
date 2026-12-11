@@ -64,6 +64,9 @@ func TestCanonicalCreateDoesNotResolveDisplayTitle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if params["source"] != "tui" {
+		t.Fatalf("canonical create source=%v want tui", params["source"])
+	}
 	if _, exists := params["title"]; exists {
 		t.Fatal("display title would resolve an existing conversation")
 	}
