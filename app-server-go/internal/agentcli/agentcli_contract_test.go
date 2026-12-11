@@ -385,7 +385,8 @@ func TestHelpUsageAndRegistrationsShareGrammar(t *testing.T) {
 		"gitlab", "gitlab pipelines", "gitlab status", "gitlab log",
 		"learning", "learning status", "learning ingest", "learning update", "learning scan",
 		"ext", "ext list", "ext call",
-		"browser", "browser eval", "browser screenshot", "browser visual-check",
+		"browser", "browser eval", "browser screenshot", "browser visual-check", "browser open", "browser snapshot", "browser click", "browser fill", "browser press", "browser scroll", "browser wait", "browser tabs", "browser diagnostics", "browser back", "browser forward", "browser reload",
+		"desktop", "desktop status", "desktop displays", "desktop snapshot", "desktop screenshot", "desktop visual-check", "desktop app", "desktop click", "desktop type", "desktop scroll", "desktop move", "desktop shortcut", "desktop wait", "desktop clipboard", "desktop multi-select", "desktop multi-edit", "desktop avatar-display",
 		"agents", "machines", "projects", "projects list", "projects create", "projects rename", "projects update", "bind",
 	}
 	if !reflect.DeepEqual(commands, wantCommands) {
@@ -420,7 +421,7 @@ func TestHelpUsageAndRegistrationsShareGrammar(t *testing.T) {
 		t.Fatalf("root help exit = %d, stderr = %q", code, stderr.String())
 	}
 	normalizedHelp := strings.Join(strings.Fields(stdout.String()), " ")
-	for _, text := range []string{"usage: astrorder-agent [-h] {catalog,invoke,sessions,schedules,todos,meetings,mind,watch,governance,bots,secrets,gitlab,learning,ext,browser,agents,machines,projects,bind} ...", "Call Astrorder agent APIs", "catalog", "List capabilities", "invoke", "Call a capability by id"} {
+	for _, text := range []string{"usage: aoa [-h] {catalog,invoke,sessions,schedules,todos,meetings,mind,watch,governance,bots,secrets,gitlab,learning,ext,browser,desktop,agents,machines,projects,bind} ...", "Call Astrorder agent APIs", "catalog", "List capabilities", "invoke", "Call a capability by id"} {
 		if !strings.Contains(normalizedHelp, text) {
 			t.Fatalf("root help missing %q:\n%s", text, stdout.String())
 		}
@@ -428,20 +429,20 @@ func TestHelpUsageAndRegistrationsShareGrammar(t *testing.T) {
 
 	stdout.Reset()
 	stderr.Reset()
-	if code := Run(context.Background(), []string{"invoke", "--help"}, strings.NewReader(""), &stdout, &stderr, nil); code != 0 || stderr.Len() != 0 || !strings.Contains(strings.Join(strings.Fields(stdout.String()), " "), "usage: astrorder-agent invoke [-h] [--input INPUT] [--input-file INPUT_FILE] capability") {
+	if code := Run(context.Background(), []string{"invoke", "--help"}, strings.NewReader(""), &stdout, &stderr, nil); code != 0 || stderr.Len() != 0 || !strings.Contains(strings.Join(strings.Fields(stdout.String()), " "), "usage: aoa invoke [-h] [--input INPUT] [--input-file INPUT_FILE] capability") {
 		t.Fatalf("invoke help exit = %d, stdout = %q, stderr = %q", code, stdout.String(), stderr.String())
 	}
 
 	stdout.Reset()
 	stderr.Reset()
-	if code := Run(context.Background(), []string{"sessions", "read", "--help"}, strings.NewReader(""), &stdout, &stderr, nil); code != 0 || stderr.Len() != 0 || !strings.Contains(stdout.String(), "usage: astrorder-agent sessions read") || !strings.Contains(stdout.String(), "--limit LIMIT") {
+	if code := Run(context.Background(), []string{"sessions", "read", "--help"}, strings.NewReader(""), &stdout, &stderr, nil); code != 0 || stderr.Len() != 0 || !strings.Contains(stdout.String(), "usage: aoa sessions read") || !strings.Contains(stdout.String(), "--limit LIMIT") {
 		t.Fatalf("nested help exit = %d, stdout = %q, stderr = %q", code, stdout.String(), stderr.String())
 	}
 
 	stdout.Reset()
 	stderr.Reset()
 	code := Run(context.Background(), []string{"sessions", "read", "--limit", "nope"}, strings.NewReader(""), &stdout, &stderr, nil)
-	if code != 2 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "usage: astrorder-agent sessions read") || !strings.Contains(stderr.String(), "astrorder-agent sessions read: error: argument --limit: invalid int value: 'nope'") {
+	if code != 2 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "usage: aoa sessions read") || !strings.Contains(stderr.String(), "aoa sessions read: error: argument --limit: invalid int value: 'nope'") {
 		t.Fatalf("parse error exit = %d, stdout = %q, stderr = %q", code, stdout.String(), stderr.String())
 	}
 }

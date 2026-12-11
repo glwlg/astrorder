@@ -95,9 +95,9 @@ func containsWhitespace(s string) bool {
 
 func targetBinaryName(cliPath string) string {
 	if runtime.GOOS == "windows" || strings.HasSuffix(strings.ToLower(cliPath), ".exe") {
-		return "astrorder-agent.exe"
+		return "aoa.exe"
 	}
-	return "astrorder-agent"
+	return "aoa"
 }
 
 func fileExists(path string) bool {

@@ -14,7 +14,7 @@ description: 费曼源码伴学与渐进式通关教学法。当收到「用我�
 ## 一、课前 30 秒静默备课（开讲前必做）
 1. 读取 `topic-brief.json`，确认主题、所属项目路径、证据列表、用户已有速记（`study_notes`）与当前复习阶段。
 2. **真读源码**：直接打开证据里提到的项目文件（或运行 `git show <sha>`），锁定最能说明问题的 **8~20 行核心代码** 及精确行号。
-3. **可选双屏联动（强烈推荐）**：如果当前在星序桌面端，先用 `astrorder-agent invoke plugins.open`（`plugin_id: "monaco"`）把关键源码文件打开到用户右侧边栏，实现「左侧跟着图解听课、右侧直接看自己项目代码」。
+3. **可选双屏联动（强烈推荐）**：如果当前在星序桌面端，先用 `aoa invoke plugins.open`（`plugin_id: "monaco"`）把关键源码文件打开到用户右侧边栏，实现「左侧跟着图解听课、右侧直接看自己项目代码」。
 
 ---
 
@@ -73,9 +73,9 @@ description: 费曼源码伴学与渐进式通关教学法。当收到「用我�
 2. 调用 CLI 回写成长雷达：
    - 若用户已掌握：
      ```bash
-     astrorder-agent learning update --topic-id "<TOPIC_ID>" --status mastered --notes "<用户本次核心收获摘要>" --notes-file "<讲义绝对路径>"
+     aoa learning update --topic-id "<TOPIC_ID>" --status mastered --notes "<用户本次核心收获摘要>" --notes-file "<讲义绝对路径>"
      ```
    - 若用户仍在巩固中（未完全掌握），仅更新笔记与讲义路径，不强行标记 `mastered`：
      ```bash
-     astrorder-agent learning update --topic-id "<TOPIC_ID>" --notes "<本轮进展与待巩固点>" --notes-file "<讲义绝对路径>"
+     aoa learning update --topic-id "<TOPIC_ID>" --notes "<本轮进展与待巩固点>" --notes-file "<讲义绝对路径>"
      ```

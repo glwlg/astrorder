@@ -290,18 +290,15 @@ func TestBrowserEvalExplicitSessionKeyWinsAndFileErrors(t *testing.T) {
 		{"missing file", []string{"browser", "eval", "--script-file", missing}, Config{}, "read --script-file " + missing},
 		{"invalid UTF-8", []string{"browser", "eval", "--script-file", invalidUTF8}, Config{}, "--script-file " + invalidUTF8 + " contains invalid UTF-8\n"},
 		{"oversized", []string{"browser", "eval", "--script-file", oversized}, Config{MaxBodyBytes: 16}, "--script-file " + oversized + " exceeds maximum size of 16 bytes\n"},
-		{"script file required", []string{"browser", "eval"}, Config{}, "astrorder-agent browser eval: error: the following arguments are required: --script-file\n"},
+		{"script or expr required", []string{"browser", "eval"}, Config{}, "either --expr or --script-file is required\n"},
+		{"both script and expr", []string{"browser", "eval", "--expr", "1", "--script-file", oversized}, Config{}, "cannot provide both --expr and --script-file\n"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			before := requests.Load()
 			var stdout, stderr bytes.Buffer
 			code := RunWithConfig(context.Background(), test.args, strings.NewReader(""), &stdout, &stderr, env, test.config)
-			wantCode := 1
-			if test.name == "script file required" {
-				wantCode = 2
-			}
-			if code != wantCode || stdout.Len() != 0 {
+			if code != 1 || stdout.Len() != 0 {
 				t.Fatalf("exit = %d, stdout = %q, stderr = %q", code, stdout.String(), stderr.String())
 			}
 			if !strings.Contains(stderr.String(), test.want) || !strings.HasSuffix(stderr.String(), "\n") {
@@ -407,5 +404,169 @@ func TestBrowserScreenshotWithoutOutputKeepsRawResponse(t *testing.T) {
 	}
 	if !strings.Contains(stdout.String(), encoded) {
 		t.Fatalf("raw response changed: %q", stdout.String())
+	}
+}
+
+func TestBrowserEvalInlineExprAndBuiltInActionCommands(t *testing.T) {
+	var seen []observedRequest
+	server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		raw, _ := io.ReadAll(request.Body)
+		var body struct {
+			Capability string         `json:"capability"`
+			Input      map[string]any `json:"input"`
+		}
+		_ = json.Unmarshal(raw, &body)
+		seen = append(seen, observedRequest{capability: body.Capability, input: body.Input})
+		_, _ = io.WriteString(response, `{"ok":true}`)
+	}))
+	defer server.Close()
+	env := mapLookup(baseEnv(server.URL))
+
+	cases := []struct {
+		name           string
+		args           []string
+		wantCapability string
+		wantAction     string
+		checkInput     func(t *testing.T, input map[string]any)
+	}{
+		{
+			name:           "eval inline expr",
+			args:           []string{"browser", "eval", "--expr", "document.title"},
+			wantCapability: "browser.cdp",
+			checkInput: func(t *testing.T, input map[string]any) {
+				params, _ := input["params"].(map[string]any)
+				if input["method"] != "Runtime.evaluate" || params["expression"] != "document.title" {
+					t.Fatalf("input = %#v", input)
+				}
+			},
+		},
+		{
+			name:           "open url in new tab",
+			args:           []string{"browser", "open", "--url", "https://example.com", "--new-tab"},
+			wantCapability: "browser.action",
+			wantAction:     "open",
+			checkInput: func(t *testing.T, input map[string]any) {
+				if input["url"] != "https://example.com" || input["new_tab"] != true {
+					t.Fatalf("input = %#v", input)
+				}
+			},
+		},
+		{
+			name:           "snapshot with selector",
+			args:           []string{"browser", "snapshot", "--selector", "#app", "--max-elements", "30"},
+			wantCapability: "browser.action",
+			wantAction:     "snapshot",
+			checkInput: func(t *testing.T, input map[string]any) {
+				if input["selector"] != "#app" || input["max_elements"] != float64(30) {
+					t.Fatalf("input = %#v", input)
+				}
+			},
+		},
+		{
+			name:           "click by ref",
+			args:           []string{"browser", "click", "--ref", "e3", "--double"},
+			wantCapability: "browser.action",
+			wantAction:     "click",
+			checkInput: func(t *testing.T, input map[string]any) {
+				if input["ref"] != "e3" || input["double"] != true {
+					t.Fatalf("input = %#v", input)
+				}
+			},
+		},
+		{
+			name:           "fill by label with submit",
+			args:           []string{"browser", "fill", "--label", "搜索", "--value", "astrorder", "--no-clear", "--submit"},
+			wantCapability: "browser.action",
+			wantAction:     "fill",
+			checkInput: func(t *testing.T, input map[string]any) {
+				if input["label"] != "搜索" || input["value"] != "astrorder" || input["clear"] != false || input["submit"] != true {
+					t.Fatalf("input = %#v", input)
+				}
+			},
+		},
+		{
+			name:           "press key chord",
+			args:           []string{"browser", "press", "--key", "Control+a"},
+			wantCapability: "browser.action",
+			wantAction:     "press",
+			checkInput: func(t *testing.T, input map[string]any) {
+				if input["key"] != "Control+a" {
+					t.Fatalf("input = %#v", input)
+				}
+			},
+		},
+		{
+			name:           "scroll down",
+			args:           []string{"browser", "scroll", "--direction", "down", "--amount", "800"},
+			wantCapability: "browser.action",
+			wantAction:     "scroll",
+			checkInput: func(t *testing.T, input map[string]any) {
+				if input["direction"] != "down" || input["amount"] != float64(800) {
+					t.Fatalf("input = %#v", input)
+				}
+			},
+		},
+		{
+			name:           "wait text",
+			args:           []string{"browser", "wait", "--text", "Done", "--timeout", "5000"},
+			wantCapability: "browser.action",
+			wantAction:     "wait",
+			checkInput: func(t *testing.T, input map[string]any) {
+				if input["text"] != "Done" || input["timeout_ms"] != float64(5000) {
+					t.Fatalf("input = %#v", input)
+				}
+			},
+		},
+		{
+			name:           "tabs select",
+			args:           []string{"browser", "tabs", "--select", "tab-2"},
+			wantCapability: "browser.action",
+			wantAction:     "select_tab",
+			checkInput: func(t *testing.T, input map[string]any) {
+				if input["target_id"] != "tab-2" {
+					t.Fatalf("input = %#v", input)
+				}
+			},
+		},
+		{
+			name:           "diagnostics",
+			args:           []string{"browser", "diagnostics"},
+			wantCapability: "browser.action",
+			wantAction:     "diagnostics",
+		},
+		{
+			name:           "reload",
+			args:           []string{"browser", "reload"},
+			wantCapability: "browser.action",
+			wantAction:     "reload",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			before := len(seen)
+			var stdout, stderr bytes.Buffer
+			code := Run(context.Background(), tc.args, strings.NewReader(""), &stdout, &stderr, env)
+			if code != 0 || stderr.Len() != 0 {
+				t.Fatalf("exit = %d, stderr = %q", code, stderr.String())
+			}
+			if len(seen) != before+1 {
+				t.Fatalf("expected 1 request, got %d", len(seen)-before)
+			}
+			req := seen[len(seen)-1]
+			if req.capability != tc.wantCapability {
+				t.Fatalf("capability = %v, want %s", req.capability, tc.wantCapability)
+			}
+			input := req.input
+			if input["session_key"] != "hermes::hermes-session-42" {
+				t.Fatalf("session_key = %v", input["session_key"])
+			}
+			if tc.wantAction != "" && input["action"] != tc.wantAction {
+				t.Fatalf("action = %v, want %s", input["action"], tc.wantAction)
+			}
+			if tc.checkInput != nil {
+				tc.checkInput(t, input)
+			}
+		})
 	}
 }

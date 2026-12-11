@@ -182,6 +182,9 @@ func (r *Resolver) Resolve(ctx context.Context, request ResolveRequest) (Resolve
 			return Resolved{}, err
 		}
 		var optionalRoots []string
+		if wslHome := inferLinuxUserHomeDir(wslConfig.HelperPath, ""); wslHome != "" {
+			optionalRoots = append(optionalRoots, wslHome+"/.hermes/cache")
+		}
 		if sessionWorkspace != "" {
 			optionalRoots = append(optionalRoots, sessionWorkspace)
 		}
@@ -230,9 +233,9 @@ func (r *Resolver) Resolve(ctx context.Context, request ResolveRequest) (Resolve
 	}
 	var optionalRoots []string
 	if sshUser == "root" {
-		optionalRoots = append(optionalRoots, "/root/.gemini", "/root/.astrorder")
+		optionalRoots = append(optionalRoots, "/root/.gemini", "/root/.astrorder", "/root/.hermes/cache")
 	} else if sshUser != "" {
-		optionalRoots = append(optionalRoots, "/home/"+sshUser+"/.gemini", "/home/"+sshUser+"/.astrorder")
+		optionalRoots = append(optionalRoots, "/home/"+sshUser+"/.gemini", "/home/"+sshUser+"/.astrorder", "/home/"+sshUser+"/.hermes/cache")
 	}
 	if sessionWorkspace != "" {
 		optionalRoots = append(optionalRoots, sessionWorkspace)
@@ -354,7 +357,14 @@ func localTempRoots() []string {
 	if dir := strings.TrimSpace(os.TempDir()); dir != "" {
 		roots = append(roots, filepath.Clean(dir))
 	}
-	if runtime.GOOS != "windows" {
+	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+		roots = append(roots, filepath.Join(home, ".hermes", "cache"))
+	}
+	if runtime.GOOS == "windows" {
+		if localAppData := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); localAppData != "" {
+			roots = append(roots, filepath.Join(localAppData, "hermes", "cache"))
+		}
+	} else {
 		roots = append(roots, "/tmp", "/var/tmp")
 	}
 	return roots

@@ -48,7 +48,7 @@ func TestOfficialSkillsCatalog(t *testing.T) {
 		}
 		// Every module is self-contained: it points at the sibling CLI and never
 		// depends on a registered MCP server.
-		if !strings.Contains(sk.Content, "scripts/astrorder-agent") {
+		if !strings.Contains(sk.Content, "scripts/aoa") {
 			t.Errorf("skill %s does not reference the sibling CLI", sk.Name)
 		}
 		if !strings.Contains(sk.Content, "ANTIGRAVITY_CONVERSATION_ID") || !strings.Contains(sk.Content, "sibling `astrorder-caller.json`") {
@@ -119,6 +119,27 @@ func TestOfficialCatalogJSON(t *testing.T) {
 	for _, item := range decoded {
 		if item["requires_cli"] != true || item["requires_caller_binding"] != true {
 			t.Errorf("catalog item %v does not require CLI and caller binding", item["name"])
+		}
+	}
+}
+
+func TestSessionsSkillExcludesSplitPluginSkills(t *testing.T) {
+	sessions, ok := GetOfficialSkill("astrorder-sessions")
+	if !ok || sessions == nil {
+		t.Fatal("missing astrorder-sessions")
+	}
+	for _, moved := range []string{"aoa mind recall", "aoa meetings list", "aoa learning status", "aoa ext list"} {
+		if strings.Contains(sessions.Content, moved) {
+			t.Errorf("astrorder-sessions must stay lean; found moved plugin command %q", moved)
+		}
+	}
+	ws, ok := GetOfficialSkill("astrorder-workspace")
+	if !ok || ws == nil {
+		t.Fatal("missing astrorder-workspace")
+	}
+	for _, dup := range []string{"aoa learning status", "aoa todos create"} {
+		if strings.Contains(ws.Content, dup) {
+			t.Errorf("astrorder-workspace must not duplicate %q", dup)
 		}
 	}
 }

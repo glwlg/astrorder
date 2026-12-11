@@ -77,6 +77,12 @@ func provisionLegacyCLI(t *testing.T, env *envtargettest.Env, home, agent string
 	// Register every path a module copy may use. The test env resolves commands
 	// by exact path, and each module keeps its own verified CLI copy.
 	env.Bins[binaryPath] = binaryPath
+	sharedBin := path.Join(home, "bin", path.Base(relBin))
+	env.Bins[sharedBin] = sharedBin
+	if packRoot := pluginPackRoot(home, agent); packRoot != "" {
+		packBin := path.Join(packRoot, relBin)
+		env.Bins[packBin] = packBin
+	}
 	for _, skill := range officialskills.ListOfficialSkills() {
 		moduleBin := path.Join(home, "skills", skill.Name, relBin)
 		env.Bins[moduleBin] = moduleBin
@@ -180,6 +186,7 @@ func TestOfficialDeliveryRequiresVerifiedDestinationBinding(t *testing.T) {
 		env := localEnv("local")
 		home := env.P.Hermes
 		relBin := provisionLegacyCLI(t, env, home, "hermes")
+		packRoot := pluginPackRoot(home, "hermes")
 
 		deliver, err := serviceFor(env).officialSkillDelivery("astrorder-sessions")
 		if err != nil {
@@ -189,7 +196,7 @@ func TestOfficialDeliveryRequiresVerifiedDestinationBinding(t *testing.T) {
 		if err != nil {
 			t.Fatalf("deliver: %v", err)
 		}
-		if installed != path.Join(home, "skills/astrorder-sessions") || message == "" {
+		if installed != path.Join(packRoot, "skills/astrorder-sessions") || message == "" {
 			t.Errorf("unexpected receipt: path=%q message=%q", installed, message)
 		}
 
@@ -204,25 +211,23 @@ func TestOfficialDeliveryRequiresVerifiedDestinationBinding(t *testing.T) {
 			t.Error("SKILL.md does not reference the destination caller binding")
 		}
 
-		binary, err := env.Read(ctx, path.Join(installed, relBin))
+		binary, err := env.Read(ctx, path.Join(packRoot, relBin))
 		if err != nil {
-			t.Fatalf("read back CLI copy: %v", err)
+			t.Fatalf("read back shared pack CLI copy: %v", err)
 		}
 		if string(binary) != string(env.Files[path.Join(home, "skills/astrorder", relBin)]) {
 			t.Error("delivered CLI copy does not match the verified destination binary")
 		}
 
-		var manifest officialManifest
-		if err := json.Unmarshal(env.Files[path.Join(installed, officialManifestFile)], &manifest); err != nil {
-			t.Fatalf("decode manifest: %v", err)
+		var manifest pluginPackManifest
+		if err := json.Unmarshal(env.Files[path.Join(packRoot, officialManifestFile)], &manifest); err != nil {
+			t.Fatalf("decode pack manifest: %v", err)
 		}
 		if manifest.CallerHash != payloadHash(callerBinding(t, "hermes")) {
 			t.Error("manifest is not bound to the destination caller")
 		}
-
-		// The legacy install must stay untouched.
-		if _, err := env.Read(ctx, path.Join(home, "skills/astrorder", agentskill.ManifestFile)); err != nil {
-			t.Errorf("legacy install changed: %v", err)
+		if _, ok := manifest.Skills["astrorder-sessions"]; !ok {
+			t.Error("manifest missing astrorder-sessions")
 		}
 	})
 }
@@ -255,28 +260,25 @@ func TestOfficialDeliveryRefusesUserOwnedTargets(t *testing.T) {
 		}
 	})
 
-	t.Run("user modified managed file is detected by hash", func(t *testing.T) {
+	t.Run("re-delivering a managed official skill restores drifted SKILL.md", func(t *testing.T) {
 		env := localEnv("local")
 		provisionLegacyCLI(t, env, env.P.Codex, "codex")
-		folder := path.Join(env.P.Codex, "skills/astrorder-browser")
 		deliver, err := serviceFor(env).officialSkillDelivery("astrorder-browser")
 		if err != nil {
 			t.Fatalf("officialSkillDelivery: %v", err)
 		}
-		if _, _, err := deliver(ctx, env, "codex"); err != nil {
+		installed, _, err := deliver(ctx, env, "codex")
+		if err != nil {
 			t.Fatalf("initial delivery: %v", err)
 		}
-		env.Files[path.Join(folder, "SKILL.md")] = []byte("tampered\n")
+		want := string(env.Files[path.Join(installed, "SKILL.md")])
+		env.Files[path.Join(installed, "SKILL.md")] = []byte("drifted\n")
 
-		_, _, err = deliver(ctx, env, "codex")
-		if err == nil {
-			t.Fatal("expected refusal for modified managed file")
+		if _, _, err = deliver(ctx, env, "codex"); err != nil {
+			t.Fatalf("re-delivery should restore managed SKILL.md, got %v", err)
 		}
-		if status, _ := statusOf(err); status != 409 {
-			t.Errorf("expected 409, got %d (%v)", status, err)
-		}
-		if got := string(env.Files[path.Join(folder, "SKILL.md")]); got != "tampered\n" {
-			t.Errorf("modified file changed again: %q", got)
+		if got := string(env.Files[path.Join(installed, "SKILL.md")]); got != want {
+			t.Errorf("managed SKILL.md was not restored to official content")
 		}
 	})
 
@@ -372,10 +374,11 @@ func TestOfficialDeliveryUpgradesDocumentOnlyModule(t *testing.T) {
 	if err != nil {
 		t.Fatalf("document-only upgrade failed: %v", err)
 	}
+	packRoot := pluginPackRoot(home, "codex")
 
-	var upgraded officialManifest
-	if err := json.Unmarshal(env.Files[path.Join(installed, officialManifestFile)], &upgraded); err != nil {
-		t.Fatalf("decode upgraded manifest: %v", err)
+	var upgraded pluginPackManifest
+	if err := json.Unmarshal(env.Files[path.Join(packRoot, officialManifestFile)], &upgraded); err != nil {
+		t.Fatalf("decode upgraded pack manifest: %v", err)
 	}
 	if upgraded.Files["scripts/"+path.Base(relBin)] == "" {
 		t.Errorf("upgraded manifest does not track the CLI: %+v", upgraded.Files)
@@ -383,25 +386,25 @@ func TestOfficialDeliveryUpgradesDocumentOnlyModule(t *testing.T) {
 	if upgraded.CallerHash == "" {
 		t.Error("upgraded manifest is not bound to the destination caller")
 	}
-	if _, err := env.Read(ctx, path.Join(installed, relBin)); err != nil {
+	if _, err := env.Read(ctx, path.Join(packRoot, relBin)); err != nil {
 		t.Errorf("CLI was not installed by the upgrade: %v", err)
 	}
 	if got := string(env.Files[path.Join(installed, "SKILL.md")]); got == string(oldDoc) {
 		t.Error("document-only SKILL.md was not replaced")
 	}
-	if got := string(env.Files[path.Join(installed, "notes.md")]); got != "user notes\n" {
-		t.Errorf("user file inside the module was not preserved: %q", got)
+	if got := string(env.Files[path.Join(folder, "notes.md")]); got != "user notes\n" {
+		t.Errorf("user file inside the legacy loose module was not preserved: %q", got)
 	}
 }
 
-func TestOfficialDeliveryUpgradeRefusesModifiedDocument(t *testing.T) {
+func TestOfficialDeliveryUpgradeRepairsManagedDocument(t *testing.T) {
 	ctx := context.Background()
 	env := localEnv("local")
 	home := env.P.Codex
 	provisionLegacyCLI(t, env, home, "codex")
 
 	folder := path.Join(home, "skills/astrorder-browser")
-	env.Files[path.Join(folder, "SKILL.md")] = []byte("user edited this\n")
+	env.Files[path.Join(folder, "SKILL.md")] = []byte("stale or drifted official doc\n")
 	oldManifest, _ := json.Marshal(officialManifest{
 		Owner:   officialManifestOwner,
 		Version: officialManifestVersion,
@@ -412,13 +415,18 @@ func TestOfficialDeliveryUpgradeRefusesModifiedDocument(t *testing.T) {
 	env.Files[path.Join(folder, officialManifestFile)] = oldManifest
 
 	deliver, _ := serviceFor(env).officialSkillDelivery("astrorder-browser")
-	if _, _, err := deliver(ctx, env, "codex"); err == nil {
-		t.Fatal("expected refusal for a modified document during upgrade")
-	} else if status, _ := statusOf(err); status != 409 {
-		t.Errorf("expected 409, got %d (%v)", status, err)
+	installed, _, err := deliver(ctx, env, "codex")
+	if err != nil {
+		t.Fatalf("expected managed official skill re-dispatch to update cleanly, got %v", err)
 	}
-	if got := string(env.Files[path.Join(folder, "SKILL.md")]); got != "user edited this\n" {
-		t.Errorf("user edit was overwritten: %q", got)
+	skill, _ := officialskills.GetOfficialSkill("astrorder-browser")
+	packRoot := pluginPackRoot(home, "codex")
+	want := string(renderPluginPackSkillMD(skill.Content, home, packRoot, "astrorder-agent"))
+	if got := string(env.Files[path.Join(installed, "SKILL.md")]); got != want {
+		t.Fatalf("SKILL.md was not updated to official plugin-pack version")
+	}
+	if _, stillLoose := env.Files[path.Join(folder, "SKILL.md")]; stillLoose {
+		t.Fatalf("legacy loose managed SKILL.md should be cleaned after migration into plugin pack")
 	}
 }
 
@@ -490,16 +498,18 @@ func TestOfficialDeliveryReusesCLIFromAnyInstalledModule(t *testing.T) {
 	if err := env.RemoveAll(ctx, path.Join(home, "skills/astrorder")); err != nil {
 		t.Fatalf("remove legacy: %v", err)
 	}
-	env.Bins["astrorder-agent"] = path.Join(sessionsFolder, "scripts/astrorder-agent")
-
 	blackboardDeliver, _ := svc.officialSkillDelivery("astrorder-blackboard")
 	folder, _, err := blackboardDeliver(ctx, env, "grok")
 	if err != nil {
 		t.Fatalf("second module could not reuse the installed CLI: %v", err)
 	}
-	if _, err := env.Read(ctx, path.Join(folder, "scripts/astrorder-agent")); err != nil {
-		t.Errorf("second module did not receive its own CLI copy: %v", err)
+	if _, err := env.Read(ctx, path.Join(home, "bin/astrorder-agent")); err != nil {
+		t.Errorf("shared agent-home CLI missing: %v", err)
 	}
+	if _, err := env.Read(ctx, path.Join(folder, "scripts/astrorder-agent")); err == nil {
+		t.Errorf("second module should share <home>/bin CLI instead of duplicating scripts/ binary")
+	}
+	_ = sessionsFolder
 }
 
 // A hash-valid but functionally stale module CLI must not dead-end the upgrade
@@ -555,8 +565,10 @@ func TestOfficialDeliverySkipsStaleModuleCLIAndUsesUpgradedLegacy(t *testing.T) 
 	if err != nil {
 		t.Fatalf("stale module CLI blocked the upgrade: %v", err)
 	}
-	if _, err := env.Read(ctx, path.Join(folder, "scripts/astrorder-agent")); err != nil {
-		t.Errorf("new module did not receive the upgraded CLI: %v", err)
+	_ = folder
+	packRoot := pluginPackRoot(home, "hermes")
+	if _, err := env.Read(ctx, path.Join(packRoot, "scripts/astrorder-agent")); err != nil {
+		t.Errorf("plugin pack did not receive the upgraded CLI: %v", err)
 	}
 	if got := env.Files[path.Join(staleFolder, "scripts/astrorder-agent")]; string(got) != string(staleBinary) {
 		t.Error("stale module binary was rewritten instead of skipped")
@@ -577,7 +589,8 @@ func TestOfficialDeliveryRejectsTamperedModuleCLI(t *testing.T) {
 	if err != nil {
 		t.Fatalf("deliver sessions: %v", err)
 	}
-	env.Files[path.Join(sessionsFolder, "scripts/astrorder-agent")] = []byte("tampered")
+	_ = sessionsFolder
+	env.Files[path.Join(home, "bin/astrorder-agent")] = []byte("tampered")
 
 	deliver, _ := svc.officialSkillDelivery("astrorder-blackboard")
 	if _, _, err := deliver(ctx, env, "grok"); err == nil {

@@ -25,7 +25,7 @@ import (
 )
 
 const (
-	programName           = "astrorder-agent"
+	programName           = "aoa"
 	defaultBaseURL        = "http://127.0.0.1:30001"
 	invokePath            = "/api/v1/agent/invoke"
 	defaultRequestTimeout = 60 * time.Second
@@ -653,37 +653,65 @@ func buildCommands() *commandDefinition {
 		},
 	}
 
+	browserSessionOpt := optionDefinition{
+		name: "session_key", flags: []string{"--session-key", "--key"}, metavar: "SESSION_KEY", kind: kindString, help: "Session key (default from caller)",
+	}
+	browserTargetOpt := optionDefinition{
+		name: "target_id", flags: []string{"--target-id"}, metavar: "TARGET_ID", kind: kindString, help: "Optional tab target ID",
+	}
+	withBrowserScope := func(payload map[string]any, values map[string]any) map[string]any {
+		if sKey, ok := values["session_key"].(string); ok && sKey != "" {
+			payload["session_key"] = sKey
+		}
+		if tID, ok := values["target_id"].(string); ok && tID != "" {
+			payload["target_id"] = tID
+		}
+		return payload
+	}
+
 	browserEval := &commandDefinition{
 		name: "eval",
 		help: "Evaluate JavaScript expression via browser CDP",
 		options: []optionDefinition{
-			{name: "script_file", flags: []string{"--script-file"}, metavar: "SCRIPT_FILE", kind: kindString, required: true, help: "Read JavaScript from UTF-8 file"},
-			{name: "session_key", flags: []string{"--session-key", "--key"}, metavar: "SESSION_KEY", kind: kindString, help: "Session key (default from caller)"},
+			{name: "expr", flags: []string{"--expr", "-e"}, metavar: "JS", kind: kindString, help: "Inline JavaScript expression"},
+			{name: "script_file", flags: []string{"--script-file"}, metavar: "SCRIPT_FILE", kind: kindString, help: "Read JavaScript from UTF-8 file"},
+			browserSessionOpt,
 		},
 		capability: func(values map[string]any, config Config) (string, map[string]any, error) {
-			scriptPath, _ := values["script_file"].(string)
-			readFile := config.ReadFile
-			if readFile == nil {
-				readFile = os.ReadFile
+			expr, hasExpr := values["expr"].(string)
+			scriptPath, hasFile := values["script_file"].(string)
+			if hasExpr && hasFile {
+				return "", nil, errors.New("cannot provide both --expr and --script-file")
 			}
-			data, err := readFile(scriptPath)
-			if err != nil {
-				return "", nil, fmt.Errorf("read --script-file %s: %w", scriptPath, err)
+			if !hasExpr && !hasFile {
+				return "", nil, errors.New("either --expr or --script-file is required")
 			}
-			limit := config.MaxBodyBytes
-			if limit <= 0 {
-				limit = defaultMaxBodyBytes
-			}
-			if int64(len(data)) > limit {
-				return "", nil, fmt.Errorf("--script-file %s exceeds maximum size of %d bytes", scriptPath, limit)
-			}
-			if !utf8.Valid(data) {
-				return "", nil, fmt.Errorf("--script-file %s contains invalid UTF-8", scriptPath)
+			code := expr
+			if hasFile {
+				readFile := config.ReadFile
+				if readFile == nil {
+					readFile = os.ReadFile
+				}
+				data, err := readFile(scriptPath)
+				if err != nil {
+					return "", nil, fmt.Errorf("read --script-file %s: %w", scriptPath, err)
+				}
+				limit := config.MaxBodyBytes
+				if limit <= 0 {
+					limit = defaultMaxBodyBytes
+				}
+				if int64(len(data)) > limit {
+					return "", nil, fmt.Errorf("--script-file %s exceeds maximum size of %d bytes", scriptPath, limit)
+				}
+				if !utf8.Valid(data) {
+					return "", nil, fmt.Errorf("--script-file %s contains invalid UTF-8", scriptPath)
+				}
+				code = string(data)
 			}
 			payload := map[string]any{
 				"method": "Runtime.evaluate",
 				"params": map[string]any{
-					"expression":    string(data),
+					"expression":    code,
 					"awaitPromise":  true,
 					"returnByValue": true,
 				},
@@ -694,6 +722,231 @@ func buildCommands() *commandDefinition {
 			return "browser.cdp", payload, nil
 		},
 	}
+
+	browserOpen := &commandDefinition{
+		name: "open",
+		help: "Open a URL in this session's browser tab",
+		options: []optionDefinition{
+			{name: "url", flags: []string{"--url"}, metavar: "URL", kind: kindString, required: true, help: "Target http/https URL"},
+			{name: "new_tab", flags: []string{"--new-tab"}, kind: kindBool, help: "Open in a new tab"},
+			browserTargetOpt,
+			browserSessionOpt,
+		},
+		capability: func(values map[string]any, _ Config) (string, map[string]any, error) {
+			payload := map[string]any{"action": "open", "url": values["url"]}
+			if newTab, _ := values["new_tab"].(bool); newTab {
+				payload["new_tab"] = true
+			}
+			return "browser.action", withBrowserScope(payload, values), nil
+		},
+	}
+
+	browserSnapshot := &commandDefinition{
+		name: "snapshot",
+		help: "Inspect page text and numbered interactive elements (refs e1, e2, ...)",
+		options: []optionDefinition{
+			{name: "selector", flags: []string{"--selector", "-s"}, metavar: "SELECTOR", kind: kindString, help: "Optional CSS root selector"},
+			{name: "max_elements", flags: []string{"--max-elements"}, metavar: "N", kind: kindInteger, help: "Max interactive elements (default 80)"},
+			{name: "max_text", flags: []string{"--max-text"}, metavar: "CHARS", kind: kindInteger, help: "Max visible text characters (default 4000)"},
+			browserTargetOpt,
+			browserSessionOpt,
+		},
+		capability: func(values map[string]any, _ Config) (string, map[string]any, error) {
+			payload := map[string]any{"action": "snapshot"}
+			if s, ok := values["selector"].(string); ok && s != "" {
+				payload["selector"] = s
+			}
+			if n, ok := values["max_elements"]; ok && n != nil {
+				payload["max_elements"] = n
+			}
+			if n, ok := values["max_text"]; ok && n != nil {
+				payload["max_text"] = n
+			}
+			return "browser.action", withBrowserScope(payload, values), nil
+		},
+	}
+
+	browserClick := &commandDefinition{
+		name: "click",
+		help: "Click an element by snapshot ref, CSS selector, visible text, or coordinates",
+		options: []optionDefinition{
+			{name: "ref", flags: []string{"--ref"}, metavar: "REF", kind: kindString, help: "Element ref from browser snapshot (e.g. e1)"},
+			{name: "selector", flags: []string{"--selector", "-s"}, metavar: "SELECTOR", kind: kindString, help: "CSS selector"},
+			{name: "text", flags: []string{"--text"}, metavar: "TEXT", kind: kindString, help: "Visible button/link text"},
+			{name: "x", flags: []string{"--x"}, metavar: "X", kind: kindInteger, help: "Viewport X coordinate"},
+			{name: "y", flags: []string{"--y"}, metavar: "Y", kind: kindInteger, help: "Viewport Y coordinate"},
+			{name: "button", flags: []string{"--button"}, metavar: "BUTTON", kind: kindString, help: "Mouse button: left, right, middle"},
+			{name: "double", flags: []string{"--double"}, kind: kindBool, help: "Double-click"},
+			browserTargetOpt,
+			browserSessionOpt,
+		},
+		capability: func(values map[string]any, _ Config) (string, map[string]any, error) {
+			payload := map[string]any{"action": "click"}
+			for _, k := range []string{"ref", "selector", "text", "button"} {
+				if v, ok := values[k].(string); ok && v != "" {
+					payload[k] = v
+				}
+			}
+			if x, ok := values["x"]; ok && x != nil {
+				payload["x"] = x
+			}
+			if y, ok := values["y"]; ok && y != nil {
+				payload["y"] = y
+			}
+			if dbl, _ := values["double"].(bool); dbl {
+				payload["double"] = true
+			}
+			if payload["ref"] == nil && payload["selector"] == nil && payload["text"] == nil && (payload["x"] == nil || payload["y"] == nil) {
+				return "", nil, errors.New("click requires --ref, --selector, --text, or both --x and --y")
+			}
+			return "browser.action", withBrowserScope(payload, values), nil
+		},
+	}
+
+	browserFill := &commandDefinition{
+		name: "fill",
+		help: "Fill an input, textarea, or select element",
+		options: []optionDefinition{
+			{name: "ref", flags: []string{"--ref"}, metavar: "REF", kind: kindString, help: "Element ref from browser snapshot (e.g. e2)"},
+			{name: "selector", flags: []string{"--selector", "-s"}, metavar: "SELECTOR", kind: kindString, help: "CSS selector"},
+			{name: "label", flags: []string{"--label"}, metavar: "LABEL", kind: kindString, help: "Field label, placeholder, or aria-label"},
+			{name: "value", flags: []string{"--value", "-v"}, metavar: "VALUE", kind: kindString, required: true, help: "Text or option value to enter"},
+			{name: "no_clear", flags: []string{"--no-clear"}, kind: kindBool, help: "Append instead of clearing existing value"},
+			{name: "submit", flags: []string{"--submit"}, kind: kindBool, help: "Press Enter after filling"},
+			browserTargetOpt,
+			browserSessionOpt,
+		},
+		capability: func(values map[string]any, _ Config) (string, map[string]any, error) {
+			payload := map[string]any{"action": "fill", "value": values["value"]}
+			for _, k := range []string{"ref", "selector", "label"} {
+				if v, ok := values[k].(string); ok && v != "" {
+					payload[k] = v
+				}
+			}
+			if payload["ref"] == nil && payload["selector"] == nil && payload["label"] == nil {
+				return "", nil, errors.New("fill requires --ref, --selector, or --label")
+			}
+			if noClear, _ := values["no_clear"].(bool); noClear {
+				payload["clear"] = false
+			}
+			if sub, _ := values["submit"].(bool); sub {
+				payload["submit"] = true
+			}
+			return "browser.action", withBrowserScope(payload, values), nil
+		},
+	}
+
+	browserPress := &commandDefinition{
+		name: "press",
+		help: "Press a keyboard key or shortcut (e.g. Enter, Escape, Tab, Control+a)",
+		options: []optionDefinition{
+			{name: "key", flags: []string{"--key", "-k"}, metavar: "KEY", kind: kindString, required: true, help: "Key or chord (e.g. Enter, Escape, Tab, Control+a)"},
+			browserTargetOpt,
+			{name: "session_key", flags: []string{"--session-key"}, metavar: "SESSION_KEY", kind: kindString, help: "Session key (default from caller)"},
+		},
+		capability: func(values map[string]any, _ Config) (string, map[string]any, error) {
+			payload := map[string]any{"action": "press", "key": values["key"]}
+			return "browser.action", withBrowserScope(payload, values), nil
+		},
+	}
+
+	browserScroll := &commandDefinition{
+		name: "scroll",
+		help: "Scroll the page or bring a selector into view",
+		options: []optionDefinition{
+			{name: "direction", flags: []string{"--direction", "-d"}, metavar: "DIR", kind: kindString, help: "Direction: down, up, top, bottom"},
+			{name: "amount", flags: []string{"--amount"}, metavar: "PX", kind: kindInteger, help: "Scroll distance in pixels (default 600)"},
+			{name: "selector", flags: []string{"--selector", "-s"}, metavar: "SELECTOR", kind: kindString, help: "Optional element selector to scroll"},
+			browserTargetOpt,
+			browserSessionOpt,
+		},
+		capability: func(values map[string]any, _ Config) (string, map[string]any, error) {
+			payload := map[string]any{"action": "scroll"}
+			if d, ok := values["direction"].(string); ok && d != "" {
+				payload["direction"] = d
+			}
+			if n, ok := values["amount"]; ok && n != nil {
+				payload["amount"] = n
+			}
+			if s, ok := values["selector"].(string); ok && s != "" {
+				payload["selector"] = s
+			}
+			return "browser.action", withBrowserScope(payload, values), nil
+		},
+	}
+
+	browserWait := &commandDefinition{
+		name: "wait",
+		help: "Wait for a selector, text, URL substring, or fixed duration",
+		options: []optionDefinition{
+			{name: "selector", flags: []string{"--selector", "-s"}, metavar: "SELECTOR", kind: kindString, help: "Wait until CSS selector is visible"},
+			{name: "text", flags: []string{"--text"}, metavar: "TEXT", kind: kindString, help: "Wait until page contains text"},
+			{name: "url", flags: []string{"--url"}, metavar: "URL", kind: kindString, help: "Wait until URL contains substring"},
+			{name: "ms", flags: []string{"--ms"}, metavar: "MS", kind: kindInteger, help: "Fixed sleep milliseconds (max 30000)"},
+			{name: "timeout", flags: []string{"--timeout"}, metavar: "MS", kind: kindInteger, help: "Condition timeout milliseconds (default 10000, max 30000)"},
+			browserTargetOpt,
+			browserSessionOpt,
+		},
+		capability: func(values map[string]any, _ Config) (string, map[string]any, error) {
+			payload := map[string]any{"action": "wait"}
+			for _, k := range []string{"selector", "text", "url"} {
+				if v, ok := values[k].(string); ok && v != "" {
+					payload[k] = v
+				}
+			}
+			if ms, ok := values["ms"]; ok && ms != nil {
+				payload["ms"] = ms
+			}
+			if timeout, ok := values["timeout"]; ok && timeout != nil {
+				payload["timeout_ms"] = timeout
+			}
+			if payload["selector"] == nil && payload["text"] == nil && payload["url"] == nil && payload["ms"] == nil {
+				return "", nil, errors.New("wait requires --selector, --text, --url, or --ms")
+			}
+			return "browser.action", withBrowserScope(payload, values), nil
+		},
+	}
+
+	browserTabs := &commandDefinition{
+		name: "tabs",
+		help: "List, create, select, or close tabs in this browser session",
+		options: []optionDefinition{
+			{name: "new_url", flags: []string{"--new"}, metavar: "URL", kind: kindString, help: "Open a new tab (pass URL or about:blank)"},
+			{name: "select_id", flags: []string{"--select"}, metavar: "TARGET_ID", kind: kindString, help: "Switch active tab to TARGET_ID"},
+			{name: "close_id", flags: []string{"--close"}, metavar: "TARGET_ID", kind: kindString, help: "Close tab TARGET_ID"},
+			browserSessionOpt,
+		},
+		capability: func(values map[string]any, _ Config) (string, map[string]any, error) {
+			payload := map[string]any{"action": "tabs"}
+			if u, ok := values["new_url"].(string); ok {
+				payload["action"] = "new_tab"
+				payload["url"] = u
+			} else if sid, ok := values["select_id"].(string); ok && sid != "" {
+				payload["action"] = "select_tab"
+				payload["target_id"] = sid
+			} else if cid, ok := values["close_id"].(string); ok && cid != "" {
+				payload["action"] = "close_tab"
+				payload["target_id"] = cid
+			}
+			return "browser.action", withBrowserScope(payload, values), nil
+		},
+	}
+
+	browserNavAction := func(name, help string) *commandDefinition {
+		return &commandDefinition{
+			name:    name,
+			help:    help,
+			options: []optionDefinition{browserTargetOpt, browserSessionOpt},
+			capability: func(values map[string]any, _ Config) (string, map[string]any, error) {
+				return "browser.action", withBrowserScope(map[string]any{"action": name}, values), nil
+			},
+		}
+	}
+
+	browserDiagnostics := browserNavAction("diagnostics", "Read console and network errors for this session's browser tab")
+	browserBack := browserNavAction("back", "Navigate back in browser history")
+	browserForward := browserNavAction("forward", "Navigate forward in browser history")
+	browserReload := browserNavAction("reload", "Reload the current browser tab")
 
 	browserScreenshot := &commandDefinition{
 		name: "screenshot",
@@ -790,6 +1043,18 @@ func buildCommands() *commandDefinition {
 			browserEval,
 			browserScreenshot,
 			browserVisualCheck,
+			browserOpen,
+			browserSnapshot,
+			browserClick,
+			browserFill,
+			browserPress,
+			browserScroll,
+			browserWait,
+			browserTabs,
+			browserDiagnostics,
+			browserBack,
+			browserForward,
+			browserReload,
 		},
 	}
 
@@ -1937,7 +2202,7 @@ func buildCommands() *commandDefinition {
 		options: []optionDefinition{
 			{name: "name", flags: []string{"--name"}, metavar: "NAME", kind: kindString, required: true, help: "New display name in Astrorder"},
 			{name: "workspace", flags: []string{"--workspace"}, metavar: "PATH", kind: kindString, help: "Workspace path of the project to rename"},
-			{name: "project_key", flags: []string{"--project-key"}, metavar: "KEY", kind: kindString, help: "Exact project id from `astrorder-agent projects`"},
+			{name: "project_key", flags: []string{"--project-key"}, metavar: "KEY", kind: kindString, help: "Exact project id from `aoa projects`"},
 			{name: "project_id", flags: []string{"--project-id"}, metavar: "PROJECT_ID", kind: kindString, help: "Short project_id"},
 			{name: "connection_id", flags: []string{"--connection-id"}, metavar: "CONNECTION_ID", kind: kindString, help: "Optional machine/SSH connection id"},
 			{name: "agent_id", flags: []string{"--agent-id"}, metavar: "AGENT_ID", kind: kindString, help: "Optional agent id when promoting an implicit workspace"},
@@ -1972,7 +2237,7 @@ func buildCommands() *commandDefinition {
 		options: []optionDefinition{
 			{name: "project", flags: []string{"--project"}, metavar: "PROJECT", kind: kindString, help: "Target project name, key, or workspace"},
 			{name: "workspace", flags: []string{"--workspace"}, metavar: "PATH", kind: kindString, help: "Workspace path of the target project"},
-			{name: "project_key", flags: []string{"--project-key"}, metavar: "KEY", kind: kindString, help: "Exact project id from `astrorder-agent projects`"},
+			{name: "project_key", flags: []string{"--project-key"}, metavar: "KEY", kind: kindString, help: "Exact project id from `aoa projects`"},
 			{name: "project_id", flags: []string{"--project-id"}, metavar: "PROJECT_ID", kind: kindString, help: "Short project_id"},
 			{name: "connection_id", flags: []string{"--connection-id"}, metavar: "CONNECTION_ID", kind: kindString, help: "Optional machine/SSH connection id"},
 			{name: "name", flags: []string{"--name"}, metavar: "NAME", kind: kindString, help: "Optional updated display name"},
@@ -2118,7 +2383,7 @@ func buildCommands() *commandDefinition {
 		name: "remove",
 		help: "Remove a configured directory file sentinel watch rule by --id or --path",
 		options: []optionDefinition{
-			{name: "id", flags: []string{"--id"}, metavar: "WATCH_ID", kind: kindString, help: "Watch rule ID from `astrorder-agent watch list`"},
+			{name: "id", flags: []string{"--id"}, metavar: "WATCH_ID", kind: kindString, help: "Watch rule ID from `aoa watch list`"},
 			{name: "path", flags: []string{"--path"}, metavar: "PATH", kind: kindString, help: "Watched directory path if --id is omitted"},
 		},
 		capability: func(values map[string]any, _ Config) (string, map[string]any, error) {
@@ -2226,6 +2491,7 @@ func buildCommands() *commandDefinition {
 			learningCmd,
 			extCmd,
 			browser,
+			buildDesktopCommand(),
 			simple("agents", "", "agents.list"),
 			simple("machines", "", "machines.list"),
 			projectsCmd,

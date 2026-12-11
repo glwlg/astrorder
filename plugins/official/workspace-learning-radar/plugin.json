@@ -35,6 +35,9 @@
         "order": 110,
         "hide_in_office_mode": false
       }
+    ],
+    "agent_skills": [
+      "skills/astrorder-learning-radar/SKILL.md"
     ]
   }
 }

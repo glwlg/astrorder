@@ -51,7 +51,7 @@ type StewardTurnRequest struct {
 	VoiceMode          bool
 }
 
-const voiceDialoguePromptPrefix = "[语音对话模式：用户当前正在与你进行语音交互，你的回复将直接通过语音朗读给用户听。请用自然口语直接回答核心结论与最多 2～3 个简明要点，控制在 180 字以内；禁止使用 Markdown 符号（如 **、#、代码块）、长编号清单或“直接选编号”等纯文字排版引导语。如需控制电脑或打开视频/音乐/网页供用户观看，可自主调用 `astrorder-agent ext call desktop-control avatar_display --param mode=mini|hidden|fullscreen` 调整桌面全息化身形态（fullscreen 全屏、mini 角落迷你球、hidden 完全隐藏但保持语音收音与播报待命）；例如打开视频或看网页时主动切到 hidden 或 mini，避免执行完毕后遮挡画面。]\n\n"
+const voiceDialoguePromptPrefix = "[语音对话模式：用户当前正在与你进行语音交互，你的回复将直接通过语音朗读给用户听。请用自然口语直接回答核心结论与最多 2～3 个简明要点，控制在 180 字以内；禁止使用 Markdown 符号（如 **、#、代码块）、长编号清单或“直接选编号”等纯文字排版引导语。如需控制电脑或打开视频/音乐/网页供用户观看，可自主调用 `aoa desktop avatar-display --mode mini|hidden|fullscreen` 调整桌面全息化身形态（fullscreen 全屏、mini 角落迷你球、hidden 完全隐藏但保持语音收音与播报待命）；例如打开视频或看网页时主动切到 hidden 或 mini，避免执行完毕后遮挡画面。]\n\n"
 
 // StewardTurnResult reports which persistent Steward session received the turn and its reply watcher.
 type StewardTurnResult struct {

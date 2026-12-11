@@ -144,6 +144,7 @@ func buildSessionSkillScanRoots(p envtarget.Paths, agentFamily, ws string) []ses
 	case "codex":
 		if p.Codex != "" {
 			add(p.Codex+"/skills", "global", "codex")
+			add(pluginPackRoot(p.Codex, "codex")+"/skills", "plugin-pack", "codex")
 		}
 		if p.Agents != "" {
 			add(p.Agents+"/skills", "shared", "")
@@ -159,6 +160,7 @@ func buildSessionSkillScanRoots(p envtarget.Paths, agentFamily, ws string) []ses
 	case "hermes":
 		if p.Hermes != "" {
 			add(p.Hermes+"/skills", "global", "hermes")
+			add(pluginPackRoot(p.Hermes, "hermes")+"/skills", "plugin-pack", "hermes")
 		}
 		if p.Agents != "" {
 			add(p.Agents+"/skills", "shared", "")
@@ -173,6 +175,7 @@ func buildSessionSkillScanRoots(p envtarget.Paths, agentFamily, ws string) []ses
 	default:
 		if p.Codex != "" {
 			add(p.Codex+"/skills", "global", "codex")
+			add(pluginPackRoot(p.Codex, "codex")+"/skills", "plugin-pack", "codex")
 		}
 		if agyRoot != "" {
 			add(agyRoot+"/skills", "global", "antigravity")
@@ -180,6 +183,7 @@ func buildSessionSkillScanRoots(p envtarget.Paths, agentFamily, ws string) []ses
 		}
 		if p.Hermes != "" {
 			add(p.Hermes+"/skills", "global", "hermes")
+			add(pluginPackRoot(p.Hermes, "hermes")+"/skills", "plugin-pack", "hermes")
 		}
 		if p.Grok != "" {
 			add(p.Grok+"/skills", "global", "grok")
@@ -391,6 +395,8 @@ func (s *Service) computeSessionSkills(ctx context.Context, targetID, agentFamil
 		dir := path.Dir(hit.Path)
 		if matched.kind == "global" || matched.kind == "shared" {
 			queueRead(path.Join(dir, officialManifestFile))
+		} else if matched.kind == "plugin-pack" {
+			queueRead(path.Join(path.Dir(matched.dir), officialManifestFile))
 		}
 		classified = append(classified, classifiedHit{hit: hit, root: *matched, dir: dir})
 	}
@@ -501,6 +507,37 @@ func (s *Service) computeSessionSkills(ctx context.Context, targetID, agentFamil
 			if disabledAgyPlugins[entry.pluginName] {
 				continue
 			}
+			if entry.pluginName == astrorderPluginPackName {
+				// Classify Astrorder's unified plugin pack skills identically to official/plugin skills.
+				nameKey := strings.ToLower(name)
+				ps, isEnabledPluginSkill := pluginSkillMeta[nameKey]
+				origin, source, displayName, pluginID := "official", "astrorder-installed", "", ""
+				if isEnabledPluginSkill {
+					origin, source, displayName, pluginID = "plugin", "astrorder-plugin-installed", strings.TrimSpace(ps.DisplayName), strings.TrimSpace(ps.PluginID)
+					if desc == "" {
+						desc = strings.TrimSpace(ps.Description)
+					}
+				} else if sk, ok := officialskills.GetOfficialSkill(name); ok {
+					displayName = sk.DisplayName
+					if desc == "" {
+						desc = sk.Description
+					}
+				}
+				addCandidate(SessionSkill{
+					Name:        name,
+					DisplayName: displayName,
+					Description: desc,
+					Path:        entry.hit.Path,
+					Scope:       "global",
+					Origin:      origin,
+					IsUser:      false,
+					Tier:        3,
+					Source:      source,
+					PluginID:    pluginID,
+					Agents:      []string{"antigravity"},
+				})
+				continue
+			}
 			addCandidate(SessionSkill{
 				Name:        name,
 				Description: desc,
@@ -515,10 +552,23 @@ func (s *Service) computeSessionSkills(ctx context.Context, targetID, agentFamil
 			continue
 		}
 
-		// Global or shared ~/.agents/skills entry
+		// Global, plugin-pack, or shared ~/.agents/skills entry
 		managedOfficial := false
 		managedPluginID := ""
-		if raw := readMap[path.Join(entry.dir, officialManifestFile)]; len(raw) > 0 {
+		if entry.root.kind == "plugin-pack" {
+			if raw := readMap[path.Join(path.Dir(entry.root.dir), officialManifestFile)]; len(raw) > 0 {
+				var pack pluginPackManifest
+				if json.Unmarshal(raw, &pack) == nil && pack.Owner == officialManifestOwner && pack.Version == astrorderPluginPackManifestVersion {
+					if pid, ok := pack.Skills[name]; ok {
+						if pid == "" {
+							managedOfficial = true
+						} else {
+							managedPluginID = pid
+						}
+					}
+				}
+			}
+		} else if raw := readMap[path.Join(entry.dir, officialManifestFile)]; len(raw) > 0 {
 			var manifest officialManifest
 			if json.Unmarshal(raw, &manifest) == nil && manifest.Owner == officialManifestOwner && manifest.Version == officialManifestVersion && manifest.Skill == name && manifest.Files["SKILL.md"] != "" {
 				if _, official := officialskills.GetOfficialSkill(name); official && manifest.PluginID == "" {

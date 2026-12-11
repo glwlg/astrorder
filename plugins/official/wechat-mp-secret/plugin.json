@@ -78,7 +78,7 @@
             "hint": "当前服务器出口 IP 未加入微信公众号 IP 白名单，请先在公众平台基本配置中添加白名单 IP。"
           }
         ],
-        "usage_examples": "# 方式 1（最安全 · 零明文代理，连 access_token 也不暴露）：\nastrorder-agent secrets http --alias {{alias}} --method POST \\\n  --url https://api.weixin.qq.com/cgi-bin/draft/add --auth token --body-file draft.json\n\n# 上传封面图 / 正文配图（multipart 零明文代理）：\nastrorder-agent secrets http --alias {{alias}} --method POST \\\n  --url https://api.weixin.qq.com/cgi-bin/material/add_material --query \"type=image\" \\\n  --auth token --multipart-file \"media=@cover.jpg\"\n\n# 方式 2（配合官方 SDK 如 wechatpy / silenceper/wechat，仅获取 2h 短期 token）：\nastrorder-agent secrets token --alias {{alias}}\n\n# 方式 3（本地反向代理基址，适配可配 API_BASE_URL 的 SDK）：\nastrorder-agent secrets gateway-url --alias {{alias}} --auth token"
+        "usage_examples": "# 方式 1（最安全 · 零明文代理，连 access_token 也不暴露）：\naoa secrets http --alias {{alias}} --method POST \\\n  --url https://api.weixin.qq.com/cgi-bin/draft/add --auth token --body-file draft.json\n\n# 上传封面图 / 正文配图（multipart 零明文代理）：\naoa secrets http --alias {{alias}} --method POST \\\n  --url https://api.weixin.qq.com/cgi-bin/material/add_material --query \"type=image\" \\\n  --auth token --multipart-file \"media=@cover.jpg\"\n\n# 方式 2（配合官方 SDK 如 wechatpy / silenceper/wechat，仅获取 2h 短期 token）：\naoa secrets token --alias {{alias}}\n\n# 方式 3（本地反向代理基址，适配可配 API_BASE_URL 的 SDK）：\naoa secrets gateway-url --alias {{alias}} --auth token"
       }
     ],
     "agent_skills": [

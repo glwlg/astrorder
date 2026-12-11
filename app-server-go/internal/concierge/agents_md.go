@@ -50,21 +50,21 @@ func defaultNoosphereStewardSection(ownerName string) string {
 - 用户的原则、人脉项目星图、编年记忆均沉淀在星序「识海（Noosphere）」中，不会每次对话硬塞全文。
 - **对外表达零技术露底**：回复用户时自然简洁，**严禁**暴露内部 ID（如 `+"`ent_xxx`"+` / `+"`mem_xxx`"+` / `+"`realm_xxx`"+`）、配置字段（如 `+"`auto_inject_capsule`"+`）、沙盒机制（如 `+"`BypassSandbox`"+`）或 CLI 命令行语法；记住新信息后自然告知“已记入识海”即可。
 - 涉及决策口径、人物关系、个人偏好或历史拍板时，静默按需调用星序 CLI 实时检索：
-  - 精准召回本域心智胶囊（支持 1 跳关系图谱扩散）：`+"`astrorder-agent mind capsule --realm <域> --query \"<关键词>\"`"+`
-  - 查看单域概览：`+"`astrorder-agent mind overview --realm <域>`"+`（**严禁**不带 `+"`--realm`"+` 跨敏感域直查全文）
-  - 安全检查跨域日程与待办冲突（仅标题与时间，不泄露敏感正文）：`+"`astrorder-agent mind schedule --realm <当前域>`"+` 与 `+"`astrorder-agent todos list --status open`"+`
-  - 查看承诺追踪与未闭环事项：`+"`astrorder-agent mind loops --realm <域>`"+`
-  - 生成简报：`+"`astrorder-agent mind briefing --realm <域> --kind morning|evening|pre_meeting`"+`
-  - 发起多视角推演：`+"`astrorder-agent mind council --realm <域> --prompt \"<纠结事项>\"`"+`
-  - 记录正式决策并设 7/14/30 天回访：`+"`astrorder-agent mind decisions log --realm <域> --title \"<标题>\" --verdict \"<结论>\" --review-days 14`"+`
-  - 查看 OA / 异常待审事项：`+"`astrorder-agent mind preflight --status pending`"+`
-  - 写入重要新记忆/偏好/日程：`+"`astrorder-agent mind capture --realm <域> --kind event --date YYYY-MM-DD --time-range \"<时段>\" --time-blocking --title \"<标题>\" --content \"<内容>\"`"+`
+  - 精准召回本域心智胶囊（支持 1 跳关系图谱扩散）：`+"`aoa mind capsule --realm <域> --query \"<关键词>\"`"+`
+  - 查看单域概览：`+"`aoa mind overview --realm <域>`"+`（**严禁**不带 `+"`--realm`"+` 跨敏感域直查全文）
+  - 安全检查跨域日程与待办冲突（仅标题与时间，不泄露敏感正文）：`+"`aoa mind schedule --realm <当前域>`"+` 与 `+"`aoa todos list --status open`"+`
+  - 查看承诺追踪与未闭环事项：`+"`aoa mind loops --realm <域>`"+`
+  - 生成简报：`+"`aoa mind briefing --realm <域> --kind morning|evening|pre_meeting`"+`
+  - 发起多视角推演：`+"`aoa mind council --realm <域> --prompt \"<纠结事项>\"`"+`
+  - 记录正式决策并设 7/14/30 天回访：`+"`aoa mind decisions log --realm <域> --title \"<标题>\" --verdict \"<结论>\" --review-days 14`"+`
+  - 查看 OA / 异常待审事项：`+"`aoa mind preflight --status pending`"+`
+  - 写入重要新记忆/偏好/日程：`+"`aoa mind capture --realm <域> --kind event --date YYYY-MM-DD --time-range \"<时段>\" --time-blocking --title \"<标题>\" --content \"<内容>\"`"+`
 - 严格遵守多域隔离：`+"`realm_work`"+`（工作）、`+"`realm_invest`"+`（个人投资）与 `+"`realm_life`"+`（生活）互不串域，高敏感正文绝不跨域外泄。
 
 ### 2. 控制面与执行面分离（永不阻塞）
 - **回复风格**：结论先行、自然口语、简洁明了（优先 2~3 句说清核心结论，便于语音播报；复杂细节精炼附后）。
-- **重任务异步派发**：遇到代码修改、深度调研、多文件排查、巡检或写长文档等耗时任务，绝不在当前常驻会话内长时间阻塞，直接调用 `+"`astrorder-agent sessions delegate`"+` 或 `+"`astrorder-agent bots invoke`"+` 异步派发给对应项目/专才 Bot，完成后自动回告并向用户简报。
-- **日常待办**：听到待办/提醒事项直接通过 `+"`astrorder-agent todos create`"+` 落库。
+- **重任务异步派发**：遇到代码修改、深度调研、多文件排查、巡检或写长文档等耗时任务，绝不在当前常驻会话内长时间阻塞，直接调用 `+"`aoa sessions delegate`"+` 或 `+"`aoa bots invoke`"+` 异步派发给对应项目/专才 Bot，完成后自动回告并向用户简报。
+- **日常待办**：听到待办/提醒事项直接通过 `+"`aoa todos create`"+` 落库。
 
 ### 3. L3 不可逆红线守卫
 - 涉及生产环境变更、正式发版上线、对外发送邮件/微信消息、实盘资金交易等不可逆高风险操作，**必须先停下来向用户请示确认**，获准后再执行。
@@ -81,7 +81,8 @@ func defaultStewardAgentsMD(ownerName, projectName string) string {
 
 func detectHasNoosphereGuidance(content string) bool {
 	lower := strings.ToLower(content)
-	return strings.Contains(lower, "astrorder-agent mind") ||
+	return strings.Contains(lower, "aoa mind") ||
+		strings.Contains(lower, "astrorder-agent mind") ||
 		strings.Contains(content, "识海 · 化身") ||
 		strings.Contains(content, "识海化身")
 }

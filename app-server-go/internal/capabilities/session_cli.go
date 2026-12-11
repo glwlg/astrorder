@@ -17,6 +17,49 @@ import (
 	"astrorder.dev/app-server/internal/envtarget"
 )
 
+var supportedCLIBinaryNames = []string{"aoa.exe", "aoa", "astrorder-agent.exe", "astrorder-agent"}
+
+func isSupportedCLIBinaryName(name string) bool {
+	for _, candidate := range supportedCLIBinaryNames {
+		if name == candidate {
+			return true
+		}
+	}
+	return false
+}
+
+func canonicalCLIBinaryName(name string) string {
+	if strings.HasSuffix(strings.ToLower(strings.TrimSpace(name)), ".exe") {
+		return "aoa.exe"
+	}
+	return "aoa"
+}
+
+func removeObsoleteLegacyCLIs(ctx context.Context, env envtarget.Env, home, folder string, oldFiles, newFiles map[string]string) {
+	removedAny := false
+	for _, name := range supportedCLIBinaryNames {
+		legacyRel := "scripts/" + name
+		if newFiles[legacyRel] != "" {
+			continue
+		}
+		isOldAstrorderAgent := name == "astrorder-agent" || name == "astrorder-agent.exe"
+		if oldFiles[legacyRel] != "" || isOldAstrorderAgent {
+			full := path.Join(folder, legacyRel)
+			if checkOfficialTarget(ctx, env, home, full) == nil {
+				if env.Remove(ctx, full) == nil {
+					removedAny = true
+				}
+			}
+		}
+	}
+	if removedAny {
+		scriptsDir := path.Join(folder, "scripts")
+		if entries, err := env.ListDir(ctx, scriptsDir); err == nil && len(entries) == 0 {
+			_ = env.RemoveAll(ctx, scriptsDir)
+		}
+	}
+}
+
 type SessionCLIStatus struct {
 	Ready   bool   `json:"ready"`
 	Message string `json:"message"`
@@ -122,7 +165,7 @@ func (s *Service) SessionCLI(ctx context.Context, id string, install bool) (*Ses
 	if err != nil {
 		return nil, err
 	}
-	if bin != "astrorder-agent" && bin != "astrorder-agent.exe" {
+	if !isSupportedCLIBinaryName(bin) {
 		return nil, envtarget.Errorf(422, "CLI 制品名称无效")
 	}
 	// Preserve byte-identical bindings because existing modules hash this file.
@@ -150,52 +193,95 @@ func (s *Service) SessionCLI(ctx context.Context, id string, install bool) (*Ses
 			return nil, transportReadErr
 		}
 	}
-	if err := d.env.Write(ctx, callerPath, caller, 0600); err != nil {
-		return nil, err
+	callerChanged := readErr != nil || !bytes.Equal(before, caller)
+	if callerChanged {
+		if err := d.env.Write(ctx, callerPath, caller, 0600); err != nil {
+			return nil, err
+		}
 	}
 	rollback := func() {
 		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancel()
-		if transport != nil {
+		if transport != nil && (transportReadErr != nil || !bytes.Equal(oldTransport, transport)) {
 			if transportReadErr == nil {
 				_ = d.env.Write(rctx, transportPath, oldTransport, 0600)
 			} else {
 				_ = d.env.Remove(rctx, transportPath)
 			}
 		}
-		if readErr == nil {
-			_ = d.env.Write(rctx, callerPath, before, 0600)
-		} else {
-			_ = d.env.Remove(rctx, callerPath)
+		if callerChanged {
+			if readErr == nil {
+				_ = d.env.Write(rctx, callerPath, before, 0600)
+			} else {
+				_ = d.env.Remove(rctx, callerPath)
+			}
 		}
 	}
-	stored, err := d.env.Read(ctx, callerPath)
-	if err != nil || !bytes.Equal(stored, caller) {
-		rollback()
-		return nil, envtarget.Errorf(502, "身份绑定回读校验失败，已尝试还原")
+	if callerChanged {
+		stored, err := d.env.Read(ctx, callerPath)
+		if err != nil || !bytes.Equal(stored, caller) {
+			rollback()
+			return nil, envtarget.Errorf(502, "身份绑定回读校验失败，已尝试还原")
+		}
 	}
 	skill, _ := officialskills.GetOfficialSkill("astrorder-sessions")
-	folder := path.Join(d.home, "skills", skill.Name)
-	files := map[string][]byte{"SKILL.md": officialskills.RenderOfficialSkill(*skill, d.home), "scripts/" + bin: binary}
-	if err := writeOfficialFiles(ctx, d.env, folder, d.kind, skill.Name, files, func() error {
-		if transport != nil {
+	if supportsPluginPack(d.kind) {
+		if transport != nil && (transportReadErr != nil || !bytes.Equal(oldTransport, transport)) {
 			if err := d.env.Write(ctx, transportPath, transport, 0600); err != nil {
-				return err
+				rollback()
+				return nil, err
 			}
 			stored, err := d.env.Read(ctx, transportPath)
 			if err != nil || !bytes.Equal(stored, transport) {
-				return envtarget.Errorf(502, "星序连接配置回读失败")
+				rollback()
+				return nil, envtarget.Errorf(502, "星序连接配置回读失败")
 			}
 		}
-		_, _, err := readVerifiedCLI(ctx, d.env, d.home, path.Join(folder, "scripts", bin), bin, payloadHash(binary))
-		return err
-	}); err != nil {
+		specs := []packSkillSpec{{Name: skill.Name, RawContent: skill.Content, RequiresCLI: true}}
+		if pack, ok := readPluginPackManifest(ctx, d.env, d.home, pluginPackRoot(d.home, d.kind)); ok {
+			for installedName, pid := range pack.Skills {
+				if installedName == skill.Name || pid != "" {
+					continue
+				}
+				if official, ok := officialskills.GetOfficialSkill(installedName); ok {
+					specs = append(specs, packSkillSpec{Name: official.Name, RawContent: official.Content, RequiresCLI: official.RequiresCLI})
+				}
+			}
+		}
+		if _, _, _, err := syncPluginPack(ctx, d.env, d.home, d.kind, caller, bin, binary, specs, false, packVerifyComplete); err != nil {
+			rollback()
+			return nil, err
+		}
+		removeManagedLooseSkillDirSafely(ctx, d.env, d.home, path.Join(d.home, "skills", "astrorder"), d.kind)
+		status.Ready = true
+		status.Message = "已配置并核验"
+		return status, nil
+	}
+	folder := path.Join(d.home, "skills", skill.Name)
+	if transport != nil && (transportReadErr != nil || !bytes.Equal(oldTransport, transport)) {
+		if err := d.env.Write(ctx, transportPath, transport, 0600); err != nil {
+			rollback()
+			return nil, err
+		}
+		stored, err := d.env.Read(ctx, transportPath)
+		if err != nil || !bytes.Equal(stored, transport) {
+			rollback()
+			return nil, envtarget.Errorf(502, "星序连接配置回读失败")
+		}
+	}
+	if _, _, err := ensureSharedLooseCLI(ctx, d.env, d.home, d.kind, bin, binary, payloadHash(caller), packVerifyComplete); err != nil {
+		rollback()
+		return nil, err
+	}
+	files := map[string][]byte{"SKILL.md": renderLooseSkillMD(skill.Content, d.home, bin)}
+	if err := writeOfficialFiles(ctx, d.env, folder, d.kind, skill.Name, files); err != nil {
 		rollback()
 		return nil, err
 	}
 	if err := applyOfficialCLIRefresh(ctx, d.env, d.home, d.kind, bin, binary, refresh); err != nil {
 		return nil, envtarget.Errorf(502, "会话 CLI 已配置，但其他官方技能的客户端更新失败：%s", err.Error())
 	}
+	removeManagedLooseSkillDirSafely(ctx, d.env, d.home, path.Join(d.home, "skills", "astrorder"), d.kind)
 	status.Ready = true
 	status.Message = "已配置并核验"
 	return status, nil
@@ -209,13 +295,22 @@ func (s *Service) bundledSessionCLI(ctx context.Context, env envtarget.Env) (str
 		return "", nil, err
 	}
 	base := filepath.Dir(exe)
-	name := "astrorder-agent"
+	ext := ""
 	file := ""
 	if env.IsLocal() {
 		if runtime.GOOS == "windows" {
-			name += ".exe"
+			ext = ".exe"
 		}
-		file = filepath.Join(base, name)
+		for _, candidate := range []string{"aoa" + ext, "astrorder-agent" + ext} {
+			p := filepath.Join(base, candidate)
+			if _, statErr := os.Stat(p); statErr == nil {
+				file = p
+				break
+			}
+		}
+		if file == "" {
+			file = filepath.Join(base, "aoa"+ext)
+		}
 	} else {
 		result, err := env.Shell(ctx, "uname -s; uname -m", nil)
 		if err != nil {
@@ -235,12 +330,21 @@ func (s *Service) bundledSessionCLI(ctx context.Context, env envtarget.Env) (str
 			return "", nil, envtarget.Errorf(422, "目标 CPU 架构暂不支持星序 CLI")
 		}
 		platform := "linux-" + arch
-		file = filepath.Join(base, "helpers", platform, name)
-		if _, statErr := os.Stat(file); statErr != nil && s.EnsureHelper != nil {
-			if ensured, ensureErr := s.EnsureHelper(ctx, platform, name); ensureErr == nil && ensured != "" {
-				file = ensured
-			} else if ensureErr != nil {
-				return "", nil, envtarget.Errorf(503, "按需下载目标平台星序 CLI (%s) 失败：%v", platform, ensureErr)
+		for _, candidate := range []string{"aoa", "astrorder-agent"} {
+			p := filepath.Join(base, "helpers", platform, candidate)
+			if _, statErr := os.Stat(p); statErr == nil {
+				file = p
+				break
+			}
+		}
+		if file == "" {
+			file = filepath.Join(base, "helpers", platform, "astrorder-agent")
+			if s.EnsureHelper != nil {
+				if ensured, ensureErr := s.EnsureHelper(ctx, platform, "astrorder-agent"); ensureErr == nil && ensured != "" {
+					file = ensured
+				} else if ensureErr != nil {
+					return "", nil, envtarget.Errorf(503, "按需下载目标平台星序 CLI (%s) 失败：%v", platform, ensureErr)
+				}
 			}
 		}
 	}
@@ -248,5 +352,5 @@ func (s *Service) bundledSessionCLI(ctx context.Context, env envtarget.Env) (str
 	if err != nil {
 		return "", nil, envtarget.Errorf(503, "安装包缺少目标平台星序 CLI 制品：%s", file)
 	}
-	return name, data, nil
+	return "aoa" + ext, data, nil
 }

@@ -1,6 +1,6 @@
 ---
 name: learning-radar-mentor
-description: 执行星序「成长雷达」的 4 路工作痕迹深度侦察、高信噪比盲区制卡与 CLI 原子回写（astrorder-agent learning ingest）。每当收到扫描派单（evidence-pack.json）时必须先阅读本技能。
+description: 执行星序「成长雷达」的 4 路工作痕迹深度侦察、高信噪比盲区制卡与 CLI 原子回写（aoa learning ingest）。每当收到扫描派单（evidence-pack.json）时必须先阅读本技能。
 ---
 
 # 成长雷达盲区侦察与精品制卡 SOP（Learning Radar Scout）
@@ -26,9 +26,9 @@ description: 执行星序「成长雷达」的 4 路工作痕迹深度侦察、�
    - **自问**：*「如果这段 AI 刚写完的代码明天在线上炸了，用户能不能一眼看懂它在干嘛、为什么这么写？」*
 2. **高频卡点侦察（`category: "recurring_friction"`）**：
    - 关注消息轮次高、标题或片段中出现「为什么」「怎么还是」「报毒」「不生效」「冲突」「卡住」的会话。
-   - **必做动作**：调用 `astrorder-agent sessions read --key <KEY> --limit 30` 查看来回拉扯的真实上下文，找出反复受挫背后的**底层心智模型缺口**。
+   - **必做动作**：调用 `aoa sessions read --key <KEY> --limit 30` 查看来回拉扯的真实上下文，找出反复受挫背后的**底层心智模型缺口**。
 3. **报错模式侦察（`category: "failure_pattern"`）**：
-   - 关注失败任务与 GitLab CI 失败线索，必要时运行 `astrorder-agent gitlab pipelines` / `astrorder-agent gitlab log --job-id <ID>`。
+   - 关注失败任务与 GitLab CI 失败线索，必要时运行 `aoa gitlab pipelines` / `aoa gitlab log --job-id <ID>`。
    - **过滤噪音**：一次性拼写错误、临时网络抖动**不是**学习盲区；只有「同构错误反复发生」或「隐蔽底层机制导致的踩坑」才值得立卡。
 4. **新涉足领域侦察（`category: "new_domain"`）**：
    - 从会议纪要、新引入库或跨栈尝试中，提炼值得建立清晰心智框架的新概念。
@@ -126,6 +126,6 @@ description: 执行星序「成长雷达」的 4 路工作痕迹深度侦察、�
 
 执行原子回写：
 ```bash
-astrorder-agent learning ingest --run-id "<RUN_ID>" --file "<JSON路径>"
+aoa learning ingest --run-id "<RUN_ID>" --file "<JSON路径>"
 ```
 回写成功后，用精炼清晰的分点中文向用户汇报本次扫描结果（发现了哪几张卡、为什么最值得先看哪一张）。

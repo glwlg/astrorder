@@ -9,10 +9,10 @@ description: 使用 Hello Extension 示例插件回显消息并检查当前工�
 
 1. 查看当前已启用的全部插件扩展能力：
    ```bash
-   astrorder-agent ext list
+   aoa ext list
    ```
 
 2. 调用 `hello-plugin` 提供的 `echo` 能力（会自动携带当前会话的工作区和连接上下文）：
    ```bash
-   astrorder-agent ext call hello-plugin echo --json '{"message": "hello from agent"}'
+   aoa ext call hello-plugin echo --json '{"message": "hello from agent"}'
    ```

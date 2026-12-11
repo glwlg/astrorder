@@ -74,33 +74,33 @@ func BuildRealmNightlyPrompt(realm Realm) string {
 	var b strings.Builder
 	b.WriteString(fmt.Sprintf("请执行「%s」域（realm_id: %s，定位：%s）的夜间整理与高价值知识点沉淀任务。\n\n", realmName, realmID, subtitle))
 	b.WriteString("【执行步骤】\n")
-	b.WriteString(fmt.Sprintf("1. 先调用 `astrorder-agent mind realms projects --realm %s`，查看当前已归属本域的 `matched_projects` 以及星序中全部待评估项目 `unmatched_projects`。\n\n", realmID))
+	b.WriteString(fmt.Sprintf("1. 先调用 `aoa mind realms projects --realm %s`，查看当前已归属本域的 `matched_projects` 以及星序中全部待评估项目 `unmatched_projects`。\n\n", realmID))
 
 	b.WriteString("2. **若 `matched_projects` 为空（本域尚未关联任何项目）**：\n")
-	b.WriteString(fmt.Sprintf("   - 结合 `unmatched_projects`（项目名、工作区路径、已有标签）与近期会话（`astrorder-agent sessions list`），判断哪些项目大概率归属「%s」（定位：%s）。\n", realmName, subtitle))
+	b.WriteString(fmt.Sprintf("   - 结合 `unmatched_projects`（项目名、工作区路径、已有标签）与近期会话（`aoa sessions list`），判断哪些项目大概率归属「%s」（定位：%s）。\n", realmName, subtitle))
 	b.WriteString("   - **不要**直接修改项目标签；请为每个高置信度候选项目提交待确认提案留给用户明日一键确认（确认后系统会自动为该项目打标）：\n")
-	b.WriteString(fmt.Sprintf("     `astrorder-agent mind proposals create --realm %s --kind project_binding --title \"建议将项目「<项目名>」归入%s域\" --summary \"<简明判断理由>\" --project-key \"<id>\" --project-name \"<项目名>\" --workspace \"<路径>\" --tag \"%s\"`\n\n", realmID, realmName, defaultTag))
+	b.WriteString(fmt.Sprintf("     `aoa mind proposals create --realm %s --kind project_binding --title \"建议将项目「<项目名>」归入%s域\" --summary \"<简明判断理由>\" --project-key \"<id>\" --project-name \"<项目名>\" --workspace \"<路径>\" --tag \"%s\"`\n\n", realmID, realmName, defaultTag))
 
 	b.WriteString("3. **若 `matched_projects` 非空**：\n")
 	if isWork {
-		b.WriteString(fmt.Sprintf("   - 调用 `astrorder-agent sessions digest --tag \"%s\" --since 24h` 与 `astrorder-agent sessions list` 找出过去 24 小时归属上述已匹配项目的活跃会话（**务必跳过所有 `noosphere-realms/*` 托管会话**，避免重复提取）；对真正包含拍板决策、架构规则或关键问题定调的会话，调用 `astrorder-agent sessions read` 通读完整上下文后再提炼，不要只看单句碎片；同时调用 `astrorder-agent meetings list` 核对近期会议纪要。\n", defaultTag))
+		b.WriteString(fmt.Sprintf("   - 调用 `aoa sessions digest --tag \"%s\" --since 24h` 与 `aoa sessions list` 找出过去 24 小时归属上述已匹配项目的活跃会话（**务必跳过所有 `noosphere-realms/*` 托管会话**，避免重复提取）；对真正包含拍板决策、架构规则或关键问题定调的会话，调用 `aoa sessions read` 通读完整上下文后再提炼，不要只看单句碎片；同时调用 `aoa meetings list` 核对近期会议纪要。\n", defaultTag))
 	} else {
-		b.WriteString(fmt.Sprintf("   - 调用 `astrorder-agent sessions digest --tag \"%s\" --since 24h` 与 `astrorder-agent sessions list` 找出过去 24 小时归属上述已匹配项目的活跃会话（**务必跳过所有 `noosphere-realms/*` 托管会话**，避免重复提取）；对高价值会话调用 `astrorder-agent sessions read` 通读完整上下文后再提炼，不要只看单句碎片。\n", defaultTag))
+		b.WriteString(fmt.Sprintf("   - 调用 `aoa sessions digest --tag \"%s\" --since 24h` 与 `aoa sessions list` 找出过去 24 小时归属上述已匹配项目的活跃会话（**务必跳过所有 `noosphere-realms/*` 托管会话**，避免重复提取）；对高价值会话调用 `aoa sessions read` 通读完整上下文后再提炼，不要只看单句碎片。\n", defaultTag))
 	}
-	b.WriteString(fmt.Sprintf("   - 调用 `astrorder-agent mind overview --realm %s`，对照本域已有记忆、星体与原则去重。\n", realmID))
+	b.WriteString(fmt.Sprintf("   - 调用 `aoa mind overview --realm %s`，对照本域已有记忆、星体与原则去重。\n", realmID))
 	b.WriteString("   - **独立知识点硬标准（宁缺毋滥，达不到标准一律不提提案）**：\n")
 	b.WriteString("     - **自包含（脱离原对话也能 10 秒看懂）**：每条沉淀必须是完整、独立的知识点/决策结论/长期规则，必须写清「所属项目或场景背景 → 面临的核心问题/硬约束 → 最终拍板结论与可复用参数/红线/责任边界」。\n")
 	b.WriteString("     - **严禁照搬对话碎片**：绝不允许出现“关键指令：确认，请按上述方案执行”“结论要点：1. 2.”这类缺少前因后果的原始片段摘抄。\n")
 	b.WriteString("     - **过滤一次性过程噪音**：临时排障日志、单次代码修改流水账、git commit 列表、SQL 上线检查清单、`file:///` 路径链接或杂乱 Markdown 符号一律不进识海；仅沉淀未来决策/复用真正有用的长期知识（拍板结论、架构红线、承诺截止日、个人偏好、明确时间占用的日程、已验证的人物/系统关系）。\n")
 	b.WriteString("   - 符合上述标准的高价值知识点，通过以下命令提交为待确认提案：\n")
-	b.WriteString(fmt.Sprintf("     `astrorder-agent mind proposals create --realm %s --kind memory|relation|principle|entity --title \"<精准自包含的知识点标题>\" --summary \"<背景 + 核心约束 + 可复用结论的完整自然中文陈述>\" ...`\n", realmID))
+	b.WriteString(fmt.Sprintf("     `aoa mind proposals create --realm %s --kind memory|relation|principle|entity --title \"<精准自包含的知识点标题>\" --summary \"<背景 + 核心约束 + 可复用结论的完整自然中文陈述>\" ...`\n", realmID))
 	b.WriteString("   - 若今日未产生值得长期沉淀的新增知识点，请直接汇报“今日无新增高价值知识点”，不要硬凑提案。\n\n")
 
 	b.WriteString("4. **复盘近期决策案例并提炼原则**：\n")
-	b.WriteString(fmt.Sprintf("   - 调用 `astrorder-agent mind cases list --realm %s`，重点审阅本尊对已挂载工具工单的决策案例（尤其是 `agreed: false` 且带有 `user_reason` 的人工纠偏记录，以及重复出现的同类型放行/退回模式）。\n", realmID))
-	b.WriteString("   - 若发现清晰的重复判断规律或值得长期固化的边界/红线/习惯，请通过 `astrorder-agent mind proposals create --realm " + realmID + " --kind principle --title \"<简洁原则标题>\" --summary \"<清晰的判定准则与适用边界>\"` 提交原则优化/新增提案留给本尊明日一键确认。\n\n")
+	b.WriteString(fmt.Sprintf("   - 调用 `aoa mind cases list --realm %s`，重点审阅本尊对已挂载工具工单的决策案例（尤其是 `agreed: false` 且带有 `user_reason` 的人工纠偏记录，以及重复出现的同类型放行/退回模式）。\n", realmID))
+	b.WriteString("   - 若发现清晰的重复判断规律或值得长期固化的边界/红线/习惯，请通过 `aoa mind proposals create --realm " + realmID + " --kind principle --title \"<简洁原则标题>\" --summary \"<清晰的判定准则与适用边界>\"` 提交原则优化/新增提案留给本尊明日一键确认。\n\n")
 
-	b.WriteString("5. **沙盒执行提示**：`astrorder-agent` 需读取技能目录旁的 `.token` 凭据并访问本机服务；若受限沙盒下返回 `Missing Astrorder agent token` 或网络被阻断，请直接以 `BypassSandbox: true` 重试该命令。")
+	b.WriteString("5. **沙盒执行提示**：`aoa` 需读取技能目录旁的 `.token` 凭据并访问本机服务；若受限沙盒下返回 `Missing Astrorder agent token` 或网络被阻断，请直接以 `BypassSandbox: true` 重试该命令。")
 	return b.String()
 }
 

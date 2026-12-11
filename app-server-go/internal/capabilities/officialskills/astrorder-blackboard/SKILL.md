@@ -5,11 +5,11 @@ description: Use when reading or writing the Astrorder blackboard.
 
 # Astrorder Blackboard
 
-The Astrorder blackboard is the shared mission state for multi-agent work: task status, specifications, findings and artifacts. Use the native CLI `astrorder-agent`, never MCP.
+The Astrorder blackboard is the shared mission state for multi-agent work: task status, specifications, findings and artifacts. Use the native CLI `aoa`, never MCP.
 
 ## Executable Location & Caller Identity
 
-Use this installed skill's verified sibling executable: `<skill_dir>/scripts/astrorder-agent.exe` on Windows or `<skill_dir>/scripts/astrorder-agent` on Unix. Resolve `<skill_dir>` from the Agent's skill loader, never from cwd or an assumed PATH. In commands below, `astrorder-agent` means that exact executable.
+Use this installed skill's verified sibling executable: `<skill_dir>/scripts/aoa.exe` on Windows or `<skill_dir>/scripts/aoa` on Unix. Resolve `<skill_dir>` from the Agent's skill loader, never from cwd or an assumed PATH. In commands below, `aoa` means that exact executable.
 
 Caller identity binding (`agent_id`, `connection_id`, `profile_name`, `runtime`) is resolved by the runtime:
 - **Hermes**: Automatically discovers `<home>/astrorder-caller.json` and uses `HERMES_SESSION_ID`.
@@ -28,10 +28,10 @@ The runtime derives the calling session; never pass, guess or persist a session 
 Every call writes one UTF-8 JSON object to a file, then passes that file:
 
 ```bash
-astrorder-agent invoke blackboard.get --input-file "<PATH_TO_INPUT.json>"
+aoa invoke blackboard.get --input-file "<PATH_TO_INPUT.json>"
 ```
 
-Never inline large payloads with `--input`; use `--input-file`. Run `astrorder-agent catalog` to confirm the current fields before constructing a payload.
+Never inline large payloads with `--input`; use `--input-file`. Run `aoa catalog` to confirm the current fields before constructing a payload.
 
 ## Read (`blackboard.get`)
 

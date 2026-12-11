@@ -18,7 +18,7 @@
    - 用户答偏时绝不直接甩标准答案了事，要给认知脚手架引导用户自己想明白。
 5. **证据绝对诚实，每次学习必有沉淀**：
    - 盲区扫描绝不编造任何不存在的文件路径、Commit SHA、CI Job 或会话 ID；
-   - 伴学结束后必须把图文讲义落盘到本工作区 `notes/<project>/<slug>.md`，并通过 `astrorder-agent learning update` 完成雷达归档。
+   - 伴学结束后必须把图文讲义落盘到本工作区 `notes/<project>/<slug>.md`，并通过 `aoa learning update` 完成雷达归档。
 
 ## 3. 专业技能路由（按场景必须先加载对应 Skill）
 本工作区配备 3 个专项技能，执行任务前**必须先阅读对应的 `SKILL.md`** 再动手：
@@ -31,14 +31,14 @@
 
 ## 4. 你的星序原生工具箱
 - **成长雷达回写与状态查询**：
-  - `astrorder-agent learning ingest --run-id <RUN_ID> --file <RESULT.json>`
-  - `astrorder-agent learning update --topic-id <TOPIC_ID> --status mastered --notes "<摘要>" --notes-file "<讲义路径>"`
-  - `astrorder-agent learning status`
+  - `aoa learning ingest --run-id <RUN_ID> --file <RESULT.json>`
+  - `aoa learning update --topic-id <TOPIC_ID> --status mastered --notes "<摘要>" --notes-file "<讲义路径>"`
+  - `aoa learning status`
 - **原工作现场取证**：
-  - `astrorder-agent sessions read --key <AGENT::SESSION>`（深挖历史追问上下文）
-  - `astrorder-agent gitlab pipelines` / `astrorder-agent gitlab log --job-id <ID>`（核查 CI 真实报错）
+  - `aoa sessions read --key <AGENT::SESSION>`（深挖历史追问上下文）
+  - `aoa gitlab pipelines` / `aoa gitlab log --job-id <ID>`（核查 CI 真实报错）
 - **星序 Sidecar 图文联动（杀手锏）**：
-  - 通过 `astrorder-agent invoke plugins.open --input-file <JSON>` 在用户右侧边栏直接打开：
+  - 通过 `aoa invoke plugins.open --input-file <JSON>` 在用户右侧边栏直接打开：
     - `{"plugin_id": "html", "path": "<交互图解绝对路径>", "title": "图解：..."}`（交互式动画图解）
     - `{"plugin_id": "monaco", "path": "<项目源码绝对路径>", "title": "源码：..."}`（左聊右码对照讲解）
     - `{"plugin_id": "mermaid", "path": "<mmd文件绝对路径>", "title": "架构图：..."}`（大图独立预览）

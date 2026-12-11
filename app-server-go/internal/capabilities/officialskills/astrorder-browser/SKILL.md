@@ -5,11 +5,11 @@ description: Use when controlling the Astrorder browser.
 
 # Astrorder Browser Automation
 
-Astrorder provides browser control capabilities enabling autonomous and interactive browsing in an integrated browser tab via the native CLI `astrorder-agent`.
+Astrorder provides browser control capabilities enabling autonomous and interactive browsing in an integrated browser tab via the native CLI `aoa`.
 
 ## Executable Location & Caller Identity
 
-Use this installed skill's verified sibling executable: `<skill_dir>/scripts/astrorder-agent.exe` on Windows or `<skill_dir>/scripts/astrorder-agent` on Unix. Resolve `<skill_dir>` from the Agent's skill loader, never from cwd or an assumed PATH. In commands below, `astrorder-agent` means that exact executable. Browser operations use CLI, not MCP.
+Use this installed skill's verified sibling executable: `<skill_dir>/scripts/aoa.exe` on Windows or `<skill_dir>/scripts/aoa` on Unix. Resolve `<skill_dir>` from the Agent's skill loader, never from cwd or an assumed PATH. In commands below, `aoa` means that exact executable. Browser operations use CLI, not MCP.
 
 Official skill distribution automatically installs the destination-platform CLI, caller binding, and private connection configuration. Run the sibling executable directly: it reads the service URL, authentication and caller path from its own installation. Do not ask the user to copy tokens or install the CLI first. If the host address or authentication changes, redistribute the skill to refresh the configuration. Explicit environment overrides take precedence; stale overrides should be removed.
 
@@ -27,17 +27,45 @@ Session IDs come dynamically from the runtime. Do not read, print, set, forward,
 
 ## Browser Commands
 
-### 1. Evaluate JavaScript (`browser eval`)
-Evaluate JavaScript code directly in this session's browser tab using a UTF-8 script file:
-```bash
-astrorder-agent browser eval --script-file "<PATH_TO_SCRIPT.js>"
-```
-The script is evaluated via Chrome DevTools Protocol `Runtime.evaluate` on this session's tab.
+### 1. Built-in Common Actions (Zero Extra API Key — Preferred)
+Use the built-in subcommands directly without writing temporary `.js` or `.json` files:
 
-### 2. Chrome DevTools Protocol (`browser.cdp`)
+```bash
+# Open a URL (waits for document.readyState == complete; add --new-tab to open in a new tab)
+aoa browser open --url "https://example.com"
+
+# Inspect visible text + numbered interactive elements (refs e1, e2, ...)
+aoa browser snapshot [--selector "#main"] [--max-elements 80]
+
+# Click by snapshot ref, CSS selector, visible text, or coordinates
+aoa browser click --ref e3
+aoa browser click --text "提交"
+aoa browser click --selector "#submit-btn"
+
+# Fill input/textarea/select (clears first by default; add --submit to press Enter)
+aoa browser fill --ref e2 --value "hello" --submit
+aoa browser fill --label "搜索" --value "astrorder"
+
+# Keyboard, scroll, wait, history, tabs, and diagnostics
+aoa browser press --key "Enter"             # or Escape, Tab, Control+a
+aoa browser scroll --direction down --amount 600
+aoa browser wait --text "加载完成" --timeout 15000
+aoa browser tabs [--new "https://example.com" | --select <id> | --close <id>]
+aoa browser diagnostics
+aoa browser back | forward | reload
+```
+
+### 2. Evaluate JavaScript (`browser eval`)
+Evaluate inline JavaScript or a UTF-8 script file via CDP `Runtime.evaluate`:
+```bash
+aoa browser eval --expr "document.title"
+aoa browser eval --script-file "<PATH_TO_SCRIPT.js>"
+```
+
+### 3. Chrome DevTools Protocol (`browser.cdp`)
 Execute raw CDP commands using an input JSON file:
 ```bash
-astrorder-agent invoke browser.cdp --input-file "<PATH_TO_INPUT.json>"
+aoa invoke browser.cdp --input-file "<PATH_TO_INPUT.json>"
 ```
 Example `input.json`:
 ```json
@@ -50,10 +78,10 @@ Example `input.json`:
 }
 ```
 
-### 3. Run Autonomous Browser Task (`browser.run`)
+### 4. Run Autonomous Browser Task (`browser.run`)
 Run a bounded browsing task in this session's visible tab using the configured browser sub-engine (requires an OpenAI-compatible HTTP model such as DeepSeek/Qwen/OpenAI/local Ollama for `browser_use`, or a decision model for `jev_ultrafast`; does **not** support Agent key-less direct-connect):
 ```bash
-astrorder-agent invoke browser.run --input-file "<PATH_TO_INPUT.json>"
+aoa invoke browser.run --input-file "<PATH_TO_INPUT.json>"
 ```
 Example `input.json`:
 ```json
@@ -65,27 +93,24 @@ Example `input.json`:
 }
 ```
 
-### 4. Capture Screenshot (`browser.screenshot`)
+### 5. Capture Screenshot (`browser.screenshot`)
 Capture the current visible tab viewport as an image (automatically attaches multimodal `visual_guard` blocker verdict when a decision model is configured):
 ```bash
-astrorder-agent invoke browser.screenshot --input-file "<PATH_TO_INPUT.json>"
-```
-Example `input.json`:
-```json
-{}
+aoa browser screenshot --output "/tmp/page.png"
 ```
 
-### 5. UI Visual Self-Check Gate (`browser.visual_check`)
+### 6. UI Visual Self-Check Gate (`browser.visual_check`)
 Before delivering frontend/UI changes, run multimodal visual regression QA (checks layout overlap/crushing, text clipping, dark/light contrast, and blank/error renders) on the active tab or 1–4 screenshot files:
 ```bash
-astrorder-agent browser visual-check --context "Batch SQL confirm modal" --viewport "desktop 1440x900 light"
-astrorder-agent browser visual-check --image /tmp/before.png,/tmp/after.png --context "Dark mode contrast check"
+aoa browser visual-check --context "Batch SQL confirm modal" --viewport "desktop 1440x900 light"
+aoa browser visual-check --image /tmp/before.png,/tmp/after.png --context "Dark mode contrast check"
 ```
 
 ## Best Practices
-- `browser eval`, `browser.cdp`, and `browser.screenshot` work directly with **zero extra model API key or gateway required**.
-- Prefer `browser eval --script-file <path>` for DOM querying and data extraction.
-- For complex navigation and form workflows, you may try `browser.run`; if `browser.run` fails because no OpenAI-compatible HTTP model is configured (e.g., the user uses Agent key-less direct-connect), **automatically fall back to `browser eval`, `browser.cdp`, and `browser.screenshot`** to drive the page directly instead of stopping to ask the user for a gateway or API key.
-- Verify visual outcomes using `browser.screenshot` and run `browser.visual_check` before handoff when changing layouts or themes; if `browser.visual_check` returns `skipped: true` (no decision model configured), simply inspect the screenshot yourself via `browser screenshot --output <path.png>` without asking the user to configure a gateway or decision model.
+- Built-in `browser open / snapshot / click / fill / press / scroll / wait / tabs / diagnostics / eval / screenshot` all work directly with **zero extra model API key or gateway required**.
+- Start interactive flows with `browser open` + `browser snapshot`, then drive elements using `--ref eN` (re-run `browser snapshot` after page navigations).
+- Use `browser eval --expr "..."` for quick one-line queries and `--script-file <path>` for multi-line DOM extraction.
+- For complex autonomous multi-step workflows, you may try `browser.run`; if `browser.run` fails because no OpenAI-compatible HTTP model is configured (e.g., the user uses Agent key-less direct-connect), **automatically fall back to the built-in `browser` commands** instead of stopping to ask the user for a gateway or API key.
+- Verify visual outcomes using `browser screenshot --output <path.png>` and run `browser visual-check` before handoff when changing layouts or themes; if `browser visual-check` returns `skipped: true` (no decision model configured), simply inspect the saved screenshot yourself.
 - Respect `visual_guard.requires_human_handoff`: if CAPTCHA, login wall, or UAC is detected, pause and ask the user to intervene.
 - Respect user authorization; never print passwords, tokens, or security codes.

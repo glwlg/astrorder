@@ -43,6 +43,9 @@ func TransportProvisioner(port, publicURL, token string) func(context.Context, e
 }
 
 func (s *Service) prepareDispatchedCLI(ctx context.Context, dest envtarget.Env, kind string) error {
+	if isDispatchCLIPrepared(ctx, dest.Target().ID, kind) {
+		return nil
+	}
 	registry, ok := s.Agents.(interface {
 		ListAgents(context.Context) ([]map[string]any, error)
 	})
@@ -99,5 +102,8 @@ func (s *Service) prepareDispatchedCLI(ctx context.Context, dest envtarget.Env, 
 		return envtarget.Errorf(422, "请先为目标机器上的 %s Agent 配置星序会话 CLI，才能分发技能", kind)
 	}
 	_, err = s.SessionCLI(ctx, ids[0], true)
+	if err == nil {
+		markDispatchCLIPrepared(ctx, dest.Target().ID, kind)
+	}
 	return err
 }

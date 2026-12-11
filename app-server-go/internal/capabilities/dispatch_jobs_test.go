@@ -133,3 +133,53 @@ func TestBackgroundDispatchJobHandlesPartialFailure(t *testing.T) {
 	}
 	t.Fatal("timed out waiting for partial job")
 }
+
+func TestBackgroundDispatchJobCachesCLISetupAndRunsTargetsConcurrently(t *testing.T) {
+	src := newEnv("local")
+	fast := localEnv("fast")
+	slow := localEnv("slow")
+	provisionLegacyCLI(t, fast, fast.P.Codex, "codex")
+	provisionLegacyCLI(t, slow, slow.P.Codex, "codex")
+
+	svc := serviceFor(src, fast, slow)
+
+	items := []DispatchJobItem{
+		{ItemID: "astrorder-sessions", SourceAgent: "astrorder", Label: "会话管理"},
+		{ItemID: "astrorder-browser", SourceAgent: "astrorder", Label: "浏览器控制"},
+		{ItemID: "astrorder-monitor", SourceAgent: "astrorder", Label: "监控墙"},
+	}
+	matrix := []DispatchTarget{
+		{TargetID: "fast", Agent: "codex"},
+		{TargetID: "slow", Agent: "codex"},
+	}
+
+	// Verify job cache executes verifiedDestinationCLI at most once per (target, agent)
+	// across all 3 official skills (6 steps total).
+	job, err := svc.StartDispatchJob(context.Background(), "skill", "local", items, matrix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		cur, ok := svc.GetDispatchJob(job.ID)
+		if !ok {
+			t.Fatal("job disappeared")
+		}
+		if cur.Status != "running" {
+			if cur.Status != "completed" || cur.SuccessCount != 6 || cur.FailedCount != 0 {
+				t.Fatalf("expected 6/6 completed, got %+v", cur)
+			}
+			// Each target runs --help + 2 subcommand probes once per verified CLI lookup (3 Calls),
+			// NOT 3x3 = 9 Calls across 3 skills.
+			if len(fast.Calls) != 3 {
+				t.Fatalf("expected fast target CLI probed once (3 calls), got %d calls", len(fast.Calls))
+			}
+			if len(slow.Calls) != 3 {
+				t.Fatalf("expected slow target CLI probed once (3 calls), got %d calls", len(slow.Calls))
+			}
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatal("timed out waiting for concurrent official dispatch job")
+}

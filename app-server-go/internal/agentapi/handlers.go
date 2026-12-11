@@ -2962,6 +2962,13 @@ func (h *Handler) invokeBrowserCDP(ctx context.Context, payload map[string]any) 
 	return res, nil
 }
 
+func (h *Handler) invokeBrowserAction(ctx context.Context, payload map[string]any) (any, error) {
+	if h.options.BrowserInvoke != nil {
+		return h.options.BrowserInvoke(ctx, "browser.action", payload)
+	}
+	return nil, NewAgentApiError("browser_action_failed", "Browser manager is not configured")
+}
+
 func toInt(v any) (int, error) {
 	switch n := v.(type) {
 	case int:

@@ -5,11 +5,11 @@ description: Use when coordinating swarm locks, milestones, telemetry or SOS.
 
 # Astrorder Swarm Coordination
 
-Coordination primitives for multi-agent missions: exclusive resource locks, dependency milestones, structured telemetry and SOS escalation. Use the native CLI `astrorder-agent`, never MCP.
+Coordination primitives for multi-agent missions: exclusive resource locks, dependency milestones, structured telemetry and SOS escalation. Use the native CLI `aoa`, never MCP.
 
 ## Executable Location & Caller Identity
 
-Use this installed skill's verified sibling executable: `<skill_dir>/scripts/astrorder-agent.exe` on Windows or `<skill_dir>/scripts/astrorder-agent` on Unix. Resolve `<skill_dir>` from the Agent's skill loader, never from cwd or an assumed PATH. In commands below, `astrorder-agent` means that exact executable.
+Use this installed skill's verified sibling executable: `<skill_dir>/scripts/aoa.exe` on Windows or `<skill_dir>/scripts/aoa` on Unix. Resolve `<skill_dir>` from the Agent's skill loader, never from cwd or an assumed PATH. In commands below, `aoa` means that exact executable.
 
 Caller identity binding (`agent_id`, `connection_id`, `profile_name`, `runtime`) is resolved by the runtime:
 - **Hermes**: Automatically discovers `<home>/astrorder-caller.json` and uses `HERMES_SESSION_ID`.
@@ -26,10 +26,10 @@ The runtime derives the calling session; never pass, guess or persist a session 
 ## Invocation Pattern
 
 ```bash
-astrorder-agent invoke <capability> --input-file "<PATH_TO_INPUT.json>"
+aoa invoke <capability> --input-file "<PATH_TO_INPUT.json>"
 ```
 
-Write each payload as one UTF-8 JSON object. Run `astrorder-agent catalog` to confirm fields.
+Write each payload as one UTF-8 JSON object. Run `aoa catalog` to confirm fields.
 
 ## Locks (`swarm.lock.*`)
 
@@ -40,9 +40,9 @@ Acquire an exclusive lock before mutating a shared resource:
 ```
 
 ```bash
-astrorder-agent invoke swarm.lock.acquire --input-file lock.json
-astrorder-agent invoke swarm.lock.release --input-file release.json
-astrorder-agent invoke swarm.lock.list --input-file empty.json
+aoa invoke swarm.lock.acquire --input-file lock.json
+aoa invoke swarm.lock.release --input-file release.json
+aoa invoke swarm.lock.list --input-file empty.json
 ```
 
 - `resource` is a stable identifier such as `git:main`, `port:3000` or `db:schema`.
@@ -64,9 +64,9 @@ Declare a dependency gate before dependent work starts:
 ```
 
 ```bash
-astrorder-agent invoke swarm.milestone.declare --input-file declare.json
-astrorder-agent invoke swarm.milestone.resolve --input-file resolve.json
-astrorder-agent invoke swarm.milestone.list --input-file empty.json
+aoa invoke swarm.milestone.declare --input-file declare.json
+aoa invoke swarm.milestone.resolve --input-file resolve.json
+aoa invoke swarm.milestone.list --input-file empty.json
 ```
 
 Resolve with `{"milestone_id": "...", "result": {...}}` only when the gate is genuinely satisfied; resolution wakes blocked sessions.
@@ -99,9 +99,9 @@ Escalate only a real blocker, conflict or failure:
 ```
 
 ```bash
-astrorder-agent invoke swarm.sos.escalate --input-file sos.json
-astrorder-agent invoke swarm.sos.list --input-file empty.json
-astrorder-agent invoke swarm.sos.resolve --input-file resolve.json
+aoa invoke swarm.sos.escalate --input-file sos.json
+aoa invoke swarm.sos.list --input-file empty.json
+aoa invoke swarm.sos.resolve --input-file resolve.json
 ```
 
 Resolve with `{"sos_id": "...", "resolution": "..."}` after the worker is unblocked. Do not use SOS for ordinary questions.

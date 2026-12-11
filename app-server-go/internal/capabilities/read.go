@@ -641,8 +641,65 @@ func (sn *snapshot) discoverSkills(ctx context.Context) ([]Skill, error) {
 		}
 		order = append(order, identity)
 	}
+	// Discover skills bundled inside Astrorder's unified plugin pack (astrorder-skills).
+	packAgents := []string{"codex", "hermes", "antigravity"}
+	packManifestPaths := make([]string, 0, len(packAgents))
+	packHomes := map[string]string{}
+	for _, agent := range packAgents {
+		home := skillHome(sn.paths, agent)
+		if root := pluginPackRoot(home, agent); root != "" {
+			packHomes[agent] = root
+			packManifestPaths = append(packManifestPaths, path.Join(root, officialManifestFile))
+		}
+	}
+	packManifests, _ := sn.env.ReadMany(ctx, packManifestPaths)
+	for _, agent := range packAgents {
+		root := packHomes[agent]
+		if root == "" {
+			continue
+		}
+		raw := packManifests[path.Join(root, officialManifestFile)]
+		if len(raw) == 0 {
+			continue
+		}
+		var pack pluginPackManifest
+		if json.Unmarshal(raw, &pack) != nil || pack.Owner != officialManifestOwner || pack.Version != astrorderPluginPackManifestVersion || pack.Agent != agent {
+			continue
+		}
+		skillNames := make([]string, 0, len(pack.Skills))
+		for name := range pack.Skills {
+			skillNames = append(skillNames, name)
+		}
+		sort.Strings(skillNames)
+		for _, name := range skillNames {
+			pluginID := strings.TrimSpace(pack.Skills[name])
+			identity := "official::" + name
+			source := "astrorder-installed"
+			if pluginID != "" {
+				identity = "plugin::" + pluginID + "::" + name
+				source = "astrorder-plugin-installed"
+			}
+			if existing, ok := byName[identity]; ok {
+				if !contains(existing.Agents, agent) {
+					existing.Agents = append(existing.Agents, agent)
+				}
+				continue
+			}
+			byName[identity] = &Skill{
+				Name:     name,
+				Path:     path.Join(root, "skills", name, "SKILL.md"),
+				Scope:    "global",
+				Agents:   []string{agent},
+				Agent:    agent,
+				Source:   source,
+				PluginID: pluginID,
+			}
+			order = append(order, identity)
+		}
+	}
+
 	for _, plg := range sn.discoverAntigravityPlugins(ctx) {
-		if !plg.Enabled {
+		if !plg.Enabled || plg.DirName == astrorderPluginPackName {
 			continue
 		}
 		for _, hit := range plg.Skills {

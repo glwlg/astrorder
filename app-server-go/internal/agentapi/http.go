@@ -240,6 +240,8 @@ func (h *Handler) invoke(ctx context.Context, capability string, payload map[str
 		return h.invokeBrowserVisualCheck(ctx, payload)
 	case "browser.cdp":
 		return h.invokeBrowserCDP(ctx, payload)
+	case "browser.action":
+		return h.invokeBrowserAction(ctx, payload)
 	case "blackboard.get":
 		return h.blackboard.Get(ctx, payload)
 	case "blackboard.set":

@@ -266,10 +266,10 @@ func (s *Service) DispatchScan(ctx context.Context, req TriggerScanRequest) (*Tr
 
 1. 先读取已投递到本工作区的结构化证据包：`+"`%s`"+`（共采集 %d 条线索、涵盖 %d 个项目、%d 个活跃会话、%d 笔提交）。
 2. 严格排除证据包中 `+"`excluded_topics`"+` 列出的已掌握或已忽略主题；若涉及 `+"`active_topics`"+` 已有主题且发现新线索，保持标题一致以便自动合并证据。
-3. **必须做真实源码与现场查证（严禁只看标题瞎猜）**：对高改动的「AI 代写黑盒」或关键报错/追问会话，动用原生工具读取真实项目源码、执行 `+"`git show --stat`"+`、调用 `+"`astrorder-agent sessions read`"+` 或 `+"`astrorder-agent gitlab log`"+` 核实底层机理。
+3. **必须做真实源码与现场查证（严禁只看标题瞎猜）**：对高改动的「AI 代写黑盒」或关键报错/追问会话，动用原生工具读取真实项目源码、执行 `+"`git show --stat`"+`、调用 `+"`aoa sessions read`"+` 或 `+"`aoa gitlab log`"+` 核实底层机理。
 4. 宁缺毋滥精选 3~6 个高价值盲区卡片（钩子式标题 + 3~4 条递进因果速懂要点 + 2~3 道场景/反例自测题 + ≥2 条真实证据），将完整 JSON 写入 `+"`%s`"+`。
 5. 最后务必运行：
-   `+"`astrorder-agent learning ingest --run-id %s --file %s`"+`
+   `+"`aoa learning ingest --run-id %s --file %s`"+`
    完成回写，并用清晰分点的中文向用户汇报本次最值得优先攻克的盲区。`,
 		runID, lookback, trigger, packPath, pack.EvidenceCount, len(pack.Projects), pack.ActiveSessions, pack.CommitCount, resultPath, runID, resultPath)
 
@@ -359,7 +359,7 @@ func (s *Service) DispatchStudy(ctx context.Context, topicID string, req StartSt
 
 	mode := strings.ToLower(strings.TrimSpace(req.Mode))
 	modeTitle := "伴学"
-	modeGoal := "请先完整阅读本工作区的 `.agents/skills/feynman-code-tutoring/SKILL.md` 与 `.agents/skills/visual-explainer/SKILL.md`，严格按「费曼五步讲透法」开展教学：\n1) 先真实读取下方项目源码与行号（必要时通过 `astrorder-agent invoke plugins.open` 用 `monaco` 在右侧边栏打开核心源码）；\n2) 用 1 个通俗贴切的生活/工程类比破冰说人话；\n3) **强制图文并茂**：至少配 1 张高质量 Mermaid 图 / 高清 SVG 图（存 `visuals/` 并内嵌展示），若涉及复杂动态/并发/内存机制，请主动生成单文件交互式 HTML 动画图解并通过 `plugins.open`（`plugin_id: \"html\"`）在星序右侧 Sidecar 自动弹出，同时附上「误区 vs 底层真相 vs 推荐方案」对比表；\n4) 引用我项目里最关键的 8~20 行真实代码逐行注释 + 反事实推演（改错/删掉会怎样）；\n5) 讲透后**只抛 1 道场景/反例自测题**引导我用大白话复述检验，严禁敷衍或一口气扔题海。"
+	modeGoal := "请先完整阅读本工作区的 `.agents/skills/feynman-code-tutoring/SKILL.md` 与 `.agents/skills/visual-explainer/SKILL.md`，严格按「费曼五步讲透法」开展教学：\n1) 先真实读取下方项目源码与行号（必要时通过 `aoa invoke plugins.open` 用 `monaco` 在右侧边栏打开核心源码）；\n2) 用 1 个通俗贴切的生活/工程类比破冰说人话；\n3) **强制图文并茂**：至少配 1 张高质量 Mermaid 图 / 高清 SVG 图（存 `visuals/` 并内嵌展示），若涉及复杂动态/并发/内存机制，请主动生成单文件交互式 HTML 动画图解并通过 `plugins.open`（`plugin_id: \"html\"`）在星序右侧 Sidecar 自动弹出，同时附上「误区 vs 底层真相 vs 推荐方案」对比表；\n4) 引用我项目里最关键的 8~20 行真实代码逐行注释 + 反事实推演（改错/删掉会怎样）；\n5) 讲透后**只抛 1 道场景/反例自测题**引导我用大白话复述检验，严禁敷衍或一口气扔题海。"
 	if mode == "review_drill" {
 		modeTitle = "抽查复习"
 		modeGoal = "请先阅读 `.agents/skills/feynman-code-tutoring/SKILL.md` 的「间隔复习抽查模式（提取练习法）」与 `.agents/skills/visual-explainer/SKILL.md`！这是一次间隔复习抽查：**严禁一上来长篇大论剧透原理**。先用 2 句话唤起项目源码语境，直接抛出第 1 道变体场景检验题让我作答，再根据我的回忆准确度用图解+代码精准补漏。"
@@ -403,7 +403,7 @@ func (s *Service) DispatchStudy(ctx context.Context, topicID string, req StartSt
 %s
 - 学习过程中，如沉淀出清晰笔记，请保存到本工作区 `+"`notes/%s/%s.md`"+`。
 - 当我通过检验表现出已掌握时，请主动调用：
-  `+"`astrorder-agent learning update --topic-id %s --status mastered --notes \"<关键收获>\" --notes-file \"<笔记路径>\"`"+`%s`,
+  `+"`aoa learning update --topic-id %s --status mastered --notes \"<关键收获>\" --notes-file \"<笔记路径>\"`"+`%s`,
 		modeTitle, topic.ID, topic.Title, nonEmpty(topic.ProjectName, "当前工作区"), topic.Workspace,
 		topic.WhyNow, briefPath, evidenceSection, modeGoal,
 		safePathSegment(nonEmpty(topic.ProjectName, "general")), safePathSegment(topic.ID),
@@ -462,7 +462,7 @@ func (s *Service) syncTopicSessionSchedule(ctx context.Context, topic LearningTo
 		AgentID:         agentID,
 		SessionID:       sessionID,
 		Name:            "复习抽查：" + truncateText(topic.Title, 28),
-		Prompt:          fmt.Sprintf("【成长雷达 · 到期间隔复习抽查 | topic_id: %s】距离上次学习「%s」已到复习周期，请结合项目实际代码向我提出 1~2 道简短检验题。我通过后请帮我更新掌握状态（astrorder-agent learning update --topic-id %s ...）。", topic.ID, topic.Title, topic.ID),
+		Prompt:          fmt.Sprintf("【成长雷达 · 到期间隔复习抽查 | topic_id: %s】距离上次学习「%s」已到复习周期，请结合项目实际代码向我提出 1~2 道简短检验题。我通过后请帮我更新掌握状态（aoa learning update --topic-id %s ...）。", topic.ID, topic.Title, topic.ID),
 		Enabled:         true,
 		ScheduleKind:    "once",
 		RunAt:           runISO,

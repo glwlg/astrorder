@@ -9,7 +9,7 @@ Control the user's Google Colab Compute Units (e.g., Google AI Ultra 20x — 2,0
 
 ## Executable Location
 
-Use this installed skill's verified sibling executable: `<skill_dir>/scripts/astrorder-agent.exe` on Windows or `<skill_dir>/scripts/astrorder-agent` on Unix. In commands below, `astrorder-agent` means that exact executable.
+Use this installed skill's verified sibling executable: `<skill_dir>/scripts/aoa.exe` on Windows or `<skill_dir>/scripts/aoa` on Unix. In commands below, `aoa` means that exact executable.
 
 ## Golden Rules (Cost & Anti-Abuse Guardrails)
 
@@ -37,25 +37,25 @@ Use this installed skill's verified sibling executable: `<skill_dir>/scripts/ast
 
 ### 1. Check Account, Compute Unit Balance, Active GPUs & Queue
 ```bash
-astrorder-agent ext call colab-compute status --param refresh=true
+aoa ext call colab-compute status --param refresh=true
 ```
 
 ### 1b. Pre-Authorize or Manually Mount Google Drive & Setup Persistent Model Cache
 ```bash
 # Recommended after binding or switching Google accounts (reuses idle runtime without stopping it,
 # or allocates a low-cost temporary CPU runtime, surfaces consent URL if needed, and auto-releases it):
-astrorder-agent ext call colab-compute preauth_drive
+aoa ext call colab-compute preauth_drive
 
 # Manually mount on a specific active runtime:
-astrorder-agent ext call colab-compute mount_drive --param endpoint="<ENDPOINT>"
+aoa ext call colab-compute mount_drive --param endpoint="<ENDPOINT>"
 # If first-time browser Drive consent was approved by the user:
-astrorder-agent ext call colab-compute confirm_drive_auth --param endpoint="<ENDPOINT>"
+aoa ext call colab-compute confirm_drive_auth --param endpoint="<ENDPOINT>"
 ```
 
 ### 2. Queue GPU Acquisition (Agent-Managed or One-Shot Auto-Stop Script)
 ```bash
 # Option A: Script mode (acquire -> run -> pull .mp4 -> keep GPU alive by default -> wake session)
-astrorder-agent ext call colab-compute queue_job \
+aoa ext call colab-compute queue_job \
   --param title="MiniMax H3 10s 产品开场视频" \
   --param template=minimax_h3 \
   --param gpu_priority="G4,H100,A100" \
@@ -67,7 +67,7 @@ astrorder-agent ext call colab-compute queue_job \
   --param script="<python_script>"
 
 # Option B: Agent-managed mode (acquire GPU in background, keep alive with 0 idle timeout, wake this session once ready)
-astrorder-agent ext call colab-compute queue_job \
+aoa ext call colab-compute queue_job \
   --param title="抢占 G4 交互式模型调试" \
   --param mode=agent_managed \
   --param gpu_priority="G4,A100,L4" \
@@ -76,7 +76,7 @@ astrorder-agent ext call colab-compute queue_job \
   --param relay_protected=true
 
 # Option C: Specialist Bot handoff (acquire GPU + mount Drive, then automatically dispatch to a specialist Bot with full prompt)
-astrorder-agent ext call colab-compute queue_job \
+aoa ext call colab-compute queue_job \
   --param title="MiniMax H3 宣传片渲染" \
   --param mode=agent_managed \
   --param target_bot_id="video" \
@@ -84,7 +84,7 @@ astrorder-agent ext call colab-compute queue_job \
   --param gpu_priority="G4,H100,A100"
 
 # Option D: Adjust an already queued job in place (extend wait / set 0 for infinite wait / update GPU fallback chain / probe immediately)
-astrorder-agent ext call colab-compute update_job \
+aoa ext call colab-compute update_job \
   --param job_id="<JOB_ID>" \
   --param max_wait_minutes=0 \
   --param gpu_priority="G4,A100" \
@@ -94,21 +94,21 @@ astrorder-agent ext call colab-compute update_job \
 ### 3. Execute Python / Shell Commands on an Active GPU (and Kernel Recovery)
 ```bash
 # Prefix shell commands with ! (standard IPython syntax)
-astrorder-agent ext call colab-compute exec --param endpoint="<ENDPOINT>" --param code="!nvidia-smi"
+aoa ext call colab-compute exec --param endpoint="<ENDPOINT>" --param code="!nvidia-smi"
 
 # For long-running weight downloads (HuggingFace/GitHub -> Google Drive, 100% cloud-direct, zero local traffic)
 # or multi-minute video generation, launch in background and poll logs/GPU instead of blocking one exec call:
-astrorder-agent ext call colab-compute exec --param endpoint="<ENDPOINT>" --param code="!nohup bash -lc 'source /tmp/astrorder_drive_env.sh && python3 /content/run.py' > /tmp/run.log 2>&1 & echo PID=\$!"
-astrorder-agent ext call colab-compute exec --param endpoint="<ENDPOINT>" --param code="!ps -ef | grep run.py; tail -n 30 /tmp/run.log"
+aoa ext call colab-compute exec --param endpoint="<ENDPOINT>" --param code="!nohup bash -lc 'source /tmp/astrorder_drive_env.sh && python3 /content/run.py' > /tmp/run.log 2>&1 & echo PID=\$!"
+aoa ext call colab-compute exec --param endpoint="<ENDPOINT>" --param code="!ps -ef | grep run.py; tail -n 30 /tmp/run.log"
 
 # If a remote Jupyter kernel ever gets stuck/busy or holds old VRAM, reset it without releasing the GPU VM:
-astrorder-agent ext call colab-compute restart_kernel --param endpoint="<ENDPOINT>" --param mode=restart
+aoa ext call colab-compute restart_kernel --param endpoint="<ENDPOINT>" --param mode=restart
 ```
 
 ### 3b. Multi-Bot GPU Relay (Hand Off Live GPU to Another Bot / Toggle Stop Protection)
 ```bash
 # Hand off an already-running GPU to another specialist Bot (restarts remote kernel to clear VRAM, keeps Drive cache, enables stop protection):
-astrorder-agent ext call colab-compute handoff \
+aoa ext call colab-compute handoff \
   --param endpoint="<ENDPOINT>" \
   --param target_bot_id="video" \
   --param title="第二棒：视频生成" \
@@ -117,20 +117,20 @@ astrorder-agent ext call colab-compute handoff \
   --param keep_gpu_alive=true
 
 # Toggle multi-Bot relay stop protection on a live GPU:
-astrorder-agent ext call colab-compute relay_protect --param endpoint="<ENDPOINT>" --param protected=true
+aoa ext call colab-compute relay_protect --param endpoint="<ENDPOINT>" --param protected=true
 ```
 
 ### 4. Upload Input Files & Pull Generated Videos / Weights Back to Workspace
 ```bash
-astrorder-agent ext call colab-compute upload --param endpoint="<ENDPOINT>" --param local_path="scripts/run_h3.py" --param remote_path="/content/run_h3.py"
-astrorder-agent ext call colab-compute download --param endpoint="<ENDPOINT>" --param remote_path="/content/h3_output.mp4" --param output_dir="output"
+aoa ext call colab-compute upload --param endpoint="<ENDPOINT>" --param local_path="scripts/run_h3.py" --param remote_path="/content/run_h3.py"
+aoa ext call colab-compute download --param endpoint="<ENDPOINT>" --param remote_path="/content/h3_output.mp4" --param output_dir="output"
 ```
 
 ### 5. Inspect Queue Job / Cancel / Release GPU Immediately
 ```bash
-astrorder-agent ext call colab-compute job_status --param job_id="<JOB_ID>"
-astrorder-agent ext call colab-compute cancel_job --param job_id="<JOB_ID>" --param release_runtime=true
-astrorder-agent ext call colab-compute stop --param endpoint="<ENDPOINT>"
+aoa ext call colab-compute job_status --param job_id="<JOB_ID>"
+aoa ext call colab-compute cancel_job --param job_id="<JOB_ID>" --param release_runtime=true
+aoa ext call colab-compute stop --param endpoint="<ENDPOINT>"
 # Emergency stop all active GPUs:
-astrorder-agent ext call colab-compute stop --param all=true
+aoa ext call colab-compute stop --param all=true
 ```

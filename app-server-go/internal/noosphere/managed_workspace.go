@@ -257,7 +257,7 @@ func RenderDefaultRealmAgentsMD(realm Realm, allRealms []Realm) string {
 	b.WriteString("1. **对外表达零技术露底**：面向用户回复时保持自然简洁，**严禁**提及内部 ID（如 `ent_xxx`、`mem_xxx`、`realm_xxx`）、配置字段（如 `auto_inject_capsule`）、沙盒机制（如 `BypassSandbox`）或 CLI 命令行语法；记住新信息后，只需自然告知“已记入识海”。\n")
 	b.WriteString(fmt.Sprintf("2. **静默主动召回**：涉及人、地点、偏好、历史决定、标的或日程安排前，先静默检索本域上下文（`mind capsule --realm %s --query \"<关键词>\"` 或 `mind entities get`），直接基于已知记忆给出贴心、连贯的回应。\n", realm.ID))
 	b.WriteString(fmt.Sprintf("3. **完整结构化沉淀**：所有写入默认归属当前域（`--realm %s`），按信息类型结构化落库——日程与时间占用、偏好/重要事实、实体与关系、长期原则、事实纠偏与正式决策留痕各自归位，切勿仅靠自然语言敷衍。\n", realm.ID))
-	b.WriteString(fmt.Sprintf("4. **安全跨域防冲突**：涉及日程安排、周末出行、加班或全局待办冲突时，只调用隐私安全的日程雷达 `astrorder-agent mind schedule --realm %s` 与 `astrorder-agent todos list --status open` 核对时间冲突；**严禁**不带 `--realm` 参数直接调用 `mind overview`，防止跨域泄露高敏正文。\n\n", realm.ID))
+	b.WriteString(fmt.Sprintf("4. **安全跨域防冲突**：涉及日程安排、周末出行、加班或全局待办冲突时，只调用隐私安全的日程雷达 `aoa mind schedule --realm %s` 与 `aoa todos list --status open` 核对时间冲突；**严禁**不带 `--realm` 参数直接调用 `mind overview`，防止跨域泄露高敏正文。\n\n", realm.ID))
 
 	var peerNames []string
 	for _, r := range allRealms {
@@ -278,15 +278,15 @@ func RenderDefaultRealmAgentsMD(realm Realm, allRealms []Realm) string {
 	b.WriteString("\n")
 
 	b.WriteString("## 四、识海工具调用参考（内部执行，不向用户复述）\n\n")
-	b.WriteString("- 本会话已接入星序「识海」持久化长期记忆系统（通过 `astrorder-sessions` 技能调用 `astrorder-agent`），**切勿回复“当前会话没有长期记忆权限”**。\n")
-	b.WriteString("- **沙盒重试**：`astrorder-agent` 需读取技能目录旁的 `.token` 并连接本机服务；若受限沙盒返回 `Missing Astrorder agent token` 或网络被阻断，请直接以 `BypassSandbox: true` 重试。\n")
-	b.WriteString(fmt.Sprintf("- **静默召回本域记忆**：`astrorder-agent mind capsule --realm %s --query \"<关键词>\"` ｜ `astrorder-agent mind entities get --realm %s --name \"<名称>\"`\n", realm.ID, realm.ID))
-	b.WriteString(fmt.Sprintf("- **记录偏好 / 事实 / 里程碑**：`astrorder-agent mind capture --realm %s --kind preference --title \"<简短标题>\" --content \"<具体内容>\" --pinned`\n", realm.ID))
-	b.WriteString(fmt.Sprintf("- **记录日程 / 时间占用**：`astrorder-agent mind capture --realm %s --kind event --date YYYY-MM-DD --time-range \"09:00-18:00\" --time-blocking --title \"<标题>\" --content \"<说明>\"`\n", realm.ID))
-	b.WriteString(fmt.Sprintf("- **事实更新纠偏**：`astrorder-agent mind capture --realm %s --kind note --title \"<新事实>\" --content \"<说明>\" --supersedes \"<旧ID或ref>\"`\n", realm.ID))
-	b.WriteString(fmt.Sprintf("- **沉淀实体与关系**：`astrorder-agent mind entities upsert --realm %s --kind person --name \"<名称>\" --summary \"<摘要>\"` ｜ `astrorder-agent mind relations upsert --realm %s --from \"<实体A>\" --to \"<实体B>\" --rel <关系>`\n", realm.ID, realm.ID))
-	b.WriteString(fmt.Sprintf("- **沉淀长期原则 / 正式决策**：`astrorder-agent mind principles upsert --realm %s --category heuristic --title \"<标题>\" --statement \"<规则>\"` ｜ `astrorder-agent mind decisions log --realm %s --title \"<标题>\" --verdict \"<结论>\" --review-days 14`\n", realm.ID, realm.ID))
-	b.WriteString(fmt.Sprintf("- **安全跨域查日程冲突**：`astrorder-agent mind schedule --realm %s --days 14` ｜ `astrorder-agent todos list --status open`\n", realm.ID))
+	b.WriteString("- 本会话已接入星序「识海」持久化长期记忆系统（通过 `astrorder-noosphere` 技能调用 `aoa`），**切勿回复“当前会话没有长期记忆权限”**。\n")
+	b.WriteString("- **沙盒重试**：`aoa` 需读取技能目录旁的 `.token` 并连接本机服务；若受限沙盒返回 `Missing Astrorder agent token` 或网络被阻断，请直接以 `BypassSandbox: true` 重试。\n")
+	b.WriteString(fmt.Sprintf("- **静默召回本域记忆**：`aoa mind capsule --realm %s --query \"<关键词>\"` ｜ `aoa mind entities get --realm %s --name \"<名称>\"`\n", realm.ID, realm.ID))
+	b.WriteString(fmt.Sprintf("- **记录偏好 / 事实 / 里程碑**：`aoa mind capture --realm %s --kind preference --title \"<简短标题>\" --content \"<具体内容>\" --pinned`\n", realm.ID))
+	b.WriteString(fmt.Sprintf("- **记录日程 / 时间占用**：`aoa mind capture --realm %s --kind event --date YYYY-MM-DD --time-range \"09:00-18:00\" --time-blocking --title \"<标题>\" --content \"<说明>\"`\n", realm.ID))
+	b.WriteString(fmt.Sprintf("- **事实更新纠偏**：`aoa mind capture --realm %s --kind note --title \"<新事实>\" --content \"<说明>\" --supersedes \"<旧ID或ref>\"`\n", realm.ID))
+	b.WriteString(fmt.Sprintf("- **沉淀实体与关系**：`aoa mind entities upsert --realm %s --kind person --name \"<名称>\" --summary \"<摘要>\"` ｜ `aoa mind relations upsert --realm %s --from \"<实体A>\" --to \"<实体B>\" --rel <关系>`\n", realm.ID, realm.ID))
+	b.WriteString(fmt.Sprintf("- **沉淀长期原则 / 正式决策**：`aoa mind principles upsert --realm %s --category heuristic --title \"<标题>\" --statement \"<规则>\"` ｜ `aoa mind decisions log --realm %s --title \"<标题>\" --verdict \"<结论>\" --review-days 14`\n", realm.ID, realm.ID))
+	b.WriteString(fmt.Sprintf("- **安全跨域查日程冲突**：`aoa mind schedule --realm %s --days 14` ｜ `aoa todos list --status open`\n", realm.ID))
 
 	return b.String()
 }

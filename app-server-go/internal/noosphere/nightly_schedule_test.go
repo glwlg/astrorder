@@ -35,10 +35,10 @@ func TestEnsureAndSyncRealmNightlyScheduleAndSensoryYield(t *testing.T) {
 		t.Fatalf("unexpected nightly schedule fields: %+v", sched)
 	}
 	for _, mustContain := range []string{
-		"astrorder-agent mind realms projects --realm realm_work",
+		"aoa mind realms projects --realm realm_work",
 		"project_binding",
 		"noosphere-realms/*",
-		"astrorder-agent meetings list",
+		"aoa meetings list",
 		"BypassSandbox: true",
 	} {
 		if !strings.Contains(sched.Prompt, mustContain) {

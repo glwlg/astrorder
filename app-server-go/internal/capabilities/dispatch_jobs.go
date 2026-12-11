@@ -15,7 +15,7 @@ const (
 	maxDispatchJobHistory     = 30
 	maxDispatchJobItems       = 64
 	maxDispatchJobTotalSteps  = 256
-	dispatchJobMaxConcurrency = 3
+	dispatchJobMaxConcurrency = 9
 )
 
 type DispatchJobItem struct {
@@ -233,8 +233,14 @@ func (s *Service) runDispatchJob(
 			}
 		}
 	} else {
+		jobCtx = withDispatchJobCache(jobCtx)
+		type preparedItem struct {
+			item    DispatchJobItem
+			deliver func(ctx context.Context, dest envtarget.Env, agent string) (string, string, error)
+			errMsg  string
+		}
+		prepared := make([]preparedItem, 0, len(items))
 		for _, item := range items {
-			setCurrent(item.Label)
 			var deliver func(ctx context.Context, dest envtarget.Env, agent string) (string, string, error)
 			var prepErr error
 			switch kind {
@@ -247,43 +253,53 @@ func (s *Service) runDispatchJob(
 			}
 			if prepErr != nil {
 				_, errMsg := statusOf(prepErr)
-				for _, entry := range matrix {
-					recordReport(DispatchJobReport{
-						ItemID:    item.ItemID,
-						ItemLabel: item.Label,
-						TargetID:  entry.TargetID,
-						Agent:     entry.Agent,
-						OK:        false,
-						Message:   errMsg,
-					})
-				}
+				prepared = append(prepared, preparedItem{item: item, errMsg: errMsg})
 				continue
 			}
+			prepared = append(prepared, preparedItem{item: item, deliver: deliver})
+		}
 
-			sem := make(chan struct{}, dispatchJobMaxConcurrency)
-			var wg sync.WaitGroup
-			for _, entry := range matrix {
-				wg.Add(1)
-				sem <- struct{}{}
-				go func(target DispatchTarget) {
-					defer wg.Done()
-					defer func() { <-sem }()
+		// Run all (target, agent) pairs concurrently without per-item barriers:
+		// each pair serializes on its own target+agent home lock anyway, opens
+		// its destination env once, and prepares/verifies CLI once via jobCtx cache.
+		sem := make(chan struct{}, dispatchJobMaxConcurrency)
+		var wg sync.WaitGroup
+		for _, entry := range matrix {
+			wg.Add(1)
+			sem <- struct{}{}
+			go func(target DispatchTarget) {
+				defer wg.Done()
+				defer func() { <-sem }()
 
+				var dest envtarget.Env
+				var openErr error
+				valid := validAgent(target.Agent)
+				if valid {
+					dest, openErr = s.open(jobCtx, target.TargetID)
+				}
+				targetName := ""
+				if dest != nil {
+					targetName = dest.Target().Name
+				}
+
+				for _, p := range prepared {
+					setCurrent(p.item.Label)
 					report := DispatchJobReport{
-						ItemID:    item.ItemID,
-						ItemLabel: item.Label,
-						TargetID:  target.TargetID,
-						Agent:     target.Agent,
+						ItemID:     p.item.ItemID,
+						ItemLabel:  p.item.Label,
+						TargetID:   target.TargetID,
+						TargetName: targetName,
+						Agent:      target.Agent,
 					}
-					dest, openErr := s.open(jobCtx, target.TargetID)
 					switch {
-					case !validAgent(target.Agent):
+					case p.errMsg != "":
+						report.Message = p.errMsg
+					case !valid:
 						report.Message = "不支持的 Agent：" + target.Agent
 					case openErr != nil:
 						_, report.Message = statusOf(openErr)
 					default:
-						report.TargetName = dest.Target().Name
-						where, message, deliverErr := deliver(jobCtx, dest, target.Agent)
+						where, message, deliverErr := p.deliver(jobCtx, dest, target.Agent)
 						report.InstalledPath, report.Message = where, message
 						if deliverErr != nil {
 							_, report.Message = statusOf(deliverErr)
@@ -292,10 +308,10 @@ func (s *Service) runDispatchJob(
 						}
 					}
 					recordReport(report)
-				}(entry)
-			}
-			wg.Wait()
+				}
+			}(entry)
 		}
+		wg.Wait()
 	}
 
 	finishedAt := time.Now().UTC().Format(time.RFC3339Nano)

@@ -5,15 +5,15 @@ description: Use when delegating tasks or reading Astrorder sessions.
 
 # Astrorder Autonomous Swarm Collaboration
 
-Astrorder provides the native CLI `astrorder-agent` for autonomous multi-agent delegation and session inspection. Install it with `astrorderctl agent-skill install`. Browser, blackboard, swarm coordination, workspace and monitor capabilities use the same CLI and can be distributed as independent skills from the capability center.
+Astrorder provides the native CLI `aoa` for autonomous multi-agent delegation and session inspection. Install it with `astrorderctl agent-skill install`. Browser, blackboard, swarm coordination, workspace and monitor capabilities use the same CLI and can be distributed as independent skills from the capability center.
 
 ## Executable Location & Terminal Execution
 
 Locate the binary strictly relative to this skill directory (from `skill_view` output directory `<skill_dir>`, never assume cwd or PATH):
-- Windows: `<skill_dir>/scripts/astrorder-agent.exe`
-- Unix: `<skill_dir>/scripts/astrorder-agent`
+- Windows: `<skill_dir>/scripts/aoa.exe`
+- Unix: `<skill_dir>/scripts/aoa`
 
-Call the executable directly in `terminal`, for example `"<skill_dir>/scripts/astrorder-agent.exe" agents` on Windows. Do not wrap CLI calls in Python, subprocess scripts, or other programs. Use separate terminal calls for spawn and read; consult a command's `--help` before adding options not shown here. Do not probe nonexistent keys or unrelated sessions to learn the response format. If the sibling executable is absent, use the installed skill directory produced by `astrorderctl agent-skill install`.
+Call the executable directly in `terminal`, for example `"<skill_dir>/scripts/aoa.exe" agents` on Windows. Do not wrap CLI calls in Python, subprocess scripts, or other programs. Use separate terminal calls for spawn and read; consult a command's `--help` before adding options not shown here. Do not probe nonexistent keys or unrelated sessions to learn the response format. If the sibling executable is absent, use the installed skill directory produced by `astrorderctl agent-skill install`.
 
 ## Caller Identity Binding
 

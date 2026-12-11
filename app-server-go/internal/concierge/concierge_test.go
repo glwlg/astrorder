@@ -485,7 +485,7 @@ func TestAgentsMDReadAppendAndPreserveExisting(t *testing.T) {
 	if err != nil {
 		t.Fatalf("append_noosphere: %v", err)
 	}
-	if !appended.HasNoosphereSection || !strings.Contains(appended.Content, "保留我的原有规则") || !strings.Contains(appended.Content, "astrorder-agent mind") {
+	if !appended.HasNoosphereSection || !strings.Contains(appended.Content, "保留我的原有规则") || !strings.Contains(appended.Content, "aoa mind") {
 		t.Fatalf("expected both preserved user rules and noosphere guidance, got:\n%s", appended.Content)
 	}
 }

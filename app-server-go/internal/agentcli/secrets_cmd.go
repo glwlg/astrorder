@@ -188,7 +188,7 @@ func buildSecretsCommand() *commandDefinition {
 			{name: "alias", flags: []string{"--alias", "-a"}, metavar: "ALIAS", kind: kindString, required: true, repeatable: true, help: "Authorized secret alias (repeatable)"},
 		},
 		capability: func(_ map[string]any, _ Config) (string, map[string]any, error) {
-			return "", nil, errors.New("usage: astrorder-agent secrets exec --alias <ALIAS> -- <COMMAND> [ARGS...]")
+			return "", nil, errors.New("usage: aoa secrets exec --alias <ALIAS> -- <COMMAND> [ARGS...]")
 		},
 	}
 

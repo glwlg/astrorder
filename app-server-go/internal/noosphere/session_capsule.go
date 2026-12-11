@@ -438,7 +438,7 @@ func formatCrossRealmScheduleDeltaBlock(hints []CrossRealmScheduleHint, maxRunes
 }
 
 // BuildStewardSessionBootstrap renders a concise, generic one-time Noosphere bootstrap header
-// (current Realm identity, multi-realm isolation note, astrorder-agent mind CLI instructions,
+// (current Realm identity, multi-realm isolation note, aoa mind CLI instructions,
 // and the Realm's live Mind Capsule when non-empty) for turn 1 of a new Noosphere session.
 func BuildStewardSessionBootstrap(ctx context.Context, st *store.Store, realmID, query string, maxChars int) (string, MindCapsuleResponse, bool) {
 	if st == nil || !IsPluginEnabled(ctx, st) {
@@ -498,10 +498,10 @@ func BuildStewardSessionBootstrap(ctx context.Context, st *store.Store, realmID,
 	b.WriteString("【识海长期记忆指引（仅在新会话首轮注入一次，后续轮次不再重复）】\n")
 	b.WriteString("- 本会话已接入星序「识海」持久化长期记忆，切勿回复“当前会话没有长期记忆权限”。\n")
 	b.WriteString("- **对外表达零技术露底**：面向用户回复时保持自然简洁，严禁暴露内部 ID（如 `ent_xxx`/`mem_xxx`/`realm_xxx`）、配置字段（如 `auto_inject_capsule`）、沙盒机制（如 `BypassSandbox`）或 CLI 命令语法；记下新信息后自然告知“已记入识海”即可。\n")
-	b.WriteString("- 沙盒重试提示：`astrorder-agent` 需要读取技能目录旁的 `.token` 凭据并访问本机星序服务；若受限沙盒下返回 `Missing Astrorder agent token` 或网络被阻断，这是沙盒隔离导致的正常现象，请直接以 `BypassSandbox: true` 重试该命令，切勿误判为缺少权限。\n")
-	b.WriteString(fmt.Sprintf("- 按需检索本域记忆/事实/偏好/原则：请静默调用 `astrorder-agent mind capsule%s --query \"<关键词>\"` 或 `astrorder-agent mind overview%s`。\n", cliRealmFlag, cliRealmFlag))
-	b.WriteString(fmt.Sprintf("- 完整结构化沉淀：记录偏好/事实/决定用 `astrorder-agent mind capture%s --kind preference --title \"<简短标题>\" --content \"<具体内容>\" --pinned`；日程/时间占用务必带 `--kind event --date YYYY-MM-DD --time-range \"<时段>\" --time-blocking`；实体与关系用 `astrorder-agent mind entities upsert%s` / `mind relations upsert%s`；长期原则用 `mind principles upsert%s`；事实更新纠偏用 `--supersedes <旧ID或ref>`。\n", cliRealmFlag, cliRealmFlag, cliRealmFlag, cliRealmFlag))
-	b.WriteString(fmt.Sprintf("- **安全跨域日程防冲突**：涉及日程安排、周末出行、加班冲突或全局待办时，优先参考下方跨域联动摘要，并按需调用隐私安全接口 `astrorder-agent mind schedule%s` 与 `astrorder-agent todos list --status open`；**严禁**不带 `--realm` 参数直接调用 `mind overview` 导致跨域泄密。\n", cliRealmFlag))
+	b.WriteString("- 沙盒重试提示：`aoa` 需要读取技能目录旁的 `.token` 凭据并访问本机星序服务；若受限沙盒下返回 `Missing Astrorder agent token` 或网络被阻断，这是沙盒隔离导致的正常现象，请直接以 `BypassSandbox: true` 重试该命令，切勿误判为缺少权限。\n")
+	b.WriteString(fmt.Sprintf("- 按需检索本域记忆/事实/偏好/原则：请静默调用 `aoa mind capsule%s --query \"<关键词>\"` 或 `aoa mind overview%s`。\n", cliRealmFlag, cliRealmFlag))
+	b.WriteString(fmt.Sprintf("- 完整结构化沉淀：记录偏好/事实/决定用 `aoa mind capture%s --kind preference --title \"<简短标题>\" --content \"<具体内容>\" --pinned`；日程/时间占用务必带 `--kind event --date YYYY-MM-DD --time-range \"<时段>\" --time-blocking`；实体与关系用 `aoa mind entities upsert%s` / `mind relations upsert%s`；长期原则用 `mind principles upsert%s`；事实更新纠偏用 `--supersedes <旧ID或ref>`。\n", cliRealmFlag, cliRealmFlag, cliRealmFlag, cliRealmFlag))
+	b.WriteString(fmt.Sprintf("- **安全跨域日程防冲突**：涉及日程安排、周末出行、加班冲突或全局待办时，优先参考下方跨域联动摘要，并按需调用隐私安全接口 `aoa mind schedule%s` 与 `aoa todos list --status open`；**严禁**不带 `--realm` 参数直接调用 `mind overview` 导致跨域泄密。\n", cliRealmFlag))
 	if radar := buildCrossRealmScheduleRadar(ctx, repo, effectiveRealmID, 480); radar != "" {
 		b.WriteString("\n【跨域日程与待办防冲突联动（只读 · 仅含标题与时间，不泄露敏感正文）】\n")
 		b.WriteString(radar)

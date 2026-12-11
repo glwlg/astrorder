@@ -258,6 +258,35 @@ var Capabilities = []Capability{
 		},
 	},
 	{
+		ID:      "browser.action",
+		Summary: "Execute a built-in browser action (open, snapshot, click, fill, press, scroll, wait, tabs, new_tab, select_tab, close_tab, diagnostics, back, forward, reload) on this session's tab without needing an external LLM.",
+		Input: map[string]any{
+			"session_key":  "calling Astrorder session key (agent_id::session_id)",
+			"action":       "action name: open, snapshot, click, fill, press, scroll, wait, tabs, new_tab, select_tab, close_tab, diagnostics, back, forward, reload",
+			"url":          "page URL for open/new_tab, or URL substring for wait",
+			"new_tab":      "optional boolean for open to create a new tab",
+			"target_id":    "optional tab target_id (required for select_tab/close_tab)",
+			"ref":          "element ref from snapshot (e.g. e1) for click/fill",
+			"selector":     "CSS selector for snapshot/click/fill/scroll/wait",
+			"text":         "visible element text for click, or text substring for wait",
+			"label":        "input label/aria-label/placeholder for fill",
+			"value":        "text or option value for fill",
+			"clear":        "optional boolean for fill (default true)",
+			"submit":       "optional boolean for fill to press Enter after typing",
+			"x":            "optional viewport X coordinate for click",
+			"y":            "optional viewport Y coordinate for click",
+			"button":       "optional mouse button for click (left, right, middle)",
+			"double":       "optional boolean for double-click",
+			"key":          "key or chord for press (e.g. Enter, Escape, Tab, Control+a)",
+			"direction":    "scroll direction: down, up, top, bottom",
+			"amount":       "scroll pixels (default 600)",
+			"ms":           "fixed sleep milliseconds for wait",
+			"timeout_ms":   "poll timeout milliseconds for wait (default 10000, max 30000)",
+			"max_elements": "max interactive elements for snapshot (default 80, max 200)",
+			"max_text":     "max visible text chars for snapshot (default 4000, max 20000)",
+		},
+	},
+	{
 		ID:      "machines.dispatch",
 		Summary: "Dispatch a task or delegate session creation onto a specific target machine (local or SSH remote host).",
 		Input: map[string]any{
@@ -796,7 +825,7 @@ var ExtendedCapabilities = []Capability{
 	},
 	{
 		ID:      "secrets.exec_lease",
-		Summary: "Request a scoped child-process env lease for astrorder-agent secrets exec (only permitted when the Specialist Bot binding explicitly enables L2 allow_env_exec).",
+		Summary: "Request a scoped child-process env lease for aoa secrets exec (only permitted when the Specialist Bot binding explicitly enables L2 allow_env_exec).",
 		Input: map[string]any{
 			"alias":   "required authorized secret alias",
 			"command": "optional basename of the child command for audit logging",
@@ -1554,7 +1583,7 @@ var ExtendedCapabilities = []Capability{
 	},
 }
 
-// AllCapabilities contains all 147 agent capabilities (standard and extended HTTP capabilities).
+// AllCapabilities contains all 148 agent capabilities (standard and extended HTTP capabilities).
 var AllCapabilities = append(append([]Capability{}, Capabilities...), ExtendedCapabilities...)
 
 // KnownPlugins lists the 13 built-in plugins for plugins.list and plugins.configure.

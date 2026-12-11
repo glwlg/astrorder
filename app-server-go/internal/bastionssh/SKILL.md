@@ -11,13 +11,13 @@ description: 当用户已通过官方 Xshell / SecureCRT 桥接脚本（或 PuTT
 
 1. **查看当前会话已绑定的在线远程主机**（SSH 桥接按对话会话隔离，在哪个会话桥接即归属哪个会话）：
    ```bash
-   astrorder-agent invoke bastion-ssh.list_sessions
+   aoa invoke bastion-ssh.list_sessions
    ```
-   （简写别名：`astrorder-agent bastion sessions`）
+   （简写别名：`aoa bastion sessions`）
 
 2. **直接执行远程排障命令或只读检查脚本（决策模型 + 人工审批双层护栏）**：
    ```bash
-   astrorder-agent invoke bastion-ssh.exec --json '{"session_id":"<id>","command":"df -h"}'
+   aoa invoke bastion-ssh.exec --json '{"session_id":"<id>","command":"df -h"}'
    ```
    - 省略 `session_id` 时默认使用最近活跃的在线终端会话。
    - **自动分级审批机制**：
@@ -32,7 +32,7 @@ description: 当用户已通过官方 Xshell / SecureCRT 桥接脚本（或 PuTT
 
 3. **只读读取终端最近输出**（当用户已在官方 Xshell / 终端里手工执行了命令）：
    ```bash
-   astrorder-agent invoke bastion-ssh.read_output --json '{"session_id":"<id>","lines":80}'
+   aoa invoke bastion-ssh.read_output --json '{"session_id":"<id>","lines":80}'
    ```
 
 ## 无在线会话时的提示

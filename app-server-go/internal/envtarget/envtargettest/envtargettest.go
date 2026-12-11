@@ -233,6 +233,9 @@ func (o Opener) Open(_ context.Context, id string) (envtarget.Env, error) {
 func (e *Env) Rename(_ context.Context, from, to string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if err := e.FailOn[to]; err != nil {
+		return err
+	}
 	for key, data := range e.Files {
 		if key == from || strings.HasPrefix(key, from+"/") {
 			e.Files[to+strings.TrimPrefix(key, from)] = data

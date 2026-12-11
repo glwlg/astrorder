@@ -794,7 +794,7 @@ func TestActionExecutionFailureSafeHandlingRetryAndHTTPAPIs(t *testing.T) {
 
 	// Nightly prompt includes mind cases list instruction
 	prompt := BuildRealmNightlyPrompt(Realm{ID: "realm_work", Slug: "work", Name: "工作"})
-	if !strings.Contains(prompt, "astrorder-agent mind cases list --realm realm_work") {
+	if !strings.Contains(prompt, "aoa mind cases list --realm realm_work") {
 		t.Fatalf("expected nightly prompt to instruct reviewing decision cases, got:\n%s", prompt)
 	}
 }

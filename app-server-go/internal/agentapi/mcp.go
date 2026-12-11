@@ -10,7 +10,7 @@ import (
 // called: every tools/call is rejected because MCP is retired.
 type InvokerFunc func(capability string, payload map[string]any) (any, error)
 
-const mcpRetiredMessage = "Astrorder MCP is retired; use the astrorder-agent CLI or the HTTP Agent API"
+const mcpRetiredMessage = "Astrorder MCP is retired; use the aoa CLI or the HTTP Agent API"
 
 // HandleRPC processes a single JSON-RPC 2.0 message for the retired MCP
 // endpoint. initialize, ping and notifications remain protocol-compatible;

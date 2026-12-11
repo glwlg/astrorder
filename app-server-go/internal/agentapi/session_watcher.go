@@ -1518,7 +1518,7 @@ func formatSessionWatchWakeup(rec SessionWatch, elapsed time.Duration) string {
 		"### 最终回复摘要",
 		nonEmptyWatch(rec.ReplySummary, "（无文本回复）"),
 		"",
-		fmt.Sprintf("（如需查看完整上下文或继续追问，可调用 `astrorder-agent sessions read --key %s`）", rec.ChildKey),
+		fmt.Sprintf("（如需查看完整上下文或继续追问，可调用 `aoa sessions read --key %s`）", rec.ChildKey),
 	}
 	return strings.Join(lines, "\n")
 }

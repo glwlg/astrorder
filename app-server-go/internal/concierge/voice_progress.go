@@ -695,12 +695,12 @@ func isLaunchAction(toolAndTitle, cmd string) bool {
 		return true
 	}
 	// Astrorder browser / desktop action subcommands (excluding status/inspect/list/screenshot)
-	if containsAny(cmd, "browser open", "browser navigate", "browser goto", "browser click", "browser type",
-		"desktop launch", "desktop open", "desktop click", "desktop type", "desktop press", "desktop hotkey",
+	if containsAny(cmd, "browser open", "browser navigate", "browser goto", "browser click", "browser fill", "browser type", "browser press", "browser scroll",
+		"desktop launch", "desktop open", "desktop app", "desktop click", "desktop type", "desktop press", "desktop hotkey", "desktop shortcut", "desktop scroll", "desktop move", "desktop multi-edit", "desktop multi-select",
 		"ext.desktop-control.app", "ext.desktop-control.click", "ext.desktop-control.type",
-		"ext.desktop-control.shortcut", "ext.desktop-control.scroll",
+		"ext.desktop-control.shortcut", "ext.desktop-control.scroll", "ext.desktop-control.multi_edit", "ext.desktop-control.multi_select",
 		"desktop-control app", "desktop-control click", "desktop-control type",
-		"desktop-control shortcut", "desktop-control scroll", "desktop-control move") {
+		"desktop-control shortcut", "desktop-control scroll", "desktop-control move", "desktop-control multi_edit", "desktop-control multi_select") {
 		return true
 	}
 	// Direct browser/app binary invocation with URL/launch (not env-check commands like where/which/tasklist/get-process)
@@ -727,12 +727,12 @@ func isInspectEnvCommand(cmd, toolAndTitle, summary string) bool {
 	if isInspectEnvVerb(cmd) {
 		return true
 	}
-	if containsAny(cmd, "desktop status", "desktop windows", "desktop list", "desktop inspect", "desktop screenshot", "desktop tree",
+	if containsAny(cmd, "desktop status", "desktop displays", "desktop snapshot", "desktop windows", "desktop list", "desktop inspect", "desktop screenshot", "desktop visual-check", "desktop tree",
 		"ext.desktop-control.snapshot", "ext.desktop-control.screenshot", "ext.desktop-control.visual_check",
 		"ext.desktop-control.displays", "ext.desktop-control.status",
 		"desktop-control snapshot", "desktop-control screenshot", "desktop-control visual_check",
 		"desktop-control displays", "desktop-control status",
-		"browser status", "browser tabs", "status", "check") &&
+		"browser status", "browser snapshot", "browser diagnostics", "browser tabs", "status", "check") &&
 		!isLaunchAction(toolAndTitle, cmd) {
 		return true
 	}

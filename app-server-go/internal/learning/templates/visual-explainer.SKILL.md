@@ -72,7 +72,7 @@ description: 专业技术教学可视化与图文并茂制图规范（Mermaid �
 ```
 3. 调用星序原生 CLI 在右侧 Sidecar 自动打开：
 ```bash
-astrorder-agent invoke plugins.open --input-file "<参数文件绝对路径>"
+aoa invoke plugins.open --input-file "<参数文件绝对路径>"
 ```
 4. 同时在对话回复中给出「右侧已打开互动图解，建议先点『踩坑模式』再点『下一步』观察状态变化」的清晰操作引导（并保留 1 张精炼静态 Mermaid 图作为聊天记录内的永久速览，确保手机端看记录也能一眼明白！）。
 

@@ -144,8 +144,8 @@ func TestHTTPCatalogAndInvokeStillExpose42Capabilities(t *testing.T) {
 		t.Fatalf("catalog invalid JSON: %v", err)
 	}
 	items, _ := catalog["items"].([]any)
-	if len(items) != 147 {
-		t.Fatalf("expected 147 catalog items, got %d", len(items))
+	if len(items) != 148 {
+		t.Fatalf("expected 148 catalog items, got %d", len(items))
 	}
 
 	body, _ := json.Marshal(map[string]any{"capability": "catalog.list", "input": map[string]any{}})
@@ -161,8 +161,8 @@ func TestHTTPCatalogAndInvokeStillExpose42Capabilities(t *testing.T) {
 		t.Fatalf("invoke invalid JSON: %v", err)
 	}
 	items, _ = invoked["items"].([]any)
-	if len(items) != 147 {
-		t.Fatalf("expected 147 invoke catalog items, got %d", len(items))
+	if len(items) != 148 {
+		t.Fatalf("expected 148 invoke catalog items, got %d", len(items))
 	}
 }
 

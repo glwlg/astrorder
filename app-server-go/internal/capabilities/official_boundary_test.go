@@ -69,7 +69,7 @@ func TestOfficialSessionModuleSurvivesLegacyDirectoryRemoval(t *testing.T) {
 	if err := env.RemoveAll(ctx, path.Join(home, "skills/astrorder")); err != nil {
 		t.Fatal(err)
 	}
-	env.Bins["astrorder-agent"] = path.Join(folder, "scripts/astrorder-agent")
+	env.Bins["astrorder-agent"] = path.Join(home, "bin/astrorder-agent")
 	if _, _, err := deliver(ctx, env, "grok"); err != nil {
 		t.Fatal("independent module requires old combined directory:", err)
 	}

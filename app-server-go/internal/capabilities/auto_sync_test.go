@@ -50,8 +50,8 @@ func TestAutoSyncManagedSkillsUpgradesOfficialInstallsPluginsAndCleansDisabled(t
 	env.Shell_ = func(script string, _ []byte, _ []string, _ *envtargettest.Env) (envtarget.Result, error) {
 		return envtarget.Result{Code: 0}, nil
 	}
-	env.Bins[path.Join(env.P.Codex, "skills", "astrorder-sessions", "scripts", "astrorder-agent")] = path.Join(env.P.Codex, "skills", "astrorder-sessions", "scripts", "astrorder-agent")
-	env.Bins[path.Join(env.P.Codex, "skills", "astrorder-gitlab-ci", "scripts", "astrorder-agent")] = path.Join(env.P.Codex, "skills", "astrorder-gitlab-ci", "scripts", "astrorder-agent")
+	sharedBin := path.Join(env.P.Grok, "bin", "astrorder-agent")
+	env.Bins[sharedBin] = sharedBin
 	env.Run_ = func(cmd envtarget.Command, _ *envtargettest.Env) (envtarget.Result, error) {
 		if strings.Contains(cmd.Name, "astrorder-agent") && len(cmd.Args) == 1 && cmd.Args[0] == "--help" {
 			return envtarget.Result{Code: 0, Stdout: "astrorder-agent help"}, nil
@@ -59,8 +59,8 @@ func TestAutoSyncManagedSkillsUpgradesOfficialInstallsPluginsAndCleansDisabled(t
 		return envtarget.Result{Code: 0}, nil
 	}
 
-	codexHome := env.P.Codex
-	callerRaw := []byte(`{"agent_id":"codex-wsl","connection_id":"ssh-wsl","profile_name":"default","runtime":"codex"}` + "\n")
+	codexHome := env.P.Grok
+	callerRaw := []byte(`{"agent_id":"grok-wsl","connection_id":"ssh-wsl","profile_name":"default","runtime":"grok"}` + "\n")
 	env.Files[path.Join(codexHome, agentskill.CallerFile)] = callerRaw
 
 	// Seed an outdated official skill (old SKILL.md + old astrorder-agent binary).
@@ -74,7 +74,7 @@ func TestAutoSyncManagedSkillsUpgradesOfficialInstallsPluginsAndCleansDisabled(t
 		Owner:      officialManifestOwner,
 		Version:    officialManifestVersion,
 		Skill:      "astrorder-sessions",
-		Agent:      "codex",
+		Agent:      "grok",
 		Files: map[string]string{
 			"SKILL.md":                payloadHash(oldMD),
 			"scripts/astrorder-agent": payloadHash(oldCLI),
@@ -82,22 +82,9 @@ func TestAutoSyncManagedSkillsUpgradesOfficialInstallsPluginsAndCleansDisabled(t
 	})
 	env.Files[path.Join(sessDir, officialManifestFile)] = oldManifest
 
-	// Seed a user-edited official skill (astrorder-browser) that MUST NOT be overwritten.
+	// Seed an unmanaged user-authored namesake skill (no Astrorder manifest) that MUST NOT be overwritten.
 	browserDir := path.Join(codexHome, "skills", "astrorder-browser")
 	env.Files[path.Join(browserDir, "SKILL.md")] = []byte("user hand-edited skill")
-	env.Files[path.Join(browserDir, "scripts", "astrorder-agent")] = oldCLI
-	browserManifest, _ := json.Marshal(officialManifest{
-		CallerHash: payloadHash(callerRaw),
-		Owner:      officialManifestOwner,
-		Version:    officialManifestVersion,
-		Skill:      "astrorder-browser",
-		Agent:      "codex",
-		Files: map[string]string{
-			"SKILL.md":                payloadHash([]byte("original unmodified md")),
-			"scripts/astrorder-agent": payloadHash(oldCLI),
-		},
-	})
-	env.Files[path.Join(browserDir, officialManifestFile)] = browserManifest
 
 	// Also add an unreachable offline SSH host to prove it never blocks reachable machines.
 	opener := &multiTargetOpener{
@@ -133,18 +120,21 @@ func TestAutoSyncManagedSkillsUpgradesOfficialInstallsPluginsAndCleansDisabled(t
 	if rep1.MachinesChecked != 1 || rep1.MachinesSkipped != 1 {
 		t.Fatalf("unexpected machine counts: %+v", rep1)
 	}
-	if len(rep1.SkillsUpdated) != 1 || rep1.SkillsUpdated[0] != "ssh-wsl/codex/astrorder-sessions" {
-		t.Fatalf("expected astrorder-sessions updated, got %+v", rep1)
+	if len(rep1.SkillsUpdated) != 2 || rep1.SkillsUpdated[0] != "ssh-wsl/grok/astrorder-sessions" || rep1.SkillsUpdated[1] != "ssh-wsl/grok/shared-cli" {
+		t.Fatalf("expected astrorder-sessions and shared-cli updated, got %+v", rep1)
 	}
-	if len(rep1.SkillsInstalled) != 1 || rep1.SkillsInstalled[0] != "ssh-wsl/codex/astrorder-gitlab-ci" {
+	if len(rep1.SkillsInstalled) != 1 || rep1.SkillsInstalled[0] != "ssh-wsl/grok/astrorder-gitlab-ci" {
 		t.Fatalf("expected astrorder-gitlab-ci installed, got %+v", rep1)
 	}
-	if string(env.Files[path.Join(sessDir, "scripts", "astrorder-agent")]) != string(newCLI) {
-		t.Fatalf("expected astrorder-sessions CLI upgraded")
+	if string(env.Files[sharedBin]) != string(newCLI) {
+		t.Fatalf("expected single shared <home>/bin/astrorder-agent upgraded")
+	}
+	if _, dup := env.Files[path.Join(sessDir, "scripts", "astrorder-agent")]; dup {
+		t.Fatalf("expected legacy per-skill binary removed from astrorder-sessions")
 	}
 	sessSkill, _ := officialskills.GetOfficialSkill("astrorder-sessions")
-	if string(env.Files[path.Join(sessDir, "SKILL.md")]) != string(officialskills.RenderOfficialSkill(*sessSkill, codexHome)) {
-		t.Fatalf("expected astrorder-sessions SKILL.md upgraded")
+	if string(env.Files[path.Join(sessDir, "SKILL.md")]) != string(renderLooseSkillMD(sessSkill.Content, codexHome, "astrorder-agent")) {
+		t.Fatalf("expected astrorder-sessions SKILL.md upgraded to reference shared CLI")
 	}
 	if string(env.Files[path.Join(browserDir, "SKILL.md")]) != "user hand-edited skill" {
 		t.Fatalf("user-edited SKILL.md must NEVER be overwritten")
@@ -153,8 +143,8 @@ func TestAutoSyncManagedSkillsUpgradesOfficialInstallsPluginsAndCleansDisabled(t
 	if !strings.Contains(string(env.Files[path.Join(glDir, "SKILL.md")]), path.Join(codexHome, "astrorder-caller.json")) {
 		t.Fatalf("expected placeholder rendered in plugin SKILL.md, got %q", string(env.Files[path.Join(glDir, "SKILL.md")]))
 	}
-	if string(env.Files[path.Join(glDir, "scripts", "astrorder-agent")]) != string(newCLI) {
-		t.Fatalf("expected CLI installed alongside plugin skill")
+	if _, dup := env.Files[path.Join(glDir, "scripts", "astrorder-agent")]; dup {
+		t.Fatalf("plugin skill should share <home>/bin CLI instead of duplicating per-skill binary")
 	}
 	// Verify static astrorder-caller.json was mirrored into both synced skill directories.
 	for _, skillDir := range []string{sessDir, glDir} {
@@ -168,9 +158,6 @@ func TestAutoSyncManagedSkillsUpgradesOfficialInstallsPluginsAndCleansDisabled(t
 		var m managedSkillManifest
 		if err := json.Unmarshal(env.Files[path.Join(skillDir, officialManifestFile)], &m); err != nil {
 			t.Fatalf("unmarshal manifest in %s: %v", skillDir, err)
-		}
-		if m.FileSizes["scripts/astrorder-agent"] != int64(len(newCLI)) {
-			t.Fatalf("manifest binary file_size in %s = %d, want %d", skillDir, m.FileSizes["scripts/astrorder-agent"], len(newCLI))
 		}
 		if m.Files[agentskill.CallerFile] != payloadHash(callerRaw) {
 			t.Fatalf("manifest missing caller mirror hash in %s: %+v", skillDir, m.Files)
@@ -192,7 +179,7 @@ func TestAutoSyncManagedSkillsUpgradesOfficialInstallsPluginsAndCleansDisabled(t
 	for _, sk := range summary.Skills {
 		if sk.Name == "astrorder-gitlab-ci" {
 			pluginMatches++
-			if sk.Source != "plugin" || len(sk.InstalledAgents) != 1 || sk.InstalledAgents[0] != "codex" {
+			if sk.Source != "plugin" || len(sk.InstalledAgents) != 1 || sk.InstalledAgents[0] != "grok" {
 				t.Fatalf("unexpected plugin skill summary entry: %+v", sk)
 			}
 		}
@@ -204,7 +191,7 @@ func TestAutoSyncManagedSkillsUpgradesOfficialInstallsPluginsAndCleansDisabled(t
 	// Pass 3: disable the plugin -> auto-removes unmodified plugin skill directory cleanly!
 	enabledPlugins = nil
 	rep3 := svc.AutoSyncManagedSkills(ctx)
-	if len(rep3.SkillsRemoved) != 1 || rep3.SkillsRemoved[0] != "ssh-wsl/codex/astrorder-gitlab-ci" {
+	if len(rep3.SkillsRemoved) != 1 || rep3.SkillsRemoved[0] != "ssh-wsl/grok/astrorder-gitlab-ci" {
 		t.Fatalf("expected disabled plugin skill removed, got %+v", rep3)
 	}
 	if _, stillThere := env.Files[path.Join(glDir, "SKILL.md")]; stillThere {
@@ -224,28 +211,26 @@ func TestAutoSyncDetectsAndRepairsTruncatedBinaryEvenWhenManifestMatches(t *test
 		return envtarget.Result{Code: 0}, nil
 	}
 
-	agyHome := env.P.Antigravity
-	callerRaw := []byte(`{"agent_id":"agy-wsl","connection_id":"ssh-wsl","profile_name":"default","runtime":"antigravity"}` + "\n")
+	agyHome := env.P.Grok
+	callerRaw := []byte(`{"agent_id":"grok-wsl","connection_id":"ssh-wsl","profile_name":"default","runtime":"grok"}` + "\n")
 	env.Files[path.Join(agyHome, agentskill.CallerFile)] = callerRaw
 
-	fullCLI := bytes.Repeat([]byte("ELF-FULL-BINARY-PAYLOAD-"), 256) // 6144 bytes
-	truncatedCLI := fullCLI[:200]                                     // simulates 618KB vs 19.4MB truncation
+	fullCLI := bytes.Repeat([]byte("ELF-VALID-CLI-PAYLOAD-"), 512)
+	truncatedCLI := fullCLI[:128] // partial/corrupted upload!
 
 	sessSkill, _ := officialskills.GetOfficialSkill("astrorder-sessions")
-	renderedSessMD := officialskills.RenderOfficialSkill(*sessSkill, agyHome)
+	renderedSessMD := renderLooseSkillMD(sessSkill.Content, agyHome, "astrorder-agent")
 	sessDir := path.Join(agyHome, "skills", "astrorder-sessions")
-	sessBin := path.Join(sessDir, "scripts", "astrorder-agent")
-	env.Bins[sessBin] = sessBin
+	sharedBin := path.Join(agyHome, "bin", "astrorder-agent")
+	env.Bins[sharedBin] = sharedBin
 
 	pluginSkill := PluginSkill{
 		PluginID: "gitlab-ci-viewer",
 		Name:     "astrorder-gitlab-ci",
 		Content:  "---\nname: astrorder-gitlab-ci\ndescription: gitlab\n---\nCaller: {{CALLER_CONFIG_PATH}}\n",
 	}
-	renderedPluginMD := officialskills.RenderSkillContent(pluginSkill.Content, agyHome)
+	renderedPluginMD := renderLooseSkillMD(pluginSkill.Content, agyHome, "astrorder-agent")
 	pluginDir := path.Join(agyHome, "skills", pluginSkill.Name)
-	pluginBin := path.Join(pluginDir, "scripts", "astrorder-agent")
-	env.Bins[pluginBin] = pluginBin
 
 	env.Run_ = func(cmd envtarget.Command, e *envtargettest.Env) (envtarget.Result, error) {
 		// Truncated binary crashes with SIGSEGV (exit 139); full binary exits 0!
@@ -255,8 +240,19 @@ func TestAutoSyncDetectsAndRepairsTruncatedBinaryEvenWhenManifestMatches(t *test
 		return envtarget.Result{Code: 0, Stdout: "astrorder-agent help"}, nil
 	}
 
-	// Seed BOTH skills with manifests that ALREADY claim fullCLI hash & current SKILL.md hash,
-	// while the actual binary on disk is truncated!
+	// Seed shared CLI manifest claiming fullCLI while actual file on disk is truncated!
+	env.Files[sharedBin] = append([]byte(nil), truncatedCLI...)
+	sharedManifestBytes, _ := json.Marshal(sharedCLIManifest{
+		Owner:      officialManifestOwner,
+		Version:    officialManifestVersion,
+		Agent:      "grok",
+		CallerHash: payloadHash(callerRaw),
+		BinName:    "astrorder-agent",
+		SHA256:     payloadHash(fullCLI),
+		Size:       int64(len(fullCLI)),
+	})
+	env.Files[path.Join(agyHome, "bin", sharedCLIManifestFile)] = sharedManifestBytes
+
 	for _, item := range []struct {
 		dir      string
 		skill    string
@@ -268,23 +264,20 @@ func TestAutoSyncDetectsAndRepairsTruncatedBinaryEvenWhenManifestMatches(t *test
 	} {
 		env.Files[path.Join(item.dir, "SKILL.md")] = item.md
 		env.Files[path.Join(item.dir, agentskill.CallerFile)] = callerRaw
-		env.Files[path.Join(item.dir, "scripts", "astrorder-agent")] = append([]byte(nil), truncatedCLI...)
 		manifestBytes, _ := json.Marshal(managedSkillManifest{
 			CallerHash: payloadHash(callerRaw),
 			Owner:      officialManifestOwner,
 			Version:    officialManifestVersion,
 			Skill:      item.skill,
-			Agent:      "antigravity",
+			Agent:      "grok",
 			PluginID:   item.pluginID,
 			Files: map[string]string{
-				"SKILL.md":                payloadHash(item.md),
-				agentskill.CallerFile:     payloadHash(callerRaw),
-				"scripts/astrorder-agent": payloadHash(fullCLI),
+				"SKILL.md":            payloadHash(item.md),
+				agentskill.CallerFile: payloadHash(callerRaw),
 			},
 			FileSizes: map[string]int64{
-				"SKILL.md":                int64(len(item.md)),
-				agentskill.CallerFile:     int64(len(callerRaw)),
-				"scripts/astrorder-agent": int64(len(fullCLI)),
+				"SKILL.md":            int64(len(item.md)),
+				agentskill.CallerFile: int64(len(callerRaw)),
 			},
 		})
 		env.Files[path.Join(item.dir, officialManifestFile)] = manifestBytes
@@ -305,14 +298,11 @@ func TestAutoSyncDetectsAndRepairsTruncatedBinaryEvenWhenManifestMatches(t *test
 	if len(rep.Errors) != 0 {
 		t.Fatalf("unexpected auto-sync errors: %+v", rep.Errors)
 	}
-	if len(rep.SkillsUpdated) != 2 {
-		t.Fatalf("expected both truncated skills repaired, got %+v", rep)
+	if len(rep.SkillsUpdated) != 1 || rep.SkillsUpdated[0] != "ssh-wsl/grok/shared-cli" {
+		t.Fatalf("expected truncated shared CLI repaired once, got %+v", rep)
 	}
-	if !bytes.Equal(env.Files[sessBin], fullCLI) {
-		t.Fatalf("astrorder-sessions binary not repaired: len=%d want=%d", len(env.Files[sessBin]), len(fullCLI))
-	}
-	if !bytes.Equal(env.Files[pluginBin], fullCLI) {
-		t.Fatalf("astrorder-gitlab-ci binary not repaired: len=%d want=%d", len(env.Files[pluginBin]), len(fullCLI))
+	if !bytes.Equal(env.Files[sharedBin], fullCLI) {
+		t.Fatalf("shared CLI binary not repaired: len=%d want=%d", len(env.Files[sharedBin]), len(fullCLI))
 	}
 
 	// Next pass must be a clean idempotent no-op.
@@ -477,31 +467,40 @@ func TestAutoSyncMirrorsStaticCallerConfigAndRejectsSessionID(t *testing.T) {
 
 	t.Run("re-mirrors missing or corrupted skill caller config without overwriting SKILL.md", func(t *testing.T) {
 		env := localEnv("local")
-		agyHome := env.P.Antigravity
-		callerRaw := []byte(`{"agent_id":"agy-local","connection_id":"local","profile_name":"default","runtime":"antigravity"}` + "\n")
+		agyHome := env.P.Grok
+		callerRaw := []byte(`{"agent_id":"grok-local","connection_id":"local","profile_name":"default","runtime":"grok"}` + "\n")
 		env.Files[path.Join(agyHome, agentskill.CallerFile)] = callerRaw
 
 		cliBytes := []byte("valid-cli-binary")
 		sessSkill, _ := officialskills.GetOfficialSkill("astrorder-sessions")
-		renderedMD := officialskills.RenderOfficialSkill(*sessSkill, agyHome)
+		renderedMD := renderLooseSkillMD(sessSkill.Content, agyHome, "astrorder-agent")
 		sessDir := path.Join(agyHome, "skills", "astrorder-sessions")
-		sessBin := path.Join(sessDir, "scripts", "astrorder-agent")
-		env.Bins[sessBin] = sessBin
+		sharedBin := path.Join(agyHome, "bin", "astrorder-agent")
+		env.Bins[sharedBin] = sharedBin
 		env.Run_ = func(envtarget.Command, *envtargettest.Env) (envtarget.Result, error) {
 			return envtarget.Result{Code: 0}, nil
 		}
 		env.Files[path.Join(sessDir, "SKILL.md")] = renderedMD
-		env.Files[sessBin] = cliBytes
-		// Manifest has SKILL.md and binary matching, but NO astrorder-caller.json yet.
+		env.Files[sharedBin] = cliBytes
+		sharedManifestBytes, _ := json.Marshal(sharedCLIManifest{
+			Owner:      officialManifestOwner,
+			Version:    officialManifestVersion,
+			Agent:      "grok",
+			CallerHash: payloadHash(callerRaw),
+			BinName:    "astrorder-agent",
+			SHA256:     payloadHash(cliBytes),
+			Size:       int64(len(cliBytes)),
+		})
+		env.Files[path.Join(agyHome, "bin", sharedCLIManifestFile)] = sharedManifestBytes
+		// Manifest has SKILL.md matching, but NO astrorder-caller.json yet.
 		manifestBytes, _ := json.Marshal(officialManifest{
 			CallerHash: payloadHash(callerRaw),
 			Owner:      officialManifestOwner,
 			Version:    officialManifestVersion,
 			Skill:      "astrorder-sessions",
-			Agent:      "antigravity",
+			Agent:      "grok",
 			Files: map[string]string{
-				"SKILL.md":                payloadHash(renderedMD),
-				"scripts/astrorder-agent": payloadHash(cliBytes),
+				"SKILL.md": payloadHash(renderedMD),
 			},
 		})
 		env.Files[path.Join(sessDir, officialManifestFile)] = manifestBytes
@@ -664,12 +663,12 @@ func TestAutoSyncRemotePOSIXShellAtomicWriteAndProbe(t *testing.T) {
 	}
 	ctx := context.Background()
 	root := filepath.ToSlash(t.TempDir())
-	agyHome := path.Join(root, ".gemini", "config")
+	agyHome := path.Join(root, ".grok")
 	env := &realPOSIXRemoteEnv{
 		target: envtarget.Target{ID: "ssh-wsl", Kind: "ssh", Name: "WSL", ConnectionID: "ssh-wsl"},
 		paths: envtarget.Paths{
-			Home:        root,
-			Antigravity: agyHome,
+			Home: root,
+			Grok: agyHome,
 		},
 	}
 
@@ -678,7 +677,7 @@ func TestAutoSyncRemotePOSIXShellAtomicWriteAndProbe(t *testing.T) {
 	existingGood := []byte("#!/bin/sh\necho keep-me\nexit 0\n")
 
 	// 1. Direct verification of remoteAtomicWriteScript rejecting truncated stream & wrong SHA256.
-	binTarget := path.Join(agyHome, "skills", "astrorder-sessions", "scripts", "astrorder-agent")
+	binTarget := path.Join(agyHome, "bin", "astrorder-agent")
 	if err := os.MkdirAll(filepath.Dir(binTarget), 0755); err != nil {
 		t.Fatal(err)
 	}
@@ -711,18 +710,33 @@ func TestAutoSyncRemotePOSIXShellAtomicWriteAndProbe(t *testing.T) {
 	}
 
 	// 2. End-to-end AutoSyncManagedSkills over real POSIX sh:
-	//    Seed a truncated binary on disk while manifest still has fullCLI hash -> must auto-repair!
-	callerRaw := []byte(`{"agent_id":"agy-wsl","connection_id":"ssh-wsl","profile_name":"default","runtime":"antigravity"}` + "\n")
+	//    Seed a truncated shared CLI binary on disk while manifest still has fullCLI hash -> must auto-repair!
+	callerRaw := []byte(`{"agent_id":"grok-wsl","connection_id":"ssh-wsl","profile_name":"default","runtime":"grok"}` + "\n")
 	if err := os.WriteFile(path.Join(agyHome, agentskill.CallerFile), callerRaw, 0600); err != nil {
 		t.Fatal(err)
 	}
 	sessSkill, _ := officialskills.GetOfficialSkill("astrorder-sessions")
-	renderedMD := officialskills.RenderOfficialSkill(*sessSkill, agyHome)
+	renderedMD := renderLooseSkillMD(sessSkill.Content, agyHome, "astrorder-agent")
 	sessDir := path.Join(agyHome, "skills", "astrorder-sessions")
+	if err := os.MkdirAll(sessDir, 0755); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(path.Join(sessDir, "SKILL.md"), renderedMD, 0644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(binTarget, fullCLI[:128], 0755); err != nil {
+		t.Fatal(err)
+	}
+	sharedManifestBytes, _ := json.Marshal(sharedCLIManifest{
+		Owner:      officialManifestOwner,
+		Version:    officialManifestVersion,
+		Agent:      "grok",
+		CallerHash: payloadHash(callerRaw),
+		BinName:    "astrorder-agent",
+		SHA256:     payloadHash(fullCLI),
+		Size:       int64(len(fullCLI)),
+	})
+	if err := os.WriteFile(path.Join(agyHome, "bin", sharedCLIManifestFile), sharedManifestBytes, 0644); err != nil {
 		t.Fatal(err)
 	}
 	manifestBytes, _ := json.Marshal(managedSkillManifest{
@@ -730,14 +744,12 @@ func TestAutoSyncRemotePOSIXShellAtomicWriteAndProbe(t *testing.T) {
 		Owner:      officialManifestOwner,
 		Version:    officialManifestVersion,
 		Skill:      "astrorder-sessions",
-		Agent:      "antigravity",
+		Agent:      "grok",
 		Files: map[string]string{
-			"SKILL.md":                payloadHash(renderedMD),
-			"scripts/astrorder-agent": payloadHash(fullCLI),
+			"SKILL.md": payloadHash(renderedMD),
 		},
 		FileSizes: map[string]int64{
-			"SKILL.md":                int64(len(renderedMD)),
-			"scripts/astrorder-agent": int64(len(fullCLI)),
+			"SKILL.md": int64(len(renderedMD)),
 		},
 	})
 	if err := os.WriteFile(path.Join(sessDir, officialManifestFile), manifestBytes, 0644); err != nil {
@@ -753,8 +765,8 @@ func TestAutoSyncRemotePOSIXShellAtomicWriteAndProbe(t *testing.T) {
 	}
 
 	rep := svc.AutoSyncManagedSkills(ctx)
-	if len(rep.Errors) != 0 || len(rep.SkillsUpdated) != 1 || rep.SkillsUpdated[0] != "ssh-wsl/antigravity/astrorder-sessions" {
-		t.Fatalf("expected remote truncated binary auto-repaired, got %+v", rep)
+	if len(rep.Errors) != 0 || len(rep.SkillsUpdated) != 2 {
+		t.Fatalf("expected remote truncated shared binary + caller mirror auto-repaired, got %+v", rep)
 	}
 	gotBin, err := os.ReadFile(binTarget)
 	if err != nil || !bytes.Equal(gotBin, fullCLI) {
@@ -774,11 +786,77 @@ func TestAutoSyncRemotePOSIXShellAtomicWriteAndProbe(t *testing.T) {
 		t.Fatal(err)
 	}
 	repChmod := svc.AutoSyncManagedSkills(ctx)
-	if len(repChmod.Errors) != 0 || len(repChmod.SkillsUpdated) != 1 {
-		t.Fatalf("expected non-executable remote binary to be repaired, got %+v", repChmod)
+	if len(repChmod.Errors) != 0 || len(repChmod.SkillsUpdated) != 1 || repChmod.SkillsUpdated[0] != "ssh-wsl/grok/shared-cli" {
+		t.Fatalf("expected non-executable remote shared binary to be repaired, got %+v", repChmod)
 	}
 	st, err = os.Stat(binTarget)
 	if err != nil || st.Mode().Perm()&0111 == 0 {
 		t.Fatalf("repaired remote binary still lacks +x: mode=%v err=%v", st.Mode(), err)
+	}
+}
+
+func TestAutoSyncMigratesLegacyAstrorderAgentToAOA(t *testing.T) {
+	ctx := context.Background()
+	env := envtargettest.New("local")
+	env.Info.Name = "Local"
+	env.Info.ConnectionID = "local"
+	env.Shell_ = func(string, []byte, []string, *envtargettest.Env) (envtarget.Result, error) {
+		return envtarget.Result{Code: 0}, nil
+	}
+	codexHome := env.P.Grok
+	callerRaw := []byte(`{"agent_id":"grok-local","connection_id":"local","profile_name":"default","runtime":"grok"}` + "\n")
+	env.Files[path.Join(codexHome, agentskill.CallerFile)] = callerRaw
+
+	sessDir := path.Join(codexHome, "skills", "astrorder-sessions")
+	oldMD := []byte("legacy SKILL.md referencing astrorder-agent")
+	oldCLI := []byte("legacy-astrorder-agent-v1")
+	env.Files[path.Join(sessDir, "SKILL.md")] = oldMD
+	env.Files[path.Join(sessDir, "scripts", "astrorder-agent")] = oldCLI
+	manifestBytes, _ := json.Marshal(officialManifest{
+		CallerHash: payloadHash(callerRaw),
+		Owner:      officialManifestOwner,
+		Version:    officialManifestVersion,
+		Skill:      "astrorder-sessions",
+		Agent:      "grok",
+		Files: map[string]string{
+			"SKILL.md":                payloadHash(oldMD),
+			"scripts/astrorder-agent": payloadHash(oldCLI),
+		},
+	})
+	env.Files[path.Join(sessDir, officialManifestFile)] = manifestBytes
+
+	newAOA := []byte("new-aoa-binary-v2")
+	aoaPath := path.Join(codexHome, "bin", "aoa")
+	env.Bins[aoaPath] = aoaPath
+	env.Run_ = func(cmd envtarget.Command, _ *envtargettest.Env) (envtarget.Result, error) {
+		if cmd.Name == aoaPath && len(cmd.Args) == 1 && cmd.Args[0] == "--help" {
+			return envtarget.Result{Code: 0, Stdout: "usage: aoa ..."}, nil
+		}
+		return envtarget.Result{Code: 1, Stderr: "unexpected: " + cmd.Name}, nil
+	}
+
+	opener := &multiTargetOpener{
+		targets: []envtarget.Target{{ID: "local", Name: "Local", Kind: "local", ConnectionID: "local"}},
+		envs:    map[string]envtarget.Env{"local": env},
+	}
+	svc := New(opener)
+	svc.CLIBinary = func(context.Context, envtarget.Env) (string, []byte, error) {
+		return "aoa", newAOA, nil
+	}
+
+	rep := svc.AutoSyncManagedSkills(ctx)
+	if len(rep.Errors) != 0 || len(rep.SkillsUpdated) != 2 || rep.SkillsUpdated[0] != "local/grok/astrorder-sessions" || rep.SkillsUpdated[1] != "local/grok/shared-cli" {
+		t.Fatalf("migration report = %+v", rep)
+	}
+	if got := env.Files[aoaPath]; !bytes.Equal(got, newAOA) {
+		t.Fatalf("shared bin/aoa missing or wrong: %q", string(got))
+	}
+	if _, stillExists := env.Files[path.Join(sessDir, "scripts", "astrorder-agent")]; stillExists {
+		t.Fatal("legacy scripts/astrorder-agent should be removed after migration to shared bin/aoa")
+	}
+	// Second pass must be a no-op
+	rep2 := svc.AutoSyncManagedSkills(ctx)
+	if len(rep2.SkillsUpdated) != 0 || rep2.SkillsUnchanged != 1 || len(rep2.Errors) != 0 {
+		t.Fatalf("second pass should be unchanged, got %+v", rep2)
 	}
 }

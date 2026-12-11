@@ -191,7 +191,7 @@ func (s *Service) syncMachineManagedSkills(ctx context.Context, target envtarget
 	}
 	binName, bundledBin, cliErr := cliProvider(ctx, env)
 	bundledBinHash := ""
-	if cliErr == nil && (binName == "astrorder-agent" || binName == "astrorder-agent.exe") && len(bundledBin) > 0 {
+	if cliErr == nil && isSupportedCLIBinaryName(binName) && len(bundledBin) > 0 {
 		bundledBinHash = payloadHash(bundledBin)
 	} else {
 		bundledBin = nil
@@ -236,9 +236,46 @@ func (s *Service) syncMachineManagedSkills(ctx context.Context, target envtarget
 			continue
 		}
 		callerHash := payloadHash(callerRaw)
-		s.syncAgentHomeManagedSkills(ctx, env, target.ID, home, agent, callerRaw, callerHash, binName, bundledBin, bundledBinHash, validPluginSkills, activePlugins, &report)
+		if supportsPluginPack(agent) {
+			s.syncAgentHomePluginPack(ctx, env, target.ID, home, agent, callerRaw, binName, bundledBin, bundledBinHash, validPluginSkills, &report)
+		} else {
+			s.syncAgentHomeManagedSkills(ctx, env, target.ID, home, agent, callerRaw, callerHash, binName, bundledBin, bundledBinHash, validPluginSkills, activePlugins, &report)
+		}
 	}
 	return report
+}
+
+func (s *Service) syncAgentHomePluginPack(
+	ctx context.Context,
+	env envtarget.Env,
+	targetID, home, agent string,
+	callerRaw []byte,
+	binName string,
+	bundledBin []byte,
+	bundledBinHash string,
+	validPluginSkills []PluginSkill,
+	report *AutoSyncReport,
+) {
+	unlock := s.lock(targetID + "|skills-dispatch|" + home + "/skills")
+	defer unlock()
+
+	desired := buildDesiredPackSkills(validPluginSkills)
+	verifyMode := packVerifyNone
+	if bundledBinHash != "" {
+		verifyMode = packVerifyQuick
+	}
+	updated, removed, unchanged, err := syncPluginPack(ctx, env, home, agent, callerRaw, binName, bundledBin, desired, true, verifyMode)
+	if err != nil {
+		report.Errors = append(report.Errors, fmt.Sprintf("%s/%s/%s: %v", targetID, agent, astrorderPluginPackName, err))
+		return
+	}
+	report.SkillsUnchanged += unchanged
+	for _, name := range updated {
+		report.SkillsUpdated = append(report.SkillsUpdated, fmt.Sprintf("%s/%s/%s", targetID, agent, name))
+	}
+	for _, name := range removed {
+		report.SkillsRemoved = append(report.SkillsRemoved, fmt.Sprintf("%s/%s/%s", targetID, agent, name))
+	}
 }
 
 func readValidCallerBinding(ctx context.Context, env envtarget.Env, home, agent, conn string) ([]byte, bool) {
@@ -277,10 +314,33 @@ func (s *Service) syncAgentHomeManagedSkills(
 	defer unlock()
 
 	wantCallerSize := int64(len(callerRaw))
-	wantBinSize := int64(len(bundledBin))
+	sharedCLIEnsured := false
+	ensureSharedOnce := func() error {
+		if sharedCLIEnsured || bundledBinHash == "" {
+			return nil
+		}
+		_, changed, err := ensureSharedLooseCLI(ctx, env, home, agent, binName, bundledBin, callerHash, packVerifyQuick)
+		if err != nil {
+			return err
+		}
+		sharedCLIEnsured = true
+		if changed {
+			report.SkillsUpdated = append(report.SkillsUpdated, fmt.Sprintf("%s/%s/shared-cli", targetID, agent))
+		}
+		return nil
+	}
 
-	// 1. Auto-upgrade already-installed Astrorder official skills & bundled CLI,
-	//    auto-repair truncated/corrupted binaries, and mirror static caller config.
+	hasLegacyPerSkillCLI := func(m managedSkillManifest) bool {
+		for _, name := range supportedCLIBinaryNames {
+			if m.Files["scripts/"+name] != "" {
+				return true
+			}
+		}
+		return false
+	}
+
+	// 1. Auto-upgrade already-installed Astrorder official skills & migrate them
+	//    to the single shared <home>/bin/aoa(.exe), removing per-skill CLI copies.
 	for _, skill := range officialskills.ListOfficialSkills() {
 		if ctx.Err() != nil {
 			return
@@ -293,14 +353,20 @@ func (s *Service) syncAgentHomeManagedSkills(
 		if manifest.PluginID != "" || manifest.Skill != skill.Name || manifest.Agent != agent || manifest.CallerHash != callerHash {
 			continue
 		}
-		renderedMD := officialskills.RenderOfficialSkill(skill, home)
+		if skill.RequiresCLI {
+			if err := ensureSharedOnce(); err != nil {
+				report.Errors = append(report.Errors, fmt.Sprintf("%s/%s/%s: %v", targetID, agent, skill.Name, err))
+				continue
+			}
+		}
+		renderedMD := renderLooseSkillMD(skill.Content, home, binName)
 		wantMDHash := payloadHash(renderedMD)
 		mdProbe, mdErr := inspectInstalledFile(ctx, env, home, path.Join(folder, "SKILL.md"))
 		if mdErr != nil {
 			report.Errors = append(report.Errors, fmt.Sprintf("%s/%s/%s: %v", targetID, agent, skill.Name, mdErr))
 			continue
 		}
-		needMD := manifest.Files["SKILL.md"] != wantMDHash || !mdProbe.Exists
+		needMD := manifest.Files["SKILL.md"] != wantMDHash || !mdProbe.Exists || mdProbe.SHA256 != wantMDHash
 
 		callerProbe, callerErr := inspectInstalledFile(ctx, env, home, path.Join(folder, agentskill.CallerFile))
 		if callerErr != nil {
@@ -313,23 +379,7 @@ func (s *Service) syncAgentHomeManagedSkills(
 			callerProbe.Size != wantCallerSize ||
 			callerProbe.SHA256 != callerHash
 
-		needCLI := false
-		relBin := ""
-		if skill.RequiresCLI && bundledBinHash != "" {
-			relBin = "scripts/" + binName
-			cliProbe, cliProbeErr := inspectInstalledFile(ctx, env, home, path.Join(folder, relBin))
-			if cliProbeErr != nil {
-				report.Errors = append(report.Errors, fmt.Sprintf("%s/%s/%s: %v", targetID, agent, skill.Name, cliProbeErr))
-				continue
-			}
-			needCLI = manifest.Files[relBin] != bundledBinHash ||
-				(manifest.FileSizes[relBin] > 0 && manifest.FileSizes[relBin] != wantBinSize) ||
-				!cliProbe.Exists ||
-				cliProbe.Size != wantBinSize ||
-				cliProbe.SHA256 != bundledBinHash ||
-				!cliProbe.Exec
-		}
-		if !needMD && !needCLI && !needCaller {
+		if !needMD && !needCaller && !hasLegacyPerSkillCLI(manifest) {
 			report.SkillsUnchanged++
 			continue
 		}
@@ -337,35 +387,14 @@ func (s *Service) syncAgentHomeManagedSkills(
 			"SKILL.md":            renderedMD,
 			agentskill.CallerFile: callerRaw,
 		}
-		var verifyFns []func() error
-		if skill.RequiresCLI {
-			if bundledBinHash != "" {
-				files[relBin] = bundledBin
-				if needCLI {
-					cliPath := path.Join(folder, relBin)
-					verifyFns = append(verifyFns, func() error {
-						return verifyCLIExecutable(ctx, env, home, cliPath, bundledBinHash, wantBinSize)
-					})
-				}
-			} else {
-				// Preserve existing CLI binary if bundled binary for this arch isn't present.
-				for _, cand := range []string{"scripts/astrorder-agent.exe", "scripts/astrorder-agent"} {
-					if expected := manifest.Files[cand]; expected != "" {
-						if existing, rErr := env.Read(ctx, path.Join(folder, cand)); rErr == nil && payloadHash(existing) == expected {
-							files[cand] = existing
-						}
-					}
-				}
-			}
-		}
-		if err := syncManagedSkillFiles(ctx, env, home, folder, agent, skill.Name, "", callerRaw, files, verifyFns...); err != nil {
+		if err := syncManagedSkillFiles(ctx, env, home, folder, agent, skill.Name, "", callerRaw, files); err != nil {
 			report.Errors = append(report.Errors, fmt.Sprintf("%s/%s/%s: %v", targetID, agent, skill.Name, err))
 			continue
 		}
 		report.SkillsUpdated = append(report.SkillsUpdated, fmt.Sprintf("%s/%s/%s", targetID, agent, skill.Name))
 	}
 
-	// 2. Auto-install or auto-upgrade enabled plugin skills.
+	// 2. Auto-install or auto-upgrade enabled plugin skills (sharing <home>/bin/aoa).
 	for _, ps := range validPluginSkills {
 		if ctx.Err() != nil {
 			return
@@ -374,10 +403,13 @@ func (s *Service) syncAgentHomeManagedSkills(
 		if err := checkOfficialTarget(ctx, env, home, folder); err != nil {
 			continue
 		}
-		renderedMD := officialskills.RenderSkillContent(ps.Content, home)
+		if err := ensureSharedOnce(); err != nil {
+			report.Errors = append(report.Errors, fmt.Sprintf("%s/%s/%s: %v", targetID, agent, ps.Name, err))
+			continue
+		}
+		renderedMD := renderLooseSkillMD(ps.Content, home, binName)
 		wantMDHash := payloadHash(renderedMD)
 		manifest, exists := readManagedSkillManifest(ctx, env, home, folder)
-		needCLI := bundledBinHash != ""
 		if exists {
 			if manifest.PluginID != ps.PluginID || manifest.Skill != ps.Name || manifest.Agent != agent || manifest.CallerHash != callerHash {
 				continue
@@ -387,7 +419,7 @@ func (s *Service) syncAgentHomeManagedSkills(
 				report.Errors = append(report.Errors, fmt.Sprintf("%s/%s/%s: %v", targetID, agent, ps.Name, mdErr))
 				continue
 			}
-			needMD := manifest.Files["SKILL.md"] != wantMDHash || !mdProbe.Exists
+			needMD := manifest.Files["SKILL.md"] != wantMDHash || !mdProbe.Exists || mdProbe.SHA256 != wantMDHash
 
 			callerProbe, callerErr := inspectInstalledFile(ctx, env, home, path.Join(folder, agentskill.CallerFile))
 			if callerErr != nil {
@@ -400,22 +432,7 @@ func (s *Service) syncAgentHomeManagedSkills(
 				callerProbe.Size != wantCallerSize ||
 				callerProbe.SHA256 != callerHash
 
-			needCLI = false
-			if bundledBinHash != "" {
-				relBin := "scripts/" + binName
-				cliProbe, cliProbeErr := inspectInstalledFile(ctx, env, home, path.Join(folder, relBin))
-				if cliProbeErr != nil {
-					report.Errors = append(report.Errors, fmt.Sprintf("%s/%s/%s: %v", targetID, agent, ps.Name, cliProbeErr))
-					continue
-				}
-				needCLI = manifest.Files[relBin] != bundledBinHash ||
-					(manifest.FileSizes[relBin] > 0 && manifest.FileSizes[relBin] != wantBinSize) ||
-					!cliProbe.Exists ||
-					cliProbe.Size != wantBinSize ||
-					cliProbe.SHA256 != bundledBinHash ||
-					!cliProbe.Exec
-			}
-			if !needMD && !needCLI && !needCaller {
+			if !needMD && !needCaller && !hasLegacyPerSkillCLI(manifest) {
 				report.SkillsUnchanged++
 				continue
 			}
@@ -430,18 +447,7 @@ func (s *Service) syncAgentHomeManagedSkills(
 			"SKILL.md":            renderedMD,
 			agentskill.CallerFile: callerRaw,
 		}
-		var verifyFns []func() error
-		if bundledBinHash != "" {
-			relBin := "scripts/" + binName
-			files[relBin] = bundledBin
-			if needCLI {
-				cliPath := path.Join(folder, relBin)
-				verifyFns = append(verifyFns, func() error {
-					return verifyCLIExecutable(ctx, env, home, cliPath, bundledBinHash, wantBinSize)
-				})
-			}
-		}
-		if err := syncManagedSkillFiles(ctx, env, home, folder, agent, ps.Name, ps.PluginID, callerRaw, files, verifyFns...); err != nil {
+		if err := syncManagedSkillFiles(ctx, env, home, folder, agent, ps.Name, ps.PluginID, callerRaw, files); err != nil {
 			report.Errors = append(report.Errors, fmt.Sprintf("%s/%s/%s: %v", targetID, agent, ps.Name, err))
 			continue
 		}
@@ -452,7 +458,11 @@ func (s *Service) syncAgentHomeManagedSkills(
 		}
 	}
 
-	// 3. Auto-remove unmodified skills whose owning plugin was disabled or uninstalled.
+	// 3. Auto-remove unmodified skills whose owning plugin was disabled or uninstalled,
+	//    and clean up ancient combined <home>/skills/astrorder once shared CLI is ready.
+	if sharedCLIEnsured {
+		removeManagedLooseSkillDirSafely(ctx, env, home, path.Join(home, "skills", "astrorder"), agent)
+	}
 	skillsRoot := path.Join(home, "skills")
 	entries, err := env.ListDir(ctx, skillsRoot)
 	if err != nil {

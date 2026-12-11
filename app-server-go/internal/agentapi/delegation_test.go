@@ -399,8 +399,8 @@ func TestMCPIsolationAndRejection(t *testing.T) {
 	if tools := Tools(); len(tools) != 0 {
 		t.Fatalf("expected no MCP tools, got %d", len(tools))
 	}
-	if len(AllCapabilities) != 147 {
-		t.Fatalf("expected 147 HTTP capabilities, got %d", len(AllCapabilities))
+	if len(AllCapabilities) != 148 {
+		t.Fatalf("expected 148 HTTP capabilities, got %d", len(AllCapabilities))
 	}
 
 	// 2. Calling sessions.delegate over MCP tools/call must be rejected

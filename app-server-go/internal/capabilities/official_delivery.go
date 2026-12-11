@@ -1,7 +1,6 @@
 package capabilities
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -12,14 +11,111 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"astrorder.dev/app-server/internal/agentskill"
 	"astrorder.dev/app-server/internal/capabilities/officialskills"
 	"astrorder.dev/app-server/internal/envtarget"
 )
+
+type dispatchJobCacheKey struct{}
+
+type cachedCLIEntry struct {
+	binName string
+	binary  []byte
+	hash    string
+	path    string
+}
+
+type dispatchJobCache struct {
+	mu       sync.Mutex
+	prepared map[string]bool
+	cli      map[string]cachedCLIEntry
+}
+
+func withDispatchJobCache(ctx context.Context) context.Context {
+	return context.WithValue(ctx, dispatchJobCacheKey{}, &dispatchJobCache{
+		prepared: map[string]bool{},
+		cli:      map[string]cachedCLIEntry{},
+	})
+}
+
+func dispatchCacheFrom(ctx context.Context) *dispatchJobCache {
+	if ctx == nil {
+		return nil
+	}
+	c, _ := ctx.Value(dispatchJobCacheKey{}).(*dispatchJobCache)
+	return c
+}
+
+func dispatchCacheTargetKey(targetID, agent string) string {
+	return targetID + "\x00" + agent
+}
+
+func isDispatchCLIPrepared(ctx context.Context, targetID, agent string) bool {
+	c := dispatchCacheFrom(ctx)
+	if c == nil {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.prepared[dispatchCacheTargetKey(targetID, agent)]
+}
+
+func markDispatchCLIPrepared(ctx context.Context, targetID, agent string) {
+	c := dispatchCacheFrom(ctx)
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.prepared[dispatchCacheTargetKey(targetID, agent)] = true
+	c.mu.Unlock()
+}
+
+func cachedVerifiedCLI(ctx context.Context, targetID, agent string) (string, []byte, bool) {
+	c := dispatchCacheFrom(ctx)
+	if c == nil {
+		return "", nil, false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entry, ok := c.cli[dispatchCacheTargetKey(targetID, agent)]
+	if !ok || entry.binName == "" || len(entry.binary) == 0 {
+		return "", nil, false
+	}
+	return entry.binName, entry.binary, true
+}
+
+func cachedVerifiedCLIPath(ctx context.Context, targetID, agent, wantHash string) string {
+	c := dispatchCacheFrom(ctx)
+	if c == nil || wantHash == "" {
+		return ""
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entry, ok := c.cli[dispatchCacheTargetKey(targetID, agent)]
+	if !ok || entry.hash != wantHash {
+		return ""
+	}
+	return entry.path
+}
+
+func cacheVerifiedCLI(ctx context.Context, targetID, agent, binName string, binary []byte, binPath string) {
+	c := dispatchCacheFrom(ctx)
+	if c == nil || binName == "" || len(binary) == 0 {
+		return
+	}
+	c.mu.Lock()
+	c.cli[dispatchCacheTargetKey(targetID, agent)] = cachedCLIEntry{
+		binName: binName,
+		binary:  binary,
+		hash:    payloadHash(binary),
+		path:    binPath,
+	}
+	c.mu.Unlock()
+}
 
 // SkillAgent describes an implemented destination adapter, not an installation claim.
 type SkillAgent struct {
@@ -85,28 +181,63 @@ func (s *Service) officialSkillDelivery(name string) (func(context.Context, envt
 		if home == "" {
 			return "", "", envtarget.Errorf(422, "尚未接入此 Agent 的技能目录：%s", agent)
 		}
-		folder := path.Join(home, "skills", skill.Name)
 		defer s.lock(dest.Target().ID + "|skills-dispatch|" + home + "/skills")()
+		if supportsPluginPack(agent) {
+			if hasUnmanagedLooseSkillDir(ctx, dest, home, skill.Name) {
+				return "", "", envtarget.Errorf(409, "目标技能为用户文件或已修改，拒绝覆盖：%s", skill.Name)
+			}
+			callerRaw, cErr := dest.Read(ctx, path.Join(home, agentskill.CallerFile))
+			if cErr != nil {
+				return "", "", envtarget.Errorf(422, "目标 %s 尚未配置会话 CLI 身份绑定，请先在该 Agent 配置星序会话 CLI", agent)
+			}
+			var binName string
+			var binary []byte
+			if skill.RequiresCLI {
+				var err error
+				binName, binary, err = verifiedDestinationCLI(ctx, dest, home, agent)
+				if err != nil {
+					if errors.Is(err, errOfficialCLIStale) {
+						return "", "", envtarget.Errorf(422, "%s", err.Error())
+					}
+					return "", "", err
+				}
+			}
+			spec := []packSkillSpec{{Name: skill.Name, PluginID: "", RawContent: skill.Content, RequiresCLI: skill.RequiresCLI}}
+			if _, _, _, err := syncPluginPack(ctx, dest, home, agent, callerRaw, binName, binary, spec, false, packVerifyNone); err != nil {
+				return "", "", err
+			}
+			return path.Join(pluginPackRoot(home, agent), "skills", skill.Name), "已安装到星序技能插件包（共享单一 aoa CLI）并回读核验", nil
+		}
+		folder := path.Join(home, "skills", skill.Name)
 		if err := checkOfficialTarget(ctx, dest, home, folder); err != nil {
 			return "", "", err
 		}
-		files := map[string][]byte{"SKILL.md": officialskills.RenderOfficialSkill(*skill, home)}
+		binName := ""
 		if skill.RequiresCLI {
-			binName, binary, err := verifiedDestinationCLI(ctx, dest, home, agent)
+			var binary []byte
+			var err error
+			binName, binary, err = verifiedDestinationCLI(ctx, dest, home, agent)
 			if err != nil {
 				if errors.Is(err, errOfficialCLIStale) {
 					return "", "", envtarget.Errorf(422, "%s", err.Error())
 				}
 				return "", "", err
 			}
-			files["scripts/"+binName] = binary
+			callerRaw, cErr := dest.Read(ctx, path.Join(home, agentskill.CallerFile))
+			if cErr != nil {
+				return "", "", envtarget.Errorf(422, "目标身份绑定在分发期间不可读")
+			}
+			if _, _, err := ensureSharedLooseCLI(ctx, dest, home, agent, binName, binary, payloadHash(callerRaw), packVerifyNone); err != nil {
+				return "", "", err
+			}
 		}
+		files := map[string][]byte{"SKILL.md": renderLooseSkillMD(skill.Content, home, binName)}
 		if err := writeOfficialFiles(ctx, dest, folder, agent, skill.Name, files); err != nil {
 			return "", "", err
 		}
 		message := "技能文件已分发并回读核验；请在目标 Agent 中加载"
 		if skill.RequiresCLI {
-			message = "技能文件与目标 CLI 已分发并回读核验；请在目标 Agent 中加载"
+			message = "技能文件已分发并关联共享 CLI（<home>/bin/aoa）；请在目标 Agent 中加载"
 		}
 		return folder, message, nil
 	}, nil
@@ -139,12 +270,32 @@ func (s *Service) pluginSkillDelivery(ctx context.Context, name string) (func(co
 		if home == "" {
 			return "", "", envtarget.Errorf(422, "尚未接入此 Agent 的技能目录：%s", agent)
 		}
-		folder := path.Join(home, "skills", chosen.Name)
 		defer s.lock(dest.Target().ID + "|skills-dispatch|" + home + "/skills")()
+		if supportsPluginPack(agent) {
+			if hasUnmanagedLooseSkillDir(ctx, dest, home, chosen.Name) {
+				return "", "", envtarget.Errorf(409, "目标技能为用户文件或已修改，拒绝覆盖：%s", chosen.Name)
+			}
+			callerRaw, cErr := dest.Read(ctx, path.Join(home, agentskill.CallerFile))
+			if cErr != nil {
+				return "", "", envtarget.Errorf(422, "目标 %s 尚未配置会话 CLI 身份绑定，请先在该 Agent 配置星序会话 CLI", agent)
+			}
+			binName, binary, err := verifiedDestinationCLI(ctx, dest, home, agent)
+			if err != nil {
+				if errors.Is(err, errOfficialCLIStale) {
+					return "", "", envtarget.Errorf(422, "%s", err.Error())
+				}
+				return "", "", err
+			}
+			spec := []packSkillSpec{{Name: chosen.Name, PluginID: chosen.PluginID, RawContent: chosen.Content, RequiresCLI: true}}
+			if _, _, _, err := syncPluginPack(ctx, dest, home, agent, callerRaw, binName, binary, spec, false, packVerifyNone); err != nil {
+				return "", "", err
+			}
+			return path.Join(pluginPackRoot(home, agent), "skills", chosen.Name), "插件技能已安装到星序技能插件包（共享单一 aoa CLI）并回读核验", nil
+		}
+		folder := path.Join(home, "skills", chosen.Name)
 		if err := checkOfficialTarget(ctx, dest, home, folder); err != nil {
 			return "", "", err
 		}
-		files := map[string][]byte{"SKILL.md": officialskills.RenderSkillContent(chosen.Content, home)}
 		binName, binary, err := verifiedDestinationCLI(ctx, dest, home, agent)
 		if err != nil {
 			if errors.Is(err, errOfficialCLIStale) {
@@ -152,17 +303,27 @@ func (s *Service) pluginSkillDelivery(ctx context.Context, name string) (func(co
 			}
 			return "", "", err
 		}
-		files["scripts/"+binName] = binary
+		callerRaw, cErr := dest.Read(ctx, path.Join(home, agentskill.CallerFile))
+		if cErr != nil {
+			return "", "", envtarget.Errorf(422, "目标身份绑定在分发期间不可读")
+		}
+		if _, _, err := ensureSharedLooseCLI(ctx, dest, home, agent, binName, binary, payloadHash(callerRaw), packVerifyNone); err != nil {
+			return "", "", err
+		}
+		files := map[string][]byte{"SKILL.md": renderLooseSkillMD(chosen.Content, home, binName)}
 		if err := writeManagedOfficialFiles(ctx, dest, folder, agent, chosen.Name, chosen.PluginID, files); err != nil {
 			return "", "", err
 		}
-		return folder, "插件技能与目标 CLI 已分发并回读核验；请在目标 Agent 中加载", nil
+		return folder, "插件技能已分发并关联共享 CLI（<home>/bin/aoa）；请在目标 Agent 中加载", nil
 	}, nil
 }
 
 // Reuse only a CLI and caller binding already provisioned on the destination.
 // No executable, caller, token or native session id is copied from the source.
 func verifiedDestinationCLI(ctx context.Context, dest envtarget.Env, home, agent string) (string, []byte, error) {
+	if binName, binary, ok := cachedVerifiedCLI(ctx, dest.Target().ID, agent); ok {
+		return binName, binary, nil
+	}
 	callerPath := path.Join(home, agentskill.CallerFile)
 	if err := checkOfficialTarget(ctx, dest, home, callerPath); err != nil {
 		return "", nil, err
@@ -192,6 +353,45 @@ func verifiedDestinationCLI(ctx context.Context, dest envtarget.Env, home, agent
 		return "", nil, envtarget.Errorf(422, "目标身份绑定与所选机器不一致")
 	}
 	var staleErr error
+	// Prefer the unified plugin pack's single shared CLI when present.
+	if packRoot := pluginPackRoot(home, agent); packRoot != "" {
+		if pack, ok := readPluginPackManifest(ctx, dest, home, packRoot); ok && pack.Agent == agent && pack.CallerHash == payloadHash(raw) {
+			for _, name := range supportedCLIBinaryNames {
+				rel := "scripts/" + name
+				if expected := pack.Files[rel]; expected != "" {
+					binPath := path.Join(packRoot, rel)
+					binName, binary, err := readVerifiedCLI(ctx, dest, home, binPath, name, expected)
+					if err == nil {
+						cacheVerifiedCLI(ctx, dest.Target().ID, agent, binName, binary, binPath)
+						return binName, binary, nil
+					}
+					if errors.Is(err, errOfficialCLIStale) {
+						if staleErr == nil {
+							staleErr = err
+						}
+						continue
+					}
+					return "", nil, err
+				}
+			}
+		}
+	}
+	// Prefer the single shared Agent-home CLI at <home>/bin/aoa(.exe) when present.
+	if shared, ok := readSharedLooseCLIManifest(ctx, dest, home); ok && shared.Agent == agent && shared.CallerHash == payloadHash(raw) {
+		binPath := path.Join(sharedLooseCLIDir(home), shared.BinName)
+		binName, binary, err := readVerifiedCLI(ctx, dest, home, binPath, shared.BinName, shared.SHA256)
+		if err == nil {
+			cacheVerifiedCLI(ctx, dest.Target().ID, agent, binName, binary, binPath)
+			return binName, binary, nil
+		}
+		if errors.Is(err, errOfficialCLIStale) {
+			if staleErr == nil {
+				staleErr = err
+			}
+		} else {
+			return "", nil, err
+		}
+	}
 	// Reuse a CLI already installed and verified for any official module on this
 	// destination. Every module is self-contained, so a destination that deleted
 	// the legacy combined directory (or only installed one module) still works.
@@ -213,11 +413,13 @@ func verifiedDestinationCLI(ctx context.Context, dest envtarget.Env, home, agent
 			// An unmanaged, foreign or caller-mismatched module is not a CLI source.
 			continue
 		}
-		for _, name := range []string{"astrorder-agent.exe", "astrorder-agent"} {
+		for _, name := range supportedCLIBinaryNames {
 			rel := "scripts/" + name
 			if expected := own.Files[rel]; expected != "" {
-				binName, binary, err := readVerifiedCLI(ctx, dest, home, path.Join(module, rel), name, expected)
+				binPath := path.Join(module, rel)
+				binName, binary, err := readVerifiedCLI(ctx, dest, home, binPath, name, expected)
 				if err == nil {
+					cacheVerifiedCLI(ctx, dest.Target().ID, agent, binName, binary, binPath)
 					return binName, binary, nil
 				}
 				if errors.Is(err, errOfficialCLIStale) {
@@ -252,11 +454,13 @@ func verifiedDestinationCLI(ctx context.Context, dest envtarget.Env, home, agent
 	if manifest.FileHashes[agentskill.CallerFile] != payloadHash(raw) {
 		return "", nil, envtarget.Errorf(422, "目标身份绑定与安装清单哈希不匹配")
 	}
-	for _, name := range []string{"astrorder-agent.exe", "astrorder-agent"} {
+	for _, name := range supportedCLIBinaryNames {
 		rel := "scripts/" + name
 		if expected := manifest.FileHashes[rel]; expected != "" {
-			binName, binary, err := readVerifiedCLI(ctx, dest, home, path.Join(legacy, rel), name, expected)
+			binPath := path.Join(legacy, rel)
+			binName, binary, err := readVerifiedCLI(ctx, dest, home, binPath, name, expected)
 			if err == nil {
+				cacheVerifiedCLI(ctx, dest.Target().ID, agent, binName, binary, binPath)
 				return binName, binary, nil
 			}
 			return "", nil, err
@@ -276,11 +480,28 @@ func readVerifiedCLI(ctx context.Context, dest envtarget.Env, home, binaryPath, 
 	if err != nil || payloadHash(binary) != expected {
 		return "", nil, envtarget.Errorf(422, "目标 CLI 不存在或哈希校验失败")
 	}
+	if err := probeExecutableCLI(ctx, dest, binaryPath); err != nil {
+		return "", nil, err
+	}
+	return binName, binary, nil
+}
+
+// verifyExecutableCLI verifies an installed CLI's on-disk SHA256 (without
+// downloading the binary over SSH) and probes its required subcommands.
+func verifyExecutableCLI(ctx context.Context, dest envtarget.Env, home, binaryPath, expected string) error {
+	probe, err := inspectInstalledFile(ctx, dest, home, binaryPath)
+	if err != nil || !probe.Exists || probe.SHA256 != expected {
+		return envtarget.Errorf(422, "目标 CLI 不存在或哈希校验失败")
+	}
+	return probeExecutableCLI(ctx, dest, binaryPath)
+}
+
+func probeExecutableCLI(ctx context.Context, dest envtarget.Env, binaryPath string) error {
 	bounded, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	result, err := dest.Run(bounded, envtarget.Command{Name: binaryPath, Args: []string{"--help"}})
 	if err != nil || result.Code != 0 {
-		return "", nil, envtarget.Errorf(422, "目标 CLI 无法在此机器执行")
+		return envtarget.Errorf(422, "目标 CLI 无法在此机器执行")
 	}
 	// Answering --help is not proof that the binary implements the surfaces this
 	// catalog installs. Probe the exact subcommands so an older CLI is rejected
@@ -299,10 +520,10 @@ func readVerifiedCLI(ctx context.Context, dest envtarget.Env, home, binaryPath, 
 		if probeErr != nil || probeResult.Code != 0 || !strings.Contains(probeResult.Output(), probe.want) {
 			// The binary is hash-valid and runnable but lacks a required surface.
 			// This is recoverable by another module or the legacy install.
-			return "", nil, fmt.Errorf("%w：不支持 %s，请先升级星序会话 CLI", errOfficialCLIStale, probe.label)
+			return fmt.Errorf("%w：不支持 %s，请先升级星序会话 CLI", errOfficialCLIStale, probe.label)
 		}
 	}
-	return binName, binary, nil
+	return nil
 }
 
 // Refuse symlink/junction destinations. Remote checks receive paths as arguments.
@@ -347,137 +568,11 @@ func writeOfficialFiles(ctx context.Context, dest envtarget.Env, folder, agent, 
 	return writeManagedOfficialFiles(ctx, dest, folder, agent, name, "", files, verify...)
 }
 
-func writeManagedOfficialFiles(ctx context.Context, dest envtarget.Env, folder, agent, name, pluginID string, files map[string][]byte, verify ...func() error) (resultErr error) {
-	manifestPath := path.Join(folder, officialManifestFile)
-	if err := checkOfficialTarget(ctx, dest, path.Dir(path.Dir(folder)), manifestPath); err != nil {
-		return err
-	}
-	oldRaw, err := dest.Read(ctx, manifestPath)
-	hasManifest := err == nil
-	if err != nil && !errors.Is(err, envtarget.ErrNotExist) {
-		return err
-	}
-	var old officialManifest
-	if hasManifest {
-		if json.Unmarshal(oldRaw, &old) != nil || old.Owner != officialManifestOwner || old.Version != officialManifestVersion || old.Skill != name || old.Agent != agent || old.PluginID != pluginID {
-			return envtarget.Errorf(409, "目标技能清单无效或绑定冲突，已保留原文件")
-		}
-	}
-	type backup struct {
-		data   []byte
-		exists bool
-	}
-	backups := map[string]backup{}
-	keys := make([]string, 0, len(files))
-	for rel := range files {
-		keys = append(keys, rel)
-	}
-	sort.Strings(keys)
-	for _, rel := range keys {
-		full := path.Join(folder, rel)
-		if err := checkOfficialTarget(ctx, dest, path.Dir(path.Dir(folder)), full); err != nil {
-			return err
-		}
-		before, readErr := dest.Read(ctx, full)
-		if readErr != nil && !errors.Is(readErr, envtarget.ErrNotExist) {
-			return readErr
-		}
-		exists := readErr == nil
-		if exists {
-			// A file that exists but is untracked (or no longer matches its
-			// recorded hash) belongs to the user or was edited: never overwrite.
-			if !hasManifest || old.Files[rel] != payloadHash(before) {
-				return envtarget.Errorf(409, "目标技能为用户文件或已修改，拒绝覆盖：%s", rel)
-			}
-		} else if hasManifest {
-			// A tracked file with no recorded hash is damaged state, not a
-			// legitimate upgrade. Untracked new files are allowed so a valid
-			// document-only install can gain its CLI and manifest safely.
-			if tracked, ok := old.Files[rel]; ok && tracked == "" {
-				return envtarget.Errorf(409, "目标技能安装不完整，已保留原文件")
-			}
-		}
-		backups[rel] = backup{before, exists}
-	}
-	if !hasManifest && dest.IsDir(ctx, folder) {
-		entries, err := dest.ListDir(ctx, folder)
-		if err != nil {
-			return err
-		}
-		if len(entries) > 0 {
-			return envtarget.Errorf(409, "目标目录含用户文件，拒绝覆盖")
-		}
-	}
-	backups[officialManifestFile] = backup{oldRaw, hasManifest}
-	managed := officialManifest{Owner: officialManifestOwner, Version: officialManifestVersion, Skill: name, Agent: agent, PluginID: pluginID, Files: map[string]string{}}
-	// Every official module is bound to the destination caller, not only the
-	// session module. The binding was verified before any file was written.
-	caller, err := dest.Read(ctx, path.Join(path.Dir(path.Dir(folder)), agentskill.CallerFile))
+func writeManagedOfficialFiles(ctx context.Context, dest envtarget.Env, folder, agent, name, pluginID string, files map[string][]byte, verify ...func() error) error {
+	home := path.Dir(path.Dir(folder))
+	caller, err := dest.Read(ctx, path.Join(home, agentskill.CallerFile))
 	if err != nil {
 		return envtarget.Errorf(422, "目标身份绑定在分发期间不可读")
 	}
-	managed.CallerHash = payloadHash(caller)
-	for rel, data := range files {
-		managed.Files[rel] = payloadHash(data)
-	}
-	raw, err := json.MarshalIndent(managed, "", "  ")
-	if err != nil {
-		return err
-	}
-	payload := make(map[string][]byte, len(files)+1)
-	for rel, data := range files {
-		payload[rel] = data
-	}
-	payload[officialManifestFile] = append(raw, '\n')
-	keys = append(keys, officialManifestFile)
-	written := []string{}
-	defer func() {
-		if resultErr == nil {
-			return
-		}
-		restoreCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-		defer cancel()
-		for i := len(written) - 1; i >= 0; i-- {
-			rel := written[i]
-			b := backups[rel]
-			full := path.Join(folder, rel)
-			var err error
-			if b.exists {
-				mode := fs.FileMode(0644)
-				if strings.HasPrefix(rel, "scripts/") {
-					mode = 0755
-				}
-				err = dest.Write(restoreCtx, full, b.data, mode)
-			} else {
-				err = dest.Remove(restoreCtx, full)
-			}
-			if err != nil {
-				resultErr = fmt.Errorf("%w；回滚失败：%s", resultErr, rel)
-			}
-		}
-	}()
-	for _, rel := range keys {
-		full := path.Join(folder, rel)
-		if err := checkOfficialTarget(ctx, dest, path.Dir(path.Dir(folder)), full); err != nil {
-			return err
-		}
-		written = append(written, rel)
-		mode := fs.FileMode(0644)
-		if strings.HasPrefix(rel, "scripts/") {
-			mode = 0755
-		}
-		if err := dest.Write(ctx, full, payload[rel], mode); err != nil {
-			return err
-		}
-		stored, err := dest.Read(ctx, full)
-		if err != nil || !bytes.Equal(stored, payload[rel]) {
-			return envtarget.Errorf(502, "目标文件回读不一致，已尝试还原：%s", rel)
-		}
-	}
-	for _, check := range verify {
-		if err := check(); err != nil {
-			return err
-		}
-	}
-	return nil
+	return syncManagedSkillFiles(ctx, dest, home, folder, agent, name, pluginID, caller, files, verify...)
 }

@@ -22,10 +22,9 @@ func TestDispatchAutomaticallyBootstrapsCLI(t *testing.T) {
 		return "astrorder-agent", []byte("fixture executable"), nil
 	}
 	svc.CLITransport = TransportProvisioner("30001", "", "fixture")
-	for _, module := range []string{"astrorder-sessions", "astrorder-browser"} {
-		p := env.P.Codex + "/skills/" + module + "/scripts/astrorder-agent"
-		env.Bins[p] = p
-	}
+	packRoot := pluginPackRoot(env.P.Codex, "codex")
+	packBin := packRoot + "/scripts/astrorder-agent"
+	env.Bins[packBin] = packBin
 	result, err := svc.Dispatch(context.Background(), "skill", "local", "astrorder", "astrorder-browser", []DispatchTarget{{TargetID: "local", Agent: "codex"}})
 	if err != nil {
 		t.Fatal(err)
@@ -36,8 +35,8 @@ func TestDispatchAutomaticallyBootstrapsCLI(t *testing.T) {
 	if len(env.Files[env.P.Codex+"/astrorder-transport.json"]) == 0 {
 		t.Fatal("missing transport")
 	}
-	if len(env.Files[env.P.Codex+"/skills/astrorder-browser/scripts/astrorder-agent"]) == 0 {
-		t.Fatal("missing browser CLI")
+	if len(env.Files[packBin]) == 0 || len(env.Files[packRoot+"/skills/astrorder-browser/SKILL.md"]) == 0 {
+		t.Fatal("missing browser skill or shared CLI in plugin pack")
 	}
 }
 
@@ -93,10 +92,8 @@ func TestDispatchUsesExistingBindingWhenAgentIsAmbiguous(t *testing.T) {
 			svc.CLIBinary = func(context.Context, envtarget.Env) (string, []byte, error) {
 				return "astrorder-agent", []byte("fixture executable"), nil
 			}
-			for _, module := range []string{"astrorder-sessions", "astrorder-browser"} {
-				p := env.P.Codex + "/skills/" + module + "/scripts/astrorder-agent"
-				env.Bins[p] = p
-			}
+			packBin := pluginPackRoot(env.P.Codex, "codex") + "/scripts/astrorder-agent"
+			env.Bins[packBin] = packBin
 			callerPath := env.P.Codex + "/" + agentskill.CallerFile
 			if tc.caller != "" {
 				env.Files[callerPath] = []byte(tc.caller)

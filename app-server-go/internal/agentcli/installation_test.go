@@ -33,3 +33,40 @@ func TestInstallationEnvironmentLoadsOnlyOwnHome(t *testing.T) {
 		t.Fatal("explicit setting lost")
 	}
 }
+
+func TestInstallationEnvironmentSupportsPluginPackLayouts(t *testing.T) {
+	home := t.TempDir()
+	if err := os.WriteFile(filepath.Join(home, "astrorder-transport.json"), []byte(`{"url":"http://host:30001","token":"tok"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name string
+		exe  string
+		want bool
+	}{
+		{"shared agent-home bin", filepath.Join(home, "bin", "aoa"), true},
+		{"shared agent-home bin windows", filepath.Join(home, "bin", "aoa.exe"), true},
+		{"hermes/agy plugin pack", filepath.Join(home, "plugins", "astrorder-skills", "scripts", "aoa"), true},
+		{"codex plugin cache", filepath.Join(home, "plugins", "cache", "astrorder-skills", "astrorder-skills", "1.0.0", "scripts", "aoa.exe"), true},
+		{"codex local marketplace", filepath.Join(home, "astrorder-skills-marketplace", "plugins", "astrorder-skills", "scripts", "aoa"), true},
+		{"unrelated directory", filepath.Join(home, "random", "bin", "scripts", "aoa"), false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			lookup, err := installationEnvironment(func(string) (string, bool) { return "", false }, tc.exe, os.ReadFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			gotURL, ok := lookup("ASTRORDER_AGENT_URL")
+			if ok != tc.want {
+				t.Fatalf("ok=%v want=%v (url=%q)", ok, tc.want, gotURL)
+			}
+			if tc.want {
+				gotCaller, _ := lookup("ASTRORDER_CALLER_CONFIG")
+				if gotCaller != filepath.Join(home, "astrorder-caller.json") {
+					t.Fatalf("caller=%q want=%q", gotCaller, filepath.Join(home, "astrorder-caller.json"))
+				}
+			}
+		})
+	}
+}

@@ -91,6 +91,41 @@ fi
 chmod "$mode" "$tmp" || { rm -f -- "$tmp"; exit 15; }
 mv -f -- "$tmp" "$target" || { rm -f -- "$tmp"; exit 16; }
 printf 'ASTRORDER_ATOMIC_OK %s %s\n' "$got_size" "$got_sha"`
+
+	remoteAtomicCopyScript = `src=$1
+target=$2
+mode=$3
+want_size=$4
+want_sha=$5
+[ -f "$src" ] && [ ! -L "$src" ] || exit 18
+[ ! -L "$target" ] || exit 17
+dir=$(dirname -- "$target")
+mkdir -p -- "$dir" || exit 11
+tmp="$dir/.$(basename -- "$target").astrorder.tmp.$$"
+rm -f -- "$tmp"
+cp -- "$src" "$tmp" || { rm -f -- "$tmp"; exit 12; }
+got_size=$(wc -c < "$tmp" | tr -d ' \t\r\n')
+if [ "$got_size" != "$want_size" ]; then
+  rm -f -- "$tmp"
+  printf 'size mismatch: got %s want %s\n' "$got_size" "$want_size" >&2
+  exit 13
+fi
+got_sha=""
+if command -v sha256sum >/dev/null 2>&1; then
+  got_sha=$(sha256sum < "$tmp" | awk '{print $1}' | tr 'A-F' 'a-f')
+elif command -v shasum >/dev/null 2>&1; then
+  got_sha=$(shasum -a 256 < "$tmp" | awk '{print $1}' | tr 'A-F' 'a-f')
+elif command -v openssl >/dev/null 2>&1; then
+  got_sha=$(openssl dgst -sha256 < "$tmp" | awk '{print $NF}' | tr 'A-F' 'a-f')
+fi
+if [ -z "$got_sha" ] || [ "$got_sha" != "$want_sha" ]; then
+  rm -f -- "$tmp"
+  printf 'sha256 mismatch: got %s want %s\n' "$got_sha" "$want_sha" >&2
+  exit 14
+fi
+chmod "$mode" "$tmp" || { rm -f -- "$tmp"; exit 15; }
+mv -f -- "$tmp" "$target" || { rm -f -- "$tmp"; exit 16; }
+printf 'ASTRORDER_ATOMIC_OK %s %s\n' "$got_size" "$got_sha"`
 )
 
 var atomicTempCounter atomic.Uint64
@@ -265,6 +300,39 @@ func writeVerifiedFileAtomic(ctx context.Context, env envtarget.Env, home, targe
 	return writeViaTempAndRename(ctx, env, home, targetPath, data, mode, expectedSize, expectedHash)
 }
 
+// tryRemoteAtomicCopyFromVerified copies an already-verified binary locally on
+// the remote host (0 network bytes) and verifies size + SHA256 before atomic rename.
+// Returns (true, nil) on success, or (false, nil) to let callers fall back to upload.
+func tryRemoteAtomicCopyFromVerified(ctx context.Context, env envtarget.Env, home, srcPath, targetPath string, data []byte, mode fs.FileMode) bool {
+	if env.IsLocal() || srcPath == "" || srcPath == targetPath {
+		return false
+	}
+	if checkOfficialTarget(ctx, env, home, srcPath) != nil || checkOfficialTarget(ctx, env, home, targetPath) != nil {
+		return false
+	}
+	expectedSize := int64(len(data))
+	expectedHash := payloadHash(data)
+	res, err := env.Shell(
+		ctx,
+		remoteAtomicCopyScript,
+		nil,
+		srcPath,
+		targetPath,
+		fmt.Sprintf("%04o", mode.Perm()),
+		strconv.FormatInt(expectedSize, 10),
+		expectedHash,
+	)
+	if err != nil || res.Code != 0 {
+		return false
+	}
+	out := strings.TrimSpace(res.Stdout)
+	if !strings.HasPrefix(out, remoteAtomicWriteMarker) {
+		return false
+	}
+	fields := strings.Fields(strings.TrimPrefix(out, remoteAtomicWriteMarker))
+	return len(fields) >= 2 && fields[0] == strconv.FormatInt(expectedSize, 10) && strings.EqualFold(fields[1], expectedHash)
+}
+
 func writeViaTempAndRename(ctx context.Context, env envtarget.Env, home, targetPath string, data []byte, mode fs.FileMode, expectedSize int64, expectedHash string) (bool, error) {
 	seq := atomicTempCounter.Add(1)
 	tempPath := path.Join(
@@ -400,23 +468,20 @@ func syncManagedSkillFiles(
 			continue
 		}
 
-		// Managed documentation files (e.g. SKILL.md): strictly refuse to overwrite user edits.
+		// Managed documentation files (e.g. SKILL.md): never touch unmanaged user directories
+		// (!hasManifest), but always repair/upgrade Astrorder-managed skills to the latest official version.
 		before, readErr := env.Read(ctx, full)
 		if readErr != nil && !errors.Is(readErr, envtarget.ErrNotExist) {
 			return readErr
 		}
 		exists := readErr == nil
 		if exists {
-			if !hasManifest || old.Files[rel] != payloadHash(before) {
+			if !hasManifest {
 				return envtarget.Errorf(409, "目标技能为用户文件或已修改，拒绝覆盖：%s", rel)
 			}
 			if int64(len(before)) == wantSize && payloadHash(before) == wantHash {
 				skipWrite[rel] = true
 				continue
-			}
-		} else if hasManifest {
-			if tracked, ok := old.Files[rel]; ok && tracked == "" {
-				return envtarget.Errorf(409, "目标技能安装不完整，已保留原文件")
 			}
 		}
 		backups[rel] = backup{data: before, exists: exists}
@@ -487,6 +552,12 @@ func syncManagedSkillFiles(
 		mode := fs.FileMode(0644)
 		if strings.HasPrefix(rel, "scripts/") {
 			mode = 0755
+			if srcPath := cachedVerifiedCLIPath(ctx, env.Target().ID, agent, payloadHash(files[rel])); srcPath != "" {
+				if tryRemoteAtomicCopyFromVerified(ctx, env, home, srcPath, full, files[rel], mode) {
+					written = append(written, rel)
+					continue
+				}
+			}
 		}
 		replaced, writeErr := writeVerifiedFileAtomic(ctx, env, home, full, files[rel], mode)
 		if replaced {
@@ -510,6 +581,9 @@ func syncManagedSkillFiles(
 	}
 	if manifestErr != nil {
 		return manifestErr
+	}
+	if hasManifest {
+		removeObsoleteLegacyCLIs(ctx, env, home, folder, old.Files, managed.Files)
 	}
 	return nil
 }
