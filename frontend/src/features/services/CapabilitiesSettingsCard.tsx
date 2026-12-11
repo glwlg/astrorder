@@ -48,6 +48,7 @@ import './SkillsHub.css'
 export interface SkillItem {
   name: string
   display_name?: string
+  plugin_id?: string
   path?: string
   scope?: string
   agents?: string[]
@@ -67,12 +68,21 @@ export const OFFICIAL_SKILL_TITLES: Record<string, string> = {
   'astrorder-swarm': 'Swarm 协同',
   'astrorder-workspace': '工作区拓扑',
   'astrorder-monitor': '监控墙编组',
+  'astrorder-secrets': '密钥代理',
 }
 
 export const isOfficialSkill = (s?: SkillItem | null) => {
   if (!s) return false
   return s.source === 'astrorder' && s.category === 'astrorder' && s.scope === 'builtin'
 }
+
+export const isPluginSkill = (s?: SkillItem | null) => {
+  if (!s) return false
+  return s.source === 'plugin' && s.scope === 'plugin'
+}
+
+export const isAstrorderSkill = (s?: SkillItem | null) =>
+  isOfficialSkill(s) || isPluginSkill(s)
 
 export const isUninstalledOfficialSkill = (s?: SkillItem | null) => {
   if (!s || !isOfficialSkill(s)) return false
@@ -81,7 +91,7 @@ export const isUninstalledOfficialSkill = (s?: SkillItem | null) => {
 
 export const getSkillInstalledAgents = (s?: SkillItem | null): string[] => {
   if (!s) return []
-  const raw = isOfficialSkill(s)
+  const raw = isAstrorderSkill(s)
     ? (s.installed_agents || [])
     : (s.installed_agents && s.installed_agents.length > 0 ? s.installed_agents : (s.agents || []))
   const seen = new Set<string>()
@@ -105,6 +115,9 @@ export const isSkillInstalledForView = (s: SkillItem, selectedAgent: string): bo
 export const getSkillDisplayTitle = (s: SkillItem): string => {
   if (isOfficialSkill(s)) {
     return s.display_name || OFFICIAL_SKILL_TITLES[s.name] || s.name
+  }
+  if (isPluginSkill(s)) {
+    return s.display_name || s.name
   }
   return s.name
 }
@@ -832,12 +845,12 @@ export function CapabilitiesSettingsCard() {
   }
 
   // 技能分类
-  const astrorderSkills = useMemo(() => allSkills.filter(isOfficialSkill), [allSkills])
+  const astrorderSkills = useMemo(() => allSkills.filter(isAstrorderSkill), [allSkills])
   const proprietarySkills = useMemo(
     () =>
       allSkills.filter(
         (s) =>
-          !isOfficialSkill(s) &&
+          !isAstrorderSkill(s) &&
           (s.source?.includes('native') ||
             s.name.includes('liuruyan') ||
             s.name.includes('photo') ||
@@ -848,24 +861,24 @@ export function CapabilitiesSettingsCard() {
     [allSkills],
   )
   const communitySkills = useMemo(
-    () => allSkills.filter((s) => !isOfficialSkill(s) && !proprietarySkills.includes(s)),
+    () => allSkills.filter((s) => !isAstrorderSkill(s) && !proprietarySkills.includes(s)),
     [allSkills, proprietarySkills],
   )
 
   const categoryFilteredSkills = useMemo(() => {
     return allSkills.filter((sk) => {
-      if (skillCategory === 'astrorder' && !isOfficialSkill(sk)) return false
+      if (skillCategory === 'astrorder' && !isAstrorderSkill(sk)) return false
       if (skillCategory === 'proprietary' && !proprietarySkills.includes(sk)) return false
       if (skillCategory === 'community' && !communitySkills.includes(sk)) return false
       return true
     })
   }, [allSkills, communitySkills, proprietarySkills, skillCategory])
 
-  // 先按 Agent 视点收敛作用域：选中具体 Agent 时保留该 Agent 已装技能 + 星序官方技能（便于一眼看出官方技能是否已装）
+  // 先按 Agent 视点收敛作用域：选中具体 Agent 时保留该 Agent 已装技能 + 星序技能（核心+插件，便于一眼看出是否已装）
   const agentScopedSkills = useMemo(() => {
     if (selectedAgent === 'all') return categoryFilteredSkills
     return categoryFilteredSkills.filter(
-      (sk) => isOfficialSkill(sk) || isSkillInstalledForView(sk, selectedAgent),
+      (sk) => isAstrorderSkill(sk) || isSkillInstalledForView(sk, selectedAgent),
     )
   }, [categoryFilteredSkills, selectedAgent])
 
@@ -1319,7 +1332,7 @@ export function CapabilitiesSettingsCard() {
                                 <Text size="sm" fw={700} truncate style={{ color: 'var(--cap-text-primary)' }}>
                                   {displayTitle}
                                 </Text>
-                                {isOfficialSkill(sk) && displayTitle !== sk.name && (
+                                {isAstrorderSkill(sk) && displayTitle !== sk.name && (
                                   <Text size="xs" c="dimmed" truncate style={{ fontFamily: 'monospace' }}>
                                     {sk.name}
                                   </Text>
@@ -1357,7 +1370,7 @@ export function CapabilitiesSettingsCard() {
                             })}
                           </div>
                           <Text size="xs" c="dimmed" style={{ flexShrink: 0 }}>
-                            {isOfficialSkill(sk) ? '星序官方' : (sk.source || '本地')}
+                            {isOfficialSkill(sk) ? '星序官方' : isPluginSkill(sk) ? '星序插件' : (sk.source || '本地')}
                           </Text>
                         </Group>
                       </div>
@@ -1389,14 +1402,16 @@ export function CapabilitiesSettingsCard() {
                             <h2 style={{ margin: 0, fontSize: 17, fontWeight: 700, color: 'var(--cap-text-primary)' }}>
                               {getSkillDisplayTitle(activeSkill)}
                             </h2>
-                            <Badge size="xs" variant="light" color={isOfficialSkill(activeSkill) ? 'indigo' : 'gray'}>
-                              {isOfficialSkill(activeSkill) ? '星序官方源' : activeSkill.source || '本机技能源'}
+                            <Badge size="xs" variant="light" color={isOfficialSkill(activeSkill) ? 'indigo' : isPluginSkill(activeSkill) ? 'teal' : 'gray'}>
+                              {isOfficialSkill(activeSkill) ? '星序官方源' : isPluginSkill(activeSkill) ? '星序插件源' : activeSkill.source || '本机技能源'}
                             </Badge>
                           </Group>
                           <Text size="xs" c="dimmed" mt={4} style={{ fontFamily: 'monospace', wordBreak: 'break-all' }}>
                             {isOfficialSkill(activeSkill)
                               ? `模块标识: ${activeSkill.name}`
-                              : `路径: ${activeSkill.path || '未提供路径'}`}
+                              : isPluginSkill(activeSkill)
+                                ? `插件来源: ${activeSkill.plugin_id || 'plugin'} · ${activeSkill.name}`
+                                : `路径: ${activeSkill.path || '未提供路径'}`}
                           </Text>
                         </div>
 
@@ -1432,7 +1447,7 @@ export function CapabilitiesSettingsCard() {
                             >
                               插件: {pluginSourceName(activeSkill.source)}
                             </Button>
-                          ) : !isOfficialSkill(activeSkill) && (
+                          ) : !isAstrorderSkill(activeSkill) && (
                             <Button
                               size="xs"
                               color="red"
@@ -1524,7 +1539,7 @@ export function CapabilitiesSettingsCard() {
                             <Card withBorder radius="md" p="md" style={{ background: 'var(--cap-card-bg)' }}>
                               <Text size="xs" fw={700} c="dimmed" mb={4}>来源与路径</Text>
                               <Text size="xs" style={{ fontFamily: 'monospace', wordBreak: 'break-all' }}>
-                                {activeSkill.path || (isOfficialSkill(activeSkill) ? '星序内置官方技能目录（按目标 Agent 模板动态生成）' : '未提供路径')}
+                                {activeSkill.path || (isOfficialSkill(activeSkill) ? '星序内置官方技能目录（按目标 Agent 模板动态生成）' : isPluginSkill(activeSkill) ? '星序已启用插件贡献技能（随插件开关自动同步）' : '未提供路径')}
                               </Text>
                             </Card>
                           </Stack>

@@ -480,6 +480,8 @@ export const Live2DMascotRig = memo(function Live2DMascotRig({
     let rafId = 0
     let lastTs = performance.now()
     let cachedRect: { cx: number; cy: number; at: number } = { cx: 0, cy: 0, at: -10_000 }
+    let cachedAnchor: Element | null = null
+    let cachedAnchorRoot: HTMLDivElement | null = null
 
     const stopLoop = () => {
       if (rafId) {
@@ -510,12 +512,17 @@ export const Live2DMascotRig = memo(function Live2DMascotRig({
       const isPaused = pausedRef.current
       const motionGain = reducedMotionRef.current ? 0.78 : 1
 
-      const anchor = root.closest('.acs-roam-anchor')
-      const isMoving = !isPaused && anchor?.getAttribute('data-moving') === 'true'
-      const facingAttr = anchor?.getAttribute('data-facing')
+      if (cachedAnchorRoot !== root) {
+        cachedAnchorRoot = root
+        cachedAnchor = root.closest('.acs-roam-anchor')
+      }
+      const isMoving = !isPaused && cachedAnchor?.getAttribute('data-moving') === 'true'
+      const facingAttr = cachedAnchor?.getAttribute('data-facing')
       const walkDir = isMoving ? (facingAttr === 'left' ? -1 : 1) : 0
 
-      if (now - cachedRect.at > 80) {
+      const ptrAge = now - sharedPointer.activeAt
+      const pointerActive = ptrAge < (isPaused ? 1400 : 5200)
+      if (pointerActive && now - cachedRect.at > 250) {
         const rect = root.getBoundingClientRect()
         if (rect.width > 0 && rect.height > 0) {
           cachedRect = {
@@ -526,8 +533,7 @@ export const Live2DMascotRig = memo(function Live2DMascotRig({
         }
       }
 
-      const ptrAge = now - sharedPointer.activeAt
-      const pointerFresh = ptrAge < (isPaused ? 1400 : 5200) && cachedRect.at > 0
+      const pointerFresh = pointerActive && cachedRect.at > 0
       let targetLookX = 0
       let targetLookY = 0
       let cursorProximity = 0

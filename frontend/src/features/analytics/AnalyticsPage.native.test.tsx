@@ -94,7 +94,9 @@ const sampleSessionUsage = {
 
 it('defaults to Session Token usage without embedding a third-party gateway page and supports server filtering', async () => {
   vi.mocked(api.getAnalyticsUsage).mockResolvedValue(sampleSessionUsage as never)
-  mount()
+  const { container } = mount()
+  expect(container.querySelector('.route-page')).toBeInTheDocument()
+  expect(container.querySelector('.analytics-scroll')).toBeInTheDocument()
   expect(screen.queryByRole('tab', { name: '网关统计' })).not.toBeInTheDocument()
   expect(await screen.findByText('ACP 升级会话')).toBeInTheDocument()
   expect(api.getAnalyticsUsage).toHaveBeenCalledWith({ range: '7d', surface: 'all', source: 'sessions' })

@@ -99,4 +99,30 @@ describe('ToolOutputBlock', () => {
     expect(screen.getByText('Codebase Researcher')).toBeInTheDocument()
     expect(screen.queryByText(/"TypeName"/)).not.toBeInTheDocument()
   })
+
+  it('renders inline image preview and question for Hermes vision_analyze', () => {
+    const onImageClick = vi.fn()
+    render(
+      <ToolOutputBlock
+        toolName="vision_analyze"
+        session={{ ...sampleSession, connection_id: 'ssh-wsl' }}
+        onImageClick={onImageClick}
+        text="Image attached natively for the main model (2660.8 KB). Answer using built-in vision."
+        payload={{
+          image_url: '/home/luwei/.hermes/cache/scratch/qa_shots/aaa_v3_map2_waterfort.png',
+          question: 'Inspect water reflections',
+        }}
+      />,
+    )
+
+    expect(screen.getByText('aaa_v3_map2_waterfort.png')).toBeInTheDocument()
+    const img = screen.getByRole('img', { name: 'aaa_v3_map2_waterfort.png' })
+    expect(img).toHaveAttribute('src', expect.stringContaining('/api/v1/files/raw?'))
+    expect(img).toHaveAttribute('src', expect.stringContaining('connection_id=ssh-wsl'))
+    expect(screen.getByText('问题：Inspect water reflections')).toBeInTheDocument()
+    expect(screen.getByText(/Image attached natively/)).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '放大查看 aaa_v3_map2_waterfort.png' }))
+    expect(onImageClick).toHaveBeenCalledWith(expect.stringContaining('/api/v1/files/raw?'))
+  })
 })

@@ -664,4 +664,42 @@ describe('CapabilitiesSettingsCard - 星序官方技能与动态分发', () => {
       expect(api.searchMarketCapabilities).toHaveBeenCalledWith('reddit')
     })
   })
+
+  it('groups Astrorder plugin skills under 星序技能 with display_name instead of 社区开源', async () => {
+    vi.mocked(api.getCapabilitiesSummary).mockResolvedValue({
+      ...mockSummary,
+      skills: [
+        ...mockSummary.skills,
+        {
+          name: 'astrorder-noosphere',
+          display_name: '识海（长期记忆与知识库）',
+          plugin_id: 'workspace-noosphere',
+          scope: 'plugin',
+          source: 'plugin',
+          category: 'plugin',
+          agent: 'all',
+          agents: [],
+          installed_agents: ['codex'],
+          description: 'Noosphere skill',
+          content: '# astrorder-noosphere',
+        },
+      ],
+    } as never)
+
+    mount()
+
+    await waitFor(() => {
+      expect(screen.getAllByText('识海（长期记忆与知识库）').length).toBeGreaterThan(0)
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: /星序技能/ }))
+    await waitFor(() => {
+      expect(screen.getAllByText('识海（长期记忆与知识库）').length).toBeGreaterThan(0)
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: /社区开源/ }))
+    await waitFor(() => {
+      expect(screen.queryByText('识海（长期记忆与知识库）')).not.toBeInTheDocument()
+    })
+  })
 })

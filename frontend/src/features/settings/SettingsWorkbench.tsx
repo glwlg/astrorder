@@ -214,7 +214,7 @@ export function SettingsWorkbench({
           value={effectiveTab}
           onChange={(value) => value && onTabChange(value)}
           orientation={mobile ? 'horizontal' : 'vertical'}
-          keepMounted={true}
+          keepMounted={false}
           className={`settings-tabs settings-workbench${mobile ? ' is-mobile' : ''}`}
           data-mobile={mobile ? 'true' : undefined}
         >

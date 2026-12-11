@@ -262,10 +262,13 @@ export function AppShellLayout({ chatReturnPath }: { chatReturnPath: string }) {
       if (isTargetInsidePeek(event.target)) return
       dismissPeek()
     }
+    let cachedPanelRect: DOMRect | null = document.querySelector<HTMLElement>('.workspace-sidebar-panel')?.getBoundingClientRect() ?? null
+    const onResize = () => {
+      cachedPanelRect = document.querySelector<HTMLElement>('.workspace-sidebar-panel')?.getBoundingClientRect() ?? null
+    }
     const onPointerMove = (event: PointerEvent) => {
       if (draggingFromSidebarRef.current) return
-      const panel = document.querySelector<HTMLElement>('.workspace-sidebar-panel')
-      const rect = panel?.getBoundingClientRect()
+      const rect = cachedPanelRect
       const withinPanelBridge = rect ? event.clientX >= rect.left - 18 && event.clientX <= rect.right + 12 : false
       const onPeekNavTab =
         event.target instanceof Element &&
@@ -295,6 +298,7 @@ export function AppShellLayout({ chatReturnPath }: { chatReturnPath: string }) {
       draggingFromSidebarRef.current = false
       dismissPeek()
     }
+    window.addEventListener('resize', onResize, { passive: true })
     document.addEventListener('pointerdown', onPointerDown, true)
     document.addEventListener('pointermove', onPointerMove, { passive: true })
     document.documentElement.addEventListener('mouseleave', onDocumentLeave)
@@ -303,6 +307,7 @@ export function AppShellLayout({ chatReturnPath }: { chatReturnPath: string }) {
     window.addEventListener('dragstart', onDragStart, true)
     window.addEventListener('dragend', onDragEnd, true)
     return () => {
+      window.removeEventListener('resize', onResize)
       document.removeEventListener('pointerdown', onPointerDown, true)
       document.removeEventListener('pointermove', onPointerMove)
       document.documentElement.removeEventListener('mouseleave', onDocumentLeave)

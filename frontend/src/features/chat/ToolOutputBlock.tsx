@@ -47,7 +47,7 @@ const READ_TOOLS = new Set([
   'read',
 ])
 
-const IMAGE_TOOLS = new Set(['imageView', 'image_view'])
+const IMAGE_TOOLS = new Set(['imageView', 'image_view', 'vision_analyze'])
 
 const SEARCH_TOOLS = new Set([
   'search_files',
@@ -305,9 +305,10 @@ export function ToolOutputBlock({
   const dedupedEntries = useMemo(() => dedupeToolPayload(payload), [payload])
 
   const filePath = useMemo(
-    () => firstStr(payload, 'path', 'Path', 'AbsolutePath', 'File', 'TargetFile', 'DirectoryPath'),
+    () => firstStr(payload, 'path', 'Path', 'AbsolutePath', 'File', 'TargetFile', 'DirectoryPath', 'image_url', 'image_path', 'imagePath', 'imageUrl'),
     [payload],
   )
+  const imageQuestion = useMemo(() => firstStr(payload, 'question', 'Question'), [payload])
   const startLine = useMemo(() => firstNum(payload, 'start_line', 'StartLine', 'offset'), [payload])
   const endLine = useMemo(() => firstNum(payload, 'end_line', 'EndLine'), [payload])
 
@@ -343,10 +344,17 @@ export function ToolOutputBlock({
     )
   }
 
-  // 1. 图片读取预览 (Antigravity read_file / view_file / imageView on image files)
+  // 1. 图片读取与视觉分析预览 (Antigravity read_file / view_file / imageView, Hermes vision_analyze)
   if (filePath && (IMAGE_TOOLS.has(toolName) || (READ_TOOLS.has(toolName) && isImageFilePath(filePath)))) {
-    const { name, dir } = shortenDisplayPath(filePath, session?.workspace)
-    const rawUrl = session ? resolveArtifactFromPath(filePath.replace(/%/g, '%25'), session).readUrl : ''
+    const isDirectUrl = /^(?:https?:\/\/|data:image\/)/i.test(filePath.trim())
+    const { name, dir } = isDirectUrl
+      ? { name: filePath.startsWith('data:') ? '内联图片' : (filePath.split(/[?#]/)[0].split('/').pop() || '图片'), dir: '' }
+      : shortenDisplayPath(filePath, session?.workspace)
+    const rawUrl = isDirectUrl
+      ? filePath.trim()
+      : session
+        ? resolveArtifactFromPath(filePath.replace(/%/g, '%25'), session).readUrl
+        : ''
     const openImage = (e: MouseEvent) => {
       e.stopPropagation()
       if (!rawUrl) return
@@ -407,6 +415,9 @@ export function ToolOutputBlock({
             <span className="tool-kv-key">路径</span>
             <span className="tool-kv-val">{filePath}</span>
           </div>
+        )}
+        {imageQuestion && (
+          <div className="tool-rich-hint">问题：{imageQuestion}</div>
         )}
         {text && text.trim() && (
           <div className="tool-rich-hint">{text.trim()}</div>

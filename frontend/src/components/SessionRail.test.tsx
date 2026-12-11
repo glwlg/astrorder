@@ -801,4 +801,80 @@ describe('SessionRail local handoff', () => {
     view.unmount()
     useAstrorderStore.getState().resetRuntime()
   })
+
+  it('batch-archives idle sessions in batch mode, skips busy ones, handles partial failure, and hides archive button in archived filter', async () => {
+    const idleA: Session = { ...sessions[0], id: 'batch-idle-a', title: '批量空闲A', status: 'idle' }
+    const idleB: Session = { ...sessions[0], id: 'batch-idle-b', title: '批量空闲B', status: 'idle' }
+    const runningC: Session = { ...sessions[0], id: 'batch-run-c', title: '批量运行C', status: 'running' }
+    const archivedD: Session = { ...sessions[0], id: 'batch-done-d', title: '已归档D', status: 'idle', archived: true, archived_at: '2026-12-09T10:00:00Z' }
+
+    const archiveSpy = vi.spyOn(api, 'archiveSession').mockImplementation(async (id, agentId) => {
+      if (id === 'batch-idle-b') throw new Error('请先等待会话结束或停止后再归档')
+      return {
+        ok: true,
+        session: { ...idleA, id, agent_id: agentId, archived: true, archived_at: '2026-12-10T00:00:00Z' },
+        worker_closed: true,
+      }
+    })
+
+    const view = render(
+      <MantineProvider>
+        <SessionRail sessions={[idleA, idleB, runningC, archivedD]} agents={agents} projects={projects} onSelect={vi.fn()} />
+      </MantineProvider>,
+    )
+
+    // Enter batch mode via top more menu
+    fireEvent.click(screen.getByRole('button', { name: '会话列表操作' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: '批量管理会话' }))
+
+    // Select all 3 active sessions -> 2 archivable, 1 running skipped
+    fireEvent.click(screen.getByRole('checkbox', { name: '全选 (0/3)' }))
+    expect(screen.getByRole('button', { name: '删除 (3)' })).toBeEnabled()
+    const batchArchiveBtn = screen.getByRole('button', { name: '归档 (2)' })
+    expect(batchArchiveBtn).toBeEnabled()
+
+    // Confirm batch archive -> idleA succeeds, idleB fails, runningC never sent
+    fireEvent.click(batchArchiveBtn)
+    const dialog = await screen.findByRole('dialog', { name: '批量归档会话？' })
+    expect(within(dialog).getByText(/跳过 1 个运行中或等待审批的会话/)).toBeInTheDocument()
+    fireEvent.click(within(dialog).getByRole('button', { name: '归档' }))
+
+    await waitFor(() => expect(archiveSpy).toHaveBeenCalledTimes(2))
+    expect(archiveSpy).toHaveBeenCalledWith('batch-idle-a', idleA.agent_id)
+    expect(archiveSpy).toHaveBeenCalledWith('batch-idle-b', idleB.agent_id)
+    expect(archiveSpy).not.toHaveBeenCalledWith('batch-run-c', runningC.agent_id)
+    expect(useAstrorderStore.getState().sessions[scopeKey(idleA.agent_id, 'batch-idle-a')]?.archived).toBe(true)
+    expect(useAstrorderStore.getState().sessions[scopeKey(idleB.agent_id, 'batch-idle-b')]?.archived).not.toBe(true)
+
+    // Partial failure stays in batch mode with only remaining unarchived selections checked
+    expect(screen.getByRole('button', { name: '归档 (1)' })).toBeInTheDocument()
+
+    // Retry succeeding on idleB exits batch mode cleanly
+    archiveSpy.mockResolvedValueOnce({
+      ok: true,
+      session: { ...idleB, archived: true, archived_at: '2026-12-10T00:01:00Z' },
+      worker_closed: true,
+    })
+    fireEvent.click(screen.getByRole('button', { name: '归档 (1)' }))
+    const retryDialog = await screen.findByRole('dialog', { name: '批量归档会话？' })
+    fireEvent.click(within(retryDialog).getByRole('button', { name: '归档' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(screen.queryByRole('button', { name: /^归档 \(/ })).not.toBeInTheDocument()
+    expect(useAstrorderStore.getState().sessions[scopeKey(idleB.agent_id, 'batch-idle-b')]?.archived).toBe(true)
+
+    // In archived filter + batch mode, archive button is hidden while delete remains
+    const moreBtn = screen.getByRole('button', { name: '会话列表操作' })
+    fireEvent.click(moreBtn)
+    await waitFor(() => expect(moreBtn).toHaveAttribute('aria-expanded', 'true'))
+    fireEvent.click(await screen.findByRole('menuitem', { name: /查看已归档/, hidden: true }))
+    fireEvent.click(moreBtn)
+    await waitFor(() => expect(moreBtn).toHaveAttribute('aria-expanded', 'true'))
+    fireEvent.click(await screen.findByRole('menuitem', { name: '批量管理会话', hidden: true }))
+    expect(screen.queryByRole('button', { name: /^归档 \(/ })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '删除 (0)' })).toBeInTheDocument()
+
+    archiveSpy.mockRestore()
+    view.unmount()
+    useAstrorderStore.getState().resetRuntime()
+  })
 })

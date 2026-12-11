@@ -631,16 +631,17 @@ export function describeTool(message: Message): ToolDescription {
     }
   }
 
-  // 6. Image view
-  if (name === 'imageView' || name === 'image_view') {
-    const p = firstStringArg(args, 'path', 'Path', 'AbsolutePath')
-    const file = p.split(/[/\\]/).pop() || p
+  // 6. Image view / Vision analyze
+  if (name === 'imageView' || name === 'image_view' || name === 'vision_analyze') {
+    const p = firstStringArg(args, 'image_url', 'image_path', 'imageUrl', 'imagePath', 'path', 'Path', 'AbsolutePath')
+    const file = p.startsWith('data:') ? '内联图片' : (p.split(/[?#]/)[0].split(/[/\\]/).pop() || p)
     const target = file || '图片'
+    const action = name === 'vision_analyze' ? '视觉分析' : '查看图片'
     return {
       iconKey: 'image',
-      action: '查看图片',
+      action,
       target,
-      fullTitle: `查看图片: ${target}`,
+      fullTitle: `${action}: ${target}`,
       isFailed,
       isRunning,
     }

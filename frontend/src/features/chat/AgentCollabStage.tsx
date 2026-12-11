@@ -1344,9 +1344,12 @@ export const AgentCollabStage = memo(function AgentCollabStage({
           if (!body.dragging && selectedId !== slot.id && shifted > 0.4) {
             body.moving = true
           }
-          el.dataset.moving = body.moving ? 'true' : 'false'
-          el.dataset.facing = body.facing === -1 ? 'left' : 'right'
-          el.style.transform = `translate3d(${Math.round(body.x)}px, ${Math.round(body.y)}px, 0)`
+          const nextMoving = body.moving ? 'true' : 'false'
+          const nextFacing = body.facing === -1 ? 'left' : 'right'
+          const nextTransform = `translate3d(${Math.round(body.x)}px, ${Math.round(body.y)}px, 0)`
+          if (el.dataset.moving !== nextMoving) el.dataset.moving = nextMoving
+          if (el.dataset.facing !== nextFacing) el.dataset.facing = nextFacing
+          if (el.style.transform !== nextTransform) el.style.transform = nextTransform
         }
 
         // Trigger joyful celebration once bots converge on the treat

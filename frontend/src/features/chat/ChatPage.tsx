@@ -83,6 +83,7 @@ const NO_COMMANDS: Command[] = []
 const NO_OUTBOX: import('../../domain/types').OutboxEntry[] = []
 const NO_APPROVALS: Approval[] = []
 const NO_TASKS: Task[] = []
+const CHAT_RESOURCE_OPTIONS = { skipIdleSync: true } as const
 
 function errorText(error: unknown): string {
   if (error instanceof ApiError) return error.detail
@@ -393,7 +394,7 @@ function ChatPageBody() {
   }, [])
   const [quickOpenOpened, setQuickOpenOpened] = useState(false)
   const mobileTaskSheet = useMediaQuery('(max-width: 767px)')
-  const resources = useSessionResources(selected, true)
+  const resources = useSessionResources(selected, true, true, CHAT_RESOURCE_OPTIONS)
   const messages = resources.visibleMessages
   const activeWorktreeState = useSessionActiveWorktree({
     session: selected,

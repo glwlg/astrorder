@@ -107,6 +107,7 @@ type PendingConfirmation =
   | { kind: 'delete-session'; session: Session; coords: ConfirmationCoordinates }
   | { kind: 'delete-project'; project: ProjectGroup; coords: ConfirmationCoordinates }
   | { kind: 'batch-delete-sessions'; count: number; sessions: Session[]; coords?: ConfirmationCoordinates }
+  | { kind: 'batch-archive-sessions'; count: number; skippedBusyCount: number; sessions: Session[]; coords?: ConfirmationCoordinates }
 
 function sessionRunningStyle(appearance?: ProjectAppearanceEntry): CSSProperties {
   return {
@@ -983,7 +984,9 @@ export function SessionRail({
     ? (confirmation.project.key.startsWith('unmarked:') ? '清空未标记会话？' : '删除项目？')
     : confirmation?.kind === 'batch-delete-sessions'
       ? '批量删除会话？'
-      : '删除会话？'
+      : confirmation?.kind === 'batch-archive-sessions'
+        ? '批量归档会话？'
+        : '删除会话？'
   const confirmationMessage = confirmation?.kind === 'delete-project'
     ? (() => {
         const sessionCount = confirmation.project.sessionCount || confirmation.project.sessions.length
@@ -995,9 +998,13 @@ export function SessionRail({
           })()
     : confirmation?.kind === 'batch-delete-sessions'
       ? `确定删除选中的 ${confirmation.count} 个会话吗？\n此操作将永久移除这些会话且无法撤销。`
-      : confirmation?.kind === 'delete-session'
-        ? `确定删除会话“${displaySessionTitle(confirmation.session)}”吗？`
-        : ''
+      : confirmation?.kind === 'batch-archive-sessions'
+        ? (confirmation.skippedBusyCount > 0
+            ? `确定归档选中的 ${confirmation.count} 个空闲会话吗？（将跳过 ${confirmation.skippedBusyCount} 个运行中或等待审批的会话）\n归档后将释放运行内存，历史记录与 Token 统计保留，可随时取消归档。`
+            : `确定归档选中的 ${confirmation.count} 个会话吗？\n归档后将释放运行内存，历史记录与 Token 统计保留，可随时取消归档。`)
+        : confirmation?.kind === 'delete-session'
+          ? `确定删除会话“${displaySessionTitle(confirmation.session)}”吗？`
+          : ''
 
   const confirmDeletion = async () => {
     if (!confirmation || confirmationLoading) return
@@ -1005,6 +1012,7 @@ export function SessionRail({
     try {
       if (confirmation.kind === 'delete-project') await deleteProject(confirmation.project)
       else if (confirmation.kind === 'batch-delete-sessions') await executeBatchDelete(confirmation.sessions)
+      else if (confirmation.kind === 'batch-archive-sessions') await executeBatchArchive(confirmation.sessions)
       else await deleteSession(confirmation.session)
     } finally {
       setConfirmationLoading(false)
@@ -1015,6 +1023,20 @@ export function SessionRail({
   const allFilteredSessions = useMemo(() => {
     return groups.flatMap((p) => p.sessions)
   }, [groups])
+
+  const selectedSessions = useMemo(
+    () => allFilteredSessions.filter((s) => selectedSessionKeys.has(scopeKey(s.agent_id, s.id))),
+    [allFilteredSessions, selectedSessionKeys],
+  )
+
+  const archivableSelectedSessions = useMemo(
+    () => selectedSessions.filter((s) => {
+      if (s.archived) return false
+      const status = activityStatusFor(s)
+      return status !== 'running' && status !== 'waiting_approval'
+    }),
+    [selectedSessions, activityStatusFor],
+  )
 
   const [lastSelectedKey, setLastSelectedKey] = useState<string | null>(null)
 
@@ -1064,15 +1086,88 @@ export function SessionRail({
     }
   }
 
+  const requestBatchArchive = (event?: { clientX: number; clientY: number }) => {
+    if (!archivableSelectedSessions.length) return
+    setConfirmation({
+      kind: 'batch-archive-sessions',
+      count: archivableSelectedSessions.length,
+      skippedBusyCount: selectedSessions.length - archivableSelectedSessions.length,
+      sessions: archivableSelectedSessions,
+      coords: confirmationCoordinatesFromEvent(event),
+    })
+  }
+
+  const executeBatchArchive = async (targetSessions: Session[]) => {
+    const archived: Session[] = []
+    const failed: Array<{ session: Session; error: string }> = []
+    // ponytail: fan out existing single-session archive endpoint in chunks of 4; add POST /sessions/batch-archive if remote latency matters
+    for (let i = 0; i < targetSessions.length; i += 4) {
+      const chunk = targetSessions.slice(i, i + 4)
+      const settled = await Promise.allSettled(
+        chunk.map((session) => api.archiveSession(session.id, session.agent_id)),
+      )
+      for (let j = 0; j < settled.length; j++) {
+        const outcome = settled[j]
+        const session = chunk[j]
+        if (outcome.status === 'fulfilled') {
+          const res = outcome.value
+          archived.push(
+            res?.session
+              ? { ...session, ...res.session, archived: true }
+              : { ...session, archived: true, archived_at: new Date().toISOString() },
+          )
+        } else {
+          failed.push({
+            session,
+            error: outcome.reason instanceof Error ? outcome.reason.message : '归档会话失败，请重试',
+          })
+        }
+      }
+    }
+
+    if (archived.length > 0) {
+      useAstrorderStore.setState((state) => {
+        const nextSessions = { ...state.sessions }
+        for (const nextSession of archived) {
+          const key = scopeKey(nextSession.agent_id, nextSession.id)
+          nextSessions[key] = nextSessions[key] ? { ...nextSessions[key], ...nextSession } : nextSession
+        }
+        return { sessions: nextSessions }
+      })
+    }
+
+    if (failed.length === 0) {
+      notifications.show({
+        color: 'teal',
+        message: `已归档 ${archived.length} 个会话并释放内存，Token 统计保留`,
+      })
+      setBatchMode(false)
+      setSelectedSessionKeys(new Set())
+    } else if (archived.length > 0) {
+      const archivedKeys = new Set(archived.map((s) => scopeKey(s.agent_id, s.id)))
+      setSelectedSessionKeys((prev) => {
+        const next = new Set(prev)
+        for (const key of archivedKeys) next.delete(key)
+        return next
+      })
+      notifications.show({
+        color: 'orange',
+        message: `已归档 ${archived.length} 个会话，${failed.length} 个失败：${failed[0].error}`,
+      })
+    } else {
+      notifications.show({
+        color: 'red',
+        message: failed[0]?.error || '批量归档会话失败，请重试',
+      })
+    }
+  }
+
   const requestBatchDelete = (event?: { clientX: number; clientY: number }) => {
-    const selected = allFilteredSessions.filter((s) =>
-      selectedSessionKeys.has(scopeKey(s.agent_id, s.id)),
-    )
-    if (!selected.length) return
+    if (!selectedSessions.length) return
     setConfirmation({
       kind: 'batch-delete-sessions',
-      count: selected.length,
-      sessions: selected,
+      count: selectedSessions.length,
+      sessions: selectedSessions,
       coords: confirmationCoordinatesFromEvent(event),
     })
   }
@@ -1254,27 +1349,15 @@ export function SessionRail({
       )}
       {batchMode && (
         <div className="session-batch-toolbar" style={{ padding: '6px 8px', background: 'var(--astr-subtle, rgba(0,0,0,0.04))', border: '1px solid var(--mantine-color-default-border)', borderRadius: 8, marginTop: 4 }}>
-          <Group justify="space-between" align="center" gap="xs" wrap="nowrap">
-            <Group gap={6} wrap="nowrap">
+          <Stack gap={6}>
+            <Group justify="space-between" align="center" gap="xs" wrap="nowrap">
               <Checkbox
                 size="xs"
                 checked={isAllSelected && allFilteredSessions.length > 0}
-                indeterminate={selectedSessionKeys.size > 0 && !isAllSelected}
+                indeterminate={selectedSessions.length > 0 && !isAllSelected}
                 onChange={toggleSelectAll}
-                label={`全选 (${selectedSessionKeys.size}/${allFilteredSessions.length})`}
+                label={`全选 (${selectedSessions.length}/${allFilteredSessions.length})`}
               />
-            </Group>
-            <Group gap={6} wrap="nowrap">
-              <Button
-                size="compact-xs"
-                color="red"
-                variant="light"
-                leftSection={<IconTrash size={13} />}
-                disabled={selectedSessionKeys.size === 0}
-                onClick={(e) => requestBatchDelete(e)}
-              >
-                {`删除 (${selectedSessionKeys.size})`}
-              </Button>
               <Button
                 size="compact-xs"
                 variant="subtle"
@@ -1287,7 +1370,34 @@ export function SessionRail({
                 退出
               </Button>
             </Group>
-          </Group>
+            <Group gap={6} wrap="nowrap">
+              {statusFilter !== 'archived' && (
+                <Button
+                  size="compact-xs"
+                  color="blue"
+                  variant="light"
+                  leftSection={<IconArchive size={13} />}
+                  disabled={archivableSelectedSessions.length === 0}
+                  title={selectedSessions.length > 0 && archivableSelectedSessions.length === 0 ? '运行中或等待审批的会话无法归档' : undefined}
+                  onClick={(e) => requestBatchArchive(e)}
+                  style={{ flex: 1 }}
+                >
+                  {`归档 (${archivableSelectedSessions.length})`}
+                </Button>
+              )}
+              <Button
+                size="compact-xs"
+                color="red"
+                variant="light"
+                leftSection={<IconTrash size={13} />}
+                disabled={selectedSessions.length === 0}
+                onClick={(e) => requestBatchDelete(e)}
+                style={{ flex: 1 }}
+              >
+                {`删除 (${selectedSessions.length})`}
+              </Button>
+            </Group>
+          </Stack>
         </div>
       )}
       </div>
@@ -2240,7 +2350,8 @@ export function SessionRail({
             )}
           </Stack>
         ) : undefined}
-        confirmLabel="删除"
+        confirmLabel={confirmation?.kind === 'batch-archive-sessions' ? '归档' : '删除'}
+        confirmColor={confirmation?.kind === 'batch-archive-sessions' ? 'blue' : 'red'}
         loading={confirmationLoading}
         onConfirm={confirmDeletion}
         onCancel={() => {

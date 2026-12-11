@@ -177,6 +177,8 @@ import { ActionInboxView } from '../inbox/ActionInboxView'
 import { useActionInbox } from '../inbox/useActionInbox'
 import { KernelManagementPanel } from './KernelManagementPanel'
 import { MobileAccountsPanel } from './MobileAccountsPanel'
+
+const MOBILE_RESOURCE_OPTIONS = { skipIdleSync: true } as const
 import { MobileLearningFeed } from './learning/MobileLearningFeed'
 import { useMobileVisualViewport } from './useMobileVisualViewport'
 import { AgyQuotaRefreshProvider, sessionAccountTarget } from '../agentAccounts/AgyQuotaRefreshProvider'
@@ -808,7 +810,7 @@ export function MobileWorkspace() {
     if (next) navigate(mobileUrl(`/mobile/chat/${encodeURIComponent(next.id)}?agent_id=${encodeURIComponent(next.agent_id)}`), { replace: true })
     else if (disconnectedRoute) navigate(mobileUrl('/mobile'), { replace: true })
   }, [isBlockedRoute, isOfficeMode, isNonChatRoute, routeId, disconnectedRoute, sessions, navigate, mobileUrl, noosphereAvatarPluginEnabled, conciergeQuery.isPending, noosphereBound])
-  const resources = useSessionResources(selected, true)
+  const resources = useSessionResources(selected, true, true, MOBILE_RESOURCE_OPTIONS)
   const sessionModel = useSessionModel(selected)
   const userIdle = useUserIdle()
   const sessionUsage = useQuery({ queryKey: ['astrorder', 'session_usage', selected?.id, selected?.agent_id], queryFn: () => api.getSessionUsage(selected!.id, selected!.agent_id), enabled: Boolean(selected) && !isOfficeMode, retry: false, staleTime: 10_000, refetchIntervalInBackground: false, refetchInterval: !userIdle && selected?.status === 'running' ? 8_000 : false })
