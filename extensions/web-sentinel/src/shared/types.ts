@@ -251,7 +251,12 @@ export interface RuleItemMeta {
   title: string
   detailUrl?: string
   detailHash?: string
+  detailFieldCount?: number
+  detailFieldKeys?: string[]
+  detailBodyLen?: number
   detailRefreshedAt?: number
+  detailRetryAfter?: number
+  detailDiagnostic?: string
 }
 
 export interface IngestItemPayload {
@@ -263,6 +268,7 @@ export interface IngestItemPayload {
   subtype_name: string
   detail_fields: Record<string, string>
   detail_body: string
+  detail_diagnostic?: string
   screenshot_base64?: string
   actions: SentinelActionTemplate[]
 }

@@ -155,12 +155,37 @@ func mergeDetailFields(existing, incoming map[string]string) map[string]string {
 	return merged
 }
 
-func detailContentChanged(existingFields, incomingFields map[string]string, existingBody, incomingBody string) bool {
+func mergeDetailBody(existingBody, incomingBody string, fieldsChanged bool) string {
+	trimmedExisting := trimRunes(strings.TrimSpace(strings.ReplaceAll(existingBody, "\r\n", "\n")), 2400)
+	trimmedIncoming := trimRunes(strings.TrimSpace(strings.ReplaceAll(incomingBody, "\r\n", "\n")), 2400)
+	if trimmedIncoming == "" {
+		return trimmedExisting
+	}
+	if trimmedExisting == "" {
+		return trimmedIncoming
+	}
+	// Guard against partial async renders clobbering a rich body when no structured fields changed
+	existingRunes := len([]rune(trimmedExisting))
+	incomingRunes := len([]rune(trimmedIncoming))
+	if !fieldsChanged && existingRunes >= 200 && incomingRunes < (existingRunes*6)/10 {
+		return trimmedExisting
+	}
+	return trimmedIncoming
+}
+
+func detailFieldsChanged(existingFields, incomingFields map[string]string) bool {
 	incFields := cloneStringMap(incomingFields)
 	for k, v := range incFields {
 		if strings.TrimSpace(existingFields[k]) != v {
 			return true
 		}
+	}
+	return false
+}
+
+func detailContentChanged(existingFields, incomingFields map[string]string, existingBody, incomingBody string) bool {
+	if detailFieldsChanged(existingFields, incomingFields) {
+		return true
 	}
 	incBody := trimRunes(strings.TrimSpace(strings.ReplaceAll(incomingBody, "\r\n", "\n")), 2400)
 	if incBody != "" && strings.TrimSpace(strings.ReplaceAll(existingBody, "\r\n", "\n")) != incBody {
@@ -408,11 +433,9 @@ func (r *Repository) RefreshPendingPreFlightPack(ctx context.Context, req Create
 	}
 
 	mergedFields := mergeDetailFields(target.DetailFields, req.DetailFields)
-	nextBody := target.DetailBody
-	if trimmedBody := trimRunes(strings.TrimSpace(strings.ReplaceAll(req.DetailBody, "\r\n", "\n")), 2400); trimmedBody != "" {
-		nextBody = trimmedBody
-	}
-	changed := detailContentChanged(target.DetailFields, req.DetailFields, target.DetailBody, req.DetailBody)
+	fieldsChanged := detailFieldsChanged(target.DetailFields, req.DetailFields)
+	nextBody := mergeDetailBody(target.DetailBody, req.DetailBody, fieldsChanged)
+	changed := fieldsChanged || strings.TrimSpace(nextBody) != strings.TrimSpace(target.DetailBody)
 	if !changed && !req.DetailRefresh {
 		return *target, false, nil
 	}
@@ -758,6 +781,30 @@ func (r *Repository) ReevaluatePreFlightPack(ctx context.Context, id string, req
 			cancel()
 			if refreshErr != nil {
 				detailRefreshNote = "重抓实时详情失败（" + trimRunes(refreshErr.Error(), 80) + "），已基于已有详情重新研判"
+			} else if !res.OK && strings.EqualFold(strings.TrimSpace(res.ErrorCode), "item_not_found") {
+				r.mu.Lock()
+				all = r.loadAllPreFlightPacks(ctx)
+				idx := -1
+				for i := range all {
+					if all[i].ID == cleanID {
+						idx = i
+						break
+					}
+				}
+				if idx >= 0 && strings.EqualFold(all[idx].Status, "pending") {
+					all[idx].Status = "auto_reconciled"
+					all[idx].ResolvedAt = r.nowRFC3339()
+					all[idx].ResolutionNote = "源站待办列表中已不存在该事项，自动销项"
+					all[idx].DetailRefreshNote = "源站待办列表中已不存在该事项，已自动销项"
+					updated := all[idx]
+					err := r.saveAllPreFlightPacks(ctx, all)
+					r.mu.Unlock()
+					if err != nil {
+						return PreFlightPack{}, err
+					}
+					return updated, nil
+				}
+				r.mu.Unlock()
 			} else if !res.OK {
 				reason := strings.TrimSpace(res.Error)
 				if reason == "" {
@@ -765,12 +812,11 @@ func (r *Repository) ReevaluatePreFlightPack(ctx context.Context, id string, req
 				}
 				detailRefreshNote = "未能拉取实时详情（" + trimRunes(reason, 90) + "），已基于已有详情重新研判"
 			} else {
+				fieldsChanged := detailFieldsChanged(target.DetailFields, res.DetailFields)
 				if len(res.DetailFields) > 0 {
 					target.DetailFields = mergeDetailFields(target.DetailFields, res.DetailFields)
 				}
-				if body := trimRunes(strings.TrimSpace(strings.ReplaceAll(res.DetailBody, "\r\n", "\n")), 2400); body != "" {
-					target.DetailBody = body
-				}
+				target.DetailBody = mergeDetailBody(target.DetailBody, res.DetailBody, fieldsChanged)
 				if u := strings.TrimSpace(res.DetailURL); u != "" {
 					target.SourceURL = u
 				}
@@ -2589,6 +2635,102 @@ func (r *Repository) AutoReconcileRemovedTickets(
 			p.Status = "auto_reconciled"
 			p.ResolvedAt = now
 			p.ResolutionNote = "源站已移除或已处理该事项，自动销项"
+			reconciled = append(reconciled, *p)
+		}
+	}
+	if len(reconciled) > 0 {
+		if err := r.saveAllPreFlightPacks(ctx, all); err != nil {
+			return nil, err
+		}
+	}
+	return reconciled, nil
+}
+
+// AutoReconcileMissingFromActiveList marks pending tickets for the given (connectorID, resourceID)
+// as "auto_reconciled" when the upstream connector reports an authoritative active list snapshot
+// that no longer contains them. Does NOT record any DecisionCase.
+func (r *Repository) AutoReconcileMissingFromActiveList(
+	ctx context.Context,
+	connectorID, resourceID, resourceName string,
+	activeIDs, activeTitles []string,
+) ([]PreFlightPack, error) {
+	if err := r.EnsureBootstrapped(ctx); err != nil {
+		return nil, err
+	}
+	connID := strings.ToLower(strings.TrimSpace(connectorID))
+	resID := strings.TrimSpace(resourceID)
+	resName := strings.TrimSpace(resourceName)
+	if resID == "" {
+		return nil, nil
+	}
+
+	activeIDSet := map[string]bool{}
+	for _, id := range activeIDs {
+		if t := strings.ToLower(strings.TrimSpace(id)); t != "" {
+			activeIDSet[t] = true
+		}
+	}
+	cleanActiveTitles := make([]string, 0, len(activeTitles))
+	for _, title := range activeTitles {
+		if t := strings.ToLower(strings.TrimSpace(title)); t != "" {
+			cleanActiveTitles = append(cleanActiveTitles, t)
+		}
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	all := r.loadAllPreFlightPacks(ctx)
+	reconciled := make([]PreFlightPack, 0)
+	now := r.nowRFC3339()
+
+	for i := range all {
+		p := &all[i]
+		if !strings.EqualFold(p.Status, "pending") {
+			continue
+		}
+		if connID != "" {
+			matchConn := strings.EqualFold(p.ConnectorID, connID) ||
+				(connID == "web_sentinel" && strings.EqualFold(p.Source, "oa_sentinel"))
+			if !matchConn {
+				continue
+			}
+		}
+		if p.ResourceID == "" || p.ResourceID == "*" {
+			continue
+		}
+		if !strings.EqualFold(p.ResourceID, resID) {
+			if resName == "" || !strings.EqualFold(p.ResourceName, resName) {
+				continue
+			}
+		}
+
+		stillActive := false
+		if p.ItemID != "" && activeIDSet[strings.ToLower(strings.TrimSpace(p.ItemID))] {
+			stillActive = true
+		}
+		if !stillActive && len(activeIDSet) > 0 {
+			dk := strings.ToLower(p.DedupeKey)
+			for aid := range activeIDSet {
+				if strings.Contains(dk, aid) {
+					stillActive = true
+					break
+				}
+			}
+		}
+		if !stillActive && len(cleanActiveTitles) > 0 {
+			pTitle := strings.ToLower(strings.TrimSpace(p.Title))
+			hay := strings.ToLower(p.Title + " " + p.Summary)
+			for _, at := range cleanActiveTitles {
+				if strings.Contains(hay, at) || (pTitle != "" && strings.Contains(at, pTitle)) {
+					stillActive = true
+					break
+				}
+			}
+		}
+		if !stillActive {
+			p.Status = "auto_reconciled"
+			p.ResolvedAt = now
+			p.ResolutionNote = "源站待办列表中已不存在该事项，自动销项"
 			reconciled = append(reconciled, *p)
 		}
 	}

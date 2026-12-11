@@ -19,7 +19,7 @@ const (
 	ModeReadOnly = "read_only"
 
 	DefaultUVXCommand       = "uvx"
-	DefaultPackageSpec      = "windows-mcp"
+	DefaultPackageSpec      = "windows-mcp>=0.9.1"
 	DefaultIdleTimeoutSec   = 300
 	DefaultBlockedShortcuts = "win+r,alt+f4,ctrl+alt+del,win+l"
 )
@@ -85,8 +85,12 @@ func ParseConfig(values map[string]any) Config {
 	if rawUVX, ok := values["uvx_command"].(string); ok && strings.TrimSpace(rawUVX) != "" {
 		cfg.UVXCommand = strings.TrimSpace(rawUVX)
 	}
-	if rawPkg, ok := values["package_spec"].(string); ok && strings.TrimSpace(rawPkg) != "" {
-		cfg.PackageSpec = strings.TrimSpace(rawPkg)
+	if rawPkg, ok := values["package_spec"].(string); ok {
+		pkg := strings.TrimSpace(rawPkg)
+		// Normalize legacy bare default "windows-mcp" to DefaultPackageSpec so saved settings still pick up the minimum version floor.
+		if pkg != "" && !strings.EqualFold(pkg, "windows-mcp") {
+			cfg.PackageSpec = pkg
+		}
 	}
 	if rawIdle, exists := values["idle_timeout_sec"]; exists && rawIdle != nil {
 		if n, ok := coerceInt(rawIdle); ok && n >= 0 {

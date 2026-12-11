@@ -51,7 +51,7 @@ func TestInstallUVIntoIsolatedCache(t *testing.T) {
 		t.Fatal("uv was installed outside the isolated cache")
 	}
 	output, err := exec.CommandContext(ctx, path, "--version").Output()
-	if err != nil || !strings.Contains(string(output), "uv 0.12.1") {
+	if err != nil || !strings.Contains(string(output), "uv "+uvVersion) {
 		t.Fatal("installed uv could not run", err)
 	}
 }

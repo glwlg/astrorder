@@ -1092,3 +1092,21 @@ func TestFlagshipEvaluatorEndToEndOnFlagshipMount(t *testing.T) {
 			pack.ReasoningTier, pack.EvaluationMode, pack.RecommendedOptionID, pack.EvaluationModel)
 	}
 }
+
+func TestBuildFlagshipPromptsUsesConnectorSpecificItemNoun(t *testing.T) {
+	sys, user := buildFlagshipPrompts("路伟", noosphere.FlagshipEvalRequest{
+		ConnectorID: "meetings",
+		ResourceID:  "meetings",
+		Title:       "数据治理对接会",
+		Summary:     "讨论子企业派单与费用承担机制",
+	})
+	if !strings.Contains(sys, "对该【会议纪要】") {
+		t.Fatalf("expected meeting-specific noun in flagship system prompt, got: %s", sys)
+	}
+	if !strings.Contains(user, "【待旗舰深度研判：会议纪要】") {
+		t.Fatalf("expected meeting-specific header in flagship user prompt, got: %s", user)
+	}
+	if strings.Contains(user, "待旗舰深度预审工单") {
+		t.Fatalf("meeting flagship prompt must not hardcode 工单 header: %s", user)
+	}
+}

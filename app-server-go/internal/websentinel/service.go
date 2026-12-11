@@ -954,6 +954,7 @@ func (s *Service) IngestEvent(ctx context.Context, req IngestEventRequest) (Even
 			clean.SubtypeID = strings.TrimSpace(clean.SubtypeID)
 			clean.SubtypeName = strings.TrimSpace(clean.SubtypeName)
 			clean.DetailBody = strings.TrimSpace(clean.DetailBody)
+			clean.DetailDiagnostic = strings.TrimSpace(clean.DetailDiagnostic)
 			clean.ScreenshotURL = strings.TrimSpace(clean.ScreenshotURL)
 			if rawShot := strings.TrimSpace(it.ScreenshotBase64); rawShot != "" {
 				if _, shotURL := s.saveBase64Screenshot(ctx, rawShot, fmt.Sprintf("web-sentinel-%s-item-%d", record.ID, idx+1)); shotURL != "" {
@@ -967,6 +968,45 @@ func (s *Service) IngestEvent(ctx context.Context, req IngestEventRequest) (Even
 	}
 	removedItemIDs := cleanStringSlice(req.RemovedItemIDs)
 	removedItemTitles := cleanStringSlice(req.RemovedItemTitles)
+	activeItemIDs := cleanStringSlice(req.ActiveItemIDs)
+	activeItemTitles := cleanStringSlice(req.ActiveItemTitles)
+
+	// Lightweight level-triggered reconciliation sync: forward authoritative active-set to EventHub
+	// without executing user actions or polluting the event history ring buffer.
+	if req.ReconcileOnly && !req.AuthExpired {
+		if s.options.EventPub != nil {
+			if removedItemIDs == nil {
+				removedItemIDs = []string{}
+			}
+			if removedItemTitles == nil {
+				removedItemTitles = []string{}
+			}
+			if activeItemIDs == nil {
+				activeItemIDs = []string{}
+			}
+			if activeItemTitles == nil {
+				activeItemTitles = []string{}
+			}
+			_ = s.options.EventPub.Publish(ctx, "web_sentinel.event", map[string]any{
+				"id":                  record.ID,
+				"event_id":            record.ID,
+				"rule_id":             record.RuleID,
+				"rule_name":           record.RuleName,
+				"title":               record.RuleName,
+				"source":              record.Source,
+				"page_url":            record.PageURL,
+				"page_title":          record.PageTitle,
+				"reconcile_only":      true,
+				"removed_item_ids":    removedItemIDs,
+				"removed_item_titles": removedItemTitles,
+				"active_snapshot":     req.ActiveSnapshot,
+				"active_item_ids":     activeItemIDs,
+				"active_item_titles":  activeItemTitles,
+				"timestamp":           record.Timestamp,
+			})
+		}
+		return record, nil
+	}
 
 	// 1b. Optional scraped structured dataset attachment (JSON / CSV / Markdown)
 	if rawData := req.DataFileContent; strings.TrimSpace(rawData) != "" && s.options.AttachmentSaver != nil {
@@ -1069,6 +1109,12 @@ func (s *Service) IngestEvent(ctx context.Context, req IngestEventRequest) (Even
 		if removedItemTitles == nil {
 			removedItemTitles = []string{}
 		}
+		if activeItemIDs == nil {
+			activeItemIDs = []string{}
+		}
+		if activeItemTitles == nil {
+			activeItemTitles = []string{}
+		}
 		_ = s.options.EventPub.Publish(ctx, "web_sentinel.event", map[string]any{
 			"id":                  record.ID,
 			"event_id":            record.ID,
@@ -1085,6 +1131,9 @@ func (s *Service) IngestEvent(ctx context.Context, req IngestEventRequest) (Even
 			"detail_refresh":      record.DetailRefresh,
 			"removed_item_ids":    removedItemIDs,
 			"removed_item_titles": removedItemTitles,
+			"active_snapshot":     req.ActiveSnapshot,
+			"active_item_ids":     activeItemIDs,
+			"active_item_titles":  activeItemTitles,
 			"auth_expired":        record.AuthExpired,
 			"screenshot_url":      record.ScreenshotURL,
 			"timestamp":           record.Timestamp,

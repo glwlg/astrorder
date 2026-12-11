@@ -303,3 +303,12 @@ func TestServiceSafetyPoliciesAndExtensionHTTP(t *testing.T) {
 		t.Fatalf("expected driver stopped after OnEnabledChanged(false)")
 	}
 }
+
+func TestParseConfigUpgradesBareLegacyPackageSpec(t *testing.T) {
+	if got := ParseConfig(map[string]any{"package_spec": "windows-mcp"}).PackageSpec; got != DefaultPackageSpec {
+		t.Fatalf("bare legacy package_spec=%q want %q", got, DefaultPackageSpec)
+	}
+	if got := ParseConfig(map[string]any{"package_spec": "windows-mcp==0.8.9"}).PackageSpec; got != "windows-mcp==0.8.9" {
+		t.Fatalf("explicit pin overridden: got %q", got)
+	}
+}

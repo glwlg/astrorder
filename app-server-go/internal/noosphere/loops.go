@@ -156,10 +156,13 @@ func (r *Repository) ComputeOpenLoops(ctx context.Context, realmRef string) (Ope
 
 	includeWorkStreams := realmID == "" || realmID == "realm_work" || activeRealm.ID == "realm_work"
 
-	// 1. Open Meeting Action Items
+	// 1. Open Meeting Action Items (only tracked items from completed meetings)
 	if r.store != nil && includeWorkStreams {
 		if mItems, _, err := meetings.ListActionItems(ctx, r.store, "open"); err == nil {
 			for _, it := range mItems {
+				if (it.TrackInInbox != nil && !*it.TrackInInbox) || strings.EqualFold(strings.TrimSpace(it.Ownership), "others") {
+					continue
+				}
 				if activeRealm.ID != "" && strings.TrimSpace(it.ProjectKey) != "" &&
 					!r.projectBelongsToRealm(ctx, it.ProjectKey, activeRealm, activeRealm.ID == "realm_work") {
 					continue
@@ -175,8 +178,15 @@ func (r *Repository) ComputeOpenLoops(ctx context.Context, realmRef string) (Ope
 					}
 				}
 				category := "my_commitments"
-				if owner != "" && !isOwnerSelf(owner, selfTokens) {
+				switch strings.ToLower(strings.TrimSpace(it.Ownership)) {
+				case "mine":
+					category = "my_commitments"
+				case "owed_to_me":
 					category = "owed_to_me"
+				default:
+					if owner != "" && !isOwnerSelf(owner, selfTokens) {
+						category = "owed_to_me"
+					}
 				}
 				overdueDays, hasDue := computeDueDeltaDays(it.DueDate, now)
 				severity, statusLabel := classifyLoopUrgency(overdueDays, hasDue, it.Priority)
@@ -538,16 +548,18 @@ func (r *Repository) refineOpenLoopsWithDecisionModel(
 		questions[fmt.Sprintf("loop_%d", i)] = map[string]any{
 			"type": "choice",
 			"instructions": fmt.Sprintf(
-				"Classify open loop index %d (%q) for owner %q using state.loops[%d] and state.recent_memories. "+
+				"Classify open loop index %d (%q) for owner %q using state.loops[%d], state.owner_bio, and state.recent_memories. "+
 					"Choose 'already_closed' ONLY if state.recent_memories explicitly proves this specific item has already been completed, delivered, or canceled. "+
+					"Choose 'not_my_business' if this is clearly a third-party task between other meeting participants that does NOT require %q to execute or chase. "+
 					"Choose 'delegated' if the loop text/context clearly indicates it was handed off to someone else with low-touch oversight only.",
-				i, lp.Title, fallbackOwnerName(identity), i,
+				i, lp.Title, fallbackOwnerName(identity), i, fallbackOwnerName(identity),
 			),
 			"criteria": map[string]string{
-				"owed_to_me":     "Waiting on another person/team to deliver, confirm, or reply to the owner.",
-				"my_commitments": "The owner personally owes this action, follow-up, or deliverable.",
-				"delegated":      "Delegated/handed off to someone else; owner only needs occasional milestone awareness.",
-				"already_closed": "Explicitly proven completed, delivered, or canceled in state.recent_memories.",
+				"owed_to_me":      "Waiting on another person/team to deliver, confirm, or reply directly to the owner.",
+				"my_commitments":  "The owner personally owes this action, follow-up, or deliverable.",
+				"delegated":       "Delegated/handed off to someone else; owner only needs occasional milestone awareness.",
+				"not_my_business": "Third-party task between other attendees or unrelated meeting note that does not require the owner to execute or track.",
+				"already_closed":  "Explicitly proven completed, delivered, or canceled in state.recent_memories.",
 			},
 		}
 	}
@@ -557,6 +569,8 @@ func (r *Repository) refineOpenLoopsWithDecisionModel(
 		Feature: "noosphere.loops",
 		State: map[string]any{
 			"owner":           fallbackOwnerName(identity),
+			"owner_tagline":   strings.TrimSpace(identity.Tagline),
+			"owner_bio":       trimRunes(strings.TrimSpace(identity.Bio), 240),
 			"loops":           loopItems,
 			"recent_memories": recentMemItems,
 		},
@@ -579,7 +593,7 @@ func (r *Repository) refineOpenLoopsWithDecisionModel(
 			if !ans.HasConfidence || ans.Confidence >= 0.82 {
 				reclassified[lp.ID] = "already_closed"
 			}
-		case "owed_to_me", "my_commitments", "delegated":
+		case "owed_to_me", "my_commitments", "delegated", "not_my_business":
 			if !ans.HasConfidence || ans.Confidence >= 0.76 {
 				reclassified[lp.ID] = ans.Choice
 			}
@@ -603,7 +617,7 @@ func (r *Repository) refineOpenLoopsWithDecisionModel(
 			return
 		}
 		switch target {
-		case "already_closed":
+		case "already_closed", "not_my_business":
 			return
 		case "delegated":
 			lp.Category = "delegated_loops"

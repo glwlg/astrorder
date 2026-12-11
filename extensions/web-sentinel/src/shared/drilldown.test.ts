@@ -8,16 +8,23 @@ import {
   cleanFallbackListFields,
   collectPreFlightSelectors,
   computeDetailContentHash,
+  computeDetailRetryDelayMs,
   computeStableItemId,
   createEmptyActionStep,
   createEmptyActionTemplate,
   createEmptyDrilldownField,
   createEmptyDrilldownProfile,
   createEmptyDrilldownSubField,
+  evaluateRefreshedDetailCandidate,
+  extractPopulatedFieldKeys,
   extractXhrItemRecords,
+  FAILED_DETAIL_RETRY_MS,
   formatCompositeListRows,
   interpolateDetailUrlTemplate,
+  isDirectDetailUrl,
+  isLikelyIntermediateRedirectUrl,
   isPortalListUrl,
+  isTabCreatedByTarget,
   matchDrilldownProfile,
   normalizeMultilineDetailText,
   parseExecuteActionPayload,
@@ -26,6 +33,7 @@ import {
   resolveItemDetailUrl,
   resolveRemovedItems,
   SELECTOR_NOT_FOUND_ERROR,
+  validateExtractedDetailResult,
   validatePreFlightSelectors,
 } from './drilldown'
 import { normalizeXhrValue, redactSnapshot } from './engine'
@@ -828,5 +836,199 @@ describe('Web Sentinel Multi-Type Drilldown, Catalog & Safe Action Execution', (
     expect(catalog[0].subtypes[0].fields[0].extract_type).toBe('list')
     expect(catalog[0].subtypes[0].fields[0].sub_fields).toHaveLength(2)
     expect(catalog[0].subtypes[0].fields[0].joiner).toBe(' · ')
+  })
+
+  it('guards against portal-URL pollution, schedules fast retry on failure, and blocks partial async regressions', () => {
+    const oaRule = createEmptyRule({
+      id: 'rule_oa',
+      name: '待审批接口监听',
+      urlPattern: 'http://10.10.10.32:8080/guolian-v8/main/portal',
+      targetUrl: 'http://10.10.10.32:8080/guolian-v8/main/portal',
+      captureMode: 'xhr',
+    })
+
+    // 1. Portal list URL must NEVER be treated as a direct detail URL
+    expect(isDirectDetailUrl('http://10.10.10.32:8080/guolian-v8/main/portal', oaRule)).toBe(false)
+    expect(isDirectDetailUrl('', oaRule)).toBe(false)
+    expect(
+      isDirectDetailUrl(
+        'http://10.10.10.32:48080/spa/workflow/static4form/index.html?#/main/workflow/req?requestid=597893&_key=j2abrg',
+        oaRule,
+      ),
+    ).toBe(true)
+
+    // 2. SSO/jump intermediate URL detection
+    expect(isLikelyIntermediateRedirectUrl('http://10.10.10.32:8080/sso/login?ticket=abc')).toBe(true)
+    expect(isLikelyIntermediateRedirectUrl('http://10.10.10.32:8080/guolian-v8/redirect?to=oa')).toBe(true)
+    expect(
+      isLikelyIntermediateRedirectUrl(
+        'http://10.10.10.32:48080/spa/workflow/static4form/index.html?#/main/workflow/req?requestid=597893',
+      ),
+    ).toBe(false)
+
+    // 3. Failed drilldown uses fast retry (90s) instead of full 10-minute cooldown
+    expect(computeDetailRetryDelayMs(10, true)).toBe(FAILED_DETAIL_RETRY_MS)
+    expect(computeDetailRetryDelayMs(10, false)).toBe(10 * 60_000)
+
+    // 4. Anti-regression guard: reject degraded partial scrape that drops 流转意见
+    const fullFields = {
+      描述: '新党建系统后端应用服务器ip',
+      附件: '上传附件',
+      影响范围: '三级',
+      流转意见: '杨阳 · [运维管理人员评估 / 同意]',
+    }
+    const fullBody = '完整详情正文'.repeat(80)
+    const fullHash = computeDetailContentHash(fullFields, fullBody)
+    const initialCheck = evaluateRefreshedDetailCandidate(undefined, {
+      drilledFields: fullFields,
+      detailBody: fullBody,
+      detailHash: fullHash,
+    })
+    expect(initialCheck.accept).toBe(true)
+    expect(initialCheck.fieldCount).toBe(4)
+
+    const prevMeta = {
+      detailHash: fullHash,
+      detailFieldCount: initialCheck.fieldCount,
+      detailFieldKeys: initialCheck.fieldKeys,
+      detailBodyLen: initialCheck.bodyLen,
+    }
+
+    // Partial render missing 流转意见 must be rejected
+    const partialFields = {
+      描述: '新党建系统后端应用服务器ip',
+      附件: '上传附件',
+      影响范围: '三级',
+    }
+    const partialHash = computeDetailContentHash(partialFields, '残缺正文')
+    const regCheck = evaluateRefreshedDetailCandidate(prevMeta, {
+      drilledFields: partialFields,
+      detailBody: '残缺正文',
+      detailHash: partialHash,
+    })
+    expect(regCheck.accept).toBe(false)
+    expect(regCheck.reason).toBe('partial_regression')
+
+    // Genuine approval progress (all 4 fields present, 流转意见 updated) must be accepted
+    const updatedFields = {
+      ...fullFields,
+      流转意见: '华铭 · [运维管理人员评估 / 同意]\n杨阳 · [运维管理人员评估 / 同意]',
+    }
+    const updatedHash = computeDetailContentHash(updatedFields, fullBody + '\n华铭同意')
+    const progressCheck = evaluateRefreshedDetailCandidate(prevMeta, {
+      drilledFields: updatedFields,
+      detailBody: fullBody + '\n华铭同意',
+      detailHash: updatedHash,
+    })
+    expect(progressCheck.accept).toBe(true)
+
+    // 5. buildItemMetaMap preserves drilldown retry & field-count metadata across ticks
+    const nextMeta = buildItemMetaMap('rule_oa', ['新党建系统网络临时申请'], undefined, {
+      新党建系统网络临时申请: {
+        itemId: 'wsi_test',
+        title: '新党建系统网络临时申请',
+        detailHash: fullHash,
+        detailFieldCount: 4,
+        detailFieldKeys: extractPopulatedFieldKeys(fullFields),
+        detailBodyLen: fullBody.length,
+        detailRefreshedAt: 1000,
+        detailRetryAfter: 2000,
+        detailDiagnostic: 'prev note',
+      },
+    })
+    expect(nextMeta['新党建系统网络临时申请'].detailFieldCount).toBe(4)
+    expect(nextMeta['新党建系统网络临时申请'].detailFieldKeys).toHaveLength(4)
+    expect(nextMeta['新党建系统网络临时申请'].detailRetryAfter).toBe(2000)
+    expect(nextMeta['新党建系统网络临时申请'].detailDiagnostic).toBe('prev note')
+  })
+
+  it('blocks portal subpath pollution, ssoToken handoffs, unrelated tab hijacks, and 0-field body contamination', () => {
+    const rule = createEmptyRule({
+      id: 'rule_mx5ullp0_ut6a',
+      urlPattern: 'http://10.10.10.32:8080/guolian-v8/main/portal',
+      targetUrl: 'http://10.10.10.32:8080/guolian-v8/main/portal',
+      drilldownProfiles: [
+        createEmptyDrilldownProfile({
+          id: 'sub_mxfuf7r6_mvcb',
+          name: 'OA-IT基础设施权限',
+          matchKeyword: 'IT基础设施权限申请',
+          detailMode: 'tab',
+          autoExtractBody: true,
+        }),
+      ],
+    })
+
+    // 1. Portal subpath (e.g. Seeyon spacemenu) must be recognized as a portal list URL, not a direct detail URL
+    const spacemenuUrl = 'http://10.10.10.32:8080/guolian-v8/main/portal/main/portal/spacemenu/8822794096440156979'
+    expect(isPortalListUrl(spacemenuUrl, rule)).toBe(true)
+    expect(isDirectDetailUrl(spacemenuUrl, rule)).toBe(false)
+    // Distinct detail subpaths / cross-port Weaver form URLs remain valid direct detail URLs
+    expect(isPortalListUrl('http://10.10.10.32:8080/guolian-v8/main/portal/detail/9901', rule)).toBe(false)
+    expect(
+      isDirectDetailUrl(
+        'http://10.10.10.32:48080/spa/workflow/static4form/index.html?#/main/workflow/req?requestid=596966&_key=qqg7b8',
+        rule,
+      ),
+    ).toBe(true)
+
+    // 2. Unconsumed ?ssoToken= URLs must stay in redirect-wait state until SPA transitions to #/main/workflow/req
+    expect(
+      isLikelyIntermediateRedirectUrl(
+        'http://10.10.10.32:48080/spa/workflow/static4form/index.html?ssoToken=abc123',
+      ),
+    ).toBe(true)
+    expect(
+      isLikelyIntermediateRedirectUrl(
+        'http://10.10.10.32:48080/spa/workflow/static4form/index.html?#/main/workflow/req?requestid=596966&_key=qqg7b8',
+      ),
+    ).toBe(false)
+
+    // 3. Tab creation guard must reject unrelated user tabs, extension-created background tabs, and browser internal pages
+    const ctx = { targetTabId: 100, targetWindowId: 1, targetTabIndex: 2, hasPendingManagedCreate: false }
+    expect(isTabCreatedByTarget({ id: 201, openerTabId: 100, windowId: 1, index: 8 }, ctx)).toBe(true)
+    expect(isTabCreatedByTarget({ id: 202, openerTabId: 500, windowId: 1, index: 3 }, ctx)).toBe(false)
+    expect(
+      isTabCreatedByTarget(
+        { id: 203, windowId: 1, index: 3, pendingUrl: 'http://10.10.10.32:48080/spa' },
+        { ...ctx, hasPendingManagedCreate: true },
+      ),
+    ).toBe(false)
+    expect(isTabCreatedByTarget({ id: 204, windowId: 1, index: 3, pendingUrl: 'chrome://newtab/' }, ctx)).toBe(false)
+    expect(
+      isTabCreatedByTarget({ id: 205, windowId: 1, index: 3, pendingUrl: 'http://10.10.10.32:48080/spa' }, ctx),
+    ).toBe(true)
+    expect(
+      isTabCreatedByTarget({ id: 206, windowId: 1, index: 9, pendingUrl: 'http://10.20.8.100:31110/ops-mg/' }, ctx),
+    ).toBe(false)
+
+    // 4. Profiles with configured CSS fields must reject pages that match 0 fields (prevents portal/ops-mg body pollution)
+    expect(
+      validateExtractedDetailResult({
+        finalUrl: 'http://10.20.8.100:31110/ops-mg/web/#/alert-events?eventUid=ep-1',
+        fields: {},
+        body: '告警事件正文'.repeat(100),
+        configuredFieldCount: 2,
+        rule,
+      }).valid,
+    ).toBe(false)
+    expect(
+      validateExtractedDetailResult({
+        finalUrl: spacemenuUrl,
+        fields: {},
+        body: '集团门户首页日程会议纪要'.repeat(50),
+        configuredFieldCount: 0,
+        rule,
+      }).valid,
+    ).toBe(false)
+    expect(
+      validateExtractedDetailResult({
+        finalUrl:
+          'http://10.10.10.32:48080/spa/workflow/static4form/index.html?#/main/workflow/req?requestid=596966',
+        fields: { 资源权限描述: '财务AI系统网络权限' },
+        body: '表单正文内容',
+        configuredFieldCount: 2,
+        rule,
+      }).valid,
+    ).toBe(true)
   })
 })

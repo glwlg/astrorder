@@ -82,6 +82,14 @@ export function Hide() {
 }
 
 /**
+ * IsVisible reports whether the native desktop Avatar overlay window is currently visible.
+ * @returns {$CancellablePromise<boolean>}
+ */
+export function IsVisible() {
+    return $Call.ByName("main.NoosphereAvatarService.IsVisible");
+}
+
+/**
  * MoveTo moves the frameless Avatar window smoothly during pointer dragging.
  * @param {number} x
  * @param {number} y

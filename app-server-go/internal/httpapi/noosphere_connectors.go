@@ -1911,22 +1911,49 @@ func buildFlagshipSensitivityProbe(req noosphere.FlagshipEvalRequest) string {
 	return strings.TrimSpace(strings.Join(parts, " "))
 }
 
+func connectorItemNoun(connectorID string) string {
+	switch strings.ToLower(strings.TrimSpace(connectorID)) {
+	case "meetings":
+		return "会议纪要"
+	case "todos":
+		return "待办事项"
+	case "learning_radar":
+		return "学习主题"
+	case "im_bridge":
+		return "IM 消息"
+	case "oa_sentinel", "web_sentinel":
+		return "审批单/工单"
+	case "gitlab_ci":
+		return "CI/CD 流水线异常"
+	case "bastion_ssh":
+		return "堡垒机运维请求"
+	case "workspace_watch":
+		return "工作区变更"
+	case "session_watch":
+		return "后台任务结果"
+	default:
+		return "待研判事项"
+	}
+}
+
 func buildFlagshipPrompts(owner string, req noosphere.FlagshipEvalRequest) (string, string) {
+	itemNoun := connectorItemNoun(req.ConnectorID)
 	var sys strings.Builder
 	sys.WriteString("你是【" + owner + "】的识海旗舰深度推理预审引擎（静默后台推理，不对外发声）。")
 	if req.RealmName != "" {
 		sys.WriteString("当前所属识海域：「" + req.RealmName + "」。")
 	}
-	sys.WriteString("\n请结合下方完整的识海心智胶囊、生效准则（红线/边界/启发式）、实体脉络与历史本尊决策/纠偏先例，对待审工单做严谨、克制的深度裁决。\n\n")
+	sys.WriteString("\n请结合下方完整的识海心智胶囊、生效准则（红线/边界/启发式）、实体脉络与历史本尊决策/纠偏先例，对该【" + itemNoun + "】做严谨、克制的深度研判。\n\n")
 	sys.WriteString("严格准则：\n")
 	sys.WriteString("1. 红线校验（triggered_redlines）：仅当事件在语义上实质违背或试图绕过下方明确列出的 [redline] 准则时才填入其精确标题；绝不凭关键词重合误判，绝不编造不存在的原则标题。\n")
 	sys.WriteString("2. 匹配准则（matched_principles）：填入最相关的边界/启发式/偏好准则精确标题（同样须严格来自下方准则表）。\n")
 	sys.WriteString("3. 纠偏优先：若历史先例中存在 [本尊纠偏]，说明本尊对同类事项已明确表态，必须优先遵循本尊纠偏理由与选择。\n")
 	sys.WriteString("4. 升级复核：若包含快速模型初审提示（FastHint），请独立核查升级原因，审慎纠正低置信度、未见子类型或红线疑似误报，切忌盲从初审。\n")
 	if len(req.Options) > 0 {
-		sys.WriteString("5. 可选动作：从下方【可选动作列表】中择一精确 id 填入 recommended_option_id（若确需本尊亲自斟酌则留空），并在 draft_input 中起草可直接回填给外部工具的简洁中文意见/回复。\n")
+		sys.WriteString("5. 可选动作：从下方【可选动作列表】中择一精确 id 填入 recommended_option_id（若确需本尊亲自斟酌则留空），并在 draft_input 中起草可直接回填的简洁中文备注/意见。\n")
 	}
-	sys.WriteString("6. 必须仅输出严格 JSON 对象，不要包含额外解释文字：\n")
+	sys.WriteString("6. 措辞贴合来源类型：请按该事项的真实业务类型（" + itemNoun + "）表述，不要将会议纪要、待办或消息误称为“工单”或审批单。\n")
+	sys.WriteString("7. 必须仅输出严格 JSON 对象，不要包含额外解释文字：\n")
 	sys.WriteString(`{"recommended_option_id":"","recommended_action":"approve|reject|review|dispatch_fix|dismiss","confidence":0.88,"scope_relevance":"owned|related|out_of_scope","recommendation":"<=80字简明中文结论与依据","draft_input":"可直接提交的回复或审批意见","draft_reason":"内部判断备注","matched_principles":[],"triggered_redlines":[]}`)
 
 	if len(req.Principles) > 0 {
@@ -1990,7 +2017,7 @@ func buildFlagshipPrompts(owner string, req noosphere.FlagshipEvalRequest) (stri
 	}
 
 	var user strings.Builder
-	user.WriteString("【待旗舰深度预审工单】\n")
+	user.WriteString("【待旗舰深度研判：" + itemNoun + "】\n")
 	if req.ConnectorID != "" || req.ResourceID != "" {
 		user.WriteString("连接器/资源：" + strings.TrimSpace(req.ConnectorID+" / "+req.ResourceID) + "\n")
 	}

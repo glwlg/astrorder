@@ -290,11 +290,12 @@ func (a *NoosphereAvatarService) ensureWindowLocked() (*application.WebviewWindo
 	win.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
 		if a.shell.quitting == nil || !a.shell.quitting.Load() {
 			e.Cancel()
-			win.Hide()
+			a.hide()
 		}
 	})
 	a.window = win
 	a.mode = avatarModeStage
+	a.displayMode = avatarDisplayHidden
 	a.dockSide = avatarDockRight
 	a.snapped = false
 	a.curSize = avatarWindowSize{Width: bounds.Width, Height: bounds.Height}
@@ -395,6 +396,17 @@ func (a *NoosphereAvatarService) fitMiniLocked(win *application.WebviewWindow, c
 	a.positioned = true
 }
 
+func notifyAvatarVisibility(win *application.WebviewWindow, visible bool) {
+	if win == nil {
+		return
+	}
+	arg := "false"
+	if visible {
+		arg = "true"
+	}
+	win.ExecJS("window.__astrorderOnAvatarVisibility && window.__astrorderOnAvatarVisibility(" + arg + ")")
+}
+
 func (a *NoosphereAvatarService) windowVisibleLocked() bool {
 	if a.testIsVisibleFn != nil {
 		return a.testIsVisibleFn()
@@ -427,11 +439,13 @@ func (a *NoosphereAvatarService) restoreWindowFromYieldLocked(targetMode string)
 		a.fitMiniLocked(a.window, a.miniCorner)
 		showAvatarWithoutStealingFocus(a.window)
 		nudgeWebView2BoundsIfDirty(a.window)
+		notifyAvatarVisibility(a.window, true)
 		return
 	}
 	a.fitFullScreenLocked(a.window)
 	showAvatarWithoutStealingFocus(a.window)
 	nudgeWebView2BoundsIfDirty(a.window)
+	notifyAvatarVisibility(a.window, true)
 }
 
 func (a *NoosphereAvatarService) setDisplayMode(mode, corner string) string {
@@ -595,6 +609,7 @@ func (a *NoosphereAvatarService) show() error {
 	win.Show()
 	win.Focus()
 	nudgeWebView2BoundsIfDirty(win)
+	notifyAvatarVisibility(win, true)
 	return nil
 }
 
@@ -650,11 +665,13 @@ func (a *NoosphereAvatarService) Summon(ctx context.Context) error {
 
 func (a *NoosphereAvatarService) hide() {
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	a.clearYieldLocked()
 	a.displayMode = avatarDisplayHidden
-	if a.window != nil {
-		a.window.Hide()
+	win := a.window
+	a.mu.Unlock()
+	if win != nil {
+		win.Hide()
+		notifyAvatarVisibility(win, false)
 	}
 }
 
@@ -820,6 +837,14 @@ func (a *NoosphereAvatarService) Hide(ctx context.Context) error {
 	}
 	a.hide()
 	return nil
+}
+
+// IsVisible reports whether the native desktop Avatar overlay window is currently visible.
+func (a *NoosphereAvatarService) IsVisible(ctx context.Context) (bool, error) {
+	if err := a.authorize(ctx); err != nil {
+		return false, err
+	}
+	return a.isVisible(), nil
 }
 
 // fetchNoosphereAvatarState queries backend concierge settings and defaults to

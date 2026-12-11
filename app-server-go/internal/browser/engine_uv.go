@@ -28,13 +28,15 @@ type uvArtifact struct {
 	sum  string
 }
 
+const uvVersion = "0.13.14"
+
 var uvArtifacts = map[string]uvArtifact{
-	"windows/amd64": {"uv-x86_64-pc-windows-msvc.zip", "8fcb0cb46e1229065e344758980924e569bef5882ef45f46fada8fb24e06b74a"},
-	"windows/arm64": {"uv-aarch64-pc-windows-msvc.zip", "9bc7c18e616230fa2dc6fb24bc3afde18a95c2b5c9433de747e9502c66041568"},
-	"linux/amd64":   {"uv-x86_64-unknown-linux-gnu.tar.gz", "90b2f223fb69d19db49e117da601f64978593417988530aa733d456141b4bcbb"},
-	"linux/arm64":   {"uv-aarch64-unknown-linux-gnu.tar.gz", "769d373e146692c639b5fbaae33b331c297a32e03d30448772051902df52bbf4"},
-	"darwin/amd64":  {"uv-x86_64-apple-darwin.tar.gz", "69d9f9a00337f25a50dcb13882052da08b8469bac11091c98c5694c3c6721467"},
-	"darwin/arm64":  {"uv-aarch64-apple-darwin.tar.gz", "77d2906988e8074fd43f2f329ec452ebbf9b0c257ba1c66451c71de70a6baf42"},
+	"windows/amd64": {"uv-x86_64-pc-windows-msvc.zip", "6590eab7ee7abf178b34ac8213e3b9ecff61c79c04a4f84cc381481cd0269113"},
+	"windows/arm64": {"uv-aarch64-pc-windows-msvc.zip", "9324c585d3f3def97fb20f5964bb30c10356243dc814c334e2b053e40ce3078f"},
+	"linux/amd64":   {"uv-x86_64-unknown-linux-gnu.tar.gz", "7102a7a85acbd33cd847451ead0b1e955ce28029e17ddb6bcc2bbc35f8fa2595"},
+	"linux/arm64":   {"uv-aarch64-unknown-linux-gnu.tar.gz", "491d65a789c851fd4c05d7bcd053086bcfd0c949f4bacf80dff267da2d2b16bc"},
+	"darwin/amd64":  {"uv-x86_64-apple-darwin.tar.gz", "6d070845aa31c6733cc1e6e1900ffbbbfbaad6069a5a52a6ce5f745f179c9c3b"},
+	"darwin/arm64":  {"uv-aarch64-apple-darwin.tar.gz", "698daab0890891db80485b6f400c1952b322c651f0a2a0213ce933da91e6a368"},
 }
 
 func ensureUV(ctx context.Context) (string, error) {
@@ -64,14 +66,14 @@ func ensureUV(ctx context.Context) (string, error) {
 	if runtime.GOOS == "windows" {
 		name += ".exe"
 	}
-	directory := filepath.Join(cache, "Astrorder", "browser-runtime", "uv-0.12.1")
+	directory := filepath.Join(cache, "Astrorder", "browser-runtime", "uv-"+uvVersion)
 	path := filepath.Join(directory, name)
 	uvInstallMu.Lock()
 	defer uvInstallMu.Unlock()
 	if info, err := os.Stat(path); err == nil && !info.IsDir() {
 		return path, nil
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://github.com/astral-sh/uv/releases/download/0.12.1/"+artifact.name, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://github.com/astral-sh/uv/releases/download/"+uvVersion+"/"+artifact.name, nil)
 	if err != nil {
 		return "", err
 	}

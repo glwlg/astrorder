@@ -87,10 +87,15 @@ os.environ["BROWSER_USE_LOGGING_LEVEL"] = "error"
 
 
 async def browser_use():
+    import tempfile
     import httpx
-    from browser_use import Agent
-    from browser_use.browser import BrowserProfile, BrowserSession
-    from browser_use.llm import ChatOpenAI
+    from openai import AsyncOpenAI
+    from pydantic_ai.messages import ModelResponse, ToolCallPart
+    from pydantic_ai.models.openai import OpenAIChatModel
+    from pydantic_ai.providers.openai import OpenAIProvider
+    from browser_use import Agent, Browser
+    from browser_use.browser.browser import _daemon_request
+    from browser_use.llm import compatible_profile
 
     llm_config = config["llm"]
     base_url = normalize_base_url(llm_config["base_url"])
@@ -156,64 +161,69 @@ async def browser_use():
     secrets = {}
     for index, (label, value) in enumerate(config["inputs"].items(), start=1):
         if value == "":
-            task += f'\nClear the field labeled {json.dumps(label)} using the input action with text set to "" and clear set to true.'
+            task += f'\nClear the field labeled {json.dumps(label)} so its value is empty.'
             continue
         name = f"astrorder_field_{index}"
         secrets[name] = value
-        task += f'\nFor the field labeled {json.dumps(label)}, use <secret>{name}</secret>.'
-    session = BrowserSession(browser_profile=BrowserProfile(
-        cdp_url=config["cdp_url"], is_local=True, keep_alive=True,
-    ))
+        task += f'\nFor the field labeled {json.dumps(label)}, type it using type_secret({json.dumps(name)}).'
 
-    def action_count(agent):
-        return sum(len(item.model_output.action) for item in agent.history.history if item.model_output)
+    browser = Browser(cdp_url=config["cdp_url"], keep_alive=True)
+    target_id = config["target_id"]
+    with tempfile.TemporaryDirectory(prefix="astrorder-bu-") as workspace:
+        try:
+            async with httpx.AsyncClient(transport=CompatTransport(), follow_redirects=True) as http:
+                openai_client = AsyncOpenAI(
+                    api_key=llm_config["api_key"] or "local",
+                    base_url=base_url,
+                    http_client=http,
+                )
+                llm = OpenAIChatModel(
+                    llm_config["model"],
+                    provider=OpenAIProvider(openai_client=openai_client),
+                    profile=compatible_profile(),
+                )
+                agent = Agent(
+                    task=task,
+                    llm=llm,
+                    browser=browser,
+                    sensitive_data=secrets or None,
+                    workspace=workspace,
+                    judge=False,
+                )
+                result = await agent.run(max_steps=config["max_steps"])
+            if browser.name:
+                with contextlib.suppress(Exception):
+                    tab = await asyncio.to_thread(_daemon_request, browser.name, {"meta": "current_tab"}, 5)
+                    if isinstance(tab, dict) and tab.get("targetId"):
+                        target_id = tab["targetId"]
+        finally:
+            await browser.stop()
 
-    async def limit_actions(agent):
-        agent.settings.max_actions_per_step = min(5, config["max_steps"] - action_count(agent))
-
-    async def stop_at_limit(agent):
-        if action_count(agent) >= config["max_steps"] and not agent.history.is_done():
-            agent.stop()
-
-    async with httpx.AsyncClient(transport=CompatTransport(), follow_redirects=True) as http:
-        llm = ChatOpenAI(
-            model=llm_config["model"],
-            api_key=llm_config["api_key"] or "local",
-            base_url=base_url,
-            http_client=http,
-            reasoning_effort=None if llm_config["reasoning"] == "none" else llm_config["reasoning"],
-            temperature=None,
-            frequency_penalty=None,
-            add_schema_to_system_prompt=True,
-        )
-        agent = Agent(
-            task=task,
-            llm=llm,
-            browser_session=session,
-            sensitive_data=secrets or None,
-            directly_open_url=False,
-            enable_signal_handler=False,
-            use_judge=False,
-            use_vision="auto",
-            max_actions_per_step=min(5, config["max_steps"]),
-        )
-        history = await agent.run(max_steps=config["max_steps"], on_step_start=limit_actions, on_step_end=stop_at_limit)
-    success = history.is_successful() is True
-    errors = history.errors()
-    if not success and errors and errors[-1] and errors[-1] != "Failed to complete task in maximum steps":
-        raise RuntimeError(errors[-1])
-    status = "done" if success else "blocked" if history.is_done() else "step_limit"
+    if result.status == "error":
+        raise RuntimeError(result.error or "browser-use run failed")
+    if result.status == "completed":
+        success = result.success is not False
+        status = "done" if success else "blocked"
+    else:
+        success = False
+        status = "step_limit"
     steps = []
-    for index, item in enumerate(history.history, start=1):
-        output = item.model_output
-        actions = [action.model_dump(mode="json", exclude_none=True) for action in output.action] if output else []
-        steps.append({"step": index, "actions": actions})
+    for msg in result.messages:
+        if isinstance(msg, ModelResponse):
+            actions = [
+                {part.tool_name: part.args_as_dict()}
+                for part in msg.parts
+                if isinstance(part, ToolCallPart)
+            ]
+            if actions:
+                steps.append({"step": len(steps) + 1, "actions": actions})
+    answer = result.final_result() or (str(result.partial) if result.partial is not None else "")
     return {
         "ok": success,
         "status": status,
-        "target_id": session.agent_focus_target_id,
+        "target_id": target_id,
         "steps": steps,
-        "answer": history.final_result() or "",
+        "answer": answer,
     }
 
 

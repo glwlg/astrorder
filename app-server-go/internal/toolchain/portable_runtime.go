@@ -21,8 +21,8 @@ import (
 )
 
 const (
-	DefaultNodeVersion = "v22.14.0"
-	DefaultUVVersion   = "0.6.14"
+	DefaultNodeVersion = "v22.24.0"
+	DefaultUVVersion   = "0.13.14"
 
 	RecipeIDNodePortable = "node-portable"
 	RecipeIDUVPortable   = "uv-portable"

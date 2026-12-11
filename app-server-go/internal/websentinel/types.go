@@ -284,6 +284,7 @@ type IngestItemDetail struct {
 	SubtypeName      string                   `json:"subtype_name,omitempty"`
 	DetailFields     map[string]string        `json:"detail_fields,omitempty"`
 	DetailBody       string                   `json:"detail_body,omitempty"`
+	DetailDiagnostic string                   `json:"detail_diagnostic,omitempty"`
 	ScreenshotBase64 string                   `json:"screenshot_base64,omitempty"`
 	ScreenshotURL    string                   `json:"screenshot_url,omitempty"`
 	Actions          []SentinelActionTemplate `json:"actions,omitempty"`
@@ -304,6 +305,10 @@ type IngestEventRequest struct {
 	DetailRefresh     bool               `json:"detail_refresh,omitempty"`
 	RemovedItemIDs    []string           `json:"removed_item_ids,omitempty"`
 	RemovedItemTitles []string           `json:"removed_item_titles,omitempty"`
+	ActiveSnapshot    bool               `json:"active_snapshot,omitempty"`
+	ActiveItemIDs     []string           `json:"active_item_ids,omitempty"`
+	ActiveItemTitles  []string           `json:"active_item_titles,omitempty"`
+	ReconcileOnly     bool               `json:"reconcile_only,omitempty"`
 	RawText           string             `json:"raw_text,omitempty"`
 	ScreenshotBase64  string             `json:"screenshot_base64,omitempty"`
 	DataFileName      string             `json:"data_file_name,omitempty"`

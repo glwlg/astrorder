@@ -355,23 +355,47 @@ func (h *Handler) handleWebSentinelRemovals(ctx context.Context, data map[string
 	if diffMap := toMapAny(data["diff"]); len(diffMap) > 0 {
 		removedTitles = append(removedTitles, stringSliceFromAny(diffMap["removed_items"])...)
 	}
-	if len(removedIDs) == 0 && len(removedTitles) == 0 {
-		return
-	}
-	reconciled, err := h.repo.AutoReconcileRemovedTickets(ctx, "web_sentinel", ruleID, ruleName, removedIDs, removedTitles)
-	if err != nil || len(reconciled) == 0 {
-		return
-	}
+
 	seenRealms := map[string]bool{}
-	for _, p := range reconciled {
-		if !seenRealms[p.RealmID] {
-			seenRealms[p.RealmID] = true
-			h.notifyChanged(ctx, "preflight", p.RealmID)
+	notifyReconciled := func(list []PreFlightPack) {
+		for _, p := range list {
+			if !seenRealms[p.RealmID] {
+				seenRealms[p.RealmID] = true
+				h.notifyChanged(ctx, "preflight", p.RealmID)
+			}
+		}
+	}
+
+	if len(removedIDs) > 0 || len(removedTitles) > 0 {
+		if reconciled, err := h.repo.AutoReconcileRemovedTickets(ctx, "web_sentinel", ruleID, ruleName, removedIDs, removedTitles); err == nil && len(reconciled) > 0 {
+			notifyReconciled(reconciled)
+		}
+	}
+
+	// Level-triggered reconciliation: when the extension reports a complete authoritative active list
+	// for a list/xhr rule, close any stale pending tickets for that rule that are no longer present.
+	if activeSnap, _ := data["active_snapshot"].(bool); activeSnap && ruleID != "" {
+		activeIDs := stringSliceFromAny(data["active_item_ids"])
+		activeTitles := stringSliceFromAny(data["active_item_titles"])
+		for _, rawIt := range sliceFromAny(data["items"]) {
+			it := toMapAny(rawIt)
+			if id := firstStringFromMap(it, "item_id", "id"); id != "" {
+				activeIDs = append(activeIDs, id)
+			}
+			if title := firstStringFromMap(it, "title", "item_title", "subject", "name"); title != "" {
+				activeTitles = append(activeTitles, title)
+			}
+		}
+		if reconciled, err := h.repo.AutoReconcileMissingFromActiveList(ctx, "web_sentinel", ruleID, ruleName, activeIDs, activeTitles); err == nil && len(reconciled) > 0 {
+			notifyReconciled(reconciled)
 		}
 	}
 }
 
 func extractWebSentinelSignals(evID string, data map[string]any) []connectorSignal {
+	if reconcileOnly, _ := data["reconcile_only"].(bool); reconcileOnly {
+		return nil
+	}
 	ruleID := firstStringFromMap(data, "rule_id")
 	ruleName := firstStringFromMap(data, "rule_name", "rule", "page_title", "title", "name")
 	eventURL := firstStringFromMap(data, "page_url", "source_url", "url")
@@ -396,9 +420,10 @@ func extractWebSentinelSignals(evID string, data map[string]any) []connectorSign
 			if len(detailFields) == 0 {
 				detailFields = stringMapFromAny(it["fields"])
 			}
+			detailRefresh, _ := data["detail_refresh"].(bool)
 			detailBody := firstStringFromMap(it, "detail_body", "body", "raw_text", "content")
 			detailURL := firstStringFromMap(it, "detail_url", "source_url", "url", "page_url")
-			if detailURL == "" {
+			if detailURL == "" && !detailRefresh {
 				detailURL = eventURL
 			}
 			subtypeID := firstStringFromMap(it, "subtype_id", "subtype", "type")
@@ -421,7 +446,6 @@ func extractWebSentinelSignals(evID string, data map[string]any) []connectorSign
 				}
 			}
 
-			detailRefresh, _ := data["detail_refresh"].(bool)
 			out = append(out, connectorSignal{
 				ConnectorID:     "web_sentinel",
 				ResourceID:      ruleID,
@@ -730,13 +754,28 @@ func extractTodoReminderSignal(evID string, data map[string]any, directEvent boo
 
 func extractMeetingSignal(evID, evType string, data map[string]any) *connectorSignal {
 	action := strings.ToLower(firstStringFromMap(data, "action", "event", "status"))
-	if evType == "meetings.changed" && action != "" && action != "completed" && action != "created" && action != "transcribed" {
+	if action == "draft" || action == "recording" || action == "in_progress" || action == "started" {
+		return nil
+	}
+	if evType == "meetings.changed" && action != "" && action != "completed" && action != "transcribed" {
 		return nil
 	}
 	meetingID := firstStringFromMap(data, "meeting_id", "id")
 	title := firstStringFromMap(data, "title", "meeting_title", "subject")
 	summary := firstStringFromMap(data, "summary", "body", "text")
-	if title == "" && summary == "" {
+	minutesMD := firstStringFromMap(data, "minutes_markdown", "minutes")
+	decisions := firstStringFromMap(data, "decisions")
+	risks := firstStringFromMap(data, "risks")
+	actionSummary := firstStringFromMap(data, "action_items_summary")
+	actionCount := 0
+	switch v := data["action_items_count"].(type) {
+	case int:
+		actionCount = v
+	case float64:
+		actionCount = int(v)
+	}
+	// Never open a Noosphere review card for an empty in-progress meeting stub that only has a title/ID.
+	if summary == "" && minutesMD == "" && decisions == "" && actionSummary == "" && actionCount == 0 {
 		return nil
 	}
 	if title == "" {
@@ -747,9 +786,42 @@ func extractMeetingSignal(evID, evType string, data map[string]any) *connectorSi
 	if proj != "" {
 		fields["项目"] = proj
 	}
+	if dt := firstStringFromMap(data, "meeting_date"); dt != "" {
+		fields["日期"] = dt
+	}
+	if durSec, ok := data["duration_seconds"].(float64); ok && durSec > 0 {
+		fields["时长"] = fmt.Sprintf("%d 分钟", maxIntVal(1, int(durSec+30)/60))
+	} else if durSecInt, ok := data["duration_seconds"].(int); ok && durSecInt > 0 {
+		fields["时长"] = fmt.Sprintf("%d 分钟", maxIntVal(1, (durSecInt+30)/60))
+	}
+	if participants := firstStringFromMap(data, "participants"); participants != "" {
+		fields["参会人"] = participants
+	}
+	if actionCount > 0 {
+		fields["行动项"] = fmt.Sprintf("%d 项", actionCount)
+	}
 	if meetingID != "" {
 		fields["会议ID"] = meetingID
 	}
+
+	var bodyParts []string
+	if summary != "" {
+		bodyParts = append(bodyParts, "【核心摘要】\n"+summary)
+	}
+	if decisions != "" {
+		bodyParts = append(bodyParts, "【关键决议】\n"+decisions)
+	}
+	if actionSummary != "" {
+		bodyParts = append(bodyParts, "【会议行动项】\n"+actionSummary)
+	}
+	if risks != "" {
+		bodyParts = append(bodyParts, "【风险与待确认】\n"+risks)
+	}
+	if minutesMD != "" && minutesMD != summary {
+		bodyParts = append(bodyParts, "【完整纪要】\n"+minutesMD)
+	}
+	detailBody := strings.Join(bodyParts, "\n\n")
+
 	return &connectorSignal{
 		ConnectorID:   "meetings",
 		ResourceID:    fallbackString(proj, meetingID),
@@ -761,10 +833,18 @@ func extractMeetingSignal(evID, evType string, data map[string]any) *connectorSi
 		Title:         title,
 		Summary:       fallbackString(summary, title),
 		DetailFields:  fields,
+		DetailBody:    detailBody,
 		ProjectName:   proj,
 		DedupeKey:     "mtg:" + fallbackString(meetingID, fmt.Sprintf("%s:%s", evID, shortSignalHash(title))),
 		Options:       parseDecisionOptionsFromAny(data["actions"]),
 	}
+}
+
+func maxIntVal(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
 }
 
 func extractLearningSignal(evID string, data map[string]any) *connectorSignal {

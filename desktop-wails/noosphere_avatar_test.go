@@ -207,3 +207,43 @@ func TestNoosphereAvatarDesktopYieldLifecycle(t *testing.T) {
 		t.Fatalf("unexpected top_left mini bounds: (%d,%d)", xTL, yTL)
 	}
 }
+
+func TestNoosphereAvatarMicVisibilityGuardsPresent(t *testing.T) {
+	raw, err := embedded.ReadFile("assets/noosphere-avatar.html")
+	if err != nil {
+		t.Fatalf("read embedded noosphere-avatar.html: %v", err)
+	}
+	html := string(raw)
+	for _, needle := range []string{
+		"isNativeWindowVisible",
+		"svc.IsVisible",
+		"micSessionGen",
+		"micStarting",
+		"startMicVisibilityWatchdog",
+		"__astrorderOnAvatarVisibility",
+		"meeting_silent",
+	} {
+		if !containsString(html, needle) {
+			t.Fatalf("embedded noosphere-avatar.html missing mic lifecycle guard %q", needle)
+		}
+	}
+
+	binding, err := embedded.ReadFile("assets/bindings/astrorder.dev/desktop/noosphereavatarservice.js")
+	if err != nil {
+		t.Fatalf("read embedded noosphereavatarservice.js: %v", err)
+	}
+	if !containsString(string(binding), "main.NoosphereAvatarService.IsVisible") {
+		t.Fatalf("embedded noosphereavatarservice.js missing IsVisible binding")
+	}
+}
+
+func containsString(haystack, needle string) bool {
+	return len(needle) == 0 || (len(haystack) >= len(needle) && func() bool {
+		for i := 0; i <= len(haystack)-len(needle); i++ {
+			if haystack[i:i+len(needle)] == needle {
+				return true
+			}
+		}
+		return false
+	}())
+}

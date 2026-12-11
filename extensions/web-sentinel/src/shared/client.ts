@@ -87,6 +87,10 @@ export interface BridgeIngestPayload {
   detail_refresh?: boolean
   removed_item_ids?: string[]
   removed_item_titles?: string[]
+  active_snapshot?: boolean
+  active_item_ids?: string[]
+  active_item_titles?: string[]
+  reconcile_only?: boolean
   raw_text?: string
   screenshot_base64?: string
   data_file_name?: string

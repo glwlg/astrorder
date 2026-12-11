@@ -199,6 +199,11 @@ func (r *Repository) RetrieveRelevantCases(
 		if resolvedRealm != "" && c.RealmID != "" && c.RealmID != resolvedRealm {
 			continue
 		}
+		// Enforce connector isolation so unrelated tool cases (e.g. OA approval tickets)
+		// never leak as precedents into meetings, learning radar, or todos.
+		if connectorID != "" && c.ConnectorID != "" && !strings.EqualFold(c.ConnectorID, connectorID) {
+			continue
+		}
 		score := 0
 		sameConn := connectorID != "" && strings.EqualFold(c.ConnectorID, connectorID)
 		sameRes := resourceID != "" && strings.EqualFold(c.ResourceID, resourceID)

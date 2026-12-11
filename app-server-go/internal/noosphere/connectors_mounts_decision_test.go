@@ -984,5 +984,214 @@ func TestPendingPackDetailRefreshInPlaceAndLiveReevaluate(t *testing.T) {
 	if !strings.Contains(reevalOffline.DetailRefreshNote, "离线") {
 		t.Fatalf("expected DetailRefreshNote to explain offline status, got %q", reevalOffline.DetailRefreshNote)
 	}
+
+	// 5. Periodic detail_refresh with empty detail_url and severely truncated body must NOT overwrite
+	// existing real detail SourceURL or rich DetailBody
+	richBody := strings.Repeat("这是完整的泛微表单与流转意见正文内容，长度超过两百字。", 14)
+	if _, ok, err := repo.RefreshPendingPreFlightPack(ctx, CreatePreFlightRequest{
+		RealmID:       "realm_work",
+		ConnectorID:   "web_sentinel",
+		ResourceID:    "rule_oa_todo",
+		ItemID:        "wsi_oa_99",
+		DetailBody:    richBody,
+		DetailRefresh: true,
+	}); err != nil || !ok {
+		t.Fatalf("failed to seed rich body: ok=%v err=%v", ok, err)
+	}
+	partialSignals := extractWebSentinelSignals("ev_partial", map[string]any{
+		"rule_id":        "rule_oa_todo",
+		"rule_name":      "待审批接口监听",
+		"page_url":       "http://oa.local/portal",
+		"detail_refresh": true,
+		"items": []any{
+			map[string]any{
+				"item_id":       "wsi_oa_99",
+				"title":         "系统（网络）变更-公令辉",
+				"detail_url":    "",
+				"detail_fields": map[string]any{"发起人": "公令辉"},
+				"detail_body":   "残缺正文",
+			},
+		},
+	})
+	if len(partialSignals) != 1 || partialSignals[0].SourceURL != "" {
+		t.Fatalf("expected detail_refresh with empty detail_url not to fall back to portal page_url, got %+v", partialSignals)
+	}
+	afterPartial, _, err := repo.RefreshPendingPreFlightPack(ctx, CreatePreFlightRequest{
+		RealmID:       "realm_work",
+		ConnectorID:   "web_sentinel",
+		ResourceID:    "rule_oa_todo",
+		ItemID:        "wsi_oa_99",
+		SourceURL:     partialSignals[0].SourceURL,
+		DetailFields:  partialSignals[0].DetailFields,
+		DetailBody:    partialSignals[0].DetailBody,
+		DetailRefresh: true,
+	})
+	if err != nil {
+		t.Fatalf("RefreshPendingPreFlightPack partial failed: %v", err)
+	}
+	if afterPartial.SourceURL != "http://oa.local/detail/99?fresh=1" {
+		t.Fatalf("expected real detail SourceURL preserved, got %q", afterPartial.SourceURL)
+	}
+	if afterPartial.DetailBody != richBody {
+		t.Fatalf("expected rich DetailBody preserved against truncated partial render, got len=%d", len([]rune(afterPartial.DetailBody)))
+	}
 	_ = mount
+}
+
+func TestExtractMeetingSignalIgnoresDraftsAndIsolatesPrecedents(t *testing.T) {
+	// 1. Empty shell meeting (just started recording, only title + ID) MUST return nil
+	if sig := extractMeetingSignal("ev1", "meeting.completed", map[string]any{
+		"meeting_id": "mtg_empty",
+		"title":      "会议纪要 2026-12-10",
+		"action":     "completed",
+	}); sig != nil {
+		t.Fatalf("expected empty meeting stub to be ignored, got %+v", sig)
+	}
+
+	// 2. Explicit draft/recording status MUST return nil even with partial summary
+	if sig := extractMeetingSignal("ev2", "meeting.completed", map[string]any{
+		"meeting_id": "mtg_live",
+		"title":      "进行中的会议",
+		"summary":    "增量片段",
+		"status":     "recording",
+	}); sig != nil {
+		t.Fatalf("expected recording meeting to be ignored, got %+v", sig)
+	}
+
+	// 3. Finalized meeting with full summary/decisions/action items yields rich DetailFields + DetailBody
+	sig := extractMeetingSignal("ev3", "meeting.completed", map[string]any{
+		"meeting_id":           "mtg_done",
+		"title":                "数管对接会",
+		"summary":              "确定子企业工作单统一走治理审批",
+		"meeting_date":         "2026-12-10",
+		"duration_seconds":     1800,
+		"participants":         "马总、张辉",
+		"decisions":            "谁派单谁买单",
+		"action_items_summary": "输出接口规范（负责人：张辉）",
+		"action_items_count":   1,
+	})
+	if sig == nil {
+		t.Fatalf("expected finalized meeting signal to be extracted")
+	}
+	if sig.DetailFields["参会人"] != "马总、张辉" || sig.DetailFields["行动项"] != "1 项" || !strings.Contains(sig.DetailBody, "谁派单谁买单") {
+		t.Fatalf("expected rich meeting fields and body, got fields=%+v body=%q", sig.DetailFields, sig.DetailBody)
+	}
+
+	// 4. Cross-connector precedent isolation: OA approval cases MUST NOT leak into meetings
+	now := time.Date(2026, 12, 10, 14, 0, 0, 0, time.UTC)
+	_, repo, _ := openTestV3Repo(t, now)
+	ctx := context.Background()
+	_, _ = repo.RecordDecisionCase(ctx, DecisionCase{
+		RealmID:         "realm_work",
+		ConnectorID:     "oa_sentinel",
+		ResourceID:      "rule_oa",
+		ItemTitle:       "系统（网络）变更-2026-12-10",
+		UserOptionID:    "approve",
+		UserOptionLabel: "同意",
+		Agreed:          true,
+	})
+	rel := repo.RetrieveRelevantCases(ctx, "realm_work", "meetings", "meetings", "", "会议纪要 2026-12-10", 5)
+	if len(rel) != 0 {
+		t.Fatalf("expected 0 cross-connector OA precedents for meetings, got %+v", rel)
+	}
+}
+
+func TestLevelTriggeredActiveSnapshotAndItemNotFoundAutoReconcile(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 11, 2, 0, 0, 0, time.UTC)
+	_, repo, h := openTestV3Repo(t, now)
+
+	_, err := repo.UpsertToolMount(ctx, ToolMount{
+		RealmID:      "realm_work",
+		ConnectorID:  "web_sentinel",
+		ResourceID:   "rule_oa",
+		ResourceName: "待审批接口监听",
+		Enabled:      true,
+		AutonomyMode: "recommend_only",
+	})
+	if err != nil {
+		t.Fatalf("UpsertToolMount failed: %v", err)
+	}
+
+	// Seed 2 pending tickets from rule_oa and 1 from another rule (must stay isolated)
+	_, _ = repo.UpsertToolMount(ctx, ToolMount{
+		RealmID:      "realm_work",
+		ConnectorID:  "web_sentinel",
+		ResourceID:   "rule_other",
+		ResourceName: "其他列表",
+		Enabled:      true,
+		AutonomyMode: "recommend_only",
+	})
+	h.HandleSensoryEventAll(ctx, &store.Event{
+		ID:   "ev_seed_oa",
+		Type: "web_sentinel.event",
+		Data: map[string]any{
+			"rule_id":   "rule_oa",
+			"rule_name": "待审批接口监听",
+			"items": []any{
+				map[string]any{"item_id": "wsi_keep", "title": "IT基础设施权限申请-张宗凯"},
+				map[string]any{"item_id": "wsi_zombie", "title": "IT基础设施权限申请-季凯伦"},
+			},
+		},
+	})
+	h.HandleSensoryEventAll(ctx, &store.Event{
+		ID:   "ev_seed_other",
+		Type: "web_sentinel.event",
+		Data: map[string]any{
+			"rule_id":   "rule_other",
+			"rule_name": "其他列表",
+			"items": []any{
+				map[string]any{"item_id": "wsi_other", "title": "其他待办事项"},
+			},
+		},
+	})
+
+	// 1. Quiet reconcile_only active_snapshot with only wsi_keep -> auto-reconciles wsi_zombie without touching wsi_keep or rule_other
+	if spawned := h.HandleSensoryEventAll(ctx, &store.Event{
+		ID:   "ev_reconcile_active",
+		Type: "web_sentinel.event",
+		Data: map[string]any{
+			"rule_id":            "rule_oa",
+			"rule_name":          "待审批接口监听",
+			"reconcile_only":     true,
+			"active_snapshot":    true,
+			"active_item_ids":    []any{"wsi_keep"},
+			"active_item_titles": []any{"IT基础设施权限申请-张宗凯"},
+		},
+	}); len(spawned) != 0 {
+		t.Fatalf("reconcile_only event must not spawn tickets, got %d", len(spawned))
+	}
+
+	pending, _ := repo.ListPreFlightPacks(ctx, "realm_work", "pending")
+	if len(pending) != 2 {
+		t.Fatalf("expected 2 remaining pending tickets (wsi_keep + wsi_other), got %d (%+v)", len(pending), pending)
+	}
+	reconciled, _ := repo.ListPreFlightPacks(ctx, "realm_work", "auto_reconciled")
+	if len(reconciled) != 1 || reconciled[0].ItemID != "wsi_zombie" {
+		t.Fatalf("expected wsi_zombie auto_reconciled, got %+v", reconciled)
+	}
+	if cases, _ := repo.ListDecisionCases(ctx, "realm_work", "", 20); len(cases) != 0 {
+		t.Fatalf("auto_reconciled must never record DecisionCase, got %d", len(cases))
+	}
+
+	// 2. RefreshDetail returning item_not_found immediately auto-reconciles the remaining pending ticket
+	repo.RegisterConnector(&fakeRefreshableConnector{
+		id: "web_sentinel",
+		refreshFn: func(ctx context.Context, req DetailRefreshRequest) (DetailRefreshResult, error) {
+			return DetailRefreshResult{OK: false, ErrorCode: "item_not_found", Error: "源站待办列表中已不存在该条目"}, nil
+		},
+	})
+	var keepPackID string
+	for _, p := range pending {
+		if p.ItemID == "wsi_keep" {
+			keepPackID = p.ID
+		}
+	}
+	updated, err := repo.ReevaluatePreFlightPack(ctx, keepPackID, ReevaluatePreFlightRequest{RefreshDetail: true})
+	if err != nil {
+		t.Fatalf("ReevaluatePreFlightPack failed: %v", err)
+	}
+	if updated.Status != "auto_reconciled" {
+		t.Fatalf("expected item_not_found refresh to auto_reconciled, got %q", updated.Status)
+	}
 }

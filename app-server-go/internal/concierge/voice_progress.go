@@ -574,7 +574,7 @@ func classifyWatchActivityStage(act WatchActivity) string {
 	toolAndTitle := tool + " " + title
 	allText := tool + " " + title + " " + summary + " " + cmd + " " + path + " " + query + " " + url
 
-	if kind == "subagent" || act.SubagentRole != "" || containsAny(tool, "subagent", "invoke_subagent", "spawn_agent", "spawnagent", "collabagent") {
+	if kind == "subagent" || act.SubagentRole != "" || containsAny(tool, "subagent", "invoke_subagent", "spawn_agent", "spawnagent", "collabagent", "delegate_task") {
 		return "subagent"
 	}
 

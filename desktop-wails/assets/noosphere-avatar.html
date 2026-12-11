@@ -525,7 +525,10 @@
       micAvailable: false,
       micSpeaking: false,
       micWs: null,
+      micSessionGen: 0,
+      micStarting: false,
       micReconnectTimer: null,
+      micVisibilityWatchdog: null,
       browserStream: null,
       browserAudioCtx: null,
       browserProcessor: null,
@@ -553,6 +556,15 @@
 
     function isHiddenWithoutYield() {
       return document.hidden && !shouldKeepVoiceWhileHidden();
+    }
+
+    async function isNativeWindowVisible() {
+      try {
+        if (typeof svc.IsVisible === 'function') {
+          return Boolean(await svc.IsVisible());
+        }
+      } catch {}
+      return !document.hidden;
     }
 
     const el = {
@@ -1734,7 +1746,37 @@
       }
     }
 
+    function stopMicVisibilityWatchdog() {
+      if (state.micVisibilityWatchdog) {
+        clearInterval(state.micVisibilityWatchdog);
+        state.micVisibilityWatchdog = null;
+      }
+    }
+
+    function startMicVisibilityWatchdog() {
+      stopMicVisibilityWatchdog();
+      state.micVisibilityWatchdog = setInterval(() => {
+        if (!state.micWs && !state.micStarting) {
+          stopMicVisibilityWatchdog();
+          return;
+        }
+        if (state.live?.meeting_silent) {
+          stopHandsFreeMic();
+          return;
+        }
+        if (shouldKeepVoiceWhileHidden()) return;
+        void isNativeWindowVisible().then((visible) => {
+          if (!visible && !shouldKeepVoiceWhileHidden()) {
+            stopHandsFreeMic();
+          }
+        });
+      }, 3000);
+    }
+
     function stopHandsFreeMic() {
+      state.micSessionGen++;
+      state.micStarting = false;
+      stopMicVisibilityWatchdog();
       clearTimeout(state.micReconnectTimer);
       state.micReconnectTimer = null;
       state.micSpeaking = false;
@@ -1750,8 +1792,10 @@
       render();
     }
 
-    async function startBrowserMicFallback(host, ticket, params) {
-      if (isHiddenWithoutYield() || !state.micEnabled) return;
+    async function startBrowserMicFallback(host, ticket, params, expectedGen) {
+      if (expectedGen !== state.micSessionGen || !state.micEnabled || state.live?.meeting_silent) return;
+      const visibleBefore = await isNativeWindowVisible();
+      if (expectedGen !== state.micSessionGen || !state.micEnabled || state.live?.meeting_silent || (!visibleBefore && !shouldKeepVoiceWhileHidden())) return;
       if (!navigator.mediaDevices?.getUserMedia) return;
       try {
         const devices = await navigator.mediaDevices.enumerateDevices?.();
@@ -1771,7 +1815,8 @@
             channelCount: 1,
           },
         });
-        if (isHiddenWithoutYield() || !state.micEnabled) {
+        const visibleAfter = await isNativeWindowVisible();
+        if (expectedGen !== state.micSessionGen || !state.micEnabled || state.live?.meeting_silent || (!visibleAfter && !shouldKeepVoiceWhileHidden())) {
           stream.getTracks().forEach((t) => t.stop());
           return;
         }
@@ -1786,24 +1831,41 @@
 
         params.set('capture', 'browser');
         const wsUrl = `ws://${host}/api/v1/audio/local-stream?${params.toString()}${ticket ? `&token=${encodeURIComponent(ticket)}` : ''}`;
+        if (state.micWs) {
+          const oldWs = state.micWs;
+          state.micWs = null;
+          try { oldWs.close(); } catch {}
+        }
         const ws = new WebSocket(wsUrl);
         ws.binaryType = 'arraybuffer';
         state.micWs = ws;
+        startMicVisibilityWatchdog();
 
         ws.onopen = () => {
+          if (expectedGen !== state.micSessionGen || state.micWs !== ws || !state.micEnabled || state.live?.meeting_silent) {
+            try { ws.close(); } catch {}
+            return;
+          }
           state.micAvailable = true;
           syncMicMute();
           render();
         };
-        ws.onmessage = handleMicWSMessage;
+        ws.onmessage = (ev) => {
+          if (expectedGen !== state.micSessionGen || state.micWs !== ws) return;
+          handleMicWSMessage(ev, expectedGen);
+        };
         ws.onclose = () => {
           stopBrowserMicCapture();
           if (state.micWs === ws) state.micWs = null;
           state.micSpeaking = false;
           render();
-          if (!isHiddenWithoutYield() && state.micEnabled) {
-            clearTimeout(state.micReconnectTimer);
-            state.micReconnectTimer = setTimeout(() => void startHandsFreeMic(), 4000);
+          if (expectedGen === state.micSessionGen && state.micEnabled && !state.live?.meeting_silent) {
+            void isNativeWindowVisible().then((vis) => {
+              if (expectedGen !== state.micSessionGen || !state.micEnabled || state.live?.meeting_silent) return;
+              if (!vis && !shouldKeepVoiceWhileHidden()) return;
+              clearTimeout(state.micReconnectTimer);
+              state.micReconnectTimer = setTimeout(() => void startHandsFreeMic(), 4000);
+            });
           }
         };
         ws.onerror = () => { try { ws.close(); } catch {} };
@@ -1825,7 +1887,7 @@
       }
     }
 
-    function handleMicWSMessage(ev) {
+    function handleMicWSMessage(ev, expectedGen) {
       try {
         const msg = JSON.parse(String(ev.data || ''));
         switch (msg.type) {
@@ -1839,10 +1901,12 @@
               void (async () => {
                 try {
                   const host = await svc.BackendHost();
-                  if (!host || isHiddenWithoutYield() || !state.micEnabled) return;
+                  if (!host || expectedGen !== state.micSessionGen || !state.micEnabled || state.live?.meeting_silent) return;
+                  const vis = await isNativeWindowVisible();
+                  if (expectedGen !== state.micSessionGen || (!vis && !shouldKeepVoiceWhileHidden())) return;
                   const tRes = await apiJSON('/api/v1/auth/ws-ticket', 'POST', {});
                   const params = buildConciergeMicParams();
-                  await startBrowserMicFallback(host, tRes?.ticket || '', params);
+                  await startBrowserMicFallback(host, tRes?.ticket || '', params, expectedGen);
                 } catch {}
               })();
               return;
@@ -1914,35 +1978,72 @@
     }
 
     async function startHandsFreeMic() {
-      if (isHiddenWithoutYield() || !state.micEnabled) return;
+      if (!state.micEnabled || state.live?.meeting_silent) return;
+      if (state.micStarting) return;
       if (state.micWs && (state.micWs.readyState === WebSocket.OPEN || state.micWs.readyState === WebSocket.CONNECTING)) {
         return;
       }
+      const myGen = ++state.micSessionGen;
+      state.micStarting = true;
       try {
+        const visible = await isNativeWindowVisible();
+        if (myGen !== state.micSessionGen || !state.micEnabled || state.live?.meeting_silent || (!visible && !shouldKeepVoiceWhileHidden())) {
+          return;
+        }
         const host = await svc.BackendHost();
-        if (!host) return;
+        if (!host || myGen !== state.micSessionGen || !state.micEnabled || state.live?.meeting_silent) return;
         const ticketRes = await apiJSON('/api/v1/auth/ws-ticket', 'POST', {});
+        if (myGen !== state.micSessionGen || !state.micEnabled || state.live?.meeting_silent) return;
+        const stillVisible = await isNativeWindowVisible();
+        if (myGen !== state.micSessionGen || (!stillVisible && !shouldKeepVoiceWhileHidden())) return;
         const ticket = ticketRes?.ticket || '';
         const params = buildConciergeMicParams();
         const wsUrl = `ws://${host}/api/v1/audio/local-stream?${params.toString()}${ticket ? `&token=${encodeURIComponent(ticket)}` : ''}`;
+        if (state.micWs) {
+          const oldWs = state.micWs;
+          state.micWs = null;
+          try { oldWs.close(); } catch {}
+        }
         const ws = new WebSocket(wsUrl);
         state.micWs = ws;
-        ws.onopen = () => { syncMicMute(); };
-        ws.onmessage = handleMicWSMessage;
+        startMicVisibilityWatchdog();
+        ws.onopen = () => {
+          if (myGen !== state.micSessionGen || state.micWs !== ws || !state.micEnabled || state.live?.meeting_silent) {
+            try { ws.close(); } catch {}
+            return;
+          }
+          syncMicMute();
+        };
+        ws.onmessage = (ev) => {
+          if (myGen !== state.micSessionGen || state.micWs !== ws) return;
+          handleMicWSMessage(ev, myGen);
+        };
         ws.onclose = () => {
           if (state.micWs === ws) state.micWs = null;
           state.micSpeaking = false;
           render();
-          if (!isHiddenWithoutYield() && state.micEnabled && state.micAvailable) {
-            clearTimeout(state.micReconnectTimer);
-            state.micReconnectTimer = setTimeout(() => void startHandsFreeMic(), 3500);
+          if (myGen === state.micSessionGen && state.micEnabled && state.micAvailable && !state.live?.meeting_silent) {
+            void isNativeWindowVisible().then((vis) => {
+              if (myGen !== state.micSessionGen || !state.micEnabled || !state.micAvailable || state.live?.meeting_silent) return;
+              if (!vis && !shouldKeepVoiceWhileHidden()) return;
+              clearTimeout(state.micReconnectTimer);
+              state.micReconnectTimer = setTimeout(() => void startHandsFreeMic(), 3500);
+            });
           }
         };
         ws.onerror = () => { try { ws.close(); } catch {} };
       } catch {
-        if (!isHiddenWithoutYield() && state.micEnabled) {
-          clearTimeout(state.micReconnectTimer);
-          state.micReconnectTimer = setTimeout(() => void startHandsFreeMic(), 5000);
+        if (myGen === state.micSessionGen && state.micEnabled && !state.live?.meeting_silent) {
+          void isNativeWindowVisible().then((vis) => {
+            if (myGen !== state.micSessionGen || !state.micEnabled || state.live?.meeting_silent) return;
+            if (!vis && !shouldKeepVoiceWhileHidden()) return;
+            clearTimeout(state.micReconnectTimer);
+            state.micReconnectTimer = setTimeout(() => void startHandsFreeMic(), 5000);
+          });
+        }
+      } finally {
+        if (state.micSessionGen === myGen) {
+          state.micStarting = false;
         }
       }
     }
@@ -2144,6 +2245,9 @@
         ) {
           void svc.Summon().catch(() => {});
         }
+      }
+      if (next.meeting_silent && (state.micWs || state.micStarting)) {
+        stopHandsFreeMic();
       }
       syncMicMute();
 
@@ -2430,8 +2534,8 @@
       if (e.key === 'Escape') dismissStage();
     });
 
-    document.addEventListener('visibilitychange', () => {
-      if (document.hidden) {
+    function handleAvatarVisibilityChange(visible) {
+      if (!visible) {
         // Keep hands-free mic & TTS alive during temporary desktop-control auto-yield OR explicit hidden voice-standby mode!
         if (!shouldKeepVoiceWhileHidden()) {
           stopHandsFreeMic();
@@ -2449,7 +2553,21 @@
         resizeCanvas();
         triggerShockwave(state.desktopYieldActive ? 0.55 : 1.0);
         ensureAnimationLoop();
-        if (state.micEnabled && !state.micWs) void startHandsFreeMic();
+        if (state.micEnabled && !state.live?.meeting_silent && !state.micWs && !state.micStarting) {
+          void startHandsFreeMic();
+        }
+      }
+    }
+
+    window.__astrorderOnAvatarVisibility = handleAvatarVisibilityChange;
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) {
+        handleAvatarVisibilityChange(false);
+      } else {
+        void isNativeWindowVisible().then((vis) => {
+          handleAvatarVisibilityChange(vis);
+        });
       }
     });
 
@@ -2467,8 +2585,11 @@
           state.realms = overview.realms.filter((r) => !r.archived);
         }
         applyLiveState(snap, false);
-        if (!document.hidden && state.micEnabled) {
+        const visible = await isNativeWindowVisible();
+        if ((visible || shouldKeepVoiceWhileHidden()) && state.micEnabled && !snap?.meeting_silent) {
           void startHandsFreeMic();
+        } else if (!visible && !shouldKeepVoiceWhileHidden()) {
+          stopHandsFreeMic();
         }
       } catch {}
     }

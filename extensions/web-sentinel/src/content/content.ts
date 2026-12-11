@@ -3119,22 +3119,22 @@ function extractDetailFieldsNow(
   return values
 }
 
-function hasExtractedDetailContent(
+function countPopulatedConfiguredFields(
   values: Record<string, string>,
   fields: ScrapeField[],
-  autoExtractBody: boolean,
-): boolean {
+): { populated: number; total: number; charLen: number } {
   const configured = (fields || []).filter((f) => Boolean(f.selector?.trim()))
-  if (configured.length > 0) {
-    return configured.some((f) => {
-      const name = (f.name || '').trim() || f.selector || '详情字段'
-      return Boolean((values[name] || '').trim())
-    })
+  let populated = 0
+  let charLen = 0
+  for (const f of configured) {
+    const name = (f.name || '').trim() || f.selector || '详情字段'
+    const val = (values[name] || '').trim()
+    if (val) {
+      populated++
+      charLen += val.length
+    }
   }
-  if (autoExtractBody) {
-    return (values['详情正文'] || '').trim().length >= 40
-  }
-  return Object.values(values).some((v) => v.trim().length > 0)
+  return { populated, total: configured.length, charLen }
 }
 
 async function waitForDetailFieldsReady(
@@ -3144,20 +3144,73 @@ async function waitForDetailFieldsReady(
   waitForFieldsMs = 0,
 ): Promise<Record<string, string>> {
   let values = extractDetailFieldsNow(fields, autoExtractBody, scopeEl)
-  const maxWait = Math.max(0, Math.min(12_000, waitForFieldsMs || 0))
-  if (maxWait <= 0 || hasExtractedDetailContent(values, fields, autoExtractBody)) {
+  const maxWait = Math.max(0, Math.min(15_000, waitForFieldsMs || 0))
+  if (maxWait <= 0) {
     return values
   }
-  const configuredCount = (fields || []).filter((f) => Boolean(f.selector?.trim())).length
-  const deadline = Date.now() + maxWait
+
+  const hasListField = (fields || []).some((f) => f.extractType === 'list' && Boolean(f.selector?.trim()))
+  let stats = countPopulatedConfiguredFields(values, fields)
+  let bodyLen = (values['详情正文'] || '').trim().length
+
+  if (stats.total === 0) {
+    if (!autoExtractBody || bodyLen >= 40) {
+      return values
+    }
+  } else if (stats.populated >= stats.total && (!autoExtractBody || bodyLen >= 40)) {
+    if (hasListField) {
+      await new Promise((r) => setTimeout(r, 350))
+      values = extractDetailFieldsNow(fields, autoExtractBody, scopeEl)
+    }
+    return values
+  }
+
+  const startedAt = Date.now()
+  const deadline = startedAt + maxWait
+  let lastGrowthAt = startedAt
+  let bestPopulated = stats.populated
+  let bestCharLen = stats.charLen
+  let bestBodyLen = bodyLen
+
   while (Date.now() < deadline) {
     await new Promise((r) => setTimeout(r, 300))
     values = extractDetailFieldsNow(fields, autoExtractBody, scopeEl)
-    if (hasExtractedDetailContent(values, fields, autoExtractBody)) {
-      if (configuredCount > 1) {
+    stats = countPopulatedConfiguredFields(values, fields)
+    bodyLen = (values['详情正文'] || '').trim().length
+
+    const grew =
+      stats.populated > bestPopulated ||
+      stats.charLen > bestCharLen ||
+      (stats.total === 0 && bodyLen > bestBodyLen)
+    if (grew) {
+      bestPopulated = Math.max(bestPopulated, stats.populated)
+      bestCharLen = Math.max(bestCharLen, stats.charLen)
+      bestBodyLen = Math.max(bestBodyLen, bodyLen)
+      lastGrowthAt = Date.now()
+    }
+
+    if (stats.total === 0) {
+      if (!autoExtractBody || bodyLen >= 40) {
         await new Promise((r) => setTimeout(r, 250))
-        values = extractDetailFieldsNow(fields, autoExtractBody, scopeEl)
+        return extractDetailFieldsNow(fields, autoExtractBody, scopeEl)
       }
+      continue
+    }
+
+    if (stats.populated >= stats.total && (!autoExtractBody || bodyLen >= 40)) {
+      await new Promise((r) => setTimeout(r, hasListField ? 400 : 250))
+      return extractDetailFieldsNow(fields, autoExtractBody, scopeEl)
+    }
+
+    // Some configured fields populated while others remain empty (e.g. slow async sign-list OR legitimately blank optional field):
+    // wait at least 2.6s after the last DOM value growth before accepting a partial set.
+    const now = Date.now()
+    if (
+      stats.populated > 0 &&
+      document.readyState === 'complete' &&
+      now - startedAt >= 2600 &&
+      now - lastGrowthAt >= 2600
+    ) {
       return values
     }
   }
@@ -3300,14 +3353,21 @@ function findElementBySingleNeedle(needle: string, roots: Array<Document | Shado
         tier = 1
       } else {
         const strippedText = rawText.replace(/(?:\.\.\.|…)+$/, '').trim()
+        const hasEllipsis = strippedText.length !== rawText.length
         const strippedLower = strippedText.toLowerCase()
         const titleContains = Boolean(titleAttr && titleLower.includes(needleLower))
         const textContains = Boolean(rawText && textLower.includes(needleLower))
+        // Only treat truncated display text ending with "..." / "…" as a prefix match,
+        // and never override a contradicting full title attribute.
         const ellipsisPrefixMatch =
+          hasEllipsis &&
           strippedText.length >= 12 &&
-          (needleNorm.startsWith(strippedText) || needleLower.startsWith(strippedLower))
-        if (titleContains || textContains || ellipsisPrefixMatch) {
+          (needleNorm.startsWith(strippedText) || needleLower.startsWith(strippedLower)) &&
+          (!titleLower || titleLower.includes(needleLower) || needleLower.startsWith(titleLower))
+        if (titleContains || textContains) {
           tier = 2
+        } else if (ellipsisPrefixMatch) {
+          tier = 3
         }
       }
 
@@ -3326,7 +3386,10 @@ function findElementBySingleNeedle(needle: string, roots: Array<Document | Shado
   if (candidates.length === 0) return null
   candidates.sort((a, b) => {
     if (a.tier !== b.tier) return a.tier - b.tier
-    if (a.textLen !== b.textLen) return a.textLen - b.textLen
+    if (a.textLen !== b.textLen) {
+      // Ellipsis prefix matches (tier 3) prefer the longest shared prefix; exact/contains prefer the tightest element.
+      return a.tier === 3 ? b.textLen - a.textLen : a.textLen - b.textLen
+    }
     if (a.interactive !== b.interactive) return a.interactive ? -1 : 1
     return b.depth - a.depth
   })
@@ -3413,8 +3476,27 @@ async function clickRowForDetail(params: {
   const locateTarget = (): { el: Element; viaMatchText: boolean } | null => {
     if (itemSel) {
       const rows = queryDeepWithFrames(itemSel)
-      const row = rows[params.rowIndex]
-      if (row) return { el: row, viaMatchText: false }
+      const indexedRow =
+        params.rowIndex >= 0 && params.rowIndex < rows.length ? rows[params.rowIndex] : undefined
+      if (indexedRow) {
+        if (!matchText) return { el: indexedRow, viaMatchText: false }
+        const rowLower = normalizeMatchText(
+          `${indexedRow.getAttribute('title') || ''} ${indexedRow.textContent || ''}`,
+        ).toLowerCase()
+        const probe = normalizeMatchText(matchText.split(' · ')[0]).toLowerCase()
+        if (probe && rowLower.includes(probe.slice(0, Math.min(probe.length, 16)))) {
+          return { el: indexedRow, viaMatchText: false }
+        }
+      }
+      if (matchText && rows.length > 0) {
+        const probe = normalizeMatchText(matchText.split(' · ')[0]).toLowerCase()
+        const matchedRow = rows.find((r) =>
+          normalizeMatchText(`${r.getAttribute('title') || ''} ${r.textContent || ''}`)
+            .toLowerCase()
+            .includes(probe),
+        )
+        if (matchedRow) return { el: matchedRow, viaMatchText: false }
+      }
     }
     if (matchText) {
       const matched = findElementByMatchText(matchText)
@@ -3843,7 +3925,7 @@ async function executeActionOnPage(params: {
 }
 
 // Cleanly tear down any older injected instance before binding listeners (prevents duplicate listeners on re-inject)
-const SENTINEL_CONTENT_VERSION = 10
+const SENTINEL_CONTENT_VERSION = 11
 const sentinelWin = window as unknown as { __ASTRORDER_SENTINEL_TEARDOWN__?: () => void }
 if (typeof sentinelWin.__ASTRORDER_SENTINEL_TEARDOWN__ === 'function') {
   try {

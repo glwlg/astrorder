@@ -22,8 +22,8 @@ import (
 var engineWorker string
 
 const (
-	browserUseDependency = "browser-use==0.13.14"
-	jevDependency        = "jev-ultrafast @ https://github.com/browser-use/jev-ultrafast/archive/1231850a0bf1a0c0341fe408ef1668dbbfdfac46.zip"
+	browserUseDependency = "browser-use==1.0.12"
+	jevDependency        = "jev-ultrafast @ https://github.com/browser-use/jev-ultrafast/archive/86e0096bf086cc327dccfc365e6cf06af38ac7e6.zip"
 )
 
 type engineRequest struct {

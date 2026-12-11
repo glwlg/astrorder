@@ -275,6 +275,195 @@ export function computeStableItemId(
   return `wsi_${stableItemHash(`${cleanRuleId}|txt:${normalizedText}`)}`
 }
 
+export const FAILED_DETAIL_RETRY_MS = 90_000
+
+export function computeDetailRetryDelayMs(refreshIntervalMin: number | undefined, failed: boolean): number {
+  const fullMs = clampRefreshIntervalMin(refreshIntervalMin) * 60_000
+  if (!failed) return fullMs
+  return Math.min(fullMs, FAILED_DETAIL_RETRY_MS)
+}
+
+export function extractPopulatedFieldKeys(fields?: Record<string, string>): string[] {
+  return Object.entries(fields || {})
+    .map(([k, v]) => [k.trim(), (v || '').trim()] as const)
+    .filter(([k, v]) => k.length > 0 && v.length > 0)
+    .map(([k]) => k)
+    .sort()
+}
+
+export interface DetailRegressionCheckResult {
+  accept: boolean
+  reason?: 'empty' | 'unchanged' | 'partial_regression'
+  fieldKeys: string[]
+  fieldCount: number
+  bodyLen: number
+}
+
+/**
+ * Guards periodic detail refreshes against overwriting a previously complete
+ * detail capture with a degraded/partial async render (e.g. Weaver OA sign list
+ * or dropdown not finished loading yet).
+ */
+export function evaluateRefreshedDetailCandidate(
+  prev: Pick<RuleItemMeta, 'detailHash' | 'detailFieldCount' | 'detailFieldKeys' | 'detailBodyLen'> | undefined,
+  next: {
+    drilledFields?: Record<string, string>
+    detailBody?: string
+    detailHash: string
+  },
+): DetailRegressionCheckResult {
+  const fieldKeys = extractPopulatedFieldKeys(next.drilledFields)
+  const fieldCount = fieldKeys.length
+  const bodyLen = (next.detailBody || '').trim().length
+
+  if (!next.detailHash || (fieldCount === 0 && bodyLen === 0)) {
+    return { accept: false, reason: 'empty', fieldKeys, fieldCount, bodyLen }
+  }
+  if (prev?.detailHash && next.detailHash === prev.detailHash) {
+    return { accept: false, reason: 'unchanged', fieldKeys, fieldCount, bodyLen }
+  }
+
+  const prevCount = prev?.detailFieldCount || 0
+  if (prevCount > 0 && fieldCount < prevCount) {
+    const nextKeySet = new Set(fieldKeys.map((k) => k.toLowerCase()))
+    const prevKeys = prev?.detailFieldKeys || []
+    const lostKnownField =
+      prevKeys.length > 0
+        ? prevKeys.some((k) => !nextKeySet.has(k.toLowerCase()))
+        : true
+    if (lostKnownField) {
+      return { accept: false, reason: 'partial_regression', fieldKeys, fieldCount, bodyLen }
+    }
+  }
+
+  const prevBodyLen = prev?.detailBodyLen || 0
+  if (prevCount === 0 && fieldCount === 0 && prevBodyLen >= 200 && bodyLen < Math.floor(prevBodyLen * 0.6)) {
+    return { accept: false, reason: 'partial_regression', fieldKeys, fieldCount, bodyLen }
+  }
+
+  return { accept: true, fieldKeys, fieldCount, bodyLen }
+}
+
+export function isDirectDetailUrl(
+  url: string | undefined,
+  rule: WatchRule | undefined,
+): boolean {
+  const clean = (url || '').trim()
+  if (!clean || !/^https?:\/\//i.test(clean)) return false
+  return !isPortalListUrl(clean, rule)
+}
+
+export function isLikelyIntermediateRedirectUrl(url: string | undefined): boolean {
+  const clean = (url || '').trim().toLowerCase()
+  if (!clean || !/^https?:\/\//i.test(clean)) return true
+  try {
+    const u = new URL(clean)
+    const pathAndQuery = `${u.pathname}${u.search}`.toLowerCase()
+    if (
+      /(?:^|\/)(?:sso|cas|oauth|authorize|redirect|jump|transfer|dispatch|openurl|logincheck|ticket|ssologin)(?:\/|\?|$|\.)/i.test(
+        pathAndQuery,
+      )
+    ) {
+      return true
+    }
+    // Unconsumed SSO handoff query tokens before SPA replaces URL with the final detail hash route
+    if (
+      /(?:^|[?&])(?:ssotoken|sso_token|ticket|authcode)=/i.test(u.search) &&
+      !/(?:^|[?&#/])(?:requestid|detail|id)=/i.test(u.hash)
+    ) {
+      return true
+    }
+    return false
+  } catch {
+    return false
+  }
+}
+
+export interface TabCreationGuardContext {
+  targetTabId: number
+  targetWindowId?: number
+  targetTabIndex?: number
+  hasPendingManagedCreate?: boolean
+}
+
+/**
+ * Verifies that a newly created browser tab actually belongs to a click/open
+ * triggered from `targetTabId`, preventing unrelated user tabs or concurrent
+ * extension tabs from being hijacked as a drilldown detail tab.
+ */
+export function isTabCreatedByTarget(
+  createdTab: {
+    id?: number
+    openerTabId?: number
+    windowId?: number
+    index?: number
+    pendingUrl?: string
+    url?: string
+  },
+  ctx: TabCreationGuardContext,
+): boolean {
+  if (createdTab.id === undefined || createdTab.id === ctx.targetTabId) return false
+  if (createdTab.openerTabId !== undefined) {
+    return createdTab.openerTabId === ctx.targetTabId
+  }
+  if (ctx.hasPendingManagedCreate) return false
+  if (
+    ctx.targetWindowId !== undefined &&
+    createdTab.windowId !== undefined &&
+    createdTab.windowId !== ctx.targetWindowId
+  ) {
+    return false
+  }
+  const initUrl = (createdTab.pendingUrl || createdTab.url || '').trim().toLowerCase()
+  if (
+    initUrl.startsWith('chrome://') ||
+    initUrl.startsWith('chrome-extension://') ||
+    initUrl.startsWith('edge://') ||
+    initUrl.startsWith('brave://') ||
+    initUrl.startsWith('devtools://') ||
+    initUrl.startsWith('about:newtab')
+  ) {
+    return false
+  }
+  // Genuine rel="noopener" window.open / target="_blank" inserts right after targetTab
+  if (ctx.targetTabIndex !== undefined && createdTab.index !== undefined) {
+    return createdTab.index === ctx.targetTabIndex + 1
+  }
+  return false
+}
+
+export function validateExtractedDetailResult(params: {
+  finalUrl: string
+  fields: Record<string, string>
+  body: string
+  configuredFieldCount: number
+  rule: WatchRule | undefined
+  portalDiagnostic?: string
+}): { valid: boolean; diagnostic?: string } {
+  const matchedFieldCount = Object.keys(params.fields || {}).length
+  const hasBody = Boolean((params.body || '').trim())
+  if (isPortalListUrl(params.finalUrl, params.rule) && matchedFieldCount === 0) {
+    return {
+      valid: false,
+      diagnostic:
+        params.portalDiagnostic || '打开的页面仍停留在门户列表页，未成功跳转到详情页',
+    }
+  }
+  if (params.configuredFieldCount > 0 && matchedFieldCount === 0) {
+    return {
+      valid: false,
+      diagnostic: '详情页未匹配到任何已配置的详情字段，已跳过以防非详情页内容污染',
+    }
+  }
+  if (matchedFieldCount === 0 && !hasBody) {
+    return {
+      valid: false,
+      diagnostic: '详情页未提取到有效字段或正文内容',
+    }
+  }
+  return { valid: true }
+}
+
 export function buildItemMetaMap(
   ruleId: string,
   items: string[],
@@ -309,7 +498,12 @@ export function buildItemMetaMap(
       title,
       ...(detailUrl ? { detailUrl } : {}),
       ...(existing?.detailHash ? { detailHash: existing.detailHash } : {}),
+      ...(existing?.detailFieldCount !== undefined ? { detailFieldCount: existing.detailFieldCount } : {}),
+      ...(existing?.detailFieldKeys?.length ? { detailFieldKeys: existing.detailFieldKeys } : {}),
+      ...(existing?.detailBodyLen !== undefined ? { detailBodyLen: existing.detailBodyLen } : {}),
       ...(existing?.detailRefreshedAt ? { detailRefreshedAt: existing.detailRefreshedAt } : {}),
+      ...(existing?.detailRetryAfter ? { detailRetryAfter: existing.detailRetryAfter } : {}),
+      ...(existing?.detailDiagnostic ? { detailDiagnostic: existing.detailDiagnostic } : {}),
     }
   }
   return next
@@ -899,6 +1093,25 @@ function hasDistinctDetailHash(candidateUrl: string, portalUrl: string): boolean
   return false
 }
 
+function isPortalSubPath(candOriginPath: string, baseOriginPath: string): boolean {
+  if (!candOriginPath || !baseOriginPath) return false
+  if (candOriginPath === baseOriginPath) return true
+  if (!candOriginPath.startsWith(`${baseOriginPath}/`)) return false
+  const slashIdx = baseOriginPath.indexOf('/', baseOriginPath.indexOf('://') + 3)
+  const basePath = slashIdx >= 0 ? baseOriginPath.slice(slashIdx).toLowerCase() : '/'
+  if (!basePath || basePath === '/') return false
+  const suffix = candOriginPath.slice(baseOriginPath.length + 1).toLowerCase()
+  if (/(?:^|\/)(?:detail|summary|view|form|approve|approval|ticket|doc|workflow|req)(?:\/|$)/i.test(suffix)) {
+    return false
+  }
+  if (/(?:^|\/)(?:portal|home|index|main|workspace|dashboard|workbench)$/i.test(basePath)) {
+    return true
+  }
+  return /(?:^|\/)(?:portal|spacemenu|menu|home|index|list|todo|pending|inbox|dashboard|workbench|workspace)(?:\/|$)/i.test(
+    suffix,
+  )
+}
+
 /**
  * Returns true when `url` is empty or points at the rule's portal/list page
  * rather than a drilled-down detail page.
@@ -921,7 +1134,11 @@ export function isPortalListUrl(
   const targetUrl = (rule.targetUrl || '').trim()
   if (candOriginPath && targetUrl && /^https?:\/\//i.test(targetUrl)) {
     const targetOriginPath = normalizeOriginPath(targetUrl)
-    if (targetOriginPath && candOriginPath === targetOriginPath && !hasDistinctDetailHash(cleanUrl, targetUrl)) {
+    if (
+      targetOriginPath &&
+      isPortalSubPath(candOriginPath, targetOriginPath) &&
+      !hasDistinctDetailHash(cleanUrl, targetUrl)
+    ) {
       return true
     }
   }
@@ -943,7 +1160,7 @@ export function isPortalListUrl(
       !strippedWildcard.includes('*')
     ) {
       const patOriginPath = normalizeOriginPath(strippedWildcard)
-      if (patOriginPath && candOriginPath === patOriginPath) {
+      if (patOriginPath && isPortalSubPath(candOriginPath, patOriginPath)) {
         return true
       }
     }
