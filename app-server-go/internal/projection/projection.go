@@ -2196,6 +2196,7 @@ func projectHermesCommandCompleteTx(ctx context.Context, tx *sql.Tx, streamID st
 
 	var events []store.Event
 	commandID, _ := payload["command_id"].(string)
+	failed, failErr := hermesCommandFailure(payload)
 	if agentID != "" && sid != "" {
 		messageEvents, err := projectHermesFinalMessageTx(ctx, tx, agentID, sid, payload)
 		if err != nil {
@@ -2204,9 +2205,19 @@ func projectHermesCommandCompleteTx(ctx context.Context, tx *sql.Tx, streamID st
 		events = append(events, messageEvents...)
 	}
 	if commandID != "" && agentID != "" && sid != "" {
-		res, execErr := tx.ExecContext(ctx, `UPDATE commands SET state='completed',error=NULL,updated_at=datetime('now')
+		var (
+			res     sql.Result
+			execErr error
+		)
+		if failed {
+			res, execErr = tx.ExecContext(ctx, `UPDATE commands SET state='failed',error=?,updated_at=datetime('now')
 WHERE agent_id=? AND session_id=? AND id=? AND state NOT IN ('completed','failed','cancelled')`,
-			agentID, sid, commandID)
+				failErr, agentID, sid, commandID)
+		} else {
+			res, execErr = tx.ExecContext(ctx, `UPDATE commands SET state='completed',error=NULL,updated_at=datetime('now')
+WHERE agent_id=? AND session_id=? AND id=? AND state NOT IN ('completed','failed','cancelled')`,
+				agentID, sid, commandID)
+		}
 		if execErr != nil {
 			return nil, fmt.Errorf("update hermes command complete: %w", execErr)
 		}

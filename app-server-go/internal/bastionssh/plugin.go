@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"astrorder.dev/app-server/internal/pluginhost"
@@ -87,7 +88,7 @@ func (s *Service) Manifest() pluginhost.Manifest {
 					Summary:  "Execute a shell command or diagnostic script inside an active company bastion SSH terminal session and return ANSI-stripped output + exit_code. Strictly obeys the user's approval policy: in readonly_auto mode, simple read-only commands execute immediately and multi-line/complex scripts are audited by Astrorder's Decision Model before auto-running; any mutating, dangerous, or uncertain command automatically pops up an interactive human approval card.",
 					InputSchema: map[string]any{
 						"command":     "required shell command to run inside the bastion terminal",
-						"session_id":  "optional bastion session_id from bastion.sessions (defaults to the most recently active connected session)",
+						"session_id":  "optional bastion session_id from ext.bastion-ssh.list_sessions (defaults to the most recently active connected session)",
 						"timeout_sec": "optional timeout in seconds (default 60, max 300)",
 					},
 					RequiresCaller: true,
@@ -332,6 +333,10 @@ func (s *Service) InvokeCapability(ctx context.Context, capabilityID string, inp
 			if v > 0 {
 				lines = v
 			}
+		case string:
+			if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n > 0 {
+				lines = n
+			}
 		}
 		if lines > 200 {
 			lines = 200
@@ -356,6 +361,10 @@ func (s *Service) InvokeCapability(ctx context.Context, capabilityID string, inp
 			timeoutSec = int(v)
 		case int:
 			timeoutSec = v
+		case string:
+			if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n > 0 {
+				timeoutSec = n
+			}
 		}
 		res, err := s.ExecuteForAgentInChat(ctx, bastionSessionID, command, callerAgent, callerSessionID, timeoutSec)
 		if err != nil {

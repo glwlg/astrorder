@@ -103,19 +103,25 @@ func cloneSettings(in Settings) Settings {
 	return cp
 }
 
-func decodePref(ctx context.Context, st *store.Store, key string, dst any) bool {
+func decodePref(ctx context.Context, st *store.Store, key string, dst any) (bool, error) {
 	if st == nil {
-		return false
+		return false, nil
 	}
 	pref, err := st.GetPreference(ctx, key)
-	if err != nil || !pref.Exists || pref.Value == nil {
-		return false
+	if err != nil {
+		return false, err
+	}
+	if !pref.Exists || pref.Value == nil {
+		return false, nil
 	}
 	raw, err := json.Marshal(pref.Value)
 	if err != nil {
-		return false
+		return false, err
 	}
-	return json.Unmarshal(raw, dst) == nil
+	if err := json.Unmarshal(raw, dst); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func savePref(ctx context.Context, st *store.Store, key string, val any) error {
@@ -131,25 +137,39 @@ func (s *Service) loadPersistentState(ctx context.Context) {
 	if s.loaded {
 		return
 	}
-	s.loaded = true
 	if s.store == nil {
+		s.loaded = true
 		return
 	}
+	allOK := true
 	cfg := DefaultSettings()
-	if decodePref(ctx, s.store, PrefSettings, &cfg) {
+	if ok, err := decodePref(ctx, s.store, PrefSettings, &cfg); err != nil {
+		allOK = false
+	} else if ok {
 		s.settings = normalizeSettings(cfg)
 	}
 	var jobs []DispatchedJob
-	if decodePref(ctx, s.store, PrefJobs, &jobs) {
+	if ok, err := decodePref(ctx, s.store, PrefJobs, &jobs); err != nil {
+		allOK = false
+	} else if ok {
 		s.jobs = trimJobs(jobs)
 	}
 	var decisions []PendingDecision
-	if decodePref(ctx, s.store, PrefDecisions, &decisions) {
+	if ok, err := decodePref(ctx, s.store, PrefDecisions, &decisions); err != nil {
+		allOK = false
+	} else if ok {
 		s.decisions = trimDecisions(decisions)
 	}
 	var briefings []BriefingNotice
-	if decodePref(ctx, s.store, PrefBriefings, &briefings) {
+	if ok, err := decodePref(ctx, s.store, PrefBriefings, &briefings); err != nil {
+		allOK = false
+	} else if ok {
 		s.briefings = trimBriefings(briefings)
+	}
+	// Never mark loaded if any SQLite read failed (e.g. startup/shutdown busy or canceled ctx),
+	// otherwise a later persistLocked would overwrite durable concierge:settings with defaults.
+	if allOK {
+		s.loaded = true
 	}
 }
 
@@ -187,7 +207,7 @@ func trimBriefings(items []BriefingNotice) []BriefingNotice {
 }
 
 func (s *Service) persistLocked(ctx context.Context) {
-	if s.store == nil {
+	if s.store == nil || !s.loaded {
 		return
 	}
 	bgCtx := ctx
@@ -197,6 +217,17 @@ func (s *Service) persistLocked(ctx context.Context) {
 	_ = savePref(bgCtx, s.store, PrefSettings, s.settings)
 	_ = savePref(bgCtx, s.store, PrefJobs, trimJobs(s.jobs))
 	_ = savePref(bgCtx, s.store, PrefDecisions, trimDecisions(s.decisions))
+	_ = savePref(bgCtx, s.store, PrefBriefings, trimBriefings(s.briefings))
+}
+
+func (s *Service) persistBriefingsLocked(ctx context.Context) {
+	if s.store == nil || !s.loaded {
+		return
+	}
+	bgCtx := ctx
+	if bgCtx == nil || bgCtx.Err() != nil {
+		bgCtx = context.Background()
+	}
 	_ = savePref(bgCtx, s.store, PrefBriefings, trimBriefings(s.briefings))
 }
 
@@ -427,7 +458,7 @@ func (s *Service) ReloadSettings(ctx context.Context) {
 	}
 	s.mu.Lock()
 	cfg := DefaultSettings()
-	if decodePref(ctx, s.store, PrefSettings, &cfg) {
+	if ok, err := decodePref(ctx, s.store, PrefSettings, &cfg); err == nil && ok {
 		s.settings = normalizeSettings(cfg)
 		s.loaded = true
 	}

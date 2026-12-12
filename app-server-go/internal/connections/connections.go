@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -40,92 +41,120 @@ type VersionExecutor interface {
 // NativeVersionExecutor implements VersionExecutor via actual local/remote CLI execution.
 type NativeVersionExecutor struct {
 	SSHBinary string
+	releases  map[string]string // scoped to one sequential batch
 }
 
 func (e *NativeVersionExecutor) GetVersion(ctx context.Context, kind, connID string, sshConn map[string]any) (string, bool, error) {
-	normalized := strings.ToLower(kind)
-	binName := normalized
-	switch normalized {
-	case "codex", "hermes", "grok":
+	out, err := e.versionOutput(ctx, strings.ToLower(kind), connID, sshConn)
+	if err != nil {
+		return "", false, err
+	}
+	return parseAgentVersionOutput(strings.ToLower(kind), out)
+}
+
+func (e *NativeVersionExecutor) versionOutput(ctx context.Context, kind, connID string, sshConn map[string]any) (string, error) {
+	binName := kind
+	remote := connID != "" && connID != "local"
+	timeout := 4 * time.Second
+	if remote {
+		timeout = 5 * time.Second
+	}
+	switch kind {
+	case "codex", "grok":
+	case "hermes":
+		// Python cold start plus a synchronous update check after the version banner.
+		timeout = 12 * time.Second
 	case "antigravity":
 		binName = "agy"
 	default:
-		return "", false, fmt.Errorf("unsupported agent kind %q", kind)
+		return "", fmt.Errorf("unsupported agent kind %q", kind)
 	}
-
-	if connID != "" && connID != "local" {
+	cmdCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	var cmd *exec.Cmd
+	if remote {
 		if sshConn == nil {
-			return "", false, errors.New("ssh connection data is required")
+			return "", errors.New("ssh connection data is required")
 		}
 		targetHost, baseArgs, err := sshProbeTarget(sshConn)
 		if err != nil {
-			return "", false, err
+			return "", err
 		}
-
 		sshBin := e.SSHBinary
 		if sshBin == "" {
 			sshBin = "ssh"
 		}
-		args := append(append([]string(nil), baseArgs...), targetHost, remoteAgentSetup(binName)+`exec "$p"`, "--version")
-
-		cmdCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		defer cancel()
-		cmd := exec.CommandContext(cmdCtx, sshBin, args...)
-		configureChildProcess(cmd)
-		out, err := cmd.CombinedOutput()
+		script := remoteAgentSetup(binName)
+		switch kind {
+		case "hermes":
+			script += `export PYTHONUNBUFFERED=1 PYTHONIOENCODING=utf-8; `
+		case "antigravity":
+			script += `printf 'AGY_PLATFORM=%s %s' "$(uname -s)" "$(uname -m)"; if [ -f /lib/libc.musl-x86_64.so.1 ] || [ -f /lib/libc.musl-aarch64.so.1 ]; then printf ' musl'; fi; printf '\n'; `
+		}
+		cmd = exec.CommandContext(cmdCtx, sshBin, append(baseArgs, targetHost, script+`exec "$p"`, "--version")...)
+	} else {
+		binary, err := localAgentExecutable(cmdCtx, binName)
 		if err != nil {
-			return "", false, err
+			return "", err
 		}
-		return parseAgentVersionOutput(binName, string(out))
-	}
-
-	// Local
-	cmdCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
-	defer cancel()
-	binary, err := localAgentExecutable(ctx, binName)
-	if err != nil {
-		return "", false, err
-	}
-	if localEnv, envErr := (&envtarget.Resolver{}).Open(cmdCtx, "local"); envErr == nil {
-		res, runErr := localEnv.Run(cmdCtx, envtarget.Command{Name: binary, Args: []string{"--version"}})
-		if runErr != nil {
-			return "", false, runErr
+		cmd = exec.CommandContext(cmdCtx, binary, "--version")
+		cmd.Env = envtarget.LocalChildEnv(os.Environ(), binary)
+		if kind == "hermes" {
+			cmd.Env = append(cmd.Env, "PYTHONUNBUFFERED=1", "PYTHONIOENCODING=utf-8")
 		}
-		if res.Code != 0 {
-			return "", false, fmt.Errorf("%s --version exited with code %d: %s", binName, res.Code, res.Output())
-		}
-		return parseAgentVersionOutput(binName, res.Output())
 	}
-	cmd := exec.CommandContext(cmdCtx, binary, "--version")
 	configureChildProcess(cmd)
-	out, err := cmd.CombinedOutput()
+	cmd.WaitDelay = time.Second
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
 	if err != nil {
-		return "", false, err
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		if cmdCtx.Err() != nil {
+			if kind == "hermes" && hermesBanner.Match(out) {
+				return string(out), nil
+			}
+			return "", fmt.Errorf("%s --version 检测超时", binName)
+		}
+		return "", fmt.Errorf("%s --version: %w", binName, err)
 	}
-	return parseAgentVersionOutput(binName, string(out))
+	return (envtarget.Result{Stdout: string(out), Stderr: stderr.String()}).Output(), nil
 }
 
-var versionPattern = regexp.MustCompile(`(\d+\.\d+(?:\.\d+)?(?:[a-zA-Z0-9_\-\.]+)?|\d{4}\.\d+\.\d+)`)
+var hermesBanner = regexp.MustCompile(`(?im)^\s*Hermes(?: Agent)?\s+v?(\d+\.\d+\.\d+(?:[-+][\w.-]+)?)(?:\s|$)`)
+var versionPattern = regexp.MustCompile(`\d+\.\d+(?:\.\d+)?[a-zA-Z0-9_\-.]*`)
 
 func parseAgentVersionOutput(kind, out string) (string, bool, error) {
 	trimmed := strings.TrimSpace(out)
+	lower := strings.ToLower(trimmed)
+	upToDate := strings.Contains(lower, "up to date") && !strings.Contains(lower, "update available")
+	if kind == "hermes" {
+		// SSH diagnostics, the release date, Python and the SDK also contain numbers.
+		if match := hermesBanner.FindStringSubmatch(trimmed); match != nil {
+			return match[1], upToDate, nil
+		}
+		if _, _, ok := splitVersion(trimmed); !ok {
+			return "", false, errors.New("无法识别 Hermes 版本")
+		}
+	}
+	if kind == "antigravity" {
+		if _, platform, ok := strings.Cut(trimmed, "AGY_PLATFORM="); ok {
+			_, trimmed, _ = strings.Cut(platform, "\n")
+		}
+		if !versionPattern.MatchString(trimmed) {
+			return "", false, errors.New("无法识别 Antigravity 版本")
+		}
+	}
 	if trimmed == "" {
 		return "未知", false, nil
 	}
-	isUpToDate := strings.Contains(strings.ToLower(trimmed), "up to date")
-	hasUpdateFlag := strings.Contains(strings.ToLower(trimmed), "update available")
-
-	m := versionPattern.FindStringSubmatch(trimmed)
-	ver := "未知"
-	if len(m) > 1 {
-		ver = m[1]
-	} else {
-		lines := strings.Split(trimmed, "\n")
-		if len(lines) > 0 {
-			ver = strings.TrimSpace(lines[0])
-		}
+	ver := versionPattern.FindString(trimmed)
+	if ver == "" {
+		ver, _, _ = strings.Cut(trimmed, "\n")
 	}
-	return ver, isUpToDate && !hasUpdateFlag, nil
+	return strings.TrimSpace(ver), upToDate, nil
 }
 
 // Options configures the connections product service.
@@ -479,6 +508,10 @@ func (h *Handler) handleAgentUpgradeTargets(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusInternalServerError, "store_error", err.Error())
 		return
 	}
+	inspector, _ := h.versioner.(UpgradeVersionInspector)
+	if native, ok := inspector.(*NativeVersionExecutor); ok {
+		inspector = &NativeVersionExecutor{SSHBinary: native.SSHBinary, releases: make(map[string]string)}
+	}
 	items := make([]map[string]any, 0, len(agents))
 	for _, a := range agents {
 		kind := strings.ToLower(fmt.Sprint(a["kind"]))
@@ -505,7 +538,7 @@ func (h *Handler) handleAgentUpgradeTargets(w http.ResponseWriter, r *http.Reque
 		}
 
 		check := VersionCheck{}
-		if inspector, ok := h.versioner.(UpgradeVersionInspector); ok {
+		if inspector != nil {
 			check = inspector.CheckUpgrade(r.Context(), kind, connID, sshConn)
 		} else {
 			current, upToDate, err := h.versioner.GetVersion(r.Context(), kind, connID, sshConn)

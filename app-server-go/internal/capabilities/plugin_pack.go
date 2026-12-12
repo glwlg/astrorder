@@ -108,8 +108,16 @@ func renderSharedCLISkillMD(rawContent, home, sharedBinDir, binName string) []by
 		unixBin := path.Join(sharedBinDir, "aoa")
 		rendered = strings.ReplaceAll(rendered, "<skill_dir>/scripts/aoa.exe", winBin)
 		rendered = strings.ReplaceAll(rendered, "<skill_dir>/scripts/aoa", unixBin)
-	} else {
-		note := fmt.Sprintf("\n> Shared Astrorder CLI (`aoa`): `%s`\n", sharedBinNative)
+	}
+	var headerLines []string
+	if !hasPlaceholder {
+		headerLines = append(headerLines, fmt.Sprintf("> Shared Astrorder CLI (`aoa`): `%s` (run this exact path, not bare `aoa`).", sharedBinNative))
+	}
+	if !strings.Contains(rendered, "BypassSandbox") {
+		headerLines = append(headerLines, fmt.Sprintf("> **Sandbox note**: Always run `%s` outside the workspace sandbox (e.g. `BypassSandbox: true`); sandboxed runs hide credentials outside the repo and block Astrorder's HTTP API (`Missing Astrorder agent token`).", sharedBinNative))
+	}
+	if len(headerLines) > 0 {
+		note := "\n" + strings.Join(headerLines, "\n") + "\n"
 		if idx := strings.Index(rendered, "\n---\n"); idx >= 0 {
 			insertAt := idx + len("\n---\n")
 			rendered = rendered[:insertAt] + note + rendered[insertAt:]

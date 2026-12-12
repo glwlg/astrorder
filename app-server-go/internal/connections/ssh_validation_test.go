@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"astrorder.dev/app-server/internal/connections"
@@ -32,7 +33,9 @@ func TestMain(m *testing.M) {
 		if os.Getenv("ASTRORDER_SSH_VERSION_FAIL") == "1" {
 			os.Exit(1)
 		}
-		os.Stdout.WriteString("codex 1.2.3" + string([]byte{10}))
+		// The real SSH script starts with k=<binary>; return a matching CLI banner.
+		name, _, _ := strings.Cut(strings.TrimPrefix(os.Args[len(os.Args)-2], "k="), ";")
+		os.Stdout.WriteString(name + " 1.2.3\n")
 		os.Exit(0)
 	}
 	if file := os.Getenv("ASTRORDER_SSH_VALIDATION_ARGV"); file != "" && len(os.Args) > 1 && os.Args[1] == "-G" {

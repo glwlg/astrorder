@@ -176,7 +176,7 @@ func (s *Service) PushProactiveNotice(ctx context.Context, kind, title, summary,
 	if len(s.briefings) > maxRetainedBriefings {
 		s.briefings = s.briefings[:maxRetainedBriefings]
 	}
-	s.persistLocked(ctx)
+	s.persistBriefingsLocked(ctx)
 	s.mu.Unlock()
 
 	s.publishState(ctx)

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -56,28 +57,82 @@ func (e *NativeVersionExecutor) CheckUpgrade(ctx context.Context, kind, connID s
 		}
 		return parseGrokVersionCheck(out)
 	}
-	current, upToDate, err := e.GetVersion(ctx, kind, connID, conn)
+	out, err := e.versionOutput(ctx, kind, connID, conn)
 	if err != nil {
 		return VersionCheck{Error: err.Error()}
 	}
-	result := VersionCheck{Current: current}
-	if kind == "codex" {
-		latest, err := fetchCodexLatest(ctx, http.DefaultClient, "https://registry.npmjs.org/@openai/codex/latest")
-		if err != nil {
-			result.Error = err.Error()
-			return result
+	current, upToDate, err := parseAgentVersionOutput(kind, out)
+	if err != nil {
+		return VersionCheck{Error: err.Error()}
+	}
+	var url string
+	switch kind {
+	case "codex":
+		url = "https://registry.npmjs.org/@openai/codex/latest"
+	case "hermes":
+		if strings.Contains(out, "· canary") || strings.Contains(out, "· upstream") {
+			if upToDate {
+				return VersionCheck{Current: current, Latest: current}
+			}
+			return VersionCheck{Current: current, Error: "Hermes 非稳定通道，请使用 hermes update --check 检查"}
 		}
-		return compareVersionCheck(current, latest)
+		url = "https://api.github.com/repos/NousResearch/hermes-agent/releases/latest"
+	case "antigravity":
+		platform := agyPlatform(connID, out)
+		if platform == "" {
+			return VersionCheck{Current: current, Error: "无法识别 Antigravity 目标平台"}
+		}
+		url = "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/" + platform + ".json"
 	}
-	if upToDate {
-		result.Latest = current
-	} else {
-		result.Error = "原生版本输出未确认更新状态"
+	latest := e.releases[url]
+	if latest == "" {
+		latest, err = fetchLatest(ctx, http.DefaultClient, kind, url)
+		if err != nil {
+			return VersionCheck{Current: current, Error: err.Error()}
+		}
+		if e.releases != nil {
+			e.releases[url] = latest
+		}
 	}
-	return result
+	return compareVersionCheck(current, latest)
 }
 
-func fetchCodexLatest(ctx context.Context, client *http.Client, url string) (string, error) {
+// Match Google's CLI installer. The manifest is for the target, not the app server.
+func agyPlatform(connID, out string) string {
+	osName, arch := runtime.GOOS, runtime.GOARCH
+	musl := false
+	if connID != "" && connID != "local" {
+		_, after, ok := strings.Cut(out, "AGY_PLATFORM=")
+		line, _, _ := strings.Cut(after, "\n")
+		fields := strings.Fields(line)
+		if !ok || len(fields) < 2 {
+			return ""
+		}
+		osName, arch = strings.ToLower(fields[0]), fields[1]
+		musl = len(fields) == 3 && fields[2] == "musl"
+	} else if osName == "linux" {
+		_, x := os.Stat("/lib/libc.musl-x86_64.so.1")
+		_, a := os.Stat("/lib/libc.musl-aarch64.so.1")
+		musl = x == nil || a == nil
+	}
+	if osName != "linux" && osName != "darwin" && osName != "windows" {
+		return ""
+	}
+	switch arch {
+	case "x86_64", "amd64":
+		arch = "amd64"
+	case "aarch64", "arm64":
+		arch = "arm64"
+	default:
+		return ""
+	}
+	if osName == "linux" && musl {
+		arch += "_musl"
+	}
+	return osName + "_" + arch
+}
+
+func fetchLatest(ctx context.Context, client *http.Client, kind, url string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
@@ -88,20 +143,24 @@ func fetchCodexLatest(ctx context.Context, client *http.Client, url string) (str
 	req.Header.Set("Cache-Control", "no-cache")
 	response, err := client.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("查询 Codex 发布版本: %w", err)
+		return "", fmt.Errorf("查询 %s 发布版本: %w", kind, err)
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("查询 Codex 发布版本: HTTP %d", response.StatusCode)
+		return "", fmt.Errorf("查询 %s 发布版本: HTTP %d", kind, response.StatusCode)
 	}
 	var body struct {
 		Version string `json:"version"`
+		TagName string `json:"tag_name"`
 	}
 	if err := json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&body); err != nil {
 		return "", err
 	}
+	if kind == "hermes" {
+		body.Version = strings.TrimPrefix(body.TagName, "v")
+	}
 	if _, _, ok := splitVersion(body.Version); !ok {
-		return "", fmt.Errorf("无效的 Codex 发布版本 %q", body.Version)
+		return "", fmt.Errorf("无效的 %s 发布版本", kind)
 	}
 	return body.Version, nil
 }

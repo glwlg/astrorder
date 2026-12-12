@@ -560,3 +560,41 @@ func TestAvatarDisplayModeAndVoiceShortcuts(t *testing.T) {
 		t.Fatalf("expected 4 concierge.avatar_display events, got %d", displayEvents)
 	}
 }
+
+func TestConciergeFailedLoadNeverOverwritesPersistedSettings(t *testing.T) {
+	st := openTestStore(t)
+	ctx := context.Background()
+
+	// Seed bound settings directly in SQLite as if persisted from a previous run.
+	seeded := DefaultSettings()
+	seeded.BoundAgentID = "ssh-antigravity-ssh-test"
+	seeded.BoundWorkspace = "/home/luwei/.astrorder/noosphere-realms/work"
+	seeded.StewardSessionKey = "ssh-antigravity-ssh-test::sess-work-1"
+	seeded.ActiveRealmID = "realm_work"
+	seeded.RealmSessionKeys = map[string]string{"realm_work": seeded.StewardSessionKey}
+	if err := st.SetPreference(ctx, PrefSettings, seeded, true); err != nil {
+		t.Fatalf("seed PrefSettings: %v", err)
+	}
+
+	svc := NewService(Options{Store: st})
+
+	// Simulate an aborted first read during startup/shutdown with a canceled context.
+	canceledCtx, cancel := context.WithCancel(ctx)
+	cancel()
+	snapErr := svc.Snapshot(canceledCtx)
+	if snapErr.BoundMode {
+		t.Fatalf("expected unloaded snapshot under canceled ctx, got bound=%v", snapErr.BoundMode)
+	}
+
+	// A proactive briefing arriving while unloaded must NEVER overwrite durable PrefSettings!
+	svc.PushProactiveNotice(canceledCtx, "briefing", "晚间简报", "测试", "realm_work", nil)
+
+	// Next healthy Snapshot must retry loading from SQLite and recover full bound settings!
+	snapOK := svc.Snapshot(ctx)
+	if !snapOK.BoundMode || snapOK.Settings.BoundAgentID != seeded.BoundAgentID || snapOK.StewardSessionKey != seeded.StewardSessionKey {
+		t.Fatalf("persisted bound settings were lost or not reloaded: %+v", snapOK)
+	}
+	if snapOK.RealmSessionKeys["realm_work"] != seeded.StewardSessionKey {
+		t.Fatalf("realm_session_keys lost: %+v", snapOK.RealmSessionKeys)
+	}
+}

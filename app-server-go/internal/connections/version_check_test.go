@@ -48,17 +48,44 @@ func TestGrokNativeVersionCheck(t *testing.T) {
 	}
 }
 
-func TestCodexRegistryVersionAndFailures(t *testing.T) {
-	for _, body := range []string{`{"version":"0.163.0"}`, `{"version":"latest"}`, `invalid`} {
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(body)) }))
-		got, err := fetchCodexLatest(context.Background(), server.Client(), server.URL)
+func TestPublishedVersions(t *testing.T) {
+	for _, tc := range []struct{ kind, body, want string }{
+		{"codex", `{"version":"0.163.0"}`, "0.163.0"},
+		{"codex", `{"version":"latest"}`, ""},
+		{"codex", `invalid`, ""},
+		{"hermes", `{"tag_name":"v1.0.2"}`, "1.0.2"},
+		{"hermes", `{"tag_name":"latest"}`, ""},
+		{"antigravity", `{"version":"1.5.29"}`, "1.5.29"},
+		{"antigravity", `{}`, ""},
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(tc.body)) }))
+		got, err := fetchLatest(context.Background(), server.Client(), tc.kind, server.URL)
 		server.Close()
-		if body == `{"version":"0.163.0"}` {
-			if err != nil || got != "0.163.0" {
-				t.Fatal(got, err)
-			}
-		} else if err == nil {
-			t.Fatal("invalid registry accepted", got)
+		if got != tc.want || (err != nil) != (tc.want == "") {
+			t.Fatalf("%s %s: got %q, %v", tc.kind, tc.body, got, err)
+		}
+	}
+}
+
+func TestHermesAndAgyVersionOutput(t *testing.T) {
+	banner := "SSH 9.8.1\r\nHermes Agent v1.0.1 (2026.9.24) · stable · local abc\r\nPython: 3.14.9\r\nUpdate available"
+	if v, current, err := parseAgentVersionOutput("hermes", banner); err != nil || current || v != "1.0.1" {
+		t.Fatal(v, current, err)
+	}
+	if _, _, err := parseAgentVersionOutput("hermes", "Python: 3.14.9"); err == nil {
+		t.Fatal("accepted Python version as Hermes")
+	}
+	if _, _, err := parseAgentVersionOutput("antigravity", "AGY_PLATFORM=Linux x86_64\n"); err == nil {
+		t.Fatal("accepted platform without CLI version")
+	}
+	for platform, want := range map[string]string{
+		"Linux x86_64": "linux_amd64", "Linux aarch64 musl": "linux_arm64_musl",
+		"Darwin arm64": "darwin_arm64", "Linux unknown": "", "../bad amd64": "",
+	} {
+		out := "AGY_PLATFORM=" + platform + "\n1.5.27\n"
+		v, _, err := parseAgentVersionOutput("antigravity", out)
+		if got := agyPlatform("remote", out); got != want || err != nil || v != "1.5.27" {
+			t.Fatalf("%s: platform=%q version=%q err=%v", platform, got, v, err)
 		}
 	}
 }

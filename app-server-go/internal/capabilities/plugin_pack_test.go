@@ -225,3 +225,19 @@ func TestAutoSyncPluginPackCodexHermesAntigravityAndCleanup(t *testing.T) {
 		}
 	}
 }
+
+func TestRenderSharedCLISkillMDInjectsSandboxNoteOnce(t *testing.T) {
+	raw := "---\nname: demo\n---\n\n# Demo\nRun `aoa ext call demo ping`.\n"
+	rendered := string(renderPluginPackSkillMD(raw, "/home/u/.gemini/config", "/home/u/.gemini/config/plugins/astrorder-skills", "aoa"))
+	if !strings.Contains(rendered, "/home/u/.gemini/config/plugins/astrorder-skills/scripts/aoa") {
+		t.Fatalf("missing resolved aoa path:\n%s", rendered)
+	}
+	if strings.Count(rendered, "BypassSandbox") != 1 {
+		t.Fatalf("expected exactly one BypassSandbox hint, got:\n%s", rendered)
+	}
+	rawWithHint := "---\nname: demo2\n---\n\nUse `<skill_dir>/scripts/aoa` with `BypassSandbox: true`.\n"
+	rendered2 := string(renderPluginPackSkillMD(rawWithHint, "/home/u/.gemini/config", "/home/u/.gemini/config/plugins/astrorder-skills", "aoa"))
+	if strings.Count(rendered2, "BypassSandbox") != 1 {
+		t.Fatalf("should not duplicate existing BypassSandbox hint:\n%s", rendered2)
+	}
+}

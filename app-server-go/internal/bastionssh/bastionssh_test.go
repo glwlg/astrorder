@@ -1594,3 +1594,45 @@ func TestBastionSessionChatBindingAndIsolation(t *testing.T) {
 		t.Fatalf("expected bastion.session.updated event after rebind")
 	}
 }
+
+func TestBastionSkillAndStringNumericParams(t *testing.T) {
+	if strings.Contains(bastionSkillMD, "aoa invoke bastion-ssh.") || strings.Contains(bastionSkillMD, "aoa bastion ") {
+		t.Fatalf("SKILL.md must not reference invalid invoke/bastion alias syntax:\n%s", bastionSkillMD)
+	}
+	for _, want := range []string{
+		"aoa ext call bastion-ssh list_sessions",
+		"aoa ext call bastion-ssh exec --param",
+		"aoa ext call bastion-ssh read_output --param",
+		"BypassSandbox",
+	} {
+		if !strings.Contains(bastionSkillMD, want) {
+			t.Fatalf("SKILL.md missing %q", want)
+		}
+	}
+
+	svc := NewService(Options{DataDir: t.TempDir()})
+	defer svc.Close()
+	svc.SetActiveChatSession("agy", "chat-1", "Ops")
+	sess, _, err := svc.RegisterClientSession(ClientRegisterRequest{
+		ClientType:    ClientXshell,
+		Title:         "prod",
+		Host:          "10.0.0.1",
+		InitialScreen: "line1\nline2\nline3",
+	})
+	if err != nil {
+		t.Fatalf("RegisterClientSession: %v", err)
+	}
+	res, err := svc.InvokeCapability(context.Background(), "read_output", map[string]any{
+		"caller_agent_id":   "agy",
+		"caller_session_id": "chat-1",
+		"session_id":        sess.ID,
+		"lines":             "3",
+	})
+	if err != nil {
+		t.Fatalf("read_output with string lines failed: %v", err)
+	}
+	out, _ := res.(map[string]any)["output"].(string)
+	if !strings.Contains(out, "line2") || !strings.Contains(out, "line3") || strings.Contains(out, "line1") {
+		t.Fatalf("expected last 2 lines only, got %q", out)
+	}
+}
