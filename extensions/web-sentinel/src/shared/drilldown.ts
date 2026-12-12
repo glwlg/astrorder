@@ -1311,7 +1311,7 @@ export function isPortalListUrl(
 // ============================================================================
 
 function normalizeStepType(raw: unknown): SentinelActionStepType {
-  if (raw === 'fill' || raw === 'wait' || raw === 'click') return raw
+  if (raw === 'fill' || raw === 'wait' || raw === 'click' || raw === 'select') return raw
   return 'click'
 }
 
@@ -1335,8 +1335,10 @@ export function serializeActionStep(step: Partial<SentinelActionStep>): Sentinel
     return out
   }
   out.selector = String(step.selector || '').trim()
-  if (type === 'fill') {
-    out.value_from = step.value_from === 'static' ? 'static' : 'user_input'
+  if (type === 'fill' || type === 'select') {
+    const defaultFrom = type === 'select' ? 'static' : 'user_input'
+    out.value_from =
+      step.value_from === 'static' || step.value_from === 'user_input' ? step.value_from : defaultFrom
     if (out.value_from === 'static' || step.static_value) {
       out.static_value = String(step.static_value || '')
     }

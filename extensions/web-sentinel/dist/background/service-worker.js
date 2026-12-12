@@ -1771,7 +1771,7 @@ function V(e, t) {
 	return !1;
 }
 function hn(e) {
-	return e === "fill" || e === "wait" || e === "click" ? e : "click";
+	return e === "fill" || e === "wait" || e === "click" || e === "select" ? e : "click";
 }
 function gn(e) {
 	return e === "api_replay" ? "api_replay" : "dom_steps";
@@ -1784,7 +1784,12 @@ function vn(e) {
 		type: t,
 		optional: !!e.optional
 	};
-	return t === "wait" ? (n.ms = Math.max(0, Math.min(15e3, Number(e.ms) || 300)), n) : (n.selector = String(e.selector || "").trim(), t === "fill" && (n.value_from = e.value_from === "static" ? "static" : "user_input", (n.value_from === "static" || e.static_value) && (n.static_value = String(e.static_value || ""))), n);
+	if (t === "wait") return n.ms = Math.max(0, Math.min(15e3, Number(e.ms) || 300)), n;
+	if (n.selector = String(e.selector || "").trim(), t === "fill" || t === "select") {
+		let r = t === "select" ? "static" : "user_input";
+		n.value_from = e.value_from === "static" || e.value_from === "user_input" ? e.value_from : r, (n.value_from === "static" || e.static_value) && (n.static_value = String(e.static_value || ""));
+	}
+	return n;
 }
 function yn(e) {
 	let t = gn(e.kind), n = (Array.isArray(e.steps) ? e.steps : []).filter((e) => !!(e && typeof e == "object")).map((e) => vn(e)), r = e.api_replay || e.apiReplay, i;

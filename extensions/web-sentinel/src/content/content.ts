@@ -3895,6 +3895,164 @@ async function executeActionOnPage(params: {
       continue
     }
 
+    if (step.type === 'select') {
+      const el =
+        pickPreferredElement(queryDeepWithFrames(sel), { preferEnabled: true }) ||
+        (step.optional ? await waitForSelectorOptional(sel, 800, true) : null)
+      if (!el) {
+        if (step.optional) continue
+        return {
+          ok: false,
+          error_code: 'selector_not_found',
+          missing_selector: sel,
+          page_url: window.location.href,
+          error: '未找到目标下拉框（选择器已变化）',
+        }
+      }
+      const isDisabledDropdown =
+        isElementDisabled(el) ||
+        Boolean(el.closest('.ant-select-disabled, .el-select--disabled, [aria-disabled="true"]'))
+      if (isDisabledDropdown) {
+        if (step.optional) continue
+        return {
+          ok: false,
+          error_code: 'element_disabled',
+          missing_selector: sel,
+          page_url: window.location.href,
+          error: '目标下拉框当前处于禁用/只读状态',
+        }
+      }
+      const targetVal = (
+        step.value_from === 'user_input'
+          ? userInput.trim() || action.default_input || step.static_value || ''
+          : step.static_value ?? ''
+      ).trim()
+      if (!targetVal) {
+        if (step.optional) continue
+        return {
+          ok: false,
+          error_code: 'invalid_action',
+          page_url: window.location.href,
+          error: '下拉选择步骤未配置目标选项文本',
+        }
+      }
+
+      const isPlaceholderText = (t: string) => /^(?:请选择|选择|select|--|-|无)$/i.test(t.trim())
+      const readCurrentDropdownText = (root: Element): string => {
+        if (root instanceof HTMLSelectElement) {
+          const opt = root.selectedOptions?.[0]
+          const txt = (opt?.textContent || '').trim()
+          return root.value.trim() && !isPlaceholderText(txt) ? txt : ''
+        }
+        const selectedNode = root.querySelector(
+          '.ant-select-selection-selected-value, .ant-select-selection-item, .el-select__selected-item:not(.is-transparent), .arco-select-view-value',
+        )
+        if (selectedNode) {
+          const txt = (selectedNode.textContent || '').trim()
+          return txt && !isPlaceholderText(txt) ? txt : ''
+        }
+        const innerInput = root.querySelector('input:not([type="hidden"])') as HTMLInputElement | null
+        if (innerInput?.value?.trim() && !isPlaceholderText(innerInput.value)) {
+          return innerInput.value.trim()
+        }
+        return ''
+      }
+
+      const currentVal = readCurrentDropdownText(el)
+      if (currentVal && (currentVal === targetVal || step.optional)) {
+        // Already matches target value, or optional dropdown already filled by an earlier reviewer -> leave untouched
+        continue
+      }
+
+      try {
+        el.scrollIntoView({ behavior: 'instant', block: 'center' })
+      } catch {
+        // ignore
+      }
+
+      if (el instanceof HTMLSelectElement) {
+        const matchedOpt =
+          Array.from(el.options).find((o) => (o.textContent || '').trim() === targetVal || o.value === targetVal) ||
+          Array.from(el.options).find((o) => (o.textContent || '').trim().includes(targetVal))
+        if (!matchedOpt) {
+          if (step.optional) continue
+          return {
+            ok: false,
+            error_code: 'option_not_found',
+            missing_selector: sel,
+            page_url: window.location.href,
+            error: `下拉框中未找到选项「${targetVal}」`,
+          }
+        }
+        el.value = matchedOpt.value
+        el.dispatchEvent(new Event('input', { bubbles: true }))
+        el.dispatchEvent(new Event('change', { bubbles: true }))
+        executedCount++
+        await new Promise((r) => setTimeout(r, 120))
+        continue
+      }
+
+      // Custom SPA dropdown (Ant Design / Element UI / Arco / ARIA combobox)
+      const optionSelector =
+        '[role="option"], li.ant-select-dropdown-menu-item, .ant-select-item-option, .el-select-dropdown__item, .arco-select-option, [class*="select-dropdown"] li'
+      const searchDocs = [el.ownerDocument, ...collectActionDocs(document)].filter(
+        (d, i, arr): d is Document => Boolean(d) && arr.indexOf(d) === i,
+      )
+      const collectVisibleOptions = (): HTMLElement[] => {
+        const list: HTMLElement[] = []
+        for (const doc of searchDocs) {
+          for (const node of Array.from(doc.querySelectorAll(optionSelector))) {
+            if (!(node instanceof HTMLElement)) continue
+            if (isElementVisibleInOwnDoc(node)) list.push(node)
+          }
+        }
+        return list
+      }
+      const beforeOpts = new Set<HTMLElement>(collectVisibleOptions())
+      const trigger =
+        (el.querySelector('.ant-select-selection, [role="combobox"], .el-select__wrapper, .arco-select-view') as HTMLElement | null) ||
+        (el as HTMLElement)
+      trigger.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }))
+      trigger.click()
+
+      let chosenOpt: HTMLElement | null = null
+      const optDeadline = Date.now() + 1500
+      while (Date.now() < optDeadline) {
+        await new Promise((r) => setTimeout(r, 80))
+        const visibleOpts = collectVisibleOptions()
+        const freshOpts = visibleOpts.filter((o) => !beforeOpts.has(o))
+        const pool = freshOpts.length > 0 ? freshOpts : visibleOpts
+        // Prefer exact match, newest/last dropdown first
+        const exact = [...pool].reverse().find((o) => (o.textContent || '').trim() === targetVal)
+        const fuzzy = exact || [...pool].reverse().find((o) => (o.textContent || '').trim().includes(targetVal))
+        if (fuzzy) {
+          chosenOpt = fuzzy
+          break
+        }
+      }
+
+      if (!chosenOpt) {
+        if (step.optional) continue
+        return {
+          ok: false,
+          error_code: 'option_not_found',
+          missing_selector: sel,
+          page_url: window.location.href,
+          error: `展开下拉框后未找到选项「${targetVal}」`,
+        }
+      }
+      try {
+        chosenOpt.scrollIntoView({ behavior: 'instant', block: 'nearest' })
+      } catch {
+        // ignore
+      }
+      chosenOpt.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }))
+      chosenOpt.click()
+      executedCount++
+      await new Promise((r) => setTimeout(r, 150))
+      continue
+    }
+
     if (step.type === 'click') {
       const el =
         pickPreferredElement(queryDeepWithFrames(sel), { preferEnabled: true }) ||

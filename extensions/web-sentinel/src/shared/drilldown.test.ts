@@ -36,6 +36,7 @@ import {
   resolveItemDetailUrl,
   resolveRemovedItems,
   SELECTOR_NOT_FOUND_ERROR,
+  serializeActionStep,
   shouldWatchPendingCreatedTab,
   validateExtractedDetailResult,
   validatePreFlightSelectors,
@@ -1131,5 +1132,24 @@ describe('Web Sentinel Multi-Type Drilldown, Catalog & Safe Action Execution', (
         'http://10.10.10.32:48080/msdev/OAlogin.jsp?msgurl=%2Fspa%2Fworkflow%2Fstatic4form%2Findex.html%3F%23%2Fmain%2Fworkflow%2Freq%3Frequestid%3D597014&ticket=4279af52-4cfc-4448-b872-78ac68aa9e6a',
       ),
     ).toBe(true)
+  })
+
+  it('serializes select dropdown action steps with default static value and optional pre-flight bypass', () => {
+    const step = serializeActionStep({
+      type: 'select',
+      selector: '.field16025_swapDiv .ant-select-selection',
+      static_value: '二级',
+      optional: true,
+    })
+    expect(step).toEqual({
+      type: 'select',
+      selector: '.field16025_swapDiv .ant-select-selection',
+      value_from: 'static',
+      static_value: '二级',
+      optional: true,
+    })
+    // Optional select step is skipped during pre-flight so readonly/already-filled forms still pass
+    const preflight = validatePreFlightSelectors([step], () => false)
+    expect(preflight.ok).toBe(true)
   })
 })

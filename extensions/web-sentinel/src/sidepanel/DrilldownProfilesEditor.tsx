@@ -336,7 +336,9 @@ export function DrilldownProfilesEditor({
           ? createEmptyActionStep({ type: 'wait', ms: 400, selector: undefined })
           : type === 'fill'
             ? createEmptyActionStep({ type: 'fill', selector: a.input_selector || '', value_from: 'user_input' })
-            : createEmptyActionStep({ type: 'click', selector: '' }),
+            : type === 'select'
+              ? createEmptyActionStep({ type: 'select', selector: '', value_from: 'static', optional: true })
+              : createEmptyActionStep({ type: 'click', selector: '' }),
       ],
     }))
   }
@@ -358,6 +360,17 @@ export function DrilldownProfilesEditor({
       ...a,
       steps: a.steps.filter((_, i) => i !== stepIdx),
     }))
+  }
+
+  const moveStep = (profileId: string, actionId: string, stepIdx: number, delta: -1 | 1) => {
+    updateAction(profileId, actionId, (a) => {
+      const next = [...a.steps]
+      const target = stepIdx + delta
+      if (target < 0 || target >= next.length) return a
+      const [item] = next.splice(stepIdx, 1)
+      next.splice(target, 0, item)
+      return { ...a, steps: next }
+    })
   }
 
   const bindSelectorInspect = (
@@ -1452,7 +1465,7 @@ export function DrilldownProfilesEditor({
                                         <span className="sp-count-box">{sIdx + 1}</span>
                                         <select
                                           className="sp-select"
-                                          style={{ width: 82 }}
+                                          style={{ width: 88 }}
                                           value={step.type}
                                           onChange={(e) => {
                                             const t = e.target.value as SentinelActionStepType
@@ -1465,11 +1478,18 @@ export function DrilldownProfilesEditor({
                                                       selector: step.selector || act.input_selector || '',
                                                       value_from: step.value_from || 'user_input',
                                                     }
-                                                  : { selector: step.selector || '' }),
+                                                  : t === 'select'
+                                                    ? {
+                                                        selector: step.selector || '',
+                                                        value_from: step.value_from || 'static',
+                                                        optional: step.optional ?? true,
+                                                      }
+                                                    : { selector: step.selector || '' }),
                                             })
                                           }}
                                         >
                                           <option value="fill">填写</option>
+                                          <option value="select">选择下拉</option>
                                           <option value="click">点击</option>
                                           <option value="wait">等待</option>
                                         </select>
@@ -1507,11 +1527,33 @@ export function DrilldownProfilesEditor({
                                             placeholder={
                                               step.type === 'fill'
                                                 ? '输入框 CSS 选择器'
-                                                : '按钮 CSS 选择器'
+                                                : step.type === 'select'
+                                                  ? '下拉框 CSS 选择器（兼容原生/AntD/Element）'
+                                                  : '按钮 CSS 选择器'
                                             }
                                           />
                                         )}
 
+                                        <button
+                                          type="button"
+                                          className="sp-flat-act"
+                                          aria-label="上移步骤"
+                                          title="上移"
+                                          disabled={sIdx === 0}
+                                          onClick={() => moveStep(profile.id, act.id, sIdx, -1)}
+                                        >
+                                          ↑
+                                        </button>
+                                        <button
+                                          type="button"
+                                          className="sp-flat-act"
+                                          aria-label="下移步骤"
+                                          title="下移"
+                                          disabled={sIdx === act.steps.length - 1}
+                                          onClick={() => moveStep(profile.id, act.id, sIdx, 1)}
+                                        >
+                                          ↓
+                                        </button>
                                         <button
                                           type="button"
                                           className="sp-flat-act is-danger"
@@ -1534,14 +1576,21 @@ export function DrilldownProfilesEditor({
                                                 })
                                               }
                                             />
-                                            <span>可选（弹窗确认等动态元素）</span>
+                                            <span>
+                                              {step.type === 'select'
+                                                ? '可选（已有选中值或只读时自动跳过）'
+                                                : '可选（弹窗确认等动态元素）'}
+                                            </span>
                                           </label>
 
-                                          {step.type === 'fill' && (
+                                          {(step.type === 'fill' || step.type === 'select') && (
                                             <select
                                               className="sp-select"
                                               style={{ width: 108, padding: '3px 6px', fontSize: 12 }}
-                                              value={step.value_from || 'user_input'}
+                                              value={
+                                                step.value_from ||
+                                                (step.type === 'select' ? 'static' : 'user_input')
+                                              }
                                               onChange={(e) =>
                                                 updateStep(profile.id, act.id, sIdx, {
                                                   value_from: e.target.value as 'user_input' | 'static',
@@ -1549,13 +1598,15 @@ export function DrilldownProfilesEditor({
                                               }
                                             >
                                               <option value="user_input">取用户输入</option>
-                                              <option value="static">固定文本</option>
+                                              <option value="static">固定选项/文本</option>
                                             </select>
                                           )}
                                         </div>
                                       )}
 
-                                      {step.type === 'fill' && step.value_from === 'static' && (
+                                      {(step.type === 'fill' || step.type === 'select') &&
+                                        (step.value_from || (step.type === 'select' ? 'static' : 'user_input')) ===
+                                          'static' && (
                                         <input
                                           className="sp-input"
                                           value={step.static_value || ''}
@@ -1564,7 +1615,11 @@ export function DrilldownProfilesEditor({
                                               static_value: e.target.value,
                                             })
                                           }
-                                          placeholder="填入固定文本值"
+                                          placeholder={
+                                            step.type === 'select'
+                                              ? '要选择的下拉选项显示文本（如 二级 / 三级）'
+                                              : '固定填写的文本内容'
+                                          }
                                         />
                                       )}
 

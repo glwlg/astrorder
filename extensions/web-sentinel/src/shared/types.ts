@@ -117,7 +117,7 @@ export interface WatchRule {
   updatedAt: string
 }
 
-export type SentinelActionStepType = 'fill' | 'click' | 'wait'
+export type SentinelActionStepType = 'fill' | 'click' | 'select' | 'wait'
 
 export interface SentinelActionStep {
   type: SentinelActionStepType
