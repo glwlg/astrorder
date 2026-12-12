@@ -416,4 +416,126 @@ describe('Meetings voiceprint diarization, dual-track capture, batch rename & pr
       localStorage.removeItem('astrorder:meeting-capture-mode')
     }
   })
+
+  it('speaker combobox lists current meeting speakers immediately, hides overlapping row actions, and supports meeting attachments', async () => {
+    vi.spyOn(api, 'listMeetings').mockResolvedValue({ items: [] })
+    vi.spyOn(api, 'getMeetingSettings').mockResolvedValue({
+      model_source: 'global',
+      base_url: '',
+      api_key_set: false,
+      model: 'gpt-5',
+      auto_summarize: false,
+      auto_summarize_interval_sec: 30,
+      summary_style: 'concise',
+      effective_model: 'gpt-5',
+      effective_configured: true,
+      global_configured: true,
+      owner_name: '郭路伟',
+    })
+    vi.spyOn(api, 'getLocalVoicePlugin').mockResolvedValue({
+      id: 'local-voice-r2t2',
+      name: '本地语音',
+      enabled: false,
+      state: 'disabled',
+      available: false,
+      progress: null,
+      error: null,
+      pid: 0,
+      device: 'cpu',
+      model: 'r2t2',
+    })
+    vi.spyOn(api, 'getVoiceprintPlugin').mockResolvedValue({
+      id: 'voiceprint-diarizer',
+      name: '声纹分离',
+      enabled: false,
+      state: 'disabled',
+      available: false,
+      progress: null,
+      error: null,
+      vad_model: 'silero_vad.onnx',
+      model: '3dspeaker_campplus',
+      profile_count: 0,
+      system_audio_supported: true,
+    })
+    vi.spyOn(api, 'listSpeakerProfiles').mockResolvedValue({ items: [] })
+    const uploadSpy = vi
+      .spyOn(api, 'uploadAttachment')
+      .mockResolvedValueOnce({
+        id: 'att_shot_1',
+        name: '架构图.png',
+        media_type: 'image/png',
+        url: '/api/v1/attachments/att_shot_1',
+      })
+      .mockResolvedValueOnce({
+        id: 'att_doc_1',
+        name: '方案.pdf',
+        media_type: 'application/pdf',
+        url: '/api/v1/attachments/att_doc_1',
+      })
+    const saveSpy = vi.spyOn(api, 'saveMeeting').mockImplementation(async (rec) => ({
+      id: rec.id || 'mtg_att_1',
+      title: rec.title || '会议',
+      meeting_date: rec.meeting_date || '2026-12-11',
+      minutes_markdown: rec.minutes_markdown || '',
+      action_items: rec.action_items || [],
+      attachments: rec.attachments || [],
+    }))
+
+    useMeetingSessionStore.setState({
+      activeId: 'mtg_att_1',
+      title: '专线保障会',
+      segments: [
+        { id: 'seg_a', timestamp: '22:35', seconds: 1355, speaker: '陈涛', cluster_id: 'spk_ct', text: '数据中台这块我们' },
+        { id: 'seg_b', timestamp: '22:37', seconds: 1357, speaker: '说话人 35', cluster_id: 'spk_35', text: '做特别保障的' },
+      ],
+    })
+
+    renderMeetings()
+    await waitFor(() => expect(screen.getByText('说话人 35')).toBeTruthy())
+
+    // Clicking "说话人 35" opens combobox with existing meeting speaker "陈涛" and Noosphere owner_name "郭路伟", without prefab "我"
+    fireEvent.click(screen.getByText('说话人 35'))
+    const listbox = screen.getByRole('listbox', { name: '候选发言人' })
+    expect(listbox.textContent).toContain('陈涛')
+    expect(listbox.textContent).toContain('郭路伟')
+    expect(listbox.textContent).not.toContain('我')
+    // Hover actions on the actively edited segment row must be hidden so they never cover "取消"
+    const editedRow = document.getElementById('mtg-seg-seg_b')
+    expect(editedRow?.querySelector('.mtg-seg-actions')).toBeNull()
+    expect(screen.getByRole('button', { name: '取消' })).toBeTruthy()
+
+    // One-click selection in dropdown immediately renames "说话人 35" -> "陈涛"
+    const optionBtn = screen.getByRole('option', { name: /陈涛/ })
+    fireEvent.mouseDown(optionBtn)
+    await waitFor(() => {
+      expect(screen.getAllByText('陈涛').length).toBe(2)
+    })
+
+    // Upload an image and a PDF document via store action -> renders preview card + doc chip and saves
+    const imgFile = new File(['png'], '架构图.png', { type: 'image/png' })
+    const pdfFile = new File(['pdf'], '方案.pdf', { type: 'application/pdf' })
+    await act(async () => {
+      await useMeetingSessionStore.getState().uploadMeetingAttachments([imgFile, pdfFile])
+    })
+
+    expect(uploadSpy).toHaveBeenCalledTimes(2)
+    expect(await screen.findByLabelText('预览图片 架构图.png')).toBeTruthy()
+    expect(screen.getByText('方案.pdf')).toBeTruthy()
+    await waitFor(() => {
+      expect(saveSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          attachments: expect.arrayContaining([
+            expect.objectContaining({ id: 'att_shot_1', name: '架构图.png' }),
+            expect.objectContaining({ id: 'att_doc_1', name: '方案.pdf' }),
+          ]),
+        }),
+      )
+    })
+
+    // Removing attachment updates UI cleanly
+    fireEvent.click(screen.getByLabelText('删除附件 方案.pdf'))
+    await waitFor(() => {
+      expect(screen.queryByText('方案.pdf')).toBeNull()
+    })
+  })
 })

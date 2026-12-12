@@ -934,3 +934,35 @@ func TestActionItemOwnershipFilteringAndInboxGating(t *testing.T) {
 		t.Fatalf("expected 3 items in inbox after promoting 1 archive-only item, got %d", len(afterPromote))
 	}
 }
+
+func TestMeetingAttachmentsPersistAndSanitizeURLs(t *testing.T) {
+	st := openTestStore(t)
+	h := NewHandler(Options{Store: st, Authorizer: allowAllAuth{}}).(*handler)
+	ctx := context.Background()
+
+	saved, err := h.saveMeeting(ctx, MeetingRecord{
+		Title:       "架构评审会",
+		MeetingDate: "2026-12-11",
+		Attachments: []MeetingAttachment{
+			{ID: "att_img_1", Name: "架构图.png", MediaType: "image/png", URL: "/api/v1/attachments/att_img_1", SizeBytes: 20480},
+			{ID: "att_pdf_1", Name: "方案.pdf", MediaType: "application/pdf", URL: "/api/v1/attachments/att_pdf_1", SizeBytes: 102400},
+			{ID: "att_img_1", Name: "重复.png", MediaType: "image/png", URL: "/api/v1/attachments/att_img_1", SizeBytes: 1},
+			{ID: "att_bad_js", Name: "xss.html", MediaType: "text/html", URL: "javascript:alert(1)"},
+			{ID: "att_bad_ext", Name: "evil.pdf", MediaType: "application/pdf", URL: "https://evil.example/a.pdf"},
+			{ID: "att_bad_trav", Name: "dot.txt", MediaType: "text/plain", URL: "/api/v1/attachments/../etc/passwd"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("saveMeeting: %v", err)
+	}
+	if len(saved.Attachments) != 2 {
+		t.Fatalf("expected 2 valid unique attachments, got %+v", saved.Attachments)
+	}
+	if saved.Attachments[0].ID != "att_img_1" || saved.Attachments[1].ID != "att_pdf_1" {
+		t.Fatalf("unexpected saved attachments: %+v", saved.Attachments)
+	}
+	list, err := loadMeetingsFromStore(ctx, st)
+	if err != nil || len(list) == 0 || len(list[0].Attachments) != 2 {
+		t.Fatalf("reloaded meeting attachments mismatch: err=%v list=%+v", err, list)
+	}
+}

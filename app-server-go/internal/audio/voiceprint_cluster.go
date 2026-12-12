@@ -134,6 +134,7 @@ type MeetingDiarizer struct {
 	nextSpkNum   int
 
 	systemTrackActive bool
+	selfSpeakerName   string
 	micAnchorSum      []float32
 	micAnchorCentroid []float32
 	micAnchorUpdates  int
@@ -142,6 +143,31 @@ type MeetingDiarizer struct {
 	lastRemoteClusterID string
 	lastRemoteProfileID string
 	lastRemoteEndSec    float64
+}
+
+func (d *MeetingDiarizer) SetSelfSpeakerName(name string) {
+	if d == nil {
+		return
+	}
+	d.mu.Lock()
+	d.selfSpeakerName = strings.TrimSpace(name)
+	d.mu.Unlock()
+}
+
+func (d *MeetingDiarizer) SelfSpeakerLabel() string {
+	if d == nil {
+		return "我"
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.selfSpeakerLabelLocked()
+}
+
+func (d *MeetingDiarizer) selfSpeakerLabelLocked() string {
+	if d.selfSpeakerName != "" {
+		return d.selfSpeakerName
+	}
+	return "我"
 }
 
 func newMeetingDiarizer(sessionID string, vp *VoiceprintManager, cache *SessionEmbeddingCache, profiles []SpeakerProfile) *MeetingDiarizer {
@@ -615,6 +641,7 @@ func (d *MeetingDiarizer) AssignUtterance(segmentID, track string, startSec floa
 				d.micAnchorCentroid = L2Normalize(d.micAnchorSum)
 				d.micAnchorUpdates++
 			}
+			selfLabel := d.selfSpeakerLabelLocked()
 			obs := diarizerObservation{
 				SegmentID:   segmentID,
 				Track:       track,
@@ -622,7 +649,7 @@ func (d *MeetingDiarizer) AssignUtterance(segmentID, track string, startSec floa
 				DurationSec: durSec,
 				Embedding:   emb,
 				ClusterID:   "track:mic",
-				Speaker:     "我",
+				Speaker:     selfLabel,
 				PinnedByMic: true,
 			}
 			d.observations = append(d.observations, obs)
@@ -632,7 +659,7 @@ func (d *MeetingDiarizer) AssignUtterance(segmentID, track string, startSec floa
 			return SpeakerAssignment{
 				SegmentID:      segmentID,
 				ClusterID:      "track:mic",
-				Speaker:        "我",
+				Speaker:        selfLabel,
 				Track:          track,
 				Score:          micSim,
 				BestProfileSim: bestProfSim,

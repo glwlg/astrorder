@@ -52,8 +52,18 @@ type MeetingTopic struct {
 	Detail    string `json:"detail"`
 }
 
+// MeetingAttachment references a file uploaded via /api/v1/attachments and linked to a meeting.
+type MeetingAttachment struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	MediaType string `json:"media_type"`
+	URL       string `json:"url"`
+	SizeBytes int64  `json:"size_bytes,omitempty"`
+	CreatedAt string `json:"created_at,omitempty"`
+}
+
 // MeetingRecord represents a persisted meeting with live transcript timeline,
-// structured minutes, topics, and action items.
+// structured minutes, topics, action items, and attached images/documents.
 type MeetingRecord struct {
 	ID              string                     `json:"id"`
 	Title           string                     `json:"title"`
@@ -70,6 +80,7 @@ type MeetingRecord struct {
 	Decisions       []string                   `json:"decisions,omitempty"`
 	Risks           []string                   `json:"risks,omitempty"`
 	ActionItems     []MeetingActionItem        `json:"action_items"`
+	Attachments     []MeetingAttachment        `json:"attachments,omitempty"`
 	Model           string                     `json:"model,omitempty"`
 	Completed       *bool                      `json:"completed,omitempty"`
 	CreatedAt       string                     `json:"created_at,omitempty"`
@@ -99,6 +110,7 @@ type MeetingSettings struct {
 	GlobalModel           string `json:"global_model,omitempty"`
 	GlobalProviderName    string `json:"global_provider_name,omitempty"`
 	GlobalConfigured      bool   `json:"global_configured"`
+	OwnerName             string `json:"owner_name,omitempty"`
 }
 
 // SettingsTestResponse reports live connectivity for the meeting summary model.

@@ -9,11 +9,14 @@ import {
   IconCheck,
   IconChevronDown,
   IconCopy,
+  IconDownload,
+  IconFileText,
   IconFolder,
   IconHistory,
   IconLoader2,
   IconMessageForward,
   IconMicrophone,
+  IconPaperclip,
   IconPencil,
   IconPictureInPicture,
   IconPlayerPause,
@@ -27,7 +30,7 @@ import {
   IconUser,
   IconX,
 } from '@tabler/icons-react'
-import { api, type MeetingActionItem, type MeetingTranscriptSegment } from '../../api/client'
+import { api, type MeetingActionItem, type MeetingAttachment, type MeetingTranscriptSegment } from '../../api/client'
 import { MarkdownContent } from '../../components/MarkdownContent'
 import { useAstrorderStore } from '../../state/store'
 import { ExportMenu } from '../office/export/ExportMenu'
@@ -43,8 +46,9 @@ import {
   type MeetingCrashDraft,
 } from './meetingSessionStore'
 
-function getSpeakerToneClass(seg: MeetingTranscriptSegment): string {
-  if (seg.track === 'mic' || seg.speaker === '我') return 'is-me'
+function getSpeakerToneClass(seg: MeetingTranscriptSegment, ownerName?: string): string {
+  const cleanOwner = (ownerName || '').trim()
+  if (seg.track === 'mic' || (cleanOwner && seg.speaker === cleanOwner) || seg.speaker === '我') return 'is-me'
   const key = (seg.cluster_id || seg.speaker || '').trim()
   if (!key) return ''
   let hash = 0
@@ -66,6 +70,24 @@ function formatShortMinutes(sec?: number): string {
   if (!sec || sec <= 0) return ''
   const mins = Math.max(1, Math.round(sec / 60))
   return `${mins}m`
+}
+
+function isImageAttachment(att: MeetingAttachment): boolean {
+  const mt = (att.media_type || '').toLowerCase()
+  if (mt.startsWith('image/')) return true
+  return /\.(png|jpe?g|gif|webp|bmp|svg|avif)$/i.test(att.name || '')
+}
+
+function formatFileSize(bytes?: number): string {
+  if (!bytes || bytes <= 0) return ''
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
+
+function fileExtLabel(name: string): string {
+  const m = /\.([a-zA-Z0-9]{1,6})$/.exec((name || '').trim())
+  return m ? m[1].toUpperCase() : 'FILE'
 }
 
 export function MeetingsPage() {
@@ -92,6 +114,8 @@ export function MeetingsPage() {
   const decisions = useMeetingSessionStore((s) => s.decisions)
   const risks = useMeetingSessionStore((s) => s.risks)
   const actionItems = useMeetingSessionStore((s) => s.actionItems)
+  const attachments = useMeetingSessionStore((s) => s.attachments)
+  const uploadingAttachments = useMeetingSessionStore((s) => s.uploadingAttachments)
   const minutesMarkdown = useMeetingSessionStore((s) => s.minutesMarkdown)
   const modelName = useMeetingSessionStore((s) => s.modelName)
   const summarizing = useMeetingSessionStore((s) => s.summarizing)
@@ -142,6 +166,8 @@ export function MeetingsPage() {
   const resetMeeting = useMeetingSessionStore((s) => s.resetMeeting)
   const openMeetingRecord = useMeetingSessionStore((s) => s.openMeetingRecord)
   const deleteMeeting = useMeetingSessionStore((s) => s.deleteMeeting)
+  const uploadMeetingAttachments = useMeetingSessionStore((s) => s.uploadMeetingAttachments)
+  const removeMeetingAttachment = useMeetingSessionStore((s) => s.removeMeetingAttachment)
   const uploadAudio = useMeetingSessionStore((s) => s.uploadAudio)
   const insertQuickNote = useMeetingSessionStore((s) => s.insertQuickNote)
   const commitPastedTranscript = useMeetingSessionStore((s) => s.commitPastedTranscript)
@@ -182,9 +208,13 @@ export function MeetingsPage() {
   const [editingSegId, setEditingSegId] = useState<string | null>(null)
   const [editingSegText, setEditingSegText] = useState('')
   const [editingSpeakerSegId, setEditingSpeakerSegId] = useState<string | null>(null)
+  const [editingSpeakerOrig, setEditingSpeakerOrig] = useState('')
   const [editingSpeakerText, setEditingSpeakerText] = useState('')
   const [editingSpeakerBatch, setEditingSpeakerBatch] = useState(true)
   const [editingSpeakerSaveVp, setEditingSpeakerSaveVp] = useState(false)
+  const [speakerMenuOpen, setSpeakerMenuOpen] = useState(false)
+  const [speakerActiveIdx, setSpeakerActiveIdx] = useState(-1)
+  const speakerInputRef = useRef<HTMLInputElement | null>(null)
   const [editingActionId, setEditingActionId] = useState<string | null>(null)
   const [editActionText, setEditActionText] = useState('')
   const [editActionOwner, setEditActionOwner] = useState('')
@@ -194,8 +224,11 @@ export function MeetingsPage() {
   // Session picker modal when dispatching action item to AI chat
   const [dispatchAction, setDispatchAction] = useState<MeetingActionItem | null>(null)
   const [dispatchSearch, setDispatchSearch] = useState('')
+  const [previewAttachment, setPreviewAttachment] = useState<MeetingAttachment | null>(null)
+  const [attachmentDragOver, setAttachmentDragOver] = useState(false)
 
   const fileInputRef = useRef<HTMLInputElement | null>(null)
+  const attachmentInputRef = useRef<HTMLInputElement | null>(null)
   const transcriptScrollRef = useRef<HTMLDivElement | null>(null)
   const openedDeepLinkRef = useRef('')
 
@@ -338,29 +371,59 @@ export function MeetingsPage() {
     return opts
   }, [projects])
 
+  const voiceprintNameSet = useMemo(
+    () => new Set(speakerProfiles.map((p) => p.name.trim()).filter(Boolean)),
+    [speakerProfiles],
+  )
+
   const speakerSuggestions = useMemo(() => {
+    const autoLabelRE = /^(说话人|发言人|Speaker)\s*\d+$/i
+    const freq = new Map<string, number>()
+    for (const seg of segments) {
+      const sp = (seg.speaker || '').trim()
+      if (!sp || autoLabelRE.test(sp)) continue
+      freq.set(sp, (freq.get(sp) || 0) + 1)
+    }
+    const namedInMeeting = Array.from(freq.entries())
+      .sort((a, b) => b[1] - a[1])
+      .map(([name]) => name)
+    const ownerName = (settings.owner_name || '').trim()
     const base = [
-      '我',
-      ...speakerProfiles.map((p) => p.name),
+      ...namedInMeeting,
+      ...speakerProfiles.map((p) => p.name.trim()),
       ...parseParticipants(participantsText),
+      ...(ownerName ? [ownerName] : []),
     ]
     return Array.from(new Set(base.filter(Boolean)))
-  }, [participantsText, speakerProfiles])
+  }, [participantsText, segments, settings.owner_name, speakerProfiles])
+
+  const filteredSpeakerOptions = useMemo(() => {
+    const q = editingSpeakerText.trim().toLowerCase()
+    if (!q || editingSpeakerText === editingSpeakerOrig) {
+      return speakerSuggestions
+    }
+    return speakerSuggestions.filter((sp) => sp.toLowerCase().includes(q))
+  }, [editingSpeakerOrig, editingSpeakerText, speakerSuggestions])
 
   const exportMarkdown = useMemo(() => {
     const heading = `# ${title || `会议纪要 ${meetingDate}`}`
     const transcriptMd = fullTimestampedTranscript.trim()
       ? `## 原始转写稿\n\n${fullTimestampedTranscript.trim()}`
       : ''
+    const attachmentsMd =
+      attachments.length > 0
+        ? `## 会议资料与附件\n\n${attachments.map((a) => `- [${a.name}](${a.url})`).join('\n')}`
+        : ''
     if (exportScope === 'transcript') {
       return transcriptMd ? `${heading}\n\n${transcriptMd}` : minutesMarkdown
     }
     if (exportScope === 'combined') {
-      const parts = [minutesMarkdown.trim(), transcriptMd].filter(Boolean)
+      const parts = [minutesMarkdown.trim(), attachmentsMd, transcriptMd].filter(Boolean)
       return parts.join('\n\n---\n\n')
     }
-    return minutesMarkdown.trim() || (transcriptMd ? `${heading}\n\n${transcriptMd}` : '')
-  }, [exportScope, fullTimestampedTranscript, meetingDate, minutesMarkdown, title])
+    const base = minutesMarkdown.trim() || (transcriptMd ? `${heading}\n\n${transcriptMd}` : '')
+    return [base, attachmentsMd].filter(Boolean).join('\n\n')
+  }, [attachments, exportScope, fullTimestampedTranscript, meetingDate, minutesMarkdown, title])
 
   const recentSessions = useMemo(() => {
     const list = Object.values(sessions).sort((a, b) =>
@@ -392,17 +455,27 @@ export function MeetingsPage() {
   }
 
   const startEditSpeaker = (seg: MeetingTranscriptSegment) => {
+    const initial = seg.speaker || ''
     setEditingSpeakerSegId(seg.id)
-    setEditingSpeakerText(seg.speaker || '')
+    setEditingSpeakerOrig(initial)
+    setEditingSpeakerText(initial)
     setEditingSpeakerBatch(Boolean(seg.cluster_id || seg.speaker))
     setEditingSpeakerSaveVp(false)
+    setSpeakerMenuOpen(true)
+    setSpeakerActiveIdx(-1)
   }
 
-  const commitEditSpeaker = (segId: string) => {
-    const nextName = editingSpeakerText.trim()
+  const closeEditSpeaker = () => {
+    setEditingSpeakerSegId(null)
+    setSpeakerMenuOpen(false)
+    setSpeakerActiveIdx(-1)
+  }
+
+  const commitEditSpeaker = (segId: string, overrideName?: string) => {
+    const nextName = (overrideName ?? editingSpeakerText).trim()
     const applyToAll = editingSpeakerBatch
     const saveToVoiceprint = editingSpeakerSaveVp
-    setEditingSpeakerSegId(null)
+    closeEditSpeaker()
     void renameSpeakerInMeeting({
       segmentId: segId,
       nextName,
@@ -472,6 +545,18 @@ export function MeetingsPage() {
           const f = e.target.files?.[0]
           e.currentTarget.value = ''
           if (f) void uploadAudio(f)
+        }}
+      />
+      <input
+        ref={attachmentInputRef}
+        type="file"
+        multiple
+        accept="image/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.wps,.et,.dps,.rtf,.odt,.ods,.odp,.md,.txt,.csv,.json,.zip"
+        style={{ display: 'none' }}
+        onChange={(e) => {
+          const picked = Array.from(e.target.files || [])
+          e.currentTarget.value = ''
+          if (picked.length > 0) void uploadMeetingAttachments(picked)
         }}
       />
 
@@ -840,19 +925,22 @@ export function MeetingsPage() {
               </div>
 
               <div ref={transcriptScrollRef} className="mtg-transcript-scroll">
-                <datalist id="mtg-speaker-suggestions">
-                  {speakerSuggestions.map((sp) => (
-                    <option key={sp} value={sp} />
-                  ))}
-                </datalist>
                 {segments.map((seg) => {
                   const isEditingText = editingSegId === seg.id
                   const isEditingSpeaker = editingSpeakerSegId === seg.id
+                  const trimmedSpeakerInput = editingSpeakerText.trim()
+                  const isExactOption = speakerSuggestions.some(
+                    (sp) => sp.toLowerCase() === trimmedSpeakerInput.toLowerCase(),
+                  )
+                  const showCreateOption =
+                    Boolean(trimmedSpeakerInput) &&
+                    trimmedSpeakerInput !== editingSpeakerOrig &&
+                    !isExactOption
                   return (
                     <div
                       key={seg.id}
                       id={`mtg-seg-${seg.id}`}
-                      className={`mtg-seg-row${seg.bookmarked ? ' is-bookmarked' : ''}${seg.kind === 'note' ? ' is-note' : ''}${flashSegId === seg.id ? ' is-flash' : ''}`}
+                      className={`mtg-seg-row${seg.bookmarked ? ' is-bookmarked' : ''}${seg.kind === 'note' ? ' is-note' : ''}${flashSegId === seg.id ? ' is-flash' : ''}${isEditingSpeaker ? ' is-editing-speaker' : ''}`}
                     >
                       <div className="mtg-seg-ts">
                         <span>{seg.timestamp}</span>
@@ -862,25 +950,150 @@ export function MeetingsPage() {
                         <div className="mtg-seg-head-row">
                           {seg.kind === 'note' && <span className="mtg-seg-note-label">笔记</span>}
                           {isEditingSpeaker ? (
-                            <div className="mtg-seg-speaker-editor">
-                              <input
-                                type="text"
-                                list="mtg-speaker-suggestions"
-                                className="mtg-seg-speaker-input"
-                                placeholder="发言人姓名…"
-                                aria-label="编辑发言人"
-                                autoFocus
-                                value={editingSpeakerText}
-                                onChange={(e) => setEditingSpeakerText(e.currentTarget.value)}
-                                onKeyDown={(e) => {
-                                  if (e.key === 'Enter') {
-                                    e.preventDefault()
-                                    commitEditSpeaker(seg.id)
-                                  } else if (e.key === 'Escape') {
-                                    setEditingSpeakerSegId(null)
-                                  }
-                                }}
-                              />
+                            <div
+                              className="mtg-seg-speaker-editor"
+                              onBlur={(e) => {
+                                if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                                  setSpeakerMenuOpen(false)
+                                }
+                              }}
+                            >
+                              <div className="mtg-speaker-combo">
+                                <div className="mtg-speaker-input-wrap">
+                                  <input
+                                    ref={speakerInputRef}
+                                    type="text"
+                                    role="combobox"
+                                    aria-label="编辑发言人"
+                                    aria-expanded={speakerMenuOpen}
+                                    aria-autocomplete="list"
+                                    aria-controls={`mtg-speaker-listbox-${seg.id}`}
+                                    className="mtg-seg-speaker-input"
+                                    placeholder="选择或输入发言人…"
+                                    autoFocus
+                                    value={editingSpeakerText}
+                                    onFocus={(e) => {
+                                      e.currentTarget.select()
+                                      setSpeakerMenuOpen(true)
+                                    }}
+                                    onClick={() => setSpeakerMenuOpen(true)}
+                                    onChange={(e) => {
+                                      setEditingSpeakerText(e.currentTarget.value)
+                                      setSpeakerMenuOpen(true)
+                                      setSpeakerActiveIdx(-1)
+                                    }}
+                                    onKeyDown={(e) => {
+                                      if (e.key === 'ArrowDown') {
+                                        e.preventDefault()
+                                        setSpeakerMenuOpen(true)
+                                        if (filteredSpeakerOptions.length > 0) {
+                                          setSpeakerActiveIdx((idx) => (idx + 1) % filteredSpeakerOptions.length)
+                                        }
+                                      } else if (e.key === 'ArrowUp') {
+                                        e.preventDefault()
+                                        setSpeakerMenuOpen(true)
+                                        if (filteredSpeakerOptions.length > 0) {
+                                          setSpeakerActiveIdx((idx) =>
+                                            idx <= 0 ? filteredSpeakerOptions.length - 1 : idx - 1,
+                                          )
+                                        }
+                                      } else if (e.key === 'Enter') {
+                                        e.preventDefault()
+                                        if (
+                                          speakerMenuOpen &&
+                                          speakerActiveIdx >= 0 &&
+                                          speakerActiveIdx < filteredSpeakerOptions.length
+                                        ) {
+                                          commitEditSpeaker(seg.id, filteredSpeakerOptions[speakerActiveIdx])
+                                        } else {
+                                          commitEditSpeaker(seg.id)
+                                        }
+                                      } else if (e.key === 'Escape') {
+                                        e.preventDefault()
+                                        closeEditSpeaker()
+                                      }
+                                    }}
+                                  />
+                                  {editingSpeakerText && (
+                                    <button
+                                      type="button"
+                                      className="mtg-speaker-input-btn"
+                                      aria-label="清空发言人"
+                                      tabIndex={-1}
+                                      onMouseDown={(e) => {
+                                        e.preventDefault()
+                                        setEditingSpeakerText('')
+                                        setSpeakerMenuOpen(true)
+                                        setSpeakerActiveIdx(-1)
+                                        speakerInputRef.current?.focus()
+                                      }}
+                                    >
+                                      <IconX size={11} />
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    className={`mtg-speaker-input-btn mtg-speaker-caret${speakerMenuOpen ? ' is-open' : ''}`}
+                                    aria-label="展开候选发言人"
+                                    tabIndex={-1}
+                                    onMouseDown={(e) => {
+                                      e.preventDefault()
+                                      setSpeakerMenuOpen((open) => !open)
+                                      speakerInputRef.current?.focus()
+                                    }}
+                                  >
+                                    <IconChevronDown size={12} />
+                                  </button>
+                                </div>
+                                {speakerMenuOpen && (filteredSpeakerOptions.length > 0 || showCreateOption) && (
+                                  <div
+                                    id={`mtg-speaker-listbox-${seg.id}`}
+                                    role="listbox"
+                                    aria-label="候选发言人"
+                                    className="mtg-speaker-dropdown"
+                                  >
+                                    {filteredSpeakerOptions.map((sp, idx) => {
+                                      const isSelected = sp === editingSpeakerText.trim()
+                                      const isActive = idx === speakerActiveIdx
+                                      const hasVp = voiceprintNameSet.has(sp)
+                                      return (
+                                        <button
+                                          key={sp}
+                                          type="button"
+                                          role="option"
+                                          aria-selected={isSelected}
+                                          className={`mtg-speaker-option${isActive ? ' is-active' : ''}${isSelected ? ' is-selected' : ''}`}
+                                          onMouseEnter={() => setSpeakerActiveIdx(idx)}
+                                          onMouseDown={(e) => {
+                                            e.preventDefault()
+                                            commitEditSpeaker(seg.id, sp)
+                                          }}
+                                        >
+                                          <span className="mtg-speaker-option-name">{sp}</span>
+                                          <span className="mtg-speaker-option-meta">
+                                            {hasVp && <span className="mtg-speaker-option-vp">声纹</span>}
+                                            {isSelected && <IconCheck size={12} />}
+                                          </span>
+                                        </button>
+                                      )
+                                    })}
+                                    {showCreateOption && (
+                                      <button
+                                        type="button"
+                                        role="option"
+                                        aria-selected={false}
+                                        className="mtg-speaker-option is-create"
+                                        onMouseDown={(e) => {
+                                          e.preventDefault()
+                                          commitEditSpeaker(seg.id, trimmedSpeakerInput)
+                                        }}
+                                      >
+                                        <span className="mtg-speaker-option-name">使用「{trimmedSpeakerInput}」</span>
+                                      </button>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
                               {(seg.cluster_id || seg.speaker) && (
                                 <label className="mtg-seg-speaker-opt">
                                   <input
@@ -911,7 +1124,7 @@ export function MeetingsPage() {
                               <button
                                 type="button"
                                 className="mtg-seg-speaker-cancel"
-                                onClick={() => setEditingSpeakerSegId(null)}
+                                onClick={closeEditSpeaker}
                               >
                                 取消
                               </button>
@@ -919,7 +1132,7 @@ export function MeetingsPage() {
                           ) : (
                             <button
                               type="button"
-                              className={`mtg-seg-speaker${seg.speaker ? ` has-speaker ${getSpeakerToneClass(seg)}` : ''}${seg.profile_id ? ' is-verified-vp' : ''}`}
+                              className={`mtg-seg-speaker${seg.speaker ? ` has-speaker ${getSpeakerToneClass(seg, settings.owner_name)}` : ''}${seg.profile_id ? ' is-verified-vp' : ''}`}
                               title={
                                 seg.profile_id
                                   ? '已匹配本地声纹库 · 点击可修改或批量替换'
@@ -957,25 +1170,27 @@ export function MeetingsPage() {
                           </span>
                         )}
                       </div>
-                      <div className="mtg-seg-actions">
-                        <button
-                          type="button"
-                          className="mtg-seg-action-btn"
-                          aria-label="编辑转写文本"
-                          title="编辑修正错字"
-                          onClick={() => startEditSegment(seg)}
-                        >
-                          <IconPencil size={12} />
-                        </button>
-                        <button
-                          type="button"
-                          className={`mtg-seg-action-btn${seg.bookmarked ? ' is-active' : ''}`}
-                          aria-label={seg.bookmarked ? '取消重点标记' : '标记重点'}
-                          onClick={() => toggleBookmarkSegment(seg.id)}
-                        >
-                          {seg.bookmarked ? <IconBookmarkFilled size={13} /> : <IconBookmark size={13} />}
-                        </button>
-                      </div>
+                      {!isEditingSpeaker && !isEditingText && (
+                        <div className="mtg-seg-actions">
+                          <button
+                            type="button"
+                            className="mtg-seg-action-btn"
+                            aria-label="编辑转写文本"
+                            title="编辑修正错字"
+                            onClick={() => startEditSegment(seg)}
+                          >
+                            <IconPencil size={12} />
+                          </button>
+                          <button
+                            type="button"
+                            className={`mtg-seg-action-btn${seg.bookmarked ? ' is-active' : ''}`}
+                            aria-label={seg.bookmarked ? '取消重点标记' : '标记重点'}
+                            onClick={() => toggleBookmarkSegment(seg.id)}
+                          >
+                            {seg.bookmarked ? <IconBookmarkFilled size={13} /> : <IconBookmark size={13} />}
+                          </button>
+                        </div>
+                      )}
                     </div>
                   )
                 })}
@@ -1105,7 +1320,16 @@ export function MeetingsPage() {
             </section>
 
             {/* Right 62%: Pure White Editorial Live AI Document */}
-            <section className="mtg-editor-col" aria-label="实时 AI 纪要文档">
+            <section
+              className="mtg-editor-col"
+              aria-label="实时 AI 纪要文档"
+              onPaste={(e) => {
+                const files = Array.from(e.clipboardData?.files || [])
+                if (files.length === 0) return
+                e.preventDefault()
+                void uploadMeetingAttachments(files)
+              }}
+            >
               <div className="mtg-doc-container">
                 <input
                   type="text"
@@ -1482,6 +1706,132 @@ export function MeetingsPage() {
                         </div>
                       )}
                     </div>
+
+                    {/* Meeting Attachments (Images & Documents) */}
+                    <div
+                      className={`mtg-attachments-section${attachmentDragOver ? ' is-drag-over' : ''}`}
+                      onDragOver={(e) => {
+                        e.preventDefault()
+                        if (!attachmentDragOver) setAttachmentDragOver(true)
+                      }}
+                      onDragLeave={(e) => {
+                        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                          setAttachmentDragOver(false)
+                        }
+                      }}
+                      onDrop={(e) => {
+                        e.preventDefault()
+                        setAttachmentDragOver(false)
+                        const dropped = Array.from(e.dataTransfer?.files || [])
+                        if (dropped.length > 0) void uploadMeetingAttachments(dropped)
+                      }}
+                    >
+                      <div className="mtg-section-label">
+                        <span>资料附件{attachments.length > 0 ? ` (${attachments.length})` : ''}</span>
+                        <button
+                          type="button"
+                          className="mtg-inline-link"
+                          disabled={uploadingAttachments}
+                          onClick={() => attachmentInputRef.current?.click()}
+                        >
+                          {uploadingAttachments ? (
+                            <IconLoader2 size={12} className="astrorder-spin" />
+                          ) : (
+                            <IconPaperclip size={12} />
+                          )}
+                          <span>{uploadingAttachments ? '上传中…' : '添加附件'}</span>
+                        </button>
+                      </div>
+
+                      {attachments.length === 0 ? (
+                        <button
+                          type="button"
+                          className="mtg-attachments-dropzone"
+                          disabled={uploadingAttachments}
+                          onClick={() => attachmentInputRef.current?.click()}
+                        >
+                          <IconPaperclip size={14} />
+                          <span>拖拽、Ctrl+V 粘贴或点击添加会议图片、PDF、Word / Excel / PPT 等资料</span>
+                        </button>
+                      ) : (
+                        <div className="mtg-attachments-content">
+                          {attachments.some(isImageAttachment) && (
+                            <div className="mtg-att-image-grid">
+                              {attachments.filter(isImageAttachment).map((att) => (
+                                <div key={att.id} className="mtg-att-image-card">
+                                  <button
+                                    type="button"
+                                    className="mtg-att-image-thumb"
+                                    aria-label={`预览图片 ${att.name}`}
+                                    onClick={() => setPreviewAttachment(att)}
+                                  >
+                                    <img src={att.url} alt={att.name} loading="lazy" />
+                                  </button>
+                                  <div className="mtg-att-image-foot">
+                                    <span className="mtg-att-name" title={att.name}>
+                                      {att.name}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      className="mtg-att-remove"
+                                      aria-label={`删除附件 ${att.name}`}
+                                      onClick={() => removeMeetingAttachment(att.id)}
+                                    >
+                                      <IconX size={11} />
+                                    </button>
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+
+                          {attachments.some((a) => !isImageAttachment(a)) && (
+                            <div className="mtg-att-doc-list">
+                              {attachments
+                                .filter((a) => !isImageAttachment(a))
+                                .map((att) => (
+                                  <div key={att.id} className="mtg-att-doc-chip">
+                                    <IconFileText size={14} className="mtg-att-doc-icon" />
+                                    <span className="mtg-att-ext">{fileExtLabel(att.name)}</span>
+                                    <a
+                                      href={att.url}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      className="mtg-att-doc-link"
+                                      title={`打开或下载 ${att.name}`}
+                                    >
+                                      {att.name}
+                                    </a>
+                                    {att.size_bytes ? (
+                                      <span className="mtg-att-size">{formatFileSize(att.size_bytes)}</span>
+                                    ) : null}
+                                    <a
+                                      href={att.url}
+                                      download={att.name}
+                                      className="mtg-att-icon-btn"
+                                      aria-label={`下载附件 ${att.name}`}
+                                      title="下载"
+                                    >
+                                      <IconDownload size={12} />
+                                    </a>
+                                    <button
+                                      type="button"
+                                      className="mtg-att-remove"
+                                      aria-label={`删除附件 ${att.name}`}
+                                      title="移除附件"
+                                      onClick={() => removeMeetingAttachment(att.id)}
+                                    >
+                                      <IconX size={12} />
+                                    </button>
+                                  </div>
+                                ))}
+                            </div>
+                          )}
+
+                          <div className="mtg-att-hint">支持继续拖拽文件或在此文档区按 Ctrl+V 直接贴图</div>
+                        </div>
+                      )}
+                    </div>
                   </div>
                 ) : docTab === 'transcript' ? (
                   <div className="mtg-raw-transcript-pane" aria-label="录音转文字原文">
@@ -1736,6 +2086,40 @@ export function MeetingsPage() {
             </Button>
           </Group>
         </Stack>
+      </Modal>
+
+      {/* 6. Meeting Image Attachment Lightbox Modal */}
+      <Modal
+        opened={previewAttachment !== null}
+        onClose={() => setPreviewAttachment(null)}
+        title={previewAttachment?.name || '附件预览'}
+        size="xl"
+        centered
+        withinPortal
+      >
+        {previewAttachment && (
+          <Stack gap="sm">
+            <div className="mtg-att-preview-stage">
+              <img src={previewAttachment.url} alt={previewAttachment.name} />
+            </div>
+            <Group justify="space-between">
+              <Text size="xs" c="dimmed">
+                {[previewAttachment.media_type, formatFileSize(previewAttachment.size_bytes)].filter(Boolean).join(' · ')}
+              </Text>
+              <Button
+                component="a"
+                href={previewAttachment.url}
+                download={previewAttachment.name}
+                size="xs"
+                variant="light"
+                color="gray"
+                leftSection={<IconDownload size={13} />}
+              >
+                下载原图
+              </Button>
+            </Group>
+          </Stack>
+        )}
       </Modal>
     </div>
   )

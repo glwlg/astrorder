@@ -306,6 +306,18 @@ func (s *Service) handleDiarizedMeetingStream(conn *websocket.Conn, r *http.Requ
 
 	profiles, _ := s.speakerProfiles.List(ctx)
 	diarizer := newMeetingDiarizer("", s.voiceprint, s.sessionCache, profiles)
+	if s.options.Store != nil {
+		if pref, err := s.options.Store.GetPreference(ctx, "noosphere:identity"); err == nil && pref.Exists && pref.Value != nil {
+			if raw, mErr := json.Marshal(pref.Value); mErr == nil {
+				var id struct {
+					OwnerName string `json:"owner_name"`
+				}
+				if json.Unmarshal(raw, &id) == nil && strings.TrimSpace(id.OwnerName) != "" {
+					diarizer.SetSelfSpeakerName(id.OwnerName)
+				}
+			}
+		}
+	}
 	unregisterDiarizer := s.registerDiarizer(diarizer)
 	defer unregisterDiarizer()
 
@@ -529,7 +541,7 @@ func (s *Service) handleDiarizedMeetingStream(conn *websocket.Conn, r *http.Requ
 							}
 							previewSpeaker := ""
 							if trackName == "mic" && diarizer.IsSystemTrackActive() {
-								previewSpeaker = "我"
+								previewSpeaker = diarizer.SelfSpeakerLabel()
 							}
 							_ = sendJSON(map[string]any{
 								"type":    "transcript",

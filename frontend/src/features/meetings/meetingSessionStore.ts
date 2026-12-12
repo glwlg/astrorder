@@ -5,6 +5,7 @@ import {
   resolveWsAuthToken,
   type LocalVoicePluginStatus,
   type MeetingActionItem,
+  type MeetingAttachment,
   type MeetingRecord,
   type MeetingSettings,
   type MeetingTopic,
@@ -328,6 +329,7 @@ export interface MeetingCrashDraft {
   decisions?: string[]
   risks?: string[]
   actionItems?: MeetingActionItem[]
+  attachments?: MeetingAttachment[]
   minutesMarkdown?: string
   updatedAt?: number
 }
@@ -342,7 +344,8 @@ export function readCrashDraftSnapshot(): MeetingCrashDraft | null {
       (Array.isArray(parsed.segments) && parsed.segments.length > 0) ||
       Boolean(parsed.liveText?.trim()) ||
       Boolean(parsed.summary?.trim()) ||
-      Boolean(parsed.minutesMarkdown?.trim())
+      Boolean(parsed.minutesMarkdown?.trim()) ||
+      (Array.isArray(parsed.attachments) && parsed.attachments.length > 0)
     return hasData ? parsed : null
   } catch {
     return null
@@ -353,7 +356,7 @@ function writeCrashDraftSnapshot() {
   if (typeof localStorage === 'undefined') return
   const st = useMeetingSessionStore.getState()
   const transcript = segmentsToTranscript(st.segments, st.liveText, st.liveStartSec).trim()
-  if (!transcript && !st.summary.trim() && !st.minutesMarkdown.trim()) return
+  if (!transcript && !st.summary.trim() && !st.minutesMarkdown.trim() && st.attachments.length === 0) return
   try {
     localStorage.setItem(
       DRAFT_BACKUP_STORAGE_KEY,
@@ -373,6 +376,7 @@ function writeCrashDraftSnapshot() {
         decisions: st.decisions,
         risks: st.risks,
         actionItems: st.actionItems,
+        attachments: st.attachments,
         minutesMarkdown: st.minutesMarkdown,
         updatedAt: Date.now(),
       }),
@@ -725,6 +729,8 @@ export interface MeetingSessionState {
   decisions: string[]
   risks: string[]
   actionItems: MeetingActionItem[]
+  attachments: MeetingAttachment[]
+  uploadingAttachments: boolean
   minutesMarkdown: string
   modelName: string
   meetingCompleted: boolean
@@ -825,6 +831,8 @@ export interface MeetingSessionState {
   ) => Promise<void>
   addActionItem: (text: string, owner: string, dueDate: string) => void
   removeActionItem: (id: string) => void
+  uploadMeetingAttachments: (files: File[]) => Promise<void>
+  removeMeetingAttachment: (id: string) => void
   restoreCrashDraft: () => boolean
   dismissCrashDraft: () => void
 
@@ -852,6 +860,8 @@ function initialStateSnapshot() {
     decisions: [] as string[],
     risks: [] as string[],
     actionItems: [] as MeetingActionItem[],
+    attachments: [] as MeetingAttachment[],
+    uploadingAttachments: false,
     minutesMarkdown: '',
     modelName: '',
     meetingCompleted: false,
@@ -1714,6 +1724,7 @@ export const useMeetingSessionStore = create<MeetingSessionState>((set, get) => 
           decisions: overrides?.decisions ?? cur.decisions,
           risks: overrides?.risks ?? cur.risks,
           action_items: overrides?.action_items ?? cur.actionItems,
+          attachments: overrides?.attachments ?? cur.attachments,
           model: overrides?.model ?? cur.modelName,
           completed: resolvedCompleted,
         })
@@ -1724,6 +1735,7 @@ export const useMeetingSessionStore = create<MeetingSessionState>((set, get) => 
           title: prev.title.trim() ? prev.title : saved.title,
           rawTranscript: fullTranscript,
           actionItems: saved.action_items || prev.actionItems,
+          attachments: saved.attachments ?? prev.attachments,
           savedMeetings: [saved, ...prev.savedMeetings.filter((m) => m.id !== saved.id)],
           autoSaveState: 'saved',
           lastSavedAt: nowClockString(),
@@ -1935,6 +1947,8 @@ export const useMeetingSessionStore = create<MeetingSessionState>((set, get) => 
       decisions: [],
       risks: [],
       actionItems: [],
+      attachments: [],
+      uploadingAttachments: false,
       minutesMarkdown: '',
       modelName: '',
       meetingCompleted: false,
@@ -1982,6 +1996,8 @@ export const useMeetingSessionStore = create<MeetingSessionState>((set, get) => 
       decisions: rec.decisions || [],
       risks: rec.risks || [],
       actionItems: rec.action_items || [],
+      attachments: rec.attachments || [],
+      uploadingAttachments: false,
       minutesMarkdown: rec.minutes_markdown || '',
       modelName: rec.model || '',
       meetingCompleted: true,
@@ -2270,6 +2286,78 @@ export const useMeetingSessionStore = create<MeetingSessionState>((set, get) => 
     scheduleDebouncedAutoSave()
   },
 
+  uploadMeetingAttachments: async (files) => {
+    if (!files || files.length === 0) return
+    set({ uploadingAttachments: true })
+    const added: MeetingAttachment[] = []
+    const failures: string[] = []
+    try {
+      for (const rawFile of files) {
+        try {
+          const uploadFile =
+            rawFile.name && rawFile.name.trim()
+              ? rawFile
+              : new File([rawFile], `clipboard-${Date.now()}.png`, { type: rawFile.type || 'image/png' })
+          const uploaded = await api.uploadAttachment(uploadFile)
+          if (uploaded?.id && uploaded?.url) {
+            added.push({
+              id: uploaded.id,
+              name: uploaded.name || uploadFile.name,
+              media_type: uploaded.media_type || uploadFile.type || 'application/octet-stream',
+              url: uploaded.url,
+              size_bytes: uploadFile.size,
+              created_at: new Date().toISOString(),
+            })
+          }
+        } catch (err) {
+          failures.push(`${rawFile.name || '文件'}: ${err instanceof Error ? err.message : '上传失败'}`)
+        }
+      }
+      if (added.length > 0) {
+        set((prev) => {
+          const seen = new Set(prev.attachments.map((a) => a.id))
+          const next = [...prev.attachments]
+          for (const item of added) {
+            if (!seen.has(item.id)) {
+              seen.add(item.id)
+              next.push(item)
+            }
+          }
+          return { attachments: next }
+        })
+        writeCrashDraftSnapshot()
+        if (get().activeId) {
+          void get().persistCurrentMeeting(undefined, true)
+        } else {
+          scheduleDebouncedAutoSave()
+        }
+        notifications.show({
+          color: 'teal',
+          message: `已添加 ${added.length} 个会议附件`,
+        })
+      }
+      if (failures.length > 0) {
+        notifications.show({
+          color: 'red',
+          title: '部分附件上传失败',
+          message: failures.slice(0, 2).join('；'),
+        })
+      }
+    } finally {
+      set({ uploadingAttachments: false })
+    }
+  },
+
+  removeMeetingAttachment: (id) => {
+    set((prev) => ({ attachments: prev.attachments.filter((a) => a.id !== id) }))
+    writeCrashDraftSnapshot()
+    if (get().activeId) {
+      void get().persistCurrentMeeting(undefined, true)
+    } else {
+      scheduleDebouncedAutoSave()
+    }
+  },
+
   restoreCrashDraft: () => {
     if (get().recordState !== 'idle') return false
     const draft = readCrashDraftSnapshot()
@@ -2295,6 +2383,7 @@ export const useMeetingSessionStore = create<MeetingSessionState>((set, get) => 
       decisions: draft.decisions || [],
       risks: draft.risks || [],
       actionItems: draft.actionItems || [],
+      attachments: draft.attachments || [],
       minutesMarkdown: draft.minutesMarkdown || '',
       meetingCompleted: true,
       autoSaveState: 'idle',

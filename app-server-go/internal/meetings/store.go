@@ -218,6 +218,7 @@ func (h *handler) decoratePublicSettings(ctx context.Context, raw MeetingSetting
 	pub.GlobalModel = globalModel
 	pub.GlobalProviderName = globalCfg.ProviderName
 	pub.GlobalConfigured = globalReady
+	pub.OwnerName = loadMeetingOwnerIdentity(ctx, h.store).OwnerName
 
 	switch pub.ModelSource {
 	case "provider":
@@ -471,6 +472,35 @@ func (h *handler) saveMeeting(ctx context.Context, rec MeetingRecord) (MeetingRe
 		})
 	}
 	rec.ActionItems = cleanedItems
+
+	cleanedAtts := make([]MeetingAttachment, 0, len(rec.Attachments))
+	seenAtt := make(map[string]bool, len(rec.Attachments))
+	for _, att := range rec.Attachments {
+		id := strings.TrimSpace(att.ID)
+		url := strings.TrimSpace(att.URL)
+		name := strings.TrimSpace(att.Name)
+		if id == "" || name == "" || !strings.HasPrefix(url, "/api/v1/attachments/") || strings.Contains(url, "..") || seenAtt[id] {
+			continue
+		}
+		seenAtt[id] = true
+		created := strings.TrimSpace(att.CreatedAt)
+		if created == "" {
+			created = now
+		}
+		size := att.SizeBytes
+		if size < 0 {
+			size = 0
+		}
+		cleanedAtts = append(cleanedAtts, MeetingAttachment{
+			ID:        id,
+			Name:      name,
+			MediaType: strings.TrimSpace(att.MediaType),
+			URL:       url,
+			SizeBytes: size,
+			CreatedAt: created,
+		})
+	}
+	rec.Attachments = cleanedAtts
 
 	recordsMu.Lock()
 	list, err := loadMeetingsFromStore(ctx, h.store)
