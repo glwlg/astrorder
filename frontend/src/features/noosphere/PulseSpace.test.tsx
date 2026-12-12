@@ -522,8 +522,50 @@ describe('PulseSpace realm-adaptive layout', () => {
       ],
     })
 
+    expect(screen.getByRole('heading', { name: '待收入识海' })).toBeInTheDocument()
     expect(screen.getByText(/上次深度整理/)).toBeInTheDocument()
     expect(screen.getByText(/由工作域识海会话提炼独立知识点/)).toBeInTheDocument()
     expect(screen.getByText(/来源：识海深度梳理（K8s 集群存储架构评审）/)).toBeInTheDocument()
+    expect(screen.getByText('夜间整理')).toBeInTheDocument()
+  })
+
+  it('distinguishes daytime real-time captured meeting proposals from nightly consolidation items', () => {
+    renderPulse('realm_work', {
+      proposals: [
+        {
+          id: 'prop_day_mtg',
+          realm_id: 'realm_work',
+          kind: 'memory',
+          status: 'pending',
+          title: '会议沉淀：跨云专线方案确认会',
+          summary: '确定主备两条专线架构。',
+          confidence: 0.88,
+          payload: {},
+          provenance: {
+            source_type: 'meeting',
+            source_title: '跨云专线方案确认会',
+          },
+          created_at: '2026-12-11T09:46:31Z',
+        },
+        {
+          id: 'prop_night_rule',
+          realm_id: 'realm_work',
+          kind: 'principle',
+          status: 'pending',
+          title: '专线验收标准',
+          summary: '上线前必须完成主备切换压测。',
+          confidence: 0.91,
+          payload: {},
+          provenance: {
+            source_type: 'nightly_agent',
+            source_title: '夜间深度整理',
+          },
+          created_at: '2026-12-11T03:00:00Z',
+        },
+      ],
+    })
+
+    expect(screen.getByText('实时捕获')).toBeInTheDocument()
+    expect(screen.getByText('夜间整理')).toBeInTheDocument()
   })
 })

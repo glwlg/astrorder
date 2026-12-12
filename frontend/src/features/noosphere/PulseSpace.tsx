@@ -1472,9 +1472,9 @@ export function PulseSpace({
               : '各域'
     if (nightlySchedule?.enabled) {
       if (nightlySchedule.last_run_at) {
-        return `上次深度整理 ${formatNightlyTimestamp(nightlySchedule.last_run_at)} · 由${realmScopeLabel}识海会话提炼独立知识点（每日 ${schedTime}）`
+        return `日间自动捕获 + 每日 ${schedTime} 夜间整理 · 上次深度整理 ${formatNightlyTimestamp(nightlySchedule.last_run_at)} · 由${realmScopeLabel}识海会话提炼独立知识点`
       }
-      return `每日 ${schedTime} 由${realmScopeLabel}识海会话通读上下文提炼自包含知识点`
+      return `日间自动捕获 + 每日 ${schedTime} 由${realmScopeLabel}识海会话通读上下文提炼自包含知识点`
     }
     if (latestDream && latestDream.scanned_sessions === 0) {
       return `上次整理 ${formatNightlyTimestamp(latestDream.ran_at)} · 校验 ${latestDream.scanned_meetings} 会议 / 发现 ${latestDream.latent_relations_found} 条新关联`
@@ -1492,19 +1492,19 @@ export function PulseSpace({
   })()
 
   const nightlyCard = (
-    <section className="noo-card noo-dream-card" aria-label="夜间整理与待确认记忆">
+    <section className="noo-card noo-dream-card" aria-label="待收入识海与夜间整理队列">
       <div className="noo-card-head-row">
         <div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <SkeuoIcon name="theme-moon" size={22} />
             <h2 className="noo-card-title">
               {realmMode === 'life'
-                ? '夜间整理（仅生活域）'
+                ? '待收入识海（仅生活域）'
                 : realmMode === 'invest'
-                  ? '夜间整理（仅投资域）'
+                  ? '待收入识海（仅投资域）'
                   : realmMode === 'custom'
-                    ? `夜间整理（仅${activeRealm?.name || '本域'}）`
-                    : '夜间整理'}
+                    ? `待收入识海（仅${activeRealm?.name || '本域'}）`
+                    : '待收入识海'}
             </h2>
           </div>
           <div className="noo-muted-xs" style={{ marginTop: 3 }}>
@@ -1572,13 +1572,17 @@ export function PulseSpace({
 
       {overview.proposals.length === 0 ? (
         <div className="noo-calm-inline">
-          暂无待确认知识点。本域识海会话会在每日定时整理时，通读完整上下文提炼独立结论与原则呈现在此。
+          暂无待确认记忆。日间新增的会议纪要/待办变更会实时捕获至此，本域识海会话也会在每日夜间整理时深度提炼知识点呈现在此。
         </div>
       ) : (
         <div className="noo-proposal-stream">
           {overview.proposals.slice(0, 6).map((p) => {
             const isEditing = editingProposalId === p.id
             const isProjectBinding = p.kind === 'project_binding'
+            const isNightlyOrigin =
+              p.provenance?.source_type === 'nightly_agent' ||
+              p.provenance?.source_type === 'nightly_dreamer' ||
+              p.provenance?.source_type === 'dreamer'
             const payload = (p.payload || {}) as Record<string, unknown>
             const bindingProjectName =
               typeof payload.project_name === 'string' ? payload.project_name.trim() : ''
@@ -1631,6 +1635,9 @@ export function PulseSpace({
                             {p.kind === 'relation' ? '新关联' : p.kind === 'principle' ? '原则强化' : '记忆沉淀'}
                           </span>
                         )}
+                        <span className={`noo-mini-tag${isNightlyOrigin ? ' is-cobalt' : ''}`}>
+                          {isNightlyOrigin ? '夜间整理' : '实时捕获'}
+                        </span>
                         <span className="noo-proposal-title">
                           {p.title.replace(/^\[\s*\]\s*/, '').replace(/\*\*|__/g, '')}
                         </span>

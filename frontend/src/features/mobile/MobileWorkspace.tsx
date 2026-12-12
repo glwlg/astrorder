@@ -326,9 +326,17 @@ export function MobileWorkspace() {
     },
     enabled: noosphereAvatarPluginEnabled,
     staleTime: 15_000,
-    refetchOnWindowFocus: false,
+    refetchOnWindowFocus: true,
     retry: false,
   })
+  const prevConnForConciergeRef = useRef(connection)
+  useEffect(() => {
+    const prev = prevConnForConciergeRef.current
+    prevConnForConciergeRef.current = connection
+    if (noosphereAvatarPluginEnabled && prev !== 'connected' && connection === 'connected' && !conciergeQuery.data) {
+      void conciergeQuery.refetch()
+    }
+  }, [connection, noosphereAvatarPluginEnabled])
   const noosphereBound = noosphereAvatarPluginEnabled && Boolean(conciergeQuery.data?.bound_mode)
   const navigableSessions = useMemo(() => {
     const openKeys = new Set(openState.data?.items.map(s => scopeKey(s.agent_id, s.id)))

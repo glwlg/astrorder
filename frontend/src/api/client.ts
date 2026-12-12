@@ -3378,6 +3378,15 @@ export interface MeetingTopic {
   detail: string
 }
 
+export interface MeetingAttachment {
+  id: string
+  name: string
+  media_type: string
+  url: string
+  size_bytes?: number
+  created_at?: string
+}
+
 export interface MeetingRecord {
   id: string
   title: string
@@ -3394,6 +3403,7 @@ export interface MeetingRecord {
   decisions?: string[]
   risks?: string[]
   action_items: MeetingActionItem[]
+  attachments?: MeetingAttachment[]
   model?: string
   completed?: boolean
   created_at?: string
@@ -3560,6 +3570,7 @@ export interface MeetingSettings {
   global_model?: string
   global_provider_name?: string
   global_configured: boolean
+  owner_name?: string
 }
 
 export interface MeetingSettingsTestResponse {

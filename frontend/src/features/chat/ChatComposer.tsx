@@ -62,6 +62,7 @@ export function interpretGatewayError(rawError?: string | null): InterpretedGate
     lower.includes('rate_limit') ||
     lower.includes('429') ||
     lower.includes('insufficient_quota') ||
+    lower.includes('allowance') ||
     lower.includes('额度') ||
     lower.includes('超出限额')
   ) {
@@ -276,10 +277,12 @@ export const ChatComposer = memo(function ChatComposer({
   const submittingRef = useRef(false)
   const [error, setError] = useState<string | null>(null)
   const [submittedCommandId, setSubmittedCommandId] = useState<string | null>(null)
+  const [dismissedFailedCommandId, setDismissedFailedCommandId] = useState<string | null>(null)
   const [recoveryDraft, setRecoveryDraft] = useState<DraftState | null>(null)
   useEffect(() => {
     let mounted = true
     setRecoveryDraft(null)
+    setDismissedFailedCommandId(null)
     void draftStorage.load(`sending:${scopeKey(session.agent_id, session.id)}`).then(saved => {
       if (mounted && saved) setRecoveryDraft(saved)
     }).catch(nextError => { if (mounted) setError(errorMessage(nextError)) })
@@ -484,8 +487,22 @@ export const ChatComposer = memo(function ChatComposer({
   // 执行中且输入为空时停止；有草稿时先排队，由用户显式选择是否立即引导。
   const isStopAction = busy && !hasDraft
   const submittedCommand = submittedCommandId ? commands.find((item) => item.id === submittedCommandId) : undefined
-  const submittedCommandError = submittedCommand && (submittedCommand.state === 'failed' || submittedCommand.state === 'unknown')
-    ? submittedCommand.error || (submittedCommand.state === 'failed' ? '原生命令执行失败。' : '原生命令执行结果未确认。')
+  const latestSendCommand = useMemo(() => {
+    let latest: Command | undefined
+    for (const item of commands) {
+      if (item.action !== 'send') continue
+      if (!latest || item.created_at > latest.created_at) latest = item
+    }
+    return latest
+  }, [commands])
+  const failedSessionCommand = !submittedCommand && latestSendCommand && latestSendCommand.state === 'failed' && latestSendCommand.error && latestSendCommand.id !== dismissedFailedCommandId
+    ? latestSendCommand
+    : undefined
+  const activeFailedCommand = submittedCommand && (submittedCommand.state === 'failed' || submittedCommand.state === 'unknown')
+    ? submittedCommand
+    : failedSessionCommand
+  const submittedCommandError = activeFailedCommand
+    ? activeFailedCommand.error || (activeFailedCommand.state === 'failed' ? '原生命令执行失败。' : '原生命令执行结果未确认。')
     : null
   const visibleError = error || submittedCommandError
 
@@ -1277,9 +1294,18 @@ ${draft.text}` : entry.payload.text)
             <InlineNotice
               alert
               title={parsed?.isKnownGatewayIssue ? parsed.title : '请求未完成'}
-              onClose={() => { setError(null); setSubmittedCommandId(null) }}
+              onClose={() => {
+                setError(null)
+                setSubmittedCommandId(null)
+                if (activeFailedCommand?.id) setDismissedFailedCommandId(activeFailedCommand.id)
+              }}
             >
               <div>{parsed?.description || visibleError}</div>
+              {parsed?.isKnownGatewayIssue && visibleError !== parsed.description && (
+                <Text size="xs" c="dimmed" mt={4} style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
+                  {visibleError}
+                </Text>
+              )}
               {parsed?.type === 'quota' && (
                 <Group gap="xs" mt={6} wrap="wrap">
                   <Text size="xs" c="dimmed">

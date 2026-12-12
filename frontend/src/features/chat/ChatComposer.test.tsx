@@ -549,6 +549,39 @@ it('interprets server disconnection gracefully', () => {
   expect(parsed?.title).toBe('网关服务断开或连接超时')
 })
 
+it('interprets Google AI Ultra allowance exhaustion and surfaces latest failed send after remount', async () => {
+  const raw = "Google AI Ultra plan rejected the request. Provider said: You've reached your monthly Google AI Ultra allowance in third-party apps."
+  const parsed = interpretGatewayError(raw)
+  expect(parsed?.type).toBe('quota')
+  expect(parsed?.title).toBe('当前模型额度已用完或请求受限')
+
+  useAstrorderStore.getState().resetRuntime()
+  vi.spyOn(api, 'getSessionModel').mockResolvedValue({ model: 'gemini-4-neon', provider: 'google-ai-ultra' })
+  useAstrorderStore.getState().mergeCommands([{
+    id: 'failed-send-after-switch',
+    agent_id: session.agent_id,
+    session_id: session.id,
+    action: 'send',
+    state: 'failed',
+    text: '好了吗',
+    attachments: [],
+    created_at: '2026-12-11T13:31:13Z',
+    target_id: null,
+    error: raw,
+  }])
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  render(
+    <MantineProvider>
+      <QueryClientProvider client={client}>
+        <ChatComposer session={session} agent={agent} />
+      </QueryClientProvider>
+    </MantineProvider>,
+  )
+  expect(await screen.findByText('当前模型额度已用完或请求受限')).toBeInTheDocument()
+  expect(screen.getByText(raw)).toBeInTheDocument()
+  client.clear()
+})
+
 
 it('calibrates Grok capabilities: hides image paste hint, rejects image attachments, and allows text files', async () => {
   const grokAgent: Agent = {
