@@ -452,6 +452,17 @@ func TestBrowserEvalInlineExprAndBuiltInActionCommands(t *testing.T) {
 			},
 		},
 		{
+			name:           "open url with no-adopt",
+			args:           []string{"browser", "open", "--url", "https://example.com", "--no-adopt"},
+			wantCapability: "browser.action",
+			wantAction:     "open",
+			checkInput: func(t *testing.T, input map[string]any) {
+				if input["url"] != "https://example.com" || input["no_adopt"] != true {
+					t.Fatalf("input = %#v", input)
+				}
+			},
+		},
+		{
 			name:           "snapshot with selector",
 			args:           []string{"browser", "snapshot", "--selector", "#app", "--max-elements", "30"},
 			wantCapability: "browser.action",
@@ -522,6 +533,39 @@ func TestBrowserEvalInlineExprAndBuiltInActionCommands(t *testing.T) {
 			args:           []string{"browser", "tabs", "--select", "tab-2"},
 			wantCapability: "browser.action",
 			wantAction:     "select_tab",
+			checkInput: func(t *testing.T, input map[string]any) {
+				if input["target_id"] != "tab-2" {
+					t.Fatalf("input = %#v", input)
+				}
+			},
+		},
+		{
+			name:           "tabs adopt by target id",
+			args:           []string{"browser", "tabs", "--adopt", "unowned-1"},
+			wantCapability: "browser.action",
+			wantAction:     "adopt_tab",
+			checkInput: func(t *testing.T, input map[string]any) {
+				if input["target_id"] != "unowned-1" {
+					t.Fatalf("input = %#v", input)
+				}
+			},
+		},
+		{
+			name:           "tabs adopt by url",
+			args:           []string{"browser", "tabs", "--adopt-url", "https://oa.corp.com"},
+			wantCapability: "browser.action",
+			wantAction:     "adopt_tab",
+			checkInput: func(t *testing.T, input map[string]any) {
+				if input["url"] != "https://oa.corp.com" {
+					t.Fatalf("input = %#v", input)
+				}
+			},
+		},
+		{
+			name:           "tabs detach",
+			args:           []string{"browser", "tabs", "--detach", "tab-2"},
+			wantCapability: "browser.action",
+			wantAction:     "detach_tab",
 			checkInput: func(t *testing.T, input map[string]any) {
 				if input["target_id"] != "tab-2" {
 					t.Fatalf("input = %#v", input)

@@ -725,10 +725,11 @@ func buildCommands() *commandDefinition {
 
 	browserOpen := &commandDefinition{
 		name: "open",
-		help: "Open a URL in this session's browser tab",
+		help: "Open a URL in this session's browser tab (auto-adopts matching unowned tab unless --new-tab or --no-adopt is set)",
 		options: []optionDefinition{
 			{name: "url", flags: []string{"--url"}, metavar: "URL", kind: kindString, required: true, help: "Target http/https URL"},
 			{name: "new_tab", flags: []string{"--new-tab"}, kind: kindBool, help: "Open in a new tab"},
+			{name: "no_adopt", flags: []string{"--no-adopt"}, kind: kindBool, help: "Do not auto-adopt an existing unowned browser tab"},
 			browserTargetOpt,
 			browserSessionOpt,
 		},
@@ -736,6 +737,9 @@ func buildCommands() *commandDefinition {
 			payload := map[string]any{"action": "open", "url": values["url"]}
 			if newTab, _ := values["new_tab"].(bool); newTab {
 				payload["new_tab"] = true
+			}
+			if noAdopt, _ := values["no_adopt"].(bool); noAdopt {
+				payload["no_adopt"] = true
 			}
 			return "browser.action", withBrowserScope(payload, values), nil
 		},
@@ -909,10 +913,13 @@ func buildCommands() *commandDefinition {
 
 	browserTabs := &commandDefinition{
 		name: "tabs",
-		help: "List, create, select, or close tabs in this browser session",
+		help: "List (including unowned tabs), create, select, adopt, detach, or close tabs in this browser session",
 		options: []optionDefinition{
 			{name: "new_url", flags: []string{"--new"}, metavar: "URL", kind: kindString, help: "Open a new tab (pass URL or about:blank)"},
 			{name: "select_id", flags: []string{"--select"}, metavar: "TARGET_ID", kind: kindString, help: "Switch active tab to TARGET_ID"},
+			{name: "adopt_id", flags: []string{"--adopt"}, metavar: "TARGET_ID", kind: kindString, help: "Adopt an existing unowned tab TARGET_ID into this session without reloading"},
+			{name: "adopt_url", flags: []string{"--adopt-url"}, metavar: "URL", kind: kindString, help: "Adopt an existing unowned tab matching URL without reloading"},
+			{name: "detach_id", flags: []string{"--detach"}, metavar: "TARGET_ID", kind: kindString, help: "Release ownership of TARGET_ID without closing the tab"},
 			{name: "close_id", flags: []string{"--close"}, metavar: "TARGET_ID", kind: kindString, help: "Close tab TARGET_ID"},
 			browserSessionOpt,
 		},
@@ -924,6 +931,15 @@ func buildCommands() *commandDefinition {
 			} else if sid, ok := values["select_id"].(string); ok && sid != "" {
 				payload["action"] = "select_tab"
 				payload["target_id"] = sid
+			} else if aid, ok := values["adopt_id"].(string); ok && aid != "" {
+				payload["action"] = "adopt_tab"
+				payload["target_id"] = aid
+			} else if aurl, ok := values["adopt_url"].(string); ok && aurl != "" {
+				payload["action"] = "adopt_tab"
+				payload["url"] = aurl
+			} else if did, ok := values["detach_id"].(string); ok && did != "" {
+				payload["action"] = "detach_tab"
+				payload["target_id"] = did
 			} else if cid, ok := values["close_id"].(string); ok && cid != "" {
 				payload["action"] = "close_tab"
 				payload["target_id"] = cid

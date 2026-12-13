@@ -318,13 +318,16 @@ func (p *fakePublisher) Publish(ctx context.Context, name string, data map[strin
 
 func TestBrowserRegistrationContract(t *testing.T) {
 	registrations := Registrations()
-	if len(registrations) != 13 {
-		t.Fatalf("expected 13 browser registrations, got %d", len(registrations))
+	if len(registrations) != 16 {
+		t.Fatalf("expected 16 browser registrations, got %d", len(registrations))
 	}
 
 	foundScreenshot := false
 	foundNavigate := false
 	foundProxy := false
+	foundUnowned := false
+	foundAdopt := false
+	foundDetach := false
 
 	for _, r := range registrations {
 		if r.Kind != "http" || r.Auth != "browser" || r.Owner != "go-app" {
@@ -339,9 +342,18 @@ func TestBrowserRegistrationContract(t *testing.T) {
 		if r.Path == "/api/v1/browser/proxy" && r.Method == http.MethodPost {
 			foundProxy = true
 		}
+		if r.Path == "/api/v1/browser/tabs/unowned" && r.Method == http.MethodGet {
+			foundUnowned = true
+		}
+		if r.Path == "/api/v1/browser/tabs/adopt" && r.Method == http.MethodPost {
+			foundAdopt = true
+		}
+		if r.Path == "/api/v1/browser/tabs/detach" && r.Method == http.MethodPost {
+			foundDetach = true
+		}
 	}
 
-	if !foundScreenshot || !foundNavigate || !foundProxy {
+	if !foundScreenshot || !foundNavigate || !foundProxy || !foundUnowned || !foundAdopt || !foundDetach {
 		t.Errorf("missing core browser registrations")
 	}
 }
@@ -360,6 +372,12 @@ func TestMatchesRoute(t *testing.T) {
 		{http.MethodPost, "/api/v1/browser/proxy", true},
 		{http.MethodPost, "/api/v1/system/open-browser", true},
 		{http.MethodGet, "/api/v1/system/open-browser", false},
+		{http.MethodGet, "/api/v1/browser/tabs/unowned", true},
+		{http.MethodPost, "/api/v1/browser/tabs/unowned", false},
+		{http.MethodPost, "/api/v1/browser/tabs/adopt", true},
+		{http.MethodGet, "/api/v1/browser/tabs/adopt", false},
+		{http.MethodPost, "/api/v1/browser/tabs/detach", true},
+		{http.MethodGet, "/api/v1/browser/tabs/detach", false},
 		{http.MethodGet, "/api/v1/other", false},
 	}
 

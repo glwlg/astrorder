@@ -75,10 +75,11 @@ type Options struct {
 
 // Tab represents an open tab in the browser.
 type Tab struct {
-	ID     string `json:"id"`
-	Title  string `json:"title"`
-	URL    string `json:"url"`
-	Active bool   `json:"active"`
+	ID      string `json:"id"`
+	Title   string `json:"title"`
+	URL     string `json:"url"`
+	Active  bool   `json:"active"`
+	Adopted bool   `json:"adopted,omitempty"`
 }
 
 // TabsInfo holds tabs information for a session.
@@ -90,18 +91,20 @@ type TabsInfo struct {
 
 // Snapshot represents a captured mirror state.
 type Snapshot struct {
-	URL            string  `json:"url"`
-	Title          string  `json:"title"`
-	Screenshot     string  `json:"screenshot"`
-	MimeType       string  `json:"mime_type"`
-	Revision       int64   `json:"revision"`
-	CapturedAt     float64 `json:"captured_at"`
-	SessionKey     string  `json:"session_key"`
-	TargetID       string  `json:"target_id,omitempty"`
-	ActiveTargetID string  `json:"active_target_id,omitempty"`
-	Tabs           []Tab   `json:"tabs"`
-	ErrorCount     int     `json:"error_count"`
-	VisualGuard    any     `json:"visual_guard,omitempty"`
+	URL               string  `json:"url"`
+	Title             string  `json:"title"`
+	Screenshot        string  `json:"screenshot"`
+	MimeType          string  `json:"mime_type"`
+	Revision          int64   `json:"revision"`
+	CapturedAt        float64 `json:"captured_at"`
+	SessionKey        string  `json:"session_key"`
+	TargetID          string  `json:"target_id,omitempty"`
+	ActiveTargetID    string  `json:"active_target_id,omitempty"`
+	Tabs              []Tab   `json:"tabs"`
+	ErrorCount        int     `json:"error_count"`
+	Adopted           bool    `json:"adopted,omitempty"`
+	SkippedNavigation bool    `json:"skipped_navigation,omitempty"`
+	VisualGuard       any     `json:"visual_guard,omitempty"`
 }
 
 // LogEntry represents a console/network/error log.

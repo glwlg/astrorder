@@ -69,6 +69,7 @@ type BrowserTaskRequest struct {
 	Inputs            map[string]string `json:"inputs,omitempty"`
 	MaxSteps          int               `json:"max_steps,omitempty"`
 	Reset             bool              `json:"reset,omitempty"`
+	NoAdopt           bool              `json:"no_adopt,omitempty"`
 	IncludeScreenshot bool              `json:"include_screenshot,omitempty"`
 	SessionKey        string            `json:"session_key"`
 }
@@ -79,6 +80,7 @@ type BrowserTaskResult struct {
 	Status             string           `json:"status"`
 	BrowserSession     string           `json:"browser_session,omitempty"`
 	Resumed            bool             `json:"resumed"`
+	Adopted            bool             `json:"adopted,omitempty"`
 	URL                string           `json:"url"`
 	Title              string           `json:"title"`
 	VisibleText        string           `json:"visible_text"`

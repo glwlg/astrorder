@@ -7,7 +7,13 @@ function syncBinding() {
   lastMarker = marker
   chrome.runtime.sendMessage({ type: 'astrorder.bind', marker }).catch(() => { lastMarker = '' })
 }
+function syncUnbind() {
+  if (typeof window.name === 'string' && window.name.startsWith('astrorder:')) return
+  lastMarker = ''
+  chrome.runtime.sendMessage({ type: 'astrorder.unbind' }).catch(() => {})
+}
 window.addEventListener('astrorder:session-bound', syncBinding)
+window.addEventListener('astrorder:session-unbound', syncUnbind)
 window.addEventListener('pageshow', syncBinding)
 setInterval(syncBinding, 1000)
 syncBinding()

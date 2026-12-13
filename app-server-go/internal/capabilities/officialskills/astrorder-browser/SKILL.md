@@ -31,7 +31,8 @@ Session IDs come dynamically from the runtime. Do not read, print, set, forward,
 Use the built-in subcommands directly without writing temporary `.js` or `.json` files:
 
 ```bash
-# Open a URL (waits for document.readyState == complete; add --new-tab to open in a new tab)
+# Open a URL (auto-adopts a matching unowned logged-in tab without reloading when already on that site;
+# add --new-tab to force a fresh tab, or --no-adopt to disable auto-adoption)
 aoa browser open --url "https://example.com"
 
 # Inspect visible text + numbered interactive elements (refs e1, e2, ...)
@@ -46,10 +47,14 @@ aoa browser click --selector "#submit-btn"
 aoa browser fill --ref e2 --value "hello" --submit
 aoa browser fill --label "搜索" --value "astrorder"
 
-# Keyboard, scroll, wait, history, tabs, and diagnostics
+# Keyboard, scroll, wait, history, tabs (including adopting/detaching unowned tabs), and diagnostics
 aoa browser press --key "Enter"             # or Escape, Tab, Control+a
 aoa browser scroll --direction down --amount 600
 aoa browser wait --text "加载完成" --timeout 15000
+aoa browser tabs                            # returns both owned `tabs` and available `unowned_tabs`
+aoa browser tabs --adopt <target_id>        # adopt an existing unowned tab without reloading (preserves login!)
+aoa browser tabs --adopt-url "https://..."  # adopt the best matching unowned tab without reloading
+aoa browser tabs --detach <target_id>       # release ownership without closing the user's browser tab
 aoa browser tabs [--new "https://example.com" | --select <id> | --close <id>]
 aoa browser diagnostics
 aoa browser back | forward | reload
@@ -108,6 +113,7 @@ aoa browser visual-check --image /tmp/before.png,/tmp/after.png --context "Dark 
 
 ## Best Practices
 - Built-in `browser open / snapshot / click / fill / press / scroll / wait / tabs / diagnostics / eval / screenshot` all work directly with **zero extra model API key or gateway required**.
+- **Adopt pre-logged-in tabs instead of forcing re-login**: `aoa browser open --url <url>` and `browser.run` automatically adopt an existing unowned same-origin tab (skipping reload when the tab is already on that site root or exact URL so per-tab `sessionStorage` / SPA login state stays intact). When the user says they already logged in — or an SSO redirect changed the domain — run `aoa browser tabs` first to inspect `unowned_tabs`, then call `aoa browser tabs --adopt <target_id>` to take over that exact tab without reloading. Use `aoa browser tabs --detach <target_id>` if you need to hand a tab back without closing it.
 - Start interactive flows with `browser open` + `browser snapshot`, then drive elements using `--ref eN` (re-run `browser snapshot` after page navigations).
 - Use `browser eval --expr "..."` for quick one-line queries and `--script-file <path>` for multi-line DOM extraction.
 - For complex autonomous multi-step workflows, you may try `browser.run`; if `browser.run` fails because no OpenAI-compatible HTTP model is configured (e.g., the user uses Agent key-less direct-connect), **automatically fall back to the built-in `browser` commands** instead of stopping to ask the user for a gateway or API key.

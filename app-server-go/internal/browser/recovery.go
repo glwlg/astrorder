@@ -59,6 +59,8 @@ func (m *SessionManager) recoverSessionTargets(ctx context.Context, sessionKey, 
 		// A target added after discovery started was not part of the snapshot.
 		if pageIDs[id] || !observed[id] {
 			kept = append(kept, id)
+		} else {
+			delete(m.adoptedTargets, id)
 		}
 	}
 	if len(kept) == 0 {

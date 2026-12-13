@@ -399,6 +399,12 @@ func compactSnapshotMeta(action string, snap *Snapshot) map[string]any {
 		out["tabs"] = snap.Tabs
 		out["error_count"] = snap.ErrorCount
 		out["session_key"] = snap.SessionKey
+		if snap.Adopted {
+			out["adopted"] = true
+		}
+		if snap.SkippedNavigation {
+			out["skipped_navigation"] = true
+		}
 	}
 	return out
 }
@@ -454,7 +460,10 @@ func (m *SessionManager) ExecuteAction(ctx context.Context, sessionKey, action, 
 		if newTab, _ := input["new_tab"].(bool); newTab {
 			snap, err = m.NewTab(ctx, sessionKey, rawURL)
 		} else {
-			snap, err = m.Navigate(ctx, sessionKey, rawURL, targetID)
+			noAdopt, _ := input["no_adopt"].(bool)
+			snap, err = m.NavigateWithOptions(ctx, sessionKey, rawURL, targetID, NavigateOptions{
+				AllowAdopt: targetID == "" && !noAdopt,
+			})
 		}
 		if err != nil {
 			return nil, nil, err
@@ -466,13 +475,43 @@ func (m *SessionManager) ExecuteAction(ctx context.Context, sessionKey, action, 
 		if err != nil {
 			return nil, nil, err
 		}
+		unowned, _ := m.ListUnownedTabs(ctx)
+		if unowned == nil {
+			unowned = []Tab{}
+		}
 		return map[string]any{
 			"ok":               true,
 			"action":           "tabs",
 			"session_key":      tabs.SessionKey,
 			"active_target_id": tabs.ActiveTargetID,
 			"tabs":             tabs.Tabs,
+			"unowned_tabs":     unowned,
 		}, nil, nil
+
+	case "adopt_tab":
+		var snap *Snapshot
+		var err error
+		if targetID != "" {
+			snap, err = m.AdoptTab(ctx, sessionKey, targetID)
+		} else if rawURL, _ := input["url"].(string); strings.TrimSpace(rawURL) != "" {
+			snap, err = m.AdoptMatchingTab(ctx, sessionKey, rawURL)
+		} else {
+			return nil, nil, errors.New("adopt_tab requires target_id or url")
+		}
+		if err != nil {
+			return nil, nil, err
+		}
+		return compactSnapshotMeta("adopt_tab", snap), snap, nil
+
+	case "detach_tab":
+		if targetID == "" {
+			return nil, nil, errors.New("target_id is required")
+		}
+		snap, err := m.DetachTab(ctx, sessionKey, targetID)
+		if err != nil {
+			return nil, nil, err
+		}
+		return compactSnapshotMeta("detach_tab", snap), snap, nil
 
 	case "new_tab":
 		rawURL, _ := input["url"].(string)

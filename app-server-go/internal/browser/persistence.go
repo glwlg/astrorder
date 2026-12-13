@@ -21,8 +21,9 @@ type TargetStore interface {
 }
 
 type persistedSessionTargets struct {
-	Targets []string `json:"targets"`
-	Active  string   `json:"active,omitempty"`
+	Targets        []string `json:"targets"`
+	Active         string   `json:"active,omitempty"`
+	AdoptedTargets []string `json:"adopted_targets,omitempty"`
 }
 
 type persistedTargetState struct {
@@ -108,6 +109,11 @@ func (m *SessionManager) loadPersistedTargets() {
 			continue
 		}
 		m.sessionTargets[sessionKey] = append(m.sessionTargets[sessionKey], restored...)
+		for _, adoptedID := range entry.AdoptedTargets {
+			if ownsTarget(restored, adoptedID) {
+				m.adoptedTargets[adoptedID] = true
+			}
+		}
 		if entry.Active != "" && ownsTarget(m.sessionTargets[sessionKey], entry.Active) {
 			m.sessionActive[sessionKey] = entry.Active
 		} else if m.sessionActive[sessionKey] == "" {
@@ -128,9 +134,16 @@ func (m *SessionManager) snapshotTargetStateLocked() persistedTargetState {
 		if !ownsTarget(cp, active) {
 			active = cp[len(cp)-1]
 		}
+		var adopted []string
+		for _, id := range cp {
+			if m.adoptedTargets[id] {
+				adopted = append(adopted, id)
+			}
+		}
 		sessions[sessionKey] = persistedSessionTargets{
-			Targets: cp,
-			Active:  active,
+			Targets:        cp,
+			Active:         active,
+			AdoptedTargets: adopted,
 		}
 	}
 	return persistedTargetState{

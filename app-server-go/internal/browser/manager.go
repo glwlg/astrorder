@@ -34,6 +34,8 @@ type SessionManager struct {
 	taskLocks      map[string]chan struct{} // serialize autonomous tasks per session
 	sessionTargets map[string][]string      // sessionKey -> list of targetIDs
 	sessionActive  map[string]string        // sessionKey -> active targetID
+	adopting       map[string]string        // targetID -> sessionKey currently adopting
+	adoptedTargets map[string]bool          // targetID -> true if adopted from user's unowned tab
 
 	screenMu    sync.RWMutex
 	screenshots map[string]*Snapshot // key -> snapshot (keys: sessionKey or sessionKey::targetID)
@@ -61,6 +63,8 @@ func NewSessionManager(devToolsBase string, noAutoExec bool) *SessionManager {
 		taskLocks:      make(map[string]chan struct{}),
 		sessionTargets: make(map[string][]string),
 		sessionActive:  make(map[string]string),
+		adopting:       make(map[string]string),
+		adoptedTargets: make(map[string]bool),
 		screenshots:    make(map[string]*Snapshot),
 		sessionLogs:    make(map[string][]LogEntry),
 	}
@@ -323,6 +327,7 @@ func (m *SessionManager) SessionPage(ctx context.Context, sessionKey string, res
 		if m.sessionActive[sessionKey] == existing.ID {
 			delete(m.sessionActive, sessionKey)
 		}
+		delete(m.adoptedTargets, existing.ID)
 		m.targetMu.Unlock()
 		m.persistTargets()
 		m.screenMu.Lock()
@@ -525,10 +530,11 @@ func (m *SessionManager) ListTabs(ctx context.Context, sessionKey string) (TabsI
 				urlStr = "about:blank"
 			}
 			tabs = append(tabs, Tab{
-				ID:     tid,
-				Title:  title,
-				URL:    urlStr,
-				Active: tid == activeID,
+				ID:      tid,
+				Title:   title,
+				URL:     urlStr,
+				Active:  tid == activeID,
+				Adopted: m.adoptedTargets[tid],
 			})
 		}
 	}
@@ -623,14 +629,31 @@ func (m *SessionManager) CloseSession(ctx context.Context, sessionKey string) er
 		return err
 	}
 	defer releasePage()
-	if _, err := m.sessionPages(ctx, sessionKey, ""); err != nil {
+	pages, err := m.sessionPages(ctx, sessionKey, "")
+	if err != nil {
 		return err
+	}
+	pageByID := make(map[string]PageTarget, len(pages))
+	for _, p := range pages {
+		pageByID[p.ID] = p
 	}
 
 	m.targetMu.Lock()
 	targets := append([]string(nil), m.sessionTargets[sessionKey]...)
+	adopted := make(map[string]bool, len(targets))
+	for _, tid := range targets {
+		if m.adoptedTargets[tid] {
+			adopted[tid] = true
+		}
+	}
 	m.targetMu.Unlock()
 	for _, tid := range targets {
+		if adopted[tid] {
+			if p, ok := pageByID[tid]; ok {
+				m.untagPageBestEffort(ctx, &p)
+			}
+			continue
+		}
 		if err := m.endpoints.ClosePage(ctx, tid); err != nil {
 			return fmt.Errorf("关闭浏览器标签页失败: %w", err)
 		}
@@ -638,6 +661,9 @@ func (m *SessionManager) CloseSession(ctx context.Context, sessionKey string) er
 	m.targetMu.Lock()
 	delete(m.sessionTargets, sessionKey)
 	delete(m.sessionActive, sessionKey)
+	for _, tid := range targets {
+		delete(m.adoptedTargets, tid)
+	}
 	m.targetMu.Unlock()
 	m.persistTargets()
 	m.screenMu.Lock()
@@ -790,6 +816,7 @@ func (m *SessionManager) CloseTab(ctx context.Context, sessionKey string, target
 		} else {
 			m.sessionTargets[sessionKey] = remaining
 		}
+		delete(m.adoptedTargets, targetID)
 		if m.sessionActive[sessionKey] == targetID {
 			if len(remaining) > 0 {
 				m.sessionActive[sessionKey] = remaining[len(remaining)-1]
@@ -884,8 +911,15 @@ func (m *SessionManager) CaptureScreenshot(ctx context.Context, sessionKey strin
 	return m.RememberScreenshot(ctx, sessionKey, shotData.Data, pURL, pTitle, page.ID)
 }
 
-// Navigate navigates a session tab to a URL.
+// Navigate navigates a session tab to a URL. When targetID is empty, it prefers
+// an already-owned tab on the same origin or adopts a matching unowned tab
+// before creating a new tab.
 func (m *SessionManager) Navigate(ctx context.Context, sessionKey string, urlStr string, targetID string) (*Snapshot, error) {
+	return m.NavigateWithOptions(ctx, sessionKey, urlStr, targetID, NavigateOptions{AllowAdopt: targetID == ""})
+}
+
+// NavigateWithOptions navigates a session tab to a URL with explicit adoption control.
+func (m *SessionManager) NavigateWithOptions(ctx context.Context, sessionKey string, urlStr string, targetID string, opts NavigateOptions) (*Snapshot, error) {
 	parsed, err := url.Parse(urlStr)
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
 		return nil, errors.New("url 必须是完整的 http 或 https 地址")
@@ -897,9 +931,19 @@ func (m *SessionManager) Navigate(ctx context.Context, sessionKey string, urlStr
 	}
 	defer release()
 
-	page, _, err := m.SessionPage(ctx, sessionKey, false, true, targetID)
-	if err != nil {
-		return nil, err
+	var page *PageTarget
+	var justAdopted bool
+	var isAdoptedTab bool
+	if targetID != "" {
+		page, _, err = m.SessionPage(ctx, sessionKey, false, true, targetID)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		page, justAdopted, isAdoptedTab, err = m.resolveNavigatePage(ctx, sessionKey, urlStr, opts.AllowAdopt)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	client, err := m.ConnectPage(ctx, page, sessionKey)
@@ -908,47 +952,84 @@ func (m *SessionManager) Navigate(ctx context.Context, sessionKey string, urlStr
 	}
 	defer client.CloseNow()
 
-	if _, err := client.Call(ctx, "Page.navigate", map[string]any{"url": urlStr}); err != nil {
-		return nil, err
-	}
-
-	// Poll readyState complete up to 15s
-	deadline := time.Now().Add(15 * time.Second)
 	pageURL := urlStr
 	pageTitle := ""
+	skippedNav := false
 
-	for time.Now().Before(deadline) {
-		res, err := client.Call(ctx, "Runtime.evaluate", map[string]any{
-			"expression":    "({ready:document.readyState,url:location.href,title:document.title})",
+	// Avoid reloading a newly adopted (or unpinned adopted) tab that is already
+	// on the target URL or on a post-login page under the requested origin root.
+	if justAdopted || (isAdoptedTab && targetID == "") {
+		liveURL := page.URL
+		liveTitle := page.Title
+		if res, evalErr := client.Call(ctx, "Runtime.evaluate", map[string]any{
+			"expression":    "({url:location.href,title:document.title})",
 			"returnByValue": true,
-		})
-		if err == nil {
+		}); evalErr == nil {
 			var state struct {
 				Result struct {
 					Value struct {
-						Ready string `json:"ready"`
 						URL   string `json:"url"`
 						Title string `json:"title"`
 					} `json:"value"`
 				} `json:"result"`
 			}
 			if json.Unmarshal(res, &state) == nil {
-				val := state.Result.Value
-				if val.URL != "" {
-					pageURL = val.URL
+				if isAdoptableURL(state.Result.Value.URL) {
+					liveURL = state.Result.Value.URL
 				}
-				if val.Title != "" {
-					pageTitle = val.Title
-				}
-				if val.Ready == "complete" {
-					break
+				if state.Result.Value.Title != "" {
+					liveTitle = state.Result.Value.Title
 				}
 			}
 		}
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-time.After(50 * time.Millisecond):
+		if shouldSkipNavigation(liveURL, urlStr) {
+			skippedNav = true
+			pageURL = liveURL
+			pageTitle = liveTitle
+		}
+	}
+
+	if !skippedNav {
+		if _, err := client.Call(ctx, "Page.navigate", map[string]any{"url": urlStr}); err != nil {
+			return nil, err
+		}
+
+		// Poll readyState complete up to 15s
+		deadline := time.Now().Add(15 * time.Second)
+
+		for time.Now().Before(deadline) {
+			res, err := client.Call(ctx, "Runtime.evaluate", map[string]any{
+				"expression":    "({ready:document.readyState,url:location.href,title:document.title})",
+				"returnByValue": true,
+			})
+			if err == nil {
+				var state struct {
+					Result struct {
+						Value struct {
+							Ready string `json:"ready"`
+							URL   string `json:"url"`
+							Title string `json:"title"`
+						} `json:"value"`
+					} `json:"result"`
+				}
+				if json.Unmarshal(res, &state) == nil {
+					val := state.Result.Value
+					if val.URL != "" {
+						pageURL = val.URL
+					}
+					if val.Title != "" {
+						pageTitle = val.Title
+					}
+					if val.Ready == "complete" {
+						break
+					}
+				}
+			}
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(50 * time.Millisecond):
+			}
 		}
 	}
 
@@ -971,7 +1052,14 @@ func (m *SessionManager) Navigate(ctx context.Context, sessionKey string, urlStr
 	}
 	_ = json.Unmarshal(shotRes, &shotData)
 
-	return m.RememberScreenshot(ctx, sessionKey, shotData.Data, pageURL, pageTitle, page.ID)
+	snap, err := m.RememberScreenshot(ctx, sessionKey, shotData.Data, pageURL, pageTitle, page.ID)
+	if err != nil {
+		return nil, err
+	}
+	res := *snap
+	res.Adopted = justAdopted
+	res.SkippedNavigation = skippedNav
+	return &res, nil
 }
 
 // Interact performs mouse/keyboard/navigation actions on a session tab.

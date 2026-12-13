@@ -217,15 +217,32 @@ func (m *SessionManager) RunExternalBrowserTask(ctx context.Context, req Browser
 			return nil, err
 		}
 	}
-	page, created, err := m.SessionPage(ctx, req.SessionKey, false, true, "")
-	if err != nil {
-		return nil, err
+	hadOwned := false
+	if !req.Reset {
+		if existingTabs, tabsErr := m.ListTabs(ctx, req.SessionKey); tabsErr == nil && len(existingTabs.Tabs) > 0 {
+			hadOwned = true
+		}
 	}
-	snap, err := m.Navigate(ctx, req.SessionKey, req.URL, page.ID)
-	if err != nil {
-		return nil, err
+	var snap *Snapshot
+	if req.Reset {
+		page, _, err := m.SessionPage(ctx, req.SessionKey, false, true, "")
+		if err != nil {
+			return nil, err
+		}
+		snap, err = m.NavigateWithOptions(ctx, req.SessionKey, req.URL, page.ID, NavigateOptions{AllowAdopt: false})
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		var err error
+		snap, err = m.NavigateWithOptions(ctx, req.SessionKey, req.URL, "", NavigateOptions{AllowAdopt: !req.NoAdopt})
+		if err != nil {
+			return nil, err
+		}
 	}
-	page, _, err = m.SessionPage(ctx, req.SessionKey, false, false, snap.TargetID)
+	resumed := hadOwned || snap.Adopted
+	adopted := snap.Adopted
+	page, _, err := m.SessionPage(ctx, req.SessionKey, false, false, snap.TargetID)
 	if err != nil {
 		return nil, err
 	}
@@ -309,7 +326,7 @@ func (m *SessionManager) RunExternalBrowserTask(ctx context.Context, req Browser
 		}
 	}
 	response := &BrowserTaskResult{
-		OK: result.OK, Status: result.Status, BrowserSession: target, Resumed: !created,
+		OK: result.OK, Status: result.Status, BrowserSession: target, Resumed: resumed, Adopted: adopted,
 		URL: content.URL, Title: content.Title, VisibleText: content.Text, Answer: result.Answer, ConsoleErrors: errorsList,
 		Steps: result.Steps, ElapsedMS: time.Since(start).Milliseconds(), ScreenshotRevision: snap.Revision,
 		SessionKey: req.SessionKey,

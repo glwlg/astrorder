@@ -46,10 +46,24 @@ async function bindTab(tabId, marker) {
   groupId = await chrome.tabs.group({ ...(groupId === undefined ? {} : { groupId }), tabIds: [tabId] })
   await chrome.tabGroups.update(groupId, { title: `星序 · ${key.split('::').at(-1).slice(0, 8)}`, color: 'blue', collapsed: false })
 }
+async function unbindTab(tabId) {
+  await savedOwners()
+  owners.delete(tabId)
+  await saveOwners()
+  const tab = await chrome.tabs.get(tabId)
+  if (tab && tab.groupId !== chrome.tabGroups.TAB_GROUP_ID_NONE && typeof chrome.tabs.ungroup === 'function') {
+    await chrome.tabs.ungroup(tabId)
+  }
+}
 function schedule(tabId, marker) {
   const task = queue.catch(() => {}).then(() => bindTab(tabId, marker))
   queue = task
   return task.catch(error => console.warn('Astrorder tab binding failed:', error.message))
+}
+function scheduleUnbind(tabId) {
+  const task = queue.catch(() => {}).then(() => unbindTab(tabId))
+  queue = task
+  return task.catch(error => console.warn('Astrorder tab unbinding failed:', error.message))
 }
 chrome.tabs.onUpdated.addListener((tabId, change) => {
   if (change.status === 'complete') return schedule(tabId)
@@ -63,9 +77,15 @@ chrome.tabs.onCreated.addListener(tab => {
 })
 chrome.tabs.onRemoved.addListener(tabId => { owners.delete(tabId); void saveOwners() })
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
-  if (message?.type !== 'astrorder.bind' || !sender.tab || sender.frameId !== 0) return
-  schedule(sender.tab.id, message.marker).then(() => respond({ ok: true }))
-  return true
+  if (!sender.tab || sender.frameId !== 0) return
+  if (message?.type === 'astrorder.bind') {
+    schedule(sender.tab.id, message.marker).then(() => respond({ ok: true }))
+    return true
+  }
+  if (message?.type === 'astrorder.unbind') {
+    scheduleUnbind(sender.tab.id).then(() => respond({ ok: true }))
+    return true
+  }
 })
 async function restore() {
   await savedOwners()

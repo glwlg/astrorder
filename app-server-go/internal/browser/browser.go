@@ -33,6 +33,9 @@ func Registrations() []Registration {
 		{Kind: "http", Method: http.MethodPost, Path: "/api/v1/browser/tabs/select", Auth: "browser", Owner: "go-app"},
 		{Kind: "http", Method: http.MethodPost, Path: "/api/v1/browser/tabs/new", Auth: "browser", Owner: "go-app"},
 		{Kind: "http", Method: http.MethodPost, Path: "/api/v1/browser/tabs/close", Auth: "browser", Owner: "go-app"},
+		{Kind: "http", Method: http.MethodGet, Path: "/api/v1/browser/tabs/unowned", Auth: "browser", Owner: "go-app"},
+		{Kind: "http", Method: http.MethodPost, Path: "/api/v1/browser/tabs/adopt", Auth: "browser", Owner: "go-app"},
+		{Kind: "http", Method: http.MethodPost, Path: "/api/v1/browser/tabs/detach", Auth: "browser", Owner: "go-app"},
 		{Kind: "http", Method: http.MethodGet, Path: "/api/v1/browser/proxy", Auth: "browser", Owner: "go-app"},
 		{Kind: "http", Method: http.MethodPost, Path: "/api/v1/browser/proxy", Auth: "browser", Owner: "go-app"},
 		{Kind: "http", Method: http.MethodPost, Path: "/api/v1/system/open-browser", Auth: "browser", Owner: "go-app"},
@@ -45,7 +48,8 @@ func Matches(method, path string) bool {
 	switch clean {
 	case "/api/v1/browser/screenshot",
 		"/api/v1/browser/page-content",
-		"/api/v1/browser/diagnostics":
+		"/api/v1/browser/diagnostics",
+		"/api/v1/browser/tabs/unowned":
 		return method == http.MethodGet
 	case "/api/v1/browser/navigate",
 		"/api/v1/browser/interact",
@@ -54,6 +58,8 @@ func Matches(method, path string) bool {
 		"/api/v1/browser/tabs/select",
 		"/api/v1/browser/tabs/new",
 		"/api/v1/browser/tabs/close",
+		"/api/v1/browser/tabs/adopt",
+		"/api/v1/browser/tabs/detach",
 		"/api/v1/system/open-browser":
 		return method == http.MethodPost
 	case "/api/v1/browser/proxy":
@@ -178,6 +184,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		err = h.handleTabNew(w, r)
 	case "/api/v1/browser/tabs/close":
 		err = h.handleTabClose(w, r)
+	case "/api/v1/browser/tabs/unowned":
+		err = h.handleTabsUnowned(w, r)
+	case "/api/v1/browser/tabs/adopt":
+		err = h.handleTabAdopt(w, r)
+	case "/api/v1/browser/tabs/detach":
+		err = h.handleTabDetach(w, r)
 	case "/api/v1/browser/proxy":
 		err = h.handleProxy(w, r)
 	case "/api/v1/system/open-browser":
@@ -517,6 +529,78 @@ func (h *Handler) handleTabClose(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
+func (h *Handler) handleTabsUnowned(w http.ResponseWriter, r *http.Request) error {
+	tabs, err := h.manager.ListUnownedTabs(r.Context())
+	if err != nil {
+		// Return empty list gracefully when the managed browser isn't running yet.
+		writeJSON(w, http.StatusOK, map[string]any{"tabs": []Tab{}})
+		return nil
+	}
+	if tabs == nil {
+		tabs = []Tab{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"tabs": tabs})
+	return nil
+}
+
+func (h *Handler) handleTabAdopt(w http.ResponseWriter, r *http.Request) error {
+	var payload struct {
+		AgentID   string `json:"agent_id"`
+		SessionID string `json:"session_id"`
+		TargetID  string `json:"target_id"`
+	}
+	dec := json.NewDecoder(r.Body)
+	dec.UseNumber()
+	if err := dec.Decode(&payload); err != nil || payload.AgentID == "" || payload.SessionID == "" {
+		return &httpError{status: http.StatusUnprocessableEntity, message: "Invalid payload"}
+	}
+	if strings.TrimSpace(payload.TargetID) == "" {
+		return &httpError{status: http.StatusBadRequest, message: "target_id is required"}
+	}
+	if err := h.verifySession(r.Context(), payload.AgentID, payload.SessionID); err != nil {
+		return err
+	}
+
+	sessionKey := payload.AgentID + "::" + payload.SessionID
+	snap, err := h.manager.AdoptTab(r.Context(), sessionKey, payload.TargetID)
+	if err != nil {
+		return &httpError{status: http.StatusBadRequest, message: err.Error()}
+	}
+
+	h.publishMirrorUpdated(r.Context(), payload.AgentID, payload.SessionID, snap)
+	writeJSON(w, http.StatusOK, snap)
+	return nil
+}
+
+func (h *Handler) handleTabDetach(w http.ResponseWriter, r *http.Request) error {
+	var payload struct {
+		AgentID   string `json:"agent_id"`
+		SessionID string `json:"session_id"`
+		TargetID  string `json:"target_id"`
+	}
+	dec := json.NewDecoder(r.Body)
+	dec.UseNumber()
+	if err := dec.Decode(&payload); err != nil || payload.AgentID == "" || payload.SessionID == "" {
+		return &httpError{status: http.StatusUnprocessableEntity, message: "Invalid payload"}
+	}
+	if strings.TrimSpace(payload.TargetID) == "" {
+		return &httpError{status: http.StatusBadRequest, message: "target_id is required"}
+	}
+	if err := h.verifySession(r.Context(), payload.AgentID, payload.SessionID); err != nil {
+		return err
+	}
+
+	sessionKey := payload.AgentID + "::" + payload.SessionID
+	snap, err := h.manager.DetachTab(r.Context(), sessionKey, payload.TargetID)
+	if err != nil {
+		return &httpError{status: http.StatusBadRequest, message: err.Error()}
+	}
+
+	h.publishMirrorUpdated(r.Context(), payload.AgentID, payload.SessionID, snap)
+	writeJSON(w, http.StatusOK, snap)
+	return nil
+}
+
 func (h *Handler) handleProxy(w http.ResponseWriter, r *http.Request) error {
 	targetURL := ""
 	if r.Method == http.MethodPost {
@@ -592,6 +676,7 @@ func (h *Handler) Invoke(ctx context.Context, capability string, input map[strin
 		}
 
 		reset, _ := input["reset"].(bool)
+		noAdopt, _ := input["no_adopt"].(bool)
 		includeScreenshot, _ := input["include_screenshot"].(bool)
 
 		sessionKey, err := h.resolveSessionKey(ctx, input)
@@ -605,6 +690,7 @@ func (h *Handler) Invoke(ctx context.Context, capability string, input map[strin
 			Inputs:            inputsMap,
 			MaxSteps:          maxSteps,
 			Reset:             reset,
+			NoAdopt:           noAdopt,
 			IncludeScreenshot: includeScreenshot,
 			SessionKey:        sessionKey,
 		}, h.options.Store)

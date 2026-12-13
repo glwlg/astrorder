@@ -34,3 +34,31 @@ test('worker activation restores all existing session tabs',async()=>{
  await new Promise(resolve=>setImmediate(resolve))
  assert.deepEqual(restored,[1,2])
 })
+
+test('unbind message removes owner and ungroups tab without closing it',async()=>{
+ const tabs=new Map([[7,{id:7,windowId:1,groupId:-1}]])
+ const ungrouped=[]
+ const listeners={}
+ const chrome={
+  scripting:{executeScript:async()=>[{result:''}]},
+  tabs:{
+   get:async id=>tabs.get(id),
+   query:async()=>Array.from(tabs.values()),
+   group:async({tabIds})=>{for(const id of tabIds)tabs.get(id).groupId=42;return 42},
+   ungroup:async id=>{ungrouped.push(id);tabs.get(id).groupId=-1},
+   onUpdated:{addListener:()=>{}},
+   onCreated:{addListener:()=>{}},
+   onRemoved:{addListener:()=>{}},
+  },
+  tabGroups:{TAB_GROUP_ID_NONE:-1,update:async()=>{}},
+  runtime:{onMessage:{addListener:f=>listeners.message=f},onStartup:{addListener:()=>{}},onInstalled:{addListener:()=>{}}},
+  storage:{session:{get:async()=>({}),set:async()=>{}}},
+ }
+ vm.runInNewContext(source,{chrome,atob:s=>Buffer.from(s,'base64').toString('binary'),TextDecoder,Uint8Array,console,setTimeout,clearTimeout})
+ const marker='astrorder:'+Buffer.from('agent::sess-1').toString('base64url')
+ await new Promise(resolve=>listeners.message({type:'astrorder.bind',marker},{tab:{id:7},frameId:0},resolve))
+ assert.equal(tabs.get(7).groupId,42)
+ await new Promise(resolve=>listeners.message({type:'astrorder.unbind'},{tab:{id:7},frameId:0},resolve))
+ assert.deepEqual(ungrouped,[7])
+ assert.equal(tabs.get(7).groupId,-1)
+})
