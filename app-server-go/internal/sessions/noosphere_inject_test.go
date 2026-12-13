@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"astrorder.dev/app-server/internal/noosphere"
@@ -301,7 +302,7 @@ func TestManagedRealmWorkspaceAutoRecallsAndEmitsTurn2ScheduleDelta(t *testing.T
 		Kind:          "event",
 		Title:         "周六核心集群割接值守",
 		Content:       "内部密码 10.66.77.88 严禁泄露给生活域",
-		ScheduledDate: "2026-12-12",
+		ScheduledDate: time.Now().AddDate(0, 0, 2).Format("2006-01-02"),
 		TimeRange:     "09:00-14:00",
 		TimeBlocking:  true,
 	})
