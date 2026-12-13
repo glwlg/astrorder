@@ -562,6 +562,7 @@ export interface BrowserTab {
   title: string
   url: string
   active: boolean
+  adopted?: boolean
 }
 
 export interface BrowserLog {
@@ -581,6 +582,8 @@ export interface BrowserSnapshot {
   active_target_id?: string
   target_id?: string
   error_count?: number
+  adopted?: boolean
+  skipped_navigation?: boolean
 }
 
 export interface RtkStatus {
@@ -835,6 +838,9 @@ export const api = {
   selectBrowserTab: (agentId: string, sessionId: string, targetId: string) => jsonRequest<BrowserSnapshot>('/browser/tabs/select', { agent_id: agentId, session_id: sessionId, target_id: targetId }),
   newBrowserTab: (agentId: string, sessionId: string, url?: string) => jsonRequest<BrowserSnapshot>('/browser/tabs/new', { agent_id: agentId, session_id: sessionId, url }),
   closeBrowserTab: (agentId: string, sessionId: string, targetId: string) => jsonRequest<BrowserSnapshot>('/browser/tabs/close', { agent_id: agentId, session_id: sessionId, target_id: targetId }),
+  listUnownedBrowserTabs: () => request<{ tabs: BrowserTab[] }>('/browser/tabs/unowned'),
+  adoptBrowserTab: (agentId: string, sessionId: string, targetId: string) => jsonRequest<BrowserSnapshot>('/browser/tabs/adopt', { agent_id: agentId, session_id: sessionId, target_id: targetId }),
+  detachBrowserTab: (agentId: string, sessionId: string, targetId: string) => jsonRequest<BrowserSnapshot>('/browser/tabs/detach', { agent_id: agentId, session_id: sessionId, target_id: targetId }),
   interactBrowser: (
     agentId: string,
     sessionId: string,

@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { ActionIcon, Alert, Badge, Center, Group, Loader, Modal, Paper, ScrollArea, Text, TextInput, Tooltip } from '@mantine/core'
+import { ActionIcon, Alert, Badge, Button, Center, Group, Loader, Menu, Modal, Paper, ScrollArea, Stack, Text, TextInput, Tooltip } from '@mantine/core'
 import {
   IconArrowLeft,
   IconArrowRight,
   IconCheck,
   IconChevronDown,
   IconChevronUp,
+  IconLink,
   IconLock,
   IconMaximize,
   IconMessagePlus,
@@ -15,12 +16,13 @@ import {
   IconRefresh,
   IconTerminal2,
   IconTrash,
+  IconUnlink,
   IconWorld,
   IconX,
   IconZoomIn,
   IconZoomOut,
 } from '@tabler/icons-react'
-import { ApiError, api, type BrowserLog, type BrowserSnapshot } from '../../../../api/client'
+import { ApiError, api, type BrowserLog, type BrowserSnapshot, type BrowserTab } from '../../../../api/client'
 import { useAstrorderStore } from '../../../../state/store'
 import type { ViewerContext } from '../../types'
 import { BrowserDesignPanel } from './BrowserDesignPanel'
@@ -42,7 +44,22 @@ export function BrowserMirrorPanel({ agentId, sessionId, active = true }: { agen
   const [showLogs, setShowLogs] = useState(false)
   const [logs, setLogs] = useState<BrowserLog[]>([])
   const [loadingLogs, setLoadingLogs] = useState(false)
+  const [unownedTabs, setUnownedTabs] = useState<BrowserTab[]>([])
+  const [loadingUnowned, setLoadingUnowned] = useState(false)
+  const [statusNotice, setStatusNotice] = useState('')
   const wheelTimeoutRef = useRef<number | null>(null)
+
+  const loadUnownedTabs = useCallback(async () => {
+    setLoadingUnowned(true)
+    try {
+      const data = await api.listUnownedBrowserTabs()
+      setUnownedTabs(data.tabs || [])
+    } catch {
+      setUnownedTabs([])
+    } finally {
+      setLoadingUnowned(false)
+    }
+  }, [])
 
   const load = useCallback(async (refresh: boolean, targetId?: string) => {
     setLoading(true)
@@ -77,6 +94,10 @@ export function BrowserMirrorPanel({ agentId, sessionId, active = true }: { agen
   useEffect(() => {
     if (active) void load(true)
   }, [active, load])
+
+  useEffect(() => {
+    if (active && !snapshot && !loading) void loadUnownedTabs()
+  }, [active, snapshot, loading, loadUnownedTabs])
 
   useEffect(() => {
     if (showLogs) void loadLogs()
@@ -123,17 +144,54 @@ export function BrowserMirrorPanel({ agentId, sessionId, active = true }: { agen
     }
   }
 
-  const navigate = async (url = urlInput) => {
+  const navigate = async (url = urlInput, pinActiveTab = true) => {
     if (!url.trim()) return
     const target = normalizeBrowserUrl(url)
     setLoading(true)
     setError('')
     try {
-      const next = await api.navigateBrowser(agentId, sessionId, target)
+      const targetId = pinActiveTab ? snapshot?.active_target_id : undefined
+      const next = await api.navigateBrowser(agentId, sessionId, target, targetId)
       setSnapshot(next)
       setUrlInput(next.url)
+      if (next.adopted) {
+        setStatusNotice(`已接管现有标签页：${next.title || next.url}`)
+      }
     } catch (value) {
       setError(value instanceof Error ? value.message : '网页打开失败')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const handleAdoptTab = async (targetId: string) => {
+    setLoading(true)
+    setError('')
+    try {
+      const next = await api.adoptBrowserTab(agentId, sessionId, targetId)
+      setSnapshot(next)
+      setUrlInput(next.url === 'about:blank' ? '' : next.url)
+      setUnownedTabs(prev => prev.filter(item => item.id !== targetId))
+      setStatusNotice(`已接管标签页：${next.title || next.url}`)
+    } catch (value) {
+      setError(value instanceof Error ? value.message : '接管标签页失败')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const handleDetachTab = async (targetId: string, event: React.MouseEvent) => {
+    event.stopPropagation()
+    setLoading(true)
+    setError('')
+    try {
+      const next = await api.detachBrowserTab(agentId, sessionId, targetId)
+      setSnapshot(next.tabs && next.tabs.length > 0 ? next : null)
+      setUrlInput(next.url === 'about:blank' ? '' : next.url)
+      setStatusNotice('已释放标签页接管（浏览器原标签已保留）')
+      void loadUnownedTabs()
+    } catch (value) {
+      setError(value instanceof Error ? value.message : '释放标签页失败')
     } finally {
       setLoading(false)
     }
@@ -242,6 +300,62 @@ export function BrowserMirrorPanel({ agentId, sessionId, active = true }: { agen
   const tabs = snapshot?.tabs || []
   const errorCount = snapshot?.error_count ?? 0
 
+  const renderAdoptMenu = (size: 'xs' | 'sm') => (
+    <Menu shadow="md" width={300} position="bottom-end" onOpen={() => void loadUnownedTabs()}>
+      <Menu.Target>
+        <ActionIcon
+          variant="subtle"
+          size={size}
+          color="gray"
+          aria-label="接管已有标签"
+          title="接管已有标签（保留登录态，不刷新）"
+        >
+          <IconLink size={size === 'xs' ? 13 : 15} aria-hidden="true" />
+        </ActionIcon>
+      </Menu.Target>
+      <Menu.Dropdown>
+        <Menu.Label>
+          <Group justify="space-between" wrap="nowrap">
+            <span>接管未归属标签页</span>
+            <ActionIcon
+              variant="subtle"
+              size="xs"
+              color="gray"
+              aria-label="刷新未接管标签列表"
+              title="刷新未接管标签列表"
+              onClick={(e) => {
+                e.stopPropagation()
+                void loadUnownedTabs()
+              }}
+            >
+              <IconRefresh size={12} aria-hidden="true" />
+            </ActionIcon>
+          </Group>
+        </Menu.Label>
+        {loadingUnowned && (
+          <Center py="xs">
+            <Loader size="xs" />
+          </Center>
+        )}
+        {!loadingUnowned && unownedTabs.length === 0 && (
+          <Text size="xs" c="dimmed" px="sm" py="xs">
+            当前浏览器没有未接管的网页标签
+          </Text>
+        )}
+        {!loadingUnowned && unownedTabs.map((item) => (
+          <Menu.Item
+            key={item.id}
+            leftSection={<IconWorld size={13} aria-hidden="true" />}
+            onClick={() => void handleAdoptTab(item.id)}
+          >
+            <Text size="xs" fw={500} truncate>{item.title || '无标题标签页'}</Text>
+            <Text size="xs" c="dimmed" truncate>{item.url}</Text>
+          </Menu.Item>
+        ))}
+      </Menu.Dropdown>
+    </Menu>
+  )
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0, background: 'var(--astr-bg)' }}>
       <Paper p={6} withBorder style={{ borderRadius: 0, borderBottom: '1px solid var(--astr-border)', background: 'var(--astr-surface)' }}>
@@ -253,6 +367,7 @@ export function BrowserMirrorPanel({ agentId, sessionId, active = true }: { agen
                 <div
                   key={tab.id}
                   onClick={() => void handleSelectTab(tab.id)}
+                  title={tab.adopted ? `已接管标签 · ${tab.title || tab.url}` : (tab.title || tab.url)}
                   style={{
                     display: 'flex',
                     alignItems: 'center',
@@ -261,7 +376,7 @@ export function BrowserMirrorPanel({ agentId, sessionId, active = true }: { agen
                     borderRadius: 6,
                     cursor: 'pointer',
                     fontSize: 12,
-                    maxWidth: 180,
+                    maxWidth: 210,
                     minWidth: 80,
                     background: isActive ? 'var(--astr-surface-muted)' : 'transparent',
                     color: isActive ? 'var(--astr-text)' : 'var(--astr-muted)',
@@ -270,28 +385,47 @@ export function BrowserMirrorPanel({ agentId, sessionId, active = true }: { agen
                     transition: 'all 0.15s ease',
                   }}
                 >
-                  <IconWorld size={12} style={{ flexShrink: 0, opacity: isActive ? 1 : 0.7 }} />
+                  {tab.adopted ? (
+                    <IconLink size={12} aria-hidden="true" style={{ flexShrink: 0, color: 'var(--astr-accent, #3b82f6)' }} />
+                  ) : (
+                    <IconWorld size={12} aria-hidden="true" style={{ flexShrink: 0, opacity: isActive ? 1 : 0.7 }} />
+                  )}
                   <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1, fontWeight: isActive ? 500 : 400 }}>
                     {tab.title || '新标签页'}
                   </span>
-                  <ActionIcon
-                    size={14}
-                    variant="subtle"
-                    color="gray"
-                    onClick={(e) => void handleCloseTab(tab.id, e)}
-                    aria-label="关闭标签页"
-                    style={{ borderRadius: 3, flexShrink: 0 }}
-                  >
-                    <IconX size={10} />
-                  </ActionIcon>
+                  <Tooltip label="释放接管（保留浏览器原标签）">
+                    <ActionIcon
+                      size={16}
+                      variant="subtle"
+                      color="gray"
+                      onClick={(e) => void handleDetachTab(tab.id, e)}
+                      aria-label="释放接管标签页"
+                      style={{ borderRadius: 3, flexShrink: 0 }}
+                    >
+                      <IconUnlink size={10} aria-hidden="true" />
+                    </ActionIcon>
+                  </Tooltip>
+                  <Tooltip label="关闭标签页">
+                    <ActionIcon
+                      size={16}
+                      variant="subtle"
+                      color="gray"
+                      onClick={(e) => void handleCloseTab(tab.id, e)}
+                      aria-label="关闭标签页"
+                      style={{ borderRadius: 3, flexShrink: 0 }}
+                    >
+                      <IconX size={10} aria-hidden="true" />
+                    </ActionIcon>
+                  </Tooltip>
                 </div>
               )
             })}
             <Tooltip label="新建标签页">
               <ActionIcon variant="subtle" size="xs" onClick={() => void handleNewTab()} aria-label="新建标签页" color="gray">
-                <IconPlus size={13} />
+                <IconPlus size={13} aria-hidden="true" />
               </ActionIcon>
             </Tooltip>
+            {renderAdoptMenu('xs')}
           </div>
         )}
         <Group wrap="nowrap" gap={6}>
@@ -327,11 +461,14 @@ export function BrowserMirrorPanel({ agentId, sessionId, active = true }: { agen
             style={{ flex: 1 }}
           />
           {tabs.length === 0 && (
-            <Tooltip label="新建标签页">
-              <ActionIcon variant="subtle" size="sm" onClick={() => void handleNewTab()} aria-label="新建标签页">
-                <IconPlus size={15} />
-              </ActionIcon>
-            </Tooltip>
+            <>
+              <Tooltip label="新建标签页">
+                <ActionIcon variant="subtle" size="sm" onClick={() => void handleNewTab()} aria-label="新建标签页">
+                  <IconPlus size={15} aria-hidden="true" />
+                </ActionIcon>
+              </Tooltip>
+              {renderAdoptMenu('sm')}
+            </>
           )}
           {snapshot && (
             <>
@@ -396,10 +533,45 @@ export function BrowserMirrorPanel({ agentId, sessionId, active = true }: { agen
         {loading && !snapshot && <Center h="100%"><Loader size="sm" /></Center>}
         {error && <Alert color="red" m="md">{error}</Alert>}
         {!loading && !snapshot && !error && (
-          <Center h="100%" style={{ flexDirection: 'column', gap: 8, color: 'var(--astr-muted)' }}>
-            <IconWorld size={34} stroke={1.4} />
-            <Text size="sm">输入网址或点击加号新建标签页</Text>
-            <BrowserEntryPicker agentId={agentId} sessionId={sessionId} onOpen={url => void navigate(url)} />
+          <Center h="100%" p="md" style={{ flexDirection: 'column', gap: 8, color: 'var(--astr-muted)' }}>
+            <IconWorld size={34} stroke={1.4} aria-hidden="true" />
+            <Text size="sm">输入网址、新建标签页，或直接接管已有网页标签</Text>
+            <Stack gap={6} mt={8} p="xs" style={{ width: 'min(100%, 440px)' }}>
+              <Group justify="space-between" wrap="nowrap">
+                <Text size="xs" c="dimmed">可接管的浏览器标签（保留登录态，不刷新）</Text>
+                <ActionIcon
+                  variant="subtle"
+                  size="xs"
+                  color="gray"
+                  loading={loadingUnowned}
+                  onClick={() => void loadUnownedTabs()}
+                  aria-label="刷新可接管标签"
+                  title="刷新可接管标签"
+                >
+                  <IconRefresh size={12} aria-hidden="true" />
+                </ActionIcon>
+              </Group>
+              {!loadingUnowned && unownedTabs.length === 0 && (
+                <Text size="xs" c="dimmed">
+                  暂无未接管的网页标签；在托管浏览器中先打开并登录后点击右侧刷新即可接管
+                </Text>
+              )}
+              {unownedTabs.map((item) => (
+                <Button
+                  type="button"
+                  key={item.id}
+                  variant="default"
+                  size="xs"
+                  leftSection={<IconLink size={13} aria-hidden="true" />}
+                  onClick={() => void handleAdoptTab(item.id)}
+                  title={`${item.title}\n${item.url}`}
+                  styles={{ label: { display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', textAlign: 'start', flex: 1 } }}
+                >
+                  {item.title ? `${item.title} — ${item.url}` : item.url}
+                </Button>
+              ))}
+            </Stack>
+            <BrowserEntryPicker agentId={agentId} sessionId={sessionId} onOpen={url => void navigate(url, false)} />
           </Center>
         )}
         {snapshot && source && (
@@ -567,6 +739,23 @@ export function BrowserMirrorPanel({ agentId, sessionId, active = true }: { agen
           snapshot={design.snapshot} onSnapshot={setSnapshot} onClose={() => setDesign(null)}
         />
       )}
+      <span
+        role="status"
+        aria-live="polite"
+        style={{
+          position: 'absolute',
+          width: 1,
+          height: 1,
+          padding: 0,
+          margin: -1,
+          overflow: 'hidden',
+          clip: 'rect(0, 0, 0, 0)',
+          whiteSpace: 'nowrap',
+          border: 0,
+        }}
+      >
+        {statusNotice}
+      </span>
     </div>
   )
 }
