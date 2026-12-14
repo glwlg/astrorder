@@ -73,7 +73,7 @@ func Load(ctx context.Context, st *store.Store) OfficePersona {
 func Save(ctx context.Context, st *store.Store, incoming OfficePersona) (OfficePersona, error) {
 	clean := Normalize(incoming)
 	if st != nil {
-		if err := st.SetPreference(ctx, PreferenceKey, clean, false); err != nil {
+		if err := st.SetPreference(ctx, PreferenceKey, clean, true); err != nil {
 			return clean, err
 		}
 	}

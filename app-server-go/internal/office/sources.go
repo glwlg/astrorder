@@ -645,7 +645,11 @@ func (h *Handler) synthesizeSources(ctx context.Context, req SourcesSynthesizeRe
 		title = defaultTitle
 	}
 
-	personaPrompt := officepersona.PromptSection(officepersona.Load(ctx, h.options.Store))
+	loadedPersona := officepersona.Load(ctx, h.options.Store)
+	personaPrompt := ""
+	if loadedPersona.AutoInjectChat {
+		personaPrompt = officepersona.PromptSection(loadedPersona)
+	}
 	systemParts := []string{
 		"你是星序智能办公写作与综合分析专家。请直接输出干净、结构化的中文 Markdown 成品文档，不要包裹外层 ```markdown 围栏，不要寒暄。",
 		directive,

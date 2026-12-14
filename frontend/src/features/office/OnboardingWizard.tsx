@@ -51,14 +51,10 @@ import { useAstrorderStore } from '../../state/store'
 import { broadcastAiProvidersSync } from '../meetings/meetingSessionStore'
 import { usePluginSettingsStore } from '../plugins/pluginSettingsStore'
 import { hasExplicitAppProfile, setAppProfile, type AppProfile } from './appProfile'
+import { OPEN_ONBOARDING_WIZARD_EVENT, openOnboardingWizard } from './onboardingEvents'
 import './onboardingWizard.css'
 
-export const OPEN_ONBOARDING_WIZARD_EVENT = 'astrorder:open-onboarding-wizard'
-
-export function openOnboardingWizard(): void {
-  if (typeof window === 'undefined') return
-  window.dispatchEvent(new CustomEvent(OPEN_ONBOARDING_WIZARD_EVENT))
-}
+export { OPEN_ONBOARDING_WIZARD_EVENT, openOnboardingWizard }
 
 export interface OnboardingWizardProps {
   /** Whether backend connection/bootstrap has settled enough to know existing projects/sessions. */
@@ -66,6 +62,8 @@ export interface OnboardingWizardProps {
   hasExistingData: boolean
   /** Override for tests or explicit preview */
   forceOpen?: boolean
+  /** Open once on initial mount (used by lazy event trigger without sticky re-open) */
+  initialOpen?: boolean
   onSelected?: (profile: AppProfile) => void
 }
 
@@ -244,6 +242,7 @@ export function OnboardingWizard({
   ready,
   hasExistingData,
   forceOpen = false,
+  initialOpen = false,
   onSelected,
 }: OnboardingWizardProps) {
   const navigate = useNavigate()
@@ -251,7 +250,7 @@ export function OnboardingWizard({
   const agentsMap = useAstrorderStore((s) => s.agents)
   const hydrateBootstrap = useAstrorderStore((s) => s.hydrateBootstrap)
 
-  const [opened, setOpened] = useState(forceOpen)
+  const [opened, setOpened] = useState(forceOpen || initialOpen)
   const [step, setStep] = useState<StepIndex>(1)
   const [profile, setProfile] = useState<AppProfile>('office')
 

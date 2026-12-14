@@ -13,7 +13,7 @@ func (h *Handler) handleGetProfile(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) handlePutProfile(w http.ResponseWriter, r *http.Request) {
-	var req officepersona.OfficePersona
+	req := officepersona.Default()
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256<<10))
 	if err := dec.Decode(&req); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "无效的办公画像配置 JSON")

@@ -3,6 +3,10 @@ import { api, type OfficePersonaProfile, type OfficeWritingStyle } from '../../a
 
 export const OFFICE_PERSONA_SYNC_KEY = 'astrorder:office:persona:sync'
 const OFFICE_PERSONA_CACHE_KEY = 'astrorder:office:persona:cache:v1'
+const PERSONA_SYNC_TTL_MS = 60_000
+
+let lastPersonaSyncAt = 0
+let inflightPersonaSync: Promise<OfficePersonaProfile | null> | null = null
 
 export const DEFAULT_OFFICE_PERSONA: OfficePersonaProfile = {
   display_name: '',
@@ -43,15 +47,42 @@ export function readCachedOfficePersona(): OfficePersonaProfile {
 }
 
 export function writeCachedOfficePersona(profile: OfficePersonaProfile): void {
+  lastPersonaSyncAt = Date.now()
   try {
     localStorage.setItem(OFFICE_PERSONA_CACHE_KEY, JSON.stringify(profile))
-    localStorage.setItem(OFFICE_PERSONA_SYNC_KEY, String(Date.now()))
+    localStorage.setItem(OFFICE_PERSONA_SYNC_KEY, String(lastPersonaSyncAt))
   } catch {
     // ignore storage errors
   }
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent('astrorder:office-persona-changed', { detail: profile }))
   }
+}
+
+export function ensureOfficePersonaSynced(force = false): Promise<OfficePersonaProfile | null> {
+  if (typeof api.getOfficeProfile !== 'function') return Promise.resolve(null)
+  if (!force && lastPersonaSyncAt > 0 && Date.now() - lastPersonaSyncAt < PERSONA_SYNC_TTL_MS) {
+    return Promise.resolve(readCachedOfficePersona())
+  }
+  if (inflightPersonaSync) return inflightPersonaSync
+  inflightPersonaSync = api
+    .getOfficeProfile()
+    .then((next) => {
+      const merged = { ...DEFAULT_OFFICE_PERSONA, ...next }
+      lastPersonaSyncAt = Date.now()
+      try {
+        localStorage.setItem(OFFICE_PERSONA_CACHE_KEY, JSON.stringify(merged))
+      } catch {}
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('astrorder:office-persona-changed', { detail: merged }))
+      }
+      return merged
+    })
+    .catch(() => null)
+    .finally(() => {
+      inflightPersonaSync = null
+    })
+  return inflightPersonaSync
 }
 
 export function hasConfiguredOfficePersona(p: OfficePersonaProfile): boolean {
@@ -94,6 +125,7 @@ export function useOfficePersona() {
     try {
       const next = await api.getOfficeProfile()
       const merged = { ...DEFAULT_OFFICE_PERSONA, ...next }
+      lastPersonaSyncAt = Date.now()
       setProfile(merged)
       try {
         localStorage.setItem(OFFICE_PERSONA_CACHE_KEY, JSON.stringify(merged))

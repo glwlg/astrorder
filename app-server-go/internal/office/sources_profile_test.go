@@ -58,12 +58,41 @@ func TestOfficeProfileGetAndPut(t *testing.T) {
 
 	// Reload via officepersona.Load and verify prompt section
 	loaded := officepersona.Load(t.Context(), st)
-	if loaded.DisplayName != "陈思" || loaded.WritingStyle != "formal_doc" {
+	if loaded.DisplayName != "陈思" || loaded.WritingStyle != "formal_doc" || !loaded.AutoInjectChat {
 		t.Fatalf("unexpected loaded persona: %+v", loaded)
 	}
 	prompt := officepersona.PromptSection(loaded)
 	if !strings.Contains(prompt, "运营总监") || !strings.Contains(prompt, "同比环比") {
 		t.Fatalf("expected persona prompt details, got: %s", prompt)
+	}
+
+	// Second PUT updates existing preference row and persists auto_inject_chat=false
+	payload.Role = "运维团队小组长"
+	payload.WritingStyle = "concise_exec"
+	payload.AutoInjectChat = false
+	raw2, _ := json.Marshal(payload)
+	putReq2 := httptest.NewRequest(http.MethodPut, BasePath+"/profile", bytes.NewReader(raw2))
+	putRec2 := httptest.NewRecorder()
+	h.ServeHTTP(putRec2, putReq2)
+	if putRec2.Code != http.StatusOK {
+		t.Fatalf("second PUT profile status=%d body=%s", putRec2.Code, putRec2.Body.String())
+	}
+
+	getReq2 := httptest.NewRequest(http.MethodGet, BasePath+"/profile", nil)
+	getRec2 := httptest.NewRecorder()
+	h.ServeHTTP(getRec2, getReq2)
+	if getRec2.Code != http.StatusOK {
+		t.Fatalf("second GET profile status=%d body=%s", getRec2.Code, getRec2.Body.String())
+	}
+	var refreshed officepersona.OfficePersona
+	if err := json.Unmarshal(getRec2.Body.Bytes(), &refreshed); err != nil {
+		t.Fatalf("decode refreshed profile: %v", err)
+	}
+	if refreshed.AutoInjectChat {
+		t.Fatalf("expected auto_inject_chat=false to persist across refresh, got: %+v", refreshed)
+	}
+	if refreshed.Role != "运维团队小组长" || refreshed.WritingStyle != "concise_exec" {
+		t.Fatalf("expected updated persona fields to persist, got: %+v", refreshed)
 	}
 }
 

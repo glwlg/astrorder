@@ -128,6 +128,10 @@ describe('Native Office Workstation — 5 Pillars', () => {
     })
 
     fireEvent.change(screen.getByLabelText('岗位与职责'), { target: { value: '业务运营 VP' } })
+    const autoInjectSwitch = screen.getByLabelText('在办公模板起草与资料包协同中自动套用此画像') as HTMLInputElement
+    expect(autoInjectSwitch.checked).toBe(true)
+    fireEvent.click(autoInjectSwitch)
+    expect(autoInjectSwitch.checked).toBe(false)
     fireEvent.click(screen.getByRole('button', { name: /保存画像/ }))
 
     await waitFor(() => {
@@ -135,6 +139,7 @@ describe('Native Office Workstation — 5 Pillars', () => {
     })
     expect(saveSpy.mock.calls[0][0].role).toBe('业务运营 VP')
     expect(saveSpy.mock.calls[0][0].display_name).toBe('林思远')
+    expect(saveSpy.mock.calls[0][0].auto_inject_chat).toBe(false)
   })
 
   it('prefills persona in OfficeTemplateModal and supports both send-to-chat and direct studio generation', async () => {
