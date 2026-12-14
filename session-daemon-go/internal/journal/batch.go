@@ -1,7 +1,6 @@
 package journal
 
 import (
-	"encoding/json"
 	"fmt"
 	"math"
 	"time"
@@ -17,7 +16,7 @@ func (s *Store) AppendBatch(frames []Frame) ([]Frame, error) {
 			return nil, fmt.Errorf("timestamp must be finite")
 		}
 		var err error
-		encoded[i], err = json.Marshal(f.Payload)
+		encoded[i], err = encodePayload(f.Payload)
 		if err != nil {
 			return nil, err
 		}

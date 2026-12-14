@@ -3,6 +3,7 @@ package journal
 import (
 	"database/sql"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -14,13 +15,21 @@ type Retention struct {
 	MaxAge       time.Duration `json:"-"`
 }
 
+const (
+	defaultRetentionTotalBytes   int64 = 96 * 1024 * 1024
+	defaultRetentionSessionBytes int64 = 12 * 1024 * 1024
+	defaultRetentionMaxAgeSec    int64 = 604800
+)
+
 func migrateRetention(db *sql.DB) error {
 	_, err := db.Exec(`
  CREATE TABLE IF NOT EXISTS stream_watermarks(daemon_id TEXT NOT NULL,session_id TEXT NOT NULL,max_seq INTEGER NOT NULL,bytes INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(daemon_id,session_id));
  CREATE TABLE IF NOT EXISTS frame_retention(frame_rowid INTEGER PRIMARY KEY,bytes INTEGER NOT NULL,received REAL NOT NULL);
  CREATE INDEX IF NOT EXISTS frame_retention_age ON frame_retention(received);
+ CREATE INDEX IF NOT EXISTS frame_retention_age_id ON frame_retention(received,frame_rowid,bytes);
  CREATE TABLE IF NOT EXISTS retention_settings(id INTEGER PRIMARY KEY CHECK(id=1),total_bytes INTEGER NOT NULL,session_bytes INTEGER NOT NULL,max_age REAL NOT NULL,last_prune REAL NOT NULL DEFAULT 0);
- INSERT OR IGNORE INTO retention_settings VALUES(1,268435456,16777216,604800,0);
+ INSERT OR IGNORE INTO retention_settings VALUES(1,100663296,12582912,604800,0);
+ UPDATE retention_settings SET total_bytes=100663296,session_bytes=12582912 WHERE id=1 AND total_bytes=268435456 AND session_bytes=16777216 AND max_age=604800;
  CREATE TABLE IF NOT EXISTS retention_usage(id INTEGER PRIMARY KEY CHECK(id=1),bytes INTEGER NOT NULL);
  INSERT OR IGNORE INTO retention_usage VALUES(1,0);
  INSERT OR IGNORE INTO frame_retention SELECT rowid,length(CAST(payload AS BLOB))+length(event)+length(session_id)+length(daemon_id)+128,unixepoch('now') FROM frames;
@@ -67,13 +76,43 @@ func (s *Store) Prune(now time.Time) error {
 	if err = pruneFrames(tx, now, true); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	_, _ = s.db.Exec(`PRAGMA incremental_vacuum(128)`)
+	return nil
+}
+
+const deleteRowIDChunkSize = 500
+
+func deleteFrameRowIDs(tx *sql.Tx, rowIDs []int64) error {
+	if len(rowIDs) == 0 {
+		return nil
+	}
+	for start := 0; start < len(rowIDs); start += deleteRowIDChunkSize {
+		end := min(start+deleteRowIDChunkSize, len(rowIDs))
+		chunk := rowIDs[start:end]
+		args := make([]any, len(chunk))
+		var placeholders strings.Builder
+		placeholders.Grow(len(chunk) * 2)
+		for i, id := range chunk {
+			if i > 0 {
+				placeholders.WriteByte(',')
+			}
+			placeholders.WriteByte('?')
+			args[i] = id
+		}
+		if _, err := tx.Exec(`DELETE FROM frames WHERE rowid IN (`+placeholders.String()+`)`, args...); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func pruneFrames(tx *sql.Tx, now time.Time, force bool) error {
-	var total, perSession, used int64
+	var total, perSession int64
 	var age, last float64
-	if err := tx.QueryRow(`SELECT total_bytes,session_bytes,max_age,last_prune,(SELECT bytes FROM retention_usage WHERE id=1) FROM retention_settings WHERE id=1`).Scan(&total, &perSession, &age, &last, &used); err != nil {
+	if err := tx.QueryRow(`SELECT total_bytes,session_bytes,max_age,last_prune FROM retention_settings WHERE id=1`).Scan(&total, &perSession, &age, &last); err != nil {
 		return err
 	}
 	current := float64(now.UnixMicro()) / 1e6
@@ -85,18 +124,25 @@ func pruneFrames(tx *sql.Tx, now time.Time, force bool) error {
 			return err
 		}
 	}
-	rows, err := tx.Query(`SELECT daemon_id,session_id FROM stream_watermarks WHERE bytes>?`, perSession)
+
+	// Enforce per-session byte cap via O(k) primary-key prefix scan instead of full-session window scan.
+	type overStream struct {
+		daemonID  string
+		sessionID string
+		bytes     int64
+	}
+	rows, err := tx.Query(`SELECT daemon_id,session_id,bytes FROM stream_watermarks WHERE bytes>?`, perSession)
 	if err != nil {
 		return err
 	}
-	var streams [][2]string
+	var streams []overStream
 	for rows.Next() {
-		var stream [2]string
-		if err = rows.Scan(&stream[0], &stream[1]); err != nil {
+		var st overStream
+		if err = rows.Scan(&st.daemonID, &st.sessionID, &st.bytes); err != nil {
 			rows.Close()
 			return err
 		}
-		streams = append(streams, stream)
+		streams = append(streams, st)
 	}
 	err = rows.Err()
 	rows.Close()
@@ -104,12 +150,73 @@ func pruneFrames(tx *sql.Tx, now time.Time, force bool) error {
 		return err
 	}
 	for _, stream := range streams {
-		if _, err = tx.Exec(`DELETE FROM frames WHERE rowid IN (SELECT rid FROM (SELECT f.rowid AS rid,SUM(r.bytes) OVER(ORDER BY f.seq_id DESC) AS retained FROM frames f JOIN frame_retention r ON r.frame_rowid=f.rowid WHERE f.daemon_id=? AND f.session_id=?) WHERE retained>?)`, stream[0], stream[1], perSession); err != nil {
+		need := stream.bytes - perSession
+		if need <= 0 {
+			continue
+		}
+		fRows, err := tx.Query(
+			`SELECT f.rowid,r.bytes FROM frames f JOIN frame_retention r ON r.frame_rowid=f.rowid WHERE f.daemon_id=? AND f.session_id=? ORDER BY f.seq_id ASC`,
+			stream.daemonID, stream.sessionID,
+		)
+		if err != nil {
+			return err
+		}
+		var evict []int64
+		var freed int64
+		for fRows.Next() {
+			var rid, sz int64
+			if err = fRows.Scan(&rid, &sz); err != nil {
+				fRows.Close()
+				return err
+			}
+			evict = append(evict, rid)
+			freed += sz
+			if freed >= need {
+				break
+			}
+		}
+		err = fRows.Err()
+		fRows.Close()
+		if err != nil {
+			return err
+		}
+		if err = deleteFrameRowIDs(tx, evict); err != nil {
 			return err
 		}
 	}
+
+	// Re-read global usage after age and per-session evictions, then enforce global cap
+	// via O(k) covering-index prefix scan on frame_retention_age_id(received, frame_rowid, bytes).
+	var used int64
+	if err := tx.QueryRow(`SELECT bytes FROM retention_usage WHERE id=1`).Scan(&used); err != nil {
+		return err
+	}
 	if used > total {
-		if _, err = tx.Exec(`DELETE FROM frames WHERE rowid IN (SELECT rid FROM (SELECT frame_rowid AS rid,SUM(bytes) OVER(ORDER BY received DESC,frame_rowid DESC) AS retained FROM frame_retention) WHERE retained>?)`, total); err != nil {
+		need := used - total
+		gRows, err := tx.Query(`SELECT frame_rowid,bytes FROM frame_retention ORDER BY received ASC,frame_rowid ASC`)
+		if err != nil {
+			return err
+		}
+		var evict []int64
+		var freed int64
+		for gRows.Next() {
+			var rid, sz int64
+			if err = gRows.Scan(&rid, &sz); err != nil {
+				gRows.Close()
+				return err
+			}
+			evict = append(evict, rid)
+			freed += sz
+			if freed >= need {
+				break
+			}
+		}
+		err = gRows.Err()
+		gRows.Close()
+		if err != nil {
+			return err
+		}
+		if err = deleteFrameRowIDs(tx, evict); err != nil {
 			return err
 		}
 	}

@@ -35,7 +35,7 @@ func openChecked(path string) (*Store, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	if _, err = db.Exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=30000;
+	if _, err = db.Exec(`PRAGMA auto_vacuum=INCREMENTAL; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=30000; PRAGMA cache_size=-32768; PRAGMA temp_store=MEMORY; PRAGMA wal_autocheckpoint=2000;
  CREATE TABLE IF NOT EXISTS frames (
  daemon_id TEXT NOT NULL, session_id TEXT NOT NULL, seq_id INTEGER NOT NULL,
  event TEXT NOT NULL, payload TEXT NOT NULL, status TEXT NOT NULL,
@@ -65,7 +65,44 @@ func openChecked(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	store.reclaimFreePagesOnOpen()
 	return store, nil
+}
+
+const (
+	startupFullVacuumFreeBytesMin = 64 * 1024 * 1024
+	startupHalfFreeDBBytesMin     = 32 * 1024 * 1024
+)
+
+func (store *Store) reclaimFreePagesOnOpen() {
+	if store == nil || store.db == nil {
+		return
+	}
+	var autoVacuum, pageCount, freelistCount, pageSize int64
+	if err := store.db.QueryRow(`PRAGMA auto_vacuum`).Scan(&autoVacuum); err != nil {
+		return
+	}
+	if err := store.db.QueryRow(`PRAGMA page_count`).Scan(&pageCount); err != nil || pageCount <= 0 {
+		return
+	}
+	if err := store.db.QueryRow(`PRAGMA freelist_count`).Scan(&freelistCount); err != nil || freelistCount <= 0 {
+		return
+	}
+	if err := store.db.QueryRow(`PRAGMA page_size`).Scan(&pageSize); err != nil || pageSize <= 0 {
+		return
+	}
+	if autoVacuum == 2 {
+		if freelistCount >= 256 {
+			_, _ = store.db.Exec(`PRAGMA incremental_vacuum(4096)`)
+		}
+		return
+	}
+	freeBytes := freelistCount * pageSize
+	totalBytes := pageCount * pageSize
+	if freeBytes >= startupFullVacuumFreeBytesMin || (totalBytes >= startupHalfFreeDBBytesMin && freelistCount*2 >= pageCount) {
+		_, _ = store.db.Exec(`PRAGMA auto_vacuum=INCREMENTAL; VACUUM;`)
+		_, _ = store.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
+	}
 }
 
 func (store *Store) Append(daemonID, sessionID, event string, payload map[string]any, status string) Frame {
@@ -85,5 +122,9 @@ func (store *Store) After(daemonID, sessionID string, checkpoint int64) []Frame 
 }
 
 func (store *Store) Close() error {
+	if store == nil || store.db == nil {
+		return nil
+	}
+	_, _ = store.db.Exec(`PRAGMA optimize`)
 	return store.db.Close()
 }
