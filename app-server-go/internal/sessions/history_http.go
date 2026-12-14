@@ -1,6 +1,7 @@
 package sessions
 
 import (
+	"astrorder.dev/app-server/internal/jsoncodec"
 	"astrorder.dev/app-server/internal/projection"
 	"astrorder.dev/app-server/internal/store"
 	pb "astrorder.dev/contracts/gen/go/astrorder/sessiond/v1"
@@ -21,16 +22,29 @@ import (
 
 const (
 	historyCacheRemoteFreshTTL  = 60 * time.Second
-	historyCacheStaleTTL        = 10 * time.Minute
-	historyCacheMaxEntries      = 128
+	historyCacheLocalFreshTTL   = 15 * time.Second
+	historyCacheRunningFreshTTL = 3 * time.Second
+	historyCacheCursorFreshTTL  = 5 * time.Minute
+	historyCacheStaleTTL        = 24 * time.Hour
+	historyCacheMaxEntries      = 256
 	historyCacheRefreshTimeout  = 15 * time.Second
 )
+
+type historyFetchFlight struct {
+	done       chan struct{}
+	statusCode int
+	errMsg     string
+	raw        []byte
+	etag       string
+	stale      bool
+}
 
 type cachedHistoryPage struct {
 	sessionKey string
 	versionKey string
 	raw        []byte
 	etag       string
+	storedAt   time.Time
 	freshUntil time.Time
 	staleUntil time.Time
 }
@@ -55,11 +69,15 @@ func (h *Handler) invalidateHistoryCache(aid, sid string) {
 		}
 	}
 	h.historyCacheMu.Unlock()
+	h.removeHistoryDiskCache(aid, sid)
 }
 
-func (h *Handler) storeHistoryCache(cacheKey, sessionKey, versionKey string, raw []byte, etag string) {
+func (h *Handler) storeHistoryCache(cacheKey, sessionKey, versionKey string, raw []byte, etag string, freshTTL time.Duration) {
 	if len(raw) == 0 {
 		return
+	}
+	if freshTTL <= 0 {
+		freshTTL = historyCacheRemoteFreshTTL
 	}
 	now := time.Now()
 	copied := append([]byte(nil), raw...)
@@ -92,7 +110,8 @@ func (h *Handler) storeHistoryCache(cacheKey, sessionKey, versionKey string, raw
 		versionKey: versionKey,
 		raw:        copied,
 		etag:       etag,
-		freshUntil: now.Add(historyCacheRemoteFreshTTL),
+		storedAt:   now,
+		freshUntil: now.Add(freshTTL),
 		staleUntil: now.Add(historyCacheStaleTTL),
 	}
 	h.historyCacheMu.Unlock()
@@ -136,7 +155,7 @@ func writeRawMessagesJSON(w http.ResponseWriter, r *http.Request, raw []byte, et
 }
 
 func encodeMessagesJSON(payload map[string]any) ([]byte, string, error) {
-	raw, err := json.Marshal(payload)
+	raw, err := jsoncodec.MarshalDeterministic(payload)
 	if err != nil {
 		return nil, "", err
 	}
@@ -189,14 +208,48 @@ func (h *Handler) handleListMessages(w http.ResponseWriter, r *http.Request, sid
 	versionKey := historyVersionKey(row)
 	cachedEntry, hasCached := h.lookupHistoryCache(cacheKey)
 	now := time.Now()
+	isRemote := stringValue(row, "connection_id") != "" && stringValue(row, "connection_id") != "local"
+	freshTTLForLookup := historyCacheLocalFreshTTL
+	if before != "" {
+		freshTTLForLookup = historyCacheCursorFreshTTL
+	} else if isRemote {
+		freshTTLForLookup = historyCacheRemoteFreshTTL
+	}
+	if !hasCached && before == "" {
+		if diskEntry, ok := h.loadHistoryDiskCache(aid, sid, cacheKey, freshTTLForLookup); ok {
+			cachedEntry = diskEntry
+			hasCached = true
+			if stringValue(row, "status") == "idle" && diskEntry.versionKey == versionKey && now.Before(diskEntry.staleUntil) {
+				h.historyCacheMu.Lock()
+				if h.historyCache == nil {
+					h.historyCache = make(map[string]cachedHistoryPage)
+				}
+				h.historyCache[cacheKey] = diskEntry
+				h.historyCacheMu.Unlock()
+			}
+		}
+	}
+	// Paginated older pages (before != "") are immutable until session reset/delete.
+	if hasCached && before != "" && now.Before(cachedEntry.staleUntil) {
+		writeRawMessagesJSON(w, r, cachedEntry.raw, cachedEntry.etag, false)
+		return
+	}
 	if hasCached &&
-		stringValue(row, "connection_id") != "" &&
 		stringValue(row, "status") == "idle" &&
 		cachedEntry.versionKey == versionKey &&
 		now.Before(cachedEntry.staleUntil) {
 		if !now.Before(cachedEntry.freshUntil) && h.client != nil && h.client.Runtime != nil {
 			h.triggerHistoryBackgroundRefresh(aid, sid, before, limit, cacheKey, sessionKey, versionKey, row)
 		}
+		writeRawMessagesJSON(w, r, cachedEntry.raw, cachedEntry.etag, false)
+		return
+	}
+	if hasCached &&
+		before == "" &&
+		stringValue(row, "status") == "running" &&
+		cachedEntry.versionKey == versionKey &&
+		!cachedEntry.storedAt.IsZero() &&
+		now.Sub(cachedEntry.storedAt) < historyCacheRunningFreshTTL {
 		writeRawMessagesJSON(w, r, cachedEntry.raw, cachedEntry.etag, false)
 		return
 	}
@@ -208,41 +261,122 @@ func (h *Handler) handleListMessages(w http.ResponseWriter, r *http.Request, sid
 		writeJSONError(w, 503, "Native history is unavailable")
 		return
 	}
+
+	// Singleflight coalescing for concurrent cold reads of the exact same page & version.
+	flightKey := cacheKey + "\x00" + versionKey
+	h.historyCacheMu.Lock()
+	if existing, ok := h.historyFlights[flightKey]; ok {
+		h.historyCacheMu.Unlock()
+		select {
+		case <-existing.done:
+			if existing.errMsg != "" {
+				writeJSONError(w, existing.statusCode, existing.errMsg)
+				return
+			}
+			writeRawMessagesJSON(w, r, existing.raw, existing.etag, existing.stale)
+		case <-ctx.Done():
+		}
+		return
+	}
+	flight := &historyFetchFlight{done: make(chan struct{})}
+	if h.historyFlights == nil {
+		h.historyFlights = make(map[string]*historyFetchFlight)
+	}
+	h.historyFlights[flightKey] = flight
+	h.historyCacheMu.Unlock()
+
+	finishFlight := func(statusCode int, errMsg string, raw []byte, etag string, stale bool) {
+		h.historyCacheMu.Lock()
+		flight.statusCode = statusCode
+		flight.errMsg = errMsg
+		flight.raw = raw
+		flight.etag = etag
+		flight.stale = stale
+		if h.historyFlights[flightKey] == flight {
+			delete(h.historyFlights, flightKey)
+		}
+		close(flight.done)
+		h.historyCacheMu.Unlock()
+	}
+	flightClosed := false
+	defer func() {
+		if !flightClosed {
+			finishFlight(http.StatusServiceUnavailable, "Native history request aborted", nil, "", false)
+		}
+	}()
+	respondErr := func(statusCode int, msg string) {
+		flightClosed = true
+		finishFlight(statusCode, msg, nil, "", false)
+		writeJSONError(w, statusCode, msg)
+	}
+	respondRaw := func(raw []byte, etag string, stale bool) {
+		flightClosed = true
+		finishFlight(http.StatusOK, "", raw, etag, stale)
+		writeRawMessagesJSON(w, r, raw, etag, stale)
+	}
+	freshTTL := historyCacheLocalFreshTTL
+	if before != "" {
+		freshTTL = historyCacheCursorFreshTTL
+	} else if isRemote {
+		freshTTL = historyCacheRemoteFreshTTL
+	}
+
 	nativeID := stringValue(row, "source_session_id")
 	if nativeID == "" {
 		nativeID = sid
 	}
 	agent, err := h.store.GetAgent(ctx, aid)
 	if err != nil {
-		writeJSONError(w, 500, "Agent storage unavailable")
+		respondErr(500, "Agent storage unavailable")
 		return
+	}
+	resolvedConnID := stringValue(row, "connection_id")
+	if resolvedConnID == "" && agent != nil {
+		if agentConnID := stringValue(agent, "connection_id"); agentConnID != "" {
+			resolvedConnID = agentConnID
+			rowCopy := make(map[string]any, len(row)+1)
+			for k, v := range row {
+				rowCopy[k] = v
+			}
+			rowCopy["connection_id"] = resolvedConnID
+			row = rowCopy
+		}
 	}
 	// Codex history reads must never resume a dormant thread.
 	unbound := strings.HasPrefix(before, unboundCursorPrefix)
 	if stringValue(agent, "kind") == "codex" && before == "" {
-		_, readErr := h.client.Runtime.ReadModel(ctx, &pb.ReadModelRequest{Session: buildSessionRef(aid, nativeID, stringValue(row, "connection_id"))})
+		_, readErr := h.client.Runtime.ReadModel(ctx, &pb.ReadModelRequest{Session: buildSessionRef(aid, nativeID, resolvedConnID)})
 		unbound = readErr != nil
 	}
 	if unbound {
 		items, next, err := h.readCodexHistoryUnbound(ctx, row, nativeID, before, limit)
 		if err != nil {
-			writeJSONError(w, 503, "Native history read failed")
+			respondErr(503, "Native history read failed")
 			return
 		}
-		writeMessagesJSON(w, r, map[string]any{"items": items, "next_cursor": next})
+		raw, etag, encErr := encodeMessagesJSON(map[string]any{"items": items, "next_cursor": next})
+		if encErr != nil {
+			respondErr(http.StatusInternalServerError, "Failed to encode messages")
+			return
+		}
+		h.storeHistoryCache(cacheKey, sessionKey, versionKey, raw, etag, freshTTL)
+		if before == "" {
+			h.saveHistoryDiskCacheAsync(aid, sid, cacheKey, versionKey, etag, raw)
+		}
+		respondRaw(raw, etag, false)
 		return
 	}
 	if stringValue(agent, "kind") != "codex" && before == "" {
 		if err := h.ensureNativeBindingForHistory(ctx, row); err != nil {
 			if hasCached && now.Before(cachedEntry.staleUntil) && isTransientHistoryBackendError(err) {
-				writeRawMessagesJSON(w, r, cachedEntry.raw, cachedEntry.etag, true)
+				respondRaw(cachedEntry.raw, cachedEntry.etag, true)
 				return
 			}
-			writeJSONError(w, 503, "Native session binding unavailable: "+err.Error())
+			respondErr(503, "Native session binding unavailable: "+err.Error())
 			return
 		}
 	}
-	request := &pb.HistoryPageRequest{Session: buildSessionRef(aid, nativeID, stringValue(row, "connection_id")), Limit: uint32(limit)}
+	request := &pb.HistoryPageRequest{Session: buildSessionRef(aid, nativeID, resolvedConnID), Limit: uint32(limit)}
 	if before != "" {
 		request.Before = &pb.NullableString{State: &pb.NullableString_Value{Value: before}}
 	}
@@ -254,20 +388,29 @@ func (h *Handler) handleListMessages(w http.ResponseWriter, r *http.Request, sid
 	}
 	if err != nil {
 		if items, next, readErr := h.readCodexHistoryUnbound(ctx, row, nativeID, before, limit); readErr == nil {
-			writeMessagesJSON(w, r, map[string]any{"items": items, "next_cursor": next})
+			raw, etag, encErr := encodeMessagesJSON(map[string]any{"items": items, "next_cursor": next})
+			if encErr != nil {
+				respondErr(http.StatusInternalServerError, "Failed to encode messages")
+				return
+			}
+			h.storeHistoryCache(cacheKey, sessionKey, versionKey, raw, etag, freshTTL)
+			if before == "" {
+				h.saveHistoryDiskCacheAsync(aid, sid, cacheKey, versionKey, etag, raw)
+			}
+			respondRaw(raw, etag, false)
 			return
 		} else {
 			logUnboundHistory(row, err, readErr)
 		}
 		if hasCached && now.Before(cachedEntry.staleUntil) && isTransientHistoryBackendError(err) {
-			writeRawMessagesJSON(w, r, cachedEntry.raw, cachedEntry.etag, true)
+			respondRaw(cachedEntry.raw, cachedEntry.etag, true)
 			return
 		}
-		writeJSONError(w, 503, "Native history read failed")
+		respondErr(503, "Native history read failed")
 		return
 	}
 	if page == nil || page.Session == nil || page.Session.SessionId != nativeID || page.Session.GetAgentId() != aid || page.Session.GetConnectionId() != request.Session.GetConnectionId() {
-		writeJSONError(w, 502, "Native history identity mismatch")
+		respondErr(502, "Native history identity mismatch")
 		return
 	}
 	source := stringValue(row, "source_id")
@@ -280,18 +423,18 @@ func (h *Handler) handleListMessages(w http.ResponseWriter, r *http.Request, sid
 		for i := len(page.Items) - 1; i >= 0; i-- {
 			var item map[string]any
 			if err := parseNativeJSON(page.Items[i], &item); err != nil {
-				writeJSONError(w, 502, "Invalid native history item")
+				respondErr(502, "Invalid native history item")
 				return
 			}
 			if err := h.restoreNativeTaskItem(ctx, aid, sid, item); err != nil {
-				writeJSONError(w, 500, "Native task projection failed")
+				respondErr(500, "Native task projection failed")
 				return
 			}
 		}
 	}
 	items, projErr := projectNativeHistoryPage(page.Items, aid, sid, nativeID, source, kind, true)
 	if projErr != nil {
-		writeJSONError(w, 502, "Invalid native history item")
+		respondErr(502, "Invalid native history item")
 		return
 	}
 	if kind == "antigravity" || kind == "antigravity-ssh" {
@@ -311,11 +454,14 @@ func (h *Handler) handleListMessages(w http.ResponseWriter, r *http.Request, sid
 	}
 	raw, etag, encErr := encodeMessagesJSON(map[string]any{"items": items, "next_cursor": next})
 	if encErr != nil {
-		writeJSONError(w, http.StatusInternalServerError, "Failed to encode messages")
+		respondErr(http.StatusInternalServerError, "Failed to encode messages")
 		return
 	}
-	h.storeHistoryCache(cacheKey, sessionKey, versionKey, raw, etag)
-	writeRawMessagesJSON(w, r, raw, etag, false)
+	h.storeHistoryCache(cacheKey, sessionKey, versionKey, raw, etag, freshTTL)
+	if before == "" {
+		h.saveHistoryDiskCacheAsync(aid, sid, cacheKey, versionKey, etag, raw)
+	}
+	respondRaw(raw, etag, false)
 }
 
 func (h *Handler) triggerHistoryBackgroundRefresh(aid, sid, before string, limit int, cacheKey, sessionKey, versionKey string, row map[string]any) {
@@ -349,6 +495,11 @@ func (h *Handler) triggerHistoryBackgroundRefresh(aid, sid, before string, limit
 		agent, err := h.store.GetAgent(ctx, aid)
 		if err != nil {
 			return
+		}
+		if stringValue(rowCopy, "connection_id") == "" && agent != nil {
+			if agentConnID := stringValue(agent, "connection_id"); agentConnID != "" {
+				rowCopy["connection_id"] = agentConnID
+			}
 		}
 		kind := stringValue(agent, "kind")
 		if kind == "codex" {
@@ -395,7 +546,16 @@ func (h *Handler) triggerHistoryBackgroundRefresh(aid, sid, before string, limit
 		if encErr != nil {
 			return
 		}
-		h.storeHistoryCache(cacheKey, sessionKey, versionKey, raw, etag)
+		bgFreshTTL := historyCacheLocalFreshTTL
+		if before != "" {
+			bgFreshTTL = historyCacheCursorFreshTTL
+		} else if conn := stringValue(rowCopy, "connection_id"); conn != "" && conn != "local" {
+			bgFreshTTL = historyCacheRemoteFreshTTL
+		}
+		h.storeHistoryCache(cacheKey, sessionKey, versionKey, raw, etag, bgFreshTTL)
+		if before == "" {
+			h.saveHistoryDiskCacheAsync(aid, sid, cacheKey, versionKey, etag, raw)
+		}
 	}()
 }
 

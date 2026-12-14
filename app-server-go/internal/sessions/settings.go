@@ -4,11 +4,107 @@ import (
 	"context"
 	"net/http"
 	"strings"
+	"time"
 
+	"astrorder.dev/app-server/internal/jsoncodec"
 	sessiondv1 "astrorder.dev/contracts/gen/go/astrorder/sessiond/v1"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
+
+const (
+	agentMetaFreshTTL      = 60 * time.Second
+	agentMetaStaleTTL      = 5 * time.Minute
+	agentMetaFlightTimeout = 15 * time.Second
+)
+
+type cachedAgentMeta struct {
+	raw        []byte
+	freshUntil time.Time
+	staleUntil time.Time
+}
+
+type agentMetaFlight struct {
+	done chan struct{}
+	raw  []byte
+	err  error
+}
+
+func (h *Handler) lookupAgentMetaSWR(cacheKey string, refresh func(ctx context.Context) ([]byte, error)) ([]byte, bool) {
+	now := time.Now()
+	h.agentMetaMu.Lock()
+	entry, ok := h.agentMetaCache[cacheKey]
+	if ok && len(entry.raw) > 0 && now.Before(entry.staleUntil) {
+		var bgFlight *agentMetaFlight
+		if !now.Before(entry.freshUntil) && refresh != nil {
+			if h.agentMetaFlights == nil {
+				h.agentMetaFlights = make(map[string]*agentMetaFlight)
+			}
+			if _, running := h.agentMetaFlights[cacheKey]; !running {
+				bgFlight = &agentMetaFlight{done: make(chan struct{})}
+				h.agentMetaFlights[cacheKey] = bgFlight
+			}
+		}
+		raw := entry.raw
+		h.agentMetaMu.Unlock()
+		if bgFlight != nil {
+			go h.runAgentMetaFlight(cacheKey, bgFlight, refresh)
+		}
+		return raw, true
+	}
+	h.agentMetaMu.Unlock()
+	return nil, false
+}
+
+func (h *Handler) storeAgentMeta(cacheKey string, raw []byte) {
+	if len(raw) == 0 {
+		return
+	}
+	now := time.Now()
+	copied := append([]byte(nil), raw...)
+	h.agentMetaMu.Lock()
+	if h.agentMetaCache == nil {
+		h.agentMetaCache = make(map[string]cachedAgentMeta)
+	}
+	h.agentMetaCache[cacheKey] = cachedAgentMeta{
+		raw:        copied,
+		freshUntil: now.Add(agentMetaFreshTTL),
+		staleUntil: now.Add(agentMetaStaleTTL),
+	}
+	h.agentMetaMu.Unlock()
+}
+
+func (h *Handler) runAgentMetaFlight(cacheKey string, flight *agentMetaFlight, compute func(ctx context.Context) ([]byte, error)) {
+	runCtx, cancel := context.WithTimeout(context.Background(), agentMetaFlightTimeout)
+	defer cancel()
+	raw, err := compute(runCtx)
+	completedAt := time.Now()
+	h.agentMetaMu.Lock()
+	flight.raw = raw
+	flight.err = err
+	if h.agentMetaFlights[cacheKey] == flight {
+		delete(h.agentMetaFlights, cacheKey)
+	}
+	if err == nil && len(raw) > 0 {
+		if h.agentMetaCache == nil {
+			h.agentMetaCache = make(map[string]cachedAgentMeta)
+		}
+		h.agentMetaCache[cacheKey] = cachedAgentMeta{
+			raw:        append([]byte(nil), raw...),
+			freshUntil: completedAt.Add(agentMetaFreshTTL),
+			staleUntil: completedAt.Add(agentMetaStaleTTL),
+		}
+	}
+	close(flight.done)
+	h.agentMetaMu.Unlock()
+}
+
+func writeCachedMetaJSON(w http.ResponseWriter, raw []byte) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(raw)
+	_, _ = w.Write([]byte{'\n'})
+}
 
 func antigravityEffortFromModel(model string) string {
 	lower := strings.ToLower(strings.TrimSpace(model))
@@ -21,15 +117,20 @@ func antigravityEffortFromModel(model string) string {
 }
 
 func (h *Handler) settingsRef(ctx context.Context, w http.ResponseWriter, r *http.Request, sessionID string) (*sessiondv1.SessionRef, string, map[string]any, bool) {
+	ref, agentID, session, _, ok := h.settingsRefWithModel(ctx, w, r, sessionID)
+	return ref, agentID, session, ok
+}
+
+func (h *Handler) settingsRefWithModel(ctx context.Context, w http.ResponseWriter, r *http.Request, sessionID string) (*sessiondv1.SessionRef, string, map[string]any, *sessiondv1.ModelState, bool) {
 	agentID := r.URL.Query().Get("agent_id")
 	if agentID == "" {
 		writeJSONError(w, http.StatusUnprocessableEntity, "agent_id is required")
-		return nil, "", nil, false
+		return nil, "", nil, nil, false
 	}
 	session, err := h.store.GetSession(ctx, agentID, sessionID)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "Failed to get session: "+err.Error())
-		return nil, "", nil, false
+		return nil, "", nil, nil, false
 	}
 	if session == nil {
 		if r.Method == http.MethodGet && sessionID == "__probe__" && h.client != nil && h.client.Runtime != nil && h.client.Session != nil {
@@ -37,16 +138,16 @@ func (h *Handler) settingsRef(ctx context.Context, w http.ResponseWriter, r *htt
 			if aErr == nil && agent != nil {
 				probeRow := map[string]any{"id": "__probe__", "agent_id": agentID, "connection_id": stringValue(agent, "connection_id")}
 				if controlRef, handled := h.unboundSettings(ctx, w, r, probeRow, status.Error(codes.NotFound, "probe")); handled {
-					return controlRef, agentID, probeRow, controlRef != nil
+					return controlRef, agentID, probeRow, nil, controlRef != nil
 				}
 			}
 		}
 		writeJSONError(w, http.StatusNotFound, "Session was not found")
-		return nil, "", nil, false
+		return nil, "", nil, nil, false
 	}
 	if h.client == nil || h.client.Runtime == nil {
 		writeJSONError(w, http.StatusServiceUnavailable, "Daemon client is not configured")
-		return nil, "", nil, false
+		return nil, "", nil, nil, false
 	}
 	connID, _ := session["connection_id"].(string)
 	ref := buildSessionRef(agentID, sessionID, connID)
@@ -55,20 +156,21 @@ func (h *Handler) settingsRef(ctx context.Context, w http.ResponseWriter, r *htt
 	}
 	if r.Method == http.MethodGet {
 		// Reading controls must not attach, restore policy, or clear sleep state.
-		if _, err := h.client.Runtime.ReadModel(ctx, &sessiondv1.ReadModelRequest{Session: ref}); err != nil {
+		modelResp, err := h.client.Runtime.ReadModel(ctx, &sessiondv1.ReadModelRequest{Session: ref})
+		if err != nil {
 			if controlRef, handled := h.unboundSettings(ctx, w, r, session, err); handled {
-				return controlRef, agentID, session, controlRef != nil
+				return controlRef, agentID, session, nil, controlRef != nil
 			}
 			writeJSONError(w, http.StatusBadGateway, "Native settings unavailable: "+err.Error())
-			return nil, "", nil, false
+			return nil, "", nil, nil, false
 		}
-		return ref, agentID, session, true
+		return ref, agentID, session, modelResp, true
 	}
 	if err := h.ensureNativeBinding(ctx, session); err != nil {
 		writeJSONError(w, http.StatusBadGateway, "Native session binding unavailable: "+err.Error())
-		return nil, "", nil, false
+		return nil, "", nil, nil, false
 	}
-	return ref, agentID, session, true
+	return ref, agentID, session, nil, true
 }
 
 func (h *Handler) handleSessionModels(w http.ResponseWriter, r *http.Request, sessionID string) {
@@ -115,17 +217,20 @@ func (h *Handler) handleSessionModels(w http.ResponseWriter, r *http.Request, se
 
 func (h *Handler) handleGetSessionModel(w http.ResponseWriter, r *http.Request, sessionID string) {
 	ctx := r.Context()
-	ref, agentID, sessRow, ok := h.settingsRef(ctx, w, r, sessionID)
+	ref, agentID, sessRow, resp, ok := h.settingsRefWithModel(ctx, w, r, sessionID)
 	if !ok {
 		return
 	}
 	saved, _ := h.store.GetSessionModelBinding(ctx, agentID, sessionID)
-	resp, err := h.client.Runtime.ReadModel(ctx, &sessiondv1.ReadModelRequest{
-		Session: ref,
-	})
-	if err != nil {
-		writeJSONError(w, http.StatusBadGateway, "Failed to read model state: "+err.Error())
-		return
+	if resp == nil {
+		var err error
+		resp, err = h.client.Runtime.ReadModel(ctx, &sessiondv1.ReadModelRequest{
+			Session: ref,
+		})
+		if err != nil {
+			writeJSONError(w, http.StatusBadGateway, "Failed to read model state: "+err.Error())
+			return
+		}
 	}
 	result := map[string]any{}
 	if resp.Provider != nil {
@@ -198,6 +303,7 @@ func (h *Handler) handleGetSessionModel(w http.ResponseWriter, r *http.Request, 
 func (h *Handler) handleSessionAgentCommands(w http.ResponseWriter, r *http.Request, sessionID string) {
 	ctx := r.Context()
 	aid := r.URL.Query().Get("agent_id")
+	var cmdCacheKey string
 	if aid != "" {
 		row, rowErr := h.store.GetSession(ctx, aid, sessionID)
 		agent, agentErr := h.store.GetAgent(ctx, aid)
@@ -207,6 +313,14 @@ func (h *Handler) handleSessionAgentCommands(w http.ResponseWriter, r *http.Requ
 				{"name": "review", "description": "代码审查 / 审查工作区变更", "input_hint": "可选：审查说明"},
 			}, "supported": true, "detail": "Codex app-server 原生操作；不包含仅在 CLI 界面执行的命令。"})
 			return
+		}
+		if rowErr == nil && row != nil && h.client != nil && h.client.Runtime != nil {
+			connID := stringValue(row, "connection_id")
+			cmdCacheKey = "agent-commands\x00" + aid + "\x00" + connID
+			if cachedRaw, hit := h.lookupAgentMetaSWR(cmdCacheKey, nil); hit {
+				writeCachedMetaJSON(w, cachedRaw)
+				return
+			}
 		}
 	}
 	ref, _, _, ok := h.settingsRef(ctx, w, r, sessionID)
@@ -247,13 +361,31 @@ func (h *Handler) handleSessionAgentCommands(w http.ResponseWriter, r *http.Requ
 		}
 		items = append(items, item)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items, "supported": true})
+	payload := map[string]any{"items": items, "supported": true}
+	if cmdCacheKey != "" && len(items) > 0 {
+		if raw, encErr := jsoncodec.Marshal(payload); encErr == nil {
+			h.storeAgentMeta(cmdCacheKey, raw)
+			writeCachedMetaJSON(w, raw)
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, payload)
 }
 
 func (h *Handler) handleSessionAgentMentions(w http.ResponseWriter, r *http.Request, sessionID string) {
 	ctx := r.Context()
-	ref, agentID, _, ok := h.settingsRef(ctx, w, r, sessionID)
-	if !ok {
+	agentID := r.URL.Query().Get("agent_id")
+	if agentID == "" {
+		writeJSONError(w, http.StatusUnprocessableEntity, "agent_id is required")
+		return
+	}
+	session, err := h.store.GetSession(ctx, agentID, sessionID)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "Failed to get session: "+err.Error())
+		return
+	}
+	if session == nil && sessionID != "__probe__" {
+		writeJSONError(w, http.StatusNotFound, "Session was not found")
 		return
 	}
 	agent, err := h.store.GetAgent(ctx, agentID)
@@ -265,13 +397,23 @@ func (h *Handler) handleSessionAgentMentions(w http.ResponseWriter, r *http.Requ
 		writeJSONError(w, http.StatusNotFound, "Agent was not found")
 		return
 	}
+	kind, _ := agent["kind"].(string)
+	// Only Codex exposes native skill mentions; skip the expensive daemon ReadModel /
+	// unboundSettings cold probe completely for Antigravity, Hermes, Grok, etc.
+	if kind != "codex" {
+		writeJSON(w, http.StatusOK, map[string]any{"items": []any{}})
+		return
+	}
+	if h.client == nil || h.client.Runtime == nil {
+		writeJSONError(w, http.StatusServiceUnavailable, "Daemon client is not configured")
+		return
+	}
 	target, err := h.resolveRuntimeTarget(ctx, agent)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	kind, _ := agent["kind"].(string)
-	if kind == "codex" {
+	fetchCodexMentions := func(runCtx context.Context) ([]byte, error) {
 		queryReq := &sessiondv1.NativeQueryRequest{
 			Target: target,
 			Query: &sessiondv1.NativeQueryRequest_CodexSkillsList{
@@ -280,19 +422,17 @@ func (h *Handler) handleSessionAgentMentions(w http.ResponseWriter, r *http.Requ
 				},
 			},
 		}
-		resp, err := h.client.Runtime.QueryNative(ctx, queryReq)
-		if err != nil {
-			writeJSONError(w, http.StatusBadGateway, "Failed to query native skills: "+err.Error())
-			return
+		resp, qErr := h.client.Runtime.QueryNative(runCtx, queryReq)
+		if qErr != nil {
+			return nil, qErr
 		}
 		var parsed struct {
 			Data []struct {
 				Skills []map[string]any `json:"skills"`
 			} `json:"data"`
 		}
-		if err := parseNativeJSON(resp.Result, &parsed); err != nil {
-			writeJSONError(w, http.StatusBadGateway, "Failed to parse native mentions result: "+err.Error())
-			return
+		if pErr := parseNativeJSON(resp.Result, &parsed); pErr != nil {
+			return nil, pErr
 		}
 		items := make([]map[string]any, 0)
 		for _, grp := range parsed.Data {
@@ -317,11 +457,25 @@ func (h *Handler) handleSessionAgentMentions(w http.ResponseWriter, r *http.Requ
 				}
 			}
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"items": items})
+		return jsoncodec.Marshal(map[string]any{"items": items})
+	}
+
+	mentionsKey := "agent-mentions\x00" + agentID
+	if cachedRaw, hit := h.lookupAgentMetaSWR(mentionsKey, fetchCodexMentions); hit {
+		writeCachedMetaJSON(w, cachedRaw)
 		return
 	}
-	_ = ref
-	writeJSON(w, http.StatusOK, map[string]any{"items": []any{}})
+	// Preserve settingsRef unbound/auth contract on cold path.
+	if _, _, _, ok := h.settingsRef(ctx, w, r, sessionID); !ok {
+		return
+	}
+	raw, err := fetchCodexMentions(ctx)
+	if err != nil {
+		writeJSONError(w, http.StatusBadGateway, "Failed to query native skills: "+err.Error())
+		return
+	}
+	h.storeAgentMeta(mentionsKey, raw)
+	writeCachedMetaJSON(w, raw)
 }
 
 type setSessionModelPayload struct {

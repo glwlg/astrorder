@@ -16,7 +16,7 @@ import (
 )
 
 // CurrentSchemaVersion is the schema version understood by this package.
-const CurrentSchemaVersion = 13
+const CurrentSchemaVersion = 14
 
 // SchemaMode controls whether opening a store may migrate its schema.
 type SchemaMode uint8
@@ -134,7 +134,7 @@ func sqliteDSNWithMode(path string, mode SchemaMode) string {
 	query.Add("_pragma", "foreign_keys(1)")
 	query.Add("_pragma", "journal_mode(WAL)")
 	query.Add("_pragma", "synchronous(NORMAL)")
-	query.Add("_pragma", "cache_size(-32768)")
+	query.Add("_pragma", "cache_size(-65536)")
 	query.Add("_pragma", "temp_store(MEMORY)")
 	query.Add("_pragma", "wal_autocheckpoint(2000)")
 	query.Set("_txlock", "immediate")
@@ -142,11 +142,12 @@ func sqliteDSNWithMode(path string, mode SchemaMode) string {
 	return fileURL.String()
 }
 
-// Close closes the application database pool.
+// Close closes the application database pool after updating query-planner stats.
 func (s *Store) Close() error {
 	if s == nil || s.db == nil {
 		return nil
 	}
+	_, _ = s.db.Exec("PRAGMA optimize")
 	return s.db.Close()
 }
 

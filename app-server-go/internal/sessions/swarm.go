@@ -9,16 +9,22 @@ import (
 	"strings"
 	"time"
 
+	"astrorder.dev/app-server/internal/jsoncodec"
 	"astrorder.dev/app-server/internal/store"
 	pb "astrorder.dev/contracts/gen/go/astrorder/sessiond/v1"
 )
 
 const (
-	swarmActiveFreshTTL = 5 * time.Second
-	swarmActiveStaleTTL = 45 * time.Second
-	swarmIdleFreshTTL   = 30 * time.Second
-	swarmIdleStaleTTL   = 5 * time.Minute
-	swarmFlightTimeout  = 20 * time.Second
+	swarmActiveFreshTTL         = 5 * time.Second
+	swarmActiveStaleTTL         = 45 * time.Second
+	swarmIdleFreshTTL           = 30 * time.Second
+	swarmIdleStaleTTL           = 5 * time.Minute
+	swarmNegativeActiveFreshTTL = 15 * time.Second
+	swarmNegativeActiveStaleTTL = 60 * time.Second
+	swarmNegativeIdleFreshTTL   = 60 * time.Second
+	swarmNegativeIdleStaleTTL   = 5 * time.Minute
+	swarmCacheMaxEntries        = 512
+	swarmFlightTimeout          = 20 * time.Second
 )
 
 type cachedSwarmResponse struct {
@@ -168,7 +174,7 @@ func (h *Handler) handleGetSessionSwarm(w http.ResponseWriter, r *http.Request, 
 			statusCode, payload, errMsg := h.computeSessionSwarmPayload(runCtx, aid, sid, nativeID, row, target, query)
 			var body []byte
 			if errMsg == "" {
-				body, _ = json.Marshal(payload)
+				body, _ = jsoncodec.Marshal(payload)
 				body = append(body, '\n')
 			}
 			h.swarmCacheMu.Lock()
@@ -176,23 +182,35 @@ func (h *Handler) handleGetSessionSwarm(w http.ResponseWriter, r *http.Request, 
 				delete(h.swarmFlights, cacheKey)
 			}
 			if errMsg == "" && statusCode == http.StatusOK && len(body) > 0 {
-				if avail, _ := payload["available"].(bool); avail {
+				if needsUpgrade, _ := payload["needs_daemon_upgrade"].(bool); !needsUpgrade {
+					avail, _ := payload["available"].(bool)
 					if h.swarmCache == nil {
 						h.swarmCache = make(map[string]cachedSwarmResponse)
 					}
 					now := time.Now()
-					if len(h.swarmCache) >= 128 {
+					if len(h.swarmCache) >= swarmCacheMaxEntries {
 						for k, v := range h.swarmCache {
 							if !now.Before(v.staleUntil) {
 								delete(h.swarmCache, k)
 							}
 						}
 					}
-					freshTTL := swarmActiveFreshTTL
-					staleTTL := swarmActiveStaleTTL
-					if stringValue(row, "status") == "idle" && swarmWorkingCount(payload) == 0 {
-						freshTTL = swarmIdleFreshTTL
-						staleTTL = swarmIdleStaleTTL
+					var freshTTL, staleTTL time.Duration
+					if avail {
+						freshTTL = swarmActiveFreshTTL
+						staleTTL = swarmActiveStaleTTL
+						if stringValue(row, "status") == "idle" && swarmWorkingCount(payload) == 0 {
+							freshTTL = swarmIdleFreshTTL
+							staleTTL = swarmIdleStaleTTL
+						}
+					} else {
+						// Negative cache for non-swarm sessions prevents repeated 500ms+ remote RPC misses.
+						freshTTL = swarmNegativeActiveFreshTTL
+						staleTTL = swarmNegativeActiveStaleTTL
+						if stringValue(row, "status") == "idle" {
+							freshTTL = swarmNegativeIdleFreshTTL
+							staleTTL = swarmNegativeIdleStaleTTL
+						}
 					}
 					h.swarmCache[cacheKey] = cachedSwarmResponse{
 						body:       body,

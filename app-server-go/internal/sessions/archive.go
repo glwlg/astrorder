@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"astrorder.dev/app-server/internal/store"
 	pb "astrorder.dev/contracts/gen/go/astrorder/sessiond/v1"
 )
 
@@ -218,5 +219,18 @@ func (h *Handler) archiveSession(ctx context.Context, agentID, sessionID string)
 		}
 	}
 	h.publishEvent(ctx, "session.upsert", updated)
+	if pruned, pruneErr := h.store.PruneSessionTerminalToolTasks(ctx, agentID, sessionID, store.DefaultMaxArchivedToolTasksPerSession); pruneErr != nil {
+		slog.Warn("archive session failed to prune historical tool tasks",
+			"agent_id", agentID,
+			"session_id", sessionID,
+			"error", pruneErr,
+		)
+	} else if pruned > 0 {
+		slog.Info("archive session pruned historical tool tasks",
+			"agent_id", agentID,
+			"session_id", sessionID,
+			"pruned", pruned,
+		)
+	}
 	return updated, workerClosed, nil
 }

@@ -264,7 +264,15 @@ func (r *Resolver) Resolve(ctx context.Context, request ResolveRequest) (Resolve
 	if err != nil {
 		return Resolved{}, err
 	}
-	filesystem, err := NewRemote(RemoteOptions{Workspace: workspace, AllowedRoots: roots, OptionalRoots: optionalRoots, Command: command, StageRoots: r.options.LocalStageRoots})
+	remoteCmd := ""
+	if len(command) > 0 {
+		remoteCmd = command[len(command)-1]
+	}
+	filesystem, err := NewRemote(RemoteOptions{
+		Workspace: workspace, AllowedRoots: roots, OptionalRoots: optionalRoots,
+		Command: command, StageRoots: r.options.LocalStageRoots,
+		SSH: &sshConfig, RemoteCommand: remoteCmd,
+	})
 	if err != nil {
 		return Resolved{}, err
 	}

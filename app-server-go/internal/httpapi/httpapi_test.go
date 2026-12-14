@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -423,6 +424,51 @@ func TestGzipMatchesStarletteStreamingSSEAndQZeroBehavior(t *testing.T) {
 		response := request(t, handler, http.MethodGet, target, nil, map[string]string{"Accept-Encoding": "gzip"})
 		if response.Header().Get("Content-Encoding") != "" {
 			t.Fatalf("excluded gzip %s = %d %#v", target, response.Code, response.Header())
+		}
+	}
+}
+
+func TestGzipPoolSkipsCompressedMediaAndReusesWritersCleanly(t *testing.T) {
+	largePayload := bytes.Repeat([]byte("astrorder-json-payload-"), 120)
+	handler := gzipResponses(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		switch request.URL.Path {
+		case "/webp":
+			response.Header().Set("Content-Type", "image/webp")
+			_, _ = response.Write(largePayload)
+		case "/woff2":
+			response.Header().Set("Content-Type", "font/woff2")
+			_, _ = response.Write(largePayload)
+		case "/svg":
+			response.Header().Set("Content-Type", "image/svg+xml")
+			_, _ = response.Write(largePayload)
+		case "/json":
+			response.Header().Set("Content-Type", "application/json; charset=utf-8")
+			_, _ = response.Write(largePayload)
+		}
+	}))
+
+	for _, skipped := range []string{"/webp", "/woff2"} {
+		res := request(t, handler, http.MethodGet, skipped, nil, map[string]string{"Accept-Encoding": "gzip"})
+		if res.Header().Get("Content-Encoding") != "" {
+			t.Fatalf("expected %s to bypass gzip, got Content-Encoding=%q", skipped, res.Header().Get("Content-Encoding"))
+		}
+		if !bytes.Equal(res.Body.Bytes(), largePayload) {
+			t.Fatalf("%s body mismatch", skipped)
+		}
+	}
+	for _, compressed := range []string{"/svg", "/json", "/json"} {
+		res := request(t, handler, http.MethodGet, compressed, nil, map[string]string{"Accept-Encoding": "gzip"})
+		if res.Header().Get("Content-Encoding") != "gzip" {
+			t.Fatalf("expected %s to use gzip, got headers=%#v", compressed, res.Header())
+		}
+		zr, err := gzip.NewReader(bytes.NewReader(res.Body.Bytes()))
+		if err != nil {
+			t.Fatalf("gzip reader for %s: %v", compressed, err)
+		}
+		plain, err := io.ReadAll(zr)
+		_ = zr.Close()
+		if err != nil || !bytes.Equal(plain, largePayload) {
+			t.Fatalf("decompressed %s mismatch: err=%v len=%d", compressed, err, len(plain))
 		}
 	}
 }

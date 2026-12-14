@@ -2,6 +2,8 @@ package noosphere
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -15,6 +17,7 @@ import (
 	"time"
 
 	"astrorder.dev/app-server/internal/auth"
+	"astrorder.dev/app-server/internal/jsoncodec"
 	"astrorder.dev/app-server/internal/meetings"
 	"astrorder.dev/app-server/internal/settingsapi"
 	"astrorder.dev/app-server/internal/store"
@@ -71,6 +74,66 @@ type Handler struct {
 	bgMu     sync.Mutex
 	bgCancel context.CancelFunc
 	bgDone   chan struct{}
+
+	overviewMu      sync.Mutex
+	overviewCache   map[string]cachedOverviewEntry
+	overviewFlights map[string]*overviewFlightCall
+	overviewEpoch   uint64
+
+	sayDoMu      sync.Mutex
+	sayDoCache   map[string]cachedSayDoEntry
+	sayDoFlights map[string]*sayDoFlightCall
+	sayDoEpoch   uint64
+}
+
+const (
+	overviewFreshTTL = 30 * time.Second
+	overviewStaleTTL = 15 * time.Minute
+	sayDoFreshTTL    = 60 * time.Second
+	sayDoStaleTTL    = 15 * time.Minute
+)
+
+type cachedOverviewEntry struct {
+	raw        []byte
+	etag       string
+	freshUntil time.Time
+	staleUntil time.Time
+}
+
+type overviewFlightCall struct {
+	done chan struct{}
+	raw  []byte
+	etag string
+	err  error
+}
+
+type cachedSayDoEntry struct {
+	raw        []byte
+	etag       string
+	freshUntil time.Time
+	staleUntil time.Time
+}
+
+type sayDoFlightCall struct {
+	done chan struct{}
+	raw  []byte
+	etag string
+	err  error
+}
+
+func (h *Handler) invalidateOverviewCache() {
+	if h == nil {
+		return
+	}
+	h.overviewMu.Lock()
+	h.overviewEpoch++
+	clear(h.overviewCache)
+	h.overviewMu.Unlock()
+
+	h.sayDoMu.Lock()
+	h.sayDoEpoch++
+	clear(h.sayDoCache)
+	h.sayDoMu.Unlock()
 }
 
 func NewHandler(opts Options) *Handler {
@@ -502,6 +565,7 @@ func Matches(method, path string) bool {
 }
 
 func (h *Handler) notifyChanged(ctx context.Context, kind string, realmID string) {
+	h.invalidateOverviewCache()
 	if h.publisher == nil {
 		return
 	}
@@ -518,6 +582,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, authErr.Status, authErr.Error())
 			return
 		}
+	}
+	// Any mutating Noosphere request immediately invalidates the short overview cache.
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		defer h.invalidateOverviewCache()
 	}
 	sub := strings.TrimPrefix(r.URL.Path, BasePath)
 	sub = strings.TrimRight(sub, "/")
@@ -1912,19 +1980,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	case sub == "/say-do-gap":
 		if r.Method == http.MethodGet {
-			realmRef := r.URL.Query().Get("realm_id")
-			days := 14
-			if raw := r.URL.Query().Get("days"); raw != "" {
-				if n, err := strconv.Atoi(raw); err == nil && n > 0 {
-					days = n
-				}
-			}
-			report, err := h.repo.ComputeSayDoGap(r.Context(), realmRef, days)
-			if err != nil {
-				writeDomainErr(w, err)
-				return
-			}
-			writeJSON(w, http.StatusOK, report)
+			h.handleSayDoGap(w, r)
 			return
 		}
 	case sub == "/warroom":
@@ -1993,7 +2049,285 @@ func (h *Handler) handleOverview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	activeRealmID := h.repo.ResolveRealmID(ctx, r.URL.Query().Get("realm_id"))
+	bypassCache := r.URL.Query().Get("refresh") == "1" || r.URL.Query().Get("refresh") == "true"
 
+	writeRawOverview := func(raw []byte, etag string) {
+		w.Header().Set("ETag", etag)
+		w.Header().Set("Cache-Control", "private, no-cache")
+		if strings.TrimSpace(r.Header.Get("If-None-Match")) == etag {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(raw)
+	}
+
+	startOverviewFlight := func(epoch uint64, flight *overviewFlightCall) {
+		runCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		go func() {
+			defer cancel()
+			raw, etag, err := h.buildOverviewJSON(runCtx, activeRealmID)
+			completedAt := time.Now()
+			h.overviewMu.Lock()
+			flight.raw = raw
+			flight.etag = etag
+			flight.err = err
+			if h.overviewFlights[activeRealmID] == flight {
+				delete(h.overviewFlights, activeRealmID)
+			}
+			if err == nil && len(raw) > 0 && h.overviewEpoch == epoch {
+				if h.overviewCache == nil {
+					h.overviewCache = make(map[string]cachedOverviewEntry)
+				}
+				h.overviewCache[activeRealmID] = cachedOverviewEntry{
+					raw:        raw,
+					etag:       etag,
+					freshUntil: completedAt.Add(overviewFreshTTL),
+					staleUntil: completedAt.Add(overviewStaleTTL),
+				}
+			}
+			close(flight.done)
+			h.overviewMu.Unlock()
+		}()
+	}
+
+	if !bypassCache {
+		now := time.Now()
+		h.overviewMu.Lock()
+		if entry, ok := h.overviewCache[activeRealmID]; ok && now.Before(entry.staleUntil) {
+			var bgFlight *overviewFlightCall
+			bgEpoch := h.overviewEpoch
+			if !now.Before(entry.freshUntil) {
+				if h.overviewFlights == nil {
+					h.overviewFlights = make(map[string]*overviewFlightCall)
+				}
+				if _, running := h.overviewFlights[activeRealmID]; !running {
+					bgFlight = &overviewFlightCall{done: make(chan struct{})}
+					h.overviewFlights[activeRealmID] = bgFlight
+				}
+			}
+			h.overviewMu.Unlock()
+			if bgFlight != nil {
+				startOverviewFlight(bgEpoch, bgFlight)
+			}
+			writeRawOverview(entry.raw, entry.etag)
+			return
+		}
+		if existing, ok := h.overviewFlights[activeRealmID]; ok {
+			h.overviewMu.Unlock()
+			select {
+			case <-existing.done:
+				if existing.err != nil {
+					writeErr(w, http.StatusInternalServerError, existing.err.Error())
+					return
+				}
+				writeRawOverview(existing.raw, existing.etag)
+			case <-ctx.Done():
+			}
+			return
+		}
+		flight := &overviewFlightCall{done: make(chan struct{})}
+		if h.overviewFlights == nil {
+			h.overviewFlights = make(map[string]*overviewFlightCall)
+		}
+		h.overviewFlights[activeRealmID] = flight
+		epoch := h.overviewEpoch
+		h.overviewMu.Unlock()
+
+		startOverviewFlight(epoch, flight)
+
+		select {
+		case <-flight.done:
+			if flight.err != nil {
+				writeErr(w, http.StatusInternalServerError, flight.err.Error())
+				return
+			}
+			writeRawOverview(flight.raw, flight.etag)
+		case <-ctx.Done():
+		}
+		return
+	}
+
+	h.overviewMu.Lock()
+	epoch := h.overviewEpoch
+	h.overviewMu.Unlock()
+	raw, etag, err := h.buildOverviewJSON(ctx, activeRealmID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	completedAt := time.Now()
+	h.overviewMu.Lock()
+	if h.overviewEpoch == epoch {
+		if h.overviewCache == nil {
+			h.overviewCache = make(map[string]cachedOverviewEntry)
+		}
+		h.overviewCache[activeRealmID] = cachedOverviewEntry{
+			raw:        raw,
+			etag:       etag,
+			freshUntil: completedAt.Add(overviewFreshTTL),
+			staleUntil: completedAt.Add(overviewStaleTTL),
+		}
+	}
+	h.overviewMu.Unlock()
+	writeRawOverview(raw, etag)
+}
+
+func (h *Handler) handleSayDoGap(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	if err := h.repo.EnsureBootstrapped(ctx); err != nil {
+		writeDomainErr(w, err)
+		return
+	}
+	realmRef := r.URL.Query().Get("realm_id")
+	activeRealmID := h.repo.ResolveRealmID(ctx, realmRef)
+	days := 14
+	if rawDays := r.URL.Query().Get("days"); rawDays != "" {
+		if n, err := strconv.Atoi(rawDays); err == nil && n > 0 {
+			days = n
+		}
+	}
+	bypassCache := r.URL.Query().Get("refresh") == "1" || r.URL.Query().Get("refresh") == "true"
+	cacheKey := activeRealmID + "\x00" + strconv.Itoa(days)
+
+	writeRawSayDo := func(raw []byte, etag string) {
+		w.Header().Set("ETag", etag)
+		w.Header().Set("Cache-Control", "private, no-cache")
+		if strings.TrimSpace(r.Header.Get("If-None-Match")) == etag {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(raw)
+	}
+
+	buildSayDo := func(runCtx context.Context) ([]byte, string, error) {
+		report, err := h.repo.ComputeSayDoGap(runCtx, activeRealmID, days)
+		if err != nil {
+			return nil, "", err
+		}
+		raw, err := jsoncodec.MarshalDeterministic(report)
+		if err != nil {
+			return nil, "", err
+		}
+		sum := sha256.Sum256(raw)
+		etag := `W/"` + hex.EncodeToString(sum[:8]) + `"`
+		return raw, etag, nil
+	}
+
+	startFlight := func(epoch uint64, flight *sayDoFlightCall) {
+		runCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		go func() {
+			defer cancel()
+			raw, etag, err := buildSayDo(runCtx)
+			completedAt := time.Now()
+			h.sayDoMu.Lock()
+			flight.raw = raw
+			flight.etag = etag
+			flight.err = err
+			if h.sayDoFlights[cacheKey] == flight {
+				delete(h.sayDoFlights, cacheKey)
+			}
+			if err == nil && len(raw) > 0 && h.sayDoEpoch == epoch {
+				if h.sayDoCache == nil {
+					h.sayDoCache = make(map[string]cachedSayDoEntry)
+				}
+				h.sayDoCache[cacheKey] = cachedSayDoEntry{
+					raw:        raw,
+					etag:       etag,
+					freshUntil: completedAt.Add(sayDoFreshTTL),
+					staleUntil: completedAt.Add(sayDoStaleTTL),
+				}
+			}
+			close(flight.done)
+			h.sayDoMu.Unlock()
+		}()
+	}
+
+	if !bypassCache {
+		now := time.Now()
+		h.sayDoMu.Lock()
+		if entry, ok := h.sayDoCache[cacheKey]; ok && now.Before(entry.staleUntil) {
+			var bgFlight *sayDoFlightCall
+			bgEpoch := h.sayDoEpoch
+			if !now.Before(entry.freshUntil) {
+				if h.sayDoFlights == nil {
+					h.sayDoFlights = make(map[string]*sayDoFlightCall)
+				}
+				if _, running := h.sayDoFlights[cacheKey]; !running {
+					bgFlight = &sayDoFlightCall{done: make(chan struct{})}
+					h.sayDoFlights[cacheKey] = bgFlight
+				}
+			}
+			h.sayDoMu.Unlock()
+			if bgFlight != nil {
+				startFlight(bgEpoch, bgFlight)
+			}
+			writeRawSayDo(entry.raw, entry.etag)
+			return
+		}
+		if existing, ok := h.sayDoFlights[cacheKey]; ok {
+			h.sayDoMu.Unlock()
+			select {
+			case <-existing.done:
+				if existing.err != nil {
+					writeDomainErr(w, existing.err)
+					return
+				}
+				writeRawSayDo(existing.raw, existing.etag)
+			case <-ctx.Done():
+			}
+			return
+		}
+		flight := &sayDoFlightCall{done: make(chan struct{})}
+		if h.sayDoFlights == nil {
+			h.sayDoFlights = make(map[string]*sayDoFlightCall)
+		}
+		h.sayDoFlights[cacheKey] = flight
+		epoch := h.sayDoEpoch
+		h.sayDoMu.Unlock()
+
+		startFlight(epoch, flight)
+		select {
+		case <-flight.done:
+			if flight.err != nil {
+				writeDomainErr(w, flight.err)
+				return
+			}
+			writeRawSayDo(flight.raw, flight.etag)
+		case <-ctx.Done():
+		}
+		return
+	}
+
+	h.sayDoMu.Lock()
+	epoch := h.sayDoEpoch
+	h.sayDoMu.Unlock()
+	raw, etag, err := buildSayDo(ctx)
+	if err != nil {
+		writeDomainErr(w, err)
+		return
+	}
+	completedAt := time.Now()
+	h.sayDoMu.Lock()
+	if h.sayDoEpoch == epoch {
+		if h.sayDoCache == nil {
+			h.sayDoCache = make(map[string]cachedSayDoEntry)
+		}
+		h.sayDoCache[cacheKey] = cachedSayDoEntry{
+			raw:        raw,
+			etag:       etag,
+			freshUntil: completedAt.Add(sayDoFreshTTL),
+			staleUntil: completedAt.Add(sayDoStaleTTL),
+		}
+	}
+	h.sayDoMu.Unlock()
+	writeRawSayDo(raw, etag)
+}
+
+func (h *Handler) buildOverviewJSON(ctx context.Context, activeRealmID string) ([]byte, string, error) {
 	identity, _ := h.repo.GetIdentity(ctx)
 	meta, _ := h.repo.GetMeta(ctx)
 	realms, _ := h.repo.ListRealms(ctx)
@@ -2002,10 +2336,24 @@ func (h *Handler) handleOverview(w http.ResponseWriter, r *http.Request) {
 	allPrinciples, _ := h.repo.ListPrinciples(ctx, "", true)
 	allMemories, _ := h.repo.ListMemories(ctx, "", 500)
 
-	entities, _ := h.repo.ListEntities(ctx, activeRealmID)
+	// Reuse full-scope slices when activeRealmID is empty instead of querying SQLite twice.
+	var entities []Entity
+	var principles []Principle
+	var memories []Memory
+	if activeRealmID == "" {
+		entities = allEntities
+		principles = allPrinciples
+		if len(allMemories) > 120 {
+			memories = allMemories[:120]
+		} else {
+			memories = allMemories
+		}
+	} else {
+		entities, _ = h.repo.ListEntities(ctx, activeRealmID)
+		principles, _ = h.repo.ListPrinciples(ctx, activeRealmID, true)
+		memories, _ = h.repo.ListMemories(ctx, activeRealmID, 120)
+	}
 	relations, _ := h.repo.ListRelations(ctx, activeRealmID)
-	memories, _ := h.repo.ListMemories(ctx, activeRealmID, 120)
-	principles, _ := h.repo.ListPrinciples(ctx, activeRealmID, true)
 	proposals, _ := h.repo.ListProposals(ctx, activeRealmID, "pending")
 
 	liveSessions, liveTodos := h.collectLiveSignals(ctx, realms, activeRealmID)
@@ -2075,7 +2423,7 @@ func (h *Handler) handleOverview(w http.ResponseWriter, r *http.Request) {
 	loopsResp, _ := h.repo.ComputeOpenLoops(ctx, activeRealmID)
 	crossConflicts := h.repo.BuildCrossRealmScheduleHints(ctx, activeRealmID)
 
-	writeJSON(w, http.StatusOK, OverviewResponse{
+	resp := OverviewResponse{
 		OK:                  true,
 		ActiveRealmID:       activeRealmID,
 		Identity:            identity,
@@ -2111,7 +2459,14 @@ func (h *Handler) handleOverview(w http.ResponseWriter, r *http.Request) {
 			OpenLoopCount:         loopsResp.Counts["total"],
 		},
 		GeneratedAt: h.repo.nowRFC3339(),
-	})
+	}
+	raw, err := jsoncodec.MarshalDeterministic(resp)
+	if err != nil {
+		return nil, "", err
+	}
+	sum := sha256.Sum256(raw)
+	etag := `W/"` + hex.EncodeToString(sum[:8]) + `"`
+	return raw, etag, nil
 }
 
 func (h *Handler) collectLiveSignals(ctx context.Context, realms []Realm, activeRealmID string) ([]LiveSessionLink, []LiveTodoLink) {
@@ -2246,7 +2601,9 @@ func decodeBody(r *http.Request, dst any) error {
 func writeJSON(w http.ResponseWriter, status int, payload any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(payload)
+	if err := jsoncodec.MarshalWrite(w, payload); err == nil {
+		_, _ = w.Write([]byte{'\n'})
+	}
 }
 
 func writeErr(w http.ResponseWriter, status int, msg string) {

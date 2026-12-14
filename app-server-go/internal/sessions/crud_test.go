@@ -31,6 +31,7 @@ type mockDaemonServer struct {
 	renameCb         func(*sessiondv1.RenameSessionRequest) (*sessiondv1.CommandReceipt, error)
 	deleteCb         func(*sessiondv1.DeleteSessionRequest) (*sessiondv1.CommandReceipt, error)
 	readModelCb      func(*sessiondv1.ReadModelRequest) (*sessiondv1.ModelState, error)
+	listCommandsCb   func(*sessiondv1.ListCommandsRequest) (*sessiondv1.ListCommandsResponse, error)
 	setModelCb       func(*sessiondv1.SetModelRequest) (*sessiondv1.CommandReceipt, error)
 	setReasoningCb   func(*sessiondv1.SetReasoningRequest) (*sessiondv1.CommandReceipt, error)
 	attachCb         func(*sessiondv1.AttachSessionRequest) (*sessiondv1.SessionReceipt, error)
@@ -83,6 +84,13 @@ func (m *mockDaemonServer) ReadModel(ctx context.Context, req *sessiondv1.ReadMo
 		return m.readModelCb(req)
 	}
 	return &sessiondv1.ModelState{}, nil
+}
+
+func (m *mockDaemonServer) ListCommands(ctx context.Context, req *sessiondv1.ListCommandsRequest) (*sessiondv1.ListCommandsResponse, error) {
+	if m.listCommandsCb != nil {
+		return m.listCommandsCb(req)
+	}
+	return m.UnimplementedRuntimeQueryServer.ListCommands(ctx, req)
 }
 
 func (m *mockDaemonServer) SetModel(ctx context.Context, req *sessiondv1.SetModelRequest) (*sessiondv1.CommandReceipt, error) {

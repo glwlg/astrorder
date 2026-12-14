@@ -1051,11 +1051,12 @@ func evaluateHealth(
 	}
 }
 
-// isLongRunningToolRPC identifies agent-to-agent capability RPC endpoints that
-// legitimately block for tens of seconds (e.g. browser automation, CI wait,
-// subagent orchestration) and should not trip interactive UI latency alerts.
+// isLongRunningToolRPC identifies agent-to-agent capability RPC endpoints and
+// external I/O plugin tool executions (e.g. browser automation, CI wait,
+// remote DB SQL queries, Colab remote probes) that legitimately wait on
+// external networks/engines and should not trip interactive UI latency alerts.
 func isLongRunningToolRPC(route string) bool {
-	return route == "POST /agent/invoke"
+	return route == "POST /agent/invoke" || route == "POST /plugins/:id/query" || route == "POST /ext/colab-compute/refresh"
 }
 
 func formatMarkdownSnapshot(d *DashboardResponse, topScripts []heavyScriptAcc) string {

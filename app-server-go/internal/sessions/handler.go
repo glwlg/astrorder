@@ -11,6 +11,7 @@ import (
 
 	"astrorder.dev/app-server/internal/auth"
 	"astrorder.dev/app-server/internal/daemonclient"
+	"astrorder.dev/app-server/internal/jsoncodec"
 	"astrorder.dev/app-server/internal/store"
 	"astrorder.dev/app-server/internal/targetfs"
 )
@@ -108,10 +109,18 @@ type Handler struct {
 	swarmCacheMu      sync.Mutex
 	swarmCache        map[string]cachedSwarmResponse
 	swarmFlights      map[string]*swarmResponseFlight
+	presenceFlightMu  sync.Mutex
+	presenceFlight    *presenceFlightCall
 	historyCacheMu    sync.Mutex
 	historyCache      map[string]cachedHistoryPage
 	historyRefreshing map[string]struct{}
-	composerTurns     *composerTurnTracker
+	historyFlights    map[string]*historyFetchFlight
+	agentMetaMu       sync.Mutex
+	agentMetaCache    map[string]cachedAgentMeta
+	agentMetaFlights  map[string]*agentMetaFlight
+	composerTurns          *composerTurnTracker
+	botAutoArchiveMu       sync.RWMutex
+	botAutoArchiveProvider BotAutoArchiveProvider
 	nativeGuard
 }
 
@@ -278,8 +287,9 @@ func (h *Handler) publishEvent(ctx context.Context, eventType string, data map[s
 func writeJSON(w http.ResponseWriter, status int, data any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	enc := json.NewEncoder(w)
-	_ = enc.Encode(data)
+	if err := jsoncodec.MarshalWrite(w, data); err == nil {
+		_, _ = w.Write([]byte{'\n'})
+	}
 }
 
 func writeJSONError(w http.ResponseWriter, status int, detail string) {

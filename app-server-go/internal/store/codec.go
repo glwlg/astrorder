@@ -1,7 +1,6 @@
 package store
 
 import (
-	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -14,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"astrorder.dev/app-server/internal/jsoncodec"
 )
 
 var jsonColumns = map[string]bool{
@@ -41,10 +42,8 @@ func decodeJSON(value any) (any, error) {
 	default:
 		return nil, fmt.Errorf("expected JSON text, got %T", value)
 	}
-	decoder := json.NewDecoder(strings.NewReader(string(raw)))
-	decoder.UseNumber()
 	var decoded any
-	if err := decoder.Decode(&decoded); err != nil {
+	if err := jsoncodec.UnmarshalUseNumber(raw, &decoded); err != nil {
 		return nil, err
 	}
 	return normalizeNumbers(decoded), nil
@@ -77,21 +76,10 @@ func encodeJSON(value any) (string, error) {
 	return string(raw), nil
 }
 
-// marshalJSON keeps native json.Number lexemes and disables Go's HTML escaping.
-// Python's ensure_ascii=False also emits U+2028/U+2029 literally, so replace the
-// two escapes that encoding/json retains for JavaScript compatibility.
-func marshalJSON(value any, pythonCompatible bool) ([]byte, error) {
-	var buffer bytes.Buffer
-	encoder := json.NewEncoder(&buffer)
-	encoder.SetEscapeHTML(false)
-	if err := encoder.Encode(value); err != nil {
-		return nil, err
-	}
-	raw := bytes.TrimSuffix(buffer.Bytes(), []byte("\n"))
-	if pythonCompatible {
-		raw = unescapeJSONSeparators(raw)
-	}
-	return raw, nil
+// marshalJSON keeps native json.Number lexemes and disables HTML/JS escaping
+// via encoding/json/v2 so U+2028/U+2029 stay literal without an extra pass.
+func marshalJSON(value any, _ bool) ([]byte, error) {
+	return jsoncodec.MarshalDeterministic(value)
 }
 
 // Decode only actual JSON Unicode escapes. Paired backslashes encode literal

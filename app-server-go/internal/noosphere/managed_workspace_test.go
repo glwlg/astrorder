@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"astrorder.dev/app-server/internal/settingsapi"
 	"astrorder.dev/app-server/internal/store"
@@ -149,7 +150,7 @@ func TestCrossRealmScheduleRadarBridgesConflictsWithoutLeakingSensitiveBody(t *t
 	// Action Inbox has an open Sunday todo
 	_, err = settingsapi.CreateTodo(ctx, st, settingsapi.OfficeTodoItem{
 		Text:     "周日上午值班巡检",
-		DueDate:  "2026-12-13",
+		DueDate:  time.Now().AddDate(0, 0, 2).Format("2006-01-02"),
 		Priority: "high",
 	})
 	if err != nil {

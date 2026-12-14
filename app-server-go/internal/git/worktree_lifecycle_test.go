@@ -792,3 +792,34 @@ func assertFileContent(t *testing.T, path, want string) {
 		t.Fatalf("file %s = %q, want %q", path, string(data), want)
 	}
 }
+
+func TestParseBatchedMainSyncOutput(t *testing.T) {
+	sep := syncBatchSepToken
+	stdout := []byte(
+		" M dirty.txt\x00?? untracked.txt\x00" +
+			sep +
+			"STATUS_RC=0\nBRANCH_RC=0\nBRANCH=main\nHEAD_RC=0\nHEAD=aaaa1111\nREMOTE_RC=0\nREMOTE_URL=git@example.com:repo.git\nREMOTE_SHA_RC=0\nREMOTE_SHA=bbbb2222\nAB_RC=0\nAB=2\t0\n" +
+			sep +
+			"incoming.txt\x00dirty.txt\x00" +
+			sep +
+			"DIFF_RC=0\n",
+	)
+	state, parsed, err := parseBatchedMainSyncOutput("/repo", "", "origin", false, stdout, nil)
+	if err != nil || !parsed {
+		t.Fatalf("parseBatchedMainSyncOutput parsed=%v err=%v", parsed, err)
+	}
+	if !state.hasRemote || state.currentBranch != "main" || state.behindCount != 2 || state.aheadCount != 0 {
+		t.Fatalf("unexpected sync state: %+v", state)
+	}
+	if len(state.dirtyFiles) != 2 || len(state.incomingFiles) != 2 || len(state.conflictFiles) != 1 || state.conflictFiles[0] != "dirty.txt" {
+		t.Fatalf("unexpected file overlap state: dirty=%v incoming=%v conflict=%v", state.dirtyFiles, state.incomingFiles, state.conflictFiles)
+	}
+	if state.canFastForward {
+		t.Fatalf("expected canFastForward=false when dirty file conflicts with incoming diff")
+	}
+
+	// Missing separator must decline parsing so caller falls back cleanly.
+	if _, ok, _ := parseBatchedMainSyncOutput("/repo", "", "origin", false, []byte("garbled"), nil); ok {
+		t.Fatal("expected parsed=false on malformed batched output")
+	}
+}

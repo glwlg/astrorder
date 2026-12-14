@@ -1,46 +1,116 @@
 package sessions
 
 import (
+	"context"
 	"net/http"
-	"sort"
 	"strings"
+	"time"
 
+	"astrorder.dev/app-server/internal/store"
 	sessiondv1 "astrorder.dev/contracts/gen/go/astrorder/sessiond/v1"
 )
+
+type presenceSessionRef struct {
+	AgentID string `json:"agent_id"`
+	ID      string `json:"id"`
+}
+
+type presenceWireResponse struct {
+	Items []store.PresenceActivityItem `json:"items"`
+	Open  []presenceSessionRef         `json:"open"`
+	Live  []presenceSessionRef         `json:"live"`
+}
+
+type userActivityWireResponse struct {
+	Items []store.PresenceActivityItem `json:"items"`
+	Live  []presenceSessionRef         `json:"live"`
+}
+
+type presenceProjection struct {
+	items []store.PresenceActivityItem
+	open  []presenceSessionRef
+	live  []presenceSessionRef
+}
+
+type presenceFlightCall struct {
+	done       chan struct{}
+	projection presenceProjection
+	err        error
+}
+
+type presenceLookupKey struct {
+	agentID  string
+	nativeID string
+	connID   string
+}
 
 // Presence wire shape is preserved from the existing contract:
 // {"items":[{agent_id,id,last_user_at}],"open":[{agent_id,id}],"live":[{agent_id,id}]}.
 func (h *Handler) handlePresence(w http.ResponseWriter, r *http.Request) {
-	projection, err := h.collectPresence(r)
+	projection, err := h.collectPresenceCoalesced(r.Context())
 	if err != nil {
 		writeJSONError(w, http.StatusServiceUnavailable, "Presence is unavailable: "+err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"items": projection.items,
-		"open":  projection.open,
-		"live":  projection.live,
+	writeJSON(w, http.StatusOK, presenceWireResponse{
+		Items: projection.items,
+		Open:  projection.open,
+		Live:  projection.live,
 	})
 }
 
 // handleUserActivity preserves {"items":[...],"live":[...]} without the
 // open-session subset.
 func (h *Handler) handleUserActivity(w http.ResponseWriter, r *http.Request) {
-	projection, err := h.collectPresence(r)
+	projection, err := h.collectPresenceCoalesced(r.Context())
 	if err != nil {
 		writeJSONError(w, http.StatusServiceUnavailable, "User activity is unavailable: "+err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"items": projection.items,
-		"live":  projection.live,
+	writeJSON(w, http.StatusOK, userActivityWireResponse{
+		Items: projection.items,
+		Live:  projection.live,
 	})
 }
 
-type presenceProjection struct {
-	items []map[string]any
-	open  []map[string]any
-	live  []map[string]any
+// collectPresenceCoalesced deduplicates concurrent /presence and /user-activity
+// polls into a single in-flight store + daemon query without introducing stale
+// caching, preserving strict fail-closed semantics.
+func (h *Handler) collectPresenceCoalesced(ctx context.Context) (presenceProjection, error) {
+	h.presenceFlightMu.Lock()
+	if flight := h.presenceFlight; flight != nil {
+		h.presenceFlightMu.Unlock()
+		select {
+		case <-flight.done:
+			return flight.projection, flight.err
+		case <-ctx.Done():
+			return presenceProjection{}, ctx.Err()
+		}
+	}
+	flight := &presenceFlightCall{done: make(chan struct{})}
+	h.presenceFlight = flight
+	h.presenceFlightMu.Unlock()
+
+	runCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	go func() {
+		defer cancel()
+		proj, err := h.collectPresence(runCtx)
+		h.presenceFlightMu.Lock()
+		flight.projection = proj
+		flight.err = err
+		if h.presenceFlight == flight {
+			h.presenceFlight = nil
+		}
+		close(flight.done)
+		h.presenceFlightMu.Unlock()
+	}()
+
+	select {
+	case <-flight.done:
+		return flight.projection, flight.err
+	case <-ctx.Done():
+		return presenceProjection{}, ctx.Err()
+	}
 }
 
 // collectPresence projects App-owned metadata only: the last projected user
@@ -49,66 +119,100 @@ type presenceProjection struct {
 // trusted (failure, epoch mismatch, storage error) fails closed with an error
 // instead of being reported as known-idle. Native Hermes full history is not
 // read here; the coverage limit is that this reflects only App-projected rows.
-func (h *Handler) collectPresence(r *http.Request) (presenceProjection, error) {
-	ctx := r.Context()
-	projection := presenceProjection{items: []map[string]any{}, open: []map[string]any{}, live: []map[string]any{}}
-
-	rows, err := h.store.PresenceActivityRows(ctx)
-	if err != nil {
-		return projection, err
+func (h *Handler) collectPresence(ctx context.Context) (presenceProjection, error) {
+	projection := presenceProjection{
+		items: []store.PresenceActivityItem{},
+		open:  []presenceSessionRef{},
+		live:  []presenceSessionRef{},
 	}
-	for _, row := range rows {
-		projection.items = append(projection.items, row)
-	}
-	sort.Slice(projection.items, func(i, j int) bool {
-		left, right := projection.items[i], projection.items[j]
-		if left["agent_id"] != right["agent_id"] {
-			return left["agent_id"].(string) < right["agent_id"].(string)
-		}
-		return left["id"].(string) < right["id"].(string)
-	})
 
 	if h.client == nil || h.client.Daemon == nil {
 		return projection, errDaemonPresenceUnavailable
 	}
-	status, err := h.client.Daemon.GetStatus(ctx, &sessiondv1.GetStatusRequest{})
-	if err != nil || status == nil {
-		return projection, errDaemonPresenceUnavailable
+
+	// Run the daemon GetStatus RPC concurrently with SQLite metadata reads.
+	type daemonRes struct {
+		status *sessiondv1.GetStatusResponse
+		err    error
 	}
-	if status.GetDaemonId() != h.client.DaemonID() {
-		return projection, errDaemonPresenceUnavailable
-	}
-	if status.GetStorageError() != nil {
-		return projection, errDaemonPresenceUnavailable
-	}
-	agents, err := h.store.ListAgents(ctx)
+	statusCh := make(chan daemonRes, 1)
+	go func() {
+		st, err := h.client.Daemon.GetStatus(ctx, &sessiondv1.GetStatusRequest{})
+		statusCh <- daemonRes{status: st, err: err}
+	}()
+
+	rows, err := h.store.PresenceActivityTyped(ctx)
 	if err != nil {
 		return projection, err
 	}
-	agentByID := make(map[string]map[string]any, len(agents))
-	for _, agent := range agents {
-		agentByID[stringValue(agent, "id")] = agent
+	if len(rows) > 0 {
+		projection.items = rows
 	}
-	sessions, err := h.store.ListSessions(ctx, "")
+
+	agentKinds, err := h.store.ListAgentKinds(ctx)
 	if err != nil {
 		return projection, err
 	}
-	for _, snapshot := range status.Sessions {
+	sessionRefs, err := h.store.ListPresenceSessionRefs(ctx)
+	if err != nil {
+		return projection, err
+	}
+
+	res := <-statusCh
+	if res.err != nil || res.status == nil {
+		return projection, errDaemonPresenceUnavailable
+	}
+	if res.status.GetDaemonId() != h.client.DaemonID() {
+		return projection, errDaemonPresenceUnavailable
+	}
+	if res.status.GetStorageError() != nil {
+		return projection, errDaemonPresenceUnavailable
+	}
+
+	// Build O(1) lookup index by (agent_id, native_id, normalized_connection_id)
+	// instead of O(N*M) nested scanning across all snapshots and sessions.
+	sessionIndex := make(map[presenceLookupKey][]store.PresenceSessionRef, len(sessionRefs))
+	for _, sref := range sessionRefs {
+		rowNative := sref.SourceSessionID
+		if rowNative == "" {
+			rowNative = sref.ID
+		}
+		key := presenceLookupKey{
+			agentID:  sref.AgentID,
+			nativeID: rowNative,
+			connID:   normalizeConnectionID(sref.ConnectionID),
+		}
+		sessionIndex[key] = append(sessionIndex[key], sref)
+	}
+
+	for _, snapshot := range res.status.Sessions {
 		if snapshot == nil || snapshot.Session == nil {
 			continue
 		}
 		if isControlSessionID(snapshot.Session.SessionId) {
 			continue
 		}
+		if snapshot.RuntimeOwned == nil || !snapshot.GetRuntimeOwned() || snapshot.Runtime == nil {
+			continue
+		}
 		agentID := snapshot.Session.GetAgentId()
 		if agentID == "" {
 			continue
 		}
-		row := matchLiveOwnedSession(sessions, agentByID[agentID], snapshot)
-		if row == nil {
+		agentKind, ok := agentKinds[agentID]
+		if !ok {
 			continue
 		}
-		ref := map[string]any{"agent_id": agentID, "id": stringValue(row, "id")}
+		key := presenceLookupKey{
+			agentID:  agentID,
+			nativeID: snapshot.Session.SessionId,
+			connID:   normalizeConnectionID(snapshot.Session.GetConnectionId()),
+		}
+		matched, found := matchIndexedLiveSession(sessionIndex[key], agentKind, snapshot.GetRuntime())
+		if !found {
+			continue
+		}
+		ref := presenceSessionRef{AgentID: agentID, ID: matched.ID}
 		switch snapshot.GetStatus() {
 		case sessiondv1.SessionStatus_SESSION_STATUS_RUNNING, sessiondv1.SessionStatus_SESSION_STATUS_WAITING_APPROVAL:
 			// Confirmed active work; never inferred from updated_at.
@@ -121,6 +225,17 @@ func (h *Handler) collectPresence(r *http.Request) (presenceProjection, error) {
 		}
 	}
 	return projection, nil
+}
+
+func matchIndexedLiveSession(candidates []store.PresenceSessionRef, agentKind string, runtimeKind sessiondv1.RuntimeKind) (store.PresenceSessionRef, bool) {
+	for _, cand := range candidates {
+		for _, expected := range expectedRuntimeKinds(agentKind, cand.ConnectionID) {
+			if runtimeKind == expected {
+				return cand, true
+			}
+		}
+	}
+	return store.PresenceSessionRef{}, false
 }
 
 var errDaemonPresenceUnavailable = &presenceError{"Daemon status is unavailable"}

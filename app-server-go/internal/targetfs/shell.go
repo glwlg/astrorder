@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"os/exec"
 	"strings"
 	"sync"
@@ -38,6 +39,22 @@ func (r *Resolver) Shell(ctx context.Context, connectionID string, input []byte,
 	connectionID = strings.TrimSpace(connectionID)
 	if connectionID == "" || connectionID == LocalConnectionID {
 		return ShellResult{}, errorf(400, "remote_target_required", "Shell needs a remote connection", nil)
+	}
+	if sshCfg, ok, cfgErr := r.resolveRemoteSSHConfig(ctx, connectionID); cfgErr != nil {
+		return ShellResult{}, cfgErr
+	} else if ok && sshPoolEligibleConfig(sshCfg) {
+		var stdin io.Reader
+		if len(input) > 0 {
+			stdin = bytes.NewReader(input)
+		}
+		cmdLine := buildPOSIXShellCommand(script, args...)
+		res, poolErr := defaultSSHPool.runCommand(ctx, *sshCfg, cmdLine, stdin, shellOutputLimit, 64*1024)
+		if poolErr == nil {
+			return res, nil
+		}
+		if !errors.Is(poolErr, errSSHPoolFallback) {
+			return ShellResult{}, poolErr
+		}
 	}
 	run, err := r.remoteShellRunner(ctx, connectionID)
 	if err != nil {

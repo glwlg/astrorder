@@ -160,12 +160,27 @@ func run(arguments []string, stdout, stderr io.Writer) error {
 	staticDir := flags.String("static-dir", "", "compiled frontend directory")
 	configPath := flags.String("config", "", "optional production.json path")
 	showVersion := flags.Bool("version", false, "print build version and exit")
+	compactDB := flags.String("compact-db", "", "offline compact and VACUUM the given astrorder.sqlite3 path and exit")
 	if err := flags.Parse(arguments); err != nil {
 		return err
 	}
 	if *showVersion {
 		_, _ = fmt.Fprintln(stdout, buildinfo.Summary("astrorder-app"))
 		return nil
+	}
+	if strings.TrimSpace(*compactDB) != "" {
+		st, err := store.Open(strings.TrimSpace(*compactDB))
+		if err != nil {
+			return fmt.Errorf("open store for compaction: %w", err)
+		}
+		defer st.Close()
+		opts := store.DefaultCompactOptions()
+		opts.Vacuum = true
+		res, err := st.CompactStorage(context.Background(), opts)
+		if err != nil {
+			return fmt.Errorf("compact store: %w", err)
+		}
+		return json.NewEncoder(stdout).Encode(res)
 	}
 	if flags.NArg() != 0 {
 		return fmt.Errorf("unexpected arguments: %v", flags.Args())
@@ -851,6 +866,9 @@ func runServer(ctx context.Context, cfg config.Config, ready io.Writer, logger *
 	if capabilityService != nil {
 		capabilityService.StartAutoSync(serverContext)
 	}
+	if st != nil {
+		go startStoreMaintenanceLoop(serverContext, st, logger)
+	}
 
 	if err := json.NewEncoder(ready).Encode(readyMessage{
 		Ready: true, Address: listener.Addr().String(), PID: os.Getpid(),
@@ -883,6 +901,48 @@ func runServer(ctx context.Context, cfg config.Config, ready io.Writer, logger *
 			return fmt.Errorf("serve: %w", err)
 		}
 		return nil
+	}
+}
+
+// startStoreMaintenanceLoop periodically prunes excess terminal tool tasks,
+// compacts oversized archived tool outputs, and refreshes SQLite planner stats.
+func startStoreMaintenanceLoop(ctx context.Context, st *store.Store, logger *slog.Logger) {
+	runOnce := func() {
+		runCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		defer cancel()
+		res, err := st.CompactStorage(runCtx, store.DefaultCompactOptions())
+		if err != nil {
+			if ctx.Err() == nil {
+				logger.Warn("background store maintenance failed", "error", err)
+			}
+			return
+		}
+		if res.PrunedTasks > 0 || res.CompactedMessages > 0 {
+			logger.Info("background store maintenance completed",
+				"pruned_tasks", res.PrunedTasks,
+				"compacted_messages", res.CompactedMessages,
+				"reclaimed_message_bytes", res.ReclaimedMessageByte,
+				"duration_ms", res.DurationMS,
+			)
+		}
+	}
+	initial := time.NewTimer(45 * time.Second)
+	defer initial.Stop()
+	select {
+	case <-ctx.Done():
+		return
+	case <-initial.C:
+		runOnce()
+	}
+	ticker := time.NewTicker(6 * time.Hour)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			runOnce()
+		}
 	}
 }
 

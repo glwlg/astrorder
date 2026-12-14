@@ -10,6 +10,7 @@ import (
 
 	"astrorder.dev/app-server/internal/auth"
 	"astrorder.dev/app-server/internal/envtarget"
+	"astrorder.dev/app-server/internal/jsoncodec"
 )
 
 const maxBody = 1 << 20
@@ -86,7 +87,9 @@ func Matches(method, path string) bool {
 func writeJSON(w http.ResponseWriter, status int, value any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(value)
+	if err := jsoncodec.MarshalWrite(w, value); err == nil {
+		_, _ = w.Write([]byte{'\n'})
+	}
 }
 
 func writeError(w http.ResponseWriter, err error) {

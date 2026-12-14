@@ -1,16 +1,15 @@
 package sessions
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
-	"io"
 	"strconv"
 	"strings"
 
 	"astrorder.dev/app-server/internal/connections"
+	"astrorder.dev/app-server/internal/jsoncodec"
 	sessiondv1 "astrorder.dev/contracts/gen/go/astrorder/sessiond/v1"
 )
 
@@ -207,15 +206,7 @@ func parseNativeJSON(nj *sessiondv1.NativeJson, dst any) error {
 	if nj == nil || len(nj.Utf8Json) == 0 {
 		return fmt.Errorf("native JSON is missing")
 	}
-	dec := json.NewDecoder(bytes.NewReader(nj.Utf8Json))
-	dec.UseNumber()
-	if err := dec.Decode(dst); err != nil {
-		return err
-	}
-	if err := dec.Decode(new(any)); err != io.EOF {
-		return fmt.Errorf("trailing native JSON")
-	}
-	return nil
+	return jsoncodec.UnmarshalUseNumber(nj.Utf8Json, dst)
 }
 
 func encodeNativeJSON(schema string, v any) (*sessiondv1.NativeJson, error) {

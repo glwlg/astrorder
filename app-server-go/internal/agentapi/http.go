@@ -619,7 +619,7 @@ func (h *Handler) recordAgentUsage(ctx context.Context, capability string, calle
 		record.AgentID = caller.AgentID
 		record.Runtime = caller.Runtime
 	}
-	recordCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	recordCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
 	if err := h.options.Store.RecordAgentInvocation(recordCtx, record); err != nil {
 		logger := h.options.Logger

@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"astrorder.dev/app-server/internal/auth"
+	"astrorder.dev/app-server/internal/jsoncodec"
 	"astrorder.dev/app-server/internal/targetfs"
 )
 
@@ -1187,7 +1188,9 @@ func writeError(response http.ResponseWriter, status int, detail string) {
 func writeJSON(response http.ResponseWriter, status int, value any) {
 	response.Header().Set("Content-Type", "application/json")
 	response.WriteHeader(status)
-	_ = json.NewEncoder(response).Encode(value)
+	if err := jsoncodec.MarshalWrite(response, value); err == nil {
+		_, _ = response.Write([]byte{'\n'})
+	}
 }
 
 func parseBool(value string) bool {

@@ -8,6 +8,7 @@ import (
 
 	"astrorder.dev/app-server/internal/decision"
 	"astrorder.dev/app-server/internal/meetings"
+	"astrorder.dev/app-server/internal/store"
 )
 
 type sayDoBucketSpec struct {
@@ -64,10 +65,11 @@ func (r *Repository) ComputeSayDoGap(ctx context.Context, realmRef string, windo
 
 	var targetRealm *Realm
 	var matchedSpecs []matchedProjectSpec
-	if realms, rErr := r.ListRealms(ctx); rErr == nil {
-		for i := range realms {
-			if realms[i].ID == realmID {
-				cp := realms[i]
+	allRealms, rErr := r.ListRealms(ctx)
+	if rErr == nil {
+		for i := range allRealms {
+			if allRealms[i].ID == realmID {
+				cp := allRealms[i]
 				targetRealm = &cp
 				matchedSpecs = r.findMatchedProjects(ctx, cp)
 				break
@@ -87,6 +89,18 @@ func (r *Repository) ComputeSayDoGap(ctx context.Context, realmRef string, windo
 	scannedSessions := 0
 	if r.store != nil {
 		if sessions, err := r.store.ListSessions(ctx, ""); err == nil {
+			// Hoist project/tag/realm snapshots once before scanning sessions to avoid N+1 SQLite queries.
+			var (
+				allProjects []map[string]any
+				tagsMap     map[string][]string
+				officeReg   store.OfficeModeRegistry
+			)
+			if targetRealm != nil && !isNonWorkRealm {
+				allProjects, _ = r.store.ListProjects(ctx)
+				if len(allProjects) > 0 {
+					tagsMap, officeReg, _ = r.store.ReadAllProjectTags(ctx)
+				}
+			}
 			type windowSess struct {
 				key       string
 				title     string
@@ -120,8 +134,8 @@ func (r *Repository) ComputeSayDoGap(ctx context.Context, realmRef string, windo
 						if IsManagedNoosphereWorkspace(wsPath) && !sessionMatchesRealmProjects(proj, wsPath, matchedSpecs) {
 							continue
 						}
-						resolvedProj := ResolveProjectContextFromStore(ctx, r.store, proj, "", wsPath)
-						if otherRm, ok := r.ResolveRealmForProject(ctx, resolvedProj.ProjectName, resolvedProj.Tags, wsPath); ok && otherRm.ID != targetRealm.ID {
+						resolvedProj := resolveProjectContextWithSnapshot(allProjects, tagsMap, officeReg, proj, "", wsPath)
+						if otherRm, ok := resolveRealmForProjectFromRealms(allRealms, resolvedProj.ProjectName, resolvedProj.Tags, wsPath); ok && otherRm.ID != targetRealm.ID {
 							continue
 						}
 						if len(matchedSpecs) > 0 {

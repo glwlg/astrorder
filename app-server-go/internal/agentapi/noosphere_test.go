@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"astrorder.dev/app-server/internal/noosphere"
 )
@@ -241,12 +242,13 @@ func TestAgentMindScheduleDeleteCalibrateBatchAndReflexIsolation(t *testing.T) {
 	}
 
 	// 2. Capture time-blocking work event & verify privacy-safe mind.schedule from life realm
+	futureDate := time.Now().AddDate(0, 0, 2).Format("2006-01-02")
 	addMemRaw, err := h.Invoke(ctx, "mind.memories.add", map[string]any{
 		"realm":          "work",
 		"kind":           "event",
 		"title":          "周日机房演练值守",
 		"content":        "内部堡垒机 10.12.34.56 凭证不可跨区",
-		"scheduled_date": "2026-12-13",
+		"scheduled_date": futureDate,
 		"time_range":     "09:00-12:00",
 		"time_blocking":  true,
 	})
@@ -254,7 +256,7 @@ func TestAgentMindScheduleDeleteCalibrateBatchAndReflexIsolation(t *testing.T) {
 		t.Fatalf("mind.memories.add failed: %v", err)
 	}
 	savedMem := addMemRaw.(map[string]any)["memory"].(noosphere.Memory)
-	if savedMem.ScheduledDate != "2026-12-13" || savedMem.TimeRange != "09:00-12:00" || !savedMem.TimeBlocking {
+	if savedMem.ScheduledDate != futureDate || savedMem.TimeRange != "09:00-12:00" || !savedMem.TimeBlocking {
 		t.Fatalf("expected structured schedule fields persisted, got %+v", savedMem)
 	}
 
@@ -267,7 +269,7 @@ func TestAgentMindScheduleDeleteCalibrateBatchAndReflexIsolation(t *testing.T) {
 		t.Fatalf("unexpected mind.schedule response: %+v", schedResp)
 	}
 	rawSched, _ := json.Marshal(schedResp)
-	if !strings.Contains(string(rawSched), "周日机房演练值守") || !strings.Contains(string(rawSched), "2026-12-13") {
+	if !strings.Contains(string(rawSched), "周日机房演练值守") || !strings.Contains(string(rawSched), futureDate) {
 		t.Fatalf("mind.schedule missing work event title/date: %s", string(rawSched))
 	}
 	if strings.Contains(string(rawSched), "10.12.34.56") {

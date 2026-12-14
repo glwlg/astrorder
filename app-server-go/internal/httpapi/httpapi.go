@@ -53,6 +53,7 @@ import (
 	"astrorder.dev/app-server/internal/git"
 	"astrorder.dev/app-server/internal/gitlabci"
 	"astrorder.dev/app-server/internal/imbridge"
+	"astrorder.dev/app-server/internal/jsoncodec"
 	"astrorder.dev/app-server/internal/noosphere"
 	"astrorder.dev/app-server/internal/integrations"
 	"astrorder.dev/app-server/internal/learning"
@@ -713,6 +714,32 @@ func NewHandlerChecked(options Options) (http.Handler, error) {
 			)
 		}
 		botsHandler = botSvc
+		if archiver, ok := sessionHandler.(interface {
+			SetBotAutoArchiveProvider(sessions.BotAutoArchiveProvider)
+			RunBotAutoArchive(context.Context)
+		}); ok {
+			archiver.SetBotAutoArchiveProvider(func(ctx context.Context) ([]sessions.BotAutoArchiveTarget, error) {
+				profiles, err := botSvc.ListProfiles(ctx)
+				if err != nil {
+					return nil, err
+				}
+				targets := make([]sessions.BotAutoArchiveTarget, 0, len(profiles))
+				for _, p := range profiles {
+					targets = append(targets, sessions.BotAutoArchiveTarget{
+						BotID:           p.ID,
+						Slug:            p.Slug,
+						Name:            p.Name,
+						Workspace:       p.Workspace,
+						ConnectionID:    p.ConnectionID,
+						AutoArchiveDays: p.EffectiveAutoArchiveDays(),
+					})
+				}
+				return targets, nil
+			})
+			if options.Context != nil {
+				go archiver.RunBotAutoArchive(options.Context)
+			}
+		}
 	}
 
 	secretsHandler := options.Secrets
@@ -2508,17 +2535,36 @@ func gzipResponses(next http.Handler) http.Handler {
 	})
 }
 
+var (
+	gzipWriterPool = sync.Pool{
+		New: func() any {
+			w, _ := gzip.NewWriterLevel(io.Discard, gzip.BestSpeed)
+			return w
+		},
+	}
+	gzipBufferPool = sync.Pool{
+		New: func() any {
+			return bytes.NewBuffer(make([]byte, 0, gzipMinimumSize))
+		},
+	}
+)
+
+const gzipBufferMaxPoolCap = 64 * 1024
+
 type gzipResponseWriter struct {
 	http.ResponseWriter
 	status      int
-	buffer      bytes.Buffer
+	buffer      *bytes.Buffer
 	gzip        *gzip.Writer
 	committed   bool
 	passthrough bool
+	closed      bool
 }
 
 func newGzipResponseWriter(response http.ResponseWriter) *gzipResponseWriter {
-	return &gzipResponseWriter{ResponseWriter: response, status: http.StatusOK}
+	buf := gzipBufferPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	return &gzipResponseWriter{ResponseWriter: response, status: http.StatusOK, buffer: buf}
 }
 
 func (w *gzipResponseWriter) WriteHeader(status int) {
@@ -2537,7 +2583,7 @@ func (w *gzipResponseWriter) Write(data []byte) (int, error) {
 	}
 	length, _ := w.buffer.Write(data)
 	if w.buffer.Len() >= gzipMinimumSize {
-		if shouldCompress(w.Header(), w.status) {
+		if w.shouldCompressBuffered() {
 			if err := w.startCompressed(); err != nil {
 				return 0, err
 			}
@@ -2550,7 +2596,7 @@ func (w *gzipResponseWriter) Write(data []byte) (int, error) {
 
 func (w *gzipResponseWriter) Flush() {
 	if !w.committed {
-		if shouldCompress(w.Header(), w.status) {
+		if w.shouldCompressBuffered() {
 			_ = w.startCompressed()
 		} else {
 			_ = w.startPassthrough()
@@ -2563,30 +2609,82 @@ func (w *gzipResponseWriter) Flush() {
 }
 
 func (w *gzipResponseWriter) Close() error {
+	if w.closed {
+		return nil
+	}
+	w.closed = true
+	var closeErr error
 	if !w.committed {
-		if shouldCompress(w.Header(), w.status) && w.buffer.Len() >= gzipMinimumSize {
-			if err := w.startCompressed(); err != nil {
-				return err
-			}
-		} else if err := w.startPassthrough(); err != nil {
-			return err
+		if w.buffer != nil && w.buffer.Len() >= gzipMinimumSize && w.shouldCompressBuffered() {
+			closeErr = w.startCompressed()
+		} else {
+			closeErr = w.startPassthrough()
 		}
 	}
 	if w.gzip != nil {
-		return w.gzip.Close()
+		gz := w.gzip
+		w.gzip = nil
+		if err := gz.Close(); err != nil && closeErr == nil {
+			closeErr = err
+		}
+		gz.Reset(io.Discard)
+		gzipWriterPool.Put(gz)
 	}
-	return nil
+	if w.buffer != nil {
+		buf := w.buffer
+		w.buffer = nil
+		if buf.Cap() <= gzipBufferMaxPoolCap {
+			buf.Reset()
+			gzipBufferPool.Put(buf)
+		}
+	}
+	return closeErr
+}
+
+func (w *gzipResponseWriter) shouldCompressBuffered() bool {
+	if w.Header().Get("Content-Type") == "" && w.buffer != nil && w.buffer.Len() > 0 {
+		w.Header().Set("Content-Type", http.DetectContentType(w.buffer.Bytes()))
+	}
+	return shouldCompress(w.Header(), w.status)
 }
 
 func shouldCompress(header http.Header, status int) bool {
-	if status < 200 || status == http.StatusNoContent || status == http.StatusNotModified || status == http.StatusPartialContent || header.Get("Content-Encoding") != "" || strings.HasPrefix(header.Get("Content-Type"), "text/event-stream") {
+	if status < 200 || status == http.StatusNoContent || status == http.StatusNotModified || status == http.StatusPartialContent || header.Get("Content-Encoding") != "" {
+		return false
+	}
+	rawCT := header.Get("Content-Type")
+	if rawCT == "" {
+		return true
+	}
+	mediaType := strings.ToLower(strings.TrimSpace(rawCT))
+	if idx := strings.IndexByte(mediaType, ';'); idx >= 0 {
+		mediaType = strings.TrimSpace(mediaType[:idx])
+	}
+	if mediaType == "text/event-stream" {
+		return false
+	}
+	if strings.HasPrefix(mediaType, "image/") {
+		switch mediaType {
+		case "image/svg+xml", "image/bmp", "image/x-icon", "image/vnd.microsoft.icon":
+			return true
+		default:
+			return false
+		}
+	}
+	if strings.HasPrefix(mediaType, "audio/") || strings.HasPrefix(mediaType, "video/") {
+		return false
+	}
+	switch mediaType {
+	case "font/woff", "font/woff2",
+		"application/gzip", "application/x-gzip", "application/zip", "application/x-zip-compressed",
+		"application/zstd", "application/br", "application/pdf", "application/wasm", "application/octet-stream":
 		return false
 	}
 	return true
 }
 
 func (w *gzipResponseWriter) startCompressed() error {
-	if w.Header().Get("Content-Type") == "" && w.buffer.Len() > 0 {
+	if w.Header().Get("Content-Type") == "" && w.buffer != nil && w.buffer.Len() > 0 {
 		w.Header().Set("Content-Type", http.DetectContentType(w.buffer.Bytes()))
 	}
 	w.Header().Del("Content-Length")
@@ -2594,9 +2692,14 @@ func (w *gzipResponseWriter) startCompressed() error {
 	appendVary(w.Header(), "Accept-Encoding")
 	w.ResponseWriter.WriteHeader(w.status)
 	w.committed = true
-	w.gzip = gzip.NewWriter(w.ResponseWriter)
-	_, err := w.gzip.Write(w.buffer.Bytes())
-	w.buffer.Reset()
+	gz := gzipWriterPool.Get().(*gzip.Writer)
+	gz.Reset(w.ResponseWriter)
+	w.gzip = gz
+	var err error
+	if w.buffer != nil && w.buffer.Len() > 0 {
+		_, err = w.gzip.Write(w.buffer.Bytes())
+		w.buffer.Reset()
+	}
 	return err
 }
 
@@ -2604,7 +2707,7 @@ func (w *gzipResponseWriter) startPassthrough() error {
 	w.ResponseWriter.WriteHeader(w.status)
 	w.committed = true
 	w.passthrough = true
-	if w.buffer.Len() == 0 {
+	if w.buffer == nil || w.buffer.Len() == 0 {
 		return nil
 	}
 	_, err := w.ResponseWriter.Write(w.buffer.Bytes())
@@ -2730,7 +2833,9 @@ func writeJSONError(response http.ResponseWriter, status int, detail string) {
 func writeJSON(response http.ResponseWriter, status int, value any) {
 	response.Header().Set("Content-Type", "application/json")
 	response.WriteHeader(status)
-	_ = json.NewEncoder(response).Encode(value)
+	if err := jsoncodec.MarshalWrite(response, value); err == nil {
+		_, _ = response.Write([]byte{'\n'})
+	}
 }
 
 func methodNotAllowed(response http.ResponseWriter, methods ...string) {

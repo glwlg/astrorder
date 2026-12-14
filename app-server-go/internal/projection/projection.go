@@ -17,6 +17,7 @@ import (
 
 	"astrorder.dev/app-server/internal/daemonclient"
 	"astrorder.dev/app-server/internal/notifications"
+	"astrorder.dev/app-server/internal/jsoncodec"
 	"astrorder.dev/app-server/internal/store"
 	sessiondv1 "astrorder.dev/contracts/gen/go/astrorder/sessiond/v1"
 	"google.golang.org/grpc/codes"
@@ -1276,11 +1277,12 @@ func projectHermesStreamTx(ctx context.Context, tx *sql.Tx, streamID string, pay
 
 func parseNativePayload(env *sessiondv1.EventEnvelope) (map[string]any, error) {
 	if env.NativePayload != nil && len(env.NativePayload.Utf8Json) > 0 {
-		dec := json.NewDecoder(bytes.NewReader(env.NativePayload.Utf8Json))
-		dec.UseNumber()
 		var res map[string]any
-		if err := dec.Decode(&res); err != nil {
+		if err := jsoncodec.UnmarshalUseNumber(env.NativePayload.Utf8Json, &res); err != nil {
 			return nil, fmt.Errorf("decode NativePayload: %w", err)
+		}
+		if res == nil {
+			return make(map[string]any), nil
 		}
 		return res, nil
 	}

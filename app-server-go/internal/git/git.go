@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"astrorder.dev/app-server/internal/auth"
+	"astrorder.dev/app-server/internal/jsoncodec"
 	"astrorder.dev/app-server/internal/targetfs"
 )
 
@@ -134,7 +135,7 @@ func (h *Handler) cachedSingleflightSWR(
 		value, err := compute(runCtx)
 		var payload []byte
 		if err == nil {
-			payload, err = json.Marshal(value)
+			payload, err = jsoncodec.Marshal(value)
 		}
 
 		completedAt := time.Now()
@@ -787,7 +788,9 @@ func writeError(response http.ResponseWriter, status int, detail string) {
 func writeJSON(response http.ResponseWriter, status int, value any) {
 	response.Header().Set("Content-Type", "application/json")
 	response.WriteHeader(status)
-	_ = json.NewEncoder(response).Encode(value)
+	if err := jsoncodec.MarshalWrite(response, value); err == nil {
+		_, _ = response.Write([]byte{'\n'})
+	}
 }
 
 func writeRawJSON(response http.ResponseWriter, status int, payload []byte) {

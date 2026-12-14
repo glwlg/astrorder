@@ -25,6 +25,44 @@ const (
 	defaultSyncRemote       = "origin"
 	maxManagedNameLen       = 48
 	remoteGitExecScript     = `dir=$1; shift; GIT_TERMINAL_PROMPT=0 exec git -C "$dir" "$@"`
+	syncBatchSepToken       = "\x1e__ASTRORDER_SYNC_SEP__\x1e"
+	remoteSyncInspectScript = `dir=$1; remote=$2; req_branch=$3
+sep=$(printf '\036__ASTRORDER_SYNC_SEP__\036')
+export GIT_TERMINAL_PROMPT=0
+git -C "$dir" status --porcelain=v1 -z --untracked-files=all
+status_rc=$?
+printf '%sSTATUS_RC=%d\n' "$sep" "$status_rc"
+if [ "$status_rc" -ne 0 ]; then exit 0; fi
+branch=$(git -C "$dir" symbolic-ref --quiet --short HEAD 2>/dev/null)
+branch_rc=$?
+head_sha=$(git -C "$dir" rev-parse --verify HEAD 2>/dev/null)
+head_rc=$?
+remote_url=$(git -C "$dir" remote get-url "$remote" 2>/dev/null)
+remote_rc=$?
+printf 'BRANCH_RC=%d\nBRANCH=%s\nHEAD_RC=%d\nHEAD=%s\nREMOTE_RC=%d\nREMOTE_URL=%s\n' "$branch_rc" "$branch" "$head_rc" "$head_sha" "$remote_rc" "$remote_url"
+if [ "$remote_rc" -ne 0 ] || [ -z "$remote_url" ]; then exit 0; fi
+target_branch="$req_branch"
+if [ -z "$target_branch" ]; then target_branch="$branch"; fi
+if [ "$branch_rc" -ne 0 ] || [ -z "$target_branch" ]; then exit 0; fi
+remote_ref="$remote/$target_branch"
+remote_sha=$(git -C "$dir" rev-parse --verify "${remote_ref}^{commit}" 2>/dev/null)
+remote_sha_rc=$?
+printf 'REMOTE_SHA_RC=%d\nREMOTE_SHA=%s\n' "$remote_sha_rc" "$remote_sha"
+if [ "$remote_sha_rc" -ne 0 ] || [ -z "$head_sha" ]; then exit 0; fi
+ab=$(git -C "$dir" rev-list --left-right --count "${remote_ref}...HEAD" 2>/dev/null)
+ab_rc=$?
+printf 'AB_RC=%d\nAB=%s\n' "$ab_rc" "$ab"
+if [ "$ab_rc" -ne 0 ]; then exit 0; fi
+set -- $ab
+behind=$1
+printf '%s' "$sep"
+if [ -n "$behind" ] && [ "$behind" -gt 0 ] 2>/dev/null; then
+  git -C "$dir" diff --name-only -z --no-renames "HEAD...${remote_ref}"
+  diff_rc=$?
+  printf '%sDIFF_RC=%d\n' "$sep" "$diff_rc"
+else
+  printf '%sDIFF_RC=0\n' "$sep"
+fi`
 	syncStatusCacheTTL           = 15 * time.Second
 	syncStatusStaleTTL           = 2 * time.Minute
 	syncStatusFetchCacheTTL      = 30 * time.Second
@@ -743,6 +781,129 @@ func (h *Handler) gitIdentityPrefixArgs(ctx context.Context, resolved targetfs.R
 	return prefix
 }
 
+func parseBatchedMainSyncOutput(
+	mainRoot string,
+	requestedBranch string,
+	remote string,
+	strictFetch bool,
+	stdout []byte,
+	stderr []byte,
+) (mainSyncState, bool, error) {
+	state := mainSyncState{
+		mainWorkspace: mainRoot,
+		remote:        remote,
+		dirtyFiles:    []string{},
+		incomingFiles: []string{},
+		conflictFiles: []string{},
+	}
+	parts := bytes.Split(stdout, []byte(syncBatchSepToken))
+	if len(parts) < 2 {
+		return state, false, nil
+	}
+	kv := make(map[string]string, 12)
+	for _, line := range strings.Split(string(parts[1]), "\n") {
+		if k, v, ok := strings.Cut(strings.TrimRight(line, "\r"), "="); ok {
+			kv[k] = v
+		}
+	}
+	statusRC, err := strconv.Atoi(strings.TrimSpace(kv["STATUS_RC"]))
+	if err != nil {
+		return state, false, nil
+	}
+	if statusRC != 0 {
+		return state, true, gitCommandError(targetfs.GitResult{ExitCode: statusRC, Stderr: stderr})
+	}
+	state.dirtyFiles = parsePorcelainDirtyPaths(parts[0])
+
+	branchRC, err := strconv.Atoi(strings.TrimSpace(kv["BRANCH_RC"]))
+	if err != nil {
+		return state, false, nil
+	}
+	if branchRC != 0 {
+		state.detachedHead = true
+	} else {
+		state.currentBranch = strings.TrimSpace(kv["BRANCH"])
+	}
+
+	headRC, err := strconv.Atoi(strings.TrimSpace(kv["HEAD_RC"]))
+	if err != nil {
+		return state, false, nil
+	}
+	if headRC == 0 {
+		state.currentSHA = strings.TrimSpace(kv["HEAD"])
+	}
+
+	targetBranch := requestedBranch
+	if targetBranch == "" {
+		targetBranch = state.currentBranch
+	}
+	state.targetBranch = targetBranch
+	if requestedBranch != "" && !state.detachedHead && requestedBranch != state.currentBranch {
+		state.branchMismatch = true
+	}
+	if targetBranch != "" {
+		state.remoteRef = remote + "/" + targetBranch
+	}
+
+	remoteRC, err := strconv.Atoi(strings.TrimSpace(kv["REMOTE_RC"]))
+	if err != nil {
+		return state, false, nil
+	}
+	state.hasRemote = remoteRC == 0 && strings.TrimSpace(kv["REMOTE_URL"]) != ""
+	if !state.hasRemote {
+		if strictFetch {
+			return state, true, &targetfs.Error{Status: 422, Code: "remote_not_found", Detail: fmt.Sprintf("未配置远程仓库 %q，无法同步主工作区", remote)}
+		}
+		return state, true, nil
+	}
+	if state.detachedHead || targetBranch == "" {
+		return state, true, nil
+	}
+
+	remoteSHARC, err := strconv.Atoi(strings.TrimSpace(kv["REMOTE_SHA_RC"]))
+	if err != nil {
+		return state, false, nil
+	}
+	if remoteSHARC != 0 {
+		state.remoteMissing = true
+		return state, true, nil
+	}
+	state.remoteSHA = strings.TrimSpace(kv["REMOTE_SHA"])
+	if state.currentSHA == "" {
+		return state, true, nil
+	}
+
+	abRC, err := strconv.Atoi(strings.TrimSpace(kv["AB_RC"]))
+	if err != nil {
+		return state, false, nil
+	}
+	if abRC != 0 {
+		return state, true, gitCommandError(targetfs.GitResult{ExitCode: abRC, Stderr: stderr})
+	}
+	state.behindCount, state.aheadCount = parseAheadBehind([]byte(kv["AB"]))
+	state.diverged = state.aheadCount > 0 && state.behindCount > 0
+
+	if state.behindCount > 0 && len(parts) >= 4 {
+		diffRC := 0
+		for _, line := range strings.Split(string(parts[3]), "\n") {
+			if k, v, ok := strings.Cut(strings.TrimRight(line, "\r"), "="); ok && k == "DIFF_RC" {
+				if parsed, parseErr := strconv.Atoi(strings.TrimSpace(v)); parseErr == nil {
+					diffRC = parsed
+				}
+			}
+		}
+		if diffRC == 0 {
+			state.incomingFiles = parseNullTerminatedPaths(parts[2])
+		}
+		state.conflictFiles = findOverlappingPaths(state.dirtyFiles, state.incomingFiles, !isPOSIXShadowPath(mainRoot))
+	}
+
+	state.upToDate = !state.branchMismatch && state.behindCount == 0 && state.aheadCount == 0
+	state.canFastForward = !state.detachedHead && !state.branchMismatch && !state.remoteMissing && state.behindCount > 0 && state.aheadCount == 0 && len(state.conflictFiles) == 0
+	state.requiresStash = state.canFastForward && len(state.dirtyFiles) > 0
+	return state, true, nil
+}
+
 func (h *Handler) inspectMainSyncState(
 	ctx context.Context,
 	resolved targetfs.Resolved,
@@ -752,6 +913,16 @@ func (h *Handler) inspectMainSyncState(
 	doFetch bool,
 	strictFetch bool,
 ) (mainSyncState, error) {
+	isRemote := resolved.Kind != "" && resolved.Kind != "local" && resolved.ConnectionID != "" && resolved.ConnectionID != targetfs.LocalConnectionID
+	if !doFetch && isRemote && h.repoGitRunner == nil && h.options.Resolver != nil {
+		shellRes, shellErr := h.options.Resolver.Shell(ctx, resolved.ConnectionID, nil, remoteSyncInspectScript, mainRoot, remote, requestedBranch)
+		if shellErr == nil && shellRes.ExitCode == 0 {
+			if state, parsed, parseErr := parseBatchedMainSyncOutput(mainRoot, requestedBranch, remote, strictFetch, shellRes.Stdout, shellRes.Stderr); parsed {
+				return state, parseErr
+			}
+		}
+	}
+
 	state := mainSyncState{
 		mainWorkspace: mainRoot,
 		remote:        remote,

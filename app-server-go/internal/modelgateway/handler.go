@@ -2,7 +2,6 @@ package modelgateway
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -12,6 +11,7 @@ import (
 	"astrorder.dev/app-server/internal/auth"
 	"astrorder.dev/app-server/internal/connections"
 	"astrorder.dev/app-server/internal/daemonclient"
+	"astrorder.dev/app-server/internal/jsoncodec"
 
 	"astrorder.dev/app-server/internal/store"
 )
@@ -225,7 +225,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func writeJSON(w http.ResponseWriter, status int, data any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(data)
+	if err := jsoncodec.MarshalWrite(w, data); err == nil {
+		_, _ = w.Write([]byte{'\n'})
+	}
 }
 
 func writeError(w http.ResponseWriter, status int, code, detail string) {

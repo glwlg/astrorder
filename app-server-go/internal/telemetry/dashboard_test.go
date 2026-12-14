@@ -374,7 +374,14 @@ func TestDashboardHealthGradesHealthyWarningDegraded(t *testing.T) {
 		HeapMetrics{P50MB: 120, P95MB: 180, MaxMB: 210, SampleCount: 10},
 		DOMMetrics{P50: 2200, P95: 3400, Max: 4100, Over8kSamples: 0, SampleCount: 10},
 		SessionSwitchMetrics{Count: 8, P50Ms: 60, P95Ms: 140, MaxMs: 180},
-		APIMetrics{TotalRequests: 200, Total5xx: 0},
+		APIMetrics{
+			TotalRequests: 200,
+			Total5xx:      0,
+			TopByP95: []EndpointStat{
+				{Route: "POST /plugins/:id/query", Count: 4, P95Ms: 6718},
+				{Route: "POST /ext/colab-compute/refresh", Count: 3, P95Ms: 2235},
+			},
+		},
 	)
 	if healthy.Grade != "healthy" || len(healthy.Reasons) != 0 {
 		t.Fatalf("expected healthy with 0 reasons, got %+v", healthy)

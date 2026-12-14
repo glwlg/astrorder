@@ -1,10 +1,10 @@
 package projection
 
 import (
+	"astrorder.dev/app-server/internal/jsoncodec"
 	"astrorder.dev/app-server/internal/store"
 	"context"
 	"database/sql"
-	"encoding/json"
 	"fmt"
 	"strings"
 )
@@ -183,10 +183,11 @@ func projectHermesSubagentTx(ctx context.Context, tx *sql.Tx, sid, aid, phase st
 }
 
 func decodeTaskProgress(raw string) map[string]any {
-	result := map[string]any{}
-	decoder := json.NewDecoder(strings.NewReader(raw))
-	decoder.UseNumber()
-	_ = decoder.Decode(&result)
+	if raw == "" {
+		return map[string]any{}
+	}
+	var result map[string]any
+	_ = jsoncodec.UnmarshalUseNumber([]byte(raw), &result)
 	if result == nil {
 		return map[string]any{}
 	}

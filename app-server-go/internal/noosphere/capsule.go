@@ -54,6 +54,23 @@ func ResolveProjectContextFromStore(ctx context.Context, st *store.Store, projec
 		return out
 	}
 	tagsMap, officeReg, _ := st.ReadAllProjectTags(ctx)
+	return resolveProjectContextWithSnapshot(projects, tagsMap, officeReg, projectName, projectKey, workspace)
+}
+
+func resolveProjectContextWithSnapshot(
+	projects []map[string]any,
+	tagsMap map[string][]string,
+	officeReg store.OfficeModeRegistry,
+	projectName, projectKey, workspace string,
+) ResolvedProjectContext {
+	out := ResolvedProjectContext{
+		ProjectKey:  strings.TrimSpace(projectKey),
+		ProjectName: strings.TrimSpace(projectName),
+		Workspace:   strings.TrimSpace(workspace),
+	}
+	if len(projects) == 0 {
+		return out
+	}
 
 	normWS := normalizeCleanPath(out.Workspace)
 	wantKey := strings.ToLower(out.ProjectKey)
@@ -136,6 +153,10 @@ func (r *Repository) ResolveRealmForProject(ctx context.Context, projectName str
 	if err != nil {
 		return Realm{}, false
 	}
+	return resolveRealmForProjectFromRealms(realms, projectName, projectTags, workspace)
+}
+
+func resolveRealmForProjectFromRealms(realms []Realm, projectName string, projectTags []string, workspace string) (Realm, bool) {
 	normProj := strings.ToLower(strings.TrimSpace(projectName))
 	normWS := normalizeCleanPath(workspace)
 	tagSet := make(map[string]bool, len(projectTags))
@@ -245,7 +266,7 @@ func (r *Repository) BuildMindCapsule(ctx context.Context, opts CapsuleOptions) 
 			}
 		}
 	} else if opts.ProjectName != "" || len(opts.ProjectTags) > 0 || opts.Workspace != "" {
-		if matched, ok := r.ResolveRealmForProject(ctx, opts.ProjectName, opts.ProjectTags, opts.Workspace); ok {
+		if matched, ok := resolveRealmForProjectFromRealms(realms, opts.ProjectName, opts.ProjectTags, opts.Workspace); ok {
 			targetRealm = &matched
 		}
 	}

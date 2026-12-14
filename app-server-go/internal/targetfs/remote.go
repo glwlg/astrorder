@@ -17,6 +17,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"astrorder.dev/app-server/internal/jsoncodec"
 )
 
 type SSHConfig struct {
@@ -44,6 +46,12 @@ type RemoteOptions struct {
 	Environment   []string
 	StageRoots    []string
 	RestorePaths  bool
+	// SSH optionally enables native multiplexed Go SSH channel pooling when
+	// eligible (no custom alias/config/binary), falling back transparently to
+	// Command if native SSH cannot authenticate or verify known_hosts.
+	SSH           *SSHConfig
+	RemoteCommand string
+	sshPool       *sshTargetPool
 }
 
 type remoteFileSystem struct {
@@ -54,6 +62,9 @@ type remoteFileSystem struct {
 	environment   []string
 	stageRoots    []string
 	restorePaths  bool
+	sshConfig     *SSHConfig
+	remoteCommand string
+	sshPool       *sshTargetPool
 }
 
 var safeSSHName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]*$`)
@@ -141,10 +152,16 @@ func NewRemote(options RemoteOptions) (FileSystem, error) {
 	if len(roots) == 0 {
 		roots = []string{options.Workspace}
 	}
+	var sshCfgCopy *SSHConfig
+	if sshPoolEligibleConfig(options.SSH) && strings.TrimSpace(options.RemoteCommand) != "" {
+		cp := *options.SSH
+		sshCfgCopy = &cp
+	}
 	return &remoteFileSystem{
 		workspace: options.Workspace, allowedRoots: roots, optionalRoots: append([]string(nil), options.OptionalRoots...),
 		command: append([]string(nil), options.Command...), environment: append([]string(nil), options.Environment...),
 		stageRoots: append([]string(nil), options.StageRoots...), restorePaths: options.RestorePaths,
+		sshConfig: sshCfgCopy, remoteCommand: strings.TrimSpace(options.RemoteCommand), sshPool: options.sshPool,
 	}, nil
 }
 
@@ -157,11 +174,11 @@ type scopeRequest struct {
 }
 
 func (r *remoteFileSystem) envelope(value any) (json.RawMessage, error) {
-	request, err := json.Marshal(value)
+	request, err := jsoncodec.Marshal(value)
 	if err != nil {
 		return nil, err
 	}
-	return json.Marshal(scopeRequest{
+	return jsoncodec.Marshal(scopeRequest{
 		Workspace: r.workspace, AllowedRoots: r.allowedRoots, OptionalRoots: r.optionalRoots,
 		Request: request, RestorePaths: r.restorePaths,
 	})
@@ -327,7 +344,7 @@ func (r *remoteFileSystem) invokeJSON(ctx context.Context, action string, value,
 	if err != nil {
 		return err
 	}
-	if err := json.Unmarshal(response.Data, result); err != nil {
+	if err := jsoncodec.Unmarshal(response.Data, result); err != nil {
 		return errorf(502, "invalid_helper_response", "Target helper returned invalid JSON", err)
 	}
 	return nil
@@ -383,6 +400,12 @@ func retryableTransport(err error) bool {
 }
 
 func (r *remoteFileSystem) startWithPayload(ctx context.Context, request Request, payload io.Reader) (Response, io.ReadCloser, error) {
+	if r.sshConfig != nil && r.remoteCommand != "" {
+		response, reader, err := r.startOnceSSH(ctx, request, payload)
+		if err == nil || !errors.Is(err, errSSHPoolFallback) {
+			return response, reader, err
+		}
+	}
 	// A streamed payload can be read only once, so only payload-free requests retry.
 	attempts := 1
 	if payload == nil {
@@ -430,7 +453,7 @@ func (r *remoteFileSystem) startOnce(ctx context.Context, request Request, paylo
 	if err := command.Start(); err != nil {
 		return Response{}, nil, errorf(503, "helper_start_failed", "Unable to start target helper", err)
 	}
-	encoded, err := json.Marshal(request)
+	encoded, err := jsoncodec.Marshal(request)
 	if err != nil {
 		_ = command.Process.Kill()
 		_ = command.Wait()
@@ -458,7 +481,7 @@ func (r *remoteFileSystem) startOnce(ctx context.Context, request Request, paylo
 		return Response{}, nil, statusError(err, 502, "helper_request_failed", "Target helper request failed")
 	}
 	var response Response
-	if err := json.Unmarshal(line, &response); err != nil {
+	if err := jsoncodec.Unmarshal(line, &response); err != nil {
 		_ = command.Process.Kill()
 		_ = command.Wait()
 		return Response{}, nil, errorf(502, "invalid_helper_response", "Target helper returned an invalid response", err)
