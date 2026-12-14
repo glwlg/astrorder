@@ -178,6 +178,10 @@ func (r *Registry) Create(ctx context.Context, req CreateBotRequest) (*BotProfil
 	if err != nil {
 		return nil, err
 	}
+	autoArchiveDays, err := NormalizeAutoArchiveDays(req.AutoArchiveDays)
+	if err != nil {
+		return nil, err
+	}
 
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	bot := BotProfile{
@@ -195,6 +199,7 @@ func (r *Registry) Create(ctx context.Context, req CreateBotRequest) (*BotProfil
 		AgentConfigs:        cleanedAgents,
 		DefaultApprovalMode: approvalMode,
 		DefaultNotifyCaller: req.DefaultNotifyCaller,
+		AutoArchiveDays:     autoArchiveDays,
 		Presets:             cleanPresets(req.Presets),
 		SecretBindings:      cleanSecretBindings(req.SecretBindings),
 		OfficeMode:          req.OfficeMode,
@@ -307,6 +312,13 @@ func (r *Registry) Update(ctx context.Context, idOrRef string, req UpdateBotRequ
 	if req.DefaultNotifyCaller != nil {
 		v := *req.DefaultNotifyCaller
 		bot.DefaultNotifyCaller = &v
+	}
+	if req.AutoArchiveDays != nil {
+		days, daysErr := NormalizeAutoArchiveDays(req.AutoArchiveDays)
+		if daysErr != nil {
+			return nil, daysErr
+		}
+		bot.AutoArchiveDays = days
 	}
 	if req.Presets != nil {
 		bot.Presets = cleanPresets(*req.Presets)
@@ -432,6 +444,19 @@ func normalizeIcon(raw string) string {
 	default:
 		return "robot"
 	}
+}
+
+// NormalizeAutoArchiveDays validates an optional per-Bot session auto-archive threshold in days.
+// nil means use DefaultSessionAutoArchiveDays (30 days); 0 explicitly disables auto-archiving.
+func NormalizeAutoArchiveDays(raw *int) (*int, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	if *raw < 0 || *raw > MaxSessionAutoArchiveDays {
+		return nil, fmt.Errorf("%w: 会话自动归档天数需在 0（关闭）至 %d 天之间", ErrInvalid, MaxSessionAutoArchiveDays)
+	}
+	v := *raw
+	return &v, nil
 }
 
 // NormalizeApprovalMode validates a Bot approval mode, defaulting empty input to full_access.

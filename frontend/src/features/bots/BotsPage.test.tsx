@@ -874,4 +874,71 @@ describe('BotsPage', () => {
       )
     })
   })
+
+  it('displays default 30-day auto-archive policy, separates archived bot sessions, and saves custom policy', async () => {
+    vi.spyOn(api, 'listBots').mockResolvedValue({ items: [sampleBot] })
+    vi.spyOn(api, 'getBotDocs').mockResolvedValue(sampleDocs)
+    const updateSpy = vi.spyOn(api, 'updateBot').mockResolvedValue({
+      bot: { ...sampleBot, auto_archive_days: 60 },
+    })
+
+    const aid = 'ssh-antigravity-ssh-c5f75ce2e7c847daabe75ea7'
+    useAstrorderStore.setState({
+      sessions: {
+        [`${aid}::live-job`]: {
+          id: 'live-job',
+          agent_id: aid,
+          title: '近期活跃视频任务',
+          workspace: '/home/luwei/workspace/video',
+          connection_id: 'ssh-c5f75ce2e7c847daabe75ea7',
+          status: 'idle',
+          archived: false,
+          updated_at: '2026-12-14T08:00:00Z',
+        },
+        [`${aid}::old-job`]: {
+          id: 'old-job',
+          agent_id: aid,
+          title: '一个月前自动归档任务',
+          workspace: '/home/luwei/workspace/video',
+          connection_id: 'ssh-c5f75ce2e7c847daabe75ea7',
+          status: 'idle',
+          archived: true,
+          archived_at: '2026-12-14T08:00:00Z',
+          updated_at: '2026-10-10T08:00:00Z',
+        },
+      },
+    })
+
+    renderBotsPage()
+    expect(await screen.findByRole('heading', { level: 2, name: /视频制作师/ })).toBeInTheDocument()
+
+    // Inspector & session stream show default 30-day policy
+    expect(screen.getAllByText(/空闲 30 天自动归档/).length).toBeGreaterThanOrEqual(2)
+
+    // Active session is listed directly; archived session lives inside native <details> disclosure
+    expect(screen.getByText('近期活跃视频任务')).toBeInTheDocument()
+    const archivedSummary = screen.getByText('已归档会话')
+    const disclosure = archivedSummary.closest('details')
+    expect(disclosure).not.toBeNull()
+    expect(disclosure?.open).toBe(false)
+    expect(within(disclosure as HTMLElement).getByText('一个月前自动归档任务')).toBeInTheDocument()
+
+    // Settings tab defaults to 30 days and persists user change on explicit save
+    fireEvent.click(screen.getByRole('tab', { name: /配置与协作/ }))
+    const settingsPanel = await screen.findByRole('tabpanel', { name: /配置与协作/ })
+    const select = within(settingsPanel).getByLabelText('会话自动归档策略') as HTMLSelectElement
+    expect(select.value).toBe('30')
+
+    fireEvent.change(select, { target: { value: '60' } })
+    fireEvent.click(within(settingsPanel).getByRole('button', { name: /保存配置/ }))
+
+    await waitFor(() => {
+      expect(updateSpy).toHaveBeenCalledWith(
+        'bot_video1',
+        expect.objectContaining({
+          auto_archive_days: 60,
+        }),
+      )
+    })
+  })
 })

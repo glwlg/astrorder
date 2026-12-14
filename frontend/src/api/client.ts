@@ -3956,6 +3956,7 @@ export interface BotProfile {
   agent_configs?: BotAgentConfig[]
   default_approval_mode?: BotApprovalMode
   default_notify_caller?: boolean
+  auto_archive_days?: number
   presets?: BotPreset[]
   secret_bindings?: BotSecretBinding[]
   office_mode?: boolean
@@ -4044,6 +4045,7 @@ export interface BotSummary extends BotProfile {
   agents_md_excerpt?: string
   skills: BotSkillSummary[]
   session_count: number
+  archived_session_count?: number
   running_count: number
   last_active_at?: string
   active_share?: BotShareBrief
@@ -4074,6 +4076,7 @@ export interface CreateBotRequest {
   agent_configs?: BotAgentConfig[]
   default_approval_mode?: BotApprovalMode
   default_notify_caller?: boolean
+  auto_archive_days?: number
   presets?: BotPreset[]
   secret_bindings?: BotSecretBinding[]
   office_mode?: boolean
@@ -4101,6 +4104,7 @@ export interface UpdateBotRequest {
   agent_configs?: BotAgentConfig[]
   default_approval_mode?: BotApprovalMode
   default_notify_caller?: boolean
+  auto_archive_days?: number
   presets?: BotPreset[]
   secret_bindings?: BotSecretBinding[]
   office_mode?: boolean

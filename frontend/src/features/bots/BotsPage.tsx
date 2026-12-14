@@ -150,6 +150,28 @@ const QUICK_AI_TWEAKS = [
   { label: '+ 提炼精简版', prompt: '保持所有关键规则与约束完整，精简措辞使其更紧凑易读。' },
 ]
 
+const DEFAULT_BOT_AUTO_ARCHIVE_DAYS = 30
+
+const BOT_AUTO_ARCHIVE_OPTIONS: Array<{ value: number; label: string }> = [
+  { value: 7, label: '空闲 7 天自动归档' },
+  { value: 14, label: '空闲 14 天自动归档' },
+  { value: 30, label: '空闲 30 天（一个月 · 默认）' },
+  { value: 60, label: '空闲 60 天自动归档' },
+  { value: 90, label: '空闲 90 天自动归档' },
+  { value: 0, label: '不自动归档' },
+]
+
+function effectiveBotAutoArchiveDays(bot?: { auto_archive_days?: number } | null): number {
+  if (!bot || bot.auto_archive_days === undefined || bot.auto_archive_days === null) {
+    return DEFAULT_BOT_AUTO_ARCHIVE_DAYS
+  }
+  return Math.max(0, Math.floor(bot.auto_archive_days))
+}
+
+function formatBotAutoArchiveLabel(days: number): string {
+  return days > 0 ? `空闲 ${days} 天自动归档` : '不自动归档'
+}
+
 function emblemToneForIcon(icon?: string): string {
   switch (icon) {
     case 'video':
@@ -312,6 +334,7 @@ export function BotsPage() {
   const [cfgAgentConfigs, setCfgAgentConfigs] = useState<BotAgentConfig[]>([])
   const [cfgApprovalMode, setCfgApprovalMode] = useState<BotApprovalMode>('full_access')
   const [cfgNotifyCaller, setCfgNotifyCaller] = useState(true)
+  const [cfgAutoArchiveDays, setCfgAutoArchiveDays] = useState<number>(DEFAULT_BOT_AUTO_ARCHIVE_DAYS)
   const [cfgPresets, setCfgPresets] = useState<BotPreset[]>([])
   const [newPresetLabel, setNewPresetLabel] = useState('')
   const [newPresetTitle, setNewPresetTitle] = useState('')
@@ -502,6 +525,7 @@ export function BotsPage() {
     setCfgAgentConfigs(normalizeBotAgentConfigs(selectedBot))
     setCfgApprovalMode(normalizeBotApprovalMode(selectedBot.default_approval_mode))
     setCfgNotifyCaller(selectedBot.default_notify_caller ?? true)
+    setCfgAutoArchiveDays(effectiveBotAutoArchiveDays(selectedBot))
     setCfgPresets(selectedBot.presets || [])
     setCfgOfficeMode(Boolean(selectedBot.office_mode))
     setCfgTags((selectedBot.tags || []).join(', '))
@@ -557,6 +581,16 @@ export function BotsPage() {
       )
       .sort((a, b) => (b.updated_at || '').localeCompare(a.updated_at || ''))
   }, [allSessions, selectedBot])
+
+  const activeBotSessions = useMemo(
+    () => botSessions.filter((s) => !s.archived),
+    [botSessions],
+  )
+  const archivedBotSessions = useMemo(
+    () => botSessions.filter((s) => Boolean(s.archived)),
+    [botSessions],
+  )
+  const selectedBotAutoArchiveDays = effectiveBotAutoArchiveDays(selectedBot)
 
   const agentsDirty = agentsDraft !== agentsSavedSnapshot
   const completenessChecks = useMemo(() => analyzeAgentsCompleteness(agentsDraft), [agentsDraft])
@@ -1101,6 +1135,7 @@ export function BotsPage() {
         agent_configs: cfgAgentConfigs,
         default_approval_mode: cfgApprovalMode,
         default_notify_caller: cfgNotifyCaller,
+        auto_archive_days: cfgAutoArchiveDays,
         presets: cfgPresets,
         office_mode: cfgOfficeMode,
         tags,
@@ -1388,7 +1423,12 @@ export function BotsPage() {
                     onClick={() =>
                       openFeedbackModal(
                         selectedBot,
-                        botSessions[0] ? scopeKey(botSessions[0].agent_id, botSessions[0].id) : undefined,
+                        (activeBotSessions[0] || archivedBotSessions[0])
+                          ? scopeKey(
+                              (activeBotSessions[0] || archivedBotSessions[0]).agent_id,
+                              (activeBotSessions[0] || archivedBotSessions[0]).id,
+                            )
+                          : undefined,
                       )
                     }
                   >
@@ -2049,18 +2089,22 @@ export function BotsPage() {
                       <div className="bot-stream-header">
                         <div className="bot-stream-title-wrap">
                           <h3 className="bot-section-title">任务会话记录</h3>
-                          <span className="bot-count-pill">{botSessions.length}</span>
+                          <span className="bot-count-pill">{activeBotSessions.length}</span>
                         </div>
-                        <span className="bot-stream-note">按最近活跃倒序</span>
+                        <span className="bot-stream-note">
+                          按最近活跃倒序 · {formatBotAutoArchiveLabel(selectedBotAutoArchiveDays)}
+                        </span>
                       </div>
 
-                      {botSessions.length === 0 ? (
+                      {activeBotSessions.length === 0 ? (
                         <div style={{ padding: '24px 0', fontSize: 12.5, color: 'var(--bot-muted)' }}>
-                          暂无任务会话。在上方输入任务说明并点击「派生会话执行」开始第一单。
+                          {archivedBotSessions.length > 0
+                            ? `暂无活跃任务会话（下方有 ${archivedBotSessions.length} 条已归档记录）。`
+                            : '暂无任务会话。在上方输入任务说明并点击「派生会话执行」开始第一单。'}
                         </div>
                       ) : (
                         <ul className="bot-session-list">
-                          {botSessions.map((session) => {
+                          {activeBotSessions.map((session) => {
                             const key = scopeKey(session.agent_id, session.id)
                             const status = sessionActivityStatus(session)
                             const sessAgent = agentsMap[session.agent_id]
@@ -2164,6 +2208,96 @@ export function BotsPage() {
                         </ul>
                       )}
 
+                      {archivedBotSessions.length > 0 && (
+                        <details className="bot-archived-disclosure">
+                          <summary className="bot-archived-summary">
+                            <span>已归档会话</span>
+                            <span className="bot-count-pill">{archivedBotSessions.length}</span>
+                          </summary>
+                          <ul className="bot-session-list is-archived">
+                            {archivedBotSessions.map((session) => {
+                              const key = scopeKey(session.agent_id, session.id)
+                              const sessAgent = agentsMap[session.agent_id]
+                              const agentLabel = formatBotAgentLabel(session.agent_id, sessAgent)
+                              const envLabel = formatBotEnvLabel(session.connection_id || undefined, sessAgent)
+                              const isDeliverablesOpen = expandedDeliverablesKey === key
+                              return (
+                                <li
+                                  key={key}
+                                  className={`bot-session-row${isDeliverablesOpen ? ' is-expanded' : ''}`}
+                                >
+                                  <div className="bot-session-row-top">
+                                    <button
+                                      type="button"
+                                      className="bot-session-main"
+                                      onClick={() =>
+                                        navigate(
+                                          `/chat/${encodeURIComponent(session.id)}?agent_id=${encodeURIComponent(session.agent_id)}`,
+                                        )
+                                      }
+                                    >
+                                      <span className="bot-session-dot" aria-hidden="true" />
+                                      <div className="bot-session-info">
+                                        <div className="bot-session-name">{displaySessionTitle(session)}</div>
+                                        <div className="bot-session-meta">
+                                          <span>{agentLabel}</span>
+                                          <span>·</span>
+                                          <span>{envLabel}</span>
+                                          <span>·</span>
+                                          <span>{formatRelativeTime(session.updated_at)}</span>
+                                          <span className="bot-badge">已归档</span>
+                                        </div>
+                                      </div>
+                                    </button>
+                                    <div className="bot-session-actions">
+                                      <button
+                                        type="button"
+                                        className={`bot-btn-ghost bot-btn-sm${isDeliverablesOpen ? ' is-active' : ''}`}
+                                        aria-expanded={isDeliverablesOpen}
+                                        title="查看本任务交付产物（视频预览、封面、文档与一键接力）"
+                                        onClick={() =>
+                                          setExpandedDeliverablesKey((prev) => (prev === key ? null : key))
+                                        }
+                                      >
+                                        <IconFolder size={13} aria-hidden="true" />
+                                        <span>{isDeliverablesOpen ? '收起产物' : '查看产物'}</span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="bot-btn-ghost bot-btn-sm"
+                                        onClick={() =>
+                                          navigate(
+                                            `/chat/${encodeURIComponent(session.id)}?agent_id=${encodeURIComponent(session.agent_id)}`,
+                                          )
+                                        }
+                                      >
+                                        <span>打开会话</span>
+                                        <IconArrowRight size={13} aria-hidden="true" />
+                                      </button>
+                                    </div>
+                                  </div>
+                                  {isDeliverablesOpen && (
+                                    <div className="bot-session-deliverables-drawer">
+                                      <BotDeliverablesCard
+                                        bot={selectedBot}
+                                        jobId={session.id}
+                                        session={session}
+                                        otherBots={otherBots}
+                                        onOpenInSidecar={(item) => handleOpenDeliverableInSidecar(session, item)}
+                                        onRelayToBot={(targetBot, items, outputDir) =>
+                                          handleRelayDeliverablesToBot(session, targetBot, items, outputDir)
+                                        }
+                                        onClose={() => setExpandedDeliverablesKey(null)}
+                                      />
+                                    </div>
+                                  )}
+                                </li>
+                              )
+                            })}
+                          </ul>
+                        </details>
+                      )}
+
                       <div className="bot-stream-footer">
                         <IconInfoCircle size={13} aria-hidden="true" />
                         <span>每次派单都会在当前工作区派生干净隔离的新会话，自动加载 AGENTS.md 与技能库。</span>
@@ -2244,6 +2378,12 @@ export function BotsPage() {
                           <span className="bot-policy-key">完成回告</span>
                           <span className="bot-policy-val">
                             {(selectedBot.default_notify_caller ?? true) ? '自动回告发起会话' : '静默执行'}
+                          </span>
+                        </div>
+                        <div className="bot-policy-row">
+                          <span className="bot-policy-key">自动归档</span>
+                          <span className="bot-policy-val">
+                            {formatBotAutoArchiveLabel(selectedBotAutoArchiveDays)}
                           </span>
                         </div>
                       </div>
@@ -2781,6 +2921,34 @@ export function BotsPage() {
                           ))}
                         </select>
                         <span className="bot-field-hint">{approvalModeDescription(cfgApprovalMode)}</span>
+                      </div>
+
+                      <div className="bot-field">
+                        <label htmlFor="cfg-bot-auto-archive" className="bot-label">
+                          会话自动归档策略
+                        </label>
+                        <select
+                          id="cfg-bot-auto-archive"
+                          name="auto_archive_days"
+                          className="bot-select"
+                          aria-describedby="cfg-bot-auto-archive-hint"
+                          value={String(cfgAutoArchiveDays)}
+                          onChange={(e) => setCfgAutoArchiveDays(Number(e.target.value))}
+                        >
+                          {!BOT_AUTO_ARCHIVE_OPTIONS.some((opt) => opt.value === cfgAutoArchiveDays) && (
+                            <option value={String(cfgAutoArchiveDays)}>
+                              空闲 {cfgAutoArchiveDays} 天自动归档
+                            </option>
+                          )}
+                          {BOT_AUTO_ARCHIVE_OPTIONS.map((opt) => (
+                            <option key={opt.value} value={String(opt.value)}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
+                        <span id="cfg-bot-auto-archive-hint" className="bot-field-hint">
+                          仅自动归档长期空闲且无运行中/定时任务的会话，历史记录与产物会完整保留。
+                        </span>
                       </div>
 
                       <div className="bot-field-row">

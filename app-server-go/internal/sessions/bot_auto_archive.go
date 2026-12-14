@@ -223,13 +223,13 @@ func (h *Handler) SweepExpiredBotSessions(ctx context.Context, now time.Time) (i
 		}
 		_, _, archErr := h.archiveSession(ctx, cand.agentID, cand.sessionID)
 		if archErr != nil {
-			var apiErr *queueError
-			if errors.As(archErr, &apiErr) && (apiErr.status == http.StatusConflict || apiErr.status == http.StatusNotFound) {
+			var cmdErr *commandError
+			if errors.As(archErr, &cmdErr) && (cmdErr.status == http.StatusConflict || cmdErr.status == http.StatusNotFound) {
 				slog.Debug("bot session auto-archive skipped",
 					"bot_slug", cand.target.Slug,
 					"agent_id", cand.agentID,
 					"session_id", cand.sessionID,
-					"status", apiErr.status,
+					"status", cmdErr.status,
 				)
 				continue
 			}

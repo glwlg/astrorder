@@ -18,6 +18,10 @@ const (
 	ApprovalModeFullAccess = "full_access"
 	ApprovalModeAuto       = "auto"
 	ApprovalModeManual     = "manual"
+
+	// DefaultSessionAutoArchiveDays automatically archives inactive Bot sessions after 1 month (30 days).
+	DefaultSessionAutoArchiveDays = 30
+	MaxSessionAutoArchiveDays     = 3650
 )
 
 // BrowserAuthorizer validates browser/desktop HTTP requests.
@@ -109,6 +113,7 @@ type BotProfile struct {
 	AgentConfigs        []BotAgentConfig   `json:"agent_configs,omitempty"`
 	DefaultApprovalMode string             `json:"default_approval_mode,omitempty"`
 	DefaultNotifyCaller *bool              `json:"default_notify_caller,omitempty"`
+	AutoArchiveDays     *int               `json:"auto_archive_days,omitempty"`
 	Presets             []BotPreset        `json:"presets,omitempty"`
 	SecretBindings      []BotSecretBinding `json:"secret_bindings,omitempty"`
 	OfficeMode          bool               `json:"office_mode,omitempty"`
@@ -119,6 +124,22 @@ type BotProfile struct {
 	PluginDisabled      bool               `json:"plugin_disabled,omitempty"`
 	CreatedAt           string             `json:"created_at"`
 	UpdatedAt           string             `json:"updated_at"`
+}
+
+// EffectiveAutoArchiveDays returns the inactivity threshold in days for
+// automatically archiving this Bot's sessions. nil defaults to 30 days (1 month);
+// 0 explicitly disables auto-archiving for this Bot.
+func (b BotProfile) EffectiveAutoArchiveDays() int {
+	if b.AutoArchiveDays == nil {
+		return DefaultSessionAutoArchiveDays
+	}
+	if *b.AutoArchiveDays <= 0 {
+		return 0
+	}
+	if *b.AutoArchiveDays > MaxSessionAutoArchiveDays {
+		return MaxSessionAutoArchiveDays
+	}
+	return *b.AutoArchiveDays
 }
 
 // NormalizedAgentConfigs returns a normalized copy of the Bot's configured Agents,
@@ -179,8 +200,9 @@ type BotSummary struct {
 	HasAgentsMD      bool              `json:"has_agents_md"`
 	AgentsMDExcerpt  string            `json:"agents_md_excerpt,omitempty"`
 	Skills           []BotSkillSummary `json:"skills"`
-	SessionCount     int               `json:"session_count"`
-	RunningCount     int               `json:"running_count"`
+	SessionCount         int               `json:"session_count"`
+	ArchivedSessionCount int               `json:"archived_session_count,omitempty"`
+	RunningCount         int               `json:"running_count"`
 	LastActiveAt     string            `json:"last_active_at,omitempty"`
 	ActiveShare      *BotShareBrief    `json:"active_share,omitempty"`
 	ActiveShares     []BotShareBrief   `json:"active_shares,omitempty"`
@@ -212,6 +234,7 @@ type CreateBotRequest struct {
 	AgentConfigs        []BotAgentConfig   `json:"agent_configs,omitempty"`
 	DefaultApprovalMode string             `json:"default_approval_mode,omitempty"`
 	DefaultNotifyCaller *bool              `json:"default_notify_caller,omitempty"`
+	AutoArchiveDays     *int               `json:"auto_archive_days,omitempty"`
 	Presets             []BotPreset        `json:"presets,omitempty"`
 	SecretBindings      []BotSecretBinding `json:"secret_bindings,omitempty"`
 	OfficeMode          bool               `json:"office_mode,omitempty"`
@@ -240,6 +263,7 @@ type UpdateBotRequest struct {
 	AgentConfigs        *[]BotAgentConfig   `json:"agent_configs,omitempty"`
 	DefaultApprovalMode *string             `json:"default_approval_mode,omitempty"`
 	DefaultNotifyCaller *bool               `json:"default_notify_caller,omitempty"`
+	AutoArchiveDays     *int                `json:"auto_archive_days,omitempty"`
 	Presets             *[]BotPreset        `json:"presets,omitempty"`
 	SecretBindings      *[]BotSecretBinding `json:"secret_bindings,omitempty"`
 	OfficeMode          *bool               `json:"office_mode,omitempty"`

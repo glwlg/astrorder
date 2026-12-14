@@ -789,3 +789,83 @@ func TestBotMultiAgentConfigsAndInvokeResolution(t *testing.T) {
 		t.Fatalf("expected agent_configs in ListForAgentAPI output: %s", string(rawList))
 	}
 }
+
+func TestBotAutoArchiveDaysAndArchivedSessionCounts(t *testing.T) {
+	svc, st, tmp := setupTestService(t, nil, nil)
+	ctx := context.Background()
+	ws := filepath.Join(tmp, "bot-archive-policy")
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.UpsertAgent(ctx, map[string]any{"id": "agy-1", "kind": "antigravity", "name": "Agy", "status": "connected"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.UpsertSession(ctx, map[string]any{
+		"id": "s-live", "agent_id": "agy-1", "title": "Active", "workspace": ws, "status": "idle", "updated_at": "2026-12-14T08:00:00Z",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.UpsertSession(ctx, map[string]any{
+		"id": "s-arch", "agent_id": "agy-1", "title": "Archived", "workspace": ws, "status": "idle", "archived": true, "updated_at": "2026-10-10T08:00:00Z",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	bot, err := svc.registry.Create(ctx, CreateBotRequest{
+		Name:           "归档策略 Bot",
+		Workspace:      ws,
+		DefaultAgentID: "agy-1",
+	})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if got := bot.EffectiveAutoArchiveDays(); got != DefaultSessionAutoArchiveDays {
+		t.Fatalf("default EffectiveAutoArchiveDays() = %d, want %d", got, DefaultSessionAutoArchiveDays)
+	}
+
+	summary, err := svc.GetSummary(ctx, bot.ID)
+	if err != nil {
+		t.Fatalf("GetSummary: %v", err)
+	}
+	if summary.SessionCount != 1 || summary.ArchivedSessionCount != 1 {
+		t.Fatalf("expected session_count=1 archived_session_count=1, got %d/%d", summary.SessionCount, summary.ArchivedSessionCount)
+	}
+
+	// Update to 0 (disabled) via PATCH
+	reqZero := httptest.NewRequest(http.MethodPatch, BasePath+"/"+bot.ID, strings.NewReader(`{"auto_archive_days":0}`))
+	wZero := httptest.NewRecorder()
+	svc.ServeHTTP(wZero, reqZero)
+	if wZero.Code != http.StatusOK {
+		t.Fatalf("PATCH auto_archive_days=0 status=%d body=%s", wZero.Code, wZero.Body.String())
+	}
+	updated, err := svc.GetSummary(ctx, bot.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.EffectiveAutoArchiveDays() != 0 {
+		t.Fatalf("expected auto_archive_days=0 after disable, got %d", updated.EffectiveAutoArchiveDays())
+	}
+
+	// Update to custom 14 days
+	req14 := httptest.NewRequest(http.MethodPatch, BasePath+"/"+bot.ID, strings.NewReader(`{"auto_archive_days":14}`))
+	w14 := httptest.NewRecorder()
+	svc.ServeHTTP(w14, req14)
+	if w14.Code != http.StatusOK {
+		t.Fatalf("PATCH auto_archive_days=14 status=%d body=%s", w14.Code, w14.Body.String())
+	}
+	updated14, err := svc.GetSummary(ctx, bot.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated14.EffectiveAutoArchiveDays() != 14 {
+		t.Fatalf("expected auto_archive_days=14, got %d", updated14.EffectiveAutoArchiveDays())
+	}
+
+	// Reject invalid negative value
+	reqNeg := httptest.NewRequest(http.MethodPatch, BasePath+"/"+bot.ID, strings.NewReader(`{"auto_archive_days":-5}`))
+	wNeg := httptest.NewRecorder()
+	svc.ServeHTTP(wNeg, reqNeg)
+	if wNeg.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for negative auto_archive_days, got %d body=%s", wNeg.Code, wNeg.Body.String())
+	}
+}

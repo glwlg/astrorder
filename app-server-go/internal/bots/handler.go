@@ -317,6 +317,10 @@ func (s *Service) enrichProfileWithoutDocs(bot BotProfile, allSessions []map[str
 		if normalizeConnectionID(sessConn) != botConn {
 			continue
 		}
+		if archived, _ := sess["archived"].(bool); archived {
+			summary.ArchivedSessionCount++
+			continue
+		}
 		summary.SessionCount++
 		status, _ := sess["status"].(string)
 		if status == "running" || status == "waiting_approval" {
@@ -368,6 +372,7 @@ func (s *Service) ListForAgentAPI(ctx context.Context) (map[string]any, error) {
 			"default_effort":        b.DefaultEffort,
 			"agent_configs":         b.NormalizedAgentConfigs(),
 			"default_approval_mode": nonEmpty(b.DefaultApprovalMode, ApprovalModeFullAccess),
+			"auto_archive_days":     b.EffectiveAutoArchiveDays(),
 			"tags":                  b.Tags,
 			"has_agents_md":         b.HasAgentsMD,
 			"skills":                skillNames,
