@@ -41,7 +41,38 @@ export default defineConfig({
         skipWaiting: true,
         clientsClaim: true,
         globPatterns: ['**/*.{js,css,html,ico,png,webp,svg,woff2,webmanifest}'],
-        globIgnores: ['**/studio-robots/**'],
+        globIgnores: [
+          '**/studio-robots/**',
+          '**/assets/elk-*.js',
+          '**/assets/mermaid*.js',
+          '**/assets/cytoscape*.js',
+          '**/assets/katex-*.js',
+          '**/assets/xterm-*.js',
+          '**/assets/*Diagram-*.js',
+          '**/assets/cose-bilkent-*.js',
+          '**/assets/dagre-*.js',
+          '**/assets/swimlanes-*.js',
+          '**/assets/grid-*.js',
+          '**/assets/diagram-*.js',
+          '**/assets/timeline-definition-*.js',
+          '**/assets/render-*.js',
+          '**/assets/chunk-*.js',
+          '**/assets/BlackboardJsonRender-*.js',
+          '**/assets/QrScanPage-*.js',
+        ],
+        runtimeCaching: [
+          {
+            urlPattern: ({ url }) => url.pathname.startsWith('/assets/') && /\.(?:js|css)$/.test(url.pathname),
+            handler: 'CacheFirst',
+            options: {
+              cacheName: 'astrorder-lazy-assets',
+              expiration: {
+                maxEntries: 256,
+                maxAgeSeconds: 30 * 24 * 60 * 60,
+              },
+            },
+          },
+        ],
         navigateFallback: '/index.html',
         navigateFallbackDenylist: [/^\/api\//, /^\/ws\//, /^\/health/, /^\/studio-robots\//],
         maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
@@ -62,7 +93,51 @@ export default defineConfig({
   build: {
     outDir: process.env.ASTRORDER_OUT_DIR || 'dist',
     emptyOutDir: true,
-    chunkSizeWarningLimit: 3000,
+    chunkSizeWarningLimit: 1600,
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            {
+              name: 'vendor-react',
+              priority: 50,
+              tags: ['$initial'],
+              test: /[\\/]node_modules[\\/](react|react-dom|react-router|react-router-dom|scheduler)[\\/]/,
+            },
+            {
+              name: 'vendor-mantine',
+              priority: 45,
+              tags: ['$initial'],
+              test: /[\\/]node_modules[\\/](@mantine[\\/][^\\/]+|@floating-ui[\\/][^\\/]+|react-number-format|react-remove-scroll|react-transition-group|aria-hidden|use-callback-ref|use-sidecar|get-nonce|clsx)[\\/]/,
+            },
+            {
+              name: 'vendor-motion',
+              priority: 40,
+              tags: ['$initial'],
+              test: /[\\/]node_modules[\\/](motion|motion-dom|motion-utils|framer-motion)[\\/]/,
+            },
+            {
+              name: 'vendor-markdown',
+              priority: 35,
+              tags: ['$initial'],
+              test: /[\\/]node_modules[\\/](react-markdown|remark-[^\\/]+|rehype-[^\\/]+|micromark[^\\/]*|mdast-[^\\/]+|hast-[^\\/]+|unist-[^\\/]+|unified|vfile[^\\/]*|property-information|comma-separated-tokens|space-separated-tokens|devlop|decode-named-character-reference|character-entities[^\\/]*|bail|is-plain-obj|trough|zwitch|estree-[^\\/]+|html-url-attributes|trim-lines|ccount|escape-string-regexp|markdown-table|longest-streak)[\\/]/,
+            },
+            {
+              name: 'vendor-core',
+              priority: 20,
+              tags: ['$initial'],
+              test: /[\\/]node_modules[\\/]/,
+            },
+            {
+              name: 'app-shell',
+              priority: 10,
+              tags: ['$initial'],
+              test: /[\\/]src[\\/]/,
+            },
+          ],
+        },
+      },
+    },
   },
   resolve: process.env.VITEST === 'true'
     ? {

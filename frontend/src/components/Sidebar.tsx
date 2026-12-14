@@ -11,19 +11,18 @@ import {
   WebSentinelIcon,
 } from './workbenchIcons'
 import { IconChevronDown, IconChevronUp, IconPin, IconPlus } from '@tabler/icons-react'
-import { ActionIcon, HoverCard, Modal, NavLink, Stack, Text, Tooltip } from '@mantine/core'
+import { ActionIcon, Center, HoverCard, Loader, Modal, NavLink, Stack, Text, Tooltip } from '@mantine/core'
 import { notifications } from '@mantine/notifications'
 import { useQuery } from '@tanstack/react-query'
-import { useCallback, useEffect, useId, useMemo, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useState } from 'react'
 import { NavLink as RouterNavLink, useLocation, useNavigate } from 'react-router-dom'
 import { api, type IntegrationItem, type OcxUsageResponse } from '../api/client'
 import type { Agent, Project, Session } from '../domain/types'
-import './settings.css'
 import './arcSidebar.css'
 import '../features/integrations/integrations.css'
 import { SettingsDrawerScope } from './SettingsDrawer'
-import { SettingsWorkbench, normalizeSettingsTab } from '../features/settings/SettingsWorkbench'
-import { OPEN_ONBOARDING_WIZARD_EVENT } from '../features/office/OnboardingWizard'
+import { normalizeSettingsTab } from '../features/settings/settingsTabs'
+import { OPEN_ONBOARDING_WIZARD_EVENT } from '../features/office/onboardingEvents'
 import { useShortcutHandlers } from '../features/shortcuts/shortcuts'
 import { formatTokens, getModelColor } from '../features/analytics/usageFormat'
 import { SessionRail } from './SessionRail'
@@ -50,7 +49,7 @@ import {
   WORKSPACE_NOOSPHERE_AVATAR_PLUGIN_ID,
   WORKSPACE_NOOSPHERE_PLUGIN_ID,
 } from '../features/plugins/builtinPlugins'
-import { NOOSPHERE_HOME_BOUND_CACHE_KEY } from '../features/chat/NoosphereUnifiedHome'
+import { NOOSPHERE_HOME_BOUND_CACHE_KEY } from '../features/chat/noosphereHomeKeys'
 import { usePluginSettingsStore } from '../features/plugins/pluginSettingsStore'
 import { registerBuiltinWorkspacePages } from '../features/extensions/builtinWorkspacePages'
 import { extensionRegistry, useExtensionRegistryVersion } from '../features/extensions/extensionRegistry'
@@ -61,7 +60,13 @@ import {
 } from '../features/extensions/types'
 import { useIntegrationsStore } from '../features/integrations/integrationStore'
 import { IntegrationIcon } from '../features/integrations/integrationIcons'
-import { IntegrationFormModal } from '../features/integrations/IntegrationFormModal'
+
+const SettingsWorkbench = lazy(() =>
+  import('../features/settings/SettingsWorkbench').then((m) => ({ default: m.SettingsWorkbench })),
+)
+const IntegrationFormModal = lazy(() =>
+  import('../features/integrations/IntegrationFormModal').then((m) => ({ default: m.IntegrationFormModal })),
+)
 import { useActionInbox } from '../features/inbox/useActionInbox'
 import { useMeetingSessionStore } from '../features/meetings/meetingSessionStore'
 import { useUserIdle } from '../hooks/useUserIdle'
@@ -1041,19 +1046,25 @@ export function Sidebar({
         }}
       >
         {settingsOpened && (
-          <SettingsWorkbench tab={settingsTab} onTabChange={setSettingsTab} />
+          <Suspense fallback={<Center style={{ height: '100%', minHeight: 240 }}><Loader size="sm" color="violet" /></Center>}>
+            <SettingsWorkbench tab={settingsTab} onTabChange={setSettingsTab} />
+          </Suspense>
         )}
       </Modal>}</SettingsDrawerScope>
-      <IntegrationFormModal
-        opened={addIntegrationOpened}
-        onClose={() => setAddIntegrationOpened(false)}
-        onSaved={(saved) => {
-          if (saved.visible && saved.open_mode === 'embed') {
-            navigate(`/integrations/${encodeURIComponent(saved.id)}`)
-            onNavigate?.()
-          }
-        }}
-      />
+      {addIntegrationOpened && (
+        <Suspense fallback={null}>
+          <IntegrationFormModal
+            opened={addIntegrationOpened}
+            onClose={() => setAddIntegrationOpened(false)}
+            onSaved={(saved) => {
+              if (saved.visible && saved.open_mode === 'embed') {
+                navigate(`/integrations/${encodeURIComponent(saved.id)}`)
+                onNavigate?.()
+              }
+            }}
+          />
+        </Suspense>
+      )}
     </>
   )
 }

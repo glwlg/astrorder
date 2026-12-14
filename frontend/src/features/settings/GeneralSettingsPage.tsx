@@ -8,7 +8,7 @@ import { OfficeCommandCenterCard } from '../office/OfficeCommandCenterCard'
 import { OfficeGovernanceCard } from '../office/OfficeGovernanceCard'
 import { OfficePersonaCard } from '../office/OfficePersonaCard'
 import { WorkspaceWatchCard } from '../office/WorkspaceWatchCard'
-import { openOnboardingWizard } from '../office/OnboardingWizard'
+import { openOnboardingWizard } from '../office/onboardingEvents'
 import { AgentIdleReconnectSetting } from './AgentIdleReconnectSetting'
 
 type StartupSettings = { available: boolean; enabled: boolean }

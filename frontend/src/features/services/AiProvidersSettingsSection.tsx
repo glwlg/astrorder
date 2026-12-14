@@ -39,7 +39,7 @@ import {
   AI_PROVIDERS_SYNC_KEY,
   broadcastAiProvidersSync,
 } from '../meetings/meetingSessionStore'
-import { openOnboardingWizard } from '../office/OnboardingWizard'
+import { openOnboardingWizard } from '../office/onboardingEvents'
 import { useSettingsMode } from '../settings/settingsMode'
 
 interface ProviderPreset {

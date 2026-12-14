@@ -194,7 +194,7 @@ describe('SqlRunbookCard & Multi-SQL Sequential Pipeline', () => {
       </MantineProvider>,
     )
 
-    const card = screen.getByRole('region', { name: '交付执行清单 · 3 步 SQL' })
+    const card = await screen.findByRole('region', { name: '交付执行清单 · 3 步 SQL' })
     expect(within(card).getByText('已完成 0/3')).toBeInTheDocument()
 
     fireEvent.click(within(card).getByRole('button', { name: '按序串行执行' }))
@@ -301,7 +301,7 @@ describe('SqlRunbookCard & Multi-SQL Sequential Pipeline', () => {
       </MantineProvider>,
     )
 
-    const card = screen.getByRole('region', { name: '交付执行清单 · 3 步 SQL' })
+    const card = await screen.findByRole('region', { name: '交付执行清单 · 3 步 SQL' })
     expect(within(card).getByText('PROD')).toBeInTheDocument()
 
     // Trigger pipeline run: must NOT execute before batch confirmation
@@ -370,7 +370,7 @@ describe('SqlRunbookCard & Multi-SQL Sequential Pipeline', () => {
     // Click inline [▷执行] button in Markdown body (NOT inside Runbook Card)
     fireEvent.click(screen.getByRole('button', { name: '原地执行 SQL 文件 backend/migrations/001_check.sql' }))
 
-    const card = screen.getByRole('region', { name: '交付执行清单 · 2 步 SQL' })
+    const card = await screen.findByRole('region', { name: '交付执行清单 · 2 步 SQL' })
     await waitFor(() => {
       expect(within(card).getByText('已完成 1/2')).toBeInTheDocument()
     })
@@ -395,7 +395,7 @@ describe('SqlRunbookCard & Multi-SQL Sequential Pipeline', () => {
       </MantineProvider>,
     )
 
-    const remountedCard = screen.getByRole('region', { name: '交付执行清单 · 2 步 SQL' })
+    const remountedCard = await screen.findByRole('region', { name: '交付执行清单 · 2 步 SQL' })
     expect(within(remountedCard).getByText('已完成 1/2')).toBeInTheDocument()
     expect(
       within(remountedCard).getByRole('checkbox', { name: '标记步骤 1 001_check.sql 为已完成' }),
@@ -538,7 +538,7 @@ describe('SqlRunbookCard & Multi-SQL Sequential Pipeline', () => {
       expect(api.checkWorkspaceFiles).toHaveBeenCalled()
     })
 
-    const card = screen.getByRole('region', { name: '交付执行清单 · 3 步 SQL' })
+    const card = await screen.findByRole('region', { name: '交付执行清单 · 3 步 SQL' })
 
     // Skip step 2 before running pipeline
     fireEvent.click(within(card).getByRole('button', { name: '跳过步骤 2：b_skip.sql' }))
@@ -590,7 +590,7 @@ describe('SqlRunbookCard & Multi-SQL Sequential Pipeline', () => {
       </MantineProvider>,
     )
 
-    const card = screen.getByRole('region', { name: '交付执行清单 · 2 步 SQL' })
+    const card = await screen.findByRole('region', { name: '交付执行清单 · 2 步 SQL' })
     expect(within(card).getByText('sql/svc-a')).toBeInTheDocument()
     expect(within(card).getByText('sql/svc-b')).toBeInTheDocument()
 
@@ -647,7 +647,7 @@ describe('SqlRunbookCard & Multi-SQL Sequential Pipeline', () => {
       </MantineProvider>,
     )
 
-    const card = screen.getByRole('region', { name: '交付执行清单 · 2 步 SQL' })
+    const card = await screen.findByRole('region', { name: '交付执行清单 · 2 步 SQL' })
     const targetBtn = within(card).getByRole('button', { name: /清单目标数据库/ })
     expect(targetBtn).not.toBeDisabled()
 
@@ -715,7 +715,7 @@ describe('SqlRunbookCard & Multi-SQL Sequential Pipeline', () => {
       </MantineProvider>,
     )
 
-    const card1 = screen.getByRole('region', { name: '交付执行清单 · 2 步 SQL' })
+    const card1 = await screen.findByRole('region', { name: '交付执行清单 · 2 步 SQL' })
     fireEvent.click(within(card1).getByRole('button', { name: '按序串行执行' }))
     fireEvent.click(await screen.findByRole('button', { name: '确认在 PROD 按序执行 (2 步)' }))
 
@@ -745,7 +745,7 @@ describe('SqlRunbookCard & Multi-SQL Sequential Pipeline', () => {
       </MantineProvider>,
     )
 
-    const card2 = screen.getByRole('region', { name: '交付执行清单 · 2 步 SQL' })
+    const card2 = await screen.findByRole('region', { name: '交付执行清单 · 2 步 SQL' })
     expect(within(card2).getByText('已完成 2/2')).toBeInTheDocument()
     expect(within(card2).getByRole('button', { name: '全部已完成' })).toBeDisabled()
     const items2 = within(card2).getAllByRole('listitem')
@@ -781,8 +781,8 @@ describe('SqlRunbookCard & Multi-SQL Sequential Pipeline', () => {
 
     const msgA = screen.getByTestId('msg-a')
     const msgB = screen.getByTestId('msg-b')
-    const cardA = within(msgA).getByRole('region', { name: '交付执行清单 · 2 步 SQL' })
-    const cardB = within(msgB).getByRole('region', { name: '交付执行清单 · 2 步 SQL' })
+    const cardA = await within(msgA).findByRole('region', { name: '交付执行清单 · 2 步 SQL' })
+    const cardB = await within(msgB).findByRole('region', { name: '交付执行清单 · 2 步 SQL' })
 
     // Run pipeline in Message A on DEV -> Message B updates live immediately
     fireEvent.click(within(cardA).getByRole('button', { name: '按序串行执行' }))
@@ -867,10 +867,10 @@ describe('SqlRunbookCard & Multi-SQL Sequential Pipeline', () => {
       </MantineProvider>,
     )
 
-    const cardAborted = within(screen.getByTestId('msg-aborted')).getByRole('region', {
+    const cardAborted = await within(screen.getByTestId('msg-aborted')).findByRole('region', {
       name: '交付执行清单 · 2 步 SQL',
     })
-    const cardLater = within(screen.getByTestId('msg-later')).getByRole('region', {
+    const cardLater = await within(screen.getByTestId('msg-later')).findByRole('region', {
       name: '交付执行清单 · 2 步 SQL',
     })
 
@@ -921,7 +921,7 @@ describe('SqlRunbookCard & Multi-SQL Sequential Pipeline', () => {
       </MantineProvider>,
     )
 
-    const card = screen.getByRole('region', { name: '交付执行清单 · 2 步 SQL' })
+    const card = await screen.findByRole('region', { name: '交付执行清单 · 2 步 SQL' })
     expect(within(card).getByText('已完成 1/2')).toBeInTheDocument()
     const items = within(card).getAllByRole('listitem')
     expect(items[0]).toHaveAttribute('data-step-status', 'succeeded')

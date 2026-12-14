@@ -21,8 +21,11 @@ import {
 } from '../../components/workbenchIcons'
 import { SettingsDrawerScope } from '../../components/SettingsDrawer'
 import '../../components/settings.css'
-import { OnboardingWizard } from '../office/OnboardingWizard'
+import { FirstLaunchProfileModal } from '../office/FirstLaunchProfileModal'
 import { useIsOfficeProfile } from '../office/appProfile'
+import { normalizeSettingsTab } from './settingsTabs'
+
+export { normalizeSettingsTab }
 import {
   COMMAND_COMPRESSION_PLUGIN_ID,
   SIDEBAR_INTEGRATIONS_PLUGIN_ID,
@@ -54,40 +57,6 @@ const SecretsSettingsPage = lazy(() => import('../secrets/SecretsSettingsPage').
 const PluginsPage = lazy(() => import('../plugins/PluginsPage').then((m) => ({ default: m.PluginsPage })))
 const PerfTelemetryPanel = lazy(() => import('./PerfTelemetryPanel').then((m) => ({ default: m.PerfTelemetryPanel })))
 const AboutSettingsPage = lazy(() => import('./AboutSettingsPage').then((m) => ({ default: m.AboutSettingsPage })))
-
-const TAB_ALIASES: Record<string, string> = {
-  appearance: 'general',
-  desktop: 'general',
-  services: 'models',
-  vault: 'secrets',
-  credentials: 'secrets',
-  perf: 'diagnostics',
-  telemetry: 'diagnostics',
-  update: 'about',
-  updates: 'about',
-  version: 'about',
-}
-
-const VALID_SETTINGS_TABS = new Set([
-  'general',
-  'models',
-  'secrets',
-  'integrations',
-  'shortcuts',
-  'plugins',
-  'diagnostics',
-  'about',
-  'connections',
-  'skills',
-  'rtk',
-  'network',
-])
-
-export function normalizeSettingsTab(tab?: string | null): string {
-  const clean = (tab || '').trim()
-  const mapped = TAB_ALIASES[clean] || clean
-  return VALID_SETTINGS_TABS.has(mapped) ? mapped : 'general'
-}
 
 function forwardPluginConfigOpen(pluginId?: string | null): void {
   const clean = pluginId?.trim()
@@ -483,7 +452,7 @@ export function StandaloneSettingsPage() {
               <SettingsWorkbench tab={tab} pluginId={targetPluginId} onTabChange={setTab} onBackToMain={handleReturnToChat} />
             </SettingsErrorBoundary>
           </div>
-          <OnboardingWizard ready hasExistingData />
+          <FirstLaunchProfileModal ready hasExistingData />
         </div>
       )}
     </SettingsDrawerScope>

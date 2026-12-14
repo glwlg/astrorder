@@ -42,18 +42,13 @@ import {
   UnstyledButton,
 } from '@mantine/core'
 import { notifications } from '@mantine/notifications'
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { useShallow } from 'zustand/react/shallow'
-import { motion } from 'motion/react'
 import { useSidecarStore } from '../features/sidecar/sidecarStore'
 import { useSessionOrder } from '../hooks/useSessionOrder'
 import { useSessionUnread } from '../hooks/useSessionUnread'
 import { AgentSessionFilter, matchesAgent } from './AgentSessionFilter'
-import { NewSessionDialog } from './NewSessionDialog'
-import { HandoffDialog } from './HandoffDialog'
 import { sessionHandoffTargets } from '../domain/handoff'
-import { ForkWorktreeDialog } from './ForkWorktreeDialog'
-import { ProjectDatabaseModal } from '../features/dbxExec/ProjectDatabaseModal'
 import { buildWorkspaceScopeKey, useProjectDbStore } from '../features/dbxExec/projectDbStore'
 import { useDbxDirectExecEnabled } from '../features/dbxExec/useInlineSqlExecutor'
 import { WORKFLOW_GIT_WORKTREE_PLUGIN_ID } from '../features/plugins/builtinPlugins'
@@ -92,7 +87,6 @@ import { api } from '../api/client'
 import './sessionPins.css'
 const COLLAPSED_PROJECTS_STORAGE_KEY = 'astrorder:collapsed-projects'
 import { useAstrorderStore } from '../state/store'
-import { AddProjectModal } from './AddProjectModal'
 import {
   ProjectAppearanceModal,
   ProjectGlyph,
@@ -102,6 +96,22 @@ import {
 import { SessionActivityBorder } from './AnimatedStatus'
 import { PlusIcon } from './workbenchIcons'
 import { SessionQuickFilters } from './SessionQuickFilters'
+
+const AddProjectModal = lazy(() =>
+  import('./AddProjectModal').then((m) => ({ default: m.AddProjectModal })),
+)
+const NewSessionDialog = lazy(() =>
+  import('./NewSessionDialog').then((m) => ({ default: m.NewSessionDialog })),
+)
+const HandoffDialog = lazy(() =>
+  import('./HandoffDialog').then((m) => ({ default: m.HandoffDialog })),
+)
+const ForkWorktreeDialog = lazy(() =>
+  import('./ForkWorktreeDialog').then((m) => ({ default: m.ForkWorktreeDialog })),
+)
+const ProjectDatabaseModal = lazy(() =>
+  import('../features/dbxExec/ProjectDatabaseModal').then((m) => ({ default: m.ProjectDatabaseModal })),
+)
 
 type PendingConfirmation =
   | { kind: 'delete-session'; session: Session; coords: ConfirmationCoordinates }
@@ -227,6 +237,7 @@ export function SessionRail({
   const [forkLoading, setForkLoading] = useState(false)
   const [archivingKey, setArchivingKey] = useState<string | null>(null)
   const [archivedSectionExpanded, setArchivedSectionExpanded] = useState(false)
+  const [archivedVisibleCount, setArchivedVisibleCount] = useState(20)
 
   const handleArchiveSession = async (session: Session) => {
     const key = scopeKey(session.agent_id, session.id)
@@ -1325,27 +1336,31 @@ export function SessionRail({
         </div>
       )}
       {addProjectOpened && (
-        <AddProjectModal
-          opened={addProjectOpened}
-          onClose={() => setAddProjectOpened(false)}
-          agents={agents}
-        />
+        <Suspense fallback={null}>
+          <AddProjectModal
+            opened={addProjectOpened}
+            onClose={() => setAddProjectOpened(false)}
+            agents={agents}
+          />
+        </Suspense>
       )}
       {createOpened && (
-        <NewSessionDialog
-          agents={agents}
-          project={createProject}
-          initialAgentId={agentFilter}
-          officeMode={
-            isOfficeProfile ||
-            Boolean(createProject && isProjectInOfficeMode(officeModeRegistry, createProject.key, createProject.workspace))
-          }
-          onClose={() => setCreateOpened(false)}
-          onCreated={session => {
-            onSelect(session)
-            if (createProject) updateCollapsed(previous => ({ ...previous, [`project:${createProject.key}`]: false }))
-          }}
-        />
+        <Suspense fallback={null}>
+          <NewSessionDialog
+            agents={agents}
+            project={createProject}
+            initialAgentId={agentFilter}
+            officeMode={
+              isOfficeProfile ||
+              Boolean(createProject && isProjectInOfficeMode(officeModeRegistry, createProject.key, createProject.workspace))
+            }
+            onClose={() => setCreateOpened(false)}
+            onCreated={session => {
+              onSelect(session)
+              if (createProject) updateCollapsed(previous => ({ ...previous, [`project:${createProject.key}`]: false }))
+            }}
+          />
+        </Suspense>
       )}
       {batchMode && (
         <div className="session-batch-toolbar" style={{ padding: '6px 8px', background: 'var(--astr-subtle, rgba(0,0,0,0.04))', border: '1px solid var(--mantine-color-default-border)', borderRadius: 8, marginTop: 4 }}>
@@ -1422,12 +1437,9 @@ export function SessionRail({
             const parentProject = groups.find(p => p.sessions.some(s => s.id === session.id && s.agent_id === session.agent_id))
             const projectCustom = (parentProject && projectAppearance[parentProject.key]) ||
               (session.project_id ? projectAppearance[`project:${session.project_id}`] : undefined)
+            const isMenuOpen = railMenu?.kind === 'session' && railMenu.key === key
             return (
-              <motion.div
-                initial={false}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, scale: 0.95 }}
-                transition={{ type: 'spring', stiffness: 450, damping: 35 }}
+              <div
                 className={`session-row-wrapper ${isRunning ? 'is-running' : ''}`}
                 key={key}
                 style={sessionRunningStyle(projectCustom)}
@@ -1499,20 +1511,24 @@ export function SessionRail({
                   <SessionRowMeta status={activityStatus} updatedAt={session.updated_at} unread={(session as any).unread} />
                 </UnstyledButton>
                 {!batchMode && <div className="session-row-actions has-pinned"><button className="session-action-btn is-active" aria-label="取消置顶" onClick={e => togglePin(session, e)}><IconPinned size={14} /></button>
-                  <Menu position="bottom-end" withinPortal opened={railMenu?.kind === 'session' && railMenu.key === key} onChange={(opened) => updateRailMenu(opened, 'session', key)}><Menu.Target><button className="session-action-btn" aria-label="更多操作"><IconDotsVertical size={14} /></button></Menu.Target><Menu.Dropdown>
-                    {isUnread(key) && <Menu.Item leftSection={<IconCheck size={14} />} onClick={() => markSessionRead(key)}>标为已读</Menu.Item>}
-                    <Menu.Item leftSection={<IconEdit size={14} />} onClick={() => openRenameModal(session)}>重命名</Menu.Item>
-                    {moveMenuItem(session)}
-                    {handoffToBotMenuItem(session)}
-                    {distillToBotMenuItem(session)}
-                    {!isSessionOffice(session) && <Menu.Item leftSection={<IconCopy size={14} />} onClick={() => copySessionId(session)}>复制 ID</Menu.Item>}
-                    {forkMenuItems(session)}
-                    {handoffItems(session)}
-                    {archiveMenuItem(session)}
-                    <Menu.Item color="red" leftSection={<IconTrash size={14} />} onClick={(event) => requestDeleteSession(session, event)}>删除会话</Menu.Item>
+                  <Menu position="bottom-end" withinPortal opened={isMenuOpen} onChange={(opened) => updateRailMenu(opened, 'session', key)}><Menu.Target><button className="session-action-btn" aria-label="更多操作"><IconDotsVertical size={14} /></button></Menu.Target><Menu.Dropdown>
+                    {isMenuOpen && (
+                      <>
+                        {isUnread(key) && <Menu.Item leftSection={<IconCheck size={14} />} onClick={() => markSessionRead(key)}>标为已读</Menu.Item>}
+                        <Menu.Item leftSection={<IconEdit size={14} />} onClick={() => openRenameModal(session)}>重命名</Menu.Item>
+                        {moveMenuItem(session)}
+                        {handoffToBotMenuItem(session)}
+                        {distillToBotMenuItem(session)}
+                        {!isSessionOffice(session) && <Menu.Item leftSection={<IconCopy size={14} />} onClick={() => copySessionId(session)}>复制 ID</Menu.Item>}
+                        {forkMenuItems(session)}
+                        {handoffItems(session)}
+                        {archiveMenuItem(session)}
+                        <Menu.Item color="red" leftSection={<IconTrash size={14} />} onClick={(event) => requestDeleteSession(session, event)}>删除会话</Menu.Item>
+                      </>
+                    )}
                   </Menu.Dropdown></Menu>
                 </div>}
-              </motion.div>
+              </div>
             )
           })}
           </>
@@ -1567,6 +1583,7 @@ export function SessionRail({
           const remainingSessionsCount = Math.max(0, regularSessions.length - visibleCount)
           const hasMoreSessions = remainingSessionsCount > 0
           const canCollapse = visibleCount > 4
+          const isProjectMenuOpen = railMenu?.kind === 'project' && railMenu.key === project.key
 
           return (
             <section
@@ -1658,46 +1675,43 @@ export function SessionRail({
                 />
                 <div className={`session-project-actions ${isProjectPinned ? 'has-pinned' : ''}`}>
                   {matchedBot && (
-                    <Tooltip label={`打开 Bot 工作台：${matchedBot.name}`} withArrow position="top">
-                      <button
-                        type="button"
-                        className="session-action-btn"
-                        onClick={(e) => {
-                          e.stopPropagation()
-                          window.dispatchEvent(
-                            new CustomEvent('astrorder:navigate', {
-                              detail: { to: `/bots?bot=${encodeURIComponent(matchedBot.id)}` },
-                            }),
-                          )
-                        }}
-                        aria-label={`打开 Bot 工作台：${matchedBot.name}`}
-                      >
-                        <IconRobot size={14} />
-                      </button>
-                    </Tooltip>
-                  )}
-                  <Tooltip label={isProjectPinned ? '取消置顶项目' : '置顶项目'} withArrow position="top">
-                    <button
-                      type="button"
-                      className={`session-action-btn ${isProjectPinned ? 'is-active' : ''}`}
-                      onClick={(e) => togglePinProject(project.key, e)}
-                      aria-label="置顶项目"
-                    >
-                      {isProjectPinned ? <IconPinned size={14} /> : <IconPin size={14} />}
-                    </button>
-                  </Tooltip>
-                  <Tooltip label={`在 ${project.label} 中新建会话`} withArrow position="top">
                     <button
                       type="button"
                       className="session-action-btn"
-                      onClick={(e) => void handleCreateSession(project, e)}
-                      aria-label="新建会话"
-                      disabled={creatingForProject === project.key}
+                      title={`打开 Bot 工作台：${matchedBot.name}`}
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        window.dispatchEvent(
+                          new CustomEvent('astrorder:navigate', {
+                            detail: { to: `/bots?bot=${encodeURIComponent(matchedBot.id)}` },
+                          }),
+                        )
+                      }}
+                      aria-label={`打开 Bot 工作台：${matchedBot.name}`}
                     >
-                      {creatingForProject === project.key ? <Loader size={12} /> : <IconPlus size={14} />}
+                      <IconRobot size={14} />
                     </button>
-                  </Tooltip>
-                  <Menu position="bottom-end" shadow="md" width={168} withinPortal opened={railMenu?.kind === 'project' && railMenu.key === project.key} onChange={(opened) => updateRailMenu(opened, 'project', project.key)}>
+                  )}
+                  <button
+                    type="button"
+                    className={`session-action-btn ${isProjectPinned ? 'is-active' : ''}`}
+                    title={isProjectPinned ? '取消置顶项目' : '置顶项目'}
+                    onClick={(e) => togglePinProject(project.key, e)}
+                    aria-label="置顶项目"
+                  >
+                    {isProjectPinned ? <IconPinned size={14} /> : <IconPin size={14} />}
+                  </button>
+                  <button
+                    type="button"
+                    className="session-action-btn"
+                    title={`在 ${project.label} 中新建会话`}
+                    onClick={(e) => void handleCreateSession(project, e)}
+                    aria-label="新建会话"
+                    disabled={creatingForProject === project.key}
+                  >
+                    {creatingForProject === project.key ? <Loader size={12} /> : <IconPlus size={14} />}
+                  </button>
+                  <Menu position="bottom-end" shadow="md" width={168} withinPortal opened={isProjectMenuOpen} onChange={(opened) => updateRailMenu(opened, 'project', project.key)}>
                     <Menu.Target>
                       <button
                         type="button"
@@ -1709,146 +1723,147 @@ export function SessionRail({
                       </button>
                     </Menu.Target>
                     <Menu.Dropdown onClick={(e) => e.stopPropagation()}>
-                      {matchedBot && (
-                        <Menu.Item
-                          leftSection={<IconRobot size={14} />}
-                          onClick={() => {
-                            window.dispatchEvent(
-                              new CustomEvent('astrorder:navigate', {
-                                detail: { to: `/bots?bot=${encodeURIComponent(matchedBot.id)}` },
-                              }),
-                            )
-                          }}
-                        >
-                          打开 Bot 工作台
-                        </Menu.Item>
+                      {isProjectMenuOpen && (
+                        <>
+                          {matchedBot && (
+                            <Menu.Item
+                              leftSection={<IconRobot size={14} />}
+                              onClick={() => {
+                                window.dispatchEvent(
+                                  new CustomEvent('astrorder:navigate', {
+                                    detail: { to: `/bots?bot=${encodeURIComponent(matchedBot.id)}` },
+                                  }),
+                                )
+                              }}
+                            >
+                              打开 Bot 工作台
+                            </Menu.Item>
+                          )}
+                          <Menu.Item
+                            leftSection={isProjectPinned ? <IconPinned size={14} /> : <IconPin size={14} />}
+                            onClick={() => togglePinProject(project.key)}
+                          >
+                            {isProjectPinned ? '取消置顶' : '置顶项目'}
+                          </Menu.Item>
+                          {!project.key.startsWith('unmarked:') && (
+                            <Menu.Item
+                              leftSection={<IconEdit size={14} />}
+                              onClick={() => openRenameProjectModal(project)}
+                            >
+                              重命名项目
+                            </Menu.Item>
+                          )}
+                          <Menu.Item
+                            leftSection={<IconPalette size={14} />}
+                            onClick={() => setAppearanceTarget(project)}
+                          >
+                            外观设置
+                          </Menu.Item>
+                          {project.workspace?.trim() && (
+                            <Menu.Item
+                              leftSection={<IconCopy size={14} />}
+                              onClick={() => void copyProjectPath(project)}
+                            >
+                              复制项目路径
+                            </Menu.Item>
+                          )}
+                          {!isOfficeProfile && (
+                            <Menu.Item
+                              leftSection={isProjectExplicitOffice ? <IconCode size={14} /> : <IconBriefcase size={14} />}
+                              onClick={() => {
+                                setProjectOfficeMode(
+                                  { projectKey: project.key, workspace: project.workspace },
+                                  !isProjectExplicitOffice,
+                                )
+                                notifications.show({
+                                  color: 'teal',
+                                  message: isProjectExplicitOffice
+                                    ? `已将「${project.label}」切换回开发项目`
+                                    : `已将「${project.label}」切换为办公空间`,
+                                })
+                              }}
+                            >
+                              {isProjectExplicitOffice ? '切换回开发项目' : '切换为办公空间'}
+                            </Menu.Item>
+                          )}
+                          {!isOfficeProject && dbxDirectExecEnabled && (
+                            <Menu.Item
+                              leftSection={<IconDatabase size={14} />}
+                              rightSection={(() => {
+                                const sample = project.sessions[0]
+                                const ownerAgent = project.agentId ? agents[project.agentId] : undefined
+                                const wsKey = buildWorkspaceScopeKey(
+                                  project.workspace,
+                                  sample?.connection_id || ownerAgent?.connection_id,
+                                  sample?.source_id || ownerAgent?.source_id,
+                                  ownerAgent,
+                                )
+                                const bound =
+                                  projectDbBindings.find((b) => b.project_key === project.key) ||
+                                  (wsKey
+                                    ? projectDbBindings.find((b) => b.workspace_key?.toLowerCase() === wsKey.toLowerCase())
+                                    : undefined)
+                                return bound && bound.targets.length > 0 ? (
+                                  <Text size="xs" c="dimmed" fw={600}>
+                                    {bound.targets.length}
+                                  </Text>
+                                ) : undefined
+                              })()}
+                              onClick={() => setDatabaseTarget(project)}
+                            >
+                              关联数据库
+                            </Menu.Item>
+                          )}
+                          <Menu.Item
+                            leftSection={<IconPlus size={14} />}
+                            onClick={(e) => void handleCreateSession(project, e)}
+                          >
+                            新建会话
+                          </Menu.Item>
+                          {!isOfficeProject && worktreeEnabled && project.workspace && (
+                            <Menu.Item
+                              leftSection={<IconGitBranch size={14} />}
+                              onClick={() => {
+                                const sample = project.sessions[0]
+                                const ownerAgent = project.agentId ? agents[project.agentId] : undefined
+                                const connId = sample?.connection_id || ownerAgent?.connection_id || undefined
+                                if (sample) onSelect(sample)
+                                useSidecarStore.getState().openWorktrees(
+                                  sample?.id || project.key,
+                                  sample?.agent_id || project.agentId || 'local',
+                                  project.workspace || undefined,
+                                  connId,
+                                )
+                              }}
+                            >
+                              Worktree 管理
+                            </Menu.Item>
+                          )}
+                          <Menu.Divider />
+                          <Menu.Item
+                            color="red"
+                            leftSection={<IconTrash size={14} />}
+                            onClick={(event) => requestDeleteProject(project, event)}
+                          >
+                            删除项目
+                          </Menu.Item>
+                        </>
                       )}
-                      <Menu.Item
-                        leftSection={isProjectPinned ? <IconPinned size={14} /> : <IconPin size={14} />}
-                        onClick={() => togglePinProject(project.key)}
-                      >
-                        {isProjectPinned ? '取消置顶' : '置顶项目'}
-                      </Menu.Item>
-                      {!project.key.startsWith('unmarked:') && (
-                        <Menu.Item
-                          leftSection={<IconEdit size={14} />}
-                          onClick={() => openRenameProjectModal(project)}
-                        >
-                          重命名项目
-                        </Menu.Item>
-                      )}
-                      <Menu.Item
-                        leftSection={<IconPalette size={14} />}
-                        onClick={() => setAppearanceTarget(project)}
-                      >
-                        外观设置
-                      </Menu.Item>
-                      {project.workspace?.trim() && (
-                        <Menu.Item
-                          leftSection={<IconCopy size={14} />}
-                          onClick={() => void copyProjectPath(project)}
-                        >
-                          复制项目路径
-                        </Menu.Item>
-                      )}
-                      {!isOfficeProfile && (
-                        <Menu.Item
-                          leftSection={isProjectExplicitOffice ? <IconCode size={14} /> : <IconBriefcase size={14} />}
-                          onClick={() => {
-                            setProjectOfficeMode(
-                              { projectKey: project.key, workspace: project.workspace },
-                              !isProjectExplicitOffice,
-                            )
-                            notifications.show({
-                              color: 'teal',
-                              message: isProjectExplicitOffice
-                                ? `已将「${project.label}」切换回开发项目`
-                                : `已将「${project.label}」切换为办公空间`,
-                            })
-                          }}
-                        >
-                          {isProjectExplicitOffice ? '切换回开发项目' : '切换为办公空间'}
-                        </Menu.Item>
-                      )}
-                      {!isOfficeProject && dbxDirectExecEnabled && (
-                        <Menu.Item
-                          leftSection={<IconDatabase size={14} />}
-                          rightSection={(() => {
-                            const sample = project.sessions[0]
-                            const ownerAgent = project.agentId ? agents[project.agentId] : undefined
-                            const wsKey = buildWorkspaceScopeKey(
-                              project.workspace,
-                              sample?.connection_id || ownerAgent?.connection_id,
-                              sample?.source_id || ownerAgent?.source_id,
-                              ownerAgent,
-                            )
-                            const bound =
-                              projectDbBindings.find((b) => b.project_key === project.key) ||
-                              (wsKey
-                                ? projectDbBindings.find((b) => b.workspace_key?.toLowerCase() === wsKey.toLowerCase())
-                                : undefined)
-                            return bound && bound.targets.length > 0 ? (
-                              <Text size="xs" c="dimmed" fw={600}>
-                                {bound.targets.length}
-                              </Text>
-                            ) : undefined
-                          })()}
-                          onClick={() => setDatabaseTarget(project)}
-                        >
-                          关联数据库
-                        </Menu.Item>
-                      )}
-                      <Menu.Item
-                        leftSection={<IconPlus size={14} />}
-                        onClick={(e) => void handleCreateSession(project, e)}
-                      >
-                        新建会话
-                      </Menu.Item>
-                      {!isOfficeProject && worktreeEnabled && project.workspace && (
-                        <Menu.Item
-                          leftSection={<IconGitBranch size={14} />}
-                          onClick={() => {
-                            const sample = project.sessions[0]
-                            const ownerAgent = project.agentId ? agents[project.agentId] : undefined
-                            const connId = sample?.connection_id || ownerAgent?.connection_id || undefined
-                            if (sample) onSelect(sample)
-                            useSidecarStore.getState().openWorktrees(
-                              sample?.id || project.key,
-                              sample?.agent_id || project.agentId || 'local',
-                              project.workspace || undefined,
-                              connId,
-                            )
-                          }}
-                        >
-                          Worktree 管理
-                        </Menu.Item>
-                      )}
-                      <Menu.Divider />
-                      <Menu.Item
-                        color="red"
-                        leftSection={<IconTrash size={14} />}
-                        onClick={(event) => requestDeleteProject(project, event)}
-                      >
-                        删除项目
-                      </Menu.Item>
                     </Menu.Dropdown>
                   </Menu>
                 </div>
               </div>
               <Collapse expanded={!projectCollapsed}>
-                <Stack className="session-project-sessions">
+                {!projectCollapsed && <Stack className="session-project-sessions">
                   <>
                   {visibleSessions.map((session) => {
                     const key = scopeKey(session.agent_id, session.id)
                     const isPinned = pinnedSessions[key] === true
                     const activityStatus = activityStatusFor(session)
                     const isRunning = activityStatus === 'running'
+                    const isSessionMenuOpen = railMenu?.kind === 'session' && railMenu.key === key
                     return (
-                      <motion.div
-                        initial={{ opacity: 0, y: 4 }}
-                        animate={{ opacity: 1, y: 0 }}
-                        exit={{ opacity: 0, scale: 0.95 }}
-                        transition={{ type: 'spring', stiffness: 450, damping: 35 }}
+                      <div
                         className={`session-row-wrapper ${isRunning ? 'is-running' : ''}`}
                         key={key}
                         style={sessionRunningStyle(projectCustom)}
@@ -1913,17 +1928,16 @@ export function SessionRail({
                           <SessionRowMeta status={activityStatus} updatedAt={session.updated_at} unread={(session as any).unread} />
                         </UnstyledButton>
                         {!batchMode && <div className={`session-row-actions ${isPinned ? 'has-pinned' : ''}`}>
-                          <Tooltip label={isPinned ? '取消置顶' : '置顶'} withArrow position="top">
-                            <button
-                              type="button"
-                              className={`session-action-btn ${isPinned ? 'is-active' : ''}`}
-                              onClick={(e) => togglePin(session, e)}
-                              aria-label={isPinned ? '取消置顶' : '置顶'}
-                            >
-                              {isPinned ? <IconPinned size={14} /> : <IconPin size={14} />}
-                            </button>
-                          </Tooltip>
-                          <Menu position="bottom-end" shadow="md" width={176} withinPortal opened={railMenu?.kind === 'session' && railMenu.key === key} onChange={(opened) => updateRailMenu(opened, 'session', key)}>
+                          <button
+                            type="button"
+                            className={`session-action-btn ${isPinned ? 'is-active' : ''}`}
+                            title={isPinned ? '取消置顶' : '置顶'}
+                            onClick={(e) => togglePin(session, e)}
+                            aria-label={isPinned ? '取消置顶' : '置顶'}
+                          >
+                            {isPinned ? <IconPinned size={14} /> : <IconPin size={14} />}
+                          </button>
+                          <Menu position="bottom-end" shadow="md" width={176} withinPortal opened={isSessionMenuOpen} onChange={(opened) => updateRailMenu(opened, 'session', key)}>
                             <Menu.Target>
                               <button
                                 type="button"
@@ -1935,41 +1949,45 @@ export function SessionRail({
                               </button>
                             </Menu.Target>
                             <Menu.Dropdown onClick={(e) => e.stopPropagation()}>
-                              {isUnread(key) && <Menu.Item leftSection={<IconCheck size={14} />} onClick={() => markSessionRead(key)}>
-                                标为已读
-                              </Menu.Item>}
-                              <Menu.Item leftSection={<IconEdit size={14} />} onClick={() => openRenameModal(session)}>
-                                重命名
-                              </Menu.Item>
-                              {moveMenuItem(session)}
-                              {handoffToBotMenuItem(session)}
-                              {distillToBotMenuItem(session)}
-                              <Menu.Item
-                                leftSection={isPinned ? <IconPinned size={14} /> : <IconPin size={14} />}
-                                onClick={(e) => togglePin(session, e)}
-                              >
-                                {isPinned ? '取消置顶' : '置顶会话'}
-                              </Menu.Item>
-                              {!isOfficeProject && (
-                                <Menu.Item leftSection={<IconCopy size={14} />} onClick={() => copySessionId(session)}>
-                                  复制 ID
-                                </Menu.Item>
+                              {isSessionMenuOpen && (
+                                <>
+                                  {isUnread(key) && <Menu.Item leftSection={<IconCheck size={14} />} onClick={() => markSessionRead(key)}>
+                                    标为已读
+                                  </Menu.Item>}
+                                  <Menu.Item leftSection={<IconEdit size={14} />} onClick={() => openRenameModal(session)}>
+                                    重命名
+                                  </Menu.Item>
+                                  {moveMenuItem(session)}
+                                  {handoffToBotMenuItem(session)}
+                                  {distillToBotMenuItem(session)}
+                                  <Menu.Item
+                                    leftSection={isPinned ? <IconPinned size={14} /> : <IconPin size={14} />}
+                                    onClick={(e) => togglePin(session, e)}
+                                  >
+                                    {isPinned ? '取消置顶' : '置顶会话'}
+                                  </Menu.Item>
+                                  {!isOfficeProject && (
+                                    <Menu.Item leftSection={<IconCopy size={14} />} onClick={() => copySessionId(session)}>
+                                      复制 ID
+                                    </Menu.Item>
+                                  )}
+                                  {forkMenuItems(session)}
+                                  {handoffItems(session)}
+                                  {archiveMenuItem(session)}
+                                  <Menu.Divider />
+                                  <Menu.Item
+                                    color="red"
+                                    leftSection={<IconTrash size={14} />}
+                                    onClick={(event) => requestDeleteSession(session, event)}
+                                  >
+                                    删除会话
+                                  </Menu.Item>
+                                </>
                               )}
-                              {forkMenuItems(session)}
-                              {handoffItems(session)}
-                              {archiveMenuItem(session)}
-                              <Menu.Divider />
-                              <Menu.Item
-                                color="red"
-                                leftSection={<IconTrash size={14} />}
-                                onClick={(event) => requestDeleteSession(session, event)}
-                              >
-                                删除会话
-                              </Menu.Item>
                             </Menu.Dropdown>
                           </Menu>
                         </div>}
-                      </motion.div>
+                      </div>
                     )
                   })}
                   </> 
@@ -2002,7 +2020,7 @@ export function SessionRail({
                       )}
                     </div>
                   )}
-                </Stack>
+                </Stack>}
               </Collapse>
             </section>
           )
@@ -2025,70 +2043,86 @@ export function SessionRail({
             {showArchivedFooterOpen ? <IconChevronUp size={13} aria-hidden="true" /> : <IconChevronDown size={13} aria-hidden="true" />}
           </button>
           <Collapse expanded={showArchivedFooterOpen}>
-            <Stack className="session-archived-list" gap={2}>
-              {archivedSessions.map((session) => {
-                const key = scopeKey(session.agent_id, session.id)
-                const isActive = key === activeSessionKey
-                return (
-                  <div
-                    key={key}
-                    className="session-row-wrapper is-archived"
-                    onContextMenu={(event) => { if (!batchMode) openRailMenu(event, 'session', key) }}
-                  >
-                    <UnstyledButton
-                      className={`session-row is-archived ${isActive ? 'is-active' : ''}`}
-                      onClick={() => onSelect(session)}
-                      aria-current={isActive ? 'page' : undefined}
+            {showArchivedFooterOpen && (
+              <Stack className="session-archived-list" gap={2}>
+                {archivedSessions.slice(0, archivedVisibleCount).map((session) => {
+                  const key = scopeKey(session.agent_id, session.id)
+                  const isActive = key === activeSessionKey
+                  const isArchivedMenuOpen = railMenu?.kind === 'session' && railMenu.key === key
+                  return (
+                    <div
+                      key={key}
+                      className="session-row-wrapper is-archived"
+                      onContextMenu={(event) => { if (!batchMode) openRailMenu(event, 'session', key) }}
                     >
-                      <span className="session-row-glyph"><AgentKindBadge agent={agents[session.agent_id]} iconOnly /></span>
-                      <span className="session-row-title" title={displaySessionTitle(session)}>
-                        {displaySessionTitle(session)}
-                      </span>
-                      <SessionRowMeta status="idle" updatedAt={session.archived_at || session.updated_at} unread={false} />
-                    </UnstyledButton>
-                    {!batchMode && (
-                      <div className="session-row-actions">
-                        <Menu
-                          position="bottom-end"
-                          shadow="md"
-                          width={168}
-                          withinPortal
-                          opened={railMenu?.kind === 'session' && railMenu.key === key}
-                          onChange={(opened) => updateRailMenu(opened, 'session', key)}
-                        >
-                          <Menu.Target>
-                            <button
-                              type="button"
-                              className="session-action-btn"
-                              onClick={(e) => e.stopPropagation()}
-                              aria-label="更多操作"
-                            >
-                              <IconDotsVertical size={14} />
-                            </button>
-                          </Menu.Target>
-                          <Menu.Dropdown onClick={(e) => e.stopPropagation()}>
-                            {archiveMenuItem(session)}
-                            {!isSessionOffice(session) && (
-                              <Menu.Item leftSection={<IconCopy size={14} />} onClick={() => copySessionId(session)}>
-                                复制 ID
-                              </Menu.Item>
-                            )}
-                            <Menu.Divider />
-                            <Menu.Item
-                              color="red"
-                              leftSection={<IconTrash size={14} />}
-                              onClick={(event) => requestDeleteSession(session, event)}
-                            >
-                              删除会话
-                            </Menu.Item>
-                          </Menu.Dropdown>
-                        </Menu>
-                      </div>
-                    )}
-                  </div>
-                )
-              })}
-            </Stack>
+                      <UnstyledButton
+                        className={`session-row is-archived ${isActive ? 'is-active' : ''}`}
+                        onClick={() => onSelect(session)}
+                        aria-current={isActive ? 'page' : undefined}
+                      >
+                        <span className="session-row-glyph"><AgentKindBadge agent={agents[session.agent_id]} iconOnly /></span>
+                        <span className="session-row-title" title={displaySessionTitle(session)}>
+                          {displaySessionTitle(session)}
+                        </span>
+                        <SessionRowMeta status="idle" updatedAt={session.archived_at || session.updated_at} unread={false} />
+                      </UnstyledButton>
+                      {!batchMode && (
+                        <div className="session-row-actions">
+                          <Menu
+                            position="bottom-end"
+                            shadow="md"
+                            width={168}
+                            withinPortal
+                            opened={isArchivedMenuOpen}
+                            onChange={(opened) => updateRailMenu(opened, 'session', key)}
+                          >
+                            <Menu.Target>
+                              <button
+                                type="button"
+                                className="session-action-btn"
+                                onClick={(e) => e.stopPropagation()}
+                                aria-label="更多操作"
+                              >
+                                <IconDotsVertical size={14} />
+                              </button>
+                            </Menu.Target>
+                            <Menu.Dropdown onClick={(e) => e.stopPropagation()}>
+                              {isArchivedMenuOpen && (
+                                <>
+                                  {archiveMenuItem(session)}
+                                  {!isSessionOffice(session) && (
+                                    <Menu.Item leftSection={<IconCopy size={14} />} onClick={() => copySessionId(session)}>
+                                      复制 ID
+                                    </Menu.Item>
+                                  )}
+                                  <Menu.Divider />
+                                  <Menu.Item
+                                    color="red"
+                                    leftSection={<IconTrash size={14} />}
+                                    onClick={(event) => requestDeleteSession(session, event)}
+                                  >
+                                    删除会话
+                                  </Menu.Item>
+                                </>
+                              )}
+                            </Menu.Dropdown>
+                          </Menu>
+                        </div>
+                      )}
+                    </div>
+                  )
+                })}
+                {archivedSessions.length > archivedVisibleCount && (
+                  <UnstyledButton
+                    className="session-expand-more-btn"
+                    onClick={() => setArchivedVisibleCount((n) => n + 40)}
+                  >
+                    <IconChevronDown size={12} />
+                    <span>展开更多已归档（{archivedSessions.length - archivedVisibleCount}）</span>
+                  </UnstyledButton>
+                )}
+              </Stack>
+            )}
           </Collapse>
         </section>
       )}
@@ -2260,45 +2294,53 @@ export function SessionRail({
         />
       )}
       {databaseTarget && (
-        <ProjectDatabaseModal
-          opened={databaseTarget !== null}
-          onClose={() => setDatabaseTarget(null)}
-          projectKey={databaseTarget.key}
-          workspaceKey={(() => {
-            const sample = databaseTarget.sessions[0]
-            const ownerAgent = databaseTarget.agentId ? agents[databaseTarget.agentId] : undefined
-            return buildWorkspaceScopeKey(
-              databaseTarget.workspace,
-              sample?.connection_id || ownerAgent?.connection_id,
-              sample?.source_id || ownerAgent?.source_id,
-              ownerAgent,
-            )
-          })()}
-          projectLabel={databaseTarget.label}
-        />
+        <Suspense fallback={null}>
+          <ProjectDatabaseModal
+            opened={databaseTarget !== null}
+            onClose={() => setDatabaseTarget(null)}
+            projectKey={databaseTarget.key}
+            workspaceKey={(() => {
+              const sample = databaseTarget.sessions[0]
+              const ownerAgent = databaseTarget.agentId ? agents[databaseTarget.agentId] : undefined
+              return buildWorkspaceScopeKey(
+                databaseTarget.workspace,
+                sample?.connection_id || ownerAgent?.connection_id,
+                sample?.source_id || ownerAgent?.source_id,
+                ownerAgent,
+              )
+            })()}
+            projectLabel={databaseTarget.label}
+          />
+        </Suspense>
       )}
       {forkWorktreeTarget && (
-        <ForkWorktreeDialog
-          session={forkWorktreeTarget}
-          onClose={() => setForkWorktreeTarget(null)}
-          onCreated={(newSession) => {
-            onSelect(newSession)
-          }}
-        />
+        <Suspense fallback={null}>
+          <ForkWorktreeDialog
+            session={forkWorktreeTarget}
+            onClose={() => setForkWorktreeTarget(null)}
+            onCreated={(newSession) => {
+              onSelect(newSession)
+            }}
+          />
+        </Suspense>
       )}
-      {handoffTarget && <HandoffDialog
-        source={handoffTarget}
-        targets={handoffTargets(handoffTarget)}
-        sessions={sessions}
-        onClose={() => setHandoffTarget(null)}
-        onTransferred={(created, target) => {
-          useAstrorderStore.setState((state) => ({
-            sessions: { ...state.sessions, [scopeKey(created.agent_id, created.id)]: created },
-          }))
-          notifications.show({ color: 'teal', message: `已交接给 ${agentKindLabel(target.kind)}` })
-        }}
-        onOpenTransferred={onSelect}
-      />}      <ConfirmPopover
+      {handoffTarget && (
+        <Suspense fallback={null}>
+          <HandoffDialog
+            source={handoffTarget}
+            targets={handoffTargets(handoffTarget)}
+            sessions={sessions}
+            onClose={() => setHandoffTarget(null)}
+            onTransferred={(created, target) => {
+              useAstrorderStore.setState((state) => ({
+                sessions: { ...state.sessions, [scopeKey(created.agent_id, created.id)]: created },
+              }))
+              notifications.show({ color: 'teal', message: `已交接给 ${agentKindLabel(target.kind)}` })
+            }}
+            onOpenTransferred={onSelect}
+          />
+        </Suspense>
+      )}      <ConfirmPopover
         opened={confirmation !== null}
         coords={confirmation?.coords}
         title={confirmationTitle}

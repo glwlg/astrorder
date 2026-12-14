@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { Button, Center, Paper, Stack, Text, Title } from "@mantine/core";
 import { IconUsers } from "@tabler/icons-react";
 import { useNavigate, useParams } from "react-router-dom";
@@ -6,10 +6,13 @@ import { api } from "../../api/client";
 import type { BotGroup } from "../../domain/types";
 import { useAstrorderStore } from "../../state/store";
 import { BotGroupChatPage } from "./BotGroupChatPage";
-import { CreateBotGroupDialog } from "../../components/CreateBotGroupDialog";
 import { groupSidecarKey, useSidecarStore } from "../sidecar/sidecarStore";
 import { GroupSidecarPanel } from "./GroupSidecarPanel";
 import { isUserIdle, subscribeUserIdle } from "../../hooks/useUserIdle";
+
+const CreateBotGroupDialog = lazy(() =>
+  import("../../components/CreateBotGroupDialog").then((m) => ({ default: m.CreateBotGroupDialog })),
+);
 
 export function GroupsPage({
   routePrefix = "",
@@ -168,20 +171,24 @@ export function GroupsPage({
             </div>
           )}
         </div>
-        <CreateBotGroupDialog
-          agents={agents}
-          opened={settingsOpened}
-          group={resolvedGroup}
-          onClose={() => setSettingsOpened(false)}
-          onCreated={(updated) => {
-            setActiveGroup(updated);
-            setBotGroups((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
-            useAstrorderStore.setState((state) => ({
-              botGroups: { ...state.botGroups, [updated.id]: updated },
-            }));
-            onGroupUpdated?.(updated);
-          }}
-        />
+        {settingsOpened && (
+          <Suspense fallback={null}>
+            <CreateBotGroupDialog
+              agents={agents}
+              opened={settingsOpened}
+              group={resolvedGroup}
+              onClose={() => setSettingsOpened(false)}
+              onCreated={(updated) => {
+                setActiveGroup(updated);
+                setBotGroups((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+                useAstrorderStore.setState((state) => ({
+                  botGroups: { ...state.botGroups, [updated.id]: updated },
+                }));
+                onGroupUpdated?.(updated);
+              }}
+            />
+          </Suspense>
+        )}
       </div>
     );
   }
@@ -215,19 +222,23 @@ export function GroupsPage({
           </Button>
         </Stack>
       </Paper>
-      <CreateBotGroupDialog
-        agents={agents}
-        opened={createOpened}
-        onClose={() => setCreateOpened(false)}
-        onCreated={(g) => {
-          setBotGroups((prev) => [g, ...prev]);
-          useAstrorderStore.setState((state) => ({
-            botGroups: { ...state.botGroups, [g.id]: g },
-          }));
-          onGroupUpdated?.(g);
-          navigate(`${routePrefix}/groups/${g.id}`);
-        }}
-      />
+      {createOpened && (
+        <Suspense fallback={null}>
+          <CreateBotGroupDialog
+            agents={agents}
+            opened={createOpened}
+            onClose={() => setCreateOpened(false)}
+            onCreated={(g) => {
+              setBotGroups((prev) => [g, ...prev]);
+              useAstrorderStore.setState((state) => ({
+                botGroups: { ...state.botGroups, [g.id]: g },
+              }));
+              onGroupUpdated?.(g);
+              navigate(`${routePrefix}/groups/${g.id}`);
+            }}
+          />
+        </Suspense>
+      )}
     </Center>
   );
 }

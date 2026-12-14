@@ -53,7 +53,6 @@ import { useReducedMotion } from '@mantine/hooks'
 import { AnimatePresence, motion } from 'motion/react'
 import { api } from '../../api/client'
 import { hasActiveDatabaseTool, isSqlFilePath, openSqlFileInDatabaseTool, openSqlSnippetInDatabaseTool, useHasDatabaseTool } from '../sidecar/databaseTool'
-import { ProjectDatabaseModal } from '../dbxExec/ProjectDatabaseModal'
 import { buildWorkspaceScopeKey } from '../dbxExec/projectDbStore'
 import { sessionHandoffTargets } from '../../domain/handoff'
 import type { Agent, AgentCommand, AgentMention, Approval, BotGroup, Command, Message, Session, Task } from '../../domain/types'
@@ -72,9 +71,13 @@ import type { MessageSearchHit, SessionCheckpoint } from '../../api/client'
 import { useSessionOrder, notifySessionSubmitted } from '../../hooks/useSessionOrder'
 import { buildProjectGroups, displaySessionTitle, isArchivedRailSession } from '../../components/sessionRailModel'
 import type { ProjectGroup } from '../../components/sessionRailModel'
-import { NewSessionDialog } from '../../components/NewSessionDialog'
 import { AddProjectModal } from '../../components/AddProjectModal'
-import { CreateBotGroupDialog } from '../../components/CreateBotGroupDialog'
+const ProjectDatabaseModal = lazy(() =>
+  import('../dbxExec/ProjectDatabaseModal').then((m) => ({ default: m.ProjectDatabaseModal })),
+)
+const CreateBotGroupDialog = lazy(() =>
+  import('../../components/CreateBotGroupDialog').then((m) => ({ default: m.CreateBotGroupDialog })),
+)
 import { BrandMark } from '../../components/BrandMark'
 import { ConfirmPopover } from '../../components/ConfirmPopover'
 import { confirmationCoordinatesFromEvent, type ConfirmationCoordinates } from '../../components/confirmationPosition'
@@ -212,6 +215,9 @@ const MobileNoospherePage = lazy(() =>
 )
 const MobileNoosphereUnifiedHome = lazy(() =>
   import('../chat/NoosphereUnifiedHome').then((mod) => ({ default: mod.NoosphereUnifiedHome })),
+)
+const MobileNewSessionDialog = lazy(() =>
+  import('../../components/NewSessionDialog').then((mod) => ({ default: mod.NewSessionDialog })),
 )
 
 function safeDecodeURIComponent(value: string): string {
@@ -2036,8 +2042,12 @@ export function MobileWorkspace() {
 
   return <AgyQuotaRefreshProvider sessionEnvironment={accountTarget?.environment ?? ''} sessionPlatform={accountTarget?.platform ?? 'antigravity'}><div ref={workspaceRef} className={`mobile-workspace${effectiveGroupRoute ? ' m-groups-workspace' : ''}`} data-mobile-shell="independent" data-mobile-mode={mobileModeAttr} data-office-mode={isOfficeMode ? 'true' : undefined} data-sheet={sheet || undefined} data-queue-drop={queueLift?.zone || undefined} onContextMenuCapture={(event) => suppressNativeHold(event.nativeEvent)} onTouchStartCapture={handleWorkspaceTouchStart} onTouchMoveCapture={handleWorkspaceTouchMove} onTouchEndCapture={handleWorkspaceTouchEnd} onTouchCancelCapture={() => { edgeTouch.current = null }}>
     {addProjectOpened && <AddProjectModal opened={addProjectOpened} onClose={() => setAddProjectOpened(false)} agents={agents} />}
-    {createOpened && <NewSessionDialog agents={agents} project={createProject} initialAgentId={agentFilter !== 'all' ? agentFilter : undefined} onClose={() => setCreateOpened(false)} onCreated={session => { setSearch(''); select(session) }} />}
-    {showGroupsEntry && createGroupOpened && <CreateBotGroupDialog agents={agents} opened={createGroupOpened} onClose={() => setCreateGroupOpened(false)} onCreated={created => { upsertGroupInCache(created); setCreateGroupOpened(false); setGroupSearch(''); selectGroup(created) }} />}
+    {createOpened && <Suspense fallback={null}><MobileNewSessionDialog agents={agents} project={createProject} initialAgentId={agentFilter !== 'all' ? agentFilter : undefined} onClose={() => setCreateOpened(false)} onCreated={session => { setSearch(''); select(session) }} /></Suspense>}
+    {showGroupsEntry && createGroupOpened && (
+      <Suspense fallback={null}>
+        <CreateBotGroupDialog agents={agents} opened={createGroupOpened} onClose={() => setCreateGroupOpened(false)} onCreated={created => { upsertGroupInCache(created); setCreateGroupOpened(false); setGroupSearch(''); selectGroup(created) }} />
+      </Suspense>
+    )}
     {!effectiveLearningRoute && !effectiveNoosphereVoiceRoute && <header className="m-header"><div className="m-brand"><button className="m-session-nav" aria-label={effectiveGroupRoute ? '打开群聊列表' : '打开会话列表'} onClick={() => openDrawer()}>{effectiveGroupRoute ? <UsersThreeIcon size={22} /> : <ChatCircleDotsIcon size={22} />}</button>{pageHeaderMeta ? <button type="button" className="m-brand-home-btn is-project" onClick={() => openDrawer(pageHeaderMeta.drawerTab)} aria-label={pageHeaderMeta.ariaLabel} title={pageHeaderMeta.title}><strong>{pageHeaderMeta.title}</strong></button> : <button type="button" className={`m-brand-home-btn${headerProjectName ? ' is-project' : ''}`} onClick={() => openDrawer('sessions')} aria-label={headerProjectName ? `当前项目 ${headerProjectName}，打开会话列表` : '星序导航'} title={headerProjectName || undefined}>{headerProjectName ? <strong>{headerProjectName}</strong> : <><BrandMark className="m-brand-mark" size={24} alt="" /><strong>星序</strong></>}</button>}<span className={`m-dot ${connection === 'connected' ? 'online' : ''}`} aria-label={connection === 'connected' ? '已连接' : '连接中'} /></div><div className="m-header-actions">
       {isModuleRoute && (
         <button type="button" className="m-return-chat-btn" aria-label="返回对话" onClick={returnToChat}>
@@ -2765,22 +2775,24 @@ export function MobileWorkspace() {
       </form>
     </Modal>
     {!isOfficeMode && hasDatabaseTool && databaseTarget && (
-      <ProjectDatabaseModal
-        opened={databaseTarget !== null}
-        onClose={() => setDatabaseTarget(null)}
-        projectKey={databaseTarget.key}
-        workspaceKey={(() => {
-          const sample = databaseTarget.sessions[0]
-          const ownerAgent = databaseTarget.agentId ? agents[databaseTarget.agentId] : undefined
-          return buildWorkspaceScopeKey(
-            databaseTarget.workspace,
-            sample?.connection_id || ownerAgent?.connection_id,
-            sample?.source_id || ownerAgent?.source_id,
-            ownerAgent,
-          )
-        })()}
-        projectLabel={databaseTarget.label}
-      />
+      <Suspense fallback={null}>
+        <ProjectDatabaseModal
+          opened={databaseTarget !== null}
+          onClose={() => setDatabaseTarget(null)}
+          projectKey={databaseTarget.key}
+          workspaceKey={(() => {
+            const sample = databaseTarget.sessions[0]
+            const ownerAgent = databaseTarget.agentId ? agents[databaseTarget.agentId] : undefined
+            return buildWorkspaceScopeKey(
+              databaseTarget.workspace,
+              sample?.connection_id || ownerAgent?.connection_id,
+              sample?.source_id || ownerAgent?.source_id,
+              ownerAgent,
+            )
+          })()}
+          projectLabel={databaseTarget.label}
+        />
+      </Suspense>
     )}
     {effectiveLearningRoute && (
       <MobileLearningFeed

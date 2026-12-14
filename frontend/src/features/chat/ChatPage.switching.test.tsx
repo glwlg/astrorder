@@ -100,7 +100,7 @@ it('uses the same placeholder display title as the session rail and updates afte
   const layoutColumns = (document.querySelector('.chat-layout') as HTMLElement).style.gridTemplateColumns
   const sidecarBefore = useSidecarStore.getState()
   fireEvent.click(screen.getByRole('button', { name: '打开定时与产物悬浮面板' }))
-  expect(screen.getByRole('complementary', { name: '定时与产物' })).toBeInTheDocument()
+  expect(await screen.findByRole('complementary', { name: '定时与产物' })).toBeInTheDocument()
   expect(document.querySelector('#session-sidecar #workspace-changes-panel')).toBeNull()
   expect((document.querySelector('.chat-layout') as HTMLElement).style.gridTemplateColumns).toBe(layoutColumns)
   expect(useSidecarStore.getState().isOpen).toBe(false)
@@ -108,7 +108,10 @@ it('uses the same placeholder display title as the session rail and updates afte
   expect(useSidecarStore.getState().activeTabId).toBe(sidecarBefore.activeTabId)
   fireEvent.click(screen.getByRole('button', { name: '收起面板' }))
   expect(document.querySelector('#workspace-changes-panel')).toBeNull()
-  await act(async () => { await client.ensureQueryData({ queryKey: ['astrorder', 'session-sync', 'codex', 'title'], queryFn: () => api.syncSession('title', 'codex') }) })
+  await act(async () => {
+    await client.ensureQueryData({ queryKey: ['astrorder', 'session-sync', 'codex', 'title'], queryFn: () => api.syncSession('title', 'codex') })
+    await new Promise(resolve => setTimeout(resolve, 0))
+  })
   act(() => useAstrorderStore.getState().applyEvent({ id: 'title-ready', cursor: 1, type: 'session.upsert', agent_id: 'codex', session_id: 'title', data: { ...session, title: '同步部署提示优化' } }))
   expect(await screen.findByRole('heading', { level: 2, name: '同步部署提示优化' })).toBeInTheDocument()
   client.clear()
@@ -351,7 +354,7 @@ it('hides GoalManager, SessionRuntimeBar, and SessionSchedulesView (Cron) in off
 
   // Floating panel exposes 定时 (SessionSchedulesView) + 产物 in office mode while keeping Swarm hidden
   fireEvent.click(screen.getByRole('button', { name: '打开定时与产物悬浮面板' }))
-  expect(screen.getByRole('complementary', { name: '定时与产物' })).toBeInTheDocument()
+  expect(await screen.findByRole('complementary', { name: '定时与产物' })).toBeInTheDocument()
   expect(screen.getByRole('radio', { name: /定时/ })).toBeInTheDocument()
   expect(screen.queryByRole('radio', { name: /Swarm/ })).toBeNull()
 

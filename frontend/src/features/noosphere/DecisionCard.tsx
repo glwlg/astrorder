@@ -19,10 +19,13 @@ import { SkeuoIcon } from '../../components/SkeuoIcon'
 import { fallbackSourceLabel, isSafeHttpOrRelativeUrl, resolveConnectorIcon } from './connectorIcons'
 import './decisionCard.css'
 
+export type DecisionCardBusyAction = 'act' | 'reevaluate' | 'refresh_detail'
+
 export interface DecisionCardProps {
   pack: NoospherePreFlightPack
   variant?: 'chat' | 'panel'
   busy?: boolean
+  busyAction?: DecisionCardBusyAction | null
   highlighted?: boolean
   inlineError?: string | null
   liveProgress?: { step?: string; message: string } | null
@@ -100,6 +103,7 @@ export function DecisionCard({
   pack,
   variant = 'panel',
   busy = false,
+  busyAction = null,
   highlighted = false,
   inlineError,
   liveProgress,
@@ -134,6 +138,10 @@ export function DecisionCard({
   const [userReason, setUserReason] = useState('')
   const [showReasonField, setShowReasonField] = useState(false)
   const [validationState, setValidationState] = useState<{ packId: string; message: string } | null>(null)
+  const [pendingOp, setPendingOp] = useState<{
+    packId: string
+    kind: 'act_sentinel' | 'act_local' | 'reevaluate' | 'refresh_detail'
+  } | null>(null)
 
   const userInput =
     inputDraftState && inputDraftState.packId === pack.id ? inputDraftState.value : defaultInput
@@ -146,11 +154,10 @@ export function DecisionCard({
   const isAutoReconciled = pack.status === 'auto_reconciled'
   const isExecFailed = pack.execution_status === 'failed'
   const isHighRiskReject = pack.recommended_action === 'reject' && redlines.length > 0
-  const canRefreshLiveDetail =
-    isPending &&
-    Boolean(onReevaluate) &&
-    ((pack.connector_id || '').toLowerCase() === 'web_sentinel' ||
-      (pack.source || '').toLowerCase() === 'web_sentinel')
+  const isSentinelSource =
+    (pack.connector_id || '').toLowerCase() === 'web_sentinel' ||
+    (pack.source || '').toLowerCase() === 'web_sentinel'
+  const canRefreshLiveDetail = isPending && Boolean(onReevaluate) && isSentinelSource
 
   const tone: 'danger' | 'approve' | 'dispatch' | 'dismiss' | 'review' | 'resolved' | 'reconciled' | 'failed' =
     isExecFailed
@@ -169,9 +176,11 @@ export function DecisionCard({
                   ? 'dismiss'
                   : 'review'
 
+  const connectorLabel = (pack.connector_name || fallbackSourceLabel(pack.connector_id || pack.source) || '').trim()
+  const resourceLabel = (pack.resource_name || '').trim()
   const sourceParts = [
-    pack.connector_name || fallbackSourceLabel(pack.connector_id || pack.source),
-    pack.resource_name,
+    connectorLabel,
+    resourceLabel && resourceLabel !== connectorLabel ? resourceLabel : '',
   ].filter(Boolean)
   const sourceLabelText =
     sourceParts.join(' · ') + (pack.subtype_name ? ` / ${pack.subtype_name}` : '')
@@ -240,6 +249,10 @@ export function DecisionCard({
       return
     }
     setValidationState(null)
+    setPendingOp({
+      packId: pack.id,
+      kind: isSentinelSource && !opt.no_external_exec ? 'act_sentinel' : 'act_local',
+    })
     void onAct(pack, {
       option_id: opt.id,
       user_input: optionAcceptsInput ? userInput.trim() || undefined : undefined,
@@ -251,6 +264,13 @@ export function DecisionCard({
     action: 'approve' | 'reject' | 'dispatch_fix' | 'escalate_council' | 'dismiss',
   ) => {
     if (busy) return
+    setPendingOp({
+      packId: pack.id,
+      kind:
+        isSentinelSource && action !== 'dismiss' && action !== 'escalate_council'
+          ? 'act_sentinel'
+          : 'act_local',
+    })
     void onAct(pack, {
       action,
       note:
@@ -258,6 +278,19 @@ export function DecisionCard({
         (action === 'reject' || action === 'approve' ? pack.draft_reason || undefined : undefined),
       user_reason: userReason.trim() || undefined,
     })
+  }
+
+  const handleClickReevaluate = (opts?: { refresh_detail?: boolean }) => {
+    if (busy || !onReevaluate) return
+    setPendingOp({
+      packId: pack.id,
+      kind: opts?.refresh_detail ? 'refresh_detail' : 'reevaluate',
+    })
+    if (opts) {
+      void onReevaluate(pack, opts)
+    } else {
+      void onReevaluate(pack)
+    }
   }
 
   const handlePreviewScreenshot = (url: string) => {
@@ -270,9 +303,23 @@ export function DecisionCard({
 
   const errorText = inlineError || (isExecFailed ? pack.execution_error || '外部工具执行未完成，请重试或前往原页手动处理' : '')
   const showErrorStrip = Boolean(isExecFailed || inlineError)
+  const fallbackBusyStatus = useMemo((): { step: string; message: string } => {
+    const localOp = pendingOp && pendingOp.packId === pack.id ? pendingOp.kind : null
+    if (busyAction === 'refresh_detail' || localOp === 'refresh_detail') {
+      return { step: 'refreshing_detail', message: '正在通过浏览器哨兵抓取最新详情…' }
+    }
+    if (busyAction === 'reevaluate' || localOp === 'reevaluate') {
+      return { step: 'reevaluating', message: '正在使用识海准则重新研判…' }
+    }
+    if (localOp === 'act_local' || !isSentinelSource) {
+      return { step: 'executing', message: '正在执行操作…' }
+    }
+    return { step: 'dispatching', message: '正在下发指令至浏览器哨兵…' }
+  }, [busyAction, isSentinelSource, pack.id, pendingOp])
   const liveProgressMessage = isPending
-    ? liveProgress?.message?.trim() || (busy ? '正在下发指令至浏览器哨兵…' : '')
+    ? liveProgress?.message?.trim() || (busy ? fallbackBusyStatus.message : '')
     : ''
+  const liveProgressStep = liveProgress?.step || fallbackBusyStatus.step
 
   return (
     <div className="noo-dc-host" data-decision-card-id={pack.id}>
@@ -355,7 +402,7 @@ export function DecisionCard({
                 disabled={busy}
                 aria-label={`刷新详情 ${pack.title}`}
                 title="通过网页哨兵重新抓取最新详情字段（如流转意见）并重新研判"
-                onClick={() => void onReevaluate(pack, { refresh_detail: true })}
+                onClick={() => handleClickReevaluate({ refresh_detail: true })}
               >
                 <IconRefresh size={12} aria-hidden="true" />
                 刷新详情
@@ -369,7 +416,7 @@ export function DecisionCard({
                 disabled={busy}
                 aria-label={`重新预审 ${pack.title}`}
                 title="使用当前识海准则重新研判"
-                onClick={() => void onReevaluate(pack)}
+                onClick={() => handleClickReevaluate()}
               >
                 <IconRefresh size={12} aria-hidden="true" />
                 重审
@@ -751,7 +798,7 @@ export function DecisionCard({
                 aria-live="polite"
                 aria-atomic="true"
                 data-testid={`decision-card-progress-${pack.id}`}
-                data-step={liveProgress?.step || 'dispatching'}
+                data-step={liveProgressStep}
               >
                 <span className="noo-dc-progress-dot" aria-hidden="true" />
                 <span className="noo-dc-progress-text">{liveProgressMessage}</span>

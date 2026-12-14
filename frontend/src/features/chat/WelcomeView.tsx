@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
 import { Badge, Button, Group, Menu, SimpleGrid, Stack, Text, Title, UnstyledButton } from '@mantine/core'
 import { notifications } from '@mantine/notifications'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
@@ -34,8 +34,7 @@ import { selectProjects, useAstrorderStore } from '../../state/store'
 import { formatTokens } from '../analytics/usageFormat'
 import { useShortcutStore } from '../shortcuts/shortcuts'
 import { useIsOfficeProfile } from '../office/appProfile'
-import { OfficeHomeDashboard } from '../office/OfficeHomeDashboard'
-import { openOnboardingWizard } from '../office/OnboardingWizard'
+import { openOnboardingWizard } from '../office/onboardingEvents'
 import {
   usePluginSettingsStore,
   WORKSPACE_NOOSPHERE_AVATAR_PLUGIN_ID,
@@ -44,9 +43,15 @@ import {
 import {
   NOOSPHERE_HOME_BOUND_CACHE_KEY,
   NOOSPHERE_HOME_MODE_KEY,
-  NoosphereUnifiedHome,
-} from './NoosphereUnifiedHome'
+} from './noosphereHomeKeys'
 import './welcomeDeck.css'
+
+const OfficeHomeDashboard = lazy(() =>
+  import('../office/OfficeHomeDashboard').then((m) => ({ default: m.OfficeHomeDashboard })),
+)
+const NoosphereUnifiedHome = lazy(() =>
+  import('./NoosphereUnifiedHome').then((m) => ({ default: m.NoosphereUnifiedHome })),
+)
 
 const OFFICE_STARTER_PROMPTS = [
   '帮我起草一份本周工作周报，突出关键交付和下周重点',
@@ -157,12 +162,14 @@ export function WelcomeView(props: WelcomeViewProps) {
 
   if (isBound && !classicMode && conciergeQuery.data) {
     return (
-      <NoosphereUnifiedHome
-        sessions={props.sessions}
-        agents={props.agents}
-        concierge={conciergeQuery.data}
-        onSwitchToClassic={switchToClassic}
-      />
+      <Suspense fallback={<div className="chat-workbench nuh-workbench" aria-busy="true" />}>
+        <NoosphereUnifiedHome
+          sessions={props.sessions}
+          agents={props.agents}
+          concierge={conciergeQuery.data}
+          onSwitchToClassic={switchToClassic}
+        />
+      </Suspense>
     )
   }
 
@@ -182,7 +189,9 @@ export function WelcomeView(props: WelcomeViewProps) {
     return (
       <>
         {returnPill}
-        <OfficeHomeDashboard {...props} />
+        <Suspense fallback={<div className="welcome-workspace-stage" aria-busy="true" />}>
+          <OfficeHomeDashboard {...props} />
+        </Suspense>
       </>
     )
   }

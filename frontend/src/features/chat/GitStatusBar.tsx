@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useMemo, useState } from 'react'
+import { lazy, Suspense, type ReactNode, useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
   Button,
@@ -24,8 +24,11 @@ import { ComposerStatusBarSlots, GitMenuExtensionItems } from '../extensions/Slo
 import { useSidecarStore } from '../sidecar/sidecarStore'
 import { WORKFLOW_GIT_WORKTREE_PLUGIN_ID } from '../plugins/builtinPlugins'
 import { usePluginSettingsStore } from '../plugins/pluginSettingsStore'
-import { NewSessionDialog } from '../../components/NewSessionDialog'
 import { useAstrorderStore } from '../../state/store'
+
+const NewSessionDialog = lazy(() =>
+  import('../../components/NewSessionDialog').then((m) => ({ default: m.NewSessionDialog })),
+)
 import {
   computeWorkspaceOccupancy,
   getStoredWorktreeOverrides,
@@ -57,17 +60,19 @@ function WorktreeNewSessionLauncher({
     workspace: rootWorkspace,
   } : null
   return (
-    <NewSessionDialog
-      agents={agents}
-      project={project}
-      initialAgentId={session.agent_id}
-      initialWorkspace={rootWorkspace}
-      initialWorktreeMode="create"
-      onClose={onClose}
-      onCreated={(created) => {
-        navigate(`/chat/${encodeURIComponent(created.id)}?agent_id=${encodeURIComponent(created.agent_id)}`)
-      }}
-    />
+    <Suspense fallback={null}>
+      <NewSessionDialog
+        agents={agents}
+        project={project}
+        initialAgentId={session.agent_id}
+        initialWorkspace={rootWorkspace}
+        initialWorktreeMode="create"
+        onClose={onClose}
+        onCreated={(created) => {
+          navigate(`/chat/${encodeURIComponent(created.id)}?agent_id=${encodeURIComponent(created.agent_id)}`)
+        }}
+      />
+    </Suspense>
   )
 }
 

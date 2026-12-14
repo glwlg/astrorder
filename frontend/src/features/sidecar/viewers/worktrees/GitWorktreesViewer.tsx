@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { lazy, Suspense, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
   ActionIcon,
@@ -38,12 +38,15 @@ import type { GitWorktreeEntry, GitWorktreeMergeResult, Session } from '../../..
 import { useGitWorktrees } from '../../../../hooks/useGitWorktrees'
 import { useAstrorderStore } from '../../../../state/store'
 import { sessionActivityStatus } from '../../../../components/sessionRailModel'
-import { NewSessionDialog } from '../../../../components/NewSessionDialog'
 import {
   WorktreeConfigSection,
   createInitialWorktreeState,
   saveWorktreePrefs,
 } from '../../../../components/WorktreeConfigSection'
+
+const NewSessionDialog = lazy(() =>
+  import('../../../../components/NewSessionDialog').then((m) => ({ default: m.NewSessionDialog })),
+)
 import { useSidecarStore } from '../../sidecarStore'
 import type { ViewerContext } from '../../types'
 
@@ -604,18 +607,20 @@ export function GitWorktreesViewer({ artifact, session }: ViewerContext) {
 
       {/* 在指定 Worktree 新建会话 */}
       {newSessionTarget && (
-        <NewSessionDialog
-          agents={agents}
-          project={projectForNewSession}
-          initialAgentId={agentId || undefined}
-          initialWorkspace={data?.main_workspace || workspace}
-          initialWorktreeMode={newSessionTarget.mode}
-          initialWorktreePath={newSessionTarget.path}
-          onClose={() => setNewSessionTarget(null)}
-          onCreated={(created) => {
-            navigate(`/chat/${encodeURIComponent(created.id)}?agent_id=${encodeURIComponent(created.agent_id)}`)
-          }}
-        />
+        <Suspense fallback={null}>
+          <NewSessionDialog
+            agents={agents}
+            project={projectForNewSession}
+            initialAgentId={agentId || undefined}
+            initialWorkspace={data?.main_workspace || workspace}
+            initialWorktreeMode={newSessionTarget.mode}
+            initialWorktreePath={newSessionTarget.path}
+            onClose={() => setNewSessionTarget(null)}
+            onCreated={(created) => {
+              navigate(`/chat/${encodeURIComponent(created.id)}?agent_id=${encodeURIComponent(created.agent_id)}`)
+            }}
+          />
+        </Suspense>
       )}
 
       {/* 安全移除 Worktree 弹窗 */}

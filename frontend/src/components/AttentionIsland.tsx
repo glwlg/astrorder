@@ -532,10 +532,6 @@ export function AttentionIsland({ activeSessionKey }: AttentionIslandProps) {
         await queryClient.invalidateQueries({
           queryKey: ['astrorder', 'commands', approval.agent_id, approval.session_id],
         })
-        notifications.show({
-          color: action === 'approve' ? 'teal' : 'gray',
-          message: action === 'approve' ? '已原地批准该请求' : '已拒绝该请求',
-        })
       } catch (error) {
         const msg = error instanceof Error ? error.message : '审批操作失败'
         store.markOutboxError(

@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { lazy, Suspense, useRef, useState } from 'react'
 import { Button } from '@mantine/core'
 import { IconPlugConnected, IconPuzzle, IconRefresh } from '@tabler/icons-react'
 import { useQueryClient } from '@tanstack/react-query'
@@ -9,7 +9,10 @@ import type { Session } from '../../domain/types'
 import { useAstrorderStore } from '../../state/store'
 import { canonicalAgentKind, type ManagedAgentKind } from '../plugins/builtinPlugins'
 import { usePluginSettingsStore } from '../plugins/pluginSettingsStore'
-import { AgentEnableModal } from '../toolchain/AgentEnableModal'
+
+const AgentEnableModal = lazy(() =>
+  import('../toolchain/AgentEnableModal').then((m) => ({ default: m.AgentEnableModal })),
+)
 
 export function isAgentDisconnectedError(error?: string) {
   return Boolean(error?.includes('主动断联'))
@@ -69,13 +72,17 @@ export function SessionConnectionNotice({ session, error, onRetry }: { session: 
       >
         历史会话记录仍可完整只读查看；启用该 Agent 插件后即可继续发送消息。
       </InlineNotice>
-      <AgentEnableModal
-        opened={enableModalOpen}
-        kind={canonical}
-        initialEnvironmentId={session.connection_id && session.connection_id !== 'local' ? `ssh:${session.connection_id}` : 'local'}
-        onClose={() => setEnableModalOpen(false)}
-        onEnabled={() => { void onRetry?.() }}
-      />
+      {enableModalOpen && (
+        <Suspense fallback={null}>
+          <AgentEnableModal
+            opened={enableModalOpen}
+            kind={canonical}
+            initialEnvironmentId={session.connection_id && session.connection_id !== 'local' ? `ssh:${session.connection_id}` : 'local'}
+            onClose={() => setEnableModalOpen(false)}
+            onEnabled={() => { void onRetry?.() }}
+          />
+        </Suspense>
+      )}
     </>
   }
   if (!disconnected && !error && !failure) return null

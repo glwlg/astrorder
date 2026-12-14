@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useState } from 'react'
 import {
   ActionIcon,
   Badge,
@@ -22,8 +22,11 @@ import { useLocation, useNavigate } from 'react-router-dom'
 import { api } from '../api/client'
 import type { Agent, BotGroup } from '../domain/types'
 import { AgentBrandIcon } from './AgentBrandIcon'
-import { CreateBotGroupDialog } from './CreateBotGroupDialog'
 import { isUserIdle, subscribeUserIdle } from '../hooks/useUserIdle'
+
+const CreateBotGroupDialog = lazy(() =>
+  import('./CreateBotGroupDialog').then((m) => ({ default: m.CreateBotGroupDialog })),
+)
 
 export function BotGroupRail({
   agents = {},
@@ -196,16 +199,20 @@ export function BotGroupRail({
         )}
       </ScrollArea>
 
-      <CreateBotGroupDialog
-        agents={agents}
-        opened={createOpened}
-        onClose={() => setCreateOpened(false)}
-        onCreated={(g) => {
-          setBotGroups((prev) => [g, ...prev])
-          navigate(`/groups/${g.id}`)
-          onNavigate?.()
-        }}
-      />
+      {createOpened && (
+        <Suspense fallback={null}>
+          <CreateBotGroupDialog
+            agents={agents}
+            opened={createOpened}
+            onClose={() => setCreateOpened(false)}
+            onCreated={(g) => {
+              setBotGroups((prev) => [g, ...prev])
+              navigate(`/groups/${g.id}`)
+              onNavigate?.()
+            }}
+          />
+        </Suspense>
+      )}
     </div>
   )
 }

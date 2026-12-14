@@ -253,6 +253,18 @@ export function useEventStream(
     const STREAM_LONG_TEXT_BATCH_MS = 80;
     const STREAM_XLONG_TEXT_BATCH_MS = 120;
     const STREAM_BATCH_MAX_SIZE = 128;
+    const STREAM_SLICE_SIZE = 64;
+    const STREAM_LONG_TASK_BUDGET_MS = 50;
+    const scheduleYieldFlush = (fn: () => void) => {
+      const g = globalThis as { scheduler?: { yield?: () => Promise<void> } };
+      if (g.scheduler && typeof g.scheduler.yield === "function") {
+        void g.scheduler.yield().then(() => {
+          if (!disposed) fn();
+        });
+      } else {
+        streamBatchTimer = setTimeout(fn, 0);
+      }
+    };
     const streamBatchDelayForEvent = (event: EventEnvelope): number => {
       if (event.type === "message.upsert") {
         const text = typeof event.data.text === "string" ? event.data.text : "";
@@ -288,12 +300,16 @@ export function useEventStream(
       const applyEnd = typeof performance !== "undefined" ? performance.now() : Date.now();
       clientPerf.recordWsDeltaFlush(events.length, Math.max(0, applyEnd - applyStart));
     };
-    const flushStreamEvents = () => {
+    const flushStreamEvents = (drainAll = true) => {
       clearTimeout(streamBatchTimer);
       streamBatchTimer = undefined;
       if (!pendingStreamEvents.length) return;
-      const events = pendingStreamEvents;
-      pendingStreamEvents = [];
+      const sliceSize = !drainAll && pendingStreamEvents.length > STREAM_SLICE_SIZE
+        ? STREAM_SLICE_SIZE
+        : pendingStreamEvents.length;
+      const events = sliceSize < pendingStreamEvents.length
+        ? pendingStreamEvents.splice(0, sliceSize)
+        : pendingStreamEvents.splice(0);
       const store = useAstrorderStore.getState();
       const knownTurns = new Map<string, Set<unknown>>();
       const swarmTargets = new Map<string, { agentId: string; sessionId: string }>();
@@ -343,10 +359,31 @@ export function useEventStream(
       for (const target of swarmTargets.values()) {
         invalidateSessionSwarm(target.agentId, target.sessionId);
       }
+      if (pendingStreamEvents.length > 0 && !disposed) {
+        if (elapsed >= STREAM_LONG_TASK_BUDGET_MS) {
+          scheduleYieldFlush(() => flushStreamEvents(false));
+        } else {
+          streamBatchTimer = setTimeout(() => flushStreamEvents(false), 0);
+        }
+      }
     };
     const canBatchStreamEvent = (event: EventEnvelope, store: ReturnType<typeof useAstrorderStore.getState>): boolean => {
       if (event.type === "task.live" || event.type === "token.usage") {
         return true;
+      }
+      if (event.type === "command.upsert") {
+        const state = String(event.data.state || event.data.status || "");
+        return state === "queued" || state === "running" || state === "accepted" || state === "pending";
+      }
+      if (event.type === "session.upsert") {
+        if (event.cursor > store.cursor && notificationForEvent(event)) return false;
+        const agentId = typeof event.data.agent_id === "string" ? event.data.agent_id : (event.agent_id || "");
+        const sessionId = typeof event.data.id === "string" ? event.data.id : (event.session_id || "");
+        if (!agentId || !sessionId) return false;
+        const existing = store.sessions[scopeKey(agentId, sessionId)];
+        const nextStatus = typeof event.data.status === "string" ? event.data.status : existing?.status;
+        // Only batch same-status metadata/timestamp refreshes; status transitions apply immediately.
+        return Boolean(existing && existing.status === nextStatus);
       }
       if (event.type === "task.upsert") {
         const status = String(event.data.status || "");
@@ -458,9 +495,9 @@ export function useEventStream(
             invalidateSessionUsage(event.session_id, event.agent_id);
           }
           pendingStreamEvents.push(event);
-          if (pendingStreamEvents.length >= STREAM_BATCH_MAX_SIZE) flushStreamEvents();
+          if (pendingStreamEvents.length >= STREAM_BATCH_MAX_SIZE) flushStreamEvents(false);
           else if (!streamBatchTimer) {
-            streamBatchTimer = setTimeout(flushStreamEvents, streamBatchDelayForEvent(event));
+            streamBatchTimer = setTimeout(() => flushStreamEvents(false), streamBatchDelayForEvent(event));
           }
           return;
         }

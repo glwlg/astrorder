@@ -89,6 +89,11 @@ import {
 } from './NoosphereSyncReceipt'
 import { AttachmentList, Transcript, type TranscriptInterleavedItem } from './Transcript'
 import { WorkspaceChangesPanel } from './WorkspaceChangesPanel'
+import {
+  NOOSPHERE_HOME_BOUND_CACHE_KEY,
+  NOOSPHERE_HOME_MODE_KEY,
+  NOOSPHERE_HOME_REALM_KEY,
+} from './noosphereHomeKeys'
 import './noosphereUnifiedHome.css'
 
 const NO_COMMANDS: Command[] = []
@@ -98,9 +103,7 @@ const NO_TASKS: Task[] = []
 const INITIAL_VISIBLE_SESSIONS = 3
 const LOAD_MORE_SESSION_STEP = 3
 
-export const NOOSPHERE_HOME_MODE_KEY = 'astrorder:noosphere-home-mode'
-export const NOOSPHERE_HOME_BOUND_CACHE_KEY = 'astrorder:noosphere-home-bound'
-export const NOOSPHERE_HOME_REALM_KEY = 'astrorder:noosphere-home-realm'
+export { NOOSPHERE_HOME_MODE_KEY, NOOSPHERE_HOME_BOUND_CACHE_KEY, NOOSPHERE_HOME_REALM_KEY }
 
 export interface NoosphereUnifiedHomeProps {
   sessions: Session[]

@@ -13,11 +13,14 @@ import {
   resolveGroupVariant,
   type ModelChoice,
 } from '../features/chat/antigravityModels'
-import { AgentBrandIcon } from './AgentBrandIcon'
+import { AgentBrandIcon, agentKindLabel } from './AgentBrandIcon'
 import { BrandedSelect } from './BrandedSelect'
-import { agentLabel } from './NewSessionDialog'
 import { useBackgroundTasks } from '../state/backgroundTasks'
 import { usePluginSettingsStore } from '../features/plugins/pluginSettingsStore'
+
+function agentLabel(agent: Agent): string {
+  return `${agentKindLabel(agent.kind)} · ${agent.name || agent.id} · ${agent.connection_id || '本机'}`
+}
 
 export function HandoffDialog({
   source,

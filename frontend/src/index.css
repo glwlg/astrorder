@@ -173,7 +173,17 @@ a { color: inherit; }
 .session-group-title:hover, .session-group-title:focus-visible { color: var(--astr-text); background: var(--astr-surface-muted); }
 .agent-glyph, .agent-card-mark { width: 22px; height: 22px; display: grid; place-items: center; border-radius: 7px; color: var(--astr-indigo); background: color-mix(in srgb, var(--astr-indigo) 13%, transparent); font-size: 11px; font-weight: 800; }
 .session-count { margin-left: auto; font-variant-numeric: tabular-nums; }
-.session-project-group { min-width: 0; flex: 0 0 auto; }
+.session-project-group { min-width: 0; flex: 0 0 auto; contain: layout style; }
+/* Defer offscreen sidebar project groups below the initial fold without layout shifts */
+.session-project-group:nth-of-type(n+4) {
+  content-visibility: auto;
+  contain-intrinsic-size: auto none auto 180px;
+}
+@supports not (content-visibility: auto) {
+  .session-project-group:nth-of-type(n+4) {
+    contain: layout style paint;
+  }
+}
 .session-project-header { width: 100%; display: flex; align-items: center; gap: 6px; padding: 4px 8px; border: 1px solid var(--astr-border); border-radius: 9px; background: color-mix(in srgb, var(--astr-surface-muted) 45%, var(--astr-surface)); box-shadow: 0 1px 2px rgb(31 48 79 / 5%); }
 .session-project-sessions { margin-left: 22px; padding-left: 9px; padding-bottom: 4px; border-left: 1px solid var(--astr-border); min-width: 0; }
 .session-project-sessions:empty { display: none; }

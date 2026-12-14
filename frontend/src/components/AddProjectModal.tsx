@@ -35,7 +35,7 @@ import type { Agent, SshConnection } from '../domain/types'
 import { AgentBrandIcon } from './AgentBrandIcon'
 import { BrandedSelect } from './BrandedSelect'
 import { useAppProfile } from '../features/office/appProfile'
-import { openOnboardingWizard } from '../features/office/OnboardingWizard'
+import { openOnboardingWizard } from '../features/office/onboardingEvents'
 import { setProjectOfficeMode } from '../features/office/officeWorkspaceMode'
 const emptyAgents: Record<string, Agent> = {}
 

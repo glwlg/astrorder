@@ -167,7 +167,6 @@ import { learningApi } from '../../api/learning'
 import { AgentBrandIcon, agentKindLabel } from '../../components/AgentBrandIcon'
 import * as AgentSessionFilter from '../../components/AgentSessionFilter'
 import { BrandedSelect } from '../../components/BrandedSelect'
-import { CreateBotGroupDialog } from '../../components/CreateBotGroupDialog'
 import { EmptyState } from '../../components/EmptyState'
 import { LazyDetails } from '../../components/LazyDetails'
 import { MarkdownContent } from '../../components/MarkdownContent'
@@ -213,6 +212,9 @@ import { groupSidecarKey, useSidecarStore } from '../sidecar/sidecarStore'
 import { sdkRuntimeExports } from './pluginSdk'
 
 const accountPlatforms = Object.freeze({ accountPlatforms: [] as const })
+const CreateBotGroupDialog = lazy(() =>
+  import('../../components/CreateBotGroupDialog').then((m) => ({ default: m.CreateBotGroupDialog })),
+)
 const BlackboardItemRenderer = lazy(() =>
   import('../monitor/BlackboardJsonRender').then((m) => ({ default: m.BlackboardItemRenderer })),
 )

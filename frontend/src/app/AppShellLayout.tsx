@@ -2,14 +2,13 @@ import { AppShell, Drawer } from '@mantine/core'
 import { useDisclosure } from '@mantine/hooks'
 import { useShallow } from 'zustand/react/shallow'
 import { Outlet, useLocation, useNavigate } from 'react-router-dom'
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type CSSProperties } from 'react'
 import { scopeKey } from '../domain/semantics'
 import { groupHasActiveTask } from '../domain/groupActivity'
 import type { Session } from '../domain/types'
 import { selectProjects, selectSessions, useAstrorderStore } from '../state/store'
 import { AppHeader } from '../components/AppHeader'
 import { AttentionIsland } from '../components/AttentionIsland'
-import { CommandPalette } from '../components/CommandPalette'
 import { ErrorBoundary } from '../components/ErrorBoundary'
 import { Sidebar } from '../components/Sidebar'
 import { BackgroundTasks } from '../components/BackgroundTasks'
@@ -31,6 +30,10 @@ import { FirstLaunchProfileModal } from '../features/office/FirstLaunchProfileMo
 import { NotificationOptInPrompt } from '../components/NotificationOptInPrompt'
 import { APP_PROFILE_SYNC_KEY } from '../features/office/appProfile'
 import { PerfProfiler } from '../perf/clientPerf'
+
+const CommandPalette = lazy(() =>
+  import('../components/CommandPalette').then((m) => ({ default: m.CommandPalette })),
+)
 
 const SIDEBAR_WIDTH_KEY = 'astrorder:sidebar_width'
 const SIDEBAR_COLLAPSED_KEY = 'astrorder:sidebar_panel_collapsed'
@@ -453,12 +456,16 @@ export function AppShellLayout({ chatReturnPath }: { chatReturnPath: string }) {
       </Drawer>
       <AttentionIsland activeSessionKey={activeSessionKey} />
       <MeetingFloatingCapsule />
-      <CommandPalette
-        opened={paletteOpened}
-        onClose={() => setPaletteOpened(false)}
-        onToggleSidebar={togglePanelCollapse}
-        onOpenSettings={() => window.dispatchEvent(new CustomEvent('astrorder:open-settings'))}
-      />
+      {paletteOpened && (
+        <Suspense fallback={null}>
+          <CommandPalette
+            opened={paletteOpened}
+            onClose={() => setPaletteOpened(false)}
+            onToggleSidebar={togglePanelCollapse}
+            onOpenSettings={() => window.dispatchEvent(new CustomEvent('astrorder:open-settings'))}
+          />
+        </Suspense>
+      )}
       <BackgroundTasks />
       <FirstLaunchProfileModal
         ready={connection === 'connected' || Object.keys(agents).length > 0}

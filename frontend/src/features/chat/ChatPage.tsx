@@ -8,7 +8,7 @@ import {
   SparkleIcon,
   SquaresFourIcon,
 } from '../../components/workbenchIcons'
-import { ActionIcon, Button, Drawer, Group, Modal, Stack, Switch, Text, TextInput, Tooltip } from '@mantine/core'
+import { ActionIcon, Button, Center, Drawer, Group, Loader, Modal, Stack, Switch, Text, TextInput, Tooltip } from '@mantine/core'
 import { notifications } from '@mantine/notifications'
 import { isUserInput } from '../../components/UserInputCard'
 import { useDisclosure, useMediaQuery } from '@mantine/hooks'
@@ -20,9 +20,7 @@ import { ApiError, api } from '../../api/client'
 import { messageForkModeForAgent } from '../../domain/handoff'
 import { newCommandId, scopeKey } from '../../domain/semantics'
 import type { Approval, Command, Message, Session, Task } from '../../domain/types'
-import { ImageLightbox } from '../../components/ImageLightbox'
 import { SessionStatusLabel } from '../../components/Status'
-import { WelcomeView } from './WelcomeView'
 import { displaySessionTitle, sessionActivityStatus } from '../../components/sessionRailModel'
 import { AgentKindBadge } from '../../components/SessionRuntimeFacts'
 import { agentKindLabel } from '../../components/AgentBrandIcon'
@@ -64,16 +62,28 @@ import { resolveArtifactFromPath } from '../sidecar/resolver'
 import { artifactViewerRegistry } from '../sidecar/registry'
 import type { SessionCheckpoint } from '../../api/client'
 import { ErrorBoundary } from '../../components/ErrorBoundary'
-import { BotGroupChatPage } from './BotGroupChatPage'
 import { useShortcutHandlers } from '../shortcuts/shortcuts'
 import { SessionBreadcrumb } from './SessionBreadcrumb'
-import { WorkspaceChangesPanel } from './WorkspaceChangesPanel'
-import { SessionCheckpointsPanel } from './SessionCheckpointsPanel'
 import { ShadowWorktreesContext, useSessionActiveWorktree } from './useSessionActiveWorktree'
 import { SessionWorktreeBanner } from './SessionWorktreeBanner'
 
 const AgentCollabStage = lazy(() =>
   import('./AgentCollabStage').then((m) => ({ default: m.AgentCollabStage })),
+)
+const BotGroupChatPage = lazy(() =>
+  import('./BotGroupChatPage').then((m) => ({ default: m.BotGroupChatPage })),
+)
+const WelcomeView = lazy(() =>
+  import('./WelcomeView').then((m) => ({ default: m.WelcomeView })),
+)
+const WorkspaceChangesPanel = lazy(() =>
+  import('./WorkspaceChangesPanel').then((m) => ({ default: m.WorkspaceChangesPanel })),
+)
+const SessionCheckpointsPanel = lazy(() =>
+  import('./SessionCheckpointsPanel').then((m) => ({ default: m.SessionCheckpointsPanel })),
+)
+const ImageLightbox = lazy(() =>
+  import('../../components/ImageLightbox').then((m) => ({ default: m.ImageLightbox })),
 )
 
 const COLLAB_STAGE_COLLAPSED_KEY = 'astrorder:collab_stage_collapsed'
@@ -562,7 +572,9 @@ function ChatPageBody() {
   if (activeBotGroup) {
     return (
       <div className="route-page chat-page">
-        <BotGroupChatPage group={activeBotGroup} agents={agents} />
+        <Suspense fallback={<Center style={{ height: '100%', minHeight: 240 }}><Loader size="sm" color="violet" /></Center>}>
+          <BotGroupChatPage group={activeBotGroup} agents={agents} />
+        </Suspense>
       </div>
     )
   }
@@ -570,7 +582,9 @@ function ChatPageBody() {
   if (!selected) {
     return (
       <div className="route-page chat-page">
-        <WelcomeViewContainer agents={agents} />
+        <Suspense fallback={<Center style={{ height: '100%', minHeight: 240 }}><Loader size="sm" color="violet" /></Center>}>
+          <WelcomeViewContainer agents={agents} />
+        </Suspense>
       </div>
     )
   }
@@ -970,24 +984,26 @@ function ChatPageBody() {
           </aside>
       </div>
       {changesOpened && (
-        <WorkspaceChangesPanel
-          session={activeWorktreeState.effectiveSession ?? selected}
-          agent={agent}
-          messages={messages}
-          swarm={sessionSwarm.data}
-          swarmLoading={sessionSwarm.isPending}
-          swarmFetching={sessionSwarm.isFetching}
-          swarmError={sessionSwarm.error}
-          onRefreshSwarm={() => void sessionSwarm.refetch()}
-          schedules={sessionSchedules.data}
-          schedulesLoading={sessionSchedules.isPending}
-          schedulesError={sessionSchedules.error}
-          onOpenSession={(aid, sid) => {
-            closeChanges()
-            navigate(`/chat/${encodeURIComponent(sid)}?agent_id=${encodeURIComponent(aid)}`)
-          }}
-          onClose={closeChanges}
-        />
+        <Suspense fallback={null}>
+          <WorkspaceChangesPanel
+            session={activeWorktreeState.effectiveSession ?? selected}
+            agent={agent}
+            messages={messages}
+            swarm={sessionSwarm.data}
+            swarmLoading={sessionSwarm.isPending}
+            swarmFetching={sessionSwarm.isFetching}
+            swarmError={sessionSwarm.error}
+            onRefreshSwarm={() => void sessionSwarm.refetch()}
+            schedules={sessionSchedules.data}
+            schedulesLoading={sessionSchedules.isPending}
+            schedulesError={sessionSchedules.error}
+            onOpenSession={(aid, sid) => {
+              closeChanges()
+              navigate(`/chat/${encodeURIComponent(sid)}?agent_id=${encodeURIComponent(aid)}`)
+            }}
+            onClose={closeChanges}
+          />
+        </Suspense>
       )}
       </div>
       <DrawerDetails
@@ -1019,20 +1035,26 @@ function ChatPageBody() {
         position={mobileTaskSheet ? 'bottom' : 'right'}
         size={mobileTaskSheet ? 'min(90vh, 680px)' : 'min(94vw, 560px)'}
       >
-        {selected && (
-          <SessionCheckpointsPanel
-            session={selected}
-            initialCheckpointId={focusedCheckpointId}
-            onOpenFile={handleOpenCheckpointFile}
-          />
+        {!isOfficeMode && sessionCheckpoints.pluginEnabled && checkpointsOpened && selected && (
+          <Suspense fallback={<Center style={{ height: 180 }}><Loader size="sm" color="violet" /></Center>}>
+            <SessionCheckpointsPanel
+              session={selected}
+              initialCheckpointId={focusedCheckpointId}
+              onOpenFile={handleOpenCheckpointFile}
+            />
+          </Suspense>
         )}
       </Drawer>
-      <ImageLightbox
-        images={gallery?.images ?? null}
-        index={gallery?.index ?? 0}
-        onIndexChange={(nextIndex) => setGallery(g => g ? { ...g, index: nextIndex } : null)}
-        onClose={() => setGallery(null)}
-      />
+      {gallery && (
+        <Suspense fallback={null}>
+          <ImageLightbox
+            images={gallery.images}
+            index={gallery.index}
+            onIndexChange={(nextIndex) => setGallery(g => g ? { ...g, index: nextIndex } : null)}
+            onClose={() => setGallery(null)}
+          />
+        </Suspense>
+      )}
       {selected && <QuickOpen session={activeWorktreeState.effectiveSession ?? selected} opened={quickOpenOpened} onClose={() => setQuickOpenOpened(false)} />}
 
       {/* 从任意回复分叉 / 新建交接分支弹窗 */}

@@ -104,8 +104,9 @@ describe('AttentionIsland', () => {
         }),
       ),
     )
-    // Stays on current session without forcing route switch
+    // Stays on current session without forcing route switch or hijacking the island with a success toast
     expect(screen.getByTestId('island-loc')).toHaveTextContent('/chat/active-session?agent_id=codex')
+    expect(screen.queryByText('已原地批准该请求')).not.toBeInTheDocument()
   })
 
   it('shows running background sessions pulse pill, opens tray, and lets users jump or dismiss', async () => {

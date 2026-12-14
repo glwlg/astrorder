@@ -1,11 +1,14 @@
 import { IconChevronDown, IconChevronUp, IconListCheck, IconPlayerPlay, IconUsersGroup } from '@tabler/icons-react'
 import { Badge, Button, Group, Paper, SimpleGrid, Stack, Text } from '@mantine/core'
-import { useState } from 'react'
+import { lazy, Suspense, useState } from 'react'
 import { useReducedMotion } from '@mantine/hooks'
 import { AnimatePresence, motion } from 'motion/react'
 import type { Command, Task } from '../../domain/types'
-import { BackgroundTaskTerminal } from './BackgroundTaskTerminal'
 import { isGoalTask } from './goalStatus'
+
+const BackgroundTaskTerminal = lazy(() =>
+  import('./BackgroundTaskTerminal').then((m) => ({ default: m.BackgroundTaskTerminal })),
+)
 
 const taskStatusLabels: Record<Task['status'], string> = {
   pending: '等待中', running: '运行中', waiting_approval: '待审批',
@@ -80,7 +83,11 @@ export function SessionRuntimeBar({ commands, tasks = [], onTaskOpen, background
                 {openTaskId === task.id ? <IconChevronUp size={15} /> : <IconChevronDown size={15} />}
                 <span>{task.title || task.target_id}</span><Badge color="green" variant="light">运行中</Badge>
               </button>
-              {openTaskId === task.id && <BackgroundTaskTerminal task={task} />}
+              {openTaskId === task.id && (
+                <Suspense fallback={<div className="background-task-terminal-loading">正在加载终端…</div>}>
+                  <BackgroundTaskTerminal task={task} />
+                </Suspense>
+              )}
             </div>)}
             {otherDetails.map((task) => (
               <Group key={task.id} className="runtime-summary-detail" justify="space-between" gap="sm" wrap="wrap">

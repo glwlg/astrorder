@@ -913,44 +913,53 @@ export const AgentCollabStage = memo(function AgentCollabStage({
   stageGeomMeasuredRef.current = stageGeom.measured
 
   // Measure real DOM whitespace (stage, transcript column, composer, minimap).
-  // Only measure synchronously on the very first mount before first paint; on subsequent
-  // session switches or minimap toggles, defer into rAF so Chromium never performs a
-  // forced synchronous style/layout recalc right after React commits a new transcript.
+  // Measure once synchronously on very first mount so initial spawn lands strictly
+  // inside real measured whitespace; debounce all subsequent ResizeObserver/resize
+  // and session-switch measurements by 150ms + rAF (and skip when hidden) to
+  // eliminate repeated forced layouts during typing/streaming.
   useLayoutEffect(() => {
     const el = stageRef.current
     if (!el || collapsed) return
 
     let pendingRaf = 0
+    let debounceTimer: number | null = null
     const updateMeasurement = () => {
       pendingRaf = 0
+      if (typeof document !== 'undefined' && document.hidden) return
       const next = measureStageGeometry(el)
       if (!next) return
       stageGeomMeasuredRef.current = true
       setStageGeom((prev) => (sameStageGeometry(prev, next) ? prev : next))
     }
-    const scheduleMeasurement = () => {
+    const scheduleImmediateRaf = () => {
       if (pendingRaf) return
       pendingRaf = window.requestAnimationFrame(updateMeasurement)
     }
+    const scheduleDebounced = () => {
+      if (typeof document !== 'undefined' && document.hidden) return
+      if (debounceTimer !== null) return
+      debounceTimer = window.setTimeout(() => {
+        debounceTimer = null
+        scheduleImmediateRaf()
+      }, 150)
+    }
 
-    let rafFollowup = 0
     if (!stageGeomMeasuredRef.current) {
       updateMeasurement()
-      rafFollowup = window.requestAnimationFrame(updateMeasurement)
     } else {
-      scheduleMeasurement()
+      scheduleDebounced()
     }
-    window.addEventListener('resize', scheduleMeasurement)
+    window.addEventListener('resize', scheduleDebounced, { passive: true })
 
     if (typeof ResizeObserver === 'undefined') {
       return () => {
         if (pendingRaf) window.cancelAnimationFrame(pendingRaf)
-        if (rafFollowup) window.cancelAnimationFrame(rafFollowup)
-        window.removeEventListener('resize', scheduleMeasurement)
+        if (debounceTimer !== null) window.clearTimeout(debounceTimer)
+        window.removeEventListener('resize', scheduleDebounced)
       }
     }
 
-    const ro = new ResizeObserver(scheduleMeasurement)
+    const ro = new ResizeObserver(scheduleDebounced)
     ro.observe(el)
     const host = el.parentElement
     if (host) {
@@ -962,8 +971,8 @@ export const AgentCollabStage = memo(function AgentCollabStage({
 
     return () => {
       if (pendingRaf) window.cancelAnimationFrame(pendingRaf)
-      if (rafFollowup) window.cancelAnimationFrame(rafFollowup)
-      window.removeEventListener('resize', scheduleMeasurement)
+      if (debounceTimer !== null) window.clearTimeout(debounceTimer)
+      window.removeEventListener('resize', scheduleDebounced)
       ro.disconnect()
     }
   }, [collapsed, hasMinimap, session.id])

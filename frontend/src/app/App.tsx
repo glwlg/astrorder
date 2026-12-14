@@ -6,7 +6,6 @@ import { useMediaQuery } from '@mantine/hooks'
 import { useQueryClient } from '@tanstack/react-query'
 import { ApiError } from '../api/client'
 import { isDesktopEnvironment } from '../desktop/adapter'
-import { AuthPage } from '../components/AuthPage'
 import { DesktopTitleBar } from '../components/DesktopTitleBar'
 import { AppShellLayout } from './AppShellLayout'
 import { useAuthSession, useBootstrap } from '../hooks/useAstrorderData'
@@ -40,6 +39,7 @@ function lazyNamed<T extends ComponentType<any>>(
   return lazy(() => loader().then((mod) => ({ default: mod[name] as T })))
 }
 
+const AuthPage = lazyNamed(() => import('../components/AuthPage'), 'AuthPage')
 const MobileWorkspace = lazyNamed(() => import('../features/mobile/MobileWorkspace'), 'MobileWorkspace')
 const ActionInboxPage = lazyNamed(() => import('../features/inbox/ActionInboxPage'), 'ActionInboxPage')
 const PluginsPage = lazyNamed(() => import('../features/plugins/PluginsPage'), 'PluginsPage')
@@ -445,12 +445,14 @@ export default function App() {
     if (location.pathname === '/auth/qr/scan') {
       if (!auth.data?.authenticated) {
         return (
-          <AuthPage
-            initialError={auth.error}
-            onAuthenticated={() => {
-              void queryClient.invalidateQueries({ queryKey: ['astrorder', 'auth-session'] })
-            }}
-          />
+          <Suspense fallback={<RouteSuspenseFallback />}>
+            <AuthPage
+              initialError={auth.error}
+              onAuthenticated={() => {
+                void queryClient.invalidateQueries({ queryKey: ['astrorder', 'auth-session'] })
+              }}
+            />
+          </Suspense>
         )
       }
       return (
@@ -469,12 +471,14 @@ export default function App() {
             连接服务时出现异常，你仍可尝试重新登录。
           </Alert>
         )}
-        <AuthPage
-          initialError={auth.error}
-          onAuthenticated={() => {
-            void queryClient.invalidateQueries({ queryKey: ['astrorder', 'auth-session'] })
-          }}
-        />
+        <Suspense fallback={<RouteSuspenseFallback />}>
+          <AuthPage
+            initialError={auth.error}
+            onAuthenticated={() => {
+              void queryClient.invalidateQueries({ queryKey: ['astrorder', 'auth-session'] })
+            }}
+          />
+        </Suspense>
       </>
     )
   })()

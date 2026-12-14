@@ -45,7 +45,7 @@ describe('SessionRuntimeBar', () => {
     expect(screen.queryByText('改动')).not.toBeInTheDocument()
   })
 
-  it('only displays running background tasks and removes finished tasks', () => {
+  it('only displays running background tasks and removes finished tasks', async () => {
     const onTaskOpen = vi.fn()
     const inactiveTasks: Task[] = (['pending', 'waiting_approval', 'completed', 'failed', 'cancelled', 'unknown'] as const)
       .map((status) => ({ ...baseTask, id: status, title: status, status }))
@@ -55,7 +55,7 @@ describe('SessionRuntimeBar', () => {
     fireEvent.click(screen.getByRole('button', { name: '查看后台任务：2 个运行中' }))
     fireEvent.click(screen.getByRole('button', { name: '构建项目' }))
     expect(onTaskOpen).not.toHaveBeenCalled()
-    expect(screen.getByLabelText('后台任务终端：构建项目')).toBeInTheDocument()
+    expect(await screen.findByLabelText('后台任务终端：构建项目')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '构建项目' }))
     expect(screen.queryByLabelText('后台任务终端：构建项目')).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '普通工具' })).not.toBeInTheDocument()

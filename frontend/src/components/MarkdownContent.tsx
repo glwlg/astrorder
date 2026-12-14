@@ -21,7 +21,7 @@ import {
   IconTextWrap,
 } from '@tabler/icons-react'
 import { Anchor } from '@mantine/core'
-import { createContext, isValidElement, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { createContext, isValidElement, lazy, memo, Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import type { Session } from '../domain/types'
@@ -39,10 +39,6 @@ import {
   useHasDatabaseTool,
 } from '../features/sidecar/databaseTool'
 import { InlineSqlActionBar } from '../features/dbxExec/InlineSqlActionBar'
-import { InlineSqlResultCard } from '../features/dbxExec/InlineSqlResultCard'
-import { ProjectDatabaseModal } from '../features/dbxExec/ProjectDatabaseModal'
-import { SqlExecuteConfirmModal } from '../features/dbxExec/SqlExecuteConfirmModal'
-import { SqlRunbookCard } from '../features/dbxExec/SqlRunbookCard'
 import { formatTargetLabel } from '../features/dbxExec/projectDbStore'
 import { extractSqlRunbookSteps, hashSqlSnippet } from '../features/dbxExec/runbookExtractor'
 import {
@@ -62,8 +58,6 @@ import { useSidecarStore } from '../features/sidecar/sidecarStore'
 import { useIsOfficeExperience } from '../features/office/appProfile'
 import { useAstrorderStore } from '../state/store'
 import { renderMermaid } from './renderMermaid'
-import { DiagramLightboxModal } from './DiagramLightboxModal'
-import { ImageLightbox } from './ImageLightbox'
 import { MarkdownCarousel } from './MarkdownCarousel'
 import { CodexVisualization, extractVisualizations } from './CodexVisualization'
 import { MarkdownLinkMenu, type MarkdownLinkMenuTarget } from './MarkdownLinkMenu'
@@ -76,6 +70,25 @@ import { copyFilesToClipboard, downloadFile } from '../features/sidecar/fileTran
 import { ShadowWorktreesContext, reportSessionResolvedPaths } from '../features/chat/useSessionActiveWorktree'
 
 const hashSnippet = hashSqlSnippet
+
+const InlineSqlResultCard = lazy(() =>
+  import('../features/dbxExec/InlineSqlResultCard').then((m) => ({ default: m.InlineSqlResultCard })),
+)
+const DiagramLightboxModal = lazy(() =>
+  import('./DiagramLightboxModal').then((m) => ({ default: m.DiagramLightboxModal })),
+)
+const SqlRunbookCard = lazy(() =>
+  import('../features/dbxExec/SqlRunbookCard').then((m) => ({ default: m.SqlRunbookCard })),
+)
+const SqlExecuteConfirmModal = lazy(() =>
+  import('../features/dbxExec/SqlExecuteConfirmModal').then((m) => ({ default: m.SqlExecuteConfirmModal })),
+)
+const ProjectDatabaseModal = lazy(() =>
+  import('../features/dbxExec/ProjectDatabaseModal').then((m) => ({ default: m.ProjectDatabaseModal })),
+)
+const ImageLightbox = lazy(() =>
+  import('./ImageLightbox').then((m) => ({ default: m.ImageLightbox })),
+)
 
 function MermaidDiagram({ code }: { code: string }) {
   const [svg, setSvg] = useState('')
@@ -168,13 +181,17 @@ function MermaidDiagram({ code }: { code: string }) {
         )}
       </div>
 
-      <DiagramLightboxModal
-        opened={lightboxOpen}
-        onClose={() => setLightboxOpen(false)}
-        title="Mermaid 架构图"
-        svg={svg}
-        onOpenInSidecar={openInSidecar}
-      />
+      {lightboxOpen && (
+        <Suspense fallback={null}>
+          <DiagramLightboxModal
+            opened={lightboxOpen}
+            onClose={() => setLightboxOpen(false)}
+            title="Mermaid 架构图"
+            svg={svg}
+            onOpenInSidecar={openInSidecar}
+          />
+        </Suspense>
+      )}
     </>
   )
 }
@@ -361,17 +378,19 @@ function MarkdownCodeBlock({ children }: { children?: ReactNode }) {
         )
       })}
       {snippetRun && sqlExec && (
-        <InlineSqlResultCard
-          record={snippetRun}
-          session={session}
-          onCancel={() => sqlExec.cancelRun(snippetRun.id)}
-          onClose={() => sqlExec.closeRun(snippetRun.id)}
-          onOpenInDbx={
-            hasDatabaseTool
-              ? () => openSqlSnippetInDatabaseTool({ sql: snippetRun.sql, session })
-              : undefined
-          }
-        />
+        <Suspense fallback={null}>
+          <InlineSqlResultCard
+            record={snippetRun}
+            session={session}
+            onCancel={() => sqlExec.cancelRun(snippetRun.id)}
+            onClose={() => sqlExec.closeRun(snippetRun.id)}
+            onOpenInDbx={
+              hasDatabaseTool
+                ? () => openSqlSnippetInDatabaseTool({ sql: snippetRun.sql, session })
+                : undefined
+            }
+          />
+        </Suspense>
       )}
     </div>
   )
@@ -1925,34 +1944,38 @@ export const MarkdownContent = memo(function MarkdownContent({
         </div>
       )}
       {showRunbookCard && (
-        <SqlRunbookCard
-          steps={runbookSteps}
-          sqlExec={sqlExec}
-          session={currentSession}
-          messageKey={runbookMessageKey}
-          hasDatabaseTool={hasDatabaseTool}
-          resolvedPaths={effectiveResolvedPaths}
-        />
+        <Suspense fallback={null}>
+          <SqlRunbookCard
+            steps={runbookSteps}
+            sqlExec={sqlExec}
+            session={currentSession}
+            messageKey={runbookMessageKey}
+            hasDatabaseTool={hasDatabaseTool}
+            resolvedPaths={effectiveResolvedPaths}
+          />
+        </Suspense>
       )}
       {fileRuns.length > 0 && (
         <div className="markdown-sql-file-results">
-          {fileRuns.map((run) => (
-            <InlineSqlResultCard
-              key={run.id}
-              record={run}
-              session={currentSession}
-              onCancel={() => sqlExec.cancelRun(run.id)}
-              onClose={() => sqlExec.closeRun(run.id)}
-              onOpenInDbx={
-                hasActiveDatabaseTool() && currentSession
-                  ? () => {
-                      const path = run.id.replace(/^file:/, '')
-                      void openSqlFileInDatabaseTool({ path, session: currentSession })
-                    }
-                  : undefined
-              }
-            />
-          ))}
+          <Suspense fallback={null}>
+            {fileRuns.map((run) => (
+              <InlineSqlResultCard
+                key={run.id}
+                record={run}
+                session={currentSession}
+                onCancel={() => sqlExec.cancelRun(run.id)}
+                onClose={() => sqlExec.closeRun(run.id)}
+                onOpenInDbx={
+                  hasActiveDatabaseTool() && currentSession
+                    ? () => {
+                        const path = run.id.replace(/^file:/, '')
+                        void openSqlFileInDatabaseTool({ path, session: currentSession })
+                      }
+                    : undefined
+                }
+              />
+            ))}
+          </Suspense>
         </div>
       )}
       {linkMenu && (
@@ -1989,43 +2012,49 @@ export const MarkdownContent = memo(function MarkdownContent({
       )}
       {visualizations.paths.map(path => <CodexVisualization key={path} path={path} session={currentSession} />)}
       {sqlExec.confirmState && (
-        <SqlExecuteConfirmModal
-          request={sqlExec.confirmState.request}
-          targets={sqlExec.targets}
-          onChangeTarget={sqlExec.changeConfirmTarget}
-          onOpenInDbx={
-            hasActiveDatabaseTool() && currentSession
-              ? () => {
-                  const req = sqlExec.confirmState?.request
-                  if (!req) return
-                  if (req.sourceKind === 'file' && req.sourcePath) {
-                    void openSqlFileInDatabaseTool({ path: req.sourcePath, session: currentSession })
-                  } else {
-                    openSqlSnippetInDatabaseTool({ sql: req.sql, session: currentSession })
+        <Suspense fallback={null}>
+          <SqlExecuteConfirmModal
+            request={sqlExec.confirmState.request}
+            targets={sqlExec.targets}
+            onChangeTarget={sqlExec.changeConfirmTarget}
+            onOpenInDbx={
+              hasActiveDatabaseTool() && currentSession
+                ? () => {
+                    const req = sqlExec.confirmState?.request
+                    if (!req) return
+                    if (req.sourceKind === 'file' && req.sourcePath) {
+                      void openSqlFileInDatabaseTool({ path: req.sourcePath, session: currentSession })
+                    } else {
+                      openSqlSnippetInDatabaseTool({ sql: req.sql, session: currentSession })
+                    }
                   }
-                }
-              : undefined
-          }
-          onCancel={() => sqlExec.setConfirmState(null)}
-          onConfirm={sqlExec.confirmAndRun}
-        />
+                : undefined
+            }
+            onCancel={() => sqlExec.setConfirmState(null)}
+            onConfirm={sqlExec.confirmAndRun}
+          />
+        </Suspense>
       )}
       {sqlExec.bindModalOpened && sqlExec.identity && (
-        <ProjectDatabaseModal
-          opened={sqlExec.bindModalOpened}
-          onClose={() => sqlExec.setBindModalOpened(false)}
-          projectKey={sqlExec.identity.projectKey}
-          workspaceKey={sqlExec.identity.workspaceKey}
-          projectLabel={sqlExec.identity.projectLabel}
-          onSaved={sqlExec.handleBindModalSaved}
-        />
+        <Suspense fallback={null}>
+          <ProjectDatabaseModal
+            opened={sqlExec.bindModalOpened}
+            onClose={() => sqlExec.setBindModalOpened(false)}
+            projectKey={sqlExec.identity.projectKey}
+            workspaceKey={sqlExec.identity.workspaceKey}
+            projectLabel={sqlExec.identity.projectLabel}
+            onSaved={sqlExec.handleBindModalSaved}
+          />
+        </Suspense>
       )}
       {fallbackLightbox && (
-        <ImageLightbox
-          src={fallbackLightbox.src}
-          images={fallbackLightbox.images}
-          onClose={() => setFallbackLightbox(null)}
-        />
+        <Suspense fallback={null}>
+          <ImageLightbox
+            src={fallbackLightbox.src}
+            images={fallbackLightbox.images}
+            onClose={() => setFallbackLightbox(null)}
+          />
+        </Suspense>
       )}
     </div>
     </MarkdownCarouselContext.Provider>

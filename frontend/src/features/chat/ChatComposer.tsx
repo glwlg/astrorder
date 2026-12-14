@@ -3,7 +3,7 @@ import { BrainIcon, LightningIcon, MicrophoneIcon, MultiReviewIcon } from '../..
 import { Badge, Button, Group, Paper, Stack, Text, Textarea, Tooltip } from '@mantine/core'
 import { InlineNotice } from '../../components/InlineNotice'
 import { useQueryClient } from '@tanstack/react-query'
-import { type ChangeEvent, type ClipboardEvent, type DragEvent, type KeyboardEvent, memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { type ChangeEvent, type ClipboardEvent, type DragEvent, type KeyboardEvent, lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { ApiError, api } from '../../api/client'
 import { isDraftSendable, newCommandId, scopeKey } from '../../domain/semantics'
@@ -23,7 +23,6 @@ import { sharedServerOutbox } from '../mobile/serverOutbox'
 import type { OutboxEntry } from '../mobile/mobileOutbox'
 import { mobileOutboxStorage } from '../mobile/mobileOutboxStorage'
 import { AgentCommandMenu, AgentMentionMenu, buildCommandMenuItems, type CommandMenuItem, filterAgentMentions, formatAgentMention, isMultiReviewSlashTrigger, useAgentCommands, useAgentMentions, useFileMentions, useGitBranches } from './AgentCommandMenu'
-import { MultiAgentReviewModal } from './MultiAgentReviewModal'
 import { useBots } from '../bots/useBots'
 import { useSidecarStore } from '../sidecar/sidecarStore'
 import { expandSystemMentions } from './systemMentions'
@@ -38,8 +37,14 @@ import { extensionRegistry } from '../extensions/extensionRegistry'
 import { usePluginSettingsStore } from '../plugins/pluginSettingsStore'
 import { useIsOfficeExperience } from '../office/appProfile'
 import { OfficeSourcesBar, type PinnedOfficeSource } from '../office/OfficeSourcesBar'
-import { OfficeTemplateModal } from '../office/OfficeTemplateModal'
-import { buildPersonaPromptBlock, readCachedOfficePersona } from '../office/officePersona'
+import { buildPersonaPromptBlock, ensureOfficePersonaSynced, readCachedOfficePersona } from '../office/officePersona'
+
+const MultiAgentReviewModal = lazy(() =>
+  import('./MultiAgentReviewModal').then((m) => ({ default: m.MultiAgentReviewModal })),
+)
+const OfficeTemplateModal = lazy(() =>
+  import('../office/OfficeTemplateModal').then((m) => ({ default: m.OfficeTemplateModal })),
+)
 
 
 const UNCOMMITTED_REVIEW_MESSAGE = '请检查我未提交的更改'
@@ -416,6 +421,11 @@ export const ChatComposer = memo(function ChatComposer({
   const hasDraftContent = Boolean(draft.text || draft.attachments.length || sessionRefs.length)
   const textareaSelectionRef = useRef<{ start: number; end: number } | null>(null)
   const isOfficeWorkspace = useIsOfficeExperience(session)
+  useEffect(() => {
+    if (isOfficeWorkspace) {
+      void ensureOfficePersonaSynced()
+    }
+  }, [isOfficeWorkspace])
   const [pinnedSources, setPinnedSources] = useState<PinnedOfficeSource[]>([])
   const [templateModalOpen, setTemplateModalOpen] = useState(false)
   const [multiReviewModalOpen, setMultiReviewModalOpen] = useState(false)
@@ -1510,64 +1520,70 @@ ${draft.text}` : entry.payload.text)
       </Paper>
       {voice.error && <div role="alert">{voice.error}</div>}
       {voice.status === 'transcribing' && <div role="status">正在转写…</div>}
-      <MultiAgentReviewModal
-        opened={multiReviewModalOpen}
-        workspace={session.workspace}
-        canDispatch={canChat && !submitting && !recoveryDraft}
-        dispatchDisabledReason={
-          !canChat
-            ? '当前 Agent 不支持聊天发送'
-            : recoveryDraft
-              ? '请先核对并恢复上一条待确认消息'
-              : null
-        }
-        busyHint={nativeBusy ? '当前会话正在执行中，点击「立即派发审查」将自动加入待发队列。' : null}
-        onClose={() => setMultiReviewModalOpen(false)}
-        onDispatch={dispatchMultiReviewPrompt}
-        onInsertToComposer={insertMultiReviewPrompt}
-      />
-      {isOfficeWorkspace && (
-        <OfficeTemplateModal
-          opened={templateModalOpen}
-          workspace={session.workspace}
-          sessionId={session.id}
-          connectionId={session.connection_id}
-          pinnedSourcePaths={pinnedSources.map((s) => s.path)}
-          onClose={() => setTemplateModalOpen(false)}
-          onSendToChat={(promptText) => {
-            if (canChat && !submitting && !recoveryDraft && !nativeBusy) {
-              void submitDirectMessage(promptText, { preserveDraft: true })
-            } else {
-              updateDraft((current) => ({
-                ...current,
-                text: current.text.trim() ? `${current.text.replace(/\s+$/, '')}\n${promptText}` : promptText,
-              }))
-              requestAnimationFrame(() => textareaRef.current?.focus())
+      {multiReviewModalOpen && (
+        <Suspense fallback={null}>
+          <MultiAgentReviewModal
+            opened={multiReviewModalOpen}
+            workspace={session.workspace}
+            canDispatch={canChat && !submitting && !recoveryDraft}
+            dispatchDisabledReason={
+              !canChat
+                ? '当前 Agent 不支持聊天发送'
+                : recoveryDraft
+                  ? '请先核对并恢复上一条待确认消息'
+                  : null
             }
-          }}
-          onGeneratedDocument={({ title, markdown }) => {
-            const safeName = `${title.replace(/[<>:"/\\|?*]+/g, '_').slice(0, 40) || 'AI_模板文档'}.md`
-            useSidecarStore.getState().openArtifact(
-              {
-                id: `template-doc:${Date.now()}`,
-                sessionId: session.id,
-                agentId: session.agent_id,
-                connectionId: session.connection_id || undefined,
-                name: safeName,
-                kind: 'workspace_file',
-                readUrl: '',
-                mediaType: 'text/markdown',
-                writable: false,
-                metadata: {
-                  inlineContent: markdown,
-                  inlineEditable: true,
-                  preferRich: true,
+            busyHint={nativeBusy ? '当前会话正在执行中，点击「立即派发审查」将自动加入待发队列。' : null}
+            onClose={() => setMultiReviewModalOpen(false)}
+            onDispatch={dispatchMultiReviewPrompt}
+            onInsertToComposer={insertMultiReviewPrompt}
+          />
+        </Suspense>
+      )}
+      {isOfficeWorkspace && templateModalOpen && (
+        <Suspense fallback={null}>
+          <OfficeTemplateModal
+            opened={templateModalOpen}
+            workspace={session.workspace}
+            sessionId={session.id}
+            connectionId={session.connection_id}
+            pinnedSourcePaths={pinnedSources.map((s) => s.path)}
+            onClose={() => setTemplateModalOpen(false)}
+            onSendToChat={(promptText) => {
+              if (canChat && !submitting && !recoveryDraft && !nativeBusy) {
+                void submitDirectMessage(promptText, { preserveDraft: true })
+              } else {
+                updateDraft((current) => ({
+                  ...current,
+                  text: current.text.trim() ? `${current.text.replace(/\s+$/, '')}\n${promptText}` : promptText,
+                }))
+                requestAnimationFrame(() => textareaRef.current?.focus())
+              }
+            }}
+            onGeneratedDocument={({ title, markdown }) => {
+              const safeName = `${title.replace(/[<>:"/\\|?*]+/g, '_').slice(0, 40) || 'AI_模板文档'}.md`
+              useSidecarStore.getState().openArtifact(
+                {
+                  id: `template-doc:${Date.now()}`,
+                  sessionId: session.id,
+                  agentId: session.agent_id,
+                  connectionId: session.connection_id || undefined,
+                  name: safeName,
+                  kind: 'workspace_file',
+                  readUrl: '',
+                  mediaType: 'text/markdown',
+                  writable: false,
+                  metadata: {
+                    inlineContent: markdown,
+                    inlineEditable: true,
+                    preferRich: true,
+                  },
                 },
-              },
-              'monaco-viewer',
-            )
-          }}
-        />
+                'monaco-viewer',
+              )
+            }}
+          />
+        </Suspense>
       )}
     </>
   )

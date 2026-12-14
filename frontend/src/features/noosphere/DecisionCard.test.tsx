@@ -309,6 +309,56 @@ describe('DecisionCard', () => {
     expect(screen.queryByRole('status')).not.toBeInTheDocument()
   })
 
+  it('shows accurate non-sentinel busy status for meeting cards, reevaluation, and local options, and deduplicates source label', () => {
+    const meetingPack: NoospherePreFlightPack = {
+      id: 'pf_meeting_1',
+      realm_id: 'realm_work',
+      source: 'meetings',
+      connector_id: 'meetings',
+      connector_name: '会议纪要',
+      resource_name: '会议纪要',
+      autonomy_level: 'L2',
+      status: 'pending',
+      title: '财务系统接入范围与系统梳理分工确认',
+      summary: '会议明确财务系统接入范围。',
+      recommendation: '沉淀进识海记忆',
+      recommended_action: 'approve',
+      options: [
+        { id: 'save_memory', label: '沉淀进识海记忆', style: 'primary', no_external_exec: true },
+        { id: 'ignore', label: '忽略', style: 'ghost', no_external_exec: true },
+      ],
+      created_at: '2026-12-14T06:23:00Z',
+    }
+    const onAct = vi.fn()
+    const onReevaluate = vi.fn()
+    const { rerender } = render(
+      <DecisionCard pack={meetingPack} busy={false} onAct={onAct} onReevaluate={onReevaluate} />,
+    )
+
+    // Deduplicated source pill: 会议纪要 (not 会议纪要 · 会议纪要)
+    expect(screen.getByTitle('会议纪要')).toHaveTextContent('会议纪要')
+
+    // Clicking 重审 then transitioning to busy shows reevaluation text (never browser sentinel)
+    fireEvent.click(screen.getByRole('button', { name: `重新预审 ${meetingPack.title}` }))
+    rerender(<DecisionCard pack={meetingPack} busy onAct={onAct} onReevaluate={onReevaluate} />)
+    expect(screen.getByRole('status')).toHaveTextContent('正在使用识海准则重新研判…')
+    expect(screen.getByRole('status')).toHaveAttribute('data-step', 'reevaluating')
+
+    // Clicking a meeting action shows generic execution text (never browser sentinel)
+    rerender(<DecisionCard pack={meetingPack} busy={false} onAct={onAct} onReevaluate={onReevaluate} />)
+    fireEvent.click(screen.getByRole('button', { name: '沉淀进识海记忆' }))
+    rerender(<DecisionCard pack={meetingPack} busy onAct={onAct} onReevaluate={onReevaluate} />)
+    expect(screen.getByRole('status')).toHaveTextContent('正在执行操作…')
+    expect(screen.getByRole('status')).toHaveAttribute('data-step', 'executing')
+
+    // Clicking 刷新详情 on a web_sentinel card shows sentinel detail fetch text
+    rerender(<DecisionCard pack={richPendingPack} busy={false} onAct={onAct} onReevaluate={onReevaluate} />)
+    fireEvent.click(screen.getByRole('button', { name: `刷新详情 ${richPendingPack.title}` }))
+    rerender(<DecisionCard pack={richPendingPack} busy onAct={onAct} onReevaluate={onReevaluate} />)
+    expect(screen.getByRole('status')).toHaveTextContent('正在通过浏览器哨兵抓取最新详情…')
+    expect(screen.getByRole('status')).toHaveAttribute('data-step', 'refreshing_detail')
+  })
+
   it('does NOT pass draft_input as user_input when clicking an option that neither supports nor requires input', () => {
     const onAct = vi.fn()
     const clickOnlyApprovePack: NoospherePreFlightPack = {
