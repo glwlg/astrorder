@@ -18,6 +18,7 @@ struct ContentView: View {
     @State private var launchVeilDismissed = false
     @State private var networkBanner: NetworkBanner? = nil
     @State private var networkBannerTask: Task<Void, Never>? = nil
+    @State private var backgroundedAt: Date? = nil
 
     var body: some View {
         ZStack {
@@ -67,8 +68,13 @@ struct ContentView: View {
         .onChange(of: scenePhase) { phase in
             let isActive = (phase == .active)
             webController.syncIdleTimerForScene(active: isActive)
-            if isActive {
+            if phase == .background {
+                backgroundedAt = Date()
+            } else if isActive {
+                let bgSeconds = backgroundedAt.map { Int(Date().timeIntervalSince($0)) } ?? 0
+                backgroundedAt = nil
                 NotificationManager.shared.refreshStatus()
+                webController.notifyForegroundResume(backgroundSeconds: bgSeconds)
             }
             webController.syncNativeState(
                 notificationPermission: NotificationManager.shared.webPermissionString,
@@ -76,6 +82,11 @@ struct ContentView: View {
                 networkOnline: networkMonitor.isOnline,
                 interfaceType: networkMonitor.interfaceType
             )
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIPasteboard.changedNotification)) { _ in
+            if scenePhase == .active {
+                webController.syncClipboardState()
+            }
         }
         .onChange(of: webController.hasRenderedFirstFrame) { rendered in
             if rendered {
@@ -244,6 +255,7 @@ struct ContentView: View {
                     initialURL: url,
                     trustedHost: profile.host,
                     trustSelfSignedTLS: profile.trustSelfSignedTLS,
+                    hideKeyboardAccessoryBar: store.hideKeyboardAccessoryBar,
                     controller: webController,
                     onOpenSettings: { showSettingsSheet = true },
                     onRequestQRScan: { showQRScanner = true },
@@ -311,7 +323,7 @@ struct ContentView: View {
                     .allowsHitTesting(false)
                 }
 
-                // Discreet double-tap trigger strictly inside top status-bar inset (never overlaps app header).
+                // Native status-bar tap zone: single tap smoothly scrolls to top, double tap opens Settings.
                 if proxy.safeAreaInsets.top >= 36 {
                     Color.clear
                         .frame(height: 24)
@@ -320,6 +332,11 @@ struct ContentView: View {
                             let impact = UIImpactFeedbackGenerator(style: .light)
                             impact.impactOccurred()
                             showSettingsSheet = true
+                        }
+                        .onTapGesture(count: 1) {
+                            let gen = UISelectionFeedbackGenerator()
+                            gen.selectionChanged()
+                            webController.scrollToTop()
                         }
                         .ignoresSafeArea(edges: .top)
                 }

@@ -3,6 +3,7 @@ import UIKit
 import WebKit
 import Photos
 import Combine
+import ObjectiveC.runtime
 
 @MainActor
 final class WebViewController: ObservableObject {
@@ -97,6 +98,34 @@ final class WebViewController: ObservableObject {
         }
     }
 
+    func notifyForegroundResume(backgroundSeconds: Int) {
+        guard let webView else { return }
+        let hasImg = UIPasteboard.general.hasImages
+        let changeCount = UIPasteboard.general.changeCount
+        let js = """
+        window.__astrorderIOSSyncState && window.__astrorderIOSSyncState({ hasClipboardImage: \(hasImg ? "true" : "false"), clipboardChangeCount: \(changeCount) });
+        window.dispatchEvent(new CustomEvent('astrorder:ios-resume', { detail: { backgroundSeconds: \(max(0, backgroundSeconds)) } }));
+        window.dispatchEvent(new CustomEvent('astrorder:ios-clipboard-change', { detail: { hasImage: \(hasImg ? "true" : "false"), changeCount: \(changeCount) } }));
+        """
+        webView.evaluateJavaScript(js, completionHandler: nil)
+    }
+
+    func syncClipboardState() {
+        guard let webView else { return }
+        let hasImg = UIPasteboard.general.hasImages
+        let changeCount = UIPasteboard.general.changeCount
+        let js = """
+        window.__astrorderIOSSyncState && window.__astrorderIOSSyncState({ hasClipboardImage: \(hasImg ? "true" : "false"), clipboardChangeCount: \(changeCount) });
+        window.dispatchEvent(new CustomEvent('astrorder:ios-clipboard-change', { detail: { hasImage: \(hasImg ? "true" : "false"), changeCount: \(changeCount) } }));
+        """
+        webView.evaluateJavaScript(js, completionHandler: nil)
+    }
+
+    func scrollToTop() {
+        guard let webView else { return }
+        webView.evaluateJavaScript("window.dispatchEvent(new Event('astrorder:ios-scroll-top'));", completionHandler: nil)
+    }
+
     func setIdleTimerDisabled(_ disabled: Bool, appIsActive: Bool) {
         desiredIdleTimerDisabled = disabled
         UIApplication.shared.isIdleTimerDisabled = appIsActive && disabled
@@ -129,6 +158,7 @@ struct WebViewContainer: UIViewRepresentable {
     let initialURL: URL
     let trustedHost: String?
     let trustSelfSignedTLS: Bool
+    let hideKeyboardAccessoryBar: Bool
     @ObservedObject var controller: WebViewController
     let onOpenSettings: () -> Void
     let onRequestQRScan: () -> Void
@@ -161,13 +191,17 @@ struct WebViewContainer: UIViewRepresentable {
         let initialPerm = NotificationManager.shared.webPermissionString
         let initialOnline = NetworkMonitor.shared.isOnline
         let initialIface = NetworkMonitor.shared.interfaceType
+        let initialHasClipboardImg = UIPasteboard.general.hasImages
+        let initialClipboardCount = UIPasteboard.general.changeCount
 
         let bridgeScript = WKUserScript(
             source: Self.bridgeJavaScript(
                 version: appVersion,
                 notificationPermission: initialPerm,
                 networkOnline: initialOnline,
-                interfaceType: initialIface
+                interfaceType: initialIface,
+                hasClipboardImage: initialHasClipboardImg,
+                clipboardChangeCount: initialClipboardCount
             ),
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true
@@ -184,7 +218,9 @@ struct WebViewContainer: UIViewRepresentable {
         webView.backgroundColor = .clear
         webView.scrollView.backgroundColor = .clear
         webView.scrollView.bounces = false
+        webView.scrollView.keyboardDismissMode = .interactive
         webView.scrollView.contentInsetAdjustmentBehavior = .never
+        KeyboardAccessoryHelper.apply(to: webView, hide: hideKeyboardAccessoryBar)
 
         #if DEBUG
         if #available(iOS 16.4, *) {
@@ -210,6 +246,7 @@ struct WebViewContainer: UIViewRepresentable {
 
     func updateUIView(_ webView: WKWebView, context: Context) {
         context.coordinator.parent = self
+        KeyboardAccessoryHelper.apply(to: webView, hide: hideKeyboardAccessoryBar)
         if let hex = controller.pageThemeHex, let color = UIColor(astrorderHex: hex) {
             webView.backgroundColor = color
             webView.scrollView.backgroundColor = color
@@ -225,7 +262,9 @@ struct WebViewContainer: UIViewRepresentable {
         version: String,
         notificationPermission: String,
         networkOnline: Bool,
-        interfaceType: String
+        interfaceType: String,
+        hasClipboardImage: Bool,
+        clipboardChangeCount: Int
     ) -> String {
         """
         (function() {
@@ -269,6 +308,8 @@ struct WebViewContainer: UIViewRepresentable {
             notificationPermission: "\(notificationPermission)",
             isForeground: true,
             network: { online: \(networkOnline ? "true" : "false"), interfaceType: "\(interfaceType)" },
+            hasClipboardImage: \(hasClipboardImage ? "true" : "false"),
+            clipboardChangeCount: \(clipboardChangeCount),
             openSettings: function() { post({ type: "openSettings" }); },
             scanQR: function() { post({ type: "scanQR" }); },
             signalReady: function() { post({ type: "ready" }); },
@@ -279,7 +320,8 @@ struct WebViewContainer: UIViewRepresentable {
             requestNotificationPermission: function() { return callAsync("requestNotificationPermission"); },
             notify: function(notice) { return callAsync("notify", notice || {}); },
             share: function(opts) { return callAsync("share", opts || {}); },
-            saveImage: function(src, fileName) { return callAsync("saveImage", { src: String(src || ""), fileName: String(fileName || "") }); }
+            saveImage: function(src, fileName) { return callAsync("saveImage", { src: String(src || ""), fileName: String(fileName || "") }); },
+            readClipboardImage: function() { return callAsync("readClipboardImage"); }
           };
 
           window.__astrorderIOSSyncState = function(patch) {
@@ -298,8 +340,15 @@ struct WebViewContainer: UIViewRepresentable {
                 interfaceType: typeof patch.interfaceType === "string" ? patch.interfaceType : bridgeState.network.interfaceType
               };
             }
+            if (typeof patch.hasClipboardImage === "boolean") {
+              bridgeState.hasClipboardImage = patch.hasClipboardImage;
+            }
+            if (typeof patch.clipboardChangeCount === "number") {
+              bridgeState.clipboardChangeCount = patch.clipboardChangeCount;
+            }
             if (permChanged) {
               try { window.dispatchEvent(new Event("astrorder:notification-settings")); } catch (_) {}
+              try { window.dispatchEvent(new Event("astrorder:ios-notification-permission")); } catch (_) {}
             }
           };
 
@@ -351,16 +400,37 @@ struct WebViewContainer: UIViewRepresentable {
             return (metas[0].getAttribute("content") || "").trim();
           }
 
+          function cssColorToHex(raw) {
+            if (!raw) return "";
+            var trimmed = String(raw).trim();
+            if (/^#[0-9a-fA-F]{3,6}$/.test(trimmed)) return trimmed;
+            var m = trimmed.match(/^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([0-9.]+))?\s*\)$/);
+            if (!m) return "";
+            if (m[4] !== undefined && parseFloat(m[4]) === 0) return "";
+            var toHex = function(n) {
+              var s = Math.max(0, Math.min(255, parseInt(n, 10))).toString(16);
+              return s.length === 1 ? "0" + s : s;
+            };
+            return "#" + toHex(m[1]) + toHex(m[2]) + toHex(m[3]);
+          }
+
           var lastSent = "";
           function syncTheme() {
-            var color = resolveThemeMeta();
             var scheme = "";
+            var color = "";
             try {
               var root = document.documentElement;
               var attrTheme = (root.getAttribute("data-mantine-color-scheme") || root.getAttribute("data-theme") || "").toLowerCase();
               var styleScheme = (root.style && root.style.colorScheme || "").toLowerCase();
               scheme = attrTheme || styleScheme;
+              var targetEl = document.querySelector(".mobile-workspace") || document.body;
+              if (targetEl && window.getComputedStyle) {
+                color = cssColorToHex(window.getComputedStyle(targetEl).backgroundColor);
+              }
             } catch (_) {}
+            if (!color) {
+              color = resolveThemeMeta();
+            }
             var key = color + "|" + scheme;
             if (key === lastSent) return;
             lastSent = key;
@@ -493,6 +563,10 @@ struct WebViewContainer: UIViewRepresentable {
                 encoded = b ? "true" : "false"
             } else if let n = value as? NSNumber {
                 encoded = n.stringValue
+            } else if let dict = value as? [String: Any],
+                      let d = try? JSONSerialization.data(withJSONObject: dict),
+                      let objStr = String(data: d, encoding: .utf8) {
+                encoded = objStr
             } else {
                 encoded = "null"
             }
@@ -573,6 +647,15 @@ struct WebViewContainer: UIViewRepresentable {
                         Self.fireHaptic(ok ? "success" : "error")
                         self?.resolveCallback(callbackId, value: ok)
                     }
+                case "readClipboardImage":
+                    self.readClipboardImage { [weak self] payload in
+                        if let payload {
+                            Self.fireHaptic("success")
+                            self?.resolveCallback(callbackId, value: payload)
+                        } else {
+                            self?.resolveCallback(callbackId, value: NSNull())
+                        }
+                    }
                 case "theme":
                     if let hex = body["color"] as? String, !hex.isEmpty {
                         self.parent.controller.pageThemeHex = hex
@@ -583,6 +666,44 @@ struct WebViewContainer: UIViewRepresentable {
                 default:
                     break
                 }
+            }
+        }
+
+        private func readClipboardImage(completion: @escaping ([String: Any]?) -> Void) {
+            guard UIPasteboard.general.hasImages, let image = UIPasteboard.general.image else {
+                completion(nil)
+                return
+            }
+            DispatchQueue.global(qos: .userInitiated).async {
+                let resized = Self.downscaleImageIfNeeded(image, maxDimension: 2048)
+                guard let jpegData = resized.jpegData(compressionQuality: 0.86) else {
+                    DispatchQueue.main.async { completion(nil) }
+                    return
+                }
+                let b64 = jpegData.base64EncodedString()
+                let stamp = Int(Date().timeIntervalSince1970)
+                let result: [String: Any] = [
+                    "dataUrl": "data:image/jpeg;base64,\(b64)",
+                    "mimeType": "image/jpeg",
+                    "fileName": "clipboard-\(stamp).jpg"
+                ]
+                DispatchQueue.main.async {
+                    completion(result)
+                }
+            }
+        }
+
+        private static func downscaleImageIfNeeded(_ image: UIImage, maxDimension: CGFloat) -> UIImage {
+            let size = image.size
+            let longest = max(size.width, size.height)
+            guard longest > maxDimension, longest > 0 else { return image }
+            let scale = maxDimension / longest
+            let newSize = CGSize(width: floor(size.width * scale), height: floor(size.height * scale))
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            let renderer = UIGraphicsImageRenderer(size: newSize, format: format)
+            return renderer.image { _ in
+                image.draw(in: CGRect(origin: .zero, size: newSize))
             }
         }
 
@@ -677,6 +798,7 @@ struct WebViewContainer: UIViewRepresentable {
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
+                KeyboardAccessoryHelper.apply(to: webView, hide: self.parent.hideKeyboardAccessoryBar)
                 self.parent.controller.loadError = nil
                 self.parent.controller.hasRenderedFirstFrame = true
                 self.parent.controller.flushPendingNavigationIfReady()
@@ -686,6 +808,7 @@ struct WebViewContainer: UIViewRepresentable {
                     networkOnline: NetworkMonitor.shared.isOnline,
                     interfaceType: NetworkMonitor.shared.interfaceType
                 )
+                self.parent.controller.syncClipboardState()
             }
         }
 
@@ -789,7 +912,10 @@ struct WebViewContainer: UIViewRepresentable {
         }
 
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-            webView.reload()
+            DispatchQueue.main.async { [weak self] in
+                self?.parent.controller.hasRenderedFirstFrame = false
+                webView.reload()
+            }
         }
 
         // MARK: - WKDownloadDelegate
@@ -926,6 +1052,54 @@ struct WebViewContainer: UIViewRepresentable {
             }
             return top
         }
+    }
+}
+
+private enum KeyboardAccessoryHelper {
+    private static let subclassName = "AstrorderNoAccessoryWKContentView"
+    private static var originalContentClass: AnyClass? = nil
+
+    @MainActor
+    static func apply(to webView: WKWebView, hide: Bool) {
+        guard let targetView = webView.scrollView.subviews.first(where: {
+            let name = String(cString: class_getName(type(of: $0)))
+            return name.hasPrefix("WKContent") || name == subclassName
+        }) else {
+            return
+        }
+        let currentClass: AnyClass = type(of: targetView)
+        let currentName = String(cString: class_getName(currentClass))
+
+        if !hide {
+            if currentName == subclassName, let orig = originalContentClass {
+                object_setClass(targetView, orig)
+            }
+            return
+        }
+
+        if currentName == subclassName {
+            return
+        }
+
+        if originalContentClass == nil {
+            originalContentClass = currentClass
+        }
+
+        let subClass: AnyClass
+        if let existing = NSClassFromString(subclassName) {
+            subClass = existing
+        } else {
+            guard let allocated = objc_allocateClassPair(currentClass, subclassName, 0) else {
+                return
+            }
+            let nilBlock: @convention(block) (AnyObject) -> AnyObject? = { _ in nil }
+            let imp = imp_implementationWithBlock(nilBlock)
+            let selector = #selector(getter: UIResponder.inputAccessoryView)
+            class_addMethod(allocated, selector, imp, "@@:")
+            objc_registerClassPair(allocated)
+            subClass = allocated
+        }
+        object_setClass(targetView, subClass)
     }
 }
 

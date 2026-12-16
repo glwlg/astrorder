@@ -50,6 +50,9 @@ final class ServerConfigStore: ObservableObject {
     @Published var privacyBlurInSwitcher: Bool = true {
         didSet { persist() }
     }
+    @Published var hideKeyboardAccessoryBar: Bool = true {
+        didSet { persist() }
+    }
 
     private let defaults = UserDefaults.standard
     private let profilesKey = "astrorder.ios.server_profiles.v1"
@@ -58,6 +61,7 @@ final class ServerConfigStore: ObservableObject {
     private let mobileEntryKey = "astrorder.ios.mobile_entry_default.v1"
     private let biometricLockKey = "astrorder.ios.biometric_lock.v1"
     private let privacyBlurKey = "astrorder.ios.privacy_blur.v1"
+    private let hideAccessoryKey = "astrorder.ios.hide_keyboard_accessory.v1"
     private var isHydrating = false
 
     private struct DiskSnapshot: Codable {
@@ -67,6 +71,7 @@ final class ServerConfigStore: ObservableObject {
         var openMobileEntryByDefault: Bool
         var biometricLockEnabled: Bool?
         var privacyBlurInSwitcher: Bool?
+        var hideKeyboardAccessoryBar: Bool?
     }
 
     init() {
@@ -259,6 +264,9 @@ final class ServerConfigStore: ObservableObject {
             if let blur = snap.privacyBlurInSwitcher {
                 privacyBlurInSwitcher = blur
             }
+            if let hideBar = snap.hideKeyboardAccessoryBar {
+                hideKeyboardAccessoryBar = hideBar
+            }
             if !profiles.isEmpty {
                 return
             }
@@ -285,6 +293,9 @@ final class ServerConfigStore: ObservableObject {
         if defaults.object(forKey: privacyBlurKey) != nil {
             privacyBlurInSwitcher = defaults.bool(forKey: privacyBlurKey)
         }
+        if defaults.object(forKey: hideAccessoryKey) != nil {
+            hideKeyboardAccessoryBar = defaults.bool(forKey: hideAccessoryKey)
+        }
     }
 
     private func persist() {
@@ -293,6 +304,7 @@ final class ServerConfigStore: ObservableObject {
         defaults.set(openMobileEntryByDefault, forKey: mobileEntryKey)
         defaults.set(biometricLockEnabled, forKey: biometricLockKey)
         defaults.set(privacyBlurInSwitcher, forKey: privacyBlurKey)
+        defaults.set(hideKeyboardAccessoryBar, forKey: hideAccessoryKey)
         if let data = try? JSONEncoder().encode(profiles) {
             defaults.set(data, forKey: profilesKey)
         }
@@ -310,7 +322,8 @@ final class ServerConfigStore: ObservableObject {
                 voiceBackgroundKeepAlive: voiceBackgroundKeepAlive,
                 openMobileEntryByDefault: openMobileEntryByDefault,
                 biometricLockEnabled: biometricLockEnabled,
-                privacyBlurInSwitcher: privacyBlurInSwitcher
+                privacyBlurInSwitcher: privacyBlurInSwitcher,
+                hideKeyboardAccessoryBar: hideKeyboardAccessoryBar
             )
             if let encoded = try? JSONEncoder().encode(snap) {
                 try? encoded.write(to: fileURL, options: .atomic)

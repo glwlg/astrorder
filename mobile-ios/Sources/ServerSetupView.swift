@@ -260,6 +260,15 @@ struct ServerSetupView: View {
                 AudioSessionManager.shared.setKeepAlivePreference(enabled)
             }
 
+            Toggle(isOn: $store.hideKeyboardAccessoryBar) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("隐藏键盘上方工具栏")
+                    Text("移除 WebKit 默认的 < > 完成灰条，恢复原生聊天输入手感")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
             Toggle(isOn: $store.openMobileEntryByDefault) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("默认进入移动工作台 (/mobile)")
@@ -393,7 +402,7 @@ struct ServerSetupView: View {
             let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
             LabeledContent("原生壳版本", value: "v\(version) (\(build))")
         } footer: {
-            Text("快捷入口：支持长按桌面星序图标直达识海语音/待办/扫码、Siri 快捷指令（「用星序打开识海语音」），也可在右上角菜单点「iOS 原生设置」或三指轻点屏幕随时打开。")
+            Text("快捷入口：支持长按桌面星序图标直达识海语音/待办/扫码、Siri 快捷指令（「用星序打开识海语音」），单点顶部状态栏可回到顶部，双击状态栏或三指轻点随时打开原生设置。")
         }
     }
 
