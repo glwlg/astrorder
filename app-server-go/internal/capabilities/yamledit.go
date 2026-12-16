@@ -30,12 +30,77 @@ func yamlParse(data []byte) (*ast.File, *ast.MappingNode, error) {
 }
 
 func yamlDump(doc *ast.File) ([]byte, error) {
+	// goccy/go-yaml renders an emptied block-style MappingNode/SequenceNode as an
+	// unindented "{}" / "[]" on the next line (e.g. "mcp_servers:\n{}"), which is
+	// invalid YAML. Normalize emptied collections before stringifying.
+	for _, d := range doc.Docs {
+		normalizeEmptyYAMLCollections(d)
+	}
 	data := []byte(doc.String())
 	// Validate the edited tree before the caller writes it to disk.
 	if _, err := parseYAMLMap(data); err != nil {
 		return nil, err
 	}
 	return data, nil
+}
+
+func normalizeEmptyYAMLCollections(node ast.Node) {
+	if node == nil {
+		return
+	}
+	switch n := node.(type) {
+	case *ast.DocumentNode:
+		normalizeEmptyYAMLCollections(n.Body)
+	case *ast.MappingNode:
+		for _, entry := range n.Values {
+			normalizeEmptyYAMLCollections(entry)
+		}
+	case *ast.SequenceNode:
+		for _, item := range n.Values {
+			normalizeEmptyYAMLCollections(item)
+		}
+	case *ast.AnchorNode:
+		normalizeEmptyYAMLCollections(n.Value)
+	case *ast.TagNode:
+		normalizeEmptyYAMLCollections(n.Value)
+	case *ast.MappingKeyNode:
+		normalizeEmptyYAMLCollections(n.Value)
+	case *ast.MappingValueNode:
+		normalizeEmptyYAMLCollections(n.Value)
+		keyTok := n.Key.GetToken()
+		valTok := n.Value.GetToken()
+		if keyTok == nil || valTok == nil || keyTok.Position == nil || valTok.Position == nil {
+			return
+		}
+		var isEmptyBlock bool
+		switch v := n.Value.(type) {
+		case *ast.MappingNode:
+			if len(v.Values) == 0 && !v.IsFlowStyle {
+				v.IsFlowStyle = true
+				isEmptyBlock = true
+			}
+		case *ast.SequenceNode:
+			if len(v.Values) == 0 && !v.IsFlowStyle {
+				v.IsFlowStyle = true
+				isEmptyBlock = true
+			}
+		}
+		if !isEmptyBlock {
+			return
+		}
+		if n.Key.GetComment() != nil {
+			// Keep the empty flow literal on an indented next line so the
+			// inline comment stays attached to the key's colon.
+			if keyTok.Position.IndentLevel >= valTok.Position.IndentLevel {
+				valTok.Position.IndentLevel = keyTok.Position.IndentLevel + 1
+			}
+			valTok.Position.Column = keyTok.Position.Column + 2
+			return
+		}
+		if keyTok.Position.IndentLevel < valTok.Position.IndentLevel {
+			valTok.Position.IndentLevel = keyTok.Position.IndentLevel
+		}
+	}
 }
 
 func mapIndex(m *ast.MappingNode, key string) int {

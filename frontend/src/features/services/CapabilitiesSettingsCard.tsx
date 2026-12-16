@@ -43,6 +43,7 @@ import {
 } from '@tabler/icons-react'
 import { api, type CapabilityDispatchJob } from '../../api/client'
 import { usePluginSettingsStore } from '../plugins/pluginSettingsStore'
+import { MCPGatewayPanel, type AgentMcpCandidate } from './MCPGatewayPanel'
 import './SkillsHub.css'
 
 export interface SkillItem {
@@ -181,7 +182,10 @@ export function CapabilitiesSettingsCard() {
   const [selectedTargetId, setSelectedTargetId] = useState<string>('local')
   const [summary, setSummary] = useState<CapabilityTargetSummary | null>(null)
   const [loading, setLoading] = useState(false)
-  const [activeTab, setActiveTab] = useState<'skills' | 'mcp' | 'plugins' | 'marketplaces'>('skills')
+  const [activeTab, setActiveTab] = useState<'skills' | 'mcp' | 'mcp_gateway' | 'plugins' | 'marketplaces'>('skills')
+  const [mcpGatewayCount, setMcpGatewayCount] = useState<number>(0)
+  const [mcpGatewayCreateNonce, setMcpGatewayCreateNonce] = useState<number>(0)
+  const [pendingGatewayImport, setPendingGatewayImport] = useState<AgentMcpCandidate | null>(null)
 
   // 单一顶层 Agent 视点过滤器
   const [selectedAgent, setSelectedAgent] = useState<string>('all')
@@ -1036,6 +1040,7 @@ export function CapabilitiesSettingsCard() {
               leftSection={<IconPlus size={14} />}
               onClick={() => {
                 if (activeTab === 'mcp') handleOpenAddMcp()
+                else if (activeTab === 'mcp_gateway') setMcpGatewayCreateNonce((n) => n + 1)
                 else if (activeTab === 'plugins') {
                   setPluginInstallMode('install')
                   setPluginInstallOpen(true)
@@ -1048,11 +1053,13 @@ export function CapabilitiesSettingsCard() {
             >
               {activeTab === 'mcp'
                 ? '新建 MCP'
-                : activeTab === 'plugins'
-                  ? '安装插件'
-                  : activeTab === 'marketplaces'
-                    ? '新增市场源'
-                    : '导入技能'}
+                : activeTab === 'mcp_gateway'
+                  ? '新建网关 MCP'
+                  : activeTab === 'plugins'
+                    ? '安装插件'
+                    : activeTab === 'marketplaces'
+                      ? '新增市场源'
+                      : '导入技能'}
             </Button>
           </Group>
         </div>
@@ -1077,6 +1084,16 @@ export function CapabilitiesSettingsCard() {
               <IconLayersLinked size={15} />
               <span>MCP 服务器</span>
               <span className="cap-tab-count">{filteredMcpServers.length}</span>
+            </button>
+
+            <button
+              type="button"
+              className={`capabilities-nav-btn tab-mcp ${activeTab === 'mcp_gateway' ? 'active' : ''}`}
+              onClick={() => setActiveTab('mcp_gateway')}
+            >
+              <IconNetwork size={15} />
+              <span>MCP 网关</span>
+              {mcpGatewayCount > 0 && <span className="cap-tab-count">{mcpGatewayCount}</span>}
             </button>
 
             <button
@@ -1597,6 +1614,11 @@ export function CapabilitiesSettingsCard() {
                               插件: {pluginSourceName(srv.source)}
                             </Badge>
                           )}
+                          {srv.url && srv.url.includes('/mcp/') && (
+                            <Badge size="xs" color="indigo" variant="light">
+                              走星序网关
+                            </Badge>
+                          )}
                         </Group>
                       </div>
 
@@ -1650,9 +1672,33 @@ export function CapabilitiesSettingsCard() {
                       <Text size="xs" c={ping?.ok === false ? 'red' : ping?.ok ? 'teal' : 'dimmed'}>
                         {ping?.loading ? '正在探活...' : ping?.text || '就绪'}
                       </Text>
-                      <Button size="xs" variant="subtle" color="teal" loading={ping?.loading} onClick={() => void handlePingMcp(srv)}>
-                        探活测试
-                      </Button>
+                      <Group gap={6} wrap="nowrap">
+                        {!pluginManaged && srv.url && !srv.url.includes('/mcp/') && (
+                          <Button
+                            size="xs"
+                            variant="subtle"
+                            color="indigo"
+                            leftSection={<IconNetwork size={13} />}
+                            onClick={() => {
+                              setPendingGatewayImport({
+                                target_id: selectedTargetId,
+                                target_name: summary?.target_name || selectedTargetId,
+                                agent: srv.agent,
+                                name: srv.name,
+                                transport: srv.transport,
+                                url: srv.url,
+                                enabled: srv.enabled,
+                              })
+                              setActiveTab('mcp_gateway')
+                            }}
+                          >
+                            纳管到网关
+                          </Button>
+                        )}
+                        <Button size="xs" variant="subtle" color="teal" loading={ping?.loading} onClick={() => void handlePingMcp(srv)}>
+                          探活测试
+                        </Button>
+                      </Group>
                     </Group>
                   </Card>
                 )
@@ -1664,6 +1710,29 @@ export function CapabilitiesSettingsCard() {
               </div>
             )}
           </div>
+        )}
+
+        {/* ===================== TAB 2.5: 星序 MCP 网关 ===================== */}
+        {activeTab === 'mcp_gateway' && (
+          <MCPGatewayPanel
+            targets={targets}
+            currentTargetId={selectedTargetId}
+            currentTargetName={summary?.target_name || selectedTargetId}
+            currentTargetMcps={(summary?.mcp_servers || []).map((srv) => ({
+              target_id: selectedTargetId,
+              target_name: summary?.target_name || selectedTargetId,
+              agent: srv.agent,
+              name: srv.name,
+              transport: srv.transport,
+              url: srv.url,
+              enabled: srv.enabled,
+            }))}
+            createTriggerNonce={mcpGatewayCreateNonce}
+            pendingImport={pendingGatewayImport}
+            onPendingImportHandled={() => setPendingGatewayImport(null)}
+            onGatewayCountChange={setMcpGatewayCount}
+            onAgentConfigsChanged={() => void loadTargetCapabilities(selectedTargetId)}
+          />
         )}
 
         {/* ===================== TAB 3: 复合插件管理 ===================== */}
