@@ -403,15 +403,22 @@ struct WebViewContainer: UIViewRepresentable {
           function cssColorToHex(raw) {
             if (!raw) return "";
             var trimmed = String(raw).trim();
-            if (/^#[0-9a-fA-F]{3,6}$/.test(trimmed)) return trimmed;
-            var m = trimmed.match(/^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([0-9.]+))?\s*\)$/);
-            if (!m) return "";
-            if (m[4] !== undefined && parseFloat(m[4]) === 0) return "";
+            if (trimmed.charAt(0) === "#" && (trimmed.length === 4 || trimmed.length === 7)) return trimmed;
+            var lower = trimmed.toLowerCase();
+            if (lower.indexOf("rgb(") !== 0 && lower.indexOf("rgba(") !== 0) return "";
+            var open = trimmed.indexOf("(");
+            var close = trimmed.lastIndexOf(")");
+            if (open < 0 || close <= open) return "";
+            var parts = trimmed.slice(open + 1, close).split(",");
+            if (parts.length < 3) return "";
+            if (parts.length >= 4 && parseFloat(parts[3]) === 0) return "";
             var toHex = function(n) {
-              var s = Math.max(0, Math.min(255, parseInt(n, 10))).toString(16);
+              var v = parseInt(n, 10);
+              if (isNaN(v)) return "00";
+              var s = Math.max(0, Math.min(255, v)).toString(16);
               return s.length === 1 ? "0" + s : s;
             };
-            return "#" + toHex(m[1]) + toHex(m[2]) + toHex(m[3]);
+            return "#" + toHex(parts[0]) + toHex(parts[1]) + toHex(parts[2]);
           }
 
           var lastSent = "";
@@ -1093,7 +1100,7 @@ private enum KeyboardAccessoryHelper {
                 return
             }
             let nilBlock: @convention(block) (AnyObject) -> AnyObject? = { _ in nil }
-            let imp = imp_implementationWithBlock(nilBlock)
+            let imp = imp_implementationWithBlock(nilBlock as Any)
             let selector = #selector(getter: UIResponder.inputAccessoryView)
             class_addMethod(allocated, selector, imp, "@@:")
             objc_registerClassPair(allocated)
