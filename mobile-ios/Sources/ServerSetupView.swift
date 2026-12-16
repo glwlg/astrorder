@@ -1,7 +1,11 @@
 import SwiftUI
+import UIKit
 
 struct ServerSetupView: View {
     @ObservedObject var store: ServerConfigStore
+    @ObservedObject private var notificationManager = NotificationManager.shared
+    @ObservedObject private var networkMonitor = NetworkMonitor.shared
+
     let isSheet: Bool
     let currentURL: URL?
     let onConnect: (ServerProfile, URL) -> Void
@@ -51,6 +55,9 @@ struct ServerSetupView: View {
                     }
                 }
             }
+            .onAppear {
+                notificationManager.refreshStatus()
+            }
             .sheet(isPresented: $showQRScanner) {
                 QRScannerSheet { payload in
                     handleScannedPayload(payload)
@@ -82,7 +89,7 @@ struct ServerSetupView: View {
                 Text("星序 · Astrorder")
                     .font(.title2.weight(.bold))
 
-                Text("输入你部署的星序服务地址，或直接扫描桌面端二维码一键接入。后续星序服务端升级时，本 App 会自动同步最新版界面，无需重新自签。")
+                Text("输入或扫描电脑端「设置 → 网络与远程访问」中的星序直连二维码即可接入。后续服务端升级自动同步，无需重装 IPA。")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
@@ -144,7 +151,7 @@ struct ServerSetupView: View {
         } header: {
             Text(isSheet ? "添加或切换星序地址" : "星序服务器地址")
         } footer: {
-            Text("支持公网 HTTPS、Tailscale / 局域网 IP，也支持直接扫星序桌面端生成的登录二维码。")
+            Text("支持公网 HTTPS、Tailscale / 局域网 IP，也支持直接扫电脑端直连二维码或登录码。")
         }
     }
 
@@ -197,6 +204,49 @@ struct ServerSetupView: View {
 
     private var nativeOptionsSection: some View {
         Section {
+            // Native iOS System Notification status & quick action
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("iOS 原生系统通知与角标")
+                    Text(notificationStatusSubtitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                switch notificationManager.authorizationStatus {
+                case .authorized, .provisional, .ephemeral:
+                    Button("发送测试") {
+                        notificationManager.scheduleNotification(
+                            id: "astrorder-native-test-\(Int(Date().timeIntervalSince1970))",
+                            title: "星序 · 原生通知已就绪",
+                            body: "待审批、任务完成与失败提醒都会通过 iOS 系统横幅推送。",
+                            targetPath: "/mobile",
+                            forceForeground: true
+                        ) { ok in
+                            statusBanner = ok ? "测试通知已发送" : "发送测试通知失败"
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                case .denied:
+                    Button("去系统开启") {
+                        if let url = URL(string: UIApplication.openSettingsURLString) {
+                            UIApplication.shared.open(url)
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                default:
+                    Button("立即开启") {
+                        notificationManager.requestPermission { state in
+                            statusBanner = state == "granted" ? "已开启 iOS 原生通知" : "未获得通知权限"
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                }
+            }
+
             Toggle(isOn: $store.voiceBackgroundKeepAlive) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("语音与识海后台音频保活")
@@ -238,8 +288,30 @@ struct ServerSetupView: View {
         }
     }
 
+    private var notificationStatusSubtitle: String {
+        switch notificationManager.authorizationStatus {
+        case .authorized, .provisional, .ephemeral:
+            return "已授权 · 实时同步审批、任务提醒与图标红点"
+        case .denied:
+            return "系统设置中已关闭通知，点击右侧前往开启"
+        default:
+            return "开启后可接收原生横幅通知并点击直达会话"
+        }
+    }
+
     private var quickActionsSection: some View {
         Section("当前会话操作") {
+            LabeledContent("当前网络") {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(networkMonitor.isOnline ? Color.green : Color.orange)
+                        .frame(width: 8, height: 8)
+                    Text(networkMonitor.displayLabel)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
             if let currentURL {
                 LabeledContent("当前页面") {
                     Text(currentURL.absoluteString)
@@ -267,7 +339,7 @@ struct ServerSetupView: View {
             Button {
                 showQRScanner = true
             } label: {
-                Label("扫描桌面登录 / 配对二维码", systemImage: "qrcode.viewfinder")
+                Label("扫描星序直连 / 登录二维码", systemImage: "qrcode.viewfinder")
             }
 
             Button {
@@ -291,7 +363,7 @@ struct ServerSetupView: View {
             let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
             LabeledContent("原生壳版本", value: "v\(version) (\(build))")
         } footer: {
-            Text("快捷手势：进入星序全屏界面后，三指轻点屏幕任意位置或双击顶部状态栏，即可随时唤出此设置面板。")
+            Text("快捷入口：可在星序右上角菜单点击「iOS 原生设置」，或三指轻点屏幕 / 双击顶部状态栏随时打开。")
         }
     }
 

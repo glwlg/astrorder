@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import WebKit
+import Photos
 import Combine
 
 @MainActor
@@ -8,6 +9,7 @@ final class WebViewController: ObservableObject {
     weak var webView: WKWebView?
 
     @Published var isLoading: Bool = false
+    @Published var hasRenderedFirstFrame: Bool = false
     @Published var estimatedProgress: Double = 0
     @Published var loadError: String? = nil
     @Published var currentURL: URL? = nil
@@ -15,6 +17,8 @@ final class WebViewController: ObservableObject {
     @Published var pageColorScheme: String? = nil
 
     private var lastRequestedURL: URL?
+    private var pendingNavigationPath: String?
+    private var desiredIdleTimerDisabled: Bool = false
 
     func load(url: URL) {
         loadError = nil
@@ -37,6 +41,69 @@ final class WebViewController: ObservableObject {
                 webView.load(URLRequest(url: fallback))
             }
         }
+    }
+
+    func navigateToPath(_ rawPath: String) {
+        let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        guard let webView, hasRenderedFirstFrame else {
+            pendingNavigationPath = trimmed
+            return
+        }
+        pendingNavigationPath = nil
+        if let jsonData = try? JSONSerialization.data(withJSONObject: ["to": trimmed]),
+           let jsonStr = String(data: jsonData, encoding: .utf8) {
+            let js = "window.dispatchEvent(new CustomEvent('astrorder:navigate', { detail: \(jsonStr) }));"
+            webView.evaluateJavaScript(js, completionHandler: nil)
+        }
+    }
+
+    func flushPendingNavigationIfReady() {
+        guard hasRenderedFirstFrame, let path = pendingNavigationPath else { return }
+        navigateToPath(path)
+    }
+
+    func syncNativeState(
+        notificationPermission: String,
+        isForeground: Bool,
+        networkOnline: Bool,
+        interfaceType: String
+    ) {
+        guard let webView else { return }
+        let payload: [String: Any] = [
+            "notificationPermission": notificationPermission,
+            "isForeground": isForeground,
+            "networkOnline": networkOnline,
+            "interfaceType": interfaceType
+        ]
+        if let data = try? JSONSerialization.data(withJSONObject: payload),
+           let jsonStr = String(data: data, encoding: .utf8) {
+            let js = "window.__astrorderIOSSyncState && window.__astrorderIOSSyncState(\(jsonStr));"
+            webView.evaluateJavaScript(js, completionHandler: nil)
+        }
+    }
+
+    func notifyNetworkChanged(online: Bool, interfaceType: String) {
+        guard let webView else { return }
+        let payload: [String: Any] = ["online": online, "interfaceType": interfaceType]
+        if let data = try? JSONSerialization.data(withJSONObject: payload),
+           let jsonStr = String(data: data, encoding: .utf8) {
+            let js = """
+            window.__astrorderIOSSyncState && window.__astrorderIOSSyncState({ networkOnline: \(online ? "true" : "false"), interfaceType: "\(interfaceType)" });
+            window.dispatchEvent(new CustomEvent('astrorder:ios-network-change', { detail: \(jsonStr) }));
+            \(online ? "window.dispatchEvent(new Event('online'));" : "window.dispatchEvent(new Event('offline'));")
+            """
+            webView.evaluateJavaScript(js, completionHandler: nil)
+        }
+    }
+
+    func setIdleTimerDisabled(_ disabled: Bool, appIsActive: Bool) {
+        desiredIdleTimerDisabled = disabled
+        UIApplication.shared.isIdleTimerDisabled = appIsActive && disabled
+    }
+
+    func syncIdleTimerForScene(active: Bool) {
+        UIApplication.shared.isIdleTimerDisabled = active && desiredIdleTimerDisabled
     }
 
     func clearCache(includeCookiesAndStorage: Bool, completion: @escaping () -> Void) {
@@ -67,7 +134,9 @@ struct WebViewContainer: UIViewRepresentable {
     let onRequestQRScan: () -> Void
     let onOpenExternalURL: (URL) -> Void
     let onFileDownloaded: (URL) -> Void
+    let onShareItems: ([Any]) -> Void
     let onAudioKeepAliveHint: (Bool) -> Void
+    let onIdleTimerChange: (Bool) -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator(parent: self)
@@ -89,8 +158,17 @@ struct WebViewContainer: UIViewRepresentable {
         let weakHandler = WeakScriptMessageHandler(target: context.coordinator)
         userContentController.add(weakHandler, name: "astrorderIOS")
 
+        let initialPerm = NotificationManager.shared.webPermissionString
+        let initialOnline = NetworkMonitor.shared.isOnline
+        let initialIface = NetworkMonitor.shared.interfaceType
+
         let bridgeScript = WKUserScript(
-            source: Self.bridgeJavaScript(version: appVersion),
+            source: Self.bridgeJavaScript(
+                version: appVersion,
+                notificationPermission: initialPerm,
+                networkOnline: initialOnline,
+                interfaceType: initialIface
+            ),
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true
         )
@@ -143,24 +221,116 @@ struct WebViewContainer: UIViewRepresentable {
         uiView.configuration.userContentController.removeScriptMessageHandler(forName: "astrorderIOS")
     }
 
-    private static func bridgeJavaScript(version: String) -> String {
+    private static func bridgeJavaScript(
+        version: String,
+        notificationPermission: String,
+        networkOnline: Bool,
+        interfaceType: String
+    ) -> String {
         """
         (function() {
-          if (window.astrorderIOS) return;
+          if (window.astrorderIOS && window.astrorderIOS.isNativeShell) return;
+          var cbSeq = 1;
+          var callbacks = Object.create(null);
+
           function post(payload) {
             try {
               window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.astrorderIOS &&
                 window.webkit.messageHandlers.astrorderIOS.postMessage(payload);
             } catch (_) {}
           }
-          window.astrorderIOS = Object.freeze({
+
+          function callAsync(type, payload) {
+            return new Promise(function(resolve) {
+              var id = "cb_" + (cbSeq++);
+              callbacks[id] = resolve;
+              var msg = Object.assign({ type: type, callbackId: id }, payload || {});
+              post(msg);
+              setTimeout(function() {
+                if (callbacks[id]) {
+                  delete callbacks[id];
+                  resolve(false);
+                }
+              }, 20000);
+            });
+          }
+
+          window.__astrorderIOSResolve = function(id, value) {
+            var fn = callbacks[id];
+            if (fn) {
+              delete callbacks[id];
+              try { fn(value); } catch (_) {}
+            }
+          };
+
+          var bridgeState = {
             version: "\(version)",
             isNativeShell: true,
+            notificationPermission: "\(notificationPermission)",
+            isForeground: true,
+            network: { online: \(networkOnline ? "true" : "false"), interfaceType: "\(interfaceType)" },
             openSettings: function() { post({ type: "openSettings" }); },
             scanQR: function() { post({ type: "scanQR" }); },
+            signalReady: function() { post({ type: "ready" }); },
             setAudioKeepAlive: function(enabled) { post({ type: "audioKeepAlive", enabled: Boolean(enabled) }); },
-            haptic: function(style) { post({ type: "haptic", style: String(style || "light") }); }
-          });
+            setIdleTimerDisabled: function(disabled) { post({ type: "idleTimer", disabled: Boolean(disabled) }); },
+            setBadge: function(count) { post({ type: "setBadge", count: Number(count) || 0 }); },
+            haptic: function(style) { post({ type: "haptic", style: String(style || "light") }); },
+            requestNotificationPermission: function() { return callAsync("requestNotificationPermission"); },
+            notify: function(notice) { return callAsync("notify", notice || {}); },
+            share: function(opts) { return callAsync("share", opts || {}); },
+            saveImage: function(src, fileName) { return callAsync("saveImage", { src: String(src || ""), fileName: String(fileName || "") }); }
+          };
+
+          window.__astrorderIOSSyncState = function(patch) {
+            if (!patch || typeof patch !== "object") return;
+            var permChanged = false;
+            if (typeof patch.notificationPermission === "string" && patch.notificationPermission !== bridgeState.notificationPermission) {
+              bridgeState.notificationPermission = patch.notificationPermission;
+              permChanged = true;
+            }
+            if (typeof patch.isForeground === "boolean") {
+              bridgeState.isForeground = patch.isForeground;
+            }
+            if (typeof patch.networkOnline === "boolean") {
+              bridgeState.network = {
+                online: patch.networkOnline,
+                interfaceType: typeof patch.interfaceType === "string" ? patch.interfaceType : bridgeState.network.interfaceType
+              };
+            }
+            if (permChanged) {
+              try { window.dispatchEvent(new Event("astrorder:notification-settings")); } catch (_) {}
+            }
+          };
+
+          window.astrorderIOS = bridgeState;
+
+          // Polyfill navigator.vibrate -> native iOS Taptic Engine (iOS WebKit lacks Vibration API).
+          try {
+            var vibrateImpl = function(pattern) {
+              if (!pattern) return false;
+              var style = "light";
+              if (Array.isArray(pattern)) {
+                var first = Number(pattern[0] || 0);
+                if (first <= 0) return false;
+                style = pattern.length >= 3 ? "success" : (first > 40 ? "heavy" : "medium");
+              } else {
+                var ms = Number(pattern);
+                if (ms <= 0) return false;
+                if (ms <= 15) style = "selection";
+                else if (ms <= 35) style = "light";
+                else if (ms <= 70) style = "medium";
+                else style = "heavy";
+              }
+              post({ type: "haptic", style: style });
+              return true;
+            };
+            Object.defineProperty(navigator, "vibrate", {
+              value: vibrateImpl,
+              configurable: true,
+              writable: true
+            });
+          } catch (_) {}
 
           function resolveThemeMeta() {
             var metas = Array.prototype.slice.call(document.querySelectorAll('meta[name="theme-color"]'));
@@ -210,7 +380,10 @@ struct WebViewContainer: UIViewRepresentable {
           } else {
             attachObserver();
           }
-          window.addEventListener("load", syncTheme);
+          window.addEventListener("load", function() {
+            syncTheme();
+            post({ type: "ready" });
+          });
         })();
         """
     }
@@ -255,9 +428,73 @@ struct WebViewContainer: UIViewRepresentable {
 
         @objc func handleThreeFingerTap(_ recognizer: UITapGestureRecognizer) {
             guard recognizer.state == .ended else { return }
-            let impact = UIImpactFeedbackGenerator(style: .medium)
-            impact.impactOccurred()
+            Self.fireHaptic("medium")
             parent.onOpenSettings()
+        }
+
+        private static func fireHaptic(_ style: String) {
+            switch style.lowercased() {
+            case "selection":
+                let g = UISelectionFeedbackGenerator()
+                g.prepare()
+                g.selectionChanged()
+            case "success":
+                let g = UINotificationFeedbackGenerator()
+                g.prepare()
+                g.notificationOccurred(.success)
+            case "warning":
+                let g = UINotificationFeedbackGenerator()
+                g.prepare()
+                g.notificationOccurred(.warning)
+            case "error":
+                let g = UINotificationFeedbackGenerator()
+                g.prepare()
+                g.notificationOccurred(.error)
+            case "heavy":
+                let g = UIImpactFeedbackGenerator(style: .heavy)
+                g.prepare()
+                g.impactOccurred()
+            case "medium":
+                let g = UIImpactFeedbackGenerator(style: .medium)
+                g.prepare()
+                g.impactOccurred()
+            case "rigid":
+                let g = UIImpactFeedbackGenerator(style: .rigid)
+                g.prepare()
+                g.impactOccurred()
+            case "soft":
+                let g = UIImpactFeedbackGenerator(style: .soft)
+                g.prepare()
+                g.impactOccurred()
+            default:
+                let g = UIImpactFeedbackGenerator(style: .light)
+                g.prepare()
+                g.impactOccurred()
+            }
+        }
+
+        private func resolveCallback(_ callbackId: String?, value: Any) {
+            guard let callbackId, !callbackId.isEmpty, let webView = parent.controller.webView else { return }
+            let encoded: String
+            if let str = value as? String {
+                if let d = try? JSONSerialization.data(withJSONObject: [str]),
+                   let arr = String(data: d, encoding: .utf8),
+                   arr.count >= 2 {
+                    encoded = String(arr.dropFirst().dropLast())
+                } else {
+                    encoded = "\"\""
+                }
+            } else if let b = value as? Bool {
+                encoded = b ? "true" : "false"
+            } else if let n = value as? NSNumber {
+                encoded = n.stringValue
+            } else {
+                encoded = "null"
+            }
+            let js = "window.__astrorderIOSResolve && window.__astrorderIOSResolve(\"\(callbackId)\", \(encoded));"
+            DispatchQueue.main.async {
+                webView.evaluateJavaScript(js, completionHandler: nil)
+            }
         }
 
         // MARK: - WKScriptMessageHandler
@@ -267,6 +504,7 @@ struct WebViewContainer: UIViewRepresentable {
                   let type = body["type"] as? String else {
                 return
             }
+            let callbackId = body["callbackId"] as? String
 
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
@@ -275,18 +513,61 @@ struct WebViewContainer: UIViewRepresentable {
                     self.parent.onOpenSettings()
                 case "scanQR":
                     self.parent.onRequestQRScan()
+                case "ready":
+                    self.parent.controller.hasRenderedFirstFrame = true
+                    self.parent.controller.flushPendingNavigationIfReady()
                 case "audioKeepAlive":
                     let enabled = body["enabled"] as? Bool ?? true
                     self.parent.onAudioKeepAliveHint(enabled)
+                case "idleTimer":
+                    let disabled = body["disabled"] as? Bool ?? false
+                    self.parent.onIdleTimerChange(disabled)
+                case "setBadge":
+                    let count = body["count"] as? Int ?? Int(body["count"] as? Double ?? 0)
+                    NotificationManager.shared.setBadgeCount(count)
                 case "haptic":
-                    let style = (body["style"] as? String ?? "light").lowercased()
-                    let generator: UIImpactFeedbackGenerator
-                    switch style {
-                    case "heavy": generator = UIImpactFeedbackGenerator(style: .heavy)
-                    case "medium": generator = UIImpactFeedbackGenerator(style: .medium)
-                    default: generator = UIImpactFeedbackGenerator(style: .light)
+                    Self.fireHaptic(body["style"] as? String ?? "light")
+                case "requestNotificationPermission":
+                    NotificationManager.shared.requestPermission { [weak self] state in
+                        self?.resolveCallback(callbackId, value: state)
                     }
-                    generator.impactOccurred()
+                case "notify":
+                    let title = body["title"] as? String ?? "星序"
+                    let msgBody = body["body"] as? String ?? ""
+                    let tag = body["tag"] as? String ?? ""
+                    let targetUrl = body["url"] as? String
+                    let force = body["force"] as? Bool ?? false
+                    NotificationManager.shared.scheduleNotification(
+                        id: tag,
+                        title: title,
+                        body: msgBody,
+                        targetPath: targetUrl,
+                        forceForeground: force
+                    ) { [weak self] accepted in
+                        self?.resolveCallback(callbackId, value: accepted)
+                    }
+                case "share":
+                    var items: [Any] = []
+                    if let text = body["text"] as? String, !text.isEmpty {
+                        items.append(text)
+                    }
+                    if let rawURL = body["url"] as? String, !rawURL.isEmpty, let url = URL(string: rawURL) {
+                        items.append(url)
+                    } else if let title = body["title"] as? String, !title.isEmpty, items.isEmpty {
+                        items.append(title)
+                    }
+                    if items.isEmpty {
+                        self.resolveCallback(callbackId, value: false)
+                    } else {
+                        self.parent.onShareItems(items)
+                        self.resolveCallback(callbackId, value: true)
+                    }
+                case "saveImage":
+                    let src = body["src"] as? String ?? ""
+                    self.saveImageToPhotoLibrary(src: src) { [weak self] ok in
+                        Self.fireHaptic(ok ? "success" : "error")
+                        self?.resolveCallback(callbackId, value: ok)
+                    }
                 case "theme":
                     if let hex = body["color"] as? String, !hex.isEmpty {
                         self.parent.controller.pageThemeHex = hex
@@ -300,6 +581,87 @@ struct WebViewContainer: UIViewRepresentable {
             }
         }
 
+        private func saveImageToPhotoLibrary(src: String, completion: @escaping (Bool) -> Void) {
+            let trimmed = src.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else {
+                completion(false)
+                return
+            }
+
+            // 1. Handle data:image/...;base64,... directly
+            if trimmed.lowercased().hasPrefix("data:"),
+               let commaIdx = trimmed.firstIndex(of: ",") {
+                let b64 = String(trimmed[trimmed.index(after: commaIdx)...])
+                guard let data = Data(base64Encoded: b64, options: .ignoreUnknownCharacters) else {
+                    completion(false)
+                    return
+                }
+                Self.writeImageDataToPhotos(data, completion: completion)
+                return
+            }
+
+            // 2. Resolve relative URLs against current WebView URL and attach WKWebView cookies
+            let base = parent.controller.currentURL ?? parent.initialURL
+            guard let resolvedURL = URL(string: trimmed, relativeTo: base)?.absoluteURL else {
+                completion(false)
+                return
+            }
+
+            guard let webView = parent.controller.webView else {
+                completion(false)
+                return
+            }
+            let trustedHost = parent.trustedHost?.lowercased()
+            let allowSelfSigned = parent.trustSelfSignedTLS
+
+            webView.configuration.websiteDataStore.httpCookieStore.getAllCookies { cookies in
+                var request = URLRequest(url: resolvedURL)
+                let matching = cookies.filter { cookie in
+                    guard let host = resolvedURL.host?.lowercased() else { return false }
+                    let domain = cookie.domain.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
+                    return host == domain || host.hasSuffix("." + domain)
+                }
+                if !matching.isEmpty {
+                    let headers = HTTPCookie.requestHeaderFields(with: matching)
+                    for (k, v) in headers {
+                        request.setValue(v, forHTTPHeaderField: k)
+                    }
+                }
+
+                let delegate = SelfSignedDownloadDelegate(
+                    trustedHost: trustedHost,
+                    trustSelfSigned: allowSelfSigned
+                )
+                let session = URLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
+                session.dataTask(with: request) { data, response, error in
+                    session.finishTasksAndInvalidate()
+                    guard error == nil,
+                          let http = response as? HTTPURLResponse,
+                          (200...299).contains(http.statusCode),
+                          let data, !data.isEmpty else {
+                        DispatchQueue.main.async { completion(false) }
+                        return
+                    }
+                    Self.writeImageDataToPhotos(data, completion: completion)
+                }.resume()
+            }
+        }
+
+        private static func writeImageDataToPhotos(_ data: Data, completion: @escaping (Bool) -> Void) {
+            PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
+                guard status == .authorized || status == .limited else {
+                    DispatchQueue.main.async { completion(false) }
+                    return
+                }
+                PHPhotoLibrary.shared().performChanges({
+                    let req = PHAssetCreationRequest.forAsset()
+                    req.addResource(with: .photo, data: data, options: nil)
+                }) { success, _ in
+                    DispatchQueue.main.async { completion(success) }
+                }
+            }
+        }
+
         // MARK: - WKNavigationDelegate
         func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
             DispatchQueue.main.async { [weak self] in
@@ -309,7 +671,16 @@ struct WebViewContainer: UIViewRepresentable {
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             DispatchQueue.main.async { [weak self] in
-                self?.parent.controller.loadError = nil
+                guard let self else { return }
+                self.parent.controller.loadError = nil
+                self.parent.controller.hasRenderedFirstFrame = true
+                self.parent.controller.flushPendingNavigationIfReady()
+                self.parent.controller.syncNativeState(
+                    notificationPermission: NotificationManager.shared.webPermissionString,
+                    isForeground: true,
+                    networkOnline: NetworkMonitor.shared.isOnline,
+                    interfaceType: NetworkMonitor.shared.interfaceType
+                )
             }
         }
 
@@ -323,7 +694,6 @@ struct WebViewContainer: UIViewRepresentable {
 
         private func handleLoadError(_ error: Error) {
             let nsErr = error as NSError
-            // Ignore benign cancellations and frame-load-interrupted (download handoff).
             if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled {
                 return
             }
@@ -331,6 +701,7 @@ struct WebViewContainer: UIViewRepresentable {
                 return
             }
             DispatchQueue.main.async { [weak self] in
+                self?.parent.controller.hasRenderedFirstFrame = true
                 self?.parent.controller.loadError = nsErr.localizedDescription
             }
         }
@@ -364,7 +735,6 @@ struct WebViewContainer: UIViewRepresentable {
                 return
             }
 
-            // Open external links clicked by user in native SFSafariViewController when targeting a new window
             if navigationAction.targetFrame == nil {
                 if isTrustedHost(url.host) {
                     webView.load(navigationAction.request)
@@ -551,6 +921,32 @@ struct WebViewContainer: UIViewRepresentable {
             }
             return top
         }
+    }
+}
+
+private final class SelfSignedDownloadDelegate: NSObject, URLSessionDelegate {
+    let trustedHost: String?
+    let trustSelfSigned: Bool
+
+    init(trustedHost: String?, trustSelfSigned: Bool) {
+        self.trustedHost = trustedHost
+        self.trustSelfSigned = trustSelfSigned
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        didReceive challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+              trustSelfSigned,
+              let trustedHost, !trustedHost.isEmpty,
+              challenge.protectionSpace.host.lowercased() == trustedHost,
+              let trust = challenge.protectionSpace.serverTrust else {
+            completionHandler(.performDefaultHandling, nil)
+            return
+        }
+        completionHandler(.useCredential, URLCredential(trust: trust))
     }
 }
 

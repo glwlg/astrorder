@@ -4,13 +4,16 @@ import UIKit
 
 struct ContentView: View {
     @EnvironmentObject private var store: ServerConfigStore
+    @Environment(\.scenePhase) private var scenePhase
     @StateObject private var webController = WebViewController()
+    @ObservedObject private var networkMonitor = NetworkMonitor.shared
 
     @State private var showSettingsSheet = false
     @State private var showQRScanner = false
     @State private var externalSafariURL: IdentifiableURL? = nil
-    @State private var downloadedFileURL: IdentifiableURL? = nil
+    @State private var sharePayload: SharePayload? = nil
     @State private var activeLaunchURL: URL? = nil
+    @State private var launchVeilDismissed = false
 
     var body: some View {
         Group {
@@ -24,6 +27,8 @@ struct ContentView: View {
                     currentURL: nil,
                     onConnect: { _, launchURL in
                         activeLaunchURL = launchURL
+                        launchVeilDismissed = false
+                        webController.hasRenderedFirstFrame = false
                         webController.load(url: launchURL)
                     },
                     onReload: nil,
@@ -33,9 +38,32 @@ struct ContentView: View {
             }
         }
         .preferredColorScheme(resolvedColorScheme)
+        .onAppear {
+            wireNativeDelegates()
+        }
         .onChange(of: store.activeProfileID) { newID in
             if newID == nil {
                 activeLaunchURL = nil
+            }
+        }
+        .onChange(of: scenePhase) { phase in
+            let isActive = (phase == .active)
+            webController.syncIdleTimerForScene(active: isActive)
+            if isActive {
+                NotificationManager.shared.refreshStatus()
+            }
+            webController.syncNativeState(
+                notificationPermission: NotificationManager.shared.webPermissionString,
+                isForeground: isActive,
+                networkOnline: networkMonitor.isOnline,
+                interfaceType: networkMonitor.interfaceType
+            )
+        }
+        .onChange(of: webController.hasRenderedFirstFrame) { rendered in
+            if rendered {
+                withAnimation(.easeOut(duration: 0.24)) {
+                    launchVeilDismissed = true
+                }
             }
         }
         .sheet(isPresented: $showSettingsSheet) {
@@ -65,7 +93,20 @@ struct ContentView: View {
         }
         .sheet(isPresented: $showQRScanner) {
             QRScannerSheet { payload in
-                if let result = store.upsertAndActivate(rawInput: payload) {
+                let trimmed = payload.trimmingCharacters(in: .whitespacesAndNewlines)
+                if let comps = URLComponents(string: trimmed),
+                   comps.path == "/auth/qr",
+                   let activeProfile = store.activeProfile,
+                   var target = URLComponents(string: activeProfile.baseURL) {
+                    target.path = "/auth/qr"
+                    target.query = comps.query
+                    target.fragment = comps.fragment
+                    if let targetURL = target.url {
+                        webController.load(url: targetURL)
+                        return
+                    }
+                }
+                if let result = store.upsertAndActivate(rawInput: trimmed) {
                     activeLaunchURL = result.launchURL
                     webController.load(url: result.launchURL)
                 }
@@ -75,8 +116,32 @@ struct ContentView: View {
             SafariSheetView(url: item.url)
                 .ignoresSafeArea()
         }
-        .sheet(item: $downloadedFileURL) { item in
-            ActivityShareSheet(items: [item.url])
+        .sheet(item: $sharePayload) { payload in
+            ActivityShareSheet(items: payload.items)
+        }
+    }
+
+    private func wireNativeDelegates() {
+        NotificationManager.shared.onStatusChanged = { perm in
+            webController.syncNativeState(
+                notificationPermission: perm,
+                isForeground: scenePhase == .active,
+                networkOnline: networkMonitor.isOnline,
+                interfaceType: networkMonitor.interfaceType
+            )
+        }
+        NotificationManager.shared.onOpenTargetPath = { path in
+            webController.navigateToPath(path)
+        }
+        if let pending = NotificationManager.shared.consumePendingTargetPath() {
+            webController.navigateToPath(pending)
+        }
+
+        networkMonitor.onNetworkChanged = { online, iface, recoveredFromOffline in
+            webController.notifyNetworkChanged(online: online, interfaceType: iface)
+            if recoveredFromOffline && webController.loadError != nil {
+                webController.reload()
+            }
         }
     }
 
@@ -97,18 +162,38 @@ struct ContentView: View {
                         externalSafariURL = IdentifiableURL(url: extURL)
                     },
                     onFileDownloaded: { fileURL in
-                        downloadedFileURL = IdentifiableURL(url: fileURL)
+                        sharePayload = SharePayload(items: [fileURL])
+                    },
+                    onShareItems: { items in
+                        sharePayload = SharePayload(items: items)
                     },
                     onAudioKeepAliveHint: { enabled in
                         if store.voiceBackgroundKeepAlive {
                             AudioSessionManager.shared.apply(keepAlive: enabled)
                         }
+                    },
+                    onIdleTimerChange: { disabled in
+                        webController.setIdleTimerDisabled(disabled, appIsActive: scenePhase == .active)
                     }
                 )
                 .ignoresSafeArea(.container, edges: [.top, .bottom, .leading, .trailing])
 
+                // Smooth native launch veil eliminates any WebView cold-boot white flash.
+                if !launchVeilDismissed && webController.loadError == nil {
+                    launchVeilOverlay
+                        .transition(.opacity)
+                        .task {
+                            try? await Task.sleep(nanoseconds: 3_500_000_000)
+                            if !launchVeilDismissed {
+                                withAnimation(.easeOut(duration: 0.25)) {
+                                    launchVeilDismissed = true
+                                }
+                            }
+                        }
+                }
+
                 // Subtle loading progress indicator at top edge
-                if webController.isLoading && webController.estimatedProgress > 0 && webController.estimatedProgress < 0.99 {
+                if launchVeilDismissed && webController.isLoading && webController.estimatedProgress > 0 && webController.estimatedProgress < 0.99 {
                     ProgressView(value: webController.estimatedProgress)
                         .progressViewStyle(.linear)
                         .tint(.accentColor)
@@ -137,6 +222,26 @@ struct ContentView: View {
         }
     }
 
+    private var launchVeilOverlay: some View {
+        ZStack {
+            Color("LaunchBackground").ignoresSafeArea()
+            VStack(spacing: 14) {
+                Image("BrandMark")
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 68, height: 68)
+                    .shadow(color: Color.accentColor.opacity(0.28), radius: 18, y: 6)
+                Text("星序")
+                    .font(.headline.weight(.semibold))
+                    .foregroundStyle(.primary.opacity(0.86))
+                ProgressView()
+                    .controlSize(.small)
+                    .padding(.top, 2)
+            }
+        }
+        .allowsHitTesting(false)
+    }
+
     private func offlineOverlay(profile: ServerProfile, errorText: String) -> some View {
         ZStack {
             shellBackgroundColor.opacity(0.96).ignoresSafeArea()
@@ -147,7 +252,7 @@ struct ContentView: View {
                     .frame(width: 64, height: 64)
                     .opacity(0.9)
 
-                Text("无法连接到星序服务端")
+                Text(networkMonitor.isOnline ? "无法连接到星序服务端" : "当前网络已断开")
                     .font(.title3.weight(.semibold))
 
                 Text(profile.baseURL)
@@ -210,6 +315,11 @@ struct ContentView: View {
 private struct IdentifiableURL: Identifiable {
     let id = UUID()
     let url: URL
+}
+
+private struct SharePayload: Identifiable {
+    let id = UUID()
+    let items: [Any]
 }
 
 private struct SafariSheetView: UIViewControllerRepresentable {
