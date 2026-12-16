@@ -44,12 +44,20 @@ final class ServerConfigStore: ObservableObject {
     @Published var openMobileEntryByDefault: Bool = true {
         didSet { persist() }
     }
+    @Published var biometricLockEnabled: Bool = false {
+        didSet { persist() }
+    }
+    @Published var privacyBlurInSwitcher: Bool = true {
+        didSet { persist() }
+    }
 
     private let defaults = UserDefaults.standard
     private let profilesKey = "astrorder.ios.server_profiles.v1"
     private let activeIDKey = "astrorder.ios.active_profile_id.v1"
     private let voiceKeepAliveKey = "astrorder.ios.voice_keep_alive.v1"
     private let mobileEntryKey = "astrorder.ios.mobile_entry_default.v1"
+    private let biometricLockKey = "astrorder.ios.biometric_lock.v1"
+    private let privacyBlurKey = "astrorder.ios.privacy_blur.v1"
     private var isHydrating = false
 
     private struct DiskSnapshot: Codable {
@@ -57,6 +65,8 @@ final class ServerConfigStore: ObservableObject {
         var activeProfileID: UUID?
         var voiceBackgroundKeepAlive: Bool
         var openMobileEntryByDefault: Bool
+        var biometricLockEnabled: Bool?
+        var privacyBlurInSwitcher: Bool?
     }
 
     init() {
@@ -243,6 +253,12 @@ final class ServerConfigStore: ObservableObject {
             activeProfileID = snap.activeProfileID ?? snap.profiles.first?.id
             voiceBackgroundKeepAlive = snap.voiceBackgroundKeepAlive
             openMobileEntryByDefault = snap.openMobileEntryByDefault
+            if let bio = snap.biometricLockEnabled {
+                biometricLockEnabled = bio
+            }
+            if let blur = snap.privacyBlurInSwitcher {
+                privacyBlurInSwitcher = blur
+            }
             if !profiles.isEmpty {
                 return
             }
@@ -263,12 +279,20 @@ final class ServerConfigStore: ObservableObject {
         if defaults.object(forKey: mobileEntryKey) != nil {
             openMobileEntryByDefault = defaults.bool(forKey: mobileEntryKey)
         }
+        if defaults.object(forKey: biometricLockKey) != nil {
+            biometricLockEnabled = defaults.bool(forKey: biometricLockKey)
+        }
+        if defaults.object(forKey: privacyBlurKey) != nil {
+            privacyBlurInSwitcher = defaults.bool(forKey: privacyBlurKey)
+        }
     }
 
     private func persist() {
         guard !isHydrating else { return }
         defaults.set(voiceBackgroundKeepAlive, forKey: voiceKeepAliveKey)
         defaults.set(openMobileEntryByDefault, forKey: mobileEntryKey)
+        defaults.set(biometricLockEnabled, forKey: biometricLockKey)
+        defaults.set(privacyBlurInSwitcher, forKey: privacyBlurKey)
         if let data = try? JSONEncoder().encode(profiles) {
             defaults.set(data, forKey: profilesKey)
         }
@@ -284,7 +308,9 @@ final class ServerConfigStore: ObservableObject {
                 profiles: profiles,
                 activeProfileID: activeProfileID,
                 voiceBackgroundKeepAlive: voiceBackgroundKeepAlive,
-                openMobileEntryByDefault: openMobileEntryByDefault
+                openMobileEntryByDefault: openMobileEntryByDefault,
+                biometricLockEnabled: biometricLockEnabled,
+                privacyBlurInSwitcher: privacyBlurInSwitcher
             )
             if let encoded = try? JSONEncoder().encode(snap) {
                 try? encoded.write(to: fileURL, options: .atomic)

@@ -1,13 +1,16 @@
 import Foundation
 import AVFoundation
 
-/// Manages iOS AVAudioSession so Noosphere voice streaming, TTS playback, and meeting
-/// audio continue smoothly across Bluetooth routing and brief background transitions.
+/// Manages iOS AVAudioSession on demand:
+/// - Keeps AirPods / Bluetooth music at full A2DP fidelity during normal text browsing.
+/// - Activates `.playAndRecord` background audio keep-alive ONLY when Noosphere live voice
+///   or meeting recording is actually running (and releases cleanly on exit).
 final class AudioSessionManager {
     static let shared = AudioSessionManager()
 
-    private var isConfigured = false
-    private var keepAliveEnabled = true
+    private var isActiveSession = false
+    private var voiceKeepAliveSetting = true
+    private var voiceFeatureActive = false
 
     private init() {
         NotificationCenter.default.addObserver(
@@ -18,31 +21,45 @@ final class AudioSessionManager {
         )
     }
 
+    func setKeepAlivePreference(_ enabled: Bool) {
+        voiceKeepAliveSetting = enabled
+        reconcileSession()
+    }
+
+    func setVoiceFeatureActive(_ active: Bool) {
+        voiceFeatureActive = active
+        reconcileSession()
+    }
+
+    /// Backwards-compatible helper used when the web layer explicitly signals voice audio state.
     func apply(keepAlive: Bool) {
-        keepAliveEnabled = keepAlive
-        if keepAlive {
-            activateSession()
+        voiceFeatureActive = keepAlive
+        reconcileSession()
+    }
+
+    private func reconcileSession() {
+        if voiceKeepAliveSetting && voiceFeatureActive {
+            activateVoiceSession()
         } else {
             deactivateSession()
         }
     }
 
-    func activateSession() {
+    private func activateVoiceSession() {
         let session = AVAudioSession.sharedInstance()
         do {
             try session.setCategory(
                 .playAndRecord,
-                mode: .default,
+                mode: .voiceChat,
                 options: [.defaultToSpeaker, .allowBluetooth, .allowBluetoothA2DP, .mixWithOthers]
             )
             try session.setActive(true, options: [])
-            isConfigured = true
+            isActiveSession = true
         } catch {
-            // Fallback to playback-only if microphone permission has not been granted yet
             do {
                 try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
                 try session.setActive(true, options: [])
-                isConfigured = true
+                isActiveSession = true
             } catch {
                 // Keep app resilient even if audio hardware is unavailable
             }
@@ -50,21 +67,21 @@ final class AudioSessionManager {
     }
 
     func deactivateSession() {
-        guard isConfigured else { return }
+        guard isActiveSession else { return }
         let session = AVAudioSession.sharedInstance()
         try? session.setActive(false, options: [.notifyOthersOnDeactivation])
-        isConfigured = false
+        isActiveSession = false
     }
 
     @objc private func handleInterruption(_ notification: Notification) {
-        guard keepAliveEnabled,
+        guard voiceKeepAliveSetting && voiceFeatureActive,
               let info = notification.userInfo,
               let typeValue = info[AVAudioSessionInterruptionTypeKey] as? UInt,
               let type = AVAudioSession.InterruptionType(rawValue: typeValue) else {
             return
         }
         if type == .ended {
-            activateSession()
+            activateVoiceSession()
         }
     }
 }

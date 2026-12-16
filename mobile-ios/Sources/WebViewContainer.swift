@@ -304,6 +304,11 @@ struct WebViewContainer: UIViewRepresentable {
           };
 
           window.astrorderIOS = bridgeState;
+          try {
+            if (document.documentElement) {
+              document.documentElement.dataset.astrorderIosShell = "1";
+            }
+          } catch (_) {}
 
           // Polyfill navigator.vibrate -> native iOS Taptic Engine (iOS WebKit lacks Vibration API).
           try {

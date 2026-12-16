@@ -20,6 +20,19 @@
 	<string>$(MARKETING_VERSION)</string>
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>CFBundleURLName</key>
+			<string>dev.astrorder.mobile</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>astrorder</string>
+			</array>
+		</dict>
+	</array>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 	<key>LSRequiresIPhoneOS</key>
@@ -33,6 +46,8 @@
 	</dict>
 	<key>NSCameraUsageDescription</key>
 	<string>星序需要使用相机扫描配对二维码以及拍摄图片发送给会话。</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>星序使用面容 ID 保护您的会话、审批与识海隐私内容。</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>星序需要访问本地局域网以连接您部署在局域网内的星序服务端。</string>
 	<key>NSMicrophoneUsageDescription</key>
@@ -41,6 +56,49 @@
 	<string>星序需要相册写入权限以保存会话中的图片或下载文件。</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>星序需要访问相册以选择图片附件发送给会话或识海。</string>
+	<key>UIApplicationShortcutItems</key>
+	<array>
+		<dict>
+			<key>UIApplicationShortcutItemIconSymbolName</key>
+			<string>waveform.circle</string>
+			<key>UIApplicationShortcutItemSubtitle</key>
+			<string>全屏实时语音对话</string>
+			<key>UIApplicationShortcutItemTitle</key>
+			<string>识海语音</string>
+			<key>UIApplicationShortcutItemType</key>
+			<string>dev.astrorder.shortcut.voice</string>
+		</dict>
+		<dict>
+			<key>UIApplicationShortcutItemIconSymbolName</key>
+			<string>tray.full</string>
+			<key>UIApplicationShortcutItemSubtitle</key>
+			<string>快速处理审批与待办</string>
+			<key>UIApplicationShortcutItemTitle</key>
+			<string>待办与审批</string>
+			<key>UIApplicationShortcutItemType</key>
+			<string>dev.astrorder.shortcut.inbox</string>
+		</dict>
+		<dict>
+			<key>UIApplicationShortcutItemIconSymbolName</key>
+			<string>sparkles</string>
+			<key>UIApplicationShortcutItemSubtitle</key>
+			<string>识海总览与决策</string>
+			<key>UIApplicationShortcutItemTitle</key>
+			<string>打开识海</string>
+			<key>UIApplicationShortcutItemType</key>
+			<string>dev.astrorder.shortcut.noosphere</string>
+		</dict>
+		<dict>
+			<key>UIApplicationShortcutItemIconSymbolName</key>
+			<string>qrcode.viewfinder</string>
+			<key>UIApplicationShortcutItemSubtitle</key>
+			<string>扫码授权电脑端或切服务器</string>
+			<key>UIApplicationShortcutItemTitle</key>
+			<string>扫码登录</string>
+			<key>UIApplicationShortcutItemType</key>
+			<string>dev.astrorder.shortcut.scan</string>
+		</dict>
+	</array>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

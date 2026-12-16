@@ -37,6 +37,7 @@ struct ServerSetupView: View {
                 }
 
                 nativeOptionsSection
+                privacySecuritySection
 
                 if isSheet {
                     quickActionsSection
@@ -250,13 +251,13 @@ struct ServerSetupView: View {
             Toggle(isOn: $store.voiceBackgroundKeepAlive) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("语音与识海后台音频保活")
-                    Text("启用 iOS 音频会话，切屏或锁屏时保持语音播报与通话连接")
+                    Text("仅在进入识海语音或会议录音时按需启用音频会话，常态不干扰蓝牙听歌")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
             }
             .onChange(of: store.voiceBackgroundKeepAlive) { enabled in
-                AudioSessionManager.shared.apply(keepAlive: enabled)
+                AudioSessionManager.shared.setKeepAlivePreference(enabled)
             }
 
             Toggle(isOn: $store.openMobileEntryByDefault) {
@@ -296,6 +297,35 @@ struct ServerSetupView: View {
             return "系统设置中已关闭通知，点击右侧前往开启"
         default:
             return "开启后可接收原生横幅通知并点击直达会话"
+        }
+    }
+
+    private var privacySecuritySection: some View {
+        Section {
+            Toggle(isOn: $store.biometricLockEnabled) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("\(BiometricLockManager.shared.biometricDisplayName)应用锁")
+                    Text("冷启动或切至后台超过 30 秒后自动锁定，保护会话与审批安全")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .onChange(of: store.biometricLockEnabled) { enabled in
+                if !enabled {
+                    BiometricLockManager.shared.unlockWithoutLock()
+                }
+            }
+
+            Toggle(isOn: $store.privacyBlurInSwitcher) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("后台切屏隐私模糊")
+                    Text("上滑多任务切屏时自动以毛玻璃遮罩隐藏对话与审批内容")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        } header: {
+            Text("安全与隐私")
         }
     }
 
@@ -363,7 +393,7 @@ struct ServerSetupView: View {
             let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
             LabeledContent("原生壳版本", value: "v\(version) (\(build))")
         } footer: {
-            Text("快捷入口：可在星序右上角菜单点击「iOS 原生设置」，或三指轻点屏幕 / 双击顶部状态栏随时打开。")
+            Text("快捷入口：支持长按桌面星序图标直达识海语音/待办/扫码、Siri 快捷指令（「用星序打开识海语音」），也可在右上角菜单点「iOS 原生设置」或三指轻点屏幕随时打开。")
         }
     }
 

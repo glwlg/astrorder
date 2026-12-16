@@ -7,34 +7,52 @@ struct ContentView: View {
     @Environment(\.scenePhase) private var scenePhase
     @StateObject private var webController = WebViewController()
     @ObservedObject private var networkMonitor = NetworkMonitor.shared
+    @ObservedObject private var biometricLock = BiometricLockManager.shared
 
     @State private var showSettingsSheet = false
     @State private var showQRScanner = false
     @State private var externalSafariURL: IdentifiableURL? = nil
+    @State private var previewFileURL: IdentifiableURL? = nil
     @State private var sharePayload: SharePayload? = nil
     @State private var activeLaunchURL: URL? = nil
     @State private var launchVeilDismissed = false
+    @State private var networkBanner: NetworkBanner? = nil
+    @State private var networkBannerTask: Task<Void, Never>? = nil
 
     var body: some View {
-        Group {
-            if let activeProfile = store.activeProfile,
-               let targetURL = activeLaunchURL ?? store.entryURL(for: activeProfile) {
-                mainWebShell(profile: activeProfile, url: targetURL)
-            } else {
-                ServerSetupView(
-                    store: store,
-                    isSheet: false,
-                    currentURL: nil,
-                    onConnect: { _, launchURL in
-                        activeLaunchURL = launchURL
-                        launchVeilDismissed = false
-                        webController.hasRenderedFirstFrame = false
-                        webController.load(url: launchURL)
-                    },
-                    onReload: nil,
-                    onGoHome: nil,
-                    onClearCache: nil
-                )
+        ZStack {
+            Group {
+                if let activeProfile = store.activeProfile,
+                   let targetURL = activeLaunchURL ?? store.entryURL(for: activeProfile) {
+                    mainWebShell(profile: activeProfile, url: targetURL)
+                } else {
+                    ServerSetupView(
+                        store: store,
+                        isSheet: false,
+                        currentURL: nil,
+                        onConnect: { _, launchURL in
+                            activeLaunchURL = launchURL
+                            launchVeilDismissed = false
+                            webController.hasRenderedFirstFrame = false
+                            webController.load(url: launchURL)
+                        },
+                        onReload: nil,
+                        onGoHome: nil,
+                        onClearCache: nil
+                    )
+                }
+            }
+
+            // App Switcher privacy blur curtain (protects work chats/approvals when swiping up)
+            if store.privacyBlurInSwitcher && scenePhase != .active && !biometricLock.isLocked {
+                privacyBlurOverlay
+                    .transition(.opacity)
+            }
+
+            // Optional Face ID / Touch ID / device passcode lock curtain
+            if store.biometricLockEnabled && biometricLock.isLocked {
+                biometricLockOverlay
+                    .transition(.opacity)
             }
         }
         .preferredColorScheme(resolvedColorScheme)
@@ -102,11 +120,15 @@ struct ContentView: View {
                     target.query = comps.query
                     target.fragment = comps.fragment
                     if let targetURL = target.url {
+                        let gen = UINotificationFeedbackGenerator()
+                        gen.notificationOccurred(.success)
                         webController.load(url: targetURL)
                         return
                     }
                 }
                 if let result = store.upsertAndActivate(rawInput: trimmed) {
+                    let gen = UINotificationFeedbackGenerator()
+                    gen.notificationOccurred(.success)
                     activeLaunchURL = result.launchURL
                     webController.load(url: result.launchURL)
                 }
@@ -116,8 +138,25 @@ struct ContentView: View {
             SafariSheetView(url: item.url)
                 .ignoresSafeArea()
         }
+        .sheet(item: $previewFileURL) { item in
+            QuickLookPreviewSheet(fileURL: item.url) {
+                previewFileURL = nil
+            }
+            .ignoresSafeArea()
+        }
         .sheet(item: $sharePayload) { payload in
             ActivityShareSheet(items: payload.items)
+        }
+    }
+
+    private func handleRouteAction(_ action: DeepLinkRouter.RouteAction) {
+        switch action {
+        case .path(let path):
+            webController.navigateToPath(path)
+        case .scanQR:
+            showQRScanner = true
+        case .openSettings:
+            showSettingsSheet = true
         }
     }
 
@@ -137,10 +176,60 @@ struct ContentView: View {
             webController.navigateToPath(pending)
         }
 
+        DeepLinkRouter.shared.onRouteAction = { action in
+            handleRouteAction(action)
+        }
+        if let pendingAction = DeepLinkRouter.shared.consumePendingAction() {
+            handleRouteAction(pendingAction)
+        }
+
         networkMonitor.onNetworkChanged = { online, iface, recoveredFromOffline in
             webController.notifyNetworkChanged(online: online, interfaceType: iface)
+            showNetworkStatusBanner(online: online, interfaceType: iface, recovered: recoveredFromOffline)
             if recoveredFromOffline && webController.loadError != nil {
                 webController.reload()
+            }
+        }
+    }
+
+    private func showNetworkStatusBanner(online: Bool, interfaceType: String, recovered: Bool) {
+        networkBannerTask?.cancel()
+        if !online {
+            withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+                networkBanner = NetworkBanner(
+                    text: "网络已断开 · 等待恢复",
+                    icon: "wifi.slash",
+                    isOnline: false
+                )
+            }
+            return
+        }
+
+        let label: String
+        switch interfaceType {
+        case "wifi": label = "Wi-Fi"
+        case "cellular": label = "蜂窝网络"
+        case "wired": label = "有线网络"
+        default: label = "网络"
+        }
+        let msg = recovered ? "已恢复 \(label) · 正在同步" : "已切换至 \(label)"
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+            networkBanner = NetworkBanner(
+                text: msg,
+                icon: interfaceType == "cellular" ? "antenna.radiowaves.left.and.right" : "wifi",
+                isOnline: true
+            )
+        }
+        networkBannerTask = Task {
+            try? await Task.sleep(nanoseconds: 2_300_000_000)
+            if !Task.isCancelled {
+                await MainActor.run {
+                    withAnimation(.easeOut(duration: 0.25)) {
+                        if networkBanner?.isOnline == true {
+                            networkBanner = nil
+                        }
+                    }
+                }
             }
         }
     }
@@ -162,15 +251,13 @@ struct ContentView: View {
                         externalSafariURL = IdentifiableURL(url: extURL)
                     },
                     onFileDownloaded: { fileURL in
-                        sharePayload = SharePayload(items: [fileURL])
+                        previewFileURL = IdentifiableURL(url: fileURL)
                     },
                     onShareItems: { items in
                         sharePayload = SharePayload(items: items)
                     },
                     onAudioKeepAliveHint: { enabled in
-                        if store.voiceBackgroundKeepAlive {
-                            AudioSessionManager.shared.apply(keepAlive: enabled)
-                        }
+                        AudioSessionManager.shared.setVoiceFeatureActive(enabled)
                     },
                     onIdleTimerChange: { disabled in
                         webController.setIdleTimerDisabled(disabled, appIsActive: scenePhase == .active)
@@ -199,6 +286,29 @@ struct ContentView: View {
                         .tint(.accentColor)
                         .padding(.top, max(proxy.safeAreaInsets.top - 2, 0))
                         .allowsHitTesting(false)
+                }
+
+                // Native floating glass capsule for Wi-Fi / 5G transitions & offline alerts
+                if let banner = networkBanner, launchVeilDismissed, webController.loadError == nil {
+                    HStack(spacing: 7) {
+                        Image(systemName: banner.icon)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(banner.isOnline ? Color.green : Color.orange)
+                        Text(banner.text)
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.primary)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+                    )
+                    .shadow(color: Color.black.opacity(0.14), radius: 10, y: 4)
+                    .padding(.top, max(proxy.safeAreaInsets.top + 8, 16))
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .allowsHitTesting(false)
                 }
 
                 // Discreet double-tap trigger strictly inside top status-bar inset (never overlaps app header).
@@ -240,6 +350,71 @@ struct ContentView: View {
             }
         }
         .allowsHitTesting(false)
+    }
+
+    private var privacyBlurOverlay: some View {
+        ZStack {
+            Rectangle()
+                .fill(.ultraThinMaterial)
+                .ignoresSafeArea()
+            VStack(spacing: 12) {
+                Image("BrandMark")
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 60, height: 60)
+                    .opacity(0.92)
+                Text("星序隐私保护中")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var biometricLockOverlay: some View {
+        ZStack {
+            Rectangle()
+                .fill(.ultraThinMaterial)
+                .ignoresSafeArea()
+
+            VStack(spacing: 20) {
+                Image("BrandMark")
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 72, height: 72)
+                    .shadow(color: Color.accentColor.opacity(0.28), radius: 16, y: 6)
+
+                VStack(spacing: 6) {
+                    Text("星序已锁定")
+                        .font(.title3.weight(.semibold))
+                    Text("使用\(biometricLock.biometricDisplayName)解锁以继续访问会话与审批")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                }
+
+                if let err = biometricLock.lastError {
+                    Text(err)
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 28)
+                }
+
+                Button {
+                    biometricLock.authenticate()
+                } label: {
+                    Label(
+                        biometricLock.isAuthenticating ? "正在验证..." : "使用\(biometricLock.biometricDisplayName)解锁",
+                        systemImage: biometricLock.biometricSystemImage
+                    )
+                    .frame(minWidth: 210)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .disabled(biometricLock.isAuthenticating)
+            }
+            .padding(28)
+        }
     }
 
     private func offlineOverlay(profile: ServerProfile, errorText: String) -> some View {
@@ -320,6 +495,12 @@ private struct IdentifiableURL: Identifiable {
 private struct SharePayload: Identifiable {
     let id = UUID()
     let items: [Any]
+}
+
+private struct NetworkBanner: Equatable {
+    let text: String
+    let icon: String
+    let isOnline: Bool
 }
 
 private struct SafariSheetView: UIViewControllerRepresentable {

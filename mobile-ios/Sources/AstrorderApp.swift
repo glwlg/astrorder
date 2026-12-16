@@ -1,27 +1,79 @@
 import SwiftUI
+import UIKit
+
+final class AstrorderSceneDelegate: NSObject, UIWindowSceneDelegate {
+    func scene(
+        _ scene: UIScene,
+        willConnectTo session: UISceneSession,
+        options connectionOptions: UIScene.ConnectionOptions
+    ) {
+        if let shortcutItem = connectionOptions.shortcutItem {
+            Task { @MainActor in
+                DeepLinkRouter.shared.handleShortcutItem(shortcutItem)
+            }
+        }
+    }
+
+    func windowScene(
+        _ windowScene: UIWindowScene,
+        performActionFor shortcutItem: UIApplicationShortcutItem,
+        completionHandler: @escaping (Bool) -> Void
+    ) {
+        Task { @MainActor in
+            let handled = DeepLinkRouter.shared.handleShortcutItem(shortcutItem)
+            completionHandler(handled)
+        }
+    }
+}
+
+final class AstrorderAppDelegate: NSObject, UIApplicationDelegate {
+    func application(
+        _ application: UIApplication,
+        configurationForConnecting connectingSceneSession: UISceneSession,
+        options: UIScene.ConnectionOptions
+    ) -> UISceneConfiguration {
+        let config = UISceneConfiguration(name: nil, sessionRole: connectingSceneSession.role)
+        config.delegateClass = AstrorderSceneDelegate.self
+        return config
+    }
+}
 
 @main
 struct AstrorderApp: App {
+    @UIApplicationDelegateAdaptor(AstrorderAppDelegate.self) private var appDelegate
     @StateObject private var serverStore = ServerConfigStore()
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
         _ = NotificationManager.shared
         NetworkMonitor.shared.start()
+        AstrorderShortcutsProvider.updateAppShortcutParameters()
     }
 
     var body: some Scene {
         WindowGroup {
             ContentView()
                 .environmentObject(serverStore)
+                .onOpenURL { url in
+                    DeepLinkRouter.shared.handleURL(url)
+                }
                 .onAppear {
-                    AudioSessionManager.shared.apply(keepAlive: serverStore.voiceBackgroundKeepAlive)
+                    AudioSessionManager.shared.setKeepAlivePreference(serverStore.voiceBackgroundKeepAlive)
                     NotificationManager.shared.refreshStatus()
+                    BiometricLockManager.shared.prepareOnLaunch(enabled: serverStore.biometricLockEnabled)
+                }
+                .onChange(of: serverStore.voiceBackgroundKeepAlive) { enabled in
+                    AudioSessionManager.shared.setKeepAlivePreference(enabled)
                 }
                 .onChange(of: scenePhase) { phase in
-                    if phase == .active {
-                        AudioSessionManager.shared.apply(keepAlive: serverStore.voiceBackgroundKeepAlive)
+                    switch phase {
+                    case .active:
                         NotificationManager.shared.refreshStatus()
+                        BiometricLockManager.shared.handleSceneActive(enabled: serverStore.biometricLockEnabled)
+                    case .background:
+                        BiometricLockManager.shared.handleSceneBackground(enabled: serverStore.biometricLockEnabled)
+                    default:
+                        break
                     }
                 }
         }
