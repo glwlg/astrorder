@@ -74,6 +74,167 @@ export interface IdleReconnectStatusResponse {
   next_window_at?: string
   busy_reason?: string
 }
+
+export interface McpGatewaySettings {
+  custom_base_url: string
+}
+
+export interface McpGatewayNetworkInfo {
+  listen_addr: string
+  port: string
+  local_base_url: string
+  lan_base_url?: string
+  public_url?: string
+  custom_base_url?: string
+  effective_lan_base_url: string
+  lan_accessible: boolean
+  lan_ips: string[]
+}
+
+export interface McpGatewayAccount {
+  id: string
+  name: string
+  note?: string
+  enabled: boolean
+  upstream_url_override?: string
+  header_keys: string[]
+  masked_headers: Record<string, string>
+  query_param_keys: string[]
+  masked_query_params: Record<string, string>
+  masked_preview: string
+  call_count: number
+  error_count: number
+  last_status?: number
+  last_used_at?: string
+  last_error?: string
+  created_at: string
+  updated_at: string
+}
+
+export interface McpGatewayService {
+  id: string
+  slug: string
+  display_name: string
+  description?: string
+  upstream_url: string
+  enabled: boolean
+  require_auth: boolean
+  auto_failover: boolean
+  static_headers: Record<string, string>
+  active_account_id: string
+  accounts: McpGatewayAccount[]
+  gateway_token_masked: string
+  total_calls: number
+  total_errors: number
+  last_call_at?: string
+  last_status?: number
+  last_latency_ms?: number
+  created_at: string
+  updated_at: string
+}
+
+export interface McpGatewayCallLog {
+  id: string
+  timestamp: string
+  service_id: string
+  service_slug: string
+  account_id?: string
+  account_name?: string
+  method: string
+  rpc_method?: string
+  client_hint?: string
+  status_code: number
+  latency_ms: number
+  failover?: boolean
+  failover_detail?: string
+  error?: string
+}
+
+export interface McpGatewayStateResponse {
+  settings: McpGatewaySettings
+  network: McpGatewayNetworkInfo
+  services: McpGatewayService[]
+  logs: McpGatewayCallLog[]
+}
+
+export interface McpGatewayAccountInput {
+  id?: string
+  name: string
+  note?: string
+  enabled?: boolean
+  upstream_url_override?: string
+  headers?: Record<string, string>
+  query_params?: Record<string, string>
+}
+
+export interface McpGatewayCreateRequest {
+  slug: string
+  display_name: string
+  description?: string
+  upstream_url: string
+  enabled?: boolean
+  require_auth?: boolean
+  auto_failover?: boolean
+  static_headers?: Record<string, string>
+  accounts: McpGatewayAccountInput[]
+  active_index?: number
+}
+
+export interface McpGatewayUpdateRequest {
+  slug?: string
+  display_name?: string
+  description?: string
+  upstream_url?: string
+  enabled?: boolean
+  require_auth?: boolean
+  auto_failover?: boolean
+  static_headers?: Record<string, string>
+  active_account_id?: string
+  accounts?: McpGatewayAccountInput[]
+}
+
+export interface McpGatewayProbeResult {
+  ok: boolean
+  account_id?: string
+  account_name?: string
+  status_code?: number
+  latency_ms: number
+  protocol_version?: string
+  server_name?: string
+  server_version?: string
+  tools_count: number
+  tools: string[]
+  message: string
+}
+
+export interface McpGatewayDispatchReport {
+  target_id: string
+  target_name?: string
+  agent: string
+  gateway_url?: string
+  ok: boolean
+  message: string
+}
+
+export interface McpGatewayDispatchResponse {
+  ok: boolean
+  service_id: string
+  server_name: string
+  total_targets: number
+  success_count: number
+  reports: McpGatewayDispatchReport[]
+}
+
+export interface McpGatewayImportRequest {
+  target_id: string
+  agent: string
+  server_name: string
+  slug?: string
+  display_name?: string
+  account_name?: string
+  append_to_service_id?: string
+  replace_source_mcp?: boolean
+}
 export interface GatewayProfile {
   statistics_url?: string
   gateway_type: 'opencodex' | 'magpie'
@@ -1463,6 +1624,51 @@ export const api = {
   pingMcpServer: (payload: { target_id: string; server: Record<string, any> }) =>
     jsonRequest<{ ok: boolean; status_code?: number; latency_ms: number; message: string }>('/capabilities/mcp/ping', payload, 'POST'),
 
+  // MCP 网关（统一上游代理、多账号 Key 热切与跨机下发）
+  getMcpGatewayState: () => request<McpGatewayStateResponse>('/mcp-gateway/state'),
+  updateMcpGatewaySettings: (payload: { custom_base_url: string }) =>
+    jsonRequest<{ settings: McpGatewaySettings; network: McpGatewayNetworkInfo }>('/mcp-gateway/settings', payload, 'PATCH'),
+  createMcpGatewayService: (payload: McpGatewayCreateRequest) =>
+    jsonRequest<McpGatewayService>('/mcp-gateway/services', payload, 'POST'),
+  updateMcpGatewayService: (id: string, payload: McpGatewayUpdateRequest) =>
+    jsonRequest<McpGatewayService>(`/mcp-gateway/services/${encodeURIComponent(id)}`, payload, 'PATCH'),
+  deleteMcpGatewayService: (id: string) =>
+    request<{ ok: boolean; id: string }>(`/mcp-gateway/services/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  switchMcpGatewayAccount: (id: string, accountId: string) =>
+    jsonRequest<McpGatewayService>(`/mcp-gateway/services/${encodeURIComponent(id)}/switch-account`, { account_id: accountId }, 'POST'),
+  rotateMcpGatewayToken: (id: string) =>
+    jsonRequest<{ service: McpGatewayService; gateway_token: string }>(`/mcp-gateway/services/${encodeURIComponent(id)}/rotate-token`, {}, 'POST'),
+  getMcpGatewayToken: (id: string) =>
+    request<{ service_id: string; slug: string; gateway_token: string; local_url: string; lan_url: string; require_auth: boolean }>(`/mcp-gateway/services/${encodeURIComponent(id)}/token`),
+  probeMcpGatewayService: (id: string, accountId?: string) =>
+    jsonRequest<McpGatewayProbeResult>(`/mcp-gateway/services/${encodeURIComponent(id)}/probe`, accountId ? { account_id: accountId } : {}, 'POST'),
+  dispatchMcpGatewayService: (id: string, payload: { server_name?: string; targets: Array<{ target_id: string; agent: string }> }) =>
+    jsonRequest<McpGatewayDispatchResponse>(`/mcp-gateway/services/${encodeURIComponent(id)}/dispatch`, payload, 'POST'),
+  importMcpGatewayService: (payload: McpGatewayImportRequest) =>
+    jsonRequest<{ service: McpGatewayService; replaced_source: boolean; replace_message?: string }>('/mcp-gateway/import', payload, 'POST'),
+  clearMcpGatewayLogs: (serviceId?: string) =>
+    jsonRequest<{ ok: boolean }>('/mcp-gateway/logs/clear', serviceId ? { service_id: serviceId } : {}, 'POST'),
+
+  // 系统共享 / 微信转发收件箱（Windows Share Target）
+  listShareInbox: (status: 'pending' | 'all' = 'pending') =>
+    request<{ ok: boolean; items: ShareInboxItem[]; pending_count: number }>(`/share-inbox?status=${status}`),
+  getShareInboxStatus: () =>
+    request<{ ok: boolean; status: ShareTargetStatus }>('/share-inbox/status'),
+  promoteShareInboxAttachments: (id: string, fileIds?: string[]) =>
+    jsonRequest<{ ok: boolean; attachments: Attachment[] }>(
+      `/share-inbox/${encodeURIComponent(id)}/promote-attachments`,
+      fileIds && fileIds.length > 0 ? { file_ids: fileIds } : {},
+      'POST',
+    ),
+  dismissShareInboxItem: (id: string, payload?: { status?: 'routed' | 'dismissed'; routed_target?: string }) =>
+    jsonRequest<{ ok: boolean; item: ShareInboxItem }>(
+      `/share-inbox/${encodeURIComponent(id)}/dismiss`,
+      payload || { status: 'dismissed' },
+      'POST',
+    ),
+  deleteShareInboxItem: (id: string) =>
+    request<{ ok: boolean; deleted_id: string }>(`/share-inbox/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
   // 插件生命周期
   updatePluginState: (payload: { target_id: string; agent: string; action: 'toggle' | 'uninstall' | 'install' | 'import'; plugin_name?: string; source?: string; enabled?: boolean }) =>
     jsonRequest<{ ok: boolean; action: string; agent: string; plugin: string; output?: string }>('/capabilities/plugins/update', payload, 'POST'),
@@ -1928,6 +2134,19 @@ export const api = {
     const qs = q.toString()
     return request<NoosphereOverviewResponse>(`/noosphere/overview${qs ? `?${qs}` : ''}`)
   },
+  getSelfUnread: () => request<{ unread: number }>('/noosphere/self/messages?summary=1'),
+  getSelfMessages: (before: number, topicId?: string) => request<{ items: SelfMessage[]; more: boolean; revision: number; realms: Record<string, string> }>(`/noosphere/self/messages?before=${before}${topicId ? `&topic_id=${encodeURIComponent(topicId)}` : ''}`),
+  readSelfMessage: (id: string) => jsonRequest<{ ok: true }>('/noosphere/self/messages/read', { id }),
+  replySelfMessage: (payload: { id: string; reply_to: string; text: string }) =>
+    jsonRequest<{ ok: true }>('/noosphere/self/messages/reply', payload),
+  getStudyArtifact: (id: string) => request<StudyArtifact>(`/noosphere/self/artifacts/${encodeURIComponent(id)}`),
+  tryStudyArtifact: (id: string, input: string) => jsonRequest<{ result: string }>(`/noosphere/self/artifacts/${encodeURIComponent(id)}`, { input }),
+  getSelfFlow: (realm: string) => request<SelfFlow>(`/noosphere/self?flow=1&realm_id=${encodeURIComponent(realm)}`),
+  updateSelfFlow: (realm: string, action: NoosphereSelfAction) =>
+    jsonRequest<SelfFlow>(`/noosphere/self?flow=1&realm_id=${encodeURIComponent(realm)}`, action, 'PATCH'),
+  getNoosphereSelf: () => request<NoosphereSelf>('/noosphere/self'),
+  updateNoosphereSelf: (payload: NoosphereSelfAction) =>
+    jsonRequest<NoosphereSelf>('/noosphere/self', payload, 'PATCH'),
   saveNoosphereIdentity: (payload: Partial<NoosphereIdentity>) =>
     jsonRequest<{ ok: boolean; identity: NoosphereIdentity }>('/noosphere/identity', payload, 'PUT'),
   upsertNoosphereRealm: (payload: Partial<NoosphereRealm> & { name: string }) =>
@@ -4222,6 +4441,120 @@ export interface InvokeBotResponse {
   message?: string
 }
 
+export interface SelfFlow {
+  revision: number
+  enabled: boolean
+  topics: (Pick<NonNullable<NoosphereSelf['activity']>['topics'][number],
+    'id' | 'title' | 'realm_id' | 'user' | 'follow' | 'due' | 'snoozed' | 'research' | 'note' | 'previous' |
+    'question' | 'basis' | 'draft' | 'checked_at' | 'aside_only'> & { realm: string; origin: string; contacted: boolean })[]
+  released: { id: string; realm_id?: string; realm?: string; title: string; at: number; faded?: boolean }[]
+}
+
+export interface SelfMessage {
+  follow?: boolean
+  aside_only?: boolean
+  has_correction?: boolean
+  cursor: number
+  id: string
+  topic_id: string
+  realm_id: string
+  title: string
+  body: string
+  role: 'assistant' | 'user' | 'receipt'
+  reply_to?: string
+  origin: string
+  created_at: number
+  read_at: number
+}
+
+export interface StudyArtifact {
+  public_query?: string
+  references?: { title: string; url: string; fetched_at: number; excerpt_sha256: string; quote: string }[]
+  title: string
+  kind: 'note' | 'source' | 'formula' | 'extract'
+  method: string
+  limits: string
+  model: string
+  sources: string[]
+  evidence: string
+  page?: string
+  excerpt?: string
+  program?: string
+  cases?: { input: string; want: string }[]
+  results?: string[]
+}
+
+export type SelfSense = 'projects' | 'todos' | 'meetings' | 'calendar' | 'tools'
+
+export interface NoosphereSelf {
+  long_review?: {
+    realm_id: string; enabled: boolean; preview: string; ready: boolean; checked_at?: number; seen?: string
+    cases: { decided_at: number; title: string; verdict: string; outcome: 'accurate' | 'partial' | 'regret'; lesson?: string }[]
+    answer?: { insight: string; earlier: number; later: number; change?: string; goal?: string; question?: string }
+  }
+  signals?: { ref: string; realm_id: string; source: string; text: string }[]
+  books?: { id: string; title: string; status: string; created_at: number; sha256: string; kept: boolean }[]
+  activity?: {
+    running?: boolean
+    senses?: SelfSense[]
+    agent_runs?: {
+      id: string; generation: number; topic_id: string; started_at: number; requests: number
+      tool?: 'latest' | 'formula' | 'extract' | 'search' | 'recall'
+      state: 'running' | 'completed' | 'cancelled' | 'failed' | 'discarded' | 'uncertain'
+    }[]
+    study?: boolean
+    experiments?: boolean
+    messaging?: boolean
+    quiet_until?: number
+    enabled: boolean
+    daily_limit: number
+    used: number
+    moods: number
+    last_run?: number
+    trigger?: string
+    status?: string
+    topics: {
+      public_query?: string; agent_session?: string; signal_ref?: string; goal_ref?: string; realm_id?: string; follow?: boolean; aside_only?: boolean; correction?: string; feedback_at?: number
+      basis?: string; checked_at?: number; previous?: string; question?: string; unchanged?: number
+      id: string; title: string; user: boolean; note?: string; draft?: string; due?: number; snoozed?: boolean; research?: boolean; page?: string
+    }[]
+  }
+  generation: number
+  revision: number
+  paused: boolean
+  stale: boolean
+  realm_ids: string[]
+  sources: Record<string, string>
+  facts: { source: string; text: string; realm_id?: string; goal_ref?: string }[]
+  reflection?: { understanding: string; question: string; model: string }
+  model?: string
+  preview?: string
+}
+
+export type NoosphereSelfAction = { revision: number } & (
+  | { action: 'initialize' | 'refresh'; realm_ids: string[]; senses?: SelfSense[] }
+  | { action: 'set_senses'; senses: SelfSense[]; realm_ids?: string[] }
+  | { action: 'pause' | 'resume' | 'rotate' }
+  | { action: 'reflect'; preview: string }
+  | { action: 'preview_review' | 'stop_review'; realm_id: string }
+  | { action: 'allow_review' | 'dismiss_review' | 'propose_insight' | 'propose_goal'; realm_id: string; preview: string }
+  | { action: 'enable'; preview: string; daily_limit: number; unmetered: true }
+  | { action: 'disable' }
+  | { action: 'remember'; topic: string; hours: number; realm_id?: string }
+  | { action: 'watch_goal'; goal_ref: string; topic: string; realm_id: string }
+  | { action: 'allow_messages' | 'mute_messages' | 'quiet' | 'unquiet' }
+  | { action: 'snooze'; topic_id: string; hours: number }
+  | { action: 'release' | 'revisit' | 'reopen'; topic_id: string }
+  | { action: 'continue'; topic_id: string; message_id: string }
+  | { action: 'feedback'; topic_id: string; message_id?: string; feedback: 'follow' | 'unfollow' | 'less' | 'normal' | 'correct' | 'withdraw'; correction?: string }
+  | { action: 'allow_study' | 'stop_study' | 'allow_experiments' | 'stop_experiments' }
+  | { action: 'research' | 'stop_research'; topic_id: string; page?: string; agent_session?: string }
+  | { action: 'search'; topic_id: string; public_query: string }
+  | { action: 'allow_agent'; topic_id: string }
+  | { action: 'stop_agent'; topic_id: string; agent_session: string }
+  | { action: 'keep_artifact' | 'delete_artifact'; artifact_id: string }
+)
+
 export interface NoosphereIdentity {
   owner_name: string
   tagline?: string
@@ -5580,6 +5913,46 @@ export interface NoosphereEmbeddingReindexResponse {
   model?: string
   dims?: number
   status?: NoosphereEmbeddingStatus
+}
+
+export interface ShareInboxFile {
+  id: string
+  name: string
+  media_type: string
+  size: number
+  is_image: boolean
+  from_archive?: boolean
+  archive_name?: string
+  source_path?: string
+  url: string
+}
+
+export interface ShareInboxItem {
+  id: string
+  source_app: string
+  title?: string
+  description?: string
+  text?: string
+  url?: string
+  html?: string
+  extracted_text?: string
+  files: ShareInboxFile[]
+  available_formats?: string[]
+  status: 'pending' | 'routed' | 'dismissed' | string
+  routed_target?: string
+  created_at: string
+  updated_at: string
+}
+
+export interface ShareTargetStatus {
+  platform: string
+  supported: boolean
+  registered: boolean
+  package_full_name?: string
+  executable_path?: string
+  manifest_path?: string
+  endpoint_file?: string
+  message?: string
 }
 
 export type ApiClient = typeof api

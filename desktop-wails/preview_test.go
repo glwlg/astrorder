@@ -130,6 +130,13 @@ func TestPreviewCannotCallDesktopCapabilities(t *testing.T) {
 	if _, err := (&PreviewService{}).Data(context.Background()); err == nil {
 		t.Fatal("windowless preview access accepted")
 	}
+	var nilPreview *PreviewService
+	if nilPreview.isVisible() || (&PreviewService{}).isVisible() {
+		t.Fatal("closed preview reported visible")
+	}
+	nilPreview.focusIfVisible()
+	(&PreviewService{}).focusIfVisible()
+	attachPreviewOwnerPlatform(nil, nil)
 }
 func TestKernelStartupOrderAndFailure(t *testing.T) {
 	for _, fail := range []string{"", "daemon", "app"} {

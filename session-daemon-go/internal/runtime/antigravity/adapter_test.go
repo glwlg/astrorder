@@ -248,6 +248,18 @@ func serveMockACP(r io.Reader, w io.Writer, defaultSessionID string, crashOnProm
 					stateMu.Unlock()
 				}()
 
+				if strings.Contains(text, "PROMPT_ERROR") {
+					sendJSON(map[string]any{
+						"jsonrpc": "2.0",
+						"id":      reqID,
+						"error": map[string]any{
+							"code":    -32602,
+							"message": "Invalid prompt: injected prompt error",
+						},
+					})
+					return
+				}
+
 				if strings.Contains(text, "WAIT_CANCEL") {
 					sendJSON(map[string]any{
 						"jsonrpc": "2.0",

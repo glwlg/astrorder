@@ -213,3 +213,62 @@ func multipartRequest(t *testing.T, filename, mediaType string, payload []byte, 
 }
 
 var _ = filepath.Separator
+
+func TestAttachmentSniffsMisnamedImageMagicBytes(t *testing.T) {
+	root := t.TempDir()
+	store := &memoryStore{rows: make(map[string]map[string]any)}
+	handler, err := NewHandler(Options{
+		Authorizer: allowBrowser{},
+		Store:      store,
+		Root:       root,
+		MaxSize:    4096,
+		AllowedTypes: []string{
+			"image/png",
+			"image/jpeg",
+			"image/webp",
+			"application/octet-stream",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := handler.(*Handler)
+
+	pngBytes := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0, 0, 0, 13, 'I', 'H', 'D', 'R'}
+	bmpBytes := []byte{'B', 'M', 0x36, 0, 0, 0, 0, 0, 0, 0, 0x36, 0, 0, 0, 40, 0, 0, 0}
+
+	// 1. Multipart HTTP upload: PNG bytes named .jpg with declared image/jpeg -> stored as image/png
+	resp := httptest.NewRecorder()
+	handler.ServeHTTP(resp, multipartRequest(t, "wechat_shot.jpg", "image/jpeg", pngBytes, ""))
+	if resp.Code != http.StatusCreated {
+		t.Fatalf("upload=%d %s", resp.Code, resp.Body.String())
+	}
+	var uploaded map[string]any
+	if err := json.Unmarshal(resp.Body.Bytes(), &uploaded); err != nil {
+		t.Fatal(err)
+	}
+	if uploaded["media_type"] != "image/png" {
+		t.Fatalf("expected sniffed image/png on multipart upload, got %v", uploaded["media_type"])
+	}
+	if store.rows[uploaded["id"].(string)]["media_type"] != "image/png" {
+		t.Fatalf("expected persisted media_type=image/png, got %v", store.rows[uploaded["id"].(string)]["media_type"])
+	}
+
+	// 2. SaveBytes: PNG bytes declared as image/jpeg -> corrected to image/png
+	saved, err := h.SaveBytes(context.Background(), "wechat.jpg", "image/jpeg", pngBytes)
+	if err != nil {
+		t.Fatalf("SaveBytes png-as-jpg: %v", err)
+	}
+	if saved["media_type"] != "image/png" {
+		t.Fatalf("expected SaveBytes media_type=image/png, got %v", saved["media_type"])
+	}
+
+	// 3. SaveBytes: BMP bytes declared as image/jpeg when image/bmp is disallowed -> falls back to octet-stream instead of lying image/jpeg
+	savedBMP, err := h.SaveBytes(context.Background(), "legacy.jpg", "image/jpeg", bmpBytes)
+	if err != nil {
+		t.Fatalf("SaveBytes bmp-as-jpg: %v", err)
+	}
+	if savedBMP["media_type"] != "application/octet-stream" {
+		t.Fatalf("expected SaveBytes bmp fallback to application/octet-stream, got %v", savedBMP["media_type"])
+	}
+}

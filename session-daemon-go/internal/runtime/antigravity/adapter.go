@@ -1079,6 +1079,17 @@ func (s *session) hasPendingReactiveAskLocked() bool {
 	return false
 }
 
+// isSettledIdleOrErrorLocked reports whether the session has no active turn and
+// is either idle or settled after a turn-level error on a still-live ACP
+// transport. Transport-exited error sessions return false so ambiguous crashes
+// still go through explicit recovery.
+func (s *session) isSettledIdleOrErrorLocked() bool {
+	if s.promptRunning || s.activePrompts > 0 || s.command != "" {
+		return false
+	}
+	return s.status == "idle" || (s.status == "error" && s.client != nil && !s.client.exited())
+}
+
 func (s *session) notifyPromptIdleLocked() {
 	if s.promptWaitCh != nil {
 		close(s.promptWaitCh)
@@ -1942,7 +1953,7 @@ func (a *Adapter) Command(ctx context.Context, r core.Request) (core.Result, err
 			s.mu.Lock()
 			checkClient := s.client
 			canRotate := !s.closed && !s.deletePending && !s.rotating &&
-				s.status == "idle" && !s.promptRunning && s.activePrompts == 0 &&
+				s.isSettledIdleOrErrorLocked() &&
 				!s.hasPendingAskQuestionLocked() && checkClient != nil && !checkClient.exited()
 			markedStale := s.staleBinary
 			s.mu.Unlock()
@@ -1962,10 +1973,14 @@ func (a *Adapter) Command(ctx context.Context, r core.Request) (core.Result, err
 		}
 		steering := false
 		switch s.status {
-		case "idle":
+		case "idle", "error":
 			if steerOnly {
 				s.mu.Unlock()
 				return core.Result{}, core.RejectBeforeDispatch("Antigravity steer requires a running turn")
+			}
+			if idleOnly && s.status != "idle" {
+				s.mu.Unlock()
+				return core.Result{}, core.RejectBeforeDispatch("Antigravity conversation is not idle")
 			}
 			if s.promptRunning || s.activePrompts > 0 {
 				s.mu.Unlock()
@@ -2041,7 +2056,7 @@ func (a *Adapter) Command(ctx context.Context, r core.Request) (core.Result, err
 		return result, nil
 	case "session.close":
 		s.mu.Lock()
-		if s.status != "idle" {
+		if !s.isSettledIdleOrErrorLocked() {
 			s.mu.Unlock()
 			return core.Result{}, core.RejectBeforeDispatch("Antigravity active or ambiguous session cannot close")
 		}

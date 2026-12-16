@@ -174,10 +174,44 @@ func (p *PreviewService) open(payload PreviewPayload) error {
 		refreshScreensPlatform(p.shell.app)
 	}
 	p.window.SetBounds(p.shell.window.Bounds())
+	attachPreviewOwnerPlatform(p.window, p.shell.window)
 	p.window.Show().Focus()
+	attachPreviewOwnerPlatform(p.window, p.shell.window)
 	nudgeWebView2BoundsIfDirty(p.window)
 	p.window.ExecJS("window.dispatchEvent(new Event('preview-update'))")
 	return nil
+}
+
+func (p *PreviewService) isVisible() bool {
+	if p == nil {
+		return false
+	}
+	p.mu.Lock()
+	win := p.window
+	p.mu.Unlock()
+	return win != nil && win.IsVisible()
+}
+
+func (p *PreviewService) focusIfVisible() {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	win := p.window
+	var mainWin *application.WebviewWindow
+	if p.shell != nil {
+		mainWin = p.shell.window
+	}
+	p.mu.Unlock()
+	if win == nil || !win.IsVisible() {
+		return
+	}
+	if mainWin != nil {
+		attachPreviewOwnerPlatform(win, mainWin)
+		win.SetBounds(mainWin.Bounds())
+	}
+	win.Show().Focus()
+	nudgeWebView2BoundsIfDirty(win)
 }
 
 func (p *PreviewService) onDisplayChanged() {

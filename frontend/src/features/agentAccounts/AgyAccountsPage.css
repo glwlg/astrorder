@@ -194,11 +194,18 @@
 .agy-credential-file input { max-inline-size: 100%; font: inherit; }
 
 .agent-accounts-layout.route-page {
-  max-width: 1740px;
+  width: 100%;
+  max-width: none;
+  margin: 0;
   container: account-page / inline-size;
   background: var(--astr-bg);
 }
-.agent-accounts-layout > h1 { margin: 0 0 20px; font-size: clamp(1.375rem, 2vw, 1.75rem); }
+.agent-accounts-inner {
+  width: 100%;
+  max-width: 1740px;
+  margin: 0 auto;
+}
+.agent-accounts-layout h1 { margin: 0 0 20px; font-size: clamp(1.375rem, 2vw, 1.75rem); }
 .agent-accounts-columns { display: grid; grid-template-columns: 174px minmax(0, 1fr); gap: clamp(16px, 2vw, 30px); align-items: start; }
 .account-platform-content { min-inline-size: 0; }
 .account-platforms { display: grid; gap: 4px; position: sticky; inset-block-start: 0; }

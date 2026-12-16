@@ -26,7 +26,7 @@ func TestSweepExpiredBotSessionsArchivesOldIdleBotSessionsOnly(t *testing.T) {
 	seedRefreshAgent(t, st, "agy-local", "antigravity", "")
 	seedRefreshAgent(t, st, "agy-ssh", "antigravity-ssh", "ssh-box-1")
 
-	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	now := time.Now().UTC().Truncate(time.Second)
 	oldRFC := now.Add(-31 * 24 * time.Hour).Format(time.RFC3339Nano)
 	oldSQLite := now.Add(-45 * 24 * time.Hour).Format("2006-01-02 15:04:05.000000")
 	recentRFC := now.Add(-29 * 24 * time.Hour).Format(time.RFC3339Nano)
@@ -163,7 +163,7 @@ func TestSweepExpiredBotSessionsRespectsSafetyGuards(t *testing.T) {
 	defer cleanup()
 
 	seedRefreshAgent(t, st, "agy", "antigravity", "")
-	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	now := time.Now().UTC().Truncate(time.Second)
 	oldRFC := now.Add(-40 * 24 * time.Hour).Format(time.RFC3339Nano)
 	ws := `P:\workspace\guarded-bot`
 

@@ -107,7 +107,7 @@ func (a *Adapter) switchApproval(ctx context.Context, s *session, p map[string]a
 	}
 
 	s.mu.Lock()
-	if s.control || s.readonly || s.deleteOnly || s.closed || s.status != "idle" || s.promptRunning {
+	if s.control || s.readonly || s.deleteOnly || s.closed || !s.isSettledIdleOrErrorLocked() {
 		s.mu.Unlock()
 		return core.Result{}, core.RejectBeforeDispatch("Antigravity permission switch requires an idle conversation")
 	}

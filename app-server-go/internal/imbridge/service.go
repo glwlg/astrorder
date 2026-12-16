@@ -23,6 +23,7 @@ import (
 	"sync"
 	"time"
 
+	"astrorder.dev/app-server/internal/attachments"
 	"astrorder.dev/app-server/internal/decision"
 	"astrorder.dev/app-server/internal/pluginhost"
 	"astrorder.dev/app-server/internal/store"
@@ -2297,6 +2298,9 @@ func (s *Service) saveInboundAttachment(ctx context.Context, att InboundAttachme
 		name = "im-attachment.bin"
 	}
 	mt := strings.TrimSpace(att.MediaType)
+	if detected := attachments.SniffImageMediaType(att.Data); detected != "" && (mt == "" || strings.HasPrefix(strings.ToLower(mt), "image/") || strings.EqualFold(mt, "application/octet-stream")) {
+		mt = detected
+	}
 	if mt == "" {
 		mt = http.DetectContentType(att.Data)
 	}

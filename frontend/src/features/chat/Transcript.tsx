@@ -476,11 +476,11 @@ const MessageItem = memo(function MessageItem({
   const [copied, setCopied] = useState(false)
   const [captureOpen, setCaptureOpen] = useState(false)
   const noosphereEnabled = usePluginSettingsStore((s) => s.isPluginEnabled(WORKSPACE_NOOSPHERE_PLUGIN_ID))
-  const imageAttachmentNames = useMemo(() => {
+  const allAttachmentNames = useMemo(() => {
     if (message.attachments.length === 0) return EMPTY_ATTACHMENT_NAMES
     const names = message.attachments
-      .filter((attachment) => attachment.media_type.startsWith('image/'))
       .map((attachment) => attachment.name)
+      .filter(Boolean)
     return names.length > 0 ? names : EMPTY_ATTACHMENT_NAMES
   }, [message.attachments])
   const headerDecorators = useMemo(() => {
@@ -802,7 +802,7 @@ const MessageItem = memo(function MessageItem({
             user={isUser}
             onImageClick={onImageClick}
             onGalleryClick={onGalleryClick}
-            attachmentNames={imageAttachmentNames}
+            attachmentNames={allAttachmentNames}
             renderMarkdown={renderMarkdown}
             sessionId={session?.id}
             connectionId={session?.connection_id || undefined}

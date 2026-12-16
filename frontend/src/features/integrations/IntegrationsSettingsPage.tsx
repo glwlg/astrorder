@@ -134,7 +134,8 @@ export function IntegrationsSettingsPage() {
   }
 
   return (
-    <div className="route-page integrations-settings-page" style={{ padding: '24px 32px', maxWidth: 1100, margin: '0 auto' }}>
+    <div className="route-page integrations-settings-page" style={{ width: '100%', maxWidth: 'none', margin: 0, padding: '24px 32px' }}>
+      <div style={{ maxWidth: 1100, margin: '0 auto' }}>
       <Paper p="md" withBorder radius="lg" mb="lg" style={{ background: 'var(--astr-surface)' }}>
         <Group justify="space-between" align="center" wrap="wrap" gap="sm">
           <Group gap="sm">
@@ -352,6 +353,7 @@ export function IntegrationsSettingsPage() {
         }}
         editing={editing}
       />
+      </div>
     </div>
   )
 }

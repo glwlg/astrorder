@@ -191,3 +191,77 @@ func TestAntigravityStagesImageAndFileAttachmentsToTargetWorkspace(t *testing.T)
 		t.Fatalf("expected staged file spec.md, got %v (err=%v)", matches, err)
 	}
 }
+
+func TestCommandInputsSniffsMisnamedImageMagicBytes(t *testing.T) {
+	h, st, _, cleanup := setupTestServer(t, &mockDaemonServer{})
+	defer cleanup()
+	ctx := context.Background()
+	h.attachmentsDir = t.TempDir()
+	work := t.TempDir()
+	h.resolver = targetfs.NewResolver(targetfs.ResolverOptions{Store: st, DefaultWorkspace: work, AllowedRoots: []string{work}})
+
+	if _, err := st.UpsertAgent(ctx, map[string]any{"id": "agy-agent", "kind": "antigravity", "name": "Antigravity", "status": "ready"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.UpsertAgent(ctx, map[string]any{"id": "hermes-agent", "kind": "hermes", "name": "Hermes", "status": "ready"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// PNG payload misnamed as .jpg with stored media_type=image/jpeg (common in WeChat shares)
+	pngBytes := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0, 0, 0, 13, 'I', 'H', 'D', 'R'}
+	if err := os.WriteFile(filepath.Join(h.attachmentsDir, "wechat.blob"), pngBytes, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.AddAttachment(ctx, map[string]any{"id": "att-wechat", "name": "wechat.jpg", "media_type": "image/jpeg", "storage_name": "wechat.blob", "size": len(pngBytes)}); err != nil {
+		t.Fatal(err)
+	}
+
+	// BMP payload misnamed as .jpg with stored media_type=image/jpeg (unsupported as inline ACP image)
+	bmpBytes := []byte{'B', 'M', 0x36, 0, 0, 0, 0, 0, 0, 0, 0x36, 0, 0, 0, 40, 0, 0, 0}
+	if err := os.WriteFile(filepath.Join(h.attachmentsDir, "legacy.blob"), bmpBytes, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.AddAttachment(ctx, map[string]any{"id": "att-bmp", "name": "legacy.jpg", "media_type": "image/jpeg", "storage_name": "legacy.blob", "size": len(bmpBytes)}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Antigravity: PNG-in-JPG must emit data:image/png;base64,... and BMP-in-JPG must stage as a file instead of emitting broken image/jpeg
+	cmdAgy := map[string]any{
+		"id":          "cmd-sniff-agy",
+		"agent_id":    "agy-agent",
+		"text":        "check misnamed images",
+		"attachments": []any{map[string]any{"id": "att-wechat"}, map[string]any{"id": "att-bmp"}},
+	}
+	parts, err := h.commandInputs(ctx, cmdAgy, map[string]any{"workspace": work})
+	if err != nil {
+		t.Fatalf("commandInputs antigravity failed: %v", err)
+	}
+	if len(parts) != 2 || parts[0].GetText() == nil || parts[1].GetImageUrl() == nil {
+		t.Fatalf("expected 1 text + 1 image part, got %+v", parts)
+	}
+	if !strings.HasPrefix(parts[1].GetImageUrl().GetUrl(), "data:image/png;base64,") {
+		t.Fatalf("expected sniffed data:image/png;base64, URI, got %q", parts[1].GetImageUrl().GetUrl())
+	}
+	if !strings.Contains(parts[0].GetText().GetText(), "legacy.jpg") {
+		t.Fatalf("expected misnamed BMP staged as file ref in prompt, got %q", parts[0].GetText().GetText())
+	}
+
+	// Hermes: PNG-in-JPG must receive corrected image/png media_type and aligned .png filename
+	cmdHermes := map[string]any{
+		"id":          "cmd-sniff-hermes",
+		"agent_id":    "hermes-agent",
+		"text":        "check hermes image",
+		"attachments": []any{map[string]any{"id": "att-wechat"}},
+	}
+	hParts, err := h.commandInputs(ctx, cmdHermes, map[string]any{"workspace": work})
+	if err != nil {
+		t.Fatalf("commandInputs hermes failed: %v", err)
+	}
+	if len(hParts) != 2 || hParts[1].GetAttachment() == nil {
+		t.Fatalf("expected text + attachment part for hermes, got %+v", hParts)
+	}
+	att := hParts[1].GetAttachment()
+	if att.MediaType != "image/png" || att.Name != "wechat.png" {
+		t.Fatalf("expected hermes attachment image/png + wechat.png, got media=%q name=%q", att.MediaType, att.Name)
+	}
+}

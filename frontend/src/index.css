@@ -224,7 +224,18 @@ a { color: inherit; }
 .status-error { background: var(--astr-red); box-shadow: 0 0 0 3px color-mix(in srgb, var(--astr-red) 15%, transparent); }
 .connection-badge, .status-badge { white-space: nowrap; }
 
-.route-page { width: 100%; max-width: 1480px; height: calc(100vh - 64px); margin: 0 auto; padding: clamp(18px, 3vw, 34px); overflow: auto; }
+/* Full-bleed viewport-anchored scroll shell: outer .route-page MUST stay width:100% / max-width:none / margin:0
+   so scrollbars always hug the right edge of the window; individual pages center content on an inner wrapper. */
+.route-page {
+  width: 100%;
+  max-width: none;
+  height: calc(100vh - 64px);
+  margin: 0;
+  padding: clamp(18px, 3vw, 34px);
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-gutter: stable;
+}
 .route-heading { max-width: 960px; }
 .eyebrow { color: var(--astr-indigo); letter-spacing: .12em; }
 .route-alert { max-width: 960px; }

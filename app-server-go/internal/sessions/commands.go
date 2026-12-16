@@ -428,6 +428,13 @@ func (h *Handler) submitStored(ctx context.Context, command map[string]any) (map
 		if _, storageErr := setState(state, err); storageErr != nil {
 			return nil, storageErr
 		}
+		if state == "failed" {
+			detail := strings.TrimSpace(status.Convert(err).Message())
+			detail = strings.TrimPrefix(detail, "daemon command was rejected before a confirmed receipt: ")
+			if detail != "" {
+				return nil, commandFailure(502, detail)
+			}
+		}
 		return nil, commandFailure(502, "Native command outcome is "+state+"; submission will not retry")
 	}
 	if err = confirmedReceipt(receipt); err != nil {

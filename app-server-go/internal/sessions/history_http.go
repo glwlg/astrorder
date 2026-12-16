@@ -1011,6 +1011,20 @@ func parseHistoryFlexTime(raw any) (time.Time, bool) {
 	return time.Time{}, false
 }
 
+func stripAttachedFilesWrapper(text string) string {
+	trimmed := strings.TrimSpace(text)
+	if !strings.Contains(trimmed, "# Files mentioned by the user:") {
+		return trimmed
+	}
+	const marker = "## My request:"
+	if idx := strings.Index(trimmed, marker); idx >= 0 {
+		if inner := strings.TrimSpace(trimmed[idx+len(marker):]); inner != "" {
+			return inner
+		}
+	}
+	return trimmed
+}
+
 func (h *Handler) enrichAntigravityCommandAttachments(ctx context.Context, aid, sid string, items []map[string]any, singlePage bool) {
 	if h.store == nil || len(items) == 0 {
 		return
@@ -1083,7 +1097,7 @@ func (h *Handler) enrichAntigravityCommandAttachments(ctx context.Context, aid, 
 		if it["role"] != "user" {
 			continue
 		}
-		msgText := strings.TrimSpace(stringValue(it, "text"))
+		msgText := stripAttachedFilesWrapper(stringValue(it, "text"))
 		msgTime, hasMsgTime := parseHistoryFlexTime(it["created_at"])
 		validMsgTime := hasMsgTime && msgTime.Year() > 1970
 

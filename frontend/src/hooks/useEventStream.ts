@@ -590,6 +590,13 @@ export function useEventStream(
         if (event.type === "token.usage") {
           invalidateSessionUsage(event.session_id, event.agent_id);
         }
+        if (event.type === "share_inbox.received") {
+          window.dispatchEvent(
+            new CustomEvent("astrorder:share-inbox-received", {
+              detail: event.data,
+            }),
+          );
+        }
         if (
           event.type === "session_schedule.upsert" ||
           event.type === "session_schedule.delete" ||
@@ -759,6 +766,25 @@ export function useEventStream(
           void queryClient.invalidateQueries({ queryKey: ["astrorder", "office-todos"] });
           void queryClient.invalidateQueries({ queryKey: ["astrorder", "meeting-action-items"] });
           void queryClient.invalidateQueries({ queryKey: ["astrorder", "noosphere"] });
+        }
+        if (event.type === "noosphere.message.created" || event.type === "noosphere.message.read") {
+          void queryClient.invalidateQueries({ queryKey: ["astrorder", "noosphere", "inbox"] });
+          if (event.type === "noosphere.message.created") {
+            const msgId = typeof event.data?.message_id === "string" ? event.data.message_id : "";
+            // Proactive outreach IDs use msg_*; keep OS notifications strictly free of private body text.
+            if (msgId.startsWith("msg_")) {
+              void deliverBrowserNotification({
+                key: `noosphere-msg:${msgId}`,
+                kind: "task_completed",
+                title: "识海有新来信",
+                message: "识海想和你聊聊，点击查看。",
+                agent_id: "noosphere",
+                session_id: "self",
+                target_path: "/",
+                created_at: new Date().toISOString(),
+              });
+            }
+          }
         }
         if (event.type === "noosphere.changed") {
           void queryClient.invalidateQueries({ queryKey: ["astrorder", "noosphere"] });

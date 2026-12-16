@@ -59,6 +59,7 @@ import (
 	"astrorder.dev/app-server/internal/learning"
 	"astrorder.dev/app-server/internal/lifecycle"
 	"astrorder.dev/app-server/internal/llmcompat"
+	"astrorder.dev/app-server/internal/mcpgateway"
 	"astrorder.dev/app-server/internal/meetings"
 	"astrorder.dev/app-server/internal/modelgateway"
 	"astrorder.dev/app-server/internal/notifications"
@@ -67,6 +68,7 @@ import (
 	"astrorder.dev/app-server/internal/preferences"
 	"astrorder.dev/app-server/internal/secrets"
 	"astrorder.dev/app-server/internal/sessions"
+	"astrorder.dev/app-server/internal/shareinbox"
 	"astrorder.dev/app-server/internal/websentinel"
 	"astrorder.dev/app-server/internal/settingsapi"
 	"astrorder.dev/app-server/internal/store"
@@ -164,6 +166,9 @@ type Options struct {
 	Office           http.Handler
 	Bots               http.Handler
 	Secrets            http.Handler
+	MCPGateway         http.Handler
+	StateDir           string
+	InstallDir         string
 	PluginHost         *pluginhost.Manager
 	OfficialPluginsDir string
 	HostBaseURL        string
@@ -221,6 +226,8 @@ type api struct {
 	office          http.Handler
 	bots            http.Handler
 	secrets         http.Handler
+	mcpGateway      http.Handler
+	shareInbox      http.Handler
 	pluginHost      http.Handler
 	pluginCloser    *pluginHostCloser
 	pluginGate      *PluginGate
@@ -344,6 +351,7 @@ func NewHandlerChecked(options Options) (http.Handler, error) {
 	})
 
 	var attachHandler http.Handler
+	var attachSaver shareinbox.AttachmentSaver
 	allowedAttachmentTypes := options.Config.AllowedAttachmentTypes
 	if len(allowedAttachmentTypes) == 0 {
 		allowedAttachmentTypes = config.DefaultAttachmentTypes()
@@ -366,6 +374,29 @@ func NewHandlerChecked(options Options) (http.Handler, error) {
 			return nil, fmt.Errorf("configure attachments handler: %w", err)
 		}
 		attachHandler = h
+		if saver, ok := h.(shareinbox.AttachmentSaver); ok {
+			attachSaver = saver
+		}
+	}
+
+	var shareInboxHandler http.Handler
+	shareStateDir := strings.TrimSpace(options.StateDir)
+	if shareStateDir == "" && strings.TrimSpace(options.Config.DatabasePath) != "" {
+		shareStateDir = filepath.Dir(options.Config.DatabasePath)
+	}
+	if shareStateDir != "" {
+		if si, err := shareinbox.NewService(shareinbox.Options{
+			StateDir:        shareStateDir,
+			InstallDir:      options.InstallDir,
+			BaseURL:         options.HostBaseURL,
+			Authorizer:      authenticator,
+			Publisher:       eventHub,
+			AttachmentSaver: attachSaver,
+		}); err == nil {
+			shareInboxHandler = si
+		} else {
+			logger.Warn("failed to initialize share inbox service", "error", err)
+		}
 	}
 
 	sessionHandler := options.Sessions
@@ -1411,6 +1442,9 @@ func NewHandlerChecked(options Options) (http.Handler, error) {
 		Submit(context.Context, map[string]any) (map[string]any, error)
 	}); ok {
 		conciergeSubmit = submitter.Submit
+		noosphereHandler.SetSelfSubmit(func(ctx context.Context, command map[string]any) (map[string]any, error) {
+			return submitter.Submit(sessions.WithComposerOrigin(ctx), command)
+		})
 	}
 	var isMeetingSilent func() bool
 	var onRouteModeChange func(string)
@@ -1470,6 +1504,9 @@ func NewHandlerChecked(options Options) (http.Handler, error) {
 		IsMeetingSilent:   isMeetingSilent,
 		OnRouteModeChange: onRouteModeChange,
 		Logger:            logger,
+	})
+	noosphereHandler.SetSelfVoiceActive(func() bool {
+		return options.AudioService.HasActiveLocalStream() || conciergeHandler.Service().VoiceActive()
 	})
 	noosphereHandler.SetOnProactiveNotice(func(ctx context.Context, kind, title, summary, detail string, pack *noosphere.PreFlightPack) {
 		if !pluginGate.IsNoosphereAvatarEnabled(ctx) {
@@ -1673,6 +1710,8 @@ func NewHandlerChecked(options Options) (http.Handler, error) {
 		office:          officeHandler,
 		bots:            botsHandler,
 		secrets:         secretsHandler,
+		mcpGateway:      options.MCPGateway,
+		shareInbox:      shareInboxHandler,
 		pluginHost:      pluginHostHandler,
 		pluginCloser:    pluginCloser,
 		pluginGate:      pluginGate,
@@ -1953,6 +1992,14 @@ func (a *api) ServeHTTP(response http.ResponseWriter, request *http.Request) {
 	}
 	if a.secrets != nil && secrets.Matches(request.Method, request.URL.Path) {
 		a.secrets.ServeHTTP(response, request)
+		return
+	}
+	if a.mcpGateway != nil && mcpgateway.Matches(request.Method, request.URL.Path) {
+		a.mcpGateway.ServeHTTP(response, request)
+		return
+	}
+	if a.shareInbox != nil && shareinbox.Matches(request.Method, request.URL.Path) {
+		a.shareInbox.ServeHTTP(response, request)
 		return
 	}
 	if a.botGroups != nil && botgroups.Matches(request.Method, request.URL.Path) {
@@ -2525,7 +2572,10 @@ func cors(authenticator *auth.Authenticator, next http.Handler) http.Handler {
 
 func gzipResponses(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
-		if request.Method == http.MethodHead || !strings.Contains(request.Header.Get("Accept-Encoding"), "gzip") || isWebSocketRequest(request) {
+		if request.Method == http.MethodHead ||
+			!strings.Contains(request.Header.Get("Accept-Encoding"), "gzip") ||
+			isWebSocketRequest(request) ||
+			strings.HasPrefix(request.URL.Path, mcpgateway.ProxyPrefix) {
 			next.ServeHTTP(response, request)
 			return
 		}

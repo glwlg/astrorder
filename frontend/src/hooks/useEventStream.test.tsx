@@ -3,6 +3,7 @@ import { act, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { EventEnvelope, Message, Session } from '../domain/types'
 import { api } from '../api/client'
+import * as browserNotifications from '../domain/notifications'
 import { useAstrorderStore } from '../state/store'
 import { useSessionResources } from './useAstrorderData'
 import { useEventStream } from './useEventStream'
@@ -702,6 +703,53 @@ describe('event stream notifications', () => {
       ])
     } finally {
       window.removeEventListener('astrorder:concierge-progress', onConciergeProgress)
+      view.unmount()
+    }
+  })
+
+  it('delivers privacy-safe browser notice for proactive msg_* events only and skips user reply_*', () => {
+    let options: { onEvent: (event: EventEnvelope) => void } | undefined
+    mocks.connectEventStream.mockImplementation((opts) => {
+      options = opts
+      return () => {}
+    })
+    const deliverSpy = vi.spyOn(browserNotifications, 'deliverBrowserNotification').mockResolvedValue(true)
+    const client = new QueryClient()
+    const view = render(<StreamHarness client={client} />)
+    try {
+      act(() => {
+        options?.onEvent({
+          id: 'ev-noo-reply',
+          cursor: 10,
+          type: 'noosphere.message.created',
+          agent_id: '',
+          session_id: '',
+          data: { message_id: 'reply_abc' },
+        })
+      })
+      expect(deliverSpy).not.toHaveBeenCalled()
+
+      act(() => {
+        options?.onEvent({
+          id: 'ev-noo-msg',
+          cursor: 11,
+          type: 'noosphere.message.created',
+          agent_id: '',
+          session_id: '',
+          data: { message_id: 'msg_abc' },
+        })
+      })
+      expect(deliverSpy).toHaveBeenCalledTimes(1)
+      expect(deliverSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          key: 'noosphere-msg:msg_abc',
+          title: '识海有新来信',
+          message: '识海想和你聊聊，点击查看。',
+          target_path: '/',
+        }),
+      )
+    } finally {
+      deliverSpy.mockRestore()
       view.unmount()
     }
   })

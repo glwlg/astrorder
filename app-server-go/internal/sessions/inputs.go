@@ -1,6 +1,7 @@
 package sessions
 
 import (
+	"astrorder.dev/app-server/internal/attachments"
 	"astrorder.dev/app-server/internal/targetfs"
 	pb "astrorder.dev/contracts/gen/go/astrorder/sessiond/v1"
 	"bytes"
@@ -91,6 +92,12 @@ func CommandInputs(ctx context.Context, options Options, command, session map[st
 		if total > limit {
 			return nil, commandFailure(413, "Total attachment size exceeds limit")
 		}
+		if media == "image/jpg" {
+			media = "image/jpeg"
+		}
+		if detected := attachments.SniffImageMediaType(data); detected != "" {
+			media = detected
+		}
 		if kind != "codex" && kind != "codex-ssh" && kind != "antigravity" && kind != "antigravity-ssh" {
 			if kind == "grok" {
 				if strings.HasPrefix(media, "image/") {
@@ -101,7 +108,8 @@ func CommandInputs(ctx context.Context, options Options, command, session map[st
 				}
 			}
 			id := stringValue(record, "id")
-			input = append(input, &pb.InputPart{Part: &pb.InputPart_Attachment{Attachment: &pb.AttachmentInput{Name: name, MediaType: media, Content: data, SourceId: &id}}})
+			deliveryName := alignImageFilenameExtension(name, media)
+			input = append(input, &pb.InputPart{Part: &pb.InputPart_Attachment{Attachment: &pb.AttachmentInput{Name: deliveryName, MediaType: media, Content: data, SourceId: &id}}})
 			continue
 		}
 		if kind == "codex" || kind == "codex-ssh" || kind == "antigravity" || kind == "antigravity-ssh" {
@@ -147,4 +155,34 @@ func CommandInputs(ctx context.Context, options Options, command, session map[st
 		}
 	}
 	return input, nil
+}
+
+func alignImageFilenameExtension(name, media string) string {
+	var wantExt string
+	switch media {
+	case "image/png":
+		wantExt = ".png"
+	case "image/jpeg":
+		wantExt = ".jpg"
+	case "image/gif":
+		wantExt = ".gif"
+	case "image/webp":
+		wantExt = ".webp"
+	default:
+		return name
+	}
+	ext := strings.ToLower(path.Ext(name))
+	switch ext {
+	case ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp":
+		if ext == wantExt || (wantExt == ".jpg" && ext == ".jpeg") {
+			return name
+		}
+		stem := strings.TrimSuffix(name, path.Ext(name))
+		if stem == "" {
+			return name
+		}
+		return stem + wantExt
+	default:
+		return name
+	}
 }

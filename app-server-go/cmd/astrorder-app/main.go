@@ -38,6 +38,7 @@ import (
 	"astrorder.dev/app-server/internal/httpapi"
 	"astrorder.dev/app-server/internal/kernelcontrol"
 	"astrorder.dev/app-server/internal/lifecycle"
+	"astrorder.dev/app-server/internal/mcpgateway"
 	"astrorder.dev/app-server/internal/modelgateway"
 	"astrorder.dev/app-server/internal/notifications"
 	"astrorder.dev/app-server/internal/projection"
@@ -348,7 +349,7 @@ func runServer(ctx context.Context, cfg config.Config, ready io.Writer, logger *
 	var authorizer *auth.Authenticator
 	var hookResolver *targetfs.Resolver
 	var envResolver *envtarget.Resolver
-	var browserHandler, settingsHandler, capabilitiesHandler, toolchainHandler, notificationHandler http.Handler
+	var browserHandler, settingsHandler, capabilitiesHandler, mcpGatewayHandler, toolchainHandler, notificationHandler http.Handler
 	var updaterSvc *updater.Service
 	var dataDir, stateDir string
 	if st != nil {
@@ -466,6 +467,24 @@ func runServer(ctx context.Context, cfg config.Config, ready io.Writer, logger *
 		capabilityService.EnsureHelper = updaterSvc.EnsureHelperBinary
 		capabilityService.CLITransport = capabilities.TransportProvisioner(listenPort, os.Getenv("ASTRORDER_PUBLIC_URL"), cfg.BrowserSecret)
 		capabilitiesHandler = capabilities.NewHandler(capabilityService, authorizer)
+		mcpGatewayHandler = mcpgateway.NewService(mcpgateway.Options{
+			DataDir:    dataDir,
+			Authorizer: authorizer,
+			ListenAddr: cfg.Listen,
+			Port:       listenPort,
+			PublicURLFn: func(lookupCtx context.Context) string {
+				if st != nil {
+					if pref, pErr := st.GetPreference(lookupCtx, "network:public_url"); pErr == nil && pref.Exists {
+						if s, ok := pref.Value.(string); ok && strings.TrimSpace(s) != "" {
+							return strings.TrimSpace(s)
+						}
+					}
+				}
+				return strings.TrimSpace(os.Getenv("ASTRORDER_PUBLIC_URL"))
+			},
+			Capabilities: &capabilitiesMCPBridge{svc: capabilityService},
+			Logger:       logger,
+		})
 
 		settingsHandler = settingsapi.NewHandler(settingsapi.Options{
 			Store: st, Authorizer: authorizer, Port: portNumber, Origins: cfg.AllowedOrigins,
@@ -506,11 +525,22 @@ func runServer(ctx context.Context, cfg config.Config, ready io.Writer, logger *
 		prefetchStudioRobotsFn = updaterSvc.TriggerStudioRobotsPrefetch
 	}
 	officialPluginsDir := resolveOfficialPluginsDir(cfg)
+	installDir := ""
+	if exePath, exeErr := os.Executable(); exeErr == nil {
+		// <InstallDir>/server/bin/astrorder-app.exe -> <InstallDir>
+		binDir := filepath.Dir(exePath)
+		serverDir := filepath.Dir(binDir)
+		if strings.EqualFold(filepath.Base(binDir), "bin") && strings.EqualFold(filepath.Base(serverDir), "server") {
+			installDir = filepath.Dir(serverDir)
+		}
+	}
 	buildHTTPHandler := func(handlerCtx context.Context, client *daemonclient.Client, nativeSessions interface{ SetNativeSessionRegistrar(func(agentID, nativeID string)) }, groupService *botgroups.Service, modelHandler, connHandler http.Handler) (http.Handler, error) {
 		return httpapi.NewHandlerChecked(httpapi.Options{
 			Context:            handlerCtx,
 			NativeSessions:     nativeSessions,
 			Config:             cfg,
+			StateDir:           stateDir,
+			InstallDir:         installDir,
 			OfficialPluginsDir: officialPluginsDir,
 			HostBaseURL:        "http://" + hostAddr,
 			Store:              st,
@@ -524,6 +554,7 @@ func runServer(ctx context.Context, cfg config.Config, ready io.Writer, logger *
 			ModelGateway:       modelHandler,
 			Settings:           settingsHandler,
 			Capabilities:       capabilitiesHandler,
+			MCPGateway:         mcpGatewayHandler,
 			Toolchain:          toolchainHandler,
 			Connections:        connHandler,
 			Notifications:      notificationHandler,
@@ -1143,4 +1174,34 @@ func (c *capabilitiesOnboardingInjector) InjectForOnboarding(ctx context.Context
 		}
 	}
 	return cliReady, installed, warnings
+}
+
+type capabilitiesMCPBridge struct {
+	svc *capabilities.Service
+}
+
+func (b *capabilitiesMCPBridge) ReadRawMCP(ctx context.Context, targetID, agent, name string) (*mcpgateway.RawAgentMCP, error) {
+	raw, err := b.svc.ReadRawMCP(ctx, targetID, agent, name)
+	if err != nil {
+		return nil, err
+	}
+	return &mcpgateway.RawAgentMCP{
+		TargetID:   raw.TargetID,
+		TargetName: raw.TargetName,
+		Agent:      raw.Agent,
+		Name:       raw.Name,
+		Transport:  raw.Transport,
+		URL:        raw.URL,
+		Headers:    raw.Headers,
+		Enabled:    raw.Enabled,
+	}, nil
+}
+
+func (b *capabilitiesMCPBridge) ResolveReachableBaseURL(ctx context.Context, targetID, port, preferredPublicURL string) (string, string, error) {
+	return b.svc.ResolveReachableBaseURL(ctx, targetID, port, preferredPublicURL)
+}
+
+func (b *capabilitiesMCPBridge) WriteGatewayMCP(ctx context.Context, targetID, agent, name, gatewayURL string, headers map[string]string, enabled bool) (string, error) {
+	_, targetName, err := b.svc.WriteGatewayMCP(ctx, targetID, agent, name, gatewayURL, headers, enabled)
+	return targetName, err
 }

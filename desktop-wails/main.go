@@ -176,6 +176,16 @@ func main() {
 	service.window.OnWindowEvent(events.Common.WindowShow, func(_ *application.WindowEvent) {
 		registerSessionNotificationsPlatform(service.window)
 	})
+	service.window.OnWindowEvent(events.Common.WindowFocus, func(_ *application.WindowEvent) {
+		if service.preview != nil {
+			service.preview.focusIfVisible()
+		}
+	})
+	service.window.OnWindowEvent(events.Common.WindowUnMinimise, func(_ *application.WindowEvent) {
+		if service.preview != nil {
+			service.preview.focusIfVisible()
+		}
+	})
 	app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(_ *application.ApplicationEvent) {
 		registerSessionNotificationsPlatform(service.window)
 		scheduleWindowRevealAdapt(service.window)

@@ -238,6 +238,7 @@ export const ChatComposer = memo(function ChatComposer({
   usage,
   onHeightChange,
   onPreviewImage,
+  onInterceptSend,
 }: {
   session: Session
   agent?: Agent
@@ -245,6 +246,7 @@ export const ChatComposer = memo(function ChatComposer({
   usage?: { last_input_tokens: number; context_window: number; context_available?: boolean; source?: string; speed?: number | null }
   onHeightChange?: (height: number) => void
   onPreviewImage?: (images: string[], index: number) => void
+  onInterceptSend?: (text: string, files: File[]) => Promise<boolean>
 }) {
   const queryClient = useQueryClient()
   const draftKey = scopeKey(session.agent_id, session.id)
@@ -905,6 +907,24 @@ export const ChatComposer = memo(function ChatComposer({
       }
       if (personaBlock && !outgoing.includes('【个人办公偏好参考')) {
         outgoing = `${outgoing}\n\n${personaBlock}`
+      }
+    }
+
+    if (action === 'send' && onInterceptSend && files.length === 0 && uploadedAttachments.length === 0 && sessionRefs.length === 0) {
+      submittingRef.current = true
+      setSubmitting(true)
+      setError(null)
+      try {
+        if (await onInterceptSend(draft.text, files)) {
+          updateDraft(EMPTY_DRAFT)
+          return
+        }
+      } catch (nextError) {
+        setError(errorMessage(nextError))
+        return
+      } finally {
+        submittingRef.current = false
+        setSubmitting(false)
       }
     }
 

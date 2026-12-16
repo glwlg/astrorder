@@ -3,8 +3,10 @@
 package attachments
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -250,6 +252,10 @@ func (h *Handler) upload(response http.ResponseWriter, request *http.Request) er
 			if err != nil {
 				return err
 			}
+			var header [18]byte
+			if n, _ := temporary.ReadAt(header[:], 0); n > 0 {
+				mediaType = h.resolveImageMediaType(mediaType, header[:n])
+			}
 		default:
 			part.Close()
 		}
@@ -335,6 +341,7 @@ func (h *Handler) SaveBytes(ctx context.Context, rawName, rawMediaType string, d
 	if mediaType == "" {
 		mediaType = "application/octet-stream"
 	}
+	mediaType = h.resolveImageMediaType(mediaType, data)
 	if !h.allowed[mediaType] {
 		return nil, &Error{Status: 415, Detail: "Attachment content type is not allowed"}
 	}
@@ -481,10 +488,65 @@ func safeName(filename string) (string, error) {
 }
 
 func normalizeMediaType(value string) string {
+	var normalized string
 	if parsed, _, err := mime.ParseMediaType(value); err == nil {
-		return strings.ToLower(strings.TrimSpace(parsed))
+		normalized = strings.ToLower(strings.TrimSpace(parsed))
+	} else {
+		normalized = strings.ToLower(strings.TrimSpace(strings.SplitN(value, ";", 2)[0]))
 	}
-	return strings.ToLower(strings.TrimSpace(strings.SplitN(value, ";", 2)[0]))
+	if normalized == "image/jpg" {
+		return "image/jpeg"
+	}
+	return normalized
+}
+
+// SniffImageMediaType inspects the leading magic bytes of data and returns the
+// true raster image MIME type when recognized, or "" otherwise. This prevents
+// misnamed images (such as WeChat saving PNG screenshots with a .jpg suffix)
+// from being declared with a mismatched MIME type to strict multimodal APIs.
+func SniffImageMediaType(data []byte) string {
+	switch {
+	case len(data) >= 8 && bytes.Equal(data[:8], []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}):
+		return "image/png"
+	case len(data) >= 3 && data[0] == 0xff && data[1] == 0xd8 && data[2] == 0xff:
+		return "image/jpeg"
+	case len(data) >= 6 && (bytes.Equal(data[:6], []byte("GIF87a")) || bytes.Equal(data[:6], []byte("GIF89a"))):
+		return "image/gif"
+	case len(data) >= 12 && bytes.Equal(data[:4], []byte("RIFF")) && bytes.Equal(data[8:12], []byte("WEBP")):
+		return "image/webp"
+	case len(data) >= 18 && data[0] == 'B' && data[1] == 'M' && data[6] == 0 && data[7] == 0 && data[8] == 0 && data[9] == 0:
+		switch binary.LittleEndian.Uint32(data[14:18]) {
+		case 12, 40, 52, 56, 64, 108, 124:
+			return "image/bmp"
+		}
+	case len(data) >= 4 && ((data[0] == 'I' && data[1] == 'I' && data[2] == 0x2a && data[3] == 0x00) || (data[0] == 'M' && data[1] == 'M' && data[2] == 0x00 && data[3] == 0x2a)):
+		return "image/tiff"
+	case len(data) >= 12 && bytes.Equal(data[4:8], []byte("ftyp")):
+		switch string(data[8:12]) {
+		case "avif", "avis":
+			return "image/avif"
+		case "heic", "heix", "hevc", "hevx", "mif1", "msf1":
+			return "image/heic"
+		}
+	}
+	return ""
+}
+
+func (h *Handler) resolveImageMediaType(declared string, data []byte) string {
+	if declared != "application/octet-stream" && !strings.HasPrefix(declared, "image/") {
+		return declared
+	}
+	detected := SniffImageMediaType(data)
+	if detected == "" {
+		return declared
+	}
+	if h.allowed[detected] {
+		return detected
+	}
+	if strings.HasPrefix(declared, "image/") && h.allowed["application/octet-stream"] {
+		return "application/octet-stream"
+	}
+	return declared
 }
 
 func safeStorageName(value string) bool {

@@ -188,7 +188,7 @@ func (a *Adapter) switchModel(ctx context.Context, s *session, p map[string]any)
 	}
 
 	s.mu.Lock()
-	if s.control || s.readonly || s.deleteOnly || s.closed || s.status != "idle" || s.promptRunning {
+	if s.control || s.readonly || s.deleteOnly || s.closed || !s.isSettledIdleOrErrorLocked() {
 		s.mu.Unlock()
 		return core.Result{}, core.RejectBeforeDispatch("Antigravity model switch requires an idle conversation")
 	}
@@ -231,7 +231,7 @@ func (a *Adapter) switchReasoning(ctx context.Context, s *session, p map[string]
 	}
 
 	s.mu.Lock()
-	if s.control || s.readonly || s.deleteOnly || s.closed || s.status != "idle" || s.promptRunning {
+	if s.control || s.readonly || s.deleteOnly || s.closed || !s.isSettledIdleOrErrorLocked() {
 		s.mu.Unlock()
 		return core.Result{}, core.RejectBeforeDispatch("Antigravity reasoning switch requires an idle conversation")
 	}

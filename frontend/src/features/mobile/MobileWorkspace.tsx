@@ -148,6 +148,7 @@ import {
   WORKSPACE_NOOSPHERE_PLUGIN_ID,
 } from '../plugins/builtinPlugins'
 import { usePluginSettingsStore } from '../plugins/pluginSettingsStore'
+import { SelfInbox } from '../noosphere/SelfInbox'
 import { registerBuiltinWorkspacePages } from '../extensions/builtinWorkspacePages'
 import { extensionRegistry, useExtensionRegistryVersion } from '../extensions/extensionRegistry'
 import { useExtensionStore } from '../extensions/extensionStore'
@@ -2055,6 +2056,7 @@ export function MobileWorkspace() {
           <span>对话</span>
         </button>
       )}
+      {noospherePluginEnabled && !isNoosphereUnifiedView && !effectiveNoospherePageRoute && <SelfInbox placement="mobile" />}
       {!isModuleRoute && !isNoosphereUnifiedView && noosphereAvatarPluginEnabled && (
         <button type="button" className="m-apps-trigger" aria-label="识海语音" title="打开识海语音" onClick={() => openModuleRoute('/mobile/noosphere/voice')}>
           <NoosphereIcon size={21} />

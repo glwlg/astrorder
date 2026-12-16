@@ -53,6 +53,7 @@ import {
 import { isUserInput } from './UserInputCard'
 import { WORKSPACE_MONITOR_PLUGIN_ID } from '../features/plugins/builtinPlugins'
 import { usePluginSettingsStore } from '../features/plugins/pluginSettingsStore'
+import { SelfInbox } from '../features/noosphere/SelfInbox'
 import { useIsOfficeProfile } from '../features/office/appProfile'
 import './attentionIsland.css'
 
@@ -568,9 +569,12 @@ export function AttentionIsland({ activeSessionKey }: AttentionIslandProps) {
 
   if (!isVisible) {
     return (
-      <div className="attention-island-sr-live" aria-live="polite" aria-atomic="true">
-        {liveAnnouncement}
-      </div>
+      <>
+        <SelfInbox placement="island" />
+        <div className="attention-island-sr-live" aria-live="polite" aria-atomic="true">
+          {liveAnnouncement}
+        </div>
+      </>
     )
   }
 
@@ -653,6 +657,7 @@ export function AttentionIsland({ activeSessionKey }: AttentionIslandProps) {
 
   return (
     <>
+      <SelfInbox placement="island" suppressed />
       <div
         className="attention-island-sr-live"
         aria-live={tone === 'notice-error' ? 'assertive' : 'polite'}

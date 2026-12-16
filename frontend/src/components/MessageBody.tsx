@@ -1,5 +1,5 @@
 import { memo, useState, type ReactNode } from 'react'
-import { IconPlayerPause } from '@tabler/icons-react'
+import { IconFile, IconPlayerPause } from '@tabler/icons-react'
 import { LazyDetails } from './LazyDetails'
 import { CodeCommentsBlock, extractCodeComments } from './CodeCommentsBlock'
 import './MessageBody.css'
@@ -144,13 +144,30 @@ function FullMessageBody({
     )
   }
 
+  const extractedFiles: Array<{ name: string; path: string }> = []
+  const hasAttachmentName = (name: string) => {
+    const target = name.trim().toLowerCase()
+    return target !== '' && attachmentNames.some((item) => item.trim().toLowerCase() === target)
+  }
+
   // Parse Codex-style mentioned files wrapper
   if (text.includes('# Files mentioned by the user:')) {
-    const fileMatches = [...text.matchAll(/##\s*([\w\.-]+\.(?:png|jpe?g|gif|webp|svg)):\s*([^\r\n]+)/gi)]
-    for (const m of fileMatches) {
-      if (!hasAttachedImage(m[1])) extractedImages.push({ name: m[1], path: m[2].trim() })
+    const reqIdx = text.indexOf('## My request:')
+    const headerSection = reqIdx >= 0 ? text.slice(0, reqIdx) : text
+    const mentionedFileMatches = [...headerSection.matchAll(/^##\s+([^\r\n:]+?):\s+([^\r\n]+)$/gm)]
+    for (const m of mentionedFileMatches) {
+      const fileName = m[1].trim()
+      const filePath = m[2].trim()
+      if (!fileName || !filePath || fileName.toLowerCase() === 'my request') continue
+      if (/\.(?:png|jpe?g|gif|webp|svg)$/i.test(fileName)) {
+        if (!hasAttachmentName(fileName) && !extractedImages.some((x) => x.path === filePath)) {
+          extractedImages.push({ name: fileName, path: filePath })
+        }
+      } else if (!hasAttachmentName(fileName) && !extractedFiles.some((x) => x.path === filePath)) {
+        extractedFiles.push({ name: fileName, path: filePath })
+      }
     }
-    const imgTagMatches = [...text.matchAll(/<image\s+[^>]*path=["']([^"']+)["']/gi)]
+    const imgTagMatches = [...headerSection.matchAll(/<image\s+[^>]*path=["']([^"']+)["']/gi)]
     for (const m of imgTagMatches) {
       const p = m[1].trim()
       const n = p.split(/[/\\]/).pop() || 'image.png'
@@ -158,10 +175,10 @@ function FullMessageBody({
         extractedImages.push({ name: n, path: p })
       }
     }
-    if (text.includes('## My request:')) {
-      const parts = text.split('## My request:')
-      if (parts[1]?.trim()) {
-        text = parts[1].trim()
+    if (reqIdx >= 0) {
+      const after = text.slice(reqIdx + '## My request:'.length).trim()
+      if (after) {
+        text = after
       }
     }
   }
@@ -221,6 +238,29 @@ function FullMessageBody({
       {(userComments.length ? userText : lines.join('\n')).trim() && (
         <div className="message-user-prose">
           {renderMarkdown(userComments.length ? userText : lines.join('\n'))}
+        </div>
+      )}
+      {extractedFiles.length > 0 && (
+        <div className="message-attachments message-extracted-files">
+          {extractedFiles.map((file, idx) => {
+            const query = new URLSearchParams({ path: file.path })
+            if (sessionId) query.set('session_id', sessionId)
+            if (connectionId) query.set('connection_id', connectionId)
+            const rawUrl = `/api/v1/files/raw?${query.toString()}`
+            return (
+              <a
+                key={`${idx}:${file.path}`}
+                className="attachment-file"
+                href={rawUrl}
+                target="_blank"
+                rel="noreferrer"
+                title={file.path}
+              >
+                <IconFile size={14} aria-hidden="true" />
+                <span>{file.name}</span>
+              </a>
+            )
+          })}
         </div>
       )}
       {userComments.length > 0 && <CodeCommentsBlock comments={userComments} />}

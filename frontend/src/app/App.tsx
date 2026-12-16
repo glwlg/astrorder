@@ -29,6 +29,7 @@ import { PluginErrorBoundary } from '../features/extensions/PluginErrorBoundary'
 import { resolveExtensionPagePath, type ExtensionPageRegistration } from '../features/extensions/types'
 import { clientPerf, PerfProfiler } from '../perf/clientPerf'
 import { subscribeCrossWindowComposerEvents } from '../features/chat/composerEvents'
+import { ShareInboxModal } from '../features/share/ShareInboxModal'
 
 registerBuiltinWorkspacePages()
 
@@ -369,48 +370,51 @@ function AuthenticatedApp() {
   }
 
   return (
-    <Routes>
-      <Route element={<AppShellLayout chatReturnPath={chatReturnPath} />}>
-        <Route index element={<Navigate to="/chat" replace />} />
-        <Route path="chat" element={<ChatPage />} />
-        <Route path="chat/:sessionId" element={<ChatPage />} />
-        <Route path="bots" element={<Suspense fallback={<RouteSuspenseFallback />}><BotsPage /></Suspense>} />
-        <Route path="inbox" element={<Suspense fallback={<RouteSuspenseFallback />}><ActionInboxPage /></Suspense>} />
-        <Route path="cockpit" element={<Navigate to={noosphereEnabled ? '/noosphere' : '/chat'} replace />} />
-        <Route path="swarm" element={<Navigate to="/chat" replace />} />
-        <Route path="plugins" element={<Suspense fallback={<RouteSuspenseFallback />}><PluginsPage /></Suspense>} />
-        <Route
-          path="integrations/:integrationId"
-          element={
-            integrationsEnabled ? (
-              <Suspense fallback={<RouteSuspenseFallback />}><IntegrationPage /></Suspense>
-            ) : (
-              <Navigate to="/chat" replace />
-            )
-          }
-        />
-        {standardPages.flatMap((page) => {
-          const paths = page.routePaths && page.routePaths.length > 0
-            ? page.routePaths
-            : [resolveExtensionPagePath(page)]
-          return paths.map((routePath) => (
-            <Route
-              key={`${page.pluginId}:${page.id}:${routePath}`}
-              path={toChildRoutePath(routePath)}
-              element={renderRegisteredPage(page, registryVersion, 'desktop')}
-            />
-          ))
-        })}
-        {accountsPage && (
+    <>
+      <ShareInboxModal />
+      <Routes>
+        <Route element={<AppShellLayout chatReturnPath={chatReturnPath} />}>
+          <Route index element={<Navigate to="/chat" replace />} />
+          <Route path="chat" element={<ChatPage />} />
+          <Route path="chat/:sessionId" element={<ChatPage />} />
+          <Route path="bots" element={<Suspense fallback={<RouteSuspenseFallback />}><BotsPage /></Suspense>} />
+          <Route path="inbox" element={<Suspense fallback={<RouteSuspenseFallback />}><ActionInboxPage /></Suspense>} />
+          <Route path="cockpit" element={<Navigate to={noosphereEnabled ? '/noosphere' : '/chat'} replace />} />
+          <Route path="swarm" element={<Navigate to="/chat" replace />} />
+          <Route path="plugins" element={<Suspense fallback={<RouteSuspenseFallback />}><PluginsPage /></Suspense>} />
           <Route
-            path="agent-accounts/*"
-            element={renderRegisteredPage(accountsPage, registryVersion, 'desktop')}
+            path="integrations/:integrationId"
+            element={
+              integrationsEnabled ? (
+                <Suspense fallback={<RouteSuspenseFallback />}><IntegrationPage /></Suspense>
+              ) : (
+                <Navigate to="/chat" replace />
+              )
+            }
           />
-        )}
-        <Route path="ext-page/:pluginId/:pageId" element={<DynamicExtensionPageRoute />} />
-        <Route path="*" element={<WorkspacePendingOrRedirect />} />
-      </Route>
-    </Routes>
+          {standardPages.flatMap((page) => {
+            const paths = page.routePaths && page.routePaths.length > 0
+              ? page.routePaths
+              : [resolveExtensionPagePath(page)]
+            return paths.map((routePath) => (
+              <Route
+                key={`${page.pluginId}:${page.id}:${routePath}`}
+                path={toChildRoutePath(routePath)}
+                element={renderRegisteredPage(page, registryVersion, 'desktop')}
+              />
+            ))
+          })}
+          {accountsPage && (
+            <Route
+              path="agent-accounts/*"
+              element={renderRegisteredPage(accountsPage, registryVersion, 'desktop')}
+            />
+          )}
+          <Route path="ext-page/:pluginId/:pageId" element={<DynamicExtensionPageRoute />} />
+          <Route path="*" element={<WorkspacePendingOrRedirect />} />
+        </Route>
+      </Routes>
+    </>
   )
 }
 
