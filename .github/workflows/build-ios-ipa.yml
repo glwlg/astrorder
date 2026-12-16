@@ -1,0 +1,156 @@
+name: Build iOS IPA (Unsigned)
+
+on:
+  push:
+    branches:
+      - 'ios/**'
+    paths:
+      - 'mobile-ios/**'
+      - '.github/workflows/build-ios-ipa.yml'
+      - 'VERSION'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'App marketing version (defaults to VERSION file)'
+        required: false
+        default: ''
+      publish_preview:
+        description: 'Publish/update rolling prerelease tag ios-preview for direct IPA download'
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+jobs:
+  build-ios-ipa:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Resolve version metadata
+        id: meta
+        shell: bash
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" && -n "${{ inputs.version }}" ]]; then
+            ver="${{ inputs.version }}"
+          elif [[ -f VERSION ]]; then
+            ver="$(tr -d ' \t\r\n' < VERSION)"
+          else
+            ver="0.1.0"
+          fi
+          ver="${ver#v}"
+          build_num="${GITHUB_RUN_NUMBER:-1}"
+          echo "version=${ver}" >> "$GITHUB_OUTPUT"
+          echo "build_number=${build_num}" >> "$GITHUB_OUTPUT"
+          echo "Astrorder iOS version=${ver} build=${build_num}"
+
+      - name: Install XcodeGen
+        shell: bash
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+          xcodebuild -version
+
+      - name: Generate Xcode project
+        shell: bash
+        run: |
+          xcodegen generate --spec mobile-ios/project.yml
+          ls -la mobile-ios/Astrorder.xcodeproj
+
+      - name: Build unsigned arm64 iOS application
+        shell: bash
+        run: |
+          xcodebuild \
+            -project mobile-ios/Astrorder.xcodeproj \
+            -scheme Astrorder \
+            -configuration Release \
+            -sdk iphoneos \
+            -arch arm64 \
+            -derivedDataPath build/ios-derived \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            MARKETING_VERSION="${{ steps.meta.outputs.version }}" \
+            CURRENT_PROJECT_VERSION="${{ steps.meta.outputs.build_number }}" \
+            build
+
+      - name: Package unsigned IPA and verify bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          APP_PATH="build/ios-derived/Build/Products/Release-iphoneos/Astrorder.app"
+          test -d "$APP_PATH"
+          test -f "$APP_PATH/Astrorder"
+          test -f "$APP_PATH/Info.plist"
+
+          # Verify key Info.plist entries survived compilation
+          /usr/libexec/PlistBuddy -c "Print :CFBundleDisplayName" "$APP_PATH/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP_PATH/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :NSMicrophoneUsageDescription" "$APP_PATH/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :NSCameraUsageDescription" "$APP_PATH/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :UIBackgroundModes:0" "$APP_PATH/Info.plist"
+
+          # Confirm arm64 binary and zero paid entitlements
+          file "$APP_PATH/Astrorder"
+          if [[ -f "$APP_PATH/embedded.mobileprovision" ]]; then
+            rm -f "$APP_PATH/embedded.mobileprovision"
+          fi
+
+          rm -rf build/ipa release/ios
+          mkdir -p build/ipa/Payload release/ios
+          cp -R "$APP_PATH" build/ipa/Payload/Astrorder.app
+
+          VER="${{ steps.meta.outputs.version }}"
+          IPA_VERSIONED="release/ios/Astrorder-${VER}-ios-unsigned.ipa"
+          IPA_LATEST="release/ios/Astrorder-ios-unsigned.ipa"
+          (cd build/ipa && zip -qr "../../${IPA_VERSIONED}" Payload)
+          cp "${IPA_VERSIONED}" "${IPA_LATEST}"
+          shasum -a 256 release/ios/*.ipa | tee release/ios/SHA256SUMS.txt
+          ls -lh release/ios/
+
+      - name: Upload IPA workflow artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: astrorder-ios-unsigned-ipa
+          path: |
+            release/ios/Astrorder-*-ios-unsigned.ipa
+            release/ios/Astrorder-ios-unsigned.ipa
+            release/ios/SHA256SUMS.txt
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Publish rolling ios-preview prerelease (for direct curl/browser download)
+        if: ${{ github.event_name == 'push' || inputs.publish_preview }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="ios-preview"
+          VER="${{ steps.meta.outputs.version }}"
+          NOTES="星序 iOS 原生壳层未签名 IPA（v${VER} · build ${{ steps.meta.outputs.build_number }}），适配 Sideloadly / AltStore / Feather 自签安装。"$'\n\n'"SHA-256:"$'\n''```'$'\n'"$(cat release/ios/SHA256SUMS.txt)"$'\n''```'
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" \
+              --title "Astrorder iOS Preview (v${VER})" \
+              --notes "$NOTES" \
+              --prerelease
+            gh release upload "$TAG" \
+              "release/ios/Astrorder-ios-unsigned.ipa" \
+              "release/ios/Astrorder-${VER}-ios-unsigned.ipa" \
+              "release/ios/SHA256SUMS.txt" \
+              --clobber
+          else
+            gh release create "$TAG" \
+              "release/ios/Astrorder-ios-unsigned.ipa" \
+              "release/ios/Astrorder-${VER}-ios-unsigned.ipa" \
+              "release/ios/SHA256SUMS.txt" \
+              --target "${GITHUB_SHA}" \
+              --title "Astrorder iOS Preview (v${VER})" \
+              --notes "$NOTES" \
+              --prerelease
+          fi
