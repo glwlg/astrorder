@@ -53,8 +53,15 @@ jobs:
       - name: Install XcodeGen
         shell: bash
         run: |
+          set -euo pipefail
           if ! command -v xcodegen >/dev/null 2>&1; then
-            brew install xcodegen
+            mkdir -p "$RUNNER_TEMP/xcodegen"
+            curl -fsSL "https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip" -o "$RUNNER_TEMP/xcodegen.zip"
+            unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP/xcodegen"
+            XCODEGEN_BIN="$(find "$RUNNER_TEMP/xcodegen" -type f -name xcodegen | head -n 1)"
+            chmod +x "$XCODEGEN_BIN"
+            echo "$(dirname "$XCODEGEN_BIN")" >> "$GITHUB_PATH"
+            export PATH="$(dirname "$XCODEGEN_BIN"):$PATH"
           fi
           xcodegen --version
           xcodebuild -version
