@@ -258,6 +258,12 @@ export function runDeploy(argv) {
     runPowerShell(
       `(& ${psQuote(ctlWin)} service app start --root ${psQuote(serverRootWin)} --state-dir ${psQuote(env.stateDirWin)} | Out-String).Trim()`,
     )
+  } else if (opts.plugins) {
+    // Official ESM plugins are indexed at startup with 1-year immutable ?v=<digest> caching;
+    // restarting app refreshes ContentDigest so clients immediately fetch updated plugin assets.
+    runPowerShell(
+      `(& ${psQuote(ctlWin)} service app restart --root ${psQuote(serverRootWin)} --state-dir ${psQuote(env.stateDirWin)} | Out-String).Trim()`,
+    )
   }
 
   // 4. Packaged desktop update with pre-swap --check gate
