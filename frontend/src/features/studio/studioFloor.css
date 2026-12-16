@@ -1,0 +1,1611 @@
+/* ==========================================================================
+   Astrorder Studio Floor ("工位大厅" · 2.5D Illustrated Creative Studio Diorama)
+   Full-Bleed Hand-Painted Daylight Studio <-> Midnight Lantern-Lit Loft
+   ========================================================================== */
+
+.route-page.studio-floor-page,
+.studio-floor-page {
+  /* Full-bleed edge-to-edge viewport scroll shell (scrollbar flush to right edge!) */
+  width: 100%;
+  max-width: none !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  position: relative;
+  height: 100%;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-gutter: stable;
+  overscroll-behavior-y: contain;
+
+  /* Daylight Warm Wood & Glass HUD Tokens */
+  --sf-ink: #241e18;
+  --sf-muted: #5b4f43;
+  --sf-faint: #847566;
+  --sf-surface: rgba(255, 251, 244, 0.78);
+  --sf-surface-solid: #fffdf8;
+  --sf-border: rgba(84, 62, 38, 0.16);
+  --sf-border-strong: rgba(84, 62, 38, 0.28);
+  --sf-plaque-bg: rgba(54, 38, 25, 0.88);
+  --sf-plaque-ink: #fdf6ea;
+  --sf-plaque-border: rgba(244, 214, 168, 0.42);
+
+  --sf-accent: #4c6ef5;
+  --sf-working: #0f9f74;
+  --sf-approval: #e8590c;
+  --sf-error: #e03131;
+
+  /* WCAG 1.4.11 >= 3:1 Scrollbar Contrast */
+  --sf-scroll-thumb: #69543d;
+  --sf-scroll-track: #d9bf9c;
+
+  background-color: #cda677;
+  color: var(--sf-ink);
+  scrollbar-width: thin;
+  scrollbar-color: var(--sf-scroll-thumb) var(--sf-scroll-track);
+}
+
+:root[data-mantine-color-scheme='dark'] .route-page.studio-floor-page,
+:root[data-mantine-color-scheme='dark'] .studio-floor-page {
+  --sf-ink: #f3efe8;
+  --sf-muted: #b8b2c4;
+  --sf-faint: #878299;
+  --sf-surface: rgba(24, 22, 34, 0.76);
+  --sf-surface-solid: #1e1d2b;
+  --sf-border: rgba(235, 210, 175, 0.15);
+  --sf-border-strong: rgba(235, 210, 175, 0.28);
+  --sf-plaque-bg: rgba(26, 22, 34, 0.9);
+  --sf-plaque-ink: #f7ebd8;
+  --sf-plaque-border: rgba(255, 206, 134, 0.36);
+
+  --sf-accent: #748ffc;
+  --sf-working: #20c997;
+  --sf-approval: #ff7a3c;
+  --sf-error: #ff6b6b;
+
+  /* WCAG 1.4.11 >= 3:1 Scrollbar Contrast */
+  --sf-scroll-thumb: #9b8876;
+  --sf-scroll-track: #221917;
+
+  background-color: #362219;
+}
+
+@supports not (scrollbar-color: auto) {
+  .route-page.studio-floor-page,
+  .studio-floor-page {
+    scrollbar-width: auto;
+  }
+  .studio-floor-page::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  .studio-floor-page::-webkit-scrollbar-thumb {
+    background: var(--sf-scroll-thumb);
+    border-radius: 999px;
+  }
+  .studio-floor-page::-webkit-scrollbar-track {
+    background: var(--sf-scroll-track);
+  }
+}
+
+.sf-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: clip;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* ==========================================================================
+   Full-Bleed Illustrated 2.5D Office Room Stage + Seamless Wood Extension
+   ========================================================================== */
+.sf-office-stage {
+  container: studio-stage / inline-size;
+  position: relative;
+  width: 100%;
+  min-height: 100%;
+  padding-bottom: 72px;
+  display: flex;
+  flex-direction: column;
+  background-image: url('/studio-office/office-wood-tile-day.webp');
+  background-repeat: repeat;
+  background-size: 980px auto;
+  background-position: left top;
+}
+
+:root[data-mantine-color-scheme='dark'] .sf-office-stage {
+  background-image: url('/studio-office/office-wood-tile-night.webp');
+}
+
+/* 2K Illustrated Office Diorama Backdrop Layer (windows, bookcase, espresso bar, sleeping cat, sunlight floor) */
+.sf-office-wall {
+  position: absolute;
+  inset: 0 0 auto 0;
+  width: 100%;
+  pointer-events: none;
+  overflow: clip;
+  z-index: 0;
+}
+
+.sf-room-backdrop {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  min-height: 640px;
+  background-image: url('/studio-office/office-backdrop-day.webp');
+  background-size: 100% 100%;
+  background-position: center top;
+  background-repeat: no-repeat;
+  -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 84%, transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 0%, #000 84%, transparent 100%);
+}
+
+:root[data-mantine-color-scheme='dark'] .sf-room-backdrop {
+  background-image: url('/studio-office/office-backdrop-night.webp');
+}
+
+@container studio-stage (inline-size < 1140px) {
+  .sf-room-backdrop {
+    background-size: cover;
+    background-position: 38% top;
+  }
+}
+
+/* ==========================================================================
+   Sleek Translucent Floating HUD Ribbon (keeps panoramic windows & espresso bar clear!)
+   ========================================================================== */
+.sf-header {
+  position: relative;
+  z-index: 20;
+  margin: 38px clamp(14px, 1.8vw, 28px) 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  padding: 8px 16px;
+  border-radius: 999px;
+  background: var(--sf-surface);
+  border: 1px solid var(--sf-border-strong);
+  box-shadow: 0 8px 26px rgba(34, 24, 14, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.58);
+  backdrop-filter: blur(14px) saturate(1.15);
+}
+
+:root[data-mantine-color-scheme='dark'] .sf-header {
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 232, 200, 0.1);
+}
+
+@media (max-width: 1180px) {
+  .sf-header {
+    border-radius: 18px;
+  }
+}
+
+.sf-header-left {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.sf-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.sf-page-title {
+  margin: 0;
+  font-size: 15.5px;
+  font-weight: 750;
+  letter-spacing: -0.02em;
+  color: var(--sf-ink);
+}
+
+.sf-wall-clock {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: rgba(114, 86, 54, 0.13);
+  border: 1px solid var(--sf-border);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--sf-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.sf-clock-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: #f59f00;
+  box-shadow: 0 0 6px rgba(245, 159, 0, 0.75);
+}
+
+.sf-clock-time {
+  color: var(--sf-ink);
+  font-weight: 700;
+}
+
+.sf-clock-vibe {
+  color: var(--sf-faint);
+}
+
+.sf-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.sf-metric {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 650;
+  background: rgba(114, 86, 54, 0.1);
+  color: var(--sf-muted);
+}
+
+.sf-metric.is-working {
+  background: rgba(15, 159, 116, 0.16);
+  color: var(--sf-working);
+}
+
+.sf-metric.is-approval {
+  background: rgba(232, 89, 12, 0.18);
+  color: var(--sf-approval);
+  animation: sf-approval-pulse 1.8s ease-in-out infinite;
+}
+
+.sf-metric.is-subagent {
+  background: rgba(76, 110, 245, 0.14);
+  color: var(--sf-accent);
+}
+
+.sf-header-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.sf-filter-tabs {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 999px;
+  background: rgba(114, 86, 54, 0.12);
+  gap: 2px;
+}
+
+.sf-filter-tab {
+  border: 0;
+  background: transparent;
+  color: var(--sf-muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.sf-filter-tab:hover {
+  color: var(--sf-ink);
+}
+
+.sf-filter-tab.is-active {
+  background: var(--sf-surface-solid);
+  color: var(--sf-ink);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.1);
+}
+
+.sf-header-filters {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.sf-select {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--sf-border-strong);
+  background: var(--sf-surface-solid);
+  color: var(--sf-ink);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.sf-search-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.sf-search-icon {
+  position: absolute;
+  inset-inline-start: 9px;
+  color: var(--sf-faint);
+  pointer-events: none;
+}
+
+.sf-search-input {
+  height: 28px;
+  width: 156px;
+  padding-inline-start: 26px;
+  padding-inline-end: 9px;
+  border-radius: 999px;
+  border: 1px solid var(--sf-border-strong);
+  background: var(--sf-surface-solid);
+  color: var(--sf-ink);
+  font-size: 11.5px;
+}
+
+.sf-search-input:focus-visible,
+.sf-select:focus-visible,
+.sf-action-btn:focus-visible,
+.sf-filter-tab:focus-visible,
+.sf-desk:focus-visible {
+  outline: 2px solid var(--sf-accent);
+  outline-offset: 2px;
+}
+
+.sf-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.sf-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid var(--sf-border-strong);
+  background: var(--sf-surface-solid);
+  color: var(--sf-ink);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: transform 120ms ease, background-color 140ms ease, border-color 140ms ease;
+}
+
+.sf-action-btn:hover {
+  border-color: var(--sf-accent);
+}
+
+.sf-action-btn:active {
+  transform: translateY(1px);
+}
+
+.sf-action-btn.is-icon {
+  width: 28px;
+  padding: 0;
+}
+
+.sf-action-btn.is-treat {
+  background: linear-gradient(135deg, #f59f00 0%, #e8590c 100%);
+  border-color: transparent;
+  color: #fff;
+  box-shadow: 0 3px 10px rgba(232, 89, 12, 0.3);
+}
+
+.sf-action-btn.is-active {
+  border-color: var(--sf-accent);
+  color: var(--sf-accent);
+}
+
+.sf-spin {
+  animation: sf-spin-anim 1s linear infinite;
+}
+
+/* ==========================================================================
+   Interactive Office Floor Layer (aligned directly onto the painted wood + terrazzo room!)
+   ========================================================================== */
+.sf-floor-layout {
+  position: relative;
+  z-index: 2;
+  width: 100%;
+  /* Starts right below the painted baseboard & bookshelf so the full sunlit wall shines! */
+  margin-top: clamp(165px, 14.2cqi, 300px);
+  padding-inline: clamp(16px, 2.2vw, 34px);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 24px;
+  align-items: start;
+  box-sizing: border-box;
+}
+
+.sf-floor-layout.has-lounge {
+  /* Matches the 74% oak hardwood / 26% right terrazzo café split in office-backdrop-*.webp */
+  grid-template-columns: minmax(0, 1fr) clamp(280px, 23cqi, 460px);
+}
+
+@container studio-stage (inline-size < 1140px) {
+  .sf-floor-layout {
+    margin-top: clamp(160px, 22cqi, 240px);
+  }
+  .sf-floor-layout.has-lounge {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* Open Studio Hardwood Floor (multi-zone free spatial layout, NO boxed cards!) */
+.sf-work-zone {
+  container: studio-work / inline-size;
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: 42px 26px;
+  align-items: start;
+  min-inline-size: 0;
+  padding-inline: 8px;
+}
+
+/* ==========================================================================
+   Project Territory on Real Painted Woven Floor Rugs (ZERO Rectangular Boxes!)
+   ========================================================================== */
+.sf-island {
+  position: relative;
+  grid-column: span 6;
+  padding: 28px 26px 34px;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-inline-size: 0;
+  isolation: isolate;
+}
+
+.sf-island.span-wide {
+  grid-column: 1 / -1;
+}
+
+.sf-island.is-staggered {
+  margin-top: 28px;
+}
+
+.sf-island.is-deferred {
+  content-visibility: auto;
+  contain-intrinsic-size: auto none auto 320px;
+}
+
+@container studio-work (inline-size < 980px) {
+  .sf-island {
+    grid-column: 1 / -1;
+  }
+  .sf-island.is-staggered {
+    margin-top: 0;
+  }
+}
+
+/* Real Hand-Painted Woven Floor Rug Sprite lying naturally on the herringbone wood */
+.sf-rug-sprite {
+  position: absolute;
+  inset: 34px -10px -8px -10px;
+  width: calc(100% + 20px);
+  height: calc(100% - 26px);
+  object-fit: fill;
+  pointer-events: none;
+  user-select: none;
+  z-index: 0;
+  opacity: 0.94;
+  filter: drop-shadow(0 8px 14px rgba(56, 36, 16, 0.22));
+  transition: filter 180ms ease;
+}
+
+:root[data-mantine-color-scheme='dark'] .sf-rug-sprite {
+  opacity: 0.9;
+  filter: brightness(0.66) contrast(1.06) saturate(0.92) drop-shadow(0 12px 20px rgba(0, 0, 0, 0.58));
+}
+
+.sf-island.has-approval .sf-rug-sprite {
+  filter: drop-shadow(0 0 18px rgba(232, 89, 12, 0.42)) drop-shadow(0 8px 14px rgba(56, 36, 16, 0.24));
+}
+
+/* Real Painted 2.5D Studio Floor Props (Monstera Planter / Rolling Whiteboard) */
+.sf-prop-sprite {
+  position: absolute;
+  pointer-events: none;
+  user-select: none;
+  z-index: 2;
+  filter: drop-shadow(0 10px 10px rgba(48, 30, 14, 0.28));
+}
+
+:root[data-mantine-color-scheme='dark'] .sf-prop-sprite {
+  filter: brightness(0.76) contrast(1.06) saturate(0.94) drop-shadow(0 12px 16px rgba(0, 0, 0, 0.6));
+}
+
+.sf-prop-sprite.is-monstera {
+  width: 82px;
+  height: auto;
+  bottom: 12px;
+}
+
+.sf-prop-sprite.is-whiteboard {
+  width: 92px;
+  height: auto;
+  top: 8px;
+}
+
+.sf-prop-sprite.side-right {
+  right: -4px;
+}
+
+.sf-prop-sprite.side-left {
+  left: -4px;
+}
+
+/* Minimalist Standing Wooden Floor Plaque for Project Name */
+.sf-island-head {
+  position: relative;
+  z-index: 6;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-inline: 18px;
+}
+
+.sf-island-signpost {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 13px 5px 10px;
+  border-radius: 999px;
+  background: var(--sf-plaque-bg);
+  color: var(--sf-plaque-ink);
+  border: 1px solid var(--sf-plaque-border);
+  box-shadow: 0 6px 16px rgba(34, 22, 10, 0.26);
+  backdrop-filter: blur(8px);
+}
+
+.sf-sign-pin {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: #f5b963;
+  box-shadow: 0 0 6px rgba(245, 185, 99, 0.7);
+}
+
+.sf-island-badge {
+  display: inline-flex;
+  align-items: center;
+  color: #f3c885;
+}
+
+.sf-island-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--sf-plaque-ink);
+  letter-spacing: 0.01em;
+}
+
+.sf-island-count {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: rgba(253, 246, 234, 0.76);
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.sf-island-pills {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.sf-mini-pill {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 3px 9px;
+  border-radius: 999px;
+  box-shadow: 0 4px 12px rgba(26, 18, 10, 0.18);
+  backdrop-filter: blur(8px);
+}
+
+.sf-mini-pill.is-working {
+  background: rgba(15, 159, 116, 0.9);
+  color: #fff;
+}
+
+.sf-mini-pill.is-approval {
+  background: rgba(232, 89, 12, 0.94);
+  color: #fff;
+  animation: sf-approval-pulse 1.8s ease-in-out infinite;
+}
+
+.sf-mini-pill.is-subagent {
+  background: rgba(58, 86, 212, 0.88);
+  color: #fff;
+}
+
+/* Open Desk Arrangement directly over the woven floor rug */
+.sf-island-floor {
+  position: relative;
+  z-index: 4;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: flex-end;
+  gap: 12px 14px;
+  padding: 6px 16px 8px;
+}
+
+/* Frameless Squad Collaboration Group (ZERO rectangular dashed boxes!) */
+.sf-squad-bay {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 2px 4px;
+  background: transparent;
+  border: 0;
+  max-width: 100%;
+}
+
+.sf-squad-lead {
+  flex: 0 0 auto;
+}
+
+.sf-squad-tether {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-width: 30px;
+  color: #f4efe4;
+  filter: drop-shadow(0 2px 5px rgba(24, 18, 12, 0.45));
+}
+
+.sf-tether-cable {
+  opacity: 0.85;
+}
+
+.sf-tether-node {
+  position: absolute;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 750;
+  background: var(--sf-plaque-bg);
+  border: 1px solid var(--sf-plaque-border);
+  color: var(--sf-plaque-ink);
+  box-shadow: 0 3px 8px rgba(26, 18, 10, 0.28);
+}
+
+.sf-squad-children {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+  align-items: flex-end;
+}
+
+/* ==========================================================================
+   Real 2.5D Illustrated Workstation Desk + Chair + Seated Live2D Mascot
+   ========================================================================== */
+.sf-desk {
+  position: relative;
+  width: 194px;
+  padding: 26px 4px 4px;
+  border-radius: 24px;
+  border: 0;
+  background: transparent;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  cursor: pointer;
+  color: var(--sf-ink);
+  transition: transform 170ms cubic-bezier(0.22, 1, 0.36, 1), filter 170ms ease;
+}
+
+.sf-desk.is-subagent {
+  width: 162px;
+  padding: 24px 2px 4px;
+}
+
+.sf-desk.is-lounge {
+  width: 136px;
+  padding: 24px 2px 4px;
+}
+
+.sf-desk:hover {
+  transform: translateY(-5px) scale(1.02);
+}
+
+.sf-desk.is-selected .sf-station-stage::after {
+  content: '';
+  position: absolute;
+  inset: auto 8% 0 8%;
+  height: 28px;
+  border-radius: 50%;
+  border: 2.5px solid var(--sf-accent);
+  box-shadow: 0 0 18px rgba(76, 110, 245, 0.55);
+  z-index: 1;
+  pointer-events: none;
+}
+
+.sf-desk.state-approval .sf-station-stage::after {
+  content: '';
+  position: absolute;
+  inset: auto 6% 0 6%;
+  height: 28px;
+  border-radius: 50%;
+  border: 2.5px solid var(--sf-approval);
+  box-shadow: 0 0 22px rgba(232, 89, 12, 0.65);
+  z-index: 1;
+  pointer-events: none;
+  animation: sf-approval-pulse 1.5s ease-in-out infinite;
+}
+
+/* Layered 2.5D Diorama Stack */
+.sf-station-stage {
+  position: relative;
+  width: 186px;
+  height: 160px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.sf-desk.is-subagent .sf-station-stage {
+  width: 156px;
+  height: 138px;
+}
+
+.sf-desk.is-lounge .sf-station-stage {
+  width: 132px;
+  height: 138px;
+}
+
+/* Grounded Contact Shadow on Wood Floor / Rug */
+.sf-ground-shadow {
+  position: absolute;
+  left: 50%;
+  bottom: 2px;
+  transform: translateX(-50%);
+  width: 88%;
+  height: 24px;
+  border-radius: 50%;
+  background: radial-gradient(ellipse at center, rgba(44, 28, 12, 0.34) 0%, rgba(44, 28, 12, 0.12) 52%, transparent 74%);
+  z-index: 1;
+}
+
+:root[data-mantine-color-scheme='dark'] .sf-ground-shadow {
+  background: radial-gradient(ellipse at center, rgba(0, 0, 0, 0.62) 0%, rgba(0, 0, 0, 0.25) 54%, transparent 76%);
+}
+
+/* Real Painted Ergonomic Swivel Chair behind the seated mascot */
+.sf-chair-sprite {
+  position: absolute;
+  left: 50%;
+  top: 12px;
+  transform: translateX(-50%);
+  width: 78px;
+  height: auto;
+  z-index: 2;
+  user-select: none;
+  filter: drop-shadow(0 6px 8px rgba(42, 26, 12, 0.2));
+}
+
+.sf-desk.is-subagent .sf-chair-sprite {
+  top: 10px;
+  width: 66px;
+}
+
+/* Live2D Mascot Seated Snugly in the Chair Behind Monitors */
+.sf-mascot-slot {
+  position: absolute;
+  left: 50%;
+  top: -2px;
+  transform: translateX(-50%);
+  width: 118px;
+  height: 118px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 3;
+}
+
+.sf-desk.is-subagent .sf-mascot-slot {
+  top: -2px;
+  width: 98px;
+  height: 98px;
+}
+
+.sf-desk.is-lounge .sf-mascot-slot {
+  top: 0;
+  width: 96px;
+  height: 96px;
+  z-index: 2;
+}
+
+.sf-mascot-rig,
+.sf-mascot-static {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  user-select: none;
+}
+
+.sf-desk.is-poked .sf-mascot-slot,
+.sf-desk.is-cheering .sf-mascot-slot {
+  animation: sf-hop 420ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Ambient Lamp Cone + Live Monitor Working Glow Bounce */
+.sf-desk-ambient-glow {
+  position: absolute;
+  left: 50%;
+  bottom: 42px;
+  transform: translateX(-50%);
+  width: 146px;
+  height: 62px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 22% 50%, rgba(255, 208, 120, 0.24), transparent 56%);
+  z-index: 3;
+  opacity: 0.55;
+  transition: opacity 220ms ease;
+}
+
+.sf-desk-ambient-glow.state-working {
+  background:
+    radial-gradient(circle at 22% 52%, rgba(255, 208, 120, 0.36), transparent 52%),
+    radial-gradient(circle at 54% 48%, rgba(32, 224, 174, 0.42), transparent 60%);
+  opacity: 1;
+  animation: sf-monitor-breathe 2.2s ease-in-out infinite alternate;
+}
+
+.sf-desk-ambient-glow.state-approval {
+  background: radial-gradient(circle at 50% 48%, rgba(255, 122, 52, 0.5), transparent 64%);
+  opacity: 1;
+}
+
+:root[data-mantine-color-scheme='dark'] .sf-desk-ambient-glow {
+  background: radial-gradient(circle at 22% 50%, rgba(255, 194, 98, 0.52), transparent 60%);
+  opacity: 0.9;
+}
+
+:root[data-mantine-color-scheme='dark'] .sf-desk-ambient-glow.state-working {
+  background:
+    radial-gradient(circle at 22% 50%, rgba(255, 194, 98, 0.56), transparent 55%),
+    radial-gradient(circle at 54% 46%, rgba(45, 232, 185, 0.52), transparent 62%);
+  opacity: 1;
+}
+
+/* Real Painted Honey-Oak Dual-Monitor Workstation Desk in Foreground */
+.sf-desk-sprite {
+  position: absolute;
+  left: 50%;
+  bottom: 2px;
+  transform: translateX(-50%);
+  width: 184px;
+  height: auto;
+  z-index: 4;
+  user-select: none;
+  filter: drop-shadow(0 8px 10px rgba(42, 26, 12, 0.26));
+}
+
+.sf-desk.is-subagent .sf-desk-sprite {
+  width: 154px;
+}
+
+/* Real Painted Round Cafe Bistro Table in Foreground for Lounge Mascots */
+.sf-bistro-sprite {
+  position: absolute;
+  left: 50%;
+  bottom: 2px;
+  transform: translateX(-50%);
+  width: 82px;
+  height: auto;
+  z-index: 3;
+  user-select: none;
+  filter: drop-shadow(0 8px 10px rgba(42, 26, 12, 0.24));
+}
+
+/* Dark Mode Atmospheric Lighting Integration on Sprites */
+:root[data-mantine-color-scheme='dark'] .sf-desk-sprite,
+:root[data-mantine-color-scheme='dark'] .sf-chair-sprite,
+:root[data-mantine-color-scheme='dark'] .sf-bistro-sprite {
+  filter: brightness(0.78) contrast(1.05) saturate(0.95) drop-shadow(0 10px 14px rgba(0, 0, 0, 0.58));
+}
+
+/* Speech Bubble */
+.sf-bubble {
+  position: absolute;
+  top: 2px;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: calc(100% - 6px);
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 650;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  background: rgba(255, 253, 248, 0.94);
+  border: 1px solid var(--sf-border-strong);
+  color: #241e18;
+  box-shadow: 0 3px 10px rgba(34, 24, 14, 0.16);
+  z-index: 6;
+}
+
+:root[data-mantine-color-scheme='dark'] .sf-bubble {
+  background: rgba(28, 27, 40, 0.92);
+  color: #f3efe8;
+}
+
+.sf-bubble.tone-working {
+  border-color: rgba(15, 159, 116, 0.55);
+  color: #0b7a5a;
+}
+
+:root[data-mantine-color-scheme='dark'] .sf-bubble.tone-working {
+  color: #63e6be;
+}
+
+.sf-bubble.tone-approval {
+  background: #fff4ec;
+  border-color: rgba(232, 89, 12, 0.72);
+  color: #c94404;
+}
+
+:root[data-mantine-color-scheme='dark'] .sf-bubble.tone-approval {
+  background: #3d1c11;
+  color: #ffa97a;
+}
+
+.sf-bubble.tone-happy {
+  border-color: rgba(245, 159, 0, 0.65);
+  color: #b46900;
+}
+
+:root[data-mantine-color-scheme='dark'] .sf-bubble.tone-happy {
+  color: #ffd43b;
+}
+
+.sf-bubble.tone-error {
+  border-color: rgba(224, 49, 49, 0.55);
+  color: var(--sf-error);
+}
+
+/* Approval Beacon & Treat Sticker */
+.sf-approval-beacon {
+  position: absolute;
+  top: 24px;
+  right: 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: var(--sf-approval);
+  color: #fff;
+  font-size: 10px;
+  font-weight: 700;
+  box-shadow: 0 2px 10px rgba(232, 89, 12, 0.55);
+  z-index: 7;
+  animation: sf-approval-pulse 1.5s ease-in-out infinite;
+}
+
+.sf-reaction-sticker {
+  position: absolute;
+  top: 22px;
+  left: 12px;
+  font-size: 17px;
+  z-index: 7;
+  pointer-events: none;
+  animation: sf-float-up 1.2s ease-out both;
+}
+
+/* Crisp Floating Nameplate beneath Workstation */
+.sf-nameplate {
+  margin-top: 2px;
+  max-width: 100%;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(255, 252, 246, 0.92);
+  border: 1px solid var(--sf-border-strong);
+  box-shadow: 0 3px 10px rgba(34, 24, 14, 0.18);
+  z-index: 6;
+}
+
+:root[data-mantine-color-scheme='dark'] .sf-nameplate {
+  background: rgba(25, 24, 36, 0.9);
+}
+
+.sf-nameplate-title {
+  font-size: 11.5px;
+  font-weight: 650;
+  color: var(--sf-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 112px;
+}
+
+.sf-desk.is-subagent .sf-nameplate-title,
+.sf-desk.is-lounge .sf-nameplate-title {
+  max-width: 84px;
+  font-size: 11px;
+}
+
+.sf-role-chip {
+  font-size: 9.5px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: rgba(76, 110, 245, 0.16);
+  color: var(--sf-accent);
+  flex: none;
+}
+
+/* Status LED */
+.sf-led {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  flex: none;
+  background: #adb5bd;
+}
+
+.sf-led.state-working {
+  background: var(--sf-working);
+  box-shadow: 0 0 7px var(--sf-working);
+}
+
+.sf-led.state-approval {
+  background: var(--sf-approval);
+  box-shadow: 0 0 8px var(--sf-approval);
+}
+
+.sf-led.state-error {
+  background: var(--sf-error);
+}
+
+.sf-led.state-done {
+  background: #51cf66;
+}
+
+/* ==========================================================================
+   Right Wing: Open Café Terrace directly on the Painted Terrazzo Floor
+   (ZERO boxed sidebar border — espresso bar, velvet sofa & cat sit right above!)
+   ========================================================================== */
+.sf-lounge-zone {
+  position: relative;
+  /* Drops down just below the painted espresso bar, velvet sofa, and sleeping ginger cat! */
+  margin-top: clamp(24px, 3cqi, 64px);
+  padding: 8px 6px 24px;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+}
+
+@container studio-stage (inline-size < 1140px) {
+  .sf-lounge-zone {
+    margin-top: 12px;
+    padding: 18px;
+    border-radius: 36px;
+    background: rgba(248, 241, 230, 0.72);
+    backdrop-filter: blur(8px);
+  }
+  :root[data-mantine-color-scheme='dark'] .sf-lounge-zone {
+    background: rgba(30, 25, 28, 0.72);
+  }
+}
+
+.sf-lounge-plaque {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 14px;
+  border-radius: 999px;
+  background: var(--sf-plaque-bg);
+  color: var(--sf-plaque-ink);
+  border: 1px solid var(--sf-plaque-border);
+  box-shadow: 0 6px 16px rgba(34, 22, 10, 0.28);
+}
+
+.sf-lounge-sign {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--sf-plaque-ink);
+}
+
+.sf-lounge-grid {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px 4px;
+  justify-items: center;
+}
+
+.sf-lounge-empty {
+  padding: 20px 14px;
+  border-radius: 16px;
+  background: var(--sf-surface);
+  backdrop-filter: blur(8px);
+  text-align: center;
+  font-size: 12px;
+  color: var(--sf-muted);
+}
+
+.sf-lounge-more-btn {
+  padding: 7px 16px;
+  border-radius: 999px;
+  border: 1px solid var(--sf-plaque-border);
+  background: var(--sf-plaque-bg);
+  color: var(--sf-plaque-ink);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: 0 4px 12px rgba(26, 18, 10, 0.22);
+}
+
+.sf-lounge-more-btn:hover {
+  filter: brightness(1.1);
+}
+
+/* Empty Floor State */
+.sf-empty-floor {
+  grid-column: 1 / -1;
+  padding: 52px 28px;
+  border-radius: 36px;
+  background: var(--sf-surface);
+  border: 1px solid var(--sf-border-strong);
+  backdrop-filter: blur(12px);
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  max-width: 560px;
+  margin: 24px auto;
+}
+
+.sf-empty-emoji {
+  font-size: 36px;
+}
+
+.sf-empty-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.sf-empty-sub {
+  margin: 0 0 8px;
+  font-size: 12.5px;
+  color: var(--sf-muted);
+  max-width: 420px;
+}
+
+/* ==========================================================================
+   Floating Workstation Detail Card (Single Click)
+   ========================================================================== */
+.sf-detail-card {
+  position: fixed;
+  right: 24px;
+  bottom: 24px;
+  width: min(410px, calc(100vw - 32px));
+  max-height: calc(100dvh - 110px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-radius: 22px;
+  padding: 16px;
+  background: var(--sf-surface-solid);
+  border: 1px solid var(--sf-border-strong);
+  box-shadow: 0 22px 52px rgba(14, 18, 32, 0.3);
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--sf-scroll-thumb) var(--sf-scroll-track);
+}
+
+.sf-detail-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.sf-detail-avatar {
+  width: 58px;
+  height: 58px;
+  border-radius: 16px;
+  background: rgba(76, 110, 245, 0.08);
+  border: 1px solid var(--sf-border);
+  overflow: clip;
+  flex: none;
+}
+
+.sf-detail-title-col {
+  flex: 1;
+  min-inline-size: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.sf-detail-title-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.sf-detail-name {
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: 700;
+  color: var(--sf-ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sf-detail-meta,
+.sf-detail-submeta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--sf-muted);
+}
+
+.sf-status-tag {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(128, 134, 154, 0.14);
+  color: var(--sf-muted);
+}
+
+.sf-status-tag.state-working {
+  background: rgba(15, 159, 116, 0.15);
+  color: var(--sf-working);
+}
+
+.sf-status-tag.state-approval {
+  background: rgba(232, 89, 12, 0.16);
+  color: var(--sf-approval);
+}
+
+.sf-status-tag.state-error {
+  background: rgba(224, 49, 49, 0.15);
+  color: var(--sf-error);
+}
+
+.sf-branch-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: rgba(128, 134, 154, 0.12);
+}
+
+.sf-detail-close {
+  border: 0;
+  background: transparent;
+  color: var(--sf-muted);
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.sf-detail-close:hover {
+  background: rgba(128, 134, 154, 0.14);
+  color: var(--sf-ink);
+}
+
+.sf-detail-summary {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--sf-muted);
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgba(128, 134, 154, 0.08);
+}
+
+.sf-detail-parent {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--sf-muted);
+}
+
+.sf-link-btn {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: var(--sf-accent);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  text-decoration: underline;
+}
+
+.sf-detail-section {
+  border-radius: 14px;
+  padding: 10px;
+  background: rgba(128, 134, 154, 0.07);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sf-detail-section.is-approval {
+  background: rgba(232, 89, 12, 0.08);
+  border: 1px solid rgba(232, 89, 12, 0.25);
+}
+
+.sf-detail-section-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--sf-ink);
+}
+
+.sf-approval-list,
+.sf-subagent-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.sf-approval-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px;
+  border-radius: 10px;
+  background: var(--sf-surface-solid);
+  border: 1px solid var(--sf-border);
+}
+
+.sf-approval-copy {
+  min-inline-size: 0;
+  flex: 1;
+}
+
+.sf-approval-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--sf-ink);
+}
+
+.sf-approval-detail {
+  font-size: 11px;
+  color: var(--sf-muted);
+  margin-top: 2px;
+}
+
+.sf-approval-btns {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+}
+
+.sf-btn-approve,
+.sf-btn-reject {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 4px 9px;
+  border-radius: 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.sf-btn-approve {
+  border: 0;
+  background: #12b886;
+  color: #fff;
+}
+
+.sf-btn-reject {
+  border: 1px solid var(--sf-border-strong);
+  background: transparent;
+  color: var(--sf-muted);
+}
+
+.sf-subagent-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: var(--sf-surface-solid);
+  color: var(--sf-ink);
+  font-size: 12px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.sf-subagent-item:hover {
+  border-color: var(--sf-accent);
+}
+
+.sf-subagent-name {
+  font-weight: 600;
+  flex: 1;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sf-subagent-role {
+  font-size: 11px;
+  color: var(--sf-faint);
+}
+
+/* Skin Switcher & Treat Strip */
+.sf-detail-fun-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sf-skin-picker,
+.sf-treat-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+
+.sf-fun-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--sf-faint);
+  margin-inline-end: 2px;
+}
+
+.sf-skin-chip,
+.sf-treat-chip {
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--sf-border-strong);
+  background: transparent;
+  color: var(--sf-muted);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.sf-skin-chip.is-active {
+  background: var(--sf-accent);
+  border-color: var(--sf-accent);
+  color: #fff;
+}
+
+.sf-treat-chip {
+  font-size: 13px;
+  padding: 2px 8px;
+}
+
+.sf-treat-chip:hover {
+  border-color: var(--sf-approval);
+  transform: scale(1.08);
+}
+
+.sf-detail-footer {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.sf-enter-btn {
+  width: 100%;
+  height: 36px;
+  border: 0;
+  border-radius: 12px;
+  background: var(--sf-accent);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 650;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.sf-enter-btn:hover {
+  filter: brightness(1.07);
+}
+
+/* Animations */
+@keyframes sf-approval-pulse {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.05); }
+}
+
+@keyframes sf-monitor-breathe {
+  0% { opacity: 0.72; transform: translateX(-50%) scale(0.95); }
+  100% { opacity: 1; transform: translateX(-50%) scale(1.04); }
+}
+
+@keyframes sf-hop {
+  0% { transform: translateX(-50%) translateY(0); }
+  35% { transform: translateX(-50%) translateY(-10px) scale(1.04); }
+  70% { transform: translateX(-50%) translateY(2px); }
+  100% { transform: translateX(-50%) translateY(0); }
+}
+
+@keyframes sf-float-up {
+  0% { opacity: 0; transform: translateY(6px) scale(0.7); }
+  25% { opacity: 1; transform: translateY(-4px) scale(1.1); }
+  100% { opacity: 0; transform: translateY(-18px) scale(0.95); }
+}
+
+@keyframes sf-spin-anim {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sf-metric.is-approval,
+  .sf-approval-beacon,
+  .sf-desk.state-approval .sf-station-stage::after,
+  .sf-desk-ambient-glow.state-working,
+  .sf-desk.is-poked .sf-mascot-slot,
+  .sf-desk.is-cheering .sf-mascot-slot,
+  .sf-reaction-sticker,
+  .sf-spin {
+    animation: none;
+  }
+}

@@ -11,9 +11,20 @@
 }
 
 .plugins-page {
-  padding: 0;
+  width: 100%;
+  max-width: none;
+  margin: 0;
+}
+
+.plugins-page-inner {
+  width: 100%;
   max-width: 860px;
   margin: 0 auto;
+}
+
+.settings-modal .plugins-page-inner {
+  max-width: none;
+  margin: 0;
 }
 
 .plugins-page-top {

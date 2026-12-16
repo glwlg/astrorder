@@ -2331,7 +2331,8 @@ export function PluginsPage() {
 
   return (
     <div className="route-page plugins-page">
-      <div className="plugins-page-top">
+      <div className="plugins-page-inner">
+        <div className="plugins-page-top">
         <div>
           <Title order={2} style={{ fontSize: 22, fontWeight: 650, letterSpacing: '-0.025em', color: 'var(--st-ink, var(--astr-text))' }}>
             {isOfficeLocked ? '内置功能开关' : '插件管理'}
@@ -2574,6 +2575,7 @@ export function PluginsPage() {
           </Group>
         </Stack>
       </Modal>
+      </div>
     </div>
   )
 }

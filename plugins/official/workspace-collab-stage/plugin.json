@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "id": "workspace-collab-stage",
+  "name": "工位小剧场",
+  "version": "1.0.0",
+  "category": "workspace",
+  "description": "提供全景 2.5D「工位大厅」页面（实景展示全部会话与子代理 Live2D 人偶、工位桌、茶水休憩区、原地审批与投喂换装），同时在宽屏对话右侧保留伴生小剧场；关闭后隐藏左侧「工位」入口并停用伴生人偶",
+  "author": "Astrorder",
+  "icon": "device-desktop",
+  "default_enabled": true,
+  "permissions": [],
+  "backend": {
+    "type": "none"
+  },
+  "settings": {
+    "mode": "none"
+  },
+  "frontend": {
+    "mode": "esm",
+    "entry": "ui/entry.js",
+    "styles": ["ui/entry.css"],
+    "sdk_version": "^1.0"
+  },
+  "contributes": {
+    "pages": [
+      {
+        "id": "studio",
+        "title": "工位",
+        "path": "/studio",
+        "icon": "device-desktop",
+        "category": "workspace",
+        "order": 42,
+        "hide_in_office_mode": false
+      }
+    ]
+  }
+}

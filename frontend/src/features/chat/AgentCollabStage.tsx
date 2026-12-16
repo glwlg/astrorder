@@ -14,6 +14,7 @@ import {
   IconArrowUpRight,
   IconChevronLeft,
   IconCoffee,
+  IconDeviceDesktop,
   IconDeviceGamepad2,
   IconEyeOff,
   IconListDetails,
@@ -1957,6 +1958,18 @@ export const AgentCollabStage = memo(function AgentCollabStage({
             >
               <IconCoffee size={14} aria-hidden="true" />
               <span>投喂</span>
+            </button>
+            <button
+              type="button"
+              className="acs-dock-btn"
+              onClick={() =>
+                window.dispatchEvent(new CustomEvent('astrorder:navigate', { detail: { to: '/studio' } }))
+              }
+              aria-label="打开全景工位大厅"
+              title="进入全景 2.5D 工位大厅，查看全部会话与子代理"
+            >
+              <IconDeviceDesktop size={14} aria-hidden="true" />
+              <span>全景工位</span>
             </button>
             {onOpenMultiReview ? (
               <button

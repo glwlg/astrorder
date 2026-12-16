@@ -70,6 +70,7 @@ import { workbenchIcons } from '@astrorder/workspace-bridge'
 export const {
   ChartLineUpIcon,
   CompassIcon,
+  DesktopIcon,
   HardDrivesIcon,
   IdentificationCardIcon,
   MicrophoneIcon,

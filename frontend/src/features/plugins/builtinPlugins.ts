@@ -175,11 +175,12 @@ export const BUILTIN_SYSTEM_PLUGINS: SystemPluginDescriptor[] = [
   {
     id: WORKSPACE_COLLAB_STAGE_PLUGIN_ID,
     title: '工位小剧场',
-    description: '在宽屏对话右侧展示 3D 伴生机器人实时协作状态、审批气泡与换装互动（内置默认皮肤，其余 9 套皮肤首次启用时自动按需下载）；专注纯对话界面时可关闭以释放视野并跳过加载',
+    description: '提供全景 2.5D「工位大厅」页面（实景展示全部会话与子代理 Live2D 人偶、工位桌、茶水休憩区、原地审批与投喂换装），同时在宽屏对话右侧保留伴生小剧场；关闭后隐藏左侧「工位」入口并停用伴生人偶',
     category: 'workspace',
     icon: IconRobot,
-    badgeLabel: '工作台插件',
-    searchKeywords: ['studio', 'stage', 'collab', 'robot', 'bot', 'skin', 'arcade', '工位', '小剧场', '机器人', '皮肤', '伴生', '协作'],
+    badgeLabel: '导航模块',
+    routeAction: { to: '/studio', label: '进入工位' },
+    searchKeywords: ['studio', 'stage', 'collab', 'robot', 'bot', 'skin', 'arcade', 'desk', '工位', '大厅', '小剧场', '人偶', '机器人', '子代理', '茶水间', '伴生', '协作'],
   },
   {
     id: SIDEBAR_INTEGRATIONS_PLUGIN_ID,
