@@ -91,6 +91,12 @@ func (s *Store) AppendEvent(ctx context.Context, event Event) (*Event, error) {
 	return &events[0], nil
 }
 
+// AppendEventTx shares the durable cursor and retention policy with an application write.
+// Publish the returned event only after the caller commits.
+func (s *Store) AppendEventTx(ctx context.Context, tx *sql.Tx, event Event) (*Event, error) {
+	return insertEventTx(ctx, tx, event, s.eventRetention)
+}
+
 // AppendEvents commits related application events together, omitting duplicates.
 func (s *Store) AppendEvents(ctx context.Context, events []Event) ([]Event, error) {
 	var result []Event

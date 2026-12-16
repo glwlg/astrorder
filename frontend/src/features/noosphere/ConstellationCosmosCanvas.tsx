@@ -28,64 +28,56 @@ export interface HoloNodePalette {
 export function holoNodePalette(entity: Pick<NoosphereEntity, 'kind' | 'is_self'>): HoloNodePalette {
   if (entity.is_self) {
     return {
-      lightCore: [245, 158, 11],
-      lightRim: [194, 88, 20],
-      darkCore: [253, 224, 128],
-      darkRim: [245, 158, 11],
-      hex: '#d97706',
-      glowHex: '#fbbf24',
+      lightCore: [184, 134, 11],
+      lightRim: [123, 88, 0],
+      darkCore: [212, 168, 67],
+      darkRim: [184, 134, 11],
+      hex: '#b8860b',
+      glowHex: '#d4a843',
     }
   }
   switch (entity.kind) {
-    case 'person':
-      return {
-        lightCore: [14, 132, 199],
-        lightRim: [3, 105, 161],
-        darkCore: [125, 211, 252],
-        darkRim: [56, 189, 248],
-        hex: '#0284c7',
-        glowHex: '#38bdf8',
-      }
     case 'project':
-      return {
-        lightCore: [217, 119, 6],
-        lightRim: [180, 83, 9],
-        darkCore: [253, 212, 118],
-        darkRim: [245, 158, 11],
-        hex: '#d97706',
-        glowHex: '#fbbf24',
-      }
     case 'system':
       return {
-        lightCore: [79, 70, 229],
-        lightRim: [55, 48, 163],
-        darkCore: [165, 180, 252],
-        darkRim: [99, 102, 241],
-        hex: '#4f46e5',
-        glowHex: '#818cf8',
+        lightCore: [17, 17, 17],
+        lightRim: [0, 0, 0],
+        darkCore: [240, 240, 240],
+        darkRim: [200, 200, 200],
+        hex: '#111111',
+        glowHex: '#595959',
       }
-    case 'org':
+    case 'person':
       return {
-        lightCore: [13, 148, 136],
-        lightRim: [15, 118, 110],
-        darkCore: [94, 234, 212],
-        darkRim: [45, 212, 191],
-        hex: '#0d9488',
-        glowHex: '#2dd4bf',
+        lightCore: [64, 64, 64],
+        lightRim: [26, 26, 26],
+        darkCore: [212, 212, 216],
+        darkRim: [161, 161, 170],
+        hex: '#3f3f46',
+        glowHex: '#71717a',
       }
     case 'goal':
-    case 'habit':
     case 'asset':
+      return {
+        lightCore: [154, 107, 8],
+        lightRim: [123, 88, 0],
+        darkCore: [212, 168, 67],
+        darkRim: [184, 134, 11],
+        hex: '#9a6b08',
+        glowHex: '#b8860b',
+      }
+    case 'org':
+    case 'habit':
     case 'concept':
     case 'place':
     default:
       return {
-        lightCore: [124, 58, 237],
-        lightRim: [91, 33, 182],
-        darkCore: [196, 181, 253],
-        darkRim: [167, 139, 250],
-        hex: '#7c3aed',
-        glowHex: '#a78bfa',
+        lightCore: [115, 115, 115],
+        lightRim: [64, 64, 64],
+        darkCore: [161, 161, 170],
+        darkRim: [113, 113, 122],
+        hex: '#737373',
+        glowHex: '#a3a3a3',
       }
   }
 }
@@ -588,137 +580,80 @@ export function ConstellationCosmosCanvas(props: Constellation3DStageProps) {
       if (!ctx) return
       const pal = holoNodePalette(item.entity)
       const coreRGB = isDark ? pal.darkCore : pal.lightCore
-      const rimRGB = isDark ? pal.darkRim : pal.lightRim
       const baseAlpha = item.isDimmed ? (isDark ? 0.16 : 0.2) : 0.42 + 0.58 * item.depthNorm
       const rad = item.radius
 
       ctx.save()
       ctx.globalAlpha = baseAlpha
 
+      // Copperplate engraving node rendering — pure monochrome ink dots + restrained gold rings
       if (item.entity.is_self) {
-        // Serene warm-gold glass heart — calm focal anchor, never glaring
-        const pulse = animate ? 1 + Math.sin(t * 2.0) * 0.035 : 1
-        const auraR = rad * 2.9 * pulse
-        const aura = ctx.createRadialGradient(item.sx, item.sy, rad * 0.2, item.sx, item.sy, auraR)
-        if (isDark) {
-          aura.addColorStop(0, 'rgba(253, 224, 128, 0.42)')
-          aura.addColorStop(0.42, 'rgba(245, 158, 11, 0.16)')
-          aura.addColorStop(0.75, 'rgba(56, 189, 248, 0.07)')
-          aura.addColorStop(1, 'rgba(0, 0, 0, 0)')
-        } else {
-          aura.addColorStop(0, 'rgba(245, 158, 11, 0.26)')
-          aura.addColorStop(0.48, 'rgba(217, 119, 6, 0.09)')
-          aura.addColorStop(0.8, 'rgba(14, 132, 199, 0.04)')
-          aura.addColorStop(1, 'rgba(247, 245, 239, 0)')
-        }
-        ctx.fillStyle = aura
-        ctx.beginPath()
-        ctx.arc(item.sx, item.sy, auraR, 0, Math.PI * 2)
-        ctx.fill()
-
-        // Single refined concentric gold hairline halo around self core
-        ctx.strokeStyle = isDark ? 'rgba(251, 191, 36, 0.36)' : 'rgba(194, 108, 28, 0.32)'
+        // Concentric gold astronomical anchor for "我"
+        ctx.strokeStyle = isDark ? 'rgba(212, 168, 67, 0.35)' : 'rgba(184, 134, 11, 0.36)'
         ctx.lineWidth = 1
         ctx.beginPath()
-        ctx.arc(item.sx, item.sy, rad * 1.62, 0, Math.PI * 2)
+        ctx.arc(item.sx, item.sy, rad * 1.9, 0, Math.PI * 2)
         ctx.stroke()
 
-        // Translucent warm-amber pearl sphere with clean glass specular
-        const sphereGrad = ctx.createRadialGradient(
-          item.sx - rad * 0.32,
-          item.sy - rad * 0.34,
-          rad * 0.08,
-          item.sx,
-          item.sy,
-          rad * 1.04,
-        )
-        if (isDark) {
-          sphereGrad.addColorStop(0, '#fffbeb')
-          sphereGrad.addColorStop(0.36, '#fde68a')
-          sphereGrad.addColorStop(0.78, '#f59e0b')
-          sphereGrad.addColorStop(1, '#b45309')
-        } else {
-          sphereGrad.addColorStop(0, '#fffef7')
-          sphereGrad.addColorStop(0.28, '#fcd34d')
-          sphereGrad.addColorStop(0.74, '#ea8c22')
-          sphereGrad.addColorStop(1, '#c25914')
-        }
-        ctx.fillStyle = sphereGrad
+        ctx.strokeStyle = isDark ? 'rgba(255, 255, 255, 0.16)' : 'rgba(0, 0, 0, 0.14)'
+        ctx.lineWidth = 0.85
         ctx.beginPath()
-        ctx.arc(item.sx, item.sy, rad, 0, Math.PI * 2)
+        ctx.arc(item.sx, item.sy, rad * 1.35, 0, Math.PI * 2)
+        ctx.stroke()
+
+        ctx.fillStyle = isDark ? '#f4f4f4' : '#000000'
+        ctx.beginPath()
+        ctx.arc(item.sx, item.sy, rad * 0.72, 0, Math.PI * 2)
         ctx.fill()
 
-        ctx.strokeStyle = isDark ? 'rgba(255, 251, 235, 0.55)' : 'rgba(255, 255, 255, 0.72)'
-        ctx.lineWidth = 0.9
-        ctx.stroke()
+        ctx.fillStyle = isDark ? '#d4a843' : '#b8860b'
+        ctx.beginPath()
+        ctx.arc(item.sx, item.sy, rad * 0.28, 0, Math.PI * 2)
+        ctx.fill()
       } else {
-        // Restrained, jewel-like translucent pearl — zero flashy lens-flare or Saturn clutter
         const emphasized = item.isSelected || item.isHovered || item.isRagHit
-        const auraR = rad * (emphasized ? 2.6 : 1.85)
-        const auraAlpha = isDark ? (emphasized ? 0.32 : 0.14) : emphasized ? 0.2 : 0.08
-        const aura = ctx.createRadialGradient(item.sx, item.sy, rad * 0.2, item.sx, item.sy, auraR)
-        aura.addColorStop(0, rgba(coreRGB, auraAlpha))
-        aura.addColorStop(1, rgba(coreRGB, 0))
-        ctx.fillStyle = aura
+        ctx.fillStyle = item.isSelected
+          ? isDark
+            ? '#d4a843'
+            : '#b8860b'
+          : rgba(coreRGB, item.isDimmed ? 0.35 : emphasized ? 1 : 0.88)
         ctx.beginPath()
-        ctx.arc(item.sx, item.sy, auraR, 0, Math.PI * 2)
+        ctx.arc(item.sx, item.sy, rad * 0.86, 0, Math.PI * 2)
         ctx.fill()
 
-        // Smooth translucent glass pearl body
-        const orbGrad = ctx.createRadialGradient(
-          item.sx - rad * 0.3,
-          item.sy - rad * 0.32,
-          rad * 0.06,
-          item.sx,
-          item.sy,
-          rad * 1.05,
-        )
-        if (isDark) {
-          orbGrad.addColorStop(0, 'rgba(255, 255, 255, 0.94)')
-          orbGrad.addColorStop(0.32, rgba(coreRGB, 0.92))
-          orbGrad.addColorStop(0.78, rgba(rimRGB, 0.78))
-          orbGrad.addColorStop(1, rgba(rimRGB, 0.25))
-        } else {
-          orbGrad.addColorStop(0, 'rgba(255, 255, 255, 0.96)')
-          orbGrad.addColorStop(0.28, rgba(coreRGB, 0.86))
-          orbGrad.addColorStop(0.78, rgba(rimRGB, 0.92))
-          orbGrad.addColorStop(1, rgba(rimRGB, 0.72))
-        }
-        ctx.fillStyle = orbGrad
-        ctx.beginPath()
-        ctx.arc(item.sx, item.sy, rad, 0, Math.PI * 2)
-        ctx.fill()
-
-        // Crisp subtle glass edge for light-mode definition
-        ctx.strokeStyle = isDark ? 'rgba(255, 255, 255, 0.28)' : 'rgba(255, 255, 255, 0.72)'
-        ctx.lineWidth = 0.75
+        ctx.strokeStyle = isDark ? '#111317' : '#ffffff'
+        ctx.lineWidth = 1.25
         ctx.stroke()
 
-        // Whisper-quiet secondary ring ONLY for high-importance pivotal nodes (imp >= 4)
-        if ((item.entity.importance || 3) >= 4 && !item.isDimmed) {
-          ctx.strokeStyle = rgba(coreRGB, isDark ? 0.28 : 0.24)
-          ctx.lineWidth = 0.8
+        if ((item.entity.importance || 3) >= 4 && !item.isDimmed && !item.isSelected) {
+          ctx.strokeStyle = isDark ? 'rgba(255, 255, 255, 0.24)' : 'rgba(0, 0, 0, 0.2)'
+          ctx.lineWidth = 0.85
           ctx.beginPath()
           ctx.arc(item.sx, item.sy, rad + 3.2, 0, Math.PI * 2)
           ctx.stroke()
         }
       }
 
-      // Selection / Hover / RAG subtle precision focus ring
+      // Selection / Hover / RAG precision concentric gold focus ring
       if (item.isSelected || item.isHovered || item.isRagHit) {
-        ctx.strokeStyle = item.isRagHit
-          ? '#d97706'
-          : item.isSelected
-            ? isDark
-              ? '#7dd3fc'
-              : '#0284c7'
-            : isDark
-              ? 'rgba(224, 242, 254, 0.65)'
-              : 'rgba(30, 41, 59, 0.4)'
-        ctx.lineWidth = item.isSelected || item.isRagHit ? 1.65 : 1.15
+        ctx.strokeStyle = item.isSelected || item.isRagHit
+          ? isDark
+            ? '#d4a843'
+            : '#b8860b'
+          : isDark
+            ? 'rgba(255, 255, 255, 0.55)'
+            : 'rgba(0, 0, 0, 0.38)'
+        ctx.lineWidth = item.isSelected || item.isRagHit ? 1.5 : 1.0
         ctx.beginPath()
-        ctx.arc(item.sx, item.sy, rad + 5, 0, Math.PI * 2)
+        ctx.arc(item.sx, item.sy, rad + 5.5, 0, Math.PI * 2)
         ctx.stroke()
+        if (item.isSelected) {
+          ctx.strokeStyle = isDark ? 'rgba(212, 168, 67, 0.35)' : 'rgba(184, 134, 11, 0.32)'
+          ctx.lineWidth = 0.9
+          ctx.beginPath()
+          ctx.arc(item.sx, item.sy, rad + 11, 0, Math.PI * 2)
+          ctx.stroke()
+        }
       }
 
       // Domino blast-radius ring
@@ -836,36 +771,21 @@ export function ConstellationCosmosCanvas(props: Constellation3DStageProps) {
       const centerX = cx + cam.panX
       const centerY = cy + cam.panY
 
-      // 1. Seamless Theme-Matched Canvas Backdrop (Matches --noo-canvas #f3f1ec / #121419 with ZERO seam)
-      if (isDark) {
-        const bg = ctx.createRadialGradient(centerX, centerY, 20, centerX, centerY, Math.max(w, h) * 0.74)
-        bg.addColorStop(0, '#181c24')
-        bg.addColorStop(0.55, '#121419')
-        bg.addColorStop(1, '#0e1015')
-        ctx.fillStyle = bg
-      } else {
-        const bg = ctx.createRadialGradient(centerX, centerY * 0.95, 24, centerX, centerY, Math.max(w, h) * 0.76)
-        bg.addColorStop(0, '#faf9f5')
-        bg.addColorStop(0.55, '#f3f1ec')
-        bg.addColorStop(1, '#ece9e1')
-        ctx.fillStyle = bg
-      }
+      // 1. Pure Gallery White / Obsidian Paper Backdrop (ZERO warm beige cast)
+      ctx.fillStyle = isDark ? '#0f1115' : '#ffffff'
       ctx.fillRect(0, 0, w, h)
 
-      // Whisper-soft ambient center mist (echoes Avatar warm heart without glare)
-      const haloR = Math.max(120, 350 * scale)
-      const halo = ctx.createRadialGradient(centerX, centerY, 0, centerX, centerY, haloR)
-      if (isDark) {
-        halo.addColorStop(0, 'rgba(251, 191, 36, 0.09)')
-        halo.addColorStop(0.42, 'rgba(56, 189, 248, 0.06)')
-        halo.addColorStop(1, 'rgba(0, 0, 0, 0)')
-      } else {
-        halo.addColorStop(0, 'rgba(217, 119, 6, 0.065)')
-        halo.addColorStop(0.45, 'rgba(14, 132, 199, 0.04)')
-        halo.addColorStop(1, 'rgba(246, 244, 238, 0)')
-      }
-      ctx.fillStyle = halo
-      ctx.fillRect(0, 0, w, h)
+      // Subtle architectural coordinate crosshairs through self center
+      ctx.save()
+      ctx.strokeStyle = isDark ? 'rgba(255, 255, 255, 0.04)' : 'rgba(0, 0, 0, 0.04)'
+      ctx.lineWidth = 1
+      ctx.beginPath()
+      ctx.moveTo(centerX, 24)
+      ctx.lineTo(centerX, h - 24)
+      ctx.moveTo(24, centerY)
+      ctx.lineTo(w - 24, centerY)
+      ctx.stroke()
+      ctx.restore()
 
       // Soft panoramic domain washes & subtle realm nebula titles (in multi-realm Panoramic mode)
       if (!p.activeRealmId && p.realms.length > 1) {
@@ -1063,31 +983,31 @@ export function ConstellationCosmosCanvas(props: Constellation3DStageProps) {
         ctx.save()
         ctx.globalAlpha = opacity
         ctx.strokeStyle = isDomino
-          ? '#df5f26'
+          ? '#ba1a1a'
           : isRag
-            ? '#d97706'
+            ? '#b8860b'
             : isActive
               ? isDark
-                ? '#7dd3fc'
-                : '#0284c7'
+                ? '#d4a843'
+                : '#b8860b'
               : isDark
-                ? 'rgba(148, 194, 245, 0.65)'
-                : 'rgba(100, 112, 128, 0.68)'
-        ctx.lineWidth = isDomino ? 1.8 : isActive ? 1.35 : 0.78
+                ? 'rgba(255, 255, 255, 0.22)'
+                : 'rgba(0, 0, 0, 0.22)'
+        ctx.lineWidth = isDomino ? 1.6 : isActive ? 1.25 : 0.75
         if (isDomino) ctx.setLineDash([5, 3])
         ctx.beginPath()
         ctx.moveTo(a.sx, a.sy)
         ctx.quadraticCurveTo(ctrlX, ctrlY, b.sx, b.sy)
         ctx.stroke()
 
-        // Subtle traveling signal bead ONLY on active/focused filaments (keeps idle view calm!)
+        // Subtle traveling signal bead ONLY on active/focused filaments
         if (animate && isActive) {
           const speed = isDomino ? 0.48 : 0.3
           const pt = (t * speed + ((i * 0.317) % 1)) % 1
           const inv = 1 - pt
           const px = inv * inv * a.sx + 2 * inv * pt * ctrlX + pt * pt * b.sx
           const py = inv * inv * a.sy + 2 * inv * pt * ctrlY + pt * pt * b.sy
-          ctx.fillStyle = isDomino ? '#fb923c' : isRag ? '#fbbf24' : isDark ? '#bae6fd' : '#0284c7'
+          ctx.fillStyle = isDomino ? '#ba1a1a' : '#b8860b'
           ctx.beginPath()
           ctx.arc(px, py, 2.0, 0, Math.PI * 2)
           ctx.fill()
@@ -1108,7 +1028,7 @@ export function ConstellationCosmosCanvas(props: Constellation3DStageProps) {
             x: lx,
             y: ly,
             text: label.slice(0, 9),
-            color: isDomino ? '#df5f26' : isDark ? '#d8ebff' : '#253244',
+            color: isDomino ? '#ba1a1a' : isDark ? '#f4f4f4' : '#111111',
           })
         }
       }

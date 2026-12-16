@@ -827,3 +827,72 @@ func TestAntigravityStaleHistoricalAcceptedCommandDoesNotBlockCompletionNotice(t
 		t.Fatalf("stale historical accepted command must not block newer failure notice, got %+v", failNotices)
 	}
 }
+
+func TestNoosphereProactiveMessageWebPushPrivacyAndReadGate(t *testing.T) {
+	ctx := context.Background()
+	st := testStore(t)
+	authorizer := auth.New(config.Config{BrowserSecret: "test-secret"}, nil)
+	s, err := New(ctx, st, authorizer, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+
+	sub := browserSubscription(t)
+	key := subscriptionKey(sub.Endpoint)
+	if err := st.SetPreference(ctx, key, sub, true); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now().Unix()
+	insertMsg := func(id, role, replyTo string, readAt int64) {
+		t.Helper()
+		if _, err := st.DB().ExecContext(ctx,
+			`INSERT INTO noosphere_messages (mailbox,id,topic_id,realm_id,title,body,role,reply_to,origin,created_at,read_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+			"box1", id, "topic1", "realm_work", "机密主题标题", "绝对禁止外泄的私人正文", role, replyTo, "惦记", now, readAt); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.AppendEvent(ctx, store.Event{ID: "noosphere.message.created:" + id, Type: noosphereMessageEventType, Data: map[string]any{"message_id": id}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 1. Unread proactive assistant message -> MUST push, with privacy-safe notice only.
+	insertMsg("msg_unread", "assistant", "", 0)
+	// 2. Already read proactive message -> MUST NOT push.
+	insertMsg("msg_read", "assistant", "", now)
+	// 3. User quoted reply -> MUST NOT push.
+	insertMsg("reply_user", "user", "msg_unread", now)
+	// 4. Assistant answer to user reply -> MUST NOT push.
+	insertMsg("answer_reply", "assistant", "reply_user", 0)
+
+	// Verify notice helper never includes private title or body.
+	n, ok, err := s.noosphereMessageNotice(ctx, map[string]any{"message_id": "msg_unread"})
+	if err != nil || !ok {
+		t.Fatalf("noosphereMessageNotice(msg_unread) = (%+v, %v, %v)", n, ok, err)
+	}
+	if strings.Contains(n.Title+n.Message, "机密") || strings.Contains(n.Title+n.Message, "私人正文") {
+		t.Fatalf("private text leaked into push notice: %+v", n)
+	}
+	if got := noticePath(n, true); got != "/mobile" {
+		t.Fatalf("mobile noticePath = %q, want /mobile", got)
+	}
+	if got := noticePath(n, false); got != "/" {
+		t.Fatalf("desktop noticePath = %q, want /", got)
+	}
+
+	calls := 0
+	s.client = httpFunc(func(r *http.Request) (*http.Response, error) {
+		calls++
+		if r.Header.Get("Content-Encoding") != "aes128gcm" {
+			t.Fatal("push payload not encrypted")
+		}
+		return &http.Response{StatusCode: 201, Body: io.NopCloser(strings.NewReader(""))}, nil
+	})
+	if err := s.deliverPending(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 {
+		t.Fatalf("expected exactly 1 web push (unread proactive assistant only), got %d", calls)
+	}
+}

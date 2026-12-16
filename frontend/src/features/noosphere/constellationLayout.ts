@@ -46,12 +46,12 @@ export const ENTITY_KIND_META: Record<
 }
 
 export const REALM_ACCENT_HEX: Record<string, string> = {
-  cobalt: '#4070cf',
-  orange: '#df5f26',
-  teal: '#578576',
-  mustard: '#c09038',
-  indigo: '#586f91',
-  slate: '#76726a',
+  cobalt: '#111111',
+  orange: '#b8860b',
+  teal: '#595959',
+  mustard: '#9a6b08',
+  indigo: '#3b3b3b',
+  slate: '#8a8a8a',
 }
 
 export const STAR_PALETTE: Record<
@@ -59,32 +59,32 @@ export const STAR_PALETTE: Record<
   { light: string; mid: string; dark: string; dot: string; cssGrad: string }
 > = {
   orange: {
-    light: '#f39866',
-    mid: '#df5f26',
-    dark: '#b34214',
-    dot: '#df5f26',
-    cssGrad: 'radial-gradient(circle at 34% 28%, #f39866, #df5f26 60%, #b34214)',
+    light: '#d4a843',
+    mid: '#b8860b',
+    dark: '#7b5800',
+    dot: '#b8860b',
+    cssGrad: 'radial-gradient(circle at 34% 28%, #d4a843, #b8860b 60%, #7b5800)',
   },
   teal: {
-    light: '#94baab',
-    mid: '#578576',
-    dark: '#395d51',
-    dot: '#578576',
-    cssGrad: 'radial-gradient(circle at 34% 28%, #94baab, #578576 60%, #395d51)',
+    light: '#8a8a8a',
+    mid: '#595959',
+    dark: '#262626',
+    dot: '#595959',
+    cssGrad: 'radial-gradient(circle at 34% 28%, #8a8a8a, #595959 60%, #262626)',
   },
   cobalt: {
-    light: '#82a7eb',
-    mid: '#4070cf',
-    dark: '#284c96',
-    dot: '#4070cf',
-    cssGrad: 'radial-gradient(circle at 34% 28%, #82a7eb, #4070cf 60%, #284c96)',
+    light: '#525252',
+    mid: '#111111',
+    dark: '#000000',
+    dot: '#111111',
+    cssGrad: 'radial-gradient(circle at 34% 28%, #525252, #111111 60%, #000000)',
   },
   indigo: {
-    light: '#96a9c4',
-    mid: '#586f91',
-    dark: '#3b4e6b',
-    dot: '#586f91',
-    cssGrad: 'radial-gradient(circle at 34% 28%, #96a9c4, #586f91 60%, #3b4e6b)',
+    light: '#737373',
+    mid: '#3f3f46',
+    dark: '#18181b',
+    dot: '#3f3f46',
+    cssGrad: 'radial-gradient(circle at 34% 28%, #737373, #3f3f46 60%, #18181b)',
   },
   slate: {
     light: '#b0aba2',

@@ -6,7 +6,6 @@ import {
   IconPlus,
   IconSparkles,
 } from '@tabler/icons-react'
-import { SkeuoIcon } from '../../components/SkeuoIcon'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
@@ -43,6 +42,8 @@ import { CouncilSpace, type CouncilSubMode } from './CouncilSpace'
 import { OrreryConstellation } from './OrreryConstellation'
 import { PulseSpace } from './PulseSpace'
 import { RealmAgentsModal } from './RealmAgentsModal'
+import { Mindstream } from './Mindstream'
+import { SelfInbox } from './SelfInbox'
 import { useDecisionLiveProgress } from './useDecisionLiveProgress'
 import { realmAccentColor } from './constellationLayout'
 import {
@@ -55,14 +56,19 @@ import {
 import { sharedTTSPlayer } from '../../utils/ttsPlayer'
 import './noosphere.css'
 
-type NoosphereSpace = 'pulse' | 'council' | 'constellation' | 'codex'
+type NoosphereSpace = 'pulse' | 'council' | 'constellation' | 'codex' | 'flow'
 
 const SPACES: Array<{ id: NoosphereSpace; label: string }> = [
   { id: 'pulse', label: '总览' },
+  { id: 'flow', label: '分身' },
   { id: 'council', label: '推演' },
   { id: 'constellation', label: '脉络' },
   { id: 'codex', label: '准则' },
 ]
+
+function isSpace(tab: string | null): tab is NoosphereSpace {
+  return SPACES.some(space => space.id === tab)
+}
 
 function downloadTextFile(filename: string, content: string, mime: string) {
   const blob = new Blob([content], { type: mime })
@@ -89,7 +95,7 @@ export function NoospherePage() {
   const initialDecisionParam = searchParams.get('decision')
   const initialMountParam = searchParams.get('mount')
   const initialSpace: NoosphereSpace =
-    initialTab === 'council' || initialTab === 'constellation' || initialTab === 'codex' || initialTab === 'pulse'
+    isSpace(initialTab)
       ? initialTab
       : initialEntityParam
         ? 'constellation'
@@ -100,7 +106,7 @@ export function NoospherePage() {
             : 'pulse'
   const initialRealmParam = searchParams.get('realm') ?? searchParams.get('realm_id')
   const [activeRealmId, setActiveRealmId] = useState<string>(
-    initialRealmParam !== null ? initialRealmParam : 'realm_work',
+    initialRealmParam ?? (initialSpace === 'flow' ? '' : 'realm_work'),
   )
   const [activeSpace, setActiveSpace] = useState<NoosphereSpace>(initialSpace)
   const [selectedEntityId, setSelectedEntityId] = useState<string | null>(initialEntityParam)
@@ -115,12 +121,12 @@ export function NoospherePage() {
 
   useEffect(() => {
     const tab = searchParams.get('tab')
-    if (tab === 'council' || tab === 'constellation' || tab === 'codex' || tab === 'pulse') {
+    if (isSpace(tab)) {
       setActiveSpace(tab)
     }
     const realmParam = searchParams.get('realm') ?? searchParams.get('realm_id')
-    if (realmParam !== null) {
-      setActiveRealmId(realmParam)
+    if (realmParam !== null || tab === 'flow') {
+      setActiveRealmId(realmParam ?? '')
     }
     const entityParam = searchParams.get('entity')
     if (entityParam) {
@@ -392,12 +398,14 @@ export function NoospherePage() {
 
   const tabRefs = useRef<Record<NoosphereSpace, HTMLButtonElement | null>>({
     pulse: null,
+    flow: null,
     council: null,
     constellation: null,
     codex: null,
   })
   const panelRefs = useRef<Record<NoosphereSpace, HTMLDivElement | null>>({
     pulse: null,
+    flow: null,
     council: null,
     constellation: null,
     codex: null,
@@ -409,7 +417,20 @@ export function NoospherePage() {
     staleTime: 8_000,
   })
 
-  const realms = useMemo(() => overviewQuery.data?.realms || [], [overviewQuery.data?.realms])
+  const realms = useMemo(() => {
+    const raw = overviewQuery.data?.realms || []
+    if (raw.length < 2) return raw
+    const invest = raw.find((r) => r.id === 'realm_invest')
+    const life = raw.find((r) => r.id === 'realm_life')
+    if (invest && life && invest.sort_order === 2 && life.sort_order === 3) {
+      return [...raw].sort((a, b) => {
+        const oa = a.id === 'realm_life' ? 2 : a.id === 'realm_invest' ? 3 : a.sort_order
+        const ob = b.id === 'realm_life' ? 2 : b.id === 'realm_invest' ? 3 : b.sort_order
+        return oa - ob
+      })
+    }
+    return raw
+  }, [overviewQuery.data?.realms])
   const activeRealmObj = useMemo(
     () => (activeRealmId ? realms.find((r) => r.id === activeRealmId) || null : null),
     [activeRealmId, realms],
@@ -1694,7 +1715,11 @@ export function NoospherePage() {
       <header className="noo-topbar">
         <div className="noo-topbar-left">
           <div className="noo-brand" style={{ flexDirection: 'row', alignItems: 'center', gap: 9 }}>
-            <SkeuoIcon name="noosphere" size={28} style={{ flexShrink: 0 }} />
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true" style={{ flexShrink: 0 }}>
+              <circle cx="12" cy="12" r="10" stroke="var(--noo-ink)" strokeWidth="1.2" />
+              <circle cx="12" cy="12" r="5.5" stroke="var(--noo-gold)" strokeWidth="1.2" />
+              <circle cx="12" cy="12" r="1.8" fill="var(--noo-ink)" />
+            </svg>
             <div style={{ display: 'flex', flexDirection: 'column', lineHeight: 1.05 }}>
               <h1 className="noo-brand-title">识海</h1>
               <span className="noo-brand-sub">NOOSPHERE</span>
@@ -1703,7 +1728,7 @@ export function NoospherePage() {
 
           <span className="noo-topbar-divider" aria-hidden="true" />
 
-          {/* 3-Space Accessible Tablist positioned left of Dynamic Island lane */}
+          {/* Accessible Tablist positioned left of Dynamic Island lane */}
           <div className="noo-tablist" role="tablist" aria-label="识海空间视图">
             {SPACES.map((sp, idx) => {
               const selected = activeSpace === sp.id
@@ -1751,17 +1776,15 @@ export function NoospherePage() {
               }}
               title="开启或收起桌面全屏语音球（也可按 ESC 收起）"
             >
-              <SkeuoIcon name="sparkle" size={16} />
               {desktopAvatarOpen ? '收起语音球' : '开启语音球'}
             </button>
           )}
           <button
             type="button"
-            className="noo-util-btn"
+            className="noo-util-btn is-ghost"
             onClick={() => setScheduleModalOpen(true)}
             title="配置夜间整理与晨/晚简报时间"
           >
-            <SkeuoIcon name="theme-moon" size={16} />
             夜间整理 {dreamTimeLabel}
           </button>
           {avatarPluginEnabled && (
@@ -1772,7 +1795,6 @@ export function NoospherePage() {
               title="配置识海助手绑定的常驻项目、语音播报与声纹门禁"
             >
               <span className="noo-pulse-dot" />
-              <SkeuoIcon name="bot" size={16} />
               识海语音
             </button>
           )}
@@ -1784,13 +1806,12 @@ export function NoospherePage() {
             title="从近期会议、待办与会话中提取待确认记忆"
           >
             <span className={`noo-pulse-dot${assimilateMutation.isPending ? ' is-syncing' : ''}`} />
-            <SkeuoIcon name="refresh" size={15} />
             {assimilateMutation.isPending ? '同步中…' : '同步记忆'}
           </button>
         </div>
       </header>
 
-      {/* Secondary Sub-Strip: Realms + Persistent Steward Binding Indicator */}
+      {/* Secondary Sub-Strip: Minimal Monochrome Realm Bar */}
       <div className="noo-realm-strip">
         <div className="noo-realm-bar" role="group" aria-label="领域切换">
           <button
@@ -1822,6 +1843,7 @@ export function NoospherePage() {
           >
             <IconPlus size={14} />
           </button>
+          <SelfInbox />
           {realms.length > 0 && (
             <button
               type="button"
@@ -1961,6 +1983,11 @@ export function NoospherePage() {
               sayDoLoading={sayDoGapQuery.isFetching}
               onRefreshSayDoGap={() => void sayDoGapQuery.refetch()}
             />
+          </div>
+
+          <div ref={el => { panelRefs.current.flow = el }} className="noo-tabpanel" role="tabpanel"
+            aria-labelledby={`${idPrefix}-tab-flow`} hidden={activeSpace !== 'flow'}>
+            {activeSpace === 'flow' && <Mindstream key={activeRealmId} realm={activeRealmId} />}
           </div>
 
           {/* Panel 2: 推演 · Council of Minds */}

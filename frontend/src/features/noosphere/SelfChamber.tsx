@@ -1,0 +1,892 @@
+import { Modal } from '@mantine/core'
+import { IconChevronDown, IconX } from '@tabler/icons-react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useId, useState } from 'react'
+import { api, type SelfSense } from '../../api/client'
+import { ResearchTopic, StudyShelf } from './StudyShelf'
+import { TopicFeedback } from './TopicFeedback'
+import './noosphereSelf.css'
+
+const senseOptions: [SelfSense, string][] = [
+  ['projects', '项目名称和近 14 天的会话状态统计'],
+  ['todos', '已关联项目的待办标题、优先级、状态和日期'],
+  ['meetings', '已结束的项目会议标题、决议和未完行动项数量'],
+  ['calendar', '未来 14 天的日程日期和标题'],
+  ['tools', '已挂载的 GitLab、网页哨兵和目录变化待处理状态'],
+]
+
+const selfKey = ['astrorder', 'noosphere', 'self'] as const
+
+const ANCHORS = [
+  ['ns-sec-self', '01 认识'],
+  ['ns-sec-scope', '02 范围'],
+  ['ns-sec-rhythm', '03 节律'],
+  ['ns-sec-topics', '04 惦记'],
+  ['ns-sec-review', '05 反思'],
+  ['ns-sec-study', '06 书房'],
+] as const
+
+export type SelfChamberSectionKey = 'self' | 'study' | 'boundaries'
+
+export function SelfChamber({ triggerClassName = 'noo-realm-pill', label = '心室' }: { triggerClassName?: string; label?: string } = {}) {
+  const [opened, setOpened] = useState(false)
+  return (
+    <>
+      <button type="button" className={triggerClassName} aria-haspopup="dialog" onClick={() => setOpened(true)}>
+        {label}
+      </button>
+      <Modal
+        opened={opened}
+        onClose={() => setOpened(false)}
+        withCloseButton={false}
+        padding={0}
+        size="min(1160px, 94vw)"
+        zIndex={3300}
+        classNames={{ content: 'ns-modal-content', body: 'ns-modal-body' }}
+      >
+        {opened && <ChamberControls section="all" onClose={() => setOpened(false)} />}
+      </Modal>
+    </>
+  )
+}
+
+export function SelfChamberSection({ section }: { section: SelfChamberSectionKey }) {
+  return <ChamberControls section={section} />
+}
+
+function ChamberControls({ section, onClose }: { section: 'all' | SelfChamberSectionKey; onClose?: () => void }) {
+  const client = useQueryClient()
+  const limitId = useId()
+  const realmId = useId()
+  const topicId = useId()
+  const hoursId = useId()
+  const [selection, setSelection] = useState<string[]>()
+  const [senses, setSenses] = useState<SelfSense[]>()
+  const [consent, setConsent] = useState('')
+  const [limit, setLimit] = useState('6')
+  const [topic, setTopic] = useState('')
+  const [realm, setRealm] = useState('')
+  const [hours, setHours] = useState('24')
+
+  const query = useQuery({
+    queryKey: selfKey, queryFn: api.getNoosphereSelf, gcTime: 0, retry: false, refetchOnReconnect: 'always',
+    refetchInterval: q => {
+      const activity = q.state.data?.activity
+      if (activity?.running) return 2_000
+      return activity?.enabled ? 60_000 : false
+    },
+  })
+  const update = useMutation({
+    mutationFn: api.updateNoosphereSelf, networkMode: 'always',
+    gcTime: 0,
+    retry: false,
+    onSuccess: (state, input) => {
+      if (input.action === 'remember') setTopic('')
+      if (input.action === 'refresh') setRealm('')
+      if (input.action === 'propose_goal' || input.action === 'propose_insight') {
+        void client.invalidateQueries({ queryKey: ['astrorder', 'noosphere'], predicate: q => q.queryKey.length === 3 && q.queryKey[2] !== 'self' })
+      }
+      void client.invalidateQueries({ queryKey: ['astrorder', 'noosphere', 'inbox'] })
+      setConsent('')
+      setSelection(undefined)
+      setSenses(undefined)
+      void client.cancelQueries({ queryKey: selfKey })
+      client.setQueryData(selfKey, state)
+    },
+    onError: () => { void query.refetch() },
+  })
+
+  const isModal = section === 'all'
+
+  if (query.isError) {
+    const errContent = (
+      <div style={{ padding: isModal ? '24px 28px' : '16px 0' }}>
+        <button type="button" className="ns-btn" onClick={() => void query.refetch()}>心室读取失败，重试</button>
+      </div>
+    )
+    if (!isModal) return errContent
+    return (
+      <div className="ns-root ns-ws-shell">
+        <header className="ns-ws-header">
+          <div className="ns-ws-header-top">
+            <h2 className="ns-ws-title">心室 · 边界与设置</h2>
+            {onClose && <button type="button" className="ns-icon-close" aria-label="关闭心室" onClick={onClose}><IconX size={16} /></button>}
+          </div>
+        </header>
+        {errContent}
+      </div>
+    )
+  }
+
+  const state = query.data
+  if (!state) {
+    const loadingContent = (
+      <p className="ns-sec-caption" role="status" style={{ padding: isModal ? '24px 28px' : '16px 0' }}>正在读取心室…</p>
+    )
+    if (!isModal) return loadingContent
+    return (
+      <div className="ns-root ns-ws-shell">
+        <header className="ns-ws-header">
+          <div className="ns-ws-header-top">
+            <h2 className="ns-ws-title">心室 · 边界与设置</h2>
+            {onClose && <button type="button" className="ns-icon-close" aria-label="关闭心室" onClick={onClose}><IconX size={16} /></button>}
+          </div>
+        </header>
+        {loadingContent}
+      </div>
+    )
+  }
+
+  const { generation, revision, sources, reflection, paused, preview, activity } = state
+  const review = state.long_review
+  const answer = review?.answer
+  const allowed = (id: string) => Object.hasOwn(sources, id)
+  const selected = (selection ?? state.realm_ids).filter(allowed)
+  const busy = update.isPending || query.isFetching
+  const selectedSenses = selected.length ? senses ?? activity?.senses ?? [] : []
+  const scopeEdited = selection !== undefined && (selected.length !== state.realm_ids.length || selected.some(id => !state.realm_ids.includes(id)))
+  const onlySenses = generation > 0 && senses !== undefined && !scopeEdited && !state.stale
+  const dirty = scopeEdited || senses !== undefined || state.stale
+  const consentKey = `${preview}:${revision}:${limit}`
+
+  const statusText = generation
+    ? `第 ${generation} 代 · ${paused ? '已暂停' : activity?.running ? '正在思考' : activity?.enabled ? '自主思考已开启' : '手动试运行'}`
+    : '尚未启用'
+
+  const toggleRealm = (id: string, checked: boolean) => {
+    setSelection(checked ? [...selected, id] : selected.filter(x => x !== id))
+  }
+  const toggleSense = (value: SelfSense, checked: boolean) => {
+    setSenses(checked ? [...selectedSenses, value] : selectedSenses.filter(x => x !== value))
+  }
+  const jumpTo = (id: string) => {
+    document.getElementById(id)?.scrollIntoView?.({ behavior: 'smooth', block: 'start' })
+  }
+
+  const showReviewSection = Boolean(review || (activity?.enabled && !dirty && !paused && state.realm_ids.length > 0))
+
+  /* ---------- Reusable Pure Editorial Section Blocks ---------- */
+
+  const selfUnderstandingBlock = (
+    <section id="ns-sec-self" className="ns-section" aria-label="自我认识与试想">
+      <div className="ns-sec-head">
+        <div className="ns-sec-title-wrap">
+          <span className="ns-sec-num">01</span>
+          <h3 className="ns-sec-title">自我认识与试想</h3>
+        </div>
+        <div className="ns-pill-row">
+          {!isModal && <span className="ns-meta-time">{statusText}</span>}
+          {state.model && <span className="ns-pill ns-mono">{state.model}</span>}
+        </div>
+      </div>
+
+      {generation === 0 ? (
+        <div className="ns-card" style={{ borderTop: 0, paddingTop: 4 }}>
+          <p className="ns-sec-caption">心室尚未启用。点击下方按钮在本机整理个人画像与通用原则，不自动调用外部模型。</p>
+          <div className="ns-actions">
+            <button
+              type="button"
+              className="ns-btn ns-btn-primary"
+              disabled={busy}
+              onClick={() => update.mutate({ action: 'initialize', revision, realm_ids: selected, ...(selectedSenses.length && { senses: selectedSenses }) })}
+            >
+              创建本机心室
+            </button>
+          </div>
+        </div>
+      ) : dirty && !onlySenses ? (
+        <div className="ns-warn-banner" role="status">
+          资料或范围有变化，旧推测已隐藏。重新认识会关闭自主思考并清除自主话题，保留你交代的惦记。
+        </div>
+      ) : (
+        <>
+          {reflection && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 16, paddingBottom: 16, borderBottom: '1px solid var(--ns-hairline-soft)' }}>
+              <div className="ns-meta-time">暂时的理解 · {reflection.model}</div>
+              <div style={{ fontSize: 15, lineHeight: 1.85, color: 'var(--ns-ink)' }}>
+                {reflection.understanding || '暂不作判断。'}
+              </div>
+              {reflection.question && (
+                <div className="ns-callout">
+                  <span className="ns-callout-eyebrow">待本人确认</span>
+                  <span>想请你确认：{reflection.question}</span>
+                </div>
+              )}
+            </div>
+          )}
+
+          {!paused && !reflection && state.facts.length > 0 && (preview ? (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10, paddingBottom: 14, borderBottom: '1px solid var(--ns-hairline-soft)' }}>
+              <p className="ns-sec-caption">确认后将下方资料发送给 {state.model}（仅本次，输出长度由模型服务决定，结果只留心室）。</p>
+              <div className="ns-actions">
+                <button
+                  type="button"
+                  className="ns-btn ns-btn-primary"
+                  disabled={busy}
+                  onClick={() => update.mutate({ action: 'reflect', revision, preview })}
+                >
+                  {update.isPending && update.variables?.action === 'reflect' ? '试想中…' : '确认并试想一次'}
+                </button>
+              </div>
+            </div>
+          ) : (
+            <p className="ns-sec-caption">仅本机整理。试想需将默认模型设为允许处理敏感资料的 HTTP 供应商。</p>
+          ))}
+
+          <div className="ns-sec-head" style={{ paddingTop: 4 }}>
+            <span className="ns-label">已有依据</span>
+            <span className="ns-meta-time">{state.facts.length} 条</span>
+          </div>
+          {state.facts.length === 0 ? (
+            <p className="ns-empty-line">暂时没有可用资料，可先完善个人画像。</p>
+          ) : (
+            <div className="ns-fact-list">
+              {state.facts.map(({ source, text, goal_ref, realm_id }, i) => (
+                <div className="ns-fact-row" key={i}>
+                  <span>{source}：{text}</span>
+                  {goal_ref && realm_id && !activity?.topics.some(t => t.goal_ref === goal_ref) && (
+                    <button
+                      type="button"
+                      className="ns-btn ns-btn-sm"
+                      disabled={busy}
+                      aria-label={`长期关注目标：${text}`}
+                      onClick={() => update.mutate({ action: 'watch_goal', goal_ref, topic: text, realm_id, revision })}
+                    >
+                      长期关注目标
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </>
+      )}
+    </section>
+  )
+
+  const longReviewBlock = (
+    <section id="ns-sec-review" className="ns-section" aria-label="长期反思">
+      <div className="ns-sec-head">
+        <div className="ns-sec-title-wrap">
+          <span className="ns-sec-num">02</span>
+          <h3 className="ns-sec-title">{review ? `长期反思 · ${sources[review.realm_id]}` : '长期反思'}</h3>
+        </div>
+        <span className="ns-meta-time">180 天校准对照</span>
+      </div>
+
+      {!review && (
+        activity?.enabled && !dirty && !paused && state.realm_ids.length > 0 ? (
+          <>
+            <p className="ns-sec-caption">对照单个共享域近 180 天已校准的决定（最多 8 条），预览仅在本机进行。</p>
+            <div className="ns-actions">
+              {state.realm_ids.filter(allowed).map(id => (
+                <button key={id} type="button" className="ns-btn ns-btn-sm" disabled={busy} onClick={() => update.mutate({ action: 'preview_review', realm_id: id, revision })}>
+                  预览复盘依据 · {sources[id]}
+                </button>
+              ))}
+            </div>
+          </>
+        ) : (
+          <p className="ns-empty-line">开启自主思考并授权共享域后，可对照近 180 天已校准的决定做周期反思。</p>
+        )
+      )}
+
+      {review && (
+        <>
+          <details open={!review.enabled} className="ns-disclosure">
+            <summary>
+              <span>已校准的决定 · {review.cases.length} 条</span>
+              <IconChevronDown size={14} className="ns-disclosure-chevron" aria-hidden="true" />
+            </summary>
+            <div className="ns-disclosure-body">
+              <div className="ns-timeline">
+                {review.cases.map((item, index) => (
+                  <div className="ns-timeline-item" key={index}>
+                    [{index + 1}] {new Date(item.decided_at * 1000).toLocaleDateString()} · {item.title}：{item.verdict}
+                    {' → '}{({ accurate: '准确', partial: '部分准确', regret: '后悔' })[item.outcome]}{item.lesson && ` · ${item.lesson}`}
+                  </div>
+                ))}
+              </div>
+            </div>
+          </details>
+
+          {!review.ready && <p className="ns-hint">等待至少两条相隔七天的决定，不会为此调用模型。</p>}
+
+          {!review.enabled ? (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <p className="ns-hint">允许 {state.model} 每七天最多一次在心绪中对照上述决定，不自动写入长期记忆。</p>
+              <div className="ns-actions">
+                <button
+                  type="button"
+                  className="ns-btn ns-btn-sm ns-btn-primary"
+                  disabled={busy || dirty || paused || !state.model || !activity?.enabled}
+                  onClick={() => update.mutate({ action: 'allow_review', realm_id: review.realm_id, preview: review.preview, revision })}
+                >
+                  允许长期反思
+                </button>
+              </div>
+            </div>
+          ) : (
+            <p className="ns-meta-time">
+              {!activity?.enabled || paused
+                ? '自主思考已暂停或停用'
+                : review.checked_at
+                  ? `上次反思 ${new Date(review.checked_at * 1000).toLocaleString()} · ${review.seen === review.preview ? '等待新依据' : '依据有变化，已隐藏旧判断'}`
+                  : '等待合适的心绪'}
+            </p>
+          )}
+
+          {answer && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 12, paddingTop: 10, borderTop: '1px solid var(--ns-hairline-soft)' }}>
+              <div className="ns-callout">
+                <span className="ns-callout-eyebrow">反思认识</span>
+                <span>暂时认识：{answer.insight}（依据 [{answer.earlier}]、[{answer.later}]）</span>
+              </div>
+              {answer.change && <div className="ns-kv-box">可能的变化与局限：{answer.change}</div>}
+              {answer.question && <div className="ns-kv-box">想核实：{answer.question}</div>}
+              {answer.goal && <div className="ns-callout is-teal">建议目标：{answer.goal}</div>}
+              <p className="ns-hint">只将点选的认识或目标送至「{sources[review.realm_id]}」提案箱，审核后生效。</p>
+              <div className="ns-actions">
+                <button type="button" className="ns-btn ns-btn-sm ns-btn-primary" disabled={busy || paused || dirty || !activity?.enabled} onClick={() => update.mutate({ action: 'propose_insight', realm_id: review.realm_id, preview: review.preview, revision })}>
+                  提交记忆提案
+                </button>
+                {answer.goal && (
+                  <button type="button" className="ns-btn ns-btn-sm ns-btn-primary" disabled={busy || paused || dirty || !activity?.enabled} onClick={() => update.mutate({ action: 'propose_goal', realm_id: review.realm_id, preview: review.preview, revision })}>
+                    提交目标提案
+                  </button>
+                )}
+                <button type="button" className="ns-btn ns-btn-sm ns-btn-ghost" disabled={busy || paused || dirty || !activity?.enabled} onClick={() => update.mutate({ action: 'dismiss_review', realm_id: review.realm_id, preview: review.preview, revision })}>
+                  放下这次判断
+                </button>
+              </div>
+              {update.isSuccess && (update.variables.action === 'propose_insight' || update.variables.action === 'propose_goal') && (
+                <div className="ns-status-banner" role="status">已提交，请在原域查看提案。相同内容不重复创建。</div>
+              )}
+            </div>
+          )}
+
+          <div className="ns-actions">
+            <button type="button" className="ns-btn ns-btn-sm" disabled={busy} onClick={() => update.mutate({ action: 'stop_review', realm_id: review.realm_id, revision })}>
+              {review.enabled ? '停止反思并清除本次判断' : '取消预览'}
+            </button>
+          </div>
+        </>
+      )}
+    </section>
+  )
+
+  const scopeAndSensesBlock = (
+    <section id="ns-sec-scope" className="ns-section" aria-label="共享域与感知边界">
+      <div className="ns-sec-head">
+        <div className="ns-sec-title-wrap">
+          <span className="ns-sec-num">02</span>
+          <h3 className="ns-sec-title">共享域与感知边界</h3>
+        </div>
+        <span className="ns-meta-time">{selected.length} / 5 共享域</span>
+      </div>
+
+      {Object.keys(sources).length > 0 && (
+        <div className="ns-field">
+          <span className="ns-label">允许带入的共享域（可选，最多 5 个）</span>
+          <p className="ns-hint">仅读目标名称及近 14 天的决策、里程碑和承诺标题。</p>
+          <div className="ns-pill-row" role="group" aria-label="允许带入的共享域（可选，最多 5 个）" style={{ marginTop: 4 }}>
+            {Object.entries(sources).map(([id, label]) => {
+              const checked = selected.includes(id)
+              const disabled = busy || (selected.length >= 5 && !checked)
+              return (
+                <label key={id} className={`ns-pill-check${checked ? ' is-checked' : ''}${disabled ? ' is-disabled' : ''}`}>
+                  <input
+                    type="checkbox"
+                    className="ns-sr-check"
+                    checked={checked}
+                    disabled={disabled}
+                    onChange={e => toggleRealm(id, e.currentTarget.checked)}
+                  />
+                  <span>{label}</span>
+                </label>
+              )
+            })}
+          </div>
+        </div>
+      )}
+
+      {selected.length > 0 && (
+        <div className="ns-field" style={{ marginTop: 6 }}>
+          <span className="ns-label">额外感知（可选）</span>
+          <p className="ns-hint">每域每种来源最多 3 项，不含聊天正文、转写与原始日志。</p>
+          <div className="ns-senses-grid" role="group" aria-label="额外感知（可选）">
+            {senseOptions.map(([value, label]) => {
+              const checked = selectedSenses.includes(value)
+              return (
+                <label key={value} className={`ns-switch-card${checked ? ' is-checked' : ''}${busy ? ' is-disabled' : ''}`}>
+                  <input
+                    type="checkbox"
+                    className="ns-sr-check"
+                    checked={checked}
+                    disabled={busy}
+                    onChange={e => toggleSense(value, e.currentTarget.checked)}
+                  />
+                  <span className="ns-switch-label">{label}</span>
+                  <span className="ns-switch-track" aria-hidden="true" />
+                </label>
+              )
+            })}
+          </div>
+        </div>
+      )}
+
+      {onlySenses && (
+        <div className="ns-actions">
+          <button type="button" className="ns-btn ns-btn-sm ns-btn-primary" disabled={busy} onClick={() => update.mutate({ action: 'set_senses', revision, realm_ids: state.realm_ids, senses: selectedSenses })}>
+            更新感知并预览
+          </button>
+        </div>
+      )}
+
+      {!!activity?.senses?.length && (
+        <div className="ns-actions" style={{ justifyContent: 'space-between' }}>
+          <span className="ns-hint">撤销感知将移除感知话题，保留已送达消息与书房成果。</span>
+          <button type="button" className="ns-btn ns-btn-sm" disabled={busy} onClick={() => update.mutate({ action: 'set_senses', revision, senses: [] })}>
+            撤销全部额外感知
+          </button>
+        </div>
+      )}
+
+      {generation > 0 && !dirty && !!activity?.senses?.length && (
+        <details open className="ns-disclosure">
+          <summary>
+            <span>本机感知预览 · {state.signals?.length ?? 0} 项</span>
+            <IconChevronDown size={14} className="ns-disclosure-chevron" aria-hidden="true" />
+          </summary>
+          <div className="ns-disclosure-body">
+            {state.signals?.map(v => (
+              <div key={v.ref}>{sources[v.realm_id]} · {v.source}：{v.text}</div>
+            ))}
+          </div>
+        </details>
+      )}
+    </section>
+  )
+
+  const rhythmBlock = activity && (
+    <section id="ns-sec-rhythm" className="ns-section" aria-label="心绪与主动边界">
+      <div className="ns-sec-head">
+        <div className="ns-sec-title-wrap">
+          <span className="ns-sec-num">01</span>
+          <h3 className="ns-sec-title">心绪与主动边界</h3>
+        </div>
+        <span className="ns-meta-time">08:00–23:00</span>
+      </div>
+
+      {activity.daily_limit > 0 && (
+        <>
+          <div className="ns-metrics-3">
+            <div className="ns-metric-cell">
+              <span className="ns-metric-label">每日轮次</span>
+              <span className="ns-metric-val">{activity.used} / {activity.daily_limit}</span>
+            </div>
+            <div className="ns-metric-cell">
+              <span className="ns-metric-label">今日心绪</span>
+              <span className="ns-metric-val">{activity.moods} 次</span>
+            </div>
+            <div className="ns-metric-cell">
+              <span className="ns-metric-label">静默时段</span>
+              <span className="ns-metric-val">22:00–08:00</span>
+            </div>
+          </div>
+          <p className="ns-meta-time" role="status">
+            今日已用 {activity.used}/{activity.daily_limit} 轮 · 心绪 {activity.moods} 次
+            {activity.last_run && ` · 上次${activity.trigger} ${new Date(activity.last_run * 1000).toLocaleString()}`}
+            {activity.status && ` · ${activity.status}`}
+          </p>
+        </>
+      )}
+
+      {activity.enabled ? (
+        <div className="ns-actions">
+          <button type="button" className="ns-btn ns-btn-sm" disabled={busy} onClick={() => update.mutate({ action: 'disable', revision })}>
+            关闭自主思考
+          </button>
+        </div>
+      ) : !paused && !dirty && (preview ? (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <div className="ns-field">
+            <label className="ns-label" htmlFor={limitId}>每日后台轮次上限</label>
+            <select id={limitId} className="ns-select" value={limit} disabled={busy} onChange={e => setLimit(e.currentTarget.value)}>
+              {Array.from({ length: 10 }, (_, i) => String(i + 1)).map(v => <option key={v} value={v}>{v} 轮 / 天</option>)}
+            </select>
+          </div>
+          <label className={`ns-switch-card${consent === consentKey ? ' is-checked' : ''}${busy ? ' is-disabled' : ''}`}>
+            <input
+              type="checkbox"
+              className="ns-sr-check"
+              checked={consent === consentKey}
+              disabled={busy}
+              onChange={e => setConsent(e.currentTarget.checked ? consentKey : '')}
+            />
+            <span className="ns-switch-label">
+              确认 {state.model} 不按量计费，允许在后台处理上述资料和后续同范围变化，以及惦记和笔记。每次模型请求占一轮，输出长度由模型服务决定。
+            </span>
+            <span className="ns-switch-track" aria-hidden="true" />
+          </label>
+          <div className="ns-actions">
+            <button
+              type="button"
+              className="ns-btn ns-btn-primary"
+              disabled={busy || consent !== consentKey}
+              onClick={() => update.mutate({ action: 'enable', revision, preview, daily_limit: Number(limit), unmetered: true })}
+            >
+              开启自主思考
+            </button>
+          </div>
+        </div>
+      ) : (
+        <p className="ns-sec-caption">自主思考需要可处理敏感资料且不按量计费的默认 HTTP 模型。</p>
+      ))}
+
+      {activity.enabled && (
+        <div className="ns-fact-list">
+          <label className={`ns-switch-card${activity.messaging ? ' is-checked' : ''}${busy || (paused && !activity.messaging) ? ' is-disabled' : ''}`}>
+            <input
+              type="checkbox"
+              className="ns-sr-check"
+              checked={!!activity.messaging}
+              disabled={busy || (paused && !activity.messaging)}
+              onChange={e => update.mutate({ action: e.currentTarget.checked ? 'allow_messages' : 'mute_messages', revision })}
+            />
+            <span className="ns-switch-copy">
+              <span className="ns-switch-label">允许识海主动给我发站内消息</span>
+              <span className="ns-switch-desc">仅本人可见，每天最多两条，22:00 至 08:00 静默。</span>
+            </span>
+            <span className="ns-switch-track" aria-hidden="true" />
+          </label>
+          {activity.messaging && (
+            <div className="ns-actions" style={{ paddingTop: 6 }}>
+              {activity.quiet_until ? (
+                <button type="button" className="ns-btn ns-btn-sm" disabled={busy} onClick={() => update.mutate({ action: 'unquiet', revision })}>
+                  结束免打扰
+                </button>
+              ) : (
+                <button type="button" className="ns-btn ns-btn-sm" disabled={busy} onClick={() => update.mutate({ action: 'quiet', revision })}>
+                  免打扰 24 小时，继续思考
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+    </section>
+  )
+
+  const topicsBlock = activity && (
+    <section id="ns-sec-topics" className="ns-section" aria-label="惦记与研究课题">
+      <div className="ns-sec-head">
+        <div className="ns-sec-title-wrap">
+          <span className="ns-sec-num">03</span>
+          <h3 className="ns-sec-title">惦记与研究课题</h3>
+          <span className="ns-pill ns-tnum">{activity.topics.length}</span>
+        </div>
+      </div>
+
+      <div className="ns-capture-box">
+        <div className="ns-field">
+          <label className="ns-label" htmlFor={topicId}>帮我惦记</label>
+          <input
+            id={topicId}
+            className="ns-input"
+            placeholder="下次想再看什么？"
+            value={topic}
+            maxLength={120}
+            disabled={busy}
+            onChange={e => setTopic(e.currentTarget.value)}
+          />
+          <p className="ns-hint">复看机会，非硬性闹钟。</p>
+        </div>
+        <div className="ns-capture-controls">
+          {state.realm_ids.length > 0 && (
+            <div className="ns-field">
+              <label className="ns-label" htmlFor={realmId}>惦记的话题归属</label>
+              <select id={realmId} className="ns-select" disabled={busy || dirty} value={realm} onChange={e => setRealm(e.currentTarget.value)}>
+                <option value="">全局识海</option>
+                {state.realm_ids.filter(allowed).map(id => <option key={id} value={id}>{sources[id]}</option>)}
+              </select>
+            </div>
+          )}
+          <div className="ns-field">
+            <label className="ns-label" htmlFor={hoursId}>最早复看</label>
+            <select id={hoursId} className="ns-select" value={hours} onChange={e => setHours(e.currentTarget.value)}>
+              <option value="1">1 小时后</option>
+              <option value="24">明天</option>
+              <option value="72">3 天后</option>
+              <option value="168">一周后</option>
+            </select>
+          </div>
+          <button
+            type="button"
+            className="ns-btn ns-btn-primary"
+            disabled={busy || selection !== undefined || !topic.trim()}
+            onClick={() => update.mutate({ action: 'remember', revision, topic: topic.trim(), hours: Number(hours), ...(realm ? { realm_id: realm } : {}) })}
+          >
+            记下
+          </button>
+        </div>
+      </div>
+
+      {activity.topics.length === 0 ? (
+        <p className="ns-empty-line">暂无正在惦记的话题。</p>
+      ) : (
+        activity.topics.map(t => (
+          <article className="ns-card" key={t.id}>
+            <div className="ns-card-head">
+              <h4 className="ns-card-title">{t.title}</h4>
+              <span className="ns-meta-time">
+                {t.realm_id ? sources[t.realm_id] || '未授权域' : '全局'} · {t.goal_ref ? '目标跟踪' : t.user ? '你交代的' : '自主想法'}
+                {t.due ? ` · ${t.snoozed ? '搁置到' : '复看'} ${new Date(t.due * 1000).toLocaleString()}` : ''}
+              </span>
+            </div>
+
+            {activity.study && !t.signal_ref && (
+              <ResearchTopic
+                topic={t}
+                revision={revision}
+                canEnableAgent={activity.enabled && !paused && activity.daily_limit >= 2}
+                busy={busy || (paused && !t.research)}
+                update={update.mutate}
+              />
+            )}
+
+            {t.goal_ref && (
+              <div className="ns-hint">
+                当前目标：{state.facts.find(f => f.goal_ref === t.goal_ref)?.text ?? '不在本次授权摘要中，状态未知'}
+              </div>
+            )}
+            {t.feedback_at && (
+              <div className="ns-meta-time">
+                本人调整于 {new Date(t.feedback_at * 1000).toLocaleString()}
+                {t.follow && ' · 长期关注'}
+                {t.aside_only && (t.realm_id ? ' · 不单独提醒' : ' · 只在聊到时提')}
+              </div>
+            )}
+            {t.correction && <div className="ns-callout is-teal">本人更正：{t.correction}</div>}
+            {(t.note || t.question) && (
+              <div className="ns-kv-grid">
+                {t.note && <div className="ns-kv-box">暂时判断：{t.note}</div>}
+                {t.question && <div className="ns-kv-box">待核实：{t.question}</div>}
+              </div>
+            )}
+            {t.basis && <div className="ns-hint">参考：{t.basis}</div>}
+            {t.checked_at && (
+              <div className="ns-meta-time">
+                上次复看：{new Date(t.checked_at * 1000).toLocaleString()}
+                {!!t.unchanged && (t.due ? ' · 暂无新依据，延后复看' : ' · 暂无新依据，已搁置')}
+              </div>
+            )}
+            {t.previous && (
+              <details className="ns-disclosure">
+                <summary>
+                  <span>已取代的判断</span>
+                  <IconChevronDown size={14} className="ns-disclosure-chevron" aria-hidden="true" />
+                </summary>
+                <div className="ns-disclosure-body">{t.previous}</div>
+              </details>
+            )}
+            <TopicFeedback key={t.correction} topic={{ ...t, has_correction: !!t.correction }} busy={busy} revision={revision} update={update.mutate} />
+            {t.draft && (
+              <div className="ns-callout">
+                <span className="ns-callout-eyebrow">待交流草稿</span>
+                <span>想和你聊聊（未发送）：{t.draft}</span>
+              </div>
+            )}
+            <div className="ns-card-foot">
+              <span />
+              <div className="ns-actions">
+                <button type="button" className="ns-btn ns-btn-sm" disabled={busy} onClick={() => update.mutate({ action: 'snooze', revision, topic_id: t.id, hours: 24 })}>
+                  搁置一天
+                </button>
+                <button type="button" className="ns-btn ns-btn-sm ns-btn-ghost" disabled={busy} onClick={() => update.mutate({ action: 'release', revision, topic_id: t.id })}>
+                  不再惦记
+                </button>
+              </div>
+            </div>
+          </article>
+        ))
+      )}
+    </section>
+  )
+
+  const lifecycleBlock = (
+    <section className="ns-section" aria-label="代次与运行状态">
+      <div className="ns-sec-head">
+        <div className="ns-sec-title-wrap">
+          <span className="ns-sec-num">04</span>
+          <h3 className="ns-sec-title">代次与重置</h3>
+        </div>
+        <span className="ns-meta-time">{statusText}</span>
+      </div>
+      <p className="ns-hint">
+        {activity && activity.topics.length > 0 && !dirty
+          ? '重新认识会停用自主思考并清除自主话题；仅需换会话请用「保留认识并轮换」。'
+          : '所有认识与书房成果均保存在本机。'}
+      </p>
+      <div className="ns-actions">
+        {generation > 0 && (
+          <button
+            type="button"
+            className="ns-btn ns-btn-sm"
+            disabled={paused ? busy : update.isPending && update.variables.action !== 'reflect'}
+            onClick={() => update.mutate({ action: paused ? 'resume' : 'pause', revision })}
+          >
+            {paused ? '恢复运行' : '暂停思考'}
+          </button>
+        )}
+        {generation > 0 && (
+          <button type="button" className="ns-btn ns-btn-sm" disabled={busy || dirty || activity?.running} onClick={() => update.mutate({ action: 'rotate', revision })}>
+            保留认识并轮换
+          </button>
+        )}
+        <button
+          type="button"
+          className={`ns-btn ns-btn-sm${generation ? '' : ' ns-btn-primary'}`}
+          disabled={busy || onlySenses}
+          onClick={() => update.mutate({ action: generation ? 'refresh' : 'initialize', revision, realm_ids: selected, ...(selectedSenses.length && { senses: selectedSenses }) })}
+        >
+          {generation ? '重新认识' : '创建本机心室'}
+        </button>
+      </div>
+    </section>
+  )
+
+  /* ---------- Full-Page Sub-Tab Modes (inside 分身 Space) ---------- */
+  if (section === 'self') {
+    return (
+      <div className="ns-boundaries-grid">
+        <div className="ns-boundaries-col">
+          {update.isError && <div className="ns-alert" role="alert">{update.error.message}</div>}
+          {selfUnderstandingBlock}
+        </div>
+        <div className="ns-boundaries-col">
+          {longReviewBlock}
+        </div>
+      </div>
+    )
+  }
+
+  if (section === 'study') {
+    return (
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+        {update.isError && <div className="ns-alert" role="alert">{update.error.message}</div>}
+        {activity ? (
+          <StudyShelf state={state} busy={busy} update={update.mutate} />
+        ) : (
+          <p className="ns-empty-line">请先在「自我认识」或「边界设置」中启用本机心室。</p>
+        )}
+      </div>
+    )
+  }
+
+  if (section === 'boundaries') {
+    return (
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+        {update.isError && <div className="ns-alert" role="alert">{update.error.message}</div>}
+        <div className="ns-boundaries-grid">
+          <div className="ns-boundaries-col">
+            {rhythmBlock}
+            {scopeAndSensesBlock}
+          </div>
+          <div className="ns-boundaries-col">
+            {topicsBlock}
+            {lifecycleBlock}
+          </div>
+        </div>
+      </div>
+    )
+  }
+
+  /* ---------- Modal Mode (SelfChamber standalone trigger / /chat inbox) ---------- */
+  return (
+    <div className="ns-root ns-ws-shell">
+      <header className="ns-ws-header">
+        <div className="ns-ws-header-top">
+          <div className="ns-ws-title-group">
+            <h2 className="ns-ws-title">心室 · 边界与设置</h2>
+            <span className={`ns-pill${paused ? ' is-mustard' : activity?.enabled ? ' is-teal' : ''}`}>
+              <span className={`ns-dot${paused ? ' is-muted' : activity?.enabled ? ' is-live' : ' is-orange'}`} aria-hidden="true" />
+              {statusText}
+            </span>
+          </div>
+          <div className="ns-actions">
+            {generation > 0 && (
+              <button
+                type="button"
+                className="ns-btn ns-btn-sm"
+                disabled={paused ? busy : update.isPending && update.variables.action !== 'reflect'}
+                onClick={() => update.mutate({ action: paused ? 'resume' : 'pause', revision })}
+              >
+                {paused ? '恢复' : '暂停'}
+              </button>
+            )}
+            {onClose && (
+              <button type="button" className="ns-icon-close" aria-label="关闭心室" onClick={onClose}>
+                <IconX size={16} aria-hidden="true" />
+              </button>
+            )}
+          </div>
+        </div>
+        <div className="ns-ws-subbar">
+          <nav className="ns-anchor-bar" aria-label="心室分区跳转">
+            {ANCHORS.map(([id, label]) => (
+              <button key={id} type="button" className="ns-anchor-link" onClick={() => jumpTo(id)}>
+                {label}
+              </button>
+            ))}
+          </nav>
+          <span className="ns-meta-time">本机单独保存 · 默认只留草稿</span>
+        </div>
+      </header>
+
+      <div className="ns-ws-scroll">
+        <div className="ns-chamber-grid">
+          <div className="ns-chamber-col">
+            {generation > 0 && selfUnderstandingBlock}
+            {scopeAndSensesBlock}
+            {showReviewSection && longReviewBlock}
+          </div>
+          <div className="ns-chamber-col">
+            {rhythmBlock}
+            {topicsBlock}
+            {activity && <StudyShelf state={state} busy={busy} update={update.mutate} />}
+          </div>
+        </div>
+      </div>
+
+      {update.isError && (
+        <div style={{ padding: '0 24px 10px' }}>
+          <div className="ns-alert" role="alert">{update.error.message}</div>
+        </div>
+      )}
+
+      <footer className="ns-ws-footer">
+        <span className="ns-hint" style={{ flex: '1 1 260px' }}>
+          {activity && activity.topics.length > 0 && !dirty
+            ? '重新认识会停用自主思考、归档当前消息，并清除自主话题、关注设置、更正和派生笔记。只想换会话请选「保留认识并轮换」。'
+            : '所有认识与书房成果均保存在本机。'}
+        </span>
+        <div className="ns-actions">
+          {generation > 0 && (
+            <button type="button" className="ns-btn ns-btn-sm" disabled={busy || dirty || activity?.running} onClick={() => update.mutate({ action: 'rotate', revision })}>
+              保留认识并轮换
+            </button>
+          )}
+          <button
+            type="button"
+            className={`ns-btn ns-btn-sm${generation ? '' : ' ns-btn-primary'}`}
+            disabled={busy || onlySenses}
+            onClick={() => update.mutate({ action: generation ? 'refresh' : 'initialize', revision, realm_ids: selected, ...(selectedSenses.length && { senses: selectedSenses }) })}
+          >
+            {generation ? '重新认识' : '创建本机心室'}
+          </button>
+        </div>
+      </footer>
+    </div>
+  )
+}

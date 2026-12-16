@@ -282,6 +282,13 @@ func (s *Service) collectLiveAgentApprovals(ctx context.Context) []PendingDecisi
 	return out
 }
 
+// VoiceActive exposes only activity, not transcripts or the full approval snapshot.
+func (s *Service) VoiceActive() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.listeningPhase != "" && s.now().Sub(s.listeningUpdatedAt) <= 15*time.Second
+}
+
 // Snapshot returns the full live state for GET /api/v1/concierge/state and SSE broadcasts.
 func (s *Service) Snapshot(ctx context.Context) LiveState {
 	s.loadPersistentState(ctx)

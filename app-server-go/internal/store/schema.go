@@ -451,6 +451,32 @@ PRIMARY KEY (scope)
 	created_at DATETIME NOT NULL,
 	PRIMARY KEY (cursor)
 )`},
+	{Name: "noosphere_messages", Create: `CREATE TABLE noosphere_messages (
+	cursor INTEGER NOT NULL,
+	id TEXT NOT NULL UNIQUE,
+	mailbox TEXT NOT NULL,
+	topic_id TEXT NOT NULL,
+	realm_id TEXT NOT NULL,
+	title TEXT NOT NULL,
+	body TEXT NOT NULL,
+	role TEXT NOT NULL,
+	reply_to TEXT NOT NULL,
+	origin TEXT NOT NULL,
+	created_at INTEGER NOT NULL,
+	read_at INTEGER NOT NULL DEFAULT 0,
+	PRIMARY KEY (cursor)
+)`},
+	{Name: "noosphere_self_sessions", Create: `CREATE TABLE noosphere_self_sessions (
+	generation INTEGER NOT NULL,
+	revision INTEGER NOT NULL,
+	paused INTEGER NOT NULL DEFAULT 0,
+	realms_json JSON NOT NULL,
+	evidence_hash TEXT NOT NULL,
+	reflection_json JSON NOT NULL,
+	created_at TEXT NOT NULL,
+	attention_json JSON NOT NULL DEFAULT '{}',
+	PRIMARY KEY (generation)
+)`, Columns: []columnDefinition{{Name: "attention_json", Definition: "JSON NOT NULL DEFAULT '{}'"}}},
 	{Name: "noosphere_entities", Create: `CREATE TABLE noosphere_entities (
 	id VARCHAR(64) NOT NULL,
 	realm_id VARCHAR(64) NOT NULL,
@@ -605,6 +631,9 @@ var indices = []string{
 	"CREATE INDEX IF NOT EXISTS ix_noosphere_memories_realm_status ON noosphere_memories (realm_id, status, occurred_at)",
 	"CREATE INDEX IF NOT EXISTS ix_noosphere_memories_scheduled ON noosphere_memories (scheduled_date)",
 	"CREATE INDEX IF NOT EXISTS ix_noosphere_memories_source_ref ON noosphere_memories (realm_id, source_ref)",
+	"CREATE INDEX IF NOT EXISTS ix_noosphere_messages_history ON noosphere_messages (mailbox, cursor)",
+	"CREATE INDEX IF NOT EXISTS ix_noosphere_messages_topic ON noosphere_messages (mailbox, topic_id, cursor)",
+	"CREATE INDEX IF NOT EXISTS ix_noosphere_messages_unread ON noosphere_messages (mailbox, read_at)",
 	"CREATE INDEX IF NOT EXISTS ix_noosphere_principles_realm ON noosphere_principles (realm_id, active, category)",
 	"CREATE INDEX IF NOT EXISTS ix_noosphere_relations_from ON noosphere_relations (realm_id, from_id)",
 	"CREATE INDEX IF NOT EXISTS ix_noosphere_relations_to ON noosphere_relations (realm_id, to_id)",

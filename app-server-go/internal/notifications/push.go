@@ -24,6 +24,7 @@ import (
 
 const subscriptionPrefix = "web_push:subscription:"
 const pushPath = "/api/v1/notifications/push"
+const noosphereMessageEventType = "noosphere.message.created"
 
 type vapidKeys struct {
 	Public  string `json:"public"`
@@ -301,6 +302,12 @@ func noticePath(notice Notice, mobile bool) string {
 	if mobile {
 		prefix = "/mobile"
 	}
+	if notice.Kind == "noosphere_message" {
+		if mobile {
+			return "/mobile"
+		}
+		return "/"
+	}
 	if notice.GroupID != "" {
 		return prefix + "/groups/" + url.PathEscape(notice.GroupID)
 	}
@@ -308,6 +315,33 @@ func noticePath(notice Notice, mobile bool) string {
 		return prefix + "/chat/" + url.PathEscape(notice.SessionID) + "?agent_id=" + url.QueryEscape(notice.AgentID)
 	}
 	return "/"
+}
+
+func (s *Service) noosphereMessageNotice(ctx context.Context, data map[string]any) (Notice, bool, error) {
+	msgID, _ := data["message_id"].(string)
+	if msgID == "" {
+		return Notice{}, false, nil
+	}
+	var role, replyTo string
+	var readAt, createdAt int64
+	err := s.store.DB().QueryRowContext(ctx, `SELECT role, read_at, created_at, reply_to FROM noosphere_messages WHERE id=?`, msgID).Scan(&role, &readAt, &createdAt, &replyTo)
+	if err == sql.ErrNoRows {
+		return Notice{}, false, nil
+	}
+	if err != nil {
+		return Notice{}, false, err
+	}
+	// Only push unread proactive outreach within 1h; never leak private title or body via push relays.
+	if role != "assistant" || readAt != 0 || replyTo != "" || time.Since(time.Unix(createdAt, 0)) > time.Hour {
+		return Notice{}, false, nil
+	}
+	return Notice{
+		Key:       "noosphere-msg:" + msgID,
+		Kind:      "noosphere_message",
+		Title:     "识海有新来信",
+		Message:   "识海想和你聊聊，点击查看。",
+		CreatedAt: time.Unix(createdAt, 0),
+	}, true, nil
 }
 
 func (s *Service) deliverPending(ctx context.Context) error {
@@ -331,23 +365,33 @@ func (s *Service) deliverPending(ctx context.Context) error {
 		if time.Now().Before(sub.RetryAt) {
 			continue
 		}
-		notices, err := s.store.QueryRows(ctx, `SELECT cursor,data FROM events WHERE type=? AND cursor>? ORDER BY cursor LIMIT 20`, EventType, sub.Cursor)
+		notices, err := s.store.QueryRows(ctx, `SELECT cursor,type,data FROM events WHERE type IN (?,?) AND cursor>? ORDER BY cursor LIMIT 20`, EventType, noosphereMessageEventType, sub.Cursor)
 		if err != nil {
 			return err
 		}
 		for _, row := range notices {
-			raw, err := json.Marshal(row["data"])
-			if err != nil {
-				return err
-			}
-			var notice Notice
-			if err := json.Unmarshal(raw, &notice); err != nil {
-				return err
-			}
 			cursor := row["cursor"].(int64)
-			deliver, err := s.stillRelevant(ctx, notice)
-			if err != nil {
-				return err
+			evType := text(row, "type")
+			var notice Notice
+			var deliver bool
+			if evType == noosphereMessageEventType {
+				dataMap, _ := row["data"].(map[string]any)
+				notice, deliver, err = s.noosphereMessageNotice(ctx, dataMap)
+				if err != nil {
+					return err
+				}
+			} else {
+				raw, err := json.Marshal(row["data"])
+				if err != nil {
+					return err
+				}
+				if err := json.Unmarshal(raw, &notice); err != nil {
+					return err
+				}
+				deliver, err = s.stillRelevant(ctx, notice)
+				if err != nil {
+					return err
+				}
 			}
 			code := http.StatusNoContent
 			if deliver {

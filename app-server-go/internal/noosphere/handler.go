@@ -71,6 +71,12 @@ type Handler struct {
 	autoInterval      time.Duration
 	initialDelay      time.Duration
 
+	selfSubmit      func(context.Context, map[string]any) (map[string]any, error)
+	selfMu          sync.Mutex
+	selfVoiceActive func() bool
+	turnBase        int
+	turnCancel      context.CancelFunc
+
 	bgMu     sync.Mutex
 	bgCancel context.CancelFunc
 	bgDone   chan struct{}
@@ -596,6 +602,15 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			h.handleOverview(w, r)
 			return
 		}
+	case strings.HasPrefix(sub, "/self/artifacts/"):
+		h.handleStudyArtifact(w, r, strings.TrimPrefix(sub, "/self/artifacts/"))
+		return
+	case sub == "/self/messages", sub == "/self/messages/read", sub == "/self/messages/reply":
+		h.handleSelfMessages(w, r, sub)
+		return
+	case sub == "/self":
+		h.handleSelf(w, r)
+		return
 	case sub == "/identity":
 		switch r.Method {
 		case http.MethodGet:

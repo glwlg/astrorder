@@ -406,6 +406,21 @@ func (r *Repository) ensureBootstrappedLocked(ctx context.Context) error {
 				UpdatedAt:         now,
 			},
 			{
+				ID:                "realm_life",
+				Slug:              "life",
+				Name:              "生活",
+				Subtitle:          "家庭、健康、重要人际与生活记录",
+				Description:       "记录生活节点、个人原则与长期目标，持续沉淀跨时间的个人档案。",
+				Accent:            "teal",
+				Isolation:         "strict",
+				AutoInjectCapsule: false,
+				AutoAssimilate:    false,
+				Sensitivity:       "high",
+				SortOrder:         2,
+				CreatedAt:         now,
+				UpdatedAt:         now,
+			},
+			{
 				ID:                "realm_invest",
 				Slug:              "invest",
 				Name:              "个人投资",
@@ -417,21 +432,6 @@ func (r *Repository) ensureBootstrappedLocked(ctx context.Context) error {
 				AutoInjectCapsule: true,
 				AutoAssimilate:    true,
 				Sensitivity:       "normal",
-				SortOrder:         2,
-				CreatedAt:         now,
-				UpdatedAt:         now,
-			},
-			{
-				ID:                "realm_life",
-				Slug:              "life",
-				Name:              "生活",
-				Subtitle:          "家庭、健康、重要人际与生活记录",
-				Description:       "记录生活节点、个人原则与长期目标，持续沉淀跨时间的个人档案。",
-				Accent:            "teal",
-				Isolation:         "strict",
-				AutoInjectCapsule: false,
-				AutoAssimilate:    false,
-				Sensitivity:       "high",
 				SortOrder:         3,
 				CreatedAt:         now,
 				UpdatedAt:         now,
@@ -692,6 +692,10 @@ func (r *Repository) upsertEntityLocked(ctx context.Context, in Entity) (Entity,
 			return err
 		}
 		if existing != nil {
+			// A suggested new goal must never reopen or replace a namesake.
+			if strings.HasPrefix(in.SourceRef, reviewProposalPrefix) && in.SourceRef != existing.SourceRef {
+				return fmt.Errorf("%w: 同名目标已存在，请改名或忽略提案", ErrInvalidInput)
+			}
 			in.ID = existing.ID
 			if in.CreatedAt == "" {
 				in.CreatedAt = existing.CreatedAt
@@ -1649,6 +1653,9 @@ func (r *Repository) enqueueProposalLocked(ctx context.Context, in Proposal) (Pr
 			}
 		}
 	}
+	if strings.HasPrefix(in.DedupeKey, reviewProposalPrefix) && len(list) >= maxProposals && list[len(list)-1].Status == "pending" {
+		return Proposal{}, false, fmt.Errorf("%w: 提案箱已满", ErrInvalidInput)
+	}
 	now := r.nowRFC3339()
 	if in.ID == "" {
 		in.ID = randomID("prop")
@@ -1693,6 +1700,9 @@ func (r *Repository) ResolveProposal(ctx context.Context, id, action string, ove
 		return Proposal{}, nil, ErrNotFound
 	}
 	prop := list[idx]
+	if strings.HasPrefix(prop.DedupeKey, reviewProposalPrefix) && prop.Status != "pending" {
+		return Proposal{}, nil, ErrInvalidInput
+	}
 	now := r.nowRFC3339()
 
 	var committed any
@@ -1703,6 +1713,15 @@ func (r *Repository) ResolveProposal(ctx context.Context, id, action string, ove
 		}
 		for k, v := range overrides {
 			mergedPayload[k] = v
+		}
+		// The proposal editor sends title/summary, not name/content.
+		if strings.HasPrefix(prop.DedupeKey, reviewProposalPrefix) {
+			if prop.Kind == "entity" {
+				mergedPayload["name"] = stringFromMap(mergedPayload, "title", prop.Title)
+			}
+			if prop.Kind == "memory" {
+				mergedPayload["content"] = stringFromMap(mergedPayload, "summary", prop.Summary)
+			}
 		}
 		switch prop.Kind {
 		case "entity":

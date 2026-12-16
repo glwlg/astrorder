@@ -87,6 +87,92 @@ func TestOpenModesSchemaAndPragmas(t *testing.T) {
 	_ = migrated.Close()
 }
 
+func TestSelfSessionsUpgradeFrom14(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "v14.db")
+	st, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if err := st.SetPreference(ctx, "concierge:settings", map[string]string{"steward_session_key": "a::prior"}, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.DB().Exec(`DROP TABLE noosphere_self_sessions; PRAGMA user_version = 14`); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	st, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	var count int
+	if err := st.DB().QueryRow(`SELECT COUNT(*) FROM noosphere_self_sessions`).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("unexpected self sessions after upgrade: %d %v", count, err)
+	}
+	pref, err := st.GetPreference(ctx, "concierge:settings")
+	if err != nil || pref.Value.(map[string]any)["steward_session_key"] != "a::prior" {
+		t.Fatalf("changed binding: %#v %v", pref, err)
+	}
+}
+
+func TestSelfAttentionUpgradeFrom15(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "v15.db")
+	st, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = st.DB().Exec(`ALTER TABLE noosphere_self_sessions DROP COLUMN attention_json;
+		INSERT INTO noosphere_self_sessions VALUES (1,3,1,'[]','hash','null','2026-10-01');
+		PRAGMA user_version=15`); err != nil {
+		t.Fatal(err)
+	}
+	if err = st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	st, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	var raw string
+	if err := st.DB().QueryRow(`SELECT attention_json FROM noosphere_self_sessions WHERE generation=1 AND paused=1 AND revision=3`).Scan(&raw); err != nil || raw != "{}" {
+		t.Fatal("upgrade must preserve paused sessions and default to off", raw, err)
+	}
+}
+
+func TestSelfMessagesUpgradeFrom17(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "v17.db")
+	st, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.DB().Exec(`DROP INDEX ix_noosphere_messages_history;
+		DROP INDEX ix_noosphere_messages_topic;
+		DROP INDEX ix_noosphere_messages_unread;
+		INSERT INTO noosphere_messages VALUES (8,'prior','box','garden','','育苗','已发芽','assistant','','惦记',1,0);
+		PRAGMA user_version=17`); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	st, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := assertCanonicalSchema(context.Background(), t, st); err != nil {
+		t.Fatal(err)
+	}
+	var body string
+	if err := st.DB().QueryRow(`SELECT body FROM noosphere_messages WHERE mailbox='box' AND topic_id='garden' AND cursor=8 AND id='prior' AND read_at=0`).Scan(&body); err != nil || body != "已发芽" {
+		t.Fatal(body, err)
+	}
+}
+
 func TestFixtureUpgradePreservesEveryTableAndValue(t *testing.T) {
 	ctx := context.Background()
 	source := filepath.Join("..", "parity", "testdata", "store", "store-compat-fixture.sqlite3")
@@ -522,7 +608,7 @@ func assertCanonicalSchema(ctx context.Context, t *testing.T, st *Store) error {
 		"daemon_checkpoints", "delegation_edges", "delegation_operations", "draft_shelves",
 		"events", "messages",
 		"noosphere_embeddings", "noosphere_entities", "noosphere_fts", "noosphere_knowledge",
-		"noosphere_memories", "noosphere_principles", "noosphere_relations",
+		"noosphere_memories", "noosphere_messages", "noosphere_principles", "noosphere_relations", "noosphere_self_sessions",
 		"projects", "review_relay_bindings", "review_relay_runs",
 		"session_checkpoints", "session_notifications", "session_schedules", "session_worktrees",
 		"sessions", "ssh_connections", "tasks", "token_metrics", "workspace_preferences",
@@ -552,6 +638,7 @@ func assertCanonicalSchema(ctx context.Context, t *testing.T, st *Store) error {
 		"ix_noosphere_entities_realm", "ix_noosphere_entities_source_ref",
 		"ix_noosphere_knowledge_scope", "ix_noosphere_knowledge_topic",
 		"ix_noosphere_memories_realm_status", "ix_noosphere_memories_scheduled", "ix_noosphere_memories_source_ref",
+		"ix_noosphere_messages_history", "ix_noosphere_messages_topic", "ix_noosphere_messages_unread",
 		"ix_noosphere_principles_realm",
 		"ix_noosphere_relations_from", "ix_noosphere_relations_to",
 		"ix_projects_agent_id", "ix_projects_connection_id", "ix_projects_source_id",

@@ -1,18 +1,18 @@
 /* ==========================================================================
- * Centralized Per-Realm Tool Mount Center (Braun ET66 Precision)
+ * Centralized Per-Realm Tool Mount Center (Gallery Editorial Pure White/Black/Gold)
  * ========================================================================== */
 
 .noo-tmc-card {
   display: flex;
   flex-direction: column;
   gap: 12px;
-  padding: 18px 20px;
+  padding: 20px 0 0;
 }
 
 .noo-tmc-list {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 0;
 }
 
 .noo-tmc-item-host {
@@ -24,20 +24,22 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding: 13px 14px;
-  border-radius: 12px;
-  border: 1px solid var(--noo-hairline);
-  background: var(--noo-surface-subtle);
-  transition: border-color 140ms ease, box-shadow 160ms ease, opacity 140ms ease;
+  padding: 14px 0;
+  border-radius: 0;
+  border: 0;
+  border-top: 1px solid var(--noo-hairline);
+  background: transparent;
+  transition: border-color 140ms ease, opacity 140ms ease;
 }
 
 .noo-tmc-item.is-disabled {
-  opacity: 0.66;
+  opacity: 0.62;
 }
 
 .noo-tmc-item.is-highlighted {
-  border-color: var(--noo-orange);
-  box-shadow: 0 0 0 2px var(--noo-orange-soft);
+  border-top-color: var(--noo-gold, #b8860b);
+  padding-inline-start: 12px;
+  border-inline-start: 2px solid var(--noo-gold, #b8860b);
 }
 
 .noo-tmc-item-head {

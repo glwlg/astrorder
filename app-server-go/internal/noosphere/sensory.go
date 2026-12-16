@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"astrorder.dev/app-server/internal/decision"
@@ -1174,6 +1175,8 @@ func (h *Handler) isWebSentinelEventNoise(ctx context.Context, req CreatePreFlig
 // runProactiveClockLoop evaluates the daily schedule once per minute:
 // 03:00 Nightly Dreamer, 08:45 Morning Battle Brief, 18:30 Evening Battle Brief.
 func (h *Handler) runProactiveClockLoop(ctx context.Context) {
+	var turns sync.WaitGroup
+	defer turns.Wait()
 	ticker := time.NewTicker(1 * time.Minute)
 	defer ticker.Stop()
 	for {
@@ -1181,6 +1184,17 @@ func (h *Handler) runProactiveClockLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			if h.selfMu.TryLock() {
+				turns.Go(func() {
+					defer h.selfMu.Unlock()
+					// Allow the clock to persist the outcome after a model timeout.
+					turnCtx, stop := context.WithTimeout(ctx, selfTurnTimeout+15*time.Second)
+					defer stop()
+					if err := h.tickSelf(turnCtx, h.repo.now()); err != nil && ctx.Err() == nil {
+						h.logger.Warn("noosphere private clock did not complete", "error_type", fmt.Sprintf("%T", err))
+					}
+				})
+			}
 			tickCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 			h.checkProactiveClock(tickCtx, h.repo.now())
 			cancel()

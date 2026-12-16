@@ -316,7 +316,45 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-describe('Noosphere 4-space overhaul regressions & invariants', () => {
+describe('Noosphere space regressions & invariants', () => {
+  it('opens a scoped private stream and returns to the original conversation without reading it automatically', async () => {
+    mockBaseNoosphereAPIs('realm_life')
+    const topic = { id: 'garden', title: '育苗试验', realm_id: 'realm_life', realm: '生活', user: true, origin: '惦记', contacted: true, basis: '已播种' }
+    const data = {
+      revision: 4, enabled: true, topics: [topic, { ...topic, id: 'water', title: '灌溉', contacted: false, research: true },
+        { ...topic, id: 'light', title: '补光', contacted: false, draft: '需要多晒太阳吗？' }],
+      released: [{ id: 'soil', title: '换土', at: 1716998400 }],
+    }
+    const flow = vi.spyOn(api, 'getSelfFlow').mockImplementation(async realm => realm === 'realm_life' ? data : { ...data, topics: [], released: [] })
+    const update = vi.spyOn(api, 'updateSelfFlow').mockResolvedValue({ ...data, revision: 5, released: [] })
+    vi.spyOn(api, 'getSelfUnread').mockResolvedValue({ unread: 1 })
+    const read = vi.spyOn(api, 'readSelfMessage').mockResolvedValue({ ok: true })
+    const history = vi.spyOn(api, 'getSelfMessages').mockResolvedValue({ revision: 4, more: false, realms: { realm_life: '生活' },
+      items: [{ id: 'one', cursor: 1, topic_id: 'garden', title: topic.title, realm_id: 'realm_life', body: '要浇水吗？', role: 'assistant', origin: '惦记', created_at: 1716998400, read_at: 0 }] })
+    const { container } = render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <MemoryRouter initialEntries={['/noosphere?tab=flow&realm=realm_life']}><MantineProvider><NoospherePage /></MantineProvider></MemoryRouter>
+    </QueryClientProvider>)
+    expect(await screen.findByText('育苗试验')).toBeInTheDocument()
+    expect(container.querySelector('.route-page .noo-space-scroll[aria-label="心流内容"]')).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: '分身' })).toHaveAttribute('aria-selected', 'true')
+    expect(flow.mock.calls[0][0]).toBe('realm_life')
+    expect(screen.getByText('正在探索 · 1')).toBeInTheDocument()
+    expect(screen.getByText('想和你聊聊 · 1')).toBeInTheDocument()
+    fireEvent.click(screen.getAllByText('为什么想到这个？')[0])
+    expect(screen.getAllByText('依据：已播种')[0]).toBeVisible()
+    fireEvent.click(screen.getByText('重新惦记'))
+    await waitFor(() => expect(screen.queryByText('换土')).not.toBeInTheDocument())
+    expect(update).toHaveBeenCalledWith('realm_life', { action: 'reopen', topic_id: 'soil', revision: 4 })
+    expect(history).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByText('接着聊'))
+    const row = await screen.findByRole('button', { name: /生活 · 育苗试验/ })
+    expect(history).toHaveBeenCalledWith(0, 'garden')
+    expect(read).not.toHaveBeenCalled()
+    fireEvent.click(row)
+    expect(await screen.findByText('要浇水吗？')).toBeInTheDocument()
+    await waitFor(() => expect(read.mock.calls[0]?.[0]).toBe('one'))
+  })
+
   it('clears stale cross-realm state on realm switch and hides ghost PreFlight badge in panoramic mode', async () => {
     mockBaseNoosphereAPIs('realm_work')
     vi.spyOn(api, 'mirrorNoosphere').mockResolvedValue({

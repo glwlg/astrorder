@@ -1,70 +1,81 @@
 /* ==========================================================================
  * 星序 · 识海（NOOSPHERE）
- * Braun ET66 Warm Alabaster & Deep Obsidian Celestial Orrery Design System
+ * Gallery Editorial Pure White / Pure Black / Antique Gold System (Stitch v2)
  * ========================================================================== */
 
 :root {
-  --noo-canvas: #f3f1ec;
-  --noo-surface: #faf9f6;
-  --noo-surface-subtle: #f4f2ec;
-  --noo-surface-alt: #efece5;
+  --noo-canvas: #ffffff;
+  --noo-surface: #ffffff;
+  --noo-surface-subtle: #f7f7f8;
+  --noo-surface-alt: #f3f3f4;
   --noo-surface-elevated: #ffffff;
-  --noo-surface-glass: rgba(250, 249, 246, 0.9);
-  --noo-hairline: #e2ddd2;
-  --noo-hairline-soft: rgba(116, 108, 92, 0.14);
-  --noo-ink: #181a1f;
-  --noo-ink-muted: #5a606c;
-  --noo-ink-soft: #5c6370;
-  --noo-orange: #df5f26;
-  --noo-orange-soft: rgba(223, 95, 38, 0.11);
-  --noo-cobalt: #4070cf;
-  --noo-cobalt-soft: rgba(64, 112, 207, 0.12);
-  --noo-teal: #578576;
-  --noo-teal-soft: rgba(87, 133, 118, 0.14);
-  --noo-mustard: #c09038;
-  --noo-mustard-soft: rgba(192, 144, 56, 0.14);
-  --noo-indigo: #586f91;
-  --noo-slate: #76726a;
-  --noo-ring-stroke: rgba(124, 115, 98, 0.16);
-  --noo-tick-stroke: rgba(124, 115, 98, 0.25);
-  --noo-edge-stroke: rgba(105, 98, 86, 0.38);
-  --noo-edge-active: #4c4840;
-  --noo-scrollbar-thumb: #8d877b;
+  --noo-surface-glass: #ffffff;
+  --noo-hairline: #e5e5e5;
+  --noo-hairline-soft: #eeeeee;
+  --noo-ink: #000000;
+  --noo-ink-body: #1a1a1a;
+  --noo-ink-muted: #595959;
+  --noo-ink-soft: #8a8a8a;
+  --noo-gold: #b8860b;
+  --noo-gold-ink: #7b5800;
+  --noo-gold-soft: rgba(184, 134, 11, 0.08);
+  --noo-orange: #b8860b;
+  --noo-orange-soft: rgba(184, 134, 11, 0.08);
+  --noo-cobalt: #111111;
+  --noo-cobalt-soft: rgba(0, 0, 0, 0.05);
+  --noo-teal: #17844b;
+  --noo-teal-soft: rgba(23, 132, 75, 0.09);
+  --noo-mustard: #7b5800;
+  --noo-mustard-soft: rgba(184, 134, 11, 0.1);
+  --noo-indigo: #3b3b3b;
+  --noo-slate: #8a8a8a;
+  --noo-ring-stroke: rgba(0, 0, 0, 0.09);
+  --noo-tick-stroke: rgba(0, 0, 0, 0.16);
+  --noo-edge-stroke: rgba(0, 0, 0, 0.22);
+  --noo-edge-active: #b8860b;
+  --noo-scrollbar-thumb: #9a9a9a;
   --noo-scrollbar-track: transparent;
-  --noo-shadow-card: 0 1px 2px rgba(24, 26, 31, 0.04), 0 8px 24px rgba(24, 26, 31, 0.035);
-  --noo-shadow-float: 0 6px 28px rgba(24, 26, 31, 0.08), 0 1px 3px rgba(24, 26, 31, 0.05);
+  --noo-shadow-card: none;
+  --noo-shadow-float: 0 8px 28px rgba(0, 0, 0, 0.08);
+  --noo-font-serif: 'Newsreader', 'Noto Serif SC', 'Songti SC', 'STSong', Georgia, serif;
+  --noo-font-sans: 'Geist', 'Inter', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  --noo-font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 
 :root[data-mantine-color-scheme='dark'] {
-  --noo-canvas: #121419;
-  --noo-surface: #1a1d24;
-  --noo-surface-subtle: #15181f;
-  --noo-surface-alt: #181c24;
-  --noo-surface-elevated: #21252f;
-  --noo-surface-glass: rgba(24, 27, 34, 0.88);
-  --noo-hairline: rgba(255, 255, 255, 0.085);
-  --noo-hairline-soft: rgba(255, 255, 255, 0.055);
-  --noo-ink: #f0ede6;
-  --noo-ink-muted: #9da3b0;
-  --noo-ink-soft: #9aa2b2;
-  --noo-orange: #ec6d35;
-  --noo-orange-soft: rgba(236, 109, 53, 0.16);
-  --noo-cobalt: #5c8ce8;
-  --noo-cobalt-soft: rgba(92, 140, 232, 0.17);
-  --noo-teal: #6ea794;
-  --noo-teal-soft: rgba(110, 167, 148, 0.16);
-  --noo-mustard: #d9a94e;
-  --noo-mustard-soft: rgba(217, 169, 78, 0.17);
-  --noo-indigo: #849ec2;
-  --noo-slate: #97938a;
-  --noo-ring-stroke: rgba(215, 224, 240, 0.1);
-  --noo-tick-stroke: rgba(215, 224, 240, 0.18);
-  --noo-edge-stroke: rgba(215, 224, 240, 0.28);
-  --noo-edge-active: #e2dfd8;
-  --noo-scrollbar-thumb: #6f7788;
+  --noo-canvas: #0f1115;
+  --noo-surface: #111317;
+  --noo-surface-subtle: #171a20;
+  --noo-surface-alt: #1b1f27;
+  --noo-surface-elevated: #161920;
+  --noo-surface-glass: #111317;
+  --noo-hairline: rgba(255, 255, 255, 0.11);
+  --noo-hairline-soft: rgba(255, 255, 255, 0.07);
+  --noo-ink: #f4f4f4;
+  --noo-ink-body: #e4e4e7;
+  --noo-ink-muted: #a1a1aa;
+  --noo-ink-soft: #71717a;
+  --noo-gold: #d4a843;
+  --noo-gold-ink: #e8c468;
+  --noo-gold-soft: rgba(212, 168, 67, 0.14);
+  --noo-orange: #d4a843;
+  --noo-orange-soft: rgba(212, 168, 67, 0.14);
+  --noo-cobalt: #f4f4f4;
+  --noo-cobalt-soft: rgba(255, 255, 255, 0.09);
+  --noo-teal: #4ade80;
+  --noo-teal-soft: rgba(74, 222, 128, 0.14);
+  --noo-mustard: #e8c468;
+  --noo-mustard-soft: rgba(212, 168, 67, 0.15);
+  --noo-indigo: #d4d4d8;
+  --noo-slate: #a1a1aa;
+  --noo-ring-stroke: rgba(255, 255, 255, 0.1);
+  --noo-tick-stroke: rgba(255, 255, 255, 0.18);
+  --noo-edge-stroke: rgba(255, 255, 255, 0.24);
+  --noo-edge-active: #d4a843;
+  --noo-scrollbar-thumb: #6b7280;
   --noo-scrollbar-track: transparent;
-  --noo-shadow-card: 0 1px 2px rgba(0, 0, 0, 0.35), 0 10px 28px rgba(0, 0, 0, 0.22);
-  --noo-shadow-float: 0 12px 36px rgba(0, 0, 0, 0.45), 0 1px 4px rgba(0, 0, 0, 0.35);
+  --noo-shadow-card: none;
+  --noo-shadow-float: 0 12px 36px rgba(0, 0, 0, 0.48);
 }
 
 .noo-page {
@@ -5567,7 +5578,8 @@
   .noo-tablist {
     width: 100%;
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(max-content, 1fr);
     gap: 2px;
   }
 
@@ -5898,8 +5910,1131 @@
 
 .noo-knowledge-l1-box {
   padding: 8px 10px;
-  border-radius: 8px;
+  border-radius: 4px;
   border: 1px solid var(--noo-hairline-soft);
-  background: var(--noo-surface-elevated);
+  background: var(--noo-surface-subtle);
   margin-bottom: 10px;
+}
+
+/* ==========================================================================
+ * GALLERY EDITORIAL v2 — PURE WHITE / PURE BLACK / ANTIQUE GOLD (1:1 Stitch)
+ * Purges Braun ET66 warm alabaster cards, pill soup & colored vertical bars.
+ * ========================================================================== */
+
+.noo-page {
+  background: var(--noo-canvas);
+  color: var(--noo-ink-body);
+  font-family: var(--noo-font-sans);
+}
+
+/* --- 1. Single Airy Topbar & Whisper Realm Strip --- */
+.noo-topbar {
+  min-height: 52px;
+  padding: 0 clamp(20px, 3vw, 48px);
+  border-bottom: 1px solid var(--noo-hairline);
+  background: var(--noo-canvas);
+  backdrop-filter: none;
+}
+
+.noo-brand-title {
+  font-family: var(--noo-font-serif);
+  font-size: 19px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  color: var(--noo-ink);
+}
+
+.noo-brand-sub {
+  display: none;
+}
+
+.noo-topbar-divider {
+  height: 16px;
+  background: var(--noo-hairline);
+}
+
+.noo-tablist {
+  gap: 24px;
+  height: 52px;
+}
+
+.noo-tab {
+  height: 52px;
+  padding: 0 2px;
+  font-size: 13.5px;
+  font-weight: 450;
+  color: var(--noo-ink-muted);
+  letter-spacing: 0;
+}
+
+.noo-tab[aria-selected='true'] {
+  color: var(--noo-ink);
+  font-weight: 600;
+}
+
+.noo-tab[aria-selected='true']::after {
+  inset: auto 0 0;
+  border-block-end: 2px solid var(--noo-ink);
+  border-radius: 0;
+}
+
+.noo-tab-badge,
+.noo-tab-badge.is-amber {
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: var(--noo-gold-soft);
+  color: var(--noo-gold-ink);
+  font-family: var(--noo-font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.noo-util-btn {
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 4px;
+  border: 1px solid var(--noo-hairline);
+  background: var(--noo-canvas);
+  color: var(--noo-ink-body);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.noo-util-btn:hover {
+  border-color: var(--noo-ink);
+  background: var(--noo-surface-subtle);
+  color: var(--noo-ink);
+}
+
+.noo-util-btn.is-ghost {
+  border-color: transparent;
+  background: transparent;
+  color: var(--noo-ink-muted);
+}
+
+.noo-util-btn.is-ghost:hover {
+  border-color: transparent;
+  background: var(--noo-surface-subtle);
+  color: var(--noo-ink);
+}
+
+.noo-util-btn.is-accent {
+  border-color: var(--noo-gold);
+  background: transparent;
+  color: var(--noo-gold-ink);
+}
+
+.noo-util-btn.is-accent:hover {
+  background: var(--noo-gold-soft);
+  border-color: var(--noo-gold);
+  color: var(--noo-ink);
+}
+
+.noo-realm-strip {
+  min-height: 38px;
+  padding: 0 clamp(20px, 3vw, 48px);
+  background: var(--noo-canvas);
+  border-bottom: 1px solid var(--noo-hairline-soft);
+}
+
+.noo-realm-bar {
+  gap: 4px;
+}
+
+.noo-realm-pill {
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 4px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--noo-ink-muted);
+  font-size: 12px;
+  font-weight: 450;
+}
+
+.noo-realm-pill:hover {
+  background: var(--noo-surface-subtle);
+  border-color: transparent;
+  color: var(--noo-ink);
+}
+
+.noo-realm-pill.is-active,
+.noo-realm-pill.is-active[data-accent] {
+  background: var(--noo-surface-subtle);
+  border-color: var(--noo-hairline);
+  color: var(--noo-ink);
+  font-weight: 600;
+}
+
+.noo-realm-dot {
+  width: 5px;
+  height: 5px;
+}
+
+.noo-realm-strip-right {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-shrink: 0;
+  font-size: 12px;
+  color: var(--noo-ink-muted);
+}
+
+.noo-realm-status-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-family: var(--noo-font-mono);
+  font-size: 11.5px;
+  color: var(--noo-ink-muted);
+}
+
+.noo-live-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--noo-teal);
+  flex: none;
+}
+
+.noo-live-dot.is-gold {
+  background: var(--noo-gold);
+}
+
+.noo-live-dot.is-muted {
+  background: var(--noo-ink-soft);
+}
+
+.noo-realm-divider {
+  width: 1px;
+  height: 12px;
+  background: var(--noo-hairline);
+}
+
+/* --- 2. Borderless Pure-Canvas Reading Measure & Scrollbar --- */
+.noo-scroll-panel,
+.noo-space-scroll {
+  width: 100%;
+  background: var(--noo-canvas);
+  scrollbar-width: thin;
+  scrollbar-color: var(--noo-scrollbar-thumb) transparent;
+}
+
+@supports not (scrollbar-color: auto) {
+  .noo-scroll-panel::-webkit-scrollbar,
+  .noo-space-scroll::-webkit-scrollbar {
+    width: 6px;
+  }
+  .noo-scroll-panel::-webkit-scrollbar-thumb,
+  .noo-space-scroll::-webkit-scrollbar-thumb {
+    background: var(--noo-scrollbar-thumb);
+    border-radius: 999px;
+  }
+}
+
+.noo-space-inner,
+.noo-pulse-wrap,
+.noo-council-wrap,
+.noo-codex-wrap {
+  width: 100%;
+  max-width: min(1760px, 100%);
+  margin: 0 auto;
+  padding: 28px clamp(24px, 3vw, 48px) 56px;
+  box-sizing: border-box;
+}
+
+/* --- 3. Kill Card Box-Soup, Hover Outlines, Colored Bars & Pill Soup Globally --- */
+.noo-page .noo-card,
+.noo-page .noo-card:hover {
+  background: var(--noo-canvas) !important;
+  border: 0 !important;
+  border-top: 1px solid var(--noo-hairline) !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  transform: none !important;
+  padding: 28px 0 22px !important;
+}
+
+.noo-card-title,
+.noo-section-title,
+.noo-section-h2 {
+  font-family: var(--noo-font-serif);
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  color: var(--noo-ink);
+}
+
+.noo-section-bar {
+  display: none;
+}
+
+.noo-section-sub {
+  margin-left: 0;
+  font-size: 12.5px;
+  color: var(--noo-ink-muted);
+}
+
+/* Sharp Architectural Buttons (4px radius, #000 primary, monochrome secondary) */
+.noo-btn,
+.noo-pill-btn {
+  border-radius: 4px !important;
+  border: 1px solid var(--noo-hairline);
+  background: var(--noo-canvas);
+  color: var(--noo-ink-body);
+  font-size: 12.5px;
+  font-weight: 500;
+  box-shadow: none !important;
+}
+
+.noo-btn:hover:not(:disabled),
+.noo-pill-btn:hover:not(:disabled) {
+  border-color: var(--noo-ink);
+  background: var(--noo-surface-subtle);
+  color: var(--noo-ink);
+}
+
+.noo-btn-primary,
+.noo-btn-accept,
+.noo-btn-cobalt-outline {
+  background: var(--noo-ink) !important;
+  border-color: var(--noo-ink) !important;
+  color: var(--noo-canvas) !important;
+  font-weight: 550;
+}
+
+.noo-btn-primary:hover:not(:disabled),
+.noo-btn-accept:hover:not(:disabled),
+.noo-btn-cobalt-outline:hover:not(:disabled) {
+  opacity: 0.86;
+  filter: none;
+}
+
+.noo-btn-ghost {
+  border-color: transparent !important;
+  background: transparent !important;
+  color: var(--noo-ink-muted) !important;
+}
+
+.noo-btn-ghost:hover:not(:disabled) {
+  background: var(--noo-surface-subtle) !important;
+  color: var(--noo-ink) !important;
+}
+
+.noo-link-btn {
+  color: var(--noo-gold-ink);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.noo-badge,
+.noo-tag-chip {
+  border-radius: 4px !important;
+  border: 1px solid var(--noo-hairline) !important;
+  background: var(--noo-surface-subtle) !important;
+  color: var(--noo-ink-muted) !important;
+  font-family: var(--noo-font-mono);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.noo-badge.is-orange,
+.noo-badge.is-amber,
+.noo-badge.is-mustard {
+  background: var(--noo-gold-soft) !important;
+  border-color: rgba(184, 134, 11, 0.25) !important;
+  color: var(--noo-gold-ink) !important;
+}
+
+/* Notebook Inputs & Selects */
+.noo-input,
+.noo-textarea,
+.noo-select {
+  border-radius: 4px !important;
+  border: 1px solid var(--noo-hairline) !important;
+  background: var(--noo-canvas) !important;
+  color: var(--noo-ink) !important;
+  box-shadow: none !important;
+}
+
+.noo-input:focus,
+.noo-textarea:focus,
+.noo-select:focus {
+  border-color: var(--noo-ink) !important;
+  outline: none;
+}
+
+/* --- 4. Editorial Front-Page Overview (PulseSpace) --- */
+.noo-ed-hero {
+  display: grid;
+  grid-template-columns: minmax(0, 1.85fr) minmax(260px, 1fr);
+  gap: 0;
+  padding: 6px 0 28px;
+  margin-bottom: 24px;
+  border-bottom: 1px solid var(--noo-hairline);
+}
+
+.noo-ed-hero-main {
+  padding-right: 36px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.noo-ed-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--noo-font-mono);
+  font-size: 11.5px;
+  color: var(--noo-ink-soft);
+  letter-spacing: 0.02em;
+}
+
+.noo-ed-hero-title {
+  margin: 0;
+  font-family: var(--noo-font-serif);
+  font-size: clamp(24px, 2.5vw, 31px);
+  font-weight: 600;
+  line-height: 1.28;
+  letter-spacing: -0.02em;
+  color: var(--noo-ink);
+}
+
+.noo-ed-hero-sub {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.7;
+  color: var(--noo-ink-muted);
+  max-width: 60ch;
+}
+
+.noo-ed-hero-side {
+  padding-left: 32px;
+  border-left: 1px solid var(--noo-hairline);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 14px;
+}
+
+.noo-ed-twin-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.noo-ed-twin-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.noo-ed-twin-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-family: var(--noo-font-mono);
+  font-size: 12px;
+  color: var(--noo-ink);
+}
+
+.noo-ed-twin-meta {
+  font-size: 12px;
+  color: var(--noo-ink-muted);
+  font-family: var(--noo-font-mono);
+}
+
+.noo-ed-links-row {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  flex-wrap: wrap;
+}
+
+.noo-ed-gold-link {
+  background: transparent;
+  border: 0;
+  padding: 0;
+  font-size: 12.5px;
+  font-weight: 550;
+  color: var(--noo-gold-ink);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.noo-ed-gold-link:hover {
+  text-decoration: underline;
+}
+
+.noo-ed-ink-link {
+  background: transparent;
+  border: 0;
+  padding: 0;
+  font-size: 12.5px;
+  font-weight: 550;
+  color: var(--noo-ink);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.noo-ed-ink-link:hover {
+  color: var(--noo-gold-ink);
+}
+
+/* Sub-tabs (Council / Codex / Pulse) — crisp underline style */
+.noo-subtabs,
+.noo-council-subtabs {
+  background: transparent !important;
+  border: 0 !important;
+  border-bottom: 1px solid var(--noo-hairline) !important;
+  border-radius: 0 !important;
+  padding: 0 !important;
+  gap: 24px !important;
+}
+
+.noo-subtab,
+.noo-council-subtab {
+  border-radius: 0 !important;
+  border: 0 !important;
+  border-bottom: 2px solid transparent !important;
+  background: transparent !important;
+  padding: 8px 2px 10px !important;
+  color: var(--noo-ink-muted) !important;
+  font-weight: 450;
+  box-shadow: none !important;
+}
+
+.noo-subtab[aria-selected='true'],
+.noo-subtab.is-active,
+.noo-council-subtab[aria-selected='true'],
+.noo-council-subtab.is-active {
+  color: var(--noo-ink) !important;
+  border-bottom-color: var(--noo-ink) !important;
+  font-weight: 600;
+}
+
+/* --- 5. Council 3-Column Architectural Symposium --- */
+.noo-seats-grid,
+.noo-council-seats {
+  gap: 0 !important;
+  border-top: 1px solid var(--noo-hairline);
+  border-bottom: 1px solid var(--noo-hairline);
+}
+
+.noo-seat-card {
+  background: var(--noo-canvas) !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  padding: 24px 24px 26px !important;
+}
+
+.noo-seat-card + .noo-seat-card {
+  border-left: 1px solid var(--noo-hairline) !important;
+}
+
+.noo-seat-title {
+  font-family: var(--noo-font-serif);
+  font-size: 18px !important;
+  font-weight: 600 !important;
+  color: var(--noo-ink) !important;
+}
+
+/* --- 6. Constellation Copperplate Split --- */
+.noo-constellation-shell,
+.noo-constellation-shell.is-atlas {
+  background: var(--noo-canvas) !important;
+}
+
+.noo-constellation-hud,
+.noo-constellation-toolbar {
+  background: rgba(255, 255, 255, 0.92) !important;
+  border: 0 !important;
+  border-bottom: 1px solid var(--noo-hairline) !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  backdrop-filter: none !important;
+}
+
+:root[data-mantine-color-scheme='dark'] .noo-constellation-hud,
+:root[data-mantine-color-scheme='dark'] .noo-constellation-toolbar {
+  background: rgba(15, 17, 21, 0.92) !important;
+}
+
+.noo-dossier-panel,
+.noo-entity-drawer {
+  background: var(--noo-canvas) !important;
+  border: 0 !important;
+  border-left: 1px solid var(--noo-hairline) !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+}
+
+/* --- 7. Codex Monograph Rows --- */
+.noo-principle-row,
+.noo-chronicle-entry,
+.noo-knowledge-row,
+.noo-proposal-row,
+.noo-loop-row,
+.noo-decision-row {
+  background: transparent !important;
+  border: 0 !important;
+  border-top: 1px solid var(--noo-hairline) !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  padding: 18px 0 !important;
+}
+
+.noo-chronicle-entry.is-deeplink-focus {
+  border-left: 2px solid var(--noo-gold) !important;
+  padding-left: 14px !important;
+}
+
+/* Hide Braun raster SkeuoIcons inside Noosphere headings, tabs & portrait cards */
+.noo-page h1 .astr-skeuo-icon,
+.noo-page h2 .astr-skeuo-icon,
+.noo-page h3 .astr-skeuo-icon,
+.noo-page .noo-section-head .astr-skeuo-icon,
+.noo-page .noo-card-head .astr-skeuo-icon,
+.noo-page .noo-card-head-row .astr-skeuo-icon,
+.noo-page .noo-council-head .astr-skeuo-icon,
+.noo-page .noo-council-mode-switch .astr-skeuo-icon,
+.noo-page .noo-seat-head .astr-skeuo-icon,
+.noo-page .noo-fingerprint-left .astr-skeuo-icon {
+  display: none !important;
+}
+
+.noo-page .astr-skeuo-icon {
+  filter: grayscale(1) contrast(1.08);
+  opacity: 0.78;
+}
+
+/* --- 8. PulseSpace (Overview / 总览) Adaptive Wide-Screen Borderless Front Page --- */
+.noo-page .noo-panel-inner,
+.noo-page .noo-space-inner {
+  width: 100%;
+  max-width: min(1760px, 100%) !important;
+  margin: 0 auto;
+  padding: 24px clamp(24px, 3vw, 52px) 56px !important;
+  box-sizing: border-box;
+}
+
+.noo-page .noo-pulse-v3-grid {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) !important;
+  column-gap: 0 !important;
+  row-gap: 0 !important;
+  align-items: stretch !important;
+}
+
+.noo-page .noo-pulse-hero-bento {
+  grid-column: 1 / -1;
+  display: grid !important;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) !important;
+  gap: 0 !important;
+  border-bottom: 1px solid var(--noo-hairline);
+}
+
+.noo-page .noo-pulse-hero-bento > .noo-card {
+  border-top: 0 !important;
+  padding-top: 4px !important;
+  padding-bottom: 28px !important;
+}
+
+.noo-page .noo-pulse-hero-bento > .noo-card:first-child {
+  padding-right: clamp(28px, 3vw, 52px) !important;
+}
+
+.noo-page .noo-pulse-hero-bento > .noo-card:last-child {
+  padding-left: clamp(28px, 3vw, 52px) !important;
+  border-left: 1px solid var(--noo-hairline) !important;
+}
+
+.noo-page .noo-pulse-col-left,
+.noo-page .noo-pulse-col-right {
+  display: flex;
+  flex-direction: column;
+  gap: 0 !important;
+  min-width: 0;
+}
+
+.noo-page .noo-pulse-col-left {
+  padding-right: clamp(28px, 3vw, 52px);
+}
+
+.noo-page .noo-pulse-col-right {
+  padding-left: clamp(28px, 3vw, 52px);
+  border-left: 1px solid var(--noo-hairline);
+}
+
+.noo-page .noo-pulse-col-left > .noo-card:first-child,
+.noo-page .noo-pulse-col-right > .noo-card:first-child {
+  border-top: 0 !important;
+  padding-top: 26px !important;
+}
+
+.noo-page .noo-calib-gauge-card,
+.noo-page .noo-radar-card,
+.noo-page .noo-briefing-card,
+.noo-page .noo-life-schedule-card,
+.noo-page .noo-preflight-card,
+.noo-page .noo-decision-log-card,
+.noo-page .noo-tmc-card,
+.noo-page .noo-dream-card,
+.noo-page .noo-quick-mirror-card,
+.noo-page .noo-v4-card,
+.noo-page .noo-panel-card {
+  background: var(--noo-canvas) !important;
+  border: 0 !important;
+  border-top: 1px solid var(--noo-hairline) !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  transform: none !important;
+  padding: 28px 0 24px !important;
+}
+
+.noo-page .noo-codex-grid > .noo-card:first-child,
+.noo-page .noo-codex-right-col > .noo-card:first-child {
+  border-top: 0 !important;
+  padding-top: 4px !important;
+}
+
+.noo-page .noo-decision-filter-tab {
+  padding: 0 2px;
+  margin-right: 18px;
+}
+
+.noo-page .noo-decision-filter-tab[aria-selected='true']::after {
+  inset: auto 0 -1px;
+  border-block-end: 2px solid var(--noo-ink);
+  border-radius: 0;
+}
+
+.noo-page .noo-decision-filter-tab span {
+  border-radius: 3px;
+  font-family: var(--noo-font-mono);
+}
+
+.noo-page .noo-gauge-stats-bar {
+  background: transparent !important;
+  border: 0 !important;
+  border-top: 1px solid var(--noo-hairline) !important;
+  border-bottom: 1px solid var(--noo-hairline) !important;
+  border-radius: 0 !important;
+  padding: 12px 0 !important;
+}
+
+.noo-page .noo-stat-cell {
+  background: transparent !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+}
+
+.noo-page .noo-stat-cell + .noo-stat-cell {
+  border-left: 1px solid var(--noo-hairline) !important;
+}
+
+.noo-page .noo-stat-num,
+.noo-page .noo-gauge-big-pct {
+  font-family: var(--noo-font-mono);
+  color: var(--noo-ink) !important;
+}
+
+.noo-page .noo-brief-content,
+.noo-page .noo-brief-script,
+.noo-page .noo-loop-item,
+.noo-page .noo-proposal-item,
+.noo-page .noo-radar-item,
+.noo-page .noo-saydo-summary,
+.noo-page .noo-v4-dna-strip,
+.noo-page .noo-voice-sample-chip,
+.noo-page .noo-script-box,
+.noo-page .noo-nudge-box,
+.noo-page .noo-mirror-result {
+  background: transparent !important;
+  border: 0 !important;
+  border-top: 1px solid var(--noo-hairline-soft) !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  padding: 14px 0 !important;
+}
+
+.noo-page .noo-brief-script,
+.noo-page .noo-script-box,
+.noo-page .noo-mirror-result {
+  border-top: 0 !important;
+  border-left: 2px solid var(--noo-gold) !important;
+  padding: 6px 0 6px 16px !important;
+}
+
+.noo-page .noo-loop-tabs,
+.noo-page .noo-brief-switcher,
+.noo-page .noo-council-mode-switch,
+.noo-page .noo-codex-view-pills,
+.noo-page .noo-review-days-picker {
+  background: transparent !important;
+  border: 0 !important;
+  border-bottom: 1px solid var(--noo-hairline) !important;
+  border-radius: 0 !important;
+  padding: 0 !important;
+  gap: 20px !important;
+  box-shadow: none !important;
+}
+
+.noo-page .noo-loop-tab,
+.noo-page .noo-brief-tab,
+.noo-page .noo-council-mode-switch button,
+.noo-page .noo-codex-view-pills button,
+.noo-page .noo-day-pill {
+  background: transparent !important;
+  border: 0 !important;
+  border-bottom: 2px solid transparent !important;
+  border-radius: 0 !important;
+  padding: 7px 2px 9px !important;
+  color: var(--noo-ink-muted) !important;
+  font-weight: 450 !important;
+  box-shadow: none !important;
+}
+
+.noo-page .noo-loop-tab.is-active,
+.noo-page .noo-loop-tab[aria-selected='true'],
+.noo-page .noo-brief-tab.is-active,
+.noo-page .noo-brief-tab[aria-selected='true'],
+.noo-page .noo-council-mode-switch button.is-active,
+.noo-page .noo-council-mode-switch button[aria-selected='true'],
+.noo-page .noo-codex-view-pills button.is-active,
+.noo-page .noo-codex-view-pills button[aria-pressed='true'],
+.noo-page .noo-day-pill.is-active {
+  color: var(--noo-ink) !important;
+  border-bottom-color: var(--noo-ink) !important;
+  font-weight: 600 !important;
+}
+
+.noo-page .noo-chip-btn,
+.noo-page .noo-mini-tag,
+.noo-page .noo-prov-pill,
+.noo-page .noo-stance-pill,
+.noo-page .noo-codex-filter-chips button {
+  border-radius: 4px !important;
+  border: 1px solid var(--noo-hairline) !important;
+  background: var(--noo-canvas) !important;
+  color: var(--noo-ink-muted) !important;
+  box-shadow: none !important;
+  font-size: 11.5px !important;
+}
+
+.noo-page .noo-chip-btn:hover,
+.noo-page .noo-codex-filter-chips button:hover {
+  border-color: var(--noo-ink) !important;
+  color: var(--noo-ink) !important;
+}
+
+.noo-page .noo-codex-filter-chips button.is-active,
+.noo-page .noo-codex-filter-chips button[aria-pressed='true'] {
+  background: var(--noo-ink) !important;
+  border-color: var(--noo-ink) !important;
+  color: var(--noo-canvas) !important;
+}
+
+.noo-page .noo-stance-pill.is-orange {
+  background: var(--noo-gold-soft) !important;
+  border-color: rgba(184, 134, 11, 0.3) !important;
+  color: var(--noo-gold-ink) !important;
+}
+
+.noo-page .noo-mirror-textarea {
+  border-radius: 4px !important;
+  border: 1px solid var(--noo-hairline) !important;
+  background: var(--noo-canvas) !important;
+  color: var(--noo-ink) !important;
+  box-shadow: none !important;
+}
+
+.noo-page .noo-mirror-textarea:focus {
+  border-color: var(--noo-ink) !important;
+}
+
+/* --- 9. CouncilSpace (推演) 1:1 3-Column Architectural Symposium --- */
+.noo-page .noo-council-head {
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--noo-hairline);
+  margin-bottom: 20px;
+}
+
+.noo-page .noo-council-prompt-card {
+  border: 0 !important;
+  border-bottom: 1px solid var(--noo-hairline) !important;
+  padding: 0 0 22px !important;
+  margin-bottom: 24px !important;
+  background: transparent !important;
+}
+
+.noo-page .noo-council-seats-grid {
+  display: grid !important;
+  grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+  gap: 0 !important;
+  border-top: 1px solid var(--noo-hairline) !important;
+  border-bottom: 1px solid var(--noo-hairline) !important;
+  margin-bottom: 24px;
+}
+
+.noo-page .noo-seat-card {
+  background: var(--noo-canvas) !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  padding: 24px 24px 26px !important;
+}
+
+.noo-page .noo-seat-card + .noo-seat-card {
+  border-left: 1px solid var(--noo-hairline) !important;
+}
+
+.noo-page .noo-matrix-card {
+  border: 0 !important;
+  border-top: 1px solid var(--noo-hairline) !important;
+  border-left: 2px solid var(--noo-gold) !important;
+  padding: 20px 0 12px 24px !important;
+  background: var(--noo-canvas) !important;
+}
+
+.noo-page .noo-matrix-verdict {
+  font-family: var(--noo-font-serif);
+  font-size: 20px !important;
+  font-weight: 600 !important;
+  color: var(--noo-ink) !important;
+  line-height: 1.45 !important;
+}
+
+/* --- 10. Constellation (脉络) Crisp Copperplate HUD & Dock --- */
+.noo-page .noo-constellation-hud {
+  background: rgba(255, 255, 255, 0.94) !important;
+  border: 1px solid var(--noo-hairline) !important;
+  border-radius: 4px !important;
+  box-shadow: none !important;
+}
+
+:root[data-mantine-color-scheme='dark'] .noo-page .noo-constellation-hud {
+  background: rgba(15, 17, 21, 0.94) !important;
+}
+
+.noo-page .noo-constellation-dock {
+  background: rgba(255, 255, 255, 0.96) !important;
+  border: 1px solid var(--noo-hairline) !important;
+  border-radius: 4px !important;
+  box-shadow: none !important;
+}
+
+:root[data-mantine-color-scheme='dark'] .noo-page .noo-constellation-dock {
+  background: rgba(15, 17, 21, 0.96) !important;
+}
+
+.noo-page .noo-hud-pill,
+.noo-page .noo-dock-chip,
+.noo-page .noo-dock-search {
+  border-radius: 4px !important;
+  border: 1px solid var(--noo-hairline) !important;
+  background: var(--noo-canvas) !important;
+  color: var(--noo-ink-body) !important;
+  box-shadow: none !important;
+}
+
+.noo-page .noo-hud-pill.is-active,
+.noo-page .noo-dock-chip.is-active {
+  background: var(--noo-ink) !important;
+  border-color: var(--noo-ink) !important;
+  color: var(--noo-canvas) !important;
+}
+
+.noo-page .noo-dossier-drawer,
+.noo-page .noo-v4-floating-card {
+  background: var(--noo-canvas) !important;
+  border: 1px solid var(--noo-hairline) !important;
+  border-radius: 4px !important;
+  box-shadow: none !important;
+}
+
+/* --- 11. CodexChronicleSpace (准则) 1:1 Editorial Monograph --- */
+.noo-page .noo-codex-toolbar {
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--noo-hairline);
+  margin-bottom: 24px;
+}
+
+.noo-page .noo-embed-bar {
+  background: transparent !important;
+  border: 0 !important;
+  padding: 0 !important;
+  color: var(--noo-ink-muted) !important;
+  font-family: var(--noo-font-mono);
+  font-size: 11.5px;
+}
+
+.noo-page .noo-codex-grid {
+  gap: 0 !important;
+  align-items: start;
+}
+
+.noo-page .noo-codex-grid > .noo-card:first-child {
+  padding-right: 36px !important;
+}
+
+.noo-page .noo-codex-right-col {
+  padding-left: 36px;
+  border-left: 1px solid var(--noo-hairline);
+}
+
+.noo-page .noo-fingerprint-card {
+  background: transparent !important;
+  border: 0 !important;
+  border-bottom: 1px solid var(--noo-hairline) !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  padding: 0 0 20px !important;
+  margin-bottom: 16px !important;
+}
+
+.noo-page .noo-fingerprint-name {
+  font-family: var(--noo-font-serif);
+  font-size: 20px !important;
+  font-weight: 600 !important;
+  color: var(--noo-ink) !important;
+}
+
+.noo-page .noo-fingerprint-tags span,
+.noo-page .noo-loop-status,
+.noo-page .noo-chronicle-month {
+  border-radius: 4px !important;
+  border: 1px solid var(--noo-hairline) !important;
+  background: var(--noo-surface-subtle) !important;
+  color: var(--noo-ink-muted) !important;
+  font-family: var(--noo-font-mono);
+  font-size: 11px !important;
+}
+
+.noo-page .noo-loop-status.is-high {
+  background: var(--noo-gold-soft) !important;
+  border-color: rgba(184, 134, 11, 0.3) !important;
+  color: var(--noo-gold-ink) !important;
+}
+
+.noo-page .noo-proposal-row-v3,
+.noo-page .noo-vault-card,
+.noo-page .noo-vault-body {
+  background: transparent !important;
+  border: 0 !important;
+  border-top: 1px solid var(--noo-hairline-soft) !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  padding: 16px 0 !important;
+}
+
+.noo-page .noo-gauge-orb-center {
+  background: transparent !important;
+  border: 0 !important;
+  box-shadow: none !important;
+}
+
+.noo-page .noo-gauge-orb-center img {
+  filter: grayscale(1) contrast(1.08);
+  opacity: 0.78;
+}
+
+.noo-page .noo-codex-grid > .noo-card:first-child {
+  padding-right: clamp(28px, 3vw, 52px) !important;
+}
+
+.noo-page .noo-codex-right-col {
+  padding-left: clamp(28px, 3vw, 52px);
+  border-left: 1px solid var(--noo-hairline);
+}
+
+.noo-page .noo-realm-manage-row {
+  background: transparent !important;
+  border: 0 !important;
+  border-top: 1px solid var(--noo-hairline-soft) !important;
+  border-radius: 0 !important;
+  padding: 14px 0 !important;
+}
+
+.noo-page .noo-preflight-item {
+  background: transparent !important;
+  border: 0 !important;
+  border-top: 1px solid var(--noo-hairline) !important;
+  border-left: 2px solid var(--noo-hairline) !important;
+  border-radius: 0 !important;
+  padding: 16px 0 16px 16px !important;
+  box-shadow: none !important;
+}
+
+.noo-page .noo-preflight-item.is-danger {
+  border-left-color: #ba1a1a !important;
+}
+
+.noo-page .noo-preflight-item.is-approve {
+  border-left-color: var(--noo-teal) !important;
+}
+
+.noo-page .noo-preflight-item.is-review {
+  border-left-color: var(--noo-gold) !important;
+}
+
+/* Responsive collapse */
+@media (max-width: 1020px) {
+  .noo-page .noo-pulse-v3-grid,
+  .noo-page .noo-pulse-hero-bento {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+  .noo-page .noo-pulse-hero-bento > .noo-card:first-child,
+  .noo-page .noo-pulse-col-left,
+  .noo-page .noo-codex-grid > .noo-card:first-child {
+    padding-right: 0 !important;
+  }
+  .noo-page .noo-pulse-hero-bento > .noo-card:last-child,
+  .noo-page .noo-pulse-col-right,
+  .noo-page .noo-codex-right-col {
+    padding-left: 0 !important;
+    border-left: 0 !important;
+    border-top: 1px solid var(--noo-hairline) !important;
+    padding-top: 24px !important;
+  }
+  .noo-page .noo-council-seats-grid {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+}
+@media (max-width: 900px) {
+  .noo-topbar,
+  .noo-realm-strip {
+    padding-inline: 16px;
+  }
+  .noo-space-inner,
+  .noo-pulse-wrap,
+  .noo-council-wrap,
+  .noo-codex-wrap {
+    padding: 20px 16px 40px;
+  }
+  .noo-ed-hero {
+    grid-template-columns: 1fr;
+    gap: 20px;
+  }
+  .noo-ed-hero-main {
+    padding-right: 0;
+  }
+  .noo-ed-hero-side {
+    padding-left: 0;
+    padding-top: 18px;
+    border-left: 0;
+    border-top: 1px solid var(--noo-hairline);
+  }
+  .noo-seat-card + .noo-seat-card {
+    border-left: 0 !important;
+    border-top: 1px solid var(--noo-hairline) !important;
+  }
 }

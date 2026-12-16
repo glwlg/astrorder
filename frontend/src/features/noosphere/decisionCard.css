@@ -1,64 +1,70 @@
 /* ==========================================================================
- * Unified Interactive Decision Card (Braun ET66 Warm Alabaster / Obsidian)
+ * Unified Interactive Decision Card (Gallery Editorial Pure White/Black/Gold)
  * Self-contained tokens so it renders identically inside /chat & /noosphere.
  * ========================================================================== */
 
 .noo-dc-host {
   container-type: inline-size;
   width: 100%;
-  --dc-surface: var(--noo-surface, var(--astr-surface, #faf9f6));
-  --dc-surface-subtle: var(--noo-surface-subtle, var(--astr-surface-muted, #f4f2ec));
-  --dc-surface-elevated: var(--noo-surface-elevated, var(--astr-surface, #ffffff));
-  --dc-hairline: var(--noo-hairline, var(--astr-border, #e2ddd2));
-  --dc-hairline-soft: var(--noo-hairline-soft, color-mix(in oklab, var(--astr-border, #e2ddd2) 65%, transparent));
-  --dc-ink: var(--noo-ink, var(--astr-text, #181a1f));
-  --dc-ink-muted: var(--noo-ink-muted, var(--astr-muted, #5a606c));
-  --dc-ink-soft: var(--noo-ink-soft, var(--astr-muted, #5c6370));
-  --dc-orange: var(--noo-orange, #df5f26);
-  --dc-orange-soft: var(--noo-orange-soft, rgba(223, 95, 38, 0.11));
-  --dc-cobalt: var(--noo-cobalt, #4070cf);
-  --dc-cobalt-soft: var(--noo-cobalt-soft, rgba(64, 112, 207, 0.12));
-  --dc-teal: var(--noo-teal, #3f7d58);
-  --dc-teal-soft: var(--noo-teal-soft, rgba(63, 125, 88, 0.13));
-  --dc-mustard: var(--noo-mustard, #a9771d);
-  --dc-mustard-soft: var(--noo-mustard-soft, rgba(192, 144, 56, 0.15));
-  --dc-danger: #c6362c;
-  --dc-danger-soft: rgba(198, 54, 44, 0.11);
+  --dc-surface: var(--noo-surface, #ffffff);
+  --dc-surface-subtle: var(--noo-surface-subtle, #f7f7f8);
+  --dc-surface-elevated: var(--noo-surface-elevated, #ffffff);
+  --dc-hairline: var(--noo-hairline, #e5e5e5);
+  --dc-hairline-soft: var(--noo-hairline-soft, #eeeeee);
+  --dc-ink: var(--noo-ink, #000000);
+  --dc-ink-muted: var(--noo-ink-muted, #595959);
+  --dc-ink-soft: var(--noo-ink-soft, #8a8a8a);
+  --dc-orange: var(--noo-gold, #b8860b);
+  --dc-orange-soft: var(--noo-gold-soft, rgba(184, 134, 11, 0.09));
+  --dc-cobalt: var(--noo-ink, #111111);
+  --dc-cobalt-soft: rgba(0, 0, 0, 0.05);
+  --dc-teal: #17844b;
+  --dc-teal-soft: rgba(23, 132, 75, 0.09);
+  --dc-mustard: #7b5800;
+  --dc-mustard-soft: rgba(184, 134, 11, 0.1);
+  --dc-danger: #ba1a1a;
+  --dc-danger-soft: rgba(186, 26, 26, 0.08);
 }
 
 :root[data-mantine-color-scheme='dark'] .noo-dc-host {
-  --dc-surface: var(--noo-surface, var(--astr-surface, #1a1d24));
-  --dc-surface-subtle: var(--noo-surface-subtle, var(--astr-surface-muted, #15181f));
-  --dc-surface-elevated: var(--noo-surface-elevated, var(--astr-surface, #21252f));
-  --dc-hairline: var(--noo-hairline, var(--astr-border, rgba(255, 255, 255, 0.1)));
-  --dc-hairline-soft: var(--noo-hairline-soft, rgba(255, 255, 255, 0.065));
-  --dc-ink: var(--noo-ink, var(--astr-text, #f0ede6));
-  --dc-ink-muted: var(--noo-ink-muted, var(--astr-muted, #9da3b0));
-  --dc-ink-soft: var(--noo-ink-soft, var(--astr-muted, #9aa2b2));
-  --dc-orange: var(--noo-orange, #ec6d35);
-  --dc-orange-soft: var(--noo-orange-soft, rgba(236, 109, 53, 0.17));
-  --dc-cobalt: var(--noo-cobalt, #6996ee);
-  --dc-cobalt-soft: var(--noo-cobalt-soft, rgba(92, 140, 232, 0.18));
-  --dc-teal: var(--noo-teal, #6ea794);
-  --dc-teal-soft: var(--noo-teal-soft, rgba(110, 167, 148, 0.18));
-  --dc-mustard: var(--noo-mustard, #e0b256);
-  --dc-mustard-soft: var(--noo-mustard-soft, rgba(217, 169, 78, 0.18));
-  --dc-danger: #f2756b;
-  --dc-danger-soft: rgba(242, 117, 107, 0.16);
+  --dc-surface: var(--noo-surface, #111317);
+  --dc-surface-subtle: var(--noo-surface-subtle, #171a20);
+  --dc-surface-elevated: var(--noo-surface-elevated, #1a1e25);
+  --dc-hairline: var(--noo-hairline, rgba(255, 255, 255, 0.11));
+  --dc-hairline-soft: var(--noo-hairline-soft, rgba(255, 255, 255, 0.07));
+  --dc-ink: var(--noo-ink, #f4f4f4);
+  --dc-ink-muted: var(--noo-ink-muted, #a1a1aa);
+  --dc-ink-soft: var(--noo-ink-soft, #71717a);
+  --dc-orange: #d4a843;
+  --dc-orange-soft: rgba(212, 168, 67, 0.15);
+  --dc-cobalt: #e4e4e7;
+  --dc-cobalt-soft: rgba(255, 255, 255, 0.08);
+  --dc-teal: #4ade80;
+  --dc-teal-soft: rgba(74, 222, 128, 0.14);
+  --dc-mustard: #eab308;
+  --dc-mustard-soft: rgba(234, 179, 8, 0.16);
+  --dc-danger: #f87171;
+  --dc-danger-soft: rgba(248, 113, 113, 0.14);
 }
 
 .noo-dc-card {
   display: flex;
   flex-direction: column;
   gap: 11px;
-  padding: 14px 16px;
-  border-radius: 14px;
-  border: 1px solid var(--dc-hairline);
-  border-inline-start: 4px solid var(--dc-cobalt);
+  padding: 18px 0 18px 18px;
+  border-radius: 0;
+  border: 0;
+  border-top: 1px solid var(--dc-hairline);
+  border-inline-start: 2px solid var(--dc-orange);
   background: var(--dc-surface);
   color: var(--dc-ink);
-  box-shadow: 0 1px 2px rgba(24, 26, 31, 0.04), 0 6px 20px rgba(24, 26, 31, 0.03);
-  transition: border-color 140ms ease, box-shadow 160ms ease;
+  box-shadow: none;
+  transition: border-color 140ms ease;
+}
+
+.noo-dc-host:first-child .noo-dc-card {
+  border-top: 0;
+  padding-top: 14px;
 }
 
 .noo-dc-card.is-variant-chat {

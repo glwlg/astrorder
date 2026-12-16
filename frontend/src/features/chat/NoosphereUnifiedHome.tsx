@@ -27,7 +27,6 @@ import {
   type ConciergeLiveState,
   type NoosphereCrossRealmScheduleHint,
   type NoosphereOverviewResponse,
-  type NoospherePreFlightActRequest,
   type NoospherePreFlightPack,
   type NoosphereRealm,
 } from '../../api/client'
@@ -67,16 +66,17 @@ import {
   selectTasks,
   useAstrorderStore,
 } from '../../state/store'
-import { usePluginSettingsStore } from '../plugins/pluginSettingsStore'
+import { usePluginSettingsStore, WORKSPACE_NOOSPHERE_PLUGIN_ID } from '../plugins/pluginSettingsStore'
 import { useIsOfficeExperience } from '../office/appProfile'
 import { openSidecarTabInPopout, resolvePopoutWindowTitle } from '../sidecar/popoutWindow'
 import { useViewerRegistryVersion } from '../sidecar/registry'
 import { SidecarArtifactPane, SidecarHost, saveSidecarFileContent } from '../sidecar/SidecarHost'
 import { useSidecarStore, type SidecarTab } from '../sidecar/sidecarStore'
-import { DecisionCard } from '../noosphere/DecisionCard'
+import { SelfInboxWorkspace } from '../noosphere/SelfInbox'
+import { SelfChatIntentCard, type SelfIntentBannerState } from '../noosphere/SelfInlineMessage'
+import { matchSelfTopics, matchStudyBooks, parseNoosphereChatIntent } from '../noosphere/selfChatIntent'
 import { RealmAgentsModal } from '../noosphere/RealmAgentsModal'
 import { realmAccentColor } from '../noosphere/constellationLayout'
-import { useDecisionLiveProgress } from '../noosphere/useDecisionLiveProgress'
 import { ChatComposer } from './ChatComposer'
 import { submitBrowserCommand } from './commandActions'
 import { clipboardFiles } from './composerMedia'
@@ -87,7 +87,7 @@ import {
   NoosphereSyncReceiptStrip,
   type NoosphereSyncReceiptSummary,
 } from './NoosphereSyncReceipt'
-import { AttachmentList, Transcript, type TranscriptInterleavedItem } from './Transcript'
+import { AttachmentList, Transcript } from './Transcript'
 import { WorkspaceChangesPanel } from './WorkspaceChangesPanel'
 import {
   NOOSPHERE_HOME_BOUND_CACHE_KEY,
@@ -878,6 +878,30 @@ export function NoosphereUnifiedHome({
   const queryClient = useQueryClient()
   const projects = useAstrorderStore(useShallow(selectProjects))
   const isAgentEnabled = usePluginSettingsStore((s) => s.isAgentEnabled)
+  const noospherePluginEnabled = usePluginSettingsStore((s) => s.isPluginEnabled(WORKSPACE_NOOSPHERE_PLUGIN_ID))
+  const [intentBanner, setIntentBanner] = useState<SelfIntentBannerState | null>(null)
+  const [intentBusy, setIntentBusy] = useState(false)
+  const [inboxTabActive, setInboxTabActive] = useState(false)
+  const [inboxAutoOpenUnread, setInboxAutoOpenUnread] = useState(false)
+  const bypassIntentRef = useRef('')
+
+  const selfUnreadQuery = useQuery({
+    queryKey: ['astrorder', 'noosphere', 'inbox', 'unread'],
+    queryFn: async () => {
+      if (typeof api.getSelfUnread !== 'function') return { unread: 0 }
+      try {
+        return await api.getSelfUnread()
+      } catch {
+        return { unread: 0 }
+      }
+    },
+    enabled: noospherePluginEnabled,
+    staleTime: 15_000,
+    refetchInterval: 120_000,
+    refetchOnReconnect: 'always',
+    retry: false,
+  })
+  const unreadSelfCount = selfUnreadQuery.data?.unread ?? 0
 
   const [visibleCount, setVisibleCount] = useState(INITIAL_VISIBLE_SESSIONS)
   const [selectedRealmId, setSelectedRealmId] = useState<string>(() => {
@@ -908,9 +932,6 @@ export function NoosphereUnifiedHome({
     session?: Session
     dirty: boolean
   } | null>(null)
-  const [actingDecisionId, setActingDecisionId] = useState<string | null>(null)
-  const [decisionErrors, setDecisionErrors] = useState<Record<string, string>>({})
-  const [highlightedDecisionId, setHighlightedDecisionId] = useState<string | null>(null)
 
   const sidecarOpen = useSidecarStore((state) => state.isOpen)
   const setSidecarOpen = useSidecarStore((state) => state.setIsOpen)
@@ -1009,10 +1030,19 @@ export function NoosphereUnifiedHome({
     refetchOnWindowFocus: false,
   })
   const overview = overviewQuery.data || null
-  const availableRealms = useMemo(
-    () => (overview?.realms || []).filter((r) => !r.archived),
-    [overview?.realms],
-  )
+  const availableRealms = useMemo(() => {
+    const active = (overview?.realms || []).filter((r) => !r.archived)
+    const invest = active.find((r) => r.id === 'realm_invest')
+    const life = active.find((r) => r.id === 'realm_life')
+    if (invest && life && invest.sort_order === 2 && life.sort_order === 3) {
+      return [...active].sort((a, b) => {
+        const oa = a.id === 'realm_life' ? 2 : a.id === 'realm_invest' ? 3 : a.sort_order
+        const ob = b.id === 'realm_life' ? 2 : b.id === 'realm_invest' ? 3 : b.sort_order
+        return oa - ob
+      })
+    }
+    return active
+  }, [overview?.realms])
   const scheduleRadarQuery = useQuery({
     queryKey: ['astrorder', 'noosphere', 'schedule-radar', selectedRealmId || 'all'],
     queryFn: async () => {
@@ -1404,7 +1434,7 @@ export function NoosphereUnifiedHome({
   )
 
   const buildNoospherePath = useCallback(
-    (tab?: 'pulse' | 'constellation' | 'codex' | 'council', explicitRealm?: string, extraParams?: Record<string, string>) => {
+    (tab?: 'pulse' | 'constellation' | 'codex' | 'council' | 'flow', explicitRealm?: string, extraParams?: Record<string, string>) => {
       const base = mobile ? '/mobile/noosphere' : '/noosphere'
       const params = new URLSearchParams()
       if (tab) params.set('tab', tab)
@@ -1594,8 +1624,158 @@ export function NoosphereUnifiedHome({
     [activeTailSession, queryClient, tailAgent],
   )
 
+  const handleNoosphereChatIntent = useCallback(
+    async (text: string, files: File[]): Promise<boolean> => {
+      if (!noospherePluginEnabled || files.length > 0) return false
+      const trimmed = text.trim()
+      if (bypassIntentRef.current && bypassIntentRef.current === trimmed) {
+        bypassIntentRef.current = ''
+        return false
+      }
+      const intent = parseNoosphereChatIntent(trimmed)
+      if (!intent) return false
+      if (typeof api.getNoosphereSelf !== 'function' || typeof api.updateNoosphereSelf !== 'function') {
+        return false
+      }
+      setIntentBusy(true)
+      try {
+        const self = await api.getNoosphereSelf()
+        if (!self || self.generation <= 0) {
+          setIntentBanner({
+            kind: 'notice',
+            tone: 'warn',
+            title: '心室尚未启用',
+            detail: '请先在识海页面打开「心室」完成初始化后再使用快捷惦记。',
+            fallbackText: intent.raw,
+          })
+          return true
+        }
+        if (intent.kind === 'remember') {
+          const realmId = selectedRealmId && self.realm_ids.includes(selectedRealmId) ? selectedRealmId : undefined
+          await api.updateNoosphereSelf({
+            action: 'remember',
+            revision: self.revision,
+            topic: intent.topic,
+            hours: intent.hours,
+            ...(realmId ? { realm_id: realmId } : {}),
+          })
+          void queryClient.invalidateQueries({ queryKey: ['astrorder', 'noosphere'] })
+          const scopeName = realmId ? (self.sources[realmId] || '当前域') : '全局识海'
+          const hoursLabel = intent.hours >= 168 ? '一周后' : intent.hours >= 72 ? '3 天后' : intent.hours >= 48 ? '后天' : intent.hours >= 24 ? '明天' : `${intent.hours} 小时后`
+          setIntentBanner({
+            kind: 'notice',
+            tone: 'ok',
+            title: `已记下惦记：${intent.topic}`,
+            detail: `${scopeName} · 最早复看：${hoursLabel}（复看机会，不是定时提醒）`,
+          })
+          return true
+        }
+        if (intent.kind === 'snooze' || intent.kind === 'release') {
+          const topics = self.activity?.topics ?? []
+          const matches = matchSelfTopics(topics, intent.query, selectedRealmId)
+          if (matches.length === 0) {
+            setIntentBanner({
+              kind: 'notice',
+              tone: 'warn',
+              title: `心室里未找到与「${intent.query}」匹配的惦记`,
+              detail: '原话已保留，你可以一键发给当前对话。',
+              fallbackText: intent.raw,
+            })
+            return true
+          }
+          if (matches.length > 1) {
+            setIntentBanner({
+              kind: 'pick_topic',
+              action: intent.kind,
+              hours: intent.kind === 'snooze' ? intent.hours : undefined,
+              query: intent.query,
+              revision: self.revision,
+              candidates: matches,
+              sources: self.sources,
+            })
+            return true
+          }
+          const target = matches[0]
+          await api.updateNoosphereSelf(
+            intent.kind === 'release'
+              ? { action: 'release', revision: self.revision, topic_id: target.id }
+              : { action: 'snooze', revision: self.revision, topic_id: target.id, hours: intent.hours },
+          )
+          void queryClient.invalidateQueries({ queryKey: ['astrorder', 'noosphere'] })
+          setIntentBanner({
+            kind: 'notice',
+            tone: 'ok',
+            title: intent.kind === 'release' ? `已放下话题：${target.title}` : `已搁置话题：${target.title}`,
+            detail: intent.kind === 'release' ? '后续不再主动复看；30 天内可在心流「已经放下」里重拾。' : '已延后复看，稍后再想。',
+          })
+          return true
+        }
+        const books = self.books ?? []
+        const matchedBooks = matchStudyBooks(books, intent.query)
+        if (matchedBooks.length === 0) {
+          setIntentBanner({
+            kind: 'notice',
+            tone: 'warn',
+            title: intent.query ? `书房里未找到与「${intent.query}」相关的成果` : '书房里目前还没有可见成果',
+            fallbackText: intent.raw,
+          })
+          return true
+        }
+        if (matchedBooks.length === 1) {
+          setIntentBanner({ kind: 'book', book: matchedBooks[0] })
+          return true
+        }
+        setIntentBanner({ kind: 'pick_book', query: intent.query, candidates: matchedBooks })
+        return true
+      } catch (err) {
+        setIntentBanner({
+          kind: 'notice',
+          tone: 'warn',
+          title: '心室操作未能完成',
+          detail: err instanceof Error ? err.message : '请稍后重试',
+          fallbackText: intent.raw,
+        })
+        return true
+      } finally {
+        setIntentBusy(false)
+      }
+    },
+    [noospherePluginEnabled, queryClient, selectedRealmId],
+  )
+
+  const handlePickIntentTopic = useCallback(
+    async (topic: NonNullable<import('../../api/client').NoosphereSelf['activity']>['topics'][number]) => {
+      if (!intentBanner || intentBanner.kind !== 'pick_topic') return
+      setIntentBusy(true)
+      try {
+        await api.updateNoosphereSelf(
+          intentBanner.action === 'release'
+            ? { action: 'release', revision: intentBanner.revision, topic_id: topic.id }
+            : { action: 'snooze', revision: intentBanner.revision, topic_id: topic.id, hours: intentBanner.hours ?? 24 },
+        )
+        void queryClient.invalidateQueries({ queryKey: ['astrorder', 'noosphere'] })
+        setIntentBanner({
+          kind: 'notice',
+          tone: 'ok',
+          title: intentBanner.action === 'release' ? `已放下话题：${topic.title}` : `已搁置话题：${topic.title}`,
+        })
+      } catch (err) {
+        setIntentBanner({
+          kind: 'notice',
+          tone: 'warn',
+          title: '操作未完成，请重试',
+          detail: err instanceof Error ? err.message : undefined,
+        })
+      } finally {
+        setIntentBusy(false)
+      }
+    },
+    [intentBanner, queryClient],
+  )
+
   const handleFreshSend = useCallback(
     async (text: string, files: File[]) => {
+      if (await handleNoosphereChatIntent(text, files)) return
       if (!effectiveAgentId || creating) return
       setCreating(true)
       try {
@@ -1781,6 +1961,7 @@ export function NoosphereUnifiedHome({
       effectiveAgent?.connection_id,
       effectiveAgentId,
       effectiveFreshTargetRealmId,
+      handleNoosphereChatIntent,
       legacyBoundWorkHint,
       orderedSessions,
       queryClient,
@@ -1795,169 +1976,14 @@ export function NoosphereUnifiedHome({
     void resources.commands.refetch()
   }, [resources.commands, resources.messages])
 
-  const visibleDecisionPacks = useMemo(() => {
-    const raw = preflightQuery.data?.items ?? []
-    if (raw.length === 0) return [] as NoospherePreFlightPack[]
-    const active: NoospherePreFlightPack[] = []
-    const settled: NoospherePreFlightPack[] = []
-    for (const pack of raw) {
-      if (pack.status === 'pending' || pack.execution_status === 'failed') {
-        active.push(pack)
-      } else {
-        settled.push(pack)
-      }
-    }
-    const recentSettled = [...settled]
-      .sort((a, b) => Date.parse(b.created_at || '') - Date.parse(a.created_at || ''))
-      .slice(0, 6)
-    return [...active, ...recentSettled].sort((a, b) => {
-      const ta = Date.parse(a.created_at || '') || 0
-      const tb = Date.parse(b.created_at || '') || 0
-      if (ta !== tb) return ta - tb
-      return a.id.localeCompare(b.id)
-    })
-  }, [preflightQuery.data?.items])
-
-  const pendingDecisionPacks = useMemo(
-    () => visibleDecisionPacks.filter((p) => p.status === 'pending'),
-    [visibleDecisionPacks],
-  )
-
-  const {
-    getLiveProgress: getDecisionLiveProgress,
-    clearLiveProgress: clearDecisionLiveProgress,
-  } = useDecisionLiveProgress(visibleDecisionPacks)
-
-  const handleActDecisionPack = useCallback(
-    async (pack: NoospherePreFlightPack, req: NoospherePreFlightActRequest) => {
-      if (actingDecisionId === pack.id) return
-      setActingDecisionId(pack.id)
-      clearDecisionLiveProgress(pack)
-      setDecisionErrors((prev) => {
-        if (!(pack.id in prev)) return prev
-        const next = { ...prev }
-        delete next[pack.id]
-        return next
-      })
-      try {
-        const res = await api.actOnNoospherePreFlight(pack.id, req)
-        const updatedPack = res.pack
-        const queryKey = ['astrorder', 'noosphere', 'preflight', selectedRealmId || 'all']
-        queryClient.setQueryData<{ ok: boolean; items: NoospherePreFlightPack[]; pending_count?: number } | undefined>(
-          queryKey,
-          (prev) => {
-            if (!prev) return prev
-            const nextItems = prev.items.map((item) => (item.id === updatedPack.id ? updatedPack : item))
-            return {
-              ...prev,
-              items: nextItems,
-              pending_count: nextItems.filter((i) => i.status === 'pending').length,
-            }
-          },
-        )
-        void queryClient.invalidateQueries({ queryKey: ['astrorder', 'noosphere'] })
-        if (res.execution_ok === false) {
-          const msg = updatedPack.execution_error || '外部工具返回执行失败，可点击重试或前往原页手动处理'
-          setDecisionErrors((prev) => ({ ...prev, [pack.id]: msg }))
-          notifications.show({ color: 'orange', title: '执行未完成', message: msg })
-        } else {
-          notifications.show({
-            color: 'teal',
-            title: updatedPack.chosen_option_label ? `已执行：${updatedPack.chosen_option_label}` : '已处理决策卡',
-            message: updatedPack.title,
-          })
-        }
-      } catch (err) {
-        const msg = errorText(err)
-        setDecisionErrors((prev) => ({ ...prev, [pack.id]: msg }))
-        notifications.show({ color: 'red', title: '操作失败', message: msg })
-      } finally {
-        setActingDecisionId(null)
-        clearDecisionLiveProgress(pack)
-      }
-    },
-    [actingDecisionId, clearDecisionLiveProgress, queryClient, selectedRealmId],
-  )
-
-  const handleReevaluateDecisionPack = useCallback(
-    async (pack: NoospherePreFlightPack, opts?: { refresh_detail?: boolean }) => {
-      if (actingDecisionId === pack.id || typeof api.reevaluateNoospherePreFlight !== 'function') return
-      setActingDecisionId(pack.id)
-      try {
-        const res = await api.reevaluateNoospherePreFlight(
-          pack.id,
-          opts?.refresh_detail ? { refresh_detail: true } : undefined,
-        )
-        const updatedPack = res.pack
-        const queryKey = ['astrorder', 'noosphere', 'preflight', selectedRealmId || 'all']
-        queryClient.setQueryData<{ ok: boolean; items: NoospherePreFlightPack[]; pending_count?: number } | undefined>(
-          queryKey,
-          (prev) =>
-            prev
-              ? { ...prev, items: prev.items.map((item) => (item.id === updatedPack.id ? updatedPack : item)) }
-              : prev,
-        )
-        void queryClient.invalidateQueries({ queryKey: ['astrorder', 'noosphere'] })
-        if (opts?.refresh_detail && updatedPack.detail_refresh_note) {
-          notifications.show({
-            color: 'yellow',
-            title: '已基于已有详情重审',
-            message: updatedPack.detail_refresh_note,
-          })
-        } else {
-          notifications.show({
-            color: 'teal',
-            title: opts?.refresh_detail ? '已刷新最新详情并重审' : '已完成重新研判',
-            message: updatedPack.recommendation,
-          })
-        }
-      } catch (err) {
-        notifications.show({
-          color: 'red',
-          title: opts?.refresh_detail ? '刷新详情失败' : '重新研判失败',
-          message: errorText(err),
-        })
-      } finally {
-        setActingDecisionId(null)
-        clearDecisionLiveProgress(pack)
-      }
-    },
-    [actingDecisionId, clearDecisionLiveProgress, queryClient, selectedRealmId],
-  )
-
-  const handleOpenMountFromCard = useCallback(
-    (pack: NoospherePreFlightPack) => {
-      navigateRoute(
-        buildNoospherePath(
-          'pulse',
-          pack.realm_id || selectedRealmId,
-          pack.mount_id ? { mount: pack.mount_id } : undefined,
-        ),
-      )
-    },
-    [buildNoospherePath, navigateRoute, selectedRealmId],
-  )
-
-  const handleScrollToNewestPending = useCallback(() => {
-    const newest = pendingDecisionPacks[pendingDecisionPacks.length - 1]
-    if (!newest) return
-    const escapedId =
-      typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
-        ? CSS.escape(newest.id)
-        : newest.id.replace(/"/g, '\\"')
-    const targetEl = document.querySelector<HTMLElement>(`[data-decision-card-id="${escapedId}"]`)
-    if (targetEl) {
-      targetEl.scrollIntoView?.({ behavior: 'smooth', block: 'center' })
-      setHighlightedDecisionId(newest.id)
-      window.setTimeout(() => {
-        setHighlightedDecisionId((curr) => (curr === newest.id ? null : curr))
-      }, 2400)
-    }
-  }, [pendingDecisionPacks])
+  const pendingDecisionCount = useMemo(() => {
+    const items = preflightQuery.data?.items ?? []
+    const count = items.filter((p) => p.status === 'pending').length
+    return count > 0 ? count : (preflightQuery.data?.pending_count ?? 0)
+  }, [preflightQuery.data?.items, preflightQuery.data?.pending_count])
 
   const showEmptyCanvas =
     historicalSessions.length === 0 &&
-    visibleDecisionPacks.length === 0 &&
     !pendingNewSession &&
     (!activeTailSession ||
       (!resources.messages.isLoading && tailMessages.length === 0 && tailOutbox.length === 0))
@@ -1992,16 +2018,16 @@ export function NoosphereUnifiedHome({
         <span>{`${memoryPulseCount} 记忆 · ${principlePulseCount} 准则`}</span>
       </button>
 
-      {pendingDecisionPacks.length > 0 && (
+      {pendingDecisionCount > 0 && (
         <button
           type="button"
           className="nuh-glance-pending"
           data-testid="nuh-glance-pending-decisions-pill"
-          onClick={handleScrollToNewestPending}
-          title="定位至最新待判断决策卡"
+          onClick={() => navigateRoute(buildNoospherePath('pulse'))}
+          title="前往识海总览处理待判断事项"
         >
           <span className="nuh-glance-pending-dot" aria-hidden="true" />
-          <span>待我判断 ({pendingDecisionPacks.length})</span>
+          <span>待我判断 ({pendingDecisionCount})</span>
         </button>
       )}
 
@@ -2065,166 +2091,10 @@ export function NoosphereUnifiedHome({
     </div>
   )
 
-  const handleAskDecisionInChat = useCallback(
-    (pack: NoospherePreFlightPack) => {
-      const sourceTag = [pack.connector_name, pack.resource_name, pack.subtype_name]
-        .filter(Boolean)
-        .join(' · ')
-      const fieldsSummary = pack.detail_fields
-        ? Object.entries(pack.detail_fields)
-            .slice(0, 6)
-            .map(([k, v]) => `${k}：${v}`)
-            .join('；')
-        : ''
-      const prompt = [
-        `请结合当前领域原则，帮我分析一下这条待判断事项：`,
-        `【${pack.title}】${sourceTag ? `（来源：${sourceTag}）` : ''}`,
-        pack.summary ? `摘要：${pack.summary}` : '',
-        fieldsSummary ? `单据字段：${fieldsSummary}` : '',
-        pack.recommended_option_label || pack.recommendation
-          ? `识海当前建议：${pack.recommended_option_label || pack.recommendation}`
-          : '',
-        `这条有哪些关键风险点或我需要留意的细节？`,
-      ]
-        .filter(Boolean)
-        .join('\n')
-
-      const targetRealmId = selectedRealmId || pack.realm_id || ''
-      if (!selectedRealmId && targetRealmId && activeTailSession) {
-        const tailRealm = matchSessionToRealm(
-          activeTailSession,
-          availableRealms,
-          realmSessionKeys,
-          legacyBoundWorkHint,
-        )
-        if (tailRealm?.id && tailRealm.id !== targetRealmId) {
-          pendingTriageRef.current = { realmId: targetRealmId, prompt }
-          setSelectedRealmId(targetRealmId)
-          setTriageDispatchTick((n) => n + 1)
-          return
-        }
-      }
-
-      window.dispatchEvent(
-        new CustomEvent('astrorder:quote-to-composer', {
-          detail: {
-            agentId: activeTailSession?.agent_id,
-            sessionId: activeTailSession?.id,
-            text: prompt,
-            freshMode: isFreshContextMode,
-          },
-        }),
-      )
-    },
-    [
-      activeTailSession,
-      availableRealms,
-      isFreshContextMode,
-      legacyBoundWorkHint,
-      realmSessionKeys,
-      selectedRealmId,
-    ],
-  )
-
-  const renderInlineDecisionCard = useCallback(
-    (pack: NoospherePreFlightPack) => (
-      <div className="nuh-inline-decision-wrap" key={`nuh-dc-${pack.id}`}>
-        <DecisionCard
-          pack={pack}
-          variant="chat"
-          busy={actingDecisionId === pack.id}
-          highlighted={highlightedDecisionId === pack.id}
-          inlineError={decisionErrors[pack.id] || null}
-          liveProgress={getDecisionLiveProgress(pack)}
-          onAct={handleActDecisionPack}
-          onReevaluate={handleReevaluateDecisionPack}
-          onAskInChat={handleAskDecisionInChat}
-          onOpenMountSettings={handleOpenMountFromCard}
-          onOpenModelSettings={() =>
-            window.dispatchEvent(new CustomEvent('astrorder:open-settings', { detail: { tab: 'models' } }))
-          }
-          onPreviewImage={handleImageClick}
-        />
-      </div>
-    ),
-    [
-      actingDecisionId,
-      decisionErrors,
-      getDecisionLiveProgress,
-      handleActDecisionPack,
-      handleAskDecisionInChat,
-      handleImageClick,
-      handleOpenMountFromCard,
-      handleReevaluateDecisionPack,
-      highlightedDecisionId,
-    ],
-  )
-
-  const { leadingDecisionPacks, tailInterleavedDecisions } = useMemo(() => {
-    if (visibleDecisionPacks.length === 0) {
-      return {
-        leadingDecisionPacks: [] as NoospherePreFlightPack[],
-        tailInterleavedDecisions: [] as TranscriptInterleavedItem[],
-      }
-    }
-    if (!activeTailSession) {
-      return {
-        leadingDecisionPacks: visibleDecisionPacks,
-        tailInterleavedDecisions: [] as TranscriptInterleavedItem[],
-      }
-    }
-    const firstTailMsgMs = tailMessages.length > 0 ? Date.parse(tailMessages[0].created_at || '') : 0
-    const tailStartMs =
-      Number.isFinite(firstTailMsgMs) && firstTailMsgMs > 0
-        ? firstTailMsgMs
-        : historicalSessions.length > 0
-          ? sessionTimeMs(activeTailSession)
-          : 0
-
-    const beforeTail: NoospherePreFlightPack[] = []
-    const inTail: TranscriptInterleavedItem[] = []
-    for (const pack of visibleDecisionPacks) {
-      const packMs = Date.parse(pack.created_at || '') || 0
-      if (tailStartMs > 0 && packMs > 0 && packMs < tailStartMs && historicalSessions.length > 0) {
-        beforeTail.push(pack)
-      } else {
-        inTail.push({
-          id: pack.id,
-          createdAt: pack.created_at,
-          render: () => renderInlineDecisionCard(pack),
-        })
-      }
-    }
-    return { leadingDecisionPacks: beforeTail, tailInterleavedDecisions: inTail }
-  }, [
-    activeTailSession,
-    historicalSessions.length,
-    renderInlineDecisionCard,
-    tailMessages,
-    visibleDecisionPacks,
-  ])
-
   const leadingContent = useMemo(() => {
     const showTailDivider =
       Boolean(activeTailSession) &&
       (historicalSessions.length > 0 || tailMessages.length > 0 || tailOutbox.length > 0)
-
-    type LeadingTimelineEntry =
-      | { kind: 'session'; ms: number; session: Session }
-      | { kind: 'decision'; ms: number; pack: NoospherePreFlightPack }
-
-    const interleavedLeading: LeadingTimelineEntry[] = [
-      ...historicalSessions.map((sess) => ({
-        kind: 'session' as const,
-        ms: sessionTimeMs(sess),
-        session: sess,
-      })),
-      ...leadingDecisionPacks.map((pack) => ({
-        kind: 'decision' as const,
-        ms: Date.parse(pack.created_at || '') || 0,
-        pack,
-      })),
-    ].sort((a, b) => a.ms - b.ms)
 
     return (
       <>
@@ -2240,27 +2110,23 @@ export function NoosphereUnifiedHome({
             </button>
           </div>
         )}
-        {interleavedLeading.map((entry) =>
-          entry.kind === 'decision' ? (
-            renderInlineDecisionCard(entry.pack)
-          ) : (
-            <HistoricalSessionSegment
-              key={scopeKey(entry.session.agent_id, entry.session.id)}
-              session={entry.session}
-              agent={agents[entry.session.agent_id]}
-              realm={
-                !selectedRealmId
-                  ? matchSessionToRealm(entry.session, availableRealms, realmSessionKeys, legacyBoundWorkHint)
-                  : null
-              }
-              onOpenSession={openSessionRoute}
-              onDeleteSession={handleDeleteNoosphereSession}
-              deletingSessionKey={deletingSessionKey}
-              onImageClick={handleImageClick}
-              onGalleryClick={handleGalleryClick}
-            />
-          ),
-        )}
+        {historicalSessions.map((sess) => (
+          <HistoricalSessionSegment
+            key={scopeKey(sess.agent_id, sess.id)}
+            session={sess}
+            agent={agents[sess.agent_id]}
+            realm={
+              !selectedRealmId
+                ? matchSessionToRealm(sess, availableRealms, realmSessionKeys, legacyBoundWorkHint)
+                : null
+            }
+            onOpenSession={openSessionRoute}
+            onDeleteSession={handleDeleteNoosphereSession}
+            deletingSessionKey={deletingSessionKey}
+            onImageClick={handleImageClick}
+            onGalleryClick={handleGalleryClick}
+          />
+        ))}
         {showTailDivider && activeTailSession && (
           <SessionHairlineDivider
             session={activeTailSession}
@@ -2306,13 +2172,11 @@ export function NoosphereUnifiedHome({
     handlePickStarterPrompt,
     hiddenSessionCount,
     historicalSessions,
-    leadingDecisionPacks,
     legacyBoundWorkHint,
     mobile,
     openSessionRoute,
     realmSessionKeys,
     renderGlanceStrip,
-    renderInlineDecisionCard,
     selectedRealm,
     selectedRealmId,
     showEmptyCanvas,
@@ -2431,6 +2295,8 @@ export function NoosphereUnifiedHome({
   }, [availableRealms.length])
 
   const handleSelectRealm = useCallback((nextRealmId: string, tabEl?: HTMLButtonElement | null) => {
+    setInboxTabActive(false)
+    setInboxAutoOpenUnread(false)
     setSelectedRealmId(nextRealmId)
     setVisibleCount(INITIAL_VISIBLE_SESSIONS)
     setProposalBarDismissed(false)
@@ -2445,6 +2311,20 @@ export function NoosphereUnifiedHome({
     if (nextRealmId && typeof api.updateConciergeSettings === 'function') {
       void api.updateConciergeSettings({ active_realm_id: nextRealmId }).catch(() => {})
     }
+    try {
+      tabEl?.scrollIntoView?.({
+        block: 'nearest',
+        inline: 'nearest',
+        container: 'nearest',
+      } as ScrollIntoViewOptions)
+    } catch {
+      tabEl?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+    }
+  }, [])
+
+  const handleOpenInboxTab = useCallback((autoOpenUnread = false, tabEl?: HTMLButtonElement | null) => {
+    setInboxTabActive(true)
+    setInboxAutoOpenUnread(autoOpenUnread)
     try {
       tabEl?.scrollIntoView?.({
         block: 'nearest',
@@ -2544,7 +2424,7 @@ export function NoosphereUnifiedHome({
     }
   }, [batchDismissingProposals, confirmDismissProposals, queryClient, selectedRealmId])
 
-  const renderRealmTabs = availableRealms.length > 0 && (
+  const renderRealmTabs = (availableRealms.length > 0 || noospherePluginEnabled) && (
     <div
       ref={realmTabsRef}
       className="nuh-realm-tabs"
@@ -2555,15 +2435,28 @@ export function NoosphereUnifiedHome({
       <button
         type="button"
         role="tab"
-        aria-selected={selectedRealmId === ''}
-        className={`nuh-realm-tab${selectedRealmId === '' ? ' is-active' : ''}`}
+        aria-selected={!inboxTabActive && selectedRealmId === ''}
+        className={`nuh-realm-tab${!inboxTabActive && selectedRealmId === '' ? ' is-active' : ''}`}
         onClick={(e) => handleSelectRealm('', e.currentTarget)}
         data-testid="nuh-realm-tab-all"
       >
         全部
       </button>
+      {noospherePluginEnabled && (
+        <button
+          type="button"
+          role="tab"
+          aria-selected={inboxTabActive}
+          className={`nuh-realm-tab${inboxTabActive ? ' is-active' : ''}${!inboxTabActive && unreadSelfCount > 0 ? ' is-unread' : ''}`}
+          onClick={(e) => handleOpenInboxTab(false, e.currentTarget)}
+          data-testid="nuh-realm-tab-inbox"
+        >
+          <span>识海消息</span>
+          {unreadSelfCount > 0 && <span className="nuh-tab-badge">{unreadSelfCount}</span>}
+        </button>
+      )}
       {availableRealms.map((realm) => {
-        const isActive = selectedRealmId === realm.id
+        const isActive = !inboxTabActive && selectedRealmId === realm.id
         const hasSession = realmHasSessions.has(realm.id)
         const hasUnread = !isActive && unreadRealmIds.has(realm.id)
         return (
@@ -2605,64 +2498,68 @@ export function NoosphereUnifiedHome({
             <img src="/ui-icons/noosphere.webp" alt="" className="nuh-brand-icon" draggable={false} />
             <h1 className="nuh-brand-title">{headerTitle}</h1>
             {renderRealmTabs}
-            {tailBusy && <span className="nuh-busy-dot" aria-label="运行中" />}
+            {!inboxTabActive && tailBusy && <span className="nuh-busy-dot" aria-label="运行中" />}
           </div>
         ) : (
           renderRealmTabs && <div className="nuh-header-left">{renderRealmTabs}</div>
         )}
         <div className="nuh-header-actions">
-          <div className="nuh-header-actions-lead">
-            <Menu withinPortal hideDetached={false} position="bottom-end" offset={6} radius="md" shadow="md" width={220}>
-              <Menu.Target>
-                <button
-                  type="button"
-                  className={mobile ? 'nuh-icon-btn' : 'nuh-pill-btn'}
-                  aria-label="切换引擎"
-                  title={compactAgentLabel(effectiveAgent, readyAgents)}
-                  disabled={readyAgents.length === 0}
-                >
-                  <AgentBrandIcon kind={effectiveAgent?.kind} size={14} />
-                  {!mobile && (
-                    <>
-                      <span className="nuh-agent-label">{compactAgentLabel(effectiveAgent, readyAgents)}</span>
-                      <IconChevronDown size={12} aria-hidden="true" />
-                    </>
-                  )}
-                </button>
-              </Menu.Target>
-              <Menu.Dropdown>
-                {readyAgents.map((item) => {
-                  const selected = item.id === effectiveAgentId
-                  return (
-                    <Menu.Item
-                      key={item.id}
-                      leftSection={<AgentBrandIcon kind={item.kind} size={14} />}
-                      rightSection={selected ? <IconCheck size={14} /> : null}
-                      onClick={() => handleSelectAgent(item.id)}
-                    >
-                      {compactAgentLabel(item, readyAgents)}
-                    </Menu.Item>
-                  )
-                })}
-              </Menu.Dropdown>
-            </Menu>
-            {mobile && tailBusy && <span className="nuh-busy-dot" aria-label="运行中" />}
-          </div>
+          {!inboxTabActive && (
+            <div className="nuh-header-actions-lead">
+              <Menu withinPortal hideDetached={false} position="bottom-end" offset={6} radius="md" shadow="md" width={220}>
+                <Menu.Target>
+                  <button
+                    type="button"
+                    className={mobile ? 'nuh-icon-btn' : 'nuh-pill-btn'}
+                    aria-label="切换引擎"
+                    title={compactAgentLabel(effectiveAgent, readyAgents)}
+                    disabled={readyAgents.length === 0}
+                  >
+                    <AgentBrandIcon kind={effectiveAgent?.kind} size={14} />
+                    {!mobile && (
+                      <>
+                        <span className="nuh-agent-label">{compactAgentLabel(effectiveAgent, readyAgents)}</span>
+                        <IconChevronDown size={12} aria-hidden="true" />
+                      </>
+                    )}
+                  </button>
+                </Menu.Target>
+                <Menu.Dropdown>
+                  {readyAgents.map((item) => {
+                    const selected = item.id === effectiveAgentId
+                    return (
+                      <Menu.Item
+                        key={item.id}
+                        leftSection={<AgentBrandIcon kind={item.kind} size={14} />}
+                        rightSection={selected ? <IconCheck size={14} /> : null}
+                        onClick={() => handleSelectAgent(item.id)}
+                      >
+                        {compactAgentLabel(item, readyAgents)}
+                      </Menu.Item>
+                    )
+                  })}
+                </Menu.Dropdown>
+              </Menu>
+              {mobile && tailBusy && <span className="nuh-busy-dot" aria-label="运行中" />}
+            </div>
+          )}
 
           <div className="nuh-header-actions-tail">
-            <button
-              type="button"
-              className={mobile ? `nuh-icon-btn${pendingNewSession ? ' is-active' : ''}` : `nuh-pill-btn${pendingNewSession ? ' is-active' : ''}`}
-              onClick={handleToggleNewSession}
-              aria-label="新对话"
-              aria-pressed={pendingNewSession}
-              data-testid="nuh-new-session-btn"
-            >
-              <IconPlus size={14} />
-              {!mobile && <span>新对话</span>}
-            </button>
+            {!inboxTabActive && (
+              <button
+                type="button"
+                className={mobile ? `nuh-icon-btn${pendingNewSession ? ' is-active' : ''}` : `nuh-pill-btn${pendingNewSession ? ' is-active' : ''}`}
+                onClick={handleToggleNewSession}
+                aria-label="新对话"
+                aria-pressed={pendingNewSession}
+                data-testid="nuh-new-session-btn"
+              >
+                <IconPlus size={14} />
+                {!mobile && <span>新对话</span>}
+              </button>
+            )}
 
-            {!mobile && activeTailSession && (
+            {!inboxTabActive && !mobile && activeTailSession && (
               <div className="nuh-session-controls" role="group" aria-label="会话控制">
                 <Tooltip label="搜索会话内容 (Ctrl+F)" position="bottom" openDelay={350}>
                   <button
@@ -2783,6 +2680,9 @@ export function NoosphereUnifiedHome({
                     识海指引
                   </Menu.Item>
                 )}
+                <Menu.Item leftSection={<IconClock size={15} />} onClick={() => navigateRoute(buildNoospherePath('flow'))}>
+                  查看心流
+                </Menu.Item>
                 <Menu.Item
                   leftSection={<IconSparkles size={15} />}
                   onClick={() => navigateRoute(buildNoospherePath())}
@@ -2803,9 +2703,25 @@ export function NoosphereUnifiedHome({
         </div>
       </header>
 
-      {!mobile && renderGlanceStrip}
+      {!inboxTabActive && !mobile && renderGlanceStrip}
 
-      {pendingProposalCount > 0 && !proposalBarDismissed && (
+      {!inboxTabActive && unreadSelfCount > 0 && (
+        <div className="nuh-self-banner" role="status" data-testid="nuh-self-unread-banner">
+          <span className="nuh-self-banner-copy">
+            <span className="nuh-self-banner-dot" aria-hidden="true" />
+            <span>识海有 <strong>{unreadSelfCount}</strong> 条新来信</span>
+          </span>
+          <button
+            type="button"
+            className="nuh-self-banner-btn"
+            onClick={() => handleOpenInboxTab(true)}
+          >
+            去查看 →
+          </button>
+        </div>
+      )}
+
+      {!inboxTabActive && pendingProposalCount > 0 && !proposalBarDismissed && (
         <div className="nuh-proposal-bar" role="status" data-testid="nuh-proposal-triage-bar">
           <span className="nuh-proposal-bar-dot" aria-hidden="true" />
           <span className="nuh-proposal-bar-text">
@@ -2851,47 +2767,72 @@ export function NoosphereUnifiedHome({
         </div>
       )}
 
-      <div
-        ref={layoutRef}
-        className={`chat-layout${showRightPanel ? ' has-details' : ''}`}
-        style={{
-          gridTemplateColumns: showRightPanel ? `minmax(0, 1fr) ${sidecarWidth}%` : undefined,
-        }}
-      >
-        <section className="chat-column">
-          {activeTailSession ? (
-            <Transcript
-              key={`nuh-transcript:${scopeKey(activeTailSession.agent_id, activeTailSession.id)}`}
-              session={activeTailSession}
-              messages={tailMessages}
-              activityBreaks={resources.activityBreaks}
-              outbox={tailOutbox}
-              approvals={tailApprovals}
-              canApprove={tailAgent?.capabilities.includes('approvals') === true}
-              onApproval={(approval, action) => void handleApproval(approval, action)}
-              loading={resources.messages.isLoading || resources.messages.isPending}
-              historyResolved={resources.messages.isSuccess || tailMessages.length > 0}
-              hasMoreHistory={Boolean(resources.messages.hasNextPage)}
-              loadingOlder={resources.messages.isFetchingNextPage}
-              onLoadOlder={handleLoadOlderTail}
-              onImageClick={handleImageClick}
-              onGalleryClick={handleGalleryClick}
-              onRetry={handleRetryTail}
-              commands={tailCommands}
-              enableFind={!mobile}
-              leadingContent={leadingContent}
-              trailingContent={trailingContent}
-              interleavedItems={tailInterleavedDecisions}
-              hideEmptyState
-            />
-          ) : (
-            <div className="transcript-wrap">
-              <div className="transcript" role="log">
-                <div className="transcript-inner">
-                  {leadingContent}
+      {inboxTabActive ? (
+        <div className="nuh-inbox-pane" data-testid="nuh-self-inbox-pane">
+          <SelfInboxWorkspace
+            embedded
+            autoOpenUnread={inboxAutoOpenUnread}
+            unread={unreadSelfCount}
+            onJumpToRealm={(rid) => handleSelectRealm(rid)}
+            onOpenFlow={() => navigateRoute(buildNoospherePath('flow'))}
+          />
+        </div>
+      ) : (
+        <div
+          ref={layoutRef}
+          className={`chat-layout${showRightPanel ? ' has-details' : ''}`}
+          style={{
+            gridTemplateColumns: showRightPanel ? `minmax(0, 1fr) ${sidecarWidth}%` : undefined,
+          }}
+        >
+          <section className="chat-column">
+            {activeTailSession ? (
+              <Transcript
+                key={`nuh-transcript:${scopeKey(activeTailSession.agent_id, activeTailSession.id)}`}
+                session={activeTailSession}
+                messages={tailMessages}
+                activityBreaks={resources.activityBreaks}
+                outbox={tailOutbox}
+                approvals={tailApprovals}
+                canApprove={tailAgent?.capabilities.includes('approvals') === true}
+                onApproval={(approval, action) => void handleApproval(approval, action)}
+                loading={resources.messages.isLoading || resources.messages.isPending}
+                historyResolved={resources.messages.isSuccess || tailMessages.length > 0}
+                hasMoreHistory={Boolean(resources.messages.hasNextPage)}
+                loadingOlder={resources.messages.isFetchingNextPage}
+                onLoadOlder={handleLoadOlderTail}
+                onImageClick={handleImageClick}
+                onGalleryClick={handleGalleryClick}
+                onRetry={handleRetryTail}
+                commands={tailCommands}
+                enableFind={!mobile}
+                leadingContent={leadingContent}
+                trailingContent={trailingContent}
+                hideEmptyState
+              />
+            ) : (
+              <div className="transcript-wrap">
+                <div className="transcript" role="log">
+                  <div className="transcript-inner">
+                    {leadingContent}
+                  </div>
                 </div>
               </div>
-            </div>
+            )}
+
+          {intentBanner && (
+            <SelfChatIntentCard
+              state={intentBanner}
+              busy={intentBusy}
+              onPickTopic={(t) => void handlePickIntentTopic(t)}
+              onPickBook={(book) => setIntentBanner({ kind: 'book', book })}
+              onFallbackSend={(fallbackText) => {
+                bypassIntentRef.current = fallbackText.trim()
+                setIntentBanner(null)
+                handlePickStarterPrompt(fallbackText)
+              }}
+              onClose={() => setIntentBanner(null)}
+            />
           )}
 
           {isFreshContextMode ? (
@@ -2917,6 +2858,7 @@ export function NoosphereUnifiedHome({
                 tasks={tailTasks}
                 usage={tailUsage.data}
                 onPreviewImage={openGallery}
+                onInterceptSend={handleNoosphereChatIntent}
               />
             </SessionComposerGate>
           ) : null}
@@ -2983,8 +2925,9 @@ export function NoosphereUnifiedHome({
           </aside>
         )}
       </div>
+      )}
 
-      {changesOpened && activeTailSession && (
+      {!inboxTabActive && changesOpened && activeTailSession && (
         <WorkspaceChangesPanel
           session={activeTailSession}
           agent={tailAgent}
