@@ -50,6 +50,14 @@ final class ServerConfigStore: ObservableObject {
     private let activeIDKey = "astrorder.ios.active_profile_id.v1"
     private let voiceKeepAliveKey = "astrorder.ios.voice_keep_alive.v1"
     private let mobileEntryKey = "astrorder.ios.mobile_entry_default.v1"
+    private var isHydrating = false
+
+    private struct DiskSnapshot: Codable {
+        var profiles: [ServerProfile]
+        var activeProfileID: UUID?
+        var voiceBackgroundKeepAlive: Bool
+        var openMobileEntryByDefault: Bool
+    }
 
     init() {
         load()
@@ -215,13 +223,31 @@ final class ServerConfigStore: ObservableObject {
         profiles.sort { $0.lastUsedAt > $1.lastUsedAt }
     }
 
+    private func snapshotFileURL() -> URL? {
+        guard let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
+            return nil
+        }
+        let dir = base.appendingPathComponent("Astrorder", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("server-config.v1.json")
+    }
+
     private func load() {
-        if defaults.object(forKey: voiceKeepAliveKey) != nil {
-            voiceBackgroundKeepAlive = defaults.bool(forKey: voiceKeepAliveKey)
+        isHydrating = true
+        defer { isHydrating = false }
+
+        if let fileURL = snapshotFileURL(),
+           let fileData = try? Data(contentsOf: fileURL),
+           let snap = try? JSONDecoder().decode(DiskSnapshot.self, from: fileData) {
+            profiles = snap.profiles
+            activeProfileID = snap.activeProfileID ?? snap.profiles.first?.id
+            voiceBackgroundKeepAlive = snap.voiceBackgroundKeepAlive
+            openMobileEntryByDefault = snap.openMobileEntryByDefault
+            if !profiles.isEmpty {
+                return
+            }
         }
-        if defaults.object(forKey: mobileEntryKey) != nil {
-            openMobileEntryByDefault = defaults.bool(forKey: mobileEntryKey)
-        }
+
         if let data = defaults.data(forKey: profilesKey),
            let decoded = try? JSONDecoder().decode([ServerProfile].self, from: data) {
             profiles = decoded
@@ -231,9 +257,16 @@ final class ServerConfigStore: ObservableObject {
         } else {
             activeProfileID = profiles.first?.id
         }
+        if defaults.object(forKey: voiceKeepAliveKey) != nil {
+            voiceBackgroundKeepAlive = defaults.bool(forKey: voiceKeepAliveKey)
+        }
+        if defaults.object(forKey: mobileEntryKey) != nil {
+            openMobileEntryByDefault = defaults.bool(forKey: mobileEntryKey)
+        }
     }
 
     private func persist() {
+        guard !isHydrating else { return }
         defaults.set(voiceBackgroundKeepAlive, forKey: voiceKeepAliveKey)
         defaults.set(openMobileEntryByDefault, forKey: mobileEntryKey)
         if let data = try? JSONEncoder().encode(profiles) {
@@ -243,6 +276,19 @@ final class ServerConfigStore: ObservableObject {
             defaults.set(id.uuidString, forKey: activeIDKey)
         } else {
             defaults.removeObject(forKey: activeIDKey)
+        }
+        defaults.synchronize()
+
+        if let fileURL = snapshotFileURL() {
+            let snap = DiskSnapshot(
+                profiles: profiles,
+                activeProfileID: activeProfileID,
+                voiceBackgroundKeepAlive: voiceBackgroundKeepAlive,
+                openMobileEntryByDefault: openMobileEntryByDefault
+            )
+            if let encoded = try? JSONEncoder().encode(snap) {
+                try? encoded.write(to: fileURL, options: .atomic)
+            }
         }
     }
 }
