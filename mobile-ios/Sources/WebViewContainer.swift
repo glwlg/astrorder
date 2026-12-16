@@ -126,6 +126,26 @@ final class WebViewController: ObservableObject {
         webView.evaluateJavaScript("window.dispatchEvent(new Event('astrorder:ios-scroll-top'));", completionHandler: nil)
     }
 
+    func dispatchMediaCommand(_ action: String) {
+        guard let webView else { return }
+        if let data = try? JSONSerialization.data(withJSONObject: ["action": action]),
+           let jsonStr = String(data: data, encoding: .utf8) {
+            let js = "window.dispatchEvent(new CustomEvent('astrorder:ios-media-command', { detail: \(jsonStr) }));"
+            webView.evaluateJavaScript(js, completionHandler: nil)
+        }
+    }
+
+    func dispatchShareInboxReceived(itemJSON: String?) {
+        guard let webView else { return }
+        let js: String
+        if let itemJSON, !itemJSON.isEmpty {
+            js = "window.dispatchEvent(new CustomEvent('astrorder:share-inbox-received', { detail: { item: \(itemJSON) } }));"
+        } else {
+            js = "window.dispatchEvent(new CustomEvent('astrorder:share-inbox-received', { detail: {} }));"
+        }
+        webView.evaluateJavaScript(js, completionHandler: nil)
+    }
+
     func setIdleTimerDisabled(_ disabled: Bool, appIsActive: Bool) {
         desiredIdleTimerDisabled = disabled
         UIApplication.shared.isIdleTimerDisabled = appIsActive && disabled
@@ -156,7 +176,7 @@ final class WebViewController: ObservableObject {
 
 struct WebViewContainer: UIViewRepresentable {
     let initialURL: URL
-    let trustedHost: String?
+    let trustedHosts: Set<String>
     let trustSelfSignedTLS: Bool
     let hideKeyboardAccessoryBar: Bool
     @ObservedObject var controller: WebViewController
@@ -165,7 +185,7 @@ struct WebViewContainer: UIViewRepresentable {
     let onOpenExternalURL: (URL) -> Void
     let onFileDownloaded: (URL) -> Void
     let onShareItems: ([Any]) -> Void
-    let onAudioKeepAliveHint: (Bool) -> Void
+    let onAudioKeepAliveHint: (Bool, String?, String?, Bool) -> Void
     let onIdleTimerChange: (Bool) -> Void
 
     func makeCoordinator() -> Coordinator {
@@ -313,7 +333,15 @@ struct WebViewContainer: UIViewRepresentable {
             openSettings: function() { post({ type: "openSettings" }); },
             scanQR: function() { post({ type: "scanQR" }); },
             signalReady: function() { post({ type: "ready" }); },
-            setAudioKeepAlive: function(enabled) { post({ type: "audioKeepAlive", enabled: Boolean(enabled) }); },
+            setAudioKeepAlive: function(enabled, meta) {
+              var payload = { type: "audioKeepAlive", enabled: Boolean(enabled) };
+              if (meta && typeof meta === "object") {
+                if (typeof meta.title === "string") payload.title = meta.title;
+                if (typeof meta.subtitle === "string") payload.subtitle = meta.subtitle;
+                if (typeof meta.paused === "boolean") payload.paused = meta.paused;
+              }
+              post(payload);
+            },
             setIdleTimerDisabled: function(disabled) { post({ type: "idleTimer", disabled: Boolean(disabled) }); },
             setBadge: function(count) { post({ type: "setBadge", count: Number(count) || 0 }); },
             haptic: function(style) { post({ type: "haptic", style: String(style || "light") }); },
@@ -604,7 +632,10 @@ struct WebViewContainer: UIViewRepresentable {
                     self.parent.controller.flushPendingNavigationIfReady()
                 case "audioKeepAlive":
                     let enabled = body["enabled"] as? Bool ?? true
-                    self.parent.onAudioKeepAliveHint(enabled)
+                    let title = body["title"] as? String
+                    let subtitle = body["subtitle"] as? String
+                    let paused = body["paused"] as? Bool ?? false
+                    self.parent.onAudioKeepAliveHint(enabled, title, subtitle, paused)
                 case "idleTimer":
                     let disabled = body["disabled"] as? Bool ?? false
                     self.parent.onIdleTimerChange(disabled)
@@ -744,7 +775,7 @@ struct WebViewContainer: UIViewRepresentable {
                 completion(false)
                 return
             }
-            let trustedHost = parent.trustedHost?.lowercased()
+            let trustedHosts = parent.trustedHosts
             let allowSelfSigned = parent.trustSelfSignedTLS
 
             webView.configuration.websiteDataStore.httpCookieStore.getAllCookies { cookies in
@@ -761,8 +792,8 @@ struct WebViewContainer: UIViewRepresentable {
                     }
                 }
 
-                let delegate = SelfSignedDownloadDelegate(
-                    trustedHost: trustedHost,
+                let delegate = TrustedHostsSessionDelegate(
+                    trustedHosts: trustedHosts,
                     trustSelfSigned: allowSelfSigned
                 )
                 let session = URLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
@@ -1041,11 +1072,10 @@ struct WebViewContainer: UIViewRepresentable {
         }
 
         private func isTrustedHost(_ candidate: String?) -> Bool {
-            guard let trusted = parent.trustedHost?.lowercased(), !trusted.isEmpty,
-                  let host = candidate?.lowercased(), !host.isEmpty else {
+            guard let host = candidate?.lowercased(), !host.isEmpty else {
                 return false
             }
-            return host == trusted
+            return parent.trustedHosts.contains(host)
         }
 
         private static func topViewController() -> UIViewController? {

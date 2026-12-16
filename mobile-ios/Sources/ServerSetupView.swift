@@ -5,6 +5,7 @@ struct ServerSetupView: View {
     @ObservedObject var store: ServerConfigStore
     @ObservedObject private var notificationManager = NotificationManager.shared
     @ObservedObject private var networkMonitor = NetworkMonitor.shared
+    @ObservedObject private var smartRoute = SmartRouteManager.shared
 
     let isSheet: Bool
     let currentURL: URL?
@@ -12,10 +13,13 @@ struct ServerSetupView: View {
     let onReload: (() -> Void)?
     let onGoHome: (() -> Void)?
     let onClearCache: ((Bool) -> Void)?
+    var onSmartRouteChanged: (() -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
 
     @State private var urlInput: String = ""
+    @State private var lanUrlInput: String = ""
+    @State private var activeLanEdit: String = ""
     @State private var nameInput: String = ""
     @State private var trustSelfSigned: Bool = false
     @State private var validationError: String? = nil
@@ -58,6 +62,7 @@ struct ServerSetupView: View {
             }
             .onAppear {
                 notificationManager.refreshStatus()
+                activeLanEdit = store.activeProfile?.lanURL ?? ""
             }
             .sheet(isPresented: $showQRScanner) {
                 QRScannerSheet { payload in
@@ -109,6 +114,11 @@ struct ServerSetupView: View {
                 .autocorrectionDisabled()
                 .submitLabel(.go)
                 .onSubmit { connectTypedServer() }
+
+            TextField("同 Wi-Fi 局域网加速地址（可选，如 192.168.1.50:30001）", text: $lanUrlInput)
+                .keyboardType(.URL)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
 
             TextField("备注名称（可选，如：家里电脑 / 公司节点）", text: $nameInput)
                 .textInputAutocapitalization(.never)
@@ -185,6 +195,12 @@ struct ServerSetupView: View {
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
+                            if let lan = profile.lanURL, !lan.isEmpty {
+                                Text("局域网加速：\(lan)")
+                                    .font(.caption2)
+                                    .foregroundStyle(.teal)
+                                    .lineLimit(1)
+                            }
                         }
                         Spacer()
                         if isActive {
@@ -279,6 +295,43 @@ struct ServerSetupView: View {
             }
 
             if let active = store.activeProfile {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("同 Wi-Fi 局域网自动加速")
+                            .font(.body)
+                        Spacer()
+                        Text(smartRoute.isUsingLAN ? "当前：局域网直连" : "当前：主地址")
+                            .font(.caption2.weight(.semibold))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background((smartRoute.isUsingLAN ? Color.teal : Color.secondary).opacity(0.14), in: Capsule())
+                            .foregroundStyle(smartRoute.isUsingLAN ? .teal : .secondary)
+                    }
+                    Text("绑定家里局域网 IP 后，连 Wi-Fi 自动 650ms 探测走局域网直连，出门切 5G 无缝回落公网穿透地址。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    HStack(spacing: 8) {
+                        TextField("例如：192.168.1.50:30001（留空清除）", text: $activeLanEdit)
+                            .keyboardType(.URL)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .textFieldStyle(.roundedBorder)
+                            .font(.footnote)
+                        Button("保存") {
+                            if store.updateLanURL(activeLanEdit, for: active.id) {
+                                activeLanEdit = store.activeProfile?.lanURL ?? ""
+                                statusBanner = activeLanEdit.isEmpty ? "已清除局域网加速地址" : "已绑定局域网加速地址，正在探测"
+                                onSmartRouteChanged?()
+                            } else {
+                                validationError = "局域网加速地址格式无效"
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                }
+                .padding(.vertical, 2)
+
                 Toggle(isOn: Binding(
                     get: { active.trustSelfSignedTLS },
                     set: { next in
@@ -412,12 +465,14 @@ struct ServerSetupView: View {
         guard let result = store.upsertAndActivate(
             rawInput: urlInput,
             customName: nameInput,
+            lanInput: lanUrlInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : lanUrlInput,
             trustSelfSignedTLS: trustSelfSigned
         ) else {
             validationError = "请输入有效的 http:// 或 https:// 星序地址"
             return
         }
         urlInput = ""
+        lanUrlInput = ""
         nameInput = ""
         onConnect(result.profile, result.launchURL)
         if isSheet {

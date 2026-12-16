@@ -68,9 +68,11 @@ struct AstrorderApp: App {
                 .onChange(of: scenePhase) { phase in
                     switch phase {
                     case .active:
+                        BackgroundTaskManager.shared.endIfNeeded()
                         NotificationManager.shared.refreshStatus()
                         BiometricLockManager.shared.handleSceneActive(enabled: serverStore.biometricLockEnabled)
                     case .background:
+                        BackgroundTaskManager.shared.beginShortKeepAlive()
                         BiometricLockManager.shared.handleSceneBackground(enabled: serverStore.biometricLockEnabled)
                     default:
                         break

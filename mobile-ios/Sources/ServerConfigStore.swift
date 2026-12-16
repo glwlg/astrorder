@@ -5,6 +5,7 @@ struct ServerProfile: Identifiable, Codable, Equatable {
     var id: UUID
     var name: String
     var baseURL: String
+    var lanURL: String?
     var trustSelfSignedTLS: Bool
     var lastUsedAt: Date
 
@@ -12,18 +13,32 @@ struct ServerProfile: Identifiable, Codable, Equatable {
         id: UUID = UUID(),
         name: String,
         baseURL: String,
+        lanURL: String? = nil,
         trustSelfSignedTLS: Bool = false,
         lastUsedAt: Date = Date()
     ) {
         self.id = id
         self.name = name
         self.baseURL = baseURL
+        self.lanURL = lanURL
         self.trustSelfSignedTLS = trustSelfSignedTLS
         self.lastUsedAt = lastUsedAt
     }
 
     var host: String? {
         URL(string: baseURL)?.host?.lowercased()
+    }
+
+    var lanHost: String? {
+        guard let lanURL, !lanURL.isEmpty else { return nil }
+        return URL(string: lanURL)?.host?.lowercased()
+    }
+
+    var trustedHosts: Set<String> {
+        var out = Set<String>()
+        if let h = host, !h.isEmpty { out.insert(h) }
+        if let lh = lanHost, !lh.isEmpty { out.insert(lh) }
+        return out
     }
 }
 
@@ -85,20 +100,22 @@ final class ServerConfigStore: ObservableObject {
         return profiles.first
     }
 
-    func entryURL(for profile: ServerProfile) -> URL? {
-        guard var components = URLComponents(string: profile.baseURL) else {
-            return URL(string: profile.baseURL)
+    func entryURL(for profile: ServerProfile, overrideOrigin: String? = nil) -> URL? {
+        let base = overrideOrigin ?? profile.baseURL
+        guard var components = URLComponents(string: base) else {
+            return URL(string: base)
         }
         if openMobileEntryByDefault && (components.path.isEmpty || components.path == "/") {
             components.path = "/mobile"
         }
-        return components.url ?? URL(string: profile.baseURL)
+        return components.url ?? URL(string: base)
     }
 
     @discardableResult
     func upsertAndActivate(
         rawInput: String,
         customName: String? = nil,
+        lanInput: String? = nil,
         trustSelfSignedTLS: Bool? = nil
     ) -> (profile: ServerProfile, launchURL: URL)? {
         guard let parsed = Self.parseInput(rawInput, defaultToMobile: openMobileEntryByDefault) else {
@@ -107,11 +124,15 @@ final class ServerConfigStore: ObservableObject {
 
         let trimmedName = customName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let resolvedName = trimmedName.isEmpty ? parsed.suggestedName : trimmedName
+        let parsedLan = lanInput.flatMap { Self.parseInput($0, defaultToMobile: false)?.origin }
 
         if let index = profiles.firstIndex(where: { $0.baseURL.caseInsensitiveCompare(parsed.origin) == .orderedSame }) {
             var existing = profiles[index]
             if !trimmedName.isEmpty {
                 existing.name = trimmedName
+            }
+            if let parsedLan, !parsedLan.isEmpty {
+                existing.lanURL = parsedLan
             }
             if let trust = trustSelfSignedTLS {
                 existing.trustSelfSignedTLS = trust
@@ -128,6 +149,7 @@ final class ServerConfigStore: ObservableObject {
         let created = ServerProfile(
             name: resolvedName,
             baseURL: parsed.origin,
+            lanURL: parsedLan,
             trustSelfSignedTLS: trustSelfSignedTLS ?? false,
             lastUsedAt: Date()
         )
@@ -152,6 +174,23 @@ final class ServerConfigStore: ObservableObject {
         guard let idx = profiles.firstIndex(where: { $0.id == profileID }) else { return }
         profiles[idx].trustSelfSignedTLS = enabled
         persist()
+    }
+
+    @discardableResult
+    func updateLanURL(_ rawInput: String?, for profileID: UUID) -> Bool {
+        guard let idx = profiles.firstIndex(where: { $0.id == profileID }) else { return false }
+        let trimmed = rawInput?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if trimmed.isEmpty {
+            profiles[idx].lanURL = nil
+            persist()
+            return true
+        }
+        guard let parsed = Self.parseInput(trimmed, defaultToMobile: false) else {
+            return false
+        }
+        profiles[idx].lanURL = parsed.origin
+        persist()
+        return true
     }
 
     func remove(id: UUID) {

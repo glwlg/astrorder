@@ -19,6 +19,7 @@ struct ContentView: View {
     @State private var networkBanner: NetworkBanner? = nil
     @State private var networkBannerTask: Task<Void, Never>? = nil
     @State private var backgroundedAt: Date? = nil
+    @State private var isVoiceRecordingActive = false
 
     var body: some View {
         ZStack {
@@ -117,6 +118,9 @@ struct ContentView: View {
                     webController.clearCache(includeCookiesAndStorage: resetAll) {
                         webController.reload()
                     }
+                },
+                onSmartRouteChanged: {
+                    evaluateSmartRoute(announceIfChanged: true)
                 }
             )
         }
@@ -168,6 +172,122 @@ struct ContentView: View {
             showQRScanner = true
         case .openSettings:
             showSettingsSheet = true
+        case .incomingFile(let fileURL):
+            handleIncomingSharedFile(fileURL)
+        case .incomingShareText(let title, let text, let url):
+            handleIncomingSharedText(title: title, text: text, url: url)
+        }
+    }
+
+    private func resolveCurrentOriginForUpload() -> URL? {
+        if let cur = webController.currentURL, let origin = SmartRouteManager.originString(of: cur), let u = URL(string: origin) {
+            return u
+        }
+        if let active = store.activeProfile {
+            return URL(string: SmartRouteManager.shared.activeOriginURL ?? active.baseURL)
+        }
+        return nil
+    }
+
+    private func handleIncomingSharedFile(_ fileURL: URL) {
+        guard let profile = store.activeProfile, let originURL = resolveCurrentOriginForUpload() else {
+            showTransientCapsule(text: "请先连接星序服务器后再转发文件", icon: "exclamationmark.triangle", positive: false)
+            return
+        }
+        showTransientCapsule(text: "正在转发文件到星序…", icon: "square.and.arrow.up", positive: true, durationNs: 10_000_000_000)
+        ShareIngestClient.ingestFile(
+            fileURL: fileURL,
+            baseOriginURL: originURL,
+            trustedHosts: profile.trustedHosts,
+            trustSelfSignedTLS: profile.trustSelfSignedTLS,
+            webView: webController.webView
+        ) { result in
+            if result.ok {
+                let gen = UINotificationFeedbackGenerator()
+                gen.notificationOccurred(.success)
+                showTransientCapsule(text: "已送入星序转发框", icon: "checkmark.circle.fill", positive: true)
+                webController.dispatchShareInboxReceived(itemJSON: result.itemJSON)
+            } else {
+                let gen = UINotificationFeedbackGenerator()
+                gen.notificationOccurred(.error)
+                showTransientCapsule(text: result.errorMessage ?? "文件转发失败", icon: "exclamationmark.triangle", positive: false, durationNs: 3_500_000_000)
+            }
+        }
+    }
+
+    private func handleIncomingSharedText(title: String?, text: String?, url: String?) {
+        guard let profile = store.activeProfile, let originURL = resolveCurrentOriginForUpload() else {
+            showTransientCapsule(text: "请先连接星序服务器后再转发内容", icon: "exclamationmark.triangle", positive: false)
+            return
+        }
+        showTransientCapsule(text: "正在转发内容到星序…", icon: "square.and.arrow.up", positive: true, durationNs: 8_000_000_000)
+        ShareIngestClient.ingestText(
+            title: title,
+            text: text,
+            url: url,
+            baseOriginURL: originURL,
+            trustedHosts: profile.trustedHosts,
+            trustSelfSignedTLS: profile.trustSelfSignedTLS,
+            webView: webController.webView
+        ) { result in
+            if result.ok {
+                let gen = UINotificationFeedbackGenerator()
+                gen.notificationOccurred(.success)
+                showTransientCapsule(text: "已送入星序转发框", icon: "checkmark.circle.fill", positive: true)
+                webController.dispatchShareInboxReceived(itemJSON: result.itemJSON)
+            } else {
+                let gen = UINotificationFeedbackGenerator()
+                gen.notificationOccurred(.error)
+                showTransientCapsule(text: result.errorMessage ?? "转发失败", icon: "exclamationmark.triangle", positive: false, durationNs: 3_500_000_000)
+            }
+        }
+    }
+
+    private func evaluateSmartRoute(announceIfChanged: Bool) {
+        guard let profile = store.activeProfile,
+              let lan = profile.lanURL, !lan.isEmpty,
+              !isVoiceRecordingActive else {
+            return
+        }
+        SmartRouteManager.shared.resolveOrigin(for: profile, interfaceType: networkMonitor.interfaceType) { chosenOrigin, usingLAN in
+            let currentOrigin = SmartRouteManager.originString(of: webController.currentURL)
+            guard currentOrigin?.caseInsensitiveCompare(chosenOrigin) != .orderedSame else {
+                return
+            }
+            if let swapped = SmartRouteManager.swapOrigin(
+                of: webController.currentURL,
+                to: chosenOrigin,
+                defaultToMobile: store.openMobileEntryByDefault
+            ) {
+                activeLaunchURL = swapped
+                webController.load(url: swapped)
+                if announceIfChanged {
+                    showTransientCapsule(
+                        text: usingLAN ? "已切换至局域网极速直连" : "已切换至公网穿透通道",
+                        icon: usingLAN ? "bolt.horizontal.fill" : "globe",
+                        positive: true
+                    )
+                }
+            }
+        }
+    }
+
+    private func showTransientCapsule(text: String, icon: String, positive: Bool, durationNs: UInt64 = 2_400_000_000) {
+        networkBannerTask?.cancel()
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+            networkBanner = NetworkBanner(text: text, icon: icon, isOnline: positive)
+        }
+        networkBannerTask = Task {
+            try? await Task.sleep(nanoseconds: durationNs)
+            if !Task.isCancelled {
+                await MainActor.run {
+                    withAnimation(.easeOut(duration: 0.25)) {
+                        if networkBanner?.text == text {
+                            networkBanner = nil
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -187,6 +307,10 @@ struct ContentView: View {
             webController.navigateToPath(pending)
         }
 
+        AudioSessionManager.shared.onRemoteMediaCommand = { action in
+            webController.dispatchMediaCommand(action)
+        }
+
         DeepLinkRouter.shared.onRouteAction = { action in
             handleRouteAction(action)
         }
@@ -197,10 +321,16 @@ struct ContentView: View {
         networkMonitor.onNetworkChanged = { online, iface, recoveredFromOffline in
             webController.notifyNetworkChanged(online: online, interfaceType: iface)
             showNetworkStatusBanner(online: online, interfaceType: iface, recovered: recoveredFromOffline)
+            if online {
+                evaluateSmartRoute(announceIfChanged: true)
+            }
             if recoveredFromOffline && webController.loadError != nil {
                 webController.reload()
             }
         }
+
+        // Initial fast LAN probe on launch when connected to Wi-Fi
+        evaluateSmartRoute(announceIfChanged: false)
     }
 
     private func showNetworkStatusBanner(online: Bool, interfaceType: String, recovered: Bool) {
@@ -253,7 +383,7 @@ struct ContentView: View {
 
                 WebViewContainer(
                     initialURL: url,
-                    trustedHost: profile.host,
+                    trustedHosts: profile.trustedHosts,
                     trustSelfSignedTLS: profile.trustSelfSignedTLS,
                     hideKeyboardAccessoryBar: store.hideKeyboardAccessoryBar,
                     controller: webController,
@@ -268,8 +398,14 @@ struct ContentView: View {
                     onShareItems: { items in
                         sharePayload = SharePayload(items: items)
                     },
-                    onAudioKeepAliveHint: { enabled in
-                        AudioSessionManager.shared.setVoiceFeatureActive(enabled)
+                    onAudioKeepAliveHint: { enabled, title, subtitle, paused in
+                        isVoiceRecordingActive = enabled
+                        AudioSessionManager.shared.setVoiceFeatureActive(
+                            enabled,
+                            title: title,
+                            subtitle: subtitle,
+                            paused: paused
+                        )
                     },
                     onIdleTimerChange: { disabled in
                         webController.setIdleTimerDisabled(disabled, appIsActive: scenePhase == .active)
