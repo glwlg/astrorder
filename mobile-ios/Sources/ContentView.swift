@@ -20,6 +20,7 @@ struct ContentView: View {
     @State private var networkBannerTask: Task<Void, Never>? = nil
     @State private var backgroundedAt: Date? = nil
     @State private var isVoiceRecordingActive = false
+    @State private var queuedIncomingActions: [DeepLinkRouter.RouteAction] = []
 
     var body: some View {
         ZStack {
@@ -93,6 +94,18 @@ struct ContentView: View {
             if rendered {
                 withAnimation(.easeOut(duration: 0.24)) {
                     launchVeilDismissed = true
+                }
+                if !queuedIncomingActions.isEmpty {
+                    let pending = queuedIncomingActions
+                    queuedIncomingActions.removeAll()
+                    Task {
+                        try? await Task.sleep(nanoseconds: 450_000_000)
+                        await MainActor.run {
+                            for action in pending {
+                                handleRouteAction(action)
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -173,8 +186,16 @@ struct ContentView: View {
         case .openSettings:
             showSettingsSheet = true
         case .incomingFile(let fileURL):
+            if !webController.hasRenderedFirstFrame {
+                queuedIncomingActions.append(.incomingFile(fileURL))
+                return
+            }
             handleIncomingSharedFile(fileURL)
         case .incomingShareText(let title, let text, let url):
+            if !webController.hasRenderedFirstFrame {
+                queuedIncomingActions.append(.incomingShareText(title: title, text: text, url: url))
+                return
+            }
             handleIncomingSharedText(title: title, text: text, url: url)
         }
     }

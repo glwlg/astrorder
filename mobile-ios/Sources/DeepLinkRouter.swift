@@ -18,6 +18,9 @@ final class DeepLinkRouter: ObservableObject {
     @Published private(set) var pendingAction: RouteAction? = nil
     var onRouteAction: ((RouteAction) -> Void)?
 
+    private var lastHandledURLKey: String? = nil
+    private var lastHandledURLTime: Date = .distantPast
+
     private init() {}
 
     func dispatch(_ action: RouteAction) {
@@ -41,6 +44,14 @@ final class DeepLinkRouter: ObservableObject {
     /// - astrorder://open?path=/mobile/chat/abc
     @discardableResult
     func handleURL(_ url: URL) -> Bool {
+        let dedupKey = url.isFileURL ? url.standardizedFileURL.path : url.absoluteString
+        let now = Date()
+        if dedupKey == lastHandledURLKey && now.timeIntervalSince(lastHandledURLTime) < 2.5 {
+            return true
+        }
+        lastHandledURLKey = dedupKey
+        lastHandledURLTime = now
+
         if url.isFileURL {
             if let staged = Self.stageIncomingFile(url) {
                 dispatch(.incomingFile(staged))

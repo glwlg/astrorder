@@ -12,6 +12,23 @@ final class AstrorderSceneDelegate: NSObject, UIWindowSceneDelegate {
                 DeepLinkRouter.shared.handleShortcutItem(shortcutItem)
             }
         }
+        if !connectionOptions.urlContexts.isEmpty {
+            let urls = connectionOptions.urlContexts.map(\.url)
+            Task { @MainActor in
+                for url in urls {
+                    DeepLinkRouter.shared.handleURL(url)
+                }
+            }
+        }
+    }
+
+    func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {
+        let urls = URLContexts.map(\.url)
+        Task { @MainActor in
+            for url in urls {
+                DeepLinkRouter.shared.handleURL(url)
+            }
+        }
     }
 
     func windowScene(
@@ -35,6 +52,17 @@ final class AstrorderAppDelegate: NSObject, UIApplicationDelegate {
         let config = UISceneConfiguration(name: nil, sessionRole: connectingSceneSession.role)
         config.delegateClass = AstrorderSceneDelegate.self
         return config
+    }
+
+    func application(
+        _ app: UIApplication,
+        open url: URL,
+        options: [UIApplication.OpenURLOptionsKey: Any] = [:]
+    ) -> Bool {
+        Task { @MainActor in
+            DeepLinkRouter.shared.handleURL(url)
+        }
+        return true
     }
 }
 
