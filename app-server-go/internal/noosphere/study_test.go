@@ -47,14 +47,14 @@ func TestStudyInterpreter(t *testing.T) {
 		t.Fatal("oversize input")
 	}
 	p := studyProposal{Kind: "formula", Method: "差值", Limits: "测试", Program: "x-y", Cases: []studyCase{{Input: new("3,2"), Want: new("2")}}}
-	if status, results, err := p.verify(ctx, false); err != nil || status != "未授权实验 · 未执行" || results != nil {
+	if status, results, err := p.verify(ctx, false, false); err != nil || status != "未授权实验 · 未执行" || results != nil {
 		t.Fatal(status, results, err)
 	}
-	if status, results, err := p.verify(ctx, true); err != nil || status != "样例失败" || results[0] != "1" {
+	if status, results, err := p.verify(ctx, true, false); err != nil || status != "样例失败" || results[0] != "1" {
 		t.Fatal(status, results, err)
 	}
 	missing := studyProposal{Kind: "extract", Method: "提取", Limits: "测试", Program: "x", Cases: []studyCase{{Input: new("abc")}}}
-	if _, _, err := missing.verify(ctx, true); err == nil {
+	if _, _, err := missing.verify(ctx, true, false); err == nil {
 		t.Fatal("missing expectation must not count as a passing negative case")
 	}
 	for _, kind := range []string{"note", "source"} {
@@ -62,13 +62,28 @@ func TestStudyInterpreter(t *testing.T) {
 		if kind == "source" {
 			work.Program = "<script>throw Error()</script>"
 		}
-		if _, results, err := work.verify(ctx, true); err != nil || results != nil {
+		if _, results, err := work.verify(ctx, true, false); err != nil || results != nil {
 			t.Fatal(kind, results, err)
 		}
 	}
+	// Native Agent may submit real executed prototypes/experiments; plain HTTP models cannot spoof them.
+	exp := studyProposal{Kind: "experiment", Method: "实测脚本验证", Limits: "仅针对合成数据", Program: "python3 check.py", Output: "PASS 6/6"}
+	if _, _, err := exp.verify(ctx, true, false); err == nil {
+		t.Fatal("plain HTTP model must not be allowed to submit kind=experiment")
+	}
+	if status, results, err := exp.verify(ctx, false, true); err != nil || status != "Agent 实测验证" || results != nil {
+		t.Fatalf("native agent experiment failed: status=%q results=%v err=%v", status, results, err)
+	}
+	srcVerified := studyProposal{Kind: "source", Method: "静态校验器", Limits: "未覆盖动态文案", Program: "func check() {}", Output: "ok"}
+	if _, _, err := srcVerified.verify(ctx, true, false); err == nil {
+		t.Fatal("plain HTTP model must not attach output to source")
+	}
+	if status, _, err := srcVerified.verify(ctx, false, true); err != nil || status != "源码原型 · Agent 已验" {
+		t.Fatalf("native agent source+output failed: status=%q err=%v", status, err)
+	}
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
-	if _, _, err := p.verify(cancelled, true); !errors.Is(err, context.Canceled) {
+	if _, _, err := p.verify(cancelled, true, false); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
 }

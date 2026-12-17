@@ -232,6 +232,9 @@ type OverviewStats struct {
 	DueDecisionCount      int                `json:"due_decision_count,omitempty"`
 	PendingPreFlightCount int                `json:"pending_preflight_count,omitempty"`
 	OpenLoopCount         int                `json:"open_loop_count,omitempty"`
+	UnreadSelfMessages    int                `json:"unread_self_messages,omitempty"`
+	SelfDraftCount        int                `json:"self_draft_count,omitempty"`
+	SelfLatestThoughtAt   int64              `json:"self_latest_thought_at,omitempty"`
 }
 
 // CrossRealmScheduleHint carries a privacy-safe, title-and-date-only time conflict hint

@@ -50,14 +50,24 @@ func (a *selfAttention) endRun(state string) {
 // controller can stop the exact turn it saw start without awaiting HTTP.
 func (h *Handler) startSelfTurn(ctx context.Context, s *selfSession, idx int) (context.Context, context.CancelFunc) {
 	a := &s.attention
-	if idx >= 0 && a.Topics[idx].AgentSession != "" {
-		run := privateRun{Session: a.Topics[idx].AgentSession, ID: rand.Text(), Generation: s.Generation, TopicID: a.Topics[idx].ID, Started: a.LastRun, Requests: 1, State: "running"}
-		if a.Topics[idx].PublicQuery != "" {
-			run.Tool = "search"
+	if idx >= 0 {
+		t := &a.Topics[idx]
+		if t.AgentSession == "" && a.Study && a.Limit >= 2 && t.Research && !t.NoStudy && t.Page == "" && t.PublicQuery == "" && t.SignalRef == "" {
+			t.AgentSession = rand.Text()
 		}
-		a.Runs = append([]privateRun{run}, a.Runs[:min(len(a.Runs), 7)]...)
+		if t.AgentSession != "" {
+			run := privateRun{Session: t.AgentSession, ID: rand.Text(), Generation: s.Generation, TopicID: t.ID, Started: a.LastRun, Requests: 1, State: "running"}
+			if t.PublicQuery != "" {
+				run.Tool = "search"
+			}
+			a.Runs = append([]privateRun{run}, a.Runs[:min(len(a.Runs), 7)]...)
+		}
 	}
-	ctx, cancel := context.WithTimeout(ctx, selfTurnTimeout)
+	timeout := selfTurnTimeout
+	if strings.TrimSpace(a.AgentID) != "" {
+		timeout = selfNativeTurnTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	h.bgMu.Lock()
 	h.turnBase, h.turnCancel = s.Revision, cancel
 	h.bgMu.Unlock()
@@ -92,7 +102,7 @@ func (h *Handler) changePrivateAgent(ctx context.Context, s *selfSession, in sel
 		t.AgentSession = ""
 		return nil
 	}
-	if !a.Enabled || !a.Study || a.Running || s.Paused || t.AgentSession != "" || !t.Research || t.NoStudy || t.Page != "" || t.SignalRef != "" || a.Limit < 2 {
+	if !a.Enabled || !a.Study || a.activeRun() != nil || s.Paused || !t.Research || t.NoStudy || t.Page != "" || t.SignalRef != "" || a.Limit < 2 {
 		return ErrInvalidInput
 	}
 	if err := h.repo.selfEvidence(ctx, s); err != nil {
@@ -104,7 +114,9 @@ func (h *Handler) changePrivateAgent(ctx context.Context, s *selfSession, in sel
 	if h.repo.ensureSelfWorkspace() != nil {
 		return errStudyFile
 	}
-	t.AgentSession = rand.Text()
+	if t.AgentSession == "" {
+		t.AgentSession = rand.Text()
+	}
 	t.Draft, t.DraftAt = "", 0
 	if !t.Snoozed {
 		t.Due = h.repo.now().Unix()

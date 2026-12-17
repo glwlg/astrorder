@@ -192,12 +192,13 @@ WHERE s.id=? ORDER BY s.row_id DESC LIMIT 1`, sessionID)
 	return sessionWire(row)
 }
 
-// ListSessions returns sessions newest-first; an empty agentID lists all agents.
+// ListSessions returns public sessions newest-first; an empty agentID lists all agents.
+// Private Noosphere digital twin chamber sessions (native_kind='noosphere_self') are excluded.
 func (s *Store) ListSessions(ctx context.Context, agentID string) ([]map[string]any, error) {
-	query := sessionSelectJoin
-	args := []any{}
+	query := sessionSelectJoin + " WHERE COALESCE(s.native_kind, '') != ?"
+	args := []any{PrivateNoosphereSelfKind}
 	if agentID != "" {
-		query += " WHERE s.agent_id=?"
+		query += " AND s.agent_id=?"
 		args = append(args, agentID)
 	}
 	query += " ORDER BY s.updated_at DESC,s.row_id DESC"

@@ -253,6 +253,8 @@ type FlagshipEvalResult struct {
 	RecommendedOptionID    string   `json:"recommended_option_id,omitempty"`
 	RecommendedOptionLabel string   `json:"recommended_option_label,omitempty"`
 	RecommendedAction      string   `json:"recommended_action,omitempty"`
+	WaitCondition          string   `json:"wait_condition,omitempty"`
+	PreconditionMet        *bool    `json:"precondition_met,omitempty"`
 	Recommendation         string   `json:"recommendation,omitempty"`
 	DraftInput             string   `json:"draft_input,omitempty"`
 	DraftReason            string   `json:"draft_reason,omitempty"`

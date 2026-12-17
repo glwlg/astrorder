@@ -80,6 +80,10 @@
   border-inline-start-color: var(--dc-teal);
 }
 
+.noo-dc-card.is-wait {
+  border-inline-start-color: var(--dc-mustard);
+}
+
 .noo-dc-card.is-review,
 .noo-dc-card.is-dispatch {
   border-inline-start-color: var(--dc-cobalt);
@@ -157,6 +161,11 @@
 .noo-dc-status-pill.is-pending {
   background: var(--dc-orange-soft);
   color: var(--dc-orange);
+}
+
+.noo-dc-status-pill.is-wait {
+  background: var(--dc-mustard-soft);
+  color: var(--dc-mustard);
 }
 
 .noo-dc-status-pill.is-danger,
@@ -986,6 +995,90 @@ button.noo-dc-auto-hint:hover {
 .noo-dc-receipt-detail {
   line-height: 1.5;
   overflow-wrap: anywhere;
+}
+
+.noo-dc-judgment.is-wait {
+  border-color: color-mix(in oklab, var(--dc-mustard) 36%, var(--dc-hairline));
+  background: var(--dc-mustard-soft);
+}
+
+.noo-dc-defer-strip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 9px;
+  border-radius: 7px;
+  background: var(--dc-surface);
+  border: 1px solid color-mix(in oklab, var(--dc-mustard) 32%, var(--dc-hairline));
+  color: var(--dc-mustard);
+  font-size: 11.5px;
+  font-weight: 550;
+  line-height: 1.4;
+}
+
+.noo-dc-defer-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in oklab, var(--dc-mustard) 40%, var(--dc-hairline));
+  background: var(--dc-surface-subtle);
+}
+
+.noo-dc-defer-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.noo-dc-defer-chip {
+  display: inline-flex;
+  align-items: center;
+  min-height: 26px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--dc-hairline);
+  background: var(--dc-surface);
+  color: var(--dc-ink-muted);
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease;
+}
+
+.noo-dc-defer-chip:hover,
+.noo-dc-defer-chip.is-active {
+  border-color: color-mix(in oklab, var(--dc-mustard) 55%, var(--dc-hairline));
+  background: var(--dc-mustard-soft);
+  color: var(--dc-mustard);
+}
+
+.noo-dc-defer-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.noo-dc-defer-row .noo-dc-input {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+.noo-dc-btn.is-wait-confirm {
+  background: var(--dc-mustard);
+  border-color: var(--dc-mustard);
+  color: #ffffff;
+}
+
+.noo-dc-btn.is-wait-confirm:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+
+.noo-dc-defer-trigger.is-active {
+  border-color: color-mix(in oklab, var(--dc-mustard) 50%, var(--dc-hairline));
+  background: var(--dc-mustard-soft);
+  color: var(--dc-mustard);
 }
 
 .noo-dc-card button:focus-visible,

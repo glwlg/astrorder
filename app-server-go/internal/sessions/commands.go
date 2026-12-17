@@ -2,6 +2,7 @@ package sessions
 
 import (
 	"astrorder.dev/app-server/internal/noosphere"
+	"astrorder.dev/app-server/internal/store"
 	pb "astrorder.dev/contracts/gen/go/astrorder/sessiond/v1"
 	"context"
 	"encoding/json"
@@ -74,7 +75,7 @@ func (h *Handler) Submit(ctx context.Context, payload map[string]any) (map[strin
 	if err != nil {
 		return nil, err
 	}
-	if session == nil {
+	if session == nil || store.IsPrivateNoosphereSelfSession(session) {
 		return nil, commandFailure(404, "Session was not found")
 	}
 	agent, err := h.store.GetAgent(ctx, aid)
@@ -187,7 +188,7 @@ func (h *Handler) submitStored(ctx context.Context, command map[string]any) (map
 	if err != nil {
 		return nil, err
 	}
-	if session == nil {
+	if session == nil || store.IsPrivateNoosphereSelfSession(session) {
 		return nil, commandFailure(404, "Session was not found")
 	}
 	ref := buildSessionRef(aid, sid, stringValue(session, "connection_id"))

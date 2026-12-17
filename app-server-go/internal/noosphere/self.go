@@ -35,9 +35,10 @@ type selfSession struct {
 	Facts        []selfFact        `json:"facts"`
 	Reflection   *selfReflection   `json:"reflection,omitempty"`
 	Stale        bool              `json:"stale"`
-	Model        string            `json:"model,omitempty"`
-	Preview      string            `json:"preview,omitempty"`
-	Activity     *selfActivity     `json:"activity,omitempty"`
+	Model           string            `json:"model,omitempty"`
+	Preview         string            `json:"preview,omitempty"`
+	AvailableAgents []selfAgentOption `json:"available_agents,omitempty"`
+	Activity        *selfActivity     `json:"activity,omitempty"`
 	attention    selfAttention
 	attentionRaw string
 	scopeLost    bool
@@ -59,8 +60,13 @@ type selfReflection struct {
 }
 
 type selfAction struct {
-	flowRealm    string
-	PublicQuery  string   `json:"public_query"`
+	flowRealm     string
+	AgentID       string   `json:"agent_id"`
+	AgentProvider string   `json:"agent_provider"`
+	AgentModel    string   `json:"agent_model"`
+	AgentEffort   string   `json:"agent_effort"`
+	ApprovalMode  string   `json:"approval_mode"`
+	PublicQuery   string   `json:"public_query"`
 	AgentSession string   `json:"agent_session"`
 	Senses       []string `json:"senses"`
 	GoalRef      string   `json:"goal_ref"`
@@ -82,6 +88,7 @@ type selfAction struct {
 }
 
 var errSelfConflict = errors.New("心室状态或资料已变化，请刷新后重试")
+var errSelfBusy = errors.New("分身正在后台思考，请等待本轮结束或先暂停后再操作")
 
 const selfIdentityGuide = `# 识海 · 心室
 
@@ -268,9 +275,27 @@ func (r *Repository) selfEvidence(ctx context.Context, s *selfSession) error {
 	return nil
 }
 
-// Bind consent to the displayed input and exact endpoint, never to a fallback Agent.
+// Bind consent to the displayed input and exact endpoint (or explicitly bound native Agent).
 func (r *Repository) selfModel(ctx context.Context, s *selfSession) (aiprovider.ResolvedModel, bool) {
-	m := resolveDefaultHelperLLM(ctx, r.store)
+	if strings.TrimSpace(s.attention.AgentID) != "" {
+		return r.resolveSelfNativeAgentModel(ctx, s)
+	}
+	var m aiprovider.ResolvedModel
+	if pid := strings.TrimSpace(s.attention.AgentProvider); pid != "" {
+		resolved, ok := aiprovider.Resolve(ctx, r.store, pid, strings.TrimSpace(s.attention.AgentModel))
+		if !ok {
+			return resolved, false
+		}
+		m = resolved
+	} else {
+		m = resolveDefaultHelperLLM(ctx, r.store)
+		if ov := strings.TrimSpace(s.attention.AgentModel); ov != "" {
+			m.Model = ov
+		}
+	}
+	if eff := strings.TrimSpace(s.attention.AgentEffort); eff != "" {
+		m.Reasoning = eff
+	}
 	if m.ProviderID == "" || m.Model == "" || llmcompat.NormalizeProtocol(m.Protocol) == llmcompat.ProtocolAgent || !isHelperModelCallable(m) {
 		return m, false
 	}
@@ -279,7 +304,10 @@ func (r *Repository) selfModel(ctx context.Context, s *selfSession) (aiprovider.
 		return m, false
 	}
 	s.Model = m.ProviderName + " · " + m.Model
-	s.modelKey = fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join([]string{m.ProviderID, m.Protocol, m.BaseURL, m.Model}, "\x00"))))
+	if strings.TrimSpace(m.Reasoning) != "" && strings.TrimSpace(s.attention.AgentEffort) != "" {
+		s.Model += " (" + strings.TrimSpace(m.Reasoning) + ")"
+	}
+	s.modelKey = fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join([]string{m.ProviderID, m.Protocol, m.BaseURL, m.Model, strings.TrimSpace(m.Reasoning)}, "\x00"))))
 	scope, _ := json.Marshal([]any{s.attention.Senses, s.Signals})
 	s.Preview = fmt.Sprintf("%x", sha256.Sum256(append([]byte(s.evidenceHash+s.modelKey), scope...)))
 	return m, true
@@ -370,6 +398,8 @@ func (h *Handler) handleSelf(w http.ResponseWriter, req *http.Request) {
 		if err := h.updateSelf(ctx, in); err != nil {
 			status, detail := 500, "心室操作失败，请检查本机数据目录和数据库"
 			switch {
+			case errors.Is(err, errSelfBusy):
+				status, detail = 409, errSelfBusy.Error()
 			case errors.Is(err, errSelfConflict):
 				status, detail = 409, errSelfConflict.Error()
 			case errors.Is(err, ErrInvalidInput):
@@ -396,6 +426,7 @@ func (h *Handler) handleSelf(w http.ResponseWriter, req *http.Request) {
 		writeJSON(w, 200, s.mindstream(req.URL.Query().Get("realm_id"), h.repo.now().Unix()))
 		return
 	}
+	s.AvailableAgents = h.repo.listAvailableSelfAgents(ctx)
 	if s.Generation > 0 {
 		if !s.Paused && !s.Stale {
 			h.repo.selfModel(ctx, &s)
@@ -417,15 +448,30 @@ func (h *Handler) handleSelf(w http.ResponseWriter, req *http.Request) {
 
 var errSelfModel = errors.New("心室模型调用失败")
 
+func isConcurrentSelfAction(action string) bool {
+	switch action {
+	case "allow_agent", "remember", "revisit", "snooze", "reopen", "continue", "watch_goal",
+		"research", "search", "keep_artifact", "delete_artifact",
+		"allow_messages", "allow_study", "allow_experiments":
+		return true
+	default:
+		return false
+	}
+}
+
 func (h *Handler) updateSelf(ctx context.Context, in selfAction) (err error) {
-	// One app handler per owner. Pause must be able to fence a running turn.
+	// One app handler per owner. Pause and non-blocking topic/preference edits
+	// must not fail with 409 just because a background thinking turn is in flight.
+	concurrentEdit := isConcurrentSelfAction(in.Action)
 	switch in.Action {
 	case "pause", "disable", "release", "mute_messages", "quiet", "stop_study", "stop_experiments", "stop_research", "feedback", "set_senses", "stop_agent", "stop_review":
 	default:
-		if !h.selfMu.TryLock() {
-			return errSelfConflict
+		if !concurrentEdit {
+			if !h.selfMu.TryLock() {
+				return errSelfBusy
+			}
+			defer h.selfMu.Unlock()
 		}
-		defer h.selfMu.Unlock()
 	}
 	r := h.repo
 	s, err := r.loadSelf(ctx)
@@ -436,6 +482,10 @@ func (h *Handler) updateSelf(ctx context.Context, in selfAction) (err error) {
 	base, cancel := h.turnBase, h.turnCancel
 	h.bgMu.Unlock()
 	run := s.attention.activeRun()
+	if concurrentEdit && run != nil {
+		// Strict private-tool fence: never mutate snapshot mid-tool-verification.
+		return errSelfBusy
+	}
 	reservations := 1
 	if run != nil {
 		reservations = run.Requests
@@ -446,7 +496,7 @@ func (h *Handler) updateSelf(ctx context.Context, in selfAction) (err error) {
 		stop := in.Action == "pause" || in.Action == "disable" || (in.Action == "stop_review" && s.attention.Trigger == "长期反思" && s.attention.Running)
 		active := cancel != nil && s.Revision == base+reservations && *in.Revision >= base && *in.Revision < s.Revision
 		grant := (in.Action == "stop_agent" || in.Action == "stop_research") && run != nil && run.Session == in.AgentSession && run.TopicID == in.TopicID && *in.Revision >= 0 && *in.Revision < s.Revision
-		if !(stop && active) && !grant {
+		if !((stop || concurrentEdit) && active) && !grant {
 			return errSelfConflict
 		}
 	}
@@ -469,10 +519,94 @@ func (h *Handler) updateSelf(ctx context.Context, in selfAction) (err error) {
 		if err := h.changePrivateAgent(ctx, &s, in); err != nil {
 			return err
 		}
+	case "set_agent":
+		if s.attention.Running {
+			return errSelfConflict
+		}
+		targetID := strings.TrimSpace(in.AgentID)
+		targetProv := strings.TrimSpace(in.AgentProvider)
+		targetModel := strings.TrimSpace(in.AgentModel)
+		targetEffort := strings.TrimSpace(in.AgentEffort)
+		targetPerm, permOK := normalizeSelfApprovalMode(in.ApprovalMode)
+		if !permOK {
+			return ErrInvalidInput
+		}
+		oldAgentID, oldSessionID := s.attention.AgentID, s.attention.NativeSession
+		oldProv, oldModel, oldEffort, oldPerm := s.attention.AgentProvider, s.attention.AgentModel, s.attention.AgentEffort, s.attention.ApprovalMode
+		engineChanged := oldAgentID != targetID
+		configChanged := engineChanged || oldProv != targetProv || oldModel != targetModel || oldEffort != targetEffort || oldPerm != targetPerm
+
+		if targetID == "" {
+			s.attention.AgentID, s.attention.AgentKind, s.attention.AgentName, s.attention.NativeSession = "", "", "", ""
+			s.attention.AgentProvider, s.attention.AgentModel, s.attention.AgentEffort, s.attention.ApprovalMode = targetProv, targetModel, targetEffort, ""
+			if targetProv != "" {
+				if _, ok := r.selfModel(ctx, &s); !ok {
+					return ErrInvalidInput
+				}
+			}
+			if oldAgentID != "" {
+				s.Reflection = nil
+			}
+			r.closeNativeSelfSession(ctx, oldAgentID, oldSessionID)
+			if s.attention.Enabled {
+				if _, ok := r.selfModel(ctx, &s); ok {
+					s.attention.Binding = s.modelKey
+					s.attention.Status = "已更新 HTTP 模型配置"
+				} else {
+					s.attention.Enabled, s.attention.Binding = false, ""
+					s.attention.Status = "已切回 HTTP 模型，当前模型不可用"
+				}
+			} else {
+				s.attention.Status = "已更新 HTTP 模型配置"
+			}
+		} else {
+			agent, aErr := r.store.GetAgent(ctx, targetID)
+			if aErr != nil || agent == nil {
+				return ErrInvalidInput
+			}
+			rawKind, _ := agent["kind"].(string)
+			kind := canonicalSelfAgentKind(rawKind)
+			if kind == "" {
+				return ErrInvalidInput
+			}
+			connID, _ := agent["connection_id"].(string)
+			if _, wsErr := r.ensureSelfAgentWorkspace(ctx, connID); wsErr != nil {
+				return errStudyFile
+			}
+			if configChanged && oldAgentID != "" && oldSessionID != "" {
+				r.closeNativeSelfSession(ctx, oldAgentID, oldSessionID)
+				s.attention.NativeSession = ""
+			}
+			if engineChanged {
+				s.Reflection = nil
+			}
+			s.attention.AgentID = targetID
+			s.attention.AgentKind = kind
+			s.attention.AgentName = selfAgentDisplayName(agent, targetID)
+			s.attention.AgentProvider = targetProv
+			s.attention.AgentModel = targetModel
+			s.attention.AgentEffort = targetEffort
+			if targetPerm == "" {
+				targetPerm = "auto"
+			}
+			s.attention.ApprovalMode = targetPerm
+			if s.attention.Enabled {
+				if _, ok := r.selfModel(ctx, &s); ok {
+					s.attention.Binding = s.modelKey
+					s.attention.Status = "已更新原生 Agent 模型与权限"
+				} else {
+					s.attention.Enabled, s.attention.Binding = false, ""
+					s.attention.Status = "已切换为原生 Agent 引擎"
+				}
+			} else {
+				s.attention.Status = "已配置原生 Agent 引擎，可直接开启自主思考"
+			}
+		}
 	case "initialize", "refresh", "rotate":
 		if s.attention.Running {
 			return errSelfConflict
 		}
+		oldAgentID, oldSessionID := s.attention.AgentID, s.attention.NativeSession
 		if in.Action != "rotate" {
 			s.Realms = slices.Clone(in.Realms)
 			if s.Realms == nil {
@@ -492,6 +626,7 @@ func (h *Handler) updateSelf(ctx context.Context, in selfAction) (err error) {
 				}
 			}
 		}
+		s.attention.NativeSession = ""
 		s.Generation++
 		if err := r.selfEvidence(ctx, &s); err != nil {
 			return err
@@ -502,7 +637,13 @@ func (h *Handler) updateSelf(ctx context.Context, in selfAction) (err error) {
 		if err := r.ensureSelfWorkspace(); err != nil {
 			return err
 		}
-		return r.saveSelf(ctx, &s, true)
+		if err := r.saveSelf(ctx, &s, true); err != nil {
+			return err
+		}
+		if oldAgentID != "" && oldSessionID != "" {
+			r.closeNativeSelfSession(ctx, oldAgentID, oldSessionID)
+		}
+		return nil
 	case "set_senses":
 		if in.Senses == nil || !validSenses(in.Senses) {
 			return ErrInvalidInput
@@ -565,6 +706,7 @@ func (h *Handler) updateSelf(ctx context.Context, in selfAction) (err error) {
 		if err := r.saveSelf(ctx, &s, false); err != nil {
 			return err
 		}
+		turnCtx = withSelfNativeTurn(turnCtx, &s, false)
 		if err := r.reflectSelf(turnCtx, &s, model); err != nil {
 			if errors.Is(turnCtx.Err(), context.Canceled) {
 				return errSelfConflict

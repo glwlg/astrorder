@@ -25,24 +25,26 @@ describe('TurnMinimap', () => {
     vi.restoreAllMocks()
   })
 
-  it('classifies user, activity pack, code reply, and pending approvals accurately', () => {
+  it('includes only user messages and omits assistant replies, tool steps, and compaction notices', () => {
     const messages = [
       msg('m1', 'user', 'message', '分析系统架构'),
       msg('m2', 'tool', 'tool', 'read_file'),
       msg('m3', 'assistant', 'message', '这是修复：\n```ts\nconst x = 1\n```'),
+      msg('m4', 'user', 'message', '继续优化性能'),
     ]
-    const packs = new Map<number, Message[]>([[1, [messages[1]]]])
-    const nodes = buildMinimapNodes(messages, packs, [
-      { id: 'a1', agent_id: 'codex', session_id: 's1', title: '执行测试', detail: '', state: 'pending', target_id: null, data: {} },
+    const nodes = buildMinimapNodes(messages)
+    expect(nodes.map((n) => ({ id: n.id, label: n.label, preview: n.preview }))).toEqual([
+      { id: 'm1', label: '我的消息 · #1', preview: '分析系统架构' },
+      { id: 'm4', label: '我的消息 · #2', preview: '继续优化性能' },
     ])
-    expect(nodes.map((n) => n.kind)).toEqual(['user', 'activity', 'code', 'approval'])
   })
 
-  it('renders ticks for 3+ turns, shows preview on hover, and scrolls on click', () => {
+  it('renders ticks for 2+ user messages, omits assistant ticks, previews on hover, and scrolls on click', () => {
     const messages = [
       msg('u1', 'user', 'message', '第一轮需求'),
       msg('a1', 'assistant', 'message', '第一轮回答'),
       msg('u2', 'user', 'message', '第二轮追问'),
+      msg('a2', 'assistant', 'message', '第二轮回答'),
     ]
     const scroller = document.createElement('div')
     const target = document.createElement('div')
@@ -52,9 +54,12 @@ describe('TurnMinimap', () => {
 
     render(
       <MantineProvider>
-        <TurnMinimap visibleMessages={messages} activityPacks={new Map()} approvals={[]} scroller={scroller} />
+        <TurnMinimap visibleMessages={messages} scroller={scroller} />
       </MantineProvider>,
     )
+
+    expect(screen.getAllByRole('button')).toHaveLength(2)
+    expect(screen.queryByRole('button', { name: /第一轮回答/ })).not.toBeInTheDocument()
 
     const tick = screen.getByRole('button', { name: /第二轮追问/ })
     fireEvent.mouseEnter(tick)
@@ -63,5 +68,19 @@ describe('TurnMinimap', () => {
     fireEvent.click(tick)
     expect(target.scrollIntoView).toHaveBeenCalledOnce()
     expect(target).toHaveClass('turn-jump-highlight')
+  })
+
+  it('hides the rail when fewer than 2 user messages exist', () => {
+    const messages = [
+      msg('u1', 'user', 'message', '只有一条'),
+      msg('a1', 'assistant', 'message', '回复一'),
+      msg('a2', 'assistant', 'message', '回复二'),
+    ]
+    const { container } = render(
+      <MantineProvider>
+        <TurnMinimap visibleMessages={messages} scroller={document.createElement('div')} />
+      </MantineProvider>,
+    )
+    expect(container.querySelector('.turn-minimap')).toBeNull()
   })
 })

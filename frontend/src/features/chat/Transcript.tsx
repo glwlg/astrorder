@@ -1973,8 +1973,6 @@ export const Transcript = memo(function Transcript({
       </div>
       <TurnMinimap
         visibleMessages={renderedMessages}
-        activityPacks={packs}
-        approvals={approvals}
         scroller={scrollerEl}
       />
     </section>

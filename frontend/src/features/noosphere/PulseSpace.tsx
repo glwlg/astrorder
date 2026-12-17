@@ -81,6 +81,9 @@ interface PulseSpaceProps {
   briefingLoading: boolean
   loopResolvingId: string | null
   preflightActingId: string | null
+  preflightActingIds?: Record<string, boolean>
+  optimisticDismissedIds?: Record<string, boolean>
+  requestedDecisionFilter?: { filter: 'pending' | 'all'; seq: number } | null
   // Callbacks
   onRunMirror: (prompt: string, saveAsMemory?: boolean, allowExternalLLM?: boolean) => void
   onCaptureThought: (
@@ -176,6 +179,9 @@ export function PulseSpace({
   briefingLoading,
   loopResolvingId,
   preflightActingId,
+  preflightActingIds = {},
+  optimisticDismissedIds = {},
+  requestedDecisionFilter = null,
   onRunMirror,
   onCaptureThought,
   onUpdateMemory,
@@ -218,6 +224,7 @@ export function PulseSpace({
 }: PulseSpaceProps) {
   const pulseIdPrefix = useId()
   const mountSectionRef = useRef<HTMLDivElement>(null)
+  const decisionSectionRef = useRef<HTMLElement>(null)
   const realmMode = useMemo(() => resolvePulseRealmMode(overview), [overview])
   const activeRealm = useMemo(
     () => (overview.active_realm_id ? overview.realms.find((r) => r.id === overview.active_realm_id) || null : null),
@@ -260,8 +267,18 @@ export function PulseSpace({
   const [warObjective, setWarObjective] = useState('')
   const [warDispatch, setWarDispatch] = useState(false)
   const [warPushIM, setWarPushIM] = useState(false)
-  const [decisionFilter, setDecisionFilter] = useState<'pending' | 'all'>('pending')
+  const [decisionFilter, setDecisionFilter] = useState<'pending' | 'all'>(
+    requestedDecisionFilter?.filter || 'pending',
+  )
   const [highlightMountId, setHighlightMountId] = useState<string | null>(initialHighlightMountId)
+
+  useEffect(() => {
+    if (!requestedDecisionFilter) return
+    setDecisionFilter(requestedDecisionFilter.filter)
+    if (requestedDecisionFilter.filter === 'all') {
+      decisionSectionRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'start' })
+    }
+  }, [requestedDecisionFilter])
 
   useEffect(() => {
     if (initialHighlightMountId) {
@@ -337,12 +354,38 @@ export function PulseSpace({
     [overview.mounts, toolMounts],
   )
   const pendingPacks = useMemo(
-    () => preflightPacks.filter((p) => p.status === 'pending'),
-    [preflightPacks],
+    () =>
+      preflightPacks.filter(
+        (p) =>
+          p.status === 'pending' &&
+          p.execution_status !== 'failed' &&
+          !optimisticDismissedIds[p.id],
+      ),
+    [optimisticDismissedIds, preflightPacks],
   )
+  const { orderedAllPacks, failedAllCount } = useMemo(() => {
+    const failed: NoospherePreFlightPack[] = []
+    const rest: NoospherePreFlightPack[] = []
+    for (const p of preflightPacks) {
+      const isClosedUpstream = p.status === 'auto_reconciled' || p.status === 'dismissed'
+      if (
+        !isClosedUpstream &&
+        (p.execution_status === 'failed' ||
+          (p.status === 'pending' && Boolean(preflightErrors[p.id])))
+      ) {
+        failed.push(p)
+      } else {
+        rest.push(p)
+      }
+    }
+    return {
+      orderedAllPacks: failed.length > 0 ? [...failed, ...rest] : preflightPacks,
+      failedAllCount: failed.length,
+    }
+  }, [preflightErrors, preflightPacks])
   const visibleDecisionPacks = useMemo(
-    () => (decisionFilter === 'pending' ? pendingPacks : preflightPacks),
-    [decisionFilter, pendingPacks, preflightPacks],
+    () => (decisionFilter === 'pending' ? pendingPacks : orderedAllPacks),
+    [decisionFilter, orderedAllPacks, pendingPacks],
   )
   const overallAgreementSummary = useMemo(() => {
     let total = 0
@@ -1338,6 +1381,7 @@ export function PulseSpace({
 
   const decisionLogCard = (
     <section
+      ref={decisionSectionRef}
       className="noo-card noo-decision-log-card"
       aria-label="决策记录与一致率"
       data-testid="pulse-decision-log-card"
@@ -1401,6 +1445,19 @@ export function PulseSpace({
           onClick={() => setDecisionFilter('all')}
         >
           全部记录 <span>{preflightPacks.length}</span>
+          {failedAllCount > 0 && (
+            <span
+              style={{
+                background: 'rgba(220, 38, 38, 0.12)',
+                color: '#dc2626',
+                fontWeight: 700,
+                padding: '0 6px',
+                borderRadius: 999,
+              }}
+            >
+              {failedAllCount} 未完成
+            </span>
+          )}
         </button>
       </div>
 
@@ -1429,7 +1486,7 @@ export function PulseSpace({
               key={pack.id}
               pack={pack}
               variant="panel"
-              busy={preflightActingId === pack.id}
+              busy={Boolean(preflightActingIds[pack.id] || preflightActingId === pack.id)}
               inlineError={preflightErrors[pack.id] || null}
               liveProgress={
                 resolvePreFlightLiveProgress

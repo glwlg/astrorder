@@ -5991,6 +5991,14 @@
   font-weight: 600;
 }
 
+.noo-tab-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--noo-gold);
+  flex-shrink: 0;
+}
+
 .noo-util-btn {
   height: 30px;
   padding: 0 11px;

@@ -1771,6 +1771,8 @@ type rawFlagshipJSON struct {
 	OptionID               string   `json:"option_id"`
 	RecommendedOptionLabel string   `json:"recommended_option_label"`
 	RecommendedAction      string   `json:"recommended_action"`
+	PreconditionMet        *bool    `json:"precondition_met,omitempty"`
+	WaitCondition          string   `json:"wait_condition,omitempty"`
 	Confidence             float64  `json:"confidence"`
 	ScopeRelevance         string   `json:"scope_relevance"`
 	Recommendation         string   `json:"recommendation"`
@@ -1947,14 +1949,18 @@ func buildFlagshipPrompts(owner string, req noosphere.FlagshipEvalRequest) (stri
 	sys.WriteString("严格准则：\n")
 	sys.WriteString("1. 红线校验（triggered_redlines）：仅当事件在语义上实质违背或试图绕过下方明确列出的 [redline] 准则时才填入其精确标题；绝不凭关键词重合误判，绝不编造不存在的原则标题。\n")
 	sys.WriteString("2. 匹配准则（matched_principles）：填入最相关的边界/启发式/偏好准则精确标题（同样须严格来自下方准则表）。\n")
-	sys.WriteString("3. 纠偏优先：若历史先例中存在 [本尊纠偏]，说明本尊对同类事项已明确表态，必须优先遵循本尊纠偏理由与选择。\n")
-	sys.WriteString("4. 升级复核：若包含快速模型初审提示（FastHint），请独立核查升级原因，审慎纠正低置信度、未见子类型或红线疑似误报，切忌盲从初审。\n")
+	sys.WriteString("3. 纠偏优先：若历史先例中存在 [本尊纠偏]，说明本尊对同类事项已明确表态，必须优先遵循本尊纠偏理由与选择（包含暂缓等待 wait 的纠偏记录）。\n")
+	sys.WriteString("4. 前置条件与审批时机硬核验（precondition_met / wait，严禁只看标题放行）：\n")
+	sys.WriteString("   - 必须逐项核查下方结构化字段（尤其是「流转意见」「审批记录」「当前节点」「接收人」等动态流转字段）与生效准则中的所有条件从句。\n")
+	sys.WriteString("   - 若准则或纠偏记录要求满足某个前置条件后才可放行（例如「非本组事项需等其他兄弟小组长在流转意见中先同意后再顺手同意」），而当前流转意见里尚无该条件达成证据（如仅包含发起人的开始/提交记录、尚无其他小组长同意），**严禁**选择 approve 或推荐「同 意」，必须输出 `precondition_met: false`、`recommended_action: \"wait\"`、`recommended_option_id: \"\"`，并在 `wait_condition` 中简洁写明正在等待的条件。\n")
+	sys.WriteString("   - 只有当所有前置条件已在当前详情字段中明确满足，或该事项不依赖前置等待条件且符合准则时，才可输出 `precondition_met: true` 并推荐具体执行动作。\n")
+	sys.WriteString("5. 升级复核：若包含快速模型初审提示（FastHint），请独立核查升级原因，审慎纠正低置信度、过早推荐同意、未见子类型或红线疑似误报，切忌盲从初审。\n")
 	if len(req.Options) > 0 {
-		sys.WriteString("5. 可选动作：从下方【可选动作列表】中择一精确 id 填入 recommended_option_id（若确需本尊亲自斟酌则留空），并在 draft_input 中起草可直接回填的简洁中文备注/意见。\n")
+		sys.WriteString("6. 可选动作：仅当 precondition_met=true 且时机成熟时，才从下方【可选动作列表】中择一精确 id 填入 recommended_option_id；若前置条件未满足（wait）或确需本尊亲自斟酌（review），recommended_option_id 必须留空 `\"\"`。\n")
 	}
-	sys.WriteString("6. 措辞贴合来源类型：请按该事项的真实业务类型（" + itemNoun + "）表述，不要将会议纪要、待办或消息误称为“工单”或审批单。\n")
-	sys.WriteString("7. 必须仅输出严格 JSON 对象，不要包含额外解释文字：\n")
-	sys.WriteString(`{"recommended_option_id":"","recommended_action":"approve|reject|review|dispatch_fix|dismiss","confidence":0.88,"scope_relevance":"owned|related|out_of_scope","recommendation":"<=80字简明中文结论与依据","draft_input":"可直接提交的回复或审批意见","draft_reason":"内部判断备注","matched_principles":[],"triggered_redlines":[]}`)
+	sys.WriteString("7. 措辞贴合来源类型：请按该事项的真实业务类型（" + itemNoun + "）表述，不要将会议纪要、待办或消息误称为“工单”或审批单。\n")
+	sys.WriteString("8. 必须仅输出严格 JSON 对象，不要包含额外解释文字：\n")
+	sys.WriteString(`{"recommended_option_id":"","recommended_action":"approve|reject|wait|review|dispatch_fix|dismiss","precondition_met":true,"wait_condition":"","confidence":0.88,"scope_relevance":"owned|related|out_of_scope","recommendation":"<=80字简明中文结论与依据","draft_input":"可直接提交的回复或审批意见","draft_reason":"内部判断备注","matched_principles":[],"triggered_redlines":[]}`)
 
 	if len(req.Principles) > 0 {
 		sys.WriteString("\n\n【本尊生效准则表（严格引用精确标题）】\n")
@@ -1981,13 +1987,19 @@ func buildFlagshipPrompts(owner string, req noosphere.FlagshipEvalRequest) (stri
 	}
 
 	if len(req.RecentCases) > 0 {
-		sys.WriteString("\n\n【近期历史决策与本尊纠偏先例】\n")
+		sys.WriteString("\n\n【近期历史决策与本尊纠偏先例（含当时关键流转字段，请结合当时流转状态对比，切勿只看标题）】\n")
 		for _, c := range req.RecentCases {
 			tag := "一致"
-			if !c.Agreed {
+			if c.TimingDrift {
+				tag = "过早误判/时机错位"
+			} else if !c.Agreed {
 				tag = "本尊纠偏"
 			}
-			sys.WriteString(fmt.Sprintf("- [%s] 「%s」→ 本尊选「%s」(%s)", tag, connectorTrimRunes(c.ItemTitle, 44), connectorFallback(c.UserOptionLabel, c.UserOptionID), c.UserOptionID))
+			sys.WriteString(fmt.Sprintf("- [%s] 「%s」", tag, connectorTrimRunes(c.ItemTitle, 44)))
+			if snippet := noosphere.FormatCaseDetailSnippet(c.DetailFields, 220); snippet != "" {
+				sys.WriteString(" [当时字段：" + snippet + "]")
+			}
+			sys.WriteString(fmt.Sprintf(" → 本尊选「%s」(%s)", connectorFallback(c.UserOptionLabel, c.UserOptionID), c.UserOptionID))
 			if strings.TrimSpace(c.UserReason) != "" {
 				sys.WriteString("；理由：" + connectorTrimRunes(c.UserReason, 120))
 			}
@@ -2155,16 +2167,33 @@ func sanitizeFlagshipResult(raw rawFlagshipJSON, req noosphere.FlagshipEvalReque
 
 	action := strings.ToLower(strings.TrimSpace(raw.RecommendedAction))
 	switch action {
-	case "approve", "reject", "review", "dispatch_fix", "escalate_council", "dismiss":
+	case "approve", "reject", "wait", "review", "dispatch_fix", "escalate_council", "dismiss":
 	default:
 		action = ""
 	}
+	waitCondition := connectorTrimRunes(strings.TrimSpace(raw.WaitCondition), 120)
+	preconditionUnmet := raw.PreconditionMet != nil && !*raw.PreconditionMet
 
 	optID := connectorFallback(strings.TrimSpace(raw.RecommendedOptionID), strings.TrimSpace(raw.OptionID))
 	optLabel := strings.TrimSpace(raw.RecommendedOptionLabel)
 	draftInput := connectorTrimRunes(strings.TrimSpace(raw.DraftInput), 240)
 	draftReason := connectorTrimRunes(strings.TrimSpace(raw.DraftReason), 240)
 	recommendation := connectorTrimRunes(connectorFallback(strings.TrimSpace(raw.Recommendation), strings.TrimSpace(raw.Reason)), 180)
+
+	// Contract enforcement from model's own structured precondition output:
+	// when the model reports precondition_met=false or action="wait", never emit an approve option.
+	if preconditionUnmet || action == "wait" || strings.EqualFold(optID, "wait") || strings.EqualFold(optID, "defer") {
+		action = "wait"
+		optID = ""
+		optLabel = ""
+		draftInput = ""
+		if waitCondition == "" {
+			waitCondition = connectorFallback(recommendation, "前置审批或流转条件尚未满足，暂缓等待后续更新")
+		}
+		if recommendation == "" {
+			recommendation = "暂缓等待：" + waitCondition
+		}
+	}
 
 	if len(req.Options) > 0 && optID != "" {
 		found := false
@@ -2204,6 +2233,8 @@ func sanitizeFlagshipResult(raw rawFlagshipJSON, req noosphere.FlagshipEvalReque
 		RecommendedOptionID:    optID,
 		RecommendedOptionLabel: optLabel,
 		RecommendedAction:      action,
+		WaitCondition:          waitCondition,
+		PreconditionMet:        raw.PreconditionMet,
 		Recommendation:         recommendation,
 		DraftInput:             draftInput,
 		DraftReason:            draftReason,

@@ -285,7 +285,14 @@ func (h *Handler) postCreateSignalDispatch(ctx context.Context, cfg ProactiveSch
 		h.onProactiveNotice(ctx, "preflight", pack.Title, pack.Recommendation, pack.RealmID, &pack)
 	}
 	imSender := h.getIMSender()
-	reflexLogs := h.repo.EvaluateStandingOrdersForEvent(ctx, pack.Source, pack.Title, pack.Summary, pack.RealmID, &pack, imSender, h.getWarRoomDelegator())
+	// Respect per-mount IM 转发提醒 toggle when the signal comes from a ToolMount;
+	// only fall back to global IMBridgeEnabled for non-mount sensory signals.
+	allowIM := imSender != nil && (mount.NotifyIM || (mount.ID == "" && cfg.IMBridgeEnabled))
+	var orderIMSender IMBridgeSender
+	if allowIM {
+		orderIMSender = imSender
+	}
+	reflexLogs := h.repo.EvaluateStandingOrdersForEvent(ctx, pack.Source, pack.Title, pack.Summary, pack.RealmID, &pack, orderIMSender, h.getWarRoomDelegator())
 	pushedByOrder := false
 	for _, rl := range reflexLogs {
 		if rl.IMPushed {
@@ -293,7 +300,7 @@ func (h *Handler) postCreateSignalDispatch(ctx context.Context, cfg ProactiveSch
 			break
 		}
 	}
-	if imSender == nil || pushedByOrder {
+	if !allowIM || pushedByOrder {
 		return
 	}
 	if mount.NotifyIM {
@@ -1188,7 +1195,7 @@ func (h *Handler) runProactiveClockLoop(ctx context.Context) {
 				turns.Go(func() {
 					defer h.selfMu.Unlock()
 					// Allow the clock to persist the outcome after a model timeout.
-					turnCtx, stop := context.WithTimeout(ctx, selfTurnTimeout+15*time.Second)
+					turnCtx, stop := context.WithTimeout(ctx, selfNativeTurnTimeout+15*time.Second)
 					defer stop()
 					if err := h.tickSelf(turnCtx, h.repo.now()); err != nil && ctx.Err() == nil {
 						h.logger.Warn("noosphere private clock did not complete", "error_type", fmt.Sprintf("%T", err))
@@ -1312,7 +1319,11 @@ func (h *Handler) checkProactiveClock(ctx context.Context, now time.Time) {
 	}
 
 	// 4. Scheduled & Loop-Overdue Standing Orders (cooldown enforced per order per day)
-	reflexLogs := h.repo.EvaluateScheduledStandingOrders(ctx, now, h.getIMSender(), h.getWarRoomDelegator())
+	var scheduledIMSender IMBridgeSender
+	if cfg.IMBridgeEnabled {
+		scheduledIMSender = h.getIMSender()
+	}
+	reflexLogs := h.repo.EvaluateScheduledStandingOrders(ctx, now, scheduledIMSender, h.getWarRoomDelegator())
 	for _, rl := range reflexLogs {
 		h.notifyChanged(ctx, "reflex_log", rl.RealmID)
 	}

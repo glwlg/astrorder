@@ -222,7 +222,8 @@ type PreFlightPack struct {
 	SecurityChannel         string               `json:"security_channel,omitempty"`
 	SecurityBlockedExternal bool                 `json:"security_blocked_external,omitempty"`
 	Recommendation          string               `json:"recommendation"`
-	RecommendedAction       string               `json:"recommended_action"` // approve | reject | review | dispatch_fix | escalate_council | dismiss
+	RecommendedAction       string               `json:"recommended_action"` // approve | reject | wait | review | dispatch_fix | escalate_council | dismiss
+	WaitCondition           string               `json:"wait_condition,omitempty"`
 	DraftReason             string               `json:"draft_reason,omitempty"`
 	ProjectName             string               `json:"project_name,omitempty"`
 	Workspace               string               `json:"workspace,omitempty"`
@@ -256,13 +257,20 @@ type PreFlightPack struct {
 	ReasoningTier          string               `json:"reasoning_tier,omitempty"` // fast | flagship | escalated | local
 	DraftInput             string               `json:"draft_input,omitempty"`
 	AgreementStats         *AgreementStats      `json:"agreement_stats,omitempty"`
-	ChosenOptionID         string               `json:"chosen_option_id,omitempty"`
-	ChosenOptionLabel      string               `json:"chosen_option_label,omitempty"`
-	UserInput              string               `json:"user_input,omitempty"`
-	UserReason             string               `json:"user_reason,omitempty"`
-	AgreedWithBrain        *bool                `json:"agreed_with_brain,omitempty"`
-	AutoExecuted           bool                 `json:"auto_executed,omitempty"`
-	ExecutionStatus        string               `json:"execution_status,omitempty"` // "" | pending | running | succeeded | failed | skipped
+	ChosenOptionID             string               `json:"chosen_option_id,omitempty"`
+	ChosenOptionLabel          string               `json:"chosen_option_label,omitempty"`
+	UserInput                  string               `json:"user_input,omitempty"`
+	UserReason                 string               `json:"user_reason,omitempty"`
+	AgreedWithBrain            *bool                `json:"agreed_with_brain,omitempty"`
+	AutoExecuted               bool                 `json:"auto_executed,omitempty"`
+	TimingDrift                bool                 `json:"timing_drift,omitempty"`
+	InitialRecommendedAction   string               `json:"initial_recommended_action,omitempty"`
+	InitialRecommendedOptionID string               `json:"initial_recommended_option_id,omitempty"`
+	InitialDetailSignature     string               `json:"initial_detail_signature,omitempty"`
+	UserDeferredAt             string               `json:"user_deferred_at,omitempty"`
+	UserDeferredReason         string               `json:"user_deferred_reason,omitempty"`
+	DeferCount                 int                  `json:"defer_count,omitempty"`
+	ExecutionStatus            string               `json:"execution_status,omitempty"` // "" | pending | running | succeeded | failed | skipped
 	ExecutionDetail        string               `json:"execution_detail,omitempty"`
 	ExecutionError         string               `json:"execution_error,omitempty"`
 	ExecutionErrorCode     string               `json:"execution_error_code,omitempty"`
@@ -314,9 +322,9 @@ type ReevaluatePreFlightRequest struct {
 
 // PreFlightActionRequest executes a human-in-the-loop resolution (and optional real connector action) on a PreFlightPack.
 type PreFlightActionRequest struct {
-	Action     string `json:"action,omitempty"`      // legacy: approve | reject | dispatch_fix | escalate_council | dismiss
+	Action     string `json:"action,omitempty"`      // legacy: approve | reject | defer | wait | dispatch_fix | escalate_council | dismiss
 	Note       string `json:"note,omitempty"`        // legacy note
-	OptionID   string `json:"option_id,omitempty"`   // dynamic option ID matching pack.Options
+	OptionID   string `json:"option_id,omitempty"`   // dynamic option ID matching pack.Options (or "wait"/"defer")
 	UserInput  string `json:"user_input,omitempty"`  // input text forwarded to external tool action
 	UserReason string `json:"user_reason,omitempty"` // owner's rationale/correction for Brain learning
 	RetryOnly  bool   `json:"retry_only,omitempty"`  // retry previously failed external execution

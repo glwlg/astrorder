@@ -1978,8 +1978,10 @@ export function NoosphereUnifiedHome({
 
   const pendingDecisionCount = useMemo(() => {
     const items = preflightQuery.data?.items ?? []
-    const count = items.filter((p) => p.status === 'pending').length
-    return count > 0 ? count : (preflightQuery.data?.pending_count ?? 0)
+    if (items.length > 0) {
+      return items.filter((p) => p.status === 'pending' && p.execution_status !== 'failed').length
+    }
+    return preflightQuery.data?.pending_count ?? 0
   }, [preflightQuery.data?.items, preflightQuery.data?.pending_count])
 
   const showEmptyCanvas =

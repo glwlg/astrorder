@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { api, type NoosphereOverviewResponse } from '../../api/client'
+import { api, type NoosphereOverviewResponse, type NoospherePreFlightPack } from '../../api/client'
 import {
   usePluginSettingsStore,
   WORKSPACE_NOOSPHERE_AVATAR_PLUGIN_ID,
@@ -1120,5 +1120,252 @@ describe('NoospherePage', () => {
     await waitFor(() => {
       expect(reevalSpy).toHaveBeenCalledWith('pfp_local_review')
     })
+  })
+
+  it('optimistically dismisses cards on approve for rapid clicking and alerts Dynamic Island on failure', async () => {
+    vi.spyOn(api, 'getNoosphereOverview').mockResolvedValue(MOCK_OVERVIEW)
+    vi.spyOn(api, 'getNoosphereScheduleRadar').mockResolvedValue({
+      ok: true,
+      realm_id: 'realm_work',
+      days: 14,
+      items: [],
+      generated_at: '2026-10-06T08:00:00Z',
+    })
+    vi.spyOn(api, 'getNoosphereLoops').mockResolvedValue({
+      ok: true,
+      realm_id: 'realm_work',
+      owed_to_me: [],
+      my_commitments: [],
+      stalled_loops: [],
+      counts: { owed_to_me: 0, my_commitments: 0, stalled_loops: 0, total: 0 },
+      entity_alerts: {},
+      generated_at: '2026-10-06T08:00:00Z',
+    })
+    vi.spyOn(api, 'getNoosphereBriefings').mockResolvedValue({ ok: true, total: 0, items: [] })
+    vi.spyOn(api, 'getNoosphereDreamRuns').mockResolvedValue({ ok: true, total: 0, items: [] })
+    vi.spyOn(api, 'getNoosphereCouncilRuns').mockResolvedValue({ ok: true, total: 0, items: [] })
+    vi.spyOn(api, 'getNoosphereDecisions').mockResolvedValue({
+      ok: true,
+      realm_id: 'realm_work',
+      items: [],
+      due: [],
+      stats: {
+        total_decisions: 0,
+        calibrated_count: 0,
+        pending_due_count: 0,
+        accurate_count: 0,
+        partial_count: 0,
+        regret_count: 0,
+        accuracy_rate: 0,
+        has_real_calibration: false,
+        evolution: [],
+      },
+    })
+    vi.spyOn(api, 'getNoosphereSchedule').mockResolvedValue({
+      ok: true,
+      schedule: {
+        dream_hour: 3,
+        dream_minute: 0,
+        morning_hour: 8,
+        morning_minute: 45,
+        evening_hour: 18,
+        evening_minute: 30,
+        enable_dreamer: true,
+        enable_briefings: true,
+        enable_sensory: true,
+      },
+    })
+    vi.spyOn(api, 'getNoosphereStandingOrders').mockResolvedValue({ ok: true, orders: [], logs: [] })
+    vi.spyOn(api, 'getNoosphereWarRoomMissions').mockResolvedValue({ ok: true, missions: [] })
+    vi.spyOn(api, 'getNoosphereSayDoGap').mockResolvedValue({
+      ok: true,
+      realm_id: 'realm_work',
+      window_days: 14,
+      alignment_score: 90,
+      scanned_sessions: 0,
+      scanned_meetings: 0,
+      scanned_decisions: 0,
+      scanned_loops: 0,
+      attention_breakdown: [],
+      gaps: [],
+      wins: [],
+      executive_summary: '',
+      generated_at: '2026-10-06T08:00:00Z',
+    })
+    vi.spyOn(api, 'getNoosphereStyleDNA').mockResolvedValue({
+      ok: true,
+      style_dna: {
+        realm_id: 'realm_work',
+        owner_name: '测试用户',
+        core_style: '结论先行',
+        avg_sentence_chars: 20,
+        signature_phrases: [],
+        forbidden_cliches: [],
+        sampled_utterances: 0,
+        sampled_decisions: 0,
+        audience_profiles: [],
+        updated_at: '2026-10-06T08:00:00Z',
+      },
+    })
+
+    let serverPacks: NoospherePreFlightPack[] = [
+      {
+        id: 'pfp_fast_1',
+        realm_id: 'realm_work',
+        source: 'web_sentinel',
+        connector_id: 'web_sentinel',
+        autonomy_level: 'L3' as const,
+        status: 'pending' as const,
+        title: '系统变更审批-甲',
+        summary: '申请开通 Redis 访问权限',
+        evaluation_mode: 'llm' as const,
+        confidence: 0.95,
+        recommendation: '前置条件已满足，建议同意',
+        recommended_action: 'approve' as const,
+        options: [
+          { id: 'approve', label: '同意', style: 'primary' },
+          { id: 'reject', label: '退回', style: 'danger' },
+          { id: 'ignore', label: '忽略', style: 'ghost' },
+        ],
+        created_at: '2026-12-16T06:00:00Z',
+      },
+      {
+        id: 'pfp_fast_2',
+        realm_id: 'realm_work',
+        source: 'web_sentinel',
+        connector_id: 'web_sentinel',
+        autonomy_level: 'L3' as const,
+        status: 'pending' as const,
+        title: '系统变更审批-乙',
+        summary: '申请开通生产库只读权限',
+        evaluation_mode: 'llm' as const,
+        confidence: 0.9,
+        recommendation: '建议同意',
+        recommended_action: 'approve' as const,
+        options: [
+          { id: 'approve', label: '同意', style: 'primary' },
+          { id: 'reject', label: '退回', style: 'danger' },
+          { id: 'ignore', label: '忽略', style: 'ghost' },
+        ],
+        created_at: '2026-12-16T06:01:00Z',
+      },
+    ]
+    vi.spyOn(api, 'getNoospherePreFlight').mockImplementation(async () => ({
+      ok: true,
+      total: serverPacks.length,
+      items: serverPacks,
+    }))
+
+    type ActResult = Awaited<ReturnType<typeof api.actOnNoospherePreFlight>>
+    const resolvers: Record<string, (value: ActResult) => void> = {}
+    const actSpy = vi.spyOn(api, 'actOnNoospherePreFlight').mockImplementation(
+      (id) =>
+        new Promise<ActResult>((resolve) => {
+          resolvers[id] = resolve
+        }),
+    )
+
+    const islandAlerts: Array<Record<string, unknown>> = []
+    const onIslandAlert = (ev: Event) => {
+      const detail = (ev as CustomEvent<Record<string, unknown>>).detail
+      detail.__handled = true
+      islandAlerts.push(detail)
+    }
+    window.addEventListener('astrorder:island-notification', onIslandAlert)
+
+    try {
+      const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+      render(
+        <QueryClientProvider client={qc}>
+          <MemoryRouter initialEntries={['/noosphere?tab=pulse']}>
+            <MantineProvider>
+              <NoospherePage />
+            </MantineProvider>
+          </MemoryRouter>
+        </QueryClientProvider>,
+      )
+
+      expect(await screen.findByText('系统变更审批-甲')).toBeInTheDocument()
+      expect(screen.getByText('系统变更审批-乙')).toBeInTheDocument()
+
+      const pendingTab = screen.getByRole('tab', { name: /待我判断/ })
+      expect(pendingTab).toHaveTextContent('待我判断 2')
+
+      // Click first approve: card 1 MUST vanish from 待我判断 immediately before API resolves
+      const approveButtons = screen.getAllByRole('button', { name: /同意/ })
+      fireEvent.click(approveButtons[0])
+
+      expect(screen.queryByText('系统变更审批-甲')).not.toBeInTheDocument()
+      expect(screen.getByText('系统变更审批-乙')).toBeInTheDocument()
+      expect(pendingTab).toHaveTextContent('待我判断 1')
+
+      // Rapidly click second approve while first is still in-flight
+      fireEvent.click(screen.getByRole('button', { name: /同意/ }))
+      expect(screen.queryByText('系统变更审批-乙')).not.toBeInTheDocument()
+      expect(pendingTab).toHaveTextContent('待我判断 0')
+      expect(actSpy).toHaveBeenCalledTimes(2)
+
+      // Resolve card 1 as succeeded (silent — no failure alert)
+      serverPacks = [
+        { ...serverPacks[0], status: 'approved', execution_status: 'succeeded' },
+        serverPacks[1],
+      ]
+      resolvers['pfp_fast_1']({
+        ok: true,
+        execution_ok: true,
+        pack: serverPacks[0],
+      })
+
+      // Resolve card 2 as failed -> triggers Dynamic Island alert targeting 全部记录, stays out of 待我判断
+      const failedPack2: NoospherePreFlightPack = {
+        ...serverPacks[1],
+        status: 'pending',
+        execution_status: 'failed',
+        execution_error: 'OA 接口超时',
+      }
+      const reconciledStaleFailPack: NoospherePreFlightPack = {
+        ...serverPacks[0],
+        id: 'pfp_reconciled_stale_fail',
+        title: '上游已销项旧单据',
+        status: 'auto_reconciled',
+        execution_status: 'failed',
+        execution_error: '旧超时',
+        resolution_note: '源站已移除或已处理该事项，自动销项',
+      }
+      serverPacks = [serverPacks[0], reconciledStaleFailPack, failedPack2]
+      resolvers['pfp_fast_2']({
+        ok: true,
+        execution_ok: false,
+        pack: failedPack2,
+      })
+
+      await waitFor(() => {
+        expect(islandAlerts).toHaveLength(1)
+      })
+      expect(islandAlerts[0]).toMatchObject({
+        kind: 'task_failed',
+        title: '审批执行失败 · 前往全部记录重试',
+        target_path: '/noosphere?tab=pulse&decisions=all&realm=realm_work',
+      })
+      expect(String(islandAlerts[0].message)).toContain('系统变更审批-乙')
+      expect(String(islandAlerts[0].message)).toContain('OA 接口超时')
+
+      // Failed card stays out of 待我判断, is pinned at the top of 全部记录, and is retryable
+      expect(pendingTab).toHaveTextContent('待我判断 0')
+      const allTab = screen.getByRole('tab', { name: /全部记录/ })
+      expect(allTab).toHaveTextContent('1 未完成')
+      fireEvent.click(allTab)
+      expect(await screen.findByText('系统变更审批-乙')).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: '一键重试' })).toBeInTheDocument()
+
+      const cardTitles = Array.from(document.querySelectorAll('.noo-dc-title')).map((el) =>
+        el.textContent?.trim(),
+      )
+      expect(cardTitles[0]).toBe('系统变更审批-乙')
+      expect(cardTitles[1]).toBe('系统变更审批-甲')
+      expect(cardTitles[2]).toBe('上游已销项旧单据')
+    } finally {
+      window.removeEventListener('astrorder:island-notification', onIslandAlert)
+    }
   })
 })

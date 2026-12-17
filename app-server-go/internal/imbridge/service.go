@@ -2905,7 +2905,13 @@ func (s *Service) Send(ctx context.Context, req SendRequest) (*SendResult, error
 		}
 	}
 
-	channels, err := s.resolveTargetChannels(ctx, req.Channel)
+	var channels []string
+	var err error
+	if req.ProactiveNotification {
+		channels, err = s.resolveProactiveNotificationChannels(ctx, req.Channel)
+	} else {
+		channels, err = s.resolveTargetChannels(ctx, req.Channel)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -3094,6 +3100,59 @@ func (s *Service) resolveTargetChannels(ctx context.Context, rawChannel string) 
 		}
 	}
 	return nil, fmt.Errorf("%w: 当前没有已连接的消息通道，请先在星序「消息通道」中绑定微信、钉钉或 Telegram", ErrNotConnected)
+}
+
+func (s *Service) resolveProactiveNotificationChannels(ctx context.Context, rawChannel string) ([]string, error) {
+	secrets := s.getRawSecrets(ctx)
+
+	s.mu.Lock()
+	cfg := s.config
+	s.mu.Unlock()
+
+	if !cfg.Settings.Notifications.IsEnabled() {
+		return nil, ErrNotificationsDisabled
+	}
+
+	isEligible := func(c string) bool {
+		switch c {
+		case ChannelWeChat:
+			return cfg.WeChat.Enabled && !cfg.WeChat.MuteNotifications && strings.TrimSpace(secrets[secretKeyWeChatToken]) != ""
+		case ChannelDingTalk:
+			return cfg.DingTalk.Enabled && !cfg.DingTalk.MuteNotifications && strings.TrimSpace(cfg.DingTalk.ClientID) != "" && strings.TrimSpace(secrets[secretKeyDingTalkSec]) != ""
+		case ChannelTelegram:
+			return cfg.Telegram.Enabled && !cfg.Telegram.MuteNotifications && strings.TrimSpace(secrets[secretKeyTelegramToken]) != ""
+		default:
+			return false
+		}
+	}
+
+	ch := strings.ToLower(strings.TrimSpace(rawChannel))
+	if ch == "" {
+		list := s.resolveNotificationChannels(ctx)
+		if len(list) == 0 {
+			return nil, fmt.Errorf("%w: 所有已连接消息通道均已静音主动通知", ErrNotificationsDisabled)
+		}
+		return list, nil
+	}
+	if ch == "all" {
+		var list []string
+		for _, c := range []string{ChannelWeChat, ChannelDingTalk, ChannelTelegram} {
+			if isEligible(c) {
+				list = append(list, c)
+			}
+		}
+		if len(list) == 0 {
+			return nil, fmt.Errorf("%w: 所有已连接消息通道均已静音主动通知", ErrNotificationsDisabled)
+		}
+		return list, nil
+	}
+	if ch != ChannelWeChat && ch != ChannelDingTalk && ch != ChannelTelegram {
+		return nil, fmt.Errorf("%w: unknown channel %q (expected wechat, dingtalk, telegram, or all)", ErrInvalid, ch)
+	}
+	if !isEligible(ch) {
+		return nil, fmt.Errorf("%w: 通道 %s 已静音或未启用主动通知", ErrNotificationsDisabled, ch)
+	}
+	return []string{ch}, nil
 }
 
 func (s *Service) isChannelNotificationMutedLocked(ch string) bool {

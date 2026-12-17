@@ -567,10 +567,46 @@ func (p *Projection) projectEnvelopeTx(ctx context.Context, tx *sql.Tx, env *ses
 	}
 
 	events, err := p.dispatchEnvelopeTx(ctx, tx, eventType, streamID, agentID, payloadMap, env)
+	if err == nil && len(events) > 0 && isPrivateSelfSessionTx(ctx, tx, agentID, streamID, payloadMap) {
+		return nil, nil
+	}
 	if err == nil && p.speeds != nil && len(events) > 0 {
 		p.speeds.ObserveEvents(events, activityTime)
 	}
 	return events, err
+}
+
+// isPrivateSelfSessionTx checks whether an event belongs to a private Noosphere
+// digital twin native session (either persisted native_kind='noosphere_self' or
+// workspace under noosphere-self) so zero private events reach public EventHub.
+func isPrivateSelfSessionTx(ctx context.Context, tx *sql.Tx, agentID, sessionID string, payload map[string]any) bool {
+	if payload != nil {
+		if ws, _ := payload["workspace"].(string); store.IsPrivateNoosphereSelfWorkspace(ws) {
+			return true
+		}
+		if data, ok := payload["data"].(map[string]any); ok {
+			if ws, _ := data["workspace"].(string); store.IsPrivateNoosphereSelfWorkspace(ws) {
+				return true
+			}
+			if nk, _ := data["native_kind"].(string); strings.EqualFold(strings.TrimSpace(nk), store.PrivateNoosphereSelfKind) {
+				return true
+			}
+		}
+	}
+	if sessionID == "" {
+		return false
+	}
+	var nativeKind, ws string
+	var err error
+	if agentID != "" {
+		err = tx.QueryRowContext(ctx, `SELECT COALESCE(native_kind,''), COALESCE(workspace,'') FROM sessions WHERE agent_id=? AND id=?`, agentID, sessionID).Scan(&nativeKind, &ws)
+	} else {
+		err = tx.QueryRowContext(ctx, `SELECT COALESCE(native_kind,''), COALESCE(workspace,'') FROM sessions WHERE id=? ORDER BY row_id DESC LIMIT 1`, sessionID).Scan(&nativeKind, &ws)
+	}
+	if err != nil {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(nativeKind), store.PrivateNoosphereSelfKind) || store.IsPrivateNoosphereSelfWorkspace(ws)
 }
 
 func (p *Projection) dispatchEnvelopeTx(
@@ -1502,6 +1538,10 @@ func upsertSessionTx(ctx context.Context, tx *sql.Tx, payload map[string]any) (m
 		updatedAt = u
 	}
 	ephemeral := boolFromRow(payload["ephemeral"])
+	if ws, _ := payload["workspace"].(string); store.IsPrivateNoosphereSelfWorkspace(ws) {
+		ephemeral = true
+		payload["native_kind"] = store.PrivateNoosphereSelfKind
+	}
 	sourceID := payloadStringDefault(payload, "source_id", agentID)
 	sourceSessionID := payloadStringDefault(payload, "source_session_id", id)
 	historyState := payloadStringDefault(payload, "history_state", "local")
@@ -1551,6 +1591,11 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		nativeKind := existing["native_kind"]
 		if _, present := payload["native_kind"]; present {
 			nativeKind = payload["native_kind"]
+		}
+		if strings.EqualFold(strings.TrimSpace(fmt.Sprint(existing["native_kind"])), store.PrivateNoosphereSelfKind) ||
+			store.IsPrivateNoosphereSelfWorkspace(fmt.Sprint(workspace)) {
+			nativeKind = store.PrivateNoosphereSelfKind
+			existingEphemeral = true
 		}
 		_, execErr := tx.ExecContext(ctx, `UPDATE sessions SET title=?,workspace=?,status=?,source_id=?,connection_id=?,source_session_id=?,
 project_id=?,project_name=?,history_state=?,native_kind=?,ephemeral=?,control_state=?,handoff_from_agent_id=?,handoff_from_session_id=?,updated_at=?

@@ -19,13 +19,12 @@ export function ResearchTopic({ topic, revision, busy, update, canEnableAgent }:
   const [opened, setOpened] = useState(false)
 
   if (topic.research) {
-    const agentDisabled = busy || (!topic.agent_session && !canEnableAgent)
     return (
       <div className="ns-study-box">
         <div className="ns-card-head">
           <span className="ns-pill is-orange">
             <IconSearch size={12} aria-hidden="true" />
-            研究课题 · {topic.public_query ? `公开检索：${topic.public_query}` : topic.page || '仅使用已授权资料'}
+            研究课题 · {topic.public_query ? `公开检索：${topic.public_query}` : topic.page || '默认允许自主复核'}
           </span>
           <button
             type="button"
@@ -36,24 +35,6 @@ export function ResearchTopic({ topic, revision, busy, update, canEnableAgent }:
             停止研究，保留惦记
           </button>
         </div>
-        {!topic.page && !topic.public_query && (
-          <label className={`ns-switch-card${topic.agent_session ? ' is-checked' : ''}${agentDisabled ? ' is-disabled' : ''}`}>
-            <input
-              type="checkbox"
-              className="ns-sr-check"
-              checked={!!topic.agent_session}
-              disabled={agentDisabled}
-              onChange={() => update(topic.agent_session
-                ? { action: 'stop_agent', agent_session: topic.agent_session, topic_id: topic.id, revision }
-                : { action: 'allow_agent', topic_id: topic.id, revision })}
-            />
-            <span className="ns-switch-copy">
-              <span className="ns-switch-label">允许私人 Agent 复核 · {topic.title}</span>
-              <span className="ns-switch-desc">本机受限运行。可查阅同课题成果或只读核实本域记忆与决定；实验开启时可试算或提取文本，每次最多两轮。</span>
-            </span>
-            <span className="ns-switch-track" aria-hidden="true" />
-          </label>
-        )}
       </div>
     )
   }
@@ -128,12 +109,21 @@ export function ResearchTopic({ topic, revision, busy, update, canEnableAgent }:
   )
 }
 
-export function StudyShelf({ state, busy, update }: Controls & { state: NoosphereSelf }) {
-  const [opened, setOpened] = useState('')
+const approvalModeLabels: Record<string, string> = {
+  read_only: '只读思考',
+  auto: '工作区读写',
+  full_access: '完全访问',
+}
+
+export function StudyShelf({ state, busy, update, initialBookId }: Controls & { state: NoosphereSelf; initialBookId?: string }) {
+  const [selectedId, setSelectedId] = useState<string | null>(null)
   const { activity, revision, paused, books = [] } = state
   if (!activity) return null
+  const isNativeAgent = Boolean(activity.agent_id)
+  const permLabel = approvalModeLabels[activity.approval_mode || 'auto'] ?? '工作区读写'
   const studyDisabled = busy || (paused && !activity.study)
   const expDisabled = busy || (paused && !activity.experiments)
+  const opened = selectedId !== null ? selectedId : (initialBookId && books.some(b => b.id === initialBookId) ? initialBookId : '')
   const activeBook = books.find(b => b.id === opened)
 
   return (
@@ -159,11 +149,15 @@ export function StudyShelf({ state, busy, update }: Controls & { state: Noospher
             />
             <span className="ns-switch-copy">
               <span className="ns-switch-label">允许自主研究和创作</span>
-              <span className="ns-switch-desc">沿用每日轮次预算；联网需逐课题授权，不修改项目文件。</span>
+              <span className="ns-switch-desc">
+                {isNativeAgent
+                  ? `遵循边界设置中的 Agent 平台权限（${activity.agent_name || activity.agent_kind} · ${permLabel}），可在私有书房内自主调研、编写代码与运行验证；不修改无关生产项目。`
+                  : '沿用每日轮次预算；联网需逐课题授权，不修改项目文件。'}
+              </span>
             </span>
             <span className="ns-switch-track" aria-hidden="true" />
           </label>
-          {activity.study && (
+          {activity.study && !isNativeAgent && (
             <label className={`ns-switch-card${activity.experiments ? ' is-checked' : ''}${expDisabled ? ' is-disabled' : ''}`}>
               <input
                 type="checkbox"
@@ -212,7 +206,7 @@ export function StudyShelf({ state, busy, update }: Controls & { state: Noospher
                     type="button"
                     className={`ns-book-trigger${isOpen ? ' is-active' : ''}`}
                     aria-expanded={isOpen}
-                    onClick={() => setOpened(isOpen ? '' : book.id)}
+                    onClick={() => setSelectedId(isOpen ? '' : book.id)}
                   >
                     <div style={{ minWidth: 0, display: 'flex', flexDirection: 'column', gap: 4 }}>
                       <div style={{ display: 'flex', alignItems: 'baseline', gap: 8 }}>
@@ -231,7 +225,7 @@ export function StudyShelf({ state, busy, update }: Controls & { state: Noospher
               <StudyPreview key={activeBook.id} book={activeBook} state={state} busy={busy} update={update} />
             ) : (
               <p className="ns-sec-caption" style={{ marginTop: 12 }}>
-                选择左侧目录中的任意一份书房成果，阅读完整笔记、核查来源摘录或运行受限试算。
+                选择左侧目录中的任意一份书房成果，阅读完整笔记、原型代码、实测输出或来源摘录。
               </p>
             )}
           </div>
@@ -263,7 +257,7 @@ function StudyPreview({ book, state, busy, update }: Controls & { book: Book; st
   if (!doc) return <div className="ns-book-body"><div className="ns-hint" role="status">正在校验成果…</div></div>
 
   const { activity, revision } = state
-  const canTry = activity?.enabled && activity.study && activity.experiments && !state.paused && (doc.kind === 'formula' || doc.kind === 'extract')
+  const canTry = activity?.enabled && activity.study && (activity.experiments || Boolean(activity.agent_id)) && !state.paused && (doc.kind === 'formula' || doc.kind === 'extract')
 
   return (
     <div className="ns-book-body">
@@ -274,7 +268,7 @@ function StudyPreview({ book, state, busy, update }: Controls & { book: Book; st
         </div>
       </div>
 
-      <div style={{ fontSize: 14, lineHeight: 1.78, color: 'var(--ns-ink-body)' }}>{doc.method}</div>
+      <div style={{ fontSize: 14, lineHeight: 1.78, color: 'var(--ns-ink-body)', whiteSpace: 'pre-wrap' }}>{doc.method}</div>
       <div className="ns-callout">
         <span className="ns-callout-eyebrow">适用局限</span>
         <span>局限：{doc.limits}</span>
@@ -295,6 +289,12 @@ function StudyPreview({ book, state, busy, update }: Controls & { book: Book; st
       ))}
       {doc.page && <div className="ns-kv-box" style={{ fontSize: 12.5 }}>公开资料：{doc.page}{'\n'}{doc.excerpt}</div>}
       {doc.program && <code className="ns-code-block">{doc.program}</code>}
+      {doc.output && (
+        <div className="ns-field">
+          <span className="ns-label">实测输出</span>
+          <code className="ns-code-block">{doc.output}</code>
+        </div>
+      )}
       {doc.cases && doc.cases.length > 0 && (
         <div className="ns-fact-list">
           {doc.cases.map((c, i) => (

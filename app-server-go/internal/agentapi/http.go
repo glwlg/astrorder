@@ -386,10 +386,14 @@ func (h *Handler) invoke(ctx context.Context, capability string, payload map[str
 		return h.invokeMindPreFlightList(ctx, payload)
 	case "mind.preflight.resolve":
 		return h.invokeMindPreFlightResolve(ctx, payload)
+	case "mind.preflight.reevaluate":
+		return h.invokeMindPreFlightReevaluate(ctx, payload)
 	case "mind.preflight.reconcile":
 		return h.invokeMindPreFlightReconcile(ctx, payload)
 	case "mind.cases.list":
 		return h.invokeMindCasesList(ctx, payload)
+	case "mind.cases.reset":
+		return h.invokeMindCasesReset(ctx, payload)
 	case "mind.mounts.list":
 		return h.invokeMindMountsList(ctx, payload)
 	case "mind.dream":

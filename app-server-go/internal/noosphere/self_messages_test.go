@@ -240,3 +240,49 @@ func TestSelfMessagesRealmRotationAndRevocation(t *testing.T) {
 		t.Fatal("revoked scope visible", err)
 	}
 }
+
+func TestOverviewStatsIncludesSelfSignalsWithoutPrivateText(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	now := time.Date(2026, 12, 17, 9, 30, 0, 0, time.Local)
+	h := NewHandler(Options{Store: st, DataDir: t.TempDir(), Now: func() time.Time { return now }})
+	rev := 0
+	if err := h.updateSelf(ctx, selfAction{Action: "initialize", Revision: &rev, Realms: []string{}}); err != nil {
+		t.Fatal(err)
+	}
+	s, err := h.repo.loadSelf(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.attention.Mailbox = "box_overview"
+	s.attention.Topics = []selfTopic{
+		{ID: "t1", Title: "绝密私人标题", Draft: "绝密草稿正文", Checked: 1797471003},
+		{ID: "t2", Title: "普通想法", Checked: 1797470000},
+	}
+	if err := h.repo.saveSelf(ctx, &s, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.DB().ExecContext(ctx,
+		`INSERT INTO noosphere_messages(id, mailbox, topic_id, realm_id, title, body, role, reply_to, origin, created_at, read_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+		"msg_1", "box_overview", "t1", "", "绝密消息标题", "绝密消息正文", "assistant", "", "proactive", now.Unix(), 0,
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	raw, _, err := h.buildOverviewJSON(ctx, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range []string{"绝密私人标题", "绝密草稿正文", "绝密消息标题", "绝密消息正文"} {
+		if strings.Contains(string(raw), secret) {
+			t.Fatalf("overview leaked private self content: %s", secret)
+		}
+	}
+	var resp OverviewResponse
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Stats.UnreadSelfMessages != 1 || resp.Stats.SelfDraftCount != 1 || resp.Stats.SelfLatestThoughtAt != 1797471003 {
+		t.Fatalf("unexpected self overview stats: %+v", resp.Stats)
+	}
+}

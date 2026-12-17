@@ -2202,3 +2202,129 @@ func TestWeChatMediaAndTextCoalesceAndAutoEnqueueFallback(t *testing.T) {
 		t.Fatalf("expected pending reply route bound to queued command id, got %+v", routeAfterQueue)
 	}
 }
+
+func TestSend_ProactiveNotificationRespectsGlobalAndChannelMutes(t *testing.T) {
+	var mu sync.Mutex
+	var tgTexts []string
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/getUpdates"):
+			time.Sleep(80 * time.Millisecond)
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "result": []any{}})
+		case strings.HasSuffix(r.URL.Path, "/sendMessage"):
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if txt, ok := body["text"].(string); ok {
+				mu.Lock()
+				tgTexts = append(tgTexts, txt)
+				mu.Unlock()
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "result": map[string]any{"message_id": 1}})
+		default:
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		}
+	}))
+	defer srv.Close()
+
+	st, err := store.Open(filepath.Join(t.TempDir(), "imbridge-proactive-gate.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	svc := NewService(Options{
+		Store:      st,
+		HTTPClient: srv.Client(),
+		Context:    ctx,
+	})
+	defer svc.Close(context.Background())
+
+	tgEnabled := true
+	tgToken := "123456:TEST_TOKEN"
+	tgChat := "998877"
+	tgBase := srv.URL
+	tgMuted := false
+	if err := svc.UpdateTelegramConfig(ctx, TelegramConfigUpdate{
+		Enabled:           &tgEnabled,
+		APIBaseURL:        &tgBase,
+		BotToken:          &tgToken,
+		DefaultChatID:     &tgChat,
+		MuteNotifications: &tgMuted,
+	}); err != nil {
+		t.Fatalf("UpdateTelegramConfig: %v", err)
+	}
+
+	// 1. Global Notifications.Enabled = false -> ProactiveNotification send MUST fail with ErrNotificationsDisabled.
+	off := false
+	svc.UpdateSettings(Settings{
+		DefaultPushChannel: ChannelTelegram,
+		Notifications: NotificationPolicy{
+			Enabled:          &off,
+			ForwardApprovals: true,
+		},
+	})
+	if _, err := svc.Send(ctx, SendRequest{
+		Kind:                  SendKindText,
+		Text:                  "【识海 L3 预审提醒】不应发出",
+		ProactiveNotification: true,
+	}); !errors.Is(err, ErrNotificationsDisabled) {
+		t.Fatalf("expected ErrNotificationsDisabled when global notifications are off, got %v", err)
+	}
+
+	// Explicit non-proactive send STILL works when global notifications are off.
+	if res, err := svc.Send(ctx, SendRequest{
+		Kind: SendKindText,
+		Text: "用户显式手动转发测试",
+	}); err != nil || !res.OK {
+		t.Fatalf("expected explicit Send to succeed when proactive notifications are off, got res=%+v err=%v", res, err)
+	}
+
+	// 2. Global Notifications.Enabled = true, but Telegram MuteNotifications = true -> ProactiveNotification MUST be blocked.
+	on := true
+	svc.UpdateSettings(Settings{
+		DefaultPushChannel: ChannelTelegram,
+		Notifications: NotificationPolicy{
+			Enabled:          &on,
+			ForwardApprovals: true,
+		},
+	})
+	tgMuted = true
+	if err := svc.UpdateTelegramConfig(ctx, TelegramConfigUpdate{
+		MuteNotifications: &tgMuted,
+	}); err != nil {
+		t.Fatalf("mute telegram: %v", err)
+	}
+	if _, err := svc.Send(ctx, SendRequest{
+		Channel:               ChannelTelegram,
+		Kind:                  SendKindText,
+		Text:                  "【识海 L3 预审提醒】静音不应发出",
+		ProactiveNotification: true,
+	}); !errors.Is(err, ErrNotificationsDisabled) {
+		t.Fatalf("expected ErrNotificationsDisabled when telegram MuteNotifications=true, got %v", err)
+	}
+
+	// 3. Unmuting Telegram allows ProactiveNotification through.
+	tgMuted = false
+	if err := svc.UpdateTelegramConfig(ctx, TelegramConfigUpdate{
+		MuteNotifications: &tgMuted,
+	}); err != nil {
+		t.Fatalf("unmute telegram: %v", err)
+	}
+	if res, err := svc.Send(ctx, SendRequest{
+		Kind:                  SendKindText,
+		Text:                  "【识海 L3 预审提醒】允许发出",
+		ProactiveNotification: true,
+	}); err != nil || !res.OK {
+		t.Fatalf("expected proactive send to succeed once unmuted, got res=%+v err=%v", res, err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(tgTexts) != 2 || tgTexts[0] != "用户显式手动转发测试" || tgTexts[1] != "【识海 L3 预审提醒】允许发出" {
+		t.Fatalf("unexpected telegram delivered texts: %v", tgTexts)
+	}
+}

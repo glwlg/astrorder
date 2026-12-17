@@ -17,8 +17,8 @@ import (
 // invoke path for every non-session capability. The MCP tool surface is
 // retired; HTTP catalog/invoke remain the supported automation surface.
 func TestEveryNonSessionCapabilityThroughHTTPInvoke(t *testing.T) {
-	if len(AllCapabilities) != 148 {
-		t.Fatalf("expected 148 HTTP capabilities, got %d", len(AllCapabilities))
+	if len(AllCapabilities) != 150 {
+		t.Fatalf("expected 150 HTTP capabilities, got %d", len(AllCapabilities))
 	}
 	st, err := store.Open(filepath.Join(t.TempDir(), "app.db"))
 	if err != nil {

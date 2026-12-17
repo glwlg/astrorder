@@ -26,6 +26,7 @@ import { groupHasActiveTask } from '../domain/groupActivity'
 import {
   dismissIslandNotification,
   dismissIslandNotificationsForSession,
+  pushIslandNotification,
   registerIslandNotificationHost,
   useIslandNotifications,
 } from '../domain/islandNotifications'
@@ -179,6 +180,19 @@ export function AttentionIsland({ activeSessionKey }: AttentionIslandProps) {
   const prevEventKeyRef = useRef<string>('')
 
   useEffect(() => registerIslandNotificationHost(), [])
+
+  // Allow ESM workspace plugins (which bundle independently from domain/islandNotifications)
+  // to push Dynamic Island notifications directly into the live host queue.
+  useEffect(() => {
+    const onIslandNotice = (event: Event) => {
+      const detail = (event as CustomEvent<EventNotification & { __handled?: boolean }>).detail
+      if (!detail || !detail.key || !detail.title) return
+      detail.__handled = true
+      pushIslandNotification(detail)
+    }
+    window.addEventListener('astrorder:island-notification', onIslandNotice)
+    return () => window.removeEventListener('astrorder:island-notification', onIslandNotice)
+  }, [])
 
   // Trigger subtle spring pop whenever the surfaced toast/event changes
   const surfacedEventKey = activeToast ? `toast:${activeToastKey}` : activeNotice ? `notice:${activeNotice.key}` : ''

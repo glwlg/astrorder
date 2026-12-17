@@ -112,16 +112,17 @@ type studyProposal struct {
 	Limits  string      `json:"limits"`
 	Kind    string      `json:"kind"`
 	Program string      `json:"program,omitempty"`
+	Output  string      `json:"output,omitempty"`
 	Cases   []studyCase `json:"cases,omitempty"`
 }
 
-func (p studyProposal) verify(ctx context.Context, allowed bool) (string, []string, error) {
-	if strings.TrimSpace(p.Method) == "" || strings.TrimSpace(p.Limits) == "" || len(p.Method) > 6000 || len(p.Limits) > 1200 || len(p.Program) > 8192 {
+func (p studyProposal) verify(ctx context.Context, allowed bool, nativeAgent bool) (string, []string, error) {
+	if strings.TrimSpace(p.Method) == "" || strings.TrimSpace(p.Limits) == "" || len(p.Method) > 16000 || len(p.Limits) > 2400 || len(p.Program) > 24000 || len(p.Output) > 16000 {
 		return "", nil, ErrInvalidInput
 	}
 	switch p.Kind {
 	case "note":
-		if p.Program != "" || len(p.Cases) != 0 {
+		if p.Program != "" || p.Output != "" || len(p.Cases) != 0 {
 			return "", nil, ErrInvalidInput
 		}
 		return "研究笔记", nil, nil
@@ -129,9 +130,23 @@ func (p studyProposal) verify(ctx context.Context, allowed bool) (string, []stri
 		if strings.TrimSpace(p.Program) == "" || len(p.Cases) != 0 {
 			return "", nil, ErrInvalidInput
 		}
+		if strings.TrimSpace(p.Output) != "" {
+			if !nativeAgent {
+				return "", nil, ErrInvalidInput
+			}
+			return "源码原型 · Agent 已验", nil, nil
+		}
 		return "源码草稿 · 未执行", nil, nil
+	case "experiment":
+		if !nativeAgent || (strings.TrimSpace(p.Program) == "" && strings.TrimSpace(p.Output) == "") || len(p.Cases) != 0 {
+			return "", nil, ErrInvalidInput
+		}
+		if strings.TrimSpace(p.Output) != "" {
+			return "Agent 实测验证", nil, nil
+		}
+		return "Agent 原型实验", nil, nil
 	case "formula", "extract":
-		if len(p.Cases) < 1 || len(p.Cases) > 6 || len(p.Program) == 0 || len(p.Program) > 256 {
+		if p.Output != "" || len(p.Cases) < 1 || len(p.Cases) > 6 || len(p.Program) == 0 || len(p.Program) > 256 {
 			return "", nil, ErrInvalidInput
 		}
 	default:

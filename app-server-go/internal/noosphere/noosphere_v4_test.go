@@ -198,12 +198,13 @@ func TestV4_StandingOrders_IMPush_And_SayDoGap(t *testing.T) {
 		t.Fatalf("expected IM pushed say-do digest, got %+v", logEntry)
 	}
 
-	// Mount web_sentinel on realm_work so sensory routing triggers Standing Orders
+	// Mount web_sentinel on realm_work with NotifyIM opted in so sensory routing triggers Standing Orders IM push
 	if _, err := repo.UpsertToolMount(ctx, ToolMount{
 		RealmID:     "realm_work",
 		ConnectorID: "web_sentinel",
 		ResourceID:  "*",
 		Enabled:     true,
+		NotifyIM:    true,
 	}); err != nil {
 		t.Fatalf("mount web_sentinel: %v", err)
 	}
@@ -315,5 +316,153 @@ func TestV4_StyleDNA_Ghostwrite_WarRoom_And_MeetingCoPilot(t *testing.T) {
 	h.ServeHTTP(rec2, req2)
 	if rec2.Code != http.StatusOK || !strings.Contains(rec2.Body.String(), "alignment_score") {
 		t.Fatalf("GET /say-do-gap status=%d body=%s", rec2.Code, rec2.Body.String())
+	}
+}
+
+func TestV4_SensoryIMRespectsMountAndScheduleGates(t *testing.T) {
+	h, repo, _, _, _ := setupV4Fixture(t)
+	ctx := context.Background()
+
+	var mu sync.Mutex
+	var pushedMsgs []string
+	h.SetIMBridgeSender(func(ctx context.Context, channel, text string) (string, error) {
+		mu.Lock()
+		pushedMsgs = append(pushedMsgs, text)
+		mu.Unlock()
+		return "telegram:ok", nil
+	})
+
+	// Even if global schedule has IMBridgeEnabled + IMPushL3 enabled, a ToolMount with
+	// NotifyIM=false MUST suppress all automatic IM notifications (including order_oa_redline_guard).
+	cfg := DefaultProactiveScheduleConfig()
+	cfg.IMBridgeEnabled = true
+	cfg.IMPushL3 = true
+	if _, err := repo.SaveScheduleConfig(ctx, cfg); err != nil {
+		t.Fatalf("SaveScheduleConfig: %v", err)
+	}
+
+	mount, err := repo.UpsertToolMount(ctx, ToolMount{
+		RealmID:     "realm_work",
+		ConnectorID: "web_sentinel",
+		ResourceID:  "*",
+		Enabled:     true,
+		NotifyIM:    false,
+	})
+	if err != nil {
+		t.Fatalf("mount web_sentinel: %v", err)
+	}
+
+	ev1 := &store.Event{
+		ID:   "ev_oa_muted_1",
+		Type: "web_sentinel.event",
+		Data: map[string]any{
+			"kind":    "oa_approval",
+			"title":   "IT基础设施权限申请-测试静音",
+			"summary": "申请开通生产VPN账号与堡垒机权限。",
+		},
+	}
+	pack, created := h.HandleSensoryEvent(ctx, ev1)
+	if !created || pack.ID == "" {
+		t.Fatalf("expected PreFlightPack created even when NotifyIM=false")
+	}
+	mu.Lock()
+	mutedCount := len(pushedMsgs)
+	mu.Unlock()
+	if mutedCount != 0 {
+		t.Fatalf("expected 0 IM pushes when mount.NotifyIM=false, got %d (%v)", mutedCount, pushedMsgs)
+	}
+
+	// Turning mount.NotifyIM=true enables IM push for new events on that mount.
+	mount.NotifyIM = true
+	if _, err := repo.UpsertToolMount(ctx, mount); err != nil {
+		t.Fatalf("enable NotifyIM on mount: %v", err)
+	}
+	ev2 := &store.Event{
+		ID:   "ev_oa_unmuted_2",
+		Type: "web_sentinel.event",
+		Data: map[string]any{
+			"kind":    "oa_approval",
+			"title":   "IT基础设施权限申请-测试开启",
+			"summary": "申请跳过评审临时开放外网明文端口。",
+		},
+	}
+	pack2, created2 := h.HandleSensoryEvent(ctx, ev2)
+	if !created2 || pack2.ID == "" {
+		t.Fatalf("expected second PreFlightPack created")
+	}
+	mu.Lock()
+	afterOptIn := len(pushedMsgs)
+	mu.Unlock()
+	if afterOptIn != 1 {
+		t.Fatalf("expected exactly 1 IM push when mount.NotifyIM=true, got %d (%v)", afterOptIn, pushedMsgs)
+	}
+
+	// Scheduled standing orders must also send 0 IM messages when cfg.IMBridgeEnabled=false.
+	cfg.IMBridgeEnabled = false
+	cfg.EnableDreamer = false
+	cfg.EnableBriefings = false
+	if _, err := repo.SaveScheduleConfig(ctx, cfg); err != nil {
+		t.Fatalf("disable IMBridgeEnabled: %v", err)
+	}
+	// Friday 16:05 matches built-in order_weekly_saydo ("FRI 16:00").
+	friAfternoon := time.Date(2026, 12, 18, 16, 5, 0, 0, time.Local)
+	h.checkProactiveClock(ctx, friAfternoon)
+	mu.Lock()
+	afterSched := len(pushedMsgs)
+	mu.Unlock()
+	if afterSched != 1 {
+		t.Fatalf("expected scheduled standing orders to push 0 IM messages when IMBridgeEnabled=false, got %d (%v)", afterSched-1, pushedMsgs)
+	}
+}
+
+func TestPreFlightAllPinsFailedExecutionsFirst(t *testing.T) {
+	h, repo, _, _, _ := setupV4Fixture(t)
+	ctx := context.Background()
+
+	seed := []PreFlightPack{
+		{
+			ID:              "pf_ok_1",
+			RealmID:         "realm_work",
+			Status:          "approved",
+			ExecutionStatus: "succeeded",
+			Title:           "已成功审批-新",
+			CreatedAt:       "2026-12-16T09:00:00Z",
+		},
+		{
+			ID:              "pf_pending_2",
+			RealmID:         "realm_work",
+			Status:          "pending",
+			Title:           "待判断审批",
+			CreatedAt:       "2026-12-16T08:50:00Z",
+		},
+		{
+			ID:              "pf_failed_3",
+			RealmID:         "realm_work",
+			Status:          "pending",
+			ExecutionStatus: "failed",
+			ExecutionError:  "OA 超时",
+			Title:           "执行失败审批-旧",
+			CreatedAt:       "2026-12-16T08:00:00Z",
+		},
+	}
+	if err := repo.saveAllPreFlightPacks(ctx, seed); err != nil {
+		t.Fatalf("saveAllPreFlightPacks: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, BasePath+"/preflight?realm_id=realm_work&status=all&limit=2", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /preflight status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		OK    bool            `json:"ok"`
+		Items []PreFlightPack `json:"items"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if len(resp.Items) != 2 || resp.Items[0].ID != "pf_failed_3" || resp.Items[1].ID != "pf_ok_1" {
+		t.Fatalf("expected failed pack pinned first before limit slice, got %+v", resp.Items)
 	}
 }

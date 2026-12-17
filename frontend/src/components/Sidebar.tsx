@@ -514,7 +514,9 @@ export function Sidebar({
           (ov?.proposals || []).filter((p) => p.status === 'pending').length
         const pendingPreflight = ov?.stats?.pending_preflight_count ?? 0
         const dueDecisions = ov?.stats?.due_decision_count ?? 0
-        return { pendingProposals, pendingPreflight, dueDecisions }
+        const selfUnread = ov?.stats?.unread_self_messages ?? 0
+        const selfDrafts = ov?.stats?.self_draft_count ?? 0
+        return { pendingProposals, pendingPreflight, dueDecisions, selfUnread, selfDrafts }
       } catch {
         return null
       }
@@ -526,11 +528,22 @@ export function Sidebar({
     refetchOnWindowFocus: false,
     retry: false,
   })
+  const noosphereSelfCount = (noospherePulse.data?.selfUnread || 0) + (noospherePulse.data?.selfDrafts || 0)
   const noosphereAlertCount =
     (noospherePulse.data?.pendingProposals || 0) +
     (noospherePulse.data?.pendingPreflight || 0) +
-    (noospherePulse.data?.dueDecisions || 0)
-  const noosphereUrgent = (noospherePulse.data?.pendingPreflight || 0) > 0
+    (noospherePulse.data?.dueDecisions || 0) +
+    noosphereSelfCount
+  const noosphereUrgent =
+    (noospherePulse.data?.pendingPreflight || 0) > 0 || (noospherePulse.data?.selfUnread || 0) > 0
+  const noosphereTooltipLabel = useMemo(() => {
+    const parts: string[] = []
+    if ((noospherePulse.data?.pendingPreflight || 0) > 0) parts.push(`待我判断 ${noospherePulse.data?.pendingPreflight}`)
+    if ((noospherePulse.data?.pendingProposals || 0) > 0) parts.push(`待收入记忆 ${noospherePulse.data?.pendingProposals}`)
+    if ((noospherePulse.data?.dueDecisions || 0) > 0) parts.push(`到期决策 ${noospherePulse.data?.dueDecisions}`)
+    if (noosphereSelfCount > 0) parts.push(`分身待看 ${noosphereSelfCount}`)
+    return parts.length > 0 ? `识海（${parts.join(' · ')}）` : `识海（${noosphereAlertCount} 项待确认或提醒）`
+  }, [noosphereAlertCount, noospherePulse.data, noosphereSelfCount])
 
   const conciergeStateQuery = useQuery({
     queryKey: ['astrorder', 'concierge', 'state'],
@@ -746,7 +759,7 @@ export function Sidebar({
                 </div>
               ) : id === 'noosphere' && noosphereAlertCount > 0 ? (
                 <div key={to} className="sidebar-inbox-nav-wrap">
-                  <Tooltip label={`识海（${noosphereAlertCount} 项待确认或提醒）`} position="right" withArrow openDelay={200}>{link}</Tooltip>
+                  <Tooltip label={noosphereTooltipLabel} position="right" withArrow openDelay={200}>{link}</Tooltip>
                   <span className={`sidebar-inbox-badge${noosphereUrgent ? ' is-urgent' : ''}`} aria-hidden="true">
                     {noosphereAlertCount > 99 ? '99+' : noosphereAlertCount}
                   </span>

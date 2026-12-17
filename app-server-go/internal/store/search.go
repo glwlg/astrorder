@@ -77,7 +77,7 @@ func (s *Store) SearchMessages(ctx context.Context, rawQuery string, limit int) 
 	}
 
 	var where strings.Builder
-	where.WriteString(`m.kind = 'message' AND COALESCE(s.ephemeral, 0) = 0 AND COALESCE(s.native_kind, '') NOT IN ('subagent', 'smoke')`)
+	where.WriteString(`m.kind = 'message' AND COALESCE(s.ephemeral, 0) = 0 AND COALESCE(s.native_kind, '') NOT IN ('subagent', 'smoke', 'noosphere_self')`)
 	args := make([]any, 0, len(fields)+1)
 	for _, term := range fields {
 		where.WriteString(` AND lower(m.text) LIKE lower(?) ESCAPE '\'`)

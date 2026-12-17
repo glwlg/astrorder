@@ -1368,6 +1368,52 @@ func (h *Handler) invokeMindPreFlightResolve(ctx context.Context, payload map[st
 	return map[string]any{"ok": true, "execution_ok": execOK, "pack": updated}, nil
 }
 
+func (h *Handler) invokeMindPreFlightReevaluate(ctx context.Context, payload map[string]any) (any, error) {
+	repo := h.noosphereRepo()
+	id := payloadString(payload, "id")
+	if id == "" {
+		return nil, NewAgentApiError("invalid_input", "id is required")
+	}
+	req := noosphere.ReevaluatePreFlightRequest{
+		Mode:       payloadString(payload, "mode"),
+		ProviderID: payloadString(payload, "provider_id"),
+		Model:      payloadString(payload, "model"),
+	}
+	if v, ok := payload["allow_external_llm"].(bool); ok {
+		req.AllowExternalLLM = v
+	}
+	if v, ok := payload["refresh_detail"].(bool); ok {
+		req.RefreshDetail = v
+	}
+	updated, err := repo.ReevaluatePreFlightPack(ctx, id, req)
+	if err != nil {
+		return nil, mapNoosphereErr(err)
+	}
+	h.publishNoosphereChanged(ctx, "preflight", updated.RealmID)
+	return map[string]any{"ok": true, "pack": updated}, nil
+}
+
+func (h *Handler) invokeMindCasesReset(ctx context.Context, payload map[string]any) (any, error) {
+	repo := h.noosphereRepo()
+	realmRef := payloadString(payload, "realm_id")
+	if realmRef == "" {
+		realmRef = payloadString(payload, "realm")
+	}
+	mountID := payloadString(payload, "mount_id")
+	connectorID := payloadString(payload, "connector_id")
+	removed, err := repo.ResetDecisionCases(ctx, realmRef, mountID, connectorID)
+	if err != nil {
+		return nil, mapNoosphereErr(err)
+	}
+	h.publishNoosphereChanged(ctx, "preflight", repo.ResolveRealmID(ctx, realmRef))
+	h.publishNoosphereChanged(ctx, "mount", repo.ResolveRealmID(ctx, realmRef))
+	return map[string]any{
+		"ok":       true,
+		"realm_id": repo.ResolveRealmID(ctx, realmRef),
+		"removed":  removed,
+	}, nil
+}
+
 func (h *Handler) invokeMindCasesList(ctx context.Context, payload map[string]any) (any, error) {
 	repo := h.noosphereRepo()
 	realmRef := payloadString(payload, "realm_id")

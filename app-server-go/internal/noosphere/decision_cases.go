@@ -39,6 +39,7 @@ type DecisionCase struct {
 	UserInput        string            `json:"user_input,omitempty"`
 	UserReason       string            `json:"user_reason,omitempty"`
 	Agreed           bool              `json:"agreed"`
+	TimingDrift      bool              `json:"timing_drift,omitempty"`
 	AutoExecuted     bool              `json:"auto_executed,omitempty"`
 	CreatedAt        string            `json:"created_at"`
 }
@@ -116,7 +117,7 @@ func (r *Repository) RecordDecisionCase(ctx context.Context, in DecisionCase) (D
 			ck := strings.TrimSpace(k)
 			cv := strings.TrimSpace(v)
 			if ck != "" && cv != "" {
-				cleanFields[ck] = trimRunes(cv, 200)
+				cleanFields[ck] = trimRunes(cv, 360)
 			}
 		}
 		in.DetailFields = cleanFields
@@ -164,6 +165,123 @@ func (r *Repository) ListDecisionCases(ctx context.Context, realmRef, mountID st
 		}
 	}
 	return out, nil
+}
+
+// ResetDecisionCases clears stored decision cases matching optional realm, mount_id, and connector_id filters,
+// and refreshes AgreementStats on any pending PreFlightPacks so UI badges immediately reflect the clean baseline.
+func (r *Repository) ResetDecisionCases(ctx context.Context, realmRef, mountID, connectorID string) (int, error) {
+	if err := r.EnsureBootstrapped(ctx); err != nil {
+		return 0, err
+	}
+	realmID := r.ResolveRealmID(ctx, realmRef)
+	mountID = strings.TrimSpace(mountID)
+	connectorID = strings.TrimSpace(connectorID)
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	all := r.loadAllDecisionCases(ctx)
+	kept := make([]DecisionCase, 0, len(all))
+	removed := 0
+	for _, c := range all {
+		matchesRealm := realmID == "" || c.RealmID == "" || c.RealmID == realmID
+		matchesMount := mountID == "" || strings.EqualFold(strings.TrimSpace(c.MountID), mountID)
+		matchesConn := connectorID == "" || strings.EqualFold(strings.TrimSpace(c.ConnectorID), connectorID)
+		if matchesRealm && matchesMount && matchesConn {
+			removed++
+			continue
+		}
+		kept = append(kept, c)
+	}
+	if removed > 0 {
+		if err := r.saveAllDecisionCases(ctx, kept); err != nil {
+			return 0, err
+		}
+		packs := r.loadAllPreFlightPacks(ctx)
+		packsChanged := false
+		for i := range packs {
+			if packs[i].Status != "pending" || packs[i].MountID == "" {
+				continue
+			}
+			st := ComputeAgreementStats(kept, packs[i].MountID, packs[i].SubtypeID)
+			packs[i].AgreementStats = &st
+			packsChanged = true
+		}
+		if packsChanged {
+			_ = r.saveAllPreFlightPacks(ctx, packs)
+		}
+	}
+	return removed, nil
+}
+
+// FormatCaseDetailSnippet formats high-signal structured detail fields (prioritizing
+// approval workflow logs and routing fields such as 流转意见 / 审批记录 / 当前节点 / 发起人)
+// into a compact single-line summary for few-shot LLM prompts so models judge by actual
+// workflow state rather than titles alone.
+func FormatCaseDetailSnippet(fields map[string]string, maxRunes int) string {
+	if len(fields) == 0 {
+		return ""
+	}
+	if maxRunes <= 0 {
+		maxRunes = 220
+	}
+	priority := []string{
+		"流转意见", "审批意见", "审批记录", "审批历史", "会签意见",
+		"当前节点", "流程状态", "发起人", "发起部门", "申请人",
+		"receiveMember", "接收人", "类型", "业务系统选择",
+	}
+	used := make(map[string]bool, len(priority))
+	orderedKeys := make([]string, 0, len(fields))
+	for _, pk := range priority {
+		for k := range fields {
+			if !used[k] && strings.EqualFold(strings.TrimSpace(k), pk) {
+				orderedKeys = append(orderedKeys, k)
+				used[k] = true
+			}
+		}
+	}
+	rest := make([]string, 0, len(fields))
+	for k := range fields {
+		if !used[k] {
+			rest = append(rest, k)
+		}
+	}
+	sort.Strings(rest)
+	orderedKeys = append(orderedKeys, rest...)
+
+	parts := make([]string, 0, 4)
+	usedRunes := 0
+	for _, k := range orderedKeys {
+		ck := strings.TrimSpace(k)
+		cv := strings.TrimSpace(fields[k])
+		if ck == "" || cv == "" {
+			continue
+		}
+		// Skip opaque internal keys that add noise
+		lowK := strings.ToLower(ck)
+		if lowK == "appname" || lowK == "subappname" || lowK == "title" {
+			continue
+		}
+		cv = strings.ReplaceAll(cv, "\r\n", "\n")
+		lines := strings.Split(cv, "\n")
+		compactLines := make([]string, 0, len(lines))
+		for _, ln := range lines {
+			if t := strings.TrimSpace(ln); t != "" {
+				compactLines = append(compactLines, t)
+			}
+		}
+		flat := strings.Join(compactLines, " | ")
+		seg := ck + "=" + trimRunes(flat, 140)
+		segLen := len([]rune(seg))
+		if usedRunes > 0 && usedRunes+segLen+1 > maxRunes {
+			break
+		}
+		parts = append(parts, seg)
+		usedRunes += segLen + 1
+		if len(parts) >= 4 {
+			break
+		}
+	}
+	return strings.Join(parts, "；")
 }
 
 // RetrieveRelevantCases retrieves the most instructive past DecisionCases for evaluating an incoming ticket.
@@ -357,7 +475,7 @@ func ComputeAgreementStatsWithMinStreak(cases []DecisionCase, mountID, subtypeID
 	}
 	streakBroken := false
 	for _, c := range matched {
-		if c.Agreed {
+		if c.Agreed && !c.TimingDrift {
 			stats.Agreed++
 			if !streakBroken {
 				stats.ConsecutiveAgreed++

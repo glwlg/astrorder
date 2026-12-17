@@ -465,4 +465,36 @@ describe('AttentionIsland', () => {
     expect(screen.queryByTestId('attention-unread-section')).not.toBeInTheDocument()
     expect(screen.getByText('正在执行')).toBeInTheDocument()
   })
+
+  it('receives ESM plugin astrorder:island-notification failure alerts and navigates to All Records on click', async () => {
+    renderIsland('/noosphere?tab=pulse')
+
+    const detail = {
+      cursor: 0,
+      key: 'noosphere-preflight-fail:pfp-1:1',
+      kind: 'task_failed' as const,
+      title: '审批执行失败 · 前往全部记录重试',
+      message: '系统变更审批：OA 接口超时',
+      agent_id: 'noosphere',
+      session_id: 'pfp-1',
+      target_path: '/noosphere?tab=pulse&decisions=all&realm=realm_work',
+      created_at: '2026-12-16T08:00:00Z',
+      __handled: false,
+    }
+
+    act(() => {
+      window.dispatchEvent(new CustomEvent('astrorder:island-notification', { detail }))
+    })
+
+    expect(detail.__handled).toBe(true)
+    expect(screen.getByText('审批执行失败 · 前往全部记录重试')).toBeInTheDocument()
+    expect(screen.getByText('系统变更审批：OA 接口超时')).toBeInTheDocument()
+
+    await userEvent.click(
+      screen.getByRole('button', { name: /审批执行失败 · 前往全部记录重试/ }),
+    )
+    expect(screen.getByTestId('island-loc')).toHaveTextContent(
+      '/noosphere?tab=pulse&decisions=all&realm=realm_work',
+    )
+  })
 })

@@ -39,6 +39,8 @@ type Repository struct {
 	connectors        *ConnectorRegistry
 	flagshipEvaluator FlagshipEvaluator
 	embedder          *EmbeddingIndexer
+	selfAgentRun      SelfNativeAgentRunner
+	selfAgentClose    SelfNativeAgentCloser
 	sqlMigrated       bool
 	mu                sync.Mutex
 }

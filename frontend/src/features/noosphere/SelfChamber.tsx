@@ -1,11 +1,50 @@
 import { Modal } from '@mantine/core'
 import { IconChevronDown, IconX } from '@tabler/icons-react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useId, useState } from 'react'
-import { api, type SelfSense } from '../../api/client'
+import { useId, useMemo, useState } from 'react'
+import { api, type SelfApprovalMode, type SelfSense } from '../../api/client'
 import { ResearchTopic, StudyShelf } from './StudyShelf'
 import { TopicFeedback } from './TopicFeedback'
 import './noosphereSelf.css'
+
+const SELF_APPROVAL_OPTIONS: ReadonlyArray<{
+  value: SelfApprovalMode
+  label: string
+  hint: string
+}> = [
+  {
+    value: 'read_only',
+    label: '只读研究（仅读不改）',
+    hint: '仅阅读授权资料与思考；Codex 强制启用 read-only 沙箱，不改动本地文件。',
+  },
+  {
+    value: 'auto',
+    label: '书房受限（仅 noosphere-self/ 可写）',
+    hint: '允许在专属私有目录 noosphere-self/ 内读写与实验；Codex 锁定 workspace-write 沙箱，严禁改动外部生产项目。',
+  },
+  {
+    value: 'full_access',
+    label: '完全访问（自动读写与执行）',
+    hint: '自动放行工具读写与命令执行（后台无需人工逐次确认），默认工作目录仍隔离在 noosphere-self/。',
+  },
+]
+
+const AGENT_EFFORT_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
+  { value: '', label: '沿用默认' },
+  { value: 'low', label: '低 (low)' },
+  { value: 'medium', label: '中 (medium)' },
+  { value: 'high', label: '高 (high)' },
+  { value: 'xhigh', label: '超高 (xhigh)' },
+  { value: 'max', label: '极限 (max)' },
+]
+
+const HTTP_EFFORT_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
+  { value: '', label: '沿用供应商默认' },
+  { value: 'none', label: '关闭思考 (none)' },
+  { value: 'low', label: '低 (low)' },
+  { value: 'medium', label: '中 (medium)' },
+  { value: 'high', label: '高 (high)' },
+]
 
 const senseOptions: [SelfSense, string][] = [
   ['projects', '项目名称和近 14 天的会话状态统计'],
@@ -50,19 +89,22 @@ export function SelfChamber({ triggerClassName = 'noo-realm-pill', label = '心�
   )
 }
 
-export function SelfChamberSection({ section }: { section: SelfChamberSectionKey }) {
-  return <ChamberControls section={section} />
+export function SelfChamberSection({ section, initialBookId }: { section: SelfChamberSectionKey; initialBookId?: string }) {
+  return <ChamberControls section={section} initialBookId={initialBookId} />
 }
 
-function ChamberControls({ section, onClose }: { section: 'all' | SelfChamberSectionKey; onClose?: () => void }) {
+function ChamberControls({ section, initialBookId, onClose }: { section: 'all' | SelfChamberSectionKey; initialBookId?: string; onClose?: () => void }) {
   const client = useQueryClient()
+  const engineId = useId()
+  const modelId = useId()
+  const effortId = useId()
+  const permId = useId()
   const limitId = useId()
   const realmId = useId()
   const topicId = useId()
   const hoursId = useId()
   const [selection, setSelection] = useState<string[]>()
   const [senses, setSenses] = useState<SelfSense[]>()
-  const [consent, setConsent] = useState('')
   const [limit, setLimit] = useState('6')
   const [topic, setTopic] = useState('')
   const [realm, setRealm] = useState('')
@@ -87,7 +129,6 @@ function ChamberControls({ section, onClose }: { section: 'all' | SelfChamberSec
         void client.invalidateQueries({ queryKey: ['astrorder', 'noosphere'], predicate: q => q.queryKey.length === 3 && q.queryKey[2] !== 'self' })
       }
       void client.invalidateQueries({ queryKey: ['astrorder', 'noosphere', 'inbox'] })
-      setConsent('')
       setSelection(undefined)
       setSenses(undefined)
       void client.cancelQueries({ queryKey: selfKey })
@@ -97,6 +138,46 @@ function ChamberControls({ section, onClose }: { section: 'all' | SelfChamberSec
   })
 
   const isModal = section === 'all'
+  const showBoundariesControls = section === 'boundaries' || isModal
+  const activeAgentId = query.data?.activity?.agent_id ?? ''
+  const activeAgentMeta = useMemo(
+    () => (query.data?.available_agents ?? []).find(a => a.id === activeAgentId),
+    [query.data?.available_agents, activeAgentId],
+  )
+  const agentModelsQuery = useQuery({
+    queryKey: ['astrorder', 'noosphere', 'self-agent-models', activeAgentId, activeAgentMeta?.connection_id || ''],
+    queryFn: async () => {
+      const res = await api.getSessions(activeAgentId)
+      const conn = activeAgentMeta?.connection_id || 'local'
+      const probe = res.items.find(s => (s.connection_id || 'local') === conn) || res.items[0]
+      if (!probe?.id) return []
+      const models = await api.getSessionModels(probe.id, activeAgentId)
+      return models.items || []
+    },
+    enabled: Boolean(showBoundariesControls && query.data?.generation && activeAgentId),
+    staleTime: 60_000,
+    retry: false,
+  })
+  const providersQuery = useQuery({
+    queryKey: ['astrorder', 'ai-providers'],
+    queryFn: api.getAiProviders,
+    enabled: Boolean(showBoundariesControls && query.data?.generation && !activeAgentId),
+    staleTime: 60_000,
+    retry: false,
+  })
+  const httpModelOptions = useMemo(() => {
+    const providers = providersQuery.data?.providers ?? []
+    const out: Array<{ key: string; providerId: string; model: string; label: string }> = []
+    for (const p of providers) {
+      if (!p.enabled || !p.sensitive_safe || p.protocol === 'agent') continue
+      for (const m of p.models ?? []) {
+        const clean = m.trim()
+        if (!clean) continue
+        out.push({ key: JSON.stringify([p.id, clean]), providerId: p.id, model: clean, label: `${p.name} · ${clean}` })
+      }
+    }
+    return out
+  }, [providersQuery.data])
 
   if (query.isError) {
     const errContent = (
@@ -147,7 +228,22 @@ function ChamberControls({ section, onClose }: { section: 'all' | SelfChamberSec
   const scopeEdited = selection !== undefined && (selected.length !== state.realm_ids.length || selected.some(id => !state.realm_ids.includes(id)))
   const onlySenses = generation > 0 && senses !== undefined && !scopeEdited && !state.stale
   const dirty = scopeEdited || senses !== undefined || state.stale
-  const consentKey = `${preview}:${revision}:${limit}`
+
+  const isNativeEngine = Boolean(activity?.agent_id)
+  const agentKindLower = (activity?.agent_kind || activeAgentMeta?.kind || '').toLowerCase()
+  const isAgyEngine = agentKindLower === 'antigravity' || agentKindLower === 'antigravity-ssh'
+  const nativeModelItems = agentModelsQuery.data ?? []
+  const currentNativeModelKey = activity?.agent_model
+    ? JSON.stringify([activity.agent_provider ?? '', activity.agent_model])
+    : ''
+  const currentApprovalMode: SelfApprovalMode =
+    activity?.approval_mode === 'read_only' || activity?.approval_mode === 'auto' || activity?.approval_mode === 'full_access'
+      ? activity.approval_mode
+      : 'auto'
+  const currentApprovalOption = SELF_APPROVAL_OPTIONS.find(o => o.value === currentApprovalMode) ?? SELF_APPROVAL_OPTIONS[1]
+  const currentHttpModelKey = activity?.agent_provider && activity?.agent_model
+    ? JSON.stringify([activity.agent_provider, activity.agent_model])
+    : ''
 
   const statusText = generation
     ? `第 ${generation} 代 · ${paused ? '已暂停' : activity?.running ? '正在思考' : activity?.enabled ? '自主思考已开启' : '手动试运行'}`
@@ -478,6 +574,213 @@ function ChamberControls({ section, onClose }: { section: 'all' | SelfChamberSec
         <span className="ns-meta-time">08:00–23:00</span>
       </div>
 
+      {generation > 0 && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12, paddingBottom: 14, borderBottom: '1px solid var(--ns-hairline-soft)' }}>
+          <div className="ns-engine-grid">
+            <div className="ns-field">
+              <label className="ns-label" htmlFor={engineId}>思考引擎</label>
+              <select
+                id={engineId}
+                className="ns-select"
+                value={activity.agent_id ?? ''}
+                disabled={busy || activity.running}
+                onChange={e => {
+                  const nextAgent = e.currentTarget.value
+                  update.mutate({
+                    action: 'set_agent',
+                    revision,
+                    agent_id: nextAgent,
+                    agent_provider: '',
+                    agent_model: '',
+                    agent_effort: '',
+                    approval_mode: nextAgent ? currentApprovalMode : '',
+                  })
+                }}
+              >
+                <option value="">默认 HTTP 模型</option>
+                {(state.available_agents ?? []).map(a => (
+                  <option key={a.id} value={a.id}>
+                    原生 Agent · {a.name}（{a.kind}{a.connection_id ? ` · ${a.connection_id}` : ''}）
+                  </option>
+                ))}
+                {activity.agent_id && !(state.available_agents ?? []).some(a => a.id === activity.agent_id) && (
+                  <option value={activity.agent_id}>
+                    原生 Agent · {activity.agent_name || activity.agent_id}（已离线）
+                  </option>
+                )}
+              </select>
+            </div>
+
+            {isNativeEngine ? (
+              <div className="ns-field">
+                <label className="ns-label" htmlFor={permId}>执行权限</label>
+                <select
+                  id={permId}
+                  className="ns-select"
+                  value={currentApprovalMode}
+                  disabled={busy || activity.running}
+                  onChange={e => update.mutate({
+                    action: 'set_agent',
+                    revision,
+                    agent_id: activity.agent_id ?? '',
+                    agent_provider: activity.agent_provider ?? '',
+                    agent_model: activity.agent_model ?? '',
+                    agent_effort: activity.agent_effort ?? '',
+                    approval_mode: e.currentTarget.value as SelfApprovalMode,
+                  })}
+                >
+                  {SELF_APPROVAL_OPTIONS.map(opt => (
+                    <option key={opt.value} value={opt.value}>{opt.label}</option>
+                  ))}
+                </select>
+              </div>
+            ) : (
+              <div className="ns-field">
+                <label className="ns-label" htmlFor={modelId}>HTTP 模型</label>
+                <select
+                  id={modelId}
+                  className="ns-select"
+                  value={currentHttpModelKey}
+                  disabled={busy || activity.running}
+                  onChange={e => {
+                    const val = e.currentTarget.value
+                    if (!val) {
+                      update.mutate({
+                        action: 'set_agent',
+                        revision,
+                        agent_id: '',
+                        agent_provider: '',
+                        agent_model: '',
+                        agent_effort: activity.agent_effort ?? '',
+                      })
+                      return
+                    }
+                    const found = httpModelOptions.find(item => item.key === val)
+                    if (!found) return
+                    update.mutate({
+                      action: 'set_agent',
+                      revision,
+                      agent_id: '',
+                      agent_provider: found.providerId,
+                      agent_model: found.model,
+                      agent_effort: activity.agent_effort ?? '',
+                    })
+                  }}
+                >
+                  <option value="">跟随系统默认模型</option>
+                  {httpModelOptions.map(opt => (
+                    <option key={opt.key} value={opt.key}>{opt.label}</option>
+                  ))}
+                  {currentHttpModelKey && !httpModelOptions.some(o => o.key === currentHttpModelKey) && (
+                    <option value={currentHttpModelKey}>{activity.agent_model}</option>
+                  )}
+                </select>
+              </div>
+            )}
+
+            {isNativeEngine && (
+              <div className="ns-field">
+                <label className="ns-label" htmlFor={modelId}>
+                  Agent 模型{agentModelsQuery.isLoading ? '（读取中…）' : ''}
+                </label>
+                <select
+                  id={modelId}
+                  className="ns-select"
+                  value={currentNativeModelKey}
+                  disabled={busy || activity.running}
+                  onChange={e => {
+                    const val = e.currentTarget.value
+                    if (!val) {
+                      update.mutate({
+                        action: 'set_agent',
+                        revision,
+                        agent_id: activity.agent_id ?? '',
+                        agent_provider: '',
+                        agent_model: '',
+                        agent_effort: isAgyEngine ? '' : (activity.agent_effort ?? ''),
+                        approval_mode: currentApprovalMode,
+                      })
+                      return
+                    }
+                    const [prov, mdl] = JSON.parse(val) as [string, string]
+                    update.mutate({
+                      action: 'set_agent',
+                      revision,
+                      agent_id: activity.agent_id ?? '',
+                      agent_provider: prov,
+                      agent_model: mdl,
+                      agent_effort: isAgyEngine ? '' : (activity.agent_effort ?? ''),
+                      approval_mode: currentApprovalMode,
+                    })
+                  }}
+                >
+                  <option value="">沿用 Agent 默认模型</option>
+                  {nativeModelItems.map(item => {
+                    const k = JSON.stringify([item.provider || '', item.model])
+                    return <option key={k} value={k}>{item.label || item.model}</option>
+                  })}
+                  {currentNativeModelKey && !nativeModelItems.some(item => JSON.stringify([item.provider || '', item.model]) === currentNativeModelKey) && (
+                    <option value={currentNativeModelKey}>{activity.agent_model}</option>
+                  )}
+                </select>
+              </div>
+            )}
+
+            {(!isNativeEngine || !isAgyEngine) && (
+              <div className="ns-field">
+                <label className="ns-label" htmlFor={effortId}>思考深度</label>
+                {isNativeEngine ? (
+                  <select
+                    id={effortId}
+                    className="ns-select"
+                    value={activity.agent_effort ?? ''}
+                    disabled={busy || activity.running}
+                    onChange={e => update.mutate({
+                      action: 'set_agent',
+                      revision,
+                      agent_id: activity.agent_id ?? '',
+                      agent_provider: activity.agent_provider ?? '',
+                      agent_model: activity.agent_model ?? '',
+                      agent_effort: e.currentTarget.value,
+                      approval_mode: currentApprovalMode,
+                    })}
+                  >
+                    {AGENT_EFFORT_OPTIONS.map(opt => (
+                      <option key={opt.value} value={opt.value}>{opt.label}</option>
+                    ))}
+                  </select>
+                ) : (
+                  <select
+                    id={effortId}
+                    className="ns-select"
+                    value={activity.agent_effort ?? ''}
+                    disabled={busy || activity.running}
+                    onChange={e => update.mutate({
+                      action: 'set_agent',
+                      revision,
+                      agent_id: '',
+                      agent_provider: activity.agent_provider ?? '',
+                      agent_model: activity.agent_model ?? '',
+                      agent_effort: e.currentTarget.value,
+                    })}
+                  >
+                    {HTTP_EFFORT_OPTIONS.map(opt => (
+                      <option key={opt.value} value={opt.value}>{opt.label}</option>
+                    ))}
+                  </select>
+                )}
+              </div>
+            )}
+          </div>
+
+          <p className="ns-hint">
+            {isNativeEngine
+              ? `原生私有会话（${activity.native_session_active ? '已建立持久上下文' : '首次思考时建立'}）· ${currentApprovalOption.hint} 不进入日常会话列表。`
+              : '默认使用仅可处理敏感资料的 HTTP 模型通道；也可随时切换为已接入的 Codex / Antigravity / Hermes 原生 Agent。'}
+          </p>
+        </div>
+      )}
+
       {activity.daily_limit > 0 && (
         <>
           <div className="ns-metrics-3">
@@ -496,7 +799,7 @@ function ChamberControls({ section, onClose }: { section: 'all' | SelfChamberSec
           </div>
           <p className="ns-meta-time" role="status">
             今日已用 {activity.used}/{activity.daily_limit} 轮 · 心绪 {activity.moods} 次
-            {activity.last_run && ` · 上次${activity.trigger} ${new Date(activity.last_run * 1000).toLocaleString()}`}
+            {!!activity.last_run && ` · 上次${activity.trigger} ${new Date(activity.last_run * 1000).toLocaleString()}`}
             {activity.status && ` · ${activity.status}`}
           </p>
         </>
@@ -516,24 +819,14 @@ function ChamberControls({ section, onClose }: { section: 'all' | SelfChamberSec
               {Array.from({ length: 10 }, (_, i) => String(i + 1)).map(v => <option key={v} value={v}>{v} 轮 / 天</option>)}
             </select>
           </div>
-          <label className={`ns-switch-card${consent === consentKey ? ' is-checked' : ''}${busy ? ' is-disabled' : ''}`}>
-            <input
-              type="checkbox"
-              className="ns-sr-check"
-              checked={consent === consentKey}
-              disabled={busy}
-              onChange={e => setConsent(e.currentTarget.checked ? consentKey : '')}
-            />
-            <span className="ns-switch-label">
-              确认 {state.model} 不按量计费，允许在后台处理上述资料和后续同范围变化，以及惦记和笔记。每次模型请求占一轮，输出长度由模型服务决定。
-            </span>
-            <span className="ns-switch-track" aria-hidden="true" />
-          </label>
+          <p className="ns-hint">
+            将使用 {state.model} 在 08:00–23:00 按所选权限自主思考，每次模型请求占一轮，输出长度由模型服务决定。
+          </p>
           <div className="ns-actions">
             <button
               type="button"
               className="ns-btn ns-btn-primary"
-              disabled={busy || consent !== consentKey}
+              disabled={busy}
               onClick={() => update.mutate({ action: 'enable', revision, preview, daily_limit: Number(limit), unmetered: true })}
             >
               开启自主思考
@@ -541,7 +834,7 @@ function ChamberControls({ section, onClose }: { section: 'all' | SelfChamberSec
           </div>
         </div>
       ) : (
-        <p className="ns-sec-caption">自主思考需要可处理敏感资料且不按量计费的默认 HTTP 模型。</p>
+        <p className="ns-sec-caption">请先选择可用的思考引擎与模型（HTTP 渠道需标记为可处理敏感资料）。</p>
       ))}
 
       {activity.enabled && (
@@ -660,7 +953,7 @@ function ChamberControls({ section, onClose }: { section: 'all' | SelfChamberSec
                 当前目标：{state.facts.find(f => f.goal_ref === t.goal_ref)?.text ?? '不在本次授权摘要中，状态未知'}
               </div>
             )}
-            {t.feedback_at && (
+            {!!t.feedback_at && (
               <div className="ns-meta-time">
                 本人调整于 {new Date(t.feedback_at * 1000).toLocaleString()}
                 {t.follow && ' · 长期关注'}
@@ -675,7 +968,7 @@ function ChamberControls({ section, onClose }: { section: 'all' | SelfChamberSec
               </div>
             )}
             {t.basis && <div className="ns-hint">参考：{t.basis}</div>}
-            {t.checked_at && (
+            {!!t.checked_at && (
               <div className="ns-meta-time">
                 上次复看：{new Date(t.checked_at * 1000).toLocaleString()}
                 {!!t.unchanged && (t.due ? ' · 暂无新依据，延后复看' : ' · 暂无新依据，已搁置')}
@@ -715,10 +1008,10 @@ function ChamberControls({ section, onClose }: { section: 'all' | SelfChamberSec
   )
 
   const lifecycleBlock = (
-    <section className="ns-section" aria-label="代次与运行状态">
+    <section id="ns-sec-lifecycle" className="ns-section" aria-label="代次与运行状态">
       <div className="ns-sec-head">
         <div className="ns-sec-title-wrap">
-          <span className="ns-sec-num">04</span>
+          <span className="ns-sec-num">{section === 'boundaries' ? '03' : '04'}</span>
           <h3 className="ns-sec-title">代次与重置</h3>
         </div>
         <span className="ns-meta-time">{statusText}</span>
@@ -776,7 +1069,7 @@ function ChamberControls({ section, onClose }: { section: 'all' | SelfChamberSec
       <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
         {update.isError && <div className="ns-alert" role="alert">{update.error.message}</div>}
         {activity ? (
-          <StudyShelf state={state} busy={busy} update={update.mutate} />
+          <StudyShelf state={state} busy={busy} update={update.mutate} initialBookId={initialBookId} />
         ) : (
           <p className="ns-empty-line">请先在「自我认识」或「边界设置」中启用本机心室。</p>
         )}
@@ -791,10 +1084,9 @@ function ChamberControls({ section, onClose }: { section: 'all' | SelfChamberSec
         <div className="ns-boundaries-grid">
           <div className="ns-boundaries-col">
             {rhythmBlock}
-            {scopeAndSensesBlock}
           </div>
           <div className="ns-boundaries-col">
-            {topicsBlock}
+            {scopeAndSensesBlock}
             {lifecycleBlock}
           </div>
         </div>

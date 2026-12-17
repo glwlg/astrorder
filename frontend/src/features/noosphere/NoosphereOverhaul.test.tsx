@@ -337,6 +337,7 @@ describe('Noosphere space regressions & invariants', () => {
     expect(await screen.findByText('育苗试验')).toBeInTheDocument()
     expect(container.querySelector('.route-page .noo-space-scroll[aria-label="心流内容"]')).toBeInTheDocument()
     expect(screen.getByRole('tab', { name: '分身' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.queryByRole('group', { name: '领域切换' })).not.toBeInTheDocument()
     expect(flow.mock.calls[0][0]).toBe('realm_life')
     expect(screen.getByText('正在探索 · 1')).toBeInTheDocument()
     expect(screen.getByText('想和你聊聊 · 1')).toBeInTheDocument()
@@ -395,12 +396,75 @@ describe('Noosphere space regressions & invariants', () => {
     expect(screen.queryByText(/工作域专属推演结论_ABC/)).toBeNull()
     expect(lifeTextarea.value).toBe('')
 
-    // Switch to Panoramic -> ghost PreFlight badge must NOT appear on 总览 tab
+    // Switch to Panoramic -> 总览 tab badge reflects visible panoramic pending PreFlight items
     fireEvent.click(screen.getByRole('button', { name: '全景' }))
     await waitFor(() => {
       expect(screen.getByTestId('pulse-panoramic-radar-card')).toBeInTheDocument()
     })
-    expect(screen.getByRole('tab', { name: '总览' }).textContent).toBe('总览')
+    expect(screen.getByRole('tab', { name: /总览/ }).textContent).toContain('1')
+  })
+
+  it('surfaces digital-twin unread/draft badge and unseen thought dot on 分身 tab and clears dot on visit', async () => {
+    window.localStorage.removeItem('astrorder:noosphere:flow_seen_at')
+    mockBaseNoosphereAPIs('realm_work')
+    vi.spyOn(api, 'getNoosphereOverview').mockImplementation(async (rid) => {
+      const ov = buildOverview(rid === undefined ? '' : rid)
+      return {
+        ...ov,
+        stats: {
+          ...ov.stats,
+          unread_self_messages: 1,
+          self_draft_count: 1,
+          self_latest_thought_at: 1797471003,
+        },
+      }
+    })
+    vi.spyOn(api, 'getSelfFlow').mockResolvedValue({
+      revision: 2, enabled: true, topics: [], released: [],
+    })
+    vi.spyOn(api, 'getNoosphereSelf').mockResolvedValue({
+      generation: 1, revision: 2, paused: false, stale: false, realm_ids: [], sources: {}, facts: [],
+    })
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const { rerender } = render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={['/noosphere']}>
+          <MantineProvider>
+            <NoospherePage />
+          </MantineProvider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+
+    // 分身 tab shows combined unread + draft count = 2
+    await waitFor(() => {
+      expect(screen.getByRole('tab', { name: /分身/ }).textContent).toContain('2')
+    })
+
+    // When unread+drafts drop to 0 while a newer thought exists, show unseen dot until visiting 分身
+    vi.spyOn(api, 'getNoosphereOverview').mockImplementation(async (rid) => {
+      const ov = buildOverview(rid === undefined ? '' : rid)
+      return {
+        ...ov,
+        stats: { ...ov.stats, unread_self_messages: 0, self_draft_count: 0, self_latest_thought_at: 1797471003 },
+      }
+    })
+    await qc.invalidateQueries({ queryKey: ['astrorder', 'noosphere'] })
+    rerender(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={['/noosphere']}>
+          <MantineProvider>
+            <NoospherePage />
+          </MantineProvider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    expect(await screen.findByLabelText('分身有新想法')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('tab', { name: /分身/ }))
+    await waitFor(() => {
+      expect(screen.queryByLabelText('分身有新想法')).not.toBeInTheDocument()
+    })
   })
 
   it('preserves place entity kind, aliases, and allows explicit realm selection in panoramic mode', async () => {

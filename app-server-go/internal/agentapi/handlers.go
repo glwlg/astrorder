@@ -19,6 +19,7 @@ import (
 	"astrorder.dev/app-server/internal/connections"
 	"astrorder.dev/app-server/internal/decision"
 	"astrorder.dev/app-server/internal/sessions"
+	"astrorder.dev/app-server/internal/store"
 	sessiondv1 "astrorder.dev/contracts/gen/go/astrorder/sessiond/v1"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -509,7 +510,7 @@ func (h *Handler) invokeSessionsRead(ctx context.Context, payload map[string]any
 	if err != nil {
 		return nil, err
 	}
-	if sess == nil {
+	if sess == nil || store.IsPrivateNoosphereSelfSession(sess) {
 		return nil, NewAgentApiError("not_found", "Session was not found")
 	}
 
@@ -1982,7 +1983,7 @@ func (h *Handler) invokeSessionsSend(ctx context.Context, payload map[string]any
 	if err != nil {
 		return nil, err
 	}
-	if sess == nil {
+	if sess == nil || store.IsPrivateNoosphereSelfSession(sess) {
 		return nil, NewAgentApiError("not_found", "Session was not found")
 	}
 
@@ -2164,7 +2165,7 @@ func (h *Handler) invokeSessionsStop(ctx context.Context, payload map[string]any
 	if err != nil {
 		return nil, err
 	}
-	if sess == nil {
+	if sess == nil || store.IsPrivateNoosphereSelfSession(sess) {
 		return nil, NewAgentApiError("not_found", "Session was not found")
 	}
 

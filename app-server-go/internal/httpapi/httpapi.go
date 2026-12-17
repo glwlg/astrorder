@@ -1446,6 +1446,36 @@ func NewHandlerChecked(options Options) (http.Handler, error) {
 			return submitter.Submit(sessions.WithComposerOrigin(ctx), command)
 		})
 	}
+	if nativeSelf, ok := sessionHandler.(interface {
+		RunSelfAgentTurn(context.Context, sessions.SelfAgentTurnRequest) (sessions.SelfAgentTurnResult, error)
+		CloseSelfAgentSession(context.Context, string, string) error
+	}); ok {
+		noosphereHandler.SetSelfNativeAgent(
+			func(ctx context.Context, req noosphere.SelfNativeTurnRequest) (noosphere.SelfNativeTurnResult, error) {
+				res, err := nativeSelf.RunSelfAgentTurn(ctx, sessions.SelfAgentTurnRequest{
+					AgentID:      req.AgentID,
+					SessionID:    req.SessionID,
+					Workspace:    req.Workspace,
+					Prompt:       req.Prompt,
+					Provider:     req.Provider,
+					Model:        req.Model,
+					Effort:       req.Effort,
+					ApprovalMode: req.ApprovalMode,
+					AllowWrite:   req.AllowWrite,
+				})
+				if err != nil {
+					return noosphere.SelfNativeTurnResult{}, err
+				}
+				return noosphere.SelfNativeTurnResult{
+					SessionID: res.SessionID,
+					Content:   res.Content,
+					Model:     res.Model,
+					Created:   res.Created,
+				}, nil
+			},
+			nativeSelf.CloseSelfAgentSession,
+		)
+	}
 	var isMeetingSilent func() bool
 	var onRouteModeChange func(string)
 	if options.AudioService != nil {
@@ -1517,11 +1547,15 @@ func NewHandlerChecked(options Options) (http.Handler, error) {
 	var nooIMSender noosphere.IMBridgeSender
 	if imBridgeSvc != nil {
 		nooIMSender = func(ctx context.Context, channel, text string) (string, error) {
+			if pluginGate != nil && !pluginGate.IsEnabled(ctx, imbridge.PluginID) {
+				return "", imbridge.ErrDisabled
+			}
 			res, err := imBridgeSvc.Send(ctx, imbridge.SendRequest{
-				Channel:     channel,
-				Kind:        imbridge.SendKindText,
-				Text:        text,
-				QueueOnMiss: true,
+				Channel:               channel,
+				Kind:                  imbridge.SendKindText,
+				Text:                  text,
+				QueueOnMiss:           true,
+				ProactiveNotification: true,
 			})
 			if err != nil {
 				return "", err

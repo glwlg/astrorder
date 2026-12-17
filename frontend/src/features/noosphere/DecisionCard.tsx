@@ -2,6 +2,7 @@ import {
   IconAlertTriangle,
   IconBolt,
   IconCheck,
+  IconClockPause,
   IconExternalLink,
   IconMessageCircle,
   IconPhoto,
@@ -137,6 +138,8 @@ export function DecisionCard({
   const [inputDraftState, setInputDraftState] = useState<{ packId: string; value: string } | null>(null)
   const [userReason, setUserReason] = useState('')
   const [showReasonField, setShowReasonField] = useState(false)
+  const [showDeferPanel, setShowDeferPanel] = useState(false)
+  const [deferReason, setDeferReason] = useState('等待其他小组长在流转意见中同意后再放行')
   const [validationState, setValidationState] = useState<{ packId: string; message: string } | null>(null)
   const [pendingOp, setPendingOp] = useState<{
     packId: string
@@ -152,14 +155,17 @@ export function DecisionCard({
   const matchedPrinciples = pack.matched_principles || []
   const isPending = pack.status === 'pending'
   const isAutoReconciled = pack.status === 'auto_reconciled'
-  const isExecFailed = pack.execution_status === 'failed'
+  const isExecFailed = !isAutoReconciled && pack.status !== 'dismissed' && pack.execution_status === 'failed'
   const isHighRiskReject = pack.recommended_action === 'reject' && redlines.length > 0
   const isSentinelSource =
     (pack.connector_id || '').toLowerCase() === 'web_sentinel' ||
     (pack.source || '').toLowerCase() === 'web_sentinel'
   const canRefreshLiveDetail = isPending && Boolean(onReevaluate) && isSentinelSource
 
-  const tone: 'danger' | 'approve' | 'dispatch' | 'dismiss' | 'review' | 'resolved' | 'reconciled' | 'failed' =
+  const isWaitingPrecondition = isPending && (pack.recommended_action === 'wait' || Boolean(pack.user_deferred_at))
+  const canDeferTicket = isPending && (hasDynamicOptions || isSentinelSource || pack.recommended_action === 'approve' || pack.recommended_action === 'wait')
+
+  const tone: 'danger' | 'approve' | 'wait' | 'dispatch' | 'dismiss' | 'review' | 'resolved' | 'reconciled' | 'failed' =
     isExecFailed
       ? 'failed'
       : isAutoReconciled
@@ -168,13 +174,15 @@ export function DecisionCard({
           ? 'resolved'
           : isHighRiskReject
             ? 'danger'
-            : pack.recommended_action === 'approve'
-              ? 'approve'
-              : pack.recommended_action === 'dispatch_fix'
-                ? 'dispatch'
-                : pack.recommended_action === 'dismiss'
-                  ? 'dismiss'
-                  : 'review'
+            : isWaitingPrecondition
+              ? 'wait'
+              : pack.recommended_action === 'approve'
+                ? 'approve'
+                : pack.recommended_action === 'dispatch_fix'
+                  ? 'dispatch'
+                  : pack.recommended_action === 'dismiss'
+                    ? 'dismiss'
+                    : 'review'
 
   const connectorLabel = (pack.connector_name || fallbackSourceLabel(pack.connector_id || pack.source) || '').trim()
   const resourceLabel = (pack.resource_name || '').trim()
@@ -187,13 +195,16 @@ export function DecisionCard({
   const iconName = resolveConnectorIcon(pack.connector_id || pack.source)
 
   const statusPill = useMemo(() => {
-    if (isExecFailed) return { label: '执行未完成', cls: 'is-failed' }
+    if (isExecFailed || (isPending && Boolean(inlineError))) return { label: '执行未完成', cls: 'is-failed' }
+    if (isPending && busy) return { label: '正在执行…', cls: 'is-pending' }
     if (isAutoReconciled) return { label: '上游已销项', cls: 'is-reconciled' }
     if (!isPending) {
       if (pack.auto_executed) return { label: '已自动托管', cls: 'is-auto' }
       if (pack.status === 'dismissed') return { label: '已忽略', cls: 'is-dismiss' }
       return { label: '已执行', cls: 'is-executed' }
     }
+    if (pack.user_deferred_at) return { label: '已暂缓等待', cls: 'is-wait' }
+    if (pack.recommended_action === 'wait') return { label: '等待前置条件', cls: 'is-wait' }
     // Preserve clear legacy nuance when dynamic options are absent
     if (!hasDynamicOptions) {
       if (tone === 'danger') return { label: '红线风险 · 建议退回', cls: 'is-danger' }
@@ -208,7 +219,7 @@ export function DecisionCard({
       if (pack.evaluation_mode === 'local') return { label: '本地待确认', cls: 'is-review' }
     }
     return { label: '待我判断', cls: 'is-pending' }
-  }, [hasDynamicOptions, isAutoReconciled, isExecFailed, isPending, pack.auto_executed, pack.evaluation_mode, pack.scope_relevance, pack.status, tone])
+  }, [busy, hasDynamicOptions, inlineError, isAutoReconciled, isExecFailed, isPending, pack.auto_executed, pack.evaluation_mode, pack.recommended_action, pack.scope_relevance, pack.status, pack.user_deferred_at, tone])
 
   const tierBadge = resolveTierBadge(pack)
   const stats = pack.agreement_stats
@@ -232,13 +243,18 @@ export function DecisionCard({
     typeof pack.confidence === 'number' && pack.confidence > 0
       ? Math.round(pack.confidence * 100)
       : null
-  const recommendedText = pack.recommended_option_label || pack.recommendation
+  const recommendedText =
+    pack.recommended_action === 'wait' && !pack.recommended_option_label
+      ? '暂缓等待'
+      : pack.recommended_option_label || pack.recommendation
   const separateReasoning =
-    pack.recommended_option_label &&
-    pack.recommendation &&
-    pack.recommendation.trim() !== pack.recommended_option_label.trim()
-      ? pack.recommendation.trim()
-      : ''
+    pack.recommended_action === 'wait' && !pack.recommended_option_label
+      ? (pack.wait_condition || pack.recommendation || '').trim()
+      : pack.recommended_option_label &&
+          pack.recommendation &&
+          pack.recommendation.trim() !== pack.recommended_option_label.trim()
+        ? pack.recommendation.trim()
+        : ''
 
   const handleClickDynamicOption = (opt: NoosphereDecisionOptionSpec) => {
     if (busy) return
@@ -277,6 +293,18 @@ export function DecisionCard({
         userReason.trim() ||
         (action === 'reject' || action === 'approve' ? pack.draft_reason || undefined : undefined),
       user_reason: userReason.trim() || undefined,
+    })
+  }
+
+  const handleClickDeferConfirm = () => {
+    if (busy) return
+    const reason = (deferReason || userReason).trim() || '前置条件未满足（等待流转意见更新后再处理）'
+    setShowDeferPanel(false)
+    setPendingOp({ packId: pack.id, kind: 'act_local' })
+    void onAct(pack, {
+      action: 'defer',
+      option_id: 'wait',
+      user_reason: reason,
     })
   }
 
@@ -520,10 +548,14 @@ export function DecisionCard({
         )}
 
         {/* 3. Brain Judgment Box */}
-        <div className={`noo-dc-judgment${redlines.length > 0 ? ' is-danger' : ''}`}>
+        <div className={`noo-dc-judgment${redlines.length > 0 ? ' is-danger' : isWaitingPrecondition ? ' is-wait' : ''}`}>
           <div className="noo-dc-judgment-head">
             <span className="noo-dc-rec-line">
-              <IconSparkles size={14} aria-hidden="true" />
+              {isWaitingPrecondition ? (
+                <IconClockPause size={14} aria-hidden="true" />
+              ) : (
+                <IconSparkles size={14} aria-hidden="true" />
+              )}
               <span>
                 识海建议：{recommendedText}
                 {confidencePct !== null ? ` · 置信度 ${confidencePct}%` : ''}
@@ -531,6 +563,15 @@ export function DecisionCard({
             </span>
           </div>
           {separateReasoning && <p className="noo-dc-reasoning">{separateReasoning}</p>}
+          {isPending && pack.user_deferred_at && (
+            <div className="noo-dc-defer-strip" role="status" data-testid={`decision-card-deferred-${pack.id}`}>
+              <IconClockPause size={13} aria-hidden="true" />
+              <span>
+                已标记暂缓等待（{formatCardTimestamp(pack.user_deferred_at)}）
+                {pack.user_deferred_reason ? ` · ${pack.user_deferred_reason}` : ' · 等待流转意见更新后自动重审'}
+              </span>
+            </div>
+          )}
 
           {(redlines.length > 0 || matchedPrinciples.length > 0) && (
             <div className="noo-dc-tags">
@@ -561,7 +602,7 @@ export function DecisionCard({
               <span>执行未完成：{errorText}</span>
             </span>
             <div className="noo-dc-error-actions">
-              {isExecFailed && (
+              {(isExecFailed || (isPending && Boolean(inlineError))) && (
                 <button
                   type="button"
                   className="noo-dc-btn is-danger"
@@ -643,12 +684,69 @@ export function DecisionCard({
               </button>
             )}
 
+            {showDeferPanel && (
+              <div
+                id={`${fieldId}-defer-panel`}
+                className="noo-dc-defer-panel"
+                data-testid={`decision-card-defer-panel-${pack.id}`}
+              >
+                <label className="noo-dc-field-label" htmlFor={`${fieldId}-defer-reason`}>
+                  说明暂缓原因（卡片保持待审、不调用外部审批，同时作为纠偏样本教给识海）
+                </label>
+                <div className="noo-dc-defer-chips">
+                  {[
+                    '等待其他小组长在流转意见中同意后再放行',
+                    '前置审批或附件信息待补充，先暂缓观察',
+                  ].map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      className={`noo-dc-defer-chip${deferReason === preset ? ' is-active' : ''}`}
+                      disabled={busy}
+                      onClick={() => setDeferReason(preset)}
+                    >
+                      {preset}
+                    </button>
+                  ))}
+                </div>
+                <div className="noo-dc-defer-row">
+                  <input
+                    id={`${fieldId}-defer-reason`}
+                    type="text"
+                    className="noo-dc-input"
+                    value={deferReason}
+                    disabled={busy}
+                    placeholder="填写暂缓理由…"
+                    onChange={(e) => setDeferReason(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="noo-dc-btn is-wait-confirm"
+                    disabled={busy}
+                    onClick={handleClickDeferConfirm}
+                  >
+                    确认暂缓
+                  </button>
+                  <button
+                    type="button"
+                    className="noo-dc-btn is-ghost"
+                    disabled={busy}
+                    onClick={() => setShowDeferPanel(false)}
+                  >
+                    取消
+                  </button>
+                </div>
+              </div>
+            )}
+
             <div className="noo-dc-actions">
               <div className="noo-dc-btn-group">
                 {hasDynamicOptions ? (
                   dynamicOptions.map((opt) => {
                     const isRecommended = Boolean(
-                      pack.recommended_option_id && opt.id === pack.recommended_option_id,
+                      pack.recommended_action !== 'wait' &&
+                        pack.recommended_option_id &&
+                        opt.id === pack.recommended_option_id,
                     )
                     const styleCls =
                       opt.style === 'danger'
@@ -776,6 +874,25 @@ export function DecisionCard({
                     </button>
                   </>
                 )}
+                {canDeferTicket && (
+                  <button
+                    type="button"
+                    className={`noo-dc-btn is-ghost noo-dc-defer-trigger${showDeferPanel ? ' is-active' : ''}`}
+                    disabled={busy}
+                    aria-expanded={showDeferPanel}
+                    aria-controls={`${fieldId}-defer-panel`}
+                    title="当前时机未到或前置条件未满足，标记暂缓等待并纠偏识海（不调外部审批）"
+                    onClick={() => {
+                      if (!showDeferPanel && userReason.trim()) {
+                        setDeferReason(userReason.trim())
+                      }
+                      setShowDeferPanel((prev) => !prev)
+                    }}
+                  >
+                    <IconClockPause size={14} aria-hidden="true" />
+                    <span>暂缓等待</span>
+                  </button>
+                )}
               </div>
 
               {onAskInChat && (
@@ -832,8 +949,12 @@ export function DecisionCard({
                 </span>
               )}
               {typeof pack.agreed_with_brain === 'boolean' && (
-                <span className={`noo-dc-agree-pill ${pack.agreed_with_brain ? 'is-agreed' : 'is-overridden'}`}>
-                  {pack.agreed_with_brain ? '与识海一致' : '已纠偏学习'}
+                <span className={`noo-dc-agree-pill ${pack.agreed_with_brain && !pack.timing_drift ? 'is-agreed' : 'is-overridden'}`}>
+                  {pack.timing_drift
+                    ? '时机错位（详情更新后放行）'
+                    : pack.agreed_with_brain
+                      ? '与识海一致'
+                      : '已纠偏学习'}
                 </span>
               )}
               {pack.resolved_at && (

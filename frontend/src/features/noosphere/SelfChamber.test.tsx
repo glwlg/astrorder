@@ -110,7 +110,7 @@ it('previews opted-in signals locally before any model consent and can revoke th
   fireEvent.click(screen.getByText('创建本机心室'))
   expect(await screen.findByText('园艺 · 个人待办：种子采购')).toBeInTheDocument()
   expect(update.mock.calls[0][0]).toEqual({ action: 'initialize', revision: 0, realm_ids: ['garden'], senses: ['todos'] })
-  expect(screen.getByRole('button', { name: '开启自主思考' })).toBeDisabled()
+  expect(screen.getByRole('button', { name: '开启自主思考' })).toBeEnabled()
   fireEvent.click(screen.getByRole('checkbox', { name: /未来 14 天的日程/ }))
   expect(screen.getByRole('button', { name: '重新认识' })).toBeDisabled()
   fireEvent.click(screen.getByText('更新感知并预览'))
@@ -155,17 +155,24 @@ it('previews one realm locally before allowing reflection and only releases the 
   expect(update.mock.calls[3][0]).toEqual({ action: 'stop_review', realm_id: 'plants', revision: 5 })
 })
 
-it('requires explicit unattended consent and keeps drafts and revisit controls inside the chamber', async () => {
+it('enables autonomous thinking directly without billing checkbox and keeps drafts inside the chamber', async () => {
   const activity = { enabled: false, daily_limit: 0, used: 0, moods: 0, topics: [] }
   const state: NoosphereSelf = {
     generation: 1, revision: 3, paused: false, stale: false, realm_ids: [], sources: {}, facts: [],
     activity, model: '本地模型', preview: 'p1',
   }
   vi.spyOn(api, 'getNoosphereSelf').mockResolvedValue(state)
+  vi.spyOn(api, 'getAiProviders').mockResolvedValue({
+    providers: [],
+    default_provider_id: '',
+    default_model: '',
+    default_reasoning: 'low',
+    effective_configured: false,
+  })
   const active = { ...activity, enabled: true, daily_limit: 4 }
   const update = vi.spyOn(api, 'updateNoosphereSelf')
     .mockResolvedValueOnce({ ...state, revision: 4, activity: active })
-    .mockResolvedValueOnce({ ...state, revision: 5, activity: { ...active, topics: [{ id: 't1', title: '报价', user: true, draft: '先核对一下' }] } })
+    .mockResolvedValueOnce({ ...state, revision: 5, activity: { ...active, topics: [{ id: 't1', title: '报价', user: true, draft: '先核对一下', feedback_at: 0, checked_at: 0 }] } })
     .mockResolvedValueOnce({ ...state, revision: 6, activity: active })
   render(
     <QueryClientProvider client={new QueryClient()}>
@@ -174,18 +181,71 @@ it('requires explicit unattended consent and keeps drafts and revisit controls i
   )
   fireEvent.click(screen.getByRole('button', { name: '心室' }))
   const enable = await screen.findByRole('button', { name: '开启自主思考' })
-  expect(enable).toBeDisabled()
+  expect(enable).toBeEnabled()
   expect(screen.getByText(/输出长度由模型服务决定/)).toBeInTheDocument()
   fireEvent.change(screen.getByLabelText('每日后台轮次上限'), { target: { value: '4' } })
-  fireEvent.click(screen.getByRole('checkbox', { name: /确认 本地模型 不按量计费/ }))
   fireEvent.click(enable)
   expect(await screen.findByRole('button', { name: '关闭自主思考' })).toBeEnabled()
   expect(update.mock.calls[0][0]).toEqual({ action: 'enable', revision: 3, preview: 'p1', daily_limit: 4, unmetered: true })
   fireEvent.change(screen.getByLabelText('帮我惦记'), { target: { value: '报价' } })
   fireEvent.click(screen.getByText('记下'))
   expect(await screen.findByText(/未发送.*先核对一下/)).toBeInTheDocument()
+  expect(screen.queryByText('0')).not.toBeInTheDocument()
   expect(update.mock.calls[1][0]).toEqual({ action: 'remember', revision: 4, hours: 24, topic: '报价' })
   fireEvent.click(screen.getByText('不再惦记'))
   await waitFor(() => expect(screen.queryByText('报价')).not.toBeInTheDocument())
   expect(update.mock.calls[2][0]).toEqual({ action: 'release', revision: 5, topic_id: 't1' })
+})
+
+it('allows switching chamber thinking engine, native model, effort, and approval permissions', async () => {
+  vi.spyOn(api, 'getNoosphereSelf').mockResolvedValue({
+    generation: 1, revision: 4, paused: false, stale: false, realm_ids: [], sources: {}, facts: [],
+    model: '原生 Agent · Codex 本地', preview: 'p4',
+    available_agents: [{ id: 'local-codex', name: 'Codex 本地', kind: 'codex', status: 'ready' }],
+    activity: {
+      enabled: false, daily_limit: 6, used: 0, moods: 0, topics: [],
+      agent_id: 'local-codex', agent_kind: 'codex', agent_name: 'Codex 本地', approval_mode: 'auto',
+    },
+  })
+  vi.spyOn(api, 'getSessions').mockResolvedValue({
+    items: [{ id: 'probe-1', agent_id: 'local-codex', title: 'p', workspace: '/tmp', status: 'idle' } as never],
+  })
+  vi.spyOn(api, 'getSessionModels').mockResolvedValue({
+    items: [{ provider: 'openai', model: 'gpt-5.6-sol', label: 'GPT-5.6 Sol' }],
+  })
+  const update = vi.spyOn(api, 'updateNoosphereSelf').mockResolvedValue({
+    generation: 1, revision: 5, paused: false, stale: false, realm_ids: [], sources: {}, facts: [],
+    model: '原生 Agent · Codex 本地 · gpt-5.6-sol', preview: 'p5',
+    available_agents: [{ id: 'local-codex', name: 'Codex 本地', kind: 'codex', status: 'ready' }],
+    activity: {
+      enabled: false, daily_limit: 6, used: 0, moods: 0, topics: [],
+      agent_id: 'local-codex', agent_kind: 'codex', agent_name: 'Codex 本地',
+      agent_provider: 'openai', agent_model: 'gpt-5.6-sol', approval_mode: 'full_access',
+    },
+  })
+  render(<QueryClientProvider client={new QueryClient()}><MantineProvider><SelfChamber /></MantineProvider></QueryClientProvider>)
+  fireEvent.click(screen.getByRole('button', { name: '心室' }))
+  const permSelect = await screen.findByLabelText('执行权限')
+  fireEvent.change(permSelect, { target: { value: 'full_access' } })
+  await waitFor(() => expect(update).toHaveBeenCalledTimes(1))
+  expect(update.mock.calls[0][0]).toEqual({
+    action: 'set_agent',
+    revision: 4,
+    agent_id: 'local-codex',
+    agent_provider: '',
+    agent_model: '',
+    agent_effort: '',
+    approval_mode: 'full_access',
+  })
+  const modelSelect = await screen.findByLabelText(/Agent 模型/)
+  await waitFor(() => expect(screen.getByRole('option', { name: 'GPT-5.6 Sol' })).toBeInTheDocument())
+  fireEvent.change(modelSelect, { target: { value: JSON.stringify(['openai', 'gpt-5.6-sol']) } })
+  await waitFor(() => expect(update).toHaveBeenCalledTimes(2))
+  expect(update.mock.calls[1][0]).toMatchObject({
+    action: 'set_agent',
+    agent_id: 'local-codex',
+    agent_provider: 'openai',
+    agent_model: 'gpt-5.6-sol',
+    approval_mode: 'full_access',
+  })
 })

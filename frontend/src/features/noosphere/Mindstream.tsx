@@ -1,9 +1,11 @@
 import { IconArrowUpRight, IconChevronDown, IconClock, IconRefresh } from '@tabler/icons-react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import { api, type NoosphereSelfAction, type SelfFlow } from '../../api/client'
 import { SelfChamberSection, type SelfChamberSectionKey } from './SelfChamber'
 import { SelfInbox } from './SelfInbox'
+import { ResearchTopic } from './StudyShelf'
+import { TopicFeedback } from './TopicFeedback'
 import './noosphereSelf.css'
 
 type Topic = SelfFlow['topics'][number]
@@ -13,7 +15,7 @@ const date = (at: number) => new Date(at * 1000).toLocaleString()
 
 const STREAM_META = [
   { key: 'recent', num: '02', name: '最近在想', sub: '持续观察与校准中', empty: '还没有待复看的想法。' },
-  { key: 'research', num: '03', name: '正在探索', sub: '已授权课题研究', empty: '目前没有研究课题。' },
+  { key: 'research', num: '03', name: '正在探索', sub: '已授权课题研究 · 成品归档于私人书房', empty: '目前没有研究课题。' },
   { key: 'draft', num: '01', name: '想和你聊聊', sub: '已准备好简短草稿', empty: '没有未发草稿。' },
 ] as const
 
@@ -42,28 +44,81 @@ function TwinGoldSigil({ active }: { active: boolean }) {
   )
 }
 
-export function Mindstream({ realm }: { realm: string }) {
+export function Mindstream({ realm, onClearRealm }: { realm: string; onClearRealm?: () => void }) {
   const client = useQueryClient()
+  const topicInputId = useId()
+  const realmSelectId = useId()
+  const hoursSelectId = useId()
   const [subTab, setSubTab] = useState<TwinTab>('flow')
+  const [focusBookId, setFocusBookId] = useState<string | undefined>(undefined)
   const [thread, setThread] = useState<Pick<Topic, 'id' | 'title'>>()
+  const [newTopic, setNewTopic] = useState('')
+  const [newRealm, setNewRealm] = useState('')
+  const [newHours, setNewHours] = useState('24')
+
   const queryKey = ['astrorder', 'noosphere', 'inbox', 'flow', realm]
-  const query = useQuery({ queryKey, queryFn: () => api.getSelfFlow(realm), retry: false, gcTime: 0, refetchOnReconnect: 'always', refetchInterval: 60_000 })
+  const query = useQuery({
+    queryKey,
+    queryFn: () => api.getSelfFlow(realm),
+    retry: false,
+    gcTime: 0,
+    refetchOnReconnect: 'always',
+    refetchInterval: 60_000,
+  })
+  const selfQuery = useQuery({
+    queryKey: ['astrorder', 'noosphere', 'self'],
+    queryFn: api.getNoosphereSelf,
+    enabled: subTab === 'flow',
+    retry: false,
+    gcTime: 0,
+    refetchOnReconnect: 'always',
+    refetchInterval: q => (q.state.data?.activity?.running ? 2_000 : false),
+  })
   const update = useMutation({
-    mutationFn: (input: NoosphereSelfAction) => api.updateSelfFlow(realm, input), networkMode: 'always', retry: false, gcTime: 0,
-    onSuccess: state => {
-      client.setQueryData(queryKey, state)
+    mutationFn: (input: NoosphereSelfAction) => api.updateSelfFlow(realm, input),
+    networkMode: 'always',
+    retry: false,
+    gcTime: 0,
+    onSuccess: nextState => {
+      client.setQueryData(queryKey, nextState)
       void client.invalidateQueries({ queryKey: ['astrorder', 'noosphere', 'self'] })
       void client.invalidateQueries({ queryKey: ['astrorder', 'noosphere', 'inbox', 'history'] })
+      void client.invalidateQueries({ queryKey: ['astrorder', 'noosphere', 'overview'] })
+      void client.invalidateQueries({ queryKey: ['astrorder', 'noosphere', 'sidebar-pulse'] })
     },
     onError: () => { void query.refetch() },
   })
+  const selfUpdate = useMutation({
+    mutationFn: api.updateNoosphereSelf,
+    networkMode: 'always',
+    retry: false,
+    gcTime: 0,
+    onSuccess: (nextSelf, input) => {
+      if (input.action === 'remember') setNewTopic('')
+      client.setQueryData(['astrorder', 'noosphere', 'self'], nextSelf)
+      void client.invalidateQueries({ queryKey: ['astrorder', 'noosphere', 'inbox', 'flow'] })
+    },
+    onError: () => {
+      void selfQuery.refetch()
+      void query.refetch()
+    },
+  })
 
   const state = query.data
-  const busy = query.isFetching || update.isPending
+  const selfData = selfQuery.data
+  const selfActivity = selfData?.activity
+  const selfBooks = selfData?.books ?? []
+  const selfSources = selfData?.sources ?? {}
+  const busy = query.isFetching || update.isPending || selfUpdate.isPending
   const sections: [Topic[], Topic[], Topic[]] = [[], [], []]
   for (const topic of state?.topics ?? []) sections[topic.draft ? 2 : topic.research ? 1 : 0].push(topic)
 
   const leadTopic = sections[2][0] ?? sections[0][0] ?? sections[1][0]
+
+  const openBookInStudy = (bookId: string) => {
+    setFocusBookId(bookId)
+    setSubTab('study')
+  }
 
   const renderSection = (index: 0 | 1 | 2) => {
     const meta = STREAM_META[index]
@@ -82,6 +137,9 @@ export function Mindstream({ realm }: { realm: string }) {
         {items.map((t, idx) => {
           const target = { revision: state!.revision, topic_id: t.id }
           const sourceLabel = t.research ? '研究课题' : t.user ? '你交代的' : t.follow ? '长期关注' : '自主想法'
+          const selfTopic = selfActivity?.topics?.find(x => x.id === t.id)
+          const linkedBook = selfBooks.find(b => (b.topic_id && b.topic_id === t.id) || b.title === t.title)
+          const hideLongStudyNote = Boolean(t.research && linkedBook)
           return (
             <article className="ns-entry-row" key={t.id}>
               <span className="ns-entry-num">{String(idx + 1).padStart(2, '0')}</span>
@@ -90,6 +148,17 @@ export function Mindstream({ realm }: { realm: string }) {
                   <div className="ns-pill-row">
                     <span className="ns-pill is-cobalt">{t.realm || '全局'}</span>
                     <span className={`ns-pill${t.research || t.draft ? ' is-orange' : ''}`}>{sourceLabel}</span>
+                    {linkedBook && (
+                      <button
+                        type="button"
+                        className="ns-gold-link"
+                        style={{ fontSize: 12 }}
+                        onClick={() => openBookInStudy(linkedBook.id)}
+                      >
+                        书房成果：{linkedBook.status}
+                        <IconArrowUpRight size={12} aria-hidden="true" />
+                      </button>
+                    )}
                   </div>
                   {!!t.checked_at && <span className="ns-meta-time">{date(t.checked_at)}</span>}
                 </div>
@@ -103,11 +172,37 @@ export function Mindstream({ realm }: { realm: string }) {
                   </div>
                 )}
 
-                {(t.note || t.question) && (
-                  <div className="ns-kv-grid">
-                    {t.note && <div className="ns-kv-box">暂时判断：{t.note}</div>}
-                    {t.question && <div className="ns-kv-box">待核实：{t.question}</div>}
-                  </div>
+                {hideLongStudyNote ? (
+                  t.question && (
+                    <div className="ns-kv-box">待核实：{t.question}</div>
+                  )
+                ) : (
+                  (t.note || t.question) && (
+                    <div className="ns-kv-grid">
+                      {t.note && <div className="ns-kv-box">暂时判断：{t.note}</div>}
+                      {t.question && <div className="ns-kv-box">待核实：{t.question}</div>}
+                    </div>
+                  )
+                )}
+
+                {selfData && selfActivity?.study && selfTopic && !selfTopic.signal_ref && (
+                  <ResearchTopic
+                    topic={selfTopic}
+                    revision={selfData.revision}
+                    canEnableAgent={selfActivity.enabled && !selfData.paused && selfActivity.daily_limit >= 2}
+                    busy={busy || (selfData.paused && !selfTopic.research)}
+                    update={selfUpdate.mutate}
+                  />
+                )}
+
+                {selfData && selfTopic && (
+                  <TopicFeedback
+                    key={selfTopic.correction}
+                    topic={{ ...selfTopic, has_correction: !!selfTopic.correction }}
+                    busy={busy}
+                    revision={selfData.revision}
+                    update={selfUpdate.mutate}
+                  />
                 )}
 
                 <details className="ns-disclosure">
@@ -128,6 +223,11 @@ export function Mindstream({ realm }: { realm: string }) {
                     <span>{t.due ? `${t.snoozed ? '搁置到' : '最早复看'} ${date(t.due)}` : '未安排复看'}{t.aside_only && ' · 不单独提醒'}</span>
                   </span>
                   <div className="ns-actions">
+                    {linkedBook && (
+                      <button type="button" className="ns-btn ns-btn-sm" onClick={() => openBookInStudy(linkedBook.id)}>
+                        去书房看成果
+                      </button>
+                    )}
                     {t.contacted && (
                       <button type="button" className="ns-btn ns-btn-sm ns-btn-primary" onClick={() => setThread({ id: t.id, title: t.title })}>
                         接着聊
@@ -155,17 +255,25 @@ export function Mindstream({ realm }: { realm: string }) {
   return (
     <div className="noo-space-scroll ns-root" tabIndex={0} role="region" aria-label="心流内容">
       <div className="ns-twin-shell">
-        {/* Asymmetric 66/34 Editorial Spotlight Hero (1:1 editorial-twin-v2.png) */}
+        {/* Asymmetric 66/34 Editorial Spotlight Hero */}
         <header className="ns-twin-hero">
           <div className="ns-twin-hero-left">
             <div className="ns-twin-eyebrow">
-              <span>此刻思绪</span>
+              <span>数字分身</span>
               <span>·</span>
-              <span>{realm ? '当前领域' : '全景视角'}</span>
+              <span>{realm ? '单域筛选' : '统一视角'}</span>
               {state && (
                 <>
                   <span>·</span>
                   <span>{state.enabled ? '自主思考运行中' : '自主思考未运行'}</span>
+                </>
+              )}
+              {realm && onClearRealm && (
+                <>
+                  <span>·</span>
+                  <button type="button" className="ns-gold-link" style={{ fontSize: 11 }} onClick={onClearRealm}>
+                    查看全部思绪
+                  </button>
                 </>
               )}
             </div>
@@ -173,9 +281,9 @@ export function Mindstream({ realm }: { realm: string }) {
               {leadTopic ? leadTopic.title : '安静思索中，等待值得留下的话题'}
             </h2>
             <p className="ns-twin-lead-quote">
-              {leadTopic?.draft || leadTopic?.note || leadTopic?.basis || (realm
-                ? '这里只显示当前领域的心流与惦记；全局想法与长期反思汇集在全景视角中。'
-                : '全景汇集已授权的思绪、研究课题与惦记，所有对话仍严格回到各自的上下文。')}
+              {leadTopic?.draft || leadTopic?.note || leadTopic?.basis || (
+                '一个完整的数字分身，跨领域持续观察、研究与惦记；所有对话仍严格回到各自的上下文。'
+              )}
             </p>
           </div>
 
@@ -185,7 +293,7 @@ export function Mindstream({ realm }: { realm: string }) {
               <div className="ns-twin-sigil-meta">
                 <span className="ns-twin-status-line">
                   <span className={`ns-dot${state?.enabled ? ' is-live' : ' is-muted'}`} aria-hidden="true" />
-                  <span>{state?.enabled ? '数字分身在线' : '静默待命'}</span>
+                  <span>{selfActivity?.running ? '数字分身思考中…' : state?.enabled ? '数字分身在线' : '静默待命'}</span>
                 </span>
                 {state && (
                   <span className="ns-twin-telemetry">
@@ -195,6 +303,7 @@ export function Mindstream({ realm }: { realm: string }) {
               </div>
             </div>
             <div className="ns-actions">
+              <SelfInbox />
               <button
                 type="button"
                 className="ns-gold-link"
@@ -207,7 +316,10 @@ export function Mindstream({ realm }: { realm: string }) {
                 type="button"
                 className="ns-btn ns-btn-sm ns-btn-ghost"
                 disabled={query.isFetching}
-                onClick={() => void query.refetch()}
+                onClick={() => {
+                  void query.refetch()
+                  void selfQuery.refetch()
+                }}
               >
                 <IconRefresh size={13} aria-hidden="true" />
                 {query.isFetching ? '刷新中…' : '刷新心流'}
@@ -226,7 +338,10 @@ export function Mindstream({ realm }: { realm: string }) {
                 role="tab"
                 className="ns-subtab-btn"
                 aria-selected={subTab === tab.id}
-                onClick={() => setSubTab(tab.id)}
+                onClick={() => {
+                  if (tab.id !== 'study') setFocusBookId(undefined)
+                  setSubTab(tab.id)
+                }}
               >
                 {tab.label}
               </button>
@@ -239,7 +354,7 @@ export function Mindstream({ realm }: { realm: string }) {
           )}
         </div>
 
-        {/* Sub-Tab 1: 心流与惦记 */}
+        {/* Sub-Tab 1: 心流与惦记 (Single Unified Topic Workspace) */}
         {subTab === 'flow' && (
           query.isError ? (
             <div className="ns-alert" role="alert">心流读取失败，请刷新重试。</div>
@@ -247,10 +362,66 @@ export function Mindstream({ realm }: { realm: string }) {
             <div className="ns-sec-caption" role="status">正在读取…</div>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
-              {update.error && <div className="ns-alert" role="alert">{update.error.message}</div>}
+              {(update.error || selfUpdate.error) && (
+                <div className="ns-alert" role="alert">{(update.error || selfUpdate.error)?.message}</div>
+              )}
               {update.isSuccess && (
                 <div className="ns-status-banner" role="status">
                   {update.variables.action === 'release' ? '已放下话题。' : update.variables.action === 'snooze' ? '已搁置一天。' : '已安排复看。'}
+                </div>
+              )}
+
+              {selfData && selfData.generation > 0 && (
+                <div className="ns-capture-box">
+                  <div className="ns-field">
+                    <label className="ns-label" htmlFor={topicInputId}>帮我惦记</label>
+                    <input
+                      id={topicInputId}
+                      className="ns-input"
+                      placeholder="下次想再看什么？"
+                      value={newTopic}
+                      maxLength={120}
+                      disabled={busy}
+                      onChange={e => setNewTopic(e.currentTarget.value)}
+                    />
+                    <p className="ns-hint">复看机会，非硬性闹钟；可随时在下方升格为研究课题。</p>
+                  </div>
+                  <div className="ns-capture-controls">
+                    {selfData.realm_ids.length > 0 && (
+                      <div className="ns-field">
+                        <label className="ns-label" htmlFor={realmSelectId}>话题归属</label>
+                        <select id={realmSelectId} className="ns-select" disabled={busy || selfData.stale} value={newRealm} onChange={e => setNewRealm(e.currentTarget.value)}>
+                          <option value="">全局识海</option>
+                          {selfData.realm_ids.filter(id => Object.hasOwn(selfSources, id)).map(id => (
+                            <option key={id} value={id}>{selfSources[id]}</option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+                    <div className="ns-field">
+                      <label className="ns-label" htmlFor={hoursSelectId}>最早复看</label>
+                      <select id={hoursSelectId} className="ns-select" value={newHours} onChange={e => setNewHours(e.currentTarget.value)}>
+                        <option value="1">1 小时后</option>
+                        <option value="24">明天</option>
+                        <option value="72">3 天后</option>
+                        <option value="168">一周后</option>
+                      </select>
+                    </div>
+                    <button
+                      type="button"
+                      className="ns-btn ns-btn-primary"
+                      disabled={busy || !newTopic.trim()}
+                      onClick={() => selfUpdate.mutate({
+                        action: 'remember',
+                        revision: selfData.revision,
+                        topic: newTopic.trim(),
+                        hours: Number(newHours),
+                        ...(newRealm ? { realm_id: newRealm } : {}),
+                      })}
+                    >
+                      记下
+                    </button>
+                  </div>
                 </div>
               )}
 
@@ -300,7 +471,7 @@ export function Mindstream({ realm }: { realm: string }) {
         )}
 
         {/* Sub-Tabs 2-4: 自我认识 | 私人书房 | 边界设置 (Full-Page Embedded) */}
-        {subTab !== 'flow' && <SelfChamberSection section={subTab} />}
+        {subTab !== 'flow' && <SelfChamberSection section={subTab} initialBookId={subTab === 'study' ? focusBookId : undefined} />}
       </div>
 
       {thread && <SelfInbox thread={{ ...thread, close: () => setThread(undefined) }} />}

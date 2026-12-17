@@ -1110,3 +1110,55 @@ func TestBuildFlagshipPromptsUsesConnectorSpecificItemNoun(t *testing.T) {
 		t.Fatalf("meeting flagship prompt must not hardcode 工单 header: %s", user)
 	}
 }
+
+func TestBuildFlagshipPromptsIncludesCaseDetailFieldsAndPreconditionWaitContract(t *testing.T) {
+	sys, _ := buildFlagshipPrompts("路伟", noosphere.FlagshipEvalRequest{
+		ConnectorID: "web_sentinel",
+		ResourceID:  "rule_oa",
+		Title:       "系统（网络）变更-商旅平台",
+		Summary:     "申请开通数据库访问",
+		DetailFields: map[string]string{
+			"发起人":  "包桢",
+			"流转意见": "包桢 · [开始 / 提交]",
+		},
+		RecentCases: []noosphere.DecisionCase{
+			{
+				ItemTitle:       "系统（网络）变更-旧单",
+				DetailFields:    map[string]string{"流转意见": "高磊 · [同意]\n包桢 · [提交]"},
+				UserOptionID:    "approve",
+				UserOptionLabel: "同意",
+				Agreed:          true,
+			},
+			{
+				ItemTitle:       "系统（网络）变更-未会签单",
+				DetailFields:    map[string]string{"流转意见": "包桢 · [开始 / 提交]"},
+				UserOptionID:    "wait",
+				UserOptionLabel: "暂缓等待",
+				UserReason:      "等待其他小组长在流转意见中同意后再放行",
+				Agreed:          false,
+			},
+		},
+	})
+	if !strings.Contains(sys, "precondition_met") || !strings.Contains(sys, "wait_condition") {
+		t.Fatalf("expected precondition_met / wait_condition contract in flagship system prompt: %s", sys)
+	}
+	if !strings.Contains(sys, "流转意见=高磊 · [同意]") || !strings.Contains(sys, "流转意见=包桢 · [开始 / 提交]") {
+		t.Fatalf("expected flagship few-shot cases to include DetailFields (流转意见), got: %s", sys)
+	}
+
+	precondFalse := false
+	sanitized := sanitizeFlagshipResult(rawFlagshipJSON{
+		RecommendedAction:   "approve",
+		RecommendedOptionID: "approve",
+		PreconditionMet:     &precondFalse,
+		WaitCondition:       "等待其他兄弟小组长在流转意见中同意",
+		Confidence:          0.86,
+		ScopeRelevance:      "out_of_scope",
+		Recommendation:      "当前仅提交记录，待其他小组长同意",
+	}, noosphere.FlagshipEvalRequest{
+		Options: []noosphere.DecisionOptionSpec{{ID: "approve", Label: "同意"}},
+	}, "flagship-test", "local")
+	if sanitized.RecommendedAction != "wait" || sanitized.RecommendedOptionID != "" {
+		t.Fatalf("precondition_met=false must coerce action to wait and clear approve option, got %+v", sanitized)
+	}
+}

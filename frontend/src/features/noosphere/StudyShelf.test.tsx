@@ -75,18 +75,42 @@ it('requires explicit public terms and stops the exact search session', () => {
   expect(update).toHaveBeenLastCalledWith({ action: 'stop_research', agent_session: 'grant', revision: 5, topic_id: 'http' })
 })
 
-it('keeps private review opt-in and scoped to an offline research topic', () => {
+it('enables private review by default for offline research topics without an extra toggle', () => {
   const topic = { id: 'price', user: true, title: '价差', research: true }
   const update = vi.fn()
   const controls = { busy: false, update, revision: 8, canEnableAgent: true }
   const { rerender } = render(<MantineProvider><ResearchTopic {...controls} topic={topic} /></MantineProvider>)
-  const box = screen.getByRole('checkbox', { name: /允许私人 Agent 复核/ })
-  expect(box).not.toBeChecked()
-  fireEvent.click(box)
-  expect(update).toHaveBeenCalledWith({ action: 'allow_agent', topic_id: 'price', revision: 8 })
-  rerender(<MantineProvider><ResearchTopic {...controls} revision={9} topic={{ ...topic, agent_session: 'private-2' }} /></MantineProvider>)
-  fireEvent.click(screen.getByRole('checkbox', { name: /允许私人 Agent 复核/ }))
-  expect(update).toHaveBeenCalledWith({ action: 'stop_agent', agent_session: 'private-2', topic_id: 'price', revision: 9 })
+  expect(screen.queryByRole('checkbox')).not.toBeInTheDocument()
+  expect(screen.getByText(/默认允许自主复核/)).toBeInTheDocument()
+  fireEvent.click(screen.getByText('停止研究，保留惦记'))
+  expect(update).toHaveBeenCalledWith({ action: 'stop_research', topic_id: 'price', revision: 8, agent_session: undefined })
   rerender(<MantineProvider><ResearchTopic {...controls} topic={{ ...topic, page: 'https://go.dev/doc/' }} /></MantineProvider>)
   expect(screen.queryByRole('checkbox')).not.toBeInTheDocument()
+})
+
+it('hides toy regex/formula experiment toggle when using a native Agent and renders output', async () => {
+  const state: NoosphereSelf = {
+    generation: 1, revision: 9, paused: false, stale: false, realm_ids: [], sources: {}, facts: [],
+    activity: {
+      enabled: true, study: true, experiments: false, topics: [], daily_limit: 4, used: 1, moods: 0,
+      agent_id: 'agy-wsl', agent_kind: 'antigravity', agent_name: 'Antigravity · WSL', approval_mode: 'auto',
+    },
+    books: [{ id: 'exp1', title: '文案自检原型', sha256: 'h2', created_at: 1716998400, status: 'Agent 实测验证', kept: false }],
+  }
+  vi.spyOn(api, 'getStudyArtifact').mockResolvedValue({
+    title: '文案自检原型', kind: 'experiment', method: '构造 Python 校验脚本并运行真实样例',
+    limits: '仅校验静态文本', model: '原生 Agent · Antigravity · WSL', sources: ['通用原则'], evidence: 'h2',
+    program: 'python3 check.py', output: '6/6 cases passed',
+  })
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <MantineProvider>
+        <StudyShelf state={state} busy={false} update={vi.fn()} initialBookId="exp1" />
+      </MantineProvider>
+    </QueryClientProvider>,
+  )
+  expect(screen.queryByText('允许受限原型实验')).not.toBeInTheDocument()
+  expect(screen.getByText(/遵循边界设置中的 Agent 平台权限（Antigravity · WSL · 工作区读写）/)).toBeInTheDocument()
+  expect(await screen.findByText('实测输出')).toBeInTheDocument()
+  expect(screen.getByText('6/6 cases passed')).toBeInTheDocument()
 })

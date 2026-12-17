@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"astrorder.dev/app-server/internal/aiprovider"
+	"astrorder.dev/app-server/internal/store"
 )
 
 func TestSelfAttentionRhythm(t *testing.T) {
@@ -367,5 +368,174 @@ func TestSelfRateWeekendAndPostLongTask(t *testing.T) {
 	}
 	if r, err := h.selfRate(ctx, weekday.Add(20*time.Minute)); err != nil || r != 1 {
 		t.Fatalf("stale RFC3339 sessions caused false busy rate = %v (%v), want 1", r, err)
+	}
+}
+
+func TestAutonomousThoughtDeduplicatesSameBasisAndSimilarTitles(t *testing.T) {
+	a := &selfAttention{}
+	facts := []selfFact{{Source: "个人画像 · 自述", Text: "统筹架构小组并逐步退出运维A/B岗"}}
+	a.apply(selfThought{
+		Topic:     "工作重心过渡期的节奏",
+		Note:      "首次判断",
+		FactIndex: 1,
+		facts:     facts,
+	}, -1, 1000)
+	// Same evidence basis with completely different wording must fold into the existing topic.
+	a.apply(selfThought{
+		Topic:     "过渡期A/B岗收敛与架构研发聚焦",
+		Note:      "换词重复判断",
+		Question:  "是否有明确交接节点？",
+		FactIndex: 1,
+		facts:     facts,
+	}, -1, 2000)
+	if len(a.Topics) != 1 {
+		t.Fatalf("expected same-basis autonomous thoughts to fold into 1 topic, got %d", len(a.Topics))
+	}
+	if a.Topics[0].Unchanged == 0 {
+		t.Fatalf("expected unchanged counter to advance on same-basis repeat")
+	}
+	// Similar rephrased title without FactIndex must also fold instead of duplicating.
+	b := &selfAttention{}
+	b.apply(selfThought{Topic: "过渡期A/B岗收敛与架构研发聚焦", Note: "一"}, -1, 1000)
+	b.apply(selfThought{Topic: "过渡期A/B岗退出与架构聚焦", Note: "二"}, -1, 2000)
+	if len(b.Topics) != 1 {
+		t.Fatalf("expected similar-title autonomous thoughts to fold into 1 topic, got %d", len(b.Topics))
+	}
+}
+
+func TestAllowAgentAndRememberSucceedDuringBackgroundTurn(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(t.TempDir() + "/test.sqlite3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	if _, err := st.UpsertAgent(ctx, map[string]any{
+		"id":            "local-codex",
+		"kind":          "codex",
+		"name":          "Codex 本地",
+		"status":        "ready",
+		"capabilities":  map[string]any{},
+		"control_state": "owned",
+		"updated_at":    time.Now().UTC().Format(time.RFC3339),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Date(2026, 12, 16, 14, 0, 0, 0, time.Local)
+	h := NewHandler(Options{Store: st, DataDir: t.TempDir(), Now: func() time.Time { return now }})
+	if _, err := h.repo.SaveIdentity(ctx, Identity{OwnerName: "陆远", Tagline: "系统架构师"}); err != nil {
+		t.Fatal(err)
+	}
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	h.SetSelfNativeAgent(
+		func(_ context.Context, req SelfNativeTurnRequest) (SelfNativeTurnResult, error) {
+			close(entered)
+			<-release
+			return SelfNativeTurnResult{
+				SessionID: "native-bg-1",
+				Content:   `{"topic":"后台新想法","note":"并发期间产出且不应被丢弃","revisit_hours":24}`,
+				Model:     "原生 Agent · Codex 本地",
+				Created:   true,
+			}, nil
+		},
+		nil,
+	)
+
+	rev0 := 0
+	if err := h.updateSelf(ctx, selfAction{Action: "initialize", Revision: &rev0, Realms: []string{}}); err != nil {
+		t.Fatal(err)
+	}
+	s, _ := h.repo.loadSelf(ctx)
+	rev := s.Revision
+	if err := h.updateSelf(ctx, selfAction{Action: "set_agent", Revision: &rev, AgentID: "local-codex"}); err != nil {
+		t.Fatal(err)
+	}
+	s, _ = h.repo.loadSelf(ctx)
+	_ = h.repo.selfEvidence(ctx, &s)
+	h.repo.selfModel(ctx, &s)
+	rev = s.Revision
+	if err := h.updateSelf(ctx, selfAction{Action: "enable", Revision: &rev, Preview: s.Preview, Limit: 6}); err != nil {
+		t.Fatal(err)
+	}
+	s, _ = h.repo.loadSelf(ctx)
+	rev = s.Revision
+	if err := h.updateSelf(ctx, selfAction{Action: "allow_study", Revision: &rev}); err != nil {
+		t.Fatal(err)
+	}
+	s, _ = h.repo.loadSelf(ctx)
+	rev = s.Revision
+	if err := h.updateSelf(ctx, selfAction{Action: "remember", Revision: &rev, Topic: "配置边界课题", Hours: 24}); err != nil {
+		t.Fatal(err)
+	}
+	s, _ = h.repo.loadSelf(ctx)
+	rev = s.Revision
+	topicID := s.attention.Topics[0].ID
+	if err := h.updateSelf(ctx, selfAction{Action: "research", Revision: &rev, TopicID: topicID}); err != nil {
+		t.Fatal(err)
+	}
+	// Open page holds pre-turn revision before background mood fires.
+	s, _ = h.repo.loadSelf(ctx)
+	preTurnRev := s.Revision
+	// Force mood turn to trigger immediately while topic is still future-due.
+	s.attention.Topics[0].Due = now.Add(12 * time.Hour).Unix()
+	s.attention.Day = now.Local().Format(time.DateOnly)
+	s.attention.LastTick = now.Unix()
+	s.attention.Remaining = 0
+	if err := h.repo.saveSelfClock(ctx, &s); err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		h.selfMu.Lock()
+		defer h.selfMu.Unlock()
+		done <- h.tickSelf(ctx, now)
+	}()
+	select {
+	case <-entered:
+	case err := <-done:
+		t.Fatalf("tickSelf returned early before calling agent: %v", err)
+	}
+
+	// While background mood is mid-flight (selfMu held & revision bumped by +1),
+	// user toggles allow_agent using pre-turn revision AND adds a new reminder!
+	if err := h.updateSelf(ctx, selfAction{Action: "allow_agent", Revision: &preTurnRev, TopicID: topicID}); err != nil {
+		t.Fatalf("allow_agent during background turn failed: %v", err)
+	}
+	mid, _ := h.repo.loadSelf(ctx)
+	midRev := mid.Revision
+	if err := h.updateSelf(ctx, selfAction{Action: "remember", Revision: &midRev, Topic: "临时新增惦记", Hours: 12}); err != nil {
+		t.Fatalf("remember during background turn failed: %v", err)
+	}
+
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatalf("background tickSelf failed after concurrent edits: %v", err)
+	}
+
+	after, _ := h.repo.loadSelf(ctx)
+	if after.attention.Running {
+		t.Fatalf("expected Running=false after background turn completed")
+	}
+	if after.attention.NativeSession != "native-bg-1" {
+		t.Fatalf("expected NativeSession preserved, got %q", after.attention.NativeSession)
+	}
+	var gotAgent, gotRemember, gotBg bool
+	for _, tp := range after.attention.Topics {
+		if tp.ID == topicID && tp.AgentSession != "" {
+			gotAgent = true
+		}
+		if tp.Title == "临时新增惦记" {
+			gotRemember = true
+		}
+		if tp.Title == "后台新想法" {
+			gotBg = true
+		}
+	}
+	if !gotAgent || !gotRemember || !gotBg {
+		t.Fatalf("expected all 3 preserved (agent=%v remember=%v bg=%v), topics=%+v", gotAgent, gotRemember, gotBg, after.attention.Topics)
 	}
 }

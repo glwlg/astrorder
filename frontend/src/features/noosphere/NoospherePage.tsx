@@ -93,6 +93,7 @@ export function NoospherePage() {
   const initialMemoryParam = searchParams.get('memory')
   const initialPrincipleParam = searchParams.get('principle')
   const initialDecisionParam = searchParams.get('decision')
+  const initialDecisionFilterParam = searchParams.get('decisions')
   const initialMountParam = searchParams.get('mount')
   const initialSpace: NoosphereSpace =
     isSpace(initialTab)
@@ -108,6 +109,9 @@ export function NoospherePage() {
   const [activeRealmId, setActiveRealmId] = useState<string>(
     initialRealmParam ?? (initialSpace === 'flow' ? '' : 'realm_work'),
   )
+  const [flowScopeRealm, setFlowScopeRealm] = useState<string>(() =>
+    initialSpace === 'flow' ? (initialRealmParam ?? '') : '',
+  )
   const [activeSpace, setActiveSpace] = useState<NoosphereSpace>(initialSpace)
   const [selectedEntityId, setSelectedEntityId] = useState<string | null>(initialEntityParam)
   const [focusedMemoryId, setFocusedMemoryId] = useState<string | null>(initialMemoryParam)
@@ -116,6 +120,14 @@ export function NoospherePage() {
   const [focusedMountId, setFocusedMountId] = useState<string | null>(initialMountParam)
   const [requestedCouncilSubMode, setRequestedCouncilSubMode] = useState<CouncilSubMode | null>(
     initialDecisionParam && initialTab !== 'constellation' ? 'decisions' : null,
+  )
+  const [requestedDecisionFilter, setRequestedDecisionFilter] = useState<{
+    filter: 'pending' | 'all'
+    seq: number
+  } | null>(
+    initialDecisionFilterParam === 'all' || initialDecisionFilterParam === 'pending'
+      ? { filter: initialDecisionFilterParam, seq: 1 }
+      : null,
   )
   const resolvedDeepLinkEntityRef = useRef<string>('')
 
@@ -127,6 +139,9 @@ export function NoospherePage() {
     const realmParam = searchParams.get('realm') ?? searchParams.get('realm_id')
     if (realmParam !== null || tab === 'flow') {
       setActiveRealmId(realmParam ?? '')
+    }
+    if (tab === 'flow') {
+      setFlowScopeRealm(realmParam ?? '')
     }
     const entityParam = searchParams.get('entity')
     if (entityParam) {
@@ -159,6 +174,14 @@ export function NoospherePage() {
       setFocusedMountId(mountParam)
       if (!tab) setActiveSpace('pulse')
     }
+    const decisionsFilterParam = searchParams.get('decisions')
+    if (decisionsFilterParam === 'all' || decisionsFilterParam === 'pending') {
+      setRequestedDecisionFilter((prev) => ({
+        filter: decisionsFilterParam,
+        seq: (prev?.seq || 0) + 1,
+      }))
+      if (!tab) setActiveSpace('pulse')
+    }
   }, [searchParams])
   const [mirrorPrompt, setMirrorPrompt] = useState('')
   const [mirrorResult, setMirrorResult] = useState<NoosphereMirrorResponse | null>(null)
@@ -168,8 +191,14 @@ export function NoospherePage() {
   const [activeCouncilRun, setActiveCouncilRun] = useState<NoosphereCouncilRun | null>(null)
   const [decisionDrawerOpen, setDecisionDrawerOpen] = useState<boolean | null>(null)
   const [loopResolvingId, setLoopResolvingId] = useState<string | null>(null)
-  const [preflightActingId, setPreflightActingId] = useState<string | null>(null)
+  const [preflightActingIds, setPreflightActingIds] = useState<Record<string, boolean>>({})
+  const [optimisticDismissedIds, setOptimisticDismissedIds] = useState<Record<string, boolean>>({})
   const [preflightErrors, setPreflightErrors] = useState<Record<string, string>>({})
+  const lastPreFlightReqRef = useRef<Record<string, NoospherePreFlightActRequest>>({})
+  const preflightActingId = useMemo(
+    () => Object.keys(preflightActingIds)[0] ?? null,
+    [preflightActingIds],
+  )
   const [connectorsRequested, setConnectorsRequested] = useState(false)
   const [savingMountId, setSavingMountId] = useState<string | null>(null)
   const [deletingMountId, setDeletingMountId] = useState<string | null>(null)
@@ -782,7 +811,22 @@ export function NoospherePage() {
     return () => cleanups.forEach((fn) => fn())
   }, [])
 
+  const [flowSeenAt, setFlowSeenAt] = useState<number>(() => {
+    try {
+      return Number(window.localStorage.getItem('astrorder:noosphere:flow_seen_at') || '0') || 0
+    } catch {
+      return 0
+    }
+  })
+
   const selectSpace = (next: NoosphereSpace, focusTab = false) => {
+    if (next === 'flow') {
+      setFlowScopeRealm('')
+      const latestThought = overviewQuery.data?.stats.self_latest_thought_at || 0
+      if (latestThought > flowSeenAt) {
+        setFlowSeenAt(latestThought)
+      }
+    }
     setActiveSpace(next)
     const btn = tabRefs.current[next]
     if (btn) {
@@ -1422,11 +1466,116 @@ export function NoospherePage() {
     }
   }
 
+  const setPackActing = useCallback((packId: string, acting: boolean) => {
+    setPreflightActingIds((prev) => {
+      if (acting) {
+        if (prev[packId]) return prev
+        return { ...prev, [packId]: true }
+      }
+      if (!(packId in prev)) return prev
+      const next = { ...prev }
+      delete next[packId]
+      return next
+    })
+  }, [])
+
+  // Prune optimistic dismissals once the backend has reflected the terminal or failed state
+  // and no in-flight execution remains for that card.
+  useEffect(() => {
+    setOptimisticDismissedIds((prev) => {
+      const keys = Object.keys(prev)
+      if (keys.length === 0) return prev
+      const byId = new Map(preflightItems.map((p) => [p.id, p]))
+      let changed = false
+      const next = { ...prev }
+      for (const id of keys) {
+        if (preflightActingIds[id]) continue
+        const serverPack = byId.get(id)
+        if (!serverPack || serverPack.status !== 'pending' || serverPack.execution_status === 'failed') {
+          delete next[id]
+          changed = true
+        }
+      }
+      return changed ? next : prev
+    })
+  }, [preflightActingIds, preflightItems])
+
+  const emitDecisionFailureAlert = useCallback(
+    (pack: NoospherePreFlightPack, errorMsg: string) => {
+      const realmQuery = pack.realm_id ? `&realm=${encodeURIComponent(pack.realm_id)}` : ''
+      const targetPath = `/noosphere?tab=pulse&decisions=all${realmQuery}`
+      const title = '审批执行失败 · 前往全部记录重试'
+      const message = `${pack.title}：${errorMsg}`
+      const detail: {
+        cursor: number
+        key: string
+        kind: 'task_failed'
+        title: string
+        message: string
+        agent_id: string
+        session_id: string
+        target_path: string
+        created_at: string
+        __handled: boolean
+      } = {
+        cursor: 0,
+        key: `noosphere-preflight-fail:${pack.id}:${Date.now()}`,
+        kind: 'task_failed',
+        title,
+        message,
+        agent_id: 'noosphere',
+        session_id: pack.id,
+        target_path: targetPath,
+        created_at: new Date().toISOString(),
+        __handled: false,
+      }
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('astrorder:island-notification', { detail }))
+      }
+      if (!detail.__handled) {
+        notifications.show({
+          id: detail.key,
+          title,
+          message,
+          color: 'red',
+          autoClose: 8500,
+        })
+      }
+    },
+    [],
+  )
+
   const handleActPreFlight = async (
     pack: NoospherePreFlightPack,
     req: NoospherePreFlightActRequest,
   ) => {
-    setPreflightActingId(pack.id)
+    const effectiveReq =
+      req.retry_only && pack.execution_status !== 'failed' && lastPreFlightReqRef.current[pack.id]
+        ? lastPreFlightReqRef.current[pack.id]
+        : req
+    const isDeferAction =
+      effectiveReq.action === 'defer' ||
+      effectiveReq.action === 'wait' ||
+      effectiveReq.option_id === 'wait'
+    const isOptimisticDismiss =
+      !isDeferAction && effectiveReq.action !== 'escalate_council' && !effectiveReq.retry_only
+
+    if (isOptimisticDismiss) {
+      lastPreFlightReqRef.current[pack.id] = effectiveReq
+      setOptimisticDismissedIds((prev) => (prev[pack.id] ? prev : { ...prev, [pack.id]: true }))
+      if (pack.status === 'pending' && pack.execution_status !== 'failed') {
+        queryClient.setQueryData<{
+          pendingProposals: number
+          pendingPreflight: number
+          dueDecisions: number
+          selfUnread?: number
+          selfDrafts?: number
+        } | null>(['astrorder', 'noosphere', 'sidebar-pulse'], (prev) =>
+          prev ? { ...prev, pendingPreflight: Math.max(0, (prev.pendingPreflight || 0) - 1) } : prev,
+        )
+      }
+    }
+    setPackActing(pack.id, true)
     clearPreFlightLiveProgress(pack)
     setPreflightErrors((prev) => {
       if (!(pack.id in prev)) return prev
@@ -1435,8 +1584,11 @@ export function NoospherePage() {
       return next
     })
     try {
-      if (req.action === 'escalate_council') {
-        await api.actOnNoospherePreFlight(pack.id, { action: 'escalate_council', user_reason: req.user_reason })
+      if (effectiveReq.action === 'escalate_council') {
+        await api.actOnNoospherePreFlight(pack.id, {
+          action: 'escalate_council',
+          user_reason: effectiveReq.user_reason,
+        })
         invalidateNoosphere()
         const q = `请围绕「${pack.title}」进行三席辩论：${pack.summary}`
         setCouncilPrompt(q)
@@ -1444,48 +1596,50 @@ export function NoospherePage() {
         councilMutation.mutate({ prompt: q })
         return
       }
-      if (req.action === 'dispatch_fix') {
-        await api.actOnNoospherePreFlight(pack.id, { action: 'dispatch_fix', user_reason: req.user_reason })
+      if (effectiveReq.action === 'dispatch_fix') {
+        const res = await api.actOnNoospherePreFlight(pack.id, {
+          action: 'dispatch_fix',
+          user_reason: effectiveReq.user_reason,
+        })
+        if (res.execution_ok === false) {
+          const msg = res.pack.execution_error || '派发修复未完成，可在全部记录中重试'
+          setPreflightErrors((prev) => ({ ...prev, [pack.id]: msg }))
+          emitDecisionFailureAlert(pack, msg)
+          invalidateNoosphere()
+          return
+        }
+        delete lastPreFlightReqRef.current[pack.id]
         void api.sendConciergeUtterance({
           text: pack.draft_reason || `帮我派发排查并修复：${pack.title}（${pack.summary}）`,
           source: 'text',
           realm_id: pack.realm_id || activeRealmId || 'realm_work',
         })
         invalidateNoosphere()
-        notifications.show({ title: '已交由识海助手派发修复', message: pack.title, color: 'teal' })
         return
       }
-      const res = await api.actOnNoospherePreFlight(pack.id, req)
-      if (req.action === 'reject' && pack.draft_reason && !req.option_id) {
+      const res = await api.actOnNoospherePreFlight(pack.id, effectiveReq)
+      if (isDeferAction) {
+        invalidateNoosphere()
+        return
+      }
+      if (effectiveReq.action === 'reject' && pack.draft_reason && !effectiveReq.option_id) {
         void navigator.clipboard?.writeText(pack.draft_reason)
       }
       invalidateNoosphere()
       if (res.execution_ok === false) {
-        const msg = res.pack.execution_error || '外部工具返回执行失败，可点击重试或前往原页手动处理'
+        const msg = res.pack.execution_error || '外部工具返回执行失败，可前往全部记录重试或打开原页手动处理'
         setPreflightErrors((prev) => ({ ...prev, [pack.id]: msg }))
-        notifications.show({ title: '执行未完成', message: msg, color: 'orange' })
+        emitDecisionFailureAlert(pack, msg)
         return
       }
-      const chosenLabel = res.pack.chosen_option_label
-      notifications.show({
-        title: chosenLabel
-          ? `已执行：${chosenLabel}`
-          : req.action === 'reject'
-            ? pack.draft_reason
-              ? '已退回并复制理由草稿'
-              : '已记录退回'
-            : req.action === 'approve'
-              ? '已确认放行'
-              : '已处理',
-        message: pack.title,
-        color: req.action === 'reject' ? 'orange' : 'teal',
-      })
+      delete lastPreFlightReqRef.current[pack.id]
     } catch (err) {
-      const msg = String(err)
+      const msg = err instanceof Error ? err.message : String(err)
       setPreflightErrors((prev) => ({ ...prev, [pack.id]: msg }))
-      notifications.show({ title: '决策执行失败', message: msg, color: 'red' })
+      emitDecisionFailureAlert(pack, msg)
+      invalidateNoosphere()
     } finally {
-      setPreflightActingId(null)
+      setPackActing(pack.id, false)
       clearPreFlightLiveProgress(pack)
     }
   }
@@ -1494,7 +1648,7 @@ export function NoospherePage() {
     pack: NoospherePreFlightPack,
     opts?: { refresh_detail?: boolean },
   ) => {
-    setPreflightActingId(pack.id)
+    setPackActing(pack.id, true)
     try {
       const res = opts?.refresh_detail
         ? await api.reevaluateNoospherePreFlight(pack.id, { refresh_detail: true })
@@ -1531,7 +1685,7 @@ export function NoospherePage() {
         color: 'red',
       })
     } finally {
-      setPreflightActingId(null)
+      setPackActing(pack.id, false)
       clearPreFlightLiveProgress(pack)
     }
   }
@@ -1695,11 +1849,26 @@ export function NoospherePage() {
   }
 
   const overview = overviewQuery.data
-  const pendingPreFlightCount = activeRealmId
-    ? preflightItems.filter((p) => p.status === 'pending').length
-    : 0
+  const pendingPreFlightCount = preflightItems.filter(
+    (p) => p.status === 'pending' && p.execution_status !== 'failed' && !optimisticDismissedIds[p.id],
+  ).length
   const dueDecisionCount = decisionsQuery.data?.due?.length || 0
   const pendingCount = (overview?.stats.pending_proposals || 0) + pendingPreFlightCount
+  const selfAttentionCount =
+    (overview?.stats.unread_self_messages || 0) + (overview?.stats.self_draft_count || 0)
+  const latestSelfThoughtAt = overview?.stats.self_latest_thought_at || 0
+  const effectiveFlowSeenAt =
+    activeSpace === 'flow' ? Math.max(flowSeenAt, latestSelfThoughtAt) : flowSeenAt
+  useEffect(() => {
+    if (activeSpace !== 'flow' || latestSelfThoughtAt <= flowSeenAt) return
+    try {
+      window.localStorage.setItem('astrorder:noosphere:flow_seen_at', String(latestSelfThoughtAt))
+    } catch {
+      // ignore storage quota/privacy failures
+    }
+  }, [activeSpace, flowSeenAt, latestSelfThoughtAt])
+  const hasUnseenSelfThought =
+    activeSpace !== 'flow' && selfAttentionCount === 0 && latestSelfThoughtAt > effectiveFlowSeenAt
   const resolvedToolMounts = useMemo(() => {
     const fromApi = mountsQuery.data?.items
     if (fromApi && fromApi.length > 0) return fromApi
@@ -1750,6 +1919,12 @@ export function NoospherePage() {
                   <span>{sp.label}</span>
                   {sp.id === 'pulse' && pendingCount > 0 && (
                     <span className="noo-tab-badge">{pendingCount}</span>
+                  )}
+                  {sp.id === 'flow' && selfAttentionCount > 0 && (
+                    <span className="noo-tab-badge is-amber">{selfAttentionCount}</span>
+                  )}
+                  {sp.id === 'flow' && hasUnseenSelfThought && (
+                    <span className="noo-tab-dot" title="分身有新想法" aria-label="分身有新想法" />
                   )}
                   {sp.id === 'constellation' && dueDecisionCount > 0 && (
                     <span className="noo-tab-badge is-amber">{dueDecisionCount}</span>
@@ -1811,7 +1986,8 @@ export function NoospherePage() {
         </div>
       </header>
 
-      {/* Secondary Sub-Strip: Minimal Monochrome Realm Bar */}
+      {/* Secondary Sub-Strip: Minimal Monochrome Realm Bar (hidden in unified 分身 twin space) */}
+      {activeSpace !== 'flow' && (
       <div className="noo-realm-strip">
         <div className="noo-realm-bar" role="group" aria-label="领域切换">
           <button
@@ -1878,6 +2054,7 @@ export function NoospherePage() {
           </button>
         )}
       </div>
+      )}
 
       {/* Main Content Panels */}
       {overviewQuery.isLoading || !overview ? (
@@ -1921,6 +2098,9 @@ export function NoospherePage() {
               briefingLoading={briefingMutation.isPending}
               loopResolvingId={loopResolvingId}
               preflightActingId={preflightActingId}
+              preflightActingIds={preflightActingIds}
+              optimisticDismissedIds={optimisticDismissedIds}
+              requestedDecisionFilter={requestedDecisionFilter}
               onRunMirror={(prompt, save, allowExternal) =>
                 mirrorMutation.mutate({ prompt, saveAsMemory: save, allowExternalLLM: allowExternal })
               }
@@ -1987,7 +2167,13 @@ export function NoospherePage() {
 
           <div ref={el => { panelRefs.current.flow = el }} className="noo-tabpanel" role="tabpanel"
             aria-labelledby={`${idPrefix}-tab-flow`} hidden={activeSpace !== 'flow'}>
-            {activeSpace === 'flow' && <Mindstream key={activeRealmId} realm={activeRealmId} />}
+            {activeSpace === 'flow' && (
+              <Mindstream
+                key={flowScopeRealm}
+                realm={flowScopeRealm}
+                onClearRealm={flowScopeRealm ? () => setFlowScopeRealm('') : undefined}
+              />
+            )}
           </div>
 
           {/* Panel 2: 推演 · Council of Minds */}

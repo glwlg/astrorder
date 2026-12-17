@@ -163,6 +163,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	r.Body = http.MaxBytesReader(w, r.Body, 16000000)
 
+	// Private Noosphere digital twin sessions are invisible to public session routes.
+	if params.SessionID != "" && h.isPrivateSelfSession(r.Context(), r.URL.Query().Get("agent_id"), params.SessionID) {
+		writeJSONError(w, http.StatusNotFound, "Session not found")
+		return
+	}
+
 	switch action {
 	// Bootstrap & Presence
 	case "bootstrap":

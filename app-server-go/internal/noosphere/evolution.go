@@ -130,20 +130,26 @@ func (t *selfTopic) priority() int {
 	return priority
 }
 
-func (t *selfTopic) review(out selfThought, now int64) {
-	basis := ""
+func (out selfThought) basisText() string {
 	if out.FactIndex > 0 && out.FactIndex <= len(out.facts) {
 		f := out.facts[out.FactIndex-1]
-		basis = f.Source + "：" + f.Text
-	} else if len(out.references) > 0 {
+		return f.Source + "：" + f.Text
+	}
+	if len(out.references) > 0 {
 		var sources []string
 		for _, ref := range out.references {
 			sources = append(sources, ref.Title+" · "+trimRunes(ref.Quote, 100))
 		}
-		basis = "公开资料：" + strings.Join(sources, "；")
-	} else if out.pageText != "" {
-		basis = "公开摘录：" + trimRunes(out.pageText, 120)
+		return "公开资料：" + strings.Join(sources, "；")
 	}
+	if out.pageText != "" {
+		return "公开摘录：" + trimRunes(out.pageText, 120)
+	}
+	return ""
+}
+
+func (t *selfTopic) review(out selfThought, now int64) {
+	basis := out.basisText()
 	if t.Checked != 0 && (basis == "" || basis == t.Basis || strings.TrimSpace(out.Note) == "") && !t.Snoozed {
 		t.Unchanged = min(4, t.Unchanged+1)
 	} else {

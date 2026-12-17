@@ -1195,3 +1195,252 @@ func TestLevelTriggeredActiveSnapshotAndItemNotFoundAutoReconcile(t *testing.T) 
 		t.Fatalf("expected item_not_found refresh to auto_reconciled, got %q", updated.Status)
 	}
 }
+
+func TestWaitPreconditionDeferTimingDriftAndResetDecisionCases(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 16, 6, 0, 0, 0, time.UTC)
+	_, repo, h := openTestV3Repo(t, now)
+
+	// Seed a mount with auto_high_confidence and a mock connector to verify auto-exec guardrails.
+	mockConn := &mockToolConnector{
+		id:         "web_sentinel",
+		info:       ConnectorInfo{ID: "web_sentinel", Name: "网页哨兵", Available: true},
+		execResult: ActionExecutionResult{OK: true, Detail: "executed"},
+	}
+	repo.RegisterConnector(mockConn)
+
+	mount, err := repo.UpsertToolMount(ctx, ToolMount{
+		RealmID:         "realm_work",
+		ConnectorID:     "web_sentinel",
+		ResourceID:      "rule_oa",
+		Enabled:         true,
+		ReasoningTier:   "flagship",
+		AutonomyMode:    "auto_high_confidence",
+		AutoMinConfidence: 0.80,
+	})
+	if err != nil {
+		t.Fatalf("UpsertToolMount: %v", err)
+	}
+
+	// Seed 9 agreed cases so ReadyForAuto starts as true (simulating legacy inflated streak).
+	for i := 0; i < 9; i++ {
+		_, _ = repo.RecordDecisionCase(ctx, DecisionCase{
+			RealmID:          "realm_work",
+			MountID:          mount.ID,
+			ConnectorID:      "web_sentinel",
+			ResourceID:       "rule_oa",
+			SubtypeID:        "oa_change",
+			ItemTitle:        "历史变更单",
+			DetailFields:     map[string]string{"流转意见": "高磊 · [同意]\n包桢 · [提交]"},
+			BrainOptionID:    "approve",
+			BrainOptionLabel: "同意",
+			UserOptionID:     "approve",
+			UserOptionLabel:  "同意",
+			Agreed:           true,
+		})
+	}
+
+	// 1. Flagship returning precondition_met=false -> RecommendedAction="wait", MUST NOT auto-execute.
+	precondFalse := false
+	evalMode := "wait"
+	h.SetFlagshipEvaluator(func(_ context.Context, req FlagshipEvalRequest) (FlagshipEvalResult, error) {
+		if evalMode == "wait" {
+			return FlagshipEvalResult{
+				RecommendedAction:   "wait",
+				RecommendedOptionID: "approve", // even if model mistakenly populates approve, contract enforces wait
+				PreconditionMet:     &precondFalse,
+				WaitCondition:       "等待其他小组长在流转意见中同意后再放行",
+				Confidence:          0.95,
+				ScopeRelevance:      "out_of_scope",
+				Recommendation:      "流转意见仅有提交记录，暂缓等待兄弟小组长意见",
+				Model:               "flagship-test",
+			}, nil
+		}
+		precondTrue := true
+		return FlagshipEvalResult{
+			RecommendedAction:      "approve",
+			RecommendedOptionID:    "approve",
+			RecommendedOptionLabel: "同意",
+			PreconditionMet:        &precondTrue,
+			Confidence:             0.94,
+			ScopeRelevance:         "out_of_scope",
+			Recommendation:         "已有兄弟小组长同意，建议顺手放行",
+			Model:                  "flagship-test",
+		}, nil
+	})
+
+	packWait, created, err := repo.CreatePreFlightPack(ctx, CreatePreFlightRequest{
+		RealmID:     "realm_work",
+		MountID:     mount.ID,
+		ConnectorID: "web_sentinel",
+		ResourceID:  "rule_oa",
+		SubtypeID:   "oa_change",
+		ItemID:      "oa_wait_1",
+		Title:       "系统（网络）变更-商旅平台",
+		Summary:     "开通后端访问生产库",
+		DetailFields: map[string]string{
+			"发起人":  "包桢",
+			"流转意见": "包桢 · [开始 / 提交]",
+		},
+		Options: []DecisionOptionSpec{
+			{ID: "approve", Label: "同意", Style: "primary"},
+			{ID: "reject", Label: "退回", Style: "danger", HighRisk: true},
+		},
+	})
+	if err != nil || !created {
+		t.Fatalf("CreatePreFlightPack wait: err=%v created=%v", err, created)
+	}
+	if packWait.Status != "pending" || packWait.RecommendedAction != "wait" || packWait.RecommendedOptionID != "" || mockConn.callCount() != 0 {
+		t.Fatalf("precondition_met=false must stay pending wait without auto-exec, got status=%q act=%q opt=%q execCalls=%d",
+			packWait.Status, packWait.RecommendedAction, packWait.RecommendedOptionID, mockConn.callCount())
+	}
+	if packWait.WaitCondition == "" {
+		t.Fatalf("expected WaitCondition populated on wait pack")
+	}
+
+	// 2. When Brain properly waited initially and later流转意见 updates -> approve, human approving is clean Agreed=true (TimingDrift=false).
+	evalMode = "approve"
+	refreshedWait, updatedOK, err := repo.RefreshPendingPreFlightPack(ctx, CreatePreFlightRequest{
+		RealmID:     "realm_work",
+		MountID:     mount.ID,
+		ConnectorID: "web_sentinel",
+		ResourceID:  "rule_oa",
+		SubtypeID:   "oa_change",
+		ItemID:      "oa_wait_1",
+		DetailRefresh: true,
+		DetailFields: map[string]string{
+			"发起人":  "包桢",
+			"流转意见": "华铭 · [运维管理人员评估 / 同意]\n包桢 · [开始 / 提交]",
+		},
+	})
+	if err != nil || !updatedOK || refreshedWait.RecommendedAction != "approve" {
+		t.Fatalf("expected refreshed wait pack to become approve, err=%v ok=%v act=%q", err, updatedOK, refreshedWait.RecommendedAction)
+	}
+	actedClean, execOK, err := repo.ActOnTicket(ctx, packWait.ID, PreFlightActionRequest{OptionID: "approve"})
+	if err != nil || !execOK {
+		t.Fatalf("ActOnTicket approve: err=%v execOK=%v", err, execOK)
+	}
+	if actedClean.TimingDrift || actedClean.AgreedWithBrain == nil || !*actedClean.AgreedWithBrain {
+		t.Fatalf("proper wait->approve transition must be Agreed=true TimingDrift=false, got drift=%v agreed=%v",
+			actedClean.TimingDrift, actedClean.AgreedWithBrain)
+	}
+
+	// 3. Premature approve + silent wait until DetailFields change -> TimingDrift=true, breaks streak!
+	_, _ = repo.UpsertToolMount(ctx, ToolMount{
+		ID:            mount.ID,
+		RealmID:       "realm_work",
+		ConnectorID:   "web_sentinel",
+		ResourceID:    "rule_oa",
+		Enabled:       true,
+		ReasoningTier: "flagship",
+		AutonomyMode:  "manual",
+	})
+	packPremature, created, err := repo.CreatePreFlightPack(ctx, CreatePreFlightRequest{
+		RealmID:     "realm_work",
+		MountID:     mount.ID,
+		ConnectorID: "web_sentinel",
+		ResourceID:  "rule_oa",
+		SubtypeID:   "oa_change",
+		ItemID:      "oa_drift_1",
+		Title:       "系统（网络）变更-过早推荐测试",
+		Summary:     "测试时间错位防洗白",
+		DetailFields: map[string]string{
+			"发起人":  "包桢",
+			"流转意见": "包桢 · [开始 / 提交]",
+		},
+		Options: []DecisionOptionSpec{
+			{ID: "approve", Label: "同意", Style: "primary"},
+		},
+	})
+	if err != nil || !created || packPremature.InitialRecommendedAction != "approve" {
+		t.Fatalf("expected initial premature approve pack, err=%v init=%q", err, packPremature.InitialRecommendedAction)
+	}
+	// Detail refreshes later with peer approval; Brain still says approve
+	_, _, err = repo.RefreshPendingPreFlightPack(ctx, CreatePreFlightRequest{
+		RealmID:       "realm_work",
+		MountID:       mount.ID,
+		ConnectorID:   "web_sentinel",
+		ResourceID:    "rule_oa",
+		SubtypeID:     "oa_change",
+		ItemID:        "oa_drift_1",
+		DetailRefresh: true,
+		DetailFields: map[string]string{
+			"发起人":  "包桢",
+			"流转意见": "高磊 · [同意]\n包桢 · [开始 / 提交]",
+		},
+	})
+	if err != nil {
+		t.Fatalf("RefreshPendingPreFlightPack drift: %v", err)
+	}
+	actedDrift, _, err := repo.ActOnTicket(ctx, packPremature.ID, PreFlightActionRequest{OptionID: "approve"})
+	if err != nil {
+		t.Fatalf("ActOnTicket drift: %v", err)
+	}
+	if !actedDrift.TimingDrift || actedDrift.AgreedWithBrain == nil || *actedDrift.AgreedWithBrain {
+		t.Fatalf("expected TimingDrift=true and Agreed=false on premature approve + detail change, got drift=%v agreed=%v",
+			actedDrift.TimingDrift, actedDrift.AgreedWithBrain)
+	}
+	allCases, _ := repo.ListDecisionCases(ctx, "realm_work", mount.ID, 50)
+	driftStats := ComputeAgreementStats(allCases, mount.ID, "oa_change")
+	if driftStats.ConsecutiveAgreed != 0 || driftStats.ReadyForAuto {
+		t.Fatalf("TimingDrift must break ConsecutiveAgreed and disable ReadyForAuto, got %+v", driftStats)
+	}
+
+	// 4. Explicit owner "defer" / "wait" feedback keeps ticket pending, skips external exec, and records Agreed=false override!
+	prevExecCalls := mockConn.callCount()
+	packDefer, _, err := repo.CreatePreFlightPack(ctx, CreatePreFlightRequest{
+		RealmID:     "realm_work",
+		MountID:     mount.ID,
+		ConnectorID: "web_sentinel",
+		ResourceID:  "rule_oa",
+		SubtypeID:   "oa_change",
+		ItemID:      "oa_defer_1",
+		Title:       "系统（网络）变更-手动暂缓测试",
+		Summary:     "测试暂缓等待纠偏",
+		DetailFields: map[string]string{
+			"发起人":  "包桢",
+			"流转意见": "包桢 · [开始 / 提交]",
+		},
+		Options: []DecisionOptionSpec{
+			{ID: "approve", Label: "同意", Style: "primary"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreatePreFlightPack defer: %v", err)
+	}
+	deferred, deferOK, err := repo.ActOnTicket(ctx, packDefer.ID, PreFlightActionRequest{
+		Action:     "defer",
+		OptionID:   "wait",
+		UserReason: "等华铭或高磊先在流转意见里同意",
+	})
+	if err != nil || !deferOK {
+		t.Fatalf("ActOnTicket defer: err=%v ok=%v", err, deferOK)
+	}
+	if deferred.Status != "pending" || deferred.RecommendedAction != "wait" || deferred.DeferCount != 1 || deferred.UserDeferredAt == "" {
+		t.Fatalf("defer must keep pending + mark wait, got status=%q act=%q count=%d at=%q",
+			deferred.Status, deferred.RecommendedAction, deferred.DeferCount, deferred.UserDeferredAt)
+	}
+	if mockConn.callCount() != prevExecCalls {
+		t.Fatalf("defer must NOT call external connector, execCalls=%d want=%d", mockConn.callCount(), prevExecCalls)
+	}
+	latestCases, _ := repo.ListDecisionCases(ctx, "realm_work", mount.ID, 5)
+	if len(latestCases) == 0 || latestCases[0].UserOptionID != "wait" || latestCases[0].Agreed {
+		t.Fatalf("expected newest DecisionCase to be wait override (Agreed=false), got %+v", latestCases[0])
+	}
+
+	// 5. ResetDecisionCases clears all OA cases and refreshes pending pack's AgreementStats to 0.
+	removed, err := repo.ResetDecisionCases(ctx, "realm_work", mount.ID, "web_sentinel")
+	if err != nil || removed < 10 {
+		t.Fatalf("ResetDecisionCases: removed=%d err=%v", removed, err)
+	}
+	afterResetCases, _ := repo.ListDecisionCases(ctx, "realm_work", mount.ID, 50)
+	if len(afterResetCases) != 0 {
+		t.Fatalf("expected 0 cases after reset, got %d", len(afterResetCases))
+	}
+	pendingAfterReset, _ := repo.ListPreFlightPacks(ctx, "realm_work", "pending")
+	for _, p := range pendingAfterReset {
+		if p.ID == packDefer.ID && (p.AgreementStats == nil || p.AgreementStats.Total != 0 || p.AgreementStats.ReadyForAuto) {
+			t.Fatalf("expected pending pack AgreementStats reset to 0, got %+v", p.AgreementStats)
+		}
+	}
+}

@@ -192,3 +192,35 @@ it('displays reset times next to each quota period row when reset_at is present 
   expect(shortRow.getByText(/重置$/)).toHaveAttribute('datetime', new Date(fiveHourReset).toISOString())
   expect(weeklyRow.getByText(/重置$/)).toHaveAttribute('datetime', new Date(weeklyCodexReset).toISOString())
 })
+
+it('shows each model group reset time inline on the same period row when groups have different weekly resets', async () => {
+  const user = userEvent.setup()
+  const geminiReset = Date.parse('2026-12-20T01:00:00Z')
+  const claudeReset = Date.parse('2026-12-18T09:21:00Z')
+  const snapshot = {
+    as_of: '2026-12-17T02:57:00Z',
+    groups: [
+      {
+        name: 'Gemini Models',
+        buckets: [{ id: 'gemini-weekly', name: 'Weekly', window: 'weekly', remaining_fraction: 0.434, reset_at: geminiReset }],
+      },
+      {
+        name: 'Claude and GPT models',
+        buckets: [{ id: 'claude-weekly', name: 'Weekly', window: 'weekly', remaining_fraction: 0, reset_at: claudeReset }],
+      },
+    ],
+  }
+  vi.spyOn(agyAccountsApi, 'accounts').mockResolvedValue({ items: [{ id: 'u', name: 'anixitesu' }] })
+  vi.spyOn(agyAccountsApi, 'targetState').mockResolvedValue({ current_account_id: 'u', quota_supported: true })
+  localStorage.setItem('astrorder:agy-quota:v2:u', JSON.stringify(snapshot))
+
+  preview(agent, session)
+  await user.hover(screen.getByRole('link', { name: '账号' }))
+  const list = await screen.findByRole('list', { name: '当前平台的账号' })
+  const weeklyRow = within(await within(list).findByRole('group', { name: '每周额度' }))
+  const geminiMeter = within(weeklyRow.getByRole('meter', { name: /Gemini Models/ }))
+  const claudeMeter = within(weeklyRow.getByRole('meter', { name: /Claude and GPT models/ }))
+
+  expect(geminiMeter.getByText(/^↻/)).toHaveAttribute('datetime', new Date(geminiReset).toISOString())
+  expect(claudeMeter.getByText(/^↻/)).toHaveAttribute('datetime', new Date(claudeReset).toISOString())
+})

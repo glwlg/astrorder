@@ -50,32 +50,7 @@
   width: 14px;
   height: 3.5px;
   background: var(--astr-indigo);
-  opacity: 0.78;
-}
-
-.turn-minimap-tick.is-code {
-  width: 12px;
-  background: color-mix(in oklab, var(--astr-teal) 72%, var(--astr-indigo));
   opacity: 0.72;
-}
-
-.turn-minimap-tick.is-assistant {
-  width: 10px;
-  background: color-mix(in oklab, var(--astr-indigo) 46%, var(--astr-muted));
-  opacity: 0.58;
-}
-
-.turn-minimap-tick.is-activity {
-  width: 6px;
-  height: 2.5px;
-  opacity: 0.36;
-}
-
-.turn-minimap-tick.is-approval {
-  width: 15px;
-  height: 4px;
-  background: var(--astr-yellow);
-  opacity: 0.95;
 }
 
 .turn-minimap-tick:hover,
@@ -119,18 +94,6 @@
   border-radius: 50%;
   flex: none;
   background: var(--astr-indigo);
-}
-
-.turn-minimap-dot.is-code {
-  background: var(--astr-teal);
-}
-
-.turn-minimap-dot.is-activity {
-  background: var(--astr-muted);
-}
-
-.turn-minimap-dot.is-approval {
-  background: var(--astr-yellow);
 }
 
 .turn-minimap-time {

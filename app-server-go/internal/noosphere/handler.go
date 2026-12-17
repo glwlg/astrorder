@@ -190,6 +190,18 @@ func (h *Handler) isPluginEnabled(ctx context.Context) bool {
 	return IsPluginEnabled(ctx, h.store)
 }
 
+// SetSelfNativeAgent wires the native Agent turn runner and session closer
+// (Codex / Antigravity / Hermes / Grok) for the private Noosphere chamber.
+func (h *Handler) SetSelfNativeAgent(run SelfNativeAgentRunner, closeFn SelfNativeAgentCloser) {
+	if h == nil || h.repo == nil {
+		return
+	}
+	h.repo.mu.Lock()
+	h.repo.selfAgentRun = run
+	h.repo.selfAgentClose = closeFn
+	h.repo.mu.Unlock()
+}
+
 // SetOnProactiveNotice wires a downstream notifier (e.g., Concierge Desktop Avatar / Mobile PWA)
 // invoked whenever V3 proactive engines emit a PreFlightPack or scheduled Battle Briefing.
 func (h *Handler) SetOnProactiveNotice(fn ProactiveNoticeCallback) {
@@ -355,7 +367,12 @@ func (h *Handler) EvaluateMeetingWhisper(ctx context.Context, meetingID, speaker
 			go func(wh MeetingWhisper) {
 				evCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 				defer cancel()
-				h.repo.EvaluateStandingOrdersForEvent(evCtx, "meeting_redline", wh.Headline, wh.Detail, wh.RealmID, nil, h.getIMSender(), h.getWarRoomDelegator())
+				cfg := h.repo.GetScheduleConfig(evCtx)
+				var whisperIMSender IMBridgeSender
+				if cfg.IMBridgeEnabled {
+					whisperIMSender = h.getIMSender()
+				}
+				h.repo.EvaluateStandingOrdersForEvent(evCtx, "meeting_redline", wh.Headline, wh.Detail, wh.RealmID, nil, whisperIMSender, h.getWarRoomDelegator())
 			}(w)
 		}
 	}
@@ -1439,7 +1456,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	case sub == "/decision-cases":
-		if r.Method == http.MethodGet {
+		switch r.Method {
+		case http.MethodGet:
 			realmRef := strings.TrimSpace(r.URL.Query().Get("realm"))
 			if realmRef == "" {
 				realmRef = strings.TrimSpace(r.URL.Query().Get("realm_id"))
@@ -1453,6 +1471,22 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "items": nonNilSlice(items), "total": len(items)})
 			return
+		case http.MethodDelete:
+			realmRef := strings.TrimSpace(r.URL.Query().Get("realm"))
+			if realmRef == "" {
+				realmRef = strings.TrimSpace(r.URL.Query().Get("realm_id"))
+			}
+			mountID := strings.TrimSpace(r.URL.Query().Get("mount_id"))
+			connectorID := strings.TrimSpace(r.URL.Query().Get("connector_id"))
+			removed, err := h.repo.ResetDecisionCases(r.Context(), realmRef, mountID, connectorID)
+			if err != nil {
+				writeDomainErr(w, err)
+				return
+			}
+			h.notifyChanged(r.Context(), "preflight", realmRef)
+			h.notifyChanged(r.Context(), "mount", realmRef)
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "removed": removed})
+			return
 		}
 	case sub == "/preflight":
 		switch r.Method {
@@ -1461,10 +1495,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if realmRef == "" {
 				realmRef = strings.TrimSpace(r.URL.Query().Get("realm_id"))
 			}
-			items, err := h.repo.ListPreFlightPacks(r.Context(), realmRef, r.URL.Query().Get("status"))
+			statusFilter := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("status")))
+			items, err := h.repo.ListPreFlightPacks(r.Context(), realmRef, statusFilter)
 			if err != nil {
 				writeDomainErr(w, err)
 				return
+			}
+			if statusFilter == "" || statusFilter == "all" {
+				items = pinFailedPreFlightPacksFirst(items)
 			}
 			if limit, lErr := strconv.Atoi(strings.TrimSpace(r.URL.Query().Get("limit"))); lErr == nil && limit > 0 && len(items) > limit {
 				items = items[:limit]
@@ -2417,9 +2455,21 @@ func (h *Handler) buildOverviewJSON(ctx context.Context, activeRealmID string) (
 
 	decStats, _ := h.repo.ComputeDecisionStats(ctx, activeRealmID)
 	allPacks, _ := h.repo.ListPreFlightPacks(ctx, activeRealmID, "all")
+	allPacks = pinFailedPreFlightPacksFirst(allPacks)
 	pendingCount := 0
 	overviewPacks := make([]PreFlightPack, 0, minInt(len(allPacks), 40))
 	for _, p := range allPacks {
+		if strings.EqualFold(p.ExecutionStatus, "failed") {
+			overviewPacks = append(overviewPacks, p)
+			if strings.EqualFold(p.Status, "pending") {
+				pendingCount++
+			}
+		}
+	}
+	for _, p := range allPacks {
+		if strings.EqualFold(p.ExecutionStatus, "failed") {
+			continue
+		}
 		if strings.EqualFold(p.Status, "pending") {
 			pendingCount++
 			overviewPacks = append(overviewPacks, p)
@@ -2429,7 +2479,7 @@ func (h *Handler) buildOverviewJSON(ctx context.Context, activeRealmID string) (
 		if len(overviewPacks) >= 40 {
 			break
 		}
-		if !strings.EqualFold(p.Status, "pending") {
+		if !strings.EqualFold(p.Status, "pending") && !strings.EqualFold(p.ExecutionStatus, "failed") {
 			overviewPacks = append(overviewPacks, p)
 		}
 	}
@@ -2437,6 +2487,7 @@ func (h *Handler) buildOverviewJSON(ctx context.Context, activeRealmID string) (
 	connectorsCount := h.repo.ConnectorCount()
 	loopsResp, _ := h.repo.ComputeOpenLoops(ctx, activeRealmID)
 	crossConflicts := h.repo.BuildCrossRealmScheduleHints(ctx, activeRealmID)
+	unreadSelfMessages, selfDraftCount, selfLatestThoughtAt := h.selfOverviewSignals(ctx)
 
 	resp := OverviewResponse{
 		OK:                  true,
@@ -2472,6 +2523,9 @@ func (h *Handler) buildOverviewJSON(ctx context.Context, activeRealmID string) (
 			DueDecisionCount:      decStats.PendingDueCount,
 			PendingPreFlightCount: pendingCount,
 			OpenLoopCount:         loopsResp.Counts["total"],
+			UnreadSelfMessages:    unreadSelfMessages,
+			SelfDraftCount:        selfDraftCount,
+			SelfLatestThoughtAt:   selfLatestThoughtAt,
 		},
 		GeneratedAt: h.repo.nowRFC3339(),
 	}
@@ -2482,6 +2536,28 @@ func (h *Handler) buildOverviewJSON(ctx context.Context, activeRealmID string) (
 	sum := sha256.Sum256(raw)
 	etag := `W/"` + hex.EncodeToString(sum[:8]) + `"`
 	return raw, etag, nil
+}
+
+func (h *Handler) selfOverviewSignals(ctx context.Context) (unread int, drafts int, latestThoughtAt int64) {
+	if h == nil || h.repo == nil || h.store == nil {
+		return 0, 0, 0
+	}
+	s, err := h.repo.loadSelf(ctx)
+	if err != nil || s.Generation == 0 || s.Paused {
+		return 0, 0, 0
+	}
+	if box := s.attention.Mailbox; box != "" {
+		_ = h.store.DB().QueryRowContext(ctx, `SELECT count(*) FROM noosphere_messages WHERE mailbox=? AND read_at=0`, box).Scan(&unread)
+	}
+	for _, t := range s.attention.Topics {
+		if strings.TrimSpace(t.Draft) != "" {
+			drafts++
+		}
+		if t.Checked > latestThoughtAt {
+			latestThoughtAt = t.Checked
+		}
+	}
+	return unread, drafts, latestThoughtAt
 }
 
 func (h *Handler) collectLiveSignals(ctx context.Context, realms []Realm, activeRealmID string) ([]LiveSessionLink, []LiveTodoLink) {
@@ -2603,6 +2679,33 @@ func (h *Handler) collectLiveSignals(ctx context.Context, realms []Realm, active
 	}
 
 	return liveSessions, liveTodos
+}
+
+func pinFailedPreFlightPacksFirst(items []PreFlightPack) []PreFlightPack {
+	if len(items) < 2 {
+		return items
+	}
+	failedCount := 0
+	for _, item := range items {
+		if strings.EqualFold(item.ExecutionStatus, "failed") {
+			failedCount++
+		}
+	}
+	if failedCount == 0 || failedCount == len(items) {
+		return items
+	}
+	out := make([]PreFlightPack, 0, len(items))
+	for _, item := range items {
+		if strings.EqualFold(item.ExecutionStatus, "failed") {
+			out = append(out, item)
+		}
+	}
+	for _, item := range items {
+		if !strings.EqualFold(item.ExecutionStatus, "failed") {
+			out = append(out, item)
+		}
+	}
+	return out
 }
 
 func decodeBody(r *http.Request, dst any) error {

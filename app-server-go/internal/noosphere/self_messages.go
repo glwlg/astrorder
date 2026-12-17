@@ -478,7 +478,7 @@ func (h *Handler) replySelf(ctx context.Context, s *selfSession, ref, id, text s
 		}
 		messages = append(messages, history...)
 		messages = append(messages, llmcompat.ChatMessage{Role: "user", Content: text})
-		body, err := h.repo.selfCompletion(ctx, model, messages)
+		body, err := h.repo.selfCompletion(withSelfNativeTurn(ctx, s, false), model, messages)
 		if err != nil {
 			return err
 		}
@@ -504,9 +504,14 @@ func (h *Handler) replySelf(ctx context.Context, s *selfSession, ref, id, text s
 		}
 	}
 	at := h.repo.now()
+	saveState := false
 	if target == "" && fresh.Revision == s.Revision {
+		if s.attention.NativeSession != "" && fresh.attention.NativeSession != s.attention.NativeSession {
+			fresh.attention.NativeSession = s.attention.NativeSession
+			saveState = true
+		}
 		h.addAside(ctx, &fresh, &answer, onTopic, at)
 	}
 	answer.Created = at.Unix()
-	return h.commitSelfMessage(ctx, &fresh, answer, false)
+	return h.commitSelfMessage(ctx, &fresh, answer, saveState)
 }

@@ -14,7 +14,7 @@ import './AgyAccountsPage.css'
 import './sessionAccountsHoverCard.css'
 
 function AccountCard({ link, title, children }: { link: ReactElement; title: string; children: ReactNode }) {
-  return <HoverCard interactive position="right-start" width="min(468px, calc(100vw - 24px))" withArrow
+  return <HoverCard interactive position="right-start" width="min(492px, calc(100vw - 24px))" withArrow
     openDelay={150} closeDelay={180} transitionProps={{ duration: 0 }}>
     <HoverCard.Target>{link}</HoverCard.Target>
     <HoverCard.Dropdown aria-label={title} className="session-account-card">{children}</HoverCard.Dropdown>

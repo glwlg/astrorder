@@ -220,19 +220,23 @@ describe('DecisionCard', () => {
     expect(screen.getByTestId('decision-card-receipt-pf_overridden_1')).toHaveTextContent('已纠偏学习')
     expect(screen.getByTestId('decision-card-receipt-pf_overridden_1')).toHaveTextContent('本月冻结期不放行')
 
-    // Auto-reconciled upstream ticket
+    // Auto-reconciled upstream ticket (even if it previously had a stale execution_status='failed')
     rerender(
       <DecisionCard
         pack={{
           ...richPendingPack,
           id: 'pf_reconciled_1',
           status: 'auto_reconciled',
+          execution_status: 'failed',
+          execution_error: '等待浏览器扩展执行超时',
           execution_detail: '门户待办列表中该单据已消失',
         }}
         onAct={vi.fn()}
       />,
     )
     expect(screen.getByText('上游已销项')).toBeInTheDocument()
+    expect(screen.queryByText('执行未完成')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '一键重试' })).not.toBeInTheDocument()
     expect(screen.getByTestId('decision-card-receipt-pf_reconciled_1')).toHaveTextContent(
       '上游已处理 · 自动销项',
     )
@@ -442,5 +446,48 @@ describe('DecisionCard', () => {
     // Ordinary reevaluate button calls onReevaluate(pack)
     fireEvent.click(screen.getByRole('button', { name: `重新预审 ${multilinePack.title}` }))
     expect(onReevaluate).toHaveBeenLastCalledWith(multilinePack)
+  })
+
+  it('renders waiting precondition state without highlighting approve, supports inline 暂缓等待 deferral, and shows timing_drift badge on resolved receipts', () => {
+    const onAct = vi.fn()
+    const waitingPack: NoospherePreFlightPack = {
+      ...richPendingPack,
+      id: 'pf_wait_1',
+      recommended_action: 'wait',
+      recommended_option_id: '',
+      recommended_option_label: '',
+      wait_condition: '等待其他小组长在流转意见中同意后再放行',
+      recommendation: '流转意见仅含提交记录，建议暂缓等待',
+    }
+
+    const { rerender } = render(<DecisionCard pack={waitingPack} onAct={onAct} />)
+    expect(screen.getByText('等待前置条件')).toBeInTheDocument()
+    expect(screen.getByText(/识海建议：暂缓等待/)).toBeInTheDocument()
+    expect(screen.getByText('等待其他小组长在流转意见中同意后再放行')).toBeInTheDocument()
+    expect(screen.queryByText('推荐')).not.toBeInTheDocument()
+
+    // Click 暂缓等待 -> opens inline panel -> confirms defer with wait option_id
+    fireEvent.click(screen.getByRole('button', { name: '暂缓等待' }))
+    expect(screen.getByTestId('decision-card-defer-panel-pf_wait_1')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '确认暂缓' }))
+    expect(onAct).toHaveBeenLastCalledWith(waitingPack, {
+      action: 'defer',
+      option_id: 'wait',
+      user_reason: '等待其他小组长在流转意见中同意后再放行',
+    })
+
+    // Resolved pack with timing_drift shows explicit warning pill instead of 与识海一致
+    const driftResolvedPack: NoospherePreFlightPack = {
+      ...richPendingPack,
+      id: 'pf_drift_1',
+      status: 'resolved',
+      chosen_option_id: 'approve',
+      chosen_option_label: '同意并放行',
+      agreed_with_brain: false,
+      timing_drift: true,
+      resolved_at: '2026-12-16T06:00:00Z',
+    }
+    rerender(<DecisionCard pack={driftResolvedPack} onAct={onAct} />)
+    expect(screen.getByText('时机错位（详情更新后放行）')).toBeInTheDocument()
   })
 })

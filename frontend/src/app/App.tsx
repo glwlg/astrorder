@@ -356,11 +356,14 @@ function AuthenticatedApp() {
 
   if (isMobile) {
     return (
-      <Suspense fallback={<RouteSuspenseFallback />}>
-        <PerfProfiler id="MobileWorkspace">
-          <MobileWorkspace />
-        </PerfProfiler>
-      </Suspense>
+      <>
+        <ShareInboxModal />
+        <Suspense fallback={<RouteSuspenseFallback />}>
+          <PerfProfiler id="MobileWorkspace">
+            <MobileWorkspace />
+          </PerfProfiler>
+        </Suspense>
+      </>
     )
   }
 

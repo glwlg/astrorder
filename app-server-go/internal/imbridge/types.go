@@ -46,11 +46,12 @@ var (
 )
 
 var (
-	ErrNotFound     = errors.New("im-bridge resource not found")
-	ErrInvalid      = errors.New("invalid im-bridge request")
-	ErrDisabled     = errors.New("im-bridge plugin is disabled")
-	ErrNotConnected = errors.New("im channel is not connected")
-	ErrNeedsContext = errors.New("wechat context_token is missing or expired")
+	ErrNotFound              = errors.New("im-bridge resource not found")
+	ErrInvalid               = errors.New("invalid im-bridge request")
+	ErrDisabled              = errors.New("im-bridge plugin is disabled")
+	ErrNotificationsDisabled = errors.New("im proactive notifications are disabled")
+	ErrNotConnected          = errors.New("im channel is not connected")
+	ErrNeedsContext          = errors.New("wechat context_token is missing or expired")
 )
 
 // SessionSubmitter submits a user message (with optional attachment IDs) into an Astrorder session.
@@ -381,8 +382,9 @@ type SendRequest struct {
 	ConnectionID string `json:"connection_id,omitempty"` // caller connection_id
 	SessionID    string `json:"session_id,omitempty"`    // caller session_id
 	AgentID      string `json:"agent_id,omitempty"`      // caller agent_id
-	QRSize       int    `json:"qr_size,omitempty"`       // optional QR PNG pixel size (default 512)
-	QueueOnMiss  bool   `json:"queue_on_miss,omitempty"` // queue WeChat push if context_token missing
+	QRSize                int    `json:"qr_size,omitempty"`                // optional QR PNG pixel size (default 512)
+	QueueOnMiss           bool   `json:"queue_on_miss,omitempty"`          // queue WeChat push if context_token missing
+	ProactiveNotification bool   `json:"proactive_notification,omitempty"` // true for automated alerts (must honor global Notifications.Enabled and channel MuteNotifications)
 }
 
 // ChannelDeliveryResult captures one channel's delivery outcome.

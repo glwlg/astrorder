@@ -1381,12 +1381,30 @@ var ExtendedCapabilities = []Capability{
 		},
 	},
 	{
+		ID:      "mind.preflight.reevaluate",
+		Summary: "Re-evaluate an existing pending PreFlightPack (optionally refreshing live detail fields first).",
+		Input: map[string]any{
+			"id":             "PreFlightPack ID",
+			"refresh_detail": "optional boolean: fetch fresh live detail fields from connector first",
+			"mode":           "optional evaluation mode override",
+		},
+	},
+	{
 		ID:      "mind.cases.list",
 		Summary: "List structured DecisionCases (brain suggestions vs human decisions & override reasons) for mounted tool tickets.",
 		Input: map[string]any{
 			"realm":    "optional realm slug/ID",
 			"mount_id": "optional tool mount ID filter",
 			"limit":    "optional max items to return (default 50)",
+		},
+	},
+	{
+		ID:      "mind.cases.reset",
+		Summary: "Reset/clear stored DecisionCases matching optional realm, mount_id, and connector_id filters, and refresh pending AgreementStats.",
+		Input: map[string]any{
+			"realm":        "optional realm slug/ID",
+			"mount_id":     "optional tool mount ID filter",
+			"connector_id": "optional connector ID filter (e.g. web_sentinel)",
 		},
 	},
 	{
