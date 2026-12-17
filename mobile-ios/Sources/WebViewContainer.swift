@@ -187,6 +187,7 @@ struct WebViewContainer: UIViewRepresentable {
     let onShareItems: ([Any]) -> Void
     let onAudioKeepAliveHint: (Bool, String?, String?, Bool) -> Void
     let onIdleTimerChange: (Bool) -> Void
+    let onSyncAuth: (WKWebView) -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator(parent: self)
@@ -458,9 +459,14 @@ struct WebViewContainer: UIViewRepresentable {
               var attrTheme = (root.getAttribute("data-mantine-color-scheme") || root.getAttribute("data-theme") || "").toLowerCase();
               var styleScheme = (root.style && root.style.colorScheme || "").toLowerCase();
               scheme = attrTheme || styleScheme;
-              var targetEl = document.querySelector(".mobile-workspace") || document.body;
-              if (targetEl && window.getComputedStyle) {
-                color = cssColorToHex(window.getComputedStyle(targetEl).backgroundColor);
+              var isOled = root.getAttribute("data-astrorder-oled") === "1";
+              if (scheme.indexOf("dark") >= 0 && isOled) {
+                color = "#000000";
+              } else {
+                var targetEl = document.querySelector(".mobile-workspace") || document.body;
+                if (targetEl && window.getComputedStyle) {
+                  color = cssColorToHex(window.getComputedStyle(targetEl).backgroundColor);
+                }
               }
             } catch (_) {}
             if (!color) {
@@ -480,7 +486,7 @@ struct WebViewContainer: UIViewRepresentable {
                 obs.observe(document.head, { childList: true, subtree: true, attributes: true, attributeFilter: ["content", "media"] });
               }
               if (document.documentElement) {
-                obs.observe(document.documentElement, { attributes: true, attributeFilter: ["style", "data-mantine-color-scheme", "data-theme", "class"] });
+                obs.observe(document.documentElement, { attributes: true, attributeFilter: ["style", "data-mantine-color-scheme", "data-astrorder-oled", "data-theme", "class"] });
               }
             } catch (_) {}
           }
@@ -630,6 +636,9 @@ struct WebViewContainer: UIViewRepresentable {
                 case "ready":
                     self.parent.controller.hasRenderedFirstFrame = true
                     self.parent.controller.flushPendingNavigationIfReady()
+                    if let webView = self.parent.controller.webView {
+                        self.parent.onSyncAuth(webView)
+                    }
                 case "audioKeepAlive":
                     let enabled = body["enabled"] as? Bool ?? true
                     let title = body["title"] as? String
@@ -654,12 +663,23 @@ struct WebViewContainer: UIViewRepresentable {
                     let tag = body["tag"] as? String ?? ""
                     let targetUrl = body["url"] as? String
                     let force = body["force"] as? Bool ?? false
+                    var approvalMeta: ApprovalNotificationMeta? = nil
+                    if let metaDict = body["approvalMeta"] as? [String: Any],
+                       let aid = metaDict["agentId"] as? String, !aid.isEmpty,
+                       let sid = metaDict["sessionId"] as? String, !sid.isEmpty,
+                       let tid = metaDict["targetId"] as? String, !tid.isEmpty {
+                        approvalMeta = ApprovalNotificationMeta(agentId: aid, sessionId: sid, targetId: tid)
+                        if let webView = self.parent.controller.webView {
+                            self.parent.onSyncAuth(webView)
+                        }
+                    }
                     NotificationManager.shared.scheduleNotification(
                         id: tag,
                         title: title,
                         body: msgBody,
                         targetPath: targetUrl,
-                        forceForeground: force
+                        forceForeground: force,
+                        approvalMeta: approvalMeta
                     ) { [weak self] accepted in
                         self?.resolveCallback(callbackId, value: accepted)
                     }
@@ -847,6 +867,11 @@ struct WebViewContainer: UIViewRepresentable {
                     interfaceType: NetworkMonitor.shared.interfaceType
                 )
                 self.parent.controller.syncClipboardState()
+                self.parent.onSyncAuth(webView)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) { [weak self, weak webView] in
+                    guard let self, let webView else { return }
+                    self.parent.onSyncAuth(webView)
+                }
             }
         }
 

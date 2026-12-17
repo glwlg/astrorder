@@ -1,6 +1,7 @@
 import SwiftUI
 import SafariServices
 import UIKit
+import WebKit
 
 struct ContentView: View {
     @EnvironmentObject private var store: ServerConfigStore
@@ -20,6 +21,8 @@ struct ContentView: View {
     @State private var networkBannerTask: Task<Void, Never>? = nil
     @State private var backgroundedAt: Date? = nil
     @State private var isVoiceRecordingActive = false
+    @State private var voiceRecordingTitle: String? = nil
+    @State private var voiceRecordingSubtitle: String? = nil
     @State private var queuedIncomingActions: [DeepLinkRouter.RouteAction] = []
 
     var body: some View {
@@ -72,9 +75,25 @@ struct ContentView: View {
             webController.syncIdleTimerForScene(active: isActive)
             if phase == .background {
                 backgroundedAt = Date()
+                if let profile = store.activeProfile, let webView = webController.webView {
+                    syncAuthSnapshot(webView: webView, profile: profile)
+                }
+                if isVoiceRecordingActive {
+                    let curPath = webController.currentURL?.path.lowercased() ?? ""
+                    let titleHint = voiceRecordingTitle ?? ""
+                    let targetPath = (curPath.contains("/meetings") || titleHint.contains("会议"))
+                        ? "/mobile/meetings"
+                        : "/mobile/noosphere/voice"
+                    NotificationManager.shared.scheduleBackgroundRecordingReminder(
+                        title: voiceRecordingTitle,
+                        subtitle: voiceRecordingSubtitle,
+                        targetPath: targetPath
+                    )
+                }
             } else if isActive {
                 let bgSeconds = backgroundedAt.map { Int(Date().timeIntervalSince($0)) } ?? 0
                 backgroundedAt = nil
+                NotificationManager.shared.cancelBackgroundRecordingReminder()
                 NotificationManager.shared.refreshStatus()
                 webController.notifyForegroundResume(backgroundSeconds: bgSeconds)
             }
@@ -128,6 +147,9 @@ struct ContentView: View {
                     }
                 },
                 onClearCache: { resetAll in
+                    if resetAll {
+                        NativeAuthBridge.clear()
+                    }
                     webController.clearCache(includeCookiesAndStorage: resetAll) {
                         webController.reload()
                     }
@@ -324,6 +346,9 @@ struct ContentView: View {
         NotificationManager.shared.onOpenTargetPath = { path in
             webController.navigateToPath(path)
         }
+        NotificationManager.shared.onInlineApprovalCompleted = { _, _ in
+            webController.notifyForegroundResume(backgroundSeconds: 10)
+        }
         if let pending = NotificationManager.shared.consumePendingTargetPath() {
             webController.navigateToPath(pending)
         }
@@ -421,6 +446,11 @@ struct ContentView: View {
                     },
                     onAudioKeepAliveHint: { enabled, title, subtitle, paused in
                         isVoiceRecordingActive = enabled
+                        voiceRecordingTitle = enabled ? title : nil
+                        voiceRecordingSubtitle = enabled ? subtitle : nil
+                        if !enabled {
+                            NotificationManager.shared.cancelBackgroundRecordingReminder()
+                        }
                         AudioSessionManager.shared.setVoiceFeatureActive(
                             enabled,
                             title: title,
@@ -430,6 +460,9 @@ struct ContentView: View {
                     },
                     onIdleTimerChange: { disabled in
                         webController.setIdleTimerDisabled(disabled, appIsActive: scenePhase == .active)
+                    },
+                    onSyncAuth: { webView in
+                        syncAuthSnapshot(webView: webView, profile: profile)
                     }
                 )
                 .ignoresSafeArea(.container, edges: [.top, .bottom, .leading, .trailing])
@@ -644,6 +677,13 @@ struct ContentView: View {
             }
             .padding(24)
         }
+    }
+
+    private func syncAuthSnapshot(webView: WKWebView, profile: ServerProfile) {
+        let origin = SmartRouteManager.originString(of: webView.url)
+            ?? SmartRouteManager.shared.activeOriginURL
+            ?? profile.baseURL
+        NativeAuthBridge.syncFromWebView(webView, profile: profile, activeOrigin: origin)
     }
 
     private var shellBackgroundColor: Color {
