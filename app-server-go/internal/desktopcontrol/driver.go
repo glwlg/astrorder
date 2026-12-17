@@ -13,11 +13,27 @@ import (
 )
 
 const (
+	// BackendAuto automatically prefers cua-driver when installed and falls back to windows-mcp on Windows.
+	BackendAuto = "auto"
+	// BackendCuaDriver explicitly selects trycua/cua (cua-driver) cross-platform native driver.
+	BackendCuaDriver = "cua-driver"
+	// BackendWindowsMCP explicitly selects CursorTouch/Windows-MCP on Windows.
+	BackendWindowsMCP = "windows-mcp"
+
+	// ForegroundPolicyAutoHold keeps UIA actions in background, and calls bring_to_front ONCE
+	// before foreground batches so multi-step canvas/Electron workflows stay steady with zero flicker.
+	ForegroundPolicyAutoHold = "auto_hold"
+	// ForegroundPolicyAlways brings the target window to front once before interactive actions.
+	ForegroundPolicyAlways = "always_foreground"
+	// ForegroundPolicyStrictBackground uses cua-driver's native per-action activate-and-restore.
+	ForegroundPolicyStrictBackground = "strict_background"
+
 	// ModeInteractive allows both inspection and UI input actions (click, type, shortcut, etc.).
 	ModeInteractive = "interactive"
-	// ModeReadOnly allows only observation actions (status, displays, snapshot, screenshot, wait, clipboard get).
+	// ModeReadOnly allows only observation actions (status, displays, windows, snapshot, screenshot, wait, clipboard get).
 	ModeReadOnly = "read_only"
 
+	DefaultCuaCommand       = "cua-driver"
 	DefaultUVXCommand       = "uvx"
 	DefaultPackageSpec      = "windows-mcp>=0.9.1"
 	DefaultIdleTimeoutSec   = 300
@@ -28,27 +44,36 @@ var (
 	ErrUnsupportedPlatform = errors.New("desktop control is not supported on this platform yet")
 	ErrReadOnlyMode        = errors.New("desktop control is currently in read-only mode")
 	ErrBlockedShortcut     = errors.New("shortcut is blocked by desktop control safety policy")
+	ErrUserAborted         = errors.New("desktop control aborted by user (double-tap Esc)")
 	ErrInvalidInput        = errors.New("invalid desktop control input")
 	ErrUnknownAction       = errors.New("unknown desktop control capability")
 )
 
 // Config holds normalized runtime settings for the desktop-control plugin.
 type Config struct {
-	Mode             string   `json:"mode"`
-	BlockedShortcuts []string `json:"blocked_shortcuts"`
-	UVXCommand       string   `json:"uvx_command"`
-	PackageSpec      string   `json:"package_spec"`
-	IdleTimeoutSec   int      `json:"idle_timeout_sec"`
+	Backend             string   `json:"backend"`
+	ForegroundPolicy    string   `json:"foreground_policy"`
+	Mode                string   `json:"mode"`
+	BlockedShortcuts    []string `json:"blocked_shortcuts"`
+	CuaCommand          string   `json:"cua_command"`
+	UVXCommand          string   `json:"uvx_command"`
+	PackageSpec         string   `json:"package_spec"`
+	IdleTimeoutSec      int      `json:"idle_timeout_sec"`
+	EscAbortCooldownSec int      `json:"esc_abort_cooldown_sec"`
 }
 
 // DefaultConfig returns safe default settings for the desktop-control plugin.
 func DefaultConfig() Config {
 	return Config{
-		Mode:             ModeInteractive,
-		BlockedShortcuts: parseBlockedShortcuts(DefaultBlockedShortcuts),
-		UVXCommand:       DefaultUVXCommand,
-		PackageSpec:      DefaultPackageSpec,
-		IdleTimeoutSec:   DefaultIdleTimeoutSec,
+		Backend:             BackendAuto,
+		ForegroundPolicy:    ForegroundPolicyAutoHold,
+		Mode:                ModeInteractive,
+		BlockedShortcuts:    parseBlockedShortcuts(DefaultBlockedShortcuts),
+		CuaCommand:          DefaultCuaCommand,
+		UVXCommand:          DefaultUVXCommand,
+		PackageSpec:         DefaultPackageSpec,
+		IdleTimeoutSec:      DefaultIdleTimeoutSec,
+		EscAbortCooldownSec: DefaultEscAbortCooldownSec,
 	}
 }
 
@@ -57,6 +82,26 @@ func ParseConfig(values map[string]any) Config {
 	cfg := DefaultConfig()
 	if len(values) == 0 {
 		return cfg
+	}
+	if rawBackend, ok := values["backend"].(string); ok {
+		switch strings.ToLower(strings.TrimSpace(rawBackend)) {
+		case BackendAuto:
+			cfg.Backend = BackendAuto
+		case BackendCuaDriver, "cua":
+			cfg.Backend = BackendCuaDriver
+		case BackendWindowsMCP, "windows_mcp":
+			cfg.Backend = BackendWindowsMCP
+		}
+	}
+	if rawFP, ok := values["foreground_policy"].(string); ok {
+		switch strings.ToLower(strings.TrimSpace(rawFP)) {
+		case ForegroundPolicyAutoHold:
+			cfg.ForegroundPolicy = ForegroundPolicyAutoHold
+		case ForegroundPolicyAlways:
+			cfg.ForegroundPolicy = ForegroundPolicyAlways
+		case ForegroundPolicyStrictBackground:
+			cfg.ForegroundPolicy = ForegroundPolicyStrictBackground
+		}
 	}
 	if rawMode, ok := values["mode"].(string); ok {
 		switch strings.ToLower(strings.TrimSpace(rawMode)) {
@@ -82,6 +127,9 @@ func ParseConfig(values map[string]any) Config {
 			cfg.BlockedShortcuts = normalizeBlockedShortcutList(parts)
 		}
 	}
+	if rawCua, ok := values["cua_command"].(string); ok && strings.TrimSpace(rawCua) != "" {
+		cfg.CuaCommand = strings.TrimSpace(rawCua)
+	}
 	if rawUVX, ok := values["uvx_command"].(string); ok && strings.TrimSpace(rawUVX) != "" {
 		cfg.UVXCommand = strings.TrimSpace(rawUVX)
 	}
@@ -98,6 +146,14 @@ func ParseConfig(values map[string]any) Config {
 				n = 3600
 			}
 			cfg.IdleTimeoutSec = n
+		}
+	}
+	if rawEscCD, exists := values["esc_abort_cooldown_sec"]; exists && rawEscCD != nil {
+		if n, ok := coerceInt(rawEscCD); ok && n >= 0 {
+			if n > 300 {
+				n = 300
+			}
+			cfg.EscAbortCooldownSec = n
 		}
 	}
 	return cfg
@@ -126,14 +182,15 @@ type CallResult struct {
 	Backend     string                       `json:"backend"`
 	Action      string                       `json:"action"`
 	Text        string                       `json:"text,omitempty"`
+	Data        map[string]any               `json:"data,omitempty"`
 	Images      []ImageBlock                 `json:"images,omitempty"`
 	VisualGuard *decision.ScreenGuardVerdict `json:"visual_guard,omitempty"`
 	IsError     bool                         `json:"is_error,omitempty"`
 }
 
 // Driver abstracts OS-specific desktop automation backends behind a single cross-platform contract.
-// Windows uses CursorTouch/Windows-MCP; future macOS support can implement this interface
-// without changing the plugin manifest, safety policies, agent CLI, or SKILL.md.
+// Supports both trycua/cua (cua-driver, cross-platform with background delivery) and
+// CursorTouch/Windows-MCP (Windows fallback) without changing upper safety policies or CLI contracts.
 type Driver interface {
 	Platform() string
 	BackendName() string
@@ -147,12 +204,12 @@ type Driver interface {
 // rejected when the plugin is configured in read_only mode.
 func IsMutatingAction(action string, payload map[string]any) bool {
 	switch strings.ToLower(strings.TrimSpace(action)) {
-	case "status", "displays", "snapshot", "screenshot", "visual_check", "wait":
+	case "status", "displays", "windows", "snapshot", "screenshot", "visual_check", "wait":
 		return false
 	case "clipboard":
 		mode := strings.ToLower(strings.TrimSpace(payloadString(payload, "mode")))
 		return mode == "set"
-	case "app", "click", "type", "scroll", "move", "shortcut", "multi_select", "multi_edit":
+	case "app", "click", "type", "scroll", "move", "shortcut", "multi_select", "multi_edit", "steps":
 		return true
 	default:
 		return true
@@ -241,6 +298,141 @@ func CheckBlockedShortcut(raw string, blocked []string) error {
 	for _, b := range blocked {
 		if NormalizeShortcut(b) == norm {
 			return fmt.Errorf("%w: %q matches blocked policy %q", ErrBlockedShortcut, raw, b)
+		}
+	}
+	return nil
+}
+
+// allowedBatchStepTools restricts batch execution ("steps") strictly to GUI input actions,
+// preventing callers from invoking shell, browser, process-kill, or config-mutation tools.
+var allowedBatchStepTools = map[string]struct{}{
+	"click":        {},
+	"double_click": {},
+	"right_click":  {},
+	"set_value":    {},
+	"type_text":    {},
+	"press_key":    {},
+	"hotkey":       {},
+	"scroll":       {},
+	"drag":         {},
+	"move_cursor":  {},
+}
+
+// ValidateBatchSteps enforces Astrorder's GUI tool allowlist and blocked-shortcut safety policy
+// across every step in a "steps" batch payload before handing it to any desktop driver.
+func ValidateBatchSteps(rawSteps any, blocked []string) ([]map[string]any, error) {
+	arr, err := coerceJSONArray(rawSteps, "steps")
+	if err != nil {
+		return nil, err
+	}
+	if len(arr) == 0 {
+		return nil, fmt.Errorf("%w: steps must be a non-empty array", ErrInvalidInput)
+	}
+	if len(arr) > 64 {
+		return nil, fmt.Errorf("%w: steps exceeds maximum batch length of 64 (got %d)", ErrInvalidInput, len(arr))
+	}
+
+	normalized := make([]map[string]any, 0, len(arr))
+	for i, item := range arr {
+		stepMap, ok := item.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("%w: step[%d] must be an object", ErrInvalidInput, i)
+		}
+		toolName, toolArgs, isCheckOnly, err := inspectBatchStep(stepMap)
+		if err != nil {
+			return nil, fmt.Errorf("%w: step[%d]: %v", ErrInvalidInput, i, err)
+		}
+		if !isCheckOnly {
+			if _, allowed := allowedBatchStepTools[toolName]; !allowed {
+				return nil, fmt.Errorf("%w: step[%d] tool %q is not permitted in desktop steps", ErrInvalidInput, i, toolName)
+			}
+			if err := checkBatchStepShortcut(toolName, toolArgs, blocked); err != nil {
+				return nil, fmt.Errorf("step[%d]: %w", i, err)
+			}
+		}
+		normalized = append(normalized, stepMap)
+	}
+	return normalized, nil
+}
+
+func inspectBatchStep(step map[string]any) (toolName string, toolArgs map[string]any, isCheckOnly bool, err error) {
+	if rawTool, ok := step["tool"].(string); ok && strings.TrimSpace(rawTool) != "" {
+		toolName = strings.ToLower(strings.TrimSpace(rawTool))
+		if args, ok := step["args"].(map[string]any); ok {
+			return toolName, args, false, nil
+		}
+		return toolName, step, false, nil
+	}
+	// Shorthand form supported by cua-driver run_steps: {"click": {...args}}
+	for k, v := range step {
+		lk := strings.ToLower(strings.TrimSpace(k))
+		switch lk {
+		case "wait_for", "expect", "timeout_ms":
+			continue
+		}
+		if m, ok := v.(map[string]any); ok {
+			return lk, m, false, nil
+		}
+		return lk, nil, false, fmt.Errorf("unexpected shorthand field %q (expected object)", k)
+	}
+	if _, hasWait := step["wait_for"]; hasWait {
+		return "", nil, true, nil
+	}
+	if _, hasExpect := step["expect"]; hasExpect {
+		return "", nil, true, nil
+	}
+	return "", nil, false, errors.New("missing tool name")
+}
+
+func checkBatchStepShortcut(toolName string, args map[string]any, blocked []string) error {
+	if len(blocked) == 0 || args == nil {
+		return nil
+	}
+	switch toolName {
+	case "hotkey":
+		keys := extractAnyStrings(args["keys"])
+		if len(keys) == 0 {
+			if s := payloadString(args, "shortcut", "keys"); s != "" {
+				return CheckBlockedShortcut(s, blocked)
+			}
+			return nil
+		}
+		return CheckBlockedShortcut(strings.Join(keys, "+"), blocked)
+	case "press_key":
+		key := payloadString(args, "key")
+		mods := extractAnyStrings(args["modifiers"])
+		if key == "" {
+			return nil
+		}
+		combo := append(mods, key)
+		return CheckBlockedShortcut(strings.Join(combo, "+"), blocked)
+	}
+	return nil
+}
+
+func extractAnyStrings(raw any) []string {
+	switch v := raw.(type) {
+	case []string:
+		out := make([]string, 0, len(v))
+		for _, s := range v {
+			if t := strings.TrimSpace(s); t != "" {
+				out = append(out, t)
+			}
+		}
+		return out
+	case []any:
+		out := make([]string, 0, len(v))
+		for _, item := range v {
+			if s, ok := item.(string); ok {
+				if t := strings.TrimSpace(s); t != "" {
+					out = append(out, t)
+				}
+			}
+		}
+		return out
+	case string:
+		if t := strings.TrimSpace(v); t != "" {
+			return []string{t}
 		}
 	}
 	return nil

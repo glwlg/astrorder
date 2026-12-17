@@ -23,9 +23,10 @@ const (
 )
 
 type mcpToolResult struct {
-	Text    string
-	Images  []ImageBlock
-	IsError bool
+	Text              string
+	Images            []ImageBlock
+	StructuredContent json.RawMessage
+	IsError           bool
 }
 
 type mcpServerInfo struct {
@@ -378,13 +379,15 @@ func parseMCPToolResult(raw json.RawMessage) (*mcpToolResult, error) {
 			MimeType string `json:"mimeType"`
 			MimeAlt  string `json:"mime_type"`
 		} `json:"content"`
-		IsError bool `json:"isError"`
+		StructuredContent json.RawMessage `json:"structuredContent"`
+		IsError           bool            `json:"isError"`
 	}
 	if err := json.Unmarshal(raw, &envelope); err != nil {
 		return nil, fmt.Errorf("decode mcp tool result: %w", err)
 	}
 	res := &mcpToolResult{
-		IsError: envelope.IsError,
+		StructuredContent: envelope.StructuredContent,
+		IsError:           envelope.IsError,
 	}
 	var texts []string
 	for _, block := range envelope.Content {

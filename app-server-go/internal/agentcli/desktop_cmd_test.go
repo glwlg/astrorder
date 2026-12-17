@@ -137,6 +137,29 @@ func TestDesktopSubcommandsAndImageMaterialization(t *testing.T) {
 				}
 			},
 		},
+		{
+			name:           "windows list",
+			args:           []string{"desktop", "windows", "--app", "Paint", "--on-screen"},
+			wantCapability: "ext.desktop-control.windows",
+			checkInput: func(t *testing.T, input map[string]any) {
+				if input["app"] != "Paint" || input["on_screen_only"] != true {
+					t.Fatalf("input = %#v", input)
+				}
+			},
+		},
+		{
+			name:           "batch steps with window target and delivery",
+			args:           []string{"desktop", "steps", "--pid", "4242", "--window-id", "9001", "--delivery", "background", "--foreground-fallback", "--steps", `[{"tool":"drag","args":{"from_x":1,"from_y":2,"to_x":3,"to_y":4}}]`, "--observe"},
+			wantCapability: "ext.desktop-control.steps",
+			checkInput: func(t *testing.T, input map[string]any) {
+				if input["pid"] != float64(4242) || input["window_id"] != float64(9001) || input["delivery_mode"] != "background" || input["foreground_fallback"] != true {
+					t.Fatalf("input = %#v", input)
+				}
+				if _, ok := input["observe"].(map[string]any); !ok {
+					t.Fatalf("expected observe object, got %#v", input["observe"])
+				}
+			},
+		},
 	}
 
 	for _, tc := range cases {

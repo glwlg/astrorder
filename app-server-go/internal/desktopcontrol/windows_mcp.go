@@ -98,6 +98,25 @@ func (d *WindowsMCPDriver) Info(ctx context.Context) DriverInfo {
 }
 
 func (d *WindowsMCPDriver) Invoke(ctx context.Context, action string, payload map[string]any) (*CallResult, error) {
+	act := strings.ToLower(strings.TrimSpace(action))
+	if act == "steps" {
+		return d.invokeStepsFallback(ctx, payload)
+	}
+	if act == "windows" {
+		// Windows-MCP lists open windows as part of Snapshot without vision/UI tree.
+		snapPayload := map[string]any{
+			"use_vision":     false,
+			"use_annotation": false,
+			"use_ui_tree":    false,
+		}
+		res, err := d.Invoke(ctx, "snapshot", snapPayload)
+		if err != nil {
+			return nil, err
+		}
+		res.Action = "windows"
+		return res, nil
+	}
+
 	toolName, args, err := mapActionToWindowsMCP(action, payload)
 	if err != nil {
 		return nil, err
@@ -837,6 +856,140 @@ func mapActionToWindowsMCP(action string, payload map[string]any) (string, map[s
 
 	default:
 		return "", nil, fmt.Errorf("%w: %q", ErrUnknownAction, action)
+	}
+}
+
+func (d *WindowsMCPDriver) invokeStepsFallback(ctx context.Context, payload map[string]any) (*CallResult, error) {
+	steps, err := ValidateBatchSteps(payload["steps"], nil)
+	if err != nil {
+		return nil, err
+	}
+	delayMs := 0
+	if rawDelay, ok := payload["delay_ms"]; ok && rawDelay != nil {
+		if n, ok := coerceInt(rawDelay); ok && n > 0 {
+			if n > 2000 {
+				n = 2000
+			}
+			delayMs = n
+		}
+	}
+
+	var lines []string
+	for i, step := range steps {
+		toolName, toolArgs, isCheckOnly, err := inspectBatchStep(step)
+		if err != nil {
+			return nil, fmt.Errorf("step[%d]: %w", i, err)
+		}
+		if isCheckOnly {
+			lines = append(lines, fmt.Sprintf("step[%d]: skipped check-only step on windows-mcp", i))
+			continue
+		}
+		mappedAction, mappedPayload, err := mapBatchStepToDesktopAction(toolName, toolArgs)
+		if err != nil {
+			return nil, fmt.Errorf("step[%d]: %w", i, err)
+		}
+		res, err := d.Invoke(ctx, mappedAction, mappedPayload)
+		if err != nil {
+			return nil, fmt.Errorf("step[%d] (%s): %w", i, toolName, err)
+		}
+		lines = append(lines, fmt.Sprintf("step[%d] (%s): %s", i, toolName, firstNonEmptyLine(res.Text)))
+		if res.IsError {
+			return &CallResult{
+				Platform: d.Platform(),
+				Backend:  d.BackendName(),
+				Action:   "steps",
+				Text:     strings.Join(lines, "\n"),
+				IsError:  true,
+			}, nil
+		}
+		if delayMs > 0 && i < len(steps)-1 {
+			timer := time.NewTimer(time.Duration(delayMs) * time.Millisecond)
+			select {
+			case <-timer.C:
+			case <-ctx.Done():
+				timer.Stop()
+				return nil, ctx.Err()
+			}
+		}
+	}
+	return &CallResult{
+		Platform: d.Platform(),
+		Backend:  d.BackendName(),
+		Action:   "steps",
+		Text:     strings.Join(lines, "\n"),
+	}, nil
+}
+
+func mapBatchStepToDesktopAction(toolName string, args map[string]any) (string, map[string]any, error) {
+	if args == nil {
+		args = map[string]any{}
+	}
+	out := map[string]any{}
+	if x, okX := coerceInt(args["x"]); okX {
+		if y, okY := coerceInt(args["y"]); okY {
+			out["loc"] = []int{x, y}
+		}
+	}
+	if lbl, ok := coerceInt(args["label"]); ok {
+		out["label"] = lbl
+	}
+	switch toolName {
+	case "click":
+		if btn := payloadString(args, "button"); btn != "" {
+			out["button"] = btn
+		}
+		if cnt, ok := coerceInt(args["count"]); ok && cnt > 0 {
+			out["clicks"] = cnt
+		}
+		return "click", out, nil
+	case "double_click":
+		out["clicks"] = 2
+		return "click", out, nil
+	case "right_click":
+		out["button"] = "right"
+		return "click", out, nil
+	case "drag":
+		fx, okFX := coerceInt(args["from_x"])
+		fy, okFY := coerceInt(args["from_y"])
+		tx, okTX := coerceInt(args["to_x"])
+		ty, okTY := coerceInt(args["to_y"])
+		if !okFX || !okFY || !okTX || !okTY {
+			return "", nil, fmt.Errorf("%w: drag step requires from_x, from_y, to_x, to_y", ErrInvalidInput)
+		}
+		out["drag"] = true
+		out["from_loc"] = []int{fx, fy}
+		out["loc"] = []int{tx, ty}
+		if ms, ok := coerceInt(args["duration_ms"]); ok && ms >= 0 {
+			out["duration"] = float64(ms) / 1000.0
+		}
+		return "move", out, nil
+	case "move_cursor":
+		return "move", out, nil
+	case "type_text":
+		out["text"], _ = payloadRawString(args, "text")
+		return "type", out, nil
+	case "set_value":
+		out["text"], _ = payloadRawString(args, "value")
+		out["clear"] = true
+		return "type", out, nil
+	case "scroll":
+		if dir := payloadString(args, "direction"); dir != "" {
+			out["direction"] = dir
+		}
+		if amt, ok := coerceInt(args["amount"]); ok && amt > 0 {
+			out["wheel_times"] = amt
+		}
+		return "scroll", out, nil
+	case "hotkey":
+		keys := extractAnyStrings(args["keys"])
+		out["shortcut"] = strings.Join(keys, "+")
+		return "shortcut", out, nil
+	case "press_key":
+		combo := append(extractAnyStrings(args["modifiers"]), payloadString(args, "key"))
+		out["shortcut"] = strings.Join(combo, "+")
+		return "shortcut", out, nil
+	default:
+		return "", nil, fmt.Errorf("%w: unsupported batch step tool %q", ErrInvalidInput, toolName)
 	}
 }
 

@@ -386,7 +386,7 @@ func TestHelpUsageAndRegistrationsShareGrammar(t *testing.T) {
 		"learning", "learning status", "learning ingest", "learning update", "learning scan",
 		"ext", "ext list", "ext call",
 		"browser", "browser eval", "browser screenshot", "browser visual-check", "browser open", "browser snapshot", "browser click", "browser fill", "browser press", "browser scroll", "browser wait", "browser tabs", "browser diagnostics", "browser back", "browser forward", "browser reload",
-		"desktop", "desktop status", "desktop displays", "desktop snapshot", "desktop screenshot", "desktop visual-check", "desktop app", "desktop click", "desktop type", "desktop scroll", "desktop move", "desktop shortcut", "desktop wait", "desktop clipboard", "desktop multi-select", "desktop multi-edit", "desktop avatar-display",
+		"desktop", "desktop status", "desktop displays", "desktop windows", "desktop snapshot", "desktop screenshot", "desktop visual-check", "desktop app", "desktop click", "desktop type", "desktop scroll", "desktop move", "desktop shortcut", "desktop wait", "desktop clipboard", "desktop multi-select", "desktop multi-edit", "desktop steps", "desktop avatar-display",
 		"agents", "machines", "projects", "projects list", "projects create", "projects rename", "projects update", "bind",
 	}
 	if !reflect.DeepEqual(commands, wantCommands) {

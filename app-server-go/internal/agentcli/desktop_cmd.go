@@ -2,6 +2,7 @@ package agentcli
 
 import (
 	"errors"
+	"os"
 	"strings"
 )
 
@@ -18,6 +19,34 @@ func buildDesktopCommand() *commandDefinition {
 			if v, ok := values[optKey]; ok && v != nil {
 				payload[payloadKey] = v
 			}
+		}
+	}
+	windowTargetOptions := func() []optionDefinition {
+		return []optionDefinition{
+			{name: "pid", flags: []string{"--pid"}, metavar: "PID", kind: kindInteger, help: "Target window process ID (cua-driver window scope)"},
+			{name: "window_id", flags: []string{"--window-id"}, metavar: "HWND", kind: kindInteger, help: "Target window handle HWND (paired with --pid)"},
+			{name: "app", flags: []string{"--app"}, metavar: "NAME", kind: kindString, help: "Target app name (resolves window in background)"},
+			{name: "window", flags: []string{"--window"}, metavar: "TITLE", kind: kindString, help: "Target window title substring"},
+		}
+	}
+	deliveryOptions := func() []optionDefinition {
+		return []optionDefinition{
+			{name: "delivery", flags: []string{"--delivery", "--delivery-mode"}, metavar: "MODE", kind: kindString, help: "background (default) | foreground"},
+			{name: "foreground", flags: []string{"--foreground"}, kind: kindBool, help: "Shorthand for --delivery foreground"},
+			{name: "scope", flags: []string{"--scope"}, metavar: "SCOPE", kind: kindString, help: "window | desktop"},
+		}
+	}
+	applyWindowAndDelivery := func(payload map[string]any, values map[string]any) {
+		setInts(payload, values, map[string]string{"pid": "pid", "window_id": "window_id"})
+		setStrings(payload, values, map[string]string{
+			"app":           "app",
+			"window":        "window",
+			"delivery":      "delivery_mode",
+			"scope":         "scope",
+			"element_token": "element_token",
+		})
+		if b, _ := values["foreground"].(bool); b {
+			payload["delivery_mode"] = "foreground"
 		}
 	}
 	tagDesktop := func(values map[string]any, action string) {
@@ -41,18 +70,43 @@ func buildDesktopCommand() *commandDefinition {
 		},
 	}
 
+	windowsCmd := &commandDefinition{
+		name: "windows",
+		help: "List open top-level desktop windows with pid, window_id, title, and bounds",
+		options: []optionDefinition{
+			{name: "app", flags: []string{"--app", "-a"}, metavar: "NAME", kind: kindString, help: "Filter by app name substring"},
+			{name: "pid", flags: []string{"--pid"}, metavar: "PID", kind: kindInteger, help: "Filter by process ID"},
+			{name: "on_screen", flags: []string{"--on-screen"}, kind: kindBool, help: "Only include currently visible on-screen windows"},
+		},
+		capability: func(values map[string]any, _ Config) (string, map[string]any, error) {
+			payload := map[string]any{}
+			setStrings(payload, values, map[string]string{"app": "app"})
+			setInts(payload, values, map[string]string{"pid": "pid"})
+			if b, _ := values["on_screen"].(bool); b {
+				payload["on_screen_only"] = true
+			}
+			return "ext.desktop-control.windows", payload, nil
+		},
+	}
+
 	snapshot := &commandDefinition{
 		name: "snapshot",
 		help: "Capture UI accessibility tree with element labels and optional screenshot",
-		options: []optionDefinition{
+		options: append([]optionDefinition{
 			{name: "vision", flags: []string{"--vision"}, kind: kindBool, help: "Include screenshot image"},
 			{name: "no_annotation", flags: []string{"--no-annotation"}, kind: kindBool, help: "Disable numbered element boxes on screenshot"},
 			{name: "no_ui_tree", flags: []string{"--no-ui-tree"}, kind: kindBool, help: "Skip UI tree extraction"},
 			{name: "dom", flags: []string{"--dom"}, kind: kindBool, help: "Extract browser DOM elements when focused on a browser"},
 			{name: "display", flags: []string{"--display"}, metavar: "INDICES", kind: kindString, help: "Display indices (e.g. 0 or 0,1)"},
 			{name: "region", flags: []string{"--region"}, metavar: "L,T,R,B", kind: kindString, help: "Capture rectangle [left,top,right,bottom] (overrides --display)"},
+			{name: "query", flags: []string{"--query", "-q"}, metavar: "FILTER", kind: kindString, help: "Case-insensitive element filter (e.g. 'Save|OK')"},
+			{name: "since", flags: []string{"--since"}, metavar: "SNAP_ID", kind: kindString, help: "Diff-only re-read against snapshot_id or 'latest'"},
+			{name: "max_elements", flags: []string{"--max-elements"}, metavar: "N", kind: kindInteger, help: "Max accessibility elements to walk"},
+			{name: "max_depth", flags: []string{"--max-depth"}, metavar: "N", kind: kindInteger, help: "Max accessibility tree depth"},
+			{name: "max_dim", flags: []string{"--max-dim", "--max-image-dimension"}, metavar: "PX", kind: kindInteger, help: "Long-edge cap in pixels (0 = native resolution)"},
+			{name: "scope", flags: []string{"--scope"}, metavar: "SCOPE", kind: kindString, help: "window | desktop"},
 			{name: "output", flags: []string{"-o", "--output"}, metavar: "PATH", kind: kindString, help: "Save returned screenshot image to file path"},
-		},
+		}, windowTargetOptions()...),
 		capability: func(values map[string]any, _ Config) (string, map[string]any, error) {
 			tagDesktop(values, "snapshot")
 			payload := map[string]any{}
@@ -68,7 +122,22 @@ func buildDesktopCommand() *commandDefinition {
 			if b, _ := values["dom"].(bool); b {
 				payload["use_dom"] = true
 			}
-			setStrings(payload, values, map[string]string{"display": "display", "region": "region"})
+			setStrings(payload, values, map[string]string{
+				"display": "display",
+				"region":  "region",
+				"query":   "query",
+				"since":   "since",
+				"scope":   "scope",
+				"app":     "app",
+				"window":  "window",
+			})
+			setInts(payload, values, map[string]string{
+				"pid":          "pid",
+				"window_id":    "window_id",
+				"max_elements": "max_elements",
+				"max_depth":    "max_depth",
+				"max_dim":      "max_image_dimension",
+			})
 			return "ext.desktop-control.snapshot", payload, nil
 		},
 		handleResult: materializeExtensionImages,
@@ -76,15 +145,16 @@ func buildDesktopCommand() *commandDefinition {
 
 	screenshot := &commandDefinition{
 		name: "screenshot",
-		help: "Capture fast desktop screenshot (saved automatically to a local file)",
-		options: []optionDefinition{
+		help: "Capture fast desktop or background window screenshot (saved automatically to a local file)",
+		options: append([]optionDefinition{
 			{name: "annotation", flags: []string{"--annotation"}, kind: kindBool, help: "Annotate UI elements"},
 			{name: "display", flags: []string{"--display"}, metavar: "INDICES", kind: kindString, help: "Display indices (e.g. 0 or 0,1)"},
 			{name: "region", flags: []string{"--region"}, metavar: "L,T,R,B", kind: kindString, help: "Capture rectangle [left,top,right,bottom] (overrides --display)"},
+			{name: "max_dim", flags: []string{"--max-dim", "--max-image-dimension"}, metavar: "PX", kind: kindInteger, help: "Long-edge cap in pixels (0 = native 1:1 resolution)"},
 			{name: "goal", flags: []string{"--goal", "--expected-goal"}, metavar: "TEXT", kind: kindString, help: "Expected goal hint for visual_guard"},
 			{name: "skip_visual_guard", flags: []string{"--skip-visual-guard"}, kind: kindBool, help: "Skip multimodal screen guard check"},
 			{name: "output", flags: []string{"-o", "--output"}, metavar: "PATH", kind: kindString, help: "Save screenshot image to file path"},
-		},
+		}, windowTargetOptions()...),
 		capability: func(values map[string]any, _ Config) (string, map[string]any, error) {
 			tagDesktop(values, "screenshot")
 			payload := map[string]any{}
@@ -98,6 +168,13 @@ func buildDesktopCommand() *commandDefinition {
 				"display": "display",
 				"region":  "region",
 				"goal":    "expected_goal",
+				"app":     "app",
+				"window":  "window",
+			})
+			setInts(payload, values, map[string]string{
+				"pid":       "pid",
+				"window_id": "window_id",
+				"max_dim":   "max_image_dimension",
 			})
 			return "ext.desktop-control.screenshot", payload, nil
 		},
@@ -144,42 +221,53 @@ func buildDesktopCommand() *commandDefinition {
 		options: []optionDefinition{
 			{name: "mode", flags: []string{"--mode", "-m"}, metavar: "MODE", kind: kindString, help: "launch | switch | resize | launch_executable (default launch)"},
 			{name: "name", flags: []string{"--name", "-n"}, metavar: "NAME", kind: kindString, help: "Application or window title"},
+			{name: "aumid", flags: []string{"--aumid"}, metavar: "AUMID", kind: kindString, help: "Packaged app AUMID (e.g. Microsoft.Paint_8wekyb3d8bbwe!App)"},
+			{name: "pid", flags: []string{"--pid"}, metavar: "PID", kind: kindInteger, help: "Window process ID (for resize/switch)"},
+			{name: "window_id", flags: []string{"--window-id"}, metavar: "HWND", kind: kindInteger, help: "Window handle HWND (for resize/switch)"},
 			{name: "window_loc", flags: []string{"--window-loc"}, metavar: "X,Y", kind: kindString, help: "Top-left coordinates for resize"},
 			{name: "window_size", flags: []string{"--window-size"}, metavar: "W,H", kind: kindString, help: "Target width,height for resize"},
 			{name: "executable", flags: []string{"--executable"}, metavar: "PATH", kind: kindString, help: "Executable path for mode=launch_executable"},
 			{name: "args", flags: []string{"--args"}, metavar: "JSON", kind: kindString, help: "Arguments array JSON for mode=launch_executable"},
 			{name: "cwd", flags: []string{"--cwd"}, metavar: "DIR", kind: kindString, help: "Working directory for mode=launch_executable"},
+			{name: "start_minimized", flags: []string{"--start-minimized"}, kind: kindBool, help: "Launch window minimized (cua-driver)"},
 		},
 		capability: func(values map[string]any, _ Config) (string, map[string]any, error) {
 			payload := map[string]any{}
+			setInts(payload, values, map[string]string{"pid": "pid", "window_id": "window_id"})
 			setStrings(payload, values, map[string]string{
 				"mode":        "mode",
 				"name":        "name",
+				"aumid":       "aumid",
 				"window_loc":  "window_loc",
 				"window_size": "window_size",
 				"executable":  "executable",
 				"args":        "args",
 				"cwd":         "cwd",
 			})
+			if b, _ := values["start_minimized"].(bool); b {
+				payload["start_minimized"] = true
+			}
 			return "ext.desktop-control.app", payload, nil
 		},
 	}
 
 	click := &commandDefinition{
 		name: "click",
-		help: "Click or hover a UI element by snapshot label or screen coordinates",
-		options: []optionDefinition{
+		help: "Click or hover a UI element by snapshot label, element_token, or coordinates",
+		options: append(append([]optionDefinition{
 			{name: "label", flags: []string{"--label", "-l"}, metavar: "N", kind: kindInteger, help: "UI element label from snapshot"},
-			{name: "loc", flags: []string{"--loc"}, metavar: "X,Y", kind: kindString, help: "Screen coordinates x,y"},
+			{name: "element_token", flags: []string{"--element-token"}, metavar: "TOKEN", kind: kindString, help: "Explicit cua-driver element_token (<snapshot_id>:N)"},
+			{name: "loc", flags: []string{"--loc"}, metavar: "X,Y", kind: kindString, help: "Coordinates x,y (window-local when --pid/--window-id/--app set, else desktop)"},
 			{name: "button", flags: []string{"--button"}, metavar: "BTN", kind: kindString, help: "left | right | middle (default left)"},
 			{name: "clicks", flags: []string{"--clicks"}, metavar: "N", kind: kindInteger, help: "0=hover, 1=single, 2=double (default 1)"},
-		},
+		}, windowTargetOptions()...), deliveryOptions()...),
 		capability: func(values map[string]any, _ Config) (string, map[string]any, error) {
 			payload := map[string]any{}
 			setInts(payload, values, map[string]string{"label": "label", "clicks": "clicks"})
 			setStrings(payload, values, map[string]string{"loc": "loc", "button": "button"})
-			if payload["label"] == nil && payload["loc"] == nil {
-				return "", nil, errors.New("click requires --label or --loc")
+			applyWindowAndDelivery(payload, values)
+			if payload["label"] == nil && payload["loc"] == nil && payload["element_token"] == nil {
+				return "", nil, errors.New("click requires --label, --element-token, or --loc")
 			}
 			return "ext.desktop-control.click", payload, nil
 		},
@@ -187,27 +275,29 @@ func buildDesktopCommand() *commandDefinition {
 
 	typeCmd := &commandDefinition{
 		name: "type",
-		help: "Type text into a UI element by label or coordinates",
-		options: []optionDefinition{
+		help: "Type text into a UI element by label, element_token, or coordinates",
+		options: append(append([]optionDefinition{
 			{name: "text", flags: []string{"--text", "-t"}, metavar: "TEXT", kind: kindString, required: true, help: "Text to type"},
 			{name: "label", flags: []string{"--label", "-l"}, metavar: "N", kind: kindInteger, help: "UI element label from snapshot"},
-			{name: "loc", flags: []string{"--loc"}, metavar: "X,Y", kind: kindString, help: "Screen coordinates x,y"},
+			{name: "element_token", flags: []string{"--element-token"}, metavar: "TOKEN", kind: kindString, help: "Explicit cua-driver element_token (<snapshot_id>:N)"},
+			{name: "loc", flags: []string{"--loc"}, metavar: "X,Y", kind: kindString, help: "Coordinates x,y"},
 			{name: "clear", flags: []string{"--clear"}, kind: kindBool, help: "Clear existing field content first"},
 			{name: "caret", flags: []string{"--caret"}, metavar: "POS", kind: kindString, help: "start | idle | end"},
 			{name: "enter", flags: []string{"--enter", "--press-enter"}, kind: kindBool, help: "Press Enter after typing"},
-		},
+		}, windowTargetOptions()...), deliveryOptions()...),
 		capability: func(values map[string]any, _ Config) (string, map[string]any, error) {
 			payload := map[string]any{"text": values["text"]}
 			setInts(payload, values, map[string]string{"label": "label"})
 			setStrings(payload, values, map[string]string{"loc": "loc", "caret": "caret_position"})
+			applyWindowAndDelivery(payload, values)
 			if b, _ := values["clear"].(bool); b {
 				payload["clear"] = true
 			}
 			if b, _ := values["enter"].(bool); b {
 				payload["press_enter"] = true
 			}
-			if payload["label"] == nil && payload["loc"] == nil {
-				return "", nil, errors.New("type requires --label or --loc")
+			if payload["label"] == nil && payload["loc"] == nil && payload["element_token"] == nil && payload["pid"] == nil && payload["app"] == nil {
+				return "", nil, errors.New("type requires --label, --element-token, --loc, or --pid/--app")
 			}
 			return "ext.desktop-control.type", payload, nil
 		},
@@ -216,17 +306,19 @@ func buildDesktopCommand() *commandDefinition {
 	scroll := &commandDefinition{
 		name: "scroll",
 		help: "Scroll vertically or horizontally at a UI element or coordinates",
-		options: []optionDefinition{
+		options: append(append([]optionDefinition{
 			{name: "label", flags: []string{"--label", "-l"}, metavar: "N", kind: kindInteger, help: "UI element label from snapshot"},
-			{name: "loc", flags: []string{"--loc"}, metavar: "X,Y", kind: kindString, help: "Screen coordinates x,y"},
+			{name: "element_token", flags: []string{"--element-token"}, metavar: "TOKEN", kind: kindString, help: "Explicit cua-driver element_token"},
+			{name: "loc", flags: []string{"--loc"}, metavar: "X,Y", kind: kindString, help: "Coordinates x,y"},
 			{name: "axis", flags: []string{"--axis", "--type"}, metavar: "AXIS", kind: kindString, help: "vertical | horizontal"},
 			{name: "direction", flags: []string{"--direction", "-d"}, metavar: "DIR", kind: kindString, help: "up | down | left | right"},
 			{name: "wheels", flags: []string{"--wheels", "--wheel-times"}, metavar: "N", kind: kindInteger, help: "Number of scroll wheel ticks"},
-		},
+		}, windowTargetOptions()...), deliveryOptions()...),
 		capability: func(values map[string]any, _ Config) (string, map[string]any, error) {
 			payload := map[string]any{}
 			setInts(payload, values, map[string]string{"label": "label", "wheels": "wheel_times"})
 			setStrings(payload, values, map[string]string{"loc": "loc", "axis": "type", "direction": "direction"})
+			applyWindowAndDelivery(payload, values)
 			return "ext.desktop-control.scroll", payload, nil
 		},
 	}
@@ -234,17 +326,21 @@ func buildDesktopCommand() *commandDefinition {
 	move := &commandDefinition{
 		name: "move",
 		help: "Move mouse cursor or drag-and-drop",
-		options: []optionDefinition{
+		options: append(append([]optionDefinition{
 			{name: "label", flags: []string{"--label", "-l"}, metavar: "N", kind: kindInteger, help: "Target UI element label"},
 			{name: "loc", flags: []string{"--loc"}, metavar: "X,Y", kind: kindString, help: "Target coordinates x,y"},
-			{name: "drag", flags: []string{"--drag"}, kind: kindBool, help: "Hold left mouse button while moving"},
+			{name: "drag", flags: []string{"--drag"}, kind: kindBool, help: "Hold mouse button while moving"},
 			{name: "from_loc", flags: []string{"--from-loc"}, metavar: "X,Y", kind: kindString, help: "Start coordinates x,y when dragging"},
+			{name: "button", flags: []string{"--button"}, metavar: "BTN", kind: kindString, help: "Mouse button when dragging: left | right | middle"},
+			{name: "steps", flags: []string{"--steps"}, metavar: "N", kind: kindInteger, help: "Intermediate pointer events along drag path (1..200)"},
 			{name: "duration", flags: []string{"--duration"}, metavar: "SEC", kind: kindString, help: "Movement duration in seconds"},
-		},
+			{name: "duration_ms", flags: []string{"--duration-ms"}, metavar: "MS", kind: kindInteger, help: "Drag duration in milliseconds (0..10000)"},
+		}, windowTargetOptions()...), deliveryOptions()...),
 		capability: func(values map[string]any, _ Config) (string, map[string]any, error) {
 			payload := map[string]any{}
-			setInts(payload, values, map[string]string{"label": "label"})
-			setStrings(payload, values, map[string]string{"loc": "loc", "from_loc": "from_loc", "duration": "duration"})
+			setInts(payload, values, map[string]string{"label": "label", "steps": "steps", "duration_ms": "duration_ms"})
+			setStrings(payload, values, map[string]string{"loc": "loc", "from_loc": "from_loc", "duration": "duration", "button": "button"})
+			applyWindowAndDelivery(payload, values)
 			if b, _ := values["drag"].(bool); b {
 				payload["drag"] = true
 			}
@@ -258,11 +354,14 @@ func buildDesktopCommand() *commandDefinition {
 	shortcut := &commandDefinition{
 		name: "shortcut",
 		help: "Send a keyboard shortcut (e.g. ctrl+s, alt+tab)",
-		options: []optionDefinition{
+		options: append(append([]optionDefinition{
 			{name: "keys", flags: []string{"--keys", "--shortcut", "-k"}, metavar: "COMBO", kind: kindString, required: true, help: "Shortcut combination (e.g. ctrl+s)"},
-		},
+			{name: "element_token", flags: []string{"--element-token"}, metavar: "TOKEN", kind: kindString, help: "Explicit cua-driver element_token"},
+		}, windowTargetOptions()...), deliveryOptions()...),
 		capability: func(values map[string]any, _ Config) (string, map[string]any, error) {
-			return "ext.desktop-control.shortcut", map[string]any{"shortcut": values["keys"]}, nil
+			payload := map[string]any{"shortcut": values["keys"]}
+			applyWindowAndDelivery(payload, values)
+			return "ext.desktop-control.shortcut", payload, nil
 		},
 	}
 
@@ -350,6 +449,47 @@ func buildDesktopCommand() *commandDefinition {
 		},
 	}
 
+	stepsCmd := &commandDefinition{
+		name: "steps",
+		help: "Execute a bounded batch (1..64) of GUI steps in one round-trip (cua-driver run_steps)",
+		options: append(append([]optionDefinition{
+			{name: "steps", flags: []string{"--steps"}, metavar: "JSON", kind: kindString, help: "JSON array of 1..64 steps: [{tool, args}, ...]"},
+			{name: "steps_file", flags: []string{"--steps-file", "-f"}, metavar: "PATH", kind: kindString, help: "Read steps JSON array from file"},
+			{name: "delay_ms", flags: []string{"--delay-ms"}, metavar: "MS", kind: kindInteger, help: "Delay between steps in milliseconds (0..2000)"},
+			{name: "foreground_fallback", flags: []string{"--foreground-fallback"}, kind: kindBool, help: "Retry steps rejected by background input once in foreground"},
+			{name: "observe", flags: []string{"--observe"}, kind: kindBool, help: "Read post-batch window state diff"},
+			{name: "observe_screenshot", flags: []string{"--observe-screenshot"}, kind: kindBool, help: "Read post-batch window state with screenshot"},
+			{name: "output", flags: []string{"-o", "--output"}, metavar: "PATH", kind: kindString, help: "Save observed screenshot image to file path"},
+		}, windowTargetOptions()...), deliveryOptions()...),
+		capability: func(values map[string]any, _ Config) (string, map[string]any, error) {
+			tagDesktop(values, "steps")
+			rawSteps, _ := values["steps"].(string)
+			if fpath, ok := values["steps_file"].(string); ok && strings.TrimSpace(fpath) != "" {
+				data, err := os.ReadFile(strings.TrimSpace(fpath))
+				if err != nil {
+					return "", nil, err
+				}
+				rawSteps = string(data)
+			}
+			if strings.TrimSpace(rawSteps) == "" {
+				return "", nil, errors.New("steps requires --steps JSON or --steps-file PATH")
+			}
+			payload := map[string]any{"steps": rawSteps}
+			setInts(payload, values, map[string]string{"delay_ms": "delay_ms"})
+			applyWindowAndDelivery(payload, values)
+			if b, _ := values["foreground_fallback"].(bool); b {
+				payload["foreground_fallback"] = true
+			}
+			if b, _ := values["observe_screenshot"].(bool); b {
+				payload["observe"] = map[string]any{"include_screenshot": true}
+			} else if b, _ := values["observe"].(bool); b {
+				payload["observe"] = map[string]any{}
+			}
+			return "ext.desktop-control.steps", payload, nil
+		},
+		handleResult: materializeExtensionImages,
+	}
+
 	avatarDisplay := &commandDefinition{
 		name: "avatar-display",
 		help: "Switch Astrorder desktop holographic avatar mode (fullscreen | mini | hidden | status)",
@@ -371,6 +511,7 @@ func buildDesktopCommand() *commandDefinition {
 		children: []*commandDefinition{
 			status,
 			displays,
+			windowsCmd,
 			snapshot,
 			screenshot,
 			visualCheck,
@@ -384,6 +525,7 @@ func buildDesktopCommand() *commandDefinition {
 			clipboard,
 			multiSelect,
 			multiEdit,
+			stepsCmd,
 			avatarDisplay,
 		},
 	}

@@ -61,7 +61,9 @@ type Service struct {
 	readConfigFn         func(ctx context.Context) (map[string]any, error)
 	driver               Driver
 	store                *store.Store
+	eventPub             EventPublisher
 	overlayYield         *overlayYieldCoordinator
+	escAbort             *escAbortMonitor
 	controlAvatarDisplay func(ctx context.Context, mode, corner string, keepVoice *bool, reason string) (map[string]any, error)
 	httpClient           *http.Client
 	logger               *slog.Logger
@@ -76,6 +78,7 @@ func NewService(opts Options) *Service {
 	svc := &Service{
 		readConfigFn:         opts.ReadConfig,
 		store:                opts.Store,
+		eventPub:             opts.EventPublisher,
 		controlAvatarDisplay: opts.ControlAvatarDisplay,
 		httpClient:           opts.HTTPClient,
 		logger:               logger,
@@ -88,7 +91,31 @@ func NewService(opts Options) *Service {
 	} else {
 		svc.driver = newPlatformDriver(svc.EffectiveConfig)
 	}
+	svc.escAbort = newEscAbortMonitor(escAbortConfig{}, svc.handleUserAbort)
 	return svc
+}
+
+func (s *Service) handleUserAbort(ctx context.Context, reason string, cooldown time.Duration) {
+	if s.logger != nil {
+		s.logger.Warn("desktop control aborted by user emergency stop", "reason", reason, "cooldown_sec", int(cooldown.Seconds()))
+	}
+	// Terminate any active driver subprocess immediately so ongoing drags/batches halt instantly.
+	if s.driver != nil {
+		_ = s.driver.Close(ctx)
+	}
+	releaseHostInputAfterAbort()
+	if s.overlayYield != nil {
+		s.overlayYield.ReleaseNow(ctx, "user_aborted")
+	}
+	if s.eventPub != nil {
+		cdSec := int(cooldown.Seconds())
+		_ = s.eventPub.Publish(ctx, EventUserAborted, map[string]any{
+			"plugin_id":    PluginID,
+			"reason":       reason,
+			"cooldown_sec": cdSec,
+			"message":      fmt.Sprintf("检测到双击 Esc，已立即中止桌面操控并暂停交互 %d 秒", cdSec),
+		})
+	}
 }
 
 // SetAvatarDisplayController wires late-initialized concierge display control & steward busy hooks.
@@ -135,7 +162,7 @@ func (s *Service) Skills() []pluginhost.PluginSkillEntry {
 			PluginID:    PluginID,
 			Name:        "astrorder-desktop-control",
 			DisplayName: "电脑控制（桌面 GUI 自动化）",
-			Description: "通过星序查看宿主机桌面屏幕、UI 控件树并操作原生桌面应用（Windows 端基于 Windows-MCP，已预留 macOS 驱动接口）",
+			Description: "通过星序查看宿主机桌面屏幕、窗口列表、UI 控件树并操控原生桌面应用（优先使用 Cua Driver 后台静默驱动，兼容 Windows-MCP 回退，支持 Windows / macOS / Linux）",
 			Content:     desktopControlSkillMD,
 		},
 	}
@@ -147,16 +174,19 @@ func (s *Service) Manifest() pluginhost.Manifest {
 	minIdle := 0.0
 	maxIdle := 3600.0
 	stepIdle := 30.0
+	minEscCD := 0.0
+	maxEscCD := 300.0
+	stepEscCD := 5.0
 
 	return pluginhost.Manifest{
 		SchemaVersion:  1,
 		ID:             PluginID,
 		Name:           "电脑控制",
-		Version:        "1.0.0",
+		Version:        "1.1.0",
 		Category:       "workspace",
-		Description:    "让 Agent 通过统一抽象层查看与操控宿主机桌面应用（支持截屏、UI 控件树定位、点击、输入、快捷键与剪贴板）。Windows 端内置包装 CursorTouch/Windows-MCP 并裁剪高危系统工具，预留 macOS 驱动扩展位；默认关闭，开启后自动下发技能。",
+		Description:    "让 Agent 通过统一抽象层查看与操控宿主机桌面应用（支持后台静默点击/拖拽/输入、窗口级截图、UI 控件树、批量步骤、快捷键与剪贴板）。默认自动优先使用原生 Cua Driver（trycua/cua，跨平台支持 Windows/macOS/Linux 且不抢鼠标/焦点），未安装时 Windows 端自动回退 Windows-MCP；全程受星序只读模式、快捷键黑名单与视觉安全护栏保护。",
 		Author:         "Astrorder",
-		Homepage:       "https://github.com/CursorTouch/Windows-MCP",
+		Homepage:       "https://github.com/trycua/cua",
 		Icon:           "device-desktop",
 		DefaultEnabled: &defaultOff,
 		Permissions: []string{
@@ -172,9 +202,33 @@ func (s *Service) Manifest() pluginhost.Manifest {
 			TestEndpoint: "/test-connection",
 			Schema: []pluginhost.SettingField{
 				{
+					Key:          "backend",
+					Label:        "桌面驱动引擎",
+					Description:  "「自动」检测到 cua-driver 时优先启用（支持 UIA 后台操作、批量步骤与跨平台），未安装时 Windows 端自动回退 Windows-MCP",
+					Type:         "select",
+					DefaultValue: BackendAuto,
+					Options: []pluginhost.SettingOption{
+						{Label: "自动（优先 Cua Driver，未装则回退 Windows-MCP）", Value: BackendAuto},
+						{Label: "Cua Driver（trycua/cua · 原生跨平台）", Value: BackendCuaDriver},
+						{Label: "Windows-MCP（CursorTouch · 仅 Windows）", Value: BackendWindowsMCP},
+					},
+				},
+				{
+					Key:          "foreground_policy",
+					Label:        "前台切换策略（防闪屏）",
+					Description:  "「自动稳态前置」UIA 控件走真后台，遇到画布/Electron 等需前台场景时一次性前置保持，避免每笔操作反复切窗闪烁；「始终前台」操作前直接前置目标窗口",
+					Type:         "select",
+					DefaultValue: ForegroundPolicyAutoHold,
+					Options: []pluginhost.SettingOption{
+						{Label: "自动稳态前置（推荐 · 零闪屏）", Value: ForegroundPolicyAutoHold},
+						{Label: "始终前台（直接前置目标窗口）", Value: ForegroundPolicyAlways},
+						{Label: "严格单步闪回（原版 Cua 逐笔切出并还原）", Value: ForegroundPolicyStrictBackground},
+					},
+				},
+				{
 					Key:          "mode",
 					Label:        "控制模式",
-					Description:  "「完整交互」允许点击、输入与快捷键；「仅观察（只读）」仅允许查看显示器、控件树、截屏与读取剪贴板",
+					Description:  "「完整交互」允许点击、输入与快捷键；「仅观察（只读）」仅允许查看显示器、窗口列表、控件树、截屏与读取剪贴板",
 					Type:         "select",
 					DefaultValue: ModeInteractive,
 					Options: []pluginhost.SettingOption{
@@ -191,17 +245,25 @@ func (s *Service) Manifest() pluginhost.Manifest {
 					DefaultValue: DefaultBlockedShortcuts,
 				},
 				{
+					Key:          "cua_command",
+					Label:        "Cua Driver 可执行路径",
+					Description:  "默认自动探测 PATH、%LOCALAPPDATA%\\Programs\\Cua\\cua-driver\\bin\\cua-driver.exe 及 ~/.cua-driver；如自定义位置可填写绝对路径",
+					Type:         "string",
+					Placeholder:  DefaultCuaCommand,
+					DefaultValue: DefaultCuaCommand,
+				},
+				{
 					Key:          "uvx_command",
-					Label:        "uvx 可执行路径",
-					Description:  "默认自动查找 PATH 与 ~/.local/bin/uvx.exe；如自定义安装位置可填写绝对路径",
+					Label:        "uvx 可执行路径（Windows-MCP 回退用）",
+					Description:  "使用 Windows-MCP 引擎时自动查找 PATH 与 ~/.local/bin/uvx.exe；如自定义安装位置可填写绝对路径",
 					Type:         "string",
 					Placeholder:  DefaultUVXCommand,
 					DefaultValue: DefaultUVXCommand,
 				},
 				{
 					Key:          "package_spec",
-					Label:        "Windows-MCP 包规格",
-					Description:  "传给 uvx 的包名或固定版本（例如 windows-mcp 或 windows-mcp==4.2.6）",
+					Label:        "Windows-MCP 包规格（Windows-MCP 回退用）",
+					Description:  "传给 uvx 的包名或固定版本（例如 windows-mcp>=0.9.1）",
 					Type:         "string",
 					Placeholder:  DefaultPackageSpec,
 					DefaultValue: DefaultPackageSpec,
@@ -215,6 +277,16 @@ func (s *Service) Manifest() pluginhost.Manifest {
 					Min:          &minIdle,
 					Max:          &maxIdle,
 					Step:         &stepIdle,
+				},
+				{
+					Key:          "esc_abort_cooldown_sec",
+					Label:        "双击 Esc 急停退出冷却时间（秒）",
+					Description:  "前台或活跃操控期间随时双击 Esc 立即中断操作并暂停 Agent 桌面交互该时长（0 表示关闭双击 Esc 监听）",
+					Type:         "number",
+					DefaultValue: DefaultEscAbortCooldownSec,
+					Min:          &minEscCD,
+					Max:          &maxEscCD,
+					Step:         &stepEscCD,
 				},
 			},
 		},
@@ -231,9 +303,27 @@ func (s *Service) Manifest() pluginhost.Manifest {
 					InputSchema: map[string]any{},
 				},
 				{
-					ID:      "snapshot",
-					Summary: "Capture host desktop accessibility UI tree with labeled interactive elements and optional annotated screenshot.",
+					ID:      "windows",
+					Summary: "List open top-level desktop windows with pid, window_id, app_name, title, bounds, and visibility (read-only).",
 					InputSchema: map[string]any{
+						"app":            "optional case-insensitive app name substring filter",
+						"pid":            "optional process ID filter",
+						"on_screen_only": "optional bool: only return currently visible on-screen windows",
+					},
+				},
+				{
+					ID:      "snapshot",
+					Summary: "Capture host desktop or window accessibility UI tree with labeled interactive elements and optional screenshot.",
+					InputSchema: map[string]any{
+						"pid":                   "optional target process ID (window-scoped background read on cua-driver)",
+						"window_id":             "optional target native window handle HWND (paired with pid)",
+						"app":                   "optional target app name to resolve window in background",
+						"window":                "optional window title substring filter",
+						"query":                 "optional case-insensitive element filter (e.g. 'Save|OK') on cua-driver",
+						"since":                 "optional snapshot_id or 'latest' for diff-only re-reads on cua-driver",
+						"max_elements":          "optional int max accessibility nodes walked",
+						"max_depth":             "optional int max tree depth",
+						"max_image_dimension":   "optional int long-edge screenshot cap (0 = native resolution)",
 						"use_vision":            "optional bool (default false): attach screenshot image",
 						"use_annotation":        "optional bool (default true): draw numbered element labels on screenshot",
 						"use_ui_tree":           "optional bool (default true): include interactive/scrollable UI tree text",
@@ -246,11 +336,16 @@ func (s *Service) Manifest() pluginhost.Manifest {
 				},
 				{
 					ID:      "screenshot",
-					Summary: "Capture host desktop screenshot image (materialized to local file path by aoa) with automatic multimodal visual_guard blocker detection when a decision model is configured.",
+					Summary: "Capture host desktop or background window screenshot image (materialized to local file path by aoa) with automatic multimodal visual_guard blocker detection.",
 					InputSchema: map[string]any{
+						"pid":                   "optional target process ID for background window screenshot (cua-driver)",
+						"window_id":             "optional target window handle HWND (paired with pid)",
+						"app":                   "optional target app name for background window screenshot",
+						"window":                "optional window title substring filter",
+						"max_image_dimension":   "optional int long-edge cap (0 = native 1:1 resolution)",
 						"use_annotation":        "optional bool (default false): annotate UI elements",
 						"display":               "optional display index list (e.g. [0] or '0,1')",
-						"region":                "optional [left,top,right,bottom] rectangle in virtual-desktop pixels (takes precedence over display; saves tokens)",
+						"region":                "optional [left,top,right,bottom] rectangle in pixels",
 						"width_reference_line":  "optional int reference grid columns",
 						"height_reference_line": "optional int reference grid rows",
 						"expected_goal":         "optional string: describe the expected goal so visual_guard checks whether it is achieved",
@@ -364,11 +459,28 @@ func (s *Service) Manifest() pluginhost.Manifest {
 					},
 				},
 				{
+					ID:      "steps",
+					Summary: "Execute a bounded batch (1..64) of GUI input steps (click, drag, type_text, set_value, press_key, hotkey, scroll, move_cursor) in one round-trip with optional post-batch observe; every step is checked against Astrorder's tool allowlist and blocked shortcut policy.",
+					InputSchema: map[string]any{
+						"steps":               "required JSON array of 1..64 steps: [{tool, args}, ...]",
+						"pid":                 "optional default process ID for window-scoped steps",
+						"window_id":           "optional default window HWND for window-scoped steps",
+						"app":                 "optional default app name",
+						"window":              "optional default window title substring",
+						"delivery_mode":       "optional 'background' (default) or 'foreground'",
+						"foreground_fallback": "optional bool: retry steps rejected by background input once in foreground",
+						"delay_ms":            "optional int pause between steps in ms (0..2000)",
+						"observe":             "optional bool or object ({include_screenshot, since, max_elements}) to read window state after batch",
+					},
+				},
+				{
 					ID:      "clipboard",
 					Summary: "Read or set host system clipboard text ('set' requires interactive mode).",
 					InputSchema: map[string]any{
-						"mode": "get | set (default get)",
-						"text": "required text when mode='set'",
+						"mode":       "get | set (default get)",
+						"text":       "text to write when mode='set'",
+						"image_path": "optional absolute local image path when mode='set' on cua-driver",
+						"file_path":  "optional absolute local file path when mode='set' on cua-driver",
 					},
 				},
 				{
@@ -386,7 +498,7 @@ func (s *Service) Manifest() pluginhost.Manifest {
 	}
 }
 
-// ServeExtension serves /api/v1/ext/desktop-control/status and /test-connection.
+// ServeExtension serves /api/v1/ext/desktop-control/status, /test-connection, /abort, and /resume.
 func (s *Service) ServeExtension(w http.ResponseWriter, r *http.Request, subpath string) {
 	clean := "/" + strings.Trim(strings.TrimSpace(subpath), "/")
 	switch clean {
@@ -402,6 +514,24 @@ func (s *Service) ServeExtension(w http.ResponseWriter, r *http.Request, subpath
 			return
 		}
 		s.handleTestConnection(w, r)
+	case "/abort":
+		if r.Method != http.MethodPost {
+			writeJSONError(w, http.StatusMethodNotAllowed, "Method Not Allowed")
+			return
+		}
+		if s.escAbort != nil {
+			s.escAbort.TriggerAbort("manual_api")
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "status": s.buildStatus(r.Context())})
+	case "/resume":
+		if r.Method != http.MethodPost {
+			writeJSONError(w, http.StatusMethodNotAllowed, "Method Not Allowed")
+			return
+		}
+		if s.escAbort != nil {
+			s.escAbort.Resume()
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "status": s.buildStatus(r.Context())})
 	default:
 		writeJSONError(w, http.StatusNotFound, "Not Found")
 	}
@@ -420,13 +550,14 @@ func (s *Service) InvokeCapability(ctx context.Context, capID string, payload ma
 
 	// Validate action name before checking mode so typos surface clearly.
 	switch action {
-	case "displays", "snapshot", "screenshot", "visual_check", "app", "click", "type", "scroll", "move", "shortcut", "wait", "clipboard", "multi_select", "multi_edit":
+	case "displays", "windows", "snapshot", "screenshot", "visual_check", "app", "click", "type", "scroll", "move", "shortcut", "wait", "clipboard", "multi_select", "multi_edit", "steps":
 	default:
 		return nil, fmt.Errorf("%w: %q", ErrUnknownAction, capID)
 	}
 
 	cfg := s.EffectiveConfig(ctx)
-	if cfg.Mode == ModeReadOnly && IsMutatingAction(action, payload) {
+	mutating := IsMutatingAction(action, payload)
+	if cfg.Mode == ModeReadOnly && mutating {
 		return nil, fmt.Errorf("%w: action %q is blocked while mode=%s (switch to interactive mode in plugin settings)", ErrReadOnlyMode, action, cfg.Mode)
 	}
 	if action == "shortcut" {
@@ -435,18 +566,37 @@ func (s *Service) InvokeCapability(ctx context.Context, capID string, payload ma
 			return nil, err
 		}
 	}
+	if action == "steps" {
+		if _, err := ValidateBatchSteps(payload["steps"], cfg.BlockedShortcuts); err != nil {
+			return nil, err
+		}
+	}
+
+	invokeCtx := ctx
+	if mutating && s.escAbort != nil {
+		opCtx, releaseEsc, err := s.escAbort.BeginOperation(ctx, cfg.EscAbortCooldownSec, action, payload)
+		if err != nil {
+			return nil, err
+		}
+		defer releaseEsc()
+		invokeCtx = opCtx
+	}
 
 	if requiresOverlayYield(action, payload) && s.overlayYield != nil {
-		releaseYield := s.overlayYield.Acquire(ctx, action)
+		releaseYield := s.overlayYield.Acquire(invokeCtx, action)
 		defer releaseYield()
 	}
 
 	if action == "visual_check" {
-		return s.invokeVisualCheck(ctx, payload)
+		return s.invokeVisualCheck(invokeCtx, payload)
 	}
 
-	res, err := s.driver.Invoke(ctx, action, payload)
+	res, err := s.driver.Invoke(invokeCtx, action, payload)
 	if err != nil {
+		if mutating && s.escAbort != nil && s.escAbort.WasAborted() {
+			st := s.escAbort.Status(cfg.EscAbortCooldownSec)
+			return nil, fmt.Errorf("%w: 用户已双击 Esc 立即中止当前操作（暂停桌面交互 %d 秒）；请立即停止后续桌面操控并向用户汇报，切勿自动重试", ErrUserAborted, st.RemainingSec)
+		}
 		return nil, err
 	}
 	if (action == "screenshot" || action == "snapshot") && res != nil && len(res.Images) > 0 && s.store != nil && !payloadBool(payload, "skip_visual_guard") {
@@ -530,11 +680,10 @@ func (s *Service) invokeVisualCheck(ctx context.Context, payload map[string]any)
 		}
 	} else {
 		shotPayload := map[string]any{}
-		if v, ok := payload["display"]; ok {
-			shotPayload["display"] = v
-		}
-		if v, ok := payload["use_annotation"]; ok {
-			shotPayload["use_annotation"] = v
+		for _, k := range []string{"display", "use_annotation", "pid", "window_id", "app", "window", "region"} {
+			if v, ok := payload[k]; ok {
+				shotPayload[k] = v
+			}
 		}
 		res, err := s.driver.Invoke(ctx, "screenshot", shotPayload)
 		if err != nil {
@@ -691,6 +840,9 @@ func (s *Service) ReleaseOverlayYieldNow(ctx context.Context, reason string) boo
 
 // Close releases the underlying desktop driver process on server shutdown.
 func (s *Service) Close(ctx context.Context) error {
+	if s.escAbort != nil {
+		s.escAbort.Close()
+	}
 	if s.overlayYield != nil {
 		s.overlayYield.Close(ctx)
 	}
@@ -700,19 +852,34 @@ func (s *Service) Close(ctx context.Context) error {
 func (s *Service) buildStatus(ctx context.Context) map[string]any {
 	cfg := s.EffectiveConfig(ctx)
 	info := s.driver.Info(ctx)
+	excluded := ExcludedWindowsMCPTools
+	if info.Backend == CuaDriverBackendName {
+		excluded = ExcludedCuaDriverTools
+	}
+	escSt := escAbortStatus{}
+	if s.escAbort != nil {
+		escSt = s.escAbort.Status(cfg.EscAbortCooldownSec)
+	}
 	return map[string]any{
-		"plugin_id":         PluginID,
-		"platform":          info.Platform,
-		"backend":           info.Backend,
-		"supported":         info.Supported,
-		"running":           info.Running,
-		"version":           info.Version,
-		"command":           info.Command,
-		"detail":            info.Detail,
-		"mode":              cfg.Mode,
-		"blocked_shortcuts": cfg.BlockedShortcuts,
-		"idle_timeout_sec":  cfg.IdleTimeoutSec,
-		"excluded_tools":    ExcludedWindowsMCPTools,
+		"plugin_id":              PluginID,
+		"platform":               info.Platform,
+		"backend":                info.Backend,
+		"configured_backend":     cfg.Backend,
+		"foreground_policy":      cfg.ForegroundPolicy,
+		"supported":              info.Supported,
+		"running":                info.Running,
+		"version":                info.Version,
+		"command":                info.Command,
+		"detail":                 info.Detail,
+		"mode":                   cfg.Mode,
+		"blocked_shortcuts":      cfg.BlockedShortcuts,
+		"idle_timeout_sec":       cfg.IdleTimeoutSec,
+		"esc_abort_cooldown_sec": cfg.EscAbortCooldownSec,
+		"esc_abort_enabled":      escSt.Enabled,
+		"esc_abort_armed":        escSt.Armed,
+		"user_aborted":           escSt.Aborted,
+		"abort_remaining_sec":    escSt.RemainingSec,
+		"excluded_tools":         excluded,
 	}
 }
 
@@ -737,8 +904,11 @@ func (s *Service) handleTestConnection(w http.ResponseWriter, r *http.Request) {
 		}
 		// Apply draft overrides on top of saved config.
 		combined := map[string]any{
+			"backend":           merged.Backend,
+			"foreground_policy": merged.ForegroundPolicy,
 			"mode":              merged.Mode,
 			"blocked_shortcuts": merged.BlockedShortcuts,
+			"cua_command":       merged.CuaCommand,
 			"uvx_command":       merged.UVXCommand,
 			"package_spec":      merged.PackageSpec,
 			"idle_timeout_sec":  merged.IdleTimeoutSec,
