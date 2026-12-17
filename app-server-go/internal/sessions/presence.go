@@ -16,9 +16,10 @@ type presenceSessionRef struct {
 }
 
 type presenceWireResponse struct {
-	Items []store.PresenceActivityItem `json:"items"`
-	Open  []presenceSessionRef         `json:"open"`
-	Live  []presenceSessionRef         `json:"live"`
+	Items   []store.PresenceActivityItem `json:"items"`
+	Open    []presenceSessionRef         `json:"open"`
+	Live    []presenceSessionRef         `json:"live"`
+	Viewers []ActiveViewer               `json:"viewers,omitempty"`
 }
 
 type userActivityWireResponse struct {
@@ -53,9 +54,10 @@ func (h *Handler) handlePresence(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, presenceWireResponse{
-		Items: projection.items,
-		Open:  projection.open,
-		Live:  projection.live,
+		Items:   projection.items,
+		Open:    projection.open,
+		Live:    projection.live,
+		Viewers: h.views.activeViewers(time.Now()),
 	})
 }
 

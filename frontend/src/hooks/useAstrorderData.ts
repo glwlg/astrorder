@@ -16,6 +16,7 @@ import { visibleTranscript } from '../domain/visibleTranscript'
 import { loadActivityHistory, refreshActivityHistory, visibleHistoryItems, type HistoryPage } from '../domain/loadActivityHistory'
 import { clientPerf } from '../perf/clientPerf'
 import { isUserIdle, subscribeUserIdle } from './useUserIdle'
+import { readSessionSnapshot, scheduleSaveSessionSnapshot } from '../features/mobile/mobileSessionCache'
 
 type LoadedHistoryPage = HistoryPage & {
   completeActivityGroup: boolean
@@ -25,6 +26,33 @@ type LoadedHistoryPage = HistoryPage & {
 const EMPTY_STORED_MESSAGES: Message[] = []
 const EMPTY_OLDER_PAGES: LoadedHistoryPage[] = []
 const olderPagesByClient = new WeakMap<QueryClient, Map<string, LoadedHistoryPage[]>>()
+const recentPrefetchAt = new Map<string, number>()
+
+export function prefetchSessionMessages(
+  queryClient: QueryClient,
+  session: Pick<Session, 'id' | 'agent_id'>,
+): void {
+  if (!session?.id || !session?.agent_id) return
+  const key = scopeKey(session.agent_id, session.id)
+  const now = Date.now()
+  if (now - (recentPrefetchAt.get(key) || 0) < 5_000) return
+  recentPrefetchAt.set(key, now)
+  const queryKey = ['astrorder', 'messages', session.agent_id, session.id]
+  void queryClient.prefetchQuery<LoadedHistoryPage>({
+    queryKey,
+    queryFn: async () => {
+      const liveRevisionAtRequest = useAstrorderStore.getState().messageRevision
+      const previous = queryClient.getQueryData<LoadedHistoryPage>(queryKey)
+      const page = await refreshActivityHistory(
+        (before, limit) => api.getMessages(session.id, session.agent_id, before, limit),
+        previous,
+        INITIAL_HISTORY_LIMIT,
+      )
+      return { ...page, liveRevisionAtRequest }
+    },
+    staleTime: 30_000,
+  }).catch(() => {})
+}
 
 function getOlderPagesMap(client: QueryClient): Map<string, LoadedHistoryPage[]> {
   let map = olderPagesByClient.get(client)
@@ -130,6 +158,8 @@ export interface SessionResourcesOptions {
   skipIdleSync?: boolean
   /** Whether to report single-session switch latency telemetry. Defaults to true. */
   trackPerf?: boolean
+  /** Persist & read recent session snapshots locally for instant offline / 5G cold paint. */
+  enableOfflineSnapshot?: boolean
 }
 
 export function useSessionResources(
@@ -143,6 +173,7 @@ export function useSessionResources(
   const skipBackfill = options?.skipBackfill ?? false
   const skipIdleSync = options?.skipIdleSync ?? false
   const trackPerf = options?.trackPerf ?? true
+  const enableOfflineSnapshot = options?.enableOfflineSnapshot ?? false
 
   useEffect(() => {
     if (!authenticated || !session || !viewing) return
@@ -348,6 +379,10 @@ export function useSessionResources(
     if (tasks.data) useAstrorderStore.getState().mergeTasks(tasks.data.items)
   }, [tasks.data])
 
+  const snapshotFallback = useMemo(
+    () => (enableOfflineSnapshot && agentId && sessionId ? readSessionSnapshot(agentId, sessionId) : null),
+    [enableOfflineSnapshot, agentId, sessionId],
+  )
   const visibleMessages = useMemo(() => {
     if (!session) return []
     if (pages.length > 0) {
@@ -368,8 +403,15 @@ export function useSessionResources(
       ).map(message => message.id))
       return visibleTranscript(stored, loadedItems, baseline)
     }
-    return stored
-  }, [session, pages, stored])
+    if (stored.length > 0) return stored
+    return snapshotFallback ?? EMPTY_STORED_MESSAGES
+  }, [session, pages, stored, snapshotFallback])
+  useEffect(() => {
+    if (!enableOfflineSnapshot || !agentId || !sessionId) return
+    if ((pages.length > 0 || stored.length > 0) && visibleMessages.length > 0) {
+      scheduleSaveSessionSnapshot(agentId, sessionId, visibleMessages)
+    }
+  }, [enableOfflineSnapshot, agentId, sessionId, pages.length, stored.length, visibleMessages])
 
   const activityBreaks = useMemo(() => {
     const breaks: string[] = []

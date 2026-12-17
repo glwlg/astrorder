@@ -326,3 +326,88 @@ it('does not leak touch gestures from DiagramLightboxModal portal into MobileTra
   expect(onSwipe).not.toHaveBeenCalled()
   expect(onMessageAction).not.toHaveBeenCalled()
 })
+
+it('triggers onQuoteMessage on pure horizontal rightward bubble swipe without triggering session swipe', () => {
+  const onQuoteMessage = vi.fn()
+  const onSwipe = vi.fn()
+  const msg: Message = { ...row, id: 'quote-target', role: 'assistant', kind: 'message', text: '这是一条可右滑引用的回复' }
+  const view = render(
+    <MobileTranscript
+      messages={[msg]}
+      busy={false}
+      hasOlder={false}
+      loadingOlder={false}
+      loadOlder={vi.fn()}
+      onQuoteMessage={onQuoteMessage}
+      onMessageAction={vi.fn()}
+      onImage={vi.fn()}
+      onSwipe={onSwipe}
+    />,
+  )
+  const article = view.container.querySelector('[data-message-id="quote-target"]')!
+  fireEvent.touchStart(article, { touches: [{ clientX: 80, clientY: 200 }] })
+  fireEvent.touchMove(article, { touches: [{ clientX: 190, clientY: 204 }] })
+  fireEvent.touchEnd(article, { changedTouches: [{ clientX: 190, clientY: 204 }] })
+  expect(onQuoteMessage).toHaveBeenCalledWith('这是一条可右滑引用的回复')
+  expect(onSwipe).not.toHaveBeenCalled()
+})
+
+it('passes full image gallery when tapping multi-image user message extracted from MessageBody', () => {
+  const onImage = vi.fn()
+  const multiImgMsg: Message = {
+    ...row,
+    id: 'multi-img-user',
+    role: 'user',
+    kind: 'message',
+    text: '看下这两张图\n\n[Image attached at: /home/luwei/.hermes/cache/img1.png]\n[Image attached at: /home/luwei/.hermes/cache/img2.png]',
+    attachments: [],
+  }
+  render(
+    <MobileTranscript
+      messages={[multiImgMsg]}
+      busy={false}
+      hasOlder={false}
+      loadingOlder={false}
+      loadOlder={vi.fn()}
+      onMessageAction={vi.fn()}
+      onImage={onImage}
+      onSwipe={vi.fn()}
+      connectionId="ssh-1"
+    />,
+  )
+
+  fireEvent.click(screen.getByRole('button', { name: '查看图片：img2.png' }))
+  const expected1 = '/api/v1/files/raw?path=%2Fhome%2Fluwei%2F.hermes%2Fcache%2Fimg1.png&session_id=s&connection_id=ssh-1'
+  const expected2 = '/api/v1/files/raw?path=%2Fhome%2Fluwei%2F.hermes%2Fcache%2Fimg2.png&session_id=s&connection_id=ssh-1'
+  expect(onImage).toHaveBeenCalledWith(expected2, [expected1, expected2])
+})
+
+it('passes full image gallery when tapping multi-image attachment thumbnails', () => {
+  const onImage = vi.fn()
+  const attMsg: Message = {
+    ...row,
+    id: 'multi-att-user',
+    role: 'user',
+    kind: 'message',
+    text: '多附件图片',
+    attachments: [
+      { id: 'a1', name: 'one.png', media_type: 'image/png', url: '/api/v1/attachments/a1' },
+      { id: 'a2', name: 'two.png', media_type: 'image/png', url: '/api/v1/attachments/a2' },
+    ],
+  }
+  render(
+    <MobileTranscript
+      messages={[attMsg]}
+      busy={false}
+      hasOlder={false}
+      loadingOlder={false}
+      loadOlder={vi.fn()}
+      onMessageAction={vi.fn()}
+      onImage={onImage}
+      onSwipe={vi.fn()}
+    />,
+  )
+
+  fireEvent.click(screen.getByAltText('two.png').closest('button')!)
+  expect(onImage).toHaveBeenCalledWith('/api/v1/attachments/a2', ['/api/v1/attachments/a1', '/api/v1/attachments/a2'])
+})

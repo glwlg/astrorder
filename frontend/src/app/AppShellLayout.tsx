@@ -9,6 +9,7 @@ import type { Session } from '../domain/types'
 import { selectProjects, selectSessions, useAstrorderStore } from '../state/store'
 import { AppHeader } from '../components/AppHeader'
 import { AttentionIsland } from '../components/AttentionIsland'
+import { DeviceHandoffBanner } from '../components/DeviceHandoffBanner'
 import { ErrorBoundary } from '../components/ErrorBoundary'
 import { Sidebar } from '../components/Sidebar'
 import { BackgroundTasks } from '../components/BackgroundTasks'
@@ -455,6 +456,11 @@ export function AppShellLayout({ chatReturnPath }: { chatReturnPath: string }) {
         <Sidebar sessions={sessions} agents={agents} projects={projects} activeSessionKey={activeSessionKey} chatReturnPath={chatReturnPath} onSelectSession={selectSession} onNavigate={closeMobile} />
       </Drawer>
       <AttentionIsland activeSessionKey={activeSessionKey} />
+      <DeviceHandoffBanner
+        surface="desktop"
+        currentAgentId={session?.agent_id}
+        currentSessionId={session?.id}
+      />
       <MeetingFloatingCapsule />
       {paletteOpened && (
         <Suspense fallback={null}>

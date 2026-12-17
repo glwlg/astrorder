@@ -1,4 +1,5 @@
 import { api } from '../api/client'
+import { getIOSBridge, syncIOSBadge } from './iosBridge'
 import type { EventEnvelope, EventNotification } from './types'
 
 export function notificationForEvent(event: EventEnvelope): EventNotification | null {
@@ -38,6 +39,10 @@ function desktopNotify() {
 }
 
 export async function isAppInForeground(): Promise<boolean> {
+  const ios = getIOSBridge()
+  if (ios && typeof ios.isForeground === 'boolean') {
+    return ios.isForeground
+  }
   const checkDesktop = desktopBridge()?.isForeground
   if (typeof checkDesktop === 'function') {
     try {
@@ -69,6 +74,10 @@ export function notificationPath(notification: EventNotification, mobile = mobil
 
 export function notificationPermission(): NotificationPermissionState {
   if (!isSystemNotificationEnabled()) return 'default'
+  const ios = getIOSBridge()
+  if (ios) {
+    return ios.notificationPermission || 'default'
+  }
   if (desktopNotify()) return 'granted'
   if (typeof Notification === 'undefined') return 'unsupported'
   // Browser permission alone does not mean that this device has subscribed.
@@ -84,13 +93,22 @@ async function saveSubscription(subscription: PushSubscription): Promise<void> {
 }
 
 export async function restorePushSubscription(): Promise<void> {
-  if (desktopNotify() || !isSystemNotificationEnabled() || typeof Notification === 'undefined' || Notification.permission !== 'granted' || !('serviceWorker' in navigator)) return
+  if (getIOSBridge() || desktopNotify() || !isSystemNotificationEnabled() || typeof Notification === 'undefined' || Notification.permission !== 'granted' || !('serviceWorker' in navigator)) return
   const registration = await navigator.serviceWorker.getRegistration()
   const subscription = await registration?.pushManager?.getSubscription()
   if (subscription) await saveSubscription(subscription)
 }
 
 export async function requestNotificationPermission(): Promise<NotificationPermissionState> {
+  const ios = getIOSBridge()
+  if (ios?.requestNotificationPermission) {
+    const perm = await ios.requestNotificationPermission()
+    if (perm === 'granted') {
+      setSystemNotificationEnabled(true)
+    }
+    window.dispatchEvent(new Event('astrorder:notification-settings'))
+    return perm
+  }
   if (desktopNotify()) { setSystemNotificationEnabled(true); return 'granted' }
   if (typeof Notification === 'undefined') return 'unsupported'
   if (Notification.permission === 'denied') return 'denied'
@@ -110,7 +128,10 @@ export async function requestNotificationPermission(): Promise<NotificationPermi
 }
 
 export async function disableSystemNotifications(): Promise<void> {
-  if (!desktopNotify() && 'serviceWorker' in navigator) {
+  const ios = getIOSBridge()
+  if (ios) {
+    syncIOSBadge(0)
+  } else if (!desktopNotify() && 'serviceWorker' in navigator) {
     const registration = await navigator.serviceWorker.getRegistration()
     const subscription = await registration?.pushManager?.getSubscription()
     if (subscription) {
@@ -124,7 +145,7 @@ export async function disableSystemNotifications(): Promise<void> {
 }
 
 export async function testSystemNotification(): Promise<void> {
-  if (desktopNotify()) {
+  if (getIOSBridge() || desktopNotify()) {
     const accepted = await deliverBrowserNotification(
       { key: `test-${Date.now()}`, kind: 'task_completed', title: '星序 · 测试通知', message: '任务完成和待回答问题将在这里提醒。', agent_id: 'system', session_id: 'system', created_at: new Date().toISOString() },
       { force: true },
@@ -138,12 +159,54 @@ export async function testSystemNotification(): Promise<void> {
   await api.testPushSubscription(subscription.endpoint)
 }
 
+export interface NotificationApprovalMeta {
+  agentId: string
+  sessionId: string
+  targetId: string
+}
+
+export function resolveNotificationApprovalMeta(
+  notification: EventNotification,
+): NotificationApprovalMeta | undefined {
+  if (notification.kind !== 'approval_pending') return undefined
+  if (notification.source !== 'approval.upsert') return undefined
+  const targetId = typeof notification.target_id === 'string' ? notification.target_id.trim() : ''
+  if (!targetId) return undefined
+  if (notification.title.includes('回答')) return undefined
+  if (!notification.agent_id || !notification.session_id) return undefined
+  return {
+    agentId: notification.agent_id,
+    sessionId: notification.session_id,
+    targetId,
+  }
+}
+
 export async function deliverBrowserNotification(
   notification: EventNotification,
-  options?: { force?: boolean },
+  options?: { force?: boolean; approvalMeta?: NotificationApprovalMeta | null },
 ): Promise<boolean> {
   if (!isSystemNotificationEnabled()) return false
   if (!options?.force && (await isAppInForeground())) return false
+  const ios = getIOSBridge()
+  if (ios?.notify) {
+    try {
+      const targetUrl = notificationPath(notification, true)
+      const approvalMeta =
+        options?.approvalMeta === null
+          ? undefined
+          : (options?.approvalMeta ?? resolveNotificationApprovalMeta(notification))
+      return Boolean(await ios.notify({
+        title: notification.title,
+        body: notification.message,
+        tag: notification.key,
+        url: targetUrl,
+        force: Boolean(options?.force),
+        ...(approvalMeta ? { approvalMeta } : {}),
+      }))
+    } catch {
+      return false
+    }
+  }
   const notify = desktopNotify()
   const url = notificationPath(notification)
   try {

@@ -46,7 +46,7 @@ import {
   UsersThreeIcon,
   WebSentinelIcon,
 } from '../../components/workbenchIcons'
-import { IconArchive, IconArchiveOff, IconCheck, IconDotsVertical, IconLoader2, IconPlayerStop, IconPlus, IconSend, IconX } from '@tabler/icons-react'
+import { IconArchive, IconArchiveOff, IconCheck, IconChevronDown, IconDotsVertical, IconListTree, IconLoader2, IconMaximize, IconPlayerStop, IconPlus, IconSend, IconX } from '@tabler/icons-react'
 import { Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { useShallow } from 'zustand/react/shallow'
 import { useReducedMotion } from '@mantine/hooks'
@@ -58,10 +58,12 @@ import { sessionHandoffTargets } from '../../domain/handoff'
 import type { Agent, AgentCommand, AgentMention, Approval, BotGroup, Command, Message, Session, Task } from '../../domain/types'
 import { findSessionHandoff, newCommandId, scopeKey } from '../../domain/semantics'
 import { NotificationPermissionMenuItems } from '../../components/NotificationPermissionControl'
+import { getIOSClipboardImageState, isIOSNativeShell, openIOSNativeSettings, readClipboardImageFileViaIOS, scanQRViaIOS, triggerIOSHaptic } from '../../domain/iosBridge'
 import { NotificationOptInPrompt } from '../../components/NotificationOptInPrompt'
+import { DeviceHandoffBanner } from '../../components/DeviceHandoffBanner'
 import { useSessionUnread } from '../../hooks/useSessionUnread'
 import { isDisconnectedSessionRoute, LIVE_ACTIVITY_MS, selectApprovals, selectCommands, selectMessages, selectProjects, selectSessions, selectTasks, useAstrorderStore } from '../../state/store'
-import { useSessionResources } from '../../hooks/useAstrorderData'
+import { prefetchSessionMessages, useSessionResources } from '../../hooks/useAstrorderData'
 import { useSessionModel } from '../../hooks/useSessionModel'
 import { useSessionSwarm } from '../../hooks/useSessionSwarm'
 import { useUserIdle } from '../../hooks/useUserIdle'
@@ -156,7 +158,7 @@ import { PluginErrorBoundary } from '../extensions/PluginErrorBoundary'
 import { resolveExtensionPageMobilePath } from '../extensions/types'
 import { useIntegrationsStore } from '../integrations/integrationStore'
 import { IntegrationIcon } from '../integrations/integrationIcons'
-import { useAccentColor } from '../../themeAccent'
+import { applyOledDarkMode, useAccentColor, useOledDarkMode } from '../../themeAccent'
 import { AgentCommandMenu, AgentMentionMenu, filterAgentCommands, filterAgentMentions, formatAgentMention, useAgentCommands, useAgentMentions, useFileMentions } from '../chat/AgentCommandMenu'
 import { useBots } from '../bots/useBots'
 import { ClickSpark } from '../../components/animations/ClickSpark'
@@ -182,7 +184,8 @@ import { useActionInbox } from '../inbox/useActionInbox'
 import { KernelManagementPanel } from './KernelManagementPanel'
 import { MobileAccountsPanel } from './MobileAccountsPanel'
 
-const MOBILE_RESOURCE_OPTIONS = { skipIdleSync: true } as const
+const MOBILE_RESOURCE_OPTIONS = { skipIdleSync: true, enableOfflineSnapshot: true } as const
+const EMPTY_CHECKPOINTS: SessionCheckpoint[] = []
 import { MobileLearningFeed } from './learning/MobileLearningFeed'
 import { useMobileVisualViewport } from './useMobileVisualViewport'
 import { AgyQuotaRefreshProvider, sessionAccountTarget } from '../agentAccounts/AgyQuotaRefreshProvider'
@@ -291,12 +294,13 @@ export function MobileWorkspace() {
   const queryClient = useQueryClient()
   const { colorScheme, setColorScheme } = useMantineColorScheme()
   const computedColorScheme = useComputedColorScheme('light')
+  const oledDark = useOledDarkMode()
   useEffect(() => {
-    const fallback = computedColorScheme === 'dark' ? '#1a1e28' : '#ffffff'
+    const fallback = computedColorScheme === 'dark' ? (oledDark ? '#000000' : '#1a1e28') : '#ffffff'
     const headerEl = document.querySelector<HTMLElement>('.mobile-workspace .m-header')
     const resolvedBg = headerEl ? window.getComputedStyle(headerEl).backgroundColor.trim() : ''
     const isSolidRgbOrHex = /^(?:#[0-9a-fA-F]{3,8}|rgb\(\s*\d+\s*,\s*\d+\s*,\s*\d+\s*\))$/.test(resolvedBg)
-    const themeColor = isSolidRgbOrHex ? resolvedBg : fallback
+    const themeColor = computedColorScheme === 'dark' && oledDark ? '#000000' : (isSolidRgbOrHex ? resolvedBg : fallback)
     const metas = Array.from(document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]'))
     if (metas.length === 0) {
       const meta = document.createElement('meta')
@@ -309,7 +313,7 @@ export function MobileWorkspace() {
       }
     }
     document.documentElement.style.colorScheme = computedColorScheme
-  }, [computedColorScheme])
+  }, [computedColorScheme, oledDark])
   const rawSessions = useAstrorderStore(useShallow(selectSessions))
   const sessions = useSessionOrder(rawSessions)
   const projects = useAstrorderStore(useShallow(selectProjects))
@@ -634,7 +638,7 @@ export function MobileWorkspace() {
                 : null
   const { isUnread, markRead } = useSessionUnread(selected ? scopeKey(selected.agent_id, selected.id) : undefined)
   const { totalCount: inboxTotalCount, urgentCount: inboxUrgentCount } = useActionInbox(selected ? scopeKey(selected.agent_id, selected.id) : undefined)
-  const [sheet, setSheet] = useState<'sessions' | 'apps' | 'inbox' | 'checkpoints' | 'status' | 'goal' | 'tasks' | 'task' | 'swarm' | 'schedules' | 'models' | 'connections' | 'accounts' | 'gateway' | 'blackboard' | 'browser' | 'kernels' | null>(() =>
+  const [sheet, setSheet] = useState<'sessions' | 'apps' | 'inbox' | 'outline' | 'checkpoints' | 'status' | 'goal' | 'tasks' | 'task' | 'swarm' | 'schedules' | 'models' | 'connections' | 'accounts' | 'gateway' | 'blackboard' | 'browser' | 'kernels' | null>(() =>
     location.pathname.startsWith('/agent-accounts') || location.pathname.startsWith('/mobile/agent-accounts') ? 'accounts' : null,
   )
   const integrationItems = useIntegrationsStore((s) => s.items)
@@ -796,6 +800,7 @@ export function MobileWorkspace() {
     returnToChat()
   }, [mobileUrl, navigate, noosphereBound, returnToChat, route])
   const openChatFromOfficeNav = () => {
+    triggerIOSHaptic('selection')
     setSheet(null)
     if (!isNonChatRoute && selected) return
     returnToChat()
@@ -925,6 +930,39 @@ export function MobileWorkspace() {
   const files = draft.attachments.map(item => item.file)
   const updateFiles = (value: File[]) => setDraft(current => ({ ...current, attachments: value.map(file => current.attachments.find(item => item.file === file) || { key: newCommandId(), file }) }))
   const [quotes, setQuotes] = useState<Record<string, string>>({})
+  const [iosClipboardImage, setIosClipboardImage] = useState(() => getIOSClipboardImageState())
+  const [dismissedClipboardCount, setDismissedClipboardCount] = useState<number | null>(null)
+  const [pastingClipboardImage, setPastingClipboardImage] = useState(false)
+  useEffect(() => {
+    if (!isIOSNativeShell()) return
+    const syncClip = (ev?: Event) => {
+      const detail = (ev as CustomEvent<{ hasImage?: boolean; changeCount?: number }> | undefined)?.detail
+      if (detail && typeof detail.hasImage === 'boolean') {
+        setIosClipboardImage({ hasImage: detail.hasImage, changeCount: typeof detail.changeCount === 'number' ? detail.changeCount : 0 })
+      } else {
+        setIosClipboardImage(getIOSClipboardImageState())
+      }
+    }
+    syncClip()
+    window.addEventListener('astrorder:ios-clipboard-change', syncClip)
+    return () => window.removeEventListener('astrorder:ios-clipboard-change', syncClip)
+  }, [])
+  const handlePasteIOSClipboardImage = async () => {
+    if (pastingClipboardImage) return
+    setPastingClipboardImage(true)
+    try {
+      const file = await readClipboardImageFileViaIOS()
+      setDismissedClipboardCount(iosClipboardImage.changeCount)
+      if (!file) {
+        notify('剪贴板中未读取到图片', 'yellow')
+        return
+      }
+      updateFiles([...files, file])
+      notify('已粘贴剪贴板图片')
+    } finally {
+      setPastingClipboardImage(false)
+    }
+  }
   const quote = quotes[key] || ''
   const setQuote = (value: string) => setQuotes(prev => ({ ...prev, [key]: value }))
   const [outbox] = useState(() => sharedServerOutbox(mobileOutboxStorage))
@@ -958,7 +996,60 @@ export function MobileWorkspace() {
     }
   }, [outbox, outboxReady, canDispatch, selected, queue, queryClient])
   const sending = useRef(false)
+  const autoRetryingRef = useRef(false)
   const [submitting, setSubmitting] = useState(false)
+  useEffect(() => {
+    if (!outboxReady) return
+    const retryUnsentOnReconnect = async () => {
+      if (autoRetryingRef.current || sending.current) return
+      try { if (typeof navigator !== 'undefined' && navigator.onLine === false) return } catch { /* ignore stubbed navigator */ }
+      const candidates: Array<{ owner: typeof outbox | typeof directOutbox; entry: OutboxEntry }> = []
+      for (const owner of [outbox, directOutbox]) {
+        for (const row of owner.snapshot()) {
+          if (row.state === 'failed' && row.unsent === true) {
+            candidates.push({ owner, entry: row })
+          }
+        }
+      }
+      if (candidates.length === 0) return
+      autoRetryingRef.current = true
+      let retriedCount = 0
+      try {
+        for (const { owner, entry } of candidates) {
+          const nextId = await owner.retry(entry.payload.agent_id, entry.payload.session_id, entry.payload.id)
+          if (!nextId) continue
+          retriedCount += 1
+          await owner.flush(entry.payload.agent_id, entry.payload.session_id, nextId)
+          await Promise.all([
+            queryClient.invalidateQueries({ queryKey: ['astrorder', 'commands', entry.payload.agent_id, entry.payload.session_id] }),
+            queryClient.invalidateQueries({ queryKey: ['astrorder', 'messages', entry.payload.agent_id, entry.payload.session_id] }),
+          ])
+        }
+        if (retriedCount > 0) {
+          triggerIOSHaptic('light')
+          notifications.show({ message: `网络已恢复，自动续发 ${retriedCount} 条消息`, color: 'teal', autoClose: 2600 })
+        }
+      } catch {
+        // leave failed entry in queue for manual retry
+      } finally {
+        autoRetryingRef.current = false
+      }
+    }
+    if (connection === 'connected') {
+      void retryUnsentOnReconnect()
+    }
+    const onOnline = () => { void retryUnsentOnReconnect() }
+    const onIOSNet = (event: Event) => {
+      const detail = (event as CustomEvent<{ online?: boolean }>).detail
+      if (detail?.online) void retryUnsentOnReconnect()
+    }
+    window.addEventListener('online', onOnline)
+    window.addEventListener('astrorder:ios-network-change', onIOSNet)
+    return () => {
+      window.removeEventListener('online', onOnline)
+      window.removeEventListener('astrorder:ios-network-change', onIOSNet)
+    }
+  }, [connection, directOutbox, outbox, outboxReady, queryClient])
   const queueHold = useRef<{ pointerId: number; entry: OutboxEntry; startY: number; armed: boolean } | null>(null)
   const [queueLift, setQueueLift] = useState<{ id: string; text: string; x: number; y: number; zone: 'send' | 'edit' | null } | null>(null)
   const fileInput = useRef<HTMLInputElement>(null)
@@ -1027,6 +1118,30 @@ export function MobileWorkspace() {
   const [searchHits, setSearchHits] = useState<MessageSearchHit[]>([])
   const [searchLoading, setSearchLoading] = useState(false)
   const [focusedCheckpointId, setFocusedCheckpointId] = useState<string | null>(null)
+  const [outlineJump, setOutlineJump] = useState<{ id: string; seq: number } | null>(null)
+  const [expandedEditorOpened, setExpandedEditorOpened] = useState(false)
+  useEffect(() => {
+    setOutlineJump(null)
+    setExpandedEditorOpened(false)
+  }, [key])
+  const userTurns = useMemo(
+    () =>
+      messages
+        .filter((m) => m.role === 'user' && m.text.trim().length > 0)
+        .map((m, idx) => ({
+          index: idx + 1,
+          id: m.id,
+          preview: m.text.trim().replace(/\s+/g, ' ').slice(0, 120),
+          createdAt: m.created_at,
+        })),
+    [messages],
+  )
+  const handlePrefetchSession = useCallback(
+    (target: Session) => {
+      prefetchSessionMessages(queryClient, target)
+    },
+    [queryClient],
+  )
   useEffect(() => {
     const trimmed = search.trim()
     if (sheet !== 'sessions' || drawerTab !== 'sessions' || trimmed.length < 2) {
@@ -1341,7 +1456,9 @@ export function MobileWorkspace() {
       })
       useAstrorderStore.getState().mergeCommands([result])
       if (result.state === 'failed' || result.state === 'unknown') throw new Error(result.error || '原生授权尚未确认')
+      triggerIOSHaptic('success')
     } catch (error) {
+      triggerIOSHaptic('error')
       notify(error instanceof Error ? error.message : '授权请求失败', 'red')
     }
   }
@@ -1795,19 +1912,19 @@ export function MobileWorkspace() {
   }
   const handleWorkspaceTouchStart = (event: TouchEvent<HTMLDivElement>) => {
     const point = event.touches[0]
-    if (!point || sheet || workbenchOpened || effectiveLearningRoute || effectiveNoosphereRoute) return
+    if (!point || sheet || workbenchOpened || imageGallery || videoPreview || effectiveLearningRoute || effectiveNoosphereRoute) { edgeTouch.current = null; return }
     if (!startsAtSessionDrawerEdge(point.clientX)) { edgeTouch.current = null; return }
     edgeTouch.current = { x: point.clientX, y: point.clientY }
   }
   const handleWorkspaceTouchMove = (event: TouchEvent<HTMLDivElement>) => {
-    if (!edgeTouch.current || !event.touches[0]) return
+    if (!edgeTouch.current || !event.touches[0] || imageGallery || videoPreview) return
     if (Math.abs(event.touches[0].clientX - edgeTouch.current.x) < 8) return
     if (event.cancelable) event.preventDefault()
   }
   const handleWorkspaceTouchEnd = (event: TouchEvent<HTMLDivElement>) => {
     const start = edgeTouch.current
     edgeTouch.current = null
-    if (!start || sheet) return
+    if (!start || sheet || imageGallery || videoPreview) return
     const point = event.changedTouches[0]
     if (!point || !opensSessionDrawerFromEdge(start.x, start.y, point.clientX, point.clientY)) return
     hapticFeedback(15)
@@ -1892,7 +2009,61 @@ export function MobileWorkspace() {
     notify(nextProfile === 'office' ? '已切换至办公模式' : '已切换至研发模式', 'teal')
   }
 
+  const keyRef = useRef(key)
+  keyRef.current = key
+  const transcriptHandlersRef = useRef({
+    handleApproval,
+    loadOlder: () => resources.messages.fetchNextPage(),
+    refresh,
+    openFile,
+    openSqlSnippet,
+    switchSession,
+  })
+  transcriptHandlersRef.current = {
+    handleApproval,
+    loadOlder: () => resources.messages.fetchNextPage(),
+    refresh,
+    openFile,
+    openSqlSnippet,
+    switchSession,
+  }
+  const stableOnApproval = useCallback(
+    (approval: Approval, action: 'approve' | 'cancel') => {
+      void transcriptHandlersRef.current.handleApproval(approval, action)
+    },
+    [],
+  )
+  const stableLoadOlder = useCallback(() => transcriptHandlersRef.current.loadOlder(), [])
+  const stableOnRefresh = useCallback(() => transcriptHandlersRef.current.refresh(), [])
+  const stableOnFile = useCallback((path: string) => transcriptHandlersRef.current.openFile(path), [])
+  const stableOnSqlOpen = useCallback((sql: string) => transcriptHandlersRef.current.openSqlSnippet(sql), [])
+  const stableOnSwipe = useCallback((gesture: SessionSwipeGesture) => transcriptHandlersRef.current.switchSession(gesture), [])
+  const stableOnMessageAction = useCallback((anchor: MessageActionAnchor) => {
+    setMessageAction({ ...anchor, sessionKey: keyRef.current })
+  }, [])
+  const stableOnQuoteMessage = useCallback((value: string) => {
+    const scope = keyRef.current
+    if (!scope || !value.trim()) return
+    setQuotes((prev) => ({ ...prev, [scope]: value }))
+    requestAnimationFrame(() => textarea.current?.focus({ preventScroll: true }))
+  }, [])
+  const stableOnOpenCheckpoint = useCallback((cp: SessionCheckpoint) => {
+    setFocusedCheckpointId(cp.id)
+    setSheet('checkpoints')
+  }, [])
+  const transcriptCheckpoints = useMemo(
+    () => (!isOfficeMode ? sessionCheckpoints.items : EMPTY_CHECKPOINTS),
+    [isOfficeMode, sessionCheckpoints.items],
+  )
+  const routeHighlightMessageId = useMemo(
+    () => new URLSearchParams(location.search).get('message_id'),
+    [location.search],
+  )
+  const activeHighlightMessageId = outlineJump?.id ?? routeHighlightMessageId
+  const activeHighlightSeq = outlineJump?.seq ?? 0
+
   const openModuleRoute = (path: string) => {
+    triggerIOSHaptic('selection')
     setSheet(null)
     navigate(mobileUrl(path), { replace: true })
   }
@@ -2085,14 +2256,18 @@ export function MobileWorkspace() {
           <Menu.Item leftSection={isOfficeProfile ? <TerminalWindowIcon size={18} /> : <BriefcaseOfficeIcon size={18} />} onClick={handleToggleAppProfile}>{isOfficeProfile ? '切换至研发模式' : '切换至办公模式'}</Menu.Item>
           <Menu.Item leftSection={<SparkleIcon size={18} />} onClick={() => openOnboardingWizard()}>AI 快速配置向导</Menu.Item>
           <Menu.Item leftSection={<GearSixIcon size={18} />} onClick={() => openModuleRoute('/mobile/settings')}>应用设置</Menu.Item>
+          {isIOSNativeShell() && (
+            <Menu.Item leftSection={<GearSixIcon size={18} />} onClick={openIOSNativeSettings}>iOS 原生设置</Menu.Item>
+          )}
           <Menu.Item leftSection={<PuzzlePieceIcon size={18} />} onClick={() => openModuleRoute('/mobile/plugins')}>功能与插件</Menu.Item>
           <Menu.Divider />
-          <Menu.Item leftSection={<DesktopIcon size={18} />} onClick={() => navigate('/auth/qr/scan')}>扫码登录电脑</Menu.Item>
+          <Menu.Item leftSection={<DesktopIcon size={18} />} onClick={() => { if (isIOSNativeShell()) { scanQRViaIOS() } else { navigate('/auth/qr/scan') } }}>扫码登录电脑</Menu.Item>
           {!isOfficeProfile && <Menu.Item leftSection={<CpuIcon size={18} />} onClick={() => setSheet('kernels')}>内核管理</Menu.Item>}
           {!isOfficeProfile && agentAccountsPluginEnabled && <Menu.Item leftSection={<IdentificationCardIcon size={18} />} onClick={() => setSheet('accounts')}>账号切换</Menu.Item>}
           {!isOfficeProfile && <Menu.Item leftSection={<PlugConnectedIcon size={18} />} onClick={() => setSheet('connections')}>连接管理</Menu.Item>}
           {!isOfficeProfile && analyticsGatewayPluginEnabled && <Menu.Item leftSection={<SlidersHorizontalIcon size={18} />} onClick={() => setSheet('gateway')}>模型网关</Menu.Item>}
           <Menu.Item leftSection={colorScheme === 'auto' ? <DesktopIcon size={18} /> : colorScheme === 'light' ? <SunIcon size={18} /> : <MoonIcon size={18} />} onClick={() => setColorScheme(colorScheme === 'auto' ? 'light' : colorScheme === 'light' ? 'dark' : 'auto')}>切换主题</Menu.Item>
+          <Menu.Item leftSection={<MoonIcon size={18} />} onClick={() => { const next = !oledDark; applyOledDarkMode(next); if (next && computedColorScheme !== 'dark') setColorScheme('dark'); triggerIOSHaptic('selection'); notify(next ? '已开启 OLED 纯黑深色' : '已关闭 OLED 纯黑深色') }}>{oledDark ? '关闭 OLED 纯黑' : '开启 OLED 纯黑'}</Menu.Item>
           <Menu.Item leftSection={<RefreshSyncIcon size={18} />} onClick={() => void refresh()}>刷新</Menu.Item>
           <Menu.Divider />
           <Menu.Label>通知</Menu.Label>
@@ -2100,6 +2275,14 @@ export function MobileWorkspace() {
         </Menu.Dropdown>
       </Menu>
     </div></header>}
+    {!effectiveLearningRoute && !effectiveNoosphereVoiceRoute && (
+      <DeviceHandoffBanner
+        surface="mobile"
+        currentAgentId={selected?.agent_id}
+        currentSessionId={selected?.id}
+        onJump={(viewer) => openSessionById(viewer.agent_id, viewer.session_id)}
+      />
+    )}
     {isOfficeProfile && !effectiveLearningRoute && !effectiveNoosphereVoiceRoute && (
       <nav className="m-office-nav" aria-label="办公导航">
         <button
@@ -2312,7 +2495,27 @@ export function MobileWorkspace() {
     <main className="m-main">{selected ? <MobileSessionDeck sessionKey={key} cut={sessionTransition} drag={sessionDrag}>
       <div className="m-card-head">
         <div className="m-card-head-main">
-          <h1>{displaySessionTitle(selected)}</h1>
+          {userTurns.length > 0 ? (
+            <button
+              type="button"
+              className="m-card-title-btn"
+              aria-label={`打开会话提问目录（共 ${userTurns.length} 轮）`}
+              onClick={() => {
+                triggerIOSHaptic('selection')
+                setSheet('outline')
+              }}
+            >
+              <h1>{displaySessionTitle(selected)}</h1>
+              {userTurns.length >= 2 && (
+                <span className="m-turn-count-pill" aria-hidden="true">
+                  {userTurns.length} 轮
+                  <IconChevronDown size={11} />
+                </span>
+              )}
+            </button>
+          ) : (
+            <h1>{displaySessionTitle(selected)}</h1>
+          )}
           <div className="m-card-meta">
             <button className="m-model-chip" aria-label="选择会话模型" title={sessionModel.label} onClick={() => void openModels()}>
               <CpuIcon size={15} /><span>{mobileModelChipText}</span>
@@ -2337,6 +2540,8 @@ export function MobileWorkspace() {
           <Menu.Target><button aria-label="会话操作"><IconDotsVertical size={20} /></button></Menu.Target>
           <Menu.Dropdown>
             <Menu.Item disabled={readOnly} leftSection={<PlayActionIcon size={18} />} onClick={() => void send('继续')}>继续</Menu.Item>
+            {userTurns.length > 0 && <Menu.Item leftSection={<IconListTree size={18} />} onClick={() => setSheet('outline')}>提问目录 ({userTurns.length} 轮)</Menu.Item>}
+            {!readOnly && <Menu.Item leftSection={<IconMaximize size={18} />} onClick={() => setExpandedEditorOpened(true)}>展开长消息编辑</Menu.Item>}
             {!isOfficeMode && <Menu.Item leftSection={<InfoIcon size={18} />} onClick={() => setSheet('status')}>运行状态</Menu.Item>}
             {!isOfficeMode && (isAntigravity || selectedAgent?.kind === 'hermes') && <Menu.Item leftSection={<UsersThreeIcon size={18} />} onClick={() => setSheet('swarm')}>{selectedAgent?.kind === 'hermes' ? '子代理' : 'Swarm 团队'}</Menu.Item>}
             <Menu.Item leftSection={<ClockScheduleIcon size={18} />} onClick={() => setSheet('schedules')}>定时任务{enabledSchedules.length > 0 ? ` (${enabledSchedules.length})` : ''}</Menu.Item>
@@ -2419,7 +2624,7 @@ export function MobileWorkspace() {
         </button>
       )}
       <ShadowWorktreesContext.Provider value={activeWorktreeState.linkedWorktreePaths}>
-      <MobileTranscript session={viewSession ?? selected} activityBreaks={resources.activityBreaks} readOnly={readOnly} messages={messages} commands={commands} approvals={approvals} onApproval={(approval, action) => void handleApproval(approval, action)} busy={busy || liveActive} loading={resources.messages.isLoading || resources.messages.isPending || (resources.messages.isFetching && messages.length === 0)} historyResolved={resources.messages.isSuccess || messages.length > 0} loadOlder={() => resources.messages.fetchNextPage()} hasOlder={!!resources.messages.hasNextPage} loadingOlder={resources.messages.isFetchingNextPage} onMessageAction={anchor => setMessageAction({ ...anchor, sessionKey: key })} onImage={openImagePreview} onVideo={openVideoPreview} onFile={openFile} onSqlOpen={openSqlSnippet} workspace={(viewSession ?? selected)?.workspace} connectionId={(viewSession ?? selected)?.connection_id} onSwipe={switchSession} onSwipePreview={setSessionDrag} checkpoints={!isOfficeMode ? sessionCheckpoints.items : []} onOpenCheckpoint={!isOfficeMode ? (cp: SessionCheckpoint) => { setFocusedCheckpointId(cp.id); setSheet('checkpoints') } : undefined} highlightMessageId={new URLSearchParams(location.search).get('message_id')} />
+      <MobileTranscript session={viewSession ?? selected} activityBreaks={resources.activityBreaks} readOnly={readOnly} messages={messages} commands={commands} approvals={approvals} onApproval={stableOnApproval} busy={busy || liveActive} loading={resources.messages.isLoading || resources.messages.isPending || (resources.messages.isFetching && messages.length === 0)} historyResolved={resources.messages.isSuccess || messages.length > 0} loadOlder={stableLoadOlder} hasOlder={!!resources.messages.hasNextPage} loadingOlder={resources.messages.isFetchingNextPage} onRefresh={stableOnRefresh} onQuoteMessage={readOnly ? undefined : stableOnQuoteMessage} onMessageAction={stableOnMessageAction} onImage={openImagePreview} onVideo={openVideoPreview} onFile={stableOnFile} onSqlOpen={stableOnSqlOpen} workspace={(viewSession ?? selected)?.workspace} connectionId={(viewSession ?? selected)?.connection_id} onSwipe={stableOnSwipe} onSwipePreview={setSessionDrag} checkpoints={transcriptCheckpoints} onOpenCheckpoint={!isOfficeMode ? stableOnOpenCheckpoint : undefined} highlightMessageId={activeHighlightMessageId} highlightSeq={activeHighlightSeq} />
       </ShadowWorktreesContext.Provider>
     </MobileSessionDeck> : <div className="m-empty">从左上角选择会话，或新建会话</div>}</main>
     <section ref={composer} className="m-composer-float">
@@ -2489,12 +2694,39 @@ export function MobileWorkspace() {
       {!isOfficeMode && <MobileTaskNotices key={`task-notices:${key}`} scope={key} tasks={activeTasks} onOpen={item => item.kind === 'background' ? setSheet('tasks') : openTask(item)} />}
       {!!approvals.length && <button className="m-queue-banner" onClick={() => setSheet('status')}>{approvals.some(isUserInput) ? '等待回答' : '等待授权'} · {approvals.length} 项</button>}
       {quote && <div className="m-quote"><span>{quote}</span><button aria-label="取消引用" onClick={() => setQuote('')}><IconX size={16} /></button></div>}
+      {isIOSNativeShell() && iosClipboardImage.hasImage && dismissedClipboardCount !== iosClipboardImage.changeCount && agents[selected?.agent_id || '']?.kind !== 'grok' && !(agents[selected?.agent_id || ''] && !agents[selected?.agent_id || '']?.capabilities?.includes('attachments')) && (
+        <div className="m-clipboard-paste-bar" role="region" aria-label="剪贴板图片快捷粘贴">
+          <button type="button" className="m-clipboard-paste-action" disabled={pastingClipboardImage} onClick={() => void handlePasteIOSClipboardImage()}>
+            <CopyDocsIcon size={16} aria-hidden="true" />
+            <span>{pastingClipboardImage ? '正在读取剪贴板图片…' : '粘贴剪贴板中的图片'}</span>
+          </button>
+          <button type="button" className="m-clipboard-paste-dismiss" aria-label="忽略剪贴板图片" onClick={() => setDismissedClipboardCount(iosClipboardImage.changeCount)}>
+            <IconX size={15} />
+          </button>
+        </div>
+      )}
       {!!files.length && <div className="m-attachments">{files.map((file, i) => <MobileAttachmentPreview key={`${file.name}-${i}`} file={file} onOpen={url => openImagePreview(url)} onRemove={() => updateFiles(files.filter((_, n) => n !== i))} />)}</div>}
       <div style={{ position: 'relative' }}>
       <AgentCommandMenu agent={agents[selected?.agent_id || '']} items={agentCommands} activeIndex={commandIndex} onSelect={selectAgentCommand} />
       <AgentMentionMenu agent={agents[selected?.agent_id || '']} items={agentMentions} activeIndex={commandIndex} onSelect={selectAgentMention} />
       {voice.error && <div className="mobile-voice-status" role="alert">{voice.error}</div>}
       {voice.status === 'transcribing' && <div className="mobile-voice-status" role="status">正在转写…</div>}
+      {(text.length >= 24 || text.includes('\n')) && (
+        <div className="m-composer-utility-row">
+          <button
+            type="button"
+            className="m-expand-editor-chip"
+            aria-label="展开全屏编辑长消息"
+            onClick={() => {
+              triggerIOSHaptic('selection')
+              setExpandedEditorOpened(true)
+            }}
+          >
+            <IconMaximize size={13} aria-hidden="true" />
+            <span>展开编辑 · {text.length} 字</span>
+          </button>
+        </div>
+      )}
       <div className="m-composer">
         <input hidden ref={fileInput} type="file" multiple onChange={e => { updateFiles([...files, ...Array.from(e.target.files || [])]); e.target.value = '' }} />
           <button aria-label="添加附件" disabled={Boolean(agents[selected?.agent_id || ''] && !agents[selected?.agent_id || '']?.capabilities?.includes('attachments'))} onClick={() => fileInput.current?.click()}><IconPlus size={20} /></button>
@@ -2537,7 +2769,7 @@ export function MobileWorkspace() {
     )}
     </Suspense>
     {!isNonChatRoute && !isOfficeHomeView && messageAction?.sessionKey === key && <MobileMessageMenu anchor={messageAction} onClose={closeMessageMenu} onCopy={() => void copy(messageAction.text)} onQuote={() => { setQuote(messageAction.text); textarea.current?.focus({ preventScroll: true }) }} />}
-    {sheet && <div className={`m-backdrop ${sheet === 'sessions' ? 'm-session-backdrop' : ''}`} onClick={() => setSheet(null)} onTouchStartCapture={handleDrawerTouchStart} onTouchMoveCapture={handleDrawerTouchMove} onTouchEndCapture={handleDrawerTouchEnd} onTouchCancelCapture={handleDrawerTouchCancel}><section ref={node => { drawerSheet.current = node }} style={sheet === 'sessions' && drawerOffset !== null ? { transform: `translate3d(${drawerOffset}px, 0, 0)`, transition: drawerSettling ? 'transform .22s cubic-bezier(.2,.8,.2,1)' : 'none', animation: 'none' } : undefined} className={`m-sheet ${sheet === 'connections' ? 'm-connections-sheet' : sheet === 'accounts' ? 'm-accounts-sheet' : sheet === 'sessions' ? 'm-session-sheet' : sheet === 'apps' ? 'm-apps-sheet' : sheet === 'blackboard' || sheet === 'browser' ? 'm-blackboard-dialog' : ''}`} role="dialog" aria-label={sheet === 'sessions' ? (showGroupsEntry && drawerTab === 'groups' ? '群聊列表' : '会话列表') : sheet === 'apps' ? '工作台导航' : sheet === 'inbox' ? '待办收件箱' : sheet === 'checkpoints' ? '代码检查点' : sheet === 'accounts' ? '账号切换' : sheet === 'swarm' ? 'Swarm 团队' : sheet === 'schedules' ? '定时任务' : sheet === 'blackboard' ? '会话黑板' : sheet === 'browser' ? '浏览器镜像' : sheet === 'kernels' ? '内核管理' : '详情'} onClick={e => e.stopPropagation()} onTouchStart={handleDrawerTouchStart} onTouchMove={handleDrawerTouchMove} onTouchEnd={handleDrawerTouchEnd} onTouchCancel={handleDrawerTouchCancel}><div className="m-handle" /><header><h2>{sheet === 'sessions' ? (showGroupsEntry && drawerTab === 'groups' ? '群聊' : '会话') : ({ apps: '工作台导航', inbox: isOfficeMode ? '待办中心' : '待我决策', checkpoints: '代码检查点', status: '运行状态', goal: '目标管理', tasks: '任务与子代理', task: '任务详情', swarm: 'Swarm 团队', schedules: '定时任务', models: '选择模型', connections: '连接管理', accounts: '账号切换', gateway: '模型网关', blackboard: '黑板', browser: '浏览器镜像', kernels: '内核管理' })[sheet]}</h2><div className="m-sheet-header-actions">{sheet === 'sessions' && (!showGroupsEntry || drawerTab === 'sessions') && <><button aria-label="筛选" aria-pressed={filtersOpen} onClick={() => setFiltersOpen(open => !open)}><SlidersHorizontalIcon size={19} /></button><button aria-label="新建项目" onClick={() => setAddProjectOpened(true)}><IconPlus size={20} /></button></>}{sheet === 'sessions' && showGroupsEntry && drawerTab === 'groups' && <button aria-label="新建群聊" onClick={() => setCreateGroupOpened(true)}><IconPlus size={20} /></button>}{!isOfficeMode && sheet === 'swarm' && <button aria-label="刷新 Swarm" onClick={() => void sessionSwarm.refetch()}><RefreshSyncIcon size={19} /></button>}<button aria-label="关闭面板" onClick={() => setSheet(null)}><IconX size={20} /></button></div></header>
+    {sheet && <div className={`m-backdrop ${sheet === 'sessions' ? 'm-session-backdrop' : ''}`} onClick={() => setSheet(null)} onTouchStartCapture={handleDrawerTouchStart} onTouchMoveCapture={handleDrawerTouchMove} onTouchEndCapture={handleDrawerTouchEnd} onTouchCancelCapture={handleDrawerTouchCancel}><section ref={node => { drawerSheet.current = node }} style={sheet === 'sessions' && drawerOffset !== null ? { transform: `translate3d(${drawerOffset}px, 0, 0)`, transition: drawerSettling ? 'transform .22s cubic-bezier(.2,.8,.2,1)' : 'none', animation: 'none' } : undefined} className={`m-sheet ${sheet === 'connections' ? 'm-connections-sheet' : sheet === 'accounts' ? 'm-accounts-sheet' : sheet === 'sessions' ? 'm-session-sheet' : sheet === 'apps' ? 'm-apps-sheet' : sheet === 'blackboard' || sheet === 'browser' ? 'm-blackboard-dialog' : ''}`} role="dialog" aria-label={sheet === 'sessions' ? (showGroupsEntry && drawerTab === 'groups' ? '群聊列表' : '会话列表') : sheet === 'apps' ? '工作台导航' : sheet === 'inbox' ? '待办收件箱' : sheet === 'outline' ? '会话提问目录' : sheet === 'checkpoints' ? '代码检查点' : sheet === 'accounts' ? '账号切换' : sheet === 'swarm' ? 'Swarm 团队' : sheet === 'schedules' ? '定时任务' : sheet === 'blackboard' ? '会话黑板' : sheet === 'browser' ? '浏览器镜像' : sheet === 'kernels' ? '内核管理' : '详情'} onClick={e => e.stopPropagation()} onTouchStart={handleDrawerTouchStart} onTouchMove={handleDrawerTouchMove} onTouchEnd={handleDrawerTouchEnd} onTouchCancel={handleDrawerTouchCancel}><div className="m-handle" /><header><h2>{sheet === 'sessions' ? (showGroupsEntry && drawerTab === 'groups' ? '群聊' : '会话') : ({ apps: '工作台导航', inbox: isOfficeMode ? '待办中心' : '待我决策', outline: '提问目录', checkpoints: '代码检查点', status: '运行状态', goal: '目标管理', tasks: '任务与子代理', task: '任务详情', swarm: 'Swarm 团队', schedules: '定时任务', models: '选择模型', connections: '连接管理', accounts: '账号切换', gateway: '模型网关', blackboard: '黑板', browser: '浏览器镜像', kernels: '内核管理' })[sheet]}</h2><div className="m-sheet-header-actions">{sheet === 'sessions' && (!showGroupsEntry || drawerTab === 'sessions') && <><button aria-label="筛选" aria-pressed={filtersOpen} onClick={() => setFiltersOpen(open => !open)}><SlidersHorizontalIcon size={19} /></button><button aria-label="新建项目" onClick={() => setAddProjectOpened(true)}><IconPlus size={20} /></button></>}{sheet === 'sessions' && showGroupsEntry && drawerTab === 'groups' && <button aria-label="新建群聊" onClick={() => setCreateGroupOpened(true)}><IconPlus size={20} /></button>}{!isOfficeMode && sheet === 'swarm' && <button aria-label="刷新 Swarm" onClick={() => void sessionSwarm.refetch()}><RefreshSyncIcon size={19} /></button>}<button aria-label="关闭面板" onClick={() => setSheet(null)}><IconX size={20} /></button></div></header>
       {sheet === 'apps' && (
         <div className="m-sheet-body m-apps-body">
           <div className="m-apps-grid" role="navigation" aria-label="工作台模块列表">
@@ -2605,7 +2837,7 @@ export function MobileWorkspace() {
         <button type="button" role="tab" aria-selected={drawerTab === 'groups'} aria-current={drawerTab === 'groups' ? 'page' : undefined} onClick={() => { setDrawerTab('groups'); void botGroupsQuery.refetch() }}><UsersThreeIcon size={18} /><span>群聊</span>{botGroupList.length > 0 && <small className="m-drawer-nav-count">{botGroupList.length}</small>}</button>
       </div>}
       {sheet === 'sessions' && (!showGroupsEntry || drawerTab === 'sessions') && filtersOpen && <><div className="m-drawer-filter-row"><AgentSessionFilter agents={agents} sessions={sessions} value={agentFilter} onChange={updateAgentFilter} /></div><nav className="m-filters">{[['all','全部'],['unread','未读'],['open','开放中'],['pinned','置顶'],['recent','24小时']].map(([id,label]) => <button className={filter === id ? 'active' : ''} key={id} onClick={() => setFilter(id)}>{label}</button>)}</nav></>}
-      {sheet === 'sessions' && (!showGroupsEntry || drawerTab === 'sessions') && <><div className="m-search-wrap"><input className="m-search" aria-label="搜索会话" placeholder="搜索会话或历史消息" value={search} onChange={e => setSearch(e.target.value)} />{search && <button aria-label="清空搜索" onClick={() => setSearch('')} style={{ position: 'absolute', right: 8, padding: 6, display: 'inline-flex', alignItems: 'center', color: 'var(--m-muted)' }}><IconX size={16} /></button>}</div><MobileSessionDrawer groups={groups} archivedSessions={archivedMobileSessions} pins={pins} pinnedProjects={pinnedProjects} onPinProject={project => { void updatePreferences(value => ({ pinned_projects: value.pinned_projects.includes(project.key) ? value.pinned_projects.filter(key => key !== project.key) : [project.key, ...value.pinned_projects] })) }} selectedKey={key} appearance={appearance} onSelect={select} onCreate={project => { setCreateProject(project); setCreateOpened(true) }} onRenameProject={openRenameProject} onDeleteProject={requestDeleteProject} onDeleteSession={requestDeleteSession} onArchiveSession={(s) => void handleArchiveSession(s)} onUnarchiveSession={(s) => void handleUnarchiveSession(s)} onManageProjectDatabase={!isOfficeMode && hasDatabaseTool ? (project) => { setSheet(null); setDatabaseTarget(project) } : undefined} onCopyProjectPath={(project) => { const target = project.workspace?.trim(); if (target) void copy(target) }} onPin={s => { const sessionKey = scopeKey(s.agent_id, s.id); void updatePreferences(value => ({ session_pins: { [sessionKey]: !value.session_pins[sessionKey] } })) }} agents={agents} onHandoffSession={!isOfficeMode ? setHandoffTarget : undefined} onRenameSession={openRename} onCopySessionId={!isOfficeMode ? copySessionId : undefined} onForkSession={!isOfficeMode ? handleForkChatBranch : undefined} onForkWorktreeSession={!isOfficeMode && worktreePluginEnabled ? setForkWorktreeTarget : undefined} isSearching={Boolean(search.trim())} searchHits={searchHits} searchLoading={searchLoading} onSelectSearchHit={(hit) => { navigate(mobileUrl(`/mobile/chat/${encodeURIComponent(hit.session_id)}?agent_id=${encodeURIComponent(hit.agent_id)}&message_id=${encodeURIComponent(hit.id)}`), { replace: true }); setSheet(null) }} /></>}
+      {sheet === 'sessions' && (!showGroupsEntry || drawerTab === 'sessions') && <><div className="m-search-wrap"><input className="m-search" aria-label="搜索会话" placeholder="搜索会话或历史消息" value={search} onChange={e => setSearch(e.target.value)} />{search && <button aria-label="清空搜索" onClick={() => setSearch('')} style={{ position: 'absolute', right: 8, padding: 6, display: 'inline-flex', alignItems: 'center', color: 'var(--m-muted)' }}><IconX size={16} /></button>}</div><MobileSessionDrawer groups={groups} archivedSessions={archivedMobileSessions} pins={pins} pinnedProjects={pinnedProjects} onPinProject={project => { void updatePreferences(value => ({ pinned_projects: value.pinned_projects.includes(project.key) ? value.pinned_projects.filter(key => key !== project.key) : [project.key, ...value.pinned_projects] })) }} selectedKey={key} appearance={appearance} onSelect={select} onPrefetchSession={handlePrefetchSession} onCreate={project => { setCreateProject(project); setCreateOpened(true) }} onRenameProject={openRenameProject} onDeleteProject={requestDeleteProject} onDeleteSession={requestDeleteSession} onArchiveSession={(s) => void handleArchiveSession(s)} onUnarchiveSession={(s) => void handleUnarchiveSession(s)} onManageProjectDatabase={!isOfficeMode && hasDatabaseTool ? (project) => { setSheet(null); setDatabaseTarget(project) } : undefined} onCopyProjectPath={(project) => { const target = project.workspace?.trim(); if (target) void copy(target) }} onPin={s => { const sessionKey = scopeKey(s.agent_id, s.id); void updatePreferences(value => ({ session_pins: { [sessionKey]: !value.session_pins[sessionKey] } })) }} agents={agents} onHandoffSession={!isOfficeMode ? setHandoffTarget : undefined} onRenameSession={openRename} onCopySessionId={!isOfficeMode ? copySessionId : undefined} onForkSession={!isOfficeMode ? handleForkChatBranch : undefined} onForkWorktreeSession={!isOfficeMode && worktreePluginEnabled ? setForkWorktreeTarget : undefined} isSearching={Boolean(search.trim())} searchHits={searchHits} searchLoading={searchLoading} onSelectSearchHit={(hit) => { navigate(mobileUrl(`/mobile/chat/${encodeURIComponent(hit.session_id)}?agent_id=${encodeURIComponent(hit.agent_id)}&message_id=${encodeURIComponent(hit.id)}`), { replace: true }); setSheet(null) }} /></>}
       {sheet === 'sessions' && showGroupsEntry && drawerTab === 'groups' && <><div className="m-search-wrap"><input className="m-search" aria-label="搜索群聊" placeholder="搜索群聊" value={groupSearch} onChange={e => setGroupSearch(e.target.value)} />{groupSearch && <button aria-label="清空搜索" onClick={() => setGroupSearch('')} style={{ position: 'absolute', right: 8, padding: 6, display: 'inline-flex', alignItems: 'center', color: 'var(--m-muted)' }}><IconX size={16} /></button>}</div><MobileGroupDrawer groups={botGroupList} selectedGroupId={effectiveGroupRoute ? routeGroupId : ''} agents={agents} loading={botGroupsQuery.isLoading} search={groupSearch} onSelect={selectGroup} onCreate={() => setCreateGroupOpened(true)} onDeleteGroup={requestDeleteGroup} /></>}
       {sheet === 'inbox' && (
         <div className="m-sheet-body">
@@ -2613,6 +2845,32 @@ export function MobileWorkspace() {
             compact
             onOpenSession={openSessionById}
           />
+        </div>
+      )}
+      {sheet === 'outline' && selected && (
+        <div className="m-sheet-body m-outline-sheet">
+          {userTurns.length === 0 ? (
+            <p className="m-outline-empty">当前会话还没有提问记录。</p>
+          ) : (
+            <div className="m-outline-list" role="list" aria-label="本会话提问列表">
+              {userTurns.map((turn) => (
+                <button
+                  key={turn.id}
+                  type="button"
+                  role="listitem"
+                  className="m-outline-item"
+                  onClick={() => {
+                    triggerIOSHaptic('light')
+                    setSheet(null)
+                    setOutlineJump({ id: turn.id, seq: Date.now() })
+                  }}
+                >
+                  <span className="m-outline-num">#{turn.index}</span>
+                  <span className="m-outline-text">{turn.preview}</span>
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       )}
       {!isOfficeMode && sheet === 'checkpoints' && selected && <div className="m-sheet-body m-checkpoints-sheet"><SessionCheckpointsPanel compact session={selected} initialCheckpointId={focusedCheckpointId} /></div>}
@@ -2812,6 +3070,53 @@ export function MobileWorkspace() {
       ready={connection === 'connected' || Object.keys(agents).length > 0}
       hasExistingData={projects.length > 0 || sessions.length > 0}
     />
+    <Modal
+      opened={expandedEditorOpened}
+      onClose={() => setExpandedEditorOpened(false)}
+      fullScreen
+      title="编辑长消息"
+      classNames={{ body: 'm-expanded-editor-body', content: 'm-expanded-editor-content' }}
+    >
+      <div className="m-expanded-editor-shell">
+        {quote && (
+          <div className="m-quote">
+            <span>{quote}</span>
+            <button type="button" aria-label="取消引用" onClick={() => setQuote('')}><IconX size={16} /></button>
+          </div>
+        )}
+        <textarea
+          className="m-expanded-editor-textarea"
+          aria-label="长消息全屏输入框"
+          autoFocus
+          placeholder="在这里从容编写长需求、粘贴代码或分段说明…"
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+        />
+        <div className="m-expanded-editor-footer">
+          <span className="m-expanded-editor-count">{text.length} 字 · {text ? text.split('\n').length : 0} 行</span>
+          <div className="m-expanded-editor-actions">
+            {text.length > 0 && (
+              <Button variant="subtle" color="gray" size="xs" onClick={() => setText('')}>
+                清空
+              </Button>
+            )}
+            <Button variant="default" size="xs" onClick={() => setExpandedEditorOpened(false)}>
+              收起
+            </Button>
+            <Button
+              size="xs"
+              disabled={submitting || !selected || readOnly || (!text.trim() && !files.length)}
+              onClick={() => {
+                setExpandedEditorOpened(false)
+                void send()
+              }}
+            >
+              发送
+            </Button>
+          </div>
+        </div>
+      </div>
+    </Modal>
     <NotificationOptInPrompt
       ready={connection === 'connected' || Object.keys(agents).length > 0}
     />

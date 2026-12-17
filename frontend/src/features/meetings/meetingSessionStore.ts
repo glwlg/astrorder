@@ -15,6 +15,7 @@ import {
   type VoiceprintPluginStatus,
 } from '../../api/client'
 import { isDesktopEnvironment } from '../../desktop/adapter'
+import { setIOSAudioKeepAlive, setIOSIdleTimerDisabled } from '../../domain/iosBridge'
 import { buildLocalVoiceStreamUrl, downsampleToPcm16 } from '../chat/localVoiceStream'
 import { formatDurationClock, type AudioDeviceOption, type LiveRecordState } from './useMeetingLiveRecorder'
 
@@ -2427,3 +2428,36 @@ export const useMeetingSessionStore = create<MeetingSessionState>((set, get) => 
     set(initialStateSnapshot())
   },
 }))
+
+useMeetingSessionStore.subscribe((state, prev) => {
+  const active = state.recordState === 'recording'
+  const prevActive = prev.recordState === 'recording'
+  const alive = state.recordState === 'recording' || state.recordState === 'paused'
+  const prevAlive = prev.recordState === 'recording' || prev.recordState === 'paused'
+  if (active !== prevActive) {
+    setIOSIdleTimerDisabled(active)
+  }
+  if (alive !== prevAlive || active !== prevActive) {
+    setIOSAudioKeepAlive(alive, {
+      title: state.title ? `星序会议 · ${state.title}` : '星序 · 会议录音',
+      subtitle: state.recordState === 'paused' ? '录音已暂停' : '正在实时录音转写',
+      paused: state.recordState === 'paused',
+    })
+  }
+})
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('astrorder:ios-media-command', (ev: Event) => {
+    const store = useMeetingSessionStore.getState()
+    if (store.recordState !== 'recording' && store.recordState !== 'paused') return
+    const action = (ev as CustomEvent<{ action?: string }>).detail?.action
+    if (action === 'pause') {
+      if (store.recordState === 'recording') store.pauseRecording()
+    } else if (action === 'play') {
+      if (store.recordState === 'paused') store.resumeRecording()
+    } else {
+      if (store.recordState === 'recording') store.pauseRecording()
+      else if (store.recordState === 'paused') store.resumeRecording()
+    }
+  })
+}

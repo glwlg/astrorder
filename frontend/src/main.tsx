@@ -31,14 +31,22 @@ import {
   ICON_PACK_STORAGE_KEY,
   SKIN_PACK_STORAGE_KEY,
 } from './features/appearance/appearanceRegistry'
-import { applyThemePalette, readStoredThemePalette } from './themeAccent'
+import {
+  OLED_DARK_STORAGE_KEY,
+  applyOledDarkMode,
+  applyThemePalette,
+  readStoredOledDarkMode,
+  readStoredThemePalette,
+} from './themeAccent'
 import { theme } from './theme'
 import { startClientPerf } from './perf/clientPerf'
 import { registerSW } from 'virtual:pwa-register'
 import { isAutoReloadOnPwaUpdatePending, registerPwaUpdateTrigger } from './desktop/pwaUpdate'
+import { isIOSNativeShell } from './domain/iosBridge'
 
 installPluginRuntimeBridge()
 applyThemePalette(readStoredThemePalette(), { persistLocal: false })
+applyOledDarkMode(readStoredOledDarkMode(), { persistLocal: false })
 installGlobalNativeHoldBlocker()
 bootstrapBuiltinExtensions()
 startEsmPluginLoader()
@@ -50,6 +58,9 @@ if (typeof window !== 'undefined') {
       event.key === 'astrorder:theme-seed'
     ) {
       applyThemePalette(readStoredThemePalette(), { persistLocal: false })
+    }
+    if (event.key === OLED_DARK_STORAGE_KEY) {
+      applyOledDarkMode(readStoredOledDarkMode(), { persistLocal: false })
     }
     if (event.key === SKIN_PACK_STORAGE_KEY || event.key === ICON_PACK_STORAGE_KEY) {
       appearanceRegistry.syncFromStorage()
@@ -103,7 +114,30 @@ const isDesktopShell =
     window.location.protocol === 'wails:' ||
     window.location.hostname === 'wails.localhost')
 
-if (import.meta.env.PROD && !isDesktopShell) {
+const isNativeIOSShell = isIOSNativeShell()
+
+if (import.meta.env.PROD && isNativeIOSShell && typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+  // Native iOS shell handles notifications & caching natively; unregister legacy PWA SW
+  // so server/frontend upgrades always load immediately without manual cache clears.
+  void navigator.serviceWorker
+    .getRegistrations()
+    .then((regs) => Promise.all(regs.map((r) => r.unregister())))
+    .catch(() => {})
+  if (typeof caches !== 'undefined') {
+    void caches
+      .keys()
+      .then((keys) =>
+        Promise.all(
+          keys
+            .filter((k) => k.includes('workbox') || k.includes('astrorder'))
+            .map((k) => caches.delete(k)),
+        ),
+      )
+      .catch(() => {})
+  }
+}
+
+if (import.meta.env.PROD && !isDesktopShell && !isNativeIOSShell) {
   const hadController = typeof navigator !== 'undefined' && Boolean(navigator.serviceWorker?.controller)
   let updateNotified = false
   const showUpdateNotification = (reloadAction: () => void) => {

@@ -35,6 +35,7 @@ export const DEFAULT_THEME_PALETTE: Readonly<ThemePalette> = {
 export const DEFAULT_ACCENT_COLOR = DEFAULT_THEME_PALETTE.primary
 export const THEME_ACCENT_STORAGE_KEY = 'astrorder:theme-accent'
 export const THEME_PALETTE_STORAGE_KEY = 'astrorder:theme-palette'
+export const OLED_DARK_STORAGE_KEY = 'astrorder:oled-dark'
 export const THEME_APPEARANCE_PLUGIN_ID = 'theme-appearance'
 
 export const THEME_ROLE_DESCRIPTORS: readonly ThemeRoleDescriptor[] = [
@@ -436,4 +437,72 @@ export function useThemePalette(): ThemePalette {
 
 export function useAccentColor(): string {
   return useSyncExternalStore(subscribe, getActiveAccentColor, () => DEFAULT_ACCENT_COLOR)
+}
+
+export function readStoredOledDarkMode(): boolean {
+  if (typeof localStorage === 'undefined') return false
+  try {
+    return localStorage.getItem(OLED_DARK_STORAGE_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+let currentOledDark: boolean = readStoredOledDarkMode()
+const oledListeners = new Set<() => void>()
+
+function emitOledChange() {
+  for (const listener of oledListeners) listener()
+}
+
+export function getActiveOledDarkMode(): boolean {
+  return currentOledDark
+}
+
+export function applyOledDarkMode(
+  enabled: boolean,
+  options: { persistLocal?: boolean } = {},
+): boolean {
+  const next = Boolean(enabled)
+  const changed = currentOledDark !== next
+  currentOledDark = next
+
+  if (typeof document !== 'undefined') {
+    const root = document.documentElement
+    if (next) {
+      if (root.getAttribute('data-astrorder-oled') !== '1') {
+        root.setAttribute('data-astrorder-oled', '1')
+      }
+    } else if (root.hasAttribute('data-astrorder-oled')) {
+      root.removeAttribute('data-astrorder-oled')
+    }
+  }
+
+  if (options.persistLocal !== false && typeof localStorage !== 'undefined') {
+    try {
+      if (next) localStorage.setItem(OLED_DARK_STORAGE_KEY, '1')
+      else localStorage.removeItem(OLED_DARK_STORAGE_KEY)
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  if (changed) {
+    emitOledChange()
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('astrorder:oled-dark', { detail: { enabled: next } }))
+    }
+  }
+  return next
+}
+
+function subscribeOled(listener: () => void): () => void {
+  oledListeners.add(listener)
+  return () => {
+    oledListeners.delete(listener)
+  }
+}
+
+export function useOledDarkMode(): boolean {
+  return useSyncExternalStore(subscribeOled, getActiveOledDarkMode, () => false)
 }

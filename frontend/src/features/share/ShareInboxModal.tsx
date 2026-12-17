@@ -208,6 +208,10 @@ export function ShareInboxModal() {
   const activeItemIdRef = useRef<string | null>(null)
   const seenItemIdsRef = useRef<Set<string>>(new Set())
 
+  const chatRoutePrefix = location.pathname.startsWith('/mobile') ? '/mobile/chat' : '/chat'
+  const buildChatPath = (sessionId: string, agentId: string) =>
+    `${chatRoutePrefix}/${encodeURIComponent(sessionId)}?agent_id=${encodeURIComponent(agentId)}`
+
   const activeItem = queue[activeIndex] ?? queue[0] ?? null
 
   const sortedSessions = useMemo<Session[]>(() => {
@@ -562,7 +566,7 @@ export function ShareInboxModal() {
         })
         await api.dismissShareInboxItem(activeItem.id, { status: 'routed', routed_target: 'session_draft' })
         removeActiveFromQueue(activeItem.id)
-        navigate(`/chat/${encodeURIComponent(target.id)}?agent_id=${encodeURIComponent(target.agent_id)}`)
+        navigate(buildChatPath(target.id, target.agent_id))
         notifications.show({
           color: 'teal',
           message: `已填入「${target.title || target.id}」输入框`,
@@ -571,7 +575,7 @@ export function ShareInboxModal() {
         await sendToSessionWithOptimistic(target.agent_id, target.id, finalText, promoted)
         await api.dismissShareInboxItem(activeItem.id, { status: 'routed', routed_target: 'session' })
         removeActiveFromQueue(activeItem.id)
-        navigate(`/chat/${encodeURIComponent(target.id)}?agent_id=${encodeURIComponent(target.agent_id)}`)
+        navigate(buildChatPath(target.id, target.agent_id))
         notifications.show({
           color: 'teal',
           message: `已发送到会话「${target.title || target.id}」`,
@@ -613,7 +617,7 @@ export function ShareInboxModal() {
       await sendToSessionWithOptimistic(created.agent_id, created.id, finalText, promoted)
       await api.dismissShareInboxItem(activeItem.id, { status: 'routed', routed_target: 'new_session' })
       removeActiveFromQueue(activeItem.id)
-      navigate(`/chat/${encodeURIComponent(created.id)}?agent_id=${encodeURIComponent(created.agent_id)}`)
+      navigate(buildChatPath(created.id, created.agent_id))
       notifications.show({
         color: 'teal',
         message: `已新建会话「${created.title || created.id}」并发送`,
@@ -664,7 +668,7 @@ export function ShareInboxModal() {
         })
         await api.dismissShareInboxItem(activeItem.id, { status: 'routed', routed_target: 'noosphere_session_draft' })
         removeActiveFromQueue(activeItem.id)
-        navigate(`/chat/${encodeURIComponent(sessionId)}?agent_id=${encodeURIComponent(agentId)}`)
+        navigate(buildChatPath(sessionId, agentId))
         notifications.show({
           color: 'violet',
           message: `已填入识海会话「${title}」输入框`,
@@ -673,7 +677,7 @@ export function ShareInboxModal() {
         await sendToSessionWithOptimistic(agentId, sessionId, finalText, promoted)
         await api.dismissShareInboxItem(activeItem.id, { status: 'routed', routed_target: 'noosphere_session' })
         removeActiveFromQueue(activeItem.id)
-        navigate(`/chat/${encodeURIComponent(sessionId)}?agent_id=${encodeURIComponent(agentId)}`)
+        navigate(buildChatPath(sessionId, agentId))
         notifications.show({
           color: 'violet',
           message: `已发送给识海会话「${title}」处理`,
@@ -794,8 +798,9 @@ export function ShareInboxModal() {
       size="lg"
       centered
       radius="lg"
+      styles={{ content: { maxHeight: '92dvh', maxWidth: 'calc(100vw - 20px)' } }}
       title={
-        <Group gap="xs" wrap="nowrap">
+        <Group gap="xs" wrap="wrap">
           <IconShare size={18} />
           <Text fw={700} size="sm">
             外部转发快捷投递

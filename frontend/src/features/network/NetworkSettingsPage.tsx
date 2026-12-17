@@ -8,6 +8,7 @@ import {
   Divider,
   Group,
   Paper,
+  SegmentedControl,
   Stack,
   Text,
   TextInput,
@@ -20,6 +21,7 @@ import {
   IconDeviceMobile,
   IconKey,
   IconPlus,
+  IconQrcode,
   IconRefresh,
   IconTrash,
   IconWorld,
@@ -27,6 +29,7 @@ import {
   IconShieldCheck,
 } from '@tabler/icons-react'
 import { notifications } from '@mantine/notifications'
+import { QRCodeSVG } from 'qrcode.react'
 import { api } from '../../api/client'
 
 export function NetworkSettingsPage() {
@@ -38,6 +41,7 @@ export function NetworkSettingsPage() {
   const [port, setPort] = useState(30001)
   const [token, setToken] = useState('')
   const [newOrigin, setNewOrigin] = useState('')
+  const [qrMode, setQrMode] = useState<'public' | 'lan'>('public')
 
   const fetchConfig = async () => {
     setLoading(true)
@@ -102,6 +106,9 @@ export function NetworkSettingsPage() {
   }
 
   const localLanUrl = `http://${localIp}:${port}`
+  const cleanPublicUrl = publicUrl.trim().replace(/\/+$/, '')
+  const effectiveQrMode: 'public' | 'lan' = qrMode === 'public' && cleanPublicUrl ? 'public' : 'lan'
+  const qrConnectUrl = effectiveQrMode === 'public' ? cleanPublicUrl : localLanUrl
 
   return (
     <div style={{ maxWidth: 960, margin: '0 auto', padding: '12px 0' }}>
@@ -240,9 +247,82 @@ export function NetworkSettingsPage() {
           </Stack>
         </Card>
 
-        
-        
-        
+        {/* 2.5 手机扫码直连星序卡片 */}
+        <Card withBorder radius="md" p="md" style={{ background: 'var(--astr-surface)' }}>
+          <Group justify="space-between" mb="sm" wrap="wrap" gap="xs">
+            <Group gap="xs">
+              <IconQrcode size={18} color="#5B5BD6" />
+              <Text fw={600} size="sm">
+                手机扫码直连星序（iOS App / 移动端）
+              </Text>
+            </Group>
+            <SegmentedControl
+              size="xs"
+              value={effectiveQrMode}
+              onChange={(val) => setQrMode(val as 'public' | 'lan')}
+              data={[
+                { label: '公网穿透地址', value: 'public', disabled: !cleanPublicUrl },
+                { label: '局域网直连', value: 'lan' },
+              ]}
+            />
+          </Group>
+
+          <Group align="center" gap="lg" wrap="wrap">
+            <div
+              aria-label={`手机扫码直连二维码：${qrConnectUrl}`}
+              style={{
+                padding: 12,
+                borderRadius: 12,
+                background: '#FFFFFF',
+                border: '1px solid var(--astr-border, #E5E7EB)',
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                flexShrink: 0,
+              }}
+            >
+              <QRCodeSVG value={qrConnectUrl} size={156} marginSize={2} />
+            </div>
+
+            <Stack gap="xs" style={{ flex: 1, minWidth: 240 }}>
+              <Text size="sm" fw={600}>
+                {effectiveQrMode === 'public' ? '外网 / 移动网络通用直连码' : '同 Wi-Fi 局域网极速直连码'}
+              </Text>
+              <Text size="xs" c="dimmed" lh={1.6}>
+                打开 <strong>星序 iOS App</strong> 点击「扫码接入服务器」（或在已接入状态下右上角菜单点击「iOS 原生设置 → 扫码」），对准此二维码即可自动填入地址并连接，无需手动输入。也可以直接用手机相机扫码在浏览器打开。
+              </Text>
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 8,
+                  padding: '8px 12px',
+                  borderRadius: 8,
+                  background: 'var(--astr-surface-muted, #F8FAFC)',
+                  border: '1px solid var(--astr-border, #E5E7EB)',
+                }}
+              >
+                <code style={{ fontFamily: 'monospace', fontSize: 12, color: '#1E293B', wordBreak: 'break-all' }}>
+                  {qrConnectUrl}
+                </code>
+                <CopyButton value={qrConnectUrl}>
+                  {({ copied, copy }) => (
+                    <Button
+                      size="compact-xs"
+                      variant="light"
+                      color={copied ? 'teal' : 'indigo'}
+                      onClick={copy}
+                      leftSection={copied ? <IconCheck size={12} /> : <IconCopy size={12} />}
+                    >
+                      {copied ? '已复制' : '复制'}
+                    </Button>
+                  )}
+                </CopyButton>
+              </div>
+            </Stack>
+          </Group>
+        </Card>
 
         {/* 3. 跨域白名单 (Allowed Origins) 卡片 */}
         <Card withBorder radius="md" p="md" style={{ background: 'var(--astr-surface)' }}>

@@ -1,3 +1,4 @@
+import { getDeviceClientId, getDeviceLabel, type ActiveDeviceViewer } from '../domain/deviceHandoff'
 import type {
   Agent,
   AgentKind,
@@ -1073,7 +1074,7 @@ export const api = {
   saveAppUpdateConfig: (config: AppUpdateConfig) =>
     jsonRequest<AppUpdateStatusResponse>('/services/updates/config', config, 'PUT'),
   getBootstrap: () => request<BootstrapPayload>('/bootstrap'),
-  getPresence: () => request<{ items: Array<{ agent_id: string; id: string; last_user_at: string }>; open?: Array<{ agent_id: string; id: string }>; live?: Array<{ agent_id: string; id: string }> }>('/presence'),
+  getPresence: () => request<{ items: Array<{ agent_id: string; id: string; last_user_at: string }>; open?: Array<{ agent_id: string; id: string }>; live?: Array<{ agent_id: string; id: string }>; viewers?: ActiveDeviceViewer[] }>('/presence'),
   getAgents: () => request<{ items: Agent[] }>('/agents'),
   getSessionModel: (sessionId: string, agentId: string) => request<SessionModelBinding>(`${sessionPath(sessionId)}/model?agent_id=${encodeURIComponent(agentId)}`),
   getOpenSessions: () => request<{ known_agent_ids: string[]; items: { agent_id: string; id: string }[]; live?: { agent_id: string; id: string }[] }>('/open-sessions'),
@@ -1081,8 +1082,14 @@ export const api = {
     const query = agentId ? `?agent_id=${encodeURIComponent(agentId)}` : ''
     return request<{ items: Session[] }>(`/sessions${query}`)
   },
-  renewSessionView: (sessionId: string, agentId: string) =>
-    request<{ ok: boolean }>(`${sessionPath(sessionId)}/view-lease?agent_id=${encodeURIComponent(agentId)}`, { method: 'POST' }),
+  renewSessionView: (sessionId: string, agentId: string) => {
+    const params = new URLSearchParams({
+      agent_id: agentId,
+      client_id: getDeviceClientId(),
+      device_label: getDeviceLabel(),
+    })
+    return request<{ ok: boolean }>(`${sessionPath(sessionId)}/view-lease?${params.toString()}`, { method: 'POST' })
+  },
   syncSession: (sessionId: string, agentId: string) =>
     request<Session>(`${sessionPath(sessionId)}/sync?agent_id=${encodeURIComponent(agentId)}`, { method: 'POST' }),
   refreshSessionActivity: (agentId?: string) => {
@@ -2388,6 +2395,16 @@ export const api = {
       total?: number
       stats_by_mount?: Record<string, NoosphereAgreementStats>
     }>(`/noosphere/decision-cases${qs ? `?${qs}` : ''}`)
+  },
+  resetNoosphereDecisionCases: (params?: { realm?: string; mountId?: string; connectorId?: string }) => {
+    const q = new URLSearchParams()
+    if (params?.realm) q.set('realm', params.realm)
+    if (params?.mountId) q.set('mount_id', params.mountId)
+    if (params?.connectorId) q.set('connector_id', params.connectorId)
+    const qs = q.toString()
+    return request<{ ok: boolean; removed: number }>(`/noosphere/decision-cases${qs ? `?${qs}` : ''}`, {
+      method: 'DELETE',
+    })
   },
   reevaluateNoospherePreFlight: (
     id: string,
@@ -4471,7 +4488,7 @@ export interface StudyArtifact {
   public_query?: string
   references?: { title: string; url: string; fetched_at: number; excerpt_sha256: string; quote: string }[]
   title: string
-  kind: 'note' | 'source' | 'formula' | 'extract'
+  kind: 'note' | 'source' | 'experiment' | 'formula' | 'extract'
   method: string
   limits: string
   model: string
@@ -4480,11 +4497,14 @@ export interface StudyArtifact {
   page?: string
   excerpt?: string
   program?: string
+  output?: string
   cases?: { input: string; want: string }[]
   results?: string[]
 }
 
 export type SelfSense = 'projects' | 'todos' | 'meetings' | 'calendar' | 'tools'
+
+export type SelfApprovalMode = 'read_only' | 'auto' | 'full_access'
 
 export interface NoosphereSelf {
   long_review?: {
@@ -4493,9 +4513,18 @@ export interface NoosphereSelf {
     answer?: { insight: string; earlier: number; later: number; change?: string; goal?: string; question?: string }
   }
   signals?: { ref: string; realm_id: string; source: string; text: string }[]
-  books?: { id: string; title: string; status: string; created_at: number; sha256: string; kept: boolean }[]
+  books?: { topic_id?: string; id: string; title: string; status: string; created_at: number; sha256: string; kept: boolean }[]
+  available_agents?: { id: string; name: string; kind: string; connection_id?: string; status?: string }[]
   activity?: {
     running?: boolean
+    agent_id?: string
+    agent_kind?: string
+    agent_name?: string
+    agent_provider?: string
+    agent_model?: string
+    agent_effort?: string
+    approval_mode?: SelfApprovalMode
+    native_session_active?: boolean
     senses?: SelfSense[]
     agent_runs?: {
       id: string; generation: number; topic_id: string; started_at: number; requests: number
@@ -4533,12 +4562,20 @@ export interface NoosphereSelf {
 
 export type NoosphereSelfAction = { revision: number } & (
   | { action: 'initialize' | 'refresh'; realm_ids: string[]; senses?: SelfSense[] }
+  | {
+    action: 'set_agent'
+    agent_id: string
+    agent_provider?: string
+    agent_model?: string
+    agent_effort?: string
+    approval_mode?: SelfApprovalMode | ''
+  }
   | { action: 'set_senses'; senses: SelfSense[]; realm_ids?: string[] }
   | { action: 'pause' | 'resume' | 'rotate' }
   | { action: 'reflect'; preview: string }
   | { action: 'preview_review' | 'stop_review'; realm_id: string }
   | { action: 'allow_review' | 'dismiss_review' | 'propose_insight' | 'propose_goal'; realm_id: string; preview: string }
-  | { action: 'enable'; preview: string; daily_limit: number; unmetered: true }
+  | { action: 'enable'; preview: string; daily_limit: number; unmetered?: true }
   | { action: 'disable' }
   | { action: 'remember'; topic: string; hours: number; realm_id?: string }
   | { action: 'watch_goal'; goal_ref: string; topic: string; realm_id: string }
@@ -4762,6 +4799,9 @@ export interface NoosphereOverviewStats {
   due_decision_count?: number
   pending_preflight_count?: number
   open_loop_count?: number
+  unread_self_messages?: number
+  self_draft_count?: number
+  self_latest_thought_at?: number
 }
 
 export interface NoosphereCrossRealmScheduleHint {
@@ -5282,7 +5322,7 @@ export interface NoospherePreFlightActRequest {
   option_id?: string
   user_input?: string
   user_reason?: string
-  action?: 'approve' | 'reject' | 'dispatch_fix' | 'escalate_council' | 'dismiss' | string
+  action?: 'approve' | 'reject' | 'defer' | 'wait' | 'dispatch_fix' | 'escalate_council' | 'dismiss' | string
   note?: string
   retry_only?: boolean
 }
@@ -5308,7 +5348,8 @@ export interface NoospherePreFlightPack {
   security_channel?: string
   security_blocked_external?: boolean
   recommendation: string
-  recommended_action: 'approve' | 'reject' | 'review' | 'dispatch_fix' | 'escalate_council' | 'dismiss' | string
+  recommended_action: 'approve' | 'reject' | 'wait' | 'review' | 'dispatch_fix' | 'escalate_council' | 'dismiss' | string
+  wait_condition?: string
   draft_reason?: string
   project_name?: string
   workspace?: string
@@ -5345,6 +5386,10 @@ export interface NoospherePreFlightPack {
   user_reason?: string
   agreed_with_brain?: boolean
   auto_executed?: boolean
+  timing_drift?: boolean
+  user_deferred_at?: string
+  user_deferred_reason?: string
+  defer_count?: number
   execution_status?: '' | 'pending' | 'running' | 'succeeded' | 'failed' | 'skipped' | string
   execution_detail?: string
   execution_error?: string

@@ -301,3 +301,36 @@
 .m-send:not([data-stop='true']) {
   color: var(--astr-accent-contrast, #ffffff);
 }
+
+/* OLED pure-black dark mode (#000000 canvas + #0a0b0e cards for iPhone / OLED panels) */
+:root:root:root[data-mantine-color-scheme='dark'][data-astrorder-oled='1'] {
+  --astr-skin-bg: #000000;
+  --astr-skin-chassis: #000000;
+  --astr-skin-canvas: #000000;
+  --astr-skin-surface: #0a0b0e;
+  --astr-skin-surface-muted: #12141a;
+  --astr-skin-sidebar: #050608;
+  --astr-skin-nav: #000000;
+  --astr-skin-border: #1f232c;
+  --astr-skin-input-border: #2c3240;
+  --astr-skin-overlay-border: #262b36;
+
+  --astr-bg: #000000;
+  --astr-chassis-bg: #000000;
+  --astr-chassis-rim: #171a22;
+  --astr-canvas-bg: #000000;
+  --astr-surface: #0a0b0e;
+  --astr-surface-muted: #12141a;
+  --astr-sidebar: #050608;
+  --astr-navigation: #000000;
+  --astr-border: #1f232c;
+  --astr-input-border: #2c3240;
+  --astr-overlay-border: #262b36;
+  --astr-chassis-grain: none;
+  --astr-trough-bg: #07080b;
+
+  --mantine-color-body: #000000;
+  --mantine-color-default: #0d0f14;
+  --mantine-color-default-hover: #151820;
+  --mantine-color-default-border: #232833;
+}

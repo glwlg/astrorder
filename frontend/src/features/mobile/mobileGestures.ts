@@ -1,3 +1,5 @@
+import { isIOSNativeShell, triggerIOSHaptic } from '../../domain/iosBridge'
+
 export type SessionSwipeDirection = -1 | 1
 export type SessionCardCut = 'next-up' | 'next-down' | 'previous-up' | 'previous-down'
 export type SessionSwipeGesture = {
@@ -26,6 +28,18 @@ const MAX_DIAGONAL_DRIFT = 180
 
 export function hapticFeedback(pattern: number | number[] = 15): void {
   try {
+    if (isIOSNativeShell()) {
+      if (Array.isArray(pattern)) {
+        triggerIOSHaptic(pattern.length >= 3 ? 'success' : 'medium')
+      } else if (pattern <= 10) {
+        triggerIOSHaptic('selection')
+      } else if (pattern <= 16) {
+        triggerIOSHaptic('light')
+      } else {
+        triggerIOSHaptic('medium')
+      }
+      return
+    }
     if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
       navigator.vibrate(pattern)
     }

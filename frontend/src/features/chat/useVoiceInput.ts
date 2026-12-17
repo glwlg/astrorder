@@ -1,8 +1,29 @@
 import { useEffect, useRef, useState } from 'react'
-import { api } from '../../api/client'
+import { api, resolveWsAuthToken, type LocalVoicePluginStatus } from '../../api/client'
 import { VOICE_INPUT_PLUGIN_ID } from '../plugins/builtinPlugins'
 import { usePluginSettingsStore } from '../plugins/pluginSettingsStore'
 import { startLocalVoiceStream, type LocalVoiceStreamController } from './localVoiceStream'
+
+const LOCAL_VOICE_STATUS_CACHE_TTL_MS = 20_000
+let cachedLocalVoiceStatus: { value: LocalVoicePluginStatus | null; expiresAt: number } | null = null
+let micAuthorizedBefore = false
+
+async function fetchLocalVoiceStatusFast(): Promise<LocalVoicePluginStatus | null> {
+  const isTest = import.meta.env.MODE === 'test'
+  const now = Date.now()
+  if (!isTest && cachedLocalVoiceStatus && now < cachedLocalVoiceStatus.expiresAt) {
+    return cachedLocalVoiceStatus.value
+  }
+  const value = await api.getLocalVoicePlugin().catch(() => null)
+  if (!isTest && value?.state === 'running') {
+    cachedLocalVoiceStatus = { value, expiresAt: now + LOCAL_VOICE_STATUS_CACHE_TTL_MS }
+  }
+  return value
+}
+
+export function hasAuthorizedMicrophoneBefore(): boolean {
+  return micAuthorizedBefore
+}
 
 export type VoiceTranscriptEvent =
   | { kind: 'final'; submit?: boolean }
@@ -82,16 +103,24 @@ export function useVoiceInput(scope: string, onText: (text: string, event: Voice
     setStatus('requesting')
     try {
       if (!navigator.mediaDevices?.getUserMedia) throw new Error('当前浏览器无法录音，请使用 HTTPS 并允许麦克风权限。')
-      const media = await navigator.mediaDevices.getUserMedia({ audio: true })
-      if (!valid()) { media.getTracks().forEach(track => track.stop()); return }
-      stream.current = media
       const voiceProvider = usePluginSettingsStore
         .getState()
         .getPluginConfig<string>(VOICE_INPUT_PLUGIN_ID, 'provider', 'local-r2t2')
-      const localStatus =
+      const localStatusPromise =
         voiceProvider === 'cloud-whisper'
-          ? null
-          : await api.getLocalVoicePlugin().catch(() => null)
+          ? Promise.resolve(null)
+          : fetchLocalVoiceStatusFast()
+      const wsTokenPromise =
+        voiceProvider === 'cloud-whisper'
+          ? Promise.resolve<string | null>(null)
+          : resolveWsAuthToken().catch(() => null)
+
+      const media = await navigator.mediaDevices.getUserMedia({ audio: true })
+      micAuthorizedBefore = true
+      if (!valid()) { media.getTracks().forEach(track => track.stop()); return }
+      stream.current = media
+
+      const [localStatus, wsToken] = await Promise.all([localStatusPromise, wsTokenPromise])
       if (!valid()) { media.getTracks().forEach(track => track.stop()); return }
       if (localStatus?.state === 'running') {
         const controller = await startLocalVoiceStream(media, {
@@ -121,13 +150,14 @@ export function useVoiceInput(scope: string, onText: (text: string, event: Voice
           },
           onError: message => {
             if (!valid()) return
+            cachedLocalVoiceStatus = null
             localStream.current = null
             stream.current = null
             active.current = false
             setError(message)
             setStatus('idle')
           },
-        })
+        }, { preResolvedToken: wsToken })
         if (!valid()) { controller.cancel(); return }
         localStream.current = controller
         setStatus('recording')

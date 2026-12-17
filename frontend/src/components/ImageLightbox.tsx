@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { IconChevronLeft, IconChevronRight, IconDownload, IconMinus, IconPlus, IconRefresh, IconSend, IconX } from '@tabler/icons-react'
+import { IconChevronLeft, IconChevronRight, IconDownload, IconMinus, IconPlus, IconRefresh, IconSend, IconShare2, IconX } from '@tabler/icons-react'
+import { notifications } from '@mantine/notifications'
 import { authenticatedApiFetch } from '../api/client'
+import { isIOSNativeShell, saveImageViaIOS, shareViaIOS, triggerIOSHaptic } from '../domain/iosBridge'
 import { downloadFile } from '../features/sidecar/fileTransfer'
 import { imageMediaType } from '../features/sidecar/viewers/image/formats'
 import { useImShareTargets } from '../features/imShare/channelShare'
@@ -14,6 +16,11 @@ const DOUBLE_TAP_SCALE = 2.5
 const DOUBLE_TAP_MS = 280
 const DOUBLE_TAP_DIST_PX = 36
 const SWIPE_THRESHOLD_PX = 56
+const SWIPE_FLICK_X = 32
+const SWIPE_FLICK_MS = 240
+const DISMISS_THRESHOLD_Y = 110
+const DISMISS_FLICK_Y = 58
+const DISMISS_FLICK_MS = 240
 
 interface TransformState {
   scale: number
@@ -67,7 +74,7 @@ export interface ImageLightboxProps {
 export function ImageLightbox({
   src = null,
   images = null,
-  index = 0,
+  index,
   onIndexChange,
   onClose,
 }: ImageLightboxProps) {
@@ -76,13 +83,24 @@ export function ImageLightbox({
     return src ? [src] : []
   }, [images, src])
 
-  const [uncontrolledIndex, setUncontrolledIndex] = useState(index)
-  useEffect(() => {
-    setUncontrolledIndex(index)
-  }, [index, images, src])
+  const galleryKey = gallery.join('\u0000')
+  const defaultIndex = useMemo(() => {
+    if (typeof index === 'number') return index
+    if (src && gallery.length > 0) {
+      const idx = gallery.indexOf(src)
+      if (idx >= 0) return idx
+    }
+    return 0
+  }, [index, src, galleryKey])
 
+  const [uncontrolledIndex, setUncontrolledIndex] = useState(defaultIndex)
+  useEffect(() => {
+    setUncontrolledIndex(defaultIndex)
+  }, [defaultIndex, galleryKey])
+
+  const isControlled = Boolean(onIndexChange) && typeof index === 'number'
   const currentIndex = gallery.length > 0
-    ? clamp(onIndexChange ? index : uncontrolledIndex, 0, gallery.length - 1)
+    ? clamp(isControlled ? index : uncontrolledIndex, 0, gallery.length - 1)
     : 0
   const activeSrc = gallery.length > 0 ? gallery[currentIndex] : null
   const hasMultiple = gallery.length > 1
@@ -92,8 +110,8 @@ export function ImageLightbox({
     const clamped = clamp(nextIndex, 0, gallery.length - 1)
     if (clamped === currentIndex) return
     if (onIndexChange) onIndexChange(clamped)
-    else setUncontrolledIndex(clamped)
-  }, [gallery.length, currentIndex, onIndexChange])
+    if (!isControlled) setUncontrolledIndex(clamped)
+  }, [gallery.length, currentIndex, isControlled, onIndexChange])
 
   const dialogRef = useRef<HTMLDialogElement>(null)
   const stageRef = useRef<HTMLDivElement>(null)
@@ -107,6 +125,7 @@ export function ImageLightbox({
   const [revision, setRevision] = useState(0)
   const [transform, setTransform] = useState<TransformState>({ scale: 1, tx: 0, ty: 0 })
   const [swipeOffsetX, setSwipeOffsetX] = useState(0)
+  const [dismissDrag, setDismissDrag] = useState<{ dx: number; dy: number } | null>(null)
   const [animating, setAnimating] = useState(false)
   const [shareSheetOpened, setShareSheetOpened] = useState(false)
   const { enabled: imShareEnabled } = useImShareTargets(Boolean(activeSrc))
@@ -133,8 +152,10 @@ export function ImageLightbox({
     startY: number
     startTx: number
     startTy: number
+    startTime: number
     moved: boolean
     swiping: boolean
+    dismissing: boolean
     fromBackdrop: boolean
   } | null>(null)
   const hadMultiTouchRef = useRef(false)
@@ -268,9 +289,10 @@ export function ImageLightbox({
     hadMultiTouchRef.current = false
     lastTapRef.current = null
     setSwipeOffsetX(0)
+    setDismissDrag(null)
     applyTransform({ scale: 1, tx: 0, ty: 0 }, false)
     return () => cancelHoldTimer()
-  }, [activeSrc, applyTransform, cancelHoldTimer])
+  }, [activeSrc, currentIndex, applyTransform, cancelHoldTimer])
 
   // Load image bytes with authentication for /api/v1/* endpoints; pass data:/blob:/http(s) directly.
   useEffect(() => {
@@ -364,6 +386,7 @@ export function ImageLightbox({
     pointersRef.current.set(event.pointerId, { x: event.clientX, y: event.clientY })
     setAnimating(false)
     setSwipeOffsetX(0)
+    setDismissDrag(null)
 
     if (pointersRef.current.size === 1) {
       hadMultiTouchRef.current = false
@@ -376,8 +399,10 @@ export function ImageLightbox({
         startY: event.clientY,
         startTx: current.tx,
         startTy: current.ty,
+        startTime: Date.now(),
         moved: false,
         swiping: false,
+        dismissing: false,
         fromBackdrop,
       }
       pinchRef.current = null
@@ -448,7 +473,10 @@ export function ImageLightbox({
       }
       if (transformRef.current.scale > MIN_SCALE + 0.001) {
         applyTransform(clampTransform(transformRef.current.scale, pan.startTx + dx, pan.startTy + dy), false)
-      } else if (hasMultiple && (pan.swiping || (Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy) * 1.15))) {
+      } else if (pan.dismissing || (!pan.swiping && dy > 14 && dy > Math.abs(dx) * 1.35)) {
+        pan.dismissing = true
+        setDismissDrag({ dx: dx * 0.6, dy: Math.max(0, dy) })
+      } else if (hasMultiple && (pan.swiping || (Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy) * 1.1))) {
         pan.swiping = true
         const atEdge = (dx > 0 && currentIndex === 0) || (dx < 0 && currentIndex === gallery.length - 1)
         setSwipeOffsetX(atEdge ? dx * 0.28 : dx)
@@ -480,8 +508,10 @@ export function ImageLightbox({
         startY: remaining.y,
         startTx: current.tx,
         startTy: current.ty,
+        startTime: Date.now(),
         moved: true,
         swiping: false,
+        dismissing: false,
         fromBackdrop: false,
       }
       return
@@ -494,14 +524,33 @@ export function ImageLightbox({
       panRef.current = null
       hadMultiTouchRef.current = false
 
+      if (pan?.dismissing && transformRef.current.scale <= MIN_SCALE + 0.02) {
+        const dy = event.clientY - pan.startY
+        const elapsed = Date.now() - pan.startTime
+        setDismissDrag(null)
+        if (event.type !== 'pointercancel' && (dy >= DISMISS_THRESHOLD_Y || (dy >= DISMISS_FLICK_Y && elapsed <= DISMISS_FLICK_MS))) {
+          triggerIOSHaptic('light')
+          requestClose()
+          return
+        }
+        setAnimating(true)
+        return
+      }
+      setDismissDrag(null)
+
       if (pan?.swiping && hasMultiple && transformRef.current.scale <= MIN_SCALE + 0.02) {
         const dx = event.clientX - pan.startX
+        const elapsed = Date.now() - pan.startTime
         setSwipeOffsetX(0)
-        if (event.type !== 'pointercancel' && dx <= -SWIPE_THRESHOLD_PX && currentIndex < gallery.length - 1) {
+        const swipedNext = dx <= -SWIPE_THRESHOLD_PX || (dx <= -SWIPE_FLICK_X && elapsed <= SWIPE_FLICK_MS)
+        const swipedPrev = dx >= SWIPE_THRESHOLD_PX || (dx >= SWIPE_FLICK_X && elapsed <= SWIPE_FLICK_MS)
+        if (event.type !== 'pointercancel' && swipedNext && currentIndex < gallery.length - 1) {
+          triggerIOSHaptic('selection')
           setActiveIndex(currentIndex + 1)
           return
         }
-        if (event.type !== 'pointercancel' && dx >= SWIPE_THRESHOLD_PX && currentIndex > 0) {
+        if (event.type !== 'pointercancel' && swipedPrev && currentIndex > 0) {
+          triggerIOSHaptic('selection')
           setActiveIndex(currentIndex - 1)
           return
         }
@@ -542,6 +591,7 @@ export function ImageLightbox({
         && Math.hypot(event.clientX - previousTap.x, event.clientY - previousTap.y) <= DOUBLE_TAP_DIST_PX
       ) {
         lastTapRef.current = null
+        triggerIOSHaptic('selection')
         if (current.scale > MIN_SCALE + 0.05) {
           applyTransform({ scale: MIN_SCALE, tx: 0, ty: 0 }, true)
         } else {
@@ -553,32 +603,62 @@ export function ImageLightbox({
     }
   }
 
-  const handleDownload = () => {
+  const iosNative = isIOSNativeShell()
+
+  const handleDownload = async () => {
     if (!activeSrc) return
+    const fileName = label === '图片预览' ? 'image.png' : label
+    if (iosNative) {
+      const saved = await saveImageViaIOS(activeSrc, fileName)
+      if (saved) {
+        notifications.show({ color: 'teal', message: '已保存到系统相册', autoClose: 2200 })
+        return
+      }
+    }
     if (isApiImage) {
       void downloadFile(activeSrc, label)
       return
     }
     const link = document.createElement('a')
     link.href = activeSrc
-    link.download = label === '图片预览' ? 'image.png' : label
+    link.download = fileName
     link.click()
+  }
+
+  const handleNativeShare = () => {
+    if (!activeSrc) return
+    const absUrl = /^https?:\/\//i.test(activeSrc)
+      ? activeSrc
+      : new URL(activeSrc, window.location.origin).toString()
+    void shareViaIOS({ title: label, url: absUrl })
   }
 
   if (!activeSrc) return null
 
   const zoomPercent = Math.round(transform.scale * 100)
-  const translateX = transform.tx + swipeOffsetX
+  const dismissProgress = dismissDrag ? Math.min(1, dismissDrag.dy / 340) : 0
+  const dismissScale = dismissDrag ? Math.max(0.62, 1 - dismissProgress * 0.38) : 1
+  const backdropAlpha = dismissDrag ? Math.max(0.22, 0.94 * (1 - dismissProgress * 0.78)) : 0.94
+  const chromeOpacity = dismissDrag ? Math.max(0, 1 - dismissProgress * 2.2) : 1
+  const translateX = transform.tx + swipeOffsetX + (dismissDrag?.dx ?? 0)
+  const translateY = transform.ty + (dismissDrag?.dy ?? 0)
+  const visualScale = transform.scale * dismissScale
 
   return (
     <dialog
       ref={dialogRef}
       className="m-lightbox"
       aria-label="图片预览"
+      style={dismissDrag ? { background: `rgba(8, 9, 14, ${backdropAlpha.toFixed(3)})` } : undefined}
       {...({ closedby: 'any' } as Record<string, string>)}
       onClose={() => closeRef.current()}
     >
-      <header className="m-lightbox-header">
+      <header
+        className="m-lightbox-header"
+        style={dismissDrag ? { opacity: chromeOpacity } : undefined}
+        onPointerDown={(e) => e.stopPropagation()}
+        onTouchStart={(e) => e.stopPropagation()}
+      >
         <div className="m-lightbox-title-group">
           {hasMultiple && (
             <span className="m-lightbox-counter" aria-label={`第 ${currentIndex + 1} 张，共 ${gallery.length} 张`}>
@@ -632,7 +712,7 @@ export function ImageLightbox({
             alt={label}
             draggable={false}
             style={{
-              transform: `translate3d(${translateX}px, ${transform.ty}px, 0) scale(${transform.scale})`,
+              transform: `translate3d(${translateX}px, ${translateY}px, 0) scale(${visualScale})`,
             }}
             onLoad={() => setLoading(false)}
             onError={() => {
@@ -650,14 +730,23 @@ export function ImageLightbox({
         ) : null}
       </div>
 
-      <footer className="m-lightbox-controls" aria-label="图片缩放控制">
+      <footer
+        className="m-lightbox-controls"
+        aria-label="图片缩放控制"
+        style={dismissDrag ? { opacity: chromeOpacity } : undefined}
+        onPointerDown={(e) => e.stopPropagation()}
+        onTouchStart={(e) => e.stopPropagation()}
+      >
         {hasMultiple && (
           <button
             type="button"
             className="m-lightbox-ctrl-btn"
             aria-label="上一张图片"
             disabled={currentIndex <= 0}
-            onClick={() => setActiveIndex(currentIndex - 1)}
+            onClick={() => {
+              triggerIOSHaptic('selection')
+              setActiveIndex(currentIndex - 1)
+            }}
           >
             <IconChevronLeft size={19} aria-hidden="true" />
           </button>
@@ -691,11 +780,23 @@ export function ImageLightbox({
         <button
           type="button"
           className="m-lightbox-ctrl-btn"
-          aria-label="下载图片"
-          onClick={handleDownload}
+          aria-label={iosNative ? '保存到相册' : '下载图片'}
+          title={iosNative ? '保存到相册' : '下载图片'}
+          onClick={() => void handleDownload()}
         >
           <IconDownload size={18} aria-hidden="true" />
         </button>
+        {iosNative && (
+          <button
+            type="button"
+            className="m-lightbox-ctrl-btn"
+            aria-label="系统分享"
+            title="系统分享"
+            onClick={handleNativeShare}
+          >
+            <IconShare2 size={18} aria-hidden="true" />
+          </button>
+        )}
         {imShareEnabled && (
           <button
             type="button"
@@ -713,7 +814,10 @@ export function ImageLightbox({
             className="m-lightbox-ctrl-btn"
             aria-label="下一张图片"
             disabled={currentIndex >= gallery.length - 1}
-            onClick={() => setActiveIndex(currentIndex + 1)}
+            onClick={() => {
+              triggerIOSHaptic('selection')
+              setActiveIndex(currentIndex + 1)
+            }}
           >
             <IconChevronRight size={19} aria-hidden="true" />
           </button>

@@ -356,6 +356,8 @@ export interface EventNotification {
   group_id?: string;
   group_name?: string;
   target_path?: string;
+  target_id?: string;
+  source?: string;
   silent_in_app?: boolean;
   origin?: string;
   created_at: string;

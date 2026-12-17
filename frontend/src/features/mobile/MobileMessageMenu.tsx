@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import { createPortal } from 'react-dom'
-import { IconArrowLeft, IconQuote, IconTextSize } from '@tabler/icons-react'
+import { IconArrowLeft, IconQuote, IconShare2, IconTextSize } from '@tabler/icons-react'
 import { ChannelBridgeIcon, CopyDocsIcon, GearSixIcon } from '../../components/workbenchIcons'
+import { isIOSNativeShell, shareViaIOS, triggerIOSHaptic } from '../../domain/iosBridge'
 import {
   navigateToImBridgeSettings,
   shareToChannel,
@@ -22,6 +23,7 @@ export function MobileMessageMenu({ anchor, onClose, onCopy, onQuote }: { anchor
 
   const showShare = imShareEnabled && Boolean(anchor.share)
   const isMediaShare = Boolean(anchor.share && anchor.share.kind !== 'text')
+  const showNativeIOSShare = isIOSNativeShell() && Boolean((anchor.text || '').trim())
 
   useLayoutEffect(() => {
     const update = () => {
@@ -40,7 +42,7 @@ export function MobileMessageMenu({ anchor, onClose, onCopy, onQuote }: { anchor
     window.addEventListener('resize', update)
     window.visualViewport?.addEventListener('resize', update)
     return () => { window.removeEventListener('resize', update); window.visualViewport?.removeEventListener('resize', update) }
-  }, [anchor, pickingChannel, readyTargets.length, showShare])
+  }, [anchor, pickingChannel, readyTargets.length, showNativeIOSShare, showShare])
 
   useEffect(() => {
     const outside = (event: PointerEvent) => { if (!menu.current?.contains(event.target as Node)) onClose() }
@@ -75,6 +77,14 @@ export function MobileMessageMenu({ anchor, onClose, onCopy, onQuote }: { anchor
     onClose()
     if (!payload) return
     void shareToChannel(channel, payload).catch(() => {})
+  }
+
+  const shareNativeIOS = () => {
+    const text = (anchor.text || '').trim()
+    triggerIOSHaptic('selection')
+    onClose()
+    if (!text) return
+    void shareViaIOS({ title: '星序消息', text })
   }
 
   const renderShareTrigger = () => {
@@ -142,6 +152,9 @@ export function MobileMessageMenu({ anchor, onClose, onCopy, onQuote }: { anchor
           <button role="menuitem" onClick={() => { onCopy(); onClose() }}><CopyDocsIcon size={19} /><span>复制</span></button>
           <button role="menuitem" onClick={select}><IconTextSize size={18} /><span>选择</span></button>
           <button role="menuitem" onClick={() => { onQuote(); onClose() }}><IconQuote size={18} /><span>引用</span></button>
+          {showNativeIOSShare && (
+            <button role="menuitem" onClick={shareNativeIOS}><IconShare2 size={18} /><span>系统分享</span></button>
+          )}
           {!isMediaShare && renderShareTrigger()}
         </>
       )}

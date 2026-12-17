@@ -2,7 +2,8 @@ import { useEffect, useRef, useState, type ReactNode, type PointerEvent } from '
 import { createPortal } from 'react-dom'
 import { IconX } from '@tabler/icons-react'
 import { EditPencilIcon, MicrophoneIcon } from '../../components/workbenchIcons'
-import type { useVoiceInput } from '../chat/useVoiceInput'
+import { setIOSAudioKeepAlive, setIOSIdleTimerDisabled, triggerIOSHaptic } from '../../domain/iosBridge'
+import { hasAuthorizedMicrophoneBefore, type useVoiceInput } from '../chat/useVoiceInput'
 import './mobileVoice.css'
 
 type Zone = 'draft' | 'cancel' | 'edit'
@@ -21,8 +22,13 @@ export function MobileVoiceHold({ scope, voice, disabled = false, children }: { 
     gesture.current = null
     setHolding(false)
     if (!held?.active) return
-    if (cancel || held.zone === 'cancel') latest.current.cancel()
-    else {
+    setIOSAudioKeepAlive(false)
+    setIOSIdleTimerDisabled(false)
+    if (cancel || held.zone === 'cancel') {
+      triggerIOSHaptic('warning')
+      latest.current.cancel()
+    } else {
+      triggerIOSHaptic('success')
       latest.current.stop({ submit: held.zone === 'draft' })
       if (held.zone === 'edit') held.target.focus()
     }
@@ -30,7 +36,12 @@ export function MobileVoiceHold({ scope, voice, disabled = false, children }: { 
   }
   useEffect(() => {
     setHolding(false)
-    return () => { clearTimer(); gesture.current = null }
+    return () => {
+      clearTimer()
+      gesture.current = null
+      setIOSAudioKeepAlive(false)
+      setIOSIdleTimerDisabled(false)
+    }
   }, [scope])
   useEffect(() => {
     if (disabled && gesture.current && !gesture.current.active) {
@@ -54,6 +65,9 @@ export function MobileVoiceHold({ scope, voice, disabled = false, children }: { 
       held.target.setPointerCapture?.(held.id)
       setZone('draft')
       setHolding(true)
+      triggerIOSHaptic('medium')
+      setIOSAudioKeepAlive(true)
+      setIOSIdleTimerDisabled(true)
       void latest.current.start({ previewOnly: true })
     }, 350)
   }
@@ -65,8 +79,12 @@ export function MobileVoiceHold({ scope, voice, disabled = false, children }: { 
       return
     }
     event.preventDefault()
-    held.zone = event.clientY < held.y - 45 ? (event.clientX < window.innerWidth / 2 ? 'cancel' : 'edit') : 'draft'
-    setZone(held.zone)
+    const nextZone: Zone = event.clientY < held.y - 45 ? (event.clientX < window.innerWidth / 2 ? 'cancel' : 'edit') : 'draft'
+    if (nextZone !== held.zone) {
+      triggerIOSHaptic('selection')
+    }
+    held.zone = nextZone
+    setZone(nextZone)
   }
   const up = (event: PointerEvent<HTMLDivElement>, cancel = false) => {
     if (event.pointerId !== gesture.current?.id) return
@@ -81,7 +99,7 @@ export function MobileVoiceHold({ scope, voice, disabled = false, children }: { 
         <div className={`mobile-voice-bubble${voice.transcript ? ' has-transcript' : ''}`}>
           {voice.transcript ? <div className="mobile-voice-transcript">{voice.transcript}</div> : <><MicrophoneIcon size={36} /><div className="mobile-voice-bars" aria-hidden="true">{Array.from({ length: 9 }, (_, i) => <i key={i} style={{ animationDelay: `${i * 85}ms` }} />)}</div></>}
         </div>
-        <strong>{voice.status === 'requesting' ? '正在等待麦克风权限…' : zone === 'cancel' ? '松手取消' : zone === 'edit' ? '松手编辑文字' : '松手发送'}</strong>
+        <strong>{voice.status === 'requesting' ? (hasAuthorizedMicrophoneBefore() ? '正在启动麦克风…' : '正在等待麦克风权限…') : zone === 'cancel' ? '松手取消' : zone === 'edit' ? '松手编辑文字' : '松手发送'}</strong>
         <small>左上滑取消 · 右上滑编辑</small>
       </div>
       <div className="mobile-voice-zones"><div className={zone === 'cancel' ? 'selected' : ''}><IconX size={28} />取消</div><div className={zone === 'edit' ? 'selected' : ''}><EditPencilIcon size={26} />编辑</div></div>

@@ -8,6 +8,8 @@ import {
   notificationPath,
   restorePushSubscription,
 } from "../domain/notifications";
+import { setActiveDeviceViewers } from "../domain/deviceHandoff";
+import { isIOSNativeShell, signalIOSReady, syncIOSBadge } from "../domain/iosBridge";
 import {
   hasIslandNotificationHost,
   pushIslandNotification,
@@ -81,10 +83,12 @@ export function useEventStream(
       lastPresenceAt = Date.now();
       try {
         const result = await api.getPresence();
-        if (!stopped)
+        if (!stopped) {
+          setActiveDeviceViewers(result.viewers || []);
           window.dispatchEvent(
             new CustomEvent(nativeActivityEvent, { detail: result }),
           );
+        }
       } catch {
         /* A temporarily unavailable source must not discard its last activity. */
       }
@@ -105,6 +109,74 @@ export function useEventStream(
       document.removeEventListener("visibilitychange", onVisibilityChange);
     };
   }, [authenticated]);
+
+  // Native iOS shell lifecycle: dismiss cold-boot veil, sync App Icon badge, and recover on network switch.
+  useEffect(() => {
+    signalIOSReady();
+    if (!authenticated || !isIOSNativeShell()) return undefined;
+
+    let lastSentBadge = -1;
+    const pushBadgeCount = () => {
+      const state = useAstrorderStore.getState();
+      const pendingApprovals = Object.values(state.approvals).filter((a) => a.state === "pending").length;
+      const unreadNotices = Object.values(state.notifications).filter((n) => {
+        if (!n.agent_id || !n.session_id) return false;
+        const sk = scopeKey(n.agent_id, n.session_id);
+        const marker = state.sessionReadMarkers[sk];
+        if (!marker) return true;
+        if (marker.notice_key === n.key) return false;
+        return (n.cursor ?? 0) > (marker.cursor ?? 0);
+      }).length;
+      const nextCount = pendingApprovals + unreadNotices;
+      if (nextCount === lastSentBadge) return;
+      lastSentBadge = nextCount;
+      syncIOSBadge(nextCount);
+    };
+
+    pushBadgeCount();
+    const unsub = useAstrorderStore.subscribe(pushBadgeCount);
+    const onIOSNetworkChange = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ online?: boolean }>).detail;
+      if (detail?.online) {
+        void queryClient.invalidateQueries({ queryKey: ["astrorder", "bootstrap"] });
+        void queryClient.invalidateQueries({ queryKey: ["astrorder", "messages"] });
+        void queryClient.invalidateQueries({ queryKey: ["astrorder", "commands"] });
+      }
+    };
+    const onIOSResume = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ backgroundSeconds?: number }>).detail;
+      if ((detail?.backgroundSeconds ?? 0) >= 8) {
+        void queryClient.invalidateQueries({ queryKey: ["astrorder", "bootstrap"] });
+        void queryClient.invalidateQueries({ queryKey: ["astrorder", "messages"] });
+        void queryClient.invalidateQueries({ queryKey: ["astrorder", "commands"] });
+        void queryClient.invalidateQueries({ queryKey: ["astrorder", "approvals"] });
+      }
+    };
+    const onIOSScrollTop = () => {
+      const candidates = Array.from(
+        document.querySelectorAll<HTMLElement>(
+          ".m-transcript, .bot-group-chat-messages, .route-page, .m-page-scroll, [data-ios-scroll-container]"
+        )
+      );
+      const active =
+        candidates.find((el) => el.scrollTop > 2 && el.offsetParent !== null) ||
+        candidates.find((el) => el.scrollTop > 2);
+      if (active) {
+        active.scrollTo({ top: 0, behavior: "smooth" });
+      } else if (window.scrollY > 2) {
+        window.scrollTo({ top: 0, behavior: "smooth" });
+      }
+    };
+    window.addEventListener("astrorder:ios-network-change", onIOSNetworkChange);
+    window.addEventListener("astrorder:ios-resume", onIOSResume);
+    window.addEventListener("astrorder:ios-scroll-top", onIOSScrollTop);
+    return () => {
+      unsub();
+      window.removeEventListener("astrorder:ios-network-change", onIOSNetworkChange);
+      window.removeEventListener("astrorder:ios-resume", onIOSResume);
+      window.removeEventListener("astrorder:ios-scroll-top", onIOSScrollTop);
+    };
+  }, [authenticated, queryClient]);
   useEffect(() => {
     if (!authenticated) {
       useAstrorderStore.getState().setConnection("disconnected");
@@ -546,7 +618,15 @@ export function useEventStream(
                 },
               });
             }
-            void deliverBrowserNotification(notification);
+            const matchingApproval =
+              notification.kind === "approval_pending" && notification.target_id
+                ? store.approvals[notification.target_id]
+                : undefined;
+            const isQuestionApproval =
+              matchingApproval?.data?.method === "item/tool/requestUserInput";
+            void deliverBrowserNotification(notification, {
+              approvalMeta: isQuestionApproval ? null : undefined,
+            });
           }
         }
         const previousSessionStatus = event.agent_id && event.session_id
@@ -685,6 +765,34 @@ export function useEventStream(
             }
           }
         }
+        if (event.type === "desktop_control.user_aborted") {
+          const cooldownSec = Number(event.data.cooldown_sec || 30);
+          const message =
+            typeof event.data.message === "string" && event.data.message.trim()
+              ? event.data.message.trim()
+              : `检测到双击 Esc，已立即中止桌面操控并暂停交互 ${cooldownSec} 秒`;
+          const notice = {
+            cursor: event.cursor,
+            key: `desktop-control-abort:${Date.now()}`,
+            kind: "approval_pending" as const,
+            title: "已通过双击 Esc 退出电脑控制",
+            message,
+            agent_id: "desktop-control",
+            session_id: "emergency-stop",
+            created_at: new Date().toISOString(),
+          };
+          if (hasIslandNotificationHost()) {
+            pushIslandNotification(notice);
+          } else {
+            mantineNotifications.show({
+              id: "desktop-control-user-aborted",
+              title: notice.title,
+              message: notice.message,
+              color: "orange",
+              autoClose: 6000,
+            });
+          }
+        }
         if (event.type === "git.worktrees.changed" || event.type === "git.branch.changed") {
           void queryClient.invalidateQueries({ queryKey: ["astrorder", "git-worktrees"] });
           void queryClient.invalidateQueries({ queryKey: ["astrorder", "git-status"] });
@@ -769,6 +877,8 @@ export function useEventStream(
         }
         if (event.type === "noosphere.message.created" || event.type === "noosphere.message.read") {
           void queryClient.invalidateQueries({ queryKey: ["astrorder", "noosphere", "inbox"] });
+          void queryClient.invalidateQueries({ queryKey: ["astrorder", "noosphere", "sidebar-pulse"] });
+          void queryClient.invalidateQueries({ queryKey: ["astrorder", "noosphere", "overview"] });
           if (event.type === "noosphere.message.created") {
             const msgId = typeof event.data?.message_id === "string" ? event.data.message_id : "";
             // Proactive outreach IDs use msg_*; keep OS notifications strictly free of private body text.

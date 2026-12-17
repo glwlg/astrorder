@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type TouchEvent as ReactTouchEvent } from 'react'
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type TouchEvent as ReactTouchEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { IconArchive, IconArchiveOff, IconChevronDown, IconChevronRight, IconDotsVertical, IconPlus } from '@tabler/icons-react'
 import {
@@ -29,9 +29,9 @@ import { hapticFeedback } from './mobileGestures'
 type SessionMenu = { session: Session; x: number; y: number }
 type ProjectMenu = { project: ProjectGroup; x: number; y: number }
 
-export function MobileSessionDrawer({ groups, archivedSessions = [], pins, pinnedProjects, selectedKey, appearance, onSelect, onPin, onPinProject, onCreate, onRenameProject, onDeleteProject, onDeleteSession, onArchiveSession, onUnarchiveSession, onManageProjectDatabase, onCopyProjectPath, agents, onHandoffSession, onRenameSession, onCopySessionId, onForkSession, onForkWorktreeSession, isSearching, searchHits, searchLoading, onSelectSearchHit }: {
+export const MobileSessionDrawer = memo(function MobileSessionDrawer({ groups, archivedSessions = [], pins, pinnedProjects, selectedKey, appearance, onSelect, onPrefetchSession, onPin, onPinProject, onCreate, onRenameProject, onDeleteProject, onDeleteSession, onArchiveSession, onUnarchiveSession, onManageProjectDatabase, onCopyProjectPath, agents, onHandoffSession, onRenameSession, onCopySessionId, onForkSession, onForkWorktreeSession, isSearching, searchHits, searchLoading, onSelectSearchHit }: {
   groups: ProjectGroup[]; archivedSessions?: Session[]; pins: Record<string, boolean>; selectedKey: string; appearance: ProjectAppearanceMap
-  onSelect: (session: Session) => void; onPin: (session: Session) => void
+  onSelect: (session: Session) => void; onPrefetchSession?: (session: Session) => void; onPin: (session: Session) => void
   pinnedProjects: string[]; onPinProject: (project: ProjectGroup) => void
   onCreate?: (project: ProjectGroup) => void
   onRenameProject?: (project: ProjectGroup) => void
@@ -69,8 +69,15 @@ export function MobileSessionDrawer({ groups, archivedSessions = [], pins, pinne
   const hold = useRef<ReturnType<typeof setTimeout> | null>(null)
   const menuRef = useRef<HTMLDivElement>(null)
   const commands = useAstrorderStore(useShallow((state) => state.commands))
-  useAstrorderStore((state) => state.tasks)
-  useAstrorderStore((state) => state.liveActivityAt)
+  const sessionToGroupMap = useMemo(() => {
+    const map = new Map<string, ProjectGroup>()
+    for (const group of groups) {
+      for (const session of group.sessions) {
+        map.set(scopeKey(session.agent_id, session.id), group)
+      }
+    }
+    return map
+  }, [groups])
   const currentProjectKey =
     groups.find((group) => group.sessions.some((session) => scopeKey(session.agent_id, session.id) === selectedKey))?.key
     ?? groups[0]?.key
@@ -138,7 +145,7 @@ export function MobileSessionDrawer({ groups, archivedSessions = [], pins, pinne
     const title = displaySessionTitle(session)
     const activityStatus = sessionActivityStatus(session, commands)
     const isRunning = activityStatus === 'running'
-    const parentGroup = groups.find(g => g.sessions.some(s => s.id === session.id && s.agent_id === session.agent_id))
+    const parentGroup = sessionToGroupMap.get(key)
     const projectCustom = (parentGroup && appearance[parentGroup.key]) ||
       appearance[session.project_id || ''] ||
       (session.project_id ? appearance[`project:${session.project_id}`] : undefined)
@@ -161,7 +168,9 @@ export function MobileSessionDrawer({ groups, archivedSessions = [], pins, pinne
           event.preventDefault()
           openSessionMenu(session, event.clientX, event.clientY)
         }}
+        onPointerEnter={() => onPrefetchSession?.(session)}
         onTouchStart={(event: ReactTouchEvent<HTMLButtonElement>) => {
+          onPrefetchSession?.(session)
           cancelHold()
           suppressSelect.current = false
           const point = event.touches[0]
@@ -416,4 +425,4 @@ export function MobileSessionDrawer({ groups, archivedSessions = [], pins, pinne
       document.body,
     )}
   </div>
-}
+})

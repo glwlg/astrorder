@@ -7,6 +7,7 @@ import {
   Group,
   Paper,
   SegmentedControl,
+  Switch,
   Text,
   TextInput,
   Title,
@@ -28,12 +29,14 @@ import {
   THEME_APPEARANCE_PLUGIN_ID,
   THEME_PALETTE_PRESETS,
   THEME_ROLE_DESCRIPTORS,
+  applyOledDarkMode,
   applyThemePalette,
   deriveHarmonyFromPrimary,
   isDefaultThemePalette,
   normalizeHexColor,
   pickContrastInk,
   serializePaletteForPluginConfig,
+  useOledDarkMode,
   useThemePalette,
   type ThemeColorRole,
   type ThemePalette,
@@ -196,6 +199,7 @@ export function AppearanceSettingsPage({ embedded = false }: { embedded?: boolea
   registerBuiltinAppearancePlugins()
   const { colorScheme, setColorScheme } = useMantineColorScheme()
   const computedColorScheme = useComputedColorScheme('light')
+  const oledDark = useOledDarkMode()
   const palette = useThemePalette()
   const appearance = useAppearanceRegistry()
   const setPluginConfigPatch = usePluginSettingsStore((s) => s.setPluginConfigPatch)
@@ -340,6 +344,27 @@ export function AppearanceSettingsPage({ embedded = false }: { embedded?: boolea
             { value: 'dark', label: '深色' },
             { value: 'auto', label: '跟随系统' },
           ]}
+        />
+      </div>
+
+      {/* Row: OLED Pure-Black Dark Mode */}
+      <div className="st-setting-row">
+        <div className="st-setting-row-copy">
+          <div className="st-setting-row-title">OLED 纯黑深色</div>
+          <div className="st-setting-row-desc">
+            深色模式下采用 #000000 纯黑底色与微透毛玻璃顶栏，更适合 iPhone / OLED 屏夜间使用与省电
+          </div>
+        </div>
+        <Switch
+          aria-label="OLED 纯黑深色"
+          checked={oledDark}
+          onChange={(event) => {
+            const next = event.currentTarget.checked
+            applyOledDarkMode(next)
+            if (next && computedColorScheme !== 'dark' && colorScheme === 'light') {
+              setColorScheme('dark')
+            }
+          }}
         />
       </div>
 

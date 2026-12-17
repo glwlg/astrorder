@@ -27,6 +27,7 @@ import { realmAccentColor } from '../../noosphere/constellationLayout'
 import { buildLocalVoiceStreamUrl } from '../../chat/localVoiceStream'
 import { ChunkedTTSPlayer, splitTTSSentences } from '../../../utils/ttsPlayer'
 import { HolographicCoreCanvas, type HoloCoreMood } from './HolographicCoreCanvas'
+import { setIOSAudioKeepAlive, setIOSIdleTimerDisabled } from '../../../domain/iosBridge'
 import './mobileNoosphere.css'
 
 type MicState = 'idle' | 'starting' | 'live' | 'muted' | 'blocked' | 'unavailable'
@@ -138,6 +139,7 @@ export function MobileNoospherePage({ onExit, onOpenNoosphere }: MobileNoosphere
   const [exitHoldProgress, setExitHoldProgress] = useState(0)
   const [gateEnabled, setGateEnabled] = useState<boolean>(true)
   const [rejectFlash, setRejectFlash] = useState(false)
+  const [optimisticDismissedIds, setOptimisticDismissedIds] = useState<Record<string, boolean>>({})
   const [lastRejected, setLastRejected] = useState<{ score: number; reason: string; canEnroll: boolean } | null>(null)
   const lastRejectToastAtRef = useRef(0)
   const rejectFlashTimerRef = useRef<number | null>(null)
@@ -513,11 +515,22 @@ export function MobileNoospherePage({ onExit, onOpenNoosphere }: MobileNoosphere
   }, [awaitingReply, progressTick])
 
   const actPreFlightMutation = useMutation({
+    onMutate: (vars: {
+      pack: NoospherePreFlightPack
+      action: 'approve' | 'reject' | 'dispatch_fix' | 'dismiss'
+    }) => {
+      setOptimisticDismissedIds((prev) =>
+        prev[vars.pack.id] ? prev : { ...prev, [vars.pack.id]: true },
+      )
+    },
     mutationFn: async (vars: {
       pack: NoospherePreFlightPack
       action: 'approve' | 'reject' | 'dispatch_fix' | 'dismiss'
     }) => {
-      await api.actOnNoospherePreFlight(vars.pack.id, { action: vars.action })
+      const res = await api.actOnNoospherePreFlight(vars.pack.id, { action: vars.action })
+      if (res.execution_ok === false) {
+        throw new Error(res.pack.execution_error || '外部工具返回执行失败，请在全部记录中重试')
+      }
       if (vars.action === 'dispatch_fix') {
         await api.sendConciergeUtterance({
           text: `请立即处理预审异常「${vars.pack.title}」：${vars.pack.recommendation}`,
@@ -525,16 +538,19 @@ export function MobileNoospherePage({ onExit, onOpenNoosphere }: MobileNoosphere
           realm_id: vars.pack.realm_id || realmId,
         })
       }
+      return res
     },
     onSuccess: () => {
       invalidateAll()
       triggerPulse()
     },
-    onError: (err: Error) => {
+    onError: (err: Error, vars) => {
+      invalidateAll()
       notifications.show({
-        title: '预审操作失败',
-        message: err.message || '请稍后重试',
+        title: '审批执行失败 · 请前往全部记录重试',
+        message: `${vars.pack.title}：${err.message || '请稍后重试'}`,
         color: 'red',
+        autoClose: 8500,
       })
     },
   })
@@ -839,6 +855,32 @@ export function MobileNoospherePage({ onExit, onOpenNoosphere }: MobileNoosphere
     }
   }, [])
 
+  // Keep iOS screen awake, audio session active, and Dynamic Island / Lock Screen Now Playing updated
+  useEffect(() => {
+    const keepAwake = micState === 'live' || micState === 'starting' || isSpeakingOut || awaitingReply
+    const subtitle =
+      micState === 'muted'
+        ? '已静音'
+        : isSpeakingOut
+          ? '识海正在播报回复'
+          : awaitingReply
+            ? '识海正在思考…'
+            : '实时语音聆听中'
+    setIOSIdleTimerDisabled(keepAwake)
+    setIOSAudioKeepAlive(keepAwake, {
+      title: '星序 · 识海语音',
+      subtitle,
+      paused: micState === 'muted',
+    })
+  }, [awaitingReply, isSpeakingOut, micState])
+
+  useEffect(() => {
+    return () => {
+      setIOSIdleTimerDisabled(false)
+      setIOSAudioKeepAlive(false)
+    }
+  }, [])
+
   // Auto-start hands-free voiceprint-gated mic on open; resume iOS AudioContext on first touch
   useEffect(() => {
     mountedRef.current = true
@@ -994,6 +1036,22 @@ export function MobileNoospherePage({ onExit, onOpenNoosphere }: MobileNoosphere
     void startLiveMic()
   }, [micState, startLiveMic, stopLiveMic, triggerPulse])
 
+  // Allow Lock Screen / Dynamic Island / AirPods play-pause gestures to control Noosphere voice
+  useEffect(() => {
+    const onMediaCommand = (ev: Event) => {
+      const action = (ev as CustomEvent<{ action?: string }>).detail?.action
+      if (action === 'pause') {
+        if (micState === 'live' || micState === 'starting') toggleMic()
+      } else if (action === 'play') {
+        if (micState === 'muted' || micState === 'idle') toggleMic()
+      } else {
+        toggleMic()
+      }
+    }
+    window.addEventListener('astrorder:ios-media-command', onMediaCommand)
+    return () => window.removeEventListener('astrorder:ios-media-command', onMediaCommand)
+  }, [micState, toggleMic])
+
   const toggleVoiceprintGate = useCallback(() => {
     const next = !gateEnabledRef.current
     gateEnabledRef.current = next
@@ -1029,7 +1087,12 @@ export function MobileNoospherePage({ onExit, onOpenNoosphere }: MobileNoosphere
   const data = mobileStateQuery.data
   const state = data?.state
   const realms = (data?.realms || []).filter((r) => !r.archived)
-  const packs = data?.preflight_packs || []
+  const packs = (data?.preflight_packs || []).filter(
+    (p) =>
+      p.status === 'pending' &&
+      p.execution_status !== 'failed' &&
+      !optimisticDismissedIds[p.id],
+  )
   const briefs = data?.battle_briefs || []
   const dueDecisions = data?.due_decisions || []
   const topLoops = data?.top_loops || []
@@ -1353,7 +1416,6 @@ export function MobileNoospherePage({ onExit, onOpenNoosphere }: MobileNoosphere
                           <button
                             type="button"
                             className={`mnoo-dark-btn ${isDismiss ? '' : 'is-primary'}`}
-                            disabled={actPreFlightMutation.isPending}
                             onClick={() =>
                               actPreFlightMutation.mutate({
                                 pack,
@@ -1367,7 +1429,6 @@ export function MobileNoospherePage({ onExit, onOpenNoosphere }: MobileNoosphere
                           <button
                             type="button"
                             className="mnoo-dark-btn"
-                            disabled={actPreFlightMutation.isPending}
                             onClick={() =>
                               actPreFlightMutation.mutate({
                                 pack,

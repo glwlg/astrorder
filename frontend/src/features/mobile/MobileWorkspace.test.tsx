@@ -30,7 +30,7 @@ vi.mock('./mobileOutboxStorage', () => ({
   mobileOutboxStorage: { load: async () => memory.rows, save: async (rows: OutboxEntry[]) => { memory.rows = rows } },
   directOutboxStorage: { load: async () => memory.directRows, save: async (rows: OutboxEntry[]) => { memory.directRows = rows } },
 }))
-vi.mock('../../hooks/useAstrorderData', () => ({ useSessionResources: () => ({ visibleMessages: selectMessages(useAstrorderStore.getState(), 'inert', 'native-test'), messages: { fetchNextPage: vi.fn(), hasNextPage: false }, commands: { isSuccess: true }, tasks: { isSuccess: true } }) }))
+vi.mock('../../hooks/useAstrorderData', () => ({ prefetchSessionMessages: vi.fn(), useSessionResources: () => ({ visibleMessages: selectMessages(useAstrorderStore.getState(), 'inert', 'native-test'), messages: { fetchNextPage: vi.fn(), hasNextPage: false }, commands: { isSuccess: true }, tasks: { isSuccess: true } }) }))
 const session = { id: 'native-test', agent_id: 'inert', title: '隔离移动测试', workspace: null, status: 'idle' as const, updated_at: '2026-09-08T00:00:00Z' }
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
 function mount() {
@@ -1827,5 +1827,52 @@ describe('independent mobile composer', () => {
       useExtensionStore.getState().reset()
       registerBuiltinWorkspacePages()
     }
+  })
+
+  it('opens multi-image user messages as a navigable lightbox gallery and blocks edge drawer swipe while open', async () => {
+    useAstrorderStore.getState().mergeMessages(session.agent_id, session.id, [
+      {
+        id: 'multi-user-msg',
+        agent_id: session.agent_id,
+        session_id: session.id,
+        role: 'user',
+        kind: 'message',
+        text: '测试多图\n\n[Image attached at: /tmp/a.png]\n[Image attached at: /tmp/b.png]',
+        attachments: [],
+        created_at: session.updated_at,
+        command_id: null,
+        tool: null,
+      },
+    ])
+    const fetchMock = vi.fn(async () => new Response('png', { headers: { 'Content-Type': 'image/png' } }))
+    vi.stubGlobal('fetch', fetchMock)
+    vi.stubGlobal('URL', class extends URL {
+      static createObjectURL = vi.fn(() => 'blob:workspace-lightbox-img')
+      static revokeObjectURL = vi.fn()
+    })
+    mount()
+    const firstThumb = await screen.findByRole('button', { name: '查看图片：a.png' })
+    fireEvent.click(firstThumb)
+
+    expect(await screen.findByText('1 / 2')).toBeInTheDocument()
+    const nextBtn = screen.getByRole('button', { name: '下一张图片' })
+    const prevBtn = screen.getByRole('button', { name: '上一张图片' })
+    expect(prevBtn).toBeDisabled()
+    expect(nextBtn).not.toBeDisabled()
+
+    fireEvent.click(nextBtn)
+    expect(await screen.findByText('2 / 2')).toBeInTheDocument()
+    expect(nextBtn).toBeDisabled()
+    expect(prevBtn).not.toBeDisabled()
+
+    // Left-edge swipe while lightbox is open must not open the session drawer behind it.
+    const workspace = document.querySelector('.mobile-workspace') as HTMLElement
+    fireEvent.touchStart(workspace, { touches: [{ clientX: 12, clientY: 400 }] })
+    fireEvent.touchMove(workspace, { touches: [{ clientX: 140, clientY: 404 }] })
+    fireEvent.touchEnd(workspace, { changedTouches: [{ clientX: 140, clientY: 404 }] })
+    expect(screen.queryByRole('dialog', { name: '会话列表' })).not.toBeInTheDocument()
+
+    fireEvent.click(prevBtn)
+    expect(await screen.findByText('1 / 2')).toBeInTheDocument()
   })
 })

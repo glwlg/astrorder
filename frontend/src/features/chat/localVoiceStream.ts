@@ -12,6 +12,14 @@ export interface LocalVoiceStreamCallbacks {
   onError: (message: string) => void
 }
 
+export interface LocalVoiceStreamOptions {
+  preResolvedToken?: string | null
+  readyTimeoutMs?: number
+}
+
+const MAX_PRE_READY_FRAMES = 120
+const DEFAULT_READY_TIMEOUT_MS = 8000
+
 export function buildLocalVoiceStreamUrl(
   tokenOverride?: string | null,
   extraParams?: Record<string, string | number | boolean | undefined>,
@@ -59,75 +67,114 @@ export function downsampleToPcm16(input: Float32Array, inputRate: number): Int16
 export async function startLocalVoiceStream(
   media: MediaStream,
   callbacks: LocalVoiceStreamCallbacks,
+  options?: LocalVoiceStreamOptions,
 ): Promise<LocalVoiceStreamController> {
   const AudioContextClass = window.AudioContext || (window as typeof window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
   if (!AudioContextClass || typeof WebSocket === 'undefined') throw new Error('当前浏览器不支持本地流式听写。')
 
-  const wsToken = await resolveWsAuthToken()
-  const socket = new WebSocket(buildLocalVoiceStreamUrl(wsToken))
-  socket.binaryType = 'arraybuffer'
   const context = new AudioContextClass()
+  if (context.state === 'suspended') {
+    void context.resume().catch(() => {})
+  }
   const source = context.createMediaStreamSource(media)
   const processor = context.createScriptProcessor(4096, 1, 1)
   const mute = context.createGain()
   mute.gain.value = 0
+
   let ready = false
   let closed = false
   let audioDisposed = false
+  let stopPending = false
+  let socket: WebSocket | null = null
+  let readyTimer: ReturnType<typeof setTimeout> | null = null
+  const pendingFrames: ArrayBuffer[] = []
+
+  const clearReadyTimer = () => {
+    if (readyTimer !== null) {
+      clearTimeout(readyTimer)
+      readyTimer = null
+    }
+  }
 
   const disposeAudio = () => {
     if (audioDisposed) return
     audioDisposed = true
     processor.onaudioprocess = null
-    processor.disconnect()
-    source.disconnect()
-    mute.disconnect()
+    try { processor.disconnect() } catch {}
+    try { source.disconnect() } catch {}
+    try { mute.disconnect() } catch {}
     media.getTracks().forEach(track => track.stop())
-    void context.close()
+    try { void context.close() } catch {}
   }
+
   const finish = () => {
     if (closed) return
     closed = true
+    clearReadyTimer()
+    pendingFrames.length = 0
     disposeAudio()
-    socket.close(1000)
+    try { socket?.close(1000) } catch {}
   }
 
+  const fail = (message: string) => {
+    if (closed) return
+    finish()
+    callbacks.onError(message)
+  }
+
+  // Start capturing immediately into a bounded ring buffer so the user can speak right away
+  // without losing the first 1-2 seconds while WebSocket / STT sidecar finishes handshaking.
   processor.onaudioprocess = event => {
-    if (!ready || socket.readyState !== WebSocket.OPEN) return
+    if (closed || audioDisposed) return
     const pcm = downsampleToPcm16(event.inputBuffer.getChannelData(0), context.sampleRate)
-    if (pcm.byteLength) socket.send(pcm.buffer as ArrayBuffer)
+    if (!pcm.byteLength) return
+    const copy = pcm.buffer.slice(pcm.byteOffset, pcm.byteOffset + pcm.byteLength) as ArrayBuffer
+    if (ready && socket && socket.readyState === WebSocket.OPEN) {
+      try { socket.send(copy) } catch {}
+      return
+    }
+    if (pendingFrames.length >= MAX_PRE_READY_FRAMES) {
+      pendingFrames.shift()
+    }
+    pendingFrames.push(copy)
   }
   source.connect(processor)
   processor.connect(mute)
   mute.connect(context.destination)
 
-  return await new Promise<LocalVoiceStreamController>((resolve, reject) => {
-    const fail = (message: string, initial = false) => {
-      if (closed) return
-      finish()
-      if (initial) reject(new Error(message))
-      else callbacks.onError(message)
+  const connectSocket = (wsToken: string | null) => {
+    if (closed) return
+    const ws = new WebSocket(buildLocalVoiceStreamUrl(wsToken))
+    ws.binaryType = 'arraybuffer'
+    socket = ws
+
+    const timeoutMs = options?.readyTimeoutMs ?? DEFAULT_READY_TIMEOUT_MS
+    readyTimer = setTimeout(() => {
+      if (!ready && !closed) {
+        fail('本地流式听写连接超时，请重试。')
+      }
+    }, timeoutMs)
+
+    ws.onerror = () => fail('无法连接本地流式听写服务。')
+    ws.onclose = () => {
+      if (!closed) fail('本地流式听写连接已断开。')
     }
-    socket.onerror = () => fail('无法连接本地流式听写服务。', !ready)
-    socket.onclose = () => {
-      if (!closed) fail('本地流式听写连接已断开。', !ready)
-    }
-    socket.onmessage = event => {
+    ws.onmessage = event => {
       let message: { type?: string; text?: string; message?: string }
       try { message = JSON.parse(String(event.data)) as typeof message } catch { return }
       if (message.type === 'ready') {
         ready = true
-        resolve({
-          stop: () => {
-            disposeAudio()
-            if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'stop' }))
-          },
-          cancel: () => {
-            finish()
-            if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'cancel' }))
-            socket.close(1000)
-          },
-        })
+        clearReadyTimer()
+        if (ws.readyState === WebSocket.OPEN) {
+          for (const frame of pendingFrames) {
+            try { ws.send(frame) } catch {}
+          }
+          pendingFrames.length = 0
+          if (stopPending) {
+            stopPending = false
+            try { ws.send(JSON.stringify({ type: 'stop' })) } catch {}
+          }
+        }
       } else if (message.type === 'transcript' && typeof message.text === 'string') {
         callbacks.onTranscript(message.text)
       } else if (message.type === 'done') {
@@ -137,5 +184,34 @@ export async function startLocalVoiceStream(
         fail(message.message || '本地流式听写失败。')
       }
     }
-  })
+  }
+
+  if (options && 'preResolvedToken' in options) {
+    connectSocket(options.preResolvedToken ?? null)
+  } else {
+    void resolveWsAuthToken()
+      .then(token => connectSocket(token))
+      .catch(() => connectSocket(null))
+  }
+
+  return {
+    stop: () => {
+      if (closed) return
+      disposeAudio()
+      if (ready && socket && socket.readyState === WebSocket.OPEN) {
+        try { socket.send(JSON.stringify({ type: 'stop' })) } catch {}
+      } else {
+        stopPending = true
+      }
+    },
+    cancel: () => {
+      if (closed) return
+      const activeWs = socket
+      finish()
+      if (activeWs && activeWs.readyState === WebSocket.OPEN) {
+        try { activeWs.send(JSON.stringify({ type: 'cancel' })) } catch {}
+        try { activeWs.close(1000) } catch {}
+      }
+    },
+  }
 }

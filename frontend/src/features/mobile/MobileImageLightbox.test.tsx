@@ -1,4 +1,5 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { useState } from 'react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MobileImageLightbox } from './MobileImageLightbox'
 
@@ -16,7 +17,9 @@ function dispatchPointer(
   })
   Object.defineProperty(event, 'pointerId', { value: init.pointerId })
   Object.defineProperty(event, 'pointerType', { value: init.pointerType ?? 'touch' })
-  target.dispatchEvent(event)
+  act(() => {
+    target.dispatchEvent(event)
+  })
 }
 
 describe('MobileImageLightbox', () => {
@@ -142,5 +145,79 @@ describe('MobileImageLightbox', () => {
     expect(onIndexChange).toHaveBeenCalledWith(2)
     fireEvent.keyDown(window, { key: 'ArrowLeft' })
     expect(onIndexChange).toHaveBeenCalledWith(0)
+  })
+
+  it('switches images via prev/next buttons, horizontal swipe, and supports vertical pull-down dismiss in controlled mode', () => {
+    const images = [
+      'data:image/png;base64,AAA=',
+      'data:image/png;base64,BBB=',
+      'data:image/png;base64,CCC=',
+    ]
+    const onClose = vi.fn()
+    function ControlledHarness() {
+      const [index, setIndex] = useState(0)
+      return <MobileImageLightbox images={images} index={index} onIndexChange={setIndex} onClose={onClose} />
+    }
+    render(<ControlledHarness />)
+
+    const prevBtn = screen.getByRole('button', { name: '上一张图片' })
+    const nextBtn = screen.getByRole('button', { name: '下一张图片' })
+    expect(screen.getByText('1 / 3')).toBeInTheDocument()
+    expect(prevBtn).toBeDisabled()
+    expect(nextBtn).not.toBeDisabled()
+    expect(screen.getByRole('img', { name: '图片预览' })).toHaveAttribute('src', images[0])
+
+    // Click next button -> 2 / 3 -> 3 / 3
+    fireEvent.click(nextBtn)
+    expect(screen.getByText('2 / 3')).toBeInTheDocument()
+    expect(screen.getByRole('img', { name: '图片预览' })).toHaveAttribute('src', images[1])
+    expect(prevBtn).not.toBeDisabled()
+
+    fireEvent.click(nextBtn)
+    expect(screen.getByText('3 / 3')).toBeInTheDocument()
+    expect(screen.getByRole('img', { name: '图片预览' })).toHaveAttribute('src', images[2])
+    expect(nextBtn).toBeDisabled()
+
+    // Click prev button -> 2 / 3
+    fireEvent.click(prevBtn)
+    expect(screen.getByText('2 / 3')).toBeInTheDocument()
+    expect(screen.getByRole('img', { name: '图片预览' })).toHaveAttribute('src', images[1])
+
+    // Swipe right at 1x -> 1 / 3
+    const stage = document.querySelector('.m-lightbox-stage') as HTMLElement
+    dispatchPointer(stage, 'pointerdown', { pointerId: 1, clientX: 120, clientY: 320 })
+    dispatchPointer(stage, 'pointermove', { pointerId: 1, clientX: 210, clientY: 326 })
+    dispatchPointer(stage, 'pointerup', { pointerId: 1, clientX: 210, clientY: 326 })
+    expect(screen.getByText('1 / 3')).toBeInTheDocument()
+    expect(screen.getByRole('img', { name: '图片预览' })).toHaveAttribute('src', images[0])
+
+    // Pull down at 1x -> closes cleanly
+    dispatchPointer(stage, 'pointerdown', { pointerId: 2, clientX: 200, clientY: 220 })
+    dispatchPointer(stage, 'pointermove', { pointerId: 2, clientX: 204, clientY: 360 })
+    dispatchPointer(stage, 'pointerup', { pointerId: 2, clientX: 204, clientY: 360 })
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('starts at matching src index and preserves navigation across rerenders in uncontrolled mode', () => {
+    const images = [
+      'data:image/png;base64,AAA=',
+      'data:image/png;base64,BBB=',
+      'data:image/png;base64,CCC=',
+    ]
+    const { rerender } = render(
+      <MobileImageLightbox src={images[1]} images={[...images]} onClose={vi.fn()} />,
+    )
+
+    expect(screen.getByText('2 / 3')).toBeInTheDocument()
+    expect(screen.getByRole('img', { name: '图片预览' })).toHaveAttribute('src', images[1])
+
+    fireEvent.click(screen.getByRole('button', { name: '下一张图片' }))
+    expect(screen.getByText('3 / 3')).toBeInTheDocument()
+    expect(screen.getByRole('img', { name: '图片预览' })).toHaveAttribute('src', images[2])
+
+    // Fresh array reference with identical URLs should not reset active index.
+    rerender(<MobileImageLightbox src={images[1]} images={[...images]} onClose={vi.fn()} />)
+    expect(screen.getByText('3 / 3')).toBeInTheDocument()
+    expect(screen.getByRole('img', { name: '图片预览' })).toHaveAttribute('src', images[2])
   })
 })
