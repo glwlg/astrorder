@@ -790,12 +790,15 @@
   color: var(--astr-text);
 }
 
-/* Fresh-context composer matching native .composer-card surface */
+/* Fresh-context composer matching native .composer-card surface & optical alignment */
 .nuh-fresh-composer {
   position: relative;
   z-index: 6;
-  width: min(calc(100% - 64px), var(--astr-reading-width, 1280px));
+  box-sizing: border-box;
+  width: min(calc(100% - 48px), var(--astr-reading-width, 1280px));
   margin: 0 auto var(--composer-bottom, 24px);
+  margin-inline-start: auto;
+  margin-inline-end: calc((100cqi - min(calc(100cqi - 48px), var(--astr-reading-width, 1280px))) / 2 + var(--astr-optical-shift, 0px));
   padding: 12px 14px 10px;
   border-radius: 16px;
   border: 1px solid color-mix(in oklab, var(--astr-border) 92%, transparent);
@@ -807,6 +810,12 @@
   transition: border-color 140ms ease, box-shadow 140ms ease;
 }
 
+@supports not (width: 1cqi) {
+  .nuh-fresh-composer {
+    margin-inline: auto;
+  }
+}
+
 .nuh-fresh-composer:focus-within {
   border-color: color-mix(in oklab, var(--astr-indigo, #4f6bff) 48%, var(--astr-border));
   box-shadow: 0 6px 24px color-mix(in oklab, var(--astr-indigo, #4f6bff) 8%, rgb(24 23 19 / 8%));
@@ -815,6 +824,7 @@
 .nuh-workbench.is-mobile .nuh-fresh-composer {
   width: calc(100% - 24px);
   margin: 0 auto 12px;
+  margin-inline: auto;
   border-radius: 14px;
 }
 
@@ -863,17 +873,25 @@
 
 .nuh-fresh-textarea {
   width: 100%;
+  box-sizing: border-box;
   min-height: 40px;
   max-height: 200px;
   padding: 2px 4px;
   border: 0;
   outline: none;
+  box-shadow: none;
   resize: none;
   background: transparent;
   color: var(--astr-text);
   font-family: var(--astr-session-font, inherit);
   font-size: 14px;
   line-height: 1.6;
+}
+
+.nuh-fresh-textarea:focus,
+.nuh-fresh-textarea:focus-visible {
+  outline: none;
+  box-shadow: none;
 }
 
 .nuh-fresh-textarea::placeholder {
@@ -890,7 +908,9 @@
 .nuh-fresh-left {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
+  min-width: 0;
 }
 
 .nuh-fresh-agent-tag {

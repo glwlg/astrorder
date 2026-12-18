@@ -1471,4 +1471,56 @@ describe('NoosphereUnifiedHome', () => {
     expect(createSpy).not.toHaveBeenCalled()
     expect(await screen.findByText(/已记下惦记：核对供应商报价/)).toBeInTheDocument()
   })
+
+  it('lets users pick model and effort in fresh Noosphere composer and passes them to createSession', async () => {
+    const codexAgent = Object.values(agents).find((a) => a.kind === 'codex')!
+    vi.spyOn(api, 'getSessions').mockResolvedValue({ items: [{ ...sessionTailAgy, id: 'probe-1', agent_id: codexAgent.id }] })
+    vi.spyOn(api, 'getSessionModels').mockResolvedValue({
+      items: [
+        { provider: 'magpie', model: 'group/gl-max', label: 'magpie · group/gl-max' },
+        { provider: 'magpie', model: 'group/pro', label: 'magpie · group/pro' },
+      ],
+    })
+    const createSpy = vi.spyOn(api, 'createSession').mockResolvedValue({ ...sessionTailAgy, id: 'fresh-new-1', agent_id: codexAgent.id })
+    vi.spyOn(api, 'createCommand').mockImplementation(async (payload) => ({
+      ...payload,
+      state: 'accepted',
+      attachments: [],
+      created_at: '2026-12-08T02:10:01Z',
+      error: null,
+    }))
+
+    wrap(
+      <NoosphereUnifiedHome
+        concierge={{
+          ...boundConcierge,
+          steward_session_key: '',
+          active_realm_id: 'realm_work',
+          settings: { ...boundConcierge.settings, bound_agent_id: codexAgent.id },
+        }}
+        sessions={[]}
+        agents={agents}
+      />,
+    )
+
+    const modelSelect = await screen.findByTestId('nuh-fresh-model-select')
+    fireEvent.change(modelSelect, { target: { value: JSON.stringify(['magpie', 'group/gl-max']) } })
+    const effortSelect = await screen.findByTestId('nuh-fresh-effort-select')
+    fireEvent.change(effortSelect, { target: { value: 'max' } })
+
+    const textarea = await screen.findByRole('textbox')
+    fireEvent.change(textarea, { target: { value: '梳理可信空间三层证书结论' } })
+    fireEvent.submit(textarea.closest('form')!)
+
+    await waitFor(() =>
+      expect(createSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          agent_id: codexAgent.id,
+          provider: 'magpie',
+          model: 'group/gl-max',
+          effort: 'max',
+        }),
+      ),
+    )
+  })
 })

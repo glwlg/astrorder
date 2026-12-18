@@ -100,7 +100,7 @@ func parseStringListValue(raw any, fieldName string) ([]string, error) {
 	}
 }
 
-func (h *Handler) findRecommendedCodexAgent(ctx context.Context, preferredConnID, preferredSourceID string) (map[string]any, string) {
+func (h *Handler) findRecommendedMaskedAgent(ctx context.Context, govCfg store.ProjectGovernanceConfig, preferredConnID, preferredSourceID string) (map[string]any, string) {
 	agents, err := h.currentAgents(ctx)
 	if err != nil || len(agents) == 0 {
 		return nil, ""
@@ -115,17 +115,17 @@ func (h *Handler) findRecommendedCodexAgent(ctx context.Context, preferredConnID
 	var cands []candidate
 	for _, a := range agents {
 		kind, _ := a["kind"].(string)
-		if !isCodexAgentKind(kind) {
-			continue
-		}
 		aid, _ := a["id"].(string)
-		if strings.TrimSpace(aid) == "" {
+		if strings.TrimSpace(aid) == "" || !govCfg.IsAgentMasked(aid, kind) {
 			continue
 		}
 		aConn, _ := a["connection_id"].(string)
 		aSource, _ := a["source_id"].(string)
 		status, _ := a["status"].(string)
 		score := 0
+		if govCfg.AgentMasked[aid] {
+			score += 20
+		}
 		if store.MachineScope(aConn, aSource) == wantScope {
 			score += 100
 		}
@@ -494,6 +494,7 @@ func (h *Handler) evaluateDelegationGovernance(
 	ctx context.Context,
 	projectRef string,
 	targetAgent map[string]any,
+	targetModel string,
 	callerAgentID string,
 	callerConnID string,
 	workspace string,
@@ -535,14 +536,14 @@ func (h *Handler) evaluateDelegationGovernance(
 		prefSource = callerAgentID
 	}
 
-	// P1-5: High-sensitivity routing / blocking guardrail
+	// P1-5: High-sensitivity routing / blocking guardrail (recognizes both masked agents & self-hosted models)
 	if eval.Hit {
-		recAgent, recID := h.findRecommendedCodexAgent(ctx, prefConn, prefSource)
+		recAgent, recID := h.findRecommendedMaskedAgent(ctx, govCfg, prefConn, prefSource)
 		if chosenAgent == nil {
 			if recAgent == nil || recID == "" {
 				return out, nil, "", NewAgentApiError(
 					"sensitivity_blocked",
-					fmt.Sprintf("命中高敏规则 [%s]，需自动路由至走脱敏网关的 codex Agent，但当前未找到可用的 codex Agent。", strings.Join(eval.MatchedRules, ", ")),
+					fmt.Sprintf("命中高敏规则 [%s]，需自动路由至走脱敏网关的 Agent，但当前未找到可用的脱敏通道 Agent。", strings.Join(eval.MatchedRules, ", ")),
 				)
 			}
 			chosenAgent = recAgent
@@ -550,14 +551,15 @@ func (h *Handler) evaluateDelegationGovernance(
 			out.AutoRoutedAgent = true
 		} else {
 			targetKind, _ := chosenAgent["kind"].(string)
-			if !isCodexAgentKind(targetKind) && !allowNonMasked {
-				suggestion := "请先配置走脱敏网关的 codex Agent"
+			trust := govCfg.ChannelTrust(chosenAgentID, targetKind, targetModel)
+			if trust == "external" && !allowNonMasked {
+				suggestion := "请先配置走脱敏网关的 Agent 或自建模型"
 				if recID != "" {
-					suggestion = fmt.Sprintf("建议改派脱敏网关 Agent '%s'（或省略 --agent-id 自动路由至 codex）", recID)
+					suggestion = fmt.Sprintf("建议改派脱敏网关 Agent '%s'（或指定已标记的自建模型 / 省略 --agent-id 自动路由）", recID)
 				}
 				return out, nil, "", NewAgentApiError(
 					"sensitivity_blocked",
-					fmt.Sprintf("高敏脱敏网关护栏已阻断：命中规则 [%s]，目标 Agent '%s' (%s) 不经过脱敏网关。%s；如确需放行，请显式传入 --allow-non-masked。", strings.Join(eval.MatchedRules, ", "), chosenAgentID, targetKind, suggestion),
+					fmt.Sprintf("高敏脱敏网关护栏已阻断：命中规则 [%s]，目标 Agent '%s' (%s) 未标记脱敏网关且未使用自建模型。%s；如确需放行，请显式传入 --allow-non-masked。", strings.Join(eval.MatchedRules, ", "), chosenAgentID, targetKind, suggestion),
 				)
 			}
 		}
@@ -600,6 +602,8 @@ func (h *Handler) invokeGovernanceGet(ctx context.Context, payload map[string]an
 		"project_shared_profiles":  cfg.ProjectSharedProfiles,
 		"tag_shared_profiles":      cfg.TagSharedProfiles,
 		"shared_profile_max_chars": cfg.SharedProfileMaxChars,
+		"agent_masked":             cfg.AgentMasked,
+		"self_hosted_models":       cfg.SelfHostedModels,
 	}, nil
 }
 
@@ -701,6 +705,34 @@ func (h *Handler) invokeGovernanceUpdate(ctx context.Context, payload map[string
 		changed = true
 	}
 
+	if rawMasked, exists := payload["agent_masked"]; exists && rawMasked != nil {
+		m, ok := rawMasked.(map[string]any)
+		if !ok {
+			return nil, NewAgentApiError("invalid_input", "agent_masked must be an object mapping agent_id to boolean")
+		}
+		next := make(map[string]bool, len(m))
+		for k, v := range m {
+			b, ok := parseLooseBool(v)
+			if !ok {
+				return nil, NewAgentApiError("invalid_input", "agent_masked values must be booleans")
+			}
+			if ck := strings.TrimSpace(k); ck != "" {
+				next[ck] = b
+			}
+		}
+		cfg.AgentMasked = next
+		changed = true
+	}
+
+	if rawSelfModels, exists := payload["self_hosted_models"]; exists {
+		models, err := parseStringListValue(rawSelfModels, "self_hosted_models")
+		if err != nil {
+			return nil, NewAgentApiError("invalid_input", err.Error())
+		}
+		cfg.SelfHostedModels = store.NormalizeSensitivityRules(models)
+		changed = true
+	}
+
 	if !changed {
 		return nil, NewAgentApiError("invalid_input", "at least one governance field is required")
 	}
@@ -716,5 +748,7 @@ func (h *Handler) invokeGovernanceUpdate(ctx context.Context, payload map[string
 		"project_shared_profiles":  saved.ProjectSharedProfiles,
 		"tag_shared_profiles":      saved.TagSharedProfiles,
 		"shared_profile_max_chars": saved.SharedProfileMaxChars,
+		"agent_masked":             saved.AgentMasked,
+		"self_hosted_models":       saved.SelfHostedModels,
 	}, nil
 }

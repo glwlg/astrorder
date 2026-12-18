@@ -301,6 +301,41 @@ func TestPhase2SharedProfilePackAndHighSensitivityGuardrail(t *testing.T) {
 	if resOverride["sensitivity"] != "high" {
 		t.Fatalf("expected sensitivity=high even when overridden, got %+v", resOverride)
 	}
+
+	// 6. Channel trust tags: self_hosted_models and agent_masked allow high-sensitivity tasks without allow_non_masked
+	if _, err := st.UpsertAgent(ctx, map[string]any{
+		"id": "local-hermes", "name": "Local Hermes", "kind": "hermes", "status": "ready", "updated_at": time.Now().UTC().Format(time.RFC3339),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.Invoke(ctx, "governance.update", map[string]any{
+		"agent_masked":       map[string]any{"local-codex": true, "local-antigravity": false},
+		"self_hosted_models": []string{"group/gl-max"},
+	}); err != nil {
+		t.Fatalf("governance.update channel tags: %v", err)
+	}
+	// Self-hosted model permits high-sensitivity delegation on Hermes without allow_non_masked
+	if _, err := h.Invoke(ctx, "sessions.delegate", map[string]any{
+		"operation_id": "op-sens-self-hosted-1",
+		"agent_id":     "local-hermes",
+		"model":        "group/gl-max",
+		"project":      "可信空间",
+		"prompt":       "请审阅这份保密协议条款",
+		"caller":       caller,
+	}); err != nil {
+		t.Fatalf("expected self-hosted model group/gl-max to pass high-sensitivity guardrail, got: %v", err)
+	}
+	// External model on Hermes (not marked masked) still blocked
+	if _, err := h.Invoke(ctx, "sessions.delegate", map[string]any{
+		"operation_id": "op-sens-hermes-ext-1",
+		"agent_id":     "local-hermes",
+		"model":        "group/pro",
+		"project":      "可信空间",
+		"prompt":       "请审阅这份保密协议条款",
+		"caller":       caller,
+	}); err == nil {
+		t.Fatal("expected external model on unmasked hermes to be blocked by high-sensitivity guardrail")
+	}
 }
 
 func TestPhase2TodoDecisionCalibrationFeedbackAndHTTP(t *testing.T) {

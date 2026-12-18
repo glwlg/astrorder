@@ -38,6 +38,7 @@ type selfSession struct {
 	Model           string            `json:"model,omitempty"`
 	Preview         string            `json:"preview,omitempty"`
 	AvailableAgents []selfAgentOption `json:"available_agents,omitempty"`
+	ChannelTags     *selfChannelTags  `json:"channel_tags,omitempty"`
 	Activity        *selfActivity     `json:"activity,omitempty"`
 	attention    selfAttention
 	attentionRaw string
@@ -59,32 +60,43 @@ type selfReflection struct {
 	Model         string `json:"model,omitempty"`
 }
 
+const (
+	defaultDailyTokenBudget int64 = 100_000_000
+	minDailyTokenBudget     int64 = 1_000_000
+	maxDailyTokenBudget     int64 = 2_000_000_000
+)
+
 type selfAction struct {
 	flowRealm     string
 	AgentID       string   `json:"agent_id"`
 	AgentProvider string   `json:"agent_provider"`
 	AgentModel    string   `json:"agent_model"`
 	AgentEffort   string   `json:"agent_effort"`
-	ApprovalMode  string   `json:"approval_mode"`
+	ApprovalMode     string                `json:"approval_mode"`
+	TokenBudget      int64                 `json:"daily_token_budget"`
+	DelegationRoutes []selfDelegationRoute `json:"delegation_routes"`
+	AgentMasked      map[string]bool       `json:"agent_masked"`
+	SelfHostedModels []string              `json:"self_hosted_models"`
+	Immediate        bool                  `json:"immediate"`
 	PublicQuery   string   `json:"public_query"`
-	AgentSession string   `json:"agent_session"`
-	Senses       []string `json:"senses"`
-	GoalRef      string   `json:"goal_ref"`
-	Feedback     string   `json:"feedback"`
-	Correction   string   `json:"correction"`
-	Page         string   `json:"page"`
-	ArtifactID   string   `json:"artifact_id"`
-	Action       string   `json:"action"`
-	Revision     *int     `json:"revision"`
-	Realms       []string `json:"realm_ids"`
-	Preview      string   `json:"preview"`
-	Limit        int      `json:"daily_limit"`
-	Unmetered    bool     `json:"unmetered"`
-	Topic        string   `json:"topic"`
-	TopicID      string   `json:"topic_id"`
-	MessageID    string   `json:"message_id"`
-	Hours        int      `json:"hours"`
-	RealmID      string   `json:"realm_id"`
+	AgentSession  string   `json:"agent_session"`
+	Senses        []string `json:"senses"`
+	GoalRef       string   `json:"goal_ref"`
+	Feedback      string   `json:"feedback"`
+	Correction    string   `json:"correction"`
+	Page          string   `json:"page"`
+	ArtifactID    string   `json:"artifact_id"`
+	Action        string   `json:"action"`
+	Revision      *int     `json:"revision"`
+	Realms        []string `json:"realm_ids"`
+	Preview       string   `json:"preview"`
+	Limit         int      `json:"daily_limit"`
+	Unmetered     bool     `json:"unmetered"`
+	Topic         string   `json:"topic"`
+	TopicID       string   `json:"topic_id"`
+	MessageID     string   `json:"message_id"`
+	Hours         int      `json:"hours"`
+	RealmID       string   `json:"realm_id"`
 }
 
 var errSelfConflict = errors.New("心室状态或资料已变化，请刷新后重试")
@@ -98,6 +110,8 @@ const selfIdentityGuide = `# 识海 · 心室
 
 const selfGuide = selfIdentityGuide + `这里只做只读思考，不使用工具，不改写身份、记忆或项目，不对外发送消息。
 `
+
+const selfGuideHeader = "# 识海 · 心室\n"
 
 // No user data in the workspace guide. Never adopt an unrelated directory.
 func (r *Repository) ensureSelfWorkspace() error {
@@ -136,10 +150,10 @@ func (r *Repository) ensureSelfWorkspace() error {
 		}
 	} else {
 		info, err := ws.Lstat(guide)
-		if err != nil || !info.Mode().IsRegular() || info.Size() != int64(len(selfGuide)) {
+		if err != nil || !info.Mode().IsRegular() || info.Size() > 16384 {
 			return errors.New("非托管心室目录")
 		}
-		if text, err := ws.ReadFile(guide); err != nil || string(text) != selfGuide {
+		if text, err := ws.ReadFile(guide); err != nil || !strings.HasPrefix(string(text), selfGuideHeader) {
 			return errors.New("心室指引不匹配")
 		}
 	}
@@ -152,6 +166,29 @@ func (r *Repository) ensureSelfWorkspace() error {
 		}
 	}
 	return nil
+}
+
+func (r *Repository) writeLocalSelfGuide(content string) error {
+	if err := r.ensureSelfWorkspace(); err != nil {
+		return err
+	}
+	_, dir := r.workspaceRuntime()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	ws, err := root.OpenRoot("noosphere-self")
+	if err != nil {
+		return err
+	}
+	defer ws.Close()
+	f, err := ws.OpenFile("AGENTS.md", os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	_, writeErr := f.WriteString(content)
+	return errors.Join(writeErr, f.Close())
 }
 
 func (r *Repository) loadSelf(ctx context.Context) (selfSession, error) {
@@ -171,12 +208,35 @@ func (r *Repository) loadSelf(ctx context.Context) (selfSession, error) {
 	if err := json.Unmarshal([]byte(s.attentionRaw), &s.attention); err != nil {
 		return s, err
 	}
-	err = json.Unmarshal([]byte(reflection), &s.Reflection)
+	if strings.TrimSpace(reflection) != "" {
+		err = json.Unmarshal([]byte(reflection), &s.Reflection)
+	}
 	return s, err
 }
 
-func (r *Repository) shareableSelfSource(ctx context.Context, realm Realm) bool {
-	return !realm.Archived && realm.ID != "" && realm.Isolation == "shared" && realm.Sensitivity == "normal" && !RealmRequiresSensitivityGuard(ctx, r.store, &realm, "")
+func (r *Repository) selfBrainIsSelfHosted(ctx context.Context, s *selfSession) bool {
+	if r == nil || r.store == nil || s == nil {
+		return false
+	}
+	model := strings.TrimSpace(s.attention.AgentModel)
+	if model == "" {
+		return false
+	}
+	govCfg, err := r.store.ReadProjectGovernance(ctx)
+	if err != nil {
+		return false
+	}
+	return govCfg.IsModelSelfHosted(model)
+}
+
+func (r *Repository) shareableSelfSource(ctx context.Context, realm Realm, allowSelfHosted bool) bool {
+	if realm.Archived || realm.ID == "" {
+		return false
+	}
+	if allowSelfHosted {
+		return true
+	}
+	return realm.Isolation == "shared" && realm.Sensitivity == "normal" && !RealmRequiresSensitivityGuard(ctx, r.store, &realm, "")
 }
 
 func (r *Repository) selfSources(ctx context.Context, s *selfSession) error {
@@ -185,9 +245,10 @@ func (r *Repository) selfSources(ctx context.Context, s *selfSession) error {
 	if err != nil {
 		return err
 	}
+	allowSelfHosted := r.selfBrainIsSelfHosted(ctx, s)
 	s.realmList = realms
 	for _, realm := range realms {
-		if r.shareableSelfSource(ctx, realm) {
+		if r.shareableSelfSource(ctx, realm, allowSelfHosted) {
 			s.Sources[realm.ID] = realm.Name
 		}
 	}
@@ -427,11 +488,13 @@ func (h *Handler) handleSelf(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	s.AvailableAgents = h.repo.listAvailableSelfAgents(ctx)
+	s.ChannelTags = h.repo.readSelfChannelTags(ctx)
 	if s.Generation > 0 {
 		if !s.Paused && !s.Stale {
 			h.repo.selfModel(ctx, &s)
 		}
 		s.Activity = s.attention.view(h.repo.now(), s.scopeLost)
+		h.repo.populateSelfRuntimeUsage(ctx, s.Activity, &s.attention, h.repo.now())
 		s.LongReview, err = h.repo.reviewWindow(ctx, &s)
 		if err != nil {
 			writeErr(w, 500, "无法读取复盘依据")
@@ -452,7 +515,7 @@ func isConcurrentSelfAction(action string) bool {
 	switch action {
 	case "allow_agent", "remember", "revisit", "snooze", "reopen", "continue", "watch_goal",
 		"research", "search", "keep_artifact", "delete_artifact",
-		"allow_messages", "allow_study", "allow_experiments":
+		"allow_messages", "allow_study", "allow_experiments", "set_budget", "set_routes", "set_channel_tags":
 		return true
 	default:
 		return false
@@ -548,8 +611,15 @@ func (h *Handler) updateSelf(ctx context.Context, in selfAction) (err error) {
 				s.Reflection = nil
 			}
 			r.closeNativeSelfSession(ctx, oldAgentID, oldSessionID)
+			_ = r.writeLocalSelfGuide(selfGuide)
 			if s.attention.Enabled {
-				if _, ok := r.selfModel(ctx, &s); ok {
+				if err := r.selfEvidence(ctx, &s); err != nil {
+					return err
+				}
+				if s.scopeLost {
+					s.attention.Enabled, s.attention.Binding = false, ""
+					s.attention.Status = "已切换为非自建模型，原高敏共享域权限已自动撤销，请重新确认范围"
+				} else if _, ok := r.selfModel(ctx, &s); ok {
 					s.attention.Binding = s.modelKey
 					s.attention.Status = "已更新 HTTP 模型配置"
 				} else {
@@ -570,7 +640,17 @@ func (h *Handler) updateSelf(ctx context.Context, in selfAction) (err error) {
 				return ErrInvalidInput
 			}
 			connID, _ := agent["connection_id"].(string)
-			if _, wsErr := r.ensureSelfAgentWorkspace(ctx, connID); wsErr != nil {
+			if targetPerm == "" {
+				targetPerm = "auto"
+			}
+			s.attention.AgentID = targetID
+			s.attention.AgentKind = kind
+			s.attention.AgentName = selfAgentDisplayName(agent, targetID)
+			s.attention.AgentProvider = targetProv
+			s.attention.AgentModel = targetModel
+			s.attention.AgentEffort = targetEffort
+			s.attention.ApprovalMode = targetPerm
+			if _, wsErr := r.ensureSelfAgentWorkspace(ctx, connID, targetPerm, &s); wsErr != nil {
 				return errStudyFile
 			}
 			if configChanged && oldAgentID != "" && oldSessionID != "" {
@@ -580,18 +660,17 @@ func (h *Handler) updateSelf(ctx context.Context, in selfAction) (err error) {
 			if engineChanged {
 				s.Reflection = nil
 			}
-			s.attention.AgentID = targetID
-			s.attention.AgentKind = kind
-			s.attention.AgentName = selfAgentDisplayName(agent, targetID)
-			s.attention.AgentProvider = targetProv
-			s.attention.AgentModel = targetModel
-			s.attention.AgentEffort = targetEffort
-			if targetPerm == "" {
-				targetPerm = "auto"
+			if s.attention.TokenBudget <= 0 {
+				s.attention.TokenBudget = defaultDailyTokenBudget
 			}
-			s.attention.ApprovalMode = targetPerm
 			if s.attention.Enabled {
-				if _, ok := r.selfModel(ctx, &s); ok {
+				if err := r.selfEvidence(ctx, &s); err != nil {
+					return err
+				}
+				if s.scopeLost {
+					s.attention.Enabled, s.attention.Binding = false, ""
+					s.attention.Status = "已切换为非自建模型，原高敏共享域权限已自动撤销，请重新确认范围"
+				} else if _, ok := r.selfModel(ctx, &s); ok {
 					s.attention.Binding = s.modelKey
 					s.attention.Status = "已更新原生 Agent 模型与权限"
 				} else {
@@ -602,6 +681,93 @@ func (h *Handler) updateSelf(ctx context.Context, in selfAction) (err error) {
 				s.attention.Status = "已配置原生 Agent 引擎，可直接开启自主思考"
 			}
 		}
+	case "set_budget":
+		if in.TokenBudget != 0 && (in.TokenBudget < minDailyTokenBudget || in.TokenBudget > maxDailyTokenBudget) {
+			return ErrInvalidInput
+		}
+		if in.Limit != 0 && (in.Limit < 1 || in.Limit > 200) {
+			return ErrInvalidInput
+		}
+		if in.TokenBudget > 0 {
+			s.attention.TokenBudget = in.TokenBudget
+		}
+		if in.Limit > 0 {
+			s.attention.Limit = in.Limit
+		}
+		s.attention.Status = "已更新每日预算设置"
+	case "set_routes":
+		routes, rErr := r.cleanDelegationRoutes(ctx, in.DelegationRoutes)
+		if rErr != nil {
+			return rErr
+		}
+		s.attention.DelegationRoutes = routes
+		s.attention.Status = "已更新外派梯度路由表"
+		r.refreshBoundSelfGuide(ctx, &s)
+	case "set_channel_tags":
+		if r.store == nil {
+			return ErrInvalidInput
+		}
+		govCfg, gErr := r.store.ReadProjectGovernance(ctx)
+		if gErr != nil {
+			return gErr
+		}
+		if in.AgentMasked != nil {
+			govCfg.AgentMasked = in.AgentMasked
+		}
+		if in.SelfHostedModels != nil {
+			govCfg.SelfHostedModels = in.SelfHostedModels
+		}
+		if _, gErr = r.store.SaveProjectGovernance(ctx, govCfg); gErr != nil {
+			return gErr
+		}
+		if s.attention.Enabled {
+			if err := r.selfEvidence(ctx, &s); err != nil {
+				return err
+			}
+			if s.scopeLost {
+				s.attention.Enabled, s.attention.Binding = false, ""
+				s.attention.Status = "自建模型标记已移除，高敏共享域已自动撤销并暂停自主思考"
+			} else {
+				s.attention.Status = "已更新脱敏网关与自建模型标记"
+			}
+		} else {
+			s.attention.Status = "已更新脱敏网关与自建模型标记"
+		}
+		r.refreshBoundSelfGuide(ctx, &s)
+	case "clear_topics":
+		if s.attention.Running {
+			return errSelfBusy
+		}
+		oldAgentID, oldSessionID := s.attention.AgentID, s.attention.NativeSession
+		s.attention.Topics = nil
+		s.attention.Released = nil
+		s.attention.Callbacks = nil
+		s.attention.Runs = nil
+		s.attention.NativeSession = ""
+		s.Reflection = nil
+		// Remove non-kept shelf artifacts from disk so stale outputs don't pollute fresh starts.
+		if root, rootErr := r.openStudy(); rootErr == nil {
+			kept := make([]studyRef, 0, len(s.attention.Shelf))
+			for _, b := range s.attention.Shelf {
+				if b.Kept {
+					kept = append(kept, b)
+					continue
+				}
+				_ = root.Remove(b.ID + ".json")
+			}
+			_ = root.Close()
+			s.attention.Shelf = kept
+		} else {
+			s.attention.Shelf = nil
+		}
+		s.attention.Status = "已清空旧想法并重置上下文，准备重新开始"
+		if err := r.saveSelf(ctx, &s, false); err != nil {
+			return err
+		}
+		if oldAgentID != "" && oldSessionID != "" {
+			r.closeNativeSelfSession(ctx, oldAgentID, oldSessionID)
+		}
+		return nil
 	case "initialize", "refresh", "rotate":
 		if s.attention.Running {
 			return errSelfConflict
@@ -674,6 +840,13 @@ func (h *Handler) updateSelf(ctx context.Context, in selfAction) (err error) {
 	case "enable", "disable", "remember", "release", "reopen", "revisit", "snooze", "continue", "allow_messages", "mute_messages", "quiet", "unquiet":
 		if err := r.changeAttention(ctx, &s, in); err != nil {
 			return err
+		}
+		if in.Action == "remember" && (in.Immediate || in.Hours == 0) && s.attention.Enabled && !s.Paused {
+			if err := r.saveSelf(ctx, &s, false); err != nil {
+				return err
+			}
+			h.triggerSelfNow()
+			return nil
 		}
 	case "watch_goal":
 		if err := r.watchGoal(ctx, &s, in); err != nil {

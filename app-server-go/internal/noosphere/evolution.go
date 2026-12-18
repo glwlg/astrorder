@@ -219,6 +219,7 @@ func (s *selfSession) mindstream(realm string, now int64) map[string]any {
 			"user": t.User, "origin": t.Origin, "due": t.Due, "snoozed": t.Snoozed, "research": t.Research,
 			"draft": t.Draft, "note": t.Note, "question": t.Question, "previous": t.Previous, "basis": t.Basis,
 			"checked_at": t.Checked, "contacted": t.Contacted && a.Mailbox != "", "follow": t.Follow, "aside_only": t.AsideOnly,
+			"urgent": t.Urgent, "deliverables": t.Deliverables,
 		})
 	}
 	for _, v := range a.Released {

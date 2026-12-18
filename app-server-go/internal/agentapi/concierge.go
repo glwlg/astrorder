@@ -74,6 +74,15 @@ func (h *Handler) SetOnConciergeWatchCompleted(fn func(ctx context.Context, rec 
 	h.sessionWatcher.SetOnCompleted(fn)
 }
 
+// SetOnSelfWatchCompleted connects SessionWatchManager completions whose parent
+// session is a private Noosphere digital twin session (native_kind='noosphere_self').
+func (h *Handler) SetOnSelfWatchCompleted(fn func(ctx context.Context, rec SessionWatch)) {
+	if h == nil || h.sessionWatcher == nil {
+		return
+	}
+	h.sessionWatcher.SetOnSelfCompleted(fn)
+}
+
 // SetOnConciergeWatchProgress connects SessionWatchManager live activity signals
 // back to internal/concierge.Service.OnWatchProgress for voice-mode progress narration.
 func (h *Handler) SetOnConciergeWatchProgress(fn func(ctx context.Context, act SessionWatchActivity)) {
@@ -123,11 +132,12 @@ func (h *Handler) DelegateForConcierge(ctx context.Context, req ConciergeDelegat
 		targetAgent = a
 	}
 
-	// Run full governance evaluation (high sensitivity -> Codex masked gateway + Mind Capsule).
+	// Run full governance evaluation (high sensitivity -> masked gateway / self-hosted model + Mind Capsule).
 	govRes, routedAgent, routedAgentID, govErr := h.evaluateDelegationGovernance(
 		ctx,
 		req.Project,
 		targetAgent,
+		"",
 		"",
 		"",
 		req.Workspace,

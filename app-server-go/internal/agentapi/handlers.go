@@ -1279,10 +1279,12 @@ func (h *Handler) invokeSessionsCreate(ctx context.Context, payload map[string]a
 
 	callerAid, _ := payload["caller_agent_id"].(string)
 	callerConn, _ := payload["caller_connection_id"].(string)
+	targetModel, _ := payload["model"].(string)
 	govRes, routedAgent, routedID, govErr := h.evaluateDelegationGovernance(
 		ctx,
 		projectRef,
 		agent,
+		targetModel,
 		callerAid,
 		callerConn,
 		rawWorkspace,
@@ -1321,6 +1323,7 @@ func (h *Handler) invokeSessionsCreate(ctx context.Context, payload map[string]a
 			ctx,
 			projectRef,
 			agent,
+			targetModel,
 			callerAid,
 			callerConn,
 			workspace,

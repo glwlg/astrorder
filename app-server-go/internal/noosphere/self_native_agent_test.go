@@ -4,7 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -177,4 +180,330 @@ func TestSelfNativeAgentLifecycle(t *testing.T) {
 	}
 	_ = http.StatusOK
 	_ = json.Valid
+}
+
+func TestSelfNativeDigitalTwinUpgrades(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(t.TempDir() + "/test.sqlite3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	if _, err := st.UpsertAgent(ctx, map[string]any{
+		"id":            "local-codex",
+		"name":          "Codex",
+		"kind":          "codex",
+		"status":        "ready",
+		"capabilities":  map[string]any{},
+		"control_state": "owned",
+		"updated_at":    time.Now().UTC().Format(time.RFC3339),
+	}); err != nil {
+		t.Fatalf("upsert agent: %v", err)
+	}
+	// Seed a real project + open todo + AGENDA.md so world_pulse populates
+	if _, err := st.UpsertProject(ctx, map[string]any{
+		"project_id": "proj-1", "source_id": "local", "name": "星序工作台", "workspace": "/tmp/ws", "sensitivity": "normal",
+		"created_at": time.Now().UTC().Format(time.RFC3339), "updated_at": time.Now().UTC().Format(time.RFC3339),
+	}); err != nil {
+		t.Fatalf("upsert project: %v", err)
+	}
+	if err := st.SetPreference(ctx, "office:todos", []map[string]any{
+		{"text": "优化会议纪要导出", "status": "open", "project": "星序工作台"},
+	}, false); err != nil {
+		t.Fatalf("set todos: %v", err)
+	}
+
+	var nowMu sync.Mutex
+	now := time.Date(2026, 12, 18, 10, 0, 0, 0, time.Local)
+	getNow := func() time.Time {
+		nowMu.Lock()
+		defer nowMu.Unlock()
+		return now
+	}
+	setNow := func(v time.Time) {
+		nowMu.Lock()
+		now = v
+		nowMu.Unlock()
+	}
+
+	dataDir := t.TempDir()
+	h := NewHandler(Options{
+		Store:   st,
+		DataDir: dataDir,
+		Now:     getNow,
+	})
+	if _, err := h.repo.SaveIdentity(ctx, Identity{OwnerName: "陆远", Tagline: "系统架构师"}); err != nil {
+		t.Fatal(err)
+	}
+
+	var callMu sync.Mutex
+	var prompts []string
+	var closed []string
+	turnDone := make(chan struct{}, 4)
+	h.SetSelfNativeAgent(
+		func(_ context.Context, req SelfNativeTurnRequest) (SelfNativeTurnResult, error) {
+			callMu.Lock()
+			prompts = append(prompts, req.Prompt)
+			callMu.Unlock()
+			select {
+			case turnDone <- struct{}{}:
+			default:
+			}
+			return SelfNativeTurnResult{
+				SessionID: "native-twin-1",
+				Content:   `{"topic":"星序会议纪要自动化方案","note":"已分析导出链路并在工作区起草原型脚本","draft":"我把会议纪要导出的原型放进工作区了，要不要看下？","revisit_hours":24,"deliverables":[{"kind":"file","label":"导出原型脚本","target":"noosphere-self/export_proto.py"}]}`,
+				Model:     "原生 Agent · Codex",
+				Created:   req.SessionID == "",
+			}, nil
+		},
+		func(_ context.Context, agentID, sessionID string) error {
+			callMu.Lock()
+			closed = append(closed, agentID+"::"+sessionID)
+			callMu.Unlock()
+			return nil
+		},
+	)
+
+	// 1. Initialize & bind native agent -> AGENTS.md mentions aoa & defaults to 100M token budget
+	rev := 0
+	if err := h.updateSelf(ctx, selfAction{Action: "initialize", Revision: &rev}); err != nil {
+		t.Fatalf("initialize: %v", err)
+	}
+	s, _ := h.repo.loadSelf(ctx)
+	rev = s.Revision
+	if err := h.updateSelf(ctx, selfAction{Action: "set_agent", Revision: &rev, AgentID: "local-codex", ApprovalMode: "auto"}); err != nil {
+		t.Fatalf("set_agent: %v", err)
+	}
+	guideBytes, err := os.ReadFile(filepath.Join(dataDir, "noosphere-self", "AGENTS.md"))
+	if err != nil {
+		t.Fatalf("read AGENTS.md: %v", err)
+	}
+	guideStr := string(guideBytes)
+	if !strings.Contains(guideStr, "aoa") || strings.Contains(guideStr, "不执行命令") {
+		t.Fatalf("expected upgraded native AGENTS.md with aoa guidance, got: %s", guideStr)
+	}
+	if err := os.WriteFile(filepath.Join(dataDir, "noosphere-self", "AGENDA.md"), []byte("- 关注星序项目自动化杠杆"), 0o600); err != nil {
+		t.Fatalf("write AGENDA.md: %v", err)
+	}
+	s, _ = h.repo.loadSelf(ctx)
+	if s.attention.effectiveTokenBudget() != defaultDailyTokenBudget {
+		t.Fatalf("expected default 100M token budget, got %d", s.attention.effectiveTokenBudget())
+	}
+
+	// 2. Enable + set_budget (custom daily_token_budget)
+	if err := h.repo.selfEvidence(ctx, &s); err != nil {
+		t.Fatalf("selfEvidence: %v", err)
+	}
+	h.repo.selfModel(ctx, &s)
+	rev = s.Revision
+	if err := h.updateSelf(ctx, selfAction{Action: "enable", Revision: &rev, Preview: s.Preview, Limit: 24, Unmetered: true}); err != nil {
+		t.Fatalf("enable: %v", err)
+	}
+	s, _ = h.repo.loadSelf(ctx)
+	rev = s.Revision
+	if err := h.updateSelf(ctx, selfAction{Action: "set_budget", Revision: &rev, TokenBudget: 50_000_000, Limit: 40}); err != nil {
+		t.Fatalf("set_budget: %v", err)
+	}
+	s, _ = h.repo.loadSelf(ctx)
+	if s.attention.TokenBudget != 50_000_000 || s.attention.Limit != 40 {
+		t.Fatalf("expected budget 50M and limit 40, got budget=%d limit=%d", s.attention.TokenBudget, s.attention.Limit)
+	}
+
+	// 3. Immediate task delegation (hours=0, immediate=true) wakes automatically even at night (23:30)
+	setNow(time.Date(2026, 12, 18, 23, 30, 0, 0, time.Local))
+	rev = s.Revision
+	if err := h.updateSelf(ctx, selfAction{Action: "remember", Revision: &rev, Topic: "梳理会议纪要导出方案", Hours: 0, Immediate: true}); err != nil {
+		t.Fatalf("remember immediate: %v", err)
+	}
+	select {
+	case <-turnDone:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("expected triggerSelfNow() to execute immediate task even at 23:30")
+	}
+	// Wait until background tickSelf releases selfMu and finishes saving
+	h.selfMu.Lock()
+	h.selfMu.Unlock()
+
+	callMu.Lock()
+	firstPrompt := ""
+	if len(prompts) > 0 {
+		firstPrompt = prompts[0]
+	}
+	callMu.Unlock()
+	if !strings.Contains(firstPrompt, "星序工作台") || !strings.Contains(firstPrompt, "优化会议纪要导出") || !strings.Contains(firstPrompt, "关注星序项目自动化杠杆") {
+		t.Fatalf("expected world_pulse (project, todo, AGENDA.md) in native prompt, got: %s", firstPrompt)
+	}
+	s, _ = h.repo.loadSelf(ctx)
+	if len(s.attention.Topics) == 0 || len(s.attention.Topics[0].Deliverables) != 1 || s.attention.Topics[0].Deliverables[0].Target != "noosphere-self/export_proto.py" {
+		t.Fatalf("expected deliverables saved on topic, got %+v", s.attention.Topics)
+	}
+
+	// 4. Child session token aggregation + daily token budget gate (next daytime tick)
+	setNow(time.Date(2026, 12, 19, 10, 0, 0, 0, time.Local))
+	day := getNow().Local().Format(time.DateOnly)
+	if _, err := st.DB().ExecContext(ctx, `INSERT INTO delegation_edges(parent_agent_id, parent_session_id, child_agent_id, child_session_id, created_at) VALUES (?, ?, ?, ?, ?)`,
+		"local-codex", "native-twin-1", "local-codex", "child-1", getNow().UTC().Format(time.RFC3339)); err != nil {
+		t.Fatalf("insert delegation_edge: %v", err)
+	}
+	if _, err := st.DB().ExecContext(ctx, `INSERT INTO token_metrics(agent_id, session_id, model, date, input_tokens, output_tokens, cached_tokens, reasoning_tokens, total_tokens, context_window, last_input_tokens, updated_at) VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?, 200000, 0, ?)`,
+		"local-codex", "child-1", "gpt-5", day, 30_000_000, 25_000_000, 55_000_000, getNow().UTC().Format(time.RFC3339)); err != nil {
+		t.Fatalf("insert token_metrics: %v", err)
+	}
+	used := h.repo.selfTodayTokenUsage(ctx, &s.attention, getNow())
+	if used != 55_000_000 {
+		t.Fatalf("expected aggregated child+self tokens = 55000000, got %d", used)
+	}
+	callMu.Lock()
+	beforeCount := len(prompts)
+	callMu.Unlock()
+	h.selfMu.Lock()
+	if err := h.tickSelf(ctx, getNow()); err != nil {
+		h.selfMu.Unlock()
+		t.Fatalf("tickSelf over budget: %v", err)
+	}
+	h.selfMu.Unlock()
+	callMu.Lock()
+	afterCount := len(prompts)
+	callMu.Unlock()
+	if afterCount != beforeCount {
+		t.Fatalf("expected tickSelf to skip when daily token budget exceeded")
+	}
+	s, _ = h.repo.loadSelf(ctx)
+	if !strings.Contains(s.attention.Status, "Token 预算") {
+		t.Fatalf("expected budget exhausted status, got %q", s.attention.Status)
+	}
+
+	// 5. clear_topics wipes stale topics, callbacks, non-kept study artifacts, and closes NativeSession
+	rev = s.Revision
+	if err := h.updateSelf(ctx, selfAction{Action: "clear_topics", Revision: &rev}); err != nil {
+		t.Fatalf("clear_topics: %v", err)
+	}
+	s, _ = h.repo.loadSelf(ctx)
+	if len(s.attention.Topics) != 0 || s.attention.NativeSession != "" || !s.attention.Enabled || s.attention.TokenBudget != 50_000_000 {
+		t.Fatalf("expected topics & native session cleared while preserving enabled/budget, got %+v", s.attention)
+	}
+	callMu.Lock()
+	closedSnap := append([]string(nil), closed...)
+	callMu.Unlock()
+	if len(closedSnap) != 1 || closedSnap[0] != "local-codex::native-twin-1" {
+		t.Fatalf("expected clear_topics to close old native session, got %+v", closedSnap)
+	}
+
+	// 6. Tiered delegation routes (L1/L2/L3) + channel trust tags (masked_agents & self_hosted_models)
+	if _, err := st.UpsertAgent(ctx, map[string]any{
+		"id": "wsl-hermes", "name": "WSL · Hermes", "kind": "hermes", "status": "ready",
+		"capabilities": map[string]any{}, "control_state": "owned", "updated_at": time.Now().UTC().Format(time.RFC3339),
+	}); err != nil {
+		t.Fatalf("upsert hermes: %v", err)
+	}
+	if _, err := st.UpsertAgent(ctx, map[string]any{
+		"id": "wsl-agy", "name": "WSL · Antigravity", "kind": "antigravity", "status": "ready",
+		"capabilities": map[string]any{}, "control_state": "owned", "updated_at": time.Now().UTC().Format(time.RFC3339),
+	}); err != nil {
+		t.Fatalf("upsert agy: %v", err)
+	}
+	s, _ = h.repo.loadSelf(ctx)
+	rev = s.Revision
+	if err := h.updateSelf(ctx, selfAction{
+		Action:           "set_channel_tags",
+		Revision:         &rev,
+		AgentMasked:      map[string]bool{"local-codex": true, "wsl-agy": false},
+		SelfHostedModels: []string{"group/gl-max", "*guolian*"},
+	}); err != nil {
+		t.Fatalf("set_channel_tags: %v", err)
+	}
+	govCfg, err := st.ReadProjectGovernance(ctx)
+	if err != nil {
+		t.Fatalf("ReadProjectGovernance: %v", err)
+	}
+	if govCfg.ChannelTrust("wsl-hermes", "hermes", "group/gl-max") != "self_hosted" {
+		t.Fatalf("expected group/gl-max classified as self_hosted")
+	}
+	if govCfg.ChannelTrust("local-codex", "codex", "group/pro") != "masked_gateway" {
+		t.Fatalf("expected local-codex classified as masked_gateway")
+	}
+	if govCfg.ChannelTrust("wsl-agy", "antigravity", "claude-opus-4-6") != "external" {
+		t.Fatalf("expected wsl-agy classified as external")
+	}
+	s, _ = h.repo.loadSelf(ctx)
+	rev = s.Revision
+	if err := h.updateSelf(ctx, selfAction{
+		Action:        "set_agent",
+		Revision:      &rev,
+		AgentID:       "wsl-hermes",
+		AgentProvider: "magpie",
+		AgentModel:    "group/gl-max",
+		ApprovalMode:  "auto",
+	}); err != nil {
+		t.Fatalf("set_agent hermes gl-max: %v", err)
+	}
+	s, _ = h.repo.loadSelf(ctx)
+	rev = s.Revision
+	if err := h.updateSelf(ctx, selfAction{
+		Action:   "set_routes",
+		Revision: &rev,
+		DelegationRoutes: []selfDelegationRoute{
+			{Tier: "l1_private", AgentID: "wsl-hermes", Provider: "magpie", Model: "group/gl-max", Purpose: "涉密资料与日常轻量任务"},
+			{Tier: "l2_standard", AgentID: "local-codex", Provider: "magpie", Model: "group/pro", Effort: "medium", Purpose: "常规代码开发与调研"},
+			{Tier: "l3_complex", AgentID: "wsl-agy", Model: "claude-opus-4-6-thinking", Effort: "high", Purpose: "复杂架构攻坚"},
+		},
+	}); err != nil {
+		t.Fatalf("set_routes: %v", err)
+	}
+	guide2Bytes, err := os.ReadFile(filepath.Join(dataDir, "noosphere-self", "AGENTS.md"))
+	if err != nil {
+		t.Fatalf("read refreshed AGENTS.md: %v", err)
+	}
+	guide2 := string(guide2Bytes)
+	if !strings.Contains(guide2, "自建模型 · 数据不出域") || !strings.Contains(guide2, "脱敏网关通道") || !strings.Contains(guide2, "外部云端通道（外派前必须脱敏）") || !strings.Contains(guide2, "group/gl-max") || !strings.Contains(guide2, "wsl-agy") {
+		t.Fatalf("expected tiered routes & trust labels in AGENTS.md, got: %s", guide2)
+	}
+
+	// 7. Self-hosted brain unlocks strict/high-sensitivity realms & fails closed when switched away
+	if _, err := h.repo.ListRealms(ctx); err != nil {
+		t.Fatalf("ListRealms seed: %v", err)
+	}
+	s, _ = h.repo.loadSelf(ctx)
+	if err := h.repo.selfEvidence(ctx, &s); err != nil {
+		t.Fatalf("selfEvidence self-hosted: %v", err)
+	}
+	if s.Sources["realm_work"] == "" || s.Sources["realm_life"] == "" || s.Sources["realm_invest"] == "" {
+		t.Fatalf("expected self-hosted brain to unlock strict/high realms, got sources=%+v", s.Sources)
+	}
+	// Authorize realm_work & realm_life and re-enable autonomous thinking
+	rev = s.Revision
+	if err := h.updateSelf(ctx, selfAction{Action: "refresh", Revision: &rev, Realms: []string{"realm_work", "realm_life"}}); err != nil {
+		t.Fatalf("refresh with work+life realms: %v", err)
+	}
+	s, _ = h.repo.loadSelf(ctx)
+	_ = h.repo.selfEvidence(ctx, &s)
+	h.repo.selfModel(ctx, &s)
+	rev = s.Revision
+	if err := h.updateSelf(ctx, selfAction{Action: "enable", Revision: &rev, Preview: s.Preview, Limit: 24, Unmetered: true}); err != nil {
+		t.Fatalf("re-enable with work+life: %v", err)
+	}
+	// Switching to a non-self-hosted model MUST immediately revoke high-sensitivity scope & disable autonomous thinking
+	s, _ = h.repo.loadSelf(ctx)
+	rev = s.Revision
+	if err := h.updateSelf(ctx, selfAction{
+		Action:        "set_agent",
+		Revision:      &rev,
+		AgentID:       "wsl-hermes",
+		AgentProvider: "magpie",
+		AgentModel:    "group/pro",
+		ApprovalMode:  "auto",
+	}); err != nil {
+		t.Fatalf("switch to non-self-hosted model: %v", err)
+	}
+	s, _ = h.repo.loadSelf(ctx)
+	if s.attention.Enabled {
+		t.Fatalf("expected autonomous thinking auto-disabled when switching away from self-hosted model with high-sensitivity realms")
+	}
+	if err := h.repo.selfEvidence(ctx, &s); err != nil {
+		t.Fatalf("selfEvidence non-self-hosted: %v", err)
+	}
+	if !s.scopeLost || s.Sources["realm_work"] != "" || s.Sources["realm_life"] != "" {
+		t.Fatalf("expected scopeLost=true and strict/high realms removed on non-self-hosted model, got scopeLost=%v sources=%+v", s.scopeLost, s.Sources)
+	}
 }

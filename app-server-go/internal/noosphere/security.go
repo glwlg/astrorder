@@ -77,7 +77,21 @@ func EvaluateLLMChannelSafety(ctx context.Context, st *store.Store, realm *Realm
 				kind = strings.ToLower(strings.TrimSpace(kind))
 			}
 		}
-		if kind == "codex" || kind == "codex-ssh" {
+		trust := ""
+		if st != nil {
+			if govCfg, err := st.ReadProjectGovernance(ctx); err == nil {
+				trust = govCfg.ChannelTrust(llmCfg.AgentID, kind, llmCfg.Model)
+			}
+		}
+		if trust == "self_hosted" || trust == "masked_gateway" || (trust == "" && (kind == "codex" || kind == "codex-ssh")) {
+			channel = "masked_gateway"
+			safe = true
+		}
+	} else if st != nil {
+		if govCfg, err := st.ReadProjectGovernance(ctx); err == nil && govCfg.IsModelSelfHosted(llmCfg.Model) {
+			channel = "masked_gateway"
+			safe = true
+		} else if aiprovider.IsPrivateEndpoint(llmCfg.BaseURL) {
 			channel = "masked_gateway"
 			safe = true
 		}

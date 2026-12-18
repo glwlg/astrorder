@@ -204,8 +204,9 @@ func (r *Repository) recallRealmFacts(ctx context.Context, s *selfSession, t sel
 		return nil, err
 	}
 	shareable := false
+	allowSelfHosted := r.selfBrainIsSelfHosted(ctx, s)
 	for _, rm := range realms {
-		if rm.ID == t.RealmID && !rm.Archived && r.shareableSelfSource(ctx, rm) {
+		if rm.ID == t.RealmID && !rm.Archived && r.shareableSelfSource(ctx, rm, allowSelfHosted) {
 			shareable = true
 			break
 		}

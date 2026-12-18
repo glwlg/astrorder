@@ -1645,6 +1645,13 @@ func NewHandlerChecked(options Options) (http.Handler, error) {
 		)
 	}
 	if binder, ok := agentHandler.(interface {
+		SetOnSelfWatchCompleted(func(context.Context, agentapi.SessionWatch))
+	}); ok && noosphereHandler != nil {
+		binder.SetOnSelfWatchCompleted(func(ctx context.Context, rec agentapi.SessionWatch) {
+			noosphereHandler.OnSelfChildCompleted(ctx, rec.ChildKey, rec.ChildTitle, rec.State, rec.ReplySummary)
+		})
+	}
+	if binder, ok := agentHandler.(interface {
 		SetOnConciergeWatchCompleted(func(context.Context, agentapi.SessionWatch))
 	}); ok {
 		binder.SetOnConciergeWatchCompleted(func(ctx context.Context, rec agentapi.SessionWatch) {

@@ -156,6 +156,7 @@ type SessionWatchManager struct {
 	completedRetention   time.Duration
 	maxCompletedRetained int
 	onCompleted          func(ctx context.Context, rec SessionWatch)
+	onSelfCompleted      func(ctx context.Context, rec SessionWatch)
 	onProgress           func(ctx context.Context, act SessionWatchActivity)
 	closed               bool
 	wg                   sync.WaitGroup
@@ -168,6 +169,16 @@ func (m *SessionWatchManager) SetOnCompleted(fn func(ctx context.Context, rec Se
 	}
 	m.mu.Lock()
 	m.onCompleted = fn
+	m.mu.Unlock()
+}
+
+// SetOnSelfCompleted installs a callback notified when a noosphere_self-owned watch finishes.
+func (m *SessionWatchManager) SetOnSelfCompleted(fn func(ctx context.Context, rec SessionWatch)) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.onSelfCompleted = fn
 	m.mu.Unlock()
 }
 
@@ -1449,6 +1460,13 @@ func (m *SessionWatchManager) finalizeAndNotify(entry *sessionWatchEntry, state,
 		if cb != nil {
 			cb(notifyCtx, rec)
 		}
+	} else if m.isPrivateSelfParent(notifyCtx, rec.ParentKey) {
+		m.mu.Lock()
+		cb := m.onSelfCompleted
+		m.mu.Unlock()
+		if cb != nil {
+			cb(notifyCtx, rec)
+		}
 	} else {
 		notifyErr = m.handler.Send(notifyCtx, rec.ParentKey, notifyText)
 		// After a hot-restart, retry briefly if the daemon gRPC link is still warming up.
@@ -1494,6 +1512,21 @@ func (m *SessionWatchManager) finalizeAndNotify(entry *sessionWatchEntry, state,
 			"notified":     finalRec.Notified,
 		})
 	}
+}
+
+func (m *SessionWatchManager) isPrivateSelfParent(ctx context.Context, parentKey string) bool {
+	if m == nil || m.handler == nil || m.handler.options.Store == nil {
+		return false
+	}
+	aid, sid, ok := strings.Cut(strings.TrimSpace(parentKey), "::")
+	if !ok || strings.TrimSpace(aid) == "" || strings.TrimSpace(sid) == "" {
+		return false
+	}
+	row, err := m.handler.options.Store.GetSession(ctx, strings.TrimSpace(aid), strings.TrimSpace(sid))
+	if err != nil || row == nil {
+		return false
+	}
+	return store.IsPrivateNoosphereSelfSession(row)
 }
 
 func formatSessionWatchWakeup(rec SessionWatch, elapsed time.Duration) string {

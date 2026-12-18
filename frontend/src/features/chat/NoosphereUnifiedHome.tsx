@@ -673,8 +673,24 @@ const HistoricalSessionSegment = memo(function HistoricalSessionSegment({
   )
 })
 
+type FreshModelChoice = {
+  provider: string
+  model: string
+  effort: string
+}
+
+const FRESH_EFFORT_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
+  { value: '', label: '默认深度' },
+  { value: 'low', label: 'low' },
+  { value: 'medium', label: 'medium' },
+  { value: 'high', label: 'high' },
+  { value: 'xhigh', label: 'xhigh' },
+  { value: 'max', label: 'max' },
+]
+
 function NoosphereFreshComposer({
   agent,
+  probeSessionId,
   submitting,
   autoFocusKey,
   realms,
@@ -684,18 +700,50 @@ function NoosphereFreshComposer({
   onSubmit,
 }: {
   agent?: Agent
+  probeSessionId?: string
   submitting: boolean
   autoFocusKey: number
   realms?: NoosphereRealm[]
   showRealmPicker?: boolean
   targetRealmId?: string
   onTargetRealmChange?: (realmId: string) => void
-  onSubmit: (text: string, files: File[]) => Promise<void>
+  onSubmit: (text: string, files: File[], modelChoice?: FreshModelChoice) => Promise<void>
 }) {
   const [text, setText] = useState('')
   const [files, setFiles] = useState<File[]>([])
+  const [modelPref, setModelPref] = useState<{ agentId: string; modelKey: string; effort: string }>({
+    agentId: '',
+    modelKey: '',
+    effort: '',
+  })
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
+
+  const agentId = agent?.id ?? ''
+  const isAgy = (agent?.kind || '').toLowerCase().startsWith('antigravity')
+  const selectedModelKey = modelPref.agentId === agentId ? modelPref.modelKey : ''
+  const selectedEffort = modelPref.agentId === agentId ? modelPref.effort : ''
+
+  const modelsQuery = useQuery({
+    queryKey: ['astrorder', 'noosphere', 'fresh-agent-models', agentId, probeSessionId || ''],
+    queryFn: async () => {
+      if (!agentId) return []
+      let sid = probeSessionId || ''
+      if (!sid && typeof api.getSessions === 'function') {
+        const res = await api.getSessions(agentId)
+        const conn = agent?.connection_id || 'local'
+        const probe = res.items.find((s) => (s.connection_id || 'local') === conn) || res.items[0]
+        sid = probe?.id || ''
+      }
+      if (!sid || typeof api.getSessionModels !== 'function') return []
+      const models = await api.getSessionModels(sid, agentId)
+      return models.items || []
+    },
+    enabled: Boolean(agentId),
+    staleTime: 60_000,
+    retry: false,
+  })
+  const modelItems = modelsQuery.data ?? []
 
   useEffect(() => {
     if (autoFocusKey > 0) {
@@ -733,15 +781,20 @@ function NoosphereFreshComposer({
     if (!canSend) return
     const nextText = text.trim()
     const nextFiles = files
+    let choice: FreshModelChoice | undefined
+    if (selectedModelKey || selectedEffort) {
+      const [provider, model] = selectedModelKey ? (JSON.parse(selectedModelKey) as [string, string]) : ['', '']
+      choice = { provider, model, effort: isAgy ? '' : selectedEffort }
+    }
     setText('')
     setFiles([])
     try {
-      await onSubmit(nextText, nextFiles)
+      await onSubmit(nextText, nextFiles, choice)
     } catch {
       setText(nextText)
       setFiles(nextFiles)
     }
-  }, [canSend, files, onSubmit, text])
+  }, [canSend, files, isAgy, onSubmit, selectedEffort, selectedModelKey, text])
 
   const handleFormSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
@@ -849,6 +902,46 @@ function NoosphereFreshComposer({
               <AgentBrandIcon kind={agent.kind} size={13} />
               <span>{agentKindLabel(agent.kind)}</span>
             </span>
+          )}
+          {agent && modelItems.length > 0 && (
+            <label className="nuh-fresh-realm-picker" data-testid="nuh-fresh-model-picker">
+              <select
+                className="nuh-fresh-realm-select"
+                aria-label="选择会话模型"
+                data-testid="nuh-fresh-model-select"
+                value={selectedModelKey}
+                disabled={submitting}
+                onChange={(e) => setModelPref({ agentId, modelKey: e.currentTarget.value, effort: selectedEffort })}
+              >
+                <option value="">默认模型</option>
+                {modelItems.map((item) => {
+                  const key = JSON.stringify([item.provider || '', item.model])
+                  return (
+                    <option key={key} value={key}>
+                      {item.label || item.model}
+                    </option>
+                  )
+                })}
+              </select>
+            </label>
+          )}
+          {agent && !isAgy && modelItems.length > 0 && (
+            <label className="nuh-fresh-realm-picker" data-testid="nuh-fresh-effort-picker">
+              <select
+                className="nuh-fresh-realm-select"
+                aria-label="选择思考深度"
+                data-testid="nuh-fresh-effort-select"
+                value={selectedEffort}
+                disabled={submitting}
+                onChange={(e) => setModelPref({ agentId, modelKey: selectedModelKey, effort: e.currentTarget.value })}
+              >
+                {FRESH_EFFORT_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </label>
           )}
         </div>
         <button
@@ -1774,7 +1867,7 @@ export function NoosphereUnifiedHome({
   )
 
   const handleFreshSend = useCallback(
-    async (text: string, files: File[]) => {
+    async (text: string, files: File[], modelChoice?: FreshModelChoice) => {
       if (await handleNoosphereChatIntent(text, files)) return
       if (!effectiveAgentId || creating) return
       setCreating(true)
@@ -1845,6 +1938,9 @@ export function NoosphereUnifiedHome({
           project_id: finalProjectId,
           project_name: finalProjectName,
           title: null,
+          ...(modelChoice?.provider ? { provider: modelChoice.provider } : {}),
+          ...(modelChoice?.model ? { model: modelChoice.model } : {}),
+          ...(modelChoice?.effort ? { effort: modelChoice.effort } : {}),
           noosphere_realm_id: targetRealmId || 'auto',
           ...(prevRealmSession
             ? {
@@ -2840,6 +2936,12 @@ export function NoosphereUnifiedHome({
           {isFreshContextMode ? (
             <NoosphereFreshComposer
               agent={effectiveAgent}
+              probeSessionId={
+                effectiveAgentId
+                  ? (Object.values(sessions).find((s) => s.agent_id === effectiveAgentId && !s.archived) ||
+                      Object.values(sessions).find((s) => s.agent_id === effectiveAgentId))?.id
+                  : undefined
+              }
               submitting={creating}
               autoFocusKey={focusTick}
               realms={availableRealms}

@@ -1278,7 +1278,7 @@ export const api = {
         version_error?: string
       }>
     }>('/agents/upgrade/targets'),
-  createSession: (payload: { agent_id: string; workspace?: string | null; title?: string | null; project_id?: string | null; project_name?: string | null; parent_session_id?: string | null; ephemeral?: boolean; blackboard_scope?: 'session' | 'swarm' | 'group'; blackboard_scope_id?: string | null; worktree?: import('../domain/types').SessionWorktreePayload | null; noosphere_disable_capsule?: boolean; noosphere_realm_id?: string | null; migrate_schedules_from_agent_id?: string | null; migrate_schedules_from_session_id?: string | null }) =>
+  createSession: (payload: { agent_id: string; workspace?: string | null; title?: string | null; project_id?: string | null; project_name?: string | null; parent_session_id?: string | null; ephemeral?: boolean; provider?: string | null; model?: string | null; effort?: string | null; blackboard_scope?: 'session' | 'swarm' | 'group'; blackboard_scope_id?: string | null; worktree?: import('../domain/types').SessionWorktreePayload | null; noosphere_disable_capsule?: boolean; noosphere_realm_id?: string | null; migrate_schedules_from_agent_id?: string | null; migrate_schedules_from_session_id?: string | null }) =>
     jsonRequest<Session & { migrated_schedules_count?: number }>('/sessions', payload),
   forkSession: (sessionId: string, { worktree, branch_name, ...payload }: { agent_id: string; title?: string | null; worktree?: boolean; branch_name?: string | null; worktree_path?: string | null; worktree_base_ref?: string | null; worktree_layout?: 'sibling' | 'inside'; worktree_copy_files?: string[]; target_message_id?: string | null; turn_index?: number | null }) =>
     jsonRequest<Session>(`${sessionPath(sessionId)}/fork`, { ...payload, create_worktree: worktree, worktree_branch: branch_name }),
@@ -1658,7 +1658,7 @@ export const api = {
 
   // 系统共享 / 微信转发收件箱（Windows Share Target）
   listShareInbox: (status: 'pending' | 'all' = 'pending') =>
-    request<{ ok: boolean; items: ShareInboxItem[]; pending_count: number }>(`/share-inbox?status=${status}`),
+    request<{ ok: boolean; items: ShareInboxItem[]; pending_count: number; notice?: ShareInboxNotice | null }>(`/share-inbox?status=${status}`),
   getShareInboxStatus: () =>
     request<{ ok: boolean; status: ShareTargetStatus }>('/share-inbox/status'),
   promoteShareInboxAttachments: (id: string, fileIds?: string[]) =>
@@ -3514,6 +3514,8 @@ export interface ProjectGovernanceConfig {
   project_shared_profiles: Record<string, string[]>
   tag_shared_profiles: Record<string, string[]>
   shared_profile_max_chars: number
+  agent_masked?: Record<string, boolean>
+  self_hosted_models?: string[]
 }
 
 export interface OfficeTodoCreateRequest {
@@ -4458,12 +4460,45 @@ export interface InvokeBotResponse {
   message?: string
 }
 
+export interface SelfDeliverable {
+  kind: 'session' | 'file' | 'project' | 'bot' | 'proposal' | string
+  label: string
+  target: string
+}
+
+export type SelfDelegationTier = 'l1_private' | 'l2_standard' | 'l3_complex'
+
+export interface SelfDelegationRoute {
+  tier: SelfDelegationTier
+  label?: string
+  agent_id?: string
+  provider?: string
+  model?: string
+  effort?: string
+  purpose?: string
+}
+
+export interface SelfChannelTags {
+  agent_masked: Record<string, boolean>
+  self_hosted_models: string[]
+}
+
+export interface SelfDelegatedSession {
+  key: string
+  agent_id: string
+  session_id: string
+  title: string
+  status: string
+  updated_at?: string
+  tokens?: number
+}
+
 export interface SelfFlow {
   revision: number
   enabled: boolean
   topics: (Pick<NonNullable<NoosphereSelf['activity']>['topics'][number],
     'id' | 'title' | 'realm_id' | 'user' | 'follow' | 'due' | 'snoozed' | 'research' | 'note' | 'previous' |
-    'question' | 'basis' | 'draft' | 'checked_at' | 'aside_only'> & { realm: string; origin: string; contacted: boolean })[]
+    'question' | 'basis' | 'draft' | 'checked_at' | 'aside_only' | 'urgent' | 'deliverables'> & { realm: string; origin: string; contacted: boolean })[]
   released: { id: string; realm_id?: string; realm?: string; title: string; at: number; faded?: boolean }[]
 }
 
@@ -4514,7 +4549,8 @@ export interface NoosphereSelf {
   }
   signals?: { ref: string; realm_id: string; source: string; text: string }[]
   books?: { topic_id?: string; id: string; title: string; status: string; created_at: number; sha256: string; kept: boolean }[]
-  available_agents?: { id: string; name: string; kind: string; connection_id?: string; status?: string }[]
+  available_agents?: { id: string; name: string; kind: string; connection_id?: string; status?: string; masked_gateway?: boolean }[]
+  channel_tags?: SelfChannelTags
   activity?: {
     running?: boolean
     agent_id?: string
@@ -4525,6 +4561,10 @@ export interface NoosphereSelf {
     agent_effort?: string
     approval_mode?: SelfApprovalMode
     native_session_active?: boolean
+    daily_token_budget?: number
+    tokens_used?: number
+    delegation_routes?: SelfDelegationRoute[]
+    delegated_sessions?: SelfDelegatedSession[]
     senses?: SelfSense[]
     agent_runs?: {
       id: string; generation: number; topic_id: string; started_at: number; requests: number
@@ -4544,7 +4584,7 @@ export interface NoosphereSelf {
     status?: string
     topics: {
       public_query?: string; agent_session?: string; signal_ref?: string; goal_ref?: string; realm_id?: string; follow?: boolean; aside_only?: boolean; correction?: string; feedback_at?: number
-      basis?: string; checked_at?: number; previous?: string; question?: string; unchanged?: number
+      basis?: string; checked_at?: number; previous?: string; question?: string; unchanged?: number; urgent?: boolean; deliverables?: SelfDeliverable[]
       id: string; title: string; user: boolean; note?: string; draft?: string; due?: number; snoozed?: boolean; research?: boolean; page?: string
     }[]
   }
@@ -4575,9 +4615,13 @@ export type NoosphereSelfAction = { revision: number } & (
   | { action: 'reflect'; preview: string }
   | { action: 'preview_review' | 'stop_review'; realm_id: string }
   | { action: 'allow_review' | 'dismiss_review' | 'propose_insight' | 'propose_goal'; realm_id: string; preview: string }
-  | { action: 'enable'; preview: string; daily_limit: number; unmetered?: true }
+  | { action: 'enable'; preview: string; daily_limit: number; daily_token_budget?: number; unmetered?: true }
+  | { action: 'set_budget'; daily_token_budget?: number; daily_limit?: number }
+  | { action: 'set_routes'; delegation_routes: SelfDelegationRoute[] }
+  | { action: 'set_channel_tags'; agent_masked?: Record<string, boolean>; self_hosted_models?: string[] }
+  | { action: 'clear_topics' }
   | { action: 'disable' }
-  | { action: 'remember'; topic: string; hours: number; realm_id?: string }
+  | { action: 'remember'; topic: string; hours: number; immediate?: boolean; realm_id?: string }
   | { action: 'watch_goal'; goal_ref: string; topic: string; realm_id: string }
   | { action: 'allow_messages' | 'mute_messages' | 'quiet' | 'unquiet' }
   | { action: 'snooze'; topic_id: string; hours: number }
@@ -5987,6 +6031,17 @@ export interface ShareInboxItem {
   routed_target?: string
   created_at: string
   updated_at: string
+}
+
+export interface ShareInboxNotice {
+  id: string
+  kind: string
+  source_app?: string
+  title: string
+  message: string
+  repaired: boolean
+  killed_pids?: number[]
+  created_at: string
 }
 
 export interface ShareTargetStatus {

@@ -137,6 +137,7 @@ func (r *Repository) observedProjects(ctx context.Context, s *selfSession, realm
 	if err != nil {
 		return nil, err
 	}
+	selfHosted := r.selfBrainIsSelfHosted(ctx, s)
 	out := map[string]observedProject{}
 	// The desktop inbox and meetings store project_id, not the composite
 	// table key. Count ambiguous aliases before excluding any sensitive row.
@@ -158,11 +159,18 @@ func (r *Repository) observedProjects(ctx context.Context, s *selfSession, realm
 				aliases[alias] = key
 			}
 		}
-		if name == "" || ws == "" || name == ws || IsManagedNoosphereWorkspace(ws) || strings.Contains(normalizeCleanPath(ws), "/noosphere-self") || store.EvaluateSensitivity(gov, key, source, conn, ws, name, nil).Hit {
+		if name == "" || ws == "" || name == ws || IsManagedNoosphereWorkspace(ws) || strings.Contains(normalizeCleanPath(ws), "/noosphere-self") {
+			continue
+		}
+		if selfHosted {
+			if len(store.MatchSensitivityRules(gov.SensitivityRules, key, ws, name)) > 0 {
+				continue
+			}
+		} else if store.EvaluateSensitivity(gov, key, source, conn, ws, name, nil).Hit {
 			continue
 		}
 		business, _ := store.ResolveProjectTags(tags, store.OfficeModeRegistry{}, key, id, source, conn, ws)
-		if slices.Contains(business, "公司") {
+		if !selfHosted && slices.Contains(business, "公司") {
 			continue
 		}
 		business = slices.DeleteFunc(business, func(tag string) bool { return tag == store.OfficeTagLabel })

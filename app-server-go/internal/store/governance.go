@@ -27,8 +27,9 @@ var DefaultSensitivityRules = []string{
 
 var governanceMu sync.Mutex
 
-// ProjectGovernanceConfig stores project/tag shared work preference packs (P1-4)
-// and high-sensitivity masking-gateway guardrail rules (P1-5).
+// ProjectGovernanceConfig stores project/tag shared work preference packs (P1-4),
+// high-sensitivity masking-gateway guardrail rules (P1-5), and channel trust tags
+// (which agents traverse a masking gateway and which models are company self-hosted).
 // Note: office_mode ("办公") is NEVER treated as a company/sensitivity domain here.
 type ProjectGovernanceConfig struct {
 	SensitivityRules      []string            `json:"sensitivity_rules"`
@@ -36,6 +37,8 @@ type ProjectGovernanceConfig struct {
 	ProjectSharedProfiles map[string][]string `json:"project_shared_profiles"`
 	TagSharedProfiles     map[string][]string `json:"tag_shared_profiles"`
 	SharedProfileMaxChars int                 `json:"shared_profile_max_chars"`
+	AgentMasked           map[string]bool     `json:"agent_masked,omitempty"`
+	SelfHostedModels      []string            `json:"self_hosted_models,omitempty"`
 }
 
 // SensitivityEval reports whether a delegation or file event hit high-sensitivity rules.
@@ -53,7 +56,65 @@ func DefaultProjectGovernanceConfig() ProjectGovernanceConfig {
 		ProjectSharedProfiles: map[string][]string{},
 		TagSharedProfiles:     map[string][]string{},
 		SharedProfileMaxChars: DefaultSharedProfileMaxChars,
+		AgentMasked:           map[string]bool{},
+		SelfHostedModels:      []string{},
 	}
+}
+
+// IsAgentMasked reports whether an agent traverses a masking gateway.
+// Explicit entries in AgentMasked always win; otherwise codex / codex-ssh default to masked.
+func (c ProjectGovernanceConfig) IsAgentMasked(agentID, agentKind string) bool {
+	aid := strings.TrimSpace(agentID)
+	if aid != "" && len(c.AgentMasked) > 0 {
+		if v, ok := c.AgentMasked[aid]; ok {
+			return v
+		}
+		for k, v := range c.AgentMasked {
+			if strings.EqualFold(strings.TrimSpace(k), aid) {
+				return v
+			}
+		}
+	}
+	switch strings.ToLower(strings.TrimSpace(agentKind)) {
+	case "codex", "codex-ssh":
+		return true
+	default:
+		return false
+	}
+}
+
+// IsModelSelfHosted reports whether a model ID matches any entry in SelfHostedModels
+// (exact case-insensitive match when no wildcard is present, or glob match with * / ?).
+func (c ProjectGovernanceConfig) IsModelSelfHosted(model string) bool {
+	m := strings.ToLower(strings.TrimSpace(model))
+	if m == "" || len(c.SelfHostedModels) == 0 {
+		return false
+	}
+	for _, patRaw := range c.SelfHostedModels {
+		pat := strings.ToLower(strings.TrimSpace(patRaw))
+		if pat == "" {
+			continue
+		}
+		if strings.ContainsAny(pat, "*?") {
+			if wildcardMatchRune([]rune(pat), []rune(m)) {
+				return true
+			}
+		} else if pat == m {
+			return true
+		}
+	}
+	return false
+}
+
+// ChannelTrust classifies an (agent, model) channel as "self_hosted", "masked_gateway", or "external".
+func (c ProjectGovernanceConfig) ChannelTrust(agentID, agentKind, model string) string {
+	if c.IsModelSelfHosted(model) {
+		return "self_hosted"
+	}
+	if c.IsAgentMasked(agentID, agentKind) {
+		return "masked_gateway"
+	}
+	return "external"
 }
 
 // NormalizeSensitivityLevel validates and normalizes sensitivity values.
@@ -155,6 +216,14 @@ func normalizeGovernanceConfig(cfg ProjectGovernanceConfig, rulesSpecified bool)
 	} else if cfg.SharedProfileMaxChars > MaxSharedProfileMaxChars {
 		cfg.SharedProfileMaxChars = MaxSharedProfileMaxChars
 	}
+	agentMasked := make(map[string]bool, len(cfg.AgentMasked))
+	for k, v := range cfg.AgentMasked {
+		if ck := strings.TrimSpace(k); ck != "" {
+			agentMasked[ck] = v
+		}
+	}
+	cfg.AgentMasked = agentMasked
+	cfg.SelfHostedModels = NormalizeSensitivityRules(cfg.SelfHostedModels)
 	return cfg
 }
 

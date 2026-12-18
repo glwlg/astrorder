@@ -677,6 +677,13 @@ export function useEventStream(
             }),
           );
         }
+        if (event.type === "share_inbox.notice") {
+          window.dispatchEvent(
+            new CustomEvent("astrorder:share-inbox-notice", {
+              detail: event.data,
+            }),
+          );
+        }
         if (
           event.type === "session_schedule.upsert" ||
           event.type === "session_schedule.delete" ||
