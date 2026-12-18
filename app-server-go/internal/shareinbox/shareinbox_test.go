@@ -271,3 +271,96 @@ func TestShareInboxIngestZipPromoteDismiss(t *testing.T) {
 		t.Fatalf("missing expected misnamed image entries: %+v", item3.Files)
 	}
 }
+
+func TestWeChatTransferTargetStubTriggersSelfHealAndNotice(t *testing.T) {
+	pub := &stubPublisher{}
+	svc, err := NewService(Options{
+		StateDir:  t.TempDir(),
+		BaseURL:   "http://127.0.0.1:30001",
+		Publisher: pub,
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	resetCalls := 0
+	svc.resetWeChatFn = func() WeChatSelfHealResult {
+		resetCalls++
+		return WeChatSelfHealResult{
+			Attempted:  true,
+			KilledPIDs: []uint32{46840},
+			Detail:     "terminated 1 stale WeChat shareSender.exe process(es)",
+		}
+	}
+
+	// Verify path validator only accepts WeChat's WinWeixinShare shareSender.exe.
+	if !isWeChatShareSenderImagePath("shareSender.exe", `C:\Users\luwei\AppData\Roaming\Tencent\xwechat\xplugin\Plugins\WinWeixinShare\2007\extracted\shareSender.exe`) {
+		t.Fatalf("expected WeChat WinWeixinShare shareSender.exe path to match")
+	}
+	if isWeChatShareSenderImagePath("shareSender.exe", `C:\Program Files\OtherApp\shareSender.exe`) {
+		t.Fatalf("unrelated shareSender.exe must never match")
+	}
+	if isWeChatShareSenderImagePath("Weixin.exe", `P:\Program Files\Tencent\Weixin\Weixin.exe`) {
+		t.Fatalf("Weixin.exe main process must never match")
+	}
+
+	// Simulate broken WeChat TransferTarget fallback payload over HTTP ingest.
+	body := `{"source_app":"系统共享","title":"Win32 TransferTarget sample","description":"Shared via TransferTargetWatcher","text":"Hello from a Win32 app using TransferTarget.","html":"<p>Hello <b>HTML</b> from Win32.</p>","available_formats":["Text","HTML Format"]}`
+	req := httptest.NewRequest(http.MethodPost, BasePath+"/ingest", strings.NewReader(body))
+	req.RemoteAddr = "127.0.0.1:54321"
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(TokenHeaderName, svc.Token())
+	rec := httptest.NewRecorder()
+	svc.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected HTTP 200 self-heal response, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if resetCalls != 1 {
+		t.Fatalf("expected ResetWeChatShareSender called once, got %d", resetCalls)
+	}
+	if pending := svc.List("pending"); len(pending) != 0 {
+		t.Fatalf("stub payload must not create pending share item, got %d", len(pending))
+	}
+	if len(pub.events) != 1 || pub.events[0] != "share_inbox.notice" {
+		t.Fatalf("expected share_inbox.notice event, got %v", pub.events)
+	}
+
+	// GET /api/v1/share-inbox should include active notice for focus/cold-start sync.
+	listReq := httptest.NewRequest(http.MethodGet, BasePath+"?status=pending", nil)
+	listRec := httptest.NewRecorder()
+	svc.ServeHTTP(listRec, listReq)
+	if listRec.Code != http.StatusOK {
+		t.Fatalf("list failed: %d %s", listRec.Code, listRec.Body.String())
+	}
+	var listResp struct {
+		OK     bool         `json:"ok"`
+		Items  []ShareItem  `json:"items"`
+		Notice *ShareNotice `json:"notice"`
+	}
+	if err := json.Unmarshal(listRec.Body.Bytes(), &listResp); err != nil {
+		t.Fatalf("unmarshal list response: %v", err)
+	}
+	if len(listResp.Items) != 0 || listResp.Notice == nil || !listResp.Notice.Repaired || listResp.Notice.Kind != "wechat_share_sender_reset" {
+		t.Fatalf("unexpected list response with notice: %+v", listResp)
+	}
+
+	// When AstrorderShareTarget already performed self-heal, app-server should not invoke reset a second time.
+	body2 := `{"source_app":"微信","title":"Win32 TransferTarget sample","description":"Shared via TransferTargetWatcher","text":"Hello from a Win32 app using TransferTarget.","wechat_self_healed":true,"wechat_killed_pids":[9999]}`
+	req2 := httptest.NewRequest(http.MethodPost, BasePath+"/ingest", strings.NewReader(body2))
+	req2.RemoteAddr = "127.0.0.1:54322"
+	req2.Header.Set("Content-Type", "application/json")
+	req2.Header.Set(TokenHeaderName, svc.Token())
+	rec2 := httptest.NewRecorder()
+	svc.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusOK || resetCalls != 1 {
+		t.Fatalf("expected pre-healed ingest to skip duplicate reset (code=%d resetCalls=%d)", rec2.Code, resetCalls)
+	}
+
+	// Real user message with normal text + file must never be treated as stub.
+	if IsWeChatTransferTargetStub("Win32 TransferTarget sample", "Shared via TransferTargetWatcher", "Hello from a Win32 app using TransferTarget.", "", "", 1) {
+		t.Fatalf("payload with attached files must never be flagged as stub")
+	}
+	if IsWeChatTransferTargetStub("", "", "Hello from a Win32 app using TransferTarget.", "", "", 0) {
+		t.Fatalf("plain text without TransferTarget sample metadata must not be flagged as stub")
+	}
+}

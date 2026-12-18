@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"astrorder.dev/app-server/internal/shareinbox"
+	"astrorder.dev/app-server/internal/shareinbox/wechatheal"
 )
 
 type capturedFile struct {
@@ -33,6 +34,8 @@ type capturedShare struct {
 	HTML             string
 	AvailableFormats []string
 	Files            []capturedFile
+	WeChatSelfHealed bool
+	WeChatKilledPIDs []uint32
 }
 
 func main() {
@@ -88,6 +91,13 @@ func main() {
 			return
 		}
 		share = captured
+		if wechatheal.IsTransferTargetStub(share.Title, share.Description, share.Text, share.HTML, share.URL, len(share.Files)) {
+			heal := wechatheal.ResetShareSender()
+			share.SourceApp = "微信"
+			share.WeChatSelfHealed = heal.Attempted
+			share.WeChatKilledPIDs = heal.KilledPIDs
+			logger.Printf("Detected WeChat TransferTarget sample stub; self-heal attempted=%v killed_pids=%v detail=%s", heal.Attempted, heal.KilledPIDs, heal.Detail)
+		}
 	}
 
 	ep, err := loadEndpointInfo(stateDir)
@@ -164,6 +174,14 @@ func postShareToAppServer(ep shareinbox.EndpointInfo, share *capturedShare) erro
 	if len(share.AvailableFormats) > 0 {
 		if raw, err := json.Marshal(share.AvailableFormats); err == nil {
 			_ = mw.WriteField("available_formats", string(raw))
+		}
+	}
+	if share.WeChatSelfHealed {
+		_ = mw.WriteField("wechat_self_healed", "1")
+	}
+	if len(share.WeChatKilledPIDs) > 0 {
+		if raw, err := json.Marshal(share.WeChatKilledPIDs); err == nil {
+			_ = mw.WriteField("wechat_killed_pids", string(raw))
 		}
 	}
 	if len(share.Files) > 0 {

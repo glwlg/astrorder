@@ -1,9 +1,10 @@
 import { MantineProvider } from '@mantine/core'
+import { notifications } from '@mantine/notifications'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { api, type ShareInboxItem } from '../../api/client'
+import { api, type ShareInboxItem, type ShareInboxNotice } from '../../api/client'
 import { useAstrorderStore } from '../../state/store'
 import { ShareInboxModal } from './ShareInboxModal'
 
@@ -216,5 +217,45 @@ describe('ShareInboxModal', () => {
     })
     await new Promise((r) => setTimeout(r, 50))
     expect(screen.queryByText('外部转发快捷投递')).toBeNull()
+  })
+
+  it('shows WeChat shareSender self-heal toast once without opening modal on bogus stub', async () => {
+    const showSpy = vi.spyOn(notifications, 'show')
+    const notice: ShareInboxNotice = {
+      id: 'notice-heal-1',
+      kind: 'wechat_share_sender_reset',
+      source_app: '微信',
+      title: '已自动重置微信共享进程',
+      message: '已重置卡死的 shareSender 进程，请回到微信再转发一次。',
+      repaired: true,
+      killed_pids: [46840],
+      created_at: '2026-12-18T02:00:00Z',
+    }
+    vi.mocked(api.listShareInbox).mockResolvedValue({
+      ok: true,
+      items: [],
+      pending_count: 0,
+      notice,
+    })
+
+    renderModal()
+    await waitFor(() => {
+      expect(showSpy).toHaveBeenCalledTimes(1)
+      expect(showSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: 'share-notice-notice-heal-1',
+          color: 'teal',
+          title: '已自动重置微信共享进程',
+          message: notice.message,
+        }),
+      )
+    })
+    expect(screen.queryByText('外部转发快捷投递')).toBeNull()
+
+    // Duplicate WebSocket delivery of the same notice ID must be deduped.
+    act(() => {
+      window.dispatchEvent(new CustomEvent('astrorder:share-inbox-notice', { detail: { notice } }))
+    })
+    expect(showSpy).toHaveBeenCalledTimes(1)
   })
 })

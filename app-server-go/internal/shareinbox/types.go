@@ -82,6 +82,17 @@ type ShareTargetStatus struct {
 	Message         string `json:"message,omitempty"`
 }
 
+type ShareNotice struct {
+	ID         string   `json:"id"`
+	Kind       string   `json:"kind"`
+	SourceApp  string   `json:"source_app,omitempty"`
+	Title      string   `json:"title"`
+	Message    string   `json:"message"`
+	Repaired   bool     `json:"repaired"`
+	KilledPIDs []uint32 `json:"killed_pids,omitempty"`
+	CreatedAt  string   `json:"created_at"`
+}
+
 type IngestPayload struct {
 	SourceApp        string
 	Title            string
@@ -91,6 +102,8 @@ type IngestPayload struct {
 	HTML             string
 	AvailableFormats []string
 	Files            []IngestFile
+	WeChatSelfHealed bool
+	WeChatKilledPIDs []uint32
 }
 
 type IngestFile struct {

@@ -26,6 +26,7 @@ const (
 	maxMultipartBytes = 64 << 20 // 64 MiB per share ingest
 	maxSingleFileSize = 40 << 20 // 40 MiB per shared file
 	maxTextFieldBytes = 512 * 1024
+	shareNoticeTTL    = 60 * time.Second
 )
 
 type Service struct {
@@ -40,9 +41,12 @@ type Service struct {
 	authorizer      BrowserAuthorizer
 	publisher       Publisher
 	attachmentSaver AttachmentSaver
+	resetWeChatFn   func() WeChatSelfHealResult
 
-	mu    sync.RWMutex
-	items []ShareItem
+	mu           sync.RWMutex
+	items        []ShareItem
+	lastNotice   *ShareNotice
+	lastNoticeAt time.Time
 }
 
 func Matches(_ string, reqPath string) bool {
@@ -76,6 +80,7 @@ func NewService(opts Options) (*Service, error) {
 		authorizer:      opts.Authorizer,
 		publisher:       opts.Publisher,
 		attachmentSaver: opts.AttachmentSaver,
+		resetWeChatFn:   ResetWeChatShareSender,
 	}
 	s.loadLocked()
 	_ = s.writeEndpointFile()
@@ -192,9 +197,92 @@ func (s *Service) persistLocked() error {
 }
 
 func (s *Service) Ingest(ctx context.Context, payload IngestPayload) (ShareItem, error) {
+	item, _, err := s.IngestWithNotice(ctx, payload)
+	return item, err
+}
+
+func (s *Service) ActiveNotice() *ShareNotice {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.lastNotice == nil || time.Since(s.lastNoticeAt) > shareNoticeTTL {
+		return nil
+	}
+	cp := *s.lastNotice
+	if len(s.lastNotice.KilledPIDs) > 0 {
+		cp.KilledPIDs = append([]uint32(nil), s.lastNotice.KilledPIDs...)
+	}
+	return &cp
+}
+
+func (s *Service) recordWeChatSelfHealNotice(ctx context.Context, payload IngestPayload) (*ShareNotice, error) {
+	noticeID, err := randomHex(12)
+	if err != nil {
+		return nil, err
+	}
+	killedPIDs := append([]uint32(nil), payload.WeChatKilledPIDs...)
+	if !payload.WeChatSelfHealed {
+		resetFn := s.resetWeChatFn
+		if resetFn == nil {
+			resetFn = ResetWeChatShareSender
+		}
+		res := resetFn()
+		killedPIDs = append([]uint32(nil), res.KilledPIDs...)
+	}
+
+	repaired := len(killedPIDs) > 0
+	title := "微信未导出实际聊天内容"
+	message := "检测到微信本次发出了系统共享示例占位文本（未打包聊天记录）。请回到微信重试一次「转发到其他应用 → 星序」；若仍异常，请完全退出并重启电脑端微信。"
+	if repaired {
+		title = "已自动重置微信共享进程"
+		message = "检测到微信共享占位目录已失效、未导出实际聊天内容。星序已自动重置卡死的微信 shareSender 进程，请回到微信重新点一次「转发到其他应用 → 星序」即可恢复。"
+	}
+
+	now := time.Now().UTC()
+	notice := ShareNotice{
+		ID:         noticeID,
+		Kind:       "wechat_share_sender_reset",
+		SourceApp:  "微信",
+		Title:      title,
+		Message:    message,
+		Repaired:   repaired,
+		KilledPIDs: killedPIDs,
+		CreatedAt:  now.Format(time.RFC3339Nano),
+	}
+
+	s.mu.Lock()
+	cp := notice
+	s.lastNotice = &cp
+	s.lastNoticeAt = now
+	s.mu.Unlock()
+
+	if s.publisher != nil {
+		_ = s.publisher.Publish(ctx, "share_inbox.notice", map[string]any{
+			"id":          notice.ID,
+			"kind":        notice.Kind,
+			"source_app":  notice.SourceApp,
+			"title":       notice.Title,
+			"message":     notice.Message,
+			"repaired":    notice.Repaired,
+			"killed_pids": notice.KilledPIDs,
+			"created_at":  notice.CreatedAt,
+			"notice":      notice,
+		})
+	}
+	return &notice, nil
+}
+
+func (s *Service) IngestWithNotice(ctx context.Context, payload IngestPayload) (ShareItem, *ShareNotice, error) {
+	if IsWeChatTransferTargetStub(payload.Title, payload.Description, payload.Text, payload.HTML, payload.URL, len(payload.Files)) {
+		notice, err := s.recordWeChatSelfHealNotice(ctx, payload)
+		if err != nil {
+			return ShareItem{}, nil, err
+		}
+		return ShareItem{}, notice, nil
+	}
+
 	itemID, err := randomHex(12)
 	if err != nil {
-		return ShareItem{}, err
+		return ShareItem{}, nil, err
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	sourceApp := strings.TrimSpace(payload.SourceApp)
@@ -250,7 +338,7 @@ func (s *Service) Ingest(ctx context.Context, payload IngestPayload) (ShareItem,
 
 	for _, f := range payload.Files {
 		if err := saveFile(f, false, ""); err != nil {
-			return ShareItem{}, err
+			return ShareItem{}, nil, err
 		}
 		if isZipPayload(f.Name, f.MediaType, f.Data) {
 			extracted := inspectZipArchive(f.Name, f.Data)
@@ -265,7 +353,7 @@ func (s *Service) Ingest(ctx context.Context, payload IngestPayload) (ShareItem,
 
 	extractedText := truncateString(strings.TrimSpace(strings.Join(extractedTexts, "\n\n")), maxTextFieldBytes)
 	if text == "" && urlVal == "" && extractedText == "" && len(storedFiles) == 0 && title == "" {
-		return ShareItem{}, errors.New("共享内容为空")
+		return ShareItem{}, nil, errors.New("共享内容为空")
 	}
 	if storedFiles == nil {
 		storedFiles = []ShareFile{}
@@ -299,7 +387,7 @@ func (s *Service) Ingest(ctx context.Context, payload IngestPayload) (ShareItem,
 	err = s.persistLocked()
 	s.mu.Unlock()
 	if err != nil {
-		return ShareItem{}, err
+		return ShareItem{}, nil, err
 	}
 	for _, oldID := range pruneIDs {
 		_ = os.RemoveAll(filepath.Join(s.filesRoot, oldID))
@@ -317,7 +405,7 @@ func (s *Service) Ingest(ctx context.Context, payload IngestPayload) (ShareItem,
 			"item":        sanitizeItemForPublic(item),
 		})
 	}
-	return sanitizeItemForPublic(item), nil
+	return sanitizeItemForPublic(item), nil, nil
 }
 
 func (s *Service) List(status string) []ShareItem {
@@ -489,11 +577,15 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			status = "pending"
 		}
 		items := s.List(status)
-		writeJSON(w, http.StatusOK, map[string]any{
+		resp := map[string]any{
 			"ok":            true,
 			"items":         items,
 			"pending_count": len(s.List("pending")),
-		})
+		}
+		if notice := s.ActiveNotice(); notice != nil {
+			resp["notice"] = notice
+		}
+		writeJSON(w, http.StatusOK, resp)
 	case rel == "status" && r.Method == http.MethodGet:
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":     true,
@@ -609,6 +701,12 @@ func (s *Service) handleIngest(w http.ResponseWriter, r *http.Request) {
 		if rawFormats := strings.TrimSpace(r.FormValue("available_formats")); rawFormats != "" {
 			_ = json.Unmarshal([]byte(rawFormats), &payload.AvailableFormats)
 		}
+		if rawHealed := strings.ToLower(strings.TrimSpace(r.FormValue("wechat_self_healed"))); rawHealed == "1" || rawHealed == "true" {
+			payload.WeChatSelfHealed = true
+		}
+		if rawPIDs := strings.TrimSpace(r.FormValue("wechat_killed_pids")); rawPIDs != "" {
+			_ = json.Unmarshal([]byte(rawPIDs), &payload.WeChatKilledPIDs)
+		}
 		var sourcePaths []string
 		if rawPaths := strings.TrimSpace(r.FormValue("file_source_paths")); rawPaths != "" {
 			_ = json.Unmarshal([]byte(rawPaths), &sourcePaths)
@@ -647,6 +745,8 @@ func (s *Service) handleIngest(w http.ResponseWriter, r *http.Request) {
 			URL              string   `json:"url"`
 			HTML             string   `json:"html"`
 			AvailableFormats []string `json:"available_formats"`
+			WeChatSelfHealed bool     `json:"wechat_self_healed"`
+			WeChatKilledPIDs []uint32 `json:"wechat_killed_pids"`
 		}
 		if err := json.NewDecoder(io.LimitReader(r.Body, 2<<20)).Decode(&body); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"detail": fmt.Sprintf("解析共享 JSON 失败: %v", err)})
@@ -659,11 +759,21 @@ func (s *Service) handleIngest(w http.ResponseWriter, r *http.Request) {
 		payload.URL = body.URL
 		payload.HTML = body.HTML
 		payload.AvailableFormats = body.AvailableFormats
+		payload.WeChatSelfHealed = body.WeChatSelfHealed
+		payload.WeChatKilledPIDs = body.WeChatKilledPIDs
 	}
 
-	item, err := s.Ingest(r.Context(), payload)
+	item, notice, err := s.IngestWithNotice(r.Context(), payload)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"detail": err.Error()})
+		return
+	}
+	if notice != nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":       true,
+			"repaired": notice.Repaired,
+			"notice":   notice,
+		})
 		return
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{"ok": true, "item": item})

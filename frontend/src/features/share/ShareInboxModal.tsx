@@ -35,7 +35,7 @@ import {
 } from '@tabler/icons-react'
 import { useQueryClient } from '@tanstack/react-query'
 import { useLocation, useNavigate } from 'react-router-dom'
-import { api, type ConciergeLiveState, type NoosphereRealm, type ShareInboxFile, type ShareInboxItem } from '../../api/client'
+import { api, type ConciergeLiveState, type NoosphereRealm, type ShareInboxFile, type ShareInboxItem, type ShareInboxNotice } from '../../api/client'
 import { isEphemeralSession, scopeKey } from '../../domain/semantics'
 import type { Attachment, DraftAttachment, Project, Session } from '../../domain/types'
 import { useAstrorderStore } from '../../state/store'
@@ -207,6 +207,19 @@ export function ShareInboxModal() {
   const lastFetchRef = useRef(0)
   const activeItemIdRef = useRef<string | null>(null)
   const seenItemIdsRef = useRef<Set<string>>(new Set())
+  const shownNoticeIdsRef = useRef<Set<string>>(new Set())
+
+  const presentNotice = useCallback((notice?: ShareInboxNotice | null) => {
+    if (!notice || !notice.id || shownNoticeIdsRef.current.has(notice.id)) return
+    shownNoticeIdsRef.current.add(notice.id)
+    notifications.show({
+      id: `share-notice-${notice.id}`,
+      color: notice.repaired ? 'teal' : 'orange',
+      title: notice.title || '外部转发提示',
+      message: notice.message,
+      autoClose: 10_000,
+    })
+  }, [])
 
   const chatRoutePrefix = location.pathname.startsWith('/mobile') ? '/mobile/chat' : '/chat'
   const buildChatPath = (sessionId: string, agentId: string) =>
@@ -263,6 +276,7 @@ export function ShareInboxModal() {
     lastFetchRef.current = now
     try {
       const res = await api.listShareInbox('pending')
+      presentNotice(res.notice)
       const items = (Array.isArray(res.items) ? res.items : []).filter(
         (it) => it && it.id && !seenItemIdsRef.current.has(it.id),
       )
@@ -282,7 +296,7 @@ export function ShareInboxModal() {
     } catch {
       // Ignore transient offline errors; next WebSocket push or focus will retry.
     }
-  }, [])
+  }, [presentNotice])
 
   // Initial check + window focus sync (covers cold launch from Windows ShareTarget)
   useEffect(() => {
@@ -311,9 +325,18 @@ export function ShareInboxModal() {
         void loadPending(true)
       }
     }
+    const onNotice = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ notice?: ShareInboxNotice } & Partial<ShareInboxNotice>>).detail
+      const notice = detail?.notice || (detail?.id && detail?.message ? (detail as ShareInboxNotice) : null)
+      presentNotice(notice)
+    }
     window.addEventListener('astrorder:share-inbox-received', onReceived)
-    return () => window.removeEventListener('astrorder:share-inbox-received', onReceived)
-  }, [loadPending])
+    window.addEventListener('astrorder:share-inbox-notice', onNotice)
+    return () => {
+      window.removeEventListener('astrorder:share-inbox-received', onReceived)
+      window.removeEventListener('astrorder:share-inbox-notice', onNotice)
+    }
+  }, [loadPending, presentNotice])
 
   // Load Noosphere realms & bound realm sessions lazily when modal is open
   useEffect(() => {
