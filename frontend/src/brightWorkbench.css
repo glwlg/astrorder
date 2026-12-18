@@ -488,6 +488,7 @@ body { font-family: var(--astr-session-font); font-size: 14px; }
 .chat-column > .transcript-wrap,
 .chat-column > .transcript,
 .chat-column > .composer-card,
+.chat-column > .nuh-fresh-composer,
 .chat-column > .runtime-summary-bar,
 .chat-column > .session-composer-gate {
   --astr-optical-pad: clamp(0px, calc(100cqi - var(--astr-reading-width, 1280px) - 96px), var(--astr-column-optical-rail, 0px));

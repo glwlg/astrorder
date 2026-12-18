@@ -4,7 +4,8 @@ import {
   IconArrowLeft,
   IconChevronRight,
 } from '@tabler/icons-react'
-import { useLocation, useNavigate } from 'react-router-dom'
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
+import { applyQueryParamPatch } from '../../hooks/useRouteQuerySync'
 import {
   ActivityHeartbeatIcon,
   ApprovalStrictIcon,
@@ -372,11 +373,31 @@ class SettingsErrorBoundary extends Component<
 export function StandaloneSettingsPage() {
   const location = useLocation()
   const navigate = useNavigate()
+  const [, setSearchParams] = useSearchParams()
   const initialSearch = new URLSearchParams(location.search)
   const initialTab = normalizeSettingsTab(initialSearch.get('tab'))
   const [tab, setTab] = useState<string>(initialTab)
   const [targetPluginId, setTargetPluginId] = useState<string | undefined>(
     () => (initialSearch.get('pluginId') || initialSearch.get('plugin') || '').trim() || undefined,
+  )
+
+  const handleTabChange = useCallback(
+    (nextRaw: string) => {
+      const normalized = normalizeSettingsTab(nextRaw)
+      setTab(normalized)
+      setSearchParams(
+        (prev) => {
+          const prevTab = normalizeSettingsTab(prev.get('tab'))
+          const { next, changed } = applyQueryParamPatch(prev, {
+            tab: normalized === 'general' ? null : normalized,
+            ...(prevTab !== normalized ? { sub: null, pluginId: null, plugin: null } : {}),
+          })
+          return changed ? next : prev
+        },
+        { replace: true },
+      )
+    },
+    [setSearchParams],
   )
 
   useEffect(() => {
@@ -403,9 +424,9 @@ export function StandaloneSettingsPage() {
     const onSwitchTab = (event: Event) => {
       const detail = (event as CustomEvent<{ tab?: string; pluginId?: string }>).detail
       if (detail?.tab) {
-        setTab(normalizeSettingsTab(detail.tab))
+        handleTabChange(detail.tab)
       } else if (detail?.pluginId) {
-        setTab('plugins')
+        handleTabChange('plugins')
       }
       if (detail?.pluginId) {
         const clean = detail.pluginId.trim()
@@ -432,7 +453,7 @@ export function StandaloneSettingsPage() {
       window.removeEventListener('astrorder:open-settings', onSwitchTab)
       window.removeEventListener('astrorder:navigate', onNavigateRoute)
     }
-  }, [navigate])
+  }, [handleTabChange, navigate])
 
   const handleReturnToChat = () => {
     const focusMain = (window as unknown as { astrorderDesktop?: { focusMain?: (path?: string) => Promise<void> } }).astrorderDesktop?.focusMain
@@ -449,7 +470,7 @@ export function StandaloneSettingsPage() {
         <div className="settings-modal settings-standalone-window" role="main" aria-label="星序设置窗口">
           <div className="settings-standalone-body">
             <SettingsErrorBoundary resetKey={tab}>
-              <SettingsWorkbench tab={tab} pluginId={targetPluginId} onTabChange={setTab} onBackToMain={handleReturnToChat} />
+              <SettingsWorkbench tab={tab} pluginId={targetPluginId} onTabChange={handleTabChange} onBackToMain={handleReturnToChat} />
             </SettingsErrorBoundary>
           </div>
           <FirstLaunchProfileModal ready hasExistingData />

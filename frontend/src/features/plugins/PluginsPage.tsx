@@ -87,6 +87,7 @@ import { AgentEnginePluginCard, ToolchainRuntimeCard } from '../toolchain/Toolch
 import { VoiceTTSPluginCard } from './VoiceTTSPluginCard'
 import { useIsOfficeProfile } from '../office/appProfile'
 import { useSettingsMode } from '../settings/settingsMode'
+import { OptionalRouteQuery, type RouteQueryHandle } from '../../hooks/useRouteQuerySync'
 import './PluginsPage.css'
 
 const BASIC_PLUGIN_CATEGORIES = new Set<PluginCategory>([
@@ -1745,7 +1746,7 @@ function CategorySection({
   )
 }
 
-export function PluginsPage() {
+function PluginsPageContent({ routeQuery }: { routeQuery: RouteQueryHandle }) {
   registerBuiltinAppearancePlugins()
   const viewerRegistryVersion = useViewerRegistryVersion()
   const appearance = useAppearanceRegistry()
@@ -1804,7 +1805,9 @@ export function PluginsPage() {
   const isOfficeLocked = isOfficeProfile || Boolean(officeLocked)
   const isBasicMode = isOfficeLocked || (managedByWorkbench && mode === 'basic')
 
-  const [activeTab, setActiveTab] = useState<PluginTabId>('all')
+  const pluginTabParamKey = routeQuery.pathname.startsWith('/settings') ? 'sub' : 'tab'
+  const urlPluginTab = (routeQuery.searchParams.get(pluginTabParamKey) || 'all') as PluginTabId
+  const [activeTab, setActiveTab] = useState<PluginTabId>(urlPluginTab)
   const [query, setQuery] = useState('')
   const [localToolchain, setLocalToolchain] = useState<Record<string, ToolchainItemStatus>>({})
   const [configPluginId, setConfigPluginId] = useState<string | null>(() => {
@@ -2263,6 +2266,13 @@ export function PluginsPage() {
   )
 
   useEffect(() => {
+    if (!routeQuery.enabled) return
+    if (tabs.some((t) => t.id === urlPluginTab)) {
+      setActiveTab(urlPluginTab)
+    }
+  }, [routeQuery.enabled, tabs, urlPluginTab])
+
+  useEffect(() => {
     if (!tabs.some((t) => t.id === activeTab)) {
       setActiveTab('all')
     }
@@ -2270,6 +2280,9 @@ export function PluginsPage() {
 
   const selectTab = (nextId: PluginTabId, scrollTab = true) => {
     setActiveTab(nextId)
+    routeQuery.patchParams({
+      [pluginTabParamKey]: nextId === 'all' ? null : nextId,
+    })
     if (scrollTab && tablistRef.current) {
       const btn = tablistRef.current.querySelector<HTMLButtonElement>(`[data-tab-id="${nextId}"]`)
       btn?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
@@ -2577,5 +2590,13 @@ export function PluginsPage() {
       </Modal>
       </div>
     </div>
+  )
+}
+
+export function PluginsPage() {
+  return (
+    <OptionalRouteQuery routePrefix={['/plugins', '/settings']}>
+      {(routeQuery) => <PluginsPageContent routeQuery={routeQuery} />}
+    </OptionalRouteQuery>
   )
 }

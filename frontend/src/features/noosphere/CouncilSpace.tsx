@@ -52,6 +52,7 @@ interface CouncilSpaceProps {
   focusedDecisionId?: string | null
   requestedSubMode?: CouncilSubMode | null
   onConsumedRequestedSubMode?: () => void
+  onSubModeChange?: (mode: CouncilSubMode) => void
   onCalibrateDecision?: (id: string, outcome: 'accurate' | 'partial' | 'regret', lesson: string) => void
   onCreateDecision?: (payload: {
     realm_id?: string
@@ -108,6 +109,7 @@ export function CouncilSpace({
   focusedDecisionId = null,
   requestedSubMode = null,
   onConsumedRequestedSubMode,
+  onSubModeChange,
   onCalibrateDecision,
   onCreateDecision,
   styleDNA,
@@ -227,7 +229,10 @@ export function CouncilSpace({
               role="tab"
               aria-selected={subMode === 'council'}
               className={`noo-mode-pill${subMode === 'council' ? ' is-active' : ''}`}
-              onClick={() => setSubMode('council')}
+              onClick={() => {
+                setSubMode('council')
+                onSubModeChange?.('council')
+              }}
             >
               <SkeuoIcon name="multi-review" size={16} />
               多视角推演
@@ -237,7 +242,10 @@ export function CouncilSpace({
               role="tab"
               aria-selected={subMode === 'ghostwrite'}
               className={`noo-mode-pill${subMode === 'ghostwrite' ? ' is-active' : ''}`}
-              onClick={() => setSubMode('ghostwrite')}
+              onClick={() => {
+                setSubMode('ghostwrite')
+                onSubModeChange?.('ghostwrite')
+              }}
             >
               <SkeuoIcon name="edit" size={16} />
               按对象拟稿
@@ -247,7 +255,10 @@ export function CouncilSpace({
               role="tab"
               aria-selected={subMode === 'decisions'}
               className={`noo-mode-pill${subMode === 'decisions' ? ' is-active' : ''}`}
-              onClick={() => setSubMode('decisions')}
+              onClick={() => {
+                setSubMode('decisions')
+                onSubModeChange?.('decisions')
+              }}
             >
               <IconScale size={15} />
               <span>决策回访</span>

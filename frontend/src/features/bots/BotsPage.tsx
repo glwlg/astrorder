@@ -34,6 +34,7 @@ import {
 import { notifications } from '@mantine/notifications'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
+  useCallback,
   useEffect,
   useId,
   useMemo,
@@ -46,6 +47,7 @@ import {
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { useNavigate, useSearchParams } from 'react-router-dom'
+import { applyQueryParamPatch, type QueryParamPatch } from '../../hooks/useRouteQuerySync'
 import { useShallow } from 'zustand/react/shallow'
 import {
   api,
@@ -274,8 +276,26 @@ export function BotsPage() {
   const agents = useMemo(() => Object.values(agentsMap), [agentsMap])
 
   const [search, setSearch] = useState('')
-  const [selectedBotId, setSelectedBotId] = useState<string | null>(null)
-  const [activeTab, setActiveTab] = useState<WorkbenchTab>('dispatch')
+  const initialBotParam = searchParams.get('bot')?.trim() || null
+  const initialTabParam = searchParams.get('tab')
+  const [selectedBotId, setSelectedBotId] = useState<string | null>(initialBotParam)
+  const [activeTab, setActiveTab] = useState<WorkbenchTab>(
+    initialTabParam === 'agents' || initialTabParam === 'skills' || initialTabParam === 'settings'
+      ? initialTabParam
+      : 'dispatch',
+  )
+  const patchBotsParams = useCallback(
+    (patch: QueryParamPatch) => {
+      setSearchParams(
+        (prev) => {
+          const { next, changed } = applyQueryParamPatch(prev, patch)
+          return changed ? next : prev
+        },
+        { replace: true },
+      )
+    },
+    [setSearchParams],
+  )
 
   // Create / Distill / Feedback / Share modal state
   const [modalOpen, setModalOpen] = useState(false)
@@ -379,18 +399,27 @@ export function BotsPage() {
     }
   }, [])
 
-  // Support deep linking via /bots?bot=<id-or-slug>
+  // Support deep linking & reload persistence via /bots?bot=<id-or-slug>&tab=<tab>
   useEffect(() => {
+    const tabParam = searchParams.get('tab')
+    if (
+      tabParam === 'dispatch' ||
+      tabParam === 'agents' ||
+      tabParam === 'skills' ||
+      tabParam === 'settings'
+    ) {
+      setActiveTab(tabParam)
+    }
     const botParam = searchParams.get('bot')?.trim()
     if (!botParam || bots.length === 0) return
     const matched = bots.find((b) => b.id === botParam || b.slug === botParam)
     if (matched) {
       setSelectedBotId(matched.id)
+      if (botParam !== matched.id) {
+        patchBotsParams({ bot: matched.id })
+      }
     }
-    const nextParams = new URLSearchParams(searchParams)
-    nextParams.delete('bot')
-    setSearchParams(nextParams, { replace: true })
-  }, [bots, searchParams, setSearchParams])
+  }, [bots, patchBotsParams, searchParams])
 
   // When handing off from another Bot without an explicit target, default to a different Bot if available.
   useEffect(() => {
@@ -417,7 +446,11 @@ export function BotsPage() {
   }, [bots, search])
 
   const selectedBot = useMemo(
-    () => bots.find((b) => b.id === selectedBotId) || filteredBots[0] || bots[0] || null,
+    () =>
+      bots.find((b) => b.id === selectedBotId || b.slug === selectedBotId) ||
+      filteredBots[0] ||
+      bots[0] ||
+      null,
     [bots, filteredBots, selectedBotId],
   )
 
@@ -595,8 +628,17 @@ export function BotsPage() {
   const agentsDirty = agentsDraft !== agentsSavedSnapshot
   const completenessChecks = useMemo(() => analyzeAgentsCompleteness(agentsDraft), [agentsDraft])
 
+  const selectBot = (botId: string) => {
+    setSelectedBotId(botId)
+    patchBotsParams({ bot: botId })
+  }
+
   const selectWorkbenchTab = (next: WorkbenchTab) => {
     setActiveTab(next)
+    patchBotsParams({
+      bot: selectedBot?.id || selectedBotId || null,
+      tab: next === 'dispatch' ? null : next,
+    })
     const btn = tabButtonRefs.current[next]
     if (btn && typeof btn.scrollIntoView === 'function') {
       btn.scrollIntoView({ block: 'nearest', inline: 'nearest' })
@@ -1302,7 +1344,7 @@ export function BotsPage() {
                     type="button"
                     className="bot-list-btn"
                     aria-current={isSelected ? 'true' : undefined}
-                    onClick={() => setSelectedBotId(bot.id)}
+                    onClick={() => selectBot(bot.id)}
                   >
                     <div className="bot-list-top">
                       <span className={`bot-emblem is-sm ${emblemToneForIcon(bot.icon)}`}>

@@ -53,10 +53,14 @@ import {
   resolveRealmKindFromOverview,
 } from './realmBlueprint'
 
+export type CodexViewMode = 'all' | 'core' | 'knowledge'
+
 interface CodexChronicleSpaceProps {
   overview: NoosphereOverviewResponse
   focusedMemoryId?: string | null
   focusedPrincipleId?: string | null
+  initialCodexView?: CodexViewMode
+  onCodexViewChange?: (view: CodexViewMode) => void
   onEditIdentity: () => void
   onPreviewCapsule: () => void
   onAddPrinciple: (payload: {
@@ -153,6 +157,8 @@ export function CodexChronicleSpace({
   overview,
   focusedMemoryId = null,
   focusedPrincipleId = null,
+  initialCodexView = 'all',
+  onCodexViewChange,
   onEditIdentity,
   onPreviewCapsule,
   onAddPrinciple,
@@ -229,7 +235,14 @@ export function CodexChronicleSpace({
   const [rmDesc, setRmDesc] = useState('')
 
   // Sub-view switcher & L2 Knowledge library state
-  const [codexView, setCodexView] = useState<'all' | 'core' | 'knowledge'>('all')
+  const [codexView, setCodexView] = useState<CodexViewMode>(initialCodexView)
+  useEffect(() => {
+    setCodexView(initialCodexView)
+  }, [initialCodexView])
+  const selectCodexView = (next: CodexViewMode) => {
+    setCodexView(next)
+    onCodexViewChange?.(next)
+  }
   const [knSearch, setKnSearch] = useState('')
   const [knKindFilter, setKnKindFilter] = useState<string>('all')
   const [knProjectFilter, setKnProjectFilter] = useState<string>('all')
@@ -541,7 +554,7 @@ export function CodexChronicleSpace({
                 type="button"
                 className={`noo-chip-btn${codexView === 'all' ? ' is-selected' : ''}`}
                 aria-pressed={codexView === 'all'}
-                onClick={() => setCodexView('all')}
+                onClick={() => selectCodexView('all')}
               >
                 全览
               </button>
@@ -549,7 +562,7 @@ export function CodexChronicleSpace({
                 type="button"
                 className={`noo-chip-btn${codexView === 'core' ? ' is-selected' : ''}`}
                 aria-pressed={codexView === 'core'}
-                onClick={() => setCodexView('core')}
+                onClick={() => selectCodexView('core')}
               >
                 原则与记忆 (L1)
               </button>
@@ -557,7 +570,7 @@ export function CodexChronicleSpace({
                 type="button"
                 className={`noo-chip-btn${codexView === 'knowledge' ? ' is-selected' : ''}`}
                 aria-pressed={codexView === 'knowledge'}
-                onClick={() => setCodexView('knowledge')}
+                onClick={() => selectCodexView('knowledge')}
               >
                 经验库 (L2 · {activeKnowledgeCount})
               </button>

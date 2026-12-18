@@ -1,5 +1,6 @@
 import { useState } from 'react'
-import { useLocation, useNavigate } from 'react-router-dom'
+import { useNavigate } from 'react-router-dom'
+import { useRouteQuerySync } from '../../hooks/useRouteQuerySync'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Alert,
@@ -43,9 +44,10 @@ type LearningTab = 'radar' | 'review' | 'archive' | 'schedule'
 
 export function LearningRadarPage() {
   const navigate = useNavigate()
-  const location = useLocation()
+  const { searchParams, patchParams } = useRouteQuerySync({
+    routePrefix: ['/learning', '/mobile/learning'],
+  })
   const queryClient = useQueryClient()
-  const [tabOverride, setTabOverride] = useState<{ search: string; tab: LearningTab } | null>(null)
   const [lookbackOverride, setLookbackOverride] = useState<string | null>(null)
   const [scanning, setScanning] = useState(false)
   const [savingConfig, setSavingConfig] = useState(false)
@@ -61,12 +63,12 @@ export function LearningRadarPage() {
     staleTime: 30_000,
   })
 
-  const rawUrlTab = new URLSearchParams(location.search).get('tab')
-  const urlTab: LearningTab =
-    rawUrlTab === 'review' || rawUrlTab === 'archive' || rawUrlTab === 'schedule' ? rawUrlTab : 'radar'
+  const rawUrlTab = searchParams.get('tab')
   const activeTab: LearningTab =
-    tabOverride && tabOverride.search === location.search ? tabOverride.tab : urlTab
-  const setActiveTab = (tab: LearningTab) => setTabOverride({ search: location.search, tab })
+    rawUrlTab === 'review' || rawUrlTab === 'archive' || rawUrlTab === 'schedule' ? rawUrlTab : 'radar'
+  const setActiveTab = (tab: LearningTab) => {
+    patchParams({ tab: tab === 'radar' ? null : tab })
+  }
   const lookbackDays = lookbackOverride ?? String(overview.data?.config.lookback_days || 7)
   const setLookbackDays = (value: string) => setLookbackOverride(value)
 

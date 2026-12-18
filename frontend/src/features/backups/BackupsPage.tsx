@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
+import { OptionalRouteQuery, type RouteQueryHandle } from '../../hooks/useRouteQuerySync'
 import {
   ActionIcon,
   Alert,
@@ -102,9 +103,14 @@ function targetKindText(kind: string): string {
   return 'SSH'
 }
 
-export function BackupsPage() {
+function BackupsPageContent({ routeQuery }: { routeQuery: RouteQueryHandle }) {
   const queryClient = useQueryClient()
-  const [selectedJobId, setSelectedJobId] = useState<string | null>(null)
+  const urlJobId = routeQuery.searchParams.get('job')?.trim() || null
+  const [selectedJobId, setSelectedJobId] = useState<string | null>(urlJobId)
+  const selectJob = (jobId: string | null) => {
+    setSelectedJobId(jobId)
+    routeQuery.patchParams({ job: jobId })
+  }
   const [jobForm, setJobForm] = useState<{ mode: 'create' } | { mode: 'edit' | 'clone'; job: BackupJob } | null>(null)
   const [jobFormError, setJobFormError] = useState<string | null>(null)
 
@@ -139,6 +145,13 @@ export function BackupsPage() {
   const jobs = jobsQuery.data?.items || []
 
   useEffect(() => {
+    if (routeQuery.enabled && urlJobId) {
+      setSelectedJobId(urlJobId)
+    }
+  }, [routeQuery.enabled, urlJobId])
+
+  useEffect(() => {
+    if (jobsQuery.isLoading) return
     if (jobs.length === 0) {
       setSelectedJobId(null)
       return
@@ -146,7 +159,7 @@ export function BackupsPage() {
     if (!selectedJobId || !jobs.some(j => j.id === selectedJobId)) {
       setSelectedJobId(jobs[0].id)
     }
-  }, [jobs, selectedJobId])
+  }, [jobs, jobsQuery.isLoading, selectedJobId])
 
   const selectedJob = useMemo(
     () => jobs.find(j => j.id === selectedJobId) || null,
@@ -188,7 +201,7 @@ export function BackupsPage() {
           ? old.items.map((item) => item.id === saved.id ? saved : item)
           : [saved, ...(old?.items ?? [])],
       }))
-      setSelectedJobId(saved.id)
+      selectJob(saved.id)
       invalidateAll()
       notifications.show({
         title: jobForm?.mode === 'clone' ? '备份任务已克隆' : jobForm?.mode === 'edit' ? '备份任务已更新' : '备份任务已创建',
@@ -366,7 +379,7 @@ export function BackupsPage() {
                   <div
                     key={job.id}
                     className={`backup-job-card ${selected ? 'is-selected' : ''}`}
-                    onClick={() => setSelectedJobId(job.id)}
+                    onClick={() => selectJob(job.id)}
                   >
                     <Group justify="space-between" wrap="nowrap" gap={8}>
                       <Group gap={6} style={{ minWidth: 0 }}>
@@ -768,5 +781,13 @@ export function BackupsPage() {
         </Stack>
       </Modal>
     </div>
+  )
+}
+
+export function BackupsPage() {
+  return (
+    <OptionalRouteQuery routePrefix={['/backups', '/mobile/backups']}>
+      {(routeQuery) => <BackupsPageContent routeQuery={routeQuery} />}
+    </OptionalRouteQuery>
   )
 }

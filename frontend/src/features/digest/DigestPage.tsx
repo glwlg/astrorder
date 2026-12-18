@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
+import { useRouteQuerySync } from '../../hooks/useRouteQuerySync'
 import {
   ActionIcon,
   Alert,
@@ -172,11 +173,31 @@ const REFINE_PRESETS = [
 
 export function DigestPage() {
   const navigate = useNavigate()
+  const routeQuery = useRouteQuerySync({ routePrefix: ['/digest', '/mobile/digest'] })
   const isOfficeProfile = useIsOfficeProfile()
   const sessions = useAstrorderStore((s) => s.sessions)
 
-  const initialRange = useMemo(() => computePresetRange('this_week'), [])
-  const [preset, setPreset] = useState<DatePreset>('this_week')
+  const initialPresetParam = routeQuery.searchParams.get('preset')
+  const resolvedInitialPreset: DatePreset =
+    initialPresetParam === 'today' ||
+    initialPresetParam === 'this_week' ||
+    initialPresetParam === 'last_week' ||
+    initialPresetParam === 'this_month' ||
+    initialPresetParam === 'custom'
+      ? initialPresetParam
+      : 'this_week'
+  const initialRange = useMemo(
+    () =>
+      resolvedInitialPreset === 'custom'
+        ? {
+            from: routeQuery.searchParams.get('from') || computePresetRange('this_week').from,
+            to: routeQuery.searchParams.get('to') || computePresetRange('this_week').to,
+          }
+        : computePresetRange(resolvedInitialPreset),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  )
+  const [preset, setPreset] = useState<DatePreset>(resolvedInitialPreset)
   const [fromDate, setFromDate] = useState(initialRange.from)
   const [toDate, setToDate] = useState(initialRange.to)
   const [selectedProjects, setSelectedProjects] = useState<string[]>([])
@@ -212,8 +233,11 @@ export function DigestPage() {
   const [reportMarkdown, setReportMarkdown] = useState('')
   const [reportModel, setReportModel] = useState('')
   const [reportNotice, setReportNotice] = useState('')
-  const [activeRecordId, setActiveRecordId] = useState('')
-  const [viewMode, setViewMode] = useState<'preview' | 'edit'>('preview')
+  const [activeRecordId, setActiveRecordId] = useState(() => routeQuery.searchParams.get('record') || '')
+  const [viewMode, setViewMode] = useState<'preview' | 'edit'>(() =>
+    routeQuery.searchParams.get('mode') === 'edit' ? 'edit' : 'preview',
+  )
+  const restoredRecordRef = useRef('')
   const [generating, setGenerating] = useState(false)
   const [refining, setRefining] = useState(false)
   const [customRefine, setCustomRefine] = useState('')
@@ -366,7 +390,14 @@ export function DigestPage() {
       const range = computePresetRange(p)
       setFromDate(range.from)
       setToDate(range.to)
+      routeQuery.patchParams({
+        preset: p === 'this_week' ? null : p,
+        from: null,
+        to: null,
+      })
       void runCollect({ from: range.from, to: range.to })
+    } else {
+      routeQuery.patchParams({ preset: 'custom', from: fromDate, to: toDate })
     }
   }
 
@@ -383,7 +414,23 @@ export function DigestPage() {
           setTemplateId(loaded[0].id)
         }
       }
-      setHistoryItems(histRes.items || [])
+      const histItems = histRes.items || []
+      setHistoryItems(histItems)
+      const urlRecordId = routeQuery.searchParams.get('record')?.trim() || ''
+      if (urlRecordId && restoredRecordRef.current !== urlRecordId) {
+        const hit = histItems.find((item) => item.id === urlRecordId)
+        if (hit) {
+          restoredRecordRef.current = urlRecordId
+          setActiveRecordId(hit.id)
+          setReportTitle(hit.title)
+          setReportMarkdown(hit.markdown)
+          setReportModel(hit.model || '')
+          if (hit.template_id) {
+            userPickedTemplateRef.current = true
+            setTemplateId(hit.template_id)
+          }
+        }
+      }
     } catch {
       // ignore initial load errors gracefully
     }
@@ -496,6 +543,7 @@ export function DigestPage() {
       setReportMarkdown(resp.markdown)
       setReportModel(resp.mode === 'llm' ? resp.model || '' : '')
       setActiveRecordId('')
+      routeQuery.patchParams({ record: null })
       if (resp.message) {
         setReportNotice(resp.message)
       }
@@ -625,6 +673,8 @@ export function DigestPage() {
         item_count: selectedItems.length,
       })
       setActiveRecordId(saved.id)
+      restoredRecordRef.current = saved.id
+      routeQuery.patchParams({ record: saved.id })
       const listRes = await api.listDigestHistory()
       setHistoryItems(listRes.items || [])
       notifications.show({ color: 'teal', message: '已归档保存到历史记录' })
@@ -642,7 +692,10 @@ export function DigestPage() {
     try {
       await api.deleteDigestHistory(id)
       setHistoryItems((prev) => prev.filter((item) => item.id !== id))
-      if (activeRecordId === id) setActiveRecordId('')
+      if (activeRecordId === id) {
+        setActiveRecordId('')
+        routeQuery.patchParams({ record: null })
+      }
       notifications.show({ color: 'teal', message: '已删除该历史记录' })
     } catch (cause) {
       notifications.show({ color: 'red', message: cause instanceof Error ? cause.message : '删除失败' })
@@ -651,6 +704,8 @@ export function DigestPage() {
 
   const handleLoadHistory = (rec: DigestHistoryRecord) => {
     setActiveRecordId(rec.id)
+    restoredRecordRef.current = rec.id
+    routeQuery.patchParams({ record: rec.id })
     setReportTitle(rec.title)
     setReportMarkdown(rec.markdown)
     setReportModel(rec.model || '')
@@ -1232,7 +1287,11 @@ export function DigestPage() {
                 <SegmentedControl
                   size="xs"
                   value={viewMode}
-                  onChange={(v) => setViewMode(v as 'preview' | 'edit')}
+                  onChange={(v) => {
+                    const nextMode = v === 'edit' ? 'edit' : 'preview'
+                    setViewMode(nextMode)
+                    routeQuery.patchParams({ mode: nextMode === 'preview' ? null : nextMode })
+                  }}
                   data={[
                     { value: 'preview', label: '排版预览' },
                     { value: 'edit', label: 'Markdown 编辑' },

@@ -9,6 +9,7 @@ import {
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
+import { applyQueryParamPatch, type QueryParamPatch } from '../../hooks/useRouteQuerySync'
 import {
   api,
   type NoosphereCaptureRequest,
@@ -37,7 +38,7 @@ import {
   WORKSPACE_NOOSPHERE_AVATAR_PLUGIN_ID,
   WORKSPACE_NOOSPHERE_PLUGIN_ID,
 } from '../plugins/pluginSettingsStore'
-import { CodexChronicleSpace } from './CodexChronicleSpace'
+import { CodexChronicleSpace, type CodexViewMode } from './CodexChronicleSpace'
 import { CouncilSpace, type CouncilSubMode } from './CouncilSpace'
 import { OrreryConstellation } from './OrreryConstellation'
 import { PulseSpace } from './PulseSpace'
@@ -70,6 +71,39 @@ function isSpace(tab: string | null): tab is NoosphereSpace {
   return SPACES.some(space => space.id === tab)
 }
 
+function isCouncilSubMode(value: string | null): value is CouncilSubMode {
+  return value === 'council' || value === 'ghostwrite' || value === 'decisions'
+}
+
+function isCodexViewMode(value: string | null): value is CodexViewMode {
+  return value === 'all' || value === 'core' || value === 'knowledge'
+}
+
+type PulseLoopTab = 'owed_to_me' | 'my_commitments' | 'stalled_loops' | 'delegated_loops'
+
+function isPulseLoopTab(value: string | null): value is PulseLoopTab {
+  return (
+    value === 'owed_to_me' ||
+    value === 'my_commitments' ||
+    value === 'stalled_loops' ||
+    value === 'delegated_loops'
+  )
+}
+
+function parseRealmParam(raw: string | null, defaultRealm: string): string {
+  if (raw === null) return defaultRealm
+  if (raw === 'all') return ''
+  return raw
+}
+
+function serializeRealmParam(realmId: string, space: NoosphereSpace): string | null {
+  if (space === 'flow') {
+    return realmId || null
+  }
+  if (realmId === 'realm_work') return null
+  return realmId === '' ? 'all' : realmId
+}
+
 function downloadTextFile(filename: string, content: string, mime: string) {
   const blob = new Blob([content], { type: mime })
   const url = URL.createObjectURL(blob)
@@ -84,9 +118,25 @@ function downloadTextFile(filename: string, content: string, mime: string) {
 
 export function NoospherePage() {
   const navigate = useNavigate()
-  const [searchParams] = useSearchParams()
+  const [searchParams, setSearchParams] = useSearchParams()
   const queryClient = useQueryClient()
   const idPrefix = useId()
+  const lastWrittenSearchRef = useRef<string | null>(null)
+
+  const patchNoosphereParams = useCallback(
+    (patch: QueryParamPatch) => {
+      setSearchParams(
+        (prev) => {
+          const { next, changed } = applyQueryParamPatch(prev, patch)
+          if (!changed) return prev
+          lastWrittenSearchRef.current = next.toString()
+          return next
+        },
+        { replace: true },
+      )
+    },
+    [setSearchParams],
+  )
 
   const initialTab = searchParams.get('tab')
   const initialEntityParam = searchParams.get('entity')
@@ -95,6 +145,9 @@ export function NoospherePage() {
   const initialDecisionParam = searchParams.get('decision')
   const initialDecisionFilterParam = searchParams.get('decisions')
   const initialMountParam = searchParams.get('mount')
+  const initialCouncilParam = searchParams.get('council')
+  const initialCodexParam = searchParams.get('codex')
+  const initialLoopParam = searchParams.get('loops')
   const initialSpace: NoosphereSpace =
     isSpace(initialTab)
       ? initialTab
@@ -106,11 +159,11 @@ export function NoospherePage() {
             ? 'council'
             : 'pulse'
   const initialRealmParam = searchParams.get('realm') ?? searchParams.get('realm_id')
-  const [activeRealmId, setActiveRealmId] = useState<string>(
-    initialRealmParam ?? (initialSpace === 'flow' ? '' : 'realm_work'),
+  const [activeRealmId, setActiveRealmId] = useState<string>(() =>
+    parseRealmParam(initialRealmParam, initialSpace === 'flow' ? '' : 'realm_work'),
   )
   const [flowScopeRealm, setFlowScopeRealm] = useState<string>(() =>
-    initialSpace === 'flow' ? (initialRealmParam ?? '') : '',
+    initialSpace === 'flow' ? parseRealmParam(initialRealmParam, '') : '',
   )
   const [activeSpace, setActiveSpace] = useState<NoosphereSpace>(initialSpace)
   const [selectedEntityId, setSelectedEntityId] = useState<string | null>(initialEntityParam)
@@ -118,8 +171,18 @@ export function NoospherePage() {
   const [focusedPrincipleId, setFocusedPrincipleId] = useState<string | null>(initialPrincipleParam)
   const [focusedDecisionId, setFocusedDecisionId] = useState<string | null>(initialDecisionParam)
   const [focusedMountId, setFocusedMountId] = useState<string | null>(initialMountParam)
+  const [codexView, setCodexView] = useState<CodexViewMode>(() =>
+    isCodexViewMode(initialCodexParam) ? initialCodexParam : 'all',
+  )
+  const [pulseLoopTab, setPulseLoopTab] = useState<PulseLoopTab>(() =>
+    isPulseLoopTab(initialLoopParam) ? initialLoopParam : 'owed_to_me',
+  )
   const [requestedCouncilSubMode, setRequestedCouncilSubMode] = useState<CouncilSubMode | null>(
-    initialDecisionParam && initialTab !== 'constellation' ? 'decisions' : null,
+    isCouncilSubMode(initialCouncilParam)
+      ? initialCouncilParam
+      : initialDecisionParam && initialTab !== 'constellation'
+        ? 'decisions'
+        : null,
   )
   const [requestedDecisionFilter, setRequestedDecisionFilter] = useState<{
     filter: 'pending' | 'all'
@@ -132,16 +195,21 @@ export function NoospherePage() {
   const resolvedDeepLinkEntityRef = useRef<string>('')
 
   useEffect(() => {
+    const currentStr = searchParams.toString()
+    if (lastWrittenSearchRef.current !== null && currentStr === lastWrittenSearchRef.current) {
+      lastWrittenSearchRef.current = null
+      return
+    }
     const tab = searchParams.get('tab')
     if (isSpace(tab)) {
       setActiveSpace(tab)
     }
     const realmParam = searchParams.get('realm') ?? searchParams.get('realm_id')
     if (realmParam !== null || tab === 'flow') {
-      setActiveRealmId(realmParam ?? '')
+      setActiveRealmId(parseRealmParam(realmParam, ''))
     }
     if (tab === 'flow') {
-      setFlowScopeRealm(realmParam ?? '')
+      setFlowScopeRealm(parseRealmParam(realmParam, ''))
     }
     const entityParam = searchParams.get('entity')
     if (entityParam) {
@@ -168,6 +236,18 @@ export function NoospherePage() {
         setRequestedCouncilSubMode('decisions')
         if (!tab) setActiveSpace('council')
       }
+    }
+    const councilParam = searchParams.get('council')
+    if (isCouncilSubMode(councilParam)) {
+      setRequestedCouncilSubMode(councilParam)
+    }
+    const codexParam = searchParams.get('codex')
+    if (isCodexViewMode(codexParam)) {
+      setCodexView(codexParam)
+    }
+    const loopParam = searchParams.get('loops')
+    if (isPulseLoopTab(loopParam)) {
+      setPulseLoopTab(loopParam)
     }
     const mountParam = searchParams.get('mount')
     if (mountParam) {
@@ -346,7 +426,15 @@ export function NoospherePage() {
     setFocusedMemoryId(null)
     setFocusedPrincipleId(null)
     setFocusedDecisionId(null)
-  }, [])
+    patchNoosphereParams({
+      realm: serializeRealmParam(nextRealmId, activeSpace),
+      realm_id: null,
+      entity: null,
+      memory: null,
+      principle: null,
+      decision: null,
+    })
+  }, [activeSpace, patchNoosphereParams])
 
   useEffect(() => {
     const cfg = conciergeQuery.data?.settings
@@ -819,7 +907,7 @@ export function NoospherePage() {
     }
   })
 
-  const selectSpace = (next: NoosphereSpace, focusTab = false) => {
+  const selectSpace = (next: NoosphereSpace, focusTab = false, extraPatch?: QueryParamPatch) => {
     if (next === 'flow') {
       setFlowScopeRealm('')
       const latestThought = overviewQuery.data?.stats.self_latest_thought_at || 0
@@ -828,6 +916,16 @@ export function NoospherePage() {
       }
     }
     setActiveSpace(next)
+    patchNoosphereParams({
+      tab: next === 'pulse' ? null : next,
+      realm: serializeRealmParam(next === 'flow' ? '' : activeRealmId, next),
+      realm_id: null,
+      ...(next !== 'pulse' ? { decisions: null, loops: null, mount: null } : {}),
+      ...(next !== 'council' ? { council: null, decision: null } : {}),
+      ...(next !== 'constellation' ? { entity: null } : {}),
+      ...(next !== 'codex' ? { codex: null, memory: null, principle: null } : {}),
+      ...extraPatch,
+    })
     const btn = tabRefs.current[next]
     if (btn) {
       btn.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
@@ -2101,6 +2199,14 @@ export function NoospherePage() {
               preflightActingIds={preflightActingIds}
               optimisticDismissedIds={optimisticDismissedIds}
               requestedDecisionFilter={requestedDecisionFilter}
+              onDecisionFilterChange={(nextFilter) => {
+                patchNoosphereParams({ decisions: nextFilter === 'all' ? 'all' : null })
+              }}
+              initialLoopTab={pulseLoopTab}
+              onLoopTabChange={(nextLoopTab) => {
+                setPulseLoopTab(nextLoopTab)
+                patchNoosphereParams({ loops: nextLoopTab === 'owed_to_me' ? null : nextLoopTab })
+              }}
               onRunMirror={(prompt, save, allowExternal) =>
                 mirrorMutation.mutate({ prompt, saveAsMemory: save, allowExternalLLM: allowExternal })
               }
@@ -2134,16 +2240,16 @@ export function NoospherePage() {
               onOpenCouncil={(prefill) => {
                 if (prefill?.trim()) setCouncilPrompt(prefill.trim())
                 setRequestedCouncilSubMode('council')
-                selectSpace('council')
+                selectSpace('council', false, { council: null })
               }}
               onOpenDecisionDrawer={() => {
                 setRequestedCouncilSubMode('decisions')
-                selectSpace('council')
+                selectSpace('council', false, { council: 'decisions' })
               }}
               onOpenSession={handleOpenSession}
               onJumpToConstellation={(entityId) => {
                 if (entityId) setSelectedEntityId(entityId)
-                selectSpace('constellation')
+                selectSpace('constellation', false, { entity: entityId || null })
               }}
               onStartSessionWithCapsule={handleStartSessionWithCapsule}
               onCopyText={handleCopyText}
@@ -2171,7 +2277,14 @@ export function NoospherePage() {
               <Mindstream
                 key={flowScopeRealm}
                 realm={flowScopeRealm}
-                onClearRealm={flowScopeRealm ? () => setFlowScopeRealm('') : undefined}
+                onClearRealm={
+                  flowScopeRealm
+                    ? () => {
+                        setFlowScopeRealm('')
+                        patchNoosphereParams({ realm: null, realm_id: null })
+                      }
+                    : undefined
+                }
               />
             )}
           </div>
@@ -2211,6 +2324,12 @@ export function NoospherePage() {
               focusedDecisionId={focusedDecisionId}
               requestedSubMode={requestedCouncilSubMode}
               onConsumedRequestedSubMode={() => setRequestedCouncilSubMode(null)}
+              onSubModeChange={(nextMode) => {
+                patchNoosphereParams({
+                  tab: 'council',
+                  council: nextMode === 'council' ? null : nextMode,
+                })
+              }}
               onCalibrateDecision={(id, outcome, lesson) =>
                 calibrateDecisionMutation.mutate({ id, outcome, lesson })
               }
@@ -2274,7 +2393,13 @@ export function NoospherePage() {
                 calibrateDecisionMutation.mutate({ id, outcome, lesson })
               }
               onOpenNewDecision={openNewDecisionModal}
-              onSelectEntity={setSelectedEntityId}
+              onSelectEntity={(nextEntityId) => {
+                setSelectedEntityId(nextEntityId)
+                patchNoosphereParams({
+                  tab: 'constellation',
+                  entity: nextEntityId || null,
+                })
+              }}
               onOpenNewEntity={openNewEntityModal}
               onEditEntity={openEditEntityModal}
               onDeleteEntity={(id) => deleteEntityMutation.mutate(id)}
@@ -2319,6 +2444,14 @@ export function NoospherePage() {
               overview={overview}
               focusedMemoryId={focusedMemoryId}
               focusedPrincipleId={focusedPrincipleId}
+              initialCodexView={codexView}
+              onCodexViewChange={(nextView) => {
+                setCodexView(nextView)
+                patchNoosphereParams({
+                  tab: 'codex',
+                  codex: nextView === 'all' ? null : nextView,
+                })
+              }}
               onEditIdentity={openEditIdentityModal}
               onPreviewCapsule={handlePreviewCapsule}
               onAddPrinciple={(payload) => upsertPrincipleMutation.mutate(payload)}

@@ -12,6 +12,18 @@ type Topic = SelfFlow['topics'][number]
 type TwinTab = 'flow' | SelfChamberSectionKey
 
 const date = (at: number) => new Date(at * 1000).toLocaleString()
+const formatTokenCount = (n?: number) => {
+  if (!n || n <= 0) return '0'
+  if (n >= 100_000_000) {
+    const yi = n / 100_000_000
+    return `${Number.isInteger(yi) ? yi : yi.toFixed(1)} 亿`
+  }
+  if (n >= 10_000) {
+    const wan = n / 10_000
+    return `${wan >= 100 ? Math.round(wan) : wan.toFixed(1).replace(/\.0$/, '')} 万`
+  }
+  return n.toLocaleString()
+}
 
 const STREAM_META = [
   { key: 'recent', num: '02', name: '最近在想', sub: '持续观察与校准中', empty: '还没有待复看的想法。' },
@@ -163,7 +175,20 @@ export function Mindstream({ realm, onClearRealm }: { realm: string; onClearReal
                   {!!t.checked_at && <span className="ns-meta-time">{date(t.checked_at)}</span>}
                 </div>
 
-                <h4 className="ns-card-title">{t.title}</h4>
+                <h4 className="ns-card-title">
+                  {t.urgent && <span className="ns-pill is-gold" style={{ marginRight: 6 }}>交办中</span>}
+                  {t.title}
+                </h4>
+
+                {t.deliverables && t.deliverables.length > 0 && (
+                  <div className="ns-actions" style={{ marginTop: 4 }}>
+                    {t.deliverables.map((d, i) => (
+                      <span key={`${d.kind}-${d.target}-${i}`} className="ns-pill is-gold" title={d.target}>
+                        {d.kind === 'session' ? '会话' : d.kind === 'project' ? '项目' : d.kind === 'bot' ? 'Bot' : d.kind === 'proposal' ? '提案' : '文件'} · {d.label}
+                      </span>
+                    ))}
+                  </div>
+                )}
 
                 {t.draft && (
                   <div className="ns-callout">
@@ -298,6 +323,7 @@ export function Mindstream({ realm, onClearRealm }: { realm: string; onClearReal
                 {state && (
                   <span className="ns-twin-telemetry">
                     活跃 {state.topics.length} · 待聊 {sections[2].length} · 探索 {sections[1].length}
+                    {selfActivity?.agent_id ? ` · 今日 Token ${formatTokenCount(selfActivity.tokens_used)} / ${formatTokenCount(selfActivity.daily_token_budget ?? 100_000_000)}` : ''}
                   </span>
                 )}
               </div>
@@ -399,8 +425,9 @@ export function Mindstream({ realm, onClearRealm }: { realm: string; onClearReal
                       </div>
                     )}
                     <div className="ns-field">
-                      <label className="ns-label" htmlFor={hoursSelectId}>最早复看</label>
+                      <label className="ns-label" htmlFor={hoursSelectId}>推进时机</label>
                       <select id={hoursSelectId} className="ns-select" value={newHours} onChange={e => setNewHours(e.currentTarget.value)}>
+                        <option value="0">立即交办（马上开始）</option>
                         <option value="1">1 小时后</option>
                         <option value="24">明天</option>
                         <option value="72">3 天后</option>
@@ -416,11 +443,27 @@ export function Mindstream({ realm, onClearRealm }: { realm: string; onClearReal
                         revision: selfData.revision,
                         topic: newTopic.trim(),
                         hours: Number(newHours),
+                        ...(newHours === '0' ? { immediate: true } : {}),
                         ...(newRealm ? { realm_id: newRealm } : {}),
                       })}
                     >
-                      记下
+                      {newHours === '0' ? '立即交办' : '记下'}
                     </button>
+                    {(state.topics.length > 0 || state.released.length > 0) && (
+                      <button
+                        type="button"
+                        className="ns-btn ns-btn-sm ns-btn-ghost"
+                        disabled={busy || selfActivity?.running}
+                        title="清空所有活跃与归档想法，并重置分身对话上下文（保留你已收藏的书房成果）"
+                        onClick={() => {
+                          if (window.confirm('确定清空分身全部旧想法并重置对话上下文吗？（已收藏的书房成果和预算设置会保留）')) {
+                            selfUpdate.mutate({ action: 'clear_topics', revision: selfData.revision })
+                          }
+                        }}
+                      >
+                        清空想法重置
+                      </button>
+                    )}
                   </div>
                 </div>
               )}

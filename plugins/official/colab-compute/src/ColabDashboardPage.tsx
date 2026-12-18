@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useInRouterContext, useLocation, useSearchParams } from 'react-router-dom'
 import { Loader, Modal, SegmentedControl, Stack, Text } from '@mantine/core'
 import type { AstrorderPluginContext } from '@astrorder/sdk'
 import type { ColabApiClient } from './api'
@@ -119,14 +120,112 @@ function formatQueueWaitBadge(job: ComputeJob): { label: string; title: string; 
   }
 }
 
-export function ColabDashboardPage({ ctx, api }: ColabDashboardPageProps) {
+interface ColabRouteQuery {
+  enabled: boolean
+  searchParams: URLSearchParams
+  patchParams: (patch: Record<string, string | null | undefined>) => void
+}
+
+const COLAB_DISABLED_QUERY: ColabRouteQuery = {
+  enabled: false,
+  searchParams: new URLSearchParams(),
+  patchParams: () => {},
+}
+
+function ColabRouterBoundDashboard(props: ColabDashboardPageProps) {
+  const location = useLocation()
+  const [searchParams, setSearchParams] = useSearchParams()
+  const enabled =
+    location.pathname === '/colab-compute' ||
+    location.pathname.startsWith('/colab-compute/') ||
+    location.pathname === '/mobile/colab-compute' ||
+    location.pathname.startsWith('/mobile/colab-compute/')
+  const patchParams = useCallback(
+    (patch: Record<string, string | null | undefined>) => {
+      if (!enabled) return
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev)
+          let changed = false
+          for (const [k, v] of Object.entries(patch)) {
+            const clean = v == null ? '' : v.trim()
+            const cur = next.get(k)
+            if (!clean) {
+              if (cur !== null) {
+                next.delete(k)
+                changed = true
+              }
+            } else if (cur !== clean) {
+              next.set(k, clean)
+              changed = true
+            }
+          }
+          return changed ? next : prev
+        },
+        { replace: true },
+      )
+    },
+    [enabled, setSearchParams],
+  )
+  const routeQuery = useMemo<ColabRouteQuery>(
+    () => ({ enabled, searchParams: enabled ? searchParams : COLAB_DISABLED_QUERY.searchParams, patchParams }),
+    [enabled, patchParams, searchParams],
+  )
+  return <ColabDashboardPageContent {...props} routeQuery={routeQuery} />
+}
+
+export function ColabDashboardPage(props: ColabDashboardPageProps) {
+  const inRouter = useInRouterContext()
+  if (!inRouter) {
+    return <ColabDashboardPageContent {...props} routeQuery={COLAB_DISABLED_QUERY} />
+  }
+  return <ColabRouterBoundDashboard {...props} />
+}
+
+function ColabDashboardPageContent({
+  ctx,
+  api,
+  routeQuery,
+}: ColabDashboardPageProps & { routeQuery: ColabRouteQuery }) {
   const [overview, setOverview] = useState<OverviewResponse | null>(null)
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
-  const [showSettingsView, setShowSettingsView] = useState(false)
+  const [showSettingsView, setShowSettingsViewState] = useState(
+    () => routeQuery.searchParams.get('view') === 'settings',
+  )
   const [drawerOpen, setDrawerOpen] = useState(false)
-  const [jobTab, setJobTab] = useState<'active' | 'completed' | 'stopped'>('active')
-  const [selectedJobId, setSelectedJobId] = useState<string>('')
+  const [jobTab, setJobTabState] = useState<'active' | 'completed' | 'stopped'>(() => {
+    const t = routeQuery.searchParams.get('tab')
+    return t === 'completed' || t === 'stopped' ? t : 'active'
+  })
+  const [selectedJobId, setSelectedJobIdState] = useState<string>(
+    () => routeQuery.searchParams.get('job') || '',
+  )
+  const showSettingsViewRef = useRef(showSettingsView)
+  showSettingsViewRef.current = showSettingsView
+  const setShowSettingsView = useCallback(
+    (next: boolean | ((prev: boolean) => boolean)) => {
+      const resolved = typeof next === 'function' ? next(showSettingsViewRef.current) : next
+      showSettingsViewRef.current = resolved
+      setShowSettingsViewState(resolved)
+      routeQuery.patchParams({ view: resolved ? 'settings' : null })
+    },
+    [routeQuery],
+  )
+  const setJobTab = useCallback(
+    (next: 'active' | 'completed' | 'stopped') => {
+      setJobTabState(next)
+      routeQuery.patchParams({ tab: next === 'active' ? null : next })
+    },
+    [routeQuery],
+  )
+  const setSelectedJobId = useCallback(
+    (next: string) => {
+      setSelectedJobIdState(next)
+      routeQuery.patchParams({ job: next || null })
+    },
+    [routeQuery],
+  )
   const [busyEndpoint, setBusyEndpoint] = useState<string>('')
   const [confirmAction, setConfirmAction] = useState<ConfirmAction | null>(null)
   const [confirmBusy, setConfirmBusy] = useState(false)
@@ -146,7 +245,7 @@ export function ColabDashboardPage({ ctx, api }: ColabDashboardPageProps) {
         const data = liveRefresh ? await api.refresh() : await api.getOverview(false)
         setOverview(data)
         if (!selectedJobId && data.jobs.length > 0) {
-          setSelectedJobId(data.jobs[0].id)
+          setSelectedJobIdState(data.jobs[0].id)
         }
       } catch (err) {
         if (liveRefresh) {

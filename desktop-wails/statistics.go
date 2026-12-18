@@ -131,7 +131,13 @@ func (s *StatisticsView) show(address string, bounds StatisticsBounds, refresh b
 			Windows:          application.WindowsWindow{HiddenOnTaskbar: true, DisableFramelessWindowDecorations: true},
 		})
 		s.window.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) { e.Cancel(); go s.hide() })
-	} else if refresh || address != s.address {
+	} else if refresh {
+		if address != s.address {
+			s.window.SetURL(address)
+		} else {
+			s.window.Reload()
+		}
+	} else if address != s.address {
 		s.window.SetURL(address)
 	}
 	s.address = address

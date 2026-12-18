@@ -283,7 +283,11 @@ export function NativeEmbeddedView({
 
     const onWindowResize = () => scheduleSync(false)
     const onAnimEnd = () => scheduleSync(false)
+    const onBeforeUnload = () => {
+      void desktop.hide().catch(() => {})
+    }
     window.addEventListener('resize', onWindowResize)
+    window.addEventListener('beforeunload', onBeforeUnload)
     document.addEventListener('transitionend', onAnimEnd, true)
     document.addEventListener('animationend', onAnimEnd, true)
 
@@ -296,6 +300,7 @@ export function NativeEmbeddedView({
       resizeObserver.disconnect()
       disconnectOverlayMutations()
       window.removeEventListener('resize', onWindowResize)
+      window.removeEventListener('beforeunload', onBeforeUnload)
       document.removeEventListener('transitionend', onAnimEnd, true)
       document.removeEventListener('animationend', onAnimEnd, true)
       void desktop.hide().catch((cause: unknown) => {

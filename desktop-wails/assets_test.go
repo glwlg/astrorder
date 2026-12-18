@@ -112,7 +112,7 @@ func TestIndexLoadsDesktopBridgeBeforeReactEntry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, route := range []string{"/", "/index.html", "/chat/deep/link"} {
+	for _, route := range []string{"/", "/index.html", "/chat/deep/link", "/integrations/site.local", "/ext-page/com.example.demo/board"} {
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, httptest.NewRequest("GET", route, nil))
 		body := w.Body.String()

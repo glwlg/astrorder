@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { OptionalRouteQuery, type RouteQueryHandle } from '../../hooks/useRouteQuerySync'
 import {
   Badge,
   Button,
@@ -177,12 +178,33 @@ function normalizeDispatchJob(raw: CapabilityDispatchJob): CapabilityDispatchJob
   }
 }
 
-export function CapabilitiesSettingsCard() {
+type CapabilitySubTab = 'skills' | 'mcp' | 'mcp_gateway' | 'plugins' | 'marketplaces'
+
+function parseCapabilitySubTab(raw: string | null): CapabilitySubTab {
+  if (raw === 'mcp' || raw === 'mcp_gateway' || raw === 'plugins' || raw === 'marketplaces') {
+    return raw
+  }
+  return 'skills'
+}
+
+function CapabilitiesSettingsCardContent({ routeQuery }: { routeQuery: RouteQueryHandle }) {
   const [targets, setTargets] = useState<Array<{ id: string; kind: string; name: string }>>([])
   const [selectedTargetId, setSelectedTargetId] = useState<string>('local')
   const [summary, setSummary] = useState<CapabilityTargetSummary | null>(null)
   const [loading, setLoading] = useState(false)
-  const [activeTab, setActiveTab] = useState<'skills' | 'mcp' | 'mcp_gateway' | 'plugins' | 'marketplaces'>('skills')
+  const urlSubTab = parseCapabilitySubTab(routeQuery.searchParams.get('sub'))
+  const [activeTab, setActiveTabState] = useState<CapabilitySubTab>(urlSubTab)
+  useEffect(() => {
+    if (!routeQuery.enabled) return
+    setActiveTabState(urlSubTab)
+  }, [routeQuery.enabled, urlSubTab])
+  const setActiveTab = useCallback(
+    (next: CapabilitySubTab) => {
+      setActiveTabState(next)
+      routeQuery.patchParams({ sub: next === 'skills' ? null : next })
+    },
+    [routeQuery],
+  )
   const [mcpGatewayCount, setMcpGatewayCount] = useState<number>(0)
   const [mcpGatewayCreateNonce, setMcpGatewayCreateNonce] = useState<number>(0)
   const [pendingGatewayImport, setPendingGatewayImport] = useState<AgentMcpCandidate | null>(null)
@@ -2632,6 +2654,14 @@ export function CapabilitiesSettingsCard() {
         </Stack>
       </Modal>
     </div>
+  )
+}
+
+export function CapabilitiesSettingsCard() {
+  return (
+    <OptionalRouteQuery routePrefix="/settings">
+      {(routeQuery) => <CapabilitiesSettingsCardContent routeQuery={routeQuery} />}
+    </OptionalRouteQuery>
   )
 }
 

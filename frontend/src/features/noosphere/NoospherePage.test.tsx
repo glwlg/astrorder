@@ -1,7 +1,8 @@
 import { MantineProvider } from '@mantine/core'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { MemoryRouter } from 'react-router-dom'
+import { useEffect } from 'react'
+import { MemoryRouter, useLocation } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { api, type NoosphereOverviewResponse, type NoospherePreFlightPack } from '../../api/client'
 import {
@@ -1367,5 +1368,110 @@ describe('NoospherePage', () => {
     } finally {
       window.removeEventListener('astrorder:island-notification', onIslandAlert)
     }
+  })
+
+  it('persists Noosphere top space, sub-tab, and realm across simulated Ctrl+R reload', async () => {
+    vi.spyOn(api, 'getNoosphereOverview').mockResolvedValue(MOCK_OVERVIEW)
+    vi.spyOn(api, 'getNoosphereScheduleRadar').mockResolvedValue({ ok: true, realm_id: 'realm_work', days: 14, items: [], generated_at: '' })
+    vi.spyOn(api, 'getNoosphereLoops').mockResolvedValue({
+      ok: true,
+      realm_id: 'realm_work',
+      owed_to_me: [],
+      my_commitments: [],
+      stalled_loops: [],
+      counts: { owed_to_me: 0, my_commitments: 0, stalled_loops: 0, total: 0 },
+      entity_alerts: {},
+      generated_at: '',
+    })
+    vi.spyOn(api, 'getNoosphereBriefings').mockResolvedValue({ ok: true, total: 0, items: [] })
+    vi.spyOn(api, 'getNoospherePreFlight').mockResolvedValue({ ok: true, total: 0, items: [] })
+    vi.spyOn(api, 'getNoosphereDreamRuns').mockResolvedValue({ ok: true, total: 0, items: [] })
+    vi.spyOn(api, 'getNoosphereCouncilRuns').mockResolvedValue({ ok: true, total: 0, items: [] })
+    vi.spyOn(api, 'getNoosphereDecisions').mockResolvedValue({
+      ok: true,
+      realm_id: 'realm_work',
+      items: [],
+      due: [],
+      stats: {
+        total_decisions: 0,
+        calibrated_count: 0,
+        pending_due_count: 0,
+        accurate_count: 0,
+        partial_count: 0,
+        regret_count: 0,
+        accuracy_rate: 0,
+        has_real_calibration: false,
+        evolution: [],
+      },
+    })
+    vi.spyOn(api, 'getNoosphereSchedule').mockResolvedValue({
+      ok: true,
+      schedule: { dream_hour: 3, dream_minute: 0, morning_hour: 8, morning_minute: 45, evening_hour: 18, evening_minute: 30, enable_dreamer: true, enable_briefings: true, enable_sensory: true },
+    })
+    vi.spyOn(api, 'getNoosphereStandingOrders').mockResolvedValue({ ok: true, orders: [], logs: [] })
+    vi.spyOn(api, 'getNoosphereWarRoomMissions').mockResolvedValue({ ok: true, missions: [] })
+    vi.spyOn(api, 'getNoosphereSayDoGap').mockResolvedValue({
+      ok: true, realm_id: 'realm_work', window_days: 14, alignment_score: 90, scanned_sessions: 0, scanned_meetings: 0, scanned_decisions: 0, scanned_loops: 0, attention_breakdown: [], gaps: [], wins: [], executive_summary: '', generated_at: '',
+    })
+    vi.spyOn(api, 'getNoosphereStyleDNA').mockResolvedValue({
+      ok: true,
+      style_dna: {
+        realm_id: 'realm_work',
+        core_style: '结论先行',
+        signature_phrases: [],
+        forbidden_cliches: [],
+        voice_samples: [],
+      },
+    } as never)
+    vi.spyOn(api, 'listNoosphereToolMounts').mockResolvedValue({ ok: true, mounts: [] } as never)
+    vi.spyOn(api, 'listNoosphereKnowledge').mockResolvedValue({ ok: true, items: [] } as never)
+    vi.spyOn(api, 'getNoosphereEmbeddingStatus').mockResolvedValue({ ok: true, available: false } as never)
+
+    let currentUrl = '/noosphere'
+    function LocationSpy() {
+      const loc = useLocation()
+      useEffect(() => {
+        currentUrl = `${loc.pathname}${loc.search}`
+      }, [loc.pathname, loc.search])
+      return null
+    }
+    const renderAt = (url: string) => {
+      const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+      return render(
+        <QueryClientProvider client={qc}>
+          <MemoryRouter initialEntries={[url]}>
+            <LocationSpy />
+            <MantineProvider>
+              <NoospherePage />
+            </MantineProvider>
+          </MemoryRouter>
+        </QueryClientProvider>,
+      )
+    }
+
+    const view = renderAt(currentUrl)
+    await screen.findAllByText('88%')
+
+    fireEvent.click(screen.getByRole('tab', { name: '推演' }))
+    fireEvent.click(screen.getByRole('tab', { name: '按对象拟稿' }))
+    await waitFor(() => expect(currentUrl).toBe('/noosphere?tab=council&council=ghostwrite'))
+
+    // Simulate Ctrl+R hard reload at captured URL
+    view.unmount()
+    const reloaded = renderAt(currentUrl)
+    await screen.findAllByText('88%')
+    expect(screen.getByRole('tab', { name: '推演' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByRole('tab', { name: '按对象拟稿' })).toHaveAttribute('aria-selected', 'true')
+
+    // Switch to 准则 -> 经验库 (L2) and simulate Ctrl+R again
+    fireEvent.click(screen.getByRole('tab', { name: '准则' }))
+    fireEvent.click(screen.getByRole('button', { name: /经验库 \(L2/ }))
+    await waitFor(() => expect(currentUrl).toBe('/noosphere?tab=codex&codex=knowledge'))
+
+    reloaded.unmount()
+    renderAt(currentUrl)
+    await screen.findAllByText('88%')
+    expect(screen.getByRole('tab', { name: '准则' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByRole('button', { name: /经验库 \(L2/ })).toHaveAttribute('aria-pressed', 'true')
   })
 })

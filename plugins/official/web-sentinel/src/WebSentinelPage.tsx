@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useLocation } from 'react-router-dom'
+import { useLocation, useSearchParams } from 'react-router-dom'
 import type { AstrorderPluginContext } from '@astrorder/sdk'
 import type { WebSentinelApi } from './api'
 import {
@@ -119,19 +119,76 @@ function Sparkline({
 
 export function WebSentinelPage({ ctx, api, embedded }: Props) {
   const location = useLocation()
+  const [searchParams, setSearchParams] = useSearchParams()
+  const canSyncUrl =
+    !embedded &&
+    (location.pathname === '/web-sentinel' ||
+      location.pathname.startsWith('/web-sentinel/') ||
+      location.pathname === '/mobile/web-sentinel' ||
+      location.pathname.startsWith('/mobile/web-sentinel/'))
+  const patchSentinelParams = useCallback(
+    (patch: Record<string, string | null | undefined>) => {
+      if (!canSyncUrl) return
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev)
+          let changed = false
+          for (const [k, v] of Object.entries(patch)) {
+            const clean = v == null ? '' : v.trim()
+            const cur = next.get(k)
+            if (!clean) {
+              if (cur !== null) {
+                next.delete(k)
+                changed = true
+              }
+            } else if (cur !== clean) {
+              next.set(k, clean)
+              changed = true
+            }
+          }
+          return changed ? next : prev
+        },
+        { replace: true },
+      )
+    },
+    [canSyncUrl, setSearchParams],
+  )
   const [overview, setOverview] = useState<OverviewResponse | null>(null)
   const [series, setSeries] = useState<TrackedItem[]>([])
   const [seriesQuery, setSeriesQuery] = useState('')
-  const [eventFilter, setEventFilter] = useState<EventFilter>('all')
+  const [eventFilter, setEventFilterState] = useState<EventFilter>(() => {
+    const f = searchParams.get('filter')
+    return f === 'xhr' || f === 'dom' || f === 'scrape' || f === 'auth' ? f : 'all'
+  })
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState<string | null>(null)
   const [iconImgError, setIconImgError] = useState(false)
-  const [tab, setTab] = useState<SentinelTab>(() => {
+  const [tab, setTabState] = useState<SentinelTab>(() => {
     const params = new URLSearchParams(location.search || (typeof window !== 'undefined' ? window.location.search : ''))
     const t = params.get('tab')
     if (t === 'trends') return 'trends'
     return t === 'events' || params.has('event') ? 'events' : 'setup'
   })
+  const setTab = useCallback(
+    (next: SentinelTab) => {
+      setTabState(next)
+      patchSentinelParams({
+        tab: next === 'setup' ? null : next,
+        ...(next !== 'events' ? { filter: null, event: null } : {}),
+      })
+    },
+    [patchSentinelParams],
+  )
+  const setEventFilter = useCallback(
+    (next: EventFilter) => {
+      setEventFilterState(next)
+      patchSentinelParams({
+        tab: 'events',
+        filter: next === 'all' ? null : next,
+      })
+    },
+    [patchSentinelParams],
+  )
   const [focusedEventId, setFocusedEventId] = useState<string | null>(() => {
     const params = new URLSearchParams(location.search || (typeof window !== 'undefined' ? window.location.search : ''))
     return params.get('event')
@@ -147,13 +204,17 @@ export function WebSentinelPage({ ctx, api, embedded }: Props) {
     const params = new URLSearchParams(location.search)
     const wantedTab = params.get('tab')
     const wantedEvent = params.get('event')
+    const wantedFilter = params.get('filter')
     if (wantedTab === 'trends') {
-      setTab('trends')
+      setTabState('trends')
     } else if (wantedTab === 'events' || wantedEvent) {
-      setTab('events')
+      setTabState('events')
       if (wantedEvent) setFocusedEventId(wantedEvent)
     } else if (wantedTab === 'setup') {
-      setTab('setup')
+      setTabState('setup')
+    }
+    if (wantedFilter === 'xhr' || wantedFilter === 'dom' || wantedFilter === 'scrape' || wantedFilter === 'auth' || wantedFilter === 'all') {
+      setEventFilterState(wantedFilter)
     }
   }, [location.search])
 

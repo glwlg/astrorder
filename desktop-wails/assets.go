@@ -201,6 +201,22 @@ func loadDiskIndex(indexPath string) ([]byte, time.Time, int64, error) {
 	return injected, info.ModTime(), info.Size(), nil
 }
 
+func isSPARoutePath(name string) bool {
+	for _, prefix := range []string{
+		"chat/",
+		"groups/",
+		"integrations/",
+		"ext-page/",
+		"agent-accounts/",
+		"mobile/",
+	} {
+		if strings.HasPrefix(name, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
 func isBlockedServiceWorkerPath(rawPath string) bool {
 	cleaned := path.Clean("/" + rawPath)
 	return cleaned == "/sw-astrorder.js" || strings.HasPrefix(cleaned, "/workbox-") || cleaned == "/registerSW.js"
@@ -451,7 +467,7 @@ func assetHandlerWithAuth(cfg Config, tokenProvider desktopTokenProvider) (http.
 			return
 		}
 		if _, err := fs.Stat(appFiles, name); err != nil {
-			if path.Ext(name) != "" {
+			if path.Ext(name) != "" && !isSPARoutePath(name) {
 				http.NotFound(w, r)
 				return
 			}

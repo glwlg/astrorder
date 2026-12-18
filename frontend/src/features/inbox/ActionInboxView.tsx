@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Badge, Button, Group, Modal, Stack, Switch, Text, TextInput, Textarea } from '@mantine/core'
 import { notifications } from '@mantine/notifications'
 import { useQueryClient } from '@tanstack/react-query'
@@ -68,7 +68,7 @@ import {
 } from './scheduleReminderHelper'
 import './actionInbox.css'
 
-type InboxFilter = 'all' | 'today' | 'todo' | 'meeting' | 'schedule' | 'agent' | 'done'
+export type InboxFilter = 'all' | 'today' | 'todo' | 'meeting' | 'schedule' | 'agent' | 'done'
 
 function kindBadge(kind: ActionInboxKind): { label: string; color: string } {
   switch (kind) {
@@ -176,10 +176,17 @@ function formatScheduleCadence(s: SessionSchedule): string {
 
 export interface ActionInboxViewProps {
   compact?: boolean
+  initialFilter?: InboxFilter
+  onFilterChange?: (filter: InboxFilter) => void
   onOpenSession: (agentId: string, sessionId: string) => void
 }
 
-export function ActionInboxView({ compact = false, onOpenSession }: ActionInboxViewProps) {
+export function ActionInboxView({
+  compact = false,
+  initialFilter = 'all',
+  onFilterChange,
+  onOpenSession,
+}: ActionInboxViewProps) {
   const queryClient = useQueryClient()
   const isOfficeProfile = useIsOfficeProfile()
   const {
@@ -195,7 +202,14 @@ export function ActionInboxView({ compact = false, onOpenSession }: ActionInboxV
   const projects = useAstrorderStore((state) => state.projects)
   const commandsMap = useAstrorderStore((state) => state.commands)
 
-  const [filter, setFilter] = useState<InboxFilter>('all')
+  const [filter, setFilter] = useState<InboxFilter>(initialFilter)
+  useEffect(() => {
+    setFilter(initialFilter)
+  }, [initialFilter])
+  const selectFilter = (next: InboxFilter) => {
+    setFilter(next)
+    onFilterChange?.(next)
+  }
   const [searchQuery, setSearchQuery] = useState('')
   const [priorityFilter, setPriorityFilter] = useState<'all' | 'high' | 'medium' | 'low'>('all')
   const [busyIds, setBusyIds] = useState<Record<string, boolean>>({})
@@ -1033,7 +1047,7 @@ export function ActionInboxView({ compact = false, onOpenSession }: ActionInboxV
                 role="tab"
                 aria-selected={active}
                 className={`action-inbox-filter-pill${active ? ' is-active' : ''}`}
-                onClick={() => setFilter(tab.id)}
+                onClick={() => selectFilter(tab.id)}
               >
                 <span>{tab.label}</span>
                 {tab.count > 0 && <span className="action-inbox-filter-count">{tab.count}</span>}

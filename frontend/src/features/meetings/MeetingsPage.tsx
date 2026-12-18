@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
+import { applyQueryParamPatch, type QueryParamPatch } from '../../hooks/useRouteQuerySync'
 import { Button, Group, Modal, Stack, Text, TextInput } from '@mantine/core'
 import { notifications } from '@mantine/notifications'
 import {
@@ -193,7 +194,29 @@ export function MeetingsPage() {
   const [flashSegId, setFlashSegId] = useState<string | null>(null)
   const [pasteMode, setPasteMode] = useState(false)
   const [pasteDraft, setPasteDraft] = useState('')
-  const [docTab, setDocTab] = useState<'structured' | 'transcript' | 'markdown'>('structured')
+  const patchMeetingParams = useCallback(
+    (patch: QueryParamPatch) => {
+      setSearchParams(
+        (prev) => {
+          const { next, changed } = applyQueryParamPatch(prev, patch)
+          return changed ? next : prev
+        },
+        { replace: true },
+      )
+    },
+    [setSearchParams],
+  )
+  const initialDocParam = searchParams.get('doc')
+  const [docTab, setDocTab] = useState<'structured' | 'transcript' | 'markdown'>(
+    initialDocParam === 'transcript' || initialDocParam === 'markdown' ? initialDocParam : 'structured',
+  )
+  const selectDocTab = useCallback(
+    (next: 'structured' | 'transcript' | 'markdown') => {
+      setDocTab(next)
+      patchMeetingParams({ doc: next === 'structured' ? null : next })
+    },
+    [patchMeetingParams],
+  )
   const [transcriptViewMode, setTranscriptViewMode] = useState<'timestamped' | 'plain'>('timestamped')
   const [copiedTranscript, setCopiedTranscript] = useState(false)
   const [mdEditing, setMdEditing] = useState(false)
@@ -236,8 +259,14 @@ export function MeetingsPage() {
     void loadInitial()
   }, [loadInitial])
 
-  // Deep-link support: /meetings?id=<meeting_id> opens the referenced meeting directly
+  // Deep-link & reload persistence: /meetings?id=<meeting_id>&doc=structured|transcript|markdown
   const deepLinkId = searchParams.get('id') || ''
+  useEffect(() => {
+    const docParam = searchParams.get('doc')
+    if (docParam === 'structured' || docParam === 'transcript' || docParam === 'markdown') {
+      setDocTab(docParam)
+    }
+  }, [searchParams])
   useEffect(() => {
     if (!deepLinkId || deepLinkId === openedDeepLinkRef.current) return
     if (recordState !== 'idle') return
@@ -245,10 +274,16 @@ export function MeetingsPage() {
     if (!target) return
     if (openMeetingRecord(target)) {
       openedDeepLinkRef.current = deepLinkId
-      setDocTab('structured')
-      setSearchParams({}, { replace: true })
     }
-  }, [deepLinkId, openMeetingRecord, recordState, savedMeetings, setSearchParams])
+  }, [deepLinkId, openMeetingRecord, recordState, savedMeetings])
+
+  // Keep ?id=<activeId> synced once a meeting is opened or saved so Ctrl+R stays on it
+  useEffect(() => {
+    if (activeId && activeId !== deepLinkId) {
+      openedDeepLinkRef.current = activeId
+      patchMeetingParams({ id: activeId })
+    }
+  }, [activeId, deepLinkId, patchMeetingParams])
 
   // Auto-scroll live transcript to bottom when followScroll is enabled
   useEffect(() => {
@@ -283,9 +318,11 @@ export function MeetingsPage() {
 
   const handleReset = () => {
     resetMeeting()
+    openedDeepLinkRef.current = ''
     setPasteMode(false)
     setPasteDraft('')
     setDocTab('structured')
+    patchMeetingParams({ id: null, doc: null })
   }
 
   const handleInsertQuickNote = () => {
@@ -709,7 +746,9 @@ export function MeetingsPage() {
                       className={`mtg-history-row${activeId === rec.id ? ' is-active' : ''}`}
                       onClick={() => {
                         if (openMeetingRecord(rec)) {
+                          openedDeepLinkRef.current = rec.id
                           setDocTab('structured')
+                          patchMeetingParams({ id: rec.id, doc: null })
                         }
                       }}
                     >
@@ -727,6 +766,10 @@ export function MeetingsPage() {
                         aria-label={`删除 ${rec.title}`}
                         onClick={(e) => {
                           e.stopPropagation()
+                          if (activeId === rec.id) {
+                            openedDeepLinkRef.current = ''
+                            patchMeetingParams({ id: null, doc: null })
+                          }
                           void deleteMeeting(rec.id)
                         }}
                       >
@@ -1425,7 +1468,7 @@ export function MeetingsPage() {
                     role="tab"
                     aria-selected={docTab === 'structured'}
                     className={`mtg-doc-tab${docTab === 'structured' ? ' is-active' : ''}`}
-                    onClick={() => setDocTab('structured')}
+                    onClick={() => selectDocTab('structured')}
                   >
                     {isRecordingActive ? '实时纪要' : '会议纪要'}
                   </button>
@@ -1434,7 +1477,7 @@ export function MeetingsPage() {
                     role="tab"
                     aria-selected={docTab === 'transcript'}
                     className={`mtg-doc-tab${docTab === 'transcript' ? ' is-active' : ''}`}
-                    onClick={() => setDocTab('transcript')}
+                    onClick={() => selectDocTab('transcript')}
                   >
                     转写原文
                   </button>
@@ -1443,7 +1486,7 @@ export function MeetingsPage() {
                     role="tab"
                     aria-selected={docTab === 'markdown'}
                     className={`mtg-doc-tab${docTab === 'markdown' ? ' is-active' : ''}`}
-                    onClick={() => setDocTab('markdown')}
+                    onClick={() => selectDocTab('markdown')}
                   >
                     Markdown 原文
                   </button>

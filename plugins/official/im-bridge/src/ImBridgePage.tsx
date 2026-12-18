@@ -2,6 +2,7 @@ import { Loader, Select } from '@mantine/core'
 import { notifications } from '@mantine/notifications'
 import type { AstrorderPluginContext } from '@astrorder/sdk'
 import { type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useInRouterContext, useLocation, useSearchParams } from 'react-router-dom'
 import type { ImBridgeApi } from './api'
 import {
   ChevronRightIcon,
@@ -198,7 +199,76 @@ const QUICK_COMMANDS = [
   { cmd: '/get ', desc: '取回图片或工作区文件' },
 ]
 
-export function ImBridgePage({ api, embedded = false }: ImBridgePageProps) {
+interface ImBridgeRouteQuery {
+  enabled: boolean
+  searchParams: URLSearchParams
+  patchParams: (patch: Record<string, string | null | undefined>) => void
+}
+
+const IM_DISABLED_QUERY: ImBridgeRouteQuery = {
+  enabled: false,
+  searchParams: new URLSearchParams(),
+  patchParams: () => {},
+}
+
+function ImBridgeRouterBoundPage(props: ImBridgePageProps) {
+  const location = useLocation()
+  const [searchParams, setSearchParams] = useSearchParams()
+  const enabled =
+    !props.embedded &&
+    (location.pathname === '/im-bridge' ||
+      location.pathname.startsWith('/im-bridge/') ||
+      location.pathname === '/mobile/im-bridge' ||
+      location.pathname.startsWith('/mobile/im-bridge/'))
+
+  const patchParams = useCallback(
+    (patch: Record<string, string | null | undefined>) => {
+      if (!enabled) return
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev)
+          let changed = false
+          for (const [k, v] of Object.entries(patch)) {
+            const clean = v == null ? '' : v.trim()
+            const cur = next.get(k)
+            if (!clean) {
+              if (cur !== null) {
+                next.delete(k)
+                changed = true
+              }
+            } else if (cur !== clean) {
+              next.set(k, clean)
+              changed = true
+            }
+          }
+          return changed ? next : prev
+        },
+        { replace: true },
+      )
+    },
+    [enabled, setSearchParams],
+  )
+
+  const routeQuery = useMemo<ImBridgeRouteQuery>(
+    () => ({ enabled, searchParams: enabled ? searchParams : IM_DISABLED_QUERY.searchParams, patchParams }),
+    [enabled, patchParams, searchParams],
+  )
+  return <ImBridgePageContent {...props} routeQuery={routeQuery} />
+}
+
+export function ImBridgePage(props: ImBridgePageProps) {
+  const inRouter = useInRouterContext()
+  if (!inRouter || props.embedded) {
+    return <ImBridgePageContent {...props} routeQuery={IM_DISABLED_QUERY} />
+  }
+  return <ImBridgeRouterBoundPage {...props} />
+}
+
+function ImBridgePageContent({
+  api,
+  embedded = false,
+  routeQuery,
+}: ImBridgePageProps & { routeQuery: ImBridgeRouteQuery }) {
   const uid = useId()
   const [overview, setOverview] = useState<OverviewResponse | null>(null)
   const [bots, setBots] = useState<BotOption[]>([])
@@ -208,9 +278,24 @@ export function ImBridgePage({ api, embedded = false }: ImBridgePageProps) {
   const [errorText, setErrorText] = useState<string | null>(null)
 
   // View navigation state
-  const [activeTab, setActiveTab] = useState<WorkbenchTab>('channels')
-  const [selectedChannel, setSelectedChannel] = useState<ChannelId>('wechat')
-  const userSelectedChannelRef = useRef(false)
+  const urlTabParam = routeQuery.searchParams.get('tab')
+  const urlChannelParam = routeQuery.searchParams.get('channel')
+  const [activeTab, setActiveTabState] = useState<WorkbenchTab>(
+    urlTabParam === 'routing' || urlTabParam === 'activity' ? urlTabParam : 'channels',
+  )
+  const [selectedChannel, setSelectedChannel] = useState<ChannelId>(
+    urlChannelParam === 'dingtalk' || urlChannelParam === 'telegram' ? urlChannelParam : 'wechat',
+  )
+  const userSelectedChannelRef = useRef(
+    urlChannelParam === 'wechat' || urlChannelParam === 'dingtalk' || urlChannelParam === 'telegram',
+  )
+  const setActiveTab = useCallback(
+    (next: WorkbenchTab) => {
+      setActiveTabState(next)
+      routeQuery.patchParams({ tab: next === 'channels' ? null : next })
+    },
+    [routeQuery],
+  )
 
   // WeChat form
   const [wxEnabled, setWxEnabled] = useState(false)
@@ -424,6 +509,7 @@ export function ImBridgePage({ api, embedded = false }: ImBridgePageProps) {
   const handleSelectChannel = (ch: ChannelId) => {
     userSelectedChannelRef.current = true
     setSelectedChannel(ch)
+    routeQuery.patchParams({ channel: ch })
   }
 
   const handleStartWeChatQR = () =>

@@ -7,6 +7,7 @@ import {
   useState,
 } from 'react'
 import { useNavigate } from 'react-router-dom'
+import { useRouteQuerySync } from '../../hooks/useRouteQuerySync'
 import { useQueryClient } from '@tanstack/react-query'
 import { notifications } from '@mantine/notifications'
 import { useShallow } from 'zustand/react/shallow'
@@ -604,15 +605,40 @@ export function StudioFloorPage() {
   const tasks = useMemo(() => Object.values(tasksMap), [tasksMap])
   const approvals = useMemo(() => Object.values(approvalsMap), [approvalsMap])
 
-  const [filter, setFilter] = useState<StudioFilterMode>('active_priority')
-  const [projectFilter, setProjectFilter] = useState<string>('')
+  const routeQuery = useRouteQuerySync({ routePrefix: ['/studio', '/mobile/studio'] })
+  const urlFilter = routeQuery.searchParams.get('filter')
+  const initialFilter: StudioFilterMode =
+    urlFilter === 'working_only' || urlFilter === 'all_unarchived' ? urlFilter : 'active_priority'
+  const [filter, setFilter] = useState<StudioFilterMode>(initialFilter)
+  const [projectFilter, setProjectFilter] = useState<string>(() => routeQuery.searchParams.get('project') || '')
   const [searchQuery, setSearchQuery] = useState('')
   const [loungeEnabled, setLoungeEnabled] = useState(true)
   const [loungeVisibleLimit, setLoungeVisibleLimit] = useState(INITIAL_LOUNGE_VISIBLE)
   const [paused, setPaused] = useState<boolean>(readStudioPaused)
   const [skinOverrides, setSkinOverrides] = useState<Record<string, Live2DCharacterId>>(readStudioSkinOverrides)
 
-  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [selectedId, setSelectedId] = useState<string | null>(() => routeQuery.searchParams.get('actor') || null)
+  const selectFilter = useCallback(
+    (next: StudioFilterMode) => {
+      setFilter(next)
+      routeQuery.patchParams({ filter: next === 'active_priority' ? null : next })
+    },
+    [routeQuery],
+  )
+  const selectProjectFilter = useCallback(
+    (next: string) => {
+      setProjectFilter(next)
+      routeQuery.patchParams({ project: next || null })
+    },
+    [routeQuery],
+  )
+  const updateSelectedId = useCallback(
+    (next: string | null) => {
+      setSelectedId(next)
+      routeQuery.patchParams({ actor: next })
+    },
+    [routeQuery],
+  )
   const [hoveredId, setHoveredId] = useState<string | null>(null)
   const [pokedId, setPokedId] = useState<string | null>(null)
   const [pokeCounts, setPokeCounts] = useState<Record<string, number>>({})
@@ -768,19 +794,20 @@ export function StudioFloorPage() {
   const selectedActor = selectedId ? model.allActorsById[selectedId] || null : null
 
   useEffect(() => {
-    if (selectedId && !model.allActorsById[selectedId]) {
+    // Wait until sessions have populated before dropping a deep-linked actor selection
+    if (selectedId && sessions.length > 0 && !model.allActorsById[selectedId]) {
       setSelectedId(null)
     }
-  }, [model.allActorsById, selectedId])
+  }, [model.allActorsById, selectedId, sessions.length])
 
   useEffect(() => {
     if (!selectedId) return
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setSelectedId(null)
+      if (event.key === 'Escape') updateSelectedId(null)
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [selectedId])
+  }, [selectedId, updateSelectedId])
 
   const handleTogglePaused = useCallback(() => {
     setPaused((prev) => {
@@ -791,14 +818,14 @@ export function StudioFloorPage() {
   }, [])
 
   const handleSelectActor = useCallback((actor: StudioActor) => {
-    setSelectedId(actor.id)
+    updateSelectedId(actor.id)
     setPokedId(actor.id)
     setPokeCounts((prev) => ({ ...prev, [actor.id]: (prev[actor.id] || 0) + 1 }))
     if (pokeTimerRef.current) window.clearTimeout(pokeTimerRef.current)
     pokeTimerRef.current = window.setTimeout(() => {
       setPokedId(null)
     }, 1800)
-  }, [])
+  }, [updateSelectedId])
 
   const handleOpenActorSession = useCallback(
     async (actor: StudioActor) => {
@@ -974,7 +1001,7 @@ export function StudioFloorPage() {
                   role="tab"
                   aria-selected={filter === tab.id}
                   className={`sf-filter-tab${filter === tab.id ? ' is-active' : ''}`}
-                  onClick={() => setFilter(tab.id)}
+                  onClick={() => selectFilter(tab.id)}
                 >
                   {tab.label}
                 </button>
@@ -989,7 +1016,7 @@ export function StudioFloorPage() {
                 id="sf-project-select"
                 className="sf-select"
                 value={projectFilter}
-                onChange={(e) => setProjectFilter(e.target.value)}
+                onChange={(e) => selectProjectFilter(e.target.value)}
               >
                 <option value="">全部项目 ({model.projects.length})</option>
                 {model.projects.map((p) => (
@@ -1077,8 +1104,8 @@ export function StudioFloorPage() {
                     type="button"
                     className="sf-action-btn is-treat"
                     onClick={() => {
-                      setFilter('active_priority')
-                      setProjectFilter('')
+                      selectFilter('active_priority')
+                      selectProjectFilter('')
                       setSearchQuery('')
                     }}
                   >
@@ -1219,7 +1246,7 @@ export function StudioFloorPage() {
             <button
               type="button"
               className="sf-detail-close"
-              onClick={() => setSelectedId(null)}
+              onClick={() => updateSelectedId(null)}
               aria-label="关闭工位详情卡"
             >
               <IconX size={15} aria-hidden="true" />
@@ -1240,7 +1267,7 @@ export function StudioFloorPage() {
                 onClick={() => {
                   const parentId = `session:${selectedActor.parentKey}`
                   if (model.allActorsById[parentId]) {
-                    setSelectedId(parentId)
+                    updateSelectedId(parentId)
                   } else {
                     const [aid, sid] = selectedActor.parentKey!.split('::')
                     if (aid && sid) {

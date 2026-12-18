@@ -369,7 +369,7 @@ function AuthenticatedApp() {
 
   if (isMobilePath) {
     const desktopPath = location.pathname.replace(/^\/mobile/, '') || '/chat'
-    return <Navigate to={`${desktopPath}${location.search}`} replace />
+    return <Navigate to={`${desktopPath}${location.search}${location.hash}`} replace />
   }
 
   return (
@@ -414,6 +414,7 @@ function AuthenticatedApp() {
             />
           )}
           <Route path="ext-page/:pluginId/:pageId" element={<DynamicExtensionPageRoute />} />
+          <Route path="ext-page/:pluginId/:pageId/*" element={<DynamicExtensionPageRoute />} />
           <Route path="*" element={<WorkspacePendingOrRedirect />} />
         </Route>
       </Routes>

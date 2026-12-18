@@ -84,6 +84,9 @@ interface PulseSpaceProps {
   preflightActingIds?: Record<string, boolean>
   optimisticDismissedIds?: Record<string, boolean>
   requestedDecisionFilter?: { filter: 'pending' | 'all'; seq: number } | null
+  onDecisionFilterChange?: (filter: 'pending' | 'all') => void
+  initialLoopTab?: 'owed_to_me' | 'my_commitments' | 'stalled_loops' | 'delegated_loops'
+  onLoopTabChange?: (tab: 'owed_to_me' | 'my_commitments' | 'stalled_loops' | 'delegated_loops') => void
   // Callbacks
   onRunMirror: (prompt: string, saveAsMemory?: boolean, allowExternalLLM?: boolean) => void
   onCaptureThought: (
@@ -182,6 +185,9 @@ export function PulseSpace({
   preflightActingIds = {},
   optimisticDismissedIds = {},
   requestedDecisionFilter = null,
+  onDecisionFilterChange,
+  initialLoopTab = 'owed_to_me',
+  onLoopTabChange,
   onRunMirror,
   onCaptureThought,
   onUpdateMemory,
@@ -240,7 +246,14 @@ export function PulseSpace({
     [overview.active_realm_id, overview.realms],
   )
 
-  const [loopTab, setLoopTab] = useState<'owed_to_me' | 'my_commitments' | 'stalled_loops' | 'delegated_loops'>('owed_to_me')
+  const [loopTab, setLoopTab] = useState<'owed_to_me' | 'my_commitments' | 'stalled_loops' | 'delegated_loops'>(initialLoopTab)
+  useEffect(() => {
+    setLoopTab(initialLoopTab)
+  }, [initialLoopTab])
+  const selectLoopTab = (next: 'owed_to_me' | 'my_commitments' | 'stalled_loops' | 'delegated_loops') => {
+    setLoopTab(next)
+    onLoopTabChange?.(next)
+  }
   const [nudgeDrafts, setNudgeDrafts] = useState<Record<string, string>>({})
   const [meetingTopic, setMeetingTopic] = useState('')
   const [selectedBriefIndex, setSelectedBriefIndex] = useState(0)
@@ -1209,7 +1222,7 @@ export function PulseSpace({
             role="tab"
             aria-selected={loopTab === 'owed_to_me'}
             className={`noo-subtab${loopTab === 'owed_to_me' ? ' is-active' : ''}`}
-            onClick={() => setLoopTab('owed_to_me')}
+            onClick={() => selectLoopTab('owed_to_me')}
           >
             待对方交付 <span>{owedList.length}</span>
           </button>
@@ -1218,7 +1231,7 @@ export function PulseSpace({
             role="tab"
             aria-selected={loopTab === 'my_commitments'}
             className={`noo-subtab${loopTab === 'my_commitments' ? ' is-active' : ''}`}
-            onClick={() => setLoopTab('my_commitments')}
+            onClick={() => selectLoopTab('my_commitments')}
           >
             待我跟进 <span>{mineList.length}</span>
           </button>
@@ -1227,7 +1240,7 @@ export function PulseSpace({
             role="tab"
             aria-selected={loopTab === 'stalled_loops'}
             className={`noo-subtab${loopTab === 'stalled_loops' ? ' is-active' : ''}`}
-            onClick={() => setLoopTab('stalled_loops')}
+            onClick={() => selectLoopTab('stalled_loops')}
           >
             停滞预警 <span>{stalledList.length}</span>
           </button>
@@ -1236,7 +1249,7 @@ export function PulseSpace({
             role="tab"
             aria-selected={loopTab === 'delegated_loops'}
             className={`noo-subtab${loopTab === 'delegated_loops' ? ' is-active' : ''}`}
-            onClick={() => setLoopTab('delegated_loops')}
+            onClick={() => selectLoopTab('delegated_loops')}
           >
             委派知情 <span>{delegatedList.length}</span>
           </button>
@@ -1432,7 +1445,10 @@ export function PulseSpace({
           role="tab"
           aria-selected={decisionFilter === 'pending'}
           className="noo-decision-filter-tab"
-          onClick={() => setDecisionFilter('pending')}
+          onClick={() => {
+            setDecisionFilter('pending')
+            onDecisionFilterChange?.('pending')
+          }}
         >
           待我判断 <span>{pendingPacks.length}</span>
         </button>
@@ -1442,7 +1458,10 @@ export function PulseSpace({
           role="tab"
           aria-selected={decisionFilter === 'all'}
           className="noo-decision-filter-tab"
-          onClick={() => setDecisionFilter('all')}
+          onClick={() => {
+            setDecisionFilter('all')
+            onDecisionFilterChange?.('all')
+          }}
         >
           全部记录 <span>{preflightPacks.length}</span>
           {failedAllCount > 0 && (
