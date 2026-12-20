@@ -105,6 +105,15 @@ aoa desktop avatar-display --mode mini --corner bottom_right --reason "后台播
 aoa desktop avatar-display --mode hidden --reason "打开视频网站观看视频，完全隐藏画面并保持语音待命"
 aoa desktop avatar-display --mode fullscreen --reason "回到全屏语音交流"
 aoa desktop avatar-display --mode status
+
+# Visual-only Guide overlay (boxes, arrows, step badges, answer cards — NEVER clicks, safe in read_only mode!)
+aoa desktop guide --kind box --target "搜索框" --caption "在这里输入关键词" --ttl-ms 8000
+aoa desktop guide --kind card --title "操作指引" --text "点击右上角设置图标进入偏好页"
+aoa desktop guide --clear
+
+# Semantic two-tier UI target locator (local UIA tree first, vision grounding fallback)
+aoa desktop find-target --target "第二个结果" --app "Chrome"
+aoa desktop click --target "保存按钮" --app "Notepad"
 ```
 
 ## Avatar Display Etiquette (Voice Mode)
@@ -117,6 +126,7 @@ aoa desktop avatar-display --mode status
 - On Cua Driver, pass `--pid` + `--window-id` (from `windows` or `app --mode launch`) and use `steps` to batch multi-step GUI sequences in a single call instead of looping one call per click/drag.
 - Keep default `background` delivery first; only escalate to `--delivery foreground` or `--foreground-fallback` when the driver reports `background_unavailable` (e.g. custom drawing canvases or Electron content).
 - Take a fresh `snapshot` (or `--since latest` diff) after UI transitions so element labels stay fresh.
-- Before triggering irreversible actions (sending messages/emails, deleting files, submitting payments/forms, closing unsaved work), verify the target element visually and confirm with the user if intent is ambiguous.
-- **Emergency Stop (Double-Tap `Esc`)**: The user can double-tap `Esc` at any time on the host to immediately abort desktop control. If any command returns `desktop control aborted by user (double-tap Esc)`, **STOP all desktop automation immediately** and report to the user without retrying.
+- **High-Risk Safety Gate & Password Redaction**: Destructive shell commands are hard-denied. Password fields are automatically redacted (`[REDACTED_PASSWORD]`). Clicking high-risk controls (Send/发送/Delete/删除/Pay/支付/Submit/提交), pressing `Shift+Delete`, or typing newlines/Enter in IM/email windows pauses and highlights the target via Guide overlay until the user explicitly confirms (`--confirmed`).
+- **Privacy Screen Masking**: Configured `excluded_apps` (e.g. 1Password, KeePass, Bitwarden) are pixel-blacked out on desktop screenshots automatically; use `--private-app <name>` to blackout everything outside one target app.
+- **Emergency Stop (Double-Tap `Esc`) & Physical Takeover**: The user can double-tap `Esc` at any time—or simply move the mouse / press a key during foreground automation—to immediately yield control and release held modifier keys. If any command returns `desktop control aborted` or `desktop control paused: user took over`, **STOP all desktop automation immediately** and report to the user without retrying.
 - If the plugin is set to `read_only` mode, only observation commands succeed; ask the user to switch mode in Astrorder **设置 → 功能与插件 → 电脑控制** if interaction is required.

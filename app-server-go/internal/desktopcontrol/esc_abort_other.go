@@ -9,3 +9,7 @@ func sampleHostEscapeKey() (down bool, pressedSinceLast bool) {
 }
 
 func releaseHostInputAfterAbort() {}
+
+func startHostTakeoverHook(_ func(kind string, x, y int32)) (func(), bool) {
+	return func() {}, false
+}

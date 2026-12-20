@@ -64,6 +64,7 @@ type Service struct {
 	eventPub             EventPublisher
 	overlayYield         *overlayYieldCoordinator
 	escAbort             *escAbortMonitor
+	snapIndex            *SnapshotIndex
 	controlAvatarDisplay func(ctx context.Context, mode, corner string, keepVoice *bool, reason string) (map[string]any, error)
 	httpClient           *http.Client
 	logger               *slog.Logger
@@ -79,6 +80,7 @@ func NewService(opts Options) *Service {
 		readConfigFn:         opts.ReadConfig,
 		store:                opts.Store,
 		eventPub:             opts.EventPublisher,
+		snapIndex:            newSnapshotIndex(),
 		controlAvatarDisplay: opts.ControlAvatarDisplay,
 		httpClient:           opts.HTTPClient,
 		logger:               logger,
@@ -109,11 +111,16 @@ func (s *Service) handleUserAbort(ctx context.Context, reason string, cooldown t
 	}
 	if s.eventPub != nil {
 		cdSec := int(cooldown.Seconds())
+		msg := fmt.Sprintf("检测到双击 Esc，已立即中止桌面操控并暂停交互 %d 秒", cdSec)
+		if reason == "user_takeover" {
+			msg = fmt.Sprintf("检测到你移动鼠标或按键，已自动让出控制权并暂停自动化 %d 秒", cdSec)
+		}
 		_ = s.eventPub.Publish(ctx, EventUserAborted, map[string]any{
 			"plugin_id":    PluginID,
 			"reason":       reason,
+			"trigger":      reason,
 			"cooldown_sec": cdSec,
-			"message":      fmt.Sprintf("检测到双击 Esc，已立即中止桌面操控并暂停交互 %d 秒", cdSec),
+			"message":      msg,
 		})
 	}
 }
@@ -287,6 +294,45 @@ func (s *Service) Manifest() pluginhost.Manifest {
 					Min:          &minEscCD,
 					Max:          &maxEscCD,
 					Step:         &stepEscCD,
+				},
+				{
+					Key:          "takeover_enabled",
+					Label:        "人机抢占自动让权（Takeover）",
+					Description:  "前台自动操作期间，只要检测到用户物理移动鼠标（≥28px）、点击或敲击键盘，立即中止自动化并释放所有按住的修饰键（自动忽略驱动注入事件）",
+					Type:         "boolean",
+					DefaultValue: true,
+				},
+				{
+					Key:          "takeover_cooldown_sec",
+					Label:        "人机抢占后暂停时长（秒）",
+					Description:  "用户抢占鼠标/键盘后暂停桌面自动化的冷却时间",
+					Type:         "number",
+					DefaultValue: DefaultTakeoverCooldownSec,
+					Min:          &minEscCD,
+					Max:          &maxEscCD,
+					Step:         &stepEscCD,
+				},
+				{
+					Key:          "high_risk_guard",
+					Label:        "高危操作确定性兜底门禁",
+					Description:  "硬拦截破坏性 Shell 命令；点击名称含发送/删除/支付/提交等高危按钮、按 Shift+Delete 或操作密码框时自动暂停并在屏幕标出目标等待确认",
+					Type:         "boolean",
+					DefaultValue: true,
+				},
+				{
+					Key:          "confirm_on_newline_type",
+					Label:        "聊天/邮件窗口换行发送确认",
+					Description:  "向微信、钉钉、飞书、Telegram、Slack、邮件等窗口输入含换行符或自动回车文本前需确认，防止误发送",
+					Type:         "boolean",
+					DefaultValue: true,
+				},
+				{
+					Key:          "excluded_apps",
+					Label:        "截屏隐私屏蔽应用列表",
+					Description:  "逗号分隔的应用名或窗口关键词；全屏截屏时自动将这些窗口区域像素级涂黑，防止密码管理器等敏感画面外传",
+					Type:         "string",
+					Placeholder:  DefaultExcludedApps,
+					DefaultValue: DefaultExcludedApps,
 				},
 			},
 		},
@@ -493,6 +539,31 @@ func (s *Service) Manifest() pluginhost.Manifest {
 						"reason":     "optional brief reason (e.g. watching video, background music)",
 					},
 				},
+				{
+					ID:      "guide",
+					Summary: "Visual-only screen guidance overlay (box, circle, arrow, numbered step badge, label, answer card, or clear). Never clicks or types; allowed in read_only mode.",
+					InputSchema: map[string]any{
+						"marks":         "optional array of guide marks: [{kind, x, y, w, h, r, x2, y2, step_num, label, title, text, color, target, element_label}]",
+						"kind":          "shorthand single mark kind: box | circle | arrow | step | label | card | clear",
+						"target":        "optional semantic UI element description (e.g. '搜索框', 'Save button') auto-resolved to screen coordinates",
+						"element_label": "optional UIA [N] element label from snapshot",
+						"label":         "short caption displayed next to the annotation",
+						"text":          "card body text when kind='card'",
+						"ttl_ms":        "optional auto-fade duration in ms (1500..30000, default 8000)",
+						"clear":         "optional bool: clear all screen annotations immediately",
+					},
+				},
+				{
+					ID:      "find_target",
+					Summary: "Two-tier semantic UI element locator: matches local UIA tree first (0ms, zero model cost) and falls back to vision grounding when needed.",
+					InputSchema: map[string]any{
+						"target":   "required natural-language element description (e.g. '搜索框', '第二个结果', 'Apply button')",
+						"app":      "optional target app name",
+						"pid":      "optional target process ID",
+						"uia_only": "optional bool: skip vision grounding fallback",
+						"refresh":  "optional bool: force a fresh UIA snapshot before matching",
+					},
+				},
 			},
 		},
 	}
@@ -547,6 +618,12 @@ func (s *Service) InvokeCapability(ctx context.Context, capID string, payload ma
 	if action == "avatar_display" {
 		return s.invokeAvatarDisplay(ctx, payload)
 	}
+	if action == "guide" {
+		return s.invokeGuide(ctx, payload)
+	}
+	if action == "find_target" {
+		return s.ResolveTarget(ctx, payload)
+	}
 
 	// Validate action name before checking mode so typos surface clearly.
 	switch action {
@@ -572,9 +649,57 @@ func (s *Service) InvokeCapability(ctx context.Context, capID string, payload ma
 		}
 	}
 
+	// Semantic @"target" auto-resolution for click/type when no explicit label/token/loc was supplied.
+	effectivePayload := payload
+	if (action == "click" || action == "type") && payloadString(payload, "target") != "" &&
+		payload["label"] == nil && payloadString(payload, "element_token") == "" && payload["loc"] == nil {
+		resolved, rErr := s.ResolveTarget(ctx, payload)
+		if rErr != nil {
+			return nil, rErr
+		}
+		if !resolved.Found {
+			return nil, fmt.Errorf("%w: 无法在当前界面定位目标控件 %q（UIA 与视觉定位均未命中）", ErrInvalidInput, payloadString(payload, "target"))
+		}
+		cloned := make(map[string]any, len(payload)+3)
+		for k, v := range payload {
+			cloned[k] = v
+		}
+		if resolved.ElementToken != "" {
+			cloned["element_token"] = resolved.ElementToken
+		} else if resolved.Label > 0 {
+			cloned["label"] = resolved.Label
+		} else {
+			cloned["loc"] = []int{resolved.X, resolved.Y}
+		}
+		effectivePayload = cloned
+	}
+
+	// Deterministic 4-tier safety gate (hard-deny destructive commands, Shift+Del, password fields,
+	// high-risk buttons Send/Delete/Pay, and newline Enter in messaging windows).
+	if mutating {
+		verdict := EvaluateActionSafety(cfg, action, effectivePayload, s.snapIndex)
+		switch verdict.Decision {
+		case "deny":
+			return nil, fmt.Errorf("%w: %s", ErrBlockedShortcut, verdict.Reason)
+		case "confirm":
+			s.publishRiskConfirmationGuide(ctx, verdict)
+			if s.eventPub != nil {
+				_ = s.eventPub.Publish(ctx, EventConfirmationRequired, map[string]any{
+					"plugin_id":    PluginID,
+					"action":       action,
+					"risk_kind":    verdict.RiskKind,
+					"element_name": verdict.ElementName,
+					"bounds":       verdict.Bounds,
+					"reason":       verdict.Reason,
+				})
+			}
+			return nil, fmt.Errorf("%w: %s", ErrConfirmationRequired, verdict.Reason)
+		}
+	}
+
 	invokeCtx := ctx
 	if mutating && s.escAbort != nil {
-		opCtx, releaseEsc, err := s.escAbort.BeginOperation(ctx, cfg.EscAbortCooldownSec, action, payload)
+		opCtx, releaseEsc, err := s.escAbort.BeginOperationWithConfig(ctx, cfg, action, effectivePayload)
 		if err != nil {
 			return nil, err
 		}
@@ -582,27 +707,136 @@ func (s *Service) InvokeCapability(ctx context.Context, capID string, payload ma
 		invokeCtx = opCtx
 	}
 
-	if requiresOverlayYield(action, payload) && s.overlayYield != nil {
+	if requiresOverlayYield(action, effectivePayload) && s.overlayYield != nil {
 		releaseYield := s.overlayYield.Acquire(invokeCtx, action)
 		defer releaseYield()
 	}
 
 	if action == "visual_check" {
-		return s.invokeVisualCheck(invokeCtx, payload)
+		return s.invokeVisualCheck(invokeCtx, effectivePayload)
 	}
 
-	res, err := s.driver.Invoke(invokeCtx, action, payload)
+	res, err := s.driver.Invoke(invokeCtx, action, effectivePayload)
 	if err != nil {
 		if mutating && s.escAbort != nil && s.escAbort.WasAborted() {
 			st := s.escAbort.Status(cfg.EscAbortCooldownSec)
-			return nil, fmt.Errorf("%w: 用户已双击 Esc 立即中止当前操作（暂停桌面交互 %d 秒）；请立即停止后续桌面操控并向用户汇报，切勿自动重试", ErrUserAborted, st.RemainingSec)
+			return nil, formatAbortError(st.AbortTrigger, st.RemainingSec)
 		}
 		return nil, err
 	}
-	if (action == "screenshot" || action == "snapshot") && res != nil && len(res.Images) > 0 && s.store != nil && !payloadBool(payload, "skip_visual_guard") {
-		s.attachVisualGuard(ctx, res, payloadString(payload, "expected_goal", "goal"))
+	if action == "snapshot" && res != nil {
+		RedactPasswordFields(res)
+		if s.snapIndex != nil {
+			s.snapIndex.Update(res)
+		}
+	}
+	if action == "app" && res != nil && res.Data != nil && s.snapIndex != nil {
+		pid, _ := coerceInt(res.Data["pid"])
+		wid, _ := coerceInt(res.Data["window_id"])
+		s.snapIndex.UpdateWindowContext(
+			firstMapString(res.Data, "app_name", "app"),
+			firstMapString(res.Data, "title", "window_title"),
+			pid,
+			wid,
+		)
+	}
+	if (action == "screenshot" || action == "snapshot") && res != nil && len(res.Images) > 0 {
+		s.applyConfiguredPrivacyMasks(ctx, res, effectivePayload)
+	}
+	if (action == "screenshot" || action == "snapshot") && res != nil && len(res.Images) > 0 && s.store != nil && !payloadBool(effectivePayload, "skip_visual_guard") {
+		s.attachVisualGuard(ctx, res, payloadString(effectivePayload, "expected_goal", "goal"))
 	}
 	return res, nil
+}
+
+// applyConfiguredPrivacyMasks blacks out excluded sensitive applications (e.g. password managers)
+// and optional private-only window masks before screenshots leave the host.
+func (s *Service) applyConfiguredPrivacyMasks(ctx context.Context, res *CallResult, payload map[string]any) {
+	if s == nil || res == nil || len(res.Images) == 0 || s.driver == nil {
+		return
+	}
+	cfg := s.EffectiveConfig(ctx)
+	excluded := append([]string(nil), cfg.ExcludedApps...)
+	if extra := payloadString(payload, "exclude_apps"); extra != "" {
+		excluded = normalizeStringList(append(excluded, parseStringList(extra)...))
+	}
+	privateApp := payloadString(payload, "private_app")
+	privateOnly := payloadBool(payload, "private_only", "private_mask") || privateApp != ""
+	// Window-scoped captures already contain only the targeted window; desktop-level captures need masking.
+	if len(excluded) == 0 && !privateOnly {
+		return
+	}
+	if !privateOnly && (payload["pid"] != nil || payload["window_id"] != nil || payloadString(payload, "app") != "") {
+		return
+	}
+	winCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	winRes, err := s.driver.Invoke(winCtx, "windows", map[string]any{"on_screen_only": true})
+	if err != nil || winRes == nil {
+		return
+	}
+	rects := ParseWindowPrivacyRects(winRes)
+	if len(rects) == 0 {
+		return
+	}
+	var keepOnly *WindowPrivacyRect
+	if privateOnly {
+		targetApp := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(firstNonEmptyString(privateApp, payloadString(payload, "app"))), ".exe"))
+		targetPID, _ := coerceInt(payload["pid"])
+		targetWID, _ := coerceInt(payload["window_id"])
+		for i := range rects {
+			r := rects[i]
+			if (targetWID > 0 && r.WindowID == targetWID) ||
+				(targetPID > 0 && r.PID == targetPID) ||
+				(targetApp != "" && strings.Contains(strings.ToLower(strings.TrimSuffix(r.AppName, ".exe")), targetApp)) {
+				cp := r
+				keepOnly = &cp
+				break
+			}
+		}
+	}
+	ApplyPrivacyMasks(res, rects, excluded, keepOnly)
+}
+
+// TriggerAbort manually halts active desktop control (used by voice instant commands like "停止操控").
+func (s *Service) TriggerAbort(reason string) {
+	if s != nil && s.escAbort != nil {
+		s.escAbort.TriggerAbort(firstNonEmptyString(reason, "voice_stop"))
+	}
+}
+
+// ClearGuide immediately clears all active screen guidance annotations.
+func (s *Service) ClearGuide(ctx context.Context) {
+	if s != nil {
+		_, _ = s.invokeGuide(ctx, map[string]any{"clear": true})
+	}
+}
+
+// CapturePrivacyMaskedFrame captures a single privacy-masked JPEG/PNG desktop frame for
+// multimodal live vision streaming (e.g. Gemini Live Duplex 1fps feed).
+func (s *Service) CapturePrivacyMaskedFrame(ctx context.Context, maxDim int) ([]byte, string, error) {
+	if s == nil || s.driver == nil {
+		return nil, "", errors.New("desktop control driver unavailable")
+	}
+	if maxDim <= 0 {
+		maxDim = 1280
+	}
+	res, err := s.driver.Invoke(ctx, "screenshot", map[string]any{
+		"max_image_dimension": maxDim,
+		"skip_visual_guard":   true,
+	})
+	if err != nil || res == nil || len(res.Images) == 0 {
+		if err == nil {
+			err = errors.New("empty desktop screenshot")
+		}
+		return nil, "", err
+	}
+	s.applyConfiguredPrivacyMasks(ctx, res, map[string]any{})
+	raw, err := base64DecodeString(res.Images[0].DataBase64)
+	if err != nil {
+		return nil, "", err
+	}
+	return raw, firstNonEmptyString(res.Images[0].MimeType, "image/png"), nil
 }
 
 func (s *Service) attachVisualGuard(ctx context.Context, res *CallResult, expectedGoal string) {
@@ -874,12 +1108,19 @@ func (s *Service) buildStatus(ctx context.Context) map[string]any {
 		"mode":                   cfg.Mode,
 		"blocked_shortcuts":      cfg.BlockedShortcuts,
 		"idle_timeout_sec":       cfg.IdleTimeoutSec,
-		"esc_abort_cooldown_sec": cfg.EscAbortCooldownSec,
-		"esc_abort_enabled":      escSt.Enabled,
-		"esc_abort_armed":        escSt.Armed,
-		"user_aborted":           escSt.Aborted,
-		"abort_remaining_sec":    escSt.RemainingSec,
-		"excluded_tools":         excluded,
+		"esc_abort_cooldown_sec":  cfg.EscAbortCooldownSec,
+		"esc_abort_enabled":       escSt.Enabled,
+		"esc_abort_armed":         escSt.Armed,
+		"takeover_enabled":        cfg.TakeoverEnabled,
+		"takeover_cooldown_sec":   cfg.TakeoverCooldownSec,
+		"takeover_armed":          escSt.TakeoverArmed,
+		"high_risk_guard":         cfg.HighRiskGuard,
+		"confirm_on_newline_type": cfg.ConfirmOnNewlineType,
+		"excluded_apps":           cfg.ExcludedApps,
+		"user_aborted":            escSt.Aborted,
+		"abort_trigger":           escSt.AbortTrigger,
+		"abort_remaining_sec":     escSt.RemainingSec,
+		"excluded_tools":          excluded,
 	}
 }
 

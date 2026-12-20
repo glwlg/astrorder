@@ -33,47 +33,61 @@ const (
 	// ModeReadOnly allows only observation actions (status, displays, windows, snapshot, screenshot, wait, clipboard get).
 	ModeReadOnly = "read_only"
 
-	DefaultCuaCommand       = "cua-driver"
-	DefaultUVXCommand       = "uvx"
-	DefaultPackageSpec      = "windows-mcp>=0.9.1"
-	DefaultIdleTimeoutSec   = 300
-	DefaultBlockedShortcuts = "win+r,alt+f4,ctrl+alt+del,win+l"
+	DefaultCuaCommand          = "cua-driver"
+	DefaultUVXCommand          = "uvx"
+	DefaultPackageSpec         = "windows-mcp>=0.9.1"
+	DefaultIdleTimeoutSec      = 300
+	DefaultBlockedShortcuts    = "win+r,alt+f4,ctrl+alt+del,win+l"
+	DefaultTakeoverCooldownSec = 15
+	DefaultExcludedApps        = "1password,keepass,keepassxc,bitwarden,enpass,lastpass"
 )
 
 var (
-	ErrUnsupportedPlatform = errors.New("desktop control is not supported on this platform yet")
-	ErrReadOnlyMode        = errors.New("desktop control is currently in read-only mode")
-	ErrBlockedShortcut     = errors.New("shortcut is blocked by desktop control safety policy")
-	ErrUserAborted         = errors.New("desktop control aborted by user (double-tap Esc)")
-	ErrInvalidInput        = errors.New("invalid desktop control input")
-	ErrUnknownAction       = errors.New("unknown desktop control capability")
+	ErrUnsupportedPlatform  = errors.New("desktop control is not supported on this platform yet")
+	ErrReadOnlyMode         = errors.New("desktop control is currently in read-only mode")
+	ErrBlockedShortcut      = errors.New("shortcut is blocked by desktop control safety policy")
+	ErrUserAborted          = errors.New("desktop control aborted by user (double-tap Esc)")
+	ErrUserTakeover         = errors.New("desktop control paused: user took over mouse or keyboard")
+	ErrConfirmationRequired = errors.New("desktop control requires explicit user confirmation")
+	ErrInvalidInput         = errors.New("invalid desktop control input")
+	ErrUnknownAction        = errors.New("unknown desktop control capability")
 )
 
 // Config holds normalized runtime settings for the desktop-control plugin.
 type Config struct {
-	Backend             string   `json:"backend"`
-	ForegroundPolicy    string   `json:"foreground_policy"`
-	Mode                string   `json:"mode"`
-	BlockedShortcuts    []string `json:"blocked_shortcuts"`
-	CuaCommand          string   `json:"cua_command"`
-	UVXCommand          string   `json:"uvx_command"`
-	PackageSpec         string   `json:"package_spec"`
-	IdleTimeoutSec      int      `json:"idle_timeout_sec"`
-	EscAbortCooldownSec int      `json:"esc_abort_cooldown_sec"`
+	Backend              string   `json:"backend"`
+	ForegroundPolicy     string   `json:"foreground_policy"`
+	Mode                 string   `json:"mode"`
+	BlockedShortcuts     []string `json:"blocked_shortcuts"`
+	CuaCommand           string   `json:"cua_command"`
+	UVXCommand           string   `json:"uvx_command"`
+	PackageSpec          string   `json:"package_spec"`
+	IdleTimeoutSec       int      `json:"idle_timeout_sec"`
+	EscAbortCooldownSec  int      `json:"esc_abort_cooldown_sec"`
+	TakeoverEnabled      bool     `json:"takeover_enabled"`
+	TakeoverCooldownSec  int      `json:"takeover_cooldown_sec"`
+	HighRiskGuard        bool     `json:"high_risk_guard"`
+	ConfirmOnNewlineType bool     `json:"confirm_on_newline_type"`
+	ExcludedApps         []string `json:"excluded_apps"`
 }
 
 // DefaultConfig returns safe default settings for the desktop-control plugin.
 func DefaultConfig() Config {
 	return Config{
-		Backend:             BackendAuto,
-		ForegroundPolicy:    ForegroundPolicyAutoHold,
-		Mode:                ModeInteractive,
-		BlockedShortcuts:    parseBlockedShortcuts(DefaultBlockedShortcuts),
-		CuaCommand:          DefaultCuaCommand,
-		UVXCommand:          DefaultUVXCommand,
-		PackageSpec:         DefaultPackageSpec,
-		IdleTimeoutSec:      DefaultIdleTimeoutSec,
-		EscAbortCooldownSec: DefaultEscAbortCooldownSec,
+		Backend:              BackendAuto,
+		ForegroundPolicy:     ForegroundPolicyAutoHold,
+		Mode:                 ModeInteractive,
+		BlockedShortcuts:     parseBlockedShortcuts(DefaultBlockedShortcuts),
+		CuaCommand:           DefaultCuaCommand,
+		UVXCommand:           DefaultUVXCommand,
+		PackageSpec:          DefaultPackageSpec,
+		IdleTimeoutSec:       DefaultIdleTimeoutSec,
+		EscAbortCooldownSec:  DefaultEscAbortCooldownSec,
+		TakeoverEnabled:      true,
+		TakeoverCooldownSec:  DefaultTakeoverCooldownSec,
+		HighRiskGuard:        true,
+		ConfirmOnNewlineType: true,
+		ExcludedApps:         parseStringList(DefaultExcludedApps),
 	}
 }
 
@@ -156,6 +170,45 @@ func ParseConfig(values map[string]any) Config {
 			cfg.EscAbortCooldownSec = n
 		}
 	}
+	if rawTakeover, exists := values["takeover_enabled"]; exists && rawTakeover != nil {
+		if b, ok := coerceBool(rawTakeover); ok {
+			cfg.TakeoverEnabled = b
+		}
+	}
+	if rawTakeoverCD, exists := values["takeover_cooldown_sec"]; exists && rawTakeoverCD != nil {
+		if n, ok := coerceInt(rawTakeoverCD); ok && n >= 0 {
+			if n > 300 {
+				n = 300
+			}
+			cfg.TakeoverCooldownSec = n
+		}
+	}
+	if rawHighRisk, exists := values["high_risk_guard"]; exists && rawHighRisk != nil {
+		if b, ok := coerceBool(rawHighRisk); ok {
+			cfg.HighRiskGuard = b
+		}
+	}
+	if rawNewline, exists := values["confirm_on_newline_type"]; exists && rawNewline != nil {
+		if b, ok := coerceBool(rawNewline); ok {
+			cfg.ConfirmOnNewlineType = b
+		}
+	}
+	if rawExcluded, exists := values["excluded_apps"]; exists && rawExcluded != nil {
+		switch v := rawExcluded.(type) {
+		case string:
+			cfg.ExcludedApps = parseStringList(v)
+		case []string:
+			cfg.ExcludedApps = normalizeStringList(v)
+		case []any:
+			parts := make([]string, 0, len(v))
+			for _, item := range v {
+				if s, ok := item.(string); ok {
+					parts = append(parts, s)
+				}
+			}
+			cfg.ExcludedApps = normalizeStringList(parts)
+		}
+	}
 	return cfg
 }
 
@@ -204,7 +257,7 @@ type Driver interface {
 // rejected when the plugin is configured in read_only mode.
 func IsMutatingAction(action string, payload map[string]any) bool {
 	switch strings.ToLower(strings.TrimSpace(action)) {
-	case "status", "displays", "windows", "snapshot", "screenshot", "visual_check", "wait":
+	case "status", "displays", "windows", "snapshot", "screenshot", "visual_check", "wait", "guide", "find_target":
 		return false
 	case "clipboard":
 		mode := strings.ToLower(strings.TrimSpace(payloadString(payload, "mode")))
@@ -261,6 +314,32 @@ func canonicalKeyToken(tok string) string {
 	default:
 		return tok
 	}
+}
+
+func parseStringList(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	return normalizeStringList(strings.FieldsFunc(raw, func(r rune) bool {
+		return r == ',' || r == ';' || r == '\n'
+	}))
+}
+
+func normalizeStringList(items []string) []string {
+	seen := make(map[string]struct{}, len(items))
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		norm := strings.ToLower(strings.TrimSpace(item))
+		if norm == "" {
+			continue
+		}
+		if _, dup := seen[norm]; dup {
+			continue
+		}
+		seen[norm] = struct{}{}
+		out = append(out, norm)
+	}
+	return out
 }
 
 func parseBlockedShortcuts(raw string) []string {

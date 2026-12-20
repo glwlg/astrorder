@@ -153,6 +153,8 @@ func buildDesktopCommand() *commandDefinition {
 			{name: "max_dim", flags: []string{"--max-dim", "--max-image-dimension"}, metavar: "PX", kind: kindInteger, help: "Long-edge cap in pixels (0 = native 1:1 resolution)"},
 			{name: "goal", flags: []string{"--goal", "--expected-goal"}, metavar: "TEXT", kind: kindString, help: "Expected goal hint for visual_guard"},
 			{name: "skip_visual_guard", flags: []string{"--skip-visual-guard"}, kind: kindBool, help: "Skip multimodal screen guard check"},
+			{name: "exclude_apps", flags: []string{"--exclude-apps"}, metavar: "APPS", kind: kindString, help: "Comma-separated sensitive apps to blackout on screenshot"},
+			{name: "private_app", flags: []string{"--private-app"}, metavar: "APP", kind: kindString, help: "Private mask: keep only this app's window visible, blackout rest"},
 			{name: "output", flags: []string{"-o", "--output"}, metavar: "PATH", kind: kindString, help: "Save screenshot image to file path"},
 		}, windowTargetOptions()...),
 		capability: func(values map[string]any, _ Config) (string, map[string]any, error) {
@@ -165,11 +167,13 @@ func buildDesktopCommand() *commandDefinition {
 				payload["skip_visual_guard"] = true
 			}
 			setStrings(payload, values, map[string]string{
-				"display": "display",
-				"region":  "region",
-				"goal":    "expected_goal",
-				"app":     "app",
-				"window":  "window",
+				"display":      "display",
+				"region":       "region",
+				"goal":         "expected_goal",
+				"app":          "app",
+				"window":       "window",
+				"exclude_apps": "exclude_apps",
+				"private_app":  "private_app",
 			})
 			setInts(payload, values, map[string]string{
 				"pid":       "pid",
@@ -253,21 +257,26 @@ func buildDesktopCommand() *commandDefinition {
 
 	click := &commandDefinition{
 		name: "click",
-		help: "Click or hover a UI element by snapshot label, element_token, or coordinates",
+		help: "Click or hover a UI element by snapshot label, element_token, semantic target, or coordinates",
 		options: append(append([]optionDefinition{
 			{name: "label", flags: []string{"--label", "-l"}, metavar: "N", kind: kindInteger, help: "UI element label from snapshot"},
 			{name: "element_token", flags: []string{"--element-token"}, metavar: "TOKEN", kind: kindString, help: "Explicit cua-driver element_token (<snapshot_id>:N)"},
+			{name: "target", flags: []string{"--target"}, metavar: "DESC", kind: kindString, help: "Semantic UI element description (e.g. '搜索框', 'Save button')"},
 			{name: "loc", flags: []string{"--loc"}, metavar: "X,Y", kind: kindString, help: "Coordinates x,y (window-local when --pid/--window-id/--app set, else desktop)"},
 			{name: "button", flags: []string{"--button"}, metavar: "BTN", kind: kindString, help: "left | right | middle (default left)"},
 			{name: "clicks", flags: []string{"--clicks"}, metavar: "N", kind: kindInteger, help: "0=hover, 1=single, 2=double (default 1)"},
+			{name: "confirmed", flags: []string{"--confirmed"}, kind: kindBool, help: "Explicit user confirmation for high-risk UI controls (Send/Delete/Pay)"},
 		}, windowTargetOptions()...), deliveryOptions()...),
 		capability: func(values map[string]any, _ Config) (string, map[string]any, error) {
 			payload := map[string]any{}
 			setInts(payload, values, map[string]string{"label": "label", "clicks": "clicks"})
-			setStrings(payload, values, map[string]string{"loc": "loc", "button": "button"})
+			setStrings(payload, values, map[string]string{"loc": "loc", "button": "button", "target": "target"})
 			applyWindowAndDelivery(payload, values)
-			if payload["label"] == nil && payload["loc"] == nil && payload["element_token"] == nil {
-				return "", nil, errors.New("click requires --label, --element-token, or --loc")
+			if b, _ := values["confirmed"].(bool); b {
+				payload["confirmed"] = true
+			}
+			if payload["label"] == nil && payload["loc"] == nil && payload["element_token"] == nil && payload["target"] == nil {
+				return "", nil, errors.New("click requires --label, --element-token, --target, or --loc")
 			}
 			return "ext.desktop-control.click", payload, nil
 		},
@@ -275,20 +284,22 @@ func buildDesktopCommand() *commandDefinition {
 
 	typeCmd := &commandDefinition{
 		name: "type",
-		help: "Type text into a UI element by label, element_token, or coordinates",
+		help: "Type text into a UI element by label, element_token, semantic target, or coordinates",
 		options: append(append([]optionDefinition{
 			{name: "text", flags: []string{"--text", "-t"}, metavar: "TEXT", kind: kindString, required: true, help: "Text to type"},
 			{name: "label", flags: []string{"--label", "-l"}, metavar: "N", kind: kindInteger, help: "UI element label from snapshot"},
 			{name: "element_token", flags: []string{"--element-token"}, metavar: "TOKEN", kind: kindString, help: "Explicit cua-driver element_token (<snapshot_id>:N)"},
+			{name: "target", flags: []string{"--target"}, metavar: "DESC", kind: kindString, help: "Semantic UI element description (e.g. '搜索框')"},
 			{name: "loc", flags: []string{"--loc"}, metavar: "X,Y", kind: kindString, help: "Coordinates x,y"},
 			{name: "clear", flags: []string{"--clear"}, kind: kindBool, help: "Clear existing field content first"},
 			{name: "caret", flags: []string{"--caret"}, metavar: "POS", kind: kindString, help: "start | idle | end"},
 			{name: "enter", flags: []string{"--enter", "--press-enter"}, kind: kindBool, help: "Press Enter after typing"},
+			{name: "confirmed", flags: []string{"--confirmed"}, kind: kindBool, help: "Explicit user confirmation for messaging Enter/newline or password fields"},
 		}, windowTargetOptions()...), deliveryOptions()...),
 		capability: func(values map[string]any, _ Config) (string, map[string]any, error) {
 			payload := map[string]any{"text": values["text"]}
 			setInts(payload, values, map[string]string{"label": "label"})
-			setStrings(payload, values, map[string]string{"loc": "loc", "caret": "caret_position"})
+			setStrings(payload, values, map[string]string{"loc": "loc", "caret": "caret_position", "target": "target"})
 			applyWindowAndDelivery(payload, values)
 			if b, _ := values["clear"].(bool); b {
 				payload["clear"] = true
@@ -296,8 +307,11 @@ func buildDesktopCommand() *commandDefinition {
 			if b, _ := values["enter"].(bool); b {
 				payload["press_enter"] = true
 			}
-			if payload["label"] == nil && payload["loc"] == nil && payload["element_token"] == nil && payload["pid"] == nil && payload["app"] == nil {
-				return "", nil, errors.New("type requires --label, --element-token, --loc, or --pid/--app")
+			if b, _ := values["confirmed"].(bool); b {
+				payload["confirmed"] = true
+			}
+			if payload["label"] == nil && payload["loc"] == nil && payload["element_token"] == nil && payload["target"] == nil && payload["pid"] == nil && payload["app"] == nil {
+				return "", nil, errors.New("type requires --label, --element-token, --target, --loc, or --pid/--app")
 			}
 			return "ext.desktop-control.type", payload, nil
 		},
@@ -505,6 +519,70 @@ func buildDesktopCommand() *commandDefinition {
 		},
 	}
 
+	guideCmd := &commandDefinition{
+		name: "guide",
+		help: "Draw visual-only screen guidance overlay (box, circle, arrow, step, card, clear) without clicking",
+		options: append([]optionDefinition{
+			{name: "marks", flags: []string{"--marks"}, metavar: "JSON", kind: kindString, help: "JSON array of guide marks"},
+			{name: "kind", flags: []string{"--kind", "-k"}, metavar: "KIND", kind: kindString, help: "box | circle | arrow | step | label | card | clear"},
+			{name: "target", flags: []string{"--target"}, metavar: "DESC", kind: kindString, help: "Semantic UI element description to point at"},
+			{name: "element_label", flags: []string{"--label", "-l"}, metavar: "N", kind: kindInteger, help: "UIA [N] element label from snapshot"},
+			{name: "caption", flags: []string{"--caption"}, metavar: "TEXT", kind: kindString, help: "Short label text beside the highlight"},
+			{name: "title", flags: []string{"--title"}, metavar: "TEXT", kind: kindString, help: "Card title when kind=card"},
+			{name: "text", flags: []string{"--text"}, metavar: "TEXT", kind: kindString, help: "Card body text when kind=card"},
+			{name: "color", flags: []string{"--color"}, metavar: "HEX", kind: kindString, help: "Hex accent color (e.g. #38bdf8 or #f59e0b)"},
+			{name: "x", flags: []string{"--x"}, metavar: "PX", kind: kindInteger, help: "Screen X coordinate"},
+			{name: "y", flags: []string{"--y"}, metavar: "PX", kind: kindInteger, help: "Screen Y coordinate"},
+			{name: "w", flags: []string{"--w"}, metavar: "PX", kind: kindInteger, help: "Box width"},
+			{name: "h", flags: []string{"--h"}, metavar: "PX", kind: kindInteger, help: "Box height"},
+			{name: "r", flags: []string{"--r"}, metavar: "PX", kind: kindInteger, help: "Circle radius"},
+			{name: "x2", flags: []string{"--x2"}, metavar: "PX", kind: kindInteger, help: "Arrow end X"},
+			{name: "y2", flags: []string{"--y2"}, metavar: "PX", kind: kindInteger, help: "Arrow end Y"},
+			{name: "step_num", flags: []string{"--step"}, metavar: "N", kind: kindInteger, help: "Numbered step badge"},
+			{name: "ttl_ms", flags: []string{"--ttl-ms"}, metavar: "MS", kind: kindInteger, help: "Auto-fade duration in ms (1500..30000)"},
+			{name: "clear", flags: []string{"--clear"}, kind: kindBool, help: "Clear all active screen annotations"},
+		}, windowTargetOptions()...),
+		capability: func(values map[string]any, _ Config) (string, map[string]any, error) {
+			payload := map[string]any{}
+			setStrings(payload, values, map[string]string{
+				"marks": "marks", "kind": "kind", "target": "target",
+				"caption": "label", "title": "title", "text": "text", "color": "color",
+				"app": "app", "window": "window",
+			})
+			setInts(payload, values, map[string]string{
+				"element_label": "element_label", "x": "x", "y": "y", "w": "w", "h": "h",
+				"r": "r", "x2": "x2", "y2": "y2", "step_num": "step_num", "ttl_ms": "ttl_ms",
+				"pid": "pid", "window_id": "window_id",
+			})
+			if b, _ := values["clear"].(bool); b {
+				payload["clear"] = true
+			}
+			return "ext.desktop-control.guide", payload, nil
+		},
+	}
+
+	findTargetCmd := &commandDefinition{
+		name: "find-target",
+		help: "Locate a UI element by natural-language description (UIA tree first, vision grounding fallback)",
+		options: append([]optionDefinition{
+			{name: "target", flags: []string{"--target", "-q"}, metavar: "DESC", kind: kindString, required: true, help: "Element description (e.g. '搜索框', '第二个结果', 'Save button')"},
+			{name: "uia_only", flags: []string{"--uia-only"}, kind: kindBool, help: "Only use local UIA tree without vision fallback"},
+			{name: "refresh", flags: []string{"--refresh"}, kind: kindBool, help: "Capture fresh UIA snapshot before matching"},
+		}, windowTargetOptions()...),
+		capability: func(values map[string]any, _ Config) (string, map[string]any, error) {
+			payload := map[string]any{"target": values["target"]}
+			setStrings(payload, values, map[string]string{"app": "app", "window": "window"})
+			setInts(payload, values, map[string]string{"pid": "pid", "window_id": "window_id"})
+			if b, _ := values["uia_only"].(bool); b {
+				payload["uia_only"] = true
+			}
+			if b, _ := values["refresh"].(bool); b {
+				payload["refresh"] = true
+			}
+			return "ext.desktop-control.find_target", payload, nil
+		},
+	}
+
 	return &commandDefinition{
 		name: "desktop",
 		help: "Control host desktop GUI (wraps desktop-control plugin)",
@@ -527,6 +605,8 @@ func buildDesktopCommand() *commandDefinition {
 			multiEdit,
 			stepsCmd,
 			avatarDisplay,
+			guideCmd,
+			findTargetCmd,
 		},
 	}
 }
