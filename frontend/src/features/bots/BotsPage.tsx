@@ -1268,7 +1268,7 @@ export function BotsPage() {
   }
 
   return (
-    <div className="bot-studio">
+    <div className="bot-studio route-page">
       {/* 1. Left Master Rail (268px, #F8F8FA) */}
       <aside className="bot-rail" aria-label="Bot 目录">
         <div className="bot-rail-header">

@@ -7,7 +7,7 @@ export interface RelatedPluginLink {
 
 /**
  * Single declarative frontend registry for native Agent engines.
- * Adding a new Agent engine starts by adding one entry here (see docs/ADDING_AN_AGENT.md).
+ * Cross-stack slot parity is enforced by `scripts/repo-architecture-guards.test.mjs`.
  */
 export interface AgentEnginePluginDescriptor {
   id: string

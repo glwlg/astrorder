@@ -31,16 +31,16 @@
   - **文档快照备份、知识记忆与成长雷达（`/backups`、`/learning`）**：办公空间自动快照备份、跨会话知识记忆沉淀与持续复盘洞察。
 
 ### 2. 多 Agent 原生研发协同与 3D 工位小剧场
-- **多 Agent 可插拔引擎直连**：将原生 Agent 抽象为可插拔引擎插件（Antigravity / Codex / Hermes / Grok 等），内置本机工具链三态体检与辅助安装引导（详见 [接入新 Agent 引擎指南](docs/ADDING_AN_AGENT.md)）；跨本机、WSL 与 SSH 保留原生会话身份、模型深度、审批模式与中断控制。
+- **多 Agent 可插拔引擎直连**：将原生 Agent 抽象为可插拔引擎插件（Antigravity / Codex / Hermes / Grok 等），内置本机工具链三态体检与辅助安装引导（跨栈注册槽位由 [repo-architecture-guards.test.mjs](scripts/repo-architecture-guards.test.mjs) 自动守卫）；跨本机、WSL 与 SSH 保留原生会话身份、模型深度、审批模式与中断控制。
 - **研发 Sidecar 工件台**：工作区文件树完整 CRUD 与拖拽上传、Monaco 编辑器、真实 PTY / SSH 终端、Git Diff / Worktree 管理、浏览器镜像、对话内 SQL 安全校验与内联执行（DBX）、代码检查点与悬浮预览。
 - **多 Agent 协作与观测**：支持跨 Agent 会话转交（Handoff）、多智能体群聊与共享黑板/产物、Antigravity 原生 Swarm 团队观测、协作拓扑图、会话级定时任务与多会话全景监控矩阵。
 - **无框悬浮 3D 工位小剧场**：主控 Agent 与正在干活的子代理化身为 Dieter Rams / Braun ET66 风格 3D 迷你机器人，仅展示活跃任务角色并智能贴靠页面空白走廊自由漫游，支持拖拽、戳一戳、投喂咖啡与摇人互动，零遮挡对话内容。
 
 ### 3. 插件化皮肤与图标体系、统一 AI 供应商与多端体验
 - **插件化皮肤与图标双轨独立替换**：将界面皮肤与全站 UI 图标抽象为两个正交插件槽位（`contributes.skins` / `contributes.icon_packs`），互不影响、独立切换、热重载生效：
-  - **内置默认套件**：**「博朗工业 · Braun ET66」** 拟物陶瓷工业皮肤 + **「博朗 ET66 拟物彩绘」** 59 枚哑光 3D 彩绘图标（覆盖桌面侧边栏、工具栏、设置页与移动端 PWA）；
+  - **内置默认套件**：**「博朗工业 · Braun ET66」** 拟物陶瓷工业皮肤 + **「博朗 ET66 拟物彩绘」** 66 枚哑光 3D 彩绘图标（覆盖桌面侧边栏、工具栏、设置页与移动端 PWA）；
   - **内置可替换插件**：附带 **「瑞士清雅 · Swiss Clean」** 与 **「星曜毛玻璃 · Frost Glass」** 皮肤插件，以及 **「极简线性矢量」** 图标包插件，可自由组合（如博朗皮肤 + 线性图标、毛玻璃皮肤 + 3D 彩绘图标），亦可搭配 4 层级自定义主色；
-  - **第三方插件扩展**：外部 ESM 插件可通过 `ctx.registerSkin(...)` / `ctx.registerIconPack(...)` 与 `ctx.api.resolveAssetUrl(...)` 注册自定义皮肤或增量图标包（未覆盖的图标自动回退至内置彩绘图标，停用即卸载样式并回退默认），在「设置 → 常规与外观」与「插件管理 → 皮肤与图标」均可实时切换（详见 [插件开发手册](docs/PLUGIN_DEVELOPMENT_GUIDE.md)）。
+  - **第三方插件扩展**：外部 ESM 插件可通过 `ctx.registerSkin(...)` / `ctx.registerIconPack(...)` 与 `ctx.api.resolveAssetUrl(...)` 注册自定义皮肤或增量图标包（未覆盖的图标自动回退至内置彩绘图标，停用即卸载样式并回退默认），在「设置 → 常规与外观」与「插件管理 → 皮肤与图标」均可实时切换（类型定义见 [`packages/astrorder-plugin-sdk/index.d.ts`](packages/astrorder-plugin-sdk/index.d.ts)，示例见 [`examples/hello-plugin/`](examples/hello-plugin/)）。
 - **统一 AI 供应商与双层设置**：设置中心划分为「一般配置 / 高级配置」；支持统一配置多个兼容 OpenAI / 兼容 Gemini 的官方接口或中转网关（高级配置支持 Magpie / OpenCodeX 扩展网关），供周报、会议总结、文档精修与多文档综合共同复用并随时切换模型。
 - **桌面与移动端**：Windows 桌面客户端采用 Wails 3（原生窗口、独立设置窗、独立图片预览窗、悬浮会议录音胶囊、系统托盘与通知）；移动端提供独立的触屏手势工作台与 PWA 支持。
 
@@ -87,7 +87,7 @@ flowchart LR
 - **小内核（`session-daemon-go`）**：常驻进程，负责 Agent / SSH / PTY 进程托管、事件 WAL、持久化操作回执与模型配置写入。
 - **大内核（`app-server-go`）**：提供 HTTP API、只读事件 WebSocket、前端静态资源、群聊编排、文件与 Git 服务、办公文档解析导出与多文档综合、个人办公画像、会议纪要/音频转写、周报复盘、个人待办、统一 AI 供应商、本机工具链体检与 DBX SQL 执行；可独立升级和重启，不中断小内核及其托管进程。
 
-更多架构细节与契约边界见 [架构说明](docs/ARCHITECTURE.md)。
+权威契约源码：gRPC 协议见 [`contracts/proto/astrorder/sessiond/v1/sessiond.proto`](contracts/proto/astrorder/sessiond/v1/sessiond.proto)，OpenAPI 定义见 [`app-server-go/internal/httpapi/openapi.json`](app-server-go/internal/httpapi/openapi.json)。
 
 ## 目录结构
 
@@ -110,7 +110,7 @@ flowchart LR
 
 - **Node.js**：版本见 [`.node-version`](.node-version)
 - **Go**：版本见各模块的 `go.mod`（如 [`app-server-go/go.mod`](app-server-go/go.mod)）
-- **可选工具**（协议生成与打包时使用）：`buf`、`protoc-gen-go`、`protoc-gen-go-grpc`、`wails3`、NSIS（详见 [`desktop-wails/README.md`](desktop-wails/README.md)）
+- **可选工具**（协议生成与打包时使用）：`buf`、`protoc-gen-go`、`protoc-gen-go-grpc`、`wails3`、NSIS（版本锁定见 [`desktop-wails/toolchain.json`](desktop-wails/toolchain.json)，Windows 一键准备见 [`scripts/setup-desktop-wails.ps1`](scripts/setup-desktop-wails.ps1)）
 
 ### 本地开发
 
@@ -150,11 +150,10 @@ npm --prefix frontend run lint
 node --test scripts/stage-go-artifacts.test.js scripts/wails-ime-fix.test.mjs desktop-wails/assets/*.test.mjs
 ```
 
-## 文档
+## 权威入口与守卫测试
 
-- [架构说明](docs/ARCHITECTURE.md) — 大小内核职责、业务模块归属、通信契约与安全边界
-- [插件开发手册](docs/PLUGIN_DEVELOPMENT_GUIDE.md) — 全栈插件体系、自定义查看器、皮肤与图标包插件开发与 Ed25519 签名
-- [构建、安装与更新](docs/DEPLOYMENT.md) — 打包流程、安装布局与零中断升级边界
-- [接入新 Agent 引擎](docs/ADDING_AN_AGENT.md) — 可插拔 Agent 引擎插件与工具链体检标准模板
-- [贡献指南](CONTRIBUTING.md) — 开发环境、代码规范、验证与提交流程
-- 模块说明：[前端](frontend/README.md) · [桌面端](desktop-wails/README.md) · [gRPC 契约](contracts/README.md) · [连接器](connectors/README.md) · [品牌图标](assets/brand/README.md)
+- [`AGENTS.md`](AGENTS.md) — 面向自动化智能体的最简操作审批与小内核边界约束
+- [`scripts/repo-architecture-guards.test.mjs`](scripts/repo-architecture-guards.test.mjs) — 大小内核模块隔离、10 槽位跨栈 Agent 引擎注册一致性、Live2D 资产与发布脚本门禁守卫
+- [`frontend/src/index.routePageContract.test.ts`](frontend/src/index.routePageContract.test.ts) & [`frontend/src/components/SkeuoIcon.test.tsx`](frontend/src/components/SkeuoIcon.test.tsx) — 页面壳层 `.route-page`、WCAG 1.4.11 滚动条对比度、64px 正向紧凑导航与 66 枚 128×128 RGBA 图标双射校验
+- [`packages/astrorder-plugin-sdk/index.d.ts`](packages/astrorder-plugin-sdk/index.d.ts) & [`examples/hello-plugin/`](examples/hello-plugin/) — 全栈插件 SDK 类型契约与可运行第三方插件示例
+- [`contracts/proto/astrorder/sessiond/v1/sessiond.proto`](contracts/proto/astrorder/sessiond/v1/sessiond.proto) — 大小内核强类型 protobuf / gRPC 契约

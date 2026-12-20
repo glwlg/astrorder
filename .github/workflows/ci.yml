@@ -60,6 +60,6 @@ jobs:
         working-directory: frontend
         run: |
           npx tsc --noEmit
-          npx vitest run src/components/DesktopTitleBar.test.tsx src/features/shortcuts/shortcuts.test.tsx src/features/services/AppUpdateCard.test.tsx
+          npx vitest run src/components/DesktopTitleBar.test.tsx src/features/shortcuts/shortcuts.test.tsx src/features/services/AppUpdateCard.test.tsx src/index.routePageContract.test.ts src/components/SkeuoIcon.test.tsx
       - name: Run script tests
-        run: node --test scripts/generate-release-manifest.test.mjs scripts/verify-frontend-dist.test.mjs
+        run: node --test scripts/generate-release-manifest.test.mjs scripts/verify-frontend-dist.test.mjs scripts/verify-local-release.test.mjs scripts/repo-architecture-guards.test.mjs

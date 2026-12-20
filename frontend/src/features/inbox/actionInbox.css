@@ -17,8 +17,8 @@
   --ibx-obsidian-hover: color-mix(in oklab, var(--astr-text) 86%, var(--astr-surface));
   --ibx-obsidian-text: var(--astr-surface);
   --ibx-danger: var(--astr-red);
-  --ibx-scrollbar-thumb: var(--astr-scrollbar-thumb, rgba(31, 33, 38, 0.22));
-  --ibx-scrollbar-thumb-hover: var(--astr-scrollbar-thumb-hover, rgba(31, 33, 38, 0.38));
+  --ibx-scrollbar-thumb: var(--astr-scrollbar-thumb, rgba(31, 33, 38, 0.52));
+  --ibx-scrollbar-thumb-hover: var(--astr-scrollbar-thumb-hover, rgba(31, 33, 38, 0.72));
   --ibx-scrollbar-track: transparent;
 
   width: 100%;

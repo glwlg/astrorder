@@ -65,3 +65,22 @@ func TestCurrentAgentsHidesOnlyUnusedDisconnectedOrphan(t *testing.T) {
 		t.Fatal("diagnostic record deleted")
 	}
 }
+
+func TestCurrentAgentsNormalizesSSHKindViaCanonicalAgentKind(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(filepath.Join(t.TempDir(), "app.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if _, err = st.UpsertAgent(ctx, map[string]any{"id": "ssh-codex", "kind": "codex-ssh", "connection_id": "ssh-1", "name": "Codex SSH", "status": "ready"}); err != nil {
+		t.Fatal(err)
+	}
+	if err = st.SetAgentConnectionChoice(ctx, "ssh-1:codex", false); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := st.ListCurrentAgents(ctx)
+	if err != nil || len(rows) != 1 || rows[0]["status"] != "disconnected" {
+		t.Fatalf("expected codex-ssh to honor canonical ssh-1:codex disconnect choice, got %+v %v", rows, err)
+	}
+}

@@ -1,8 +1,8 @@
-import { existsSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { cleanup, render } from '@testing-library/react'
 import { afterEach, describe, expect, it } from 'vitest'
-import { SkeuoIcon, type SkeuoIconName } from './SkeuoIcon'
+import { SKEUO_ICON_NAMES, SkeuoIcon, skeuoIconSrc } from './SkeuoIcon'
 import {
   ApprovalAutoIcon,
   ApprovalFullIcon,
@@ -16,28 +16,54 @@ import {
   XshellBridgeIcon,
 } from './workbenchIcons'
 
-const ALL_ICONS: SkeuoIconName[] = [
-  'chat', 'bot', 'inbox', 'groups', 'monitor', 'analytics', 'accounts', 'backups',
-  'digest', 'meetings', 'compute', 'channels', 'web-sentinel', 'learning', 'sidebar-collapse', 'sidebar-expand',
-  'theme-sun', 'theme-moon', 'settings', 'draft-shelf', 'draft-shelf-filled', 'multi-review', 'approval-auto',
-  'approval-strict', 'approval-full', 'search', 'history', 'folder', 'terminal',
-  'browser', 'database', 'brain', 'blackboard', 'git-branch', 'graph', 'sliders',
-  'plugins', 'keyboard', 'lightning', 'globe', 'plug', 'heartbeat', 'desktop',
-  'bell', 'bell-slash', 'info', 'home', 'sparkle',
-  'play', 'stop', 'clock', 'tasks', 'edit', 'copy', 'handoff', 'trash',
-  'refresh', 'pin', 'target', 'briefcase', 'xshell-bridge', 'noosphere',
-  'star-person', 'star-project', 'star-org', 'star-asset',
-]
+function parseWebpHeader(filePath: string): { width: number; height: number; alpha: boolean } {
+  const buf = readFileSync(filePath)
+  if (buf.subarray(0, 4).toString('ascii') !== 'RIFF' || buf.subarray(8, 12).toString('ascii') !== 'WEBP') {
+    throw new Error(`${filePath}: not a RIFF/WEBP file`)
+  }
+  const chunk = buf.subarray(12, 16).toString('ascii')
+  if (chunk === 'VP8X') {
+    const flags = buf[20]
+    const alpha = Boolean(flags & 0x10)
+    const width = 1 + (buf[24] | (buf[25] << 8) | (buf[26] << 16))
+    const height = 1 + (buf[27] | (buf[28] << 8) | (buf[29] << 16))
+    return { width, height, alpha }
+  }
+  if (chunk === 'VP8L') {
+    const bits = buf.readUInt32LE(21)
+    const width = (bits & 0x3fff) + 1
+    const height = ((bits >> 14) & 0x3fff) + 1
+    const alpha = Boolean((bits >> 28) & 1)
+    return { width, height, alpha }
+  }
+  throw new Error(`${filePath}: unsupported or non-alpha WebP chunk ${chunk}`)
+}
 
 afterEach(() => {
   cleanup()
 })
 
 describe('SkeuoIcon', () => {
-  it('ships every 3D glass WebP asset under public/ui-icons', () => {
+  it('maintains bijective parity between SKEUO_ICON_NAMES and 128x128 RGBA WebP assets in public/ui-icons', () => {
     const publicDir = path.resolve(__dirname, '../../public/ui-icons')
-    for (const name of ALL_ICONS) {
-      expect(existsSync(path.join(publicDir, `${name}.webp`)), `${name}.webp missing`).toBe(true)
+    const diskNames = readdirSync(publicDir)
+      .filter((f) => f.endsWith('.webp'))
+      .map((f) => f.slice(0, -5))
+      .sort()
+    const declaredNames = [...SKEUO_ICON_NAMES].sort()
+
+    expect(diskNames).toEqual(declaredNames)
+
+    for (const name of SKEUO_ICON_NAMES) {
+      const filePath = path.join(publicDir, `${name}.webp`)
+      expect(existsSync(filePath), `${name}.webp missing`).toBe(true)
+      expect(skeuoIconSrc(name)).toBe(`/ui-icons/${name}.webp`)
+      const meta = parseWebpHeader(filePath)
+      expect(meta, `${name}.webp must be 128x128 RGBA WebP`).toEqual({
+        width: 128,
+        height: 128,
+        alpha: true,
+      })
     }
   })
 

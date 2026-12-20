@@ -50,14 +50,14 @@ textarea, input, select, [contenteditable="true"], .m-select-text { -webkit-touc
 button, input, textarea { font: inherit; }
 a { color: inherit; }
 
-/* Custom sleek scrollbars (standard scrollbar-color + guarded legacy WebKit fallback) */
+/* Custom sleek scrollbars (standard scrollbar-color meeting WCAG 1.4.11 >= 3:1 + guarded legacy WebKit fallback) */
 :root {
-  --astr-scrollbar-thumb: rgba(31, 33, 38, 0.18);
-  --astr-scrollbar-thumb-hover: rgba(31, 33, 38, 0.34);
+  --astr-scrollbar-thumb: rgba(31, 33, 38, 0.52);
+  --astr-scrollbar-thumb-hover: rgba(31, 33, 38, 0.72);
 }
 :root[data-mantine-color-scheme='dark'] {
-  --astr-scrollbar-thumb: rgba(236, 235, 230, 0.22);
-  --astr-scrollbar-thumb-hover: rgba(236, 235, 230, 0.38);
+  --astr-scrollbar-thumb: rgba(236, 235, 230, 0.45);
+  --astr-scrollbar-thumb-hover: rgba(236, 235, 230, 0.65);
 }
 * { scrollbar-width: thin; scrollbar-color: var(--astr-scrollbar-thumb) transparent; }
 @supports not (scrollbar-color: auto) {

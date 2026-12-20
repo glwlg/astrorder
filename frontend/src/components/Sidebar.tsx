@@ -33,6 +33,7 @@ import { GroupTaskIndicator } from './GroupTaskIndicator'
 import { WorkspaceThemeToggle } from './WorkspaceThemeToggle'
 import { connectionName } from './AgentSessionFilter'
 import { scopeKey } from '../domain/semantics'
+import { findActiveExtensionPage, hasSecondarySidebarPanel, isPrimaryChatRoute, matchesPathPrefix } from '../app/shellNavigation'
 import { SessionAccountsHoverCard } from '../features/agentAccounts/SessionAccountsHoverCard'
 import { accountPlatformMeta } from '../features/agentAccounts/agyAccountsApi'
 import { sessionAccountTarget } from '../features/agentAccounts/AgyQuotaRefreshProvider'
@@ -575,18 +576,8 @@ export function Sidebar({
   const isInbox = location.pathname.startsWith('/inbox')
   const isGroups = location.pathname.startsWith('/groups') || location.pathname.startsWith('/chat/group-')
   const isMonitorRoute = location.pathname.startsWith('/monitor')
-  const matchesPathPrefix = (target: string) =>
-    location.pathname === target || location.pathname.startsWith(`${target}/`)
-  const activeExtensionPage = allRegisteredPages.find((page) => {
-    if (page.id === 'groups' && location.pathname.startsWith('/chat/group-')) return true
-    const pagePath = resolveExtensionPagePath(page)
-    return matchesPathPrefix(pagePath)
-  })
-  const isChat =
-    (location.pathname === '/' ||
-      location.pathname === '/chat' ||
-      (location.pathname.startsWith('/chat/') && !isGroups)) &&
-    !activeExtensionPage
+  const activeExtensionPage = findActiveExtensionPage(location.pathname, allRegisteredPages)
+  const isChat = isPrimaryChatRoute(location.pathname) && !activeExtensionPage
   const isInChatSession = isChat && (
     (location.pathname.startsWith('/chat/') && !location.pathname.startsWith('/chat/group-')) ||
     Boolean(activeSessionKey)
@@ -602,7 +593,7 @@ export function Sidebar({
   const accountTarget = sessionAccountTarget(activeSession, activeAgent)
   const connectionLabel = connection === 'connected' ? '已连接' : connection === 'connecting' ? '连接中' : connection === 'error' ? '连接异常' : '离线'
 
-  const hasSecondaryPanel = isChat || Boolean(activeExtensionPage?.hasSecondaryPanel)
+  const hasSecondaryPanel = hasSecondarySidebarPanel(location.pathname, activeExtensionPage) && (isChat || Boolean(activeExtensionPage?.hasSecondaryPanel))
   const isCollapsedDesktop = Boolean(!onNavigate && hasSecondaryPanel && panelCollapsed)
   const isPeekingDesktop = Boolean(isCollapsedDesktop && isPeeking)
 
@@ -627,7 +618,7 @@ export function Sidebar({
     if (item.id === 'bots') return isBots
     if (item.id === 'inbox') return isInbox
     if (item.id === 'groups') return isGroups
-    return matchesPathPrefix(item.to)
+    return matchesPathPrefix(location.pathname, item.to)
   }
 
   const canFoldPrimaryNav = visibleNavItems.length > COLLAPSED_PRIMARY_NAV_LIMIT

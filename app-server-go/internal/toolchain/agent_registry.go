@@ -13,7 +13,7 @@ type AgentEngineCapabilities struct {
 
 // AgentEngineSpec is the single declarative source of truth for one native
 // Agent engine in the App Server toolchain & plugin onboarding layer.
-// Adding a new Agent engine starts by registering one entry here (see docs/ADDING_AN_AGENT.md).
+// Cross-stack slot parity is enforced by scripts/repo-architecture-guards.test.mjs.
 type AgentEngineSpec struct {
 	Kind           string                  `json:"kind"`
 	PluginID       string                  `json:"plugin_id"`

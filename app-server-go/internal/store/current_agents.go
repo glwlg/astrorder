@@ -23,8 +23,8 @@ func (s *Store) ListCurrentAgents(ctx context.Context) ([]map[string]any, error)
 			connection = "local"
 		}
 		kind, _ := item["kind"].(string)
-		if kind == "antigravity-ssh" {
-			kind = "antigravity"
+		if canonical := CanonicalAgentKind(kind); canonical != "" {
+			kind = canonical
 		}
 		enabled, present, err := s.GetAgentConnectionChoice(ctx, connection+":"+kind)
 		if err != nil {

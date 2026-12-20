@@ -5,73 +5,76 @@ import {
   type IconPackRenderProps,
 } from '../features/appearance/appearanceRegistry'
 
-export type SkeuoIconName =
-  | 'chat'
-  | 'bot'
-  | 'inbox'
-  | 'groups'
-  | 'monitor'
-  | 'analytics'
-  | 'accounts'
-  | 'backups'
-  | 'digest'
-  | 'meetings'
-  | 'compute'
-  | 'channels'
-  | 'web-sentinel'
-  | 'learning'
-  | 'sidebar-collapse'
-  | 'sidebar-expand'
-  | 'theme-sun'
-  | 'theme-moon'
-  | 'settings'
-  | 'draft-shelf'
-  | 'draft-shelf-filled'
-  | 'multi-review'
-  | 'approval-auto'
-  | 'approval-strict'
-  | 'approval-full'
-  | 'search'
-  | 'history'
-  | 'folder'
-  | 'terminal'
-  | 'browser'
-  | 'database'
-  | 'brain'
-  | 'blackboard'
-  | 'git-branch'
-  | 'graph'
-  | 'sliders'
-  | 'plugins'
-  | 'keyboard'
-  | 'lightning'
-  | 'globe'
-  | 'plug'
-  | 'heartbeat'
-  | 'desktop'
-  | 'bell'
-  | 'bell-slash'
-  | 'info'
-  | 'home'
-  | 'sparkle'
-  | 'play'
-  | 'stop'
-  | 'clock'
-  | 'tasks'
-  | 'edit'
-  | 'copy'
-  | 'handoff'
-  | 'trash'
-  | 'refresh'
-  | 'pin'
-  | 'target'
-  | 'briefcase'
-  | 'xshell-bridge'
-  | 'noosphere'
-  | 'star-person'
-  | 'star-project'
-  | 'star-org'
-  | 'star-asset'
+export const SKEUO_ICON_NAMES = [
+  'chat',
+  'bot',
+  'inbox',
+  'groups',
+  'monitor',
+  'analytics',
+  'accounts',
+  'backups',
+  'digest',
+  'meetings',
+  'compute',
+  'channels',
+  'web-sentinel',
+  'learning',
+  'sidebar-collapse',
+  'sidebar-expand',
+  'theme-sun',
+  'theme-moon',
+  'settings',
+  'draft-shelf',
+  'draft-shelf-filled',
+  'multi-review',
+  'approval-auto',
+  'approval-strict',
+  'approval-full',
+  'search',
+  'history',
+  'folder',
+  'terminal',
+  'browser',
+  'database',
+  'brain',
+  'blackboard',
+  'git-branch',
+  'graph',
+  'sliders',
+  'plugins',
+  'keyboard',
+  'lightning',
+  'globe',
+  'plug',
+  'heartbeat',
+  'desktop',
+  'bell',
+  'bell-slash',
+  'info',
+  'home',
+  'sparkle',
+  'play',
+  'stop',
+  'clock',
+  'tasks',
+  'edit',
+  'copy',
+  'handoff',
+  'trash',
+  'refresh',
+  'pin',
+  'target',
+  'briefcase',
+  'xshell-bridge',
+  'noosphere',
+  'star-person',
+  'star-project',
+  'star-org',
+  'star-asset',
+] as const
+
+export type SkeuoIconName = (typeof SKEUO_ICON_NAMES)[number]
 
 export interface SkeuoIconProps {
   size?: number | string

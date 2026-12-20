@@ -18,7 +18,7 @@ import { sessionAccountTarget, AgyQuotaRefreshProvider } from '../features/agent
 import { WORKSPACE_AGENT_ACCOUNTS_PLUGIN_ID } from '../features/plugins/builtinPlugins'
 import { usePluginSettingsStore } from '../features/plugins/pluginSettingsStore'
 import { extensionRegistry, useExtensionRegistryVersion } from '../features/extensions/extensionRegistry'
-import { resolveExtensionPagePath } from '../features/extensions/types'
+import { findActiveExtensionPage, hasSecondarySidebarPanel } from './shellNavigation'
 import { useIntegrationsStore } from '../features/integrations/integrationStore'
 import { useProjectDbStore } from '../features/dbxExec/projectDbStore'
 import { MeetingFloatingCapsule } from '../features/meetings/MeetingFloatingCapsule'
@@ -112,17 +112,8 @@ export function AppShellLayout({ chatReturnPath }: { chatReturnPath: string }) {
     : location.pathname === '/chat' && !forceWelcome && sessions.length === 1 ? sessions : []
   const activeSessionKey = routeCandidates.length === 1 ? scopeKey(routeCandidates[0].agent_id, routeCandidates[0].id) : undefined
   const session = routeCandidates.length === 1 ? routeCandidates[0] : undefined
-  const activeExtensionPage = extensionRegistry.getAllPages().find((page) => {
-    if (page.id === 'groups' && location.pathname.startsWith('/chat/group-')) return true
-    const pagePath = resolveExtensionPagePath(page)
-    return location.pathname === pagePath || location.pathname.startsWith(`${pagePath}/`)
-  })
-  const isGroupChatRoute = location.pathname.startsWith('/chat/group-')
-  const isChatRoute =
-    location.pathname === '/' ||
-    location.pathname === '/chat' ||
-    (location.pathname.startsWith('/chat/') && !isGroupChatRoute)
-  const compactNavigation = !(isChatRoute || Boolean(activeExtensionPage?.hasSecondaryPanel))
+  const activeExtensionPage = findActiveExtensionPage(location.pathname, extensionRegistry.getAllPages())
+  const compactNavigation = !hasSecondarySidebarPanel(location.pathname, activeExtensionPage)
 
   useEffect(() => {
     let lastHydratedAt = Date.now()

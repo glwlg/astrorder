@@ -81,7 +81,7 @@ function frontend() {
 if (!windows && !macos && process.platform !== 'linux') throw new Error('Windows, macOS, and WSL/Linux build hosts are supported.')
 if (windows) {
   for (const tool of [node, npm, wails]) {
-    if (!existsSync(tool)) throw new Error(`Missing local tool: ${tool}. See desktop-wails/README.md.`)
+    if (!existsSync(tool)) throw new Error(`Missing local tool: ${tool}. Run scripts/setup-desktop-wails.ps1 to install pinned toolchain.`)
   }
 }
 mkdirSync(path.join(desktop, 'bin'), { recursive: true })
