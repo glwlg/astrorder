@@ -1,5 +1,10 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { BOTS_QUERY_KEY } from '../bots/useBots'
+import { clearStoredAppProfileForTest, setAppProfile } from '../office/appProfile'
+import { setProjectOfficeMode } from '../office/officeWorkspaceMode'
+import { usePluginSettingsStore } from '../plugins/pluginSettingsStore'
 import { MobileSessionDrawer } from './MobileSessionDrawer'
 import type { ProjectGroup } from '../../components/sessionRailModel'
 import { scopeKey } from '../../domain/semantics'
@@ -64,6 +69,9 @@ function mount(overrides: Partial<Parameters<typeof MobileSessionDrawer>[0]> = {
 describe('MobileSessionDrawer', () => {
   afterEach(() => {
     cleanup()
+    clearStoredAppProfileForTest()
+    usePluginSettingsStore.getState().reset()
+    vi.restoreAllMocks()
   })
 
   it('expands only the project that contains the selected session', () => {
@@ -271,5 +279,94 @@ describe('MobileSessionDrawer', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '项目操作 未标记项目' }))
     expect(screen.queryByRole('menuitem', { name: '重命名项目' })).not.toBeInTheDocument()
+  })
+
+  it('renders Bot and 办公 badges on matching mobile projects and exposes menu actions', () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    qc.setQueryData(BOTS_QUERY_KEY, {
+      items: [
+        {
+          id: 'bot-ops',
+          slug: 'ops-bot',
+          name: '运维助手',
+          workspace: '/home/luwei/bots/ops',
+          connection_id: '',
+        },
+      ],
+    })
+    const taggedGroups: ProjectGroup[] = [
+      {
+        ...groups[0],
+        key: 'project:local\0proj-bot',
+        label: '运维Bot',
+        workspace: '/home/luwei/bots/ops',
+      },
+      {
+        ...groups[1],
+        key: 'project:local\0proj-office',
+        label: '周报空间',
+        workspace: '/home/luwei/office/weekly',
+      },
+    ]
+    setProjectOfficeMode({ projectKey: taggedGroups[1].key, workspace: taggedGroups[1].workspace }, true)
+
+    const onOpenBot = vi.fn()
+    const onToggleProjectOfficeMode = vi.fn()
+    const view = render(
+      <QueryClientProvider client={qc}>
+        <MobileSessionDrawer
+          groups={taggedGroups}
+          pins={{}}
+          pinnedProjects={[]}
+          onPinProject={vi.fn()}
+          selectedKey={scopeKey('local', 'sess-m-1')}
+          appearance={{}}
+          onSelect={vi.fn()}
+          onPin={vi.fn()}
+          onOpenBot={onOpenBot}
+          onToggleProjectOfficeMode={onToggleProjectOfficeMode}
+        />
+      </QueryClientProvider>,
+    )
+
+    const botToggle = screen.getByRole('button', { name: '运维Bot' })
+    expect(within(botToggle).getByText('Bot')).toHaveClass('m-project-tag--bot')
+    expect(within(botToggle).queryByText('办公')).not.toBeInTheDocument()
+
+    const officeToggle = screen.getByRole('button', { name: '周报空间' })
+    expect(within(officeToggle).getByText('办公')).toHaveClass('m-project-tag--office')
+    expect(within(officeToggle).queryByText('Bot')).not.toBeInTheDocument()
+
+    // Menu offers 打开 Bot 工作台 for bot project
+    fireEvent.click(screen.getByRole('button', { name: '项目操作 运维Bot' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: '打开 Bot 工作台' }))
+    expect(onOpenBot).toHaveBeenCalledWith('bot-ops')
+
+    // Menu offers 切换回开发项目 for office project
+    fireEvent.click(screen.getByRole('button', { name: '项目操作 周报空间' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: '切换回开发项目' }))
+    expect(onToggleProjectOfficeMode).toHaveBeenCalledWith(taggedGroups[1], false)
+
+    // In global office profile, per-project 办公 badge is hidden while Bot badge stays visible
+    setAppProfile('office', { syncPluginStore: false })
+    view.rerender(
+      <QueryClientProvider client={qc}>
+        <MobileSessionDrawer
+          groups={taggedGroups}
+          pins={{}}
+          pinnedProjects={[]}
+          onPinProject={vi.fn()}
+          selectedKey={scopeKey('local', 'sess-m-1')}
+          appearance={{}}
+          onSelect={vi.fn()}
+          onPin={vi.fn()}
+          onOpenBot={onOpenBot}
+          onToggleProjectOfficeMode={onToggleProjectOfficeMode}
+        />
+      </QueryClientProvider>,
+    )
+    expect(within(screen.getByRole('button', { name: '运维Bot' })).getByText('Bot')).toBeInTheDocument()
+    expect(within(screen.getByRole('button', { name: '周报空间' })).queryByText('办公')).not.toBeInTheDocument()
+    qc.clear()
   })
 })

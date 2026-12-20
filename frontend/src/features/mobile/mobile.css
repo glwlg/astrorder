@@ -2295,6 +2295,7 @@
 
   .m-project-toggle b {
     flex: 1;
+    min-width: 0;
     text-align: left;
     font-size: 13px;
     font-weight: 650;
@@ -2304,6 +2305,7 @@
   }
 
   .m-project-toggle small {
+    flex: none;
     color: var(--m-muted);
     max-width: 72px;
     font-size: 11px;
@@ -2313,7 +2315,8 @@
     text-overflow: ellipsis;
   }
 
-  .m-project-toggle > span {
+  .m-project-toggle > span:not(.m-project-tag) {
+    flex: none;
     font-size: 11px;
     font-weight: 600;
     font-variant-numeric: tabular-nums;
@@ -2321,6 +2324,39 @@
     padding: 1px 6px;
     border-radius: 999px;
     background: color-mix(in srgb, var(--m-border) 45%, transparent);
+  }
+
+  .m-project-tag {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    font-size: 10.5px;
+    font-weight: 650;
+    line-height: 1.35;
+    padding: 1px 6px;
+    border-radius: 999px;
+    white-space: nowrap;
+    letter-spacing: 0.01em;
+  }
+
+  .m-project-tag--bot {
+    background: rgba(99, 102, 241, 0.14);
+    color: #4f46e5;
+  }
+
+  .m-project-tag--office {
+    background: rgba(14, 165, 233, 0.14);
+    color: #0369a1;
+  }
+
+  :root[data-mantine-color-scheme='dark'] .m-project-tag--bot {
+    background: rgba(129, 140, 248, 0.22);
+    color: #c7d2fe;
+  }
+
+  :root[data-mantine-color-scheme='dark'] .m-project-tag--office {
+    background: rgba(56, 189, 248, 0.2);
+    color: #bae6fd;
   }
 
   .m-project-more {

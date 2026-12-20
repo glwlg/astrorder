@@ -101,8 +101,12 @@ function requestPlaybackAudioSession(): void {
   if (typeof navigator === 'undefined') return
   try {
     const session = (navigator as unknown as { audioSession?: { type?: string } }).audioSession
-    if (session && session.type !== 'playback') {
-      session.type = 'playback'
+    // Use 'play-and-record' (NOT 'playback'): on iOS Safari / WKWebView, 'play-and-record'
+    // still bypasses the hardware Silent/Mute switch for TTS playback while remaining
+    // compatible with `getUserMedia` microphone capture. Setting 'playback' poisons the
+    // entire page with "AudioSession category is not compatible with audio capture."
+    if (session && session.type !== 'play-and-record') {
+      session.type = 'play-and-record'
     }
   } catch {
     // Ignore on browsers without Navigator.audioSession
@@ -131,12 +135,13 @@ export class ChunkedTTSPlayer {
 
   /**
    * Unlocks audio playback on iOS Safari / Mobile PWA during a user gesture (pointerdown/tap):
-   * 1. Switches Navigator.audioSession to 'playback' so audio ignores the iPhone Silent/Mute switch.
+   * 1. Switches Navigator.audioSession to 'play-and-record' so audio ignores the iPhone Silent/Mute switch
+   *    without breaking microphone `getUserMedia` capture.
    * 2. Primes a reusable HTMLAudioElement inside the gesture (Media Playback channel — always audible
    *    even when iPhone Silent Mode is on, and stays unlocked for delayed async replies).
-   * 3. Unlocks Web AudioContext as a secondary fallback if HTMLAudioElement.play() is ever blocked.
+   * 3. Unlocks Web AudioContext (reusing a caller-supplied shared AudioContext when provided) as fallback.
    */
-  unlock(): void {
+  unlock(sharedAudioCtx?: AudioContext | null): void {
     if (typeof window === 'undefined') return
     requestPlaybackAudioSession()
 
@@ -171,15 +176,18 @@ export class ChunkedTTSPlayer {
       }
     }
 
-    // 2. Also unlock AudioContext as secondary fallback.
+    // 2. Also unlock AudioContext as secondary fallback (reusing shared context if provided).
     const Ctor =
       window.AudioContext ||
       (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
-    if (!Ctor) return
+    if (!Ctor && !sharedAudioCtx) return
     try {
-      if (!this.audioCtx || this.audioCtx.state === 'closed') {
+      if (sharedAudioCtx && sharedAudioCtx.state !== 'closed') {
+        this.audioCtx = sharedAudioCtx
+      } else if ((!this.audioCtx || this.audioCtx.state === 'closed') && Ctor) {
         this.audioCtx = new Ctor()
       }
+      if (!this.audioCtx) return
       if (this.audioCtx.state === 'suspended') {
         void this.audioCtx.resume().catch(() => {})
       }

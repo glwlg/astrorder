@@ -19,6 +19,7 @@ final class AudioSessionManager {
     var onRemoteMediaCommand: ((String) -> Void)?
 
     private var isActiveSession = false
+    private var activeExclusiveMode = false
     private var voiceKeepAliveSetting = true
     private var voiceFeatureActive = false
     private var wantsNowPlaying = false
@@ -89,33 +90,49 @@ final class AudioSessionManager {
 
     private func activateVoiceSession(exclusiveForNowPlaying: Bool) {
         let session = AVAudioSession.sharedInstance()
-        var options: AVAudioSession.CategoryOptions = [.defaultToSpeaker, .allowBluetooth, .allowBluetoothA2DP]
-        if !exclusiveForNowPlaying {
-            options.insert(.mixWithOthers)
+        // Never re-run setCategory/setActive mid-capture when `.playAndRecord` is already active
+        // with the same exclusivity mode — doing so interrupts WKWebView's active microphone track.
+        if isActiveSession && session.category == .playAndRecord && activeExclusiveMode == exclusiveForNowPlaying {
+            return
         }
-        do {
-            try session.setCategory(
-                .playAndRecord,
-                mode: .default,
-                options: options
-            )
-            try session.setActive(true, options: [])
-            isActiveSession = true
-        } catch {
+        let mixOpt: AVAudioSession.CategoryOptions = exclusiveForNowPlaying ? [] : [.mixWithOthers]
+        // Try progressively simpler `.playAndRecord` option sets before EVER considering `.playback`,
+        // because WebKit WKWebView immediately rejects `getUserMedia` with
+        // "AudioSession category is not compatible with audio capture." whenever category != `.playAndRecord`.
+        let recordAttempts: [AVAudioSession.CategoryOptions] = [
+            [.defaultToSpeaker, .allowBluetooth, .allowBluetoothA2DP].union(mixOpt),
+            [.defaultToSpeaker, .allowBluetooth].union(mixOpt),
+            [.defaultToSpeaker].union(mixOpt),
+            [],
+        ]
+        for opts in recordAttempts {
             do {
-                let fallbackOpts: AVAudioSession.CategoryOptions = exclusiveForNowPlaying ? [] : [.mixWithOthers]
-                try session.setCategory(.playback, mode: .default, options: fallbackOpts)
+                try session.setCategory(.playAndRecord, mode: .default, options: opts)
                 try session.setActive(true, options: [])
                 isActiveSession = true
+                activeExclusiveMode = exclusiveForNowPlaying
+                return
             } catch {
-                // Keep app resilient even if audio hardware is unavailable
+                continue
             }
+        }
+        // Final fallback only if audio input hardware/permission is completely unavailable.
+        do {
+            try session.setCategory(.playback, mode: .default, options: mixOpt)
+            try session.setActive(true, options: [])
+            isActiveSession = true
+            activeExclusiveMode = exclusiveForNowPlaying
+        } catch {
+            // Keep app resilient even if audio hardware is unavailable
         }
     }
 
     func deactivateSession() {
         guard isActiveSession else { return }
         let session = AVAudioSession.sharedInstance()
+        // Keep category compatible with `.playAndRecord` before deactivating so subsequent
+        // WKWebView getUserMedia calls never see a stale `.playback` category.
+        try? session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetooth, .mixWithOthers])
         try? session.setActive(false, options: [.notifyOthersOnDeactivation])
         isActiveSession = false
     }

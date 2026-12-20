@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { api, resolveWsAuthToken, type LocalVoicePluginStatus } from '../../api/client'
+import { acquireMicrophoneStream, isIOSNativeShell, setIOSAudioKeepAlive } from '../../domain/iosBridge'
 import { VOICE_INPUT_PLUGIN_ID } from '../plugins/builtinPlugins'
 import { usePluginSettingsStore } from '../plugins/pluginSettingsStore'
 import { startLocalVoiceStream, type LocalVoiceStreamController } from './localVoiceStream'
@@ -53,10 +54,18 @@ export function useVoiceInput(scope: string, onText: (text: string, event: Voice
   const localTranscript = useRef('')
   const request = useRef<AbortController | null>(null)
   const active = useRef(false)
+  const ownsIOSAudioSession = useRef(false)
+
+  const releaseIOSAudioIfOwned = () => {
+    if (!ownsIOSAudioSession.current) return
+    ownsIOSAudioSession.current = false
+    setIOSAudioKeepAlive(false)
+  }
 
   const dispose = (rollbackStream = false) => {
     generation.current++
     active.current = false
+    releaseIOSAudioIfOwned()
     request.current?.abort()
     request.current = null
     if (rollbackStream && localTranscript.current && !previewOnly.current) {
@@ -115,7 +124,10 @@ export function useVoiceInput(scope: string, onText: (text: string, event: Voice
           ? Promise.resolve<string | null>(null)
           : resolveWsAuthToken().catch(() => null)
 
-      const media = await navigator.mediaDevices.getUserMedia({ audio: true })
+      if (isIOSNativeShell() && !previewOnly.current) {
+        ownsIOSAudioSession.current = true
+      }
+      const media = await acquireMicrophoneStream({ audio: true })
       micAuthorizedBefore = true
       if (!valid()) { media.getTracks().forEach(track => track.stop()); return }
       stream.current = media
@@ -145,6 +157,7 @@ export function useVoiceInput(scope: string, onText: (text: string, event: Voice
             localStream.current = null
             stream.current = null
             active.current = false
+            releaseIOSAudioIfOwned()
             generation.current++
             setStatus('idle')
           },
@@ -154,6 +167,7 @@ export function useVoiceInput(scope: string, onText: (text: string, event: Voice
             localStream.current = null
             stream.current = null
             active.current = false
+            releaseIOSAudioIfOwned()
             setError(message)
             setStatus('idle')
           },
@@ -172,6 +186,7 @@ export function useVoiceInput(scope: string, onText: (text: string, event: Voice
         media.getTracks().forEach(track => track.stop())
         stream.current = null
         recorder.current = null
+        releaseIOSAudioIfOwned()
         if (!valid()) return
         setStatus('transcribing')
         const controller = new AbortController()
@@ -204,9 +219,11 @@ export function useVoiceInput(scope: string, onText: (text: string, event: Voice
             ? '未检测到可用的麦克风设备，请检查麦克风连接或 Windows 声音输入设置。'
             : errName === 'NotReadableError'
               ? '麦克风正被其他应用占用或无法打开，请检查设备状态后重试。'
-              : err instanceof Error
-                ? err.message
-                : '无法录音，请重试。'
+              : err instanceof Error && /audiosession|audio\s*capture/i.test(err.message)
+                ? 'iOS 音频会话尚未切到录音模式，请稍等一秒重试，或重新进入星序 App。'
+                : err instanceof Error
+                  ? err.message
+                  : '无法录音，请重试。'
       setError(errMessage)
     }
   }

@@ -2598,9 +2598,14 @@ export const api = {
   saveConciergeAgentsMD: (payload: { mode?: '' | 'init' | 'append_noosphere'; content?: string }) =>
     jsonRequest<ConciergeAgentsMDResponse>('/concierge/agents-md', payload, 'PUT'),
   updateConciergeSettings: (
-    patch: Partial<ConciergeSettings> & { realm_session_realm_id?: string },
+    patch: Partial<ConciergeSettings> & {
+      realm_session_realm_id?: string
+      live_duplex_api_key?: string
+      clear_live_duplex_api_key?: boolean
+    },
   ) =>
     jsonRequest<{ ok: boolean; settings: ConciergeSettings; state: ConciergeLiveState }>('/concierge/settings', patch, 'PUT'),
+  getLiveDuplexStatus: () => request<LiveDuplexStatusResponse>('/live/duplex/status'),
   sendConciergeUtterance: (payload: {
     text: string
     source?: string
@@ -4493,9 +4498,28 @@ export interface SelfDelegatedSession {
   tokens?: number
 }
 
+export interface SelfRunRecord {
+  id: string
+  generation: number
+  topic_id?: string
+  trigger?: string
+  started_at: number
+  finished_at?: number
+  requests: number
+  tool?: 'latest' | 'formula' | 'extract' | 'search' | 'recall'
+  state: 'running' | 'completed' | 'cancelled' | 'failed' | 'discarded' | 'uncertain'
+  summary?: string
+  book_id?: string
+}
+
 export interface SelfFlow {
   revision: number
   enabled: boolean
+  running?: boolean
+  last_run?: number
+  trigger?: string
+  status?: string
+  runs?: SelfRunRecord[]
   topics: (Pick<NonNullable<NoosphereSelf['activity']>['topics'][number],
     'id' | 'title' | 'realm_id' | 'user' | 'follow' | 'due' | 'snoozed' | 'research' | 'note' | 'previous' |
     'question' | 'basis' | 'draft' | 'checked_at' | 'aside_only' | 'urgent' | 'deliverables'> & { realm: string; origin: string; contacted: boolean })[]
@@ -4566,11 +4590,7 @@ export interface NoosphereSelf {
     delegation_routes?: SelfDelegationRoute[]
     delegated_sessions?: SelfDelegatedSession[]
     senses?: SelfSense[]
-    agent_runs?: {
-      id: string; generation: number; topic_id: string; started_at: number; requests: number
-      tool?: 'latest' | 'formula' | 'extract' | 'search' | 'recall'
-      state: 'running' | 'completed' | 'cancelled' | 'failed' | 'discarded' | 'uncertain'
-    }[]
+    agent_runs?: SelfRunRecord[]
     study?: boolean
     experiments?: boolean
     messaging?: boolean
@@ -5015,6 +5035,31 @@ export interface ConciergeSettings {
   active_realm_id?: string
   realm_session_keys?: Record<string, string>
   realm_session_titles?: Record<string, string>
+  live_duplex_enabled?: boolean
+  live_duplex_model?: string
+  live_duplex_voice?: string
+  live_duplex_thinking_level?: 'low' | 'medium' | 'high' | string
+  live_duplex_screen_vision?: boolean
+  live_duplex_google_search?: boolean
+  live_duplex_provider_id?: string
+  live_duplex_base_url?: string
+  live_duplex_api_key_set?: boolean
+  live_duplex_masked_key?: string
+}
+
+export interface LiveDuplexStatusResponse {
+  ok: boolean
+  ready: boolean
+  key_source: string
+  model: string
+  voice: string
+  thinking_level: string
+  screen_vision: boolean
+  google_search: boolean
+  provider_id: string
+  available_models: string[]
+  available_voices: string[]
+  gemini_providers?: Array<{ id: string; name: string; base_url?: string; enabled: boolean }>
 }
 
 export interface ConciergeTargetsResponse {

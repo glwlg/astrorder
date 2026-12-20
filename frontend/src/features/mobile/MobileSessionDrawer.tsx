@@ -1,6 +1,6 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type TouchEvent as ReactTouchEvent } from 'react'
 import { createPortal } from 'react-dom'
-import { IconArchive, IconArchiveOff, IconChevronDown, IconChevronRight, IconDotsVertical, IconPlus } from '@tabler/icons-react'
+import { IconArchive, IconArchiveOff, IconBriefcase, IconChevronDown, IconChevronRight, IconCode, IconDotsVertical, IconPlus, IconRobot } from '@tabler/icons-react'
 import {
   CopyDocsIcon,
   DatabaseIcon,
@@ -24,12 +24,15 @@ import { SessionActivityBorder } from '../../components/AnimatedStatus'
 import { AgentBrandIcon } from '../../components/AgentBrandIcon'
 import { StatusDot } from '../../components/Status'
 import { useSessionUnread } from '../../hooks/useSessionUnread'
+import { findBotForWorkspace, useBotsOptional } from '../bots/useBots'
+import { useIsOfficeProfile } from '../office/appProfile'
+import { isProjectInOfficeMode, setProjectOfficeMode, useOfficeModeRegistry } from '../office/officeWorkspaceMode'
 import { hapticFeedback } from './mobileGestures'
 
 type SessionMenu = { session: Session; x: number; y: number }
 type ProjectMenu = { project: ProjectGroup; x: number; y: number }
 
-export const MobileSessionDrawer = memo(function MobileSessionDrawer({ groups, archivedSessions = [], pins, pinnedProjects, selectedKey, appearance, onSelect, onPrefetchSession, onPin, onPinProject, onCreate, onRenameProject, onDeleteProject, onDeleteSession, onArchiveSession, onUnarchiveSession, onManageProjectDatabase, onCopyProjectPath, agents, onHandoffSession, onRenameSession, onCopySessionId, onForkSession, onForkWorktreeSession, isSearching, searchHits, searchLoading, onSelectSearchHit }: {
+export const MobileSessionDrawer = memo(function MobileSessionDrawer({ groups, archivedSessions = [], pins, pinnedProjects, selectedKey, appearance, onSelect, onPrefetchSession, onPin, onPinProject, onCreate, onRenameProject, onDeleteProject, onDeleteSession, onArchiveSession, onUnarchiveSession, onManageProjectDatabase, onCopyProjectPath, onOpenBot, onToggleProjectOfficeMode, agents, onHandoffSession, onRenameSession, onCopySessionId, onForkSession, onForkWorktreeSession, isSearching, searchHits, searchLoading, onSelectSearchHit }: {
   groups: ProjectGroup[]; archivedSessions?: Session[]; pins: Record<string, boolean>; selectedKey: string; appearance: ProjectAppearanceMap
   onSelect: (session: Session) => void; onPrefetchSession?: (session: Session) => void; onPin: (session: Session) => void
   pinnedProjects: string[]; onPinProject: (project: ProjectGroup) => void
@@ -41,6 +44,8 @@ export const MobileSessionDrawer = memo(function MobileSessionDrawer({ groups, a
   onUnarchiveSession?: (session: Session) => void
   onManageProjectDatabase?: (project: ProjectGroup) => void
   onCopyProjectPath?: (project: ProjectGroup) => void
+  onOpenBot?: (botId: string) => void
+  onToggleProjectOfficeMode?: (project: ProjectGroup, nextOffice: boolean) => void
   agents?: Record<string, Agent>
   onHandoffSession?: (session: Session) => void
   onRenameSession?: (session: Session) => void
@@ -69,6 +74,15 @@ export const MobileSessionDrawer = memo(function MobileSessionDrawer({ groups, a
   const hold = useRef<ReturnType<typeof setTimeout> | null>(null)
   const menuRef = useRef<HTMLDivElement>(null)
   const commands = useAstrorderStore(useShallow((state) => state.commands))
+  const officeModeRegistry = useOfficeModeRegistry()
+  const isOfficeProfile = useIsOfficeProfile()
+  const registeredBots = useBotsOptional()
+  const botForGroup = (project: ProjectGroup) =>
+    findBotForWorkspace(
+      registeredBots,
+      project.workspace,
+      project.sessions[0]?.connection_id || (project.agentId ? agents?.[project.agentId]?.connection_id : undefined),
+    )
   const sessionToGroupMap = useMemo(() => {
     const map = new Map<string, ProjectGroup>()
     for (const group of groups) {
@@ -240,6 +254,8 @@ export const MobileSessionDrawer = memo(function MobileSessionDrawer({ groups, a
       const selectedIndex = regular.findIndex((session) => scopeKey(session.agent_id, session.id) === selectedKey)
       const showAll = expanded[project.key] || selectedIndex >= 5
       const visible = showAll ? regular : regular.slice(0, 5)
+      const matchedBot = botForGroup(project)
+      const isProjectExplicitOffice = isProjectInOfficeMode(officeModeRegistry, project.key, project.workspace)
       return <section key={project.key}>
         <div className="m-project">
           <button
@@ -250,7 +266,25 @@ export const MobileSessionDrawer = memo(function MobileSessionDrawer({ groups, a
           >
             {collapsedNow ? <IconChevronRight size={15} /> : <IconChevronDown size={15} />}
             <ProjectGlyph iconName={appearance[project.key]?.icon} colorName={appearance[project.key]?.color} size={16} />
-            <b>{project.label}</b><small>{project.remoteLabel}</small><span>{project.sessionCount}</span>
+            <b>{project.label}</b>
+            {matchedBot && (
+              <span
+                className="m-project-tag m-project-tag--bot"
+                title={`已注册为 Bot：${matchedBot.name}`}
+              >
+                Bot
+              </span>
+            )}
+            {!isOfficeProfile && isProjectExplicitOffice && (
+              <span
+                className="m-project-tag m-project-tag--office"
+                title="办公空间模式（已隐藏 Git / 终端 / 数据库等开发工具）"
+              >
+                办公
+              </span>
+            )}
+            {project.remoteLabel && <small>{project.remoteLabel}</small>}
+            <span className="m-project-count">{project.sessionCount}</span>
             {pinnedProjects.includes(project.key) && <PinThumbtackIcon size={15} aria-label="已置顶" />}
           </button>
           <button
@@ -394,35 +428,62 @@ export const MobileSessionDrawer = memo(function MobileSessionDrawer({ groups, a
       </div>,
       document.body,
     )}
-    {projectMenu && createPortal(
-      <div ref={menuRef} role="menu" aria-label={`项目操作 ${projectMenu.project.label}`} className="m-message-popover m-drawer-menu" style={{ '--menu-x': `${projectMenu.x - 114}px` } as CSSProperties}>
-        <button role="menuitem" onClick={() => { onPinProject(projectMenu.project); setProjectMenu(null) }}>
+    {projectMenu && (() => {
+      const menuProject = projectMenu.project
+      const menuBot = botForGroup(menuProject)
+      const menuExplicitOffice = isProjectInOfficeMode(officeModeRegistry, menuProject.key, menuProject.workspace)
+      return createPortal(
+      <div ref={menuRef} role="menu" aria-label={`项目操作 ${menuProject.label}`} className="m-message-popover m-drawer-menu" style={{ '--menu-x': `${projectMenu.x - 114}px` } as CSSProperties}>
+        <button role="menuitem" onClick={() => { onPinProject(menuProject); setProjectMenu(null) }}>
           <PinThumbtackIcon size={18} />
-          {pinnedProjects.includes(projectMenu.project.key) ? '取消置顶项目' : '置顶项目'}
+          {pinnedProjects.includes(menuProject.key) ? '取消置顶项目' : '置顶项目'}
         </button>
-        {onCreate && <button role="menuitem" onClick={() => { onCreate(projectMenu.project); setProjectMenu(null) }}><IconPlus size={17} />新建会话</button>}
-        {onRenameProject && !projectMenu.project.key.startsWith('unmarked:') && (
-          <button role="menuitem" onClick={() => { onRenameProject(projectMenu.project); setProjectMenu(null) }}>
+        {onCreate && <button role="menuitem" onClick={() => { onCreate(menuProject); setProjectMenu(null) }}><IconPlus size={17} />新建会话</button>}
+        {menuBot && onOpenBot && (
+          <button role="menuitem" onClick={() => { onOpenBot(menuBot.id); setProjectMenu(null) }}>
+            <IconRobot size={17} />打开 Bot 工作台
+          </button>
+        )}
+        {onRenameProject && !menuProject.key.startsWith('unmarked:') && (
+          <button role="menuitem" onClick={() => { onRenameProject(menuProject); setProjectMenu(null) }}>
             <EditPencilIcon size={18} />重命名项目
           </button>
         )}
-        {onCopyProjectPath && projectMenu.project.workspace?.trim() && (
-          <button role="menuitem" onClick={() => { onCopyProjectPath(projectMenu.project); setProjectMenu(null) }}>
+        {onCopyProjectPath && menuProject.workspace?.trim() && (
+          <button role="menuitem" onClick={() => { onCopyProjectPath(menuProject); setProjectMenu(null) }}>
             <CopyDocsIcon size={18} />复制项目路径
           </button>
         )}
-        {onManageProjectDatabase && !projectMenu.project.key.startsWith('unmarked:') && (
-          <button role="menuitem" onClick={() => { onManageProjectDatabase(projectMenu.project); setProjectMenu(null) }}>
+        {!isOfficeProfile && !menuProject.key.startsWith('unmarked:') && (
+          <button
+            role="menuitem"
+            onClick={() => {
+              const nextOffice = !menuExplicitOffice
+              if (onToggleProjectOfficeMode) {
+                onToggleProjectOfficeMode(menuProject, nextOffice)
+              } else {
+                setProjectOfficeMode({ projectKey: menuProject.key, workspace: menuProject.workspace }, nextOffice)
+              }
+              setProjectMenu(null)
+            }}
+          >
+            {menuExplicitOffice ? <IconCode size={17} /> : <IconBriefcase size={17} />}
+            {menuExplicitOffice ? '切换回开发项目' : '切换为办公空间'}
+          </button>
+        )}
+        {onManageProjectDatabase && !menuExplicitOffice && !menuProject.key.startsWith('unmarked:') && (
+          <button role="menuitem" onClick={() => { onManageProjectDatabase(menuProject); setProjectMenu(null) }}>
             <DatabaseIcon size={18} />关联数据库
           </button>
         )}
-        {onDeleteProject && !projectMenu.project.key.startsWith('unmarked:') && (
-          <button role="menuitem" onClick={(event) => { onDeleteProject(projectMenu.project, event); setProjectMenu(null) }}>
+        {onDeleteProject && !menuProject.key.startsWith('unmarked:') && (
+          <button role="menuitem" onClick={(event) => { onDeleteProject(menuProject, event); setProjectMenu(null) }}>
             <TrashBinIcon size={18} />删除项目
           </button>
         )}
       </div>,
       document.body,
-    )}
+    )
+    })()}
   </div>
 })

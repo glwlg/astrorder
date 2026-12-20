@@ -15,7 +15,7 @@ import {
   type VoiceprintPluginStatus,
 } from '../../api/client'
 import { isDesktopEnvironment } from '../../desktop/adapter'
-import { setIOSAudioKeepAlive, setIOSIdleTimerDisabled } from '../../domain/iosBridge'
+import { acquireMicrophoneStream, setIOSAudioKeepAlive, setIOSIdleTimerDisabled } from '../../domain/iosBridge'
 import { buildLocalVoiceStreamUrl, downsampleToPcm16 } from '../chat/localVoiceStream'
 import { formatDurationClock, type AudioDeviceOption, type LiveRecordState } from './useMeetingLiveRecorder'
 
@@ -1276,7 +1276,10 @@ export const useMeetingSessionStore = create<MeetingSessionState>((set, get) => 
                 noiseSuppression: false,
               }
 
-        const media = await navigator.mediaDevices.getUserMedia({ audio: audioConstraint })
+        const media = await acquireMicrophoneStream(
+          { audio: audioConstraint },
+          { title: '星序 · 会议录音', subtitle: '录音转写中', paused: false },
+        )
         mediaStream = media
         void get().refreshDevices()
 

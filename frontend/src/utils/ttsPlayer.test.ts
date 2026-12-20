@@ -101,7 +101,7 @@ describe('ChunkedTTSPlayer iOS playback routing', () => {
 
     const player = new ChunkedTTSPlayer()
     player.unlock()
-    expect(audioSession.type).toBe('playback')
+    expect(audioSession.type).toBe('play-and-record')
 
     const onStart = vi.fn()
     const onEnd = vi.fn()

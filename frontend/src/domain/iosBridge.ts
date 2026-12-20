@@ -92,6 +92,56 @@ export function setIOSAudioKeepAlive(enabled: boolean, meta?: IOSAudioNowPlaying
   }
 }
 
+function isIOSAudioSessionCategoryError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err || '')
+  return /audiosession|audio\s*capture|not\s*compatible/i.test(msg)
+}
+
+/**
+ * Ensures the native iOS WKWebView host switches AVAudioSession into `.playAndRecord`
+ * (with `.mixWithOthers` and WITHOUT starting the host-process silent Now Playing player
+ * that competes with WKWebView's out-of-process microphone capture) BEFORE calling
+ * `navigator.mediaDevices.getUserMedia(...)`.
+ */
+export async function acquireMicrophoneStream(
+  constraints: MediaStreamConstraints,
+  _meta?: IOSAudioNowPlayingMeta,
+): Promise<MediaStream> {
+  if (!navigator.mediaDevices?.getUserMedia) {
+    throw new Error('当前浏览器无法录音，请使用 HTTPS 并允许麦克风权限。')
+  }
+  // Always ensure WebKit's W3C Navigator.audioSession is set to 'play-and-record'
+  // (never 'playback') before invoking getUserMedia on iOS Safari / WKWebView.
+  try {
+    const webSession = (navigator as unknown as { audioSession?: { type?: string } }).audioSession
+    if (webSession && webSession.type !== 'play-and-record') {
+      webSession.type = 'play-and-record'
+    }
+  } catch {
+    // ignore on browsers without Navigator.audioSession
+  }
+  const inIOS = isIOSNativeShell()
+  if (inIOS) {
+    // Clear any lingering Now Playing silentPlayer / stale `.playback` fallback first,
+    // then activate plain `.playAndRecord` + `.mixWithOthers` (no `title` => no exclusive hijack).
+    setIOSAudioKeepAlive(false)
+    await new Promise((resolve) => window.setTimeout(resolve, 60))
+    setIOSAudioKeepAlive(true)
+    await new Promise((resolve) => window.setTimeout(resolve, 80))
+  }
+  try {
+    return await navigator.mediaDevices.getUserMedia(constraints)
+  } catch (err) {
+    if (inIOS && isIOSAudioSessionCategoryError(err)) {
+      // Fallback: release host AVAudioSession entirely so WebKit can claim `.playAndRecord` directly.
+      setIOSAudioKeepAlive(false)
+      await new Promise((resolve) => window.setTimeout(resolve, 160))
+      return await navigator.mediaDevices.getUserMedia(constraints)
+    }
+    throw err
+  }
+}
+
 export function triggerIOSHaptic(style: IOSHapticStyle = 'light'): void {
   try {
     getIOSBridge()?.haptic?.(style)
