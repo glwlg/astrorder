@@ -87,6 +87,8 @@ type Service struct {
 	lastRoutedRealmID    string
 	lastRoutedRealmName  string
 	lastRoutingSource    string
+	desktopInvoker       DesktopInvoker
+	lastInstantScroll    instantScrollMemory
 	wg                   sync.WaitGroup
 }
 
@@ -198,6 +200,16 @@ func (s *Service) SetOnAvatarDisplayChange(fn func(mode string)) {
 	}
 	s.mu.Lock()
 	s.onAvatarDisplayFn = fn
+	s.mu.Unlock()
+}
+
+// SetDesktopInvoker connects the desktop-control service for zero-model instant voice commands.
+func (s *Service) SetDesktopInvoker(invoker DesktopInvoker) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.desktopInvoker = invoker
 	s.mu.Unlock()
 }
 
@@ -330,8 +342,16 @@ func (s *Service) SetAvatarDisplayMode(ctx context.Context, req AvatarDisplayReq
 	return res, nil
 }
 
-// GetSettings returns the current normalized concierge settings.
+// GetSettings returns the current normalized, secret-masked concierge settings.
 func (s *Service) GetSettings(ctx context.Context) Settings {
+	s.loadPersistentState(ctx)
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return publicSettings(s.settings)
+}
+
+// GetInternalSettings returns the full persisted settings including unmasked API keys for backend services only.
+func (s *Service) GetInternalSettings(ctx context.Context) Settings {
 	s.loadPersistentState(ctx)
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -472,6 +492,37 @@ func (s *Service) UpdateSettings(ctx context.Context, patch SettingsPatch) Setti
 			}
 		}
 	}
+	if patch.LiveDuplexEnabled != nil {
+		next.LiveDuplexEnabled = *patch.LiveDuplexEnabled
+	}
+	if patch.LiveDuplexModel != nil {
+		next.LiveDuplexModel = strings.TrimSpace(*patch.LiveDuplexModel)
+	}
+	if patch.LiveDuplexVoice != nil {
+		next.LiveDuplexVoice = strings.TrimSpace(*patch.LiveDuplexVoice)
+	}
+	if patch.LiveDuplexThinkingLevel != nil {
+		next.LiveDuplexThinkingLevel = strings.TrimSpace(*patch.LiveDuplexThinkingLevel)
+	}
+	if patch.LiveDuplexScreenVision != nil {
+		next.LiveDuplexScreenVision = *patch.LiveDuplexScreenVision
+	}
+	if patch.LiveDuplexGoogleSearch != nil {
+		next.LiveDuplexGoogleSearch = *patch.LiveDuplexGoogleSearch
+	}
+	if patch.LiveDuplexProviderID != nil {
+		next.LiveDuplexProviderID = strings.TrimSpace(*patch.LiveDuplexProviderID)
+	}
+	if patch.LiveDuplexBaseURL != nil {
+		next.LiveDuplexBaseURL = strings.TrimSpace(*patch.LiveDuplexBaseURL)
+	}
+	if patch.ClearLiveDuplexAPIKey {
+		next.LiveDuplexAPIKey = ""
+	} else if patch.LiveDuplexAPIKey != nil {
+		if trimmed := strings.TrimSpace(*patch.LiveDuplexAPIKey); trimmed != "" {
+			next.LiveDuplexAPIKey = trimmed
+		}
+	}
 	next = normalizeSettings(next)
 	s.settings = next
 	s.persistLocked(ctx)
@@ -485,7 +536,7 @@ func (s *Service) UpdateSettings(ctx context.Context, patch SettingsPatch) Setti
 		}
 	}
 	s.publishState(ctx)
-	return cloneSettings(next)
+	return publicSettings(next)
 }
 
 // HandleRemoteVoiceEvent is invoked directly from audio.BLERemoteVoiceManager
@@ -1854,6 +1905,9 @@ func (s *Service) tryFastControlCommand(ctx context.Context, text string) (strin
 			reply += " 正在进行：" + strings.Join(names, "、") + "。"
 		}
 		return reply, PlannedAction{Kind: "reply_only", Level: AutonomyL1, Title: "全局状态汇报"}, true
+	}
+	if reply, planned, handled := s.tryInstantDesktopCommand(ctx, text); handled {
+		return reply, planned, true
 	}
 	return "", PlannedAction{}, false
 }

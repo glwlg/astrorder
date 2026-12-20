@@ -267,7 +267,11 @@ func (s *Service) handleConciergeVoiceStream(conn *websocket.Conn, r *http.Reque
 		workerWg        sync.WaitGroup
 		vpMu            sync.RWMutex
 		lastRejectedEmb []float32
+		early           = newEarlyTranscriber(earlyDefaultPauseMs, func(runCtx context.Context, pcm []byte) (string, error) {
+			return s.plugin.TranscribePCM(runCtx, pcm)
+		})
 	)
+	defer early.Reset()
 	gateOn.Store(gateEnabled)
 
 	recordRMS := func(pcm []byte) {
@@ -427,12 +431,16 @@ func (s *Service) handleConciergeVoiceStream(conn *websocket.Conn, r *http.Reque
 			if check.OwnerVerified {
 				lastVerifiedAt = now
 			}
-			text, err := s.plugin.TranscribePCM(ctx, ck.PCM16)
-			if err != nil {
-				if ctx.Err() == nil {
-					log.Printf("[concierge-stream] TranscribePCM bytes=%d err=%v", len(ck.PCM16), err)
+			text, earlyHit := early.Take(ctx)
+			if !earlyHit {
+				var err error
+				text, err = s.plugin.TranscribePCM(ctx, ck.PCM16)
+				if err != nil {
+					if ctx.Err() == nil {
+						log.Printf("[concierge-stream] TranscribePCM bytes=%d err=%v", len(ck.PCM16), err)
+					}
+					return
 				}
-				return
 			}
 			text = strings.TrimSpace(text)
 			if text == "" {
@@ -446,11 +454,13 @@ func (s *Service) handleConciergeVoiceStream(conn *websocket.Conn, r *http.Reque
 				"voiceprint_gated": check.Gated,
 				"score":            check.Score,
 				"speaker":          check.MatchedSpeaker,
+				"early_hit":        earlyHit,
 			})
 		}
 
 		for pcm := range pcmCh {
 			if muted.Load() {
+				early.Reset()
 				if wasSpeaking {
 					wasSpeaking = false
 					_ = sendJSON(map[string]any{"type": "speech_state", "speaking": false})
@@ -458,6 +468,7 @@ func (s *Service) handleConciergeVoiceStream(conn *websocket.Conn, r *http.Reque
 				_ = vad.Flush()
 				continue
 			}
+			early.Feed(ctx, pcm)
 			chunks := vad.AcceptPCM16(pcm)
 			speakingNow := vad.IsSpeech()
 			if speakingNow != wasSpeaking {

@@ -245,6 +245,11 @@ type NoosphereAvatarService struct {
 	yieldSeq              uint64
 	yieldSafetyTimer      *time.Timer
 
+	// Click-through full-screen Guide annotation overlay state.
+	guideOverlayActive    bool
+	wasVisibleBeforeGuide bool
+	modeBeforeGuide       string
+
 	// Optional test hooks overriding real window actions in unit tests.
 	testIsVisibleFn    func() bool
 	testHideFn         func()
@@ -459,8 +464,12 @@ func (a *NoosphereAvatarService) setDisplayMode(mode, corner string) string {
 		a.miniCorner = avatarCornerBottomRight
 	}
 	a.displayMode = normMode
-	// Explicit display mode choice supersedes any temporary desktop-control yield.
+	// Explicit display mode choice supersedes any temporary desktop-control yield or guide click-through.
 	a.clearYieldLocked()
+	if a.guideOverlayActive {
+		a.guideOverlayActive = false
+		setAvatarClickThrough(a.window, false)
+	}
 
 	if a.testApplyModeFn != nil {
 		a.testApplyModeFn(normMode, a.miniCorner)
@@ -592,10 +601,71 @@ func (a *NoosphereAvatarService) EndDesktopYield(ctx context.Context, seq uint64
 	return a.endDesktopYield(seq), nil
 }
 
+// SetGuideOverlayMode switches the frameless transparent window into a click-through
+// full-screen visual guidance layer (active=true) or restores its previous state (active=false).
+func (a *NoosphereAvatarService) SetGuideOverlayMode(ctx context.Context, active bool) (bool, error) {
+	if err := a.authorize(ctx); err != nil {
+		return false, err
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	if active {
+		if !a.guideOverlayActive {
+			a.wasVisibleBeforeGuide = a.windowVisibleLocked()
+			a.modeBeforeGuide = a.displayMode
+			if a.modeBeforeGuide == "" {
+				a.modeBeforeGuide = avatarDisplayHidden
+			}
+		}
+		a.guideOverlayActive = true
+		if a.shell != nil {
+			refreshScreensPlatform(a.shell.app)
+		}
+		win, err := a.ensureWindowLocked()
+		if err != nil || win == nil {
+			a.guideOverlayActive = false
+			return false, err
+		}
+		a.fitFullScreenLocked(win)
+		setAvatarClickThrough(win, true)
+		showAvatarWithoutStealingFocus(win)
+		nudgeWebView2BoundsIfDirty(win)
+		return true, nil
+	}
+
+	if !a.guideOverlayActive {
+		setAvatarClickThrough(a.window, false)
+		return false, nil
+	}
+	a.guideOverlayActive = false
+	prevVis := a.wasVisibleBeforeGuide
+	prevMode := a.modeBeforeGuide
+	setAvatarClickThrough(a.window, false)
+	if a.window == nil {
+		return false, nil
+	}
+	if !prevVis || prevMode == avatarDisplayHidden {
+		a.hideWindowLocked()
+		return false, nil
+	}
+	if prevMode == avatarDisplayMini {
+		a.fitMiniLocked(a.window, a.miniCorner)
+		showAvatarWithoutStealingFocus(a.window)
+		nudgeWebView2BoundsIfDirty(a.window)
+		return false, nil
+	}
+	a.fitFullScreenLocked(a.window)
+	showAvatarWithoutStealingFocus(a.window)
+	nudgeWebView2BoundsIfDirty(a.window)
+	return false, nil
+}
+
 func (a *NoosphereAvatarService) show() error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.clearYieldLocked()
+	a.guideOverlayActive = false
 	a.displayMode = avatarDisplayFullscreen
 	if a.shell != nil {
 		refreshScreensPlatform(a.shell.app)
@@ -604,6 +674,7 @@ func (a *NoosphereAvatarService) show() error {
 	if err != nil {
 		return err
 	}
+	setAvatarClickThrough(win, false)
 	a.fitFullScreenLocked(win)
 	win.SetAlwaysOnTop(true)
 	win.Show()

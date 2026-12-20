@@ -111,6 +111,16 @@ export function SetDisplayMode(mode, corner) {
 }
 
 /**
+ * SetGuideOverlayMode switches the frameless transparent window into a click-through
+ * full-screen visual guidance layer (active=true) or restores its previous state (active=false).
+ * @param {boolean} active
+ * @returns {$CancellablePromise<boolean>}
+ */
+export function SetGuideOverlayMode(active) {
+    return $Call.ByName("main.NoosphereAvatarService.SetGuideOverlayMode", active);
+}
+
+/**
  * SetMode keeps the full-screen holographic stage fitted to the active display when in
  * stage mode, or preserves legacy dynamic overlay resizing if explicitly requested.
  * @param {string} mode

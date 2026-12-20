@@ -217,6 +217,19 @@ type Settings struct {
 	ActiveRealmID          string            `json:"active_realm_id,omitempty"`
 	RealmSessionKeys       map[string]string `json:"realm_session_keys,omitempty"`
 	RealmSessionTitles     map[string]string `json:"realm_session_titles,omitempty"`
+
+	// Gemini Live Duplex 1 (full-duplex audio-visual voice mode via Live Interactions API).
+	LiveDuplexEnabled       bool   `json:"live_duplex_enabled"`
+	LiveDuplexModel         string `json:"live_duplex_model,omitempty"`          // default: gemini-live-duplex-1
+	LiveDuplexVoice         string `json:"live_duplex_voice,omitempty"`          // default: Fola
+	LiveDuplexThinkingLevel string `json:"live_duplex_thinking_level,omitempty"` // low | medium | high (default: medium)
+	LiveDuplexScreenVision  bool   `json:"live_duplex_screen_vision"`            // stream 1fps change-gated privacy-masked screen frames
+	LiveDuplexGoogleSearch  bool   `json:"live_duplex_google_search"`            // enable built-in Google Search grounding
+	LiveDuplexProviderID    string `json:"live_duplex_provider_id,omitempty"`    // optional aiprovider Gemini entry ID
+	LiveDuplexBaseURL       string `json:"live_duplex_base_url,omitempty"`       // optional override (default https://generativelanguage.googleapis.com/v1beta)
+	LiveDuplexAPIKey        string `json:"live_duplex_api_key,omitempty"`        // persisted secret (ALWAYS scrubbed from public responses)
+	LiveDuplexAPIKeySet     bool   `json:"live_duplex_api_key_set,omitempty"`    // public indicator
+	LiveDuplexMaskedKey     string `json:"live_duplex_masked_key,omitempty"`     // public masked display
 }
 
 // HasBoundSteward reports whether the Avatar is bound to a dedicated Project/Agent persistent session.
@@ -234,9 +247,15 @@ func DefaultSettings() Settings {
 		L1AutoExecute:          true,
 		L2AutoDraft:            true,
 		L3AlwaysConfirm:        true,
-		RouteRemoteToConcierge: true,
-		AvatarEnabled:          true,
-		VoiceprintGateEnabled:  true,
+		RouteRemoteToConcierge:  true,
+		AvatarEnabled:           true,
+		VoiceprintGateEnabled:   true,
+		LiveDuplexEnabled:       false,
+		LiveDuplexModel:         "gemini-live-duplex-1",
+		LiveDuplexVoice:         "Fola",
+		LiveDuplexThinkingLevel: "medium",
+		LiveDuplexScreenVision:  false,
+		LiveDuplexGoogleSearch:  true,
 	}
 }
 
@@ -451,6 +470,17 @@ type SettingsPatch struct {
 	RealmSessionRealmID    *string           `json:"realm_session_realm_id,omitempty"`
 	RealmSessionKeys       map[string]string `json:"realm_session_keys,omitempty"`
 	RealmSessionTitles     map[string]string `json:"realm_session_titles,omitempty"`
+
+	LiveDuplexEnabled       *bool   `json:"live_duplex_enabled,omitempty"`
+	LiveDuplexModel         *string `json:"live_duplex_model,omitempty"`
+	LiveDuplexVoice         *string `json:"live_duplex_voice,omitempty"`
+	LiveDuplexThinkingLevel *string `json:"live_duplex_thinking_level,omitempty"`
+	LiveDuplexScreenVision  *bool   `json:"live_duplex_screen_vision,omitempty"`
+	LiveDuplexGoogleSearch  *bool   `json:"live_duplex_google_search,omitempty"`
+	LiveDuplexProviderID    *string `json:"live_duplex_provider_id,omitempty"`
+	LiveDuplexBaseURL       *string `json:"live_duplex_base_url,omitempty"`
+	LiveDuplexAPIKey        *string `json:"live_duplex_api_key,omitempty"`
+	ClearLiveDuplexAPIKey   bool    `json:"clear_live_duplex_api_key,omitempty"`
 }
 
 // TargetProjectOption describes a bindable Astrorder project for the persistent Steward Avatar.

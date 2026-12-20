@@ -11,3 +11,5 @@ func showAvatarWithoutStealingFocus(win *application.WebviewWindow) {
 	win.SetAlwaysOnTop(true)
 	win.Show()
 }
+
+func setAvatarClickThrough(_ *application.WebviewWindow, _ bool) {}

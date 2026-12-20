@@ -53,6 +53,7 @@ import (
 	"astrorder.dev/app-server/internal/git"
 	"astrorder.dev/app-server/internal/gitlabci"
 	"astrorder.dev/app-server/internal/imbridge"
+	"astrorder.dev/app-server/internal/live"
 	"astrorder.dev/app-server/internal/jsoncodec"
 	"astrorder.dev/app-server/internal/noosphere"
 	"astrorder.dev/app-server/internal/integrations"
@@ -241,6 +242,7 @@ type api struct {
 	workspaceWatch  http.Handler
 	noosphere       http.Handler
 	concierge       http.Handler
+	liveDuplex      *live.Handler
 }
 
 // StoreOriginLookup implements auth.DynamicOriginLookup by querying store.Store for
@@ -1616,6 +1618,7 @@ func NewHandlerChecked(options Options) (http.Handler, error) {
 	}
 	if desktopControlSvc != nil && conciergeHandler != nil && conciergeHandler.Service() != nil {
 		conciergeSvc := conciergeHandler.Service()
+		conciergeSvc.SetDesktopInvoker(desktopControlSvc)
 		conciergeSvc.SetOnAvatarDisplayChange(func(mode string) {
 			desktopControlSvc.NotifyExplicitOverlayMode(mode)
 		})
@@ -1721,6 +1724,32 @@ func NewHandlerChecked(options Options) (http.Handler, error) {
 		})
 	}
 
+	var liveSessionSubmit func(ctx context.Context, payload map[string]any) (map[string]any, error)
+	if conciergeSubmit != nil {
+		liveSessionSubmit = func(ctx context.Context, payload map[string]any) (map[string]any, error) {
+			return conciergeSubmit(sessions.WithComposerOrigin(ctx), payload)
+		}
+	}
+	var liveWatchSession func(ctx context.Context, agentID, sessionID, title string) (string, error)
+	if watcher, ok := agentHandler.(interface {
+		WatchSessionForConcierge(context.Context, string, string, string) (string, error)
+	}); ok {
+		liveWatchSession = watcher.WatchSessionForConcierge
+	}
+	liveDuplexHandler := live.NewHandler(live.Options{
+		Store:          options.Store,
+		Authorizer:     authenticator,
+		Concierge:      conciergeHandler.Service(),
+		DesktopControl: desktopControlSvc,
+		Noosphere:      noosphereHandler.Repository(),
+		EventHub:       eventHub,
+		SessionSubmit:  liveSessionSubmit,
+		WatchSession:   liveWatchSession,
+		IsPluginActive: func(ctx context.Context) bool {
+			return pluginGate == nil || pluginGate.IsNoosphereAvatarEnabled(ctx)
+		},
+		Logger: logger,
+	})
 	app := &api{
 		draftStore:      options.Store,
 		qr:              newQRLogins(),
@@ -1766,6 +1795,7 @@ func NewHandlerChecked(options Options) (http.Handler, error) {
 		workspaceWatch:  workspaceWatchSvc,
 		noosphere:       noosphereHandler,
 		concierge:       conciergeHandler,
+		liveDuplex:      liveDuplexHandler,
 	}
 	if options.BotGroups == nil {
 		app.botGroups = nil
@@ -2023,6 +2053,16 @@ func (a *api) ServeHTTP(response http.ResponseWriter, request *http.Request) {
 		a.concierge.ServeHTTP(response, request)
 		return
 	}
+	if a.liveDuplex != nil && strings.TrimRight(request.URL.Path, "/") == live.StatusPath {
+		if !a.allowPluginRequest(response, request, PluginNoosphere) {
+			return
+		}
+		if !a.allowPluginRequest(response, request, PluginNoosphereAvatar) {
+			return
+		}
+		a.liveDuplex.ServeStatus(response, request)
+		return
+	}
 	if a.sessions != nil && sessions.Matches(request.Method, request.URL.Path) {
 		a.sessions.ServeHTTP(response, request)
 		return
@@ -2138,6 +2178,10 @@ func (a *api) ServeHTTP(response http.ResponseWriter, request *http.Request) {
 	}
 	if a.bastionSSH != nil && strings.HasPrefix(request.URL.Path, bastionssh.WSPathPrefix) {
 		a.bastionSSH.ServeWS(response, request)
+		return
+	}
+	if a.liveDuplex != nil && request.URL.Path == live.WSPath {
+		a.liveDuplex.ServeWS(response, request)
 		return
 	}
 	if a.eventHub != nil && request.URL.Path == "/ws/v1/events" {

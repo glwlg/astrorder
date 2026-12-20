@@ -75,7 +75,57 @@ func normalizeSettings(in Settings) Settings {
 	in.ActiveRealmID = strings.TrimSpace(in.ActiveRealmID)
 	in.RealmSessionKeys = cloneStringMap(in.RealmSessionKeys)
 	in.RealmSessionTitles = cloneStringMap(in.RealmSessionTitles)
+
+	in.LiveDuplexModel = strings.TrimSpace(in.LiveDuplexModel)
+	if in.LiveDuplexModel == "" {
+		in.LiveDuplexModel = def.LiveDuplexModel
+	}
+	in.LiveDuplexVoice = strings.TrimSpace(in.LiveDuplexVoice)
+	if in.LiveDuplexVoice == "" {
+		in.LiveDuplexVoice = def.LiveDuplexVoice
+	}
+	switch strings.ToLower(strings.TrimSpace(in.LiveDuplexThinkingLevel)) {
+	case "low", "medium", "high":
+		in.LiveDuplexThinkingLevel = strings.ToLower(strings.TrimSpace(in.LiveDuplexThinkingLevel))
+	default:
+		in.LiveDuplexThinkingLevel = def.LiveDuplexThinkingLevel
+	}
+	in.LiveDuplexProviderID = strings.TrimSpace(in.LiveDuplexProviderID)
+	in.LiveDuplexBaseURL = strings.TrimSpace(in.LiveDuplexBaseURL)
+	in.LiveDuplexAPIKey = strings.TrimSpace(in.LiveDuplexAPIKey)
 	return in
+}
+
+func maskSecretKey(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if len(s) <= 8 {
+		return "****"
+	}
+	return s[:4] + "****" + s[len(s)-4:]
+}
+
+func publicSettings(in Settings) Settings {
+	cp := cloneSettings(in)
+	if cp.LiveDuplexAPIKey != "" {
+		cp.LiveDuplexAPIKeySet = true
+		cp.LiveDuplexMaskedKey = maskSecretKey(cp.LiveDuplexAPIKey)
+		cp.LiveDuplexAPIKey = ""
+	} else {
+		cp.LiveDuplexAPIKeySet = false
+		cp.LiveDuplexMaskedKey = ""
+	}
+	return cp
+}
+
+func marshalCompact(v any) ([]byte, error) {
+	return json.Marshal(v)
+}
+
+func unmarshalJSON(b []byte, dst any) error {
+	return json.Unmarshal(b, dst)
 }
 
 func cloneStringMap(in map[string]string) map[string]string {
@@ -360,7 +410,7 @@ func (s *Service) Snapshot(ctx context.Context) LiveState {
 		avatarState = AvatarStateBriefing
 	}
 
-	settingsCopy := cloneSettings(s.settings)
+	settingsCopy := publicSettings(s.settings)
 	displayMode := s.avatarDisplayMode
 	if displayMode == "" {
 		displayMode = AvatarDisplayFullscreen

@@ -408,6 +408,152 @@
     background: rgba(190, 18, 60, 0.55);
     color: #ffffff;
   }
+
+  /* Click-Through Full-Screen Visual Guide Overlay (Boxes, Circles, Arrows, Steps, Cards) */
+  .holo-stage.is-guide-only {
+    background: transparent !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    animation: none !important;
+    pointer-events: none !important;
+  }
+
+  .holo-stage.is-guide-only #jarvisCanvas,
+  .holo-stage.is-guide-only .ghost-controls,
+  .holo-stage.is-guide-only .mini-controls,
+  .holo-stage.is-guide-only .realm-pill,
+  .holo-stage.is-guide-only .decision-orbs,
+  .holo-stage.is-guide-only .duplex-subtitle {
+    display: none !important;
+  }
+
+  .guide-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 30;
+    pointer-events: none;
+    overflow: hidden;
+    content-visibility: auto;
+    contain-intrinsic-size: auto 100vw auto 100vh;
+    opacity: 1;
+    transition: opacity 200ms ease-out;
+  }
+
+  .guide-overlay.hidden {
+    display: none !important;
+  }
+
+  .guide-svg {
+    position: fixed;
+    inset: 0;
+    width: 100vw;
+    height: 100vh;
+    overflow: visible;
+    pointer-events: none;
+  }
+
+  .guide-pulse-ring {
+    transform-box: fill-box;
+    transform-origin: center;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .guide-pulse-ring {
+      animation: guideSoftPulse 1.8s ease-in-out infinite;
+    }
+  }
+
+  @keyframes guideSoftPulse {
+    0%, 100% { opacity: 0.92; transform: scale(1); }
+    50% { opacity: 0.6; transform: scale(1.03); }
+  }
+
+  .guide-card-stack {
+    position: fixed;
+    right: 28px;
+    bottom: 28px;
+    z-index: 32;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    max-width: min(380px, 42vw);
+    pointer-events: none;
+  }
+
+  .guide-card {
+    padding: 12px 16px;
+    border-radius: 14px;
+    border: 1px solid rgba(56, 189, 248, 0.48);
+    background: rgba(8, 17, 32, 0.88);
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
+    box-shadow: 0 12px 32px rgba(2, 6, 23, 0.55);
+    color: #f8fafc;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  }
+
+  .guide-card-title {
+    font-size: 12.5px;
+    font-weight: 700;
+    color: #7dd3fc;
+    margin-bottom: 4px;
+  }
+
+  .guide-card-body {
+    font-size: 13px;
+    line-height: 1.5;
+    color: rgba(241, 245, 249, 0.94);
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+
+  /* Gemini Live Duplex Quick Badge & Subtle Live Transcript Pill */
+  .ghost-pill-btn.is-duplex-on {
+    border-color: rgba(45, 212, 191, 0.62);
+    background: rgba(13, 148, 136, 0.34);
+    color: #ccfbf1;
+    box-shadow: 0 0 16px rgba(45, 212, 191, 0.28);
+  }
+
+  .duplex-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #94a3b8;
+    flex-shrink: 0;
+  }
+
+  .ghost-pill-btn.is-duplex-on .duplex-dot {
+    background: #2dd4bf;
+    box-shadow: 0 0 8px #2dd4bf;
+  }
+
+  .duplex-subtitle {
+    position: fixed;
+    left: 50%;
+    bottom: 24px;
+    transform: translateX(-50%);
+    z-index: 11;
+    max-width: min(560px, 84vw);
+    padding: 8px 16px;
+    border-radius: 999px;
+    border: 1px solid rgba(45, 212, 191, 0.32);
+    background: rgba(7, 16, 32, 0.8);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    color: rgba(241, 245, 249, 0.95);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    font-size: 13px;
+    line-height: 1.45;
+    text-align: center;
+    pointer-events: none;
+    box-shadow: 0 8px 26px rgba(2, 6, 23, 0.42);
+    transition: opacity 220ms ease;
+  }
+
+  .holo-stage.is-mini .duplex-subtitle {
+    display: none !important;
+  }
 </style>
 </head>
 <body>
@@ -424,6 +570,16 @@
 
     <!-- Ghost Controls (Fade in softly on mouse motion) -->
     <div class="ghost-controls" role="toolbar" aria-label="全息核心控制">
+      <button id="duplexToggleBtn" type="button" class="ghost-pill-btn" aria-label="切换 Gemini Live 双全工模式" title="切换 Gemini Live Duplex 1 双全工语音">
+        <span class="duplex-dot" aria-hidden="true"></span>
+        <span id="duplexToggleLabel">双全工</span>
+      </button>
+      <button id="duplexVisionBtn" type="button" class="ghost-icon-btn hidden" aria-label="切换双全工实时看屏" title="切换实时看屏（1fps 隐私遮罩）">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
+          <circle cx="12" cy="12" r="3"></circle>
+        </svg>
+      </button>
       <button id="openChatBtn" type="button" class="ghost-pill-btn" aria-label="打开对话">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
@@ -502,7 +658,14 @@
       </div>
     </div>
 
+    <div id="duplexSubtitle" class="duplex-subtitle hidden" role="status" aria-live="polite"></div>
     <div id="avatarToast" class="avatar-toast hidden" role="status" aria-live="polite"></div>
+
+    <!-- Click-Through Full-Screen Guide Screen Annotation Layer -->
+    <div id="guideOverlay" class="guide-overlay hidden" aria-hidden="true">
+      <svg id="guideSvg" class="guide-svg"></svg>
+      <div id="guideCardStack" class="guide-card-stack"></div>
+    </div>
   </div>
 
   <script type="module">
@@ -548,6 +711,30 @@
       desktopYieldActive: false,
       desktopYieldSeq: 0,
       desktopYieldTimer: null,
+      // Click-through Visual Guide Overlay state
+      guideActive: false,
+      guideSeq: 0,
+      guideTimer: null,
+      // Gemini Live Duplex 1 full-duplex audio-visual session state
+      duplexEnabled: false,
+      duplexConnected: false,
+      duplexScreenVision: false,
+      duplexWs: null,
+      duplexGen: 0,
+      duplexStarting: false,
+      duplexReconnectTimer: null,
+      duplexSubtitleTimer: null,
+      duplexOutText: '',
+      duplexPlayCtx: null,
+      duplexPlayNextTime: 0,
+      duplexPlaySources: new Set(),
+      duplexMicStream: null,
+      duplexMicCtx: null,
+      duplexMicProc: null,
+      duplexProactiveSpeaking: false,
+      duplexProactiveQueue: [],
+      duplexProactiveDraining: false,
+      duplexProactiveSeenIds: new Set(),
     };
 
     function shouldKeepVoiceWhileHidden() {
@@ -590,6 +777,13 @@
       decApproveBtn: document.getElementById('decApproveBtn'),
       decRejectBtn: document.getElementById('decRejectBtn'),
       avatarToast: document.getElementById('avatarToast'),
+      duplexToggleBtn: document.getElementById('duplexToggleBtn'),
+      duplexToggleLabel: document.getElementById('duplexToggleLabel'),
+      duplexVisionBtn: document.getElementById('duplexVisionBtn'),
+      duplexSubtitle: document.getElementById('duplexSubtitle'),
+      guideOverlay: document.getElementById('guideOverlay'),
+      guideSvg: document.getElementById('guideSvg'),
+      guideCardStack: document.getElementById('guideCardStack'),
     };
 
     // =========================================================================
@@ -1252,26 +1446,43 @@
         ctx.restore();
       }
 
+      if (el.stage.classList.contains('is-guide-only') || document.hidden) {
+        holo.raf = 0;
+        return;
+      }
       holo.raf = requestAnimationFrame(drawFrame);
     }
 
     function ensureAnimationLoop() {
-      if (!holo.raf && !document.hidden) {
+      if (!holo.raf && !document.hidden && !el.stage.classList.contains('is-guide-only')) {
         holo.lastTs = 0;
         holo.raf = requestAnimationFrame(drawFrame);
       }
     }
 
+    el.guideOverlay?.addEventListener('contentvisibilityautostatechange', (ev) => {
+      if (ev.skipped) {
+        el.guideSvg.replaceChildren();
+      }
+    });
+
     // =========================================================================
     // DUAL-ENGINE CHINESE TTS WITH ECHO-SAFE MIC MUTE
     // =========================================================================
     function syncMicMute() {
-      if (!state.micWs || state.micWs.readyState !== WebSocket.OPEN) return;
       const remoteActive = Boolean(state.live?.listening_phase);
-      const shouldMute = !state.micEnabled || state.speakingActive || remoteActive;
-      try {
-        state.micWs.send(JSON.stringify({ type: 'mute', muted: shouldMute }));
-      } catch {}
+      if (state.micWs && state.micWs.readyState === WebSocket.OPEN) {
+        const shouldMute = !state.micEnabled || state.speakingActive || remoteActive;
+        try {
+          state.micWs.send(JSON.stringify({ type: 'mute', muted: shouldMute }));
+        } catch {}
+      }
+      if (state.duplexWs && state.duplexWs.readyState === WebSocket.OPEN) {
+        const muteDuplex = !state.micEnabled || state.duplexProactiveSpeaking || remoteActive;
+        try {
+          state.duplexWs.send(JSON.stringify({ type: 'set_muted', muted: muteDuplex }));
+        } catch {}
+      }
     }
 
     function schedulePostSpeechUnmute() {
@@ -1369,6 +1580,7 @@
       cancelPendingHandoff();
       stopSpeechPlaybackOnly();
       clearTimeout(state.unmuteTimer);
+      state.duplexProactiveSpeaking = false;
       state.speakingActive = false;
       syncMicMute();
       render();
@@ -1395,7 +1607,8 @@
       activeSpeechDonePromise = null;
       if (resolveDone) resolveDone();
       if (!suppressed) {
-        state.speakingActive = false;
+        state.duplexProactiveSpeaking = false;
+        state.speakingActive = state.duplexPlaySources.size > 0;
         schedulePostSpeechUnmute();
         render();
       }
@@ -1978,6 +2191,10 @@
     }
 
     async function startHandsFreeMic() {
+      if (state.duplexEnabled) {
+        void startLiveDuplex();
+        return;
+      }
       if (!state.micEnabled || state.live?.meeting_silent) return;
       if (state.micStarting) return;
       if (state.micWs && (state.micWs.readyState === WebSocket.OPEN || state.micWs.readyState === WebSocket.CONNECTING)) {
@@ -2046,6 +2263,551 @@
           state.micStarting = false;
         }
       }
+    }
+
+    // =========================================================================
+    // GEMINI LIVE DUPLEX 1 (FULL-DUPLEX AUDIO-VISUAL ENGINE)
+    // =========================================================================
+    function showDuplexSubtitle(text, holdMs = 4200) {
+      const clean = String(text || '').trim();
+      clearTimeout(state.duplexSubtitleTimer);
+      if (!clean) {
+        el.duplexSubtitle.classList.add('hidden');
+        el.duplexSubtitle.textContent = '';
+        return;
+      }
+      el.duplexSubtitle.textContent = clean.length > 120 ? clean.slice(-120) : clean;
+      el.duplexSubtitle.classList.remove('hidden');
+      if (holdMs > 0) {
+        state.duplexSubtitleTimer = setTimeout(() => {
+          el.duplexSubtitle.classList.add('hidden');
+        }, holdMs);
+      }
+    }
+
+    function flushDuplexPlayback() {
+      for (const src of state.duplexPlaySources) {
+        try { src.stop(); } catch {}
+        try { src.disconnect(); } catch {}
+      }
+      state.duplexPlaySources.clear();
+      if (state.duplexPlayCtx) {
+        state.duplexPlayNextTime = state.duplexPlayCtx.currentTime;
+      } else {
+        state.duplexPlayNextTime = 0;
+      }
+      state.speakingActive = false;
+      render();
+    }
+
+    function enqueueDuplexPCM24k(arrayBuffer) {
+      if (!arrayBuffer || arrayBuffer.byteLength < 2) return;
+      try {
+        if (!state.duplexPlayCtx || state.duplexPlayCtx.state === 'closed') {
+          state.duplexPlayCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 24000 });
+          state.duplexPlayNextTime = state.duplexPlayCtx.currentTime;
+        }
+        const ctx = state.duplexPlayCtx;
+        if (ctx.state === 'suspended') {
+          void ctx.resume().catch(() => {});
+        }
+        const int16 = new Int16Array(arrayBuffer);
+        const audioBuf = ctx.createBuffer(1, int16.length, 24000);
+        const ch = audioBuf.getChannelData(0);
+        for (let i = 0; i < int16.length; i++) {
+          ch[i] = int16[i] / 32768.0;
+        }
+        const src = ctx.createBufferSource();
+        src.buffer = audioBuf;
+        src.connect(ctx.destination);
+        const startAt = Math.max(ctx.currentTime + 0.012, state.duplexPlayNextTime);
+        state.duplexPlayNextTime = startAt + audioBuf.duration;
+        state.duplexPlaySources.add(src);
+        state.speakingActive = true;
+        render();
+        src.onended = () => {
+          state.duplexPlaySources.delete(src);
+          if (state.duplexPlaySources.size === 0) {
+            state.speakingActive = false;
+            render();
+          }
+        };
+        src.start(startAt);
+      } catch {}
+    }
+
+    function stopDuplexMicCapture() {
+      if (state.duplexMicProc) {
+        try { state.duplexMicProc.disconnect(); } catch {}
+        state.duplexMicProc = null;
+      }
+      if (state.duplexMicCtx) {
+        try { void state.duplexMicCtx.close(); } catch {}
+        state.duplexMicCtx = null;
+      }
+      if (state.duplexMicStream) {
+        try { state.duplexMicStream.getTracks().forEach((t) => t.stop()); } catch {}
+        state.duplexMicStream = null;
+      }
+    }
+
+    function clearDuplexProactiveQueue() {
+      state.duplexProactiveQueue = [];
+      state.duplexProactiveDraining = false;
+      if (state.duplexProactiveSpeaking) {
+        stopSpeech();
+      }
+    }
+
+    async function drainDuplexProactiveQueue(expectedGen) {
+      if (state.duplexProactiveDraining) return;
+      state.duplexProactiveDraining = true;
+      try {
+        while (state.duplexProactiveQueue.length > 0) {
+          if (expectedGen !== state.duplexGen || !state.duplexConnected || state.live?.meeting_silent) {
+            state.duplexProactiveQueue = [];
+            break;
+          }
+          // Wait politely for a quiet window (up to 6s) so we never talk over Gemini or the user.
+          const waitDeadline = Date.now() + 6000;
+          while (
+            Date.now() < waitDeadline &&
+            expectedGen === state.duplexGen &&
+            state.duplexConnected &&
+            (state.duplexPlaySources.size > 0 || state.micSpeaking || activeSpeechPriority)
+          ) {
+            await new Promise((r) => setTimeout(r, 200));
+          }
+          if (expectedGen !== state.duplexGen || !state.duplexConnected || state.live?.meeting_silent) {
+            state.duplexProactiveQueue = [];
+            break;
+          }
+          const nextItem = state.duplexProactiveQueue.shift();
+          if (!nextItem || !nextItem.spokenText) continue;
+          state.duplexProactiveSpeaking = true;
+          syncMicMute();
+          showDuplexSubtitle(nextItem.subtitle || nextItem.spokenText, 6500);
+          await speakChinese(nextItem.spokenText, state.live?.settings, { priority: 'final' });
+          if (activeSpeechDonePromise) {
+            try { await activeSpeechDonePromise; } catch {}
+          }
+          state.duplexProactiveSpeaking = false;
+          schedulePostSpeechUnmute();
+        }
+      } finally {
+        state.duplexProactiveDraining = false;
+        state.duplexProactiveSpeaking = false;
+        syncMicMute();
+      }
+    }
+
+    function handleDuplexProactiveUpdate(msg, expectedGen) {
+      if (!msg || typeof msg !== 'object') return;
+      const updId = String(msg.id || '').trim();
+      if (updId) {
+        if (state.duplexProactiveSeenIds.has(updId)) return;
+        state.duplexProactiveSeenIds.add(updId);
+        if (state.duplexProactiveSeenIds.size > 60) {
+          const oldest = state.duplexProactiveSeenIds.values().next().value;
+          state.duplexProactiveSeenIds.delete(oldest);
+        }
+      }
+      const title = String(msg.title || '后台更新').trim();
+      const spoken = String(msg.spoken_text || msg.summary || title).trim();
+      const subtitle = `🔔 ${title}：${String(msg.summary || spoken).trim()}`;
+      const accent = msg.kind === 'approval_needed' ? [245, 158, 11] : [16, 185, 129];
+      triggerShockwave(0.95, accent);
+      showDuplexSubtitle(subtitle, 6500);
+      showAvatarToast(`${title} · ${String(msg.summary || spoken).slice(0, 48)}`, 4500);
+      announceAccessible(spoken);
+
+      if (
+        !msg.injected_to_model &&
+        !state.live?.meeting_silent &&
+        state.live?.settings?.voice_policy !== 'muted' &&
+        spoken
+      ) {
+        state.duplexProactiveQueue.push({ id: updId, spokenText: spoken, subtitle });
+        if (state.duplexProactiveQueue.length > 6) {
+          state.duplexProactiveQueue.shift();
+        }
+        void drainDuplexProactiveQueue(expectedGen);
+      }
+    }
+
+    function stopLiveDuplex() {
+      state.duplexGen++;
+      state.duplexStarting = false;
+      state.duplexConnected = false;
+      clearTimeout(state.duplexReconnectTimer);
+      state.duplexReconnectTimer = null;
+      clearDuplexProactiveQueue();
+      stopDuplexMicCapture();
+      flushDuplexPlayback();
+      if (state.duplexWs) {
+        const ws = state.duplexWs;
+        state.duplexWs = null;
+        try {
+          if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'stop' }));
+        } catch {}
+        try { ws.close(); } catch {}
+      }
+      state.micSpeaking = false;
+      state.duplexOutText = '';
+      showDuplexSubtitle('', 0);
+      render();
+    }
+
+    async function startLiveDuplex() {
+      if (!state.duplexEnabled || !state.micEnabled || state.live?.meeting_silent) return;
+      if (state.duplexStarting) return;
+      if (state.duplexWs && (state.duplexWs.readyState === WebSocket.OPEN || state.duplexWs.readyState === WebSocket.CONNECTING)) {
+        return;
+      }
+      // Pause legacy turn-based mic stream before taking over full-duplex session.
+      stopHandsFreeMic();
+      const myGen = ++state.duplexGen;
+      state.duplexStarting = true;
+      try {
+        const visible = await isNativeWindowVisible();
+        if (myGen !== state.duplexGen || !state.duplexEnabled || !state.micEnabled || state.live?.meeting_silent || (!visible && !shouldKeepVoiceWhileHidden())) {
+          return;
+        }
+        const host = await svc.BackendHost();
+        if (!host || myGen !== state.duplexGen) return;
+        const ticketRes = await apiJSON('/api/v1/auth/ws-ticket', 'POST', {});
+        if (myGen !== state.duplexGen) return;
+        const ticket = ticketRes?.ticket || '';
+
+        // Open browser mic with hardware/software AEC enabled so Gemini Live Duplex supports true barge-in!
+        const stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+            channelCount: 1,
+          },
+        });
+        if (myGen !== state.duplexGen || !state.duplexEnabled || !state.micEnabled) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+        state.duplexMicStream = stream;
+        const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        state.duplexMicCtx = audioCtx;
+        const src = audioCtx.createMediaStreamSource(stream);
+        const proc = audioCtx.createScriptProcessor(4096, 1, 1);
+        const silentSink = audioCtx.createGain();
+        silentSink.gain.value = 0;
+        state.duplexMicProc = proc;
+
+        const qs = new URLSearchParams();
+        if (ticket) qs.set('token', ticket);
+        const wsUrl = `ws://${host}/ws/v1/live/duplex?${qs.toString()}`;
+        const ws = new WebSocket(wsUrl);
+        ws.binaryType = 'arraybuffer';
+        state.duplexWs = ws;
+
+        ws.onopen = () => {
+          if (myGen !== state.duplexGen || state.duplexWs !== ws) {
+            try { ws.close(); } catch {}
+            return;
+          }
+          state.micAvailable = true;
+          render();
+        };
+
+        ws.onmessage = (ev) => {
+          if (myGen !== state.duplexGen || state.duplexWs !== ws) return;
+          if (ev.data instanceof ArrayBuffer) {
+            enqueueDuplexPCM24k(ev.data);
+            return;
+          }
+          try {
+            const msg = JSON.parse(String(ev.data || ''));
+            switch (msg.type) {
+              case 'ready':
+                state.duplexConnected = true;
+                state.duplexScreenVision = Boolean(msg.screen_vision);
+                triggerShockwave(1.0, [45, 212, 191]);
+                showAvatarToast(`Gemini Live 双全工已连接 · ${msg.voice || 'Fola'}`);
+                render();
+                break;
+              case 'barge_in':
+                flushDuplexPlayback();
+                clearDuplexProactiveQueue();
+                state.duplexOutText = '';
+                triggerShockwave(0.95, [56, 189, 248]);
+                break;
+              case 'activity':
+                state.micSpeaking = Boolean(msg.active);
+                if (state.micSpeaking) triggerShockwave(0.55);
+                render();
+                break;
+              case 'level': {
+                const rms = Number(msg.rms || 0);
+                if (rms > 0.006) {
+                  holo.liveAudioLevel = Math.min(1, Math.pow(rms * 6.8, 0.76));
+                }
+                break;
+              }
+              case 'transcript_in':
+                if (msg.text) showDuplexSubtitle(`你：${msg.text}`, msg.final ? 3200 : 6000);
+                break;
+              case 'transcript_out':
+                if (msg.text) {
+                  state.duplexOutText += msg.text;
+                  showDuplexSubtitle(state.duplexOutText, 6000);
+                }
+                break;
+              case 'turn_complete':
+                if (state.duplexOutText) showDuplexSubtitle(state.duplexOutText, 3800);
+                state.duplexOutText = '';
+                break;
+              case 'tool_start': {
+                const labelMap = {
+                  guide_screen: '正在标注屏幕指引…',
+                  find_ui_element: '正在定位界面元素…',
+                  desktop_act: '正在安全操控桌面…',
+                  list_todos: '正在查询个人与会议待办…',
+                  create_todo: '正在记录待办…',
+                  update_todo: '正在更新待办状态…',
+                  list_meetings: '正在检索会议纪要…',
+                  list_approvals: '正在查询待审批事项…',
+                  resolve_approval: '正在处理审批操作…',
+                  list_sessions: '正在查看星序会话与后台任务…',
+                  send_to_session: '正在向指定会话发送指令…',
+                  delegate_steward: '正在委派给识海总管…',
+                  set_avatar_mode: '正在切换化身形态…',
+                  query_noosphere: '正在检索识海记忆…',
+                };
+                showDuplexSubtitle(labelMap[msg.name] || `正在执行 ${msg.name}…`, 5000);
+                triggerShockwave(0.7, [251, 191, 36]);
+                break;
+              }
+              case 'proactive_update':
+                handleDuplexProactiveUpdate(msg, myGen);
+                break;
+              case 'screen_vision':
+                state.duplexScreenVision = Boolean(msg.enabled);
+                showAvatarToast(state.duplexScreenVision ? '双全工实时看屏已开启（已启用隐私屏蔽）' : '双全工实时看屏已关闭');
+                render();
+                break;
+              case 'reconnected':
+                showAvatarToast('Gemini Live 会话已无感续接');
+                break;
+              case 'error':
+                showAvatarToast(String(msg.message || 'Gemini Live 连接异常'));
+                break;
+            }
+          } catch {}
+        };
+
+        ws.onclose = () => {
+          stopDuplexMicCapture();
+          flushDuplexPlayback();
+          if (state.duplexWs === ws) state.duplexWs = null;
+          state.duplexConnected = false;
+          state.micSpeaking = false;
+          render();
+          if (myGen === state.duplexGen && state.duplexEnabled && state.micEnabled && !state.live?.meeting_silent) {
+            void isNativeWindowVisible().then((vis) => {
+              if (myGen !== state.duplexGen || !state.duplexEnabled || !state.micEnabled || state.live?.meeting_silent) return;
+              if (!vis && !shouldKeepVoiceWhileHidden()) return;
+              clearTimeout(state.duplexReconnectTimer);
+              state.duplexReconnectTimer = setTimeout(() => void startLiveDuplex(), 4500);
+            });
+          }
+        };
+        ws.onerror = () => { try { ws.close(); } catch {} };
+
+        proc.onaudioprocess = (ev) => {
+          if (!state.duplexWs || state.duplexWs.readyState !== WebSocket.OPEN) return;
+          if (!state.micEnabled || !state.duplexEnabled || state.duplexProactiveSpeaking) return;
+          const ch0 = ev.inputBuffer.getChannelData(0);
+          const pcmBuf = downsampleFloat32ToPCM16(ch0, audioCtx.sampleRate, 16000);
+          try { state.duplexWs.send(pcmBuf); } catch {}
+        };
+        src.connect(proc);
+        proc.connect(silentSink);
+        silentSink.connect(audioCtx.destination);
+      } catch (err) {
+        stopDuplexMicCapture();
+        state.duplexConnected = false;
+        showAvatarToast('无法启动 Gemini Live 双全工：请检查麦克风与 API Key');
+        render();
+      } finally {
+        if (state.duplexGen === myGen) {
+          state.duplexStarting = false;
+        }
+      }
+    }
+
+    // =========================================================================
+    // CLICK-THROUGH SCREEN GUIDE ANNOTATION LAYER (desktop_control.guide)
+    // =========================================================================
+    function createSvgEl(tag, attrs = {}) {
+      const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
+      for (const [k, v] of Object.entries(attrs)) {
+        node.setAttribute(k, String(v));
+      }
+      return node;
+    }
+
+    async function clearGuideOverlay() {
+      clearTimeout(state.guideTimer);
+      state.guideTimer = null;
+      el.guideSvg.replaceChildren();
+      el.guideCardStack.replaceChildren();
+      el.guideOverlay.classList.add('hidden');
+      el.stage.classList.remove('is-guide-only');
+      if (state.guideActive) {
+        state.guideActive = false;
+        try {
+          if (typeof svc.SetGuideOverlayMode === 'function') {
+            await svc.SetGuideOverlayMode(false);
+          }
+        } catch {}
+      }
+    }
+
+    async function handleDesktopGuideOverlay(payload) {
+      if (!payload || typeof payload !== 'object') return;
+      const seq = Number(payload.seq || 0);
+      if (seq > 0 && seq < state.guideSeq) return;
+      if (seq > state.guideSeq) state.guideSeq = seq;
+
+      const marks = Array.isArray(payload.marks) ? payload.marks : [];
+      if (payload.clear || marks.length === 0) {
+        await clearGuideOverlay();
+        return;
+      }
+
+      const dpr = Math.max(1, window.devicePixelRatio || 1);
+      const scaleCoord = (v) => Math.round(Number(v || 0) / dpr);
+
+      el.guideSvg.replaceChildren();
+      el.guideCardStack.replaceChildren();
+
+      // Arrowhead marker definition
+      const defs = createSvgEl('defs');
+      const marker = createSvgEl('marker', {
+        id: 'guideArrowHead',
+        markerWidth: '10',
+        markerHeight: '8',
+        refX: '8',
+        refY: '4',
+        orient: 'auto',
+      });
+      marker.appendChild(createSvgEl('polygon', { points: '0 0, 10 4, 0 8', fill: '#38bdf8' }));
+      defs.appendChild(marker);
+      el.guideSvg.appendChild(defs);
+
+      const addCaption = (x, y, text, accent) => {
+        if (!text) return;
+        const g = createSvgEl('g');
+        const estW = Math.min(260, Math.max(54, text.length * 13 + 20));
+        const px = Math.max(8, Math.min(window.innerWidth - estW - 8, x));
+        const py = Math.max(8, y - 32);
+        g.appendChild(createSvgEl('rect', {
+          x: px, y: py, width: estW, height: 26, rx: 13,
+          fill: 'rgba(8, 17, 32, 0.92)', stroke: accent, 'stroke-width': 1.5,
+        }));
+        const t = createSvgEl('text', {
+          x: px + 11, y: py + 17,
+          fill: '#f8fafc', 'font-size': '12.5', 'font-weight': '600',
+          'font-family': '-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif',
+        });
+        t.textContent = text;
+        g.appendChild(t);
+        el.guideSvg.appendChild(g);
+      };
+
+      for (const m of marks) {
+        const kind = String(m.kind || 'box').toLowerCase();
+        const accent = String(m.color || '#38bdf8');
+        if (kind === 'card') {
+          const card = document.createElement('div');
+          card.className = 'guide-card';
+          card.style.borderColor = accent;
+          if (m.title) {
+            const titleEl = document.createElement('div');
+            titleEl.className = 'guide-card-title';
+            titleEl.style.color = accent;
+            titleEl.textContent = String(m.title);
+            card.appendChild(titleEl);
+          }
+          const bodyEl = document.createElement('div');
+          bodyEl.className = 'guide-card-body';
+          bodyEl.textContent = String(m.text || m.label || '');
+          card.appendChild(bodyEl);
+          el.guideCardStack.appendChild(card);
+          continue;
+        }
+        const x = scaleCoord(m.x);
+        const y = scaleCoord(m.y);
+        if (kind === 'box') {
+          const w = Math.max(24, scaleCoord(m.w || 80));
+          const h = Math.max(20, scaleCoord(m.h || 36));
+          el.guideSvg.appendChild(createSvgEl('rect', {
+            class: 'guide-pulse-ring',
+            x, y, width: w, height: h, rx: 8,
+            fill: 'rgba(56, 189, 248, 0.12)', stroke: accent, 'stroke-width': 2.5,
+          }));
+          addCaption(x, y, m.label || m.text || '', accent);
+        } else if (kind === 'circle') {
+          const r = Math.max(16, scaleCoord(m.r || 28));
+          el.guideSvg.appendChild(createSvgEl('circle', {
+            class: 'guide-pulse-ring',
+            cx: x, cy: y, r,
+            fill: 'rgba(56, 189, 248, 0.12)', stroke: accent, 'stroke-width': 2.5,
+          }));
+          addCaption(x - r, y - r, m.label || m.text || '', accent);
+        } else if (kind === 'arrow') {
+          const x2 = scaleCoord(m.x2 || m.x);
+          const y2 = scaleCoord(m.y2 || m.y);
+          const cx = (x + x2) / 2;
+          const cy = Math.min(y, y2) - 36;
+          el.guideSvg.appendChild(createSvgEl('path', {
+            d: `M ${x} ${y} Q ${cx} ${cy} ${x2} ${y2}`,
+            fill: 'none', stroke: accent, 'stroke-width': 3,
+            'stroke-linecap': 'round', 'marker-end': 'url(#guideArrowHead)',
+          }));
+          addCaption(x, y, m.label || m.text || '', accent);
+        } else if (kind === 'step') {
+          const num = Number(m.step_num || 1);
+          const g = createSvgEl('g', { class: 'guide-pulse-ring' });
+          g.appendChild(createSvgEl('circle', { cx: x, cy: y, r: 15, fill: accent, stroke: '#0f172a', 'stroke-width': 2 }));
+          const t = createSvgEl('text', {
+            x, y: y + 4.5, 'text-anchor': 'middle', fill: '#0f172a',
+            'font-size': '13', 'font-weight': '800',
+            'font-family': '-apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
+          });
+          t.textContent = String(num);
+          g.appendChild(t);
+          el.guideSvg.appendChild(g);
+          addCaption(x + 18, y + 12, m.label || m.text || '', accent);
+        } else if (kind === 'label') {
+          addCaption(x, y + 16, m.text || m.label || '', accent);
+        }
+      }
+
+      el.guideOverlay.classList.remove('hidden');
+      // If avatar isn't currently showing full-screen interactive stage, show pure transparent click-through guide!
+      const isGuideOnly = state.displayMode !== 'fullscreen' || document.hidden;
+      el.stage.classList.toggle('is-guide-only', isGuideOnly);
+      state.guideActive = true;
+      try {
+        if (typeof svc.SetGuideOverlayMode === 'function') {
+          await svc.SetGuideOverlayMode(true);
+        }
+      } catch {}
+
+      const ttlMs = Math.max(1500, Math.min(30000, Number(payload.ttl_ms || 8000)));
+      clearTimeout(state.guideTimer);
+      state.guideTimer = setTimeout(() => {
+        void clearGuideOverlay();
+      }, ttlMs);
     }
 
     // =========================================================================
@@ -2246,16 +3008,40 @@
           void svc.Summon().catch(() => {});
         }
       }
-      if (next.meeting_silent && (state.micWs || state.micStarting)) {
-        stopHandsFreeMic();
+      if (next.meeting_silent) {
+        if (state.micWs || state.micStarting) stopHandsFreeMic();
+        if (state.duplexWs || state.duplexStarting) stopLiveDuplex();
+      }
+      const nextDuplex = Boolean(next.settings?.live_duplex_enabled);
+      const nextVision = Boolean(next.settings?.live_duplex_screen_vision);
+      if (nextDuplex !== state.duplexEnabled) {
+        state.duplexEnabled = nextDuplex;
+        if (nextDuplex) {
+          stopHandsFreeMic();
+          if (state.micEnabled && !next.meeting_silent) {
+            void startLiveDuplex();
+          }
+        } else {
+          stopLiveDuplex();
+          if (state.micEnabled && !next.meeting_silent) {
+            void startHandsFreeMic();
+          }
+        }
+      }
+      if (nextVision !== state.duplexScreenVision) {
+        state.duplexScreenVision = nextVision;
+        if (state.duplexWs && state.duplexWs.readyState === WebSocket.OPEN) {
+          try { state.duplexWs.send(JSON.stringify({ type: 'set_screen_vision', enabled: nextVision })); } catch {}
+        }
       }
       syncMicMute();
 
       if (triggerSideEffects) {
+        const duplexOwnsVoice = state.duplexConnected;
         if (next.last_reply?.id && next.last_reply.id !== state.lastSpokenReplyId) {
           state.lastSpokenReplyId = next.last_reply.id;
           const isMobileReply = next.last_reply.source === 'mobile_pwa';
-          if (!isMobileReply) {
+          if (!isMobileReply && !duplexOwnsVoice) {
             triggerShockwave(1.0);
             if (next.last_reply.should_speak && !next.meeting_silent) {
               void speakChinese(next.last_reply.text, next.settings, { priority: 'final' });
@@ -2266,12 +3052,14 @@
         const topBrief = (next.briefings || [])[0];
         if (topBrief?.id && topBrief.id !== state.lastSpokenBriefId) {
           state.lastSpokenBriefId = topBrief.id;
-          triggerShockwave(0.8);
-          if (topBrief.should_speak && !next.meeting_silent) {
-            void speakChinese(topBrief.spoken_text || topBrief.summary, next.settings, { priority: 'final' });
+          if (!duplexOwnsVoice) {
+            triggerShockwave(0.8);
+            if (topBrief.should_speak && !next.meeting_silent) {
+              void speakChinese(topBrief.spoken_text || topBrief.summary, next.settings, { priority: 'final' });
+            }
           }
         }
-        if (next.steward_busy && next.progress_cue) {
+        if (next.steward_busy && next.progress_cue && !duplexOwnsVoice) {
           handleProgressCue(next.progress_cue, next.settings);
         }
       } else {
@@ -2316,6 +3104,17 @@
       el.micToggleBtn.classList.toggle('is-muted', !state.micEnabled);
       el.micOnSvg.classList.toggle('hidden', !state.micEnabled);
       el.micOffSvg.classList.toggle('hidden', state.micEnabled);
+      if (el.duplexToggleBtn) {
+        el.duplexToggleBtn.classList.toggle('is-duplex-on', state.duplexEnabled);
+        el.duplexToggleLabel.textContent = state.duplexEnabled
+          ? (state.duplexConnected ? '双全工 · 实时' : '双全工 · 连接中')
+          : '双全工';
+      }
+      if (el.duplexVisionBtn) {
+        el.duplexVisionBtn.classList.toggle('hidden', !state.duplexEnabled);
+        el.duplexVisionBtn.classList.toggle('is-live', state.duplexScreenVision);
+        el.duplexVisionBtn.classList.toggle('is-muted', !state.duplexScreenVision);
+      }
 
       const activeRealmId =
         live?.last_routed_realm_id ||
@@ -2364,7 +3163,9 @@
       state.hiddenKeepVoice = false;
       state.displayMode = 'fullscreen';
       el.stage.classList.remove('is-mini');
+      void clearGuideOverlay();
       stopHandsFreeMic();
+      stopLiveDuplex();
       void svc.Hide().catch(() => {});
     }
 
@@ -2499,9 +3300,39 @@
       void svc.FocusMain('/chat').catch(() => {});
     });
 
+    el.duplexToggleBtn?.addEventListener('click', () => {
+      const next = !state.duplexEnabled;
+      state.duplexEnabled = next;
+      if (next) {
+        stopHandsFreeMic();
+        if (state.micEnabled) void startLiveDuplex();
+      } else {
+        stopLiveDuplex();
+        if (state.micEnabled) void startHandsFreeMic();
+      }
+      render();
+      void apiJSON('/api/v1/concierge/settings', 'PUT', { live_duplex_enabled: next }).catch(() => {});
+    });
+
+    el.duplexVisionBtn?.addEventListener('click', () => {
+      const next = !state.duplexScreenVision;
+      state.duplexScreenVision = next;
+      if (state.duplexWs && state.duplexWs.readyState === WebSocket.OPEN) {
+        try { state.duplexWs.send(JSON.stringify({ type: 'set_screen_vision', enabled: next })); } catch {}
+      }
+      render();
+      void apiJSON('/api/v1/concierge/settings', 'PUT', { live_duplex_screen_vision: next }).catch(() => {});
+    });
+
     el.micToggleBtn.addEventListener('click', () => {
       state.micEnabled = !state.micEnabled;
-      if (state.micEnabled) {
+      if (state.duplexEnabled) {
+        if (state.micEnabled) {
+          void startLiveDuplex();
+        } else {
+          stopLiveDuplex();
+        }
+      } else if (state.micEnabled) {
         void startHandsFreeMic();
       } else {
         stopHandsFreeMic();
@@ -2539,6 +3370,7 @@
         // Keep hands-free mic & TTS alive during temporary desktop-control auto-yield OR explicit hidden voice-standby mode!
         if (!shouldKeepVoiceWhileHidden()) {
           stopHandsFreeMic();
+          stopLiveDuplex();
         }
       } else {
         // If re-opened externally (e.g. system tray), ensure local displayMode matches actual window dimensions.
@@ -2553,7 +3385,11 @@
         resizeCanvas();
         triggerShockwave(state.desktopYieldActive ? 0.55 : 1.0);
         ensureAnimationLoop();
-        if (state.micEnabled && !state.live?.meeting_silent && !state.micWs && !state.micStarting) {
+        if (state.duplexEnabled) {
+          if (state.micEnabled && !state.live?.meeting_silent && !state.duplexWs && !state.duplexStarting) {
+            void startLiveDuplex();
+          }
+        } else if (state.micEnabled && !state.live?.meeting_silent && !state.micWs && !state.micStarting) {
           void startHandsFreeMic();
         }
       }
@@ -2617,6 +3453,12 @@
               void applyAvatarDisplayMode(env.data, false);
             } else if (env?.type === 'desktop_control.overlay_yield' && env.data) {
               void handleDesktopOverlayYield(env.data);
+            } else if (env?.type === 'desktop_control.guide' && env.data) {
+              void handleDesktopGuideOverlay(env.data);
+            } else if (env?.type === 'desktop_control.user_aborted' && env.data) {
+              showAvatarToast(String(env.data.message || '桌面控制已暂停'));
+            } else if (env?.type === 'desktop_control.confirmation_required' && env.data) {
+              showAvatarToast(String(env.data.reason || '检测到高危操作，请确认后继续'));
             } else if (env?.type === 'approval.created' || env?.type === 'approval.resolved') {
               void hydrate();
             }
