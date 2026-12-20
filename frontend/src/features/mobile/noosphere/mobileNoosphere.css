@@ -196,6 +196,95 @@
 }
 
 /* Minimal Icon-Only Floating Controls */
+.mnoo-duplex-subtitle {
+  position: absolute;
+  left: 50%;
+  bottom: calc(146px + env(safe-area-inset-bottom, 0px));
+  transform: translateX(-50%);
+  z-index: 6;
+  max-width: min(88vw, 440px);
+  padding: 8px 14px;
+  border-radius: 14px;
+  border: 1px solid rgba(125, 211, 252, 0.24);
+  background: rgba(6, 15, 30, 0.82);
+  color: rgba(241, 245, 249, 0.96);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  font-size: 13px;
+  line-height: 1.45;
+  text-align: center;
+  pointer-events: none;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.42);
+}
+
+.mnoo-duplex-bar {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100px + env(safe-area-inset-bottom, 0px));
+  transform: translateX(-50%);
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.mnoo-duplex-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-block-size: 36px;
+  min-inline-size: 44px;
+  padding: 0 13px;
+  border-radius: 999px;
+  border: 1px solid rgba(125, 211, 252, 0.24);
+  background: rgba(8, 18, 34, 0.72);
+  color: rgba(226, 232, 240, 0.88);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  font-size: 12.5px;
+  font-weight: 560;
+  white-space: nowrap;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
+}
+
+@media (pointer: coarse) {
+  .mnoo-duplex-pill {
+    min-block-size: 42px;
+    padding: 0 15px;
+  }
+}
+
+.mnoo-duplex-pill:focus-visible {
+  outline: 2px solid #38bdf8;
+  outline-offset: 2px;
+}
+
+.mnoo-duplex-pill.is-duplex-on {
+  border-color: rgba(45, 212, 191, 0.72);
+  background: rgba(13, 148, 136, 0.28);
+  color: #ccfbf1;
+  box-shadow: 0 0 20px rgba(45, 212, 191, 0.28);
+}
+
+.mnoo-duplex-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #2dd4bf;
+  box-shadow: 0 0 10px rgba(45, 212, 191, 0.9);
+  flex-shrink: 0;
+}
+
+.mnoo-duplex-pill.is-vision-on {
+  border-color: rgba(56, 189, 248, 0.74);
+  background: rgba(14, 116, 144, 0.34);
+  color: #e0f2fe;
+  box-shadow: 0 0 18px rgba(56, 189, 248, 0.26);
+}
+
 .mnoo-holo-dock {
   position: absolute;
   left: 50%;

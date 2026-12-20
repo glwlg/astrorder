@@ -15,14 +15,18 @@ import (
 // Local Go runtime only. The chamber generation identifies the private session.
 // Never create a catalog session, spawn a CLI or pass an ambient tool registry.
 type privateRun struct {
-	Session    string `json:"session"`
+	Session    string `json:"session,omitempty"`
 	ID         string `json:"id"`
 	Generation int    `json:"generation"`
-	TopicID    string `json:"topic_id"`
+	TopicID    string `json:"topic_id,omitempty"`
+	Trigger    string `json:"trigger,omitempty"`
 	Started    int64  `json:"started_at"`
+	Finished   int64  `json:"finished_at,omitempty"`
 	Requests   int    `json:"requests"`
 	Tool       string `json:"tool,omitempty"`
 	State      string `json:"state"`
+	Summary    string `json:"summary,omitempty"`
+	BookID     string `json:"book_id,omitempty"`
 }
 
 type privateCall struct {
@@ -34,15 +38,38 @@ type privateCall struct {
 var errPrivateTool = errors.New("私人 Agent 工具未授权或参数无效")
 
 func (a *selfAttention) activeRun() *privateRun {
-	if len(a.Runs) > 0 && a.Runs[0].State == "running" {
+	if len(a.Runs) > 0 && a.Runs[0].State == "running" && a.Runs[0].Session != "" {
 		return &a.Runs[0]
 	}
 	return nil
 }
 
 func (a *selfAttention) endRun(state string) {
-	if run := a.activeRun(); run != nil {
-		run.State = state
+	if len(a.Runs) > 0 && a.Runs[0].State == "running" {
+		a.Runs[0].State = state
+	}
+}
+
+func (a *selfAttention) finishRun(state string, finished int64, summary, bookID, topicID string) {
+	if len(a.Runs) == 0 {
+		return
+	}
+	run := &a.Runs[0]
+	if run.State != "running" && run.State != state {
+		return
+	}
+	run.State = state
+	if finished > 0 {
+		run.Finished = finished
+	}
+	if s := trimRunes(strings.TrimSpace(summary), 160); s != "" {
+		run.Summary = s
+	}
+	if strings.TrimSpace(bookID) != "" {
+		run.BookID = strings.TrimSpace(bookID)
+	}
+	if run.TopicID == "" && strings.TrimSpace(topicID) != "" {
+		run.TopicID = strings.TrimSpace(topicID)
 	}
 }
 
@@ -50,18 +77,28 @@ func (a *selfAttention) endRun(state string) {
 // controller can stop the exact turn it saw start without awaiting HTTP.
 func (h *Handler) startSelfTurn(ctx context.Context, s *selfSession, idx int) (context.Context, context.CancelFunc) {
 	a := &s.attention
+	recorded := false
 	if idx >= 0 {
 		t := &a.Topics[idx]
 		if t.AgentSession == "" && a.Study && a.Limit >= 2 && t.Research && !t.NoStudy && t.Page == "" && t.PublicQuery == "" && t.SignalRef == "" {
 			t.AgentSession = rand.Text()
 		}
 		if t.AgentSession != "" {
-			run := privateRun{Session: t.AgentSession, ID: rand.Text(), Generation: s.Generation, TopicID: t.ID, Started: a.LastRun, Requests: 1, State: "running"}
+			run := privateRun{Session: t.AgentSession, ID: rand.Text(), Generation: s.Generation, TopicID: t.ID, Trigger: a.Trigger, Started: a.LastRun, Requests: 1, State: "running"}
 			if t.PublicQuery != "" {
 				run.Tool = "search"
 			}
-			a.Runs = append([]privateRun{run}, a.Runs[:min(len(a.Runs), 7)]...)
+			a.Runs = append([]privateRun{run}, a.Runs[:min(len(a.Runs), 11)]...)
+			recorded = true
 		}
+	}
+	if !recorded && a.isNativeAgent() && a.Running {
+		tid := ""
+		if idx >= 0 && idx < len(a.Topics) {
+			tid = a.Topics[idx].ID
+		}
+		run := privateRun{ID: rand.Text(), Generation: s.Generation, TopicID: tid, Trigger: a.Trigger, Started: a.LastRun, Requests: 1, State: "running"}
+		a.Runs = append([]privateRun{run}, a.Runs[:min(len(a.Runs), 11)]...)
 	}
 	timeout := selfTurnTimeout
 	if strings.TrimSpace(a.AgentID) != "" {

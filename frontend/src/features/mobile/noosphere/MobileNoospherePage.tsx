@@ -3,6 +3,7 @@ import {
   IconArrowLeft,
   IconArrowUpRight,
   IconCheck,
+  IconDeviceDesktop,
   IconLayoutGrid,
   IconMicrophone,
   IconMicrophoneOff,
@@ -10,6 +11,7 @@ import {
   IconSend,
   IconShieldCheck,
   IconShieldOff,
+  IconSparkles,
   IconX,
 } from '@tabler/icons-react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -27,8 +29,34 @@ import { realmAccentColor } from '../../noosphere/constellationLayout'
 import { buildLocalVoiceStreamUrl } from '../../chat/localVoiceStream'
 import { ChunkedTTSPlayer, splitTTSSentences } from '../../../utils/ttsPlayer'
 import { HolographicCoreCanvas, type HoloCoreMood } from './HolographicCoreCanvas'
-import { setIOSAudioKeepAlive, setIOSIdleTimerDisabled } from '../../../domain/iosBridge'
+import { acquireMicrophoneStream, setIOSAudioKeepAlive, setIOSIdleTimerDisabled } from '../../../domain/iosBridge'
 import './mobileNoosphere.css'
+
+const DUPLEX_TOOL_LABELS: Record<string, string> = {
+  guide_screen: '正在标注电脑屏幕指引…',
+  find_ui_element: '正在定位电脑界面元素…',
+  desktop_act: '正在安全操控电脑…',
+  list_todos: '正在查询个人与会议待办…',
+  create_todo: '正在记录待办…',
+  update_todo: '正在更新待办状态…',
+  list_meetings: '正在检索会议纪要…',
+  list_approvals: '正在查询待审批事项…',
+  resolve_approval: '正在处理审批操作…',
+  list_sessions: '正在查看星序会话与后台任务…',
+  send_to_session: '正在向指定会话发送指令…',
+  delegate_steward: '正在委派给识海总管…',
+  set_avatar_mode: '正在切换化身形态…',
+  query_noosphere: '正在检索识海记忆…',
+}
+
+function buildLiveDuplexWsUrl(token: string | null, screenVision: boolean): string {
+  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
+  const params = new URLSearchParams()
+  if (token) params.set('token', token)
+  params.set('screen_vision', screenVision ? '1' : '0')
+  params.set('client', 'mobile')
+  return `${proto}//${window.location.host}/ws/v1/live/duplex?${params.toString()}`
+}
 
 type MicState = 'idle' | 'starting' | 'live' | 'muted' | 'blocked' | 'unavailable'
 type SheetTab = 'cards' | 'radar'
@@ -141,9 +169,26 @@ export function MobileNoospherePage({ onExit, onOpenNoosphere }: MobileNoosphere
   const [rejectFlash, setRejectFlash] = useState(false)
   const [optimisticDismissedIds, setOptimisticDismissedIds] = useState<Record<string, boolean>>({})
   const [lastRejected, setLastRejected] = useState<{ score: number; reason: string; canEnroll: boolean } | null>(null)
+  const [duplexEnabled, setDuplexEnabled] = useState<boolean>(false)
+  const [duplexConnected, setDuplexConnected] = useState<boolean>(false)
+  const [duplexScreenVision, setDuplexScreenVision] = useState<boolean>(false)
+  const [duplexSubtitle, setDuplexSubtitle] = useState<string>('')
   const lastRejectToastAtRef = useRef(0)
   const rejectFlashTimerRef = useRef<number | null>(null)
   const gateEnabledRef = useRef(true)
+  const duplexEnabledRef = useRef(false)
+  const duplexConnectedRef = useRef(false)
+  const duplexScreenVisionRef = useRef(false)
+  const duplexUserToggledRef = useRef(false)
+  const duplexGenRef = useRef(0)
+  const duplexOutTextRef = useRef('')
+  const duplexSubtitleTimerRef = useRef<number | null>(null)
+  const duplexPlayNextTimeRef = useRef(0)
+  const duplexPlaySourcesRef = useRef<Set<AudioBufferSourceNode>>(new Set())
+  const duplexProactiveSpeakingRef = useRef(false)
+  const duplexProactiveQueueRef = useRef<Array<{ id: string; spokenText: string; subtitle: string }>>([])
+  const duplexProactiveDrainingRef = useRef(false)
+  const duplexProactiveSeenIdsRef = useRef<Set<string>>(new Set())
 
   const audioLevelRef = useRef(0)
   const wsRef = useRef<WebSocket | null>(null)
@@ -199,6 +244,28 @@ export function MobileNoospherePage({ onExit, onOpenNoosphere }: MobileNoosphere
     },
   })
 
+  const liveDuplexStatusQuery = useQuery({
+    queryKey: ['astrorder', 'live', 'duplex', 'status'],
+    queryFn: () =>
+      typeof api.getLiveDuplexStatus === 'function'
+        ? api.getLiveDuplexStatus()
+        : Promise.resolve({
+            ok: false,
+            ready: false,
+            key_source: '',
+            provider_id: '',
+            model: 'gemini-live-duplex-1',
+            voice: 'Fola',
+            thinking_level: 'medium',
+            screen_vision: false,
+            google_search: true,
+            available_models: [] as string[],
+            available_voices: [] as string[],
+          }),
+    staleTime: 30_000,
+    retry: false,
+  })
+
   const settingsRef = useRef(mobileStateQuery.data?.state?.settings)
   settingsRef.current = mobileStateQuery.data?.state?.settings
   const stewardBusyRef = useRef(false)
@@ -206,29 +273,131 @@ export function MobileNoospherePage({ onExit, onOpenNoosphere }: MobileNoosphere
   const meetingSilentRef = useRef(false)
   meetingSilentRef.current = Boolean(mobileStateQuery.data?.state?.meeting_silent)
 
-  useEffect(() => {
-    const cfg = mobileStateQuery.data?.state?.settings
-    if (cfg && typeof cfg.voiceprint_gate_enabled === 'boolean') {
-      gateEnabledRef.current = cfg.voiceprint_gate_enabled
-      setGateEnabled(cfg.voiceprint_gate_enabled)
+  const syncServerMute = useCallback(() => {
+    const ws = wsRef.current
+    if (!ws || ws.readyState !== WebSocket.OPEN) return
+    try {
+      if (duplexEnabledRef.current) {
+        const muteDuplex = mutedRef.current || duplexProactiveSpeakingRef.current
+        ws.send(JSON.stringify({ type: 'set_muted', muted: muteDuplex }))
+      } else {
+        const shouldMute = mutedRef.current || speakingOutRef.current
+        ws.send(JSON.stringify({ type: 'mute', muted: shouldMute }))
+      }
+    } catch {
+      // ignore send errors
     }
-  }, [mobileStateQuery.data?.state?.settings])
+  }, [])
+
+  const showDuplexCaption = useCallback((text: string, holdMs = 4500) => {
+    if (duplexSubtitleTimerRef.current) {
+      window.clearTimeout(duplexSubtitleTimerRef.current)
+      duplexSubtitleTimerRef.current = null
+    }
+    const clean = text.trim()
+    if (!clean) {
+      setDuplexSubtitle('')
+      return
+    }
+    setDuplexSubtitle(clean.length > 120 ? clean.slice(-120) : clean)
+    if (holdMs > 0) {
+      duplexSubtitleTimerRef.current = window.setTimeout(() => {
+        if (mountedRef.current) setDuplexSubtitle('')
+      }, holdMs)
+    }
+  }, [])
+
+  const ensureSharedAudioContext = useCallback((): AudioContext | null => {
+    try {
+      const AudioCtxCtor =
+        window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext
+      if (!AudioCtxCtor) return null
+      if (!audioCtxRef.current || audioCtxRef.current.state === 'closed') {
+        audioCtxRef.current = new AudioCtxCtor()
+        duplexPlayNextTimeRef.current = audioCtxRef.current.currentTime
+      }
+      if (audioCtxRef.current.state === 'suspended') {
+        void audioCtxRef.current.resume().catch(() => {})
+      }
+      return audioCtxRef.current
+    } catch {
+      return null
+    }
+  }, [])
+
+  const flushDuplexPlayback = useCallback(() => {
+    for (const src of duplexPlaySourcesRef.current) {
+      try {
+        src.stop()
+      } catch {
+        // ignore
+      }
+      try {
+        src.disconnect()
+      } catch {
+        // ignore
+      }
+    }
+    duplexPlaySourcesRef.current.clear()
+    if (audioCtxRef.current && audioCtxRef.current.state !== 'closed') {
+      duplexPlayNextTimeRef.current = audioCtxRef.current.currentTime
+    } else {
+      duplexPlayNextTimeRef.current = 0
+    }
+    if (!duplexProactiveSpeakingRef.current) {
+      speakingOutRef.current = false
+      setIsSpeakingOut(false)
+    }
+  }, [])
+
+  const resumeDuplexPlaybackCtx = useCallback(() => {
+    const ctx = audioCtxRef.current
+    if (ctx && ctx.state === 'suspended') {
+      void ctx.resume().catch(() => {})
+    }
+  }, [])
+
+  const enqueueDuplexPCM24k = useCallback(
+    (arrayBuffer: ArrayBuffer) => {
+      if (!arrayBuffer || arrayBuffer.byteLength < 2) return
+      try {
+        // Reuse the single shared AudioContext for both mic capture and 24kHz Gemini playback.
+        // Creating a second 24kHz AudioContext on iOS WKWebView disrupts MediaStream mic capture.
+        const ctx = ensureSharedAudioContext()
+        if (!ctx) return
+        const int16 = new Int16Array(arrayBuffer)
+        const audioBuf = ctx.createBuffer(1, int16.length, 24000)
+        const ch = audioBuf.getChannelData(0)
+        for (let i = 0; i < int16.length; i++) {
+          ch[i] = int16[i] / 32768.0
+        }
+        const src = ctx.createBufferSource()
+        src.buffer = audioBuf
+        src.connect(ctx.destination)
+        const startAt = Math.max(ctx.currentTime + 0.014, duplexPlayNextTimeRef.current)
+        duplexPlayNextTimeRef.current = startAt + audioBuf.duration
+        duplexPlaySourcesRef.current.add(src)
+        speakingOutRef.current = true
+        setIsSpeakingOut(true)
+        src.onended = () => {
+          duplexPlaySourcesRef.current.delete(src)
+          if (duplexPlaySourcesRef.current.size === 0 && !duplexProactiveSpeakingRef.current) {
+            speakingOutRef.current = false
+            if (mountedRef.current) setIsSpeakingOut(false)
+          }
+        }
+        src.start(startAt)
+      } catch {
+        // ignore playback scheduling errors
+      }
+    },
+    [ensureSharedAudioContext],
+  )
 
   const invalidateAll = useCallback(() => {
     void queryClient.invalidateQueries({ queryKey: ['astrorder', 'concierge'] })
     void queryClient.invalidateQueries({ queryKey: ['astrorder', 'noosphere'] })
   }, [queryClient])
-
-  const syncServerMute = useCallback(() => {
-    const ws = wsRef.current
-    if (!ws || ws.readyState !== WebSocket.OPEN) return
-    const shouldMute = mutedRef.current || speakingOutRef.current
-    try {
-      ws.send(JSON.stringify({ type: 'mute', muted: shouldMute }))
-    } catch {
-      // ignore send errors
-    }
-  }, [])
 
   const schedulePostTTSUnmute = useCallback(() => {
     if (unmuteTimerRef.current) window.clearTimeout(unmuteTimerRef.current)
@@ -244,9 +413,13 @@ export function MobileNoospherePage({ onExit, onOpenNoosphere }: MobileNoosphere
     }
     finalSpeakSeqRef.current += 1
     finalSpeakPendingRef.current = false
-    speakingOutRef.current = false
+    duplexProactiveSpeakingRef.current = false
+    duplexProactiveQueueRef.current = []
+    speakingOutRef.current = duplexPlaySourcesRef.current.size > 0
     setIsSynthesizingTTS(false)
-    setIsSpeakingOut(false)
+    if (duplexPlaySourcesRef.current.size === 0) {
+      setIsSpeakingOut(false)
+    }
     ttsPlayerRef.current?.stop()
     syncServerMute()
   }, [syncServerMute])
@@ -349,6 +522,7 @@ export function MobileNoospherePage({ onExit, onOpenNoosphere }: MobileNoosphere
 
   const handleProgressCue = useCallback(
     (rawCue: ConciergeProgressCue | null | undefined) => {
+      if (duplexConnectedRef.current) return
       if (!rawCue || typeof rawCue !== 'object') return
       const cueId = String(rawCue.id || '').trim()
       const cueText = String(rawCue.text || '').trim()
@@ -485,6 +659,10 @@ export function MobileNoospherePage({ onExit, onOpenNoosphere }: MobileNoosphere
       lastSpokenReplyIdRef.current = reply.id
       setLiveProgressText('')
 
+      if (duplexConnectedRef.current) {
+        if (!st?.steward_busy) setAwaitingReply(false)
+        return
+      }
       const shouldSpeakOnMobile =
         reply.source === 'mobile_pwa'
           ? Boolean(reply.mobile_should_speak ?? reply.should_speak)
@@ -602,17 +780,12 @@ export function MobileNoospherePage({ onExit, onOpenNoosphere }: MobileNoosphere
       }
       gainRef.current = null
     }
-    if (audioCtxRef.current) {
-      try {
-        void audioCtxRef.current.close()
-      } catch {
-        // ignore
-      }
-      audioCtxRef.current = null
-    }
     if (streamRef.current) {
       try {
-        streamRef.current.getTracks().forEach((t) => t.stop())
+        streamRef.current.getTracks().forEach((t) => {
+          t.onmute = null
+          t.stop()
+        })
       } catch {
         // ignore
       }
@@ -621,6 +794,14 @@ export function MobileNoospherePage({ onExit, onOpenNoosphere }: MobileNoosphere
   }, [])
 
   const stopLiveMic = useCallback(() => {
+    duplexGenRef.current += 1
+    duplexConnectedRef.current = false
+    setDuplexConnected(false)
+    duplexProactiveQueueRef.current = []
+    duplexProactiveSpeakingRef.current = false
+    duplexOutTextRef.current = ''
+    showDuplexCaption('', 0)
+    flushDuplexPlayback()
     setIsSpeakingIn(false)
     teardownAudioNodes()
     if (wsRef.current) {
@@ -637,7 +818,59 @@ export function MobileNoospherePage({ onExit, onOpenNoosphere }: MobileNoosphere
         // ignore
       }
     }
-  }, [teardownAudioNodes])
+  }, [flushDuplexPlayback, showDuplexCaption, teardownAudioNodes])
+
+  const drainDuplexProactiveQueue = useCallback(
+    async (expectedGen: number) => {
+      if (duplexProactiveDrainingRef.current) return
+      duplexProactiveDrainingRef.current = true
+      try {
+        while (duplexProactiveQueueRef.current.length > 0) {
+          if (
+            !mountedRef.current ||
+            expectedGen !== duplexGenRef.current ||
+            !duplexConnectedRef.current ||
+            meetingSilentRef.current
+          ) {
+            duplexProactiveQueueRef.current = []
+            break
+          }
+          const deadline = Date.now() + 6000
+          while (
+            Date.now() < deadline &&
+            mountedRef.current &&
+            expectedGen === duplexGenRef.current &&
+            duplexConnectedRef.current &&
+            (duplexPlaySourcesRef.current.size > 0 || finalSpeakPendingRef.current)
+          ) {
+            await new Promise((r) => window.setTimeout(r, 200))
+          }
+          if (
+            !mountedRef.current ||
+            expectedGen !== duplexGenRef.current ||
+            !duplexConnectedRef.current ||
+            meetingSilentRef.current
+          ) {
+            duplexProactiveQueueRef.current = []
+            break
+          }
+          const item = duplexProactiveQueueRef.current.shift()
+          if (!item?.spokenText) continue
+          duplexProactiveSpeakingRef.current = true
+          syncServerMute()
+          showDuplexCaption(item.subtitle || item.spokenText, 6500)
+          await speakReply(item.spokenText)
+          duplexProactiveSpeakingRef.current = false
+          schedulePostTTSUnmute()
+        }
+      } finally {
+        duplexProactiveDrainingRef.current = false
+        duplexProactiveSpeakingRef.current = false
+        syncServerMute()
+      }
+    },
+    [schedulePostTTSUnmute, showDuplexCaption, speakReply, syncServerMute],
+  )
 
   const startLiveMic = useCallback(async () => {
     if (!mountedRef.current || mutedRef.current) return
@@ -645,6 +878,7 @@ export function MobileNoospherePage({ onExit, onOpenNoosphere }: MobileNoosphere
       if (audioCtxRef.current?.state === 'suspended') {
         void audioCtxRef.current.resume().catch(() => {})
       }
+      resumeDuplexPlaybackCtx()
       return
     }
     if (!navigator.mediaDevices?.getUserMedia) {
@@ -652,10 +886,15 @@ export function MobileNoospherePage({ onExit, onOpenNoosphere }: MobileNoosphere
       return
     }
 
+    const useDuplex = duplexEnabledRef.current
+    const myGen = ++duplexGenRef.current
+    // Create/resume the shared AudioContext synchronously BEFORE any await so iOS WKWebView
+    // preserves the user-gesture unlock for both mic capture and 24kHz speaker playback.
+    const preUnlockedCtx = ensureSharedAudioContext()
     setMicState('starting')
     let serverErrored = false
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
+      const stream = await acquireMicrophoneStream({
         audio: {
           echoCancellation: true,
           noiseSuppression: true,
@@ -663,21 +902,29 @@ export function MobileNoospherePage({ onExit, onOpenNoosphere }: MobileNoosphere
           channelCount: 1,
         },
       })
-      if (!mountedRef.current || mutedRef.current) {
+      if (!mountedRef.current || mutedRef.current || myGen !== duplexGenRef.current) {
         stream.getTracks().forEach((t) => t.stop())
         return
       }
       streamRef.current = stream
+      const primaryTrack = stream.getAudioTracks?.()[0]
+      if (primaryTrack) {
+        primaryTrack.onmute = () => {
+          if (mountedRef.current && myGen === duplexGenRef.current && duplexConnectedRef.current) {
+            showDuplexCaption('手机麦克风被系统静音，请轻点语音球恢复收音', 5000)
+          }
+        }
+      }
 
-      const AudioCtxCtor =
-        window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext
-      const audioCtx = new AudioCtxCtor()
+      const audioCtx = preUnlockedCtx && preUnlockedCtx.state !== 'closed' ? preUnlockedCtx : ensureSharedAudioContext()
+      if (!audioCtx) {
+        throw new Error('当前环境不支持 Web Audio')
+      }
       if (audioCtx.state === 'suspended') {
         await audioCtx.resume().catch(() => {})
       }
-      audioCtxRef.current = audioCtx
       const src = audioCtx.createMediaStreamSource(stream)
-      const proc = audioCtx.createScriptProcessor(4096, 1, 1)
+      const proc = audioCtx.createScriptProcessor(2048, 1, 1)
       const silentSink = audioCtx.createGain()
       silentSink.gain.value = 0
       procRef.current = proc
@@ -699,26 +946,28 @@ export function MobileNoospherePage({ onExit, onOpenNoosphere }: MobileNoosphere
           // same-origin cookie may suffice
         }
       }
-      if (!mountedRef.current || mutedRef.current) {
+      if (!mountedRef.current || mutedRef.current || myGen !== duplexGenRef.current) {
         teardownAudioNodes()
         return
       }
 
       const cfg = settingsRef.current
-      const wsUrl = buildLocalVoiceStreamUrl(wsToken, {
-        mode: 'concierge',
-        capture: 'browser',
-        gate: cfg?.voiceprint_gate_enabled === false ? '0' : '1',
-        owner_profile_id: cfg?.owner_voiceprint_id || undefined,
-        owner_name: cfg?.owner_voiceprint_name || undefined,
-      })
+      const wsUrl = useDuplex
+        ? buildLiveDuplexWsUrl(wsToken, duplexScreenVisionRef.current)
+        : buildLocalVoiceStreamUrl(wsToken, {
+            mode: 'concierge',
+            capture: 'browser',
+            gate: cfg?.voiceprint_gate_enabled === false ? '0' : '1',
+            owner_profile_id: cfg?.owner_voiceprint_id || undefined,
+            owner_name: cfg?.owner_voiceprint_name || undefined,
+          })
 
       const ws = new WebSocket(wsUrl)
       ws.binaryType = 'arraybuffer'
       wsRef.current = ws
 
       ws.onopen = () => {
-        if (!mountedRef.current) return
+        if (!mountedRef.current || myGen !== duplexGenRef.current) return
         if (audioCtxRef.current?.state === 'suspended') {
           void audioCtxRef.current.resume().catch(() => {})
         }
@@ -726,8 +975,146 @@ export function MobileNoospherePage({ onExit, onOpenNoosphere }: MobileNoosphere
       }
 
       ws.onmessage = (ev) => {
+        if (myGen !== duplexGenRef.current) return
+        if (useDuplex && ev.data instanceof ArrayBuffer) {
+          enqueueDuplexPCM24k(ev.data)
+          return
+        }
         try {
           const msg = JSON.parse(String(ev.data || ''))
+          if (useDuplex) {
+            switch (msg.type) {
+              case 'ready': {
+                if (!mountedRef.current) return
+                duplexConnectedRef.current = true
+                setDuplexConnected(true)
+                setMicState('live')
+                const sv = Boolean(msg.screen_vision)
+                duplexScreenVisionRef.current = sv
+                setDuplexScreenVision(sv)
+                triggerPulse()
+                syncServerMute()
+                if (audioCtxRef.current?.state === 'suspended') {
+                  showDuplexCaption('请轻点一次语音球激活手机麦克风', 6000)
+                }
+                notifications.show({
+                  color: 'teal',
+                  autoClose: 2600,
+                  title: 'Gemini Live 双全工已连电脑',
+                  message: `音色 ${String(msg.voice || 'Fola')} · 可直接语音查星序或操控电脑`,
+                })
+                break
+              }
+              case 'barge_in':
+                flushDuplexPlayback()
+                duplexProactiveQueueRef.current = []
+                duplexOutTextRef.current = ''
+                triggerPulse()
+                break
+              case 'activity': {
+                const active = Boolean(msg.active)
+                setIsSpeakingIn(active)
+                if (active) triggerPulse()
+                break
+              }
+              case 'level': {
+                const rms = Number(msg.rms || 0)
+                if (rms > 0.006) {
+                  audioLevelRef.current = Math.min(1, Math.pow(rms * 6.8, 0.76))
+                }
+                break
+              }
+              case 'transcript_in': {
+                const text = String(msg.text || '').trim()
+                if (text) {
+                  showDuplexCaption(`你：${text}`, msg.final ? 3200 : 6000)
+                  if (msg.final) setLiveProgressText(`你：${text}`)
+                }
+                break
+              }
+              case 'transcript_out': {
+                const chunk = String(msg.text || '')
+                if (chunk) {
+                  duplexOutTextRef.current += chunk
+                  showDuplexCaption(duplexOutTextRef.current, 6000)
+                }
+                break
+              }
+              case 'turn_complete': {
+                const finalOut = duplexOutTextRef.current.trim()
+                if (finalOut) {
+                  showDuplexCaption(finalOut, 4000)
+                  setLiveProgressText(finalOut)
+                }
+                duplexOutTextRef.current = ''
+                break
+              }
+              case 'tool_start': {
+                const toolName = String(msg.name || '')
+                const label = DUPLEX_TOOL_LABELS[toolName] || `正在执行 ${toolName}…`
+                showDuplexCaption(label, 5000)
+                triggerPulse()
+                break
+              }
+              case 'screen_vision': {
+                const sv = Boolean(msg.enabled)
+                duplexScreenVisionRef.current = sv
+                setDuplexScreenVision(sv)
+                notifications.show({
+                  color: sv ? 'teal' : 'gray',
+                  autoClose: 2200,
+                  message: sv ? '已开启电脑实时看屏（自动涂黑隐私应用）' : '已关闭电脑实时看屏',
+                })
+                break
+              }
+              case 'proactive_update': {
+                const updId = String(msg.id || '').trim()
+                if (updId) {
+                  if (duplexProactiveSeenIdsRef.current.has(updId)) break
+                  duplexProactiveSeenIdsRef.current.add(updId)
+                }
+                const title = String(msg.title || '后台更新').trim()
+                const spoken = String(msg.spoken_text || msg.summary || title).trim()
+                const subtitle = `🔔 ${title}：${String(msg.summary || spoken).trim()}`
+                triggerPulse()
+                showDuplexCaption(subtitle, 6500)
+                setLiveProgressText(spoken)
+                notifications.show({
+                  color: msg.kind === 'approval_needed' ? 'amber' : 'teal',
+                  autoClose: 4500,
+                  title,
+                  message: String(msg.summary || spoken).slice(0, 80),
+                })
+                if (
+                  !msg.injected_to_model &&
+                  !meetingSilentRef.current &&
+                  settingsRef.current?.voice_policy !== 'muted' &&
+                  spoken
+                ) {
+                  duplexProactiveQueueRef.current.push({ id: updId, spokenText: spoken, subtitle })
+                  if (duplexProactiveQueueRef.current.length > 6) {
+                    duplexProactiveQueueRef.current.shift()
+                  }
+                  void drainDuplexProactiveQueue(myGen)
+                }
+                break
+              }
+              case 'reconnected':
+                notifications.show({ color: 'teal', autoClose: 2000, message: 'Gemini Live 会话已无感续接' })
+                break
+              case 'error': {
+                serverErrored = true
+                const detail = String(msg.message || 'Gemini Live 双全工连接失败')
+                notifications.show({ color: 'orange', autoClose: 5500, title: '双全工连接异常', message: detail })
+                mutedRef.current = true
+                stopLiveMic()
+                if (mountedRef.current) setMicState('blocked')
+                break
+              }
+            }
+            return
+          }
+
           if (msg.type === 'ready') {
             if (!mountedRef.current) return
             setMicState('live')
@@ -801,6 +1188,9 @@ export function MobileNoospherePage({ onExit, onOpenNoosphere }: MobileNoosphere
       ws.onclose = () => {
         if (wsRef.current === ws) {
           wsRef.current = null
+          duplexConnectedRef.current = false
+          setDuplexConnected(false)
+          flushDuplexPlayback()
           teardownAudioNodes()
         }
         setIsSpeakingIn(false)
@@ -820,7 +1210,10 @@ export function MobileNoospherePage({ onExit, onOpenNoosphere }: MobileNoosphere
       proc.onaudioprocess = (ev) => {
         if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return
         const ch0 = ev.inputBuffer.getChannelData(0)
-        if (!mutedRef.current && !speakingOutRef.current) {
+        const allowSend = useDuplex
+          ? !mutedRef.current && !duplexProactiveSpeakingRef.current
+          : !mutedRef.current && !speakingOutRef.current
+        if (allowSend) {
           const rms = computeFloat32RMS(ch0)
           if (rms > 0.008) {
             audioLevelRef.current = Math.min(1, Math.pow(rms * 6.5, 0.78))
@@ -837,13 +1230,58 @@ export function MobileNoospherePage({ onExit, onOpenNoosphere }: MobileNoosphere
       src.connect(proc)
       proc.connect(silentSink)
       silentSink.connect(audioCtx.destination)
-    } catch {
+    } catch (err) {
       stopLiveMic()
       if (mountedRef.current) {
         setMicState('blocked')
+        const msg = err instanceof Error ? err.message : ''
+        if (/audiosession|audio\s*capture/i.test(msg)) {
+          notifications.show({
+            color: 'orange',
+            autoClose: 4500,
+            title: '麦克风初始化未完成',
+            message: '请轻点一次语音球重新启动手机麦克风。',
+          })
+        }
       }
     }
-  }, [stopLiveMic, syncServerMute, teardownAudioNodes, triggerPulse])
+  }, [
+    drainDuplexProactiveQueue,
+    enqueueDuplexPCM24k,
+    ensureSharedAudioContext,
+    flushDuplexPlayback,
+    resumeDuplexPlaybackCtx,
+    showDuplexCaption,
+    stopLiveMic,
+    syncServerMute,
+    teardownAudioNodes,
+    triggerPulse,
+  ])
+
+  // Sync voiceprint gate + Gemini Live Duplex settings from backend Concierge config
+  useEffect(() => {
+    const cfg = mobileStateQuery.data?.state?.settings
+    if (!cfg) return
+    if (typeof cfg.voiceprint_gate_enabled === 'boolean') {
+      gateEnabledRef.current = cfg.voiceprint_gate_enabled
+      setGateEnabled(cfg.voiceprint_gate_enabled)
+    }
+    if (typeof cfg.live_duplex_screen_vision === 'boolean') {
+      duplexScreenVisionRef.current = cfg.live_duplex_screen_vision
+      setDuplexScreenVision(cfg.live_duplex_screen_vision)
+    }
+    if (!duplexUserToggledRef.current && typeof cfg.live_duplex_enabled === 'boolean') {
+      const nextDuplex = cfg.live_duplex_enabled
+      if (nextDuplex !== duplexEnabledRef.current) {
+        duplexEnabledRef.current = nextDuplex
+        setDuplexEnabled(nextDuplex)
+        if (!mutedRef.current) {
+          stopLiveMic()
+          void startLiveMic()
+        }
+      }
+    }
+  }, [mobileStateQuery.data?.state?.settings, startLiveMic, stopLiveMic])
 
   // Sync mobile browser status bar / Dynamic Island color to dark obsidian while full-screen
   useEffect(() => {
@@ -855,23 +1293,13 @@ export function MobileNoospherePage({ onExit, onOpenNoosphere }: MobileNoosphere
     }
   }, [])
 
-  // Keep iOS screen awake, audio session active, and Dynamic Island / Lock Screen Now Playing updated
+  // Keep iOS screen awake while voice session is active.
+  // IMPORTANT: Do NOT re-call setIOSAudioKeepAlive({ title }) on reactive state changes
+  // (like isSpeakingOut/duplexScreenVision) — re-running AVAudioSession.setCategory mid-capture
+  // interrupts WKWebView's active microphone track and can drop iOS into `.playback`.
   useEffect(() => {
     const keepAwake = micState === 'live' || micState === 'starting' || isSpeakingOut || awaitingReply
-    const subtitle =
-      micState === 'muted'
-        ? '已静音'
-        : isSpeakingOut
-          ? '识海正在播报回复'
-          : awaitingReply
-            ? '识海正在思考…'
-            : '实时语音聆听中'
     setIOSIdleTimerDisabled(keepAwake)
-    setIOSAudioKeepAlive(keepAwake, {
-      title: '星序 · 识海语音',
-      subtitle,
-      paused: micState === 'muted',
-    })
   }, [awaitingReply, isSpeakingOut, micState])
 
   useEffect(() => {
@@ -887,10 +1315,8 @@ export function MobileNoospherePage({ onExit, onOpenNoosphere }: MobileNoosphere
     void startLiveMic()
 
     const resumeAudioOnGesture = () => {
-      ttsPlayerRef.current?.unlock()
-      if (audioCtxRef.current?.state === 'suspended') {
-        void audioCtxRef.current.resume().catch(() => {})
-      }
+      const ctx = ensureSharedAudioContext()
+      ttsPlayerRef.current?.unlock(ctx)
     }
     const onVisibility = () => {
       if (document.visibilityState === 'hidden') {
@@ -915,10 +1341,19 @@ export function MobileNoospherePage({ onExit, onOpenNoosphere }: MobileNoosphere
       window.removeEventListener('pagehide', onPageHide)
       if (unmuteTimerRef.current) window.clearTimeout(unmuteTimerRef.current)
       if (rejectFlashTimerRef.current) window.clearTimeout(rejectFlashTimerRef.current)
+      if (duplexSubtitleTimerRef.current) window.clearTimeout(duplexSubtitleTimerRef.current)
+      if (audioCtxRef.current) {
+        try {
+          void audioCtxRef.current.close()
+        } catch {
+          // ignore
+        }
+        audioCtxRef.current = null
+      }
       if (holdRef.current.rafId !== null) window.cancelAnimationFrame(holdRef.current.rafId)
       onPageHide()
     }
-  }, [startLiveMic, stopLiveMic, stopTTS])
+  }, [ensureSharedAudioContext, startLiveMic, stopLiveMic, stopTTS])
 
   const cancelExitHold = useCallback(() => {
     if (holdRef.current.rafId !== null) {
@@ -948,27 +1383,24 @@ export function MobileNoospherePage({ onExit, onOpenNoosphere }: MobileNoosphere
 
   const handleSphereTap = useCallback(() => {
     triggerPulse()
-    ttsPlayerRef.current?.unlock()
-    if (audioCtxRef.current?.state === 'suspended') {
-      void audioCtxRef.current.resume().catch(() => {})
-    }
-    if (speakingOutRef.current) {
+    const ctx = ensureSharedAudioContext()
+    ttsPlayerRef.current?.unlock(ctx)
+    if (speakingOutRef.current || duplexPlaySourcesRef.current.size > 0) {
+      flushDuplexPlayback()
       stopTTS()
     }
     if (micState !== 'live' && micState !== 'starting') {
       mutedRef.current = false
       void startLiveMic()
     }
-  }, [micState, startLiveMic, stopTTS, triggerPulse])
+  }, [ensureSharedAudioContext, flushDuplexPlayback, micState, startLiveMic, stopTTS, triggerPulse])
 
   const handleSpherePointerDown = useCallback(
     (e: React.PointerEvent<HTMLButtonElement>) => {
       if (e.button !== 0 && e.pointerType === 'mouse') return
       cancelExitHold()
-      ttsPlayerRef.current?.unlock()
-      if (audioCtxRef.current?.state === 'suspended') {
-        void audioCtxRef.current.resume().catch(() => {})
-      }
+      const ctx = ensureSharedAudioContext()
+      ttsPlayerRef.current?.unlock(ctx)
       const now = performance.now()
       holdRef.current = {
         active: true,
@@ -995,7 +1427,7 @@ export function MobileNoospherePage({ onExit, onOpenNoosphere }: MobileNoosphere
       }
       holdRef.current.rafId = window.requestAnimationFrame(tick)
     },
-    [cancelExitHold, triggerExitFullscreen],
+    [cancelExitHold, ensureSharedAudioContext, triggerExitFullscreen],
   )
 
   const handleSpherePointerMove = useCallback(
@@ -1028,13 +1460,15 @@ export function MobileNoospherePage({ onExit, onOpenNoosphere }: MobileNoosphere
     if (micState === 'live' || micState === 'starting') {
       mutedRef.current = true
       stopLiveMic()
+      setIOSAudioKeepAlive(false)
       setMicState('muted')
       return
     }
     mutedRef.current = false
+    ensureSharedAudioContext()
     triggerPulse()
     void startLiveMic()
-  }, [micState, startLiveMic, stopLiveMic, triggerPulse])
+  }, [ensureSharedAudioContext, micState, startLiveMic, stopLiveMic, triggerPulse])
 
   // Allow Lock Screen / Dynamic Island / AirPods play-pause gestures to control Noosphere voice
   useEffect(() => {
@@ -1072,6 +1506,54 @@ export function MobileNoospherePage({ onExit, onOpenNoosphere }: MobileNoosphere
       autoClose: 2200,
       message: next ? '已开启本人声纹过滤（仅识别你的声音）' : '已切换自由收音模式（戴耳机/户外直接识别）',
     })
+  }, [triggerPulse])
+
+  const toggleDuplexMode = useCallback(() => {
+    const next = !duplexEnabledRef.current
+    if (next && liveDuplexStatusQuery.data && liveDuplexStatusQuery.data.ok && !liveDuplexStatusQuery.data.ready) {
+      notifications.show({
+        color: 'amber',
+        autoClose: 4500,
+        title: '尚未配置 Google AI Studio API Key',
+        message: '请先在「识海 → 语音与助手设置」中填写并保存 Gemini API Key 后再开启双全工。',
+      })
+      return
+    }
+    duplexUserToggledRef.current = true
+    duplexEnabledRef.current = next
+    setDuplexEnabled(next)
+    if (next) {
+      mutedRef.current = false
+    }
+    triggerPulse()
+    const ctx = ensureSharedAudioContext()
+    ttsPlayerRef.current?.unlock(ctx)
+    if (typeof api.updateConciergeSettings === 'function') {
+      void api.updateConciergeSettings({ live_duplex_enabled: next }).catch(() => {})
+    }
+    stopLiveMic()
+    stopTTS()
+    if (!mutedRef.current) {
+      void startLiveMic()
+    }
+  }, [ensureSharedAudioContext, liveDuplexStatusQuery.data, startLiveMic, stopLiveMic, stopTTS, triggerPulse])
+
+  const toggleDuplexScreenVision = useCallback(() => {
+    const next = !duplexScreenVisionRef.current
+    duplexScreenVisionRef.current = next
+    setDuplexScreenVision(next)
+    triggerPulse()
+    const ws = wsRef.current
+    if (duplexEnabledRef.current && ws && ws.readyState === WebSocket.OPEN) {
+      try {
+        ws.send(JSON.stringify({ type: 'set_screen_vision', enabled: next }))
+      } catch {
+        // ignore
+      }
+    }
+    if (typeof api.updateConciergeSettings === 'function') {
+      void api.updateConciergeSettings({ live_duplex_screen_vision: next }).catch(() => {})
+    }
   }, [triggerPulse])
 
   const enrollLastVoiceprint = useCallback(() => {
@@ -1260,6 +1742,36 @@ export function MobileNoospherePage({ onExit, onOpenNoosphere }: MobileNoosphere
           </svg>
         </div>
       )}
+
+      {/* Live Duplex Subtitle & Quick PC-Control Toggles */}
+      {duplexSubtitle && (
+        <div className="mnoo-duplex-subtitle" aria-hidden="true">
+          {duplexSubtitle}
+        </div>
+      )}
+      <div className="mnoo-duplex-bar" role="group" aria-label="双全工语音与电脑看屏">
+        <button
+          type="button"
+          className={`mnoo-duplex-pill${duplexEnabled ? ' is-duplex-on' : ''}${duplexConnected ? ' is-duplex-live' : ''}`}
+          aria-pressed={duplexEnabled}
+          onClick={toggleDuplexMode}
+        >
+          <IconSparkles size={14} aria-hidden="true" />
+          <span>{duplexEnabled && !duplexConnected ? '双全工连接中' : '双全工'}</span>
+          {duplexConnected && <span className="mnoo-duplex-dot" aria-hidden="true" />}
+        </button>
+        {duplexEnabled && (
+          <button
+            type="button"
+            className={`mnoo-duplex-pill${duplexScreenVision ? ' is-vision-on' : ''}`}
+            aria-pressed={duplexScreenVision}
+            onClick={toggleDuplexScreenVision}
+          >
+            <IconDeviceDesktop size={14} aria-hidden="true" />
+            <span>电脑看屏</span>
+          </button>
+        )}
+      </div>
 
       {/* Minimal Icon-Only Floating Controls (Zero Text Clutter) */}
       <div className="mnoo-holo-dock" role="toolbar" aria-label="语音控制">
@@ -1488,7 +2000,7 @@ export function MobileNoospherePage({ onExit, onOpenNoosphere }: MobileNoosphere
                     className="mnoo-dark-form"
                     onSubmit={(e) => {
                       e.preventDefault()
-                      ttsPlayerRef.current?.unlock()
+                      ttsPlayerRef.current?.unlock(ensureSharedAudioContext())
                       if (textDraft.trim()) {
                         sendUtteranceMutation.mutate({
                           text: textDraft.trim(),

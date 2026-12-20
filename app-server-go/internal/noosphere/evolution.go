@@ -228,7 +228,33 @@ func (s *selfSession) mindstream(realm string, now int64) map[string]any {
 			released = append(released, v)
 		}
 	}
-	return map[string]any{"revision": s.Revision, "enabled": a.Enabled && !s.Paused && !s.scopeLost, "topics": topics, "released": released}
+	visibleTopics := map[string]bool{}
+	for _, item := range topics {
+		if id, _ := item["id"].(string); id != "" {
+			visibleTopics[id] = true
+		}
+	}
+	runs := []privateRun{}
+	if !s.scopeLost {
+		for _, run := range a.Runs {
+			if run.TopicID == "" && realm == "" {
+				runs = append(runs, run)
+			} else if run.TopicID != "" && visibleTopics[run.TopicID] {
+				runs = append(runs, run)
+			}
+		}
+	}
+	return map[string]any{
+		"revision": s.Revision,
+		"enabled":  a.Enabled && !s.Paused && !s.scopeLost,
+		"running":  a.Running,
+		"last_run": a.LastRun,
+		"trigger":  a.Trigger,
+		"status":   a.Status,
+		"runs":     runs,
+		"topics":   topics,
+		"released": released,
+	}
 }
 
 func (a *selfAttention) archiveTopic(t selfTopic, now int64, faded bool) {

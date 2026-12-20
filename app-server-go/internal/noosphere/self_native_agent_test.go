@@ -507,3 +507,125 @@ func TestSelfNativeDigitalTwinUpgrades(t *testing.T) {
 		t.Fatalf("expected scopeLost=true and strict/high realms removed on non-self-hosted model, got scopeLost=%v sources=%+v", s.scopeLost, s.Sources)
 	}
 }
+
+func TestSelfNativeRevisitRunsImmediatelyAndRecordsStudyRun(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(t.TempDir() + "/test.sqlite3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	if _, err := st.UpsertAgent(ctx, map[string]any{
+		"id": "local-hermes", "name": "WSL · Hermes", "kind": "hermes", "connection_id": "local",
+		"status": "ready", "capabilities": map[string]any{}, "control_state": "owned",
+		"updated_at": time.Now().UTC().Format(time.RFC3339),
+	}); err != nil {
+		t.Fatalf("upsert agent: %v", err)
+	}
+	now := time.Date(2026, 12, 18, 14, 0, 0, 0, time.Local)
+	h := NewHandler(Options{Store: st, DataDir: t.TempDir(), Now: func() time.Time { return now }})
+	h.SetSelfVoiceActive(func() bool { return false })
+	if _, err := h.repo.SaveIdentity(ctx, Identity{OwnerName: "陆远", Tagline: "架构师"}); err != nil {
+		t.Fatal(err)
+	}
+
+	var gotPrompt string
+	done := make(chan struct{}, 2)
+	h.SetSelfNativeAgent(
+		func(_ context.Context, req SelfNativeTurnRequest) (SelfNativeTurnResult, error) {
+			gotPrompt = req.Prompt
+			select {
+			case done <- struct{}{}:
+			default:
+			}
+			// Omit work.limits intentionally to verify native fallback fills default limits instead of discarding.
+			return SelfNativeTurnResult{
+				SessionID: "native-revisit-1",
+				Content:   `{"topic":"论数字分身的自我学习能力","note":"已完成闭环学习机制拆解并归档研究笔记","work":{"kind":"note","method":"提出观察-实验-校准三层闭环自学习框架，结合书房沉淀与记忆校准。"},"revisit_hours":48}`,
+				Model:     "原生 Agent · WSL · Hermes",
+				Created:   true,
+			}, nil
+		},
+		func(_ context.Context, _, _ string) error { return nil },
+	)
+
+	rev := 0
+	if err := h.updateSelf(ctx, selfAction{Action: "initialize", Revision: &rev}); err != nil {
+		t.Fatalf("initialize: %v", err)
+	}
+	s, _ := h.repo.loadSelf(ctx)
+	rev = s.Revision
+	if err := h.updateSelf(ctx, selfAction{Action: "set_agent", Revision: &rev, AgentID: "local-hermes", ApprovalMode: "auto"}); err != nil {
+		t.Fatalf("set_agent: %v", err)
+	}
+	s, _ = h.repo.loadSelf(ctx)
+	_ = h.repo.selfEvidence(ctx, &s)
+	h.repo.selfModel(ctx, &s)
+	rev = s.Revision
+	if err := h.updateSelf(ctx, selfAction{Action: "enable", Revision: &rev, Preview: s.Preview, Limit: 10, Unmetered: true}); err != nil {
+		t.Fatalf("enable: %v", err)
+	}
+	s, _ = h.repo.loadSelf(ctx)
+	rev = s.Revision
+	if err := h.updateSelf(ctx, selfAction{Action: "allow_study", Revision: &rev}); err != nil {
+		t.Fatalf("allow_study: %v", err)
+	}
+	// Seed a deferred topic with unchanged=1 and future due date (like the user's stuck topic)
+	s, _ = h.repo.loadSelf(ctx)
+	rev = s.Revision
+	if err := h.updateSelf(ctx, selfAction{Action: "remember", Revision: &rev, Topic: "论数字分身的自我学习能力", Hours: 168}); err != nil {
+		t.Fatalf("remember: %v", err)
+	}
+	s, _ = h.repo.loadSelf(ctx)
+	tid := s.attention.Topics[0].ID
+	rev = s.Revision
+	// Click "继续思考" (revisit) -> must run immediately, set Research=true, save study book, record completed run with book_id
+	if err := h.updateSelf(ctx, selfAction{Action: "revisit", Revision: &rev, TopicID: tid}); err != nil {
+		t.Fatalf("revisit: %v", err)
+	}
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("expected revisit in native mode to trigger immediate execution")
+	}
+	h.selfMu.Lock()
+	h.selfMu.Unlock()
+
+	if !strings.Contains(gotPrompt, `"user_requested":true`) {
+		t.Fatalf("expected user_requested:true in revisit prompt, got: %s", gotPrompt)
+	}
+	s, _ = h.repo.loadSelf(ctx)
+	if len(s.attention.Shelf) != 1 {
+		t.Fatalf("expected 1 study artifact in shelf, got %d (status=%s)", len(s.attention.Shelf), s.attention.Status)
+	}
+	if len(s.attention.Runs) == 0 || s.attention.Runs[0].State != "completed" || s.attention.Runs[0].BookID != s.attention.Shelf[0].ID || s.attention.Runs[0].Summary == "" {
+		t.Fatalf("expected completed run audit with book_id & summary, got %+v", s.attention.Runs)
+	}
+	flow := s.mindstream("", now.Unix())
+	runs, _ := flow["runs"].([]privateRun)
+	if len(runs) == 0 || runs[0].BookID != s.attention.Shelf[0].ID {
+		t.Fatalf("expected mindstream to expose topic runs with book_id, got %+v", flow["runs"])
+	}
+
+	// Explicit {"silent":true} contract must stay silent without creating a bogus status card
+	h.SetSelfNativeAgent(
+		func(_ context.Context, _ SelfNativeTurnRequest) (SelfNativeTurnResult, error) {
+			return SelfNativeTurnResult{SessionID: "native-revisit-1", Content: `{"silent":true}`, Model: "原生 Agent · WSL · Hermes"}, nil
+		},
+		func(_ context.Context, _, _ string) error { return nil },
+	)
+	now = now.Add(2 * time.Hour)
+	s, _ = h.repo.loadSelf(ctx)
+	s.attention.Remaining = 0
+	s.attention.Rate = 1
+	if err := h.repo.saveSelf(ctx, &s, false); err != nil {
+		t.Fatalf("seed mood: %v", err)
+	}
+	if err := h.tickSelf(ctx, now); err != nil {
+		t.Fatalf("silent mood tick: %v", err)
+	}
+	s, _ = h.repo.loadSelf(ctx)
+	if len(s.attention.Topics) != 1 || s.attention.Status != "本轮保持静默" {
+		t.Fatalf("expected silent turn to keep topic count=1 and status=本轮保持静默, got topics=%d status=%q", len(s.attention.Topics), s.attention.Status)
+	}
+}

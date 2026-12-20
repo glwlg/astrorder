@@ -841,7 +841,7 @@ func (h *Handler) updateSelf(ctx context.Context, in selfAction) (err error) {
 		if err := r.changeAttention(ctx, &s, in); err != nil {
 			return err
 		}
-		if in.Action == "remember" && (in.Immediate || in.Hours == 0) && s.attention.Enabled && !s.Paused {
+		if ((in.Action == "remember" && (in.Immediate || in.Hours == 0)) || (in.Action == "revisit" && s.attention.isNativeAgent())) && s.attention.Enabled && !s.Paused {
 			if err := r.saveSelf(ctx, &s, false); err != nil {
 				return err
 			}

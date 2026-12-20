@@ -235,6 +235,7 @@ func (r *Repository) finishStudy(ctx context.Context, s *selfSession, out selfTh
 	a := &s.attention
 	stop := func(reason string) error {
 		a.Status = reason
+		a.finishRun("discarded", now.Unix(), reason, "", "")
 		if idx >= 0 {
 			a.Topics[idx].Due = now.Add(24 * time.Hour).Unix()
 		}
@@ -264,6 +265,9 @@ func (r *Repository) finishStudy(ctx context.Context, s *selfSession, out selfTh
 	check, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
 	defer cancel()
 	nativeAgent := strings.TrimSpace(a.AgentID) != ""
+	if nativeAgent && strings.TrimSpace(out.Work.Limits) == "" {
+		out.Work.Limits = "待结合后续实践检验"
+	}
 	status, results, err := out.Work.verify(check, a.Experiments, nativeAgent)
 	if err != nil {
 		return stop("成果格式无效或超时，未保存")
@@ -292,6 +296,7 @@ func (r *Repository) finishStudy(ctx context.Context, s *selfSession, out selfTh
 	}
 	t := a.apply(out, idx, now.Unix())
 	if t == nil {
+		a.finishRun("discarded", now.Unix(), a.Status, "", "")
 		return r.saveSelf(ctx, s, false)
 	}
 	t.Research = true
@@ -327,6 +332,7 @@ func (r *Repository) finishStudy(ctx context.Context, s *selfSession, out selfTh
 	}
 	a.Shelf = append([]studyRef{b}, a.Shelf...)
 	a.Status = "已收入书房 · " + status
+	a.finishRun("completed", now.Unix(), a.Status, b.ID, t.ID)
 	if err := r.saveSelf(ctx, s, false); err != nil {
 		// A pause or revocation won the revision race. Only remove this turn's
 		// uncommitted file, never a workspace or a user-provided path.

@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { api, type ConciergeProgressCue } from '../../../api/client'
 import { ChunkedTTSPlayer } from '../../../utils/ttsPlayer'
 import { MobileNoospherePage } from './MobileNoospherePage'
+import { acquireMicrophoneStream } from '../../../domain/iosBridge'
 
 afterEach(() => {
   cleanup()
@@ -779,5 +780,179 @@ describe('MobileNoospherePage (Full-Screen Holographic Sphere PWA)', () => {
     })
     window.dispatchEvent(new CustomEvent('astrorder:concierge-progress', { detail: fallbackCue }))
     expect(speakSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it('switches to Gemini Live Duplex mode over /ws/v1/live/duplex, toggles PC screen vision, and handles desktop tools & proactive updates', async () => {
+    vi.spyOn(api, 'getLiveDuplexStatus').mockResolvedValue({
+      ok: true,
+      ready: true,
+      key_source: 'concierge_key',
+      provider_id: '',
+      model: 'gemini-live-duplex-1',
+      voice: 'Fola',
+      thinking_level: 'medium',
+      screen_vision: false,
+      google_search: true,
+      available_models: ['gemini-live-duplex-1'],
+      available_voices: ['Fola'],
+    })
+    const updateSettingsSpy = vi.spyOn(api, 'updateConciergeSettings').mockResolvedValue({} as never)
+
+    const sockets: Array<{
+      url: string
+      sent: string[]
+      readyState: number
+      onopen: (() => void) | null
+      onmessage: ((ev: { data: unknown }) => void) | null
+      onclose: (() => void) | null
+      onerror: (() => void) | null
+      send: (d: unknown) => void
+      close: () => void
+    }> = []
+
+    class FakeWS {
+      static OPEN = 1
+      static CONNECTING = 0
+      url: string
+      binaryType = 'arraybuffer'
+      readyState = 1
+      sent: string[] = []
+      onopen: (() => void) | null = null
+      onmessage: ((ev: { data: unknown }) => void) | null = null
+      onclose: (() => void) | null = null
+      onerror: (() => void) | null = null
+      constructor(url: string) {
+        this.url = url
+        sockets.push(this)
+        setTimeout(() => this.onopen?.(), 0)
+      }
+      send(data: unknown) {
+        if (typeof data === 'string') this.sent.push(data)
+      }
+      close() {
+        this.readyState = 3
+        this.onclose?.()
+      }
+    }
+
+    vi.stubGlobal('WebSocket', FakeWS)
+    let audioCtxCount = 0
+    vi.stubGlobal(
+      'AudioContext',
+      class {
+        sampleRate = 48000
+        state = 'running'
+        currentTime = 0
+        destination = {}
+        constructor() {
+          audioCtxCount += 1
+        }
+        resume = vi.fn().mockResolvedValue(undefined)
+        close = vi.fn().mockResolvedValue(undefined)
+        createMediaStreamSource = () => ({ connect: vi.fn() })
+        createScriptProcessor = () => ({ connect: vi.fn(), disconnect: vi.fn(), onaudioprocess: null })
+        createGain = () => ({ gain: { value: 0 }, connect: vi.fn(), disconnect: vi.fn() })
+        createBuffer = () => ({ duration: 0.1, getChannelData: () => new Float32Array(16) })
+        createBufferSource = () => ({ buffer: null, connect: vi.fn(), disconnect: vi.fn(), start: vi.fn(), stop: vi.fn(), onended: null })
+      },
+    )
+    vi.stubGlobal(
+      'navigator',
+      Object.create(navigator, {
+        mediaDevices: {
+          value: {
+            getUserMedia: vi.fn().mockResolvedValue({
+              getTracks: () => [{ stop: vi.fn() }],
+            }),
+          },
+        },
+      }),
+    )
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={qc}>
+        <MantineProvider>
+          <MobileNoospherePage />
+        </MantineProvider>
+      </QueryClientProvider>,
+    )
+
+    const duplexBtn = await screen.findByRole('button', { name: '双全工' })
+    expect(duplexBtn).toHaveAttribute('aria-pressed', 'false')
+    fireEvent.click(duplexBtn)
+
+    await waitFor(() => {
+      expect(sockets.some((s) => s.url.includes('/ws/v1/live/duplex'))).toBe(true)
+    })
+    expect(updateSettingsSpy).toHaveBeenCalledWith({ live_duplex_enabled: true })
+
+    const duplexSocket = sockets.find((s) => s.url.includes('/ws/v1/live/duplex'))!
+    duplexSocket.onmessage?.({
+      data: JSON.stringify({ type: 'ready', voice: 'Fola', screen_vision: false }),
+    })
+
+    const visionBtn = await screen.findByRole('button', { name: '电脑看屏' })
+    expect(visionBtn).toHaveAttribute('aria-pressed', 'false')
+    fireEvent.click(visionBtn)
+    expect(duplexSocket.sent).toContain(JSON.stringify({ type: 'set_screen_vision', enabled: true }))
+
+    duplexSocket.onmessage?.({
+      data: new Int16Array([1000, -1000, 500, -500]).buffer,
+    })
+    // Must reuse the single shared AudioContext for both capture and 24kHz playback on iOS.
+    expect(audioCtxCount).toBe(1)
+
+    duplexSocket.onmessage?.({
+      data: JSON.stringify({ type: 'tool_start', call_id: 'c1', name: 'desktop_act' }),
+    })
+    expect(await screen.findByText('正在安全操控电脑…')).toBeInTheDocument()
+
+    duplexSocket.onmessage?.({
+      data: JSON.stringify({
+        type: 'proactive_update',
+        id: 'upd_1',
+        kind: 'job_completed',
+        title: '后台回归任务',
+        summary: '全部测试通过',
+        spoken_text: '后台回归任务已完成，全部测试通过。',
+        injected_to_model: true,
+      }),
+    })
+    expect(await screen.findByText(/后台回归任务：全部测试通过/)).toBeInTheDocument()
+  })
+
+  it('pre-activates iOS AVAudioSession and retries once on AudioSession category capture error', async () => {
+    const setAudioKeepAlive = vi.fn()
+    ;(window as unknown as { astrorderIOS?: unknown }).astrorderIOS = {
+      version: '1.0',
+      isNativeShell: true,
+      setAudioKeepAlive,
+    }
+    const fakeStream = { getTracks: () => [{ stop: vi.fn() }] } as unknown as MediaStream
+    const getUserMedia = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('AudioSession category is not compatible with audio capture.'))
+      .mockResolvedValueOnce(fakeStream)
+
+    vi.stubGlobal(
+      'navigator',
+      Object.create(navigator, {
+        mediaDevices: {
+          value: { getUserMedia },
+        },
+      }),
+    )
+
+    try {
+      const stream = await acquireMicrophoneStream({ audio: true }, { title: '星序 · 双全工语音' })
+      expect(stream).toBe(fakeStream)
+      // Must clear stale Now Playing silentPlayer first (false), activate plain .playAndRecord
+      // without title (true), and on AudioSession capture error release host session (false) to retry.
+      expect(setAudioKeepAlive.mock.calls).toEqual([[false], [true], [false]])
+      expect(getUserMedia).toHaveBeenCalledTimes(2)
+    } finally {
+      delete (window as unknown as { astrorderIOS?: unknown }).astrorderIOS
+    }
   })
 })

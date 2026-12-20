@@ -12,6 +12,25 @@ type Topic = SelfFlow['topics'][number]
 type TwinTab = 'flow' | SelfChamberSectionKey
 
 const date = (at: number) => new Date(at * 1000).toLocaleString()
+const formatDuration = (start?: number, end?: number) => {
+  if (!start || !end || end < start) return ''
+  const sec = Math.max(1, end - start)
+  if (sec < 60) return `${sec} 秒`
+  const min = Math.floor(sec / 60)
+  const rem = sec % 60
+  return rem ? `${min} 分 ${rem} 秒` : `${min} 分`
+}
+const runStateLabel = (state: string) => {
+  switch (state) {
+    case 'running': return '思考中'
+    case 'completed': return '已完成'
+    case 'failed': return '执行失败'
+    case 'discarded': return '已跳过'
+    case 'cancelled': return '已中止'
+    case 'uncertain': return '结果未知'
+    default: return state
+  }
+}
 const formatTokenCount = (n?: number) => {
   if (!n || n <= 0) return '0'
   if (n >= 100_000_000) {
@@ -75,7 +94,7 @@ export function Mindstream({ realm, onClearRealm }: { realm: string; onClearReal
     retry: false,
     gcTime: 0,
     refetchOnReconnect: 'always',
-    refetchInterval: 60_000,
+    refetchInterval: q => (q.state.data?.running || q.state.data?.topics?.some(t => t.urgent) ? 3_000 : 60_000),
   })
   const selfQuery = useQuery({
     queryKey: ['astrorder', 'noosphere', 'self'],
@@ -84,7 +103,7 @@ export function Mindstream({ realm, onClearRealm }: { realm: string; onClearReal
     retry: false,
     gcTime: 0,
     refetchOnReconnect: 'always',
-    refetchInterval: q => (q.state.data?.activity?.running ? 2_000 : false),
+    refetchInterval: q => (q.state.data?.activity?.running || query.data?.running ? 2_500 : false),
   })
   const update = useMutation({
     mutationFn: (input: NoosphereSelfAction) => api.updateSelfFlow(realm, input),
@@ -121,6 +140,11 @@ export function Mindstream({ realm, onClearRealm }: { realm: string; onClearReal
   const selfActivity = selfData?.activity
   const selfBooks = selfData?.books ?? []
   const selfSources = selfData?.sources ?? {}
+  const allRuns = state?.runs ?? selfActivity?.agent_runs ?? []
+  const isRunningNow = Boolean(state?.running || selfActivity?.running)
+  const lastRunAt = state?.last_run || selfActivity?.last_run || 0
+  const lastRunStatus = state?.status || selfActivity?.status || ''
+  const lastRunTrigger = state?.trigger || selfActivity?.trigger || ''
   const busy = query.isFetching || update.isPending || selfUpdate.isPending
   const sections: [Topic[], Topic[], Topic[]] = [[], [], []]
   for (const topic of state?.topics ?? []) sections[topic.draft ? 2 : topic.research ? 1 : 0].push(topic)
@@ -151,6 +175,10 @@ export function Mindstream({ realm, onClearRealm }: { realm: string; onClearReal
           const sourceLabel = t.research ? '研究课题' : t.user ? '你交代的' : t.follow ? '长期关注' : '自主想法'
           const selfTopic = selfActivity?.topics?.find(x => x.id === t.id)
           const linkedBook = selfBooks.find(b => (b.topic_id && b.topic_id === t.id) || b.title === t.title)
+          const topicRuns = allRuns.filter(r => r.topic_id === t.id)
+          const latestRun = topicRuns[0]
+          const topicRunning = Boolean(latestRun?.state === 'running' || (isRunningNow && t.urgent))
+          const latestDur = latestRun ? formatDuration(latestRun.started_at, latestRun.finished_at) : ''
           const hideLongStudyNote = Boolean(t.research && linkedBook)
           return (
             <article className="ns-entry-row" key={t.id}>
@@ -160,7 +188,14 @@ export function Mindstream({ realm, onClearRealm }: { realm: string; onClearReal
                   <div className="ns-pill-row">
                     <span className="ns-pill is-cobalt">{t.realm || '全局'}</span>
                     <span className={`ns-pill${t.research || t.draft ? ' is-orange' : ''}`}>{sourceLabel}</span>
-                    {linkedBook && (
+                    {topicRunning ? (
+                      <span className="ns-pill is-gold">思考中…</span>
+                    ) : latestRun ? (
+                      <span className={`ns-pill${latestRun.state === 'failed' || latestRun.state === 'uncertain' ? ' is-orange' : ''}`}>
+                        {runStateLabel(latestRun.state)}{latestDur ? ` · ${latestDur}` : ''}
+                      </span>
+                    ) : null}
+                    {linkedBook ? (
                       <button
                         type="button"
                         className="ns-gold-link"
@@ -170,7 +205,9 @@ export function Mindstream({ realm, onClearRealm }: { realm: string; onClearReal
                         书房成果：{linkedBook.status}
                         <IconArrowUpRight size={12} aria-hidden="true" />
                       </button>
-                    )}
+                    ) : latestRun?.state === 'completed' && !latestRun.book_id ? (
+                      <span className="ns-meta-time">本轮未写入书房</span>
+                    ) : null}
                   </div>
                   {!!t.checked_at && <span className="ns-meta-time">{date(t.checked_at)}</span>}
                 </div>
@@ -232,13 +269,36 @@ export function Mindstream({ realm, onClearRealm }: { realm: string; onClearReal
 
                 <details className="ns-disclosure">
                   <summary>
-                    <span>为什么想到这个？</span>
+                    <span>{topicRuns.length > 0 ? `执行记录与来源（${topicRuns.length} 次）` : '为什么想到这个？'}</span>
                     <IconChevronDown size={14} className="ns-disclosure-chevron" aria-hidden="true" />
                   </summary>
                   <div className="ns-disclosure-body">
                     <div>{t.origin || (t.user ? '你交代的惦记' : t.follow ? '你关注的话题' : '暂无触发记录')}{!!t.checked_at && ` · ${date(t.checked_at)}`}</div>
                     {t.basis && <div>依据：{t.basis}</div>}
                     {t.previous && <div>原判断：{t.previous}</div>}
+                    {topicRuns.length > 0 && (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 6, paddingTop: 6, borderTop: '1px solid var(--ns-hairline)' }}>
+                        {topicRuns.slice(0, 5).map(run => {
+                          const dur = formatDuration(run.started_at, run.finished_at)
+                          return (
+                            <div key={run.id} style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, fontSize: 12 }}>
+                              <span className="ns-meta-time">{date(run.started_at)}</span>
+                              {run.trigger && <span className="ns-pill">{run.trigger}</span>}
+                              <span className={`ns-pill${run.state === 'running' ? ' is-gold' : run.state === 'failed' ? ' is-orange' : ''}`}>
+                                {runStateLabel(run.state)}{dur ? ` · ${dur}` : ''}
+                              </span>
+                              {run.book_id && (
+                                <button type="button" className="ns-gold-link" style={{ fontSize: 12 }} onClick={() => openBookInStudy(run.book_id!)}>
+                                  看书房成果
+                                  <IconArrowUpRight size={11} aria-hidden="true" />
+                                </button>
+                              )}
+                              {run.summary && <span style={{ color: 'var(--ns-ink-mid)' }}>{run.summary}</span>}
+                            </div>
+                          )
+                        })}
+                      </div>
+                    )}
                   </div>
                 </details>
 
@@ -374,8 +434,14 @@ export function Mindstream({ realm, onClearRealm }: { realm: string; onClearReal
             ))}
           </div>
           {subTab === 'flow' && state && (
-            <span className="ns-meta-time">
-              {state.enabled ? '继续思考会安排复看，不立即发消息' : '自主思考未运行，复看安排仅保存'}
+            <span className="ns-meta-time" data-testid="ns-flow-run-status">
+              {isRunningNow
+                ? `正在思考（${lastRunTrigger || '推进中'}）…`
+                : lastRunAt && lastRunStatus
+                  ? `最近执行 ${date(lastRunAt)} · ${lastRunStatus}`
+                  : state.enabled
+                    ? (selfActivity?.agent_id ? '点击「继续思考」会立即唤醒分身深入推进并输出书房成果' : '继续思考会安排复看，不立即发消息')
+                    : '自主思考未运行，复看安排仅保存'}
             </span>
           )}
         </div>

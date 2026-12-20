@@ -349,6 +349,7 @@ export function NoospherePage() {
   const [capsulePreview, setCapsulePreview] = useState<NoosphereCapsuleResponse | null>(null)
   const [avatarModalOpen, setAvatarModalOpen] = useState(false)
   const [conciergeCommand, setConciergeCommand] = useState('')
+  const [liveDuplexKeyDraft, setLiveDuplexKeyDraft] = useState('')
   const [desktopAvatarOpen, setDesktopAvatarOpen] = useState<boolean | null>(null)
   const [bindProjectKey, setBindProjectKey] = useState('')
   const [bindAgentId, setBindAgentId] = useState('')
@@ -410,6 +411,13 @@ export function NoospherePage() {
     enabled: avatarPluginEnabled && avatarModalOpen,
     staleTime: 15_000,
   })
+
+  const liveDuplexStatusQuery = useQuery({
+    queryKey: ['astrorder', 'live', 'duplex-status'],
+    queryFn: () => api.getLiveDuplexStatus(),
+    enabled: avatarPluginEnabled && avatarModalOpen,
+    staleTime: 15_000,
+  })
   const [ttsPreviewing, setTtsPreviewing] = useState(false)
 
   const handleSwitchRealm = useCallback((nextRealmId: string) => {
@@ -466,6 +474,7 @@ export function NoospherePage() {
       api.updateConciergeSettings(patch),
     onSuccess: (res) => {
       queryClient.setQueryData(['astrorder', 'concierge', 'state'], res.state)
+      void queryClient.invalidateQueries({ queryKey: ['astrorder', 'live', 'duplex-status'] })
     },
     onError: (err: Error) => {
       notifications.show({ title: '更新识海助手配置失败', message: err.message, color: 'red' })
@@ -3304,6 +3313,158 @@ export function NoospherePage() {
                   </select>
                 </div>
               )}
+
+              {/* Gemini Live Duplex 1 Full-Duplex Audio-Visual Engine */}
+              <div
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 10,
+                  padding: '12px 14px',
+                  borderRadius: 12,
+                  border: '1px solid var(--noo-hairline)',
+                  background: 'var(--noo-surface-subtle)',
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 7, cursor: 'pointer', fontSize: 13, fontWeight: 650 }}>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(cfg?.live_duplex_enabled)}
+                      onChange={(e) => updateConciergeMutation.mutate({ live_duplex_enabled: e.target.checked })}
+                    />
+                    Gemini Live Duplex 1 双全工实时语音
+                  </label>
+                  <span
+                    style={{
+                      fontSize: 11.5,
+                      fontWeight: 600,
+                      padding: '2px 8px',
+                      borderRadius: 999,
+                      background: liveDuplexStatusQuery.data?.ready ? 'rgba(16, 185, 129, 0.14)' : 'rgba(245, 158, 11, 0.14)',
+                      color: liveDuplexStatusQuery.data?.ready ? '#059669' : '#d97706',
+                    }}
+                  >
+                    {liveDuplexStatusQuery.data?.ready
+                      ? `Key 已就绪${liveDuplexStatusQuery.data.key_source?.startsWith('ai_provider:') ? ` · 复用 ${liveDuplexStatusQuery.data.key_source.slice(12)}` : ''}`
+                      : '待配置 AI Studio Key'}
+                  </span>
+                </div>
+                <div style={{ fontSize: 12, color: 'var(--noo-ink-muted)', lineHeight: 1.5 }}>
+                  支持边听边说、自然插话打断（Barge-in）、后台思考调用屏幕指引（Guide）与星序总管委派；Key 仅存本机后端，绝不暴露到前端。
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 8 }}>
+                  <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11.5, color: 'var(--noo-ink-muted)' }}>
+                    模型
+                    <select
+                      className="noo-select"
+                      aria-label="Gemini Live 模型"
+                      value={cfg?.live_duplex_model || 'gemini-live-duplex-1'}
+                      onChange={(e) => updateConciergeMutation.mutate({ live_duplex_model: e.target.value })}
+                    >
+                      {(liveDuplexStatusQuery.data?.available_models || ['gemini-live-duplex-1', 'gemini-live-1']).map((m) => (
+                        <option key={m} value={m}>
+                          {m === 'gemini-live-duplex-1' ? 'gemini-live-duplex-1（双全工推荐）' : m}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11.5, color: 'var(--noo-ink-muted)' }}>
+                    音色（Voice）
+                    <select
+                      className="noo-select"
+                      aria-label="Gemini Live 音色"
+                      value={cfg?.live_duplex_voice || 'Fola'}
+                      onChange={(e) => updateConciergeMutation.mutate({ live_duplex_voice: e.target.value })}
+                    >
+                      {(liveDuplexStatusQuery.data?.available_voices || ['Fola', 'Puck', 'Charon', 'Kore', 'Fenrir', 'Aoede', 'Leda', 'Orus', 'Zephyr']).map((v) => (
+                        <option key={v} value={v}>
+                          {v === 'Fola' ? 'Fola（默认）' : v}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11.5, color: 'var(--noo-ink-muted)' }}>
+                    后台思考档位
+                    <select
+                      className="noo-select"
+                      aria-label="Gemini Live 思考档位"
+                      value={cfg?.live_duplex_thinking_level || 'medium'}
+                      onChange={(e) => updateConciergeMutation.mutate({ live_duplex_thinking_level: e.target.value })}
+                    >
+                      <option value="low">Low（极速）</option>
+                      <option value="medium">Medium（均衡推荐）</option>
+                      <option value="high">High（深度推理）</option>
+                    </select>
+                  </label>
+                </div>
+
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 14, fontSize: 12 }}>
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(cfg?.live_duplex_screen_vision)}
+                      onChange={(e) => updateConciergeMutation.mutate({ live_duplex_screen_vision: e.target.checked })}
+                    />
+                    实时看屏（1fps 变化门控 + 自动涂黑敏感应用）
+                  </label>
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={cfg?.live_duplex_google_search ?? true}
+                      onChange={(e) => updateConciergeMutation.mutate({ live_duplex_google_search: e.target.checked })}
+                    />
+                    Google Search 实时联网
+                  </label>
+                </div>
+
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <input
+                    className="noo-input"
+                    type="password"
+                    autoComplete="off"
+                    style={{ flex: '1 1 210px', fontSize: 12.5 }}
+                    aria-label="Google AI Studio API Key"
+                    placeholder={
+                      cfg?.live_duplex_api_key_set
+                        ? `已保存独立 Key（${cfg.live_duplex_masked_key || '****'}），输入新 Key 可覆盖`
+                        : '粘贴 Google AI Studio API Key（留空则自动复用模型设置中的 Gemini Key）'
+                    }
+                    value={liveDuplexKeyDraft}
+                    onChange={(e) => setLiveDuplexKeyDraft(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="noo-btn noo-btn-primary"
+                    disabled={!liveDuplexKeyDraft.trim() || updateConciergeMutation.isPending}
+                    onClick={() => {
+                      const key = liveDuplexKeyDraft.trim()
+                      if (!key) return
+                      updateConciergeMutation.mutate(
+                        { live_duplex_api_key: key },
+                        {
+                          onSuccess: () => {
+                            setLiveDuplexKeyDraft('')
+                            notifications.show({ title: '已保存 Gemini API Key', message: '全息化身已可启用双全工语音', color: 'teal' })
+                          },
+                        },
+                      )
+                    }}
+                  >
+                    保存 Key
+                  </button>
+                  {cfg?.live_duplex_api_key_set && (
+                    <button
+                      type="button"
+                      className="noo-btn"
+                      disabled={updateConciergeMutation.isPending}
+                      onClick={() => updateConciergeMutation.mutate({ clear_live_duplex_api_key: true })}
+                    >
+                      清除
+                    </button>
+                  )}
+                </div>
+              </div>
 
               <form
                 style={{ display: 'flex', gap: 8 }}

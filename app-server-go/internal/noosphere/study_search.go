@@ -55,8 +55,10 @@ func (r *Repository) checkSearchTerms(ctx context.Context, q string) error {
 		return err
 	}
 	for _, p := range projects {
-		if name, _ := p["project_name"].(string); matches(name) {
-			return ErrInvalidInput
+		for _, key := range []string{"name", "project_name"} {
+			if name, _ := p[key].(string); matches(name) {
+				return ErrInvalidInput
+			}
 		}
 	}
 	return nil
