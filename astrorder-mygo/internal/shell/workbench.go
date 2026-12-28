@@ -108,6 +108,8 @@ type Workbench struct {
 	trayRefreshFn       func()
 
 	sessionLoadSeq atomic.Uint64
+	quotaCacheMu   sync.Mutex
+	quotaFetchedAt map[string]time.Time
 }
 
 // NewWorkbench constructs a fully wired M2 Workbench bound to store, client, and collector.
@@ -1047,165 +1049,157 @@ func (w *Workbench) runLifecycle(ctx context.Context) {
 }
 
 func (w *Workbench) hydrateInitial(ctx context.Context) int64 {
-	reqCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	// Fast Critical Path:
+	// - Run Bootstrap + fast local SQLite metadata endpoints concurrently (NEVER wait on slow 8s+ GetModelQuota!).
+	// - The INSTANT Bootstrap finishes, immediately apply it, pick the active session, show the loading skeleton,
+	//   and fire loadSessionDetails(limit=50) without waiting for any other RPC!
+	reqCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 
 	var (
-		boot            api.BootstrapPayload
-		bootErr         error
-		prefs           api.WorkspacePreferences
-		prefsErr        error
-		glance          api.NoosphereGlance
-		glanceErr       error
-		quotaResp       api.ModelQuotaResponse
-		quotaErr        error
-		exts            []api.PluginSummary
-		extsErr         error
-		plugCfg         api.PluginSettingsView
-		plugCfgErr      error
-		integrations    []api.IntegrationItem
-		integrationsErr error
-		conciergeState  api.ConciergeLiveState
-		conciergeErr    error
-		openTodosCount  int
-		openTodosErr    error
-		openMeetActCnt  int
-		openMeetActErr  error
-		bots            []api.BotSummary
-		botsErr         error
-		realmID         string
-		nooMode         bool
+		realmID string
+		nooMode bool
 	)
-
 	w.store.Read(func(st *state.State) {
 		realmID = st.Noosphere.ActiveRealmID
 		nooMode = st.ActiveRoute == state.RouteNoosphere || (st.Noosphere.ActiveView != "" && st.Noosphere.ActiveView != "chat")
 	})
 
-	var wg sync.WaitGroup
-	wg.Add(11)
+	// Detached slow external quota call (never blocks initial render, messages, or WS connect).
 	go func() {
-		defer wg.Done()
-		boot, bootErr = w.client.Bootstrap(reqCtx)
+		qCtx, qCancel := context.WithTimeout(ctx, 12*time.Second)
+		defer qCancel()
+		if quotaResp, err := w.client.GetModelQuota(qCtx, "", ""); err == nil {
+			if sum := api.SummarizeQuota(&quotaResp); sum != nil && quotaResp.Model != "" {
+				w.store.SetModelQuota(quotaResp.Model, *sum)
+			}
+		}
 	}()
-	go func() {
-		defer wg.Done()
-		prefs, prefsErr = w.client.GetPreferences(reqCtx)
-	}()
-	go func() {
-		defer wg.Done()
-		glance, glanceErr = w.client.GetNoosphereGlance(reqCtx, realmID)
-	}()
-	go func() {
-		defer wg.Done()
-		quotaResp, quotaErr = w.client.GetModelQuota(reqCtx, "", "")
-	}()
-	go func() {
-		defer wg.Done()
-		exts, extsErr = w.client.ListExtensions(reqCtx)
-	}()
-	go func() {
-		defer wg.Done()
-		plugCfg, plugCfgErr = w.client.GetPluginSettings(reqCtx)
-	}()
-	go func() {
-		defer wg.Done()
-		integrations, integrationsErr = w.client.ListIntegrations(reqCtx)
-	}()
-	go func() {
-		defer wg.Done()
-		conciergeState, conciergeErr = w.client.GetConciergeState(reqCtx)
-	}()
-	go func() {
-		defer wg.Done()
-		_, openTodosCount, openTodosErr = w.client.ListTodos(reqCtx)
-	}()
-	go func() {
-		defer wg.Done()
-		_, openMeetActCnt, openMeetActErr = w.client.ListMeetingActionItems(reqCtx, "open")
-	}()
-	go func() {
-		defer wg.Done()
-		bots, botsErr = w.client.ListBots(reqCtx)
-	}()
-	wg.Wait()
 
-	if bootErr == nil {
+	var (
+		wg             sync.WaitGroup
+		todosCnt       int
+		todosErr       error
+		meetCnt        int
+		meetErr        error
+		bootApplied    atomic.Bool
+		sessionStarted atomic.Bool
+	)
+
+	wg.Add(10)
+	go func() {
+		defer wg.Done()
+		boot, err := w.client.Bootstrap(reqCtx)
+		if err != nil {
+			w.store.Update(func(st *state.State) {
+				st.Connected = false
+				st.ConnectionError = err.Error()
+			})
+			return
+		}
 		w.store.ApplyBootstrap(boot)
 		w.store.Update(func(st *state.State) {
 			st.Connected = true
 			st.ConnectionError = ""
 		})
-	} else {
-		w.store.Update(func(st *state.State) {
-			st.Connected = false
-			st.ConnectionError = bootErr.Error()
-		})
-	}
+		bootApplied.Store(true)
 
-	if prefsErr == nil {
-		w.store.ApplyPreferences(prefs)
-	}
-
-	if glanceErr == nil {
-		w.store.Update(func(st *state.State) {
-			st.Noosphere.Glance = glance
-			if glance.ActiveRealmID != "" && st.Noosphere.ActiveRealmID == "" {
-				st.Noosphere.ActiveRealmID = glance.ActiveRealmID
-			}
-		})
-	}
-
-	if quotaErr == nil {
-		if sum := api.SummarizeQuota(&quotaResp); sum != nil && quotaResp.Model != "" {
-			w.store.SetModelQuota(quotaResp.Model, *sum)
+		// Immediately select active session & start fetching messages (~50ms from cold start!).
+		agentID, sessionID := w.ensureActiveSession(reqCtx, nooMode, realmID)
+		if agentID != "" && sessionID != "" {
+			sessionStarted.Store(true)
+			w.markSessionLoadingIfUncached(agentID, sessionID)
+			go w.loadSessionDetails(ctx, agentID, sessionID)
 		}
-	}
-
-	if extsErr == nil && len(exts) > 0 {
-		w.store.SetPluginCatalog(exts)
-	}
-	if plugCfgErr == nil {
-		if len(plugCfg.Enabled) > 0 {
-			w.store.SetEnabledPlugins(plugCfg.Enabled)
+	}()
+	go func() {
+		defer wg.Done()
+		if prefs, err := w.client.GetPreferences(reqCtx); err == nil {
+			w.store.ApplyPreferences(prefs)
 		}
-		if officeKeys, officeWorkspaces, hasOfficeCfg := parseOfficeWorkspaceModeConfig(plugCfg.Configs); hasOfficeCfg {
+	}()
+	go func() {
+		defer wg.Done()
+		if glance, err := w.client.GetNoosphereGlance(reqCtx, realmID); err == nil {
 			w.store.Update(func(st *state.State) {
-				st.OfficeProjectKeys = officeKeys
-				st.OfficeProjectWorkspaces = officeWorkspaces
+				st.Noosphere.Glance = glance
+				if glance.ActiveRealmID != "" && st.Noosphere.ActiveRealmID == "" {
+					st.Noosphere.ActiveRealmID = glance.ActiveRealmID
+				}
 			})
 		}
-	}
-	if botsErr == nil {
-		w.store.Update(func(st *state.State) {
-			st.Bots = append([]api.BotSummary(nil), bots...)
-		})
-	}
-	if integrationsErr == nil {
-		w.store.SetIntegrations(integrations)
-	}
-	if conciergeErr == nil {
-		w.store.Update(func(st *state.State) {
-			st.Noosphere.ConciergeBound = conciergeState.BoundMode
-		})
-	}
-	if openTodosErr == nil || openMeetActErr == nil {
-		totalOpen := 0
-		if openTodosErr == nil && openTodosCount > 0 {
-			totalOpen += openTodosCount
+	}()
+	go func() {
+		defer wg.Done()
+		if exts, err := w.client.ListExtensions(reqCtx); err == nil && len(exts) > 0 {
+			w.store.SetPluginCatalog(exts)
 		}
-		if openMeetActErr == nil && openMeetActCnt > 0 {
-			totalOpen += openMeetActCnt
+	}()
+	go func() {
+		defer wg.Done()
+		if plugCfg, err := w.client.GetPluginSettings(reqCtx); err == nil {
+			if len(plugCfg.Enabled) > 0 {
+				w.store.SetEnabledPlugins(plugCfg.Enabled)
+			}
+			if officeKeys, officeWorkspaces, hasOfficeCfg := parseOfficeWorkspaceModeConfig(plugCfg.Configs); hasOfficeCfg {
+				w.store.Update(func(st *state.State) {
+					st.OfficeProjectKeys = officeKeys
+					st.OfficeProjectWorkspaces = officeWorkspaces
+				})
+			}
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		if integrations, err := w.client.ListIntegrations(reqCtx); err == nil {
+			w.store.SetIntegrations(integrations)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		if conciergeState, err := w.client.GetConciergeState(reqCtx); err == nil {
+			w.store.Update(func(st *state.State) {
+				st.Noosphere.ConciergeBound = conciergeState.BoundMode
+			})
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		_, todosCnt, todosErr = w.client.ListTodos(reqCtx)
+	}()
+	go func() {
+		defer wg.Done()
+		_, meetCnt, meetErr = w.client.ListMeetingActionItems(reqCtx, "open")
+	}()
+	go func() {
+		defer wg.Done()
+		if bots, err := w.client.ListBots(reqCtx); err == nil {
+			w.store.Update(func(st *state.State) {
+				st.Bots = append([]api.BotSummary(nil), bots...)
+			})
+		}
+	}()
+	wg.Wait()
+
+	if todosErr == nil || meetErr == nil {
+		totalOpen := 0
+		if todosErr == nil && todosCnt > 0 {
+			totalOpen += todosCnt
+		}
+		if meetErr == nil && meetCnt > 0 {
+			totalOpen += meetCnt
 		}
 		w.store.Update(func(st *state.State) {
 			st.PendingInboxCount = totalOpen
 		})
 	}
 
-	// Auto-select session if none is active yet (or active session disappeared).
-	agentID, sessionID := w.ensureActiveSession(reqCtx, nooMode, realmID)
-	if agentID != "" && sessionID != "" {
-		w.loadSessionDetails(ctx, agentID, sessionID)
+	if bootApplied.Load() && !sessionStarted.Load() {
+		agentID, sessionID := w.ensureActiveSession(reqCtx, nooMode, realmID)
+		if agentID != "" && sessionID != "" {
+			w.markSessionLoadingIfUncached(agentID, sessionID)
+			go w.loadSessionDetails(ctx, agentID, sessionID)
+		}
 	}
 
 	// Refresh active non-chat route cleanly if user navigated during bootstrap.
@@ -1219,6 +1213,17 @@ func (w *Workbench) hydrateInitial(ctx context.Context) int64 {
 		cursor = st.Cursor
 	})
 	return cursor
+}
+
+func (w *Workbench) markSessionLoadingIfUncached(agentID, sessionID string) {
+	key := api.ScopeKey(agentID, sessionID)
+	var alreadyLoaded bool
+	w.store.Read(func(st *state.State) {
+		alreadyLoaded = st.MessagesLoaded[key] || len(st.Messages[key]) > 0
+	})
+	if !alreadyLoaded {
+		w.store.SetMessagesLoading(agentID, sessionID, true)
+	}
 }
 
 func (w *Workbench) ensureActiveSession(ctx context.Context, noosphereMode bool, realmID string) (string, string) {
@@ -1284,20 +1289,28 @@ func (w *Workbench) SelectSession(agentID, sessionID string) {
 		return
 	}
 
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-		if wasUnread {
-			_, _ = w.client.MarkSessionRead(ctx, key, api.SessionReadMarker{
+	w.markSessionLoadingIfUncached(agentID, sessionID)
+
+	// Mark read in a separate fire-and-forget goroutine so it NEVER delays ListMessages!
+	if wasUnread {
+		go func() {
+			rCtx, rCancel := context.WithTimeout(context.Background(), 6*time.Second)
+			defer rCancel()
+			_, _ = w.client.MarkSessionRead(rCtx, key, api.SessionReadMarker{
 				NoticeKey: key,
 				Cursor:    cursor,
 			})
-		}
+		}()
+	}
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
 		w.loadSessionDetails(ctx, agentID, sessionID)
 	}()
 }
 
-// loadSessionDetails fetches messages, models, quotas, usage, git status, and draft shelf
+// loadSessionDetails fetches messages, models, active quota, usage, git status, and draft shelf
 // for the given session, ignoring stale responses if the user switched sessions mid-flight.
 func (w *Workbench) loadSessionDetails(parentCtx context.Context, agentID, sessionID string) {
 	if w.client == nil || agentID == "" || sessionID == "" {
@@ -1322,18 +1335,19 @@ func (w *Workbench) loadSessionDetails(parentCtx context.Context, agentID, sessi
 
 	var wg sync.WaitGroup
 
-	// 1. Transcript messages
+	// 1. Transcript messages (Priority #1: match WebView limit=50 for 2x faster first paint!)
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		msgs, nextCursor, err := w.client.ListMessages(ctx, sessionID, agentID, "", 100)
+		defer w.store.SetMessagesLoading(agentID, sessionID, false)
+		msgs, nextCursor, err := w.client.ListMessages(ctx, sessionID, agentID, "", 50)
 		if err != nil || w.sessionLoadSeq.Load() != seq {
 			return
 		}
 		w.store.SetMessages(agentID, sessionID, msgs, nextCursor)
 	}()
 
-	// 2. Models + current binding + Antigravity model quotas
+	// 2. Models + current binding (fetch active model quota at most once per 60s instead of 8 serial RPCs!)
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
@@ -1350,33 +1364,24 @@ func (w *Workbench) loadSessionDetails(parentCtx context.Context, agentID, sessi
 		}
 		w.store.SetSessionModels(choices, bindingPtr)
 
-		var groups []state.ModelGroup
+		// Refresh ONLY the active Antigravity model quota in the background (60s TTL cache).
+		var activeProvider, activeModel string
 		w.store.Read(func(st *state.State) {
-			groups = append([]state.ModelGroup(nil), st.Composer.ModelGroups...)
+			activeProvider = st.Composer.SelectedProvider
+			activeModel = st.Composer.SelectedModel
 		})
-		seenRoutes := make(map[string]bool)
-		var routes []string
-		for _, g := range groups {
-			if !state.IsAntigravityProvider(g.Provider) || g.DefaultVariant.Model == "" {
-				continue
-			}
-			route := g.Provider + "/" + g.DefaultVariant.Model
-			if seenRoutes[route] {
-				continue
-			}
-			seenRoutes[route] = true
-			routes = append(routes, route)
-			if len(routes) >= 8 {
-				break
-			}
-		}
-		for _, route := range routes {
-			mq, qErr := w.client.GetModelQuota(ctx, route, agentID)
-			if qErr != nil || w.sessionLoadSeq.Load() != seq {
-				continue
-			}
-			if sum := api.SummarizeQuota(&mq); sum != nil {
-				w.store.SetModelQuota(route, *sum)
+		if state.IsAntigravityProvider(activeProvider) && activeModel != "" {
+			route := activeProvider + "/" + activeModel
+			if w.shouldFetchQuota(route) {
+				go func(rt, aid string) {
+					qCtx, qCancel := context.WithTimeout(context.Background(), 8*time.Second)
+					defer qCancel()
+					if mq, qErr := w.client.GetModelQuota(qCtx, rt, aid); qErr == nil {
+						if sum := api.SummarizeQuota(&mq); sum != nil {
+							w.store.SetModelQuota(rt, *sum)
+						}
+					}
+				}(route, agentID)
 			}
 		}
 	}()
@@ -1444,6 +1449,19 @@ func (w *Workbench) loadSessionDetails(parentCtx context.Context, agentID, sessi
 	}()
 
 	wg.Wait()
+}
+
+func (w *Workbench) shouldFetchQuota(route string) bool {
+	w.quotaCacheMu.Lock()
+	defer w.quotaCacheMu.Unlock()
+	if w.quotaFetchedAt == nil {
+		w.quotaFetchedAt = make(map[string]time.Time)
+	}
+	if last, ok := w.quotaFetchedAt[route]; ok && time.Since(last) < 60*time.Second {
+		return false
+	}
+	w.quotaFetchedAt[route] = time.Now()
+	return true
 }
 
 // ReturnChatHome handles clicking "会话" in the Left NavRail while already inside a chat session

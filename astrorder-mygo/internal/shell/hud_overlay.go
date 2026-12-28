@@ -19,8 +19,8 @@ import (
 )
 
 const (
-	hudPanelWidth  = 640
-	hudPanelHeight = 500
+	hudPanelWidth  = 680
+	hudPanelHeight = 520
 )
 
 type hudCategory string
@@ -366,35 +366,33 @@ func (h *hudState) renderCard(c *ui.Context, pal theme.Palette, nativePanel bool
 	}
 
 	cardBg := pal.CardBg
-	if nativePanel && c.Vibrancy() {
-		if pal.Dark {
-			cardBg = ui.RGBA(24, 26, 31, 0.78)
-		} else {
-			cardBg = ui.RGBA(250, 249, 245, 0.84)
-		}
-	}
 
 	shadowCol := ui.RGBA(12, 14, 18, 0.34)
 	if pal.Dark {
 		shadowCol = ui.RGBA(0, 0, 0, 0.68)
 	}
 
-	cardW := float32(hudPanelWidth)
-	if winW, _ := c.Size(); winW > 0 && winW-48 < cardW {
-		cardW = max(320, winW-48)
-	}
-
 	card := ui.Column(c.Key("quick-hud-card")).
-		Width(cardW).
-		MaxHeight(520).
 		Radius(14).
 		Background(cardBg).
 		Border(1, pal.BorderStrong).
 		Clip().
 		Role(ui.RoleDialog).
 		Label("星序 · 快捷指挥")
-	if !nativePanel {
-		card.Shadow(0, 24, 56, -10, shadowCol)
+	if nativePanel {
+		card.Fill()
+	} else {
+		cardW := float32(hudPanelWidth)
+		cardH := float32(hudPanelHeight)
+		if winW, winH := c.Size(); winW > 0 {
+			if winW-48 < cardW {
+				cardW = max(360, winW-48)
+			}
+			if winH > 0 && winH-120 < cardH {
+				cardH = max(340, winH-120)
+			}
+		}
+		card.Width(cardW).Height(cardH).Shadow(0, 24, 56, -10, shadowCol)
 	}
 
 	// Overlay-level keyboard shortcuts when focus is outside TextInput
@@ -455,11 +453,15 @@ func (h *hudState) renderCard(c *ui.Context, pal theme.Palette, nativePanel bool
 				})
 
 			qDraft := query
-			inp := ui.TextInput(c.Key(fmt.Sprintf("quick-hud-input-%d", epoch)), &qDraft).
+			inp := ui.TextInputBase(c.Key(fmt.Sprintf("quick-hud-input-%d", epoch)), &qDraft).
 				Grow(1).
 				MinWidth(0).
 				AutoFocus().
-				Placeholder("搜索工作台、会话、项目、Bot、插件、会议、待决或打开经典版…").
+				Search().
+				FontSize(14.5).
+				TextColor(pal.Ink).
+				PlaceholderColor(pal.Subtle).
+				Placeholder("搜索会话、项目、Bot、插件或命令…").
 				Label("快捷指挥搜索").
 				OnTextKey(func(k ui.TextKey) bool {
 					if k.Mods != 0 {
@@ -595,10 +597,12 @@ func (h *hudState) renderCard(c *ui.Context, pal theme.Palette, nativePanel bool
 					SingleLine()
 			})
 
-		// 3. Scrollable Results List
+		// 3. Scrollable Results List (flex-fills cleanly between filter strip and pinned footer)
 		ui.Scroll(c.Key("quick-hud-results-scroll")).
 			FillWidth().
-			MaxHeight(346).
+			Grow(1).
+			MinHeight(0).
+			Clip().
 			Background(cardBg).
 			Children(func() {
 				ui.Column(c.Key("quick-hud-results-col")).

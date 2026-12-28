@@ -193,6 +193,8 @@ type State struct {
 	// Transcript & live execution state (all keyed by session scope key)
 	Messages            map[string][]api.Message
 	MessageNextCursor   map[string]string
+	MessagesLoading     map[string]bool
+	MessagesLoaded      map[string]bool
 	StreamingMessageIDs map[string]map[string]bool
 	ProcessSteps        map[string][]ProcessStep
 	Commands            map[string][]api.Command
@@ -259,6 +261,8 @@ func NewStore() *Store {
 			UnreadSessions:      make(map[string]bool),
 			Messages:            make(map[string][]api.Message),
 			MessageNextCursor:   make(map[string]string),
+			MessagesLoading:     make(map[string]bool),
+			MessagesLoaded:      make(map[string]bool),
 			StreamingMessageIDs: make(map[string]map[string]bool),
 			ProcessSteps:        make(map[string][]ProcessStep),
 			Commands:            make(map[string][]api.Command),
@@ -406,6 +410,21 @@ func (s *Store) SetActiveSession(agentID, sessionID string) {
 	})
 }
 
+// SetMessagesLoading marks whether a session's initial transcript page is currently in flight.
+func (s *Store) SetMessagesLoading(agentID, sessionID string, loading bool) {
+	key := api.ScopeKey(agentID, sessionID)
+	s.Update(func(st *State) {
+		if st.MessagesLoading == nil {
+			st.MessagesLoading = make(map[string]bool)
+		}
+		if loading {
+			st.MessagesLoading[key] = true
+		} else {
+			delete(st.MessagesLoading, key)
+		}
+	})
+}
+
 // SetMessages replaces the cached message list for a session and rebuilds its process steps.
 func (s *Store) SetMessages(agentID, sessionID string, msgs []api.Message, nextCursor string) {
 	key := api.ScopeKey(agentID, sessionID)
@@ -414,6 +433,13 @@ func (s *Store) SetMessages(agentID, sessionID string, msgs []api.Message, nextC
 		copy(cp, msgs)
 		st.Messages[key] = cp
 		st.MessageNextCursor[key] = nextCursor
+		if st.MessagesLoading != nil {
+			delete(st.MessagesLoading, key)
+		}
+		if st.MessagesLoaded == nil {
+			st.MessagesLoaded = make(map[string]bool)
+		}
+		st.MessagesLoaded[key] = true
 		st.ProcessSteps[key] = deriveProcessSteps(cp, st.Tasks[key])
 		for _, m := range cp {
 			if m.Role == "user" && !strings.HasPrefix(m.ID, "optimistic-") {

@@ -53,7 +53,6 @@ func (p *hudPlatform) show() {
 				Hidden:          true,
 				Frameless:       true,
 				Transparent:     true,
-				Vibrancy:        mygo.VibrancyHUD,
 				CornerRadius:    14,
 				Width:           hudPanelWidth,
 				Height:          hudPanelHeight,

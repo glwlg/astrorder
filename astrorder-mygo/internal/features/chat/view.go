@@ -124,6 +124,14 @@ type View struct {
 	failedCmdMu         sync.RWMutex
 	sessionFailedCmdIDs map[string]bool
 
+	// QuickConfirmBar decision-model cache & per-message submit status
+	qcMu                sync.RWMutex
+	qcCache             map[string]qcCachedDecision
+	qcInFlight          map[string]bool
+	qcBusy              map[string]bool
+	qcSent              map[string]bool
+	qcUnconfiguredUntil time.Time
+
 	// Cross-platform paste hook guard (used on js/wasm)
 	pasteHookInstalled bool
 	attachSeq          atomic.Uint64
@@ -162,6 +170,10 @@ func New(store *state.Store, client *api.Client, cb Callbacks) *View {
 		imgFetching:          make(map[string]bool),
 		imgFailed:            make(map[string]bool),
 		sessionFailedCmdIDs:  make(map[string]bool),
+		qcCache:              make(map[string]qcCachedDecision),
+		qcInFlight:           make(map[string]bool),
+		qcBusy:               make(map[string]bool),
+		qcSent:               make(map[string]bool),
 	}
 	return v
 }
@@ -176,12 +188,16 @@ type viewSnapshot struct {
 	Project        api.Project
 	HasProject     bool
 	ProjectApp     api.ProjectAppearance
-	Messages       []api.Message
-	NextCursor     string
-	StreamingIDs   map[string]bool
-	ProcessSteps   []state.ProcessStep
-	Commands       []api.Command
-	AcceptedCmdIDs map[string]bool
+	Messages        []api.Message
+	NextCursor      string
+	MessagesLoading bool
+	MessagesLoaded  bool
+	Connected       bool
+	StreamingIDs    map[string]bool
+	ProcessSteps    []state.ProcessStep
+	Commands        []api.Command
+	AllCommands     []api.Command
+	AcceptedCmdIDs  map[string]bool
 	Approvals      []api.Approval
 	Usage          api.SessionUsage
 	Composer       state.ComposerState
@@ -230,6 +246,9 @@ func (v *View) snapshot() viewSnapshot {
 			snap.Messages = append([]api.Message(nil), msgs...)
 		}
 		snap.NextCursor = st.MessageNextCursor[snap.SessionKey]
+		snap.MessagesLoading = st.MessagesLoading[snap.SessionKey]
+		snap.MessagesLoaded = st.MessagesLoaded[snap.SessionKey]
+		snap.Connected = st.Connected
 		if sm := st.StreamingMessageIDs[snap.SessionKey]; len(sm) > 0 {
 			snap.StreamingIDs = make(map[string]bool, len(sm))
 			for id, ok := range sm {
@@ -242,6 +261,7 @@ func (v *View) snapshot() viewSnapshot {
 			snap.ProcessSteps = append([]state.ProcessStep(nil), steps...)
 		}
 		if cmds := st.Commands[snap.SessionKey]; len(cmds) > 0 {
+			snap.AllCommands = append([]api.Command(nil), cmds...)
 			for _, cmd := range cmds {
 				if cmd.Action == "stop" || cmd.Action == "approve" || cmd.Action == "cancel" {
 					continue

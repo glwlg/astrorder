@@ -425,6 +425,15 @@ func (v *View) renderStream(c *ui.Context, p theme.Palette, snap viewSnapshot, r
 	streamHost := ui.Box(c).Grow(1).WidthPercent(100).MinHeight(0).Clip()
 	streamHost.Children(func() {
 		if len(rows) == 0 {
+			// Show Braun loading skeleton while transcript is still initializing or loading —
+			// NEVER flash the empty-session welcome starter buttons before messages arrive!
+			isLoadingInitial := snap.MessagesLoading ||
+				(snap.HasSession && !snap.MessagesLoaded && v.client != nil) ||
+				(!snap.HasSession && !snap.Connected && v.client != nil)
+			if isLoadingInitial {
+				v.renderLoadingSkeleton(c, p, snap, readingW)
+				return
+			}
 			v.renderEmptyState(c, p, snap, readingW)
 			return
 		}
@@ -908,7 +917,81 @@ func (v *View) renderAssistantTurn(c *ui.Context, p theme.Palette, snap viewSnap
 		if row.noosphereReceipt != nil {
 			v.renderNoosphereSyncReceipt(c, p, msg.ID, row.noosphereReceipt)
 		}
+
+		// One-click QuickConfirmBar beneath latest final assistant reply asking for confirmation (QuickConfirmBar.tsx 1:1)
+		if row.isLatest && row.isFinalReply && !isStreaming {
+			v.renderQuickConfirmBar(c, p, snap, msg, copyBody)
+		}
 	})
+}
+
+// renderLoadingSkeleton draws a clean, zero-jump Braun loading skeleton while session
+// messages are being fetched, preventing the jarring flash of empty-session starter buttons.
+func (v *View) renderLoadingSkeleton(c *ui.Context, p theme.Palette, snap viewSnapshot, readingW float32) {
+	shimmerBase := ui.Hex("#ECEAE3")
+	shimmerMuted := ui.Hex("#F3F1EB")
+	if p.Dark {
+		shimmerBase = ui.Hex("#23252C")
+		shimmerMuted = ui.Hex("#1C1E24")
+	}
+
+	ui.Row(c.Key("chat-loading-skeleton")).
+		Fill().
+		Justify(ui.Center).
+		Padding(28, theme.ReadingGutter/2, 24, theme.ReadingGutter/2).
+		Children(func() {
+			ui.Column(c).
+				WidthPercent(100).
+				MaxWidth(theme.MaxReadingWidth).
+				Gap(20).
+				Children(func() {
+					// Subtle status strip at top
+					title := "正在加载对话记录…"
+					if snap.HasSession && strings.TrimSpace(snap.Session.Title) != "" {
+						title = fmt.Sprintf("正在加载「%s」的对话记录…", snap.Session.Title)
+					} else if !snap.Connected {
+						title = "正在连接星序服务并加载会话…"
+					}
+					ui.Row(c).WidthPercent(100).Justify(ui.Center).AlignItems(ui.Center).Gap(8).Padding(4, 0).Children(func() {
+						theme.LiveSpinner(c, p, 14)
+						ui.Text(c, title).FontSize(12.5).FontWeight(550).TextColor(p.Muted).SingleLine().Ellipsis("…")
+					})
+
+					// Skeleton Turn 1: right-aligned user bubble
+					ui.Row(c).WidthPercent(100).Justify(ui.End).Children(func() {
+						ui.Column(c).
+							Width(280).
+							Padding(12, 16).
+							Gap(8).
+							Radius(14).
+							Background(shimmerBase).
+							Children(func() {
+								ui.Box(c).FillWidth().Height(11).Radius(5).Background(shimmerMuted)
+								ui.Box(c).Width(170).Height(11).Radius(5).Background(shimmerMuted)
+							})
+					})
+
+					// Skeleton Turn 2: left-aligned assistant reply
+					ui.Column(c).WidthPercent(100).Gap(10).Children(func() {
+						ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+							ui.Box(c).Size(18, 18).Radius(5).Background(shimmerBase)
+							ui.Box(c).Width(96).Height(11).Radius(5).Background(shimmerBase)
+						})
+						ui.Box(c).WidthPercent(92).Height(12).Radius(5).Background(shimmerBase)
+						ui.Box(c).WidthPercent(78).Height(12).Radius(5).Background(shimmerBase)
+						ui.Box(c).WidthPercent(64).Height(12).Radius(5).Background(shimmerMuted)
+					})
+
+					// Skeleton Turn 3: compact user + assistant follow-up
+					ui.Row(c).WidthPercent(100).Justify(ui.End).Children(func() {
+						ui.Box(c).Width(210).Height(38).Radius(14).Background(shimmerBase)
+					})
+					ui.Column(c).WidthPercent(100).Gap(10).Children(func() {
+						ui.Box(c).WidthPercent(86).Height(12).Radius(5).Background(shimmerBase)
+						ui.Box(c).WidthPercent(55).Height(12).Radius(5).Background(shimmerMuted)
+					})
+				})
+		})
 }
 
 func (v *View) renderMessageAttachments(c *ui.Context, p theme.Palette, atts []api.Attachment, alignEnd bool) {

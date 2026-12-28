@@ -1218,3 +1218,22 @@ func (c *Client) LookupNoosphereChatSession(ctx context.Context, sessions []Sess
 	}
 	return best, nil
 }
+
+// QuickConfirmDetectResponse matches POST /api/v1/services/jev/quick-confirm.
+type QuickConfirmDetectResponse struct {
+	Configured   bool    `json:"configured"`
+	Source       string  `json:"source"` // decision_model | unconfigured | fallback
+	NeedsConfirm bool    `json:"needs_confirm"`
+	Kind         string  `json:"kind,omitempty"`
+	Confidence   float64 `json:"confidence,omitempty"`
+}
+
+// DetectQuickConfirm asks the backend fast decision model whether the trailing assistant
+// text requests explicit user confirmation (matching frontend/src/api/client.ts detectQuickConfirm).
+func (c *Client) DetectQuickConfirm(ctx context.Context, text string) (QuickConfirmDetectResponse, error) {
+	var res QuickConfirmDetectResponse
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/services/jev/quick-confirm", map[string]any{
+		"text": text,
+	}, &res)
+	return res, err
+}
