@@ -289,6 +289,9 @@ func NewWorkbench(store *state.Store, client *api.Client, collector *perf.Collec
 			w.store.OpenLightbox(imgs, idx)
 			w.Invalidate()
 		},
+		OnOpenStudio: func() {
+			w.Navigate(state.RouteCollab, state.CollabTabStage)
+		},
 	})
 	w.sidecar = sidecar.New(store, client)
 	w.sidecar.SetPluginHost(w.pluginHost)
@@ -986,6 +989,9 @@ func (w *Workbench) Stop() {
 	if cancel != nil {
 		cancel()
 	}
+	if w.store != nil {
+		_ = w.store.FlushComposerDrafts()
+	}
 	if unsubTheme != nil {
 		unsubTheme()
 	}
@@ -1230,11 +1236,16 @@ func (w *Workbench) ensureActiveSession(ctx context.Context, noosphereMode bool,
 	var curKey string
 	var curSess api.Session
 	var hasCur bool
+	var lastSess api.Session
+	var hasLast bool
 	var allSessions []api.Session
 
 	w.store.Read(func(st *state.State) {
 		curKey = st.ActiveSessionKey
 		curSess, hasCur = st.Sessions[curKey]
+		if lastKey := strings.TrimSpace(st.LastActiveSessionKey); lastKey != "" {
+			lastSess, hasLast = st.Sessions[lastKey]
+		}
 		allSessions = make([]api.Session, 0, len(st.Sessions))
 		for _, s := range st.Sessions {
 			allSessions = append(allSessions, s)
@@ -1249,6 +1260,11 @@ func (w *Workbench) ensureActiveSession(ctx context.Context, noosphereMode bool,
 			w.store.SetActiveSession(found.AgentID, found.ID)
 			return found.AgentID, found.ID
 		}
+	}
+
+	if hasLast && !lastSess.Archived && !state.IsHiddenRailSession(lastSess) && lastSess.AgentID != "" && lastSess.ID != "" {
+		w.store.SetActiveSession(lastSess.AgentID, lastSess.ID)
+		return lastSess.AgentID, lastSess.ID
 	}
 
 	filtered := w.store.FilteredSessions(time.Now())

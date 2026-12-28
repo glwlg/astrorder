@@ -688,23 +688,108 @@ type TodoFeedbackRequest struct {
 	TargetSessionKey string `json:"target_session_key,omitempty"`
 }
 
-// SessionSchedule matches GET /api/v1/schedules items.
+// SessionSchedule matches GET /api/v1/schedules and GET /api/v1/sessions/{id}/schedules items.
 type SessionSchedule struct {
-	ID              string `json:"id"`
+	ID                  string `json:"id"`
+	AgentID             string `json:"agent_id"`
+	SessionID           string `json:"session_id"`
+	SessionTitle        string `json:"session_title,omitempty"`
+	SessionStatus       string `json:"session_status,omitempty"`
+	SessionArchived     bool   `json:"session_archived,omitempty"`
+	SessionApprovalMode string `json:"session_approval_mode,omitempty"`
+	AgentName           string `json:"agent_name,omitempty"`
+	AgentKind           string `json:"agent_kind,omitempty"`
+	Name                string `json:"name,omitempty"`
+	Title               string `json:"title,omitempty"`
+	Prompt              string `json:"prompt"`
+	Cron                string `json:"cron,omitempty"`
+	CronExpr            string `json:"cron_expr,omitempty"`
+	ScheduleKind        string `json:"schedule_kind,omitempty"`
+	IntervalMinutes     int    `json:"interval_minutes,omitempty"`
+	DailyTime           string `json:"daily_time,omitempty"`
+	WeekdayMask         int    `json:"weekday_mask,omitempty"`
+	RunAt               string `json:"run_at,omitempty"`
+	Timezone            string `json:"timezone,omitempty"`
+	WhenBusy            string `json:"when_busy,omitempty"`
+	MisfirePolicy       string `json:"misfire_policy,omitempty"`
+	MisfireGraceSec     int    `json:"misfire_grace_sec,omitempty"`
+	Enabled             bool   `json:"enabled"`
+	NextRunAt           string `json:"next_run_at,omitempty"`
+	LastRunAt           string `json:"last_run_at,omitempty"`
+	LastStatus          string `json:"last_status,omitempty"`
+	LastError           string `json:"last_error,omitempty"`
+	LastCommandID       string `json:"last_command_id,omitempty"`
+	ConsecutiveFailures int    `json:"consecutive_failures,omitempty"`
+	PauseReason         string `json:"pause_reason,omitempty"`
+	PatrolMode          bool   `json:"patrol_mode,omitempty"`
+	AlertKeywords       string `json:"alert_keywords,omitempty"`
+	LastPatrolStatus    string `json:"last_patrol_status,omitempty"`
+	LastPatrolSummary   string `json:"last_patrol_summary,omitempty"`
+	CreatedAt           string `json:"created_at,omitempty"`
+	UpdatedAt           string `json:"updated_at,omitempty"`
+}
+
+// DisplayName returns Name when present, falling back to legacy Title.
+func (s SessionSchedule) DisplayName() string {
+	if n := strings.TrimSpace(s.Name); n != "" {
+		return n
+	}
+	return strings.TrimSpace(s.Title)
+}
+
+// EffectiveCron returns CronExpr when present, falling back to legacy Cron.
+func (s SessionSchedule) EffectiveCron() string {
+	if c := strings.TrimSpace(s.CronExpr); c != "" {
+		return c
+	}
+	return strings.TrimSpace(s.Cron)
+}
+
+// SessionScheduleInput matches POST /api/v1/sessions/{session_id}/schedules.
+type SessionScheduleInput struct {
 	AgentID         string `json:"agent_id"`
-	SessionID       string `json:"session_id"`
-	SessionTitle    string `json:"session_title,omitempty"`
-	SessionArchived bool   `json:"session_archived,omitempty"`
-	Title           string `json:"title,omitempty"`
+	Name            string `json:"name,omitempty"`
 	Prompt          string `json:"prompt"`
-	Cron            string `json:"cron,omitempty"`
-	ScheduleKind    string `json:"schedule_kind,omitempty"`
-	Enabled         bool   `json:"enabled"`
-	NextRunAt       string `json:"next_run_at,omitempty"`
-	LastRunAt       string `json:"last_run_at,omitempty"`
-	LastStatus      string `json:"last_status,omitempty"`
-	CreatedAt       string `json:"created_at,omitempty"`
-	UpdatedAt       string `json:"updated_at,omitempty"`
+	Enabled         *bool  `json:"enabled,omitempty"`
+	ScheduleKind    string `json:"schedule_kind"` // daily | weekly | interval | once | cron
+	CronExpr        string `json:"cron_expr,omitempty"`
+	IntervalMinutes int    `json:"interval_minutes,omitempty"`
+	DailyTime       string `json:"daily_time,omitempty"`
+	WeekdayMask     int    `json:"weekday_mask,omitempty"`
+	RunAt           string `json:"run_at,omitempty"`
+	Timezone        string `json:"timezone,omitempty"`
+	WhenBusy        string `json:"when_busy,omitempty"` // skip | queue
+	MisfirePolicy   string `json:"misfire_policy,omitempty"`
+	MisfireGraceSec int    `json:"misfire_grace_sec,omitempty"`
+	PatrolMode      bool   `json:"patrol_mode,omitempty"`
+	AlertKeywords   string `json:"alert_keywords,omitempty"`
+}
+
+// SessionSchedulePatch matches PATCH /api/v1/schedules/{schedule_id}.
+type SessionSchedulePatch struct {
+	Name            *string `json:"name,omitempty"`
+	Prompt          *string `json:"prompt,omitempty"`
+	Enabled         *bool   `json:"enabled,omitempty"`
+	ScheduleKind    *string `json:"schedule_kind,omitempty"`
+	CronExpr        *string `json:"cron_expr,omitempty"`
+	IntervalMinutes *int    `json:"interval_minutes,omitempty"`
+	DailyTime       *string `json:"daily_time,omitempty"`
+	WeekdayMask     *int    `json:"weekday_mask,omitempty"`
+	RunAt           *string `json:"run_at,omitempty"`
+	Timezone        *string `json:"timezone,omitempty"`
+	WhenBusy        *string `json:"when_busy,omitempty"`
+	MisfirePolicy   *string `json:"misfire_policy,omitempty"`
+	MisfireGraceSec *int    `json:"misfire_grace_sec,omitempty"`
+	PatrolMode      *bool   `json:"patrol_mode,omitempty"`
+	AlertKeywords   *string `json:"alert_keywords,omitempty"`
+}
+
+// SessionScheduleRunResult matches POST /api/v1/schedules/{schedule_id}/run.
+type SessionScheduleRunResult struct {
+	Schedule  SessionSchedule `json:"schedule"`
+	Outcome   string          `json:"outcome"`
+	CommandID string          `json:"command_id,omitempty"`
+	Detail    string          `json:"detail,omitempty"`
 }
 
 // --- Noosphere Avatar / Concierge & Live Duplex ---
@@ -1532,9 +1617,43 @@ func (c *Client) ListAllSchedules(ctx context.Context) ([]SessionSchedule, error
 	return res.Items, err
 }
 
+// ListSessionSchedules lists scheduled runs attached to a specific session via
+// GET /api/v1/sessions/{session_id}/schedules?agent_id=...
+func (c *Client) ListSessionSchedules(ctx context.Context, sessionID, agentID string) ([]SessionSchedule, error) {
+	pathStr := "/api/v1/sessions/" + url.PathEscape(sessionID) + "/schedules?agent_id=" + url.QueryEscape(agentID)
+	var res struct {
+		Items []SessionSchedule `json:"items"`
+	}
+	err := c.doJSON(ctx, http.MethodGet, pathStr, nil, &res)
+	return res.Items, err
+}
+
+// CreateSessionSchedule creates a scheduled prompt for a session via
+// POST /api/v1/sessions/{session_id}/schedules.
+func (c *Client) CreateSessionSchedule(ctx context.Context, sessionID string, req SessionScheduleInput) (SessionSchedule, error) {
+	var res SessionSchedule
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/sessions/"+url.PathEscape(sessionID)+"/schedules", req, &res)
+	return res, err
+}
+
+// UpdateSessionSchedule updates a schedule via PATCH /api/v1/schedules/{schedule_id}.
+func (c *Client) UpdateSessionSchedule(ctx context.Context, scheduleID string, patch SessionSchedulePatch) (SessionSchedule, error) {
+	var res SessionSchedule
+	err := c.doJSON(ctx, http.MethodPatch, "/api/v1/schedules/"+url.PathEscape(scheduleID), patch, &res)
+	return res, err
+}
+
 // RunScheduleNow triggers a schedule immediately via POST /api/v1/schedules/{id}/run.
 func (c *Client) RunScheduleNow(ctx context.Context, scheduleID string) error {
 	return c.doJSON(ctx, http.MethodPost, "/api/v1/schedules/"+url.PathEscape(scheduleID)+"/run", map[string]any{}, nil)
+}
+
+// RunSessionScheduleNow triggers a schedule immediately via POST /api/v1/schedules/{id}/run
+// and returns the server's execution outcome.
+func (c *Client) RunSessionScheduleNow(ctx context.Context, scheduleID string) (SessionScheduleRunResult, error) {
+	var res SessionScheduleRunResult
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/schedules/"+url.PathEscape(scheduleID)+"/run", map[string]any{}, &res)
+	return res, err
 }
 
 // DeleteSchedule removes a session schedule via DELETE /api/v1/schedules/{id}.

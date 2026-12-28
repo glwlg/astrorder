@@ -425,6 +425,42 @@ type PluginFrontendSpec struct {
 	SDKVersion string   `json:"sdk_version,omitempty"`
 }
 
+// PluginSettingOption represents one choice for a "select" plugin setting field.
+type PluginSettingOption struct {
+	Label string `json:"label"`
+	Value string `json:"value"`
+}
+
+// PluginSettingField defines one declarative setting field for settings.mode == "schema".
+type PluginSettingField struct {
+	Key          string                `json:"key"`
+	Label        string                `json:"label"`
+	Description  string                `json:"description,omitempty"`
+	Type         string                `json:"type"` // string | secret | boolean | number | select
+	Required     bool                  `json:"required,omitempty"`
+	Placeholder  string                `json:"placeholder,omitempty"`
+	DefaultValue any                   `json:"default_value,omitempty"`
+	Options      []PluginSettingOption `json:"options,omitempty"`
+	Min          *float64              `json:"min,omitempty"`
+	Max          *float64              `json:"max,omitempty"`
+	Step         *float64              `json:"step,omitempty"`
+}
+
+// PluginSettingsSpec describes how a plugin's settings are rendered and persisted.
+type PluginSettingsSpec struct {
+	Mode         string               `json:"mode"` // none | schema | custom_ui
+	Schema       []PluginSettingField `json:"schema,omitempty"`
+	UIEntry      string               `json:"ui_entry,omitempty"`
+	TestEndpoint string               `json:"test_endpoint,omitempty"`
+}
+
+// ExtensionTestResult matches POST /api/v1/ext/{id}/{test_endpoint}.
+type ExtensionTestResult struct {
+	OK      *bool  `json:"ok,omitempty"`
+	Message string `json:"message,omitempty"`
+	Detail  string `json:"detail,omitempty"`
+}
+
 // PluginSummary matches PluginView returned by GET /api/v1/extensions.
 type PluginSummary struct {
 	ID                 string                 `json:"id"`
@@ -449,6 +485,7 @@ type PluginSummary struct {
 	SignatureVerified  bool                   `json:"signature_verified,omitempty"`
 	DefaultEnabled     *bool                  `json:"default_enabled,omitempty"`
 	DependsOn          []string               `json:"depends_on,omitempty"`
+	Settings           *PluginSettingsSpec    `json:"settings,omitempty"`
 	Contributes        *PluginContributesSpec `json:"contributes,omitempty"`
 	UIBaseURL          string                 `json:"ui_base_url,omitempty"`
 	ESMBaseURL         string                 `json:"esm_base_url,omitempty"`
@@ -1575,11 +1612,30 @@ func (c *Client) UpdateExtensionConfig(ctx context.Context, id string, values ma
 	if values != nil {
 		body["values"] = values
 	}
-	if secrets != nil {
+	if len(secrets) > 0 {
 		body["secrets"] = secrets
 	}
 	var res ExtensionConfigResponse
 	err := c.doJSON(ctx, http.MethodPut, "/api/v1/extensions/"+url.PathEscape(id)+"/config", body, &res)
+	return res, err
+}
+
+// TestExtensionEndpoint invokes a plugin's declarative settings.test_endpoint via POST /api/v1/ext/{id}/{endpoint}.
+func (c *Client) TestExtensionEndpoint(ctx context.Context, id, endpoint string, values map[string]any, secrets map[string]string) (ExtensionTestResult, error) {
+	cleanEP := strings.TrimLeft(strings.TrimSpace(endpoint), "/")
+	pathStr := "/api/v1/ext/" + url.PathEscape(id)
+	if cleanEP != "" {
+		pathStr += "/" + cleanEP
+	}
+	body := map[string]any{}
+	if values != nil {
+		body["values"] = values
+	}
+	if len(secrets) > 0 {
+		body["secrets"] = secrets
+	}
+	var res ExtensionTestResult
+	err := c.doJSON(ctx, http.MethodPost, pathStr, body, &res)
 	return res, err
 }
 

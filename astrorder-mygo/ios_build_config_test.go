@@ -172,7 +172,7 @@ func TestIOSGitHubWorkflow(t *testing.T) {
 		"publish_preview:",
 		"mygo-ios/**",
 		"astrorder-mygo/**",
-		"runs-on: macos-15",
+		"runs-on: macos-latest",
 		"astrorder-mygo/go.mod",
 		"astrorder-mygo/scripts/build-ios-unsigned.sh",
 		"astrorder-mygo-ios-unsigned-ipa",

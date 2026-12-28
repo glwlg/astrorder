@@ -244,17 +244,26 @@ type asyncMailbox struct {
 	shortcuts    []api.ShortcutActionSpec
 
 	// Plugins
-	hasPlugins        bool
-	extensions        []api.PluginSummary
-	pluginSettings    api.PluginSettingsView
-	hasMarketplace    bool
-	marketplace       []api.MarketplacePluginEntry
-	hasPluginConfig   bool
-	pluginConfigID    string
-	pluginConfigResp  api.ExtensionConfigResponse
-	pendingPermPlugin string
-	pendingPerms      []string
-	pendingPermDetail string
+	hasPlugins         bool
+	extensions         []api.PluginSummary
+	pluginSettings     api.PluginSettingsView
+	hasMarketplace     bool
+	marketplace        []api.MarketplacePluginEntry
+	hasPluginConfig    bool
+	pluginConfigID     string
+	pluginConfigResp   api.ExtensionConfigResponse
+	pluginConfigErr    string
+	hasPluginCfgSaved  bool
+	pluginCfgSavedID   string
+	pluginCfgSavedResp api.ExtensionConfigResponse
+	pluginCfgSaveErr   string
+	hasPluginCfgTest   bool
+	pluginCfgTestID    string
+	pluginCfgTestOK    bool
+	pluginCfgTestMsg   string
+	pendingPermPlugin  string
+	pendingPerms       []string
+	pendingPermDetail  string
 
 	// Diagnostics
 	hasDiagSummary   bool
@@ -627,6 +636,9 @@ func (p *Page) viewWorkbench(c *ui.Context, showModalTopBar bool, onBackToMain f
 		activeTab = state.SettingsTabGeneral
 		p.SetTab(activeTab)
 	}
+	if activeTab != state.SettingsTabPlugins && p.plugins.drawerOpen {
+		p.closePluginConfigDrawer()
+	}
 	p.ensureTabLoaded(activeTab, svc, false)
 
 	dark := p.isDark(c)
@@ -654,6 +666,10 @@ func (p *Page) viewWorkbench(c *ui.Context, showModalTopBar bool, onBackToMain f
 					p.renderContentPane(c, pal, st, activeTab, svc)
 				})
 		})
+
+	if p.plugins.drawerOpen {
+		p.renderPluginConfigDrawerOverlay(c, pal, st, svc)
+	}
 }
 
 func (p *Page) renderSettingsTopBar(c *ui.Context, pal theme.Palette, st settingsTokens) {
@@ -748,6 +764,10 @@ func (p *Page) ViewPluginsOnly(c *ui.Context) {
 						})
 				})
 		})
+
+	if p.plugins.drawerOpen {
+		p.renderPluginConfigDrawerOverlay(c, pal, st, svc)
+	}
 }
 
 func (p *Page) renderTabRail(c *ui.Context, pal theme.Palette, st settingsTokens, activeTab string, onBackToMain func(), svc ui.Services) {

@@ -23,10 +23,144 @@ type nativePluginRoute struct {
 	SubTab string
 }
 
-// nativeRoutesByPlugin maps official workspace & developer plugins to their native M2 routes.
+type pluginInlineOption struct {
+	Key          string
+	Label        string
+	Description  string
+	Type         string // select | number | boolean | string
+	DefaultValue any
+	Min          float64
+	Max          float64
+	Step         float64
+	Options      []api.PluginSettingOption
+}
+
+type pluginSettingsLink struct {
+	Tab   string
+	Label string
+}
+
+type pluginRouteLink struct {
+	Label string
+}
+
+type builtinPluginMeta struct {
+	ConfigOptions       []pluginInlineOption
+	SettingsAction      *pluginSettingsLink
+	RouteAction         *pluginRouteLink
+	SettingsButtonLabel string
+	SettingsTitle       string
+}
+
+// builtinPluginConfigMeta mirrors frontend/src/features/plugins/builtinPlugins.ts
+// and official plugin entry registrations 1:1 so only plugins that actually have
+// inline options, settings tabs, routes, or config drawers expose those actions.
+var builtinPluginConfigMeta = map[string]builtinPluginMeta{
+	"command-compression": {
+		ConfigOptions: []pluginInlineOption{
+			{
+				Key:          "provider",
+				Label:        "工具实现",
+				Description:  "选择底层命令行输出压缩工具实现，可按需替换或停用",
+				Type:         "select",
+				DefaultValue: "rtk",
+				Options: []api.PluginSettingOption{
+					{Label: "RTK", Value: "rtk"},
+				},
+			},
+		},
+		SettingsAction: &pluginSettingsLink{Tab: state.SettingsTabRTK, Label: "管理压缩配置"},
+	},
+	"code-checkpoints": {
+		ConfigOptions: []pluginInlineOption{
+			{
+				Key:          "maxAutoSnapshots",
+				Label:        "自动保留快照数",
+				Description:  "每个会话最多自动保留的轮次快照数（默认 20，范围 1–200；手动保存与回滚前备份不受此上限影响）",
+				Type:         "number",
+				DefaultValue: 20,
+				Min:          1,
+				Max:          200,
+				Step:         5,
+			},
+			{
+				Key:          "autoCapture",
+				Label:        "每轮自动捕获快照",
+				Description:  "关闭后不再在每轮对话前后自动生成快照，仍可手动保存与回滚",
+				Type:         "boolean",
+				DefaultValue: true,
+			},
+		},
+	},
+	"sidebar-integrations": {
+		SettingsAction: &pluginSettingsLink{Tab: state.SettingsTabIntegrations, Label: "管理集成"},
+	},
+	"workspace-analytics-gateway": {
+		SettingsAction: &pluginSettingsLink{Tab: state.SettingsTabModels, Label: "配置网关同步"},
+		RouteAction:    &pluginRouteLink{Label: "查看统计"},
+	},
+	"workspace-noosphere": {
+		RouteAction: &pluginRouteLink{Label: "打开识海"},
+	},
+	"workspace-noosphere-avatar": {},
+	"workspace-collab-stage": {
+		RouteAction: &pluginRouteLink{Label: "进入工位"},
+	},
+	"workspace-groups": {
+		RouteAction: &pluginRouteLink{Label: "进入群聊"},
+	},
+	"workspace-monitor": {
+		RouteAction: &pluginRouteLink{Label: "进入矩阵"},
+	},
+	"workspace-backups": {
+		RouteAction: &pluginRouteLink{Label: "管理备份"},
+	},
+	"workspace-agent-accounts": {
+		RouteAction: &pluginRouteLink{Label: "管理账号"},
+	},
+	"workspace-digest": {
+		RouteAction: &pluginRouteLink{Label: "打开复盘"},
+	},
+	"workspace-meetings": {
+		RouteAction: &pluginRouteLink{Label: "打开会议"},
+	},
+	"workspace-learning-radar": {
+		RouteAction: &pluginRouteLink{Label: "打开成长雷达"},
+	},
+	"wechat-mp-secret": {
+		RouteAction: &pluginRouteLink{Label: "管理发布"},
+	},
+	"bastion-ssh": {
+		SettingsButtonLabel: "打开配置",
+		SettingsTitle:       "SSH 桥接配置",
+	},
+	"colab-compute": {
+		SettingsButtonLabel: "授权与配置",
+		SettingsTitle:       "Google Colab 账号授权与算力策略",
+		RouteAction:         &pluginRouteLink{Label: "打开算力台"},
+	},
+	"gitlab-ci-viewer": {
+		SettingsButtonLabel: "配置实例",
+		SettingsTitle:       "GitLab CI / CD 实例配置",
+	},
+	"im-bridge": {
+		SettingsButtonLabel: "通道配置",
+		SettingsTitle:       "微信 / 钉钉 / Telegram 消息通道配置",
+		RouteAction:         &pluginRouteLink{Label: "打开通道"},
+	},
+	"web-sentinel": {
+		SettingsButtonLabel: "哨兵配置",
+		SettingsTitle:       "网页哨兵 · 浏览器插件配对与事件流",
+		RouteAction:         &pluginRouteLink{Label: "打开哨兵"},
+	},
+}
+
+// nativeRoutesByPlugin maps official workspace & developer plugins with standalone
+// native M2 views to their target routes. Headless plugins (such as
+// workspace-noosphere-avatar, desktop-control, command-compression, code-checkpoints,
+// sidebar-integrations) are intentionally absent so they do not render dead buttons.
 var nativeRoutesByPlugin = map[string]nativePluginRoute{
 	"workspace-noosphere":         {Route: state.RouteNoosphere, SubTab: state.NoosphereTabPulse},
-	"workspace-noosphere-avatar":  {Route: state.RouteNoosphere, SubTab: state.NoosphereTabSelf},
 	"workspace-meetings":          {Route: state.RouteMeetings},
 	"workspace-groups":            {Route: state.RouteCollab, SubTab: state.CollabTabGroups},
 	"workspace-collab-stage":      {Route: state.RouteCollab, SubTab: state.CollabTabStage},
@@ -47,8 +181,12 @@ var nativeRoutesByPlugin = map[string]nativePluginRoute{
 
 func boolPtr(v bool) *bool { return &v }
 
+func settingsModeSpec(mode string) *api.PluginSettingsSpec {
+	return &api.PluginSettingsSpec{Mode: mode}
+}
+
 // OfficialPluginCatalog returns the canonical list of all 21 official Astrorder
-// plugins matching plugins/official/*/plugin.json.
+// plugins matching plugins/official-dist/*/plugin.json (including exact settings.mode).
 func OfficialPluginCatalog() []api.PluginSummary {
 	return []api.PluginSummary{
 		{
@@ -64,6 +202,7 @@ func OfficialPluginCatalog() []api.PluginSummary {
 			DefaultEnabled: boolPtr(true),
 			RuntimeState:   "builtin",
 			BackendType:    "none",
+			Settings:       settingsModeSpec("none"),
 			Contributes: &api.PluginContributesSpec{
 				Pages: []api.PluginPageContribution{{ID: "noosphere", Title: "识海", Path: "/noosphere", Category: "workspace"}},
 			},
@@ -82,6 +221,7 @@ func OfficialPluginCatalog() []api.PluginSummary {
 			RuntimeState:   "builtin",
 			BackendType:    "none",
 			DependsOn:      []string{"workspace-noosphere"},
+			Settings:       settingsModeSpec("none"),
 		},
 		{
 			ID:             "workspace-meetings",
@@ -96,6 +236,7 @@ func OfficialPluginCatalog() []api.PluginSummary {
 			DefaultEnabled: boolPtr(true),
 			RuntimeState:   "builtin",
 			BackendType:    "none",
+			Settings:       settingsModeSpec("none"),
 			Contributes: &api.PluginContributesSpec{
 				Pages: []api.PluginPageContribution{{ID: "meetings", Title: "会议纪要与录音", Path: "/meetings", Category: "office"}},
 			},
@@ -113,6 +254,7 @@ func OfficialPluginCatalog() []api.PluginSummary {
 			DefaultEnabled: boolPtr(true),
 			RuntimeState:   "builtin",
 			BackendType:    "none",
+			Settings:       settingsModeSpec("none"),
 			Contributes: &api.PluginContributesSpec{
 				Pages: []api.PluginPageContribution{{ID: "digest", Title: "工作复盘与周报", Path: "/digest", Category: "office"}},
 			},
@@ -130,6 +272,7 @@ func OfficialPluginCatalog() []api.PluginSummary {
 			DefaultEnabled: boolPtr(true),
 			RuntimeState:   "builtin",
 			BackendType:    "none",
+			Settings:       settingsModeSpec("none"),
 			Contributes: &api.PluginContributesSpec{
 				Pages: []api.PluginPageContribution{{ID: "groups", Title: "群聊协作", Path: "/groups", Category: "workspace"}},
 			},
@@ -147,6 +290,7 @@ func OfficialPluginCatalog() []api.PluginSummary {
 			DefaultEnabled: boolPtr(true),
 			RuntimeState:   "builtin",
 			BackendType:    "none",
+			Settings:       settingsModeSpec("none"),
 			Contributes: &api.PluginContributesSpec{
 				Pages: []api.PluginPageContribution{{ID: "studio", Title: "工位", Path: "/studio", Category: "workspace"}},
 			},
@@ -164,6 +308,7 @@ func OfficialPluginCatalog() []api.PluginSummary {
 			DefaultEnabled: boolPtr(true),
 			RuntimeState:   "builtin",
 			BackendType:    "none",
+			Settings:       settingsModeSpec("none"),
 			Contributes: &api.PluginContributesSpec{
 				Pages: []api.PluginPageContribution{{ID: "monitor", Title: "矩阵", Path: "/monitor", Category: "workspace"}},
 			},
@@ -181,6 +326,7 @@ func OfficialPluginCatalog() []api.PluginSummary {
 			DefaultEnabled: boolPtr(true),
 			RuntimeState:   "builtin",
 			BackendType:    "none",
+			Settings:       settingsModeSpec("none"),
 			Contributes: &api.PluginContributesSpec{
 				Pages: []api.PluginPageContribution{{ID: "agentAccounts", Title: "Agent 账号管理", Path: "/agent-accounts", Category: "workspace"}},
 			},
@@ -198,6 +344,7 @@ func OfficialPluginCatalog() []api.PluginSummary {
 			DefaultEnabled: boolPtr(true),
 			RuntimeState:   "builtin",
 			BackendType:    "none",
+			Settings:       settingsModeSpec("none"),
 			Contributes: &api.PluginContributesSpec{
 				Pages: []api.PluginPageContribution{{ID: "analytics", Title: "用量统计", Path: "/analytics", Category: "workspace"}},
 			},
@@ -215,6 +362,7 @@ func OfficialPluginCatalog() []api.PluginSummary {
 			DefaultEnabled: boolPtr(true),
 			RuntimeState:   "builtin",
 			BackendType:    "none",
+			Settings:       settingsModeSpec("none"),
 			Contributes: &api.PluginContributesSpec{
 				Pages: []api.PluginPageContribution{{ID: "backups", Title: "备份同步", Path: "/backups", Category: "workspace"}},
 			},
@@ -232,6 +380,7 @@ func OfficialPluginCatalog() []api.PluginSummary {
 			DefaultEnabled: boolPtr(true),
 			RuntimeState:   "builtin",
 			BackendType:    "none",
+			Settings:       settingsModeSpec("none"),
 			Contributes: &api.PluginContributesSpec{
 				Pages: []api.PluginPageContribution{{ID: "learning", Title: "成长雷达", Path: "/learning", Category: "workspace"}},
 			},
@@ -249,6 +398,7 @@ func OfficialPluginCatalog() []api.PluginSummary {
 			DefaultEnabled: boolPtr(true),
 			RuntimeState:   "ready",
 			BackendType:    "builtin",
+			Settings:       settingsModeSpec("custom_ui"),
 			Contributes: &api.PluginContributesSpec{
 				Pages:   []api.PluginPageContribution{{ID: "imBridge", Title: "消息通道", Path: "/im-bridge", Category: "workspace"}},
 				Viewers: []api.PluginViewerContribution{{ID: "im-bridge", Title: "消息通道"}},
@@ -267,6 +417,7 @@ func OfficialPluginCatalog() []api.PluginSummary {
 			DefaultEnabled: boolPtr(true),
 			RuntimeState:   "ready",
 			BackendType:    "builtin",
+			Settings:       settingsModeSpec("custom_ui"),
 			Contributes: &api.PluginContributesSpec{
 				Pages: []api.PluginPageContribution{{ID: "webSentinel", Title: "网页哨兵", Path: "/web-sentinel", Category: "workspace"}},
 			},
@@ -283,7 +434,8 @@ func OfficialPluginCatalog() []api.PluginSummary {
 			Enabled:        false,
 			DefaultEnabled: boolPtr(false),
 			RuntimeState:   "builtin",
-			BackendType:    "builtin",
+			BackendType:    "none",
+			Settings:       settingsModeSpec("none"),
 		},
 		{
 			ID:             "drawio-viewer",
@@ -299,6 +451,7 @@ func OfficialPluginCatalog() []api.PluginSummary {
 			RuntimeState:   "ready",
 			BackendType:    "none",
 			Frontend:       &api.PluginFrontendSpec{Mode: "esm", Entry: "ui/entry.js"},
+			Settings:       settingsModeSpec("none"),
 			Contributes: &api.PluginContributesSpec{
 				Viewers: []api.PluginViewerContribution{{ID: "drawio-viewer", Title: "Draw.io 流程图", Extensions: []string{".drawio", ".dio"}}},
 			},
@@ -317,6 +470,7 @@ func OfficialPluginCatalog() []api.PluginSummary {
 			RuntimeState:   "ready",
 			BackendType:    "none",
 			Frontend:       &api.PluginFrontendSpec{Mode: "esm", Entry: "ui/entry.js"},
+			Settings:       settingsModeSpec("none"),
 			Contributes: &api.PluginContributesSpec{
 				Viewers: []api.PluginViewerContribution{{ID: "excalidraw-viewer", Title: "Excalidraw 白板", Extensions: []string{".excalidraw"}}},
 			},
@@ -335,6 +489,7 @@ func OfficialPluginCatalog() []api.PluginSummary {
 			RuntimeState:   "ready",
 			BackendType:    "none",
 			Frontend:       &api.PluginFrontendSpec{Mode: "esm", Entry: "ui/entry.js"},
+			Settings:       settingsModeSpec("none"),
 			Contributes: &api.PluginContributesSpec{
 				Viewers: []api.PluginViewerContribution{{ID: "three-viewer", Title: "3D 模型 / CAD 预览", Extensions: []string{".glb", ".gltf", ".obj", ".stl"}}},
 			},
@@ -352,6 +507,7 @@ func OfficialPluginCatalog() []api.PluginSummary {
 			DefaultEnabled: boolPtr(true),
 			RuntimeState:   "ready",
 			BackendType:    "builtin",
+			Settings:       settingsModeSpec("custom_ui"),
 			Contributes: &api.PluginContributesSpec{
 				Viewers: []api.PluginViewerContribution{{ID: "bastion-ssh", Title: "SSH 桥接"}},
 			},
@@ -369,6 +525,7 @@ func OfficialPluginCatalog() []api.PluginSummary {
 			DefaultEnabled: boolPtr(true),
 			RuntimeState:   "ready",
 			BackendType:    "builtin",
+			Settings:       settingsModeSpec("custom_ui"),
 			Contributes: &api.PluginContributesSpec{
 				Pages:   []api.PluginPageContribution{{ID: "colabCompute", Title: "Colab 算力台", Path: "/colab-compute", Category: "runtime"}},
 				Viewers: []api.PluginViewerContribution{{ID: "colab-compute", Title: "Colab 算力监控"}},
@@ -387,6 +544,7 @@ func OfficialPluginCatalog() []api.PluginSummary {
 			DefaultEnabled: boolPtr(true),
 			RuntimeState:   "ready",
 			BackendType:    "none",
+			Settings:       settingsModeSpec("none"),
 			Contributes: &api.PluginContributesSpec{
 				Viewers: []api.PluginViewerContribution{{ID: "dbx-viewer", Title: "DBX 数据库工作台"}},
 			},
@@ -404,11 +562,120 @@ func OfficialPluginCatalog() []api.PluginSummary {
 			DefaultEnabled: boolPtr(true),
 			RuntimeState:   "ready",
 			BackendType:    "builtin",
+			Settings:       settingsModeSpec("custom_ui"),
 			Contributes: &api.PluginContributesSpec{
 				Viewers: []api.PluginViewerContribution{{ID: "gitlab-ci-viewer", Title: "GitLab CI/CD 流水线"}},
 			},
 		},
 	}
+}
+
+// BuiltinSystemPlugins returns the built-in system capability plugins from
+// frontend/src/features/plugins/builtinPlugins.ts that are persisted in
+// /api/v1/plugins/settings (with inline configOptions / settingsAction).
+func BuiltinSystemPlugins() []api.PluginSummary {
+	return []api.PluginSummary{
+		{
+			ID:             "command-compression",
+			Name:           "命令输出压缩",
+			Version:        "1.0.0",
+			Category:       "runtime",
+			Description:    "自动压缩 Agent 读取的命令行输出，减少上下文 Token 冗余消耗；停用后隐藏设置中的独立配置页。",
+			Author:         "Astrorder",
+			Icon:           "terminal",
+			Source:         "builtin",
+			Enabled:        true,
+			DefaultEnabled: boolPtr(true),
+			RuntimeState:   "builtin",
+			BackendType:    "none",
+			Settings:       settingsModeSpec("none"),
+		},
+		{
+			ID:             "code-checkpoints",
+			Name:           "代码检查点",
+			Version:        "1.0.0",
+			Category:       "development",
+			Description:    "按对话轮次自动记录零污染 Git 工作区快照，支持单文件/整仓差异比对与一键安全回滚。",
+			Author:         "Astrorder",
+			Icon:           "clock",
+			Source:         "builtin",
+			Enabled:        true,
+			DefaultEnabled: boolPtr(true),
+			RuntimeState:   "builtin",
+			BackendType:    "none",
+			Settings:       settingsModeSpec("none"),
+		},
+		{
+			ID:             "sidebar-integrations",
+			Name:           "侧边栏外链集成",
+			Version:        "1.0.0",
+			Category:       "workspace",
+			Description:    "在侧边栏挂载第三方网关、监控面板、文档站等外链菜单，自动抓取站点图标并支持自定义图标。",
+			Author:         "Astrorder",
+			Icon:           "external-link",
+			Source:         "builtin",
+			Enabled:        true,
+			DefaultEnabled: boolPtr(true),
+			RuntimeState:   "builtin",
+			BackendType:    "none",
+			Settings:       settingsModeSpec("none"),
+		},
+	}
+}
+
+// hasPluginSettingsDrawer reports whether a plugin should expose the floating
+// Config Drawer button, achieving 1:1 parity with extensionRegistry.hasSettingsDrawer.
+func hasPluginSettingsDrawer(plug api.PluginSummary) bool {
+	if plug.Settings != nil {
+		mode := strings.ToLower(strings.TrimSpace(plug.Settings.Mode))
+		if mode == "schema" || mode == "custom_ui" {
+			return true
+		}
+		if len(plug.Settings.Schema) > 0 {
+			return true
+		}
+		if mode == "none" {
+			if strings.EqualFold(strings.TrimSpace(plug.Source), "external") &&
+				strings.EqualFold(strings.TrimSpace(plug.BackendType), "process") {
+				return true
+			}
+			return false
+		}
+	}
+	if strings.EqualFold(strings.TrimSpace(plug.Source), "external") {
+		bt := strings.ToLower(strings.TrimSpace(plug.BackendType))
+		return bt == "process" || bt == "http" || plug.Settings == nil
+	}
+	return false
+}
+
+func pluginSettingsButtonLabel(plug api.PluginSummary) string {
+	if plug.Settings != nil && strings.EqualFold(strings.TrimSpace(plug.Settings.Mode), "schema") {
+		return "配置"
+	}
+	if meta, ok := builtinPluginConfigMeta[plug.ID]; ok && strings.TrimSpace(meta.SettingsButtonLabel) != "" {
+		return meta.SettingsButtonLabel
+	}
+	return "配置"
+}
+
+func pluginSettingsDrawerTitle(plug api.PluginSummary) string {
+	if meta, ok := builtinPluginConfigMeta[plug.ID]; ok && strings.TrimSpace(meta.SettingsTitle) != "" {
+		return meta.SettingsTitle
+	}
+	return firstNonEmpty(plug.Name, plug.ID)
+}
+
+func pluginRouteActionLabel(plug api.PluginSummary) string {
+	if meta, ok := builtinPluginConfigMeta[plug.ID]; ok && meta.RouteAction != nil && strings.TrimSpace(meta.RouteAction.Label) != "" {
+		return meta.RouteAction.Label
+	}
+	return "打开页面"
+}
+
+func hasPluginPage(plug api.PluginSummary) bool {
+	native, dynamic := resolvePluginPageTarget(plug)
+	return native != nil || dynamic != nil
 }
 
 func isHeavyViewerPlugin(p api.PluginSummary) bool {
@@ -479,6 +746,10 @@ func pluginDisplayIcon(p api.PluginSummary) string {
 			return "file"
 		case "id", "target":
 			return "target"
+		case "clock", "history":
+			return "clock"
+		case "external-link", "plug":
+			return "external-link"
 		}
 	}
 	if isHeavyViewerPlugin(p) {
@@ -491,6 +762,7 @@ func pluginDisplayIcon(p api.PluginSummary) string {
 }
 
 // resolvePluginPageTarget returns either a native M2 route or a dynamic /ext-page/:pluginId/:pageId spec.
+// Returns (nil, nil) for headless plugins without a standalone page or heavy viewer entry.
 func resolvePluginPageTarget(p api.PluginSummary) (native *nativePluginRoute, dynamic *plugins_host.ViewerSpec) {
 	if nr, ok := nativeRoutesByPlugin[p.ID]; ok {
 		cp := nr
@@ -504,30 +776,22 @@ func resolvePluginPageTarget(p api.PluginSummary) (native *nativePluginRoute, dy
 			}
 		}
 	}
-	pageID := p.ID
-	title := firstNonEmpty(p.Name, p.ID)
-	targetURL := ""
 	if p.Contributes != nil && len(p.Contributes.Pages) > 0 {
 		pg := p.Contributes.Pages[0]
-		if strings.TrimSpace(pg.ID) != "" {
-			pageID = strings.TrimSpace(pg.ID)
-		}
-		if strings.TrimSpace(pg.Title) != "" {
-			title = strings.TrimSpace(pg.Title)
-		}
+		pageID := firstNonEmpty(pg.ID, p.ID)
+		title := firstNonEmpty(pg.Title, p.Name, p.ID)
+		spec := plugins_host.ViewerSpecForPluginPage(p.ID, pageID, title, p.Description)
 		if strings.HasPrefix(strings.TrimSpace(pg.Path), "/ext-page/") {
-			targetURL = strings.TrimSpace(pg.Path)
+			spec.TargetURL = strings.TrimSpace(pg.Path)
 		}
+		return nil, &spec
 	}
-	spec := plugins_host.ViewerSpecForPluginPage(p.ID, pageID, title, p.Description)
-	if targetURL != "" {
-		spec.TargetURL = targetURL
-	}
-	return nil, &spec
+	return nil, nil
 }
 
-// mergePluginCatalog combines the 21 official plugins with store catalog, backend
-// extensions list, and enabled flags without losing any official or external entries.
+// mergePluginCatalog combines the 21 official plugins and built-in system plugins
+// with store catalog, backend extensions list, and enabled flags without losing
+// settings schemas or external entries.
 func mergePluginCatalog(
 	storeCatalog []api.PluginSummary,
 	backendExts []api.PluginSummary,
@@ -535,8 +799,9 @@ func mergePluginCatalog(
 	storeEnabled map[string]bool,
 ) []api.PluginSummary {
 	official := OfficialPluginCatalog()
-	order := make([]string, 0, len(official)+len(storeCatalog)+len(backendExts))
-	byID := make(map[string]api.PluginSummary, len(official)+len(backendExts))
+	builtins := BuiltinSystemPlugins()
+	order := make([]string, 0, len(official)+len(builtins)+len(storeCatalog)+len(backendExts))
+	byID := make(map[string]api.PluginSummary, len(official)+len(builtins)+len(backendExts))
 
 	addOrMerge := func(item api.PluginSummary, fromRemote bool) {
 		id := strings.TrimSpace(item.ID)
@@ -577,10 +842,13 @@ func mergePluginCatalog(
 		if item.Author != "" {
 			existing.Author = item.Author
 		}
+		if item.Homepage != "" {
+			existing.Homepage = item.Homepage
+		}
 		if item.Icon != "" {
 			existing.Icon = item.Icon
 		}
-		if item.Source != "" && existing.Source != "official" {
+		if item.Source != "" && existing.Source != "official" && existing.Source != "builtin" {
 			existing.Source = item.Source
 		}
 		if item.RuntimeState != "" {
@@ -595,20 +863,44 @@ func mergePluginCatalog(
 		if item.Frontend != nil {
 			existing.Frontend = item.Frontend
 		}
+		if item.Settings != nil && (strings.TrimSpace(item.Settings.Mode) != "" || len(item.Settings.Schema) > 0 || strings.TrimSpace(item.Settings.UIEntry) != "") {
+			existing.Settings = item.Settings
+		}
 		if item.Contributes != nil {
 			existing.Contributes = item.Contributes
 		}
 		if len(item.Permissions) > 0 {
 			existing.Permissions = item.Permissions
 		}
+		if len(item.GrantedPermissions) > 0 {
+			existing.GrantedPermissions = item.GrantedPermissions
+		}
 		if len(item.PendingPermissions) > 0 {
 			existing.PendingPermissions = item.PendingPermissions
+		}
+		if item.PermissionsGranted {
+			existing.PermissionsGranted = true
+		}
+		if item.ContentDigest != "" {
+			existing.ContentDigest = item.ContentDigest
+		}
+		if item.SignatureVerified {
+			existing.SignatureVerified = true
+		}
+		if item.DefaultEnabled != nil {
+			existing.DefaultEnabled = item.DefaultEnabled
+		}
+		if len(item.DependsOn) > 0 {
+			existing.DependsOn = item.DependsOn
 		}
 		if item.UIBaseURL != "" {
 			existing.UIBaseURL = item.UIBaseURL
 		}
 		if item.ESMBaseURL != "" {
 			existing.ESMBaseURL = item.ESMBaseURL
+		}
+		if item.APIBaseURL != "" {
+			existing.APIBaseURL = item.APIBaseURL
 		}
 		if fromRemote {
 			existing.Enabled = item.Enabled
@@ -617,6 +909,9 @@ func mergePluginCatalog(
 	}
 
 	for _, item := range official {
+		addOrMerge(item, false)
+	}
+	for _, item := range builtins {
 		addOrMerge(item, false)
 	}
 	for _, item := range storeCatalog {

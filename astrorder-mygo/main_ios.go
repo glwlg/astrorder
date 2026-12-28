@@ -20,6 +20,8 @@ func main() {
 	store := state.NewStore()
 	store.EnableUIPrefsPersistence(true)
 	_ = store.LoadUIPrefs()
+	store.EnableComposerDraftPersistence(true)
+	_ = store.LoadComposerDrafts()
 	client := api.NewClient(api.Config{
 		BaseURL: cfg.ActiveURL,
 		Token:   cfg.Token,
@@ -33,7 +35,11 @@ func main() {
 	mygo.App.OnOpenURL(func(u string) {
 		app.HandleOpenURL(u)
 	})
+	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
+		_ = store.FlushComposerDrafts()
+	})
 	mygo.App.OnQuit(func() {
+		_ = store.FlushComposerDrafts()
 		cancel()
 		app.Stop()
 	})

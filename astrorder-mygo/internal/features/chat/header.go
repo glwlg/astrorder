@@ -2,10 +2,10 @@ package chat
 
 import (
 	"context"
+	"strconv"
 	"strings"
 	"time"
 
-	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	"astrorder.dev/mygo/internal/state"
@@ -167,7 +167,7 @@ func (v *View) renderHeader(c *ui.Context, p theme.Palette, snap viewSnapshot, a
 				v.exportMarkdown(snap)
 			}
 
-			// 2. Open Workspace Directory
+			// 2. Open Workspace Directory (cross-platform: Windows WSL UNC / /mnt / local, SSH -> Sidecar Files, WASM -> API)
 			openWSBtn := slimKeycap(c, p, false, 28, 6, 0, func() {
 				if bmp := theme.UIIconBitmap("folder"); bmp != nil {
 					ui.Image(c, bmp).Size(17, 17).Fit(ui.Contain).Shrink(0)
@@ -176,23 +176,57 @@ func (v *View) renderHeader(c *ui.Context, p theme.Palette, snap viewSnapshot, a
 				}
 			}).Tooltip("打开工作区目录").Label("打开工作区")
 			if openWSBtn.Clicked() {
-				ws := snap.Session.Workspace
-				if ws == "" {
-					ws = snap.Project.Workspace
-				}
-				if ws == "" {
-					v.store.PushToast("当前会话未绑定工作区路径", state.ToastWarning, 2500*time.Millisecond)
-				} else {
-					go func(path string) {
-						if err := mygo.Shell.OpenPath(path); err != nil {
-							v.store.PushToast("打开工作区失败："+err.Error(), state.ToastWarning, 3*time.Second)
-							v.invalidate()
-						}
-					}(ws)
-				}
+				v.openWorkspaceFolder(snap)
 			}
 
-			// 3. AI 网页台 quick toggle (sparkle icon matching ChatPage.tsx)
+			// 3. Swarm / 子代理 · 定时任务 · 产物 floating panel toggle (1:1 with ChatPage.tsx:706-742)
+			chgStatus := v.changesHeaderStatus(snap)
+			chgIconCol := p.Muted
+			if v.changesPanelOpen || chgStatus.SwarmActive {
+				chgIconCol = p.Orange
+			} else if chgStatus.EnabledSchedules > 0 {
+				chgIconCol = p.Blue
+			}
+			chgBtn := slimKeycap(c, p, v.changesPanelOpen, 28, 6, 4, func() {
+				svgIcon(c, "layout-dashboard", 15, chgIconCol)
+				if chgStatus.SwarmActive || chgStatus.EnabledSchedules > 0 {
+					dotCol := p.Blue
+					if chgStatus.SwarmActive {
+						dotCol = p.Orange
+					}
+					theme.StatusDot(c, dotCol, 6)
+				}
+				if chgStatus.TotalBadgeCount > 0 {
+					badgeText := strconv.Itoa(chgStatus.TotalBadgeCount)
+					if chgStatus.TotalBadgeCount > 99 {
+						badgeText = "99+"
+					}
+					badgeBg := p.BlueSoft
+					badgeFg := p.Blue
+					if chgStatus.SwarmActive {
+						badgeBg = p.OrangeSoft
+						badgeFg = p.Orange
+					}
+					ui.Box(c).
+						Padding(1, 5).
+						Radius(99).
+						Background(badgeBg).
+						Shrink(0).
+						Children(func() {
+							ui.Text(c, badgeText).
+								Font("monospace").
+								FontSize(10).
+								FontWeight(700).
+								TextColor(badgeFg).
+								SingleLine()
+						})
+				}
+			}).Tooltip(chgStatus.Tooltip).Label("子代理、定时与产物")
+			if chgBtn.Clicked() {
+				v.toggleChangesPanel(snap)
+			}
+
+			// 4. AI 网页台 quick toggle (sparkle icon matching ChatPage.tsx)
 			webAIBtn := slimKeycap(c, p, snap.SidecarOpen && snap.SidecarTab == state.SidecarPreview, 28, 6, 0, func() {
 				if bmp := theme.UIIconBitmap("sparkle"); bmp != nil {
 					ui.Image(c, bmp).Size(17, 17).Fit(ui.Contain).Shrink(0)

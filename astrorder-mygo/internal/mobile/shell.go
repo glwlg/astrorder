@@ -43,31 +43,32 @@ type MobileApp struct {
 	drawerExpandedProjects map[string]bool
 
 	// UI-thread navigation & sheet state
-	activeTab         string // TabChat | TabNoosphere | TabInbox | TabMore
-	drawerOpen        bool
-	setupOpen         bool
-	moreSubPage       string // "" | "accounts" | "analytics" | "meetings" | "bots" | "server"
-	modelSheetOpen    bool
-	attachSheetOpen   bool
-	voiceHolding      bool
-	voiceStatus       string
-	composerInput     string
-	composerHandle    ui.Handle
-	drawerSearch      string
-	setupLANBuf       string
-	setupWANBuf       string
-	setupTokenBuf     string
-	setupInit         bool
-	todoDraft         string
-	inboxFilter       string // "all" | "today" | "personal" | "meetings" | "approvals"
-	noosphereRealmID  string
-	chatListState     ui.ListState
-	drawerListState   ui.ListState
-	mdOpts            markdown.Options
-	mdDark            bool
-	mdInit            bool
-	expandedTimelines map[string]bool
-	pinnedExpanded    bool
+	activeTab            string // TabChat | TabNoosphere | TabInbox | TabMore
+	drawerOpen           bool
+	setupOpen            bool
+	moreSubPage          string // "" | "accounts" | "analytics" | "meetings" | "bots" | "server"
+	modelSheetOpen       bool
+	attachSheetOpen      bool
+	voiceHolding         bool
+	voiceStatus          string
+	composerInput        string
+	lastSyncedStoreInput string
+	composerHandle       ui.Handle
+	drawerSearch         string
+	setupLANBuf          string
+	setupWANBuf          string
+	setupTokenBuf        string
+	setupInit            bool
+	todoDraft            string
+	inboxFilter          string // "all" | "today" | "personal" | "meetings" | "approvals"
+	noosphereRealmID     string
+	chatListState        ui.ListState
+	drawerListState      ui.ListState
+	mdOpts               markdown.Options
+	mdDark               bool
+	mdInit               bool
+	expandedTimelines    map[string]bool
+	pinnedExpanded       bool
 
 	// Async caches (guarded by mu)
 	todos        []api.OfficeTodoItem
@@ -279,6 +280,9 @@ func (m *MobileApp) Stop() {
 
 	if cancel != nil {
 		cancel()
+	}
+	if m.store != nil {
+		_ = m.store.FlushComposerDrafts()
 	}
 	if unsubTheme != nil {
 		unsubTheme()
@@ -750,11 +754,20 @@ func (m *MobileApp) hydrateInitial(ctx context.Context, cl *api.Client) int64 {
 func (m *MobileApp) ensureActiveSession() (string, string) {
 	var curSess api.Session
 	var hasCur bool
+	var lastSess api.Session
+	var hasLast bool
 	m.store.Read(func(st *state.State) {
 		curSess, hasCur = st.Sessions[st.ActiveSessionKey]
+		if lastKey := strings.TrimSpace(st.LastActiveSessionKey); lastKey != "" {
+			lastSess, hasLast = st.Sessions[lastKey]
+		}
 	})
 	if hasCur && !curSess.Archived {
 		return curSess.AgentID, curSess.ID
+	}
+	if hasLast && !lastSess.Archived && !state.IsHiddenRailSession(lastSess) && lastSess.AgentID != "" && lastSess.ID != "" {
+		m.store.SetActiveSession(lastSess.AgentID, lastSess.ID)
+		return lastSess.AgentID, lastSess.ID
 	}
 	filtered := m.store.FilteredSessions(time.Now())
 	if len(filtered) == 0 {

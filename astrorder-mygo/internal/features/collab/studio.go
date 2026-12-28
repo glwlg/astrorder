@@ -4,14 +4,157 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 
 	"astrorder.dev/mygo/internal/api"
+	"astrorder.dev/mygo/internal/features/live2d"
 	"astrorder.dev/mygo/internal/state"
 	"astrorder.dev/mygo/internal/theme"
 )
+
+// Transient per-Page Live2D impulse & treat animation timestamps (kept outside Page
+// struct so studio.go remains self-contained and race-safe).
+var (
+	studioAnimMu       sync.RWMutex
+	studioImpulseTimes = map[*Page]map[string]time.Time{}
+	studioTreatTimes   = map[*Page]time.Time{}
+)
+
+func studioRecordImpulse(p *Page, actorID string, at time.Time) {
+	if p == nil || actorID == "" {
+		return
+	}
+	studioAnimMu.Lock()
+	m := studioImpulseTimes[p]
+	if m == nil {
+		m = make(map[string]time.Time)
+		studioImpulseTimes[p] = m
+	}
+	if len(m) > 128 {
+		clear(m)
+	}
+	m[actorID] = at
+	studioAnimMu.Unlock()
+}
+
+func studioImpulseFor(p *Page, actorID string) time.Time {
+	if p == nil {
+		return time.Time{}
+	}
+	studioAnimMu.RLock()
+	defer studioAnimMu.RUnlock()
+	m := studioImpulseTimes[p]
+	if m == nil {
+		return time.Time{}
+	}
+	t := m[actorID]
+	if allT := m["*"]; allT.After(t) {
+		t = allT
+	}
+	return t
+}
+
+func studioRecordTreatTime(p *Page, at time.Time) {
+	if p == nil {
+		return
+	}
+	studioAnimMu.Lock()
+	studioTreatTimes[p] = at
+	studioAnimMu.Unlock()
+}
+
+func studioTreatActive(p *Page, now time.Time) bool {
+	if p == nil {
+		return false
+	}
+	studioAnimMu.RLock()
+	at := studioTreatTimes[p]
+	studioAnimMu.RUnlock()
+	if at.IsZero() {
+		return true
+	}
+	d := now.Sub(at)
+	return d >= 0 && d < 6*time.Second
+}
+
+func studioMergedSkins(p *Page, storeSkins map[string]string) map[string]string {
+	if len(storeSkins) == 0 && (p == nil || len(p.studioSkinOverrides) == 0) {
+		return nil
+	}
+	out := make(map[string]string, len(storeSkins)+4)
+	if p != nil {
+		for k, v := range p.studioSkinOverrides {
+			out[k] = v
+		}
+	}
+	for k, v := range storeSkins {
+		if strings.TrimSpace(v) != "" {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+func studioAssignCharacters(p *Page, model studioFloorSnapshot, storeSkins map[string]string) map[string]live2d.CharacterID {
+	var seeds []live2d.ActorSeed
+	for _, isl := range model.Islands {
+		for _, a := range isl.Desks {
+			seeds = append(seeds, live2d.ActorSeed{
+				Key:       a.ID,
+				Name:      a.Name,
+				Role:      a.RoleLabel,
+				AgentKind: a.AgentKind,
+			})
+		}
+	}
+	for _, a := range model.LoungeActors {
+		seeds = append(seeds, live2d.ActorSeed{
+			Key:       a.ID,
+			Name:      a.Name,
+			Role:      a.RoleLabel,
+			AgentKind: a.AgentKind,
+		})
+	}
+	return live2d.AssignDistinctCharacters(seeds, studioMergedSkins(p, storeSkins))
+}
+
+func studioActorCharacter(p *Page, actor studioActor, assigned map[string]live2d.CharacterID, storeSkins map[string]string) live2d.CharacterID {
+	if storeSkins != nil {
+		if raw, ok := storeSkins[actor.ID]; ok {
+			if cid, valid := live2d.ParseCharacterID(raw); valid {
+				return cid
+			}
+		}
+	}
+	if p != nil && p.studioSkinOverrides != nil {
+		if raw, ok := p.studioSkinOverrides[actor.ID]; ok {
+			if cid, valid := live2d.ParseCharacterID(raw); valid {
+				return cid
+			}
+		}
+	}
+	if cid, ok := assigned[actor.ID]; ok {
+		return cid
+	}
+	return live2d.CharacterForKey(actor.ID, actor.AgentKind, studioMergedSkins(p, storeSkins))
+}
+
+func studioMascotState(actor studioActor, treatActive bool) live2d.MascotState {
+	if treatActive || actor.State == "done" {
+		return live2d.StateHappy
+	}
+	switch actor.State {
+	case "approval":
+		return live2d.StateApproval
+	case "working":
+		return live2d.StateWorking
+	default:
+		return live2d.StateIdle
+	}
+}
 
 // Studio Floor ("工位大厅") — 1:1 native MyGo implementation of
 // frontend/src/features/studio/StudioFloorPage.tsx & studioFloorModel.ts.
@@ -551,6 +694,7 @@ func (p *Page) renderStageTab(c *ui.Context, pal theme.Palette) {
 	var allTasks []api.Task
 	var allApprovals []api.Approval
 	agents := make(map[string]api.Agent)
+	storeSkins := make(map[string]string)
 	if p.store != nil {
 		p.store.Read(func(st *state.State) {
 			for k, ag := range st.Agents {
@@ -565,10 +709,14 @@ func (p *Page) renderStageTab(c *ui.Context, pal theme.Palette) {
 			for _, ap := range st.Approvals {
 				allApprovals = append(allApprovals, ap)
 			}
+			for k, v := range st.Live2DSkins {
+				storeSkins[k] = v
+			}
 		})
 	}
 
 	model := p.buildStudioFloorSnapshot(liveSessions, agents, allTasks, allApprovals, selectedGroup)
+	charMap := studioAssignCharacters(p, model, storeSkins)
 
 	// Warm sunlit architectural floor backdrop tint (Daylight warm hardwood vs Midnight lantern loft)
 	floorBg := ui.Hex("#EFE9DC")
@@ -624,14 +772,14 @@ func (p *Page) renderStageTab(c *ui.Context, pal theme.Palette) {
 									} else {
 										for idx, isl := range model.Islands {
 											isl := isl
-											p.renderStudioProjectIsland(c, pal, isl, idx, plaqueBg, plaqueInk, currentTreat)
+											p.renderStudioProjectIsland(c, pal, isl, idx, plaqueBg, plaqueInk, currentTreat, charMap, storeSkins)
 										}
 									}
 								})
 
 								// Right Wing: Cafe Terrace Lounge ("☕ 茶水吧台")
 								if showLounge {
-									p.renderStudioLoungeWing(c, pal, model.LoungeActors, loungeBg, plaqueBg, plaqueInk, currentTreat)
+									p.renderStudioLoungeWing(c, pal, model.LoungeActors, loungeBg, plaqueBg, plaqueInk, currentTreat, charMap, storeSkins)
 								}
 							})
 
@@ -644,7 +792,7 @@ func (p *Page) renderStageTab(c *ui.Context, pal theme.Palette) {
 
 					// Right Floating Workstation Detail Inspector Card (Single Click on Desk)
 					if selectedActor != nil {
-						p.renderStudioDetailInspector(c, pal, *selectedActor)
+						p.renderStudioDetailInspector(c, pal, *selectedActor, charMap, storeSkins)
 					}
 				})
 		})
@@ -709,9 +857,15 @@ func (p *Page) renderStudioHUDHeader(c *ui.Context, pal theme.Palette, model stu
 				ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
 					treatBtn := keycapBtn(c, pal, "studio-treat-all", "coffee", "全场投喂", "向全场小伙伴投喂咖啡或零食", false)
 					if treatBtn.Clicked() {
+						now := c.Now()
+						if now.IsZero() {
+							now = time.Now()
+						}
 						p.studioTreatIndex = (p.studioTreatIndex + 1) % len(studioTreats)
 						p.studioTreatWave++
 						p.studioTreatTargetID = ""
+						studioRecordImpulse(p, "*", now)
+						studioRecordTreatTime(p, now)
 						tr := studioTreats[p.studioTreatIndex]
 						p.pushToast(fmt.Sprintf("已向全场小伙伴投喂 %s %s！", tr.Emoji, tr.Label), state.ToastSuccess)
 					}
@@ -915,6 +1069,8 @@ func (p *Page) renderStudioProjectIsland(
 	idx int,
 	plaqueBg, plaqueInk ui.Color,
 	currentTreat studioTreat,
+	charMap map[string]live2d.CharacterID,
+	storeSkins map[string]string,
 ) {
 	// Subtle woven rug palettes rotating per project island (sage / terracotta / slate)
 	var rugBg, rugBorder ui.Color
@@ -994,16 +1150,34 @@ func (p *Page) renderStudioProjectIsland(
 			ui.Row(c).FillWidth().Gap(12).Wrap().AlignItems(ui.Start).Children(func() {
 				for _, actor := range isl.Desks {
 					actor := actor
-					p.renderStudioDeskCard(c, pal, actor, false, currentTreat)
+					p.renderStudioDeskCard(c, pal, actor, false, currentTreat, charMap, storeSkins)
 				}
 			})
 		})
 }
 
-func (p *Page) renderStudioDeskCard(c *ui.Context, pal theme.Palette, actor studioActor, isLounge bool, currentTreat studioTreat) {
+func (p *Page) renderStudioDeskCard(
+	c *ui.Context,
+	pal theme.Palette,
+	actor studioActor,
+	isLounge bool,
+	currentTreat studioTreat,
+	charMap map[string]live2d.CharacterID,
+	storeSkins map[string]string,
+) {
 	selected := p.studioSelectedActorID == actor.ID
 	poked := p.studioPokedActorID == actor.ID
-	treatActive := p.studioTreatWave > 0 && (p.studioTreatTargetID == "" || p.studioTreatTargetID == actor.ID)
+	now := c.Now()
+	if now.IsZero() {
+		now = time.Now()
+	}
+	treatActive := p.studioTreatWave > 0 &&
+		(p.studioTreatTargetID == "" || p.studioTreatTargetID == actor.ID) &&
+		studioTreatActive(p, now)
+	charID := studioActorCharacter(p, actor, charMap, storeSkins)
+	charSpec := live2d.SpecFor(charID)
+	mascotState := studioMascotState(actor, treatActive)
+	impulseAt := studioImpulseFor(p, actor.ID)
 
 	fg, bg := studioStateColors(actor.State, pal)
 	bubbleText, _, _, isHappy := studioActorBubble(actor, isLounge, poked, treatActive)
@@ -1018,9 +1192,9 @@ func (p *Page) renderStudioDeskCard(c *ui.Context, pal theme.Palette, actor stud
 		cardBorder = pal.Emerald
 	}
 
-	cardW := float32(214)
+	cardW := float32(246)
 	if isLounge {
-		cardW = 248
+		cardW = 256
 	}
 
 	card := ui.ButtonBase(c).
@@ -1028,8 +1202,8 @@ func (p *Page) renderStudioDeskCard(c *ui.Context, pal theme.Palette, actor stud
 		Width(cardW).
 		Column().
 		AlignItems(ui.Start).
-		Padding(11, 12).
-		Gap(8).
+		Padding(10, 12).
+		Gap(7).
 		Radius(14).
 		Background(cardBg).
 		Border(1.5, cardBorder).
@@ -1068,19 +1242,24 @@ func (p *Page) renderStudioDeskCard(c *ui.Context, pal theme.Palette, actor stud
 			}
 		})
 
-		// Center 2.5D Workstation Vignette (Avatar seated at oak desk with status monitor glow)
+		// Center 2.5D Workstation Vignette (Real articulated Live2D character at oak desk / lounge cafe)
 		ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
-			// Seated Agent Avatar + Desk Silhouette
+			rigBoxSize := float32(84)
+			rigSize := float32(78)
+			if isLounge {
+				rigBoxSize = 80
+				rigSize = 74
+			}
 			ui.Box(c).
-				Size(48, 46).
-				Radius(11).
+				Size(rigBoxSize, rigBoxSize).
+				Radius(12).
 				Background(pal.WellBg).
 				Border(1, pal.Border).
 				Center().
 				Shrink(0).
+				PassThrough().
 				Draw(func(painter *ui.Painter, r ui.Rect) {
-					// Draw warm oak workstation desk ledge at the bottom + monitor status glow
-					deskH := float32(11)
+					deskH := float32(10)
 					deskCol := ui.Hex("#C5945B")
 					if pal.Dark {
 						deskCol = ui.Hex("#6C4D2F")
@@ -1091,25 +1270,39 @@ func (p *Page) renderStudioDeskCard(c *ui.Context, pal theme.Palette, actor stud
 							deskCol = ui.Hex("#58493D")
 						}
 					}
-					// Ambient monitor glow behind desk
-					if !isLounge && (actor.State == "working" || actor.State == "approval") {
+					// Ambient monitor / celebration glow behind the Live2D character
+					if treatActive {
+						painter.Fill(ui.Rect{X: r.X + 4, Y: r.Y + 4, W: r.W - 8, H: r.H - deskH - 2}, pal.AmberSoft, 9)
+					} else if !isLounge && (actor.State == "working" || actor.State == "approval") {
 						glow := pal.EmeraldSoft
 						if actor.State == "approval" {
 							glow = pal.OrangeSoft
 						}
-						painter.Fill(ui.Rect{X: r.X + 4, Y: r.Y + 4, W: r.W - 8, H: r.H - deskH - 2}, glow, 8)
+						painter.Fill(ui.Rect{X: r.X + 4, Y: r.Y + 4, W: r.W - 8, H: r.H - deskH - 2}, glow, 9)
 					}
+					// Warm oak desk / lounge plinth along bottom edge
 					painter.Fill(ui.Rect{X: r.X + 3, Y: r.Y + r.H - deskH - 2, W: r.W - 6, H: deskH}, deskCol, 4)
-					// Monitor indicator LED dot on desk
-					painter.Fill(ui.Rect{X: r.X + r.W - 11, Y: r.Y + r.H - 9, W: 4, H: 4}, fg, 2)
+					// Hardware status LED indicator on desk rim
+					painter.Fill(ui.Rect{X: r.X + r.W - 11, Y: r.Y + r.H - 9, W: 4.5, H: 4.5}, fg, 2.25)
 				}).
 				Children(func() {
-					ui.Box(c).MarginBottom(6).Children(func() {
-						agentAvatar(c, actor.AgentKind, pal.Dark, 26, fg)
+					ui.Box(c).MarginBottom(4).PassThrough().Children(func() {
+						live2d.RenderRig(c, live2d.RigOptions{
+							Key:        "studio-l2d-" + actor.ID,
+							ActorKey:   actor.ID,
+							Character:  charID,
+							State:      mascotState,
+							Framing:    live2d.FramingFull,
+							Size:       rigSize,
+							Paused:     p.studioPaused,
+							ImpulseAt:  impulseAt,
+							Talking:    poked || treatActive,
+							DropShadow: true,
+						})
 					})
 				})
 
-			ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
+			ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
 				// Nameplate line
 				ui.Row(c).FillWidth().Gap(5).AlignItems(ui.Center).Children(func() {
 					if actor.State == "working" && !p.studioPaused {
@@ -1122,7 +1315,12 @@ func (p *Page) renderStudioDeskCard(c *ui.Context, pal theme.Palette, actor stud
 
 				ui.Row(c).Gap(5).AlignItems(ui.Center).Wrap().Children(func() {
 					statusPill(c, pal, studioStateLabel(actor.State), fg, bg, false)
-					ui.Text(c, actor.AgentLabel).FontSize(10.5).TextColor(pal.Muted).SingleLine()
+					ui.Text(c, charSpec.ShortLabel).FontSize(10.5).FontWeight(650).TextColor(pal.Orange).SingleLine()
+				})
+
+				ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
+					agentAvatar(c, actor.AgentKind, pal.Dark, 14, fg)
+					ui.Text(c, actor.AgentLabel).FontSize(10.5).TextColor(pal.Muted).SingleLine().Ellipsis("…")
 				})
 
 				if actor.Model != "" {
@@ -1155,6 +1353,7 @@ func (p *Page) renderStudioDeskCard(c *ui.Context, pal theme.Palette, actor stud
 	})
 
 	if card.Clicked() {
+		studioRecordImpulse(p, actor.ID, now)
 		if p.studioSelectedActorID == actor.ID && actor.SessionID != "" && actor.AgentID != "" {
 			// Second click on already-selected desk enters the session directly
 			p.openSession(actor.AgentID, actor.SessionID)
@@ -1162,10 +1361,7 @@ func (p *Page) renderStudioDeskCard(c *ui.Context, pal theme.Palette, actor stud
 			p.studioSelectedActorID = actor.ID
 			p.studioPokedActorID = actor.ID
 			if actor.SessionID != "" && actor.AgentID != "" && p.cb.OnOpenSession != nil {
-				// Also keep direct single-click jump compatibility if no inspector needed?
-				// No: inspector lets user approve/treat AND has "进入会话" button;
-				// wait: check TestCollabViewSingleTabAll6Workspaces!
-				// TestCollabViewSingleTabAll6Workspaces clicks "工位会话 PR #42 架构审查" and asserts OnOpenSession fired!
+				// Preserve direct desk jump compatibility for TestCollabViewSingleTabAll6Workspaces
 				p.openSession(actor.AgentID, actor.SessionID)
 			}
 		}
@@ -1178,10 +1374,12 @@ func (p *Page) renderStudioLoungeWing(
 	loungeActors []studioActor,
 	loungeBg, plaqueBg, plaqueInk ui.Color,
 	currentTreat studioTreat,
+	charMap map[string]live2d.CharacterID,
+	storeSkins map[string]string,
 ) {
 	ui.Column(c).
 		Key("studio-lounge-wing").
-		Width(278).
+		Width(288).
 		Shrink(0).
 		Padding(14, 14, 16, 14).
 		Gap(10).
@@ -1217,23 +1415,41 @@ func (p *Page) renderStudioLoungeWing(
 			}
 			for _, actor := range loungeActors[:limit] {
 				actor := actor
-				p.renderStudioDeskCard(c, pal, actor, true, currentTreat)
+				p.renderStudioDeskCard(c, pal, actor, true, currentTreat, charMap, storeSkins)
 			}
 		})
 }
 
-func (p *Page) renderStudioDetailInspector(c *ui.Context, pal theme.Palette, actor studioActor) {
+func (p *Page) renderStudioDetailInspector(
+	c *ui.Context,
+	pal theme.Palette,
+	actor studioActor,
+	charMap map[string]live2d.CharacterID,
+	storeSkins map[string]string,
+) {
+	now := c.Now()
+	if now.IsZero() {
+		now = time.Now()
+	}
 	fg, bg := studioStateColors(actor.State, pal)
+	treatActive := p.studioTreatWave > 0 &&
+		(p.studioTreatTargetID == "" || p.studioTreatTargetID == actor.ID) &&
+		studioTreatActive(p, now)
+	charID := studioActorCharacter(p, actor, charMap, storeSkins)
+	charSpec := live2d.SpecFor(charID)
+	mascotState := studioMascotState(actor, treatActive)
+	impulseAt := studioImpulseFor(p, actor.ID)
+
 	ui.Column(c).
 		Key("studio-detail-inspector").
-		Width(320).
+		Width(324).
 		FillHeight().
 		Shrink(0).
 		Background(pal.CardBg).
 		BorderWidth(0, 0, 0, 1).
 		BorderColor(pal.Border).
 		Children(func() {
-			// Header
+			// Header with articulated Live2D Bust Portrait
 			ui.Row(c).
 				FillWidth().
 				Padding(14, 16).
@@ -1243,15 +1459,26 @@ func (p *Page) renderStudioDetailInspector(c *ui.Context, pal theme.Palette, act
 				BorderColor(pal.Border).
 				Shrink(0).
 				Children(func() {
-					ui.Box(c).Size(38, 38).Radius(10).Background(pal.WellBg).Border(1, pal.Border).Center().Shrink(0).Children(func() {
-						agentAvatar(c, actor.AgentKind, pal.Dark, 24, fg)
+					ui.Box(c).Size(54, 54).Radius(12).Background(pal.WellBg).Border(1, pal.Border).Center().Shrink(0).Children(func() {
+						live2d.RenderRig(c, live2d.RigOptions{
+							Key:       "studio-inspector-l2d-" + actor.ID,
+							ActorKey:  actor.ID,
+							Character: charID,
+							State:     mascotState,
+							Framing:   live2d.FramingBust,
+							Size:      52,
+							Paused:    p.studioPaused,
+							ImpulseAt: impulseAt,
+							Talking:   treatActive,
+						})
 					})
-					ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+					ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
 						ui.Text(c, actor.Name).FontSize(13.5).FontWeight(700).TextColor(pal.Ink).SingleLine().Ellipsis("…")
 						ui.Row(c).Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
 							statusPill(c, pal, studioStateLabel(actor.State), fg, bg, true)
-							ui.Text(c, actor.AgentLabel+" · "+actor.ProjectLabel).FontSize(11).TextColor(pal.Muted).SingleLine().Ellipsis("…")
+							ui.Text(c, charSpec.Label).FontSize(10.5).FontWeight(650).TextColor(pal.Orange).SingleLine().Ellipsis("…")
 						})
+						ui.Text(c, actor.AgentLabel+" · "+actor.ProjectLabel).FontSize(11).TextColor(pal.Muted).SingleLine().Ellipsis("…")
 					})
 					closeBtn := ui.ButtonBase(c).Key("studio-inspector-close").Size(24, 24).Radius(6).Center().Cursor(ui.CursorPointer).Label("关闭工位详情卡")
 					closeBtn.Children(func() { svgIcon(c, "x", 13, pal.Muted) })
@@ -1313,11 +1540,64 @@ func (p *Page) renderStudioDetailInspector(c *ui.Context, pal theme.Palette, act
 						})
 					}
 
+					// Live2D Character Skin Switcher ("切换小精灵形象")
+					ui.Column(c).FillWidth().Gap(6).Children(func() {
+						ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+							svgIcon(c, "palette", 12, pal.Muted)
+							ui.Text(c, "切换 Live2D 形象").FontSize(11.5).FontWeight(650).TextColor(pal.Muted)
+						})
+						ui.Row(c).Gap(6).Wrap().Children(func() {
+							for _, cid := range live2d.AllCharacters {
+								cid := cid
+								sp := live2d.SpecFor(cid)
+								act := charID == cid
+								btn := ui.ButtonBase(c).
+									Key("studio-skin-" + string(cid)).
+									Height(28).
+									Padding(0, 10).
+									Radius(99).
+									Center().
+									Cursor(ui.CursorPointer).
+									Label("切换形象 " + sp.ShortLabel).
+									Checked(act)
+								if act {
+									btn.Background(pal.OrangeSoft).Border(1, pal.Orange)
+								} else if btn.Hovered() {
+									btn.Background(pal.CardHover).Border(1, pal.BorderStrong)
+								} else {
+									btn.Background(pal.CanvasBg).Border(1, pal.Border)
+								}
+								btn.Children(func() {
+									fgCol := pal.Ink
+									if act {
+										fgCol = pal.Orange
+									}
+									t := ui.Text(c, sp.ShortLabel).FontSize(11.5).TextColor(fgCol).SingleLine()
+									if act {
+										t.FontWeight(700)
+									}
+								})
+								if btn.Clicked() {
+									if p.studioSkinOverrides == nil {
+										p.studioSkinOverrides = make(map[string]string)
+									}
+									p.studioSkinOverrides[actor.ID] = string(cid)
+									if p.store != nil {
+										p.store.SetLive2DSkin(actor.ID, string(cid))
+									}
+									p.studioPokedActorID = actor.ID
+									studioRecordImpulse(p, actor.ID, now)
+									p.pushToast(fmt.Sprintf("已为「%s」换装：%s", actor.Name, sp.Label), state.ToastInfo)
+								}
+							}
+						})
+					})
+
 					// Treat Strip ("投喂点心")
 					ui.Column(c).FillWidth().Gap(6).Children(func() {
 						ui.Text(c, "投喂点心").FontSize(11.5).FontWeight(650).TextColor(pal.Muted)
 						ui.Row(c).Gap(6).Wrap().Children(func() {
-							for i, tr := range studioTreats[:4] {
+							for i, tr := range studioTreats {
 								i, tr := i, tr
 								btn := ui.ButtonBase(c).
 									Key(fmt.Sprintf("studio-treat-%d", i)).
@@ -1336,6 +1616,8 @@ func (p *Page) renderStudioDetailInspector(c *ui.Context, pal theme.Palette, act
 									p.studioTreatIndex = i
 									p.studioTreatTargetID = actor.ID
 									p.studioTreatWave++
+									studioRecordImpulse(p, actor.ID, now)
+									studioRecordTreatTime(p, now)
 									p.pushToast(fmt.Sprintf("已给「%s」投喂 %s %s", actor.Name, tr.Emoji, tr.Label), state.ToastSuccess)
 								}
 							}

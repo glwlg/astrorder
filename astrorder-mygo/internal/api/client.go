@@ -442,6 +442,85 @@ func (c *Client) GetSessionSwarm(ctx context.Context, sessionID, agentID string)
 	return res, err
 }
 
+// SessionSwarmSummary summarizes member states returned by GET /api/v1/sessions/{id}/swarm.
+type SessionSwarmSummary struct {
+	Total   int `json:"total"`
+	Working int `json:"working"`
+	Waiting int `json:"waiting"`
+	Stopped int `json:"stopped"`
+	Killed  int `json:"killed"`
+}
+
+// SessionSwarmMember represents one worker or coordinator in GET /api/v1/sessions/{id}/swarm.
+type SessionSwarmMember struct {
+	Name                 string `json:"name"`
+	Role                 string `json:"role,omitempty"`
+	IsCoordinator        bool   `json:"is_coordinator,omitempty"`
+	ConversationID       string `json:"conversation_id,omitempty"`
+	ParentConversationID string `json:"parent_conversation_id,omitempty"`
+	AgentID              string `json:"agent_id,omitempty"`
+	InCatalog            bool   `json:"in_catalog,omitempty"`
+	Model                string `json:"model,omitempty"`
+	WorkspaceMode        string `json:"workspace_mode,omitempty"`
+	State                string `json:"state"` // working | waiting | stopped | killed
+	Brief                string `json:"brief,omitempty"`
+	Title                string `json:"title,omitempty"`
+	LastMessage          string `json:"last_message,omitempty"`
+	UpdatedAt            string `json:"updated_at,omitempty"`
+	SpawnedBy            string `json:"spawned_by,omitempty"`
+	NestingDepth         int    `json:"nesting_depth,omitempty"`
+}
+
+// SessionSwarmBoardItem represents a shared message-board item in GET /api/v1/sessions/{id}/swarm.
+type SessionSwarmBoardItem struct {
+	ID                   string   `json:"id"`
+	Kind                 string   `json:"kind"` // brief | message | model_change | kill
+	Author               string   `json:"author"`
+	AuthorConversationID string   `json:"author_conversation_id,omitempty"`
+	Targets              []string `json:"targets,omitempty"`
+	Text                 string   `json:"text"`
+	CreatedAt            string   `json:"created_at,omitempty"`
+}
+
+// SessionSwarmMemberMessage represents one read-only preview message for a swarm member.
+type SessionSwarmMemberMessage struct {
+	ID         string `json:"id"`
+	Role       string `json:"role"`
+	Kind       string `json:"kind"`
+	Text       string `json:"text"`
+	CreatedAt  string `json:"created_at,omitempty"`
+	ToolName   string `json:"tool_name,omitempty"`
+	ToolStatus string `json:"tool_status,omitempty"`
+}
+
+// SessionSwarmDetail matches the full response of GET /api/v1/sessions/{id}/swarm.
+type SessionSwarmDetail struct {
+	Supported            bool                        `json:"supported"`
+	Available            bool                        `json:"available"`
+	Active               bool                        `json:"active"`
+	NeedsDaemonUpgrade   bool                        `json:"needs_daemon_upgrade,omitempty"`
+	Kind                 string                      `json:"kind,omitempty"` // swarm | subagents | none
+	Title                string                      `json:"title,omitempty"`
+	Goal                 string                      `json:"goal,omitempty"`
+	CoordinatorSessionID string                      `json:"coordinator_session_id,omitempty"`
+	CurrentSessionID     string                      `json:"current_session_id,omitempty"`
+	IsCoordinator        bool                        `json:"is_coordinator,omitempty"`
+	Summary              SessionSwarmSummary         `json:"summary"`
+	Members              []SessionSwarmMember        `json:"members,omitempty"`
+	Board                []SessionSwarmBoardItem     `json:"board,omitempty"`
+	UpdatedAt            string                      `json:"updated_at,omitempty"`
+	MemberConversationID string                      `json:"member_conversation_id,omitempty"`
+	MemberMessages       []SessionSwarmMemberMessage `json:"member_messages,omitempty"`
+}
+
+// GetSessionSwarmDetail fetches full swarm / subagent details via GET /api/v1/sessions/{id}/swarm.
+func (c *Client) GetSessionSwarmDetail(ctx context.Context, sessionID, agentID string) (SessionSwarmDetail, error) {
+	pathStr := "/api/v1/sessions/" + url.PathEscape(sessionID) + "/swarm?agent_id=" + url.QueryEscape(agentID)
+	var res SessionSwarmDetail
+	err := c.doJSON(ctx, http.MethodGet, pathStr, nil, &res)
+	return res, err
+}
+
 // --- Messages & Commands ---
 
 // ListMessages lists session messages with cursor pagination via GET /api/v1/sessions/{id}/messages.
@@ -970,6 +1049,35 @@ func (c *Client) WriteFile(ctx context.Context, path, content, sessionID, connec
 		ConnectionID: strings.TrimSpace(connectionID),
 	}
 	return c.doJSON(ctx, http.MethodPost, "/api/v1/system/write-file", payload, nil)
+}
+
+// OpenSystemFileResponse matches POST /api/v1/system/open-file.
+type OpenSystemFileResponse struct {
+	Status string `json:"status"`
+	Opened string `json:"opened"`
+	Staged bool   `json:"staged,omitempty"`
+}
+
+// OpenSystemFile asks the backend host to open or reveal a file or directory via POST /api/v1/system/open-file.
+func (c *Client) OpenSystemFile(ctx context.Context, path, action, sessionID, connectionID string) (OpenSystemFileResponse, error) {
+	action = strings.TrimSpace(action)
+	if action == "" {
+		action = "open"
+	}
+	payload := struct {
+		Path         string `json:"path"`
+		Action       string `json:"action"`
+		SessionID    string `json:"session_id,omitempty"`
+		ConnectionID string `json:"connection_id,omitempty"`
+	}{
+		Path:         path,
+		Action:       action,
+		SessionID:    strings.TrimSpace(sessionID),
+		ConnectionID: strings.TrimSpace(connectionID),
+	}
+	var res OpenSystemFileResponse
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/system/open-file", payload, &res)
+	return res, err
 }
 
 // SearchFiles searches workspace files via GET /api/v1/files/search.

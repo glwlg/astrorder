@@ -26,6 +26,7 @@ import (
 	"github.com/egoist/mygo/ui/markdown/parser"
 
 	"astrorder.dev/mygo/internal/api"
+	"astrorder.dev/mygo/internal/features/live2d"
 	"astrorder.dev/mygo/internal/state"
 	"astrorder.dev/mygo/internal/theme"
 )
@@ -36,6 +37,7 @@ type Callbacks struct {
 	OnOpenSidecar   func(tab state.SidecarTab)
 	OnSelectSession func(agentID, sessionID string)
 	OnOpenLightbox  func(imgs []state.LightboxImage, idx int)
+	OnOpenStudio    func()
 }
 
 // View renders the active chat workspace and its floating overlays.
@@ -132,12 +134,59 @@ type View struct {
 	qcSent              map[string]bool
 	qcUnconfiguredUntil time.Time
 
+	// Top-right WorkspaceChangesPanel state (Swarm / 子代理 · 定时任务 · 产物)
+	changesPanelOpen     bool
+	changesTab           string
+	changesTabPickedFor  string
+	swarmInnerTab        string
+	schedFormOpen        bool
+	schedEditingID       string
+	schedFormName        string
+	schedFormPrompt      string
+	schedFormMode        string
+	schedFormDailyTime   string
+	schedFormInterval    string
+	schedFormCron        string
+	schedFormRunAt       string
+	schedFormWhenBusy    string
+	schedConfirmDeleteID string
+
+	// Async Swarm / Schedules / WSL environment cache (guarded by changesMu)
+	changesMu             sync.RWMutex
+	swarmBySession        map[string]api.SessionSwarmDetail
+	swarmLoading          map[string]bool
+	swarmErr              map[string]string
+	schedulesBySession    map[string][]api.SessionSchedule
+	schedulesLoading      map[string]bool
+	schedulesErr          map[string]string
+	fetchedChanges        map[string]bool
+	schedBusyID           string
+	schedSaving           bool
+	schedFormClosePending bool
+	lastChangesToastID    string
+	wslEnvDistro          string
+	wslEnvFetched         bool
+
+	// Session-safe in-flight attachment uploads (guarded by attUploadMu)
+	attUploadMu sync.Mutex
+	attUploads  map[string]*pendingAttachmentUpload
+
+	// Right-side floating Live2D companion stage ("工位小剧场")
+	companionStage *live2d.CompanionStage
+
 	// Cross-platform paste hook guard (used on js/wasm)
 	pasteHookInstalled bool
 	attachSeq          atomic.Uint64
 	servicesMu         sync.RWMutex
 	services           ui.Services
 	hasServices        bool
+}
+
+type pendingAttachmentUpload struct {
+	done       chan struct{}
+	sessionKey string
+	uploaded   api.Attachment
+	err        error
 }
 
 // New constructs a chat View wired to store, api client, and shell callbacks.
@@ -174,6 +223,15 @@ func New(store *state.Store, client *api.Client, cb Callbacks) *View {
 		qcInFlight:           make(map[string]bool),
 		qcBusy:               make(map[string]bool),
 		qcSent:               make(map[string]bool),
+		swarmBySession:       make(map[string]api.SessionSwarmDetail),
+		swarmLoading:         make(map[string]bool),
+		swarmErr:             make(map[string]string),
+		schedulesBySession:   make(map[string][]api.SessionSchedule),
+		schedulesLoading:     make(map[string]bool),
+		schedulesErr:         make(map[string]string),
+		fetchedChanges:       make(map[string]bool),
+		attUploads:           make(map[string]*pendingAttachmentUpload),
+		companionStage:       live2d.NewCompanionStage(),
 	}
 	return v
 }
@@ -185,9 +243,15 @@ type viewSnapshot struct {
 	HasSession     bool
 	SessionKey     string
 	Agent          api.Agent
+	Agents         map[string]api.Agent
+	AllSessions    map[string]api.Session
 	Project        api.Project
 	HasProject     bool
 	ProjectApp     api.ProjectAppearance
+	CollabStageEnabled   bool
+	CollabStageCollapsed bool
+	Live2DPaused         bool
+	Live2DSkins          map[string]string
 	Messages        []api.Message
 	NextCursor      string
 	MessagesLoading bool
@@ -195,6 +259,7 @@ type viewSnapshot struct {
 	Connected       bool
 	StreamingIDs    map[string]bool
 	ProcessSteps    []state.ProcessStep
+	Tasks           []api.Task
 	Commands        []api.Command
 	AllCommands     []api.Command
 	AcceptedCmdIDs  map[string]bool
@@ -226,6 +291,30 @@ func (v *View) snapshot() viewSnapshot {
 		snap.Dark = st.Dark
 		snap.ChatHomeActive = st.Noosphere.ChatHomeActive
 		snap.SessionKey = st.ActiveSessionKey
+		snap.CollabStageEnabled = true
+		if enabled, ok := st.EnabledPlugins["workspace-collab-stage"]; ok {
+			snap.CollabStageEnabled = enabled
+		}
+		snap.CollabStageCollapsed = st.CollabStageCollapsed
+		snap.Live2DPaused = st.Live2DPaused
+		if len(st.Live2DSkins) > 0 {
+			snap.Live2DSkins = make(map[string]string, len(st.Live2DSkins))
+			for k, val := range st.Live2DSkins {
+				snap.Live2DSkins[k] = val
+			}
+		}
+		if len(st.Agents) > 0 {
+			snap.Agents = make(map[string]api.Agent, len(st.Agents))
+			for k, ag := range st.Agents {
+				snap.Agents[k] = ag
+			}
+		}
+		if len(st.Sessions) > 0 {
+			snap.AllSessions = make(map[string]api.Session, len(st.Sessions))
+			for k, s := range st.Sessions {
+				snap.AllSessions[k] = s
+			}
+		}
 		if sess, ok := st.Sessions[st.ActiveSessionKey]; ok {
 			snap.Session = sess
 			snap.HasSession = true
@@ -259,6 +348,9 @@ func (v *View) snapshot() viewSnapshot {
 		}
 		if steps := st.ProcessSteps[snap.SessionKey]; len(steps) > 0 {
 			snap.ProcessSteps = append([]state.ProcessStep(nil), steps...)
+		}
+		if tasks := st.Tasks[snap.SessionKey]; len(tasks) > 0 {
+			snap.Tasks = append([]api.Task(nil), tasks...)
 		}
 		if cmds := st.Commands[snap.SessionKey]; len(cmds) > 0 {
 			snap.AllCommands = append([]api.Command(nil), cmds...)
@@ -365,17 +457,25 @@ func (v *View) Render(c *ui.Context) {
 		v.loadingOlderCursor = ""
 		v.metaMu.Unlock()
 		v.renamingSessionKey = ""
+		v.schedFormOpen = false
+		v.schedEditingID = ""
+		v.schedConfirmDeleteID = ""
 		v.expandedLongMsgs = make(map[string]bool)
 		v.listState = ui.ListState{}
 		v.ensureSessionMetadata(snap)
+		v.ensureChangesPanelData(snap)
 	}
 	v.ensureMarkdownOptions(c, p, snap)
 
-	// Compute available width for theme.ReadingWidth(availW).
-	winW, _ := c.Size()
+	// Compute available width & height for theme.ReadingWidth(availW) and floating panels.
+	winW, winH := c.Size()
 	availW := winW
+	availH := winH
 	if b := v.rootHandle.Bounds(c); b.W > 0 {
 		availW = b.W
+		if b.H > 0 {
+			availH = b.H
+		}
 	}
 	readingW := theme.ReadingWidth(availW)
 
@@ -394,8 +494,115 @@ func (v *View) Render(c *ui.Context) {
 		if !snap.ChatHomeActive {
 			v.renderHeader(c, p, snap, availW)
 		}
-		v.renderStream(c, p, snap, readingW)
+		showCompanion := snap.HasSession && snap.CollabStageEnabled && !snap.ChatHomeActive && !snap.SidecarOpen && !v.changesPanelOpen && v.companionStage != nil
+		var lanePad float32
+		if showCompanion && !snap.CollabStageCollapsed && availW >= live2d.MinStageWidth {
+			naturalRightMargin := (availW - readingW) / 2
+			if naturalRightMargin < 156 {
+				lanePad = 156 - naturalRightMargin
+			}
+		}
+		streamReadingW := readingW
+		if lanePad > 0 {
+			streamReadingW = theme.ReadingWidth(availW - lanePad)
+		}
+		ui.Column(c.Key("chat-stream-lane")).
+			Grow(1).
+			MinHeight(0).
+			WidthPercent(100).
+			PaddingRight(lanePad).
+			Children(func() {
+				v.renderStream(c, p, snap, streamReadingW)
+			})
 		v.renderComposer(c, p, snap, readingW)
+		if v.changesPanelOpen && !snap.ChatHomeActive {
+			v.renderChangesPanel(c, p, snap, availW, availH)
+		}
+		if showCompanion {
+			v.renderCompanionStage(c, p, snap, availW, availH)
+		}
+	})
+}
+
+func (v *View) renderCompanionStage(c *ui.Context, p theme.Palette, snap viewSnapshot, availW, availH float32) {
+	var swarmPtr *api.SessionSwarm
+	v.changesMu.RLock()
+	detail, hasSwarm := v.swarmBySession[snap.SessionKey]
+	v.changesMu.RUnlock()
+	if hasSwarm && (detail.Active || len(detail.Members) > 0) {
+		sw := api.SessionSwarm{
+			Active: detail.Active,
+			Title:  detail.Title,
+			Goal:   detail.Goal,
+		}
+		sw.Summary.Total = detail.Summary.Total
+		sw.Summary.Working = detail.Summary.Working
+		sw.Summary.Waiting = detail.Summary.Waiting
+		if len(detail.Members) > 0 {
+			sw.Members = make([]struct {
+				Name  string `json:"name"`
+				Role  string `json:"role,omitempty"`
+				State string `json:"state"`
+				Model string `json:"model,omitempty"`
+			}, 0, len(detail.Members))
+			for _, m := range detail.Members {
+				sw.Members = append(sw.Members, struct {
+					Name  string `json:"name"`
+					Role  string `json:"role,omitempty"`
+					State string `json:"state"`
+					Model string `json:"model,omitempty"`
+				}{
+					Name:  m.Name,
+					Role:  m.Role,
+					State: m.State,
+					Model: m.Model,
+				})
+			}
+		}
+		swarmPtr = &sw
+	}
+
+	v.companionStage.Render(c, p, live2d.CompanionProps{
+		Session:     snap.Session,
+		Agent:       snap.Agent,
+		Agents:      snap.Agents,
+		Tasks:       snap.Tasks,
+		Swarm:       swarmPtr,
+		AllSessions: snap.AllSessions,
+		AvailW:      availW,
+		AvailH:      availH,
+		Collapsed:   snap.CollabStageCollapsed,
+		Paused:      snap.Live2DPaused,
+		Skins:       snap.Live2DSkins,
+		OnToggleCollapsed: func(next bool) {
+			v.store.SetCollabStageCollapsed(next)
+			v.invalidate()
+		},
+		OnTogglePaused: func(next bool) {
+			v.store.SetLive2DPaused(next)
+			v.invalidate()
+		},
+		OnPickSkin: func(actorKey, charID string) {
+			v.store.SetLive2DSkin(actorKey, charID)
+			v.invalidate()
+		},
+		OnOpenStudio: func() {
+			if v.cb.OnOpenStudio != nil {
+				v.cb.OnOpenStudio()
+				return
+			}
+			v.store.Navigate(state.RouteCollab, state.CollabTabStage)
+		},
+		OnOpenSession: func(agentID, sessionID string) {
+			v.selectSession(agentID, sessionID)
+		},
+		OnOpenSwarmPanel: func() {
+			v.changesPanelOpen = true
+			v.changesTab = "swarm"
+			v.changesTabPickedFor = snap.SessionKey
+			v.refreshChangesPanelData(snap, true)
+			v.invalidate()
+		},
 	})
 }
 
@@ -447,10 +654,22 @@ func (v *View) HandleKey(c *ui.Context, mods ui.Modifiers, key ui.Key) bool {
 		}
 	}
 
-	// 2. Escape dismisses open popovers or inline rename.
+	// 2. Escape dismisses open popovers, floating changes panel, or inline rename.
 	if key == ui.KeyEscape && mods == 0 {
 		if v.renamingSessionKey != "" {
 			v.renamingSessionKey = ""
+			v.invalidate()
+			return true
+		}
+		if v.schedFormOpen {
+			v.schedFormOpen = false
+			v.schedEditingID = ""
+			v.invalidate()
+			return true
+		}
+		if v.changesPanelOpen {
+			v.changesPanelOpen = false
+			v.schedConfirmDeleteID = ""
 			v.invalidate()
 			return true
 		}
@@ -530,40 +749,42 @@ func (v *View) stageAttachmentBytes(name, mediaType, sourcePath string, data []b
 		}
 	}
 
+	originSessionKey := v.snapshot().SessionKey
 	v.store.Update(func(st *state.State) {
 		st.Composer.Attachments = append(st.Composer.Attachments, ca)
 	})
 
-	// Async upload to backend so Attachment.ID & URL are populated for sending.
+	// Async session-safe upload to backend so Attachment.ID & URL are populated for sending.
 	if v.client != nil {
-		go func(attKey, fileName, mType string, payload []byte) {
+		pending := &pendingAttachmentUpload{
+			done:       make(chan struct{}),
+			sessionKey: originSessionKey,
+		}
+		v.attUploadMu.Lock()
+		if v.attUploads == nil {
+			v.attUploads = make(map[string]*pendingAttachmentUpload)
+		}
+		v.attUploads[key] = pending
+		v.attUploadMu.Unlock()
+
+		go func(attKey, sessKey, fileName, mType string, payload []byte, pnd *pendingAttachmentUpload) {
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancel()
 			uploaded, err := v.client.UploadAttachment(ctx, fileName, mType, payload)
+			v.attUploadMu.Lock()
+			pnd.uploaded = uploaded
+			pnd.err = err
+			close(pnd.done)
+			v.attUploadMu.Unlock()
 			if err != nil {
 				// Keep staged local bytes; surface a non-shifting toast only if backend rejected.
 				v.store.PushToast("附件上传失败："+err.Error(), state.ToastWarning, 3*time.Second)
+				v.invalidate()
 				return
 			}
-			v.store.Update(func(st *state.State) {
-				for i := range st.Composer.Attachments {
-					if st.Composer.Attachments[i].Key == attKey {
-						if uploaded.Name == "" {
-							uploaded.Name = st.Composer.Attachments[i].Attachment.Name
-						}
-						if uploaded.Size == 0 {
-							uploaded.Size = st.Composer.Attachments[i].Attachment.Size
-						}
-						if uploaded.MediaType == "" {
-							uploaded.MediaType = st.Composer.Attachments[i].Attachment.MediaType
-						}
-						st.Composer.Attachments[i].Attachment = uploaded
-						break
-					}
-				}
-			})
+			v.store.UpdateComposerAttachment(sessKey, attKey, uploaded)
 			v.invalidate()
-		}(key, name, mediaType, cpData)
+		}(key, originSessionKey, name, mediaType, cpData, pending)
 	}
 }
 
@@ -1186,12 +1407,9 @@ func (v *View) submitComposer(enqueue bool) {
 		return
 	}
 
-	attIDs := make([]string, 0, len(atts))
-	attMeta := make([]api.Attachment, 0, len(atts))
-	for _, a := range atts {
-		if a.Attachment.ID != "" {
-			attIDs = append(attIDs, a.Attachment.ID)
-		}
+	origAtts := append([]state.ComposerAttachment(nil), atts...)
+	attMeta := make([]api.Attachment, 0, len(origAtts))
+	for _, a := range origAtts {
 		attMeta = append(attMeta, a.Attachment)
 	}
 
@@ -1244,18 +1462,66 @@ func (v *View) submitComposer(enqueue bool) {
 		return
 	}
 
-	req := api.SendMessageRequest{
-		CommandID:     cmdID,
-		SessionID:     snap.Session.ID,
-		AgentID:       snap.Session.AgentID,
-		Text:          text,
-		AttachmentIDs: attIDs,
-		Enqueue:       enqueue,
-	}
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 		defer cancel()
-		cmd, err := v.client.SendMessage(ctx, req)
+
+		// Resolve any staged attachments still uploading or missing an Attachment.ID before dispatching.
+		resolvedAtts := make([]state.ComposerAttachment, len(origAtts))
+		copy(resolvedAtts, origAtts)
+		attIDs := make([]string, 0, len(resolvedAtts))
+		var uploadErr error
+
+		for i := range resolvedAtts {
+			a := &resolvedAtts[i]
+			if a.Attachment.ID == "" {
+				v.attUploadMu.Lock()
+				pending := v.attUploads[a.Key]
+				v.attUploadMu.Unlock()
+				if pending != nil {
+					select {
+					case <-pending.done:
+						if pending.err == nil && pending.uploaded.ID != "" {
+							mergeUploadedAttachment(&a.Attachment, pending.uploaded)
+						}
+					case <-ctx.Done():
+						uploadErr = fmt.Errorf("附件 %s 上传超时", a.Attachment.Name)
+					}
+				}
+				if uploadErr == nil && a.Attachment.ID == "" && len(a.RawBytes) > 0 {
+					uploaded, err := v.client.UploadAttachment(ctx, a.Attachment.Name, a.Attachment.MediaType, a.RawBytes)
+					if err != nil {
+						uploadErr = fmt.Errorf("附件 %s 上传失败: %w", a.Attachment.Name, err)
+					} else {
+						mergeUploadedAttachment(&a.Attachment, uploaded)
+					}
+				}
+			}
+			v.attUploadMu.Lock()
+			delete(v.attUploads, a.Key)
+			v.attUploadMu.Unlock()
+			if uploadErr != nil {
+				break
+			}
+			if a.Attachment.ID != "" {
+				attIDs = append(attIDs, a.Attachment.ID)
+			}
+		}
+
+		var cmd api.Command
+		err := uploadErr
+		if err == nil {
+			req := api.SendMessageRequest{
+				CommandID:     cmdID,
+				SessionID:     snap.Session.ID,
+				AgentID:       snap.Session.AgentID,
+				Text:          text,
+				AttachmentIDs: attIDs,
+				Enqueue:       enqueue,
+			}
+			cmd, err = v.client.SendMessage(ctx, req)
+		}
+
 		v.store.Update(func(st *state.State) {
 			st.Composer.Sending = false
 		})
@@ -1263,17 +1529,18 @@ func (v *View) submitComposer(enqueue bool) {
 			v.markSessionFailedCommand(cmdID)
 			if enqueue {
 				v.store.UpsertCommand(api.Command{
-					ID:        cmdID,
-					AgentID:   snap.Session.AgentID,
-					SessionID: snap.Session.ID,
-					Action:    "enqueue",
-					State:     "failed",
-					Text:      text,
-					Error:     err.Error(),
-					CreatedAt: nowISO,
+					ID:          cmdID,
+					AgentID:     snap.Session.AgentID,
+					SessionID:   snap.Session.ID,
+					Action:      "enqueue",
+					State:       "failed",
+					Text:        text,
+					Attachments: attMeta,
+					Error:       err.Error(),
+					CreatedAt:   nowISO,
 				})
 			} else {
-				// Roll back optimistic user bubble and restore draft on send failure.
+				// Roll back optimistic user bubble and restore draft + attachments session-safely.
 				v.store.Update(func(st *state.State) {
 					key := snap.SessionKey
 					msgs := st.Messages[key]
@@ -1284,8 +1551,26 @@ func (v *View) submitComposer(enqueue bool) {
 						}
 					}
 					st.Messages[key] = next
-					if st.Composer.Input == "" {
-						st.Composer.Input = text
+					if st.ActiveSessionKey == snap.SessionKey {
+						if st.Composer.Input == "" {
+							st.Composer.Input = text
+						}
+						if len(st.Composer.Attachments) == 0 && len(resolvedAtts) > 0 {
+							st.Composer.Attachments = append([]state.ComposerAttachment(nil), resolvedAtts...)
+						}
+					} else if key != "" {
+						if st.ComposerDrafts == nil {
+							st.ComposerDrafts = make(map[string]state.ComposerDraft)
+						}
+						existing := st.ComposerDrafts[key]
+						if existing.Text == "" {
+							existing.Text = text
+						}
+						if len(existing.Attachments) == 0 && len(resolvedAtts) > 0 {
+							existing.Attachments = append([]state.ComposerAttachment(nil), resolvedAtts...)
+						}
+						existing.UpdatedAt = time.Now()
+						st.ComposerDrafts[key] = existing
 					}
 				})
 			}
@@ -1311,6 +1596,22 @@ func (v *View) submitComposer(enqueue bool) {
 		}
 		v.invalidate()
 	}()
+}
+
+func mergeUploadedAttachment(dst *api.Attachment, uploaded api.Attachment) {
+	if uploaded.Name == "" {
+		uploaded.Name = dst.Name
+	}
+	if uploaded.Size == 0 {
+		uploaded.Size = dst.Size
+	}
+	if uploaded.MediaType == "" {
+		uploaded.MediaType = dst.MediaType
+	}
+	if uploaded.SourcePath == "" {
+		uploaded.SourcePath = dst.SourcePath
+	}
+	*dst = uploaded
 }
 
 // sendQueuedCommand promotes and immediately sends a queued (or failed) command.

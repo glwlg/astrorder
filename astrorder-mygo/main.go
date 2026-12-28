@@ -69,6 +69,8 @@ func main() {
 	store := state.NewStore()
 	store.EnableUIPrefsPersistence(true)
 	_ = store.LoadUIPrefs()
+	store.EnableComposerDraftPersistence(true)
+	_ = store.LoadComposerDrafts()
 	if opts.PerfHUD {
 		store.Update(func(st *state.State) {
 			st.PerfHUDVisible = true
@@ -103,9 +105,11 @@ func main() {
 
 	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
 		quitting.Store(true)
+		_ = store.FlushComposerDrafts()
 	})
 	mygo.App.OnQuit(func() {
 		quitting.Store(true)
+		_ = store.FlushComposerDrafts()
 		cancel()
 		wb.Stop()
 	})

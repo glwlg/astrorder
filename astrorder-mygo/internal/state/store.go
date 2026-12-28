@@ -211,9 +211,14 @@ type State struct {
 	Integrations     []api.IntegrationItem
 
 	// UI feature state
-	Sidebar           SidebarState
-	Composer          ComposerState
-	Drafts            *DraftShelfManager
+	Sidebar              SidebarState
+	Composer             ComposerState
+	ComposerDrafts       map[string]ComposerDraft
+	LastActiveSessionKey string
+	CollabStageCollapsed bool
+	Live2DSkins          map[string]string
+	Live2DPaused         bool
+	Drafts               *DraftShelfManager
 	Picker            *PickerState
 	Sidecar           SidecarState
 	Lightbox          LightboxState
@@ -239,9 +244,14 @@ type Store struct {
 	state          State
 	nextSubID      uint64
 	listeners      map[uint64]func()
-	toastSeq       atomic.Uint64
-	uiPrefsEnabled atomic.Bool
-	nowFunc        func() time.Time
+	toastSeq              atomic.Uint64
+	uiPrefsEnabled        atomic.Bool
+	composerDraftsEnabled atomic.Bool
+	draftSaveMu           sync.Mutex
+	draftSaveTimer        *time.Timer
+	draftSaveDirty        bool
+	draftUnloadUnreg      func()
+	nowFunc               func() time.Time
 }
 
 // NewStore creates an initialized Store with sensible Braun workbench defaults.
@@ -278,7 +288,9 @@ func NewStore() *Store {
 				ApprovalMode: "auto",
 				ModelQuotas:  make(map[string]api.QuotaSummary),
 			},
-			Drafts: NewDraftShelfManager(),
+			ComposerDrafts: make(map[string]ComposerDraft),
+			Live2DSkins:    make(map[string]string),
+			Drafts:         NewDraftShelfManager(),
 			Picker: NewPickerState(),
 			Sidecar: SidecarState{
 				Tab:   SidecarWelcome,
@@ -350,12 +362,115 @@ func (s *Store) Read(fn func(st *State)) {
 	fn(&s.state)
 }
 
-// Update executes fn under an exclusive write lock, increments Version, and notifies subscribers.
+// Update executes fn under an exclusive write lock, automatically syncs session-scoped
+// composer drafts, increments Version, and notifies subscribers.
 func (s *Store) Update(fn func(st *State)) {
 	s.mu.Lock()
+	prevKey := s.state.ActiveSessionKey
+	prevInput := s.state.Composer.Input
+	prevAttSig := composerAttachmentsSignature(s.state.Composer.Attachments)
+
 	fn(&s.state)
+
+	newKey := s.state.ActiveSessionKey
+	curInput := s.state.Composer.Input
+	curAttSig := composerAttachmentsSignature(s.state.Composer.Attachments)
+	composerMutated := curInput != prevInput || curAttSig != prevAttSig
+
+	var needDraftSave bool
+	var immediateDraftSave bool
+
+	if newKey != prevKey {
+		if !composerMutated {
+			prevAtts := cloneAttachments(s.state.Composer.Attachments)
+			if prevKey != "" {
+				if prevInput == "" && len(prevAtts) == 0 {
+					if _, existed := s.state.ComposerDrafts[prevKey]; existed {
+						delete(s.state.ComposerDrafts, prevKey)
+						needDraftSave = true
+						immediateDraftSave = true
+					}
+				} else {
+					if s.state.ComposerDrafts == nil {
+						s.state.ComposerDrafts = make(map[string]ComposerDraft)
+					}
+					s.state.ComposerDrafts[prevKey] = ComposerDraft{
+						Text:        prevInput,
+						Attachments: prevAtts,
+						UpdatedAt:   s.nowFunc(),
+					}
+					needDraftSave = true
+					immediateDraftSave = true
+				}
+			}
+
+			if newKey != "" {
+				if prevKey == "" && (prevInput != "" || len(prevAtts) > 0) {
+					if s.state.ComposerDrafts == nil {
+						s.state.ComposerDrafts = make(map[string]ComposerDraft)
+					}
+					s.state.ComposerDrafts[newKey] = ComposerDraft{
+						Text:        prevInput,
+						Attachments: prevAtts,
+						UpdatedAt:   s.nowFunc(),
+					}
+					needDraftSave = true
+					immediateDraftSave = true
+				} else if draft, ok := s.state.ComposerDrafts[newKey]; ok && (draft.Text != "" || len(draft.Attachments) > 0) {
+					s.state.Composer.Input = draft.Text
+					s.state.Composer.Attachments = cloneAttachments(draft.Attachments)
+				} else if prevKey != "" {
+					s.state.Composer.Input = ""
+					s.state.Composer.Attachments = nil
+				}
+			} else if prevKey != "" {
+				s.state.Composer.Input = ""
+				s.state.Composer.Attachments = nil
+			}
+		} else if newKey != "" {
+			if curInput == "" && len(s.state.Composer.Attachments) == 0 {
+				if _, existed := s.state.ComposerDrafts[newKey]; existed {
+					delete(s.state.ComposerDrafts, newKey)
+					needDraftSave = true
+					immediateDraftSave = true
+				}
+			} else {
+				if s.state.ComposerDrafts == nil {
+					s.state.ComposerDrafts = make(map[string]ComposerDraft)
+				}
+				s.state.ComposerDrafts[newKey] = ComposerDraft{
+					Text:        curInput,
+					Attachments: cloneAttachments(s.state.Composer.Attachments),
+					UpdatedAt:   s.nowFunc(),
+				}
+				needDraftSave = true
+				immediateDraftSave = true
+			}
+		}
+	} else if composerMutated && newKey != "" {
+		if curInput == "" && len(s.state.Composer.Attachments) == 0 {
+			delete(s.state.ComposerDrafts, newKey)
+			needDraftSave = true
+			immediateDraftSave = true
+		} else {
+			if s.state.ComposerDrafts == nil {
+				s.state.ComposerDrafts = make(map[string]ComposerDraft)
+			}
+			s.state.ComposerDrafts[newKey] = ComposerDraft{
+				Text:        curInput,
+				Attachments: cloneAttachments(s.state.Composer.Attachments),
+				UpdatedAt:   s.nowFunc(),
+			}
+			needDraftSave = true
+			immediateDraftSave = (curInput == "" && len(s.state.Composer.Attachments) == 0) || curAttSig != prevAttSig
+		}
+	}
+
 	cbs := s.notifyLocked()
 	s.mu.Unlock()
+	if needDraftSave {
+		s.scheduleComposerDraftSave(immediateDraftSave)
+	}
 	fireListeners(cbs)
 }
 
@@ -383,11 +498,18 @@ func (s *Store) ActiveAgentID() string {
 	return ""
 }
 
-// SetActiveSession selects a session, clears its unread indicator, and syncs composer selection fields.
+// SetActiveSession selects a session, clears its unread indicator, syncs composer selection fields,
+// and remembers LastActiveSessionKey in persisted UIPrefs.
 func (s *Store) SetActiveSession(agentID, sessionID string) {
 	key := api.ScopeKey(agentID, sessionID)
+	validKey := strings.TrimSpace(agentID) != "" && strings.TrimSpace(sessionID) != "" && key != ""
+	var lastSessionChanged bool
 	s.Update(func(st *State) {
 		st.ActiveSessionKey = key
+		if validKey && st.LastActiveSessionKey != key {
+			st.LastActiveSessionKey = key
+			lastSessionChanged = true
+		}
 		st.Noosphere.ChatHomeActive = false
 		st.Noosphere.ChatHomeSelfInbox = false
 		delete(st.UnreadSessions, key)
@@ -408,6 +530,9 @@ func (s *Store) SetActiveSession(agentID, sessionID string) {
 			st.Composer.WorktreeBranch = sess.WorktreeBranch
 		}
 	})
+	if lastSessionChanged && s.uiPrefsEnabled.Load() {
+		_ = s.SaveUIPrefs()
+	}
 }
 
 // SetMessagesLoading marks whether a session's initial transcript page is currently in flight.

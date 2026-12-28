@@ -437,6 +437,14 @@ func (m *MobileApp) renderChatWelcome(c *ui.Context, p theme.Palette, snap *mobi
 							})
 							if chip.Clicked() {
 								m.composerInput = st.prompt
+								m.lastSyncedStoreInput = st.prompt
+								snap.Composer.Input = st.prompt
+								if m.store != nil {
+									prompt := st.prompt
+									m.store.Update(func(s *state.State) {
+										s.Composer.Input = prompt
+									})
+								}
 								m.voiceHolding = false
 								m.composerHandle.Focus(c)
 								m.triggerHaptic()
@@ -851,6 +859,13 @@ func (m *MobileApp) resolveApproval(snap *mobileSnap, ap api.Approval, approve b
 }
 
 func (m *MobileApp) renderMobileComposerDock(c *ui.Context, p theme.Palette, snap *mobileSnap) {
+	// Keep persistent TextArea buffer synchronized with external Store mutations
+	// (e.g. session switch or persisted composer draft hydration).
+	if snap.Composer.Input != m.lastSyncedStoreInput {
+		m.composerInput = snap.Composer.Input
+		m.lastSyncedStoreInput = snap.Composer.Input
+	}
+
 	dockBg := p.SidebarBg
 	if p.Dark {
 		dockBg = ui.Hex("#181A1F")
@@ -1095,6 +1110,17 @@ func (m *MobileApp) renderMobileComposerDock(c *ui.Context, p theme.Palette, sna
 				}
 			})
 		})
+
+	// Sync user typing back into Store so session-scoped composer drafts stay live and persisted.
+	if m.composerInput != m.lastSyncedStoreInput {
+		next := m.composerInput
+		m.lastSyncedStoreInput = next
+		if m.store != nil {
+			m.store.Update(func(st *state.State) {
+				st.Composer.Input = next
+			})
+		}
+	}
 }
 
 func (m *MobileApp) renderMobileVoiceHoldBar(c *ui.Context, p theme.Palette) {
@@ -1155,6 +1181,10 @@ func (m *MobileApp) sendComposerMessage(snap *mobileSnap) {
 		return
 	}
 	m.composerInput = ""
+	m.lastSyncedStoreInput = ""
+	if snap != nil {
+		snap.Composer.Input = ""
+	}
 	m.triggerHaptic()
 
 	agentID := snap.Session.AgentID
@@ -1660,6 +1690,13 @@ func (m *MobileApp) renderAttachSheetBody(c *ui.Context, p theme.Palette) {
 			})
 			if row.Clicked() {
 				m.composerInput = item.cmd
+				m.lastSyncedStoreInput = item.cmd
+				if m.store != nil {
+					cmdText := item.cmd
+					m.store.Update(func(st *state.State) {
+						st.Composer.Input = cmdText
+					})
+				}
 				m.voiceHolding = false
 				m.attachSheetOpen = false
 				m.composerHandle.Focus(c)

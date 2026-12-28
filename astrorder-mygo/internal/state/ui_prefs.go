@@ -7,13 +7,17 @@ import (
 
 // UIPrefs captures persisted local sidebar/navigation UI preferences across Desktop, iOS, and WASM.
 type UIPrefs struct {
-	CollapsedProjects map[string]bool `json:"collapsed_projects,omitempty"`
-	SidebarCollapsed  bool            `json:"sidebar_collapsed,omitempty"`
-	BotsCollapsed     bool            `json:"bots_collapsed,omitempty"`
-	HideBotProjects   bool            `json:"hide_bot_projects,omitempty"`
-	NavFolded         bool            `json:"nav_folded,omitempty"`
-	ConnectionFilter  string          `json:"connection_filter,omitempty"`
-	AgentFilter       string          `json:"agent_filter,omitempty"`
+	CollapsedProjects    map[string]bool   `json:"collapsed_projects,omitempty"`
+	SidebarCollapsed     bool              `json:"sidebar_collapsed,omitempty"`
+	BotsCollapsed        bool              `json:"bots_collapsed,omitempty"`
+	HideBotProjects      bool              `json:"hide_bot_projects,omitempty"`
+	NavFolded            bool              `json:"nav_folded,omitempty"`
+	ConnectionFilter     string            `json:"connection_filter,omitempty"`
+	AgentFilter          string            `json:"agent_filter,omitempty"`
+	LastActiveSessionKey string            `json:"last_active_session_key,omitempty"`
+	CollabStageCollapsed bool              `json:"collab_stage_collapsed,omitempty"`
+	Live2DSkins          map[string]string `json:"live2d_skins,omitempty"`
+	Live2DPaused         bool              `json:"live2d_paused,omitempty"`
 }
 
 var (
@@ -88,6 +92,22 @@ func (s *Store) SnapshotUIPrefs() UIPrefs {
 		prefs.NavFolded = st.Sidebar.NavFolded
 		prefs.ConnectionFilter = strings.TrimSpace(st.Sidebar.ConnectionFilter)
 		prefs.AgentFilter = strings.TrimSpace(st.Sidebar.AgentFilter)
+		prefs.LastActiveSessionKey = strings.TrimSpace(st.LastActiveSessionKey)
+		prefs.CollabStageCollapsed = st.CollabStageCollapsed
+		prefs.Live2DPaused = st.Live2DPaused
+		if len(st.Live2DSkins) > 0 {
+			skins := make(map[string]string, len(st.Live2DSkins))
+			for k, v := range st.Live2DSkins {
+				k = strings.TrimSpace(k)
+				v = strings.TrimSpace(v)
+				if k != "" && v != "" {
+					skins[k] = v
+				}
+			}
+			if len(skins) > 0 {
+				prefs.Live2DSkins = skins
+			}
+		}
 	})
 	return prefs
 }
@@ -111,6 +131,14 @@ func (s *Store) LoadUIPrefs() error {
 			collapsed[k] = true
 		}
 	}
+	skins := make(map[string]string, len(prefs.Live2DSkins))
+	for k, v := range prefs.Live2DSkins {
+		k = strings.TrimSpace(k)
+		v = strings.TrimSpace(v)
+		if k != "" && v != "" {
+			skins[k] = v
+		}
+	}
 
 	s.Update(func(st *State) {
 		st.Sidebar.CollapsedProjects = collapsed
@@ -120,6 +148,10 @@ func (s *Store) LoadUIPrefs() error {
 		st.Sidebar.NavFolded = prefs.NavFolded
 		st.Sidebar.ConnectionFilter = strings.TrimSpace(prefs.ConnectionFilter)
 		st.Sidebar.AgentFilter = strings.TrimSpace(prefs.AgentFilter)
+		st.LastActiveSessionKey = strings.TrimSpace(prefs.LastActiveSessionKey)
+		st.CollabStageCollapsed = prefs.CollabStageCollapsed
+		st.Live2DSkins = skins
+		st.Live2DPaused = prefs.Live2DPaused
 	})
 	return nil
 }
@@ -189,6 +221,51 @@ func (s *Store) SetHideBotProjects(hide bool) {
 	}
 	s.Update(func(st *State) {
 		st.Sidebar.HideBotProjects = hide
+	})
+	_ = s.SaveUIPrefs()
+}
+
+// SetCollabStageCollapsed updates State.CollabStageCollapsed and immediately persists UIPrefs.
+func (s *Store) SetCollabStageCollapsed(collapsed bool) {
+	if s == nil {
+		return
+	}
+	s.Update(func(st *State) {
+		st.CollabStageCollapsed = collapsed
+	})
+	_ = s.SaveUIPrefs()
+}
+
+// SetLive2DSkin assigns (or removes when charID is blank) the Live2D skin for actorKey and persists UIPrefs.
+func (s *Store) SetLive2DSkin(actorKey, charID string) {
+	if s == nil {
+		return
+	}
+	actorKey = strings.TrimSpace(actorKey)
+	if actorKey == "" {
+		return
+	}
+	charID = strings.TrimSpace(charID)
+	s.Update(func(st *State) {
+		if st.Live2DSkins == nil {
+			st.Live2DSkins = make(map[string]string)
+		}
+		if charID == "" {
+			delete(st.Live2DSkins, actorKey)
+		} else {
+			st.Live2DSkins[actorKey] = charID
+		}
+	})
+	_ = s.SaveUIPrefs()
+}
+
+// SetLive2DPaused updates State.Live2DPaused and immediately persists UIPrefs.
+func (s *Store) SetLive2DPaused(paused bool) {
+	if s == nil {
+		return
+	}
+	s.Update(func(st *State) {
+		st.Live2DPaused = paused
 	})
 	_ = s.SaveUIPrefs()
 }

@@ -31,8 +31,12 @@ type mockSettingsServer struct {
 	lastRouting     api.OfficeCommandCenterSettings
 	lastGovernance  map[string]any
 	lastRedaction   api.BrowserRedactionConfig
-	lastShortcuts     map[string]any
-	lastNetPublic     string
+	lastShortcuts         map[string]any
+	lastPluginCfgPatch    map[string]map[string]any
+	lastExtConfigID       string
+	lastExtConfigValues   map[string]any
+	lastExtConfigSecrets  map[string]string
+	lastNetPublic         string
 	extGrantedPerms   []string
 	rtkCodexEnabled   bool
 	capDispatchJobs   []api.CapabilityDispatchJob
@@ -355,11 +359,87 @@ func newMockSettingsServer(t *testing.T) *mockSettingsServer {
 			if sc, ok := patch.Configs["client:shortcuts"]; ok {
 				m.lastShortcuts = sc
 			}
+			if len(patch.Configs) > 0 {
+				if m.lastPluginCfgPatch == nil {
+					m.lastPluginCfgPatch = map[string]map[string]any{}
+				}
+				for k, v := range patch.Configs {
+					m.lastPluginCfgPatch[k] = v
+				}
+			}
 			m.mu.Unlock()
 			_ = json.NewEncoder(w).Encode(api.PluginSettingsView{Enabled: patch.Enabled, Configs: patch.Configs})
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/extensions":
+			minIdle := 0.0
+			maxIdle := 3600.0
+			stepIdle := 30.0
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"items": []api.PluginSummary{
+					{
+						ID:           "desktop-control",
+						Name:         "电脑控制",
+						Version:      "1.1.0",
+						Category:     "workspace",
+						Description:  "通过统一抽象层查看与操控宿主机桌面应用，支持后台静默点击、窗口截图与安全护栏。",
+						Author:       "Astrorder",
+						Icon:         "device-desktop",
+						Source:       "builtin",
+						Enabled:      true,
+						RuntimeState: "ready",
+						BackendType:  "builtin",
+						Permissions:  []string{"desktop:control", "storage:kv"},
+						Settings: &api.PluginSettingsSpec{
+							Mode:         "schema",
+							TestEndpoint: "/test-connection",
+							Schema: []api.PluginSettingField{
+								{
+									Key:          "mode",
+									Label:        "控制模式",
+									Description:  "「完整交互」允许点击输入；「仅观察」仅允许截图与查看控件树",
+									Type:         "select",
+									DefaultValue: "interactive",
+									Options: []api.PluginSettingOption{
+										{Label: "完整交互", Value: "interactive"},
+										{Label: "仅观察", Value: "read_only"},
+									},
+								},
+								{
+									Key:          "cua_endpoint",
+									Label:        "驱动服务地址",
+									Description:  "本地或局域网桌面驱动 RPC 监听地址",
+									Type:         "string",
+									Required:     true,
+									Placeholder:  "http://127.0.0.1:8765",
+									DefaultValue: "http://127.0.0.1:8765",
+								},
+								{
+									Key:          "idle_timeout_sec",
+									Label:        "空闲回收时长（秒）",
+									Description:  "无调用超时后自动回收驱动子进程（0 表示不回收）",
+									Type:         "number",
+									DefaultValue: 300,
+									Min:          &minIdle,
+									Max:          &maxIdle,
+									Step:         &stepIdle,
+								},
+								{
+									Key:          "high_risk_guard",
+									Label:        "高危操作确定性门禁",
+									Description:  "拦截破坏性快捷键与密码框操作并等待人工确认",
+									Type:         "boolean",
+									DefaultValue: true,
+								},
+								{
+									Key:         "driver_token",
+									Label:       "驱动鉴权令牌",
+									Description: "用于验证本地桌面驱动调用身份（加密存储）",
+									Type:        "secret",
+									Required:    true,
+									Placeholder: "输入驱动令牌",
+								},
+							},
+						},
+					},
 					{
 						ID:           "acme-board",
 						Name:         "Acme 看板",
@@ -422,13 +502,56 @@ func newMockSettingsServer(t *testing.T) *mockSettingsServer {
 				Item: &api.PluginSummary{Enabled: body.Enabled, RuntimeState: "ready"},
 			})
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v1/extensions/") && strings.HasSuffix(r.URL.Path, "/config"):
+			pid := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/extensions/"), "/config")
+			if pid == "desktop-control" {
+				_ = json.NewEncoder(w).Encode(api.ExtensionConfigResponse{
+					PluginID: "desktop-control",
+					Values: map[string]any{
+						"mode":             "interactive",
+						"cua_endpoint":     "http://127.0.0.1:8765",
+						"idle_timeout_sec": 300,
+						"high_risk_guard":  true,
+					},
+					MaskedSecrets: map[string]string{"driver_token": "sk-••••99"},
+					SecretsSet:    map[string]bool{"driver_token": true},
+				})
+				return
+			}
 			_ = json.NewEncoder(w).Encode(api.ExtensionConfigResponse{
-				PluginID:      "im-bridge",
+				PluginID:      pid,
 				Values:        map[string]any{"webhook_port": "8090"},
 				MaskedSecrets: map[string]string{"bot_token": "tok_••••11"},
+				SecretsSet:    map[string]bool{"bot_token": true},
 			})
 		case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/api/v1/extensions/") && strings.HasSuffix(r.URL.Path, "/config"):
-			_ = json.NewEncoder(w).Encode(api.ExtensionConfigResponse{PluginID: "im-bridge"})
+			pid := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/extensions/"), "/config")
+			var body struct {
+				Values  map[string]any    `json:"values"`
+				Secrets map[string]string `json:"secrets"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			m.mu.Lock()
+			m.lastExtConfigID = pid
+			m.lastExtConfigValues = body.Values
+			m.lastExtConfigSecrets = body.Secrets
+			m.mu.Unlock()
+			masked := map[string]string{}
+			setMap := map[string]bool{}
+			for k := range body.Secrets {
+				masked[k] = "sk-••••new"
+				setMap[k] = true
+			}
+			_ = json.NewEncoder(w).Encode(api.ExtensionConfigResponse{
+				PluginID:      pid,
+				Values:        body.Values,
+				MaskedSecrets: masked,
+				SecretsSet:    setMap,
+			})
+		case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/v1/ext/") && strings.HasSuffix(r.URL.Path, "/test-connection"):
+			_ = json.NewEncoder(w).Encode(api.ExtensionTestResult{
+				OK:      boolPtr(true),
+				Message: "桌面驱动连接校验通过 (Cua Driver v1.1)",
+			})
 		case r.URL.Path == "/api/v1/extensions/marketplace":
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"items": []api.MarketplacePluginEntry{
@@ -1254,8 +1377,65 @@ func TestPluginsHubTogglePermissionGrantConfigAndOpenPage(t *testing.T) {
 	}, 1200, 1400)
 
 	waitUntil(t, tt, 2*time.Second, func() bool {
-		return tt.HasText("Acme 看板") && tt.HasText("共 23 个插件")
-	}, "standalone plugins hub hydration (21 official + 2 external)")
+		return tt.HasText("Acme 看板") && tt.HasText("共 27 个插件")
+	}, "standalone plugins hub hydration (21 official + 3 builtin + desktop-control + 2 external)")
+
+	// 0. Verify 1:1 Config Button Gating: builtin workspace plugins with settings.mode=="none"
+	//    MUST NOT render a fake KV 配置 button, and headless workspace-noosphere-avatar MUST NOT
+	//    render a dead 打开页面 button!
+	for _, noCfgID := range []string{
+		"workspace-noosphere",
+		"workspace-agent-accounts",
+		"workspace-meetings",
+		"workspace-collab-stage",
+		"workspace-noosphere-avatar",
+	} {
+		pg.plugins.search = noCfgID
+		tt.Frame()
+		if err := tt.Click("配置插件 " + noCfgID); err == nil {
+			t.Fatalf("plugin %q must NOT render a fake KV 配置 button", noCfgID)
+		}
+	}
+	pg.plugins.search = "workspace-noosphere-avatar"
+	tt.Frame()
+	if err := tt.Click("打开页面 workspace-noosphere-avatar"); err == nil {
+		t.Fatalf("headless plugin workspace-noosphere-avatar must NOT render a dead 打开页面 button")
+	}
+
+	// Verify code-checkpoints inline collapsible 参数配置 (2) right inside its card!
+	pg.plugins.search = "code-checkpoints"
+	tt.Frame()
+	if err := tt.Click("配置插件 code-checkpoints"); err == nil {
+		t.Fatalf("code-checkpoints must use inline 参数配置, not a KV drawer 配置 button")
+	}
+	if !tt.HasText("参数配置 (2)") {
+		t.Fatalf("expected inline 参数配置 (2) on code-checkpoints card; texts=%v", tt.Texts())
+	}
+	if err := tt.Click("参数配置 code-checkpoints"); err != nil {
+		t.Fatalf("click inline 参数配置 toggle on code-checkpoints: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("自动保留快照数") || !tt.HasText("每轮自动捕获快照") {
+		t.Fatalf("expected expanded inline options inside code-checkpoints card; texts=%v", tt.Texts())
+	}
+	if err := tt.Click("切换 每轮自动捕获快照"); err != nil {
+		t.Fatalf("toggle inline autoCapture option: %v", err)
+	}
+	waitUntil(t, tt, 2*time.Second, func() bool {
+		mock.mu.Lock()
+		defer mock.mu.Unlock()
+		cfg := mock.lastPluginCfgPatch["code-checkpoints"]
+		return cfg != nil && cfg["autoCapture"] == false
+	}, "PUT /api/v1/plugins/settings for code-checkpoints.autoCapture")
+
+	// Verify workspace-analytics-gateway has settingsAction (配置网关同步) and routeAction (查看统计).
+	pg.plugins.search = "workspace-analytics-gateway"
+	tt.Frame()
+	if !tt.HasText("配置网关同步") || !tt.HasText("查看统计") {
+		t.Fatalf("expected 配置网关同步 & 查看统计 on workspace-analytics-gateway; texts=%v", tt.Texts())
+	}
+	pg.plugins.search = ""
+	tt.Frame()
 
 	// 1. Filter to 可视化预览器 and click 打开页面 on drawio-viewer -> invokes OnOpenPluginPage.
 	if err := tt.Click("可视化预览器"); err != nil {
@@ -1344,15 +1524,15 @@ func TestPluginsHubTogglePermissionGrantConfigAndOpenPage(t *testing.T) {
 		t.Fatalf("expected workspace-noosphere to navigate to (noosphere, pulse), got (%q, %q)", route, sub)
 	}
 
-	// Filter via search box to locate im-bridge cleanly in viewport, then open Config Drawer.
+	// Filter via search box to locate im-bridge cleanly in viewport, then open viewport-anchored Config Drawer.
 	pg.plugins.search = "im-bridge"
 	tt.Frame()
 	if err := tt.Click("配置插件 im-bridge"); err != nil {
 		t.Fatalf("click 配置插件 im-bridge: %v", err)
 	}
 	waitUntil(t, tt, 2*time.Second, func() bool {
-		return tt.HasText("插件配置抽屉 · 消息通道") && tt.HasText("webhook_port")
-	}, "im-bridge config drawer hydration")
+		return tt.HasText("微信 / 钉钉 / Telegram 消息通道配置") && tt.HasText("打开插件配置界面") && tt.HasText("webhook_port")
+	}, "im-bridge floating custom_ui config drawer hydration")
 
 	if err := tt.Click("保存配置"); err != nil {
 		t.Fatalf("click 保存配置 in plugin drawer: %v", err)
@@ -1360,13 +1540,127 @@ func TestPluginsHubTogglePermissionGrantConfigAndOpenPage(t *testing.T) {
 	waitUntil(t, tt, 2*time.Second, func() bool {
 		return mock.callCount("PUT /api/v1/extensions/im-bridge/config") > 0
 	}, "PUT /api/v1/extensions/im-bridge/config")
+	if err := tt.Click("取消"); err != nil {
+		t.Fatalf("close im-bridge drawer via 取消: %v", err)
+	}
+	tt.Frame()
+
+	// 4. Schema-based plugin (desktop-control, settings.mode=="schema"):
+	//    Verify 配置 opens viewport-anchored floating drawer overlay with typed schema controls
+	//    (select, string, number, boolean, secret with masked badge), test endpoint, and typed save!
+	pg.plugins.search = "desktop-control"
+	tt.Frame()
+	if !tt.HasText("配置") {
+		t.Fatalf("expected schema plugin desktop-control to render 配置 button; texts=%v", tt.Texts())
+	}
+	if err := tt.Click("配置插件 desktop-control"); err != nil {
+		t.Fatalf("click 配置插件 desktop-control: %v", err)
+	}
+	waitUntil(t, tt, 2*time.Second, func() bool {
+		return tt.HasText("控制模式") &&
+			tt.HasText("驱动服务地址") &&
+			tt.HasText("空闲回收时长（秒）") &&
+			tt.HasText("高危操作确定性门禁") &&
+			tt.HasText("已配置: sk-••••99")
+	}, "schema drawer hydration for desktop-control")
+
+	// Toggle select -> 仅观察, toggle switch -> false, increment number (+30 -> 330), enter new secret.
+	if err := tt.Click("仅观察"); err != nil {
+		t.Fatalf("click schema select option 仅观察: %v", err)
+	}
+	if err := tt.Click("切换 高危操作确定性门禁"); err != nil {
+		t.Fatalf("toggle schema boolean switch 高危操作确定性门禁: %v", err)
+	}
+	if err := tt.Click("增加 空闲回收时长（秒）"); err != nil {
+		t.Fatalf("increment schema number 空闲回收时长（秒）: %v", err)
+	}
+	for i := range pg.plugins.drawerSchemaFields {
+		if pg.plugins.drawerSchemaFields[i].Field.Key == "driver_token" {
+			pg.plugins.drawerSchemaFields[i].SecretDraft = "sk-rotated-secret-xyz"
+		}
+	}
+	tt.Frame()
+
+	// Test connection endpoint -> POST /api/v1/ext/desktop-control/test-connection
+	if err := tt.Click("测试连接"); err != nil {
+		t.Fatalf("click 测试连接 in schema drawer: %v", err)
+	}
+	waitUntil(t, tt, 2*time.Second, func() bool {
+		return tt.HasText("桌面驱动连接校验通过") && mock.callCount("POST /api/v1/ext/desktop-control/test-connection") > 0
+	}, "POST /api/v1/ext/desktop-control/test-connection")
+
+	// Save typed values + non-empty secret -> PUT /api/v1/extensions/desktop-control/config
+	if err := tt.Click("保存配置"); err != nil {
+		t.Fatalf("click 保存配置 in schema drawer: %v", err)
+	}
+	waitUntil(t, tt, 2*time.Second, func() bool {
+		mock.mu.Lock()
+		defer mock.mu.Unlock()
+		return mock.lastExtConfigID == "desktop-control" &&
+			mock.lastExtConfigValues["mode"] == "read_only" &&
+			mock.lastExtConfigValues["high_risk_guard"] == false &&
+			mock.lastExtConfigValues["idle_timeout_sec"] == float64(330) &&
+			mock.lastExtConfigSecrets["driver_token"] == "sk-rotated-secret-xyz"
+	}, "PUT /api/v1/extensions/desktop-control/config typed schema values & secrets")
+
+	// Close drawer cleanly.
+	if err := tt.Click("关闭插件配置抽屉"); err != nil {
+		t.Fatalf("close desktop-control drawer: %v", err)
+	}
+	tt.Frame()
+	if pg.plugins.drawerOpen {
+		t.Fatalf("expected floating plugin drawer closed after clicking ×")
+	}
 
 	// Render standalone Plugins Hub in Dark theme as well.
+	pg.plugins.search = ""
 	store.SetDark(true)
 	tt.Frame()
 	if !tt.HasText("插件与扩展中心") {
 		t.Fatalf("expected standalone plugins hub in dark mode")
 	}
+}
+
+// TestAuditPluginsFixedAndFloatingDrawerSnapshots captures 1100x760 visual audit PNGs:
+// 1. audit_settings_plugins_fixed.png (clean cards without blanket config buttons)
+// 2. audit_settings_plugin_drawer.png (viewport-anchored right-side floating schema drawer overlay)
+func TestAuditPluginsFixedAndFloatingDrawerSnapshots(t *testing.T) {
+	mock := newMockSettingsServer(t)
+	store := state.NewStore()
+	store.SetDark(false)
+	store.Update(func(st *state.State) { st.Connected = true })
+	client := api.NewClientWithHTTP(mock.srv.URL, "audit-token", mock.srv.Client())
+	pg := NewPage(store, client, perf.NewCollector(32), Callbacks{OnClose: func() {}})
+	pg.SetTab(state.SettingsTabPlugins)
+
+	tt := ui.NewTester(func(c *ui.Context) {
+		c.SetTheme(theme.UITheme(false))
+		pg.View(c)
+	}, 1100, 760)
+
+	snapDir := resolveAuditSnapshotDir(t)
+
+	waitUntil(t, tt, 2*time.Second, func() bool {
+		return tt.HasText("识海 · 个人认知中枢") && tt.HasText("打开识海") && tt.HasText("共 27 个插件")
+	}, "plugins tab hydration for 1100x760 visual audit")
+	tt.Frame()
+	tt.Frame()
+	writeAuditPNG(t, snapDir, "audit_settings_plugins_fixed.png", tt.Image())
+
+	// Open the viewport-anchored floating schema drawer for desktop-control directly over the plugins grid!
+	pg.plugins.search = "desktop-control"
+	tt.Frame()
+	if err := tt.Click("配置插件 desktop-control"); err != nil {
+		t.Fatalf("click 配置插件 desktop-control for drawer snapshot: %v", err)
+	}
+	waitUntil(t, tt, 2*time.Second, func() bool {
+		return tt.HasText("已配置: sk-••••99") && tt.HasText("高危操作确定性门禁") && tt.HasText("保存配置")
+	}, "floating schema drawer hydration for snapshot")
+	// Clear search behind backdrop so the full 2-column plugins grid shows cleanly behind the semi-transparent overlay!
+	pg.plugins.search = ""
+	tt.Frame()
+	tt.Frame()
+	writeAuditPNG(t, snapDir, "audit_settings_plugin_drawer.png", tt.Image())
 }
 
 func TestRedactionPreviewAndDiagnosticsMarkdownReport(t *testing.T) {
