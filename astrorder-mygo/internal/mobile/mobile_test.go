@@ -1,0 +1,855 @@
+package mobile
+
+import (
+	"encoding/json"
+	"image/png"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"astrorder.dev/mygo/internal/api"
+	"astrorder.dev/mygo/internal/state"
+)
+
+const iosSnapDir = "/home/luwei/.gemini/antigravity-cli/brain/3585f94c-84bd-49ef-8cab-8ae9a602189d/snapshots"
+
+type mobileMockBackend struct {
+	mu                 sync.Mutex
+	server             *httptest.Server
+	commands           []api.CommandPayload
+	modelSwitches      []map[string]string
+	reasoningSwitches  []map[string]string
+	resolvedProposals  []map[string]any
+	preflightActions   []map[string]any
+	createdTodos       []api.OfficeTodoItem
+	patchedTodos       []string
+	toggledMeetActions []string
+	switchedAccounts   []string
+}
+
+func newMobileMockBackend(t *testing.T) *mobileMockBackend {
+	t.Helper()
+	b := &mobileMockBackend{}
+
+	mux := http.NewServeMux()
+	writeJSON := func(w http.ResponseWriter, v any) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(v)
+	}
+
+	mux.HandleFunc("/api/v1/health", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, api.HealthInfo{
+			Status:          "ok",
+			Service:         "astrorder-app-server",
+			ProtocolVersion: 2,
+			Version:         "2.4.0",
+			Platform:        "linux",
+			Arch:            "amd64",
+		})
+	})
+
+	mux.HandleFunc("/api/v1/commands", func(w http.ResponseWriter, r *http.Request) {
+		var payload api.CommandPayload
+		_ = json.NewDecoder(r.Body).Decode(&payload)
+		b.mu.Lock()
+		b.commands = append(b.commands, payload)
+		b.mu.Unlock()
+		writeJSON(w, api.Command{
+			ID:        payload.ID,
+			AgentID:   payload.AgentID,
+			SessionID: payload.SessionID,
+			Action:    payload.Action,
+			State:     "accepted",
+			Text:      payload.Text,
+		})
+	})
+
+	mux.HandleFunc("/api/v1/sessions/", func(w http.ResponseWriter, r *http.Request) {
+		path := r.URL.Path
+		switch {
+		case strings.HasSuffix(path, "/model") && r.Method == http.MethodPost:
+			var body map[string]string
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			b.mu.Lock()
+			b.modelSwitches = append(b.modelSwitches, body)
+			b.mu.Unlock()
+			writeJSON(w, api.SessionModelBinding{
+				Provider: body["provider"],
+				Model:    body["model"],
+			})
+		case strings.HasSuffix(path, "/reasoning") && r.Method == http.MethodPost:
+			var body map[string]string
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			b.mu.Lock()
+			b.reasoningSwitches = append(b.reasoningSwitches, body)
+			b.mu.Unlock()
+			writeJSON(w, map[string]any{"ok": true})
+		case strings.HasSuffix(path, "/messages"):
+			writeJSON(w, map[string]any{"items": []api.Message{}, "next_cursor": ""})
+		case strings.HasSuffix(path, "/models"):
+			writeJSON(w, map[string]any{"items": sampleMobileModels()})
+		case strings.HasSuffix(path, "/usage"):
+			writeJSON(w, api.SessionUsage{
+				ContextWindow:   1_049_000,
+				LastInputTokens: 140_000,
+				UsedPercentage:  13.3,
+			})
+		default:
+			writeJSON(w, map[string]any{"ok": true})
+		}
+	})
+
+	mux.HandleFunc("/api/v1/noosphere/overview", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, sampleNoosphereOverview())
+	})
+
+	mux.HandleFunc("/api/v1/noosphere/proposals/resolve", func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		b.mu.Lock()
+		b.resolvedProposals = append(b.resolvedProposals, body)
+		b.mu.Unlock()
+		writeJSON(w, map[string]any{
+			"ok": true,
+			"proposal": api.NoosphereProposal{
+				ID:     mobAnyStr(body["id"]),
+				Status: "accepted",
+			},
+		})
+	})
+
+	mux.HandleFunc("/api/v1/noosphere/preflight/", func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		b.mu.Lock()
+		b.preflightActions = append(b.preflightActions, body)
+		b.mu.Unlock()
+		writeJSON(w, map[string]any{
+			"ok":   true,
+			"item": api.NoospherePreFlightPack{ID: "pf-1", Status: "approved"},
+		})
+	})
+
+	mux.HandleFunc("/api/v1/todos", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			var item api.OfficeTodoItem
+			_ = json.NewDecoder(r.Body).Decode(&item)
+			item.ID = "td-new-1"
+			if item.Status == "" {
+				item.Status = "open"
+			}
+			b.mu.Lock()
+			b.createdTodos = append(b.createdTodos, item)
+			b.mu.Unlock()
+			writeJSON(w, item)
+			return
+		}
+		writeJSON(w, map[string]any{
+			"items": []api.OfficeTodoItem{
+				{ID: "td-1", Text: "核对 iOS 原生 Metal 打包签名与分发链路", Status: "open", Priority: "high", DueDate: "今天 18:00"},
+				{ID: "td-2", Text: "整理下周研发周报与里程碑风险清单", Status: "open", Priority: "medium", DueDate: "明天"},
+			},
+			"open_count": 2,
+		})
+	})
+
+	mux.HandleFunc("/api/v1/todos/", func(w http.ResponseWriter, r *http.Request) {
+		id := strings.TrimPrefix(r.URL.Path, "/api/v1/todos/")
+		b.mu.Lock()
+		b.patchedTodos = append(b.patchedTodos, id)
+		b.mu.Unlock()
+		writeJSON(w, api.OfficeTodoItem{ID: id, Status: "done"})
+	})
+
+	mux.HandleFunc("/api/v1/meetings/action-items", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPatch {
+			var req api.MeetingActionItemPatchRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			b.mu.Lock()
+			b.toggledMeetActions = append(b.toggledMeetActions, req.ItemID)
+			b.mu.Unlock()
+			writeJSON(w, api.MeetingActionItem{ID: req.ItemID, MeetingID: req.MeetingID, Status: "done"})
+			return
+		}
+		writeJSON(w, map[string]any{
+			"items": []api.MeetingActionItem{
+				{ID: "ma-1", MeetingID: "mt-1", MeetingTitle: "移动端架构评审", Text: "验证 iPhone 15 Pro 动态岛与安全区适配", Owner: "陆微", DueDate: "12-29", Status: "open"},
+			},
+			"open_count": 1,
+		})
+	})
+
+	mux.HandleFunc("/api/v1/meetings", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, map[string]any{
+			"items": []api.MeetingRecord{
+				{
+					ID:              "mt-1",
+					Title:           "星序 iOS 原生架构评审",
+					MeetingDate:     "2026-12-28 14:30",
+					DurationSeconds: 2100,
+					Summary:         "确定全量采用 MyGo Metal GPU 原生渲染并交付免签名 IPA 构建流水线。",
+					ActionItems:     []api.MeetingActionItem{{ID: "ma-1", Text: "验证安全区"}},
+				},
+			},
+		})
+	})
+
+	mux.HandleFunc("/api/v1/agy-accounts", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			accID := mobAnyStr(body["account_id"])
+			b.mu.Lock()
+			b.switchedAccounts = append(b.switchedAccounts, accID)
+			b.mu.Unlock()
+			writeJSON(w, api.AccountSwitchResult{AccountID: accID, Restarted: false})
+			return
+		}
+		q := r.URL.Query()
+		envID := q.Get("environment_id")
+		accID := q.Get("account_id")
+		if envID != "" && accID != "" {
+			switch accID {
+			case "acc-pro":
+				writeJSON(w, api.AgyQuota{
+					Plan:         "Google AI Ultra",
+					TierID:       "ultra",
+					AccountLabel: "luwei@astrorder.dev",
+					AsOf:         "2026-12-28T20:55:00Z",
+					Groups: []api.AgyQuotaGroup{
+						{
+							Name: "Gemini Neon",
+							Buckets: []api.AgyQuotaBucket{
+								{ID: "b-5h", Name: "5 小时窗口", Window: "5h", RemainingFraction: 0.86},
+								{ID: "b-wk", Name: "每周配额", Window: "weekly", RemainingFraction: 0.72},
+							},
+						},
+					},
+				})
+			default:
+				writeJSON(w, api.AgyQuota{
+					Plan:         "Google AI Pro",
+					TierID:       "pro",
+					AccountLabel: "backup@astrorder.dev",
+					AsOf:         "2026-12-28T20:55:00Z",
+					Groups: []api.AgyQuotaGroup{
+						{
+							Name: "Gemini Neon",
+							Buckets: []api.AgyQuotaBucket{
+								{ID: "b-5h", Name: "5 小时窗口", Window: "5h", RemainingFraction: 0.94},
+								{ID: "b-wk", Name: "每周配额", Window: "weekly", RemainingFraction: 0.31},
+							},
+						},
+					},
+				})
+			}
+			return
+		}
+		if envID != "" {
+			writeJSON(w, api.AgyAccountState{
+				CurrentAccountID:       "acc-pro",
+				QuotaSupported:         true,
+				IsolatedQuotaSupported: true,
+			})
+			return
+		}
+		writeJSON(w, map[string]any{
+			"items": []api.AgyAccount{
+				{ID: "acc-pro", Name: "主力工程账号", Email: "luwei@astrorder.dev", AuthMode: "OAuth", Current: true},
+				{ID: "acc-bak", Name: "备用配额池 #2", Email: "backup@astrorder.dev", AuthMode: "OAuth", Current: false},
+			},
+		})
+	})
+
+	mux.HandleFunc("/api/v1/analytics/usage", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, api.DirectUsageResponse{
+			Range:   "today",
+			Surface: "all",
+			Summary: api.DirectUsageSummary{
+				TotalTokens:           1_482_500,
+				InputTokens:           1_120_000,
+				OutputTokens:          362_500,
+				CacheReadInputTokens:  790_000,
+				ReasoningOutputTokens: 148_000,
+				Requests:              64,
+				CacheHitRate:          0.705,
+				EstimatedCostUSD:      4.86,
+				ActiveSessions:        5,
+			},
+			Models: []api.DirectUsageModelRow{
+				{Provider: "antigravity", Model: "gemini-neon-xhigh", Requests: 42, TotalTokens: 980_000, ShareRatio: 0.66},
+				{Provider: "antigravity", Model: "claude-opus-5.5-high", Requests: 22, TotalTokens: 502_500, ShareRatio: 0.34},
+			},
+		})
+	})
+
+	mux.HandleFunc("/api/v1/bots", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, map[string]any{
+			"items": []api.BotSummary{
+				{ID: "bot-1", Slug: "release-guard", Name: "发布护航 Bot", Description: "自动检查测试绿灯与版本变更风险", DefaultModel: "gemini-neon-high", RunningCount: 1},
+			},
+		})
+	})
+
+	mux.HandleFunc("/api/v1/bot-groups", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, map[string]any{
+			"items": []api.BotGroup{
+				{
+					ID:          "grp-1",
+					Name:        "iOS 原生攻坚群",
+					Description: "架构师 + Metal UI + CI 打包协同",
+					Members:     []api.BotGroupMember{{ID: "m1"}, {ID: "m2"}, {ID: "m3"}},
+				},
+			},
+		})
+	})
+
+	b.server = httptest.NewServer(mux)
+	t.Cleanup(b.server.Close)
+	return b
+}
+
+func mobAnyStr(v any) string {
+	s, _ := v.(string)
+	return s
+}
+
+func sampleMobileModels() []api.ModelChoice {
+	return []api.ModelChoice{
+		{Provider: "antigravity", Model: "gemini-neon-low", Label: "Gemini Neon (low)"},
+		{Provider: "antigravity", Model: "gemini-neon-medium", Label: "Gemini Neon (medium)"},
+		{Provider: "antigravity", Model: "gemini-neon-high", Label: "Gemini Neon (high)"},
+		{Provider: "antigravity", Model: "gemini-neon-xhigh", Label: "Gemini Neon (xhigh)"},
+		{Provider: "antigravity", Model: "claude-opus-5.5-high", Label: "Claude Opus 5.5 (high)"},
+		{Provider: "antigravity", Model: "claude-opus-5.5-max", Label: "Claude Opus 5.5 (max)"},
+		{Provider: "codex", Model: "gpt-5.4", Label: "GPT-5.4"},
+	}
+}
+
+func sampleNoosphereOverview() api.NoosphereOverview {
+	return api.NoosphereOverview{
+		OK:          true,
+		GeneratedAt: "2026-12-28T20:50:00+08:00",
+		Identity: api.NoosphereIdentity{
+			Name:    "陆微 · 数字分身",
+			Tagline: "先验证再扩面，高信噪比工程决策中枢",
+		},
+		Realms: []api.NoosphereRealm{
+			{ID: "work", Name: "工作", Accent: "#3B82F6"},
+			{ID: "life", Name: "生活", Accent: "#10B981"},
+			{ID: "invest", Name: "个人投资", Accent: "#F59E0B"},
+		},
+		Principles: []api.NoospherePrinciple{
+			{
+				ID:        "pr-1",
+				RealmID:   "work",
+				Category:  "redline",
+				Title:     "严禁未经确认直接覆盖或重启本机已安装服务",
+				Statement: "所有本机发布操作必须先汇报测试与构建结果，等待本人明确批准。",
+				Active:    true,
+			},
+			{
+				ID:        "pr-2",
+				RealmID:   "work",
+				Category:  "heuristic",
+				Title:     "关键 UI 交付必须经过真实分辨率截图审计",
+				Statement: "移动端以 390×844 安全区真机尺寸核对触摸热区与排版密度。",
+				Active:    true,
+			},
+		},
+		Proposals: []api.NoosphereProposal{
+			{
+				ID:         "prop-1",
+				RealmID:    "work",
+				Kind:       "memory",
+				Title:      "沉淀 MyGo iOS 免签名 arm64 IPA 打包流程",
+				Summary:    "通过 Go c-archive + 官方 MyGoHost Swift 编译链接，直接交付 Sideloadly / AltStore 可安装 IPA。",
+				Status:     "pending",
+				Confidence: 0.94,
+				CreatedAt:  "2026-12-28T20:42:00+08:00",
+			},
+		},
+		PreFlightPacks: []api.NoospherePreFlightPack{
+			{
+				ID:                "pf-1",
+				RealmID:           "work",
+				AutonomyLevel:     "L3",
+				Status:            "pending",
+				Title:             "触发 GitHub Actions 发布 mygo-ios-preview 预发版",
+				Summary:           "将在 macos-15 runner 编译无签名 IPA 并更新滚动预发布 Tag。",
+				TriggeredRedlines: []string{"外部构建与发布需人工确认"},
+				Recommendation:    "本地单测与视觉快照均已通过，建议确认后放行。",
+				ProjectName:       "astrorder",
+			},
+		},
+		Stats: api.NoosphereOverviewStats{
+			MemoryCount:    24,
+			PrincipleCount: 6,
+			PendingCount:   2,
+			SyncScore:      0.93,
+		},
+	}
+}
+
+func makeSeededMobileApp(t *testing.T, backend *mobileMockBackend) (*MobileApp, *state.Store) {
+	t.Helper()
+	st := state.NewStore()
+	now := time.Date(2026, 12, 28, 20, 50, 0, 0, time.UTC)
+
+	sess1 := api.Session{
+		ID:                      "sess-ios-1",
+		AgentID:                 "agy-local",
+		Title:                   "iOS 原生工作台联调",
+		Workspace:               "/workspace/astrorder",
+		Status:                  "idle",
+		ProjectID:               "proj-astrorder",
+		ProjectName:             "astrorder",
+		SelectedModelProvider:   "antigravity",
+		SelectedModel:           "gemini-neon-xhigh",
+		SelectedReasoningEffort: "xhigh",
+		UpdatedAt:               now.Format(time.RFC3339),
+	}
+	sess2 := api.Session{
+		ID:          "sess-ios-2",
+		AgentID:     "agy-local",
+		Title:       "识海记忆图谱优化",
+		Workspace:   "/workspace/astrorder",
+		Status:      "running",
+		ProjectID:   "proj-astrorder",
+		ProjectName: "astrorder",
+		UpdatedAt:   now.Add(-4 * time.Minute).Format(time.RFC3339),
+	}
+	sess3 := api.Session{
+		ID:          "sess-ops-1",
+		AgentID:     "codex-ssh",
+		Title:       "K8s 集群告警排查",
+		Workspace:   "/workspace/infra-ops",
+		Status:      "idle",
+		ProjectID:   "proj-infra",
+		ProjectName: "infra-ops",
+		UpdatedAt:   now.Add(-12 * time.Minute).Format(time.RFC3339),
+	}
+
+	st.ApplyBootstrap(api.BootstrapPayload{
+		Agents: []api.Agent{
+			{ID: "agy-local", Kind: "antigravity", Name: "Antigravity"},
+			{ID: "codex-ssh", Kind: "codex", Name: "Codex · 生产机", ConnectionID: "prod-ssh"},
+		},
+		Projects: []api.Project{
+			{ID: "proj-astrorder", ProjectID: "proj-astrorder", ProjectName: "astrorder", Workspace: "/workspace/astrorder"},
+			{ID: "proj-infra", ProjectID: "proj-infra", ProjectName: "infra-ops", Workspace: "/workspace/infra-ops"},
+		},
+		Sessions: []api.Session{sess1, sess2, sess3},
+		Approvals: []api.Approval{
+			{
+				ID:        "ap-1",
+				AgentID:   sess1.AgentID,
+				SessionID: sess1.ID,
+				Title:     "执行 iOS 无签名 IPA 构建脚本",
+				Detail:    "bash astrorder-mygo/scripts/build-ios-unsigned.sh --version 0.1.0-ios",
+				State:     "pending",
+				TargetID:  "target-ap-1",
+			},
+		},
+	})
+	st.SetActiveSession(sess1.AgentID, sess1.ID)
+	st.SetMessages(sess1.AgentID, sess1.ID, []api.Message{
+		{
+			ID:        "m-u1",
+			AgentID:   sess1.AgentID,
+			SessionID: sess1.ID,
+			Role:      "user",
+			Kind:      "message",
+			Text:      "请汇报 iOS 原生 Metal 端的安全区与触控布局验收进展。",
+			CreatedAt: now.Add(-3 * time.Minute).Format(time.RFC3339),
+		},
+		{
+			ID:          "m-th1",
+			AgentID:     sess1.AgentID,
+			SessionID:   sess1.ID,
+			Role:        "assistant",
+			Kind:        "thinking",
+			Thinking:    "核对 390×844 安全区 Insets 与 44pt 触控热区规范",
+			CreatedAt:   now.Add(-2 * time.Minute).Format(time.RFC3339),
+			CompletedAt: now.Add(-110 * time.Second).Format(time.RFC3339),
+		},
+		{
+			ID:          "m-tool1",
+			AgentID:     sess1.AgentID,
+			SessionID:   sess1.ID,
+			Role:        "tool",
+			Kind:        "tool",
+			Tool:        map[string]any{"name": "run_command", "title": "校验安全区测试", "command": "go test -race ./internal/mobile/...", "status": "completed"},
+			CreatedAt:   now.Add(-100 * time.Second).Format(time.RFC3339),
+			CompletedAt: now.Add(-90 * time.Second).Format(time.RFC3339),
+		},
+		{
+			ID:        "m-a1",
+			AgentID:   sess1.AgentID,
+			SessionID: sess1.ID,
+			Role:      "assistant",
+			Kind:      "message",
+			Model:     "gemini-neon-xhigh",
+			Text:      "已完成 **iPhone 15 Pro (390×844)** 原生适配：\n\n- 顶栏与底部 Tab 栏严格对齐 `SafeArea(59, 0, 34, 0)`\n- 对话流支持可折叠执行轨迹与 44pt 内联审批按钮\n- 底部弹出抽屉支持模型分组与推理强度即时切换",
+			CreatedAt: now.Add(-80 * time.Second).Format(time.RFC3339),
+		},
+	}, "")
+
+	st.SetModelQuota("antigravity/gemini-neon-high", api.QuotaSummary{Status: "healthy", RemainingPct: 86, Label: "余86%"})
+	st.SetModelQuota("antigravity/claude-opus-5.5-high", api.QuotaSummary{Status: "tight", RemainingPct: 22, Label: "余22%"})
+	st.SetSessionModels(sampleMobileModels(), &api.SessionModelBinding{
+		Provider: "antigravity",
+		Model:    "gemini-neon-xhigh",
+		Effort:   "xhigh",
+	})
+
+	ov := sampleNoosphereOverview()
+	st.Update(func(s *state.State) {
+		s.Connected = true
+		s.UsageBySession[sess1.Key()] = api.SessionUsage{
+			ContextWindow:   1_049_000,
+			LastInputTokens: 140_000,
+			UsedPercentage:  13.3,
+		}
+		s.UnreadSessions[sess2.Key()] = true
+		s.Noosphere.Overview = &ov
+		s.Noosphere.Glance = api.NoosphereGlance{
+			Realms:         ov.Realms,
+			MemoryCount:    ov.Stats.MemoryCount,
+			PrincipleCount: ov.Stats.PrincipleCount,
+			PendingCount:   ov.Stats.PendingCount,
+		}
+		s.PendingInboxCount = 3
+	})
+
+	cfg := ServerConfig{
+		LANURL:    backend.server.URL,
+		WANURL:    "https://wan.astrorder.example",
+		ActiveURL: backend.server.URL,
+		Token:     "test-token",
+	}
+	client := api.NewClient(api.Config{BaseURL: backend.server.URL, Token: "test-token"})
+	app := NewMobileApp(st, client, cfg)
+	return app, st
+}
+
+func newIPhone15ProTester(app *MobileApp) *ui.Tester {
+	fixedNow := time.Date(2026, 12, 28, 20, 55, 0, 0, time.UTC)
+	tt := ui.NewTesterWith(app.View, 390, 844, ui.TesterOptions{
+		Now:         fixedNow,
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+	tt.SetInsets(59, 0, 34, 0)
+	app.SetInvalidate(func() {})
+	tt.Frame()
+	tt.Frame()
+	return tt
+}
+
+func fingerTap(t *testing.T, tt *ui.Tester, target string) {
+	t.Helper()
+	r, ok := tt.Find(target)
+	if !ok {
+		t.Fatalf("fingerTap: could not find %q in texts=%v", target, tt.Texts())
+	}
+	cx := r.X + r.W/2
+	cy := r.Y + r.H/2
+	tt.FingerDown(cx, cy)
+	tt.Frame()
+	tt.FingerUp(cx, cy)
+	tt.Frame()
+}
+
+func saveIOSSnapshot(t *testing.T, tt *ui.Tester, filename string) {
+	t.Helper()
+	candidates := []string{}
+	if envDir := strings.TrimSpace(os.Getenv("ASTRORDER_IOS_SNAP_DIR")); envDir != "" {
+		candidates = append(candidates, envDir)
+	}
+	candidates = append(candidates,
+		iosSnapDir,
+		"/home/luwei/.gemini/antigravity-cli/brain/9b3fddb1-2c89-46a4-b249-4029e30baa0a/scratch/snapshots",
+		filepath.Join(t.TempDir(), "snapshots"),
+	)
+	var dir string
+	for _, cand := range candidates {
+		if err := os.MkdirAll(cand, 0o755); err == nil {
+			dir = cand
+			break
+		}
+	}
+	if dir == "" {
+		t.Fatalf("failed to create any snapshot directory for %s", filename)
+	}
+	outPath := filepath.Join(dir, filename)
+	f, err := os.Create(outPath)
+	if err != nil {
+		t.Fatalf("create %s: %v", outPath, err)
+	}
+	defer f.Close()
+	if err := png.Encode(f, tt.Image()); err != nil {
+		t.Fatalf("encode %s: %v", outPath, err)
+	}
+	t.Logf("saved iOS 390x844 snapshot: %s", outPath)
+}
+
+func waitUntil(t *testing.T, tt *ui.Tester, timeout time.Duration, pred func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		if pred() {
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatalf("condition not met within %s; texts=%v", timeout, tt.Texts())
+}
+
+func TestMobileChatSendApprovalModelSheetAndVoiceHold(t *testing.T) {
+	backend := newMobileMockBackend(t)
+	app, st := makeSeededMobileApp(t, backend)
+	tt := newIPhone15ProTester(app)
+
+	// 1. Verify Chat view renders transcript, timeline strip, inline approval card, telemetry pills
+	if !tt.HasText("140k / 1049k") {
+		t.Fatalf("expected context usage pill '140k / 1049k', texts=%v", tt.Texts())
+	}
+	if !tt.HasText("Gemini Neon · 超高") {
+		t.Fatalf("expected model trigger pill 'Gemini Neon · 超高', texts=%v", tt.Texts())
+	}
+	if !tt.HasText("执行 iOS 无签名 IPA 构建脚本") {
+		t.Fatalf("expected inline approval card title, texts=%v", tt.Texts())
+	}
+	saveIOSSnapshot(t, tt, "ios_01_chat.png")
+
+	// 2. Tap collapsible process timeline strip to expand steps
+	fingerTap(t, tt, "思考 · 运行 (2 项)")
+	if !tt.HasText("校验安全区测试") {
+		t.Fatalf("expected expanded timeline step details, texts=%v", tt.Texts())
+	}
+
+	// 3. Tap 同意 on inline Approval card via touch
+	fingerTap(t, tt, "同意")
+	waitUntil(t, tt, 2*time.Second, func() bool {
+		backend.mu.Lock()
+		defer backend.mu.Unlock()
+		for _, c := range backend.commands {
+			if c.Action == "approve" {
+				return true
+			}
+		}
+		return false
+	})
+	var apState string
+	st.Read(func(s *state.State) {
+		apState = s.Approvals["ap-1"].State
+	})
+	if apState != "approved" {
+		t.Fatalf("expected approval state=approved, got %q", apState)
+	}
+
+	// 4. Open Model & Reasoning Effort Bottom Sheet, change effort & select Claude Opus 5.5
+	fingerTap(t, tt, "Gemini Neon · 超高")
+	if !tt.HasText("模型与推理强度") {
+		t.Fatalf("expected model bottom sheet open, texts=%v", tt.Texts())
+	}
+	fingerTap(t, tt, "中")
+	fingerTap(t, tt, "Claude Opus 5.5")
+	waitUntil(t, tt, 2*time.Second, func() bool {
+		backend.mu.Lock()
+		defer backend.mu.Unlock()
+		return len(backend.modelSwitches) > 0
+	})
+	if app.modelSheetOpen {
+		t.Fatalf("expected model sheet closed after selecting model")
+	}
+
+	// 5. Type message & tap Send button
+	app.composerInput = "继续验证真机触控反馈"
+	tt.Frame()
+	fingerTap(t, tt, "发送消息")
+	waitUntil(t, tt, 2*time.Second, func() bool {
+		backend.mu.Lock()
+		defer backend.mu.Unlock()
+		for _, c := range backend.commands {
+			if c.Action == "send" && strings.Contains(c.Text, "继续验证真机触控反馈") {
+				return true
+			}
+		}
+		return false
+	})
+	if !tt.HasText("继续验证真机触控反馈") {
+		t.Fatalf("expected sent user bubble rendered in chat stream")
+	}
+
+	// 6. Toggle Voice Hold bar & verify Pressed() tactile feedback
+	fingerTap(t, tt, "按住说话")
+	if !app.voiceHolding {
+		t.Fatalf("expected voiceHolding=true after tapping voice toggle")
+	}
+	r, ok := tt.Find("按住说话")
+	if !ok {
+		t.Fatalf("expected full-width 按住说话 hold bar, texts=%v", tt.Texts())
+	}
+	tt.FingerDown(r.X+r.W/2, r.Y+r.H/2)
+	tt.Frame()
+	if !tt.HasText("正在聆听 · 松手完成") {
+		t.Fatalf("expected active recording state while finger held, texts=%v", tt.Texts())
+	}
+	tt.FingerUp(r.X+r.W/2, r.Y+r.H/2)
+	tt.Frame()
+	if app.voiceStatus != "captured" {
+		t.Fatalf("expected voiceStatus=captured on release, got %q", app.voiceStatus)
+	}
+}
+
+func TestMobileDrawerSessionSelectionAndCollapsedProjectsPersistence(t *testing.T) {
+	tmpPrefs := filepath.Join(t.TempDir(), "mobile-ui-prefs.json")
+	restore := state.SetUIPrefsPathForTest(tmpPrefs)
+	defer restore()
+
+	backend := newMobileMockBackend(t)
+	app, st := makeSeededMobileApp(t, backend)
+	st.EnableUIPrefsPersistence(true)
+	tt := newIPhone15ProTester(app)
+
+	// Open Mobile Session Drawer
+	app.OpenDrawer()
+	tt.Frame()
+	tt.Frame()
+
+	if !tt.HasText("astrorder") || !tt.HasText("infra-ops") {
+		t.Fatalf("expected project groups in mobile session drawer, texts=%v", tt.Texts())
+	}
+	saveIOSSnapshot(t, tt, "ios_02_drawer.png")
+
+	// Remember collapsed project group via UI prefs persistence
+	st.SetProjectCollapsed("proj-infra", true)
+	tt.Frame()
+
+	stReloaded := state.NewStore()
+	stReloaded.EnableUIPrefsPersistence(true)
+	if err := stReloaded.LoadUIPrefs(); err != nil {
+		t.Fatalf("LoadUIPrefs failed: %v", err)
+	}
+	var collapsed bool
+	stReloaded.Read(func(s *state.State) {
+		collapsed = s.Sidebar.CollapsedProjects["proj-infra"]
+	})
+	if !collapsed {
+		t.Fatalf("expected collapsed project group 'proj-infra' persisted across store reload")
+	}
+
+	// Select another session from the open drawer via finger tap
+	fingerTap(t, tt, "识海记忆图谱优化")
+	if app.drawerOpen {
+		t.Fatalf("expected drawer to close after tapping session")
+	}
+	if got := st.ActiveSessionID(); got != "sess-ios-2" {
+		t.Fatalf("expected active session sess-ios-2, got %q", got)
+	}
+}
+
+func TestMobileNoosphereInboxMoreAccountsAndSetup(t *testing.T) {
+	backend := newMobileMockBackend(t)
+	app, _ := makeSeededMobileApp(t, backend)
+	tt := newIPhone15ProTester(app)
+
+	// 1. Switch to Noosphere tab -> verify realms, pulse card, proposals/preflights, save snapshot
+	app.SetTab(TabNoosphere)
+	tt.Frame()
+	tt.Frame()
+	if !tt.HasText("进入识海对话") || !tt.HasText("记忆 24 · 准则 6 · 待确认 2") {
+		t.Fatalf("expected Noosphere pulse card & CTA, texts=%v", tt.Texts())
+	}
+	saveIOSSnapshot(t, tt, "ios_03_noosphere.png")
+
+	// Tap 同意入库 on proposal/preflight
+	fingerTap(t, tt, "同意入库")
+	waitUntil(t, tt, 2*time.Second, func() bool {
+		backend.mu.Lock()
+		defer backend.mu.Unlock()
+		return len(backend.resolvedProposals) > 0 || len(backend.preflightActions) > 0
+	})
+
+	// 2. Switch to Inbox tab -> verify lazy load of todos & meeting action items, quick-add & toggle
+	app.SetTab(TabInbox)
+	waitUntil(t, tt, 2*time.Second, func() bool {
+		return tt.HasText("核对 iOS 原生 Metal 打包签名与分发链路") && tt.HasText("验证 iPhone 15 Pro 动态岛与安全区适配")
+	})
+
+	// Quick-add a todo
+	app.todoDraft = "检查 App Store 图标圆角"
+	tt.Frame()
+	fingerTap(t, tt, "添加")
+	waitUntil(t, tt, 2*time.Second, func() bool {
+		backend.mu.Lock()
+		defer backend.mu.Unlock()
+		return len(backend.createdTodos) == 1
+	})
+	if !tt.HasText("检查 App Store 图标圆角") {
+		t.Fatalf("expected newly added todo visible in inbox")
+	}
+
+	// Switch filter chips & toggle checkbox
+	fingerTap(t, tt, "会议行动项")
+	fingerTap(t, tt, "切换会议行动项 验证 iPhone 15 Pro 动态岛与安全区适配")
+	waitUntil(t, tt, 2*time.Second, func() bool {
+		backend.mu.Lock()
+		defer backend.mu.Unlock()
+		return len(backend.toggledMeetActions) == 1
+	})
+
+	// 3. Switch to More tab -> verify root menu -> tap 账号与配额 -> verify 5小时/每周 + switch account
+	app.SetTab(TabMore)
+	tt.Frame()
+	if !tt.HasText("账号与配额") || !tt.HasText("用量统计") || !tt.HasText("深色模式") {
+		t.Fatalf("expected More grouped menu items, texts=%v", tt.Texts())
+	}
+
+	fingerTap(t, tt, "账号与配额")
+	waitUntil(t, tt, 2*time.Second, func() bool {
+		return tt.HasText("主力工程账号") && tt.HasText("86%") && tt.HasText("72%")
+	})
+	saveIOSSnapshot(t, tt, "ios_04_more_accounts.png")
+
+	// Tap 切换 on backup account
+	fingerTap(t, tt, "切换 备用配额池 #2")
+	waitUntil(t, tt, 2*time.Second, func() bool {
+		backend.mu.Lock()
+		defer backend.mu.Unlock()
+		return len(backend.switchedAccounts) == 1 && backend.switchedAccounts[0] == "acc-bak"
+	})
+
+	// 4. Verify Analytics / Meetings / Bots subpages load cleanly
+	app.moreSubPage = "analytics"
+	waitUntil(t, tt, 2*time.Second, func() bool {
+		return tt.HasText("1.48M") && tt.HasText("gemini-neon-xhigh")
+	})
+
+	app.moreSubPage = "meetings"
+	waitUntil(t, tt, 2*time.Second, func() bool {
+		return tt.HasText("星序 iOS 原生架构评审")
+	})
+
+	app.moreSubPage = "bots"
+	waitUntil(t, tt, 2*time.Second, func() bool {
+		return tt.HasText("iOS 原生攻坚群") && tt.HasText("发布护航 Bot")
+	})
+
+	// 5. Verify Server Setup view opens cleanly
+	app.OpenSetup()
+	tt.Frame()
+	tt.Frame()
+	if !app.setupOpen {
+		t.Fatalf("expected setupOpen=true after OpenSetup()")
+	}
+}

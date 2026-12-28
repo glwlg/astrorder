@@ -86,7 +86,7 @@ export function assertPackagedBinaryCandidate(exePath) {
     throw new Error(`Desktop binary candidate must end with .exe (needed for Windows --check): ${exePath}`)
   }
   if (base === 'astrorder-desktop-dev.exe' || base.includes('-dev.exe')) {
-    throw new Error(`Refusing development desktop binary (${base}); build with "node scripts/desktop-wails.mjs build-packaged" instead`)
+    throw new Error(`Refusing development desktop binary (${base}); build with "node scripts/desktop-mygo.mjs build-packaged" instead`)
   }
   return assertPeExecutable(exePath, 'Packaged desktop binary')
 }
@@ -109,11 +109,12 @@ export function assertDesktopCheckOutput(
   if (!stateDir) {
     throw new Error(`Desktop --check missing stateDir: ${text}`)
   }
-  if (stateDir.toLowerCase().includes('astrorder-wails-dev')) {
+  const stateDirLower = stateDir.toLowerCase()
+  if (stateDirLower.includes('astrorder-wails-dev') || stateDirLower.includes('astrorder-mygo-dev')) {
     throw new Error(`Desktop binary is in DEV mode (stateDir=${stateDir}); rebuild with -X main.defaultPackaged=true`)
   }
   if (requirePackaged && info?.packaged === false) {
-    throw new Error(`Desktop binary reported packaged=false (stateDir=${stateDir}); rebuild with "node scripts/desktop-wails.mjs build-packaged"`)
+    throw new Error(`Desktop binary reported packaged=false (stateDir=${stateDir}); rebuild with "node scripts/desktop-mygo.mjs build-packaged"`)
   }
   if (expectedStateDir && normalizeWinPath(stateDir) !== normalizeWinPath(expectedStateDir)) {
     throw new Error(`Desktop --check stateDir mismatch: got "${stateDir}", expected "${expectedStateDir}"`)

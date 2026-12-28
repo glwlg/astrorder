@@ -48,6 +48,11 @@ stitch-*.png
 /desktop-wails/build-package/
 /desktop-wails/build-macos-*/
 /desktop-wails/rsrc_windows_*.syso
+/astrorder-mygo/dist/
+/astrorder-mygo/*.exe
+/astrorder-mygo/webpreview
+/astrorder-mygo/rsrc_windows_*.syso
+sideloadlydaemon.log
 /plugins/official-dist/
 /plugins/official/*/dist/
 /bin/

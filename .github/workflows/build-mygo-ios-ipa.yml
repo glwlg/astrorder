@@ -1,0 +1,130 @@
+name: Build Astrorder MyGo iOS IPA (Unsigned)
+
+on:
+  push:
+    branches:
+      - 'master'
+      - 'mygo-ios/**'
+    paths:
+      - 'astrorder-mygo/**'
+      - '.github/workflows/build-mygo-ios-ipa.yml'
+      - 'VERSION'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'App marketing version (defaults to VERSION file)'
+        required: false
+        default: ''
+      publish_preview:
+        description: 'Publish/update rolling prerelease tag mygo-ios-preview for direct IPA download'
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-mygo-ios-ipa-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-mygo-ios-ipa:
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: astrorder-mygo/go.mod
+          cache: true
+          cache-dependency-path: astrorder-mygo/go.sum
+
+      - name: Resolve version metadata
+        id: meta
+        shell: bash
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" && -n "${{ inputs.version }}" ]]; then
+            ver="${{ inputs.version }}"
+          elif [[ -f VERSION ]]; then
+            ver="$(tr -d ' \t\r\n' < VERSION)"
+          else
+            ver="0.1.0"
+          fi
+          ver="${ver#v}"
+          build_num="${GITHUB_RUN_NUMBER:-1}"
+          echo "version=${ver}" >> "$GITHUB_OUTPUT"
+          echo "build_number=${build_num}" >> "$GITHUB_OUTPUT"
+          echo "Astrorder MyGo iOS version=${ver} build=${build_num}"
+
+      - name: Build unsigned arm64 MyGo iOS IPA
+        shell: bash
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          BUILD_NUMBER: ${{ steps.meta.outputs.build_number }}
+        run: |
+          set -euo pipefail
+          go version
+          xcodebuild -version
+          bash astrorder-mygo/scripts/build-ios-unsigned.sh
+
+      - name: Verify IPA contents
+        shell: bash
+        run: |
+          set -euo pipefail
+          VER="${{ steps.meta.outputs.version }}"
+          IPA="astrorder-mygo/dist/ios/Astrorder-MyGo-${VER}-ios-unsigned.ipa"
+          test -s "$IPA"
+          test -s "astrorder-mygo/dist/ios/Astrorder-MyGo-ios-unsigned.ipa"
+          test -s "astrorder-mygo/dist/ios/SHA256SUMS.txt"
+          unzip -l "$IPA" | grep -q "Payload/Astrorder-MyGo.app/Astrorder-MyGo"
+          unzip -l "$IPA" | grep -q "Payload/Astrorder-MyGo.app/Info.plist"
+          unzip -l "$IPA" | grep -q "Payload/Astrorder-MyGo.app/PrivacyInfo.xcprivacy"
+          if unzip -l "$IPA" | grep -q "embedded.mobileprovision"; then
+            echo "ERROR: embedded.mobileprovision must not be present in unsigned IPA" >&2
+            exit 1
+          fi
+
+      - name: Upload IPA workflow artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: astrorder-mygo-ios-unsigned-ipa
+          path: |
+            astrorder-mygo/dist/ios/Astrorder-MyGo-*-ios-unsigned.ipa
+            astrorder-mygo/dist/ios/Astrorder-MyGo-ios-unsigned.ipa
+            astrorder-mygo/dist/ios/SHA256SUMS.txt
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Publish rolling mygo-ios-preview prerelease (for direct curl/browser download)
+        if: ${{ github.event_name == 'push' || inputs.publish_preview }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="mygo-ios-preview"
+          VER="${{ steps.meta.outputs.version }}"
+          OUT_DIR="astrorder-mygo/dist/ios"
+          NOTES="星序 MyGo 原生 Metal GPU iOS 未签名 IPA（v${VER} · build ${{ steps.meta.outputs.build_number }}），适配 Sideloadly / AltStore / Feather 自签安装。"$'\n\n'"SHA-256:"$'\n''```'$'\n'"$(cat "${OUT_DIR}/SHA256SUMS.txt")"$'\n''```'
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" \
+              --title "Astrorder MyGo iOS Preview (v${VER})" \
+              --notes "$NOTES" \
+              --prerelease
+            gh release upload "$TAG" \
+              "${OUT_DIR}/Astrorder-MyGo-ios-unsigned.ipa" \
+              "${OUT_DIR}/Astrorder-MyGo-${VER}-ios-unsigned.ipa" \
+              "${OUT_DIR}/SHA256SUMS.txt" \
+              --clobber
+          else
+            gh release create "$TAG" \
+              "${OUT_DIR}/Astrorder-MyGo-ios-unsigned.ipa" \
+              "${OUT_DIR}/Astrorder-MyGo-${VER}-ios-unsigned.ipa" \
+              "${OUT_DIR}/SHA256SUMS.txt" \
+              --target "${GITHUB_SHA}" \
+              --title "Astrorder MyGo iOS Preview (v${VER})" \
+              --notes "$NOTES" \
+              --prerelease
+          fi

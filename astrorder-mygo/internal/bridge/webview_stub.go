@@ -1,0 +1,171 @@
+//go:build !js && mygo_nowebview
+
+package bridge
+
+import (
+	"strings"
+	"sync"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+)
+
+// HybridBuild reports whether this binary was compiled with lazy embedded WebView
+// support enabled (false for -tags=mygo_nowebview zero-WebView2 desktop builds).
+const HybridBuild = false
+
+// WebHost implements the zero-WebView2 stub of the hybrid bridge with the exact
+// same exported API as webview_hybrid.go and zero WebView2 references.
+type WebHost struct {
+	mu sync.Mutex
+
+	win               *mygo.Window
+	currentURL        string
+	currentBG         string
+	lastErr           string
+	scrollToContainer bool
+
+	fallbackTitle     string
+	fallbackSubtitle  string
+	fallbackLocalPath string
+
+	openExternalFn func(string, ui.Services) error
+	openPathFn     func(string) error
+}
+
+// NewWebHost creates a stub WebHost with zero WebView2 references.
+func NewWebHost() *WebHost {
+	return &WebHost{
+		openExternalFn: OpenExternal,
+		openPathFn:     OpenPath,
+	}
+}
+
+// SetWindow records the attached *mygo.Window (no WebView is ever created in stub mode).
+func (h *WebHost) SetWindow(win *mygo.Window) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	h.win = win
+	h.mu.Unlock()
+}
+
+// SetScrollToContainer records the ScrollToContainer preference (no-op in stub mode).
+func (h *WebHost) SetScrollToContainer(enabled bool) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	h.scrollToContainer = enabled
+	h.mu.Unlock()
+}
+
+// SetAuthCookie is a no-op in stub builds (zero cookie/WebView2 runtime dependencies).
+func (h *WebHost) SetAuthCookie(_, _ string) {}
+
+// SetFallbackMeta updates optional display metadata shown on the Braun fallback card.
+func (h *WebHost) SetFallbackMeta(title, subtitle, localPath string) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	h.fallbackTitle = strings.TrimSpace(title)
+	h.fallbackSubtitle = strings.TrimSpace(subtitle)
+	h.fallbackLocalPath = strings.TrimSpace(localPath)
+	h.mu.Unlock()
+}
+
+// Supported always returns false in js and mygo_nowebview builds.
+func (h *WebHost) Supported() bool { return false }
+
+// Active always returns false in js and mygo_nowebview builds.
+func (h *WebHost) Active() bool { return false }
+
+// CurrentURL returns the last requested URL (or "" after Release).
+func (h *WebHost) CurrentURL() string {
+	if h == nil {
+		return ""
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.currentURL
+}
+
+// LastError returns the most recent error message recorded by Ensure/Reload.
+func (h *WebHost) LastError() string {
+	if h == nil {
+		return ""
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.lastErr
+}
+
+// Ensure always returns ErrWebViewUnsupported in stub builds without spawning any WebView.
+func (h *WebHost) Ensure(targetURL, bgCSS string) error {
+	if h == nil {
+		return ErrWebViewUnsupported
+	}
+	h.mu.Lock()
+	h.currentURL = strings.TrimSpace(targetURL)
+	h.currentBG = strings.TrimSpace(bgCSS)
+	h.lastErr = ErrWebViewUnsupported.Error()
+	h.mu.Unlock()
+	return ErrWebViewUnsupported
+}
+
+// Reload always returns ErrWebViewUnsupported in stub builds.
+func (h *WebHost) Reload() error { return ErrWebViewUnsupported }
+
+// Release clears tracked URL/error state cleanly and idempotently.
+func (h *WebHost) Release() {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	h.currentURL = ""
+	h.currentBG = ""
+	h.lastErr = ""
+	h.mu.Unlock()
+}
+
+// Render displays the crisp Braun ET66 fallback card with "在浏览器中打开"
+// (mygo.Shell.OpenExternal) and "用系统默认应用打开" (mygo.Shell.OpenPath) buttons.
+func (h *WebHost) Render(c *ui.Context, targetURL, _ string) {
+	if c == nil {
+		return
+	}
+	dark := false
+	if th := c.Theme(); th != nil {
+		dark = th.Dark
+	}
+	svc := c.Services()
+
+	var title, subtitle, localPath string
+	openURLFn := OpenExternal
+	openPathFn := OpenPath
+	if h != nil {
+		h.mu.Lock()
+		title = h.fallbackTitle
+		subtitle = h.fallbackSubtitle
+		localPath = h.fallbackLocalPath
+		if h.openExternalFn != nil {
+			openURLFn = h.openExternalFn
+		}
+		if h.openPathFn != nil {
+			openPathFn = h.openPathFn
+		}
+		h.mu.Unlock()
+	}
+
+	RenderFallbackCard(c, FallbackOptions{
+		Title:      title,
+		Subtitle:   subtitle,
+		URL:        strings.TrimSpace(targetURL),
+		LocalPath:  localPath,
+		Dark:       dark,
+		OnOpenURL:  func(u string) { _ = openURLFn(u, svc) },
+		OnOpenPath: func(p string) { _ = openPathFn(p) },
+	})
+}

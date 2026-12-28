@@ -1,0 +1,2181 @@
+// Package chat implements the Braun ET66 centerpiece chat experience for
+// Astrorder MyGo: centered 1280px reading column, 60px top header, smooth
+// virtualized message stream with full ui/markdown, live process timeline,
+// inline approval cards, 1:1 Braun ET66 composer (draft shelf, grouped models,
+// dedicated reasoning effort control, drag-and-drop & clipboard media paste),
+// left-aligned slash/mention/skill picker, and zero-shift floating toasts.
+package chat
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"fmt"
+	"mime"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/markdown"
+	"github.com/egoist/mygo/ui/markdown/parser"
+
+	"astrorder.dev/mygo/internal/api"
+	"astrorder.dev/mygo/internal/state"
+	"astrorder.dev/mygo/internal/theme"
+)
+
+// Callbacks connects chat view interactions to parent shell actions.
+// Any nil callback safely falls back to direct Store mutations.
+type Callbacks struct {
+	OnOpenSidecar   func(tab state.SidecarTab)
+	OnSelectSession func(agentID, sessionID string)
+	OnOpenLightbox  func(imgs []state.LightboxImage, idx int)
+}
+
+// View renders the active chat workspace and its floating overlays.
+type View struct {
+	store  *state.Store
+	client *api.Client
+	cb     Callbacks
+
+	// Persistent UI widget states & handles (kept across frames)
+	rootHandle          ui.Handle
+	composerHandle      ui.Handle
+	composerInputHandle ui.Handle
+	draftBtnHandle      ui.Handle
+	modelBtnHandle      ui.Handle
+	effortBtnHandle     ui.Handle
+	worktreeBtnHandle   ui.Handle
+	siblingsBtnHandle   ui.Handle
+	approvalBtnHandle   ui.Handle
+	renameInputHandle   ui.Handle
+
+	listState     ui.ListState
+	mdOpts        markdown.Options
+	mdDark        bool
+	mdInitialized bool
+
+	// Composer text synchronization with Store
+	inputBuf             string
+	lastSyncedStoreInput string
+	modelSearchBuf       string
+	goalObjectiveBuf     string
+
+	// Header inline rename state
+	renamingSessionKey string
+	renameDraft        string
+
+	// Process timeline & step collapse state
+	expandedTimelines    map[string]bool
+	collapsedTimeline    map[string]bool
+	expandedSteps        map[string]bool
+	expandedStepOutputs  map[string]bool
+	expandedLongMsgs     map[string]bool
+	expandedNotices      map[string]bool
+	expandedCodeComments map[string]bool
+	asyncQuestionPicks   map[string]string
+
+	// Dedicated effort slider animation state (inspired by examples/effort-slider)
+	effortSliderVal   float64
+	effortFrom        float64
+	effortTarget      int
+	effortMovedAt     time.Time
+	effortHolding     bool
+	effortHeld        float64
+	effortInitialized bool
+
+	// Session tracking & async pagination (loadingOlder* guarded by metaMu)
+	lastSessionKey     string
+	loadingOlderCursor string
+	loadingOlder       bool
+	voiceRecording     bool
+
+	// Cached stream rows keyed by store version + session key
+	rowsVersion    uint64
+	rowsSessionKey string
+	cachedRows     []streamRow
+
+	// Cached async-loaded session metadata
+	metaMu               sync.RWMutex
+	agentCommands        map[string][]api.AgentCommand
+	agentMentions        map[string][]api.AgentMention
+	sessionSkills        map[string][]api.SessionSkill
+	modelSupportedEffort map[string][]string
+	modelReasoningRO     map[string]bool
+	fetchedMeta          map[string]bool
+	fetchedDraftScope    map[string]bool
+	fetchedWorktreeWS    map[string]bool
+
+	// Decoded image thumbnail cache (keyed by attachment key or URL, LRU-bounded)
+	imgMu       sync.RWMutex
+	imgCache    map[string]*ui.Bitmap
+	imgBytes    map[string][]byte
+	imgOrder    []string
+	imgFetching map[string]bool
+	imgFailed   map[string]bool
+
+	// Session-scoped failed command IDs (only failures from this live UI session appear above composer)
+	failedCmdMu         sync.RWMutex
+	sessionFailedCmdIDs map[string]bool
+
+	// Cross-platform paste hook guard (used on js/wasm)
+	pasteHookInstalled bool
+	attachSeq          atomic.Uint64
+	servicesMu         sync.RWMutex
+	services           ui.Services
+	hasServices        bool
+}
+
+// New constructs a chat View wired to store, api client, and shell callbacks.
+func New(store *state.Store, client *api.Client, cb Callbacks) *View {
+	if store == nil {
+		store = state.NewStore()
+	}
+	v := &View{
+		store:                store,
+		client:               client,
+		cb:                   cb,
+		expandedTimelines:    make(map[string]bool),
+		collapsedTimeline:    make(map[string]bool),
+		expandedSteps:        make(map[string]bool),
+		expandedStepOutputs:  make(map[string]bool),
+		expandedLongMsgs:     make(map[string]bool),
+		expandedNotices:      make(map[string]bool),
+		expandedCodeComments: make(map[string]bool),
+		asyncQuestionPicks:   make(map[string]string),
+		agentCommands:        make(map[string][]api.AgentCommand),
+		agentMentions:        make(map[string][]api.AgentMention),
+		sessionSkills:        make(map[string][]api.SessionSkill),
+		modelSupportedEffort: make(map[string][]string),
+		modelReasoningRO:     make(map[string]bool),
+		fetchedMeta:          make(map[string]bool),
+		fetchedDraftScope:    make(map[string]bool),
+		fetchedWorktreeWS:    make(map[string]bool),
+		imgCache:             make(map[string]*ui.Bitmap),
+		imgBytes:             make(map[string][]byte),
+		imgFetching:          make(map[string]bool),
+		imgFailed:            make(map[string]bool),
+		sessionFailedCmdIDs:  make(map[string]bool),
+	}
+	return v
+}
+
+// snapshot captures a consistent read-only view of Store state for a single frame.
+type viewSnapshot struct {
+	Dark           bool
+	Session        api.Session
+	HasSession     bool
+	SessionKey     string
+	Agent          api.Agent
+	Project        api.Project
+	HasProject     bool
+	ProjectApp     api.ProjectAppearance
+	Messages       []api.Message
+	NextCursor     string
+	StreamingIDs   map[string]bool
+	ProcessSteps   []state.ProcessStep
+	Commands       []api.Command
+	AcceptedCmdIDs map[string]bool
+	Approvals      []api.Approval
+	Usage          api.SessionUsage
+	Composer       state.ComposerState
+	GitStatus      api.GitStatus
+	Worktrees      []api.GitWorktreeEntry
+	FileTree       api.FileTree
+	SidecarOpen    bool
+	SidecarTab     state.SidecarTab
+	ChatHomeActive bool
+	SiblingCount   int
+	Siblings       []api.Session
+	Drafts         []state.DraftItem
+	DraftOpen      bool
+	PickerOpen     bool
+	PickerMode     state.PickerMode
+	PickerItems    []state.PickerItem
+	PickerSelected int
+	Toasts         []state.Toast
+	Version        uint64
+}
+
+func (v *View) snapshot() viewSnapshot {
+	var snap viewSnapshot
+	snap.Version = v.store.Version()
+	v.store.Read(func(st *state.State) {
+		snap.Dark = st.Dark
+		snap.ChatHomeActive = st.Noosphere.ChatHomeActive
+		snap.SessionKey = st.ActiveSessionKey
+		if sess, ok := st.Sessions[st.ActiveSessionKey]; ok {
+			snap.Session = sess
+			snap.HasSession = true
+			if ag, ok := st.Agents[sess.AgentID]; ok {
+				snap.Agent = ag
+			}
+			for _, pr := range st.Projects {
+				if (sess.ProjectID != "" && (pr.ProjectID == sess.ProjectID || pr.ID == sess.ProjectID)) ||
+					(sess.Workspace != "" && sameWorkspace(pr.Workspace, sess.Workspace)) {
+					snap.Project = pr
+					snap.HasProject = true
+					break
+				}
+			}
+			snap.ProjectApp = lookupChatProjectAppearance(st.ProjectAppearances, st.Agents, snap.Session, snap.Project, snap.HasProject)
+		}
+		if msgs := st.Messages[snap.SessionKey]; len(msgs) > 0 {
+			snap.Messages = append([]api.Message(nil), msgs...)
+		}
+		snap.NextCursor = st.MessageNextCursor[snap.SessionKey]
+		if sm := st.StreamingMessageIDs[snap.SessionKey]; len(sm) > 0 {
+			snap.StreamingIDs = make(map[string]bool, len(sm))
+			for id, ok := range sm {
+				if ok {
+					snap.StreamingIDs[id] = true
+				}
+			}
+		}
+		if steps := st.ProcessSteps[snap.SessionKey]; len(steps) > 0 {
+			snap.ProcessSteps = append([]state.ProcessStep(nil), steps...)
+		}
+		if cmds := st.Commands[snap.SessionKey]; len(cmds) > 0 {
+			for _, cmd := range cmds {
+				if cmd.Action == "stop" || cmd.Action == "approve" || cmd.Action == "cancel" {
+					continue
+				}
+				if cmd.State == "accepted" || cmd.State == "running" || cmd.State == "completed" {
+					if snap.AcceptedCmdIDs == nil {
+						snap.AcceptedCmdIDs = make(map[string]bool)
+					}
+					if cmd.ID != "" {
+						snap.AcceptedCmdIDs[cmd.ID] = true
+					}
+				}
+				if cmd.State == "queued" || (cmd.State == "failed" && v.isSessionFailedCommand(cmd.ID)) {
+					snap.Commands = append(snap.Commands, cmd)
+				}
+			}
+		}
+		for _, ap := range st.Approvals {
+			if ap.State != "pending" {
+				continue
+			}
+			if snap.HasSession && ap.SessionID != "" && ap.SessionID != snap.Session.ID {
+				continue
+			}
+			if snap.HasSession && ap.AgentID != "" && ap.AgentID != snap.Session.AgentID {
+				continue
+			}
+			snap.Approvals = append(snap.Approvals, ap)
+		}
+		sort.Slice(snap.Approvals, func(i, j int) bool {
+			return snap.Approvals[i].ID < snap.Approvals[j].ID
+		})
+		snap.Usage = st.UsageBySession[snap.SessionKey]
+		snap.Composer = st.Composer
+		snap.Composer.Attachments = append([]state.ComposerAttachment(nil), st.Composer.Attachments...)
+		snap.Composer.ModelChoices = append([]api.ModelChoice(nil), st.Composer.ModelChoices...)
+		snap.Composer.ModelGroups = append([]state.ModelGroup(nil), st.Composer.ModelGroups...)
+		snap.GitStatus = st.Sidecar.GitStatus
+		snap.Worktrees = append([]api.GitWorktreeEntry(nil), st.Sidecar.Worktrees...)
+		snap.FileTree = st.Sidecar.FileTree
+		snap.SidecarOpen = st.Sidecar.Open
+		snap.SidecarTab = st.Sidecar.Tab
+
+		// Sibling sessions in the same project/workspace (excluding archived & ephemeral subagents).
+		if snap.HasSession {
+			for _, s := range st.Sessions {
+				if state.IsHiddenRailSession(s) {
+					continue
+				}
+				sameProj := (snap.Session.ProjectID != "" && s.ProjectID == snap.Session.ProjectID) ||
+					(snap.Session.Workspace != "" && sameWorkspace(s.Workspace, snap.Session.Workspace)) ||
+					(snap.Session.ProjectID == "" && snap.Session.Workspace == "" && s.AgentID == snap.Session.AgentID)
+				if sameProj {
+					snap.Siblings = append(snap.Siblings, s)
+				}
+			}
+			sort.Slice(snap.Siblings, func(i, j int) bool {
+				if snap.Siblings[i].UpdatedAt != snap.Siblings[j].UpdatedAt {
+					return snap.Siblings[i].UpdatedAt > snap.Siblings[j].UpdatedAt
+				}
+				return snap.Siblings[i].ID < snap.Siblings[j].ID
+			})
+			snap.SiblingCount = len(snap.Siblings)
+		}
+
+		pid := projectIDFor(snap.Session, snap.Project)
+		if st.Drafts != nil {
+			snap.Drafts = st.Drafts.List(pid)
+			snap.DraftOpen = st.Drafts.IsPopoverOpen()
+		}
+		if st.Picker != nil {
+			snap.PickerOpen = st.Picker.Open
+			snap.PickerMode = st.Picker.Mode
+			snap.PickerSelected = st.Picker.SelectedIndex
+			if len(st.Picker.Items) > 0 {
+				snap.PickerItems = append([]state.PickerItem(nil), st.Picker.Items...)
+			}
+		}
+		if mainToasts := state.FilterToastsForWindow(st.Toasts, state.ToastWindowMain); len(mainToasts) > 0 {
+			snap.Toasts = mainToasts
+		}
+	})
+	return snap
+}
+
+// Render builds the main chat column: 60px top header, smooth message stream,
+// and centered 1280px Braun ET66 composer. Call RenderOverlays(c) afterwards
+// (or at root overlay pass) to render popovers, picker, and floating toasts.
+func (v *View) Render(c *ui.Context) {
+	v.setServices(c.Services())
+	v.installPlatformPasteHook()
+
+	snap := v.snapshot()
+	p := theme.For(snap.Dark)
+
+	// Reconcile session change.
+	if snap.SessionKey != v.lastSessionKey {
+		v.lastSessionKey = snap.SessionKey
+		v.metaMu.Lock()
+		v.loadingOlder = false
+		v.loadingOlderCursor = ""
+		v.metaMu.Unlock()
+		v.renamingSessionKey = ""
+		v.expandedLongMsgs = make(map[string]bool)
+		v.listState = ui.ListState{}
+		v.ensureSessionMetadata(snap)
+	}
+	v.ensureMarkdownOptions(c, p, snap)
+
+	// Compute available width for theme.ReadingWidth(availW).
+	winW, _ := c.Size()
+	availW := winW
+	if b := v.rootHandle.Bounds(c); b.W > 0 {
+		availW = b.W
+	}
+	readingW := theme.ReadingWidth(availW)
+
+	root := ui.Column(c).
+		Bind(&v.rootHandle).
+		Fill().
+		Background(p.CanvasBg).
+		MinWidth(0)
+
+	// Window-level keyboard shortcuts when focus isn't swallowed by text input.
+	if c.Shortcut(0, ui.KeyEscape) {
+		v.HandleKey(c, 0, ui.KeyEscape)
+	}
+
+	root.Children(func() {
+		if !snap.ChatHomeActive {
+			v.renderHeader(c, p, snap, availW)
+		}
+		v.renderStream(c, p, snap, readingW)
+		v.renderComposer(c, p, snap, readingW)
+	})
+}
+
+// RenderOverlays renders all chat floating popovers (Slash/Mention/Skill picker,
+// Draft Shelf, Grouped Model selector, Dedicated Effort slider, Worktree,
+// Sibling Sessions, Approval Mode) and zero-shift Floating Toasts on ui.Overlay.
+func (v *View) RenderOverlays(c *ui.Context) {
+	v.setServices(c.Services())
+	snap := v.snapshot()
+	p := theme.For(snap.Dark)
+	v.renderAllOverlays(c, p, snap)
+}
+
+// HandleKey processes chat-level keyboard interactions: picker navigation
+// (Up/Down/Enter/Tab/Esc), Escape popover dismissal, and Cmd/Ctrl+V media paste.
+func (v *View) HandleKey(c *ui.Context, mods ui.Modifiers, key ui.Key) bool {
+	snap := v.snapshot()
+
+	// 1. Picker keyboard navigation takes priority when picker is open.
+	if snap.PickerOpen {
+		var keyName string
+		switch key {
+		case ui.KeyUp:
+			keyName = "up"
+		case ui.KeyDown:
+			keyName = "down"
+		case ui.KeyEnter:
+			keyName = "enter"
+		case ui.KeyTab:
+			keyName = "tab"
+		case ui.KeyEscape:
+			keyName = "esc"
+		}
+		if keyName != "" {
+			var nextInput string
+			var handled bool
+			v.store.Update(func(st *state.State) {
+				nextInput, handled, _ = st.Picker.HandleKey(keyName, st.Composer.Input)
+				if handled && nextInput != st.Composer.Input {
+					st.Composer.Input = nextInput
+				}
+			})
+			if handled {
+				v.inputBuf = nextInput
+				v.lastSyncedStoreInput = nextInput
+				v.invalidate()
+				return true
+			}
+		}
+	}
+
+	// 2. Escape dismisses open popovers or inline rename.
+	if key == ui.KeyEscape && mods == 0 {
+		if v.renamingSessionKey != "" {
+			v.renamingSessionKey = ""
+			v.invalidate()
+			return true
+		}
+		if snap.DraftOpen || snap.Composer.ActivePopover != "" {
+			v.closeAllPopovers()
+			return true
+		}
+	}
+
+	// 3. Cmd/Ctrl+V clipboard image/file paste.
+	if key == ui.KeyV && (mods == ui.Cmd || mods == ui.Ctrl) {
+		if v.tryPasteMediaFromClipboard() {
+			if c != nil {
+				v.composerInputHandle.Focus(c)
+			}
+			return true
+		}
+	}
+
+	return false
+}
+
+// AttachFiles stages local files (from dialog, drag-and-drop, or WASM /mygo-drop/)
+// into the composer attachment strip and uploads them to the backend if connected.
+func (v *View) AttachFiles(paths []string) {
+	if len(paths) == 0 {
+		return
+	}
+	added := 0
+	for _, rawPath := range paths {
+		clean := strings.TrimSpace(rawPath)
+		if clean == "" {
+			continue
+		}
+		data, err := os.ReadFile(clean)
+		if err != nil {
+			v.store.PushToast("无法读取附件："+filepath.Base(clean), state.ToastError, 3*time.Second)
+			continue
+		}
+		name := filepath.Base(clean)
+		mediaType := detectMediaType(name, data)
+		v.stageAttachmentBytes(name, mediaType, clean, data)
+		added++
+	}
+	if added > 0 {
+		v.invalidate()
+	}
+}
+
+func (v *View) stageAttachmentBytes(name, mediaType, sourcePath string, data []byte) {
+	if strings.TrimSpace(name) == "" {
+		name = fmt.Sprintf("clipboard-%d.png", time.Now().Unix())
+	}
+	if strings.TrimSpace(mediaType) == "" {
+		mediaType = detectMediaType(name, data)
+	}
+	key := fmt.Sprintf("att-%d-%d", time.Now().UnixNano(), v.attachSeq.Add(1))
+	cpData := append([]byte(nil), data...)
+	ca := state.ComposerAttachment{
+		Key: key,
+		Attachment: api.Attachment{
+			Name:       name,
+			MediaType:  mediaType,
+			Size:       int64(len(cpData)),
+			SourcePath: sourcePath,
+		},
+		RawBytes: cpData,
+	}
+
+	// Pre-decode thumbnail for image attachments immediately so preview renders crisply.
+	if ca.Attachment.IsImage() && len(cpData) > 0 {
+		if bmp, err := ui.DecodeBitmap(cpData); err == nil && bmp != nil {
+			v.imgMu.Lock()
+			v.imgCache[key] = bmp
+			v.imgBytes[key] = cpData
+			v.imgMu.Unlock()
+		}
+	}
+
+	v.store.Update(func(st *state.State) {
+		st.Composer.Attachments = append(st.Composer.Attachments, ca)
+	})
+
+	// Async upload to backend so Attachment.ID & URL are populated for sending.
+	if v.client != nil {
+		go func(attKey, fileName, mType string, payload []byte) {
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			uploaded, err := v.client.UploadAttachment(ctx, fileName, mType, payload)
+			if err != nil {
+				// Keep staged local bytes; surface a non-shifting toast only if backend rejected.
+				v.store.PushToast("附件上传失败："+err.Error(), state.ToastWarning, 3*time.Second)
+				return
+			}
+			v.store.Update(func(st *state.State) {
+				for i := range st.Composer.Attachments {
+					if st.Composer.Attachments[i].Key == attKey {
+						if uploaded.Name == "" {
+							uploaded.Name = st.Composer.Attachments[i].Attachment.Name
+						}
+						if uploaded.Size == 0 {
+							uploaded.Size = st.Composer.Attachments[i].Attachment.Size
+						}
+						if uploaded.MediaType == "" {
+							uploaded.MediaType = st.Composer.Attachments[i].Attachment.MediaType
+						}
+						st.Composer.Attachments[i].Attachment = uploaded
+						break
+					}
+				}
+			})
+			v.invalidate()
+		}(key, name, mediaType, cpData)
+	}
+}
+
+func (v *View) openSidecar(tab state.SidecarTab) {
+	if v.cb.OnOpenSidecar != nil {
+		v.cb.OnOpenSidecar(tab)
+		return
+	}
+	v.store.OpenSidecar(tab)
+}
+
+func (v *View) selectSession(agentID, sessionID string) {
+	if v.cb.OnSelectSession != nil {
+		v.cb.OnSelectSession(agentID, sessionID)
+		return
+	}
+	v.store.SetActiveSession(agentID, sessionID)
+}
+
+func (v *View) openLightbox(imgs []state.LightboxImage, idx int) {
+	if len(imgs) == 0 {
+		return
+	}
+	if v.cb.OnOpenLightbox != nil {
+		v.cb.OnOpenLightbox(imgs, idx)
+		return
+	}
+	v.store.OpenLightbox(imgs, idx)
+}
+
+func (v *View) closeAllPopovers() {
+	v.store.Update(func(st *state.State) {
+		st.Composer.ActivePopover = ""
+		if st.Drafts != nil {
+			st.Drafts.ClosePopover()
+		}
+		if st.Picker != nil {
+			st.Picker.Close()
+		}
+	})
+	v.invalidate()
+}
+
+func (v *View) togglePopover(name string) {
+	v.store.Update(func(st *state.State) {
+		if st.Composer.ActivePopover == name {
+			st.Composer.ActivePopover = ""
+			if name == "draft" && st.Drafts != nil {
+				st.Drafts.ClosePopover()
+			}
+			return
+		}
+		st.Composer.ActivePopover = name
+		if st.Drafts != nil {
+			if name == "draft" {
+				st.Drafts.OpenPopover()
+			} else {
+				st.Drafts.ClosePopover()
+			}
+		}
+		if st.Picker != nil && name != "" {
+			st.Picker.Close()
+		}
+	})
+	v.invalidate()
+}
+
+func (v *View) setServices(s ui.Services) {
+	v.servicesMu.Lock()
+	v.services = s
+	v.hasServices = true
+	v.servicesMu.Unlock()
+}
+
+func (v *View) invalidate() {
+	v.servicesMu.RLock()
+	ok := v.hasServices
+	s := v.services
+	v.servicesMu.RUnlock()
+	if ok {
+		s.Invalidate()
+	}
+}
+
+func (v *View) ensureMarkdownOptions(c *ui.Context, p theme.Palette, snap viewSnapshot) {
+	if v.mdInitialized && v.mdDark == p.Dark {
+		return
+	}
+	v.mdInitialized = true
+	v.mdDark = p.Dark
+
+	mt := theme.MarkdownTheme(p)
+	mt.CodeBlockBackground = p.CodeBg
+	mt.CodeBlockBorder = p.CodeBorder
+	mt.CodeBlockRadius = 10
+	mt.CodeBlockPadding = 0.85
+	mt.QuoteBar = p.QuoteBar
+	mt.QuoteBarWidth = 3
+	mt.QuoteText = p.Muted
+	if p.Dark {
+		mt.Alerts = [5]markdown.Color{
+			ui.Hex("#79B8FF"), // Note
+			ui.Hex("#78D3B2"), // Tip
+			ui.Hex("#C9A6FF"), // Important
+			ui.Hex("#F6C46A"), // Warning
+			ui.Hex("#FF94A8"), // Caution
+		}
+	} else {
+		mt.Alerts = [5]markdown.Color{
+			ui.Hex("#2271D1"), // Note
+			ui.Hex("#128061"), // Tip
+			ui.Hex("#7540BD"), // Important
+			ui.Hex("#B36B00"), // Warning
+			ui.Hex("#C92A47"), // Caution
+		}
+	}
+	mt.TableBorder = p.Border
+	mt.TableHeader = p.CardHover
+	mt.TableStripe = p.CardActive
+	mt.Rule = p.Border
+	mt.Checkbox = p.Orange
+
+	v.mdOpts.Theme = mt
+	v.mdOpts.Extensions = parser.Default
+	v.mdOpts.ShareSelection = true
+	v.mdOpts.Reveal = &markdown.Reveal{Unit: markdown.ByWord}
+	v.mdOpts.CodeLink = func(code string) (string, bool) {
+		trimmed := strings.TrimSpace(code)
+		if looksLikeFileRef(trimmed) {
+			return "file:" + trimmed, true
+		}
+		return "", false
+	}
+	v.mdOpts.LinkIcon = func(dest string, size float32) (markdown.InlineObject, bool) {
+		d := strings.TrimSpace(dest)
+		if d == "" || strings.HasPrefix(d, "#") || !isSafeMarkdownLinkURL(d) {
+			return markdown.InlineObject{}, false
+		}
+		lower := strings.ToLower(d)
+		if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "mailto:") {
+			return markdown.InlineObject{}, false
+		}
+		localPath := parseLocalFileHref(d)
+		if localPath == "" {
+			return markdown.InlineObject{}, false
+		}
+		meta := classifyFileChip(baseNameOfPath(localPath), "")
+		svg := theme.Icon(meta.SVGIcon)
+		if svg == nil {
+			svg = theme.Icon("file")
+		}
+		if svg == nil {
+			return markdown.InlineObject{}, false
+		}
+		curPal := theme.For(v.mdDark)
+		icCol := accentColorForFileChip(curPal, meta.AccentKind)
+		iconSize := size * 0.84
+		if iconSize < 12 {
+			iconSize = 12
+		}
+		return markdown.InlineObject{
+			Width:  iconSize + 3.5,
+			Height: iconSize * 0.86,
+			Depth:  iconSize * 0.14,
+			Draw: func(painter *ui.Painter, r ui.Rect) {
+				painter.Icon(svg, ui.Rect{
+					X: r.X,
+					Y: r.Y + (r.H-iconSize)/2 - 0.5,
+					W: iconSize,
+					H: iconSize,
+				}, icCol)
+			},
+		}, true
+	}
+	v.mdOpts.LinkMenu = func(m *ui.Menu, dest string) {
+		if !isSafeMarkdownLinkURL(dest) {
+			m.EditItems()
+			return
+		}
+		lower := strings.ToLower(strings.TrimSpace(dest))
+		if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "mailto:") {
+			if m.Item("在浏览器中打开").Chosen() {
+				go func(u string) { _ = mygo.Shell.OpenExternal(u) }(dest)
+			}
+			if m.Item("复制链接").Chosen() {
+				mygo.Clipboard.WriteText(dest)
+				v.store.PushToast("已复制链接", state.ToastSuccess, 2*time.Second)
+			}
+		} else {
+			pathPart := parseLocalFileHref(dest)
+			if pathPart != "" {
+				if m.Item("在右侧工作台打开").Chosen() {
+					v.openSidecarForPath(pathPart)
+				}
+				if m.Item("复制文件路径").Chosen() {
+					mygo.Clipboard.WriteText(pathPart)
+					v.store.PushToast("已复制路径", state.ToastSuccess, 2*time.Second)
+				}
+			}
+		}
+		m.EditItems()
+	}
+	v.mdOpts.OnLink = func(dest string) {
+		if !isSafeMarkdownLinkURL(dest) {
+			return
+		}
+		lower := strings.ToLower(strings.TrimSpace(dest))
+		if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "mailto:") {
+			go func(u string) {
+				_ = mygo.Shell.OpenExternal(u)
+			}(dest)
+			return
+		}
+		pathPart := parseLocalFileHref(dest)
+		if pathPart == "" {
+			v.openSidecar(state.SidecarFiles)
+			return
+		}
+		curSnap := v.snapshot()
+		if isInlineImagePath(pathPart) {
+			fullPath := resolveInlinePathWithWorkspace(pathPart, curSnap.Session.Workspace)
+			cacheKey := "file:" + normalizeComparableImageKey(fullPath)
+			rawURL := buildFilesRawAPIURL(fullPath, curSnap.Session.ID, curSnap.Session.ConnectionID)
+			if v.client != nil {
+				rawURL = v.client.ResolveURL(rawURL)
+			}
+			raw := v.cachedBytesFor(cacheKey, rawURL)
+			if len(raw) == 0 && v.client == nil && filepath.IsAbs(fullPath) {
+				raw, _ = os.ReadFile(fullPath)
+			}
+			if v.cb.OnOpenLightbox != nil || v.store != nil {
+				v.openLightbox([]state.LightboxImage{{
+					URL:     rawURL,
+					Name:    filepath.Base(strings.ReplaceAll(fullPath, `\`, "/")),
+					Caption: fullPath,
+					Bytes:   raw,
+				}}, 0)
+				return
+			}
+			v.openSidecarFile(fullPath)
+			return
+		}
+		v.openSidecarForPath(pathPart)
+	}
+	v.mdOpts.LoadImage = func(url string) (ui.ImageSource, error) {
+		// Inline local/file images are rendered cleanly in the async preview card gallery
+		// below the message to guarantee zero UI-thread network blocking and zero duplicates.
+		if isInlineImagePath(parseLocalFileHref(url)) || isAPIImageURL(url) {
+			return nil, os.ErrNotExist
+		}
+		return v.loadMarkdownImage(url)
+	}
+	v.mdOpts.Math = func(mc *ui.Context, tex string) {
+		mp := theme.For(v.mdDark)
+		ui.Box(mc).
+			AlignSelf(ui.Stretch).
+			Padding(10, 14).
+			Radius(8).
+			Background(mp.CodeBg).
+			Border(1, mp.CodeBorder).
+			Children(func() {
+				ui.Text(mc, strings.TrimSpace(tex)).
+					Font("monospace").
+					FontSize(13.5).
+					TextColor(mp.Ink).
+					Wrap()
+			})
+	}
+}
+
+func (v *View) loadMarkdownImage(rawURL string) (ui.ImageSource, error) {
+	if rawURL == "" {
+		return nil, os.ErrNotExist
+	}
+	v.imgMu.RLock()
+	if bmp, ok := v.imgCache[rawURL]; ok && bmp != nil {
+		v.imgMu.RUnlock()
+		return bmp, nil
+	}
+	v.imgMu.RUnlock()
+
+	var data []byte
+	var err error
+	if v.client != nil && (strings.HasPrefix(rawURL, "/") || strings.HasPrefix(rawURL, "http://") || strings.HasPrefix(rawURL, "https://")) {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		data, err = v.client.FetchBytes(ctx, rawURL)
+	} else {
+		data, err = os.ReadFile(strings.TrimPrefix(rawURL, "file:"))
+	}
+	if err != nil {
+		return nil, err
+	}
+	if strings.HasSuffix(strings.ToLower(rawURL), ".svg") {
+		return ui.ParseSVG(data)
+	}
+	bmp, err := ui.DecodeBitmap(data)
+	if err != nil {
+		return nil, err
+	}
+	v.imgMu.Lock()
+	v.imgCache[rawURL] = bmp
+	v.imgBytes[rawURL] = data
+	v.imgMu.Unlock()
+	return bmp, nil
+}
+
+// getOrFetchBitmap returns a cached thumbnail bitmap or triggers a background fetch.
+func (v *View) getOrFetchBitmap(key, url string, rawBytes []byte) *ui.Bitmap {
+	lookup := key
+	if lookup == "" {
+		lookup = url
+	}
+	if lookup == "" {
+		return nil
+	}
+	v.imgMu.RLock()
+	if bmp, ok := v.imgCache[lookup]; ok {
+		v.imgMu.RUnlock()
+		return bmp
+	}
+	fetching := v.imgFetching[lookup]
+	v.imgMu.RUnlock()
+
+	if len(rawBytes) > 0 {
+		if bmp, err := ui.DecodeBitmap(rawBytes); err == nil && bmp != nil {
+			v.imgMu.Lock()
+			v.putImageCacheLocked(lookup, bmp, rawBytes)
+			v.imgMu.Unlock()
+			return bmp
+		}
+		return nil
+	}
+	// Support inline safe raster data:image/(png|jpeg|gif|webp);base64,... URLs directly (Transcript.images.test.tsx 1:1).
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(url)), "data:image/") && safeDataImageRe.MatchString(strings.TrimSpace(url)) {
+		if comma := strings.Index(url, ","); comma > 0 {
+			if decodedBytes, decErr := base64.StdEncoding.DecodeString(strings.TrimSpace(url[comma+1:])); decErr == nil && len(decodedBytes) > 0 {
+				if bmp, err := ui.DecodeBitmap(decodedBytes); err == nil && bmp != nil {
+					v.imgMu.Lock()
+					v.putImageCacheLocked(lookup, bmp, decodedBytes)
+					v.imgMu.Unlock()
+					return bmp
+				}
+			}
+		}
+		return nil
+	}
+	if url == "" || v.client == nil || fetching || !isSafeAttachmentURL(url, "") {
+		return nil
+	}
+	v.imgMu.Lock()
+	v.imgFetching[lookup] = true
+	v.imgMu.Unlock()
+	go func(k, u string) {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		raw, err := v.client.FetchBytes(ctx, u)
+		var bmp *ui.Bitmap
+		if err == nil && len(raw) > 0 {
+			bmp, _ = ui.DecodeBitmap(raw)
+		}
+		v.imgMu.Lock()
+		if bmp != nil {
+			v.putImageCacheLocked(k, bmp, raw)
+		} else {
+			v.imgCache[k] = nil
+		}
+		delete(v.imgFetching, k)
+		v.imgMu.Unlock()
+		v.invalidate()
+	}(lookup, url)
+	return nil
+}
+
+func (v *View) cachedBytesFor(key, url string) []byte {
+	v.imgMu.RLock()
+	defer v.imgMu.RUnlock()
+	if b := v.imgBytes[key]; len(b) > 0 {
+		return b
+	}
+	if b := v.imgBytes[url]; len(b) > 0 {
+		return b
+	}
+	return nil
+}
+
+func (v *View) pickerSources() state.PickerSources {
+	snap := v.snapshot()
+	return v.pickerSourcesFor(snap.SessionKey, snap.FileTree.Items)
+}
+
+func (v *View) pickerSourcesFromState(st *state.State) state.PickerSources {
+	return v.pickerSourcesFor(st.ActiveSessionKey, st.Sidecar.FileTree.Items)
+}
+
+func (v *View) pickerSourcesFor(sessionKey string, files []api.FileTreeEntry) state.PickerSources {
+	v.metaMu.RLock()
+	cmds := append([]api.AgentCommand(nil), v.agentCommands[sessionKey]...)
+	mentions := append([]api.AgentMention(nil), v.agentMentions[sessionKey]...)
+	skills := append([]api.SessionSkill(nil), v.sessionSkills[sessionKey]...)
+	v.metaMu.RUnlock()
+	return state.PickerSources{
+		Commands: cmds,
+		Mentions: mentions,
+		Skills:   skills,
+		Files:    files,
+	}
+}
+
+func (v *View) ensureSessionMetadata(snap viewSnapshot) {
+	if v.client == nil || !snap.HasSession {
+		return
+	}
+	key := snap.SessionKey
+	pid := projectIDFor(snap.Session, snap.Project)
+	scope := state.ScopeForProject(pid)
+
+	v.metaMu.Lock()
+	needMeta := !v.fetchedMeta[key]
+	if needMeta {
+		v.fetchedMeta[key] = true
+	}
+	needDrafts := !v.fetchedDraftScope[scope]
+	if needDrafts {
+		v.fetchedDraftScope[scope] = true
+	}
+	ws := snap.Session.Workspace
+	needWT := ws != "" && !v.fetchedWorktreeWS[ws]
+	if needWT {
+		v.fetchedWorktreeWS[ws] = true
+	}
+	v.metaMu.Unlock()
+
+	if needMeta {
+		go v.fetchSessionMetadataAsync(snap.Session, snap.Agent)
+	}
+	if needDrafts {
+		go v.fetchDraftShelfAsync(pid)
+	}
+	if needWT {
+		go v.fetchWorktreesAsync(snap.Session)
+	}
+}
+
+func (v *View) fetchSessionMetadataAsync(sess api.Session, ag api.Agent) {
+	if v.client == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	key := sess.Key()
+
+	if choices, err := v.client.ListSessionModels(ctx, sess.ID, sess.AgentID); err == nil && len(choices) > 0 {
+		var bindingPtr *api.SessionModelBinding
+		if b, bErr := v.client.GetSessionModel(ctx, sess.ID, sess.AgentID); bErr == nil {
+			bindingPtr = &b
+			v.metaMu.Lock()
+			v.modelSupportedEffort[key] = append([]string(nil), b.SupportedEfforts...)
+			v.modelReasoningRO[key] = b.ReasoningReadOnly
+			v.metaMu.Unlock()
+		}
+		v.store.SetSessionModels(choices, bindingPtr)
+	}
+	if usage, err := v.client.GetSessionUsage(ctx, sess.ID, sess.AgentID); err == nil && (usage.ContextWindow > 0 || usage.TotalTokens > 0 || usage.LastInputTokens > 0) {
+		v.store.Update(func(st *state.State) {
+			st.UsageBySession[key] = usage
+		})
+	}
+	if cmds, err := v.client.ListAgentCommands(ctx, sess.ID, sess.AgentID); err == nil {
+		v.metaMu.Lock()
+		v.agentCommands[key] = cmds
+		v.metaMu.Unlock()
+	}
+	if mentions, err := v.client.ListAgentMentions(ctx, sess.ID, sess.AgentID); err == nil {
+		v.metaMu.Lock()
+		v.agentMentions[key] = mentions
+		v.metaMu.Unlock()
+	}
+	if skills, err := v.client.ListSessionSkills(ctx, api.SessionSkillsParams{
+		AgentID:      sess.AgentID,
+		AgentKind:    ag.Kind,
+		ConnectionID: sess.ConnectionID,
+		Workspace:    sess.Workspace,
+	}); err == nil {
+		v.metaMu.Lock()
+		v.sessionSkills[key] = skills
+		v.metaMu.Unlock()
+	}
+	v.invalidate()
+}
+
+func (v *View) fetchDraftShelfAsync(projectID string) {
+	if v.client == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	scope := state.ScopeForProject(projectID)
+	shelf, err := v.client.GetDraftShelf(ctx, scope)
+	if err != nil {
+		return
+	}
+	v.store.Update(func(st *state.State) {
+		if st.Drafts != nil {
+			st.Drafts.Load(projectID, shelf.Revision, shelf.Entries)
+		}
+	})
+	v.invalidate()
+}
+
+func (v *View) syncDraftShelfAsync(projectID string) {
+	if v.client == nil {
+		return
+	}
+	var rev int64
+	var entries []api.DraftShelfEntry
+	v.store.Read(func(st *state.State) {
+		if st.Drafts != nil {
+			rev = st.Drafts.Revision(projectID)
+			entries = st.Drafts.ToWireEntries(projectID)
+		}
+	})
+	scope := state.ScopeForProject(projectID)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		saved, err := v.client.SaveDraftShelf(ctx, scope, rev, entries)
+		if err != nil {
+			return
+		}
+		v.store.Update(func(st *state.State) {
+			if st.Drafts != nil {
+				st.Drafts.SetRevision(projectID, saved.Revision)
+			}
+		})
+	}()
+}
+
+func (v *View) fetchWorktreesAsync(sess api.Session) {
+	if v.client == nil || sess.Workspace == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	resp, err := v.client.ListGitWorktrees(ctx, sess.Workspace, sess.ID, sess.ConnectionID)
+	if err != nil {
+		return
+	}
+	v.store.Update(func(st *state.State) {
+		st.Sidecar.Worktrees = resp.Worktrees
+		if resp.CurrentBranch != "" && st.Composer.WorktreeBranch == "" {
+			st.Composer.WorktreeBranch = resp.CurrentBranch
+		}
+	})
+	v.invalidate()
+}
+
+func (v *View) loadOlderMessages(snap viewSnapshot) {
+	if v.client == nil || !snap.HasSession || snap.NextCursor == "" {
+		return
+	}
+	v.metaMu.Lock()
+	if v.loadingOlder || v.loadingOlderCursor == snap.NextCursor {
+		v.metaMu.Unlock()
+		return
+	}
+	v.loadingOlder = true
+	v.loadingOlderCursor = snap.NextCursor
+	v.metaMu.Unlock()
+
+	sess := snap.Session
+	cursor := snap.NextCursor
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		older, nextCursor, err := v.client.ListMessages(ctx, sess.ID, sess.AgentID, cursor, 50)
+		v.metaMu.Lock()
+		v.loadingOlder = false
+		if err != nil {
+			v.loadingOlderCursor = ""
+		}
+		v.metaMu.Unlock()
+		if err != nil {
+			v.store.PushToast("加载历史消息失败："+err.Error(), state.ToastWarning, 3*time.Second)
+			v.invalidate()
+			return
+		}
+		key := sess.Key()
+		v.store.Update(func(st *state.State) {
+			existing := st.Messages[key]
+			seen := make(map[string]bool, len(existing))
+			for _, m := range existing {
+				seen[m.ID] = true
+			}
+			merged := make([]api.Message, 0, len(older)+len(existing))
+			for _, m := range older {
+				if !seen[m.ID] {
+					seen[m.ID] = true
+					merged = append(merged, m)
+				}
+			}
+			merged = append(merged, existing...)
+			st.Messages[key] = merged
+			st.MessageNextCursor[key] = nextCursor
+		})
+		v.invalidate()
+	}()
+}
+
+// submitComposer sends or enqueues the current composer input and attachments.
+func (v *View) submitComposer(enqueue bool) {
+	snap := v.snapshot()
+	text := strings.TrimSpace(snap.Composer.Input)
+	atts := snap.Composer.Attachments
+	if text == "" && len(atts) == 0 {
+		return
+	}
+	if !snap.HasSession {
+		v.store.PushToast("请先选择或新建一个会话", state.ToastWarning, 3*time.Second)
+		return
+	}
+
+	attIDs := make([]string, 0, len(atts))
+	attMeta := make([]api.Attachment, 0, len(atts))
+	for _, a := range atts {
+		if a.Attachment.ID != "" {
+			attIDs = append(attIDs, a.Attachment.ID)
+		}
+		attMeta = append(attMeta, a.Attachment)
+	}
+
+	cmdID := fmt.Sprintf("cmd-%d", time.Now().UnixNano())
+	nowISO := time.Now().UTC().Format(time.RFC3339)
+
+	// Clear composer immediately for crisp responsiveness.
+	v.inputBuf = ""
+	v.lastSyncedStoreInput = ""
+	v.store.Update(func(st *state.State) {
+		st.Composer.Input = ""
+		st.Composer.Attachments = nil
+		if v.client != nil {
+			st.Composer.Sending = true
+		}
+		if st.Picker != nil {
+			st.Picker.Close()
+		}
+		key := snap.SessionKey
+		if enqueue {
+			st.Commands[key] = append(st.Commands[key], api.Command{
+				ID:          cmdID,
+				AgentID:     snap.Session.AgentID,
+				SessionID:   snap.Session.ID,
+				Action:      "enqueue",
+				State:       "queued",
+				Text:        text,
+				Attachments: attMeta,
+				CreatedAt:   nowISO,
+			})
+		} else {
+			// Optimistic user bubble so sent text appears immediately (reconciled on real message arrival).
+			st.Messages[key] = append(st.Messages[key], api.Message{
+				ID:          "optimistic-" + cmdID,
+				SessionID:   snap.Session.ID,
+				AgentID:     snap.Session.AgentID,
+				Role:        "user",
+				Kind:        "message",
+				Text:        text,
+				Attachments: attMeta,
+				CreatedAt:   nowISO,
+				CommandID:   cmdID,
+			})
+		}
+	})
+	v.listState.ScrollToEnd()
+	v.invalidate()
+
+	if v.client == nil {
+		return
+	}
+
+	req := api.SendMessageRequest{
+		CommandID:     cmdID,
+		SessionID:     snap.Session.ID,
+		AgentID:       snap.Session.AgentID,
+		Text:          text,
+		AttachmentIDs: attIDs,
+		Enqueue:       enqueue,
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		cmd, err := v.client.SendMessage(ctx, req)
+		v.store.Update(func(st *state.State) {
+			st.Composer.Sending = false
+		})
+		if err != nil {
+			v.markSessionFailedCommand(cmdID)
+			if enqueue {
+				v.store.UpsertCommand(api.Command{
+					ID:        cmdID,
+					AgentID:   snap.Session.AgentID,
+					SessionID: snap.Session.ID,
+					Action:    "enqueue",
+					State:     "failed",
+					Text:      text,
+					Error:     err.Error(),
+					CreatedAt: nowISO,
+				})
+			} else {
+				// Roll back optimistic user bubble and restore draft on send failure.
+				v.store.Update(func(st *state.State) {
+					key := snap.SessionKey
+					msgs := st.Messages[key]
+					next := make([]api.Message, 0, len(msgs))
+					for _, m := range msgs {
+						if m.ID != "optimistic-"+cmdID {
+							next = append(next, m)
+						}
+					}
+					st.Messages[key] = next
+					if st.Composer.Input == "" {
+						st.Composer.Input = text
+					}
+				})
+			}
+			v.store.PushToast("发送失败："+err.Error(), state.ToastError, 4*time.Second)
+		} else {
+			if cmd.ID != "" {
+				if cmd.ID != cmdID {
+					v.clearSessionFailedCommand(cmdID)
+					v.store.RemoveCommand(snap.Session.AgentID, snap.Session.ID, cmdID)
+				}
+				if cmd.State == "failed" {
+					v.markSessionFailedCommand(cmd.ID)
+				} else {
+					v.clearSessionFailedCommand(cmd.ID)
+				}
+				v.store.UpsertCommand(cmd)
+			} else {
+				v.clearSessionFailedCommand(cmdID)
+			}
+			if enqueue {
+				v.store.PushToast("已加入待发队列，可在输入框上方立即发送或编辑", state.ToastInfo, 3*time.Second)
+			}
+		}
+		v.invalidate()
+	}()
+}
+
+// sendQueuedCommand promotes and immediately sends a queued (or failed) command.
+// Optimistically removes the item from the queue bar on click so the UI updates
+// instantaneously, rolling back cleanly if the backend dispatch fails.
+func (v *View) sendQueuedCommand(snap viewSnapshot, cmd api.Command) {
+	if !snap.HasSession || cmd.ID == "" {
+		return
+	}
+	v.clearSessionFailedCommand(cmd.ID)
+	v.store.RemoveCommand(snap.Session.AgentID, snap.Session.ID, cmd.ID)
+	if v.client == nil {
+		v.store.Update(func(st *state.State) {
+			key := snap.SessionKey
+			st.Messages[key] = append(st.Messages[key], api.Message{
+				ID:        "optimistic-" + cmd.ID,
+				SessionID: snap.Session.ID,
+				AgentID:   snap.Session.AgentID,
+				Role:      "user",
+				Kind:      "message",
+				Text:      cmd.Text,
+				CreatedAt: time.Now().UTC().Format(time.RFC3339),
+				CommandID: cmd.ID,
+			})
+		})
+		v.invalidate()
+		return
+	}
+	v.invalidate()
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		var sent api.Command
+		var err error
+		if cmd.State == "queued" {
+			sent, err = v.client.SendQueuedCommand(ctx, cmd.ID, snap.Session.ID, snap.Session.AgentID)
+		}
+		if cmd.State != "queued" || err != nil {
+			// Fallback: cancel queued entry and submit directly as action:"send".
+			_ = v.client.CancelCommand(ctx, cmd.ID, snap.Session.ID, snap.Session.AgentID)
+			var attIDs []string
+			for _, a := range cmd.Attachments {
+				if a.ID != "" {
+					attIDs = append(attIDs, a.ID)
+				}
+			}
+			sent, err = v.client.SendMessage(ctx, api.SendMessageRequest{
+				SessionID:     snap.Session.ID,
+				AgentID:       snap.Session.AgentID,
+				Text:          cmd.Text,
+				AttachmentIDs: attIDs,
+				Enqueue:       false,
+			})
+		}
+		if err != nil {
+			// Roll back optimistic removal so the user can retry or edit.
+			if cmd.State == "failed" {
+				v.markSessionFailedCommand(cmd.ID)
+			}
+			v.store.UpsertCommand(cmd)
+			v.store.PushToast("立即发送失败："+err.Error(), state.ToastError, 3500*time.Millisecond)
+		} else {
+			v.clearSessionFailedCommand(cmd.ID)
+			v.store.RemoveCommand(snap.Session.AgentID, snap.Session.ID, cmd.ID)
+			if sent.ID != "" {
+				if sent.State == "failed" {
+					v.markSessionFailedCommand(sent.ID)
+				} else {
+					v.clearSessionFailedCommand(sent.ID)
+				}
+				v.store.UpsertCommand(sent)
+			}
+			v.store.PushToast("已立即发出", state.ToastSuccess, 2*time.Second)
+		}
+		v.invalidate()
+	}()
+}
+
+// editQueuedCommand removes a queued message from the queue and restores its text into the composer.
+func (v *View) editQueuedCommand(snap viewSnapshot, cmd api.Command) {
+	if !snap.HasSession || cmd.ID == "" {
+		return
+	}
+	v.clearSessionFailedCommand(cmd.ID)
+	v.store.RemoveCommand(snap.Session.AgentID, snap.Session.ID, cmd.ID)
+	v.store.Update(func(st *state.State) {
+		cur := strings.TrimSpace(st.Composer.Input)
+		next := cmd.Text
+		if cur != "" && next != "" {
+			next = next + "\n" + cur
+		} else if cur != "" {
+			next = cur
+		}
+		st.Composer.Input = next
+	})
+	v.invalidate()
+	if v.client != nil {
+		go func(id, sid, aid string) {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			_ = v.client.CancelCommand(ctx, id, sid, aid)
+		}(cmd.ID, snap.Session.ID, snap.Session.AgentID)
+	}
+}
+
+// deleteQueuedCommand cancels and removes a queued message from the queue.
+func (v *View) deleteQueuedCommand(snap viewSnapshot, cmd api.Command) {
+	if !snap.HasSession || cmd.ID == "" {
+		return
+	}
+	v.clearSessionFailedCommand(cmd.ID)
+	v.store.RemoveCommand(snap.Session.AgentID, snap.Session.ID, cmd.ID)
+	if cmd.State == "failed" {
+		v.store.PushToast("已移除失败消息", state.ToastInfo, 2*time.Second)
+	} else {
+		v.store.PushToast("已移出待发队列", state.ToastInfo, 2*time.Second)
+	}
+	v.invalidate()
+	if v.client != nil {
+		go func(id, sid, aid, st string) {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			if err := v.client.CancelCommand(ctx, id, sid, aid); err != nil && st != "failed" {
+				v.store.PushToast("取消排队失败："+err.Error(), state.ToastWarning, 3*time.Second)
+				v.invalidate()
+			}
+		}(cmd.ID, snap.Session.ID, snap.Session.AgentID, cmd.State)
+	}
+}
+
+func (v *View) markSessionFailedCommand(cmdID string) {
+	if cmdID == "" {
+		return
+	}
+	v.failedCmdMu.Lock()
+	if v.sessionFailedCmdIDs == nil {
+		v.sessionFailedCmdIDs = make(map[string]bool)
+	}
+	v.sessionFailedCmdIDs[cmdID] = true
+	v.failedCmdMu.Unlock()
+}
+
+func (v *View) clearSessionFailedCommand(cmdID string) {
+	if cmdID == "" {
+		return
+	}
+	v.failedCmdMu.Lock()
+	delete(v.sessionFailedCmdIDs, cmdID)
+	v.failedCmdMu.Unlock()
+}
+
+func (v *View) isSessionFailedCommand(cmdID string) bool {
+	if cmdID == "" {
+		return false
+	}
+	v.failedCmdMu.RLock()
+	ok := v.sessionFailedCmdIDs[cmdID]
+	v.failedCmdMu.RUnlock()
+	return ok
+}
+
+func (v *View) stopActiveSession(snap viewSnapshot) {
+	if !snap.HasSession {
+		return
+	}
+	v.store.PushToast("正在停止当前运行…", state.ToastInfo, 2500*time.Millisecond)
+	if v.client == nil {
+		return
+	}
+	go func(sid, aid string) {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if _, err := v.client.StopSession(ctx, sid, aid); err != nil {
+			v.store.PushToast("停止失败："+err.Error(), state.ToastError, 3*time.Second)
+		}
+		v.invalidate()
+	}(snap.Session.ID, snap.Session.AgentID)
+}
+
+func (v *View) exportMarkdown(snap viewSnapshot) {
+	var buf bytes.Buffer
+	title := snap.Session.Title
+	if strings.TrimSpace(title) == "" {
+		title = "Astrorder Session"
+	}
+	fmt.Fprintf(&buf, "# %s\n\n", title)
+	if snap.Session.Workspace != "" {
+		fmt.Fprintf(&buf, "- **Workspace**: `%s`\n", snap.Session.Workspace)
+	}
+	if snap.Agent.Name != "" {
+		fmt.Fprintf(&buf, "- **Agent**: %s\n", snap.Agent.Name)
+	}
+	buf.WriteString("\n---\n\n")
+	for _, m := range snap.Messages {
+		m = normalizeMessagePresentation(m)
+		if isMessageActivity(m) || isCompactionMessage(m) {
+			continue
+		}
+		body := strings.TrimSpace(m.EffectiveText())
+		if m.Role == "user" {
+			body = parseUserMessageBody(m, snap.Session).CleanText
+		} else if m.Role == "assistant" {
+			body = parseAssistantMessageBody(m, snap.Session).CleanText
+		}
+		if body == "" {
+			continue
+		}
+		roleLabel := "Assistant"
+		if m.Role == "user" {
+			roleLabel = "User"
+		} else if m.Role == "system" {
+			roleLabel = "System"
+		}
+		fmt.Fprintf(&buf, "### %s", roleLabel)
+		if ts := formatShortTime(m.CreatedAt); ts != "" {
+			fmt.Fprintf(&buf, " (%s)", ts)
+		}
+		buf.WriteString("\n\n")
+		buf.WriteString(body)
+		buf.WriteString("\n\n")
+	}
+	md := buf.String()
+	suggested := sanitizeFilename(title) + ".md"
+	go v.saveOrCopyMarkdown(suggested, md)
+}
+
+func (v *View) activeEffortOptions(snap viewSnapshot) []state.EffortOption {
+	activeGroup := state.FindModelGroup(snap.Composer.ModelGroups, snap.Composer.SelectedProvider, snap.Composer.SelectedModel)
+
+	v.metaMu.RLock()
+	supported := v.modelSupportedEffort[snap.SessionKey]
+	reasoningRO := v.modelReasoningRO[snap.SessionKey]
+	v.metaMu.RUnlock()
+
+	if activeGroup != nil {
+		if activeGroup.IsGrouped && len(activeGroup.Variants) > 1 {
+			return state.AvailableEffortsForModel(activeGroup, supported)
+		}
+		// Non-grouped Antigravity model (no effort suffix) has no effort levels.
+		if state.IsAntigravityProvider(activeGroup.Provider) && len(activeGroup.Variants) <= 1 {
+			return nil
+		}
+		if reasoningRO {
+			return nil
+		}
+		if len(supported) > 0 {
+			return state.AvailableEffortsForModel(activeGroup, supported)
+		}
+		// If choices exist and this model is explicitly ungrouped without effort metadata,
+		// show effort only if an effort is already selected or supported efforts exist.
+		if snap.Composer.SelectedEffort == "" {
+			return nil
+		}
+		return state.AvailableEffortsForModel(activeGroup, supported)
+	}
+	if reasoningRO {
+		return nil
+	}
+	if len(supported) > 0 {
+		return state.AvailableEffortsForModel(nil, supported)
+	}
+	if snap.Composer.SelectedEffort != "" {
+		return state.AvailableEffortsForModel(nil, nil)
+	}
+	return nil
+}
+
+func (v *View) effectiveEffort(snap viewSnapshot) string {
+	eff := state.NormalizeEffort(snap.Composer.SelectedEffort)
+	if eff == "" && state.IsAntigravityProvider(snap.Composer.SelectedProvider) {
+		_, eff = state.ParseAntigravityModelID(snap.Composer.SelectedModel)
+	}
+	return eff
+}
+
+func (v *View) selectModelGroup(snap viewSnapshot, g state.ModelGroup) {
+	prov, modelID, eff := state.ResolveModelID(g, v.effectiveEffort(snap))
+	v.store.Update(func(st *state.State) {
+		st.Composer.SelectedProvider = prov
+		st.Composer.SelectedModel = modelID
+		if eff != "" {
+			st.Composer.SelectedEffort = eff
+		} else if !g.IsGrouped && state.IsAntigravityProvider(g.Provider) {
+			st.Composer.SelectedEffort = ""
+		}
+		st.Composer.ActivePopover = ""
+	})
+	v.store.PushToast("已切换模型："+g.BaseName, state.ToastInfo, 2500*time.Millisecond)
+	v.invalidate()
+
+	if v.client != nil && snap.HasSession {
+		go func(sid, aid, pr, mod string) {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			if _, err := v.client.SetSessionModel(ctx, sid, aid, pr, mod); err != nil {
+				v.store.PushToast("模型切换失败："+err.Error(), state.ToastError, 3*time.Second)
+			}
+			v.invalidate()
+		}(snap.Session.ID, snap.Session.AgentID, prov, modelID)
+	}
+}
+
+func (v *View) selectEffort(snap viewSnapshot, effort string) {
+	norm := state.NormalizeEffort(effort)
+	if norm == "" {
+		return
+	}
+	activeGroup := state.FindModelGroup(snap.Composer.ModelGroups, snap.Composer.SelectedProvider, snap.Composer.SelectedModel)
+	nextProv := snap.Composer.SelectedProvider
+	nextModel := snap.Composer.SelectedModel
+	if activeGroup != nil && activeGroup.IsGrouped {
+		p2, m2, rEff := state.ResolveModelID(*activeGroup, norm)
+		nextProv, nextModel = p2, m2
+		if rEff != "" {
+			norm = rEff
+		}
+	}
+	v.store.Update(func(st *state.State) {
+		st.Composer.SelectedProvider = nextProv
+		st.Composer.SelectedModel = nextModel
+		st.Composer.SelectedEffort = norm
+	})
+	if lab := state.EffortLabel(norm); lab != "" {
+		v.store.PushToast("推理强度："+lab, state.ToastInfo, 2*time.Second)
+	}
+	v.invalidate()
+
+	if v.client != nil && snap.HasSession {
+		go func(sid, aid, pr, mod, ef string, grouped bool) {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			var err error
+			if grouped && pr != "" && mod != "" {
+				_, err = v.client.SetSessionModel(ctx, sid, aid, pr, mod)
+			} else {
+				err = v.client.SetSessionReasoning(ctx, sid, aid, ef)
+			}
+			if err != nil {
+				v.store.PushToast("推理强度设置失败："+err.Error(), state.ToastError, 3*time.Second)
+			}
+			v.invalidate()
+		}(snap.Session.ID, snap.Session.AgentID, nextProv, nextModel, norm, activeGroup != nil && activeGroup.IsGrouped)
+	}
+}
+
+// --- Pure helpers ---
+
+func projectIDFor(sess api.Session, proj api.Project) string {
+	if sess.ProjectID != "" {
+		return sess.ProjectID
+	}
+	if proj.ProjectID != "" {
+		return proj.ProjectID
+	}
+	if proj.ID != "" {
+		return proj.ID
+	}
+	if sess.Workspace != "" {
+		return "workspace:" + sess.Workspace
+	}
+	return ""
+}
+
+func projectLabelFor(sess api.Session, proj api.Project) string {
+	if strings.TrimSpace(proj.ProjectName) != "" {
+		return strings.TrimSpace(proj.ProjectName)
+	}
+	if strings.TrimSpace(sess.ProjectName) != "" {
+		return strings.TrimSpace(sess.ProjectName)
+	}
+	if sess.Workspace != "" {
+		return filepath.Base(strings.TrimRight(strings.ReplaceAll(sess.Workspace, `\`, "/"), "/"))
+	}
+	return "工作区"
+}
+
+func workspaceEnvBadge(sess api.Session, ag api.Agent) string {
+	lowerName := strings.ToLower(ag.Name + " " + ag.ProfileName + " " + sess.ProfileName)
+	lowerConn := strings.ToLower(sess.ConnectionID + " " + ag.ConnectionID)
+	ws := strings.TrimSpace(sess.Workspace)
+	switch {
+	case strings.Contains(lowerName, "wsl") || strings.Contains(lowerConn, "wsl") || strings.HasPrefix(strings.ToLower(ws), `\\wsl`) || strings.HasPrefix(ws, "/home/") || strings.HasPrefix(ws, "/mnt/"):
+		return "WSL"
+	case sess.ProfileName != "":
+		return sess.ProfileName
+	case ag.ProfileName != "":
+		return ag.ProfileName
+	case strings.Contains(lowerConn, "ssh"):
+		return "SSH"
+	default:
+		return "default"
+	}
+}
+
+func agentShortName(sess api.Session, ag api.Agent) string {
+	base := strings.TrimSpace(ag.Name)
+	if base != "" {
+		return base
+	}
+	switch strings.ToLower(strings.TrimSpace(ag.Kind)) {
+	case "antigravity", "antigravity-ssh", "agy":
+		return "Antigravity"
+	case "codex":
+		return "Codex"
+	case "hermes":
+		return "Hermes"
+	case "grok":
+		return "Grok"
+	case "claude":
+		return "Claude"
+	default:
+		if sess.AgentID != "" {
+			return sess.AgentID
+		}
+		return "Antigravity"
+	}
+}
+
+func agentDisplayName(sess api.Session, ag api.Agent) string {
+	base := agentShortName(sess, ag)
+	env := workspaceEnvBadge(sess, ag)
+	if env != "" && env != "default" && !strings.Contains(strings.ToLower(base), strings.ToLower(env)) {
+		return base + " · " + env
+	}
+	return base
+}
+
+func sameWorkspace(a, b string) bool {
+	na := strings.ToLower(strings.TrimRight(strings.ReplaceAll(strings.TrimSpace(a), `\`, "/"), "/"))
+	nb := strings.ToLower(strings.TrimRight(strings.ReplaceAll(strings.TrimSpace(b), `\`, "/"), "/"))
+	return na != "" && na == nb
+}
+
+func formatShortTime(ts string) string {
+	if strings.TrimSpace(ts) == "" {
+		return ""
+	}
+	t, err := time.Parse(time.RFC3339Nano, ts)
+	if err != nil {
+		t, err = time.Parse(time.RFC3339, ts)
+		if err != nil {
+			return ""
+		}
+	}
+	return t.Local().Format("15:04")
+}
+
+func formatCompactDateTime(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.Local().Format("01/02 15:04")
+}
+
+func formatByteSize(n int64) string {
+	switch {
+	case n < 1024:
+		return fmt.Sprintf("%d B", n)
+	case n < 1024*1024:
+		return fmt.Sprintf("%.1f KB", float64(n)/1024)
+	default:
+		return fmt.Sprintf("%.1f MB", float64(n)/(1024*1024))
+	}
+}
+
+func formatTokens(n int64) string {
+	if n <= 0 {
+		return "0"
+	}
+	if n >= 1_000_000 {
+		return fmt.Sprintf("%.2fM", float64(n)/1_000_000)
+	}
+	if n >= 1_000 {
+		val := float64(n) / 1_000
+		if n%1000 == 0 || val >= 100 && int64(val*10)%10 == 0 {
+			return fmt.Sprintf("%.0fk", val)
+		}
+		return fmt.Sprintf("%.1fk", val)
+	}
+	return fmt.Sprintf("%d", n)
+}
+
+func detectMediaType(name string, data []byte) string {
+	if ext := strings.ToLower(filepath.Ext(name)); ext != "" {
+		if mt := mime.TypeByExtension(ext); mt != "" {
+			return mt
+		}
+		switch ext {
+		case ".webp":
+			return "image/webp"
+		case ".png":
+			return "image/png"
+		case ".jpg", ".jpeg":
+			return "image/jpeg"
+		case ".gif":
+			return "image/gif"
+		case ".md":
+			return "text/markdown"
+		case ".go", ".ts", ".tsx", ".js", ".json", ".yaml", ".yml":
+			return "text/plain"
+		}
+	}
+	if len(data) >= 8 && bytes.HasPrefix(data, []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}) {
+		return "image/png"
+	}
+	if len(data) >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF {
+		return "image/jpeg"
+	}
+	if len(data) >= 12 && string(data[:4]) == "RIFF" && string(data[8:12]) == "WEBP" {
+		return "image/webp"
+	}
+	return "application/octet-stream"
+}
+
+func looksLikeFileRef(s string) bool {
+	if len(s) < 3 || len(s) > 160 || strings.ContainsAny(s, " \t\r\n\"'`<>|") {
+		return false
+	}
+	if strings.Contains(s, "://") {
+		return false
+	}
+	base := s
+	if idx := strings.LastIndex(base, ":"); idx > 1 && isAllDigits(base[idx+1:]) {
+		base = base[:idx]
+	}
+	if !strings.Contains(base, "/") && !strings.Contains(base, ".") {
+		return false
+	}
+	ext := strings.ToLower(filepath.Ext(base))
+	switch ext {
+	case ".go", ".ts", ".tsx", ".js", ".jsx", ".css", ".html", ".htm", ".json", ".md", ".markdown",
+		".py", ".rs", ".sh", ".sql", ".yaml", ".yml", ".toml", ".txt", ".xml", ".proto", ".vue", ".svelte",
+		".pdf", ".docx", ".doc", ".xlsx", ".xls", ".pptx", ".ppt", ".csv", ".tsv",
+		".mp4", ".mov", ".webm", ".mkv", ".mp3", ".wav", ".m4a",
+		".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg", ".drawio", ".excalidraw", ".diff", ".patch":
+		return true
+	default:
+		return strings.Contains(base, "/") && ext != ""
+	}
+}
+
+func isAllDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func sanitizeFilename(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return "session"
+	}
+	var b strings.Builder
+	for _, r := range s {
+		switch r {
+		case '/', '\\', ':', '*', '?', '"', '<', '>', '|':
+			b.WriteByte('_')
+		default:
+			b.WriteRune(r)
+		}
+	}
+	out := strings.TrimSpace(b.String())
+	if out == "" {
+		return "session"
+	}
+	return out
+}
+
+func formatTokensCompact(n int64) string {
+	if n <= 0 {
+		return "0"
+	}
+	if n >= 1_000_000 {
+		return fmt.Sprintf("%.1fM", float64(n)/1_000_000)
+	}
+	if n >= 1_000 {
+		return fmt.Sprintf("%.0fk", float64(n)/1_000)
+	}
+	return fmt.Sprintf("%d", n)
+}
+
+func slimKeycap(c *ui.Context, p theme.Palette, active bool, height, padX, gap float32, fn func()) ui.Element {
+	bg := p.CardBg
+	border := p.Border
+	if active {
+		bg = p.CardActive
+		border = p.BorderStrong
+	}
+	el := ui.Row(c).
+		Height(height).
+		Padding(0, padX).
+		Gap(gap).
+		AlignItems(ui.Center).
+		Radius(8).
+		Background(bg).
+		Border(1, border).
+		Cursor(ui.CursorPointer).
+		Shrink(0)
+	if el.Hovered() && !active {
+		el.Background(p.CardHover)
+	}
+	el.Children(fn)
+	return el
+}
+
+func svgIcon(c *ui.Context, name string, size float32, col ui.Color) {
+	svg := theme.Icon(name)
+	if svg == nil {
+		return
+	}
+	ui.Icon(c, svg).Size(size, size).TextColor(col).Shrink(0)
+}
+
+func skeuoOrSVGIcon(c *ui.Context, skeuoName, svgName string, size float32, fallbackCol ui.Color) {
+	if bmp := theme.UIIconBitmap(skeuoName); bmp != nil {
+		ui.Image(c, bmp).Size(size, size).Fit(ui.Contain).Shrink(0)
+		return
+	}
+	if svgName == "" {
+		svgName = skeuoName
+	}
+	svgIcon(c, svgName, size, fallbackCol)
+}
+
+func chatSourceKey(sourceID, connectionID, agentID string, agents map[string]api.Agent) string {
+	if s := strings.TrimSpace(sourceID); s != "" {
+		return s
+	}
+	if agentID != "" {
+		if ag, ok := agents[agentID]; ok && strings.TrimSpace(ag.SourceID) != "" {
+			return strings.TrimSpace(ag.SourceID)
+		}
+	}
+	if c := strings.TrimSpace(connectionID); c != "" {
+		return c
+	}
+	if agentID != "" {
+		if ag, ok := agents[agentID]; ok && strings.TrimSpace(ag.ConnectionID) != "" {
+			return strings.TrimSpace(ag.ConnectionID)
+		}
+	}
+	if a := strings.TrimSpace(agentID); a != "" {
+		return a
+	}
+	return "unknown-source"
+}
+
+func chatConnectionScope(source, connectionID string, ag api.Agent, hasAg bool) string {
+	conn := strings.TrimSpace(connectionID)
+	if conn == "" && hasAg {
+		conn = strings.TrimSpace(ag.ConnectionID)
+	}
+	if conn != "" {
+		return "connection:" + conn
+	}
+	if hasAg ||
+		source == "local" ||
+		source == "local-codex" ||
+		source == "local-antigravity" ||
+		source == "local-grok" ||
+		strings.HasPrefix(source, "local-hermes-") ||
+		strings.HasPrefix(source, "hermes-local-") {
+		return "connection:local"
+	}
+	return "source:" + source
+}
+
+func chatWorkspaceKeyExact(ws string) string {
+	v := strings.TrimSpace(ws)
+	if v == "" {
+		return ""
+	}
+	isWin := (len(v) >= 3 && ((v[0] >= 'a' && v[0] <= 'z') || (v[0] >= 'A' && v[0] <= 'Z')) && v[1] == ':' && (v[2] == '\\' || v[2] == '/')) ||
+		strings.HasPrefix(v, `\\`) ||
+		strings.HasPrefix(v, `//`)
+	if !isWin {
+		trimmed := strings.TrimRight(v, "/")
+		if trimmed == "" {
+			return "/"
+		}
+		return trimmed
+	}
+	norm := strings.ReplaceAll(v, `\`, "/")
+	lower := strings.ToLower(norm)
+	if strings.HasPrefix(lower, "//?/unc/") {
+		norm = "//" + norm[8:]
+	} else if len(norm) >= 7 && strings.HasPrefix(lower, "//?/") && norm[5] == ':' && norm[6] == '/' {
+		norm = norm[4:]
+	}
+	return strings.ToLower(strings.TrimRight(norm, "/"))
+}
+
+func chatNormWorkspace(ws string) string {
+	s := strings.TrimSpace(ws)
+	if s == "" {
+		return ""
+	}
+	s = strings.ReplaceAll(s, `\`, "/")
+	s = strings.TrimRight(s, "/")
+	return strings.ToLower(s)
+}
+
+// lookupChatProjectAppearance matches live /api/v1/preferences appearance keys:
+//  1. project:<source>\x00<project_id>
+//  2. workspace:connection:<conn>\x00<norm_ws>
+//  3. direct legacy keys (proj.ID, proj.ProjectID, sess.ProjectID, workspace)
+//  4. deterministic fallback matching any key ending with "\x00"+projectID or matching normalized workspace.
+func lookupChatProjectAppearance(
+	appearances map[string]api.ProjectAppearance,
+	agents map[string]api.Agent,
+	sess api.Session,
+	proj api.Project,
+	hasProj bool,
+) api.ProjectAppearance {
+	if len(appearances) == 0 {
+		return api.ProjectAppearance{}
+	}
+
+	var candidates []string
+	addCand := func(k string) {
+		if k != "" {
+			candidates = append(candidates, k)
+		}
+	}
+
+	// Collect project IDs and sources from both catalog project and active session.
+	var pids []string
+	if hasProj && proj.ProjectID != "" {
+		pids = append(pids, proj.ProjectID)
+	}
+	if sess.ProjectID != "" && (!hasProj || sess.ProjectID != proj.ProjectID) {
+		pids = append(pids, sess.ProjectID)
+	}
+
+	var sources []string
+	addSrc := func(s string) {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			return
+		}
+		for _, ex := range sources {
+			if ex == s {
+				return
+			}
+		}
+		sources = append(sources, s)
+	}
+	if hasProj {
+		addSrc(chatSourceKey(proj.SourceID, proj.ConnectionID, proj.AgentID, agents))
+		addSrc(proj.SourceID)
+		addSrc(proj.ConnectionID)
+		addSrc(proj.AgentID)
+	}
+	addSrc(chatSourceKey(sess.SourceID, sess.ConnectionID, sess.AgentID, agents))
+	addSrc(sess.SourceID)
+	addSrc(sess.ConnectionID)
+	addSrc(sess.AgentID)
+	if ag, ok := agents[sess.AgentID]; ok {
+		addSrc(ag.SourceID)
+		addSrc(ag.ConnectionID)
+	}
+
+	// 1. Exact project:<source>\x00<project_id>
+	for _, pid := range pids {
+		for _, src := range sources {
+			addCand("project:" + src + "\x00" + pid)
+		}
+	}
+
+	// 2. Exact workspace:<scope>\x00<wsKey>
+	var workspaces []string
+	addWS := func(w string) {
+		w = strings.TrimSpace(w)
+		if w == "" {
+			return
+		}
+		for _, ex := range workspaces {
+			if ex == w {
+				return
+			}
+		}
+		workspaces = append(workspaces, w)
+	}
+	if hasProj {
+		addWS(proj.Workspace)
+	}
+	addWS(sess.WorktreeRootWorkspace)
+	addWS(sess.Workspace)
+
+	var scopes []string
+	addScope := func(sc string) {
+		if sc == "" {
+			return
+		}
+		for _, ex := range scopes {
+			if ex == sc {
+				return
+			}
+		}
+		scopes = append(scopes, sc)
+	}
+	if hasProj {
+		ag, hasAg := agents[proj.AgentID]
+		src := chatSourceKey(proj.SourceID, proj.ConnectionID, proj.AgentID, agents)
+		addScope(chatConnectionScope(src, proj.ConnectionID, ag, hasAg))
+	}
+	{
+		ag, hasAg := agents[sess.AgentID]
+		src := chatSourceKey(sess.SourceID, sess.ConnectionID, sess.AgentID, agents)
+		addScope(chatConnectionScope(src, sess.ConnectionID, ag, hasAg))
+	}
+	addScope("connection:local")
+
+	for _, ws := range workspaces {
+		wsExact := chatWorkspaceKeyExact(ws)
+		wsNorm := chatNormWorkspace(ws)
+		for _, sc := range scopes {
+			if wsExact != "" {
+				addCand("workspace:" + sc + "\x00" + wsExact)
+			}
+			if wsNorm != "" && wsNorm != wsExact {
+				addCand("workspace:" + sc + "\x00" + wsNorm)
+			}
+		}
+	}
+
+	// 3. Direct legacy keys
+	if hasProj {
+		addCand(proj.ID)
+		addCand(proj.ProjectID)
+	}
+	addCand(sess.ProjectID)
+	for _, ws := range workspaces {
+		addCand(ws)
+	}
+
+	for _, k := range candidates {
+		if ap, ok := appearances[k]; ok {
+			return ap
+		}
+	}
+
+	// 4. Deterministic fallback scan: match by "\x00"+projectID or normalized workspace suffix.
+	keys := make([]string, 0, len(appearances))
+	for k := range appearances {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	for _, pid := range pids {
+		if pid == "" || pid == "__no_project__" {
+			continue
+		}
+		suffix := "\x00" + pid
+		for _, k := range keys {
+			if strings.HasSuffix(k, suffix) {
+				return appearances[k]
+			}
+		}
+	}
+	for _, ws := range workspaces {
+		wsNorm := chatNormWorkspace(ws)
+		if wsNorm == "" {
+			continue
+		}
+		for _, k := range keys {
+			tail := k
+			if idx := strings.LastIndexByte(k, 0); idx >= 0 {
+				tail = k[idx+1:]
+			} else if strings.HasPrefix(k, "workspace:") {
+				tail = strings.TrimPrefix(k, "workspace:")
+			} else if strings.HasPrefix(k, "ws:") {
+				tail = strings.TrimPrefix(k, "ws:")
+			}
+			if chatNormWorkspace(tail) == wsNorm {
+				return appearances[k]
+			}
+		}
+	}
+
+	return api.ProjectAppearance{}
+}

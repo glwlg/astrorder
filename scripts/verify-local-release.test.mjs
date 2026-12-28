@@ -6,7 +6,7 @@ import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { stageOfficialPluginsForInstaller } from './build-installer.mjs'
-import { syncOfficialPluginsVerified } from './deploy-local.mjs'
+import { preserveClassicWailsBinary, syncOfficialPluginsVerified } from './deploy-local.mjs'
 import {
   assertAppServiceStatus,
   assertDaemonServiceStatus,
@@ -56,6 +56,34 @@ test('assertDesktopCheckOutput accepts packaged production stateDir and rejects 
     kernelManagement: true,
   })
   assert.throws(() => assertDesktopCheckOutput(devStateDir), /DEV mode/i)
+
+  const mygoValid = JSON.stringify({
+    framework: 'mygo',
+    version: '0.1.30',
+    commit: 'abc1234',
+    platform: 'windows',
+    arch: 'amd64',
+    desktopPid: 12345,
+    packaged: true,
+    backendConfigured: false,
+    stateDir: 'C:\\Users\\luwei\\AppData\\Local\\Astrorder',
+    rootDir: 'P:\\DevApp\\Astrorder\\server',
+    kernelManagement: true,
+  })
+  const mygoParsed = assertDesktopCheckOutput(mygoValid, {
+    expectedStateDir: 'C:\\Users\\luwei\\AppData\\Local\\Astrorder',
+  })
+  assert.equal(mygoParsed.framework, 'mygo')
+  assert.equal(mygoParsed.packaged, true)
+
+  const mygoDevStateDir = JSON.stringify({
+    framework: 'mygo',
+    packaged: false,
+    backendConfigured: false,
+    stateDir: 'C:\\Users\\luwei\\AppData\\Local\\Astrorder-MyGo-Dev',
+    kernelManagement: true,
+  })
+  assert.throws(() => assertDesktopCheckOutput(mygoDevStateDir), /DEV mode/i)
 
   const devFlag = JSON.stringify({
     framework: 'Wails v3.0.0',
@@ -371,4 +399,68 @@ test('stageOfficialPluginsForInstaller stages and SHA-verifies official plugins 
     () => stageOfficialPluginsForInstaller(path.join(base, 'does-not-exist'), pkgDir),
     /does not exist/,
   )
+})
+
+test('preserveClassicWailsBinary tucks installed Wails Astrorder.exe into Astrorder-Wails.exe without clobbering existing copy', t => {
+  const base = mkdtempSync(path.join(tmpdir(), 'astrorder-preserve-wails-'))
+  t.after(() => rmSync(base, { recursive: true, force: true }))
+
+  const installDir = path.join(base, 'install')
+  mkdirSync(installDir, { recursive: true })
+
+  const pe = (tag) => {
+    const buf = Buffer.alloc(128, 0)
+    buf[0] = 0x4d
+    buf[1] = 0x5a
+    buf.write(tag, 16, 'utf8')
+    return buf
+  }
+
+  // 1. Existing installed Astrorder.exe reports Wails -> preserved as Astrorder-Wails.exe
+  const installedExe = path.join(installDir, 'Astrorder.exe')
+  writeFileSync(installedExe, pe('installed-wails-v3'))
+  const res1 = preserveClassicWailsBinary({
+    installDirHost: installDir,
+    wailsExe: path.join(base, 'nonexistent-wails.exe'),
+    inspectFramework: () => 'Wails v3.2.0',
+  })
+  assert.equal(res1.preserved, true)
+  assert.equal(res1.source, 'installed-wails')
+  const classicPath = path.join(installDir, 'Astrorder-Wails.exe')
+  assert.equal(existsSync(classicPath), true)
+  assert.equal(readFileSync(classicPath).toString('utf8', 16, 34), 'installed-wails-v3')
+
+  // 2. Subsequent deploy where Astrorder.exe is already MyGo does NOT clobber existing Astrorder-Wails.exe
+  writeFileSync(installedExe, pe('mygo-primary-v1'))
+  const res2 = preserveClassicWailsBinary({
+    installDirHost: installDir,
+    wailsExe: path.join(base, 'nonexistent-wails.exe'),
+    inspectFramework: () => 'mygo',
+  })
+  assert.equal(res2.preserved, true)
+  assert.equal(res2.source, 'already-present')
+  assert.equal(readFileSync(classicPath).toString('utf8', 16, 34), 'installed-wails-v3')
+
+  // 3. Explicit --wails-exe updates Astrorder-Wails.exe cleanly
+  const explicitWails = makeFakePe(t, 'Astrorder.exe')
+  const res3 = preserveClassicWailsBinary({
+    installDirHost: installDir,
+    wailsExe: explicitWails,
+    wailsExeExplicit: true,
+    inspectFramework: () => 'mygo',
+  })
+  assert.equal(res3.preserved, true)
+  assert.equal(res3.source, 'explicit-wails-exe')
+
+  // 4. Fresh install where installed Astrorder.exe is MyGo and no workspace Wails exists -> returns preserved=false cleanly
+  const freshInstall = path.join(base, 'fresh')
+  mkdirSync(freshInstall, { recursive: true })
+  writeFileSync(path.join(freshInstall, 'Astrorder.exe'), pe('mygo-only'))
+  const res4 = preserveClassicWailsBinary({
+    installDirHost: freshInstall,
+    wailsExe: path.join(base, 'missing.exe'),
+    inspectFramework: () => 'mygo',
+  })
+  assert.equal(res4.preserved, false)
+  assert.equal(res4.source, 'unavailable')
 })

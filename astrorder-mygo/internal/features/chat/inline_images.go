@@ -1,0 +1,641 @@
+package chat
+
+import (
+	"context"
+	"fmt"
+	"net/url"
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+
+	"astrorder.dev/mygo/internal/state"
+	"astrorder.dev/mygo/internal/theme"
+)
+
+const (
+	maxInlineImageCards    = 24
+	maxInlineImageBytes    = int64(12 * 1024 * 1024)
+	maxCachedInlineBitmaps = 96
+)
+
+// inlineImageRef represents one extracted local or API image preview card beneath a message.
+type inlineImageRef struct {
+	Label    string
+	Filename string
+	FullPath string // resolved local/workspace file path (empty for pure http(s) URLs)
+	URL      string // raw /api/v1/files/raw or http(s) URL
+	CacheKey string
+	IsHTTP   bool
+}
+
+var (
+	mdLinkInlineRe   = regexp.MustCompile(`(!?)\[([^\]\r\n]*)\]\((<[^>\r\n]+>|(?:[^()\s\r\n]|\([^()\s\r\n]*\))+)(?:\s+"[^"]*")?\)`)
+	inlineCodeTickRe = regexp.MustCompile("`+[^`\\r\\n]*`+")
+	bareFileURLRe    = regexp.MustCompile(`file://[^\s)\]>"'` + "`" + `\r\n]+`)
+	mediaLineRe      = regexp.MustCompile(`(?i)^MEDIA:\s*(.+)$`)
+	nativeAttachRe   = regexp.MustCompile(`^\[Image attached at:\s*((?:[A-Za-z]:[\\/]|/|\\\\).+?)\](?:\s*\[screenshot\])?$`)
+	atImageLineRe    = regexp.MustCompile(`^@image:((?:[A-Za-z]:[\\/]|/|\\\\)\S.*)$`)
+)
+
+func isInlineImagePath(raw string) bool {
+	clean := strings.ToLower(strings.TrimSpace(raw))
+	if idx := strings.IndexAny(clean, "?#"); idx >= 0 {
+		clean = clean[:idx]
+	}
+	if clean == "" || strings.HasSuffix(clean, ".drawio.svg") || strings.HasSuffix(clean, ".excalidraw.svg") {
+		return false
+	}
+	ext := path.Ext(strings.ReplaceAll(clean, `\`, "/"))
+	switch ext {
+	case ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp":
+		return true
+	default:
+		return false
+	}
+}
+
+func isAPIImageURL(raw string) bool {
+	lower := strings.ToLower(strings.TrimSpace(raw))
+	if !strings.HasPrefix(lower, "/api/v1/") {
+		return false
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	if strings.EqualFold(u.Path, "/api/v1/files/raw") {
+		return isInlineImagePath(u.Query().Get("path"))
+	}
+	return isInlineImagePath(u.Path)
+}
+
+func isAbsoluteLocalFilePath(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || strings.HasPrefix(strings.ToLower(trimmed), "/api/") {
+		return false
+	}
+	if strings.HasPrefix(trimmed, "/") || strings.HasPrefix(trimmed, `\\`) {
+		return true
+	}
+	if len(trimmed) >= 3 && ((trimmed[0] >= 'a' && trimmed[0] <= 'z') || (trimmed[0] >= 'A' && trimmed[0] <= 'Z')) && trimmed[1] == ':' && (trimmed[2] == '/' || trimmed[2] == '\\') {
+		return true
+	}
+	return false
+}
+
+// parseLocalFileHref strips angle brackets, file:// scheme, percent-encoding, and trailing #L10-L20 / :42 suffixes.
+func parseLocalFileHref(raw string) string {
+	cleaned := strings.TrimSpace(raw)
+	cleaned = strings.TrimPrefix(cleaned, "<")
+	cleaned = strings.TrimSuffix(cleaned, ">")
+	cleaned = strings.TrimSpace(cleaned)
+	if cleaned == "" {
+		return ""
+	}
+	if strings.HasPrefix(strings.ToLower(cleaned), "file://") {
+		if u, err := url.Parse(cleaned); err == nil {
+			p := u.Path
+			if u.Host != "" && !strings.EqualFold(u.Host, "localhost") {
+				p = "//" + u.Host + p
+			}
+			if decoded, decErr := url.PathUnescape(p); decErr == nil {
+				p = decoded
+			}
+			// Convert /C:/foo -> C:/foo
+			if len(p) >= 3 && p[0] == '/' && ((p[1] >= 'a' && p[1] <= 'z') || (p[1] >= 'A' && p[1] <= 'Z')) && p[2] == ':' {
+				p = p[1:]
+			}
+			return stripLineSuffix(p)
+		}
+		// Fallback manual strip when URL contains unescaped Windows backslashes
+		rest := cleaned[len("file://"):]
+		rest = strings.TrimPrefix(rest, "localhost")
+		if len(rest) >= 3 && rest[0] == '/' && ((rest[1] >= 'a' && rest[1] <= 'z') || (rest[1] >= 'A' && rest[1] <= 'Z')) && rest[2] == ':' {
+			rest = rest[1:]
+		}
+		return stripLineSuffix(rest)
+	}
+	if strings.HasPrefix(strings.ToLower(cleaned), "file:") {
+		rest := strings.TrimPrefix(cleaned, "file:")
+		if len(rest) >= 3 && rest[0] == '/' && ((rest[1] >= 'a' && rest[1] <= 'z') || (rest[1] >= 'A' && rest[1] <= 'Z')) && rest[2] == ':' {
+			rest = rest[1:]
+		}
+		return stripLineSuffix(rest)
+	}
+	if !strings.HasPrefix(strings.ToLower(cleaned), "http://") && !strings.HasPrefix(strings.ToLower(cleaned), "https://") && !strings.HasPrefix(strings.ToLower(cleaned), "mailto:") {
+		if decoded, err := url.PathUnescape(cleaned); err == nil {
+			cleaned = decoded
+		}
+		return stripLineSuffix(cleaned)
+	}
+	return cleaned
+}
+
+func stripLineSuffix(p string) string {
+	if idx := strings.Index(p, "#"); idx > 0 {
+		p = p[:idx]
+	}
+	if idx := strings.LastIndex(p, ":"); idx > 1 && isAllDigits(p[idx+1:]) {
+		p = p[:idx]
+	}
+	return strings.TrimSpace(p)
+}
+
+func resolveInlinePathWithWorkspace(rawPath, workspace string) string {
+	p := strings.TrimSpace(rawPath)
+	if p == "" || isAbsoluteLocalFilePath(p) {
+		return p
+	}
+	ws := strings.TrimSpace(workspace)
+	if ws == "" {
+		return p
+	}
+	if strings.Contains(ws, `\`) && !strings.Contains(ws, "/") {
+		return strings.TrimRight(ws, `\`) + `\` + strings.ReplaceAll(p, "/", `\`)
+	}
+	return filepath.Join(ws, p)
+}
+
+func normalizeComparableImageKey(raw string) string {
+	s := strings.TrimRight(strings.ReplaceAll(strings.TrimSpace(raw), `\`, "/"), "/")
+	if len(s) >= 2 && s[1] == ':' {
+		return strings.ToLower(s)
+	}
+	return s
+}
+
+func buildFilesRawAPIURL(fullPath, sessionID, connectionID string) string {
+	q := url.Values{}
+	q.Set("path", fullPath)
+	if sessionID != "" {
+		q.Set("session_id", sessionID)
+	}
+	if connectionID != "" {
+		q.Set("connection_id", connectionID)
+	}
+	return "/api/v1/files/raw?" + q.Encode()
+}
+
+func formatInlineImageLabel(rawLabel, fallbackPath string) (label, filename string) {
+	clean := fallbackPath
+	if idx := strings.IndexAny(clean, "?#"); idx >= 0 {
+		clean = clean[:idx]
+	}
+	if strings.HasPrefix(strings.ToLower(fallbackPath), "/api/v1/files/raw?") {
+		if u, err := url.Parse(fallbackPath); err == nil {
+			if pParam := u.Query().Get("path"); pParam != "" {
+				clean = pParam
+			}
+		}
+	}
+	norm := strings.TrimRight(strings.ReplaceAll(clean, `\`, "/"), "/")
+	filename = path.Base(norm)
+	if filename == "" || filename == "." || filename == "/" {
+		filename = "image.png"
+	}
+
+	stripped := strings.Trim(strings.TrimSpace(rawLabel), "`*_~ \t")
+	if stripped == "" || isAbsoluteLocalFilePath(stripped) {
+		return filename, filename
+	}
+	if strings.ContainsAny(stripped, `/\`) {
+		ns := normalizeComparableImageKey(stripped)
+		nf := normalizeComparableImageKey(fallbackPath)
+		if nf == ns || strings.HasSuffix(nf, "/"+ns) {
+			return filename, filename
+		}
+	}
+	return stripped, filename
+}
+
+// extractInlineImageRefs scans message markdown (skipping fenced code blocks and inline code)
+// for image links ([name.png](file:///...png), ![alt](...), MEDIA: ..., [Image attached at: ...],
+// @image:..., and bare file:///...png), matching MarkdownContent.tsx & MessageBody.tsx 1:1.
+func extractInlineImageRefs(text, workspace, sessionID, connectionID string, attachedNames map[string]bool) []inlineImageRef {
+	if strings.TrimSpace(text) == "" {
+		return nil
+	}
+
+	var out []inlineImageRef
+	seen := make(map[string]bool)
+
+	addTarget := func(rawLabel, rawTarget string) {
+		if len(out) >= maxInlineImageCards {
+			return
+		}
+		target := strings.TrimSpace(rawTarget)
+		if target == "" {
+			return
+		}
+		lower := strings.ToLower(target)
+
+		var ref inlineImageRef
+		switch {
+		case strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://"):
+			if !isInlineImagePath(target) {
+				return
+			}
+			lbl, fname := formatInlineImageLabel(rawLabel, target)
+			ref = inlineImageRef{
+				Label:    lbl,
+				Filename: fname,
+				URL:      target,
+				CacheKey: "url:" + target,
+				IsHTTP:   true,
+			}
+		case isAPIImageURL(target):
+			lbl, fname := formatInlineImageLabel(rawLabel, target)
+			var fp string
+			if u, err := url.Parse(target); err == nil {
+				fp = u.Query().Get("path")
+			}
+			cacheKey := "url:" + target
+			if fp != "" {
+				cacheKey = "file:" + normalizeComparableImageKey(fp)
+			}
+			ref = inlineImageRef{
+				Label:    lbl,
+				Filename: fname,
+				FullPath: fp,
+				URL:      target,
+				CacheKey: cacheKey,
+			}
+		default:
+			parsed := parseLocalFileHref(target)
+			if parsed == "" || !isInlineImagePath(parsed) {
+				return
+			}
+			fullPath := resolveInlinePathWithWorkspace(parsed, workspace)
+			lbl, fname := formatInlineImageLabel(rawLabel, fullPath)
+			ref = inlineImageRef{
+				Label:    lbl,
+				Filename: fname,
+				FullPath: fullPath,
+				URL:      buildFilesRawAPIURL(fullPath, sessionID, connectionID),
+				CacheKey: "file:" + normalizeComparableImageKey(fullPath),
+			}
+		}
+
+		if attachedNames != nil && attachedNames[strings.ToLower(ref.Filename)] {
+			return
+		}
+		if seen[ref.CacheKey] {
+			return
+		}
+		seen[ref.CacheKey] = true
+		out = append(out, ref)
+	}
+
+	lines := strings.Split(text, "\n")
+	var fenceChar byte
+	fenceLen := 0
+
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if fenceChar == 0 {
+			if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
+				ch := trimmed[0]
+				n := 0
+				for n < len(trimmed) && trimmed[n] == ch {
+					n++
+				}
+				if n >= 3 {
+					fenceChar = ch
+					fenceLen = n
+					continue
+				}
+			}
+		} else {
+			n := 0
+			for n < len(trimmed) && trimmed[n] == fenceChar {
+				n++
+			}
+			if n >= fenceLen && strings.TrimSpace(trimmed[n:]) == "" {
+				fenceChar = 0
+				fenceLen = 0
+			}
+			continue
+		}
+
+		if m := mediaLineRe.FindStringSubmatch(trimmed); len(m) == 2 {
+			rawMedia := strings.Trim(strings.TrimSpace(m[1]), "<`\"'>")
+			addTarget("", rawMedia)
+			continue
+		}
+		if m := nativeAttachRe.FindStringSubmatch(trimmed); len(m) == 2 {
+			addTarget("", m[1])
+			continue
+		}
+		if m := atImageLineRe.FindStringSubmatch(trimmed); len(m) == 2 {
+			addTarget("", m[1])
+			continue
+		}
+
+		// Strip inline code spans before scanning links / bare file:// URLs.
+		strippedLine := inlineCodeTickRe.ReplaceAllString(line, " ")
+		if strings.Contains(strippedLine, "](") {
+			matches := mdLinkInlineRe.FindAllStringSubmatch(strippedLine, -1)
+			for _, m := range matches {
+				if len(m) >= 4 {
+					addTarget(m[2], m[3])
+				}
+			}
+			// Also remove matched markdown links so bare file:// scan doesn't double-process them.
+			strippedLine = mdLinkInlineRe.ReplaceAllString(strippedLine, " ")
+		}
+		if strings.Contains(strings.ToLower(strippedLine), "file://") {
+			for _, raw := range bareFileURLRe.FindAllString(strippedLine, -1) {
+				addTarget("", raw)
+			}
+		}
+	}
+
+	return out
+}
+
+// getOrFetchInlineImageBitmap returns a cached thumbnail *ui.Bitmap or fetches it asynchronously
+// via client.ReadFileBytes (with bounded LRU cache and zero per-frame decoding).
+func (v *View) getOrFetchInlineImageBitmap(ref inlineImageRef, snap viewSnapshot) (bmp *ui.Bitmap, loading bool, failed bool) {
+	if ref.CacheKey == "" {
+		return nil, false, true
+	}
+
+	v.imgMu.RLock()
+	if cached, ok := v.imgCache[ref.CacheKey]; ok && cached != nil {
+		v.imgMu.RUnlock()
+		return cached, false, false
+	}
+	isFailed := v.imgFailed[ref.CacheKey]
+	isFetching := v.imgFetching[ref.CacheKey]
+	v.imgMu.RUnlock()
+
+	if isFailed {
+		return nil, false, true
+	}
+	if isFetching {
+		return nil, true, false
+	}
+
+	v.imgMu.Lock()
+	if v.imgFetching[ref.CacheKey] {
+		v.imgMu.Unlock()
+		return nil, true, false
+	}
+	v.imgFetching[ref.CacheKey] = true
+	v.imgMu.Unlock()
+
+	go func(r inlineImageRef, sid, cid string) {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+
+		var raw []byte
+		var err error
+		switch {
+		case r.FullPath != "" && v.client != nil:
+			raw, _, err = v.client.ReadFileBytes(ctx, r.FullPath, sid, cid, maxInlineImageBytes)
+		case r.URL != "" && v.client != nil:
+			raw, err = v.client.FetchBytes(ctx, r.URL)
+		case r.FullPath != "" && filepath.IsAbs(r.FullPath):
+			raw, err = os.ReadFile(r.FullPath)
+		default:
+			err = os.ErrNotExist
+		}
+
+		var decoded *ui.Bitmap
+		if err == nil && len(raw) > 0 {
+			decoded, err = ui.DecodeBitmap(raw)
+		}
+
+		v.imgMu.Lock()
+		delete(v.imgFetching, r.CacheKey)
+		if err == nil && decoded != nil {
+			v.putImageCacheLocked(r.CacheKey, decoded, raw)
+			delete(v.imgFailed, r.CacheKey)
+		} else {
+			v.imgFailed[r.CacheKey] = true
+		}
+		v.imgMu.Unlock()
+		v.invalidate()
+	}(ref, snap.Session.ID, snap.Session.ConnectionID)
+
+	return nil, true, false
+}
+
+func (v *View) putImageCacheLocked(key string, bmp *ui.Bitmap, raw []byte) {
+	if _, exists := v.imgCache[key]; !exists {
+		v.imgOrder = append(v.imgOrder, key)
+		for len(v.imgOrder) > maxCachedInlineBitmaps {
+			evict := v.imgOrder[0]
+			v.imgOrder = v.imgOrder[1:]
+			delete(v.imgCache, evict)
+			delete(v.imgBytes, evict)
+		}
+	}
+	v.imgCache[key] = bmp
+	if len(raw) > 0 {
+		v.imgBytes[key] = append([]byte(nil), raw...)
+	}
+}
+
+func (v *View) openSidecarFile(fullPath string) {
+	v.openSidecarForPath(fullPath)
+}
+
+func (v *View) openSidecarForPath(rawPath string) {
+	p := strings.TrimSpace(rawPath)
+	if p == "" {
+		return
+	}
+	meta := classifyFileChip(baseNameOfPath(p), "")
+	v.store.Update(func(st *state.State) {
+		st.Sidecar.SelectedFilePath = p
+	})
+	if meta.SidecarTab == state.SidecarPreview {
+		v.openSidecar(state.SidecarPreview)
+		return
+	}
+	v.openSidecar(state.SidecarFiles)
+}
+
+// renderInlineImageCards renders the 1:1 WebView horizontal wrapping gallery of inline image
+// preview cards beneath a message (matching Screenshot 2 & MarkdownContent.tsx).
+func (v *View) renderInlineImageCards(c *ui.Context, p theme.Palette, snap viewSnapshot, msgID string, refs []inlineImageRef) {
+	if len(refs) == 0 {
+		return
+	}
+
+	// Build Lightbox gallery across all non-failed inline images in this message.
+	type cardState struct {
+		ref     inlineImageRef
+		bmp     *ui.Bitmap
+		loading bool
+	}
+	cards := make([]cardState, 0, len(refs))
+	gallery := make([]state.LightboxImage, 0, len(refs))
+
+	for _, ref := range refs {
+		bmp, loading, failed := v.getOrFetchInlineImageBitmap(ref, snap)
+		if failed {
+			continue
+		}
+		resolvedURL := ref.URL
+		if v.client != nil && resolvedURL != "" {
+			resolvedURL = v.client.ResolveURL(resolvedURL)
+		}
+		gallery = append(gallery, state.LightboxImage{
+			URL:     resolvedURL,
+			Name:    ref.Filename,
+			Caption: ref.Label,
+			Bytes:   v.cachedBytesFor(ref.CacheKey, ref.URL),
+		})
+		cards = append(cards, cardState{ref: ref, bmp: bmp, loading: loading})
+	}
+	if len(cards) == 0 {
+		return
+	}
+
+	stageBg := ui.Hex("#F5F6F8")
+	cardShadow := ui.RGBA(15, 23, 42, 0.06)
+	if p.Dark {
+		stageBg = ui.Hex("#15171C")
+		cardShadow = ui.RGBA(0, 0, 0, 0.32)
+	}
+
+	ui.Row(c.Key("inline-img-gallery-"+msgID)).
+		WidthPercent(100).
+		Wrap().
+		Gap(10).
+		PaddingTop(4).
+		Children(func() {
+			for idx, item := range cards {
+				idx := idx
+				item := item
+				ref := item.ref
+
+				card := ui.Column(c.Key(fmt.Sprintf("inline-img-card-%s-%d", msgID, idx))).
+					Width(260).
+					Radius(10).
+					Background(p.CardBg).
+					Border(1, p.Border).
+					Shadow(0, 1, 4, 0, cardShadow).
+					Clip().
+					Shrink(0)
+				if card.Hovered() {
+					card.Border(1, p.Blue.Alpha(0.55))
+				}
+
+				card.Children(func() {
+					// Top preview thumbnail stage (260x160 container -> 244x144 Contain inside padded neutral stage, 1:1 Screenshot 2).
+					thumb := ui.Box(c).
+						Key(fmt.Sprintf("inline-img-thumb-%s-%d", msgID, idx)).
+						Size(260, 160).
+						Padding(8).
+						Background(stageBg).
+						Center().
+						Cursor(ui.CursorPointer).
+						Tooltip("点击放大查看：" + ref.Label).
+						Label("查看图片 " + ref.Filename)
+					thumb.Children(func() {
+						if item.bmp != nil {
+							ui.Image(c, item.bmp).Size(244, 144).Fit(ui.Contain).Radius(5)
+						} else if item.loading {
+							ui.Column(c).Center().Gap(6).Children(func() {
+								theme.LiveSpinner(c, p, 18)
+								ui.Text(c, "加载预览…").FontSize(11).TextColor(p.Subtle).SingleLine()
+							})
+						} else {
+							svgIcon(c, "image", 24, p.Subtle)
+						}
+					})
+					if thumb.Clicked() {
+						// Refresh cached bytes for all gallery items right before opening Lightbox.
+						for gi := range gallery {
+							if len(gallery[gi].Bytes) == 0 && gi < len(cards) {
+								gallery[gi].Bytes = v.cachedBytesFor(cards[gi].ref.CacheKey, cards[gi].ref.URL)
+							}
+						}
+						if v.cb.OnOpenLightbox != nil || v.store != nil {
+							v.openLightbox(gallery, idx)
+						} else if ref.FullPath != "" {
+							v.openSidecarFile(ref.FullPath)
+						}
+					}
+
+					// Bottom crisp footer bar: filename on left + download/open icon button on right.
+					ui.Row(c).
+						WidthPercent(100).
+						Height(34).
+						Padding(0, 8, 0, 10).
+						Gap(6).
+						AlignItems(ui.Center).
+						Background(p.CardBg).
+						BorderWidth(1, 0, 0, 0).
+						BorderColor(p.Border).
+						Children(func() {
+							captionBtn := ui.Row(c).
+								Grow(1).
+								MinWidth(0).
+								Height(24).
+								AlignItems(ui.Center).
+								Cursor(ui.CursorPointer).
+								Tooltip(ref.FullPath)
+							captionBtn.Children(func() {
+								ui.Text(c, ref.Label).
+									FontSize(11.5).
+									FontWeight(500).
+									TextColor(p.Ink).
+									SingleLine().
+									Ellipsis("…").
+									Grow(1).
+									MinWidth(0)
+							})
+							if captionBtn.Clicked() {
+								if ref.FullPath != "" {
+									v.openSidecarFile(ref.FullPath)
+								} else {
+									v.openLightbox(gallery, idx)
+								}
+							}
+
+							dlBtn := ui.Box(c).
+								Key(fmt.Sprintf("inline-img-dl-%s-%d", msgID, idx)).
+								Size(24, 24).
+								Radius(6).
+								Center().
+								Cursor(ui.CursorPointer).
+								Tooltip("下载 / 打开 " + ref.Filename).
+								Label("下载 " + ref.Filename).
+								Shrink(0)
+							if dlBtn.Hovered() {
+								dlBtn.Background(p.BlueSoft)
+							}
+							dlBtn.Children(func() {
+								icCol := p.Muted
+								if dlBtn.Hovered() {
+									icCol = p.Blue
+								}
+								svgIcon(c, "download", 13.5, icCol)
+							})
+							if dlBtn.Clicked() {
+								raw := v.cachedBytesFor(ref.CacheKey, ref.URL)
+								if len(raw) > 0 {
+									go v.saveOrOpenImage(ref.Filename, ref.FullPath, raw)
+								} else if ref.FullPath != "" {
+									v.openSidecarFile(ref.FullPath)
+								} else if ref.URL != "" {
+									go func(u string) {
+										_ = mygo.Shell.OpenExternal(u)
+									}(ref.URL)
+								}
+							}
+						})
+				})
+			}
+		})
+}

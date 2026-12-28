@@ -1,0 +1,1220 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"mime/multipart"
+	"net/http"
+	"net/url"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+var commandSeq atomic.Uint64
+
+// APIError represents an HTTP >= 400 error returned by the Astrorder server.
+type APIError struct {
+	Status  int
+	Detail  string
+	RawBody []byte
+}
+
+func (e *APIError) Error() string {
+	if e.Detail == "" {
+		return fmt.Sprintf("HTTP %d", e.Status)
+	}
+	return fmt.Sprintf("HTTP %d: %s", e.Status, e.Detail)
+}
+
+// Client is a concurrency-safe REST & real-time client for Astrorder app-server-go.
+type Client struct {
+	mu      sync.RWMutex
+	baseURL string
+	token   string
+	http    *http.Client
+}
+
+// NewClient constructs a Client from Config using the platform-appropriate HTTP transport.
+func NewClient(cfg Config) *Client {
+	return &Client{
+		baseURL: strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/"),
+		token:   strings.TrimSpace(cfg.Token),
+		http:    defaultHTTPClient(),
+	}
+}
+
+// NewClientWithHTTP constructs a Client using a custom *http.Client (primarily for tests).
+func NewClientWithHTTP(baseURL, token string, httpClient *http.Client) *Client {
+	if httpClient == nil {
+		httpClient = defaultHTTPClient()
+	}
+	return &Client{
+		baseURL: strings.TrimRight(strings.TrimSpace(baseURL), "/"),
+		token:   strings.TrimSpace(token),
+		http:    httpClient,
+	}
+}
+
+// SetEndpoint updates the backend URL and auth token atomically.
+func (c *Client) SetEndpoint(baseURL, token string) {
+	c.mu.Lock()
+	c.baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	c.token = strings.TrimSpace(token)
+	c.mu.Unlock()
+}
+
+// Endpoint returns the current configured base URL and bearer token.
+func (c *Client) Endpoint() (baseURL, token string) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.baseURL, c.token
+}
+
+// ResolveURL resolves a backend-relative path (such as /api/v1/attachments/...) against BaseURL.
+func (c *Client) ResolveURL(rel string) string {
+	rel = strings.TrimSpace(rel)
+	if rel == "" {
+		return ""
+	}
+	lower := strings.ToLower(rel)
+	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
+		return rel
+	}
+	if !strings.HasPrefix(rel, "/") {
+		rel = "/" + rel
+	}
+	base, _ := c.Endpoint()
+	return base + rel
+}
+
+func (c *Client) originFor(base string) string {
+	u, err := url.Parse(base)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return ""
+	}
+	return u.Scheme + "://" + u.Host
+}
+
+func (c *Client) doRaw(ctx context.Context, method, pathStr string, body io.Reader, contentType string, maxBytes int64) ([]byte, http.Header, error) {
+	base, tok := c.Endpoint()
+	if base == "" && !allowRelativeBaseURL {
+		return nil, nil, fmt.Errorf("api: backend URL not configured")
+	}
+	target := pathStr
+	if !strings.HasPrefix(strings.ToLower(pathStr), "http://") && !strings.HasPrefix(strings.ToLower(pathStr), "https://") {
+		if !strings.HasPrefix(pathStr, "/") {
+			pathStr = "/" + pathStr
+		}
+		target = base + pathStr
+	}
+
+	req, err := http.NewRequestWithContext(ctx, method, target, body)
+	if err != nil {
+		return nil, nil, err
+	}
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
+	}
+	if origin := c.originFor(base); origin != "" {
+		req.Header.Set("Origin", origin)
+	}
+	if tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
+
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer resp.Body.Close()
+
+	if maxBytes <= 0 {
+		maxBytes = 24 << 20
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes))
+	if err != nil {
+		return nil, resp.Header, err
+	}
+	if resp.StatusCode >= 400 {
+		return nil, resp.Header, parseAPIError(resp.StatusCode, resp.Status, raw)
+	}
+	return raw, resp.Header, nil
+}
+
+func (c *Client) doJSON(ctx context.Context, method, pathStr string, payload any, out any) error {
+	var body io.Reader
+	contentType := ""
+	if payload != nil {
+		encoded, err := json.Marshal(payload)
+		if err != nil {
+			return err
+		}
+		body = bytes.NewReader(encoded)
+		contentType = "application/json"
+	}
+	raw, _, err := c.doRaw(ctx, method, pathStr, body, contentType, 24<<20)
+	if err != nil {
+		return err
+	}
+	if out != nil && len(bytes.TrimSpace(raw)) > 0 {
+		return json.Unmarshal(raw, out)
+	}
+	return nil
+}
+
+func parseAPIError(status int, statusText string, raw []byte) *APIError {
+	var parsed struct {
+		Detail  string `json:"detail"`
+		Error   string `json:"error"`
+		Message string `json:"message"`
+	}
+	_ = json.Unmarshal(raw, &parsed)
+	detail := firstNonEmpty(parsed.Detail, parsed.Error, parsed.Message)
+	if detail == "" {
+		detail = strings.TrimSpace(string(raw))
+		if len(detail) > 200 {
+			detail = detail[:200]
+		}
+	}
+	if detail == "" {
+		detail = statusText
+	}
+	return &APIError{Status: status, Detail: detail, RawBody: append([]byte(nil), raw...)}
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if s := strings.TrimSpace(v); s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+func newCommandID() string {
+	return fmt.Sprintf("mygo-%d-%d", time.Now().UnixNano(), commandSeq.Add(1))
+}
+
+// --- Core Health & Bootstrap ---
+
+// Health checks GET /api/v1/health.
+func (c *Client) Health(ctx context.Context) (HealthInfo, error) {
+	var res HealthInfo
+	err := c.doJSON(ctx, http.MethodGet, "/api/v1/health", nil, &res)
+	return res, err
+}
+
+// Bootstrap fetches the initial workspace snapshot from GET /api/v1/bootstrap.
+func (c *Client) Bootstrap(ctx context.Context) (BootstrapPayload, error) {
+	var res BootstrapPayload
+	err := c.doJSON(ctx, http.MethodGet, "/api/v1/bootstrap", nil, &res)
+	return res, err
+}
+
+// --- Preferences & Projects ---
+
+// GetPreferences fetches GET /api/v1/preferences.
+func (c *Client) GetPreferences(ctx context.Context) (WorkspacePreferences, error) {
+	var res WorkspacePreferences
+	err := c.doJSON(ctx, http.MethodGet, "/api/v1/preferences", nil, &res)
+	return res, err
+}
+
+// UpdatePreferences applies a partial patch via PATCH /api/v1/preferences.
+func (c *Client) UpdatePreferences(ctx context.Context, patch PreferencePatch) (WorkspacePreferences, error) {
+	var res WorkspacePreferences
+	err := c.doJSON(ctx, http.MethodPatch, "/api/v1/preferences", patch, &res)
+	return res, err
+}
+
+// ListProjects returns projects from GET /api/v1/bootstrap.
+func (c *Client) ListProjects(ctx context.Context) ([]Project, error) {
+	b, err := c.Bootstrap(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return b.Projects, nil
+}
+
+// CreateProject registers a workspace project via POST /api/v1/projects.
+func (c *Client) CreateProject(ctx context.Context, req CreateProjectRequest) (Project, error) {
+	var res struct {
+		Project Project `json:"project"`
+	}
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/projects", req, &res)
+	return res.Project, err
+}
+
+// RenameProject renames a project via POST /api/v1/projects/rename.
+func (c *Client) RenameProject(ctx context.Context, req RenameProjectRequest) (Project, error) {
+	var res struct {
+		OK      bool    `json:"ok"`
+		Project Project `json:"project"`
+	}
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/projects/rename", req, &res)
+	return res.Project, err
+}
+
+// DeleteProject removes a project via POST /api/v1/projects/delete.
+func (c *Client) DeleteProject(ctx context.Context, req DeleteProjectRequest) error {
+	return c.doJSON(ctx, http.MethodPost, "/api/v1/projects/delete", req, nil)
+}
+
+// UpdateProjectAppearance updates a project's custom icon/color via PATCH /api/v1/preferences.
+// Pass nil appearance to reset to default.
+func (c *Client) UpdateProjectAppearance(ctx context.Context, projectKey string, appearance *ProjectAppearance) (WorkspacePreferences, error) {
+	return c.UpdatePreferences(ctx, PreferencePatch{
+		Appearance: map[string]*ProjectAppearance{
+			projectKey: appearance,
+		},
+	})
+}
+
+// --- Sessions ---
+
+// ListSessions lists sessions via GET /api/v1/sessions (optionally filtered by agentID).
+func (c *Client) ListSessions(ctx context.Context, agentID string) ([]Session, error) {
+	pathStr := "/api/v1/sessions"
+	if strings.TrimSpace(agentID) != "" {
+		pathStr += "?agent_id=" + url.QueryEscape(agentID)
+	}
+	var res struct {
+		Items []Session `json:"items"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, pathStr, nil, &res); err != nil {
+		return nil, err
+	}
+	return res.Items, nil
+}
+
+// CreateSession creates a new session via POST /api/v1/sessions.
+func (c *Client) CreateSession(ctx context.Context, req CreateSessionRequest) (Session, error) {
+	var res Session
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/sessions", req, &res)
+	return res, err
+}
+
+// UpdateSession updates a session's title, workspace, or status via PATCH /api/v1/sessions/{id}.
+func (c *Client) UpdateSession(ctx context.Context, sessionID string, req UpdateSessionRequest) (Session, error) {
+	var res Session
+	err := c.doJSON(ctx, http.MethodPatch, "/api/v1/sessions/"+url.PathEscape(sessionID), req, &res)
+	return res, err
+}
+
+// RenameSession updates a session's title via PATCH /api/v1/sessions/{id}.
+func (c *Client) RenameSession(ctx context.Context, sessionID, agentID, title string) (Session, error) {
+	return c.UpdateSession(ctx, sessionID, UpdateSessionRequest{
+		AgentID: agentID,
+		Title:   &title,
+	})
+}
+
+// PinSession pins or unpins a session via PATCH /api/v1/preferences.
+func (c *Client) PinSession(ctx context.Context, agentID, sessionID string, pinned bool) (WorkspacePreferences, error) {
+	return c.UpdatePreferences(ctx, PreferencePatch{
+		SessionPins: map[string]bool{
+			ScopeKey(agentID, sessionID): pinned,
+		},
+	})
+}
+
+// ArchiveSession archives or unarchives a session via POST /api/v1/sessions/{id}/archive or /unarchive.
+func (c *Client) ArchiveSession(ctx context.Context, sessionID, agentID string, archived bool) (Session, error) {
+	suffix := "/archive"
+	if !archived {
+		suffix = "/unarchive"
+	}
+	pathStr := "/api/v1/sessions/" + url.PathEscape(sessionID) + suffix + "?agent_id=" + url.QueryEscape(agentID)
+	var res struct {
+		OK      bool    `json:"ok"`
+		Session Session `json:"session"`
+	}
+	err := c.doJSON(ctx, http.MethodPost, pathStr, map[string]any{"agent_id": agentID}, &res)
+	return res.Session, err
+}
+
+// SyncSession forces a live history/status sync via POST /api/v1/sessions/{id}/sync.
+func (c *Client) SyncSession(ctx context.Context, sessionID, agentID string) (Session, error) {
+	pathStr := "/api/v1/sessions/" + url.PathEscape(sessionID) + "/sync?agent_id=" + url.QueryEscape(agentID)
+	var res Session
+	err := c.doJSON(ctx, http.MethodPost, pathStr, nil, &res)
+	return res, err
+}
+
+// DeleteSession deletes a session via DELETE /api/v1/sessions/{id}.
+func (c *Client) DeleteSession(ctx context.Context, sessionID, agentID string, opts DeleteSessionOptions) error {
+	q := url.Values{}
+	q.Set("agent_id", agentID)
+	if opts.RemoveWorktree {
+		q.Set("remove_worktree", "1")
+	}
+	if opts.DeleteWorktreeBranch {
+		q.Set("delete_worktree_branch", "1")
+	}
+	if opts.ForceRemoveWorktree {
+		q.Set("force_remove_worktree", "1")
+	}
+	return c.doJSON(ctx, http.MethodDelete, "/api/v1/sessions/"+url.PathEscape(sessionID)+"?"+q.Encode(), nil, nil)
+}
+
+// GetReadMarkers fetches GET /api/v1/sessions/read-markers.
+func (c *Client) GetReadMarkers(ctx context.Context) (map[string]SessionReadMarker, error) {
+	var res struct {
+		Markers map[string]SessionReadMarker `json:"markers"`
+	}
+	err := c.doJSON(ctx, http.MethodGet, "/api/v1/sessions/read-markers", nil, &res)
+	return res.Markers, err
+}
+
+// MarkSessionRead persists a single session's read marker via POST /api/v1/sessions/read-markers.
+func (c *Client) MarkSessionRead(ctx context.Context, sessionKey string, marker SessionReadMarker) (map[string]SessionReadMarker, error) {
+	return c.MarkAllSessionsRead(ctx, map[string]SessionReadMarker{sessionKey: marker})
+}
+
+// MarkAllSessionsRead persists read markers for multiple sessions via POST /api/v1/sessions/read-markers.
+func (c *Client) MarkAllSessionsRead(ctx context.Context, markers map[string]SessionReadMarker) (map[string]SessionReadMarker, error) {
+	var res struct {
+		Markers map[string]SessionReadMarker `json:"markers"`
+	}
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/sessions/read-markers", map[string]any{"markers": markers}, &res)
+	return res.Markers, err
+}
+
+// GetSessionUsage fetches token/context usage via GET /api/v1/sessions/{id}/usage.
+func (c *Client) GetSessionUsage(ctx context.Context, sessionID, agentID string) (SessionUsage, error) {
+	pathStr := "/api/v1/sessions/" + url.PathEscape(sessionID) + "/usage"
+	if agentID != "" {
+		pathStr += "?agent_id=" + url.QueryEscape(agentID)
+	}
+	var res SessionUsage
+	err := c.doJSON(ctx, http.MethodGet, pathStr, nil, &res)
+	return res, err
+}
+
+// GetSessionApprovalMode fetches GET /api/v1/sessions/{id}/approval-mode.
+func (c *Client) GetSessionApprovalMode(ctx context.Context, sessionID, agentID string) (string, error) {
+	var res struct {
+		Mode string `json:"mode"`
+	}
+	err := c.doJSON(ctx, http.MethodGet, "/api/v1/sessions/"+url.PathEscape(sessionID)+"/approval-mode?agent_id="+url.QueryEscape(agentID), nil, &res)
+	return res.Mode, err
+}
+
+// SetSessionApprovalMode updates the approval mode via POST /api/v1/sessions/{id}/approval-mode.
+func (c *Client) SetSessionApprovalMode(ctx context.Context, sessionID, agentID, mode string) error {
+	return c.doJSON(ctx, http.MethodPost, "/api/v1/sessions/"+url.PathEscape(sessionID)+"/approval-mode", map[string]any{
+		"agent_id": agentID,
+		"mode":     mode,
+	}, nil)
+}
+
+// SetSessionGoal sets a long-running goal objective via PUT /api/v1/sessions/{id}/goal.
+func (c *Client) SetSessionGoal(ctx context.Context, sessionID, agentID, objective string) error {
+	pathStr := "/api/v1/sessions/" + url.PathEscape(sessionID) + "/goal?agent_id=" + url.QueryEscape(agentID)
+	return c.doJSON(ctx, http.MethodPut, pathStr, map[string]any{"objective": objective}, nil)
+}
+
+// SetSessionGoalStatus pauses or resumes a session goal via PUT /api/v1/sessions/{id}/goal.
+func (c *Client) SetSessionGoalStatus(ctx context.Context, sessionID, agentID, status string) error {
+	pathStr := "/api/v1/sessions/" + url.PathEscape(sessionID) + "/goal?agent_id=" + url.QueryEscape(agentID)
+	return c.doJSON(ctx, http.MethodPut, pathStr, map[string]any{"status": status}, nil)
+}
+
+// ClearSessionGoal clears the session goal via DELETE /api/v1/sessions/{id}/goal.
+func (c *Client) ClearSessionGoal(ctx context.Context, sessionID, agentID string) error {
+	pathStr := "/api/v1/sessions/" + url.PathEscape(sessionID) + "/goal?agent_id=" + url.QueryEscape(agentID)
+	return c.doJSON(ctx, http.MethodDelete, pathStr, nil, nil)
+}
+
+// GetSessionSwarm fetches swarm status via GET /api/v1/sessions/{id}/swarm.
+func (c *Client) GetSessionSwarm(ctx context.Context, sessionID, agentID string) (SessionSwarm, error) {
+	pathStr := "/api/v1/sessions/" + url.PathEscape(sessionID) + "/swarm?agent_id=" + url.QueryEscape(agentID)
+	var res SessionSwarm
+	err := c.doJSON(ctx, http.MethodGet, pathStr, nil, &res)
+	return res, err
+}
+
+// --- Messages & Commands ---
+
+// ListMessages lists session messages with cursor pagination via GET /api/v1/sessions/{id}/messages.
+func (c *Client) ListMessages(ctx context.Context, sessionID, agentID, before string, limit int) ([]Message, string, error) {
+	q := url.Values{}
+	if agentID != "" {
+		q.Set("agent_id", agentID)
+	}
+	if limit > 0 {
+		q.Set("limit", strconv.Itoa(limit))
+	}
+	if before != "" {
+		q.Set("before", before)
+	}
+	pathStr := "/api/v1/sessions/" + url.PathEscape(sessionID) + "/messages"
+	if enc := q.Encode(); enc != "" {
+		pathStr += "?" + enc
+	}
+	var res struct {
+		Items      []Message `json:"items"`
+		Messages   []Message `json:"messages"`
+		NextCursor string    `json:"next_cursor"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, pathStr, nil, &res); err != nil {
+		return nil, "", err
+	}
+	items := res.Items
+	if len(items) == 0 {
+		items = res.Messages
+	}
+	return items, res.NextCursor, nil
+}
+
+// CreateCommand submits a command to POST /api/v1/commands.
+func (c *Client) CreateCommand(ctx context.Context, payload CommandPayload) (Command, error) {
+	if strings.TrimSpace(payload.ID) == "" {
+		payload.ID = newCommandID()
+	}
+	if payload.AttachmentIDs == nil {
+		payload.AttachmentIDs = []string{}
+	}
+	var res Command
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/commands", payload, &res)
+	return res, err
+}
+
+// SendMessage sends (or enqueues) a message with optional pre-send model/effort/worktree/skills configuration.
+func (c *Client) SendMessage(ctx context.Context, req SendMessageRequest) (Command, error) {
+	if req.WorktreePath != "" {
+		if _, err := c.SwitchWorktree(ctx, req.SessionID, req.AgentID, req.WorktreePath); err != nil {
+			return Command{}, err
+		}
+	}
+	if req.Model != "" && req.Provider != "" {
+		if _, err := c.SetSessionModel(ctx, req.SessionID, req.AgentID, req.Provider, req.Model); err != nil {
+			return Command{}, err
+		}
+	}
+	if req.Effort != "" {
+		if err := c.SetSessionReasoning(ctx, req.SessionID, req.AgentID, req.Effort); err != nil {
+			return Command{}, err
+		}
+	}
+	text := req.Text
+	if len(req.Skills) > 0 {
+		var prefixes []string
+		for _, sk := range req.Skills {
+			sk = strings.TrimSpace(sk)
+			if sk == "" {
+				continue
+			}
+			token := sk
+			if !strings.HasPrefix(token, "/") && !strings.HasPrefix(token, "@") {
+				token = "/" + token
+			}
+			if !strings.Contains(text, token) {
+				prefixes = append(prefixes, token)
+			}
+		}
+		if len(prefixes) > 0 {
+			if strings.TrimSpace(text) == "" {
+				text = strings.Join(prefixes, " ")
+			} else {
+				text = strings.Join(prefixes, " ") + " " + text
+			}
+		}
+	}
+	action := "send"
+	if req.Enqueue {
+		action = "enqueue"
+	}
+	return c.CreateCommand(ctx, CommandPayload{
+		ID:            req.CommandID,
+		AgentID:       req.AgentID,
+		SessionID:     req.SessionID,
+		Action:        action,
+		Text:          text,
+		AttachmentIDs: req.AttachmentIDs,
+	})
+}
+
+// QueueMessage enqueues a message while the session is busy.
+func (c *Client) QueueMessage(ctx context.Context, sessionID, agentID, text string, attachmentIDs []string) (Command, error) {
+	return c.CreateCommand(ctx, CommandPayload{
+		AgentID:       agentID,
+		SessionID:     sessionID,
+		Action:        "enqueue",
+		Text:          text,
+		AttachmentIDs: attachmentIDs,
+	})
+}
+
+// StopSession stops the active turn in a session via POST /api/v1/commands (action:"stop").
+func (c *Client) StopSession(ctx context.Context, sessionID, agentID string) (Command, error) {
+	return c.CreateCommand(ctx, CommandPayload{
+		AgentID:   agentID,
+		SessionID: sessionID,
+		Action:    "stop",
+	})
+}
+
+// CancelCommand deletes a queued command via DELETE /api/v1/commands/{id}.
+func (c *Client) CancelCommand(ctx context.Context, commandID, sessionID, agentID string) error {
+	q := url.Values{}
+	q.Set("agent_id", agentID)
+	q.Set("session_id", sessionID)
+	return c.doJSON(ctx, http.MethodDelete, "/api/v1/commands/"+url.PathEscape(commandID)+"?"+q.Encode(), nil, nil)
+}
+
+// SendQueuedCommand immediately promotes and sends a queued command via POST /api/v1/commands/{id}/send.
+func (c *Client) SendQueuedCommand(ctx context.Context, commandID, sessionID, agentID string) (Command, error) {
+	var res Command
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/commands/"+url.PathEscape(commandID)+"/send", map[string]any{
+		"agent_id":   agentID,
+		"session_id": sessionID,
+	}, &res)
+	return res, err
+}
+
+// EditQueuedCommand edits a queued command's text via PATCH /api/v1/commands/{id}.
+func (c *Client) EditQueuedCommand(ctx context.Context, commandID, sessionID, agentID, text string) (Command, error) {
+	var res Command
+	err := c.doJSON(ctx, http.MethodPatch, "/api/v1/commands/"+url.PathEscape(commandID), map[string]any{
+		"agent_id":   agentID,
+		"session_id": sessionID,
+		"text":       text,
+	}, &res)
+	return res, err
+}
+
+// Approve approves a pending approval request via POST /api/v1/commands (action:"approve").
+func (c *Client) Approve(ctx context.Context, sessionID, agentID, targetID string) (Command, error) {
+	var tid *string
+	if strings.TrimSpace(targetID) != "" {
+		t := strings.TrimSpace(targetID)
+		tid = &t
+	}
+	return c.CreateCommand(ctx, CommandPayload{
+		AgentID:   agentID,
+		SessionID: sessionID,
+		Action:    "approve",
+		TargetID:  tid,
+	})
+}
+
+// Reject rejects/cancels a pending approval request via POST /api/v1/commands (action:"cancel").
+func (c *Client) Reject(ctx context.Context, sessionID, agentID, targetID string) (Command, error) {
+	var tid *string
+	if strings.TrimSpace(targetID) != "" {
+		t := strings.TrimSpace(targetID)
+		tid = &t
+	}
+	return c.CreateCommand(ctx, CommandPayload{
+		AgentID:   agentID,
+		SessionID: sessionID,
+		Action:    "cancel",
+		TargetID:  tid,
+	})
+}
+
+// ListCommands fetches queued/recent commands via GET /api/v1/sessions/{id}/commands.
+func (c *Client) ListCommands(ctx context.Context, sessionID, agentID string) ([]Command, error) {
+	var res struct {
+		Items []Command `json:"items"`
+	}
+	err := c.doJSON(ctx, http.MethodGet, "/api/v1/sessions/"+url.PathEscape(sessionID)+"/commands?agent_id="+url.QueryEscape(agentID), nil, &res)
+	return res.Items, err
+}
+
+// ListTasks fetches session tasks via GET /api/v1/sessions/{id}/tasks.
+func (c *Client) ListTasks(ctx context.Context, sessionID, agentID string) ([]Task, error) {
+	var res struct {
+		Items []Task `json:"items"`
+	}
+	err := c.doJSON(ctx, http.MethodGet, "/api/v1/sessions/"+url.PathEscape(sessionID)+"/tasks?agent_id="+url.QueryEscape(agentID), nil, &res)
+	return res.Items, err
+}
+
+// --- Models & Antigravity Quota ---
+
+// ListSessionModels fetches available model choices from GET /api/v1/sessions/{id}/models.
+func (c *Client) ListSessionModels(ctx context.Context, sessionID, agentID string) ([]ModelChoice, error) {
+	var res struct {
+		Items  []ModelChoice `json:"items"`
+		Models []ModelChoice `json:"models"`
+	}
+	err := c.doJSON(ctx, http.MethodGet, "/api/v1/sessions/"+url.PathEscape(sessionID)+"/models?agent_id="+url.QueryEscape(agentID), nil, &res)
+	if err != nil {
+		return nil, err
+	}
+	if len(res.Items) > 0 {
+		return res.Items, nil
+	}
+	return res.Models, nil
+}
+
+// GetSessionModel fetches the active model binding from GET /api/v1/sessions/{id}/model.
+func (c *Client) GetSessionModel(ctx context.Context, sessionID, agentID string) (SessionModelBinding, error) {
+	var res SessionModelBinding
+	err := c.doJSON(ctx, http.MethodGet, "/api/v1/sessions/"+url.PathEscape(sessionID)+"/model?agent_id="+url.QueryEscape(agentID), nil, &res)
+	return res, err
+}
+
+// SetSessionModel changes the session's active model via POST /api/v1/sessions/{id}/model.
+func (c *Client) SetSessionModel(ctx context.Context, sessionID, agentID, provider, model string) (SessionModelBinding, error) {
+	var res SessionModelBinding
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/sessions/"+url.PathEscape(sessionID)+"/model", map[string]any{
+		"agent_id": agentID,
+		"provider": provider,
+		"model":    model,
+	}, &res)
+	return res, err
+}
+
+// SetSessionReasoning changes the session's reasoning effort via POST /api/v1/sessions/{id}/reasoning.
+func (c *Client) SetSessionReasoning(ctx context.Context, sessionID, agentID, effort string) error {
+	return c.doJSON(ctx, http.MethodPost, "/api/v1/sessions/"+url.PathEscape(sessionID)+"/reasoning", map[string]any{
+		"agent_id": agentID,
+		"effort":   effort,
+	}, nil)
+}
+
+// ListAgyAccounts fetches saved Antigravity accounts via GET /api/v1/agy-accounts.
+func (c *Client) ListAgyAccounts(ctx context.Context) ([]AgyAccount, error) {
+	var res struct {
+		Items []AgyAccount `json:"items"`
+	}
+	err := c.doJSON(ctx, http.MethodGet, "/api/v1/agy-accounts", nil, &res)
+	return res.Items, err
+}
+
+// GetAgyQuota fetches Antigravity account quota via GET /api/v1/agy-accounts?environment_id=...&account_id=...
+func (c *Client) GetAgyQuota(ctx context.Context, environmentID, accountID string, fresh bool) (AgyQuota, error) {
+	q := url.Values{}
+	if environmentID != "" {
+		q.Set("environment_id", environmentID)
+	}
+	if accountID != "" {
+		q.Set("account_id", accountID)
+	}
+	if fresh {
+		q.Set("fresh", "1")
+	}
+	var res AgyQuota
+	err := c.doJSON(ctx, http.MethodGet, "/api/v1/agy-accounts?"+q.Encode(), nil, &res)
+	return res, err
+}
+
+// GetModelQuota fetches model quota summary via GET /api/v1/analytics/model-quota.
+func (c *Client) GetModelQuota(ctx context.Context, modelRoute, agentID string) (ModelQuotaResponse, error) {
+	q := url.Values{}
+	q.Set("model", modelRoute)
+	if agentID != "" {
+		q.Set("agent_id", agentID)
+	}
+	var res ModelQuotaResponse
+	err := c.doJSON(ctx, http.MethodGet, "/api/v1/analytics/model-quota?"+q.Encode(), nil, &res)
+	return res, err
+}
+
+// --- Draft Shelf ---
+
+// GetDraftShelf loads a project-scoped draft shelf via GET /api/v1/draft-shelf?scope=...
+func (c *Client) GetDraftShelf(ctx context.Context, scope string) (DraftShelf, error) {
+	var res DraftShelf
+	err := c.doJSON(ctx, http.MethodGet, "/api/v1/draft-shelf?scope="+url.QueryEscape(scope), nil, &res)
+	if res.Entries == nil {
+		res.Entries = []DraftShelfEntry{}
+	}
+	return res, err
+}
+
+// SaveDraftShelf persists a project-scoped draft shelf via PUT /api/v1/draft-shelf?scope=...
+// Strictly sends only {revision, entries} in the JSON body to satisfy server DisallowUnknownFields.
+func (c *Client) SaveDraftShelf(ctx context.Context, scope string, revision int64, entries []DraftShelfEntry) (DraftShelf, error) {
+	if entries == nil {
+		entries = []DraftShelfEntry{}
+	}
+	for i := range entries {
+		if entries[i].Draft.Attachments == nil {
+			entries[i].Draft.Attachments = []DraftAttachment{}
+		}
+	}
+	var res DraftShelf
+	err := c.doJSON(ctx, http.MethodPut, "/api/v1/draft-shelf?scope="+url.QueryEscape(scope), DraftShelf{
+		Revision: revision,
+		Entries:  entries,
+	}, &res)
+	if res.Entries == nil {
+		res.Entries = []DraftShelfEntry{}
+	}
+	return res, err
+}
+
+// --- Skills, Commands & Mentions ---
+
+// ListAgentCommands fetches slash commands via GET /api/v1/sessions/{id}/agent-commands.
+func (c *Client) ListAgentCommands(ctx context.Context, sessionID, agentID string) ([]AgentCommand, error) {
+	var res struct {
+		Items    []AgentCommand `json:"items"`
+		Commands []AgentCommand `json:"commands"`
+	}
+	err := c.doJSON(ctx, http.MethodGet, "/api/v1/sessions/"+url.PathEscape(sessionID)+"/agent-commands?agent_id="+url.QueryEscape(agentID), nil, &res)
+	if len(res.Items) > 0 {
+		return res.Items, err
+	}
+	return res.Commands, err
+}
+
+// ListAgentMentions fetches @ mentions via GET /api/v1/sessions/{id}/agent-mentions.
+func (c *Client) ListAgentMentions(ctx context.Context, sessionID, agentID string) ([]AgentMention, error) {
+	var res struct {
+		Items []AgentMention `json:"items"`
+	}
+	err := c.doJSON(ctx, http.MethodGet, "/api/v1/sessions/"+url.PathEscape(sessionID)+"/agent-mentions?agent_id="+url.QueryEscape(agentID), nil, &res)
+	return res.Items, err
+}
+
+// ListSessionSkills fetches available skills via GET /api/v1/skills/session.
+func (c *Client) ListSessionSkills(ctx context.Context, params SessionSkillsParams) ([]SessionSkill, error) {
+	q := url.Values{}
+	if params.AgentID != "" {
+		q.Set("agent_id", params.AgentID)
+	}
+	if params.AgentKind != "" {
+		q.Set("agent_kind", params.AgentKind)
+	}
+	if params.ConnectionID != "" {
+		q.Set("connection_id", params.ConnectionID)
+	}
+	if params.Workspace != "" {
+		q.Set("workspace", params.Workspace)
+	}
+	if params.Refresh {
+		q.Set("refresh", "1")
+	}
+	pathStr := "/api/v1/skills/session"
+	if enc := q.Encode(); enc != "" {
+		pathStr += "?" + enc
+	}
+	var res struct {
+		Items []SessionSkill `json:"items"`
+	}
+	err := c.doJSON(ctx, http.MethodGet, pathStr, nil, &res)
+	return res.Items, err
+}
+
+// --- Git & Worktrees ---
+
+// GetGitStatus fetches git working-tree status via GET /api/v1/git/status.
+func (c *Client) GetGitStatus(ctx context.Context, workspace, sessionID, connectionID string, refresh bool) (GitStatus, error) {
+	q := url.Values{}
+	if workspace != "" {
+		q.Set("workspace", workspace)
+	}
+	if sessionID != "" {
+		q.Set("session_id", sessionID)
+	}
+	if connectionID != "" {
+		q.Set("connection_id", connectionID)
+	}
+	if refresh {
+		q.Set("refresh", "1")
+	}
+	var res GitStatus
+	err := c.doJSON(ctx, http.MethodGet, "/api/v1/git/status?"+q.Encode(), nil, &res)
+	return res, err
+}
+
+// GetGitDiff fetches unified diff text via GET /api/v1/git/diff-raw (plain text response).
+func (c *Client) GetGitDiff(ctx context.Context, workspace, filePath, sessionID, connectionID, baseBranch string) (string, error) {
+	q := url.Values{}
+	if workspace != "" {
+		q.Set("workspace", workspace)
+	}
+	if filePath != "" {
+		q.Set("path", filePath)
+	}
+	if sessionID != "" {
+		q.Set("session_id", sessionID)
+	}
+	if connectionID != "" {
+		q.Set("connection_id", connectionID)
+	}
+	if baseBranch != "" {
+		q.Set("base_branch", baseBranch)
+	}
+	raw, _, err := c.doRaw(ctx, http.MethodGet, "/api/v1/git/diff-raw?"+q.Encode(), nil, "", 8<<20)
+	if err != nil {
+		return "", err
+	}
+	return string(raw), nil
+}
+
+// SwitchGitBranch switches or creates a git branch via POST /api/v1/git/branch.
+func (c *Client) SwitchGitBranch(ctx context.Context, workspace, sessionID, connectionID, branch string, create bool) error {
+	return c.doJSON(ctx, http.MethodPost, "/api/v1/git/branch", map[string]any{
+		"workspace":     workspace,
+		"session_id":    sessionID,
+		"connection_id": connectionID,
+		"branch":        branch,
+		"create":        create,
+	}, nil)
+}
+
+// ListGitWorktrees lists git worktrees via GET /api/v1/git/worktrees.
+func (c *Client) ListGitWorktrees(ctx context.Context, workspace, sessionID, connectionID string) (GitWorktreesResponse, error) {
+	q := url.Values{}
+	if workspace != "" {
+		q.Set("workspace", workspace)
+	}
+	if sessionID != "" {
+		q.Set("session_id", sessionID)
+	}
+	if connectionID != "" {
+		q.Set("connection_id", connectionID)
+	}
+	var res GitWorktreesResponse
+	err := c.doJSON(ctx, http.MethodGet, "/api/v1/git/worktrees?"+q.Encode(), nil, &res)
+	return res, err
+}
+
+// CreateGitWorktree creates a git worktree via POST /api/v1/git/worktrees.
+func (c *Client) CreateGitWorktree(ctx context.Context, req CreateWorktreeRequest) (GitWorktreeAddResult, error) {
+	var res GitWorktreeAddResult
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/git/worktrees", req, &res)
+	return res, err
+}
+
+// SwitchWorktree binds a session to a different worktree path via PATCH /api/v1/sessions/{id}.
+func (c *Client) SwitchWorktree(ctx context.Context, sessionID, agentID, worktreePath string) (Session, error) {
+	return c.UpdateSession(ctx, sessionID, UpdateSessionRequest{
+		AgentID:   agentID,
+		Workspace: &worktreePath,
+	})
+}
+
+// --- Files ---
+
+// GetFileTree lists workspace files via GET /api/v1/files/tree.
+func (c *Client) GetFileTree(ctx context.Context, workspace, dir, sessionID, connectionID string, depth int) (FileTree, error) {
+	q := url.Values{}
+	targetPath := dir
+	if targetPath == "" {
+		targetPath = workspace
+	}
+	if targetPath != "" {
+		q.Set("path", targetPath)
+	}
+	if sessionID != "" {
+		q.Set("session_id", sessionID)
+	}
+	if connectionID != "" {
+		q.Set("connection_id", connectionID)
+	}
+	if depth > 0 {
+		q.Set("depth", strconv.Itoa(depth))
+	}
+	var res FileTree
+	err := c.doJSON(ctx, http.MethodGet, "/api/v1/files/tree?"+q.Encode(), nil, &res)
+	return res, err
+}
+
+// ReadFile reads raw UTF-8 text from GET /api/v1/files/raw (capped at 512 KB for UI preview).
+func (c *Client) ReadFile(ctx context.Context, fullPath, sessionID, connectionID string) (string, error) {
+	raw, _, err := c.ReadFileBytes(ctx, fullPath, sessionID, connectionID, 512*1024)
+	if err != nil {
+		return "", err
+	}
+	return string(raw), nil
+}
+
+// ReadFileBytes reads raw file bytes (e.g. PNG/JPEG/WebP images or files) from GET /api/v1/files/raw.
+// When maxBytes <= 0 it defaults to 12 MB.
+func (c *Client) ReadFileBytes(ctx context.Context, fullPath, sessionID, connectionID string, maxBytes int64) ([]byte, string, error) {
+	if maxBytes <= 0 {
+		maxBytes = 12 * 1024 * 1024
+	}
+	q := url.Values{}
+	q.Set("path", fullPath)
+	if sessionID != "" {
+		q.Set("session_id", sessionID)
+	}
+	if connectionID != "" {
+		q.Set("connection_id", connectionID)
+	}
+	raw, hdr, err := c.doRaw(ctx, http.MethodGet, "/api/v1/files/raw?"+q.Encode(), nil, "", maxBytes)
+	var ct string
+	if hdr != nil {
+		ct = hdr.Get("Content-Type")
+	}
+	return raw, ct, err
+}
+
+// WriteFile atomically writes UTF-8 text via POST /api/v1/system/write-file.
+func (c *Client) WriteFile(ctx context.Context, path, content, sessionID, connectionID string) error {
+	payload := struct {
+		Path         string `json:"path"`
+		Content      string `json:"content"`
+		SessionID    string `json:"session_id,omitempty"`
+		ConnectionID string `json:"connection_id,omitempty"`
+	}{
+		Path:         path,
+		Content:      content,
+		SessionID:    strings.TrimSpace(sessionID),
+		ConnectionID: strings.TrimSpace(connectionID),
+	}
+	return c.doJSON(ctx, http.MethodPost, "/api/v1/system/write-file", payload, nil)
+}
+
+// SearchFiles searches workspace files via GET /api/v1/files/search.
+func (c *Client) SearchFiles(ctx context.Context, query, sessionID, connectionID string, limit int) ([]FileTreeEntry, error) {
+	q := url.Values{}
+	if query != "" {
+		q.Set("q", query)
+	}
+	if sessionID != "" {
+		q.Set("session_id", sessionID)
+	}
+	if connectionID != "" {
+		q.Set("connection_id", connectionID)
+	}
+	if limit > 0 {
+		q.Set("limit", strconv.Itoa(limit))
+	}
+	var res struct {
+		Items []FileTreeEntry `json:"items"`
+	}
+	err := c.doJSON(ctx, http.MethodGet, "/api/v1/files/search?"+q.Encode(), nil, &res)
+	return res.Items, err
+}
+
+// --- Attachments ---
+
+// UploadAttachment uploads binary bytes as multipart form-data to POST /api/v1/attachments.
+func (c *Client) UploadAttachment(ctx context.Context, name, mediaType string, data []byte) (Attachment, error) {
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	if strings.TrimSpace(name) == "" {
+		name = "clipboard.png"
+	}
+	fw, err := mw.CreateFormFile("file", filepath.Base(name))
+	if err != nil {
+		return Attachment{}, err
+	}
+	if _, err := fw.Write(data); err != nil {
+		return Attachment{}, err
+	}
+	if err := mw.Close(); err != nil {
+		return Attachment{}, err
+	}
+	raw, _, err := c.doRaw(ctx, http.MethodPost, "/api/v1/attachments", &buf, mw.FormDataContentType(), 8<<20)
+	if err != nil {
+		return Attachment{}, err
+	}
+	var att Attachment
+	if err := json.Unmarshal(raw, &att); err != nil {
+		return Attachment{}, err
+	}
+	if att.MediaType == "" {
+		att.MediaType = mediaType
+	}
+	return att, nil
+}
+
+// FetchBytes downloads raw bytes (images for Lightbox/inline rendering, raw files) with auth.
+func (c *Client) FetchBytes(ctx context.Context, pathOrURL string) ([]byte, error) {
+	raw, _, err := c.doRaw(ctx, http.MethodGet, pathOrURL, nil, "", 24<<20)
+	return raw, err
+}
+
+// --- Blackboard ---
+
+// GetBlackboard reads key-value entries via GET /api/v1/blackboard?namespace=...
+func (c *Client) GetBlackboard(ctx context.Context, namespace string) (BlackboardResponse, error) {
+	if strings.TrimSpace(namespace) == "" {
+		namespace = "global"
+	}
+	var res BlackboardResponse
+	err := c.doJSON(ctx, http.MethodGet, "/api/v1/blackboard?namespace="+url.QueryEscape(namespace), nil, &res)
+	if err != nil {
+		return res, err
+	}
+	keys := make([]string, 0, len(res.Items))
+	for k := range res.Items {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	res.Entries = make([]BlackboardEntry, 0, len(keys))
+	for _, k := range keys {
+		v := res.Items[k]
+		var str string
+		if s, ok := v.(string); ok {
+			str = s
+		} else if encoded, mErr := json.MarshalIndent(v, "", "  "); mErr == nil {
+			str = string(encoded)
+		}
+		res.Entries = append(res.Entries, BlackboardEntry{Key: k, Value: str, Raw: v})
+	}
+	return res, nil
+}
+
+// SetBlackboard writes a key to a blackboard namespace via POST /api/v1/agent/invoke.
+func (c *Client) SetBlackboard(ctx context.Context, namespace, key string, value any) error {
+	if strings.TrimSpace(namespace) == "" {
+		namespace = "global"
+	}
+	return c.doJSON(ctx, http.MethodPost, "/api/v1/agent/invoke", map[string]any{
+		"capability": "blackboard.set",
+		"input": map[string]any{
+			"namespace": namespace,
+			"key":       key,
+			"value":     value,
+		},
+	}, nil)
+}
+
+// DeleteBlackboard deletes a key from a blackboard namespace via POST /api/v1/agent/invoke.
+func (c *Client) DeleteBlackboard(ctx context.Context, namespace, key string) error {
+	if strings.TrimSpace(namespace) == "" {
+		namespace = "global"
+	}
+	return c.doJSON(ctx, http.MethodPost, "/api/v1/agent/invoke", map[string]any{
+		"capability": "blackboard.delete",
+		"input": map[string]any{
+			"namespace": namespace,
+			"key":       key,
+		},
+	}, nil)
+}
+
+// --- Noosphere ---
+
+// GetNoosphereOverview fetches GET /api/v1/noosphere/overview (optionally scoped to realmID).
+func (c *Client) GetNoosphereOverview(ctx context.Context, realmID string) (NoosphereOverview, error) {
+	pathStr := "/api/v1/noosphere/overview"
+	if strings.TrimSpace(realmID) != "" {
+		pathStr += "?realm_id=" + url.QueryEscape(realmID)
+	}
+	var res NoosphereOverview
+	err := c.doJSON(ctx, http.MethodGet, pathStr, nil, &res)
+	return res, err
+}
+
+// GetNoosphereSelf fetches GET /api/v1/noosphere/self.
+func (c *Client) GetNoosphereSelf(ctx context.Context) (NoosphereSelf, error) {
+	var res NoosphereSelf
+	err := c.doJSON(ctx, http.MethodGet, "/api/v1/noosphere/self", nil, &res)
+	return res, err
+}
+
+// GetNoosphereGlance returns a compact glance strip summary from GET /api/v1/noosphere/overview.
+func (c *Client) GetNoosphereGlance(ctx context.Context, realmID string) (NoosphereGlance, error) {
+	ov, err := c.GetNoosphereOverview(ctx, realmID)
+	if err != nil {
+		return NoosphereGlance{}, err
+	}
+	activeID := ov.ActiveRealmID
+	if activeID == "" {
+		activeID = realmID
+	}
+	activeName := ""
+	for _, r := range ov.Realms {
+		if r.ID == activeID || (activeID != "" && strings.EqualFold(r.Slug, activeID)) {
+			activeName = r.Name
+			break
+		}
+	}
+	pending := ov.Stats.PendingProposals
+	if pending == 0 {
+		pending = ov.Stats.PendingCount
+	}
+	if pending == 0 && len(ov.Proposals) > 0 {
+		for _, p := range ov.Proposals {
+			if p.Status == "" || p.Status == "pending" {
+				pending++
+			}
+		}
+	}
+	memCount := ov.Stats.MemoryCount
+	if memCount == 0 {
+		memCount = len(ov.Memories)
+	}
+	prinCount := ov.Stats.PrincipleCount
+	if prinCount == 0 {
+		prinCount = len(ov.Principles)
+	}
+	entCount := ov.Stats.EntityCount
+	if entCount == 0 {
+		entCount = len(ov.Entities)
+	}
+	return NoosphereGlance{
+		ActiveRealmID:   activeID,
+		ActiveRealmName: activeName,
+		Realms:          ov.Realms,
+		LiveSessions:    ov.LiveSessions,
+		MemoryCount:     memCount,
+		PrincipleCount:  prinCount,
+		PendingCount:    pending,
+		ConflictCount:   ov.Stats.ConflictCount,
+		EntityCount:     entCount,
+		GeneratedAt:     ov.GeneratedAt,
+	}, nil
+}
+
+// LookupNoosphereChatSession finds the best live Astrorder chat session bound to a Noosphere realm
+// (or the primary Noosphere session when realmID is empty).
+func (c *Client) LookupNoosphereChatSession(ctx context.Context, sessions []Session, realmID string) (*Session, error) {
+	ov, err := c.GetNoosphereOverview(ctx, realmID)
+	if err != nil {
+		return nil, err
+	}
+	byKey := make(map[string]Session, len(sessions))
+	for _, s := range sessions {
+		byKey[s.Key()] = s
+	}
+	// 1. Direct LiveSessions link from Noosphere overview.
+	for _, link := range ov.LiveSessions {
+		if realmID != "" && link.RealmID != "" && link.RealmID != realmID {
+			continue
+		}
+		if s, ok := byKey[ScopeKey(link.AgentID, link.SessionID)]; ok {
+			cp := s
+			return &cp, nil
+		}
+	}
+	// 2. Match managed workspace of the target realm (or any realm).
+	norm := func(p string) string {
+		p = strings.TrimRight(strings.ReplaceAll(strings.TrimSpace(p), `\`, "/"), "/")
+		return strings.ToLower(p)
+	}
+	realmWorkspaces := map[string]bool{}
+	for _, r := range ov.Realms {
+		if realmID != "" && r.ID != realmID && !strings.EqualFold(r.Slug, realmID) {
+			continue
+		}
+		if ws := norm(r.ManagedWorkspace); ws != "" {
+			realmWorkspaces[ws] = true
+		}
+	}
+	var best *Session
+	for i := range sessions {
+		s := &sessions[i]
+		if s.Archived {
+			continue
+		}
+		ws := norm(s.Workspace)
+		if ws != "" && realmWorkspaces[ws] {
+			if best == nil || s.UpdatedAt > best.UpdatedAt {
+				cp := *s
+				best = &cp
+			}
+		}
+	}
+	return best, nil
+}

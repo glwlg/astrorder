@@ -25,11 +25,15 @@ function parseArgs(argv) {
     frontend: false,
     desktop: false,
     app: false,
+    companion: false,
     plugins: false,
     dryRun: false,
     installDir: '',
-    desktopExe: path.join(root, 'desktop-wails', 'bin', 'Astrorder.exe'),
+    desktopExe: path.join(root, 'astrorder-mygo', 'dist', 'Astrorder.exe'),
+    wailsExe: path.join(root, 'desktop-wails', 'bin', 'Astrorder.exe'),
+    wailsExeExplicit: false,
     appExe: path.join(root, 'app-server-go', 'bin', 'astrorder-app.exe'),
+    companionExe: path.join(root, 'app-server-go', 'bin', 'astrorder-companion.exe'),
     frontendDist: path.join(root, 'frontend', 'dist'),
     officialPluginsDist: path.join(root, 'plugins', 'official-dist'),
   }
@@ -38,22 +42,27 @@ function parseArgs(argv) {
     if (arg === '--frontend') opts.frontend = true
     else if (arg === '--desktop') opts.desktop = true
     else if (arg === '--app') opts.app = true
+    else if (arg === '--companion') opts.companion = true
     else if (arg === '--plugins') opts.plugins = true
     else if (arg === '--all') {
       opts.frontend = true
       opts.desktop = true
       opts.app = true
+      opts.companion = true
       opts.plugins = true
     } else if (arg === '--dry-run') opts.dryRun = true
     else if (arg === '--install-dir') opts.installDir = argv[++i] || ''
     else if (arg === '--desktop-exe') opts.desktopExe = path.resolve(argv[++i] || '')
-    else if (arg === '--app-exe') opts.appExe = path.resolve(argv[++i] || '')
+    else if (arg === '--wails-exe') {
+      opts.wailsExe = path.resolve(argv[++i] || '')
+      opts.wailsExeExplicit = true
+    } else if (arg === '--app-exe') opts.appExe = path.resolve(argv[++i] || '')
     else if (arg === '--frontend-dist') opts.frontendDist = path.resolve(argv[++i] || '')
     else if (arg === '--official-plugins-dist') opts.officialPluginsDist = path.resolve(argv[++i] || '')
     else throw new Error(`Unknown argument: ${arg}`)
   }
-  if (!opts.frontend && !opts.desktop && !opts.app && !opts.plugins) {
-    throw new Error('Usage: node scripts/deploy-local.mjs [--frontend] [--desktop] [--app] [--plugins] [--all] [--install-dir <dir>] [--official-plugins-dist <dir>] [--dry-run]')
+  if (!opts.frontend && !opts.desktop && !opts.app && !opts.companion && !opts.plugins) {
+    throw new Error('Usage: node scripts/deploy-local.mjs [--frontend] [--desktop] [--app] [--companion] [--plugins] [--all] [--install-dir <dir>] [--desktop-exe <exe>] [--wails-exe <exe>] [--official-plugins-dist <dir>] [--dry-run]')
   }
   return opts
 }
@@ -182,6 +191,78 @@ export function syncOfficialPluginsVerified(srcDir, installDirHost) {
   return verifyOfficialPluginsDir(officialRoot, srcDir)
 }
 
+function defaultInspectDesktopFramework(exePath) {
+  try {
+    const raw = runDesktopCheckOnWindows(exePath)
+    const parsed = JSON.parse(String(raw || '').trim())
+    return String(parsed?.framework || '')
+  } catch {
+    return ''
+  }
+}
+
+// Preserves the classic Wails WebView edition alongside primary MyGo Astrorder.exe as
+// <installDir>/Astrorder-Wails.exe so Quick Command HUD ("快捷指挥") can launch it anytime.
+export function preserveClassicWailsBinary({
+  installDirHost,
+  wailsExe,
+  wailsExeExplicit = false,
+  inspectFramework = defaultInspectDesktopFramework,
+}) {
+  const classicTarget = path.join(installDirHost, 'Astrorder-Wails.exe')
+  const installedDesktop = path.join(installDirHost, 'Astrorder.exe')
+
+  if (wailsExeExplicit) {
+    const info = assertPackagedBinaryCandidate(wailsExe)
+    cpSync(wailsExe, classicTarget, { force: true })
+    return {
+      preserved: true,
+      source: 'explicit-wails-exe',
+      path: classicTarget,
+      sha256: info.sha256,
+    }
+  }
+
+  if (existsSync(classicTarget)) {
+    return {
+      preserved: true,
+      source: 'already-present',
+      path: classicTarget,
+      sha256: sha256File(classicTarget),
+    }
+  }
+
+  if (existsSync(installedDesktop)) {
+    const fw = String(inspectFramework(installedDesktop) || '').toLowerCase()
+    if (fw.includes('wails')) {
+      cpSync(installedDesktop, classicTarget, { force: true })
+      return {
+        preserved: true,
+        source: 'installed-wails',
+        path: classicTarget,
+        sha256: sha256File(classicTarget),
+      }
+    }
+  }
+
+  if (wailsExe && existsSync(wailsExe)) {
+    const info = assertPackagedBinaryCandidate(wailsExe)
+    cpSync(wailsExe, classicTarget, { force: true })
+    return {
+      preserved: true,
+      source: 'workspace-wails',
+      path: classicTarget,
+      sha256: info.sha256,
+    }
+  }
+
+  return {
+    preserved: false,
+    source: 'unavailable',
+    path: classicTarget,
+  }
+}
+
 export function runDeploy(argv) {
   const opts = parseArgs(argv)
   const plan = { dryRun: opts.dryRun, components: [] }
@@ -197,12 +278,23 @@ export function runDeploy(argv) {
     officialPluginsCheck = verifyOfficialPluginsDir(opts.officialPluginsDist)
     plan.components.push('plugins')
   }
+  let companionCandidate = null
   if (opts.app) {
     appCandidate = assertPeExecutable(opts.appExe, 'Candidate astrorder-app.exe')
     plan.components.push('app')
   }
+  if (opts.companion) {
+    companionCandidate = assertPeExecutable(opts.companionExe, 'Candidate astrorder-companion.exe')
+    plan.components.push('companion')
+  }
+  let wailsCandidate = null
   if (opts.desktop) {
     desktopCandidate = assertPackagedBinaryCandidate(opts.desktopExe)
+    if (opts.wailsExeExplicit) {
+      wailsCandidate = assertPackagedBinaryCandidate(opts.wailsExe)
+    } else if (existsSync(opts.wailsExe)) {
+      wailsCandidate = assertPackagedBinaryCandidate(opts.wailsExe)
+    }
     plan.components.push('desktop')
   }
   if (opts.dryRun) {
@@ -210,7 +302,11 @@ export function runDeploy(argv) {
       ok: true,
       dryRun: true,
       components: plan.components,
+      desktopExe: opts.desktop ? opts.desktopExe : undefined,
       desktopSha: desktopCandidate?.sha256,
+      wailsExe: opts.desktop && wailsCandidate ? opts.wailsExe : undefined,
+      wailsSha: wailsCandidate?.sha256,
+      preserveClassicWails: opts.desktop ? true : undefined,
       appSha: appCandidate?.sha256,
       officialPluginsCount: officialPluginsCheck?.count,
     }
@@ -255,9 +351,20 @@ export function runDeploy(argv) {
     if (actualSha !== appCandidate.sha256) {
       throw new Error(`Copied astrorder-app.exe SHA-256 mismatch: got ${actualSha}, expected ${appCandidate.sha256}`)
     }
+    const companionSrc = opts.companionExe
+    if (existsSync(companionSrc)) {
+      cpSync(companionSrc, path.join(env.installDirHost, 'server', 'bin', 'astrorder-companion.exe'), { force: true })
+    }
     runPowerShell(
       `(& ${psQuote(ctlWin)} service app start --root ${psQuote(serverRootWin)} --state-dir ${psQuote(env.stateDirWin)} | Out-String).Trim()`,
     )
+  } else if (opts.companion && companionCandidate) {
+    const installedCompHost = path.join(env.installDirHost, 'server', 'bin', 'astrorder-companion.exe')
+    cpSync(opts.companionExe, installedCompHost, { force: true })
+    const actualCompSha = sha256File(installedCompHost)
+    if (actualCompSha !== companionCandidate.sha256) {
+      throw new Error(`Copied astrorder-companion.exe SHA-256 mismatch: got ${actualCompSha}, expected ${companionCandidate.sha256}`)
+    }
   } else if (opts.plugins) {
     // Official ESM plugins are indexed at startup with 1-year immutable ?v=<digest> caching;
     // restarting app refreshes ContentDigest so clients immediately fetch updated plugin assets.
@@ -283,6 +390,13 @@ export function runDeploy(argv) {
       rmSync(stagedDesktopHost, { force: true })
       throw new Error(`Pre-deploy desktop gate aborted before stopping running client: ${err.message}`)
     }
+
+    // Preserve classic Wails WebView edition as Astrorder-Wails.exe BEFORE swapping Astrorder.exe
+    preserveClassicWailsBinary({
+      installDirHost: env.installDirHost,
+      wailsExe: opts.wailsExe,
+      wailsExeExplicit: opts.wailsExeExplicit,
+    })
 
     runPowerShell(`
       $ErrorActionPreference = 'Stop'
