@@ -4,6 +4,10 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"mime"
+	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -49,14 +53,14 @@ func (m *MobileApp) ensureMobileMarkdown(p theme.Palette) {
 	m.mdDark = p.Dark
 
 	mt := theme.MarkdownTheme(p)
-	mt.FontSize = 13.8
-	mt.LineHeight = 1.54
+	mt.FontSize = 14.0
+	mt.LineHeight = 1.50
 	mt.CodeBlockBackground = p.CodeBg
 	mt.CodeBlockBorder = p.CodeBorder
-	mt.CodeBlockRadius = 9
-	mt.CodeBlockPadding = 0.65
-	mt.BlockSpacing = 0.45
-	mt.ItemSpacing = 0.18
+	mt.CodeBlockRadius = 8
+	mt.CodeBlockPadding = 0.55
+	mt.BlockSpacing = 0.38
+	mt.ItemSpacing = 0.16
 	mt.QuoteBar = p.QuoteBar
 	mt.QuoteText = p.Muted
 	mt.TableBorder = p.Border
@@ -252,8 +256,9 @@ func mobMessageToProcessStep(msg api.Message, allowRunning bool) state.ProcessSt
 	return step
 }
 
-// renderChatTab renders the touch-friendly iOS mobile chat transcript,
-// inline approval cards, collapsible process timeline, and bottom composer dock.
+// renderChatTab renders the high-density 1:1 MobileWorkspace chat layout:
+// compact 2-row session sub-bar (Title + Turn count + Model pill + Context usage),
+// full-bleed edge-to-edge message stream, and floating pill composer with image paste.
 func (m *MobileApp) renderChatTab(c *ui.Context, p theme.Palette, snap *mobileSnap) {
 	m.ensureMobileMarkdown(p)
 	if m.expandedTimelines == nil {
@@ -261,6 +266,12 @@ func (m *MobileApp) renderChatTab(c *ui.Context, p theme.Palette, snap *mobileSn
 	}
 
 	rows := m.buildMobileStreamRows(snap)
+	userTurns := 0
+	for _, r := range rows {
+		if r.kind == mobRowUser {
+			userTurns++
+		}
+	}
 
 	ui.Column(c).
 		Key("mob-chat-tab").
@@ -268,7 +279,10 @@ func (m *MobileApp) renderChatTab(c *ui.Context, p theme.Palette, snap *mobileSn
 		Background(p.CanvasBg).
 		MinHeight(0).
 		Children(func() {
-			// 1. Scrollable touch-friendly message stream
+			// 0. Compact 2-row Session Sub-Bar (1:1 MobileWorkspace.tsx: Title + Turns + Model/Usage pills)
+			m.renderMobileSessionSubBar(c, p, snap, userTurns)
+
+			// 1. High-density full-bleed scrollable message stream
 			streamHost := ui.Box(c).
 				Key("mob-chat-stream-host").
 				Grow(1).
@@ -308,31 +322,31 @@ func (m *MobileApp) renderChatTab(c *ui.Context, p theme.Palette, snap *mobileSn
 							m.renderMobileApprovalCard(c, p, snap, row.approval)
 						}
 					})
-				}).Fill().Padding(10, 14, 12, 14).Gap(10).Selectable()
+				}).Fill().Padding(6, 12, 8, 12).Gap(8).Selectable()
 
 				if !m.chatListState.AtEnd() {
 					ui.Row(c).
 						Absolute().
 						Left(0).
 						Right(0).
-						Bottom(10).
+						Bottom(8).
 						Justify(ui.Center).
 						Children(func() {
 							pill := ui.Row(c).
 								Key("mob-scroll-end-pill").
-								Height(34).
-								Padding(0, 14).
-								Gap(6).
+								Height(30).
+								Padding(0, 12).
+								Gap(5).
 								AlignItems(ui.Center).
 								Radius(99).
 								Background(p.CardBg).
 								Border(1, p.BorderStrong).
-								Shadow(0, 4, 14, 0, ui.RGBA(0, 0, 0, 0.16)).
+								Shadow(0, 4, 12, 0, ui.RGBA(0, 0, 0, 0.14)).
 								Cursor(ui.CursorPointer).
 								Label("回到底部")
 							pill.Children(func() {
-								mobSVGIcon(c, "arrow-down", 14, p.Orange)
-								ui.Text(c, "回到底部").FontSize(12).FontWeight(650).TextColor(p.Ink).SingleLine()
+								mobSVGIcon(c, "arrow-down", 13, p.Orange)
+								ui.Text(c, "回到底部").FontSize(11.5).FontWeight(650).TextColor(p.Ink).SingleLine()
 							})
 							if pill.Clicked() {
 								m.chatListState.ScrollToEnd()
@@ -342,8 +356,162 @@ func (m *MobileApp) renderChatTab(c *ui.Context, p theme.Palette, snap *mobileSn
 				}
 			})
 
-			// 2. Bottom Mobile Composer Dock
+			// 2. Floating Compact Pill Composer + Staged Image Thumbnails
 			m.renderMobileComposerDock(c, p, snap)
+		})
+}
+
+func (m *MobileApp) renderMobileSessionSubBar(c *ui.Context, p theme.Palette, snap *mobileSnap, userTurns int) {
+	titleText := "星序会话"
+	if snap.HasSession {
+		titleText = mobileDisplaySessionTitle(snap.Session)
+	}
+	modelLabel := state.FormatModelTriggerLabel(
+		snap.Composer.ModelGroups,
+		snap.Composer.SelectedProvider,
+		snap.Composer.SelectedModel,
+		snap.Composer.SelectedEffort,
+	)
+	usageText, usageCol := mobFormatContextUsage(p, snap.Usage)
+
+	subBg := p.CanvasBg
+	if p.Dark {
+		subBg = ui.Hex("#16181D")
+	}
+
+	ui.Row(c.Key("mob-session-subbar")).
+		WidthPercent(100).
+		Padding(5, 8, 6, 12).
+		Gap(6).
+		AlignItems(ui.Center).
+		Background(subBg).
+		BorderWidth(0, 0, 1, 0).
+		BorderColor(p.Border).
+		Shrink(0).
+		Children(func() {
+			ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
+				// Row 1: Session Title + Turn count pill + Running dot
+				ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, titleText).
+						FontSize(14).
+						FontWeight(680).
+						TextColor(p.Ink).
+						SingleLine().
+						Ellipsis("…").
+						Shrink(1).
+						MinWidth(0)
+
+					if userTurns > 0 {
+						turnPill := ui.Row(c).
+							Key("mob-turns-pill").
+							Height(20).
+							Padding(0, 7).
+							Gap(2).
+							AlignItems(ui.Center).
+							Radius(99).
+							Background(p.WellBg).
+							Border(1, p.Border).
+							Cursor(ui.CursorPointer).
+							Shrink(0).
+							Label(fmt.Sprintf("%d 轮", userTurns))
+						turnPill.Children(func() {
+							ui.Text(c, fmt.Sprintf("%d 轮", userTurns)).FontSize(10.5).FontWeight(600).TextColor(p.Muted).SingleLine()
+							mobSVGIcon(c, "chevron-down", 9.5, p.Subtle)
+						})
+						if turnPill.Clicked() {
+							m.chatListState.ScrollToEnd()
+							m.triggerHaptic()
+						}
+					}
+
+					if snap.HasSession && snap.Session.Status == "running" {
+						ui.Row(c).Gap(3).AlignItems(ui.Center).Shrink(0).Children(func() {
+							theme.LiveSpinner(c, p, 11)
+							ui.Text(c, "运行中").FontSize(10.5).FontWeight(650).TextColor(p.Blue).SingleLine()
+						})
+					} else if snap.HasSession && snap.Session.Status == "waiting_approval" {
+						mobBadge(c, "待审批", p.Amber, p.AmberSoft)
+					}
+				})
+
+				// Row 2: Model/Effort selector pill + Context usage pill (1:1 Image 2!)
+				ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Center).Children(func() {
+					modelBtn := ui.Row(c).
+						Key("mob-model-pill").
+						Height(24).
+						Padding(0, 8).
+						Gap(4).
+						AlignItems(ui.Center).
+						Radius(99).
+						Background(p.CardBg).
+						Border(1, p.BorderStrong).
+						Cursor(ui.CursorPointer).
+						Shrink(1).
+						MinWidth(0).
+						Label("选择模型")
+					if modelBtn.Hovered() || modelBtn.Pressed() {
+						modelBtn.Background(p.CardHover)
+					}
+					modelBtn.Children(func() {
+						mobSVGIcon(c, "sparkles", 11.5, p.Orange)
+						ui.Text(c, modelLabel).
+							FontSize(11).
+							FontWeight(640).
+							TextColor(p.Ink).
+							SingleLine().
+							Ellipsis("…").
+							Shrink(1).
+							MinWidth(0)
+					})
+					if modelBtn.Clicked() {
+						m.modelSheetOpen = true
+						m.attachSheetOpen = false
+						m.triggerHaptic()
+						m.Invalidate()
+					}
+
+					ui.Row(c).
+						Key("mob-usage-pill").
+						Height(24).
+						Padding(0, 8).
+						Gap(4).
+						AlignItems(ui.Center).
+						Radius(99).
+						Background(p.WellBg).
+						Border(1, p.Border).
+						Shrink(0).
+						Children(func() {
+							ui.Text(c, usageText).
+								Font("monospace").
+								FontSize(10.5).
+								FontWeight(580).
+								TextColor(usageCol).
+								SingleLine()
+						})
+				})
+			})
+
+			// Right compact session overflow "⋮" trigger
+			moreBtn := ui.ButtonBase(c.Key("mob-session-more-btn")).
+				Size(30, 34).
+				Radius(8).
+				AlignItems(ui.Center).
+				Justify(ui.Center).
+				Cursor(ui.CursorPointer).
+				Label("会话操作").
+				Shrink(0)
+			if moreBtn.Pressed() || moreBtn.Hovered() {
+				moreBtn.Background(p.CardHover)
+			}
+			moreBtn.Children(func() {
+				mobSVGIcon(c, "more", 17, p.Muted)
+			})
+			if moreBtn.Clicked() {
+				m.attachSheetOpen = true
+				m.modelSheetOpen = false
+				m.triggerHaptic()
+				m.Invalidate()
+			}
 		})
 }
 
@@ -457,89 +625,56 @@ func (m *MobileApp) renderChatWelcome(c *ui.Context, p theme.Palette, snap *mobi
 }
 
 func (m *MobileApp) renderMobileUserBubble(c *ui.Context, p theme.Palette, snap *mobileSnap, msg api.Message) {
-	maxW := float32(296)
+	maxW := float32(316)
 	if snap.ViewportW > 120 {
-		maxW = min(312, snap.ViewportW*0.80)
+		maxW = min(332, snap.ViewportW*0.84)
 	}
 	text := strings.TrimSpace(msg.EffectiveText())
 	ui.Column(c).WidthPercent(100).AlignItems(ui.End).Gap(4).Children(func() {
+		if len(msg.Attachments) > 0 {
+			m.renderMobileAttachmentsRow(c, p, msg.Attachments, true)
+		}
 		if text != "" {
 			ui.Box(c).
 				MaxWidth(maxW).
-				Padding(8, 12).
+				Padding(7, 11).
 				Radius(14, 14, 4, 14).
 				Background(p.UserBubbleBg).
 				Border(1, p.UserBubbleBorder).
 				Children(func() {
 					ui.Text(c, text).
 						FontSize(13.8).
-						LineHeight(1.48).
+						LineHeight(1.46).
 						TextColor(p.Ink).
 						Wrap()
 				})
-		}
-		if len(msg.Attachments) > 0 {
-			m.renderMobileAttachmentsRow(c, p, msg.Attachments, true)
-		}
-		if ts := mobFormatShortTime(msg.CreatedAt); ts != "" {
-			ui.Text(c, ts).Font("monospace").FontSize(10.5).TextColor(p.Subtle).SingleLine()
 		}
 	})
 }
 
 func (m *MobileApp) renderMobileAssistantCard(c *ui.Context, p theme.Palette, snap *mobileSnap, row mobChatRow) {
 	msg := row.msg
-	agentKind := snap.Agent.Kind
-	if agentKind == "" {
-		agentKind = msg.AgentID
-	}
-	agentName := mobAgentLabel(snap.Agent, msg.AgentID)
 
-	ui.Column(c).WidthPercent(100).AlignItems(ui.Start).Gap(6).Children(func() {
+	// Full-bleed edge-to-edge assistant turn (1:1 Image 2: NO boxed border/padding overhead!).
+	ui.Column(c).WidthPercent(100).AlignItems(ui.Start).Gap(5).Children(func() {
 		if len(row.steps) > 0 {
 			m.renderMobileTimelineStrip(c, p, row.timelineID, row.steps)
 		}
 
-		// Agent brand header + timestamp
-		ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(6).Children(func() {
-			if bmp := theme.AgentBrandBitmap(agentKind, p.Dark); bmp != nil {
-				ui.Image(c, bmp).Size(18, 18).Fit(ui.Contain).Radius(5).Shrink(0)
-			} else {
-				mobSVGIcon(c, "bot", 14, p.Orange)
-			}
-			ui.Text(c, agentName).FontSize(12).FontWeight(680).TextColor(p.Ink).SingleLine()
-			if msg.Model != "" {
-				ui.Box(c).Padding(1, 6).Radius(5).Background(p.WellBg).Shrink(0).Children(func() {
-					ui.Text(c, mobShortModelName(msg.Model)).Font("monospace").FontSize(10).TextColor(p.Muted).SingleLine()
-				})
-			}
-			ui.Spacer(c)
-			if ts := mobFormatShortTime(msg.CreatedAt); ts != "" {
-				ui.Text(c, ts).Font("monospace").FontSize(10.5).TextColor(p.Subtle).SingleLine()
-			}
-		})
-
-		// Full-width markdown card
 		body := strings.TrimSpace(msg.EffectiveText())
 		if body != "" {
-			ui.Column(c).
-				WidthPercent(100).
-				Padding(9, 12).
-				Radius(13).
-				Background(p.CardBg).
-				Border(1, p.Border).
-				Children(func() {
-					markdown.View(c, body, &m.mdOpts)
-				})
+			ui.Column(c).WidthPercent(100).Padding(0, 2).Children(func() {
+				markdown.View(c, body, &m.mdOpts)
+			})
 		}
 
 		if strings.TrimSpace(msg.Error) != "" {
 			ui.Row(c).
 				WidthPercent(100).
-				Padding(9, 11).
-				Gap(8).
+				Padding(8, 10).
+				Gap(7).
 				AlignItems(ui.Center).
-				Radius(10).
+				Radius(9).
 				Background(p.RedSoft).
 				Border(1, p.Red).
 				Children(func() {
@@ -562,13 +697,28 @@ func (m *MobileApp) renderMobileAttachmentsRow(c *ui.Context, p theme.Palette, a
 	row.Children(func() {
 		for _, a := range atts {
 			a := a
+			if a.IsImage() {
+				if bmp := m.cachedMobileBitmap(a.ID, a.URL); bmp != nil {
+					ui.Box(c).
+						Key("mob-att-img-"+a.ID+a.Name).
+						Size(88, 88).
+						Radius(10).
+						Background(p.CardBg).
+						Border(1, p.BorderStrong).
+						Clip().
+						Children(func() {
+							ui.Image(c, bmp).Fill().Fit(ui.Cover)
+						})
+					continue
+				}
+			}
 			ic := "file"
 			if a.IsImage() {
 				ic = "image"
 			}
 			ui.Row(c).
 				Key("mob-att-"+a.ID+a.Name).
-				Padding(5, 9).
+				Padding(4, 8).
 				Gap(5).
 				AlignItems(ui.Center).
 				Radius(8).
@@ -866,249 +1016,224 @@ func (m *MobileApp) renderMobileComposerDock(c *ui.Context, p theme.Palette, sna
 		m.lastSyncedStoreInput = snap.Composer.Input
 	}
 
-	dockBg := p.SidebarBg
+	isRunning := snap.Session.Status == "running"
+	hasAttachments := len(snap.Composer.Attachments) > 0
+	hasInput := strings.TrimSpace(m.composerInput) != "" || hasAttachments
+
+	pillShadow := ui.RGBA(15, 23, 42, 0.08)
 	if p.Dark {
-		dockBg = ui.Hex("#181A1F")
+		pillShadow = ui.RGBA(0, 0, 0, 0.36)
 	}
 
+	// Floating high-density bottom dock (1:1 Image 2):
+	// Staged image thumbnails float right above left edge + single rounded pill composer.
 	ui.Column(c).
 		Key("mob-composer-dock").
 		WidthPercent(100).
-		Background(dockBg).
-		BorderWidth(1, 0, 0, 0).
-		BorderColor(p.Border).
-		Padding(7, 10, 8, 10).
-		Gap(7).
+		Padding(2, 10, 6, 10).
+		Gap(6).
 		Shrink(0).
 		Children(func() {
-			// Row 1: Quick telemetry bar (Model pill + Context usage pill + Voice Hold toggle)
-			ui.Row(c).WidthPercent(100).Gap(5).AlignItems(ui.Center).Children(func() {
-				modelLabel := state.FormatModelTriggerLabel(
-					snap.Composer.ModelGroups,
-					snap.Composer.SelectedProvider,
-					snap.Composer.SelectedModel,
-					snap.Composer.SelectedEffort,
-				)
-				modelBtn := ui.Row(c).
-					Key("mob-model-pill").
-					Height(28).
-					Padding(0, 8).
-					Gap(4).
-					AlignItems(ui.Center).
-					Radius(99).
-					Background(p.CardBg).
-					Border(1, p.Border).
-					Cursor(ui.CursorPointer).
-					Shrink(1).
-					MinWidth(0).
-					Label("选择模型")
-				if modelBtn.Hovered() || modelBtn.Pressed() {
-					modelBtn.Background(p.CardHover)
-				}
-				modelBtn.Children(func() {
-					mobSVGIcon(c, "sparkles", 12, p.Orange)
-					ui.Text(c, modelLabel).
-						FontSize(11).
-						FontWeight(650).
-						TextColor(p.Ink).
-						SingleLine().
-						Ellipsis("…").
-						Shrink(1).
-						MinWidth(0)
-					mobSVGIcon(c, "chevron-down", 10.5, p.Subtle)
-				})
-				if modelBtn.Clicked() {
-					m.modelSheetOpen = true
-					m.attachSheetOpen = false
-					m.triggerHaptic()
-					m.Invalidate()
-				}
-
-				// Context usage pill (e.g. "140k / 1049k")
-				usageText, usageCol := mobFormatContextUsage(p, snap.Usage)
-				ui.Row(c).
-					Key("mob-usage-pill").
-					Height(28).
-					Padding(0, 7).
-					Gap(4).
-					AlignItems(ui.Center).
-					Radius(99).
-					Background(p.WellBg).
-					Shrink(0).
+			// Floating staged attachment thumbnails strip (1:1 Image 2 bottom-left thumbnail with dark × badge!)
+			if hasAttachments {
+				ui.Row(c.Key("mob-staged-attachments")).
+					WidthPercent(100).
+					Wrap().
+					Gap(8).
+					Padding(2, 2, 0, 2).
 					Children(func() {
-						mobSVGIcon(c, "brain", 11.5, p.Blue)
-						ui.Text(c, usageText).
-							Font("monospace").
-							FontSize(10).
-							FontWeight(600).
-							TextColor(usageCol).
-							SingleLine()
+						for _, att := range snap.Composer.Attachments {
+							att := att
+							m.renderStagedAttachmentThumb(c, p, att)
+						}
 					})
+			}
 
-				ui.Spacer(c)
-
-				// Voice Hold toggle ("按住说话" / "键盘")
-				voiceLabel := "按住说话"
-				voiceIcon := "mic"
-				voiceBg := p.CardBg
-				voiceBorder := p.Border
-				voiceFg := p.Ink
-				if m.voiceHolding {
-					voiceLabel = "键盘"
-					voiceIcon = "edit"
-					voiceBg = p.OrangeSoft
-					voiceBorder = p.Orange
-					voiceFg = p.Orange
-				}
-				voiceToggle := ui.Row(c).
-					Key("mob-voice-toggle").
-					Height(28).
-					Padding(0, 8).
-					Gap(4).
-					AlignItems(ui.Center).
-					Radius(99).
-					Background(voiceBg).
-					Border(1, voiceBorder).
-					Cursor(ui.CursorPointer).
-					Shrink(0).
-					Label("语音输入模式")
-				voiceToggle.Children(func() {
-					if m.voiceHolding {
-						mobSkeuoIcon(c, "keyboard", voiceIcon, 13, voiceFg)
-					} else {
-						mobSVGIcon(c, voiceIcon, 12, p.Orange)
+			// Single floating pill composer: [+] [草稿箱] [TextArea / VoiceHold] [🎤] [Send/Stop]
+			ui.Row(c.Key("mob-composer-pill")).
+				WidthPercent(100).
+				MinHeight(46).
+				Padding(4, 6).
+				Gap(4).
+				AlignItems(ui.Center).
+				Radius(24).
+				Background(p.CardBg).
+				Border(1, p.BorderStrong).
+				Shadow(0, 3, 12, -2, pillShadow).
+				Children(func() {
+					// 1. "+" Attach / Paste / Slash Sheet button
+					attachBtn := ui.Box(c).
+						Key("mob-attach-btn").
+						Size(32, 32).
+						Radius(16).
+						Center().
+						Cursor(ui.CursorPointer).
+						Shrink(0).
+						Label("快捷命令与附件")
+					if attachBtn.Hovered() || attachBtn.Pressed() {
+						attachBtn.Background(p.CardHover)
 					}
-					ui.Text(c, voiceLabel).FontSize(11).FontWeight(620).TextColor(voiceFg).SingleLine()
-				})
-				if voiceToggle.Clicked() {
-					m.voiceHolding = !m.voiceHolding
-					m.voiceStatus = ""
-					m.triggerHaptic()
-					m.Invalidate()
-				}
-			})
+					attachBtn.Children(func() {
+						mobSVGIcon(c, "plus", 18, p.Ink)
+					})
+					if attachBtn.Clicked() {
+						m.attachSheetOpen = true
+						m.modelSheetOpen = false
+						m.triggerHaptic()
+						m.Invalidate()
+					}
 
-			// Row 2: "+" attach + Input / Voice Hold bar + Send/Stop button
-			isRunning := snap.Session.Status == "running"
-			hasInput := strings.TrimSpace(m.composerInput) != ""
+					// 2. Compact Draft Shelf icon button (1:1 Image 2!)
+					draftBtn := ui.Box(c).
+						Key("mob-draft-btn").
+						Size(32, 32).
+						Radius(16).
+						Center().
+						Cursor(ui.CursorPointer).
+						Shrink(0).
+						Label("草稿箱")
+					if draftBtn.Hovered() || draftBtn.Pressed() {
+						draftBtn.Background(p.CardHover)
+					}
+					draftBtn.Children(func() {
+						mobSkeuoIcon(c, "inbox", "archive", 18, p.Muted)
+						if snap.DraftCount > 0 {
+							ui.Box(c).
+								Absolute().
+								Top(3).Right(3).
+								Size(7, 7).
+								Radius(4).
+								Background(p.Orange)
+						}
+					})
+					if draftBtn.Clicked() {
+						m.toggleMobileDraftStash(snap)
+					}
 
-			ui.Row(c).WidthPercent(100).Gap(8).AlignItems(ui.Center).Children(func() {
-				// "+" Attach / Slash Sheet button
-				attachBtn := ui.Box(c).
-					Key("mob-attach-btn").
-					Size(38, 38).
-					Radius(19).
-					Background(p.CardBg).
-					Border(1, p.BorderStrong).
-					Center().
-					Cursor(ui.CursorPointer).
-					Shrink(0).
-					Label("快捷命令与附件")
-				if attachBtn.Hovered() || attachBtn.Pressed() {
-					attachBtn.Background(p.CardHover)
-				}
-				attachBtn.Children(func() {
-					mobSVGIcon(c, "plus", 18, p.Ink)
-				})
-				if attachBtn.Clicked() {
-					m.attachSheetOpen = true
-					m.modelSheetOpen = false
-					m.triggerHaptic()
-					m.Invalidate()
-				}
+					// 3. Center auto-growing TextArea (with native iOS OnPaste image support!) OR Voice Hold bar
+					if m.voiceHolding {
+						m.renderMobileVoiceHoldBar(c, p)
+					} else {
+						lines := strings.Count(m.composerInput, "\n") + 1
+						if rLen := len([]rune(m.composerInput)); rLen > 18 {
+							est := (rLen + 17) / 18
+							if est > lines {
+								lines = est
+							}
+						}
+						if lines > 5 {
+							lines = 5
+						}
+						taH := float32(22 + (lines-1)*20)
+						ui.Box(c.Key("mob-composer-input-well")).
+							Grow(1).
+							MinWidth(0).
+							Padding(4, 4).
+							Children(func() {
+								ta := ui.TextAreaBase(c.Key("mob-composer-textarea"), &m.composerInput).
+									Bind(&m.composerHandle).
+									WidthPercent(100).
+									Height(taH).
+									FontSize(14.5).
+									LineHeight(1.38).
+									TextColor(p.Ink).
+									Placeholder("随心输入…").
+									PlaceholderColor(p.Subtle).
+									FocusRing(false).
+									Label("消息输入框")
+								ta.OnTextKey(func(k ui.TextKey) bool {
+									if k.Key == ui.KeyEnter && k.Mods == 0 {
+										cur := strings.TrimSpace(k.Text())
+										if cur != "" || hasAttachments {
+											m.composerInput = cur
+											m.sendComposerMessage(snap)
+											k.SetText("")
+										}
+										return true
+									}
+									return false
+								})
+								ta.OnPaste(func(pastedText string) bool {
+									if strings.TrimSpace(pastedText) == "" {
+										if m.tryPasteClipboardImage(snap) {
+											m.composerHandle.Focus(c)
+											return true
+										}
+									}
+									return false
+								})
+							})
+					}
 
-				if m.voiceHolding {
-					m.renderMobileVoiceHoldBar(c, p)
-				} else {
-					lines := strings.Count(m.composerInput, "\n") + 1
-					if rLen := len([]rune(m.composerInput)); rLen > 24 {
-						est := (rLen + 23) / 24
-						if est > lines {
-							lines = est
+					// 4. Compact Mic / Voice toggle icon inside pill (1:1 Image 2!)
+					voiceBtn := ui.Box(c).
+						Key("mob-voice-toggle").
+						Size(32, 32).
+						Radius(16).
+						Center().
+						Cursor(ui.CursorPointer).
+						Shrink(0).
+						Label("按住说话")
+					if m.voiceHolding {
+						voiceBtn.Background(p.OrangeSoft)
+					} else if voiceBtn.Hovered() || voiceBtn.Pressed() {
+						voiceBtn.Background(p.CardHover)
+					}
+					voiceBtn.Children(func() {
+						if m.voiceHolding {
+							mobSVGIcon(c, "edit", 16, p.Orange)
+						} else {
+							mobSVGIcon(c, "mic", 17, p.Muted)
+						}
+					})
+					if voiceBtn.Clicked() {
+						m.voiceHolding = !m.voiceHolding
+						m.voiceStatus = ""
+						m.triggerHaptic()
+						m.Invalidate()
+					}
+
+					// 5. Circular 36x36 Send (#2563EB) or Stop (#EA580C) button
+					if isRunning && !hasInput {
+						stopBtn := ui.Box(c).
+							Key("mob-stop-btn").
+							Size(36, 36).
+							Radius(18).
+							Background(ui.Hex("#EA580C")).
+							Center().
+							Cursor(ui.CursorPointer).
+							Shrink(0).
+							Label("停止生成")
+						stopBtn.Children(func() {
+							mobSVGIcon(c, "stop", 15, ui.Hex("#FFFFFF"))
+						})
+						if stopBtn.Clicked() {
+							m.stopActiveSession(snap)
+						}
+					} else {
+						sendBg := p.SubmitDisabled
+						sendIconCol := p.Subtle
+						if hasInput {
+							sendBg = ui.Hex("#2563EB")
+							sendIconCol = ui.Hex("#FFFFFF")
+						}
+						sendBtn := ui.Box(c).
+							Key("mob-send-btn").
+							Size(36, 36).
+							Radius(18).
+							Background(sendBg).
+							Center().
+							Cursor(ui.CursorPointer).
+							Shrink(0).
+							Label("发送消息")
+						sendBtn.Children(func() {
+							mobSVGIcon(c, "send", 15, sendIconCol)
+						})
+						if sendBtn.Clicked() && hasInput {
+							m.sendComposerMessage(snap)
 						}
 					}
-					if lines > 4 {
-						lines = 4
-					}
-					taH := float32(22 + (lines-1)*20)
-					inputBox := ui.Row(c).
-						Key("mob-composer-input-well").
-						Grow(1).
-						MinWidth(0).
-						MinHeight(38).
-						Radius(19).
-						Background(p.CardBg).
-						Border(1, p.BorderStrong).
-						Padding(7, 13).
-						AlignItems(ui.Center)
-					inputBox.Children(func() {
-						ta := ui.TextAreaBase(c.Key("mob-composer-textarea"), &m.composerInput).
-							Bind(&m.composerHandle).
-							WidthPercent(100).
-							Height(taH).
-							FontSize(14).
-							LineHeight(1.40).
-							TextColor(p.Ink).
-							Placeholder("随心输入…").
-							PlaceholderColor(p.Subtle).
-							FocusRing(false).
-							Label("消息输入框")
-						ta.OnTextKey(func(k ui.TextKey) bool {
-							if k.Key == ui.KeyEnter && k.Mods == 0 {
-								cur := strings.TrimSpace(k.Text())
-								if cur != "" {
-									m.composerInput = cur
-									m.sendComposerMessage(snap)
-									k.SetText("")
-								}
-								return true
-							}
-							return false
-						})
-					})
-				}
-
-				// 38x38 Send (#2563EB) or Stop (#EA580C) button
-				if isRunning {
-					stopBtn := ui.Box(c).
-						Key("mob-stop-btn").
-						Size(38, 38).
-						Radius(19).
-						Background(ui.Hex("#EA580C")).
-						Center().
-						Cursor(ui.CursorPointer).
-						Shrink(0).
-						Label("停止生成")
-					stopBtn.Children(func() {
-						mobSVGIcon(c, "stop", 16, ui.Hex("#FFFFFF"))
-					})
-					if stopBtn.Clicked() {
-						m.stopActiveSession(snap)
-					}
-				} else {
-					sendBg := p.SubmitDisabled
-					sendIconCol := p.Subtle
-					if hasInput {
-						sendBg = ui.Hex("#2563EB")
-						sendIconCol = ui.Hex("#FFFFFF")
-					}
-					sendBtn := ui.Box(c).
-						Key("mob-send-btn").
-						Size(38, 38).
-						Radius(19).
-						Background(sendBg).
-						Center().
-						Cursor(ui.CursorPointer).
-						Shrink(0).
-						Label("发送消息")
-					sendBtn.Children(func() {
-						mobSVGIcon(c, "send", 16, sendIconCol)
-					})
-					if sendBtn.Clicked() && hasInput {
-						m.sendComposerMessage(snap)
-					}
-				}
-			})
+				})
 		})
 
 	// Sync user typing back into Store so session-scoped composer drafts stay live and persisted.
@@ -1121,6 +1246,339 @@ func (m *MobileApp) renderMobileComposerDock(c *ui.Context, p theme.Palette, sna
 			})
 		}
 	}
+}
+
+func (m *MobileApp) renderStagedAttachmentThumb(c *ui.Context, p theme.Palette, att state.ComposerAttachment) {
+	if att.Attachment.IsImage() {
+		bmp := m.cachedMobileBitmap(att.Key, att.Attachment.URL)
+		if bmp == nil && len(att.RawBytes) > 0 {
+			bmp = m.decodeAndCacheMobileBitmap(att.Key, att.RawBytes)
+		}
+		wrap := ui.Box(c).
+			Key("mob-staged-"+att.Key).
+			Size(58, 58).
+			Shrink(0)
+		wrap.Children(func() {
+			ui.Box(c).
+				Fill().
+				Radius(10).
+				Background(p.CardBg).
+				Border(1, p.BorderStrong).
+				Clip().
+				Center().
+				Children(func() {
+					if bmp != nil {
+						ui.Image(c, bmp).Fill().Fit(ui.Cover)
+					} else {
+						mobSVGIcon(c, "image", 20, p.Subtle)
+					}
+				})
+
+			rmBtn := ui.Box(c).
+				Key("mob-staged-rm-"+att.Key).
+				Absolute().
+				Top(-5).
+				Right(-5).
+				Size(20, 20).
+				Radius(10).
+				Background(ui.Hex("#1F2329")).
+				Border(1.5, p.CanvasBg).
+				Center().
+				Cursor(ui.CursorPointer).
+				Label("移除附件 " + att.Attachment.Name)
+			rmBtn.Children(func() {
+				mobSVGIcon(c, "x", 11, ui.Hex("#FFFFFF"))
+			})
+			if rmBtn.Clicked() {
+				m.removeStagedAttachment(att.Key)
+			}
+		})
+		return
+	}
+
+	chip := ui.Row(c).
+		Key("mob-staged-file-"+att.Key).
+		Height(32).
+		Padding(0, 8).
+		Gap(5).
+		AlignItems(ui.Center).
+		Radius(9).
+		Background(p.CardBg).
+		Border(1, p.BorderStrong).
+		Shrink(0)
+	chip.Children(func() {
+		mobSVGIcon(c, "file", 13, p.Muted)
+		ui.Text(c, mobNonEmpty(att.Attachment.Name, "文件")).FontSize(11.5).TextColor(p.Ink).SingleLine().MaxWidth(140).Ellipsis("…")
+		rmBtn := ui.Box(c).
+			Key("mob-staged-rm-"+att.Key).
+			Size(18, 18).
+			Radius(9).
+			Center().
+			Cursor(ui.CursorPointer).
+			Label("移除附件 " + att.Attachment.Name)
+		rmBtn.Children(func() { mobSVGIcon(c, "x", 11, p.Muted) })
+		if rmBtn.Clicked() {
+			m.removeStagedAttachment(att.Key)
+		}
+	})
+}
+
+func (m *MobileApp) cachedMobileBitmap(key, rawURL string) *ui.Bitmap {
+	m.imgMu.RLock()
+	defer m.imgMu.RUnlock()
+	if key != "" {
+		if b := m.imgCache[key]; b != nil {
+			return b
+		}
+	}
+	if rawURL != "" {
+		if b := m.imgCache[rawURL]; b != nil {
+			return b
+		}
+	}
+	return nil
+}
+
+func (m *MobileApp) decodeAndCacheMobileBitmap(key string, raw []byte) *ui.Bitmap {
+	if key == "" || len(raw) == 0 {
+		return nil
+	}
+	bmp, err := ui.DecodeBitmapScaled(raw, 256)
+	if err != nil || bmp == nil {
+		bmp, err = ui.DecodeBitmap(raw)
+		if err != nil || bmp == nil {
+			return nil
+		}
+	}
+	m.imgMu.Lock()
+	if m.imgCache == nil {
+		m.imgCache = make(map[string]*ui.Bitmap)
+	}
+	if len(m.imgCache) >= 36 {
+		clear(m.imgCache)
+	}
+	m.imgCache[key] = bmp
+	m.imgMu.Unlock()
+	return bmp
+}
+
+func (m *MobileApp) removeStagedAttachment(key string) {
+	if key == "" || m.store == nil {
+		return
+	}
+	m.store.Update(func(st *state.State) {
+		next := make([]state.ComposerAttachment, 0, len(st.Composer.Attachments))
+		for _, a := range st.Composer.Attachments {
+			if a.Key != key {
+				next = append(next, a)
+			}
+		}
+		st.Composer.Attachments = next
+	})
+	m.triggerHaptic()
+	m.Invalidate()
+}
+
+func (m *MobileApp) toggleMobileDraftStash(snap *mobileSnap) {
+	if m.store == nil {
+		return
+	}
+	curText := strings.TrimSpace(m.composerInput)
+	hasAtts := len(snap.Composer.Attachments) > 0
+	if curText != "" || hasAtts {
+		var res state.DraftActionResult
+		m.store.Update(func(st *state.State) {
+			if st.Drafts != nil {
+				res = st.Drafts.ClickStashOrToggleWithSession(snap.ProjectID, snap.Session.Title, m.composerInput, st.Composer.Attachments)
+				if res.Action == "stashed" {
+					st.Composer.Input = res.NextText
+					st.Composer.Attachments = res.NextAttachments
+				}
+			}
+		})
+		if res.Action == "stashed" {
+			m.composerInput = ""
+			m.lastSyncedStoreInput = ""
+			m.triggerHaptic()
+			m.pushToast("已暂存到草稿箱", state.ToastSuccess)
+		}
+		return
+	}
+	var restored state.DraftActionResult
+	var ok bool
+	m.store.Update(func(st *state.State) {
+		if st.Drafts != nil {
+			list := st.Drafts.List(snap.ProjectID)
+			if len(list) > 0 {
+				restored, ok = st.Drafts.RestoreDraftWithSession(snap.ProjectID, list[0].ID, snap.Session.Title, "", nil)
+				if ok {
+					st.Composer.Input = restored.NextText
+					st.Composer.Attachments = restored.NextAttachments
+				}
+			}
+		}
+	})
+	if ok {
+		m.composerInput = restored.NextText
+		m.lastSyncedStoreInput = restored.NextText
+		m.triggerHaptic()
+		m.pushToast("已恢复最近一条草稿", state.ToastInfo)
+	} else {
+		m.pushToast("草稿箱为空，输入文字或粘贴图片后点击即可暂存", state.ToastInfo)
+	}
+}
+
+// tryPasteClipboardImage reads native iOS/desktop clipboard images (UIPasteboard.general via MyGo)
+// or files and stages them directly as composer attachments with live thumbnails.
+func (m *MobileApp) tryPasteClipboardImage(snap *mobileSnap) bool {
+	if !mygo.App.IsReady() {
+		return false
+	}
+	if files, err := mygo.Clipboard.ReadFiles(); err == nil && len(files) > 0 {
+		attached := 0
+		for _, path := range files {
+			if raw, rErr := os.ReadFile(path); rErr == nil && len(raw) > 0 {
+				name := filepath.Base(path)
+				m.stageMobileAttachmentBytes(snap, name, mobDetectMediaType(name, raw), path, raw)
+				attached++
+			}
+		}
+		if attached > 0 {
+			m.triggerHaptic()
+			m.pushToast(fmt.Sprintf("已粘贴 %d 个附件", attached), state.ToastSuccess)
+			return true
+		}
+	}
+	if imgBytes := mygo.Clipboard.ReadImage(); len(imgBytes) > 0 {
+		name := fmt.Sprintf("clipboard-%s.png", time.Now().Format("150405"))
+		m.stageMobileAttachmentBytes(snap, name, mobDetectMediaType(name, imgBytes), "", imgBytes)
+		m.triggerHaptic()
+		m.pushToast("已粘贴剪贴板图片", state.ToastSuccess)
+		return true
+	}
+	return false
+}
+
+func (m *MobileApp) stageMobileAttachmentBytes(snap *mobileSnap, name, mediaType, sourcePath string, raw []byte) {
+	if len(raw) == 0 || m.store == nil {
+		return
+	}
+	seq := m.attachSeq.Add(1)
+	key := fmt.Sprintf("mob-att-%d-%d", time.Now().UnixNano(), seq)
+	cp := append([]byte(nil), raw...)
+	if mediaType == "" {
+		mediaType = mobDetectMediaType(name, cp)
+	}
+	ca := state.ComposerAttachment{
+		Key: key,
+		Attachment: api.Attachment{
+			Name:       name,
+			MediaType:  mediaType,
+			Size:       int64(len(cp)),
+			SourcePath: sourcePath,
+		},
+		RawBytes: cp,
+	}
+	if ca.Attachment.IsImage() {
+		_ = m.decodeAndCacheMobileBitmap(key, cp)
+	}
+
+	originKey := ""
+	if snap != nil {
+		originKey = snap.ActiveSessionKey
+	}
+	m.store.Update(func(st *state.State) {
+		st.Composer.Attachments = append(st.Composer.Attachments, ca)
+	})
+	m.Invalidate()
+
+	cl := m.Client()
+	if cl == nil {
+		return
+	}
+	pending := &mobPendingUpload{
+		done:       make(chan struct{}),
+		sessionKey: originKey,
+	}
+	m.attUploadMu.Lock()
+	if m.attUploads == nil {
+		m.attUploads = make(map[string]*mobPendingUpload)
+	}
+	m.attUploads[key] = pending
+	m.attUploadMu.Unlock()
+
+	go func(attKey, sessKey, fName, mType string, payload []byte, pnd *mobPendingUpload) {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		uploaded, err := cl.UploadAttachment(ctx, fName, mType, payload)
+		m.attUploadMu.Lock()
+		pnd.uploaded = uploaded
+		pnd.err = err
+		close(pnd.done)
+		m.attUploadMu.Unlock()
+		if err != nil {
+			m.pushToast("上传图片失败："+err.Error(), state.ToastError)
+			return
+		}
+		if uploaded.ID != "" {
+			if bmp := m.cachedMobileBitmap(attKey, ""); bmp != nil {
+				m.imgMu.Lock()
+				m.imgCache[uploaded.ID] = bmp
+				if uploaded.URL != "" {
+					m.imgCache[uploaded.URL] = bmp
+				}
+				m.imgMu.Unlock()
+			}
+			m.store.UpdateComposerAttachment(sessKey, attKey, uploaded)
+		}
+		m.Invalidate()
+	}(key, originKey, name, mediaType, cp, pending)
+}
+
+func (m *MobileApp) pickMobileFiles(snap *mobileSnap) {
+	if !mygo.App.IsReady() {
+		m.pushToast("文件选择器仅在真机运行时可用", state.ToastInfo)
+		return
+	}
+	go func() {
+		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+			Title:    "选择图片或文件",
+			Multiple: true,
+			Filters: []mygo.FileFilter{
+				{Name: "图片与文档", Extensions: []string{"png", "jpg", "jpeg", "webp", "gif", "heic", "pdf", "txt", "md"}},
+			},
+		})
+		if err != nil || len(paths) == 0 {
+			return
+		}
+		attached := 0
+		for _, pth := range paths {
+			if raw, rErr := os.ReadFile(pth); rErr == nil && len(raw) > 0 {
+				name := filepath.Base(pth)
+				m.stageMobileAttachmentBytes(snap, name, mobDetectMediaType(name, raw), pth, raw)
+				attached++
+			}
+		}
+		if attached > 0 {
+			m.triggerHaptic()
+			m.pushToast(fmt.Sprintf("已添加 %d 个附件", attached), state.ToastSuccess)
+		}
+	}()
+}
+
+func mobDetectMediaType(name string, raw []byte) string {
+	if ext := strings.ToLower(filepath.Ext(name)); ext != "" {
+		if mt := mime.TypeByExtension(ext); mt != "" {
+			if semi := strings.IndexByte(mt, ';'); semi >= 0 {
+				mt = strings.TrimSpace(mt[:semi])
+			}
+			return mt
+		}
+	}
+	if len(raw) > 0 {
+		return http.DetectContentType(raw)
+	}
+	return "application/octet-stream"
 }
 
 func (m *MobileApp) renderMobileVoiceHoldBar(c *ui.Context, p theme.Palette) {
@@ -1177,13 +1635,20 @@ func (m *MobileApp) renderMobileVoiceHoldBar(c *ui.Context, p theme.Palette) {
 
 func (m *MobileApp) sendComposerMessage(snap *mobileSnap) {
 	text := strings.TrimSpace(m.composerInput)
-	if text == "" {
+	var staged []state.ComposerAttachment
+	if m.store != nil {
+		m.store.Read(func(st *state.State) {
+			staged = append([]state.ComposerAttachment(nil), st.Composer.Attachments...)
+		})
+	}
+	if text == "" && len(staged) == 0 {
 		return
 	}
 	m.composerInput = ""
 	m.lastSyncedStoreInput = ""
 	if snap != nil {
 		snap.Composer.Input = ""
+		snap.Composer.Attachments = nil
 	}
 	m.triggerHaptic()
 
@@ -1192,16 +1657,25 @@ func (m *MobileApp) sendComposerMessage(snap *mobileSnap) {
 	if agentID == "" {
 		agentID = snap.Agent.ID
 	}
+	optimisticAtts := make([]api.Attachment, 0, len(staged))
+	for _, sa := range staged {
+		a := sa.Attachment
+		if a.ID == "" {
+			a.ID = sa.Key
+		}
+		optimisticAtts = append(optimisticAtts, a)
+	}
 	if m.store != nil {
 		nowStr := time.Now().UTC().Format(time.RFC3339)
 		localMsg := api.Message{
-			ID:        fmt.Sprintf("mob-local-%d", time.Now().UnixNano()),
-			SessionID: sessionID,
-			AgentID:   agentID,
-			Role:      "user",
-			Kind:      "message",
-			Text:      text,
-			CreatedAt: nowStr,
+			ID:          fmt.Sprintf("mob-local-%d", time.Now().UnixNano()),
+			SessionID:   sessionID,
+			AgentID:     agentID,
+			Role:        "user",
+			Kind:        "message",
+			Text:        text,
+			Attachments: optimisticAtts,
+			CreatedAt:   nowStr,
 		}
 		m.store.Update(func(st *state.State) {
 			key := st.ActiveSessionKey
@@ -1213,28 +1687,59 @@ func (m *MobileApp) sendComposerMessage(snap *mobileSnap) {
 				st.Messages[key] = append(st.Messages[key], localMsg)
 			}
 			st.Composer.Input = ""
+			st.Composer.Attachments = nil
 		})
 	}
 	m.chatListState.ScrollToEnd()
 	m.Invalidate()
 
-	if m.client == nil || sessionID == "" || agentID == "" {
+	cl := m.Client()
+	if cl == nil || sessionID == "" || agentID == "" {
 		return
 	}
 	provider := snap.Composer.SelectedProvider
 	model := snap.Composer.SelectedModel
 	effort := snap.Composer.SelectedEffort
 
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	go func(stagedCopy []state.ComposerAttachment) {
+		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 		defer cancel()
-		cmd, err := m.client.SendMessage(ctx, api.SendMessageRequest{
-			SessionID: sessionID,
-			AgentID:   agentID,
-			Text:      text,
-			Provider:  provider,
-			Model:     model,
-			Effort:    effort,
+
+		var finalAttIDs []string
+		for _, sa := range stagedCopy {
+			att := sa.Attachment
+			if att.ID == "" {
+				m.attUploadMu.Lock()
+				pnd := m.attUploads[sa.Key]
+				m.attUploadMu.Unlock()
+				if pnd != nil {
+					select {
+					case <-pnd.done:
+						if pnd.err == nil && pnd.uploaded.ID != "" {
+							att = pnd.uploaded
+						}
+					case <-ctx.Done():
+					}
+				}
+			}
+			if att.ID == "" && len(sa.RawBytes) > 0 {
+				if uploaded, upErr := cl.UploadAttachment(ctx, att.Name, att.MediaType, sa.RawBytes); upErr == nil && uploaded.ID != "" {
+					att = uploaded
+				}
+			}
+			if att.ID != "" {
+				finalAttIDs = append(finalAttIDs, att.ID)
+			}
+		}
+
+		cmd, err := cl.SendMessage(ctx, api.SendMessageRequest{
+			SessionID:     sessionID,
+			AgentID:       agentID,
+			Text:          text,
+			AttachmentIDs: finalAttIDs,
+			Provider:      provider,
+			Model:         model,
+			Effort:        effort,
 		})
 		if err != nil {
 			m.pushToast("发送失败："+err.Error(), state.ToastError)
@@ -1245,7 +1750,7 @@ func (m *MobileApp) sendComposerMessage(snap *mobileSnap) {
 			m.store.UpsertCommand(cmd)
 		}
 		m.Invalidate()
-	}()
+	}(staged)
 }
 
 func (m *MobileApp) stopActiveSession(snap *mobileSnap) {
@@ -1323,7 +1828,7 @@ func (m *MobileApp) renderChatSheets(c *ui.Context, p theme.Palette, snap *mobil
 			if m.modelSheetOpen {
 				m.renderModelSheetBody(c, p, snap)
 			} else if m.attachSheetOpen {
-				m.renderAttachSheetBody(c, p)
+				m.renderAttachSheetBody(c, p, snap)
 			}
 		})
 
@@ -1588,7 +2093,7 @@ func (m *MobileApp) applyMobileEffortSelection(snap *mobileSnap, activeGroup *st
 	}()
 }
 
-func (m *MobileApp) renderAttachSheetBody(c *ui.Context, p theme.Palette) {
+func (m *MobileApp) renderAttachSheetBody(c *ui.Context, p theme.Palette, snap *mobileSnap) {
 	ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Children(func() {
 		mobSVGIcon(c, "paperclip", 16, p.Orange)
 		ui.Box(c).Width(7)
@@ -1608,9 +2113,9 @@ func (m *MobileApp) renderAttachSheetBody(c *ui.Context, p theme.Palette) {
 		}
 	})
 
-	// Native Camera / Photo Library placeholder hooks
+	// Native iOS Clipboard Image Paste + Document/Photo Picker actions
 	ui.Row(c).WidthPercent(100).Gap(10).Children(func() {
-		mediaTile := func(key, icon, title, subtitle, toastMsg string) {
+		mediaTile := func(key, icon, title, subtitle string, onClick func()) {
 			tile := ui.Column(c).
 				Key("mob-media-"+key).
 				Grow(1).
@@ -1635,12 +2140,20 @@ func (m *MobileApp) renderAttachSheetBody(c *ui.Context, p theme.Palette) {
 			if tile.Clicked() {
 				m.attachSheetOpen = false
 				m.triggerHaptic()
-				m.pushToast(toastMsg, state.ToastInfo)
+				if onClick != nil {
+					onClick()
+				}
 				m.Invalidate()
 			}
 		}
-		mediaTile("camera", "camera", "拍照", "拍摄现场与白板", "已准备调用系统相机采集图片")
-		mediaTile("album", "image", "相册", "选取截图与图片", "已准备打开系统相册选取图片")
+		mediaTile("paste-img", "copy", "粘贴剪贴板图片", "直接读取截图/复制图片", func() {
+			if !m.tryPasteClipboardImage(snap) {
+				m.pushToast("剪贴板中暂无图片", state.ToastInfo)
+			}
+		})
+		mediaTile("album", "image", "图片与文件", "从系统文件/相册选取", func() {
+			m.pickMobileFiles(snap)
+		})
 	})
 
 	// Quick slash commands (/swarm, /plan, /compact)

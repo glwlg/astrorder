@@ -77,6 +77,13 @@ type MobileApp struct {
 	inboxLoading bool
 	inboxErr     string
 
+	// Decoded attachment thumbnail cache & in-flight uploads (iOS paste & file picker)
+	imgMu       sync.RWMutex
+	imgCache    map[string]*ui.Bitmap
+	attUploadMu sync.Mutex
+	attUploads  map[string]*mobPendingUpload
+	attachSeq   atomic.Uint64
+
 	agyAccounts       []api.AgyAccount
 	agyState          api.AgyAccountState
 	agyQuotas         map[string]*api.AgyQuota
@@ -100,6 +107,13 @@ type MobileApp struct {
 	collabLoading bool
 }
 
+type mobPendingUpload struct {
+	done       chan struct{}
+	sessionKey string
+	uploaded   api.Attachment
+	err        error
+}
+
 type mobileSnap struct {
 	Dark              bool
 	Connected         bool
@@ -110,6 +124,8 @@ type mobileSnap struct {
 	ActiveSessionKey  string
 	Session           api.Session
 	HasSession        bool
+	ProjectName       string
+	ProjectID         string
 	Agent             api.Agent
 	Messages          []api.Message
 	ProcessSteps      []state.ProcessStep
@@ -118,6 +134,7 @@ type mobileSnap struct {
 	PendingInboxCount int
 	PendingNoosphere  int
 	UnreadCount       int
+	DraftCount        int
 	Usage             api.SessionUsage
 	Composer          state.ComposerState
 	NoosphereGlance   api.NoosphereGlance
@@ -165,6 +182,8 @@ func NewMobileApp(store *state.Store, client *api.Client, cfg ServerConfig) *Mob
 		expandedTimelines:      make(map[string]bool),
 		drawerExpandedProjects: make(map[string]bool),
 		agyQuotas:              make(map[string]*api.AgyQuota),
+		imgCache:               make(map[string]*ui.Bitmap),
+		attUploads:             make(map[string]*mobPendingUpload),
 	}
 	app.unsubStore = store.Subscribe(func() {
 		app.Invalidate()
@@ -395,6 +414,7 @@ func (m *MobileApp) selectSession(agentID, sessionID string) {
 	m.modelSheetOpen = false
 	m.attachSheetOpen = false
 	m.store.SetActiveSession(agentID, sessionID)
+	m.store.HydrateCachedMessages(agentID, sessionID)
 
 	cl := m.Client()
 	if cl == nil {
@@ -402,15 +422,20 @@ func (m *MobileApp) selectSession(agentID, sessionID string) {
 		return
 	}
 
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-		if wasUnread {
-			_, _ = cl.MarkSessionRead(ctx, key, api.SessionReadMarker{
+	if wasUnread {
+		go func() {
+			rCtx, rCancel := context.WithTimeout(context.Background(), 6*time.Second)
+			defer rCancel()
+			_, _ = cl.MarkSessionRead(rCtx, key, api.SessionReadMarker{
 				NoticeKey: key,
 				Cursor:    cursor,
 			})
-		}
+		}()
+	}
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
 		m.loadSessionDetails(ctx, cl, agentID, sessionID)
 	}()
 }
@@ -741,6 +766,7 @@ func (m *MobileApp) hydrateInitial(ctx context.Context, cl *api.Client) int64 {
 
 	agentID, sessionID := m.ensureActiveSession()
 	if agentID != "" && sessionID != "" {
+		m.store.HydrateCachedMessages(agentID, sessionID)
 		m.loadSessionDetails(ctx, cl, agentID, sessionID)
 	}
 
@@ -790,27 +816,51 @@ func (m *MobileApp) loadSessionDetails(parentCtx context.Context, cl *api.Client
 	}
 	seq := m.sessionLoadSeq.Add(1)
 	key := api.ScopeKey(agentID, sessionID)
+	var isDormant bool
+	m.store.Read(func(st *state.State) {
+		if s, ok := st.Sessions[key]; ok {
+			isDormant = s.Status != "running" && s.Status != "waiting_approval"
+		}
+	})
 
 	ctx, cancel := context.WithTimeout(parentCtx, 15*time.Second)
 	defer cancel()
 
-	var wg sync.WaitGroup
+	go func() {
+		vCtx, vCancel := context.WithTimeout(context.Background(), 4*time.Second)
+		defer vCancel()
+		_ = cl.RenewSessionView(vCtx, sessionID, agentID)
+	}()
 
-	// 1. Messages
+	var wg sync.WaitGroup
+	msgsDone := make(chan struct{})
+
+	// 1. Messages (Priority 0, limit=50 matching WebView/desktop for fast first paint)
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		msgs, nextCursor, err := cl.ListMessages(ctx, sessionID, agentID, "", 100)
+		defer close(msgsDone)
+		msgs, nextCursor, err := cl.ListMessages(ctx, sessionID, agentID, "", 50)
 		if err != nil || m.sessionLoadSeq.Load() != seq {
 			return
 		}
 		m.store.SetMessages(agentID, sessionID, msgs, nextCursor)
 	}()
 
-	// 2. Models + current binding + quotas
+	// 2. Models + current binding (sequenced behind msgsDone on dormant sessions to avoid nativeAttachLocks contention)
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
+		if isDormant {
+			select {
+			case <-msgsDone:
+			case <-ctx.Done():
+				return
+			}
+			if m.sessionLoadSeq.Load() != seq {
+				return
+			}
+		}
 		choices, err := cl.ListSessionModels(ctx, sessionID, agentID)
 		if err != nil || m.sessionLoadSeq.Load() != seq {
 			return
@@ -942,6 +992,31 @@ func (m *MobileApp) captureSnapshot(c *ui.Context) (mobileSnap, bool) {
 			snap.Session = sess
 			snap.HasSession = true
 			snap.Agent = st.Agents[sess.AgentID]
+			snap.ProjectID = strings.TrimSpace(sess.ProjectID)
+			snap.ProjectName = strings.TrimSpace(sess.ProjectName)
+			if snap.ProjectName == "" {
+				for _, pr := range st.Projects {
+					if (sess.ProjectID != "" && (pr.ProjectID == sess.ProjectID || pr.ID == sess.ProjectID)) ||
+						(sess.Workspace != "" && strings.EqualFold(strings.TrimRight(strings.ReplaceAll(pr.Workspace, `\`, "/"), "/"), strings.TrimRight(strings.ReplaceAll(sess.Workspace, `\`, "/"), "/"))) {
+						snap.ProjectName = strings.TrimSpace(pr.ProjectName)
+						if snap.ProjectID == "" {
+							snap.ProjectID = pr.ProjectID
+						}
+						break
+					}
+				}
+			}
+			if snap.ProjectName == "" && strings.TrimSpace(sess.Workspace) != "" {
+				cleanWS := strings.TrimRight(strings.ReplaceAll(strings.TrimSpace(sess.Workspace), `\`, "/"), "/")
+				if idx := strings.LastIndex(cleanWS, "/"); idx >= 0 && idx+1 < len(cleanWS) {
+					snap.ProjectName = cleanWS[idx+1:]
+				} else {
+					snap.ProjectName = cleanWS
+				}
+			}
+		}
+		if st.Drafts != nil {
+			snap.DraftCount = len(st.Drafts.List(snap.ProjectID))
 		}
 		if msgs := st.Messages[st.ActiveSessionKey]; len(msgs) > 0 {
 			snap.Messages = append([]api.Message(nil), msgs...)
@@ -983,6 +1058,9 @@ func (m *MobileApp) captureSnapshot(c *ui.Context) (mobileSnap, bool) {
 
 		snap.Usage = st.UsageBySession[st.ActiveSessionKey]
 		snap.Composer = st.Composer
+		snap.Composer.Attachments = append([]state.ComposerAttachment(nil), st.Composer.Attachments...)
+		snap.Composer.ModelChoices = append([]api.ModelChoice(nil), st.Composer.ModelChoices...)
+		snap.Composer.ModelGroups = append([]state.ModelGroup(nil), st.Composer.ModelGroups...)
 		snap.NoosphereGlance = st.Noosphere.Glance
 		snap.NoosphereOverview = st.Noosphere.Overview
 
@@ -1060,7 +1138,10 @@ func (m *MobileApp) View(c *ui.Context) {
 		return
 	}
 
-	// Main full-screen Braun ET66 iOS native column: Top Nav Bar + Content + Bottom Tab Bar.
+	// Main full-screen high-density iOS column (1:1 MobileWorkspace.tsx):
+	// Single compact Top Header Bar + Full-Height Content (NO bottom tab bar -> +180px reading room!).
+	// Note: MyGo's window root already applies SafeArea() padding, so the root column starts
+	// right below Dynamic Island and ends right above the Home Indicator / software keyboard.
 	ui.Column(c.Key("mobile-shell-root")).
 		Fill().
 		Background(p.CanvasBg).
@@ -1084,8 +1165,6 @@ func (m *MobileApp) View(c *ui.Context) {
 						m.renderChatTab(c, p, &snap)
 					}
 				})
-
-			m.renderBottomTabBar(c, p, &snap)
 		})
 
 	// Overlays (strict z-order, zero layout shift)
@@ -1095,260 +1174,262 @@ func (m *MobileApp) View(c *ui.Context) {
 }
 
 func (m *MobileApp) renderTopNavBar(c *ui.Context, p theme.Palette, snap *mobileSnap) {
-	topPad := max(snap.SafeTop, 8)
-	leftPad := max(snap.SafeLeft, 8)
-	rightPad := max(snap.SafeRight, 8)
-
-	ui.Row(c.Key("mobile-top-nav")).
+	// Extend bar background seamlessly behind the iOS status bar without adding double safe-area gap:
+	// MyGo's root already insets content by SafeTop, so negative top margin + matching top padding
+	// consumes exactly 44px of vertical layout height while filling y=[0..SafeTop+44]!
+	barBg := p.CanvasBg
+	if p.Dark {
+		barBg = p.SidebarBg
+	}
+	bar := ui.Row(c.Key("mobile-top-nav")).
 		FillWidth().
-		Height(48+topPad).
-		Padding(topPad, rightPad, 0, leftPad).
-		Gap(6).
+		Height(44+snap.SafeTop).
+		Padding(snap.SafeTop, 6, 0, 8).
+		Gap(2).
 		AlignItems(ui.Center).
-		Background(p.SidebarBg).
+		Background(barBg).
 		BorderWidth(0, 0, 1, 0).
 		BorderColor(p.Border).
-		Shrink(0).
-		Children(func() {
-			switch snap.ActiveTab {
-			case TabNoosphere:
-				ui.Row(c).Grow(1).MinWidth(0).Padding(0, 8).Gap(8).AlignItems(ui.Center).Children(func() {
-					if ic := theme.Icon("noosphere"); ic != nil {
-						ui.Icon(c, ic).FontSize(18).TextColor(p.Orange).Shrink(0)
-					}
-					ui.Text(c, "识海").FontSize(17).FontWeight(700).TextColor(p.Ink).SingleLine()
-				})
-				m.renderNavIconBtn(c, p, "mobile-nav-noosphere-refresh", "refresh", "刷新识海", func() {
-					m.refreshNoosphereAsync()
-					m.pushToast("正在刷新识海…", state.ToastInfo)
-				})
+		Shrink(0)
+	if snap.SafeTop > 0 {
+		bar.Margin(-snap.SafeTop, 0, 0, 0)
+	}
 
-			case TabInbox:
-				ui.Row(c).Grow(1).MinWidth(0).Padding(0, 8).Gap(8).AlignItems(ui.Center).Children(func() {
-					if ic := theme.Icon("tasks"); ic != nil {
-						ui.Icon(c, ic).FontSize(18).TextColor(p.Orange).Shrink(0)
-					}
-					ui.Text(c, "待办与审批").FontSize(17).FontWeight(700).TextColor(p.Ink).SingleLine()
-				})
-				m.renderNavIconBtn(c, p, "mobile-nav-inbox-refresh", "refresh", "刷新待办", func() {
-					m.mu.Lock()
-					m.inboxLoaded = false
-					m.mu.Unlock()
-					m.Invalidate()
-				})
+	bar.Children(func() {
+		// When viewing a More sub-page (Accounts / Analytics / Meetings / Bots), show compact Back + Title.
+		if snap.ActiveTab == TabMore && snap.MoreSubPage != "" {
+			backBtn := ui.ButtonBase(c.Key("mobile-more-back")).
+				Height(34).
+				Padding(0, 6).
+				Gap(3).
+				Radius(8).
+				AlignItems(ui.Center).
+				Cursor(ui.CursorPointer).
+				Label("返回").
+				Shrink(0)
+			if backBtn.Pressed() || backBtn.Hovered() {
+				backBtn.Background(p.CardHover)
+			}
+			backBtn.Children(func() {
+				mobSVGIcon(c, "chevron-left", 16, p.Orange)
+				ui.Text(c, "返回").FontSize(13.5).FontWeight(620).TextColor(p.Orange).SingleLine()
+			})
+			if backBtn.Clicked() {
+				m.triggerHaptic()
+				m.moreSubPage = ""
+				m.Invalidate()
+			}
+			ui.Text(c, moreSubPageTitle(snap.MoreSubPage)).
+				FontSize(15).
+				FontWeight(700).
+				TextColor(p.Ink).
+				Grow(1).
+				MinWidth(0).
+				SingleLine().
+				Ellipsis("…")
+			return
+		}
 
-			case TabMore:
-				if snap.MoreSubPage != "" {
-					backBtn := ui.ButtonBase(c.Key("mobile-more-back")).
-						MinWidth(68).
-						Height(44).
-						Padding(0, 6).
-						Gap(4).
-						Radius(10).
-						AlignItems(ui.Center).
-						Justify(ui.Start).
-						Cursor(ui.CursorPointer).
-						Label("返回").
-						Shrink(0)
-					if backBtn.Pressed() || backBtn.Hovered() {
-						backBtn.Background(p.CardHover)
-					}
-					backBtn.Children(func() {
-						if ic := theme.Icon("chevron-left"); ic != nil {
-							ui.Icon(c, ic).FontSize(18).TextColor(p.Orange)
-						}
-						ui.Text(c, "返回").FontSize(14.5).FontWeight(600).TextColor(p.Orange).SingleLine()
-					})
-					if backBtn.Clicked() {
-						m.triggerHaptic()
-						m.moreSubPage = ""
-						m.Invalidate()
-					}
-
-					ui.Row(c).Grow(1).MinWidth(0).Justify(ui.Center).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, moreSubPageTitle(snap.MoreSubPage)).
-							FontSize(16).
-							FontWeight(650).
-							TextColor(p.Ink).
-							SingleLine()
-					})
-					ui.Box(c).Width(68).Shrink(0)
-				} else {
-					ui.Row(c).Grow(1).MinWidth(0).Padding(0, 8).Gap(8).AlignItems(ui.Center).Children(func() {
-						if ic := theme.Icon("sliders"); ic != nil {
-							ui.Icon(c, ic).FontSize(17).TextColor(p.Orange).Shrink(0)
-						}
-						ui.Text(c, "更多").FontSize(17).FontWeight(700).TextColor(p.Ink).SingleLine()
-					})
-					dotCol := p.Red
-					badgeText := "离线"
-					if snap.Connected {
-						dotCol = p.Emerald
-						badgeText = routeKindDisplayLabel(snap.RouteKind)
-					}
-					routePill := ui.ButtonBase(c.Key("mobile-nav-route-badge")).
-						Height(30).
-						Padding(0, 10).
-						Gap(5).
-						Radius(99).
-						Background(p.CardBg).
-						Border(1, p.Border).
-						AlignItems(ui.Center).
-						Cursor(ui.CursorPointer).
-						Label("服务器线路设置").
-						Shrink(0)
-					if routePill.Pressed() || routePill.Hovered() {
-						routePill.Background(p.CardHover)
-					}
-					routePill.Children(func() {
-						theme.StatusDot(c, dotCol, 6.5)
-						ui.Text(c, badgeText).FontSize(11.5).FontWeight(600).TextColor(p.Muted).SingleLine()
-					})
-					if routePill.Clicked() {
-						m.triggerHaptic()
-						m.OpenSetup()
-					}
-				}
-
-			default: // TabChat
-				// Left: 44x44 hamburger / session drawer button + unread badge
-				drawerBtn := ui.ButtonBase(c.Key("mobile-nav-drawer-btn")).
-					Size(44, 44).
-					Radius(11).
-					AlignItems(ui.Center).
-					Justify(ui.Center).
-					Cursor(ui.CursorPointer).
-					Label("打开会话抽屉").
-					Shrink(0)
-				if drawerBtn.Pressed() || drawerBtn.Hovered() {
-					drawerBtn.Background(p.CardHover)
-				}
-				drawerBtn.Children(func() {
-					if ic := theme.Icon("sidebar-expand"); ic != nil {
-						ui.Icon(c, ic).FontSize(19).TextColor(p.Ink)
-					}
-					if snap.UnreadCount > 0 {
-						ui.Box(c).
-							Absolute().
-							Top(7).Right(7).
-							MinWidth(14).Height(14).
-							Padding(0, 3.5).
-							Radius(7).
-							Background(p.Blue).
-							AlignItems(ui.Center).
-							Justify(ui.Center).
-							Children(func() {
-								cntStr := fmt.Sprintf("%d", snap.UnreadCount)
-								if snap.UnreadCount > 99 {
-									cntStr = "99+"
-								}
-								ui.Text(c, cntStr).FontSize(9).FontWeight(700).TextColor(ui.Hex("#FFFFFF")).SingleLine()
-							})
-					}
-				})
-				if drawerBtn.Clicked() {
-					m.triggerHaptic()
-					m.OpenDrawer()
-				}
-
-				// Center: active session title + live status dot & subtitle
-				titleText := "星序会话"
-				if snap.HasSession {
-					titleText = mobileDisplaySessionTitle(snap.Session)
-				}
-				subDot := p.Emerald
-				subText := routeKindDisplayLabel(snap.RouteKind) + " · 已连接"
-				if !snap.Connected && snap.ConnectionError != "" {
-					subDot = p.Red
-					subText = "连接断开"
-				} else if snap.HasSession {
-					switch snap.Session.Status {
-					case "running":
-						subDot = p.Blue
-						subText = "运行中…"
-					case "waiting_approval":
-						subDot = p.Amber
-						subText = "等待审批"
-					case "error":
-						subDot = p.Red
-						subText = "执行异常"
-					default:
-						if agName := strings.TrimSpace(snap.Agent.Name); agName != "" {
-							subText = agName
-						} else if snap.Composer.SelectedModel != "" {
-							subText = snap.Composer.SelectedModel
-						}
-					}
-				} else if !snap.Connected {
-					subDot = p.Subtle
-					subText = "就绪"
-				}
-
-				titleBtn := ui.ButtonBase(c.Key("mobile-nav-title-btn")).
-					Grow(1).
-					MinWidth(0).
-					Height(44).
-					Padding(0, 6).
-					Radius(10).
-					Column().
-					AlignItems(ui.Center).
-					Justify(ui.Center).
-					Gap(2).
-					Cursor(ui.CursorPointer).
-					Label(titleText)
-				if titleBtn.Pressed() || titleBtn.Hovered() {
-					titleBtn.Background(p.CardHover)
-				}
-				titleBtn.Children(func() {
-					ui.Text(c, titleText).
-						FontSize(14.5).
-						FontWeight(650).
-						TextColor(p.Ink).
-						SingleLine().
-						Ellipsis("…")
-					ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
-						theme.StatusDot(c, subDot, 6)
-						ui.Text(c, subText).
-							FontSize(11).
-							TextColor(p.Muted).
-							SingleLine().
-							Ellipsis("…")
-					})
-				})
-				if titleBtn.Clicked() {
-					m.triggerHaptic()
-					if snap.HasSession {
-						m.modelSheetOpen = !m.modelSheetOpen
-						m.attachSheetOpen = false
-						m.Invalidate()
-					} else {
-						m.OpenDrawer()
-					}
-				}
-
-				// Right: 44x44 "+" New Session button
-				m.renderNavIconBtn(c, p, "mobile-nav-new-btn", "plus", "新建会话", func() {
-					m.createNewSession("")
-				})
+		// Left cluster: Drawer button + Project/Brand title + Live status dot (1:1 MobileWorkspace.tsx .m-brand)
+		drawerBtn := ui.ButtonBase(c.Key("mobile-nav-drawer-btn")).
+			Size(34, 34).
+			Radius(9).
+			AlignItems(ui.Center).
+			Justify(ui.Center).
+			Cursor(ui.CursorPointer).
+			Label("打开会话抽屉").
+			Shrink(0)
+		if drawerBtn.Pressed() || drawerBtn.Hovered() {
+			drawerBtn.Background(p.CardHover)
+		}
+		drawerBtn.Children(func() {
+			mobSkeuoIcon(c, "chat", "chat", 20, p.Ink)
+			if snap.UnreadCount > 0 {
+				ui.Box(c).
+					Absolute().
+					Top(4).Right(4).
+					Size(8, 8).
+					Radius(4).
+					Background(p.Blue).
+					Border(1.5, barBg)
 			}
 		})
+		if drawerBtn.Clicked() {
+			m.triggerHaptic()
+			m.OpenDrawer()
+		}
+
+		brandTitle := "星序"
+		switch snap.ActiveTab {
+		case TabNoosphere:
+			brandTitle = "识海"
+		case TabInbox:
+			brandTitle = "待办"
+		case TabMore:
+			brandTitle = "工作台"
+		default:
+			if snap.ProjectName != "" {
+				brandTitle = snap.ProjectName
+			}
+		}
+
+		dotCol := p.Emerald
+		if !snap.Connected && snap.ConnectionError != "" {
+			dotCol = p.Red
+		} else if !snap.Connected {
+			dotCol = p.Amber
+		}
+
+		brandBtn := ui.ButtonBase(c.Key("mobile-nav-brand-btn")).
+			Grow(1).
+			MinWidth(0).
+			Height(34).
+			Padding(0, 4).
+			Gap(6).
+			Radius(8).
+			AlignItems(ui.Center).
+			Justify(ui.Start).
+			Cursor(ui.CursorPointer).
+			Label(brandTitle)
+		if brandBtn.Pressed() || brandBtn.Hovered() {
+			brandBtn.Background(p.CardHover)
+		}
+		brandBtn.Children(func() {
+			ui.Text(c, brandTitle).
+				FontSize(15).
+				FontWeight(700).
+				TextColor(p.Ink).
+				SingleLine().
+				Ellipsis("…").
+				Shrink(1).
+				MinWidth(0)
+			theme.StatusDot(c, dotCol, 7)
+		})
+		if brandBtn.Clicked() {
+			m.triggerHaptic()
+			m.OpenDrawer()
+		}
+
+		// Right action cluster (1:1 MobileWorkspace.tsx .m-header-actions):
+		// [对话 (when off chat)] [识海] [工作台/更多] [待办 + badge] [群聊] [+] [⋮]
+		if snap.ActiveTab != TabChat {
+			retBtn := ui.ButtonBase(c.Key("mobile-nav-return-chat")).
+				Height(28).
+				Padding(0, 8).
+				Gap(4).
+				Radius(99).
+				Background(p.OrangeSoft).
+				Border(1, p.Orange.Alpha(0.35)).
+				AlignItems(ui.Center).
+				Cursor(ui.CursorPointer).
+				Label("对话").
+				Shrink(0)
+			retBtn.Children(func() {
+				mobSVGIcon(c, "chat", 13, p.Orange)
+				ui.Text(c, "对话").FontSize(11.5).FontWeight(650).TextColor(p.Orange).SingleLine()
+			})
+			if retBtn.Clicked() {
+				m.triggerHaptic()
+				m.SetTab(TabChat)
+			}
+		}
+
+		// 1. Noosphere icon button
+		m.renderCompactTopIconBtn(c, p, "mobile-tab-noosphere", "noosphere", "noosphere", "识海", snap.ActiveTab == TabNoosphere, snap.PendingNoosphere, func() {
+			if snap.ActiveTab == TabNoosphere {
+				m.SetTab(TabChat)
+			} else {
+				m.SetTab(TabNoosphere)
+			}
+		})
+
+		// 2. Workspace / More Grid icon button (4-squares skeuomorphic icon matching Image 2)
+		m.renderCompactTopIconBtn(c, p, "mobile-tab-more", "monitor", "sliders", "更多", snap.ActiveTab == TabMore && snap.MoreSubPage == "", 0, func() {
+			if snap.ActiveTab == TabMore && snap.MoreSubPage == "" {
+				m.SetTab(TabChat)
+			} else {
+				m.moreSubPage = ""
+				m.SetTab(TabMore)
+			}
+		})
+
+		// 3. Inbox / Todos icon button with orange counter badge
+		m.renderCompactTopIconBtn(c, p, "mobile-tab-inbox", "inbox", "tasks", "待办", snap.ActiveTab == TabInbox, snap.PendingInboxCount, func() {
+			if snap.ActiveTab == TabInbox {
+				m.SetTab(TabChat)
+			} else {
+				m.SetTab(TabInbox)
+			}
+		})
+
+		// 4. Bots & Groups icon button
+		m.renderCompactTopIconBtn(c, p, "mobile-nav-groups-btn", "groups", "users", "群聊", snap.ActiveTab == TabMore && snap.MoreSubPage == "bots", 0, func() {
+			m.moreSubPage = "bots"
+			m.activeTab = TabMore
+			m.drawerOpen = false
+			m.modelSheetOpen = false
+			m.attachSheetOpen = false
+			m.Invalidate()
+		})
+
+		// 5. "+" New Session button
+		m.renderCompactTopIconBtn(c, p, "mobile-nav-new-btn", "", "plus", "新建会话", false, 0, func() {
+			m.createNewSession("")
+		})
+
+		// 6. Overflow / Settings button
+		m.renderCompactTopIconBtn(c, p, "mobile-nav-overflow-btn", "", "more", "应用设置", false, 0, func() {
+			if snap.ActiveTab == TabMore {
+				m.OpenSetup()
+			} else {
+				m.moreSubPage = ""
+				m.SetTab(TabMore)
+			}
+		})
+	})
 }
 
-func (m *MobileApp) renderNavIconBtn(c *ui.Context, p theme.Palette, key, iconName, label string, onClick func()) {
+func (m *MobileApp) renderCompactTopIconBtn(c *ui.Context, p theme.Palette, key, skeuoName, svgName, label string, active bool, badge int, onClick func()) {
 	btn := ui.ButtonBase(c.Key(key)).
-		Size(44, 44).
-		Radius(11).
+		Size(34, 34).
+		Radius(9).
 		AlignItems(ui.Center).
 		Justify(ui.Center).
 		Cursor(ui.CursorPointer).
 		Label(label).
 		Shrink(0)
-	if btn.Pressed() || btn.Hovered() {
+	if active {
+		btn.Background(p.OrangeSoft)
+	} else if btn.Pressed() || btn.Hovered() {
 		btn.Background(p.CardHover)
 	}
 	btn.Children(func() {
-		if ic := theme.Icon(iconName); ic != nil {
-			ui.Icon(c, ic).FontSize(19).TextColor(p.Ink)
+		icCol := p.Ink
+		if active {
+			icCol = p.Orange
+		}
+		if skeuoName != "" {
+			mobSkeuoIcon(c, skeuoName, svgName, 19, icCol)
+		} else {
+			mobSVGIcon(c, svgName, 17, icCol)
+		}
+		if badge > 0 {
+			cntText := fmt.Sprintf("%d", badge)
+			if badge > 99 {
+				cntText = "99+"
+			}
+			ui.Box(c).
+				Absolute().
+				Top(1).Right(0).
+				MinWidth(15).Height(15).
+				Padding(0, 3.5).
+				Radius(8).
+				Background(p.Orange).
+				AlignItems(ui.Center).
+				Justify(ui.Center).
+				Children(func() {
+					ui.Text(c, cntText).FontSize(9).FontWeight(750).TextColor(ui.Hex("#FFFFFF")).SingleLine()
+				})
 		}
 	})
 	if btn.Clicked() {
@@ -1357,123 +1438,6 @@ func (m *MobileApp) renderNavIconBtn(c *ui.Context, p theme.Palette, key, iconNa
 			onClick()
 		}
 	}
-}
-
-func (m *MobileApp) renderBottomTabBar(c *ui.Context, p theme.Palette, snap *mobileSnap) {
-	botPad := max(snap.SafeBottom, 8)
-	leftPad := max(snap.SafeLeft, 6)
-	rightPad := max(snap.SafeRight, 6)
-
-	type tabItem struct {
-		ID         string
-		Label      string
-		Icon       string
-		DotOnly    bool
-		BadgeCount int
-	}
-	tabs := []tabItem{
-		{ID: TabChat, Label: "会话", Icon: "chat", DotOnly: snap.UnreadCount > 0},
-		{ID: TabNoosphere, Label: "识海", Icon: "noosphere", BadgeCount: snap.PendingNoosphere},
-		{ID: TabInbox, Label: "待办", Icon: "tasks", BadgeCount: snap.PendingInboxCount},
-		{ID: TabMore, Label: "更多", Icon: "sliders"},
-	}
-
-	ui.Row(c.Key("mobile-bottom-tabs")).
-		FillWidth().
-		Padding(4, rightPad, botPad, leftPad).
-		Gap(2).
-		AlignItems(ui.Center).
-		Background(p.SidebarBg).
-		BorderWidth(1, 0, 0, 0).
-		BorderColor(p.Border).
-		Shrink(0).
-		Children(func() {
-			for _, item := range tabs {
-				active := snap.ActiveTab == item.ID
-				fg := p.Muted
-				if active {
-					fg = p.Orange
-				}
-
-				btn := ui.ButtonBase(c.Key("mobile-tab-"+item.ID)).
-					Grow(1).
-					MinHeight(46).
-					Padding(4, 2, 2, 2).
-					Gap(3).
-					Radius(10).
-					Column().
-					AlignItems(ui.Center).
-					Justify(ui.Center).
-					Cursor(ui.CursorPointer).
-					Label(item.Label).
-					Checked(active)
-				if btn.Pressed() {
-					btn.Background(p.CardHover)
-				}
-				btn.Children(func() {
-					// Subtle Braun ET66 active orange pip centered on top edge
-					if active {
-						ui.Row(c).
-							Absolute().
-							Top(0).Left(0).Right(0).
-							Justify(ui.Center).
-							PassThrough().
-							Children(func() {
-								ui.Box(c).
-									Width(22).Height(2.5).
-									Radius(2).
-									Background(p.Orange)
-							})
-					}
-
-					ui.Box(c).
-						Size(26, 22).
-						AlignItems(ui.Center).
-						Justify(ui.Center).
-						Children(func() {
-							if ic := theme.Icon(item.Icon); ic != nil {
-								ui.Icon(c, ic).FontSize(19).TextColor(fg)
-							}
-							if item.DotOnly {
-								ui.Box(c).
-									Absolute().
-									Top(-1).Right(-2).
-									Size(8, 8).
-									Radius(4).
-									Background(p.Blue).
-									Border(1.5, p.SidebarBg)
-							} else if item.BadgeCount > 0 {
-								cntText := fmt.Sprintf("%d", item.BadgeCount)
-								if item.BadgeCount > 99 {
-									cntText = "99+"
-								}
-								ui.Box(c).
-									Absolute().
-									Top(-3).Right(-9).
-									MinWidth(16).Height(15).
-									Padding(0, 4).
-									Radius(8).
-									Background(p.Orange).
-									AlignItems(ui.Center).
-									Justify(ui.Center).
-									Children(func() {
-										ui.Text(c, cntText).FontSize(9.5).FontWeight(700).TextColor(ui.Hex("#FFFFFF")).SingleLine()
-									})
-							}
-						})
-
-					txt := ui.Text(c, item.Label).FontSize(10.5).TextColor(fg).SingleLine()
-					if active {
-						txt.FontWeight(650)
-					}
-				})
-
-				if btn.Clicked() {
-					m.triggerHaptic()
-					m.SetTab(item.ID)
-				}
-			}
-		})
 }
 
 func (m *MobileApp) renderMobileToasts(c *ui.Context, p theme.Palette, snap *mobileSnap) {

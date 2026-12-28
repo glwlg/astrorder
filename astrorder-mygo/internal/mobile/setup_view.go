@@ -47,27 +47,29 @@ func (m *MobileApp) renderSetupView(c *ui.Context, p theme.Palette, snap *mobile
 	})
 	canDismiss := hasEndpoint || cfg.ActiveURL != "" || hasSessions
 
-	topPad := max(snap.SafeTop, 10)
-	botPad := max(snap.SafeBottom, 20)
-	leftPad := max(snap.SafeLeft, 16)
-	rightPad := max(snap.SafeRight, 16)
+	botPad := float32(16)
+	leftPad := float32(16)
+	rightPad := float32(16)
 
 	ui.Column(c.Key("mobile-setup-root")).
 		Fill().
 		Background(p.CanvasBg).
 		Children(func() {
-			// Top header bar
-			ui.Row(c.Key("mobile-setup-header")).
+			// Top header bar (MyGo root already insets SafeTop; negative margin bleeds bg cleanly behind status bar)
+			hdr := ui.Row(c.Key("mobile-setup-header")).
 				FillWidth().
-				Padding(topPad, rightPad, 8, leftPad).
-				Height(48+topPad).
+				Padding(snap.SafeTop, rightPad, 0, leftPad).
+				Height(46+snap.SafeTop).
 				AlignItems(ui.Center).
 				Justify(ui.SpaceBetween).
 				Background(p.SidebarBg).
 				BorderWidth(0, 0, 1, 0).
 				BorderColor(p.Border).
-				Shrink(0).
-				Children(func() {
+				Shrink(0)
+			if snap.SafeTop > 0 {
+				hdr.Margin(-snap.SafeTop, 0, 0, 0)
+			}
+			hdr.Children(func() {
 					if canDismiss {
 						backBtn := ui.ButtonBase(c.Key("mobile-setup-close")).
 							MinWidth(64).

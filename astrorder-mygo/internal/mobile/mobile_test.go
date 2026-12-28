@@ -1,7 +1,10 @@
 package mobile
 
 import (
+	"bytes"
 	"encoding/json"
+	"image"
+	"image/color"
 	"image/png"
 	"net/http"
 	"net/http/httptest"
@@ -52,6 +55,16 @@ func newMobileMockBackend(t *testing.T) *mobileMockBackend {
 			Version:         "2.4.0",
 			Platform:        "linux",
 			Arch:            "amd64",
+		})
+	})
+
+	mux.HandleFunc("/api/v1/attachments", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, api.Attachment{
+			ID:        "att-ios-1",
+			Name:      "clipboard.png",
+			MediaType: "image/png",
+			Size:      128,
+			URL:       "/api/v1/attachments/att-ios-1",
 		})
 	})
 
@@ -897,4 +910,64 @@ func TestLoadServerConfigMigratesLegacySwiftIOSFiles(t *testing.T) {
 	if !got.VoiceKeepAlive || !got.BiometricLock {
 		t.Fatalf("expected VoiceKeepAlive & BiometricLock migrated, got %+v", got)
 	}
+}
+
+func TestMobileImageAttachmentStageThumbnailAndSend(t *testing.T) {
+	backend := newMobileMockBackend(t)
+	app, st := makeSeededMobileApp(t, backend)
+	tt := newIPhone15ProTester(app)
+
+	// Build a real 16x16 PNG image simulating a pasted iOS screenshot.
+	img := image.NewRGBA(image.Rect(0, 0, 16, 16))
+	for y := 0; y < 16; y++ {
+		for x := 0; x < 16; x++ {
+			img.Set(x, y, color.RGBA{R: 37, G: 99, B: 235, A: 255})
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatalf("encode png: %v", err)
+	}
+
+	var activeKey string
+	st.Read(func(s *state.State) {
+		activeKey = s.ActiveSessionKey
+	})
+	snap := &mobileSnap{ActiveSessionKey: activeKey}
+	app.stageMobileAttachmentBytes(snap, "screenshot.png", "image/png", "", buf.Bytes())
+
+	// Wait for background upload to finish and verify floating thumbnail renders with remove button!
+	waitUntil(t, tt, 2*time.Second, func() bool {
+		var uploadedID string
+		st.Read(func(s *state.State) {
+			if len(s.Composer.Attachments) == 1 {
+				uploadedID = s.Composer.Attachments[0].Attachment.ID
+			}
+		})
+		return uploadedID == "att-ios-1"
+	})
+	tt.Frame()
+	if _, ok := tt.Find("移除附件 clipboard.png"); !ok {
+		t.Fatalf("expected floating image thumbnail remove button rendered above composer, texts=%v", tt.Texts())
+	}
+	saveIOSSnapshot(t, tt, "ios_05_chat_with_image.png")
+
+	// Send image-only message (empty text input) and verify attachment reaches /api/v1/commands!
+	fingerTap(t, tt, "发送消息")
+	waitUntil(t, tt, 2*time.Second, func() bool {
+		backend.mu.Lock()
+		defer backend.mu.Unlock()
+		for _, c := range backend.commands {
+			if c.Action == "send" && len(c.AttachmentIDs) == 1 && c.AttachmentIDs[0] == "att-ios-1" {
+				return true
+			}
+		}
+		return false
+	})
+
+	st.Read(func(s *state.State) {
+		if len(s.Composer.Attachments) != 0 {
+			t.Fatalf("expected staged attachments cleared after send, got %d", len(s.Composer.Attachments))
+		}
+	})
 }
