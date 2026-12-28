@@ -3,6 +3,7 @@ package chat
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
@@ -754,6 +755,9 @@ func TestPaginationLoadOlderMessages(t *testing.T) {
 		v.RenderOverlays(c)
 	}
 	tt := ui.NewTester(render, 1440, 900)
+	// Frame 1 lays out the short transcript (Visible becomes (0, 3)); Frame 2 observes
+	// row 0 visibly fitting the viewport and triggers loadOlderMessages once.
+	tt.Frame()
 	tt.Frame()
 
 	deadline := time.Now().Add(2 * time.Second)
@@ -785,6 +789,142 @@ func TestPaginationLoadOlderMessages(t *testing.T) {
 	if c != 1 {
 		t.Fatalf("expected ListMessages called once for cursor-page-2, got %d", c)
 	}
+}
+
+// 6b. Regression test: switching to a long transcript with NextCursor != "" MUST NOT
+// spuriously trigger page 2/3/4 auto-pagination before or after FollowEnd snaps to bottom!
+func TestSessionSwitchDoesNotAutoPaginateLongTranscript(t *testing.T) {
+	var pageCalls int
+	var mu sync.Mutex
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/messages") && r.URL.Query().Get("before") != "" {
+			mu.Lock()
+			pageCalls++
+			mu.Unlock()
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{}, "next_cursor": ""})
+	}))
+	defer srv.Close()
+
+	st, sess := makeSeededStore()
+	msgs := make([]api.Message, 0, 30)
+	for i := 0; i < 30; i++ {
+		role := "user"
+		if i%2 == 1 {
+			role = "assistant"
+		}
+		msgs = append(msgs, api.Message{
+			ID:        fmt.Sprintf("m-long-%02d", i),
+			AgentID:   sess.AgentID,
+			SessionID: sess.ID,
+			Role:      role,
+			Kind:      "message",
+			Text:      fmt.Sprintf("第 %d 条较长会话消息内容，用于撑满整个视口并验证 FollowEnd 停留在底部时不会误触发自动翻页。", i),
+		})
+	}
+	st.SetMessages(sess.AgentID, sess.ID, msgs, "cursor-page-2")
+
+	client := api.NewClientWithHTTP(srv.URL, "tok", srv.Client())
+	v := New(st, client, Callbacks{})
+	render := func(c *ui.Context) {
+		c.SetTheme(theme.UITheme(false))
+		v.Render(c)
+		v.RenderOverlays(c)
+	}
+	tt := ui.NewTester(render, 1440, 900)
+	for i := 0; i < 8; i++ {
+		tt.Frame()
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	mu.Lock()
+	got := pageCalls
+	mu.Unlock()
+	if got != 0 {
+		t.Fatalf("expected 0 spurious auto-pagination calls on long bottom-anchored transcript, got %d", got)
+	}
+}
+
+// 6c. Regression test: dormant idle sessions defer /swarm, /schedules, and /agent-commands
+// until MessagesLoaded == true (preventing nativeAttachLocks contention), and never spam
+// /swarm per frame when the panel is open.
+func TestDormantSessionDefersSecondaryMetadataUntilMessagesLoaded(t *testing.T) {
+	var swarmCalls, cmdCalls int
+	var mu sync.Mutex
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		mu.Lock()
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/swarm"):
+			swarmCalls++
+		case strings.HasSuffix(r.URL.Path, "/commands/catalog") || strings.Contains(r.URL.Path, "agent-commands"):
+			cmdCalls++
+		}
+		mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{}})
+	}))
+	defer srv.Close()
+
+	st, sess := makeSeededStore()
+	st.Update(func(s *state.State) {
+		sess.Status = "idle"
+		s.Sessions[sess.Key()] = sess
+		delete(s.Messages, sess.Key())
+		delete(s.MessagesLoaded, sess.Key())
+		s.MessagesLoading[sess.Key()] = true
+	})
+
+	client := api.NewClientWithHTTP(srv.URL, "tok", srv.Client())
+	v := New(st, client, Callbacks{})
+	render := func(c *ui.Context) {
+		c.SetTheme(theme.UITheme(false))
+		v.Render(c)
+		v.RenderOverlays(c)
+	}
+	tt := ui.NewTester(render, 1280, 800)
+	tt.Frame()
+	tt.Frame()
+	time.Sleep(80 * time.Millisecond)
+
+	mu.Lock()
+	earlySwarm := swarmCalls
+	mu.Unlock()
+	if earlySwarm != 0 {
+		t.Fatalf("expected 0 /swarm calls before dormant MessagesLoaded=true, got %d", earlySwarm)
+	}
+
+	// Now messages arrive -> /swarm fires ONCE and does NOT repeat across subsequent frames!
+	st.SetMessages(sess.AgentID, sess.ID, []api.Message{
+		{ID: "m-1", AgentID: sess.AgentID, SessionID: sess.ID, Role: "user", Kind: "message", Text: "hi"},
+	}, "")
+	v.changesPanelOpen = true
+	for i := 0; i < 6; i++ {
+		tt.Frame()
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		c := swarmCalls
+		mu.Unlock()
+		if c >= 1 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	time.Sleep(60 * time.Millisecond)
+	for i := 0; i < 5; i++ {
+		tt.Frame()
+	}
+	time.Sleep(60 * time.Millisecond)
+
+	mu.Lock()
+	finalSwarm := swarmCalls
+	mu.Unlock()
+	if finalSwarm != 1 {
+		t.Fatalf("expected exactly 1 /swarm call after MessagesLoaded even with changesPanelOpen=true, got %d", finalSwarm)
+	}
+	_ = cmdCalls
 }
 
 // 7. Regression test for narrow center column when Sidecar is open (availW = 652 -> readingW = 604,

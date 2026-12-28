@@ -161,7 +161,9 @@ func (v *View) ensureChangesPanelData(snap viewSnapshot) {
 		v.fetchedChanges[key] = true
 	}
 	v.changesMu.Unlock()
-	if !already || v.changesPanelOpen {
+	// Fetch at most once automatically per session; opening the panel via toggleChangesPanel
+	// explicitly triggers an on-demand refresh so we NEVER spam /swarm on every render frame.
+	if !already {
 		v.refreshChangesPanelData(snap, false)
 	}
 }

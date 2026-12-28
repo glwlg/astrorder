@@ -107,10 +107,12 @@ type ComposerState struct {
 	WorktreeBranch   string
 	GoalMode         bool
 	GoalObjective    string
-	SelectedProvider string
-	SelectedModel    string
-	SelectedEffort   string
-	ApprovalMode     string // manual | auto | full_access
+	SelectedProvider  string
+	SelectedModel     string
+	SelectedEffort    string
+	SupportedEfforts  []string
+	ReasoningReadOnly bool
+	ApprovalMode      string // manual | auto | full_access
 	ModelChoices     []api.ModelChoice
 	ModelGroups      []ModelGroup
 	ModelQuotas      map[string]api.QuotaSummary
@@ -230,10 +232,58 @@ type State struct {
 	Dark              bool
 	PerfHUDVisible    bool
 
-	// Internal event deduplication state
+	// Internal event deduplication & transcript LRU eviction state
 	seenEventOrder []string
 	seenEventSet   map[string]struct{}
 	messageCatchUp map[string]map[string]string
+	messageLRU     []string
+}
+
+const maxInMemoryMessageSessions = 16
+
+func touchMessageLRULocked(st *State, key string) {
+	if key == "" {
+		return
+	}
+	for i, k := range st.messageLRU {
+		if k == key {
+			if i == len(st.messageLRU)-1 {
+				return
+			}
+			copy(st.messageLRU[i:], st.messageLRU[i+1:])
+			st.messageLRU[len(st.messageLRU)-1] = key
+			return
+		}
+	}
+	st.messageLRU = append(st.messageLRU, key)
+}
+
+func evictOldMessagesLocked(st *State, keepKey string) {
+	if len(st.Messages) <= maxInMemoryMessageSessions {
+		return
+	}
+	remaining := st.messageLRU[:0]
+	for _, k := range st.messageLRU {
+		if len(st.Messages) <= maxInMemoryMessageSessions {
+			remaining = append(remaining, k)
+			continue
+		}
+		if k == keepKey || k == st.ActiveSessionKey {
+			remaining = append(remaining, k)
+			continue
+		}
+		if sess, ok := st.Sessions[k]; ok && (sess.Status == "running" || sess.Status == "waiting_approval") {
+			remaining = append(remaining, k)
+			continue
+		}
+		delete(st.Messages, k)
+		delete(st.MessageNextCursor, k)
+		delete(st.MessagesLoaded, k)
+		delete(st.MessagesLoading, k)
+		delete(st.ProcessSteps, k)
+		delete(st.StreamingMessageIDs, k)
+	}
+	st.messageLRU = remaining
 }
 
 // Store provides thread-safe access to State with monotonic versioning and
@@ -251,6 +301,11 @@ type Store struct {
 	draftSaveTimer        *time.Timer
 	draftSaveDirty        bool
 	draftUnloadUnreg      func()
+	messageCacheEnabled   atomic.Bool
+	msgCacheMu            sync.Mutex
+	diskMessageCache      map[string]CachedSessionMessages
+	msgCacheSaveTimer     *time.Timer
+	msgCacheDirty         bool
 	nowFunc               func() time.Time
 }
 
@@ -553,9 +608,9 @@ func (s *Store) SetMessagesLoading(agentID, sessionID string, loading bool) {
 // SetMessages replaces the cached message list for a session and rebuilds its process steps.
 func (s *Store) SetMessages(agentID, sessionID string, msgs []api.Message, nextCursor string) {
 	key := api.ScopeKey(agentID, sessionID)
+	cp := make([]api.Message, len(msgs))
+	copy(cp, msgs)
 	s.Update(func(st *State) {
-		cp := make([]api.Message, len(msgs))
-		copy(cp, msgs)
 		st.Messages[key] = cp
 		st.MessageNextCursor[key] = nextCursor
 		if st.MessagesLoading != nil {
@@ -574,7 +629,10 @@ func (s *Store) SetMessages(agentID, sessionID string, msgs []api.Message, nextC
 		if sess, ok := st.Sessions[key]; !ok || sess.Status != "running" {
 			delete(st.StreamingMessageIDs, key)
 		}
+		touchMessageLRULocked(st, key)
+		evictOldMessagesLocked(st, key)
 	})
+	s.recordMessageCache(key, cp, nextCursor)
 }
 
 // SetCommands replaces the cached command list for a session.
@@ -659,6 +717,8 @@ func (s *Store) SetSessionModels(choices []api.ModelChoice, binding *api.Session
 			if eff := binding.EffectiveEffort(); eff != "" {
 				st.Composer.SelectedEffort = NormalizeEffort(eff)
 			}
+			st.Composer.SupportedEfforts = append([]string(nil), binding.SupportedEfforts...)
+			st.Composer.ReasoningReadOnly = binding.ReasoningReadOnly
 		}
 	})
 }

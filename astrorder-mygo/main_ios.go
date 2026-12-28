@@ -22,6 +22,8 @@ func main() {
 	_ = store.LoadUIPrefs()
 	store.EnableComposerDraftPersistence(true)
 	_ = store.LoadComposerDrafts()
+	store.EnableMessageCachePersistence(true)
+	_ = store.LoadMessageCache()
 	client := api.NewClient(api.Config{
 		BaseURL: cfg.ActiveURL,
 		Token:   cfg.Token,
@@ -37,9 +39,11 @@ func main() {
 	})
 	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
 		_ = store.FlushComposerDrafts()
+		_ = store.FlushMessageCache()
 	})
 	mygo.App.OnQuit(func() {
 		_ = store.FlushComposerDrafts()
+		_ = store.FlushMessageCache()
 		cancel()
 		app.Stop()
 	})

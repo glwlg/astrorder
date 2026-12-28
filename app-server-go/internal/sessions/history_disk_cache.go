@@ -17,7 +17,7 @@ import (
 const (
 	historyDiskCacheMagic      = "ASTRORDER_HC_V1"
 	historyDiskCacheMaxBytes   = 2 * 1024 * 1024
-	historyDiskCacheMaxFiles   = 256
+	historyDiskCacheMaxFiles   = 512
 	historyDiskCacheMaxAge     = 7 * 24 * time.Hour
 	historyDiskCachePruneEvery = 64
 )
@@ -105,8 +105,9 @@ func (h *Handler) loadHistoryDiskCache(aid, sid, cacheKey string, freshTTL time.
 		versionKey: versionKey,
 		raw:        raw,
 		etag:       etag,
+		storedAt:   savedAt,
 		freshUntil: savedAt.Add(freshTTL),
-		staleUntil: savedAt.Add(historyCacheStaleTTL),
+		staleUntil: savedAt.Add(historyDiskCacheMaxAge),
 	}, true
 }
 

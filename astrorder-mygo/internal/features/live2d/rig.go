@@ -309,12 +309,27 @@ func buildCharacterSpecs() map[CharacterID]CharacterSpec {
 // CharacterSpecs maps every valid CharacterID to its full articulated rig specification.
 var CharacterSpecs = buildCharacterSpecs()
 
-// SpecFor returns the CharacterSpec for id, falling back safely to CharStella.
-func SpecFor(id CharacterID) CharacterSpec {
-	if s, ok := CharacterSpecs[id]; ok {
+var characterSpecPtrs = buildCharacterSpecPtrs(CharacterSpecs)
+
+func buildCharacterSpecPtrs(specs map[CharacterID]CharacterSpec) map[CharacterID]*CharacterSpec {
+	out := make(map[CharacterID]*CharacterSpec, len(specs))
+	for k, v := range specs {
+		cp := v
+		out[k] = &cp
+	}
+	return out
+}
+
+func specPtrFor(id CharacterID) *CharacterSpec {
+	if s, ok := characterSpecPtrs[id]; ok {
 		return s
 	}
-	return CharacterSpecs[CharStella]
+	return characterSpecPtrs[CharStella]
+}
+
+// SpecFor returns the CharacterSpec for id, falling back safely to CharStella.
+func SpecFor(id CharacterID) CharacterSpec {
+	return *specPtrFor(id)
 }
 
 // ParseCharacterID validates raw string as a known CharacterID.
@@ -327,9 +342,31 @@ func ParseCharacterID(raw string) (CharacterID, bool) {
 // --- Lazy thread-safe layer bitmap cache ---
 
 var (
-	layerCacheMu sync.RWMutex
-	layerCache   = make(map[string]*ui.Bitmap, 96)
+	layerCacheMu   sync.RWMutex
+	layerCache     = make(map[string]*ui.Bitmap, 96)
+	layerGPUSeenMu sync.Mutex
+	layerGPUSeen   = make(map[*ui.Bitmap]uint8, 96)
 )
+
+// maybeReleaseLayerPixels drops the CPU RGBA pixel copy of a decoded Live2D layer
+// once it has been submitted to an accelerated GPU renderer, cutting ~35–45 MB of
+// steady-state heap while MyGo retains only the tiny compressed WebP bytes for
+// transparent reload if the GPU ever evicts the texture.
+func maybeReleaseLayerPixels(painter *ui.Painter, bmp *ui.Bitmap) {
+	if painter == nil || bmp == nil || !painter.Accelerated() {
+		return
+	}
+	layerGPUSeenMu.Lock()
+	seen := layerGPUSeen[bmp]
+	if seen < 2 {
+		seen++
+		layerGPUSeen[bmp] = seen
+	}
+	layerGPUSeenMu.Unlock()
+	if seen == 2 {
+		bmp.ReleasePixels()
+	}
+}
 
 // DecodeLayer lazily decodes and caches an embedded Live2D WebP layer bitmap.
 // Returns nil if path is empty or fails to decode.
@@ -540,6 +577,10 @@ type RigOptions struct {
 	HasPointer bool
 	PointerX   float32
 	PointerY   float32
+	// Optional motion & posture overrides driven by free-roaming & drag-and-drop stage.
+	Facing   int  // -1 faces left, 1 or 0 faces right
+	Moving   bool // gentle rhythmic walking bounce & leg/arm stride swing while strolling
+	Dragging bool // cute lifted hover pose with slight dangle tilt while user drags
 	// Optional deterministic timestamp for visual snapshot tests (zero uses painter.Now()).
 	FixedNow time.Time
 }
@@ -554,7 +595,7 @@ func RenderRig(c *ui.Context, opts RigOptions) ui.Element {
 	if size <= 0 {
 		size = 112
 	}
-	spec := SpecFor(opts.Character)
+	spec := specPtrFor(opts.Character)
 	if opts.Framing == "" {
 		opts.Framing = FramingFull
 	}
@@ -606,15 +647,16 @@ func RenderRig(c *ui.Context, opts RigOptions) ui.Element {
 		drawRig(painter, r, spec, opts, phaseHash, now, hasPtr, ptrX, ptrY)
 
 		// Performance guard: NEVER schedule animation frames when paused or frozen!
+		// Cap GPU animation cadence so D3D11/Metal stay silky without saturating frame submission.
 		if !opts.Paused && opts.FixedNow.IsZero() {
 			impActive := !opts.ImpulseAt.IsZero() && now.Sub(opts.ImpulseAt) >= 0 && now.Sub(opts.ImpulseAt) < 1500*time.Millisecond
 			switch {
-			case opts.State == StateWorking || opts.State == StateApproval || opts.State == StateHappy || impActive:
-				painter.AnimationFrameRate(60)
-			case opts.Framing == FramingBust:
-				painter.AnimationFrameRate(20)
-			default:
+			case opts.State == StateWorking || opts.State == StateApproval || opts.State == StateHappy || opts.Moving || opts.Dragging || impActive:
 				painter.AnimationFrameRate(30)
+			case opts.Framing == FramingBust:
+				painter.AnimationFrameRate(12)
+			default:
+				painter.AnimationFrameRate(15)
 			}
 		}
 	})
@@ -625,7 +667,7 @@ func RenderRig(c *ui.Context, opts RigOptions) ui.Element {
 func drawRig(
 	painter *ui.Painter,
 	r ui.Rect,
-	spec CharacterSpec,
+	spec *CharacterSpec,
 	opts RigOptions,
 	phaseHash int,
 	now time.Time,
@@ -673,6 +715,10 @@ func drawRig(
 		}
 	}
 
+	facingLeft := opts.Facing < 0 && opts.Framing == FramingFull
+	isDragging := opts.Dragging && opts.Framing == FramingFull
+	isWalking := opts.Moving && !opts.Paused && !isDragging && opts.Framing == FramingFull
+
 	// Cursor gaze targeting in [-1, 1].
 	var lookX, lookY float64
 	if hasPtr {
@@ -687,6 +733,9 @@ func drawRig(
 		}
 		lookX = math.Tanh(dx/190.0) * att
 		lookY = math.Tanh(dy/170.0) * att
+		if facingLeft {
+			lookX = -lookX
+		}
 	} else if !opts.Paused {
 		switch opts.State {
 		case StateWorking:
@@ -756,6 +805,36 @@ func drawRig(
 		skirtRot = math.Sin(t*4.6-0.5) * 5.5 * ambient
 	}
 
+	// Walking gait & lifted drag dangle kinematics.
+	var bodyRot, legSkew, legRot, walkBounce float64
+	bodyScale := float32(1.0)
+	if isDragging {
+		danglePhase := t * 13.5
+		bodyScale = 1.06
+		bodyRot = -4.5 + math.Sin(danglePhase)*6.5*ambient
+		hopY -= 0.064
+		armL = 30.0 + math.Sin(danglePhase)*12.0*ambient + impArm
+		armR = -30.0 - math.Sin(danglePhase)*12.0*ambient - impArm
+		headRoll += math.Sin(danglePhase+0.6) * 5.0 * ambient
+		legSkew = math.Sin(danglePhase+0.8) * 5.5 * ambient
+		legRot = math.Sin(danglePhase+0.8) * 4.8 * ambient
+		impWing += math.Sin(danglePhase) * 10.0 * ambient
+		impTail += math.Sin(danglePhase+0.4) * 12.0 * ambient
+	} else if isWalking {
+		walkSin := math.Sin(t * 12.0)
+		walkBounce = -math.Abs(math.Sin(t*6.0)) * 0.032
+		hopY += walkBounce
+		bodyRot = walkSin * 4.0
+		upperRot += 2.6 + walkSin*1.8
+		skirtRot += walkSin * 4.5
+		if opts.State != StateApproval && opts.State != StateHappy {
+			armL += walkSin * 13.5
+			armR += walkSin * 13.5
+		}
+		legSkew = walkSin * 4.2
+		legRot = walkSin * 2.6
+	}
+
 	// Deterministic periodic natural blink (every 3.6..4.9s for ~130ms, occasional double blink).
 	blinking := false
 	if !opts.Paused && opts.State != StateHappy && opts.State != StateApproval {
@@ -788,20 +867,41 @@ func drawRig(
 	drawLayers := func() {
 		// Subtle ground contact shadow beneath feet (FramingFull only).
 		if opts.DropShadow && opts.Framing == FramingFull {
-			shW := s * 0.52
-			shH := max(float32(4), s*0.068)
+			shScale := float32(1.0)
+			shAlphaOuter := float32(0.10)
+			shAlphaInner := float32(0.14)
+			shBaseY := dst.Y + s*0.915
+			if isDragging {
+				shScale = 0.68
+				shAlphaOuter = 0.05
+				shAlphaInner = 0.07
+				shBaseY = dst.Y + s*0.955
+			} else if isWalking {
+				shScale = float32(clamp64(1.0+walkBounce*4.2, 0.84, 1.0))
+			}
+			shW := s * 0.52 * shScale
+			shH := max(float32(4), s*0.068*shScale)
 			shX := dst.X + (s-shW)*0.5
-			shY := dst.Y + s*0.915 - shH*0.5
-			painter.Fill(ui.Rect{X: shX, Y: shY, W: shW, H: shH}, ui.RGBA(24, 23, 19, 0.10), shH*0.5)
+			shY := shBaseY - shH*0.5
+			painter.Fill(ui.Rect{X: shX, Y: shY, W: shW, H: shH}, ui.RGBA(24, 23, 19, shAlphaOuter), shH*0.5)
 			inW := shW * 0.68
 			inH := shH * 0.68
-			painter.Fill(ui.Rect{X: dst.X + (s-inW)*0.5, Y: shY + (shH-inH)*0.5, W: inW, H: inH}, ui.RGBA(24, 23, 19, 0.14), inH*0.5)
+			painter.Fill(ui.Rect{X: dst.X + (s-inW)*0.5, Y: shY + (shH-inH)*0.5, W: inW, H: inH}, ui.RGBA(24, 23, 19, shAlphaInner), inH*0.5)
 		}
 
-		// Spring hop / squash around feet.
-		hopTx := ui.Scaling(float32(2.0-squashScale), float32(squashScale)).
+		// Spring hop / squash / facing mirror / walking waddle / drag dangle transform.
+		facingScaleX := float32(1.0)
+		if facingLeft {
+			facingScaleX = -1.0
+		}
+		pivotY := dst.Y + s*0.92
+		if isDragging {
+			pivotY = dst.Y + s*0.50
+		}
+		hopTx := ui.Scaling(facingScaleX*bodyScale*float32(2.0-squashScale), bodyScale*float32(squashScale)).
+			Then(ui.Rotation(float32(bodyRot))).
 			Then(ui.Translation(0, float32(hopY)*s))
-		painter.Transform(hopTx, dst.X+s*0.5, dst.Y+s*0.92, func() {
+		painter.Transform(hopTx, dst.X+s*0.5, pivotY, func() {
 			// 1. Tail (Kuro feline swish / Mochi shiba wag) — sits cleanly behind legs & torso.
 			if spec.Layers.Tail != "" {
 				if bmp := DecodeLayer(spec.Layers.Tail); bmp != nil {
@@ -833,9 +933,16 @@ func drawRig(
 				}
 			}
 
-			// 2. Planted legs.
+			// 2. Planted or striding/dangling legs.
 			if bmp := DecodeLayer(spec.Layers.Legs); bmp != nil {
-				drawLayer(painter, bmp, dst)
+				if legRot != 0 || legSkew != 0 {
+					lx, ly := pivotPt(spec.Pivots.Waist)
+					painter.Transform(ui.Skewing(float32(legSkew), 0).Then(ui.Rotation(float32(legRot))), lx, ly, func() {
+						drawLayer(painter, bmp, dst)
+					})
+				} else {
+					drawLayer(painter, bmp, dst)
+				}
 			}
 
 			// 3. Waist-pivoted skirt (Stella Classic, Kuro, Sora).
@@ -1033,24 +1140,50 @@ func drawRig(
 						}
 					default:
 						if iris := DecodeLayer(spec.Layers.EyesIris); iris != nil {
-							// Clamp iris glide smoothly inside ±2.5% X / ±1.6% Y and clip strictly inside sclera sockets.
-							ix := float32(clamp64(lookX*0.024, -0.025, 0.025)) * s
-							iy := float32(clamp64(lookY*0.015, -0.016, 0.016)) * s
-							drawSocket := func(sock [4]float32) {
-								clipR := ui.Rect{
-									X: dst.X + sock[0]*s,
-									Y: dst.Y + sock[1]*s,
-									W: (sock[2] - sock[0]) * s,
-									H: (sock[3] - sock[1]) * s,
+							// Clamp iris glide smoothly inside ±2.5% X / ±1.6% Y and crop directly via
+							// UV source sub-rect (zero painter.Clip inside 3D headTx -> zero CPU/GPU clip masks!).
+							ixRatio := float32(clamp64(lookX*0.024, -0.025, 0.025))
+							iyRatio := float32(clamp64(lookY*0.015, -0.016, 0.016))
+							iw, ih := iris.Size()
+							if iw > 0 && ih > 0 {
+								drawSocket := func(sock [4]float32) {
+									u0 := sock[0] - ixRatio
+									u1 := sock[2] - ixRatio
+									v0 := sock[1] - iyRatio
+									v1 := sock[3] - iyRatio
+									if u0 < 0 {
+										u0 = 0
+									}
+									if v0 < 0 {
+										v0 = 0
+									}
+									if u1 > 1 {
+										u1 = 1
+									}
+									if v1 > 1 {
+										v1 = 1
+									}
+									if u1 <= u0 || v1 <= v0 {
+										return
+									}
+									srcCrop := ui.Rect{
+										X: u0 * float32(iw),
+										Y: v0 * float32(ih),
+										W: (u1 - u0) * float32(iw),
+										H: (v1 - v0) * float32(ih),
+									}
+									dstClip := ui.Rect{
+										X: dst.X + (u0+ixRatio)*s,
+										Y: dst.Y + (v0+iyRatio)*s,
+										W: (u1 - u0) * s,
+										H: (v1 - v0) * s,
+									}
+									painter.ImageRegion(iris, srcCrop, dstClip, ui.ImageOptions{})
 								}
-								painter.Clip(clipR, clipR.H*0.24, func() {
-									painter.Transform(ui.Translation(ix, iy), dst.X+s*0.5, dst.Y+s*spec.EyeCenterYRatio, func() {
-										drawLayer(painter, iris, dst)
-									})
-								})
+								drawSocket(spec.EyeSocketL)
+								drawSocket(spec.EyeSocketR)
+								maybeReleaseLayerPixels(painter, iris)
 							}
-							drawSocket(spec.EyeSocketL)
-							drawSocket(spec.EyeSocketR)
 						}
 					}
 
@@ -1086,8 +1219,9 @@ func drawRig(
 	}
 
 	if opts.Framing == FramingBust {
-		clipRad := min(float32(10), s*0.20)
-		painter.Clip(r, clipRad, func() {
+		// Use hard rectangular scissor (radius 0) around transformed layers so MyGo GPU
+		// uses a zero-cost hardware scissor rect instead of allocating a rounded clip-mask texture.
+		painter.Clip(r, 0, func() {
 			bx, by := pivotPt(spec.Pivots.BustOrigin)
 			bustTx := ui.Scaling(spec.Pivots.BustScale, spec.Pivots.BustScale).
 				Then(ui.Translation(0, spec.Pivots.BustY*s))
@@ -1105,6 +1239,7 @@ func drawLayer(painter *ui.Painter, bmp *ui.Bitmap, dst ui.Rect) {
 		return
 	}
 	painter.ImageRegion(bmp, ui.Rect{}, dst, ui.ImageOptions{})
+	maybeReleaseLayerPixels(painter, bmp)
 }
 
 func clamp64(v, lo, hi float64) float64 {

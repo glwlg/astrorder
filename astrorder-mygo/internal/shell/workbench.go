@@ -107,9 +107,12 @@ type Workbench struct {
 	quitFn              func()
 	trayRefreshFn       func()
 
-	sessionLoadSeq atomic.Uint64
-	quotaCacheMu   sync.Mutex
-	quotaFetchedAt map[string]time.Time
+	sessionLoadSeq   atomic.Uint64
+	quotaCacheMu     sync.Mutex
+	quotaFetchedAt   map[string]time.Time
+	prefetchInFlight atomic.Bool
+	prefetchMu       sync.Mutex
+	prefetchAt       map[string]time.Time
 }
 
 // NewWorkbench constructs a fully wired M2 Workbench bound to store, client, and collector.
@@ -160,6 +163,9 @@ func NewWorkbench(store *state.Store, client *api.Client, collector *perf.Collec
 				w.navRail.CloseHoverCards()
 			}
 			w.SelectSession(agentID, sessionID)
+		},
+		OnPrefetchSession: func(agentID, sessionID string) {
+			w.PrefetchSession(agentID, sessionID)
 		},
 		OnNewSession: func(projectID string) {
 			if w.navRail != nil {
@@ -1222,6 +1228,9 @@ func (w *Workbench) hydrateInitial(ctx context.Context) int64 {
 }
 
 func (w *Workbench) markSessionLoadingIfUncached(agentID, sessionID string) {
+	if w.store.HydrateCachedMessages(agentID, sessionID) {
+		return
+	}
 	key := api.ScopeKey(agentID, sessionID)
 	var alreadyLoaded bool
 	w.store.Read(func(st *state.State) {
@@ -1305,6 +1314,9 @@ func (w *Workbench) SelectSession(agentID, sessionID string) {
 		return
 	}
 
+	// Hydrate persisted client transcript cache immediately (<2ms instant paint) before
+	// deciding whether to display the loading skeleton; background ListMessages still
+	// revalidates silently right after!
 	w.markSessionLoadingIfUncached(agentID, sessionID)
 
 	// Mark read in a separate fire-and-forget goroutine so it NEVER delays ListMessages!
@@ -1323,6 +1335,54 @@ func (w *Workbench) SelectSession(agentID, sessionID string) {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 		w.loadSessionDetails(ctx, agentID, sessionID)
+	}()
+}
+
+// PrefetchSession silently warms an inactive session's first 50 messages on sidebar hover
+// (max 1 concurrent in-flight request, skipped if already in memory or local disk cache).
+func (w *Workbench) PrefetchSession(agentID, sessionID string) {
+	if w == nil || w.client == nil || w.store == nil {
+		return
+	}
+	agentID = strings.TrimSpace(agentID)
+	sessionID = strings.TrimSpace(sessionID)
+	if agentID == "" || sessionID == "" {
+		return
+	}
+	key := api.ScopeKey(agentID, sessionID)
+	if w.store.HasCachedMessages(agentID, sessionID) {
+		return
+	}
+	w.prefetchMu.Lock()
+	if w.prefetchAt == nil {
+		w.prefetchAt = make(map[string]time.Time)
+	}
+	if last, ok := w.prefetchAt[key]; ok && time.Since(last) < 60*time.Second {
+		w.prefetchMu.Unlock()
+		return
+	}
+	if !w.prefetchInFlight.CompareAndSwap(false, true) {
+		w.prefetchMu.Unlock()
+		return
+	}
+	w.prefetchAt[key] = time.Now()
+	w.prefetchMu.Unlock()
+
+	go func() {
+		defer w.prefetchInFlight.Store(false)
+		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+		defer cancel()
+		msgs, nextCursor, err := w.client.ListMessages(ctx, sessionID, agentID, "", 50)
+		if err != nil {
+			return
+		}
+		var alreadyLoaded bool
+		w.store.Read(func(st *state.State) {
+			alreadyLoaded = st.MessagesLoaded[key] && len(st.Messages[key]) > 0
+		})
+		if !alreadyLoaded {
+			w.store.SetMessages(agentID, sessionID, msgs, nextCursor)
+		}
 	}()
 }
 
@@ -1345,16 +1405,27 @@ func (w *Workbench) loadSessionDetails(parentCtx context.Context, agentID, sessi
 	if !hasSess {
 		sess = api.Session{ID: sessionID, AgentID: agentID}
 	}
+	isDormant := sess.Status != "running" && sess.Status != "waiting_approval"
 
 	ctx, cancel := context.WithTimeout(parentCtx, 15*time.Second)
 	defer cancel()
 
-	var wg sync.WaitGroup
+	// Renew backend view lease asynchronously so app-server keeps this session warm.
+	go func() {
+		vCtx, vCancel := context.WithTimeout(context.Background(), 4*time.Second)
+		defer vCancel()
+		_ = w.client.RenewSessionView(vCtx, sessionID, agentID)
+	}()
 
-	// 1. Transcript messages (Priority #1: match WebView limit=50 for 2x faster first paint!)
+	var wg sync.WaitGroup
+	msgsDone := make(chan struct{})
+
+	// 1. Transcript messages (Priority #0: limit=50; completes before dormant model RPCs
+	// so dormant native sessions NEVER contend on backend nativeAttachLocks!)
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
+		defer close(msgsDone)
 		defer w.store.SetMessagesLoading(agentID, sessionID, false)
 		msgs, nextCursor, err := w.client.ListMessages(ctx, sessionID, agentID, "", 50)
 		if err != nil || w.sessionLoadSeq.Load() != seq {
@@ -1363,10 +1434,21 @@ func (w *Workbench) loadSessionDetails(parentCtx context.Context, agentID, sessi
 		w.store.SetMessages(agentID, sessionID, msgs, nextCursor)
 	}()
 
-	// 2. Models + current binding (fetch active model quota at most once per 60s instead of 8 serial RPCs!)
+	// 2. Models + current binding (sequenced behind msgsDone on dormant sessions to avoid
+	// nativeAttachLocks contention; fetches active model quota at most once per 60s).
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
+		if isDormant {
+			select {
+			case <-msgsDone:
+			case <-ctx.Done():
+				return
+			}
+			if w.sessionLoadSeq.Load() != seq {
+				return
+			}
+		}
 		choices, err := w.client.ListSessionModels(ctx, sessionID, agentID)
 		if err != nil || w.sessionLoadSeq.Load() != seq {
 			return

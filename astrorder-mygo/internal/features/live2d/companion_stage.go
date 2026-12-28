@@ -2,6 +2,7 @@ package live2d
 
 import (
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 	"time"
@@ -9,21 +10,32 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"astrorder.dev/mygo/internal/api"
+	"astrorder.dev/mygo/internal/state"
 	"astrorder.dev/mygo/internal/theme"
 )
 
 const (
-	// MinStageWidth is the minimum chat canvas width required to mount the floating right-side stage
+	// MinStageWidth is the minimum chat canvas width required to mount the floating companion stage
 	// (matches agentCollabStage.css `@container workbench (min-width: 1080px)` 1:1).
 	MinStageWidth float32 = 1080
-	// composerReserveBottom keeps companions and floating cards clear of the bottom composer.
+	// composerReserveBottom keeps companions in narrow corridors and floating cards clear of the bottom composer.
 	composerReserveBottom float32 = 156
 	// headerReserveTop keeps companions clear of the 60px chat header.
 	headerReserveTop float32 = 72
-	// treatHappyDuration controls how long a fed companion stays in joyful happy VFX mode.
+	// actorSepPad is the minimum personal-space gap between companion bounding boxes.
+	actorSepPad float32 = 12
+	// dragStartThreshold is the pointer travel in DIPs before a press becomes a drag (preserves clicks).
+	dragStartThreshold float64 = 4
+	// treatHappyDuration controls how long a dropped treat attracts & excites companions.
 	treatHappyDuration = 4 * time.Second
 	// pokeQuipDuration controls how long a poke quip stays visible.
 	pokeQuipDuration = 2200 * time.Millisecond
+	// landQuipDuration controls how long a drag-landing quip stays visible.
+	landQuipDuration = 1600 * time.Millisecond
+	// spinQuipDuration controls how long a double-click spin quip stays visible.
+	spinQuipDuration = 1100 * time.Millisecond
+	// staleCompanionMaxAge caps ephemeral children and tasks to recent 24h activity.
+	staleCompanionMaxAge = 24 * time.Hour
 )
 
 // CompanionTreat defines one clickable snack/beverage in the 投喂加餐 bar.
@@ -42,12 +54,16 @@ var CompanionTreats = []CompanionTreat{
 }
 
 var (
-	workingQuips   = []string{"狂敲键盘中…", "思路通了⚡", "认真干活ing", "马上搞定!", "查源码中…", "编译冲呀🚀"}
-	researchQuips  = []string{"翻资料ing…", "找到线索了!", "火速调研中", "拆解细节中…"}
-	approvalQuips  = []string{"老板批一下🙋", "等您点头~", "快来看我!"}
-	idleQuips      = []string{"伸个懒腰~", "等老板派活~", "巡逻中👀", "喝口水润喉💧", "脑洞充电中🔋"}
-	pokeQuips      = []string{"别戳啦在写了!", "给加鸡腿吗🍗", "摸头效率+50%✨", "嘿嘿干嘛呀", "收到老板🫡"}
-	treatHappyQuip = []string{"满血复活☕", "好好吃!!✨", "动力+100%⚡", "谢谢老板❤️"}
+	workingQuips    = []string{"狂敲键盘中…", "思路通了⚡", "认真干活ing", "马上搞定!", "查源码中…", "编译冲呀🚀"}
+	researchQuips   = []string{"翻资料ing…", "找到线索了!", "火速调研中", "拆解细节中…"}
+	approvalQuips   = []string{"老板批一下🙋", "等您点头~", "快来看我!"}
+	idleQuips       = []string{"伸个懒腰~", "遛个弯儿🐾", "等老板派活~", "巡逻中👀", "喝口水润喉💧", "脑洞充电中🔋"}
+	pokeQuips       = []string{"别戳啦在写了!", "给加鸡腿吗🍗", "摸头效率+50%✨", "嘿嘿干嘛呀", "收到老板🫡"}
+	dragQuips       = []string{"哎呀起飞啦", "老板轻点拎~", "高空巡检中", "我要降落哪呀?"}
+	landQuips       = []string{"安全着陆!", "稳稳站住~", "新位置不错!"}
+	spinQuips       = []string{"原地转圈圈!", "芜湖起飞!!✨", "快乐加倍!"}
+	treatChaseQuips = []string{"有加餐!!", "冲鸭抢零食💨", "我的我的!", "好香呀✨"}
+	treatHappyQuip  = []string{"满血复活☕", "好好吃!!✨", "动力+100%⚡", "谢谢老板❤️"}
 )
 
 // CompanionProps passes reactive chat session context and callbacks into CompanionStage.Render.
@@ -59,8 +75,9 @@ type CompanionProps struct {
 	Swarm       *api.SessionSwarm
 	AllSessions map[string]api.Session
 
-	AvailW float32
-	AvailH float32
+	AvailW   float32
+	AvailH   float32
+	ReadingW float32 // actual chat reading column width; falls back to theme.ReadingWidth(AvailW) when <= 0
 
 	Collapsed bool
 	Paused    bool
@@ -92,18 +109,88 @@ type companionActor struct {
 	Character  CharacterID
 }
 
-// CompanionStage owns transient UI interaction state for the Chat right-side
-// floating Live2D companion stage ("工位小剧场", 1:1 with AgentCollabStage.tsx).
+type stageGeometry struct {
+	W            float32
+	H            float32
+	ContentLeft  float32
+	ContentRight float32
+}
+
+type roamZone struct {
+	Side  string // "right" | "left"
+	MinX  float32
+	MaxX  float32
+	MinY  float32
+	MaxY  float32
+	Clear bool
+}
+
+type roamBody struct {
+	X             float32
+	Y             float32
+	TargetX       float32
+	TargetY       float32
+	Speed         float32
+	Facing        int // -1 faces left, 1 faces right
+	Moving        bool
+	WaitSec       float64
+	HomeReturnSec float64
+	Dragging      bool
+	ZoneSide      string // "right" | "left"
+	PinnedSide    string // "" | "right" | "left"
+	Initialized   bool
+
+	dragPendingX float32
+	dragPendingY float32
+}
+
+type droppedTreat struct {
+	Emoji string
+	Label string
+	X     float32
+	Y     float32
+	At    time.Time
+}
+
+type actorRectSlot struct {
+	ID     string
+	X      float32
+	Y      float32
+	W      float32
+	H      float32
+	Bounds roamZone
+	Locked bool
+}
+
+type occupiedBox struct {
+	X float32
+	Y float32
+	W float32
+	H float32
+}
+
+// CompanionStage owns transient UI interaction and free-roaming physics state for the
+// Chat floating Live2D companion stage ("工位小剧场", 1:1 with AgentCollabStage.tsx).
 type CompanionStage struct {
 	selectedActorKey string
 	pokedActorKey    string
 	pokedAt          time.Time
 	pokeCounts       map[string]int
 
+	landedActorKey   string
+	landedAt         time.Time
+	spinningActorKey string
+	spinningAt       time.Time
+
 	treatActorKey string
 	treatAt       time.Time
 	treatEmoji    string
 	treatLabel    string
+	droppedTreat  *droppedTreat
+
+	bodies     map[string]*roamBody
+	lastStepAt time.Time
+	rngState   uint64
 
 	localSkins     map[string]string
 	localCollapsed bool
@@ -114,7 +201,9 @@ type CompanionStage struct {
 func NewCompanionStage() *CompanionStage {
 	return &CompanionStage{
 		pokeCounts: make(map[string]int),
+		bodies:     make(map[string]*roamBody),
 		localSkins: make(map[string]string),
+		rngState:   0x9e3779b97f4a7c15,
 	}
 }
 
@@ -138,9 +227,28 @@ func (s *CompanionStage) ensureMaps() {
 	if s.pokeCounts == nil {
 		s.pokeCounts = make(map[string]int)
 	}
+	if s.bodies == nil {
+		s.bodies = make(map[string]*roamBody)
+	}
 	if s.localSkins == nil {
 		s.localSkins = make(map[string]string)
 	}
+	if s.rngState == 0 {
+		s.rngState = 0x9e3779b97f4a7c15
+	}
+}
+
+func (s *CompanionStage) randFloat64() float64 {
+	// Lightweight race-free xorshift64* PRNG in [0, 1).
+	x := s.rngState
+	if x == 0 {
+		x = 0x9e3779b97f4a7c15
+	}
+	x ^= x >> 12
+	x ^= x << 25
+	x ^= x >> 27
+	s.rngState = x
+	return float64((x*0x2545F4914F6CDD1D)>>11) / float64(uint64(1)<<53)
 }
 
 func (s *CompanionStage) now(c *ui.Context, props CompanionProps) time.Time {
@@ -187,6 +295,7 @@ func (s *CompanionStage) setCollapsed(props CompanionProps, next bool) {
 	s.localCollapsed = next
 	if next {
 		s.selectedActorKey = ""
+		s.lastStepAt = time.Time{}
 	}
 	if props.OnToggleCollapsed != nil {
 		props.OnToggleCollapsed(next)
@@ -195,6 +304,9 @@ func (s *CompanionStage) setCollapsed(props CompanionProps, next bool) {
 
 func (s *CompanionStage) setPaused(props CompanionProps, next bool) {
 	s.localPaused = next
+	if next {
+		s.lastStepAt = time.Time{}
+	}
 	if props.OnTogglePaused != nil {
 		props.OnTogglePaused(next)
 	}
@@ -210,18 +322,795 @@ func (s *CompanionStage) pickSkin(props CompanionProps, actorKey string, charID 
 	}
 }
 
-func (s *CompanionStage) triggerTreat(c *ui.Context, actorKey string, tr CompanionTreat, now time.Time) {
-	s.treatActorKey = actorKey
+func (s *CompanionStage) triggerTreat(c *ui.Context, actorKey string, tr CompanionTreat, geom stageGeometry, now time.Time, allowTimer bool) {
+	s.ensureMaps()
+	s.treatActorKey = ""
 	s.treatAt = now
 	s.treatEmoji = tr.Emoji
 	s.treatLabel = tr.Label
-	if c != nil {
+
+	right, left := computeWhitespaceZones(geom, 56, 56)
+	zone := right
+	if b := s.bodies[actorKey]; b != nil && b.ZoneSide == "left" && left != nil {
+		zone = *left
+	} else if !right.Clear && left != nil {
+		zone = *left
+	}
+	spanX := max(float32(1), zone.MaxX-zone.MinX)
+	spanY := max(float32(1), zone.MaxY-zone.MinY-48)
+	tx := zone.MinX + float32(s.randFloat64())*spanX + 28
+	ty := zone.MinY + 24 + float32(s.randFloat64())*spanY + 28
+	s.droppedTreat = &droppedTreat{
+		Emoji: tr.Emoji,
+		Label: tr.Label,
+		X:     tx,
+		Y:     ty,
+		At:    now,
+	}
+
+	if allowTimer && c != nil {
 		c.After(treatHappyDuration + 80*time.Millisecond)
 	}
 }
 
-// Render mounts the frameless floating right-side Live2D companion stage over the chat canvas.
-// Mount cleanly inside chat.View after the message stream & composer so overlays stay click-through.
+func computeStageGeometry(availW, availH, readingW float32) stageGeometry {
+	if readingW <= 0 {
+		readingW = theme.ReadingWidth(availW)
+	}
+	if readingW > availW-24 {
+		readingW = max(float32(0), availW-24)
+	}
+	contentLeft := max(float32(12), (availW-readingW)*0.5)
+	contentRight := min(availW-12, contentLeft+readingW)
+	return stageGeometry{
+		W:            availW,
+		H:            availH,
+		ContentLeft:  contentLeft,
+		ContentRight: contentRight,
+	}
+}
+
+func actorFigureSize(variant string, availH float32) (figSize, boxW, boxH float32) {
+	compact := availH > 0 && availH < 640
+	switch variant {
+	case "boss":
+		figSize = 118
+		if compact {
+			figSize = 104
+		}
+		boxW = 152
+		boxH = figSize + 42
+	case "peer":
+		figSize = 94
+		if compact {
+			figSize = 80
+		}
+		boxW = 142
+		boxH = figSize + 42
+	default: // worker
+		figSize = 98
+		if compact {
+			figSize = 84
+		}
+		boxW = 144
+		boxH = figSize + 42
+	}
+	return figSize, boxW, boxH
+}
+
+func computeWhitespaceZones(geom stageGeometry, boxW, boxH float32) (right roamZone, left *roamZone) {
+	minY := headerReserveTop
+	maxY := max(minY+18, geom.H-boxH-68)
+
+	rightMinX := geom.ContentRight + 10
+	rightMaxX := geom.W - boxW - 12
+	rightClear := rightMaxX >= rightMinX
+
+	if rightClear {
+		right = roamZone{
+			Side:  "right",
+			MinX:  rightMinX,
+			MaxX:  rightMaxX,
+			MinY:  minY,
+			MaxY:  maxY,
+			Clear: true,
+		}
+	} else {
+		corridorMinX := max(float32(10), geom.W-boxW-16)
+		corridorMaxX := max(float32(10), geom.W-boxW-10)
+		if corridorMaxX < corridorMinX {
+			corridorMaxX = corridorMinX
+		}
+		corridorMaxY := max(minY+12, min(maxY, geom.H-composerReserveBottom-boxH-8))
+		right = roamZone{
+			Side:  "right",
+			MinX:  corridorMinX,
+			MaxX:  corridorMaxX,
+			MinY:  minY,
+			MaxY:  corridorMaxY,
+			Clear: false,
+		}
+	}
+
+	leftMinX := float32(12)
+	leftMaxX := geom.ContentLeft - boxW - 10
+	if leftMaxX >= leftMinX {
+		lz := roamZone{
+			Side:  "left",
+			MinX:  leftMinX,
+			MaxX:  leftMaxX,
+			MinY:  minY,
+			MaxY:  maxY,
+			Clear: true,
+		}
+		left = &lz
+	}
+	return right, left
+}
+
+func chooseZoneForActor(geom stageGeometry, boxW, boxH float32, idx int, pinnedSide string) roamZone {
+	right, left := computeWhitespaceZones(geom, boxW, boxH)
+	if pinnedSide == "left" && left != nil {
+		return *left
+	}
+	if pinnedSide == "right" && right.Clear {
+		return right
+	}
+	if right.Clear {
+		// Boss (idx 0) starts in right whitespace; balance 2nd+ odd companions into left whitespace.
+		if left != nil && idx%2 == 1 {
+			return *left
+		}
+		return right
+	}
+	if left != nil {
+		return *left
+	}
+	return right
+}
+
+func isInsideZone(x, y float32, zone roamZone, pad float32) bool {
+	return x >= zone.MinX-pad &&
+		x <= zone.MaxX+pad &&
+		y >= zone.MinY-pad &&
+		y <= zone.MaxY+pad
+}
+
+func boxesOverlap(ax, ay, aw, ah, bx, by, bw, bh, pad float32) bool {
+	dx := float32(math.Abs(float64((ax + aw*0.5) - (bx + bw*0.5))))
+	dy := float32(math.Abs(float64((ay + ah*0.5) - (by + bh*0.5))))
+	return dx < (aw+bw)*0.5+pad && dy < (ah+bh)*0.5+pad
+}
+
+// resolveActorOverlaps performs multi-pass AABB relaxation so companions never overlap
+// while remaining strictly inside their allowed bounds.
+func resolveActorOverlaps(slots []actorRectSlot, passes int, pad, maxStep float32) {
+	for pass := 0; pass < passes; pass++ {
+		movedAny := false
+		for i := 0; i < len(slots); i++ {
+			for j := i + 1; j < len(slots); j++ {
+				a := &slots[i]
+				b := &slots[j]
+				if a.Locked && b.Locked {
+					continue
+				}
+				dx := (a.X + a.W*0.5) - (b.X + b.W*0.5)
+				dy := (a.Y + a.H*0.5) - (b.Y + b.H*0.5)
+				reqX := (a.W+b.W)*0.5 + pad
+				reqY := (a.H+b.H)*0.5 + pad
+				penX := reqX - float32(math.Abs(float64(dx)))
+				penY := reqY - float32(math.Abs(float64(dy)))
+				if penX <= 0 || penY <= 0 {
+					continue
+				}
+				movedAny = true
+
+				combinedSpanX := max(a.Bounds.MaxX, b.Bounds.MaxX) - min(a.Bounds.MinX, b.Bounds.MinX)
+				canFitSideBySide := combinedSpanX >= reqX*0.92
+				pushVertically := !canFitSideBySide || penY <= penX
+
+				weightA := float32(0.5)
+				weightB := float32(0.5)
+				if a.Locked {
+					weightA, weightB = 0, 1
+				} else if b.Locked {
+					weightA, weightB = 1, 0
+				}
+
+				if pushVertically {
+					dir := float32(1)
+					if dy < 0 || (dy == 0 && i < j) {
+						dir = -1
+					}
+					totalPush := min(penY+1, maxStep)
+					nextAY := a.Y + dir*totalPush*weightA
+					nextBY := b.Y - dir*totalPush*weightB
+					clampedAY := clamp32(nextAY, a.Bounds.MinY, a.Bounds.MaxY)
+					clampedBY := clamp32(nextBY, b.Bounds.MinY, b.Bounds.MaxY)
+					remA := nextAY - clampedAY
+					remB := nextBY - clampedBY
+					if !a.Locked {
+						a.Y = clamp32(clampedAY-remB, a.Bounds.MinY, a.Bounds.MaxY)
+					} else {
+						a.Y = clampedAY
+					}
+					if !b.Locked {
+						b.Y = clamp32(clampedBY-remA, b.Bounds.MinY, b.Bounds.MaxY)
+					} else {
+						b.Y = clampedBY
+					}
+				} else {
+					dir := float32(1)
+					if dx < 0 || (dx == 0 && i < j) {
+						dir = -1
+					}
+					totalPush := min(penX+1, maxStep)
+					nextAX := a.X + dir*totalPush*weightA
+					nextBX := b.X - dir*totalPush*weightB
+					clampedAX := clamp32(nextAX, a.Bounds.MinX, a.Bounds.MaxX)
+					clampedBX := clamp32(nextBX, b.Bounds.MinX, b.Bounds.MaxX)
+					remA := nextAX - clampedAX
+					remB := nextBX - clampedBX
+					if !a.Locked {
+						a.X = clamp32(clampedAX-remB, a.Bounds.MinX, a.Bounds.MaxX)
+					} else {
+						a.X = clampedAX
+					}
+					if !b.Locked {
+						b.X = clamp32(clampedBX-remA, b.Bounds.MinX, b.Bounds.MaxX)
+					} else {
+						b.X = clampedBX
+					}
+				}
+			}
+		}
+		if !movedAny {
+			break
+		}
+	}
+}
+
+func (s *CompanionStage) pickClearWaypoint(bounds roamZone, boxW, boxH, currentX, currentY float32, obstacles []occupiedBox) (float32, float32) {
+	spanX := max(float32(0), bounds.MaxX-bounds.MinX)
+	spanY := max(float32(0), bounds.MaxY-bounds.MinY)
+	pad := actorSepPad + 8
+
+	bestX := bounds.MinX + spanX*0.5
+	bestY := bounds.MinY + spanY*0.5
+	bestScore := math.Inf(-1)
+
+	evaluate := func(x, y float32) {
+		minClearance := math.Inf(1)
+		overlapsAny := false
+		for _, obs := range obstacles {
+			dx := math.Abs(float64((x + boxW*0.5) - (obs.X + obs.W*0.5)))
+			dy := math.Abs(float64((y + boxH*0.5) - (obs.Y + obs.H*0.5)))
+			gapX := dx - float64((boxW+obs.W)*0.5+pad)
+			gapY := dy - float64((boxH+obs.H)*0.5+pad)
+			sep := max(gapX, gapY)
+			if gapX < 0 && gapY < 0 {
+				overlapsAny = true
+			}
+			if sep < minClearance {
+				minClearance = sep
+			}
+		}
+		moveDist := math.Hypot(float64(x-currentX), float64(y-currentY))
+		distBonus := moveDist * 0.35
+		if moveDist >= 56 {
+			distBonus = 24
+		}
+		clearance := minClearance
+		if math.IsInf(clearance, 1) || clearance > 160 {
+			clearance = 160
+		}
+		score := clearance + distBonus
+		if overlapsAny {
+			score -= 10000
+		}
+		if score > bestScore {
+			bestScore = score
+			bestX, bestY = x, y
+		}
+	}
+
+	// Playful random samples across the entire X & Y span of the open whitespace zone.
+	for attempt := 0; attempt < 24; attempt++ {
+		evaluate(
+			bounds.MinX+float32(s.randFloat64())*spanX,
+			bounds.MinY+float32(s.randFloat64())*spanY,
+		)
+	}
+	// Structured fallback grid guarantees clear slots even in tight corridors.
+	const rows = 6
+	cols := 1
+	if spanX > 60 {
+		cols = 3
+	}
+	for r := 0; r < rows; r++ {
+		fy := float32(r) / float32(rows-1)
+		for col := 0; col < cols; col++ {
+			fx := float32(0.5)
+			if cols > 1 {
+				fx = float32(col) / float32(cols-1)
+			}
+			evaluate(bounds.MinX+spanX*fx, bounds.MinY+spanY*fy)
+		}
+	}
+	return bestX, bestY
+}
+
+func (s *CompanionStage) collectOtherObstacles(roster []companionActor, geom stageGeometry, selfKey string, includeTargets bool) []occupiedBox {
+	obstacles := make([]occupiedBox, 0, len(roster)*2)
+	for _, a := range roster {
+		if a.Key == selfKey {
+			continue
+		}
+		other := s.bodies[a.Key]
+		if other == nil || !other.Initialized {
+			continue
+		}
+		_, w, h := actorFigureSize(a.Variant, geom.H)
+		obstacles = append(obstacles, occupiedBox{X: other.X, Y: other.Y, W: w, H: h})
+		if includeTargets && math.Hypot(float64(other.TargetX-other.X), float64(other.TargetY-other.Y)) > 12 {
+			obstacles = append(obstacles, occupiedBox{X: other.TargetX, Y: other.TargetY, W: w, H: h})
+		}
+	}
+	return obstacles
+}
+
+func speedForActor(actor companionActor) float32 {
+	h := actorHash(actor.Key) % 9
+	if actor.State == StateWorking || actor.State == StateApproval {
+		return float32(46 + h) // 46..54 px/s
+	}
+	return float32(36 + h) // 36..44 px/s
+}
+
+func (s *CompanionStage) syncRoamBodies(roster []companionActor, geom stageGeometry) {
+	s.ensureMaps()
+	activeKeys := make(map[string]bool, len(roster))
+	for _, a := range roster {
+		activeKeys[a.Key] = true
+	}
+	for k := range s.bodies {
+		if !activeKeys[k] {
+			delete(s.bodies, k)
+		}
+	}
+
+	// Precompute intended side counts so companions spread organically across each whitespace margin.
+	zoneByIdx := make([]roamZone, len(roster))
+	sideTotals := map[string]int{}
+	sideRank := make([]int, len(roster))
+	for i, a := range roster {
+		_, boxW, boxH := actorFigureSize(a.Variant, geom.H)
+		pinned := ""
+		if b := s.bodies[a.Key]; b != nil {
+			pinned = b.PinnedSide
+		}
+		z := chooseZoneForActor(geom, boxW, boxH, i, pinned)
+		zoneByIdx[i] = z
+		sideRank[i] = sideTotals[z.Side]
+		sideTotals[z.Side]++
+	}
+
+	layoutSlots := make([]actorRectSlot, 0, len(roster))
+	for i, a := range roster {
+		_, boxW, boxH := actorFigureSize(a.Variant, geom.H)
+		zone := zoneByIdx[i]
+		body := s.bodies[a.Key]
+		spd := speedForActor(a)
+
+		if body == nil || !body.Initialized {
+			obs := s.collectOtherObstacles(roster, geom, a.Key, false)
+			totalOnSide := max(1, sideTotals[zone.Side])
+			rankOnSide := sideRank[i]
+			var fracY float32
+			if totalOnSide == 1 {
+				if zone.Side == "left" {
+					fracY = 0.42
+				} else {
+					fracY = 0.28
+				}
+			} else {
+				fracY = 0.10 + (float32(rankOnSide)/float32(totalOnSide-1))*0.72
+			}
+			// Stagger horizontally across the open whitespace rather than aligning in a rigid rail.
+			var staggerX float32
+			switch {
+			case totalOnSide == 1 && zone.Side == "right":
+				staggerX = 0.54
+			case totalOnSide == 1 && zone.Side == "left":
+				staggerX = 0.44
+			case rankOnSide%2 == 0:
+				staggerX = 0.70
+			default:
+				staggerX = 0.22
+			}
+			initX := zone.MinX + (zone.MaxX-zone.MinX)*staggerX
+			initY := zone.MinY + (zone.MaxY-zone.MinY)*fracY
+			for _, o := range obs {
+				if boxesOverlap(initX, initY, boxW, boxH, o.X, o.Y, o.W, o.H, actorSepPad) {
+					initX, initY = s.pickClearWaypoint(zone, boxW, boxH, initX, initY, obs)
+					break
+				}
+			}
+			wpX, wpY := s.pickClearWaypoint(zone, boxW, boxH, initX, initY, obs)
+			facing := 1
+			if zone.Side == "right" {
+				facing = -1
+			}
+			body = &roamBody{
+				X:           initX,
+				Y:           initY,
+				TargetX:     wpX,
+				TargetY:     wpY,
+				Speed:       spd,
+				Facing:      facing,
+				Moving:      false,
+				WaitSec:     0.85 + float64(i%3)*0.65,
+				ZoneSide:    zone.Side,
+				Initialized: true,
+			}
+			s.bodies[a.Key] = body
+		} else {
+			body.Speed = spd
+			body.ZoneSide = zone.Side
+			if !body.Dragging {
+				if body.HomeReturnSec == 0 && !isInsideZone(body.X, body.Y, zone, 22) {
+					relY := clamp32((body.Y-zone.MinY)/max(float32(1), zone.MaxY-zone.MinY), 0, 1)
+					staggerX := float32(0.5)
+					if sideTotals[zone.Side] > 1 {
+						if sideRank[i]%2 == 0 {
+							staggerX = 0.68
+						} else {
+							staggerX = 0.24
+						}
+					}
+					body.X = zone.MinX + (zone.MaxX-zone.MinX)*staggerX
+					body.Y = zone.MinY + (zone.MaxY-zone.MinY)*relY
+					obs := s.collectOtherObstacles(roster, geom, a.Key, false)
+					body.TargetX, body.TargetY = s.pickClearWaypoint(zone, boxW, boxH, body.X, body.Y, obs)
+					if zone.Side == "right" {
+						body.Facing = -1
+					} else {
+						body.Facing = 1
+					}
+				} else {
+					body.X = clamp32(body.X, 8, max(8, geom.W-boxW-8))
+					body.Y = clamp32(body.Y, headerReserveTop, max(headerReserveTop, geom.H-boxH-12))
+				}
+			}
+		}
+
+		stayInsideWhitespace := body.HomeReturnSec == 0 && isInsideZone(body.X, body.Y, zone, 22)
+		bounds := zone
+		if !stayInsideWhitespace {
+			bounds = roamZone{
+				Side: zone.Side,
+				MinX: 8,
+				MaxX: max(8, geom.W-boxW-8),
+				MinY: headerReserveTop,
+				MaxY: max(headerReserveTop, geom.H-boxH-12),
+			}
+		}
+		layoutSlots = append(layoutSlots, actorRectSlot{
+			ID:     a.Key,
+			X:      body.X,
+			Y:      body.Y,
+			W:      boxW,
+			H:      boxH,
+			Bounds: bounds,
+			Locked: body.Dragging,
+		})
+	}
+
+	resolveActorOverlaps(layoutSlots, 12, actorSepPad, 1e6)
+	for _, slot := range layoutSlots {
+		if b := s.bodies[slot.ID]; b != nil && !b.Dragging {
+			b.X = slot.X
+			b.Y = slot.Y
+		}
+	}
+}
+
+func (s *CompanionStage) stepRoamPhysics(roster []companionActor, geom stageGeometry, now time.Time, paused bool) time.Duration {
+	if paused || len(roster) == 0 {
+		s.lastStepAt = time.Time{}
+		for _, a := range roster {
+			if b := s.bodies[a.Key]; b != nil && !b.Dragging {
+				b.Moving = false
+			}
+		}
+		return 0
+	}
+
+	if s.droppedTreat != nil && (now.Sub(s.droppedTreat.At) < 0 || now.Sub(s.droppedTreat.At) >= treatHappyDuration) {
+		s.droppedTreat = nil
+	}
+
+	treatActive := s.droppedTreat != nil && now.Sub(s.droppedTreat.At) >= 0 && now.Sub(s.droppedTreat.At) < treatHappyDuration
+
+	if s.lastStepAt.IsZero() {
+		s.lastStepAt = now
+		return s.computeNextWakeDelay(roster, treatActive)
+	}
+	rawDt := now.Sub(s.lastStepAt).Seconds()
+	s.lastStepAt = now
+	if rawDt <= 0 {
+		return s.computeNextWakeDelay(roster, treatActive)
+	}
+	// Use full elapsed time (clamped to 10s) for idle wait / home-return countdowns
+	// so adaptive sleep timers advance accurately, while clamping movement integration
+	// to 50ms per tick so companions never teleport after a window sleep.
+	timerDt := clamp64(rawDt, 0.001, 10.0)
+	dt := min(timerDt, 0.05)
+
+	liveSlots := make([]actorRectSlot, 0, len(roster))
+
+	for i, a := range roster {
+		body := s.bodies[a.Key]
+		if body == nil {
+			continue
+		}
+		_, boxW, boxH := actorFigureSize(a.Variant, geom.H)
+		zone := chooseZoneForActor(geom, boxW, boxH, i, body.PinnedSide)
+		body.ZoneSide = zone.Side
+
+		stayInsideWhitespace := body.HomeReturnSec == 0 && isInsideZone(body.X, body.Y, zone, 22)
+		bounds := zone
+		if !stayInsideWhitespace {
+			bounds = roamZone{
+				Side: zone.Side,
+				MinX: 8,
+				MaxX: max(8, geom.W-boxW-8),
+				MinY: headerReserveTop,
+				MaxY: max(headerReserveTop, geom.H-boxH-64),
+			}
+		}
+
+		if body.Dragging || s.selectedActorKey == a.Key {
+			body.Moving = false
+			liveSlots = append(liveSlots, actorRectSlot{
+				ID:     a.Key,
+				X:      body.X,
+				Y:      body.Y,
+				W:      boxW,
+				H:      boxH,
+				Bounds: bounds,
+				Locked: true,
+			})
+			continue
+		}
+
+		if treatActive {
+			angle := (float64(i) / float64(max(1, len(roster)))) * math.Pi * 2
+			ringR := float32(4)
+			if len(roster) > 1 {
+				ringR = max(float32(78), boxW*0.60)
+			}
+			rawGoalX := s.droppedTreat.X - boxW*0.5 + float32(math.Cos(angle))*ringR
+			rawGoalY := s.droppedTreat.Y - boxH*0.54 + float32(math.Sin(angle))*ringR*0.85
+			var goalX float32
+			if zone.Clear && isInsideZone(s.droppedTreat.X-boxW*0.5, s.droppedTreat.Y-boxH*0.5, zone, 48) {
+				goalX = clamp32(rawGoalX, zone.MinX, zone.MaxX)
+			} else {
+				goalX = clamp32(rawGoalX, 8, max(8, geom.W-boxW-8))
+			}
+			goalY := clamp32(rawGoalY, zone.MinY, zone.MaxY)
+			dx := float64(goalX - body.X)
+			dy := float64(goalY - body.Y)
+			dist := math.Hypot(dx, dy)
+			if dist > 14 {
+				const chaseSpeed = 108.0
+				stepDist := min(dist, chaseSpeed*dt)
+				body.X += float32((dx / dist) * stepDist)
+				body.Y += float32((dy / dist) * stepDist)
+				body.Moving = true
+				if math.Abs(dx) > 2 {
+					if dx < 0 {
+						body.Facing = -1
+					} else {
+						body.Facing = 1
+					}
+				}
+			} else {
+				body.Moving = false
+			}
+		} else {
+			if body.HomeReturnSec > 0 {
+				body.HomeReturnSec = max(0, body.HomeReturnSec-timerDt)
+				if body.HomeReturnSec == 0 {
+					obs := s.collectOtherObstacles(roster, geom, a.Key, true)
+					body.TargetX, body.TargetY = s.pickClearWaypoint(zone, boxW, boxH, body.X, body.Y, obs)
+					body.WaitSec = 0
+				}
+			}
+
+			if body.WaitSec > 0 {
+				body.WaitSec = max(0, body.WaitSec-timerDt)
+				body.Moving = false
+				if body.WaitSec == 0 {
+					obs := s.collectOtherObstacles(roster, geom, a.Key, true)
+					body.TargetX, body.TargetY = s.pickClearWaypoint(zone, boxW, boxH, body.X, body.Y, obs)
+				}
+			} else {
+				currentObstacles := s.collectOtherObstacles(roster, geom, a.Key, false)
+				for _, obs := range currentObstacles {
+					if boxesOverlap(body.TargetX, body.TargetY, boxW, boxH, obs.X, obs.Y, obs.W, obs.H, actorSepPad) {
+						allObs := s.collectOtherObstacles(roster, geom, a.Key, true)
+						body.TargetX, body.TargetY = s.pickClearWaypoint(zone, boxW, boxH, body.X, body.Y, allObs)
+						break
+					}
+				}
+
+				// Soft personal-space repulsion steering around buddies.
+				var repX, repY float64
+				steerPad := actorSepPad + 20
+				for _, obs := range currentObstacles {
+					cx := float64((body.X + boxW*0.5) - (obs.X + obs.W*0.5))
+					cy := float64((body.Y + boxH*0.5) - (obs.Y + obs.H*0.5))
+					reqX := float64((boxW+obs.W)*0.5 + steerPad)
+					reqY := float64((boxH+obs.H)*0.5 + steerPad)
+					penX := reqX - math.Abs(cx)
+					penY := reqY - math.Abs(cy)
+					if penX > 0 && penY > 0 {
+						strength := min(1.0, min(penX/reqX, penY/reqY)*2.4)
+						push := 46.0 * strength
+						if penY <= penX {
+							dir := 1.0
+							if cy < 0 || (cy == 0 && i%2 == 0) {
+								dir = -1.0
+							}
+							repY += dir * push
+						} else {
+							dir := 1.0
+							if cx < 0 || (cx == 0 && i%2 == 0) {
+								dir = -1.0
+							}
+							repX += dir * push
+						}
+					}
+				}
+
+				dx := float64(body.TargetX - body.X)
+				dy := float64(body.TargetY - body.Y)
+				dist := math.Hypot(dx, dy)
+				if dist < 10 {
+					body.Moving = false
+					if a.State == StateWorking {
+						body.WaitSec = 1.5 + s.randFloat64()*2.0
+					} else {
+						body.WaitSec = 2.4 + s.randFloat64()*3.1
+					}
+				} else {
+					vx := (dx/dist)*float64(body.Speed) + repX
+					vy := (dy/dist)*float64(body.Speed) + repY
+					body.X = clamp32(body.X+float32(vx*dt), bounds.MinX, bounds.MaxX)
+					body.Y = clamp32(body.Y+float32(vy*dt), bounds.MinY, bounds.MaxY)
+					body.Moving = true
+					if math.Abs(vx) > 3 {
+						if vx < 0 {
+							body.Facing = -1
+						} else {
+							body.Facing = 1
+						}
+					}
+				}
+			}
+		}
+
+		liveSlots = append(liveSlots, actorRectSlot{
+			ID:     a.Key,
+			X:      body.X,
+			Y:      body.Y,
+			W:      boxW,
+			H:      boxH,
+			Bounds: bounds,
+			Locked: false,
+		})
+	}
+
+	resolveActorOverlaps(liveSlots, 4, actorSepPad, max(float32(10), float32(220*dt)))
+	for _, slot := range liveSlots {
+		body := s.bodies[slot.ID]
+		if body == nil {
+			continue
+		}
+		shifted := math.Hypot(float64(slot.X-body.X), float64(slot.Y-body.Y))
+		body.X = slot.X
+		body.Y = slot.Y
+		if !body.Dragging && s.selectedActorKey != slot.ID && shifted > 0.4 {
+			body.Moving = true
+		}
+	}
+	return s.computeNextWakeDelay(roster, treatActive)
+}
+
+func (s *CompanionStage) computeNextWakeDelay(roster []companionActor, treatActive bool) time.Duration {
+	if treatActive {
+		return 33 * time.Millisecond
+	}
+	minWaitSec := math.MaxFloat64
+	for _, a := range roster {
+		b := s.bodies[a.Key]
+		if b == nil || b.Dragging || s.selectedActorKey == a.Key {
+			continue
+		}
+		if b.Moving {
+			return 33 * time.Millisecond
+		}
+		if b.HomeReturnSec > 0 && b.HomeReturnSec < minWaitSec {
+			minWaitSec = b.HomeReturnSec
+		}
+		if b.WaitSec > 0 && b.WaitSec < minWaitSec {
+			minWaitSec = b.WaitSec
+		}
+		if b.WaitSec == 0 && b.HomeReturnSec == 0 {
+			// Ready to begin walking on next step.
+			return 33 * time.Millisecond
+		}
+	}
+	if minWaitSec == math.MaxFloat64 {
+		return 0
+	}
+	delay := time.Duration(minWaitSec * float64(time.Second))
+	if delay < 120*time.Millisecond {
+		delay = 120 * time.Millisecond
+	}
+	if delay > 5*time.Second {
+		delay = 5 * time.Second
+	}
+	return delay
+}
+
+func (s *CompanionStage) finishActorDrag(
+	c *ui.Context,
+	actorKey string,
+	body *roamBody,
+	geom stageGeometry,
+	boxW, boxH float32,
+	now time.Time,
+	allowTimer bool,
+) {
+	body.Dragging = false
+	body.Moving = false
+	body.WaitSec = 2.2
+
+	right, left := computeWhitespaceZones(geom, boxW, boxH)
+	inLeft := left != nil && isInsideZone(body.X, body.Y, *left, 16)
+	inRight := right.Clear && isInsideZone(body.X, body.Y, right, 16)
+	if inLeft {
+		body.ZoneSide = "left"
+		body.PinnedSide = "left"
+		body.HomeReturnSec = 0
+	} else if inRight {
+		body.ZoneSide = "right"
+		body.PinnedSide = "right"
+		body.HomeReturnSec = 0
+	} else {
+		// Dropped over chat text -> chill for 5.5s then stroll back to nearest open whitespace.
+		returnSide := "right"
+		if left != nil && body.X+boxW*0.5 < geom.W*0.5 {
+			returnSide = "left"
+		}
+		body.ZoneSide = returnSide
+		body.PinnedSide = returnSide
+		body.HomeReturnSec = 5.5
+	}
+	body.TargetX = body.X
+	body.TargetY = body.Y
+
+	s.landedActorKey = actorKey
+	s.landedAt = now
+	if allowTimer && c != nil {
+		c.After(landQuipDuration + 60*time.Millisecond)
+	}
+}
+
+// Render mounts the frameless free-roaming Live2D companion stage over ALL open whitespace
+// (both left and right margins) of the chat canvas.
 func (s *CompanionStage) Render(c *ui.Context, p theme.Palette, props CompanionProps) {
 	if s == nil || c == nil {
 		return
@@ -247,7 +1136,7 @@ func (s *CompanionStage) Render(c *ui.Context, p theme.Palette, props CompanionP
 	now := s.now(c, props)
 	collapsed := s.effectiveCollapsed(props)
 	paused := s.effectivePaused(props)
-	roster := s.buildRoster(props)
+	roster := s.buildRoster(props, now)
 	if len(roster) == 0 {
 		return
 	}
@@ -263,59 +1152,35 @@ func (s *CompanionStage) Render(c *ui.Context, p theme.Palette, props CompanionP
 		}
 	}
 
-	// Collapsed mode: render ONLY a sleek Braun reopen pill tab on the right edge (zero animation cost!).
+	// Collapsed mode: render ONLY a sleek Braun reopen pill tab (zero animation cost!).
+	geom := computeStageGeometry(availW, availH, props.ReadingW)
 	if collapsed {
-		s.renderCollapsedReopenTab(c, p, props, roster, liveWorking, liveApproval, availW, availH)
+		s.renderCollapsedReopenTab(c, p, props, geom, roster, liveWorking, liveApproval)
 		return
+	}
+
+	s.syncRoamBodies(roster, geom)
+
+	// Step autonomous roaming physics ONLY when live (never in frozen FixedNow snapshot tests).
+	var nextWake time.Duration
+	if !paused && props.FixedNow.IsZero() {
+		nextWake = s.stepRoamPhysics(roster, geom, now, false)
+	} else {
+		s.lastStepAt = time.Time{}
 	}
 
 	// Verify selectedActorKey still exists in current roster.
 	var selectedActor *companionActor
-	selectedIdx := -1
 	if s.selectedActorKey != "" {
 		for i := range roster {
 			if roster[i].Key == s.selectedActorKey {
 				selectedActor = &roster[i]
-				selectedIdx = i
 				break
 			}
 		}
 		if selectedActor == nil {
 			s.selectedActorKey = ""
 		}
-	}
-
-	// Dynamic sizing so 1..4 companions ALWAYS stay safely above the composer and below the 60px header.
-	bossSize := float32(118)
-	subSize := float32(96)
-	railGap := float32(8)
-	usableH := max(float32(220), availH-headerReserveTop-composerReserveBottom)
-	estActorH := func(idx int) float32 {
-		if idx == 0 {
-			return bossSize + 44
-		}
-		return subSize + 42
-	}
-	estTotalH := float32(34) // micro-dock strip
-	for i := range roster {
-		estTotalH += estActorH(i) + railGap
-	}
-	if estTotalH > usableH && len(roster) > 1 {
-		// Compact subagent figurines gently on shorter windows so zero items overlap the composer.
-		subSize = 80
-		railGap = 5
-		if estTotalH-float32(len(roster)-1)*19 > usableH {
-			bossSize = 104
-		}
-		estTotalH = 34
-		for i := range roster {
-			estTotalH += estActorH(i) + railGap
-		}
-	}
-
-	railTop := headerReserveTop + max(float32(0), (usableH-estTotalH)*0.45)
-	if railTop+estTotalH > availH-composerReserveBottom {
-		railTop = max(headerReserveTop, availH-composerReserveBottom-estTotalH)
 	}
 
 	// Full-canvas click-through overlay layer.
@@ -327,57 +1192,91 @@ func (s *CompanionStage) Render(c *ui.Context, p theme.Palette, props CompanionP
 		Size(availW, availH).
 		PassThrough().
 		Children(func() {
-			// Right-side frameless floating companions rail (PassThrough on container; buttons capture clicks).
-			ui.Column(c).
-				Key("live2d-companion-rail").
-				Absolute().
-				Right(14).
-				Top(railTop).
-				Gap(railGap).
-				AlignItems(ui.End).
-				PassThrough().
-				Children(func() {
-					for i := range roster {
-						actor := roster[i]
-						figSize := subSize
-						if actor.Variant == "boss" {
-							figSize = bossSize
-						}
-						s.renderCompanionFigure(c, p, props, actor, figSize, paused, now)
-					}
-
-					// Subtle compact micro-dock status + quick controls right beneath the companions.
-					s.renderMicroDock(c, p, props, liveWorking, liveApproval, paused)
-				})
-
-			// Floating Braun mini-card anchored cleanly to the left of the selected companion.
-			if selectedActor != nil {
-				cardW := float32(276)
-				cardEstH := float32(252)
-				anchorY := railTop
-				for i := 0; i < selectedIdx; i++ {
-					anchorY += estActorH(i) + railGap
-				}
-				cardTop := anchorY + 8
-				maxCardTop := max(headerReserveTop, availH-composerReserveBottom-cardEstH)
-				if cardTop > maxCardTop {
-					cardTop = maxCardTop
-				}
-				if cardTop < headerReserveTop {
-					cardTop = headerReserveTop
-				}
-				s.renderMiniCard(c, p, props, *selectedActor, paused, now, cardW, cardTop)
+			// 1. Dropped floating snack/coffee treat badge in open whitespace.
+			if s.droppedTreat != nil && now.Sub(s.droppedTreat.At) >= 0 && now.Sub(s.droppedTreat.At) < treatHappyDuration {
+				s.renderDroppedTreat(c, p, s.droppedTreat)
 			}
+
+			// 2. Freely-roaming draggable Live2D companions across both left & right margins.
+			// Render non-dragging companions first so any dragged mascot floats above buddies.
+			renderOrder := make([]companionActor, 0, len(roster))
+			var draggingActors []companionActor
+			for _, actor := range roster {
+				if b := s.bodies[actor.Key]; b != nil && b.Dragging {
+					draggingActors = append(draggingActors, actor)
+				} else {
+					renderOrder = append(renderOrder, actor)
+				}
+			}
+			renderOrder = append(renderOrder, draggingActors...)
+
+			for _, actor := range renderOrder {
+				s.renderCompanionFigure(c, p, props, geom, actor, paused, now)
+			}
+
+			// 3. Smart floating Braun mini-card anchored right beside the selected companion.
+			if s.selectedActorKey != "" {
+				var sel *companionActor
+				for i := range roster {
+					if roster[i].Key == s.selectedActorKey {
+						sel = &roster[i]
+						break
+					}
+				}
+				if sel != nil {
+					s.renderSmartMiniCard(c, p, props, geom, *sel, paused, now)
+				}
+			}
+
+			// 4. Independent floating micro-dock anchored at Bottom(18).Right(18) (lifts above composer on narrow screens).
+			s.renderMicroDock(c, p, props, geom, liveWorking, liveApproval, paused)
 		})
+
+	// Schedule next roaming physics tick adaptively: 33ms only while walking or treat-chasing,
+	// otherwise sleep until the soonest WaitSec / HomeReturnSec boundary (120ms..5s) to avoid
+	// rebuilding the entire workbench tree 30x/sec while mascots are standing still.
+	if !paused && !collapsed && props.FixedNow.IsZero() && nextWake > 0 {
+		c.After(nextWake)
+	}
+}
+
+func (s *CompanionStage) renderDroppedTreat(c *ui.Context, p theme.Palette, tr *droppedTreat) {
+	ui.Column(c).
+		Key("l2d-dropped-treat").
+		Absolute().
+		Left(tr.X - 28).
+		Top(tr.Y - 24).
+		Width(56).
+		AlignItems(ui.Center).
+		Gap(2).
+		PassThrough().
+		Children(func() {
+			ui.Text(c, tr.Emoji).FontSize(22).SingleLine()
+			ui.Box(c).
+				Padding(1, 6).
+				Radius(99).
+				Background(p.OrangeSoft).
+				Border(1, p.Orange).
+				Children(func() {
+					ui.Text(c, tr.Label).FontSize(9.5).FontWeight(700).TextColor(p.Orange).SingleLine()
+				})
+		})
+}
+
+func microDockAnchor(geom stageGeometry, estW float32) (bottom, right float32) {
+	if geom.W-18-estW >= geom.ContentRight+8 {
+		return 18, 18
+	}
+	return composerReserveBottom, 14
 }
 
 func (s *CompanionStage) renderCollapsedReopenTab(
 	c *ui.Context,
 	p theme.Palette,
 	props CompanionProps,
+	geom stageGeometry,
 	roster []companionActor,
 	liveWorking, liveApproval int,
-	availW, availH float32,
 ) {
 	ledCol := p.Muted
 	if liveApproval > 0 {
@@ -393,19 +1292,21 @@ func (s *CompanionStage) renderCollapsedReopenTab(
 		bossChar = roster[0].Character
 	}
 
+	pillBottom, pillRight := microDockAnchor(geom, 136)
+
 	ui.Box(c).
 		Key("live2d-companion-collapsed-layer").
 		Absolute().
 		Top(0).
 		Left(0).
-		Size(availW, availH).
+		Size(geom.W, geom.H).
 		PassThrough().
 		Children(func() {
 			pill := ui.ButtonBase(c).
 				Key("live2d-companion-reopen-pill").
 				Absolute().
-				Right(14).
-				Bottom(composerReserveBottom).
+				Right(pillRight).
+				Bottom(pillBottom).
 				Height(36).
 				Padding(0, 11, 0, 7).
 				Gap(6).
@@ -472,48 +1373,145 @@ func (s *CompanionStage) renderCompanionFigure(
 	c *ui.Context,
 	p theme.Palette,
 	props CompanionProps,
+	geom stageGeometry,
 	actor companionActor,
-	figSize float32,
 	paused bool,
 	now time.Time,
 ) {
-	isSelected := s.selectedActorKey == actor.Key
-	isPoked := s.pokedActorKey == actor.Key && !s.pokedAt.IsZero() && now.Sub(s.pokedAt) >= 0 && now.Sub(s.pokedAt) < pokeQuipDuration
-	isTreated := !s.treatAt.IsZero() && now.Sub(s.treatAt) >= 0 && now.Sub(s.treatAt) < treatHappyDuration &&
-		(s.treatActorKey == "" || s.treatActorKey == actor.Key)
-
-	spriteState := actor.State
-	if isTreated {
-		spriteState = StateHappy
+	body := s.bodies[actor.Key]
+	if body == nil {
+		return
 	}
-
-	// Latest impulse timestamp for spring hop (poke or treat).
-	var impulseAt time.Time
-	if s.pokedActorKey == actor.Key && !s.pokedAt.IsZero() {
-		impulseAt = s.pokedAt
-	}
-	if (s.treatActorKey == "" || s.treatActorKey == actor.Key) && s.treatAt.After(impulseAt) {
-		impulseAt = s.treatAt
-	}
-
-	bubbleText, bubbleFg, bubbleBg, bubbleBorder := s.pickBubble(p, actor, isPoked, isTreated)
-	spec := SpecFor(actor.Character)
-
-	boxW := figSize + 34
-	if boxW < 148 {
-		boxW = 148
-	}
+	figSize, boxW, boxH := actorFigureSize(actor.Variant, geom.H)
+	allowTimer := props.FixedNow.IsZero()
 
 	btn := ui.ButtonBase(c).
 		Key("l2d-companion-btn-" + actor.Key).
+		Absolute().
 		Width(boxW).
 		Column().
 		AlignItems(ui.Center).
 		Gap(0).
 		Padding(2, 2, 3, 2).
 		Radius(16).
-		Cursor(ui.CursorPointer).
 		Label("小伙伴 " + actor.Name)
+
+	// 1. Handle real pointer drag-and-drop BEFORE positioning so movement has zero 1-frame lag.
+	// Note: btn.Dragged() reports ok=true whenever primary button holds this element (even if pointer moved
+	// outside last frame's rect), whereas btn.Pressed() requires pointer inside last frame's rect!
+	dragEndedThisFrame := false
+	dx, dy, isHeld := btn.Dragged()
+	if isHeld {
+		if !body.Dragging {
+			body.dragPendingX += dx
+			body.dragPendingY += dy
+			if math.Hypot(float64(body.dragPendingX), float64(body.dragPendingY)) >= dragStartThreshold {
+				body.Dragging = true
+				body.Moving = false
+				if s.selectedActorKey == actor.Key {
+					s.selectedActorKey = ""
+				}
+				dx, dy = body.dragPendingX, body.dragPendingY
+				body.dragPendingX, body.dragPendingY = 0, 0
+			}
+		}
+		if body.Dragging {
+			body.Moving = false
+			body.X = clamp32(body.X+dx, 8, max(8, geom.W-boxW-8))
+			body.Y = clamp32(body.Y+dy, headerReserveTop, max(headerReserveTop, geom.H-boxH-12))
+			if math.Abs(float64(dx)) > 1 {
+				if dx < 0 {
+					body.Facing = -1
+				} else {
+					body.Facing = 1
+				}
+			}
+		}
+	}
+
+	if _, _, ended := btn.DragEnded(); ended {
+		body.dragPendingX, body.dragPendingY = 0, 0
+		if body.Dragging {
+			dragEndedThisFrame = true
+			s.finishActorDrag(c, actor.Key, body, geom, boxW, boxH, now, allowTimer)
+		}
+	} else if btn.PressCanceled() {
+		body.dragPendingX, body.dragPendingY = 0, 0
+		body.Dragging = false
+	} else if !isHeld && body.Dragging {
+		body.dragPendingX, body.dragPendingY = 0, 0
+		dragEndedThisFrame = true
+		s.finishActorDrag(c, actor.Key, body, geom, boxW, boxH, now, allowTimer)
+	} else if !isHeld {
+		body.dragPendingX, body.dragPendingY = 0, 0
+	}
+
+	// 2. Handle double-click spin trick and single-click poke / mini-card toggle (suppressed after drag).
+	if !dragEndedThisFrame && !body.Dragging {
+		if btn.DoubleClicked() {
+			s.spinningActorKey = actor.Key
+			s.spinningAt = now
+			s.pokedActorKey = actor.Key
+			s.pokedAt = now
+			s.pokeCounts[actor.Key]++
+			if allowTimer {
+				c.After(spinQuipDuration + 60*time.Millisecond)
+			}
+			_ = btn.Clicked()
+		} else if btn.Clicked() {
+			s.pokedActorKey = actor.Key
+			s.pokedAt = now
+			s.pokeCounts[actor.Key]++
+			if s.selectedActorKey == actor.Key {
+				s.selectedActorKey = ""
+			} else {
+				s.selectedActorKey = actor.Key
+			}
+			if allowTimer {
+				c.After(pokeQuipDuration + 60*time.Millisecond)
+			}
+		}
+	} else {
+		_ = btn.Clicked()
+	}
+
+	if body.Dragging {
+		btn.Cursor(ui.CursorGrabbing)
+	} else {
+		btn.Cursor(ui.CursorGrab)
+	}
+	btn.Left(body.X).Top(body.Y)
+
+	isSelected := s.selectedActorKey == actor.Key
+	isDragging := body.Dragging
+	isPoked := s.pokedActorKey == actor.Key && !s.pokedAt.IsZero() && now.Sub(s.pokedAt) >= 0 && now.Sub(s.pokedAt) < pokeQuipDuration
+	isLanded := s.landedActorKey == actor.Key && !s.landedAt.IsZero() && now.Sub(s.landedAt) >= 0 && now.Sub(s.landedAt) < landQuipDuration
+	isSpinning := s.spinningActorKey == actor.Key && !s.spinningAt.IsZero() && now.Sub(s.spinningAt) >= 0 && now.Sub(s.spinningAt) < spinQuipDuration
+	isTreated := !s.treatAt.IsZero() && now.Sub(s.treatAt) >= 0 && now.Sub(s.treatAt) < treatHappyDuration &&
+		(s.treatActorKey == "" || s.treatActorKey == actor.Key)
+
+	spriteState := actor.State
+	if isTreated || isDragging || isLanded || isSpinning {
+		spriteState = StateHappy
+	}
+
+	// Latest impulse timestamp for spring hop (poke, treat, landing, or double-click spin).
+	var impulseAt time.Time
+	if s.pokedActorKey == actor.Key && !s.pokedAt.IsZero() {
+		impulseAt = s.pokedAt
+	}
+	if s.landedActorKey == actor.Key && s.landedAt.After(impulseAt) {
+		impulseAt = s.landedAt
+	}
+	if s.spinningActorKey == actor.Key && s.spinningAt.After(impulseAt) {
+		impulseAt = s.spinningAt
+	}
+	if (s.treatActorKey == "" || s.treatActorKey == actor.Key) && s.treatAt.After(impulseAt) {
+		impulseAt = s.treatAt
+	}
+
+	bubbleText, bubbleFg, bubbleBg, bubbleBorder := s.pickBubble(p, actor, body, isDragging, isSpinning, isLanded, isPoked, isTreated)
+	spec := SpecFor(actor.Character)
 
 	btn.Children(func() {
 		// 1. Floating speech bubble pill above mascot head.
@@ -527,7 +1525,7 @@ func (s *CompanionStage) renderCompanionFigure(
 			Border(1, bubbleBorder).
 			MarginBottom(-4).
 			Children(func() {
-				if isTreated && s.treatEmoji != "" {
+				if isTreated && !isDragging && !isSpinning && !isLanded && s.treatEmoji != "" {
 					ui.Text(c, s.treatEmoji).FontSize(11).SingleLine()
 				}
 				ui.Text(c, bubbleText).
@@ -538,7 +1536,7 @@ func (s *CompanionStage) renderCompanionFigure(
 					Ellipsis("…")
 			})
 
-		// 2. Articulated Live2D GPU Character Rig.
+		// 2. Articulated Live2D GPU Character Rig with facing, walk gait & drag dangle pose.
 		RenderRig(c, RigOptions{
 			Key:        "l2d-stage-rig-" + actor.Key,
 			ActorKey:   actor.Key,
@@ -548,8 +1546,11 @@ func (s *CompanionStage) renderCompanionFigure(
 			Size:       figSize,
 			Paused:     paused,
 			ImpulseAt:  impulseAt,
-			Talking:    isPoked || isTreated,
+			Talking:    isPoked || isTreated || isDragging || isLanded || isSpinning,
 			DropShadow: true,
+			Facing:     body.Facing,
+			Moving:     body.Moving && !paused,
+			Dragging:   body.Dragging,
 			FixedNow:   props.FixedNow,
 		})
 
@@ -558,7 +1559,7 @@ func (s *CompanionStage) renderCompanionFigure(
 		plateBorder := p.Border
 		plateBg := p.CardBg
 		plateBorderW := float32(1)
-		if isSelected {
+		if isSelected || isDragging {
 			plateBorder = p.Orange
 			plateBorderW = 1.5
 		}
@@ -599,24 +1600,47 @@ func (s *CompanionStage) renderCompanionFigure(
 					SingleLine()
 			})
 	})
+}
 
-	if btn.Clicked() {
-		s.pokedActorKey = actor.Key
-		s.pokedAt = now
-		s.pokeCounts[actor.Key]++
-		if s.selectedActorKey == actor.Key {
-			s.selectedActorKey = ""
-		} else {
-			s.selectedActorKey = actor.Key
-		}
-		c.After(pokeQuipDuration + 60*time.Millisecond)
+func (s *CompanionStage) renderSmartMiniCard(
+	c *ui.Context,
+	p theme.Palette,
+	props CompanionProps,
+	geom stageGeometry,
+	actor companionActor,
+	paused bool,
+	now time.Time,
+) {
+	body := s.bodies[actor.Key]
+	_, boxW, boxH := actorFigureSize(actor.Variant, geom.H)
+	cardW := float32(276)
+	cardEstH := float32(264)
+
+	bx := geom.W - boxW - 14
+	by := headerReserveTop + 20
+	if body != nil {
+		bx, by = body.X, body.Y
 	}
+
+	var cardLeft float32
+	if bx+boxW*0.5 < geom.W*0.5 {
+		cardLeft = bx + boxW + 10
+	} else {
+		cardLeft = bx - cardW - 10
+	}
+	cardLeft = clamp32(cardLeft, 12, max(12, geom.W-cardW-12))
+
+	maxCardTop := max(headerReserveTop, geom.H-composerReserveBottom-cardEstH)
+	cardTop := clamp32(by+boxH*0.08, headerReserveTop, maxCardTop)
+
+	s.renderMiniCard(c, p, props, geom, actor, paused, now, cardW, cardLeft, cardTop)
 }
 
 func (s *CompanionStage) renderMicroDock(
 	c *ui.Context,
 	p theme.Palette,
 	props CompanionProps,
+	geom stageGeometry,
 	liveWorking, liveApproval int,
 	paused bool,
 ) {
@@ -630,8 +1654,13 @@ func (s *CompanionStage) renderMicroDock(
 		statusText = fmt.Sprintf("%d 干活中", liveWorking)
 	}
 
+	dockBottom, dockRight := microDockAnchor(geom, 204)
+
 	ui.Row(c).
 		Key("l2d-companion-micro-dock").
+		Absolute().
+		Right(dockRight).
+		Bottom(dockBottom).
 		Height(28).
 		Padding(0, 8).
 		Gap(5).
@@ -710,10 +1739,11 @@ func (s *CompanionStage) renderMiniCard(
 	c *ui.Context,
 	p theme.Palette,
 	props CompanionProps,
+	geom stageGeometry,
 	actor companionActor,
 	paused bool,
 	now time.Time,
-	cardW, cardTop float32,
+	cardW, cardLeft, cardTop float32,
 ) {
 	isTreated := !s.treatAt.IsZero() && now.Sub(s.treatAt) >= 0 && now.Sub(s.treatAt) < treatHappyDuration &&
 		(s.treatActorKey == "" || s.treatActorKey == actor.Key)
@@ -728,7 +1758,7 @@ func (s *CompanionStage) renderMiniCard(
 	card := ui.Column(c).
 		Key("l2d-companion-mini-card").
 		Absolute().
-		Right(176).
+		Left(cardLeft).
 		Top(cardTop).
 		Width(cardW).
 		Padding(11, 12).
@@ -888,7 +1918,7 @@ func (s *CompanionStage) renderMiniCard(
 				})
 			})
 
-		// 4. 1-Click 投喂加餐 Row (5 treats switching sprite to happy + VFX for 4s)
+		// 4. 1-Click 投喂加餐 Row (5 treats dropping a snack badge & switching sprite to happy VFX for 4s)
 		ui.Column(c).
 			FillWidth().
 			Padding(7, 0, 0, 0).
@@ -921,7 +1951,7 @@ func (s *CompanionStage) renderMiniCard(
 							ui.Text(c, tr.Emoji+" "+tr.Label).FontSize(10.5).TextColor(p.Ink).SingleLine()
 						})
 						if tBtn.Clicked() {
-							s.triggerTreat(c, actor.Key, tr, now)
+							s.triggerTreat(c, actor.Key, tr, geom, now, props.FixedNow.IsZero())
 						}
 					}
 				})
@@ -1000,9 +2030,27 @@ func drawThemeIcon(c *ui.Context, name string, size float32, col ui.Color) {
 	}
 }
 
-func (s *CompanionStage) pickBubble(p theme.Palette, actor companionActor, isPoked, isTreated bool) (text string, fg, bg, border ui.Color) {
+func (s *CompanionStage) pickBubble(
+	p theme.Palette,
+	actor companionActor,
+	body *roamBody,
+	isDragging, isSpinning, isLanded, isPoked, isTreated bool,
+) (text string, fg, bg, border ui.Color) {
 	idx := actorHash(actor.Key)
+	if isDragging {
+		return dragQuips[idx%len(dragQuips)], p.Orange, p.OrangeSoft, p.Orange
+	}
+	if isSpinning {
+		cnt := s.pokeCounts[actor.Key]
+		return spinQuips[(idx+cnt)%len(spinQuips)], p.Orange, p.OrangeSoft, p.Orange
+	}
+	if isLanded {
+		return landQuips[idx%len(landQuips)], p.Orange, p.OrangeSoft, p.Orange
+	}
 	if isTreated {
+		if s.droppedTreat != nil && body != nil && body.Moving {
+			return treatChaseQuips[idx%len(treatChaseQuips)], p.Orange, p.OrangeSoft, p.Orange
+		}
 		return treatHappyQuip[idx%len(treatHappyQuip)], p.Orange, p.CardBg, p.Orange
 	}
 	if isPoked {
@@ -1019,11 +2067,17 @@ func (s *CompanionStage) pickBubble(p theme.Palette, actor companionActor, isPok
 		}
 		return workingQuips[idx%len(workingQuips)], p.Orange, p.CardBg, p.Orange
 	default:
+		if body != nil && body.Moving {
+			return "遛个弯儿🐾", p.Ink, p.CardBg, p.Border
+		}
 		return idleQuips[idx%len(idleQuips)], p.Ink, p.CardBg, p.Border
 	}
 }
 
-func (s *CompanionStage) buildRoster(props CompanionProps) []companionActor {
+func (s *CompanionStage) buildRoster(props CompanionProps, now time.Time) []companionActor {
+	if now.IsZero() {
+		now = time.Now()
+	}
 	sess := props.Session
 	curKey := "session:main"
 	if sess.AgentID != "" || sess.ID != "" {
@@ -1058,14 +2112,17 @@ func (s *CompanionStage) buildRoster(props CompanionProps) []companionActor {
 		seenSessionIDs[sess.ID] = true
 	}
 
-	// 1. Actively working / waiting_approval Swarm members.
+	// 1. Actively working / waiting_approval Swarm members (never duplicate coordinator!).
 	if props.Swarm != nil && props.Swarm.Active {
 		for idx, m := range props.Swarm.Members {
+			mName := strings.TrimSpace(m.Name)
+			if strings.EqualFold(mName, "coordinator") {
+				continue
+			}
 			st, active := mapActiveSwarmState(m.State)
 			if !active {
 				continue
 			}
-			mName := strings.TrimSpace(m.Name)
 			if mName == "" {
 				mName = fmt.Sprintf("Worker %d", idx+1)
 			}
@@ -1092,7 +2149,7 @@ func (s *CompanionStage) buildRoster(props CompanionProps) []companionActor {
 		}
 	}
 
-	// 2. Actively working / waiting_approval subagent tasks.
+	// 2. Actively working / waiting_approval subagent tasks (skip finished or stale >24h).
 	for _, tk := range props.Tasks {
 		st, active := mapActiveTaskState(tk.Status)
 		if !active {
@@ -1102,6 +2159,13 @@ func (s *CompanionStage) buildRoster(props CompanionProps) []companionActor {
 			continue
 		}
 		if sess.ID != "" && tk.SessionID != "" && tk.SessionID != sess.ID {
+			continue
+		}
+		ts := strings.TrimSpace(tk.UpdatedAt)
+		if ts == "" {
+			ts = strings.TrimSpace(tk.CreatedAt)
+		}
+		if isStaleTimestamp(ts, now, staleCompanionMaxAge) {
 			continue
 		}
 		tKey := "task:" + tk.ID
@@ -1136,7 +2200,7 @@ func (s *CompanionStage) buildRoster(props CompanionProps) []companionActor {
 		})
 	}
 
-	// 3. Actively working / waiting_approval child sessions or same-project peer sessions.
+	// 3. Actively working / waiting_approval child sessions or same-project non-hidden peer sessions.
 	curWS := normWorkspace(sess.WorktreeRootWorkspace)
 	if curWS == "" {
 		curWS = normWorkspace(sess.Workspace)
@@ -1154,15 +2218,39 @@ func (s *CompanionStage) buildRoster(props CompanionProps) []companionActor {
 		if other.Status != "running" && other.Status != "waiting_approval" {
 			continue
 		}
-		isChild := sess.ID != "" && other.ParentSessionID == sess.ID
-		otherWS := normWorkspace(other.WorktreeRootWorkspace)
-		if otherWS == "" {
-			otherWS = normWorkspace(other.Workspace)
-		}
-		otherProj := strings.ToLower(strings.TrimSpace(other.ProjectName))
-		sameProject := (curWS != "" && otherWS == curWS) || (curProj != "" && otherProj == curProj)
-		if !isChild && !sameProject {
+		cs := strings.ToLower(strings.TrimSpace(other.ControlState))
+		if cs == "unbound" || cs == "readonly" {
 			continue
+		}
+		isChild := sess.ID != "" && other.ParentSessionID == sess.ID
+		if isChild {
+			if other.Ephemeral {
+				ts := strings.TrimSpace(other.UpdatedAt)
+				if ts == "" {
+					ts = strings.TrimSpace(other.CreatedAt)
+				}
+				if isStaleTimestamp(ts, now, staleCompanionMaxAge) {
+					continue
+				}
+			}
+		} else {
+			// Peers must NEVER include hidden/ephemeral rail sessions (@research, @self, @swarm worker, [侧边聊天], etc.)
+			// or subagent children belonging to some other session.
+			if state.IsHiddenRailSession(other) {
+				continue
+			}
+			if strings.TrimSpace(other.ParentSessionID) != "" {
+				continue
+			}
+			otherWS := normWorkspace(other.WorktreeRootWorkspace)
+			if otherWS == "" {
+				otherWS = normWorkspace(other.Workspace)
+			}
+			otherProj := strings.ToLower(strings.TrimSpace(other.ProjectName))
+			sameProject := (curWS != "" && otherWS == curWS) || (curProj != "" && otherProj == curProj)
+			if !sameProject {
+				continue
+			}
 		}
 		peerSessions = append(peerSessions, other)
 	}
@@ -1239,6 +2327,40 @@ func (s *CompanionStage) buildRoster(props CompanionProps) []companionActor {
 	return roster
 }
 
+func parseTimestamp(raw string) (time.Time, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return time.Time{}, false
+	}
+	layouts := []string{
+		time.RFC3339Nano,
+		time.RFC3339,
+		"2006-01-02 15:04:05.999999999Z07:00",
+		"2006-01-02 15:04:05Z07:00",
+		"2006-01-02 15:04:05.999999999",
+		"2006-01-02 15:04:05",
+		"2006-01-02T15:04:05.999999999",
+		"2006-01-02T15:04:05",
+	}
+	for _, layout := range layouts {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t, true
+		}
+	}
+	return time.Time{}, false
+}
+
+func isStaleTimestamp(raw string, now time.Time, maxAge time.Duration) bool {
+	if now.IsZero() || strings.TrimSpace(raw) == "" {
+		return false
+	}
+	t, ok := parseTimestamp(raw)
+	if !ok {
+		return false
+	}
+	return now.Sub(t) > maxAge
+}
+
 func mapSessionStatusToMascot(status string) MascotState {
 	switch strings.ToLower(strings.TrimSpace(status)) {
 	case "waiting_approval":
@@ -1252,7 +2374,7 @@ func mapSessionStatusToMascot(status string) MascotState {
 
 func mapActiveSwarmState(st string) (MascotState, bool) {
 	switch strings.ToLower(strings.TrimSpace(st)) {
-	case "waiting_approval", "approval":
+	case "waiting_approval":
 		return StateApproval, true
 	case "working", "running":
 		return StateWorking, true
@@ -1373,4 +2495,17 @@ func companionShortName(raw string, maxRunes int) string {
 		return string(r)
 	}
 	return string(r[:maxRunes-1]) + "…"
+}
+
+func clamp32(v, lo, hi float32) float32 {
+	if hi < lo {
+		return lo
+	}
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
 }

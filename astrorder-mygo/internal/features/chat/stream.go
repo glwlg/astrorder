@@ -410,15 +410,24 @@ func (v *View) renderStream(c *ui.Context, p theme.Palette, snap viewSnapshot, r
 		Ease:     ui.EaseOut,
 	}
 
-	// Auto-load older messages when scrolled near top.
+	// Auto-load older messages ONLY after ui.List has laid out at least once for this
+	// session (streamLaidOutKey == snap.SessionKey && last >= first). On the initial
+	// switch frame, ListState.Visible() hasn't measured the new session yet BEFORE
+	// FollowEnd snaps to the bottom; checking before layout previously fired 3–5 spurious
+	// page fetches on every session switch!
 	if snap.NextCursor != "" && len(rows) > 1 {
-		first, _ := v.listState.Visible()
-		v.metaMu.RLock()
-		loading := v.loadingOlder
-		lastCur := v.loadingOlderCursor
-		v.metaMu.RUnlock()
-		if first <= 1 && !loading && lastCur != snap.NextCursor {
-			v.loadOlderMessages(snap)
+		first, last := v.listState.Visible()
+		if v.streamPaginationCheckedKey == snap.SessionKey && last >= first {
+			fitsViewport := first == 0 && last >= len(rows)-1
+			if first <= 1 && (!v.listState.AtEnd() || fitsViewport) {
+				v.metaMu.RLock()
+				loading := v.loadingOlder
+				lastCur := v.loadingOlderCursor
+				v.metaMu.RUnlock()
+				if !loading && lastCur != snap.NextCursor {
+					v.loadOlderMessages(snap)
+				}
+			}
 		}
 	}
 
@@ -439,6 +448,7 @@ func (v *View) renderStream(c *ui.Context, p theme.Palette, snap viewSnapshot, r
 		}
 
 		// Wrap list in Selectable() so markdown.Options{ShareSelection: true} allows cross-block copy!
+		v.streamPaginationCheckedKey = snap.SessionKey
 		list := ui.List(c, &v.listState, len(rows), func(i int) {
 			r := rows[i]
 			ui.Row(c).

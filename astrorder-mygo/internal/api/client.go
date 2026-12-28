@@ -388,6 +388,16 @@ func (c *Client) MarkAllSessionsRead(ctx context.Context, markers map[string]Ses
 	return res.Markers, err
 }
 
+// RenewSessionView informs app-server that the user is actively viewing this session
+// via POST /api/v1/sessions/{id}/view-lease?agent_id=... so the native stream stays warm.
+func (c *Client) RenewSessionView(ctx context.Context, sessionID, agentID string) error {
+	if strings.TrimSpace(sessionID) == "" || strings.TrimSpace(agentID) == "" {
+		return nil
+	}
+	pathStr := "/api/v1/sessions/" + url.PathEscape(sessionID) + "/view-lease?agent_id=" + url.QueryEscape(agentID)
+	return c.doJSON(ctx, http.MethodPost, pathStr, nil, nil)
+}
+
 // GetSessionUsage fetches token/context usage via GET /api/v1/sessions/{id}/usage.
 func (c *Client) GetSessionUsage(ctx context.Context, sessionID, agentID string) (SessionUsage, error) {
 	pathStr := "/api/v1/sessions/" + url.PathEscape(sessionID) + "/usage"

@@ -21,8 +21,22 @@ import (
 const (
 	maxInlineImageCards    = 24
 	maxInlineImageBytes    = int64(12 * 1024 * 1024)
-	maxCachedInlineBitmaps = 96
+	maxCachedInlineBitmaps = 36
+	maxInlineThumbSidePx   = 640
+	maxCachedRawImageBytes = 1024 * 1024 // retain <=1MB raw bytes for instant Lightbox; larger images load via URL
 )
+
+// decodeChatThumbnail decodes an image capped at maxInlineThumbSidePx on its longest side
+// so 4K screenshots occupy ~0.9 MB instead of ~15 MB in RAM while remaining crisp in 260×160 cards.
+func decodeChatThumbnail(raw []byte) (*ui.Bitmap, error) {
+	if len(raw) == 0 {
+		return nil, os.ErrInvalid
+	}
+	if bmp, err := ui.DecodeBitmapScaled(raw, maxInlineThumbSidePx); err == nil && bmp != nil {
+		return bmp, nil
+	}
+	return ui.DecodeBitmap(raw)
+}
 
 // inlineImageRef represents one extracted local or API image preview card beneath a message.
 type inlineImageRef struct {
@@ -409,7 +423,7 @@ func (v *View) getOrFetchInlineImageBitmap(ref inlineImageRef, snap viewSnapshot
 
 		var decoded *ui.Bitmap
 		if err == nil && len(raw) > 0 {
-			decoded, err = ui.DecodeBitmap(raw)
+			decoded, err = decodeChatThumbnail(raw)
 		}
 
 		v.imgMu.Lock()
@@ -438,8 +452,10 @@ func (v *View) putImageCacheLocked(key string, bmp *ui.Bitmap, raw []byte) {
 		}
 	}
 	v.imgCache[key] = bmp
-	if len(raw) > 0 {
+	if len(raw) > 0 && len(raw) <= maxCachedRawImageBytes {
 		v.imgBytes[key] = append([]byte(nil), raw...)
+	} else {
+		delete(v.imgBytes, key)
 	}
 }
 

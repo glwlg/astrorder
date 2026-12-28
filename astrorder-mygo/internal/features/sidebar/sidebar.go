@@ -48,6 +48,37 @@ type Sidebar struct {
 
 	// Footer mode toggle ("研发" / "办公" matching Sidebar.tsx)
 	officeMode bool
+
+	// Cached sidebar snapshot & flattened tree rows keyed by Store.Version() + minute bucket + expanded rev
+	snapCacheValid   bool
+	snapCacheVer     uint64
+	snapCacheMinute  int64
+	cachedSnap       sidebarSnapshot
+	expandedRev      uint64
+	rowsCacheValid   bool
+	rowsCacheVer     uint64
+	rowsCacheMinute  int64
+	rowsCacheExpRev  uint64
+	cachedTreeRows   []treeRow
+
+	// Debounced hover-prefetch state (warms inactive session messages after 220ms hover)
+	hoverPrefetchKey     string
+	hoverPrefetchStart   time.Time
+	hoverPrefetchSentKey string
+}
+
+func (s *Sidebar) snapshot(now time.Time) sidebarSnapshot {
+	ver := s.store.Version()
+	minBucket := now.Unix() / 60
+	if s.snapCacheValid && s.snapCacheVer == ver && s.snapCacheMinute == minBucket {
+		return s.cachedSnap
+	}
+	snap := captureSidebarSnapshot(s.store, now)
+	s.cachedSnap = snap
+	s.snapCacheVer = ver
+	s.snapCacheMinute = minBucket
+	s.snapCacheValid = true
+	return snap
 }
 
 // NewSidebar constructs a Sidebar bound to store and client.
@@ -86,7 +117,7 @@ func (s *Sidebar) View(c *ui.Context) {
 	if now.IsZero() {
 		now = time.Now()
 	}
-	snap := captureSidebarSnapshot(s.store, now)
+	snap := s.snapshot(now)
 	p := theme.For(snap.Dark)
 
 	// Keep local widget mirrors synchronized with external Store mutations.
@@ -143,7 +174,7 @@ func (s *Sidebar) ViewPeekContent(c *ui.Context) {
 	if now.IsZero() {
 		now = time.Now()
 	}
-	snap := captureSidebarSnapshot(s.store, now)
+	snap := s.snapshot(now)
 	p := theme.For(snap.Dark)
 
 	if s.searchText != snap.Search {
@@ -581,7 +612,20 @@ func (s *Sidebar) renderAgentDropdown(c *ui.Context, p theme.Palette, opts []fil
 }
 
 func (s *Sidebar) renderTreeList(c *ui.Context, p theme.Palette, snap *sidebarSnapshot, now time.Time) {
-	rows := flattenTreeRows(snap, s.expandedProjects)
+	var rows []treeRow
+	if s.rowsCacheValid &&
+		s.rowsCacheVer == s.snapCacheVer &&
+		s.rowsCacheMinute == s.snapCacheMinute &&
+		s.rowsCacheExpRev == s.expandedRev {
+		rows = s.cachedTreeRows
+	} else {
+		rows = flattenTreeRows(snap, s.expandedProjects)
+		s.cachedTreeRows = rows
+		s.rowsCacheVer = s.snapCacheVer
+		s.rowsCacheMinute = s.snapCacheMinute
+		s.rowsCacheExpRev = s.expandedRev
+		s.rowsCacheValid = true
+	}
 	s.listState.Key = func(i int) any { return rows[i].Key }
 
 	ui.List(c, &s.listState, len(rows), func(i int) {
@@ -1118,6 +1162,17 @@ func (s *Sidebar) renderSessionRow(c *ui.Context, p theme.Palette, snap *sidebar
 		PopoverMenu(sessMenu, braunPopoverMenuOptions(p))
 
 	hovered := outer.Hovered()
+	if hovered && !active && s.cb.OnPrefetchSession != nil {
+		if s.hoverPrefetchKey != sessKey {
+			s.hoverPrefetchKey = sessKey
+			s.hoverPrefetchStart = now
+			s.hoverPrefetchSentKey = ""
+			c.After(220 * time.Millisecond)
+		} else if s.hoverPrefetchSentKey != sessKey && now.Sub(s.hoverPrefetchStart) >= 200*time.Millisecond {
+			s.hoverPrefetchSentKey = sessKey
+			s.cb.OnPrefetchSession(sess.AgentID, sess.ID)
+		}
+	}
 	if active {
 		outer.Background(p.CardActive).Border(1, p.BorderStrong)
 		if !p.Dark {
@@ -1319,6 +1374,7 @@ func (s *Sidebar) renderExpandMoreRow(c *ui.Context, p theme.Palette, row treeRo
 		} else {
 			s.expandedProjects[row.Project.Key] = true
 		}
+		s.expandedRev++
 	}
 }
 
@@ -2053,30 +2109,30 @@ func (s *Sidebar) deleteSession(sess api.Session) {
 
 // renderRunningEqualizer draws the crisp 3-bar animated blue activity equalizer
 // matching original WebView's running session indicator (`| | |` in orig_02_chat.png).
-func renderRunningEqualizer(c *ui.Context, p theme.Palette, now time.Time) {
-	phase := int((now.UnixMilli() / 220) % 4)
-	heights := [4][3]float32{
-		{5, 11, 7},
-		{10, 6, 11},
-		{7, 11, 5},
-		{11, 7, 9},
-	}
-	h := heights[phase]
-	c.After(220 * time.Millisecond)
-
-	ui.Row(c).
-		Height(12).
-		Gap(1.8).
-		AlignItems(ui.End).
+// Drawn directly on GPU via ui.Box.Draw + AnimationFrameRate(5) so running sessions
+// NEVER trigger full Workbench View() rebuilds every 220ms.
+func renderRunningEqualizer(c *ui.Context, p theme.Palette, _ time.Time) {
+	col := p.Blue
+	ui.Box(c).
+		Size(10.2, 12).
 		Shrink(0).
-		Children(func() {
-			for _, barH := range h {
-				ui.Box(c).
-					Width(2.2).
-					Height(barH).
-					Radius(1).
-					Background(p.Blue).
-					Shrink(0)
+		Draw(func(painter *ui.Painter, r ui.Rect) {
+			now := painter.Now()
+			phase := int((now.UnixMilli() / 220) % 4)
+			heights := [4][3]float32{
+				{5, 11, 7},
+				{10, 6, 11},
+				{7, 11, 5},
+				{11, 7, 9},
 			}
+			h := heights[phase]
+			const barW float32 = 2.2
+			const gap float32 = 1.8
+			for i, barH := range h {
+				x := r.X + float32(i)*(barW+gap)
+				y := r.Y + r.H - barH
+				painter.Fill(ui.Rect{X: x, Y: y, W: barW, H: barH}, col, 1)
+			}
+			painter.AnimationFrameRate(5)
 		})
 }

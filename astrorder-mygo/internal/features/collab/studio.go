@@ -190,12 +190,15 @@ type studioActor struct {
 	AgentKind        string
 	AgentLabel       string
 	SessionID        string
+	ParentKey        string
+	ParentName       string
 	ProjectKey       string
 	ProjectLabel     string
 	Workspace        string
 	Model            string
 	Summary          string
 	UpdatedAt        string
+	UpdatedAtTime    time.Time
 	PendingApprovals []api.Approval
 	Children         []studioActor
 }
@@ -208,6 +211,7 @@ type studioProjectIsland struct {
 	WorkingCount  int
 	ApprovalCount int
 	SubagentCount int
+	LatestUpdated time.Time
 }
 
 type studioFloorSnapshot struct {
@@ -219,13 +223,16 @@ type studioFloorSnapshot struct {
 	ApprovalCount   int
 	SubagentCount   int
 	LoungeCount     int
+	VisibleTotal    int
 	TotalUnarchived int
 }
 
 type studioProjectOption struct {
-	Key   string
-	Label string
-	Count int
+	Key           string
+	Label         string
+	Count         int
+	WorkingCount  int
+	ApprovalCount int
 }
 
 func studioHash(s string) int {
@@ -371,6 +378,195 @@ func studioAgentKind(agentID string, agents map[string]api.Agent) string {
 	}
 }
 
+const (
+	maxLive2DRigBudget         = 24
+	activePriorityWindow       = 24 * time.Hour
+	recentDeskWindow           = 30 * time.Minute
+	recentEphemeralSubagentAge = 12 * time.Hour
+	recentFinishedSubagentTask = 30 * time.Minute
+	quietMorningMinVisible     = 8
+	quietMorningBackfillLimit  = 12
+	quietStudioDeskSeatLimit   = 8
+	studioLoungeRenderLimit    = 10
+)
+
+func isStudioEphemeral(s api.Session) bool {
+	return s.Ephemeral || strings.TrimSpace(s.Title) == "[侧边聊天]"
+}
+
+func parseStudioTime(raw string) time.Time {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return time.Time{}
+	}
+	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
+		return t.UTC()
+	}
+	if t, err := time.Parse(time.RFC3339, s); err == nil {
+		return t.UTC()
+	}
+	// Handle SQLite space-separated UTC timestamps (with optional fractional seconds)
+	if len(s) >= 19 && s[4] == '-' && s[7] == '-' && s[10] == ' ' && s[13] == ':' && s[16] == ':' {
+		norm := strings.Replace(s, " ", "T", 1)
+		if !strings.HasSuffix(norm, "Z") && !strings.ContainsAny(norm[19:], "+-") {
+			norm += "Z"
+		}
+		if t, err := time.Parse(time.RFC3339Nano, norm); err == nil {
+			return t.UTC()
+		}
+		if t, err := time.Parse("2006-01-02 15:04:05", s); err == nil {
+			return t.UTC()
+		}
+	}
+	if t, err := time.Parse("2006-01-02 15:04:05.999999999", s); err == nil {
+		return t.UTC()
+	}
+	if t, err := time.Parse("2006-01-02 15:04:05", s); err == nil {
+		return t.UTC()
+	}
+	return time.Time{}
+}
+
+func isStudioWithinWindow(now, t time.Time, window time.Duration) bool {
+	if t.IsZero() {
+		return false
+	}
+	return now.Sub(t) <= window
+}
+
+func mapStudioSessionState(status string, hasPendingApprovals bool) string {
+	if hasPendingApprovals || status == "waiting_approval" {
+		return "approval"
+	}
+	if status == "running" {
+		return "working"
+	}
+	if status == "error" {
+		return "error"
+	}
+	return "idle"
+}
+
+func mapStudioTaskState(status string) string {
+	switch status {
+	case "waiting_approval":
+		return "approval"
+	case "running", "pending":
+		return "working"
+	case "failed", "cancelled":
+		return "error"
+	case "completed":
+		return "done"
+	default:
+		return "idle"
+	}
+}
+
+func studioShortModel(model string) string {
+	trimmed := strings.TrimSpace(model)
+	if trimmed == "" {
+		return ""
+	}
+	if idx := strings.LastIndex(trimmed, "/"); idx >= 0 && idx+1 < len(trimmed) {
+		return trimmed[idx+1:]
+	}
+	return trimmed
+}
+
+func studioFirstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if s := strings.TrimSpace(v); s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+func studioProgressString(progress map[string]any, keys ...string) string {
+	if len(progress) == 0 {
+		return ""
+	}
+	for _, k := range keys {
+		if raw, ok := progress[k]; ok {
+			if s, ok := raw.(string); ok {
+				if trimmed := strings.TrimSpace(s); trimmed != "" {
+					return trimmed
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func isActorOrChildHot(a studioActor) bool {
+	if a.State == "working" || a.State == "approval" {
+		return true
+	}
+	for _, ch := range a.Children {
+		if ch.State == "working" || ch.State == "approval" {
+			return true
+		}
+	}
+	return false
+}
+
+func studioActorHasChildState(a studioActor, st string) bool {
+	for _, ch := range a.Children {
+		if ch.State == st {
+			return true
+		}
+	}
+	return false
+}
+
+func studioMatchesSearch(a studioActor, q string) bool {
+	if q == "" {
+		return true
+	}
+	hay := strings.ToLower(a.Name + " " + a.RoleLabel + " " + a.ProjectLabel + " " + a.AgentLabel + " " + a.Workspace + " " + a.Summary)
+	if strings.Contains(hay, q) {
+		return true
+	}
+	for _, ch := range a.Children {
+		if studioMatchesSearch(ch, q) {
+			return true
+		}
+	}
+	return false
+}
+
+func studioAnimatedRigIDs(model studioFloorSnapshot, maxBudget int) map[string]bool {
+	if maxBudget <= 0 {
+		return nil
+	}
+	var ranked []studioActor
+	for _, isl := range model.Islands {
+		ranked = append(ranked, isl.Desks...)
+	}
+	loungeLimit := len(model.LoungeActors)
+	if loungeLimit > studioLoungeRenderLimit {
+		loungeLimit = studioLoungeRenderLimit
+	}
+	ranked = append(ranked, model.LoungeActors[:loungeLimit]...)
+
+	ids := make(map[string]bool, maxBudget)
+	for _, a := range ranked {
+		if len(ids) >= maxBudget {
+			return ids
+		}
+		if a.State == "approval" || a.State == "working" {
+			ids[a.ID] = true
+		}
+	}
+	for _, a := range ranked {
+		if len(ids) >= maxBudget {
+			break
+		}
+		ids[a.ID] = true
+	}
+	return ids
+}
+
 func studioStatePriority(st string) int {
 	switch st {
 	case "approval":
@@ -393,6 +589,20 @@ func (p *Page) buildStudioFloorSnapshot(
 	approvals []api.Approval,
 	selectedGroup *api.BotGroup,
 ) studioFloorSnapshot {
+	return p.buildStudioFloorSnapshotAt(sessions, agents, tasks, approvals, selectedGroup, time.Now())
+}
+
+func (p *Page) buildStudioFloorSnapshotAt(
+	sessions []api.Session,
+	agents map[string]api.Agent,
+	tasks []api.Task,
+	approvals []api.Approval,
+	selectedGroup *api.BotGroup,
+	now time.Time,
+) studioFloorSnapshot {
+	if now.IsZero() {
+		now = time.Now()
+	}
 	filter := p.studioFilter
 	if filter == "" {
 		filter = "active_priority"
@@ -400,138 +610,308 @@ func (p *Page) buildStudioFloorSnapshot(
 	projFilter := strings.TrimSpace(p.studioProjectFilter)
 	searchQ := strings.ToLower(strings.TrimSpace(p.studioSearch))
 
-	// Index pending approvals by agent::session
+	// 1. Separate unarchived sessions vs primary (non-hidden-rail) sessions.
+	// Mirrors frontend/src/features/studio/studioFloorModel.ts:393-401.
+	unarchivedSessions := make([]api.Session, 0, len(sessions))
+	primarySessions := make([]api.Session, 0, len(sessions))
+	sessionByKey := make(map[string]api.Session, len(sessions))
+	sessionByID := make(map[string]api.Session, len(sessions))
+	for _, s := range sessions {
+		if s.Archived {
+			continue
+		}
+		unarchivedSessions = append(unarchivedSessions, s)
+		k := api.ScopeKey(s.AgentID, s.ID)
+		sessionByKey[k] = s
+		if _, exists := sessionByID[s.ID]; !exists {
+			sessionByID[s.ID] = s
+		}
+		if !state.IsHiddenRailSession(s) {
+			primarySessions = append(primarySessions, s)
+		}
+	}
+
+	// 2. Group pending approvals by agent::session.
 	pendingByKey := make(map[string][]api.Approval)
 	for _, ap := range approvals {
 		if ap.State != "pending" || ap.AgentID == "" || ap.SessionID == "" {
 			continue
 		}
-		k := ap.AgentID + "::" + ap.SessionID
+		k := api.ScopeKey(ap.AgentID, ap.SessionID)
 		pendingByKey[k] = append(pendingByKey[k], ap)
 	}
 
-	// Index tasks by parent agent::session
-	tasksByKey := make(map[string][]api.Task)
+	// 3. Identify native child sessions (including active/recent ephemeral subagents).
+	// Mirrors studioFloorModel.ts:421-451.
+	nativeChildKeys := make(map[string]bool)
+	childrenByParentKey := make(map[string][]api.Session)
+	for _, s := range unarchivedSessions {
+		parentSid := strings.TrimSpace(s.ParentSessionID)
+		if parentSid == "" {
+			continue
+		}
+		key := api.ScopeKey(s.AgentID, s.ID)
+		parentAid := strings.TrimSpace(s.ParentAgentID)
+		if parentAid == "" {
+			parentAid = s.AgentID
+		}
+		parentKey := api.ScopeKey(parentAid, parentSid)
+		parentSess, hasParent := sessionByKey[parentKey]
+		if !hasParent {
+			parentByID, ok := sessionByID[parentSid]
+			if !ok {
+				continue
+			}
+			parentSess = parentByID
+			parentKey = api.ScopeKey(parentByID.AgentID, parentByID.ID)
+		}
+		if parentKey == key {
+			continue
+		}
+		// Never orphan a child beneath a hidden/ephemeral parent that won't be rendered.
+		if state.IsHiddenRailSession(parentSess) {
+			continue
+		}
+
+		updatedAt := parseStudioTime(s.UpdatedAt)
+		isEphem := isStudioEphemeral(s)
+		isActive := s.Status == "running" || s.Status == "waiting_approval" || len(pendingByKey[key]) > 0
+		if isEphem && !isActive && (updatedAt.IsZero() || now.Sub(updatedAt) > recentEphemeralSubagentAge) {
+			continue
+		}
+		if isEphem && isActive && (updatedAt.IsZero() || now.Sub(updatedAt) > activePriorityWindow) {
+			continue
+		}
+		childrenByParentKey[parentKey] = append(childrenByParentKey[parentKey], s)
+		if !isEphem {
+			nativeChildKeys[key] = true
+		}
+	}
+
+	// 4. Index subagent tasks (and active running/waiting_approval tasks) by parent agent::session.
+	// Skip finished tasks older than 30m (RECENT_FINISHED_SUBAGENT_TASK_MS).
+	// Mirrors studioFloorModel.ts:453-467.
+	subagentTasksByParentKey := make(map[string][]api.Task)
 	for _, tk := range tasks {
 		if tk.AgentID == "" || tk.SessionID == "" {
 			continue
 		}
-		k := tk.AgentID + "::" + tk.SessionID
-		tasksByKey[k] = append(tasksByKey[k], tk)
+		if tk.Kind != "subagent" && tk.Status != "running" && tk.Status != "waiting_approval" {
+			continue
+		}
+		cState := mapStudioTaskState(tk.Status)
+		isActive := cState == "working" || cState == "approval"
+		taskUpdated := parseStudioTime(studioFirstNonEmpty(tk.UpdatedAt, tk.CreatedAt))
+		if !isActive && (taskUpdated.IsZero() || now.Sub(taskUpdated) > recentFinishedSubagentTask) {
+			continue
+		}
+		pKey := api.ScopeKey(tk.AgentID, tk.SessionID)
+		subagentTasksByParentKey[pKey] = append(subagentTasksByParentKey[pKey], tk)
 	}
 
 	out := studioFloorSnapshot{
 		AllActorsByID: make(map[string]studioActor),
 	}
 
-	var allPrimary []studioActor
-	projCounts := make(map[string]*studioProjectOption)
-
-	// 1. Primary sessions from store
-	for _, s := range sessions {
-		if s.Archived {
-			continue
-		}
-		out.TotalUnarchived++
-		key := s.AgentID + "::" + s.ID
+	makeSessionActor := func(s api.Session, kind, roleLabel, parentKey, parentName string) studioActor {
+		key := api.ScopeKey(s.AgentID, s.ID)
 		pKey, pLabel, pWS := studioProjectForSession(s)
 		agKind := studioAgentKind(s.AgentID, agents)
 		agLabel := formatAgentKindLabel(s.AgentID, agents)
 		pending := pendingByKey[key]
-
-		st := "idle"
-		switch {
-		case len(pending) > 0 || s.Status == "waiting_approval":
-			st = "approval"
-		case s.Status == "running":
-			st = "working"
-		case s.Status == "error":
-			st = "error"
-		}
-
+		st := mapStudioSessionState(s.Status, len(pending) > 0)
 		name := strings.TrimSpace(s.Title)
 		if name == "" {
 			name = s.ID
 		}
 		summary := ""
 		if len(pending) > 0 {
-			summary = strings.TrimSpace(pending[0].Title)
+			summary = strings.TrimSpace(studioFirstNonEmpty(pending[0].Title, pending[0].Detail))
 		}
-
-		// Attach active tasks / subagents as tethered children
-		var children []studioActor
-		for _, tk := range tasksByKey[key] {
-			if tk.Kind != "subagent" && tk.Status != "running" && tk.Status != "waiting_approval" {
-				continue
-			}
-			cState := "idle"
-			switch tk.Status {
-			case "waiting_approval":
-				cState = "approval"
-			case "running", "pending":
-				cState = "working"
-			case "failed", "cancelled":
-				cState = "error"
-			case "completed":
-				cState = "done"
-			}
-			cTitle := strings.TrimSpace(tk.Title)
-			if cTitle == "" {
-				cTitle = tk.ID
-			}
-			child := studioActor{
-				ID:           "task:" + tk.ID,
-				Kind:         "subagent",
-				State:        cState,
-				Name:         cTitle,
-				RoleLabel:    "子代理任务",
-				AgentID:      tk.AgentID,
-				AgentKind:    agKind,
-				AgentLabel:   agLabel,
-				SessionID:    tk.SessionID,
-				ProjectKey:   pKey,
-				ProjectLabel: pLabel,
-				Workspace:    pWS,
-				Summary:      tk.Status,
-				UpdatedAt:    tk.UpdatedAt,
-			}
-			if summary == "" && cState == "working" {
-				summary = cTitle
-			}
-			children = append(children, child)
-			out.AllActorsByID[child.ID] = child
+		actorID := "session:" + key
+		if kind != "session" {
+			actorID = kind + ":" + key
 		}
-
-		actor := studioActor{
-			ID:               "session:" + key,
-			Kind:             "session",
+		return studioActor{
+			ID:               actorID,
+			Kind:             kind,
 			State:            st,
 			Name:             name,
-			RoleLabel:        "主控会话",
+			RoleLabel:        roleLabel,
 			AgentID:          s.AgentID,
 			AgentKind:        agKind,
 			AgentLabel:       agLabel,
 			SessionID:        s.ID,
+			ParentKey:        parentKey,
+			ParentName:       parentName,
 			ProjectKey:       pKey,
 			ProjectLabel:     pLabel,
 			Workspace:        pWS,
-			Model:            s.SelectedModel,
+			Model:            studioShortModel(s.SelectedModel),
 			Summary:          summary,
 			UpdatedAt:        s.UpdatedAt,
+			UpdatedAtTime:    parseStudioTime(s.UpdatedAt),
 			PendingApprovals: pending,
-			Children:         children,
-		}
-		allPrimary = append(allPrimary, actor)
-		out.AllActorsByID[actor.ID] = actor
-
-		if po, ok := projCounts[pKey]; ok {
-			po.Count++
-		} else {
-			projCounts[pKey] = &studioProjectOption{Key: pKey, Label: pLabel, Count: 1}
 		}
 	}
 
-	// 2. Include active BotGroup members as collaborative desks under their group island!
+	// Sort primary sessions by state priority then recency descending (deterministic tie-break).
+	// Mirrors studioFloorModel.ts:715-723.
+	sort.SliceStable(primarySessions, func(i, j int) bool {
+		ai, aj := primarySessions[i], primarySessions[j]
+		ki, kj := api.ScopeKey(ai.AgentID, ai.ID), api.ScopeKey(aj.AgentID, aj.ID)
+		si := mapStudioSessionState(ai.Status, len(pendingByKey[ki]) > 0)
+		sj := mapStudioSessionState(aj.Status, len(pendingByKey[kj]) > 0)
+		pi, pj := studioStatePriority(si), studioStatePriority(sj)
+		if pi != pj {
+			return pi < pj
+		}
+		ti, tj := parseStudioTime(ai.UpdatedAt), parseStudioTime(aj.UpdatedAt)
+		if !ti.Equal(tj) {
+			return ti.After(tj)
+		}
+		return ki < kj
+	})
+
+	visitedKeys := make(map[string]bool, len(primarySessions))
+	var topLevelActors []studioActor
+
+	var buildChildren func(parentSession api.Session, parentActor studioActor) []studioActor
+	buildChildren = func(parentSession api.Session, parentActor studioActor) []studioActor {
+		parentKey := api.ScopeKey(parentSession.AgentID, parentSession.ID)
+		var children []studioActor
+		seenChildIDs := make(map[string]bool)
+
+		// 1. Native child sessions (including active/recent ephemeral subagents)
+		for _, cs := range childrenByParentKey[parentKey] {
+			cKey := api.ScopeKey(cs.AgentID, cs.ID)
+			if visitedKeys[cKey] || seenChildIDs[cs.ID] {
+				continue
+			}
+			visitedKeys[cKey] = true
+			seenChildIDs[cs.ID] = true
+			role := "子会话"
+			if strings.EqualFold(strings.TrimSpace(cs.NativeKind), "subagent") || isStudioEphemeral(cs) {
+				role = "子代理"
+			}
+			childActor := makeSessionActor(cs, "subagent", role, parentKey, parentActor.Name)
+			if childActor.ProjectKey == "general" && parentActor.ProjectKey != "" {
+				childActor.ProjectKey = parentActor.ProjectKey
+				childActor.ProjectLabel = parentActor.ProjectLabel
+				if childActor.Workspace == "" {
+					childActor.Workspace = parentActor.Workspace
+				}
+			}
+			children = append(children, childActor)
+			// Flatten grandchildren into the parent squad for clear desk visibility.
+			if grand := buildChildren(cs, childActor); len(grand) > 0 {
+				children = append(children, grand...)
+			}
+		}
+
+		// 2. Subagent tasks (and active running/waiting_approval tasks)
+		for _, tk := range subagentTasksByParentKey[parentKey] {
+			childSessionID := studioFirstNonEmpty(
+				studioProgressString(tk.Progress, "child_session_id"),
+				tk.TargetID,
+			)
+			if childSessionID != "" && seenChildIDs[childSessionID] {
+				continue
+			}
+			if childSessionID != "" {
+				seenChildIDs[childSessionID] = true
+			}
+			cState := mapStudioTaskState(tk.Status)
+			roleLabel := studioFirstNonEmpty(
+				studioProgressString(tk.Progress, "role", "subagent_type", "agent_type"),
+				"子代理任务",
+			)
+			cTitle := studioFirstNonEmpty(tk.Title, roleLabel, tk.ID)
+			childAgentID := tk.AgentID
+			childSessID := tk.SessionID
+			if matched, ok := sessionByID[childSessionID]; childSessionID != "" && ok {
+				if matched.AgentID != "" {
+					childAgentID = matched.AgentID
+				}
+				childSessID = matched.ID
+			} else if altAgent := studioProgressString(tk.Progress, "child_agent_id", "agent_id"); altAgent != "" {
+				childAgentID = altAgent
+			}
+			cAgKind := studioAgentKind(childAgentID, agents)
+			cAgLabel := formatAgentKindLabel(childAgentID, agents)
+			latestLog := ""
+			if len(tk.Logs) > 0 {
+				latestLog = strings.TrimSpace(tk.Logs[len(tk.Logs)-1].Text)
+			}
+			cSummary := studioFirstNonEmpty(
+				latestLog,
+				studioProgressString(tk.Progress, "summary", "prompt"),
+				tk.Command,
+				tk.Status,
+			)
+			rawUpdated := studioFirstNonEmpty(tk.UpdatedAt, tk.CreatedAt)
+			children = append(children, studioActor{
+				ID:            "task:" + tk.ID,
+				Kind:          "subagent",
+				State:         cState,
+				Name:          cTitle,
+				RoleLabel:     roleLabel,
+				AgentID:       childAgentID,
+				AgentKind:     cAgKind,
+				AgentLabel:    cAgLabel,
+				SessionID:     childSessID,
+				ParentKey:     parentKey,
+				ParentName:    parentActor.Name,
+				ProjectKey:    parentActor.ProjectKey,
+				ProjectLabel:  parentActor.ProjectLabel,
+				Workspace:     parentActor.Workspace,
+				Model:         studioShortModel(studioProgressString(tk.Progress, "model")),
+				Summary:       cSummary,
+				UpdatedAt:     rawUpdated,
+				UpdatedAtTime: parseStudioTime(rawUpdated),
+			})
+		}
+
+		sort.SliceStable(children, func(i, j int) bool {
+			pi, pj := studioStatePriority(children[i].State), studioStatePriority(children[j].State)
+			if pi != pj {
+				return pi < pj
+			}
+			if !children[i].UpdatedAtTime.Equal(children[j].UpdatedAtTime) {
+				return children[i].UpdatedAtTime.After(children[j].UpdatedAtTime)
+			}
+			return children[i].ID < children[j].ID
+		})
+		return children
+	}
+
+	// 5. Build top-level StudioActor records for non-child primary sessions.
+	for _, s := range primarySessions {
+		key := api.ScopeKey(s.AgentID, s.ID)
+		if nativeChildKeys[key] || visitedKeys[key] {
+			continue
+		}
+		visitedKeys[key] = true
+		actor := makeSessionActor(s, "session", "主控会话", "", "")
+		actor.Children = buildChildren(s, actor)
+		if len(actor.Children) > 0 {
+			actor.RoleLabel = fmt.Sprintf("主控 · %d 子代理", len(actor.Children))
+			if actor.Summary == "" {
+				for _, ch := range actor.Children {
+					if ch.State == "working" {
+						actor.Summary = ch.Name
+						break
+					}
+				}
+			}
+		}
+		topLevelActors = append(topLevelActors, actor)
+	}
+
+	// Real primary unarchived session count (excluding hidden/ephemeral rail sessions).
+	out.TotalUnarchived = len(topLevelActors)
+
+	// 6. Include active BotGroup members as collaborative desks under their group island.
 	if selectedGroup != nil && len(selectedGroup.Members) > 0 {
 		gKey := "group:" + selectedGroup.ID
 		gLabel := "群聊 · " + selectedGroup.Name
@@ -561,59 +941,164 @@ func (p *Page) buildStudioFloorSnapshot(
 				ProjectLabel: gLabel,
 				Summary:      mst.LastError,
 			}
-			allPrimary = append(allPrimary, actor)
-			out.AllActorsByID[actor.ID] = actor
-			if po, ok := projCounts[gKey]; ok {
-				po.Count++
-			} else {
-				projCounts[gKey] = &studioProjectOption{Key: gKey, Label: gLabel, Count: 1}
-			}
+			topLevelActors = append(topLevelActors, actor)
 		}
 	}
 
+	// Sort all top-level actors by state priority then updatedAtMs descending.
+	sort.SliceStable(topLevelActors, func(i, j int) bool {
+		pi, pj := studioStatePriority(topLevelActors[i].State), studioStatePriority(topLevelActors[j].State)
+		if pi != pj {
+			return pi < pj
+		}
+		if !topLevelActors[i].UpdatedAtTime.Equal(topLevelActors[j].UpdatedAtTime) {
+			return topLevelActors[i].UpdatedAtTime.After(topLevelActors[j].UpdatedAtTime)
+		}
+		return topLevelActors[i].ID < topLevelActors[j].ID
+	})
+
+	// Register all actors & children in lookup map.
+	for _, a := range topLevelActors {
+		out.AllActorsByID[a.ID] = a
+		for _, ch := range a.Children {
+			out.AllActorsByID[ch.ID] = ch
+		}
+	}
+
+	// Compute project dropdown options across ALL unarchived top-level actors.
+	projCounts := make(map[string]*studioProjectOption)
+	for _, a := range topLevelActors {
+		po, ok := projCounts[a.ProjectKey]
+		if !ok {
+			po = &studioProjectOption{Key: a.ProjectKey, Label: a.ProjectLabel}
+			projCounts[a.ProjectKey] = po
+		}
+		po.Count++
+		if a.State == "working" || studioActorHasChildState(a, "working") {
+			po.WorkingCount++
+		}
+		if a.State == "approval" || studioActorHasChildState(a, "approval") {
+			po.ApprovalCount++
+		}
+	}
 	for _, po := range projCounts {
 		out.Projects = append(out.Projects, *po)
 	}
-	sort.Slice(out.Projects, func(i, j int) bool {
+	sort.SliceStable(out.Projects, func(i, j int) bool {
+		if out.Projects[i].ApprovalCount != out.Projects[j].ApprovalCount {
+			return out.Projects[i].ApprovalCount > out.Projects[j].ApprovalCount
+		}
+		if out.Projects[i].WorkingCount != out.Projects[j].WorkingCount {
+			return out.Projects[i].WorkingCount > out.Projects[j].WorkingCount
+		}
 		if out.Projects[i].Count != out.Projects[j].Count {
 			return out.Projects[i].Count > out.Projects[j].Count
 		}
 		return out.Projects[i].Label < out.Projects[j].Label
 	})
 
-	islandMap := make(map[string]*studioProjectIsland)
-	for _, a := range allPrimary {
-		if projFilter != "" && a.ProjectKey != projFilter {
-			continue
+	// 7. Apply filter mode (working_only | active_priority | all_unarchived).
+	// Mirrors studioFloorModel.ts:778-804.
+	var filtered []studioActor
+	switch filter {
+	case "working_only":
+		for _, a := range topLevelActors {
+			if isActorOrChildHot(a) {
+				filtered = append(filtered, a)
+			}
 		}
-		if searchQ != "" {
-			hay := strings.ToLower(a.Name + " " + a.RoleLabel + " " + a.ProjectLabel + " " + a.AgentLabel + " " + a.Summary + " " + a.Workspace)
-			matched := strings.Contains(hay, searchQ)
-			if !matched {
-				for _, ch := range a.Children {
-					if strings.Contains(strings.ToLower(ch.Name+" "+ch.Summary), searchQ) {
-						matched = true
-						break
-					}
+	case "active_priority":
+		var hotOrRecent []studioActor
+		seen := make(map[string]bool, len(topLevelActors))
+		for _, a := range topLevelActors {
+			if isActorOrChildHot(a) || len(a.Children) > 0 || isStudioWithinWindow(now, a.UpdatedAtTime, activePriorityWindow) {
+				hotOrRecent = append(hotOrRecent, a)
+				seen[a.ID] = true
+			}
+		}
+		// Quiet-morning backfill: if < 8 matched, backfill up to 12 most recent top-level actors.
+		if len(hotOrRecent) < quietMorningMinVisible && len(topLevelActors) > len(hotOrRecent) {
+			filtered = append(filtered, hotOrRecent...)
+			need := quietMorningBackfillLimit - len(hotOrRecent)
+			for _, a := range topLevelActors {
+				if need <= 0 {
+					break
 				}
+				if seen[a.ID] {
+					continue
+				}
+				filtered = append(filtered, a)
+				seen[a.ID] = true
+				need--
 			}
-			if !matched {
-				continue
+		} else {
+			filtered = hotOrRecent
+		}
+	default:
+		// all_unarchived (still excluding hidden/ephemeral rail sessions!)
+		filtered = append(filtered, topLevelActors...)
+	}
+
+	// Apply project filter & search query.
+	if projFilter != "" {
+		next := filtered[:0]
+		for _, a := range filtered {
+			if a.ProjectKey == projFilter {
+				next = append(next, a)
 			}
 		}
-
-		isActive := a.State == "working" || a.State == "approval" || a.State == "error" || len(a.Children) > 0
-		if filter == "working_only" && !isActive {
-			continue
+		filtered = next
+	}
+	if searchQ != "" {
+		next := filtered[:0]
+		for _, a := range filtered {
+			if studioMatchesSearch(a, searchQ) {
+				next = append(next, a)
+			}
 		}
+		filtered = next
+	}
 
-		// Route idle session actors to the right-side Cafe Lounge when loungeEnabled & active_priority
-		if p.studioLoungeEnabled && filter != "working_only" && a.Kind == "session" && a.State == "idle" && len(a.Children) == 0 {
-			out.LoungeActors = append(out.LoungeActors, a)
-			out.LoungeCount++
-			continue
+	// 8. Partition into Workstation Desk Islands vs Tea Lounge.
+	// Mirrors studioFloorModel.ts:815-842.
+	hasAnyDeskActivity := false
+	for _, a := range filtered {
+		if isActorOrChildHot(a) || len(a.Children) > 0 || isStudioWithinWindow(now, a.UpdatedAtTime, recentDeskWindow) {
+			hasAnyDeskActivity = true
+			break
 		}
+	}
 
+	var deskActors []studioActor
+	var loungeActors []studioActor
+	if !p.studioLoungeEnabled || filter == "working_only" {
+		deskActors = append(deskActors, filtered...)
+	} else if !hasAnyDeskActivity {
+		// Quiet studio: seat up to 8 most recent filtered actors at desk islands, rest relax in Tea Lounge.
+		if len(filtered) > quietStudioDeskSeatLimit {
+			deskActors = append(deskActors, filtered[:quietStudioDeskSeatLimit]...)
+			loungeActors = append(loungeActors, filtered[quietStudioDeskSeatLimit:]...)
+		} else {
+			deskActors = append(deskActors, filtered...)
+		}
+	} else {
+		for _, a := range filtered {
+			staysAtDesk := isActorOrChildHot(a) ||
+				a.State == "error" ||
+				len(a.Children) > 0 ||
+				isStudioWithinWindow(now, a.UpdatedAtTime, recentDeskWindow)
+			if staysAtDesk {
+				deskActors = append(deskActors, a)
+			} else {
+				loungeActors = append(loungeActors, a)
+			}
+		}
+	}
+
+	// 9. Group deskActors into Project Desk Islands.
+	// Mirrors studioFloorModel.ts:844-878.
+	islandMap := make(map[string]*studioProjectIsland)
+	for _, a := range deskActors {
 		isl, ok := islandMap[a.ProjectKey]
 		if !ok {
 			isl = &studioProjectIsland{
@@ -626,15 +1111,66 @@ func (p *Page) buildStudioFloorSnapshot(
 		isl.Desks = append(isl.Desks, a)
 		if a.State == "working" {
 			isl.WorkingCount++
-			out.WorkingCount++
 		}
 		if a.State == "approval" {
 			isl.ApprovalCount++
+		}
+		isl.SubagentCount += len(a.Children)
+		for _, ch := range a.Children {
+			if ch.State == "working" {
+				isl.WorkingCount++
+			}
+			if ch.State == "approval" {
+				isl.ApprovalCount++
+			}
+		}
+		if a.UpdatedAtTime.After(isl.LatestUpdated) {
+			isl.LatestUpdated = a.UpdatedAtTime
+		}
+	}
+
+	for _, isl := range islandMap {
+		sort.SliceStable(isl.Desks, func(i, j int) bool {
+			pi, pj := studioStatePriority(isl.Desks[i].State), studioStatePriority(isl.Desks[j].State)
+			if pi != pj {
+				return pi < pj
+			}
+			if !isl.Desks[i].UpdatedAtTime.Equal(isl.Desks[j].UpdatedAtTime) {
+				return isl.Desks[i].UpdatedAtTime.After(isl.Desks[j].UpdatedAtTime)
+			}
+			return isl.Desks[i].ID < isl.Desks[j].ID
+		})
+		out.Islands = append(out.Islands, *isl)
+	}
+	sort.SliceStable(out.Islands, func(i, j int) bool {
+		if out.Islands[i].ApprovalCount != out.Islands[j].ApprovalCount {
+			return out.Islands[i].ApprovalCount > out.Islands[j].ApprovalCount
+		}
+		if out.Islands[i].WorkingCount != out.Islands[j].WorkingCount {
+			return out.Islands[i].WorkingCount > out.Islands[j].WorkingCount
+		}
+		if out.Islands[i].SubagentCount != out.Islands[j].SubagentCount {
+			return out.Islands[i].SubagentCount > out.Islands[j].SubagentCount
+		}
+		if !out.Islands[i].LatestUpdated.Equal(out.Islands[j].LatestUpdated) {
+			return out.Islands[i].LatestUpdated.After(out.Islands[j].LatestUpdated)
+		}
+		return out.Islands[i].ProjectLabel < out.Islands[j].ProjectLabel
+	})
+
+	// 10. Floor summary counts across filtered visible actors.
+	// Mirrors studioFloorModel.ts:880-906.
+	out.LoungeActors = loungeActors
+	out.LoungeCount = len(loungeActors)
+	for _, a := range filtered {
+		if a.State == "working" {
+			out.WorkingCount++
+		}
+		if a.State == "approval" {
 			out.ApprovalCount++
 		}
+		out.SubagentCount += len(a.Children)
 		for _, ch := range a.Children {
-			isl.SubagentCount++
-			out.SubagentCount++
 			if ch.State == "working" {
 				out.WorkingCount++
 			}
@@ -643,26 +1179,7 @@ func (p *Page) buildStudioFloorSnapshot(
 			}
 		}
 	}
-
-	for _, isl := range islandMap {
-		sort.Slice(isl.Desks, func(i, j int) bool {
-			pi, pj := studioStatePriority(isl.Desks[i].State), studioStatePriority(isl.Desks[j].State)
-			if pi != pj {
-				return pi < pj
-			}
-			return isl.Desks[i].UpdatedAt > isl.Desks[j].UpdatedAt
-		})
-		out.Islands = append(out.Islands, *isl)
-	}
-	sort.Slice(out.Islands, func(i, j int) bool {
-		if out.Islands[i].ApprovalCount != out.Islands[j].ApprovalCount {
-			return out.Islands[i].ApprovalCount > out.Islands[j].ApprovalCount
-		}
-		if out.Islands[i].WorkingCount != out.Islands[j].WorkingCount {
-			return out.Islands[i].WorkingCount > out.Islands[j].WorkingCount
-		}
-		return out.Islands[i].ProjectLabel < out.Islands[j].ProjectLabel
-	})
+	out.VisibleTotal = len(filtered) + out.SubagentCount
 
 	return out
 }
@@ -690,33 +1207,88 @@ func (p *Page) renderStageTab(c *ui.Context, pal theme.Palette) {
 		p.selectGroup(selectedGroup.ID)
 	}
 
-	var liveSessions []api.Session
-	var allTasks []api.Task
-	var allApprovals []api.Approval
-	agents := make(map[string]api.Agent)
-	storeSkins := make(map[string]string)
+	nowWall := time.Now()
+	minuteBucket := nowWall.Unix() / 60
+	var storeVer uint64
 	if p.store != nil {
-		p.store.Read(func(st *state.State) {
-			for k, ag := range st.Agents {
-				agents[k] = ag
-			}
-			for _, sess := range st.Sessions {
-				liveSessions = append(liveSessions, sess)
-			}
-			for _, list := range st.Tasks {
-				allTasks = append(allTasks, list...)
-			}
-			for _, ap := range st.Approvals {
-				allApprovals = append(allApprovals, ap)
-			}
-			for k, v := range st.Live2DSkins {
-				storeSkins[k] = v
-			}
-		})
+		storeVer = p.store.Version()
+	}
+	groupKey := ""
+	groupMemN := 0
+	if selectedGroup != nil {
+		groupKey = selectedGroup.ID
+		groupMemN = len(selectedGroup.Members)
 	}
 
-	model := p.buildStudioFloorSnapshot(liveSessions, agents, allTasks, allApprovals, selectedGroup)
-	charMap := studioAssignCharacters(p, model, storeSkins)
+	var model studioFloorSnapshot
+	var charMap map[string]live2d.CharacterID
+	var liveRigIDs map[string]bool
+	var allTasks []api.Task
+	var storeSkins map[string]string
+
+	if p.studioCacheValid &&
+		p.studioCacheStoreVer == storeVer &&
+		p.studioCacheGroupID == groupKey &&
+		p.studioCacheGroupMemN == groupMemN &&
+		p.studioCacheFilter == p.studioFilter &&
+		p.studioCacheProject == p.studioProjectFilter &&
+		p.studioCacheSearch == p.studioSearch &&
+		p.studioCacheLounge == p.studioLoungeEnabled &&
+		p.studioCacheSkinRev == p.studioSkinOverridesRev &&
+		p.studioCacheMinute == minuteBucket {
+		model = p.studioCacheModel
+		charMap = p.studioCacheCharMap
+		liveRigIDs = p.studioCacheLiveRigIDs
+		allTasks = p.studioCacheAllTasks
+		storeSkins = p.studioCacheStoreSkins
+	} else {
+		var liveSessions []api.Session
+		var allApprovals []api.Approval
+		agents := make(map[string]api.Agent)
+		storeSkins = make(map[string]string)
+		if p.store != nil {
+			p.store.Read(func(st *state.State) {
+				for k, ag := range st.Agents {
+					agents[k] = ag
+				}
+				liveSessions = make([]api.Session, 0, len(st.Sessions))
+				for _, sess := range st.Sessions {
+					liveSessions = append(liveSessions, sess)
+				}
+				for _, list := range st.Tasks {
+					allTasks = append(allTasks, list...)
+				}
+				allApprovals = make([]api.Approval, 0, len(st.Approvals))
+				for _, ap := range st.Approvals {
+					allApprovals = append(allApprovals, ap)
+				}
+				for k, v := range st.Live2DSkins {
+					storeSkins[k] = v
+				}
+			})
+		}
+
+		model = p.buildStudioFloorSnapshotAt(liveSessions, agents, allTasks, allApprovals, selectedGroup, nowWall)
+		charMap = studioAssignCharacters(p, model, storeSkins)
+		liveRigIDs = studioAnimatedRigIDs(model, maxLive2DRigBudget)
+
+		p.studioCacheValid = true
+		p.studioCacheStoreVer = storeVer
+		p.studioCacheGroupID = groupKey
+		p.studioCacheGroupMemN = groupMemN
+		p.studioCacheFilter = p.studioFilter
+		p.studioCacheProject = p.studioProjectFilter
+		p.studioCacheSearch = p.studioSearch
+		p.studioCacheLounge = p.studioLoungeEnabled
+		p.studioCacheSkinRev = p.studioSkinOverridesRev
+		p.studioCacheMinute = minuteBucket
+		p.studioCacheModel = model
+		p.studioCacheCharMap = charMap
+		p.studioCacheLiveRigIDs = liveRigIDs
+		p.studioCacheAllTasks = allTasks
+		p.studioCacheStoreSkins = storeSkins
+	}
+	animatedRigs := 0
 
 	// Warm sunlit architectural floor backdrop tint (Daylight warm hardwood vs Midnight lantern loft)
 	floorBg := ui.Hex("#EFE9DC")
@@ -732,6 +1304,10 @@ func (p *Page) renderStageTab(c *ui.Context, pal theme.Palette) {
 
 	clockText, vibeText := studioAmbiance(time.Now())
 	currentTreat := studioTreats[p.studioTreatIndex%len(studioTreats)]
+	activeFilter := p.studioFilter
+	if activeFilter == "" {
+		activeFilter = "active_priority"
+	}
 
 	var selectedActor *studioActor
 	if p.studioSelectedActorID != "" {
@@ -763,7 +1339,7 @@ func (p *Page) renderStageTab(c *ui.Context, pal theme.Palette) {
 							renderErrorBanner(c, pal, groupsErr)
 
 							// Floor Main Split: Left/Center Work Zone + Right Cafe Lounge
-							showLounge := p.studioLoungeEnabled && p.studioFilter != "working_only"
+							showLounge := p.studioLoungeEnabled && activeFilter != "working_only"
 							ui.Row(c).FillWidth().Gap(16).AlignItems(ui.Start).Children(func() {
 								// Work Zone: Project Islands
 								ui.Column(c).Key("studio-work-zone").Grow(1).MinWidth(0).Gap(14).Children(func() {
@@ -772,14 +1348,14 @@ func (p *Page) renderStageTab(c *ui.Context, pal theme.Palette) {
 									} else {
 										for idx, isl := range model.Islands {
 											isl := isl
-											p.renderStudioProjectIsland(c, pal, isl, idx, plaqueBg, plaqueInk, currentTreat, charMap, storeSkins)
+											p.renderStudioProjectIsland(c, pal, isl, idx, plaqueBg, plaqueInk, currentTreat, charMap, storeSkins, liveRigIDs, &animatedRigs)
 										}
 									}
 								})
 
 								// Right Wing: Cafe Terrace Lounge ("☕ 茶水吧台")
 								if showLounge {
-									p.renderStudioLoungeWing(c, pal, model.LoungeActors, loungeBg, plaqueBg, plaqueInk, currentTreat, charMap, storeSkins)
+									p.renderStudioLoungeWing(c, pal, model.LoungeActors, loungeBg, plaqueBg, plaqueInk, currentTreat, charMap, storeSkins, liveRigIDs, &animatedRigs)
 								}
 							})
 
@@ -932,9 +1508,13 @@ func (p *Page) renderStudioHUDHeader(c *ui.Context, pal theme.Palette, model stu
 						{"working_only", "仅运行中"},
 						{"all_unarchived", fmt.Sprintf("全部未归档 (%d)", model.TotalUnarchived)},
 					}
+					activeFilter := p.studioFilter
+					if activeFilter == "" {
+						activeFilter = "active_priority"
+					}
 					for _, tb := range tabs {
 						tb := tb
-						act := p.studioFilter == tb.ID
+						act := activeFilter == tb.ID
 						btn := ui.ButtonBase(c).
 							Key("studio-filter-" + tb.ID).
 							Height(26).
@@ -1071,6 +1651,8 @@ func (p *Page) renderStudioProjectIsland(
 	currentTreat studioTreat,
 	charMap map[string]live2d.CharacterID,
 	storeSkins map[string]string,
+	liveRigIDs map[string]bool,
+	animatedRigs *int,
 ) {
 	// Subtle woven rug palettes rotating per project island (sage / terracotta / slate)
 	var rugBg, rugBorder ui.Color
@@ -1148,9 +1730,8 @@ func (p *Page) renderStudioProjectIsland(
 
 			// Open Desk Cluster directly on the woven floor rug
 			ui.Row(c).FillWidth().Gap(12).Wrap().AlignItems(ui.Start).Children(func() {
-				for _, actor := range isl.Desks {
-					actor := actor
-					p.renderStudioDeskCard(c, pal, actor, false, currentTreat, charMap, storeSkins)
+				for i := range isl.Desks {
+					p.renderStudioDeskCard(c, pal, &isl.Desks[i], false, currentTreat, charMap, storeSkins, liveRigIDs, animatedRigs)
 				}
 			})
 		})
@@ -1159,11 +1740,13 @@ func (p *Page) renderStudioProjectIsland(
 func (p *Page) renderStudioDeskCard(
 	c *ui.Context,
 	pal theme.Palette,
-	actor studioActor,
+	actor *studioActor,
 	isLounge bool,
 	currentTreat studioTreat,
 	charMap map[string]live2d.CharacterID,
 	storeSkins map[string]string,
+	liveRigIDs map[string]bool,
+	animatedRigs *int,
 ) {
 	selected := p.studioSelectedActorID == actor.ID
 	poked := p.studioPokedActorID == actor.ID
@@ -1174,13 +1757,25 @@ func (p *Page) renderStudioDeskCard(
 	treatActive := p.studioTreatWave > 0 &&
 		(p.studioTreatTargetID == "" || p.studioTreatTargetID == actor.ID) &&
 		studioTreatActive(p, now)
-	charID := studioActorCharacter(p, actor, charMap, storeSkins)
+	charID := studioActorCharacter(p, *actor, charMap, storeSkins)
 	charSpec := live2d.SpecFor(charID)
-	mascotState := studioMascotState(actor, treatActive)
+	mascotState := studioMascotState(*actor, treatActive)
 	impulseAt := studioImpulseFor(p, actor.ID)
+	rigPaused := p.studioPaused
+	if !rigPaused {
+		if liveRigIDs != nil && !liveRigIDs[actor.ID] {
+			rigPaused = true
+		} else if animatedRigs != nil {
+			if *animatedRigs >= maxLive2DRigBudget {
+				rigPaused = true
+			} else {
+				*animatedRigs++
+			}
+		}
+	}
 
 	fg, bg := studioStateColors(actor.State, pal)
-	bubbleText, _, _, isHappy := studioActorBubble(actor, isLounge, poked, treatActive)
+	bubbleText, _, _, isHappy := studioActorBubble(*actor, isLounge, poked, treatActive)
 
 	cardBg := pal.CardBg
 	cardBorder := pal.Border
@@ -1294,7 +1889,7 @@ func (p *Page) renderStudioDeskCard(
 							State:      mascotState,
 							Framing:    live2d.FramingFull,
 							Size:       rigSize,
-							Paused:     p.studioPaused,
+							Paused:     rigPaused,
 							ImpulseAt:  impulseAt,
 							Talking:    poked || treatActive,
 							DropShadow: true,
@@ -1376,6 +1971,8 @@ func (p *Page) renderStudioLoungeWing(
 	currentTreat studioTreat,
 	charMap map[string]live2d.CharacterID,
 	storeSkins map[string]string,
+	liveRigIDs map[string]bool,
+	animatedRigs *int,
 ) {
 	ui.Column(c).
 		Key("studio-lounge-wing").
@@ -1410,12 +2007,11 @@ func (p *Page) renderStudioLoungeWing(
 			}
 
 			limit := len(loungeActors)
-			if limit > 10 {
-				limit = 10
+			if limit > studioLoungeRenderLimit {
+				limit = studioLoungeRenderLimit
 			}
-			for _, actor := range loungeActors[:limit] {
-				actor := actor
-				p.renderStudioDeskCard(c, pal, actor, true, currentTreat, charMap, storeSkins)
+			for i := range loungeActors[:limit] {
+				p.renderStudioDeskCard(c, pal, &loungeActors[i], true, currentTreat, charMap, storeSkins, liveRigIDs, animatedRigs)
 			}
 		})
 }
@@ -1582,6 +2178,7 @@ func (p *Page) renderStudioDetailInspector(
 										p.studioSkinOverrides = make(map[string]string)
 									}
 									p.studioSkinOverrides[actor.ID] = string(cid)
+									p.studioSkinOverridesRev++
 									if p.store != nil {
 										p.store.SetLive2DSkin(actor.ID, string(cid))
 									}
@@ -1738,13 +2335,17 @@ func (p *Page) renderStudioEmptyFloor(c *ui.Context, pal theme.Palette) {
 			ui.Text(c, "🪑").FontSize(28)
 			title := "没有匹配的会话工位"
 			sub := "调整上方筛选条件或去发起一个新会话，小伙伴会立刻入座开工。"
-			if p.studioFilter == "working_only" {
+			activeFilter := p.studioFilter
+			if activeFilter == "" {
+				activeFilter = "active_priority"
+			}
+			if activeFilter == "working_only" {
 				title = "当前没有正在运行或待审批的工位"
 				sub = "小伙伴们都在右侧茶水吧台摸鱼呢，切换到「活跃优先」或「全部未归档」看看他们吧。"
 			}
 			ui.Text(c, title).FontSize(14).FontWeight(700).TextColor(pal.Ink)
 			ui.Text(c, sub).FontSize(12).TextColor(pal.Muted).Wrap().MaxWidth(440)
-			if p.studioFilter != "active_priority" || p.studioProjectFilter != "" || p.studioSearch != "" {
+			if activeFilter != "active_priority" || p.studioProjectFilter != "" || p.studioSearch != "" {
 				resetBtn := primaryBtn(c, pal, "studio-reset-filter", "refresh", "切回活跃优先", false)
 				if resetBtn.Clicked() {
 					p.studioFilter = "active_priority"

@@ -16,6 +16,7 @@ import (
 	"github.com/egoist/mygo/ui/markdown/parser"
 
 	"astrorder.dev/mygo/internal/api"
+	"astrorder.dev/mygo/internal/features/live2d"
 	"astrorder.dev/mygo/internal/state"
 	"astrorder.dev/mygo/internal/theme"
 )
@@ -160,17 +161,35 @@ type Page struct {
 	groupDeleteConfirmName string
 
 	// --- Studio Floor ("工位大厅") UI-thread state ---
-	studioFilter          string // active_priority | working_only | all_unarchived
-	studioProjectFilter   string
-	studioSearch          string
-	studioLoungeEnabled   bool
-	studioPaused          bool
-	studioSelectedActorID string
-	studioPokedActorID    string
-	studioTreatIndex      int
-	studioTreatWave       int
-	studioTreatTargetID   string
-	studioSkinOverrides   map[string]string
+	studioFilter           string // active_priority | working_only | all_unarchived
+	studioProjectFilter    string
+	studioSearch           string
+	studioLoungeEnabled    bool
+	studioPaused           bool
+	studioSelectedActorID  string
+	studioPokedActorID     string
+	studioTreatIndex       int
+	studioTreatWave        int
+	studioTreatTargetID    string
+	studioSkinOverrides    map[string]string
+	studioSkinOverridesRev uint64
+
+	// Cached Studio Floor snapshot (avoids rebuilding 1000-session maps on every animation frame)
+	studioCacheValid      bool
+	studioCacheStoreVer   uint64
+	studioCacheGroupID    string
+	studioCacheGroupMemN  int
+	studioCacheFilter     string
+	studioCacheProject    string
+	studioCacheSearch     string
+	studioCacheLounge     bool
+	studioCacheSkinRev    uint64
+	studioCacheMinute     int64
+	studioCacheModel      studioFloorSnapshot
+	studioCacheCharMap    map[string]live2d.CharacterID
+	studioCacheLiveRigIDs map[string]bool
+	studioCacheAllTasks   []api.Task
+	studioCacheStoreSkins map[string]string
 
 	// --- IM Bridge tab shared async state (guarded by mu) ---
 	imLoaded          bool

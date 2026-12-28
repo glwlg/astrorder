@@ -2,6 +2,7 @@ package collab
 
 import (
 	"encoding/json"
+	"fmt"
 	"image/png"
 	"math"
 	"net/http"
@@ -1695,4 +1696,534 @@ func TestWideScreen1920x1080ChannelsAndBotsCentered(t *testing.T) {
 	if r, ok := tt.Find("基础配置与执行策略"); !ok || r.X < expectedRailLeft || r.X > expectedRailLeft+80 {
 		t.Fatalf("settings tab not aligned to centered rail (railX=%.1f, rect=%+v, ok=%v)", expectedRailLeft, r, ok)
 	}
+}
+
+func TestStudioFloorExcludesEphemeralAndPartitionsDesksVsLounge(t *testing.T) {
+	now := time.Date(2026, 12, 28, 15, 0, 0, 0, time.UTC)
+	fmtRFC := func(d time.Duration) string {
+		return now.Add(d).UTC().Format(time.RFC3339)
+	}
+	fmtSQLite := func(d time.Duration) string {
+		return now.Add(d).UTC().Format("2006-01-02 15:04:05")
+	}
+
+	agents := map[string]api.Agent{
+		"agy-wsl":     {ID: "agy-wsl", Kind: "antigravity", Name: "Antigravity"},
+		"codex-local": {ID: "codex-local", Kind: "codex", Name: "Codex"},
+	}
+
+	var sessions []api.Session
+
+	// 1. Seed 60 ephemeral / hidden rail sessions (@research / @self / @swarm worker / @image-generator / side chat / smoke)
+	ephemTitles := []string{"@research", "@self", "@swarm worker", "@image-generator", "[侧边聊天]"}
+	for i := 0; i < 60; i++ {
+		title := ephemTitles[i%len(ephemTitles)]
+		st := "idle"
+		if i%5 == 0 {
+			st = "running"
+		}
+		isFlagged := true
+		nk := "subagent"
+		formattedTitle := fmt.Sprintf("%s #%d", title, i)
+		if title == "[侧边聊天]" {
+			formattedTitle = "[侧边聊天]"
+		}
+		if i == 59 {
+			formattedTitle = "Native Connector Smoke Check"
+			nk = "smoke"
+			isFlagged = false
+		}
+		sessions = append(sessions, api.Session{
+			ID:         fmt.Sprintf("ephem-%02d", i),
+			AgentID:    "agy-wsl",
+			Title:      formattedTitle,
+			Workspace:  "/workspace/astrorder",
+			Status:     st,
+			Ephemeral:  isFlagged,
+			NativeKind: nk,
+			UpdatedAt:  fmtRFC(-time.Duration(i+1) * time.Minute),
+		})
+	}
+	// Exact side-chat marker without Ephemeral flag (legacy build compat)
+	sessions = append(sessions, api.Session{
+		ID:        "legacy-sidechat",
+		AgentID:   "agy-wsl",
+		Title:     "[侧边聊天]",
+		Workspace: "/workspace/astrorder",
+		Status:    "idle",
+		UpdatedAt: fmtRFC(-3 * time.Minute),
+	})
+
+	// 2. Seed 25 old (3 days ago) idle primary sessions
+	for i := 0; i < 25; i++ {
+		sessions = append(sessions, api.Session{
+			ID:          fmt.Sprintf("old-primary-%02d", i),
+			AgentID:     "codex-local",
+			Title:       fmt.Sprintf("历史主会话 #%02d", i),
+			Workspace:   "/workspace/legacy",
+			ProjectName: "LegacyOps",
+			Status:      "idle",
+			UpdatedAt:   fmtRFC(-72*time.Hour - time.Duration(i)*time.Minute),
+		})
+	}
+
+	// 3. Seed 3 active/recent primary sessions (1 working with SQLite timestamp, 1 idle 10m ago, 1 idle 2h ago)
+	sessions = append(sessions,
+		api.Session{
+			ID:          "primary-working",
+			AgentID:     "codex-local",
+			Title:       "核心工位渲染修复",
+			Workspace:   "/workspace/astrorder",
+			ProjectName: "Astrorder",
+			Status:      "running",
+			UpdatedAt:   fmtSQLite(-2 * time.Minute),
+		},
+		api.Session{
+			ID:          "primary-recent-10m",
+			AgentID:     "agy-wsl",
+			Title:       "刚刚聊完的设计评审",
+			Workspace:   "/workspace/astrorder",
+			ProjectName: "Astrorder",
+			Status:      "idle",
+			UpdatedAt:   fmtRFC(-10 * time.Minute),
+		},
+		api.Session{
+			ID:          "primary-idle-2h",
+			AgentID:     "agy-wsl",
+			Title:       "两小时前待命会话",
+			Workspace:   "/workspace/docs",
+			ProjectName: "DocsPortal",
+			Status:      "idle",
+			UpdatedAt:   fmtRFC(-2 * time.Hour),
+		},
+		// Archived session must always be ignored
+		api.Session{
+			ID:          "primary-archived",
+			AgentID:     "codex-local",
+			Title:       "已归档主会话",
+			Workspace:   "/workspace/astrorder",
+			ProjectName: "Astrorder",
+			Status:      "idle",
+			Archived:    true,
+			UpdatedAt:   fmtRFC(-1 * time.Minute),
+		},
+	)
+
+	page := NewPage(state.NewStore(), nil, Callbacks{})
+	defer page.Close()
+
+	// --- Case A: active_priority (default) ---
+	snap := page.buildStudioFloorSnapshotAt(sessions, agents, nil, nil, nil, now)
+
+	// TotalUnarchived must count ONLY the 28 primary unarchived sessions (25 old + 3 active/recent)
+	if snap.TotalUnarchived != 28 {
+		t.Fatalf("TotalUnarchived = %d, want 28", snap.TotalUnarchived)
+	}
+	if snap.WorkingCount != 1 {
+		t.Fatalf("WorkingCount = %d, want 1", snap.WorkingCount)
+	}
+
+	// Verify ZERO ephemeral/hidden rail sessions anywhere in Islands, Lounge, or AllActorsByID
+	checkNoEphemeral := func(label string, actors []studioActor) {
+		t.Helper()
+		for _, a := range actors {
+			for _, bad := range []string{"@research", "@self", "@swarm worker", "@image-generator", "[侧边聊天]", "Smoke Check", "已归档"} {
+				if strings.Contains(a.Name, bad) {
+					t.Fatalf("%s leaked hidden/ephemeral session %q (id=%s)", label, a.Name, a.ID)
+				}
+			}
+		}
+	}
+	var deskActors []studioActor
+	for _, isl := range snap.Islands {
+		deskActors = append(deskActors, isl.Desks...)
+	}
+	checkNoEphemeral("desks", deskActors)
+	checkNoEphemeral("lounge", snap.LoungeActors)
+	for _, a := range snap.AllActorsByID {
+		checkNoEphemeral("allActorsByID", []studioActor{a})
+	}
+
+	// Desks must hold ONLY the working + 10m-ago recent sessions (exact 2 desks!)
+	if len(deskActors) != 2 {
+		t.Fatalf("len(deskActors) = %d, want 2 (working + 10m-ago); got=%v", len(deskActors), deskActors)
+	}
+	if deskActors[0].SessionID != "primary-working" || deskActors[1].SessionID != "primary-recent-10m" {
+		t.Fatalf("desk order = [%s, %s], want [primary-working, primary-recent-10m]", deskActors[0].SessionID, deskActors[1].SessionID)
+	}
+
+	// Tea Lounge must hold the 2h-ago idle session FIRST + 9 quiet-morning backfilled old sessions = 10 total
+	if len(snap.LoungeActors) != 10 {
+		t.Fatalf("len(LoungeActors) = %d, want 10 (1 idle-2h + 9 quiet-morning backfill)", len(snap.LoungeActors))
+	}
+	if snap.LoungeActors[0].SessionID != "primary-idle-2h" {
+		t.Fatalf("first LoungeActor = %q, want primary-idle-2h", snap.LoungeActors[0].SessionID)
+	}
+	if snap.LoungeCount != len(snap.LoungeActors) {
+		t.Fatalf("LoungeCount = %d, want %d", snap.LoungeCount, len(snap.LoungeActors))
+	}
+
+	// --- Case B: working_only ---
+	page.studioFilter = "working_only"
+	snapWork := page.buildStudioFloorSnapshotAt(sessions, agents, nil, nil, nil, now)
+	var workDesks []studioActor
+	for _, isl := range snapWork.Islands {
+		workDesks = append(workDesks, isl.Desks...)
+	}
+	if len(workDesks) != 1 || workDesks[0].SessionID != "primary-working" {
+		t.Fatalf("working_only desks = %v, want only primary-working", workDesks)
+	}
+	if len(snapWork.LoungeActors) != 0 {
+		t.Fatalf("working_only lounge must be empty, got %d", len(snapWork.LoungeActors))
+	}
+
+	// --- Case C: all_unarchived + Live2D rig budget (MAX_LIVE2D_RIG_BUDGET = 24) ---
+	page.studioFilter = "all_unarchived"
+	page.studioLoungeEnabled = false
+	snapAll := page.buildStudioFloorSnapshotAt(sessions, agents, nil, nil, nil, now)
+	var allDesks []studioActor
+	for _, isl := range snapAll.Islands {
+		allDesks = append(allDesks, isl.Desks...)
+	}
+	checkNoEphemeral("all_unarchived desks", allDesks)
+	if len(allDesks) != 28 {
+		t.Fatalf("all_unarchived desks = %d, want 28 primary sessions", len(allDesks))
+	}
+	rigBudget := studioAnimatedRigIDs(snapAll, maxLive2DRigBudget)
+	if len(rigBudget) != maxLive2DRigBudget {
+		t.Fatalf("live2d rig budget size = %d, want %d", len(rigBudget), maxLive2DRigBudget)
+	}
+	if !rigBudget["session:codex-local::primary-working"] {
+		t.Fatalf("live2d rig budget must prioritize working actor")
+	}
+
+	// --- Case D: quiet studio (no active or <=30m sessions -> seat 8 at desks, rest in lounge) ---
+	page.studioFilter = "active_priority"
+	page.studioLoungeEnabled = true
+	var quietSessions []api.Session
+	for i := 0; i < 12; i++ {
+		quietSessions = append(quietSessions, api.Session{
+			ID:          fmt.Sprintf("quiet-%02d", i),
+			AgentID:     "codex-local",
+			Title:       fmt.Sprintf("晨间静默会话 #%02d", i),
+			Workspace:   "/workspace/astrorder",
+			ProjectName: "Astrorder",
+			Status:      "idle",
+			UpdatedAt:   fmtRFC(-2*time.Hour - time.Duration(i)*10*time.Minute),
+		})
+	}
+	snapQuiet := page.buildStudioFloorSnapshotAt(quietSessions, agents, nil, nil, nil, now)
+	var quietDesks []studioActor
+	for _, isl := range snapQuiet.Islands {
+		quietDesks = append(quietDesks, isl.Desks...)
+	}
+	if len(quietDesks) != 8 || len(snapQuiet.LoungeActors) != 4 {
+		t.Fatalf("quiet studio partition = (%d desks, %d lounge), want (8, 4)", len(quietDesks), len(snapQuiet.LoungeActors))
+	}
+}
+
+func TestStudioFloorNativeChildrenAndSubagentTasks(t *testing.T) {
+	now := time.Date(2026, 12, 28, 15, 0, 0, 0, time.UTC)
+	fmtRFC := func(d time.Duration) string {
+		return now.Add(d).UTC().Format(time.RFC3339)
+	}
+
+	agents := map[string]api.Agent{
+		"agy-wsl":     {ID: "agy-wsl", Kind: "antigravity", Name: "Antigravity"},
+		"codex-local": {ID: "codex-local", Kind: "codex", Name: "Codex"},
+	}
+
+	sessions := []api.Session{
+		{
+			ID:          "parent-main",
+			AgentID:     "agy-wsl",
+			Title:       "主控协调会话",
+			Workspace:   "/workspace/astrorder",
+			ProjectName: "Astrorder",
+			Status:      "idle",
+			UpdatedAt:   fmtRFC(-3 * time.Hour), // idle 3h ago, but active child keeps it at desk!
+		},
+		// 1. Recent active ephemeral child (same agent) -> MUST attach under parent.Children
+		{
+			ID:              "child-ephem-active",
+			AgentID:         "agy-wsl",
+			ParentSessionID: "parent-main",
+			ParentAgentID:   "agy-wsl",
+			Title:           "@research 源码检索",
+			Status:          "running",
+			Ephemeral:       true,
+			NativeKind:      "subagent",
+			UpdatedAt:       fmtRFC(-5 * time.Minute),
+		},
+		// 2. Recent inactive ephemeral child (6h <= 12h, fallback lookup without ParentAgentID) -> MUST attach
+		{
+			ID:              "child-ephem-recent-idle",
+			AgentID:         "codex-local",
+			ParentSessionID: "parent-main",
+			Title:           "@self 代码复核",
+			Status:          "idle",
+			Ephemeral:       true,
+			NativeKind:      "subagent",
+			UpdatedAt:       fmtRFC(-6 * time.Hour),
+		},
+		// 3. Stale inactive ephemeral child (13h > 12h) -> MUST be dropped
+		{
+			ID:              "child-ephem-stale-idle",
+			AgentID:         "agy-wsl",
+			ParentSessionID: "parent-main",
+			Title:           "@research 陈旧调研",
+			Status:          "idle",
+			Ephemeral:       true,
+			UpdatedAt:       fmtRFC(-13 * time.Hour),
+		},
+		// 4. Stale zombie active-marked ephemeral child (25h > 24h) -> MUST be dropped
+		{
+			ID:              "child-ephem-zombie",
+			AgentID:         "agy-wsl",
+			ParentSessionID: "parent-main",
+			Title:           "@swarm worker 僵尸子代理",
+			Status:          "running",
+			Ephemeral:       true,
+			UpdatedAt:       fmtRFC(-25 * time.Hour),
+		},
+		// 5. Non-ephemeral native child -> attaches under parent, NOT a top-level desk
+		{
+			ID:              "child-native-non-ephem",
+			AgentID:         "agy-wsl",
+			ParentSessionID: "parent-main",
+			ParentAgentID:   "agy-wsl",
+			Title:           "持久子会话",
+			Status:          "idle",
+			Ephemeral:       false,
+			UpdatedAt:       fmtRFC(-20 * time.Minute),
+		},
+	}
+
+	tasks := []api.Task{
+		// Duplicate of child-ephem-active via progress.child_session_id -> must NOT duplicate
+		{
+			ID:        "tk-dup",
+			AgentID:   "agy-wsl",
+			SessionID: "parent-main",
+			Kind:      "subagent",
+			Title:     "重复任务",
+			Status:    "running",
+			Progress:  map[string]any{"child_session_id": "child-ephem-active"},
+			UpdatedAt: fmtRFC(-4 * time.Minute),
+		},
+		// Recent finished subagent task (10m <= 30m) -> MUST attach
+		{
+			ID:        "tk-recent-done",
+			AgentID:   "agy-wsl",
+			SessionID: "parent-main",
+			Kind:      "subagent",
+			Title:     "刚刚完成的子任务",
+			Status:    "completed",
+			UpdatedAt: fmtRFC(-10 * time.Minute),
+		},
+		// Stale finished subagent task (45m > 30m) -> MUST be dropped
+		{
+			ID:        "tk-stale-done",
+			AgentID:   "agy-wsl",
+			SessionID: "parent-main",
+			Kind:      "subagent",
+			Title:     "陈旧已完成子任务",
+			Status:    "completed",
+			UpdatedAt: fmtRFC(-45 * time.Minute),
+		},
+	}
+
+	page := NewPage(state.NewStore(), nil, Callbacks{})
+	defer page.Close()
+
+	snap := page.buildStudioFloorSnapshotAt(sessions, agents, tasks, nil, nil, now)
+
+	// Only parent-main should be a top-level primary session!
+	if snap.TotalUnarchived != 1 {
+		t.Fatalf("TotalUnarchived = %d, want 1 (only parent-main)", snap.TotalUnarchived)
+	}
+	if len(snap.Islands) != 1 || len(snap.Islands[0].Desks) != 1 {
+		t.Fatalf("expected exactly 1 desk island with 1 parent desk, got islands=%+v", snap.Islands)
+	}
+	parent := snap.Islands[0].Desks[0]
+	if parent.SessionID != "parent-main" {
+		t.Fatalf("top-level desk = %q, want parent-main", parent.SessionID)
+	}
+
+	// Expected children: child-ephem-active (working), child-native-non-ephem (idle), child-ephem-recent-idle (idle), tk-recent-done (done)
+	if len(parent.Children) != 4 {
+		t.Fatalf("len(parent.Children) = %d, want 4; got=%+v", len(parent.Children), parent.Children)
+	}
+	gotChildIDs := make(map[string]bool, len(parent.Children))
+	for _, ch := range parent.Children {
+		gotChildIDs[ch.ID] = true
+	}
+	for _, wantID := range []string{
+		"subagent:agy-wsl::child-ephem-active",
+		"subagent:codex-local::child-ephem-recent-idle",
+		"subagent:agy-wsl::child-native-non-ephem",
+		"task:tk-recent-done",
+	} {
+		if !gotChildIDs[wantID] {
+			t.Fatalf("missing expected child %q; got=%v", wantID, gotChildIDs)
+		}
+	}
+	for _, forbidID := range []string{
+		"subagent:agy-wsl::child-ephem-stale-idle",
+		"subagent:agy-wsl::child-ephem-zombie",
+		"task:tk-dup",
+		"task:tk-stale-done",
+	} {
+		if gotChildIDs[forbidID] {
+			t.Fatalf("unexpected stale/duplicate child %q attached under parent", forbidID)
+		}
+	}
+	// Child ordering: working first, then idle (newer before older), then done
+	if parent.Children[0].ID != "subagent:agy-wsl::child-ephem-active" || parent.Children[3].ID != "task:tk-recent-done" {
+		t.Fatalf("unexpected child sort order: first=%s last=%s", parent.Children[0].ID, parent.Children[3].ID)
+	}
+
+	// working_only MUST still include parent-main because its child is hot (working)!
+	page.studioFilter = "working_only"
+	snapWork := page.buildStudioFloorSnapshotAt(sessions, agents, tasks, nil, nil, now)
+	if len(snapWork.Islands) != 1 || len(snapWork.Islands[0].Desks) != 1 || snapWork.Islands[0].Desks[0].SessionID != "parent-main" {
+		t.Fatalf("working_only should keep parent with hot child, got islands=%+v", snapWork.Islands)
+	}
+}
+
+func TestStudioFloorCleanVisualAuditSnapshot(t *testing.T) {
+	now := time.Now().UTC()
+	fmtRFC := func(d time.Duration) string {
+		return now.Add(d).Format(time.RFC3339)
+	}
+
+	store := state.NewStore()
+	store.SetDark(false)
+
+	var sessions []api.Session
+	// 60 noisy ephemeral sessions that MUST NOT flood the studio floor
+	ephemNames := []string{"@research", "@self", "@swarm worker", "@image-generator"}
+	for i := 0; i < 60; i++ {
+		sessions = append(sessions, api.Session{
+			ID:        fmt.Sprintf("noise-ephem-%02d", i),
+			AgentID:   "agy-wsl",
+			Title:     fmt.Sprintf("%s 临时任务 #%d", ephemNames[i%len(ephemNames)], i),
+			Workspace: "/workspace/astrorder",
+			Status:    "idle",
+			Ephemeral: true,
+			UpdatedAt: fmtRFC(-time.Duration(i+1) * time.Minute),
+		})
+	}
+	// 25 old (3 days ago) idle primary sessions
+	for i := 0; i < 25; i++ {
+		sessions = append(sessions, api.Session{
+			ID:          fmt.Sprintf("old-idle-%02d", i),
+			AgentID:     "codex-local",
+			Title:       fmt.Sprintf("三天前历史会话 #%02d", i+1),
+			Workspace:   "/workspace/archive-ops",
+			ProjectName: "ArchiveOps",
+			Status:      "idle",
+			UpdatedAt:   fmtRFC(-72*time.Hour - time.Duration(i)*time.Minute),
+		})
+	}
+	// Active & recent primary sessions + 1 active ephemeral child attached to working parent
+	sessions = append(sessions,
+		api.Session{
+			ID:            "sess-work-main",
+			AgentID:       "codex-local",
+			Title:         "工位大厅 1:1 渲染引擎重构",
+			Workspace:     "/workspace/astrorder",
+			ProjectName:   "Astrorder MyGo",
+			Status:        "running",
+			SelectedModel: "openai/gpt-5.4",
+			UpdatedAt:     fmtRFC(-2 * time.Minute),
+		},
+		api.Session{
+			ID:              "sess-child-research",
+			AgentID:         "agy-wsl",
+			ParentSessionID: "sess-work-main",
+			ParentAgentID:   "codex-local",
+			Title:           "源码结构检索",
+			Workspace:       "/workspace/astrorder",
+			Status:          "running",
+			Ephemeral:       true,
+			NativeKind:      "subagent",
+			UpdatedAt:       fmtRFC(-1 * time.Minute),
+		},
+		api.Session{
+			ID:            "sess-recent-10m",
+			AgentID:       "agy-wsl",
+			Title:         "Live2D 角色动作帧调优",
+			Workspace:     "/workspace/astrorder",
+			ProjectName:   "Astrorder MyGo",
+			Status:        "idle",
+			SelectedModel: "google/gemini-3-pro",
+			UpdatedAt:     fmtRFC(-10 * time.Minute),
+		},
+		api.Session{
+			ID:            "sess-idle-2h",
+			AgentID:       "claude-ops",
+			Title:         "发布文档与变更日志整理",
+			Workspace:     "/workspace/docs",
+			ProjectName:   "DocsPortal",
+			Status:        "idle",
+			SelectedModel: "anthropic/claude-sonnet-4",
+			UpdatedAt:     fmtRFC(-2 * time.Hour),
+		},
+	)
+
+	store.ApplyBootstrap(api.BootstrapPayload{
+		Agents: []api.Agent{
+			{ID: "codex-local", Kind: "codex", Name: "Codex"},
+			{ID: "agy-wsl", Kind: "antigravity", Name: "Antigravity"},
+			{ID: "claude-ops", Kind: "claude", Name: "Claude"},
+		},
+		Sessions: sessions,
+	})
+
+	page := NewPage(store, nil, Callbacks{})
+	defer page.Close()
+
+	tt := ui.NewTester(func(c *ui.Context) {
+		c.SetTheme(theme.UITheme(false))
+		page.ViewSingleTab(c, TabStage)
+	}, 1440, 900)
+	tt.Frame()
+
+	// Assert clean floor rendering: primary desks + lounge + clean unarchived count (28, NOT 88)
+	for _, want := range []string{
+		"工位大厅",
+		"全部未归档 (28)",
+		"工位大厅 1:1 渲染引擎重构",
+		"Live2D 角色动作帧调优",
+		"发布文档与变更日志整理",
+		"协同子代理 (1)",
+		"茶水吧台",
+	} {
+		if !tt.HasText(want) {
+			t.Fatalf("clean studio floor missing %q; texts=%v", want, tt.Texts())
+		}
+	}
+	for _, txt := range tt.Texts() {
+		for _, bad := range []string{"@research", "@self", "@swarm worker", "@image-generator"} {
+			if strings.Contains(txt, bad) {
+				t.Fatalf("clean studio floor leaked ephemeral text %q", txt)
+			}
+		}
+	}
+
+	snapDir := resolveWideSnapshotDir(t)
+	snapPath := filepath.Join(snapDir, "audit_studio_floor_clean.png")
+	f, err := os.Create(snapPath)
+	if err != nil {
+		t.Fatalf("create %s: %v", snapPath, err)
+	}
+	if err := png.Encode(f, tt.Image()); err != nil {
+		_ = f.Close()
+		t.Fatalf("encode %s: %v", snapPath, err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatalf("close %s: %v", snapPath, err)
+	}
+	t.Logf("wrote clean studio floor visual audit snapshot: %s", snapPath)
 }

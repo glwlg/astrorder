@@ -13,6 +13,7 @@ import (
 // Callbacks wires user actions from NavRail and Sidebar into the host workbench.
 type Callbacks struct {
 	OnSelectSession     func(agentID, sessionID string)
+	OnPrefetchSession   func(agentID, sessionID string)
 	OnNewSession        func(projectID string)
 	OnOpenBot           func(botID string)
 	OnSwitchMode        func(mode string) // "chat" | "noosphere" (legacy M1 compatibility)

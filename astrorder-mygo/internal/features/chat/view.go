@@ -93,15 +93,22 @@ type View struct {
 	effortInitialized bool
 
 	// Session tracking & async pagination (loadingOlder* guarded by metaMu)
-	lastSessionKey     string
-	loadingOlderCursor string
-	loadingOlder       bool
-	voiceRecording     bool
+	lastSessionKey             string
+	streamPaginationCheckedKey string
+	loadingOlderCursor         string
+	loadingOlder               bool
+	voiceRecording             bool
 
 	// Cached stream rows keyed by store version + session key
 	rowsVersion    uint64
 	rowsSessionKey string
 	cachedRows     []streamRow
+
+	// Cached read-only frame snapshot keyed by store version + failed-command version
+	snapCacheValid     bool
+	snapCacheVer       uint64
+	snapCacheFailedVer uint64
+	cachedSnap         viewSnapshot
 
 	// Cached async-loaded session metadata
 	metaMu               sync.RWMutex
@@ -125,6 +132,7 @@ type View struct {
 	// Session-scoped failed command IDs (only failures from this live UI session appear above composer)
 	failedCmdMu         sync.RWMutex
 	sessionFailedCmdIDs map[string]bool
+	failedCmdVer        uint64
 
 	// QuickConfirmBar decision-model cache & per-message submit status
 	qcMu                sync.RWMutex
@@ -285,8 +293,16 @@ type viewSnapshot struct {
 }
 
 func (v *View) snapshot() viewSnapshot {
+	storeVer := v.store.Version()
+	v.failedCmdMu.RLock()
+	failedVer := v.failedCmdVer
+	v.failedCmdMu.RUnlock()
+	if v.snapCacheValid && v.snapCacheVer == storeVer && v.snapCacheFailedVer == failedVer {
+		return v.cachedSnap
+	}
+
 	var snap viewSnapshot
-	snap.Version = v.store.Version()
+	snap.Version = storeVer
 	v.store.Read(func(st *state.State) {
 		snap.Dark = st.Dark
 		snap.ChatHomeActive = st.Noosphere.ChatHomeActive
@@ -436,6 +452,10 @@ func (v *View) snapshot() viewSnapshot {
 			snap.Toasts = mainToasts
 		}
 	})
+	v.cachedSnap = snap
+	v.snapCacheVer = storeVer
+	v.snapCacheFailedVer = failedVer
+	v.snapCacheValid = true
 	return snap
 }
 
@@ -452,6 +472,7 @@ func (v *View) Render(c *ui.Context) {
 	// Reconcile session change.
 	if snap.SessionKey != v.lastSessionKey {
 		v.lastSessionKey = snap.SessionKey
+		v.streamPaginationCheckedKey = ""
 		v.metaMu.Lock()
 		v.loadingOlder = false
 		v.loadingOlderCursor = ""
@@ -462,6 +483,11 @@ func (v *View) Render(c *ui.Context) {
 		v.schedConfirmDeleteID = ""
 		v.expandedLongMsgs = make(map[string]bool)
 		v.listState = ui.ListState{}
+	}
+	// Trigger secondary metadata & changes fetches ONLY after transcript messages are loaded
+	// (or immediately for active running/approval sessions) so dormant sessions never contend
+	// on backend nativeAttachLocks while Priority-0 ListMessages is executing!
+	if snap.HasSession && (snap.MessagesLoaded || snap.Session.Status == "running" || snap.Session.Status == "waiting_approval") {
 		v.ensureSessionMetadata(snap)
 		v.ensureChangesPanelData(snap)
 	}
@@ -519,12 +545,12 @@ func (v *View) Render(c *ui.Context) {
 			v.renderChangesPanel(c, p, snap, availW, availH)
 		}
 		if showCompanion {
-			v.renderCompanionStage(c, p, snap, availW, availH)
+			v.renderCompanionStage(c, p, snap, availW, availH, readingW)
 		}
 	})
 }
 
-func (v *View) renderCompanionStage(c *ui.Context, p theme.Palette, snap viewSnapshot, availW, availH float32) {
+func (v *View) renderCompanionStage(c *ui.Context, p theme.Palette, snap viewSnapshot, availW, availH, readingW float32) {
 	var swarmPtr *api.SessionSwarm
 	v.changesMu.RLock()
 	detail, hasSwarm := v.swarmBySession[snap.SessionKey]
@@ -546,6 +572,9 @@ func (v *View) renderCompanionStage(c *ui.Context, p theme.Palette, snap viewSna
 				Model string `json:"model,omitempty"`
 			}, 0, len(detail.Members))
 			for _, m := range detail.Members {
+				if m.IsCoordinator || strings.EqualFold(strings.TrimSpace(m.Name), "coordinator") {
+					continue
+				}
 				sw.Members = append(sw.Members, struct {
 					Name  string `json:"name"`
 					Role  string `json:"role,omitempty"`
@@ -571,6 +600,7 @@ func (v *View) renderCompanionStage(c *ui.Context, p theme.Palette, snap viewSna
 		AllSessions: snap.AllSessions,
 		AvailW:      availW,
 		AvailH:      availH,
+		ReadingW:    readingW,
 		Collapsed:   snap.CollabStageCollapsed,
 		Paused:      snap.Live2DPaused,
 		Skins:       snap.Live2DSkins,
@@ -741,10 +771,9 @@ func (v *View) stageAttachmentBytes(name, mediaType, sourcePath string, data []b
 
 	// Pre-decode thumbnail for image attachments immediately so preview renders crisply.
 	if ca.Attachment.IsImage() && len(cpData) > 0 {
-		if bmp, err := ui.DecodeBitmap(cpData); err == nil && bmp != nil {
+		if bmp, err := decodeChatThumbnail(cpData); err == nil && bmp != nil {
 			v.imgMu.Lock()
-			v.imgCache[key] = bmp
-			v.imgBytes[key] = cpData
+			v.putImageCacheLocked(key, bmp, cpData)
 			v.imgMu.Unlock()
 		}
 	}
@@ -1081,13 +1110,12 @@ func (v *View) loadMarkdownImage(rawURL string) (ui.ImageSource, error) {
 	if strings.HasSuffix(strings.ToLower(rawURL), ".svg") {
 		return ui.ParseSVG(data)
 	}
-	bmp, err := ui.DecodeBitmap(data)
+	bmp, err := decodeChatThumbnail(data)
 	if err != nil {
 		return nil, err
 	}
 	v.imgMu.Lock()
-	v.imgCache[rawURL] = bmp
-	v.imgBytes[rawURL] = data
+	v.putImageCacheLocked(rawURL, bmp, data)
 	v.imgMu.Unlock()
 	return bmp, nil
 }
@@ -1110,7 +1138,7 @@ func (v *View) getOrFetchBitmap(key, url string, rawBytes []byte) *ui.Bitmap {
 	v.imgMu.RUnlock()
 
 	if len(rawBytes) > 0 {
-		if bmp, err := ui.DecodeBitmap(rawBytes); err == nil && bmp != nil {
+		if bmp, err := decodeChatThumbnail(rawBytes); err == nil && bmp != nil {
 			v.imgMu.Lock()
 			v.putImageCacheLocked(lookup, bmp, rawBytes)
 			v.imgMu.Unlock()
@@ -1122,7 +1150,7 @@ func (v *View) getOrFetchBitmap(key, url string, rawBytes []byte) *ui.Bitmap {
 	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(url)), "data:image/") && safeDataImageRe.MatchString(strings.TrimSpace(url)) {
 		if comma := strings.Index(url, ","); comma > 0 {
 			if decodedBytes, decErr := base64.StdEncoding.DecodeString(strings.TrimSpace(url[comma+1:])); decErr == nil && len(decodedBytes) > 0 {
-				if bmp, err := ui.DecodeBitmap(decodedBytes); err == nil && bmp != nil {
+				if bmp, err := decodeChatThumbnail(decodedBytes); err == nil && bmp != nil {
 					v.imgMu.Lock()
 					v.putImageCacheLocked(lookup, bmp, decodedBytes)
 					v.imgMu.Unlock()
@@ -1144,7 +1172,7 @@ func (v *View) getOrFetchBitmap(key, url string, rawBytes []byte) *ui.Bitmap {
 		raw, err := v.client.FetchBytes(ctx, u)
 		var bmp *ui.Bitmap
 		if err == nil && len(raw) > 0 {
-			bmp, _ = ui.DecodeBitmap(raw)
+			bmp, _ = decodeChatThumbnail(raw)
 		}
 		v.imgMu.Lock()
 		if bmp != nil {
@@ -1199,17 +1227,11 @@ func (v *View) ensureSessionMetadata(snap viewSnapshot) {
 		return
 	}
 	key := snap.SessionKey
-	pid := projectIDFor(snap.Session, snap.Project)
-	scope := state.ScopeForProject(pid)
 
 	v.metaMu.Lock()
 	needMeta := !v.fetchedMeta[key]
 	if needMeta {
 		v.fetchedMeta[key] = true
-	}
-	needDrafts := !v.fetchedDraftScope[scope]
-	if needDrafts {
-		v.fetchedDraftScope[scope] = true
 	}
 	ws := snap.Session.Workspace
 	needWT := ws != "" && !v.fetchedWorktreeWS[ws]
@@ -1220,9 +1242,6 @@ func (v *View) ensureSessionMetadata(snap viewSnapshot) {
 
 	if needMeta {
 		go v.fetchSessionMetadataAsync(snap.Session, snap.Agent)
-	}
-	if needDrafts {
-		go v.fetchDraftShelfAsync(pid)
 	}
 	if needWT {
 		go v.fetchWorktreesAsync(snap.Session)
@@ -1237,22 +1256,9 @@ func (v *View) fetchSessionMetadataAsync(sess api.Session, ag api.Agent) {
 	defer cancel()
 	key := sess.Key()
 
-	if choices, err := v.client.ListSessionModels(ctx, sess.ID, sess.AgentID); err == nil && len(choices) > 0 {
-		var bindingPtr *api.SessionModelBinding
-		if b, bErr := v.client.GetSessionModel(ctx, sess.ID, sess.AgentID); bErr == nil {
-			bindingPtr = &b
-			v.metaMu.Lock()
-			v.modelSupportedEffort[key] = append([]string(nil), b.SupportedEfforts...)
-			v.modelReasoningRO[key] = b.ReasoningReadOnly
-			v.metaMu.Unlock()
-		}
-		v.store.SetSessionModels(choices, bindingPtr)
-	}
-	if usage, err := v.client.GetSessionUsage(ctx, sess.ID, sess.AgentID); err == nil && (usage.ContextWindow > 0 || usage.TotalTokens > 0 || usage.LastInputTokens > 0) {
-		v.store.Update(func(st *state.State) {
-			st.UsageBySession[key] = usage
-		})
-	}
+	// Note: ListSessionModels, GetSessionModel, GetSessionUsage, and GetDraftShelf are owned
+	// by Workbench.loadSessionDetails (sequenced cleanly behind Priority-0 ListMessages so
+	// dormant native sessions never suffer duplicate RPC storms or nativeAttachLocks contention).
 	if cmds, err := v.client.ListAgentCommands(ctx, sess.ID, sess.AgentID); err == nil {
 		v.metaMu.Lock()
 		v.agentCommands[key] = cmds
@@ -1751,6 +1757,7 @@ func (v *View) markSessionFailedCommand(cmdID string) {
 		v.sessionFailedCmdIDs = make(map[string]bool)
 	}
 	v.sessionFailedCmdIDs[cmdID] = true
+	v.failedCmdVer++
 	v.failedCmdMu.Unlock()
 }
 
@@ -1759,7 +1766,10 @@ func (v *View) clearSessionFailedCommand(cmdID string) {
 		return
 	}
 	v.failedCmdMu.Lock()
-	delete(v.sessionFailedCmdIDs, cmdID)
+	if _, existed := v.sessionFailedCmdIDs[cmdID]; existed {
+		delete(v.sessionFailedCmdIDs, cmdID)
+		v.failedCmdVer++
+	}
 	v.failedCmdMu.Unlock()
 }
 
@@ -1841,10 +1851,14 @@ func (v *View) exportMarkdown(snap viewSnapshot) {
 func (v *View) activeEffortOptions(snap viewSnapshot) []state.EffortOption {
 	activeGroup := state.FindModelGroup(snap.Composer.ModelGroups, snap.Composer.SelectedProvider, snap.Composer.SelectedModel)
 
-	v.metaMu.RLock()
-	supported := v.modelSupportedEffort[snap.SessionKey]
-	reasoningRO := v.modelReasoningRO[snap.SessionKey]
-	v.metaMu.RUnlock()
+	supported := snap.Composer.SupportedEfforts
+	reasoningRO := snap.Composer.ReasoningReadOnly
+	if len(supported) == 0 && !reasoningRO {
+		v.metaMu.RLock()
+		supported = v.modelSupportedEffort[snap.SessionKey]
+		reasoningRO = v.modelReasoningRO[snap.SessionKey]
+		v.metaMu.RUnlock()
+	}
 
 	if activeGroup != nil {
 		if activeGroup.IsGrouped && len(activeGroup.Variants) > 1 {

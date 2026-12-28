@@ -6,8 +6,11 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -156,5 +159,74 @@ func TestNativeHistoryRemoteIdleCacheAndTransientUnavailableFallback(t *testing.
 	h.ServeHTTP(w3, r3)
 	if w3.Code != http.StatusOK || w3.Header().Get("X-Astrorder-History-Stale") != "1" || !strings.Contains(w3.Body.String(), "remote cached message") {
 		t.Fatalf("expected verified stale fallback on transient Unavailable, got status=%d stale=%q body=%s", w3.Code, w3.Header().Get("X-Astrorder-History-Stale"), w3.Body.String())
+	}
+}
+
+func TestHistoryDiskCacheSurvivesPast24HoursForIdleSession(t *testing.T) {
+	calls := 0
+	srv := &mockDaemonServer{
+		getHistoryPageCb: func(r *pb.HistoryPageRequest) (*pb.HistoryPageResponse, error) {
+			calls++
+			return &pb.HistoryPageResponse{
+				Session: r.Session,
+				Items: []*pb.NativeJson{{
+					Schema:   "hermes.message.v1",
+					Utf8Json: []byte(`{"row_id":1,"role":"user","content":"fresh from daemon","created_at":"2026-12-08T01:00:00Z"}`),
+				}},
+			}, nil
+		},
+	}
+	h, st, _, cleanup := setupTestServer(t, srv)
+	defer cleanup()
+	ctx := context.Background()
+
+	aid := "local-hermes-disk"
+	sid := "idle-3days-old"
+	if _, err := st.UpsertAgent(ctx, map[string]any{"id": aid, "kind": "hermes", "name": "Hermes", "status": "ready"}); err != nil {
+		t.Fatal(err)
+	}
+	row := map[string]any{
+		"agent_id":      aid,
+		"id":            sid,
+		"title":         "old idle session",
+		"status":        "idle",
+		"history_state": "available",
+		"control_state": "owned",
+		"updated_at":    "2026-12-05T01:00:00Z",
+	}
+	if _, err := st.UpsertSession(ctx, row); err != nil {
+		t.Fatal(err)
+	}
+	storedRow, err := st.GetSession(ctx, aid, sid)
+	if err != nil || storedRow == nil {
+		t.Fatalf("GetSession failed: %v", err)
+	}
+
+	cacheKey := historyPageCacheKey(aid, sid, "", 50)
+	versionKey := historyVersionKey(storedRow)
+	rawBody := []byte(`{"items":[{"id":"m-disk","role":"user","kind":"message","text":"3-day-old disk cached message"}],"next_cursor":""}`)
+	savedAt := time.Now().Add(-72 * time.Hour) // 3 days ago (> 24h, < 7d)
+	dir := h.historyDiskCacheDir()
+	if dir == "" {
+		t.Skip("test store uses in-memory sqlite without disk cache dir")
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fullPath := filepath.Join(dir, historyDiskCacheFilename(aid, sid, cacheKey))
+	if err := os.WriteFile(fullPath, encodeHistoryDiskEnvelope(versionKey, `W/"disk3d"`, savedAt, rawBody), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/sessions/"+sid+"/messages?agent_id="+aid+"&limit=50", nil)
+	req.Header.Set("Authorization", "Bearer browser-sec")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK from 3-day-old disk cache, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "3-day-old disk cached message") {
+		t.Fatalf("expected 3-day-old disk cached payload, got %s", rec.Body.String())
 	}
 }
