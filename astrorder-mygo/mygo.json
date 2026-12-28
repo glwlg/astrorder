@@ -34,7 +34,7 @@
     ]
   },
   "ios": {
-    "minimumSystemVersion": "16.0",
+    "minimumSystemVersion": "17.0",
     "multipleWindows": true,
     "backgroundModes": [
       "audio",

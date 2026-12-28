@@ -46,8 +46,8 @@ func TestIOSMyGoJSONConfig(t *testing.T) {
 	if !slices.Contains(cfg.URLSchemes, "astrorder") {
 		t.Fatalf("expected urlSchemes to contain astrorder, got %v", cfg.URLSchemes)
 	}
-	if cfg.IOS.MinimumSystemVersion != "16.0" {
-		t.Fatalf("expected ios.minimumSystemVersion 16.0, got %q", cfg.IOS.MinimumSystemVersion)
+	if cfg.IOS.MinimumSystemVersion != "17.0" {
+		t.Fatalf("expected ios.minimumSystemVersion 17.0, got %q", cfg.IOS.MinimumSystemVersion)
 	}
 	if !cfg.IOS.MultipleWindows {
 		t.Fatalf("expected ios.multipleWindows true")

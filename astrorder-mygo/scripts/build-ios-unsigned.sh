@@ -25,7 +25,7 @@ REPO_ROOT="$(cd "${PROJECT_DIR}/.." && pwd)"
 APP_NAME="${APP_NAME:-Astrorder-MyGo}"
 DISPLAY_NAME="${DISPLAY_NAME:-星序}"
 BUNDLE_ID="${BUNDLE_ID:-dev.astrorder.mygo}"
-MIN_IOS_VERSION="${MIN_IOS_VERSION:-16.0}"
+MIN_IOS_VERSION="${MIN_IOS_VERSION:-17.0}"
 URL_SCHEME="${URL_SCHEME:-astrorder}"
 
 if [[ -n "${VERSION:-}" ]]; then
