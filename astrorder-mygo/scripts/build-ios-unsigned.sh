@@ -22,9 +22,10 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 REPO_ROOT="$(cd "${PROJECT_DIR}/.." && pwd)"
 
-APP_NAME="${APP_NAME:-Astrorder-MyGo}"
+APP_NAME="${APP_NAME:-Astrorder}"
+IPA_PREFIX="${IPA_PREFIX:-Astrorder-MyGo}"
 DISPLAY_NAME="${DISPLAY_NAME:-星序}"
-BUNDLE_ID="${BUNDLE_ID:-dev.astrorder.mygo}"
+BUNDLE_ID="${BUNDLE_ID:-dev.astrorder.mobile}"
 MIN_IOS_VERSION="${MIN_IOS_VERSION:-17.0}"
 URL_SCHEME="${URL_SCHEME:-astrorder}"
 
@@ -405,6 +406,8 @@ ${LAUNCH_SCREEN_XML}
 	<string>星序需要使用麦克风进行语音输入、识海实时语音对话与会议录音。</string>
 	<key>NSCameraUsageDescription</key>
 	<string>星序需要使用相机扫描配对二维码以及拍摄图片发送给会话。</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>星序需要相册写入权限以保存会话中的图片或下载文件。</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>星序需要访问相册以选择图片附件发送给会话或识海。</string>
 	<key>NSFaceIDUsageDescription</key>
@@ -459,8 +462,8 @@ IPA_STAGE="${WORK}/ipa"
 mkdir -p "${IPA_STAGE}/Payload" "${OUT_DIR}"
 cp -R "${APP_DIR}" "${IPA_STAGE}/Payload/${APP_NAME}.app"
 
-IPA_VERSIONED="${OUT_DIR}/${APP_NAME}-${APP_VERSION}-ios-unsigned.ipa"
-IPA_LATEST="${OUT_DIR}/${APP_NAME}-ios-unsigned.ipa"
+IPA_VERSIONED="${OUT_DIR}/${IPA_PREFIX}-${APP_VERSION}-ios-unsigned.ipa"
+IPA_LATEST="${OUT_DIR}/${IPA_PREFIX}-ios-unsigned.ipa"
 rm -f "${IPA_VERSIONED}" "${IPA_LATEST}"
 
 (

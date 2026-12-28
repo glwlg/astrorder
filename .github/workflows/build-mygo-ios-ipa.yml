@@ -78,9 +78,10 @@ jobs:
           test -s "$IPA"
           test -s "astrorder-mygo/dist/ios/Astrorder-MyGo-ios-unsigned.ipa"
           test -s "astrorder-mygo/dist/ios/SHA256SUMS.txt"
-          unzip -l "$IPA" | grep -q "Payload/Astrorder-MyGo.app/Astrorder-MyGo"
-          unzip -l "$IPA" | grep -q "Payload/Astrorder-MyGo.app/Info.plist"
-          unzip -l "$IPA" | grep -q "Payload/Astrorder-MyGo.app/PrivacyInfo.xcprivacy"
+          unzip -l "$IPA" | grep -q "Payload/Astrorder.app/Astrorder"
+          unzip -l "$IPA" | grep -q "Payload/Astrorder.app/Info.plist"
+          unzip -l "$IPA" | grep -q "Payload/Astrorder.app/PrivacyInfo.xcprivacy"
+          unzip -p "$IPA" "Payload/Astrorder.app/Info.plist" | grep -q "dev.astrorder.mobile"
           if unzip -l "$IPA" | grep -q "embedded.mobileprovision"; then
             echo "ERROR: embedded.mobileprovision must not be present in unsigned IPA" >&2
             exit 1

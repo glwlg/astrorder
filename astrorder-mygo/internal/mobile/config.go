@@ -62,21 +62,132 @@ func (c ServerConfig) normalized() ServerConfig {
 }
 
 // LoadServerConfig loads the saved ServerConfig from the platform app data directory.
-// Returns a zero ServerConfig if no configuration has been persisted yet.
+// On first launch after upgrading in-place from the legacy Swift iOS app (dev.astrorder.mobile),
+// it automatically migrates server URLs, Bearer token, and voice/biometric preferences from
+// auth-bridge.v1.json and server-config.v1.json in the same Application Support/Astrorder directory.
 func LoadServerConfig() ServerConfig {
 	p, err := serverConfigFilePath()
 	if err != nil || p == "" {
 		return ServerConfig{}
 	}
-	raw, err := os.ReadFile(p)
-	if err != nil || len(raw) == 0 {
-		return ServerConfig{}
+	if raw, err := os.ReadFile(p); err == nil && len(raw) > 0 {
+		var cfg ServerConfig
+		if err := json.Unmarshal(raw, &cfg); err == nil {
+			norm := cfg.normalized()
+			if norm.ActiveURL != "" || norm.LANURL != "" || norm.WANURL != "" || norm.Token != "" {
+				return norm
+			}
+		}
 	}
+	if migrated, ok := loadLegacySwiftIOSConfig(filepath.Dir(p)); ok {
+		return migrated
+	}
+	return ServerConfig{}
+}
+
+type legacySwiftAuthBridge struct {
+	BaseURL         string `json:"baseURL"`
+	FallbackBaseURL string `json:"fallbackBaseURL"`
+	LANURL          string `json:"lanURL"`
+	BearerToken     string `json:"bearerToken"`
+	CookieHeader    string `json:"cookieHeader"`
+}
+
+type legacySwiftServerProfile struct {
+	ID      string `json:"id"`
+	BaseURL string `json:"baseURL"`
+	LANURL  string `json:"lanURL"`
+}
+
+type legacySwiftServerConfig struct {
+	Profiles                 []legacySwiftServerProfile `json:"profiles"`
+	ActiveProfileID          string                     `json:"activeProfileID"`
+	VoiceBackgroundKeepAlive *bool                      `json:"voiceBackgroundKeepAlive"`
+	BiometricLockEnabled     *bool                      `json:"biometricLockEnabled"`
+}
+
+func loadLegacySwiftIOSConfig(primaryDir string) (ServerConfig, bool) {
+	dirs := []string{primaryDir}
+	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+		appSup := filepath.Join(home, "Library", "Application Support", "Astrorder")
+		if appSup != primaryDir {
+			dirs = append(dirs, appSup)
+		}
+	}
+
 	var cfg ServerConfig
-	if err := json.Unmarshal(raw, &cfg); err != nil {
-		return ServerConfig{}
+	var found bool
+
+	for _, dir := range dirs {
+		if dir == "" {
+			continue
+		}
+		if raw, err := os.ReadFile(filepath.Join(dir, "server-config.v1.json")); err == nil && len(raw) > 0 {
+			var sc legacySwiftServerConfig
+			if json.Unmarshal(raw, &sc) == nil {
+				var active *legacySwiftServerProfile
+				for i := range sc.Profiles {
+					if sc.ActiveProfileID != "" && strings.EqualFold(sc.Profiles[i].ID, sc.ActiveProfileID) {
+						active = &sc.Profiles[i]
+						break
+					}
+				}
+				if active == nil && len(sc.Profiles) > 0 {
+					active = &sc.Profiles[0]
+				}
+				if active != nil {
+					if cfg.WANURL == "" {
+						cfg.WANURL = active.BaseURL
+					}
+					if cfg.LANURL == "" {
+						cfg.LANURL = active.LANURL
+					}
+					if cfg.ActiveURL == "" {
+						cfg.ActiveURL = active.BaseURL
+					}
+					found = true
+				}
+				if sc.VoiceBackgroundKeepAlive != nil {
+					cfg.VoiceKeepAlive = *sc.VoiceBackgroundKeepAlive
+				}
+				if sc.BiometricLockEnabled != nil {
+					cfg.BiometricLock = *sc.BiometricLockEnabled
+				}
+			}
+		}
+
+		if raw, err := os.ReadFile(filepath.Join(dir, "auth-bridge.v1.json")); err == nil && len(raw) > 0 {
+			var ab legacySwiftAuthBridge
+			if json.Unmarshal(raw, &ab) == nil {
+				if ab.LANURL != "" && cfg.LANURL == "" {
+					cfg.LANURL = ab.LANURL
+				}
+				if ab.BaseURL != "" {
+					cfg.ActiveURL = ab.BaseURL
+					if cfg.WANURL == "" {
+						if ab.FallbackBaseURL != "" && !strings.EqualFold(ab.FallbackBaseURL, ab.LANURL) {
+							cfg.WANURL = ab.FallbackBaseURL
+						} else if !strings.EqualFold(ab.BaseURL, ab.LANURL) {
+							cfg.WANURL = ab.BaseURL
+						}
+					}
+					found = true
+				}
+				if tok := strings.TrimSpace(ab.BearerToken); tok != "" {
+					cfg.Token = tok
+					found = true
+				}
+			}
+		}
+		if found {
+			break
+		}
 	}
-	return cfg.normalized()
+
+	if !found {
+		return ServerConfig{}, false
+	}
+	return cfg.normalized(), true
 }
 
 // SaveServerConfig atomically persists cfg to the platform app data directory.

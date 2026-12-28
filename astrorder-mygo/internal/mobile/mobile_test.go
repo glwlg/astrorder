@@ -853,3 +853,48 @@ func TestMobileNoosphereInboxMoreAccountsAndSetup(t *testing.T) {
 		t.Fatalf("expected setupOpen=true after OpenSetup()")
 	}
 }
+
+func TestLoadServerConfigMigratesLegacySwiftIOSFiles(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "mobile-server-config.v1.json")
+	t.Setenv("ASTRORDER_MOBILE_CONFIG_PATH", cfgPath)
+
+	// Seed legacy Swift iOS app (dev.astrorder.mobile) disk files in the same Astrorder dir.
+	serverCfgJSON := `{
+		"profiles": [
+			{"id": "p-1", "name": "Home", "baseURL": "https://ao.example.com/", "lanURL": "http://192.168.1.10:30001"}
+		],
+		"activeProfileID": "p-1",
+		"voiceBackgroundKeepAlive": true,
+		"biometricLockEnabled": true
+	}`
+	if err := os.WriteFile(filepath.Join(dir, "server-config.v1.json"), []byte(serverCfgJSON), 0o600); err != nil {
+		t.Fatalf("write legacy server-config: %v", err)
+	}
+	authBridgeJSON := `{
+		"baseURL": "http://192.168.1.10:30001",
+		"fallbackBaseURL": "https://ao.example.com",
+		"lanURL": "http://192.168.1.10:30001",
+		"bearerToken": "tok-legacy-swift-123"
+	}`
+	if err := os.WriteFile(filepath.Join(dir, "auth-bridge.v1.json"), []byte(authBridgeJSON), 0o600); err != nil {
+		t.Fatalf("write legacy auth-bridge: %v", err)
+	}
+
+	got := LoadServerConfig()
+	if got.WANURL != "https://ao.example.com" {
+		t.Fatalf("expected migrated WANURL https://ao.example.com, got %q", got.WANURL)
+	}
+	if got.LANURL != "http://192.168.1.10:30001" {
+		t.Fatalf("expected migrated LANURL http://192.168.1.10:30001, got %q", got.LANURL)
+	}
+	if got.ActiveURL != "http://192.168.1.10:30001" {
+		t.Fatalf("expected migrated ActiveURL http://192.168.1.10:30001, got %q", got.ActiveURL)
+	}
+	if got.Token != "tok-legacy-swift-123" {
+		t.Fatalf("expected migrated Token tok-legacy-swift-123, got %q", got.Token)
+	}
+	if !got.VoiceKeepAlive || !got.BiometricLock {
+		t.Fatalf("expected VoiceKeepAlive & BiometricLock migrated, got %+v", got)
+	}
+}

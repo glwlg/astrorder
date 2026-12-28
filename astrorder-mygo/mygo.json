@@ -1,7 +1,7 @@
 {
   "name": "Astrorder MyGo",
   "slug": "astrorder-mygo",
-  "identifier": "dev.astrorder.mygo",
+  "identifier": "dev.astrorder.mobile",
   "version": "0.1.29",
   "copyright": "© 2026 Astrorder",
   "publisher": "Astrorder",
@@ -49,6 +49,7 @@
       "CFBundleDisplayName": "星序",
       "NSMicrophoneUsageDescription": "星序需要使用麦克风进行语音输入、识海实时语音对话与会议录音。",
       "NSCameraUsageDescription": "星序需要使用相机扫描配对二维码以及拍摄图片发送给会话。",
+      "NSPhotoLibraryAddUsageDescription": "星序需要相册写入权限以保存会话中的图片或下载文件。",
       "NSPhotoLibraryUsageDescription": "星序需要访问相册以选择图片附件发送给会话或识海。",
       "NSFaceIDUsageDescription": "星序使用面容 ID 保护您的会话、审批与识海隐私内容。",
       "NSLocalNetworkUsageDescription": "星序需要访问本地局域网以连接您部署在局域网内的星序服务端。",

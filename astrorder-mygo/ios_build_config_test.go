@@ -40,8 +40,8 @@ func TestIOSMyGoJSONConfig(t *testing.T) {
 		t.Fatalf("parse mygo.json: %v", err)
 	}
 
-	if cfg.Identifier != "dev.astrorder.mygo" {
-		t.Fatalf("expected identifier dev.astrorder.mygo, got %q", cfg.Identifier)
+	if cfg.Identifier != "dev.astrorder.mobile" {
+		t.Fatalf("expected identifier dev.astrorder.mobile (in-place iOS upgrade compatibility), got %q", cfg.Identifier)
 	}
 	if !slices.Contains(cfg.URLSchemes, "astrorder") {
 		t.Fatalf("expected urlSchemes to contain astrorder, got %v", cfg.URLSchemes)
@@ -148,6 +148,7 @@ func TestIOSUnsignedBuildScript(t *testing.T) {
 		"PrivacyInfo.xcprivacy",
 		"Info.plist",
 		"embedded.mobileprovision",
+		"dev.astrorder.mobile",
 		"Astrorder-MyGo",
 		"SHA256SUMS.txt",
 		"actool",
