@@ -28,9 +28,11 @@ const (
 	programName           = "aoa"
 	defaultBaseURL        = "http://127.0.0.1:30001"
 	invokePath            = "/api/v1/agent/invoke"
-	defaultRequestTimeout = 60 * time.Second
-	browserRequestTimeout = 30 * time.Minute
-	colabRequestTimeout   = 15 * time.Minute
+	defaultRequestTimeout    = 60 * time.Second
+	browserRequestTimeout    = 30 * time.Minute
+	colabRequestTimeout      = 15 * time.Minute
+	webSentinelScrapeTimeout = 15 * time.Minute
+	maxPayloadRequestTimeout = 35 * time.Minute
 	defaultMaxBodyBytes   = int64(16_000_000)
 	defaultMaxErrorBytes  = int64(64 << 10)
 )
@@ -2968,21 +2970,7 @@ func invoke(ctx context.Context, capability string, payload map[string]any, envL
 	if err != nil {
 		return nil, fmt.Errorf("encode request: %w", err)
 	}
-	timeout := config.RequestTimeout
-	if timeout <= 0 {
-		timeout = defaultRequestTimeout
-		if capability == "browser.run" {
-			timeout = browserRequestTimeout
-		} else if capability == "sessions.handoff" {
-			timeout = 11 * time.Minute
-		} else if strings.HasPrefix(capability, "ext.desktop-control.") {
-			timeout = 120 * time.Second
-		} else if strings.HasPrefix(capability, "ext.colab-compute.") {
-			timeout = colabRequestTimeout
-		} else if strings.HasPrefix(capability, "ext.im-bridge.") {
-			timeout = 3 * time.Minute
-		}
-	}
+	timeout := resolveRequestTimeout(capability, payload, config.RequestTimeout)
 	requestContext, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	request, err := http.NewRequestWithContext(requestContext, http.MethodPost, strings.TrimRight(baseURL, "/")+invokePath, bytes.NewReader(body))
@@ -3033,6 +3021,72 @@ func invoke(ctx context.Context, capability string, payload map[string]any, envL
 		return nil, fmt.Errorf("Astrorder agent API returned invalid JSON: %v", err)
 	}
 	return json.RawMessage(raw), nil
+}
+
+func parsePayloadTimeoutSec(payload map[string]any) int {
+	if len(payload) == 0 {
+		return 0
+	}
+	for _, key := range []string{"timeout_sec", "timeout_seconds"} {
+		raw, ok := payload[key]
+		if !ok || raw == nil {
+			continue
+		}
+		switch v := raw.(type) {
+		case float64:
+			if v > 0 {
+				return int(v)
+			}
+		case int:
+			if v > 0 {
+				return v
+			}
+		case int64:
+			if v > 0 {
+				return int(v)
+			}
+		case string:
+			if parsed, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && parsed > 0 {
+				return parsed
+			}
+		}
+	}
+	return 0
+}
+
+func resolveRequestTimeout(capability string, payload map[string]any, configured time.Duration) time.Duration {
+	if configured > 0 {
+		return configured
+	}
+	timeout := defaultRequestTimeout
+	switch {
+	case capability == "browser.run":
+		timeout = browserRequestTimeout
+	case capability == "sessions.handoff":
+		timeout = 11 * time.Minute
+	case capability == "ext.web-sentinel.remote_scrape":
+		timeout = webSentinelScrapeTimeout
+	case strings.HasPrefix(capability, "ext.web-sentinel."):
+		timeout = 2 * time.Minute
+	case strings.HasPrefix(capability, "ext.desktop-control."):
+		timeout = 120 * time.Second
+	case strings.HasPrefix(capability, "ext.colab-compute."):
+		timeout = colabRequestTimeout
+	case strings.HasPrefix(capability, "ext.im-bridge."):
+		timeout = 3 * time.Minute
+	}
+	if sec := parsePayloadTimeoutSec(payload); sec > 0 {
+		// Keep a 30s cushion above the backend action timeout so structured backend
+		// errors return cleanly instead of being aborted early by the CLI HTTP client.
+		desired := time.Duration(sec)*time.Second + 30*time.Second
+		if desired > maxPayloadRequestTimeout {
+			desired = maxPayloadRequestTimeout
+		}
+		if desired > timeout {
+			timeout = desired
+		}
+	}
+	return timeout
 }
 
 func clientFor(source *http.Client) *http.Client {

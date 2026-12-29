@@ -14,7 +14,7 @@ description: 管理、查询并遥控 Chrome/Edge 星序网页哨兵扩展：读
 - `aoa ext call web-sentinel list_tabs`：列出用户当前浏览器打开的标签页，便于确认目标页面。
 - `aoa ext call web-sentinel list_tasks`：列出浏览器扩展已保存的参数化采集方案（含 `task_id`、名称、目标 `target_url` 与运行入参 `input_params` 定义）。
 - `aoa ext call web-sentinel sniff_tab --json '{"tab_id":123}'`：远程嗅探用户当前网页中的表格、电商商品网格、翻页按钮与已录制 JSON API（省略 `tab_id` 默认当前活动页）。
-- `aoa ext call web-sentinel remote_scrape --json '{"task_id":"scrape_xxx","open_new_tab":true,"output_dir":"./exports/2026-12-29","params":{"shop":"Lakora Garden","region":"欧区","spu_id":"9957673282"}}'`：按已保存方案与指定入参执行采集（自动新建标签页打开目标 URL，执行前置筛选与抽屉明细表抓取，并将本次入参的完整结果**单独导出为一份 UTF-8 BOM CSV 文件**返回 `csv_path`；也可省略 `task_id` 改传 `goal` 走 AI 即席采集）。
+- `aoa ext call web-sentinel remote_scrape --json '{"task_id":"scrape_xxx","open_new_tab":true,"output_dir":"./exports/2026-12-29","timeout_sec":600,"params":{"shop":"Lakora Garden","region":"欧区","spu_id":"9957673282"}}'`：按已保存方案与指定入参执行采集（自动新建标签页打开目标 URL，执行前置筛选与抽屉明细表抓取，并将本次入参的完整结果**单独导出为一份 UTF-8 BOM CSV 文件**返回 `csv_path`；默认等待超时 600 秒、最高可传 `timeout_sec: 1800`，适合多页/多抽屉明细的大数据量 SPU；也可省略 `task_id` 改传 `goal` 走 AI 即席采集）。
 - `aoa ext call web-sentinel price_history --json '{"query":"关键词"}'`：查询历史价格/指标时序追踪数据与跌破史低记录。
 
 ## 使用规范

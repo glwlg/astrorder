@@ -164,7 +164,7 @@ func (s *Service) Manifest() pluginhost.Manifest {
 						"output_dir":      "optional directory to save this run's dedicated UTF-8 BOM CSV file (one parameter set -> one file)",
 						"output_path":     "optional explicit CSV file path for this run's exported file",
 						"return_all_rows": "optional boolean (default false): inline all rows instead of 50-row preview (full dataset is always saved to csv_path)",
-						"timeout_sec":     "optional timeout in seconds (default 180, max 600)",
+						"timeout_sec":     "optional timeout in seconds (default 600, max 1800)",
 						"tab_id":          "optional target browser tab ID (overrides open_new_tab)",
 						"max_pages":       "optional max pages to paginate (default from task or 5)",
 						"max_items":       "optional max rows (default from task or 200)",
@@ -278,7 +278,7 @@ func (s *Service) InvokeCapability(ctx context.Context, capID string, payload ma
 		return res.Data, nil
 
 	case "remote_scrape":
-		scrapeTimeout := 180 * time.Second
+		scrapeTimeout := 600 * time.Second
 		if payload != nil {
 			if rawSec, ok := payload["timeout_sec"]; ok {
 				sec := 0
@@ -295,8 +295,8 @@ func (s *Service) InvokeCapability(ctx context.Context, capID string, payload ma
 				if sec > 0 {
 					if sec < 15 {
 						sec = 15
-					} else if sec > 600 {
-						sec = 600
+					} else if sec > 1800 {
+						sec = 1800
 					}
 					scrapeTimeout = time.Duration(sec) * time.Second
 				}
