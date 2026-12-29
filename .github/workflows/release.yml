@@ -70,7 +70,7 @@ jobs:
           node-version: '26.11.1'
           cache: 'npm'
           cache-dependency-path: frontend/package-lock.json
-      - name: Install Go build tools (buf, protoc-gen-go, protoc-gen-go-grpc, wails3)
+      - name: Install Go build tools (buf, protoc-gen-go, protoc-gen-go-grpc, wails3 for Windows syso)
         shell: pwsh
         run: |
           go install github.com/bufbuild/buf/cmd/buf@v1.66.1
@@ -184,13 +184,12 @@ jobs:
           node-version: '26.11.1'
           cache: 'npm'
           cache-dependency-path: frontend/package-lock.json
-      - name: Install Go build tools (buf, protoc-gen-go, protoc-gen-go-grpc, wails3)
+      - name: Install Go build tools (buf, protoc-gen-go, protoc-gen-go-grpc)
         shell: bash
         run: |
           go install github.com/bufbuild/buf/cmd/buf@v1.66.1
           go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.12
           go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.6.2
-          go install github.com/wailsapp/wails/v3/cmd/wails3@v3.0.0
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
       - name: Import Apple Developer ID certificate (if configured)
         shell: bash

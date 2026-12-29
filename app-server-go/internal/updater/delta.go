@@ -28,6 +28,14 @@ var requiredWindowsDeltaKeys = []string{
 	"windows-amd64-tools",
 }
 
+// optionalWindowsDeltaKeys are incrementally synced whenever present in a release manifest
+// (e.g. unpacked Chrome/Edge MV3 Web Sentinel extension dist), while remaining optional for
+// backwards compatibility with older releases that predate them.
+var optionalWindowsDeltaKeys = []string{
+	"web-sentinel-ext",
+	"mygo-web",
+}
+
 // WindowsDeltaSelection holds the minimal set of changed component packages for a Windows install.
 type WindowsDeltaSelection struct {
 	Packages           []selectedDeltaPackage
@@ -89,12 +97,20 @@ func PlanWindowsDelta(installDir string, release *ReleaseInfo) *WindowsDeltaSele
 		}
 	}
 
+	deltaKeys := make([]string, 0, len(requiredWindowsDeltaKeys)+len(optionalWindowsDeltaKeys))
+	deltaKeys = append(deltaKeys, requiredWindowsDeltaKeys...)
+	for _, key := range optionalWindowsDeltaKeys {
+		if pkg, ok := release.Delta[key]; ok && pkg.Filename != "" && pkg.URL != "" && validSHA256Pattern.MatchString(pkg.SHA256) {
+			deltaKeys = append(deltaKeys, key)
+		}
+	}
+
 	state := ReadComponentState(installDir)
-	nextState := make(map[string]string, 2)
+	nextState := make(map[string]string, 4)
 	var selected []selectedDeltaPackage
 	var totalBytes int64
 
-	for _, key := range requiredWindowsDeltaKeys {
+	for _, key := range deltaKeys {
 		pkg := release.Delta[key]
 		needsUpdate := false
 

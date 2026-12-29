@@ -13,11 +13,14 @@ import {
 import { createHash } from 'node:crypto'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { ensureGhosttyNativeLib } from './desktop-mygo.mjs'
 import { verifyFrontendDist } from './verify-frontend-dist.mjs'
 import { verifyOfficialPluginsDir } from './verify-local-release.mjs'
+import { verifyWebSentinelExtDist } from './build-web-sentinel-ext.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const desktop = path.join(root, 'desktop-wails')
+const mygoDir = path.join(root, 'astrorder-mygo')
 const release = path.join(root, 'release')
 const versions = JSON.parse(readFileSync(path.join(desktop, 'toolchain.json'), 'utf8'))
 
@@ -127,11 +130,10 @@ function maybeNotarize(artifactPath, env) {
 
 async function main() {
   if (process.platform !== 'darwin') {
-    throw new Error('scripts/build-macos.mjs must run on macOS (Wails v3 AppKit/WKWebView requires Xcode CLT + CGO).')
+    throw new Error('scripts/build-macos.mjs must run on macOS (codesign, ditto, and hdiutil require macOS).')
   }
 
   const { arch, skipDmg } = parseArgs(process.argv.slice(2))
-  const clangArch = arch === 'arm64' ? 'arm64' : 'x86_64'
   const appVersion = readAppVersion()
   const appCommit = readGitCommit()
   const appBuildDate = process.env.ASTRORDER_BUILD_DATE?.trim() || new Date().toISOString().replace(/\.\d+Z$/, 'Z')
@@ -142,7 +144,6 @@ async function main() {
   const baseEnv = {
     ...process.env,
     GOTOOLCHAIN: `go${versions.go}`,
-    ASTRORDER_WAILS: '1',
     ASTRORDER_VERSION: appVersion,
     ASTRORDER_COMMIT: appCommit,
     ASTRORDER_BUILD_DATE: appBuildDate,
@@ -152,33 +153,17 @@ async function main() {
     ...baseEnv,
     GOOS: 'darwin',
     GOARCH: arch,
-    CGO_ENABLED: '1',
-    CGO_CFLAGS: `${process.env.CGO_CFLAGS || ''} -arch ${clangArch}`.trim(),
-    CGO_LDFLAGS: `${process.env.CGO_LDFLAGS || ''} -arch ${clangArch}`.trim(),
+    CGO_ENABLED: '0',
   }
 
-  console.log(`=== Astrorder macOS (${target}) v${appVersion} 打包流程 ===`)
+  console.log(`=== Astrorder MyGo macOS (${target}) v${appVersion} 打包流程 ===`)
 
   // 1. Stage Go backend & daemon artifacts for darwin-<arch>
-  console.log(`\n[1/8] 构建并校验 Go 构件 (${target})...`)
+  console.log(`\n[1/7] 构建并校验 Go 构件 (${target})...`)
   run(process.execPath, ['scripts/stage-go-artifacts.js', '--target', target, '--output', goStage], root, baseEnv)
 
-  // 2. Generate Wails bindings
-  console.log('\n[2/8] 生成 Wails 原生绑定...')
-  run('wails3', ['generate', 'bindings', '-b', '-i', '-names', '-d', 'assets/bindings', '.'], desktop, macGoEnv)
-
-  // 3. Write minimal embedded placeholder (desktop shell serves unified server/frontend/dist from disk)
-  console.log('\n[3/8] 准备桌面壳占位资源（单一前端构建模式）...')
-  const embeddedApp = path.join(desktop, 'assets', 'app')
-  rmSync(embeddedApp, { recursive: true, force: true })
-  mkdirSync(embeddedApp, { recursive: true })
-  writeFileSync(
-    path.join(embeddedApp, 'index.html'),
-    '<!doctype html><html><head><script type="module" crossorigin src="/assets/index.js"></script></head><body></body></html>\n',
-  )
-
-  // 4. Compile packaged Wails desktop binary for darwin/<arch>
-  console.log(`\n[4/8] 编译正式版 macOS 桌面客户端 (${target})...`)
+  // 2. Compile packaged pure MyGo macOS desktop binary for darwin/<arch>
+  console.log(`\n[2/7] 编译正式版 MyGo macOS 原生桌面客户端 (${target})...`)
   const workDir = path.join(desktop, `build-macos-${arch}`)
   rmSync(workDir, { recursive: true, force: true })
   const appBundle = path.join(workDir, 'Astrorder.app')
@@ -193,6 +178,10 @@ async function main() {
   const desktopLdflags = [
     '-s -w',
     '-X main.defaultPackaged=true',
+    '-X github.com/egoist/mygo.production=1',
+    '-X github.com/egoist/mygo.packageName=Astrorder',
+    `-X github.com/egoist/mygo.packageVersion=${appVersion}`,
+    '-X github.com/egoist/mygo.packageIdentifier=com.astrorder.desktop',
     `-X main.appVersion=${appVersion}`,
     `-X main.appCommit=${appCommit}`,
     `-X main.appBuildDate=${appBuildDate}`,
@@ -200,14 +189,20 @@ async function main() {
   ].join(' ')
   run(
     'go',
-    ['build', '-trimpath', '-tags', 'production', '-ldflags', desktopLdflags, '-o', desktopBin, '.'],
-    desktop,
+    ['build', '-trimpath', '-ldflags', desktopLdflags, '-o', desktopBin, '.'],
+    mygoDir,
     macGoEnv,
   )
   chmodSync(desktopBin, 0o755)
 
-  // 5. Assemble Astrorder.app Info.plist, icon, server binaries, frontend/dist, connectors & plugins
-  console.log('\n[5/8] 编排 Astrorder.app 目录结构...')
+  // 3. Bundle SHA-256 verified libghostty-vt.dylib into Contents/Resources (mygo.PathResources)
+  console.log(`\n[3/7] 准备并校验原生终端动态库 libghostty-vt.dylib (${target})...`)
+  const ghosttyLib = await ensureGhosttyNativeLib('darwin', arch, resourcesDir, { allowMissingOffline: false })
+  chmodSync(ghosttyLib.path, 0o755)
+  console.log(`libghostty-vt.dylib 就绪 (${ghosttyLib.source}, ${(ghosttyLib.size / 1024 / 1024).toFixed(2)} MB, SHA256: ${ghosttyLib.sha256})`)
+
+  // 4. Assemble Astrorder.app Info.plist, icon, server binaries, frontend/dist, mygo-web, connectors & plugins
+  console.log('\n[4/7] 编排 Astrorder.app 目录结构...')
   const plistTemplate = readFileSync(path.join(desktop, 'assets', 'Info.plist.tmpl'), 'utf8')
   const plistContent = plistTemplate
     .replaceAll('{{VERSION}}', appVersion)
@@ -279,6 +274,20 @@ async function main() {
   mkdirSync(path.dirname(favDest), { recursive: true })
   cpSync(path.join(root, 'frontend', 'public', 'favicon.ico'), favDest)
 
+  // MyGo WebAssembly bundle (Resources/server/frontend/mygo-web -> /mygo/)
+  run(process.execPath, ['scripts/desktop-mygo.mjs', 'build-wasm'], root, browserEnv)
+  const mygoWebSrc = path.join(mygoDir, 'dist', 'web')
+  const mygoWebDest = path.join(serverDir, 'frontend', 'mygo-web')
+  rmSync(mygoWebDest, { recursive: true, force: true })
+  mkdirSync(path.dirname(mygoWebDest), { recursive: true })
+  cpSync(mygoWebSrc, mygoWebDest, { recursive: true })
+  for (const reqFile of ['index.html', 'wasm_exec.js', 'astrorder.wasm']) {
+    const fp = path.join(mygoWebDest, reqFile)
+    if (!existsSync(fp) || !statSync(fp).isFile() || statSync(fp).size === 0) {
+      throw new Error(`Staged macOS MyGo WASM bundle missing ${reqFile}`)
+    }
+  }
+
   // Official ESM plugins (exclude any Windows-only .exe helper binaries on macOS)
   run(process.execPath, ['scripts/build-official-plugins.mjs'], root, baseEnv)
   const officialPluginsSrc = path.join(root, 'plugins', 'official-dist')
@@ -290,18 +299,28 @@ async function main() {
   })
   const verifiedPlugins = verifyOfficialPluginsDir(officialPluginsDest, officialPluginsSrc)
 
+  // Web Sentinel unpacked MV3 browser extension (server/extensions/web-sentinel/dist)
+  run(process.execPath, ['scripts/build-web-sentinel-ext.mjs'], root, baseEnv)
+  const webSentinelExtSrc = path.join(root, 'extensions', 'web-sentinel', 'dist')
+  const webSentinelExtDest = path.join(serverDir, 'extensions', 'web-sentinel', 'dist')
+  rmSync(webSentinelExtDest, { recursive: true, force: true })
+  mkdirSync(path.dirname(webSentinelExtDest), { recursive: true })
+  cpSync(webSentinelExtSrc, webSentinelExtDest, { recursive: true })
+  const verifiedWebSentinelExt = verifyWebSentinelExtDist(webSentinelExtDest)
+
   cpSync(path.join(root, 'tools', 'browser_extension'), path.join(serverDir, 'tools', 'browser_extension'), {
     recursive: true,
     filter: (source) => !source.endsWith('.test.mjs'),
   })
 
-  // 6. Inside-out code signing (Developer ID if configured, otherwise Ad-hoc)
+  // 5. Inside-out code signing (Developer ID if configured, otherwise Ad-hoc)
   const signingIdentity = process.env.APPLE_SIGNING_IDENTITY?.trim() || ''
   const entitlements = path.join(desktop, 'assets', 'entitlements.plist')
-  console.log(`\n[6/8] 代码签名 (${signingIdentity ? 'Developer ID Hardened Runtime' : 'Ad-hoc'})...`)
+  console.log(`\n[5/7] 代码签名 (${signingIdentity ? 'Developer ID Hardened Runtime' : 'Ad-hoc'})...`)
   for (const binName of macInstalledBins) {
     codesignBinary(path.join(serverBin, binName), signingIdentity, '')
   }
+  codesignBinary(ghosttyLib.path, signingIdentity, '')
   codesignBinary(desktopBin, signingIdentity, signingIdentity ? entitlements : '')
   if (signingIdentity) {
     run(
@@ -315,8 +334,8 @@ async function main() {
   }
   run('codesign', ['--verify', '--verbose=2', appBundle], root, process.env)
 
-  // 7. Create .zip (for online self-update) and .dmg (for manual drag-to-Applications)
-  console.log('\n[7/8] 生成 .zip 更新归档与 .dmg 安装映像...')
+  // 6. Create .zip (for online self-update) and .dmg (for manual drag-to-Applications)
+  console.log('\n[6/7] 生成 .zip 更新归档与 .dmg 安装映像...')
   mkdirSync(release, { recursive: true })
   const zipPath = path.join(release, `Astrorder-${appVersion}-${target}.zip`)
   const dmgPath = path.join(release, `Astrorder-${appVersion}-${target}.dmg`)
@@ -343,10 +362,10 @@ async function main() {
     dmgCreated = true
   }
 
-  // 8. Optional Apple notarization & stapling
+  // 7. Optional Apple notarization & stapling
   let notarized = false
   if (signingIdentity) {
-    console.log('\n[8/8] 检查 Apple 公证配置...')
+    console.log('\n[7/7] 检查 Apple 公证配置...')
     if (maybeNotarize(zipPath, process.env)) {
       notarized = true
       if (dmgCreated && maybeNotarize(dmgPath, process.env)) {
@@ -356,16 +375,18 @@ async function main() {
       console.log('未检测到公证凭据（APPLE_NOTARY_KEYCHAIN_PROFILE 或 APPLE_ID/APPLE_APP_PASSWORD/APPLE_TEAM_ID），跳过公证。')
     }
   } else {
-    console.log('\n[8/8] 当前为 Ad-hoc 签名构建，跳过 Apple 公证。')
+    console.log('\n[7/7] 当前为 Ad-hoc 签名构建，跳过 Apple 公证。')
   }
 
   const summary = {
     version: appVersion,
     commit: appCommit,
+    framework: 'mygo',
     platform: 'darwin',
     arch,
     signed: Boolean(signingIdentity),
     notarized,
+    ghosttyDylibSha256: ghosttyLib.sha256,
     zip: {
       path: zipPath,
       filename: path.basename(zipPath),
@@ -383,6 +404,7 @@ async function main() {
         }
       : {}),
     officialPluginsCount: verifiedPlugins.count,
+    webSentinelExtFilesCount: verifiedWebSentinelExt.fileCount,
     timestamp: new Date().toISOString(),
   }
 

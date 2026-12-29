@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { stageOfficialPluginsForInstaller } from './build-installer.mjs'
+import { stageOfficialPluginsForInstaller, stageWebSentinelExtForInstaller } from './build-installer.mjs'
+import { WEB_SENTINEL_EXT_REQUIRED_FILES } from './build-web-sentinel-ext.mjs'
 import { preserveClassicWailsBinary, syncOfficialPluginsVerified } from './deploy-local.mjs'
 import {
   assertAppServiceStatus,
@@ -398,6 +399,63 @@ test('stageOfficialPluginsForInstaller stages and SHA-verifies official plugins 
   assert.throws(
     () => stageOfficialPluginsForInstaller(path.join(base, 'does-not-exist'), pkgDir),
     /does not exist/,
+  )
+})
+
+test('stageWebSentinelExtForInstaller stages and verifies unpacked MV3 web-sentinel dist into installer build-package', t => {
+  const base = mkdtempSync(path.join(tmpdir(), 'astrorder-installer-ws-ext-'))
+  t.after(() => rmSync(base, { recursive: true, force: true }))
+
+  const srcDist = path.join(base, 'web-sentinel-dist')
+  const pkgDir = path.join(base, 'build-package')
+  mkdirSync(srcDist, { recursive: true })
+  mkdirSync(pkgDir, { recursive: true })
+
+  const makeFakePng = (size) => {
+    const buf = Buffer.alloc(24, 0)
+    buf[0] = 0x89
+    buf[1] = 0x50
+    buf[2] = 0x4e
+    buf[3] = 0x47
+    buf.writeUInt32BE(size, 16)
+    buf.writeUInt32BE(size, 20)
+    return buf
+  }
+  for (const rel of WEB_SENTINEL_EXT_REQUIRED_FILES) {
+    const full = path.join(srcDist, ...rel.split('/'))
+    mkdirSync(path.dirname(full), { recursive: true })
+    if (rel === 'manifest.json') {
+      writeFileSync(full, JSON.stringify({ manifest_version: 3, name: 'Web Sentinel', version: '1.0.0' }))
+    } else if (rel.endsWith('.png')) {
+      const m = /icon-(\d+)\.png$/.exec(rel)
+      writeFileSync(full, makeFakePng(Number(m[1])))
+    } else {
+      writeFileSync(full, `// mock ${rel}\n`)
+    }
+  }
+  // Pre-seed stale file in destination to verify clean replacement
+  const stalePath = path.join(pkgDir, 'server', 'extensions', 'web-sentinel', 'dist', 'stale.js')
+  mkdirSync(path.dirname(stalePath), { recursive: true })
+  writeFileSync(stalePath, 'stale')
+
+  const staged = stageWebSentinelExtForInstaller(srcDist, pkgDir)
+  assert.equal(staged.ok, true)
+  assert.equal(staged.fileCount, WEB_SENTINEL_EXT_REQUIRED_FILES.length)
+  assert.equal(existsSync(stalePath), false)
+  assert.equal(
+    existsSync(path.join(pkgDir, 'server', 'extensions', 'web-sentinel', 'dist', 'manifest.json')),
+    true,
+  )
+  assert.equal(
+    existsSync(path.join(pkgDir, 'server', 'extensions', 'web-sentinel', 'dist', 'sidepanel', 'sidepanel.js')),
+    true,
+  )
+
+  // Missing asset in source must fail loudly
+  rmSync(path.join(srcDist, 'background', 'service-worker.js'))
+  assert.throws(
+    () => stageWebSentinelExtForInstaller(srcDist, pkgDir),
+    /Missing built extension asset/,
   )
 })
 

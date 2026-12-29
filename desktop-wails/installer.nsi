@@ -1,4 +1,4 @@
-; Astrorder Wails 3 NSIS Installer Script
+; Astrorder MyGo NSIS Installer Script
 Unicode True
 SetCompressor /SOLID lzma
 SetCompressorDictSize 64
@@ -159,7 +159,7 @@ normal_install:
   Call CheckWebView2Installed
   StrCmp $WebView2Installed "1" skip_webview_check
   IfSilent silent_webview_auto
-  MessageBox MB_YESNO|MB_ICONINFORMATION "未检测到 Microsoft Edge WebView2 运行时（星序桌面界面必需组件）。$\r$\n$\r$\n是否现在自动下载并安装 WebView2 运行时？" IDYES enable_webview_install IDNO skip_webview_check
+  MessageBox MB_YESNO|MB_ICONINFORMATION "未检测到 Microsoft Edge WebView2 运行时（星序桌面端内嵌网页组件推荐环境）。$\r$\n$\r$\n是否现在自动下载并安装 WebView2 运行时？" IDYES enable_webview_install IDNO skip_webview_check
 silent_webview_auto:
 enable_webview_install:
   StrCpy $ShouldInstallWebView2 "1"
@@ -198,6 +198,17 @@ retry_delete_desktop:
 desktop_file_in_use:
   Abort "请先从系统托盘退出旧版 Astrorder 桌面窗口后重试安装。后台会话服务（小内核）无需停止。"
 desktop_file_ready:
+  ; Remove previous native terminal runtime library cleanly before replacing it.
+  IfFileExists "$INSTDIR\ghostty-vt.dll" 0 ghostty_ready
+  ClearErrors
+  Delete "$INSTDIR\ghostty-vt.dll"
+  IfErrors retry_delete_ghostty
+  Goto ghostty_ready
+retry_delete_ghostty:
+  Sleep 1000
+  ClearErrors
+  Delete "$INSTDIR\ghostty-vt.dll"
+ghostty_ready:
 
   ; Existing installations retain their daemon until the tray updater runs.
   ; Fresh installations receive the daemon directly.
@@ -209,9 +220,11 @@ stage_daemon:
 fresh_daemon:
   File "build-package\server\bin\astrorder-sessiond.exe"
 daemon_ready:
-  ; Replace official plugins and frontend dist cleanly on upgrade while preserving server\plugins\external
+  ; Replace official plugins, web-sentinel unpacked extension dist, mygo-web WASM, and frontend dist cleanly on upgrade while preserving server\plugins\external
   RMDir /r "$INSTDIR\server\plugins\official"
+  RMDir /r "$INSTDIR\server\extensions\web-sentinel\dist"
   RMDir /r "$INSTDIR\server\frontend\dist"
+  RMDir /r "$INSTDIR\server\frontend\mygo-web"
   ; Remove legacy bundled helper binaries/dirs moved to on-demand download or folded into astrorderctl
   Delete "$INSTDIR\server\bin\astrorder-helper.exe"
   Delete "$INSTDIR\server\bin\astrorder-model-helper.exe"

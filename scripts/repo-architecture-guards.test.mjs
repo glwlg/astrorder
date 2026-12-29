@@ -150,6 +150,23 @@ test('release and build scripts enforce packaged desktop builds, verified browse
   assert.match(wailsSrc, /ASTRORDER_WAILS/, 'desktop-wails.mjs must isolate desktop frontend with ASTRORDER_WAILS=1')
   assert.match(wailsSrc, /defaultPackaged=true/, 'desktop-wails.mjs build-packaged must stamp -X main.defaultPackaged=true')
   assert.match(wailsSrc, /wails-ime-fix/, 'desktop-wails.mjs must apply wails-ime-fix')
+
+  const installerSrc = readText('scripts/build-installer.mjs')
+  assert.match(installerSrc, /astrorder-mygo/, 'build-installer.mjs must build pure MyGo primary desktop client')
+  assert.match(installerSrc, /defaultPackaged=true/, 'build-installer.mjs must stamp -X main.defaultPackaged=true')
+  assert.match(installerSrc, /ensureGhosttyNativeLib/, 'build-installer.mjs must bundle verified ghostty-vt.dll')
+  assert.match(installerSrc, /astrorder-mygo-web\.tar\.gz/, 'build-installer.mjs must emit mygo-web WASM delta package')
+  assert.match(installerSrc, /build-web-sentinel-ext\.mjs/, 'build-installer.mjs must build extensions/web-sentinel/dist')
+  assert.match(installerSrc, /stageWebSentinelExtForInstaller/, 'build-installer.mjs must stage & verify extensions/web-sentinel/dist')
+  assert.match(installerSrc, /astrorder-web-sentinel-ext\.tar\.gz/, 'build-installer.mjs must emit web-sentinel-ext delta package')
+
+  const macosSrc = readText('scripts/build-macos.mjs')
+  assert.match(macosSrc, /astrorder-mygo/, 'build-macos.mjs must build pure MyGo primary macOS client')
+  assert.match(macosSrc, /defaultPackaged=true/, 'build-macos.mjs must stamp -X main.defaultPackaged=true')
+  assert.match(macosSrc, /ensureGhosttyNativeLib/, 'build-macos.mjs must bundle verified libghostty-vt.dylib')
+  assert.match(macosSrc, /build-wasm/, 'build-macos.mjs must stage MyGo WebAssembly bundle')
+  assert.match(macosSrc, /build-web-sentinel-ext\.mjs/, 'build-macos.mjs must build extensions/web-sentinel/dist')
+  assert.match(macosSrc, /verifyWebSentinelExtDist/, 'build-macos.mjs must verify staged extensions/web-sentinel/dist')
 })
 
 test('docs/reports contains only the two active frozen parity baseline JSON fixtures', () => {

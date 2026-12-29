@@ -221,3 +221,112 @@ func TestWindowsDeltaPlanDownloadAndApplyOnlyChangedComponents(t *testing.T) {
 		t.Fatalf("unexpected updated component state: %+v", gotState)
 	}
 }
+
+func TestWindowsDeltaInstallsOptionalWebSentinelExtWhenMissing(t *testing.T) {
+	installDir := t.TempDir()
+	writeFixture := func(rel string, data []byte) {
+		full := filepath.Join(installDir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, data, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	desktopBytes := []byte("MZ-desktop")
+	appBytes := []byte("MZ-app")
+	daemonBytes := []byte("MZ-sessiond")
+	ctlBytes := []byte("MZ-ctl")
+	writeFixture("Astrorder.exe", desktopBytes)
+	writeFixture("server/bin/astrorder-app.exe", appBytes)
+	writeFixture("server/bin/astrorder-sessiond.exe", daemonBytes)
+	writeFixture("server/bin/astrorderctl.exe", ctlBytes)
+	writeFixture("server/frontend/dist/index.html", []byte("<html>ok</html>"))
+	writeFixture("server/plugins/official/demo/entry.js", []byte("export default 1"))
+
+	frontHash := strings.Repeat("a", 64)
+	plugHash := strings.Repeat("b", 64)
+	extHash := strings.Repeat("c", 64)
+	if err := WriteComponentState(installDir, ComponentState{
+		Version: "0.1.28",
+		Components: map[string]string{
+			"frontend":         frontHash,
+			"plugins-official": plugHash,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	extArchive, extArchiveSHA := buildTestTarGz(t, map[string][]byte{
+		"manifest.json":                []byte(`{"manifest_version":3,"name":"Astrorder Web Sentinel"}`),
+		"background/service-worker.js": []byte("console.log('sw')"),
+	})
+	unusedSHA := strings.Repeat("1", 64)
+
+	rel := &ReleaseInfo{
+		Version: "0.1.29",
+		Asset:   &AssetInfo{Size: 40 * 1024 * 1024},
+		Delta: map[string]DeltaPackage{
+			"frontend": {
+				Filename: "astrorder-frontend.tar.gz", URL: "https://example.invalid/fe.tar.gz",
+				SHA256: unusedSHA, Size: 100, Kind: "dir-tar-gz", Target: "server/frontend/dist", ContentSHA256: frontHash,
+			},
+			"plugins-official": {
+				Filename: "astrorder-plugins-official.tar.gz", URL: "https://example.invalid/pl.tar.gz",
+				SHA256: unusedSHA, Size: 100, Kind: "dir-tar-gz", Target: "server/plugins/official", ContentSHA256: plugHash,
+			},
+			"web-sentinel-ext": {
+				Filename: "astrorder-web-sentinel-ext.tar.gz", URL: "https://example.invalid/ext.tar.gz",
+				SHA256: extArchiveSHA, Size: int64(len(extArchive)), Kind: "dir-tar-gz", Target: "server/extensions/web-sentinel/dist", ContentSHA256: extHash,
+			},
+			"windows-amd64-desktop": {
+				Filename: "desktop.tar.gz", URL: "https://example.invalid/d.tar.gz",
+				SHA256: unusedSHA, Size: 100, Kind: "files-tar-gz", Files: map[string]string{"Astrorder.exe": shaHex(desktopBytes)},
+			},
+			"windows-amd64-app": {
+				Filename: "app.tar.gz", URL: "https://example.invalid/a.tar.gz",
+				SHA256: unusedSHA, Size: 100, Kind: "files-tar-gz", Files: map[string]string{"server/bin/astrorder-app.exe": shaHex(appBytes)},
+			},
+			"windows-amd64-sessiond": {
+				Filename: "sessiond.tar.gz", URL: "https://example.invalid/s.tar.gz",
+				SHA256: unusedSHA, Size: 100, Kind: "files-tar-gz", Files: map[string]string{"server/bin/astrorder-sessiond.exe": shaHex(daemonBytes)},
+			},
+			"windows-amd64-tools": {
+				Filename: "tools.tar.gz", URL: "https://example.invalid/t.tar.gz",
+				SHA256: unusedSHA, Size: 100, Kind: "files-tar-gz", Files: map[string]string{"server/bin/astrorderctl.exe": shaHex(ctlBytes)},
+			},
+		},
+	}
+
+	sel := PlanWindowsDelta(installDir, rel)
+	if sel == nil || len(sel.Packages) != 1 || sel.Packages[0].Key != "web-sentinel-ext" {
+		t.Fatalf("expected only web-sentinel-ext selected when missing, got %+v", sel)
+	}
+
+	archivePath := filepath.Join(t.TempDir(), "astrorder-web-sentinel-ext.tar.gz")
+	if err := os.WriteFile(archivePath, extArchive, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	plan := DeltaPlan{
+		Version: "0.1.29",
+		Steps: []DeltaPlanStep{{
+			Key:           "web-sentinel-ext",
+			Kind:          "dir-tar-gz",
+			Target:        "server/extensions/web-sentinel/dist",
+			ArchivePath:   archivePath,
+			ArchiveSHA256: extArchiveSHA,
+		}},
+		NextComponentState: sel.NextComponentState,
+	}
+	if _, err := applyDeltaStepsToInstallDir(installDir, plan); err != nil {
+		t.Fatalf("applyDeltaStepsToInstallDir failed: %v", err)
+	}
+	gotManifest, err := os.ReadFile(filepath.Join(installDir, "server", "extensions", "web-sentinel", "dist", "manifest.json"))
+	if err != nil || !strings.Contains(string(gotManifest), "Astrorder Web Sentinel") {
+		t.Fatalf("expected unpacked web-sentinel manifest.json installed, err=%v got=%q", err, string(gotManifest))
+	}
+	// Re-planning after install should now detect zero pending updates!
+	if again := PlanWindowsDelta(installDir, rel); again != nil {
+		t.Fatalf("expected nil delta selection after web-sentinel-ext synced, got %+v", again)
+	}
+}

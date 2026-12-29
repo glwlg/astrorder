@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { verifyFrontendDist } from './verify-frontend-dist.mjs'
+import { verifyWebSentinelExtDist } from './build-web-sentinel-ext.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const release = path.join(root, 'release')
@@ -129,6 +130,7 @@ async function main() {
     if (!existsSync(installed) || hashFile(source) !== hashFile(installed)) throw new Error(`Browser extension missing or stale: ${file}`)
   }
   verifyFrontendDist(path.join(testInstallDir, 'server', 'frontend', 'dist'), { mode: 'browser' })
+  verifyWebSentinelExtDist(path.join(testInstallDir, 'server', 'extensions', 'web-sentinel', 'dist'))
 
   // 2. 覆盖升级验收
   console.log('\n[步骤 2] 覆盖升级验收 (在已有目录重新执行安装器)...')
@@ -160,6 +162,7 @@ async function main() {
   }
   rmSync(daemonLink)
   verifyFrontendDist(path.join(testInstallDir, 'server', 'frontend', 'dist'), { mode: 'browser' })
+  verifyWebSentinelExtDist(path.join(testInstallDir, 'server', 'extensions', 'web-sentinel', 'dist'))
   console.log('覆盖升级验证通过，客户端文件身份已更新，小内核保持原文件并暂存候选，Web 前端资源完整。')
 
   // 3. 安装包内运行时与双内核生命周期测试

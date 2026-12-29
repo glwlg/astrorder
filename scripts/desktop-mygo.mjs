@@ -412,11 +412,11 @@ const buildEnv = {
   CGO_ENABLED: targetOS === 'darwin' ? '1' : '0',
 }
 
-mkdirSync(distDir, { recursive: true })
 const devOutput = path.join(distDir, isWindowsTarget ? 'astrorder-desktop-dev.exe' : 'astrorder-desktop-dev')
 const packagedOutput = path.join(distDir, isWindowsTarget ? 'Astrorder.exe' : 'Astrorder')
 
 async function compileDesktop({ packaged, outPath }) {
+  mkdirSync(distDir, { recursive: true })
   if (isWindowsTarget) {
     ensureWindowsSyso()
   }
@@ -805,6 +805,7 @@ async function main() {
       compileWasm()
       break
     case 'fetch-ghostty': {
+      mkdirSync(distDir, { recursive: true })
       const ghosttyOS = cliOS || targetOS
       const ghosttyArch = cliArch || targetArch
       const res = await ensureGhosttyNativeLib(ghosttyOS, ghosttyArch, distDir, {
